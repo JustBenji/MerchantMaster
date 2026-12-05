@@ -25,6 +25,19 @@ function uiCache.snapshotsAvailable()
     end
     return (ns.app and ns.app.snapshotExtension ~= nil) and true or false
 end
+function uiCache.hostMatchesTab(h, expectedTab)
+    if type(h) ~= 'table' then return true end
+    local curTab = nil
+    if h.activeTab ~= nil then
+        curTab = h.activeTab
+    elseif type(h.getActiveTab) == 'function' then
+        curTab = h.getActiveTab()
+    end
+    if curTab ~= nil then
+        return curTab == expectedTab
+    end
+    return true
+end
 function uiCache.createFilterLRU(cap)
     local maxEntries = cap or 8
     local byKey = {}
@@ -165,7 +178,7 @@ uiCache.filterLRU = uiCache.createFilterLRU(8)
 local changes, itemChanges = {}, {}
 local prepared={}
 local presentSeq=0
-local function later(fn) if C_Timer and C_Timer.After then C_Timer.After(0,fn) else fn() end end
+local function later(fn, delay) if C_Timer and C_Timer.After then C_Timer.After(delay or 0, fn) else fn() end end
 local function clockMS()
     if debugprofilestop then return debugprofilestop() end
     return (GetTimePreciseSec and GetTimePreciseSec() or os and os.clock and os.clock() or GetTime and GetTime() or 0)*1000
@@ -1956,7 +1969,7 @@ local function runGuarded(fn)
     if ns.ResetEval then ns.ResetEval() end
     error(err,0)
 end
-local function laterGuarded(fn) later(function() runGuarded(fn) end) end
+local function laterGuarded(fn, delay) later(function() runGuarded(fn) end, delay) end
 local FB={
     text={1,1,1}, muted={0.6,0.6,0.6}, secondary={0.82,0.82,0.85}, pillText={0.88,0.88,0.90},
     green={0.20,0.78,0.35}, orange={1,0.55,0.16}, red={1,0.26,0.27}, lightRed={0.722,0.078,0.102},
@@ -2390,7 +2403,7 @@ function uiCache.prewarmPresentation(context)
                     if #prepared>=target or clockMS()-started>=0.9 then break end
                 end
                 if #prepared<target then
-                    laterGuarded(function() prewarmWidgets(result) end)
+                    laterGuarded(function() prewarmWidgets(result) end, 0.05)
                     return
                 end
             end
@@ -2405,7 +2418,7 @@ function uiCache.prewarmPresentation(context)
         uiCache.retainedDatasetSig=preSig
         uiCache.retainedFilterKey=fKey
         uiCache.retainedMetaEpoch=preMetaEpoch
-        laterGuarded(function() prewarmWidgets(cached) end)
+        laterGuarded(function() prewarmWidgets(cached) end, 0.05)
         return
     end
     local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='buyCostCopper',wowheadURL='name'}
@@ -2428,19 +2441,19 @@ function uiCache.prewarmPresentation(context)
     end)
     local function step()
         if not preCurrent() then return end
-        deadline=clockMS()+1.2
+        deadline=clockMS()+0.8
         local ok,result=coroutine.resume(job)
         if not ok then error(result) end
-        if coroutine.status(job)~='dead' then laterGuarded(step); return end
+        if coroutine.status(job)~='dead' then laterGuarded(step, 0.05); return end
         if not result or not preCurrent() then return end
         uiCache.retainedResult=result
         uiCache.retainedDatasetSig=preSig
         uiCache.retainedFilterKey=fKey
         uiCache.retainedMetaEpoch=preMetaEpoch
         uiCache.filterLRU:put(lruKey,result,uiCache.metaSensitivityTags(db and db.craftableFilter,col))
-        laterGuarded(function() prewarmWidgets(result) end)
+        laterGuarded(function() prewarmWidgets(result) end, 0.05)
     end
-    laterGuarded(step)
+    laterGuarded(step, 0.05)
 end
 fingerprint=function(value)
     if not readable(value) then return '?' end
@@ -2542,7 +2555,7 @@ function provider.Invalidate(reason, itemIDs)
         if myRecSeq~=uiCache.reconcileSeq then return end
         reconcilePending=false
         local itemsOnly=uiCache.applyPendingChanges()
-        if latest and active() then
+        if latest and active() and uiCache.hostMatchesTab(host, 'recipes') then
             if not itemsOnly and latest.hostManaged then
                 if type(host.scheduleRefresh)=='function' then host.scheduleRefresh('provider_reconcile')
                 elseif host.refresh then host.refresh() end
@@ -3665,6 +3678,7 @@ local function syncEvaluationState(context, sig)
         evaluation=snapshotValue(inputs)
         evaluation.revision=nil; evaluation.hostRevision=nil; evaluation.dataset=sig
         evaluation.defer=C_Timer and C_Timer.After and laterGuarded or nil
+        evaluation._timerDefer=evaluation.defer~=nil or nil
         -- A new dataset must not inherit a price bank from the preceding economy/version.
         evaluation.priceBank=nil
     end
@@ -6475,8 +6489,8 @@ do
         error(err, 0)
     end
 
-    function H.laterGuarded(fn)
-        later(function() H.runGuarded(fn) end)
+    function H.laterGuarded(fn, delay)
+        later(function() H.runGuarded(fn) end, delay)
     end
 
     function H.queuedQtyFor(data)
@@ -8436,6 +8450,7 @@ do
         base.hostRevision = nil
         base.dataset = sig
         base.defer = C_Timer and C_Timer.After and H.laterGuarded or nil
+        base._timerDefer = base.defer ~= nil or nil
         base.priceBank = nil
         return base
     end
@@ -8850,7 +8865,7 @@ do
                         if #S.prepared >= target or (clockMS() - started) >= 0.9 then break end
                     end
                     if #S.prepared < target then
-                        H.laterGuarded(function() prewarmWidgets(result) end)
+                        H.laterGuarded(function() prewarmWidgets(result) end, 0.05)
                         return
                     end
                 end
@@ -8859,7 +8874,7 @@ do
         local lruHit = S.filterLRU:get(lruKey)
         if S.retainedResult and S.retainedDatasetSig == preSig
             and S.retainedFilterKey == fKey and S.retainedMetaEpoch == preMetaEpoch then
-            H.laterGuarded(function() prewarmWidgets(S.retainedResult) end)
+            H.laterGuarded(function() prewarmWidgets(S.retainedResult) end, 0.05)
             return
         elseif lruHit then
             S.retainedResult = lruHit.result
@@ -8868,7 +8883,7 @@ do
             S.retainedFilterKey = fKey
             S.retainedMetaEpoch = preMetaEpoch
             H.reapplyPlanFields(lruHit.result, lruHit.plan)
-            H.laterGuarded(function() prewarmWidgets(lruHit.result) end)
+            H.laterGuarded(function() prewarmWidgets(lruHit.result) end, 0.05)
             return
         end
         local aliases = { wowheadURL = 'name' }
@@ -8894,11 +8909,11 @@ do
         local job = H.createFilterSortJob(dataRows, filters, sort, yieldBudget)
         local function runStep()
             if not preCurrent() then return end
-            deadline = clockMS() + 1.2
+            deadline = clockMS() + 0.8
             local ok, filtered = coroutine.resume(job)
             if not ok then error(filtered) end
             if coroutine.status(job) ~= 'dead' then
-                H.laterGuarded(runStep)
+                H.laterGuarded(runStep, 0.05)
                 return
             end
             if not filtered or not preCurrent() then return end
@@ -8911,9 +8926,9 @@ do
             S.retainedFilterKey = fKey
             S.retainedMetaEpoch = preMetaEpoch
             S.filterLRU:put(lruKey, { result = result, plan = activePlan }, uiCache.metaSensitivityTags(db and db.craftableFilter, col))
-            H.laterGuarded(function() prewarmWidgets(result) end)
+            H.laterGuarded(function() prewarmWidgets(result) end, 0.05)
         end
-        H.laterGuarded(runStep)
+        H.laterGuarded(runStep, 0.05)
     end
 
     function H.makeForegroundHandlers(token)
@@ -9210,7 +9225,7 @@ do
             if myRecSeq ~= S.reconcileSeq then return end
             S.reconcilePending = false
             local itemsOnly = H.applyPendingChanges()
-            if S.latest and H.active() then
+            if S.latest and H.active() and uiCache.hostMatchesTab(S.host, spec.tabKey) then
                 if not itemsOnly and S.latest.hostManaged and S.host then
                     if type(S.host.scheduleRefresh) == 'function' then
                         S.host.scheduleRefresh('provider_reconcile')
@@ -12229,11 +12244,11 @@ do
         H.refreshColumnPopover()
     end
 
-    function H.laterGuarded(fn)
+    function H.laterGuarded(fn, delay)
         later(function()
             if type(fn) ~= 'function' then return end
             fn()
-        end)
+        end, delay)
     end
 
     function H.filtersFromDB(ctx)
@@ -13329,7 +13344,7 @@ do
             if myRecSeq ~= S.reconcileSeq then return end
             S.reconcilePending = false
             local itemsOnly = H.applyPendingChanges()
-            if S.latest and H.active() then
+            if S.latest and H.active() and uiCache.hostMatchesTab(S.host, 'all_items') then
                 if not itemsOnly and S.latest.hostManaged and S.host then
                     if type(S.host.scheduleRefresh) == 'function' then
                         S.host.scheduleRefresh('provider_reconcile')

@@ -516,6 +516,155 @@ do
 	nsF3.Theme.AnimationsDisabled = nil
 	cF3:Update()
 
+	-- 7. Stale-at-login & post-reload unchanged snapshot loop protection
+	do
+		local snapTs75 = now - 75 * 60
+		local staleMeta = { updatedAt = snapTs75, source = 'blizzard' }
+		-- 7a. Stale snapshot already on disk at login -> staleForReload=false, diskStale=true, reason='loaded_already_stale'
+		local stLogin = R.GetSnapshotReloadStatus(staleMeta, now, nil, now, nil)
+		check(stLogin.staleForReload == false and stLogin.diskStale == true
+			and stLogin.ageMinutes == 75 and stLogin.nextExpectedIn == 900
+			and stLogin.reason == 'loaded_already_stale',
+			'stale-at-login snapshot suppresses reload loop (diskStale=true, reason=loaded_already_stale, retry=900s)')
+
+		-- Before retryInterval (14m59s later): still suppressed
+		local stWait = R.GetSnapshotReloadStatus(staleMeta, now + 899, nil, now, nil)
+		check(stWait.staleForReload == false and stWait.diskStale == true
+			and stWait.nextExpectedIn == 1 and stWait.reason == 'loaded_already_stale',
+			'stale-at-login stays suppressed until full 15m retryInterval elapses')
+
+		-- After retryInterval (15m later): re-alerts
+		local stRetry = R.GetSnapshotReloadStatus(staleMeta, now + 900, nil, now, nil)
+		check(stRetry.staleForReload == true and stRetry.diskStale == false
+			and stRetry.nextExpectedIn == 0 and stRetry.reason == 'hourly_snapshot_stale',
+			'stale-at-login re-alerts after 15m retryInterval passes in-session')
+
+		-- Respects ns.snapshotSystem.intervalMin when > 15m
+		nsF3.snapshotSystem = { intervalMin = 20 }
+		local stCustomInt = R.GetSnapshotReloadStatus(staleMeta, now + 1199, nil, now, nil)
+		check(stCustomInt.staleForReload == false and stCustomInt.diskStale == true and stCustomInt.nextExpectedIn == 1,
+			'stale-at-login honors snapshotSystem.intervalMin=20 (1200s)')
+		local stCustomDue = R.GetSnapshotReloadStatus(staleMeta, now + 1200, nil, now, nil)
+		check(stCustomDue.staleForReload == true, 'stale-at-login re-alerts at custom 20m boundary')
+		nsF3.snapshotSystem = nil
+
+		-- 7b. Controller Update() with stale-at-login snapshot: no blue cue, honest diskStale tooltip, plain click does not reload
+		snapMetaVal = { updatedAt = snapTs75, source = 'blizzard' }
+		nsF3._snapshotLoadedAt = now
+		MerchantMasterDB = { ahPrices = { ['Normal-Horde'] = {} } }
+		local reloadHits7 = 0
+		local printed7 = {}
+		_G.ReloadUI = function() reloadHits7 = reloadHits7 + 1 end
+		_G.print = function(msg) printed7[#printed7 + 1] = tostring(msg) end
+		_G.IsShiftKeyDown = function() return false end
+		_G.InCombatLockdown = function() return false end
+		_G.AuctionHouseFrame = nil
+		cF3:Update()
+		check(cF3.state.staleForReload == false and cF3.state.diskStale == true
+			and cF3.state.reloadReason == 'loaded_already_stale' and cF3.state.reloadCue == nil,
+			'controller exposes diskStale=true, staleForReload=false, reloadCue=nil for stale-at-login snapshot')
+		cF3.button:Fire('OnEnter')
+		local tipDisk = table.concat(GameTooltip.lines or {}, '\n')
+		check(tipDisk:find('Snap 75m (stale on disk)', 1, true) ~= nil
+			and tipDisk:find('MerchantMaster Sync App', 1, true) ~= nil
+			and tipDisk:find('Fresh snapshot ready', 1, true) == nil,
+			'diskStale tooltip explains stale disk file & Sync App without misleading Fresh snapshot ready')
+		cF3.button:Fire('OnLeave')
+
+		-- Plain Left-click does NOT reload-loop; Shift-click DOES call TrySafeReload and records _lastSnapshotReload
+		cF3.button:Fire('OnClick')
+		check(reloadHits7 == 0, 'plain Left-click on diskStale button does not trigger ReloadUI loop')
+		_G.IsShiftKeyDown = function() return true end
+		cF3.button:Fire('OnClick')
+		check(reloadHits7 == 1, 'Shift-click on diskStale button still calls ReloadUI')
+		check(type(MerchantMasterDB._lastSnapshotReload) == 'table'
+			and MerchantMasterDB._lastSnapshotReload.at == now
+			and MerchantMasterDB._lastSnapshotReload.econ == 'Normal-Horde'
+			and MerchantMasterDB._lastSnapshotReload.snapAt == snapTs75,
+			'TrySafeReload persists _lastSnapshotReload { at, econ, snapAt } before ReloadUI')
+
+		-- 7c. Post-reload with unchanged snapshot: reason='reload_unchanged', 30m cooldown, one-time chat notice fires once
+		now = now + 5
+		nsF3._snapshotLoadedAt = now
+		R._unchangedReloadNotified = nil
+		printed7 = {}
+		cF3:Update()
+		check(cF3.state.staleForReload == false and cF3.state.diskStale == true
+			and cF3.state.reloadReason == 'reload_unchanged',
+			'post-reload unchanged snapshot sets reloadReason=reload_unchanged and staleForReload=false')
+		check(#printed7 == 1
+			and printed7[1]:find('Reload complete, but SnapshotData.lua on disk is still 75m old', 1, true) ~= nil
+			and printed7[1]:find('MerchantMaster Sync App is running', 1, true) ~= nil,
+			'post-reload unchanged snapshot prints one-time chat notice, got: ' .. tostring(printed7[1]))
+		-- Second Update() must NOT duplicate the notice
+		cF3:Update()
+		check(#printed7 == 1, 'post-reload unchanged chat notice fires strictly once per session')
+
+		-- 30m backoff for reload_unchanged (1800s)
+		local stUnchg15 = R.GetSnapshotReloadStatus(snapMetaVal, now + 900, nil, now, MerchantMasterDB._lastSnapshotReload)
+		check(stUnchg15.staleForReload == false and stUnchg15.diskStale == true
+			and stUnchg15.reason == 'reload_unchanged' and stUnchg15.nextExpectedIn == 900,
+			'reload_unchanged suppresses re-alert for full 30m (1800s)')
+		local stUnchg30 = R.GetSnapshotReloadStatus(snapMetaVal, now + 1800, nil, now, MerchantMasterDB._lastSnapshotReload)
+		check(stUnchg30.staleForReload == true and stUnchg30.diskStale == false,
+			'reload_unchanged re-alerts after 30m (1800s)')
+
+		-- Newer snapshot after reload clears _lastSnapshotReload
+		snapMetaVal = { updatedAt = now - 60, source = 'blizzard' }
+		cF3:Update()
+		check(MerchantMasterDB._lastSnapshotReload == nil and cF3.state.staleForReload == false and cF3.state.diskStale == false,
+			'newer snapshot clears _lastSnapshotReload and restores fresh state')
+
+		-- 7d. Secret intervalMin and secret lastReloadRec fields fall back safely without throwing
+		local secretVals = {}
+		local secretNum = 42
+		local secretEcon = 'Secret-Econ-Token'
+		local origIsSecret = _G.issecretvalue
+		_G.issecretvalue = function(v) return secretVals[v] == true end
+		secretVals[secretNum] = true
+		nsF3.snapshotSystem = { intervalMin = secretNum }
+		local stSecInt = R.GetSnapshotReloadStatus(staleMeta, now, nil, now, nil)
+		check(stSecInt.staleForReload == false and stSecInt.diskStale == true
+			and stSecInt.nextExpectedIn == 900 and stSecInt.reason == 'loaded_already_stale',
+			'secret snapshotSystem.intervalMin safely falls back to 15m (900s), got ' .. tostring(stSecInt.nextExpectedIn))
+		nsF3.snapshotSystem = nil
+
+		secretVals[secretEcon] = true
+		MerchantMasterDB._lastSnapshotReload = { at = now, econ = secretEcon, snapAt = snapTs75 }
+		snapMetaVal = { updatedAt = snapTs75, source = 'blizzard' }
+		nsF3._snapshotLoadedAt = now
+		cF3:Update()
+		check(cF3.state.diskStale == true and cF3.state.reloadReason == 'loaded_already_stale',
+			'secret lastReloadRec.econ safely ignored without throwing or applying reload_unchanged')
+		local stSecRec = R.GetSnapshotReloadStatus(staleMeta, now + 5, nil, now + 5, { at = secretNum, snapAt = secretNum })
+		check(stSecRec.diskStale == true and stSecRec.reason == 'loaded_already_stale' and stSecRec.nextExpectedIn == 900,
+			'secret lastReloadRec.at/snapAt safely ignored without throwing')
+		_G.issecretvalue = origIsSecret
+
+		-- 7e. Fresh manual /mm reload earlier (<65m) does NOT stretch a later offline gap from 15m to 30m
+		local freshReloadRec = { at = snapTs75 + 600, econ = 'Normal-Horde', snapAt = snapTs75 }
+		local stAfterFreshReload = R.GetSnapshotReloadStatus(staleMeta, now, nil, now, freshReloadRec)
+		check(stAfterFreshReload.staleForReload == false and stAfterFreshReload.diskStale == true
+			and stAfterFreshReload.reason == 'loaded_already_stale' and stAfterFreshReload.nextExpectedIn == 900,
+			'fresh reload earlier does not stretch later stale-at-login backoff from 15m to 30m, got ' .. tostring(stAfterFreshReload.reason) .. '/' .. tostring(stAfterFreshReload.nextExpectedIn))
+
+		-- 7f. Controller Update() passes active economy key to ns.GetSnapshotLoadedAt(key)
+		local passedEconKey = nil
+		nsF3.GetSnapshotLoadedAt = function(ek)
+			passedEconKey = ek
+			return now
+		end
+		MerchantMasterDB._lastSnapshotReload = nil
+		nsF3._snapshotLoadedAt = nil
+		cF3:Update()
+		check(passedEconKey == 'Normal-Horde' and cF3.state.diskStale == true and cF3.state.reloadReason == 'loaded_already_stale',
+			'controller Update() passes active economy key to ns.GetSnapshotLoadedAt(key), got ' .. tostring(passedEconKey))
+		nsF3.GetSnapshotLoadedAt = nil
+
+		nsF3._snapshotLoadedAt = nil
+		R._unchangedReloadNotified = nil
+	end
+
 	-- Restore globals
 	now = origNow
 	_G.IsShiftKeyDown = origShift

@@ -1869,16 +1869,34 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			ns.snapshotHeatmapCache = {}
 			snapshotCacheCtl.parsedOrder = {}
 			snapshotCacheCtl.heatmapEconOrder = {}
+			ns._snapshotLoadedAt = nil
+			ns._snapshotLoadedAtByEcon = {}
 		else
 			local _, resolvedKey = findSnapshotRaw(econKey)
-			local targetKey = resolvedKey or econKey
+			local targetKey = resolvedKey or canonicalizeSnapshotEconKey(econKey)
 			ns.snapshotRaw[targetKey] = nil
 			ns.snapshotParsed[targetKey] = nil
 			ns.snapshotHeatmapCache[targetKey] = nil
+			if type(ns._snapshotLoadedAtByEcon) == "table" then
+				ns._snapshotLoadedAtByEcon[targetKey] = nil
+				if econKey ~= targetKey then ns._snapshotLoadedAtByEcon[econKey] = nil end
+				local lowerT = type(targetKey) == "string" and targetKey:lower() or nil
+				if lowerT then
+					for k in pairs(ns._snapshotLoadedAtByEcon) do
+						if type(k) == "string" and k:lower() == lowerT then
+							ns._snapshotLoadedAtByEcon[k] = nil
+						end
+					end
+				end
+			end
 			snapshotCacheCtl.removeOrder(snapshotCacheCtl.parsedOrder, targetKey)
 			snapshotCacheCtl.removeOrder(snapshotCacheCtl.heatmapEconOrder, targetKey)
 		end
 		ns.snapshotCleared = (next(ns.snapshotRaw) == nil)
+		if ns.snapshotCleared then
+			ns._snapshotLoadedAt = nil
+			ns._snapshotLoadedAtByEcon = {}
+		end
 		if ns.InvalidatePriceCache then
 			ns.InvalidatePriceCache({ reason = "snapshot" })
 		end
@@ -1924,6 +1942,12 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 	if tag == "META" then
 		local meta = parseSnapshotMeta(rawData)
 		if not meta then return end
+		local loadTs = (type(_G.time) == "function") and _G.time() or nil
+		if readable(loadTs) and type(loadTs) == "number" and loadTs == loadTs and loadTs > 0 and loadTs < math.huge then
+			ns._snapshotLoadedAt = loadTs
+			ns._snapshotLoadedAtByEcon = ns._snapshotLoadedAtByEcon or {}
+			ns._snapshotLoadedAtByEcon[econKey] = loadTs
+		end
 		if not bucket or bucket.meta ~= nil then
 			bucket = {
 				meta = meta,
@@ -2054,6 +2078,28 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			notifyPriceChange("snapshot", nil)
 		end
 	end
+end
+
+function ns.GetSnapshotLoadedAt(econ)
+	if readable(econ) and type(econ) == "string" and econ ~= "" and type(ns._snapshotLoadedAtByEcon) == "table" then
+		local direct = ns._snapshotLoadedAtByEcon[econ]
+		if readable(direct) and type(direct) == "number" and direct == direct and direct > 0 and direct < math.huge then
+			return direct
+		end
+		local canon = canonicalizeSnapshotEconKey(econ)
+		local byCanon = canon and ns._snapshotLoadedAtByEcon[canon] or nil
+		if readable(byCanon) and type(byCanon) == "number" and byCanon == byCanon and byCanon > 0 and byCanon < math.huge then
+			return byCanon
+		end
+		local lower = econ:lower()
+		for k, v in pairs(ns._snapshotLoadedAtByEcon) do
+			if type(k) == "string" and k:lower() == lower
+				and readable(v) and type(v) == "number" and v == v and v > 0 and v < math.huge then
+				return v
+			end
+		end
+	end
+	return ns._snapshotLoadedAt
 end
 
 _G.MERCHANTMASTER_LOAD_SNAPSHOTS = ns.IngestSnapshotData

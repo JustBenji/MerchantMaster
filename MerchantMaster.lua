@@ -218,11 +218,13 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then
 			app.allItemsProvider.Invalidate(reason, itemIDs)
 		end
-		if app.watchlistProvider and app.watchlistProvider.Invalidate then
-			app.watchlistProvider.Invalidate(reason, itemIDs)
-		end
-		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
-			app.stockPortfolioProvider.Invalidate(reason, itemIDs)
+		if reason ~= "items" then
+			if app.watchlistProvider and app.watchlistProvider.Invalidate then
+				app.watchlistProvider.Invalidate(reason, itemIDs)
+			end
+			if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
+				app.stockPortfolioProvider.Invalidate(reason, itemIDs)
+			end
 		end
 		if app.armoryProvider then
 			if app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
@@ -244,8 +246,10 @@ function app.bindRecipeStatsInvalidation()
 		if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
-		if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
-		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
+		if reason ~= "items" then
+			if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
+			if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
+		end
 		if app.armoryProvider then
 			if app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
 				app.armoryProvider.Invalidate(reason, itemIDs)
@@ -253,7 +257,8 @@ function app.bindRecipeStatsInvalidation()
 				app.armoryProvider.OnWearContextChanged(reason)
 			end
 		end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio")
+		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter")
+			or (reason ~= "items" and (app.activeTab == "watchlist" or app.activeTab == "stock_portfolio"))
 			or (app.activeTab == "armory" and panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs))
 			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
 		if wantsRefresh and app.scheduleRecipeRefresh then app.scheduleRecipeRefresh(reason) end
@@ -5157,6 +5162,9 @@ statusCapsule:SetScript("OnEnter", function(self)
 	if refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload and not app.ui.statusScanning then
 		_G.GameTooltip:AddLine(string.format("Fresh snapshot ready (%sm old)", tostring(refreshCtrl.state.snapAgeMin or "65+")), 0.35, 0.76, 1.0)
 		_G.GameTooltip:AddLine("Left-click to refresh and load the latest hourly snapshot (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
+	elseif refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.diskStale and not refreshCtrl.state.staleForReload and not app.ui.statusScanning then
+		local ageStr = tostring(refreshCtrl.state.snapAgeMin or "65+")
+		_G.GameTooltip:AddLine(string.format("Snapshot on disk is %sm old (no newer file was present at login/reload). Run the MerchantMaster Sync App to fetch a newer snapshot, or Shift-click to reload UI.", ageStr), 0.96, 0.80, 0.42, true)
 	end
 	if app.ui._statusUsingTSM then
 		_G.GameTooltip:AddLine("TSM Light Mode supplies hourly refreshed prices without local snapshot files. 7x24 heatmaps and buyout depth stay off.", 0.60, 0.88, 0.68, true)
@@ -21225,18 +21233,22 @@ end
 
 function app.cancelWarmSuperListCache()
 	app._warmTimerSeq = (app._warmTimerSeq or 0) + 1
+	app._warmSuperPending = nil
 end
 
 function app.cancelWarmVendorCrafterCache()
 	app._warmVCTimerSeq = (app._warmVCTimerSeq or 0) + 1
+	app._warmVCPending = nil
 end
 
 function app.cancelWarmDisenchantCrafterCache()
 	app._warmDCTimerSeq = (app._warmDCTimerSeq or 0) + 1
+	app._warmDCPending = nil
 end
 
 function app.cancelWarmAllItemsCache()
 	app._warmAITimerSeq = (app._warmAITimerSeq or 0) + 1
+	app._warmAIPending = nil
 end
 
 function app._shouldSkipAllItemsWarm()
@@ -21250,13 +21262,17 @@ function app._shouldSkipAllItemsWarm()
 end
 
 function app.warmAllItemsCache(delay)
+	if app._minimized then return end
 	if not (app.allItemsProvider and app.allItemsProvider.WarmInBackground) then return end
 	if panel and panel:IsShown() and app.activeTab == "all_items" then return end
 	if app._shouldSkipAllItemsWarm() then return end
 	local seq = (app._warmAITimerSeq or 0) + 1
 	app._warmAITimerSeq = seq
+	app._warmAIPending = true
 	local function run()
 		if seq ~= app._warmAITimerSeq then return end
+		app._warmAIPending = nil
+		if app._minimized then return end
 		if panel and panel:IsShown() and app.activeTab == "all_items" then return end
 		if not MerchantMasterDB then return end
 		if app._shouldSkipAllItemsWarm() then return end
@@ -21273,6 +21289,7 @@ function app.warmAllItemsCache(delay)
 end
 
 function app.onDisenchantCrafterWarmComplete()
+	if app._minimized then return end
 	if not (app.allItemsProvider and app.allItemsProvider.WarmInBackground) then return end
 	if panel and panel:IsShown() and app.activeTab == "all_items" then return end
 	if app.allItemsProvider.IsWarming and app.allItemsProvider.IsWarming() then return end
@@ -21280,12 +21297,16 @@ function app.onDisenchantCrafterWarmComplete()
 end
 
 function app.warmDisenchantCrafterCache(delay)
+	if app._minimized then return end
 	if not (app.disenchantCrafterProvider and app.disenchantCrafterProvider.WarmInBackground) then return end
 	if panel and panel:IsShown() and app.activeTab == "disenchant_crafter" then return end
 	local seq = (app._warmDCTimerSeq or 0) + 1
 	app._warmDCTimerSeq = seq
+	app._warmDCPending = true
 	local function run()
 		if seq ~= app._warmDCTimerSeq then return end
+		app._warmDCPending = nil
+		if app._minimized then return end
 		if panel and panel:IsShown() and app.activeTab == "disenchant_crafter" then return end
 		if not MerchantMasterDB then return end
 		local started = app.disenchantCrafterProvider.WarmInBackground(app.buildDisenchantCrafterContext())
@@ -21308,6 +21329,7 @@ function app.warmDisenchantCrafterCache(delay)
 end
 
 function app.onVendorCrafterWarmComplete()
+	if app._minimized then return end
 	if app.disenchantCrafterProvider and app.disenchantCrafterProvider.WarmInBackground then
 		if panel and panel:IsShown() and app.activeTab == "disenchant_crafter" then
 			return app.onDisenchantCrafterWarmComplete()
@@ -21320,12 +21342,16 @@ function app.onVendorCrafterWarmComplete()
 end
 
 function app.warmVendorCrafterCache(delay)
+	if app._minimized then return end
 	if not (app.vendorCrafterProvider and app.vendorCrafterProvider.WarmInBackground) then return end
 	if panel and panel:IsShown() and app.activeTab == "vendor_crafter" then return end
 	local seq = (app._warmVCTimerSeq or 0) + 1
 	app._warmVCTimerSeq = seq
+	app._warmVCPending = true
 	local function run()
 		if seq ~= app._warmVCTimerSeq then return end
+		app._warmVCPending = nil
+		if app._minimized then return end
 		if panel and panel:IsShown() and app.activeTab == "vendor_crafter" then return end
 		if not MerchantMasterDB then return end
 		local started = app.vendorCrafterProvider.WarmInBackground(app.buildVendorCrafterContext())
@@ -21348,6 +21374,7 @@ function app.warmVendorCrafterCache(delay)
 end
 
 function app.onSuperListWarmComplete()
+	if app._minimized then return end
 	if not (app.vendorCrafterProvider and app.vendorCrafterProvider.WarmInBackground) then return end
 	if panel and panel:IsShown() and app.activeTab == "vendor_crafter" then return end
 	if app.vendorCrafterProvider.IsWarming and app.vendorCrafterProvider.IsWarming() then return end
@@ -21355,12 +21382,16 @@ function app.onSuperListWarmComplete()
 end
 
 function app.warmSuperListCache(delay)
+	if app._minimized then return end
 	if not (app.superListProvider and app.superListProvider.WarmInBackground) then return end
 	if panel and panel:IsShown() and app.activeTab == "recipes" then return end
 	local seq = (app._warmTimerSeq or 0) + 1
 	app._warmTimerSeq = seq
+	app._warmSuperPending = true
 	local function run()
 		if seq ~= app._warmTimerSeq then return end
+		app._warmSuperPending = nil
+		if app._minimized then return end
 		if panel and panel:IsShown() and app.activeTab == "recipes" then return end
 		if not MerchantMasterDB then return end
 		app.superListProvider.WarmInBackground(app.buildSuperListContext())
@@ -22399,6 +22430,10 @@ local superListContext = {
 	createSortableTable = createSortableTable, applyRowHighlight = applyRowHighlight,
 	rowHeight = ROW_H, getOwnedCounts = ownedCounts,
 	refresh = function() return app.refresh() end,
+	scheduleRefresh = function(reason)
+		if app.scheduleRefresh then return app.scheduleRefresh(reason) end
+		return app.refresh()
+	end,
 	getActiveTab = function() return app.activeTab end,
 	getQuickLookContext = function()
 		local context = {}
@@ -24799,6 +24834,28 @@ local LEGACY_TAB_ROUTES = {
 	console_setup = "console_setup2",
 }
 
+local function isItemInfoRefreshIgnoredTab(tab)
+	if type(tab) ~= "string" then return true end
+	if tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter"
+		or tab == "dashboard" or tab == "realm_market" or tab == "stock_portfolio"
+		or tab == "watchlist" or tab == "armory" or tab == "bags" then
+		return true
+	end
+	return tab:sub(1, 3) == "an_" or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
+end
+
+local function isCooldownIgnoredTab(tab)
+	if type(tab) ~= "string" then return true end
+	if tab == "dashboard" or tab == "stock_portfolio" or tab == "realm_market"
+		or tab == "armory" or tab == "bags" or tab == "watchlist"
+		or tab == "all_items" or tab == "rep" or tab == "crates"
+		or tab == "writs" or tab == "forged" or tab == "deep_analysis" then
+		return true
+	end
+	return tab:sub(1, 3) == "an_" or tab:sub(1, 4) == "calc"
+		or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
+end
+
 local VALID_LEAF_TABS = {
 	an_overview = true, an_ledger = true, an_items = true,
 	an_portfolio = true, an_invest = true, an_writs = true,
@@ -25034,6 +25091,12 @@ function app.setMinimized(minState, skipRefresh)
 			ns.Window.RestorePosition(panel, "main")
 		elseif ns.Window and ns.Window.ClampToScreen then
 			ns.Window.ClampToScreen(panel)
+		end
+		if panel:IsShown() and app._cooldownsDirty and not isCooldownIgnoredTab(app.activeTab) and app.scanPlayerCooldowns then
+			app._cooldownsDirty = nil
+			local tNow = (type(GetTime) == "function") and GetTime() or nil
+			app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
+			app.scanPlayerCooldowns(true)
 		end
 		if not skipRefresh and panel:IsShown() and app.refresh then
 			app.refresh()
@@ -26222,6 +26285,12 @@ function app.setTab(tab)
 	local isAnSubSwitch = (type(prevTab) == "string" and prevTab:sub(1, 3) == "an_")
 		and (type(tab) == "string" and tab:sub(1, 3) == "an_")
 	app._anSubTabSwitch = isAnSubSwitch and true or nil
+	if app._cooldownsDirty and not app._minimized and not isCooldownIgnoredTab(tab) and app.scanPlayerCooldowns then
+		app._cooldownsDirty = nil
+		local tNow = (type(GetTime) == "function") and GetTime() or nil
+		app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
+		app.scanPlayerCooldowns(true)
+	end
 	if app.refresh then app.refresh() end
 	app._anSubTabSwitch = nil
 end
@@ -28046,14 +28115,12 @@ function app.refresh()
 		if panelShown then
 			app.layoutWindow(false)
 			local rReason = app._lastRefreshReason
-			local skipWarm = (rReason == "bags" or rReason == "ownership" or rReason == "provider_reconcile" or rReason == "ah_buy" or rReason == "ah_closed")
+			local skipWarm = (rReason == "bags" or rReason == "ownership" or rReason == "provider_reconcile" or rReason == "ah_buy" or rReason == "ah_closed" or rReason == "items")
 			if not app._minimized and not skipWarm then
 				local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
 				local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
 				if app.activeTab ~= "recipes" and app.superListProvider then
-					if superWarming and app.superListProvider.WarmInBackground then
-						app.superListProvider.WarmInBackground(app.buildSuperListContext())
-					elseif app.warmSuperListCache and not superWarm then
+					if not superWarming and not superWarm and not app._warmSuperPending and app.warmSuperListCache then
 						app.warmSuperListCache(0.05)
 					end
 				end
@@ -28062,9 +28129,7 @@ function app.refresh()
 					and superWarm and not superWarming then
 					local vcWarming = app.vendorCrafterProvider.IsWarming and app.vendorCrafterProvider.IsWarming()
 					local vcWarm = app.vendorCrafterProvider.HasWarmData and app.vendorCrafterProvider.HasWarmData()
-					if vcWarming and app.vendorCrafterProvider.WarmInBackground then
-						app.vendorCrafterProvider.WarmInBackground(app.buildVendorCrafterContext())
-					elseif app.warmVendorCrafterCache and not vcWarm then
+					if not vcWarming and not vcWarm and not app._warmVCPending and app.warmVendorCrafterCache then
 						app.warmVendorCrafterCache(0.05)
 					end
 				end
@@ -28076,9 +28141,7 @@ function app.refresh()
 					and superWarm and not superWarming and vcDone then
 					local dcWarming = app.disenchantCrafterProvider.IsWarming and app.disenchantCrafterProvider.IsWarming()
 					local dcWarm = app.disenchantCrafterProvider.HasWarmData and app.disenchantCrafterProvider.HasWarmData()
-					if dcWarming and app.disenchantCrafterProvider.WarmInBackground then
-						app.disenchantCrafterProvider.WarmInBackground(app.buildDisenchantCrafterContext())
-					elseif app.warmDisenchantCrafterCache and not dcWarm then
+					if not dcWarming and not dcWarm and not app._warmDCPending and app.warmDisenchantCrafterCache then
 						app.warmDisenchantCrafterCache(0.05)
 					end
 				end
@@ -28088,12 +28151,7 @@ function app.refresh()
 				if app.activeTab ~= "all_items" and app.allItemsProvider and vcDone and dcDone and not app._shouldSkipAllItemsWarm() then
 					local aiWarming = app.allItemsProvider.IsWarming and app.allItemsProvider.IsWarming()
 					local aiWarm = app.allItemsProvider.HasWarmData and app.allItemsProvider.HasWarmData()
-					if aiWarming and app.allItemsProvider.WarmInBackground then
-						ns._allItemsBackgroundWarming = true
-						local okW, errW = pcall(app.allItemsProvider.WarmInBackground, app.buildAllItemsContext())
-						ns._allItemsBackgroundWarming = nil
-						if not okW then error(errW, 0) end
-					elseif app.warmAllItemsCache and not aiWarm then
+					if not aiWarming and not aiWarm and not app._warmAIPending and app.warmAllItemsCache then
 						app.warmAllItemsCache(0.05)
 					end
 				end
@@ -28194,7 +28252,7 @@ function getCooldownCatalog()
 	return cooldownRecipes, cooldownBySpell
 end
 
-function app.scanPlayerCooldowns()
+function app.scanPlayerCooldowns(skipRefresh)
 	local list = getCooldownCatalog()
 	local sig = app._lastCooldownSig
 	if not sig then
@@ -28252,7 +28310,7 @@ function app.scanPlayerCooldowns()
 				app.allItemsProvider.Invalidate("cooldown", changedSpells)
 			end
 		end
-		if panel:IsShown() and app.refresh then app.refresh() end
+		if not skipRefresh and panel:IsShown() and app.refresh then app.refresh() end
 	end
 	return changed
 end
@@ -28269,7 +28327,16 @@ panel:HookScript("OnShow", function()
 		end
 	end
 	if app.refreshSkinLayout then app.refreshSkinLayout() end
-	if not app._minimized and app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
+	if not app._minimized and app.scanPlayerCooldowns then
+		if isCooldownIgnoredTab(app.activeTab) then
+			app._cooldownsDirty = true
+		elseif app._cooldownsDirty or not app._lastCooldownSig then
+			app._cooldownsDirty = nil
+			local tNow = (type(GetTime) == "function") and GetTime() or nil
+			app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
+			app.scanPlayerCooldowns(true)
+		end
+	end
 	app.refresh()
 	if app.layoutWindow then app.layoutWindow() end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
@@ -28947,7 +29014,8 @@ end
 
 function scheduleRefresh(reason)
 	if reason == "items" and (
-		(app.activeTab == "recipes" and app.superListProvider)
+		isItemInfoRefreshIgnoredTab(app.activeTab)
+		or (app.activeTab == "recipes" and app.superListProvider)
 		or (app.activeTab == "vendor_crafter" and app.vendorCrafterProvider)
 		or (app.activeTab == "disenchant_crafter" and app.disenchantCrafterProvider)
 		or (app.activeTab == "all_items" and app.allItemsProvider)
@@ -29038,7 +29106,7 @@ if ns.RegisterPriceChangeListener then
 						if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 							app.stockPortfolioProvider.Invalidate(reason, itemIDs)
 						end
-						scheduleRefresh("items")
+						scheduleRefresh("prices")
 					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
 						and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown())) then
 						local curID = app._deepAnalysisTarget and app._deepAnalysisTarget.itemID
@@ -29169,23 +29237,44 @@ function app.ensureSnapshotFreshnessWatcher()
 	return nil, false
 end
 
-local function scheduleItemInfoRefresh()
-	if not panel:IsShown() then return end
+local function scheduleItemInfoRefresh(vendorChanged, items, vendorAlreadyWiped)
+	if not panel:IsShown() or app._minimized or isItemInfoRefreshIgnoredTab(app.activeTab) then return end
+	if vendorChanged and not vendorAlreadyWiped then
+		app._itemInfoPendingVendorChanged = true
+	end
+	if type(items) == "table" then
+		local pend = app._itemInfoPendingIDs or {}
+		for key, value in pairs(items) do
+			local id = type(value) == "number" and value or (value and key)
+			if type(id) == "number" and id > 0 then pend[id] = true end
+		end
+		app._itemInfoPendingIDs = pend
+	end
 	app.itemInfoRefreshSeq = (app.itemInfoRefreshSeq or 0) + 1
 	local seq = app.itemInfoRefreshSeq
 	C_Timer.After(0.50, function()
-		if app.itemInfoRefreshSeq == seq and panel:IsShown() then
-			if app.activeTab == "recipes" or app.activeTab == "all_items" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "armory" then return end
-			if app.uiPriceBank and app.uiPriceBank.itemNames then
-				wipe(app.uiPriceBank.itemNames)
+		if app.itemInfoRefreshSeq == seq and panel:IsShown() and not app._minimized then
+			local vChg = app._itemInfoPendingVendorChanged == true
+			local pendIDs = app._itemInfoPendingIDs
+			app._itemInfoPendingVendorChanged = nil
+			app._itemInfoPendingIDs = nil
+			if isItemInfoRefreshIgnoredTab(app.activeTab) then return end
+			if app.uiPriceBank and app.uiPriceBank.itemNames and type(pendIDs) == "table" then
+				for id in pairs(pendIDs) do
+					app.uiPriceBank.itemNames[id] = nil
+				end
 			end
-			if app.uiPriceBank and app.uiPriceBank.vendorSell then
-				wipe(app.uiPriceBank.vendorSell)
+			if vChg then
+				if app.uiPriceBank and app.uiPriceBank.vendorSell then
+					wipe(app.uiPriceBank.vendorSell)
+				end
+				if ns.MP and ns.MP.InvalidateSolveCache then
+					ns.MP.InvalidateSolveCache()
+				end
 			end
-			if ns.MP and ns.MP.InvalidateSolveCache then
-				ns.MP.InvalidateSolveCache()
-			end
+			app._lastRefreshReason = "items"
 			app.refresh()
+			app._lastRefreshReason = nil
 		end
 	end)
 end
@@ -30297,6 +30386,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if app.ui and app.ui._updateTopTaskListBadge then
 			app.ui._updateTopTaskListBadge()
 		end
+		local loginWallTs = (type(_G.time) == "function") and _G.time() or nil
+		if type(loginWallTs) == "number" and loginWallTs == loginWallTs and loginWallTs > 0 and loginWallTs < math.huge then
+			ns._sessionLoadedAt = loginWallTs
+		end
 		if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 		if ns.EnsureSnapshotsLoaded and type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedAlwaysOnTop == true then
 			ns.EnsureSnapshotsLoaded()
@@ -30415,12 +30508,18 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				if vendorChanged then app.loadedItemVendorChanged = true end
 				if not app.loadedItemBatchPending then
 					app.loadedItemBatchPending = true
-					C_Timer.After(1, function()
+					C_Timer.After(2.0, function()
 						local items = app.loadedItemBatch
-						local vChanged = app.loadedItemVendorChanged
+						local vChanged = app.loadedItemVendorChanged == true
 						app.loadedItemBatch = {}
 						app.loadedItemBatchPending = nil
 						app.loadedItemVendorChanged = nil
+						if type(items) ~= "table" or next(items) == nil then return end
+						if app.uiPriceBank and app.uiPriceBank.itemNames then
+							for id in pairs(items) do
+								app.uiPriceBank.itemNames[id] = nil
+							end
+						end
 						if vChanged then
 							if app.uiPriceBank and app.uiPriceBank.vendorSell then
 								wipe(app.uiPriceBank.vendorSell)
@@ -30430,8 +30529,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 							end
 						end
 						app.invalidateRecipeStats("items", items)
-						if panel:IsShown() and app.activeTab ~= "recipes" and app.activeTab ~= "all_items" and app.activeTab ~= "vendor_crafter" and app.activeTab ~= "disenchant_crafter" then
-							scheduleItemInfoRefresh()
+						if panel:IsShown() and not app._minimized and not isItemInfoRefreshIgnoredTab(app.activeTab) then
+							scheduleItemInfoRefresh(vChanged, items, true)
 						elseif app.ui.shopModal and app.ui.shopModal:IsShown() then
 							app.refreshUnifiedShoppingDisplay()
 						end
@@ -30812,13 +30911,50 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 	elseif event == "SPELL_UPDATE_COOLDOWN" then
 		if not app._minimized and panel:IsShown() and app.scanPlayerCooldowns then
-			app._cdScanSeq = (app._cdScanSeq or 0) + 1
-			local seq = app._cdScanSeq
-			C_Timer.After(0.25, function()
-				if app._cdScanSeq == seq and not app._minimized and panel:IsShown() then
-					app.scanPlayerCooldowns()
+			if isCooldownIgnoredTab(app.activeTab) then
+				app._cooldownsDirty = true
+			else
+				local function scheduleCooldownTrailingFlush()
+					if app._cooldownFlushPending then return end
+					app._cooldownFlushPending = true
+					C_Timer.After(2.0, function()
+						app._cooldownFlushPending = nil
+						if app._cooldownsDirty and not app._minimized and panel:IsShown() and not isCooldownIgnoredTab(app.activeTab) and app.scanPlayerCooldowns then
+							local tFlush = (type(GetTime) == "function") and GetTime() or nil
+							app._cooldownsDirty = nil
+							app._lastCooldownScanAt = (type(tFlush) == "number" and tFlush > 0) and tFlush or nil
+							app.scanPlayerCooldowns()
+						end
+					end)
 				end
-			end)
+				local nowT = (type(GetTime) == "function") and GetTime() or nil
+				if type(nowT) == "number" and nowT > 0 and type(app._lastCooldownScanAt) == "number" and (nowT - app._lastCooldownScanAt) < 2.0 then
+					app._cooldownsDirty = true
+					scheduleCooldownTrailingFlush()
+				else
+					app._cdScanSeq = (app._cdScanSeq or 0) + 1
+					local seq = app._cdScanSeq
+					C_Timer.After(0.25, function()
+						if app._cdScanSeq == seq and not app._minimized and panel:IsShown() then
+							if isCooldownIgnoredTab(app.activeTab) then
+								app._cooldownsDirty = true
+							else
+								local tNow = (type(GetTime) == "function") and GetTime() or nil
+								if type(tNow) == "number" and tNow > 0 and type(app._lastCooldownScanAt) == "number" and (tNow - app._lastCooldownScanAt) < 2.0 then
+									app._cooldownsDirty = true
+									scheduleCooldownTrailingFlush()
+								else
+									app._cooldownsDirty = nil
+									app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
+									app.scanPlayerCooldowns()
+								end
+							end
+						end
+					end)
+				end
+			end
+		elseif app.scanPlayerCooldowns then
+			app._cooldownsDirty = true
 		end
 	elseif event == "UNIT_SPELLCAST_SENT" then
 		if _G.issecretvalue and (_G.issecretvalue(arg1) or _G.issecretvalue(arg2) or _G.issecretvalue(arg3) or _G.issecretvalue(arg4)) then return end

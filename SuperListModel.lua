@@ -9,6 +9,49 @@ end
 local function numeric(v)
     return readable(v) and type(v)=="number" and v==v and v~=math.huge and v~=-math.huge
 end
+local function makeBgAwareDefer(context, state)
+    if context.defer == false then return nil end
+    if context.defer then
+        local customDefer = context.defer
+        return function(fn, overrideDelay)
+            local delay = overrideDelay
+            if delay == nil then
+                delay = state.background and 0.05 or 0
+            end
+            return customDefer(fn, delay)
+        end
+    end
+    if C_Timer and C_Timer.After then
+        return function(fn, overrideDelay)
+            local delay = overrideDelay
+            if delay == nil then
+                delay = state.background and 0.05 or 0
+            end
+            C_Timer.After(delay, fn)
+        end
+    end
+    return nil
+end
+local function deferStepForCombat(state, context, defer, step)
+    if state.background and defer and (not context.defer or context._timerDefer)
+        and C_Timer and C_Timer.After
+        and _G.InCombatLockdown and _G.InCombatLockdown() then
+        local nowT = (GetTime and GetTime()) or 0
+        if state._combatDeferAt == nowT then
+            state._combatDeferHits = (state._combatDeferHits or 0) + 1
+        else
+            state._combatDeferAt = nowT
+            state._combatDeferHits = 1
+        end
+        if state._combatDeferHits <= 2 then
+            defer(step, 0.5)
+            return true
+        end
+    else
+        state._combatDeferAt, state._combatDeferHits = nil, nil
+    end
+    return false
+end
 local function resolveEconKey(context)
     if type(context) == "string" and readable(context) and context ~= "" and context ~= "auto" then
         return context
@@ -364,12 +407,12 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
         end
     end
     state.cancel=cancel
-    local defer=context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0,fn) end)
+    local defer=makeBgAwareDefer(context,state)
     local stats=ns.RecipeStats
     local function runBatch(started)
         local count=0
-        local maxBatch=state.background and 16 or 20
-        local budgetMS=state.background and 1.2 or 1.8
+        local maxBatch=state.background and 8 or 20
+        local budgetMS=state.background and 0.8 or 1.8
         repeat
             if state.index>#state.order then break end
             local entry=catalog[state.order[state.index]]
@@ -387,8 +430,9 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
     local stepping,stepAgain=false,false
     local function runStep()
         if not current() then return end
+        if deferStepForCombat(state,context,defer,step) then return end
         if not state.warmed then
-            local warmSlice=state.background and 1.2 or 1.8
+            local warmSlice=state.background and 0.8 or 1.8
             if defer then
                 if ns.RecipeStats.WarmStep and ns.RecipeStats.WarmStep(context,warmSlice) then
                     if not current() then return end
@@ -2405,10 +2449,7 @@ do
         end
         state.cancel = cancel
 
-        local defer = nil
-        if context.defer ~= false then
-            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
-        end
+        local defer = makeBgAwareDefer(context, state)
         local stats = ns.RecipeStats
         local total = #catalog
         state.total = total
@@ -2419,6 +2460,7 @@ do
 
         local function runStep()
             if not isCurrent() then return end
+            if deferStepForCombat(state, context, defer, step) then return end
             if state.tier1Authoritative and not state.tier1Notified and state.onTierReady and state.index > state.tier1Target then
                 state.tier1Notified = true
                 state.onTierReady(state.rows, state.scanned, total)
@@ -2426,8 +2468,8 @@ do
             end
             if state.index <= total then
                 local started = clockMS()
-                local maxBatch = state.background and 16 or C.MAX_BATCH
-                local budgetMS = state.background and 1.2 or C.BUDGET_MS
+                local maxBatch = state.background and 8 or C.MAX_BATCH
+                local budgetMS = state.background and 0.8 or C.BUDGET_MS
                 if stats and stats.BeginBatch then
                     batchOpen = true
                     stats.BeginBatch(context)
@@ -4625,11 +4667,9 @@ do
 
     function AI.Start(context, onProgress, onComplete, resumeState, onTierReady)
         context = context or {}
-        local defer = nil
-        if context.defer ~= false then
-            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
-        end
-        local asyncArmory = (defer ~= nil) and AI.NeedsArmoryLoad(context)
+        local hasAsyncDefer = (context.defer ~= false)
+            and (context.defer ~= nil or (C_Timer and C_Timer.After ~= nil))
+        local asyncArmory = hasAsyncDefer and AI.NeedsArmoryLoad(context)
         local catalog = nil
         if not asyncArmory then
             catalog = AI.GetCatalog(context)
@@ -4678,11 +4718,12 @@ do
             end
         end
         state.cancel = cancel
+        local defer = makeBgAwareDefer(context, state)
 
         local function runBatch(started)
             local count = 0
-            local maxBatch = state.background and 40 or 60
-            local budgetMS = state.background and 1.2 or 1.8
+            local maxBatch = state.background and 8 or 60
+            local budgetMS = state.background and 0.8 or 1.8
             local cat = state.catalog
             repeat
                 if state.index > #state.order then break end
@@ -4702,8 +4743,9 @@ do
         local stepping, stepAgain = false, false
         local function runStep()
             if not current() then return end
+            if deferStepForCombat(state, context, defer, step) then return end
             if state.armoryPending then
-                local budgetMS = state.background and 1.2 or 1.8
+                local budgetMS = state.background and 0.8 or 1.8
                 local done, pct = true, 1
                 if ns.ArmoryData and type(ns.ArmoryData.EnsureLoadedStep) == "function" then
                     local okStep, d, p = pcall(ns.ArmoryData.EnsureLoadedStep, budgetMS)
@@ -5625,10 +5667,7 @@ do
         end
         state.cancel = cancel
 
-        local defer = nil
-        if context.defer ~= false then
-            defer = context.defer or (C_Timer and C_Timer.After and function(fn) C_Timer.After(0, fn) end)
-        end
+        local defer = makeBgAwareDefer(context, state)
         local stats = ns.RecipeStats
         local total = #catalog
         state.total = total
@@ -5639,6 +5678,7 @@ do
 
         local function runStep()
             if not isCurrent() then return end
+            if deferStepForCombat(state, context, defer, step) then return end
             if state.tier1Authoritative and not state.tier1Notified and state.onTierReady and state.index > state.tier1Target then
                 state.tier1Notified = true
                 state.onTierReady(state.rows, state.scanned, total)
@@ -5646,8 +5686,8 @@ do
             end
             if state.index <= total then
                 local started = clockMS()
-                local maxBatch = state.background and 16 or C.MAX_BATCH
-                local budgetMS = state.background and 1.2 or C.BUDGET_MS
+                local maxBatch = state.background and 8 or C.MAX_BATCH
+                local budgetMS = state.background and 0.8 or C.BUDGET_MS
                 if stats and stats.BeginBatch then
                     batchOpen = true
                     stats.BeginBatch(context)

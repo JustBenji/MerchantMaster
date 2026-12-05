@@ -42,6 +42,10 @@ local origTsmSynced = ns.tsmSyncedEconomies
 local origSnapRaw = ns.snapshotRaw
 local origSnapParsed = ns.snapshotParsed
 local origSnapHeat = ns.snapshotHeatmapCache
+local origSnapLoadedAt = ns._snapshotLoadedAt
+local origSnapLoadedByEcon = ns._snapshotLoadedAtByEcon
+local origSessLoadedAt = ns._sessionLoadedAt
+local origLastSnapReload = db._lastSnapshotReload
 local origPreferFn = ns.Pricing and ns.Pricing.ShouldPreferSnapshotOverTSM
 
 local nowTs = 1795400000
@@ -54,10 +58,15 @@ local function resetState(legacyOn)
 	db.lastRefreshAt = nil
 	db.tsmLastUpdate = nil
 	db.ahPrices = {}
+	db._lastSnapshotReload = nil
 	ns.tsmSyncedEconomies = {}
 	ns.snapshotRaw = {}
 	ns.snapshotParsed = {}
 	ns.snapshotHeatmapCache = {}
+	ns._snapshotLoadedAt = nil
+	ns._snapshotLoadedAtByEcon = {}
+	ns._sessionLoadedAt = nil
+	if ns.AHRefresh then ns.AHRefresh._unchangedReloadNotified = nil end
 	if ns.Pricing then ns.Pricing.ShouldPreferSnapshotOverTSM = origPreferFn end
 	ns.InvalidateEconomyDetectCache()
 	ns.InvalidatePriceCache()
@@ -339,9 +348,11 @@ do
 	local refresh = ui.winChrome and ui.winChrome.ahRefresh
 	check(ui.ahRefresh == refresh, "app.ui.ahRefresh aliases winChrome.ahRefresh")
 
-	-- 6a. 66m Blizzard snapshot -> staleForReload=true, blue dot, blue gradient highlight, plain Left-click cue
+	-- 6a. 66m Blizzard snapshot (loaded fresh at 10m, aged in-session to 66m) -> staleForReload=true, blue dot, blue gradient highlight, plain Left-click cue
 	local snapTs = nowTs - 66 * 60
 	loadMeta("Normal-Horde", snapTs, "blizzard", 3661, 1240, 30)
+	ns._snapshotLoadedAt = snapTs + 600
+	ns._snapshotLoadedAtByEcon = { ["Normal-Horde"] = snapTs + 600 }
 	-- Base32: 4s8 = 5000c, a = 10
 	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Horde", "2589:4s8,4s8,4s8,a,a,0;")
 	app.panel:Show()
@@ -425,7 +436,11 @@ do
 	if ns.MinimizedBar and ns.MinimizedBar.Ensure then
 		db.ahPrices["Normal-Horde"] = {}
 		db.lastRefreshAt = nil
-		loadMeta("Normal-Horde", nowTs - 66 * 60, "blizzard", 3661, 1240, 30)
+		db._lastSnapshotReload = nil
+		local mbSnapTs = nowTs - 66 * 60
+		loadMeta("Normal-Horde", mbSnapTs, "blizzard", 3661, 1240, 30)
+		ns._snapshotLoadedAt = mbSnapTs + 600
+		ns._snapshotLoadedAtByEcon = { ["Normal-Horde"] = mbSnapTs + 600 }
 		app.refresh()
 		local mbSt = ns.MinimizedBar.Ensure(app.panel, app)
 		if mbSt and mbSt.root and mbSt.root.Show then mbSt.root:Show() end
@@ -484,6 +499,94 @@ do
 		"60s watcher tick automatically lights up staleForReload when snapshot ages past 65m while panel shown")
 	nowTs = nowTs - 60 * 60
 
+	-- 6e. Stale-at-login & unchanged post-reload loop protection (Pricing + MerchantMaster + UI_AHRefresh)
+	do
+		resetState(false)
+		local diskTs = nowTs - 75 * 60
+		loadMeta("Normal-Horde", diskTs, "blizzard", 3661, 1240, 30)
+		check(type(ns.GetSnapshotLoadedAt) == "function" and ns.GetSnapshotLoadedAt() == nowTs,
+			"IngestSnapshotData META records ns._snapshotLoadedAt == nowTs via ns.GetSnapshotLoadedAt()")
+		app.panel:Show()
+		app.refresh()
+		check(refresh.state.staleForReload == false and refresh.state.diskStale == true
+			and refresh.state.reloadReason == "loaded_already_stale",
+			"75m snapshot already stale at login sets diskStale=true and staleForReload=false")
+		check(ui.statusReloadGrad ~= nil and not ui.statusReloadGrad:IsShown(),
+			"Stale-at-login snapshot must NOT show blue Fresh snapshot ready gradient")
+		check(ui.statusSyncFs:GetText() == "Snap 1h",
+			"Stale-at-login status capsule keeps honest 'Snap 1h' text, got " .. tostring(ui.statusSyncFs:GetText()))
+		GameTooltip:Hide()
+		ui.statusCapsule:GetScript("OnEnter")(ui.statusCapsule)
+		check(tooltipHas("Snapshot on disk is 75m old (no newer file was present at login/reload). Run the MerchantMaster Sync App to fetch a newer snapshot, or Shift-click to reload UI.")
+			and not tooltipHas("Fresh snapshot ready"),
+			"Stale-at-login statusCapsule tooltip explains disk staleness and Sync App honestly")
+		ui.statusCapsule:GetScript("OnLeave")(ui.statusCapsule)
+
+		local hits6e, msgs6e = 0, {}
+		local origPrint6e = _G.print
+		_G.print = function(m) msgs6e[#msgs6e + 1] = tostring(m) end
+		_G.ReloadUI = function() hits6e = hits6e + 1 end
+		_G.InCombatLockdown = function() return false end
+		_G.IsShiftKeyDown = function() return false end
+		ui.statusCapsule:GetScript("OnMouseUp")(ui.statusCapsule, "LeftButton")
+		check(hits6e == 0, "Plain Left-click on stale-at-login statusCapsule does not trigger ReloadUI loop")
+
+		_G.IsShiftKeyDown = function() return true end
+		ui.statusCapsule:GetScript("OnMouseUp")(ui.statusCapsule, "LeftButton")
+		check(hits6e == 1 and type(db._lastSnapshotReload) == "table" and db._lastSnapshotReload.snapAt == diskTs,
+			"Shift-click on stale-at-login statusCapsule triggers TrySafeReload and records _lastSnapshotReload")
+
+		-- Simulate post-reload 5s later with unchanged SnapshotData.lua on disk
+		local savedNow6e = nowTs
+		nowTs = nowTs + 5
+		if ns.AHRefresh then ns.AHRefresh._unchangedReloadNotified = nil end
+		loadMeta("Normal-Horde", diskTs, "blizzard", 3661, 1240, 30)
+		msgs6e = {}
+		app.refresh()
+		check(refresh.state.staleForReload == false and refresh.state.diskStale == true
+			and refresh.state.reloadReason == "reload_unchanged",
+			"Post-reload unchanged snapshot sets reloadReason='reload_unchanged' and staleForReload=false")
+		check(ui.statusReloadGrad ~= nil and not ui.statusReloadGrad:IsShown(),
+			"Post-reload unchanged snapshot keeps blue gradient hidden")
+		check(#msgs6e == 1 and msgs6e[1]:find("Reload complete, but SnapshotData.lua on disk is still 75m old", 1, true) ~= nil,
+			"Post-reload unchanged snapshot fires one-time chat notice, got: " .. tostring(msgs6e[1]))
+		app.refresh()
+		check(#msgs6e == 1, "Post-reload unchanged chat notice fires only once per session")
+
+		-- Per-economy ns.GetSnapshotLoadedAt(econ) isolates load timestamps across economies
+		local tFirstEcon = nowTs
+		loadMeta("Normal-Horde", diskTs, "blizzard", 3661, 1240, 30)
+		nowTs = nowTs + 120
+		local tSecondEcon = nowTs
+		loadMeta("PvP-Alliance", diskTs, "blizzard", 1200, 300, 30)
+		check(ns.GetSnapshotLoadedAt("Normal-Horde") == tFirstEcon
+			and ns.GetSnapshotLoadedAt("normal-horde") == tFirstEcon
+			and ns.GetSnapshotLoadedAt("PvP-Alliance") == tSecondEcon,
+			"Per-economy GetSnapshotLoadedAt(econ) preserves Normal-Horde load time when PvP-Alliance ingests later")
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "PvP-Alliance", "")
+		check(ns.GetSnapshotLoadedAt("Normal-Horde") == tFirstEcon
+			and (ns._snapshotLoadedAtByEcon and ns._snapshotLoadedAtByEcon["PvP-Alliance"] == nil),
+			"Per-economy CLEARED removes only the cleared economy's loadedAt entry")
+
+		-- Fresh manual reload earlier (<65m) does not stretch a later stale-at-login gap to 30m
+		local freshSnapTs = savedNow6e - 75 * 60
+		nowTs = savedNow6e
+		db._lastSnapshotReload = { at = freshSnapTs + 600, econ = "Normal-Horde", snapAt = freshSnapTs }
+		loadMeta("Normal-Horde", freshSnapTs, "blizzard", 3661, 1240, 30)
+		app.refresh()
+		check(refresh.state.staleForReload == false and refresh.state.diskStale == true
+			and refresh.state.reloadReason == "loaded_already_stale",
+			"Fresh manual reload earlier stays loaded_already_stale (15m) instead of reload_unchanged (30m)")
+
+		-- Global CLEARED resets ns.GetSnapshotLoadedAt() and per-econ table to nil/empty
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "_global", "")
+		check(ns.GetSnapshotLoadedAt() == nil and ns.GetSnapshotLoadedAt("Normal-Horde") == nil,
+			"Global CLEARED resets both global and per-economy GetSnapshotLoadedAt to nil")
+
+		nowTs = savedNow6e
+		_G.print = origPrint6e
+	end
+
 	if ns.AHRefresh and ns.AHRefresh.StopWatcher then ns.AHRefresh.StopWatcher() end
 	app._snapshotWatcherTicker = origWatcher
 	_G.C_Timer = origTimer
@@ -501,7 +604,10 @@ do
 	Theme.SetMode("dark", true)
 	app.panel:Show()
 	app.setTab("dashboard")
-	loadMeta("Normal-Horde", nowTs - 70 * 60, "blizzard", 3661, 1240, 30)
+	local snapTs7 = nowTs - 70 * 60
+	loadMeta("Normal-Horde", snapTs7, "blizzard", 3661, 1240, 30)
+	ns._snapshotLoadedAt = snapTs7 + 600
+	ns._snapshotLoadedAtByEcon = { ["Normal-Horde"] = snapTs7 + 600 }
 	app.refresh()
 
 	-- 7a. statusReloadGrad anchors to statusVDiv (never nil _G.statusVDiv) when not compactEcon
@@ -583,6 +689,11 @@ ns.tsmSyncedEconomies = origTsmSynced
 ns.snapshotRaw = origSnapRaw
 ns.snapshotParsed = origSnapParsed
 ns.snapshotHeatmapCache = origSnapHeat
+ns._snapshotLoadedAt = origSnapLoadedAt
+ns._snapshotLoadedAtByEcon = origSnapLoadedByEcon
+ns._sessionLoadedAt = origSessLoadedAt
+db._lastSnapshotReload = origLastSnapReload
+if ns.AHRefresh then ns.AHRefresh._unchangedReloadNotified = nil end
 if ns.Pricing then ns.Pricing.ShouldPreferSnapshotOverTSM = origPreferFn end
 ns.InvalidateEconomyDetectCache()
 ns.InvalidatePriceCache()

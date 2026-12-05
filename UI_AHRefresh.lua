@@ -141,6 +141,14 @@ local function fmtTimestamp(ts)
     end
     return tostring(ts)
 end
+local function fmtHourMin(ts)
+    if not valid(ts) then return '??:??' end
+    if type(date) == 'function' then
+        local ok, str = pcall(date, '%H:%M', ts)
+        if ok and type(str) == 'string' then return str end
+    end
+    return tostring(ts)
+end
 -- A live browse scan or a deep order-book lot scan is running right now.
 -- knownActive / knownText: browse-scan state the caller already read (skips the API round trip).
 local function scanStatus(knownActive, knownText)
@@ -220,7 +228,7 @@ function Refresh.GetSnapshotFreshness(meta, now, manualAt)
         text = string.format('%s %dm', tag, mins),
     }
 end
-function Refresh.GetSnapshotReloadStatus(snapMeta, now, manualScanAt)
+function Refresh.GetSnapshotReloadStatus(snapMeta, now, manualScanAt, sessionLoadedAt, lastReloadRec)
     if now == nil and type(time) == 'function' then
         now = time()
     end
@@ -228,6 +236,7 @@ function Refresh.GetSnapshotReloadStatus(snapMeta, now, manualScanAt)
     if not valid(stamp) or not valid(now) or stamp > now then
         return {
             staleForReload = false,
+            diskStale = false,
             ageMinutes = 0,
             nextExpectedIn = 0,
             reason = valid(stamp) and 'invalid_timestamp' or 'no_snapshot',
@@ -240,14 +249,43 @@ function Refresh.GetSnapshotReloadStatus(snapMeta, now, manualScanAt)
     if hasManual and manualScanAt >= stamp then
         return {
             staleForReload = false,
+            diskStale = false,
             ageMinutes = ageMinutes,
             nextExpectedIn = nextExpectedIn,
             reason = 'manual_scan_newer',
         }
     end
     if age >= HOURLY_RELOAD_THRESHOLD then
+        local recOk = safe(lastReloadRec) and type(lastReloadRec) == 'table'
+        local recSnapAt = recOk and safe(lastReloadRec.snapAt) and tonumber(lastReloadRec.snapAt) or nil
+        local recAt = recOk and safe(lastReloadRec.at) and tonumber(lastReloadRec.at) or nil
+        local sameSnapAfterReload = valid(recSnapAt) and recSnapAt == stamp
+            and valid(recAt) and recAt <= now
+            and recAt >= stamp + HOURLY_RELOAD_THRESHOLD
+        local rawIntervalField = safe(ns.snapshotSystem) and type(ns.snapshotSystem) == 'table'
+            and ns.snapshotSystem.intervalMin or nil
+        local rawInterval = safe(rawIntervalField) and tonumber(rawIntervalField) or nil
+        local intervalMin = (rawInterval and rawInterval == rawInterval and rawInterval > 0 and rawInterval < math.huge)
+            and rawInterval or 15
+        local retryInterval = math.max(900, math.floor(intervalMin * 60))
+        if sameSnapAfterReload then
+            retryInterval = math.max(retryInterval, 1800)
+        end
+        if valid(sessionLoadedAt) and sessionLoadedAt >= stamp + HOURLY_RELOAD_THRESHOLD then
+            local sinceSession = math.max(0, now - sessionLoadedAt)
+            if sinceSession < retryInterval then
+                return {
+                    staleForReload = false,
+                    diskStale = true,
+                    ageMinutes = ageMinutes,
+                    nextExpectedIn = math.max(0, math.floor(retryInterval - sinceSession)),
+                    reason = sameSnapAfterReload and 'reload_unchanged' or 'loaded_already_stale',
+                }
+            end
+        end
         return {
             staleForReload = true,
+            diskStale = false,
             ageMinutes = ageMinutes,
             nextExpectedIn = 0,
             reason = 'hourly_snapshot_stale',
@@ -255,6 +293,7 @@ function Refresh.GetSnapshotReloadStatus(snapMeta, now, manualScanAt)
     end
     return {
         staleForReload = false,
+        diskStale = false,
         ageMinutes = ageMinutes,
         nextExpectedIn = nextExpectedIn,
         reason = 'snapshot_fresh',
@@ -355,6 +394,27 @@ local function printReloadMsg(msg)
         _G.print('|cffffd200MerchantMaster|r: ' .. tostring(msg))
     end
 end
+function Refresh.CheckPostReloadNotice(snapMeta, now, sessionLoadedAt, lastReloadRec, reloadStatus)
+    if Refresh._unchangedReloadNotified then return false end
+    if now == nil and type(time) == 'function' then now = time() end
+    if not (safe(lastReloadRec) and type(lastReloadRec) == 'table') then return false end
+    if not (valid(lastReloadRec.at) and valid(lastReloadRec.snapAt) and valid(now)) then return false end
+    if not (safe(snapMeta) and type(snapMeta) == 'table' and valid(snapMeta.updatedAt)) then return false end
+    if snapMeta.updatedAt ~= lastReloadRec.snapAt then return false end
+    if valid(sessionLoadedAt) and sessionLoadedAt < lastReloadRec.at then return false end
+    local elapsed = now - lastReloadRec.at
+    if elapsed < 0 or elapsed > 60 then return false end
+    Refresh._unchangedReloadNotified = true
+    local ageMin = (safe(reloadStatus) and type(reloadStatus) == 'table'
+        and safe(reloadStatus.ageMinutes) and tonumber(reloadStatus.ageMinutes))
+        or math.floor(math.max(0, now - snapMeta.updatedAt) / 60)
+    printReloadMsg(string.format(
+        'Reload complete, but SnapshotData.lua on disk is still %dm old (%s). Check that the MerchantMaster Sync App is running.',
+        ageMin,
+        fmtHourMin(snapMeta.updatedAt)
+    ))
+    return true
+end
 function ns.TrySafeReload()
     if inCombat() then
         local reason = 'Cannot reload UI while in combat. Wait until combat ends, then Shift-click or run /mm reload.'
@@ -387,6 +447,27 @@ function ns.TrySafeReload()
         end
     end
     if type(_G.ReloadUI) == 'function' then
+        if safe(MerchantMasterDB) and type(MerchantMasterDB) == 'table' then
+            local now = type(time) == 'function' and time() or nil
+            local info = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
+            local key = safe(info) and type(info) == 'table' and safe(info.effectiveKey)
+                and type(info.effectiveKey) == 'string' and info.effectiveKey or nil
+            local curSnapAt = nil
+            if key and key ~= '' and safe(ns.Pricing) and type(ns.Pricing) == 'table'
+                and safe(ns.Pricing.GetSnapshotMeta) and type(ns.Pricing.GetSnapshotMeta) == 'function' then
+                local okM, meta = pcall(ns.Pricing.GetSnapshotMeta, key)
+                if okM and safe(meta) and type(meta) == 'table' and valid(meta.updatedAt) then
+                    curSnapAt = meta.updatedAt
+                end
+            end
+            if valid(now) then
+                MerchantMasterDB._lastSnapshotReload = {
+                    at = now,
+                    econ = key,
+                    snapAt = curSnapAt,
+                }
+            end
+        end
         _G.ReloadUI()
         return true, 'reloading', nil
     end
@@ -544,6 +625,11 @@ function Refresh.Create(panel, anchor)
             local cue = state.reloadCue or '65m+ \194\183 Reload'
             GameTooltip:AddLine(cue, orange[1], orange[2], orange[3])
             GameTooltip:AddLine('Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.', 0.96, 0.80, 0.42, true)
+        elseif state.diskStale and not state.staleForReload and not c.scanning then
+            local orange = activeColors().orange
+            local ageStr = tostring(state.snapAgeMin or '65+')
+            GameTooltip:AddLine(string.format('Snap %sm (stale on disk)', ageStr), orange[1], orange[2], orange[3])
+            GameTooltip:AddLine(string.format('Snapshot on disk is %sm old (no newer file was present at login/reload). Run the MerchantMaster Sync App to fetch a newer snapshot, or Shift-click to reload UI.', ageStr), 0.96, 0.80, 0.42, true)
         end
         if c.scanning then
             GameTooltip:AddLine('Click to stop AH scan', 0.75, 0.76, 0.80, true)
@@ -747,19 +833,44 @@ function Refresh.Create(panel, anchor)
                 self.state.snapAt = snapMeta.updatedAt
             end
         end
-        local reloadStatus = snapCapable and Refresh.GetSnapshotReloadStatus(snapMeta, now, curStamp) or nil
+        local safeKey = (safe(key) and type(key) == 'string' and key ~= '') and key or nil
+        local snapLoadedAt = (safe(ns.GetSnapshotLoadedAt) and type(ns.GetSnapshotLoadedAt) == 'function'
+            and ns.GetSnapshotLoadedAt(safeKey))
+            or ns._snapshotLoadedAt
+        local sessionLoadedAt = (valid(snapLoadedAt) and snapLoadedAt)
+            or (valid(ns._sessionLoadedAt) and ns._sessionLoadedAt)
+            or nil
+        local rawLastReload = safe(MerchantMasterDB) and type(MerchantMasterDB) == 'table' and MerchantMasterDB._lastSnapshotReload or nil
+        local rawRecEcon = safe(rawLastReload) and type(rawLastReload) == 'table' and rawLastReload.econ or nil
+        local econMatches = safe(rawRecEcon) and (rawRecEcon == nil or safeKey == nil or (type(rawRecEcon) == 'string' and rawRecEcon == safeKey))
+        local lastReloadRec = (safe(rawLastReload) and type(rawLastReload) == 'table' and econMatches) and rawLastReload or nil
+        local recSnapAt = lastReloadRec and safe(lastReloadRec.snapAt) and lastReloadRec.snapAt or nil
+        if lastReloadRec and snapMeta and valid(snapMeta.updatedAt) and valid(recSnapAt)
+            and snapMeta.updatedAt ~= recSnapAt then
+            MerchantMasterDB._lastSnapshotReload = nil
+            lastReloadRec = nil
+        end
+        local reloadStatus = snapCapable and Refresh.GetSnapshotReloadStatus(snapMeta, now, curStamp, sessionLoadedAt, lastReloadRec) or nil
         local isStaleForReload = (not (self.state and self.state.isTSM))
             and (reloadStatus and reloadStatus.staleForReload == true) or false
+        local isDiskStale = (not (self.state and self.state.isTSM))
+            and (reloadStatus and reloadStatus.diskStale == true) or false
         local snapAgeMin = (snapMeta and reloadStatus and reloadStatus.ageMinutes) or nil
         local reloadCue = nil
         if isStaleForReload and not scanning then
             reloadCue = 'Fresh snapshot ready \194\183 Click to refresh'
         end
         self.state.staleForReload = isStaleForReload
+        self.state.diskStale = isDiskStale
+        self.state.reloadReason = reloadStatus and reloadStatus.reason or nil
         self.state.snapAgeMin = snapAgeMin
         self.state.reloadCue = reloadCue
         self.staleForReload = isStaleForReload
+        self.diskStale = isDiskStale
         self.reloadCue = reloadCue
+        if snapCapable and reloadStatus and reloadStatus.reason == 'reload_unchanged' then
+            Refresh.CheckPostReloadNotice(snapMeta, now, sessionLoadedAt, lastReloadRec, reloadStatus)
+        end
         local showScanLabel = (curStamp == nil)
             and (not snapActive)
             and (not (self.state and self.state.isSnapshot))

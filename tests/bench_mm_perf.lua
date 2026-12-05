@@ -602,6 +602,183 @@ print(string.format("IDLE_5S_MS=%.2f | IDLE_REFRESHES=%d | TOTAL_5S_MS=%.2f | TO
 print(string.format("TAB_TOUR_14_MS=%.2f | TAB_TOUR_TABS=%d | TAB_TOUR_REFRESHES=%d | TAB_TOUR_TSM=%d | TAB_TOUR_SETBAG=%d",
 	tTabs * 1000, #tabs, counters.uiRefresh, counters.tsmCustomPrice, counters.setBagItem))
 
+assert(idleRefreshes == 0, "Dashboard idle 5s item-info stream must trigger 0 full UI refreshes, got " .. tostring(idleRefreshes))
+assert((tIdle5s * 1000) < 600, string.format("Dashboard idle 5s CPU burn must stay under 600ms (got %.2fms)", tIdle5s * 1000))
+
+-- Regression checks: item-info selective cache eviction, SPELL_UPDATE_COOLDOWN throttle,
+-- background slice delay/combat deferral, and non-matching tab reconcile guard.
+do
+	local appRef = ns.app
+	-- 1. SPELL_UPDATE_COOLDOWN skipped on Dashboard, flushed on switch to Recipes, throttled <=1/2.0s
+	local cdScans = 0
+	local origScanCD = appRef.scanPlayerCooldowns
+	appRef.scanPlayerCooldowns = function() cdScans = cdScans + 1 end
+	appRef._lastCooldownScanAt = -999
+	appRef._cooldownsDirty = nil
+	_G.MerchantMasterAPI.SetTab("dashboard")
+	stepTimersTo(simNow + 0.5)
+	cdScans = 0
+	for _ = 1, 5 do
+		eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+		stepTimersTo(simNow + 0.3)
+	end
+	assert(cdScans == 0 and appRef._cooldownsDirty == true,
+		"SPELL_UPDATE_COOLDOWN on Dashboard must skip scans and mark _cooldownsDirty (got " .. tostring(cdScans) .. ")")
+	_G.MerchantMasterAPI.SetTab("recipes")
+	assert(cdScans == 1 and not appRef._cooldownsDirty,
+		"Switching to Recipes flushes dirty cooldown scan once (got " .. tostring(cdScans) .. ")")
+	-- Storm within 2.0s window on Recipes -> 0 extra scans inside window, then trailing 2.0s flush fires automatically once
+	for _ = 1, 4 do
+		stepTimersTo(simNow + 0.3)
+		eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+	end
+	stepTimersTo(simNow + 0.3)
+	assert(cdScans == 1 and appRef._cooldownsDirty == true and appRef._cooldownFlushPending == true,
+		"SPELL_UPDATE_COOLDOWN storm within 2.0s on Recipes stays throttled with one trailing flush pending (got " .. tostring(cdScans) .. ")")
+	stepTimersTo(simNow + 2.1)
+	assert(cdScans == 2 and not appRef._cooldownsDirty and not appRef._cooldownFlushPending,
+		"Trailing 2.0s coalesced cooldown flush fires once automatically without needing another event (got " .. tostring(cdScans) .. ")")
+	eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+	stepTimersTo(simNow + 0.3)
+	assert(cdScans == 2, "Event inside new 2.0s window after trailing flush remains throttled (got " .. tostring(cdScans) .. ")")
+	stepTimersTo(simNow + 2.5)
+	assert(cdScans == 3, "Second trailing flush fires once after 2.0s (got " .. tostring(cdScans) .. ")")
+
+	-- 1b. Newly ignored tabs (all_items, calc_favor, rep, crates, writs, forged, deep_analysis) skip cooldown scans
+	for _, ignTab in ipairs({ "all_items", "calc_favor", "rep", "crates", "writs", "forged", "deep_analysis" }) do
+		_G.MerchantMasterAPI.SetTab(ignTab)
+		stepTimersTo(simNow + 2.5)
+		local beforeIgn = cdScans
+		appRef._cooldownsDirty = nil
+		eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+		stepTimersTo(simNow + 0.5)
+		assert(cdScans == beforeIgn and appRef._cooldownsDirty == true,
+			"SPELL_UPDATE_COOLDOWN on ignored tab " .. ignTab .. " must skip scan and mark _cooldownsDirty")
+	end
+
+	-- 1c. SPELL_UPDATE_COOLDOWN while minimized -> app.setMinimized(false) flushes _cooldownsDirty cleanly without double-refresh
+	_G.MerchantMasterAPI.SetTab("recipes")
+	stepTimersTo(simNow + 2.5)
+	appRef.setMinimized(true)
+	appRef._cooldownsDirty = nil
+	local beforeMinCD = cdScans
+	eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+	stepTimersTo(simNow + 0.5)
+	assert(cdScans == beforeMinCD and appRef._cooldownsDirty == true,
+		"SPELL_UPDATE_COOLDOWN while minimized marks _cooldownsDirty without scanning")
+	local unminRefreshes = 0
+	local origUnminRefresh = appRef.refresh
+	appRef.refresh = function(...)
+		unminRefreshes = unminRefreshes + 1
+		return origUnminRefresh(...)
+	end
+	appRef.setMinimized(false)
+	appRef.refresh = origUnminRefresh
+	assert(cdScans == beforeMinCD + 1 and not appRef._cooldownsDirty and unminRefreshes == 1,
+		"Un-minimizing onto recipes flushes _cooldownsDirty once before a single app.refresh() (scans=" .. tostring(cdScans - beforeMinCD) .. ", refreshes=" .. tostring(unminRefreshes) .. ")")
+
+	-- 1d. GetTime == nil (or frozen 0) must not lock _lastCooldownScanAt at 0 forever
+	local origGetTimeCD = _G.GetTime
+	_G.GetTime = nil
+	appRef._lastCooldownScanAt = nil
+	appRef._cooldownsDirty = nil
+	local beforeNilTime = cdScans
+	eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+	stepTimersTo(simNow + 0.3)
+	eventFrame._scripts.OnEvent(eventFrame, "SPELL_UPDATE_COOLDOWN")
+	stepTimersTo(simNow + 0.3)
+	_G.GetTime = origGetTimeCD
+	assert(cdScans == beforeNilTime + 2 and appRef._lastCooldownScanAt == nil,
+		"GetTime == nil must not lock _lastCooldownScanAt at 0 forever (scans=" .. tostring(cdScans - beforeNilTime) .. ")")
+	appRef.scanPlayerCooldowns = origScanCD
+
+	-- 2a. GET_ITEM_INFO_RECEIVED on watchlist and stock_portfolio: 0 full app.refresh() calls, 0 StockPortfolioModel wipes,
+	--     and selective itemNames[id] eviction still works on ignored tabs.
+	for _, quietTab in ipairs({ "watchlist", "stock_portfolio", "dashboard" }) do
+		_G.MerchantMasterAPI.SetTab(quietTab)
+		stepTimersTo(simNow + 0.5)
+		local bankQ = appRef.getUIPriceBank()
+		bankQ.itemNames[888010] = "Keep Quiet Name"
+		bankQ.itemNames[888011] = "Stale Quiet Name"
+		local quietRefreshes = 0
+		local origQuietRefresh = appRef.refresh
+		appRef.refresh = function(...)
+			quietRefreshes = quietRefreshes + 1
+			return origQuietRefresh(...)
+		end
+		local spInvCalls = 0
+		local origSpInv = appRef.stockPortfolioProvider and appRef.stockPortfolioProvider.Invalidate
+		if appRef.stockPortfolioProvider then
+			appRef.stockPortfolioProvider.Invalidate = function(...)
+				spInvCalls = spInvCalls + 1
+				if origSpInv then return origSpInv(...) end
+			end
+		end
+		ns.pendingItemLoads = ns.pendingItemLoads or {}
+		ns.pendingItemLoads[888011] = true
+		clientItemCache[888011] = { name = "Fresh Quiet Name" }
+		eventFrame._scripts.OnEvent(eventFrame, "GET_ITEM_INFO_RECEIVED", 888011, true)
+		stepTimersTo(simNow + 3.0)
+		appRef.refresh = origQuietRefresh
+		if appRef.stockPortfolioProvider then
+			appRef.stockPortfolioProvider.Invalidate = origSpInv
+		end
+		assert(quietRefreshes == 0, "GET_ITEM_INFO_RECEIVED on " .. quietTab .. " must trigger 0 app.refresh() calls (got " .. tostring(quietRefreshes) .. ")")
+		assert(spInvCalls == 0, "GET_ITEM_INFO_RECEIVED on " .. quietTab .. " must trigger 0 StockPortfolioModel wipes (got " .. tostring(spInvCalls) .. ")")
+		assert(bankQ.itemNames[888011] == nil and bankQ.itemNames[888010] == "Keep Quiet Name",
+			"GET_ITEM_INFO_RECEIVED on " .. quietTab .. " must selectively evict only loaded itemNames[id]")
+	end
+
+	-- 2b. Plain GET_ITEM_INFO_RECEIVED on crafting tab (profit_spread) never wipes unrelated itemNames, vendorSell, or MP solve cache
+	_G.MerchantMasterAPI.SetTab("profit_spread")
+	stepTimersTo(simNow + 0.5)
+	local bankCheck = appRef.getUIPriceBank()
+	bankCheck.itemNames[888001] = "Keep Me Name"
+	bankCheck.itemNames[888002] = "Stale Target Name"
+	bankCheck.vendorSell[888001] = 1234
+	local solveInvCalls = 0
+	local origInvSolve = ns.MP and ns.MP.InvalidateSolveCache
+	if ns.MP then
+		ns.MP.InvalidateSolveCache = function()
+			solveInvCalls = solveInvCalls + 1
+			if origInvSolve then return origInvSolve() end
+		end
+	end
+	ns.pendingItemLoads = ns.pendingItemLoads or {}
+	ns.pendingItemLoads[888002] = true
+	clientItemCache[888002] = { name = "Fresh Target Name" }
+	eventFrame._scripts.OnEvent(eventFrame, "GET_ITEM_INFO_RECEIVED", 888002, true)
+	stepTimersTo(simNow + 3.0)
+	assert(bankCheck.itemNames[888001] == "Keep Me Name", "Plain item-info arrival must not wipe unrelated itemNames")
+	assert(bankCheck.vendorSell[888001] == 1234, "Plain item-info arrival must not wipe vendorSell cache")
+	assert(solveInvCalls == 0, "Plain item-info arrival must not invalidate MP solve cache (got " .. tostring(solveInvCalls) .. ")")
+	if ns.MP then ns.MP.InvalidateSolveCache = origInvSolve end
+
+	-- 3. SuperListModel background slice yields 0.05s and 0.5s in combat
+	local bgDelays = {}
+	local origAfterBg = C_Timer.After
+	local origCombatBg = _G.InCombatLockdown
+	local inCombatFlag = false
+	_G.InCombatLockdown = function() return inCombatFlag end
+	C_Timer.After = function(d, fn)
+		bgDelays[#bgDelays + 1] = { d = d, fn = fn }
+	end
+	local cancelBg = ns.SuperListModel.Start({ dataset = "bg_pace_test", background = true })
+	assert(#bgDelays == 1 and bgDelays[1].d == 0.05,
+		"Background SuperListModel.Start initial yield must be 0.05s, got " .. tostring(bgDelays[1] and bgDelays[1].d))
+	inCombatFlag = true
+	simNow = simNow + 1.0
+	local firstCb = table.remove(bgDelays, 1)
+	firstCb.fn()
+	assert(#bgDelays == 1 and bgDelays[1].d == 0.5,
+		"Background SuperListModel step in combat must defer by 0.5s, got " .. tostring(bgDelays[1] and bgDelays[1].d))
+	cancelBg()
+	_G.InCombatLockdown = origCombatBg
+	C_Timer.After = origAfterBg
+	_G.MerchantMasterAPI.SetTab("dashboard")
+	stepTimersTo(simNow + 0.5)
+end
+
 
 -- Slice A: exercise the real host and Accounting dispatch together.
 local app=ns.app
