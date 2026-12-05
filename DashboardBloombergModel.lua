@@ -1638,7 +1638,7 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
     local bestBuyText = H.formatHeatmapSlot(bestBuyMeta)
     local bestSellText = H.formatHeatmapSlot(bestSellMeta)
 
-    return {
+    local stock = {
         key = key,
         kind = kind,
         itemID = itemID,
@@ -1690,7 +1690,128 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         bestSellText = bestSellText,
         bestBuy = bestBuyMeta,
         bestSell = bestSellMeta,
+        _rangeKey = rangeKey,
+        _econKey = econKey,
+        _builtNow = now,
     }
+    if rangeKey == "30d" then
+        stock.points30d = points
+        stock.baseline30d = baseline
+        stock.hi30d = hi or primaryPrice
+        stock.lo30d = lo or primaryPrice
+        stock.trendSource30d = trendSource
+    elseif rangeKey == "24h" then
+        stock.points24h = points
+        stock.baseline24h = baseline
+        stock.hi24h = hi or primaryPrice
+        stock.lo24h = lo or primaryPrice
+        stock.trendSource24h = trendSource
+    end
+    return stock
+end
+
+function Model.PopulateSpotlightDualSeries(stock, econKey, nowOverride, memo)
+    if type(stock) ~= "table" then return stock end
+    local ek = H.resolveEconKey(econKey or stock._econKey)
+    local now = H.nowSec(nowOverride or stock._builtNow)
+    if stock._dualPopulated == true and stock._dualEcon == ek and stock._dualNow == now then
+        return stock
+    end
+    local hasFallbackPts = (type(stock.points) == "table" and #stock.points > 0)
+    if not H.posInt(stock.itemID) then
+        if (type(stock.points30d) ~= "table" or #stock.points30d == 0)
+            and hasFallbackPts and stock._rangeKey ~= "24h" then
+            stock.points30d = stock.points
+            stock.baseline30d = stock.baseline
+            stock.hi30d = stock.hi or stock.primaryPrice
+            stock.lo30d = stock.lo or stock.primaryPrice
+            stock.trendSource30d = stock.trendSource
+        else
+            stock.points30d = stock.points30d or {}
+        end
+        if (type(stock.points24h) ~= "table" or #stock.points24h == 0)
+            and hasFallbackPts and stock._rangeKey == "24h" then
+            stock.points24h = stock.points
+            stock.baseline24h = stock.baseline
+            stock.hi24h = stock.hi or stock.primaryPrice
+            stock.lo24h = stock.lo or stock.primaryPrice
+            stock.trendSource24h = stock.trendSource
+        else
+            stock.points24h = stock.points24h or {}
+        end
+        stock._dualPopulated = true
+        stock._dualEcon = ek
+        stock._dualNow = now
+        return stock
+    end
+    local m = type(memo) == "table" and memo or { heatmap = {}, heatstrip = {}, trend24 = {}, trend7d = {} }
+
+    -- 30d (1 Month)
+    if stock._rangeKey == "30d" and type(stock.points) == "table"
+        and (stock._econKey == nil or stock._econKey == ek)
+        and (stock._builtNow == nil or stock._builtNow == now) then
+        stock.points30d = stock.points
+        stock.baseline30d = stock.baseline
+        stock.hi30d = stock.hi or stock.primaryPrice
+        stock.lo30d = stock.lo or stock.primaryPrice
+        stock.trendSource30d = stock.trendSource
+    else
+        local pts30, base30, hi30, lo30, _, src30 = H.buildItemSeries(
+            stock.itemID, "30d", ek, now, stock.ahPrice, stock.vol, m
+        )
+        if #pts30 == 0 and hasFallbackPts and stock._rangeKey ~= "24h" then
+            stock.points30d = stock.points
+            stock.baseline30d = stock.baseline
+            stock.hi30d = stock.hi or stock.primaryPrice
+            stock.lo30d = stock.lo or stock.primaryPrice
+            stock.trendSource30d = stock.trendSource
+        elseif #pts30 == 0 and type(stock.points30d) == "table" and #stock.points30d > 0 then
+            stock.hi30d = stock.hi30d or stock.primaryPrice
+            stock.lo30d = stock.lo30d or stock.primaryPrice
+        else
+            stock.points30d = pts30
+            stock.baseline30d = base30
+            stock.hi30d = hi30 or stock.primaryPrice
+            stock.lo30d = lo30 or stock.primaryPrice
+            stock.trendSource30d = src30
+        end
+    end
+
+    -- 24h (Intraday 24h)
+    if stock._rangeKey == "24h" and type(stock.points) == "table"
+        and (stock._econKey == nil or stock._econKey == ek)
+        and (stock._builtNow == nil or stock._builtNow == now) then
+        stock.points24h = stock.points
+        stock.baseline24h = stock.baseline
+        stock.hi24h = stock.hi or stock.primaryPrice
+        stock.lo24h = stock.lo or stock.primaryPrice
+        stock.trendSource24h = stock.trendSource
+    else
+        local pts24, base24, hi24, lo24, _, src24 = H.buildItemSeries(
+            stock.itemID, "24h", ek, now, stock.ahPrice, stock.vol, m
+        )
+        if #pts24 == 0 and hasFallbackPts and stock._rangeKey == "24h" then
+            stock.points24h = stock.points
+            stock.baseline24h = stock.baseline
+            stock.hi24h = stock.hi or stock.primaryPrice
+            stock.lo24h = stock.lo or stock.primaryPrice
+            stock.trendSource24h = stock.trendSource
+        elseif #pts24 == 0 and type(stock.points24h) == "table" and #stock.points24h > 0 then
+            stock.hi24h = stock.hi24h or stock.primaryPrice
+            stock.lo24h = stock.lo24h or stock.primaryPrice
+        else
+            stock.points24h = pts24
+            stock.baseline24h = base24
+            stock.hi24h = hi24 or stock.primaryPrice
+            stock.lo24h = lo24 or stock.primaryPrice
+            stock.trendSource24h = src24
+        end
+    end
+
+    stock._dualPopulated = true
+    stock._dualEcon = ek
+    stock._dualNow = now
+    return stock
 end
 
 function Model.FilterStocks(allStocks, filterKey)
@@ -2565,6 +2686,9 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
     elseif allStocks[1] then
         effectiveSelectedKey = allStocks[1].key
         selectedStock = allStocks[1]
+    end
+    if selectedStock then
+        Model.PopulateSpotlightDualSeries(selectedStock, ek, now, memo)
     end
 
     local effectivePinnedKey = nil

@@ -33,16 +33,19 @@ local C = {
     RAIL_IN_DUR_SEC = 0.22,
     MAX_STAGE_PTS = 40,
     MAX_STAGE_CURVE_SEGS = 160,
-    MAX_STAGE_AREA_STRIPS = 160,
+    MAX_STAGE_AREA_STRIPS = 384,
     MAX_REF_DOTS = 36,
     MAX_X_LABELS = 7,
     MAX_NEWS_ROWS = 10,
-    MAX_SPOT_SEGS = 24,
-    MAX_SPOT_CURVE_SEGS = 100,
-    MAX_SPOT_AREA_STRIPS = 100,
+    MAX_SPOT_SEGS = 30,
+    MAX_SPOT_CURVE_SEGS = 120,
+    MAX_SPOT_AREA_STRIPS = 160,
     MAX_SPOT_BASE = 24,
+    MAX_SPOT_X_LABELS = 5,
     MAX_ACT_ROWS = 5,
-    MAX_RAIL_TILES = 10,
+    MAX_RAIL_TILES = 5,
+    RAIL_VISIBLE_TILES = 5,
+    RAIL_TILE_GAP = 6,
     MAX_RAIL_SEGS = 16,
     MAX_RAIL_CURVE_SEGS = 64,
     MAX_RAIL_BASE = 12,
@@ -95,49 +98,65 @@ local STUDIO_PAL = {
     footerLightSep   = { 0.840, 0.410, 0.040, 0.45 },
     footerLightBrand = { 0.080, 0.110, 0.160, 1.00 },
     footerLightTime  = { 0.280, 0.340, 0.440, 0.95 },
-    footerDarkBot    = { 0.015, 0.022, 0.036, 0.84 },
-    footerDarkTop    = { 0.032, 0.046, 0.072, 0.62 },
-    footerDarkFb     = { 0.024, 0.034, 0.054, 0.73 },
+    footerDarkBot    = { 0.015, 0.022, 0.036, 0.92 },
+    footerDarkTop    = { 0.032, 0.046, 0.072, 0.80 },
+    footerDarkFb     = { 0.024, 0.034, 0.054, 0.86 },
     footerDarkSep    = { 0.941, 0.518, 0.125, 0.55 },
     footerDarkBrand  = { 1.000, 1.000, 1.000, 0.98 },
     footerDarkTime   = { 0.660, 0.720, 0.800, 0.92 },
     footerBaronBrand = { 0.980, 0.950, 0.880, 0.98 },
 
-    tilePlateBaronSelBot = { 0.160, 0.095, 0.036, 0.72 },
-    tilePlateBaronSelTop = { 0.240, 0.140, 0.050, 0.64 },
-    tilePlateBaronSelFb  = { 0.200, 0.118, 0.043, 0.68 },
-    tilePlateLightSelBot = { 0.980, 0.930, 0.860, 0.84 },
-    tilePlateLightSelTop = { 1.000, 0.965, 0.915, 0.90 },
-    tilePlateLightSelFb  = { 0.990, 0.948, 0.888, 0.87 },
-    tilePlateLightBot    = { 0.945, 0.958, 0.980, 0.78 },
-    tilePlateLightTop    = { 1.000, 1.000, 1.000, 0.88 },
-    tilePlateLightFb     = { 0.973, 0.979, 0.990, 0.83 },
-    tilePlateDarkSelBot  = { 0.140, 0.082, 0.032, 0.74 },
-    tilePlateDarkSelTop  = { 0.220, 0.125, 0.045, 0.66 },
-    tilePlateDarkSelFb   = { 0.180, 0.104, 0.039, 0.70 },
-    tilePlateDarkBot     = { 0.035, 0.044, 0.062, 0.68 },
-    tilePlateDarkTop     = { 0.072, 0.088, 0.118, 0.56 },
-    tilePlateDarkFb      = { 0.054, 0.066, 0.090, 0.62 },
+    railGlassDarkBot  = { 0.420, 0.210, 0.040, 0.26 },
+    railGlassDarkTop  = { 0.680, 0.340, 0.065, 0.36 },
+    railGlassDarkFb   = { 0.550, 0.275, 0.052, 0.31 },
+    railEdgeDark      = { 0.960, 0.580, 0.180, 0.38 },
+    railGlassLightBot = { 0.960, 0.855, 0.720, 0.42 },
+    railGlassLightTop = { 0.990, 0.905, 0.790, 0.50 },
+    railGlassLightFb  = { 0.975, 0.880, 0.755, 0.46 },
+    railEdgeLight     = { 0.820, 0.420, 0.060, 0.34 },
+    railGlassBaronBot = { 0.380, 0.195, 0.045, 0.28 },
+    railGlassBaronTop = { 0.560, 0.285, 0.065, 0.36 },
+    railGlassBaronFb  = { 0.470, 0.240, 0.055, 0.32 },
 
-    tileGlowLightSelBot  = { 0.840, 0.440, 0.060, 0.16 },
-    tileGlowLightSelTop  = { 0.840, 0.440, 0.060, 0.00 },
-    tileGlowLightSelFb   = { 0.840, 0.440, 0.060, 0.08 },
-    tileGlowLightBot     = { 0.820, 0.460, 0.080, 0.10 },
-    tileGlowLightTop     = { 0.820, 0.460, 0.080, 0.00 },
-    tileGlowLightFb      = { 0.820, 0.460, 0.080, 0.05 },
-    tileGlowDarkSelBot   = { 0.860, 0.500, 0.150, 0.34 },
-    tileGlowDarkSelTop   = { 0.860, 0.500, 0.150, 0.00 },
-    tileGlowDarkSelFb    = { 0.860, 0.500, 0.150, 0.17 },
-    tileGlowDarkBot      = { 0.740, 0.440, 0.140, 0.28 },
-    tileGlowDarkTop      = { 0.740, 0.440, 0.140, 0.00 },
-    tileGlowDarkFb       = { 0.740, 0.440, 0.140, 0.14 },
+    spotGlassDarkBot  = { 0.039, 0.133, 0.275, 0.68 },
+    spotGlassDarkTop  = { 0.078, 0.227, 0.431, 0.76 },
+    spotGlassDarkFb   = { 0.059, 0.180, 0.353, 0.72 },
+    spotGlassLightBot = { 0.855, 0.918, 0.980, 0.82 },
+    spotGlassLightTop = { 0.918, 0.956, 0.995, 0.88 },
+    spotGlassLightFb  = { 0.886, 0.937, 0.988, 0.85 },
+    spotGlassBaronBot = { 0.042, 0.135, 0.268, 0.56 },
+    spotGlassBaronTop = { 0.078, 0.220, 0.410, 0.64 },
+    spotGlassBaronFb  = { 0.060, 0.178, 0.339, 0.60 },
+    spotStatDark      = { 0.816, 0.871, 0.937, 0.96 },
 
-    tileEdgeSelLight     = { 0.800, 0.380, 0.040, 0.44 },
-    tileEdgeSelDark      = { 0.940, 0.560, 0.160, 0.52 },
-    tileEdgeLightTop     = { 0.120, 0.200, 0.340, 0.18 },
-    tileEdgeLightSide    = { 0.120, 0.200, 0.340, 0.14 },
-    tileEdgeDarkTop      = { 0.720, 0.820, 0.950, 0.18 },
-    tileEdgeDarkSide     = { 0.580, 0.700, 0.860, 0.13 },
+    tilePlateDark     = { 0.020, 0.024, 0.032, 0.94 },
+    tilePlateDarkSel  = { 0.032, 0.038, 0.050, 0.96 },
+    tilePlateLight    = { 0.985, 0.990, 0.996, 0.96 },
+    tilePlateLightSel = { 1.000, 1.000, 1.000, 0.99 },
+    tilePlateBaron    = { 0.022, 0.026, 0.034, 0.92 },
+    tilePlateBaronSel = { 0.036, 0.042, 0.052, 0.95 },
+
+    tileEdgeSelLight  = { 0.760, 0.360, 0.040, 0.62 },
+    tileEdgeSelDark   = { 0.960, 0.720, 0.340, 0.68 },
+    tileEdgeLightTop  = { 0.120, 0.180, 0.280, 0.18 },
+    tileEdgeLightSide = { 0.120, 0.180, 0.280, 0.18 },
+    tileEdgeDarkTop   = { 1.000, 1.000, 1.000, 0.14 },
+    tileEdgeDarkSide  = { 1.000, 1.000, 1.000, 0.09 },
+    tileSelBarDark    = { 1.000, 0.740, 0.300, 0.98 },
+    tileSelBarLight   = { 0.840, 0.410, 0.040, 0.96 },
+
+    wellDarkBot       = { 0.016, 0.020, 0.028, 0.96 },
+    wellDarkTop       = { 0.024, 0.028, 0.038, 0.94 },
+    wellDarkFb        = { 0.020, 0.024, 0.032, 0.95 },
+    wellDarkEdgeTop   = { 0.720, 0.800, 0.920, 0.24 },
+    wellDarkEdgeSide  = { 0.640, 0.740, 0.860, 0.18 },
+    wellLightBot      = { 0.975, 0.982, 0.992, 0.92 },
+    wellLightTop      = { 0.995, 0.998, 1.000, 0.95 },
+    wellLightFb       = { 0.985, 0.990, 0.996, 0.94 },
+    wellLightEdge     = { 0.100, 0.200, 0.360, 0.20 },
+    wellBaronBot      = { 0.018, 0.022, 0.030, 0.94 },
+    wellBaronTop      = { 0.028, 0.032, 0.042, 0.92 },
+    wellBaronFb       = { 0.023, 0.027, 0.036, 0.93 },
 
     sparkVDivLight  = { 0.220, 0.300, 0.420, 0.48 },
     sparkVDivDark   = { 0.900, 0.930, 0.980, 0.68 },
@@ -146,10 +165,12 @@ local STUDIO_PAL = {
     sparkPriorLight = { 0.200, 0.250, 0.340, 0.92 },
     sparkPriorDark  = { 0.960, 0.970, 0.990, 0.95 },
 
-    tileNameLight = { 0.560, 0.220, 0.000, 1.00 },
-    tileNameDark  = { 0.960, 0.640, 0.260, 1.00 },
-    tilePctLight  = { 0.220, 0.270, 0.360, 0.95 },
-    tilePctDark   = { 0.880, 0.910, 0.960, 0.95 },
+    tileNameLight  = { 0.080, 0.110, 0.160, 1.00 },
+    tileNameDark   = { 0.957, 0.969, 0.988, 1.00 },
+    tilePriceLight = { 0.051, 0.071, 0.102, 1.00 },
+    tilePriceDark  = { 1.000, 1.000, 1.000, 1.00 },
+    tilePctLight   = { 0.220, 0.270, 0.360, 0.95 },
+    tilePctDark    = { 0.880, 0.910, 0.960, 0.95 },
 
     pillDarkFill  = { 0.028, 0.038, 0.058, 0.78 },
     pillDarkEdge  = { 0.720, 0.800, 0.920, 0.30 },
@@ -382,29 +403,54 @@ function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     if not tex then return false end
     local T = ns.Theme
     local tGrad = T and T.SetGradientFill
-    if themeGradSupportsCache(tGrad) then
-        -- Theme.SetGradientFill("VERTICAL", c1, c2) expects c1=TOP, c2=BOTTOM
-        local ok, applied = pcall(tGrad, tex, "VERTICAL", topCol, botCol, fallbackCol)
-        if ok and type(applied) == "boolean" then return applied end
-    end
+    local useThemeGrad = themeGradSupportsCache(tGrad)
+    local cc = _G.CreateColor
+    local texGradFn = tex.SetGradient or tex.SetGradientAlpha or false
+    local activeFn = (useThemeGrad and tGrad)
+        or (tex.SetGradient and cc and tex.SetGradient)
+        or tex.SetGradientAlpha
+        or false
     local br, bg, bb, ba = botCol[1] or 1, botCol[2] or 1, botCol[3] or 1, (botCol[4] ~= nil) and botCol[4] or 1
     local tr, tg, tb, ta = topCol[1] or 1, topCol[2] or 1, topCol[3] or 1, (topCol[4] ~= nil) and topCol[4] or 1
-    if tex.SetGradient and _G.CreateColor then
-        tex:SetColorTexture(1, 1, 1, 1)
-        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-        local c1, c2 = getGradientColors(br, bg, bb, ba, tr, tg, tb, ta)
-        local ok = c1 and c2 and pcall(tex.SetGradient, tex, "VERTICAL", c1, c2)
-        if ok then return true end
-    elseif tex.SetGradientAlpha then
-        tex:SetColorTexture(1, 1, 1, 1)
-        if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-        local ok = pcall(tex.SetGradientAlpha, tex, "VERTICAL", br, bg, bb, ba, tr, tg, tb, ta)
-        if ok then return true end
+    if tex._mmGradSig ~= nil and tex._mmGradFn == activeFn and tex._mmGradTexFn == texGradFn and tex._mmGradCC == cc
+        and tex._mmG1 == br and tex._mmG2 == bg and tex._mmG3 == bb and tex._mmG4 == ba
+        and tex._mmG5 == tr and tex._mmG6 == tg and tex._mmG7 == tb and tex._mmG8 == ta then
+        return tex._mmGradOk
     end
-    local fb = fallbackCol or topCol
-    tex:SetColorTexture(fb[1] or 1, fb[2] or 1, fb[3] or 1, (fb[4] ~= nil) and fb[4] or 1)
-    if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
-    return false
+    local applied = false
+    local handled = false
+    if useThemeGrad then
+        -- Theme.SetGradientFill("VERTICAL", c1, c2) expects c1=TOP, c2=BOTTOM
+        local ok, res = pcall(tGrad, tex, "VERTICAL", topCol, botCol, fallbackCol)
+        if ok and type(res) == "boolean" then
+            applied = res
+            handled = true
+        end
+    end
+    if not handled then
+        if tex.SetGradient and cc then
+            tex:SetColorTexture(1, 1, 1, 1)
+            if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+            local c1, c2 = getGradientColors(br, bg, bb, ba, tr, tg, tb, ta)
+            local ok = c1 and c2 and pcall(tex.SetGradient, tex, "VERTICAL", c1, c2)
+            if ok then applied = true end
+        elseif tex.SetGradientAlpha then
+            tex:SetColorTexture(1, 1, 1, 1)
+            if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+            local ok = pcall(tex.SetGradientAlpha, tex, "VERTICAL", br, bg, bb, ba, tr, tg, tb, ta)
+            if ok then applied = true end
+        end
+        if not applied then
+            local fb = fallbackCol or topCol
+            tex:SetColorTexture(fb[1] or 1, fb[2] or 1, fb[3] or 1, (fb[4] ~= nil) and fb[4] or 1)
+            if tex.SetVertexColor then tex:SetVertexColor(1, 1, 1, 1) end
+        end
+    end
+    tex._mmG1, tex._mmG2, tex._mmG3, tex._mmG4 = br, bg, bb, ba
+    tex._mmG5, tex._mmG6, tex._mmG7, tex._mmG8 = tr, tg, tb, ta
+    tex._mmGradFn, tex._mmGradTexFn, tex._mmGradCC, tex._mmGradOk = activeFn, texGradFn, cc, applied
+    tex._mmGradSig = format("%.3f:%.3f:%.3f:%.3f|%.3f:%.3f:%.3f:%.3f", br, bg, bb, ba, tr, tg, tb, ta)
+    return applied
 end
 
 function H.subdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
@@ -598,8 +644,9 @@ function H.cancelRailAnim(ctx)
             if tile._inAg and tile._inAg.Stop then tile._inAg:Stop() end
             if tile.SetAlpha then tile:SetAlpha(1.0) end
             if tile:IsShown() and tile._animTileH and clip then
+                local sy = tile._animStrideY or (tile._animTileH + C.RAIL_TILE_GAP)
                 tile:ClearAllPoints()
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tile._animTileH))
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * sy))
             end
         end
     end
@@ -651,19 +698,20 @@ function H.attachRailTileAnims(tile, idx, ctx)
         local s = ctx and ctx.state
         local rp = ctx and ctx.rail
         if not (s and rp) or tile._animGen ~= s.railAnimGen then return end
-        local th = tile._animTileH or 68
+        local th = tile._animTileH or 78
+        local sy = tile._animStrideY or (th + C.RAIL_TILE_GAP)
         local bw = tile._animBw or 200
-        local vis = tile._animVis or 6
+        local vis = tile._animVis or C.RAIL_VISIBLE_TILES
         local slideDist = tile._animSlideDist or max(140, bw)
         local clip = rp.tileClip or rp.body
         Render.bindRailTile(ctx, idx, tile._animTargetOffset or s.railOffset or 0, bw, th, vis, H.getPalette())
         if tile._stock ~= nil then
             tile:ClearAllPoints()
             if H.animationsDisabled() then
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
                 if tile.SetAlpha then tile:SetAlpha(1.0) end
             else
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((idx - 1) * th))
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((idx - 1) * sy))
                 if tile.SetAlpha then tile:SetAlpha(0.0) end
                 inTr:SetOffset(-slideDist, 0)
                 if inTr.SetStartDelay then inTr:SetStartDelay(0) end
@@ -672,7 +720,7 @@ function H.attachRailTileAnims(tile, idx, ctx)
             end
         else
             tile:ClearAllPoints()
-            tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
+            tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
             if tile.SetAlpha then tile:SetAlpha(1.0) end
             tile:Hide()
             if s.railEmptyGen == tile._animGen and tile._isLastOutTile and rp.emptyFs then
@@ -686,10 +734,10 @@ function H.attachRailTileAnims(tile, idx, ctx)
         local s = ctx and ctx.state
         local rp = ctx and ctx.rail
         if not (s and rp) or tile._animGen ~= s.railAnimGen then return end
-        local th = tile._animTileH or 68
+        local sy = tile._animStrideY or ((tile._animTileH or 78) + C.RAIL_TILE_GAP)
         local clip = rp.tileClip or rp.body
         tile:ClearAllPoints()
-        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * th))
+        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
         if tile.SetAlpha then tile:SetAlpha(1.0) end
     end)
 
@@ -778,6 +826,90 @@ function H.currencyColW(sectionKey, signed, minW, extraW, maxW)
     end
     if maxW and w > maxW then w = maxW end
     return floor(w + 0.5)
+end
+
+function H.measureFsWidth(fs, fallbackPx)
+    if not fs then return fallbackPx or 0 end
+    local w = nil
+    if type(fs.GetUnboundedStringWidth) == "function" then
+        w = H.safeNum(fs:GetUnboundedStringWidth(), nil)
+    end
+    if (w == nil or w <= 0) and type(fs.GetStringWidth) == "function" then
+        w = H.safeNum(fs:GetStringWidth(), nil)
+    end
+    if w == nil or w < 0 then return fallbackPx or 0 end
+    return w
+end
+
+H._compactCurrOpts = { section = "overview_goblintv", modeOverride = "no_copper" }
+
+function H.fitCopperToWidth(fs, copper, signed, marketDir, maxW)
+    local limW = max(24, floor(maxW or 60))
+    local str = H.formatCopper(copper, signed, marketDir)
+    fs:SetWidth(0)
+    fs:SetText(str)
+    local w = H.measureFsWidth(fs, #str * 7)
+    if ceil(w) <= limW then
+        return str, w
+    end
+    local T = ns.Theme
+    if T and type(T.HasEffectiveCurrencyOverride) == "function"
+        and T.HasEffectiveCurrencyOverride("overview_goblintv")
+        and type(T.FormatCurrency) == "function" then
+        local av = floor(abs(H.safeNum(copper, 0) or 0) + 0.5)
+        if av >= 10000 then
+            local opts = H._compactCurrOpts
+            opts.signed = signed
+            opts.marketDir = marketDir
+            local noCop = T.FormatCurrency(copper, opts)
+            if type(noCop) == "string" and noCop ~= "" and noCop ~= str then
+                fs:SetText(noCop)
+                local nw = H.measureFsWidth(fs, #noCop * 7)
+                if ceil(nw) <= limW then
+                    return noCop, nw
+                end
+            end
+        end
+    end
+    local ax = H.formatAxisCopper(copper, signed)
+    fs:SetText(ax)
+    local aw = H.measureFsWidth(fs, #ax * 7)
+    if ceil(aw) <= limW then
+        return ax, aw
+    end
+    fs:SetText(str)
+    return str, w
+end
+
+function H.fitTextToWidth(fs, text, maxW, minChars)
+    local s = tostring(text or "")
+    local limW = max(16, floor(maxW or 48))
+    fs:SetWidth(0)
+    fs:SetText(s)
+    local w = H.measureFsWidth(fs, #s * 7)
+    if ceil(w) <= limW then
+        return s, min(limW, ceil(w) + 2)
+    end
+    local lo = max(4, minChars or 4)
+    local hi = max(lo, #s - 1)
+    local bestStr = H.truncateSafe(s, lo)
+    fs:SetText(bestStr)
+    local bestW = H.measureFsWidth(fs, #bestStr * 7)
+    while lo <= hi do
+        local mid = floor((lo + hi) * 0.5)
+        local cand = H.truncateSafe(s, mid)
+        fs:SetText(cand)
+        local cw = H.measureFsWidth(fs, #cand * 7)
+        if ceil(cw) <= limW then
+            bestStr = cand
+            bestW = cw
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    fs:SetText(bestStr)
+    return bestStr, min(limW, ceil(bestW) + 2)
 end
 
 function H.truncateSafe(str, maxVisible)
@@ -993,9 +1125,16 @@ function H.setSegmentLine(seg, parent, x1, y1, x2, y2, thickness, col, alpha)
     local b = (col and col[3]) or 1
     local a = alpha or (col and col[4]) or 1
     if seg._isLine and seg.SetStartPoint and seg.SetEndPoint then
-        seg:SetThickness(thickness or 2)
+        local thick = thickness or 2
+        if seg._mmThick ~= thick then
+            seg:SetThickness(thick)
+            seg._mmThick = thick
+        end
         if seg.SetTexture and seg.SetVertexColor then
-            seg:SetTexture(H.asset("line_soft", "line_soft"))
+            if not seg._mmSoftTexSet then
+                seg:SetTexture(H.asset("line_soft", "line_soft"))
+                seg._mmSoftTexSet = true
+            end
             seg:SetVertexColor(r, g, b, a)
         elseif seg.SetColorTexture then
             seg:SetColorTexture(r, g, b, a)
@@ -1054,14 +1193,6 @@ function H.getHoverColor(pal)
     end
     return hv[1] or 1.0, hv[2] or 1.0, hv[3] or 1.0, hv[4] or 0.07
 end
-
-local BARON_PLOT_WELL = {
-    goblin    = { bot = { 0.018, 0.052, 0.036, 0.62 }, top = { 0.036, 0.095, 0.066, 0.48 }, fb = { 0.027, 0.074, 0.051, 0.55 } },
-    orc       = { bot = { 0.048, 0.032, 0.026, 0.62 }, top = { 0.095, 0.066, 0.052, 0.48 }, fb = { 0.072, 0.049, 0.039, 0.55 } },
-    human     = { bot = { 0.042, 0.052, 0.072, 0.62 }, top = { 0.088, 0.106, 0.142, 0.48 }, fb = { 0.065, 0.079, 0.107, 0.55 } },
-    night_elf = { bot = { 0.024, 0.045, 0.078, 0.62 }, top = { 0.052, 0.092, 0.148, 0.48 }, fb = { 0.038, 0.069, 0.113, 0.55 } },
-    undead    = { bot = { 0.028, 0.036, 0.050, 0.62 }, top = { 0.060, 0.074, 0.098, 0.48 }, fb = { 0.044, 0.055, 0.074, 0.55 } },
-}
 
 function H.getChartTheme(pal)
     pal = pal or H.getPalette()
@@ -1211,39 +1342,45 @@ function H.drawLuminousAreaSeries(opts)
 
     local steps = (n <= (opts.stepsSmallMax or 16)) and 4 or 3
     local curvePts = (n >= 3) and H.subdivideMonotoneCubic(rawPts, steps, minY, maxY) or rawPts
+    local numCurve = #curvePts
     local plotLeft = floor(padL + 1)
     local plotRight = floor(padL + plotW - 1)
-    local prevColX = nil
     local segIdx, areaIdx = 0, 0
     local maxAreas = #areaPool
     local maxLines = min(#linePool, #glowPool)
 
-    for k = 1, #curvePts - 1 do
-        local a, b = curvePts[k], curvePts[k + 1]
-        local x1 = H.clamp(a.x, padL, padL + plotW)
-        local y1 = H.clamp(a.y, minY, maxY)
-        local x2 = H.clamp(b.x, padL, padL + plotW)
-        local y2 = H.clamp(b.y, minY, maxY)
-        local yMid = (y1 + y2) * 0.5
-
-        -- Contiguous integer-pixel column span [colStart, colEnd): 0px overlap, 0px gaps
-        local colStart = (prevColX == nil) and H.clamp(floor(x1 + 0.5), plotLeft, plotRight) or prevColX
-        local colEnd = H.clamp(floor(x2 + 0.5), plotLeft, plotRight)
-        if colEnd > colStart and areaIdx < maxAreas then
+    -- Pass 1: Single-pass O(numCols + #curvePts) pixel-snapped interpolated column fill (<= 3px up to 1080p)
+    local firstX = H.clamp(floor((curvePts[1].x or padL) + 0.5), plotLeft, plotRight)
+    local lastX = H.clamp(floor((curvePts[numCurve].x or padL) + 0.5), plotLeft, plotRight)
+    local spanPx = lastX - firstX
+    if spanPx > 0 and maxAreas > 0 then
+        local colW = max(2, ceil(spanPx / maxAreas))
+        local sx = firstX
+        local cPtr = 1
+        while sx < lastX and areaIdx < maxAreas do
             areaIdx = areaIdx + 1
+            local colEnd = (areaIdx == maxAreas) and lastX or min(lastX, sx + colW)
+            local sw = colEnd - sx
+            local sampleX = sx + sw * 0.5
+            while cPtr < numCurve - 1 and (curvePts[cPtr + 1].x or 0) < sampleX do
+                cPtr = cPtr + 1
+            end
+            local pa, pb = curvePts[cPtr], curvePts[cPtr + 1]
+            local ax, ay = pa.x or 0, pa.y or minY
+            local bx, by = pb.x or ax, pb.y or ay
+            local dx = bx - ax
+            local t = (dx > 1e-6) and H.clamp((sampleX - ax) / dx, 0, 1) or 0
+            local ySample = H.clamp(ay + (by - ay) * t, minY, maxY)
             local strip = areaPool[areaIdx]
-            local sx = colStart
-            local sw = colEnd - colStart
-            prevColX = colEnd
             if mode == "signed" then
-                if yMid >= refY then
-                    local stripH = max(1, floor(yMid - refY + 0.5))
+                if ySample >= refY then
+                    local stripH = max(1, floor(ySample - refY + 0.5))
                     strip:ClearAllPoints()
                     strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, refY)
                     strip:SetSize(sw, stripH)
                     H.applyVerticalGradient(strip, ct.signedGreenBot, ct.signedGreenTop, ct.signedGreenFb)
                 else
-                    local rawH = max(1, floor(refY - yMid + 0.5))
+                    local rawH = max(1, floor(refY - ySample + 0.5))
                     local stripBot = max(areaBotY, refY - rawH)
                     local stripH = max(1, refY - stripBot)
                     strip:ClearAllPoints()
@@ -1252,22 +1389,31 @@ function H.drawLuminousAreaSeries(opts)
                     H.applyVerticalGradient(strip, ct.signedRedPeakBot, ct.signedRedFadeTop, ct.signedRedFb)
                 end
             elseif mode == "craft" then
-                local stripH = max(1, floor(yMid - areaBotY + 0.5))
+                local stripH = max(1, floor(ySample - areaBotY + 0.5))
                 strip:ClearAllPoints()
                 strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, areaBotY)
                 strip:SetSize(sw, stripH)
                 H.applyVerticalGradient(strip, ct.craftBot, ct.craftTop, ct.craftFb)
             else
-                local stripH = max(1, floor(yMid - areaBotY + 0.5))
+                local stripH = max(1, floor(ySample - areaBotY + 0.5))
                 strip:ClearAllPoints()
                 strip:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", sx, areaBotY)
                 strip:SetSize(sw, stripH)
                 H.applyVerticalGradient(strip, ct.amberBot, ct.amberTop, ct.amberFb)
             end
             strip:Show()
+            sx = colEnd
         end
+    end
 
-        -- Luminous 4.5px outer glow + 2.0px crisp core stroke
+    -- Pass 2: Luminous 4.5px outer glow + 2.0px crisp core stroke
+    for k = 1, numCurve - 1 do
+        local a, b = curvePts[k], curvePts[k + 1]
+        local x1 = H.clamp(a.x, padL, padL + plotW)
+        local y1 = H.clamp(a.y, minY, maxY)
+        local x2 = H.clamp(b.x, padL, padL + plotW)
+        local y2 = H.clamp(b.y, minY, maxY)
+
         if mode == "signed" then
             local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
                 H.splitSegmentAtThreshold(x1, y1, x2, y2, refY)
@@ -1367,88 +1513,21 @@ function H.paintRailTileCard(tile, tileH, isSel, pal)
     local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
 
     if tile.plateBg then
+        local pc
         if custom then
-            if isSel then
-                H.applyVerticalGradient(tile.plateBg,
-                    STUDIO_PAL.tilePlateBaronSelBot,
-                    STUDIO_PAL.tilePlateBaronSelTop,
-                    STUDIO_PAL.tilePlateBaronSelFb
-                )
-            else
-                local alt = pal.cardAltBg or STUDIO_PAL.defCardAlt
-                local br = (alt[1] or 0.06) * 0.35
-                local bg = (alt[2] or 0.08) * 0.35
-                local bb = (alt[3] or 0.10) * 0.35
-                local sb, st, sf = STUDIO_PAL.scratchBot, STUDIO_PAL.scratchTop, STUDIO_PAL.scratchFb
-                sb[1], sb[2], sb[3], sb[4] = br, bg, bb, 0.62
-                st[1], st[2], st[3], st[4] = br * 1.4, bg * 1.4, bb * 1.4, 0.50
-                sf[1], sf[2], sf[3], sf[4] = br * 1.2, bg * 1.2, bb * 1.2, 0.56
-                H.applyVerticalGradient(tile.plateBg, sb, st, sf)
-            end
+            pc = isSel and STUDIO_PAL.tilePlateBaronSel or STUDIO_PAL.tilePlateBaron
         elseif isLight then
-            if isSel then
-                H.applyVerticalGradient(tile.plateBg,
-                    STUDIO_PAL.tilePlateLightSelBot,
-                    STUDIO_PAL.tilePlateLightSelTop,
-                    STUDIO_PAL.tilePlateLightSelFb
-                )
-            else
-                H.applyVerticalGradient(tile.plateBg,
-                    STUDIO_PAL.tilePlateLightBot,
-                    STUDIO_PAL.tilePlateLightTop,
-                    STUDIO_PAL.tilePlateLightFb
-                )
-            end
+            pc = isSel and STUDIO_PAL.tilePlateLightSel or STUDIO_PAL.tilePlateLight
         else
-            if isSel then
-                H.applyVerticalGradient(tile.plateBg,
-                    STUDIO_PAL.tilePlateDarkSelBot,
-                    STUDIO_PAL.tilePlateDarkSelTop,
-                    STUDIO_PAL.tilePlateDarkSelFb
-                )
-            else
-                H.applyVerticalGradient(tile.plateBg,
-                    STUDIO_PAL.tilePlateDarkBot,
-                    STUDIO_PAL.tilePlateDarkTop,
-                    STUDIO_PAL.tilePlateDarkFb
-                )
-            end
+            pc = isSel and STUDIO_PAL.tilePlateDarkSel or STUDIO_PAL.tilePlateDark
         end
+        tile.plateBg:SetColorTexture(pc[1], pc[2], pc[3], pc[4])
+        tile.plateBg._mmGradSig = nil
         tile.plateBg:Show()
     end
 
     if tile.glowBg then
-        tile.glowBg:SetHeight(max(24, floor((tileH - 5) * 0.56)))
-        if isLight and not custom then
-            if isSel then
-                H.applyVerticalGradient(tile.glowBg,
-                    STUDIO_PAL.tileGlowLightSelBot,
-                    STUDIO_PAL.tileGlowLightSelTop,
-                    STUDIO_PAL.tileGlowLightSelFb
-                )
-            else
-                H.applyVerticalGradient(tile.glowBg,
-                    STUDIO_PAL.tileGlowLightBot,
-                    STUDIO_PAL.tileGlowLightTop,
-                    STUDIO_PAL.tileGlowLightFb
-                )
-            end
-        else
-            if isSel then
-                H.applyVerticalGradient(tile.glowBg,
-                    STUDIO_PAL.tileGlowDarkSelBot,
-                    STUDIO_PAL.tileGlowDarkSelTop,
-                    STUDIO_PAL.tileGlowDarkSelFb
-                )
-            else
-                H.applyVerticalGradient(tile.glowBg,
-                    STUDIO_PAL.tileGlowDarkBot,
-                    STUDIO_PAL.tileGlowDarkTop,
-                    STUDIO_PAL.tileGlowDarkFb
-                )
-            end
-        end
-        tile.glowBg:Show()
+        tile.glowBg:Hide()
     end
 
     if tile.edges then
@@ -1456,7 +1535,7 @@ function H.paintRailTileCard(tile, tileH, isSel, pal)
             local fbr, fbg, fbb = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22
             for idx = 1, #tile.edges do
                 local e = tile.edges[idx]
-                e:SetColorTexture(fbr, fbg, fbb, (idx == 1) and 0.34 or 0.24)
+                e:SetColorTexture(fbr, fbg, fbb, (idx == 1) and 0.28 or 0.20)
                 e:Show()
             end
         else
@@ -1616,7 +1695,6 @@ function H.createPlotWell(canvas)
         pal = pal or H.getPalette()
         local isLight = (pal.mode == "light")
         local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
-        local skinKey = (T and T.GetSkin and T.GetSkin()) or "standard"
         local bw = max(1, floor(w + 0.5))
         local bh = max(1, floor(h + 0.5))
         self.bg:ClearAllPoints()
@@ -1624,27 +1702,20 @@ function H.createPlotWell(canvas)
         self.bg:SetSize(bw, bh)
         local eTopCol, eSideCol
         if custom then
-            local bwSpec = BARON_PLOT_WELL[skinKey] or BARON_PLOT_WELL.goblin
-            H.applyVerticalGradient(self.bg, bwSpec.bot, bwSpec.top, bwSpec.fb)
-            local fb = pal.frameBorder or { 0.72, 0.56, 0.22, 1 }
-            eTopCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.36 }
-            eSideCol = { fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.24 }
+            H.applyVerticalGradient(self.bg, STUDIO_PAL.wellBaronBot, STUDIO_PAL.wellBaronTop, STUDIO_PAL.wellBaronFb)
+            local fb = pal.frameBorder or STUDIO_PAL.defFrameBorder
+            local sb, st = STUDIO_PAL.scratchBot, STUDIO_PAL.scratchTop
+            sb[1], sb[2], sb[3], sb[4] = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.34
+            st[1], st[2], st[3], st[4] = fb[1] or 0.72, fb[2] or 0.56, fb[3] or 0.22, 0.22
+            eTopCol, eSideCol = sb, st
         elseif isLight then
-            H.applyVerticalGradient(self.bg,
-                { 0.94, 0.96, 0.99, 0.42 },
-                { 0.87, 0.91, 0.96, 0.56 },
-                { 0.905, 0.935, 0.975, 0.49 }
-            )
-            eTopCol = { 0.10, 0.20, 0.36, 0.20 }
-            eSideCol = { 0.10, 0.20, 0.36, 0.20 }
+            H.applyVerticalGradient(self.bg, STUDIO_PAL.wellLightBot, STUDIO_PAL.wellLightTop, STUDIO_PAL.wellLightFb)
+            eTopCol = STUDIO_PAL.wellLightEdge
+            eSideCol = STUDIO_PAL.wellLightEdge
         else
-            H.applyVerticalGradient(self.bg,
-                { 0.024, 0.040, 0.068, 0.60 },
-                { 0.062, 0.105, 0.170, 0.46 },
-                { 0.043, 0.072, 0.119, 0.53 }
-            )
-            eTopCol = { 0.62, 0.82, 0.98, 0.30 }
-            eSideCol = { 0.42, 0.70, 0.94, 0.22 }
+            H.applyVerticalGradient(self.bg, STUDIO_PAL.wellDarkBot, STUDIO_PAL.wellDarkTop, STUDIO_PAL.wellDarkFb)
+            eTopCol = STUDIO_PAL.wellDarkEdgeTop
+            eSideCol = STUDIO_PAL.wellDarkEdgeSide
         end
         self.bg:Show()
         local eTop, eBot, eL, eR = self.edges[1], self.edges[2], self.edges[3], self.edges[4]
@@ -1652,7 +1723,8 @@ function H.createPlotWell(canvas)
         eBot:ClearAllPoints(); eBot:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, bottom); eBot:SetSize(bw, 1)
         eL:ClearAllPoints();   eL:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, bottom); eL:SetSize(1, bh)
         eR:ClearAllPoints();   eR:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left + bw - 1, bottom); eR:SetSize(1, bh)
-        for idx, e in ipairs(self.edges) do
+        for idx = 1, #self.edges do
+            local e = self.edges[idx]
             local ec = (idx == 1) and eTopCol or eSideCol
             e:SetColorTexture(ec[1], ec[2], ec[3], ec[4])
             e:Show()
@@ -1661,7 +1733,7 @@ function H.createPlotWell(canvas)
     return well
 end
 
-function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH)
+function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH, glassTint)
     local T = ns.Theme
     local fk = fillKey or "cardBg"
     local bk = (borderKey == nil) and "border" or borderKey
@@ -1670,6 +1742,7 @@ function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH)
     frame._fillKey = fk
     frame._borderKey = bk
     frame._accentKey = accentKey
+    frame._glassTint = glassTint
     frame._surface = nil
 
     local skinTile = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -1743,7 +1816,26 @@ function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH)
             self._skinTile:Hide()
         end
 
-        if custom then
+        local gt = self._glassTint
+        if gt == "blue" then
+            if custom then
+                H.applyVerticalGradient(self._darkBackdrop, STUDIO_PAL.spotGlassBaronBot, STUDIO_PAL.spotGlassBaronTop, STUDIO_PAL.spotGlassBaronFb)
+            elseif isLight then
+                H.applyVerticalGradient(self._darkBackdrop, STUDIO_PAL.spotGlassLightBot, STUDIO_PAL.spotGlassLightTop, STUDIO_PAL.spotGlassLightFb)
+            else
+                H.applyVerticalGradient(self._darkBackdrop, STUDIO_PAL.spotGlassDarkBot, STUDIO_PAL.spotGlassDarkTop, STUDIO_PAL.spotGlassDarkFb)
+            end
+            self._darkBackdrop:Show()
+        elseif gt == "amber" then
+            if custom then
+                H.applyVerticalGradient(self._darkBackdrop, STUDIO_PAL.railGlassBaronBot, STUDIO_PAL.railGlassBaronTop, STUDIO_PAL.railGlassBaronFb)
+            elseif isLight then
+                H.applyVerticalGradient(self._darkBackdrop, STUDIO_PAL.railGlassLightBot, STUDIO_PAL.railGlassLightTop, STUDIO_PAL.railGlassLightFb)
+            else
+                H.applyVerticalGradient(self._darkBackdrop, STUDIO_PAL.railGlassDarkBot, STUDIO_PAL.railGlassDarkTop, STUDIO_PAL.railGlassDarkFb)
+            end
+            self._darkBackdrop:Show()
+        elseif custom then
             local cb = (isAlt and pal.cardAltBg or pal.cardBg) or { 0.08, 0.09, 0.12, 1 }
             local cr, cg, cbl = (cb[1] or 0.08) * 0.30, (cb[2] or 0.09) * 0.30, (cb[3] or 0.12) * 0.30
             if isAlt then
@@ -1826,7 +1918,7 @@ function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH)
                 topCol  = { 0.060, 0.480, 0.880, 0.86 }
                 tintTop = { 0.06, 0.48, 0.88, 0.08 }
             elseif ak == "amber" then
-                edgeCol = { 0.82, 0.40, 0.04, 0.26 }
+                edgeCol = (gt == "amber") and STUDIO_PAL.railEdgeLight or { 0.82, 0.40, 0.04, 0.26 }
                 topCol  = { 0.840, 0.410, 0.040, 0.92 }
                 tintTop = { 0.84, 0.41, 0.04, 0.10 }
             else
@@ -1840,7 +1932,7 @@ function H.createCard(parent, fillKey, borderKey, accentKey, hdrTintH)
                 topCol  = { 0.320, 0.780, 0.980, 0.92 }
                 tintTop = { 0.24, 0.64, 0.92, 0.13 }
             elseif ak == "amber" then
-                edgeCol = { 0.94, 0.55, 0.18, 0.28 }
+                edgeCol = (gt == "amber") and STUDIO_PAL.railEdgeDark or { 0.94, 0.55, 0.18, 0.28 }
                 topCol  = { 0.941, 0.518, 0.125, 0.96 }
                 tintTop = { 0.88, 0.44, 0.10, 0.16 }
             else
@@ -2412,12 +2504,12 @@ function Builders.buildStagePanel(ctx)
     prevBtn:SetPoint("RIGHT", counterFs, "LEFT", -2, 0)
     H.attachTooltip(prevBtn, "Previous Slide", "Go back to the previous Broadcast Stage chart.")
 
-    local styleBtn = H.createMiniButton(hdr, "Candles", 54, 20, 10, function()
+    local styleBtn = H.createMiniButton(hdr, "Line", 54, 20, 10, function()
         ctx.view:ToggleChartStyle()
     end)
     styleBtn:SetPoint("RIGHT", prevBtn, "LEFT", -4, 0)
-    styleBtn._active = true
-    H.attachTooltip(styleBtn, "Toggle Chart Style", "Switch Broadcast Stage and Spotlight between Candlestick and Smooth Line charts.")
+    styleBtn._active = false
+    H.attachTooltip(styleBtn, "Toggle Chart Style", "Switch Broadcast Stage and Spotlight between Smooth Line and Candlestick charts.")
 
     local unpinBtn = H.createMiniButton(hdr, "Unpin", 44, 20, 10, function()
         ctx.state.pinnedKey = nil
@@ -2826,14 +2918,140 @@ function Builders.buildNewsPanel(ctx)
     ctx.view._news = ctx.news
 end
 
-function Builders.buildSpotlightPanel(ctx)
-    local panel = H.createCard(ctx.view, "cardBg", "border", "cyan", 33)
+function Builders.createSpotlightGraphSlot(parent, ctx, defaultTitle, withStyleChip)
+    local slot = CreateFrame("Frame", nil, parent)
 
-    -- Header (36px)
+    local plotWell = H.createPlotWell(slot)
+
+    local titleFs = H.makeFS(slot, 10, "bold", "RIGHT")
+    titleFs:SetPoint("TOPRIGHT", slot, "TOPRIGHT", -60, -2)
+    titleFs:SetText(defaultTitle or "")
+
+    local legendFs = nil
+    local styleChip = nil
+    if withStyleChip then
+        legendFs = H.makeFS(slot, 9, "semibold", "LEFT")
+        legendFs:SetPoint("TOPLEFT", slot, "TOPLEFT", 4, -2)
+
+        styleChip = H.createMiniButton(slot, "Line", 46, 14, 9, function()
+            ctx.view:ToggleChartStyle()
+        end)
+        styleChip:SetPoint("TOPRIGHT", slot, "TOPRIGHT", -2, 0)
+        styleChip._active = false
+        H.attachTooltip(styleChip, "Toggle Chart Style", "Switch Spotlight and Broadcast Stage between Smooth Line and Candlestick charts.")
+    end
+
+    local midGrid = slot:CreateTexture(nil, "BACKGROUND", nil, 2)
+    midGrid:SetHeight(1)
+    midGrid:Hide()
+
+    local vGrid = {}
+    for i = 1, 3 do
+        local vg = slot:CreateTexture(nil, "BACKGROUND", nil, 2)
+        vg:SetWidth(1)
+        vg:Hide()
+        vGrid[i] = vg
+    end
+
+    local hiPillBg = slot:CreateTexture(nil, "BACKGROUND", nil, 4)
+    hiPillBg:SetSize(54, 13)
+    hiPillBg:Hide()
+    local midPillBg = slot:CreateTexture(nil, "BACKGROUND", nil, 4)
+    midPillBg:SetSize(54, 13)
+    midPillBg:Hide()
+    local loPillBg = slot:CreateTexture(nil, "BACKGROUND", nil, 4)
+    loPillBg:SetSize(54, 13)
+    loPillBg:Hide()
+
+    local hiFs = H.makeFS(slot, 9, "regular", "RIGHT")
+    hiFs:SetPoint("TOPRIGHT", slot, "TOPRIGHT", -3, -18)
+    local midFs = H.makeFS(slot, 9, "regular", "RIGHT")
+    midFs:Hide()
+    local loFs = H.makeFS(slot, 9, "regular", "RIGHT")
+    loFs:SetPoint("BOTTOMRIGHT", slot, "BOTTOMRIGHT", -3, 17)
+
+    local xLabels = {}
+    for i = 1, C.MAX_SPOT_X_LABELS do
+        local jh = (i == 1) and "LEFT" or ((i == 2) and "RIGHT" or "CENTER")
+        local xl = H.makeFS(slot, 9, "regular", jh)
+        if i == 1 then
+            xl:SetPoint("BOTTOMLEFT", slot, "BOTTOMLEFT", 4, 2)
+        elseif i == 2 then
+            xl:SetPoint("BOTTOMRIGHT", slot, "BOTTOMRIGHT", -60, 2)
+        else
+            xl:SetWidth(48)
+            xl:Hide()
+        end
+        xLabels[i] = xl
+    end
+
+    local emptyFs = H.makeFS(slot, 10, "regular", "CENTER")
+    emptyFs:SetPoint("LEFT", slot, "LEFT", 10, 0)
+    emptyFs:SetPoint("RIGHT", slot, "RIGHT", -10, 0)
+    emptyFs:SetWordWrap(true)
+    if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
+    emptyFs:SetText(withStyleChip and "Select a stock on the right rail" or "")
+    emptyFs:Hide()
+
+    local bodyPool, dotPool = {}, {}
+    for i = 1, C.MAX_SPOT_SEGS + 1 do
+        local b = slot:CreateTexture(nil, "ARTWORK", nil, 3)
+        b:Hide()
+        bodyPool[i] = b
+
+        local dt = slot:CreateTexture(nil, "ARTWORK", nil, 4)
+        dt:SetSize(5, 5)
+        dt:SetTexture(H.asset("circle_fill", "circle_fill"))
+        dt:Hide()
+        dotPool[i] = dt
+    end
+    local baseDots = {}
+    for i = 1, C.MAX_SPOT_BASE do
+        local d = slot:CreateTexture(nil, "ARTWORK", nil, 1)
+        d:SetHeight(1)
+        d:Hide()
+        baseDots[i] = d
+    end
+    local areaPool = H.createTexPool(slot, C.MAX_SPOT_AREA_STRIPS, "BACKGROUND", 3)
+    local wickPool = H.createLinePool(slot, C.MAX_SPOT_SEGS + 1, "ARTWORK", 2)
+    local glowPool = H.createLinePool(slot, C.MAX_SPOT_CURVE_SEGS, "ARTWORK", 2)
+    local linePool = H.createLinePool(slot, C.MAX_SPOT_CURVE_SEGS, "ARTWORK", 3)
+
+    return {
+        frame = slot,
+        defaultTitle = defaultTitle,
+        plotWell = plotWell,
+        titleFs = titleFs,
+        legendFs = legendFs,
+        styleChip = styleChip,
+        midGrid = midGrid,
+        vGrid = vGrid,
+        hiPillBg = hiPillBg,
+        midPillBg = midPillBg,
+        loPillBg = loPillBg,
+        hiFs = hiFs,
+        midFs = midFs,
+        loFs = loFs,
+        xLabels = xLabels,
+        emptyFs = emptyFs,
+        bodyPool = bodyPool,
+        dotPool = dotPool,
+        baseDots = baseDots,
+        areaPool = areaPool,
+        wickPool = wickPool,
+        glowPool = glowPool,
+        linePool = linePool,
+    }
+end
+
+function Builders.buildSpotlightPanel(ctx)
+    local panel = H.createCard(ctx.view, "cardBg", "border", "cyan", 33, "blue")
+
+    -- Header (34px)
     local hdr = CreateFrame("Frame", nil, panel)
     hdr:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
     hdr:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0)
-    hdr:SetHeight(36)
+    hdr:SetHeight(34)
 
     local icon = hdr:CreateTexture(nil, "ARTWORK")
     icon:SetSize(20, 20)
@@ -2902,56 +3120,52 @@ function Builders.buildSpotlightPanel(ctx)
         if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
 
-    local titleFs = H.makeFS(hdr, 12, "semibold", "LEFT")
+    local titleFs = H.makeFS(hdr, 15, "bold", "LEFT")
     titleFs:SetPoint("LEFT", icon, "RIGHT", 7, 0)
     titleFs:SetPoint("RIGHT", starBtn, "LEFT", -4, 0)
     titleFs:SetText("Market Spotlight")
 
     local hdrSep = panel:CreateTexture(nil, "BORDER")
-    hdrSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -36)
-    hdrSep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -36)
+    hdrSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -34)
+    hdrSep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -34)
     hdrSep:SetHeight(1)
 
-    -- Price Band (36px)
-    local priceFs = H.makeFS(panel, 19, "semibold", "LEFT")
-    priceFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -42)
+    -- Compact Left-Clustered Price Band (y = -39)
+    local priceFs = H.makeFS(panel, 14, "bold", "LEFT")
+    priceFs:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -39)
     priceFs:SetText("--")
 
-    local deltaFs = H.makeFS(panel, 11, "semibold", "RIGHT")
-    deltaFs:SetWidth(86)
-    deltaFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -44)
-    deltaFs:SetText("")
-
-    local deltaSubFs = H.makeFS(panel, 10, "regular", "RIGHT")
-    deltaSubFs:SetWidth(86)
-    deltaSubFs:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -58)
+    local deltaSubFs = H.makeFS(panel, 11, "bold", "LEFT")
+    deltaSubFs:SetPoint("LEFT", priceFs, "RIGHT", 8, 0)
     deltaSubFs:SetText("")
 
-    priceFs:SetPoint("TOPRIGHT", deltaFs, "TOPLEFT", -6, 2)
+    local deltaFs = H.makeFS(panel, 11, "bold", "LEFT")
+    deltaFs:SetPoint("LEFT", deltaSubFs, "RIGHT", 6, 0)
+    deltaFs:SetText("")
 
-    -- Compact 2x2 Stat Matrix (40px)
+    -- Compact 2-Row Stat Matrix (y = -61 / -76, sep at -93)
     local stat1L = H.makeFS(panel, 10, "regular", "LEFT")
-    stat1L:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -76)
-    stat1L:SetPoint("TOPRIGHT", panel, "TOP", -4, -76)
+    stat1L:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -61)
+    stat1L:SetPoint("TOPRIGHT", panel, "TOP", -4, -61)
     local stat1R = H.makeFS(panel, 10, "regular", "RIGHT")
-    stat1R:SetPoint("TOPLEFT", panel, "TOP", 4, -76)
-    stat1R:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -76)
+    stat1R:SetPoint("TOPLEFT", panel, "TOP", 4, -61)
+    stat1R:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -61)
 
     local stat2L = H.makeFS(panel, 10, "regular", "LEFT")
-    stat2L:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -92)
-    stat2L:SetPoint("TOPRIGHT", panel, "TOP", -4, -92)
+    stat2L:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -76)
+    stat2L:SetPoint("TOPRIGHT", panel, "TOP", -4, -76)
     local stat2R = H.makeFS(panel, 10, "regular", "RIGHT")
-    stat2R:SetPoint("TOPLEFT", panel, "TOP", 4, -92)
-    stat2R:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -92)
+    stat2R:SetPoint("TOPLEFT", panel, "TOP", 4, -76)
+    stat2R:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -76)
 
     local statSep = panel:CreateTexture(nil, "BORDER")
-    statSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -109)
-    statSep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -109)
+    statSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -93)
+    statSep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -93)
     statSep:SetHeight(1)
 
-    -- Area Sparkline Canvas
+    -- Dual Stacked Spotlight Canvas (1 Month top + Intraday 24h bottom)
     local canvas = CreateFrame("Button", nil, panel)
-    canvas:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -114)
+    canvas:SetPoint("TOPLEFT", panel, "TOPLEFT", 8, -97)
     canvas:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 8)
     canvas:SetScript("OnClick", function()
         local st = ctx.state.selectedStock
@@ -2964,90 +3178,24 @@ function Builders.buildSpotlightPanel(ctx)
         if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
 
-    local plotWell = H.createPlotWell(canvas)
-
-    local legendFs = H.makeFS(canvas, 9, "semibold", "LEFT")
-    legendFs:SetPoint("TOPLEFT", canvas, "TOPLEFT", 4, 0)
-
-    local styleChip = H.createMiniButton(canvas, "Candles", 46, 14, 9, function()
-        ctx.view:ToggleChartStyle()
-    end)
-    styleChip:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -2, 0)
-    styleChip._active = true
-    H.attachTooltip(styleChip, "Toggle Chart Style", "Switch Spotlight and Broadcast Stage between Candlestick and Smooth Line charts.")
-    legendFs:SetPoint("TOPRIGHT", styleChip, "TOPLEFT", -6, 0)
-
-    local midGrid = canvas:CreateTexture(nil, "BACKGROUND", nil, 2)
-    midGrid:SetHeight(1)
-    midGrid:Hide()
-
-    local vGrid = {}
-    for i = 1, 2 do
-        local vg = canvas:CreateTexture(nil, "BACKGROUND", nil, 2)
-        vg:SetWidth(1)
-        vg:Hide()
-        vGrid[i] = vg
-    end
-
-    local hiPillBg = canvas:CreateTexture(nil, "BACKGROUND", nil, 4)
-    hiPillBg:SetSize(54, 13)
-    hiPillBg:Hide()
-    local loPillBg = canvas:CreateTexture(nil, "BACKGROUND", nil, 4)
-    loPillBg:SetSize(54, 13)
-    loPillBg:Hide()
-
-    local hiFs = H.makeFS(canvas, 9, "regular", "RIGHT")
-    hiFs:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -3, -21)
-    local loFs = H.makeFS(canvas, 9, "regular", "RIGHT")
-    loFs:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -3, 18)
-
-    local xStartFs = H.makeFS(canvas, 9, "regular", "LEFT")
-    xStartFs:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", 4, 3)
-    local xEndFs = H.makeFS(canvas, 9, "regular", "RIGHT")
-    xEndFs:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -60, 3)
-
-    local emptyFs = H.makeFS(canvas, 10, "regular", "CENTER")
-    emptyFs:SetPoint("LEFT", canvas, "LEFT", 10, 0)
-    emptyFs:SetPoint("RIGHT", canvas, "RIGHT", -10, 0)
-    emptyFs:SetWordWrap(true)
-    if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
-    emptyFs:SetText("Select a stock on the right rail")
-    emptyFs:Hide()
-
-    local bodyPool, dotPool = {}, {}
-    for i = 1, C.MAX_SPOT_SEGS + 1 do
-        local b = canvas:CreateTexture(nil, "ARTWORK", nil, 3)
-        b:Hide()
-        bodyPool[i] = b
-
-        local dt = canvas:CreateTexture(nil, "ARTWORK", nil, 4)
-        dt:SetSize(5, 5)
-        dt:SetTexture(H.asset("circle_fill", "circle_fill"))
-        dt:Hide()
-        dotPool[i] = dt
-    end
-    local baseDots = {}
-    for i = 1, C.MAX_SPOT_BASE do
-        local d = canvas:CreateTexture(nil, "ARTWORK", nil, 1)
-        d:SetHeight(1)
-        d:Hide()
-        baseDots[i] = d
-    end
-    local areaPool = H.createTexPool(canvas, C.MAX_SPOT_AREA_STRIPS, "BACKGROUND", 3)
-    local wickPool = H.createLinePool(canvas, C.MAX_SPOT_SEGS + 1, "ARTWORK", 2)
-    local glowPool = H.createLinePool(canvas, C.MAX_SPOT_CURVE_SEGS, "ARTWORK", 2)
-    local linePool = H.createLinePool(canvas, C.MAX_SPOT_CURVE_SEGS, "ARTWORK", 3)
+    local topGraph = Builders.createSpotlightGraphSlot(canvas, ctx, "1 Month", true)
+    local botGraph = Builders.createSpotlightGraphSlot(canvas, ctx, "Intraday (24h)", false)
 
     ctx.spot = {
         panel = panel, hdr = hdr, icon = icon, titleFs = titleFs,
         starBtn = starBtn, pinBtn = pinBtn, deepBtn = deepBtn, hdrSep = hdrSep,
         priceFs = priceFs, deltaFs = deltaFs, deltaSubFs = deltaSubFs,
         stat1L = stat1L, stat1R = stat1R, stat2L = stat2L, stat2R = stat2R, statSep = statSep,
-        canvas = canvas, plotWell = plotWell, legendFs = legendFs, styleChip = styleChip,
-        midGrid = midGrid, vGrid = vGrid, hiPillBg = hiPillBg, loPillBg = loPillBg,
-        hiFs = hiFs, loFs = loFs, xStartFs = xStartFs, xEndFs = xEndFs, emptyFs = emptyFs,
-        bodyPool = bodyPool, dotPool = dotPool,
-        baseDots = baseDots, areaPool = areaPool, wickPool = wickPool, glowPool = glowPool, linePool = linePool,
+        canvas = canvas, topGraph = topGraph, botGraph = botGraph,
+        -- Backwards-compatible aliases to topGraph
+        plotWell = topGraph.plotWell, legendFs = topGraph.legendFs, styleChip = topGraph.styleChip,
+        midGrid = topGraph.midGrid, vGrid = topGraph.vGrid,
+        hiPillBg = topGraph.hiPillBg, loPillBg = topGraph.loPillBg,
+        hiFs = topGraph.hiFs, loFs = topGraph.loFs,
+        xStartFs = topGraph.xLabels[1], xEndFs = topGraph.xLabels[2], emptyFs = topGraph.emptyFs,
+        bodyPool = topGraph.bodyPool, dotPool = topGraph.dotPool, baseDots = topGraph.baseDots,
+        areaPool = topGraph.areaPool, wickPool = topGraph.wickPool,
+        glowPool = topGraph.glowPool, linePool = topGraph.linePool,
     }
     ctx.view.spotlightPanel = panel
 end
@@ -3141,6 +3289,7 @@ function Builders.buildActivePanel(ctx)
         rows[i] = row
     end
 
+    panel:Hide()
     ctx.active = {
         panel = panel, hdr = hdr, titleFs = titleFs, subFs = subFs,
         hdrSep = hdrSep, body = body, emptyFs = emptyFs, rows = rows,
@@ -3235,7 +3384,7 @@ function Builders.buildTimingPanel(ctx)
 end
 
 function Builders.buildRailPanel(ctx)
-    local panel = H.createCard(ctx.view, "cardAltBg", "border", "amber", 28)
+    local panel = H.createCard(ctx.view, "cardAltBg", "border", "amber", 28, "amber")
 
     local filterBar = CreateFrame("Frame", nil, panel)
     filterBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -6)
@@ -3307,7 +3456,7 @@ function Builders.buildRailPanel(ctx)
 
     local body = CreateFrame("Frame", nil, panel)
     body:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -35)
-    body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, C.RAIL_FOOTER_H + 4)
+    body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, C.RAIL_FOOTER_H + 5)
     if body.EnableMouseWheel then
         body:EnableMouseWheel(true)
         body:SetScript("OnMouseWheel", function(_, delta)
@@ -3342,70 +3491,65 @@ function Builders.buildRailPanel(ctx)
         tile:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
         tile.plateBg = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
-        tile.plateBg:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
-        tile.plateBg:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -2, 3)
+        tile.plateBg:SetAllPoints(tile)
         tile.plateBg:Hide()
 
         tile.glowBg = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
-        tile.glowBg:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 3, 4)
-        tile.glowBg:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -3, 4)
-        tile.glowBg:SetHeight(34)
+        tile.glowBg:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 1, 1)
+        tile.glowBg:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -1, 1)
+        tile.glowBg:SetHeight(24)
         tile.glowBg:Hide()
 
         tile.hl = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
-        tile.hl:SetPoint("TOPLEFT", tile, "TOPLEFT", 3, -3)
-        tile.hl:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -3, 4)
+        tile.hl:SetPoint("TOPLEFT", tile, "TOPLEFT", 1, -1)
+        tile.hl:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -1, 1)
         tile.hl:Hide()
         tile._hlEase = H.attachAlphaEase(tile.hl, 0.085, 0.25, 1.0)
 
         local eTop = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eTop:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
-        eTop:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -2, -2)
+        eTop:SetPoint("TOPLEFT", tile, "TOPLEFT", 0, 0)
+        eTop:SetPoint("TOPRIGHT", tile, "TOPRIGHT", 0, 0)
         eTop:SetHeight(1)
         eTop:Hide()
         local eBot = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eBot:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 2, 3)
-        eBot:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -2, 3)
+        eBot:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 0, 0)
+        eBot:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", 0, 0)
         eBot:SetHeight(1)
         eBot:Hide()
         local eLeft = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eLeft:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
-        eLeft:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 2, 3)
+        eLeft:SetPoint("TOPLEFT", tile, "TOPLEFT", 0, 0)
+        eLeft:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 0, 0)
         eLeft:SetWidth(1)
         eLeft:Hide()
         local eRight = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eRight:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -2, -2)
-        eRight:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -2, 3)
+        eRight:SetPoint("TOPRIGHT", tile, "TOPRIGHT", 0, 0)
+        eRight:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", 0, 0)
         eRight:SetWidth(1)
         eRight:Hide()
         tile.edges = { eTop, eBot, eLeft, eRight }
 
         tile.selBar = tile:CreateTexture(nil, "ARTWORK", nil, 2)
-        tile.selBar:SetPoint("TOPLEFT", tile, "TOPLEFT", 2, -2)
-        tile.selBar:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 2, 3)
+        tile.selBar:SetPoint("TOPLEFT", tile, "TOPLEFT", 1, -1)
+        tile.selBar:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 1, 1)
         tile.selBar:SetWidth(3)
         tile.selBar:Hide()
 
-        tile.chgFs = H.makeFS(tile, 10, "semibold", "RIGHT")
-        tile.chgFs:SetWidth(58)
-        tile.chgFs:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -9, -6)
+        tile.nameFs = H.makeFS(tile, 12, "bold", "LEFT")
+        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -7)
 
-        tile.nameFs = H.makeFS(tile, 10, "semibold", "LEFT")
-        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -6)
-        tile.nameFs:SetPoint("TOPRIGHT", tile.chgFs, "TOPLEFT", -4, 0)
+        tile.chgFs = H.makeFS(tile, 11, "bold", "LEFT")
+        tile.chgFs:SetPoint("LEFT", tile.nameFs, "RIGHT", 6, 0)
 
-        tile.pctFs = H.makeFS(tile, 10, "semibold", "RIGHT")
-        tile.pctFs:SetWidth(54)
-        tile.pctFs:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -9, -21)
+        tile.priceFs = H.makeFS(tile, 12, "bold", "LEFT")
+        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -24)
 
-        tile.priceFs = H.makeFS(tile, 13, "semibold", "LEFT")
-        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -19)
-        tile.priceFs:SetPoint("TOPRIGHT", tile.pctFs, "TOPLEFT", -4, 2)
+        tile.pctFs = H.makeFS(tile, 11, "bold", "LEFT")
+        tile.pctFs:SetPoint("LEFT", tile.priceFs, "RIGHT", 6, 0)
 
         tile.spark = CreateFrame("Frame", nil, tile)
         tile.spark:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 9, 6)
         tile.spark:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -9, 6)
-        tile.spark:SetHeight(20)
+        tile.spark:SetHeight(24)
 
         tile.baseDots = {}
         for d = 1, C.MAX_RAIL_BASE do
@@ -3665,7 +3809,7 @@ function Render.renderStage(ctx)
     local compactHdr = (stageW < 580)
     local pinned = (ctx.state.pinnedKey ~= nil)
     local kind = slide.kind or slide.id or "vol_price"
-    local chartStyle = (ctx.state.chartStyle == "line") and "line" or "candles"
+    local chartStyle = (ctx.state.chartStyle == "candles") and "candles" or "line"
     local badgeTxt = slide.badge or C.SLIDE_BADGES[kind] or "MARKET"
     s.slideBadge.label:SetText(badgeTxt)
     local badgeCap = (compactHdr and pinned) and 88 or (compactHdr and 98 or 116)
@@ -3775,7 +3919,7 @@ function Render.renderStage(ctx)
     end
     local spanV = max(1, maxV - minV)
 
-    local hasVolBand = isVolPrice and (maxVol > 0)
+    local hasVolBand = useCandles and (maxVol > 0)
     local volH = hasVolBand and max(14, floor(plotH * 0.22)) or 0
     local priceB = hasVolBand and (padB + volH + 5) or padB
     local priceH = max(24, plotH - (priceB - padB))
@@ -3836,7 +3980,7 @@ function Render.renderStage(ctx)
         s.volSep:Show()
     end
 
-    local slotCentered = isVolPrice or isProfit
+    local slotCentered = useCandles or (isProfit and chartStyle == "candles")
     local slotW = plotW / max(1, n)
     local function mapX(i)
         if n == 1 then return padL + floor(plotW * 0.5) end
@@ -3880,7 +4024,7 @@ function Render.renderStage(ctx)
         local dp = H.safeNum(slide.deltaPct, 0) or 0
         local pTxt = slide.price and H.formatCopper(slide.price, false) or H.formatCopper(pts[n].value, false)
         local dHex = (dp > 0) and greenHex or ((dp < 0) and redHex or (isLight and "444852" or "aeb4c0"))
-        local volPart = hasVolBand and format("  |  Vol max %d", floor(maxVol + 0.5)) or ""
+        local volPart = (maxVol > 0) and format("  |  Vol max %d", floor(maxVol + 0.5)) or ""
         s.volMaxFs:SetText(format("Now %s |cff%s(%s)|r%s", pTxt, dHex, H.formatPct(dp), volPart))
         local refPart = (refVal and refVal > 0) and format("   |cff%s-- Avg|r", amberHex) or ""
         local volLeg = hasVolBand and format("   |cff%sBars:Vol|r", blueHex) or ""
@@ -3902,38 +4046,77 @@ function Render.renderStage(ctx)
         s.zeroLine:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], 0.45)
         s.zeroLine:Show()
 
-        local barW = H.clamp(floor(slotW * 0.62), 3, 28)
-        for i = 1, n do
-            local v = H.safeNum(pts[i].value, 0) or 0
-            local cx = mapX(i)
-            local yv = mapY(v)
-            local bar = s.volPool[i]
-            local bh = max(2, abs(yv - zy))
-            local bc = (v >= 0) and gCol or rCol
-            bar:ClearAllPoints()
-            if v >= 0 then
-                bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", cx - floor(barW * 0.5), zy)
-                H.applyVerticalGradient(bar,
-                    { bc[1] * 0.72, bc[2] * 0.72, bc[3] * 0.72, 0.72 },
-                    { bc[1], bc[2], bc[3], 0.96 },
-                    { bc[1], bc[2], bc[3], 0.86 })
-            else
-                bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", cx - floor(barW * 0.5), zy - bh)
-                H.applyVerticalGradient(bar,
-                    { bc[1], bc[2], bc[3], 0.96 },
-                    { bc[1] * 0.72, bc[2] * 0.72, bc[3] * 0.72, 0.72 },
-                    { bc[1], bc[2], bc[3], 0.86 })
-            end
-            bar:SetSize(barW, bh)
-            bar:Show()
+        if chartStyle == "candles" then
+            local barW = H.clamp(floor(slotW * 0.62), 3, 28)
+            for i = 1, n do
+                local v = H.safeNum(pts[i].value, 0) or 0
+                local cx = mapX(i)
+                local yv = mapY(v)
+                local bar = s.volPool[i]
+                local bh = max(2, abs(yv - zy))
+                local bc = (v >= 0) and gCol or rCol
+                bar:ClearAllPoints()
+                if v >= 0 then
+                    bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", cx - floor(barW * 0.5), zy)
+                    H.applyVerticalGradient(bar,
+                        { bc[1] * 0.72, bc[2] * 0.72, bc[3] * 0.72, 0.72 },
+                        { bc[1], bc[2], bc[3], 0.96 },
+                        { bc[1], bc[2], bc[3], 0.86 })
+                else
+                    bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", cx - floor(barW * 0.5), zy - bh)
+                    H.applyVerticalGradient(bar,
+                        { bc[1], bc[2], bc[3], 0.96 },
+                        { bc[1] * 0.72, bc[2] * 0.72, bc[3] * 0.72, 0.72 },
+                        { bc[1], bc[2], bc[3], 0.86 })
+                end
+                bar:SetSize(barW, bh)
+                bar:Show()
 
-            local hb = s.hoverPool[i]
-            hb._pt = pts[i]
-            hb._cx = cx
-            hb:ClearAllPoints()
-            hb:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL + floor((i - 1) * slotW), padB)
-            hb:SetSize(max(4, ceil(slotW)), plotH)
-            hb:Show()
+                local hb = s.hoverPool[i]
+                hb._pt = pts[i]
+                hb._cx = cx
+                hb:ClearAllPoints()
+                hb:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL + floor((i - 1) * slotW), padB)
+                hb:SetSize(max(4, ceil(slotW)), plotH)
+                hb:Show()
+            end
+        else
+            local profitPts = {}
+            for i = 1, n do
+                local p = pts[i]
+                local v = H.safeNum(p.value, 0) or 0
+                local cx = mapX(i)
+                local cy = H.clamp(mapY(v), priceB + 1, priceB + priceH - 1)
+                profitPts[i] = { x = cx, y = cy, v = v }
+
+                local hb = s.hoverPool[i]
+                hb._pt = p
+                hb._cx = cx
+                hb:ClearAllPoints()
+                local hx = (n == 1) and padL or max(padL, cx - floor(slotW * 0.5))
+                local hw = max(4, ceil(plotW / max(1, n - 1)))
+                local chx = H.clamp(hx, padL, padL + plotW - 4)
+                hb:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", chx, padB)
+                hb:SetSize(min(hw, padL + plotW - chx), plotH)
+                hb:Show()
+            end
+            H.drawLuminousAreaSeries({
+                canvas = s.canvas,
+                rawPts = profitPts,
+                areaPool = s.areaPool,
+                glowPool = s.glowPool,
+                linePool = s.linePool,
+                dotPool = s.dotPool,
+                padL = padL,
+                plotW = plotW,
+                minY = priceB + 1,
+                maxY = priceB + priceH - 1,
+                areaBotY = priceB + 1,
+                mode = "signed",
+                refBaseY = zy,
+                ct = ct,
+                stepsSmallMax = 16,
+            })
         end
         if refVal and refVal ~= 0 then
             local ry = mapY(refVal)
@@ -4044,10 +4227,6 @@ function Render.renderStage(ctx)
             local cy2 = (isCraftSpread and hasV2 and v2 and v2 > 0)
                 and H.clamp(mapY(v2), priceB + 1, priceB + priceH - 1) or nil
             if cy2 then
-                local spCol = (cy >= cy2) and gCol or rCol
-                if s.wickPool[i] then
-                    H.setSegmentLine(s.wickPool[i], s.canvas, cx, min(cy, cy2), cx, max(cy, cy2), 1.2, spCol, 0.34)
-                end
                 rawPts2[#rawPts2 + 1] = { x = cx, y = cy2 }
             end
         end
@@ -4359,34 +4538,387 @@ function Render.renderNews(ctx)
     end
 end
 
+function Render.hideSpotlightSlotPools(slot)
+    if not slot then return end
+    if slot.plotWell then slot.plotWell:Hide() end
+    if slot.midGrid then slot.midGrid:Hide() end
+    if slot.vGrid then
+        for i = 1, #slot.vGrid do slot.vGrid[i]:Hide() end
+    end
+    if slot.hiPillBg then slot.hiPillBg:Hide() end
+    if slot.midPillBg then slot.midPillBg:Hide() end
+    if slot.loPillBg then slot.loPillBg:Hide() end
+    if slot.hiFs then slot.hiFs:SetText(""); slot.hiFs:Hide() end
+    if slot.midFs then slot.midFs:SetText(""); slot.midFs:Hide() end
+    if slot.loFs then slot.loFs:SetText(""); slot.loFs:Hide() end
+    if slot.xLabels then
+        for i = 1, #slot.xLabels do
+            slot.xLabels[i]:SetText("")
+            slot.xLabels[i]:Hide()
+        end
+    end
+    for i = 1, #slot.bodyPool do slot.bodyPool[i]:Hide() end
+    for i = 1, #slot.dotPool do slot.dotPool[i]:Hide() end
+    for i = 1, #slot.wickPool do slot.wickPool[i]:Hide() end
+    for i = 1, #slot.linePool do slot.linePool[i]:Hide() end
+    if slot.glowPool then
+        for i = 1, #slot.glowPool do slot.glowPool[i]:Hide() end
+    end
+    if slot.areaPool then
+        for i = 1, #slot.areaPool do slot.areaPool[i]:Hide() end
+    end
+    for i = 1, C.MAX_SPOT_BASE do slot.baseDots[i]:Hide() end
+    if slot.emptyFs then slot.emptyFs:Hide() end
+end
+
+function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, priceFallback, titleText, chartStyle, pal, ct, showMidY, isIntraday)
+    if not slot then return end
+    Render.hideSpotlightSlotPools(slot)
+    local isLight = (pal.mode == "light")
+    local sf = slot.frame
+    local cw = max(80, H.safeNum(sf:GetWidth(), 220) or 220)
+    local ch = max(56, H.safeNum(sf:GetHeight(), 120) or 120)
+    local padL, padB, padT = 4, 16, 17
+    local plotH = max(20, ch - padB - padT)
+
+    local pts = H.samplePoints(ptsRaw or {}, C.MAX_SPOT_SEGS + 1)
+    local n = #pts
+    local lo, hi, baseV, span
+    local hiText, midText, loText
+    local pVal = 0
+    if n >= 2 then
+        for i = 1, n do
+            local p = pts[i]
+            local v = H.safeNum(p.value, 0) or 0
+            local pLo = H.safeNum(p.low, v) or v
+            local pHi = H.safeNum(p.high, v) or v
+            lo = (lo == nil) and min(v, pLo) or min(lo, v, pLo)
+            hi = (hi == nil) and max(v, pHi) or max(hi, v, pHi)
+        end
+        baseV = H.safeNum(baseVal, (lo + hi) * 0.5) or lo
+        lo = min(lo, baseV)
+        hi = max(hi, baseV)
+        if hi == lo then
+            lo = max(0, lo - 10)
+            hi = hi + 10
+        end
+        span = max(1, hi - lo)
+        hiText = H.formatAxisCopper(hi, false)
+        loText = H.formatAxisCopper(lo, false)
+        if showMidY and plotH >= 52 and slot.midFs then
+            midText = H.formatAxisCopper((hi + lo) * 0.5, false)
+        end
+    elseif n == 1 then
+        pVal = H.safeNum(pts[1].value, nil) or H.safeNum(priceFallback, 0) or 0
+        if pVal > 0 then
+            hiText = H.formatAxisCopper(pVal, false)
+        end
+    end
+
+    local maxTickW = 0
+    if slot.hiFs and hiText then
+        slot.hiFs:SetWidth(0)
+        slot.hiFs:SetText(hiText)
+        maxTickW = max(maxTickW, H.measureFsWidth(slot.hiFs, #hiText * 6))
+        if loText then
+            slot.hiFs:SetText(loText)
+            maxTickW = max(maxTickW, H.measureFsWidth(slot.hiFs, #loText * 6))
+        end
+        if midText then
+            slot.hiFs:SetText(midText)
+            maxTickW = max(maxTickW, H.measureFsWidth(slot.hiFs, #midText * 6))
+        end
+        slot.hiFs:SetText("")
+    end
+    local padR = H.clamp(max(60, ceil(maxTickW) + 10), 60, min(72, max(60, floor(cw * 0.30))))
+    local plotW = max(40, cw - padL - padR)
+    local pillW = max(36, padR - 4)
+
+    if slot.titleFs then
+        local titleW = slot.legendFs and min(88, max(44, floor(plotW * 0.44))) or min(124, plotW)
+        slot.titleFs:ClearAllPoints()
+        slot.titleFs:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -(padR + 2), -2)
+        slot.titleFs:SetWidth(titleW)
+        slot.titleFs:SetText(tostring(titleText or slot.defaultTitle or ""))
+        H.setTextColor(slot.titleFs, isLight and STUDIO_PAL.lightAmberText or STUDIO_PAL.darkAmberCallout)
+        slot.titleFs:Show()
+    end
+    if slot.legendFs and slot.titleFs then
+        slot.legendFs:ClearAllPoints()
+        slot.legendFs:SetPoint("TOPLEFT", sf, "TOPLEFT", 4, -2)
+        slot.legendFs:SetPoint("TOPRIGHT", slot.titleFs, "TOPLEFT", -4, 0)
+    end
+
+    if slot.hiFs and slot.hiFs.SetWidth then slot.hiFs:SetWidth(padR - 6) end
+    if slot.midFs and slot.midFs.SetWidth then slot.midFs:SetWidth(padR - 6) end
+    if slot.loFs and slot.loFs.SetWidth then slot.loFs:SetWidth(padR - 6) end
+    if slot.xLabels and slot.xLabels[1] then
+        slot.xLabels[1]:ClearAllPoints()
+        slot.xLabels[1]:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", padL, 2)
+    end
+    if slot.xLabels and slot.xLabels[2] then
+        slot.xLabels[2]:ClearAllPoints()
+        slot.xLabels[2]:SetPoint("BOTTOMRIGHT", sf, "BOTTOMRIGHT", -(padR + 2), 2)
+    end
+
+    if slot.plotWell then
+        slot.plotWell:ShowBox(padL, padB, plotW, plotH, pal)
+    end
+
+    local axisCol = isLight and pal.textMuted or pal.textSecondary
+    if n == 0 then
+        if slot.emptyFs then
+            local wellCenterY = padB + floor(plotH * 0.5)
+            slot.emptyFs:ClearAllPoints()
+            slot.emptyFs:SetPoint("LEFT", sf, "BOTTOMLEFT", padL + 6, wellCenterY)
+            slot.emptyFs:SetPoint("RIGHT", sf, "BOTTOMLEFT", padL + plotW - 6, wellCenterY)
+            slot.emptyFs:SetText(isIntraday and "No 24h feed yet" or "No 30d history yet")
+            H.setTextColor(slot.emptyFs, isLight and pal.textMuted or pal.textSecondary)
+            slot.emptyFs:Show()
+        end
+        return
+    end
+
+    local gridCol = ct.gridCol
+    if slot.midGrid then
+        slot.midGrid:ClearAllPoints()
+        slot.midGrid:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", padL, padB + floor(plotH * 0.5))
+        slot.midGrid:SetWidth(plotW)
+        slot.midGrid:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
+        slot.midGrid:Show()
+    end
+    if slot.vGrid then
+        local vc = #slot.vGrid
+        for i = 1, vc do
+            local vg = slot.vGrid[i]
+            local vx = padL + floor((plotW * i) / (vc + 1) + 0.5)
+            vg:ClearAllPoints()
+            vg:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", vx, padB)
+            vg:SetSize(1, plotH)
+            vg:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
+            vg:Show()
+        end
+    end
+
+    if n == 1 then
+        if pVal > 0 then
+            if slot.hiPillBg then
+                slot.hiPillBg:ClearAllPoints()
+                slot.hiPillBg:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -1, -(padT - 1))
+                slot.hiPillBg:SetSize(pillW, 13)
+                slot.hiPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+                slot.hiPillBg:Show()
+            end
+            slot.hiFs:ClearAllPoints()
+            slot.hiFs:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -3, -(padT + 1))
+            slot.hiFs:SetText(hiText)
+            H.setTextColor(slot.hiFs, ct.yPillText)
+            slot.hiFs:Show()
+            if slot.xLabels[1] and pts[1].label then
+                slot.xLabels[1]:SetText(tostring(pts[1].label))
+                H.setTextColor(slot.xLabels[1], axisCol)
+                slot.xLabels[1]:Show()
+            end
+            local cy = padB + floor(plotH * 0.5)
+            if slot.linePool[1] then
+                H.setSegmentLine(slot.linePool[1], sf, padL + 2, cy, padL + plotW - 2, cy, 2.0, ct.amberCore, ct.amberCore[4])
+            end
+            if slot.dotPool and slot.dotPool[1] then
+                local dt = slot.dotPool[1]
+                dt:ClearAllPoints()
+                dt:SetSize(5, 5)
+                dt:SetPoint("CENTER", sf, "BOTTOMLEFT", padL + floor(plotW * 0.5), cy)
+                dt:SetVertexColor(ct.amberCore[1], ct.amberCore[2], ct.amberCore[3], 1)
+                dt:Show()
+            end
+        elseif slot.emptyFs then
+            local wellCenterY = padB + floor(plotH * 0.5)
+            slot.emptyFs:ClearAllPoints()
+            slot.emptyFs:SetPoint("LEFT", sf, "BOTTOMLEFT", padL + 6, wellCenterY)
+            slot.emptyFs:SetPoint("RIGHT", sf, "BOTTOMLEFT", padL + plotW - 6, wellCenterY)
+            slot.emptyFs:SetText(isIntraday and "No 24h feed yet" or "No 30d history yet")
+            H.setTextColor(slot.emptyFs, isLight and pal.textMuted or pal.textSecondary)
+            slot.emptyFs:Show()
+        end
+        return
+    end
+
+    if slot.hiPillBg then
+        slot.hiPillBg:ClearAllPoints()
+        slot.hiPillBg:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -1, -(padT - 1))
+        slot.hiPillBg:SetSize(pillW, 13)
+        slot.hiPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+        slot.hiPillBg:Show()
+    end
+    slot.hiFs:ClearAllPoints()
+    slot.hiFs:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -3, -(padT + 1))
+    slot.hiFs:SetText(hiText)
+    H.setTextColor(slot.hiFs, ct.yPillText)
+    slot.hiFs:Show()
+
+    if slot.loPillBg then
+        slot.loPillBg:ClearAllPoints()
+        slot.loPillBg:SetPoint("BOTTOMRIGHT", sf, "BOTTOMRIGHT", -1, padB - 1)
+        slot.loPillBg:SetSize(pillW, 13)
+        slot.loPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+        slot.loPillBg:Show()
+    end
+    slot.loFs:ClearAllPoints()
+    slot.loFs:SetPoint("BOTTOMRIGHT", sf, "BOTTOMRIGHT", -3, padB + 1)
+    slot.loFs:SetText(loText)
+    H.setTextColor(slot.loFs, ct.yPillText)
+    slot.loFs:Show()
+
+    if midText and slot.midFs then
+        local midY = padB + floor(plotH * 0.5)
+        if slot.midPillBg then
+            slot.midPillBg:ClearAllPoints()
+            slot.midPillBg:SetPoint("BOTTOMRIGHT", sf, "BOTTOMRIGHT", -1, midY - 6)
+            slot.midPillBg:SetSize(pillW, 13)
+            slot.midPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
+            slot.midPillBg:Show()
+        end
+        slot.midFs:ClearAllPoints()
+        slot.midFs:SetPoint("BOTTOMRIGHT", sf, "BOTTOMRIGHT", -3, midY - 5)
+        slot.midFs:SetText(midText)
+        H.setTextColor(slot.midFs, ct.yPillText)
+        slot.midFs:Show()
+    end
+
+    if slot.xLabels[1] then
+        slot.xLabels[1]:SetText(tostring(pts[1].label or ""))
+        H.setTextColor(slot.xLabels[1], axisCol)
+        slot.xLabels[1]:Show()
+    end
+    if slot.xLabels[2] then
+        slot.xLabels[2]:SetText(tostring(pts[n].label or ""))
+        H.setTextColor(slot.xLabels[2], axisCol)
+        slot.xLabels[2]:Show()
+    end
+    if plotW >= 140 and n >= 3 then
+        local maxSlots = max(0, #(slot.xLabels or {}) - 2)
+        local numMid = min(3, maxSlots, max(0, n - 2), max(0, floor(plotW / 68) - 1))
+        local lastCx = padL + plotW
+        local prevIdx = 1
+        local prevCx = padL
+        local outSlot = 0
+        for m = 1, numMid do
+            local idx = H.clamp(floor(1 + ((n - 1) * m) / (numMid + 1) + 0.5), 2, n - 1)
+            local lbl = tostring(pts[idx].label or "")
+            if idx > prevIdx and lbl ~= "" then
+                local cx = padL + floor(((idx - 1) / (n - 1)) * plotW + 0.5)
+                if (cx - prevCx) >= 50 and (lastCx - cx) >= 46 then
+                    outSlot = outSlot + 1
+                    local xl = slot.xLabels[2 + outSlot]
+                    if xl then
+                        xl:ClearAllPoints()
+                        xl:SetPoint("BOTTOM", sf, "BOTTOMLEFT", cx, 2)
+                        xl:SetText(lbl)
+                        H.setTextColor(xl, axisCol)
+                        xl:Show()
+                        prevIdx = idx
+                        prevCx = cx
+                    end
+                end
+            end
+        end
+    end
+
+    local function mapY(v)
+        return padB + 2 + floor(((v - lo) / span) * max(12, plotH - 4) + 0.5)
+    end
+
+    local by = mapY(baseV)
+    if isIntraday or baseVal ~= nil then
+        local refCol = ct.refDotCol
+        local dStep = plotW / C.MAX_SPOT_BASE
+        local dotAlpha = isIntraday and (refCol[4] or 0.88) or ((refCol[4] or 0.86) * 0.65)
+        for d = 1, C.MAX_SPOT_BASE do
+            local dot = slot.baseDots[d]
+            dot:ClearAllPoints()
+            dot:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", padL + floor((d - 1) * dStep), by)
+            dot:SetSize(max(2, floor(dStep * 0.5)), 1)
+            dot:SetColorTexture(refCol[1], refCol[2], refCol[3], dotAlpha)
+            dot:Show()
+        end
+    end
+
+    local gCol = pal.accentGreen or STUDIO_PAL.defGreen
+    local rCol = pal.accentRed or STUDIO_PAL.defRed
+    local oCol = pal.accentOrange or STUDIO_PAL.defAmber
+    local slotW = plotW / n
+    local bodyW = H.clamp(floor(slotW * 0.56), 4, 14)
+
+    if chartStyle == "candles" then
+        for i = 1, n do
+            local p = pts[i]
+            local v = H.safeNum(p.value, 0) or 0
+            local oV = H.safeNum(p.open, v) or v
+            local cV = H.safeNum(p.close, v) or v
+            local loV = min(oV, cV, H.safeNum(p.low, v) or v)
+            local hiV = max(oV, cV, H.safeNum(p.high, v) or v)
+            local cx = padL + floor((i - 0.5) * slotW + 0.5)
+            local yOpen = mapY(oV)
+            local yClose = mapY(cV)
+            local yLo = H.clamp(mapY(loV), padB + 1, padB + plotH - 3)
+            local yHi = H.clamp(mapY(hiV), padB + 3, padB + plotH - 1)
+            if yHi < yLo + 2 then yHi = min(padB + plotH - 1, yLo + 2) end
+            local cCol = (cV > oV) and gCol or ((cV < oV) and rCol or oCol)
+
+            H.setSegmentLine(slot.wickPool[i], sf, cx, yLo, cx, yHi, 1.5, cCol, 0.94)
+
+            local bBot = H.clamp(min(yOpen, yClose), padB + 1, padB + plotH - 3)
+            local bH = max(3, min(padB + plotH - bBot, abs(yClose - yOpen)))
+            local body = slot.bodyPool[i]
+            body:ClearAllPoints()
+            body:SetPoint("BOTTOMLEFT", sf, "BOTTOMLEFT", H.clamp(cx - floor(bodyW * 0.5), padL + 1, padL + plotW - bodyW - 1), bBot)
+            body:SetSize(bodyW, bH)
+            body:SetColorTexture(cCol[1], cCol[2], cCol[3], 0.94)
+            body:Show()
+        end
+    else
+        local rawPts = {}
+        for i = 1, n do
+            local v = H.safeNum(pts[i].value, 0) or 0
+            local cx = padL + floor(((i - 1) / (n - 1)) * plotW + 0.5)
+            local cy = H.clamp(mapY(v), padB + 2, padB + plotH - 2)
+            rawPts[i] = { x = cx, y = cy, v = v }
+        end
+        H.drawLuminousAreaSeries({
+            canvas = sf,
+            rawPts = rawPts,
+            areaPool = slot.areaPool,
+            glowPool = slot.glowPool,
+            linePool = slot.linePool,
+            dotPool = slot.dotPool,
+            padL = padL,
+            plotW = plotW,
+            minY = padB + 2,
+            maxY = padB + plotH - 2,
+            areaBotY = padB + 1,
+            mode = "amber",
+            refBaseY = by,
+            ct = ct,
+            stepsSmallMax = 12,
+        })
+    end
+end
+
 function Render.renderSpotlight(ctx)
     local sp = ctx.spot
     local pal = H.getPalette()
     local isLight = (pal.mode == "light")
-    local st = H.findStock(ctx.state.snap, ctx.state.selectedKey)
+    local snap = ctx.state.snap
+    local st = H.findStock(snap, ctx.state.selectedKey)
     ctx.state.selectedStock = st
     if st and not ctx.state.selectedKey then ctx.state.selectedKey = st.key end
 
-    if sp.plotWell then sp.plotWell:Hide() end
-    if sp.midGrid then sp.midGrid:Hide() end
-    if sp.vGrid then
-        for i = 1, #sp.vGrid do sp.vGrid[i]:Hide() end
+    local Model = ns.DashboardBloombergModel
+    if st and not st._dualPopulated and Model and type(Model.PopulateSpotlightDualSeries) == "function" then
+        Model.PopulateSpotlightDualSeries(st, snap and snap.econKey, snap and snap.now)
     end
-    if sp.hiPillBg then sp.hiPillBg:Hide() end
-    if sp.loPillBg then sp.loPillBg:Hide() end
-    for i = 1, #sp.bodyPool do sp.bodyPool[i]:Hide() end
-    for i = 1, #sp.dotPool do sp.dotPool[i]:Hide() end
-    for i = 1, #sp.wickPool do sp.wickPool[i]:Hide() end
-    for i = 1, #sp.linePool do sp.linePool[i]:Hide() end
-    if sp.glowPool then
-        for i = 1, #sp.glowPool do sp.glowPool[i]:Hide() end
-    end
-    if sp.areaPool then
-        for i = 1, #sp.areaPool do sp.areaPool[i]:Hide() end
-    end
-    for i = 1, C.MAX_SPOT_BASE do sp.baseDots[i]:Hide() end
 
-    local chartStyle = (ctx.state.chartStyle == "line") and "line" or "candles"
+    local chartStyle = (ctx.state.chartStyle == "candles") and "candles" or "line"
     if sp.styleChip then
         sp.styleChip.label:SetText(chartStyle == "candles" and "Candles" or "Line")
         sp.styleChip._active = (chartStyle == "candles")
@@ -4394,6 +4926,8 @@ function Render.renderSpotlight(ctx)
     end
 
     if not st then
+        Render.hideSpotlightSlotPools(sp.topGraph)
+        Render.hideSpotlightSlotPools(sp.botGraph)
         sp.icon:SetTexture(H.asset("icon_coins", "icon_coins"))
         sp.titleFs:SetText("Market Spotlight")
         sp.priceFs:SetText("--")
@@ -4403,12 +4937,23 @@ function Render.renderSpotlight(ctx)
         sp.stat1R:SetText("Activity: 0")
         sp.stat2L:SetText("Avg: --")
         sp.stat2R:SetText("Profit: --")
-        sp.hiFs:SetText("")
-        sp.loFs:SetText("")
         if sp.legendFs then sp.legendFs:SetText("") end
-        if sp.xStartFs then sp.xStartFs:SetText("") end
-        if sp.xEndFs then sp.xEndFs:SetText("") end
-        sp.emptyFs:Show()
+        if sp.topGraph and sp.topGraph.titleFs then
+            sp.topGraph.titleFs:SetText("")
+            sp.topGraph.titleFs:Hide()
+        end
+        if sp.botGraph and sp.botGraph.titleFs then
+            sp.botGraph.titleFs:SetText("")
+            sp.botGraph.titleFs:Hide()
+        end
+        if sp.topGraph and sp.topGraph.emptyFs then
+            sp.topGraph.emptyFs:ClearAllPoints()
+            sp.topGraph.emptyFs:SetPoint("LEFT", sp.topGraph.frame, "LEFT", 10, 0)
+            sp.topGraph.emptyFs:SetPoint("RIGHT", sp.topGraph.frame, "RIGHT", -10, 0)
+            sp.topGraph.emptyFs:SetText("Select a stock on the right rail")
+            H.setTextColor(sp.topGraph.emptyFs, pal.textMuted)
+            sp.topGraph.emptyFs:Show()
+        end
         sp.pinBtn._active = false
         sp.pinBtn.label:SetText("Pin")
         sp.pinBtn:Paint(pal)
@@ -4418,9 +4963,9 @@ function Render.renderSpotlight(ctx)
         return
     end
 
-    sp.emptyFs:Hide()
     sp.icon:SetTexture(H.resolveIcon(st))
     sp.titleFs:SetText(tostring(st.name or st.shortName or "Item"))
+    H.setTextColor(sp.titleFs, isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk)
 
     local starCol = st.isWatched and (pal.gold or { 1, 0.82, 0.2, 1 }) or pal.textMuted
     sp.starBtn.icon:SetVertexColor(starCol[1], starCol[2], starCol[3], st.isWatched and 1 or 0.55)
@@ -4431,22 +4976,54 @@ function Render.renderSpotlight(ctx)
     sp.pinBtn:Paint(pal)
 
     local panelW = max(180, H.safeNum(sp.panel:GetWidth(), 260) or 260)
-    local deltaW = H.currencyColW("overview_goblintv", true, 78, 0, max(78, floor(panelW * 0.44)))
-    if sp.deltaFs then sp.deltaFs:SetWidth(deltaW) end
-    if sp.deltaSubFs then sp.deltaSubFs:SetWidth(deltaW) end
+    local innerW = max(150, panelW - 20)
 
     local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
     local dCop = H.safeNum(st.deltaCopper, 0) or 0
     local dPct = H.safeNum(st.deltaPct, 0) or 0
     local mDir = (dCop > 0 and 1) or (dCop < 0 and -1) or (dPct > 0 and 1) or (dPct < 0 and -1) or 0
-    sp.priceFs:SetText(H.formatCopper(price, false, mDir))
-    H.setTextColor(sp.priceFs, pal.text)
-
     local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
-    sp.deltaFs:SetText(H.formatPct(dPct))
-    H.setTextColor(sp.deltaFs, dCol)
-    sp.deltaSubFs:SetText(H.formatCopper(dCop, true, mDir))
+
+    local pctStr = H.formatPct(dPct)
+    sp.deltaFs:SetWidth(0)
+    sp.deltaFs:SetText(pctStr)
+    local rawPctW = H.measureFsWidth(sp.deltaFs, #pctStr * 7)
+    local pctW = min(floor(innerW * 0.28), ceil(rawPctW) + 2)
+
+    local remPS = max(84, innerW - pctW - 14)
+    local subProbe = H.formatCopper(dCop, true, mDir)
+    sp.deltaSubFs:SetWidth(0)
+    sp.deltaSubFs:SetText(subProbe)
+    local probeSubW = H.measureFsWidth(sp.deltaSubFs, #subProbe * 7)
+    local subReserve = min(ceil(probeSubW) + 2, floor(remPS * 0.45))
+    local priceBudget = max(48, max(floor(remPS * 0.55), remPS - subReserve))
+    local _, rawPW = H.fitCopperToWidth(sp.priceFs, price, false, nil, priceBudget)
+    local priceW = min(priceBudget, ceil(rawPW) + 2)
+
+    local subBudget = max(24, remPS - priceW)
+    local _, rawSW = H.fitCopperToWidth(sp.deltaSubFs, dCop, true, mDir, subBudget)
+    local subW = min(subBudget, ceil(rawSW) + 2)
+    pctW = min(max(pctW, ceil(rawPctW) + 2), max(24, innerW - priceW - 8 - subW - 6))
+
+    sp.priceFs:ClearAllPoints()
+    sp.priceFs:SetPoint("TOPLEFT", sp.panel, "TOPLEFT", 10, -39)
+    sp.priceFs:SetWidth(priceW)
+    H.setTextColor(sp.priceFs, isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk)
+
+    sp.deltaSubFs:ClearAllPoints()
+    sp.deltaSubFs:SetPoint("LEFT", sp.priceFs, "RIGHT", 8, 0)
+    sp.deltaSubFs:SetWidth(subW)
     H.setTextColor(sp.deltaSubFs, dCol)
+
+    sp.deltaFs:ClearAllPoints()
+    sp.deltaFs:SetPoint("LEFT", sp.deltaSubFs, "RIGHT", 6, 0)
+    sp.deltaFs:SetWidth(pctW)
+    H.setTextColor(sp.deltaFs, dCol)
+
+    local statCol = isLight and pal.textSecondary or STUDIO_PAL.spotStatDark
+    H.setTextColor(sp.stat1L, statCol)
+    H.setTextColor(sp.stat1R, statCol)
+    H.setTextColor(sp.stat2L, statCol)
 
     local vol = floor(H.safeNum(st.vol, H.safeNum(st.listedQty, 0)) or 0)
     sp.stat1L:SetText(format("Vol: %d", vol))
@@ -4473,10 +5050,10 @@ function Render.renderSpotlight(ctx)
         H.setTextColor(sp.stat2R, H.deltaColor(st.netProfit, pal, "textSecondary"))
     elseif st.deValue and st.deValue > 0 then
         sp.stat2R:SetText("DE: " .. H.formatCopper(st.deValue, false))
-        H.setTextColor(sp.stat2R, pal.accentPurple or pal.textSecondary)
+        H.setTextColor(sp.stat2R, pal.accentPurple or statCol)
     else
-        sp.stat2R:SetText("Hi: " .. H.formatCopper(st.hi or price, false))
-        H.setTextColor(sp.stat2R, pal.textSecondary)
+        sp.stat2R:SetText(format("Hi %s / Lo %s", H.formatAxisCopper(st.hi or price, false), H.formatAxisCopper(st.lo or price, false)))
+        H.setTextColor(sp.stat2R, statCol)
     end
 
     local greenHex = isLight and "167a36" or "32d964"
@@ -4485,194 +5062,28 @@ function Render.renderSpotlight(ctx)
     local mutHex = isLight and "525866" or "b8c4d4"
     if sp.legendFs then
         if chartStyle == "candles" then
-            sp.legendFs:SetText(format("|cff%s+Up|r  |cff%s-Dn|r   |cff%s-- Avg|r", greenHex, redHex, mutHex))
+            sp.legendFs:SetText(format("|cff%s+Up|r |cff%s-Dn|r", greenHex, redHex))
         else
-            sp.legendFs:SetText(format("|cff%sPrice|r   |cff%s-- Avg|r", amberHex, mutHex))
+            sp.legendFs:SetText(format("|cff%sPrice|r |cff%s-- Avg|r", amberHex, mutHex))
         end
     end
 
-    -- Spotlight Candlestick / Luminous Amber Area-Fill Plot inside crisp Studio Plot Well
     local ct = H.getChartTheme(pal)
-    local pts = H.samplePoints(st.points or {}, C.MAX_SPOT_SEGS + 1)
-    local n = #pts
-    local cw = max(80, H.safeNum(sp.canvas:GetWidth(), 220) or 220)
-    local ch = max(56, H.safeNum(sp.canvas:GetHeight(), 100) or 100)
-    local padR = max(58, min(92, H.currencyColW("overview_goblintv", false, 54, 0, 92)))
-    local padL, padB, padT = 4, 18, 22
-    local plotW = max(40, cw - padL - padR)
-    local plotH = max(16, ch - padB - padT)
-    local pillW = max(36, padR - 4)
-    if sp.hiFs and sp.hiFs.SetWidth then sp.hiFs:SetWidth(padR - 6) end
-    if sp.loFs and sp.loFs.SetWidth then sp.loFs:SetWidth(padR - 6) end
-    if sp.xEndFs then
-        sp.xEndFs:ClearAllPoints()
-        sp.xEndFs:SetPoint("BOTTOMRIGHT", sp.canvas, "BOTTOMRIGHT", -(padR + 2), 3)
-    end
+    local pts30 = (type(st.points30d) == "table" and #st.points30d > 0) and st.points30d
+        or ((not st._dualPopulated and st._rangeKey ~= "24h") and st.points or {})
+    local pts24 = (type(st.points24h) == "table" and #st.points24h > 0) and st.points24h
+        or ((not st._dualPopulated and st._rangeKey == "24h") and st.points or {})
 
-    if sp.plotWell then
-        sp.plotWell:ShowBox(padL, padB, plotW, plotH, pal)
-    end
-    local gridCol = ct.gridCol
-    if sp.midGrid then
-        sp.midGrid:ClearAllPoints()
-        sp.midGrid:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", padL, padB + floor(plotH * 0.5))
-        sp.midGrid:SetWidth(plotW)
-        sp.midGrid:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
-        sp.midGrid:Show()
-    end
-    if sp.vGrid then
-        local vc = #sp.vGrid
-        for i = 1, vc do
-            local vg = sp.vGrid[i]
-            local vx = padL + floor((plotW * i) / (vc + 1) + 0.5)
-            vg:ClearAllPoints()
-            vg:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", vx, padB)
-            vg:SetSize(1, plotH)
-            vg:SetColorTexture(gridCol[1], gridCol[2], gridCol[3], gridCol[4])
-            vg:Show()
-        end
-    end
-
-    if n < 2 then
-        sp.hiFs:SetText(price > 0 and H.formatAxisCopper(price, false) or "")
-        H.setTextColor(sp.hiFs, ct.yPillText)
-        if price > 0 and sp.hiPillBg then
-            sp.hiPillBg:ClearAllPoints()
-            sp.hiPillBg:SetPoint("TOPRIGHT", sp.canvas, "TOPRIGHT", -1, -19)
-            sp.hiPillBg:SetSize(pillW, 13)
-            sp.hiPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
-            sp.hiPillBg:Show()
-        end
-        sp.loFs:SetText("")
-        if sp.xStartFs then sp.xStartFs:SetText((n == 1 and pts[1].label) and tostring(pts[1].label) or "") end
-        if sp.xEndFs then sp.xEndFs:SetText("") end
-        if price > 0 and sp.linePool[1] then
-            local cy = padB + floor(plotH * 0.5)
-            H.setSegmentLine(sp.linePool[1], sp.canvas, padL + 2, cy, padL + plotW - 2, cy, 2.0, ct.amberCore, ct.amberCore[4])
-        end
-        return
-    end
-
-    local lo, hi = nil, nil
-    for i = 1, n do
-        local p = pts[i]
-        local v = H.safeNum(p.value, 0) or 0
-        local pLo = H.safeNum(p.low, v) or v
-        local pHi = H.safeNum(p.high, v) or v
-        lo = (lo == nil) and min(v, pLo) or min(lo, v, pLo)
-        hi = (hi == nil) and max(v, pHi) or max(hi, v, pHi)
-    end
-    local baseV = H.safeNum(st.baseline, (lo + hi) * 0.5) or lo
-    lo = min(lo, baseV)
-    hi = max(hi, baseV)
-    if hi == lo then
-        lo = max(0, lo - 10)
-        hi = hi + 10
-    end
-    local span = max(1, hi - lo)
-    if sp.hiPillBg then
-        sp.hiPillBg:ClearAllPoints()
-        sp.hiPillBg:SetPoint("TOPRIGHT", sp.canvas, "TOPRIGHT", -1, -19)
-        sp.hiPillBg:SetSize(pillW, 13)
-        sp.hiPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
-        sp.hiPillBg:Show()
-    end
-    if sp.loPillBg then
-        sp.loPillBg:ClearAllPoints()
-        sp.loPillBg:SetPoint("BOTTOMRIGHT", sp.canvas, "BOTTOMRIGHT", -1, 16)
-        sp.loPillBg:SetSize(pillW, 13)
-        sp.loPillBg:SetColorTexture(ct.yPillBg[1], ct.yPillBg[2], ct.yPillBg[3], ct.yPillBg[4])
-        sp.loPillBg:Show()
-    end
-    sp.hiFs:SetText(H.formatAxisCopper(hi, false))
-    sp.loFs:SetText(H.formatAxisCopper(lo, false))
-    H.setTextColor(sp.hiFs, ct.yPillText)
-    H.setTextColor(sp.loFs, ct.yPillText)
-    if sp.xStartFs then
-        sp.xStartFs:SetText(tostring(pts[1].label or ""))
-        H.setTextColor(sp.xStartFs, isLight and pal.textMuted or pal.textSecondary)
-    end
-    if sp.xEndFs then
-        sp.xEndFs:SetText(tostring(pts[n].label or ""))
-        H.setTextColor(sp.xEndFs, isLight and pal.textMuted or pal.textSecondary)
-    end
-
-    local function mapY(v)
-        return padB + 2 + floor(((v - lo) / span) * max(12, plotH - 4) + 0.5)
-    end
-
-    -- Dotted Intraday baseline (gold/amber reference)
-    local by = mapY(baseV)
-    local refCol = ct.refDotCol
-    local dStep = plotW / C.MAX_SPOT_BASE
-    for d = 1, C.MAX_SPOT_BASE do
-        local dot = sp.baseDots[d]
-        dot:ClearAllPoints()
-        dot:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", padL + floor((d - 1) * dStep), by)
-        dot:SetSize(max(2, floor(dStep * 0.5)), 1)
-        dot:SetColorTexture(refCol[1], refCol[2], refCol[3], refCol[4])
-        dot:Show()
-    end
-
-    local gCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
-    local rCol = pal.accentRed or { 1.00, 0.32, 0.30, 1 }
-    local oCol = pal.accentOrange or { 1.00, 0.60, 0.18, 1 }
-    local slotW = plotW / n
-    local bodyW = H.clamp(floor(slotW * 0.56), 4, 14)
-
-    if chartStyle == "candles" then
-        for i = 1, n do
-            local p = pts[i]
-            local v = H.safeNum(p.value, 0) or 0
-            local oV = H.safeNum(p.open, v) or v
-            local cV = H.safeNum(p.close, v) or v
-            local loV = min(oV, cV, H.safeNum(p.low, v) or v)
-            local hiV = max(oV, cV, H.safeNum(p.high, v) or v)
-            local cx = padL + floor((i - 0.5) * slotW + 0.5)
-            local yOpen = mapY(oV)
-            local yClose = mapY(cV)
-            local yLo = H.clamp(mapY(loV), padB + 1, padB + plotH - 3)
-            local yHi = H.clamp(mapY(hiV), padB + 3, padB + plotH - 1)
-            if yHi < yLo + 2 then yHi = min(padB + plotH - 1, yLo + 2) end
-            local cCol = (cV > oV) and gCol or ((cV < oV) and rCol or oCol)
-
-            H.setSegmentLine(sp.wickPool[i], sp.canvas, cx, yLo, cx, yHi, 1.5, cCol, 0.94)
-
-            local bBot = H.clamp(min(yOpen, yClose), padB + 1, padB + plotH - 3)
-            local bH = max(3, min(padB + plotH - bBot, abs(yClose - yOpen)))
-            local body = sp.bodyPool[i]
-            body:ClearAllPoints()
-            body:SetPoint("BOTTOMLEFT", sp.canvas, "BOTTOMLEFT", H.clamp(cx - floor(bodyW * 0.5), padL + 1, padL + plotW - bodyW - 1), bBot)
-            body:SetSize(bodyW, bH)
-            body:SetColorTexture(cCol[1], cCol[2], cCol[3], 0.94)
-            body:Show()
-        end
-    else
-        local rawPts = {}
-        for i = 1, n do
-            local v = H.safeNum(pts[i].value, 0) or 0
-            local cx = padL + floor(((i - 1) / (n - 1)) * plotW + 0.5)
-            local cy = H.clamp(mapY(v), padB + 2, padB + plotH - 2)
-            rawPts[i] = { x = cx, y = cy, v = v }
-        end
-        H.drawLuminousAreaSeries({
-            canvas = sp.canvas,
-            rawPts = rawPts,
-            areaPool = sp.areaPool,
-            glowPool = sp.glowPool,
-            linePool = sp.linePool,
-            dotPool = sp.dotPool,
-            padL = padL,
-            plotW = plotW,
-            minY = padB + 2,
-            maxY = padB + plotH - 2,
-            areaBotY = padB + 1,
-            mode = "amber",
-            refBaseY = by,
-            ct = ct,
-            stepsSmallMax = 12,
-        })
-    end
+    Render.renderSpotlightGraphSlot(
+        sp.topGraph, pts30, st.baseline30d or st.baseline,
+        st.hi30d or st.hi, st.lo30d or st.lo, price,
+        "1 Month", chartStyle, pal, ct, true, false
+    )
+    Render.renderSpotlightGraphSlot(
+        sp.botGraph, pts24, st.baseline24h or st.baseline,
+        st.hi24h or st.hi, st.lo24h or st.lo, price,
+        "Intraday (24h)", chartStyle, pal, ct, false, true
+    )
 end
 
 function Render.renderActive(ctx)
@@ -4805,8 +5216,8 @@ function Render.renderTiming(ctx)
             tp.calloutFs:Show()
             H.applyFont(tp.line2, 10, "regular")
             tp.line2:ClearAllPoints()
-            tp.line2:SetPoint("BOTTOMLEFT", tp.panel, "BOTTOMLEFT", 10, 12)
-            tp.line2:SetPoint("BOTTOMRIGHT", tp.panel, "BOTTOMRIGHT", -10, 12)
+            tp.line2:SetPoint("TOPLEFT", tp.panel, "TOPLEFT", 10, -86)
+            tp.line2:SetPoint("TOPRIGHT", tp.panel, "TOPRIGHT", -10, -86)
         elseif tier == "standard" then
             tp.hdrSep:Show()
             H.applyFont(tp.line1, 11, "bold")
@@ -4966,48 +5377,79 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
     pal = pal or H.getPalette()
     local isLight = (pal.mode == "light")
     local list = (ctx.state.snap and ctx.state.snap.stocks) or {}
-    local accCol = pal.accentOrange or STUDIO_PAL.defAmber
     local clip = rp.tileClip or rp.body
+    local tileGap = C.RAIL_TILE_GAP
+    local strideY = tileH + tileGap
 
     tile._animTileH = tileH
+    tile._animStrideY = strideY
     local st = (i <= vis) and list[(offset or 0) + i] or nil
     if st then
+        local tileW = bw - 5
+        local padX = 9
+        local innerW = max(110, tileW - 18)
+
         tile._stock = st
         tile:ClearAllPoints()
-        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tileH))
-        tile:SetSize(bw - 5, tileH)
-
-        local chgW = H.currencyColW("overview_goblintv", true, 58, 0, max(58, floor((bw - 23) * 0.44)))
-        if tile.chgFs then tile.chgFs:SetWidth(chgW) end
-        local pctW = (bw < 195) and 48 or 54
-        if tile.pctFs then tile.pctFs:SetWidth(pctW) end
+        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * strideY))
+        tile:SetSize(tileW, tileH)
 
         local isSel = (ctx.state.selectedKey == st.key)
-        tile.selBar:SetColorTexture(accCol[1], accCol[2], accCol[3], 0.96)
+        local sbCol = isLight and STUDIO_PAL.tileSelBarLight or STUDIO_PAL.tileSelBarDark
+        tile.selBar:SetColorTexture(sbCol[1], sbCol[2], sbCol[3], sbCol[4])
         tile.selBar:SetShown(isSel)
         H.paintRailTileCard(tile, tileH, isSel, pal)
-
-        local naturalName = H.formatNaturalItemName(st)
-        tile.nameFs:SetText(naturalName)
-        local nameCol = isLight and STUDIO_PAL.tileNameLight or STUDIO_PAL.tileNameDark
-        H.setTextColor(tile.nameFs, nameCol)
 
         local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
         local dCop = H.safeNum(st.deltaCopper, 0) or 0
         local dPct = H.safeNum(st.deltaPct, 0) or 0
         local dCol = H.deltaColor(dPct ~= 0 and dPct or dCop, pal, "textSecondary")
         local mDir = (dCop > 0 and 1) or (dCop < 0 and -1) or (dPct > 0 and 1) or (dPct < 0 and -1) or 0
-        local pctCol = isLight and STUDIO_PAL.tilePctLight or STUDIO_PAL.tilePctDark
 
-        tile.priceFs:SetText(H.formatCopper(price, false, mDir))
-        H.setTextColor(tile.priceFs, pal.text)
-        tile.chgFs:SetText(H.formatCopper(dCop, true, mDir))
+        -- Row 1 (y = -7): White bold Item Name + signed Green/Red delta immediately to the right (+6px gap)
+        local naturalName = H.formatNaturalItemName(st)
+        tile.nameFs:SetWidth(0)
+        tile.nameFs:SetText(naturalName)
+        local rawNameW = H.measureFsWidth(tile.nameFs, #naturalName * 7)
+        local minNameReserve = min(ceil(rawNameW) + 2, max(48, floor(innerW * 0.42)))
+        local chgBudget = max(67, floor(innerW * 0.56), innerW - minNameReserve - 6)
+        chgBudget = min(chgBudget, max(44, innerW - 24 - 6))
+        local _, rawChgW = H.fitCopperToWidth(tile.chgFs, dCop, true, mDir, chgBudget)
+        local chgW = min(chgBudget, ceil(rawChgW) + 2)
+        local maxNameW = max(24, innerW - chgW - 6)
+        local _, nameW = H.fitTextToWidth(tile.nameFs, naturalName, maxNameW, 4)
+
+        tile.nameFs:ClearAllPoints()
+        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", padX, -7)
+        tile.nameFs:SetWidth(nameW)
+        tile.chgFs:ClearAllPoints()
+        tile.chgFs:SetPoint("LEFT", tile.nameFs, "RIGHT", 6, 0)
+        tile.chgFs:SetWidth(min(chgW, max(24, innerW - nameW - 6)))
+        H.setTextColor(tile.nameFs, isLight and STUDIO_PAL.tileNameLight or STUDIO_PAL.tileNameDark)
         H.setTextColor(tile.chgFs, dCol)
-        tile.pctFs:SetText(H.formatPct(dPct))
-        H.setTextColor(tile.pctFs, pctCol)
 
-        local sw = max(60, bw - 23)
-        local sh = max(16, tileH - 42)
+        -- Row 2 (y = -24): Big White bold Current Price + Green/Red % change immediately to the right (+6px gap)
+        local pctStr = H.formatPct(dPct)
+        tile.pctFs:SetWidth(0)
+        tile.pctFs:SetText(pctStr)
+        local rawPctW = H.measureFsWidth(tile.pctFs, #pctStr * 7)
+        local pctW = min(floor(innerW * 0.38), ceil(rawPctW) + 2)
+        local maxPriceW = max(44, innerW - pctW - 6)
+        local _, rawPriceW = H.fitCopperToWidth(tile.priceFs, price, false, nil, maxPriceW)
+        local priceW = min(maxPriceW, ceil(rawPriceW) + 2)
+        local finalPctW = min(max(pctW, ceil(rawPctW) + 2), max(24, innerW - priceW - 6))
+
+        tile.priceFs:ClearAllPoints()
+        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", padX, -24)
+        tile.priceFs:SetWidth(priceW)
+        tile.pctFs:ClearAllPoints()
+        tile.pctFs:SetPoint("LEFT", tile.priceFs, "RIGHT", 6, 0)
+        tile.pctFs:SetWidth(finalPctW)
+        H.setTextColor(tile.priceFs, isLight and STUDIO_PAL.tilePriceLight or STUDIO_PAL.tilePriceDark)
+        H.setTextColor(tile.pctFs, dCol)
+
+        local sw = max(60, tileW - 18)
+        local sh = max(22, tileH - 48)
         tile.spark:SetHeight(sh)
         H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
         tile:Show()
@@ -5023,7 +5465,7 @@ function Render.renderRail(ctx)
     local pal = H.getPalette()
     local list = (ctx.state.snap and ctx.state.snap.stocks) or {}
 
-    local vis = H.clamp(ctx.state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+    local vis = H.clamp(ctx.state.visibleRailTiles or C.RAIL_VISIBLE_TILES, 1, C.MAX_RAIL_TILES)
     local maxOff = max(0, #list - vis)
     ctx.state.railOffset = H.clamp(ctx.state.railOffset or 0, 0, maxOff)
     rp.sb:Update(#list, vis, ctx.state.railOffset)
@@ -5038,7 +5480,7 @@ function Render.renderRail(ctx)
 
     local bw = max(140, H.safeNum(rp.body:GetWidth(), 200) or 200)
     local bh = max(120, H.safeNum(rp.body:GetHeight(), 480) or 480)
-    local tileH = H.clamp(floor(bh / vis), 62, 96)
+    local tileH = max(68, floor((bh - (vis - 1) * C.RAIL_TILE_GAP) / vis))
 
     for i = 1, C.MAX_RAIL_TILES do
         Render.bindRailTile(ctx, i, ctx.state.railOffset, bw, tileH, vis, pal)
@@ -5049,7 +5491,7 @@ function Render.animateRailTransition(ctx, targetOffset)
     local rp = ctx.rail
     local s = ctx.state
     local list = (s.snap and s.snap.stocks) or {}
-    local vis = H.clamp(s.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+    local vis = H.clamp(s.visibleRailTiles or C.RAIL_VISIBLE_TILES, 1, C.MAX_RAIL_TILES)
     local maxOff = max(0, #list - vis)
     local destOff = H.clamp(targetOffset or 0, 0, maxOff)
     s.railOffset = destOff
@@ -5065,7 +5507,8 @@ function Render.animateRailTransition(ctx, targetOffset)
     local gen = s.railAnimGen
     local bw = max(140, H.safeNum(rp.body:GetWidth(), 200) or 200)
     local bh = max(120, H.safeNum(rp.body:GetHeight(), 480) or 480)
-    local tileH = H.clamp(floor(bh / vis), 62, 96)
+    local tileH = max(68, floor((bh - (vis - 1) * C.RAIL_TILE_GAP) / vis))
+    local strideY = tileH + C.RAIL_TILE_GAP
     local slideDist = max(140, bw)
     local clip = rp.tileClip or rp.body
 
@@ -5092,12 +5535,13 @@ function Render.animateRailTransition(ctx, targetOffset)
             tile._animTargetOffset = destOff
             tile._animBw = bw
             tile._animTileH = tileH
+            tile._animStrideY = strideY
             tile._animVis = vis
             tile._animSlideDist = slideDist
             tile._isLastOutTile = (i == lastOutIdx)
             if tile:IsShown() then
                 tile:ClearAllPoints()
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * tileH))
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * strideY))
                 if tile.SetAlpha then tile:SetAlpha(1.0) end
                 tile._outTr:SetOffset(slideDist, 0)
                 if tile._outTr.SetStartDelay then tile._outTr:SetStartDelay(delay) end
@@ -5106,7 +5550,7 @@ function Render.animateRailTransition(ctx, targetOffset)
             elseif i <= vis and list[destOff + i] ~= nil then
                 Render.bindRailTile(ctx, i, destOff, bw, tileH, vis, pal)
                 tile:ClearAllPoints()
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((i - 1) * tileH))
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((i - 1) * strideY))
                 if tile.SetAlpha then tile:SetAlpha(0.0) end
                 local inDelay = (lastOutIdx > 0) and (delay + C.RAIL_OUT_DUR_SEC) or delay
                 tile._inTr:SetOffset(-slideDist, 0)
@@ -5218,34 +5662,42 @@ function Render.layoutView(ctx, w, h)
         ctx.news.statusPill:SetWidth((col1W < 460) and 68 or 78)
     end
 
-    -- Column 2: Spotlight + Most Active + Timing
-    local col2Avail = bodyH - 2 * gap
-    local spotH = floor(col2Avail * 0.48)
-    local actH = floor(col2Avail * 0.35)
-    local timH = col2Avail - spotH - actH
-    if timH < 68 then
-        local deficit = 68 - timH
-        actH = max(120, actH - deficit)
-        timH = col2Avail - spotH - actH
-    end
+    -- Column 2: Full Dual-Graph Spotlight (~80-88%) + compact Coming Up / Timing (86..152px); Most Active hidden
+    local col2Avail = bodyH - gap
+    local timH = H.clamp(floor(col2Avail * 0.20), 86, 152)
+    local spotH = col2Avail - timH
+    local actH = 0
 
     ctx.spot.panel:ClearAllPoints()
     ctx.spot.panel:SetPoint("TOPLEFT", ctx.view, "TOPLEFT", col2X, -bodyTop)
     ctx.spot.panel:SetSize(col2W, spotH)
-    ctx.spot.canvas:SetSize(max(80, col2W - 16), max(48, spotH - 122))
+    local spotCanvasW = max(80, col2W - 16)
+    local spotCanvasH = max(120, spotH - 105)
+    ctx.spot.canvas:SetSize(spotCanvasW, spotCanvasH)
 
-    local actY = bodyTop + spotH + gap
-    ctx.active.panel:ClearAllPoints()
-    ctx.active.panel:SetPoint("TOPLEFT", ctx.view, "TOPLEFT", col2X, -actY)
-    ctx.active.panel:SetSize(col2W, actH)
-    ctx.active.body:SetSize(max(100, col2W - 8), max(80, actH - 34))
+    local graphGap = 8
+    local topGH = floor((spotCanvasH - graphGap) * 0.5)
+    local botGH = spotCanvasH - graphGap - topGH
+    if ctx.spot.topGraph and ctx.spot.topGraph.frame then
+        ctx.spot.topGraph.frame:ClearAllPoints()
+        ctx.spot.topGraph.frame:SetPoint("TOPLEFT", ctx.spot.canvas, "TOPLEFT", 0, 0)
+        ctx.spot.topGraph.frame:SetSize(spotCanvasW, topGH)
+    end
+    if ctx.spot.botGraph and ctx.spot.botGraph.frame then
+        ctx.spot.botGraph.frame:ClearAllPoints()
+        ctx.spot.botGraph.frame:SetPoint("TOPLEFT", ctx.spot.canvas, "TOPLEFT", 0, -(topGH + graphGap))
+        ctx.spot.botGraph.frame:SetSize(spotCanvasW, botGH)
+    end
 
-    local timY = actY + actH + gap
+    ctx.active.panel:Hide()
+    ctx.active.body:SetSize(max(100, col2W - 8), 110)
+
+    local timY = bodyTop + spotH + gap
     ctx.timing.panel:ClearAllPoints()
     ctx.timing.panel:SetPoint("TOPLEFT", ctx.view, "TOPLEFT", col2X, -timY)
     ctx.timing.panel:SetSize(col2W, timH)
 
-    -- Column 3: Locked-In Stocks Ticker Rail
+    -- Column 3: Locked-In 5-Card Stocks Ticker Rail
     ctx.rail.panel:ClearAllPoints()
     ctx.rail.panel:SetPoint("TOPLEFT", ctx.view, "TOPLEFT", col3X, -bodyTop)
     ctx.rail.panel:SetSize(col3W, bodyH)
@@ -5261,7 +5713,7 @@ function Render.layoutView(ctx, w, h)
     end
 
     local railFooterH = C.RAIL_FOOTER_H
-    local railBodyH = max(120, bodyH - 39 - railFooterH)
+    local railBodyH = max(120, bodyH - 40 - railFooterH)
     ctx.rail.body:SetSize(max(120, col3W - 8), railBodyH)
     if ctx.rail.tileClip and ctx.rail.tileClip.SetSize then
         ctx.rail.tileClip:SetSize(max(115, col3W - 13), railBodyH)
@@ -5269,7 +5721,7 @@ function Render.layoutView(ctx, w, h)
     if ctx.rail.footer and ctx.rail.footer.SetSize then
         ctx.rail.footer:SetSize(max(120, col3W - 2), railFooterH)
     end
-    st.visibleRailTiles = H.clamp(floor(railBodyH / 68), 4, C.MAX_RAIL_TILES)
+    st.visibleRailTiles = C.RAIL_VISIBLE_TILES
 
     ctx.view._geometry = {
         W = W, H = Hgt, gap = gap,
@@ -5288,7 +5740,9 @@ function Render.layoutView(ctx, w, h)
         tickerStrip = { x = col1X + 1, y = bodyTop + stageH - 37, w = stripW, h = 36 },
         newsPanel = { x = col1X, y = newsY, w = col1W, h = newsH },
         spotlightPanel = { x = col2X, y = bodyTop, w = col2W, h = spotH },
-        activePanel = { x = col2X, y = actY, w = col2W, h = actH },
+        spotTopGraph = { x = col2X + 8, y = bodyTop + 97, w = spotCanvasW, h = topGH },
+        spotBotGraph = { x = col2X + 8, y = bodyTop + 97 + topGH + graphGap, w = spotCanvasW, h = botGH },
+        activePanel = { x = col2X, y = bodyTop + spotH, w = 0, h = 0, hidden = true },
         timingPanel = { x = col2X, y = timY, w = col2W, h = timH },
         railPanel = { x = col3X, y = bodyTop, w = col3W, h = bodyH },
         railBody = { x = col3X + 4, y = bodyTop + 35, w = max(120, col3W - 8), h = railBodyH },
@@ -5501,16 +5955,27 @@ function Render.applyThemeView(ctx)
     Render.paintNewsFilters(ctx)
 
     -- Spotlight chrome
-    H.applyFont(ctx.spot.titleFs, 12, "semibold")
-    H.setTextColor(ctx.spot.titleFs, pal.text)
-    H.applyFont(ctx.spot.priceFs, 19, "semibold")
-    H.setTextColor(ctx.spot.priceFs, pal.text)
-    H.setTextColor(ctx.spot.stat1L, pal.textSecondary)
-    H.setTextColor(ctx.spot.stat1R, pal.textSecondary)
-    H.setTextColor(ctx.spot.stat2L, pal.textSecondary)
+    local spotStatCol = isLight and pal.textSecondary or STUDIO_PAL.spotStatDark
+    local spotSlotTitleCol = isLight and STUDIO_PAL.lightAmberText or STUDIO_PAL.darkAmberCallout
+    H.applyFont(ctx.spot.titleFs, 15, "bold")
+    H.setTextColor(ctx.spot.titleFs, isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk)
+    H.applyFont(ctx.spot.priceFs, 14, "bold")
+    H.setTextColor(ctx.spot.priceFs, isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk)
+    H.setTextColor(ctx.spot.stat1L, spotStatCol)
+    H.setTextColor(ctx.spot.stat1R, spotStatCol)
+    H.setTextColor(ctx.spot.stat2L, spotStatCol)
     H.setTextColor(ctx.spot.hiFs, pal.textMuted)
     H.setTextColor(ctx.spot.loFs, pal.textMuted)
-    H.setTextColor(ctx.spot.emptyFs, pal.textMuted)
+    if ctx.spot.topGraph then
+        H.applyFont(ctx.spot.topGraph.titleFs, 10, "bold")
+        H.setTextColor(ctx.spot.topGraph.titleFs, spotSlotTitleCol)
+        H.setTextColor(ctx.spot.topGraph.emptyFs, pal.textMuted)
+    end
+    if ctx.spot.botGraph then
+        H.applyFont(ctx.spot.botGraph.titleFs, 10, "bold")
+        H.setTextColor(ctx.spot.botGraph.titleFs, spotSlotTitleCol)
+        H.setTextColor(ctx.spot.botGraph.emptyFs, pal.textMuted)
+    end
     ctx.spot.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
     ctx.spot.statSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.24 or 0.16)
     if ctx.spot.styleChip then ctx.spot.styleChip:Paint(pal) end
@@ -5557,7 +6022,7 @@ function UI.Create(parent, opts)
     local db = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or {}
     local savedRange = db.dashboardBriefRange
     if not C.RANGE_DAYS[savedRange] then savedRange = "7d" end
-    local savedChartStyle = (db.dashboardChartStyle == "line") and "line" or "candles"
+    local savedChartStyle = (db.dashboardChartStyle == "candles") and "candles" or "line"
 
     local state = {
         mode = "bloomberg",
@@ -5577,12 +6042,13 @@ function UI.Create(parent, opts)
         newsOffset = 0,
         railOffset = 0,
         visibleNewsRows = 6,
-        visibleRailTiles = 6,
+        visibleRailTiles = C.RAIL_VISIBLE_TILES,
         filteredNews = {},
         width = max(960, H.safeNum(parent and parent.GetWidth and parent:GetWidth(), 1080) or 1080),
         height = max(540, H.safeNum(parent and parent.GetHeight and parent:GetHeight(), 642) or 642),
         snap = nil,
         lastNowOverride = nil,
+        lastFreshnessText = nil,
         themeDirty = false,
     }
     view._state = state
@@ -5788,7 +6254,6 @@ function UI.Create(parent, opts)
         local function buildRenderSig(selKey)
             return table.concat({
                 tostring(econKey),
-                tostring(freshness),
                 tostring(priceRev),
                 tostring(storeVer),
                 tostring(ahVer),
@@ -5810,6 +6275,13 @@ function UI.Create(parent, opts)
         if not force and nowOverride == nil and state.snap ~= nil
             and state.lastRenderSig == renderSig
             and (state.lastCurrencyRev == nil or state.lastCurrencyRev == currencyRev) then
+            local freshStr = tostring(freshness or "Live")
+            if state.lastFreshnessText ~= freshStr then
+                state.lastFreshnessText = freshStr
+                if state.snap and state.snap.timing then state.snap.timing.freshnessText = freshStr end
+                ctx.metaPill:SetVariant("neutral", econKey .. " | " .. freshStr)
+                Render.layoutBanner(ctx, state.width, 32)
+            end
             if state.snap.filterKey ~= state.filterKey and type(state.snap.allStocks) == "table" then
                 state.snap.filterKey = state.filterKey
                 if Model and type(Model.FilterStocks) == "function" then
@@ -5851,6 +6323,7 @@ function UI.Create(parent, opts)
         state.dirty = false
         state.lastPriceRev = priceRev
         state.lastCurrencyRev = currencyRev
+        state.lastFreshnessText = tostring(freshness or "Live")
         state.lastRenderSig = (nowOverride == nil) and buildRenderSig(state.selectedKey) or nil
 
         Render.renderStage(ctx)
@@ -5918,6 +6391,11 @@ function UI.Create(parent, opts)
         end
         if state.snap then
             state.selectedStock = H.findStock(state.snap, key)
+            local Model = ns.DashboardBloombergModel
+            if state.selectedStock and not state.selectedStock._dualPopulated
+                and Model and type(Model.PopulateSpotlightDualSeries) == "function" then
+                Model.PopulateSpotlightDualSeries(state.selectedStock, state.snap.econKey, state.snap.now)
+            end
             Render.renderSpotlight(ctx)
             Render.renderActive(ctx)
             Render.renderTiming(ctx)
@@ -5961,7 +6439,7 @@ function UI.Create(parent, opts)
 
     function view:NextRailPage(animate)
         local list = (state.snap and state.snap.stocks) or {}
-        local vis = H.clamp(state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+        local vis = H.clamp(state.visibleRailTiles or C.RAIL_VISIBLE_TILES, 1, C.MAX_RAIL_TILES)
         local maxOff = max(0, #list - vis)
         if maxOff <= 0 then return false end
         local curOff = H.clamp(state.railOffset or 0, 0, maxOff)
@@ -5980,14 +6458,14 @@ function UI.Create(parent, opts)
         Render.renderRailFooter(ctx)
         if not state.autoRotate or H.isRailHovered(ctx) then return false end
         local list = (state.snap and state.snap.stocks) or {}
-        local vis = H.clamp(state.visibleRailTiles or 6, 1, C.MAX_RAIL_TILES)
+        local vis = H.clamp(state.visibleRailTiles or C.RAIL_VISIBLE_TILES, 1, C.MAX_RAIL_TILES)
         if #list <= vis then return false end
         local ok = self:NextRailPage(true)
         return ok == true
     end
 
     function view:SetChartStyle(style)
-        local st = (style == "line") and "line" or "candles"
+        local st = (style == "candles") and "candles" or "line"
         state.chartStyle = st
         state.lastRenderSig = nil
         if type(_G.MerchantMasterDB) == "table" then

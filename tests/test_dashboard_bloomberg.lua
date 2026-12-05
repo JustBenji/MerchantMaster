@@ -666,23 +666,24 @@ do
 			return checked
 		end
 
-		view:SetChartStyle("candles")
-		view:Refresh(false, BASE_NOW)
-		local stageCandleLines = verifyPanelLines(view.stagePanel, "StageCandles")
-		local spotCandleLines = verifyPanelLines(view.spotlightPanel, "SpotlightCandles")
-		check(stageCandleLines >= 5, "Stage Candles mode rendered >= 5 verified 4-arg line segments (got " .. tostring(stageCandleLines) .. ")")
-		check(spotCandleLines >= 5, "Spotlight Candles mode rendered >= 5 verified 4-arg line segments (got " .. tostring(spotCandleLines) .. ")")
-		check(view.spotlightPanel and tostring(view.GetState and view:GetState().chartStyle) == "candles", "Chart style defaults/sets cleanly to candles")
-
-		view:SetChartStyle("line")
-		view:Refresh(false, BASE_NOW)
+		check(view.spotlightPanel and tostring(view.GetState and view:GetState().chartStyle) == "line",
+			"Chart style defaults cleanly to line")
 		local stageLines = verifyPanelLines(view.stagePanel, "StageLine")
 		local spotLines = verifyPanelLines(view.spotlightPanel, "SpotlightLine")
 		local railLines = verifyPanelLines(view.railPanel, "Rail")
 		check(stageLines >= 5, "Stage Line mode rendered >= 5 verified 4-arg line segments (got " .. tostring(stageLines) .. ")")
 		check(spotLines >= 5, "Spotlight Line mode rendered >= 5 verified 4-arg line segments (got " .. tostring(spotLines) .. ")")
 		check(railLines >= 5, "Right Rail rendered >= 5 verified 4-arg line segments (got " .. tostring(railLines) .. ")")
+
 		view:SetChartStyle("candles")
+		view:Refresh(false, BASE_NOW)
+		local stageCandleLines = verifyPanelLines(view.stagePanel, "StageCandles")
+		local spotCandleLines = verifyPanelLines(view.spotlightPanel, "SpotlightCandles")
+		check(stageCandleLines >= 5, "Stage Candles mode rendered >= 5 verified 4-arg line segments (got " .. tostring(stageCandleLines) .. ")")
+		check(spotCandleLines >= 5, "Spotlight Candles mode rendered >= 5 verified 4-arg line segments (got " .. tostring(spotCandleLines) .. ")")
+		check(tostring(view.GetState and view:GetState().chartStyle) == "candles", "Chart style toggles cleanly to candles")
+
+		view:SetChartStyle("line")
 		view:Refresh(false, BASE_NOW)
 	end
 
@@ -696,7 +697,7 @@ do
 	}
 	local panelKeys = {
 		"banner", "stagePanel", "newsPanel",
-		"spotlightPanel", "activePanel", "timingPanel", "railPanel",
+		"spotlightPanel", "timingPanel", "railPanel",
 	}
 	local bannerSubKeys = { "bloomBadge", "greeting", "metaPill", "rangeSeg", "modeSeg" }
 
@@ -707,9 +708,11 @@ do
 		check(g.W == vp.w and g.H == vp.h, vp.label .. " records exact viewport W/H")
 		check(g.col1W + g.col2W + g.col3W + 2 * g.gap == vp.w,
 			vp.label .. " 3 columns + gaps equal exact viewport width")
-		check(g.timH >= 68, vp.label .. " timingPanel height >= 68 (got " .. tostring(g.timH) .. ")")
+		check(g.timH >= 86, vp.label .. " timingPanel height >= 86 (got " .. tostring(g.timH) .. ")")
+		check(g.actH == 0 and g.activePanel and g.activePanel.hidden == true and not view.activePanel:IsShown(),
+			vp.label .. " activePanel hidden cleanly with actH == 0")
 
-		-- All 7 panels fit inside [0, W] x [0, H]
+		-- All 6 visible top-level panels fit inside [0, W] x [0, H]
 		for _, pk in ipairs(panelKeys) do
 			local r = g[pk]
 			check(type(r) == "table" and r.w > 0 and r.h > 0, vp.label .. " " .. pk .. " has positive size")
@@ -718,7 +721,18 @@ do
 					vp.label, pk, tostring(r.x), tostring(r.y), tostring(r.w), tostring(r.h), vp.w, vp.h))
 		end
 
-		-- Pairwise non-overlap between all 7 top-level panels
+		-- Dual Spotlight stacked graphs fit inside spotlightPanel without overlapping each other
+		check(type(g.spotTopGraph) == "table" and type(g.spotBotGraph) == "table"
+			and g.spotTopGraph.w > 0 and g.spotTopGraph.h >= 134 and g.spotBotGraph.w > 0 and g.spotBotGraph.h >= 134,
+			vp.label .. " spotTopGraph & spotBotGraph have >= 134px height")
+		check(not rectsOverlap(g.spotTopGraph, g.spotBotGraph),
+			vp.label .. " spotTopGraph does not overlap spotBotGraph")
+		local spR = g.spotlightPanel
+		check(g.spotTopGraph.x >= spR.x and (g.spotTopGraph.x + g.spotTopGraph.w) <= (spR.x + spR.w + 0.5)
+			and g.spotBotGraph.y + g.spotBotGraph.h <= spR.y + spR.h + 0.5,
+			vp.label .. " spotTopGraph & spotBotGraph contained inside spotlightPanel")
+
+		-- Pairwise non-overlap between all 6 visible top-level panels
 		for i = 1, #panelKeys do
 			for j = i + 1, #panelKeys do
 				local kA, kB = panelKeys[i], panelKeys[j]
@@ -1366,8 +1380,14 @@ do
 	for i = 1, 15 do
 		BUI._H.applyVerticalGradient(fakeTex, { 0.1, 0.2, 0.3, 0.5 }, { 0.4, 0.5, 0.6, 0.9 })
 	end
-	check(gradCalls == 15 and ccCalls == 2,
-		"Wave 1 Bloomberg: applyVerticalGradient reuses 2 CreateColor objects (gradCalls="
+	check(gradCalls == 1 and ccCalls == 2 and fakeTex._mmGradSig ~= nil,
+		"Wave 1 / Cycle 1 Bloomberg: applyVerticalGradient caches identical calls (gradCalls="
+		.. tostring(gradCalls) .. ", ccCalls=" .. tostring(ccCalls) .. ", sig=" .. tostring(fakeTex._mmGradSig) .. ")")
+	for i = 1, 15 do
+		BUI._H.applyVerticalGradient(fakeTex, { 0.1, 0.2, 0.3, 0.4 + i * 0.02 }, { 0.4, 0.5, 0.6, 0.9 })
+	end
+	check(gradCalls == 16 and ccCalls == 2,
+		"Wave 1 / Cycle 1 Bloomberg: applyVerticalGradient reuses 2 CreateColor objects across 15 distinct gradients (gradCalls="
 		.. tostring(gradCalls) .. ", ccCalls=" .. tostring(ccCalls) .. ")")
 	_G.CreateColor = origCreateColor
 
@@ -1789,11 +1809,16 @@ do
 		check(viewR1.stagePanel._surface == nil and viewR1.railPanel._surface == nil,
 			"Round 1 GoblinTV Dark: crisp 0px square plates drop _surface on cardBg/cardAltBg")
 		local dStageBackA = getTexAlpha(viewR1.stagePanel._darkBackdrop)
+		local dRailBackC = viewR1.railPanel._darkBackdrop._colorTexture
 		local dRailBackA = getTexAlpha(viewR1.railPanel._darkBackdrop)
+		local dSpotBackC = viewR1.spotlightPanel._darkBackdrop._colorTexture
 		check(viewR1.stagePanel._darkBackdrop:IsShown() and dStageBackA and dStageBackA >= 0.50 and dStageBackA <= 0.72,
 			"Round 1 GoblinTV Dark: stagePanel _darkBackdrop smoked glass range (" .. tostring(dStageBackA) .. ")")
-		check(viewR1.railPanel._darkBackdrop:IsShown() and dRailBackA and dRailBackA >= 0.48 and dRailBackA <= 0.70,
-			"Round 1 GoblinTV Dark: railPanel _darkBackdrop smoked glass range (" .. tostring(dRailBackA) .. ")")
+		check(viewR1.railPanel._darkBackdrop:IsShown() and dRailBackA and dRailBackA >= 0.24 and dRailBackA <= 0.38
+			and dRailBackC and dRailBackC[1] > dRailBackC[2] and dRailBackC[2] > dRailBackC[3],
+			"Cycle 1 GoblinTV Dark: railPanel _darkBackdrop translucent warm amber glass (" .. tostring(dRailBackA) .. ")")
+		check(viewR1.spotlightPanel._darkBackdrop:IsShown() and dSpotBackC and dSpotBackC[3] > dSpotBackC[2] and dSpotBackC[2] > dSpotBackC[1],
+			"Cycle 1 GoblinTV Dark: spotlightPanel _darkBackdrop translucent blue glass")
 		check(allEdgesShown(viewR1.studioFrameEdges),
 			"Round 1 GoblinTV Dark: 4 pooled studioFrameEdges shown on Standard Dark")
 		check(viewR1.stagePanel._topBevel and viewR1.stagePanel._topBevel:IsShown(),
@@ -1809,15 +1834,15 @@ do
 		local tsDarkA = getTexAlpha(ctxR1.stage.tickerStrip.bg)
 		check(tsDarkA and tsDarkA < 0.70,
 			"Round 1 GoblinTV Dark: stage tickerStrip.bg translucent (" .. tostring(tsDarkA) .. ")")
-		local pwDarkA = getTexAlpha(ctxR1.stage.plotWell.bg)
-		check(pwDarkA and pwDarkA < 0.58,
-			"Round 1 GoblinTV Dark: stage plotWell.bg translucent (" .. tostring(pwDarkA) .. ")")
+		local pwDarkC = ctxR1.stage.plotWell.bg._colorTexture
+		check(pwDarkC and pwDarkC[1] <= 0.05 and pwDarkC[2] <= 0.05 and pwDarkC[3] <= 0.05 and pwDarkC[4] >= 0.90,
+			"Cycle 1 GoblinTV Dark: stage plotWell.bg obsidian black (a=" .. tostring(pwDarkC and pwDarkC[4]) .. ")")
 		local firstTile = ctxR1.rail.tiles[1]
 		check(firstTile and firstTile.plateBg and firstTile.plateBg:IsShown(),
 			"Round 1 GoblinTV Dark: rail tile.plateBg shown")
 		local nr, ng, nb = firstTile.nameFs:GetTextColor()
-		check(nr > 0.90 and ng > 0.55 and nb < 0.35,
-			"Round 1 GoblinTV Dark: rail tile.nameFs warm amber tint")
+		check(nr > 0.90 and ng > 0.90 and nb > 0.90,
+			string.format("Cycle 1 GoblinTV Dark: rail tile.nameFs crisp white #F4F7FC (%.2f, %.2f, %.2f)", nr, ng, nb))
 
 		-- Standard Light
 		Theme.SetMode("light", false)
@@ -1831,10 +1856,12 @@ do
 			"Round 1 GoblinTV Light: crisp 0px square plates drop _surface")
 		local lStageBackA = getTexAlpha(viewR1.stagePanel._darkBackdrop)
 		local lRailBackA = getTexAlpha(viewR1.railPanel._darkBackdrop)
+		local lRailBackC = viewR1.railPanel._darkBackdrop._colorTexture
 		check(viewR1.stagePanel._darkBackdrop:IsShown() and lStageBackA and lStageBackA >= 0.80 and lStageBackA <= 0.92,
 			"Round 1 GoblinTV Light: stagePanel _darkBackdrop frosted glass range (" .. tostring(lStageBackA) .. ")")
-		check(viewR1.railPanel._darkBackdrop:IsShown() and lRailBackA and lRailBackA >= 0.74 and lRailBackA <= 0.88,
-			"Round 1 GoblinTV Light: railPanel _darkBackdrop frosted glass range (" .. tostring(lRailBackA) .. ")")
+		check(viewR1.railPanel._darkBackdrop:IsShown() and lRailBackA and lRailBackA >= 0.40 and lRailBackA <= 0.54
+			and lRailBackC and lRailBackC[1] > lRailBackC[2] and lRailBackC[2] > lRailBackC[3],
+			"Cycle 1 GoblinTV Light: railPanel _darkBackdrop translucent warm amber glass (" .. tostring(lRailBackA) .. ")")
 		check(allEdgesShown(viewR1.studioFrameEdges),
 			"Round 1 GoblinTV Light: 4 pooled studioFrameEdges shown on Standard Light")
 		check(viewR1.newsPanel._skinEdges[1]:IsShown(),
@@ -2048,9 +2075,9 @@ do
 	local tile1 = ctxR2B.rail.tiles[1]
 	check(tile1 and tile1.selBg == nil, "Round 2 GoblinTV: dead tile.selBg removed")
 	local _, _, _, sbX, sbY = tile1.selBar:GetPoint(1)
-	check(sbX == 2 and sbY == -2, "Round 2 GoblinTV: tile.selBar anchored flush inside plateBg at x=2, y=-2 (got x=" .. tostring(sbX) .. ")")
+	check(sbX == 1 and sbY == -1, "Cycle 1 GoblinTV: tile.selBar anchored flush inside obsidian card at x=1, y=-1 (got x=" .. tostring(sbX) .. ", y=" .. tostring(sbY) .. ")")
 
-	-- Light mode checks (currently in light mode from (a)): dark ink hover + WCAG AA tile.nameFs
+	-- Light mode checks (currently in light mode from (a)): dark ink hover + crisp dark slate tile.nameFs
 	if Theme and Theme.SetMode then
 		Theme.SetMode("light", false)
 		viewR2B:ApplyTheme()
@@ -2062,16 +2089,17 @@ do
 		newsRow1:GetScript("OnLeave")(newsRow1)
 
 		local nr, ng, nb = tile1.nameFs:GetTextColor()
-		check(nr <= 0.60 and ng <= 0.25 and nb <= 0.05,
-			string.format("Round 2 GoblinTV Light: tile.nameFs WCAG AA burnt amber (r=%.2f, g=%.2f, b=%.2f)", nr, ng, nb))
+		check(nr <= 0.12 and ng <= 0.15 and nb <= 0.20,
+			string.format("Cycle 1 GoblinTV Light: tile.nameFs crisp dark slate #141C29 (r=%.2f, g=%.2f, b=%.2f)", nr, ng, nb))
 	end
 
 	-- (c) Pre-allocated pool sizes + STRICT 0 frame & 0 region allocations across full Line + 4 slides + themes + Candles tour
-	check(#ctxR2B.stage.areaPool == 160 and #ctxR2B.stage.glowPool == 160
+	check(#ctxR2B.stage.areaPool == 384 and #ctxR2B.stage.glowPool == 160
 		and #ctxR2B.stage.linePool == 160 and #ctxR2B.stage.line2Pool == 160,
-		"Round 2 GoblinTV: stage pre-allocates 160 area/glow/line/line2 pools")
-	check(#ctxR2B.spot.areaPool == 100 and #ctxR2B.spot.glowPool == 100 and #ctxR2B.spot.linePool == 100,
-		"Round 2 GoblinTV: spotlight pre-allocates 100 area/glow/line pools")
+		"Cycle 2 GoblinTV: stage pre-allocates 384 area + 160 glow/line/line2 pools")
+	check(#ctxR2B.spot.topGraph.areaPool == 160 and #ctxR2B.spot.topGraph.glowPool == 120 and #ctxR2B.spot.topGraph.linePool == 120
+		and #ctxR2B.spot.botGraph.areaPool == 160 and #ctxR2B.spot.botGraph.glowPool == 120 and #ctxR2B.spot.botGraph.linePool == 120,
+		"Cycle 1 GoblinTV: dual spotlight pre-allocates 160 area + 120 glow/line pools per graph")
 	check(#ctxR2B.rail.tiles[1].linePool == 64,
 		"Round 2 GoblinTV: rail tile pre-allocates 64 sparkline segments")
 
@@ -2363,7 +2391,7 @@ do
 		end
 	end
 
-	-- (2) Distinct Translucent Ticker Cards + Warm Amber-Bronze Bottom Spotlight
+	-- (2) Obsidian Black Ticker Cards (ZERO orange gradient wash, glowBg hidden across all skins)
 	local function verifyTileCard(tile, label, isLightMode)
 		check(tile.sep == nil, label .. ": dead tile.sep deleted")
 		check(type(tile.edges) == "table" and #tile.edges == 4, label .. ": tile.edges pre-allocates 4 perimeter hairlines")
@@ -2373,18 +2401,20 @@ do
 			check(e and e:IsShown() and thick == 1,
 				label .. ": tile.edges[" .. idx .. "] shown crisp 1px")
 		end
-		local gGrad = tile.glowBg and tile.glowBg._lastGradient
-		check(tile.glowBg and tile.glowBg:IsShown() and gGrad and gGrad.orient == "VERTICAL" and gGrad.bot and gGrad.top,
-			label .. ": tile.glowBg shown with VERTICAL gradient")
+		check(tile.glowBg and not tile.glowBg:IsShown(),
+			label .. ": tile.glowBg stays hidden (zero orange interior wash)")
+		local pc = tile.plateBg and tile.plateBg._colorTexture
+		check(tile.plateBg and tile.plateBg:IsShown() and type(pc) == "table",
+			label .. ": tile.plateBg painted solid via SetColorTexture")
 		if isLightMode then
-			check(gGrad.bot.a <= 0.18 and gGrad.top.a == 0,
-				string.format("%s: Light glowBg bot.a<=0.18 & top.a==0 (bot=%.2f, top=%.2f)", label, gGrad.bot.a, gGrad.top.a))
+			check(pc[1] >= 0.95 and pc[2] >= 0.95 and pc[3] >= 0.95 and pc[4] >= 0.94,
+				string.format("%s: Light plateBg crisp slate/white (%.2f, %.2f, %.2f, a=%.2f)", label, pc[1], pc[2], pc[3], pc[4]))
 		else
-			check(gGrad.bot.a >= 0.24 and gGrad.top.a == 0,
-				string.format("%s: Dark/Baron glowBg bot.a>=0.24 & top.a==0 (bot=%.2f, top=%.2f)", label, gGrad.bot.a, gGrad.top.a))
+			check(pc[1] <= 0.05 and pc[2] <= 0.05 and pc[3] <= 0.06 and pc[4] >= 0.90 and pc[1] <= pc[3],
+				string.format("%s: Dark/Baron plateBg obsidian black with zero orange wash (%.3f, %.3f, %.3f, a=%.2f)", label, pc[1], pc[2], pc[3], pc[4]))
 		end
 		local _, _, _, sbX, sbY = tile.selBar:GetPoint(1)
-		check(sbX == 2 and sbY == -2, label .. ": tile.selBar remains anchored at (2, -2)")
+		check(sbX == 1 and sbY == -1, label .. ": tile.selBar anchored at (1, -1)")
 	end
 
 	local tile1 = ctxR3.rail.tiles[1]
@@ -2752,9 +2782,14 @@ do
 		_G.date = origDate
 		_G.GetGameTime = origGetGameTime
 
-		-- P2-4: MAX_RAIL_TILES == 10, tall viewports fill 10 tiles with tileH <= 96 & no footer overlap
-		check(#ctxR4.rail.tiles == 10, "Round 4 P2-4 Rail: MAX_RAIL_TILES == 10 (got " .. tostring(#ctxR4.rail.tiles) .. ")")
-		for _, vp in ipairs({ { w = 1920, h = 1080, label = "1920x1080" }, { w = 2252, h = 1298, label = "2252x1298" } }) do
+		-- Cycle 1 Rail: locked 5 bigger proportional cards with exact 6px inter-card gaps across 960x540..2252x1298
+		check(#ctxR4.rail.tiles == 5, "Cycle 1 Rail: MAX_RAIL_TILES == 5 (got " .. tostring(#ctxR4.rail.tiles) .. ")")
+		for _, vp in ipairs({
+			{ w = 960,  h = 540,  label = "960x540",   expH = 78 },
+			{ w = 1440, h = 820,  label = "1440x820",  expH = 134 },
+			{ w = 1920, h = 1080, label = "1920x1080", expH = 186 },
+			{ w = 2252, h = 1298, label = "2252x1298", expH = 229 },
+		}) do
 			viewR4:Layout(vp.w, vp.h)
 			viewR4:Refresh(false)
 			local g = viewR4._geometry
@@ -2763,12 +2798,19 @@ do
 				if ctxR4.rail.tiles[i]:IsShown() then shownTiles = shownTiles + 1 end
 			end
 			local th = ctxR4.rail.tiles[1]:GetHeight()
-			check(stR4.visibleRailTiles == 10 and shownTiles == 10,
-				"Round 4 P2-4 " .. vp.label .. ": visibleRailTiles==10 & 10 tiles shown (vis=" .. tostring(stR4.visibleRailTiles) .. ", shown=" .. tostring(shownTiles) .. ")")
-			check(th >= 90 and th <= 96,
-				"Round 4 P2-4 " .. vp.label .. ": tall viewport tileH in 90..96 (got " .. tostring(th) .. ")")
+			check(stR4.visibleRailTiles == 5 and shownTiles == 5,
+				"Cycle 1 Rail " .. vp.label .. ": visibleRailTiles==5 & 5 tiles shown (vis=" .. tostring(stR4.visibleRailTiles) .. ", shown=" .. tostring(shownTiles) .. ")")
+			check(th == vp.expH,
+				"Cycle 1 Rail " .. vp.label .. ": proportional tileH==" .. tostring(vp.expH) .. " (got " .. tostring(th) .. ")")
+			for i = 1, 4 do
+				local _, _, _, _, yA = ctxR4.rail.tiles[i]:GetPoint(1)
+				local _, _, _, _, yB = ctxR4.rail.tiles[i + 1]:GetPoint(1)
+				local gapPx = math.abs(yB - yA) - th
+				check(gapPx == 6,
+					"Cycle 1 Rail " .. vp.label .. ": exact 6px gap between tile #" .. i .. " and #" .. (i + 1) .. " (got " .. tostring(gapPx) .. ")")
+			end
 			check(not rectsOverlap(g.railBody, g.railFooter),
-				"Round 4 P2-4 " .. vp.label .. ": railBody does not overlap railFooter")
+				"Cycle 1 Rail " .. vp.label .. ": railBody does not overlap railFooter")
 		end
 		viewR4:Layout(1440, 820)
 	end
@@ -2892,21 +2934,31 @@ do
 		local _, _, _, _, yL1W = tp.line1:GetPoint(1)
 		local _, _, _, _, yCW = tp.calloutFs:GetPoint(1)
 		local ptL2W = tp.line2._points and tp.line2._points[1]
-		check(yL1W == -38 and yCW == -62 and ptL2W and ptL2W[1] == "BOTTOMLEFT" and ptL2W[5] == 12,
-			string.format("Round 4 Timing Wide (1440x820, Spacious): non-overlapping vertical rhythm (-38/-62/BOTTOMLEFT +12, got %s/%s/%s %s)",
-				tostring(yL1W), tostring(yCW), tostring(ptL2W and ptL2W[1]), tostring(ptL2W and ptL2W[5])))
+		check(tp.panel:GetHeight() == 152 and yL1W == -38 and yCW == -62 and ptL2W and ptL2W[1] == "TOPLEFT" and ptL2W[5] == -86,
+			string.format("Cycle 2 Timing Wide (1440x820, Spacious timH=%s): flowed vertical rhythm (-38/-62/-86, got %s/%s/%s %s)",
+				tostring(tp.panel:GetHeight()), tostring(yL1W), tostring(yCW), tostring(ptL2W and ptL2W[1]), tostring(ptL2W and ptL2W[5])))
 
-		-- Compact 960x540 (timH=83 in [78, 94))
+		-- 960x540 hits Standard Timing tier (timH == 98 >= 94) with compact col2W line1 format
 		viewR4:Layout(960, 540)
 		local l1Comp = tostring(tp.line1:GetText() or "")
 		check(l1Comp:find("Sell:", 1, true) ~= nil and l1Comp:find("|", 1, true) ~= nil and l1Comp:find("Buy:", 1, true) ~= nil,
-			"Round 4 Timing Compact (960x540): line1 renders compact 'Sell: ... | Buy: ...' (" .. l1Comp .. ")")
+			"Cycle 2 Timing Standard (960x540): line1 renders compact 'Sell: ... | Buy: ...' (" .. l1Comp .. ")")
+		local _, _, _, _, yL1S960 = tp.line1:GetPoint(1)
+		local _, _, _, _, yCS960 = tp.calloutFs:GetPoint(1)
+		local _, _, _, _, yL2S960 = tp.line2:GetPoint(1)
+		check(tp.panel:GetHeight() == 98 and tp.hdrSep:IsShown() and tp.calloutFs:IsShown()
+			and yL1S960 == -34 and yCS960 == -52 and yL2S960 == -70,
+			"Cycle 2 Timing Standard (960x540, timH=98): shows hdrSep, calloutFs at -52 & line2 at -70")
+
+		-- Explicit Compact tier (timH=83 in [78, 94))
+		tp.panel:SetSize(254, 83)
+		BUI._Render.renderTiming(ctxR4)
 		local ptL2C = tp.line2._points and tp.line2._points[1]
 		local _, _, _, _, yL1C = tp.line1:GetPoint(1)
 		local _, _, _, _, yCC = tp.calloutFs:GetPoint(1)
 		check(not tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and yL1C == -29 and yCC == -45
 			and ptL2C and ptL2C[1] == "BOTTOMLEFT" and ptL2C[5] == 6,
-			"Round 4 Timing Compact (960x540, timH=83): hides hdrSep, keeps calloutFs at -45 & line2 at BOTTOMLEFT +6")
+			"Round 4 Timing Compact (timH=83): hides hdrSep, keeps calloutFs at -45 & line2 at BOTTOMLEFT +6")
 
 		-- Safety floor tier (timH < 78)
 		tp.panel:SetSize(254, 72)
@@ -3423,37 +3475,38 @@ do
 			and ptL2F and ptL2F[1] == "BOTTOMLEFT" and ptL2F[5] == 7,
 			"Round 5 P2-3 Timing Tier Floor (timH=72): hdrSep/calloutFs hidden, line1 -29, line2 BOTTOMLEFT +7")
 
-		-- Compact (960x540 timH=83)
-		viewR5:Layout(960, 540)
+		-- Compact (explicit timH=83)
+		tp.panel:SetSize(254, 83)
+		BUI._Render.renderTiming(ctxR5)
 		local _, _, _, _, yL1C = tp.line1:GetPoint(1)
 		local _, _, _, _, yCC = tp.calloutFs:GetPoint(1)
 		local ptL2C = tp.line2._points and tp.line2._points[1]
 		check(not tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and yL1C == -29 and yCC == -45
 			and ptL2C and ptL2C[1] == "BOTTOMLEFT" and ptL2C[5] == 6,
-			"Round 5 P2-3 Timing Tier Compact (960x540 timH=83): hdrSep hidden, -29/-45/BOTTOMLEFT +6")
+			"Round 5 P2-3 Timing Tier Compact (timH=83): hdrSep hidden, -29/-45/BOTTOMLEFT +6")
 
-		-- Standard (1280x720 timH=114)
-		viewR5:Layout(1280, 720)
+		-- Standard (960x540 timH=98)
+		viewR5:Layout(960, 540)
 		local _, _, _, _, yL1S = tp.line1:GetPoint(1)
 		local _, _, _, _, yCS = tp.calloutFs:GetPoint(1)
 		local _, _, _, _, yL2S = tp.line2:GetPoint(1)
 		local _, l1SzS = tp.line1:GetFont()
 		local _, cSzS = tp.calloutFs:GetFont()
-		check(tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and l1SzS == 11 and cSzS == 12
+		check(tp.panel:GetHeight() == 98 and tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and l1SzS == 11 and cSzS == 12
 			and yL1S == -34 and yCS == -52 and yL2S == -70,
-			string.format("Round 5 P2-3 Timing Tier Standard (1280x720 timH=%s): -34/-52/-70, 11/12pt", tostring(tp.panel:GetHeight())))
+			string.format("Cycle 2 Timing Tier Standard (960x540 timH=%s): -34/-52/-70, 11/12pt", tostring(tp.panel:GetHeight())))
 
-		-- Spacious (1440x820 timH=131, 1920x1080 timH=174, 2252x1298 timH=211)
-		for _, vp in ipairs({ { w = 1440, h = 820 }, { w = 1920, h = 1080 }, { w = 2252, h = 1298 } }) do
+		-- Spacious (1280x720 timH=134, 1440x820/1920x1080/2252x1298 capped at timH=152)
+		for _, vp in ipairs({ { w = 1280, h = 720 }, { w = 1440, h = 820 }, { w = 1920, h = 1080 }, { w = 2252, h = 1298 } }) do
 			viewR5:Layout(vp.w, vp.h)
 			local _, _, _, _, yL1Sp = tp.line1:GetPoint(1)
 			local _, _, _, _, yCSp = tp.calloutFs:GetPoint(1)
 			local ptL2Sp = tp.line2._points and tp.line2._points[1]
 			local _, l1SzSp = tp.line1:GetFont()
 			local _, cSzSp = tp.calloutFs:GetFont()
-			check(tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and l1SzSp == 12 and cSzSp == 13
-				and yL1Sp == -38 and yCSp == -62 and ptL2Sp and ptL2Sp[1] == "BOTTOMLEFT" and ptL2Sp[5] == 12,
-				string.format("Round 5 P2-3 Timing Tier Spacious (%dx%d timH=%s): -38/-62/BOTTOMLEFT +12, 12/13pt",
+			check(tp.panel:GetHeight() <= 152 and tp.hdrSep:IsShown() and tp.calloutFs:IsShown() and l1SzSp == 12 and cSzSp == 13
+				and yL1Sp == -38 and yCSp == -62 and ptL2Sp and ptL2Sp[1] == "TOPLEFT" and ptL2Sp[5] == -86,
+				string.format("Cycle 2 Timing Tier Spacious (%dx%d timH=%s): <=152, -38/-62/-86, 12/13pt",
 					vp.w, vp.h, tostring(tp.panel:GetHeight())))
 		end
 
@@ -3740,6 +3793,1023 @@ do
 	restoreMarketHooks()
 	viewR5:Hide()
 	hostR5:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 17. Goblin TV Cycle 1 (9/10 Visual & Perf Overhaul):
+--     5-Card Obsidian Rail on Translucent Amber Glass, Left-Clustered White/Green/Red Rail Text,
+--     Dual-Graph Translucent Blue Spotlight (1 Month + Intraday 24h) + Lazy O(1) Dual Series,
+--     Smooth Line Default Across All 4 Stage Slides (<=3px Contiguous Fill, 0 Bar Clutter),
+--     Zero-Stutter Caches & Hard Gates (ASCII + Dual-File Bytecode Caps + 0 OnUpdate + 0 Allocs)
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	for _, id in ipairs({ 13512, 10504, 13454, 13463, 13465, 8925, 13452, 4304 }) do
+		WL.Add({ kind = "item", itemID = id })
+	end
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 100, unit = 800, total = -80000,
+		extra = { name = "Thick Leather" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+	end
+
+	local freshLabel = "Live"
+	local hostC1 = CreateFrame("Frame", "MMTestBloombergCycle1Host", UIParent)
+	hostC1:SetSize(1920, 1080)
+	hostC1:Show()
+	local savedDbStyle = _G.MerchantMasterDB and _G.MerchantMasterDB.dashboardChartStyle
+	if _G.MerchantMasterDB then _G.MerchantMasterDB.dashboardChartStyle = nil end
+	local viewC1 = BUI.Create(hostC1, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return freshLabel end,
+		getPlayerName = function() return "Thrall" end,
+	})
+	viewC1:Layout(1920, 1080)
+	viewC1:Show()
+	viewC1:Refresh(true)
+	local ctxC1 = viewC1._ctx
+	local stC1 = viewC1:GetState()
+
+	-- (1) Right Rail: 5-card translucent warm amber frame + obsidian black cards + hidden glowBg
+	--     + tight left-clustered white/green/red text (+6px) + 960x540 truncation collision guard
+	do
+		local rp = ctxC1.rail
+		check(rp.panel._glassTint == "amber", "Cycle 1 Rail: panel._glassTint == 'amber'")
+		local rb = rp.panel._darkBackdrop._colorTexture
+		check(rb and rb[1] > rb[2] and rb[2] > rb[3] and rb[4] >= 0.24 and rb[4] <= 0.38,
+			string.format("Cycle 1 Rail Dark: translucent warm amber frame (%.2f, %.2f, %.2f, a=%.2f)",
+				rb and rb[1] or 0, rb and rb[2] or 0, rb and rb[3] or 0, rb and rb[4] or 0))
+		check(#rp.tiles == 5 and stC1.visibleRailTiles == 5,
+			"Cycle 1 Rail: exactly 5 pre-allocated & visible rail cards")
+
+		-- Inject explicit positive & negative movers into stocks[1..2] and a very long name into stocks[3]
+		local s1, s2, s3 = stC1.snap.stocks[1], stC1.snap.stocks[2], stC1.snap.stocks[3]
+		local origS1Cop, origS1Pct = s1.deltaCopper, s1.deltaPct
+		local origS2Cop, origS2Pct = s2.deltaCopper, s2.deltaPct
+		local origS3Name = s3.name
+		s1.deltaCopper, s1.deltaPct = 150000, 12.5
+		s2.deltaCopper, s2.deltaPct = -85000, -7.4
+		s3.name = "Elixir of Extraordinary Supercalifragilistic Arcane Power"
+
+		viewC1:Layout(960, 540)
+		BUI._Render.renderRail(ctxC1)
+		for idx = 1, 5 do
+			local tile = rp.tiles[idx]
+			check(tile:IsShown(), "Cycle 1 Rail 960x540: tile #" .. idx .. " shown")
+			check(not tile.glowBg:IsShown(), "Cycle 1 Rail: tile #" .. idx .. " glowBg hidden")
+			local pc = tile.plateBg._colorTexture
+			check(pc and pc[1] <= 0.05 and pc[2] <= 0.05 and pc[3] <= 0.06 and pc[4] >= 0.90,
+				"Cycle 1 Rail Dark: tile #" .. idx .. " plateBg obsidian black (zero orange wash)")
+
+			-- Left-clustered anchoring: chgFs at LEFT(nameFs, RIGHT, 6, 0), pctFs at LEFT(priceFs, RIGHT, 6, 0)
+			local chgPt = tile.chgFs._points and tile.chgFs._points[1]
+			local pctPt = tile.pctFs._points and tile.pctFs._points[1]
+			check(chgPt and chgPt[1] == "LEFT" and chgPt[2] == tile.nameFs and chgPt[3] == "RIGHT" and chgPt[4] == 6,
+				"Cycle 1 Rail: tile #" .. idx .. " chgFs left-clustered +6px right of nameFs")
+			check(pctPt and pctPt[1] == "LEFT" and pctPt[2] == tile.priceFs and pctPt[3] == "RIGHT" and pctPt[4] == 6,
+				"Cycle 1 Rail: tile #" .. idx .. " pctFs left-clustered +6px right of priceFs")
+
+			-- Collision & right-edge overflow guard at minimum 960x540
+			local tileW = tile:GetWidth()
+			local row1Right = 9 + (tile.nameFs:GetWidth() or 0) + 6 + (tile.chgFs:GetWidth() or 0)
+			local row2Right = 9 + (tile.priceFs:GetWidth() or 0) + 6 + (tile.pctFs:GetWidth() or 0)
+			check(row1Right <= tileW - 8,
+				string.format("Cycle 1 Rail 960x540 tile #%d: Row 1 fits inside card (%d <= %d)", idx, row1Right, tileW - 8))
+			check(row2Right <= tileW - 8,
+				string.format("Cycle 1 Rail 960x540 tile #%d: Row 2 fits inside card (%d <= %d)", idx, row2Right, tileW - 8))
+
+			-- White name & white price in Dark mode
+			local nr, ng, nb = tile.nameFs:GetTextColor()
+			local pr, pg, pb = tile.priceFs:GetTextColor()
+			check(nr > 0.90 and ng > 0.90 and nb > 0.90, "Cycle 1 Rail Dark: tile #" .. idx .. " nameFs crisp white")
+			check(pr > 0.95 and pg > 0.95 and pb > 0.95, "Cycle 1 Rail Dark: tile #" .. idx .. " priceFs crisp white")
+		end
+
+		-- Green on positive mover (tile 1) and Red on negative mover (tile 2) for BOTH chgFs AND pctFs
+		local c1r, c1g, c1b = rp.tiles[1].chgFs:GetTextColor()
+		local p1r, p1g, p1b = rp.tiles[1].pctFs:GetTextColor()
+		check(c1g > c1r + 0.2 and p1g > p1r + 0.2,
+			"Cycle 1 Rail: positive mover paints BOTH chgFs and pctFs emerald green")
+		local c2r, c2g, c2b = rp.tiles[2].chgFs:GetTextColor()
+		local p2r, p2g, p2b = rp.tiles[2].pctFs:GetTextColor()
+		check(c2r > c2g + 0.2 and p2r > p2g + 0.2,
+			"Cycle 1 Rail: negative mover paints BOTH chgFs and pctFs crimson red")
+		check(tostring(rp.tiles[3].nameFs:GetText() or ""):sub(-3) == "...",
+			"Cycle 1 Rail 960x540: ultra-long name truncates cleanly with '...' to prevent delta collision")
+
+		s1.deltaCopper, s1.deltaPct = origS1Cop, origS1Pct
+		s2.deltaCopper, s2.deltaPct = origS2Cop, origS2Pct
+		s3.name = origS3Name
+		viewC1:Layout(1920, 1080)
+	end
+
+	-- (2) Dual-Graph Spotlight (1 Month 30d + Intraday 24h) + Translucent Blue Glass + Lazy O(1) Dual Series
+	do
+		local sp = ctxC1.spot
+		check(sp.panel._glassTint == "blue", "Cycle 1 Spotlight: panel._glassTint == 'blue'")
+		local sb = sp.panel._darkBackdrop._colorTexture
+		check(sb and sb[3] > sb[2] and sb[2] > sb[1] and sb[4] >= 0.66 and sb[4] <= 0.78,
+			string.format("Cycle 1 Spotlight Dark: translucent blue glass (%.2f, %.2f, %.2f, a=%.2f)",
+				sb and sb[1] or 0, sb and sb[2] or 0, sb and sb[3] or 0, sb and sb[4] or 0))
+		check(not viewC1.activePanel:IsShown(), "Cycle 1 Column 2: Most Active panel hidden cleanly")
+		check(sp.topGraph and sp.botGraph, "Cycle 1 Spotlight: dual stacked topGraph & botGraph pre-allocated")
+		check(sp.topGraph.titleFs:GetText() == "1 Month",
+			"Cycle 1 Spotlight: topGraph title is '1 Month' (got '" .. tostring(sp.topGraph.titleFs:GetText()) .. "')")
+		check(sp.botGraph.titleFs:GetText() == "Intraday (24h)",
+			"Cycle 1 Spotlight: botGraph title is 'Intraday (24h)' (got '" .. tostring(sp.botGraph.titleFs:GetText()) .. "')")
+
+		-- Both plotWells obsidian black
+		local topWellC = sp.topGraph.plotWell.bg._colorTexture
+		local botWellC = sp.botGraph.plotWell.bg._colorTexture
+		check(topWellC and topWellC[1] <= 0.05 and topWellC[2] <= 0.05 and topWellC[3] <= 0.05 and topWellC[4] >= 0.90,
+			"Cycle 1 Spotlight: topGraph plotWell obsidian black")
+		check(botWellC and botWellC[1] <= 0.05 and botWellC[2] <= 0.05 and botWellC[3] <= 0.05 and botWellC[4] >= 0.90,
+			"Cycle 1 Spotlight: botGraph plotWell obsidian black")
+
+		-- Both graphs render smooth continuous line curves & Intraday dotted gold baseline
+		local topShownLines, botShownLines, botBaseShown = 0, 0, 0
+		for _, ln in ipairs(sp.topGraph.linePool) do if ln:IsShown() then topShownLines = topShownLines + 1 end end
+		for _, ln in ipairs(sp.botGraph.linePool) do if ln:IsShown() then botShownLines = botShownLines + 1 end end
+		for _, dt in ipairs(sp.botGraph.baseDots) do if dt:IsShown() then botBaseShown = botBaseShown + 1 end end
+		check(topShownLines >= 10 and botShownLines >= 10,
+			"Cycle 1 Spotlight: BOTH 1 Month (" .. topShownLines .. ") and Intraday 24h (" .. botShownLines .. ") render smooth curves")
+		check(botBaseShown == 24,
+			"Cycle 1 Spotlight: Intraday (24h) renders 24 dotted baseline markers (got " .. tostring(botBaseShown) .. ")")
+
+		-- Lazy O(1) PopulateSpotlightDualSeries check:
+		-- Selected stock populated after BuildSnapshot; unselected stocks stay _dualPopulated == nil!
+		local freshSnap = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBank })
+		local selSt = freshSnap.selectedStock
+		check(selSt and selSt._dualPopulated == true and type(selSt.points30d) == "table" and #selSt.points30d >= 2
+			and type(selSt.points24h) == "table" and #selSt.points24h >= 2,
+			"Cycle 1 Lazy Dual Series: selectedStock populated with points30d & points24h by BuildSnapshot")
+		local unselCount = 0
+		for _, sItem in ipairs(freshSnap.allStocks or {}) do
+			if sItem ~= selSt then
+				unselCount = unselCount + 1
+				check(sItem._dualPopulated == nil,
+					"Cycle 1 Lazy Dual Series: unselected stock '" .. tostring(sItem.key) .. "' stays _dualPopulated == nil")
+			end
+		end
+		check(unselCount >= 3, "Cycle 1 Lazy Dual Series: verified >= 3 unselected stocks stayed lazy (got " .. tostring(unselCount) .. ")")
+
+		-- Clicking unselected rail tile populates dual series lazily with 0 BuildSnapshot calls
+		local snapCalls = 0
+		local origBuildSnap = BModel.BuildSnapshot
+		BModel.BuildSnapshot = function(...)
+			snapCalls = snapCalls + 1
+			return origBuildSnap(...)
+		end
+		local targetTile = nil
+		for idx = 2, 5 do
+			local t = ctxC1.rail.tiles[idx]
+			if t and t._stock and t._stock._dualPopulated == nil then
+				targetTile = t
+				break
+			end
+		end
+		check(targetTile ~= nil, "Cycle 1 Lazy Dual Series: found unselected rail tile with _dualPopulated == nil")
+		if targetTile then
+			local targetSt = targetTile._stock
+			targetTile:Click("LeftButton")
+			check(snapCalls == 0 and targetSt._dualPopulated == true
+				and type(targetSt.points30d) == "table" and type(targetSt.points24h) == "table",
+				"Cycle 1 Lazy Dual Series: rail click populates dual series lazily with 0 BuildSnapshot calls (calls=" .. tostring(snapCalls) .. ")")
+			-- Idempotent O(1) second call returns exact same series references
+			local ref30, ref24 = targetSt.points30d, targetSt.points24h
+			BModel.PopulateSpotlightDualSeries(targetSt, stC1.snap.econKey, stC1.snap.now)
+			check(targetSt.points30d == ref30 and targetSt.points24h == ref24,
+				"Cycle 1 Lazy Dual Series: repeat PopulateSpotlightDualSeries is O(1) idempotent cache hit")
+		end
+		BModel.BuildSnapshot = origBuildSnap
+	end
+
+	-- (3) Broadcast Stage: smooth "line" default across all 4 slides, <= 3px contiguous area columns at 1920x1080,
+	--     0 volPool bar clutter in "line" mode, obsidian black plotWell
+	do
+		local stg = ctxC1.stage
+		check(stC1.chartStyle == "line", "Cycle 1 Stage: fresh view defaults to chartStyle == 'line'")
+		check(stg.styleBtn.label:GetText() == "Line" and stg.styleBtn._active == false,
+			"Cycle 1 Stage: styleBtn defaults to 'Line' inactive state")
+		local pwC = stg.plotWell.bg._colorTexture
+		check(pwC and pwC[1] <= 0.05 and pwC[2] <= 0.05 and pwC[3] <= 0.05 and pwC[4] >= 0.90,
+			"Cycle 1 Stage: plotWell obsidian black")
+
+		viewC1:Layout(1920, 1080)
+		-- Ensure wealth & profit slides have multi-point data so all 4 slides draw full high-res area curves
+		local origSlides = stC1.snap.slides
+		if origSlides[2] and #(origSlides[2].points or {}) < 3 then
+			origSlides[2].points = {
+				{ label = "D1", value = 500000 }, { label = "D2", value = 580000 },
+				{ label = "D3", value = 540000 }, { label = "D4", value = 640000 },
+			}
+		end
+		if origSlides[3] and #(origSlides[3].points or {}) < 3 then
+			origSlides[3].points = {
+				{ label = "D1", value = -40000 }, { label = "D2", value = 90000 },
+				{ label = "D3", value = 160000 }, { label = "D4", value = 120000 },
+			}
+		end
+
+		for sIdx = 1, #origSlides do
+			stC1.slideIndex = sIdx
+			BUI._Render.renderStage(ctxC1)
+			local sKind = origSlides[sIdx].kind or origSlides[sIdx].id
+			-- 0 volPool bars shown in "line" mode
+			local volShown = 0
+			for _, vb in ipairs(stg.volPool) do if vb:IsShown() then volShown = volShown + 1 end end
+			check(volShown == 0,
+				"Cycle 1 Stage Line (" .. tostring(sKind) .. "): 0 volPool bar clutter in line mode (got " .. tostring(volShown) .. ")")
+			if sKind == "craft_spread" then
+				local wickShown = 0
+				for _, wk in ipairs(stg.wickPool) do if wk:IsShown() then wickShown = wickShown + 1 end end
+				check(wickShown == 0, "Cycle 1 Stage Line (craft_spread): 0 vertical wick clutter in line mode")
+			end
+			-- Contiguous <= 3px area columns at 1920x1080 with 0px overlap & 0px gap
+			local spans = {}
+			local maxColW = 0
+			for _, ar in ipairs(stg.areaPool) do
+				if ar:IsShown() then
+					local _, _, _, sx = ar:GetPoint(1)
+					local sw = ar:GetWidth()
+					if sw > maxColW then maxColW = sw end
+					spans[#spans + 1] = { sx = sx, sw = sw }
+				end
+			end
+			table.sort(spans, function(a, b) return a.sx < b.sx end)
+			check(#spans >= 40 and maxColW <= 3,
+				string.format("Cycle 1 Stage Line (%s) 1920x1080: high-res <=3px columns (count=%d, maxW=%d)",
+					tostring(sKind), #spans, maxColW))
+			local contiguous = true
+			for m = 1, #spans - 1 do
+				if spans[m].sx + spans[m].sw ~= spans[m + 1].sx then
+					contiguous = false
+					break
+				end
+			end
+			check(contiguous, "Cycle 1 Stage Line (" .. tostring(sKind) .. "): 0px overlap & 0px gap across area fill")
+		end
+
+		-- Candles mode still restores Profit bars cleanly, then restore Line
+		viewC1:SetChartStyle("candles")
+		stC1.slideIndex = 3
+		BUI._Render.renderStage(ctxC1)
+		local candlesProfitBars = 0
+		for _, vb in ipairs(stg.volPool) do if vb:IsShown() then candlesProfitBars = candlesProfitBars + 1 end end
+		check(candlesProfitBars >= 2,
+			"Cycle 1 Stage Candles (profit): restores volPool profit bars when switched to candles (got " .. tostring(candlesProfitBars) .. ")")
+		viewC1:SetChartStyle("line")
+		stC1.slideIndex = 1
+		BUI._Render.renderStage(ctxC1)
+	end
+
+	-- (4) Zero-Stutter Perf Checks: _mmSoftTexSet (0 repeat SetTexture), _mmGradSig cache, freshness fast-path
+	do
+		-- Line segment SetTexture cache (_mmSoftTexSet)
+		local seg1 = ctxC1.stage.linePool[1]
+		check(seg1 and seg1._mmSoftTexSet == true, "Cycle 1 Perf: stage linePool[1]._mmSoftTexSet == true after render")
+		local texCalls = 0
+		local origST = seg1.SetTexture
+		seg1.SetTexture = function(self, ...)
+			texCalls = texCalls + 1
+			return origST(self, ...)
+		end
+		BUI._Render.renderStage(ctxC1)
+		BUI._Render.renderStage(ctxC1)
+		seg1.SetTexture = origST
+		check(texCalls == 0, "Cycle 1 Perf: repeat renderStage makes 0 redundant line:SetTexture calls (got " .. tostring(texCalls) .. ")")
+
+		-- Freshness-only tick in view:Refresh(false) -> 0 BuildSnapshot calls + metaPill updated in place
+		local snapCalls = 0
+		local origBuildSnap = BModel.BuildSnapshot
+		BModel.BuildSnapshot = function(...)
+			snapCalls = snapCalls + 1
+			return origBuildSnap(...)
+		end
+		freshLabel = "Live"
+		viewC1:Refresh(false)
+		snapCalls = 0
+		freshLabel = "3m ago"
+		viewC1:Refresh(false)
+		check(snapCalls == 0,
+			"Cycle 1 Perf: freshness-only tick skips BuildSnapshot completely (calls=" .. tostring(snapCalls) .. ")")
+		local mpTxt = tostring((viewC1.metaPill.label and viewC1.metaPill.label:GetText()) or "")
+		check(mpTxt:find("3m ago", 1, true) ~= nil,
+			"Cycle 1 Perf: freshness-only tick updates metaPill in place (got '" .. mpTxt .. "')")
+		freshLabel = "7m ago"
+		viewC1:Refresh(false)
+		local mpTxt2 = tostring((viewC1.metaPill.label and viewC1.metaPill.label:GetText()) or "")
+		check(snapCalls == 0 and mpTxt2:find("7m ago", 1, true) ~= nil,
+			"Cycle 1 Perf: second freshness tick stays at 0 BuildSnapshot calls & updates metaPill ('" .. mpTxt2 .. "')")
+		BModel.BuildSnapshot = origBuildSnap
+	end
+
+	-- (5) Hard Gates: 0 runtime frame/region allocs across all 7 themes/skins, 0 OnUpdate,
+	--     Pure ASCII across all 3 files, Lua 5.1 bytecode caps on BOTH UI and Model
+	do
+		local function countSubtreeRegionsC1(root)
+			local total = 0
+			for i = 1, #createdFrames do
+				local f = createdFrames[i]
+				if f and isDescendantOf(f, root) and type(f._regions) == "table" then
+					total = total + #f._regions
+				end
+			end
+			return total
+		end
+
+		local framesBefore = #createdFrames
+		local regionsBefore = countSubtreeRegionsC1(viewC1)
+		local allThemes = {
+			{ skin = "standard", mode = "dark" },
+			{ skin = "standard", mode = "light" },
+			{ skin = "goblin",   mode = "dark" },
+			{ skin = "orc",      mode = "dark" },
+			{ skin = "human",    mode = "dark" },
+			{ skin = "night_elf", mode = "dark" },
+			{ skin = "undead",   mode = "dark" },
+		}
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			for _, th in ipairs(allThemes) do
+				Theme.SetSkin(th.skin, false)
+				Theme.SetMode(th.mode, false)
+				viewC1:ApplyTheme()
+				viewC1:NextSlide(false)
+			end
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			viewC1:ApplyTheme()
+		end
+		check(#createdFrames == framesBefore,
+			"Cycle 1 Hard Gate: 0 runtime frame allocations across all 7 themes/skins (before="
+			.. tostring(framesBefore) .. ", after=" .. tostring(#createdFrames) .. ")")
+		check(countSubtreeRegionsC1(viewC1) == regionsBefore,
+			"Cycle 1 Hard Gate: 0 runtime region allocations across all 7 themes/skins (before="
+			.. tostring(regionsBefore) .. ", after=" .. tostring(countSubtreeRegionsC1(viewC1)) .. ")")
+
+		local onUpdateC1 = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, viewC1) and f.GetScript and f:GetScript("OnUpdate") ~= nil then
+				onUpdateC1 = onUpdateC1 + 1
+			end
+		end
+		check(onUpdateC1 == 0, "Cycle 1 Hard Gate: 0 OnUpdate scripts across viewC1 subtree (got " .. tostring(onUpdateC1) .. ")")
+
+		-- Pure ASCII check on all 3 Cycle 1 files
+		for _, fSpec in ipairs({
+			{ path = addonDir .. "DashboardBloombergModel.lua", label = "DashboardBloombergModel.lua" },
+			{ path = addonDir .. "UI_DashboardBloomberg.lua", label = "UI_DashboardBloomberg.lua" },
+			{ path = testsDir .. "test_dashboard_bloomberg.lua", label = "tests/test_dashboard_bloomberg.lua" },
+		}) do
+			local fh = io.open(fSpec.path, "rb")
+			check(fh ~= nil, "Cycle 1 ASCII: opened " .. fSpec.label)
+			if fh then
+				local txt = fh:read("*a")
+				fh:close()
+				check(txt:find("[\128-\255]") == nil, "Cycle 1 ASCII: " .. fSpec.label .. " is pure ASCII (0 non-ASCII bytes)")
+			end
+		end
+
+		-- Lua 5.1 Bytecode Caps on BOTH UI_DashboardBloomberg.lua AND DashboardBloombergModel.lua
+		local function measureBytecodeCaps(filePath)
+			local fn, err = loadfile(filePath)
+			if not fn then return nil, nil, err end
+			local dump = string.dump(fn)
+			local intSize, sizeT, instSize, numSize = dump:byte(8), dump:byte(9), dump:byte(10), dump:byte(11)
+			local pos = 13
+			local function rU8() local b = dump:byte(pos); pos = pos + 1; return b end
+			local function rInt(sz)
+				local v = 0
+				for k = 0, sz - 1 do v = v + dump:byte(pos + k) * (256 ^ k) end
+				pos = pos + sz
+				return v
+			end
+			local function skipS() local n = rInt(sizeT); pos = pos + n end
+			local maxLoc, maxUp = 0, 0
+			local function walkProto()
+				skipS(); rInt(intSize); rInt(intSize)
+				local nups, nparams = rU8(), rU8()
+				rU8(); rU8()
+				if nups > maxUp then maxUp = nups end
+				local codeN = rInt(intSize)
+				pos = pos + codeN * instSize
+				local constN = rInt(intSize)
+				for _ = 1, constN do
+					local t = rU8()
+					if t == 1 then pos = pos + 1 elseif t == 3 then pos = pos + numSize elseif t == 4 then skipS() end
+				end
+				local subN = rInt(intSize)
+				for _ = 1, subN do walkProto() end
+				local lineN = rInt(intSize)
+				pos = pos + lineN * intSize
+				local locN = rInt(intSize)
+				local ev = {}
+				for _ = 1, locN do
+					skipS()
+					local spc, epc = rInt(intSize), rInt(intSize)
+					ev[#ev + 1] = { pc = spc, d = 1 }
+					ev[#ev + 1] = { pc = epc + 1, d = -1 }
+				end
+				table.sort(ev, function(a, b)
+					if a.pc ~= b.pc then return a.pc < b.pc end
+					return a.d < b.d
+				end)
+				local cur = nparams
+				if cur > maxLoc then maxLoc = cur end
+				for k = 1, #ev do
+					cur = cur + ev[k].d
+					if cur > maxLoc then maxLoc = cur end
+				end
+				local upN = rInt(intSize)
+				for _ = 1, upN do skipS() end
+			end
+			walkProto()
+			return maxLoc, maxUp, nil
+		end
+
+		for _, bcSpec in ipairs({
+			{ path = addonDir .. "UI_DashboardBloomberg.lua", label = "UI_DashboardBloomberg.lua" },
+			{ path = addonDir .. "DashboardBloombergModel.lua", label = "DashboardBloombergModel.lua" },
+		}) do
+			local mLoc, mUp, bErr = measureBytecodeCaps(bcSpec.path)
+			check(mLoc ~= nil and bErr == nil, "Cycle 1 Bytecode: " .. bcSpec.label .. " compiles cleanly: " .. tostring(bErr))
+			if mLoc then
+				check(mLoc <= 180, "Cycle 1 Bytecode: " .. bcSpec.label .. " locals <= 180/200 (got " .. tostring(mLoc) .. "/200)")
+				check(mUp <= 52, "Cycle 1 Bytecode: " .. bcSpec.label .. " upvalues <= 52/60 (got " .. tostring(mUp) .. "/60)")
+				print(string.format("BYTECODE_CAPS %s locals=%d/200 upvalues=%d/60", bcSpec.label, mLoc, mUp))
+			end
+		end
+	end
+
+	if _G.MerchantMasterDB then _G.MerchantMasterDB.dashboardChartStyle = savedDbStyle end
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+	end
+	restoreMarketHooks()
+	viewC1:Hide()
+	hostC1:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 22. Cycle 2 Polish Regression Suite (Workstream 3):
+--     (1) Rail & Spotlight Coin-Icons ON/OFF widths, GetUnboundedStringWidth preference, white price ink,
+--         short-name delta room & clean '...' truncation across 960x540..2252x1298,
+--     (2) Compact Spotlight padR (60..64px standard, zero Y-tick clipping),
+--     (3) Spotlight X-axis deduplication (xDup == 0 for n=3,4,5,30 at 1080p/1298p),
+--     (4) PopulateSpotlightDualSeries sparse fallback + n==0 "No 24h feed yet" / st==nil hidden titles,
+--     (5) Timing card timH<=152 flowed rhythm + MAX_STAGE_AREA_STRIPS=384 (<=3px at 2252x1298),
+--     (6) 7 themes x 6 viewports zero allocs, 0 OnUpdate, ASCII & bytecode caps
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBank, priceMap = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap)
+	for _, id in ipairs({ 13512, 10504, 13454, 13463, 13465, 8925, 13452, 4304 }) do
+		WL.Add({ kind = "item", itemID = id })
+	end
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+
+	local origSkin = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+	local origMode = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+	end
+	if Theme and Theme.ResetAllCurrencyConfig then
+		Theme.ResetAllCurrencyConfig()
+	end
+
+	local hostC2 = CreateFrame("Frame", "MMTestBloombergCycle2Host", UIParent)
+	hostC2:SetSize(1920, 1080)
+	hostC2:Show()
+	local viewC2 = BUI.Create(hostC2, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank end,
+		getFreshnessText = function() return "Live" end,
+		getPlayerName = function() return "Thrall" end,
+	})
+	viewC2:Layout(1920, 1080)
+	viewC2:Show()
+	viewC2:Refresh(true)
+	local ctxC2 = viewC2._ctx
+	local stC2 = viewC2:GetState()
+	local H = BUI._H
+
+	local c2Viewports = {
+		{ w = 960,  h = 540,  label = "960x540" },
+		{ w = 1080, h = 642,  label = "1080x642" },
+		{ w = 1280, h = 720,  label = "1280x720" },
+		{ w = 1440, h = 820,  label = "1440x820" },
+		{ w = 1920, h = 1080, label = "1920x1080" },
+		{ w = 2252, h = 1298, label = "2252x1298" },
+	}
+
+	-- Helper: realistic WoW bold glyph width calculator (8.2px/char + 12px coin icon)
+	local function wowBoldWidth(text, charPx)
+		local pixels = 0
+		local clean = tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		clean = clean:gsub("|T(.-)|t", function(tex)
+			local h, w = tex:match(":(%d+):(%d+)")
+			pixels = pixels + (tonumber(w) or tonumber(h) or 12)
+			return ""
+		end)
+		return #clean * (charPx or 8.2) + pixels
+	end
+
+	-- (1) Rail & Spotlight Coin-Icons ON/OFF, GetUnboundedStringWidth preference, white price ink & truncation
+	do
+		local rp = ctxC2.rail
+		local sp = ctxC2.spot
+		local function applyAdversarialStocks(stocks)
+			stocks[1].name, stocks[1].shortName = "Ore", "Ore"
+			stocks[1].primaryPrice, stocks[1].ahPrice = 1234567, 1234567
+			stocks[1].deltaCopper, stocks[1].deltaPct = 750000, 14.5
+
+			stocks[2].name, stocks[2].shortName = "Mountain Silversage", "Mountain Silversage"
+			stocks[2].primaryPrice, stocks[2].ahPrice = 1234567, 1234567
+			stocks[2].deltaCopper, stocks[2].deltaPct = -1234567, -18.2
+
+			stocks[3].name, stocks[3].shortName = "Green Lens", "Green Lens"
+			stocks[3].primaryPrice, stocks[3].ahPrice = 265000, 265000
+			stocks[3].deltaCopper, stocks[3].deltaPct = 750000, 9.8
+
+			stocks[4].name, stocks[4].shortName = "Elixir of Extraordinary Arcane Power", "Elixir of Extraordinary Arcane Power"
+			stocks[4].primaryPrice, stocks[4].ahPrice = 9876543, 9876543
+			stocks[4].deltaCopper, stocks[4].deltaPct = 1234567, 25.0
+
+			stocks[5].name, stocks[5].shortName = "Thick Leather", "Thick Leather"
+			stocks[5].primaryPrice, stocks[5].ahPrice = 85000, 85000
+			stocks[5].deltaCopper, stocks[5].deltaPct = -42500, -5.0
+		end
+
+		-- Attach realistic WoW 12pt bold GetUnboundedStringWidth + clamped GetStringWidth on rail & spot FS
+		local fsBackup = {}
+		local function installWowMetrics(fs, charPx)
+			fsBackup[#fsBackup + 1] = { fs = fs, gsw = fs.GetStringWidth, gusw = fs.GetUnboundedStringWidth }
+			fs.GetUnboundedStringWidth = function(self)
+				return wowBoldWidth(self:GetText(), charPx)
+			end
+			fs.GetStringWidth = function(self)
+				local ub = wowBoldWidth(self:GetText(), charPx)
+				local fw = self:GetWidth()
+				if fw and fw > 0 and ub > fw then return fw end
+				return ub
+			end
+		end
+		for i = 1, 5 do
+			installWowMetrics(rp.tiles[i].nameFs, 8.2)
+			installWowMetrics(rp.tiles[i].chgFs, 7.6)
+			installWowMetrics(rp.tiles[i].priceFs, 8.2)
+			installWowMetrics(rp.tiles[i].pctFs, 7.6)
+		end
+		installWowMetrics(sp.priceFs, 8.6)
+		installWowMetrics(sp.deltaSubFs, 7.6)
+		installWowMetrics(sp.deltaFs, 7.6)
+
+		-- Verify H.measureFsWidth strictly prefers GetUnboundedStringWidth over clamped GetStringWidth
+		local probeFs = rp.tiles[1].nameFs
+		probeFs:SetText("Mountain Silversage")
+		probeFs:SetWidth(60)
+		check(H.measureFsWidth(probeFs, 0) > 140 and probeFs:GetStringWidth() == 60,
+			"Cycle 2 measureFsWidth prefers GetUnboundedStringWidth over clamped GetStringWidth")
+		probeFs:SetWidth(0)
+
+		for _, coinMode in ipairs({ true, false }) do
+			if Theme and Theme.SetCurrencySectionConfig and Theme.ResetAllCurrencyConfig then
+				if coinMode then
+					Theme.SetCurrencySectionConfig("overview_goblintv", {
+						colorMode = "market",
+						unitStyle = "icons",
+						formatMode = "compact",
+					})
+				else
+					Theme.ResetAllCurrencyConfig()
+				end
+			end
+			local stocks = stC2.snap.stocks
+			applyAdversarialStocks(stocks)
+			local modeTag = coinMode and "CoinIcons=ON" or "CoinIcons=OFF"
+			for _, vp in ipairs(c2Viewports) do
+				viewC2:Layout(vp.w, vp.h)
+				stC2.selectedKey = stocks[1].key
+				BUI._Render.renderSpotlight(ctxC2)
+				BUI._Render.renderRail(ctxC2)
+
+				-- Check Rail tiles #1..5
+				for idx = 1, 5 do
+					local tile = rp.tiles[idx]
+					local tileW = tile:GetWidth()
+					local r1End = 9 + tile.nameFs:GetWidth() + 6 + tile.chgFs:GetWidth()
+					local r2End = 9 + tile.priceFs:GetWidth() + 6 + tile.pctFs:GetWidth()
+					check(r1End <= tileW - 8,
+						string.format("Cycle 2 Rail (%s %s tile #%d): Row 1 fits (%d <= %d)", modeTag, vp.label, idx, r1End, tileW - 8))
+					check(r2End <= tileW - 8,
+						string.format("Cycle 2 Rail (%s %s tile #%d): Row 2 fits (%d <= %d)", modeTag, vp.label, idx, r2End, tileW - 8))
+
+					-- Measured unbounded width fits assigned FS width (0 mid-word / mid-icon clipping)
+					local nw = H.measureFsWidth(tile.nameFs, 0)
+					local cw = H.measureFsWidth(tile.chgFs, 0)
+					local pw = H.measureFsWidth(tile.priceFs, 0)
+					local pctw = H.measureFsWidth(tile.pctFs, 0)
+					check(nw <= tile.nameFs:GetWidth() + 0.5,
+						string.format("Cycle 2 Rail (%s %s tile #%d): nameFs no clip (%.1f <= %d, txt='%s')",
+							modeTag, vp.label, idx, nw, tile.nameFs:GetWidth(), tostring(tile.nameFs:GetText())))
+					check(cw <= tile.chgFs:GetWidth() + 0.5,
+						string.format("Cycle 2 Rail (%s %s tile #%d): chgFs no clip (%.1f <= %d)",
+							modeTag, vp.label, idx, cw, tile.chgFs:GetWidth()))
+					check(pw <= tile.priceFs:GetWidth() + 0.5,
+						string.format("Cycle 2 Rail (%s %s tile #%d): priceFs no clip (%.1f <= %d)",
+							modeTag, vp.label, idx, pw, tile.priceFs:GetWidth()))
+					check(pctw <= tile.pctFs:GetWidth() + 0.5,
+						string.format("Cycle 2 Rail (%s %s tile #%d): pctFs no clip (%.1f <= %d)",
+							modeTag, vp.label, idx, pctw, tile.pctFs:GetWidth()))
+
+					-- White price ink invariant: current price NEVER tinted green or red even with CoinIcons=ON
+					local pTxt = tostring(tile.priceFs:GetText() or "")
+					local palDark = Theme.GetActivePalette()
+					local posHex = tostring(palDark.hexPositive or "30d158"):lower()
+					local negHex = tostring(palDark.hexDanger or "ff4245"):lower()
+					local pLow = pTxt:lower()
+					check(not pLow:find("|cff" .. posHex, 1, true) and not pLow:find("|cff" .. negHex, 1, true)
+						and not pLow:find("|cff30d158", 1, true) and not pLow:find("|cffff4245", 1, true),
+						string.format("Cycle 2 Rail (%s %s tile #%d): priceFs never tinted green/red (txt='%s')",
+							modeTag, vp.label, idx, pTxt))
+					local pr, pg, pb = tile.priceFs:GetTextColor()
+					check(pr > 0.95 and pg > 0.95 and pb > 0.95,
+						string.format("Cycle 2 Rail (%s %s tile #%d): priceFs SetTextColor crisp white", modeTag, vp.label, idx))
+
+					if coinMode and idx == 1 then
+						-- Short name "Ore" stays unclipped AND gives +75g 00s coin-icon delta full room
+						check(tile.nameFs:GetText() == "Ore",
+							"Cycle 2 Rail (CoinIcons=ON " .. vp.label .. "): short name 'Ore' never truncated (got '" .. tostring(tile.nameFs:GetText()) .. "')")
+						check(tostring(tile.chgFs:GetText() or ""):find("|T", 1, true) ~= nil,
+							"Cycle 2 Rail (CoinIcons=ON " .. vp.label .. "): 'Ore' keeps full coin-icon delta")
+					end
+					if idx == 2 and vp.w <= 1080 then
+						-- Long name "Mountain Silversage" truncates cleanly with '...'
+						local nTxt = tostring(tile.nameFs:GetText() or "")
+						check(nTxt == "Mountain Silversage" or nTxt:sub(-3) == "...",
+							"Cycle 2 Rail (" .. modeTag .. " " .. vp.label .. "): Mountain Silversage clean '...' truncation (got '" .. nTxt .. "')")
+					end
+				end
+
+				-- Check Spotlight price band (white price ink + 0 overlap + 0 clip) on both positive & negative movers
+				for _, spotIdx in ipairs({ 1, 2 }) do
+					stC2.selectedKey = stocks[spotIdx].key
+					BUI._Render.renderSpotlight(ctxC2)
+					local spPanelW = sp.panel:GetWidth()
+					local spEnd = 10 + sp.priceFs:GetWidth() + 8 + sp.deltaSubFs:GetWidth() + 6 + sp.deltaFs:GetWidth()
+					check(spEnd <= spPanelW - 9,
+						string.format("Cycle 2 Spotlight (%s %s st#%d): price band fits (%d <= %d)", modeTag, vp.label, spotIdx, spEnd, spPanelW - 9))
+					local spPriceTxt = tostring(sp.priceFs:GetText() or ""):lower()
+					local palDark = Theme.GetActivePalette()
+					local posHex = tostring(palDark.hexPositive or "30d158"):lower()
+					local negHex = tostring(palDark.hexDanger or "ff4245"):lower()
+					check(not spPriceTxt:find("|cff" .. posHex, 1, true) and not spPriceTxt:find("|cff" .. negHex, 1, true)
+						and not spPriceTxt:find("|cff30d158", 1, true) and not spPriceTxt:find("|cffff4245", 1, true),
+						string.format("Cycle 2 Spotlight (%s %s st#%d): sp.priceFs never tinted green/red (txt='%s')", modeTag, vp.label, spotIdx, spPriceTxt))
+					if coinMode then
+						local subTxt = tostring(sp.deltaSubFs:GetText() or ""):lower()
+						local wantHex = (spotIdx == 1) and posHex or negHex
+						local fallbackHex = (spotIdx == 1) and "30d158" or "ff4245"
+						check(subTxt:find("|cff" .. wantHex, 1, true) ~= nil or subTxt:find("|cff" .. fallbackHex, 1, true) ~= nil,
+							string.format("Cycle 2 Spotlight (CoinIcons=ON %s st#%d): deltaSubFs retains market ink", vp.label, spotIdx))
+					end
+				end
+			end
+		end
+
+		if Theme and Theme.ResetAllCurrencyConfig then Theme.ResetAllCurrencyConfig() end
+		for _, bk in ipairs(fsBackup) do
+			bk.fs.GetStringWidth = bk.gsw
+			bk.fs.GetUnboundedStringWidth = bk.gusw
+		end
+		viewC2:Refresh(true)
+		viewC2:Layout(1920, 1080)
+	end
+
+	-- (2) Spotlight padR tight gutter (60..64px standard, reclaiming ~30px at 960x540..1080x642, 0 Y-tick clipping)
+	do
+		local sp = ctxC2.spot
+		for _, vp in ipairs(c2Viewports) do
+			viewC2:Layout(vp.w, vp.h)
+			BUI._Render.renderSpotlight(ctxC2)
+			for _, slotSpec in ipairs({
+				{ name = "topGraph", slot = sp.topGraph },
+				{ name = "botGraph", slot = sp.botGraph },
+			}) do
+				local sl = slotSpec.slot
+				local _, _, _, xEndOff = sl.xLabels[2]:GetPoint(1)
+				local padR = -(xEndOff or 0) - 2
+				check(padR >= 58 and padR <= 64,
+					string.format("Cycle 2 padR (%s %s): compact gutter 58..64px (got %d)", vp.label, slotSpec.name, padR))
+				local wellW = sl.plotWell.bg:GetWidth()
+				if vp.w == 960 then
+					check(wellW >= 170,
+						string.format("Cycle 2 padR (960x540 %s): plotWell reclaims >=170px width (got %d)", slotSpec.name, wellW))
+				end
+				for _, yFs in ipairs({ sl.hiFs, sl.midFs, sl.loFs }) do
+					if yFs and yFs:IsShown() then
+						local tw = H.measureFsWidth(yFs, 0)
+						check(tw <= yFs:GetWidth() + 0.5,
+							string.format("Cycle 2 padR (%s %s): Y tick '%s' fits without clipping (%.1f <= %d)",
+								vp.label, slotSpec.name, tostring(yFs:GetText()), tw, yFs:GetWidth()))
+					end
+				end
+			end
+		end
+	end
+
+	-- (3) Spotlight X-Axis Label Deduplication (n=3, 4, 5, 30 across 960x540..2252x1298, xDup == 0)
+	do
+		local sp = ctxC2.spot
+		local pal = H.getPalette()
+		local ct = H.getChartTheme(pal)
+		for _, nPts in ipairs({ 3, 4, 5, 30 }) do
+			local pts = {}
+			for k = 1, nPts do
+				pts[k] = { label = string.format("11-%02d", k), value = 100000 + k * 2500 }
+			end
+			for _, vp in ipairs(c2Viewports) do
+				viewC2:Layout(vp.w, vp.h)
+				BUI._Render.renderSpotlightGraphSlot(sp.topGraph, pts, 105000, 180000, 100000, 110000, "1 Month", "line", pal, ct, true, false)
+				local slot = sp.topGraph
+				local cw = slot.frame:GetWidth()
+				local _, _, _, xEndOff = slot.xLabels[2]:GetPoint(1)
+				local padR = -(xEndOff or 0) - 2
+				local plotW = cw - 4 - padR
+				local xs = {}
+				local seenX = {}
+				local xDup = 0
+				-- Collect interior labels xLabels[3..5]
+				for m = 3, #slot.xLabels do
+					local xl = slot.xLabels[m]
+					if xl and xl:IsShown() then
+						local _, _, _, cx = xl:GetPoint(1)
+						if seenX[cx] then xDup = xDup + 1 end
+						seenX[cx] = true
+						xs[#xs + 1] = { cx = cx, txt = xl:GetText() }
+					end
+				end
+				check(xDup == 0,
+					string.format("Cycle 2 X-Axis (%s n=%d): 0 duplicate X coordinates (xDup=%d)", vp.label, nPts, xDup))
+				local prevX = 4
+				for k = 1, #xs do
+					check(xs[k].cx - prevX >= 50,
+						string.format("Cycle 2 X-Axis (%s n=%d): label #%d ('%s') clearance >= 50px (gap=%d)",
+							vp.label, nPts, k, tostring(xs[k].txt), xs[k].cx - prevX))
+					check((4 + plotW) - xs[k].cx >= 46,
+						string.format("Cycle 2 X-Axis (%s n=%d): label #%d right clearance >= 46px (gap=%d)",
+							vp.label, nPts, k, (4 + plotW) - xs[k].cx))
+					prevX = xs[k].cx
+				end
+				if nPts == 4 and vp.w >= 1920 then
+					check(#xs == 2 and xs[1].txt == "11-02" and xs[2].txt == "11-03",
+						string.format("Cycle 2 X-Axis (%s n=4): exactly 2 unique interior labels '11-02' & '11-03' (got %d)",
+							vp.label, #xs))
+				end
+			end
+		end
+	end
+
+	-- (4) PopulateSpotlightDualSeries sparse fallback + n==0 "No 24h feed yet" + st==nil hidden titles
+	do
+		local sp = ctxC2.spot
+		-- Case A: valid itemID with NO DB rows, 30 pre-populated stock.points, _rangeKey="7d"
+		local syntheticPts = {}
+		for k = 1, 30 do
+			syntheticPts[k] = { label = string.format("10-%02d", k), value = 50000 + k * 1000 }
+		end
+		local sparseSt = {
+			key = "item:999991", kind = "item", itemID = 999991, name = "Synthetic Ore",
+			primaryPrice = 80000, ahPrice = 80000, deltaCopper = 5000, deltaPct = 6.7,
+			vol = 12, points = syntheticPts, baseline = 65000, hi = 80000, lo = 51000,
+			trendSource = "synthetic", _rangeKey = "7d",
+		}
+		BModel.PopulateSpotlightDualSeries(sparseSt, ECON, BASE_NOW)
+		check(sparseSt._dualPopulated == true and sparseSt.points30d == syntheticPts and #sparseSt.points30d == 30,
+			"Cycle 2 Sparse Dual Series (7d): retains 30 pre-populated stock.points in points30d when DB empty")
+		check(type(sparseSt.points24h) == "table" and #sparseSt.points24h == 0,
+			"Cycle 2 Sparse Dual Series (7d): points24h stays empty (0) when no 24h DB feed exists")
+
+		-- Render sparseSt into Spotlight -> topGraph draws smooth curve, botGraph shows "No 24h feed yet" & 0 fake lines
+		local savedSnap = stC2.snap
+		local savedSelKey = stC2.selectedKey
+		stC2.snap = {
+			econKey = ECON, now = BASE_NOW, stocks = { sparseSt }, allStocks = { sparseSt },
+			stocksByKey = { [sparseSt.key] = sparseSt }, mostActive = {}, headlines = {},
+			slides = savedSnap.slides, kpis = savedSnap.kpis, timing = savedSnap.timing,
+		}
+		stC2.selectedKey = sparseSt.key
+		viewC2:Layout(1440, 820)
+		BUI._Render.renderSpotlight(ctxC2)
+		local topLines, botLines = 0, 0
+		for _, ln in ipairs(sp.topGraph.linePool) do if ln:IsShown() then topLines = topLines + 1 end end
+		for _, ln in ipairs(sp.botGraph.linePool) do if ln:IsShown() then botLines = botLines + 1 end end
+		check(topLines >= 10 and not sp.topGraph.emptyFs:IsShown(),
+			"Cycle 2 Sparse Render: topGraph renders full 1 Month curve (" .. topLines .. " segs)")
+		check(botLines == 0 and not sp.botGraph.hiFs:IsShown()
+			and sp.botGraph.emptyFs:IsShown() and sp.botGraph.emptyFs:GetText() == "No 24h feed yet",
+			"Cycle 2 Sparse Render (n=0, pVal>0): botGraph shows 'No 24h feed yet', hides hiFs, draws 0 fake flat lines")
+		check(sp.topGraph.titleFs:IsShown() and sp.botGraph.titleFs:IsShown(),
+			"Cycle 2 Sparse Render: both slot titles shown when stock is active")
+
+		-- Case B: symmetric _rangeKey == "24h" sparse stock retains stock.points in points24h & topGraph shows "No 30d history yet"
+		local intradayPts = {}
+		for h = 1, 12 do
+			intradayPts[h] = { label = string.format("%02d:00", h), value = 40000 + h * 500 }
+		end
+		local sparse24St = {
+			key = "item:999992", kind = "item", itemID = 999992, name = "Intraday Only Herb",
+			primaryPrice = 46000, ahPrice = 46000, deltaCopper = 1000, deltaPct = 2.2,
+			vol = 5, points = intradayPts, baseline = 43000, hi = 46000, lo = 40500,
+			trendSource = "synthetic24", _rangeKey = "24h",
+		}
+		BModel.PopulateSpotlightDualSeries(sparse24St, ECON, BASE_NOW)
+		check(sparse24St.points24h == intradayPts and #sparse24St.points24h == 12 and #sparse24St.points30d == 0,
+			"Cycle 2 Sparse Dual Series (24h): retains stock.points in points24h & keeps points30d empty")
+		stC2.snap.stocks = { sparse24St }
+		stC2.snap.allStocks = { sparse24St }
+		stC2.snap.stocksByKey = { [sparse24St.key] = sparse24St }
+		stC2.selectedKey = sparse24St.key
+		BUI._Render.renderSpotlight(ctxC2)
+		local topLines2, botLines2 = 0, 0
+		for _, ln in ipairs(sp.topGraph.linePool) do if ln:IsShown() then topLines2 = topLines2 + 1 end end
+		for _, ln in ipairs(sp.botGraph.linePool) do if ln:IsShown() then botLines2 = botLines2 + 1 end end
+		check(topLines2 == 0 and sp.topGraph.emptyFs:IsShown() and sp.topGraph.emptyFs:GetText() == "No 30d history yet",
+			"Cycle 2 Sparse Render (24h-only): topGraph shows 'No 30d history yet' with 0 fake lines")
+		check(botLines2 >= 10 and not sp.botGraph.emptyFs:IsShown(),
+			"Cycle 2 Sparse Render (24h-only): botGraph renders full intraday curve (" .. botLines2 .. " segs)")
+
+		-- Case C: st == nil hides BOTH topGraph.titleFs AND botGraph.titleFs (no orphaned floating "Intraday (24h)")
+		stC2.snap.stocks = {}
+		stC2.snap.allStocks = {}
+		stC2.snap.stocksByKey = {}
+		stC2.snap.selectedStock = nil
+		stC2.selectedKey = nil
+		BUI._Render.renderSpotlight(ctxC2)
+		check(stC2.selectedStock == nil and not sp.topGraph.titleFs:IsShown() and not sp.botGraph.titleFs:IsShown(),
+			"Cycle 2 Empty Spotlight (st==nil): hides BOTH topGraph.titleFs & botGraph.titleFs")
+		check(sp.topGraph.emptyFs:IsShown() and sp.topGraph.emptyFs:GetText() == "Select a stock on the right rail",
+			"Cycle 2 Empty Spotlight (st==nil): shows clean 'Select a stock on the right rail' prompt")
+
+		-- Restore real snapshot and confirm both titles return
+		stC2.snap = savedSnap
+		stC2.selectedKey = savedSelKey
+		BUI._Render.renderSpotlight(ctxC2)
+		check(sp.topGraph.titleFs:IsShown() and sp.topGraph.titleFs:GetText() == "1 Month"
+			and sp.botGraph.titleFs:IsShown() and sp.botGraph.titleFs:GetText() == "Intraday (24h)",
+			"Cycle 2 Spotlight Restore: both '1 Month' & 'Intraday (24h)' titles reappear when stock selected")
+	end
+
+	-- (5) Coming Up Timing Card proportions (timH<=152, flowed -38/-62/-86) & Stage 384 strips (<=3px at 2252x1298)
+	do
+		local tp = ctxC2.timing
+		local stg = ctxC2.stage
+		for _, vp in ipairs(c2Viewports) do
+			viewC2:Layout(vp.w, vp.h)
+			local g = viewC2._geometry
+			check(g.timH >= 86 and g.timH <= 152,
+				string.format("Cycle 2 Timing (%s): 86 <= timH <= 152 (got %d)", vp.label, g.timH))
+			if vp.w >= 1920 then
+				check(g.timH == 152,
+					string.format("Cycle 2 Timing (%s): capped cleanly at 152px (got %d)", vp.label, g.timH))
+				local _, _, _, _, yCall = tp.calloutFs:GetPoint(1)
+				local ptL2 = tp.line2._points and tp.line2._points[1]
+				check(yCall == -62 and ptL2 and ptL2[1] == "TOPLEFT" and ptL2[5] == -86,
+					string.format("Cycle 2 Timing (%s): line2 flows 24px below calloutFs (-62 -> -86, 0 giant dead gap)", vp.label))
+			end
+		end
+
+		-- Stage continuous area fill <= 3px across ALL 4 slides at 2252x1298
+		viewC2:Layout(2252, 1298)
+		check(#stg.areaPool == 384, "Cycle 2 Stage: areaPool pre-allocates 384 strips")
+		local slides = stC2.snap.slides
+		if slides[2] and #(slides[2].points or {}) < 3 then
+			slides[2].points = {
+				{ label = "D1", value = 500000 }, { label = "D2", value = 580000 },
+				{ label = "D3", value = 540000 }, { label = "D4", value = 640000 },
+			}
+		end
+		if slides[3] and #(slides[3].points or {}) < 3 then
+			slides[3].points = {
+				{ label = "D1", value = -40000 }, { label = "D2", value = 90000 },
+				{ label = "D3", value = 160000 }, { label = "D4", value = 120000 },
+			}
+		end
+		viewC2:SetChartStyle("line")
+		for sIdx = 1, #slides do
+			stC2.slideIndex = sIdx
+			BUI._Render.renderStage(ctxC2)
+			local spans, maxW = {}, 0
+			for _, ar in ipairs(stg.areaPool) do
+				if ar:IsShown() then
+					local _, _, _, sx = ar:GetPoint(1)
+					local sw = ar:GetWidth()
+					if sw > maxW then maxW = sw end
+					spans[#spans + 1] = { sx = sx, sw = sw }
+				end
+			end
+			table.sort(spans, function(a, b) return a.sx < b.sx end)
+			local gapOrOv = 0
+			for m = 1, #spans - 1 do
+				if spans[m].sx + spans[m].sw ~= spans[m + 1].sx then gapOrOv = gapOrOv + 1 end
+			end
+			check(#spans >= 200 and maxW <= 3 and gapOrOv == 0,
+				string.format("Cycle 2 Stage 2252x1298 (%s): contiguous <=3px strips (count=%d, maxW=%d, gapOrOv=%d)",
+					tostring(slides[sIdx].kind or slides[sIdx].id), #spans, maxW, gapOrOv))
+		end
+	end
+
+	-- (6) 7 themes x 6 viewports Hard Gate: 0 runtime frame/region allocs & 0 OnUpdate
+	do
+		local function countSubtreeRegionsC2(root)
+			local total = 0
+			for i = 1, #createdFrames do
+				local f = createdFrames[i]
+				if f and isDescendantOf(f, root) and type(f._regions) == "table" then
+					total = total + #f._regions
+				end
+			end
+			return total
+		end
+		local framesBefore = #createdFrames
+		local regionsBefore = countSubtreeRegionsC2(viewC2)
+		local allThemes = {
+			{ skin = "standard", mode = "dark" },
+			{ skin = "standard", mode = "light" },
+			{ skin = "goblin",   mode = "dark" },
+			{ skin = "orc",      mode = "dark" },
+			{ skin = "human",    mode = "dark" },
+			{ skin = "night_elf", mode = "dark" },
+			{ skin = "undead",   mode = "dark" },
+		}
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			for _, th in ipairs(allThemes) do
+				Theme.SetSkin(th.skin, false)
+				Theme.SetMode(th.mode, false)
+				viewC2:ApplyTheme()
+				for _, vp in ipairs(c2Viewports) do
+					viewC2:Layout(vp.w, vp.h)
+				end
+			end
+			Theme.SetSkin(origSkin, false)
+			Theme.SetMode(origMode, false)
+			viewC2:ApplyTheme()
+		end
+		check(#createdFrames == framesBefore,
+			"Cycle 2 Hard Gate (7 themes x 6 viewports): 0 runtime frame allocs")
+		check(countSubtreeRegionsC2(viewC2) == regionsBefore,
+			"Cycle 2 Hard Gate (7 themes x 6 viewports): 0 runtime region allocs")
+		local onUpdateC2 = 0
+		for i = 1, #createdFrames do
+			local f = createdFrames[i]
+			if f and isDescendantOf(f, viewC2) and f.GetScript and f:GetScript("OnUpdate") ~= nil then
+				onUpdateC2 = onUpdateC2 + 1
+			end
+		end
+		check(onUpdateC2 == 0, "Cycle 2 Hard Gate: 0 OnUpdate scripts across viewC2 subtree")
+	end
+
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+	end
+	if Theme and Theme.ResetAllCurrencyConfig then Theme.ResetAllCurrencyConfig() end
+	restoreMarketHooks()
+	viewC2:Hide()
+	hostC2:Hide()
 end
 
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")
