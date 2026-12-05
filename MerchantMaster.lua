@@ -30103,6 +30103,9 @@ deCapture.commitLootSession = commitDELootSession
 end)()
 
 events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
+	if event == "AUCTION_HOUSE_AUCTION_CREATED" and ns.AHCancelEngine and ns.AHCancelEngine.HandleEvent then
+		ns.AHCancelEngine.HandleEvent(event, arg1, arg2)
+	end
 	if ns.MarketScan.HandleEvent(event, arg1, arg2) then return end
 	if event == "ADDON_LOADED" then
 		if arg1 == ADDON then
@@ -30855,7 +30858,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 		scheduleRefresh("ah_buy")
-	elseif event == "OWNED_AUCTIONS_UPDATED" or event == "AUCTION_CANCELED" or event == "ITEM_KEY_ITEM_INFO_RECEIVED" then
+	elseif event == "OWNED_AUCTIONS_UPDATED" or event == "AUCTION_CANCELED" or event == "ITEM_KEY_ITEM_INFO_RECEIVED" or event == "OWNED_AUCTION_BIDDER_INFO_RECEIVED" then
 		if ns.AHCancelEngine and ns.AHCancelEngine.HandleEvent then
 			ns.AHCancelEngine.HandleEvent(event, arg1, arg2)
 		elseif ns.AHCancelTab and ns.AHCancelTab.HandleEvent then

@@ -668,10 +668,11 @@ do
 	Tab.SyncSpaceBinding()
 	check(Tab.IsSpacePendingSync() == false and overrideBindings["SPACE"] ~= nil, "Post-combat SyncSpaceBinding clears pending flag and re-applies SPACE")
 
-	-- Zero runtime frame allocations on repeated Render() across all 3 sub-tabs & both Light/Dark themes
+	-- Zero runtime frame allocations on repeated Render() across all 4 sub-tabs & both Light/Dark themes
+	Tab.SetSubTab("auctions")
 	Tab.Render()
 	local framesBefore = #createdFrames
-	for _, sub in ipairs({ "market", "queue", "history", "market" }) do
+	for _, sub in ipairs({ "auctions", "market", "queue", "history", "auctions" }) do
 		Tab.SetSubTab(sub)
 		Tab.Render()
 	end
@@ -690,42 +691,67 @@ do
 	check(#Engine.GetState().filteredRows == 1 and Engine.GetState().filteredRows[1].auctionID == 62, "Exact quoted search matches Mountain Silversage")
 	Engine.SetSearchText("")
 
-	-- Hybrid row click & inline GetCancelCost confirm morph on left row cancelBtn
+	-- Left corner shows All Auctions + grouped items; clicking item filters without canceling; Auctions Overview handles row clicks & Confirm morph
 	mockCancelCost[62] = 500
+	Tab.SetSubTab("auctions")
 	Tab.Render()
-	local row1Click = Tab.leftRows[1]
-	local row2Click = Tab.leftRows[2]
-	-- Normal mode Left-Click body selects & inspects without canceling
+	local leftAll = Tab.leftRows[1]
+	local leftGroup1 = Tab.leftRows[2]
+	local leftGroup2 = Tab.leftRows[3]
+	check(leftAll and leftAll._isAllEntry == true, "Left row 1 is All Auctions entry")
+	check(leftGroup1 and leftGroup2 and leftGroup1._groupKey ~= nil and leftGroup2._groupKey ~= nil, "Left rows 2..3 are grouped item entries")
+
+	-- Clicking left group 2 (Mountain Silversage) filters Auctions Overview to auction 62
 	local cancelsBefore = #canceledAuctionIDs
-	row2Click:Click("LeftButton")
-	check(Engine.GetState().selectedAuctionID == 62 and #canceledAuctionIDs == cancelsBefore, "Normal Left-Click inspects row without canceling")
-	-- Clicking row2 cancelBtn morphs to Confirm because GetCancelCost(62) == 500
-	row2Click.cancelBtn:Click("LeftButton")
+	leftGroup2:Click("LeftButton")
 	Tab.Render()
-	check(row2Click.cancelBtn:GetText() == "Confirm" and #canceledAuctionIDs == cancelsBefore, "GetCancelCost > 0 morphs row pill to Confirm")
-	-- Clicking morphed Confirm pill executes CancelAuction(62)
-	row2Click.cancelBtn:Click("LeftButton")
+	check(#Engine.GetState().filteredRows == 1 and Engine.GetState().filteredRows[1].auctionID == 62 and #canceledAuctionIDs == cancelsBefore,
+		"Left-corner group click filters Auctions Overview without canceling")
+	leftAll:Click("LeftButton")
+	Tab.Render()
+	check(#Engine.GetState().filteredRows == 2, "Clicking All Auctions clears item group filter")
+
+	local ovRow1 = Tab.auctionsRows[1]
+	local ovRow2 = Tab.auctionsRows[2]
+	-- Normal mode Left-Click body selects & inspects without canceling
+	ovRow2:Click("LeftButton")
+	check(Engine.GetState().selectedAuctionID == 62 and #canceledAuctionIDs == cancelsBefore, "Normal Left-Click on Auctions Overview selects row without canceling")
+	-- Clicking ovRow2 cancelBtn morphs to Confirm because GetCancelCost(62) == 500
+	ovRow2.cancelBtn:Click("LeftButton")
+	Tab.Render()
+	check(ovRow2.cancelBtn:GetText() == "Confirm" and #canceledAuctionIDs == cancelsBefore, "GetCancelCost > 0 morphs overview row Cancel btn to Confirm")
+	-- Clicking morphed Confirm btn executes CancelAuction(62)
+	ovRow2.cancelBtn:Click("LeftButton")
 	check(canceledAuctionIDs[#canceledAuctionIDs] == 62, "Clicking morphed Confirm pill dispatches CancelAuction(62)")
 	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "rollback 62 for next check")
 	mockCancelCost[62] = 0
 
-	-- 1-Click Row Cancel swaps Left-Click = immediate cancel, Right-Click = inspect
+	-- 1-Click Row Cancel swaps Left-Click = immediate cancel in Auctions Overview, Right-Click = Market Depth; Left corner stays safe!
 	Engine.SetOption("oneClickRowCancel", true)
 	Tab.Render()
-	local row1 = Tab.leftRows[1]
-	check(row1 and row1:IsShown(), "Left row 1 shown")
-	row1:Click("RightButton")
-	check(Engine.GetState().selectedAuctionID == row1._auctionID, "1-Click mode Right-Click selects & inspects")
-	local onEnter = row1:GetScript("OnEnter")
-	local onLeave = row1:GetScript("OnLeave")
-	onEnter(row1)
-	check(row1.hoverTex._colorTexture[1] > 0.8 and row1.hoverTex._colorTexture[2] < 0.35, "1-Click mode arms red/amber hover highlight")
+	leftGroup1:Click("LeftButton")
+	check(#canceledAuctionIDs == 1, "Left-corner click NEVER cancels even when 1-Click Row Cancel is enabled")
+	leftAll:Click("LeftButton")
+	Tab.Render()
+
+	ovRow1 = Tab.auctionsRows[1]
+	check(ovRow1 and ovRow1:IsShown(), "Auctions Overview row 1 shown")
+	ovRow1:Click("RightButton")
+	check(Engine.GetState().selectedAuctionID == ovRow1._auctionID and Tab.activeSubTab == "market",
+		"1-Click mode Right-Click inspects in Market Depth")
+	Tab.SetSubTab("auctions")
+	Tab.Render()
+	ovRow1 = Tab.auctionsRows[1]
+	local onEnter = ovRow1:GetScript("OnEnter")
+	local onLeave = ovRow1:GetScript("OnLeave")
+	onEnter(ovRow1)
+	check(ovRow1.hoverTex._colorTexture[1] > 0.8 and ovRow1.hoverTex._colorTexture[2] < 0.35, "1-Click mode arms red/amber hover highlight on Auctions Overview row")
 	-- Mutating filter/list while hovered freezes row list until OnLeave
-	local aidWhileHover = row1._auctionID
+	local aidWhileHover = ovRow1._auctionID
 	Engine.SetFilter("safe")
-	check(row1._auctionID == aidWhileHover, "Hover-pinned scroll freeze keeps row stable under cursor while hovered")
-	onLeave(row1)
-	check(Tab.leftRows[1]._auctionID == 62, "OnLeave releases hover freeze and flushes deferred Render()")
+	check(ovRow1._auctionID == aidWhileHover, "Hover-pinned scroll freeze keeps Auctions Overview row stable under cursor while hovered")
+	onLeave(ovRow1)
+	check(Tab.auctionsRows[1]._auctionID == 62, "OnLeave releases hover freeze and flushes deferred Render()")
 	Engine.SetFilter("all")
 
 	-- HideTab pauses scan without wiping rows; OnAuctionHouseClosed resets oneClickRowCancel OFF & flushes
@@ -909,48 +935,49 @@ do
 	check(ownedQueryCalls == qOwnedBefore + 1,
 		"P2#4: First SelectTab() calls QueryOwnedAuctions exactly once (got " .. tostring(ownedQueryCalls - qOwnedBefore) .. ")")
 
-	-- P2 #5: Currency revision & skin key changes repaint leftRows
+	-- P2 #5: Currency revision & skin key changes repaint Auctions Overview & grouped leftRows
 	mockItemKeyInfo[9301] = { itemName = "Currency Herb", isCommodity = true }
 	mockOwned = {
 		{ auctionID = 941, itemKey = { itemID = 9301 }, quantity = 5, buyoutAmount = 12345, status = 0 },
 	}
 	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.SetSubTab("auctions")
 	Tab.Render()
-	local row1 = Tab.leftRows[1]
+	local row1 = Tab.auctionsRows[1]
 	local priceRepaints = 0
-	local origSetPriceText = row1.priceFs.SetText
-	row1.priceFs.SetText = function(self, t)
+	local origSetPriceText = row1.cPrice.SetText
+	row1.cPrice.SetText = function(self, t)
 		priceRepaints = priceRepaints + 1
 		return origSetPriceText(self, t)
 	end
 	Tab.Render()
-	check(priceRepaints == 0, "P2#5: Identical render skips leftRows repaint")
+	check(priceRepaints == 0, "P2#5: Identical render skips Auctions Overview repaint")
 	if ns.Theme and ns.Theme.SetCurrencyFormat then
 		local curFmt = ns.Theme.GetCurrencyFormat and ns.Theme.GetCurrencyFormat() or "icons"
 		ns.Theme.SetCurrencyFormat(curFmt == "icons" and "letters" or "icons")
 		Tab.Render()
-		check(priceRepaints >= 1, "P2#5: Currency format change repaints leftRows via currency revision in _lastRenderVer")
+		check(priceRepaints >= 1, "P2#5: Currency format change repaints Auctions Overview via currency revision")
 		ns.Theme.SetCurrencyFormat(curFmt)
 	end
-	row1.priceFs.SetText = origSetPriceText
+	row1.cPrice.SetText = origSetPriceText
 
-	-- P2 #6: Hover freeze stays active across adjacent rows while leftArea:IsMouseOver() == true
+	-- P2 #6: Hover freeze stays active across adjacent rows while auctionsArea:IsMouseOver() == true
 	Engine.SetOption("oneClickRowCancel", true)
 	Tab.Render()
-	local la = Tab.leftArea
-	local origIsMouseOver = la.IsMouseOver
-	la.IsMouseOver = function() return true end
+	local aa = Tab.auctionsArea
+	local origIsMouseOver = aa.IsMouseOver
+	aa.IsMouseOver = function() return true end
 	row1:GetScript("OnEnter")(row1)
 	row1:GetScript("OnLeave")(row1)
-	-- Trigger state update while cursor still inside leftArea -> should stay deferred
+	-- Trigger state update while cursor still inside auctionsArea -> should stay deferred
 	local origVer = row1._lastRenderVer
 	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
 	Tab.Render()
-	check(row1._lastRenderVer == origVer, "P2#6: Moving between adjacent rows keeps 1-Click hover freeze active")
-	la.IsMouseOver = function() return false end
-	if la:GetScript("OnLeave") then la:GetScript("OnLeave")(la) end
-	check(row1._lastRenderVer ~= origVer, "P2#6: Leaving leftArea releases 1-Click hover freeze and flushes deferred render")
-	la.IsMouseOver = origIsMouseOver
+	check(row1._lastRenderVer == origVer, "P2#6: Moving between adjacent Auctions rows keeps 1-Click hover freeze active")
+	aa.IsMouseOver = function() return false end
+	if aa:GetScript("OnLeave") then aa:GetScript("OnLeave")(aa) end
+	check(row1._lastRenderVer ~= origVer, "P2#6: Leaving auctionsArea releases 1-Click hover freeze and flushes deferred render")
+	aa.IsMouseOver = origIsMouseOver
 
 	-- P2 #7: Bid-only item rows skipped before 50-rung cap, loop stops at cap, equipment Market Overview filters variants, Undercut chip includes own-alt when skipOwnAlts==false
 	resetMocks()
@@ -1212,6 +1239,348 @@ do
 	check(runtimeFrames == 0, "R2-Perf: Zero runtime frame allocations during 100-item scan/filter/scroll/overview (got " .. runtimeFrames .. ")")
 	check(invActive == 0, "R2-Perf: Zero price-cache invalidations during active 100-item scan (got " .. invActive .. ")")
 	check(elapsedMs <= 25.0, string.format("R2-Perf: 100-item scan+filter+scroll+overview budget <= 25ms (got %.2f ms)", elapsedMs))
+
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6C: Merged Blizzard Auctions + Auctionator Overview, Sold Buyers, Canceled, Auto-Refresh
+---------------------------------------------------------------------------------------------------
+do
+	resetMocks()
+	simMono = 6000.0
+
+	mockClassIDs[9901] = 7
+	mockItemKeyInfo[9901] = { itemName = "Goblin Jumper Cables XL", isCommodity = false, isEquipment = false, quality = 2 }
+	mockItemKeyInfo[9902] = { itemName = "Mana Potion", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[9903] = { itemName = "Arcane Crystal", isCommodity = true, quality = 2 }
+
+	-- Ledger fallback sale for sold commodity 9903 without bidder field
+	_G.MerchantMasterLedgerDB.days = {
+		[os.date("%Y-%m-%d", simWall)] = {
+			r = {
+				{ type = "AH_SELL", itemID = 9903, qty = 2, unit = 35000, extra = { buyer = "LedgerBuyer", auctionID = 99004 } },
+			},
+		},
+	}
+
+	local bidderReqCalls = 0
+	ah.RequestOwnedAuctionBidderInfo = function(aid)
+		bidderReqCalls = bidderReqCalls + 1
+		if aid == 99002 then return "GoblinBuyer" end
+		return nil
+	end
+
+	mockOwned = {
+		{ auctionID = 99001, itemKey = { itemID = 9901 }, quantity = 1, buyoutAmount = 105000, status = 0, timeLeftSeconds = 28800 }, -- open item
+		{ auctionID = 99002, itemKey = { itemID = 9901 }, quantity = 1, buyoutAmount = 100000, status = 1, timeLeftSeconds = 3600 },  -- sold item via RequestOwnedAuctionBidderInfo
+		{ auctionID = 99003, itemKey = { itemID = 9902 }, quantity = 5, buyoutAmount = 2000,   status = 1, timeLeftSeconds = 1800 },  -- sold commodity, buyer via async event
+		{ auctionID = 99004, itemKey = { itemID = 9903 }, quantity = 2, buyoutAmount = 35000,  status = 1, timeLeftSeconds = 900 },   -- sold via ledger fallback
+		{ auctionID = 99005, itemKey = { itemID = 9902 }, quantity = 3, buyoutAmount = 2200,   status = 1, timeLeftSeconds = 1200 },  -- sold commodity without buyer ("Pending mail")
+	}
+	mockItemResults[makeKeySig({ itemID = 9901, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })] = {
+		{ auctionID = 88801, itemKey = { itemID = 9901 }, buyoutAmount = 99000, quantity = 1, containsOwnerItem = false, owners = { "UnderGuy" }, totalNumberOfOwners = 1 },
+		{ auctionID = 99001, itemKey = { itemID = 9901 }, buyoutAmount = 105000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[9902] = {
+		{ unitPrice = 2000, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "PotGuy" }, totalNumberOfOwners = 1 },
+	}
+
+	-- Tab default sub-tab is "auctions" and SelectTab triggers initial RefreshOwned(true)
+	local qBeforeOpen = ownedQueryCalls
+	Tab.SelectTab()
+	check(Tab.activeSubTab == "auctions", "6C: Default MM Cancel sub-tab is 'auctions'")
+	check(ownedQueryCalls == qBeforeOpen + 1, "6C: SelectTab triggers auto-refresh when unloaded")
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	local st = Engine.GetState()
+	check(st.counts.active == 1 and st.counts.sold == 4 and st.counts.cancelable == 1,
+		"6C: 1 active (cancelable), 4 sold counted cleanly")
+	check(st.totals.totalOnSale == 105000 and st.totals.totalCancelable == 105000 and st.totals.totalPending == (100000 + 10000 + 70000 + 6600),
+		"6C: Total On Sale (105000), Total Cancelable (105000), Total Incoming (186600) computed accurately")
+	check(st.rowsByAuctionID[99002].hasBid == false and st.rowsByAuctionID[99002].buyer == "GoblinBuyer",
+		"6C: Sold row 99002 resolves buyer='GoblinBuyer' without marking hasBid=true")
+	check(st.rowsByAuctionID[99004].buyer == "LedgerBuyer",
+		"6C: Sold row 99004 falls back to recent Ledger buyer")
+	check(bidderReqCalls > 0 and st.bidderInfoRegistered == true,
+		"6C: RequestOwnedAuctionBidderInfo queried and OWNED_AUCTION_BIDDER_INFO_RECEIVED registered")
+
+	-- Async OWNED_AUCTION_BIDDER_INFO_RECEIVED updates buyer name on 99003
+	Engine.HandleEvent("OWNED_AUCTION_BIDDER_INFO_RECEIVED", 99003, "PotionBuyer")
+	check(st.rowsByAuctionID[99003].buyer == "PotionBuyer", "6C: Async OWNED_AUCTION_BIDDER_INFO_RECEIVED populates buyer name")
+
+	-- Search filters by buyer name too
+	Engine.SetSearchText("potionbuyer")
+	check(#st.filteredRows == 1 and st.filteredRows[1].auctionID == 99003, "6C: Search matches sold auction by buyer name")
+	Engine.SetSearchText("")
+
+	-- Scan undercut on open item 99001, then verify preserved verdicts survive auto-refresh on reopen!
+	Engine.StartScan()
+	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 9901, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+	check(st.rowsByAuctionID[99001].status == "undercut" and st.rowsByAuctionID[99001].itemsAhead == 1,
+		"6C: Live scan evaluates open 99001 as undercut with 1 ahead")
+
+	-- Reopening MM Cancel after AUCTION_HOUSE_AUCTION_CREATED auto-refreshes while keeping preserved scan verdicts
+	Tab.HideTab()
+	Engine.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 99999)
+	local qBeforeReopen = ownedQueryCalls
+	Tab.SelectTab()
+	check(ownedQueryCalls == qBeforeReopen + 1, "6C: Reopening tab after auction post auto-refreshes owned auctions")
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[99001].status == "undercut" and st.marketByQuerySig[st.rowsByAuctionID[99001].queryKeySig] ~= nil,
+		"6C: Soft auto-refresh preserves scan verdicts & cached Market Depth")
+
+	-- Left corner merges open + sold into Goblin Jumper Cables XL group
+	Tab.Render()
+	local gFound = false
+	for _, g in ipairs(st.itemGroups) do
+		if g.itemID == 9901 and g.openCount == 1 and g.soldCount == 1 then
+			gFound = true
+		end
+	end
+	check(gFound == true, "6C: Left-corner item group merges 1 open + 1 sold Goblin Jumper Cables XL")
+
+	-- Sold row in Auctions Overview shows Sold prefix, buyer name, and hides Cancel button; unpopulated sold shows Pending mail
+	Engine.SetFilter("sold")
+	Tab.Render()
+	check(#st.filteredRows == 4, "6C: Sold filter shows all 4 sold auctions")
+	local anyPendingMail = false
+	local anyBuyerShown = false
+	for i = 1, 4 do
+		local ar = Tab.auctionsRows[i]
+		check(ar:IsShown() and not ar.cancelBtn:IsShown(), "6C: Sold overview row hides Cancel button (row " .. i .. ")")
+		local infoTxt = ar.cInfo:GetText() or ""
+		if infoTxt:find("GoblinBuyer", 1, true) then anyBuyerShown = true end
+		if infoTxt:find("Pending mail", 1, true) then anyPendingMail = true end
+	end
+	check(anyBuyerShown and anyPendingMail, "6C: Sold overview rows display resolved buyer name & 'Pending mail' fallback")
+
+	-- Cancel open auction 99001 via Market Depth header Cancel button -> enters session canceledRows
+	Engine.SetFilter("all")
+	Tab.InspectAuction(99001)
+	check(Tab.mCancelBtn:IsShown() == true, "6C: Market Depth header Cancel button shown for open auction 99001")
+	Tab.mCancelBtn:Click("LeftButton")
+	check(canceledAuctionIDs[#canceledAuctionIDs] == 99001, "6C: Market Depth Cancel button calls CancelAuction(99001)")
+	check(st.counts.cancelable == 0 and st.totals.totalCancelable == 0, "6C: Pending cancel decrements cancelable total immediately")
+	Engine.HandleEvent("AUCTION_CANCELED", 99001)
+	check(#st.canceledRows == 1 and st.canceledRows[1].auctionID == 99001 and st.counts.canceled == 1,
+		"6C: AUCTION_CANCELED records 99001 in session canceledRows")
+	Engine.SetFilter("canceled")
+	Tab.SetSubTab("auctions")
+	Tab.Render()
+	check(#st.filteredRows == 1 and st.filteredRows[1].auctionID == 99001 and not Tab.auctionsRows[1].cancelBtn:IsShown(),
+		"6C: Canceled filter shows 99001 in Auctions Overview with Cancel button hidden")
+
+	ah.RequestOwnedAuctionBidderInfo = nil
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6D: Dual-Review P1 & P2 Regression Contracts
+---------------------------------------------------------------------------------------------------
+do
+	resetMocks()
+	local st = Engine.GetState()
+
+	-- P1-1: auctionsArea has mouse enabled so leaving via empty space releases 1-Click hover freeze
+	Tab.SelectTab()
+	Tab.SetSubTab("auctions")
+	Tab.Render()
+	check(Tab.auctionsArea:IsMouseEnabled() == true, "6D-P1-1: auctionsArea:IsMouseEnabled() == true")
+
+	-- P1-2 & P2-5: leftRows + aHdrFs update on live scan and ITEM_KEY_ITEM_INFO_RECEIVED, and itemGroups re-sorts mid-scan
+	mockItemKeyInfo[7001] = { itemName = "Item Alpha", isCommodity = true, quality = 1, iconFileID = 134401 }
+	-- Keep 7002 uncached initially (no entry in mockItemKeyInfo)
+	mockOwned = {
+		{ auctionID = 71001, itemKey = { itemID = 7001 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 71002, itemKey = { itemID = 7002 }, quantity = 5, buyoutAmount = 8000, status = 0 },
+	}
+	mockCommResults[7001] = {
+		{ unitPrice = 5000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[7002] = {
+		{ unitPrice = 7000, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 8000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	-- P2-1: RefreshOwned -> OWNED_AUCTIONS_UPDATED clears stale Refreshing notice
+	Engine.RefreshOwned(true)
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(tostring(st.notice or ""):find("Loaded 2 open", 1, true) ~= nil,
+		"6D-P2-1: OWNED_AUCTIONS_UPDATED replaces 'Refreshing...' notice (got " .. tostring(st.notice) .. ")")
+	Tab.Render()
+
+	-- Select item 7002 before ITEM_KEY_ITEM_INFO_RECEIVED resolves its name
+	Engine.SelectItemGroup("7002", true)
+	Tab.Render()
+	local hdrBefore = Tab.aHdrFs:GetText() or ""
+	check(hdrBefore:find("Item #7002", 1, true) ~= nil, "6D-P2-5: aHdrFs initially shows Item #7002")
+
+	local leftRow7002 = nil
+	for ri = 1, #Tab.leftRows do
+		local rw = Tab.leftRows[ri]
+		if rw:IsShown() and rw._groupKey == "7002" then leftRow7002 = rw; break end
+	end
+	check(leftRow7002 ~= nil and (leftRow7002.nameFs:GetText() or ""):find("Item #7002", 1, true) ~= nil,
+		"6D-P1-2: Left group row starts as Item #7002")
+
+	mockItemKeyInfo[7002] = { itemName = "Resolved Cobalt Ore", isCommodity = true, quality = 2, iconFileID = 134402 }
+	Engine.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 7002)
+	Tab.Render()
+	check((leftRow7002.nameFs:GetText() or ""):find("Resolved Cobalt Ore", 1, true) ~= nil,
+		"6D-P1-2: Left row name updates immediately after ITEM_KEY_ITEM_INFO_RECEIVED")
+	check((Tab.aHdrFs:GetText() or ""):find("Resolved Cobalt Ore", 1, true) ~= nil,
+		"6D-P2-5: aHdrFs updates group label after ITEM_KEY_ITEM_INFO_RECEIVED")
+
+	-- Scan 7001 -> safe, then 7002 -> undercut (should bubble 7002 above 7001 mid-scan!)
+	Engine.SelectItemGroup(nil, true)
+	Engine.SelectAuction(71001, true)
+	Engine.StartScan()
+	check(st.activeQuery and st.activeQuery.itemID == 7001, "6D-P1-2 setup: activeQuery starts on selected 7001")
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 7001)
+	Tab.Render()
+	local row7001Tag = ""
+	for ri = 1, #Tab.leftRows do
+		if Tab.leftRows[ri]._groupKey == "7001" then row7001Tag = Tab.leftRows[ri].statusFs:GetText() or ""; break end
+	end
+	check(row7001Tag:find("Safe", 1, true) ~= nil, "6D-P1-2: Left row status updates to Safe immediately after scan (got " .. tostring(row7001Tag) .. ")")
+	-- Now scan 7002 (undercut) -> mid-scan group sort puts 7002 first
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 7002)
+	check(st.itemGroups[1] and st.itemGroups[1].itemID == 7002,
+		"6D-P1-2: Undercut item 7002 bubbles to rank 1 ahead of safe 7001")
+
+	-- P1-3: hoverFreezeActive allows Confirm morph + pending/canceled updates while keeping sibling rows frozen
+	Engine.SetOption("oneClickRowCancel", true)
+	Tab.SetSubTab("auctions")
+	Engine.SetFilter("all")
+	mockOwned = {
+		{ auctionID = 71001, itemKey = { itemID = 7001 }, quantity = 5, buyoutAmount = 5000, status = 0, bidder = "HighBidder" },
+		{ auctionID = 71002, itemKey = { itemID = 7002 }, quantity = 5, buyoutAmount = 8000, status = 0 },
+	}
+	mockCancelCost[71001] = 250
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.Render()
+	-- Find which row holds 71001 (bidded) and which holds 71002 (free undercut)
+	local biddedRow, freeRow
+	for ri = 1, 2 do
+		local ar = Tab.auctionsRows[ri]
+		if ar._auctionID == 71001 then biddedRow = ar
+		elseif ar._auctionID == 71002 then freeRow = ar end
+	end
+	check(biddedRow ~= nil and freeRow ~= nil, "6D-P1-3 setup: found bidded and free overview rows")
+	local origIsMouseOver = Tab.auctionsArea.IsMouseOver
+	Tab.auctionsArea.IsMouseOver = function() return true end
+	freeRow:GetScript("OnEnter")(freeRow)
+	local siblingVerBefore = freeRow._lastRenderVer
+	-- Click bidded row under 1-Click -> Confirm morph updates in place while hovered!
+	biddedRow:GetScript("OnClick")(biddedRow, "LeftButton")
+	Tab.Render()
+	check((biddedRow.cancelBtn:GetText() or "") == "Confirm",
+		"6D-P1-3: Bidded row morphs to Confirm even while hoverFreezeActive == true (got " .. tostring(biddedRow.cancelBtn:GetText()) .. ")")
+	check(freeRow._lastRenderVer == siblingVerBefore,
+		"6D-P1-3: Sibling frozen row does NOT repaint unnecessarily during Confirm morph")
+	-- Click free row -> RequestCancel + AUCTION_CANCELED updates row in-place to Canceled without unfreezing
+	freeRow:GetScript("OnClick")(freeRow, "LeftButton")
+	Engine.HandleEvent("AUCTION_CANCELED", 71002)
+	Tab.Render()
+	check(freeRow._rowData and freeRow._rowData.isCanceled == true and not freeRow.cancelBtn:IsShown(),
+		"6D-P1-3: Canceled row updates in-place & hides Cancel btn while hoverFreezeActive == true")
+	-- SetSubTab clears hover freeze
+	Tab.SetSubTab("market")
+	Tab.SetSubTab("auctions")
+	Tab.auctionsArea.IsMouseOver = origIsMouseOver
+
+	-- P1-4: Light mode Zone 3 sumCard + Zone 1 + Left list never emit white-on-light uncolored or post-|r text
+	if ns.Theme and ns.Theme.SetMode and ns.Theme.SetSkin then
+		local prevMode = ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+		local prevSkin = ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+		ns.Theme.SetSkin("standard")
+		ns.Theme.SetMode("light")
+		Tab.Render()
+		local ucValTxt = Tab.w.sumUcVal:GetText() or ""
+		local canValTxt = Tab.w.sumCanVal:GetText() or ""
+		local canOpenTxt = Tab.w.sumCanOpenVal:GetText() or ""
+		check(ucValTxt:match("^|cff") ~= nil and ucValTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode sumUcVal is explicitly color-wrapped (got " .. tostring(ucValTxt) .. ")")
+		check(canValTxt:match("^|cff") ~= nil and canValTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode sumCanVal keeps dark ink wrapping (got " .. tostring(canValTxt) .. ")")
+		check(canOpenTxt:match("^|cff") ~= nil and canOpenTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode sumCanOpenVal keeps dark ink wrapping (got " .. tostring(canOpenTxt) .. ")")
+		ns.Theme.SetMode(prevMode)
+		ns.Theme.SetSkin(prevSkin)
+		Tab.Render()
+	end
+
+	-- P1-5: Cross-economy and stale-date ledger AH_SELL rows rejected for buyer attribution
+	local origEconFn = ns.DetectActiveEconomy
+	ns.DetectActiveEconomy = function() return "EU-Silvermoon" end
+	_G.MerchantMasterLedgerDB.days = {
+		["2020-01-01"] = {
+			r = { { type = "AH_SELL", econ = "EU-Silvermoon", itemID = 7003, qty = 1, unit = 9900, time = 1577836800, extra = { buyer = "OldDateBuyer" } } },
+		},
+		[os.date("%Y-%m-%d", simWall)] = {
+			r = { { type = "AH_SELL", econ = "EU-Draenor", itemID = 7003, qty = 1, unit = 9900, time = simWall - 60, extra = { buyer = "ForeignEconBuyer" } } },
+		},
+	}
+	mockItemKeyInfo[7003] = { itemName = "CrossRealm Cloth", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 71003, itemKey = { itemID = 7003 }, quantity = 1, buyoutAmount = 9900, status = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[71003].buyer == nil,
+		"6D-P1-5: Old-date and cross-economy AH_SELL ledger entries are rejected (got " .. tostring(st.rowsByAuctionID[71003].buyer) .. ")")
+	ns.DetectActiveEconomy = origEconFn
+
+	-- P1-6: Sync OWNED_AUCTION_BIDDER_INFO_RECEIVED inside RequestOwnedAuctionBidderInfo on first refresh captured
+	resetMocks()
+	ah.RequestOwnedAuctionBidderInfo = function(aid)
+		if Engine.eventFrame and Engine.eventFrame:GetScript("OnEvent") then
+			Engine.eventFrame:GetScript("OnEvent")(Engine.eventFrame, "OWNED_AUCTION_BIDDER_INFO_RECEIVED", aid, "SyncBuyer")
+		end
+	end
+	mockItemKeyInfo[7004] = { itemName = "Sync Bidder Flask", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 71004, itemKey = { itemID = 7004 }, quantity = 1, buyoutAmount = 15000, status = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[71004].buyer == "SyncBuyer",
+		"6D-P1-6: Synchronous OWNED_AUCTION_BIDDER_INFO_RECEIVED captured on first OWNED_AUCTIONS_UPDATED")
+	ah.RequestOwnedAuctionBidderInfo = nil
+
+	-- P2-1/P2-2: Soft refresh while paused rebuilds queue on resume; RequestCancel preserves sync notice
+	resetMocks()
+	mockItemKeyInfo[7005] = { itemName = "Paused Gem", isCommodity = true }
+	mockItemKeyInfo[7006] = { itemName = "Post-Pause Gem", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 71005, itemKey = { itemID = 7005 }, quantity = 1, buyoutAmount = 10000, status = 0 },
+	}
+	mockCommResults[7005] = { { unitPrice = 10000, quantity = 1, containsOwnerItem = true, numOwnerItems = 1, owners = { "player" }, totalNumberOfOwners = 1 } }
+	mockCommResults[7006] = { { unitPrice = 9000, quantity = 1, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 }, { unitPrice = 12000, quantity = 1, containsOwnerItem = true, numOwnerItems = 1, owners = { "player" }, totalNumberOfOwners = 1 } }
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.PauseScan()
+	-- New item 7006 arrives via soft refresh while paused
+	mockOwned = {
+		{ auctionID = 71005, itemKey = { itemID = 7005 }, quantity = 1, buyoutAmount = 10000, status = 0 },
+		{ auctionID = 71006, itemKey = { itemID = 7006 }, quantity = 1, buyoutAmount = 12000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().activeQuery do
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+	check(st.rowsByAuctionID[71006].liveScanned == true and st.rowsByAuctionID[71006].status == "undercut",
+		"6D-P2-1: Resuming paused scan after soft refresh scans newly added auctions")
+
+	-- AUCTION_HOUSE_AUCTION_CREATED while Tab shown triggers RefreshOwned(true) when past cooldown
+	Tab.SelectTab()
+	simMono = simMono + 10.0
+	local qBeforeCreated = ownedQueryCalls
+	Engine.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 77777)
+	check(ownedQueryCalls == qBeforeCreated + 1,
+		"6D-P2-2: AUCTION_HOUSE_AUCTION_CREATED while shown triggers live RefreshOwned")
 
 	Tab.OnAuctionHouseClosed()
 	Engine.OnAuctionHouseClosed()

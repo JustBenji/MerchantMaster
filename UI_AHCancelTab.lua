@@ -14,6 +14,8 @@ ns.AHCancelTab = AHCancelTab
 
 	local LEFT_VISIBLE_ROWS = 12
 	local LEFT_ROW_H = 26
+	local AUCTIONS_VISIBLE_ROWS = 12
+	local AUCTIONS_ROW_H = 26
 	local MARKET_VISIBLE_ROWS = 10
 	local MARKET_ROW_H = 22
 	local QUEUE_VISIBLE_ROWS = 10
@@ -24,15 +26,16 @@ ns.AHCancelTab = AHCancelTab
 	local FILTER_SPECS = {
 		{ key = "all",      label = "All" },
 		{ key = "undercut", label = "Undercut" },
-		{ key = "own_alt",  label = "Own Alt" },
-		{ key = "safe",     label = "Safe" },
-		{ key = "has_bid",  label = "Has Bid" },
+		{ key = "open",     label = "Open" },
+		{ key = "sold",     label = "Sold" },
+		{ key = "canceled", label = "Canceled" },
 	}
 
 	local SUBTAB_SPECS = {
-		{ key = "market",  label = "Market Overview", w = 126 },
-		{ key = "queue",   label = "Undercut Queue",  w = 122 },
-		{ key = "history", label = "History",         w = 96 },
+		{ key = "auctions", label = "Auctions",       w = 94 },
+		{ key = "market",   label = "Market Depth",   w = 108 },
+		{ key = "queue",    label = "Undercut Queue", w = 132 },
+		{ key = "history",  label = "History",        w = 76 },
 	}
 
 	local ST = {
@@ -70,6 +73,7 @@ ns.AHCancelTab = AHCancelTab
 		depthLightOwn = { 0.18, 0.78, 0.42, 1 },
 		hoverNormal = { 1.0, 0.95, 0.80, 0.10 },
 		hoverOneClick = { 0.92, 0.24, 0.16, 0.26 },
+		chipWeights = { 1.0, 1.65, 1.15, 1.15, 1.65 },
 		sparkUp = { 0.19, 0.82, 0.35, 1 },
 		sparkDn = { 1.00, 0.27, 0.23, 1 },
 		sparkFl = { 0.35, 0.78, 0.98, 1 },
@@ -82,10 +86,14 @@ ns.AHCancelTab = AHCancelTab
 		attachedLib = nil,
 		tabFrame = nil,
 		tabBtn = nil,
-		activeSubTab = "market",
+		activeSubTab = "auctions",
 		lastChromeKey = nil,
 		lastTopBarW = -1,
+		lastAuctionsColKey = nil,
+		lastAuctionsColWide = nil,
+		lastAHdrGrpLabel = nil,
 		leftScrollOffset = 0,
+		auctionsScrollOffset = 0,
 		marketScrollOffset = 0,
 		queueScrollOffset = 0,
 		historyScrollOffset = 0,
@@ -103,6 +111,8 @@ ns.AHCancelTab = AHCancelTab
 		didOnShowRefresh = false,
 		w = {},
 	}
+	AHCancelTab.activeSubTab = UI.activeSubTab
+	AHCancelTab.w = UI.w
 
 	local function chrome()
 		return ns.AHChrome
@@ -110,6 +120,12 @@ ns.AHCancelTab = AHCancelTab
 
 	local function engine()
 		return ns.AHCancelEngine
+	end
+
+	local function clearHoverFreeze()
+		UI.hoverFreezeActive = false
+		UI.frozenRows = nil
+		UI.deferredRender = false
 	end
 
 	local function isLightTheme()
@@ -262,11 +278,30 @@ ns.AHCancelTab = AHCancelTab
 		if s and s > 0 then
 			if s < 1800 then return "<30m"
 			elseif s < 7200 then return string.format("%dm", math.floor(s / 60))
-			elseif s < 86400 then return string.format("%dh", math.floor(s / 3600))
 			else return string.format("%dh", math.floor(s / 3600)) end
 		end
 		local labels = { [0] = "<30m", [1] = "2h", [2] = "8h", [3] = "24h" }
 		return labels[band or -1] or "-"
+	end
+
+	local function formatSoldEta(sec)
+		local s = tonumber(sec)
+		if s and s > 0 then
+			if s < 60 then return "<1m"
+			elseif s < 7200 then return string.format("%dm", math.floor(s / 60))
+			else return string.format("%dh", math.floor(s / 3600)) end
+		end
+		return "Mail"
+	end
+
+	local function formatRelativeAge(wallTs)
+		local ts = tonumber(wallTs)
+		if not ts or ts <= 0 then return "Now" end
+		local nowSec = (_G.time and tonumber(_G.time())) or ts
+		local diff = math.max(0, math.floor(nowSec - ts))
+		if diff < 60 then return "Now"
+		elseif diff < 3600 then return string.format("%dm ago", math.floor(diff / 60))
+		else return string.format("%dh ago", math.floor(diff / 3600)) end
 	end
 
 	local function setShownCached(w, show)
@@ -375,6 +410,12 @@ ns.AHCancelTab = AHCancelTab
 
 	local function getStatusTagAndHex(row, isLight)
 		if not row then return "-", palHex("hexMuted", "98989d") end
+		if row.isCanceled then
+			return "Canc", palHex("hexMuted", "98989d")
+		end
+		if row.isSold then
+			return "Sold", palHex("hexPositive", "30d158")
+		end
 		if row.pendingCancel then
 			return "...", palHex("hexInfo", "56d4e8")
 		end
@@ -395,6 +436,62 @@ ns.AHCancelTab = AHCancelTab
 			return "Err", palHex("hexWarning", "ff9230")
 		end
 		return "?", palHex("hexMuted", "98989d")
+	end
+
+	local function getOverviewUndercutTag(row, isLight)
+		if not row then return "-", palHex("hexMuted", "98989d") end
+		if row.isCanceled then
+			return "Canceled", palHex("hexMuted", "98989d")
+		end
+		if row.isSold then
+			return "Sold", palHex("hexPositive", "30d158")
+		end
+		if row.pendingCancel then
+			return "...", palHex("hexInfo", "56d4e8")
+		end
+		local st = row.status
+		if st == "undercut" then
+			return "Yes", palHex("hexDanger", "ff453a")
+		elseif st == "cached_undercut" then
+			return "~Yes", palHex("hexWarning", "ff9230")
+		elseif st == "own_alt" or st == "own_alt_est" then
+			return "Alt", palHex("hexInfo", isLight and "1064b0" or "56d4e8")
+		elseif st == "has_bid" then
+			return "Bid", palHex("hexGold", isLight and "8a5a00" or "f7d57c")
+		elseif st == "safe" or st == "cached_safe" then
+			return "No", palHex("hexPositive", "30d158")
+		elseif st == "no_results" then
+			return "N/A", palHex("hexMuted", "98989d")
+		elseif st == "timeout" or st == "error" then
+			return "Err", palHex("hexWarning", "ff9230")
+		end
+		return "?", palHex("hexMuted", "98989d")
+	end
+
+	local function getGroupStatusTagAndHex(grp, isLight)
+		if not grp then
+			return "All", palHex("hexGold", isLight and "8a5a00" or "f7d57c")
+		end
+		if (grp.undercutCount or 0) > 0 then
+			return "UC", palHex("hexDanger", "ff453a")
+		elseif (grp.cachedUndercutCount or 0) > 0 then
+			return "~UC", palHex("hexWarning", "ff9230")
+		elseif (grp.ownAltCount or 0) > 0 then
+			return "Alt", palHex("hexInfo", isLight and "1064b0" or "56d4e8")
+		elseif (grp.hasBidCount or 0) > 0 then
+			return "Bid", palHex("hexGold", isLight and "8a5a00" or "f7d57c")
+		elseif (grp.openCount or 0) > 0 and (grp.soldCount or 0) > 0 then
+			return tostring(grp.soldCount) .. "S", palHex("hexPositive", "30d158")
+		elseif (grp.openCount or 0) > 0 and (grp.safeCount or 0) > 0 then
+			return "Safe", palHex("hexPositive", "30d158")
+		elseif (grp.openCount or 0) > 0 then
+			return "Open", palHex("hexMuted", "98989d")
+		elseif (grp.soldCount or 0) > 0 then
+			return "Sold", palHex("hexPositive", "30d158")
+		elseif (grp.canceledCount or 0) > 0 then
+			return "Canc", palHex("hexMuted", "98989d")
+		end
+		return "-", palHex("hexMuted", "98989d")
 	end
 
 	local function handleCancelClick(auctionID)
@@ -445,7 +542,9 @@ ns.AHCancelTab = AHCancelTab
 
 	-- Forward declarations for renderers
 	local layoutTopBar
+	local layoutAuctionsColumns
 	local renderLeftList
+	local renderAuctionsOverview
 	local renderMarketOverview
 	local renderUndercutQueue
 	local renderHistoryView
@@ -598,7 +697,7 @@ ns.AHCancelTab = AHCancelTab
 		W.scanBtn = scanBtn
 		AHCancelTab.scanBtn = scanBtn
 
-		local cancelNextBtn = makeFramedBtn(z2, 148, 28, "Cancel Next [Space]", 10.5, { name = CANCEL_NEXT_BTN_NAME, useSkinArt = true })
+		local cancelNextBtn = makeFramedBtn(z2, 194, 28, "Cancel Next [Space]", 10.5, { name = CANCEL_NEXT_BTN_NAME, useSkinArt = true })
 		cancelNextBtn:SetPoint("LEFT", scanBtn, "RIGHT", 6, 0)
 		cancelNextBtn:SetScript("OnClick", function()
 			local eng = engine()
@@ -610,17 +709,24 @@ ns.AHCancelTab = AHCancelTab
 				eng.CancelNext()
 			end
 		end)
-		addTip(cancelNextBtn, "Cancel Next Undercut (Space)", "Cancel the highest Gold-at-Risk undercut auction. Active-bid auctions are excluded from auto-cancel.")
+		addTip(cancelNextBtn, "Cancel Next Undercut (Space)", "Cancel the highest Gold-at-Risk undercut auction. Active-bid auctions are excluded from auto-cancel. Blizzard requires one hardware press per cancel.")
 		W.cancelNextBtn = cancelNextBtn
 		AHCancelTab.cancelNextBtn = cancelNextBtn
 
-		local refreshBtn = makeFramedBtn(z2, 74, 28, "Refresh", 10)
+		local refreshBtn = makeFramedBtn(z2, 28, 28, "", 10)
 		refreshBtn:SetPoint("LEFT", cancelNextBtn, "RIGHT", 6, 0)
+		local rIcon = refreshBtn:CreateTexture(nil, "OVERLAY", nil, 1)
+		rIcon:SetSize(14, 14)
+		rIcon:SetPoint("CENTER", refreshBtn, "CENTER", 0, 0)
+		local rTex = (ns.Theme and ns.Theme.ASSETS and ns.Theme.ASSETS.icon_refresh)
+			or "Interface\\AddOns\\MerchantMaster\\Assets\\apple\\icon_refresh"
+		if rIcon.SetTexture then rIcon:SetTexture(rTex) end
+		refreshBtn.icon = rIcon
 		refreshBtn:SetScript("OnClick", function()
 			local eng = engine()
-			if eng and eng.RefreshOwned then eng.RefreshOwned() end
+			if eng and eng.RefreshOwned then eng.RefreshOwned(false) end
 		end)
-		addTip(refreshBtn, "Refresh Owned Auctions", "Re-query your active auctions from the server and reset scan state.")
+		addTip(refreshBtn, "Manual Hard Refresh", "Listings auto-refresh when opening MM Cancel. Click to force-refresh owned auctions and reset undercut scan cache.")
 		W.refreshBtn = refreshBtn
 		AHCancelTab.refreshBtn = refreshBtn
 
@@ -739,11 +845,11 @@ ns.AHCancelTab = AHCancelTab
 			if eng and eng.SetOption then eng.SetOption("oneClickRowCancel", checked) end
 		end)
 		oneClickCheck:SetPoint("LEFT", skipAltsCheck, "RIGHT", 118, 0)
-		addTip(oneClickCheck, "1-Click Row Cancel (Session Only)", "Resets OFF when AH closes. Left-Click a row to cancel immediately; Right-Click to inspect. Freezes row scrolling while hovered so safe rows never jump under cursor.")
+		addTip(oneClickCheck, "1-Click Row Cancel (Session Only)", "Resets OFF when AH closes. In the Auctions overview, Left-Click an open row to cancel immediately; Right-Click to inspect Market Depth. Freezes scrolling while hovered.")
 		W.oneClickCheck = oneClickCheck
 		AHCancelTab.oneClickCheck = oneClickCheck
 
-		-- Zone 3: Gold-at-Risk & Portfolio Summary Card
+		-- Zone 3: Can Cancel / Total Incoming / Portfolio Summary Card
 		local z3 = _G.CreateFrame("Frame", nil, topBar)
 		z3:SetPoint("TOPRIGHT", topBar, "TOPRIGHT", -12, -10)
 		z3:SetPoint("BOTTOMRIGHT", topBar, "BOTTOMRIGHT", -12, 10)
@@ -764,33 +870,53 @@ ns.AHCancelTab = AHCancelTab
 		local riskLbl = riskBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		riskLbl:SetPoint("LEFT", riskBar, "LEFT", 8, 0)
 		applyFont(riskLbl, 10, "semibold")
-		riskLbl:SetText("Gold at Risk")
+		riskLbl:SetText("Can Cancel")
 		local riskVal = riskBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		riskVal:SetPoint("RIGHT", riskBar, "RIGHT", -8, 0)
+		riskVal:SetPoint("LEFT", riskLbl, "RIGHT", 4, 0)
 		riskVal:SetJustifyH("RIGHT")
+		riskVal:SetWordWrap(false)
 		applyFont(riskVal, 10, "bold")
+		addTip(riskBar, "Can Cancel (Undercut)", function()
+			local eng = engine()
+			local st = eng and eng.GetState() or ST.emptyTbl
+			local cnt = st.counts or ST.emptyTbl
+			local tot = st.totals or ST.emptyTbl
+			return string.format("Live undercut: %d (%s)\nTotal open cancelable: %d (%s)",
+				cnt.undercut or 0, fmtCoin(tot.undercutGoldAtRisk or 0),
+				cnt.cancelable or 0, fmtCoin(tot.totalCancelable or 0))
+		end)
 		W.riskBar, W.riskLbl, W.riskVal = riskBar, riskLbl, riskVal
 
-		local onSaleBar = _G.CreateFrame("Frame", nil, z3)
-		onSaleBar:SetPoint("TOPLEFT", z3, "TOPLEFT", 0, -28)
-		onSaleBar:SetPoint("TOPRIGHT", z3, "TOPRIGHT", 0, -28)
-		onSaleBar:SetHeight(24)
+		local incomingBar = _G.CreateFrame("Frame", nil, z3)
+		incomingBar:SetPoint("TOPLEFT", z3, "TOPLEFT", 0, -28)
+		incomingBar:SetPoint("TOPRIGHT", z3, "TOPRIGHT", 0, -28)
+		incomingBar:SetHeight(24)
 		if ns.Theme and type(ns.Theme.NineApple) == "function" then
-			onSaleBar.plate = ns.Theme.NineApple(onSaleBar, "glass_r8",
+			incomingBar.plate = ns.Theme.NineApple(incomingBar, "glass_r8",
 				{ 0.045, 0.045, 0.048, 0.94 },
 				{ 0.541, 0.451, 0.251, 0.74 },
 				{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
 		end
-		if c and c.DecorateObsidianWell then c.DecorateObsidianWell(onSaleBar, "glass_r8", 6) end
-		local onSaleLbl = onSaleBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		onSaleLbl:SetPoint("LEFT", onSaleBar, "LEFT", 8, 0)
-		applyFont(onSaleLbl, 10, "semibold")
-		onSaleLbl:SetText("Total On Sale")
-		local onSaleVal = onSaleBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		onSaleVal:SetPoint("RIGHT", onSaleBar, "RIGHT", -8, 0)
-		onSaleVal:SetJustifyH("RIGHT")
-		applyFont(onSaleVal, 10, "semibold")
-		W.onSaleBar, W.onSaleLbl, W.onSaleVal = onSaleBar, onSaleLbl, onSaleVal
+		if c and c.DecorateObsidianWell then c.DecorateObsidianWell(incomingBar, "glass_r8", 6) end
+		local incomingLbl = incomingBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		incomingLbl:SetPoint("LEFT", incomingBar, "LEFT", 8, 0)
+		applyFont(incomingLbl, 10, "semibold")
+		incomingLbl:SetText("Total Incoming")
+		local incomingVal = incomingBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		incomingVal:SetPoint("RIGHT", incomingBar, "RIGHT", -8, 0)
+		incomingVal:SetPoint("LEFT", incomingLbl, "RIGHT", 4, 0)
+		incomingVal:SetJustifyH("RIGHT")
+		incomingVal:SetWordWrap(false)
+		applyFont(incomingVal, 10, "bold")
+		addTip(incomingBar, "Total Incoming", function()
+			local eng = engine()
+			local st = eng and eng.GetState() or ST.emptyTbl
+			local cnt = st.counts or ST.emptyTbl
+			local tot = st.totals or ST.emptyTbl
+			return string.format("Sold auctions awaiting mail delivery: %d (%s)", cnt.sold or 0, fmtCoin(tot.totalPending or 0))
+		end)
+		W.incomingBar, W.incomingLbl, W.incomingVal = incomingBar, incomingLbl, incomingVal
 
 		local sumCard = _G.CreateFrame("Frame", nil, z3)
 		sumCard:SetPoint("TOPLEFT", z3, "TOPLEFT", 0, -56)
@@ -818,6 +944,7 @@ ns.AHCancelTab = AHCancelTab
 			l:SetPoint("TOPLEFT", sumCard, "TOPLEFT", 8, yOff)
 			l:SetHeight(16)
 			l:SetJustifyH("LEFT")
+			l:SetWordWrap(false)
 			applyFont(l, bold and 10.5 or 10, bold and "bold" or "semibold")
 			l:SetText(lblTxt)
 			local v = sumCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -825,18 +952,19 @@ ns.AHCancelTab = AHCancelTab
 			v:SetPoint("LEFT", l, "RIGHT", 4, 0)
 			v:SetHeight(16)
 			v:SetJustifyH("RIGHT")
+			v:SetWordWrap(false)
 			applyFont(v, bold and 10.5 or 10, bold and "bold" or "semibold")
 			return l, v
 		end
-		W.sumUcLbl, W.sumUcVal = mkSumRow(-8, "Undercut", false)
-		W.sumAltLbl, W.sumAltVal = mkSumRow(-28, "Own Alt / Safe", false)
-		W.sumPendLbl, W.sumPendVal = mkSumRow(-48, "Pending Sales", false)
+		W.sumOnSaleLbl, W.sumOnSaleVal = mkSumRow(-6, "Total On Sale", false)
+		W.sumCanOpenLbl, W.sumCanOpenVal = mkSumRow(-25, "Total Cancelable", false)
+		W.sumUcLbl, W.sumUcVal = mkSumRow(-44, "Status Split", false)
 		local sumSep = sumCard:CreateTexture(nil, "ARTWORK")
 		sumSep:SetHeight(1)
-		sumSep:SetPoint("TOPLEFT", sumCard, "TOPLEFT", 8, -70)
-		sumSep:SetPoint("TOPRIGHT", sumCard, "TOPRIGHT", -8, -70)
+		sumSep:SetPoint("TOPLEFT", sumCard, "TOPLEFT", 8, -66)
+		sumSep:SetPoint("TOPRIGHT", sumCard, "TOPRIGHT", -8, -66)
 		W.sumSep = sumSep
-		W.sumCanLbl, W.sumCanVal = mkSumRow(-76, "Canceled (Session)", true)
+		W.sumCanLbl, W.sumCanVal = mkSumRow(-73, "Canceled (Session)", true)
 	end
 
 	local function buildLeftListingsPane(tabFrame, noticeBar)
@@ -872,7 +1000,7 @@ ns.AHCancelTab = AHCancelTab
 		local hdrFs = pane:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		hdrFs:SetPoint("LEFT", hdrBg, "LEFT", 8, 0)
 		applyFont(hdrFs, 10, "semibold")
-		hdrFs:SetText("ACTIVE LISTINGS")
+		hdrFs:SetText("YOUR ITEMS")
 		W.leftHdrFs = hdrFs
 
 		local cntFs = pane:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -892,16 +1020,17 @@ ns.AHCancelTab = AHCancelTab
 		emptyFs:SetJustifyH("CENTER")
 		emptyFs:SetWordWrap(true)
 		applyFont(emptyFs, 10, "regular")
-		emptyFs:SetText("No active auctions match filter.")
+		emptyFs:SetText("No auctions loaded.")
 		emptyFs:Hide()
 		W.leftEmptyFs = emptyFs
 
 		local function setLeftScroll(newOff)
 			local eng = engine()
 			local st = eng and eng.GetState() or ST.emptyTbl
-			local rows = (UI.hoverFreezeActive and UI.frozenRows) or st.filteredRows or ST.emptyTbl
+			local groups = st.itemGroups or ST.emptyTbl
+			local totalEntries = (#groups > 0 or st.ownedLoaded) and (#groups + 1) or 0
 			local vis = getVisibleRowCount(area, LEFT_ROW_H, LEFT_VISIBLE_ROWS, 3)
-			local maxOff = math.max(0, #rows - vis)
+			local maxOff = math.max(0, totalEntries - vis)
 			local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
 			if clamped == UI.leftScrollOffset then return end
 			UI.leftScrollOffset = clamped
@@ -935,7 +1064,7 @@ ns.AHCancelTab = AHCancelTab
 			r.icon:SetPoint("LEFT", r, "LEFT", 3, 0)
 			r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-			r.cancelBtn = makeFramedBtn(r, 24, 20, "X", 9)
+			r.cancelBtn = makeFramedBtn(r, 22, 20, "X", 9)
 			r.cancelBtn:SetPoint("RIGHT", r, "RIGHT", -2, 0)
 			r.cancelBtn:SetScript("OnClick", function()
 				if r._auctionID then
@@ -945,7 +1074,7 @@ ns.AHCancelTab = AHCancelTab
 
 			r.statusFs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 			r.statusFs:SetPoint("RIGHT", r.cancelBtn, "LEFT", -4, 0)
-			r.statusFs:SetWidth(30)
+			r.statusFs:SetWidth(32)
 			r.statusFs:SetJustifyH("RIGHT")
 			r.statusFs:SetWordWrap(false)
 			applyFont(r.statusFs, 8.5, "bold")
@@ -964,52 +1093,264 @@ ns.AHCancelTab = AHCancelTab
 			r.priceFs:SetWordWrap(false)
 			applyFont(r.priceFs, 8.5, "regular")
 
+			-- Left-corner clicks strictly select/filter items (never cancel by mistake)
 			r:SetScript("OnClick", function(self, btn)
-				local aid = self._auctionID
-				if not aid then return end
 				if W.searchBox and W.searchBox.ClearFocus then W.searchBox:ClearFocus() end
 				local eng = engine()
-				local st = eng and eng.GetState() or nil
-				local oneClick = st and st.options and st.options.oneClickRowCancel == true
-				if oneClick then
-					if btn == "RightButton" then
-						AHCancelTab.InspectAuction(aid)
-					else
-						handleCancelClick(aid)
-					end
-				else
-					if (_G.IsShiftKeyDown and _G.IsShiftKeyDown() == true) and btn ~= "RightButton" then
-						handleCancelClick(aid)
-					else
-						AHCancelTab.InspectAuction(aid)
-					end
+				if not eng then return end
+				if self._isAllEntry then
+					if eng.SelectItemGroup then eng.SelectItemGroup(nil, true) end
+					return
+				end
+				if self._groupKey and eng.SelectItemGroup then
+					eng.SelectItemGroup(self._groupKey, true)
+				end
+				if btn == "RightButton" and self._primaryAuctionID then
+					AHCancelTab.InspectAuction(self._primaryAuctionID)
 				end
 			end)
 
 			r:SetScript("OnEnter", function(self)
-				if not self._rowData then return end
-				local eng = engine()
-				local st = eng and eng.GetState() or nil
-				local oneClick = st and st.options and st.options.oneClickRowCancel == true
-				local col = oneClick and ST.hoverOneClick or ST.hoverNormal
-				self.hoverTex:SetColorTexture(col[1], col[2], col[3], col[4])
+				if not (self._isAllEntry or self._groupData) then return end
+				self.hoverTex:SetColorTexture(ST.hoverNormal[1], ST.hoverNormal[2], ST.hoverNormal[3], ST.hoverNormal[4])
 				self.hoverTex:Show()
-				if oneClick then
-					-- Hover-pinned scroll freeze: snapshot current visible order so safe rows never jump under cursor
-					if not UI.hoverFreezeActive then
-						UI.hoverFreezeActive = true
-						local src = (st and st.filteredRows) or ST.emptyTbl
-						local snap = {}
-						for k = 1, #src do snap[k] = src[k] end
-						UI.frozenRows = snap
+				if _G.GameTooltip and _G.GameTooltip.SetOwner then
+					_G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+					if self._isAllEntry then
+						_G.GameTooltip:AddLine("All Auctions", 1.0, 0.85, 0.35)
+						_G.GameTooltip:AddLine("Click to show all open, sold, and canceled auctions.", 0.90, 0.92, 0.94, true)
+					else
+						local g = self._groupData
+						_G.GameTooltip:AddLine(tostring(g.name or "Item"), 1.0, 0.85, 0.35)
+						if (g.openCount or 0) > 0 then
+							_G.GameTooltip:AddLine(string.format("Open: %d (%s)", g.openCount, fmtCoin(g.totalOnSale)), 0.90, 0.92, 0.94)
+						end
+						if (g.soldCount or 0) > 0 then
+							_G.GameTooltip:AddLine(string.format("Sold: %d (Incoming %s)", g.soldCount, fmtCoin(g.totalPending)), 0.19, 0.82, 0.35)
+						end
+						if (g.canceledCount or 0) > 0 then
+							_G.GameTooltip:AddLine(string.format("Canceled (Session): %d", g.canceledCount), 0.65, 0.65, 0.68)
+						end
+						_G.GameTooltip:AddLine("Left-Click: Filter Auctions | Right-Click: Market Depth", 0.68, 0.72, 0.78)
 					end
+					if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(_G.GameTooltip) end
+					_G.GameTooltip:Show()
 				end
 			end)
 
 			r:SetScript("OnLeave", function(self)
 				self.hoverTex:Hide()
+				if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+			end)
+
+			r:Hide()
+			rows[i] = r
+		end
+		W.leftRows = rows
+		AHCancelTab.leftRows = rows
+	end
+
+	local function buildAuctionsOverviewView(box, makeViewHdr)
+		local W = UI.w
+		local aView = _G.CreateFrame("Frame", nil, box)
+		aView:SetAllPoints(box)
+		W.auctionsView = aView
+		W.aHdrBg, W.aHdrSep = makeViewHdr(aView, 22)
+
+		local aHdrFs = aView:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		aHdrFs:SetPoint("LEFT", W.aHdrBg, "LEFT", 10, 0)
+		aHdrFs:SetPoint("RIGHT", W.aHdrBg, "RIGHT", -10, 0)
+		aHdrFs:SetJustifyH("LEFT")
+		applyFont(aHdrFs, 9.5, "semibold")
+		W.aHdrFs = aHdrFs
+		AHCancelTab.aHdrFs = aHdrFs
+
+		local colBar = _G.CreateFrame("Frame", nil, aView)
+		colBar:SetHeight(18)
+		colBar:SetPoint("TOPLEFT", aView, "TOPLEFT", 10, -25)
+		colBar:SetPoint("TOPRIGHT", aView, "TOPRIGHT", -10, -25)
+		colBar.bg = colBar:CreateTexture(nil, "BACKGROUND", nil, 0)
+		colBar.bg:SetAllPoints()
+		W.aColBar = colBar
+
+		local function mkColHdr(label, align)
+			local fs = colBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fs:SetHeight(16)
+			fs:SetJustifyH(align or "LEFT")
+			fs:SetWordWrap(false)
+			applyFont(fs, 8.5, "bold")
+			fs:SetText(label)
+			return fs
+		end
+		W.aColName  = mkColHdr("Name", "LEFT")
+		W.aColQty   = mkColHdr("Qty", "RIGHT")
+		W.aColPrice = mkColHdr("Unit Price", "RIGHT")
+		W.aColTime  = mkColHdr("Time", "RIGHT")
+		W.aColUc    = mkColHdr("Undercut?", "CENTER")
+		W.aColInfo  = mkColHdr("Ahead / Buyer", "LEFT")
+		W.aColAct   = mkColHdr("Action", "RIGHT")
+
+		local aArea = _G.CreateFrame("Frame", nil, aView)
+		aArea:SetPoint("TOPLEFT", aView, "TOPLEFT", 10, -45)
+		aArea:SetPoint("BOTTOMRIGHT", aView, "BOTTOMRIGHT", -10, 6)
+		if aArea.HookScript then
+			aArea:HookScript("OnSizeChanged", function()
+				UI.lastAuctionsColKey = nil
+				if layoutAuctionsColumns and AHCancelTab.IsShown() then
+					local eng = engine()
+					local st = (eng and eng.GetState and eng.GetState()) or ST.emptyTbl
+					if renderAuctionsOverview then renderAuctionsOverview(st, isLightTheme(), true) end
+				end
+			end)
+		end
+		W.auctionsArea = aArea
+		AHCancelTab.auctionsArea = aArea
+
+		local aEmptyFs = aArea:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		aEmptyFs:SetPoint("CENTER", aArea, "CENTER", 0, 0)
+		aEmptyFs:SetWidth(280)
+		aEmptyFs:SetJustifyH("CENTER")
+		aEmptyFs:SetWordWrap(true)
+		applyFont(aEmptyFs, 10.5, "regular")
+		aEmptyFs:SetText("No auctions match the current filter.")
+		aEmptyFs:Hide()
+		W.auctionsEmptyFs = aEmptyFs
+
+		local function setAuctionsScroll(newOff)
+			local eng = engine()
+			local st = eng and eng.GetState() or ST.emptyTbl
+			local rows = (UI.hoverFreezeActive and UI.frozenRows) or st.filteredRows or ST.emptyTbl
+			local vis = getVisibleRowCount(aArea, AUCTIONS_ROW_H, AUCTIONS_VISIBLE_ROWS, 3)
+			local maxOff = math.max(0, #rows - vis)
+			local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
+			if clamped == UI.auctionsScrollOffset then return end
+			UI.auctionsScrollOffset = clamped
+			if renderAuctionsOverview then renderAuctionsOverview(st, isLightTheme(), true) end
+		end
+		local function stepAuctionsScroll(d)
+			setAuctionsScroll(UI.auctionsScrollOffset - (d > 0 and 1 or -1))
+		end
+		if aArea.EnableMouse then aArea:EnableMouse(true) end
+		if aArea.EnableMouseWheel then aArea:EnableMouseWheel(true) end
+		aArea:SetScript("OnMouseWheel", function(_, d) stepAuctionsScroll(d) end)
+		W.auctionsScroll = makeLightScrollbar(aArea, stepAuctionsScroll, setAuctionsScroll)
+
+		local aRows = {}
+		for i = 1, AUCTIONS_VISIBLE_ROWS do
+			local ar = _G.CreateFrame("Button", nil, aArea)
+			ar:SetHeight(AUCTIONS_ROW_H)
+			ar:SetPoint("TOPLEFT", aArea, "TOPLEFT", 0, -((i - 1) * AUCTIONS_ROW_H))
+			ar:SetPoint("TOPRIGHT", aArea, "TOPRIGHT", 0, -((i - 1) * AUCTIONS_ROW_H))
+			if ar.RegisterForClicks then ar:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+
+			ar.bg = ar:CreateTexture(nil, "BACKGROUND", nil, 0)
+			ar.bg:SetAllPoints()
+
+			ar.hoverTex = ar:CreateTexture(nil, "ARTWORK", nil, 1)
+			ar.hoverTex:SetAllPoints()
+			ar.hoverTex:SetColorTexture(ST.hoverNormal[1], ST.hoverNormal[2], ST.hoverNormal[3], ST.hoverNormal[4])
+			ar.hoverTex:Hide()
+
+			ar.icon = ar:CreateTexture(nil, "ARTWORK", nil, 0)
+			ar.icon:SetSize(18, 18)
+			ar.icon:SetPoint("LEFT", ar, "LEFT", 2, 0)
+			ar.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+			ar.cancelBtn = makeFramedBtn(ar, 54, 20, "Cancel", 8.5)
+			ar.cancelBtn:SetPoint("RIGHT", ar, "RIGHT", -2, 0)
+			ar.cancelBtn:SetScript("OnClick", function()
+				if ar._auctionID and ar._isCancelable then
+					handleCancelClick(ar._auctionID)
+				end
+			end)
+
+			local function mkCell(align, fSz, weight)
+				local fs = ar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+				fs:SetHeight(AUCTIONS_ROW_H)
+				fs:SetJustifyH(align or "LEFT")
+				fs:SetJustifyV("MIDDLE")
+				fs:SetWordWrap(false)
+				applyFont(fs, fSz or 9.5, weight or "regular")
+				return fs
+			end
+			ar.cName  = mkCell("LEFT", 9.5, "semibold")
+			ar.cQty   = mkCell("RIGHT", 9.5, "regular")
+			ar.cPrice = mkCell("RIGHT", 9.5, "regular")
+			ar.cTime  = mkCell("RIGHT", 9.0, "regular")
+			ar.cUc    = mkCell("CENTER", 9.0, "bold")
+			ar.cInfo  = mkCell("LEFT", 9.0, "regular")
+
+			ar:SetScript("OnClick", function(self, btn)
+				local aid = self._auctionID
+				local rec = self._rowData
+				if not (aid and rec) then return end
+				if W.searchBox and W.searchBox.ClearFocus then W.searchBox:ClearFocus() end
+				if btn == "RightButton" then
+					AHCancelTab.InspectAuction(aid)
+					return
+				end
+				local eng = engine()
+				local st = eng and eng.GetState() or nil
+				local oneClick = st and st.options and st.options.oneClickRowCancel == true
+				local canAct = (not rec.isSold) and (not rec.isCanceled)
+				if canAct and (oneClick or (_G.IsShiftKeyDown and _G.IsShiftKeyDown() == true)) then
+					handleCancelClick(aid)
+				elseif eng and eng.SelectAuction then
+					eng.SelectAuction(aid, true)
+				end
+			end)
+
+			ar:SetScript("OnEnter", function(self)
+				local rec = self._rowData
+				if not rec then return end
+				local eng = engine()
+				local st = eng and eng.GetState() or nil
+				local oneClick = st and st.options and st.options.oneClickRowCancel == true
+				local canAct = (not rec.isSold) and (not rec.isCanceled)
+				local col = (oneClick and canAct) and ST.hoverOneClick or ST.hoverNormal
+				self.hoverTex:SetColorTexture(col[1], col[2], col[3], col[4])
+				self.hoverTex:Show()
+				if oneClick and canAct and not UI.hoverFreezeActive then
+					UI.hoverFreezeActive = true
+					local src = (st and st.filteredRows) or ST.emptyTbl
+					local snap = {}
+					for k = 1, #src do snap[k] = src[k] end
+					UI.frozenRows = snap
+				end
+				if _G.GameTooltip and _G.GameTooltip.SetOwner then
+					_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					_G.GameTooltip:AddLine(tostring(rec.name or "Item"), 1.0, 0.85, 0.35)
+					if rec.isSold then
+						_G.GameTooltip:AddLine("Status: Sold", 0.19, 0.82, 0.35)
+						_G.GameTooltip:AddLine("Incoming Amount: " .. fmtCoin(rec.totalValue or 0), 0.90, 0.92, 0.94)
+						_G.GameTooltip:AddLine("Sold To: " .. tostring(rec.buyer or "Pending mail"), 0.90, 0.92, 0.94)
+						_G.GameTooltip:AddLine("Delivery: " .. formatSoldEta(rec.timeLeftSeconds), 0.68, 0.72, 0.78)
+					elseif rec.isCanceled then
+						_G.GameTooltip:AddLine("Status: Canceled (Session)", 0.65, 0.65, 0.68)
+						_G.GameTooltip:AddLine("Listed Unit Price: " .. fmtCoin(rec.unitPrice or 0), 0.90, 0.92, 0.94)
+					else
+						_G.GameTooltip:AddLine("Status: " .. tostring(rec.statusLabel or "Unscanned"), 0.90, 0.92, 0.94)
+						_G.GameTooltip:AddLine("Unit Price: " .. fmtCoin(rec.unitPrice or 0) .. "  |  Qty: " .. tostring(rec.quantity or 1), 0.90, 0.92, 0.94)
+						if rec.minPrice and rec.minPrice > 0 then
+							_G.GameTooltip:AddLine("Lowest Market: " .. fmtCoin(rec.minPrice), 0.90, 0.92, 0.94)
+						end
+						if rec.hasBid and rec.bidder then
+							_G.GameTooltip:AddLine("High Bidder: " .. tostring(rec.bidder), 0.97, 0.84, 0.49)
+						elseif rec.itemsAhead ~= nil then
+							_G.GameTooltip:AddLine("Items Ahead: " .. tostring(rec.itemsAhead), 0.90, 0.92, 0.94)
+						end
+						_G.GameTooltip:AddLine(oneClick and "Left-Click: Cancel | Right-Click: Market Depth" or "Shift+Click or Cancel btn: Cancel | Right-Click: Market Depth", 0.68, 0.72, 0.78)
+					end
+					if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(_G.GameTooltip) end
+					_G.GameTooltip:Show()
+				end
+			end)
+
+			ar:SetScript("OnLeave", function(self)
+				self.hoverTex:Hide()
+				if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
 				if UI.hoverFreezeActive then
-					if W.leftArea and W.leftArea.IsMouseOver and W.leftArea:IsMouseOver() then
+					if W.auctionsArea and W.auctionsArea.IsMouseOver and W.auctionsArea:IsMouseOver() then
 						return
 					end
 					UI.hoverFreezeActive = false
@@ -1021,11 +1362,11 @@ ns.AHCancelTab = AHCancelTab
 				end
 			end)
 
-			r:Hide()
-			rows[i] = r
+			ar:Hide()
+			aRows[i] = ar
 		end
-		if W.leftArea and W.leftArea.SetScript then
-			W.leftArea:SetScript("OnLeave", function(self)
+		if W.auctionsArea and W.auctionsArea.SetScript then
+			W.auctionsArea:SetScript("OnLeave", function(self)
 				if UI.hoverFreezeActive and not (self.IsMouseOver and self:IsMouseOver()) then
 					UI.hoverFreezeActive = false
 					UI.frozenRows = nil
@@ -1036,8 +1377,8 @@ ns.AHCancelTab = AHCancelTab
 				end
 			end)
 		end
-		W.leftRows = rows
-		AHCancelTab.leftRows = rows
+		W.auctionsRows = aRows
+		AHCancelTab.auctionsRows = aRows
 	end
 
 	local function buildRightPane(tabFrame, leftPane)
@@ -1069,15 +1410,33 @@ ns.AHCancelTab = AHCancelTab
 			return bg, sep
 		end
 
-		-- Sub-tab 1: Market Overview (Zero-Query Order Book from marketByQuerySig)
+		-- Sub-tab 1: Merged Auctions Overview (Open + Sold + Canceled)
+		buildAuctionsOverviewView(box, makeViewHdr)
+
+		-- Sub-tab 2: Market Depth (Zero-Query Order Book from marketByQuerySig)
 		local mView = _G.CreateFrame("Frame", nil, box)
 		mView:SetAllPoints(box)
+		mView:Hide()
 		W.marketView = mView
 		W.mHdrBg, W.mHdrSep = makeViewHdr(mView, 22)
 
+		local mCancelBtn = makeFramedBtn(mView, 72, 18, "Cancel", 8.5)
+		mCancelBtn:SetPoint("RIGHT", W.mHdrBg, "RIGHT", -6, 0)
+		mCancelBtn:SetScript("OnClick", function()
+			local eng = engine()
+			local st = eng and eng.GetState() or nil
+			local sel = st and st.selectedRow
+			if sel and not sel.isSold and not sel.isCanceled then
+				handleCancelClick(sel.auctionID)
+			end
+		end)
+		mCancelBtn:Hide()
+		W.mCancelBtn = mCancelBtn
+		AHCancelTab.mCancelBtn = mCancelBtn
+
 		local mHdrFs = mView:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		mHdrFs:SetPoint("LEFT", W.mHdrBg, "LEFT", 10, 0)
-		mHdrFs:SetPoint("RIGHT", W.mHdrBg, "RIGHT", -10, 0)
+		mHdrFs:SetPoint("RIGHT", mCancelBtn, "LEFT", -8, 0)
 		mHdrFs:SetJustifyH("LEFT")
 		applyFont(mHdrFs, 9.5, "semibold")
 		W.mHdrFs = mHdrFs
@@ -1451,19 +1810,35 @@ ns.AHCancelTab = AHCancelTab
 
 		-- Size Zone 2 action row cleanly to z2W
 		local gap = 6
-		local refW = m.wide and 74 or 60
-		local scanW = math.floor((m.z2W - refW - gap * 2) * 0.44)
-		local canW = math.max(108, m.z2W - refW - scanW - gap * 2)
+		local refW = 28
+		local scanW = math.floor((m.z2W - refW - gap * 2) * 0.42)
+		local canW = math.max(118, m.z2W - refW - scanW - gap * 2)
 		W.scanBtn:SetWidth(scanW)
 		W.cancelNextBtn:SetWidth(canW)
-		W.refreshBtn:SetWidth(refW)
+		W.refreshBtn:SetSize(refW, 28)
 
-		-- Size filter chips evenly across z2W
-		local chipGap = 4
+		-- Size filter chips proportionally across z2W (keep labels untruncated at compact 784x486)
+		local chipGap = m.wide and 4 or 2
 		local nChips = #W.filterChips
-		local chipW = math.max(46, math.floor((m.z2W - chipGap * (nChips - 1)) / nChips))
+		local weights = ST.chipWeights
+		local totalWgt = 6.6
+		local availChipW = math.max(220, m.z2W - chipGap * (nChips - 1))
+		local usedW = 0
 		for i = 1, nChips do
-			W.filterChips[i]:SetWidth(chipW)
+			local chip = W.filterChips[i]
+			local cw = math.max(38, math.floor(availChipW * (weights[i] or 1.2) / totalWgt))
+			chip:SetWidth(cw)
+			usedW = usedW + cw
+			if i > 1 then
+				chip:ClearAllPoints()
+				chip:SetPoint("LEFT", W.filterChips[i - 1], "RIGHT", chipGap, 0)
+			end
+			local cfs = chip.fs or (chip.GetFontString and chip:GetFontString())
+			if cfs then applyFont(cfs, m.wide and 9.5 or 8.5, "semibold") end
+		end
+		local remW = availChipW - usedW
+		if remW > 0 and W.filterChips[2] then
+			W.filterChips[2]:SetWidth(W.filterChips[2]:GetWidth() + remW)
 		end
 
 		W.zone3:ClearAllPoints()
@@ -1578,20 +1953,121 @@ ns.AHCancelTab = AHCancelTab
 			if sep then sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.18 or 0.85) end
 		end
 		paintHdr(W.leftHdrBg, W.leftHdrSep)
+		paintHdr(W.aHdrBg, W.aHdrSep)
 		paintHdr(W.mHdrBg, W.mHdrSep)
 		paintHdr(W.qHdrBg, W.qHdrSep)
 		paintHdr(W.hHdrBg, W.hHdrSep)
 
-		W.leftHdrFs:SetText((isLight and palHex("hexText", "1c1c1e") or palHex("hexGold", "f7d57c")) .. "ACTIVE LISTINGS|r")
+		if W.aColBar and W.aColBar.bg then
+			W.aColBar.bg:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.05 or 0.05)
+		end
+		local colHdrHex = palHex("hexGold", isLight and "6a4600" or "f7d57c")
+		if W.aColName then
+			W.aColName:SetText(colHdrHex .. "Name|r")
+			W.aColQty:SetText(colHdrHex .. "Qty|r")
+			W.aColPrice:SetText(colHdrHex .. "Unit Price|r")
+			W.aColTime:SetText(colHdrHex .. "Time|r")
+			W.aColUc:SetText(colHdrHex .. ((UI.lastAuctionsColWide == false) and "UC?|r" or "Undercut?|r"))
+			W.aColInfo:SetText(colHdrHex .. "Ahead / Buyer|r")
+			W.aColAct:SetText(colHdrHex .. "Action|r")
+		end
+
+		if W.refreshBtn and W.refreshBtn.icon and W.refreshBtn.icon.SetVertexColor then
+			if isLight then
+				W.refreshBtn.icon:SetVertexColor(0.14, 0.17, 0.22, 0.92)
+			else
+				W.refreshBtn.icon:SetVertexColor(0.95, 0.86, 0.56, 0.95)
+			end
+		end
+
+		W.leftHdrFs:SetText((isLight and palHex("hexText", "1c1c1e") or palHex("hexGold", "f7d57c")) .. "YOUR ITEMS|r")
 		W.z1Eyebrow:SetText(palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "SELECTED LISTING|r")
 		local lblHex = palHex("hexSecondary", isLight and "222831" or "ebebf5")
 		if W.skipAltsCheck and W.skipAltsCheck.labelFs then W.skipAltsCheck.labelFs:SetText(lblHex .. "Skip Own Alts|r") end
 		if W.oneClickCheck and W.oneClickCheck.labelFs then W.oneClickCheck.labelFs:SetText(lblHex .. "1-Click Row Cancel|r") end
-		W.onSaleLbl:SetText(palHex("hexMuted", "98989d") .. "Total On Sale|r")
-		W.sumUcLbl:SetText(palHex("hexMuted", "98989d") .. "Undercut|r")
-		W.sumAltLbl:SetText(palHex("hexMuted", "98989d") .. "Own Alt / Safe|r")
-		W.sumPendLbl:SetText(palHex("hexMuted", "98989d") .. "Pending Sales|r")
+		W.sumOnSaleLbl:SetText(palHex("hexMuted", "98989d") .. "Total On Sale|r")
+		W.sumCanOpenLbl:SetText(palHex("hexMuted", "98989d") .. "Total Cancelable|r")
+		W.sumUcLbl:SetText(palHex("hexMuted", "98989d") .. "Status Split|r")
 		W.sumCanLbl:SetText(palHex("hexPositive", "30d158") .. "Canceled (Session)|r")
+	end
+
+	layoutAuctionsColumns = function(availW, hasScroll)
+		local W = UI.w
+		if not (W.aColBar and W.auctionsRows) then return end
+		local key = tostring(availW) .. ":" .. (hasScroll and "1" or "0")
+		if UI.lastAuctionsColKey == key then return end
+		UI.lastAuctionsColKey = key
+
+		local wide = (availW >= 620)
+		if UI.lastAuctionsColWide ~= wide and W.aColUc then
+			local colHdrHex = palHex("hexGold", isLightTheme() and "6a4600" or "f7d57c")
+			W.aColUc:SetText(colHdrHex .. (wide and "Undercut?|r" or "UC?|r"))
+		end
+		UI.lastAuctionsColWide = wide
+		local padR = hasScroll and -9 or 0
+		local actW = wide and 64 or 52
+		local infoW = wide and 126 or 78
+		local ucW = wide and 60 or 54
+		local timeW = wide and 46 or 42
+		local priceW = wide and 112 or 84
+		local qtyW = wide and 42 or 28
+		local gap = wide and 4 or 3
+
+		local xAct = -2
+		local xInfo = xAct - actW - gap
+		local xUc = xInfo - infoW - gap
+		local xTime = xUc - ucW - gap
+		local xPrice = xTime - timeW - gap
+		local xQty = xPrice - priceW - gap
+		local xNameRight = xQty - qtyW - gap
+
+		local colOff = hasScroll and -9 or 0
+		W.aColBar:ClearAllPoints()
+		W.aColBar:SetPoint("TOPLEFT", W.auctionsView, "TOPLEFT", 10, -25)
+		W.aColBar:SetPoint("TOPRIGHT", W.auctionsView, "TOPRIGHT", -10 + colOff, -25)
+
+		local function anchorHdr(fs, xOff, width)
+			fs:ClearAllPoints()
+			fs:SetPoint("RIGHT", W.aColBar, "RIGHT", xOff, 0)
+			fs:SetWidth(width)
+		end
+		anchorHdr(W.aColAct, xAct, actW)
+		anchorHdr(W.aColInfo, xInfo, infoW)
+		anchorHdr(W.aColUc, xUc, ucW)
+		anchorHdr(W.aColTime, xTime, timeW)
+		anchorHdr(W.aColPrice, xPrice, priceW)
+		anchorHdr(W.aColQty, xQty, qtyW)
+		W.aColName:ClearAllPoints()
+		W.aColName:SetPoint("LEFT", W.aColBar, "LEFT", 4, 0)
+		W.aColName:SetPoint("RIGHT", W.aColBar, "RIGHT", xNameRight, 0)
+
+		local area = W.auctionsArea
+		for i = 1, AUCTIONS_VISIBLE_ROWS do
+			local ar = W.auctionsRows[i]
+			ar:ClearAllPoints()
+			ar:SetPoint("TOPLEFT", area, "TOPLEFT", 0, -((i - 1) * AUCTIONS_ROW_H))
+			ar:SetPoint("TOPRIGHT", area, "TOPRIGHT", padR, -((i - 1) * AUCTIONS_ROW_H))
+
+			ar.cancelBtn:SetWidth(actW)
+			ar.cInfo:ClearAllPoints()
+			ar.cInfo:SetPoint("RIGHT", ar, "RIGHT", xInfo, 0)
+			ar.cInfo:SetWidth(infoW)
+			ar.cUc:ClearAllPoints()
+			ar.cUc:SetPoint("RIGHT", ar, "RIGHT", xUc, 0)
+			ar.cUc:SetWidth(ucW)
+			ar.cTime:ClearAllPoints()
+			ar.cTime:SetPoint("RIGHT", ar, "RIGHT", xTime, 0)
+			ar.cTime:SetWidth(timeW)
+			ar.cPrice:ClearAllPoints()
+			ar.cPrice:SetPoint("RIGHT", ar, "RIGHT", xPrice, 0)
+			ar.cPrice:SetWidth(priceW)
+			ar.cQty:ClearAllPoints()
+			ar.cQty:SetPoint("RIGHT", ar, "RIGHT", xQty, 0)
+			ar.cQty:SetWidth(qtyW)
+			ar.cName:ClearAllPoints()
+			ar.cName:SetPoint("LEFT", ar.icon, "RIGHT", 5, 0)
+			ar.cName:SetPoint("RIGHT", ar, "RIGHT", xNameRight, 0)
+		end
 	end
 
 	-----------------------------------------------------------------------------------------------
@@ -1603,86 +2079,77 @@ ns.AHCancelTab = AHCancelTab
 		local area = W.leftArea
 		if not (area and W.leftRows) then return end
 
-		if UI.hoverFreezeActive and not (st and st.options and st.options.oneClickRowCancel == true) then
-			UI.hoverFreezeActive = false
-			UI.frozenRows = nil
-		end
-
-		if UI.hoverFreezeActive and not forceScrollRepaint then
-			UI.deferredRender = true
-			return
-		end
-
-		local rows = (UI.hoverFreezeActive and UI.frozenRows) or (st and st.filteredRows) or ST.emptyTbl
+		local eng = engine()
+		local counts = (st and st.counts) or ST.emptyTbl
+		local groups = (eng and eng.GetItemGroups and eng.GetItemGroups()) or (st and st.itemGroups) or ST.emptyTbl
+		local totalEntries = (#groups > 0 or (st and st.ownedLoaded)) and (#groups + 1) or 0
 		local vis = getVisibleRowCount(area, LEFT_ROW_H, LEFT_VISIBLE_ROWS, 3)
-		local maxOff = math.max(0, #rows - vis)
+		local maxOff = math.max(0, totalEntries - vis)
 		if UI.leftScrollOffset > maxOff then UI.leftScrollOffset = maxOff end
 		if UI.leftScrollOffset < 0 then UI.leftScrollOffset = 0 end
 
-		W.leftScroll:Update(UI.leftScrollOffset, vis, #rows, isLight)
+		W.leftScroll:Update(UI.leftScrollOffset, vis, totalEntries, isLight)
 		local skinKey = getSkinKey()
-		if UI.lastLeftCntN ~= #rows or UI.lastLeftCntLight ~= isLight or UI.lastLeftCntSkin ~= skinKey then
-			UI.lastLeftCntN = #rows
+		if UI.lastLeftCntN ~= #groups or UI.lastLeftCntLight ~= isLight or UI.lastLeftCntSkin ~= skinKey then
+			UI.lastLeftCntN = #groups
 			UI.lastLeftCntLight = isLight
 			UI.lastLeftCntSkin = skinKey
-			setTextCached(W.leftCntFs, palHex("hexMuted", "98989d") .. string.format("%d|r", #rows))
+			setTextCached(W.leftCntFs, palHex("hexMuted", "98989d") .. string.format("%d|r", #groups))
 		end
 
-		setShownCached(W.leftEmptyFs, #rows == 0)
+		setShownCached(W.leftEmptyFs, totalEntries == 0)
 
 		local curRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
-		local ownedGen = st.ownedRefreshGen or 0
+		local ownedGen = (st and st.ownedRefreshGen) or 0
 		local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
 		local goldBorder = isLight and ST.goldBorderL or ST.goldBorderD
 		local pillFill = isLight and ST.cancelPillFillL or ST.cancelPillFillD
 		local mutedHex = palHex("hexMuted", "98989d")
-		local selID = st.selectedAuctionID
-		local confID = st.cancelConfirm and st.cancelConfirm.auctionID or nil
+		local posHex = palHex("hexPositive", "30d158")
+		local selGroup = st and st.selectedItemGroupKey or nil
+		local confID = st and st.cancelConfirm and st.cancelConfirm.auctionID or nil
 
 		for i = 1, LEFT_VISIBLE_ROWS do
 			local rw = W.leftRows[i]
-			local rec = (i <= vis) and rows[UI.leftScrollOffset + i] or nil
-			if rec then
-				local isSel = (selID == rec.auctionID)
-				local isConfirm = (confID == rec.auctionID)
-				local isPend = (rec.pendingCancel == true)
-				local rQual = rec.quality or 1
+			local entryIdx = UI.leftScrollOffset + i
+			if i <= vis and entryIdx <= totalEntries then
+				local isAll = (entryIdx == 1)
+				local grp = (not isAll) and groups[entryIdx - 1] or nil
+				local gKey = isAll and "__ALL__" or (grp and grp.groupKey) or nil
+				local isSel = (isAll and selGroup == nil) or ((not isAll) and grp ~= nil and selGroup == grp.groupKey)
+				local canAid = grp and grp.cancelableAuctionID or nil
+				local isConfirm = (canAid ~= nil and confID == canAid)
 				local dirty = forceScrollRepaint
-					or rw._rAid ~= rec.auctionID
-					or rw._rStatus ~= rec.status
-					or rw._rPend ~= isPend
-					or rw._rPrice ~= rec.unitPrice
-					or rw._rQty ~= rec.quantity
-					or rw._rSel ~= isSel
-					or rw._rConf ~= isConfirm
-					or rw._rName ~= rec.name
-					or rw._rIcon ~= rec.icon
-					or rw._rQual ~= rQual
-					or rw._rLight ~= isLight
-					or rw._rSkin ~= skinKey
-					or rw._rCurRev ~= curRev
-					or rw._rOwnedGen ~= ownedGen
+					or rw._gKey ~= gKey
+					or rw._gSel ~= isSel
+					or rw._gConf ~= isConfirm
+					or rw._gCanAid ~= canAid
+					or rw._gLight ~= isLight
+					or rw._gSkin ~= skinKey
+					or rw._gCurRev ~= curRev
+					or rw._gOwnedGen ~= ownedGen
+					or (isAll and (rw._gAct ~= (counts.active or 0) or rw._gSold ~= (counts.sold or 0) or rw._gCanc ~= (counts.canceled or 0)))
+					or (grp and (rw._gVer ~= grp._ver or rw._gName ~= grp.name or rw._gIcon ~= grp.icon or rw._gQual ~= (grp.quality or 1)))
+
 				if dirty then
 					rw._lastRenderVer = (rw._lastRenderVer or 0) + 1
-					rw._rAid = rec.auctionID
-					rw._rStatus = rec.status
-					rw._rPend = isPend
-					rw._rPrice = rec.unitPrice
-					rw._rQty = rec.quantity
-					rw._rSel = isSel
-					rw._rConf = isConfirm
-					rw._rName = rec.name
-					rw._rIcon = rec.icon
-					rw._rQual = rQual
-					rw._rLight = isLight
-					rw._rSkin = skinKey
-					rw._rCurRev = curRev
-					rw._rOwnedGen = ownedGen
-					rw._auctionID = rec.auctionID
-					rw._rowData = rec
+					rw._gKey = gKey
+					rw._gSel = isSel
+					rw._gConf = isConfirm
+					rw._gCanAid = canAid
+					rw._gLight = isLight
+					rw._gSkin = skinKey
+					rw._gCurRev = curRev
+					rw._gOwnedGen = ownedGen
+					rw._isAllEntry = isAll
+					rw._groupKey = grp and grp.groupKey or nil
+					rw._groupData = grp
+					rw._primaryAuctionID = grp and grp.primaryAuctionID or nil
+					rw._auctionID = canAid
 
-					local isUc = (rec.status == "undercut")
-					local bgMode = isSel and 1 or (isUc and 2 or (((i % 2) == 0) and 3 or 4))
+					local hasUc = grp and ((grp.undercutCount or 0) > 0)
+					local hasSold = grp and ((grp.openCount or 0) == 0 and (grp.soldCount or 0) > 0)
+					local bgMode = isSel and 1 or (hasUc and 2 or (hasSold and 5 or (((i % 2) == 0) and 3 or 4)))
 					if rw._bgMode ~= bgMode or rw._bgLight ~= isLight then
 						rw._bgMode = bgMode
 						rw._bgLight = isLight
@@ -1690,6 +2157,8 @@ ns.AHCancelTab = AHCancelTab
 							rw.bg:SetColorTexture(isLight and 0.00 or 0.08, isLight and 0.45 or 0.28, isLight and 0.22 or 0.18, isLight and 0.16 or 0.68)
 						elseif bgMode == 2 then
 							rw.bg:SetColorTexture(isLight and 0.92 or 0.34, isLight and 0.24 or 0.06, isLight and 0.20 or 0.06, isLight and 0.10 or 0.34)
+						elseif bgMode == 5 then
+							rw.bg:SetColorTexture(isLight and 0.10 or 0.04, isLight and 0.62 or 0.24, isLight and 0.26 or 0.10, isLight and 0.09 or 0.28)
 						elseif bgMode == 3 then
 							local sc = isLight and 0 or 1
 							rw.bg:SetColorTexture(sc, sc, sc, isLight and 0.04 or 0.03)
@@ -1698,51 +2167,354 @@ ns.AHCancelTab = AHCancelTab
 						end
 					end
 
-					local iconTex = rec.icon or resolveIcon(rec.itemID)
-					if rw._lastIconTex ~= iconTex then
-						rw._lastIconTex = iconTex
-						rw.icon:SetTexture(iconTex)
-					end
-
-					if rw._nQual ~= rQual or rw._nName ~= rec.name or rw._nQty ~= rec.quantity or rw._nLight ~= isLight or rw._nSkin ~= skinKey then
-						rw._nQual = rQual
-						rw._nName = rec.name
-						rw._nQty = rec.quantity
-						rw._nLight = isLight
-						rw._nSkin = skinKey
-						local qHex = getQualHex(rQual, isLight, skinKey)
-						local qtySuffix = (rec.quantity and rec.quantity > 1) and (" x" .. tostring(rec.quantity)) or ""
-						rw.nameFs:SetText(qHex .. tostring(rec.name or "Item") .. "|r" .. mutedHex .. qtySuffix .. "|r")
-					end
-
-					if rw._pPrice ~= rec.unitPrice or rw._pLight ~= isLight or rw._pSkin ~= skinKey or rw._pCurRev ~= curRev then
-						rw._pPrice = rec.unitPrice
-						rw._pLight = isLight
-						rw._pSkin = skinKey
-						rw._pCurRev = curRev
-						rw.priceFs:SetText(fmtCoin(rec.unitPrice))
-					end
-
-					local tag, tagHex = getStatusTagAndHex(rec, isLight)
-					setTextCached(rw.statusFs, tagHex .. tag .. "|r")
-
-					if isConfirm then
-						if rw._lastCancelW ~= 54 then rw._lastCancelW = 54; rw.cancelBtn:SetWidth(54) end
-						setBtnTextCached(rw.cancelBtn, "Confirm")
-						syncBtnStateAndPaint(rw.cancelBtn, true, "conf:" .. themeSig, ST.confirmFill, ST.confirmStroke, ST.confirmText)
-					else
-						if rw._lastCancelW ~= 24 then rw._lastCancelW = 24; rw.cancelBtn:SetWidth(24) end
-						setBtnTextCached(rw.cancelBtn, "X")
-						syncBtnStateAndPaint(rw.cancelBtn, not isPend, "pill:" .. themeSig, pillFill, goldBorder, ST.cancelPillText)
+					if isAll then
+						rw._gAct = counts.active or 0
+						rw._gSold = counts.sold or 0
+						rw._gCanc = counts.canceled or 0
+						local coinIcon = "Interface\\Icons\\INV_Misc_Coin_01"
+						if rw._lastIconTex ~= coinIcon then
+							rw._lastIconTex = coinIcon
+							rw.icon:SetTexture(coinIcon)
+						end
+						setTextCached(rw.nameFs, palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "All Auctions|r")
+						local sub = mutedHex .. string.format("%d open|r", counts.active or 0)
+						if (counts.sold or 0) > 0 then
+							sub = sub .. mutedHex .. " | |r" .. posHex .. tostring(counts.sold) .. " sold|r"
+						end
+						if (counts.canceled or 0) > 0 then
+							sub = sub .. mutedHex .. " | " .. tostring(counts.canceled) .. " canc|r"
+						end
+						setTextCached(rw.priceFs, sub)
+						local tag, tagHex = getGroupStatusTagAndHex(nil, isLight)
+						setTextCached(rw.statusFs, tagHex .. tag .. "|r")
+						if rw._lastCancelW ~= 22 then rw._lastCancelW = 22; rw.cancelBtn:SetWidth(22) end
+						setShownCached(rw.cancelBtn, false)
+					elseif grp then
+						rw._gVer = grp._ver
+						rw._gName = grp.name
+						rw._gIcon = grp.icon
+						rw._gQual = grp.quality or 1
+						local iconTex = grp.icon or resolveIcon(grp.itemID)
+						if rw._lastIconTex ~= iconTex then
+							rw._lastIconTex = iconTex
+							rw.icon:SetTexture(iconTex)
+						end
+						local qHex = getQualHex(grp.quality or 1, isLight, skinKey)
+						setTextCached(rw.nameFs, qHex .. tostring(grp.name or "Item") .. "|r")
+						local subTxt
+						if (grp.soldCount or 0) > 0 and (grp.openCount or 0) > 0 then
+							subTxt = posHex .. string.format("%d sold|r", grp.soldCount) .. mutedHex .. string.format(" | %d open|r", grp.openCount)
+						elseif (grp.soldCount or 0) > 0 then
+							subTxt = posHex .. string.format("Sold x%d|r", grp.soldCount) .. mutedHex .. " | |r" .. fmtCoin(grp.totalPending)
+						elseif (grp.openCount or 0) > 0 then
+							subTxt = mutedHex .. string.format("%d open | |r", grp.openCount) .. fmtCoin(grp.totalOnSale)
+						else
+							subTxt = mutedHex .. string.format("%d canceled|r", grp.canceledCount or 0)
+						end
+						setTextCached(rw.priceFs, subTxt)
+						local tag, tagHex = getGroupStatusTagAndHex(grp, isLight)
+						setTextCached(rw.statusFs, tagHex .. tag .. "|r")
+						if canAid then
+							if isConfirm then
+								if rw._lastCancelW ~= 52 then rw._lastCancelW = 52; rw.cancelBtn:SetWidth(52) end
+								setBtnTextCached(rw.cancelBtn, "Confirm")
+								syncBtnStateAndPaint(rw.cancelBtn, true, "conf:" .. themeSig, ST.confirmFill, ST.confirmStroke, ST.confirmText)
+							else
+								if rw._lastCancelW ~= 22 then rw._lastCancelW = 22; rw.cancelBtn:SetWidth(22) end
+								setBtnTextCached(rw.cancelBtn, "X")
+								syncBtnStateAndPaint(rw.cancelBtn, true, "pill:" .. themeSig, pillFill, goldBorder, ST.cancelPillText)
+							end
+							setShownCached(rw.cancelBtn, true)
+						else
+							if rw._lastCancelW ~= 22 then rw._lastCancelW = 22; rw.cancelBtn:SetWidth(22) end
+							setShownCached(rw.cancelBtn, false)
+						end
 					end
 				end
 				setShownCached(rw, true)
 			else
-				rw._rAid = nil
+				rw._gKey = nil
+				rw._isAllEntry = nil
+				rw._groupKey = nil
+				rw._groupData = nil
+				rw._primaryAuctionID = nil
 				rw._auctionID = nil
-				rw._rowData = nil
 				setShownCached(rw.hoverTex, false)
 				setShownCached(rw, false)
+			end
+		end
+	end
+
+	local function paintAuctionOverviewRow(ar, idx, rec, isSel, isConfirm, isLight, skinKey, themeSig, curRev, ownedGen, goldBorder, pillFill)
+		local isPend = (rec.pendingCancel == true)
+		local cancMin = rec.isCanceled and math.floor(((_G.time and tonumber(_G.time())) or 0) / 60) or 0
+		local dirty = ar._aForce
+			or ar._aAid ~= rec.auctionID
+			or ar._aStatus ~= rec.status
+			or ar._aPend ~= isPend
+			or ar._aPrice ~= rec.unitPrice
+			or ar._aVal ~= rec.totalValue
+			or ar._aQty ~= rec.quantity
+			or ar._aTime ~= rec.timeLeftSeconds
+			or ar._aCancAt ~= rec.canceledAt
+			or ar._aCancMin ~= cancMin
+			or ar._aBuyer ~= rec.buyer
+			or ar._aBidder ~= rec.bidder
+			or ar._aAhead ~= rec.itemsAhead
+			or ar._aSel ~= isSel
+			or ar._aConf ~= isConfirm
+			or ar._aName ~= rec.name
+			or ar._aIcon ~= rec.icon
+			or ar._aQual ~= (rec.quality or 1)
+			or ar._aLight ~= isLight
+			or ar._aSkin ~= skinKey
+			or ar._aCurRev ~= curRev
+			or ar._aOwnedGen ~= ownedGen
+		if not dirty then return end
+
+		ar._aForce = nil
+		ar._lastRenderVer = (ar._lastRenderVer or 0) + 1
+		ar._aAid = rec.auctionID
+		ar._aStatus = rec.status
+		ar._aPend = isPend
+		ar._aPrice = rec.unitPrice
+		ar._aVal = rec.totalValue
+		ar._aQty = rec.quantity
+		ar._aTime = rec.timeLeftSeconds
+		ar._aCancAt = rec.canceledAt
+		ar._aCancMin = cancMin
+		ar._aBuyer = rec.buyer
+		ar._aBidder = rec.bidder
+		ar._aAhead = rec.itemsAhead
+		ar._aSel = isSel
+		ar._aConf = isConfirm
+		ar._aName = rec.name
+		ar._aIcon = rec.icon
+		ar._aQual = rec.quality or 1
+		ar._aLight = isLight
+		ar._aSkin = skinKey
+		ar._aCurRev = curRev
+		ar._aOwnedGen = ownedGen
+		ar._auctionID = rec.auctionID
+		ar._rowData = rec
+		ar._isCancelable = (not rec.isSold) and (not rec.isCanceled)
+
+		local bgMode = isSel and 1 or (rec.isSold and 5 or (rec.isCanceled and 6 or ((rec.status == "undercut") and 2 or (((idx % 2) == 0) and 3 or 4))))
+		if ar._bgMode ~= bgMode or ar._bgLight ~= isLight then
+			ar._bgMode = bgMode
+			ar._bgLight = isLight
+			if bgMode == 1 then
+				ar.bg:SetColorTexture(isLight and 0.00 or 0.08, isLight and 0.45 or 0.28, isLight and 0.22 or 0.18, isLight and 0.16 or 0.65)
+			elseif bgMode == 2 then
+				ar.bg:SetColorTexture(isLight and 0.92 or 0.34, isLight and 0.24 or 0.06, isLight and 0.20 or 0.06, isLight and 0.10 or 0.34)
+			elseif bgMode == 5 then
+				ar.bg:SetColorTexture(isLight and 0.10 or 0.04, isLight and 0.62 or 0.24, isLight and 0.26 or 0.10, isLight and 0.10 or 0.32)
+			elseif bgMode == 6 then
+				local sc = isLight and 0.25 or 0.50
+				ar.bg:SetColorTexture(sc, sc, sc, isLight and 0.06 or 0.08)
+			elseif bgMode == 3 then
+				local sc = isLight and 0 or 1
+				ar.bg:SetColorTexture(sc, sc, sc, isLight and 0.04 or 0.03)
+			else
+				ar.bg:SetColorTexture(0, 0, 0, 0)
+			end
+		end
+
+		local iconTex = rec.icon or resolveIcon(rec.itemID)
+		if ar._lastIconTex ~= iconTex then
+			ar._lastIconTex = iconTex
+			ar.icon:SetTexture(iconTex)
+		end
+
+		local mutedHex = palHex("hexMuted", "98989d")
+		local posHex = palHex("hexPositive", "30d158")
+		local txtHex = palHex("hexText", isLight and "1c1c1e" or "ffffff")
+		if rec.isSold then
+			setTextCached(ar.cName, posHex .. "Sold:|r " .. getQualHex(rec.quality or 1, isLight, skinKey) .. tostring(rec.name or "Item") .. "|r")
+			setTextCached(ar.cPrice, fmtCoin(rec.totalValue or rec.unitPrice, posHex))
+			setTextCached(ar.cTime, mutedHex .. formatSoldEta(rec.timeLeftSeconds) .. "|r")
+		elseif rec.isCanceled then
+			setTextCached(ar.cName, mutedHex .. "Canceled: " .. tostring(rec.name or "Item") .. "|r")
+			setTextCached(ar.cPrice, fmtCoin(rec.unitPrice, mutedHex))
+			setTextCached(ar.cTime, mutedHex .. formatRelativeAge(rec.canceledAt) .. "|r")
+		else
+			setTextCached(ar.cName, getQualHex(rec.quality or 1, isLight, skinKey) .. tostring(rec.name or "Item") .. "|r")
+			setTextCached(ar.cPrice, fmtCoin(rec.unitPrice))
+			setTextCached(ar.cTime, mutedHex .. formatTimeLeft(rec.timeLeftSeconds, rec.timeLeft) .. "|r")
+		end
+		setTextCached(ar.cQty, txtHex .. tostring(rec.quantity or 1) .. "|r")
+
+		local ucTag, ucHex = getOverviewUndercutTag(rec, isLight)
+		setTextCached(ar.cUc, ucHex .. ucTag .. "|r")
+
+		if rec.isSold then
+			if rec.buyer and rec.buyer ~= "" then
+				setTextCached(ar.cInfo, txtHex .. tostring(rec.buyer) .. "|r")
+			else
+				setTextCached(ar.cInfo, mutedHex .. "Pending mail|r")
+			end
+		elseif rec.isCanceled then
+			setTextCached(ar.cInfo, mutedHex .. "-|r")
+		elseif rec.hasBid then
+			if rec.bidder and rec.bidder ~= "" then
+				setTextCached(ar.cInfo, palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Bid: " .. tostring(rec.bidder) .. "|r")
+			else
+				setTextCached(ar.cInfo, palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Bid|r")
+			end
+		elseif rec.itemsAhead ~= nil then
+			local ahead = tonumber(rec.itemsAhead) or 0
+			local aHex = (rec.status == "undercut" and ahead > 0) and palHex("hexDanger", "ff453a")
+				or ((rec.status == "own_alt" or rec.status == "own_alt_est") and palHex("hexInfo", isLight and "1064b0" or "56d4e8"))
+				or (ahead == 0 and posHex) or mutedHex
+			setTextCached(ar.cInfo, aHex .. tostring(ahead) .. "|r")
+		else
+			setTextCached(ar.cInfo, mutedHex .. "-|r")
+		end
+
+		if rec.isSold or rec.isCanceled then
+			setShownCached(ar.cancelBtn, false)
+		else
+			if isConfirm then
+				setBtnTextCached(ar.cancelBtn, "Confirm")
+				syncBtnStateAndPaint(ar.cancelBtn, true, "aconf:" .. themeSig, ST.confirmFill, ST.confirmStroke, ST.confirmText)
+			else
+				setBtnTextCached(ar.cancelBtn, isPend and "..." or "Cancel")
+				syncBtnStateAndPaint(ar.cancelBtn, not isPend, "apill:" .. themeSig, pillFill, goldBorder, ST.cancelPillText)
+			end
+			setShownCached(ar.cancelBtn, true)
+		end
+	end
+
+	renderAuctionsOverview = function(st, isLight, forceScrollRepaint)
+		local W = UI.w
+		local aArea = W.auctionsArea
+		if not (aArea and W.auctionsRows) then return end
+
+		if UI.hoverFreezeActive and not (st and st.options and st.options.oneClickRowCancel == true) then
+			clearHoverFreeze()
+		end
+		if UI.hoverFreezeActive and not forceScrollRepaint then
+			UI.deferredRender = true
+			local fRows = UI.frozenRows
+			if fRows then
+				local visF = getVisibleRowCount(aArea, AUCTIONS_ROW_H, AUCTIONS_VISIBLE_ROWS, 3)
+				local curRevF = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
+				local skinKeyF = getSkinKey()
+				local themeSigF = (isLight and "L:" or "D:") .. tostring(skinKeyF)
+				local goldBorderF = isLight and ST.goldBorderL or ST.goldBorderD
+				local pillFillF = isLight and ST.cancelPillFillL or ST.cancelPillFillD
+				local selIDF = st and st.selectedAuctionID or nil
+				local confIDF = st and st.cancelConfirm and st.cancelConfirm.auctionID or nil
+				for i = 1, math.min(visF, AUCTIONS_VISIBLE_ROWS) do
+					local slot = UI.auctionsScrollOffset + i
+					local rec = fRows[slot]
+					local ar = W.auctionsRows[i]
+					if rec and ar then
+						local aid = rec.auctionID
+						local swapped = false
+						local cancRec = st and st.canceledByAuctionID and st.canceledByAuctionID[aid] or nil
+						if cancRec and cancRec ~= rec then
+							rec = cancRec
+							fRows[slot] = rec
+							swapped = true
+						elseif (not rec.isCanceled) and st and st.rowsByAuctionID and st.rowsByAuctionID[aid] then
+							local liveRec = st.rowsByAuctionID[aid]
+							if (liveRec.pendingCancel == true) ~= (rec.pendingCancel == true) then
+								rec = liveRec
+								fRows[slot] = rec
+								swapped = true
+							end
+						end
+						local isConf = (confIDF == aid)
+						local isPend = (rec.pendingCancel == true)
+						if swapped or (ar._aConf == true) ~= isConf or (ar._aPend == true) ~= isPend then
+							paintAuctionOverviewRow(ar, i, rec, selIDF == aid, isConf,
+								isLight, skinKeyF, themeSigF, curRevF, ar._aOwnedGen or 0, goldBorderF, pillFillF)
+						end
+					end
+				end
+			end
+			return
+		end
+
+		local rows = (UI.hoverFreezeActive and UI.frozenRows) or (st and st.filteredRows) or ST.emptyTbl
+		local vis = getVisibleRowCount(aArea, AUCTIONS_ROW_H, AUCTIONS_VISIBLE_ROWS, 3)
+		local maxOff = math.max(0, #rows - vis)
+		if UI.auctionsScrollOffset > maxOff then UI.auctionsScrollOffset = maxOff end
+		if UI.auctionsScrollOffset < 0 then UI.auctionsScrollOffset = 0 end
+
+		local hasScroll = W.auctionsScroll:Update(UI.auctionsScrollOffset, vis, #rows, isLight)
+		local rawW = (aArea.GetWidth and aArea:GetWidth()) or 510
+		if rawW < 240 then rawW = 510 end
+		local availW = math.floor(rawW + 0.5)
+		layoutAuctionsColumns(availW, hasScroll)
+
+		local curRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
+		local skinKey = getSkinKey()
+		local ownedGen = (st and st.ownedRefreshGen) or 0
+		local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
+		local goldBorder = isLight and ST.goldBorderL or ST.goldBorderD
+		local pillFill = isLight and ST.cancelPillFillL or ST.cancelPillFillD
+		local selID = st and st.selectedAuctionID or nil
+		local confID = st and st.cancelConfirm and st.cancelConfirm.auctionID or nil
+
+		local eng = engine()
+		local groups = (eng and eng.GetItemGroups and eng.GetItemGroups()) or (st and st.itemGroups)
+		local selGroupKey = st and st.selectedItemGroupKey or nil
+		local curFilter = st and st.filter or "all"
+		local grpLabel = "All Auctions"
+		if selGroupKey and groups then
+			for gi = 1, #groups do
+				if groups[gi].groupKey == selGroupKey then
+					grpLabel = tostring(groups[gi].name or grpLabel)
+					break
+				end
+			end
+		end
+		if UI.lastAHdrGrp ~= selGroupKey or UI.lastAHdrGrpLabel ~= grpLabel or UI.lastAHdrN ~= #rows or UI.lastAHdrFilt ~= curFilter
+			or UI.lastAHdrLight ~= isLight or UI.lastAHdrSkin ~= skinKey then
+			UI.lastAHdrGrp = selGroupKey
+			UI.lastAHdrGrpLabel = grpLabel
+			UI.lastAHdrN = #rows
+			UI.lastAHdrFilt = curFilter
+			UI.lastAHdrLight = isLight
+			UI.lastAHdrSkin = skinKey
+			setTextCached(W.aHdrFs, palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "Auctions Overview:|r "
+				.. palHex("hexText", isLight and "1c1c1e" or "ffffff") .. grpLabel
+				.. string.format(" (%d)|r", #rows))
+		end
+
+		setShownCached(W.auctionsEmptyFs, #rows == 0)
+
+		for i = 1, AUCTIONS_VISIBLE_ROWS do
+			local ar = W.auctionsRows[i]
+			local slot = UI.auctionsScrollOffset + i
+			local rec = (i <= vis) and rows[slot] or nil
+			if rec then
+				if UI.hoverFreezeActive and UI.frozenRows == rows then
+					local cancRec = st and st.canceledByAuctionID and st.canceledByAuctionID[rec.auctionID] or nil
+					if cancRec and cancRec ~= rec then
+						rec = cancRec
+						rows[slot] = rec
+					elseif (not rec.isCanceled) and st and st.rowsByAuctionID and st.rowsByAuctionID[rec.auctionID] then
+						local liveRec = st.rowsByAuctionID[rec.auctionID]
+						if (liveRec.pendingCancel == true) ~= (rec.pendingCancel == true) then
+							rec = liveRec
+							rows[slot] = rec
+						end
+					end
+				end
+				ar._aForce = forceScrollRepaint and true or nil
+				paintAuctionOverviewRow(ar, i, rec, selID == rec.auctionID, confID == rec.auctionID,
+					isLight, skinKey, themeSig, curRev, ownedGen, goldBorder, pillFill)
+				setShownCached(ar, true)
+			else
+				ar._aAid = nil
+				ar._auctionID = nil
+				ar._rowData = nil
+				ar._isCancelable = false
+				setShownCached(ar.hoverTex, false)
+				setShownCached(ar, false)
 			end
 		end
 	end
@@ -1753,12 +2525,37 @@ ns.AHCancelTab = AHCancelTab
 		if not (mArea and W.marketRows) then return end
 
 		local sel = st.selectedRow
+		local skinKey = getSkinKey()
+		local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
+		if W.mCancelBtn then
+			local canM = sel ~= nil and (not sel.isSold) and (not sel.isCanceled)
+			local isConf = canM and st.cancelConfirm ~= nil and st.cancelConfirm.auctionID == sel.auctionID
+			local isPend = canM and (sel.pendingCancel == true)
+			local mBtnSig = tostring(canM) .. ":" .. tostring(isConf) .. ":" .. tostring(isPend) .. ":" .. themeSig
+			if UI.lastMCancelSig ~= mBtnSig then
+				UI.lastMCancelSig = mBtnSig
+				if canM then
+					local goldBorder = isLight and ST.goldBorderL or ST.goldBorderD
+					local pillFill = isLight and ST.cancelPillFillL or ST.cancelPillFillD
+					if isConf then
+						setBtnTextCached(W.mCancelBtn, "Confirm")
+						syncBtnStateAndPaint(W.mCancelBtn, true, "mconf:" .. themeSig, ST.confirmFill, ST.confirmStroke, ST.confirmText)
+					else
+						setBtnTextCached(W.mCancelBtn, isPend and "..." or "Cancel")
+						syncBtnStateAndPaint(W.mCancelBtn, not isPend, "mpill:" .. themeSig, pillFill, goldBorder, ST.cancelPillText)
+					end
+					setShownCached(W.mCancelBtn, true)
+				else
+					setShownCached(W.mCancelBtn, false)
+				end
+			end
+		end
+
 		local rawRungs = (sel and st.marketByQuerySig and st.marketByQuerySig[sel.queryKeySig]) or ST.emptyTbl
 		local vis = getVisibleRowCount(mArea, MARKET_ROW_H, MARKET_VISIBLE_ROWS, 3)
 		local rawW = (mArea.GetWidth and mArea:GetWidth()) or 500
 		if rawW < 240 then rawW = 500 end
 		local curRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
-		local skinKey = getSkinKey()
 		local rungsVer = rawRungs._ver or 0
 		local myPrice = sel and sel.unitPrice or nil
 		local selName = sel and sel.name or ""
@@ -2045,7 +2842,7 @@ ns.AHCancelTab = AHCancelTab
 					end
 					local qHex = getQualHex(rQual, isLight, skinKey)
 					qr.nameFs:SetText(qHex .. tostring(rec.name or "Item") .. "|r" .. palHex("hexMuted", "98989d") .. " x" .. tostring(rec.quantity or 1) .. "|r")
-					qr.priceFs:SetText(fmtCoin(rec.unitPrice) .. " " .. palHex("hexDanger", "ff453a") .. "vs " .. fmtCoin(rec.minPrice) .. "|r")
+					qr.priceFs:SetText(fmtCoin(rec.unitPrice) .. " " .. palHex("hexDanger", "ff453a") .. "vs |r" .. fmtCoin(rec.minPrice))
 					qr.riskFs:SetText(fmtCoin(rec.goldAtRisk))
 
 					if isConfirm then
@@ -2109,9 +2906,13 @@ ns.AHCancelTab = AHCancelTab
 		local canon = (iid > 0 and ns.GetCanonicalItemPrice) and ns.GetCanonicalItemPrice(iid) or nil
 		local soldTxt = dailySold and string.format("%.1f/d", dailySold) or "-"
 		local listTxt = numListed and tostring(math.floor(numListed)) or "-"
-		local mktTxt = (canon and canon.price and canon.price > 0) and fmtCoin(canon.price) or "-"
+		local mutedHex = palHex("hexMuted", "98989d")
+		local txtHex = palHex("hexText", isLight and "1c1c1e" or "ffffff")
+		local mktTxt = (canon and canon.price and canon.price > 0) and fmtCoin(canon.price) or (mutedHex .. "-|r")
 		W.historySumFs:SetText(palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "7d History:|r "
-			.. "Mkt " .. mktTxt .. "  |  Sold/d: " .. soldTxt .. "  |  Listed: " .. listTxt)
+			.. mutedHex .. "Mkt |r" .. mktTxt
+			.. mutedHex .. "  |  Sold/d: |r" .. txtHex .. soldTxt .. "|r"
+			.. mutedHex .. "  |  Listed: |r" .. txtHex .. listTxt .. "|r")
 
 		-- Mini sparkline (pooled 16 bars)
 		local rows = UI.historyCacheRows or ST.emptyTbl
@@ -2165,8 +2966,8 @@ ns.AHCancelTab = AHCancelTab
 				end
 				hr.c1:SetText(palHex("hexMuted", "98989d") .. rec.when .. "|r")
 				hr.c2:SetText(fmtCoin(rec.price))
-				hr.c3:SetText(palHex("hexText", isLight and "1c1c1e" or "ffffff") .. tostring(rec.qty) .. "|r")
-				hr.c4:SetText(rec.vel and string.format("%.1f/d", rec.vel) or "-")
+				hr.c3:SetText(txtHex .. tostring(rec.qty) .. "|r")
+				hr.c4:SetText(txtHex .. (rec.vel and string.format("%.1f/d", rec.vel) or "-") .. "|r")
 				hr:Show()
 			else
 				hr:Hide()
@@ -2207,7 +3008,8 @@ ns.AHCancelTab = AHCancelTab
 	end
 
 	function AHCancelTab.SetSubTab(key)
-		if key ~= "market" and key ~= "queue" and key ~= "history" then return false end
+		if key ~= "auctions" and key ~= "market" and key ~= "queue" and key ~= "history" then return false end
+		clearHoverFreeze()
 		UI.activeSubTab = key
 		AHCancelTab.activeSubTab = key
 		AHCancelTab.Render()
@@ -2215,6 +3017,7 @@ ns.AHCancelTab = AHCancelTab
 	end
 
 	function AHCancelTab.InspectAuction(auctionID)
+		clearHoverFreeze()
 		UI.activeSubTab = "market"
 		AHCancelTab.activeSubTab = "market"
 		UI.marketScrollOffset = 0
@@ -2260,19 +3063,15 @@ ns.AHCancelTab = AHCancelTab
 						tabFrame._mmCancelHooksInstalled = true
 						tabFrame:HookScript("OnShow", function()
 							local eng = engine()
-							if eng then
-								local st = eng.GetState()
-								if not (st and (st.ownedLoaded or st.pendingOwnedRefresh)) then
-									UI.didOnShowRefresh = true
-									eng.RefreshOwned()
-								end
+							if eng and eng.RefreshOwned then
+								UI.didOnShowRefresh = true
+								eng.RefreshOwned(true)
 							end
 							AHCancelTab.Render()
 							AHCancelTab.SyncSpaceBinding()
 						end)
 						tabFrame:HookScript("OnHide", function()
-							UI.hoverFreezeActive = false
-							UI.frozenRows = nil
+							clearHoverFreeze()
 							local eng = engine()
 							if eng and eng.PauseScan then eng.PauseScan() end
 							AHCancelTab.SyncSpaceBinding(true)
@@ -2315,11 +3114,8 @@ ns.AHCancelTab = AHCancelTab
 		end
 		if not UI.didOnShowRefresh then
 			local eng = engine()
-			if eng then
-				local st = eng.GetState()
-				if not (st and (st.ownedLoaded or st.pendingOwnedRefresh)) then
-					eng.RefreshOwned()
-				end
+			if eng and eng.RefreshOwned then
+				eng.RefreshOwned(true)
 			end
 		end
 		UI.didOnShowRefresh = false
@@ -2329,8 +3125,7 @@ ns.AHCancelTab = AHCancelTab
 	end
 
 	function AHCancelTab.HideTab()
-		UI.hoverFreezeActive = false
-		UI.frozenRows = nil
+		clearHoverFreeze()
 		local eng = engine()
 		if eng and eng.PauseScan then eng.PauseScan() end
 		if UI.tabFrame and UI.tabFrame:IsShown() then
@@ -2340,11 +3135,18 @@ ns.AHCancelTab = AHCancelTab
 	end
 
 	function AHCancelTab.OnAuctionHouseClosed()
+		UI.activeSubTab = "auctions"
+		AHCancelTab.activeSubTab = "auctions"
 		UI.historyCacheKey = nil
 		UI.lastHistViewSig = nil
 		UI.historyCacheRows = ST.emptyTbl
-		UI.hoverFreezeActive = false
-		UI.frozenRows = nil
+		clearHoverFreeze()
+		UI.lastIncomingBarSig = nil
+		UI.lastMCancelSig = nil
+		UI.lastAHdrGrp = nil
+		UI.lastAHdrGrpLabel = nil
+		UI.lastAHdrN = nil
+		UI.lastAuctionsHdrKey = nil
 		local eng = engine()
 		if eng and eng.SetOption then
 			eng.SetOption("oneClickRowCancel", false)
@@ -2408,16 +3210,22 @@ ns.AHCancelTab = AHCancelTab
 
 		-- Zone 1: Selected Listing Inspector
 		local sel = st.selectedRow
+		local z1CancMin = (sel and sel.isCanceled) and math.floor(((_G.time and tonumber(_G.time())) or 0) / 60) or 0
 		local z1Sig
 		if sel then
 			z1Sig = tostring(sel.auctionID) .. ":" .. tostring(sel.status) .. ":" .. tostring(sel.statusLabel)
-				.. ":" .. tostring(sel.unitPrice or 0) .. ":" .. tostring(sel.minPrice or 0)
+				.. ":" .. tostring(sel.unitPrice or 0) .. ":" .. tostring(sel.totalValue or 0) .. ":" .. tostring(sel.minPrice or 0)
 				.. ":" .. tostring(sel.quantity or 1) .. ":" .. tostring(sel.timeLeftSeconds or 0)
 				.. ":" .. tostring(sel.timeLeft or 0) .. ":" .. tostring(sel.quality or 1)
+				.. ":" .. tostring(sel.buyer or sel.bidder or "")
+				.. ":" .. tostring(sel.canceledAt or 0) .. ":" .. tostring(z1CancMin)
 				.. ":" .. tostring(sel.name or "") .. ":" .. tostring(sel.icon or "") .. ":" .. fmtSig
 		else
 			z1Sig = "none:" .. fmtSig
 		end
+		local mutedHex = palHex("hexMuted", "98989d")
+		local posHex = palHex("hexPositive", "30d158")
+		local txtHex = palHex("hexText", isLight and "1c1c1e" or "ffffff")
 		if UI.lastZ1Sig ~= z1Sig then
 			UI.lastZ1Sig = z1Sig
 			if sel then
@@ -2434,17 +3242,29 @@ ns.AHCancelTab = AHCancelTab
 					end
 				end
 				setTextCached(W.z1Title, qHex .. tostring(sel.name or "Item") .. "|r")
-				setTextCached(W.z1Sub, palHex("hexMuted", "98989d") .. string.format("Qty: %d  |  ", sel.quantity or 1)
-					.. fmtCoin(sel.unitPrice) .. "  |  " .. formatTimeLeft(sel.timeLeftSeconds, sel.timeLeft) .. "|r")
-				local _, sHex = getStatusTagAndHex(sel, isLight)
-				local minInfo = (sel.minPrice and sel.minPrice > 0) and ("  |  Min: " .. fmtCoin(sel.minPrice)) or ""
-				setTextCached(W.z1Meta, sHex .. tostring(sel.statusLabel or "Unscanned") .. "|r" .. minInfo)
+				if sel.isSold then
+					setTextCached(W.z1Sub, mutedHex .. string.format("Qty: %d | Incoming: |r", sel.quantity or 1)
+						.. fmtCoin(sel.totalValue or sel.unitPrice, posHex)
+						.. mutedHex .. " | " .. formatSoldEta(sel.timeLeftSeconds) .. "|r")
+					local buyerTxt = (sel.buyer and sel.buyer ~= "") and ("Sold to " .. tostring(sel.buyer)) or "Sold (Pending mail)"
+					setTextCached(W.z1Meta, posHex .. buyerTxt .. "|r")
+				elseif sel.isCanceled then
+					setTextCached(W.z1Sub, mutedHex .. string.format("Qty: %d | Listed: |r", sel.quantity or 1)
+						.. fmtCoin(sel.unitPrice) .. mutedHex .. " | " .. formatRelativeAge(sel.canceledAt) .. "|r")
+					setTextCached(W.z1Meta, mutedHex .. "Canceled (Session)|r")
+				else
+					setTextCached(W.z1Sub, mutedHex .. string.format("Qty: %d  |  |r", sel.quantity or 1)
+						.. fmtCoin(sel.unitPrice) .. mutedHex .. "  |  " .. formatTimeLeft(sel.timeLeftSeconds, sel.timeLeft) .. "|r")
+					local _, sHex = getStatusTagAndHex(sel, isLight)
+					local minInfo = (sel.minPrice and sel.minPrice > 0) and (mutedHex .. "  |  Min: |r" .. fmtCoin(sel.minPrice)) or ""
+					setTextCached(W.z1Meta, sHex .. tostring(sel.statusLabel or "Unscanned") .. "|r" .. minInfo)
+				end
 			else
 				W.z1Icon.tex:SetTexture(ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark")
 				setTextCached(W.z1Icon.countFs, "")
 				if W.z1Icon.qualRing then W.z1Icon.qualRing:SetShown(false) end
 				setTextCached(W.z1Title, palHex("hexMuted", "98989d") .. "No Listing Selected|r")
-				setTextCached(W.z1Sub, palHex("hexMuted", "98989d") .. "Click a row on the left to inspect.|r")
+				setTextCached(W.z1Sub, palHex("hexMuted", "98989d") .. "Click an auction or item to inspect.|r")
 				setTextCached(W.z1Meta, palHex("hexMuted", "98989d") .. "Waiting for owned auctions|r")
 			end
 		end
@@ -2499,13 +3319,13 @@ ns.AHCancelTab = AHCancelTab
 		elseif isPaused then
 			progTxt = string.format("Paused %d / %d", st.scanDone or 0, st.scanTotal or 0)
 		elseif st.scanStatus == "complete" then
-			progTxt = string.format("Scan Complete — %d Undercut", queueCount)
+			progTxt = string.format("Scan Complete - %d Undercut", queueCount)
 		else
-			progTxt = string.format("Ready — %d Active Listings", counts.active or 0)
+			progTxt = string.format("Ready - %d Open | %d Sold | %d Canceled", counts.active or 0, counts.sold or 0, counts.canceled or 0)
 		end
 		setTextCached(W.progFs, progTxt)
 
-		-- Filter chips with counts (reuse pre-allocated table; match undercut filter semantics)
+		-- Filter chips with counts (All | Undercut | Open | Sold | Canceled)
 		local ucChip = (counts.undercut or 0) + (counts.cachedUndercut or 0)
 		if opts.skipOwnAlts == false then
 			ucChip = ucChip + (counts.ownAlt or 0)
@@ -2514,11 +3334,11 @@ ns.AHCancelTab = AHCancelTab
 			ucChip = ucChip + (counts.ownAltEst or 0)
 		end
 		local chipCounts = UI.chipCounts
-		chipCounts.all = counts.active or 0
+		chipCounts.all = (counts.active or 0) + (counts.sold or 0) + (counts.canceled or 0)
 		chipCounts.undercut = ucChip
-		chipCounts.own_alt = (counts.ownAlt or 0) + (counts.ownAltEst or 0)
-		chipCounts.safe = (counts.safe or 0) + (counts.cachedSafe or 0)
-		chipCounts.has_bid = counts.hasBid or 0
+		chipCounts.open = counts.active or 0
+		chipCounts.sold = counts.sold or 0
+		chipCounts.canceled = counts.canceled or 0
 		for i = 1, #W.filterChips do
 			local chip = W.filterChips[i]
 			local spec = FILTER_SPECS[i]
@@ -2543,7 +3363,7 @@ ns.AHCancelTab = AHCancelTab
 			W.oneClickCheck:SetChecked(wantOneClick)
 		end
 
-		-- Zone 3: Gold at Risk & Summary Card
+		-- Zone 3: Can Cancel / Total Incoming / Summary Card
 		local riskGold = tonumber(totals.goldAtRisk) or 0
 		local hasRisk = (riskGold > 0)
 		if W.riskBar and W.riskBar.plate then
@@ -2554,62 +3374,81 @@ ns.AHCancelTab = AHCancelTab
 					if c and c.ClearObsidianWell then c.ClearObsidianWell(W.riskBar) end
 					W.riskBar.plate:SetFill(isLight and 0.98 or 0.28, isLight and 0.90 or 0.08, isLight and 0.86 or 0.06, isLight and 1.0 or 0.94)
 					W.riskBar.plate:SetStroke(0.94, 0.34, 0.24, 0.90)
-					setTextCached(W.riskLbl, palHex("hexDanger", "ff453a") .. "Gold at Risk|r")
+					setTextCached(W.riskLbl, palHex("hexDanger", "ff453a") .. "Can Cancel|r")
 				else
 					W.riskBar.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
 					W.riskBar.plate:SetStroke(isLight and 0.00 or 0.725, isLight and 0.00 or 0.541, isLight and 0.00 or 0.180, isLight and 0.18 or 0.74)
 					if c and c.PaintObsidianWell then c.PaintObsidianWell(W.riskBar, isLight, nil, 0.54) end
-					setTextCached(W.riskLbl, palHex("hexMuted", "98989d") .. "Gold at Risk|r")
+					setTextCached(W.riskLbl, palHex("hexMuted", "98989d") .. "Can Cancel|r")
 				end
 			end
-			local riskValKey = tostring(riskGold) .. ":" .. fmtSig
+			local riskValKey = tostring(riskGold) .. ":" .. tostring(ucChip) .. ":" .. fmtSig
 			if UI.lastRiskValKey ~= riskValKey then
 				UI.lastRiskValKey = riskValKey
-				setTextCached(W.riskVal, hasRisk and fmtCoin(riskGold, palHex("hexDanger", "ff453a")) or fmtCoin(0))
+				local valTxt = hasRisk and (fmtCoin(riskGold, palHex("hexDanger", "ff453a")) .. palHex("hexMuted", "98989d") .. string.format(" (%d)|r", ucChip)) or fmtCoin(0)
+				setTextCached(W.riskVal, valTxt)
 			end
 		end
-		if W.onSaleBar and W.onSaleBar.plate then
-			if UI.lastOnSaleBarSig ~= themeSig then
-				UI.lastOnSaleBarSig = themeSig
-				W.onSaleBar.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
-				W.onSaleBar.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
-				if c and c.PaintObsidianWell then c.PaintObsidianWell(W.onSaleBar, isLight, nil, 0.54) end
+
+		local pendAmt = tonumber(totals.totalPending) or 0
+		local soldCnt = counts.sold or 0
+		local hasIncoming = (pendAmt > 0 or soldCnt > 0)
+		if W.incomingBar and W.incomingBar.plate then
+			local incBarSig = (hasIncoming and "I:" or "0:") .. themeSig
+			if UI.lastIncomingBarSig ~= incBarSig then
+				UI.lastIncomingBarSig = incBarSig
+				if hasIncoming then
+					if c and c.ClearObsidianWell then c.ClearObsidianWell(W.incomingBar) end
+					W.incomingBar.plate:SetFill(isLight and 0.86 or 0.05, isLight and 0.96 or 0.20, isLight and 0.89 or 0.10, isLight and 1.0 or 0.94)
+					W.incomingBar.plate:SetStroke(0.22, 0.78, 0.42, 0.84)
+					setTextCached(W.incomingLbl, palHex("hexPositive", "30d158") .. "Total Incoming|r")
+				else
+					W.incomingBar.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+					W.incomingBar.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
+					if c and c.PaintObsidianWell then c.PaintObsidianWell(W.incomingBar, isLight, nil, 0.54) end
+					setTextCached(W.incomingLbl, palHex("hexMuted", "98989d") .. "Total Incoming|r")
+				end
+			end
+			local incValKey = tostring(pendAmt) .. ":" .. tostring(soldCnt) .. ":" .. fmtSig
+			if UI.lastIncomingValKey ~= incValKey then
+				UI.lastIncomingValKey = incValKey
+				local incTxt = hasIncoming
+					and (fmtCoin(pendAmt, palHex("hexPositive", "30d158")) .. palHex("hexMuted", "98989d") .. string.format(" (%d)|r", soldCnt))
+					or fmtCoin(0)
+				setTextCached(W.incomingVal, incTxt)
 			end
 		end
+
 		local onSaleAmt = totals.totalOnSale or 0
-		local onSaleKey = tostring(onSaleAmt) .. ":" .. fmtSig
+		local onSaleKey = tostring(onSaleAmt) .. ":" .. tostring(counts.active or 0) .. ":" .. fmtSig
 		if UI.lastOnSaleValKey ~= onSaleKey then
 			UI.lastOnSaleValKey = onSaleKey
-			setTextCached(W.onSaleVal, fmtCoin(onSaleAmt))
+			setTextCached(W.sumOnSaleVal, fmtCoin(onSaleAmt))
 		end
-		local ucSumKey = tostring(counts.undercut or 0) .. ":" .. tostring(counts.cachedUndercut or 0)
+		local canOpenCnt = counts.cancelable or 0
+		local canOpenAmt = totals.totalCancelable or 0
+		local canOpenKey = tostring(canOpenCnt) .. ":" .. tostring(canOpenAmt) .. ":" .. fmtSig
+		if UI.lastCanOpenKey ~= canOpenKey then
+			UI.lastCanOpenKey = canOpenKey
+			setTextCached(W.sumCanOpenVal, txtHex .. string.format("%d (|r", canOpenCnt) .. fmtCoin(canOpenAmt) .. txtHex .. ")|r")
+		end
+		local ucSumKey = tostring(ucChip) .. ":" .. tostring((counts.ownAlt or 0) + (counts.ownAltEst or 0)) .. ":" .. tostring((counts.safe or 0) + (counts.cachedSafe or 0)) .. ":" .. fmtSig
 		if UI.lastSumUcKey ~= ucSumKey then
 			UI.lastSumUcKey = ucSumKey
-			setTextCached(W.sumUcVal, string.format("%d (%d ~cached)", counts.undercut or 0, counts.cachedUndercut or 0))
-		end
-		local altSumKey = tostring((counts.ownAlt or 0) + (counts.ownAltEst or 0)) .. ":" .. tostring((counts.safe or 0) + (counts.cachedSafe or 0))
-		if UI.lastSumAltKey ~= altSumKey then
-			UI.lastSumAltKey = altSumKey
-			setTextCached(W.sumAltVal, string.format("%d / %d", (counts.ownAlt or 0) + (counts.ownAltEst or 0), (counts.safe or 0) + (counts.cachedSafe or 0)))
-		end
-		local pendAmt = totals.totalPending or 0
-		local pendKey = tostring(pendAmt) .. ":" .. fmtSig
-		if UI.lastSumPendKey ~= pendKey then
-			UI.lastSumPendKey = pendKey
-			setTextCached(W.sumPendVal, fmtCoin(pendAmt))
+			setTextCached(W.sumUcVal, txtHex .. string.format("%d UC / %d Alt / %d Safe|r", ucChip, (counts.ownAlt or 0) + (counts.ownAltEst or 0), (counts.safe or 0) + (counts.cachedSafe or 0)))
 		end
 		local canCnt = totals.canceledCountSession or 0
 		local canAmt = totals.canceledGoldSession or 0
 		local canKey = tostring(canCnt) .. ":" .. tostring(canAmt) .. ":" .. fmtSig
 		if UI.lastSumCanKey ~= canKey then
 			UI.lastSumCanKey = canKey
-			setTextCached(W.sumCanVal, string.format("%d (%s)", canCnt, fmtCoin(canAmt)))
+			setTextCached(W.sumCanVal, txtHex .. string.format("%d (|r", canCnt) .. fmtCoin(canAmt) .. txtHex .. ")|r")
 		end
 
-		-- Left Active Listings Pane
+		-- Left Grouped Item Sales & Listings Pane
 		renderLeftList(st, isLight, false)
 
-		-- Right 3-Sub-Tab Panel
+		-- Right 4-Sub-Tab Panel
 		for i = 1, #SUBTAB_SPECS do
 			local spec = SUBTAB_SPECS[i]
 			local btn = W.subTabBtns[spec.key]
@@ -2624,11 +3463,14 @@ ns.AHCancelTab = AHCancelTab
 			end
 		end
 
+		setShownCached(W.auctionsView, UI.activeSubTab == "auctions")
 		setShownCached(W.marketView, UI.activeSubTab == "market")
 		setShownCached(W.queueView, UI.activeSubTab == "queue")
 		setShownCached(W.historyView, UI.activeSubTab == "history")
 
-		if UI.activeSubTab == "market" then
+		if UI.activeSubTab == "auctions" then
+			renderAuctionsOverview(st, isLight, false)
+		elseif UI.activeSubTab == "market" then
 			renderMarketOverview(st, isLight)
 		elseif UI.activeSubTab == "queue" then
 			renderUndercutQueue(st, isLight)
