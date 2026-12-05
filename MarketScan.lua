@@ -1635,6 +1635,8 @@ local function itemSearchName(itemID)
 end
 
 local function openWanted(updated, addedBatch)
+	local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+	if chOwner == "ah_buy" or chOwner == "ah_undercut" then return end
 	local w = app.wanted
 	if not (w and w.open and C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
 	local batch
@@ -1812,7 +1814,9 @@ function MarketScan.RecordLiveItemPrice(itemID, price, qty, opts)
 	local clearLots = not (opts and opts.clearLots == false)
 	if clearLots and MerchantMasterDB and MerchantMasterDB.ahLots and MerchantMasterDB.ahLots[activeEcon] then
 		local oldLots = tableValue(MerchantMasterDB.ahLots[activeEcon][id])
-		if oldLots and (not safeNumber(oldLots.at) or oldLots.at < stamp) then
+		local oldAt = oldLots and safeNumber(oldLots.at) or nil
+		if oldLots and (not oldAt or oldAt < stamp
+			or (oldAt == stamp and (type(prev) ~= "table" or prev.price ~= minP or prev.qty ~= q or prev.absent ~= isAbsent))) then
 			MerchantMasterDB.ahLots[activeEcon][id] = nil
 		end
 	end
@@ -1830,15 +1834,25 @@ function MarketScan.RecordLiveItemPrice(itemID, price, qty, opts)
 			changed = true
 		end
 	end
-	ahTbl[id] = {
-		price = minP,
-		lastPrice = minP or prevLast,
-		lastAt = minP and stamp or prevLastAt,
-		qty = q,
-		absent = isAbsent,
-		at = stamp,
-		itemWide = itemWide,
-	}
+	if type(prev) == "table" then
+		prev.price = minP
+		prev.lastPrice = minP or prevLast
+		prev.lastAt = minP and stamp or prevLastAt
+		prev.qty = q
+		prev.absent = isAbsent
+		prev.at = stamp
+		prev.itemWide = itemWide
+	else
+		ahTbl[id] = {
+			price = minP,
+			lastPrice = minP or prevLast,
+			lastAt = minP and stamp or prevLastAt,
+			qty = q,
+			absent = isAbsent,
+			at = stamp,
+			itemWide = itemWide,
+		}
+	end
 	if opts and opts.recordHistory == true and itemWide == true then
 		recordHistorySnapshot(activeEcon, id, minP or 0, q, stamp)
 	end
@@ -3119,7 +3133,7 @@ function bagScan.updateBagScanning()
 	end
 end
 
-local function recordOrderBookLots(itemID, lots, whole, economy, complete, marketMinPrice, marketQty, itemKey)
+local function recordOrderBookLots(itemID, lots, whole, economy, complete, marketMinPrice, marketQty, itemKey, deferInvalidate)
 	if not (MerchantMasterDB and safeNumber(itemID) and itemID > 0 and readable(lots) and type(lots) == "table") then return end
 	if not isBaseItemKey(itemKey) then return end
 	if economy ~= ns.DetectActiveEconomy() then return end
@@ -3187,7 +3201,7 @@ local function recordOrderBookLots(itemID, lots, whole, economy, complete, marke
 		local front = merged[1]
 		recordFrontTier(activeEcon, itemID, newPrice, front and front.qty or 0, front and front.minRemain, stamp, itemWide)
 	end
-	if changed then
+	if changed and not deferInvalidate then
 		local changedIDs = { [itemID] = true }
 		if ns.InvalidateItemPrices then ns.InvalidateItemPrices(changedIDs)
 		elseif ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
@@ -3268,6 +3282,42 @@ local function recordCompletedSearch(value, commodity, itemID)
 	local full = hasFull(value)
 	local count = safeNumber(getNum(value))
 	if not count or count % 1 ~= 0 then return end
+	local chOwner = (ns.AHChannel and ns.AHChannel.GetOwner) and ns.AHChannel.GetOwner() or nil
+	local isUndercutScan = (chOwner == "ah_undercut")
+	if isUndercutScan or chOwner == "ah_buy" then
+		local ucQty, ucMin = 0, nil
+		for i = 1, count do
+			local info = getInfo(value, i)
+			if tableValue(info) then
+				local qty = safeNumber(info.quantity)
+				local rawPrice = commodity and info.unitPrice or info.buyoutAmount
+				if qty and qty > 0 and readable(rawPrice) then
+					local price = rawPrice ~= nil and safeNumber(rawPrice) or 0
+					if price then
+						ucQty, ucMin = addMarketLot(ucQty, ucMin, qty, price, commodity)
+					end
+				end
+			end
+		end
+		local isFull = (readable(full) and full == true)
+		if (ucMin and ucMin > 0 and ucQty > 0) or (isFull and count == 0) then
+			local itemWide = isFull and not MarketScan.HasKnownVariants(itemID, ns.DetectActiveEconomy())
+			local optKey = (isUndercutScan and (itemWide and "_ucOptsWide" or "_ucOptsNarrow"))
+				or (itemWide and "_buyOptsWide" or "_buyOptsNarrow")
+			local ucOpts = bagScan[optKey]
+			if not ucOpts then
+				ucOpts = { itemWide = itemWide, deferInvalidate = isUndercutScan }
+				bagScan[optKey] = ucOpts
+			end
+			MarketScan.RecordLiveItemPrice(itemID, ucMin, ucQty, ucOpts)
+			if isUndercutScan then
+				bagScan.undercutChangedIDs = bagScan.undercutChangedIDs or {}
+				bagScan.undercutChangedIDs[itemID] = true
+				bagScan.pendingUndercutRecipeRefresh = true
+			end
+		end
+		return
+	end
 	if not readable(full) or full ~= true then
 		local p1Qty, p1Min = 0, nil
 		for i = 1, count do
@@ -3277,11 +3327,13 @@ local function recordCompletedSearch(value, commodity, itemID)
 			end
 		end
 		if p1Min and p1Min > 0 and p1Qty > 0 then
-			MarketScan.RecordLiveItemPrice(itemID, p1Min, p1Qty, { itemWide = false })
+			MarketScan.RecordLiveItemPrice(itemID, p1Min, p1Qty, { itemWide = false, deferInvalidate = false })
 			if ns.ConsoleEngine and ns.ConsoleEngine.RecordAHScan then
 				ns.ConsoleEngine.RecordAHScan("single", { itemID = itemID })
 			end
-			if app.scheduleRecipeRefresh then app.scheduleRecipeRefresh() end
+			if app.scheduleRecipeRefresh then
+				app.scheduleRecipeRefresh()
+			end
 		end
 		return
 	end
@@ -3294,11 +3346,28 @@ local function recordCompletedSearch(value, commodity, itemID)
 	end
 	table.sort(lots, function(a, b) return a.price / (commodity and 1 or a.n) < b.price / (commodity and 1 or b.n) end)
 	recordOrderBookLots(itemID, lots, not commodity, ns.DetectActiveEconomy(), true, marketMinPrice, marketQty,
-		commodity and { itemID = itemID } or value)
+		commodity and { itemID = itemID } or value, false)
 	if ns.ConsoleEngine and ns.ConsoleEngine.RecordAHScan then
 		ns.ConsoleEngine.RecordAHScan("single", { itemID = itemID })
 	end
-	if app.scheduleRecipeRefresh then app.scheduleRecipeRefresh() end
+	if app.scheduleRecipeRefresh then
+		app.scheduleRecipeRefresh()
+	end
+end
+
+function MarketScan.FlushUndercutRefresh()
+	local changedIDs = bagScan.undercutChangedIDs
+	local hadRefresh = bagScan.pendingUndercutRecipeRefresh
+	bagScan.undercutChangedIDs = nil
+	bagScan.pendingUndercutRecipeRefresh = false
+	if type(changedIDs) == "table" and next(changedIDs) ~= nil then
+		if ns.InvalidateItemPrices then ns.InvalidateItemPrices(changedIDs)
+		elseif ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		if app.invalidateRecipeStats then app.invalidateRecipeStats("items", changedIDs) end
+	end
+	if hadRefresh and app.scheduleRecipeRefresh then
+		app.scheduleRecipeRefresh()
+	end
 end
 
 local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marketQty, rawRows)
@@ -12878,6 +12947,11 @@ do
 			.. tostring(math.floor(safeNumber(k.battlePetSpeciesID) or 0))
 	end
 
+	OrderFlow.MakeSellItemKeys = makeSellItemKeys
+	OrderFlow.DoesSellItemMatchFromKey = doesSellItemMatchFromKey
+	OrderFlow.SellPriceSortSpec = sellPriceSortSpec
+	OrderFlow.SellItemKeySig = sellItemKeySig
+
 	local function resolveSellItemInfoSafe(itemID, link)
 		local ci = _G.C_Item
 		local getInfo = (ci and ci.GetItemInfo) or _G.GetItemInfo
@@ -15973,7 +16047,8 @@ do
 	end
 
 	function CartBuyer.OnCommodityPurchaseConfirmed(itemID, quantity)
-		if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then
+		local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+		if chOwner == "sniper" or chOwner == "ah_buy" then
 			return
 		end
 		local ah = orderFlow.stages.ah
@@ -15997,7 +16072,8 @@ do
 		if ah.directBuy and ah.directBuy.kind == "item" and aid and ah.directBuy.auctionID == aid then
 			return
 		end
-		if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then
+		local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+		if chOwner == "sniper" or chOwner == "ah_buy" then
 			return
 		end
 		if not orderFlow.active or #ah.items == 0 then return end
@@ -16232,6 +16308,8 @@ do
 			OrderFlow.OnAuctionHouseClosed()
 			return false
 		elseif event == "COMMODITY_PRICE_UPDATED" then
+			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+			if chOwner == "sniper" or chOwner == "ah_buy" then return false end
 			local d = ah.directBuy
 			if not (d and d.kind == "commodity" and (d.state == "quoting" or d.state == "awaiting_confirm")) then
 				return false
@@ -16296,13 +16374,16 @@ do
 			armDirectBuyWatchdog(serial, "awaiting_confirm", window, "Commodity quote expired before Confirm.", true)
 			return true
 		elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
+			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+			if chOwner == "sniper" or chOwner == "ah_buy" then return false end
 			if ah.directBuy and ah.directBuy.kind == "commodity" then
 				CartBuyer.CancelDirectBuy("Commodity price unavailable - retry.", true)
 				return true
 			end
 			return false
 		elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
-			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then
+			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+			if chOwner == "sniper" or chOwner == "ah_buy" then
 				return false
 			end
 			local d = ah.directBuy
@@ -16337,7 +16418,8 @@ do
 			completePurchasedItem(ah, matchedIdx, ext.quantity, ext.verifiedTotal)
 			return false
 		elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
-			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then
+			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+			if chOwner == "sniper" or chOwner == "ah_buy" then
 				return false
 			end
 			local aid = safeNumber(arg1)
@@ -16387,7 +16469,7 @@ do
 				return false
 			end
 			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
-			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" or chOwner == "sniper"
+			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" or chOwner == "ah_buy" or chOwner == "sniper"
 				or (bagScan.job and bagScan.job.sniperKind == "check") then
 				return false
 			end
@@ -16492,7 +16574,7 @@ do
 				return false
 			end
 			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
-			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" or chOwner == "sniper"
+			if chOwner == "ah_seller" or chOwner == "ah_sell" or chOwner == "ah_undercut" or chOwner == "ah_buy" or chOwner == "sniper"
 				or (bagScan.job and bagScan.job.sniperKind == "check") then
 				return false
 			end
@@ -16769,6 +16851,10 @@ do
 			end
 			return false
 		elseif event == "COMMODITY_PURCHASE_FAILED" then
+			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+			if chOwner == "sniper" or chOwner == "ah_buy" then
+				return false
+			end
 			if ah.directBuy and ah.directBuy.kind == "commodity" then
 				CartBuyer.CancelDirectBuy("AH purchase failed (listings moved). Retry.", false)
 			elseif orderFlow.active and ah.pendingExternal then
@@ -16897,6 +16983,7 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 		return false
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+		if MarketScan.FlushUndercutRefresh then MarketScan.FlushUndercutRefresh() end
 		if MarketScan.CancelQuickRefresh then MarketScan.CancelQuickRefresh() end
 		invalidatePendingSearch()
 		return false

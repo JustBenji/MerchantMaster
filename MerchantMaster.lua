@@ -3170,7 +3170,8 @@ function app.ensureCartBuyerBidHook()
 	if app._cartBuyerBidHooked then return true end
 	if C_AuctionHouse and type(C_AuctionHouse.PlaceBid) == "function" and hooksecurefunc then
 		hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID, bidAmount)
-			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "sniper" then return end
+			local chOwner = ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner()
+			if chOwner == "sniper" or chOwner == "ah_buy" then return end
 			if app.cartBuyer and app.cartBuyer.OnItemBidPlaced then
 				app.cartBuyer.OnItemBidPlaced(auctionID, bidAmount)
 			end
@@ -3970,6 +3971,12 @@ function app.refreshCurrencyUI()
 	app._shoppingSyncSig = nil
 	if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshUnifiedShoppingDisplay then app.refreshUnifiedShoppingDisplay() end
 	if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.Render then ns.AHSellTab.Render() end
+	if ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown() then
+		if ns.AHBuyTab.RefreshCurrency then ns.AHBuyTab.RefreshCurrency() elseif ns.AHBuyTab.Render then ns.AHBuyTab.Render() end
+	end
+	if ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown() then
+		if ns.AHCancelTab.RefreshCurrency then ns.AHCancelTab.RefreshCurrency() elseif ns.AHCancelTab.Render then ns.AHCancelTab.Render() end
+	end
 	if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then ns.DisenchantHelper.Invalidate() end
 	if ns.SniperUI and ns.SniperUI.Refresh then ns.SniperUI.Refresh("currency") end
 	if ns.DashboardBrief and ns.DashboardBrief.Invalidate then ns.DashboardBrief.Invalidate() end
@@ -15595,12 +15602,17 @@ do
 			if app.exitAHBuyingMode then app.exitAHBuyingMode(false) else cartBuyerModal:Hide() end
 			return
 		end
-		if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() then
+		local mmTabShown = (ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown())
+			or (ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown())
+			or (ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown())
+		if mmTabShown then
 			if _G.AuctionHouseFrame and _G.AuctionHouseFrame.SetDisplayMode
 				and _G.AuctionHouseFrameDisplayMode and _G.AuctionHouseFrameDisplayMode.Buy then
 				pcall(_G.AuctionHouseFrame.SetDisplayMode, _G.AuctionHouseFrame, _G.AuctionHouseFrameDisplayMode.Buy)
 			end
-			if ns.AHSellTab.HideTab then ns.AHSellTab.HideTab() end
+			if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.HideTab then ns.AHSellTab.HideTab() end
+			if ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown() and ns.AHBuyTab.HideTab then ns.AHBuyTab.HideTab() end
+			if ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown() and ns.AHCancelTab.HideTab then ns.AHCancelTab.HideTab() end
 		end
 		if app.enterOrderFlowMode then
 			app.enterOrderFlowMode("ah")
@@ -15611,10 +15623,49 @@ do
 	do
 		local hookedAHFrames = setmetatable({}, { __mode = "k" })
 
+		local function findRightmostMMTab(tab)
+			local candidates = {
+				(ns.AHCancelTab and ns.AHCancelTab.tabButton) or _G["LibAHFrame-1.0-MerchantMaster_Cancel"],
+				(ns.AHBuyTab and ns.AHBuyTab.tabButton) or _G["LibAHFrame-1.0-MerchantMaster_Buy"],
+				(ns.AHSellTab and ns.AHSellTab.tabButton) or _G["LibAHFrame-1.0-MerchantMaster_Sell"] or _G["LibAHFrame-1.0-MerchantMasterSell"],
+			}
+			local best, bestRight = nil, nil
+			local function consider(c, preferWhenUnmeasured)
+				if not (c and c ~= tab and not isSecretVal(c) and (not c.IsShown or c:IsShown())) then
+					return
+				end
+				local r = nil
+				if type(c.GetRight) == "function" then
+					local okR, rv = pcall(c.GetRight, c)
+					if okR and not isSecretVal(rv) and type(rv) == "number" then
+						r = rv
+					end
+				end
+				if r ~= nil then
+					if bestRight == nil or r > bestRight then
+						bestRight = r
+						best = c
+					end
+				elseif best == nil or (bestRight == nil and preferWhenUnmeasured) then
+					best = c
+				end
+			end
+			for i = 1, #candidates do
+				consider(candidates[i], false)
+			end
+			local lib = _G.LibStub and _G.LibStub("LibAHTab-1-0", true)
+			local libTabs = type(lib) == "table" and type(lib.internalState) == "table" and lib.internalState.Tabs
+			if type(libTabs) == "table" and not isSecretVal(libTabs) then
+				for i = 1, #libTabs do
+					consider(libTabs[i], true)
+				end
+			end
+			return best
+		end
+
 		local function applyAHMMTabAnchor(tab, ahf)
 			if not (tab and ahf and tab.ClearAllPoints and tab.SetPoint) then return end
-			local sellBtn = (ns.AHSellTab and ns.AHSellTab.tabButton) or _G["LibAHFrame-1.0-MerchantMasterSell"]
-			local refTab = (sellBtn and sellBtn ~= tab and not isSecretVal(sellBtn)) and sellBtn or nil
+			local refTab = findRightmostMMTab(tab)
 			if not refTab and type(ahf.Tabs) == "table" then
 				for i = #ahf.Tabs, 1, -1 do
 					local t = ahf.Tabs[i]
@@ -15648,9 +15699,9 @@ do
 						local okL, l = pcall(host.GetFrameLevel, host)
 						if okL and not isSecretVal(l) and type(l) == "number" then baseLvl = l end
 					end
-					local sellBtn = (ns.AHSellTab and ns.AHSellTab.tabButton) or _G["LibAHFrame-1.0-MerchantMasterSell"]
-					if sellBtn and type(sellBtn.GetFrameLevel) == "function" then
-						local okTL, tl = pcall(sellBtn.GetFrameLevel, sellBtn)
+					local refBtn = findRightmostMMTab(tab)
+					if refBtn and type(refBtn.GetFrameLevel) == "function" then
+						local okTL, tl = pcall(refBtn.GetFrameLevel, refBtn)
 						if okTL and not isSecretVal(tl) and type(tl) == "number" and tl > baseLvl then
 							baseLvl = tl
 						end
@@ -28821,9 +28872,10 @@ local writByQuestID
 for _, ev in ipairs({
 	"ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
 	"AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "QUEST_TURNED_IN",
-	"COMMODITY_PURCHASE_SUCCEEDED",
+	"COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
 	"COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE",
 	"AUCTION_HOUSE_PURCHASE_COMPLETED",
+	"OWNED_AUCTIONS_UPDATED", "AUCTION_CANCELED",
 	"AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE", "UI_ERROR_MESSAGE",
 	"AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
 	"AUCTION_HOUSE_BROWSE_FAILURE", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
@@ -30575,6 +30627,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.MarketScan.HookBuyFrame()
 			addAHSearchBarButton()
 			if ns.AHSellTab and ns.AHSellTab.EnsureAttached then ns.AHSellTab.EnsureAttached() end
+			if ns.AHBuyTab and ns.AHBuyTab.EnsureAttached then ns.AHBuyTab.EnsureAttached() end
+			if ns.AHCancelTab and ns.AHCancelTab.EnsureAttached then ns.AHCancelTab.EnsureAttached() end
 			if app.ensureAuctionHouseMMTab then app.ensureAuctionHouseMMTab() end
 			if app._ahBuyingMode and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() then
 				if panel and panel:IsShown() then panel:Hide() end
@@ -30623,6 +30677,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.MinimizedBar.Refresh()
 		end
 		if ns.AHSellTab and ns.AHSellTab.OnAuctionHouseClosed then ns.AHSellTab.OnAuctionHouseClosed() end
+		if ns.AHBuyTab and ns.AHBuyTab.OnAuctionHouseClosed then ns.AHBuyTab.OnAuctionHouseClosed() end
+		if ns.AHBuyEngine and ns.AHBuyEngine.OnAuctionHouseClosed then ns.AHBuyEngine.OnAuctionHouseClosed() end
+		if ns.AHCancelTab and ns.AHCancelTab.OnAuctionHouseClosed then ns.AHCancelTab.OnAuctionHouseClosed() end
+		if ns.AHCancelEngine and ns.AHCancelEngine.OnAuctionHouseClosed then ns.AHCancelEngine.OnAuctionHouseClosed() end
+		if ns.AHChrome and ns.AHChrome.ClearAllSpaceBindings then ns.AHChrome.ClearAllSpaceBindings() end
 		if app._ahBuyingMode and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() then
 			if app.dockCartBuyerModal then app.dockCartBuyerModal() end
 			if app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
@@ -30644,18 +30703,46 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if ns.AHSellTab and ns.AHSellTab.SyncSpaceBinding then ns.AHSellTab.SyncSpaceBinding(true) end
+		if ns.AHBuyTab and ns.AHBuyTab.SyncSpaceBinding then ns.AHBuyTab.SyncSpaceBinding(true) end
+		if ns.AHCancelTab and ns.AHCancelTab.SyncSpaceBinding then ns.AHCancelTab.SyncSpaceBinding(true) end
+		if ns.AHChrome and ns.AHChrome.ClearAllSpaceBindings then ns.AHChrome.ClearAllSpaceBindings(true) end
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if app.flushPendingCartBuyerCombatActions then app.flushPendingCartBuyerCombatActions() end
+		if ns.AHChrome and ns.AHChrome.IsSpacePendingSync and ns.AHChrome.IsSpacePendingSync() then
+			ns.AHChrome.SyncSpaceBinding()
+		end
 		if ns.AHSellTab and ns.AHSellTab.IsSpacePendingSync and ns.AHSellTab.IsSpacePendingSync() then
 			ns.AHSellTab.SyncSpaceBinding()
+		end
+		if ns.AHBuyTab and ns.AHBuyTab.IsSpacePendingSync and ns.AHBuyTab.IsSpacePendingSync() then
+			ns.AHBuyTab.SyncSpaceBinding()
+		end
+		if ns.AHCancelTab and ns.AHCancelTab.IsSpacePendingSync and ns.AHCancelTab.IsSpacePendingSync() then
+			ns.AHCancelTab.SyncSpaceBinding()
 		end
 	elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
 		app.bagsDirty = true
 		app.bagCountsDirty = true
+		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
+			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
+		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
+			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
+		end
 		scheduleRefresh("ah_buy")
+	elseif event == "COMMODITY_PURCHASE_FAILED" then
+		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
+			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
+		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
+			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
+		end
 	elseif event == "COMMODITY_PRICE_UPDATED" or event == "COMMODITY_PRICE_UNAVAILABLE" then
 		if ns.SniperEngine and ns.SniperEngine.HandleEvent then
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
+		end
+		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
+			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
+		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
+			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 	elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
 		app.bagsDirty = true
@@ -30663,7 +30750,18 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if ns.SniperEngine and ns.SniperEngine.HandleEvent then
 			ns.SniperEngine.HandleEvent(event, arg1, arg2)
 		end
+		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
+			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
+		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
+			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
+		end
 		scheduleRefresh("ah_buy")
+	elseif event == "OWNED_AUCTIONS_UPDATED" or event == "AUCTION_CANCELED" or event == "ITEM_KEY_ITEM_INFO_RECEIVED" then
+		if ns.AHCancelEngine and ns.AHCancelEngine.HandleEvent then
+			ns.AHCancelEngine.HandleEvent(event, arg1, arg2)
+		elseif ns.AHCancelTab and ns.AHCancelTab.HandleEvent then
+			ns.AHCancelTab.HandleEvent(event, arg1, arg2)
+		end
 	elseif event == "PLAYER_LEVEL_UP" then
 		if app.armoryProvider and app.armoryProvider.OnWearContextChanged then
 			app.armoryProvider.OnWearContextChanged("level")

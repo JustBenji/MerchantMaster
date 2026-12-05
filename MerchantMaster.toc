@@ -62,4 +62,9 @@ UI_DashboardBloomberg.lua
 RealmMarketModel.lua
 UI_RealmMarket.lua
 UI_MinimizedBar.lua
+UI_AHChrome.lua
 UI_AHSellTab.lua
+AHCancelEngine.lua
+UI_AHCancelTab.lua
+AHBuyEngine.lua
+UI_AHBuyTab.lua

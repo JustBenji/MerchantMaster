@@ -1,5 +1,5 @@
 return {
-	tocFiles = 53,
+	tocFiles = 58,
 	totalRecipes = 2212,
 	campRecipes = 314,
 	bisRecipes = 215,

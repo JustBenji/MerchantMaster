@@ -1,0 +1,1021 @@
+-- Offline Lua 5.1 Verification Suite for MM Buy (AHBuyEngine + UI_AHBuyTab)
+local testsDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
+local ns, createdFrames, hostEnv = dofile(testsDir .. "host_fixture.lua")
+local addonDir = hostEnv.addonDir
+
+local assertions = 0
+local function check(cond, msg)
+	assertions = assertions + 1
+	if not cond then
+		error("ASSERTION FAILED [" .. assertions .. "]: " .. tostring(msg), 2)
+	end
+end
+
+local function loadAddonFileIfMissing(field, relPath)
+	if ns[field] ~= nil then return end
+	local fn, err = loadfile(addonDir .. relPath)
+	check(fn ~= nil, "loadfile " .. relPath .. " failed: " .. tostring(err))
+	fn("MerchantMaster", ns)
+	check(ns[field] ~= nil, relPath .. " must export ns." .. field)
+end
+
+loadAddonFileIfMissing("AHChrome", "UI_AHChrome.lua")
+loadAddonFileIfMissing("AHBuyEngine", "AHBuyEngine.lua")
+loadAddonFileIfMissing("AHBuyTab", "UI_AHBuyTab.lua")
+
+local eng = ns.AHBuyEngine
+local tab = ns.AHBuyTab
+local ch = ns.AHChrome
+local of = ns.MarketScan and ns.MarketScan.OrderFlow
+local app = ns.app
+
+---------------------------------------------------------------------------------------------------
+-- 1. Lua 5.1 Bytecode Limit Inspector (<= 180/200 locals, <= 52/60 upvalues)
+---------------------------------------------------------------------------------------------------
+local function inspectLua51Bytecode(filePath)
+	local fn, err = loadfile(filePath)
+	check(fn ~= nil, "compile " .. filePath .. ": " .. tostring(err))
+	local dump = string.dump(fn)
+	check(dump:sub(1, 4) == "\27Lua" and dump:byte(5) == 0x51, "Lua 5.1 bytecode header for " .. filePath)
+	local intSize = dump:byte(8)
+	local sizeT = dump:byte(9)
+	local instSize = dump:byte(10)
+	local numSize = dump:byte(11)
+	local pos = 13
+
+	local function readU8()
+		local b = dump:byte(pos)
+		pos = pos + 1
+		return b
+	end
+	local function readInt(sz)
+		local v = 0
+		for i = 0, sz - 1 do
+			v = v + dump:byte(pos + i) * (256 ^ i)
+		end
+		pos = pos + sz
+		return v
+	end
+	local function skipStr()
+		local len = readInt(sizeT)
+		pos = pos + len
+	end
+
+	local maxLocals = 0
+	local maxUpvalues = 0
+	local maxStack = 0
+	local protoCount = 0
+
+	local function readProto()
+		protoCount = protoCount + 1
+		skipStr() -- source
+		readInt(intSize) -- linedefined
+		readInt(intSize) -- lastlinedefined
+		local nups = readU8()
+		local numparams = readU8()
+		local _isVararg = readU8()
+		local stackSize = readU8()
+		if nups > maxUpvalues then maxUpvalues = nups end
+		if stackSize > maxStack then maxStack = stackSize end
+
+		-- code
+		local codeN = readInt(intSize)
+		pos = pos + codeN * instSize
+		-- constants
+		local constN = readInt(intSize)
+		for _ = 1, constN do
+			local t = readU8()
+			if t == 1 then
+				pos = pos + 1
+			elseif t == 3 then
+				pos = pos + numSize
+			elseif t == 4 then
+				skipStr()
+			end
+		end
+		-- nested protos
+		local subN = readInt(intSize)
+		for _ = 1, subN do
+			readProto()
+		end
+		-- lineinfo
+		local lineN = readInt(intSize)
+		pos = pos + lineN * intSize
+		-- locvars (exact peak concurrent locals via startpc/endpc sweep)
+		local locN = readInt(intSize)
+		local events = {}
+		for _ = 1, locN do
+			skipStr()
+			local spc = readInt(intSize)
+			local epc = readInt(intSize)
+			events[#events + 1] = { pc = spc, d = 1 }
+			events[#events + 1] = { pc = epc + 1, d = -1 }
+		end
+		table.sort(events, function(a, b)
+			if a.pc ~= b.pc then return a.pc < b.pc end
+			return a.d < b.d
+		end)
+		local cur = numparams
+		if cur > maxLocals then maxLocals = cur end
+		for i = 1, #events do
+			cur = cur + events[i].d
+			if cur > maxLocals then maxLocals = cur end
+		end
+		-- upvalue names
+		local upNameN = readInt(intSize)
+		for _ = 1, upNameN do
+			skipStr()
+		end
+	end
+
+	readProto()
+	return {
+		protos = protoCount,
+		maxLocals = maxLocals,
+		maxUpvalues = maxUpvalues,
+		maxStack = maxStack,
+	}
+end
+
+local bcEngine = inspectLua51Bytecode(addonDir .. "AHBuyEngine.lua")
+local bcUI = inspectLua51Bytecode(addonDir .. "UI_AHBuyTab.lua")
+check(bcEngine.maxLocals <= 180, "AHBuyEngine maxLocals <= 180, got " .. bcEngine.maxLocals)
+check(bcEngine.maxUpvalues <= 52, "AHBuyEngine maxUpvalues <= 52, got " .. bcEngine.maxUpvalues)
+check(bcUI.maxLocals <= 180, "UI_AHBuyTab maxLocals <= 180, got " .. bcUI.maxLocals)
+check(bcUI.maxUpvalues <= 52, "UI_AHBuyTab maxUpvalues <= 52, got " .. bcUI.maxUpvalues)
+
+---------------------------------------------------------------------------------------------------
+-- 2. Test Harness Mocks (Modern AH, LibAHTab, Money, Time, Focus, Combat, Overrides)
+---------------------------------------------------------------------------------------------------
+local mockNow = 5000.0
+local mockMoney = 500000 -- 50g
+local mockQuoteRem = 60
+local mockInCombat = false
+local mockKeyFocus = nil
+local overrideLog = {}
+local activeOverrideBtn = nil
+local callLog = {}
+
+_G.GetTime = function() return mockNow end
+_G.GetMoney = function() return mockMoney end
+_G.InCombatLockdown = function() return mockInCombat end
+_G.GetCurrentKeyBoardFocus = function() return mockKeyFocus end
+_G.SetOverrideBindingClick = function(owner, prio, key, btnName, mouseBtn)
+	overrideLog[#overrideLog + 1] = { op = "set", key = key, btn = btnName }
+	activeOverrideBtn = btnName
+end
+_G.ClearOverrideBindings = function(owner)
+	overrideLog[#overrideLog + 1] = { op = "clear" }
+	activeOverrideBtn = nil
+end
+
+-- Build a full AuctionHouseFrame with Tabs + SetDisplayMode for LibAHTab attachment
+local ahf = hostEnv.makeWidget("Frame", "AuctionHouseFrame", _G.UIParent)
+ahf:SetSize(1080, 620)
+ahf.Tabs = {
+	hostEnv.makeWidget("Button", "AHTabBuy", ahf),
+	hostEnv.makeWidget("Button", "AHTabSell", ahf),
+	hostEnv.makeWidget("Button", "AHTabAuctions", ahf),
+}
+ahf.SetDisplayMode = function(self, mode) self._displayMode = mode end
+ahf.SetTitle = function(self, title) self._title = title end
+ahf.SearchBar = hostEnv.makeWidget("Frame", nil, ahf)
+ahf.SearchBar.FilterButton = hostEnv.makeWidget("Button", nil, ahf.SearchBar)
+ahf.SearchBar.SearchBox = hostEnv.makeWidget("EditBox", nil, ahf.SearchBar)
+_G.AuctionHouseFrame = ahf
+ahf:Show()
+
+local mockBrowsePages = {
+	[1] = {
+		{ itemKey = { itemID = 2447, itemLevel = 1, itemSuffix = 0 }, totalQuantity = 320, minPrice = 100 },
+		{ itemKey = { itemID = 19019, itemLevel = 60, itemSuffix = 0 }, totalQuantity = 2, minPrice = 25000 },
+	},
+	[2] = {
+		{ itemKey = { itemID = 2449, itemLevel = 1, itemSuffix = 0 }, totalQuantity = 140, minPrice = 220 },
+	},
+}
+local mockHasFullBrowse = false
+local mockKeyInfo = {
+	[2447] = { itemName = "Peacebloom", quality = 1, iconFileID = 134187, isCommodity = true },
+	[2449] = { itemName = "Earthroot", quality = 1, iconFileID = 134185, isCommodity = true },
+	[19019] = { itemName = "Thunderfury Blade", quality = 4, iconFileID = 135340, isCommodity = false },
+	[31001] = { itemName = "Vendor Vial", quality = 1, iconFileID = 132379, isCommodity = true },
+}
+local mockCommResults = {}
+local mockItemResults = {}
+local browseQueries = {}
+local searchQueries = {}
+local moreBrowseCalls = 0
+local startCommCalls = {}
+local confirmCommCalls = {}
+local cancelCommCalls = 0
+local placeBidCalls = {}
+
+_G.C_AuctionHouse = {
+	IsThrottledMessageSystemReady = function() return true end,
+	IsUsingLegacyAuctionClient = function() return false end,
+	MakeItemKey = function(id, ilvl, suf)
+		return { itemID = id, itemLevel = ilvl or 0, itemSuffix = suf or 0 }
+	end,
+	GetItemKeyInfo = function(k)
+		return k and mockKeyInfo[k.itemID] or nil
+	end,
+	GetItemCommodityStatus = function(id)
+		local ki = mockKeyInfo[id]
+		if ki and ki.isCommodity then return 2 end
+		return 1
+	end,
+	SendBrowseQuery = function(q)
+		browseQueries[#browseQueries + 1] = q
+	end,
+	GetBrowseResults = function()
+		return mockBrowsePages[1]
+	end,
+	HasFullBrowseResults = function()
+		return mockHasFullBrowse
+	end,
+	RequestMoreBrowseResults = function()
+		moreBrowseCalls = moreBrowseCalls + 1
+	end,
+	SendSearchQuery = function(key, sorts, separateOwner)
+		searchQueries[#searchQueries + 1] = { key = key, sorts = sorts, separateOwner = separateOwner }
+	end,
+	GetNumCommoditySearchResults = function(itemID)
+		return mockCommResults[itemID] and #mockCommResults[itemID] or 0
+	end,
+	GetCommoditySearchResultInfo = function(itemID, idx)
+		return mockCommResults[itemID] and mockCommResults[itemID][idx] or nil
+	end,
+	GetCommoditySearchResultsQuantity = function(itemID)
+		local sum = 0
+		for _, r in ipairs(mockCommResults[itemID] or {}) do sum = sum + (r.quantity or 0) end
+		return sum
+	end,
+	GetNumItemSearchResults = function(key)
+		local id = key and key.itemID
+		return (id and mockItemResults[id]) and #mockItemResults[id] or 0
+	end,
+	GetItemSearchResultInfo = function(key, idx)
+		local id = key and key.itemID
+		return (id and mockItemResults[id]) and mockItemResults[id][idx] or nil
+	end,
+	StartCommoditiesPurchase = function(itemID, qty)
+		startCommCalls[#startCommCalls + 1] = { itemID = itemID, qty = qty }
+		callLog[#callLog + 1] = "StartCommoditiesPurchase:" .. tostring(itemID) .. ":" .. tostring(qty)
+	end,
+	ConfirmCommoditiesPurchase = function(itemID, qty)
+		confirmCommCalls[#confirmCommCalls + 1] = { itemID = itemID, qty = qty }
+		callLog[#callLog + 1] = "ConfirmCommoditiesPurchase:" .. tostring(itemID) .. ":" .. tostring(qty)
+		-- Simulate CartBuyer's secure hook running synchronously on ConfirmCommoditiesPurchase
+		if app.cartBuyer and app.cartBuyer.OnCommodityPurchaseConfirmed then
+			app.cartBuyer.OnCommodityPurchaseConfirmed(itemID, qty)
+		end
+	end,
+	CancelCommoditiesPurchase = function()
+		cancelCommCalls = cancelCommCalls + 1
+		callLog[#callLog + 1] = "CancelCommoditiesPurchase"
+	end,
+	GetQuoteDurationRemaining = function()
+		return mockQuoteRem
+	end,
+	PlaceBid = function(auctionID, amount)
+		placeBidCalls[#placeBidCalls + 1] = { auctionID = auctionID, amount = amount }
+		callLog[#callLog + 1] = "PlaceBid:" .. tostring(auctionID) .. ":" .. tostring(amount)
+		-- Simulate CartBuyer's secure hook running synchronously on PlaceBid
+		if app.cartBuyer and app.cartBuyer.OnItemBidPlaced then
+			app.cartBuyer.OnItemBidPlaced(auctionID, amount)
+		end
+	end,
+}
+
+-- Wrap Analytics.Capture.CacheAuctionInfo to assert seeding order before PlaceBid
+local capSeedCalls = {}
+local origCacheAuctionInfo = ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.CacheAuctionInfo
+if ns.Analytics and ns.Analytics.Capture then
+	ns.Analytics.Capture.CacheAuctionInfo = function(info, fallbackKey)
+		capSeedCalls[#capSeedCalls + 1] = { auctionID = info and info.auctionID, itemKey = fallbackKey }
+		callLog[#callLog + 1] = "CacheAuctionInfo:" .. tostring(info and info.auctionID)
+		if origCacheAuctionInfo then
+			return origCacheAuctionInfo(info, fallbackKey)
+		end
+		return true
+	end
+end
+
+-- Seed synthetic snapshots & 7d trend so Pricing + Sparkline are deterministic
+hostEnv.loadSyntheticSnapshots({
+	items = {
+		[2447] = { minBuyout = 100, marketValue = 120, historical = 115, qty = 320, dailySold = 45.5 },
+		[19019] = { minBuyout = 25000, marketValue = 30000, historical = 28000, qty = 2, dailySold = 1.2 },
+		[31001] = { minBuyout = 500, marketValue = 500, historical = 500, qty = 80, dailySold = 10.0 },
+	},
+})
+
+-- Seed alt character for Own-Alt detection (AHChrome.BuildOwnAltSet)
+_G.MerchantMasterDB = _G.MerchantMasterDB or {}
+_G.MerchantMasterDB.chars = _G.MerchantMasterDB.chars or {}
+_G.MerchantMasterDB.chars["Normal-Horde-BankAlt"] = { name = "BankAlt", bags = { ["Peacebloom"] = 12 } }
+_G.MerchantMasterDB.includeAlts = true
+
+---------------------------------------------------------------------------------------------------
+-- 3. Tab Attachment, LibAHTab Registration & Order
+---------------------------------------------------------------------------------------------------
+if ns.AHSellTab and ns.AHSellTab.EnsureAttached then
+	ns.AHSellTab.EnsureAttached()
+end
+check(tab.EnsureAttached() == true, "AHBuyTab.EnsureAttached succeeds")
+check(tab.frame ~= nil and tab.frame:GetName() == "MerchantMasterAHBuyTabFrame", "AHBuyTab.frame created")
+check(tab.tabButton ~= nil and tab.tabButton:GetName() == "LibAHFrame-1.0-MerchantMaster_Buy", "AHBuyTab.tabButton registered via LibAHTab")
+check(tab.SelectTab() == true and tab.IsShown() == true, "AHBuyTab.SelectTab shows tab")
+
+---------------------------------------------------------------------------------------------------
+-- 4. AHChannel("ah_buy") Preemption & Isolation vs CartBuyer / orderFlow.stages.ah
+---------------------------------------------------------------------------------------------------
+-- Pretend market_scan holds channel -> ah_buy must preempt it cleanly
+ns.AHChannel.Reset()
+local okMs = ns.AHChannel.TryAcquire("market_scan", "browse")
+check(okMs == true and ns.AHChannel.GetOwner() == "market_scan", "market_scan initially owns AHChannel")
+
+-- Load an active Shopping Cart item into orderFlow.stages.ah so we verify ZERO mutation/interference!
+of.LoadFromShoppingRows({
+	{ name = "Peacebloom", itemID = 2447, qty = 10, ahUnitPrice = 100 },
+	{ name = "Thunderfury Blade", itemID = 19019, qty = 1, ahUnitPrice = 25000 },
+}, { title = "Test Cart" })
+local ofSt = of.GetState()
+ofSt.active = true
+ofSt.activeStage = "ah"
+check(#ofSt.stages.ah.items == 2 and ofSt.stages.ah.items[1].remaining == 10, "Cart seeded with 10 Peacebloom + 1 Thunderfury")
+
+-- Browse search preempts market_scan and acquires ah_buy
+local okBrowse = eng.SearchBrowse("Peace")
+check(okBrowse == true, "SearchBrowse succeeds")
+check(ns.AHChannel.GetOwner() == "ah_buy", "AHChannel acquired as ah_buy (preempted market_scan)")
+check(#browseQueries == 1 and browseQueries[1].searchString == "Peace", "SendBrowseQuery received search string")
+
+-- AUCTION_HOUSE_BROWSE_RESULTS_UPDATED populates page 1 and detects HasMoreBrowseResults
+eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+check(ns.AHChannel.GetOwner() == nil, "AHChannel released cleanly after browse idle")
+local srcSearch = eng.GetSourceItems("search")
+check(#srcSearch == 2 and srcSearch[1].itemID == 2447, "Browse page 1 ingested 2 items")
+check(eng.HasMoreBrowseResults() == true, "HasMoreBrowseResults true while HasFullBrowseResults() == false")
+
+-- Pagination: RequestMoreBrowseResults + AUCTION_HOUSE_BROWSE_RESULTS_ADDED
+check(eng.LoadMoreBrowseResults() == true and moreBrowseCalls == 1, "LoadMoreBrowseResults invokes RequestMoreBrowseResults")
+mockHasFullBrowse = true
+eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", mockBrowsePages[2])
+srcSearch = eng.GetSourceItems("search")
+check(#srcSearch == 3 and srcSearch[3].itemID == 2449, "Browse page 2 appended Earthroot")
+check(eng.HasMoreBrowseResults() == false, "HasMoreBrowseResults false after full browse")
+
+-- ITEM_KEY_ITEM_INFO_RECEIVED updates cached name/quality on browse row
+mockKeyInfo[2449] = { itemName = "Earthroot Deluxe", quality = 2, iconFileID = 134185, isCommodity = true }
+check(eng.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 2449) == true, "ITEM_KEY_ITEM_INFO_RECEIVED handled")
+check(srcSearch[3].name == "Earthroot Deluxe" and srcSearch[3].quality == 2, "Browse row updated from ITEM_KEY_ITEM_INFO_RECEIVED")
+
+-- Cart read-only source, Watchlist source, Recent cap 25
+local cartSrc = eng.GetSourceItems("cart")
+check(#cartSrc == 2 and cartSrc[1].itemID == 2447 and cartSrc[1].remaining == 10, "Cart source reads Shopping Cart read-only")
+if ns.Watchlist and ns.Watchlist.Add then
+	ns.Watchlist.Add({ kind = "item", itemID = 2447, name = "Peacebloom" })
+	local wlSrc = eng.GetSourceItems("watchlist")
+	check(#wlSrc >= 1, "Watchlist source pulls from ns.Watchlist")
+end
+for rid = 90001, 90030 do
+	eng.SelectItem(rid, { noQuery = true })
+end
+local recentSrc = eng.GetSourceItems("recent")
+check(#recentSrc == 25, "Recent list capped at 25 (got " .. #recentSrc .. ")")
+check(recentSrc[1].itemID == 90030 and recentSrc[25].itemID == 90006, "Recent list keeps newest 25 in order")
+check(#_G.MerchantMasterDB.ahBuy.recent == 25, "Recent list persisted under MerchantMasterDB.ahBuy.recent")
+
+---------------------------------------------------------------------------------------------------
+-- 5. Commodity 2-Step Buying: Forever 1c Math, Cumulative Row Select, >=50% Spike, Drift, Expiry
+---------------------------------------------------------------------------------------------------
+local genBefore = eng.GetState().queryGen
+check(eng.SelectItem(cartSrc[1]) == true, "SelectItem from cart source succeeds")
+check(eng.GetState().queryGen == genBefore + 1, "queryGen incremented monotonically")
+check(searchQueries[#searchQueries].sorts[1].sortOrder == 0, "Commodity search uses Price sortOrder (0)")
+
+-- Stale response for wrong itemID must be ignored
+mockCommResults[9999] = { { unitPrice = 50, quantity = 10 } }
+check(eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 9999) == false, "Stale commodity result for wrong itemID rejected")
+
+-- Live commodity tiers for Peacebloom (2447):
+-- Tier 1: 101c x 5 (3 owned by player -> only 2 buyable!)
+-- Tier 2: 102c x 3 (0 owned -> 3 buyable; cumBuyable = 5)
+-- Tier 3: 160c x 10 (0 owned -> 10 buyable; cumBuyable = 15; 160/101 = 1.584 >= 1.5 -> >=50% spread!)
+mockCommResults[2447] = {
+	{ unitPrice = 101, quantity = 5, numOwnerItems = 3, containsOwnerItem = true },
+	{ unitPrice = 102, quantity = 3, numOwnerItems = 0, containsOwnerItem = false },
+	{ unitPrice = 160, quantity = 10, numOwnerItems = 0, containsOwnerItem = false },
+}
+check(eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447) == true, "Commodity results ingested for 2447")
+local st = eng.GetState()
+check(#st.commodityListings == 3 and st.totalBuyableQty == 15, "Total buyable qty excludes 3 numOwnerItems (5-3+3+10=15)")
+
+-- Clicking tier 2 sets cumulative buyable qty = 2 + 3 = 5 (excluding player's 3!)
+check(eng.SelectCommodityTier(2) == true, "SelectCommodityTier(2) succeeds")
+check(st.selectedQty == 5, "Tier 2 cumulative buyable qty = 5 (excluding numOwnerItems)")
+
+-- WoW Forever 1c precision: qty=3 -> 2@101c + 1@102c = 304c -> ceil(304/3) = 102c (NOT 200c!)
+eng.SetQuantity(3)
+local cost3 = eng.GetCommodityCost()
+check(cost3.totalPrice == 304 and cost3.unitPrice == 102, "Forever 1c precision: 304c / 3 = ceil 102c (got " .. cost3.unitPrice .. ")")
+check(cost3.hasWideSpread == false, "101c..102c spread is <50%")
+
+-- Quick-qty pills: 1, 5, 20 (clamped to 15), Stack (20->15), All Cheap (tiers <= 120c -> 5)
+check(eng.SetQuickQuantity("1") == 1, "Quick pill 1 -> 1")
+check(eng.SetQuickQuantity("5") == 5, "Quick pill 5 -> 5")
+check(eng.SetQuickQuantity("20") == 15, "Quick pill 20 clamped to totalBuyable 15")
+check(eng.SetQuickQuantity("stack") == 15, "Quick pill Stack clamped to 15")
+check(eng.SetQuickQuantity("all_cheap") == 5, "Quick pill All Cheap selects tiers 1+2 = 5")
+
+-- Clicking tier 3 selects qty=15 spanning 101c..160c (58.4% spread >= 50%)
+eng.SelectCommodityTier(3)
+check(st.selectedQty == 15, "Tier 3 selects cumulative buyable qty 15")
+local cost15 = eng.GetCommodityCost()
+check(cost15.hasWideSpread == true, "101c -> 160c triggers >= 50% wide spread guard")
+
+-- Step 1 click 1: morphs Buy button to inline spike confirmation WITHOUT calling StartCommoditiesPurchase
+local scBefore = #startCommCalls
+local ok1, err1 = eng.ExecutePrimaryAction()
+check(ok1 == false and err1 == "confirm_spike", "First click on >=50% spread arms inline confirmation")
+check(#startCommCalls == scBefore, "StartCommoditiesPurchase NOT called before spike confirmation")
+local paSpike = eng.GetPrimaryAction()
+check(paSpike.style == "warning" and paSpike.label:find("Spike", 1, true) ~= nil, "Buy button morphed to Spike Confirm?")
+
+-- Step 1 click 2: confirms spike and calls StartCommoditiesPurchase(2447, 15)
+local ok2 = eng.ExecutePrimaryAction()
+check(ok2 == true and #startCommCalls == scBefore + 1, "Second click calls StartCommoditiesPurchase")
+check(startCommCalls[#startCommCalls].itemID == 2447 and startCommCalls[#startCommCalls].qty == 15, "StartCommoditiesPurchase args exact")
+check(ns.AHChannel.GetOwner() == "ah_buy", "AHChannel held as ah_buy while quoting")
+
+-- Editing qty mid-quote automatically calls CancelCommoditiesPurchase()
+local canBefore = cancelCommCalls
+eng.SetQuantity(4)
+check(cancelCommCalls == canBefore + 1 and st.quote == nil, "Qty edit automatically calls CancelCommoditiesPurchase()")
+
+-- Re-quote qty=4 (cost = 2*101 + 2*102 = 406c, expected unit = ceil(406/4) = 102c)
+check(eng.ExecutePrimaryAction() == true, "StartCommoditiesPurchase for qty=4")
+
+-- COMMODITY_PRICE_UPDATED with upward drift (102c -> 125c) -> inline Price Jump! Confirm? morph
+eng.HandleEvent("COMMODITY_PRICE_UPDATED", 125, 500)
+local paJump = eng.GetPrimaryAction()
+check(st.quote and st.quote.state == "price_jump", "Quote drift moves state to price_jump")
+check(paJump.label == "Price Jump! Confirm?" and paJump.style == "warning", "Button morphs to Price Jump! Confirm?")
+
+-- Quote expiry check right before ConfirmCommoditiesPurchase
+mockQuoteRem = 0
+canBefore = cancelCommCalls
+local confBefore = #confirmCommCalls
+local okExp, errExp = eng.ExecutePrimaryAction()
+check(okExp == false and errExp == "quote_expired", "Expired quote (GetQuoteDurationRemaining <= 0) blocks Confirm")
+check(#confirmCommCalls == confBefore and cancelCommCalls == canBefore + 1, "Expired quote cancels cleanly without confirming")
+
+-- COMMODITY_PRICE_UNAVAILABLE cancels cleanly
+mockQuoteRem = 60
+check(eng.ExecutePrimaryAction() == true, "Re-quote qty=4")
+canBefore = cancelCommCalls
+eng.HandleEvent("COMMODITY_PRICE_UNAVAILABLE")
+check(cancelCommCalls == canBefore + 1 and st.quote == nil, "COMMODITY_PRICE_UNAVAILABLE cancels quote")
+
+-- Full clean 2-step purchase + CartBuyer non-interference check!
+check(eng.ExecutePrimaryAction() == true, "Start clean quote for qty=4")
+eng.HandleEvent("COMMODITY_PRICE_UPDATED", 102, 406)
+local paReady = eng.GetPrimaryAction()
+check(paReady.label == "Confirm Buy [Space]" and paReady.style == "confirm", "Clean quote arms Confirm Buy [Space]")
+confBefore = #confirmCommCalls
+check(eng.ExecutePrimaryAction() == true and #confirmCommCalls == confBefore + 1, "Step 2 fires ConfirmCommoditiesPurchase")
+-- Dispatch through BOTH MarketScan AND AHBuyEngine (exact live WoW path)
+ns.MarketScan.HandleEvent("COMMODITY_PURCHASE_SUCCEEDED")
+eng.HandleEvent("COMMODITY_PURCHASE_SUCCEEDED")
+check(ofSt.stages.ah.items[1].remaining == 10 and ofSt.stages.ah.items[1].bought == 0,
+	"CRITICAL: MM Buy ConfirmCommoditiesPurchase did NOT decrement Shopping Cart remaining (still 10)")
+
+-- CancelCommoditiesPurchase cleanup on HideTab() and AUCTION_HOUSE_CLOSED
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+eng.SetQuantity(2)
+check(eng.ExecutePrimaryAction() == true, "Start quote before HideTab")
+canBefore = cancelCommCalls
+tab.HideTab()
+check(cancelCommCalls == canBefore + 1 and st.quote == nil, "HideTab cancels active commodity quote")
+check(ns.AHChannel.GetOwner() == nil, "HideTab releases AHChannel(ah_buy)")
+
+tab.SelectTab()
+eng.SetQuantity(2)
+check(eng.ExecutePrimaryAction() == true, "Start quote before AUCTION_HOUSE_CLOSED")
+canBefore = cancelCommCalls
+tab.OnAuctionHouseClosed()
+check(cancelCommCalls == canBefore + 1 and st.quote == nil, "AUCTION_HOUSE_CLOSED cancels active commodity quote")
+check(ns.AHChannel.GetOwner() == nil, "AUCTION_HOUSE_CLOSED releases AHChannel(ah_buy)")
+
+---------------------------------------------------------------------------------------------------
+-- 6. Non-Commodity Gear/Item Buying: Self-Block, Own-Alt 4s Morph, CacheAuctionInfo Before PlaceBid
+---------------------------------------------------------------------------------------------------
+tab.SelectTab()
+check(eng.SelectItem(cartSrc[2]) == true, "Select non-commodity Thunderfury (19019)")
+check(searchQueries[#searchQueries].sorts[1].sortOrder == 1, "Non-commodity search uses Buyout sortOrder (1)")
+
+local tfKey = { itemID = 19019, itemLevel = 60, itemSuffix = 0 }
+mockItemResults[19019] = {
+	{ auctionID = 7001, itemKey = tfKey, itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade of the Bear]|h|r", buyoutAmount = 20000, bidAmount = 15000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+	{ auctionID = 7002, itemKey = tfKey, itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade of the Monkey]|h|r", buyoutAmount = 22000, bidAmount = 18000, quantity = 1, containsOwnerItem = false, owners = { "BankAlt" }, totalNumberOfOwners = 1 },
+	{ auctionID = 7003, itemKey = tfKey, itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade of the Tiger]|h|r", buyoutAmount = 25000, bidAmount = 20000, quantity = 1, containsOwnerItem = false, owners = { "OtherSeller" }, totalNumberOfOwners = 1 },
+}
+check(eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", tfKey) == true, "Item search results ingested for 19019")
+check(#st.itemListings == 3, "3 gear auctions loaded")
+check(st.itemListings[1].auctionID == 7001 and st.itemListings[1].containsOwnerItem == true, "Listing 1 flagged as own auction")
+check(st.itemListings[2].auctionID == 7002 and st.itemListings[2].ownAltName == "BankAlt", "Listing 2 detected as own-alt BankAlt via AHChrome")
+check(st.itemListings[3].suffix == "of the Tiger" and st.itemListings[3].itemLevel == 60, "Random suffix and ilvl parsed")
+
+-- Self-purchase strictly blocked
+eng.SelectItemAuction(7001)
+local bidBefore = #placeBidCalls
+local okSelf, errSelf = eng.ExecutePrimaryAction()
+check(okSelf == false and (errSelf == "own_auction" or errSelf == "disabled"), "Self-purchase blocked on own auction")
+local okDirectSelf, errDirectSelf = eng.BuyItemAuction(7001)
+check(okDirectSelf == false and errDirectSelf == "own_auction" and #placeBidCalls == bidBefore, "Direct BuyItemAuction blocks self-purchase")
+
+-- Own-alt 4s inline confirmation morph
+eng.SelectItemAuction(7002)
+local okAlt1, errAlt1 = eng.ExecutePrimaryAction()
+check(okAlt1 == false and errAlt1 == "confirm_own_alt" and #placeBidCalls == bidBefore, "Own-alt click 1 arms 4s confirm without PlaceBid")
+check(eng.GetPrimaryAction().label == "Own Alt! Confirm?", "Button morphs to Own Alt! Confirm?")
+
+-- Advance clock by 5s -> confirmation expired, re-arms instead of buying
+mockNow = mockNow + 5.0
+local okAltExp, errAltExp = eng.ExecutePrimaryAction()
+check(okAltExp == false and errAltExp == "confirm_own_alt" and #placeBidCalls == bidBefore, "Expired own-alt confirm (>4s) does NOT PlaceBid")
+
+-- Second click within 4s (at +1.5s) -> seeds Capture.CacheAuctionInfo BEFORE PlaceBid!
+mockNow = mockNow + 1.5
+callLog = {}
+local okAlt2 = eng.ExecutePrimaryAction()
+check(okAlt2 == true and #placeBidCalls == bidBefore + 1, "Second own-alt click within 4s fires PlaceBid")
+check(placeBidCalls[#placeBidCalls].auctionID == 7002 and placeBidCalls[#placeBidCalls].amount == 22000, "PlaceBid args match 7002 @ 22000")
+check(callLog[1] == "CacheAuctionInfo:7002" and callLog[2] == "PlaceBid:7002:22000",
+	"Capture.CacheAuctionInfo seeded strictly BEFORE PlaceBid (got " .. tostring(callLog[1]) .. ", " .. tostring(callLog[2]) .. ")")
+
+-- AUCTION_HOUSE_PURCHASE_COMPLETED removes bought auction & does NOT decrement Shopping Cart!
+ns.MarketScan.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 7002)
+eng.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 7002)
+check(#st.itemListings == 2, "Purchased gear auction 7002 removed from live list")
+check(ofSt.stages.ah.items[2].remaining == 1 and ofSt.stages.ah.items[2].bought == 0,
+	"CRITICAL: MM Buy PlaceBid did NOT decrement Shopping Cart Thunderfury remaining (still 1)")
+
+-- UI_ERROR_MESSAGE cleans up pending item buy and removes stale auction
+eng.SelectItemAuction(7003)
+check(eng.ExecutePrimaryAction() == true, "Start buyout for 7003")
+eng.HandleEvent("UI_ERROR_MESSAGE", 1, "That auction is no longer available.")
+check(st.pendingItemBuy == nil and #st.itemListings == 1, "UI_ERROR_MESSAGE clears pending buy and prunes stale auction")
+check(ns.AHChannel.GetOwner() == nil, "AHChannel released after UI_ERROR_MESSAGE")
+
+---------------------------------------------------------------------------------------------------
+-- 7. Vendor Cheaper! Notice & Zone 1 Pill
+---------------------------------------------------------------------------------------------------
+local origVendorChoice = ns.GetVendorVsAHChoice
+ns.GetVendorVsAHChoice = function(id, opts)
+	if id == 31001 then
+		return { isVendorItem = true, vendorUnit = 150, discountLabel = "Honored" }
+	end
+	return origVendorChoice and origVendorChoice(id, opts) or nil
+end
+eng.SelectItem(31001)
+mockCommResults[31001] = { { unitPrice = 500, quantity = 40, numOwnerItems = 0, containsOwnerItem = false } }
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 31001)
+tab.Render()
+check(st.vendorAlert ~= nil and st.vendorAlert.isCheaper == true and st.vendorAlert.overpayCopper == 350, "Vendor Cheaper alert computed")
+check(type(st.notice) == "string" and st.notice:find("VENDOR CHEAPER!", 1, true) ~= nil, "VENDOR CHEAPER! notice populated")
+check(tab.vendorPill:IsShown() == true, "Zone 1 Vendor Cheaper! pill shown")
+ns.GetVendorVsAHChoice = origVendorChoice
+
+---------------------------------------------------------------------------------------------------
+-- 8. SPACE Override Binding: EditBox Focus Suspension & Combat Lockdown Deferral
+---------------------------------------------------------------------------------------------------
+mockInCombat = false
+mockKeyFocus = nil
+ch.ClearAllSpaceBindings()
+activeOverrideBtn = nil
+tab.SyncSpaceBinding()
+check(activeOverrideBtn == "MerchantMasterBuyPrimaryBtn", "SPACE bound to MerchantMasterBuyPrimaryBtn when ready")
+
+-- Focusing searchBox suspends SPACE binding
+mockKeyFocus = tab.searchBox
+if tab.searchBox:GetScript("OnEditFocusGained") then
+	tab.searchBox:GetScript("OnEditFocusGained")(tab.searchBox)
+end
+check(activeOverrideBtn == nil, "SPACE suspended when searchBox has keyboard focus")
+
+-- Focusing qtyBox also keeps SPACE suspended
+mockKeyFocus = tab.qtyBox
+if tab.qtyBox:GetScript("OnEditFocusGained") then
+	tab.qtyBox:GetScript("OnEditFocusGained")(tab.qtyBox)
+end
+check(activeOverrideBtn == nil, "SPACE suspended when qtyBox has keyboard focus")
+
+-- Blurring restores SPACE binding
+mockKeyFocus = nil
+if tab.qtyBox:GetScript("OnEditFocusLost") then
+	tab.qtyBox:GetScript("OnEditFocusLost")(tab.qtyBox)
+end
+check(activeOverrideBtn == "MerchantMasterBuyPrimaryBtn", "SPACE restored when EditBox loses focus")
+
+-- Combat lockdown defers SPACE binding mutations
+mockInCombat = true
+local ovBefore = #overrideLog
+tab.SyncSpaceBinding(true)
+check(#overrideLog == ovBefore, "Zero SetOverrideBindingClick/ClearOverrideBindings calls during InCombatLockdown")
+check(tab.IsSpacePendingSync() == true, "IsSpacePendingSync() == true while deferred in combat")
+
+mockInCombat = false
+tab.SyncSpaceBinding()
+check(tab.IsSpacePendingSync() == false, "Pending sync flushed cleanly after leaving combat")
+
+-- SearchItem(itemID) & SearchItem(name) entrypoints
+local sqBefore = #searchQueries
+check(tab.SearchItem(2447) == true and #searchQueries == sqBefore + 1, "AHBuyTab.SearchItem(itemID) triggers live item search")
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+local bqBefore = #browseQueries
+check(tab.SearchItem("Peacebloom") == true and #browseQueries == bqBefore + 1, "AHBuyTab.SearchItem(name) triggers live browse query")
+eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+
+-- Open in MM Sell quick jump
+if ns.AHSellTab and ns.AHSellTab.SelectTab then
+	tab.openSellBtn:Click()
+	check(ns.AHSellTab.IsShown() == true, "Open in MM Sell quick jump switches to MM Sell")
+	tab.SelectTab()
+	check(tab.IsShown() == true, "Return to MM Buy after quick jump")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 9. Pooled Zero-Alloc Redraws & _lastRenderVer Dirty Skip (Dark & Light Themes)
+---------------------------------------------------------------------------------------------------
+check(#tab.listingRows <= 14 and #tab.sourceRows <= 14 and #tab.cartRows <= 14 and #tab.historyRows <= 14,
+	"All pooled row tables stay <= 14 widgets")
+
+-- Warm one render pass
+tab.Render()
+local framesBefore = #createdFrames
+
+-- Instrument row 1 c1:SetText to prove _lastRenderVer skips redundant work on identical redraw
+local row1 = tab.listingRows[1]
+local setTextCount = 0
+local origSetText = row1.c1.SetText
+row1.c1.SetText = function(self, txt)
+	setTextCount = setTextCount + 1
+	return origSetText(self, txt)
+end
+tab.Render()
+tab.Render()
+tab.Render()
+check(setTextCount == 0, "Identical state redraw skips row SetText via _lastRenderVer (got " .. setTextCount .. ")")
+row1.c1.SetText = origSetText
+
+-- Stress 50 renders across Dark/Light themes, all 3 sub-tabs, and all 4 left sources -> 0 new frame allocations!
+local modes = { "dark", "light" }
+local subTabs = { "listings", "cart", "history" }
+local sources = { "search", "cart", "watchlist", "recent" }
+for iter = 1, 50 do
+	if ns.Theme and ns.Theme.SetMode then
+		ns.Theme.SetMode(modes[(iter % 2) + 1])
+	end
+	eng.SetSource(sources[(iter % 4) + 1])
+	tab.SetSubTab(subTabs[(iter % 3) + 1])
+	tab.Render()
+end
+check(#createdFrames == framesBefore, "Zero runtime frame allocations across 50 redraws (delta=" .. (#createdFrames - framesBefore) .. ")")
+
+-- Clean teardown
+tab.OnAuctionHouseClosed()
+check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown")
+
+---------------------------------------------------------------------------------------------------
+-- 10. Wave 4 Review Fix Regressions (#1447 P1 #1-#4 & P2 #1-#4)
+---------------------------------------------------------------------------------------------------
+tab.SelectTab()
+
+-- P1 #1: AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED clears stuck S.quote (quoting/confirming) & pendingItemBuy + releases channel
+mockCommResults[2447] = {
+	{ unitPrice = 101, quantity = 10, numOwnerItems = 0, containsOwnerItem = false },
+}
+eng.SelectItem(cartSrc[1])
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+eng.SetQuantity(2)
+check(eng.ExecutePrimaryAction() == true and st.quote ~= nil and st.quote.state == "quoting", "P1#1: Commodity quote started (quoting)")
+canBefore = cancelCommCalls
+check(eng.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") == true, "P1#1: THROTTLED_MESSAGE_DROPPED handled during quoting")
+check(st.quote == nil and cancelCommCalls == canBefore + 1 and ns.AHChannel.GetOwner() == nil,
+	"P1#1: THROTTLED_MESSAGE_DROPPED cleared quoting state, cancelled quote, and released AHChannel")
+
+-- Also test during confirming state
+check(eng.ExecutePrimaryAction() == true, "P1#1: Start second quote")
+eng.HandleEvent("COMMODITY_PRICE_UPDATED", 101, 202)
+check(eng.ExecutePrimaryAction() == true and st.quote and st.quote.state == "confirming", "P1#1: Entered confirming state")
+canBefore = cancelCommCalls
+check(eng.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") == true, "P1#1: THROTTLED_MESSAGE_DROPPED handled during confirming")
+check(st.quote == nil and cancelCommCalls == canBefore + 1 and ns.AHChannel.GetOwner() == nil,
+	"P1#1: THROTTLED_MESSAGE_DROPPED cleared confirming state and released AHChannel")
+
+-- Also test during pendingItemBuy
+eng.SelectItem(cartSrc[2])
+mockItemResults[19019] = {
+	{ auctionID = 7101, itemKey = tfKey, itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r", buyoutAmount = 25000, bidAmount = 20000, quantity = 1, containsOwnerItem = false, owners = { "Seller1" }, totalNumberOfOwners = 1 },
+	{ auctionID = 7102, itemKey = tfKey, itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r", buyoutAmount = 26000, bidAmount = 21000, quantity = 1, containsOwnerItem = false, owners = { "Seller2" }, totalNumberOfOwners = 1 },
+}
+eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", tfKey)
+eng.SelectItemAuction(7101)
+check(eng.ExecutePrimaryAction() == true and st.pendingItemBuy ~= nil, "P1#1: Item buyout in flight")
+check(eng.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") == true, "P1#1: THROTTLED_MESSAGE_DROPPED handled during pendingItemBuy")
+check(st.pendingItemBuy == nil and ns.AHChannel.GetOwner() == nil,
+	"P1#1: THROTTLED_MESSAGE_DROPPED cleared pendingItemBuy and released AHChannel")
+
+-- P1 #2: Unrelated UI_ERROR_MESSAGE ("Out of range.") does NOT abort quote or pendingItemBuy or release channel
+check(eng.ExecutePrimaryAction() == true and st.pendingItemBuy ~= nil and ns.AHChannel.GetOwner() == "ah_buy",
+	"P1#2: Item buyout in flight for UI_ERROR_MESSAGE filter test")
+check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "Out of range.") == false, "P1#2: Unrelated UI error ignored during pendingItemBuy")
+check(st.pendingItemBuy ~= nil and ns.AHChannel.GetOwner() == "ah_buy",
+	"P1#2: pendingItemBuy and AHChannel remain intact after unrelated UI error")
+-- Real AH error still cleans up, prunes stale auction, advances selectedAuctionID, and updates totalBuyableQty (P2 #4)
+check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "That auction is no longer available.") == true, "P1#2: Real AH UI error handled")
+check(st.pendingItemBuy == nil and #st.itemListings == 1 and st.totalBuyableQty == 1 and st.selectedAuctionID == 7102,
+	"P2#4: Stale gear prune updates totalBuyableQty (1) and advances selectedAuctionID to 7102")
+
+-- Unrelated UI error during locked commodity quote
+eng.SelectItem(cartSrc[1])
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+eng.SetQuantity(2)
+check(eng.ExecutePrimaryAction() == true, "P1#2: Start commodity quote")
+eng.HandleEvent("COMMODITY_PRICE_UPDATED", 101, 202)
+canBefore = cancelCommCalls
+check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "You can't mount here.") == false, "P1#2: Unrelated UI error ignored during locked quote")
+check(st.quote ~= nil and cancelCommCalls == canBefore and ns.AHChannel.GetOwner() == "ah_buy",
+	"P1#2: Locked quote preserved after unrelated UI error")
+
+-- P1 #3: isBuySpaceEligible() requires pa.style ~= "warning" (Price Jump / Spike / Own Alt never bind SPACE)
+mockInCombat = false
+mockKeyFocus = nil
+eng.HandleEvent("COMMODITY_PRICE_UPDATED", 140, 280) -- upward jump -> style="warning"
+local paWarn = eng.GetPrimaryAction()
+check(paWarn.style == "warning", "P1#3: Price jump produces style=warning")
+ch.ClearAllSpaceBindings()
+activeOverrideBtn = nil
+tab.SyncSpaceBinding()
+check(activeOverrideBtn == nil, "P1#3: SPACE NOT bound when primary action style == warning")
+eng.CancelPending("user_cancel")
+
+-- P1 #4: findRightmostMMTab checks LibStub("LibAHTab-1-0").internalState.Tabs (Auctionator compatibility)
+do
+	local lib = _G.LibStub and _G.LibStub("LibAHTab-1-0", true)
+	if lib and type(lib.internalState) == "table" and type(lib.internalState.Tabs) == "table" then
+		local thirdPartyTab = _G.CreateFrame("Button", "AuctionatorBuyTabBtn", _G.AuctionHouseFrame)
+		thirdPartyTab:Show()
+		thirdPartyTab.GetRight = function() return 9999 end
+		table.insert(lib.internalState.Tabs, thirdPartyTab)
+		if ns.app and ns.app.ensureAuctionHouseMMTab then
+			ns.app.ensureAuctionHouseMMTab()
+		end
+		local mmBtn = _G.MerchantMasterAHTabBtn
+		local anchorRel = mmBtn and mmBtn._points and mmBtn._points[1] and mmBtn._points[1][2] or nil
+		check(anchorRel == thirdPartyTab, "P1#4: [MM Logo] anchors after third-party LibAHTab tab instead of overlapping")
+		table.remove(lib.internalState.Tabs)
+		thirdPartyTab:Hide()
+	end
+end
+
+-- P2 #1: Narrow z1W=176 (vendorPill fits inside 176, itemMetaFs stacked cleanly) and w=1020 z2W=362 button sum <= 362
+tab.topBar:SetWidth(784)
+tab.Render()
+local pillW = tab.vendorPill:GetWidth()
+local pillPtX = (tab.vendorPill._points and tab.vendorPill._points[1] and tab.vendorPill._points[1][4]) or 0
+check(pillPtX + pillW <= 176, string.format("P2#1: Narrow z1W=176 vendorPill right edge (%d) <= 176", pillPtX + pillW))
+check(tab.itemMetaFs._justifyH == "LEFT", "P2#1: Narrow z1W=176 stacks itemMetaFs full-width above openSellBtn")
+tab.topBar:SetWidth(1020)
+tab.Render()
+local z2Sum = tab.primaryBtn:GetWidth() + 8 + tab.refreshBtn:GetWidth() + 8 + tab.cancelBtn:GetWidth()
+check(z2Sum <= 362, string.format("P2#1: w=1020 z2W=362 action buttons sum (%d) <= 362", z2Sum))
+
+-- P2 #2: Buy Cart & History vertical scrollbars + OnMouseWheel + GetCurrencyRevision() repaint
+check(tab.cartScrollBar ~= nil and tab.historyScrollBar ~= nil, "P2#2: Buy Cart and History sub-tabs have vertical scrollbars")
+check(tab.cartArea:GetScript("OnMouseWheel") ~= nil and tab.historyArea:GetScript("OnMouseWheel") ~= nil,
+	"P2#2: Buy Cart and History sub-tabs wire OnMouseWheel handlers")
+tab.SetSubTab("cart")
+tab.Render()
+local cr1 = tab.cartRows[1]
+local cartPriceRepaints = 0
+local origCartPriceSetText = cr1.priceFs.SetText
+cr1.priceFs.SetText = function(self, t)
+	cartPriceRepaints = cartPriceRepaints + 1
+	return origCartPriceSetText(self, t)
+end
+tab.Render()
+check(cartPriceRepaints == 0, "P2#2: Identical Buy Cart render skips cached row repaint")
+if ns.Theme and ns.Theme.SetCurrencyFormat then
+	local prevFmt = ns.Theme.GetCurrencyFormat and ns.Theme.GetCurrencyFormat() or "icons"
+	ns.Theme.SetCurrencyFormat(prevFmt == "icons" and "letters" or "icons")
+	tab.Render()
+	check(cartPriceRepaints >= 1, "P2#2: Currency format toggle repaints Buy Cart price cells via GetCurrencyRevision()")
+	ns.Theme.SetCurrencyFormat(prevFmt)
+end
+cr1.priceFs.SetText = origCartPriceSetText
+
+-- P2 #3: MarketScan COMMODITY_PURCHASE_FAILED ignores event when AHChannel owner is ah_buy
+ofSt.stages.ah.directBuy = { kind = "commodity", state = "confirming", itemID = 2447, qty = 2, name = "Peacebloom" }
+ns.AHChannel.TryAcquire("ah_buy", { kind = "buy_test", preemptScan = true })
+ns.MarketScan.HandleEvent("COMMODITY_PURCHASE_FAILED")
+check(ofSt.stages.ah.directBuy ~= nil, "P2#3: MarketScan COMMODITY_PURCHASE_FAILED ignores event while AHChannel owner == ah_buy")
+ns.AHChannel.Release("ah_buy")
+ofSt.stages.ah.directBuy = nil
+
+-- P2 #4: qtyBox resyncs text on blur when clamped input leaves selectedQty unchanged
+eng.SelectItem(cartSrc[1])
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+eng.SetQuantity(10)
+tab.SetSubTab("listings")
+tab.Render()
+tab.qtyBox:SetText("999999")
+if tab.qtyBox:GetScript("OnEditFocusLost") then
+	tab.qtyBox:GetScript("OnEditFocusLost")(tab.qtyBox)
+end
+check(tab.qtyBox:GetText() == "10", "P2#4: qtyBox resyncs clamped text on blur even when selectedQty unchanged (got " .. tostring(tab.qtyBox:GetText()) .. ")")
+
+-- P2 #4: qtyBox resyncs text on blur when clamped input leaves selectedQty unchanged
+eng.SelectItem(cartSrc[1])
+eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+eng.SetQuantity(10)
+tab.SetSubTab("listings")
+tab.Render()
+tab.qtyBox:SetText("999999")
+if tab.qtyBox:GetScript("OnEditFocusLost") then
+	tab.qtyBox:GetScript("OnEditFocusLost")(tab.qtyBox)
+end
+check(tab.qtyBox:GetText() == "10", "P2#4: qtyBox resyncs clamped text on blur even when selectedQty unchanged (got " .. tostring(tab.qtyBox:GetText()) .. ")")
+
+---------------------------------------------------------------------------------------------------
+-- Round 2 P1 Correctness & Performance Regression Contracts
+---------------------------------------------------------------------------------------------------
+do
+	-- R2-P1#1: FindEstimatedAltLot runs when owners={} and totalNumberOfOwners==0 (live WoW commodity case),
+	-- and skips ONLY when totalNumberOfOwners > 0 and #owners >= totalNumberOfOwners
+	local origFindEst = ch.FindEstimatedAltLot
+	local estCalls = 0
+	ch.FindEstimatedAltLot = function(iid, uPrice, qty)
+		estCalls = estCalls + 1
+		if iid == 2447 and uPrice == 105 then
+			return "BankAltEst"
+		end
+		return nil
+	end
+	mockCommResults[2447] = {
+		{ unitPrice = 105, quantity = 20, containsOwnerItem = false, numOwnerItems = 0, owners = {}, totalNumberOfOwners = 0 },
+		{ unitPrice = 110, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "KnownSeller" }, totalNumberOfOwners = 1 },
+	}
+	eng.SelectItem(cartSrc[1])
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	check(estCalls == 1, "R2-P1#1: FindEstimatedAltLot called on empty-owners/totalOwners==0 tier and skipped on complete-owners tier (calls=" .. estCalls .. ")")
+	check(st.commodityListings[1] and st.commodityListings[1].ownAltName == "BankAltEst",
+		"R2-P1#1: Estimated alt lot detected when totalNumberOfOwners == 0")
+	ch.FindEstimatedAltLot = origFindEst
+
+	-- R2-P1#3: Skin switch (standard dark <-> baron dark, both isLight=false) invalidates BuyTab caches
+	if ns.Theme and ns.Theme.SetMode and ns.Theme.SetSkin then
+		ns.Theme.SetMode("dark", true)
+		ns.Theme.SetSkin("standard", true)
+		eng.SetSource("search")
+		eng.SearchBrowse("Peacebloom")
+		eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+		tab.SetSubTab("listings")
+		tab.Render()
+		local sRow1 = tab.sourceRows[1]
+		local lRow1 = tab.listingRows[1]
+		local beforeSrcVer = sRow1._lastRenderVer
+		local beforeLstVer = lRow1._lastRenderVer
+		local maxQtyRepaints = 0
+		local origMaxSetText = tab.maxQtyFs.SetText
+		tab.maxQtyFs.SetText = function(self, t)
+			maxQtyRepaints = maxQtyRepaints + 1
+			return origMaxSetText(self, t)
+		end
+		tab.Render()
+		check(maxQtyRepaints == 0, "R2-P1#3: Identical BuyTab render skips maxQtyFs repaint")
+		ns.Theme.SetSkin("baron", true)
+		tab.Render()
+		check(sRow1._lastRenderVer ~= beforeSrcVer, "R2-P1#3: Skin switch (standard->baron dark) invalidates sourceRows")
+		check(lRow1._lastRenderVer ~= beforeLstVer, "R2-P1#3: Skin switch (standard->baron dark) invalidates listingRows")
+		check(maxQtyRepaints >= 1, "R2-P1#3: Skin switch (standard->baron dark) invalidates maxQtyFs")
+		tab.maxQtyFs.SetText = origMaxSetText
+		ns.Theme.SetSkin("standard", true)
+	end
+
+	-- R2-P1#5: S.recentCache invalidates on price revision, economy switch, store ref swap, and ITEM_KEY_ITEM_INFO_RECEIVED
+	local origGetCanon = ns.GetCanonicalItemPrice
+	local mockCanonPrice = 555
+	ns.GetCanonicalItemPrice = function(iid)
+		if iid == 2447 then return { price = mockCanonPrice, listed = 42 } end
+		return origGetCanon and origGetCanon(iid) or nil
+	end
+	ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+	local recA = eng.GetSourceItems("recent")
+	check(recA[1] and recA[1].itemID == 2447 and recA[1].minPrice == 555, "R2-P1#5 setup: Recent cache loads canonical price 555")
+	mockCanonPrice = 777
+	ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+	local recB = eng.GetSourceItems("recent")
+	check(recB[1] and recB[1].minPrice == 777, "R2-P1#5: Recent cache invalidates on price revision change (got " .. tostring(recB[1] and recB[1].minPrice) .. ")")
+	local prevName2447 = mockKeyInfo[2447].itemName
+	mockKeyInfo[2447].itemName = "Peacebloom Refreshed"
+	eng.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 2447)
+	local recC = eng.GetSourceItems("recent")
+	check(recC[1] and recC[1].name == "Peacebloom Refreshed", "R2-P1#5: Recent cache invalidates on ITEM_KEY_ITEM_INFO_RECEIVED (got " .. tostring(recC[1] and recC[1].name) .. ")")
+	mockKeyInfo[2447].itemName = prevName2447
+	ns.GetCanonicalItemPrice = origGetCanon
+
+	-- R2-P1#6: Cold placeholder "Item #<id>" replaced on ITEM_KEY_ITEM_INFO_RECEIVED even when GetItemKeyInfo is nil
+	local origPage1 = mockBrowsePages[1]
+	mockBrowsePages[1] = {
+		{ itemKey = { itemID = 30202, itemLevel = 1, itemSuffix = 0 }, totalQuantity = 5, minPrice = 900 },
+	}
+	mockKeyInfo[30202] = nil
+	if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[30202] = nil end
+	eng.SearchBrowse("30202")
+	eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	local coldRow = st.browseResults[1]
+	eng.EnsureRowMeta(coldRow)
+	check(coldRow.name == "Item #30202", "R2-P1#6 setup: Cold browse row falls back to placeholder 'Item #30202'")
+	ns.ITEM_NAMES_BY_ID = ns.ITEM_NAMES_BY_ID or {}
+	ns.ITEM_NAMES_BY_ID[30202] = "Real Enchanted Dust"
+	eng.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 30202)
+	check(coldRow.name == "Real Enchanted Dust",
+		"R2-P1#6: Placeholder 'Item #30202' replaced by ITEM_NAMES_BY_ID on ITEM_KEY_ITEM_INFO_RECEIVED (got " .. tostring(coldRow.name) .. ")")
+	ns.ITEM_NAMES_BY_ID[30202] = nil
+	mockBrowsePages[1] = origPage1
+
+	-- R2-P2: MarketScan clears stale ahLots and records absent=true when full==true and count==0 under ah_buy owner
+	if ns.MarketScan and ns.MarketScan.HandleEvent then
+		local econ = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or "default"
+		_G.MerchantMasterDB = _G.MerchantMasterDB or {}
+		_G.MerchantMasterDB.ahLots = _G.MerchantMasterDB.ahLots or {}
+		_G.MerchantMasterDB.ahLots[econ] = _G.MerchantMasterDB.ahLots[econ] or {}
+		_G.MerchantMasterDB.ahLots[econ][30303] = { at = (type(_G.time) == "function" and _G.time() or 1000) - 5, lots = { { price = 999, qty = 5 } } }
+		mockCommResults[30303] = {}
+		local origHasFullComm = _G.C_AuctionHouse.HasFullCommoditySearchResults
+		_G.C_AuctionHouse.HasFullCommoditySearchResults = function() return true end
+		ns.AHChannel.TryAcquire("ah_buy", { kind = "buy_empty_test", preemptScan = true })
+		ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 30303)
+		ns.AHChannel.Release("ah_buy")
+		_G.C_AuctionHouse.HasFullCommoditySearchResults = origHasFullComm
+		local rec303 = _G.MerchantMasterDB.ahPrices and _G.MerchantMasterDB.ahPrices[econ] and _G.MerchantMasterDB.ahPrices[econ][30303]
+		check(rec303 ~= nil and rec303.absent == true and rec303.qty == 0,
+			"R2-P2: MarketScan records absent=true on full==true and count==0 under ah_buy")
+		check(_G.MerchantMasterDB.ahLots[econ][30303] == nil,
+			"R2-P2: MarketScan clears stale ahLots on live price/absent update")
+	end
+
+	-- R2-Perf Contracts: 0 runtime frame allocs during browse/scroll/buy/overview redraws + GetPrimaryAction table reuse
+	eng.SearchBrowse("Peacebloom")
+	eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	mockCommResults[2447] = {
+		{ unitPrice = 100, quantity = 50, containsOwnerItem = false, numOwnerItems = 0, owners = { "SellerA" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 110, quantity = 50, containsOwnerItem = false, numOwnerItems = 0, owners = { "SellerB" }, totalNumberOfOwners = 1 },
+	}
+	eng.SelectItem(cartSrc[1])
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	tab.Render()
+
+	local pa1 = eng.GetPrimaryAction()
+	local pa2 = eng.GetPrimaryAction()
+	check(pa1 == pa2, "R2-Perf: AHBuyEngine.GetPrimaryAction reuses persistent table (zero allocs)")
+
+	local runtimeFrames = 0
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateFrame = function(...)
+		runtimeFrames = runtimeFrames + 1
+		return origCreateFrame(...)
+	end
+	for qIdx = 1, 5 do
+		eng.SetQuantity(qIdx * 5)
+		tab.Render()
+	end
+	eng.ExecutePrimaryAction()
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 100, 2500)
+	tab.Render()
+	eng.ExecutePrimaryAction()
+	eng.HandleEvent("COMMODITY_PURCHASE_SUCCEEDED")
+	tab.SetSubTab("cart")
+	tab.Render()
+	tab.SetSubTab("history")
+	tab.Render()
+	tab.SetSubTab("listings")
+	tab.Render()
+	_G.CreateFrame = origCreateFrame
+	check(runtimeFrames == 0, "R2-Perf: Zero runtime frame allocations during buy/scroll/subtab redraws (got " .. runtimeFrames .. ")")
+end
+
+-- Final teardown
+tab.OnAuctionHouseClosed()
+check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown after Wave 4 regressions")
+
+print(string.format(
+	"PASS AH_BUY_SUITE: %d assertions | AHBuyEngine locals=%d/200 upvalues=%d/60 protos=%d | UI_AHBuyTab locals=%d/200 upvalues=%d/60 protos=%d",
+	assertions,
+	bcEngine.maxLocals, bcEngine.maxUpvalues, bcEngine.protos,
+	bcUI.maxLocals, bcUI.maxUpvalues, bcUI.protos
+))

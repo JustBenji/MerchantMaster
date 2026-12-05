@@ -198,6 +198,8 @@ def main() -> int:
         ("opacity_and_concept4", [LUA, str(TESTS / "test_opacity_and_concept4.lua")], TESTS),
         ("test_minimized_bar", [LUA, str(TESTS / "test_minimized_bar.lua")], TESTS),
         ("collapsible_sidebar", [LUA, str(TESTS / "test_collapsible_sidebar.lua")], TESTS),
+        ("ah_cancel", [LUA, str(TESTS / "test_ah_cancel.lua")], TESTS),
+        ("ah_buy", [LUA, str(TESTS / "test_ah_buy.lua")], TESTS),
         ("catalog_blizzard_audit", [PYTHON, "-m", "unittest", str(TOOLS / "test_audit_catalog_blizzard.py"), "-v"], MM),
     ]
 

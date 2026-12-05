@@ -32,8 +32,8 @@ do
 	check(type(ns.ArmoryData) == "table" and type(ns.ArmoryData.IsLoaded) == "function" and ns.ArmoryData.IsLoaded() == false,
 		"Zero login decode: ArmoryData.IsLoaded() == false after UI_Armory.Create + applyTheme while hidden")
 
-	check(#host.tocFiles == host.COUNTS.tocFiles and host.COUNTS.tocFiles == 53,
-		"MerchantMaster.toc lists exactly 53 Lua files, got " .. tostring(#host.tocFiles))
+	check(#host.tocFiles == host.COUNTS.tocFiles,
+		"MerchantMaster.toc lists exactly " .. tostring(host.COUNTS.tocFiles) .. " Lua files, got " .. tostring(#host.tocFiles))
 
 	local tocIdx = {}
 	for i, f in ipairs(host.tocFiles) do tocIdx[f] = i end

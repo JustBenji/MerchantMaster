@@ -130,6 +130,8 @@ local ws3={
     pendingCancels={}, liveSoldNoticeTime={}, mailCache={},
     pendingBuyerInvoices={}, pendingSellerMail={},
     buybackCache={}, auctionCache={}, auctionCacheCount=0,
+    auctionCacheRing={}, auctionCacheHead=1, auctionCacheTail=0, auctionCacheMax=4000,
+    ownedByID={},
     pouchIDs={[284583]="Apprentice",[284584]="Journeyman",[284585]="Expert",[284586]="Artisan"},
     hooked=setmetatable({},{__mode="k"}),
     offlineBeforeHooks={}, offlineMailHooks={},
@@ -310,13 +312,70 @@ end
 local function ownedAuction(id)
     local ah=_G.C_AuctionHouse; if not ah then return end
     if ah.GetAuctionInfoByID then local info=ah.GetAuctionInfoByID(id); if safeTable(info) then return info end end
+    if id~=nil and ws3.ownedByID then
+        local cached=ws3.ownedByID[id]
+        if safeTable(cached) then return cached end
+    end
     if ah.GetOwnedAuctionInfo then
         if ah.GetNumOwnedAuctions then
             local count=ah.GetNumOwnedAuctions(); if hasSecret(count) then return end
-            for i=1,(tonumber(count) or 0) do local info=ah.GetOwnedAuctionInfo(i); if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID==id then return info end end
+            for i=1,(tonumber(count) or 0) do
+                local info=ah.GetOwnedAuctionInfo(i)
+                if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID then
+                    ws3.ownedByID[info.auctionID]=info
+                    if info.auctionID==id then return info end
+                end
+            end
         end
         local ok,info=pcall(ah.GetOwnedAuctionInfo,id); if ok and safeTable(info) and (not info.auctionID or info.auctionID==id) then return info end
     end
+end
+function Capture.CacheAuctionInfo(info, fallbackItemKey)
+    if not safeTable(info) or hasSecret(info.auctionID) or info.auctionID==nil then return false end
+    if fallbackItemKey and not info.itemKey then info.itemKey=fallbackItemKey end
+    if next(ws3.auctionCache)==nil then
+        ws3.auctionCacheCount=0
+        ws3.auctionCacheRing={}
+        ws3.auctionCacheHead=1
+        ws3.auctionCacheTail=0
+    end
+    local aid=info.auctionID
+    if ws3.auctionCache[aid]==nil then
+        local maxCap=ws3.auctionCacheMax or 4000
+        while (ws3.auctionCacheCount or 0)>=maxCap and ws3.auctionCacheHead<=ws3.auctionCacheTail do
+            local oldID=ws3.auctionCacheRing[ws3.auctionCacheHead]
+            ws3.auctionCacheRing[ws3.auctionCacheHead]=nil
+            ws3.auctionCacheHead=ws3.auctionCacheHead+1
+            if oldID~=nil and ws3.auctionCache[oldID]~=nil then
+                ws3.auctionCache[oldID]=nil
+                ws3.auctionCacheCount=math.max(0,(ws3.auctionCacheCount or 1)-1)
+            end
+        end
+        if ws3.auctionCacheHead>ws3.auctionCacheTail then
+            ws3.auctionCacheHead=1
+            ws3.auctionCacheTail=0
+        end
+        ws3.auctionCacheTail=ws3.auctionCacheTail+1
+        ws3.auctionCacheRing[ws3.auctionCacheTail]=aid
+        ws3.auctionCacheCount=(ws3.auctionCacheCount or 0)+1
+    end
+    ws3.auctionCache[aid]=info
+    return true
+end
+function Capture.CacheOwnedAuctions()
+    local ah=_G.C_AuctionHouse
+    if not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo then return 0 end
+    local n=ah.GetNumOwnedAuctions(); if hasSecret(n) or not tonumber(n) then return 0 end
+    for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
+    local cached=0
+    for i=1,tonumber(n) do
+        local info=ah.GetOwnedAuctionInfo(i)
+        if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID~=nil then
+            ws3.ownedByID[info.auctionID]=info
+            cached=cached+1
+        end
+    end
+    return cached
 end
 local function auctionItem(info)
     if not safeTable(info) or hasSecret(info.itemID,info.itemLink,info.itemKey) then return nil end
@@ -2688,6 +2747,7 @@ function Capture.InstallHooks()
     local ah=_G.C_AuctionHouse
     if ah and not (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient()) then
         hook(ah,"StartCommoditiesPurchase","AH_BUY",function(id,qty) ws3.pendingCommodity={itemID=id,qty=qty,unit=0,total=0} end)
+        hook(ah,"CancelCommoditiesPurchase","AH_BUY",function() ws3.pendingCommodity=nil end)
         hook(ah,"ConfirmCommoditiesPurchase","AH_BUY",function() end)
         hook(ah,"PlaceBid","AH_BUY",function(id,amount)
             if hasSecret(id,amount) then return end
@@ -4613,6 +4673,10 @@ handlers.AUCTION_HOUSE_CLOSED=function()
     if ws3.pendingPost and isPendingPostAwaitingConfirm(ws3.pendingPost) then ws3.pendingPost=nil end
     for k in pairs(ws3.auctionCache) do ws3.auctionCache[k]=nil end
     ws3.auctionCacheCount=0
+    ws3.auctionCacheRing={}
+    ws3.auctionCacheHead=1
+    ws3.auctionCacheTail=0
+    for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
     ws3.prunePendingCancels(nowSec())
     if ns.Inventory then ns.Inventory.ScanCurrentChar({ skipGear = true }) end; dirtySnapshot()
 end
@@ -4674,10 +4738,14 @@ local function indexOwnedAuctionNames()
     local ah=_G.C_AuctionHouse
     if not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo then return 0 end
     local n=ah.GetNumOwnedAuctions(); if hasSecret(n) or not tonumber(n) then return 0 end
+    for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
     local indexed=0
     for i=1,tonumber(n) do
         local info=ah.GetOwnedAuctionInfo(i)
         if safeTable(info) then
+            if not hasSecret(info.auctionID) and info.auctionID~=nil then
+                ws3.ownedByID[info.auctionID]=info
+            end
             local id=auctionItem(info)
             if id and id>0 then
                 local nm=ownedAuctionName(info)
@@ -4712,6 +4780,7 @@ handlers.OWNED_AUCTIONS_UPDATED=function()
     end
 end
 handlers.AUCTION_CANCELED=function(id)
+    if ws3.ownedByID and id~=nil then ws3.ownedByID[id]=nil end
     local p=ws3.pendingCancels[id]; ws3.pendingCancels[id]=nil
     if p and nowSec()-p.at<=30 then append("AH_CANCEL",p.itemID,p.qty,p.unitPrice or 0,-p.cost,"Auction House",{auctionID=p.auctionID or id,unitPrice=p.unitPrice}) end
 end
@@ -4912,22 +4981,14 @@ handlers.ITEM_SEARCH_RESULTS_UPDATED=function(itemKey)
     local ah=_G.C_AuctionHouse
     if not ah or not ah.GetNumItemSearchResults or not ah.GetItemSearchResultInfo then return end
     local count=ah.GetNumItemSearchResults(itemKey); if hasSecret(count) then return end
-    if next(ws3.auctionCache)==nil then ws3.auctionCacheCount=0 end
     for i=1,(tonumber(count) or 0) do
         local info=ah.GetItemSearchResultInfo(itemKey,i)
         if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID then
-            if not info.itemKey then info.itemKey=itemKey end
-            if ws3.auctionCache[info.auctionID]==nil then
-                if (ws3.auctionCacheCount or 0)>=4000 then
-                    for k in pairs(ws3.auctionCache) do ws3.auctionCache[k]=nil end
-                    ws3.auctionCacheCount=0
-                end
-                ws3.auctionCacheCount=(ws3.auctionCacheCount or 0)+1
-            end
-            ws3.auctionCache[info.auctionID]=info
+            Capture.CacheAuctionInfo(info, itemKey)
         end
     end
 end
+handlers.ITEM_SEARCH_RESULTS_ADDED=handlers.ITEM_SEARCH_RESULTS_UPDATED
 handlers.MAIL_SEND_SUCCESS=function() ws3.stagedCompose=nil; completeSendMail() end
 handlers.MAIL_SUCCESS=function()
     local p=ws3.pendingReturnMail; ws3.pendingReturnMail=nil

@@ -1,0 +1,1344 @@
+-- Offline Lua 5.1 Verification Suite for MM Cancel (AHCancelEngine + UI_AHCancelTab)
+local testsDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
+local ns, createdFrames, hostEnv = dofile(testsDir .. "host_fixture.lua")
+local addonDir = hostEnv.addonDir
+local check = hostEnv.check
+
+-- Explicitly load UI_AHChrome.lua, AHCancelEngine.lua, UI_AHCancelTab.lua if not already on ns
+local function loadAddonFile(relPath)
+	local chunk, err = loadfile(addonDir .. relPath)
+	check(chunk ~= nil, "loadfile failed for " .. relPath .. ": " .. tostring(err))
+	chunk("MerchantMaster", ns)
+end
+
+if not ns.AHChrome then loadAddonFile("UI_AHChrome.lua") end
+if not ns.AHCancelEngine then loadAddonFile("AHCancelEngine.lua") end
+if not ns.AHCancelTab then loadAddonFile("UI_AHCancelTab.lua") end
+
+local Chrome = ns.AHChrome
+local Engine = ns.AHCancelEngine
+local Tab = ns.AHCancelTab
+
+check(type(Chrome) == "table", "ns.AHChrome loaded")
+check(type(Engine) == "table", "ns.AHCancelEngine loaded")
+check(type(Tab) == "table", "ns.AHCancelTab loaded")
+
+---------------------------------------------------------------------------------------------------
+-- Deterministic Test Harness (Clock, Timers, AH Frame, C_AuctionHouse, SPACE Override Mocks)
+---------------------------------------------------------------------------------------------------
+local simMono = 5000.0
+local simWall = 1794500000
+_G.GetTime = function() return simMono end
+_G.time = function() return simWall end
+
+local scheduledTimers = {}
+_G.C_Timer.NewTimer = function(delay, cb)
+	local rec = { delay = delay, due = simMono + (delay or 0), cb = cb, canceled = false }
+	function rec:Cancel() self.canceled = true end
+	scheduledTimers[#scheduledTimers + 1] = rec
+	return rec
+end
+
+local function fireDueTimers(targetMono)
+	simMono = targetMono
+	local fired = 0
+	for i = 1, #scheduledTimers do
+		local t = scheduledTimers[i]
+		if (not t.canceled) and t.due <= simMono then
+			t.canceled = true
+			fired = fired + 1
+			if type(t.cb) == "function" then t.cb() end
+		end
+	end
+	return fired
+end
+
+local function clearTimers()
+	scheduledTimers = {}
+end
+
+-- Override binding + combat + keyboard focus harness
+local overrideBindings = {}
+local combatActive = false
+local keyboardFocus = nil
+_G.InCombatLockdown = function() return combatActive end
+_G.GetCurrentKeyBoardFocus = function() return keyboardFocus end
+_G.SetOverrideBindingClick = function(owner, isPriority, key, btnName, mouseBtn)
+	overrideBindings[key] = { owner = owner, btnName = btnName, mouseBtn = mouseBtn }
+end
+_G.ClearOverrideBindings = function(owner)
+	for k, v in pairs(overrideBindings) do
+		if v.owner == owner then overrideBindings[k] = nil end
+	end
+end
+
+-- Full modern AuctionHouseFrame mock with Tabs + SetDisplayMode
+local ahf = _G.AuctionHouseFrame
+ahf:SetSize(1080, 620)
+ahf.Tabs = {
+	_G.CreateFrame("Button", "AuctionHouseFrameTab1", ahf),
+	_G.CreateFrame("Button", "AuctionHouseFrameTab2", ahf),
+	_G.CreateFrame("Button", "AuctionHouseFrameTab3", ahf),
+}
+ahf.SetDisplayMode = function(self, mode) self._displayMode = mode end
+ahf:Show()
+
+-- Mock C_AuctionHouse state
+local mockOwned = {}
+local mockItemKeyInfo = {}
+local mockCommResults = {}
+local mockItemResults = {}
+local mockHasSearchResults = {}
+local mockCanCancel = {}
+local mockCancelCost = {}
+local mockThrottleReady = true
+local sentQueries = {}
+local canceledAuctionIDs = {}
+local ownedQueryCalls = 0
+local flushCalls = 0
+
+local origFlush = ns.MarketScan and ns.MarketScan.FlushUndercutRefresh
+if ns.MarketScan then
+	ns.MarketScan.FlushUndercutRefresh = function(...)
+		flushCalls = flushCalls + 1
+		if origFlush then return origFlush(...) end
+	end
+end
+
+local function makeKeySig(k)
+	if type(k) ~= "table" then return "" end
+	return tostring(k.itemID or 0) .. ":" .. tostring(k.itemLevel or 0) .. ":" .. tostring(k.itemSuffix or 0) .. ":" .. tostring(k.battlePetSpeciesID or 0)
+end
+
+local ah = _G.C_AuctionHouse
+ah.IsThrottledMessageSystemReady = function() return mockThrottleReady end
+ah.QueryOwnedAuctions = function(sorts) ownedQueryCalls = ownedQueryCalls + 1 end
+ah.GetNumOwnedAuctions = function() return #mockOwned end
+ah.GetOwnedAuctionInfo = function(idx) return mockOwned[idx] end
+ah.GetItemKeyInfo = function(k)
+	local iid = type(k) == "table" and k.itemID or nil
+	return mockItemKeyInfo[iid] or { itemName = "Item #" .. tostring(iid), isCommodity = true, quality = 1, iconFileID = 134400 }
+end
+ah.GetItemCommodityStatus = function(k)
+	local iid = type(k) == "table" and k.itemID or nil
+	local info = mockItemKeyInfo[iid]
+	if info and info.isCommodity == false then return _G.Enum.ItemCommodityStatus.Item end
+	return _G.Enum.ItemCommodityStatus.Commodity
+end
+ah.SendSearchQuery = function(key, sorts, splitOwned)
+	sentQueries[#sentQueries + 1] = { fn = "SendSearchQuery", key = key, sorts = sorts, splitOwned = splitOwned, sig = makeKeySig(key) }
+end
+ah.SendSellSearchQuery = function(key, sorts, splitOwned)
+	sentQueries[#sentQueries + 1] = { fn = "SendSellSearchQuery", key = key, sorts = sorts, splitOwned = splitOwned, sig = makeKeySig(key) }
+end
+ah.GetNumCommoditySearchResults = function(itemID)
+	local list = mockCommResults[itemID]
+	return list and #list or 0
+end
+ah.GetCommoditySearchResultInfo = function(itemID, idx)
+	local list = mockCommResults[itemID]
+	return list and list[idx] or nil
+end
+ah.GetNumItemSearchResults = function(key)
+	local list = mockItemResults[makeKeySig(key)]
+	return list and #list or 0
+end
+ah.GetItemSearchResultInfo = function(key, idx)
+	local list = mockItemResults[makeKeySig(key)]
+	return list and list[idx] or nil
+end
+ah.HasSearchResults = function(key)
+	return mockHasSearchResults[makeKeySig(key)] == true
+end
+ah.CanCancelAuction = function(aid)
+	if mockCanCancel[aid] ~= nil then return mockCanCancel[aid] end
+	return true
+end
+ah.GetCancelCost = function(aid)
+	return mockCancelCost[aid] or 0
+end
+ah.CancelAuction = function(aid)
+	canceledAuctionIDs[#canceledAuctionIDs + 1] = aid
+end
+
+-- Mock C_Item.GetItemInfoInstant for equipment vs commodity detection
+local mockClassIDs = {}
+_G.C_Item.GetItemInfoInstant = function(idOrLink)
+	local iid = type(idOrLink) == "number" and idOrLink or tonumber(tostring(idOrLink):match("item:(%d+)")) or 0
+	local cid = mockClassIDs[iid] or 7 -- 7 = Trade Goods default
+	return iid, "Type", "SubType", "", 134400, cid, 0
+end
+
+local function resetMocks()
+	Engine.OnAuctionHouseClosed()
+	clearTimers()
+	mockOwned = {}
+	mockItemKeyInfo = {}
+	mockCommResults = {}
+	mockItemResults = {}
+	mockHasSearchResults = {}
+	mockCanCancel = {}
+	mockCancelCost = {}
+	mockClassIDs = {}
+	mockThrottleReady = true
+	sentQueries = {}
+	canceledAuctionIDs = {}
+	ownedQueryCalls = 0
+	flushCalls = 0
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	_G.MerchantMasterDB = _G.MerchantMasterDB or {}
+	_G.MerchantMasterDB.ahPrices = {}
+	_G.MerchantMasterDB.ahCancel = { skipOwnAlts = true, skipEstimatedAlts = true }
+	_G.MerchantMasterDB.chars = {
+		["Normal-Horde-Forever-AltBanker"] = { name = "AltBanker", economy = "Normal-Horde" },
+		["Normal-Horde-Forever-AltAlch"] = { name = "AltAlch", economy = "Normal-Horde" },
+	}
+	_G.MerchantMasterLedgerDB = { lots = {}, wealth = {}, inventory = {} }
+	Engine.SetOption("skipOwnAlts", true)
+	Engine.SetOption("skipEstimatedAlts", true)
+	Engine.SetOption("oneClickRowCancel", false)
+	Engine.SetFilter("all")
+	Engine.SetSearchText("")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 1: OWNED_AUCTIONS_UPDATED Parsing + <1ms Pre-Triage + Gold-at-Risk Priority + PromoteItemKey
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	local econ = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or "Normal-Horde"
+	_G.MerchantMasterDB.ahPrices[econ] = {
+		[1001] = { price = 8000, qty = 50 },   -- cached cheaper than our 10000 -> ~Undercut (risk = 10000*10 = 100000)
+		[1002] = { price = 15000, qty = 20 },  -- cached cheaper than our 20000 -> ~Undercut (risk = 20000*20 = 400000, HIGHER!)
+		[1003] = { price = 50000, qty = 10 },  -- cached >= our 40000 -> Cached Safe
+		-- 1004 has no cached price -> Unscanned (value = 300000)
+		[1005] = { price = 9000, qty = 10 },   -- cached cheaper than our 12000, but matched by AltAlch lot -> Cached Safe
+	}
+	_G.MerchantMasterLedgerDB.lots["Normal-Horde-Forever-AltAlch"] = {
+		[1005] = { { itemID = 1005, postedAt = simWall - 600, qty = 5, unit = 9000 } },
+	}
+
+	mockItemKeyInfo[1001] = { itemName = "Peacebloom", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[1002] = { itemName = "Black Lotus", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[1003] = { itemName = "Arcanite Bar", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[1004] = { itemName = "Flask of the Titans", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[1005] = { itemName = "Dreamfoil", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[1006] = { itemName = "Bidded Ring", isCommodity = false, isEquipment = true, quality = 3 }
+	mockClassIDs[1006] = 4
+
+	mockOwned = {
+		{ auctionID = 11, itemKey = { itemID = 1001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 10, buyoutAmount = 10000, status = 0, timeLeftSeconds = 7200 },
+		{ auctionID = 12, itemKey = { itemID = 1002, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 20, buyoutAmount = 20000, status = 0, timeLeftSeconds = 7200 },
+		{ auctionID = 13, itemKey = { itemID = 1003, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 5, buyoutAmount = 40000, status = 0, timeLeftSeconds = 7200 },
+		{ auctionID = 14, itemKey = { itemID = 1004, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 6, buyoutAmount = 50000, status = 0, timeLeftSeconds = 7200 },
+		{ auctionID = 15, itemKey = { itemID = 1005, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 4, buyoutAmount = 12000, status = 0, timeLeftSeconds = 7200 },
+		{ auctionID = 16, itemKey = { itemID = 1006, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 1, buyoutAmount = 80000, bidAmount = 50000, bidder = "SomeBuyer", status = 0 },
+		{ auctionID = 17, itemKey = { itemID = 1001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 2, buyoutAmount = 10000, status = 1 }, -- sold
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	local st = Engine.GetState()
+	check(#st.ownedRows == 7, "Ingested 7 owned rows")
+	check(st.counts.active == 6 and st.counts.sold == 1, "6 active, 1 sold")
+	check(st.rowsByAuctionID[11].status == "cached_undercut" and st.rowsByAuctionID[11].statusLabel == "~Undercut", "1001 pre-triaged as ~Undercut")
+	check(st.rowsByAuctionID[12].status == "cached_undercut", "1002 pre-triaged as ~Undercut")
+	check(st.rowsByAuctionID[13].status == "cached_safe" and st.rowsByAuctionID[13].statusLabel == "Cached Safe", "1003 pre-triaged as Cached Safe")
+	check(st.rowsByAuctionID[14].status == "unknown", "1004 pre-triaged as unknown")
+	check(st.rowsByAuctionID[15].status == "cached_safe", "1005 matched alt lot -> Cached Safe")
+	check(st.rowsByAuctionID[16].status == "has_bid" and st.rowsByAuctionID[16].hasBid == true, "1006 flagged has_bid")
+	check(st.totals.goldAtRisk == (100000 + 400000), "Gold at Risk = 500000 before Query #1")
+	check(st.totals.totalPending == 20000, "Pending sales total = 20000")
+	check(#sentQueries == 0, "Zero queries sent during pre-triage")
+
+	-- Select row 11 so we verify tier 1 (selected) -> tier 2 (warm undercut 1002) -> tier 3 (unscanned 1004) -> tier 4 (tail 1003, 1005)
+	Engine.SelectAuction(11)
+	local okScan = Engine.StartScan()
+	check(okScan == true, "StartScan succeeded")
+	check(ns.AHChannel.GetOwner() == "ah_undercut", "AHChannel acquired as ah_undercut")
+	check(#sentQueries == 1 and sentQueries[1].key.itemID == 1001, "Query #1 is selected item 1001")
+	check(sentQueries[1].splitOwned == true, "splitOwnedItems=true passed")
+	check(sentQueries[1].sorts[1].sortOrder == _G.Enum.AuctionHouseSortOrder.Price, "Commodity sortOrder = Price")
+
+	-- Verify remaining queue order: 1002 (warm undercut 400k) -> 1004 (unscanned 300k) -> 1003 (safe 200k) -> 1005 (safe 48k)
+	check(st.scanQueue[1].itemID == 1002, "Queue[1] is highest warm-cache Gold at Risk (1002)")
+	check(st.scanQueue[2].itemID == 1004, "Queue[2] is high-value unscanned (1004)")
+	check(st.scanQueue[3].itemID == 1003, "Queue[3] is higher-value tail (1003)")
+	check(st.scanQueue[4].itemID == 1005, "Queue[4] is lower-value tail (1005)")
+
+	-- PromoteItemKey moves 1005 from index 4 to index 1!
+	local promoted = Engine.PromoteItemKey(st.rowsByAuctionID[15].queryKeySig)
+	check(promoted == true and st.scanQueue[1].itemID == 1005, "PromoteItemKey moved 1005 to front of queue")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 2: Commodity Tied-Price (Exclusive vs Partial), Verified Own Alt, Mixed Tier, Estimated Alt
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	mockItemKeyInfo[2001] = { itemName = "Silverleaf", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[2002] = { itemName = "Earthroot", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[2003] = { itemName = "Mageroyal", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[2004] = { itemName = "Briarthorn", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[2005] = { itemName = "Stranglekelp", isCommodity = true, quality = 1 }
+
+	-- Unexpired alt lot for 2005 (truncated owners test)
+	_G.MerchantMasterLedgerDB.lots["Normal-Horde-Forever-AltBanker"] = {
+		[2005] = { { itemID = 2005, postedAt = simWall - 1200, qty = 15, unit = 900 } },
+	}
+
+	mockOwned = {
+		{ auctionID = 21, itemKey = { itemID = 2001 }, quantity = 10, buyoutAmount = 1000, status = 0 }, -- Exclusive own tier -> Safe
+		{ auctionID = 22, itemKey = { itemID = 2002 }, quantity = 10, buyoutAmount = 1000, status = 0 }, -- Partial tied tier (10 of 25) -> Undercut (15 ahead)
+		{ auctionID = 23, itemKey = { itemID = 2003 }, quantity = 10, buyoutAmount = 1000, status = 0 }, -- Verified Own Alt (AltBanker) -> own_alt
+		{ auctionID = 24, itemKey = { itemID = 2004 }, quantity = 10, buyoutAmount = 1000, status = 0 }, -- Mixed tier (AltBanker + Stranger) -> Undercut
+		{ auctionID = 25, itemKey = { itemID = 2005 }, quantity = 10, buyoutAmount = 1000, status = 0 }, -- Truncated owners + matching alt lot -> own_alt_est
+	}
+
+	mockCommResults[2001] = {
+		{ unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 1200, quantity = 50, containsOwnerItem = false, numOwnerItems = 0, owners = { "Other" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[2002] = {
+		{ unitPrice = 1000, quantity = 25, containsOwnerItem = true, numOwnerItems = 10, owners = {}, totalNumberOfOwners = 2 },
+	}
+	mockCommResults[2003] = {
+		{ unitPrice = 950, quantity = 20, containsOwnerItem = false, numOwnerItems = 0, owners = { "AltBanker" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[2004] = {
+		{ unitPrice = 950, quantity = 20, containsOwnerItem = false, numOwnerItems = 0, owners = { "AltBanker", "CompetitorX" }, totalNumberOfOwners = 2 },
+		{ unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[2005] = {
+		-- Truncated owners (#owners == 0 < totalNumberOfOwners == 1) -> triggers FindEstimatedAltLot
+		{ unitPrice = 900, quantity = 15, containsOwnerItem = false, numOwnerItems = 0, owners = {}, totalNumberOfOwners = 1 },
+		{ unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	-- Drain all 5 queries in dispatched order
+	local guard = 0
+	while Engine.GetState().scanning and guard < 10 do
+		guard = guard + 1
+		local q = Engine.GetState().activeQuery
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", q.itemID)
+	end
+
+	local st = Engine.GetState()
+	check(st.scanning == false and st.scanStatus == "complete", "All 5 commodity queries completed")
+	check(ns.AHChannel.GetOwner() == nil, "AHChannel released on scan complete")
+	check(flushCalls >= 1, "MarketScan.FlushUndercutRefresh called on scan complete")
+
+	check(st.rowsByAuctionID[21].status == "safe" and st.rowsByAuctionID[21].itemsAhead == 0, "2001 exclusive tier -> Safe (0 ahead)")
+	check(st.rowsByAuctionID[22].status == "undercut" and st.rowsByAuctionID[22].itemsAhead == 15, "2002 partial tied tier -> Undercut (15 external ahead)")
+	check(st.rowsByAuctionID[23].status == "own_alt" and st.rowsByAuctionID[23].statusLabel == "Own Alt (AltBanker)", "2003 verified own alt -> Own Alt (AltBanker)")
+	check(st.rowsByAuctionID[24].status == "undercut", "2004 mixed alt+external tier -> Undercut")
+	check(st.rowsByAuctionID[25].status == "own_alt_est" and st.rowsByAuctionID[25].statusLabel == "Own Alt (Est.)", "2005 truncated owners + alt lot -> Own Alt (Est.)")
+
+	-- With skipOwnAlts=true & skipEstimatedAlts=true, only 22 and 24 are in undercutQueue
+	check(#st.undercutQueue == 2, "Only external undercuts (22, 24) in undercutQueue when skipOwnAlts & skipEstimatedAlts enabled")
+
+	-- Toggle skipOwnAlts = false -> 23 enters undercutQueue
+	Engine.SetOption("skipOwnAlts", false)
+	check(#Engine.GetState().undercutQueue == 3, "Disabling skipOwnAlts adds verified own_alt (23) to undercutQueue")
+	check(_G.MerchantMasterDB.ahCancel.skipOwnAlts == false, "skipOwnAlts persisted to MerchantMasterDB.ahCancel")
+
+	-- Toggle skipEstimatedAlts = false -> 25 enters undercutQueue
+	Engine.SetOption("skipEstimatedAlts", false)
+	check(#Engine.GetState().undercutQueue == 4, "Disabling skipEstimatedAlts adds own_alt_est (25) to undercutQueue")
+
+	-- Market Overview rungs cached (zero-query)
+	local rungs2003 = st.marketByQuerySig[st.rowsByAuctionID[23].queryKeySig]
+	check(type(rungs2003) == "table" and #rungs2003 == 2 and rungs2003[1].ownerKind == "own_alt", "Market Overview rungs retained for zero-query view")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 3: Deadlock Fix (resultCount == 0), Wrong-Item Rejection, Stale Gen, Watchdog & Throttle
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	mockItemKeyInfo[3001] = { itemName = "EmptyHerb", isCommodity = true }
+	mockItemKeyInfo[3002] = { itemName = "WatchdogOre", isCommodity = true }
+	mockItemKeyInfo[3003] = { itemName = "ThrottledGem", isCommodity = true }
+
+	mockOwned = {
+		{ auctionID = 31, itemKey = { itemID = 3001 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 32, itemKey = { itemID = 3002 }, quantity = 4, buyoutAmount = 4000, status = 0 },
+		{ auctionID = 33, itemKey = { itemID = 3003 }, quantity = 3, buyoutAmount = 3000, status = 0 },
+	}
+	mockCommResults[3001] = {} -- 0 results!
+	mockCommResults[3003] = {
+		{ unitPrice = 2500, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.SelectAuction(31)
+	Engine.StartScan()
+	local st = Engine.GetState()
+	check(st.activeQuery.itemID == 3001, "Active query is 3001")
+
+	-- Wrong-item payload MUST be ignored!
+	local handledWrong = Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 9999)
+	check(handledWrong == false and st.activeQuery.itemID == 3001, "Wrong itemID payload rejected without state mutation")
+
+	-- First 0-result event with HasSearchResults=false -> retries ONCE
+	local qBefore = #sentQueries
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 3001)
+	check(#sentQueries == qBefore + 1 and st.activeQuery.itemID == 3001 and st.activeQuery.zeroRetried == true, "resultCount==0 retried once when not HasSearchResults")
+
+	-- Second 0-result event -> marks no_results and advances (NO deadlock!)
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 3001)
+	check(st.rowsByAuctionID[31].status == "no_results", "3001 marked no_results after single retry")
+	check(st.activeQuery ~= nil and st.activeQuery.itemID == 3002, "Advanced past 0-result item to 3002")
+
+	-- 10s Watchdog fires on 3002 -> marks timeout and advances to 3003
+	fireDueTimers(simMono + 10.5)
+	check(st.rowsByAuctionID[32].status == "timeout", "3002 timed out via 10s watchdog")
+	check(st.activeQuery ~= nil and st.activeQuery.itemID == 3003, "Watchdog advanced scan to 3003")
+
+	-- Throttled message dropped -> pauses until AUCTION_HOUSE_THROTTLED_SYSTEM_READY then re-dispatches
+	local qBeforeDrop = #sentQueries
+	Engine.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	check(st.waitingThrottleReady == true, "THROTTLED_MESSAGE_DROPPED armed waitingThrottleReady")
+	Engine.HandleEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	check(#sentQueries == qBeforeDrop + 1 and st.waitingThrottleReady == false, "THROTTLED_SYSTEM_READY re-dispatched 3003")
+
+	-- Complete 3003
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 3003)
+	check(st.rowsByAuctionID[33].status == "undercut", "3003 recovered and evaluated as undercut")
+	check(st.scanning == false, "Scan finished cleanly after all recovery paths")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 3B: PauseScan / Resume + Stale Generation Rejection + Channel Busy + Browse Failure
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	mockItemKeyInfo[3101] = { itemName = "PauseHerbA", isCommodity = true }
+	mockItemKeyInfo[3102] = { itemName = "PauseHerbB", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 311, itemKey = { itemID = 3101 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 312, itemKey = { itemID = 3102 }, quantity = 5, buyoutAmount = 4000, status = 0 },
+	}
+	mockCommResults[3101] = {
+		{ unitPrice = 4500, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[3102] = {
+		{ unitPrice = 4000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	-- Channel busy blocks StartScan cleanly
+	ns.AHChannel.TryAcquire("cart_buyer", "commodity")
+	local okBusy, errBusy = Engine.StartScan()
+	check(okBusy == false and errBusy == "busy:cart_buyer", "StartScan respects busy AHChannel")
+	ns.AHChannel.Release("cart_buyer")
+
+	-- Start, complete first item (3101), then PauseScan on second item (3102)
+	Engine.SelectAuction(311)
+	check(Engine.StartScan() == true, "StartScan acquires channel once free")
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 3101)
+	local st = Engine.GetState()
+	check(st.rowsByAuctionID[311].status == "undercut" and st.activeQuery.itemID == 3102, "3101 completed, 3102 in flight")
+
+	local genBeforePause = st.scanGeneration
+	check(Engine.PauseScan() == true, "PauseScan succeeded")
+	check(st.paused == true and st.scanning == false and ns.AHChannel.GetOwner() == nil, "PauseScan released channel and preserved queue")
+	check(st.scanGeneration > genBeforePause, "PauseScan bumped monotonic scanGeneration")
+
+	-- Late response to 3102 while paused MUST be ignored
+	local handledLate = Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 3102)
+	check(handledLate == false and st.rowsByAuctionID[312].liveScanned == false, "Stale payload after PauseScan ignored")
+
+	-- Resume via StartScan: scans ONLY remaining item (3102), not 3101 again
+	local qBeforeResume = #sentQueries
+	check(Engine.StartScan() == true, "StartScan resumed paused queue")
+	check(#sentQueries == qBeforeResume + 1 and sentQueries[#sentQueries].key.itemID == 3102, "Resumed scan dispatched only remaining item 3102")
+
+	-- AUCTION_HOUSE_BROWSE_FAILURE retries once then marks error and finishes
+	Engine.HandleEvent("AUCTION_HOUSE_BROWSE_FAILURE")
+	check(st.waitingThrottleReady == true, "First BROWSE_FAILURE arms retry")
+	Engine.HandleEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	Engine.HandleEvent("AUCTION_HOUSE_BROWSE_FAILURE")
+	check(st.rowsByAuctionID[312].status == "error" and st.scanning == false, "Second BROWSE_FAILURE marks error and completes cleanly")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 4: Base-Key Equipment Coalescing & Truncation Fallback + Wrong Variant Rejection
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	mockClassIDs[4001] = 2 -- Weapon (Equipment!)
+	mockItemKeyInfo[4001] = { itemName = "Phantom Blade", isCommodity = false, isEquipment = true, quality = 3 }
+
+	local keyBear = { itemID = 4001, itemLevel = 45, itemSuffix = 101, battlePetSpeciesID = 0 }
+	local keyTiger = { itemID = 4001, itemLevel = 45, itemSuffix = 202, battlePetSpeciesID = 0 }
+	local keyHigh = { itemID = 4001, itemLevel = 55, itemSuffix = 101, battlePetSpeciesID = 0 }
+
+	mockOwned = {
+		{ auctionID = 41, itemKey = keyBear,  quantity = 1, buyoutAmount = 50000, status = 0 },
+		{ auctionID = 42, itemKey = keyTiger, quantity = 1, buyoutAmount = 60000, status = 0 },
+		{ auctionID = 43, itemKey = keyHigh,  quantity = 1, buyoutAmount = 90000, status = 0 },
+	}
+
+	local baseKey = { itemID = 4001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockItemResults[makeKeySig(baseKey)] = {
+		-- Bear variant: we are cheapest (41)
+		{ auctionID = 41, itemKey = keyBear, buyoutAmount = 50000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 901, itemKey = keyBear, buyoutAmount = 55000, quantity = 1, containsOwnerItem = false, owners = { "Rival1" }, totalNumberOfOwners = 1 },
+		-- Tiger variant: rival cheaper (58000 < 60000) before our auction 42
+		{ auctionID = 902, itemKey = keyTiger, buyoutAmount = 58000, quantity = 1, containsOwnerItem = false, owners = { "Rival2" }, totalNumberOfOwners = 1 },
+		{ auctionID = 42, itemKey = keyTiger, buyoutAmount = 60000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+		-- High variant (iLvl 55): own auction 43 ABSENT on page 1 (truncated!), rival at 70000 < 90000 -> truncation fallback!
+		{ auctionID = 903, itemKey = keyHigh, buyoutAmount = 70000, quantity = 1, containsOwnerItem = false, owners = { "Rival3" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	local st = Engine.GetState()
+
+	-- All 3 equipment variants MUST coalesce into ONE base-key query (itemLevel=0, itemSuffix=0)
+	check(st.scanTotal == 1 and #sentQueries == 1, "3 equipment variants coalesced into 1 base-key query")
+	check(sentQueries[1].fn == "SendSellSearchQuery", "Equipment query uses SendSellSearchQuery")
+	check(sentQueries[1].key.itemLevel == 0 and sentQueries[1].key.itemSuffix == 0, "Base-key query has itemLevel=0, itemSuffix=0")
+	check(sentQueries[1].sorts[1].sortOrder == _G.Enum.AuctionHouseSortOrder.Buyout, "Item sortOrder = Buyout")
+
+	-- Wrong variant payload MUST be rejected!
+	local wrongVar = Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", keyBear)
+	check(wrongVar == false and st.scanning == true, "Non-matching variant payload rejected")
+
+	-- Exact base-key payload updates all 3 variants locally!
+	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", baseKey)
+	check(st.scanning == false, "Equipment coalesced scan completed in 1 query")
+	check(st.rowsByAuctionID[41].status == "safe", "Bear variant (41) is Safe")
+	check(st.rowsByAuctionID[42].status == "undercut" and st.rowsByAuctionID[42].minPrice == 58000, "Tiger variant (42) is Undercut at 58000")
+	check(st.rowsByAuctionID[43].status == "undercut" and st.rowsByAuctionID[43].truncatedFallback == true and st.rowsByAuctionID[43].minPrice == 70000,
+		"High variant (43) absent on page 1 caught by truncation fallback (minPrice < buyoutAmount)")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 5: Optimistic 0ms Cancel, Cursor Advance, Sibling Recalc, Rollback, CancelCost Confirm, Has Bid, recentlyCanceledIDs
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	mockItemKeyInfo[5001] = { itemName = "Fadeleaf", isCommodity = true }
+	mockItemKeyInfo[5002] = { itemName = "Khadgar's Whisker", isCommodity = true }
+	mockItemKeyInfo[5003] = { itemName = "Bidded Helm", isCommodity = false, isEquipment = true }
+	mockClassIDs[5003] = 4
+
+	mockOwned = {
+		{ auctionID = 51, itemKey = { itemID = 5001 }, quantity = 20, buyoutAmount = 5000, status = 0 }, -- high risk 100k
+		{ auctionID = 52, itemKey = { itemID = 5001 }, quantity = 10, buyoutAmount = 4800, status = 0 }, -- sibling stack at 4800
+		{ auctionID = 53, itemKey = { itemID = 5002 }, quantity = 10, buyoutAmount = 4000, status = 0 }, -- 40k risk
+		{ auctionID = 54, itemKey = { itemID = 5003, itemLevel = 40 }, quantity = 1, buyoutAmount = 90000, bidAmount = 50000, bidder = "Bidder1", status = 0 },
+	}
+	mockCancelCost[54] = 2500
+
+	mockCommResults[5001] = {
+		{ unitPrice = 4500, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 4800, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 5000, quantity = 20, containsOwnerItem = true, numOwnerItems = 20, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[5002] = {
+		{ unitPrice = 3500, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 4000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().scanning do
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+
+	local st = Engine.GetState()
+	-- Active bid (54) is visible & filterable under has_bid, but EXCLUDED from undercutQueue!
+	check(#st.undercutQueue == 3, "51, 52, 53 in undercutQueue; has_bid 54 excluded")
+	check(st.undercutQueue[1].auctionID == 51, "Cancel Next targets highest Gold-at-Risk row 51 first")
+
+	Engine.SetFilter("has_bid")
+	check(#Engine.GetState().filteredRows == 1 and Engine.GetState().filteredRows[1].auctionID == 54, "has_bid filter shows bidded row 54")
+	Engine.SetFilter("all")
+
+	-- Manual cancel on bidded row with GetCancelCost > 0 triggers inline 4s confirmation morph
+	local okCost, errCost, fee = Engine.RequestCancel(54)
+	check(okCost == false and errCost == "confirm_cancel_cost" and fee == 2500, "GetCancelCost > 0 arms inline confirmation")
+	check(st.cancelConfirm ~= nil and st.cancelConfirm.auctionID == 54 and st.cancelConfirm.cancelCost == 2500, "cancelConfirm armed for 54")
+	-- 4s confirmation expires cleanly if not confirmed
+	fireDueTimers(simMono + 4.5)
+	check(Engine.GetState().cancelConfirm == nil, "Inline cancel confirmation expires after 4s")
+	-- Re-arm and confirm
+	Engine.RequestCancel(54)
+	local okConfirmed = Engine.RequestCancel(54, true)
+	check(okConfirmed == true and canceledAuctionIDs[#canceledAuctionIDs] == 54, "Confirmed cancelCost calls C_AuctionHouse.CancelAuction(54)")
+	-- Simulate UI_ERROR_MESSAGE rollback on 54!
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Not enough gold for cancel fee")
+	check(Engine.GetState().pendingCancel[54] == nil and Engine.GetState().rowsByAuctionID[54].pendingCancel == false, "UI_ERROR_MESSAGE rolls back pendingCancel cleanly")
+
+	-- Optimistic 0ms CancelNext(): marks 51 pendingCancel & advances Cancel Next cursor to 52 immediately!
+	local okC1 = Engine.CancelNext()
+	check(okC1 == true, "CancelNext() succeeded for 51")
+	check(st.pendingCancel[51] ~= nil and st.rowsByAuctionID[51].pendingCancel == true, "51 marked pendingCancel optimistically")
+	check(st.undercutQueue[1].auctionID == 52, "Cancel Next cursor advanced immediately to 52")
+
+	-- AUCTION_CANCELED removes 51, updates cached rungs & recalculates sibling 52
+	local rungsBefore = #st.marketByQuerySig[st.rowsByAuctionID[51].queryKeySig]
+	Engine.HandleEvent("AUCTION_CANCELED", 51)
+	check(st.rowsByAuctionID[51] == nil, "51 removed on AUCTION_CANCELED")
+	check(st.recentlyCanceledIDs[51] ~= nil, "51 recorded in recentlyCanceledIDs")
+	check(st.totals.canceledCountSession == 1 and st.totals.canceledGoldSession == 100000, "Session canceled counters updated")
+	local rungsAfter = #st.marketByQuerySig[st.rowsByAuctionID[52].queryKeySig]
+	check(rungsAfter == rungsBefore - 1, "Cached market rungs updated and sibling stack 52 recalculated")
+
+	-- Out-of-order OWNED_AUCTIONS_UPDATED still containing 51 MUST NOT resurrect 51!
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(Engine.GetState().rowsByAuctionID[51] == nil, "recentlyCanceledIDs prevented out-of-order OWNED_AUCTIONS_UPDATED resurrection of 51")
+
+	-- 8s timeout rollback on 52 when AUCTION_CANCELED never arrives
+	local okC2 = Engine.CancelNext()
+	check(okC2 == true and Engine.GetState().pendingCancel[52] ~= nil, "52 marked pendingCancel")
+	fireDueTimers(simMono + 8.5)
+	check(Engine.GetState().pendingCancel[52] == nil and Engine.GetState().rowsByAuctionID[52].pendingCancel == false,
+		"8s timeout rolled back unconfirmed pendingCancel 52")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6: UI Tab Layout, Visual Parity, Pooled Zero-Alloc, 1-Click Hover Freeze, SPACE EditBox/Combat
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	mockItemKeyInfo[6001] = { itemName = "Plaguebloom", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[6002] = { itemName = "Mountain Silversage", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 61, itemKey = { itemID = 6001 }, quantity = 20, buyoutAmount = 3000, status = 0 },
+		{ auctionID = 62, itemKey = { itemID = 6002 }, quantity = 10, buyoutAmount = 4000, status = 0 },
+	}
+	mockCommResults[6001] = {
+		{ unitPrice = 2800, quantity = 15, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 3000, quantity = 20, containsOwnerItem = true, numOwnerItems = 20, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[6002] = {
+		{ unitPrice = 4000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	Tab.EnsureAttached()
+	check(Tab.frame ~= nil, "Tab.frame created")
+	check(Tab.tabButton ~= nil, "Tab.tabButton registered via LibAHTab")
+	check(Tab.tabButton:GetName() == "LibAHFrame-1.0-MerchantMaster_Cancel", "Registered exact LibAHFrame-1.0-MerchantMaster_Cancel button")
+	check(Tab.topBar:GetHeight() == 176, "Top Bar height is 176px (MM Sell parity)")
+	check(Tab.noticeBar:GetHeight() == 20, "Notice Banner height is 20px (Zero-Shift)")
+	check(Tab.leftPane:GetWidth() == 234, "Left Active Listings pane width is 234px (MM Sell parity)")
+	check(#Tab.leftRows <= 14 and #Tab.marketRows <= 14 and #Tab.queueRows <= 14 and #Tab.historyRows <= 14, "Pooled row counts all <= 14")
+
+	Tab.SelectTab()
+	check(Tab.IsShown() == true, "SelectTab shows MM Cancel frame")
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	-- First undercut hit (6001) enables Cancel Next [Space] immediately even while scan is still running!
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	Tab.Render()
+	check(Tab.cancelNextBtn:IsEnabled() == true, "Cancel Next [Space] enabled immediately on first undercut hit")
+	-- Finish scan
+	if Engine.GetState().scanning then
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+	Tab.Render()
+	Tab.SyncSpaceBinding()
+	check(overrideBindings["SPACE"] ~= nil and overrideBindings["SPACE"].btnName == "MerchantMasterCancelNextBtn",
+		"SPACE bound to MerchantMasterCancelNextBtn when tab shown with undercut target")
+
+	-- EditBox keyboard focus suspends SPACE binding cleanly!
+	keyboardFocus = Tab.searchBox
+	local focusGain = Tab.searchBox:GetScript("OnEditFocusGained")
+	if focusGain then focusGain(Tab.searchBox) end
+	check(overrideBindings["SPACE"] == nil, "SPACE unbound while Search EditBox has keyboard focus")
+
+	keyboardFocus = nil
+	local focusLost = Tab.searchBox:GetScript("OnEditFocusLost")
+	if focusLost then focusLost(Tab.searchBox) end
+	check(overrideBindings["SPACE"] ~= nil and overrideBindings["SPACE"].btnName == "MerchantMasterCancelNextBtn",
+		"SPACE restored when Search EditBox loses focus")
+
+	-- Combat lockdown deferral
+	combatActive = true
+	Tab.SyncSpaceBinding(true)
+	check(Tab.IsSpacePendingSync() == true, "Combat lockdown sets IsSpacePendingSync() == true")
+	combatActive = false
+	Tab.SyncSpaceBinding()
+	check(Tab.IsSpacePendingSync() == false and overrideBindings["SPACE"] ~= nil, "Post-combat SyncSpaceBinding clears pending flag and re-applies SPACE")
+
+	-- Zero runtime frame allocations on repeated Render() across all 3 sub-tabs & both Light/Dark themes
+	Tab.Render()
+	local framesBefore = #createdFrames
+	for _, sub in ipairs({ "market", "queue", "history", "market" }) do
+		Tab.SetSubTab(sub)
+		Tab.Render()
+	end
+	if ns.Theme and ns.Theme.SetMode then
+		ns.Theme.SetMode("light", true)
+		Tab.Render()
+		ns.Theme.SetMode("dark", true)
+		Tab.Render()
+	end
+	check(#createdFrames == framesBefore, "Zero runtime frame allocations on Render() across sub-tabs and themes (delta=" .. tostring(#createdFrames - framesBefore) .. ")")
+
+	-- Search text filtering (substring + exact quoted match)
+	Engine.SetSearchText("plague")
+	check(#Engine.GetState().filteredRows == 1 and Engine.GetState().filteredRows[1].auctionID == 61, "Substring search matches Plaguebloom")
+	Engine.SetSearchText('"mountain silversage"')
+	check(#Engine.GetState().filteredRows == 1 and Engine.GetState().filteredRows[1].auctionID == 62, "Exact quoted search matches Mountain Silversage")
+	Engine.SetSearchText("")
+
+	-- Hybrid row click & inline GetCancelCost confirm morph on left row cancelBtn
+	mockCancelCost[62] = 500
+	Tab.Render()
+	local row1Click = Tab.leftRows[1]
+	local row2Click = Tab.leftRows[2]
+	-- Normal mode Left-Click body selects & inspects without canceling
+	local cancelsBefore = #canceledAuctionIDs
+	row2Click:Click("LeftButton")
+	check(Engine.GetState().selectedAuctionID == 62 and #canceledAuctionIDs == cancelsBefore, "Normal Left-Click inspects row without canceling")
+	-- Clicking row2 cancelBtn morphs to Confirm because GetCancelCost(62) == 500
+	row2Click.cancelBtn:Click("LeftButton")
+	Tab.Render()
+	check(row2Click.cancelBtn:GetText() == "Confirm" and #canceledAuctionIDs == cancelsBefore, "GetCancelCost > 0 morphs row pill to Confirm")
+	-- Clicking morphed Confirm pill executes CancelAuction(62)
+	row2Click.cancelBtn:Click("LeftButton")
+	check(canceledAuctionIDs[#canceledAuctionIDs] == 62, "Clicking morphed Confirm pill dispatches CancelAuction(62)")
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "rollback 62 for next check")
+	mockCancelCost[62] = 0
+
+	-- 1-Click Row Cancel swaps Left-Click = immediate cancel, Right-Click = inspect
+	Engine.SetOption("oneClickRowCancel", true)
+	Tab.Render()
+	local row1 = Tab.leftRows[1]
+	check(row1 and row1:IsShown(), "Left row 1 shown")
+	row1:Click("RightButton")
+	check(Engine.GetState().selectedAuctionID == row1._auctionID, "1-Click mode Right-Click selects & inspects")
+	local onEnter = row1:GetScript("OnEnter")
+	local onLeave = row1:GetScript("OnLeave")
+	onEnter(row1)
+	check(row1.hoverTex._colorTexture[1] > 0.8 and row1.hoverTex._colorTexture[2] < 0.35, "1-Click mode arms red/amber hover highlight")
+	-- Mutating filter/list while hovered freezes row list until OnLeave
+	local aidWhileHover = row1._auctionID
+	Engine.SetFilter("safe")
+	check(row1._auctionID == aidWhileHover, "Hover-pinned scroll freeze keeps row stable under cursor while hovered")
+	onLeave(row1)
+	check(Tab.leftRows[1]._auctionID == 62, "OnLeave releases hover freeze and flushes deferred Render()")
+	Engine.SetFilter("all")
+
+	-- HideTab pauses scan without wiping rows; OnAuctionHouseClosed resets oneClickRowCancel OFF & flushes
+	Tab.HideTab()
+	check(Tab.IsShown() == false, "HideTab hides MM Cancel tab")
+	check(#Engine.GetState().ownedRows == 2, "HideTab preserves ownedRows (no reset on tab switch)")
+
+	local flushBeforeClose = flushCalls
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+	check(Engine.GetState().options.oneClickRowCancel == false, "1-Click Row Cancel resets OFF on AH close")
+	check(flushCalls > flushBeforeClose, "MarketScan.FlushUndercutRefresh called on AH close")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6B: Wave 4 Review Fix Regressions (#1446 P1 #1-#3 & P2 #1-#7)
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	-- P1 #1: BROWSE_FAILURE while isThrottledReady() == true auto-retries via short timer;
+	-- UI_ERROR_MESSAGE while waitingThrottleReady == true keeps watchdog armed so scan never deadlocks
+	mockItemKeyInfo[9001] = { itemName = "Retry Herb", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 901, itemKey = { itemID = 9001 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+	}
+	mockThrottleReady = true
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	local st = Engine.GetState()
+	local qBefore = #sentQueries
+	Engine.HandleEvent("AUCTION_HOUSE_BROWSE_FAILURE")
+	check(st.waitingThrottleReady == true and st.activeQuery and st.activeQuery.watchdogTimer ~= nil,
+		"P1#1: BROWSE_FAILURE keeps watchdog armed while waitingThrottleReady")
+	check(st.activeQuery.retryTimer ~= nil, "P1#1: BROWSE_FAILURE while throttle ready schedules short retry timer")
+	fireDueTimers(simMono + 0.3)
+	check(#sentQueries == qBefore + 1 and st.waitingThrottleReady == false,
+		"P1#1: Short retry timer automatically re-dispatches query without THROTTLED_SYSTEM_READY")
+
+	-- Watchdog fires even when waitingThrottleReady == true and THROTTLED_SYSTEM_READY never arrives
+	mockItemKeyInfo[9002] = { itemName = "Stall Herb", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 902, itemKey = { itemID = 9002 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+	}
+	Engine.OnAuctionHouseClosed()
+	mockThrottleReady = true
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	mockThrottleReady = false
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Auction house is busy")
+	check(st.waitingThrottleReady == true and st.activeQuery and st.activeQuery.watchdogTimer ~= nil,
+		"P1#1: UI_ERROR_MESSAGE while throttled keeps watchdog armed")
+	fireDueTimers(simMono + 10.5)
+	check(st.scanning == false and st.rowsByAuctionID[902].status == "timeout" and ns.AHChannel.GetOwner() == nil,
+		"P1#1: Watchdog breaks stuck waitingThrottleReady and releases ah_undercut channel")
+	mockThrottleReady = true
+
+	-- P1 #2: No false self-undercut in evaluateItemRungsForRow when own higher listing is absent on page 1
+	-- and only our own cheaper sibling appears on page 1
+	resetMocks()
+	mockClassIDs[9010] = 2
+	mockItemKeyInfo[9010] = { itemName = "Self Sibling Blade", isCommodity = false, isEquipment = true }
+	local sibKey = { itemID = 9010, itemLevel = 55, itemSuffix = 101, battlePetSpeciesID = 0 }
+	local sibBase = { itemID = 9010, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockOwned = {
+		{ auctionID = 911, itemKey = sibKey, quantity = 1, buyoutAmount = 50000, status = 0 },
+		{ auctionID = 912, itemKey = sibKey, quantity = 1, buyoutAmount = 90000, status = 0 },
+	}
+	mockItemResults[makeKeySig(sibBase)] = {
+		-- Only our own cheaper auction 911 appears on page 1; 912 is truncated off page 1
+		{ auctionID = 911, itemKey = sibKey, buyoutAmount = 50000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", sibBase)
+	check(Engine.GetState().rowsByAuctionID[912].status == "safe",
+		"P1#2: Truncated higher sibling listing is NOT falsely marked undercut by own cheaper listing")
+
+	-- P1 #3: Cross-economy alt filter + ignore top-level string keys in mailPresets + Forever 2-word surname isolation
+	local origUnitName = _G.UnitName
+	local origRegUnique = _G.RegionalUniqueNamesEnabled
+	local origDetectEcon = ns.DetectActiveEconomy
+	local origGetFullName = ns.GetPlayerFullName
+	local origDB = _G.MerchantMasterDB
+	local origLedger = _G.MerchantMasterLedgerDB
+	_G.RegionalUniqueNamesEnabled = function() return true end
+	_G.UnitName = function(u) if u == "player" then return "John", "Main" end end
+	ns.GetPlayerFullName = function() return "John Main" end
+	ns.DetectActiveEconomy = function() return "EU-Silvermoon" end
+	_G.MerchantMasterDB = {
+		chars = {
+			["EU-Silvermoon-Horde-John Main"] = { name = "John Main", firstName = "John", economy = "EU-Silvermoon" },
+			["EU-Silvermoon-Horde-John Banker"] = { name = "John Banker", firstName = "John", economy = "EU-Silvermoon" },
+			["EU-Draenor-Horde-CrossAlt"] = { name = "CrossAlt", firstName = "CrossAlt", economy = "EU-Draenor" },
+		},
+		mailPresets = {
+			version = "RivalTopString",
+			byEcon = {
+				["EU-Silvermoon"] = { ore = "LocalMailAlt" },
+				["EU-Draenor"] = { ore = "ForeignMailAlt" },
+			},
+		},
+	}
+	_G.MerchantMasterLedgerDB = {
+		wealth = {
+			["EU-Draenor-Horde-LedgerCrossAlt"] = { copper = 100 },
+		},
+		inventory = {},
+	}
+	local altSet = Chrome.BuildOwnAltSet()
+	check(Chrome.IsOwnAltOwner("John Banker", altSet) == "John Banker", "P1#3: Same-econ Forever alt matches full name")
+	check(Chrome.IsOwnAltOwner("John Rival", altSet) == nil, "P1#3: Forever competitor sharing first name NEVER matches own alt")
+	check(Chrome.IsOwnAltOwner("CrossAlt", altSet) == nil, "P1#3: Cross-economy db.chars alt excluded")
+	check(Chrome.IsOwnAltOwner("LocalMailAlt", altSet) == "LocalMailAlt", "P1#3: Same-economy mailPresets.byEcon alt included")
+	check(Chrome.IsOwnAltOwner("ForeignMailAlt", altSet) == nil, "P1#3: Cross-economy mailPresets.byEcon alt excluded")
+	check(Chrome.IsOwnAltOwner("RivalTopString", altSet) == nil, "P1#3: Arbitrary top-level string in mailPresets ignored")
+	check(Chrome.IsOwnAltOwner("LedgerCrossAlt", altSet) == nil, "P1#3: Cross-economy ledger.wealth alt excluded")
+	_G.UnitName = origUnitName
+	_G.RegionalUniqueNamesEnabled = origRegUnique
+	ns.DetectActiveEconomy = origDetectEcon
+	ns.GetPlayerFullName = origGetFullName
+	_G.MerchantMasterDB = origDB
+	_G.MerchantMasterLedgerDB = origLedger
+
+	-- P2 #1: ITEM_KEY_ITEM_INFO_RECEIVED handled while idle (ownedLoaded == true, not scanning)
+	resetMocks()
+	mockOwned = {
+		{ auctionID = 921, itemKey = { itemID = 9101 }, quantity = 5, buyoutAmount = 2000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(Engine.GetState().rowsByAuctionID[921].name == "Item #9101", "P2#1: Uncached commodity starts with Item #id fallback")
+	check(Engine.GetState().itemInfoRegistered == true and Engine.GetState().scanning == false,
+		"P2#1: ITEM_KEY_ITEM_INFO_RECEIVED stays registered while idle with owned rows loaded")
+	mockItemKeyInfo[9101] = { itemName = "Uncached Herb", isCommodity = true, quality = 2, iconFileID = 134411 }
+	if Engine.eventFrame and Engine.eventFrame:GetScript("OnEvent") then
+		Engine.eventFrame:GetScript("OnEvent")(Engine.eventFrame, "ITEM_KEY_ITEM_INFO_RECEIVED", 9101)
+	else
+		Engine.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 9101)
+	end
+	check(Engine.GetState().rowsByAuctionID[921].name == "Uncached Herb", "P2#1: Idle ITEM_KEY_ITEM_INFO_RECEIVED updates cached row name")
+
+	-- P2 #2: Truncated tier checks visible owners[] BEFORE FindEstimatedAltLot
+	resetMocks()
+	mockItemKeyInfo[9201] = { itemName = "Truncated Ore", isCommodity = true }
+	_G.MerchantMasterLedgerDB = _G.MerchantMasterLedgerDB or {}
+	_G.MerchantMasterLedgerDB.lots = {
+		["EU-Silvermoon-Horde-AltLedger"] = {
+			[9201] = { { itemID = 9201, unit = 1000, qty = 5, postedAt = simWall - 60 } },
+		},
+	}
+	mockOwned = {
+		{ auctionID = 931, itemKey = { itemID = 9201 }, quantity = 5, buyoutAmount = 1500, status = 0 },
+	}
+	mockCommResults[9201] = {
+		-- Truncated list (totalNumberOfOwners=3 > #owners=1), but visible owners[1] is a known external competitor!
+		{ unitPrice = 1000, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "KnownCompetitor" }, totalNumberOfOwners = 3 },
+		{ unitPrice = 1500, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 9201)
+	check(Engine.GetState().rowsByAuctionID[931].status == "undercut",
+		"P2#2: Visible external seller on truncated tier overrides estimated alt lot -> external undercut")
+
+	-- P2 #3: ClearAllSpaceBindings(true) preserves pending restore when InCombatLockdown() == false (PLAYER_REGEN_DISABLED)
+	combatActive = false
+	Tab.SelectTab()
+	Tab.SyncSpaceBinding()
+	check(overrideBindings["SPACE"] ~= nil, "P2#3: SPACE bound before combat")
+	Chrome.ClearAllSpaceBindings(true)
+	check(overrideBindings["SPACE"] == nil and Chrome.IsSpacePendingSync() == true,
+		"P2#3: ClearAllSpaceBindings(true) clears SPACE while out of lockdown AND marks spacePendingSync=true")
+	Chrome.SyncSpaceBinding()
+	check(overrideBindings["SPACE"] ~= nil and Chrome.IsSpacePendingSync() == false,
+		"P2#3: SyncSpaceBinding() on PLAYER_REGEN_ENABLED restores SPACE cleanly")
+
+	-- P2 #4: First SelectTab() only triggers RefreshOwned() ONCE (no duplicate synchronous QueryOwnedAuctions)
+	resetMocks()
+	Tab.HideTab()
+	local qOwnedBefore = ownedQueryCalls
+	Tab.SelectTab()
+	check(ownedQueryCalls == qOwnedBefore + 1,
+		"P2#4: First SelectTab() calls QueryOwnedAuctions exactly once (got " .. tostring(ownedQueryCalls - qOwnedBefore) .. ")")
+
+	-- P2 #5: Currency revision & skin key changes repaint leftRows
+	mockItemKeyInfo[9301] = { itemName = "Currency Herb", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 941, itemKey = { itemID = 9301 }, quantity = 5, buyoutAmount = 12345, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.Render()
+	local row1 = Tab.leftRows[1]
+	local priceRepaints = 0
+	local origSetPriceText = row1.priceFs.SetText
+	row1.priceFs.SetText = function(self, t)
+		priceRepaints = priceRepaints + 1
+		return origSetPriceText(self, t)
+	end
+	Tab.Render()
+	check(priceRepaints == 0, "P2#5: Identical render skips leftRows repaint")
+	if ns.Theme and ns.Theme.SetCurrencyFormat then
+		local curFmt = ns.Theme.GetCurrencyFormat and ns.Theme.GetCurrencyFormat() or "icons"
+		ns.Theme.SetCurrencyFormat(curFmt == "icons" and "letters" or "icons")
+		Tab.Render()
+		check(priceRepaints >= 1, "P2#5: Currency format change repaints leftRows via currency revision in _lastRenderVer")
+		ns.Theme.SetCurrencyFormat(curFmt)
+	end
+	row1.priceFs.SetText = origSetPriceText
+
+	-- P2 #6: Hover freeze stays active across adjacent rows while leftArea:IsMouseOver() == true
+	Engine.SetOption("oneClickRowCancel", true)
+	Tab.Render()
+	local la = Tab.leftArea
+	local origIsMouseOver = la.IsMouseOver
+	la.IsMouseOver = function() return true end
+	row1:GetScript("OnEnter")(row1)
+	row1:GetScript("OnLeave")(row1)
+	-- Trigger state update while cursor still inside leftArea -> should stay deferred
+	local origVer = row1._lastRenderVer
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.Render()
+	check(row1._lastRenderVer == origVer, "P2#6: Moving between adjacent rows keeps 1-Click hover freeze active")
+	la.IsMouseOver = function() return false end
+	if la:GetScript("OnLeave") then la:GetScript("OnLeave")(la) end
+	check(row1._lastRenderVer ~= origVer, "P2#6: Leaving leftArea releases 1-Click hover freeze and flushes deferred render")
+	la.IsMouseOver = origIsMouseOver
+
+	-- P2 #7: Bid-only item rows skipped before 50-rung cap, loop stops at cap, equipment Market Overview filters variants, Undercut chip includes own-alt when skipOwnAlts==false
+	resetMocks()
+	mockClassIDs[9401] = 2
+	mockItemKeyInfo[9401] = { itemName = "Cap Sword", isCommodity = false, isEquipment = true }
+	local kA = { itemID = 9401, itemLevel = 50, itemSuffix = 1, battlePetSpeciesID = 0 }
+	local kB = { itemID = 9401, itemLevel = 60, itemSuffix = 2, battlePetSpeciesID = 0 }
+	local kBase = { itemID = 9401, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockOwned = {
+		{ auctionID = 951, itemKey = kA, quantity = 1, buyoutAmount = 80000, status = 0 },
+	}
+	local bigList = {}
+	-- 5 bid-only rows first (buyoutAmount = nil)
+	for i = 1, 5 do
+		bigList[#bigList + 1] = { auctionID = 9500 + i, itemKey = kA, bidAmount = 10000, buyoutAmount = nil, quantity = 1, containsOwnerItem = false, owners = { "Bidder" }, totalNumberOfOwners = 1 }
+	end
+	-- 10 variant B rows + 50 variant A rows (total 60 buyout rows)
+	for i = 1, 10 do
+		bigList[#bigList + 1] = { auctionID = 9600 + i, itemKey = kB, buyoutAmount = 20000 + i * 100, quantity = 1, containsOwnerItem = false, owners = { "VarB" }, totalNumberOfOwners = 1 }
+	end
+	for i = 1, 50 do
+		bigList[#bigList + 1] = { auctionID = 9700 + i, itemKey = kA, buyoutAmount = 40000 + i * 100, quantity = 1, containsOwnerItem = false, owners = { "VarA" }, totalNumberOfOwners = 1 }
+	end
+	mockItemResults[makeKeySig(kBase)] = bigList
+	local getItemInfoCalls = 0
+	local origGetItemRes = ah.GetItemSearchResultInfo
+	ah.GetItemSearchResultInfo = function(k, idx)
+		getItemInfoCalls = getItemInfoCalls + 1
+		return origGetItemRes(k, idx)
+	end
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", kBase)
+	ah.GetItemSearchResultInfo = origGetItemRes
+	local cachedRungs = Engine.GetState().marketByQuerySig[Engine.GetState().rowsByAuctionID[951].queryKeySig]
+	check(#cachedRungs == 50, "P2#7: Item rungs capped cleanly at 50 buyout rows (bid-only rows skipped)")
+	check(cachedRungs[1].price ~= nil and cachedRungs[1].price > 0, "P2#7: Bid-only rows excluded from cached buyout rungs")
+	check(getItemInfoCalls == 55, "P2#7: Loop stopped cleanly once 50 buyout rungs collected (got " .. getItemInfoCalls .. " calls)")
+	-- Market Overview filters coalesced equipment variants (10 kB + 40 kA in cached 50 -> only 40 kA shown!)
+	Tab.SelectTab()
+	Tab.InspectAuction(951)
+	local hdrTxt = Tab.mHdrFs and Tab.mHdrFs:GetText() or ""
+	check(hdrTxt:find("(40 rungs cached)", 1, true) ~= nil,
+		"P2#7: Market Overview filters out non-matching equipment variants (got " .. tostring(hdrTxt) .. ")")
+
+	-- Undercut chip count includes own-alt rows when skipOwnAlts == false
+	resetMocks()
+	_G.MerchantMasterDB = _G.MerchantMasterDB or {}
+	_G.MerchantMasterDB.chars = { ["EU-Silvermoon-Horde-MyBankAlt"] = { name = "MyBankAlt", economy = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or nil } }
+	mockItemKeyInfo[9501] = { itemName = "Alt Chip Herb", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 961, itemKey = { itemID = 9501 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+	}
+	mockCommResults[9501] = {
+		{ unitPrice = 4500, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "MyBankAlt" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 5000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 9501)
+	Engine.SetOption("skipOwnAlts", false)
+	Tab.Render()
+	local ucChipTxt = Tab.filterChips and Tab.filterChips[2] and Tab.filterChips[2]:GetText() or ""
+	check(ucChipTxt == "Undercut (1)", "P2#7: Undercut chip badge includes own-alt rows when skipOwnAlts == false (got " .. tostring(ucChipTxt) .. ")")
+	Engine.SetOption("skipOwnAlts", true)
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6B: Round 2 P1 Correctness & Performance Regression Contracts
+---------------------------------------------------------------------------------------------------
+do
+	-- R2-P1#2: Out-of-order OWNED_AUCTIONS_UPDATED before AUCTION_CANCELED must NOT double-decrement counts/totals
+	resetMocks()
+	mockItemKeyInfo[9601] = { itemName = "OutOfOrder Herb A", isCommodity = true }
+	mockItemKeyInfo[9602] = { itemName = "OutOfOrder Herb B", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 96001, itemKey = { itemID = 9601 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 96002, itemKey = { itemID = 9602 }, quantity = 4, buyoutAmount = 8000, status = 0 },
+	}
+	mockCommResults[9601] = {
+		{ unitPrice = 4000, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 5000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[9602] = {
+		{ unitPrice = 7000, quantity = 4, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 8000, quantity = 4, containsOwnerItem = true, numOwnerItems = 4, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().activeQuery do
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+	local st = Engine.GetState()
+	check(st.counts.active == 2 and st.counts.undercut == 2 and st.totals.totalOnSale == (25000 + 32000),
+		"R2-P1#2 setup: 2 active undercut auctions totaling 57000")
+	local okReq = Engine.RequestCancel(96001)
+	check(okReq == true and st.pendingCancel[96001] ~= nil, "R2-P1#2 setup: RequestCancel sets pendingCancel[96001]")
+	-- Simulate Blizzard dropping 96001 in OWNED_AUCTIONS_UPDATED BEFORE AUCTION_CANCELED(96001) fires
+	mockOwned = {
+		{ auctionID = 96002, itemKey = { itemID = 9602 }, quantity = 4, buyoutAmount = 8000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.counts.active == 1 and st.counts.total == 1 and st.totals.totalOnSale == 32000,
+		"R2-P1#2 mid: OWNED_AUCTIONS_UPDATED leaves 1 active auction (32000)")
+	local prevCanceledCnt = st.totals.canceledCountSession or 0
+	Engine.HandleEvent("AUCTION_CANCELED", 96001)
+	check(st.counts.active == 1 and st.counts.total == 1 and st.counts.undercut == 1
+		and st.totals.totalOnSale == 32000 and st.totals.goldAtRisk == 32000
+		and st.totals.undercutGoldAtRisk == 32000,
+		"R2-P1#2: Out-of-order AUCTION_CANCELED does NOT double-decrement counts/totals (active="
+		.. tostring(st.counts.active) .. ", onSale=" .. tostring(st.totals.totalOnSale) .. ")")
+	check(st.totals.canceledCountSession == prevCanceledCnt + 1,
+		"R2-P1#2: Session canceledCount still increments once")
+
+	-- R2-P1#3: Skin switch (standard dark <-> baron dark, both isLight=false) invalidates CancelTab caches
+	if ns.Theme and ns.Theme.SetMode and ns.Theme.SetSkin then
+		local origTrendFn3 = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+		local curDay3 = math.floor(((type(_G.time) == "function" and _G.time()) or 1700000000) / 86400)
+		if ns.MarketScan then
+			ns.MarketScan.GetItemTrend7d = function(iid)
+				if iid == 9602 then
+					return {
+						source = "7d",
+						trendPct = 5.0,
+						points = {
+							{ d = curDay3 - 1, price = 7800, qty = 12 },
+							{ d = curDay3, price = 8000, qty = 14 },
+						},
+					}
+				end
+				return origTrendFn3 and origTrendFn3(iid) or nil
+			end
+		end
+		ns.Theme.SetMode("dark", true)
+		ns.Theme.SetSkin("standard", true)
+		Tab.SelectTab()
+		Tab.InspectAuction(96002)
+		local row1 = Tab.leftRows[1]
+		local mktRow1 = Tab.marketRows[1]
+		local beforeLeftVer = row1._lastRenderVer
+		local beforeMktVer = mktRow1._lastRenderVer
+		Tab.SetSubTab("history")
+		local histRepaints = 0
+		local hRow1 = Tab.historyRows[1]
+		local origHistSetText = hRow1.c1.SetText
+		hRow1.c1.SetText = function(self, t)
+			histRepaints = histRepaints + 1
+			return origHistSetText(self, t)
+		end
+		Tab.Render()
+		check(histRepaints == 0, "R2-P1#3: Identical history render skips repaint")
+		ns.Theme.SetSkin("baron", true)
+		Tab.Render()
+		check(histRepaints >= 1, "R2-P1#3: Skin switch (standard->baron dark) invalidates renderHistoryView")
+		check(row1._lastRenderVer ~= beforeLeftVer, "R2-P1#3: Skin switch (standard->baron dark) invalidates leftRows")
+		Tab.SetSubTab("market")
+		check(mktRow1._lastRenderVer ~= beforeMktVer, "R2-P1#3: Skin switch (standard->baron dark) invalidates marketOverview")
+		hRow1.c1.SetText = origHistSetText
+		ns.Theme.SetSkin("standard", true)
+		if ns.MarketScan then ns.MarketScan.GetItemTrend7d = origTrendFn3 end
+	end
+
+	-- R2-P1#4: UI.lastHistViewSig cleared on OnAuctionHouseClosed so reopening AH repopulates history rows
+	if ns.MarketScan then
+		local origTrendFn = ns.MarketScan.GetItemTrend7d
+		local curDay = math.floor(((type(_G.time) == "function" and _G.time()) or 1700000000) / 86400)
+		ns.MarketScan.GetItemTrend7d = function(iid)
+			if iid == 9602 then
+				return {
+					source = "7d",
+					trendPct = 5.0,
+					points = {
+						{ d = curDay - 2, price = 7500, qty = 10 },
+						{ d = curDay - 1, price = 7800, qty = 12 },
+						{ d = curDay, price = 8000, qty = 14 },
+					},
+				}
+			end
+			return origTrendFn and origTrendFn(iid) or nil
+		end
+		Tab.SetSubTab("history")
+		Tab.Render()
+		check(Tab.historyRows[1]:IsShown() == true, "R2-P1#4 setup: History row 1 shown before AH close")
+		Tab.OnAuctionHouseClosed()
+		Engine.OnAuctionHouseClosed()
+		-- Reopen AH with same itemID 9602 and identical price epoch
+		Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+		Tab.SelectTab()
+		Tab.SetSubTab("history")
+		Tab.Render()
+		check(Tab.historyRows[1]:IsShown() == true, "R2-P1#4: Reopening AH repopulates history rows (lastHistViewSig cleared on close)")
+		ns.MarketScan.GetItemTrend7d = origTrendFn
+	end
+
+	-- R2-Perf Contracts: 0 runtime frame/region allocs, invActive == 0 during scan, 100-item scan+filter <= 25ms
+	resetMocks()
+	mockOwned = {}
+	for i = 1, 100 do
+		local iid = 98000 + i
+		mockItemKeyInfo[iid] = { itemName = "Perf Herb " .. tostring(i), isCommodity = true }
+		mockOwned[i] = { auctionID = 980000 + i, itemKey = { itemID = iid }, quantity = 10, buyoutAmount = 10000 + i * 10, status = 0 }
+		mockCommResults[iid] = {
+			{ unitPrice = (i % 2 == 0) and (9500 + i * 10) or (10000 + i * 10), quantity = 10, containsOwnerItem = (i % 2 ~= 0), numOwnerItems = (i % 2 ~= 0) and 10 or 0, owners = { (i % 2 == 0) and "Comp" or "player" }, totalNumberOfOwners = 1 },
+			{ unitPrice = 10000 + i * 10, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+		}
+	end
+	Tab.SelectTab()
+	Tab.SetSubTab("market")
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.Render()
+
+	local runtimeFrames = 0
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateFrame = function(...)
+		runtimeFrames = runtimeFrames + 1
+		return origCreateFrame(...)
+	end
+	local invActive = 0
+	local origInvItems = ns.InvalidateItemPrices
+	local origInvCache = ns.InvalidatePriceCache
+	ns.InvalidateItemPrices = function(...)
+		if Engine.GetState().scanning then invActive = invActive + 1 end
+		if origInvItems then return origInvItems(...) end
+	end
+	ns.InvalidatePriceCache = function(...)
+		if Engine.GetState().scanning then invActive = invActive + 1 end
+		if origInvCache then return origInvCache(...) end
+	end
+
+	local t0 = os.clock()
+	Engine.StartScan()
+	for i = 1, 100 do
+		local q = Engine.GetState().activeQuery
+		if not q then break end
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", q.itemID)
+		if (i % 10) == 0 then Tab.Render() end
+	end
+	Engine.SetFilter("undercut")
+	Tab.Render()
+	Engine.SetSearchText("Perf Herb 5")
+	Tab.Render()
+	Engine.SetSearchText("")
+	Engine.SetFilter("all")
+	Tab.Render()
+	if Tab.leftArea and Tab.leftArea:GetScript("OnMouseWheel") then
+		local wh = Tab.leftArea:GetScript("OnMouseWheel")
+		for _ = 1, 10 do wh(Tab.leftArea, -1) end
+		for _ = 1, 10 do wh(Tab.leftArea, 1) end
+	end
+	Tab.InspectAuction(980002)
+	local elapsedMs = (os.clock() - t0) * 1000
+
+	_G.CreateFrame = origCreateFrame
+	ns.InvalidateItemPrices = origInvItems
+	ns.InvalidatePriceCache = origInvCache
+
+	check(runtimeFrames == 0, "R2-Perf: Zero runtime frame allocations during 100-item scan/filter/scroll/overview (got " .. runtimeFrames .. ")")
+	check(invActive == 0, "R2-Perf: Zero price-cache invalidations during active 100-item scan (got " .. invActive .. ")")
+	check(elapsedMs <= 25.0, string.format("R2-Perf: 100-item scan+filter+scroll+overview budget <= 25ms (got %.2f ms)", elapsedMs))
+
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 7: Lua 5.1 Bytecode Local (<= 180/200) & Upvalue (<= 52/60) Audit
+---------------------------------------------------------------------------------------------------
+local function inspectLua51Bytecode(path)
+	local fn, err = loadfile(path)
+	check(fn ~= nil, "loadfile for bytecode check failed: " .. tostring(err))
+	local bin = string.dump(fn)
+	check(bin:sub(1, 4) == "\27Lua" and bin:byte(5) == 0x51, "Expected Lua 5.1 bytecode dump")
+
+	local endian = bin:byte(7) -- 1 = little endian
+	local intSize = bin:byte(8)
+	local sizeTSize = bin:byte(9)
+	local instrSize = bin:byte(10)
+	local numSize = bin:byte(11)
+	local pos = 13
+
+	local function readUInt(nBytes)
+		local val = 0
+		if endian == 1 then
+			for i = nBytes - 1, 0, -1 do
+				val = val * 256 + bin:byte(pos + i)
+			end
+		else
+			for i = 0, nBytes - 1 do
+				val = val * 256 + bin:byte(pos + i)
+			end
+		end
+		pos = pos + nBytes
+		return val
+	end
+
+	local function skipString()
+		local len = readUInt(sizeTSize)
+		if len > 0 then pos = pos + len end
+	end
+
+	local maxLocals = 0
+	local maxStack = 0
+	local maxUpvalues = 0
+	local protoCount = 0
+
+	local function walkProto()
+		protoCount = protoCount + 1
+		skipString() -- source
+		readUInt(intSize) -- linedefined
+		readUInt(intSize) -- lastlinedefined
+		local nups = bin:byte(pos); pos = pos + 1
+		local numparams = bin:byte(pos); pos = pos + 1
+		local isVararg = bin:byte(pos); pos = pos + 1
+		local maxstacksize = bin:byte(pos); pos = pos + 1
+		if nups > maxUpvalues then maxUpvalues = nups end
+		if maxstacksize > maxStack then maxStack = maxstacksize end
+
+		-- code
+		local nCode = readUInt(intSize)
+		pos = pos + nCode * instrSize
+
+		-- constants
+		local nConst = readUInt(intSize)
+		for _ = 1, nConst do
+			local t = bin:byte(pos); pos = pos + 1
+			if t == 1 then
+				pos = pos + 1
+			elseif t == 3 then
+				pos = pos + numSize
+			elseif t == 4 then
+				skipString()
+			end
+		end
+
+		-- nested protos
+		local nProtos = readUInt(intSize)
+		for _ = 1, nProtos do
+			walkProto()
+		end
+
+		-- lineinfo
+		local nLines = readUInt(intSize)
+		pos = pos + nLines * intSize
+
+		-- locvars: compute exact peak simultaneous active locals across bytecode PCs
+		local nLocs = readUInt(intSize)
+		local intervals = {}
+		for i = 1, nLocs do
+			skipString()
+			local spc = readUInt(intSize)
+			local epc = readUInt(intSize)
+			intervals[i] = { spc, epc }
+		end
+		local peakHere = numparams
+		for i = 1, nLocs do
+			local pc = intervals[i][1]
+			local active = 0
+			for j = 1, nLocs do
+				if intervals[j][1] <= pc and pc < intervals[j][2] then
+					active = active + 1
+				end
+			end
+			if active > peakHere then peakHere = active end
+		end
+		if peakHere > maxLocals then maxLocals = peakHere end
+
+		-- upvalue names
+		local nUpsNames = readUInt(intSize)
+		for _ = 1, nUpsNames do
+			skipString()
+		end
+	end
+
+	walkProto()
+	return maxLocals, maxUpvalues, maxStack, protoCount
+end
+
+local engLoc, engUps, engStack, engProtos = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")
+local uiLoc, uiUps, uiStack, uiProtos = inspectLua51Bytecode(addonDir .. "UI_AHCancelTab.lua")
+
+check(engLoc <= 180, string.format("AHCancelEngine.lua peak locals %d exceeds 180", engLoc))
+check(engUps <= 52, string.format("AHCancelEngine.lua peak upvalues %d exceeds 52", engUps))
+check(uiLoc <= 180, string.format("UI_AHCancelTab.lua peak locals %d exceeds 180", uiLoc))
+check(uiUps <= 52, string.format("UI_AHCancelTab.lua peak upvalues %d exceeds 52", uiUps))
+
+print(string.format(
+	"PASS: test_ah_cancel (%d assertions) | AHCancelEngine locals=%d/180 upvalues=%d/52 stack=%d protos=%d | UI_AHCancelTab locals=%d/180 upvalues=%d/52 stack=%d protos=%d",
+	hostEnv.assertions(), engLoc, engUps, engStack, engProtos, uiLoc, uiUps, uiStack, uiProtos
+))

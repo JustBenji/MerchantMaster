@@ -507,6 +507,9 @@ end
 
 -- Bootstrap compatible LibAHTab-1-0 if Auctionator (or another provider) is not loaded
 local function ensureLibAHTab()
+	if ns.AHChrome and type(ns.AHChrome.EnsureLibAHTab) == "function" then
+		return ns.AHChrome.EnsureLibAHTab()
+	end
 	local ls = _G.LibStub
 	if ls then
 		local existing = ls("LibAHTab-1-0", true)
@@ -796,21 +799,39 @@ function AHSellTab.IsShown()
 end
 
 function AHSellTab.IsSpacePendingSync()
+	if ns.AHChrome and type(ns.AHChrome.IsSpacePendingSync) == "function" then
+		return ns.AHChrome.IsSpacePendingSync()
+	end
 	return spacePendingSync
 end
 
-function AHSellTab.SyncSpaceBinding(forceClear)
+local function isSellSpaceEligible()
 	local of = getOrderFlow()
 	local sl = of and of.GetState and of.GetState().stages.sell
 	local cur = sl and sl.items and sl.items[sl.activeIndex]
 	local isLegacy = (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient() == true)
 	local hasAHContext = (cur ~= nil and cur.channel ~= "vendor")
 		or (sl ~= nil and (sl.pendingPost ~= nil or sl.warningConfirm ~= nil))
-	local shouldBind = (not forceClear)
-		and (not isLegacy)
+	return (not isLegacy)
 		and isAHOpensafe()
 		and AHSellTab.IsShown()
 		and hasAHContext
+end
+
+function AHSellTab.SyncSpaceBinding(forceClear)
+	if ns.AHChrome and type(ns.AHChrome.SyncSpaceBinding) == "function" then
+		if ns.AHChrome.spaceBindOwner then
+			AHSellTab.spaceBindOwner = ns.AHChrome.spaceBindOwner
+		end
+		spaceBound = ns.AHChrome.SyncSpaceBinding(
+			"ah_sell",
+			"MerchantMasterSellPostBtn",
+			forceClear and false or isSellSpaceEligible
+		) and true or false
+		spacePendingSync = ns.AHChrome.IsSpacePendingSync and ns.AHChrome.IsSpacePendingSync() or false
+		return spaceBound
+	end
+	local shouldBind = (not forceClear) and isSellSpaceEligible()
 	if _G.InCombatLockdown and _G.InCombatLockdown() then
 		spacePendingSync = true
 		return false
@@ -829,7 +850,7 @@ function AHSellTab.SyncSpaceBinding(forceClear)
 	end
 	return spaceBound
 end
-AHSellTab.spaceBindOwner = spaceBindOwner
+AHSellTab.spaceBindOwner = (ns.AHChrome and ns.AHChrome.spaceBindOwner) or spaceBindOwner
 
 local function buildBagCategoryLayout(items)
 	local out = {}
@@ -1596,6 +1617,9 @@ local function buildUI()
 				end
 				suppressSellEditCommit = false
 			end)
+		end
+		if ns.AHChrome and type(ns.AHChrome.HookEditBoxForSpace) == "function" then
+			ns.AHChrome.HookEditBoxForSpace(box, AHSellTab.SyncSpaceBinding)
 		end
 		return box
 	end
