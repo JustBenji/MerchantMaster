@@ -3338,7 +3338,7 @@ do
 		for key, tw in pairs(activeTweens) do
 			tw.elapsed = tw.elapsed + step
 			local p = (tw.dur > 0) and math.min(1, tw.elapsed / tw.dur) or 1
-			local e = easeOutCubic(p)
+			local e = (type(tw.easeFn) == "function") and tw.easeFn(p) or easeOutCubic(p)
 			local val = tw.from + (tw.to - tw.from) * e
 			pcall(tw.setter, val)
 			if p >= 1 then
@@ -3409,14 +3409,14 @@ do
 		end,
 	}
 
-	hostAnim.Animate = function(key, durationSec, fromOrGetter, toVal, setter, onDone)
+	hostAnim.Animate = function(key, durationSec, fromOrGetter, toVal, setter, onDone, easing)
 		if type(setter) ~= "function" then return false end
 		local fromVal = (type(fromOrGetter) == "function") and (tonumber(fromOrGetter()) or 0) or (tonumber(fromOrGetter) or 0)
 		local targetVal = tonumber(toVal) or 0
 		local dur = tonumber(durationSec) or 0.09
 		local T = ns.Theme
 		if T and type(T.Animate) == "function" then
-			local ok = pcall(T.Animate, key, dur, { fromVal, targetVal }, setter, onDone)
+			local ok = pcall(T.Animate, key, dur, { fromVal, targetVal }, setter, easing or onDone, easing and onDone or nil)
 			if ok then return true end
 		end
 		local animOff = T and ((type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled()) or T._animationsDisabled == true)
@@ -3433,6 +3433,12 @@ do
 		if not activeTweens[key] then
 			activeCount = activeCount + 1
 		end
+		local easeFn = easeOutCubic
+		if type(easing) == "function" then
+			easeFn = easing
+		elseif type(easing) == "string" and T and T.EASINGS and type(T.EASINGS[easing]) == "function" then
+			easeFn = T.EASINGS[easing]
+		end
 		activeTweens[key] = {
 			elapsed = 0,
 			dur = dur,
@@ -3440,6 +3446,7 @@ do
 			to = targetVal,
 			setter = setter,
 			done = onDone,
+			easeFn = easeFn,
 		}
 		startTicker()
 		return true
@@ -7413,22 +7420,30 @@ end
 end)()
 
 -- Collapsible Left Sidebar Rail (36px) + Hover-to-Reveal Full-Size Flyout
--- Scoped inside a do ... end block to respect Lua 5.1's 200-local main-chunk budget.
-do
+-- Scoped inside an IIFE so flyout locals consume zero slots of Lua 5.1's 200-local main-chunk budget.
+;(function()
 	local RAIL_W = 36
 	local FLYOUT_LEAVE_DELAY = 0.22
-	local FLYOUT_SLIDE_PX = 32
-	local FLYOUT_ANIM_IN_DUR = 0.16
-	local FLYOUT_ANIM_OUT_DUR = 0.13
+	local FLYOUT_ANIM_IN_DUR = 0.21
+	local FLYOUT_ANIM_OUT_DUR = 0.16
 	local FLYOUT_ANIM_KEY = "sidebarFlyout"
 	local flyoutOpen = false
 	local flyoutGen = 0
-	local baseSidebarLevel = nil
+	local baseSidebarOffset = nil
+	local baseChromeFrameOffset = nil
+	local baseDecoOffset = nil
+	local baseResizeGripOffset = nil
 	local flyoutProgress = 0
 	local flyoutClosing = false
 	local flyoutAnchorL = 0
 	local flyoutAnchorTop = 0
 	local flyoutAnchorBottom = 0
+
+	local flyoutClip = CreateFrame("Frame", nil, panel)
+	if flyoutClip.SetClipsChildren then flyoutClip:SetClipsChildren(true) end
+	if flyoutClip.EnableMouse then flyoutClip:EnableMouse(false) end
+	flyoutClip:Hide()
+	app.ui.sidebarFlyoutClip = flyoutClip
 
 	local function isCustomSkin()
 		return (ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()) and true or false
@@ -7523,24 +7538,39 @@ do
 	collapseBtn.labelFs = collapseFs
 	app.ui.sidebarCollapseBtn = collapseBtn
 
-	-- Elevated flyout opaque backdrop + right drop-shadow on sidebar
+	-- Elevated flyout opaque backdrops (rectangular for inset Warcraft skins, rounded glass_r22 open-right for Standard) + right drop-shadow on sidebar
 	local flyoutOpaqueBg = sidebar:CreateTexture(nil, "BACKGROUND", nil, -6)
 	flyoutOpaqueBg:SetAllPoints(sidebar)
 	flyoutOpaqueBg:Hide()
 	sidebar.flyoutOpaqueBg = flyoutOpaqueBg
 
+	local flyoutOpaqueBgGlass = ns.Theme.NineApple(sidebar, "glass_r22", { 0.12, 0.13, 0.15, 1.0 }, false, {
+		openRight = true,
+		noSpecular = true,
+		layer = "BACKGROUND",
+		sub = -6,
+	})
+	if flyoutOpaqueBgGlass and not flyoutOpaqueBgGlass.IsShown then
+		function flyoutOpaqueBgGlass:IsShown()
+			local p = self.fill and self.fill.pieces and self.fill.pieces[1]
+			return (p and p.IsShown and p:IsShown()) and true or false
+		end
+	end
+	if flyoutOpaqueBgGlass and flyoutOpaqueBgGlass.SetShown then flyoutOpaqueBgGlass:SetShown(false) end
+	sidebar.flyoutOpaqueBgGlass = flyoutOpaqueBgGlass
+
 	local flyoutShadow = CreateFrame("Frame", nil, sidebar)
 	flyoutShadow:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
 	flyoutShadow:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMRIGHT", 0, 0)
-	flyoutShadow:SetWidth(16)
+	flyoutShadow:SetWidth(18)
 	flyoutShadow:EnableMouse(false)
-	local shadowAlphas = { 0.30, 0.18, 0.09, 0.03 }
+	local shadowAlphas = { 0.34, 0.24, 0.16, 0.10, 0.05, 0.02 }
 	flyoutShadow.strips = {}
 	for i, a in ipairs(shadowAlphas) do
 		local st = flyoutShadow:CreateTexture(nil, "BACKGROUND", nil, -4)
-		st:SetPoint("TOPLEFT", flyoutShadow, "TOPLEFT", (i - 1) * 4, 0)
-		st:SetPoint("BOTTOMLEFT", flyoutShadow, "BOTTOMLEFT", (i - 1) * 4, 0)
-		st:SetWidth(4)
+		st:SetPoint("TOPLEFT", flyoutShadow, "TOPLEFT", (i - 1) * 3, 0)
+		st:SetPoint("BOTTOMLEFT", flyoutShadow, "BOTTOMLEFT", (i - 1) * 3, 0)
+		st:SetWidth(3)
 		st:SetColorTexture(0, 0, 0, a)
 		flyoutShadow.strips[i] = st
 	end
@@ -7589,9 +7619,27 @@ do
 			collapseBtn.labelFs:SetTextColor(cc[1], cc[2], cc[3], cc[4] or 1)
 		end
 
+		local bg = on and (pal.winBg or pal.sidebarBg) or (pal.sidebarBg or pal.winBg) or { 0.12, 0.13, 0.15, 1 }
+		local bgR, bgG, bgB = bg[1] or 0.12, bg[2] or 0.13, bg[3] or 0.15
 		if flyoutOpaqueBg then
-			local bg = on and (pal.winBg or pal.sidebarBg) or (pal.sidebarBg or pal.winBg) or { 0.12, 0.13, 0.15, 1 }
-			flyoutOpaqueBg:SetColorTexture(bg[1] or 0.12, bg[2] or 0.13, bg[3] or 0.15, 1.0)
+			flyoutOpaqueBg:SetColorTexture(bgR, bgG, bgB, 1.0)
+		end
+		if flyoutOpaqueBgGlass and flyoutOpaqueBgGlass.SetFill then
+			flyoutOpaqueBgGlass:SetFill(bgR, bgG, bgB, 1.0)
+		end
+		local flyVis = flyoutOpen or flyoutClosing
+		if flyoutOpaqueBg then flyoutOpaqueBg:SetShown(flyVis and on) end
+		if flyoutOpaqueBgGlass and flyoutOpaqueBgGlass.SetShown then
+			flyoutOpaqueBgGlass:SetShown(flyVis and not on)
+		end
+		if flyoutShadow and flyoutShadow.strips then
+			local shadowScale = (not on and pal.mode == "light") and 0.58 or 1.0
+			for i = 1, #shadowAlphas do
+				local st = flyoutShadow.strips[i]
+				if st and st.SetColorTexture then
+					st:SetColorTexture(0, 0, 0, shadowAlphas[i] * shadowScale)
+				end
+			end
 		end
 	end
 	app._paintSidebarCollapseChrome = paintSidebarCollapseChrome
@@ -7656,35 +7704,122 @@ do
 		return getSidebarDeltaW()
 	end
 
+	local function isAnimDisabled()
+		local T = ns.Theme
+		return (T and ((type(T.AnimationsDisabled) == "function" and T.AnimationsDisabled()) or T._animationsDisabled == true)) and true or false
+	end
+
+	local function setWidgetMouse(w, enabled)
+		if w and w.EnableMouse then w:EnableMouse(enabled) end
+	end
+
+	local function setFlyoutMouseState(mode)
+		local sidebarEnabled = (mode == "open")
+		local childEnabled = (mode ~= "closing")
+		setWidgetMouse(sidebar, sidebarEnabled)
+		local navOrder = app.ui.navOrder
+		if navOrder then
+			for i = 1, #navOrder do
+				setWidgetMouse(navOrder[i], childEnabled)
+			end
+		end
+		setWidgetMouse(collapseBtn, childEnabled)
+		setWidgetMouse(app.ui.walletCard, childEnabled)
+		setWidgetMouse(app.ui.searchWrap, childEnabled)
+		local sb = app.ui.searchBox
+		setWidgetMouse(sb, childEnabled)
+		setWidgetMouse(sb and sb._mmClearBtn, childEnabled)
+		local tl = app.ui.trafficLights
+		if tl then
+			setWidgetMouse(tl.frame, childEnabled)
+			setWidgetMouse(tl.closeBtn, childEnabled)
+			setWidgetMouse(tl.minBtn, childEnabled)
+			setWidgetMouse(tl.maxBtn, childEnabled)
+		end
+		local seg = app.ui.scopeSeg
+		if seg and (childEnabled or (seg.frame and seg.frame:GetParent() == sidebar)) then
+			setWidgetMouse(seg.frame, childEnabled)
+			if seg.buttons then
+				for _, btn in pairs(seg.buttons) do
+					setWidgetMouse(btn, childEnabled)
+				end
+			end
+		end
+	end
+
+	local function hideOwnedFlyoutTooltip()
+		local gt = _G.GameTooltip
+		if not (gt and gt.IsOwned and gt.Hide) then return end
+		local ok1, o1 = pcall(gt.IsOwned, gt, collapseBtn)
+		local ok2, o2 = pcall(gt.IsOwned, gt, menuBtn)
+		local ok3, o3 = pcall(gt.IsOwned, gt, expandBtn)
+		if (ok1 and o1) or (ok2 and o2) or (ok3 and o3) then
+			if _G.GameTooltip_Hide then _G.GameTooltip_Hide() else gt:Hide() end
+		end
+	end
+
 	local function applyFlyoutSlideVisual(p)
 		p = tonumber(p) or 0
 		if p < 0 then p = 0 elseif p > 1 then p = 1 end
 		flyoutProgress = p
-		local offsetX = -math.floor((1 - p) * FLYOUT_SLIDE_PX + 0.5)
-		sidebar:ClearAllPoints()
-		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", flyoutAnchorL + offsetX, -flyoutAnchorTop)
-		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", flyoutAnchorL + offsetX, flyoutAnchorBottom)
-		if sidebar.SetAlpha then sidebar:SetAlpha(p) end
-		if flyoutShadow.SetAlpha then flyoutShadow:SetAlpha(p) end
+		local slideDist = getSidebarFullWidth()
+		local offsetX
+		if p >= 0.999 then
+			offsetX = 0
+		elseif p <= 0.001 then
+			offsetX = -slideDist
+		else
+			offsetX = -(1 - p) * slideDist
+		end
+		if not sidebar._flyoutAnchored or sidebar._flyoutAnchorParent ~= flyoutClip then
+			sidebar:ClearAllPoints()
+			sidebar._flyoutAnchored = true
+			sidebar._flyoutAnchorParent = flyoutClip
+		end
+		sidebar:SetPoint("TOPLEFT", flyoutClip, "TOPLEFT", offsetX, 0)
+		sidebar:SetPoint("BOTTOMLEFT", flyoutClip, "BOTTOMLEFT", offsetX, 0)
+		local aT = math.min(1, p / 0.48)
+		local alphaP = aT * aT * (3 - 2 * aT)
+		if sidebar.SetAlpha then sidebar:SetAlpha(alphaP) end
+		local sT = math.max(0, math.min(1, (p - 0.10) / 0.90))
+		if flyoutShadow.SetAlpha then flyoutShadow:SetAlpha(sT * sT) end
+		local rT = math.min(1, p / 0.55)
+		if rail.SetAlpha then rail:SetAlpha(1 - 0.65 * rT) end
 	end
 
-	local function applyFlyoutElevation()
+	local function applyFlyoutElevation(skipPaint)
 		if not (flyoutOpen or flyoutClosing) then return end
 		local on = isCustomSkin()
 		local l, top, _, bottom = 0, 0, 0, 0
 		if ns.Theme and ns.Theme.GetSkinInset then
 			l, top, _, bottom = ns.Theme.GetSkinInset()
 		end
+		local w = getSidebarFullWidth()
 		flyoutAnchorL = l
 		flyoutAnchorTop = top + (on and 54 or 0)
 		flyoutAnchorBottom = bottom
-		sidebar:SetWidth(getSidebarFullWidth())
 
-		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or (panel:GetFrameLevel() or 1)
-		local flyLvl = rpLvl + 65
-		if baseSidebarLevel == nil and sidebar.GetFrameLevel then
-			baseSidebarLevel = sidebar:GetFrameLevel() or 1
+		local panelLvl = (panel.GetFrameLevel and panel:GetFrameLevel()) or 1
+		if baseSidebarOffset == nil and sidebar.GetFrameLevel then
+			baseSidebarOffset = (sidebar:GetFrameLevel() or 1) - panelLvl
 		end
+
+		flyoutClip:ClearAllPoints()
+		flyoutClip:SetPoint("TOPLEFT", panel, "TOPLEFT", flyoutAnchorL, -flyoutAnchorTop)
+		flyoutClip:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", flyoutAnchorL, flyoutAnchorBottom)
+		flyoutClip:SetWidth(w + 22)
+		flyoutClip:Show()
+
+		if sidebar:GetParent() ~= flyoutClip then
+			sidebar:SetParent(flyoutClip)
+			sidebar._flyoutAnchored = false
+			sidebar._flyoutAnchorParent = nil
+		end
+		sidebar:SetWidth(w)
+
+		local rpLvl = (rightPane and rightPane.GetFrameLevel and rightPane:GetFrameLevel()) or panelLvl
+		local flyLvl = math.max(rpLvl, panelLvl) + 65
+		if flyoutClip.SetFrameLevel then flyoutClip:SetFrameLevel(flyLvl - 1) end
 		if sidebar.SetFrameLevel then sidebar:SetFrameLevel(flyLvl) end
 		if app.ui.sidebarSectionLayer and app.ui.sidebarSectionLayer.SetFrameLevel then
 			app.ui.sidebarSectionLayer:SetFrameLevel(flyLvl + 2)
@@ -7695,14 +7830,41 @@ do
 		if flyoutShadow.SetFrameLevel then
 			flyoutShadow:SetFrameLevel(flyLvl)
 		end
-		if app.ui.sidebarOptionsHost and app.ui.sidebarOptionsHost:IsShown() and app.ui.sidebarOptionsHost.SetFrameLevel then
-			local popLvl = (app.ui.sidebarOptionsHost.GetFrameLevel and app.ui.sidebarOptionsHost:GetFrameLevel()) or 1
-			if popLvl <= flyLvl then
-				app.ui.sidebarOptionsHost:SetFrameLevel(flyLvl + 10)
+		if winChrome then
+			local wcFrame = winChrome.warcraftChrome and winChrome.warcraftChrome.frame
+			if wcFrame and wcFrame.SetFrameLevel then
+				if baseChromeFrameOffset == nil and wcFrame.GetFrameLevel then
+					baseChromeFrameOffset = (wcFrame:GetFrameLevel() or 1) - panelLvl
+				end
+				wcFrame:SetFrameLevel(flyLvl + 8)
+			end
+			if winChrome.deco and winChrome.deco.SetFrameLevel then
+				if baseDecoOffset == nil and winChrome.deco.GetFrameLevel then
+					baseDecoOffset = (winChrome.deco:GetFrameLevel() or 1) - panelLvl
+				end
+				winChrome.deco:SetFrameLevel(flyLvl + 8)
+			end
+			if winChrome.resizeGrip and winChrome.resizeGrip.SetFrameLevel then
+				if baseResizeGripOffset == nil and winChrome.resizeGrip.GetFrameLevel then
+					baseResizeGripOffset = (winChrome.resizeGrip:GetFrameLevel() or 1) - panelLvl
+				end
+				winChrome.resizeGrip:SetFrameLevel(flyLvl + 10)
 			end
 		end
-		paintSidebarCollapseChrome()
-		flyoutOpaqueBg:Show()
+		if app.ui.sidebarOptionsHost and app.ui.sidebarOptionsHost:IsShown() and app.ui.sidebarOptionsHost.SetFrameLevel then
+			local popLvl = (app.ui.sidebarOptionsHost.GetFrameLevel and app.ui.sidebarOptionsHost:GetFrameLevel()) or 1
+			if popLvl < flyLvl + 14 then
+				app.ui.sidebarOptionsHost:SetFrameLevel(flyLvl + 14)
+			end
+		end
+		if not skipPaint then
+			paintSidebarCollapseChrome()
+		end
+		if flyoutClosing then
+			setFlyoutMouseState("closing")
+		end
+		if flyoutOpaqueBg then flyoutOpaqueBg:SetShown(on) end
+		if flyoutOpaqueBgGlass and flyoutOpaqueBgGlass.SetShown then flyoutOpaqueBgGlass:SetShown(not on) end
 		flyoutShadow:Show()
 		applyFlyoutSlideVisual(flyoutProgress)
 	end
@@ -7712,12 +7874,12 @@ do
 		if not app.isSidebarCollapsed() or app._minimized or app.activeTab == "bags" then return false end
 		if panel and panel.IsShown and not panel:IsShown() then return false end
 		flyoutGen = flyoutGen + 1
-		if flyoutOpen and not flyoutClosing and flyoutProgress >= 0.999 then
+		if flyoutOpen and not flyoutClosing and (immediate ~= true or flyoutProgress >= 0.999) then
 			if app.ui.sidebarOptionsHost and app.ui.sidebarOptionsHost:IsShown() and app.ui.sidebarOptionsHost.SetFrameLevel then
 				local flyLvl = (sidebar.GetFrameLevel and sidebar:GetFrameLevel()) or 1
 				local popLvl = (app.ui.sidebarOptionsHost.GetFrameLevel and app.ui.sidebarOptionsHost:GetFrameLevel()) or 1
-				if popLvl <= flyLvl then
-					app.ui.sidebarOptionsHost:SetFrameLevel(flyLvl + 10)
+				if popLvl < flyLvl + 14 then
+					app.ui.sidebarOptionsHost:SetFrameLevel(flyLvl + 14)
 				end
 			end
 			return true
@@ -7727,23 +7889,18 @@ do
 		flyoutClosing = false
 		app._sidebarFlyoutClosing = false
 		app._sidebarFlyoutSuppressReopen = false
-		for _, nb in ipairs(app.ui.navOrder or {}) do
-			if nb and nb.EnableMouse then nb:EnableMouse(true) end
-		end
-		for _, w in ipairs({ collapseBtn, app.ui.walletCard, app.ui.searchWrap, app.ui.searchBox, app.ui.searchBox and app.ui.searchBox._mmClearBtn }) do
-			if w and w.EnableMouse then w:EnableMouse(true) end
-		end
+		setFlyoutMouseState("open")
 		if ns._mmHostAnim and ns._mmHostAnim.Cancel then
 			ns._mmHostAnim.Cancel(FLYOUT_ANIM_KEY)
 		end
-		if immediate == true or not (ns._mmHostAnim and ns._mmHostAnim.Animate) then
+		if immediate == true or isAnimDisabled() or not (ns._mmHostAnim and ns._mmHostAnim.Animate) then
 			flyoutProgress = 1
 		end
 		applyFlyoutElevation()
 		sidebar:Show()
 		if app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 		if flyoutProgress < 1 and ns._mmHostAnim and ns._mmHostAnim.Animate then
-			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.04, FLYOUT_ANIM_IN_DUR * (1 - flyoutProgress)), flyoutProgress, 1, applyFlyoutSlideVisual)
+			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.05, FLYOUT_ANIM_IN_DUR * (1 - flyoutProgress)), flyoutProgress, 1, applyFlyoutSlideVisual, nil, "easeOut")
 		end
 		return true
 	end
@@ -7752,30 +7909,52 @@ do
 		flyoutClosing = false
 		app._sidebarFlyoutClosing = false
 		app._sidebarFlyoutSuppressReopen = false
-		for _, nb in ipairs(app.ui.navOrder or {}) do
-			if nb and nb.EnableMouse then nb:EnableMouse(true) end
-		end
-		for _, w in ipairs({ collapseBtn, app.ui.walletCard, app.ui.searchWrap, app.ui.searchBox, app.ui.searchBox and app.ui.searchBox._mmClearBtn }) do
-			if w and w.EnableMouse then w:EnableMouse(true) end
-		end
+		setFlyoutMouseState("docked")
 		flyoutProgress = 0
-		flyoutOpaqueBg:Hide()
+		if flyoutOpaqueBg then flyoutOpaqueBg:Hide() end
+		if flyoutOpaqueBgGlass and flyoutOpaqueBgGlass.SetShown then flyoutOpaqueBgGlass:SetShown(false) end
 		flyoutShadow:Hide()
 		if sidebar.SetAlpha then sidebar:SetAlpha(1) end
 		if flyoutShadow.SetAlpha then flyoutShadow:SetAlpha(1) end
+		if rail.SetAlpha then rail:SetAlpha(1) end
+		if sidebar:GetParent() ~= panel then
+			sidebar:SetParent(panel)
+		end
+		sidebar._flyoutAnchored = false
+		sidebar._flyoutAnchorParent = nil
 		sidebar:ClearAllPoints()
 		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", flyoutAnchorL, -flyoutAnchorTop)
 		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", flyoutAnchorL, flyoutAnchorBottom)
-		if baseSidebarLevel ~= nil then
-			if sidebar.SetFrameLevel then sidebar:SetFrameLevel(baseSidebarLevel) end
+		flyoutClip:Hide()
+		local curPanelLvl = (panel.GetFrameLevel and panel:GetFrameLevel()) or 1
+		if flyoutClip.SetFrameLevel then flyoutClip:SetFrameLevel(curPanelLvl + 1) end
+		if flyoutShadow.SetFrameLevel then flyoutShadow:SetFrameLevel(curPanelLvl + 1) end
+		if baseSidebarOffset ~= nil then
+			local restoredSbLvl = math.max(1, curPanelLvl + baseSidebarOffset)
+			if sidebar.SetFrameLevel then sidebar:SetFrameLevel(restoredSbLvl) end
 			if app.ui.sidebarSectionLayer and app.ui.sidebarSectionLayer.SetFrameLevel then
-				app.ui.sidebarSectionLayer:SetFrameLevel(baseSidebarLevel + 2)
+				app.ui.sidebarSectionLayer:SetFrameLevel(restoredSbLvl + 2)
 			end
 			if collapseBtn.SetFrameLevel then
-				collapseBtn:SetFrameLevel(baseSidebarLevel + 4)
+				collapseBtn:SetFrameLevel(restoredSbLvl + 4)
 			end
-			baseSidebarLevel = nil
+			baseSidebarOffset = nil
 		end
+		if winChrome then
+			local wcFrame = winChrome.warcraftChrome and winChrome.warcraftChrome.frame
+			if baseChromeFrameOffset ~= nil and wcFrame and wcFrame.SetFrameLevel then
+				wcFrame:SetFrameLevel(math.max(1, curPanelLvl + baseChromeFrameOffset))
+			end
+			if baseDecoOffset ~= nil and winChrome.deco and winChrome.deco.SetFrameLevel then
+				winChrome.deco:SetFrameLevel(math.max(1, curPanelLvl + baseDecoOffset))
+			end
+			if baseResizeGripOffset ~= nil and winChrome.resizeGrip and winChrome.resizeGrip.SetFrameLevel then
+				winChrome.resizeGrip:SetFrameLevel(math.max(1, curPanelLvl + baseResizeGripOffset))
+			end
+		end
+		baseChromeFrameOffset = nil
+		baseDecoOffset = nil
+		baseResizeGripOffset = nil
 		if app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags" then
 			sidebar:Hide()
 			rail:Show()
@@ -7794,6 +7973,7 @@ do
 		if not wasOpen and not flyoutClosing and flyoutProgress <= 0.001 then
 			return false
 		end
+		hideOwnedFlyoutTooltip()
 		flyoutGen = flyoutGen + 1
 		local gen = flyoutGen
 		if ns._mmHostAnim and ns._mmHostAnim.Cancel then
@@ -7801,23 +7981,19 @@ do
 		end
 		flyoutOpen = false
 		app._sidebarFlyoutOpen = false
-		if animate == true and wasOpen and app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags"
+		if animate == true and wasOpen and not isAnimDisabled()
+			and app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags"
 			and panel and panel.IsShown and panel:IsShown()
 			and ns._mmHostAnim and ns._mmHostAnim.Animate and flyoutProgress > 0.001 then
 			flyoutClosing = true
 			app._sidebarFlyoutClosing = true
 			app._sidebarFlyoutSuppressReopen = (suppressReopen == true)
-			for _, nb in ipairs(app.ui.navOrder or {}) do
-				if nb and nb.EnableMouse then nb:EnableMouse(false) end
-			end
-			for _, w in ipairs({ collapseBtn, app.ui.walletCard, app.ui.searchWrap, app.ui.searchBox, app.ui.searchBox and app.ui.searchBox._mmClearBtn }) do
-				if w and w.EnableMouse then w:EnableMouse(false) end
-			end
-			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.04, FLYOUT_ANIM_OUT_DUR * flyoutProgress), flyoutProgress, 0, applyFlyoutSlideVisual, function()
+			setFlyoutMouseState("closing")
+			ns._mmHostAnim.Animate(FLYOUT_ANIM_KEY, math.max(0.05, FLYOUT_ANIM_OUT_DUR * flyoutProgress), flyoutProgress, 0, applyFlyoutSlideVisual, function()
 				if gen == flyoutGen and not flyoutOpen then
 					finishFlyoutClose()
 				end
-			end)
+			end, "easeOutCubic")
 		else
 			finishFlyoutClose()
 		end
@@ -8107,7 +8283,7 @@ do
 		end
 		return want
 	end
-end
+end)()
 
 local function setCellBold(fs, isBold)
 	if not fs or not fs.GetFont or not fs.SetFont then return end
@@ -25251,7 +25427,7 @@ end
 			syncSkinNavHighlight(on)
 			if app.ui._syncSkinBasketCount then app.ui._syncSkinBasketCount() end
 			if compact then
-				sidebar:Hide(); if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end; rightPane:Hide(); headerFrame:Hide(); controls:Hide()
+				sidebar:Hide(); if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end; if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end; rightPane:Hide(); headerFrame:Hide(); controls:Hide()
 				if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then ns.MinimizedBar.ApplyTheme() end
 			end
 			return
@@ -25266,9 +25442,17 @@ end
 		end
 		-- Minimized chrome needs a usable title strip inside its short shell.
 		if compact and on then top, bottom = 8, 8 end
-		sidebar:ClearAllPoints()
-		sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
-		sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
+		local flyActive = flyout or (app._sidebarFlyoutClosing == true)
+		if not flyActive then
+			if sidebar:GetParent() ~= panel then
+				sidebar:SetParent(panel)
+				sidebar._flyoutAnchored = false
+				sidebar._flyoutAnchorParent = nil
+			end
+			sidebar:ClearAllPoints()
+			sidebar:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
+			sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
+		end
 		sidebar:SetWidth(on and 220 or 216)
 		local rail = app.ui.collapsedSidebarRail
 		if rail then
@@ -25744,6 +25928,7 @@ end
 		if compact then
 			sidebar:Hide()
 			if rail then rail:Hide() end
+			if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end
 			rightPane:Hide()
 			headerFrame:Hide()
 			controls:Hide()
@@ -25753,9 +25938,12 @@ end
 			if rail then rail:SetShown(collapsed) end
 			if flyVis and collapsed and app._applySidebarFlyoutElevation then
 				app._applySidebarFlyoutElevation()
+			elseif app.ui.sidebarFlyoutClip then
+				app.ui.sidebarFlyoutClip:Hide()
 			end
 		else
 			if rail then rail:Hide() end
+			if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end
 		end
 		if app._paintSidebarCollapseChrome then app._paintSidebarCollapseChrome() end
 		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then
@@ -25798,9 +25986,9 @@ end
 		if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
 		if not compact and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 		if not compact and app.isSidebarCollapsed and app.isSidebarCollapsed()
-			and app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()
+			and ((app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) or app._sidebarFlyoutClosing == true)
 			and app._applySidebarFlyoutElevation then
-			app._applySidebarFlyoutElevation()
+			app._applySidebarFlyoutElevation(true)
 		end
 	end)
 end)()
@@ -25928,7 +26116,7 @@ function app.setTab(tab)
 		end
 	end
 	app.activeTab = tab
-	if app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen() and app.closeSidebarFlyout then
+	if ((app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) or (tab == "bags" and app._sidebarFlyoutClosing == true)) and app.closeSidebarFlyout then
 		app.closeSidebarFlyout(tab ~= "bags", true)
 	end
 	if type(tab) == "string" and tab:sub(1, 5) == "prof_" then

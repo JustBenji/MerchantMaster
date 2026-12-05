@@ -47,6 +47,9 @@ do
 			self._lines[#self._lines + 1] = tostring(txt or "")
 			if origAddLine then return origAddLine(self, txt, ...) end
 		end
+		function gt:IsOwned(owner)
+			return self._owner == owner and self:IsShown()
+		end
 	end
 end
 
@@ -69,6 +72,7 @@ check(MerchantMasterDB.sidebarCollapsed == false, "MerchantMasterDB.sidebarColla
 check(app.isSidebarCollapsed() == false, "app.isSidebarCollapsed() defaults to false")
 
 local rail = ui.collapsedSidebarRail
+local flyoutClip = ui.sidebarFlyoutClip
 local sidebar = ui.sidebar
 local rightPane = ui.rightPane
 local menuBtn = ui.collapsedMenuBtn
@@ -78,6 +82,17 @@ local wCtrl = ui.winChrome and ui.winChrome.window
 
 check(rail ~= nil and rail:GetWidth() == 36, "collapsedSidebarRail exists with 36px width")
 check(not rail:IsShown(), "collapsedSidebarRail hidden when expanded")
+check(flyoutClip ~= nil and flyoutClip:GetParent() == panel and flyoutClip:DoesClipChildren() == true,
+	"sidebarFlyoutClip exists on panel with SetClipsChildren(true)")
+check(not flyoutClip:IsShown(), "sidebarFlyoutClip hidden when expanded")
+check(sidebar.flyoutShadow ~= nil and sidebar.flyoutShadow:GetWidth() == 18 and #(sidebar.flyoutShadow.strips or {}) == 6,
+	"flyoutShadow uses 6 smooth 3px strips (18px total)")
+check(type(Theme.EASINGS.easeOutQuint) == "function"
+	and Theme.EASINGS.easeOutQuint(0) == 0
+	and Theme.EASINGS.easeOutQuint(1) == 1
+	and math.abs(Theme.EASINGS.easeOutQuint(0.5) - 0.96875) < 1e-6,
+	"Theme.EASINGS.easeOutQuint registered with exact quintic curve")
+check(ui.winChrome ~= nil and ui.winChrome.deco ~= nil, "winChrome exposes deco frame")
 check(menuBtn ~= nil and menuBtn:GetWidth() == 30 and menuBtn:GetHeight() == 30, "collapsedMenuBtn is 30x30")
 check(expandBtn ~= nil and expandBtn.labelFs and expandBtn.labelFs:GetText() == ">", "collapsedExpandBtn shows '>'")
 check(collapseBtn ~= nil and collapseBtn:GetParent() == sidebar and collapseBtn.labelFs:GetText() == "<",
@@ -85,8 +100,9 @@ check(collapseBtn ~= nil and collapseBtn:GetParent() == sidebar and collapseBtn.
 check(wCtrl ~= nil and type(wCtrl.SetMinWidthAdjustment) == "function" and type(wCtrl.GetMinimumWidth) == "function",
 	"UI_Window controller exposes SetMinWidthAdjustment and GetMinimumWidth")
 
--- Zero idle OnUpdate on rail or sidebar
+-- Zero idle OnUpdate on rail, clip viewport, or sidebar
 check(rail:GetScript("OnUpdate") == nil, "collapsedSidebarRail has zero OnUpdate")
+check(flyoutClip:GetScript("OnUpdate") == nil, "sidebarFlyoutClip has zero OnUpdate")
 check(sidebar:GetScript("OnUpdate") == nil, "sidebar has zero OnUpdate")
 
 ---------------------------------------------------------------------------------------------------
@@ -227,30 +243,69 @@ MerchantMasterDB.window.width = 1840
 MerchantMasterDB.window.height = 730
 wCtrl:ApplyFull()
 app.setSidebarCollapsed(true)
-check(rail:IsShown() and not sidebar:IsShown() and not app.isSidebarFlyoutOpen(), "Collapsed idle state before hover")
+check(rail:IsShown() and not sidebar:IsShown() and not flyoutClip:IsShown() and not app.isSidebarFlyoutOpen(),
+	"Collapsed idle state before hover")
 
--- Hover menuBtn: check exact tooltip & flyout open + smooth slide-in micro-animation
+local baseSidebarLvl = sidebar:GetFrameLevel()
+local baseChromeLvl = ui.winChrome.warcraftChrome.frame:GetFrameLevel()
+local baseDecoLvl = ui.winChrome.deco:GetFrameLevel()
+local baseResizeGripLvl = ui.winChrome.resizeGrip:GetFrameLevel()
+
+-- Hover menuBtn: check exact tooltip, clipped viewport, outer frame on top, & smooth full-width slide-in
 menuBtn.mouseOver = true
 fireScript(menuBtn, "OnEnter")
 check(tooltipHas("Hover to open menu \194\183 Click to dock sidebar"),
 	"collapsedMenuBtn tooltip matches exact required wording")
-check(app.isSidebarFlyoutOpen() and sidebar:IsShown() and sidebar:GetWidth() == 216,
-	"Hovering rail/menuBtn opens sidebar flyout at exact full width 216px")
+check(app.isSidebarFlyoutOpen() and flyoutClip:IsShown() and sidebar:IsShown() and sidebar:GetWidth() == 216,
+	"Hovering rail/menuBtn opens sidebar flyout inside clipped viewport at exact full width 216px")
+check(sidebar:GetParent() == flyoutClip and flyoutClip:GetWidth() == 238,
+	"Flyout reparents sidebar into sidebarFlyoutClip (width = 216 + 22 = 238, got " .. tostring(flyoutClip:GetWidth()) .. ")")
+check(flyoutClip:GetFrameLevel() == rightPane:GetFrameLevel() + 64,
+	"sidebarFlyoutClip sits at flyLvl - 1")
 check(sidebar:GetFrameLevel() == rightPane:GetFrameLevel() + 65,
 	"Flyout sidebar elevated to rightPane:GetFrameLevel() + 65 (got " .. tostring(sidebar:GetFrameLevel()) .. " vs " .. tostring(rightPane:GetFrameLevel() + 65) .. ")")
-check(sidebar.flyoutOpaqueBg and sidebar.flyoutOpaqueBg:IsShown(), "Flyout shows opaque backdrop")
+check(ui.winChrome.warcraftChrome.frame:GetFrameLevel() == sidebar:GetFrameLevel() + 8
+	and ui.winChrome.warcraftChrome.frame:GetFrameLevel() > sidebar:GetFrameLevel(),
+	"Outer warcraftChrome.frame elevated strictly above flyout sidebar (got " .. tostring(ui.winChrome.warcraftChrome.frame:GetFrameLevel()) .. ")")
+check(ui.winChrome.deco:GetFrameLevel() == sidebar:GetFrameLevel() + 8
+	and ui.winChrome.deco:GetFrameLevel() > sidebar:GetFrameLevel(),
+	"Outer winChrome.deco elevated strictly above flyout sidebar (got " .. tostring(ui.winChrome.deco:GetFrameLevel()) .. ")")
+check(ui.winChrome.resizeGrip:GetFrameLevel() == sidebar:GetFrameLevel() + 10
+	and ui.winChrome.resizeGrip:GetFrameLevel() > ui.winChrome.warcraftChrome.frame:GetFrameLevel(),
+	"resizeGrip elevated strictly above warcraftChrome.frame (got " .. tostring(ui.winChrome.resizeGrip:GetFrameLevel()) .. ")")
+check(sidebar.flyoutOpaqueBgGlass and sidebar.flyoutOpaqueBgGlass:IsShown()
+	and sidebar.flyoutOpaqueBg and not sidebar.flyoutOpaqueBg:IsShown(),
+	"Standard flyout shows rounded glass_r22 opaque backdrop and hides rectangular backdrop")
 check(sidebar.flyoutShadow and sidebar.flyoutShadow:IsShown(), "Flyout shows right drop-shadow")
--- Slide-in mid-flight & completion
+-- Slide-in mid-flight (full-width sub-pixel travel, decoupled alpha, shadow bloom, rail crossfade) & completion
 do
-	ns._mmHostAnim.Step(0.05)
-	local _, _, _, midX = sidebar:GetPoint(1)
+	ns._mmHostAnim.Step(0.01)
+	local _, midRel, _, midX = sidebar:GetPoint(1)
 	local midA = sidebar:GetAlpha()
-	check(midX > -32 and midX < 0, "Slide-in mid-flight offsetX in (-32, 0), got " .. tostring(midX))
-	check(midA > 0 and midA < 1, "Slide-in mid-flight alpha in (0, 1), got " .. tostring(midA))
-	ns._mmHostAnim.Step(0.20)
-	local _, _, _, endX = sidebar:GetPoint(1)
-	check(endX == 0 and sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1,
-		"Slide-in completes at offsetX=0, alpha=1 (got x=" .. tostring(endX) .. ", a=" .. tostring(sidebar:GetAlpha()) .. ")")
+	local midShadowA = sidebar.flyoutShadow:GetAlpha()
+	local midRailA = rail:GetAlpha()
+	check(midRel == flyoutClip, "Slide-in anchors sidebar relative to sidebarFlyoutClip")
+	check(midX > -216 and midX < 0, "Early slide-in full-width offsetX in (-216, 0), got " .. tostring(midX))
+	check(math.abs(midX - math.floor(midX)) > 1e-4, "Slide-in uses smooth sub-pixel floats (no floor stepping), got " .. tostring(midX))
+	check(midA > 0 and midA < 1, "Early slide-in decoupled alpha in (0, 1), got " .. tostring(midA))
+	check(midShadowA > 0 and midShadowA < midA, "Early slide-in drop-shadow blooms behind sidebar alpha (shadow=" .. tostring(midShadowA) .. ", sb=" .. tostring(midA) .. ")")
+	check(midRailA > 0.35 and midRailA < 1, "Early slide-in crossfades rail alpha in (0.35, 1), got " .. tostring(midRailA))
+
+	ns._mmHostAnim.Step(0.04)
+	local _, _, _, midX2 = sidebar:GetPoint(1)
+	local midA2 = sidebar:GetAlpha()
+	local midShadowA2 = sidebar.flyoutShadow:GetAlpha()
+	local midRailA2 = rail:GetAlpha()
+	check(midX2 > midX and midX2 < 0, "Mid slide-in advances smoothly rightward (x1=" .. tostring(midX) .. ", x2=" .. tostring(midX2) .. ")")
+	check(midA2 == 1, "Decoupled sidebar alpha reaches solid 1.0 early while still sliding (a=" .. tostring(midA2) .. ")")
+	check(midShadowA2 > midShadowA and midShadowA2 < 1, "Drop-shadow continues blooming mid-flight (s=" .. tostring(midShadowA2) .. ")")
+	check(math.abs(midRailA2 - 0.35) < 1e-6, "Rail crossfades to 0.35 floor mid-flight (r=" .. tostring(midRailA2) .. ")")
+
+	ns._mmHostAnim.Step(0.25)
+	local _, endRel, _, endX = sidebar:GetPoint(1)
+	check(endRel == flyoutClip and endX == 0 and sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1
+		and math.abs(rail:GetAlpha() - 0.35) < 1e-6,
+		"Slide-in completes at offsetX=0, alpha=1, shadow=1, rail=0.35 (got x=" .. tostring(endX) .. ", a=" .. tostring(sidebar:GetAlpha()) .. ")")
 	check(ns._mmHostAnim.IsRunning() == false, "Slide-in detaches animation ticker when complete")
 end
 do
@@ -259,12 +314,13 @@ do
 		"Opening flyout does NOT shift rightPane anchor away from collapsedSidebarRail")
 end
 
--- Elevate sidebarOptionsHost above rightPane (and flyout) when shown
+-- Elevate sidebarOptionsHost strictly above elevated warcraftChrome.frame & resizeGrip when shown
 if ui.sidebarOptionsHost then
 	ui.sidebarOptionsHost:Show()
 	app.openSidebarFlyout()
-	check(ui.sidebarOptionsHost:GetFrameLevel() > sidebar:GetFrameLevel(),
-		"sidebarOptionsHost elevated strictly above flyout and rightPane")
+	check(ui.sidebarOptionsHost:GetFrameLevel() > ui.winChrome.warcraftChrome.frame:GetFrameLevel()
+		and ui.sidebarOptionsHost:GetFrameLevel() >= sidebar:GetFrameLevel() + 14,
+		"sidebarOptionsHost elevated strictly above elevated outer chrome (>= flyLvl + 14, got " .. tostring(ui.sidebarOptionsHost:GetFrameLevel()) .. ")")
 	ui.sidebarOptionsHost:Hide()
 end
 
@@ -319,18 +375,33 @@ do
 		"Grace timer begins animated slide-out while sidebar stays visible mid-flight")
 	ns._mmHostAnim.Step(0.04)
 	do
-		local _, _, _, outX = sidebar:GetPoint(1)
-		local outA = sidebar:GetAlpha()
-		check(sidebar:IsShown() and outX < 0 and outX > -32 and outA > 0 and outA < 1,
-			"Slide-out mid-flight keeps sidebar shown and sliding left (x=" .. tostring(outX) .. ", a=" .. tostring(outA) .. ")")
+		local _, outRel, _, outX = sidebar:GetPoint(1)
+		local outShadowA = sidebar.flyoutShadow:GetAlpha()
+		check(sidebar:IsShown() and flyoutClip:IsShown() and outRel == flyoutClip and outX < 0 and outX > -216
+			and outShadowA > 0 and outShadowA < 1,
+			"Slide-out early mid-flight keeps sidebar clipped and sliding left (x=" .. tostring(outX) .. ", shadow=" .. tostring(outShadowA) .. ")")
 	end
-	ns._mmHostAnim.Step(0.20)
-	check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and rail:IsShown(),
-		"Flyout closes when cursor outside rail/sidebar/popover and searchBox unfocused")
-	check(sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1,
-		"Completed slide-out resets sidebar and shadow alpha to 1")
-	check(not sidebar.flyoutOpaqueBg:IsShown() and not sidebar.flyoutShadow:IsShown(),
-		"Closing flyout hides opaque backdrop and drop-shadow")
+	ns._mmHostAnim.Step(0.06)
+	do
+		local _, _, _, outX2 = sidebar:GetPoint(1)
+		local outA2 = sidebar:GetAlpha()
+		local outRailA2 = rail:GetAlpha()
+		check(sidebar:IsShown() and outX2 < 0 and outX2 > -216 and outA2 > 0 and outA2 < 1 and outRailA2 > 0.35 and outRailA2 < 1,
+			"Slide-out late mid-flight ramps sidebar alpha down & restores rail alpha (x=" .. tostring(outX2) .. ", a=" .. tostring(outA2) .. ", rail=" .. tostring(outRailA2) .. ")")
+	end
+	ns._mmHostAnim.Step(0.15)
+	check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not flyoutClip:IsShown() and rail:IsShown(),
+		"Flyout closes and hides clip viewport when cursor outside rail/sidebar/popover and searchBox unfocused")
+	check(sidebar:GetParent() == panel, "Completed slide-out reparents sidebar back to panel")
+	check(sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1 and rail:GetAlpha() == 1,
+		"Completed slide-out resets sidebar, shadow, and rail alpha to 1")
+	check(sidebar:GetFrameLevel() == baseSidebarLvl
+		and ui.winChrome.warcraftChrome.frame:GetFrameLevel() == baseChromeLvl
+		and ui.winChrome.deco:GetFrameLevel() == baseDecoLvl
+		and ui.winChrome.resizeGrip:GetFrameLevel() == baseResizeGripLvl,
+		"Completed slide-out restores exact base frame levels for sidebar, warcraftChrome, deco, and resizeGrip")
+	check(not sidebar.flyoutOpaqueBg:IsShown() and not sidebar.flyoutOpaqueBgGlass:IsShown() and not sidebar.flyoutShadow:IsShown(),
+		"Closing flyout hides both opaque backdrops and drop-shadow")
 	check(ns._mmHostAnim.IsRunning() == false, "Completed slide-out detaches animation ticker")
 
 	-- Hovering sidebarOptionsHost while flyout is CLOSED must NOT pop open the left flyout
@@ -347,7 +418,7 @@ do
 	-- Keep open while sidebarOptionsHost is hovered (when flyout is already open)
 	rail.mouseOver = true
 	fireScript(rail, "OnEnter")
-	ns._mmHostAnim.Step(0.20)
+	ns._mmHostAnim.Step(0.30)
 	check(app.isSidebarFlyoutOpen(), "Flyout reopened on rail hover")
 	rail.mouseOver = false
 	ui.sidebarOptionsHost:Show()
@@ -392,10 +463,10 @@ do
 	fireScript(rail, "OnEnter")
 	rail.mouseOver = false
 	check(app.isSidebarFlyoutOpen() and sidebar:IsShown(), "Re-entering rail mid-slide-out reopens flyout")
-	ns._mmHostAnim.Step(0.20)
+	ns._mmHostAnim.Step(0.30)
 	do
-		local _, _, _, revX = sidebar:GetPoint(1)
-		check(app.isSidebarFlyoutOpen() and sidebar:IsShown() and revX == 0 and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+		local _, revRel, _, revX = sidebar:GetPoint(1)
+		check(app.isSidebarFlyoutOpen() and sidebar:IsShown() and revRel == flyoutClip and revX == 0 and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
 			"Interrupted slide-out finishes cleanly open at offsetX=0, alpha=1 (x=" .. tostring(revX) .. ")")
 	end
 	app.closeSidebarFlyout()
@@ -414,12 +485,14 @@ check(not app.isSidebarFlyoutOpen() and sidebar:IsShown(),
 	"Clicking nav button begins animated slide-out while keeping sidebar visible mid-flight")
 ns._mmHostAnim.Step(0.04)
 do
-	local _, _, _, navX = sidebar:GetPoint(1)
-	check(sidebar:IsShown() and navX < 0 and navX > -32, "Nav-click slide-out shifts sidebar left mid-flight (x=" .. tostring(navX) .. ")")
+	local _, navRel, _, navX = sidebar:GetPoint(1)
+	check(sidebar:IsShown() and navRel == flyoutClip and navX < 0 and navX > -216,
+		"Nav-click slide-out shifts sidebar left inside clip viewport mid-flight (x=" .. tostring(navX) .. ")")
 end
-ns._mmHostAnim.Step(0.20)
-check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and rail:IsShown() and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
-	"Clicking nav button completes flyout slide-out and keeps collapsed rail visible")
+ns._mmHostAnim.Step(0.25)
+check(not app.isSidebarFlyoutOpen() and not sidebar:IsShown() and not flyoutClip:IsShown() and sidebar:GetParent() == panel
+	and rail:IsShown() and sidebar:GetAlpha() == 1 and rail:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+	"Clicking nav button completes flyout slide-out, reparents sidebar, hides clip viewport, and keeps collapsed rail visible")
 
 -- Direct collapse/expand button clicks
 fireScript(expandBtn, "OnClick")
@@ -497,7 +570,8 @@ for _, mode in ipairs({ "dark", "light" }) do
 	check(rail.surface ~= nil, "Apple " .. mode .. " rail has NineApple glass surface")
 	check(not rail.skinBackground or not rail.skinBackground:IsShown(), "Apple " .. mode .. " hides custom skinBackground on rail")
 	app.openSidebarFlyout()
-	check(sidebar:GetWidth() == 216 and sidebar.flyoutOpaqueBg:IsShown(), "Apple " .. mode .. " flyout width=216 + opaque backdrop")
+	check(sidebar:GetWidth() == 216 and sidebar.flyoutOpaqueBgGlass:IsShown() and not sidebar.flyoutOpaqueBg:IsShown(),
+		"Apple " .. mode .. " flyout width=216 + rounded glass opaque backdrop (rectangular hidden)")
 	app.closeSidebarFlyout()
 end
 
@@ -505,13 +579,25 @@ for _, skin in ipairs({ "goblin", "human", "night_elf", "orc", "undead" }) do
 	app.applyUiSkin(skin)
 	check(rail:IsShown() and rail:GetWidth() == 36, skin .. " shows 36px rail")
 	check(rail.skinBackground and rail.skinBackground:IsShown(), skin .. " paints custom sidebar_bg on rail")
+	local skinBaseChrome = ui.winChrome.warcraftChrome.frame:GetFrameLevel()
 	app.openSidebarFlyout(true)
-	check(sidebar:GetWidth() == 220 and sidebar.flyoutOpaqueBg:IsShown() and sidebar.flyoutShadow:IsShown(),
-		skin .. " flyout opens at exact 220px with opaque backdrop and shadow")
-	local l = Theme.GetSkinInset(skin)
-	local _, _, _, sx = sidebar:GetPoint(1)
-	check(sx == l, skin .. " flyout immediate open lands at exact skin inset l=" .. tostring(l) .. ", got " .. tostring(sx))
+	check(sidebar:GetWidth() == 220 and sidebar:GetParent() == flyoutClip and flyoutClip:IsShown() and flyoutClip:GetWidth() == 242
+		and sidebar.flyoutOpaqueBg:IsShown() and sidebar.flyoutShadow:IsShown(),
+		skin .. " flyout opens inside 242px clipped viewport at exact 220px with opaque backdrop and shadow")
+	local l, top = Theme.GetSkinInset(skin)
+	local _, clipRel, _, clipX, clipY = flyoutClip:GetPoint(1)
+	local _, sbRel, _, sx = sidebar:GetPoint(1)
+	check(clipRel == panel and clipX == l and clipY == -(top + 54),
+		skin .. " flyoutClip anchors strictly inside outer border inset (l=" .. tostring(l) .. ", y=" .. tostring(-(top + 54)) .. "; got " .. tostring(clipX) .. "," .. tostring(clipY) .. ")")
+	check(sbRel == flyoutClip and sx == 0,
+		skin .. " flyout immediate open lands at offsetX=0 inside flyoutClip, got " .. tostring(sx))
+	check(ui.winChrome.warcraftChrome.frame:GetFrameLevel() > sidebar:GetFrameLevel()
+		and ui.winChrome.resizeGrip:GetFrameLevel() > ui.winChrome.warcraftChrome.frame:GetFrameLevel(),
+		skin .. " keeps outer warcraftChrome & resizeGrip strictly above open flyout")
 	app.closeSidebarFlyout()
+	check(not flyoutClip:IsShown() and sidebar:GetParent() == panel
+		and ui.winChrome.warcraftChrome.frame:GetFrameLevel() == skinBaseChrome,
+		skin .. " flyout close hides clip viewport, reparents sidebar to panel, and restores chrome frame level")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -627,6 +713,393 @@ do
 	if nb.IsMouseEnabled then
 		check(nb:IsMouseEnabled() == true, "C3 #2: nav button mouse re-enabled after flyout close completes")
 	end
+	app.setSidebarCollapsed(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 10. Reduced Motion Snap (Instant Clipped Open/Close with Zero Active Tweens)
+---------------------------------------------------------------------------------------------------
+do
+	local prevRM = Theme.AnimationsDisabled()
+	app.applyUiSkin("goblin")
+	app.setSidebarCollapsed(true)
+	local rmBaseChrome = ui.winChrome.warcraftChrome.frame:GetFrameLevel()
+	local rmBaseSidebar = sidebar:GetFrameLevel()
+	Theme.SetAnimationsDisabled(true)
+
+	-- Open snaps immediately without starting a tween
+	app.openSidebarFlyout(false)
+	local _, rmRel, _, rmX = sidebar:GetPoint(1)
+	check(app.isSidebarFlyoutOpen() and flyoutClip:IsShown() and sidebar:IsShown()
+		and sidebar:GetParent() == flyoutClip and rmRel == flyoutClip and rmX == 0
+		and sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1
+		and math.abs(rail:GetAlpha() - 0.35) < 1e-6
+		and not ns._mmHostAnim.IsRunning(),
+		"Reduced Motion open snaps immediately to offsetX=0, alpha=1 with zero active tweens")
+	check(ui.winChrome.warcraftChrome.frame:GetFrameLevel() > sidebar:GetFrameLevel(),
+		"Reduced Motion open keeps outer frame chrome strictly above flyout")
+
+	-- Animated close snaps immediately and restores parent, clip visibility, alphas, and base levels
+	app.closeSidebarFlyout(true)
+	check(not app.isSidebarFlyoutOpen() and not app._sidebarFlyoutClosing
+		and not flyoutClip:IsShown() and not sidebar:IsShown() and rail:IsShown()
+		and sidebar:GetParent() == panel
+		and sidebar:GetAlpha() == 1 and sidebar.flyoutShadow:GetAlpha() == 1 and rail:GetAlpha() == 1
+		and sidebar:GetFrameLevel() == rmBaseSidebar
+		and ui.winChrome.warcraftChrome.frame:GetFrameLevel() == rmBaseChrome
+		and not ns._mmHostAnim.IsRunning(),
+		"Reduced Motion close snaps immediately and restores parent, clip viewport, alphas, and base levels")
+
+	Theme.SetAnimationsDisabled(prevRM)
+	app.setSidebarCollapsed(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 11. R2 #1: 2nd-Open Cycle with Simulated WoW SetParent Level Inheritance & Clip Level Reset
+---------------------------------------------------------------------------------------------------
+do
+	app.applyUiSkin("goblin")
+	app.setSidebarCollapsed(true)
+	local panelLvl = panel:GetFrameLevel()
+	sidebar:SetFrameLevel(panelLvl + 1)
+	local origSetParent = sidebar.SetParent
+	sidebar.SetParent = function(self, p)
+		origSetParent(self, p)
+		if p and p.GetFrameLevel and self.SetFrameLevel then
+			self:SetFrameLevel((p:GetFrameLevel() or 1) + 1)
+		end
+	end
+
+	for openIdx = 1, 3 do
+		app.openSidebarFlyout(true)
+		check(sidebar:GetParent() == flyoutClip and flyoutClip:GetFrameLevel() == math.max(rightPane:GetFrameLevel(), panelLvl) + 64,
+			"R2 #1 open #" .. openIdx .. ": flyoutClip elevated to flyLvl - 1")
+		app.closeSidebarFlyout()
+		check(flyoutClip:GetFrameLevel() == panelLvl + 1 and sidebar.flyoutShadow:GetFrameLevel() == panelLvl + 1,
+			"R2 #1 close #" .. openIdx .. ": flyoutClip & flyoutShadow reset to panelLvl + 1 (got clip="
+			.. tostring(flyoutClip:GetFrameLevel()) .. ", shadow=" .. tostring(sidebar.flyoutShadow:GetFrameLevel()) .. ")")
+		check(sidebar:GetFrameLevel() == panelLvl + 1,
+			"R2 #1 close #" .. openIdx .. ": sidebar restored to pre-reparent base offset (got " .. tostring(sidebar:GetFrameLevel()) .. ")")
+		check(sidebar:GetFrameLevel() < ui.winChrome.warcraftChrome.frame:GetFrameLevel()
+			and sidebar:GetFrameLevel() < ui.winChrome.deco:GetFrameLevel(),
+			"R2 #1 close #" .. openIdx .. ": sidebar stays strictly below warcraftChrome.frame and deco")
+	end
+
+	app.setSidebarCollapsed(false)
+	check(sidebar:GetFrameLevel() < ui.winChrome.warcraftChrome.frame:GetFrameLevel()
+		and sidebar:GetFrameLevel() < ui.winChrome.deco:GetFrameLevel(),
+		"R2 #1 docked after 3 opens: sidebar remains strictly below outer warcraftChrome and deco")
+	sidebar.SetParent = origSetParent
+end
+
+---------------------------------------------------------------------------------------------------
+-- 12. R2 #2 & #9: Standard Light/Dark Rounded glass_r22 Backdrop & Light Shadow vs Warcraft Rect
+---------------------------------------------------------------------------------------------------
+do
+	app.setSidebarCollapsed(true)
+	for _, mode in ipairs({ "dark", "light" }) do
+		app.applyUiSkin("standard")
+		Theme.SetMode(mode)
+		app.openSidebarFlyout(true)
+		check(sidebar.flyoutOpaqueBgGlass and sidebar.flyoutOpaqueBgGlass:IsShown(),
+			"R2 #2 Standard " .. mode .. ": shows rounded flyoutOpaqueBgGlass")
+		check(sidebar.flyoutOpaqueBg and not sidebar.flyoutOpaqueBg:IsShown(),
+			"R2 #2 Standard " .. mode .. ": hides square flyoutOpaqueBg")
+		local piece1 = sidebar.flyoutOpaqueBgGlass.fill and sidebar.flyoutOpaqueBgGlass.fill.pieces and sidebar.flyoutOpaqueBgGlass.fill.pieces[1]
+		check(piece1 ~= nil and piece1:GetTexture() == Theme.ASSETS.glass_r22_openright_fill,
+			"R2 #2 Standard " .. mode .. ": uses glass_r22_openright_fill texture")
+		check(piece1._vertexColor and math.abs((piece1._vertexColor[4] or 0) - 1.0) < 1e-6,
+			"R2 #2 Standard " .. mode .. ": opaque glass fill has alpha == 1.0")
+		local strip1A = sidebar.flyoutShadow.strips[1]._colorTexture and sidebar.flyoutShadow.strips[1]._colorTexture[4] or 0
+		local expStrip1A = (mode == "light") and (0.34 * 0.58) or 0.34
+		check(math.abs(strip1A - expStrip1A) < 1e-4,
+			"R2 #9 Standard " .. mode .. ": flyoutShadow strip 1 alpha == " .. tostring(expStrip1A) .. " (got " .. tostring(strip1A) .. ")")
+		app.closeSidebarFlyout()
+		check(not sidebar.flyoutOpaqueBg:IsShown() and not sidebar.flyoutOpaqueBgGlass:IsShown(),
+			"R2 #2 Standard " .. mode .. ": close hides both backdrops")
+	end
+
+	for _, skin in ipairs({ "goblin", "human", "night_elf", "orc", "undead" }) do
+		app.applyUiSkin(skin)
+		app.openSidebarFlyout(true)
+		check(sidebar.flyoutOpaqueBg and sidebar.flyoutOpaqueBg:IsShown(),
+			"R2 #2 " .. skin .. ": shows rectangular inset flyoutOpaqueBg")
+		check(sidebar.flyoutOpaqueBgGlass and not sidebar.flyoutOpaqueBgGlass:IsShown(),
+			"R2 #2 " .. skin .. ": hides rounded flyoutOpaqueBgGlass")
+		local strip1A = sidebar.flyoutShadow.strips[1]._colorTexture and sidebar.flyoutShadow.strips[1]._colorTexture[4] or 0
+		check(math.abs(strip1A - 0.34) < 1e-4,
+			"R2 #9 " .. skin .. ": flyoutShadow strip 1 uses full dark alpha 0.34 (got " .. tostring(strip1A) .. ")")
+		app.closeSidebarFlyout()
+		check(not sidebar.flyoutOpaqueBg:IsShown() and not sidebar.flyoutOpaqueBgGlass:IsShown(),
+			"R2 #2 " .. skin .. ": close hides both backdrops")
+	end
+	app.setSidebarCollapsed(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 13. R2 #3 & #7: Mouse-Blocking Lifecycle (sidebar, trafficLights, scopeSeg mid-close switch) & Tooltip
+---------------------------------------------------------------------------------------------------
+do
+	app.applyUiSkin("standard")
+	app.setSidebarCollapsed(false)
+	check(sidebar:IsMouseEnabled() == false, "R2 #3 docked: sidebar mouse disabled to allow header drag")
+	app.setSidebarCollapsed(true)
+	check(sidebar:IsMouseEnabled() == false, "R2 #3 collapsed idle: sidebar mouse disabled")
+
+	app.openSidebarFlyout(true)
+	check(sidebar:IsMouseEnabled() == true, "R2 #3 open: sidebar mouse enabled to block bleed-through")
+	check(ui.trafficLights.frame:IsMouseEnabled() == true and ui.trafficLights.closeBtn:IsMouseEnabled() == true
+		and ui.trafficLights.minBtn:IsMouseEnabled() == true and ui.trafficLights.maxBtn:IsMouseEnabled() == true,
+		"R2 #3 open: trafficLights mouse enabled")
+
+	-- R2 #7: Hover collapseBtn -> tooltip owned -> animated close hides orphaned tooltip
+	fireScript(collapseBtn, "OnEnter")
+	check(_G.GameTooltip:IsOwned(collapseBtn) and _G.GameTooltip:IsShown(),
+		"R2 #7 collapseBtn OnEnter shows GameTooltip owned by collapseBtn")
+
+	app.closeSidebarFlyout(true)
+	check(not _G.GameTooltip:IsShown(), "R2 #7 closeSidebarFlyout hides orphaned collapseBtn tooltip")
+	check(app._sidebarFlyoutClosing == true and sidebar:IsMouseEnabled() == false,
+		"R2 #3 closing: sidebar mouse disabled during flyoutClosing")
+	check(ui.trafficLights.frame:IsMouseEnabled() == false and ui.trafficLights.closeBtn:IsMouseEnabled() == false
+		and ui.trafficLights.minBtn:IsMouseEnabled() == false and ui.trafficLights.maxBtn:IsMouseEnabled() == false,
+		"R2 #3 closing: trafficLights disabled during flyoutClosing")
+	ns._mmHostAnim.Step(0.25)
+	check(sidebar:IsMouseEnabled() == false, "R2 #3 after close: sidebar mouse remains disabled when docked/closed")
+	check(ui.trafficLights.frame:IsMouseEnabled() == true and ui.trafficLights.closeBtn:IsMouseEnabled() == true
+		and ui.trafficLights.minBtn:IsMouseEnabled() == true and ui.trafficLights.maxBtn:IsMouseEnabled() == true,
+		"R2 #3 after close: trafficLights re-enabled on finishFlyoutClose")
+
+	-- Goblin -> Standard skin switch mid-close must still restore scopeSeg mouse state
+	app.applyUiSkin("goblin")
+	app.openSidebarFlyout(true)
+	check(ui.scopeSeg and ui.scopeSeg.frame:GetParent() == sidebar, "R2 #3 Goblin: scopeSeg parented to sidebar")
+	app.closeSidebarFlyout(true)
+	check(app._sidebarFlyoutClosing == true and ui.scopeSeg.frame:IsMouseEnabled() == false,
+		"R2 #3 Goblin closing: scopeSeg.frame disabled during flyoutClosing")
+	for k, btn in pairs(ui.scopeSeg.buttons or {}) do
+		check(btn:IsMouseEnabled() == false, "R2 #3 Goblin closing: scopeSeg button '" .. tostring(k) .. "' disabled")
+	end
+	app.applyUiSkin("standard")
+	check(ui.scopeSeg.frame:GetParent() ~= sidebar, "R2 #3 mid-close switch moved scopeSeg back to toolbar")
+	ns._mmHostAnim.Step(0.25)
+	check(not app._sidebarFlyoutClosing and ui.scopeSeg.frame:IsMouseEnabled() == true,
+		"R2 #3 post-switch finishFlyoutClose: scopeSeg.frame restored even after goblin->standard switch")
+	for k, btn in pairs(ui.scopeSeg.buttons or {}) do
+		check(btn:IsMouseEnabled() == true, "R2 #3 post-switch finishFlyoutClose: scopeSeg button '" .. tostring(k) .. "' restored")
+	end
+	app.setSidebarCollapsed(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 14. R2 #4: Mid-Slide-In Hover Re-Trigger Idempotency
+---------------------------------------------------------------------------------------------------
+do
+	app.applyUiSkin("standard")
+	app.setSidebarCollapsed(true)
+	fireScript(menuBtn, "OnEnter")
+	ns._mmHostAnim.Step(0.03)
+	local _, _, _, xAt03 = sidebar:GetPoint(1)
+	local aAt03 = sidebar:GetAlpha()
+	check(xAt03 > -216 and xAt03 < 0, "R2 #4 mid-slide-in at 30ms has partial offsetX=" .. tostring(xAt03))
+
+	-- Sweeping cursor across menuBtn, sidebar, and nav button must NOT reset/restart tween
+	fireScript(menuBtn, "OnEnter")
+	fireScript(sidebar, "OnEnter")
+	fireScript(ui.navBtns.crates, "OnEnter")
+	local _, _, _, xAfterReenter = sidebar:GetPoint(1)
+	local aAfterReenter = sidebar:GetAlpha()
+	check(xAfterReenter == xAt03 and aAfterReenter == aAt03,
+		"R2 #4 mid-open hover re-enter preserves exact in-flight offsetX & alpha (before=" .. tostring(xAt03) .. ", after=" .. tostring(xAfterReenter) .. ")")
+	-- Original 0.21s tween has 0.18s remaining; stepping 0.185s must complete without stretched duration
+	ns._mmHostAnim.Step(0.185)
+	local _, _, _, xDone = sidebar:GetPoint(1)
+	check(xDone == 0 and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+		"R2 #4 in-flight open completes on original 0.21s schedule without restart (x=" .. tostring(xDone) .. ")")
+	app.closeSidebarFlyout()
+
+	-- Calling openSidebarFlyout(true) mid-flight MUST still snap immediately to 1
+	app.openSidebarFlyout(false)
+	ns._mmHostAnim.Step(0.03)
+	app.openSidebarFlyout(true)
+	local _, _, _, xSnap = sidebar:GetPoint(1)
+	check(xSnap == 0 and sidebar:GetAlpha() == 1 and not ns._mmHostAnim.IsRunning(),
+		"R2 #4 openSidebarFlyout(true) mid-flight snaps immediately to offsetX=0, alpha=1")
+	app.closeSidebarFlyout()
+	app.setSidebarCollapsed(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 15. R2 #5 & #8: 60 FPS (Step(0.0167)) Slide-In Curve & hostAnim.Animate Fallback Easing
+---------------------------------------------------------------------------------------------------
+do
+	app.applyUiSkin("standard")
+	app.setSidebarCollapsed(true)
+	app.openSidebarFlyout(false)
+	ns._mmHostAnim.Step(0.0167)
+	local _, _, _, f1X = sidebar:GetPoint(1)
+	local f1A = sidebar:GetAlpha()
+	local f1RailA = rail:GetAlpha()
+	check(f1X > -216 and f1X < 0, "R2 #5 Frame 1 (60 FPS): offsetX in (-216, 0), got " .. tostring(f1X))
+	check(f1A > 0 and f1A < 1, "R2 #5 Frame 1 (60 FPS): sidebar alpha smoothly in (0, 1), not snapped to 1 (got " .. tostring(f1A) .. ")")
+	check(f1RailA > 0.35 and f1RailA < 1, "R2 #5 Frame 1 (60 FPS): rail alpha smoothly in (0.35, 1), got " .. tostring(f1RailA))
+	app.closeSidebarFlyout()
+	app.setSidebarCollapsed(false)
+
+	-- R2 #8: hostAnim.Animate fallback ticker honors easing arg when Theme.Animate is absent
+	local origThemeAnimate = Theme.Animate
+	Theme.Animate = nil
+	local linVal, quartVal = 0, 0
+	ns._mmHostAnim.Animate("_r2_fb_lin", 0.20, 0, 1, function(v) linVal = v end, nil, "linear")
+	ns._mmHostAnim.Animate("_r2_fb_quart", 0.20, 0, 1, function(v) quartVal = v end, nil, "easeOut")
+	ns._mmHostAnim.Step(0.10)
+	check(math.abs(linVal - 0.5) < 1e-4, "R2 #8 fallback ticker honors 'linear' easing (got " .. tostring(linVal) .. ")")
+	check(math.abs(quartVal - 0.9375) < 1e-4, "R2 #8 fallback ticker honors 'easeOut' quartic easing (got " .. tostring(quartVal) .. ")")
+	ns._mmHostAnim.Step(0.15)
+	Theme.Animate = origThemeAnimate
+end
+
+---------------------------------------------------------------------------------------------------
+-- 16. R2 #6 & #10: Live Skin Switch, OnSizeChanged (narrowHdr & skipPaint), & Abrupt Exits Mid-Close
+---------------------------------------------------------------------------------------------------
+do
+	app.applyUiSkin("standard")
+	MerchantMasterDB.window.width = 1660
+	wCtrl:ApplyFull()
+	app.setSidebarCollapsed(true)
+
+	-- Live skin switch standard <-> goblin while open
+	app.openSidebarFlyout(true)
+	app.applyUiSkin("goblin")
+	check(app.isSidebarFlyoutOpen() and flyoutClip:IsShown() and flyoutClip:GetWidth() == 242
+		and sidebar:GetWidth() == 220 and sidebar.flyoutOpaqueBg:IsShown() and not sidebar.flyoutOpaqueBgGlass:IsShown(),
+		"R2 #6 live standard->goblin while open updates flyoutClip=242, sidebar=220, rectangular backdrop")
+	app.applyUiSkin("standard")
+	check(app.isSidebarFlyoutOpen() and flyoutClip:IsShown() and flyoutClip:GetWidth() == 238
+		and sidebar:GetWidth() == 216 and sidebar.flyoutOpaqueBgGlass:IsShown() and not sidebar.flyoutOpaqueBg:IsShown(),
+		"R2 #6 live goblin->standard while open updates flyoutClip=238, sidebar=216, rounded glass backdrop")
+
+	-- OnSizeChanged in Goblin crossing narrowHdr (1400 <-> 1150) while open AND skipPaint when not crossing
+	app.applyUiSkin("goblin")
+	panel:SetWidth(1400)
+	fireScript(panel, "OnSizeChanged")
+	check(app.isSidebarFlyoutOpen() and flyoutClip:IsShown() and ui.brandSubFs:IsShown(),
+		"R2 #6 OnSizeChanged wide (1400) in Goblin while open preserves flyout and brandSubFs")
+	-- Same narrowHdr regime resize must pass skipPaint=true (no redundant paintSidebarCollapseChrome)
+	do
+		local origUpdate = menuBtn.surface.UpdateTheme
+		local paintCalls = 0
+		menuBtn.surface.UpdateTheme = function(self, ...)
+			paintCalls = paintCalls + 1
+			return origUpdate(self, ...)
+		end
+		panel:SetWidth(1420)
+		fireScript(panel, "OnSizeChanged")
+		menuBtn.surface.UpdateTheme = origUpdate
+		check(paintCalls == 0, "R2 #10 geometry-only OnSizeChanged skips paintSidebarCollapseChrome (calls=" .. tostring(paintCalls) .. ")")
+	end
+	panel:SetWidth(1150)
+	fireScript(panel, "OnSizeChanged")
+	check(app.isSidebarFlyoutOpen() and flyoutClip:IsShown() and not ui.brandSubFs:IsShown(),
+		"R2 #6 OnSizeChanged crossing narrowHdr (1150) while open keeps flyout clipped and hides brandSubFs")
+
+	-- Live skin switch & OnSizeChanged crossing narrowHdr while flyoutClosing == true
+	app.closeSidebarFlyout(true)
+	ns._mmHostAnim.Step(0.04)
+	check(app._sidebarFlyoutClosing == true and sidebar:IsShown(), "R2 #6 entered flyoutClosing")
+	panel:SetWidth(1400)
+	fireScript(panel, "OnSizeChanged")
+	check(app._sidebarFlyoutClosing == true and flyoutClip:IsShown() and ui.brandSubFs:IsShown(),
+		"R2 #6 OnSizeChanged crossing narrowHdr while flyoutClosing keeps slide-out intact")
+	app.applyUiSkin("standard")
+	check(app._sidebarFlyoutClosing == true and sidebar.flyoutOpaqueBgGlass:IsShown() and not sidebar.flyoutOpaqueBg:IsShown(),
+		"R2 #6 live goblin->standard while flyoutClosing swaps to rounded glass backdrop cleanly")
+	ns._mmHostAnim.Step(0.20)
+	check(not app._sidebarFlyoutClosing and not sidebar:IsShown() and not flyoutClip:IsShown() and sidebar:GetParent() == panel,
+		"R2 #6 flyoutClosing finishes cleanly after mid-flight resize and skin switch")
+
+	-- Abrupt exit 1: setSidebarCollapsed(false) while flyoutClosing == true
+	app.openSidebarFlyout(true)
+	app.closeSidebarFlyout(true)
+	ns._mmHostAnim.Step(0.04)
+	check(app._sidebarFlyoutClosing == true, "R2 #6 pre-dock flyoutClosing active")
+	app.setSidebarCollapsed(false)
+	check(not app._sidebarFlyoutClosing and not app.isSidebarFlyoutOpen() and not flyoutClip:IsShown()
+		and sidebar:IsShown() and sidebar:GetParent() == panel and sidebar:GetAlpha() == 1
+		and not ns._mmHostAnim.IsRunning(),
+		"R2 #6 setSidebarCollapsed(false) mid-close cleanly docks sidebar and cancels tween")
+
+	-- Abrupt exit 2: setTab("bags") while flyoutClosing == true
+	app.setSidebarCollapsed(true)
+	app.openSidebarFlyout(true)
+	app.closeSidebarFlyout(true)
+	ns._mmHostAnim.Step(0.04)
+	check(app._sidebarFlyoutClosing == true, "R2 #6 pre-bags flyoutClosing active")
+	app.setTab("bags")
+	check(not app._sidebarFlyoutClosing and not flyoutClip:IsShown() and not sidebar:IsShown()
+		and not rail:IsShown() and sidebar:GetParent() == panel and not ns._mmHostAnim.IsRunning(),
+		"R2 #6 setTab('bags') mid-close cleanly cancels tween and hides sidebar/rail/clip")
+	app.setTab("dashboard")
+
+	-- Abrupt exit 3: setMinimized(true) while flyoutClosing == true
+	app.openSidebarFlyout(true)
+	app.closeSidebarFlyout(true)
+	ns._mmHostAnim.Step(0.04)
+	check(app._sidebarFlyoutClosing == true, "R2 #6 pre-minimize flyoutClosing active")
+	app.setMinimized(true)
+	check(not app._sidebarFlyoutClosing and not flyoutClip:IsShown() and not sidebar:IsShown()
+		and not rail:IsShown() and sidebar:GetParent() == panel and not ns._mmHostAnim.IsRunning(),
+		"R2 #6 setMinimized(true) mid-close cleanly cancels tween and hides sidebar/rail/clip")
+	app.setMinimized(false)
+
+	-- Abrupt exit 4: panel:Hide() while flyoutClosing == true
+	app.openSidebarFlyout(true)
+	app.closeSidebarFlyout(true)
+	ns._mmHostAnim.Step(0.04)
+	check(app._sidebarFlyoutClosing == true, "R2 #6 pre-hide flyoutClosing active")
+	panel:Hide()
+	check(not app._sidebarFlyoutClosing and not flyoutClip:IsShown() and not sidebar:IsShown()
+		and sidebar:GetParent() == panel and not ns._mmHostAnim.IsRunning(),
+		"R2 #6 panel:Hide() mid-close cleanly cancels tween and restores sidebar parent")
+	panel:Show()
+	app.setSidebarCollapsed(false)
+end
+
+---------------------------------------------------------------------------------------------------
+-- 17. R2 #6 (Test 7): SetToplevel(true) Frame-Level Raise While Flyout Open
+---------------------------------------------------------------------------------------------------
+do
+	app.applyUiSkin("goblin")
+	app.setSidebarCollapsed(true)
+	local startPanelLvl = panel:GetFrameLevel()
+	sidebar:SetFrameLevel(startPanelLvl + 1)
+	local offSb = sidebar:GetFrameLevel() - startPanelLvl
+	local offWc = ui.winChrome.warcraftChrome.frame:GetFrameLevel() - startPanelLvl
+	local offDeco = ui.winChrome.deco:GetFrameLevel() - startPanelLvl
+	local offGrip = ui.winChrome.resizeGrip:GetFrameLevel() - startPanelLvl
+
+	app.openSidebarFlyout(true)
+	local raisedPanelLvl = startPanelLvl + 30
+	panel:SetFrameLevel(raisedPanelLvl)
+	app.closeSidebarFlyout()
+
+	check(sidebar:GetFrameLevel() == raisedPanelLvl + offSb and sidebar:GetFrameLevel() > raisedPanelLvl,
+		"R2 #7 SetToplevel raise: sidebar restored strictly above raised panel (" .. tostring(sidebar:GetFrameLevel()) .. " vs " .. tostring(raisedPanelLvl) .. ")")
+	check(ui.winChrome.warcraftChrome.frame:GetFrameLevel() == raisedPanelLvl + offWc
+		and ui.winChrome.warcraftChrome.frame:GetFrameLevel() > raisedPanelLvl,
+		"R2 #7 SetToplevel raise: warcraftChrome.frame restored strictly above raised panel (" .. tostring(ui.winChrome.warcraftChrome.frame:GetFrameLevel()) .. ")")
+	check(ui.winChrome.deco:GetFrameLevel() == raisedPanelLvl + offDeco
+		and ui.winChrome.deco:GetFrameLevel() > raisedPanelLvl,
+		"R2 #7 SetToplevel raise: deco restored strictly above raised panel (" .. tostring(ui.winChrome.deco:GetFrameLevel()) .. ")")
+	check(ui.winChrome.resizeGrip:GetFrameLevel() == raisedPanelLvl + offGrip
+		and ui.winChrome.resizeGrip:GetFrameLevel() > raisedPanelLvl,
+		"R2 #7 SetToplevel raise: resizeGrip restored strictly above raised panel (" .. tostring(ui.winChrome.resizeGrip:GetFrameLevel()) .. ")")
+
+	panel:SetFrameLevel(startPanelLvl)
+	sidebar:SetFrameLevel(startPanelLvl + 1)
+	ui.winChrome.warcraftChrome.frame:SetFrameLevel(startPanelLvl + offWc)
+	ui.winChrome.deco:SetFrameLevel(startPanelLvl + offDeco)
+	ui.winChrome.resizeGrip:SetFrameLevel(startPanelLvl + offGrip)
 	app.setSidebarCollapsed(false)
 end
 

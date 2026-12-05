@@ -215,7 +215,9 @@ local function makeWidget(frameType, name, parent)
 	end
 	function w:SetMovable(...) end
 	function w:SetClampedToScreen(...) end
-	function w:EnableMouse(...) end
+	w._mouseEnabled = (frameType == "Button" or frameType == "EditBox" or frameType == "CheckButton" or frameType == "Slider") and true or false
+	function w:EnableMouse(v) self._mouseEnabled = (v and true or false) end
+	function w:IsMouseEnabled() return self._mouseEnabled == true end
 	function w:EnableKeyboard(value) self.keyboard = value and true or false end
 	function w:SetPropagateKeyboardInput(value) self.propagate = value and true or false end
 	function w:IsMouseOver() return self.mouseOver and true or false end

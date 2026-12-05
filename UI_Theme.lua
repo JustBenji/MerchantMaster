@@ -2704,6 +2704,10 @@ Theme.EASINGS = {
 		local u = 1 - t
 		return 1 - u * u * u
 	end,
+	easeOutQuint = function(t)
+		local u = 1 - t
+		return 1 - u * u * u * u * u
+	end,
 }
 
 local animFrame = nil
@@ -6087,6 +6091,7 @@ function Theme.DecorateMainWindow(panel, opts)
 
 	local deco = CreateFrame("Frame", nil, panel)
 	deco:SetAllPoints(panel)
+	if deco.EnableMouse then deco:EnableMouse(false) end
 	if panel.GetFrameLevel and deco.SetFrameLevel then
 		deco:SetFrameLevel(panel:GetFrameLevel() + 18)
 	end
@@ -6306,6 +6311,7 @@ function Theme.DecorateMainWindow(panel, opts)
 	return {
 		outerGlass  = outerGlass,
 		outerShadow = outerShadow,
+		deco        = deco,
 		warcraftChrome = warcraftChrome,
 		crestBox    = crestBox,
 		crestIcon   = crestIcon,
