@@ -144,8 +144,10 @@ ns.AHCancelEngine = AHCancelEngine
 		canceledByAuctionID = {},
 		itemGroups = {},
 		itemGroupPool = {},
+		itemGroupByID = {},
 		itemGroupsDirty = false,
 		selectedItemGroupKey = nil,
+		selectedItemGroupID = nil,
 		filteredRows = {},
 		undercutQueue = {},
 		rowsByAuctionID = {},
@@ -708,6 +710,10 @@ ns.AHCancelEngine = AHCancelEngine
 	local function matchesItemGroup(row)
 		local gKey = S.selectedItemGroupKey
 		if not gKey or gKey == "" then return true end
+		local gID = S.selectedItemGroupID
+		if gID ~= nil then
+			return (row.itemID or 0) == gID
+		end
 		return tostring(row.itemID or 0) == gKey
 	end
 
@@ -988,55 +994,63 @@ ns.AHCancelEngine = AHCancelEngine
 		end
 	end
 
+	local function accumulateItemGroupRow(row, groups, pool, byID, n)
+		local iid = row.itemID or 0
+		local g = byID[iid]
+		if not g then
+			g = pool[iid]
+			if not g then
+				local gKey = tostring(iid)
+				g = {
+					groupKey = gKey,
+					itemID = iid,
+					name = row.name or ("Item #" .. gKey),
+					searchNameLower = row.searchNameLower or "",
+					icon = row.icon,
+					quality = row.quality or 1,
+				}
+				pool[iid] = g
+			else
+				g.name = row.name or g.name
+				g.searchNameLower = row.searchNameLower or g.searchNameLower
+				if row.icon then g.icon = row.icon end
+				g.quality = row.quality or 1
+			end
+			resetGroupStats(g, row)
+			byID[iid] = g
+			n = n + 1
+			groups[n] = g
+		end
+		applyRowToGroup(g, row)
+		return n
+	end
+
 	local function rebuildItemGroups()
 		S.itemGroupsDirty = false
 		local groups = S.itemGroups
 		local pool = S.itemGroupPool
+		local byID = S.itemGroupByID
 		local oldLen = #groups
-		local byID = {}
+		for k in pairs(byID) do
+			byID[k] = nil
+		end
 		local n = 0
 
-		local function accumulate(row)
-			local iid = row.itemID or 0
-			local g = byID[iid]
-			if not g then
-				g = pool[iid]
-				if not g then
-					local gKey = tostring(iid)
-					g = {
-						groupKey = gKey,
-						itemID = iid,
-						name = row.name or ("Item #" .. gKey),
-						searchNameLower = row.searchNameLower or "",
-						icon = row.icon,
-						quality = row.quality or 1,
-					}
-					pool[iid] = g
-				else
-					g.name = row.name or g.name
-					g.searchNameLower = row.searchNameLower or g.searchNameLower
-					if row.icon then g.icon = row.icon end
-					g.quality = row.quality or 1
-				end
-				resetGroupStats(g, row)
-				byID[iid] = g
-				n = n + 1
-				groups[n] = g
-			end
-			applyRowToGroup(g, row)
-		end
-
-		for i = 1, #S.activeSortedRows do accumulate(S.activeSortedRows[i]) end
-		for i = 1, #S.soldRows do accumulate(S.soldRows[i]) end
-		for i = 1, #S.canceledRows do accumulate(S.canceledRows[i]) end
+		local aRows = S.activeSortedRows
+		for i = 1, #aRows do n = accumulateItemGroupRow(aRows[i], groups, pool, byID, n) end
+		local sRows = S.soldRows
+		for i = 1, #sRows do n = accumulateItemGroupRow(sRows[i], groups, pool, byID, n) end
+		local cRows = S.canceledRows
+		for i = 1, #cRows do n = accumulateItemGroupRow(cRows[i], groups, pool, byID, n) end
 
 		for i = n + 1, oldLen do
 			groups[i] = nil
 		end
 		table.sort(groups, sortItemGroups)
 
-		if S.selectedItemGroupKey and not byID[tonumber(S.selectedItemGroupKey) or -1] then
+		if S.selectedItemGroupKey and not byID[S.selectedItemGroupID or tonumber(S.selectedItemGroupKey) or -1] then
 			S.selectedItemGroupKey = nil
+			S.selectedItemGroupID = nil
 		end
 	end
 
@@ -1376,25 +1390,27 @@ ns.AHCancelEngine = AHCancelEngine
 		byQuery[#byQuery + 1] = row
 	end
 
-	local function isRecentDayKey(dKey, wallNow)
+	local function sortDesc(a, b)
+		return a > b
+	end
+
+	local function getRecentDayStrings(wallNow)
+		if not (wallNow and wallNow > 0) then return nil, nil, nil end
+		local dateFn = _G.date or os.date
+		if type(dateFn) ~= "function" then return nil, nil, nil end
+		local okT, today = pcall(dateFn, "%Y-%m-%d", wallNow)
+		if not (okT and type(today) == "string") then return nil, nil, nil end
+		local okY, yest = pcall(dateFn, "%Y-%m-%d", wallNow - 86400)
+		local okT2, twoAgo = pcall(dateFn, "%Y-%m-%d", wallNow - 172800)
+		return today, (okY and yest or nil), (okT2 and twoAgo or nil)
+	end
+
+	local function isRecentDayKey(dKey, today, yest, twoAgo)
 		if type(dKey) ~= "string" then return false end
-		local y, m, d = dKey:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
-		if not y then return false end
-		if wallNow and wallNow > 0 then
-			local dateFn = _G.date or os.date
-			if type(dateFn) == "function" then
-				local okT, today = pcall(dateFn, "%Y-%m-%d", wallNow)
-				local okY, yest = pcall(dateFn, "%Y-%m-%d", wallNow - 86400)
-				local okT2, twoAgo = pcall(dateFn, "%Y-%m-%d", wallNow - 172800)
-				if okT and type(today) == "string" then
-					if dKey == today then return true end
-					if okY and dKey == yest then return true end
-					if okT2 and dKey == twoAgo then return true end
-					return false
-				end
-			end
+		if today then
+			return dKey == today or (yest ~= nil and dKey == yest) or (twoAgo ~= nil and dKey == twoAgo)
 		end
-		return true
+		return dKey:match("^%d%d%d%d%-%d%d%-%d%d$") ~= nil
 	end
 
 	local function buildRecentLedgerBuyerIndex()
@@ -1423,20 +1439,22 @@ ns.AHCancelEngine = AHCancelEngine
 			end
 		end
 		local wallNow = nowWall()
+		local today, yest, twoAgo = getRecentDayStrings(wallNow)
 
 		local dayKeys = {}
 		for dKey, dVal in pairs(days) do
-			if readable(dKey) and isRecentDayKey(dKey, wallNow) and type(dVal) == "table" and not isSecretTbl(dVal) and type(dVal.r) == "table" and not isSecretTbl(dVal.r) then
+			if readable(dKey) and isRecentDayKey(dKey, today, yest, twoAgo) and type(dVal) == "table" and not isSecretTbl(dVal) and type(dVal.r) == "table" and not isSecretTbl(dVal.r) then
 				dayKeys[#dayKeys + 1] = dKey
 			end
 		end
 		if #dayKeys == 0 then return nil end
-		table.sort(dayKeys, function(a, b) return a > b end)
+		table.sort(dayKeys, sortDesc)
 
 		local byAid = {}
 		local bySig = {}
+		local byTotal = {}
 		local scanned = 0
-		local maxDays = math.min(2, #dayKeys)
+		local maxDays = math.min(3, #dayKeys)
 		for di = 1, maxDays do
 			local rows = days[dayKeys[di]].r
 			for ri = #rows, 1, -1 do
@@ -1467,22 +1485,38 @@ ns.AHCancelEngine = AHCancelEngine
 							local evIid = safeInt(ev.itemID)
 							local evQty = math.max(1, safeInt(ev.qty) or 1)
 							local evUnit = safeInt(ev.unit) or 0
-							if evIid and evIid > 0 and evUnit > 0 then
-								local sig = tostring(evIid) .. ":" .. tostring(evQty) .. ":" .. tostring(evUnit)
-								if not bySig[sig] then
-									bySig[sig] = bName
+							if evIid and evIid > 0 then
+								if evUnit > 0 then
+									local sig = tostring(evIid) .. ":" .. tostring(evQty) .. ":" .. tostring(evUnit)
+									if not bySig[sig] then
+										bySig[sig] = bName
+									end
+								end
+								local evTotal = safeInt(ev.total) or 0
+								if evTotal > 0 then
+									local tSig = tostring(evIid) .. ":" .. tostring(evQty) .. ":" .. tostring(evTotal)
+									if not byTotal[tSig] then
+										byTotal[tSig] = bName
+									end
+								end
+								local evGross = extra and (safeInt(extra.gross) or 0) or 0
+								if evGross > 0 and evGross ~= evTotal then
+									local gSig = tostring(evIid) .. ":" .. tostring(evQty) .. ":" .. tostring(evGross)
+									if not byTotal[gSig] then
+										byTotal[gSig] = bName
+									end
 								end
 							end
 						end
 						if scanned >= 200 then
-							return { byAid = byAid, bySig = bySig }
+							return { byAid = byAid, bySig = bySig, byTotal = byTotal }
 						end
 					end
 				end
 			end
 		end
-		if next(byAid) == nil and next(bySig) == nil then return nil end
-		return { byAid = byAid, bySig = bySig }
+		if next(byAid) == nil and next(bySig) == nil and next(byTotal) == nil then return nil end
+		return { byAid = byAid, bySig = bySig, byTotal = byTotal }
 	end
 
 	local function resolveMissingBidders(rows)
@@ -1525,6 +1559,10 @@ ns.AHCancelEngine = AHCancelEngine
 					if not lName then
 						local sig = tostring(r.itemID or 0) .. ":" .. tostring(r.quantity or 1) .. ":" .. tostring(safeInt(r.unitPrice) or 0)
 						lName = ledgerIdx.bySig[sig]
+					end
+					if (not lName) and ledgerIdx.byTotal then
+						local tSig = tostring(r.itemID or 0) .. ":" .. tostring(r.quantity or 1) .. ":" .. tostring(safeInt(r.totalValue) or 0)
+						lName = ledgerIdx.byTotal[tSig]
 					end
 					if lName then
 						r.buyer = lName
@@ -1620,15 +1658,20 @@ ns.AHCancelEngine = AHCancelEngine
 					end
 					local queryKey, compareKey, queryKeySig, itemKeyString = buildRowKeys(rawKey, itemLink, isCommodity, isEquipment)
 
-					local unitPrice = buyout or bid or 0
+					local rawAmount = (buyout and buyout > 0) and buyout or ((bid and bid > 0) and bid or 0)
+					local unitPrice
 					local totalValue
-					if isCommodity then
-						totalValue = unitPrice * qty
+					if isSold then
+						-- WoW GetOwnedAuctionInfo reports total stack payout on sold auctions (status == 1), never per-unit
+						totalValue = rawAmount
+						unitPrice = (qty > 0) and math.floor((totalValue / qty) + 0.5) or totalValue
 					else
-						totalValue = buyout or bid or 0
+						unitPrice = rawAmount
+						totalValue = isCommodity and (unitPrice * qty) or unitPrice
 					end
 
 					local resolvedName = rawBidder or S.bidderNameCache[aid]
+					local hasRawBidderKey = (not isSold) and ((resolvedName ~= nil) or (readable(info.bidder) and info.bidder ~= nil) or (readable(info.hasBid) and info.hasBid == true))
 					local row = {
 						auctionID = aid,
 						itemID = iid,
@@ -1651,11 +1694,11 @@ ns.AHCancelEngine = AHCancelEngine
 						bidAmount = bid,
 						unitPrice = unitPrice,
 						totalValue = totalValue,
-						goldAtRisk = totalValue,
+						goldAtRisk = isSold and 0 or totalValue,
 						bidder = (not isSold) and resolvedName or nil,
 						buyer = isSold and resolvedName or nil,
 						buyerSource = (isSold and resolvedName) and (rawBidder and "owned" or "cache") or nil,
-						hasBid = (not isSold) and (resolvedName ~= nil),
+						hasBid = hasRawBidderKey,
 						isSold = isSold,
 						isCanceled = false,
 						rowKind = isSold and "sold" or "open",
@@ -1798,9 +1841,13 @@ ns.AHCancelEngine = AHCancelEngine
 
 	local function isPlayerOwnerName(nameStr, ownAltSet)
 		if type(nameStr) ~= "string" or nameStr == "" then return false end
-		local low = nameStr:match("^%s*(.-)%s*$"):lower()
+		if nameStr == "player" then return true end
+		local b1, bN = nameStr:byte(1), nameStr:byte(#nameStr)
+		local trimmed = (b1 <= 32 or bN <= 32) and (nameStr:match("^%s*(.-)%s*$") or "") or nameStr
+		local low = trimmed:lower()
 		if low == "player" then return true end
-		local bare = low:match("^([^%-]+)%-") or low
+		local dashPos = low:find("-", 1, true)
+		local bare = dashPos and low:sub(1, dashPos - 1) or low
 		if ownAltSet then
 			if type(ownAltSet.currentFullLower) == "string" and ownAltSet.currentFullLower ~= ""
 				and (low == ownAltSet.currentFullLower or bare == ownAltSet.currentFullLower) then
@@ -2014,7 +2061,7 @@ ns.AHCancelEngine = AHCancelEngine
 		local minExternalPrice = nil
 		local minAltPrice = nil
 		local foundOwn = false
-		local myBuyout = row.buyoutAmount or row.unitPrice or 0
+		local myBuyout = row.buyoutAmount or 0
 
 		for i = 1, #rungs do
 			local rg = rungs[i]
@@ -2167,7 +2214,7 @@ ns.AHCancelEngine = AHCancelEngine
 				return
 			end
 			markQueryRowsTerminal(q.querySig, "timeout")
-			setNotice("Search timed out for " .. tostring(q.itemID) .. " — continuing scan.", "warning")
+			setNotice("Search timed out for " .. tostring(q.itemID) .. " - continuing scan.", "warning")
 			advanceAfterActiveQuery()
 		end
 		q.watchdogCb = onWatchdog
@@ -2517,7 +2564,7 @@ ns.AHCancelEngine = AHCancelEngine
 			cancelTimerObj(pend.timer)
 			S.pendingCancel[aid] = nil
 		end
-		if S.cancelConfirm and S.cancelConfirm.auctionID == aid then
+		if S.cancelConfirm then
 			clearCancelConfirm()
 		end
 
@@ -2734,7 +2781,9 @@ ns.AHCancelEngine = AHCancelEngine
 		ensureItemGroupsFresh(true)
 		local norm = (groupKey ~= nil and tostring(groupKey) ~= "") and tostring(groupKey) or nil
 		if S.selectedItemGroupKey == norm then return false end
+		clearCancelConfirm()
 		S.selectedItemGroupKey = norm
+		S.selectedItemGroupID = norm and tonumber(norm) or nil
 		if norm then
 			for i = 1, #S.itemGroups do
 				local g = S.itemGroups[i]
@@ -2760,6 +2809,9 @@ ns.AHCancelEngine = AHCancelEngine
 		local aid = safeInt(auctionID)
 		local row = aid and lookupAnyRowByID(aid) or nil
 		if not row then return false end
+		if S.cancelConfirm and S.cancelConfirm.auctionID ~= row.auctionID then
+			clearCancelConfirm()
+		end
 		S.selectedAuctionID = row.auctionID
 		S.selectedRow = row
 		if (S.scanning or S.paused) and (not row.isSold) and (not row.isCanceled) and (not row.liveScanned) and row.queryKeySig then
@@ -2830,12 +2882,12 @@ ns.AHCancelEngine = AHCancelEngine
 		end
 
 		if not isThrottledReady() then
-			setNotice("Auction House throttled — wait a moment before canceling.", "warning")
+			setNotice("Auction House throttled - wait a moment before canceling.", "warning")
 			markDirty()
 			return false, "throttled"
 		end
 
-		if S.cancelConfirm and S.cancelConfirm.auctionID == aid then
+		if S.cancelConfirm then
 			clearCancelConfirm()
 		end
 
@@ -2847,7 +2899,7 @@ ns.AHCancelEngine = AHCancelEngine
 		}
 		local function onRollbackTimeout()
 			if S.pendingCancel[aid] == pendRec then
-				rollbackPendingCancel(aid, "Cancel timed out — restored auction row.")
+				rollbackPendingCancel(aid, "Cancel timed out - restored auction row.")
 			end
 		end
 		pendRec.rollbackCb = onRollbackTimeout
@@ -2865,7 +2917,7 @@ ns.AHCancelEngine = AHCancelEngine
 
 		local okCall = pcall(ah.CancelAuction, aid)
 		if not okCall then
-			rollbackPendingCancel(aid, "CancelAuction failed — restored auction row.")
+			rollbackPendingCancel(aid, "CancelAuction failed - restored auction row.")
 			return false, "cancel_error"
 		end
 
@@ -2884,6 +2936,7 @@ ns.AHCancelEngine = AHCancelEngine
 	function AHCancelEngine.SetFilter(key)
 		local k = VALID_FILTERS[key] and key or "all"
 		if S.filter == k then return false end
+		clearCancelConfirm()
 		S.filter = k
 		rebuildFilteredOnly()
 		markDirty()
@@ -2893,6 +2946,7 @@ ns.AHCancelEngine = AHCancelEngine
 	function AHCancelEngine.SetSearchText(txt)
 		local s = (readable(txt) and type(txt) == "string") and txt or ""
 		if S.searchText == s then return false end
+		clearCancelConfirm()
 		S.searchText = s
 		rebuildFilteredOnly()
 		markDirty()
@@ -2957,8 +3011,10 @@ ns.AHCancelEngine = AHCancelEngine
 		S.canceledByAuctionID = {}
 		S.itemGroups = {}
 		S.itemGroupPool = {}
+		S.itemGroupByID = {}
 		S.itemGroupsDirty = false
 		S.selectedItemGroupKey = nil
+		S.selectedItemGroupID = nil
 		S.filteredRows = {}
 		S.undercutQueue = {}
 		S.rowsByAuctionID = {}
@@ -3046,18 +3102,39 @@ ns.AHCancelEngine = AHCancelEngine
 				S.bidderNameCache[aid] = bName
 				local r = S.rowsByAuctionID[aid]
 				if r then
+					local changed = false
+					local viewsDirty = false
 					if r.isSold then
-						r.buyer = bName
-						r.buyerSource = "event"
-						r.searchBuyerLower = bName:lower()
-					elseif r.hasBid then
-						r.bidder = bName
-						r.searchBuyerLower = bName:lower()
+						if r.buyer ~= bName then
+							r.buyer = bName
+							r.buyerSource = "event"
+							r.searchBuyerLower = bName:lower()
+							changed = true
+						end
+					else
+						if not r.hasBid then
+							r.hasBid = true
+							r.status = "has_bid"
+							r.rawLiveStatus = "has_bid"
+							r.statusLabel = "Active bid"
+							viewsDirty = true
+							changed = true
+						end
+						if r.bidder ~= bName then
+							r.bidder = bName
+							r.searchBuyerLower = bName:lower()
+							changed = true
+						end
 					end
-					if S.searchText ~= "" then
-						rebuildFilteredOnly()
+					if viewsDirty then
+						rebuildDerivedViews()
+						markDirty()
+					elseif changed then
+						if S.searchText ~= "" then
+							rebuildFilteredOnly()
+						end
+						markDirty()
 					end
-					markDirty()
 				end
 				return true
 			end
@@ -3088,7 +3165,7 @@ ns.AHCancelEngine = AHCancelEngine
 				clearActiveQueryTimer()
 				q.throttleRetries = (q.throttleRetries or 0) + 1
 				if q.throttleRetries <= 2 then
-					armThrottleRetry(q, "AH throttled — retrying item " .. tostring(q.itemID) .. "...")
+					armThrottleRetry(q, "AH throttled - retrying item " .. tostring(q.itemID) .. "...")
 				else
 					markQueryRowsTerminal(q.querySig, "error")
 					setNotice("Skipped throttled item " .. tostring(q.itemID) .. ".", "warning")
@@ -3103,10 +3180,10 @@ ns.AHCancelEngine = AHCancelEngine
 				clearActiveQueryTimer()
 				q.throttleRetries = (q.throttleRetries or 0) + 1
 				if q.throttleRetries <= 1 then
-					armThrottleRetry(q, "AH search error — retrying item " .. tostring(q.itemID) .. "...")
+					armThrottleRetry(q, "AH search error - retrying item " .. tostring(q.itemID) .. "...")
 				else
 					markQueryRowsTerminal(q.querySig, "error")
-					setNotice("Search failed for item " .. tostring(q.itemID) .. " — continuing.", "warning")
+					setNotice("Search failed for item " .. tostring(q.itemID) .. " - continuing.", "warning")
 					advanceAfterActiveQuery()
 				end
 				return true
@@ -3135,10 +3212,10 @@ ns.AHCancelEngine = AHCancelEngine
 					clearActiveQueryTimer()
 					q.throttleRetries = (q.throttleRetries or 0) + 1
 					if q.throttleRetries <= 1 then
-						armThrottleRetry(q, "AH error (" .. tostring(msg) .. ") — retrying...")
+						armThrottleRetry(q, "AH error (" .. tostring(msg) .. ") - retrying...")
 					else
 						markQueryRowsTerminal(q.querySig, "error")
-						setNotice("AH error (" .. tostring(msg) .. ") — skipped item.", "warning")
+						setNotice("AH error (" .. tostring(msg) .. ") - skipped item.", "warning")
 						advanceAfterActiveQuery()
 					end
 					return true
@@ -3149,9 +3226,10 @@ ns.AHCancelEngine = AHCancelEngine
 			local iid = safeInt(arg1)
 			if iid and iid > 0 and (#S.ownedRows > 0 or #S.canceledRows > 0) then
 				local changed = false
-				for i = 1, #S.ownedRows do
-					local r = S.ownedRows[i]
-					if r.itemID == iid then
+				local idRows = S.rowsByItemID[iid]
+				if idRows then
+					for i = 1, #idRows do
+						local r = idRows[i]
 						local nm, q, ic = resolveItemMetadata(r.itemKey, r.itemLink)
 						if nm and nm ~= r.name then
 							r.name = nm

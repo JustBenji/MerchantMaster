@@ -247,7 +247,9 @@ do
 	check(st.rowsByAuctionID[15].status == "cached_safe", "1005 matched alt lot -> Cached Safe")
 	check(st.rowsByAuctionID[16].status == "has_bid" and st.rowsByAuctionID[16].hasBid == true, "1006 flagged has_bid")
 	check(st.totals.goldAtRisk == (100000 + 400000), "Gold at Risk = 500000 before Query #1")
-	check(st.totals.totalPending == 20000, "Pending sales total = 20000")
+	check(st.totals.totalPending == 10000, "Pending sales total = 10000 (Sold buyoutAmount is total stack payout, not per-unit)")
+	check(st.rowsByAuctionID[17].totalValue == 10000 and st.rowsByAuctionID[17].unitPrice == 5000,
+		"Sold row 17 keeps totalValue=10000 and derives unitPrice=5000 for quantity=2")
 	check(#sentQueries == 0, "Zero queries sent during pre-triage")
 
 	-- Select row 11 so we verify tier 1 (selected) -> tier 2 (warm undercut 1002) -> tier 3 (unscanned 1004) -> tier 4 (tail 1003, 1005)
@@ -621,19 +623,58 @@ do
 		{ unitPrice = 4000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
 	}
 
+	local function stripWoWColors(s)
+		return tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	end
+
 	Tab.EnsureAttached()
 	check(Tab.frame ~= nil, "Tab.frame created")
 	check(Tab.tabButton ~= nil, "Tab.tabButton registered via LibAHTab")
 	check(Tab.tabButton:GetName() == "LibAHFrame-1.0-MerchantMaster_Cancel", "Registered exact LibAHFrame-1.0-MerchantMaster_Cancel button")
-	check(Tab.topBar:GetHeight() == 176, "Top Bar height is 176px (MM Sell parity)")
-	check(Tab.noticeBar:GetHeight() == 20, "Notice Banner height is 20px (Zero-Shift)")
-	check(Tab.leftPane:GetWidth() == 234, "Left Active Listings pane width is 234px (MM Sell parity)")
-	check(#Tab.leftRows <= 14 and #Tab.marketRows <= 14 and #Tab.queueRows <= 14 and #Tab.historyRows <= 14, "Pooled row counts all <= 14")
+	check(Tab.topStrip ~= nil and Tab.topStrip:GetHeight() <= 66,
+		"Slim topStrip height <= 66px (NOT 176px; got " .. tostring(Tab.topStrip and Tab.topStrip:GetHeight()) .. ")")
+	check(Tab.w.sumCard == nil and Tab.noticeBar == nil, "No bloated bronze sumCard or separate noticeBar")
+	check(Tab.leftPane ~= nil and Tab.leftPane:GetWidth() <= 190,
+		"Left item rail width <= 190px (got " .. tostring(Tab.leftPane and Tab.leftPane:GetWidth()) .. ")")
+	check(#Tab.leftRows == 20, "LEFT_VISIBLE_ROWS == 20 (got " .. tostring(#Tab.leftRows) .. ")")
+	for li = 1, #Tab.leftRows do
+		check(Tab.leftRows[li].cancelBtn == nil, "Left rail row " .. li .. " has no cancelBtn")
+	end
+	check(Tab.rightBox ~= nil, "Tab.rightBox created")
+	check(#Tab.auctionsRows == 20, "AUCTIONS_VISIBLE_ROWS == 20 (got " .. tostring(#Tab.auctionsRows) .. ")")
+	check(#Tab.marketRows == 14 and #Tab.queueRows == 12 and #Tab.historyRows == 8,
+		"Auxiliary pooled row counts (market=14, queue=12, history=8)")
+	local footerBar = Tab.footerBar
+	check(footerBar ~= nil and footerBar:GetHeight() == 32, "Footer bar exposed on Tab.footerBar (32px height)")
+	check(Tab.scanBtn ~= nil and Tab.cancelNextBtn ~= nil and Tab.cancelAuctionBtn ~= nil,
+		"Footer buttons exposed (scanBtn, cancelNextBtn, cancelAuctionBtn)")
 
 	Tab.SelectTab()
 	check(Tab.IsShown() == true, "SelectTab shows MM Cancel frame")
 
 	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.Render()
+	check(stripWoWColors(Tab.w.aColName:GetText()) == "Name", "Overview col 1 header is 'Name'")
+	check(stripWoWColors(Tab.w.aColQty:GetText()) == "Qty", "Overview col 2 header is 'Qty'")
+	check(stripWoWColors(Tab.w.aColPrice:GetText()) == "Price / Net", "Overview col 3 header is 'Price / Net'")
+	check(stripWoWColors(Tab.w.aColTime:GetText()) == "Time Left", "Overview col 4 header is 'Time Left'")
+	check(stripWoWColors(Tab.w.aColUc:GetText()) == "Status", "Overview col 5 header is 'Status'")
+	check(stripWoWColors(Tab.w.aColInfo:GetText()) == "Ahead / Info", "Overview col 6 header is 'Ahead / Info'")
+	check(stripWoWColors(Tab.w.aColAct:GetText()) == "Cancel", "Overview col 7 header is 'Cancel'")
+
+	-- Cancel Auction footer button enabled on open cancelable selected row and dispatches CancelAuction(selected)
+	Engine.SelectAuction(62, true)
+	Tab.Render()
+	check(Tab.cancelAuctionBtn:IsEnabled() == true and Tab.cancelAuctionBtn:GetText() == "Cancel Auction",
+		"Cancel Auction button enabled for open cancelable selected row 62")
+	local cBeforeFooter = #canceledAuctionIDs
+	Tab.cancelAuctionBtn:Click("LeftButton")
+	check(#canceledAuctionIDs == cBeforeFooter + 1 and canceledAuctionIDs[#canceledAuctionIDs] == 62,
+		"Clicking Cancel Auction button cancels selected open row 62")
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "rollback 62 for scan test")
+	canceledAuctionIDs = {}
+	Engine.SelectAuction(61, true)
+
 	Engine.StartScan()
 	-- First undercut hit (6001) enables Cancel Next [Space] immediately even while scan is still running!
 	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
@@ -1047,6 +1088,8 @@ do
 	Engine.OnAuctionHouseClosed()
 end
 
+local r2PerfMs = -1
+
 ---------------------------------------------------------------------------------------------------
 -- Test 6B: Round 2 P1 Correctness & Performance Regression Contracts
 ---------------------------------------------------------------------------------------------------
@@ -1231,6 +1274,7 @@ do
 	end
 	Tab.InspectAuction(980002)
 	local elapsedMs = (os.clock() - t0) * 1000
+	r2PerfMs = elapsedMs
 
 	_G.CreateFrame = origCreateFrame
 	ns.InvalidateItemPrices = origInvItems
@@ -1297,8 +1341,8 @@ do
 	local st = Engine.GetState()
 	check(st.counts.active == 1 and st.counts.sold == 4 and st.counts.cancelable == 1,
 		"6C: 1 active (cancelable), 4 sold counted cleanly")
-	check(st.totals.totalOnSale == 105000 and st.totals.totalCancelable == 105000 and st.totals.totalPending == (100000 + 10000 + 70000 + 6600),
-		"6C: Total On Sale (105000), Total Cancelable (105000), Total Incoming (186600) computed accurately")
+	check(st.totals.totalOnSale == 105000 and st.totals.totalCancelable == 105000 and st.totals.totalPending == (100000 + 2000 + 35000 + 2200),
+		"6C: Total On Sale (105000), Total Cancelable (105000), Total Incoming (139200 = sum of sold buyoutAmount) computed accurately")
 	check(st.rowsByAuctionID[99002].hasBid == false and st.rowsByAuctionID[99002].buyer == "GoblinBuyer",
 		"6C: Sold row 99002 resolves buyer='GoblinBuyer' without marking hasBid=true")
 	check(st.rowsByAuctionID[99004].buyer == "LedgerBuyer",
@@ -1356,9 +1400,18 @@ do
 	end
 	check(anyBuyerShown and anyPendingMail, "6C: Sold overview rows display resolved buyer name & 'Pending mail' fallback")
 
+	-- Cancel Auction footer button MUST be disabled when a Sold row is selected
+	Engine.SelectAuction(99002, true)
+	Tab.Render()
+	check(Tab.cancelAuctionBtn:IsEnabled() == false, "6C: Cancel Auction footer button disabled on Sold selected row")
+	local cBeforeSoldClick = #canceledAuctionIDs
+	Tab.cancelAuctionBtn:Click("LeftButton")
+	check(#canceledAuctionIDs == cBeforeSoldClick, "6C: Clicking Cancel Auction on Sold row does NOT dispatch CancelAuction")
+
 	-- Cancel open auction 99001 via Market Depth header Cancel button -> enters session canceledRows
 	Engine.SetFilter("all")
 	Tab.InspectAuction(99001)
+	check(Tab.cancelAuctionBtn:IsEnabled() == true, "6C: Cancel Auction footer button enabled on open selected row 99001")
 	check(Tab.mCancelBtn:IsShown() == true, "6C: Market Depth header Cancel button shown for open auction 99001")
 	Tab.mCancelBtn:Click("LeftButton")
 	check(canceledAuctionIDs[#canceledAuctionIDs] == 99001, "6C: Market Depth Cancel button calls CancelAuction(99001)")
@@ -1367,12 +1420,74 @@ do
 	check(#st.canceledRows == 1 and st.canceledRows[1].auctionID == 99001 and st.counts.canceled == 1,
 		"6C: AUCTION_CANCELED records 99001 in session canceledRows")
 	Engine.SetFilter("canceled")
+	Engine.SelectAuction(99001, true)
 	Tab.SetSubTab("auctions")
 	Tab.Render()
 	check(#st.filteredRows == 1 and st.filteredRows[1].auctionID == 99001 and not Tab.auctionsRows[1].cancelBtn:IsShown(),
 		"6C: Canceled filter shows 99001 in Auctions Overview with Cancel button hidden")
+	check(Tab.cancelAuctionBtn:IsEnabled() == false, "6C: Cancel Auction footer button disabled on Canceled selected row")
 
 	ah.RequestOwnedAuctionBidderInfo = nil
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6C-2: Pristine Hide Sold x50 Payout Semantics + Overview Net Display + Ledger bySig Match
+---------------------------------------------------------------------------------------------------
+do
+	resetMocks()
+	simMono = 6200.0
+	local function stripColors(s)
+		return tostring(s or "")
+			:gsub("|c%x%x%x%x%x%x%x%x", "")
+			:gsub("|r", "")
+			:gsub("|T[^|]*GoldIcon[^|]*|t", "g")
+			:gsub("|T[^|]*SilverIcon[^|]*|t", "s")
+			:gsub("|T[^|]*CopperIcon[^|]*|t", "c")
+	end
+
+	mockItemKeyInfo[9910] = { itemName = "Pristine Hide", isCommodity = true, quality = 1, iconFileID = 134366 }
+	-- Ledger AH_SELL with NO auctionID and NO total: forces multi-unit bySig lookup ("9910:50:344")
+	_G.MerchantMasterLedgerDB.days = {
+		[os.date("%Y-%m-%d", simWall)] = {
+			r = {
+				{ type = "AH_SELL", itemID = 9910, qty = 50, unit = 344, time = simWall - 120, extra = { buyer = "HideBuyer" } },
+			},
+		},
+	}
+	mockOwned = {
+		{ auctionID = 99101, itemKey = { itemID = 9910 }, quantity = 50, buyoutAmount = 17200, status = 1, timeLeftSeconds = 1800 },
+	}
+
+	Tab.SelectTab()
+	Tab.SetSubTab("auctions")
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Tab.Render()
+
+	local st = Engine.GetState()
+	local row = st.rowsByAuctionID[99101]
+	check(row ~= nil and row.isSold == true, "6C-2: Pristine Hide Sold x50 row ingested")
+	check(row.totalValue == 17200, "6C-2: Pristine Hide Sold x50 row.totalValue == 17200 (got " .. tostring(row.totalValue) .. ")")
+	check(row.unitPrice == 344, "6C-2: Pristine Hide Sold x50 row.unitPrice == 344 (got " .. tostring(row.unitPrice) .. ")")
+	check(st.totals.totalPending == 17200, "6C-2: totals.totalPending == 17200 (NEVER 860000; got " .. tostring(st.totals.totalPending) .. ")")
+	local grp = st.itemGroupByID[9910]
+	check(grp ~= nil and grp.totalPending == 17200, "6C-2: group.totalPending == 17200 (got " .. tostring(grp and grp.totalPending) .. ")")
+	check(row.buyer == "HideBuyer" and row.buyerSource == "ledger",
+		"6C-2: Ledger bySig matches multi-unit sold stack via ev.unit == 344 (got " .. tostring(row.buyer) .. ")")
+
+	local ar = Tab.auctionsRows[1]
+	local pricePlain = stripColors(ar and ar.cPrice and ar.cPrice:GetText() or "")
+	local infoPlain = stripColors(ar and ar.cInfo and ar.cInfo:GetText() or "")
+	local sumPlain = stripColors(Tab.summaryFs and Tab.summaryFs:GetText() or "")
+	check(pricePlain:find("Net ", 1, true) ~= nil and pricePlain:find("1g 72s", 1, true) ~= nil and pricePlain:find("86g", 1, true) == nil,
+		"6C-2: Overview row shows 'Net ' + '1g 72s' and NEVER '86g' (got '" .. pricePlain .. "')")
+	check(sumPlain:find("1g 72s", 1, true) ~= nil and sumPlain:find("86g", 1, true) == nil,
+		"6C-2: Top summary shows '1g 72s' pending and NEVER '86g' (got '" .. sumPlain .. "')")
+	check(infoPlain:find("HideBuyer", 1, true) ~= nil,
+		"6C-2: Overview row displays Ledger bySig buyer 'HideBuyer' (got '" .. infoPlain .. "')")
+	check(Tab.cancelAuctionBtn:IsEnabled() == false, "6C-2: Cancel Auction button disabled on Sold Pristine Hide row")
+
 	Tab.OnAuctionHouseClosed()
 	Engine.OnAuctionHouseClosed()
 end
@@ -1492,24 +1607,123 @@ do
 	Tab.SetSubTab("auctions")
 	Tab.auctionsArea.IsMouseOver = origIsMouseOver
 
-	-- P1-4: Light mode Zone 3 sumCard + Zone 1 + Left list never emit white-on-light uncolored or post-|r text
+	-- P1-4: Light mode simple-table topStrip, column headers, rail & footer never emit uncolored white-on-light text
 	if ns.Theme and ns.Theme.SetMode and ns.Theme.SetSkin then
 		local prevMode = ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
 		local prevSkin = ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
 		ns.Theme.SetSkin("standard")
 		ns.Theme.SetMode("light")
 		Tab.Render()
-		local ucValTxt = Tab.w.sumUcVal:GetText() or ""
-		local canValTxt = Tab.w.sumCanVal:GetText() or ""
-		local canOpenTxt = Tab.w.sumCanOpenVal:GetText() or ""
-		check(ucValTxt:match("^|cff") ~= nil and ucValTxt:sub(-2) == "|r",
-			"6D-P1-4: Light mode sumUcVal is explicitly color-wrapped (got " .. tostring(ucValTxt) .. ")")
-		check(canValTxt:match("^|cff") ~= nil and canValTxt:sub(-2) == "|r",
-			"6D-P1-4: Light mode sumCanVal keeps dark ink wrapping (got " .. tostring(canValTxt) .. ")")
-		check(canOpenTxt:match("^|cff") ~= nil and canOpenTxt:sub(-2) == "|r",
-			"6D-P1-4: Light mode sumCanOpenVal keeps dark ink wrapping (got " .. tostring(canOpenTxt) .. ")")
+		check(Tab.w.sumCard == nil, "6D-P1-4: No bloated bronze sumCard in simple-table layout")
+		local sumTxt = Tab.summaryFs:GetText() or ""
+		local leftHdrTxt = Tab.w.leftHdrFs:GetText() or ""
+		local skipLblTxt = Tab.w.skipAltsCheck.labelFs:GetText() or ""
+		local oneClickLblTxt = Tab.w.oneClickCheck.labelFs:GetText() or ""
+		local hintTxt = Tab.w.footerHintFs:GetText() or ""
+		check(sumTxt:match("^|cff") ~= nil and sumTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode summaryFs is explicitly color-wrapped (got " .. tostring(sumTxt) .. ")")
+		check(leftHdrTxt:match("^|cff") ~= nil and leftHdrTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode leftHdrFs keeps dark ink wrapping (got " .. tostring(leftHdrTxt) .. ")")
+		check(skipLblTxt:match("^|cff") ~= nil and skipLblTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode skipAltsCheck label keeps dark ink wrapping")
+		check(oneClickLblTxt:match("^|cff") ~= nil and oneClickLblTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode oneClickCheck label keeps dark ink wrapping")
+		check(hintTxt:match("^|cff") ~= nil and hintTxt:sub(-2) == "|r",
+			"6D-P1-4: Light mode footerHintFs keeps dark ink wrapping")
+		for _, colFs in ipairs({ Tab.w.aColName, Tab.w.aColQty, Tab.w.aColPrice, Tab.w.aColTime, Tab.w.aColUc, Tab.w.aColInfo, Tab.w.aColAct }) do
+			local ct = colFs:GetText() or ""
+			check(ct:match("^|cff") ~= nil and ct:sub(-2) == "|r",
+				"6D-P1-4: Light mode overview column header explicitly color-wrapped (got " .. tostring(ct) .. ")")
+		end
+		local sr, sg, sb = Tab.w.searchBox:GetTextColor()
+		check(sr < 0.2 and sg < 0.2 and sb < 0.2,
+			string.format("6D-P1-4: Light mode searchBox uses dark ink text color (got %.2f,%.2f,%.2f)", sr, sg, sb))
 		ns.Theme.SetMode(prevMode)
 		ns.Theme.SetSkin(prevSkin)
+		Tab.Render()
+		if prevMode == "dark" then
+			local dr = Tab.w.searchBox:GetTextColor()
+			check(dr > 0.8, "6D-P1-4: Dark mode restores light ink on searchBox")
+		end
+	end
+
+	-- P1-4B: Responsive compact 784x486 geometry check (no overlapping headers or row cells)
+	do
+		local prevAhW, prevAhH = ahf:GetWidth(), ahf:GetHeight()
+		local prevTfW, prevTfH = Tab.frame:GetWidth(), Tab.frame:GetHeight()
+		ahf:SetSize(784, 486)
+		Tab.frame:SetSize(784, 486)
+		local szFn = Tab.frame:GetScript("OnSizeChanged")
+		if szFn then szFn(Tab.frame, 784, 486) end
+		Tab.SetSubTab("auctions")
+		Tab.Render()
+
+		check(Tab.topStrip:GetHeight() <= 66, "6D-Compact: topStrip height <= 66px at 784x486")
+		check(Tab.leftPane:GetWidth() == 160 and Tab.leftPane:GetWidth() <= 190,
+			"6D-Compact: leftPane compacts to 160px at 784x486 (got " .. tostring(Tab.leftPane:GetWidth()) .. ")")
+
+		local availW = 784 - 10 - Tab.leftPane:GetWidth() - 8 - 10 - 2
+		local function rightColSpan(w)
+			local anchor, _, relAnchor, xOff = w:GetPoint(1)
+			check(anchor == "RIGHT" and relAnchor == "RIGHT", "6D-Compact: expected RIGHT anchor")
+			local rightX = availW + (xOff or 0)
+			local leftX = rightX - (w:GetWidth() or 0)
+			return leftX, rightX
+		end
+		local function nameSpan(w, leftStart)
+			local _, _, _, rOff = w:GetPoint(2)
+			return leftStart, availW + (rOff or 0)
+		end
+
+		local _, _, _, hdrNameL = Tab.w.aColName:GetPoint(1)
+		local hSpans = {
+			{ "Name", nameSpan(Tab.w.aColName, hdrNameL or 6) },
+			{ "Qty", rightColSpan(Tab.w.aColQty) },
+			{ "Price / Net", rightColSpan(Tab.w.aColPrice) },
+			{ "Time Left", rightColSpan(Tab.w.aColTime) },
+			{ "Status", rightColSpan(Tab.w.aColUc) },
+			{ "Ahead / Info", rightColSpan(Tab.w.aColInfo) },
+			{ "Cancel", rightColSpan(Tab.w.aColAct) },
+		}
+		for hi = 1, #hSpans do
+			local lbl, lx, rx = hSpans[hi][1], hSpans[hi][2], hSpans[hi][3]
+			check(lx >= 0 and rx > lx and rx <= availW,
+				string.format("6D-Compact: header '%s' inside [0,%d] with positive width ([%d,%d])", lbl, availW, lx, rx))
+			if hi > 1 then
+				local prevRx = hSpans[hi - 1][3]
+				check(prevRx <= lx,
+					string.format("6D-Compact: header '%s' [%d,%d] does not overlap '%s' right=%d", lbl, lx, rx, hSpans[hi - 1][1], prevRx))
+			end
+		end
+		check((hSpans[1][3] - hSpans[1][2]) >= 100,
+			"6D-Compact: Name header keeps >= 100px width at 784x486 (got " .. tostring(hSpans[1][3] - hSpans[1][2]) .. ")")
+
+		local ar1 = Tab.auctionsRows[1]
+		local cSpans = {
+			{ "cName", nameSpan(ar1.cName, 7 + 16 + 6) },
+			{ "cQty", rightColSpan(ar1.cQty) },
+			{ "cPrice", rightColSpan(ar1.cPrice) },
+			{ "cTime", rightColSpan(ar1.cTime) },
+			{ "cUc", rightColSpan(ar1.cUc) },
+			{ "cInfo", rightColSpan(ar1.cInfo) },
+			{ "cancelBtn", rightColSpan(ar1.cancelBtn) },
+		}
+		for ci = 1, #cSpans do
+			local lbl, lx, rx = cSpans[ci][1], cSpans[ci][2], cSpans[ci][3]
+			check(lx >= 0 and rx > lx and rx <= availW,
+				string.format("6D-Compact: cell '%s' inside [0,%d] with positive width ([%d,%d])", lbl, availW, lx, rx))
+			if ci > 1 then
+				local prevRx = cSpans[ci - 1][3]
+				check(prevRx <= lx,
+					string.format("6D-Compact: cell '%s' [%d,%d] does not overlap '%s' right=%d", lbl, lx, rx, cSpans[ci - 1][1], prevRx))
+			end
+		end
+		check((cSpans[1][3] - cSpans[1][2]) >= 100,
+			"6D-Compact: Name cell keeps >= 100px width at 784x486 (got " .. tostring(cSpans[1][3] - cSpans[1][2]) .. ")")
+
+		ahf:SetSize(prevAhW, prevAhH)
+		Tab.frame:SetSize(prevTfW, prevTfH)
+		if szFn then szFn(Tab.frame, prevTfW, prevTfH) end
 		Tab.Render()
 	end
 
@@ -1582,6 +1796,119 @@ do
 	check(ownedQueryCalls == qBeforeCreated + 1,
 		"6D-P2-2: AUCTION_HOUSE_AUCTION_CREATED while shown triggers live RefreshOwned")
 
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6E: Review Regressions (cancelNext Keycap, Light Empty, Stale Confirm, Bid-Only, Uncached Bidder, 3-Day Ledger)
+---------------------------------------------------------------------------------------------------
+do
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+	resetMocks()
+
+	local twoDaysAgo = simWall - (40 * 3600)
+	mockItemKeyInfo[7010] = { itemName = "Bid Item Sword", isCommodity = false, isEquipment = true, quality = 3, iconFileID = 135324 }
+	mockItemKeyInfo[7011] = { itemName = "Undercut Dust", isCommodity = true, quality = 1, iconFileID = 132857 }
+	mockItemKeyInfo[7012] = { itemName = "Third Day Potion", isCommodity = true, quality = 1, iconFileID = 134830 }
+
+	-- Gross unit differs from net payout (5% fee); only ev.total matches totalValue; 2 days ago
+	_G.MerchantMasterLedgerDB.days = {
+		[os.date("%Y-%m-%d", simWall)] = { r = {} },
+		[os.date("%Y-%m-%d", simWall - 86400)] = { r = {} },
+		[os.date("%Y-%m-%d", twoDaysAgo)] = {
+			r = {
+				{ type = "AH_SELL", itemID = 7012, qty = 20, unit = 1000, total = 19000, time = twoDaysAgo, extra = { buyer = "OldDayBuyer" } },
+			},
+		},
+	}
+
+	local uncachedBidderReq = 0
+	ah.RequestOwnedAuctionBidderInfo = function(aid)
+		uncachedBidderReq = uncachedBidderReq + 1
+		return nil
+	end
+
+	mockOwned = {
+		-- Active bid with empty uncached bidder string
+		{ auctionID = 82001, itemKey = { itemID = 7010 }, quantity = 1, buyoutAmount = 80000, bidAmount = 50000, bidder = "", status = 0 },
+		-- Bid-only open item sharing queryKey (buyoutAmount = nil)
+		{ auctionID = 82002, itemKey = { itemID = 7010 }, quantity = 1, buyoutAmount = nil, bidAmount = 50000, status = 0 },
+		-- Two undercut commodity stacks to test Cancel Next keycap anchor across multiple clicks
+		{ auctionID = 82003, itemKey = { itemID = 7011 }, quantity = 5, buyoutAmount = 2000, status = 0 },
+		{ auctionID = 82004, itemKey = { itemID = 7011 }, quantity = 5, buyoutAmount = 2100, status = 0 },
+		-- Sold stack matching 3-day-old Ledger byTotal
+		{ auctionID = 82005, itemKey = { itemID = 7012 }, quantity = 20, buyoutAmount = 19000, status = 1, timeLeftSeconds = 1800 },
+	}
+	mockCommResults[7011] = {
+		{ unitPrice = 1500, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "RivalDust" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 2000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 2100, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockItemResults[makeKeySig({ itemID = 7010, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })] = {
+		{ auctionID = 89999, itemKey = { itemID = 7010 }, buyoutAmount = 40000, quantity = 1, containsOwnerItem = false, owners = { "CheapRival" }, totalNumberOfOwners = 1 },
+	}
+
+	Tab.SelectTab()
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().activeQuery do
+		local q = Engine.GetState().activeQuery
+		if q.isCommodity then
+			Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", q.itemID)
+		else
+			Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED")
+		end
+	end
+	Tab.Render()
+
+	local st = Engine.GetState()
+	check(st.rowsByAuctionID[82001].hasBid == true and uncachedBidderReq > 0,
+		"6E-1: Uncached empty bidder='' marks hasBid=true and queries RequestOwnedAuctionBidderInfo")
+	check(st.rowsByAuctionID[82002].status ~= "undercut" and st.rowsByAuctionID[82002].status ~= "cached_undercut",
+		"6E-2: Bid-only open item (buyoutAmount=nil) not falsely marked undercut (status=" .. tostring(st.rowsByAuctionID[82002].status) .. ")")
+	check(st.rowsByAuctionID[82005].buyer == "OldDayBuyer",
+		"6E-3: 3-day-old Ledger byTotal resolves sold buyer='OldDayBuyer' (got " .. tostring(st.rowsByAuctionID[82005].buyer) .. ")")
+
+	-- Async bidder info arrives cleanly
+	Engine.HandleEvent("OWNED_AUCTION_BIDDER_INFO_RECEIVED", 82001, "StreamedBidder")
+	check(st.rowsByAuctionID[82001].bidder == "StreamedBidder",
+		"6E-4: Async OWNED_AUCTION_BIDDER_INFO_RECEIVED populates bidder name")
+
+	-- Arm confirm on bidded row 82001, then cancel normal row 82003 -> stale confirm must clear
+	mockCancelCost[82001] = 2500
+	local okFee, errFee = Engine.RequestCancel(82001, false)
+	check(not okFee and errFee == "confirm_cancel_cost" and st.cancelConfirm ~= nil and st.cancelConfirm.auctionID == 82001,
+		"6E-5a: RequestCancel arms confirm on bidded auction 82001")
+	Engine.RequestCancel(82003, false)
+	check(st.cancelConfirm == nil, "6E-5b: Dispatching another cancel clears stale S.cancelConfirm on 82001")
+
+	-- Click Cancel Next while queue has >= 1 left: fs must remain right-anchored to keycap LEFT
+	Tab.Render()
+	if Tab.cancelNextBtn:GetScript("OnMouseDown") then
+		Tab.cancelNextBtn:GetScript("OnMouseDown")(Tab.cancelNextBtn, "LeftButton")
+	end
+	if Tab.cancelNextBtn:GetScript("OnMouseUp") then
+		Tab.cancelNextBtn:GetScript("OnMouseUp")(Tab.cancelNextBtn, "LeftButton")
+	end
+	if Tab.cancelNextBtn.PlayPressPulse then
+		Tab.cancelNextBtn:PlayPressPulse()
+	end
+	local _, p2Rel, p2Side = Tab.cancelNextBtn.fs:GetPoint(2)
+	check(p2Rel == Tab.cancelNextBtn.keycap and p2Side == "LEFT",
+		"6E-6: cancelNextBtn.fs stays anchored to keycap LEFT across press/release and PlayPressPulse")
+
+	-- Light mode empty strings must use dark/muted color hex (not white default)
+	_G.MerchantMasterDB.uiTheme = "light"
+	Tab.Render()
+	check(tostring(Tab.w.auctionsEmptyFs:GetText() or ""):find("|cff", 1, true) ~= nil
+		and tostring(Tab.w.leftEmptyFs:GetText() or ""):find("|cff", 1, true) ~= nil
+		and tostring(Tab.w.queueEmptyFs:GetText() or ""):find("|cff", 1, true) ~= nil,
+		"6E-7: Empty state FontStrings carry explicit themed color escape in Light mode")
+	_G.MerchantMasterDB.uiTheme = "dark"
+
+	ah.RequestOwnedAuctionBidderInfo = nil
 	Tab.OnAuctionHouseClosed()
 	Engine.OnAuctionHouseClosed()
 end
@@ -1708,6 +2035,6 @@ check(uiLoc <= 180, string.format("UI_AHCancelTab.lua peak locals %d exceeds 180
 check(uiUps <= 52, string.format("UI_AHCancelTab.lua peak upvalues %d exceeds 52", uiUps))
 
 print(string.format(
-	"PASS: test_ah_cancel (%d assertions) | AHCancelEngine locals=%d/180 upvalues=%d/52 stack=%d protos=%d | UI_AHCancelTab locals=%d/180 upvalues=%d/52 stack=%d protos=%d",
-	hostEnv.assertions(), engLoc, engUps, engStack, engProtos, uiLoc, uiUps, uiStack, uiProtos
+	"PASS: test_ah_cancel (%d assertions) | R2-Perf=%.2fms | AHCancelEngine locals=%d/180 upvalues=%d/52 stack=%d protos=%d | UI_AHCancelTab locals=%d/180 upvalues=%d/52 stack=%d protos=%d",
+	hostEnv.assertions(), r2PerfMs, engLoc, engUps, engStack, engProtos, uiLoc, uiUps, uiStack, uiProtos
 ))

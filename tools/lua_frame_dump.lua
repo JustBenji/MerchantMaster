@@ -4984,6 +4984,291 @@ if not cartAhOnly then
 	dumpSellHelperScene("sell-helper-goblin", false)
 	dumpSellHelperScene("mmsell-goblin", true)
 
+	-- mm-cancel-goblin (1080x660) and mm-cancel-compact (784x486): Standalone Auction House "MM Cancel" Tab
+	local function dumpAHCancelScene(sceneName, width, height)
+		if onlyScenes and not onlyScenes[sceneName] then return end
+		local AHCancel = assert(ns.AHCancelTab, "ns.AHCancelTab missing")
+		local AHCancelEng = assert(ns.AHCancelEngine, "ns.AHCancelEngine missing")
+		local priorPanelShown = app.panel:IsShown()
+		local priorAH = _G.C_AuctionHouse
+		local priorGetItemInfo = _G.C_Item.GetItemInfo
+		local priorGlobalGetItemInfo = _G.GetItemInfo
+		local priorAhf = _G.AuctionHouseFrame
+
+		VIEWPORT_W, VIEWPORT_H = 1440, 900
+		_G.UIParent:SetSize(VIEWPORT_W, VIEWPORT_H)
+		applySkin("goblin")
+		app.panel:Hide()
+
+		-- Item catalog for owned listings and market search results (distinct per-item icons)
+		local cancelItemMeta = {
+			[249428] = { itemID = 249428, name = "Pristine Hide",           quality = 1, classID = 7,  maxStack = 20, isCommodity = true,  isEquipment = false, icon = "Interface\\Icons\\INV_Misc_Cape_Hide_01" },
+			[18587]  = { itemID = 18587,  name = "Goblin Jumper Cables XL", quality = 1, classID = 15, maxStack = 1,  isCommodity = false, isEquipment = false, icon = "Interface\\Icons\\INV_Misc_Belt_Lens_01" },
+			[13463]  = { itemID = 13463,  name = "Dreamfoil",               quality = 1, classID = 7,  maxStack = 20, isCommodity = true,  isEquipment = false, icon = "Interface\\Icons\\INV_Misc_Herb_Dreamfoil" },
+			[7067]   = { itemID = 7067,   name = "Elemental Earth",         quality = 1, classID = 7,  maxStack = 20, isCommodity = true,  isEquipment = false, icon = "Interface\\Icons\\INV_Crate_Stone_01" },
+			[12363]  = nil,
+			[873]    = { itemID = 873,    name = "Staff of Jordan",          quality = 3, classID = 2,  maxStack = 1,  isCommodity = false, isEquipment = true,  icon = "Interface\\Icons\\INV_Staff_13" },
+			[13468]  = { itemID = 13468,  name = "Black Lotus",             quality = 2, classID = 7,  maxStack = 20, isCommodity = true,  isEquipment = false, icon = "Interface\\Icons\\INV_Staff_Herb_BlackLotus" },
+		}
+
+		local function makeCancelLink(meta)
+			local qCol = (meta.quality == 3 and "|cff0070dd") or (meta.quality == 2 and "|cff1eff00") or "|cffffffff"
+			return qCol .. "|Hitem:" .. meta.itemID .. "::::::::60:::::|h[" .. meta.name .. "]|h|r"
+		end
+
+		local function makeCancelKey(itemID)
+			return { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+		end
+
+		local ownedAuctions = {
+			-- Pristine Hide: 5 open undercut stacks + 1 sold stack (Pending mail)
+			{ auctionID = 9101, itemKey = makeCancelKey(249428), itemLink = makeCancelLink(cancelItemMeta[249428]), status = 0, quantity = 96, buyoutAmount = 480,    timeLeftSeconds = 7080,  timeLeft = 1 },
+			{ auctionID = 9102, itemKey = makeCancelKey(249428), itemLink = makeCancelLink(cancelItemMeta[249428]), status = 0, quantity = 80, buyoutAmount = 398,    timeLeftSeconds = 7065,  timeLeft = 1 },
+			{ auctionID = 9103, itemKey = makeCancelKey(249428), itemLink = makeCancelLink(cancelItemMeta[249428]), status = 0, quantity = 75, buyoutAmount = 384,    timeLeftSeconds = 7050,  timeLeft = 1 },
+			{ auctionID = 9104, itemKey = makeCancelKey(249428), itemLink = makeCancelLink(cancelItemMeta[249428]), status = 0, quantity = 77, buyoutAmount = 349,    timeLeftSeconds = 7035,  timeLeft = 1 },
+			{ auctionID = 9105, itemKey = makeCancelKey(249428), itemLink = makeCancelLink(cancelItemMeta[249428]), status = 0, quantity = 20, buyoutAmount = 329,    timeLeftSeconds = 7020,  timeLeft = 1 },
+			{ auctionID = 9106, itemKey = makeCancelKey(249428), itemLink = makeCancelLink(cancelItemMeta[249428]), status = 1, quantity = 50, buyoutAmount = 17200,  timeLeftSeconds = 3240,  timeLeft = 1 },
+			-- Goblin Jumper Cables XL: 1 open safe + 1 sold (buyer: GoblinBuyer)
+			{ auctionID = 9107, itemKey = makeCancelKey(18587),  itemLink = makeCancelLink(cancelItemMeta[18587]),  status = 0, quantity = 1,  buyoutAmount = 105000, timeLeftSeconds = 28800, timeLeft = 2 },
+			{ auctionID = 9108, itemKey = makeCancelKey(18587),  itemLink = makeCancelLink(cancelItemMeta[18587]),  status = 1, quantity = 1,  buyoutAmount = 100000, timeLeftSeconds = 3600,  timeLeft = 1 },
+			-- Dreamfoil: 1 open undercut (120 ahead at 3775c)
+			{ auctionID = 9109, itemKey = makeCancelKey(13463),  itemLink = makeCancelLink(cancelItemMeta[13463]),  status = 0, quantity = 40, buyoutAmount = 3950,   timeLeftSeconds = 14400, timeLeft = 2 },
+			-- Elemental Earth: 1 open safe (lowest is ours)
+			{ auctionID = 9110, itemKey = makeCancelKey(7067),   itemLink = makeCancelLink(cancelItemMeta[7067]),   status = 0, quantity = 18, buyoutAmount = 2990,   timeLeftSeconds = 41400, timeLeft = 3 },
+			-- Staff of Jordan: 1 non-commodity open item with active bid
+			{ auctionID = 9111, itemKey = makeCancelKey(873),    itemLink = makeCancelLink(cancelItemMeta[873]),    status = 0, quantity = 1,  buyoutAmount = 145000, bidAmount = 135000, bidder = "RichMage", timeLeftSeconds = 2100, timeLeft = 1 },
+			-- Black Lotus: canceled during session so all row states are visible in All filter
+			{ auctionID = 9112, itemKey = makeCancelKey(13468),  itemLink = makeCancelLink(cancelItemMeta[13468]),  status = 0, quantity = 1,  buyoutAmount = 78500,  timeLeftSeconds = 18000, timeLeft = 2 },
+		}
+
+		local bidderByAuctionID = {
+			[9108] = "GoblinBuyer",
+		}
+
+		-- Commodity market ladders producing exact items-ahead counts:
+		-- Pristine Hide: 250 (@329c), 286 (@349c), 340 (@384c), 403 (@398c), 1967 (@480c)
+		local commMarketByID = {
+			[249428] = {
+				{ unitPrice = 320, quantity = 250, containsOwnerItem = false, numOwnerItems = 0,  owners = { "Leatherbaron" },  totalNumberOfOwners = 1 },
+				{ unitPrice = 329, quantity = 20,  containsOwnerItem = true,  numOwnerItems = 20, owners = { "player" },        totalNumberOfOwners = 1 },
+				{ unitPrice = 340, quantity = 36,  containsOwnerItem = false, numOwnerItems = 0,  owners = { "Hideflipper" },   totalNumberOfOwners = 1 },
+				{ unitPrice = 349, quantity = 77,  containsOwnerItem = true,  numOwnerItems = 77, owners = { "player" },        totalNumberOfOwners = 1 },
+				{ unitPrice = 370, quantity = 54,  containsOwnerItem = false, numOwnerItems = 0,  owners = { "Tannerybank" },   totalNumberOfOwners = 1 },
+				{ unitPrice = 384, quantity = 75,  containsOwnerItem = true,  numOwnerItems = 75, owners = { "player" },        totalNumberOfOwners = 1 },
+				{ unitPrice = 390, quantity = 63,  containsOwnerItem = false, numOwnerItems = 0,  owners = { "Skinmerchant" },  totalNumberOfOwners = 1 },
+				{ unitPrice = 398, quantity = 80,  containsOwnerItem = true,  numOwnerItems = 80, owners = { "player" },        totalNumberOfOwners = 1 },
+				{ unitPrice = 425, quantity = 620, containsOwnerItem = false, numOwnerItems = 0,  owners = { "Orgrimmarbulk" }, totalNumberOfOwners = 1 },
+				{ unitPrice = 460, quantity = 944, containsOwnerItem = false, numOwnerItems = 0,  owners = { "Bulkskinner" },   totalNumberOfOwners = 1 },
+				{ unitPrice = 480, quantity = 96,  containsOwnerItem = true,  numOwnerItems = 96, owners = { "player" },        totalNumberOfOwners = 1 },
+			},
+			[13463] = {
+				{ unitPrice = 3775, quantity = 120, containsOwnerItem = false, numOwnerItems = 0,  owners = { "Herbbaron" }, totalNumberOfOwners = 1 },
+				{ unitPrice = 3950, quantity = 40,  containsOwnerItem = true,  numOwnerItems = 40, owners = { "player" },    totalNumberOfOwners = 1 },
+			},
+			[7067] = {
+				{ unitPrice = 2990, quantity = 18, containsOwnerItem = true,  numOwnerItems = 18, owners = { "player" },    totalNumberOfOwners = 1 },
+				{ unitPrice = 3150, quantity = 45, containsOwnerItem = false, numOwnerItems = 0,  owners = { "Rocksmelt" }, totalNumberOfOwners = 1 },
+			},
+		}
+
+		local itemMarketByID = {
+			[18587] = {
+				{ auctionID = 9107, itemKey = makeCancelKey(18587), itemLink = makeCancelLink(cancelItemMeta[18587]), buyoutAmount = 105000, quantity = 1, containsOwnerItem = true,  owners = { "player" },   totalNumberOfOwners = 1 },
+				{ auctionID = 9901, itemKey = makeCancelKey(18587), itemLink = makeCancelLink(cancelItemMeta[18587]), buyoutAmount = 112500, quantity = 1, containsOwnerItem = false, owners = { "Sparkcog" }, totalNumberOfOwners = 1 },
+			},
+		}
+
+		local pendingQueries = {}
+		local function recordCancelQuery(itemKey)
+			if type(itemKey) == "table" and itemKey.itemID then
+				pendingQueries[#pendingQueries + 1] = {
+					itemID = itemKey.itemID,
+					itemLevel = itemKey.itemLevel or 0,
+					itemSuffix = itemKey.itemSuffix or 0,
+					battlePetSpeciesID = itemKey.battlePetSpeciesID or 0,
+				}
+			end
+		end
+
+		local mockAH = {}
+		if type(priorAH) == "table" then
+			for k, v in pairs(priorAH) do mockAH[k] = v end
+		end
+		mockAH.IsThrottledMessageSystemReady = function() return true end
+		mockAH.IsUsingLegacyAuctionClient = function() return false end
+		mockAH.QueryOwnedAuctions = function() end
+		mockAH.GetNumOwnedAuctions = function() return #ownedAuctions end
+		mockAH.GetOwnedAuctionInfo = function(idx) return ownedAuctions[idx] end
+		mockAH.RequestOwnedAuctionBidderInfo = function(aid) return bidderByAuctionID[aid] end
+		mockAH.MakeItemKey = function(id, itemLevel, itemSuffix, petSp)
+			return { itemID = id, itemLevel = itemLevel or 0, itemSuffix = itemSuffix or 0, battlePetSpeciesID = petSp or 0 }
+		end
+		mockAH.GetItemKeyInfo = function(k)
+			local id = type(k) == "table" and k.itemID or nil
+			local m = id and cancelItemMeta[id]
+			if m then
+				return {
+					itemName = m.name,
+					quality = m.quality,
+					iconFileID = m.icon,
+					isCommodity = m.isCommodity,
+					isEquipment = m.isEquipment,
+				}
+			end
+			if priorAH and priorAH.GetItemKeyInfo then return priorAH.GetItemKeyInfo(k) end
+			return nil
+		end
+		mockAH.GetItemCommodityStatus = function(k)
+			local id = type(k) == "table" and k.itemID or nil
+			local m = id and cancelItemMeta[id]
+			if m then
+				local commVal = (_G.Enum and _G.Enum.ItemCommodityStatus and _G.Enum.ItemCommodityStatus.Commodity) or 2
+				local itemVal = (_G.Enum and _G.Enum.ItemCommodityStatus and _G.Enum.ItemCommodityStatus.Item) or 1
+				return m.isCommodity and commVal or itemVal
+			end
+			if priorAH and priorAH.GetItemCommodityStatus then return priorAH.GetItemCommodityStatus(k) end
+			return (_G.Enum and _G.Enum.ItemCommodityStatus and _G.Enum.ItemCommodityStatus.Commodity) or 2
+		end
+		mockAH.SendSearchQuery = function(itemKey) recordCancelQuery(itemKey) end
+		mockAH.SendSellSearchQuery = function(itemKey) recordCancelQuery(itemKey) end
+		mockAH.HasSearchResults = function() return true end
+		mockAH.GetNumCommoditySearchResults = function(itemID)
+			local rungs = commMarketByID[itemID]
+			return rungs and #rungs or 0
+		end
+		mockAH.GetCommoditySearchResultInfo = function(itemID, idx)
+			local rungs = commMarketByID[itemID]
+			return rungs and rungs[idx] or nil
+		end
+		mockAH.HasFullCommoditySearchResults = function() return true end
+		mockAH.GetNumItemSearchResults = function(itemKey)
+			local id = type(itemKey) == "table" and itemKey.itemID or itemKey
+			local rungs = itemMarketByID[id]
+			return rungs and #rungs or 0
+		end
+		mockAH.GetItemSearchResultInfo = function(itemKey, idx)
+			local id = type(itemKey) == "table" and itemKey.itemID or itemKey
+			local rungs = itemMarketByID[id]
+			return rungs and rungs[idx] or nil
+		end
+		mockAH.HasFullItemSearchResults = function() return true end
+		mockAH.CanCancelAuction = function() return true end
+		mockAH.GetCancelCost = function(aid) return (aid == 9111) and 6750 or 0 end
+		mockAH.CancelAuction = function() end
+		_G.C_AuctionHouse = mockAH
+
+		_G.C_Item.GetItemInfo = function(q)
+			local id = tonumber(q) or tonumber(tostring(q or ""):match("item:(%d+)"))
+			local m = id and cancelItemMeta[id]
+			if m then
+				local cls = (m.classID == 15) and "Miscellaneous" or "Trade Goods"
+				return m.name, makeCancelLink(m), m.quality, 55, 45, cls, cls, m.maxStack, "", m.icon, 500, m.classID, 0, 0
+			end
+			return priorGetItemInfo(q)
+		end
+		_G.GetItemInfo = _G.C_Item.GetItemInfo
+
+		-- Build realistic AuctionHouseFrame host matching AuctionHouseFramePreviewSell_* chrome
+		local hostW = width or 1080
+		local hostH = height or 660
+		local hostAH = makeWidget("Frame", "AuctionHouseFramePreviewCancel_" .. sceneName, _G.UIParent)
+		hostAH:SetSize(hostW, hostH)
+		hostAH:ClearAllPoints()
+		hostAH:SetPoint("CENTER", _G.UIParent, "CENTER", 0, 12)
+		hostAH:SetFrameStrata("MEDIUM")
+		hostAH:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background", edgeFile = "Interface/Tooltips/UI-Tooltip-Border", edgeSize = 10 })
+		hostAH:SetBackdropColor(0.05, 0.06, 0.05, 0.96)
+		hostAH:SetBackdropBorderColor(0.68, 0.52, 0.20, 0.95)
+		function hostAH:SetDisplayMode() end
+		local ahHdr = hostAH:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		ahHdr:SetPoint("TOP", hostAH, "TOP", 0, -6)
+		ahHdr:SetText("MerchantMaster - Cancel")
+		ahHdr:SetTextColor(0.97, 0.84, 0.49, 1)
+		function hostAH:SetTitle(t)
+			if type(t) == "string" and t ~= "" then ahHdr:SetText(t) end
+		end
+		hostAH.Tabs = {}
+		local tabNames = { "Buy", "Sell", "Auctions", "MM Sell", "MM Buy" }
+		for i, lbl in ipairs(tabNames) do
+			local tb = makeWidget("Button", "PreviewAHCancelTab_" .. sceneName .. "_" .. i, hostAH)
+			tb:SetSize(84, 26)
+			if i == 1 then
+				tb:SetPoint("TOPLEFT", hostAH, "BOTTOMLEFT", 14, 0)
+			else
+				tb:SetPoint("TOPLEFT", hostAH.Tabs[i - 1], "TOPRIGHT", 4, 0)
+			end
+			tb:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background", edgeFile = "Interface/Tooltips/UI-Tooltip-Border", edgeSize = 6 })
+			tb:SetBackdropColor(0.08, 0.09, 0.08, 0.92)
+			tb:SetBackdropBorderColor(0.45, 0.36, 0.18, 0.85)
+			local tfs = tb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+			tfs:SetAllPoints(tb)
+			tfs:SetText(lbl)
+			tfs:SetTextColor(0.75, 0.72, 0.65, 1)
+			hostAH.Tabs[i] = tb
+		end
+		hostAH:Show()
+		_G.AuctionHouseFrame = hostAH
+
+		-- Attach MM Cancel tab, style active bottom tab button, and solve host geometry first
+		AHCancelEng.HandleEvent("AUCTION_HOUSE_CLOSED")
+		AHCancel.EnsureAttached()
+		AHCancel.SelectTab()
+		if AHCancel.tabButton then
+			AHCancel.tabButton:SetSize(88, 26)
+			AHCancel.tabButton:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background", edgeFile = "Interface/Tooltips/UI-Tooltip-Border", edgeSize = 6 })
+			AHCancel.tabButton:SetBackdropColor(0.08, 0.28, 0.16, 0.98)
+			AHCancel.tabButton:SetBackdropBorderColor(0.95, 0.78, 0.32, 0.98)
+			local tfs = AHCancel.tabButton:GetFontString()
+			if tfs then
+				tfs:SetText("MM Cancel")
+				tfs:SetTextColor(1.0, 0.94, 0.72, 1)
+			end
+		end
+		if app.ensureAuctionHouseMMTab then app.ensureAuctionHouseMMTab() end
+		flushPendingLayout()
+
+		-- Populate owned auctions, record 1 session cancel, and drive live undercut scan to completion
+		AHCancelEng.HandleEvent("OWNED_AUCTIONS_UPDATED")
+		AHCancelEng.HandleEvent("AUCTION_CANCELED", 9112)
+		AHCancelEng.StartScan()
+		local scanStep = 0
+		while #pendingQueries > 0 and scanStep < 32 do
+			scanStep = scanStep + 1
+			local qk = table.remove(pendingQueries, 1)
+			local m = cancelItemMeta[qk.itemID]
+			if m and m.isCommodity then
+				AHCancelEng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", qk.itemID)
+			else
+				AHCancelEng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", qk)
+			end
+		end
+
+		AHCancel.Render()
+		drainTimers(500)
+		flushPendingLayout()
+		AHCancel.Render()
+		drainTimers(500)
+		flushPendingLayout()
+		if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+		dumpScene(sceneName, hostAH)
+
+		-- Clean up and restore all globals
+		AHCancel.HideTab()
+		AHCancel.OnAuctionHouseClosed()
+		AHCancelEng.HandleEvent("AUCTION_HOUSE_CLOSED")
+		if app.ui and app.ui.ahMMTab then app.ui.ahMMTab:Hide() end
+		hostAH:Hide()
+		_G.AuctionHouseFrame = priorAhf
+		_G.C_AuctionHouse = priorAH
+		_G.C_Item.GetItemInfo = priorGetItemInfo
+		_G.GetItemInfo = priorGlobalGetItemInfo
+		drainTimers(500)
+		if priorPanelShown then app.panel:Show() end
+	end
+
+	dumpAHCancelScene("mm-cancel-goblin", 1080, 660)
+	dumpAHCancelScene("mm-cancel-compact", 784, 486)
+
 	-- sniper-goblin (16-baron-sniper.png): Gap Sniper with multi-tier snapshot order-book depth deals & price ladder
 	if not onlyScenes or onlyScenes["sniper-goblin"] then
 	do
