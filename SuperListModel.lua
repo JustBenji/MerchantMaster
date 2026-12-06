@@ -4526,7 +4526,8 @@ do
         end
 
         local turnoverPerDay = (salesPerDay and unitAH) and (salesPerDay * unitAH) or nil
-        local demand = ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(listed, salesPerDay, sellable) or nil
+        local demandDaily = marketSalesPerDay or fallbackDailySold or salesPerDay
+        local demand = ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(listed, demandDaily, sellable) or nil
         local demandSort = demand and demand.demandScore or nil
 
         local craftCost, profit

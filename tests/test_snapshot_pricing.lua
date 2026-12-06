@@ -3454,6 +3454,333 @@ do
 	ns.InvalidatePriceCache()
 end
 
+-- 36. Regression: HIST24/HIST7D snapshot fills preserve nil qty (never fake 0), keep real local scan intact,
+--     anchor LATEST snapshot qty, keep Blizzard 7d demand consistent across noisy 0-sale scan pairs,
+--     cap genuine 0-listed unlisted demand at 999, and align All Items Market Demand with market velocity.
+do
+	local savedRaw = ns.snapshotRaw
+	local savedParsed = ns.snapshotParsed
+	local savedHeatmap = ns.snapshotHeatmapCache
+	local savedNow = nowTs
+	local econKey = "Normal-Horde"
+	local refTs = 1796512778
+	local curTs = refTs + 42 * 60
+	nowTs = curTs
+
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+	db.ahSnapshots = {}
+	db.ahDaily = {}
+	db.ahHistory = {}
+	db.ahPrices = {}
+
+	local curHour = math.floor(curTs / 3600)
+	local startHour = curHour - 23
+	local curDay = math.floor(curTs / 86400)
+	local startDay = curDay - 6
+	local itemID = 7067
+
+	-- Est daily sold = 2591.905/day -> 2591905 milli-units/day, obsHours = 168, conf = 3, raw7d = 25374
+	local h24Slots = {}
+	for i = 0, 23 do
+		h24Slots[i + 1] = encB32(3400 - i * 15)
+	end
+	local h7dSlots = {}
+	for i = 0, 7 do
+		h7dSlots[i + 1] = encB32(3200 + i * 25)
+	end
+
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econKey, string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,heatmapCount=0,hist24Count=1,hist7dCount=1,velocityCount=1,velocityObsHours=168}]],
+		refTs
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econKey, string.format(
+		"%d:%s,%s,%s,%s,%s,0",
+		itemID, encB32(2999), encB32(3327), encB32(2999), encB32(1534), encB32(310)
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST24", econKey,
+		tostring(itemID) .. ":" .. encB32(startHour) .. "," .. table.concat(h24Slots, ","))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST7D", econKey,
+		tostring(itemID) .. ":" .. encB32(startDay - 1) .. "," .. table.concat(h7dSlots, ","))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", econKey, string.format(
+		"%d:%s,%s,%s,%s",
+		itemID, encB32(2591905), encB32(168), encB32(3), encB32(25374)
+	))
+	ns.InvalidatePriceCache()
+
+	-- Seed early ahSnapshots at startHour (qty=1242), plus mid-window local db.ahPrices (qty=675, itemWide=true)
+	local earlyStamp = startHour * 3600 + 600
+	local midScanStamp = (startHour + 15) * 3600 + 900
+	db.ahSnapshots[econKey] = {
+		[itemID] = { earlyStamp, 3484, 1242 },
+	}
+	db.ahPrices[econKey] = {
+		[itemID] = { price = 3798, qty = 675, at = midScanStamp, itemWide = true, absent = false },
+	}
+
+	-- 36.1 GetItemTrend24h snapshot-filled points have qty == nil (never 0) and source == "snapshot"
+	local t24 = ns.MarketScan.GetItemTrend24h(itemID, econKey, curTs)
+	check(t24 ~= nil and t24.source == "merged", "36.1: expected merged 24h trend")
+	local foundSnap24 = 0
+	for _, pt in ipairs(t24.points or {}) do
+		if pt.source == "snapshot" then
+			foundSnap24 = foundSnap24 + 1
+			check(pt.qty == nil, "36.1: HIST24 snapshot point must keep qty == nil, got " .. tostring(pt.qty))
+		end
+	end
+	check(foundSnap24 >= 20, "36.1: expected >=20 HIST24 snapshot points, got " .. tostring(foundSnap24))
+
+	-- 36.2 GetItemTrend7d snapshot-filled points have qty == nil (never 0) and source == "snapshot"
+	db.ahDaily[econKey] = {
+		[itemID] = {
+			{ d = startDay, lastP = 3450, obsP = 3450, lastQ = 1706, at = startDay * 86400 + 3600, scanUnits = 0, scanSeconds = 900, scanPairs = 2 },
+		},
+	}
+	local t7 = ns.MarketScan.GetItemTrend7d(itemID, econKey, curTs)
+	check(t7 ~= nil and t7.source == "merged", "36.2: expected merged 7d trend")
+	local foundSnap7 = 0
+	for _, pt in ipairs(t7.points or {}) do
+		if pt.source == "snapshot" then
+			foundSnap7 = foundSnap7 + 1
+			check(pt.qty == nil, "36.2: HIST7D snapshot point must keep qty == nil, got " .. tostring(pt.qty))
+		end
+	end
+	check(foundSnap7 >= 5, "36.2: expected >=5 HIST7D snapshot points, got " .. tostring(foundSnap7))
+
+	-- 36.3 BuildItemQuickLook (24h): no 0s in listed, first=1242, last=1534, scan preserved (qty=675), accurate Demand
+	local ql24 = ns.RecipeStats.BuildItemQuickLook(
+		{ itemID = itemID, name = "Elemental Earth", listed = 1534, salesPerDay = 2591.905 },
+		{ economy = econKey, window = "24h", now = curTs },
+		curTs
+	)
+	check(ql24 ~= nil and ql24.listed ~= nil and ql24.demand ~= nil, "36.3: BuildItemQuickLook returned nil")
+	for slot = 1, 24 do
+		check(ql24.listed.values[slot] ~= 0, "36.3: listed slot " .. tostring(slot) .. " must not be fake 0")
+		if ql24.demand.values[slot] ~= nil then
+			check(ql24.demand.values[slot] < 10,
+				"36.3: demand slot " .. tostring(slot) .. " must not spike, got " .. tostring(ql24.demand.values[slot]))
+		end
+	end
+	check(ql24.listed.first == 1242 and ql24.listed.last == 1534 and ql24.listed.change == 292
+		and ql24.listed.pct and ql24.listed.pct > 23,
+		string.format("36.3: listed mismatch first=%s last=%s chg=%s pct=%s",
+			tostring(ql24.listed.first), tostring(ql24.listed.last), tostring(ql24.listed.change), tostring(ql24.listed.pct)))
+	check(ql24.scan ~= nil and ql24.scan.qty == 675 and ql24.scan.at == midScanStamp,
+		"36.3: ql24.scan must preserve real local db.ahPrices scan (qty=675), got qty=" .. tostring(ql24.scan and ql24.scan.qty))
+	check(math.abs((ql24.demand.first or 0) - (2591.905 / 1242)) < 0.01
+		and math.abs((ql24.demand.last or 0) - (2591.905 / 1534)) < 0.01
+		and ql24.demandInfo and math.abs(ql24.demand.last - ql24.demandInfo.salesRatio) < 0.01,
+		string.format("36.3: demand mismatch first=%s last=%s ratio=%s",
+			tostring(ql24.demand.first), tostring(ql24.demand.last), tostring(ql24.demandInfo and ql24.demandInfo.salesRatio)))
+
+	-- 36.4 Pure-snapshot 24h (no local ahSnapshots/ahPrices): only 1 LATEST listed point, scan==nil
+	db.ahSnapshots[econKey] = {}
+	db.ahPrices[econKey] = {}
+	local qlPure = ns.RecipeStats.BuildItemQuickLook(
+		{ itemID = itemID, name = "Elemental Earth", listed = 1534, salesPerDay = 2591.905 },
+		{ economy = econKey, window = "24h", now = curTs },
+		curTs
+	)
+	check(qlPure.listed.count == 1 and qlPure.listed.last == 1534 and qlPure.listed.change == nil
+		and qlPure.demand.count == 1 and math.abs((qlPure.demand.last or 0) - (2591.905 / 1534)) < 0.01
+		and qlPure.demand.change == nil and qlPure.scan == nil,
+		string.format("36.4: pure-snapshot 24h mismatch count=%s last=%s scan=%s",
+			tostring(qlPure.listed.count), tostring(qlPure.listed.last), tostring(qlPure.scan)))
+
+	-- 36.5 7d BuildItemQuickLook with noisy 0/d local scan pair uses Blizzard VELOCITY consistently for demand
+	local iceID = 13467
+	local vel7 = 4559.12
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econKey, string.format(
+		"%d:%s,%s,%s,%s,%s,0",
+		iceID, encB32(1430), encB32(1600), encB32(1430), encB32(3908), encB32(400)
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", econKey, string.format(
+		"%d:%s,%s,%s,%s",
+		iceID, encB32(4559120), encB32(168), encB32(3), encB32(45592)
+	))
+	ns.InvalidatePriceCache()
+	db.ahDaily[econKey][iceID] = {
+		{ d = startDay, lastP = 1325, obsP = 1325, lastQ = 3504, at = startDay * 86400 + 3600, scanUnits = 0, scanSeconds = 900, scanPairs = 2 },
+		{ d = curDay - 1, lastP = 2400, obsP = 2400, lastQ = 2105, at = (curDay - 1) * 86400 + 3600, scanUnits = 0, scanSeconds = 900, scanPairs = 2 },
+	}
+	local ql7 = ns.RecipeStats.BuildItemQuickLook(
+		{ itemID = iceID, name = "Icecap", listed = 3908, salesPerDay = vel7 },
+		{ economy = econKey, window = "7d", now = curTs },
+		curTs
+	)
+	check(ql7.sales.values[1] == 0, "36.5: ql7.sales must preserve recorded local scan velocity")
+	check(ql7.demand.values[1] and math.abs(ql7.demand.values[1] - (vel7 / 3504)) < 0.01
+		and ql7.demand.last and math.abs(ql7.demand.last - (vel7 / 3908)) < 0.01,
+		string.format("36.5: 7d demand must use Blizzard velocity across noisy 0/d local scan slots (first=%s last=%s)",
+			tostring(ql7.demand.values[1]), tostring(ql7.demand.last)))
+
+	-- 36.6 Genuine live unlisted item (absent=true, qty=0, rate=2591.905) caps demand at 999
+	local unlistedID = 98762
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", econKey, string.format(
+		"%d:%s,%s,%s,%s",
+		unlistedID, encB32(2591905), encB32(168), encB32(3), encB32(25374)
+	))
+	ns.InvalidatePriceCache()
+	db.ahPrices[econKey][unlistedID] = { price = 5000, qty = 0, at = curTs - 60, itemWide = true, absent = true }
+	local qlUnlisted = ns.RecipeStats.BuildItemQuickLook(
+		{ itemID = unlistedID, name = "Unlisted Test", listed = 0, salesPerDay = 2591.905 },
+		{ economy = econKey, window = "24h", now = curTs },
+		curTs
+	)
+	check(qlUnlisted.demand.last == 999,
+		"36.6: genuine live unlisted item must cap demand at 999, got " .. tostring(qlUnlisted.demand.last))
+
+	-- 36.7 All Items personal vs Market Demand parity + observedZero + pExp fallback
+	if ns.AllItems and type(ns.AllItems.EvaluateItem) == "function" then
+		local testEntry = { itemID = itemID, name = "Elemental Earth", profSet = {}, usedInCount = 0 }
+		local rowParity = ns.AllItems.EvaluateItem(testEntry, { economy = econKey }, {
+			econ = econKey,
+			personal = {
+				[itemID] = { ahSold = 1, ahVelocity = 0.14, expired = 0 },
+			},
+		})
+		check(rowParity ~= nil and rowParity.salesPerDay == 0.14
+			and rowParity.demand and rowParity.demand.tierKey == "high_turn"
+			and math.abs(rowParity.demand.salesRatio - (2591.905 / 1534)) < 0.01,
+			string.format("36.7: All Items Market Demand must use realm velocity even when personal sales exist (got tier=%s ratio=%s)",
+				tostring(rowParity and rowParity.demand and rowParity.demand.tierKey),
+				tostring(rowParity and rowParity.demand and rowParity.demand.salesRatio)))
+
+		-- observedZero item (no VELOCITY row, snapQty > 0, velocityObsHours=168 -> marketSalesPerDay=0)
+		local zeroVelID = 98763
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econKey, string.format(
+			"%d:%s,%s,%s,%s,%s,0",
+			zeroVelID, encB32(1000), encB32(1000), encB32(1000), encB32(50), encB32(10)
+		))
+		ns.InvalidatePriceCache()
+		local zeroEntry = { itemID = zeroVelID, name = "Dead Market Item", profSet = {}, usedInCount = 0 }
+		local rowZero = ns.AllItems.EvaluateItem(zeroEntry, { economy = econKey }, { econ = econKey })
+		check(rowZero ~= nil and rowZero.marketSalesPerDay == 0
+			and rowZero.demand and rowZero.demand.salesRatio == 0 and rowZero.demand.tierKey == "cold",
+			"36.7b: observedZero All Items row must keep Cold 0.00x demand (ratio=" .. tostring(rowZero and rowZero.demand and rowZero.demand.salesRatio) .. ")")
+
+		-- Expired-only personal sales when velocityObsHours==0 (market nil)
+		_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econKey, string.format(
+			[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,heatmapCount=0,hist24Count=0,hist7dCount=0,velocityCount=0,velocityObsHours=0}]],
+			refTs + 1
+		))
+		ns.InvalidatePriceCache()
+		local rowExp = ns.AllItems.EvaluateItem(zeroEntry, { economy = econKey }, {
+			econ = econKey,
+			personal = {
+				[zeroVelID] = { ahSold = 0, sold = 0, expired = 4 },
+			},
+		})
+		check(rowExp ~= nil and rowExp.salesPerDay == 0 and rowExp.demand and rowExp.demand.salesRatio == 0,
+			"36.7c: expired-only personal item with nil market velocity preserves 0 salesRatio")
+	end
+
+	-- 36.8 Minimal BuildItemQuickLook (row.listed == nil, row.salesPerDay == nil):
+	--      LATEST newer than older local db.ahPrices keeps liveListed == listed.last == snapQty,
+	--      same-slot newer local scan wins over LATEST, and snapVel.estDailySold feeds demandRate.
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econKey, string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,heatmapCount=0,hist24Count=1,hist7dCount=1,velocityCount=1,velocityObsHours=168}]],
+		refTs + 2
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econKey, string.format(
+		"%d:%s,%s,%s,%s,%s,0;%d:%s,%s,%s,%s,%s,0",
+		itemID, encB32(2999), encB32(3327), encB32(2999), encB32(1534), encB32(310),
+		8925, encB32(500), encB32(500), encB32(500), encB32(42), encB32(5)
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST24", econKey,
+		tostring(itemID) .. ":" .. encB32(startHour) .. "," .. table.concat(h24Slots, ","))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HIST7D", econKey,
+		tostring(itemID) .. ":" .. encB32(startDay - 1) .. "," .. table.concat(h7dSlots, ","))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", econKey, string.format(
+		"%d:%s,%s,%s,%s",
+		itemID, encB32(2591905), encB32(168), encB32(3), encB32(25374)
+	))
+	ns.InvalidatePriceCache()
+	db.ahSnapshots[econKey] = {}
+	db.ahDaily[econKey] = {
+		[itemID] = {
+			{ d = curDay, lastP = 3798, obsP = 3798, lastQ = 675, at = midScanStamp, scanUnits = 0, scanSeconds = 900, scanPairs = 2 },
+		},
+	}
+	db.ahPrices[econKey] = {
+		[itemID] = { price = 3798, qty = 675, at = midScanStamp, itemWide = true, absent = false },
+	}
+	local qlMin = ns.RecipeStats.BuildItemQuickLook(
+		{ itemID = itemID, name = "Elemental Earth" },
+		{ economy = econKey, window = "24h", now = curTs },
+		curTs
+	)
+	check(qlMin.liveListed == 1534 and qlMin.listed.last == 1534
+		and qlMin.scan ~= nil and qlMin.scan.qty == 675
+		and qlMin.demandInfo and math.abs(qlMin.demandInfo.salesRatio - (2591.905 / 1534)) < 0.01
+		and math.abs((qlMin.demand.last or 0) - (2591.905 / 1534)) < 0.01,
+		string.format("36.8: minimal BuildItemQuickLook must align liveListed/demandInfo with newer LATEST (liveListed=%s last=%s scan=%s ratio=%s)",
+			tostring(qlMin.liveListed), tostring(qlMin.listed.last), tostring(qlMin.scan and qlMin.scan.qty),
+			tostring(qlMin.demandInfo and qlMin.demandInfo.salesRatio)))
+
+	-- Same-slot tie-break: local scan newer than refTs+2 must keep local qty=888 over LATEST qty=1534
+	local newerInSlotTs = refTs + 30
+	db.ahPrices[econKey][itemID] = { price = 3100, qty = 888, at = newerInSlotTs, itemWide = true, absent = false }
+	local qlNewerLocal = ns.RecipeStats.BuildItemQuickLook(
+		{ itemID = itemID, name = "Elemental Earth" },
+		{ economy = econKey, window = "24h", now = curTs },
+		curTs
+	)
+	check(qlNewerLocal.liveListed == 888 and qlNewerLocal.listed.last == 888,
+		"36.8b: newer same-slot local scan must win over LATEST (got liveListed="
+			.. tostring(qlNewerLocal.liveListed) .. " last=" .. tostring(qlNewerLocal.listed.last) .. ")")
+
+	-- Vendor-only pureVendor preserved when LATEST carries qty>0 without AH price history
+	local qlVendor = ns.RecipeStats.BuildQuickLook(
+		{
+			recipe = { name = "Vendor Oil", prof = "alchemy", spellID = 987640, outputItemID = 13512, numMade = 1, reagents = { { 8925, 1 } } },
+			outputItemID = 13512,
+			name = "Vendor Oil",
+		},
+		{ economy = econKey, window = "24h", now = curTs },
+		curTs
+	)
+	check(qlVendor and qlVendor.movers and qlVendor.movers[1] and qlVendor.movers[1].pureVendor == true,
+		"36.8c: pureVendor reagent must stay pureVendor even when LATEST has snapshot qty")
+
+	-- HEAT24 / HEAT7X24 fallback when HIST24 / HIST7D absent and avgQty == 0 -> qty == nil, source == "snapshot"
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econKey, string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,heatmapCount=1,hist24Count=0,hist7dCount=0,velocityCount=0}]],
+		refTs + 3
+	))
+	local zeroH24 = {}
+	for i = 1, 24 do zeroH24[i] = encB32(4500) end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT24", econKey,
+		"13468:" .. table.concat({ encB32(4500), encB32(4500), "0", "5", "10", "-1", "0", "-1", "0" }, ",") .. "|" .. table.concat(zeroH24, ","))
+	local zeroHm7 = {}
+	for dow0 = 0, 6 do
+		zeroHm7[#zeroHm7 + 1] = tostring(dow0 * 24 + 12) .. "=" .. table.concat({ encB32(4500), encB32(4400), "0", "5" }, ",")
+	end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", econKey, "13468:" .. table.concat(zeroHm7, "|"))
+	ns.InvalidatePriceCache()
+	db.ahSnapshots[econKey] = {}
+	db.ahDaily[econKey] = {}
+	db.ahHistory[econKey] = {}
+	db.ahPrices[econKey] = {}
+	local tHeat24 = ns.MarketScan.GetItemTrend24h(13468, econKey, curTs)
+	local tHeat7 = ns.MarketScan.GetItemTrend7d(13468, econKey, curTs)
+	check(tHeat24.source == "snapshot" and #tHeat24.points > 0 and tHeat24.points[1].qty == nil and tHeat24.points[1].source == "snapshot",
+		"36.9: HEAT24 fallback with avgQty=0 keeps qty=nil and source='snapshot'")
+	check(tHeat7.source == "snapshot" and #tHeat7.points > 0 and tHeat7.points[1].qty == nil and tHeat7.points[1].source == "snapshot",
+		"36.9b: HEAT7X24 fallback with avgQty=0 keeps qty=nil and source='snapshot'")
+
+	db.ahSnapshots = {}
+	db.ahDaily = {}
+	db.ahHistory = {}
+	db.ahPrices = {}
+	ns.snapshotRaw = savedRaw
+	ns.snapshotParsed = savedParsed
+	ns.snapshotHeatmapCache = savedHeatmap
+	nowTs = savedNow
+	ns.InvalidatePriceCache()
+end
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

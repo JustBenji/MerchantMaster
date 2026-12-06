@@ -516,7 +516,8 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
         return spanSeries(prices, slotCount, false), sales, nil, nil, 0, spanSeries(qtys, slotCount, false), nil
     end
 
-    local scan, firstQty, liveQty
+    local scan, liveQty
+    local slotLiveAt = {}
     local hourly = slotCount == 24
     local slotSeconds = hourly and 3600 or 86400
     local market = ns.MarketScan
@@ -527,9 +528,10 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
         if slot >= 1 and slot <= slotCount then
             if point.price and point.price > 0 then prices[slot] = point.price end
             qtys[slot], sales[slot] = point.qty, point.salesPerDay
-            firstQty = firstQty or point.qty
-            if point.at and point.at <= now
-                and (not scan or point.at >= scan.at) then scan = point end
+            if point.source ~= "snapshot" and point.at and point.at <= now then
+                slotLiveAt[slot] = math.max(slotLiveAt[slot] or 0, point.at)
+                if not scan or point.at >= scan.at then scan = point end
+            end
         end
     end
 
@@ -551,7 +553,7 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
         local slot = math.floor(stamp / slotSeconds) - startSlot + 1
         if ahPrice and ahPrice > 0 then prices[slot] = ahPrice end
         qtys[slot] = liveQty
-        firstQty = firstQty or liveQty
+        slotLiveAt[slot] = math.max(slotLiveAt[slot] or 0, stamp)
     elseif scan then
         local price = scan.observedPrice
         if price == nil then
@@ -567,8 +569,30 @@ local function itemSpan(itemID, economy, now, startSlot, slotCount, fixedPrice, 
             observedDays = observedDays + 1
         end
     end
-    return spanSeries(prices, slotCount, allowPartialEndpoints), sales, scan, firstQty, observedDays,
-        spanSeries(qtys, slotCount, allowPartialEndpoints), liveQty
+
+    if itemID and ns.Pricing and type(ns.Pricing.GetItemSnapshotLatest) == "function" then
+        local okSnap, snapLatest = pcall(ns.Pricing.GetItemSnapshotLatest, itemID, economy)
+        if okSnap and tableValue(snapLatest) then
+            local snapAt = nonnegative(snapLatest.updatedAt)
+            local snapQty = nonnegative(snapLatest.qty)
+            if snapAt and snapAt > 0 and snapQty ~= nil and snapAt >= startSlot * slotSeconds and snapAt <= now then
+                local snapSlot = math.floor(snapAt / slotSeconds) - startSlot + 1
+                if snapSlot >= 1 and snapSlot <= slotCount then
+                    local localAt = slotLiveAt[snapSlot]
+                    if not localAt or snapAt > localAt then
+                        qtys[snapSlot] = snapQty
+                    end
+                end
+                if not scan or snapAt > scan.at then
+                    liveQty = snapQty
+                end
+            end
+        end
+    end
+
+    local listedSeries = spanSeries(qtys, slotCount, allowPartialEndpoints)
+    return spanSeries(prices, slotCount, allowPartialEndpoints), sales, scan, listedSeries.first, observedDays,
+        listedSeries, liveQty
 end
 
 local function quickLookState(context, nowOverride)
@@ -792,12 +816,38 @@ local function setQuickLookMarket(data, row, state, itemID, slotSales, listed, l
         liveListed = number(row.listed)
     end
     liveListed = liveListed or liveQty or (data.scan and data.scan.qty) or listed.last
+    local snapVelEst = nil
+    local hasSnapVel = false
+    if itemID and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
+        local okV, snapVel = pcall(ns.Pricing.GetItemSnapshotVelocity, itemID, state.economy)
+        if okV and tableValue(snapVel) and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3 then
+            snapVelEst = nonnegative(snapVel.estDailySold)
+            if snapVelEst ~= nil then
+                hasSnapVel = true
+            end
+        end
+    end
     local liveSalesPerDay = nonnegative(row.salesPerDay) or nonnegative(row.dailySold)
-        or nonnegative(row.writDailySold) or nonnegative(row.reqDailySold) or sales.last
+        or nonnegative(row.writDailySold) or nonnegative(row.reqDailySold) or snapVelEst or sales.last
+    local demandRate = (data.kind == "recipe" and row.demand and nonnegative(row.dailySold))
+        or nonnegative(row.marketSalesPerDay) or snapVelEst or liveSalesPerDay
     local demandValues = {}
     for slot = 1, slotCount do
-        local qty, rate = listed.values[slot], sales.values[slot] or liveSalesPerDay
-        if qty ~= nil and rate ~= nil then demandValues[slot] = rate / math.max(1, qty) end
+        local qty = listed.values[slot]
+        local rate
+        if hasSnapVel and demandRate ~= nil then
+            rate = demandRate
+        else
+            local slotRate = sales.values[slot]
+            rate = slotRate ~= nil and slotRate or demandRate
+        end
+        if qty ~= nil and rate ~= nil then
+            if qty > 0 then
+                demandValues[slot] = rate / qty
+            else
+                demandValues[slot] = rate > 0 and math.min(999, rate) or 0
+            end
+        end
     end
 
     data.window, data.slotCount, data.startSlot, data.startDay = state.window, slotCount, state.startSlot, state.startDay
@@ -805,7 +855,7 @@ local function setQuickLookMarket(data, row, state, itemID, slotSales, listed, l
     data.listed, data.liveListed = listed, liveListed
     data.demand = spanSeries(demandValues, slotCount, true)
     data.demandInfo = row.demand
-        or (ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(liveListed, liveSalesPerDay, row.sellable ~= false))
+        or (ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(liveListed, demandRate, row.sellable ~= false))
 end
 
 local function addMarketOverviewRows(data)

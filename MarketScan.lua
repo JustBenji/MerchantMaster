@@ -901,7 +901,8 @@ local function trendResult(points, source, curDay, rawDayOffset)
 				price = safeNumber(point.lastP) or safeNumber(point.price),
 				observedPrice = safeNumber(point.obsP),
 				qty = safeNumber(point.lastQ) or safeNumber(point.qty),
-				at = safeNumber(point.at), salesPerDay = dailyVelocity(point) }
+				at = safeNumber(point.at), salesPerDay = dailyVelocity(point),
+				source = point.source }
 		end
 	end
 	table.sort(inRange, function(a, b) return a.d < b.d end)
@@ -1017,7 +1018,6 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 							d = d,
 							lastP = p,
 							obsP = p,
-							lastQ = 0,
 							at = math.min(now, d * 86400),
 							source = "snapshot",
 						}
@@ -1035,13 +1035,14 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 						local dayRec = tableValue(hm.daily[dow])
 						local avgP = dayRec and safeNumber(dayRec.avgPrice)
 						if avgP and avgP > 0 then
-							local avgQ = safeNumber(dayRec.avgQty) or 0
+							local avgQ = safeNumber(dayRec.avgQty)
 							points[#points + 1] = {
 								d = d,
 								lastP = avgP,
 								obsP = avgP,
-								lastQ = avgQ,
+								lastQ = (avgQ and avgQ > 0) and avgQ or nil,
 								at = math.min(now, d * 86400),
+								source = "snapshot",
 							}
 							snapAdded = snapAdded + 1
 						end
@@ -1149,19 +1150,20 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 					local p = safeNumber(hist24.prices[h])
 					if p and p > 0 then
 						local stamp = math.min(now, h * 3600)
-						byStamp[stamp] = { stamp = stamp, price = p, qty = 0, fromSnapshot = true }
+						byStamp[stamp] = { stamp = stamp, price = p, fromSnapshot = true }
 						hourSource[h] = "snapshot"
 						snapAdded = snapAdded + 1
 					end
 				end
 			end
 		elseif not hasEconHist24 then
-			local hourlyPrices, fallbackQty = nil, 0
+			local hourlyPrices, fallbackQty = nil, nil
 			if type(ns.Pricing.GetItemHeatStrip24h) == "function" then
 				local ok, strip = pcall(ns.Pricing.GetItemHeatStrip24h, itemID, econKey)
 				if ok and tableValue(strip) and tableValue(strip.hourly) then
 					hourlyPrices = strip.hourly
-					fallbackQty = safeNumber(strip.avgQty) or 0
+					local sQ = safeNumber(strip.avgQty)
+					fallbackQty = (sQ and sQ > 0) and sQ or nil
 				end
 			end
 			local hmHourly = nil
@@ -1192,7 +1194,8 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 							local hRec = tableValue(hmHourly[clockHour])
 							if hRec then
 								p = safeNumber(hRec.avgPrice)
-								q = safeNumber(hRec.avgQty) or q
+								local hQ = safeNumber(hRec.avgQty)
+								if hQ and hQ > 0 then q = hQ end
 							end
 						end
 						if p and p > 0 then
