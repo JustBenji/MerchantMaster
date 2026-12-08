@@ -661,12 +661,13 @@ do
 	C_AuctionHouse.HasFullBrowseResults, AuctionHouseFrame = hasFull, ahFrame
 end
 
--- 12. Shopping List Use Owned toolbar button + clean Own / Buy / Craft action chips
+-- 12. Shopping List Use Owned 3-state toggle (All -> This Char -> No) + clean Own / Buy / Craft action chips
 do
 	check(app.ui.shopPanel.useOwnedBtn ~= nil, "shopPanel exposes Use Owned toggle button")
 	app.sortState.shopping_list = { col = "default", asc = true }
 	MerchantMasterDB.shoppingSortScope = "main"
 	MerchantMasterDB.craftOrderDeductOwned = false
+	MerchantMasterDB.shoppingOwnedMode = "none"
 	app.setActiveShoppingList({
 		{ itemID = 3575, name = "Iron Bar", qty = 0, rawQty = 31, owned = 135, ownedUsed = 31, surplusUsed = 0, lineCost = 0, canToggleCraft = false, makeMyself = false, isVendor = false, action = "Owned (31x)" },
 		{ itemID = 10558, name = "Gold Power Core", qty = 30, rawQty = 30, owned = 0, ownedUsed = 0, surplusUsed = 0, lineCost = 9880, canToggleCraft = true, makeMyself = true, isVendor = false, action = "Craft (Engineering)" },
@@ -677,14 +678,129 @@ do
 	for _, rf in ipairs(shopPool) do
 		if rf:IsShown() and rf.data and rf.data.itemID then byID[rf.data.itemID] = rf end
 	end
-	check(btnText(app.ui.shopPanel.useOwnedBtn) == "Use Owned: Off", "Use Owned button shows Off when craftOrderDeductOwned=false")
+	check(btnText(app.ui.shopPanel.useOwnedBtn) == "Owned: No", "Use Owned button shows Owned: No when craftOrderDeductOwned=false")
 	check(byID[3575] and stripColors(btnText(byID[3575].cells[8])) == "OWNED", "Fully owned material displays OWNED pill")
 	check(byID[10558] and stripColors(btnText(byID[10558].cells[8])):find("CRAFT", 1, true) ~= nil, "Craftable item in craft mode displays CRAFT pill")
 	check(byID[3577] and stripColors(btnText(byID[3577].cells[8])) == "BUY AH", "Craftable item in buy mode displays BUY AH pill")
 	app.ui.shopPanel.useOwnedBtn:Click("LeftButton")
-	check(MerchantMasterDB.craftOrderDeductOwned == true, "Clicking Use Owned button enables craftOrderDeductOwned")
-	check(btnText(app.ui.shopPanel.useOwnedBtn) == "Use Owned: On", "Use Owned button updates to On")
+	check(MerchantMasterDB.shoppingOwnedMode == "all" and MerchantMasterDB.craftOrderDeductOwned == true,
+		"First click cycles Owned: No -> Owned: All")
+	check(btnText(app.ui.shopPanel.useOwnedBtn) == "Owned: All", "Use Owned button updates to Owned: All")
+	app.ui.shopPanel.useOwnedBtn:Click("LeftButton")
+	check(MerchantMasterDB.shoppingOwnedMode == "char" and MerchantMasterDB.craftOrderDeductOwned == true,
+		"Second click cycles Owned: All -> Owned: This Char")
+	check(btnText(app.ui.shopPanel.useOwnedBtn) == "Owned: This Char", "Use Owned button updates to Owned: This Char")
+	app.ui.shopPanel.useOwnedBtn:Click("LeftButton")
+	check(MerchantMasterDB.shoppingOwnedMode == "none" and MerchantMasterDB.craftOrderDeductOwned == false,
+		"Third click cycles Owned: This Char -> Owned: No")
+	check(btnText(app.ui.shopPanel.useOwnedBtn) == "Owned: No", "Use Owned button cycles back to Owned: No")
 	MerchantMasterDB.craftOrderDeductOwned = false
+	MerchantMasterDB.shoppingOwnedMode = "none"
+end
+
+-- 12b. 3-State Owned stock scoping (All vs This Char vs No) across Shopping List & Order Flow Collect
+do
+	local origBank = app.char.bank
+	local origMail = app.char.mail
+	local origChars = MerchantMasterDB.chars
+	local origIncludeAlts = MerchantMasterDB.includeAlts
+	local origIncludeBank = MerchantMasterDB.includeBank
+	local origIncludeMail = MerchantMasterDB.includeMail
+	local origMode = MerchantMasterDB.shoppingOwnedMode
+	local origDeduct = MerchantMasterDB.craftOrderDeductOwned
+	local origQueue = MerchantMasterDB.craftOrderQueue
+
+	local itemName = ns.ItemName(4402)
+	local econ = (app.char and app.char.economy) or "Normal-Horde"
+	local realm = (app.char and app.char.realm) or "Forever"
+	MerchantMasterDB.chars = {}
+	if app.charKey and app.char then
+		MerchantMasterDB.chars[app.charKey] = app.char
+	end
+	app.char.bank = { [itemName] = 2 }
+	app.char.mail = { [itemName] = 1 }
+	MerchantMasterDB.chars[econ .. "-" .. realm .. "-OwnedTestAlt"] = {
+		name = "OwnedTestAlt",
+		realm = realm,
+		faction = (app.char and app.char.faction) or "Horde",
+		economy = econ,
+		bags = { [itemName] = 5 },
+		bank = {},
+		mail = {},
+	}
+	MerchantMasterDB.includeBank = true
+	MerchantMasterDB.includeMail = true
+	-- Test both opposing global includeAlts flags to confirm shoppingOwnedMode overrides cleanly:
+	MerchantMasterDB.includeAlts = false
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+	app._cachedOwnedCounts = nil
+	app._cachedOwnedCountsByID = nil
+
+	app.clearUnifiedShoppingList()
+	-- Small Flame Sac (4402) needed: Fire Protection Potion (spell 7257, item 6049) takes 1 Small Flame Sac per craft -> 10 crafts = 10x
+	MerchantMasterDB.craftOrderQueue = { { spellID = 7257, outputItemID = 6049, prof = "alchemy", qty = 10 } }
+
+	local function findSacRow(list)
+		for _, r in ipairs(list or {}) do
+			if r.itemID == 4402 then return r end
+		end
+		return nil
+	end
+
+	app.setShoppingOwnedMode("all")
+	local rowsAll = app.syncUnifiedShoppingList()
+	local sacAll = findSacRow(rowsAll)
+	check(sacAll and sacAll.qty == 2 and sacAll.ownedUsed == 8,
+		"Owned: All deducts char bank+mail (3) + alt (5) = 8 owned, leaving 2 to buy (even with global includeAlts=false)")
+
+	-- Now set global includeAlts=true and switch shopping mode to "char": must exclude alt 5x and still keep char bank+mail 3x
+	MerchantMasterDB.includeAlts = true
+	app.setShoppingOwnedMode("char")
+	local rowsChar = app.syncUnifiedShoppingList()
+	local sacChar = findSacRow(rowsChar)
+	check(sacChar and sacChar.qty == 7 and sacChar.ownedUsed == 3,
+		"Owned: This Char deducts ONLY current char bank+mail (3 owned), leaving 7 to buy (even with global includeAlts=true)")
+
+	-- Verify Order Flow Collect stage in This Char mode collects char bank/mail and emits 0 alt entries
+	if ns.MarketScan and ns.MarketScan.OrderFlow then
+		local of = ns.MarketScan.OrderFlow
+		local c = of.LoadFromShoppingRows(rowsChar, {
+			title = "Char Scope Test",
+			ownershipProvider = app.getItemOwnershipBreakdown,
+			includeAlts = (app.getShoppingOwnedMode() == "all"),
+		})
+		local colItems = of.GetState().stages.collect.items or {}
+		local hasMail, hasBank, hasAlt = false, false, false
+		for _, it in ipairs(colItems) do
+			if it.itemID == 4402 and it.source == "mail" and it.needed == 1 then hasMail = true end
+			if it.itemID == 4402 and it.source == "bank" and it.needed == 2 then hasBank = true end
+			if it.itemID == 4402 and it.source == "alt" then hasAlt = true end
+		end
+		check(c and hasMail and hasBank and not hasAlt,
+			"Order Flow Collect in Owned: This Char queues char bank (2) + mail (1) and omits alt entries")
+		of.ClearSavedState()
+	end
+
+	app.setShoppingOwnedMode("none")
+	local rowsNo = app.syncUnifiedShoppingList()
+	local sacNo = findSacRow(rowsNo)
+	check(sacNo and sacNo.qty == 10 and (sacNo.ownedUsed or 0) == 0,
+		"Owned: No deducts 0 owned stock and queues full 10 to buy")
+
+	-- Restore DB & ownership cache cleanly
+	app.char.bank = origBank
+	app.char.mail = origMail
+	MerchantMasterDB.chars = origChars
+	MerchantMasterDB.includeAlts = origIncludeAlts
+	MerchantMasterDB.includeBank = origIncludeBank
+	MerchantMasterDB.includeMail = origIncludeMail
+	MerchantMasterDB.shoppingOwnedMode = origMode
+	MerchantMasterDB.craftOrderDeductOwned = origDeduct
+	MerchantMasterDB.craftOrderQueue = origQueue
+	app.ownershipRev = (app.ownershipRev or 0) + 1
+	app._cachedOwnedCounts = nil
+	app._cachedOwnedCountsByID = nil
+	app.clearUnifiedShoppingList()
 end
 
 -- 13. Option A Sales Cart: meta.buckets accuracy, - / + steppers across all 6 queues, and Empty Cart state

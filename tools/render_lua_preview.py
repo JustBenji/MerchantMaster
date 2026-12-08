@@ -1429,6 +1429,9 @@ def build_scene_html(scene: dict, tex_cache: TextureCache, font_face_css: str = 
             x2 = float(item["x2"]) - ox
             y2 = float(item["y2"]) - oy
             thick = float(item.get("thickness", 1.5))
+            line_tex = str(item.get("texture") or "").lower().replace("\\", "/")
+            if line_tex.endswith("line_soft.tga"):
+                thick = thick / 1.22
             col = rgba_css(item.get("color", [1, 1, 1, 1]), alpha)
             sw = float(clip["w"]) if clip else float(vp["w"])
             sh = float(clip["h"]) if clip else float(vp["h"])

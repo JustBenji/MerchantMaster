@@ -1,0 +1,1488 @@
+-- Comprehensive Verification Suite for Goblin Finance Top 20 (Pure ASCII Lua 5.1)
+-- Covers:
+--   1. Pure ASCII, zero OnUpdate, zero '|cff...||r' escapes, and Lua 5.1 bytecode caps (locals<=150, upvalues<=40)
+--   2. Buy Top 20 exclusions (Weapons/Armor/Recipes/BoP/Writs/Vendor>=90%/ABOVE 50g CAP/5% FEE TRAP + multi-flag bypass/
+--      single-unit Ask #1 bait/unlisted qty==0/missing-velocity observedZero + obsHours<3/7D anti-spike 1.30x cap)
+--   3. Buy Top 20 positive edges & scoring (real-depth FLIP w/ 24h cap & deposit deduction, < MATS non-CD craft floor,
+--      Transmute & CD recipe exclusion, Catalyst dip, Vendor floor, deterministic sort, anchored fallback, tipLines)
+--   4. Live SnapshotData.lua cold (<100ms) & warm (<2ms) benchmark (skipped gracefully if external file absent)
+--   5. Sell Top 20 inventory aggregation (bags+bank+mail+inTransit+ah), per-char boundBags/boundBank subtraction
+--      (ID-keyed LedgerDB & name-keyed fallback), gear/guild/BoP/Quest/unlisted/vendor-loss exclusions
+--   6. Sell Top 20 GAK fairness (uncosted farmed vs verified manual/ledger, manualGAK==0 without 0/0, underwater hold,
+--      AT NPC CAP override, pre-LAUNCH/DMF dipped consumable held out with zero HOLD filler in sellRows, empty states,
+--      cache invalidation via StockPortfolioModel._mutationRev & Inventory.version)
+--   7. UI & Shell integration (View 1 | View 2 | Top 20 switcher, db.goblinFinanceView persistence, slash /mm gf top20
+--      & MerchantMasterAPI, Buy/Sell row click -> Deep Dive with '<- Top 20' back button, all 6+6 column sorts asc/desc
+--      & reset without boolean and/or crashes, <1140 narrow toggle vs >=1140 dual cards fit, zero redraw/hover allocations,
+--      Hide() tooltip cleanup, zero runtime OnUpdate)
+
+local testsDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
+local ns, createdFrames, hostEnv = dofile(testsDir .. "host_fixture.lua")
+local addonDir = hostEnv.addonDir
+
+local assertions = 0
+local function check(cond, msg)
+    assertions = assertions + 1
+    if not cond then
+        error("ASSERTION FAILED [" .. assertions .. "]: " .. tostring(msg), 2)
+    end
+end
+
+local function approxEq(a, b, tol)
+    if type(a) ~= "number" or type(b) ~= "number" then return false end
+    return math.abs(a - b) <= (tol or 1e-4)
+end
+
+local function isFinite(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function stripWoWColors(s)
+    return tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+end
+
+local function countAllRegions()
+    local total = 0
+    for i = 1, #createdFrames do
+        local f = createdFrames[i]
+        if f and type(f._regions) == "table" then
+            total = total + #f._regions
+        end
+    end
+    return total
+end
+
+local function isDescendantOf(frame, ancestor)
+    local cur = frame
+    local guard = 0
+    while cur and guard < 32 do
+        if cur == ancestor then return true end
+        cur = (cur.GetParent and cur:GetParent()) or cur._parent
+        guard = guard + 1
+    end
+    return false
+end
+
+local B32_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+local function encodeBase32(n)
+    n = math.floor(tonumber(n) or 0)
+    if n <= 0 then return "0" end
+    local out = {}
+    while n > 0 do
+        local rem = n % 32
+        out[#out + 1] = B32_DIGITS:sub(rem + 1, rem + 1)
+        n = math.floor(n / 32)
+    end
+    for i = 1, math.floor(#out / 2) do
+        out[i], out[#out - i + 1] = out[#out - i + 1], out[i]
+    end
+    return table.concat(out)
+end
+
+local function findRowByID(rows, id)
+    if type(rows) ~= "table" then return nil end
+    for i = 1, #rows do
+        if rows[i] and rows[i].itemID == id then
+            return rows[i], i
+        end
+    end
+    return nil
+end
+
+local function mkFlatSeries(startKey, count, val)
+    local p = { encodeBase32(startKey) }
+    for _ = 1, count do
+        p[#p + 1] = encodeBase32(val)
+    end
+    return table.concat(p, ",")
+end
+
+local function mkDailySeries(startDay, vals)
+    local p = { encodeBase32(startDay) }
+    for i = 1, #vals do
+        p[#p + 1] = encodeBase32(vals[i])
+    end
+    return table.concat(p, ",")
+end
+
+local function mkSteadyH24(spotC)
+    -- Flat neutral 1H profile at spotC (NEUTRAL: never SELL and never accidental TECH BUY)
+    local out = {}
+    for h = 1, 24 do
+        out[h] = spotC
+    end
+    return out
+end
+
+local function mkBullishH24(spotC)
+    -- Clean constructive 1H uptrend with brief mid-pullback (BUY / STRONG BUY with RSI < 70)
+    local mults = {
+        0.92, 0.93, 0.92, 0.94, 0.93, 0.95, 0.94, 0.96,
+        0.95, 0.96, 0.95, 0.97, 0.96, 0.98, 0.97, 0.98,
+        0.97, 0.985, 0.975, 0.99, 0.985, 0.995, 0.99, 1.00,
+    }
+    local out = {}
+    for h = 1, 24 do
+        out[h] = math.max(1, math.floor(spotC * mults[h] + 0.5))
+    end
+    out[24] = spotC
+    return out
+end
+
+local function mkBearishH24(spotC)
+    -- Steady 1H downtrend into spotC (SELL / STRONG SELL)
+    local out = {}
+    for h = 1, 24 do
+        local mult = 1.24 - (h - 1) * (0.24 / 23)
+        out[h] = math.max(1, math.floor(spotC * mult + 0.5))
+    end
+    out[24] = spotC
+    return out
+end
+
+local function mkDepthStr(tiers)
+    local parts = {}
+    for i = 1, #tiers do
+        parts[i] = encodeBase32(tiers[i][1]) .. "," .. encodeBase32(tiers[i][2])
+    end
+    return table.concat(parts, "|")
+end
+
+local function verifyCleanTipLines(lines, label)
+    check(type(lines) == "table" and #lines >= 3, label .. " has >= 3 plain-English tipLines")
+    for i = 1, #lines do
+        local ln = lines[i]
+        check(type(ln) == "string" and #ln > 0, label .. " tipLine[" .. i .. "] is non-empty string")
+        check(not ln:find("|n", 1, true), label .. " tipLine[" .. i .. "] has zero '|n' breaks")
+        check(not ln:find("|cff", 1, true) and not ln:find("||r", 1, true),
+            label .. " tipLine[" .. i .. "] has zero WoW color escapes")
+        check(not ln:find("GAK", 1, true) and not ln:find("DEM/S", 1, true) and not ln:find("RSI", 1, true),
+            label .. " tipLine[" .. i .. "] has zero jargon (GAK/DEM/S/RSI): " .. ln)
+        check(not ln:find("-0.00", 1, true) and not ln:find("-0.0%", 1, true),
+            label .. " tipLine[" .. i .. "] has zero negative-zero text: " .. ln)
+    end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 1. Static Hygiene & Lua 5.1 Bytecode Limit Inspector (<= 150 locals, <= 40 upvalues)
+---------------------------------------------------------------------------------------------------
+local function inspectLua51Bytecode(filePath)
+    local fn, err = loadfile(filePath)
+    check(fn ~= nil, "compile " .. filePath .. ": " .. tostring(err))
+    local dump = string.dump(fn)
+    check(dump:sub(1, 4) == "\27Lua" and dump:byte(5) == 0x51, "Lua 5.1 bytecode header for " .. filePath)
+    local intSize = dump:byte(8)
+    local sizeT = dump:byte(9)
+    local instSize = dump:byte(10)
+    local numSize = dump:byte(11)
+    local pos = 13
+
+    local function readU8()
+        local b = dump:byte(pos)
+        pos = pos + 1
+        return b
+    end
+    local function readInt(sz)
+        local v = 0
+        for i = 0, sz - 1 do
+            v = v + dump:byte(pos + i) * (256 ^ i)
+        end
+        pos = pos + sz
+        return v
+    end
+    local function skipStr()
+        local len = readInt(sizeT)
+        pos = pos + len
+    end
+
+    local maxLocals, maxUpvalues, maxStack, protoCount = 0, 0, 0, 0
+
+    local function readProto()
+        protoCount = protoCount + 1
+        skipStr()
+        readInt(intSize)
+        readInt(intSize)
+        local nups = readU8()
+        local numparams = readU8()
+        readU8()
+        local stackSize = readU8()
+        if nups > maxUpvalues then maxUpvalues = nups end
+        if stackSize > maxStack then maxStack = stackSize end
+
+        local codeN = readInt(intSize)
+        pos = pos + codeN * instSize
+        local constN = readInt(intSize)
+        for _ = 1, constN do
+            local t = readU8()
+            if t == 1 then
+                pos = pos + 1
+            elseif t == 3 then
+                pos = pos + numSize
+            elseif t == 4 then
+                skipStr()
+            end
+        end
+        local subN = readInt(intSize)
+        for _ = 1, subN do
+            readProto()
+        end
+        local lineN = readInt(intSize)
+        pos = pos + lineN * intSize
+        local locN = readInt(intSize)
+        local events = {}
+        for _ = 1, locN do
+            skipStr()
+            local spc = readInt(intSize)
+            local epc = readInt(intSize)
+            events[#events + 1] = { pc = spc, d = 1 }
+            events[#events + 1] = { pc = epc + 1, d = -1 }
+        end
+        table.sort(events, function(a, b)
+            if a.pc ~= b.pc then return a.pc < b.pc end
+            return a.d < b.d
+        end)
+        local cur = numparams
+        if cur > maxLocals then maxLocals = cur end
+        for i = 1, #events do
+            cur = cur + events[i].d
+            if cur > maxLocals then maxLocals = cur end
+        end
+        local upNameN = readInt(intSize)
+        for _ = 1, upNameN do
+            skipStr()
+        end
+    end
+
+    readProto()
+    return {
+        protos = protoCount,
+        maxLocals = maxLocals,
+        maxUpvalues = maxUpvalues,
+        maxStack = maxStack,
+    }
+end
+
+local TOP20_FILES = {
+    "GoblinFinanceTop20.lua",
+    "UI_GoblinFinanceTop20.lua",
+}
+
+for _, fname in ipairs(TOP20_FILES) do
+    local fullPath = addonDir .. fname
+    local fh = io.open(fullPath, "rb")
+    check(fh ~= nil, "Top 20 file exists: " .. fname)
+    local src = fh:read("*a")
+    fh:close()
+
+    local nonAscii = 0
+    for i = 1, #src do
+        if src:byte(i) >= 128 then
+            nonAscii = nonAscii + 1
+        end
+    end
+    check(nonAscii == 0, fname .. " is pure ASCII (non-ASCII bytes=" .. tostring(nonAscii) .. ")")
+    check(not src:match('SetScript%s*%(%s*["\']OnUpdate["\']'), fname .. " has zero SetScript OnUpdate")
+    check(not src:match('HookScript%s*%(%s*["\']OnUpdate["\']'), fname .. " has zero HookScript OnUpdate")
+    check(not src:find("||r", 1, true) and not src:match("|cff%x%x%x%x%x%x||"),
+        fname .. " has zero '|cff...||r' double-pipe literal escapes")
+
+    local bc = inspectLua51Bytecode(fullPath)
+    check(bc.maxLocals <= 150, string.format("%s maxLocals <= 150 (got %d)", fname, bc.maxLocals))
+    check(bc.maxUpvalues <= 40, string.format("%s maxUpvalues <= 40 (got %d)", fname, bc.maxUpvalues))
+end
+
+local Top20 = ns.GoblinFinanceTop20
+local Top20UI = ns.GoblinFinanceTop20UI
+local Model = ns.GoblinFinanceModel
+local Shell = ns.GoblinFinanceUI
+local Inv = ns.Analytics and ns.Analytics.Inventory
+local Store = ns.Analytics and ns.Analytics.Store
+local StockModel = ns.StockPortfolioModel
+local app = ns.app
+
+check(type(Top20) == "table" and type(Top20.BuildTop20Snapshot) == "function" and type(Top20.Invalidate) == "function",
+    "ns.GoblinFinanceTop20 loaded with BuildTop20Snapshot and Invalidate")
+check(type(Top20UI) == "table" and type(Top20UI.Create) == "function",
+    "ns.GoblinFinanceTop20UI loaded with Create")
+check(type(Model) == "table" and type(Model._top20Helpers) == "table",
+    "ns.GoblinFinanceModel._top20Helpers bridge exported")
+check(type(StockModel) == "table" and type(StockModel._mutationRev) == "number",
+    "ns.StockPortfolioModel._mutationRev counter initialized")
+
+-- Shared helper to ingest a custom synthetic snapshot cleanly
+local function ingestCustomSnapshot(econKey, nowSec, opts)
+    hostEnv.setFixtureNow(nowSec)
+    hostEnv.setMockAddon("MerchantMaster_Snapshots", { enabled = true, loaded = true, memKB = 640.0, version = "1.0.0" })
+    if ns.snapshotRaw then ns.snapshotRaw[econKey] = nil end
+    if ns.snapshotParsed then ns.snapshotParsed[econKey] = nil end
+
+    local latestParts, h24Parts, h7dParts, depthParts, velParts = {}, {}, {}, {}, {}
+    local endDay = math.floor(nowSec / 86400)
+    local startDay = endDay - 7
+    local endHour = math.floor(nowSec / 3600)
+    local items = opts.items or {}
+
+    for i = 1, #items do
+        local s = items[i]
+        latestParts[#latestParts + 1] = string.format("%d:%s,%s,%s,%s,%s,%s",
+            s.id,
+            encodeBase32(s.spot or 0),
+            encodeBase32(s.mkt or s.spot or 0),
+            encodeBase32(s.hist or 0),
+            encodeBase32(s.qty or 0),
+            encodeBase32(s.numA ~= nil and s.numA or 6),
+            encodeBase32(0))
+        if type(s.h24) == "table" and #s.h24 > 0 then
+            local startHour = endHour - (#s.h24 - 1)
+            h24Parts[#h24Parts + 1] = tostring(s.id) .. ":" .. mkDailySeries(startHour, s.h24)
+        end
+        if s.h7d then
+            local h7Start = endDay - (#s.h7d - 1)
+            h7dParts[#h7dParts + 1] = tostring(s.id) .. ":" .. mkDailySeries(h7Start, s.h7d)
+        elseif s.mkt and s.mkt > 0 and s.noH7d ~= true then
+            h7dParts[#h7dParts + 1] = tostring(s.id) .. ":" .. mkFlatSeries(startDay, 8, s.mkt)
+        end
+        if s.depth then
+            depthParts[#depthParts + 1] = tostring(s.id) .. ":" .. mkDepthStr(s.depth)
+        end
+        if s.vel ~= nil then
+            velParts[#velParts + 1] = string.format("%d:%s,%s,%s,%s",
+                s.id,
+                encodeBase32(math.floor(s.vel * 1000 + 0.5)),
+                encodeBase32(s.obsHours ~= nil and s.obsHours or 24),
+                encodeBase32(2),
+                encodeBase32(math.floor(s.vel * 7 + 0.5)))
+        end
+    end
+
+    local vCount = opts.velocityCount ~= nil and opts.velocityCount or #velParts
+    local metaStr = string.format(
+        "return {v=1,updatedAt=%d,source=%q,windowDays=8,itemCount=%d,hist24Count=%d,hist7dCount=%d,depthCount=%d,velocityCount=%d,velocityObsHours=24}",
+        nowSec, "blizzard", #latestParts, #h24Parts, #h7dParts, #depthParts, vCount
+    )
+    ns.IngestSnapshotData("META", econKey, metaStr)
+    if #latestParts > 0 then ns.IngestSnapshotData("LATEST", econKey, table.concat(latestParts, ";")) end
+    if #h24Parts > 0 then ns.IngestSnapshotData("HIST24", econKey, table.concat(h24Parts, ";")) end
+    if #h7dParts > 0 then ns.IngestSnapshotData("HIST7D", econKey, table.concat(h7dParts, ";")) end
+    if #depthParts > 0 then ns.IngestSnapshotData("DEPTH", econKey, table.concat(depthParts, ";")) end
+    if #velParts > 0 then ns.IngestSnapshotData("VELOCITY", econKey, table.concat(velParts, ";")) end
+
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+    Model.Invalidate()
+    Top20.Invalidate()
+end
+
+local function resetInventoryState(econKey)
+    _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+    _G.MerchantMasterDB.chars = {}
+    _G.MerchantMasterDB.stockPortfolio = {}
+    _G.MerchantMasterDB.ahPrices = _G.MerchantMasterDB.ahPrices or {}
+    _G.MerchantMasterDB.ahPrices[econKey] = {}
+    _G.MerchantMasterLedgerDB = {
+        schema = 1,
+        inventory = {},
+        lots = {},
+        inTransitMail = {},
+        guildInventory = {},
+        ledger = {},
+        basis = {},
+    }
+    if Store then
+        Store.db = _G.MerchantMasterLedgerDB
+        Store.accountingVersion = (Store.accountingVersion or 0) + 1
+    end
+    if Inv then
+        Inv.version = (Inv.version or 0) + 1
+    end
+    Top20.Invalidate()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 2. Buy Top 20 Logic: Exclusions, Real-Depth FLIP, < MATS, Cooldowns, Catalyst, Vendor, Sort
+---------------------------------------------------------------------------------------------------
+local PRE_LAUNCH_NOW = 1796574600 -- 2026-12-06 16:30 UTC (tier1_launch imminent)
+local DMF_LIVE_NOW   = 1797163200 -- 2026-12-13 12:00 UTC (Mulgore DMF LIVE)
+
+do
+    local buyEcon = "Top20-BuyExcl-Test"
+    resetInventoryState(buyEcon)
+
+    -- 2a. Build a >= 65-item realm snapshot so full-realm Stage 1 rules (totalRealmItems >= 60,
+    --     listed >= 5, numAuctions >= 2, estDailySold >= 8, turnoverG >= 150, observedZero) are active!
+    local items = {
+        -- EXCLUSION 1: Weapon (cls == 2): #7961 Phantom Blade with huge -35% dip & depth
+        { id = 7961,   spot = 650000, mkt = 1000000, hist = 1000000, qty = 30, vel = 40,
+          depth = { { 650000, 10 }, { 700000, 10 }, { 1050000, 10 } } },
+        -- EXCLUSION 2: Armor (cls == 4): #15062 Devilsaur Leggings with huge -35% dip & depth
+        { id = 15062,  spot = 320000, mkt = 500000,  hist = 500000,  qty = 30, vel = 40,
+          depth = { { 320000, 10 }, { 360000, 10 }, { 520000, 10 } } },
+        -- EXCLUSION 3: Recipe (cls == 9): #728 Recipe: Westfall Stew with huge -40% dip & depth
+        { id = 728,    spot = 120000, mkt = 200000,  hist = 200000,  qty = 30, vel = 40,
+          depth = { { 120000, 10 }, { 130000, 10 }, { 210000, 10 } } },
+        -- EXCLUSION 4: BoP (ns.ITEM_BOP[12662] == true): #12662 Demonic Rune
+        { id = 12662,  spot = 100000, mkt = 160000,  hist = 160000,  qty = 40, vel = 60,
+          depth = { { 100000, 15 }, { 110000, 15 }, { 170000, 10 } } },
+        -- EXCLUSION 5: Forever Craftsman's Writ (#264011, sell == 1)
+        { id = 264011, spot = 80000,  mkt = 140000,  hist = 140000,  qty = 40, vel = 60,
+          depth = { { 80000, 15 }, { 90000, 15 }, { 150000, 10 } } },
+        -- EXCLUSION 6: NPC Vendor Reagent >= 90% NPC buy (#14341 Rune Thread, vendor=5000c; spot=4600c=92%)
+        { id = 14341,  spot = 4600,   mkt = 8000,    hist = 8000,    qty = 200, vel = 600,
+          depth = { { 4600, 60 }, { 4800, 60 }, { 8200, 80 } } },
+        -- POSITIVE (Vendor < 90%): NPC Vendor Reagent BELOW 90% NPC buy (#18256 Imbued Vial, vendor=6000c; spot=4800c=80%!)
+        --   Must NOT be blocked by NPC vendor guard: turnoverG = 0.48 * 500 = 240g >= 200g, real depth + steady 1H -> FLIP!
+        { id = 18256,  spot = 4800,   mkt = 6000,    hist = 6000,    qty = 100, vel = 500,
+          h24 = mkSteadyH24(4800),
+          depth = { { 4800, 30 }, { 4900, 30 }, { 6200, 40 } } },
+        -- EXCLUSION 7: ABOVE 50g CAP (#13468 Black Lotus at 48.0g >= 47.5g net cap, even with -20% vs 60g 7D!)
+        { id = 13468,  spot = 480000, mkt = 600000,  hist = 600000,  qty = 60, vel = 90,
+          depth = { { 480000, 15 }, { 490000, 15 }, { 620000, 30 } } },
+        -- EXCLUSION 8: Pure 5% FEE TRAP (#13466 Plaguebloom: -2.5% vs 10g 7D, belowNetProfitQty=0)
+        { id = 13466,  spot = 97500,  mkt = 100000,  hist = 100000,  qty = 80, vel = 120,
+          depth = { { 97500, 20 }, { 99000, 30 }, { 103000, 30 } } },
+        -- EXCLUSION 9: Multi-Flag 5% FEE TRAP Bypass (#12363 Arcane Crystal at 43.0g vs 44.5g 7D ->
+        --   guard.primary='NEAR 50g CAP' (>=42.5g) AND secondary flag='5% FEE TRAP' (-3.37%, belowNetProfitQty=0)!)
+        { id = 12363,  spot = 430000, mkt = 445000,  hist = 445000,  qty = 40, vel = 60,
+          depth = { { 430000, 10 }, { 440000, 10 }, { 460000, 20 } } },
+        -- EXCLUSION 10: Single-Unit Ask #1 Bait Wall (#13463 Dreamfoil: Ask #1 qty=1 at -25%, Ask #2 at 100% 7D!)
+        { id = 13463,  spot = 75000,  mkt = 100000,  hist = 100000,  qty = 80, vel = 150,
+          depth = { { 75000, 1 }, { 100000, 50 }, { 105000, 29 } } },
+        -- EXCLUSION 11: Unlisted qty == 0 (#8846 Gromsblood, even with marketValue & hist & velocity!)
+        { id = 8846,   spot = 50000,  mkt = 90000,   hist = 90000,   qty = 0,  vel = 150 },
+        -- EXCLUSION 12: Missing-velocity observedZero (#8838 Sungrass omitted from VELOCITY when velocityCount > 0)
+        { id = 8838,   spot = 60000,  mkt = 100000,  hist = 100000,  qty = 60, vel = nil,
+          depth = { { 60000, 15 }, { 70000, 15 }, { 105000, 30 } } },
+        -- EXCLUSION 13: Unreliable velocity obsHours < 3 (#8839 Blindweed obsHours = 2)
+        { id = 8839,   spot = 60000,  mkt = 100000,  hist = 100000,  qty = 60, vel = 150, obsHours = 2,
+          depth = { { 60000, 15 }, { 70000, 15 }, { 105000, 30 } } },
+        -- EXCLUSION 14: 7D Anti-Spike 1.30x Historical Cap (#8845 Ghost Mushroom: hist=10g, 7D=20g -> capped to 13g;
+        --   spot=13.5g -> vs7dPct = +3.85% instead of fake -32.5%!)
+        { id = 8845,   spot = 135000, mkt = 200000,  hist = 100000,  qty = 50, vel = 80,
+          depth = { { 135000, 15 }, { 140000, 15 }, { 210000, 20 } } },
+        -- EXCLUSION 15: Transmute Cooldown excluded from < MATS Craft Floor (#7082 Essence of Air crafted from 1x #7080):
+        --   #7080 costs 30g, #7082 spot=20g & mkt=20g (flat vs 7D, demSup=0.4<0.7 so no catalyst/flip/dip) -> craftIsCooldown=true -> NO < MATS edge!
+        { id = 7080,   spot = 300000, mkt = 300000,  hist = 300000,  qty = 40, vel = 40 },
+        { id = 7082,   spot = 200000, mkt = 200000,  hist = 200000,  qty = 100, vel = 40 },
+
+        -- EXCLUSION 16: Huge Emerald #12364 1-day 3.33g spike defeated by 7D median (above 1.00g vendor floor;
+        --   demSup=250/500=0.5 < 0.7 so no sector catalyst; spot=1.15g vs 1-day 3.33g spike -> old mean 1.45g
+        --   fake -21% discount; 7D median = 1.15g -> vsMed7=0% -> strictly excluded!)
+        { id = 12364,  spot = 11500,  mkt = 14500,   hist = 12000,   qty = 500, vel = 250,
+          h7d = { 11400, 11500, 11500, 33300, 11500, 11400, 11500, 11500 },
+          h24 = mkSteadyH24(11500),
+          depth = { { 11500, 15 }, { 15000, 25 } } },
+
+        -- POSITIVE 1: Real-Depth FLIP with 24h Demand Cap & Deposit Deduction (#16203 Greater Eternal Essence)
+        --   7D median = 20.00g (95% ceil = 19.00g); depth has 30 units at 16.00g -> belowNetProfitQty=30,
+        --   estDailySold = 15.0 (turnoverG = 240g >= 200g) -> absQty MUST cap to floor(15) = 15!
+        --   Raw flip net for 30u = 30*(19.00 - 16.00) = 90.00g; prorated for 15u = 45.00g - 0.005g dep ~ 45.00g.
+        { id = 16203,  spot = 160000, mkt = 200000,  hist = 200000,  qty = 60, vel = 15,
+          h24 = mkSteadyH24(160000),
+          depth = { { 160000, 30 }, { 205000, 30 } } },
+
+        -- POSITIVE 2: Real-Depth FLIP with Significant Vendor Deposit (#13512 Flask of Supreme Power,
+        --   sell=5000c=0.50g -> depG=0.10g, 0.5*depG=0.05g!)
+        --   7D median = 20.00g (95% ceil = 19.00g); Ask #1 = 16.00g x 10 (net = 10*(19-16) = 30.00g - 0.05g = 29.95g!)
+        { id = 13512,  spot = 160000, mkt = 200000,  hist = 200000,  qty = 40, vel = 30,
+          h24 = mkSteadyH24(160000),
+          depth = { { 160000, 10 }, { 205000, 30 } } },
+
+        -- POSITIVE 3: Non-CD < MATS Craft Floor (#13452 Elixir of the Mongoose: 2x #13465 + 2x #13466 + 1x #8925)
+        --   #13465 = 10.00g, #13466 = 9.75g (above), #8925 vendor = 0.05g -> craftCostG = 2*10 + 2*9.75 + 0.05 = 39.55g!
+        --   #13452 spot = 25.00g, mkt = 25.00g (vs7d=0%, no flip, no dip) -> belowCraftPct = -36.8% <= -5.5% -> edgeKind = "CRAFT"!
+        { id = 13465,  spot = 100000, mkt = 100000,  hist = 100000,  qty = 90, vel = 90 },
+        { id = 13452,  spot = 250000, mkt = 250000,  hist = 250000,  qty = 60, vel = 50,
+          h24 = mkSteadyH24(250000) },
+
+        -- POSITIVE 4: Pure TECH edge (no depth -> MUST NOT fake FLIP; demSup=0.6<0.7 so no sector catalyst;
+        --   bullish 1H with RSI < 70 & vsMed7 = 0% <= 5% -> edgeKind = "TECH"!)
+        { id = 14344,  spot = 100000, mkt = 100000,  hist = 100000,  qty = 100, vel = 60,
+          h24 = mkBullishH24(100000) },
+
+        -- POSITIVE 5: CATALYST edge (pre-launch Dec 6 -> tier1_launch DIRECT match on #13444 Major Mana Potion,
+        --   no depth, no cheap craft floor [reagents not priced -> nil], vs7d = +0.5% <= 2.0%, demSup = 1.2 >= 0.7)
+        { id = 13444,  spot = 200000, mkt = 199000,  hist = 199000,  qty = 50, vel = 60,
+          h24 = mkSteadyH24(200000) },
+
+        -- POSITIVE 6: VENDOR Floor (#13510 Flask of the Titans: sell=5000c=0.50g -> vendorFloor <= 0.54g;
+        --   spot = 0.52g, mkt = 0.52g (flat, no flip, reagents #13468 at 48g -> craftCost >> spot? Wait: #13510 has recipe
+        --   using #13468 which IS priced above! Use an uncrafted trade good with vendorSellG >= 0.06g instead:
+        --   #15417 Devilsaur Leather or check a synthetic trade good with sell=5000c & no recipe!)
+    }
+
+    -- Add clean synthetic trade goods for VENDOR Floor + v2 regression exclusions (falling knife, 1H SELL, <0.25g, <200g/d)
+    local VEND_FLOOR_ID = 299101
+    local KNIFE_ID      = 299108
+    local BEAR_1H_ID    = 299109
+    local CHEAP_ID      = 299110
+    local LOW_TURN_ID   = 299111
+    local EXT_RALLY_ID  = 299112
+    local synthSaved = {}
+    local function regSynth(id, name, sell)
+        synthSaved[id] = { item = ns.ITEMS[id], cls = ns.ITEM_CLASS[id], sell = ns.ITEM_VENDOR_SELL[id] }
+        ns.ITEMS[id] = { id = id, name = name, sell = sell, classID = 7 }
+        ns.ITEM_CLASS[id] = 7
+        ns.ITEM_VENDOR_SELL[id] = sell
+    end
+    regSynth(VEND_FLOOR_ID, "Top20 Vendor Floor Ore", 10000)
+    regSynth(KNIFE_ID,      "Top20 Falling Knife Herb", 100)
+    regSynth(BEAR_1H_ID,    "Top20 Bearish 1H Shard", 100)
+    regSynth(CHEAP_ID,      "Top20 Sub-25s Dust", 10)
+    regSynth(LOW_TURN_ID,   "Top20 Low Turnover Bar", 100)
+    regSynth(EXT_RALLY_ID,  "Top20 Extended Rally Gem", 100)
+
+    items[#items + 1] = { id = VEND_FLOOR_ID, spot = 10500, mkt = 10500, hist = 10500, qty = 500, vel = 250,
+        h24 = mkSteadyH24(10500) }
+    -- EXCLUSION 17: Falling-knife trend7dPct < -10% (early median ~19.5g, late median ~13.5g -> -30.8%)
+    items[#items + 1] = { id = KNIFE_ID, spot = 128000, mkt = 160000, hist = 180000, qty = 40, vel = 50,
+        h7d = { 200000, 195000, 190000, 180000, 150000, 140000, 130000, 128000 },
+        h24 = mkSteadyH24(128000),
+        depth = { { 128000, 15 }, { 190000, 25 } } }
+    -- EXCLUSION 18: Real-depth FLIP with bearish 1H SELL/STRONG SELL -> MUST be hard-rejected for 1H parity!
+    items[#items + 1] = { id = BEAR_1H_ID, spot = 160000, mkt = 200000, hist = 200000, qty = 40, vel = 30,
+        h24 = mkBearishH24(160000),
+        depth = { { 160000, 15 }, { 205000, 25 } } }
+    -- EXCLUSION 19: Spot < 0.25g Stage 1 floor (0.20g even with 400g/d turnover & depth)
+    items[#items + 1] = { id = CHEAP_ID, spot = 2000, mkt = 2600, hist = 2600, qty = 200, vel = 2000,
+        h24 = mkSteadyH24(2000),
+        depth = { { 2000, 60 }, { 2700, 140 } } }
+    -- EXCLUSION 20: Turnover < 200g/d Stage 1 floor (10g * 15 = 150g/d)
+    items[#items + 1] = { id = LOW_TURN_ID, spot = 100000, mkt = 130000, hist = 130000, qty = 30, vel = 15,
+        h24 = mkSteadyH24(100000),
+        depth = { { 100000, 10 }, { 135000, 20 } } }
+    -- EXCLUSION 21: Standalone extended rally (+12% > +5% vs 7D median, no FLIP/CRAFT/VENDOR/CATALYST)
+    items[#items + 1] = { id = EXT_RALLY_ID, spot = 112000, mkt = 100000, hist = 100000, qty = 40, vel = 60,
+        h24 = mkBullishH24(112000) }
+
+    -- Pad with 45 neutral flat trade-good items so totalRealmItems >= 65 (triggers strict >= 60 realm rules)
+    local padSaved = {}
+    for k = 1, 45 do
+        local pid = 299200 + k
+        padSaved[pid] = { item = ns.ITEMS[pid], cls = ns.ITEM_CLASS[pid] }
+        ns.ITEMS[pid] = { id = pid, name = "Top20 Flat Pad " .. k, sell = 10, classID = 7 }
+        ns.ITEM_CLASS[pid] = 7
+        items[#items + 1] = { id = pid, spot = 10000, mkt = 10000, hist = 10000, qty = 100, vel = 5 }
+    end
+
+    ingestCustomSnapshot(buyEcon, PRE_LAUNCH_NOW, { items = items })
+
+    local snap = Top20.BuildTop20Snapshot({ econKey = buyEcon, now = PRE_LAUNCH_NOW, force = true })
+    check(type(snap) == "table" and snap.viewKey == "top20" and snap.dataMode == "live",
+        "Buy test snapshot built in live mode")
+    check(snap.meta.totalRealmItems >= 60 and snap.meta.hasRealmVelocity == true,
+        "Full-realm threshold active (totalRealmItems=" .. tostring(snap.meta.totalRealmItems) .. ")")
+
+    -- Verify ALL 15 exclusions are strictly absent from buyRows
+    local mustExclude = {
+        { 7961,   "Weapon (cls==2)" },
+        { 15062,  "Armor (cls==4)" },
+        { 728,    "Recipe (cls==9)" },
+        { 12662,  "BoP (ITEM_BOP)" },
+        { 264011, "Craftsman's Writ" },
+        { 14341,  "NPC Vendor Reagent >= 90% NPC buy" },
+        { 13468,  "ABOVE 50g CAP (Black Lotus 48g >= 47.5g)" },
+        { 13466,  "Pure 5% FEE TRAP" },
+        { 12363,  "Multi-flag 5% FEE TRAP bypass (NEAR 50g CAP + 5% FEE TRAP)" },
+        { 13463,  "Single-unit Ask #1 bait wall" },
+        { 8846,   "Unlisted qty == 0" },
+        { 8838,   "Missing-velocity observedZero when velocityCount > 0" },
+        { 8839,   "Unreliable velocity obsHours < 3" },
+        { 8845,   "7D anti-spike 1.30x historical cap" },
+        { 7082,         "Alchemy Transmute cooldown excluded from < MATS craft floor" },
+        { 12364,        "Huge Emerald 1-day 3.33g spike defeated by 7D median" },
+        { KNIFE_ID,     "Falling-knife trend7dPct < -10% rejected" },
+        { BEAR_1H_ID,   "Bearish 1H SELL/STRONG SELL hard-rejected despite real-depth FLIP" },
+        { CHEAP_ID,     "Stage 1 spotG < 0.25g floor rejected" },
+        { LOW_TURN_ID,  "Stage 1 turnoverG < 200g/d floor rejected" },
+        { EXT_RALLY_ID, "Standalone TECH buy extended > +5% above 7D median rejected" },
+    }
+    for _, ex in ipairs(mustExclude) do
+        check(findRowByID(snap.buyRows, ex[1]) == nil,
+            "Buy Top 20 excludes #" .. tostring(ex[1]) .. " (" .. ex[2] .. ")")
+    end
+
+    -- Verify BEAR_1H_ID really produces SELL/STRONG SELL in computeRealHourlyTech & BuildDeepDiveSnapshot("1H")
+    local bearTech = Model._top20Helpers.computeRealHourlyTech(BEAR_1H_ID, buyEcon, PRE_LAUNCH_NOW,
+        { priceGold = 16.0, listed = 40, timestamp = PRE_LAUNCH_NOW, estDailyVol = 30 })
+    check(bearTech.verdictText == "SELL" or bearTech.verdictText == "STRONG SELL",
+        "Bearish 1H fixture triggers SELL/STRONG SELL in computeRealHourlyTech (got " .. tostring(bearTech.verdictText) .. ")")
+
+    -- Verify 0/N SELL/STRONG SELL contradictions across ALL synthetic buyRows against BuildDeepDiveSnapshot(id, "1H")!
+    check(#snap.buyRows >= 6, "Synthetic buy snapshot populated >= 6 positive edges (got " .. #snap.buyRows .. ")")
+    for i = 1, #snap.buyRows do
+        local r = snap.buyRows[i]
+        check(r.tech1HVerdict ~= "SELL" and r.tech1HVerdict ~= "STRONG SELL",
+            string.format("Synthetic buyRow[%d] #%d tech1HVerdict is not SELL/STRONG SELL (got %s)",
+                i, r.itemID, tostring(r.tech1HVerdict)))
+        local dd = Model.BuildDeepDiveSnapshot(r.itemID, "1H", { econKey = buyEcon, now = PRE_LAUNCH_NOW })
+        local ddVerdict = (dd and dd.technicalRating and dd.technicalRating.verdict and dd.technicalRating.verdict.text) or "NO DATA"
+        check(ddVerdict ~= "SELL" and ddVerdict ~= "STRONG SELL",
+            string.format("Synthetic buyRow[%d] #%d has 0 Deep Dive 1H contradiction (got %s)",
+                i, r.itemID, tostring(ddVerdict)))
+        check(ddVerdict == r.tech1HVerdict,
+            string.format("Synthetic buyRow[%d] #%d exact 1H parity (top20=%s, deepDive=%s)",
+                i, r.itemID, tostring(r.tech1HVerdict), tostring(ddVerdict)))
+        local sawSignal, sawMed = false, false
+        for _, ln in ipairs(r.tipLines or {}) do
+            if ln:find("1H Signal:", 1, true) and ln:find("7D Trend:", 1, true) then sawSignal = true end
+            if ln:find("7D Median", 1, true) then sawMed = true end
+        end
+        check(sawSignal and sawMed,
+            "Buy row #" .. r.itemID .. " tipLines include '1H Signal:', '7D Trend:', and '7D Median'")
+    end
+
+    -- Verify Positive 1: Real-Depth FLIP w/ 24h demand cap
+    local rFlip1 = findRowByID(snap.buyRows, 16203)
+    check(rFlip1 ~= nil, "Buy Top 20 includes real-depth FLIP #16203")
+    check(rFlip1.edgeKind == "FLIP" and rFlip1.hasRealDepth == true and rFlip1.edgeText:find("^FLIP %+") ~= nil
+        and rFlip1.edgeText:find("(15x", 1, true) ~= nil,
+        "Buy #16203 gets FLIP badge with 'x' qty suffix (got " .. tostring(rFlip1.edgeKind) .. " / " .. tostring(rFlip1.edgeText) .. ")")
+    check(rFlip1.belowNetProfitQty == 30 and rFlip1.flipQty == 15,
+        string.format("Buy #16203 caps flipQty to 24h demand (belowNetProfitQty=%d, flipQty=%d)",
+            rFlip1.belowNetProfitQty or -1, rFlip1.flipQty or -1))
+    check(approxEq(rFlip1.flipNetG, 45.00, 0.02),
+        "Buy #16203 prorated flipNetG ~ 45.00g after deposit (got " .. tostring(rFlip1.flipNetG) .. ")")
+    verifyCleanTipLines(rFlip1.tipLines, "Buy FLIP #16203")
+
+    -- Verify Positive 2: Real-Depth FLIP w/ non-trivial vendor deposit deduction (0.50g vendor -> 0.10g dep -> -0.05g)
+    local rFlip2 = findRowByID(snap.buyRows, 13512)
+    check(rFlip2 ~= nil and rFlip2.edgeKind == "FLIP", "Buy Top 20 includes #13512 FLIP")
+    check(approxEq(rFlip2.flipNetG, 29.95, 0.02),
+        "Buy #13512 deducts 0.5*depG (0.05g) from 30.00g raw flip net -> 29.95g (got " .. tostring(rFlip2.flipNetG) .. ")")
+
+    -- Verify Positive 3: Non-CD < MATS craft floor
+    local rCraft = findRowByID(snap.buyRows, 13452)
+    check(rCraft ~= nil, "Buy Top 20 includes non-CD craft floor #13452")
+    check(rCraft.edgeKind == "CRAFT" and rCraft.craftIsCooldown == false and rCraft.edgeText:find("^< MATS") ~= nil,
+        "Buy #13452 gets '< MATS' craft floor badge (got " .. tostring(rCraft.edgeKind) .. " / " .. tostring(rCraft.edgeText) .. ")")
+    check(rCraft.belowCraftPct ~= nil and rCraft.belowCraftPct < -30.0,
+        "Buy #13452 belowCraftPct reflects live mats cost (" .. tostring(rCraft.belowCraftPct) .. "%)")
+    verifyCleanTipLines(rCraft.tipLines, "Buy CRAFT #13452")
+
+    -- Verify Positive 4: Pure TECH edge (no real depth -> MUST NOT fake FLIP)
+    local rTech = findRowByID(snap.buyRows, 14344)
+    check(rTech ~= nil and rTech.edgeKind == "TECH" and rTech.hasRealDepth == false
+        and (rTech.edgeText == "STRONG BUY" or rTech.edgeText == "BUY TREND"),
+        "Buy #14344 without depth qualifies as TECH ('STRONG BUY'/'BUY TREND') and never fakes FLIP (got "
+        .. tostring(rTech and rTech.edgeKind) .. " / " .. tostring(rTech and rTech.edgeText) .. ")")
+    check(rTech.med7G ~= nil and rTech.vsMed7Pct ~= nil and rTech.tech1HBarCount == 24,
+        "Buy #14344 exposes med7G, vsMed7Pct, and tech1HBarCount == 24")
+    verifyCleanTipLines(rTech.tipLines, "Buy TECH #14344")
+
+    -- Verify Positive 5: CATALYST edge ('RAID BUY')
+    local rCat = findRowByID(snap.buyRows, 13444)
+    check(rCat ~= nil and rCat.edgeKind == "CATALYST" and rCat.edgeText == "RAID BUY",
+        "Buy #13444 qualifies via pre-launch 'RAID BUY' catalyst (got "
+        .. tostring(rCat and rCat.edgeKind) .. " / " .. tostring(rCat and rCat.edgeText) .. ")")
+
+    -- Verify Positive 6: VENDOR floor edge & Vendor reagent < 90% NPC buy allowed
+    local rVend = findRowByID(snap.buyRows, VEND_FLOOR_ID)
+    check(rVend ~= nil and rVend.edgeKind == "VENDOR" and rVend.edgeText == "AT VENDOR" and rVend.atVendorFloor == true,
+        "Buy #" .. VEND_FLOOR_ID .. " qualifies via AT VENDOR floor (got "
+        .. tostring(rVend and rVend.edgeKind) .. " / " .. tostring(rVend and rVend.edgeText) .. ")")
+    verifyCleanTipLines(rVend.tipLines, "Buy VENDOR")
+    local rSubVend = findRowByID(snap.buyRows, 18256)
+    check(rSubVend ~= nil and rSubVend.edgeKind == "FLIP",
+        "NPC vendor reagent #18256 priced at 80% (< 90%) of NPC buy is NOT falsely blocked by vendor guard")
+
+    -- Verify Alchemy "^Transmute:" cooldown detection (both live #7082 and cd==0 Transmute recipe!)
+    local liveXmt = Model._top20Helpers.computeLiveRecipeCraft(7082, 20.0, buyEcon)
+    check(liveXmt ~= nil and liveXmt.isCooldown == true and liveXmt.costG > 20.0,
+        "Live #7082 Transmute: Water to Air has craftCostG > spotG and isCooldown == true")
+    local XMT_ID = 299105
+    local prevXmtItem = ns.ITEMS[XMT_ID]
+    local prevXmtCls = ns.ITEM_CLASS[XMT_ID]
+    local prevXmtRec = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[XMT_ID]
+    ns.ITEMS[XMT_ID] = { id = XMT_ID, name = "Test Transmuted Bar", sell = 100, classID = 7 }
+    ns.ITEM_CLASS[XMT_ID] = 7
+    ns.RECIPES_BY_OUTPUT[XMT_ID] = {
+        { prof = "alchemy", name = "Transmute: Mithril to Test", outputItemID = XMT_ID, cd = 0,
+          reagents = { { itemID = 7080, qty = 1 } } },
+    }
+    local xmtCraft = Model._top20Helpers.computeLiveRecipeCraft(XMT_ID, 15.0, buyEcon)
+    check(xmtCraft ~= nil and xmtCraft.isCooldown == true,
+        "Alchemy 'Transmute:' recipe with cd=0 is flagged isCooldown=true by computeLiveRecipeCraft")
+    ns.ITEMS[XMT_ID] = prevXmtItem
+    ns.ITEM_CLASS[XMT_ID] = prevXmtCls
+    ns.RECIPES_BY_OUTPUT[XMT_ID] = prevXmtRec
+
+    -- 2b. Deterministic Sorting Tie-Breaker Test: score desc, turnoverG desc, itemID asc
+    local sortEcon = "Top20-SortTie-Test"
+    local tieIDs = { 299301, 299302, 299303 }
+    local tieSaved = {}
+    for idx = 1, #tieIDs do
+        local tid = tieIDs[idx]
+        tieSaved[tid] = { item = ns.ITEMS[tid], cls = ns.ITEM_CLASS[tid] }
+        ns.ITEMS[tid] = { id = tid, name = "Top20 Tie Item " .. idx, sell = 100, classID = 7 }
+        ns.ITEM_CLASS[tid] = 7
+    end
+    -- All 3 have identical bullish 1H TECH signal, identical -8% pullback vs 7D median, identical demSup=10.0
+    -- (clamped at 12.0), and high turnoverG (>= 10,000g so log10(1 + turnoverG)*3.0 clamps at 12.0 for identical score!).
+    --   299303 has highest turnoverG (20,000g) -> MUST rank #1 (turnoverG desc!)
+    --   299301 & 299302 have identical turnoverG (15,000g) -> 299301 MUST beat 299302 (itemID asc!)
+    ingestCustomSnapshot(sortEcon, PRE_LAUNCH_NOW, {
+        items = {
+            { id = 299302, spot = 1500000, mkt = 1630000, hist = 1630000, qty = 10, vel = 100, h24 = mkBullishH24(1500000) },
+            { id = 299303, spot = 2000000, mkt = 2173333, hist = 2173333, qty = 10, vel = 100, h24 = mkBullishH24(2000000) },
+            { id = 299301, spot = 1500000, mkt = 1630000, hist = 1630000, qty = 10, vel = 100, h24 = mkBullishH24(1500000) },
+        },
+    })
+    local sortSnap = Top20.BuildTop20Snapshot({ econKey = sortEcon, now = PRE_LAUNCH_NOW, force = true })
+    check(#sortSnap.buyRows == 3, "Sort tie-breaker snapshot has 3 buyRows (got " .. #sortSnap.buyRows .. ")")
+    check(sortSnap.buyRows[1].score == sortSnap.buyRows[2].score and sortSnap.buyRows[2].score == sortSnap.buyRows[3].score,
+        "All 3 tie-breaker items achieve identical clamped score (" .. tostring(sortSnap.buyRows[1].score) .. ")")
+    check(sortSnap.buyRows[1].itemID == 299303
+        and sortSnap.buyRows[2].itemID == 299301
+        and sortSnap.buyRows[3].itemID == 299302,
+        string.format("Deterministic buy sort (score desc, turnoverG desc, itemID asc): got %d, %d, %d",
+            sortSnap.buyRows[1].itemID, sortSnap.buyRows[2].itemID, sortSnap.buyRows[3].itemID))
+
+    -- 2c. Anchored fallback mode (no snapshot, no ahPrices)
+    hostEnv.clearSyntheticSnapshots()
+    local anchEcon = "Top20-Anchored-Test"
+    resetInventoryState(anchEcon)
+    local anchSnap = Top20.BuildTop20Snapshot({ econKey = anchEcon, now = PRE_LAUNCH_NOW, force = true })
+    check(anchSnap.dataMode == "anchored" and type(anchSnap.buyRows) == "table",
+        "Anchored fallback builds cleanly when snapshot & ahPrices are absent")
+    for i = 1, #anchSnap.buyRows do
+        check(isFinite(anchSnap.buyRows[i].score) and isFinite(anchSnap.buyRows[i].spotG),
+            "Anchored buyRow[" .. i .. "] has finite score & spotG")
+    end
+
+    -- Cleanup synthetic catalog entries
+    for sid, sv in pairs(synthSaved) do
+        ns.ITEMS[sid] = sv.item
+        ns.ITEM_CLASS[sid] = sv.cls
+        ns.ITEM_VENDOR_SELL[sid] = sv.sell
+    end
+    for pid, sv in pairs(padSaved) do
+        ns.ITEMS[pid] = sv.item
+        ns.ITEM_CLASS[pid] = sv.cls
+    end
+    for tid, sv in pairs(tieSaved) do
+        ns.ITEMS[tid] = sv.item
+        ns.ITEM_CLASS[tid] = sv.cls
+    end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 3. Live SnapshotData.lua Benchmark (Cold < 100ms, Warm < 2ms; Graceful Skip if Absent)
+---------------------------------------------------------------------------------------------------
+do
+    local envSnap = os.getenv and os.getenv("MM_SNAPSHOT_FILE") or nil
+    local LIVE_SNAP_PATH = (type(envSnap) == "string" and envSnap ~= "")
+        and envSnap
+        or (addonDir .. "../MerchantMaster_Snapshots/SnapshotData.lua")
+    local fh = io.open(LIVE_SNAP_PATH, "rb")
+    if fh then
+        fh:close()
+        local snapChunk, loadErr = loadfile(LIVE_SNAP_PATH)
+        check(snapChunk ~= nil, "Live SnapshotData.lua compiles cleanly: " .. tostring(loadErr))
+
+        hostEnv.clearSyntheticSnapshots()
+        resetInventoryState("Normal-Horde")
+        hostEnv.setMockAddon("MerchantMaster_Snapshots", { enabled = true, loaded = true, memKB = 640.0, version = "1.0.0" })
+
+        -- Ingest ONLY Normal-Horde and _global to keep suite fast (<2s) while testing full 7,700-item economy
+        local snapNs = {
+            LoadSnapshots = function(tag, econ, data, apiVersion)
+                if econ == "Normal-Horde" or econ == "_global" then
+                    ns.IngestSnapshotData(tag, econ, data, apiVersion)
+                end
+            end,
+        }
+        local okLoad, execErr = pcall(snapChunk, "MerchantMaster_Snapshots", snapNs)
+        check(okLoad, "Live SnapshotData.lua executes cleanly: " .. tostring(execErr))
+
+        local meta = ns.Pricing and ns.Pricing.GetSnapshotMeta and ns.Pricing.GetSnapshotMeta("Normal-Horde")
+        local liveNow = (meta and tonumber(meta.updatedAt)) or PRE_LAUNCH_NOW
+        hostEnv.setFixtureNow(liveNow)
+
+        -- Pre-parse LATEST bucket once (simulating normal in-game Pricing state) and invalidate Top 20 cache
+        if ns.QueryLocalSnapshot then pcall(ns.QueryLocalSnapshot, 13468, "Normal-Horde") end
+        Top20.Invalidate()
+
+        -- Seed a realistic player inventory for Normal-Horde live benchmark
+        _G.MerchantMasterLedgerDB.inventory["Normal-Horde-Forever-BenchBanker"] = {
+            econ = "Normal-Horde",
+            updatedAt = liveNow,
+            bankAt = liveNow,
+            mailAt = liveNow,
+            bags = { [13468] = 12, [13465] = 80, [13452] = 20, [12363] = 8, [14047] = 200, [16203] = 25, [14344] = 15, [8838] = 60 },
+            bank = { [13510] = 6, [12360] = 5, [7078] = 14 },
+            mail = { [13446] = 40 },
+            boundBags = { [13468] = 2 },
+            gear = { [12640] = 1 },
+        }
+        if Inv then Inv.version = (Inv.version or 0) + 1 end
+        Top20.Invalidate()
+
+        collectgarbage("collect")
+        local t0 = os.clock()
+        local snapCold = Top20.BuildTop20Snapshot({ econKey = "Normal-Horde", now = liveNow })
+        local coldMs = (os.clock() - t0) * 1000.0
+
+        local t1 = os.clock()
+        local snapWarm = nil
+        local WARM_ITERS = 20
+        for _ = 1, WARM_ITERS do
+            snapWarm = Top20.BuildTop20Snapshot({ econKey = "Normal-Horde", now = liveNow })
+        end
+        local warmMs = ((os.clock() - t1) * 1000.0) / WARM_ITERS
+
+        check(snapCold.dataMode == "live" and snapCold.meta.totalRealmItems >= 5000,
+            "Live SnapshotData benchmark scanned full Normal-Horde realm (" .. tostring(snapCold.meta.totalRealmItems) .. " items)")
+        check(snapWarm == snapCold, "Warm cache hit returns exact cached snapshot table reference")
+        check(coldMs < 100.0, string.format("Live cold BuildTop20Snapshot < 100ms (got %.2fms)", coldMs))
+        check(warmMs < 2.0, string.format("Live warm cache hit < 2ms (got %.3fms)", warmMs))
+
+        -- Verify zero banned item classes, NaNs, Huge Emerald #12364 contradictions, or 1H SELL/STRONG SELL contradictions
+        check(#snapCold.buyRows <= 20, "Live buyRows capped at <= 20 (got " .. #snapCold.buyRows .. ")")
+        local r12364 = findRowByID(snapCold.buyRows, 12364)
+        if r12364 then
+            check(r12364.tech1HVerdict ~= "SELL" and r12364.tech1HVerdict ~= "STRONG SELL"
+                and (r12364.trend7dPct or 0) >= -10.0 and (r12364.spotG or 0) >= 0.25 and (r12364.turnoverG or 0) >= 200.0,
+                string.format("Live Huge Emerald #12364 when present is non-SELL & recovered (tech=%s trend7d=%.1f%% spot=%.2fg turnover=%.1fg)",
+                    tostring(r12364.tech1HVerdict), r12364.trend7dPct or 0, r12364.spotG or 0, r12364.turnoverG or 0))
+        end
+        local liveContradictions = 0
+        for i = 1, #snapCold.buyRows do
+            local r = snapCold.buyRows[i]
+            local cls = ns.ResolveItemClassID and ns.ResolveItemClassID(r.itemID)
+            check(cls ~= 2 and cls ~= 4 and cls ~= 9 and cls ~= 12,
+                string.format("Live buyRow[%d] #%d (%s) is not weapon/armor/recipe/quest (cls=%s)",
+                    i, r.itemID, tostring(r.name), tostring(cls)))
+            check(not (ns.ITEM_BOP and ns.ITEM_BOP[r.itemID]),
+                "Live buyRow[" .. i .. "] #" .. r.itemID .. " is not BoP")
+            check(isFinite(r.score) and isFinite(r.spotG) and r.spotG >= 0.25 and r.turnoverG >= 200.0,
+                string.format("Live buyRow[%d] #%d passes >=0.25g & >=200g/d (spot=%.2fg turnover=%.1fg)",
+                    i, r.itemID, r.spotG or -1, r.turnoverG or -1))
+            check(r.tech1HVerdict ~= "SELL" and r.tech1HVerdict ~= "STRONG SELL",
+                string.format("Live buyRow[%d] #%d tech1HVerdict is not SELL/STRONG SELL (got %s)",
+                    i, r.itemID, tostring(r.tech1HVerdict)))
+            local dd = Model.BuildDeepDiveSnapshot(r.itemID, "1H", { econKey = "Normal-Horde", now = liveNow })
+            local ddVerdict = (dd and dd.technicalRating and dd.technicalRating.verdict and dd.technicalRating.verdict.text) or "NO DATA"
+            if ddVerdict == "SELL" or ddVerdict == "STRONG SELL" or ddVerdict ~= r.tech1HVerdict then
+                liveContradictions = liveContradictions + 1
+            end
+            check(ddVerdict ~= "SELL" and ddVerdict ~= "STRONG SELL" and ddVerdict == r.tech1HVerdict,
+                string.format("Live buyRow[%d] #%d (%s) Deep Dive 1H parity (top20=%s, deepDive=%s)",
+                    i, r.itemID, tostring(r.name), tostring(r.tech1HVerdict), tostring(ddVerdict)))
+        end
+        check(liveContradictions == 0,
+            "Live Normal-Horde Buy Top 20 has 0/20 Deep Dive 1H SELL contradictions (got " .. tostring(liveContradictions) .. ")")
+
+        print(string.format("Goblin Finance Top 20 suite: LIVE_BENCH cold=%.2fms warm=%.3fms items=%d buy=%d sell=%d held=%d contradictions=%d",
+            coldMs, warmMs, snapCold.meta.totalRealmItems or 0, #snapCold.buyRows, #snapCold.sellRows, snapCold.meta.heldSellCount or 0, liveContradictions))
+
+        hostEnv.clearSyntheticSnapshots()
+        resetInventoryState("Normal-Horde")
+    else
+        print("Goblin Finance Top 20 suite: LIVE_BENCH skipped (external SnapshotData.lua not present)")
+    end
+end
+
+---------------------------------------------------------------------------------------------------
+-- 4. Sell Top 20 Logic: Inventory Aggregation, Bound Subtraction, GAK Fairness, Cap Override, Holds
+---------------------------------------------------------------------------------------------------
+do
+    local sellEcon = "Top20Sell-Horde"
+    resetInventoryState(sellEcon)
+
+    -- Seed a clean snapshot at PRE_LAUNCH_NOW (tier1_launch active for raid consumables/herbs):
+    --   #14047 Runecloth (Cloth, no raid catalyst): spot=1.20g, mkt=1.00g (+20%) -> aggregates bags+bank+mail+inTransit+ah - boundBags/boundBank!
+    --   #8838  Sungrass (legacy name-keyed boundBags/boundBank fallback): spot=1.20g, mkt=1.00g (+20%)
+    --   #13468 Black Lotus (AT NPC CAP override!): spot=51.00g, mkt=55.00g (-7.3% dip, pre-launch, AND underwater vs 55g GAK -> MUST STILL SELL as AT NPC CAP!)
+    --   #13510 Flask of the Titans (dipped pre-LAUNCH raid consumable): spot=28.00g, mkt=32.00g (-12.5%) -> MUST BE HELD!
+    --   #16203 Greater Eternal Essence (manualGAK == 0 free manual!): spot=4.50g, mkt=4.00g (+12.5%) -> isFreeManual=true, no 0/0!
+    --   #14344 Large Brilliant Shard (profitable manual GAK = 3.00g vs 6.50g spot): positive profit & confirmation bonus!
+    --   #7078  Essence of Fire (underwater manual GAK = 25.00g vs 18.00g spot, flat vs7d=0%): MUST BE HELD (below cost)!
+    --   #12359 Thorium Bar (vendor-loss: sell=600c=0.06g, spot=620c -> netUnit=0.0589g <= 0.06g): EXCLUDED (vendorLossCount >= 1)!
+    --   #12803 Essence of Life (unlisted qty==0): EXCLUDED!
+    --   #12662 Demonic Rune (ITEM_BOP): EXCLUDED!
+    --   #12640 Lionheart Helm (ONLY in gear): EXCLUDED!
+    --   #15407 Cured Rugged Hide (ONLY in guild): EXCLUDED!
+    --   #7080  Essence of Water (uncosted farmed stock, no GAK, +15% vs 7D): MUST qualify fairly!
+    ingestCustomSnapshot(sellEcon, PRE_LAUNCH_NOW, {
+        items = {
+            { id = 14047, spot = 12000,  mkt = 10000,  hist = 9500,   qty = 200, vel = 300,
+              h7d = { 9500, 9600, 9800, 9900, 10000, 10200, 11000, 12000 } },
+            { id = 8838,  spot = 12000,  mkt = 10000,  hist = 9500,   qty = 150, vel = 200 },
+            { id = 13468, spot = 510000, mkt = 550000, hist = 540000, qty = 40,  vel = 80 },
+            { id = 13510, spot = 280000, mkt = 320000, hist = 310000, qty = 60,  vel = 90 },
+            { id = 16203, spot = 45000,  mkt = 40000,  hist = 39000,  qty = 100, vel = 140 },
+            { id = 14344, spot = 65000,  mkt = 58000,  hist = 56000,  qty = 80,  vel = 110 },
+            { id = 7078,  spot = 180000, mkt = 180000, hist = 180000, qty = 60,  vel = 80 },
+            { id = 12359, spot = 620,    mkt = 600,    hist = 600,    qty = 200, vel = 300 },
+            { id = 12803, spot = 35000,  mkt = 32000,  hist = 30000,  qty = 0,   vel = 80 },
+            { id = 12662, spot = 40000,  mkt = 35000,  hist = 35000,  qty = 50,  vel = 80 },
+            { id = 12640, spot = 900000, mkt = 800000, hist = 800000, qty = 10,  vel = 20 },
+            { id = 15407, spot = 250000, mkt = 220000, hist = 210000, qty = 40,  vel = 50 },
+            { id = 7080,  spot = 115000, mkt = 100000, hist = 98000,  qty = 60,  vel = 90 },
+        },
+    })
+
+    -- Multi-char inventory with ID-keyed boundBags/boundBank + name-keyed legacy fallback + lots + inTransit + gear + guild
+    _G.MerchantMasterLedgerDB.inventory["Top20Sell-Horde-Forever-CharA"] = {
+        econ = sellEcon,
+        updatedAt = PRE_LAUNCH_NOW,
+        bankAt = PRE_LAUNCH_NOW,
+        mailAt = PRE_LAUNCH_NOW,
+        -- #14047 CharA: bags=20 (boundBags=5 -> 15 ready), bank=30 (boundBank=10 -> 20 ready), mail=7 -> 42 + inTransit(8) + ah(10) = 60
+        bags = { [14047] = 20, [13468] = 5, [13510] = 4, [16203] = 10, [14344] = 8, [7078] = 6, [12359] = 50, [12803] = 10, [12662] = 5, [7080] = 10 },
+        bank = { [14047] = 30 },
+        mail = { [14047] = 7 },
+        boundBags = { [14047] = 5 },
+        boundBank = { [14047] = 10 },
+        gear = { [12640] = 1 },
+    }
+    -- CharB: #14047 bags=4, boundBags=10 -> clamped to 0 ready (MUST NOT subtract 6 from CharA!)
+    -- Plus #8838 Sungrass in legacy MerchantMasterDB.chars with name-keyed boundBags/boundBank!
+    _G.MerchantMasterLedgerDB.inventory["Top20Sell-Horde-Forever-CharB"] = {
+        econ = sellEcon,
+        updatedAt = PRE_LAUNCH_NOW,
+        bankAt = PRE_LAUNCH_NOW,
+        bags = { [14047] = 4 },
+        boundBags = { [14047] = 10 },
+    }
+    _G.MerchantMasterDB.chars["Top20Sell-Horde-Forever-CharLegacy"] = {
+        name = "CharLegacy",
+        econ = sellEcon,
+        bags = { ["Sungrass"] = 25 },
+        bank = { ["Sungrass"] = 15 },
+        boundBags = { ["Sungrass"] = 10 },
+        boundBank = { ["Sungrass"] = 5 },
+    }
+    _G.MerchantMasterLedgerDB.lots["Top20Sell-Horde-Forever-CharA"] = {
+        [14047] = { { qty = 10, buyout = 12000 } },
+    }
+    _G.MerchantMasterLedgerDB.inTransitMail = {
+        { econ = sellEcon, toChar = "Top20Sell-Horde-Forever-CharA", expiresAt = PRE_LAUNCH_NOW + 3600, items = { [14047] = 8 } },
+    }
+    _G.MerchantMasterLedgerDB.guildInventory = {
+        ["TestGuild"] = { econ = sellEcon, updatedAt = PRE_LAUNCH_NOW, tabItems = { [15407] = 12 } },
+    }
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+
+    -- Seed GAKs via StockPortfolioModel:
+    --   #16203 -> manualGAK = 0 (free manual)
+    --   #14344 -> manualGAK = 30000c (3.00g -> profitable!)
+    --   #7078  -> manualGAK = 250000c (25.00g -> underwater vs 18.00g spot -> held!)
+    --   #13468 -> manualGAK = 550000c (55.00g -> underwater, BUT AT NPC CAP overrides hold!)
+    local revBefore = StockModel._mutationRev
+    StockModel.SetManualGAK(16203, 0, sellEcon)
+    StockModel.SetManualGAK(14344, 30000, sellEcon)
+    StockModel.SetManualGAK(7078, 250000, sellEcon)
+    StockModel.SetManualGAK(13468, 550000, sellEcon)
+    check(StockModel._mutationRev == revBefore + 4,
+        "StockPortfolioModel._mutationRev incremented on each SetManualGAK")
+
+    -- Verify Analytics.Inventory breakdown directly for per-char bound subtraction + legacy name-keyed fallback
+    local bd14047 = Inv.GetItemBreakdown(14047, sellEcon)
+    check(bd14047.bags == 24 and bd14047.bank == 30 and bd14047.mail == 7 and bd14047.inTransit == 8 and bd14047.ah == 10,
+        "Inventory breakdown preserves raw bags/bank/mail/inTransit/ah totals")
+    check(bd14047.boundBags == 15 and bd14047.boundBank == 10 and bd14047.readyBags == 15 and bd14047.readyBank == 20
+        and bd14047.sellable == 60 and bd14047.total == 79,
+        string.format("Inventory per-char bound clamp exact (readyBags=%s readyBank=%s sellable=%d total=%d)",
+            tostring(bd14047.readyBags), tostring(bd14047.readyBank), bd14047.sellable or -1, bd14047.total or -1))
+    local bd8838 = Inv.GetItemBreakdown(8838, sellEcon)
+    check(bd8838.bags == 25 and bd8838.bank == 15 and bd8838.boundBags == 10 and bd8838.boundBank == 5
+        and bd8838.readyBags == 15 and bd8838.readyBank == 10 and bd8838.sellable == 25,
+        string.format("Inventory name-keyed legacy boundBags/boundBank fallback exact (sellable=%d expected 25)",
+            bd8838.sellable or -1))
+
+    local sellSnap = Top20.BuildTop20Snapshot({ econKey = sellEcon, now = PRE_LAUNCH_NOW })
+
+    -- Verify inventory aggregation & P1-4 tooltip per-char bucket sum parity on #14047 and #8838
+    local sRune = findRowByID(sellSnap.sellRows, 14047)
+    check(sRune ~= nil and sRune.qty == 60 and sRune.sellableQty == 60
+        and sRune.readyBags == 15 and sRune.readyBank == 20
+        and sRune.boundBags == 15 and sRune.boundBank == 10 and sRune.mail == 7 and sRune.inTransit == 8 and sRune.ah == 10,
+        "Sell Top 20 aggregates bags+bank+mail+inTransit+ah minus per-char boundBags/boundBank (#14047 qty=60, readyBags=15, readyBank=20)")
+    check(approxEq(sRune.netStackG, 60 * 1.20 * 0.95, 0.02),
+        "Sell #14047 netStackG = 60 * 1.20 * 0.95 = 68.40g (got " .. tostring(sRune.netStackG) .. ")")
+    verifyCleanTipLines(sRune.tipLines, "Sell #14047")
+    check(type(sRune.tipLines[1]) == "string"
+        and sRune.tipLines[1]:find("60 tradable (15 bags, 20 bank, 7 mail, 8 in transit, 10 listed)", 1, true) ~= nil,
+        "P1-4: Sell #14047 tooltip bucket sum matches per-char readyBags/readyBank == 60 (got '"
+        .. tostring(sRune.tipLines[1]) .. "')")
+
+    local sSun = findRowByID(sellSnap.sellRows, 8838)
+    check(sSun ~= nil and sSun.qty == 25 and sSun.boundBags == 10 and sSun.boundBank == 5,
+        "Sell Top 20 applies name-keyed legacy boundBags/boundBank fallback (#8838 qty=25)")
+
+    -- Verify exclusions: gear (#12640), guild (#15407), BoP (#12662), unlisted (#12803), vendor-loss (#12359)
+    check(findRowByID(sellSnap.sellRows, 12640) == nil, "Sell Top 20 excludes equipped gear-only item #12640")
+    check(findRowByID(sellSnap.sellRows, 15407) == nil, "Sell Top 20 excludes guild-bank-only item #15407")
+    check(findRowByID(sellSnap.sellRows, 12662) == nil, "Sell Top 20 excludes ITEM_BOP #12662")
+    check(findRowByID(sellSnap.sellRows, 12803) == nil, "Sell Top 20 excludes unlisted qty==0 #12803")
+    check(findRowByID(sellSnap.sellRows, 12359) == nil and sellSnap.meta.vendorLossCount >= 1,
+        "Sell Top 20 excludes vendor-loss item #12359 and increments meta.vendorLossCount ("
+        .. tostring(sellSnap.meta.vendorLossCount) .. ")")
+
+    -- Verify AT NPC CAP overrides pre-LAUNCH dip AND underwater GAK!
+    local sLotus = findRowByID(sellSnap.sellRows, 13468)
+    check(sLotus ~= nil and sLotus.isAtCap == true and sLotus.winText == "AT NPC CAP" and sLotus.winTone == "at_cap",
+        "Sell #13468 AT NPC CAP overrides pre-event dip & underwater GAK (got "
+        .. tostring(sLotus and sLotus.winText) .. ")")
+
+    -- Verify dipped pre-LAUNCH consumable (#13510) AND underwater item (#7078) are HELD (zero HOLD filler in sellRows!)
+    check(findRowByID(sellSnap.sellRows, 13510) == nil,
+        "Dipped pre-LAUNCH consumable #13510 excluded from sellRows")
+    check(findRowByID(sellSnap.sellRows, 7078) == nil,
+        "Underwater manual-GAK item #7078 excluded from sellRows")
+    check(sellSnap.meta.heldSellCount == 2 and type(sellSnap.meta.heldReasonSummary) == "string",
+        "meta.heldSellCount == 2 with heldReasonSummary (got count=" .. tostring(sellSnap.meta.heldSellCount)
+        .. ", summary=" .. tostring(sellSnap.meta.heldReasonSummary) .. ")")
+    for i = 1, #sellSnap.sellRows do
+        local wt = tostring(sellSnap.sellRows[i].winText or ""):upper()
+        check(not wt:find("HOLD", 1, true), "Zero HOLD filler inside sellRows[" .. i .. "] (got " .. wt .. ")")
+    end
+
+    -- Verify manualGAK == 0 handling without 0/0 NaN/Inf
+    local sFree = findRowByID(sellSnap.sellRows, 16203)
+    check(sFree ~= nil and sFree.isFreeManual == true and sFree.gakG == 0 and sFree.breakEvenSellG == 0
+        and sFree.netProfitPct == nil and approxEq(sFree.netProfitTotalG, sFree.netStackG, 0.02),
+        "manualGAK == 0 sets isFreeManual=true, gakG=0, breakEvenSellG=0, netProfitPct=nil (no 0/0)")
+    local foundFreeTip = false
+    for _, ln in ipairs(sFree.tipLines or {}) do
+        if ln:find("Avg Cost: Free (0g manual)", 1, true) then foundFreeTip = true end
+    end
+    check(foundFreeTip, "manualGAK == 0 tooltip renders 'Avg Cost: Free (0g manual)'")
+
+    -- Verify profitable verified manual GAK vs fair uncosted farmed stock
+    local sProfit = findRowByID(sellSnap.sellRows, 14344)
+    check(sProfit ~= nil and sProfit.gakSource == "manual" and approxEq(sProfit.gakG, 3.00, 0.01)
+        and sProfit.netProfitPct ~= nil and sProfit.netProfitPct > 100.0
+        and sProfit.scoreBreakdown and sProfit.scoreBreakdown.gakMod > 0,
+        "Profitable manual GAK computes positive netProfitPct and +gakMod bonus")
+    local sFarmed = findRowByID(sellSnap.sellRows, 7080)
+    check(sFarmed ~= nil and sFarmed.gakSource == "none" and sFarmed.gakG == nil
+        and sFarmed.scoreBreakdown and sFarmed.scoreBreakdown.gakMod == 0,
+        "Uncosted farmed stock #7080 scores fairly (gakMod=0) and ranks in sellRows")
+    verifyCleanTipLines(sFarmed.tipLines, "Sell farmed #7080")
+
+    -- Verify cache auto-invalidates when StockPortfolioModel._mutationRev changes (SetManualGAK)
+    local snapCached = Top20.BuildTop20Snapshot({ econKey = sellEcon, now = PRE_LAUNCH_NOW })
+    check(snapCached == sellSnap, "Second BuildTop20Snapshot hits cache")
+    StockModel.SetManualGAK(7078, 100000, sellEcon) -- lower #7078 GAK from 25g -> 10g (now profitable!)
+    local snapAfterGak = Top20.BuildTop20Snapshot({ econKey = sellEcon, now = PRE_LAUNCH_NOW })
+    check(snapAfterGak ~= sellSnap, "SetManualGAK bumps _mutationRev and invalidates Top 20 cache automatically")
+    check(findRowByID(snapAfterGak.sellRows, 7078) ~= nil,
+        "Lowering #7078 manual GAK from underwater to profitable promotes it into sellRows")
+
+    -- Verify pre-DMF dipped direct turn-in mat (#14047 Runecloth) is held 15h before Mulgore DMF opens,
+    -- whereas during LIVE DMF it gets the +18 live-event catalyst boost!
+    local preDmfNow = DMF_LIVE_NOW - 7 * 86400 -- 2026-12-06 12:00 UTC (T-15h before Mulgore DMF)
+    local dmfEcon = "Top20Dmf-Horde"
+    resetInventoryState(dmfEcon)
+    ingestCustomSnapshot(dmfEcon, preDmfNow, {
+        items = {
+            { id = 14047, spot = 8000, mkt = 10000, hist = 10000, qty = 200, vel = 300 }, -- -20% pre-DMF dip!
+        },
+    })
+    _G.MerchantMasterLedgerDB.inventory["Top20Dmf-Horde-Forever-Banker"] = {
+        econ = dmfEcon, updatedAt = preDmfNow, bags = { [14047] = 100 },
+    }
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    local dmfSnap = Top20.BuildTop20Snapshot({ econKey = dmfEcon, now = preDmfNow, force = true })
+    check(#dmfSnap.sellRows == 0 and dmfSnap.meta.heldSellCount == 1,
+        string.format("Dipped pre-DMF direct item #14047 is held out of sellRows (sell=%d, held=%d)",
+            #dmfSnap.sellRows, dmfSnap.meta.heldSellCount or -1))
+
+    -- During LIVE DMF (Dec 13 2026 12:00 UTC), #14047 at fair price gets live-event +18 boost and qualifies
+    ingestCustomSnapshot(dmfEcon, DMF_LIVE_NOW, {
+        items = {
+            { id = 14047, spot = 10500, mkt = 10000, hist = 10000, qty = 200, vel = 300 },
+        },
+    })
+    local dmfLiveSnap = Top20.BuildTop20Snapshot({ econKey = dmfEcon, now = DMF_LIVE_NOW, force = true })
+    local rDmfLive = findRowByID(dmfLiveSnap.sellRows, 14047)
+    check(rDmfLive ~= nil and rDmfLive.catalystIsLive == true and rDmfLive.scoreBreakdown.catalyst == 18.0,
+        "During LIVE DMF, #14047 receives +18 live-event catalyst score and ranks in sellRows")
+
+    -- Empty inventory state test
+    resetInventoryState(dmfEcon)
+    local emptyInvSnap = Top20.BuildTop20Snapshot({ econKey = dmfEcon, now = preDmfNow, force = true })
+    check(#emptyInvSnap.sellRows == 0 and emptyInvSnap.meta.heldSellCount == 0 and emptyInvSnap.meta.ownedTotalCount == 0,
+        "Empty inventory returns 0 sellRows and heldSellCount == 0")
+
+    -- 4b. Code-Review P1 Regressions: P1-1 (-0.0%/-0.00g), P1-2 (AT NPC CAP when score<38), P1-3 (liveBank lrec.at override)
+    -- P1-1a: fmtCompactG must never output "-0.00g" on tiny negative floats
+    check(Top20.FormatCompactGold(-0.001) == "0.00g" and Top20.FormatCompactGold(-0.0049) == "0.00g",
+        "P1-1: FormatCompactGold clamps tiny negatives to '0.00g' (got '"
+        .. tostring(Top20.FormatCompactGold(-0.001)) .. "', '" .. tostring(Top20.FormatCompactGold(-0.0049)) .. "')")
+
+    -- P1-1b: Near-zero vs7dPct (-0.02%) must format as '(0.0%)' (never '(-0.0%)') in both Buy & Sell tipLines
+    local nzEcon = "Top20Nz-Horde"
+    resetInventoryState(nzEcon)
+    -- #13465 = 10g, #13466 = 10g -> #13452 craftCost = 40.05g >> 9.998g spot so #13452 qualifies as Buy CRAFT at -0.02% vs 10.000g 7D!
+    -- #14047 at 99980c vs 100000c 7D (-0.02%) with profitable manual GAK (50000c) qualifies as Sell window!
+    ingestCustomSnapshot(nzEcon, PRE_LAUNCH_NOW, {
+        items = {
+            { id = 13465, spot = 100000, mkt = 100000, hist = 100000, qty = 80, vel = 80 },
+            { id = 13466, spot = 100000, mkt = 100000, hist = 100000, qty = 80, vel = 80 },
+            { id = 13452, spot = 99980,  mkt = 100000, hist = 100000, qty = 40, vel = 60 },
+            { id = 14047, spot = 99980,  mkt = 100000, hist = 100000, qty = 40, vel = 80 },
+            -- P1-2: #13468 Black Lotus at 49.0g (>=47.5g net cap, isAtCap=true) after a 68.0g 7D spike (-27.94%,
+            --   rangePct7d=0%, qty=1, low demSup -> raw score < 38.0!) MUST NOT be held out!
+            { id = 13468, spot = 490000, mkt = 680000, hist = 680000, qty = 500, vel = 1,
+              h7d = { 680000, 680000, 680000, 680000, 680000, 680000, 700000, 490000 } },
+            -- P1-3: Unlisted qty==0 snapshot items (#16203 fresh liveBank lrec.at override; #14344 stale lrec.at must NOT override)
+            { id = 16203, spot = 100000, mkt = 120000, hist = 120000, qty = 0,  vel = 80 },
+            { id = 14344, spot = 100000, mkt = 120000, hist = 120000, qty = 0,  vel = 80 },
+        },
+    })
+    _G.MerchantMasterDB.ahPrices[nzEcon] = {
+        _scannedAt = PRE_LAUNCH_NOW + 120,
+        [16203] = { price = 140000, listed = 25, at = PRE_LAUNCH_NOW + 120 }, -- strictly newer live scan!
+        [14344] = { price = 140000, listed = 25, at = PRE_LAUNCH_NOW - 600 }, -- stale live scan!
+    }
+    _G.MerchantMasterLedgerDB.inventory["Top20Nz-Horde-Forever-Banker"] = {
+        econ = nzEcon,
+        updatedAt = PRE_LAUNCH_NOW,
+        bags = { [14047] = 20, [13468] = 1, [16203] = 10, [14344] = 10 },
+    }
+    StockModel.SetManualGAK(14047, 50000, nzEcon)
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+
+    local nzSnap = Top20.BuildTop20Snapshot({ econKey = nzEcon, now = PRE_LAUNCH_NOW, force = true })
+    local bNz = findRowByID(nzSnap.buyRows, 13452)
+    check(bNz ~= nil and bNz.vs7dPct == -0.02, "P1-1: Buy #13452 has near-zero vs7dPct=-0.02")
+    verifyCleanTipLines(bNz.tipLines, "P1-1 Buy near-zero")
+    check(bNz.tipLines[1]:find("(0.0%)", 1, true) ~= nil,
+        "P1-1: Buy tipLines[1] formats -0.02% as '(0.0%)' (got '" .. tostring(bNz.tipLines[1]) .. "')")
+
+    local sNz = findRowByID(nzSnap.sellRows, 14047)
+    check(sNz ~= nil and sNz.vs7dPct == -0.02, "P1-1: Sell #14047 has near-zero vs7dPct=-0.02")
+    verifyCleanTipLines(sNz.tipLines, "P1-1 Sell near-zero")
+    local sawZeroSellTip = false
+    for _, ln in ipairs(sNz.tipLines or {}) do
+        if ln:find("(0.0%)", 1, true) then sawZeroSellTip = true end
+    end
+    check(sawZeroSellTip, "P1-1: Sell tipLines formats -0.02% as '(0.0%)' with zero '(-0.0%)'")
+
+    -- P1-2 assertion
+    local sCapLow = findRowByID(nzSnap.sellRows, 13468)
+    check(sCapLow ~= nil and sCapLow.isAtCap == true and sCapLow.winText == "AT NPC CAP" and sCapLow.score < 38.0,
+        string.format("P1-2: AT NPC CAP #13468 surfaces in sellRows even when score < 38.0 (row=%s, score=%s)",
+            tostring(sCapLow ~= nil), tostring(sCapLow and sCapLow.score)))
+
+    -- P1-3 assertion
+    local sLiveOv = findRowByID(nzSnap.sellRows, 16203)
+    check(sLiveOv ~= nil and approxEq(sLiveOv.spotG, 14.0, 0.01),
+        "P1-3: Newer liveBank lrec.at overrides unlisted qty==0 snapshot item #16203 (got "
+        .. tostring(sLiveOv and sLiveOv.spotG) .. ")")
+    check(findRowByID(nzSnap.sellRows, 14344) == nil,
+        "P1-3: Stale liveBank lrec.at (< snapshot updatedAt) does NOT override unlisted #14344")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 5. UI & Shell Integration: Switcher, Persistence, Slash/API, Deep Dive Return, Sorts,
+--    Responsive <1140 vs >=1140, Empty States, Zero Redraw/Hover Allocations, Hide() Tooltip
+---------------------------------------------------------------------------------------------------
+do
+    local uiEcon = "Normal-Horde"
+    resetInventoryState(uiEcon)
+
+    -- Seed a clean snapshot producing multiple Buy & Sell rows (with steady 1H history for Buy rows)
+    local uiItems = {
+        { id = 13468, spot = 120000, mkt = 150000, hist = 150000, qty = 60,  vel = 120, h24 = mkSteadyH24(120000), depth = { { 120000, 12 }, { 155000, 48 } } },
+        { id = 16203, spot = 32000,  mkt = 40000,  hist = 40000,  qty = 80,  vel = 160, h24 = mkSteadyH24(32000),  depth = { { 32000, 20 }, { 42000, 60 } } },
+        { id = 14344, spot = 52000,  mkt = 65000,  hist = 65000,  qty = 60,  vel = 110, h24 = mkSteadyH24(52000),  depth = { { 52000, 15 }, { 68000, 45 } } },
+        { id = 13444, spot = 20000,  mkt = 25000,  hist = 25000,  qty = 90,  vel = 180, h24 = mkSteadyH24(20000),  depth = { { 20000, 25 }, { 26000, 65 } } },
+        { id = 14047, spot = 12000,  mkt = 10000,  hist = 9500,   qty = 200, vel = 300 },
+        { id = 8838,  spot = 14000,  mkt = 11000,  hist = 10500,  qty = 140, vel = 210 },
+        { id = 7080,  spot = 160000, mkt = 130000, hist = 125000, qty = 50,  vel = 90  },
+        { id = 7078,  spot = 190000, mkt = 160000, hist = 155000, qty = 45,  vel = 75  },
+        { id = 12363, spot = 510000, mkt = 480000, hist = 470000, qty = 35,  vel = 65  },
+    }
+    ingestCustomSnapshot(uiEcon, PRE_LAUNCH_NOW, { items = uiItems })
+
+    _G.MerchantMasterLedgerDB.inventory["Normal-Horde-Forever-UITest"] = {
+        econ = uiEcon,
+        updatedAt = PRE_LAUNCH_NOW,
+        bankAt = PRE_LAUNCH_NOW,
+        bags = { [14047] = 80, [8838] = 50, [7080] = 12, [7078] = 8, [12363] = 4 },
+    }
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    Top20.Invalidate()
+
+    -- Open Goblin Finance via host & verify 3-button switcher View 1 | View 2 | Top 20
+    app.setTab("goblin_finance")
+    local gfView = app.ensureGoblinFinanceView()
+    check(gfView ~= nil, "app.ensureGoblinFinanceView creates Goblin Finance shell")
+    check(gfView._segBtns and gfView._segBtns.view1 and gfView._segBtns.view2 and gfView._segBtns.top20,
+        "Shell switcher exposes View 1, View 2, and Top 20 buttons")
+    check(gfView._segTrack and gfView._segTrack:GetWidth() == 184,
+        "Shell switcher track width expanded to 184px (got " .. tostring(gfView._segTrack and gfView._segTrack:GetWidth()) .. ")")
+
+    -- Switch to Top 20 via switcher click & verify db.goblinFinanceView persistence
+    gfView._segBtns.top20:GetScript("OnClick")(gfView._segBtns.top20)
+    check(gfView._activeView == "top20" and gfView._mode == "main",
+        "Clicking Top 20 switcher activates top20 view")
+    check(_G.MerchantMasterDB.goblinFinanceView == "top20",
+        "db.goblinFinanceView persists 'top20'")
+
+    -- Verify a fresh shell instance restores saved 'top20' view from MerchantMasterDB
+    local tmpParent = CreateFrame("Frame", nil, _G.UIParent)
+    tmpParent:SetSize(1320, 780)
+    local restoredShell = Shell.Create(tmpParent, {
+        getSnapshotOpts = function() return { econKey = uiEcon, now = PRE_LAUNCH_NOW } end,
+    })
+    check(restoredShell._activeView == "top20",
+        "New GoblinFinanceUI instance restores persisted db.goblinFinanceView == 'top20'")
+    restoredShell:Hide()
+    tmpParent:Hide()
+
+    -- Verify slash command `/mm gf top20`, aliases (`top`, `3`, `opportunities`), and MerchantMasterAPI
+    if app.panel and app.panel.Show then
+        app.panel:Show()
+    end
+    gfView:Hide()
+    gfView:SetView("view1")
+    check(gfView._activeView == "view1", "Reset shell to view1 before slash test")
+    _G.SlashCmdList.MERCHANTMASTER("gf top20")
+    check(app.activeTab == "goblin_finance" and gfView._activeView == "top20",
+        "Slash '/mm gf top20' opens Goblin Finance on Top 20")
+
+    for _, alias in ipairs({ "top", "3", "opportunities" }) do
+        gfView:Hide()
+        gfView:SetView("view1")
+        app.openGoblinFinance(alias)
+        check(gfView._activeView == "top20", "app.openGoblinFinance('" .. alias .. "') routes to top20")
+    end
+    gfView:Show()
+
+    check(type(_G.MerchantMasterAPI) == "table"
+        and type(_G.MerchantMasterAPI.SetTab) == "function"
+        and type(_G.MerchantMasterAPI.GetOwnedCountsByID) == "function",
+        "MerchantMasterAPI exposes SetTab and GetOwnedCountsByID")
+    _G.MerchantMasterAPI.SetTab("goblin_finance")
+    check(app.activeTab == "goblin_finance", "MerchantMasterAPI.SetTab('goblin_finance') activates Goblin Finance")
+
+    local t20 = gfView._views.top20
+    check(t20 ~= nil and t20._snapshot ~= nil and t20._snap == t20._snapshot and t20:GetSnapshot() == t20._snapshot,
+        "Top 20 child view created and keeps _snapshot/_snap/GetSnapshot() synced")
+    check(#t20._snapshot.buyRows >= 3 and #t20._snapshot.sellRows >= 3,
+        string.format("UI fixture rendered >=3 buy (%d) and >=3 sell (%d) rows",
+            #t20._snapshot.buyRows, #t20._snapshot.sellRows))
+
+    -- Verify clicking a Buy row opens Deep Dive with '<- Top 20' back button and returns cleanly
+    local buyRow1 = t20.buyRows[1]
+    local buyRow1ID = buyRow1._rowData and buyRow1._rowData.itemID
+    check(buyRow1:IsShown() and buyRow1ID ~= nil, "Buy row #1 is shown with bound _rowData")
+    buyRow1:GetScript("OnClick")(buyRow1)
+    check(gfView._mode == "deepdive" and gfView._deepReturnView == "top20" and gfView._deepTarget == buyRow1ID,
+        "Clicking Buy row #1 opens Deep Dive for itemID=" .. tostring(buyRow1ID) .. " with returnView='top20'")
+    check(gfView._backBtn:IsShown() and gfView._backBtn._txt:GetText() == "<- Top 20",
+        "Deep Dive back button shows '<- Top 20' (got '" .. tostring(gfView._backBtn._txt:GetText()) .. "')")
+    gfView._backBtn:GetScript("OnClick")(gfView._backBtn)
+    check(gfView._mode == "main" and gfView._activeView == "top20",
+        "Clicking '<- Top 20' returns cleanly to Top 20 view")
+
+    -- Verify clicking a Sell row opens Deep Dive with '<- Top 20' back button and returns cleanly
+    local sellRow1 = t20.sellRows[1]
+    local sellRow1ID = sellRow1._rowData and sellRow1._rowData.itemID
+    check(sellRow1:IsShown() and sellRow1ID ~= nil, "Sell row #1 is shown with bound _rowData")
+    sellRow1:GetScript("OnClick")(sellRow1)
+    check(gfView._mode == "deepdive" and gfView._deepReturnView == "top20" and gfView._deepTarget == sellRow1ID,
+        "Clicking Sell row #1 opens Deep Dive for itemID=" .. tostring(sellRow1ID) .. " with returnView='top20'")
+    check(gfView._backBtn._txt:GetText() == "<- Top 20",
+        "Sell row Deep Dive back button shows '<- Top 20'")
+    gfView:BackFromDeepDive()
+    check(gfView._mode == "main" and gfView._activeView == "top20",
+        "BackFromDeepDive returns cleanly to Top 20 view")
+
+    -- Verify responsive >= 1140px dual cards fit all 20 rows without scroll
+    for _, dims in ipairs({ { 1140, 686 }, { 1320, 740 }, { 1600, 916 } }) do
+        local w, h = dims[1], dims[2]
+        t20:Layout(w, h)
+        check(not t20._isNarrow and not t20.narrowBar:IsShown(),
+            string.format("%dx%d (>=1140) hides narrow BUY|SELL bar", w, h))
+        check(t20.buyCard:IsShown() and t20.sellCard:IsShown(),
+            string.format("%dx%d (>=1140) displays both Buy and Sell cards side-by-side", w, h))
+        check(t20._rowH >= 22 and t20._rowH <= 32,
+            string.format("%dx%d rowH clamped in [22,32] (got %d)", w, h, t20._rowH or -1))
+        local wrapH = t20.buyCard._rowsWrap:GetHeight()
+        check(20 * t20._rowH <= wrapH + 2,
+            string.format("%dx%d fits all 20 rows inside rowsWrap (20*%d=%d <= %d)", w, h, t20._rowH, 20 * t20._rowH, wrapH))
+    end
+
+    -- Verify responsive < 1140px narrow toggle BUY | SELL
+    t20:Layout(1020, 686)
+    check(t20._isNarrow == true and t20.narrowBar:IsShown(),
+        "1020x686 (<1140) activates narrow BUY | SELL switcher bar")
+    check(t20.buyCard:IsShown() and not t20.sellCard:IsShown(),
+        "Narrow mode defaults to Buy card shown & Sell card hidden")
+    t20.narrowSellBtn:GetScript("OnClick")(t20.narrowSellBtn)
+    check(not t20.buyCard:IsShown() and t20.sellCard:IsShown() and t20._narrowTab == "sell",
+        "Clicking narrow SELL button swaps to Sell card")
+    t20.narrowBuyBtn:GetScript("OnClick")(t20.narrowBuyBtn)
+    check(t20.buyCard:IsShown() and not t20.sellCard:IsShown() and t20._narrowTab == "buy",
+        "Clicking narrow BUY button swaps back to Buy card")
+
+    -- Restore wide layout
+    t20:Layout(1320, 740)
+
+    -- Verify ALL 6 Buy + ALL 6 Sell column sorts asc/desc + nil-field edge cases + right-click reset
+    -- Inject a nil vs7dPct/demSup row in a direct-snap test first to stress-test comparator nil safety
+    local savedSnap = t20:GetSnapshot()
+    local sortStressSnap = {
+        viewKey = "top20",
+        dataMode = "live",
+        buyRows = {
+            { rank = 1, itemID = 101, name = "Alpha Herb",  score = 80, spotG = 5.0,  vs7dPct = nil,   demSup = nil, turnoverG = 400, edgeKind = "DIP",      edgeText = "DIP -10%",   edgeRank = 1 },
+            { rank = 2, itemID = 102, name = "Beta Flask",  score = 90, spotG = 20.0, vs7dPct = -15.0, demSup = 2.5, turnoverG = 900, edgeKind = "FLIP",     edgeText = "FLIP +5g",   edgeRank = 6 },
+            { rank = 3, itemID = 103, name = "Gamma Cloth", score = 70, spotG = 1.0,  vs7dPct = 0.0,   demSup = 0.8, turnoverG = 200, edgeKind = "CATALYST", edgeText = "RAID BUY",   edgeRank = 4 },
+            { rank = 4, itemID = 104, name = "Delta Shard", score = 75, spotG = 9.8,  vs7dPct = -2.0,  demSup = 1.5, turnoverG = 550, edgeKind = "TECH",     edgeText = "BUY TREND",  edgeRank = 3, tech1HVerdict = "BUY", trend7dPct = 4.2 },
+        },
+        sellRows = {
+            { rank = 1, itemID = 201, name = "Alpha Stock", score = 85, qty = 20, spotG = 5.0,  vs7dPct = nil,  netStackG = 95.0,  winText = "AT NPC CAP", winTone = "at_cap", winRank = 4, isAtCap = true },
+            { rank = 2, itemID = 202, name = "Beta Stock",  score = 75, qty = 50, spotG = 12.0, vs7dPct = 18.0, netStackG = 570.0, winText = "PRIME SELL", winTone = "prime",  winRank = 3 },
+            { rank = 3, itemID = 203, name = "Gamma Stock", score = 55, qty = 10, spotG = 3.0,  vs7dPct = 4.0,  netStackG = 28.5,  winText = "SELL NOW",   winTone = "sell",   winRank = 2 },
+        },
+        meta = { totalRealmItems = 100, heldSellCount = 0 },
+    }
+    t20:SetData(sortStressSnap)
+
+    for _, group in ipairs({ { "buy", t20.buyColBtns, t20.buyCard }, { "sell", t20.sellColBtns, t20.sellCard } }) do
+        local kind, btns, card = group[1], group[2], group[3]
+        for i = 1, #btns do
+            local btn = btns[i]
+            local colKey = btn._colDef and btn._colDef.key or ("col" .. i)
+            for pass = 1, 3 do
+                local okS, errS = pcall(btn:GetScript("OnClick"), btn, "LeftButton")
+                check(okS, string.format("Top 20 %s sort %s pass %d succeeds without Lua error: %s",
+                    kind, colKey, pass, tostring(errS)))
+                local txt = stripWoWColors(btn._txt:GetText())
+                check(txt:find(" v", 1, true) ~= nil or txt:find(" ^", 1, true) ~= nil,
+                    string.format("Top 20 %s sorted header %s renders ASCII ' v'/' ^' arrow (got '%s')", kind, colKey, txt))
+            end
+        end
+        -- Right-click resets sort to default rank ('score' desc)
+        local okR, errR = pcall(btns[1]:GetScript("OnClick"), btns[1], "RightButton")
+        check(okR, "Top 20 " .. kind .. " right-click header reset succeeds: " .. tostring(errR))
+        if kind == "buy" then
+            check(t20._buySortKey == "score" and t20._buySortDir == -1, "Buy sort reset to score desc")
+        else
+            check(t20._sellSortKey == "score" and t20._sellSortDir == -1, "Sell sort reset to score desc")
+        end
+        -- Also verify Reset Rank button when sorted by another column
+        btns[2]:GetScript("OnClick")(btns[2], "LeftButton")
+        check(card._resetBtn:IsShown(), "Top 20 " .. kind .. " shows Reset Rank button on custom sort")
+        card._resetBtn:GetScript("OnClick")(card._resetBtn)
+        check(not card._resetBtn:IsShown(), "Top 20 " .. kind .. " Reset Rank restores default rank sort")
+    end
+
+    -- Verify exact Empty-State Strings in UI (Buy empty, Sell all-held, Sell zero-stock)
+    t20:SetData({
+        viewKey = "top20",
+        dataMode = "live",
+        buyRows = {},
+        sellRows = {},
+        meta = { totalRealmItems = 50, heldSellCount = 4 },
+    })
+    check(t20.buyCard._emptyFs:IsShown()
+        and t20.buyCard._emptyFs:GetText() == "No qualified buy opportunities found (all scanned items failed liquidity, fee-trap, or NPC cap filters).",
+        "Buy empty state renders exact spec string (got '" .. tostring(t20.buyCard._emptyFs:GetText()) .. "')")
+    check(t20.sellCard._emptyFs:IsShown()
+        and t20.sellCard._emptyFs:GetText() == "All 4 owned items are currently dipped, below cost, or ahead of an event -- holding beats dumping right now.",
+        "Sell all-held empty state renders exact spec string (got '" .. tostring(t20.sellCard._emptyFs:GetText()) .. "')")
+
+    t20:SetData({
+        viewKey = "top20",
+        dataMode = "live",
+        buyRows = {},
+        sellRows = {},
+        meta = { totalRealmItems = 50, heldSellCount = 0 },
+    })
+    check(t20.sellCard._emptyFs:IsShown()
+        and t20.sellCard._emptyFs:GetText() == "No owned tradable items with live AH prices found across this economy.",
+        "Sell zero-stock empty state renders exact spec string (got '" .. tostring(t20.sellCard._emptyFs:GetText()) .. "')")
+
+    -- P2-3 UI regression: footer 'Top 20 Est. Net Payout' sums ONLY displayed rows 1..20 (never row 21+)
+    local sell25 = {}
+    for k = 1, 25 do
+        sell25[k] = {
+            rank = k, itemID = 5000 + k, name = "Stock Item " .. k,
+            score = 90 - k, qty = 1, spotG = 10.0, vs7dPct = 10.0,
+            netStackG = (k <= 20) and 10.0 or 1000.0,
+            winText = "SELL NOW", winTone = "sell", winRank = 2,
+        }
+    end
+    t20:SetData({ viewKey = "top20", dataMode = "live", buyRows = {}, sellRows = sell25, meta = { heldSellCount = 0 } })
+    local ft20 = tostring(t20.sellCard._ftLeft:GetText() or "")
+    check(ft20:find("Top 20 Est. Net Payout: 200.0g", 1, true) ~= nil,
+        "P2-3: Sell footer sums only displayed rows 1..20 (200.0g, excluding row 21..25; got '" .. ft20 .. "')")
+
+    -- Restore real snapshot for zero-allocation & Hide() tooltip checks
+    t20:SetData(savedSnap)
+    t20:Render()
+
+    -- Verify ZERO frame or region allocations across repeated Render, Layout, Sort, Narrow Toggle, and Row Hovers
+    local framesBefore = #createdFrames
+    local regionsBefore = countAllRegions()
+    for _ = 1, 2 do
+        t20:Layout(1320, 740)
+        t20:Render()
+        t20:Layout(1020, 686)
+        t20.narrowSellBtn:GetScript("OnClick")(t20.narrowSellBtn)
+        t20.narrowBuyBtn:GetScript("OnClick")(t20.narrowBuyBtn)
+        t20:Layout(1320, 740)
+        for i = 1, 6 do
+            t20.buyColBtns[i]:GetScript("OnClick")(t20.buyColBtns[i], "LeftButton")
+            t20.sellColBtns[i]:GetScript("OnClick")(t20.sellColBtns[i], "LeftButton")
+        end
+        t20.buyColBtns[1]:GetScript("OnClick")(t20.buyColBtns[1], "RightButton")
+        t20.sellColBtns[1]:GetScript("OnClick")(t20.sellColBtns[1], "RightButton")
+        for _, r in ipairs({ t20.buyRows[1], t20.buyRows[2], t20.sellRows[1], t20.sellRows[2] }) do
+            if r:IsShown() then
+                r:GetScript("OnEnter")(r)
+                r:GetScript("OnLeave")(r)
+            end
+        end
+    end
+    local framesAfter = #createdFrames
+    local regionsAfter = countAllRegions()
+    check(framesAfter == framesBefore,
+        string.format("Zero frame allocations on Top 20 redraw/layout/sort/hover (before=%d, after=%d)", framesBefore, framesAfter))
+    check(regionsAfter == regionsBefore,
+        string.format("Zero region allocations on Top 20 redraw/layout/sort/hover (before=%d, after=%d)", regionsBefore, regionsAfter))
+
+    -- Verify Hide() hides GameTooltip (both directly on Top20 view and via Shell)
+    t20.buyRows[1]:GetScript("OnEnter")(t20.buyRows[1])
+    check(_G.GameTooltip:IsShown(), "GameTooltip shown on Buy row hover before Top20:Hide()")
+    t20:Hide()
+    check(not _G.GameTooltip:IsShown(), "Top20:Hide() hides GameTooltip cleanly")
+    t20:Show()
+
+    t20.sellRows[1]:GetScript("OnEnter")(t20.sellRows[1])
+    check(_G.GameTooltip:IsShown(), "GameTooltip shown on Sell row hover before Shell:Hide()")
+    gfView:Hide()
+    check(not _G.GameTooltip:IsShown(), "Shell:Hide() hides GameTooltip cleanly while on Top 20")
+    gfView:Show()
+
+    -- Verify zero runtime OnUpdate scripts across entire Top 20 subtree
+    local onUpdateCount = 0
+    local t20Root = t20:GetFrame()
+    for i = 1, #createdFrames do
+        local f = createdFrames[i]
+        if f and isDescendantOf(f, t20Root) then
+            if f.GetScript and f:GetScript("OnUpdate") ~= nil then
+                onUpdateCount = onUpdateCount + 1
+            end
+        end
+    end
+    check(onUpdateCount == 0, "Zero runtime OnUpdate scripts across Top 20 widget subtree")
+
+    -- Clean up state cleanly (hide panel first so snapshot clear skips hidden-tab UI recompute)
+    gfView:Hide()
+    if app.panel and app.panel.Hide then
+        app.panel:Hide()
+    end
+    hostEnv.clearSyntheticSnapshots()
+    resetInventoryState(uiEcon)
+    gfView:SetView("view1")
+end
+
+print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

@@ -545,9 +545,9 @@ do
 		check(txt == exp, string.format("Sidebar section %d expected '%s', got '%s'", i, exp, tostring(txt)))
 	end
 
-	-- 22 nav items including Watchlist & Stock Portfolio in OVERVIEW, All Items, Vendor Crafter, Disenchantment Crafter, Deep Analysis & Realm Market in MARKET, Forged Delivery in TURN-INS, Armory & Profit & Wealth in PROGRESS & LEDGER, Snipers in SNIPER, and Console in SYSTEM.
-	check(type(ui.navOrder) == "table" and #ui.navOrder == 22,
-		"Sidebar exposes 22 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
+	-- 25 nav items including Darkmoon Tickets in TURN-INS, Goblin Finance, Watchlist & Stock Portfolio in OVERVIEW, Stock Book, All Items, Vendor Crafter, Disenchantment Crafter, Deep Analysis & Realm Market in MARKET, Forged Delivery in TURN-INS, Armory & Profit & Wealth in PROGRESS & LEDGER, Snipers in SNIPER, and Console in SYSTEM.
+	check(type(ui.navOrder) == "table" and #ui.navOrder == 25,
+		"Sidebar exposes 25 nav items, got " .. tostring(ui.navOrder and #ui.navOrder))
 	check(ui.navBtns.auction_house == nil, "Standalone Auction House nav button has been removed")
 	local daBtn = ui.navBtns.deep_analysis
 	check(daBtn and daBtn.key == "deep_analysis" and daBtn.targetTab == "deep_analysis"
@@ -565,6 +565,10 @@ do
 	check(spBtn and spBtn.key == "stock_portfolio" and spBtn.targetTab == "stock_portfolio"
 		and spBtn.labelFs:GetText() == "Stock Portfolio",
 		"Stock Portfolio has a sidebar button routed to the stock_portfolio tab")
+	local sbBtn = ui.navBtns.stock_book
+	check(sbBtn and sbBtn.key == "stock_book" and sbBtn.targetTab == "stock_book"
+		and sbBtn.labelFs:GetText() == "Stock Book",
+		"Stock Book has a sidebar button routed to the stock_book tab")
 	local armoryBtn = ui.navBtns.armory
 	check(armoryBtn and armoryBtn.key == "armory" and armoryBtn.targetTab == "armory"
 		and armoryBtn.labelFs:GetText() == "Armory",
@@ -597,6 +601,10 @@ do
 	check(positions.armory and positions.an_overview and positions.armory == positions.an_overview + 1
 		and positions.armory < positions.sniper_gap,
 		"Armory sits immediately after Profit & Wealth inside PROGRESS & LEDGER and before SNIPER")
+	check(positions.profit_spread and positions.stock_book and positions.outliers
+		and positions.profit_spread < positions.stock_book
+		and positions.stock_book < positions.outliers,
+		"Stock Book sits between Daily Crafts (profit_spread) and Monopolies (outliers) inside MARKET")
 	check(positions.all_items and positions.vendor_crafter and positions.disenchant_crafter and positions.deep_analysis and positions.realm_market and positions.recipes and positions.crates
 		and positions.recipes < positions.all_items
 		and positions.all_items == positions.recipes + 1
@@ -606,8 +614,9 @@ do
 		and positions.realm_market == positions.deep_analysis + 1
 		and positions.realm_market < positions.crates,
 		"All Items, Vendor Crafter, Disenchantment Crafter, Deep Analysis & Realm Market sit in order inside MARKET")
-	check(positions.forged and positions.crates < positions.writs and positions.writs < positions.forged
-		and positions.forged < positions.reputation, "Forged Delivery sits between Writs and Standing in TURN-INS")
+	check(positions.forged and positions.darkmoon and positions.crates < positions.darkmoon
+		and positions.darkmoon < positions.writs and positions.writs < positions.forged
+		and positions.forged < positions.reputation, "Darkmoon Tickets sits after Crates and Forged Delivery sits between Writs and Standing in TURN-INS")
 	check(positions.auction_house == nil and positions.sniper_gap and positions.sniper_vendor and positions.sniper_de
 		and positions.sniper_gap < positions.sniper_vendor
 		and positions.sniper_vendor < positions.sniper_de
@@ -629,7 +638,7 @@ do
 	local navBottomY = lastNav._points[1][5] - lastNav:GetHeight()
 	local walletTopY = -(sidebarHeight - 12 - ui.walletCard:GetHeight())
 	check(app.panel:GetHeight() == 730 and navBottomY > walletTopY,
-		string.format("The 22nd nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
+		string.format("The 25th nav item clears the wallet card at 730px min height (navBottomY=%s > walletTopY=%s)",
 			tostring(navBottomY), tostring(walletTopY)))
 
 	local priorTab, priorSavedTab = app.activeTab, MerchantMasterDB.activeTab

@@ -71,7 +71,18 @@ local function changed(row,kind,salesChanged)
             Store.ahSalesVersion=(Store.ahSalesVersion or 1)+1
         end
     end
-    if Store.onChange then pcall(Store.onChange,row,kind or "accounting") end
+    if Store.onChange then
+        pcall(Store.onChange,row,kind or "accounting")
+    elseif kind ~= "snapshot" then
+        if ns.Inventory and type(ns.Inventory.NotifyOwnershipChange) == "function" then
+            pcall(ns.Inventory.NotifyOwnershipChange, "ownership")
+        else
+            local h = H()
+            if h and h.StockBookModel and type(h.StockBookModel.Invalidate) == "function" then
+                pcall(h.StockBookModel.Invalidate)
+            end
+        end
+    end
 end
 local rollFields = { "sold", "gross", "fee", "cogs", "estUnits", "bought", "spent", "posted", "cancelled", "expired", "depLost", "looted", "dtSum", "dtUnits", "relisted", "repriced" }
 Store.ROLL_FIELDS = rollFields
@@ -140,7 +151,7 @@ function Store.Init()
     if (tonumber(DB.schema) or 0)>1 then Store.readOnly = true; return DB end
     DB.schema = 1
     DB.subSchema=2
-    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
+    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
     DB.itemMeta=DB.itemStats
     for _, k in ipairs({ "firstLive", "errors", "disabled", "recon", "lastStanding", "chars", "zones", "tsmSyncedSales", "importedOrigins", "dismissedServices", "importedServiceGroups", "declinedCharMerges" }) do ensure(DB.stats, k) end
     -- Re-alias DB.loot[Store.ARCHIVE_DAY] to DB.archivedLoot after SavedVariables reload (merge any diverged keys without doubling).
@@ -243,6 +254,7 @@ function Store.Init()
         end
         for ck in pairs(DB.snaps) do markCharKey(ck) end
         for ck in pairs(DB.lots) do markCharKey(ck) end
+        for ck in pairs(DB.ownedAuctions) do markCharKey(ck) end
         for _, byChar in pairs(DB.roll) do
             if type(byChar) == "table" then for ck in pairs(byChar) do markCharKey(ck) end end
         end
@@ -552,9 +564,6 @@ function Store.PruneMissingLots(char, activeAuctionIDs, activeCountsByItem, maxP
     if not writable() or not char or not DB.lots or not DB.lots[char] then return 0 end
     local pruned = 0
     maxPostedAt = maxPostedAt or (Store.Now() - 60)
-    if not Store._appending and not Store._replaying then
-        DB.basisEvents[#DB.basisEvents+1]={time=Store.Now(),order=replayOrder(),pruneLots=true,char=char,activeIDs=copy(activeAuctionIDs),activeCounts=copy(activeCountsByItem),maxPostedAt=maxPostedAt}
-    end
     for itemID, lots in pairs(DB.lots[char]) do
         for i = #lots, 1, -1 do
             local lot = lots[i]
@@ -582,7 +591,12 @@ function Store.PruneMissingLots(char, activeAuctionIDs, activeCountsByItem, maxP
             if lot.qty <= 0 then table.remove(lots, idx) end
         end
     end
-    if pruned > 0 then Store.UpdateTodayListedSnap(char); changed() end
+    if pruned > 0 then
+        if not Store._appending and not Store._replaying then
+            DB.basisEvents[#DB.basisEvents+1]={time=Store.Now(),order=replayOrder(),pruneLots=true,char=char,activeIDs=copy(activeAuctionIDs),activeCounts=copy(activeCountsByItem),maxPostedAt=maxPostedAt}
+        end
+        Store.UpdateTodayListedSnap(char); changed()
+    end
     return pruned
 end
 local function resolveExactItemIDByName(char, name)
@@ -2934,6 +2948,15 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
         end
         if copyLiveStateKey(DB.wealth, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.inventory, oldKey, newKey, false) then changedAny = true end
+        if type(DB.ownedAuctions) == "table" and type(DB.ownedAuctions[oldKey]) == "table" then
+            local dstOwned = DB.ownedAuctions[newKey]
+            local srcOwned = DB.ownedAuctions[oldKey]
+            if type(dstOwned) ~= "table" or (tonumber(srcOwned.updatedAt) or 0) > (tonumber(dstOwned.updatedAt) or 0) then
+                DB.ownedAuctions[newKey] = srcOwned
+            end
+            DB.ownedAuctions[oldKey] = nil
+            changedAny = true
+        end
         if mergeLotsOpt then
             if mergeLotsForChar(DB.lots, oldKey, newKey, true) then changedAny = true end
         else
@@ -3357,6 +3380,7 @@ local function collectAllCharKeys(hostChars, activeKey)
     end
     addKeysFrom(DB.inventory)
     addKeysFrom(DB.lots)
+    addKeysFrom(DB.ownedAuctions)
     addKeysFrom(DB.ret)
     addKeysFrom(DB.pouches)
     if type(DB.basis) == "table" then
@@ -3525,6 +3549,7 @@ local function surnameMigrationFingerprint(hostChars, activeKey)
         tostring(countMapKeys(stats and stats.chars)),
         tostring(countMapKeys(stats and stats.declinedCharMerges)),
         tostring(countMapKeys(DB.inventory)),
+        tostring(countMapKeys(DB.ownedAuctions)),
         tostring(countMapKeys(DB.snaps)),
         tostring(countMapKeys(DB.intradaySnaps)),
         tostring(countMapKeys(DB.wealth)),
@@ -3638,6 +3663,12 @@ local function charHasStoredInventory(charKey, hostChars)
     local inv = type(DB.inventory) == "table" and DB.inventory[charKey] or nil
     if type(inv) == "table" then
         if next(inv.bags or {}) ~= nil or next(inv.bank or {}) ~= nil or next(inv.mail or {}) ~= nil or next(inv.gear or {}) ~= nil or (tonumber(inv.mailGold) or 0) > 0 then
+            return true
+        end
+    end
+    local oa = type(DB.ownedAuctions) == "table" and DB.ownedAuctions[charKey] or nil
+    if type(oa) == "table" then
+        if next(oa.active or {}) ~= nil or next(oa.soldPending or {}) ~= nil then
             return true
         end
     end

@@ -1240,15 +1240,15 @@ do
 				sellTab.topBar._scripts.OnSizeChanged(sellTab.topBar, 980, 176)
 			end
 			sellTab.Render()
-			check(sellTab.sellPriceSrcPill:GetWidth() == 50,
-				"R2: AHSellTab topBar at 980px uses compact layout (sellPriceSrcPill=50px, no Zone 3 overflow)")
+			check(sellTab.sellPriceSrcPill:GetWidth() == 66,
+				"R2: AHSellTab topBar at 980px uses compact layout (sellPriceSrcPill=66px, no Zone 3 overflow)")
 			sellTab.topBar:SetWidth(1040)
 			if sellTab.topBar._scripts and sellTab.topBar._scripts.OnSizeChanged then
 				sellTab.topBar._scripts.OnSizeChanged(sellTab.topBar, 1040, 176)
 			end
 			sellTab.Render()
-			check(sellTab.sellPriceSrcPill:GetWidth() == 64,
-				"R2: AHSellTab topBar at 1040px uses wide layout (sellPriceSrcPill=64px)")
+			check(sellTab.sellPriceSrcPill:GetWidth() == 76,
+				"R2: AHSellTab topBar at 1040px uses wide layout (sellPriceSrcPill=76px)")
 			sellTab.topBar:SetWidth(origTBW)
 		end
 

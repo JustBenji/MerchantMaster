@@ -126,18 +126,21 @@ end
 local ws3={
     pendingMoneyQueue={}, maxPendingMoney=8, pendingMoneyTTL=5,
     pendingMailTakeQueue={}, maxPendingMailTake=16,
+    pendingPostQueue={}, maxPendingPosts=64,
+    ahSessionID=0, ownedPrimeScheduled=false, ownedQueriedInSession=false, ownedUpdatedInSession=false, canceledInSession=false,
     trainerCache={}, recentAHBids={},
     pendingCancels={}, liveSoldNoticeTime={}, mailCache={},
     pendingBuyerInvoices={}, pendingSellerMail={},
     buybackCache={}, auctionCache={}, auctionCacheCount=0,
     auctionCacheRing={}, auctionCacheHead=1, auctionCacheTail=0, auctionCacheMax=4000,
-    ownedByID={},
+    ownedByID={}, indexedOwnedItemIDs={},
     pouchIDs={[284583]="Apprentice",[284584]="Journeyman",[284585]="Expert",[284586]="Artisan"},
     hooked=setmetatable({},{__mode="k"}),
     offlineBeforeHooks={}, offlineMailHooks={},
 }
 Capture._pendingMoneyQueue=ws3.pendingMoneyQueue
 Capture._pendingMailTakeQueue=ws3.pendingMailTakeQueue
+Capture._pendingPostQueue=ws3.pendingPostQueue
 Capture.auctionCache=ws3.auctionCache
 Capture.pendingCancels=ws3.pendingCancels
 Capture.liveSoldNoticeTime=ws3.liveSoldNoticeTime
@@ -154,6 +157,19 @@ function ws3.prunePendingCancels(now,cap)
         end
     end
     if cap and count>=cap and oldestKey~=nil then ws3.pendingCancels[oldestKey]=nil end
+end
+function ws3.noteCancelBurst()
+    local h=H()
+    if h and h.app and type(h.app.noteAuctionCancelActivity)=="function" then
+        h.app.noteAuctionCancelActivity()
+    end
+end
+function ws3.isCancelBusy()
+    local h=H()
+    if h and h.app and type(h.app.isAuctionCancelBusy)=="function" then
+        return h.app.isAuctionCancelBusy()==true
+    end
+    return false
 end
 local ownAlt,stageRepair,transferPairs,pairForIncoming,dirtySnapshot
 local function hook(target,key,kind,fn)
@@ -241,25 +257,73 @@ local function append(typ,id,qty,unit,total,where,extra,ref)
     if Store.IsDisabled(typ) then return end
     return Store.Append({type=typ,itemID=id or 0,qty=qty or 0,unit=unit or 0,total=total or 0,where=where or zone(),extra=extra or {},ref=ref})
 end
+function ws3.isPendingPostQueued(target)
+    if not target then return false end
+    local q=ws3.pendingPostQueue
+    for i=1,#q do if q[i]==target then return true end end
+    return false
+end
+function ws3.removePendingPost(target)
+    if not target then return nil end
+    local q=ws3.pendingPostQueue
+    for i=1,#q do
+        if q[i]==target then return table.remove(q,i) end
+    end
+    return nil
+end
 local function bindPostAuctionID(p,aid)
-    if not p or not aid or p.auctionID then return end
+    if not p or not aid or p.auctionID or p.isMultisell then return end
     p.auctionID=aid
     if p.row then
         p.row.extra=p.row.extra or {}; p.row.extra.auctionID=aid
         if p.row._lot then p.row._lot.auctionID=aid end
     end
+    if p._ownedNotified and ns.Inventory and ns.Inventory.OnAuctionPosted then
+        local char=Store.CurrentCharAndEcon()
+        ns.Inventory.OnAuctionPosted(char,p.itemID,p.qty,aid,(p.row and p.row.time) or p.confirmedAt or nowSec(),{bindExisting=true})
+    end
 end
-local function confirmPost(unconfirmed,auctionID)
-    local p=ws3.pendingPost
+local function confirmPost(unconfirmed,auctionID,targetEntry)
+    local q=ws3.pendingPostQueue
+    local p
+    if targetEntry then
+        p=ws3.removePendingPost(targetEntry)
+    elseif #q>0 then
+        local pickIdx=1
+        if auctionID and ws3.ownedByID and safeTable(ws3.ownedByID[auctionID]) then
+            local info=ws3.ownedByID[auctionID]
+            local key=safeTable(info.itemKey) and info.itemKey or nil
+            local targetID=(not hasSecret(info.itemID) and tonumber(info.itemID))
+                or (key and not hasSecret(key.itemID) and tonumber(key.itemID))
+                or (not hasSecret(info.itemLink) and itemID(info.itemLink))
+            if targetID then
+                for i=1,#q do
+                    if q[i].itemID==targetID then pickIdx=i; break end
+                end
+            end
+        end
+        p=table.remove(q,pickIdx)
+    end
     if not p then
-        if auctionID and ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<=30 then bindPostAuctionID(ws3.lastConfirmedPost,auctionID) end
+        if auctionID and ws3.lastConfirmedPost and not ws3.lastConfirmedPost.isMultisell and nowSec()-ws3.lastConfirmedPost.at<=30 then
+            bindPostAuctionID(ws3.lastConfirmedPost,auctionID)
+        end
         return
     end
-    ws3.pendingPost=nil; ws3.lastConfirmedPost=p
-    local delta=math.max(0,p.beforeMoney-money()); local deposit=p.deposit
+    ws3.lastConfirmedPost=p
+    p.confirmedAt=nowSec()
+    local curMoney=money()
+    local delta=math.max(0,(p.beforeMoney or curMoney)-curMoney)
+    local deposit=p.deposit
     if delta>0 then deposit=delta end
-    p.auctionID=auctionID or p.auctionID
-    p.row=append("AH_POST",p.itemID,p.qty,p.unit,-(deposit or 0),"Auction House",{name=p.name,variant=p.variant,baseName=p.baseName,auctionID=p.auctionID,unconfirmed=unconfirmed and 1 or nil})
+    if q[1] then q[1].beforeMoney=curMoney end
+    local lotAid=(not p.isMultisell) and (auctionID or p.auctionID) or nil
+    p.auctionID=lotAid
+    p.row=append("AH_POST",p.itemID,p.qty,p.unit,-(deposit or 0),"Auction House",{name=p.name,variant=p.variant,baseName=p.baseName,auctionID=lotAid,unconfirmed=unconfirmed and 1 or nil})
+    if p.row and ns.Inventory and ns.Inventory.OnAuctionPosted then
+        local char=Store.CurrentCharAndEcon()
+        p._ownedNotified=ns.Inventory.OnAuctionPosted(char,p.itemID,p.qty,lotAid,p.row.time or p.confirmedAt)
+    end
 end
 local function isPendingPostAwaitingConfirm(p)
     if not p then return false end
@@ -273,19 +337,26 @@ local function queuePost(commodity,needsConfirmation,loc,duration,qty,bid,buyout
     if loc==nil then return end
     local id=locationID(loc); if not id then return end
     qty=tonumber(qty) or 1
-    local unit=commodity and (tonumber(bid) or 0) or math.floor((tonumber(buyout) or tonumber(bid) or 0)/math.max(1,qty)+0.5)
+    local unit=commodity and (tonumber(bid) or 0) or (tonumber(buyout) or tonumber(bid) or 0)
     local ah=_G.C_AuctionHouse
     -- Under live hooksecurefunc (needsConfirmation == nil), Blizzard does not expose the return value
     -- of PostItem/PostCommodity; keep such posts unverified until AUCTION_HOUSE_AUCTION_CREATED,
     -- matching OWNED_AUCTIONS_UPDATED, or ConfirmPost* proves creation.
     local awaitConfirm=(needsConfirmation==true)
     local unverified=(needsConfirmation==nil) or awaitConfirm
-    if ws3.pendingPost and ws3.pendingPost.itemID==id and ws3.pendingPost.qty==qty and ws3.pendingPost.unit==unit and nowSec()-ws3.pendingPost.at<30 then
-        if awaitConfirm then ws3.pendingPost.needsConfirmation=true; ws3.pendingPost.unverified=true end
-        return
+    local now=nowSec()
+    local q=ws3.pendingPostQueue
+    for i=#q,1,-1 do
+        if now-(q[i].at or 0)>35 then table.remove(q,i) end
     end
-    if ws3.pendingPost then
-        if isPendingPostAwaitingConfirm(ws3.pendingPost) then ws3.pendingPost=nil else confirmPost(true) end
+    local maxCap=ws3.maxPendingPosts or 64
+    while #q>=maxCap do
+        local oldest=q[1]
+        if isPendingPostAwaitingConfirm(oldest) then
+            table.remove(q,1)
+        else
+            confirmPost(true,nil,oldest)
+        end
     end
     local deposit
     local calc=commodity and ah.CalculateCommodityDeposit or ah.CalculateItemDeposit
@@ -300,12 +371,20 @@ local function queuePost(commodity,needsConfirmation,loc,duration,qty,bid,buyout
         if postName and postName~="" then Store.IndexItemName(postName,id) end
         if hasRealBase then Store.IndexItemName(baseName,id) end
     end
-    local p={itemID=id,qty=qty,unit=unit,deposit=deposit or 0,beforeMoney=ws3.lastMoney or money(),at=nowSec(),name=postName,variant=variant,baseName=lotBase,ownedCount=ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions(),needsConfirmation=awaitConfirm,unverified=unverified}
-    ws3.pendingPost=p
+    local ownedNow=ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions()
+    if hasSecret(ownedNow) then ownedNow=nil else ownedNow=tonumber(ownedNow) end
+    local p={
+        itemID=id,qty=qty,unit=unit,deposit=deposit or 0,
+        beforeMoney=ws3.lastMoney or money(),at=now,
+        name=postName,variant=variant,baseName=lotBase,
+        ownedCount=ownedNow,needsConfirmation=awaitConfirm,unverified=unverified,
+        commodity=(commodity==true),isMultisell=(not commodity and qty>1),
+    }
+    q[#q+1]=p
     after(30,function()
-        if ready() and ws3.pendingPost==p then
-            if isPendingPostAwaitingConfirm(p) then ws3.pendingPost=nil
-            else safeCall("AH_POST",confirmPost,true) end
+        if ready() and ws3.isPendingPostQueued(p) then
+            if isPendingPostAwaitingConfirm(p) then ws3.removePendingPost(p)
+            else safeCall("AH_POST",confirmPost,true,nil,p) end
         end
     end)
 end
@@ -456,6 +535,9 @@ local function readMail(index,subIndex,identityOnly)
         if not ((tonumber(copper) or 0)==0 and tonumber(cod)==0 and (hasItem==true or (tonumber(hasItem) or 0)>0)) then return end
     end
     local m={items={},names={},itemIDs={},sender=sender,subject=subject,money=copper,cod=cod,daysLeft=daysLeft,hasItem=hasItem,wasRead=wasRead,wasReturned=wasReturned,isGM=isGM,canReply=canReply,pkgIcon=pkgIcon,stationeryIcon=stationeryIcon}
+    local readNow=nowSec()
+    local readDl=tonumber(daysLeft)
+    m.mailArrivedAt=(readDl~=nil and readDl==readDl and readDl<30) and math.floor(readNow-math.max(0,30-readDl)*86400) or readNow
     if _G.GetInboxInvoiceInfo then
         local typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce=_G.GetInboxInvoiceInfo(index)
         if hasSecret(typ,name,player,bid,buyout,deposit,fee,delay,hour,minute,count,commerce) then return end
@@ -556,6 +638,10 @@ local function mailCollectable(m)
         if prefix~="" and subject:find(prefix,1,true) then expired=true end
     end
     local canceled=subject:find("cancel",1,true)~=nil
+    if not canceled and _G.AUCTION_REMOVED_MAIL_SUBJECT then
+        local prefix=string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT)
+        if prefix~="" and subject:find(prefix,1,true) then canceled=true end
+    end
     if expired or canceled then
         return (tonumber(m.hasItem) or 0)>0 or m.hasItem==true or m.attachedID~=nil or m.attachedName~=nil
     end
@@ -571,6 +657,10 @@ local function mailEmptyShell(m)
         if prefix~="" and subject:find(prefix,1,true) then expired=true end
     end
     local canceled=subject:find("cancel",1,true)~=nil
+    if not canceled and _G.AUCTION_REMOVED_MAIL_SUBJECT then
+        local prefix=string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT)
+        if prefix~="" and subject:find(prefix,1,true) then canceled=true end
+    end
     if (expired or canceled) and not ((tonumber(m.hasItem) or 0)>0 or m.hasItem==true or m.attachedID~=nil or m.attachedName~=nil) then return true end
     return false
 end
@@ -675,6 +765,8 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
             cached.attachedName=(type(live.attachedName)=="string" and live.attachedName~="" and not isRetrievingText(live.attachedName)) and live.attachedName or cached.attachedName
             cached.attachedCount=(tonumber(live.attachedCount) and tonumber(live.attachedCount)>0) and live.attachedCount or cached.attachedCount
             cached.money=(live.money and live.money>0) and live.money or cached.money
+            if live.daysLeft~=nil then cached.daysLeft=live.daysLeft; cached.mailArrivedAt=live.mailArrivedAt
+            elseif cached.mailArrivedAt==nil and live.mailArrivedAt~=nil then cached.mailArrivedAt=live.mailArrivedAt end
             cached.slotSig=live.slotSig
             m=cached
         else
@@ -687,6 +779,12 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
         m=cached
     else
         return
+    end
+    local mailArrivedAt=tonumber(m.mailArrivedAt)
+    if not mailArrivedAt or mailArrivedAt<=0 then
+        local mailDl=tonumber(m.daysLeft)
+        mailArrivedAt=(mailDl~=nil and mailDl==mailDl and mailDl<30) and math.floor(now-math.max(0,30-mailDl)*86400) or now
+        m.mailArrivedAt=mailArrivedAt
     end
     local baseFp=m.baseFp or mailFingerprint(char,m,1); m.baseFp=baseFp
     local seen=db().seenMail
@@ -782,16 +880,38 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
         local baseName=(id and id>0 and Model and Model.ItemName) and Model.ItemName(id) or nil
         local variant=(itemName~="" and id and id>0 and itemName:find("%s+of%s+") and itemName~=baseName) and itemName or nil
         m.pendingCash=true; ws3.mailCache[index]=m
-        ws3.pendingSellerMail[#ws3.pendingSellerMail+1]={m=m,index=index,fp=fp,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache,cashSlots=inInbox+consumedInCache,at=now,before=money(),
+        ws3.pendingSellerMail[#ws3.pendingSellerMail+1]={m=m,index=index,fp=fp,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache,cashSlots=inInbox+consumedInCache,at=now,mailArrivedAt=mailArrivedAt,before=money(),
             id=id,qty=qty,unit=unit,cash=cash,extra={gross=gross,fee=fee,depositReturned=dep,saleAt=saleAt,buyer=buyer,name=(itemName~="" and itemName or m.itemName),variant=variant}}
     else
         local id=tonumber(m.attachedID) or Store.ResolveItemIDByName(char,m.attachedName)
+        local qty=tonumber(m.attachedCount) or 1
         local subj=string.lower(m.subject or ""); local cancel=subj:find("cancel",1,true)~=nil
+        if not cancel and _G.AUCTION_REMOVED_MAIL_SUBJECT then
+            local prefix=string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT)
+            if prefix~="" and subj:find(prefix,1,true) then cancel=true end
+        end
         local lots=Store.Lots(char,id); local matched=lots and #lots>0
         local row
-        if cancel then if matched then row=append("AH_CANCEL",id,tonumber(m.attachedCount) or 1,0,0,"Auction House",{name=m.attachedName,mailFallback=true}) else return end
-        else row=append("AH_EXPIRE",id,tonumber(m.attachedCount) or 1,0,0,"Auction House",{name=m.attachedName,mailFallback=true}) end
-        if row then m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder; m.slotSig=m.slotSig or mailSlotSig(char,m); seen[fp]={exp=now+31*86400,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache}; m.fingerprint=fp; ws3.mailCache[index]=m end
+        local settled,handled=false,false
+        if cancel then
+            if matched then
+                row=append("AH_CANCEL",id,qty,0,0,"Auction House",{name=m.attachedName,mailFallback=true})
+                if row and id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
+                    ns.Inventory.OnAuctionSettled(char,id,qty,"AH_CANCEL",m.mailArrivedAt or row.time or now)
+                end
+            else
+                if id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
+                    settled,handled=ns.Inventory.OnAuctionSettled(char,id,qty,"AH_CANCEL",m.mailArrivedAt or now)
+                end
+                if not settled and not handled then return end
+            end
+        else
+            row=append("AH_EXPIRE",id,qty,0,0,"Auction House",{name=m.attachedName,mailFallback=true})
+            if row and id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
+                ns.Inventory.OnAuctionSettled(char,id,qty,"AH_EXPIRE",m.mailArrivedAt or row.time or now)
+            end
+        end
+        if row or settled or handled then m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder; m.slotSig=m.slotSig or mailSlotSig(char,m); seen[fp]={exp=now+31*86400,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache}; m.fingerprint=fp; ws3.mailCache[index]=m end
     end
 end
 local function sellerMailCleared(p)
@@ -828,6 +948,10 @@ local function confirmSellerMail(direct,beforeCall)
                 local m=p.m; m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder
                 m.fingerprint=p.fp
                 db().seenMail[p.fp]={exp=nowSec()+31*86400,base=p.base,ord=p.ord,batchCount=p.batchCount}
+                if p.id and p.id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
+                    local sellChar=Store.CurrentCharAndEcon()
+                    ns.Inventory.OnAuctionSettled(sellChar,p.id,p.qty,"AH_SELL",p.mailArrivedAt or (p.m and p.m.mailArrivedAt) or row.time or nowSec())
+                end
             end
         end
     end
@@ -1635,7 +1759,7 @@ local function settlePendingVendorPayment(paid,fallbackEntry)
             break
         end
     end
-    if not ws3.pendingPost and not ws3.pendingBid and not ws3.pendingCommodity and not ws3.pendingFavorBuy then
+    if #ws3.pendingPostQueue==0 and not ws3.pendingBid and not ws3.pendingCommodity and not ws3.pendingFavorBuy then
         local entry=fallbackEntry
         if entry then
             for i,cur in ipairs(q) do
@@ -1709,7 +1833,7 @@ local function buyMerchant(index,quantity)
         local curMoney=money()
         local paid=beforeMoney-curMoney
         local pConfirmed=false
-        if paid>0 and (not ws3.pendingPost and not ws3.pendingPouch) then
+        if paid>0 and (#ws3.pendingPostQueue==0 and not ws3.pendingPouch) then
             if settlePendingVendorPayment(paid,p) then
                 ws3.lastMoney=curMoney
                 pConfirmed=true
@@ -2809,21 +2933,37 @@ function Capture.InstallHooks()
         end
         hookPost("PostItem",false)
         hookPost("PostCommodity",true)
-        hook(ah,"ConfirmPostItem","AH_POST",function(...)
-            if ws3.pendingPost then
-                ws3.pendingPost.needsConfirmation=false; ws3.pendingPost.unverified=false; ws3.pendingPost.at=nowSec()
-                local p=ws3.pendingPost
-                after(30,function() if ready() and ws3.pendingPost==p and not isPendingPostAwaitingConfirm(p) then safeCall("AH_POST",confirmPost,true) end end)
-            elseif not (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<30) then queuePost(false,false,...) end
-        end)
-        hook(ah,"ConfirmPostCommodity","AH_POST",function(...)
-            if ws3.pendingPost then
-                ws3.pendingPost.needsConfirmation=false; ws3.pendingPost.unverified=false; ws3.pendingPost.at=nowSec()
-                local p=ws3.pendingPost
-                after(30,function() if ready() and ws3.pendingPost==p and not isPendingPostAwaitingConfirm(p) then safeCall("AH_POST",confirmPost,true) end end)
-            elseif not (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<30) then queuePost(true,false,...) end
+        local function handleConfirmPost(isCommodity,...)
+            local q=ws3.pendingPostQueue
+            local loc=...
+            local targetID=loc~=nil and locationID(loc) or nil
+            local p=nil
+            for i=#q,1,-1 do
+                local cand=q[i]
+                if (not targetID or cand.itemID==targetID) and (cand.commodity==isCommodity) then
+                    p=cand; break
+                end
+            end
+            if not p and #q>0 then p=q[#q] end
+            if p then
+                p.needsConfirmation=false; p.unverified=false; p.at=nowSec()
+                after(30,function()
+                    if ready() and ws3.isPendingPostQueued(p) and not isPendingPostAwaitingConfirm(p) then
+                        safeCall("AH_POST",confirmPost,true,nil,p)
+                    end
+                end)
+            elseif not (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<30) then
+                queuePost(isCommodity,false,...)
+            end
+        end
+        hook(ah,"ConfirmPostItem","AH_POST",function(...) handleConfirmPost(false,...) end)
+        hook(ah,"ConfirmPostCommodity","AH_POST",function(...) handleConfirmPost(true,...) end)
+        hook(ah,"QueryOwnedAuctions","INVENTORY",function()
+            ws3.ownedQueriedInSession=true
         end)
         hook(ah,"CancelAuction","AH_CANCEL",function(id)
+            ws3.noteCancelBurst()
+            ws3.canceledInSession=true
             local info=ownedAuction(id); local iid=auctionItem(info); if not iid then return end
             local cost=ah.GetCancelCost and ah.GetCancelCost(id) or 0
             if hasSecret(iid,info.quantity,cost,info.unitPrice,info.buyoutAmount) then return end
@@ -3251,7 +3391,7 @@ local function playerMoney()
         for i=#q,1,-1 do if now-(q[i].at or 0)>10 then table.remove(q,i) end end
         if settlePendingVendorPayment(paid,nil) then return end
     end
-    if ws3.pendingPost and not isPendingPostAwaitingConfirm(ws3.pendingPost) and delta<0 then confirmPost(); return end
+    if ws3.pendingPostQueue[1] and not isPendingPostAwaitingConfirm(ws3.pendingPostQueue[1]) and delta<0 then confirmPost(false,nil,ws3.pendingPostQueue[1]); return end
     if ws3.pendingVendorSell and nowSec()-ws3.pendingVendorSell.at<=10 and delta>0 then
         local p=ws3.pendingVendorSell; ws3.pendingVendorSell=nil; local received=current-p.beforeMoney
         if received>0 then
@@ -3386,6 +3526,13 @@ local wealthEvalBank,wealthEvalEpoch={},nil
 local lastWealthSnapAt
 function Capture.QueueWealthSnapshot(opts)
     opts=opts or {}; if not ready() or Store.IsDisabled("SNAPSHOT") then return end
+    if not opts.sync and not opts.force and ws3.isCancelBusy() then
+        if not Capture._snapshotQueued then
+            Capture._snapshotQueued=true
+            after(1.5,function() Capture._snapshotQueued=nil; if ready() then safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end end)
+        end
+        return
+    end
     if Capture._snapshotRunning then Capture._snapshotAgain=true; return end
     local h=H(); if not (h and h.app and h.app.char) then return end
     local priceVersion=(h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h.GetEffectivePriceVersion and h.GetEffectivePriceVersion()) or h.priceCacheEpoch or 0
@@ -4668,9 +4815,60 @@ local function isBankOpen()
     local shown=_G.BankFrame and _G.BankFrame.IsShown and _G.BankFrame:IsShown()
     return not hasSecret(shown) and shown==true or false
 end
+function Capture.ResetOwnedAuctionsSession()
+    ws3.ahSessionID=(ws3.ahSessionID or 0)+1
+    ws3.ownedPrimeScheduled=false
+    ws3.ownedQueriedInSession=false
+    ws3.ownedUpdatedInSession=false
+    ws3.canceledInSession=false
+end
+function Capture.PrimeOwnedAuctionsQuery()
+    if ws3.ownedPrimeScheduled or ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then return false end
+    local ah=_G.C_AuctionHouse
+    if not ah or type(ah.QueryOwnedAuctions)~="function" then return false end
+    ws3.ownedPrimeScheduled=true
+    local session=ws3.ahSessionID or 0
+    after(0.25,function()
+        ws3.ownedPrimeScheduled=false
+        if not ready() or (ws3.ahSessionID or 0)~=session or ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then return end
+        local ahFrame=_G.AuctionHouseFrame
+        local ahShown=ahFrame and ahFrame.IsShown and ahFrame:IsShown()
+        if hasSecret(ahShown) or ahShown~=true then return end
+        local curAH=_G.C_AuctionHouse
+        if not curAH or type(curAH.QueryOwnedAuctions)~="function" then return end
+        if type(curAH.IsThrottledMessageSystemReady)=="function" then
+            local okR,isReady=pcall(curAH.IsThrottledMessageSystemReady)
+            if not okR or hasSecret(isReady) or isReady~=true then return end
+        end
+        local h=H()
+        if h and h.app and h.app._ahBuyingMode then return end
+        local ms=h and h.MarketScan
+        if ms then
+            local msSt=type(ms.GetState)=="function" and ms.GetState() or nil
+            if type(msSt)=="table" and msSt.active then return end
+            if type(ms.HasActiveBagScan)=="function" and ms.HasActiveBagScan() then return end
+        end
+        if h and h.AHChannel and type(h.AHChannel.IsBusy)=="function" and h.AHChannel.IsBusy() then return end
+        local cancelEng=h and h.AHCancelEngine
+        local cSt=cancelEng and type(cancelEng.GetState)=="function" and cancelEng.GetState() or nil
+        if type(cSt)=="table" and (cSt.pendingOwnedRefresh or cSt.ownedLoaded or cSt.scanning or (tonumber(cSt.lastOwnedQueryAt) or 0)>0) then return end
+        if ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then return end
+        ws3.ownedQueriedInSession=true
+        pcall(curAH.QueryOwnedAuctions,{})
+    end)
+    return true
+end
+handlers.AUCTION_HOUSE_SHOW=function()
+    Capture.PrimeOwnedAuctionsQuery()
+end
 handlers.AUCTION_HOUSE_CLOSED=function()
+    Capture.ResetOwnedAuctionsSession()
     ws3.pendingCommodity=nil; ws3.pendingBid=nil
-    if ws3.pendingPost and isPendingPostAwaitingConfirm(ws3.pendingPost) then ws3.pendingPost=nil end
+    for i=#ws3.pendingPostQueue,1,-1 do
+        if isPendingPostAwaitingConfirm(ws3.pendingPostQueue[i]) then
+            table.remove(ws3.pendingPostQueue,i)
+        end
+    end
     for k in pairs(ws3.auctionCache) do ws3.auctionCache[k]=nil end
     ws3.auctionCacheCount=0
     ws3.auctionCacheRing={}
@@ -4678,7 +4876,11 @@ handlers.AUCTION_HOUSE_CLOSED=function()
     ws3.auctionCacheTail=0
     for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
     ws3.prunePendingCancels(nowSec())
-    if ns.Inventory then ns.Inventory.ScanCurrentChar({ skipGear = true }) end; dirtySnapshot()
+    if ns.Inventory then
+        ns.Inventory.ScanCurrentChar({ skipGear = true })
+        if ns.Inventory.NotifyOwnershipChange then ns.Inventory.NotifyOwnershipChange("ownership") end
+    end
+    dirtySnapshot()
 end
 handlers.AUCTION_HOUSE_PURCHASE_COMPLETED=function(id)
     local p=ws3.pendingBid
@@ -4691,18 +4893,21 @@ local function hasCollectableAHMail()
     end
     return false
 end
-function Capture.SyncOwnedAuctions()
+function Capture.SyncOwnedAuctions(preList,preCount)
     local ah=_G.C_AuctionHouse
-    if not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo then return 0 end
+    if not preList and (not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo) then return 0 end
     if not (_G.AuctionHouseFrame and _G.AuctionHouseFrame.IsShown and _G.AuctionHouseFrame:IsShown()) then return 0 end
-    if ws3.pendingPost or (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<=30) then return 0 end
+    if #ws3.pendingPostQueue>0 or (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<=30) then return 0 end
     local hasNewMail=_G.HasNewMail and _G.HasNewMail()
     if hasSecret(hasNewMail) then return 0 end
     if (not Capture.visitedMailboxThisSession and hasNewMail~=false) or hasNewMail==true or hasCollectableAHMail() then return 0 end
-    local n=ah.GetNumOwnedAuctions(); if n==nil or hasSecret(n) then return 0 end
+    local n=preCount
+    if n==nil then n=ah and ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions() end
+    if n==nil or hasSecret(n) then return 0 end
+    n=tonumber(n); if not n then return 0 end
     local activeIDs,counts={},{}
     for i=1,n do
-        local info=ah.GetOwnedAuctionInfo(i)
+        local info=preList and preList[i] or ah.GetOwnedAuctionInfo(i)
         if safeTable(info) then
             if hasSecret(info.auctionID,info.status,info.quantity) then return 0 end
             local id=auctionItem(info)
@@ -4734,23 +4939,26 @@ local function ownedAuctionName(info)
     if not hasSecret(info.itemName) and type(info.itemName)=="string" and info.itemName~="" then return info.itemName end
     return nil
 end
-local function indexOwnedAuctionNames()
+local function indexOwnedAuctionNames(preList,preCount)
     local ah=_G.C_AuctionHouse
-    if not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo then return 0 end
-    local n=ah.GetNumOwnedAuctions(); if hasSecret(n) or not tonumber(n) then return 0 end
+    if not preList and (not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo) then return 0 end
+    local n=preCount
+    if n==nil then n=ah and ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions() end
+    if hasSecret(n) or not tonumber(n) then return 0 end
     for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
     local indexed=0
     for i=1,tonumber(n) do
-        local info=ah.GetOwnedAuctionInfo(i)
+        local info=preList and preList[i] or ah.GetOwnedAuctionInfo(i)
         if safeTable(info) then
             if not hasSecret(info.auctionID) and info.auctionID~=nil then
                 ws3.ownedByID[info.auctionID]=info
             end
             local id=auctionItem(info)
-            if id and id>0 then
+            if id and id>0 and not ws3.indexedOwnedItemIDs[id] then
                 local nm=ownedAuctionName(info)
                 if nm and nm~="" then
                     if Store.IndexItemName then Store.IndexItemName(nm,id) end
+                    ws3.indexedOwnedItemIDs[id]=true
                     indexed=indexed+1
                 end
             end
@@ -4758,31 +4966,195 @@ local function indexOwnedAuctionNames()
     end
     return indexed
 end
-handlers.OWNED_AUCTIONS_UPDATED=function()
-    indexOwnedAuctionNames()
+function ws3.captureOwnedAuctionsSnapshot(fromOwnedEvent,preList,preCount)
     local ah=_G.C_AuctionHouse
-    local function latestOwnedID(targetItem)
-        if ah and ah.GetNumOwnedAuctions and ah.GetOwnedAuctionInfo then
-            local n=ah.GetNumOwnedAuctions()
-            if hasSecret(n) then return nil end
-            local info=n and n>0 and ah.GetOwnedAuctionInfo(n)
-            if safeTable(info) and not hasSecret(info.auctionID) and auctionItem(info)==targetItem then return info.auctionID end
+    if not preList and (not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo) then return false end
+    local ahFrame=_G.AuctionHouseFrame
+    local ahShown=ahFrame and ahFrame.IsShown and ahFrame:IsShown()
+    if hasSecret(ahShown) then return false end
+    local n=preCount
+    if n==nil then n=ah and ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions() end
+    if n==nil or hasSecret(n) then return false end
+    n=tonumber(n)
+    if not n or n<0 then return false end
+    if not ahShown and n==0 then return false end
+    if n==0 and not fromOwnedEvent then return false end
+    local activeMap,soldPendingMap,byAuctionID={},{},{}
+    local resolvedRows=0
+    for i=1,n do
+        local info=preList and preList[i] or ah.GetOwnedAuctionInfo(i)
+        if hasSecret(info) then return false end
+        if safeTable(info) then
+            if hasSecret(info.auctionID,info.status,info.quantity,info.itemID,info.itemLink,info.itemKey) then return false end
+            local id=auctionItem(info)
+            if id and id>0 then
+                resolvedRows=resolvedRows+1
+                local qty=tonumber(info.quantity) or 1
+                local st=tonumber(info.status) or 0
+                if qty>0 then
+                    if st==1 then
+                        soldPendingMap[id]=(soldPendingMap[id] or 0)+qty
+                    elseif st==0 or info.status==nil then
+                        activeMap[id]=(activeMap[id] or 0)+qty
+                    end
+                    if info.auctionID~=nil then
+                        local naid=tonumber(info.auctionID)
+                        if naid and naid>0 then
+                            byAuctionID[naid]={itemID=id,qty=qty,status=st}
+                        end
+                    end
+                end
+            end
         end
     end
-    local ownedIncreased=ws3.pendingPost and ah and ah.GetNumOwnedAuctions and ws3.pendingPost.ownedCount and (tonumber(ah.GetNumOwnedAuctions()) or 0)>(tonumber(ws3.pendingPost.ownedCount) or 0)
-    if ws3.pendingPost and (ownedIncreased or (not isPendingPostAwaitingConfirm(ws3.pendingPost) and (not ws3.pendingPost.ownedCount or not ah.GetNumOwnedAuctions or ah.GetNumOwnedAuctions()>ws3.pendingPost.ownedCount))) then
-        confirmPost(false,latestOwnedID(ws3.pendingPost.itemID))
-    elseif ws3.lastConfirmedPost and not ws3.lastConfirmedPost.auctionID and nowSec()-ws3.lastConfirmedPost.at<=30 then
-        local aid=latestOwnedID(ws3.lastConfirmedPost.itemID)
-        if aid then bindPostAuctionID(ws3.lastConfirmedPost,aid) end
-    else
-        Capture.SyncOwnedAuctions()
+    if n>0 and resolvedRows~=n then return false end
+    if ns.Inventory and ns.Inventory.AcceptOwnedAuctionsSnapshot then
+        local char,econ=Store.CurrentCharAndEcon()
+        local allowEmpty=(n==0 and (ws3.ownedQueriedInSession==true or ws3.canceledInSession==true))
+        ns.Inventory.AcceptOwnedAuctionsSnapshot(char,econ,activeMap,soldPendingMap,byAuctionID,nowSec(),{allowEmpty=allowEmpty})
+        if n==0 and not allowEmpty then return false end
+        return true
     end
+    return false
+end
+handlers.OWNED_AUCTIONS_UPDATED=function()
+    ws3.ownedUpdatedInSession=true
+    local ah=_G.C_AuctionHouse
+    local rawList,rawCount=nil,nil
+    if ah and ah.GetNumOwnedAuctions and ah.GetOwnedAuctionInfo then
+        local rn=ah.GetNumOwnedAuctions()
+        if not hasSecret(rn) and tonumber(rn) then
+            rawCount=tonumber(rn)
+            rawList={}
+            for i=1,rawCount do
+                rawList[i]=ah.GetOwnedAuctionInfo(i)
+            end
+        end
+    end
+    indexOwnedAuctionNames(rawList,rawCount)
+    local char=Store.CurrentCharAndEcon()
+    local function collectAssignedLotIDs()
+        local assigned={}
+        for _,lots in pairs(Store.Lots(char)) do
+            if type(lots)=="table" then
+                for _,lot in ipairs(lots) do
+                    if type(lot)=="table" and lot.auctionID then
+                        assigned[tonumber(lot.auctionID) or lot.auctionID]=true
+                    end
+                end
+            end
+        end
+        return assigned
+    end
+    local function latestOwnedID(targetItem,usedIDs)
+        if not rawCount then return nil end
+        local bestUnassigned,bestAny=nil,nil
+        for i=1,rawCount do
+            local info=rawList[i]
+            if safeTable(info) and not hasSecret(info.auctionID,info.status) and auctionItem(info)==targetItem then
+                local st=tonumber(info.status) or 0
+                local aid=tonumber(info.auctionID)
+                if aid and aid>0 and st==0 then
+                    if not (usedIDs and usedIDs[aid]) then
+                        if not bestUnassigned or aid>bestUnassigned then bestUnassigned=aid end
+                    end
+                    if not bestAny or aid>bestAny then bestAny=aid end
+                end
+            end
+        end
+        return bestUnassigned or bestAny
+    end
+    local q=ws3.pendingPostQueue
+    local curCount=rawCount
+    if #q>0 then
+        local usedIDs=collectAssignedLotIDs()
+        local ownedItemCounts={}
+        if curCount and curCount>0 then
+            for i=1,curCount do
+                local info=rawList[i]
+                if safeTable(info) and not hasSecret(info.status) then
+                    local st=tonumber(info.status) or 0
+                    local iid=auctionItem(info)
+                    if iid and iid>0 and st==0 then
+                        ownedItemCounts[iid]=(ownedItemCounts[iid] or 0)+1
+                    end
+                end
+            end
+        end
+        local maxConfirms=0
+        if curCount then
+            local minBase=nil
+            for i=1,#q do
+                local oc=tonumber(q[i].ownedCount)
+                if oc and (not minBase or oc<minBase) then minBase=oc end
+            end
+            if minBase and curCount>minBase then
+                maxConfirms=curCount-minBase
+            end
+        end
+        local confirmed=0
+        while confirmed<maxConfirms and #q>0 do
+            local pick=nil
+            for i=1,#q do
+                local cand=q[i]
+                if cand.ownedCount and curCount>cand.ownedCount and ownedItemCounts[cand.itemID] and ownedItemCounts[cand.itemID]>0 then
+                    pick=cand; break
+                end
+            end
+            if not pick then
+                for i=1,#q do
+                    local cand=q[i]
+                    if cand.ownedCount and curCount>cand.ownedCount and not isPendingPostAwaitingConfirm(cand) then
+                        pick=cand; break
+                    end
+                end
+            end
+            if not pick then break end
+            local slots=(pick.isMultisell and math.max(1,tonumber(pick.qty) or 1)) or 1
+            if ownedItemCounts[pick.itemID] then
+                ownedItemCounts[pick.itemID]=math.max(0,ownedItemCounts[pick.itemID]-slots)
+            end
+            local aid=latestOwnedID(pick.itemID,usedIDs)
+            if aid then usedIDs[aid]=true end
+            confirmPost(false,aid,pick)
+            confirmed=confirmed+slots
+        end
+        local i=1
+        while i<=#q do
+            local cand=q[i]
+            if not isPendingPostAwaitingConfirm(cand) and (not cand.ownedCount or not curCount or curCount>cand.ownedCount) then
+                local aid=latestOwnedID(cand.itemID,usedIDs)
+                if aid then usedIDs[aid]=true end
+                confirmPost(false,aid,cand)
+            else
+                i=i+1
+            end
+        end
+    elseif ws3.lastConfirmedPost and not ws3.lastConfirmedPost.auctionID and not ws3.lastConfirmedPost.isMultisell and nowSec()-ws3.lastConfirmedPost.at<=30 then
+        local usedIDs=collectAssignedLotIDs()
+        local aid=latestOwnedID(ws3.lastConfirmedPost.itemID,usedIDs)
+        if aid then bindPostAuctionID(ws3.lastConfirmedPost,aid) end
+    end
+    ws3.captureOwnedAuctionsSnapshot(true,rawList,rawCount)
+    Capture.SyncOwnedAuctions(rawList,rawCount)
 end
 handlers.AUCTION_CANCELED=function(id)
+    ws3.noteCancelBurst()
+    ws3.canceledInSession=true
     if ws3.ownedByID and id~=nil then ws3.ownedByID[id]=nil end
     local p=ws3.pendingCancels[id]; ws3.pendingCancels[id]=nil
-    if p and nowSec()-p.at<=30 then append("AH_CANCEL",p.itemID,p.qty,p.unitPrice or 0,-p.cost,"Auction House",{auctionID=p.auctionID or id,unitPrice=p.unitPrice}) end
+    local appended=nil
+    if p and nowSec()-p.at<=30 then appended=append("AH_CANCEL",p.itemID,p.qty,p.unitPrice or 0,-p.cost,"Auction House",{auctionID=p.auctionID or id,unitPrice=p.unitPrice}) end
+    local invNotified=false
+    if ns.Inventory then
+        if ns.Inventory.OnAuctionCanceled and id~=nil then
+            local char=Store.CurrentCharAndEcon()
+            invNotified=ns.Inventory.OnAuctionCanceled(char,id)
+        end
+        if not appended and not invNotified and ns.Inventory.NotifyOwnershipChange then
+            ns.Inventory.NotifyOwnershipChange("auction_cancel")
+        end
+    end
 end
 handlers.CHAT_MSG_SYSTEM=function(msg)
     if type(msg)~="string" or msg=="" then return end
@@ -4867,7 +5239,11 @@ local bankSlotScanPending=false
 local function runBankSlotScan()
     bankSlotScanPending=false
     if not isBankOpen() then return end
-    if ns.Inventory then ns.Inventory.ScanBank(); ns.Inventory.ScanCurrentChar({ skipGear = true }) end
+    if ns.Inventory then
+        ns.Inventory.ScanBank()
+        ns.Inventory.ScanCurrentChar({ skipGear = true })
+        if ns.Inventory.NotifyOwnershipChange then ns.Inventory.NotifyOwnershipChange("ownership") end
+    end
     Capture._snapshotSignature=nil
     dirtySnapshot()
 end
@@ -4913,6 +5289,7 @@ handlers.BANKFRAME_CLOSED=function()
     bankSlotScanPending=false
     if ns.Inventory then
         ns.Inventory.ScanCurrentChar({ skipGear = true })
+        if ns.Inventory.NotifyOwnershipChange then ns.Inventory.NotifyOwnershipChange("ownership") end
     end
     Capture._snapshotSignature=nil
     dirtySnapshot()
@@ -5078,6 +5455,7 @@ handlers.MAIL_CLOSED=function()
         if observedEmpty and ns.Inventory.ReceiveTransitMail then
             ns.Inventory.ReceiveTransitMail(Store.CurrentCharAndEcon(), {}, { fullScan = true, inboxPlayerMoney = 0, snapshotAt = nowSec() })
         end
+        if ns.Inventory.NotifyOwnershipChange then ns.Inventory.NotifyOwnershipChange("ownership") end
     end
     dirtySnapshot()
 end

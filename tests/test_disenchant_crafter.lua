@@ -232,12 +232,12 @@ check(rowAAS.minDE == rowA.minDE and rowAAS.maxDE == rowA.maxDE,
 	string.format("arcaneSalvager=true keeps minDE/maxDE invariant (%s/%s vs %s/%s)",
 		tostring(rowAAS.minDE), tostring(rowAAS.maxDE), tostring(rowA.minDE), tostring(rowA.maxDE)))
 
--- Epic ranged craft (ilvl 61 Armor -> 1-2x Nexus Crystal): min/max stay invariant while avg shifts with AS
+-- Epic ilvl 61 Armor craft (fixed 1x Nexus Crystal): min/max/avg stay fixed at 95000 both with and without AS
 do
 	stubItemInfo[997108] = { "Synthetic Epic Legs", nil, 4, 61, 56, "Armor", "Leather", 1, "INVTYPE_LEGS", 132624, 1000, 4, 2 }
 	setAHItem(20725, 100000, 100000, 20, { { price = 100000, qty = 20 } })
 	ns.InvalidatePriceCache()
-	local recEpicRanged = {
+	local recEpicFixed = {
 		spellID = 997510,
 		outputItemID = 997108,
 		name = "Synthetic Epic Legs",
@@ -246,18 +246,48 @@ do
 		numMade = 1,
 		reagents = { { REAG_BOLT, 1 } },
 	}
-	local rowEpOff = DC.EvaluateRecipe(recEpicRanged, ctxCutOn, legacyBase, {})
-	local rowEpOn = DC.EvaluateRecipe(recEpicRanged, ctxASOn, legacyBase, {})
-	check(rowEpOff ~= nil and rowEpOff.minDE == 95000 and rowEpOff.maxDE == 190000,
-		"Epic ranged craft base minDE/maxDE expected 95000/190000, got "
-			.. tostring(rowEpOff and rowEpOff.minDE) .. "/" .. tostring(rowEpOff and rowEpOff.maxDE))
-	check(rowEpOn ~= nil and rowEpOn.minDE == 95000 and rowEpOn.maxDE == 190000
-		and rowEpOff.avgDE < rowEpOn.avgDE and rowEpOn.avgDE <= rowEpOn.maxDE,
-		string.format("Epic ranged craft AS keeps minDE/maxDE (%s/%s) while shifting avgDE (%s -> %s)",
+	local rowEpOff = DC.EvaluateRecipe(recEpicFixed, ctxCutOn, legacyBase, {})
+	local rowEpOn = DC.EvaluateRecipe(recEpicFixed, ctxASOn, legacyBase, {})
+	check(rowEpOff ~= nil and rowEpOff.minDE == 95000 and rowEpOff.maxDE == 95000 and rowEpOff.avgDE == 95000,
+		string.format("Epic ilvl 61 craft base minDE/maxDE/avgDE expected 95000/95000/95000, got %s/%s/%s",
+			tostring(rowEpOff and rowEpOff.minDE), tostring(rowEpOff and rowEpOff.maxDE),
+			tostring(rowEpOff and rowEpOff.avgDE)))
+	check(rowEpOn ~= nil and rowEpOn.minDE == 95000 and rowEpOn.maxDE == 95000 and rowEpOn.avgDE == 95000,
+		string.format("Epic ilvl 61 craft AS keeps fixed 1x minDE/maxDE/avgDE at 95000, got %s/%s/%s",
 			tostring(rowEpOn and rowEpOn.minDE), tostring(rowEpOn and rowEpOn.maxDE),
-			tostring(rowEpOff and rowEpOff.avgDE), tostring(rowEpOn and rowEpOn.avgDE)))
+			tostring(rowEpOn and rowEpOn.avgDE)))
 	stubItemInfo[997108] = nil
 	clearAHItem(20725)
+	ns.InvalidatePriceCache()
+end
+
+-- Epic ranged craft (ilvl 52 Armor -> 2-4x Small Brilliant Shard 14343): min/max stay invariant while avg shifts with AS
+do
+	stubItemInfo[997109] = { "Synthetic Epic Bracers", nil, 4, 52, 47, "Armor", "Leather", 1, "INVTYPE_WRIST", 132624, 600, 4, 2 }
+	setAHItem(14343, 20000, 20000, 20, { { price = 20000, qty = 20 } })
+	ns.InvalidatePriceCache()
+	local recEpicRanged = {
+		spellID = 997511,
+		outputItemID = 997109,
+		name = "Synthetic Epic Bracers",
+		prof = "leatherworking",
+		skill = 285,
+		numMade = 1,
+		reagents = { { REAG_BOLT, 1 } },
+	}
+	local rowEpROff = DC.EvaluateRecipe(recEpicRanged, ctxCutOn, legacyBase, {})
+	local rowEpROn = DC.EvaluateRecipe(recEpicRanged, ctxASOn, legacyBase, {})
+	check(rowEpROff ~= nil and rowEpROff.minDE == 38000 and rowEpROff.maxDE == 76000 and rowEpROff.avgDE == 57000,
+		string.format("Epic ranged ilvl 52 craft base minDE/maxDE/avgDE expected 38000/76000/57000, got %s/%s/%s",
+			tostring(rowEpROff and rowEpROff.minDE), tostring(rowEpROff and rowEpROff.maxDE),
+			tostring(rowEpROff and rowEpROff.avgDE)))
+	check(rowEpROn ~= nil and rowEpROn.minDE == 38000 and rowEpROn.maxDE == 76000 and rowEpROn.avgDE == 68400
+		and rowEpROff.avgDE < rowEpROn.avgDE and rowEpROn.avgDE <= rowEpROn.maxDE,
+		string.format("Epic ranged ilvl 52 craft AS keeps minDE/maxDE (%s/%s) while shifting avgDE (%s -> %s)",
+			tostring(rowEpROn and rowEpROn.minDE), tostring(rowEpROn and rowEpROn.maxDE),
+			tostring(rowEpROff and rowEpROff.avgDE), tostring(rowEpROn and rowEpROn.avgDE)))
+	stubItemInfo[997109] = nil
+	clearAHItem(14343)
 	ns.InvalidatePriceCache()
 end
 

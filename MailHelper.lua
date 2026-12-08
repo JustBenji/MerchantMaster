@@ -277,6 +277,8 @@ local state = {
     seenBlocked = {},
     lootedCount = 0,
     lootedCopper = 0,
+    observedMoneyDelta = false,
+    pendingEmptyAbove = 0,
     fetchedUnits = 0,
     targetMailID = nil,
     targetMailSig = nil,
@@ -660,6 +662,14 @@ local function slotSignature(info)
         tostring(info.itemCount or 0),
         tostring(info.codAmount or 0),
     }, "|")
+end
+
+local function readPlayerMoney()
+    if type(_G.GetMoney) ~= "function" then return nil end
+    local ok, m = pcall(_G.GetMoney)
+    if not ok or hasSecret(m) then return nil end
+    local n = tonumber(m)
+    return (n and n >= 0) and math.floor(n + 0.5) or nil
 end
 
 local function buildSummaryStatus(reason)
@@ -1085,6 +1095,8 @@ function MH.Stop(reason)
     local settleTok = state.settleSerial
     state.lastSlot = nil
     state.lastAttTake = nil
+    state.observedMoneyDelta = false
+    state.pendingEmptyAbove = 0
     state.targetMailID = nil
     state.targetMailSig = nil
     state.openMailFinished = false
@@ -1398,6 +1410,8 @@ function MH.StartOpenMailLoot(mailID)
     state.serial = state.serial + 1
     state.lastSlot = nil
     state.lastAttTake = nil
+    state.observedMoneyDelta = false
+    state.pendingEmptyAbove = 0
     state.slotRetries = {}
     state.seenCOD = {}
     state.seenBlocked = {}
@@ -1469,6 +1483,8 @@ function MH.StartItemFetch(itemID, itemName, opts)
     state.serial = state.serial + 1
     state.lastSlot = nil
     state.lastAttTake = nil
+    state.observedMoneyDelta = false
+    state.pendingEmptyAbove = 0
     state.slotRetries = {}
     state.seenCOD = {}
     state.seenBlocked = {}
@@ -1529,6 +1545,8 @@ function MH.StartGoldFetch(opts)
     state.seenBlocked = {}
     state.lootedCount = 0
     state.lootedCopper = 0
+    state.observedMoneyDelta = false
+    state.pendingEmptyAbove = 0
     state.fetchedUnits = 0
     state.skippedCOD = 0
     state.skippedBlocked = 0
@@ -1580,6 +1598,8 @@ function MH.Start(mode)
     state.seenBlocked = {}
     state.lootedCount = 0
     state.lootedCopper = 0
+    state.observedMoneyDelta = false
+    state.pendingEmptyAbove = 0
     state.fetchedUnits = 0
     state.skippedCOD = 0
     state.skippedBlocked = 0
@@ -1891,32 +1911,75 @@ function MH.Step()
 
     -- Reconcile previous step: only count a retry when the exact same uncollected mail
     -- remained unchanged; clear/retire retries when the take succeeded (inbox shrunk or slot mutated).
+    -- Also detect when an adjacent mail emptied/arrived mid-take (two-phase AH deletion) so we do not double-count gold.
     if state.lastSlot then
         local prev = state.lastSlot
         state.lastSlot = nil
         local unchanged = false
         local curInfo = nil
-        if numItems == prev.numItems and prev.index >= 1 and prev.index <= numItems then
+        local curMoney = readPlayerMoney()
+        local moneyDelta = (curMoney ~= nil and prev.playerMoney ~= nil) and (curMoney - prev.playerMoney) or nil
+        if moneyDelta ~= nil and moneyDelta > 0 then
+            state.observedMoneyDelta = true
+        end
+        local sameNumItems = (numItems == prev.numItems)
+        local function matchesPrevSlot(ci)
+            if not ci then return false end
+            if slotSignature(ci) ~= prev.sig
+                or (ci.money or 0) ~= (prev.money or 0)
+                or (ci.itemCount or 0) ~= (prev.itemCount or 0) then
+                return false
+            end
+            if prev.attSig ~= nil and prev.attSig ~= "" then
+                return mailAttachmentFingerprint(ci.index) == prev.attSig
+            end
+            return true
+        end
+        if prev.index >= 1 and prev.index <= numItems then
             local _, ci = MH.ClassifySlot(prev.index)
             curInfo = ci
-            if curInfo and slotSignature(curInfo) == prev.sig
-                and (curInfo.money or 0) == (prev.money or 0)
-                and (curInfo.itemCount or 0) == (prev.itemCount or 0) then
-                if prev.attSig ~= nil and prev.attSig ~= "" then
-                    unchanged = (mailAttachmentFingerprint(prev.index) == prev.attSig)
+            if matchesPrevSlot(curInfo) then
+                if sameNumItems then
+                    unchanged = true
+                elseif numItems > (prev.numItems or 0) then
+                    if not (prev.action == "money" and moneyDelta ~= nil and moneyDelta > 0) then
+                        unchanged = true
+                    end
                 else
+                    local moneyConfirmed = (moneyDelta ~= nil and moneyDelta > 0)
+                    local noMoneyReceived = (moneyDelta ~= nil and moneyDelta == 0 and state.observedMoneyDelta == true)
+                    if (not moneyConfirmed) and (noMoneyReceived or prev.hadEmptyAbove or (prev.aboveSig ~= nil and prev.aboveSig ~= prev.sig)) then
+                        unchanged = true
+                    end
+                end
+            end
+        end
+        if (not unchanged) and numItems < (prev.numItems or 0) and prev.index > numItems
+            and prev.action == "money" and state.observedMoneyDelta == true and moneyDelta ~= nil and moneyDelta == 0 then
+            local shiftedIdx = prev.index - ((prev.numItems or 0) - numItems)
+            if shiftedIdx >= 1 and shiftedIdx <= numItems then
+                local _, si = MH.ClassifySlot(shiftedIdx)
+                if matchesPrevSlot(si) then
                     unchanged = true
                 end
             end
         end
+        if numItems < (prev.numItems or 0) then
+            state.pendingEmptyAbove = math.max(0, (state.pendingEmptyAbove or 0) - ((prev.numItems or 0) - numItems))
+        end
         if unchanged then
-            state.slotRetries[prev.instKey] = (state.slotRetries[prev.instKey] or 0) + 1
+            if sameNumItems then
+                state.slotRetries[prev.instKey] = (state.slotRetries[prev.instKey] or 0) + 1
+            end
             state.lootedCount = math.max(0, state.lootedCount - 1)
             state.lootedCopper = math.max(0, state.lootedCopper - (prev.copper or 0))
         else
             state.slotRetries[prev.instKey] = nil
+            if sameNumItems and curInfo and (curInfo.money or 0) == 0 and (curInfo.itemCount or 0) == 0 then
+                state.pendingEmptyAbove = (state.pendingEmptyAbove or 0) + 1
+            end
             if prev.action == "item" and (prev.copper or 0) > 0 and curInfo
-                and numItems == (prev.numItems or 0)
+                and (sameNumItems or prev.hadEmptyAbove)
                 and (curInfo.sender or "") == (prev.sender or "")
                 and (curInfo.subject or "") == (prev.subject or "")
                 and (curInfo.money or 0) > 0 then
@@ -1970,8 +2033,13 @@ function MH.Step()
         end
         state.hadUnloadedAboveCursor = false
         state.lastScanNumItems = numItems
+        local hadEmptyAbove = (state.pendingEmptyAbove or 0) > 0
+        local prevAboveSig = nil
         for i = startIdx, 1, -1 do
             local kind, info = MH.ClassifySlot(i)
+            if kind == "empty" then
+                hadEmptyAbove = true
+            end
             if kind == "skip_unloaded" then
                 state.hadUnloadedAboveCursor = true
                 local bKey = "unloaded:" .. tostring(i)
@@ -2010,6 +2078,9 @@ function MH.Step()
                         itemCount = info.itemCount or 0,
                         action = "money",
                         copper = info.money or 0,
+                        hadEmptyAbove = hadEmptyAbove,
+                        aboveSig = prevAboveSig,
+                        playerMoney = readPlayerMoney(),
                     }
                     state.lootedCount = state.lootedCount + 1
                     state.lootedCopper = state.lootedCopper + (info.money or 0)
@@ -2025,6 +2096,7 @@ function MH.Step()
                     return true, "money", i
                 end
             end
+            prevAboveSig = (kind == "empty") and "empty" or (info and slotSignature(info) or kind)
         end
         MH.Stop("done")
         return false, "done"
@@ -2036,8 +2108,13 @@ function MH.Step()
     end
     state.hadUnloadedAboveCursor = false
     state.lastScanNumItems = numItems
+    local hadEmptyAbove = (state.pendingEmptyAbove or 0) > 0
+    local prevAboveSig = nil
     for i = startIdx, 1, -1 do
         local kind, info = MH.ClassifySlot(i)
+        if kind == "empty" then
+            hadEmptyAbove = true
+        end
         if kind == "skip_unloaded" then
             state.hadUnloadedAboveCursor = true
             local bKey = "unloaded:" .. tostring(i)
@@ -2095,6 +2172,9 @@ function MH.Step()
                         attSig = (action == "item") and mailAttachmentFingerprint(i) or nil,
                         action = action,
                         copper = expectedCopper or 0,
+                        hadEmptyAbove = hadEmptyAbove,
+                        aboveSig = prevAboveSig,
+                        playerMoney = readPlayerMoney(),
                     }
                     state.lootedCount = state.lootedCount + 1
                     state.lootedCopper = state.lootedCopper + (expectedCopper or 0)
@@ -2126,6 +2206,7 @@ function MH.Step()
                 end
             end
         end
+        prevAboveSig = (kind == "empty") and "empty" or (info and slotSignature(info) or kind)
     end
 
     MH.Stop("done")

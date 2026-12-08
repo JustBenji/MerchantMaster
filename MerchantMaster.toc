@@ -18,6 +18,7 @@ Data_DisenchantMeta.lua
 Disenchant.lua
 Pricing.lua
 Calculators.lua
+DarkmoonModel.lua
 Professor_Engine.lua
 UI_Theme.lua
 Sounds.lua
@@ -48,6 +49,9 @@ ArmoryData.lua
 ArmoryDB.lua
 ArmoryEngine.lua
 UI_Armory.lua
+StockBookModel.lua
+UI_StockBook.lua
+UI_DarkmoonTickets.lua
 UI_DisenchantHelper.lua
 UI_TrainerStats.lua
 SniperEngine.lua
@@ -61,6 +65,14 @@ DashboardBloombergModel.lua
 UI_DashboardBloomberg.lua
 RealmMarketModel.lua
 UI_RealmMarket.lua
+GoblinFinanceModel.lua
+GoblinFinanceCharts.lua
+GoblinFinanceTop20.lua
+UI_GoblinFinanceView1.lua
+UI_GoblinFinanceView2.lua
+UI_GoblinFinanceDeepDive.lua
+UI_GoblinFinanceTop20.lua
+UI_GoblinFinance.lua
 UI_MinimizedBar.lua
 UI_AHChrome.lua
 UI_AHSellTab.lua

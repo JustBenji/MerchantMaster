@@ -6800,8 +6800,11 @@ local function rebuildSharedTransmuteCooldownGroup(ch, nowEpoch)
 		local exp = readableTradeVal(raw) and tonumber(raw) or nil
 		if exp and exp > now and (not latest or exp > latest) then latest = exp end
 	end
+	local prevLatest = groups and groups.alchemy_transmute
 	if groups then groups.alchemy_transmute = latest end
-	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
+	if prevLatest ~= latest then
+		ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
+	end
 	return latest
 end
 
@@ -6988,12 +6991,15 @@ local function computeActiveCharCooldownRemaining(recipe, nowEpoch)
 		local cds, cdGroups = ensureActiveCharCooldowns()
 		if directConfirmedReady and cds then cds[spellID] = nil end
 		if grp then
-			if cdGroups then cdGroups[grp] = nil end
-			if grp == "alchemy_transmute" and cds then
-				for _, sibID in ipairs(SHARED_TRANSMUTE_LIST) do
-					cds[sibID] = nil
+			if grp == "alchemy_transmute" then
+				if cds then
+					for _, sibID in ipairs(SHARED_TRANSMUTE_LIST) do
+						cds[sibID] = nil
+					end
 				end
 				rebuildSharedTransmuteCooldownGroup(ns.activeChar, now)
+			elseif cdGroups then
+				cdGroups[grp] = nil
 			end
 		end
 		return 0, directConfirmedReady and "live" or "shared_live"

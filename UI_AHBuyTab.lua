@@ -421,7 +421,7 @@ ns.AHBuyTab = AHBuyTab
 			U.spaceBound = ch.SyncSpaceBinding(
 				"ah_buy",
 				PRIMARY_BTN_NAME,
-				forceClear and false or isBuySpaceEligible
+				(not forceClear) and isBuySpaceEligible or false
 			) and true or false
 			U.spacePending = ch.IsSpacePendingSync and ch.IsSpacePendingSync() or false
 			return U.spaceBound
@@ -2138,7 +2138,7 @@ ns.AHBuyTab = AHBuyTab
 						local dNum = tonumber(pt.d) and math.floor(pt.d) or curDay
 						local diff = curDay - dNum
 						rows[#rows + 1] = {
-							when = (diff == 0) and "Today" or string.format("-%dd", math.max(1, diff)),
+							when = (diff == 0) and "Today" or (diff > 0 and string.format("-%dd", diff) or ("Day " .. tostring(dNum))),
 							price = tonumber(pt.price),
 							qty = math.max(0, math.floor(tonumber(pt.qty) or 0)),
 							vel = tonumber(pt.salesPerDay),
@@ -2517,7 +2517,25 @@ ns.AHBuyTab = AHBuyTab
 					tonumber(stk.altsTotal) or 0,
 					tonumber(stk.total) or 0
 				))
-				setTextCached(AHBuyTab.itemMetaFs, palHex("hexMuted", "98989d") .. (isComm and "Commodity|r" or "Equipment|r"))
+				local buyKindTag
+				if isComm then
+					buyKindTag = "Commodity"
+				else
+					local cid = sel.classID
+					if not cid and sel.itemID and _G.C_Item and _G.C_Item.GetItemInfoInstant then
+						local okI, _, _, _, _, _, instCid = pcall(_G.C_Item.GetItemInfoInstant, sel.itemLink or sel.itemID)
+						if okI and type(instCid) == "number" then cid = instCid end
+					end
+					local isPet = (cid == 17) or (type(sel.itemLink) == "string" and sel.itemLink:find("battlepet:", 1, true) ~= nil)
+					if isPet then
+						buyKindTag = "Battle Pet"
+					elseif cid == 2 or cid == 4 then
+						buyKindTag = "Equipment"
+					else
+						buyKindTag = "Item"
+					end
+				end
+				setTextCached(AHBuyTab.itemMetaFs, palHex("hexMuted", "98989d") .. buyKindTag .. "|r")
 			else
 				local qIcon = resolveIcon(nil)
 				if U.lastZ1Icon ~= qIcon then

@@ -234,6 +234,8 @@ Chart.FormatAxisMoney = formatAxisMoney
 -- circle clamping (alpha^2 + beta^2 <= 9) so interpolated curves never overshoot extrema.
 function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
     if type(points) ~= "table" then return {} end
+    if minY ~= nil and (type(minY) ~= "number" or minY ~= minY or minY == math.huge or minY == -math.huge) then minY = nil end
+    if maxY ~= nil and (type(maxY) ~= "number" or maxY ~= maxY or maxY == math.huge or maxY == -math.huge) then maxY = nil end
     local clean = {}
     for i = 1, #points do
         local pt = points[i]
@@ -248,11 +250,15 @@ function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
     end
     local n = #clean
     if n <= 2 then
+        for i = 1, n do
+            local cy = clean[i].y
+            if minY ~= nil and cy < minY then cy = minY end
+            if maxY ~= nil and cy > maxY then cy = maxY end
+            clean[i].y = cy
+        end
         return clean
     end
     points = clean
-    if minY ~= nil and (type(minY) ~= "number" or minY ~= minY or minY == math.huge or minY == -math.huge) then minY = nil end
-    if maxY ~= nil and (type(maxY) ~= "number" or maxY ~= maxY or maxY == math.huge or maxY == -math.huge) then maxY = nil end
     local steps = math.max(1, math.min(6, math.floor(tonumber(stepsPerSeg) or (n <= 24 and 4 or 3))))
     local h, delta, m = {}, {}, {}
     for i = 1, n - 1 do
@@ -299,14 +305,20 @@ function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
             end
         end
     end
-    local out = { { x = points[1].x, y = points[1].y } }
+    local yFirst = points[1].y
+    if minY ~= nil and yFirst < minY then yFirst = minY end
+    if maxY ~= nil and yFirst > maxY then yFirst = maxY end
+    local out = { { x = points[1].x, y = yFirst } }
     for i = 1, n - 1 do
         local p0, p1 = points[i], points[i + 1]
         local dx = h[i]
         local y0, y1 = p0.y, p1.y
         local segLo, segHi = math.min(y0, y1), math.max(y0, y1)
         if dx <= 1e-6 then
-            out[#out + 1] = { x = p1.x, y = y1 }
+            local cy = y1
+            if minY ~= nil and cy < minY then cy = minY end
+            if maxY ~= nil and cy > maxY then cy = maxY end
+            out[#out + 1] = { x = p1.x, y = cy }
         else
             for s = 1, steps do
                 local t = s / steps

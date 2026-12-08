@@ -2,6 +2,13 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.0] - 2026-12-08
+
+*   **Darkmoon Faire Prize Tickets (`/mm darkmoon` / `/mm dmf`):** Added a Craftsman's-Writs-style overview comparing side-by-side **Buy AH** vs **Craft Cost**, **Prof / Skill**, **Tier** (T1-T4 Neutral rep lockout caps and unlimited T5 repeats), **c/Tix** efficiency ranking, **+ Craft** / **+ Buy** Unified Shopping List integration, and a built-in Selected-Item Ticket Calculator (`50` / `1,200` / custom targets).
+*   **Goblin Finance & Stock Book (`/mm finance` / `/mm stockbook`):** Added the multi-view market terminal (**View 1** market overview, **View 2** 2x2 grid, **Top 20** movers, and **Deep Dive** candles, technical indicators, and AH ask ladder) scaled for widescreen displays, alongside the **Stock Book** holdings ledger.
+*   **Buying Owned Scope (`Owned ALL` / `Owned This Char` / `Owned No`) & Refresh:** Added per-character bank and mail filtering when calculating buying quantities, plus in-page item and reagent refresh buttons.
+*   **AH Cancel Performance & Payout Fixes:** Eliminated Auction House cancel lag while MerchantMaster is open, fixed the 50x sold payout bug, and streamlined the cancel table layout.
+
 ## [3.6.0] - 2026-12-04
 
 *   **MerchantMaster Armory & Spell-School Optimizer:** Added the interactive **Armory** tab (`/mm armory`, now under **Progress & Ledger**) with a 3D dressed paper-doll panel (grounded character, separate weapon shelf, compact stats), live Forever stat hydration, Wishlist stars, and balanced **Min Cost** / **Item** comparison columns.

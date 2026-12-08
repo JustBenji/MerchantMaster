@@ -3829,6 +3829,203 @@ local function runStage5AuctionatorParityTests()
 		markBagsDirty()
 	end
 
+	-- MM Sell Unit Price Update Bug Fix regressions (Pristine Leather partial-stack post, row click sync, undercut recalc, Refresh reset, pill width, restore)
+	do
+		tab.SelectTab()
+		tab.SetSubTab("prices")
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.postAllActive = false
+		sl.pendingPost = nil
+		sl.pendingSearch = nil
+		sl.warningConfirm = nil
+		itemMetaMap[81011] = { name = "Pristine Leather", quality = 1, itemLevel = 1, maxStack = 1000, sellPrice = 50, classID = 7, isReagent = true }
+		bagState[0][7] = { itemID = 81011, stackCount = 466, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81011::::::::60:::::::|h[Pristine Leather]|h|r" }
+		markBagsDirty()
+
+		of.AddBagItemToSell(81011, 100, { name = "Pristine Leather" })
+		local plIdx = #sl.items
+		sl.activeIndex = plIdx
+		of.SetSellUndercutMode("1c")
+		mockCommLadder[81011] = {
+			{ unitPrice = 274, quantity = 50, numOwnerItems = 50, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+			{ unitPrice = 300, quantity = 200, numOwnerItems = 0, containsOwnerItem = false, owners = { "LeatherRival" }, totalNumberOfOwners = 2 },
+		}
+		ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 81011)
+
+		-- Verify priceSrcPill width in wide (76px) and compact (66px) layouts so "Own Top" never truncates
+		tab.topBar:SetWidth(1048)
+		tab.Render()
+		check(tab.sellPriceSrcPill:GetWidth() == 76 and stripColors(tab.sellPriceSrcFs:GetText()) == "Own Top",
+			"Sell price fix: Wide sellPriceSrcPill is 76px wide and displays 'Own Top', got w="
+				.. tostring(tab.sellPriceSrcPill:GetWidth()) .. " txt=" .. tostring(stripColors(tab.sellPriceSrcFs:GetText())))
+		check(tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "74",
+			"Sell price fix: Initial Own Top price populates 0g 2s 74c")
+		tab.topBar:SetWidth(768)
+		tab.Render()
+		check(tab.sellPriceSrcPill:GetWidth() == 66,
+			"Sell price fix: Compact sellPriceSrcPill widens to 66px, got w=" .. tostring(tab.sellPriceSrcPill:GetWidth()))
+		tab.topBar:SetWidth(1048)
+		tab.Render()
+
+		-- Click row 2 (300c = 3s 00c) even while an EditBox reports lagging focus -> updates G/S/C immediately to 0/2/99 and highlights row 2
+		local origGHasFocus = tab.sellPriceGBox.HasFocus
+		local origGClearFocus = tab.sellPriceGBox.ClearFocus
+		tab.sellPriceGBox.HasFocus = function() return true end
+		tab.sellPriceGBox.ClearFocus = function() end
+		tab.sellPriceGBox:SetText("99")
+		tab.sellPricesRows[2]:Click("LeftButton")
+		tab.sellPriceGBox.HasFocus = origGHasFocus
+		tab.sellPriceGBox.ClearFocus = origGClearFocus
+		check(sl.items[plIdx].customPrice == 299 and sl.items[plIdx].selectedListingPrice == 300
+			and sl.items[plIdx].selectedListingForceMatch == false and sl.items[plIdx].selectedListingIsOwn == false,
+			"Sell price fix: Clicking 300c competitor row sets customPrice=299 and selectedListingPrice=300")
+		check(tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "99"
+			and stripColors(tab.sellPriceSrcFs:GetText()) == "Custom",
+			"Sell price fix: Clicking 300c row updates G/S/C boxes immediately to 0/2/99 even under lagging EditBox focus")
+		check(tab.sellPricesRows[2]._isSelected == true and tab.sellPricesRows[2].selBar and tab.sellPricesRows[2].selBar:IsShown()
+			and tab.sellPricesRows[1]._isSelected == false and tab.sellPricesRows[1].selBar and not tab.sellPricesRows[1].selBar:IsShown(),
+			"Sell price fix: Selected 300c row shows warm-gold selection indicator while unselected own row stays clean")
+
+		-- Partial stack post (100 of 466) preserves customPrice=299 and selectedListingPrice=300 across post_refresh
+		postCommCalls = {}
+		of.SetSellItemQty(plIdx, 100)
+		tab.postBtn:Click("LeftButton")
+		check(#postCommCalls == 1 and postCommCalls[1].qty == 100 and postCommCalls[1].unitPrice == 299,
+			"Sell price fix: Partial stack post submits 100x at 299c")
+		bagState[0][7].stackCount = 366
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56101)
+		check(sl.items[plIdx].remaining == 366 and sl.items[plIdx].postQty == 100
+			and sl.items[plIdx].customPrice == 299 and sl.items[plIdx].selectedListingPrice == 300,
+			"Sell price fix: Partial stack completion (stayOnItem=true) preserves customPrice=299 and selectedListingPrice=300")
+		-- post_refresh ladder returns with Own Top still at 274c + newly posted 299c + rival at 300c
+		mockCommLadder[81011] = {
+			{ unitPrice = 274, quantity = 50, numOwnerItems = 50, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+			{ unitPrice = 299, quantity = 100, numOwnerItems = 100, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+			{ unitPrice = 300, quantity = 200, numOwnerItems = 0, containsOwnerItem = false, owners = { "LeatherRival" }, totalNumberOfOwners = 2 },
+		}
+		ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 81011)
+		check(sl.items[plIdx].liveUnit == 274 and sl.items[plIdx].liveIsOwn == true
+			and sl.items[plIdx].customPrice == 299 and sl.items[plIdx].selectedListingPrice == 300,
+			"Sell price fix: post_refresh does NOT revert customPrice=299 back to liveUnit=274 Own Top")
+		check(tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "99",
+			"Sell price fix: Unit Price boxes remain 0g 2s 99c after post_refresh")
+		check(tab.sellPricesRows[3]._isSelected == true and tab.sellPricesRows[3].selBar:IsShown()
+			and tab.sellPricesRows[1]._isSelected == false and tab.sellPricesRows[2]._isSelected == false,
+			"Sell price fix: Highlight tracks 300c listing row cleanly after ladder shifts to row 3")
+
+		-- Undercut rule changes recalculate from selectedListingPrice (300c): -1c -> match -> -1s -> -1% -> cycle
+		tab.sellUcBtns[1]:Click("LeftButton")
+		check(sl.undercutMode == "match" and sl.items[plIdx].customPrice == 300
+			and tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "3" and tab.sellPriceCBox:GetText() == "0",
+			"Sell price fix: Switching rule -1c -> match recalculates selectedListingPrice 300c -> 300c (0/3/0)")
+		tab.sellUcBtns[3]:Click("LeftButton")
+		check(sl.undercutMode == "1s" and sl.items[plIdx].customPrice == 200
+			and tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "0",
+			"Sell price fix: Switching rule match -> -1s recalculates selectedListingPrice 300c -> 200c (0/2/0)")
+		tab.sellUcBtns[4]:Click("LeftButton")
+		check(sl.undercutMode == "pct" and sl.items[plIdx].customPrice == 297
+			and tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "97",
+			"Sell price fix: Switching rule -1s -> -1% recalculates selectedListingPrice 300c -> 297c (0/2/97)")
+		tab.sellUcBtn:Click("LeftButton")
+		tab.sellUcBtn:Click("LeftButton")
+		check(sl.undercutMode == "1c" and sl.items[plIdx].customPrice == 299
+			and tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "99",
+			"Sell price fix: CycleSellUndercutMode (pct -> match -> 1c) recalculates selectedListingPrice 300c -> 299c")
+
+		-- Shift-click exact match, own-row click, and manual typed price are NOT altered by undercut mode changes
+		mockShift = true
+		tab.sellPricesRows[3]:Click("LeftButton")
+		mockShift = false
+		check(sl.items[plIdx].customPrice == 300 and sl.items[plIdx].selectedListingForceMatch == true,
+			"Sell price fix: Shift-clicking 300c row sets selectedListingForceMatch=true")
+		of.SetSellUndercutMode("1s")
+		check(sl.items[plIdx].customPrice == 300,
+			"Sell price fix: Undercut change preserves exact Shift-clicked listing price (300c)")
+		tab.sellPricesRows[1]:Click("LeftButton")
+		check(sl.items[plIdx].customPrice == 274 and sl.items[plIdx].selectedListingIsOwn == true
+			and tab.sellPricesRows[1]._isSelected == true and tab.sellPricesRows[1].selBar:IsShown(),
+			"Sell price fix: Clicking own 274c row keeps own highlight + shows gold accent bar and sets selectedListingIsOwn=true")
+		of.SetSellUndercutMode("1c")
+		check(sl.items[plIdx].customPrice == 274,
+			"Sell price fix: Undercut change preserves clicked own listing price (274c)")
+		of.SetSellItemPrice(plIdx, 450, nil)
+		check(sl.items[plIdx].customPrice == 450 and sl.items[plIdx].selectedListingPrice == nil
+			and tab.sellPricesRows[1]._isSelected == false and tab.sellPricesRows[3]._isSelected == false,
+			"Sell price fix: Manual SetSellItemPrice clears selectedListingPrice and removes row highlight")
+		of.SetSellUndercutMode("1s")
+		check(sl.items[plIdx].customPrice == 450,
+			"Sell price fix: Undercut change preserves manual customPrice (450c) when selectedListingPrice is nil")
+
+		-- RefreshSellSearch resets customPrice + selectedListingPrice back to live AH lowest (274c Own Top)
+		of.SetSellUndercutMode("1c")
+		tab.sellPricesRows[3]:Click("LeftButton")
+		check(sl.items[plIdx].customPrice == 299 and sl.items[plIdx].selectedListingPrice == 300,
+			"Sell price fix: Re-selecting 300c row restores customPrice=299 before Refresh test")
+		searchCalls = {}
+		tab.sellRefreshBtn:Click("LeftButton")
+		check(sl.items[plIdx].customPrice == nil and sl.items[plIdx].selectedListingPrice == nil and #searchCalls >= 1,
+			"Sell price fix: RefreshSellSearch clears customPrice and selectedListingPrice and dispatches live scan")
+		check(tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "74"
+			and stripColors(tab.sellPriceSrcFs:GetText()) == "Own Top"
+			and tab.sellPricesRows[3]._isSelected == false and not tab.sellPricesRows[3].selBar:IsShown(),
+			"Sell price fix: Refresh immediately resets Unit Price boxes to live AH lowest 0/2/74 (Own Top) and clears highlight")
+		ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 81011)
+		check((of.ComputeSellUnitPrice(sl.items[plIdx])) == 274,
+			"Sell price fix: Completed Refresh scan stays on live AH lowest (274c)")
+
+		-- SelectSellItem & RestoreState handle selectedListingPrice cleanly
+		tab.sellPricesRows[3]:Click("LeftButton")
+		bagState[0][2] = { itemID = 81002, stackCount = 3, isLocked = false, isBound = false,
+			hyperlink = "|cff1eff00|Hitem:81002::::::::60:::::::|h[Daily Elixir B]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81002, 3)
+		local secondIdx = #sl.items
+		sl.items[secondIdx].customPrice = nil
+		sl.items[secondIdx].selectedListingPrice = 9999
+		of.SelectSellItem(secondIdx)
+		check(sl.items[secondIdx].selectedListingPrice == nil,
+			"Sell price fix: SelectSellItem clears stale selectedListingPrice when customPrice is nil")
+		of.SelectSellItem(plIdx)
+		check(sl.items[plIdx].customPrice == 299 and sl.items[plIdx].selectedListingPrice == 300,
+			"Sell price fix: SelectSellItem preserves valid customPrice and selectedListingPrice when switching back")
+		local snapSell = of.SerializeState()
+		snapSell.stages.sell.items[secondIdx].selectedListingPrice = 8888
+		of.RestoreState(snapSell)
+		sl = of.GetState().stages.sell
+		check(sl.items[plIdx].customPrice == 299 and sl.items[plIdx].selectedListingPrice == 300
+			and sl.items[plIdx].selectedListingForceMatch == false and sl.items[plIdx].selectedListingIsOwn == false
+			and sl.items[secondIdx].selectedListingPrice == nil,
+			"Sell price fix: RestoreState preserves valid selectedListingPrice and strips stale selectedListingPrice without customPrice")
+		of.RemoveSellItem(secondIdx)
+
+		-- Final remaining stack post (366 of 366 -> remainingBags == 0, stayOnItem == false) clears customPrice & selectedListingPrice
+		sl.pendingSearch = nil
+		of.SetSellItemQty(plIdx, 366)
+		postCommCalls = {}
+		tab.postBtn:Click("LeftButton")
+		check(#postCommCalls == 1 and postCommCalls[1].qty == 366 and postCommCalls[1].unitPrice == 299,
+			"Sell price fix: Final stack post submits remaining 366x at 299c")
+		bagState[0][7] = nil
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56102)
+		check(sl.items[plIdx].status == "done" and sl.items[plIdx].customPrice == nil
+			and sl.items[plIdx].selectedListingPrice == nil and sl.items[plIdx].selectedListingForceMatch == nil
+			and sl.items[plIdx].selectedListingIsOwn == nil,
+			"Sell price fix: Finishing final stack (stayOnItem=false) clears customPrice and selectedListing metadata")
+
+		bagState[0][2] = nil
+		bagState[0][7] = nil
+		mockCommLadder[81011] = nil
+		itemMetaMap[81011] = nil
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingSearch = nil
+		markBagsDirty()
+	end
+
 	-- Cleanup
 	tab.HideTab()
 	_G.C_AuctionHouse = origAH

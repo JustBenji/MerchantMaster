@@ -3692,14 +3692,22 @@ function UI.ScheduleRefresh()
     if not (pVis and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_") then return end
     UI.refreshGeneration = (UI.refreshGeneration or 0) + 1
     local generation = UI.refreshGeneration
-    local function run()
+    local cancelBusy = (a and a.isAuctionCancelBusy and a.isAuctionCancelBusy()) and true or false
+    local delay = cancelBusy and 1.5 or 0.5
+    local function run(attempts)
         if generation ~= UI.refreshGeneration then return end
         local a2 = app()
+        if a2 and a2.isAuctionCancelBusy and a2.isAuctionCancelBusy() and (attempts or 0) < 10 then
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0.5, function() run((attempts or 0) + 1) end)
+            end
+            return
+        end
         local p2 = a2 and a2.panel
         local p2Vis = p2 and ((p2.IsVisible and p2:IsVisible()) or (not p2.IsVisible and p2.IsShown and p2:IsShown()))
         if p2Vis and type(a2.activeTab) == "string" and a2.activeTab:sub(1, 3) == "an_" then refresh() end
     end
-    if C_Timer and C_Timer.After then C_Timer.After(0.5, run) end
+    if C_Timer and C_Timer.After then C_Timer.After(delay, function() run(0) end) end
 end
 
 function UI.Register()
@@ -3712,7 +3720,36 @@ function UI.Register()
         GetPriceSource = function(source, itemID, filters) return ns.Model.GetPriceSource(source, itemID, filters) end,
         GetItemStats = function(itemID, filters) return ns.Model.GetItemStats(itemID, filters) end }
     UI.registered = _G.MerchantMasterAPI.RegisterAnalytics(UI.provider)
-    ns.Store.onChange = function(row,kind) ns.Model.Invalidate(kind); UI.ScheduleRefresh() end
+    ns.Store.onChange = function(row,kind)
+        ns.Model.Invalidate(kind)
+        UI.ScheduleRefresh()
+        if kind ~= "snapshot" then
+            if ns.Inventory and type(ns.Inventory.NotifyOwnershipChange) == "function" then
+                pcall(ns.Inventory.NotifyOwnershipChange, "ownership")
+            else
+                local h = H()
+                if h then
+                    if h.StockBookModel and type(h.StockBookModel.Invalidate) == "function" then
+                        pcall(h.StockBookModel.Invalidate)
+                    end
+                    local a = h.app
+                    if a then
+                        if a.stockBookProvider and type(a.stockBookProvider.Invalidate) == "function" then
+                            pcall(a.stockBookProvider.Invalidate, "ownership")
+                        end
+                        if a.stockPortfolioProvider and type(a.stockPortfolioProvider.Invalidate) == "function" then
+                            pcall(a.stockPortfolioProvider.Invalidate, "ownership")
+                        end
+                        local p = a.panel
+                        local pVis = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
+                        if pVis and not a._minimized and (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio") and type(a.scheduleRefresh) == "function" then
+                            pcall(a.scheduleRefresh, "ownership")
+                        end
+                    end
+                end
+            end
+        end
+    end
     return UI.registered
 end
 

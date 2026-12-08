@@ -193,7 +193,7 @@ local SELL_STATIC = {
 	hdrInkD = { 0.78, 0.80, 0.86, 1 },
 	srcTags = {
 		custom = {
-			tip = "Manual price entered by you (overrides undercut rules until changed).",
+			tip = "Manual price entered by you (overrides undercut rules). Click to reset back to Live AH auto-pricing.",
 			fillL = { 0.98, 0.94, 0.84, 0.96 }, fillD = { 0.24, 0.18, 0.05, 0.90 },
 			strokeL = { 0.72, 0.52, 0.12, 0.78 }, strokeD = { 0.88, 0.70, 0.26, 0.75 },
 		},
@@ -826,7 +826,7 @@ function AHSellTab.SyncSpaceBinding(forceClear)
 		spaceBound = ns.AHChrome.SyncSpaceBinding(
 			"ah_sell",
 			"MerchantMasterSellPostBtn",
-			forceClear and false or isSellSpaceEligible
+			(not forceClear) and isSellSpaceEligible or false
 		) and true or false
 		spacePendingSync = ns.AHChrome.IsSpacePendingSync and ns.AHChrome.IsSpacePendingSync() or false
 		return spaceBound
@@ -1506,6 +1506,19 @@ local function buildUI()
 		local cur = sl and sl.items and sl.items[sl.activeIndex]
 		if not (cur and of.SetSellItemPrice) then return end
 		local copper = parseEditCopper(priceGBox, priceSBox, priceCBox)
+		local isComm = (cur.isCommodity ~= nil) and (cur.isCommodity == true)
+			or (of.IsSellItemCommodity and of.IsSellItemCommodity(cur) or false)
+		local curBid = isComm and 0 or math.max(0, math.floor(tonumber(cur.bidPrice) or 0))
+		if copper == 0 and (isComm or curBid <= 0) then
+			AHSellTab._forceSyncPriceBoxes = true
+			if cur.customPrice ~= nil then
+				pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
+			else
+				pcall(AHSellTab.Render)
+			end
+			AHSellTab._forceSyncPriceBoxes = false
+			return
+		end
 		local curBuyout = of.ComputeSellUnitPrice and of.ComputeSellUnitPrice(cur) or 0
 		if cur.customPrice == nil and copper == curBuyout then return end
 		if cur.customPrice ~= nil and copper == cur.customPrice then return end
@@ -1534,14 +1547,25 @@ local function buildUI()
 		suppressSellEditCommit = false
 	end
 
+	local function commitPriceInputsAndClearFocus()
+		local of = getOrderFlow()
+		local sl = of and of.GetState and of.GetState().stages.sell
+		local cur = sl and sl.items and sl.items[sl.activeIndex]
+		if cur then
+			if bidRow and bidRow:IsShown() and bidGBox then commitBidPrice() end
+			if priceGBox and priceGBox:IsShown() then commitPrimaryPrice() end
+		end
+		clearSellInputFocus()
+	end
+
 	local function commitSellInputsAndClearFocus()
 		local of = getOrderFlow()
 		local sl = of and of.GetState and of.GetState().stages.sell
 		local cur = sl and sl.items and sl.items[sl.activeIndex]
 		if cur then
 			if qtyBox and qtyBox:IsShown() then commitQty() end
-			if priceGBox and priceGBox:IsShown() then commitPrimaryPrice() end
 			if bidRow and bidRow:IsShown() and bidGBox then commitBidPrice() end
+			if priceGBox and priceGBox:IsShown() then commitPrimaryPrice() end
 		end
 		clearSellInputFocus()
 	end
@@ -1590,7 +1614,14 @@ local function buildUI()
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 5, noSpecular = true })
 		if box.SetTextColor then box:SetTextColor(1, 1, 1, 1) end
 		if box.SetScript then
-			box:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+			box:SetScript("OnEscapePressed", function(self)
+				suppressSellEditCommit = true
+				if self.ClearFocus then self:ClearFocus() end
+				suppressSellEditCommit = false
+				AHSellTab._forceSyncPriceBoxes = true
+				pcall(AHSellTab.Render)
+				AHSellTab._forceSyncPriceBoxes = false
+			end)
 			box:SetScript("OnEnterPressed", function(self)
 				if onCommit then onCommit() end
 				suppressSellEditCommit = true
@@ -1647,7 +1678,7 @@ local function buildUI()
 		local qtyMinus = makeFramedBtn(qtyRow, 24, 24, "-", 12)
 		qtyMinus:SetPoint("LEFT", qtyLbl, "RIGHT", 8, 0)
 		qtyMinus:SetScript("OnClick", function()
-			clearSellInputFocus()
+			commitSellInputsAndClearFocus()
 			local of = getOrderFlow()
 			local sl = of and of.GetState and of.GetState().stages.sell
 			local cur = sl and sl.items and sl.items[sl.activeIndex]
@@ -1666,7 +1697,7 @@ local function buildUI()
 		local qtyPlus = makeFramedBtn(qtyRow, 24, 24, "+", 12)
 		qtyPlus:SetPoint("LEFT", qtyBox, "RIGHT", 4, 0)
 		qtyPlus:SetScript("OnClick", function()
-			clearSellInputFocus()
+			commitSellInputsAndClearFocus()
 			local of = getOrderFlow()
 			local sl = of and of.GetState and of.GetState().stages.sell
 			local cur = sl and sl.items and sl.items[sl.activeIndex]
@@ -1680,7 +1711,7 @@ local function buildUI()
 		local maxBtn = makeFramedBtn(qtyRow, 50, 24, "Max", 10)
 		maxBtn:SetPoint("LEFT", qtyPlus, "RIGHT", 8, 0)
 		maxBtn:SetScript("OnClick", function()
-			clearSellInputFocus()
+			commitPriceInputsAndClearFocus()
 			local of = getOrderFlow()
 			if of and of.SetSellItemMaxQty then of.SetSellItemMaxQty() end
 		end)
@@ -1743,23 +1774,47 @@ local function buildUI()
 		AHSellTab.sellPriceCBox = priceCBox
 		AHSellTab.sellPriceCTag = pCTag
 
-		local priceSrcPill = CreateFrame("Frame", nil, priceRow)
-		priceSrcPill:SetSize(64, 20)
-		priceSrcPill:SetPoint("LEFT", pCTag, "RIGHT", 10, 0)
+		local priceSrcPill = CreateFrame("Button", nil, priceRow)
+		priceSrcPill:SetSize(76, 20)
+		priceSrcPill:SetPoint("LEFT", pCTag, "RIGHT", 8, 0)
 		if priceSrcPill.EnableMouse then priceSrcPill:EnableMouse(true) end
+		if priceSrcPill.RegisterForClicks then priceSrcPill:RegisterForClicks("LeftButtonUp") end
 		priceSrcPill.plate = ns.Theme.NineApple(priceSrcPill, "pill",
 			{ 0.06, 0.17, 0.22, 0.90 },
 			{ 0.34, 0.83, 0.91, 0.65 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+		priceSrcPill:SetScript("OnClick", function(self)
+			if self._srcKey ~= "custom" then return end
+			clearSellInputFocus()
+			local of = getOrderFlow()
+			local sl = of and of.GetState and of.GetState().stages.sell
+			local cur = sl and sl.items and sl.items[sl.activeIndex]
+			if cur and of.SetSellItemPrice then
+				local prevSerial = AHSellTab._renderSerial or 0
+				AHSellTab._forceSyncPriceBoxes = true
+				local okCall = pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
+				if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+					pcall(AHSellTab.Render)
+				end
+				AHSellTab._forceSyncPriceBoxes = false
+			end
+		end)
 		priceSrcPill:SetScript("OnEnter", function(self)
+			if self._srcKey == "custom" and self.plate and self.plate.SetStroke then
+				self.plate:SetStroke(1.00, 0.84, 0.36, 0.98)
+			end
 			if not (_G.GameTooltip and _G.GameTooltip.SetOwner) then return end
 			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
-			_G.GameTooltip:AddLine("Price Source", 1, 0.85, 0.35)
+			_G.GameTooltip:AddLine(self._srcKey == "custom" and "Custom Price (Click to Reset)" or "Price Source", 1, 0.85, 0.35)
 			_G.GameTooltip:AddLine(self._srcTip or "Active pricing source used for the current Unit Price.", 0.86, 0.86, 0.90, true)
 			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(_G.GameTooltip) end
 			_G.GameTooltip:Show()
 		end)
-		priceSrcPill:SetScript("OnLeave", function()
+		priceSrcPill:SetScript("OnLeave", function(self)
+			if self._srcKey == "custom" and self.plate and self.plate.SetStroke and self._baseStroke then
+				local s = self._baseStroke
+				self.plate:SetStroke(s[1], s[2], s[3], s[4])
+			end
 			if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
 		end)
 		AHSellTab.sellPriceSrcPill = priceSrcPill
@@ -1803,7 +1858,15 @@ local function buildUI()
 			ub:SetScript("OnClick", function()
 				clearSellInputFocus()
 				local of = getOrderFlow()
-				if of and of.SetSellUndercutMode then of.SetSellUndercutMode(spec.key) end
+				if of and of.SetSellUndercutMode then
+					local prevSerial = AHSellTab._renderSerial or 0
+					AHSellTab._forceSyncPriceBoxes = true
+					local okCall = pcall(of.SetSellUndercutMode, spec.key)
+					if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+						pcall(AHSellTab.Render)
+					end
+					AHSellTab._forceSyncPriceBoxes = false
+				end
 			end)
 			addTip(ub, "Undercut Rule: " .. spec.label, "Set pricing rule to " .. spec.label .. " against lowest competitor listing.")
 			ucBtns[uIdx] = ub
@@ -1815,7 +1878,15 @@ local function buildUI()
 			Click = function()
 				clearSellInputFocus()
 				local of = getOrderFlow()
-				if of and of.CycleSellUndercutMode then of.CycleSellUndercutMode() end
+				if of and of.CycleSellUndercutMode then
+					local prevSerial = AHSellTab._renderSerial or 0
+					AHSellTab._forceSyncPriceBoxes = true
+					local okCall = pcall(of.CycleSellUndercutMode)
+					if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+						pcall(AHSellTab.Render)
+					end
+					AHSellTab._forceSyncPriceBoxes = false
+				end
 			end,
 			GetText = function()
 				local of = getOrderFlow()
@@ -1912,16 +1983,21 @@ local function buildUI()
 			clearSellInputFocus()
 			local of = getOrderFlow()
 			if of and of.RefreshSellSearch then
-				local ok, err = of.RefreshSellSearch()
-				if not ok and (err == "throttled" or err == "channel_busy") then
+				local prevSerial = AHSellTab._renderSerial or 0
+				AHSellTab._forceSyncPriceBoxes = true
+				local okCall, ok, err = pcall(of.RefreshSellSearch)
+				if okCall and not ok and (err == "throttled" or err == "channel_busy") then
 					local st = of.GetState and of.GetState()
 					local sl = st and st.stages and st.stages.sell
 					if sl then
 						sl.notice = "AH busy - retrying scan..."
 						sl.noticeKind = "warning"
-						AHSellTab.Render()
+						pcall(AHSellTab.Render)
 					end
+				elseif okCall and ok and (AHSellTab._renderSerial or 0) == prevSerial then
+					pcall(AHSellTab.Render)
 				end
+				AHSellTab._forceSyncPriceBoxes = false
 			end
 		end)
 		addTip(refreshBtn, "Refresh Live Prices", "Re-scan live Auction House prices for the selected or last posted item.")
@@ -2018,7 +2094,7 @@ local function buildUI()
 				db:SetPoint("LEFT", durBtns[dIdx - 1], "RIGHT", 5, 0)
 			end
 			db:SetScript("OnClick", function()
-				clearSellInputFocus()
+				commitSellInputsAndClearFocus()
 				local of = getOrderFlow()
 				if of and of.SetSellDuration then of.SetSellDuration(dIdx) end
 			end)
@@ -2380,7 +2456,9 @@ local function buildUI()
 			clearSellInputFocus()
 			local of = getOrderFlow()
 			if not (of and of.AddBagItemToSell) then return end
-			of.AddBagItemToSell(rec.itemID, nil, {
+			local prevSerial = AHSellTab._renderSerial or 0
+			AHSellTab._forceSyncPriceBoxes = true
+			local okCall = pcall(of.AddBagItemToSell, rec.itemID, nil, {
 				channel = "ah",
 				itemLink = rec.itemLink,
 				name = rec.name,
@@ -2389,6 +2467,10 @@ local function buildUI()
 				quality = rec.quality,
 				useDefaultQty = true,
 			})
+			if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+				pcall(AHSellTab.Render)
+			end
+			AHSellTab._forceSyncPriceBoxes = false
 		end)
 		tile:SetScript("OnEnter", function(self)
 			self._hovered = true
@@ -2555,6 +2637,13 @@ local function buildUI()
 		pr.depthBar:SetColorTexture(0.85, 0.68, 0.26, 0.12)
 		pr.depthBar:Hide()
 		pr._depthAlpha = 0.12
+		pr.selBar = pr:CreateTexture(nil, "ARTWORK", nil, 0)
+		pr.selBar:SetPoint("TOPLEFT", pr, "TOPLEFT", 0, -1)
+		pr.selBar:SetPoint("BOTTOMLEFT", pr, "BOTTOMLEFT", 0, 1)
+		pr.selBar:SetWidth(3)
+		pr.selBar:SetColorTexture(0.96, 0.78, 0.30, 0.95)
+		pr.selBar:Hide()
+		pr._isSelected = false
 		pr.hoverTex = pr:CreateTexture(nil, "ARTWORK", nil, 1)
 		pr.hoverTex:SetAllPoints()
 		pr.hoverTex:SetColorTexture(1.0, 0.95, 0.80, 0.10)
@@ -2576,11 +2665,20 @@ local function buildUI()
 		pr.c5 = makeCell("RIGHT")
 		pr:SetScript("OnClick", function(self)
 			if not self._listing then return end
-			clearSellInputFocus()
 			local of = getOrderFlow()
+			local sl = of and of.GetState and of.GetState().stages.sell
+			local cur = sl and sl.items and sl.items[sl.activeIndex]
+			if not (cur and cur.status ~= "done" and (cur.remaining or 0) > 0) then return end
+			clearSellInputFocus()
 			if of and of.SelectSellListingPrice then
 				local exact = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true
-				of.SelectSellListingPrice(self._listing, exact)
+				local prevSerial = AHSellTab._renderSerial or 0
+				AHSellTab._forceSyncPriceBoxes = true
+				local okCall, okSel = pcall(of.SelectSellListingPrice, self._listing, exact)
+				if okCall and okSel and (AHSellTab._renderSerial or 0) == prevSerial then
+					pcall(AHSellTab.Render)
+				end
+				AHSellTab._forceSyncPriceBoxes = false
 			end
 		end)
 		pr:SetScript("OnEnter", function(self)
@@ -2667,7 +2765,15 @@ local function buildUI()
 	qClearBtn:SetScript("OnClick", function()
 		clearSellInputFocus()
 		local of = getOrderFlow()
-		if of and of.ClearSellQueue then of.ClearSellQueue() end
+		if of and of.ClearSellQueue then
+			local prevSerial = AHSellTab._renderSerial or 0
+			AHSellTab._forceSyncPriceBoxes = true
+			local okCall = pcall(of.ClearSellQueue)
+			if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+				pcall(AHSellTab.Render)
+			end
+			AHSellTab._forceSyncPriceBoxes = false
+		end
 	end)
 	addTip(qClearBtn, "Clear Sell Queue", "Remove all queued items from the Sell Queue.")
 	AHSellTab.sellQueueClearBtn = qClearBtn
@@ -2726,7 +2832,15 @@ local function buildUI()
 			if not qr._itemIndex then return end
 			clearSellInputFocus()
 			local of = getOrderFlow()
-			if of and of.RemoveSellItem then of.RemoveSellItem(qr._itemIndex) end
+			if of and of.RemoveSellItem then
+				local prevSerial = AHSellTab._renderSerial or 0
+				AHSellTab._forceSyncPriceBoxes = true
+				local okCall = pcall(of.RemoveSellItem, qr._itemIndex)
+				if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+					pcall(AHSellTab.Render)
+				end
+				AHSellTab._forceSyncPriceBoxes = false
+			end
 		end)
 
 		qr.priceFs = qr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2754,7 +2868,15 @@ local function buildUI()
 			if not self._itemIndex then return end
 			clearSellInputFocus()
 			local of = getOrderFlow()
-			if of and of.SelectSellItem then of.SelectSellItem(self._itemIndex) end
+			if of and of.SelectSellItem then
+				local prevSerial = AHSellTab._renderSerial or 0
+				AHSellTab._forceSyncPriceBoxes = true
+				local okCall = pcall(of.SelectSellItem, self._itemIndex)
+				if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+					pcall(AHSellTab.Render)
+				end
+				AHSellTab._forceSyncPriceBoxes = false
+			end
 		end)
 		qr:SetScript("OnEnter", function(self)
 			if self._itemIndex and self.hoverTex then
@@ -2973,9 +3095,13 @@ function AHSellTab.HandleBagDrop(bag, slot)
 	end
 	lastPickedBag, lastPickedSlot = nil, nil
 	bagCacheDirty = true
-	local ok, res = of.AddCursorItemToSell(b, s)
-	AHSellTab.Render()
+	if AHSellTab.clearSellInputFocus then AHSellTab.clearSellInputFocus() end
+	AHSellTab._forceSyncPriceBoxes = true
+	local okCall, ok, res = pcall(of.AddCursorItemToSell, b, s)
+	pcall(AHSellTab.Render)
+	AHSellTab._forceSyncPriceBoxes = false
 	AHSellTab.SyncSpaceBinding()
+	if not okCall then return false, ok end
 	return ok, res
 end
 
@@ -3096,11 +3222,11 @@ layoutTopBar = function()
 	AHSellTab.sellMaxInfoFs:ClearAllPoints()
 	AHSellTab.sellMaxInfoFs:SetPoint("LEFT", AHSellTab.sellMaxBtn, "RIGHT", maxInfoGap, 0)
 
-	local gW = wide and 66 or 50
+	local gW = wide and 62 or 50
 	local scW = wide and 36 or 30
 	local tagGap = wide and 3 or 2
-	local segGap = wide and 6 or 4
-	local pillGap = wide and 10 or 6
+	local segGap = wide and 4 or 4
+	local pillGap = wide and 6 or 5
 
 	AHSellTab.sellPriceGBox:SetWidth(gW)
 	AHSellTab.sellPriceGBox:ClearAllPoints()
@@ -3117,7 +3243,7 @@ layoutTopBar = function()
 	AHSellTab.sellPriceCBox:SetPoint("LEFT", AHSellTab.sellPriceSTag, "RIGHT", segGap, 0)
 	AHSellTab.sellPriceCTag:ClearAllPoints()
 	AHSellTab.sellPriceCTag:SetPoint("LEFT", AHSellTab.sellPriceCBox, "RIGHT", tagGap, 0)
-	AHSellTab.sellPriceSrcPill:SetWidth(wide and 64 or 50)
+	AHSellTab.sellPriceSrcPill:SetWidth(wide and 76 or 66)
 	AHSellTab.sellPriceSrcPill:ClearAllPoints()
 	AHSellTab.sellPriceSrcPill:SetPoint("LEFT", AHSellTab.sellPriceCTag, "RIGHT", pillGap, 0)
 
@@ -3751,17 +3877,34 @@ renderPricesList = function(of, sl, cur, isLight)
 	local depthBaseCol = isLight and (pal.accentGold or pal.gold or pal.accentBlue or SELL_STATIC.depthLightBaseFb) or DEPTH_DARK_BASE
 	local depthOwnCol = isLight and (pal.accentGreen or SELL_STATIC.depthLightOwnFb) or DEPTH_DARK_OWN
 
+	local selPrice = (cur and cur.customPrice ~= nil) and cur.selectedListingPrice or nil
+	local selBidOnly = (cur and cur.customPrice ~= nil and cur.selectedListingIsBidOnly == true)
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = AHSellTab.sellPricesRows[i]
 		local rec = (i <= visPRows) and listings[pricesScrollOffset + i] or nil
 		if rec then
 			pr._listing = rec
+			local recHasBuyout = (rec.price ~= nil and rec.price > 0)
+			local recIsBidOnly = (not recHasBuyout) and (rec.bidPrice ~= nil and rec.bidPrice > 0)
+			local recPrice = recHasBuyout and rec.price or rec.bidPrice
+			local isSelected = (selPrice ~= nil and recPrice ~= nil and recPrice == selPrice and recIsBidOnly == selBidOnly)
+			pr._isSelected = isSelected
 			if rec.containsOwnerItem then
 				pr.bg:SetColorTexture(isLight and 0.00 or 0.06, isLight and 0.48 or 0.24, isLight and 0.18 or 0.14, isLight and 0.12 or 0.55)
+			elseif isSelected then
+				pr.bg:SetColorTexture(isLight and 0.82 or 0.85, isLight and 0.62 or 0.68, isLight and 0.14 or 0.22, isLight and 0.18 or 0.20)
 			elseif (i % 2) == 0 then
 				pr.bg:SetColorTexture(isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.03 or 0.04)
 			else
 				pr.bg:SetColorTexture(0, 0, 0, 0)
+			end
+			if pr.selBar then
+				if isSelected then
+					pr.selBar:SetColorTexture(isLight and 0.78 or 0.96, isLight and 0.54 or 0.78, isLight and 0.08 or 0.30, 0.95)
+					pr.selBar:Show()
+				else
+					pr.selBar:Hide()
+				end
 			end
 
 			local qtyNum = tonumber(rec.quantity) or 1
@@ -3801,8 +3944,10 @@ renderPricesList = function(of, sl, cur, isLight)
 			pr:Show()
 		else
 			pr._listing = nil
+			pr._isSelected = false
 			pr._depthFrac = nil
 			if pr.depthBar then pr.depthBar:Hide() end
+			if pr.selBar then pr.selBar:Hide() end
 			if pr.hoverTex then pr.hoverTex:Hide() end
 			pr:Hide()
 		end
@@ -4244,6 +4389,7 @@ function AHSellTab.Render()
 	if not initialized then buildUI() end
 	if not tabFrame then return end
 	tabFrame._mmRenderDirty = false
+	AHSellTab._renderSerial = (AHSellTab._renderSerial or 0) + 1
 
 	local of = getOrderFlow()
 	local st = of and of.GetState and of.GetState() or SELL_STATIC.emptyTbl
@@ -4369,7 +4515,24 @@ function AHSellTab.Render()
 		AHSellTab.activeFs:SetText(titleStr)
 		AHSellTab.spotSubFs:SetText(palHex("hexMuted", "98989d") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
-			local kindTag = isCommItem and "Commodity" or "Equipment"
+			local kindTag
+			if isCommItem then
+				kindTag = "Commodity"
+			else
+				local cid = slotCur.classID
+				if not cid and slotCur.itemID and _G.C_Item and _G.C_Item.GetItemInfoInstant then
+					local okI, _, _, _, _, _, instCid = pcall(_G.C_Item.GetItemInfoInstant, slotCur.itemLink or slotCur.itemID)
+					if okI and type(instCid) == "number" then cid = instCid end
+				end
+				local isPet = (cid == 17) or (type(slotCur.itemLink) == "string" and slotCur.itemLink:find("battlepet:", 1, true) ~= nil)
+				if isPet then
+					kindTag = "Battle Pet"
+				elseif cid == 2 or cid == 4 then
+					kindTag = "Equipment"
+				else
+					kindTag = "Item"
+				end
+			end
 			local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == slotCur.itemID)
 				and (palHex("hexInfo", "56d4e8") .. "Scanning AH...|r")
 				or (palHex("hexPositive", "30d158") .. "AH Ready|r")
@@ -4505,7 +4668,9 @@ function AHSellTab.Render()
 		if AHSellTab.sellPriceSrcPill then
 			local sf = isLight and srcTag.fillL or srcTag.fillD
 			local ss = isLight and srcTag.strokeL or srcTag.strokeD
+			AHSellTab.sellPriceSrcPill._srcKey = srcKey
 			AHSellTab.sellPriceSrcPill._srcTip = srcTag.tip
+			AHSellTab.sellPriceSrcPill._baseStroke = ss
 			AHSellTab.sellPriceSrcPill.plate:SetFill(sf[1], sf[2], sf[3], sf[4])
 			AHSellTab.sellPriceSrcPill.plate:SetStroke(ss[1], ss[2], ss[3], ss[4])
 			AHSellTab.sellPriceSrcPill:Show()
@@ -4513,7 +4678,9 @@ function AHSellTab.Render()
 	else
 		AHSellTab.sellPriceSrcFs:SetText("")
 		if AHSellTab.sellPriceSrcPill then
+			AHSellTab.sellPriceSrcPill._srcKey = nil
 			AHSellTab.sellPriceSrcPill._srcTip = nil
+			AHSellTab.sellPriceSrcPill._baseStroke = nil
 			AHSellTab.sellPriceSrcPill:Hide()
 		end
 	end
@@ -4536,18 +4703,19 @@ function AHSellTab.Render()
 	updateVendorValueReadout(of, cur, effUnit, isLight)
 	updateSellSummaryReadouts(of, cur, postQty, effUnit, curDur, isLight)
 
-	if not (AHSellTab.sellQtyBox.HasFocus and AHSellTab.sellQtyBox:HasFocus()) then
+	local forcePriceSync = (AHSellTab._forceSyncPriceBoxes == true)
+	if forcePriceSync or not (AHSellTab.sellQtyBox.HasFocus and AHSellTab.sellQtyBox:HasFocus()) then
 		AHSellTab.sellQtyBox:SetText(tostring(postQty))
 	end
 	local pg, ps, pc = math.floor(buyoutP / 10000), math.floor((buyoutP % 10000) / 100), math.floor(buyoutP % 100)
-	if not (AHSellTab.sellPriceGBox.HasFocus and AHSellTab.sellPriceGBox:HasFocus()) then AHSellTab.sellPriceGBox:SetText(tostring(pg)) end
-	if not (AHSellTab.sellPriceSBox.HasFocus and AHSellTab.sellPriceSBox:HasFocus()) then AHSellTab.sellPriceSBox:SetText(tostring(ps)) end
-	if not (AHSellTab.sellPriceCBox.HasFocus and AHSellTab.sellPriceCBox:HasFocus()) then AHSellTab.sellPriceCBox:SetText(tostring(pc)) end
+	if forcePriceSync or not (AHSellTab.sellPriceGBox.HasFocus and AHSellTab.sellPriceGBox:HasFocus()) then AHSellTab.sellPriceGBox:SetText(tostring(pg)) end
+	if forcePriceSync or not (AHSellTab.sellPriceSBox.HasFocus and AHSellTab.sellPriceSBox:HasFocus()) then AHSellTab.sellPriceSBox:SetText(tostring(ps)) end
+	if forcePriceSync or not (AHSellTab.sellPriceCBox.HasFocus and AHSellTab.sellPriceCBox:HasFocus()) then AHSellTab.sellPriceCBox:SetText(tostring(pc)) end
 	if not isCommItem and cur ~= nil then
 		local bg, bs, bc = math.floor(bidP / 10000), math.floor((bidP % 10000) / 100), math.floor(bidP % 100)
-		if not (AHSellTab.sellBidGBox.HasFocus and AHSellTab.sellBidGBox:HasFocus()) then AHSellTab.sellBidGBox:SetText(tostring(bg)) end
-		if not (AHSellTab.sellBidSBox.HasFocus and AHSellTab.sellBidSBox:HasFocus()) then AHSellTab.sellBidSBox:SetText(tostring(bs)) end
-		if not (AHSellTab.sellBidCBox.HasFocus and AHSellTab.sellBidCBox:HasFocus()) then AHSellTab.sellBidCBox:SetText(tostring(bc)) end
+		if forcePriceSync or not (AHSellTab.sellBidGBox.HasFocus and AHSellTab.sellBidGBox:HasFocus()) then AHSellTab.sellBidGBox:SetText(tostring(bg)) end
+		if forcePriceSync or not (AHSellTab.sellBidSBox.HasFocus and AHSellTab.sellBidSBox:HasFocus()) then AHSellTab.sellBidSBox:SetText(tostring(bs)) end
+		if forcePriceSync or not (AHSellTab.sellBidCBox.HasFocus and AHSellTab.sellBidCBox:HasFocus()) then AHSellTab.sellBidCBox:SetText(tostring(bc)) end
 	end
 
 	-- Action row: Post | Refresh | context-only Cancel

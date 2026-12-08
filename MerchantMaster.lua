@@ -206,6 +206,12 @@ function app.invalidateRecipeStats(reason, itemIDs)
 	if (reason == "skills" or reason == "professions" or reason == "known" or reason == "rep" or reason == "items") and ns.InvalidateCrateTooltipCache then
 		ns.InvalidateCrateTooltipCache()
 	end
+	if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+		ns.GoblinFinanceTop20.Invalidate()
+	end
+	if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+		ns.StockBookModel.Invalidate()
+	end
 	if ns.RecipeStats then ns.RecipeStats.Invalidate(reason, itemIDs)
 	else
 		app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
@@ -217,6 +223,9 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		end
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then
 			app.allItemsProvider.Invalidate(reason, itemIDs)
+		end
+		if app.stockBookProvider and app.stockBookProvider.Invalidate then
+			app.stockBookProvider.Invalidate(reason, itemIDs)
 		end
 		if reason ~= "items" then
 			if app.watchlistProvider and app.watchlistProvider.Invalidate then
@@ -234,6 +243,9 @@ function app.invalidateRecipeStats(reason, itemIDs)
 			end
 		end
 	end
+	if ns.RecipeStats and not app.recipeInvalidationBound and app.stockBookProvider and app.stockBookProvider.Invalidate then
+		app.stockBookProvider.Invalidate(reason, itemIDs)
+	end
 end
 
 function app.bindRecipeStatsInvalidation()
@@ -246,6 +258,8 @@ function app.bindRecipeStatsInvalidation()
 		if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
+		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then ns.StockBookModel.Invalidate() end
+		if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate(reason, itemIDs) end
 		if reason ~= "items" then
 			if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
 			if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
@@ -257,7 +271,7 @@ function app.bindRecipeStatsInvalidation()
 				app.armoryProvider.OnWearContextChanged(reason)
 			end
 		end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter")
+		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "stock_book")
 			or (reason ~= "items" and (app.activeTab == "watchlist" or app.activeTab == "stock_portfolio"))
 			or (app.activeTab == "armory" and panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs))
 			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
@@ -535,7 +549,7 @@ local function forEachBagItem(fn, containers)
 					if safeVal(info.hyperlink) and type(info.hyperlink) == "string" then link = info.hyperlink end
 					stack = finitePos(info.stackCount)
 					if safeVal(info.iconFileID) then icon = info.iconFileID end
-					rawBound = safeVal(info.isBound) and info.isBound or nil
+					if info.isBound ~= nil and safeVal(info.isBound) then rawBound = info.isBound end
 					isBound = (rawBound == true)
 					local id = finitePos(info.itemID)
 					if id and id == math.floor(id) then itemID = id end
@@ -546,19 +560,14 @@ local function forEachBagItem(fn, containers)
 					if safeVal(l) and type(l) == "string" then link = l end
 					stack = finitePos(count)
 					if safeVal(tex) then icon = tex end
-					rawBound = safeVal(bound) and bound or nil
+					if bound ~= nil and safeVal(bound) then rawBound = bound end
 					isBound = (rawBound == true)
 					local id = finitePos(idRaw)
 					if id and id == math.floor(id) then itemID = id end
 				end
 			end
 			if (link or (itemID and itemID > 0)) and not isBound and rawBound == nil and canIsBound then
-				local okLoc, loc
-				if itemLoc == _G.ItemLocation then
-					okLoc, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-				else
-					okLoc, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-				end
+				local okLoc, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
 				if okLoc and safeVal(loc) and loc ~= nil then
 					local okB, boundVal = pcall(_G.C_Item.IsBound, loc)
 					if okB and safeVal(boundVal) and boundVal == true then
@@ -632,7 +641,7 @@ local function bagCounts(containers)
 		end
 		return copyCountsTable(app.cachedBagCounts)
 	end
-	local counts, boundCounts, countsByID = {}, {}, {}
+	local counts, boundCounts, countsByID, boundCountsByID = {}, {}, {}, {}
 	local totalSlots = forEachBagItem(function(_, _, link, stack, _, isBound, itemID)
 		local name = link and link:match("%[(.-)%]")
 		local id = (itemID and itemID > 0 and itemID) or (link and tonumber(link:match("item:(%d+)")))
@@ -649,12 +658,16 @@ local function bagCounts(containers)
 		if (not id or id <= 0) and name then id = lookupID(name) end
 		if id and id > 0 then
 			countsByID[id] = (countsByID[id] or 0) + stack
+			if isBound then
+				boundCountsByID[id] = (boundCountsByID[id] or 0) + stack
+			end
 		end
 	end, containers)
 	if containers == nil then
 		app.cachedBagCounts = counts
 		app.cachedBagCountsByID = countsByID
 		app.cachedBoundBags = boundCounts
+		app.cachedBoundBagsByID = boundCountsByID
 		app.bagCountsDirty = false
 		if app.char then
 			app.char.boundBags = copyCountsTable(boundCounts)
@@ -1127,9 +1140,17 @@ function altCount(name)
 	return n
 end
 
-function ownedCounts()
+function ownedCounts(opts)
+	local wantAlts
+	if type(opts) == "table" and opts.includeAlts ~= nil then
+		wantAlts = (opts.includeAlts == true)
+	else
+		wantAlts = (MerchantMasterDB and MerchantMasterDB.includeAlts == true) and true or false
+	end
 	local rev = app.ownershipRev or 0
-	if app._cachedOwnedCounts and app._cachedOwnedCountsRev == rev then return app._cachedOwnedCounts end
+	if app._cachedOwnedCounts and app._cachedOwnedCountsRev == rev and app._cachedOwnedCountsAlts == wantAlts then
+		return app._cachedOwnedCounts
+	end
 	local counts = {}
 	for name, qty in pairs(bagCounts()) do counts[name] = qty end
 	local function add(from)
@@ -1150,16 +1171,22 @@ function ownedCounts()
 		end
 	end
 	addChar(app.char, app.charKey, false)
-	if MerchantMasterDB and MerchantMasterDB.includeAlts then
+	if wantAlts then
 		for _, c in ipairs(alts()) do addChar(c, findCharKeyByTable(c), true) end
 	end
-	app._cachedOwnedCounts, app._cachedOwnedCountsRev = counts, rev
+	app._cachedOwnedCounts, app._cachedOwnedCountsRev, app._cachedOwnedCountsAlts = counts, rev, wantAlts
 	return counts
 end
 
-function ownedCountsByID()
+function ownedCountsByID(opts)
+	local wantAlts
+	if type(opts) == "table" and opts.includeAlts ~= nil then
+		wantAlts = (opts.includeAlts == true)
+	else
+		wantAlts = (MerchantMasterDB and MerchantMasterDB.includeAlts == true) and true or false
+	end
 	local rev = app.ownershipRev or 0
-	if app._cachedOwnedCountsByID and app._cachedOwnedCountsByIDRev == rev then
+	if app._cachedOwnedCountsByID and app._cachedOwnedCountsByIDRev == rev and app._cachedOwnedCountsByIDAlts == wantAlts then
 		return app._cachedOwnedCountsByID
 	end
 	local byID = {}
@@ -1227,11 +1254,46 @@ function ownedCountsByID()
 		end
 	end
 	addCharByID(app.char, app.charKey, false)
-	if MerchantMasterDB and MerchantMasterDB.includeAlts then
+	if wantAlts then
 		for _, c in ipairs(alts()) do addCharByID(c, findCharKeyByTable(c), true) end
 	end
-	app._cachedOwnedCountsByID, app._cachedOwnedCountsByIDRev = byID, rev
+	app._cachedOwnedCountsByID, app._cachedOwnedCountsByIDRev, app._cachedOwnedCountsByIDAlts = byID, rev, wantAlts
 	return byID
+end
+
+function app.getShoppingOwnedMode(db)
+	db = db or MerchantMasterDB or {}
+	if db.craftOrderDeductOwned == false then
+		return "none"
+	end
+	local m = db.shoppingOwnedMode
+	if m == "char" then return "char" end
+	if m == "all" then return "all" end
+	if m == "none" then
+		return (db.craftOrderDeductOwned == true) and "all" or "none"
+	end
+	if db.craftOrderDeductOwned == true then return "all" end
+	return "none"
+end
+
+function app.setShoppingOwnedMode(mode, db)
+	db = db or MerchantMasterDB
+	if type(db) ~= "table" then return "none" end
+	local m = (mode == "all" or mode == "char" or mode == "none") and mode or "all"
+	db.shoppingOwnedMode = m
+	db.craftOrderDeductOwned = (m ~= "none")
+	db.migratedShoppingUseOwned = true
+	return m
+end
+
+function app.getShoppingOwnedCounts(db)
+	local mode = app.getShoppingOwnedMode(db)
+	if mode == "all" then
+		return ownedCounts({ includeAlts = true })
+	elseif mode == "char" then
+		return ownedCounts({ includeAlts = false })
+	end
+	return ownedCounts()
 end
 
 function app.getBagCountByID(itemID)
@@ -1243,7 +1305,7 @@ function app.getBagCountByID(itemID)
 	return (app.cachedBagCountsByID and app.cachedBagCountsByID[id]) or 0
 end
 
-function app.getItemOwnershipBreakdown(itemID, name)
+function app.getItemOwnershipBreakdown(itemID, name, opts)
 	local id = tonumber(itemID)
 	local itemName = (type(name) == "string" and name ~= "") and name or (id and ns.ItemName and ns.ItemName(id)) or nil
 	if (not id or id <= 0) and itemName then
@@ -1288,7 +1350,13 @@ function app.getItemOwnershipBreakdown(itemID, name)
 		end
 	end
 	local altEntries = {}
-	if db and db.includeAlts then
+	local wantAlts
+	if type(opts) == "table" and opts.includeAlts ~= nil then
+		wantAlts = (opts.includeAlts == true)
+	else
+		wantAlts = (db and db.includeAlts == true) and true or false
+	end
+	if wantAlts then
 		local seen = {}
 		markSeenChar(seen, app.char)
 		for _, c in ipairs(alts()) do
@@ -1462,25 +1530,29 @@ function app.CommitMailboxSnapshot(snapshot)
     end
     for name,id in pairs(snapshot.itemIDs or {}) do app.itemIDs[name]=id end
     local analytics=ns.Analytics
+    local mailMetaChanged = false
+    local transitRetired = 0
     if analytics and analytics.Inventory then
+        local prevInvVer = analytics.Inventory.version
         local isPaginated = (snapshot.paginated == true)
             or ((tonumber(snapshot.totalInbox) or 0) > (tonumber(snapshot.visibleInbox) or 0))
         if isPaginated then snapshot.paginated = true end
         local invSnap,arrived=analytics.Inventory.AcceptMailboxSnapshot(snapshot)
         local ahSettled = {}
-        analytics.Inventory.ReceiveTransitMail(app.charKey,arrived,{
+        transitRetired = tonumber(analytics.Inventory.ReceiveTransitMail(app.charKey,arrived,{
             snapshotAt=(invSnap and invSnap.mailAt) or nowEpochSafe(),
             fullScan=(snapshot.partial ~= true and not isPaginated),
             inboxPlayerMoney=(not isPaginated) and snapshot.inboxPlayerMoney or nil,
             ahSettledByID=ahSettled,
-        })
+        })) or 0
+        mailMetaChanged = (transitRetired > 0) or (analytics.Inventory.version ~= prevInvVer)
         if next(ahSettled) ~= nil and app.orderFlow and type(app.orderFlow.OnAHTransitSettled) == "function" then
             for sid, sq in pairs(ahSettled) do
                 app.orderFlow.OnAHTransitSettled(sid, sq)
             end
         end
     end
-    if changed then
+    if changed or mailMetaChanged then
         local changedNames, changedIDs = {}, {}
         for k, v in pairs(prior or {}) do
             if (tonumber(v) or 0) ~= (tonumber((snapshot.names or {})[k]) or 0) then changedNames[k] = true end
@@ -1495,8 +1567,8 @@ function app.CommitMailboxSnapshot(snapshot)
             if (tonumber(v) or 0) ~= (tonumber((priorItems or {})[k]) or 0) then changedIDs[k] = true end
         end
         app.ownershipRev = (app.ownershipRev or 0) + 1
-        app.invalidateRecipeStats("ownership", { names = changedNames, ids = changedIDs })
-        if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
+        app.invalidateRecipeStats("ownership", changed and { names = changedNames, ids = changedIDs } or nil)
+        if (changed or transitRetired > 0) and ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
         if app.scheduleRecipeRefresh then app.scheduleRecipeRefresh() end
     end
     if analytics and analytics.Capture and analytics.Capture.MailboxSnapshotCommitted then analytics.Capture.MailboxSnapshotCommitted() end
@@ -1734,7 +1806,7 @@ function scanBank()
 	if (tonumber(totalSlots) or 0) <= 0 then
 		return false
 	end
-	local changed = not sameCounts(app.char.bank, counts)
+	local changed = not sameCounts(app.char.bank, counts) or not sameCounts(app.char.boundBank, boundCounts)
 	if changed then app.ownershipRev = (app.ownershipRev or 0) + 1 end
 	app.char.bank = counts
 	app.char.boundBank = boundCounts
@@ -3203,6 +3275,7 @@ local TAB_GROUP_OF = {
 	outliers      = "profit",
 	recipes       = "profit",
 	crates        = "token",
+	darkmoon      = "token",
 	writs         = "reputation",
 	rep           = "reputation",
 	calc          = "token",
@@ -3971,6 +4044,8 @@ function app.refreshCurrencyUI()
 	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
 	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
 	if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate() end
+	if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then ns.StockBookModel.Invalidate() end
+	if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate() end
 	if app.refreshQuickLook then app.refreshQuickLook() end
 	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	app._shoppingSyncSig = nil
@@ -3988,6 +4063,9 @@ function app.refreshCurrencyUI()
 	if app.ui and app.ui.dashBriefView and app.ui.dashBriefView.Invalidate then app.ui.dashBriefView:Invalidate() end
 	if ns.DashboardBloomberg and ns.DashboardBloomberg.Invalidate then ns.DashboardBloomberg.Invalidate() end
 	if app.ui and app.ui.dashBloombergView and app.ui.dashBloombergView.Invalidate then app.ui.dashBloombergView:Invalidate() end
+	if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then ns.GoblinFinanceModel.Invalidate() end
+	if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then ns.GoblinFinanceTop20.Invalidate() end
+	if ns.GoblinFinanceUI and ns.GoblinFinanceUI.Invalidate then ns.GoblinFinanceUI.Invalidate() end
 	if ns.Analytics and ns.Analytics.Tooltips and ns.Analytics.Tooltips.InvalidateAll then ns.Analytics.Tooltips.InvalidateAll() end
 	if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
 	if app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
@@ -4299,6 +4377,7 @@ app._currencySectionByTab = {
 	stock_portfolio    = "overview_portfolio",
 	armory             = "table_armory",
 	profit_spread      = "table_daily_crafts",
+	stock_book         = "table_daily_crafts",
 	outliers           = "table_monopolies",
 	recipes            = "table_recipes",
 	all_items          = "table_all_items",
@@ -6041,6 +6120,10 @@ end
 			self._searchSeq = (self._searchSeq or 0) + 1
 			self._searchPending = nil
 			ns.DeepAnalysis.ApplyExternalSearch(self:GetText() or "", true)
+		elseif app.activeTab == "goblin_finance" and ns.GoblinFinanceUI and ns.GoblinFinanceUI.ApplyExternalSearch then
+			self._searchSeq = (self._searchSeq or 0) + 1
+			self._searchPending = nil
+			ns.GoblinFinanceUI.ApplyExternalSearch(self:GetText() or "", true)
 		elseif self._searchPending then
 			self._searchSeq = (self._searchSeq or 0) + 1
 			self._searchPending = nil
@@ -6061,6 +6144,7 @@ end
 		self._searchPending = nil
 		if not panel:IsShown() then return end
 		local isDeepSearch = (self == app.ui.searchBox and app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch)
+		local isGfSearch = (self == app.ui.searchBox and app.activeTab == "goblin_finance" and ns.GoblinFinanceUI and ns.GoblinFinanceUI.ApplyExternalSearch)
 		if userInput and C_Timer and C_Timer.After then
 			local seq = self._searchSeq
 			self._searchPending = true
@@ -6070,6 +6154,8 @@ end
 					if panel:IsShown() then
 						if self == app.ui.searchBox and app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch then
 							ns.DeepAnalysis.ApplyExternalSearch(self:GetText() or "", false)
+						elseif self == app.ui.searchBox and app.activeTab == "goblin_finance" and ns.GoblinFinanceUI and ns.GoblinFinanceUI.ApplyExternalSearch then
+							ns.GoblinFinanceUI.ApplyExternalSearch(self:GetText() or "", false)
 						elseif app.refresh then
 							app.refresh()
 						end
@@ -6078,6 +6164,8 @@ end
 			end)
 		elseif isDeepSearch then
 			ns.DeepAnalysis.ApplyExternalSearch(txt, false)
+		elseif isGfSearch then
+			ns.GoblinFinanceUI.ApplyExternalSearch(txt, false)
 		elseif app.refresh then
 			app.refresh()
 		end
@@ -6090,11 +6178,14 @@ end
 		if (_G.issecretvalue and _G.issecretvalue(link)) or type(link) ~= "string" then return false end
 		if not panel:IsShown() then return false end
 		local daBox = ns.DeepAnalysis and ns.DeepAnalysis.header and ns.DeepAnalysis.header.itemSearchBox
+		local gfBox = app.ui and app.ui.goblinFinanceView and app.ui.goblinFinanceView._searchBox
 		local targetBox = nil
 		if searchBox.HasFocus and searchBox:HasFocus() then
 			targetBox = searchBox
 		elseif daBox and daBox.HasFocus and daBox:HasFocus() then
 			targetBox = daBox
+		elseif gfBox and gfBox.HasFocus and gfBox:HasFocus() then
+			targetBox = gfBox
 		else
 			return false
 		end
@@ -6126,6 +6217,7 @@ end
 		{
 			title = "OVERVIEW",
 			items = {
+				{ key = "goblin_finance", label = "Goblin Finance", icon = "chart", tab = "goblin_finance" },
 				{ key = "dashboard", label = "Today's Overview", icon = "grid", tab = "dashboard" },
 				{ key = "watchlist", label = "Watchlist", icon = "star", tab = "watchlist" },
 				{ key = "stock_portfolio", label = "Stock Portfolio", icon = "trend", tab = "stock_portfolio" },
@@ -6135,6 +6227,7 @@ end
 			title = "MARKET",
 			items = {
 				{ key = "profit_spread", label = "Daily Crafts", icon = "flask", tab = "profit_spread" },
+				{ key = "stock_book", label = "Stock Book", icon = "doc", tab = "stock_book" },
 				{ key = "outliers", label = "Monopolies", icon = "crown", tab = "outliers" },
 				{ key = "recipes", label = "All Recipes", icon = "book", tab = "recipes" },
 				{ key = "all_items", label = "All Items", icon = "basket", tab = "all_items" },
@@ -6148,6 +6241,7 @@ end
 			title = "TURN-INS",
 			items = {
 				{ key = "crates", label = "Waylaid Crates", icon = "crate", tab = "crates" },
+				{ key = "darkmoon", label = "Darkmoon Tickets", icon = "star", tab = "darkmoon" },
 				{ key = "writs", label = "Craftsman's Writs", icon = "doc", tab = "writs" },
 				{ key = "forged", label = "Forged delivery (rep)", icon = "coins", tab = "forged" },
 				{ key = "reputation", label = "Standing & Unlocks", icon = "shield", tab = "rep" },
@@ -6184,9 +6278,8 @@ end
 	end
 	app.ui.sidebarSectionLayer = secHeaderLayer
 
-	local navY = -106
+	local navY = -105
 	for gi, grp in ipairs(navGroups) do
-		if gi > 1 then navY = navY - 2 end
 		local secFs = secHeaderLayer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		secFs._mmTitle = grp.title
 		secFs._mmBaseY = navY
@@ -6202,11 +6295,11 @@ end
 		local tm = getPal().textTertiary or getPal().textMuted
 		if tm then secFs:SetTextColor(tm[1], tm[2], tm[3], tm[4] or 1) end
 		app.ui.sidebarSections[#app.ui.sidebarSections + 1] = secFs
-		navY = navY - 15
+		navY = navY - 14
 
 		for _, item in ipairs(grp.items) do
 			local btn = CreateFrame("Button", nil, sidebar)
-			btn:SetSize(SB_SIDEBAR_W, 17)
+			btn:SetSize(SB_SIDEBAR_W, 16)
 			btn:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, navY)
 			btn._mmBaseY = navY
 			btn.key = item.key
@@ -6259,7 +6352,7 @@ end
 			ns._mmHostAnim.AttachPressFeedback(btn, { target = btn.labelFs, hoverTex = navHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 			app.ui.navOrder[#app.ui.navOrder + 1] = btn
 			app.ui.navBtns[item.key] = btn
-			navY = navY - 17
+			navY = navY - 16
 		end
 	end
 
@@ -6285,7 +6378,7 @@ end
 		local walletH = (walletCard.GetHeight and walletCard:GetHeight()) or 114
 		local walletBottomPad = isCustom and 24 or 12
 		local clipBottom = -(sbH - walletH - walletBottomPad - 6)
-		local clipTop = isCustom and -62 or -106
+		local clipTop = isCustom and -62 or -105
 		local lowestBottom = 0
 		for _, nb in ipairs(app.ui.navOrder or {}) do
 			local by = nb._mmActiveBaseY or nb._mmBaseY or 0
@@ -7310,7 +7403,7 @@ end
 
 	local function tabUsesGlobalProfFilters(tab)
 		if type(tab) ~= "string" then return true end
-		if tab:sub(1, 5) == "prof_" or tab:sub(1, 3) == "an_" or tab == "bags" or tab == "all_items" or tab == "armory" then
+		if tab:sub(1, 5) == "prof_" or tab:sub(1, 3) == "an_" or tab == "bags" or tab == "all_items" or tab == "armory" or tab == "goblin_finance" then
 			return false
 		end
 		return true
@@ -8890,6 +8983,12 @@ do
 	realmMarketContainer:SetPoint("BOTTOMRIGHT", 0, 0)
 	realmMarketContainer:Hide()
 	app.ui.realmMarketContainer = realmMarketContainer
+
+	local goblinFinanceContainer = CreateFrame("Frame", nil, mainArea)
+	goblinFinanceContainer:SetPoint("TOPLEFT", 0, 0)
+	goblinFinanceContainer:SetPoint("BOTTOMRIGHT", 0, 0)
+	goblinFinanceContainer:Hide()
+	app.ui.goblinFinanceContainer = goblinFinanceContainer
 end
 
 -- Reusable Online Shopping Sales Cart Panel (Option A V2: Baron Two-Column E-Commerce Cards)
@@ -8947,7 +9046,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 	wrap.sortScopeBtn = sortScopeBtn
 
 	local useOwnedBtn = CreateFrame("Button", nil, hdrHost)
-	useOwnedBtn:SetSize(124, 26)
+	useOwnedBtn:SetSize(138, 26)
 	useOwnedBtn:SetPoint("RIGHT", sortScopeBtn, "LEFT", -6, 0)
 	useOwnedBtn.plate = ns.Theme.NineApple(useOwnedBtn, "glass_r8", "pillBuyBg", "pillBuyBorder", { cornerSize = 8, noSpecular = true })
 	useOwnedBtn.dot = useOwnedBtn:CreateTexture(nil, "ARTWORK")
@@ -8962,26 +9061,40 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 	applySafeFont(useOwnedBtn.fs, 11, "semibold")
 	function useOwnedBtn:SetText(txt) self.fs:SetText(txt or "") end
 	function useOwnedBtn:GetText() return self.fs:GetText() or "" end
-	useOwnedBtn:SetText("Use Owned: On")
-	useOwnedBtn:SetScript("OnClick", function()
+	useOwnedBtn:SetText("Owned: All")
+	local function showUseOwnedTooltip(self)
+		local mode = app.getShoppingOwnedMode and app.getShoppingOwnedMode() or ((MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
+		local desc = (mode == "all" and "Owned: All (this character + alts: Bags/Bank/Mail)")
+			or (mode == "char" and "Owned: This Char (this character only: Bags/Bank/Mail; skips alts)")
+			or "Owned: No (shows full raw shopping cost)"
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine("Use Owned Materials", 1, 0.82, 0)
+		GameTooltip:AddLine("Current: " .. desc, 0.9, 0.9, 0.95, true)
+		GameTooltip:AddLine("Click to cycle: All -> This Char -> No. Materials covered by owned stock show as Owned (0c) and are skipped when buying on the AH.", 0.72, 0.86, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
+		GameTooltip:Show()
+	end
+	useOwnedBtn:SetScript("OnClick", function(self)
 		MerchantMasterDB = MerchantMasterDB or {}
-		MerchantMasterDB.craftOrderDeductOwned = not (MerchantMasterDB.craftOrderDeductOwned == true)
-		MerchantMasterDB.migratedShoppingUseOwned = true
+		local cur = app.getShoppingOwnedMode and app.getShoppingOwnedMode(MerchantMasterDB) or ((MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
+		local nxt = (cur == "all" and "char") or (cur == "char" and "none") or "all"
+		if app.setShoppingOwnedMode then
+			app.setShoppingOwnedMode(nxt, MerchantMasterDB)
+		else
+			MerchantMasterDB.shoppingOwnedMode = nxt
+			MerchantMasterDB.craftOrderDeductOwned = (nxt ~= "none")
+			MerchantMasterDB.migratedShoppingUseOwned = true
+		end
 		if app.refreshUnifiedShoppingDisplay then
 			app.refreshUnifiedShoppingDisplay()
 		elseif app.refresh then
 			app.refresh()
 		end
+		if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self) then
+			showUseOwnedTooltip(self)
+		end
 	end)
-	useOwnedBtn:SetScript("OnEnter", function(self)
-		local on = MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip:AddLine("Use Owned Materials", 1, 0.82, 0)
-		GameTooltip:AddLine("Current: " .. (on and "On (deducts Bags/Bank/Mail stock)" or "Off (shows full raw shopping cost)"), 0.9, 0.9, 0.95)
-		GameTooltip:AddLine("When On, materials you already own show as Owned (0c) and are skipped when buying on the AH.", 0.72, 0.86, 1, true)
-		ns._mmHostAnim.LiftTooltip(GameTooltip)
-		GameTooltip:Show()
-	end)
+	useOwnedBtn:SetScript("OnEnter", showUseOwnedTooltip)
 	useOwnedBtn:SetScript("OnLeave", GameTooltip_Hide)
 	ns._mmHostAnim.AttachPressFeedback(useOwnedBtn, { target = useOwnedBtn.fs })
 	wrap.useOwnedBtn = useOwnedBtn
@@ -10908,13 +11021,19 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		sw2Fs:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
 		sw3Fs:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
 
-		local useOwnedOn = MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true
-		if useOwnedOn then
+		local ownedMode = app.getShoppingOwnedMode and app.getShoppingOwnedMode() or ((MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
+		if ownedMode == "all" then
 			local ob = pal.pillBuyBg or { 0.07, 0.36, 0.21, 0.90 }
 			useOwnedBtn.plate:SetFill(ob[1], ob[2], ob[3], isLight and 0.16 or 0.60)
 			useOwnedBtn.plate:SetStroke(posCol[1], posCol[2], posCol[3], 0.88)
 			useOwnedBtn.dot:SetVertexColor(posCol[1], posCol[2], posCol[3], 1)
 			useOwnedBtn.fs:SetTextColor(posCol[1], posCol[2], posCol[3], 1)
+		elseif ownedMode == "char" then
+			local charCol = pal.accentBlue or { 0.04, 0.52, 1.0, 1 }
+			useOwnedBtn.plate:SetFill(charCol[1], charCol[2], charCol[3], isLight and 0.14 or 0.24)
+			useOwnedBtn.plate:SetStroke(charCol[1], charCol[2], charCol[3], 0.85)
+			useOwnedBtn.dot:SetVertexColor(charCol[1], charCol[2], charCol[3], 1)
+			useOwnedBtn.fs:SetTextColor(charCol[1], charCol[2], charCol[3], 1)
 		else
 			useOwnedBtn.plate:SetFill(lpFill[1], lpFill[2], lpFill[3], lpFill[4])
 			useOwnedBtn.plate:SetStroke(fbCol[1], fbCol[2], fbCol[3], 0.65)
@@ -11390,11 +11509,11 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 	function wrap.layoutShopHeader()
 		if not modal then return end
 		local mw = (modal.GetWidth and modal:GetWidth()) or 1160
-		local showLegend = (mw <= 0 or mw >= 1040)
+		local showLegend = (mw <= 0 or mw >= 1060)
 		if legendPill and legendPill.SetShown then
 			legendPill:SetShown(showLegend)
 		end
-		local rightAnchor = (showLegend and legendPill) or useOwnedBtn
+		local rightAnchor = (showLegend and legendPill) or quickRefreshBtn or useOwnedBtn
 		if rightAnchor then
 			if modal.titleFs and modal.titleFs.SetPoint then
 				modal.titleFs:SetPoint("RIGHT", rightAnchor, "LEFT", -10, 0)
@@ -11432,8 +11551,8 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local sortScope = (MerchantMasterDB and MerchantMasterDB.shoppingSortScope == "sub") and "sub" or "main"
 		sortScopeBtn:SetText(sortScope == "sub" and "Sort: Sub-Items" or "Sort: Main Items")
 		if useOwnedBtn then
-			local useOwnedOn = MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true
-			useOwnedBtn:SetText(useOwnedOn and "Use Owned: On" or "Use Owned: Off")
+			local ownedMode = app.getShoppingOwnedMode and app.getShoppingOwnedMode() or ((MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
+			useOwnedBtn:SetText(ownedMode == "all" and "Owned: All" or (ownedMode == "char" and "Owned: This Char" or "Owned: No"))
 		end
 		local st = app.sortState.shopping_list or { col = "default", asc = true }
 		local displayRows = (ns.SortHierarchicalShoppingRows and ns.SortHierarchicalShoppingRows(rows or {}, st.col, st.asc, sortScope)) or (rows or {})
@@ -16181,6 +16300,12 @@ do
 		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 			app.allItemsProvider.RepaintVisible()
 		end
+		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+			app.stockBookProvider.RepaintShoppingQty()
+		end
+		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+			app.darkmoonProvider.RepaintShoppingQty()
+		end
 		if type(opts) == "table" and opts.userAction == true and hadAny and ns.Sounds and ns.Sounds.OnCartCleared then
 			ns.Sounds.OnCartCleared()
 		end
@@ -16287,6 +16412,12 @@ do
 			end
 			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 				app.allItemsProvider.RepaintVisible()
+			end
+			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+				app.stockBookProvider.RepaintShoppingQty()
+			end
+			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+				app.darkmoonProvider.RepaintShoppingQty()
 			end
 			if app.refresh then app.refresh() end
 		end
@@ -16404,6 +16535,12 @@ do
 			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 				app.allItemsProvider.RepaintVisible()
 			end
+			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+				app.stockBookProvider.RepaintShoppingQty()
+			end
+			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+				app.darkmoonProvider.RepaintShoppingQty()
+			end
 			if app.refresh then app.refresh() end
 		end
 		return changed
@@ -16504,6 +16641,12 @@ do
 			end
 			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 				app.allItemsProvider.RepaintVisible()
+			end
+			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+				app.stockBookProvider.RepaintShoppingQty()
+			end
+			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+				app.darkmoonProvider.RepaintShoppingQty()
 			end
 			if app.refresh then app.refresh() end
 		end
@@ -16682,7 +16825,7 @@ do
 		db = db or MerchantMasterDB or {}
 		local parts = {
 			tostring(db.subCraftMode or "smart"),
-			tostring(db.craftOrderDeductOwned == true),
+			tostring(app.getShoppingOwnedMode(db)),
 			tostring(db.includeBank ~= false),
 			tostring(db.includeMail ~= false),
 			tostring(db.includeAlts == true),
@@ -16850,13 +16993,15 @@ do
 				end
 			end
 		end
+		local ownedMode = app.getShoppingOwnedMode(db)
 		local rawRows, totalCost, missingCount, meta = ns.BuildUnifiedShoppingList(shopDB, {
 			profMap = profMapArg,
 			repState = opts.repState or ns.GetMerchantReputation(),
 			subCraftMode = db.subCraftMode or "smart",
 			subCraftOverrides = db.subCraftOverrides,
-			ownedCounts = opts.ownedCounts or ownedCounts(),
-			deductOwned = (db.craftOrderDeductOwned == true),
+			ownedCounts = opts.ownedCounts or app.getShoppingOwnedCounts(db),
+			deductOwned = (ownedMode ~= "none"),
+			ownedMode = ownedMode,
 			writRowsByID = opts.writRowsByID,
 			forgedRowsByID = opts.forgedRowsByID,
 			humanDiplomacy = db.forgedHumanDiplomacy,
@@ -21082,13 +21227,14 @@ function app.adjustItemShoppingQty(rowOrID, delta)
 		entry.qty = nextQty
 	else
 		local rName = (type(rowOrID) == "table" and not isSecretVal(rowOrID.name) and type(rowOrID.name) == "string") and rowOrID.name or nil
+		local rSrc = (type(rowOrID) == "table" and not isSecretVal(rowOrID.sourceLabel) and type(rowOrID.sourceLabel) == "string" and rowOrID.sourceLabel ~= "") and rowOrID.sourceLabel or nil
 		local name = rName or (ns.ItemName and ns.ItemName(itemID)) or ("Item #" .. tostring(itemID))
 		list[#list + 1] = {
 			key = "item:" .. tostring(itemID),
 			name = name,
 			itemID = itemID,
 			qty = nextQty,
-			sourceLabel = "All Items",
+			sourceLabel = rSrc or "All Items",
 		}
 	end
 	if not app.hasUnifiedShoppingItems() then
@@ -21111,6 +21257,9 @@ function app.adjustItemShoppingQty(rowOrID, delta)
 	end
 	if app.watchlistProvider and app.watchlistProvider.RepaintShoppingQty then
 		app.watchlistProvider.RepaintShoppingQty()
+	end
+	if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+		app.darkmoonProvider.RepaintShoppingQty()
 	end
 	return nextQty
 end
@@ -21613,6 +21762,12 @@ do
 			if app.professorProvider and app.professorProvider.repaintShoppingQty then
 				app.professorProvider.repaintShoppingQty()
 			end
+			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+				app.stockBookProvider.RepaintShoppingQty()
+			end
+			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+				app.darkmoonProvider.RepaintShoppingQty()
+			end
 		end
 		return nextQty
 	end
@@ -21634,6 +21789,12 @@ do
 		end
 		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 			app.allItemsProvider.RepaintVisible()
+		end
+		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+			app.stockBookProvider.RepaintShoppingQty()
+		end
+		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+			app.darkmoonProvider.RepaintShoppingQty()
 		end
 		app.refresh()
 	end
@@ -21782,6 +21943,12 @@ function app.queueVendorCrafterPlan(entries, opts)
 		if app.professorProvider and app.professorProvider.repaintShoppingQty then
 			app.professorProvider.repaintShoppingQty()
 		end
+		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+			app.stockBookProvider.RepaintShoppingQty()
+		end
+		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+			app.darkmoonProvider.RepaintShoppingQty()
+		end
 		if not (opts and opts.silent) and app.toggleShoppingWindow then
 			app.toggleShoppingWindow(true)
 		end
@@ -21801,6 +21968,12 @@ function app.queueVendorCrafterPlan(entries, opts)
 		end
 		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
 			app.allItemsProvider.RepaintVisible()
+		end
+		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+			app.stockBookProvider.RepaintShoppingQty()
+		end
+		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+			app.darkmoonProvider.RepaintShoppingQty()
 		end
 	end
 	return recipesQueued, craftsQueued
@@ -24322,6 +24495,63 @@ local function bagPriceText(b)
 	return moneyText(p.cost)
 end
 
+function app.ensureGoblinFinanceView()
+	if app.ui.goblinFinanceView then return app.ui.goblinFinanceView end
+	if not (ns.GoblinFinanceUI and type(ns.GoblinFinanceUI.Create) == "function") then return nil end
+	local container = app.ui.goblinFinanceContainer
+	if not container then return nil end
+	local gfView = ns.GoblinFinanceUI.Create(container, {
+		app = app,
+		onOpenDeepDive = function(itemIDOrTicker)
+			if app.ui and app.ui.statusText then
+				local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or { label = "Normal-Horde" }
+				app.ui.statusText:SetText("Goblin Finance Deep Dive - " .. tostring(itemIDOrTicker or "") .. " - " .. tostring(econInfo.label or ""))
+			end
+		end,
+		onBack = function()
+			if app.ui and app.ui.statusText then
+				local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or { label = "Normal-Horde" }
+				app.ui.statusText:SetText("Goblin Finance - " .. tostring(econInfo.label or ""))
+			end
+		end,
+		onRefresh = function()
+			if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then
+				ns.GoblinFinanceModel.Invalidate()
+			end
+			if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+				ns.GoblinFinanceTop20.Invalidate()
+			end
+			if app.refresh then app.refresh() end
+		end,
+		getSnapshotOpts = function()
+			local econ = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or nil
+			return { econKey = econ }
+		end,
+	})
+	app.ui.goblinFinanceView = gfView
+	return gfView
+end
+
+function app.openGoblinFinance(viewOrTicker)
+	local gfView = app.ensureGoblinFinanceView and app.ensureGoblinFinanceView()
+	if gfView and type(viewOrTicker) == "string" and viewOrTicker ~= "" then
+		local low = viewOrTicker:lower()
+		if low == "view1" or low == "1" or low == "overview" then
+			if gfView.SetView then gfView:SetView("view1") end
+		elseif low == "view2" or low == "2" or low == "screener" or low == "rrg" then
+			if gfView.SetView then gfView:SetView("view2") end
+		elseif low == "top20" or low == "top" or low == "3" or low == "opportunities" then
+			if gfView.SetView then gfView:SetView("top20") end
+		elseif gfView.OpenDeepDive then
+			gfView:OpenDeepDive(viewOrTicker)
+		end
+	end
+	if app.setTab then
+		app.setTab("goblin_finance")
+	end
+	return gfView
+end
+
 function app.ensureRealmMarketView()
 	if app.ui.realmMarketView then return app.ui.realmMarketView end
 	if not (ns.RealmMarketUI and type(ns.RealmMarketUI.Create) == "function") then return nil end
@@ -24343,7 +24573,17 @@ function app.openRealmMarket(segKey)
 	return rmView
 end
 
+function app.openStockBook()
+	if not panel:IsShown() then
+		app.togglePanel("stock_book")
+	else
+		app.setTab("stock_book")
+	end
+	return app.ui and app.ui.stockBookView
+end
+
 local function resolveMenuForTab(t, calcMode)
+	if t == "goblin_finance" then return "goblin_finance" end
 	if t == "deep_analysis" then return "deep_analysis" end
 	if t == "realm_market" then return "realm_market" end
 	if t == "armory" then return "armory" end
@@ -24352,10 +24592,10 @@ local function resolveMenuForTab(t, calcMode)
 	if t == "analytics" or (type(t) == "string" and t:sub(1, 3) == "an_") then return "analytics" end
 	if t == "professor" or (type(t) == "string" and t:sub(1, 5) == "prof_") then return "professor" end
 	if t == "dashboard" then return "dashboard" end
-	if t == "profit_spread" or t == "outliers" or t == "recipes" or t == "all_items" or t == "vendor_crafter" or t == "disenchant_crafter" or t == "profit" then
+	if t == "profit_spread" or t == "stock_book" or t == "outliers" or t == "recipes" or t == "all_items" or t == "vendor_crafter" or t == "disenchant_crafter" or t == "profit" then
 		return "profit"
 	end
-	if t == "crates" or t == "calc_favor" or t == "token" or (t == "calc" and calcMode ~= "rep") then
+	if t == "crates" or t == "darkmoon" or t == "calc_favor" or t == "token" or (t == "calc" and calcMode ~= "rep") then
 		return "token"
 	end
 	if t == "writs" or t == "forged" or t == "rep" or t == "calc_rep" or t == "reputation" or (t == "calc" and calcMode == "rep") then
@@ -24365,17 +24605,20 @@ local function resolveMenuForTab(t, calcMode)
 end
 
 local VIEW_TITLES = {
+	goblin_finance = "Goblin Finance",
 	dashboard     = "Today's Overview",
 	watchlist     = "Watchlist",
 	stock_portfolio = "Stock Portfolio",
 	armory        = "Armory",
 	profit_spread = "Market & Crafts",
+	stock_book    = "Stock Book",
 	outliers      = "Market & Crafts",
 	recipes       = "Market & Crafts",
 	all_items     = "All Items",
 	vendor_crafter = "Vendor Crafter",
 	disenchant_crafter = "Disenchantment Crafter",
 	crates        = "Crates & Writs",
+	darkmoon      = "Darkmoon Tickets",
 	writs         = "Crates & Writs",
 	forged        = "Forged delivery (rep)",
 	rep           = "Crates & Writs",
@@ -24589,7 +24832,9 @@ local function applyPanelLayout()
 	-- Update Fable Sidebar Nav active state
 	local navTab = t
 	local activeNav = "dashboard"
-	if navTab == "dashboard" then
+	if navTab == "goblin_finance" then
+		activeNav = "goblin_finance"
+	elseif navTab == "dashboard" then
 		activeNav = "dashboard"
 	elseif navTab == "deep_analysis" then
 		activeNav = "deep_analysis"
@@ -24603,6 +24848,8 @@ local function applyPanelLayout()
 		activeNav = "armory"
 	elseif navTab == "profit_spread" then
 		activeNav = "profit_spread"
+	elseif navTab == "stock_book" then
+		activeNav = "stock_book"
 	elseif navTab == "outliers" then
 		activeNav = "outliers"
 	elseif navTab == "recipes" then
@@ -24613,6 +24860,8 @@ local function applyPanelLayout()
 		activeNav = "vendor_crafter"
 	elseif navTab == "disenchant_crafter" then
 		activeNav = "disenchant_crafter"
+	elseif navTab == "darkmoon" then
+		activeNav = "darkmoon"
 	elseif navTab == "crates" or navTab == "calc_favor" or (navTab == "calc" and calcMode ~= "rep") then
 		activeNav = "crates"
 	elseif navTab == "writs" then
@@ -24696,8 +24945,16 @@ local function applyPanelLayout()
 		app.ui.armoryView:SetShown(showArmory)
 	end
 	app.ui.profitSpreadView:SetShown(t == "profit_spread")
+	local showStockBook = (t == "stock_book")
+	if app.ui.stockBookView and app.ui.stockBookView:IsShown() ~= showStockBook then
+		app.ui.stockBookView:SetShown(showStockBook)
+	end
 	app.ui.outliersView:SetShown(t == "outliers")
 	app.ui.cratesView:SetShown(t == "crates")
+	local showDarkmoon = (t == "darkmoon")
+	if app.ui.darkmoonView and app.ui.darkmoonView:IsShown() ~= showDarkmoon then
+		app.ui.darkmoonView:SetShown(showDarkmoon)
+	end
 	app.ui.writsView:SetShown(t == "writs")
 	app.ui.forgedView:SetShown(t == "forged")
 	local showRecipes = (t == "recipes")
@@ -24727,6 +24984,16 @@ local function applyPanelLayout()
 			if rmv and rmv.Show then rmv:Show() end
 		elseif app.ui.realmMarketView and app.ui.realmMarketView.Hide then
 			app.ui.realmMarketView:Hide()
+		end
+	end
+	if app.ui.goblinFinanceContainer then
+		local showGF = (t == "goblin_finance")
+		app.ui.goblinFinanceContainer:SetShown(showGF)
+		if showGF and app.ensureGoblinFinanceView then
+			local gfv = app.ensureGoblinFinanceView()
+			if gfv and gfv.Show then gfv:Show() end
+		elseif app.ui.goblinFinanceView and app.ui.goblinFinanceView.Hide then
+			app.ui.goblinFinanceView:Hide()
 		end
 	end
 	local showSniper = (t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de")
@@ -24789,6 +25056,8 @@ local function applyPanelLayout()
 		app.layoutSidebarOptions(app.armoryProvider and app.armoryProvider.GetSidebarControls() or {})
 	elseif t == "profit_spread" then
 		app.layoutSidebarOptions({ app.ui.spreadResetFiltersBtn, app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn, app.ui.subCraftBtn, app.ui.clearSpreadQueueBtn })
+	elseif t == "stock_book" then
+		app.layoutSidebarOptions(app.stockBookProvider and app.stockBookProvider.GetSidebarControls and app.stockBookProvider.GetSidebarControls() or {})
 	elseif t == "outliers" then
 		app.layoutSidebarOptions({ app.ui.outliersResetFiltersBtn, app.ui.outlierScopeBtn, app.ui.outlierQualityBtn, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.subCraftBtn, app.ui.resetOutlierPricesBtn })
 	elseif t == "recipes" then
@@ -24801,6 +25070,8 @@ local function applyPanelLayout()
 		app.layoutSidebarOptions(app.disenchantCrafterProvider and app.disenchantCrafterProvider.GetSidebarControls() or {})
 	elseif t == "crates" then
 		app.layoutSidebarOptions({ app.ui.cratesResetFiltersBtn, app.ui.crateModeBtn, app.ui.bestOnlyCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn })
+	elseif t == "darkmoon" then
+		app.layoutSidebarOptions({ app.ui.subCraftBtn })
 	elseif t == "writs" then
 		app.layoutSidebarOptions({ app.ui.writsResetFiltersBtn, app.ui.writModeBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.subCraftBtn, app.ui.clearWritRouteBtn })
 	elseif t == "forged" then
@@ -24837,8 +25108,8 @@ local LEGACY_TAB_ROUTES = {
 local function isItemInfoRefreshIgnoredTab(tab)
 	if type(tab) ~= "string" then return true end
 	if tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter"
-		or tab == "dashboard" or tab == "realm_market" or tab == "stock_portfolio"
-		or tab == "watchlist" or tab == "armory" or tab == "bags" then
+		or tab == "dashboard" or tab == "goblin_finance" or tab == "realm_market" or tab == "stock_portfolio"
+		or tab == "stock_book" or tab == "watchlist" or tab == "armory" or tab == "bags" then
 		return true
 	end
 	return tab:sub(1, 3) == "an_" or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
@@ -24846,9 +25117,9 @@ end
 
 local function isCooldownIgnoredTab(tab)
 	if type(tab) ~= "string" then return true end
-	if tab == "dashboard" or tab == "stock_portfolio" or tab == "realm_market"
+	if tab == "dashboard" or tab == "goblin_finance" or tab == "stock_portfolio" or tab == "realm_market"
 		or tab == "armory" or tab == "bags" or tab == "watchlist"
-		or tab == "all_items" or tab == "rep" or tab == "crates"
+		or tab == "all_items" or tab == "rep" or tab == "crates" or tab == "darkmoon"
 		or tab == "writs" or tab == "forged" or tab == "deep_analysis" then
 		return true
 	end
@@ -24860,17 +25131,20 @@ local VALID_LEAF_TABS = {
 	an_overview = true, an_ledger = true, an_items = true,
 	an_portfolio = true, an_invest = true, an_writs = true,
 	prof_path = true, prof_shop = true, prof_browse = true,
+	goblin_finance = true,
 	dashboard = true,
 	watchlist = true,
 	stock_portfolio = true,
 	armory = true,
 	profit_spread = true,
+	stock_book = true,
 	outliers = true,
 	recipes = true,
 	all_items = true,
 	vendor_crafter = true,
 	disenchant_crafter = true,
 	crates = true,
+	darkmoon = true,
 	calc = true,
 	calc_favor = true,
 	calc_rep = true,
@@ -24954,12 +25228,18 @@ function app._closeSubViewModals(exceptTab)
 	if exceptTab ~= "stock_portfolio" and app.stockPortfolioProvider and app.stockPortfolioProvider.CloseModals then
 		app.stockPortfolioProvider.CloseModals()
 	end
+	if exceptTab ~= "stock_book" and app.stockBookProvider and app.stockBookProvider.CloseModals then
+		app.stockBookProvider.CloseModals()
+	end
 	if exceptTab ~= "armory" and app.armoryProvider and app.armoryProvider.CloseModals then
 		app.armoryProvider.CloseModals()
 	end
 	if exceptTab ~= "realm_market" and app.ui and app.ui.realmMarketView and app.ui.realmMarketView._guideModal
 		and app.ui.realmMarketView._guideModal:IsShown() then
 		app.ui.realmMarketView._guideModal:Hide()
+	end
+	if exceptTab ~= "goblin_finance" and app.ui and app.ui.goblinFinanceView and app.ui.goblinFinanceView.CloseDropdown then
+		app.ui.goblinFinanceView:CloseDropdown()
 	end
 end
 
@@ -25812,7 +26092,7 @@ end
 				app.ui.sidebarSectionLayer:SetFrameLevel((sidebar:GetFrameLevel() or 1) + 2)
 			end
 		end
-		local customSectionY = { -66, -128, -265, -342, -404, -466 }
+		local customSectionY = { -65, -134, -273, -356, -411, -466 }
 		for i, sec in ipairs(app.ui.sidebarSections or {}) do
 			sec:SetShown(not compact)
 			sec:ClearAllPoints()
@@ -25846,8 +26126,8 @@ end
 					sec._mmOpt4Divider:SetColorTexture(212 / 255, 175 / 255, 92 / 255, 0.28)
 				end
 				sec._mmOpt4Divider:ClearAllPoints()
-				sec._mmOpt4Divider:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, -13)
-				sec._mmOpt4Divider:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, -13)
+				sec._mmOpt4Divider:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, -12)
+				sec._mmOpt4Divider:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, -12)
 				sec._mmOpt4Divider:Show()
 			elseif sec._mmOpt4Divider then
 				sec._mmOpt4Divider:Hide()
@@ -25914,19 +26194,19 @@ end
 				fs:SetWidth(i == 1 and (on and 44 or 72) or (on and 34 or 54))
 			end
 		end
-		local customNavY = { -80, -95, -110, -142, -157, -172, -187, -202, -217, -232, -247, -279, -294, -309, -324, -356, -371, -386, -418, -433, -448, -480 }
+		local customNavY = { -78, -92, -106, -120, -147, -161, -175, -189, -203, -217, -231, -245, -259, -286, -300, -314, -328, -342, -369, -383, -397, -424, -438, -452, -479 }
 		for i, nb in ipairs(app.ui.navOrder or {}) do
 			local active = nb.key == app.ui._activeNavKey
 			nb:ClearAllPoints()
 			if on then
-				local cy = customNavY[i] or (-82 - (i - 1) * 15)
+				local cy = customNavY[i] or (-78 - (i - 1) * 14)
 				nb._mmActiveBaseY = cy
 				nb:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, cy)
 			else
 				nb._mmActiveBaseY = nb._mmBaseY
 				nb:SetPoint(unpack(originalNavPoints[nb]))
 			end
-			nb:SetSize(on and 196 or 192, on and 14 or 17)
+			nb:SetSize(on and 196 or 192, on and 13 or 16)
 			nb.iconTex:SetShown(not on)
 			nb.labelFs._mmRestPts = nil
 			nb.labelFs._mmPressShifted = nil
@@ -26155,17 +26435,17 @@ function app.setTab(tab)
 		else
 			app.lastSubTab.token = "calc_favor"
 		end
-	elseif tab == "profit_spread" or tab == "outliers" or tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter" then
+	elseif tab == "profit_spread" or tab == "stock_book" or tab == "outliers" or tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter" then
 		app.lastSubTab.profit = tab
-	elseif tab == "crates" then
-		app.lastSubTab.token = "crates"
+	elseif tab == "crates" or tab == "darkmoon" then
+		app.lastSubTab.token = tab
 	elseif tab == "writs" or tab == "forged" or tab == "rep" then
 		app.lastSubTab.reputation = tab
 	end
 
 	if not VALID_LEAF_TABS[tab] then tab = "dashboard" end
 	if not app._warmedAllCatalogVendorSell and ns.WarmLiveVendorPrices
-		and (tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter" or tab == "profit_spread" or tab == "outliers" or tab == "writs") then
+		and (tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter" or tab == "profit_spread" or tab == "stock_book" or tab == "outliers" or tab == "writs") then
 		app._warmedAllCatalogVendorSell = true
 		local warmIDs, warmSeen = {}, {}
 		for _, rec in ipairs(ns.RECIPES or {}) do
@@ -26818,7 +27098,7 @@ local function refreshPanelImpl()
 			if app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() and app.ensureShoppingListSynced then
 				unifiedSyncOpts.profMap = profMap
 				unifiedSyncOpts.repState = repState
-				unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or ownedCounts()
+				unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
 				app.ensureShoppingListSynced(unifiedSyncOpts)
 			else
 				app.syncUnifiedShoppingList(unifiedSyncOpts)
@@ -26946,6 +27226,15 @@ local function refreshPanelImpl()
 		if rmv and rmv.Refresh then rmv:Refresh(false) end
 		if app.ui and app.ui.statusText then
 			app.ui.statusText:SetText(scanBanner or ("Realm Market - " .. econInfo.label))
+		end
+		return
+	end
+
+	if t == "goblin_finance" then
+		local gfv = app.ensureGoblinFinanceView and app.ensureGoblinFinanceView()
+		if gfv and gfv.Render then gfv:Render(false) end
+		if app.ui and app.ui.statusText then
+			app.ui.statusText:SetText(scanBanner or ("Goblin Finance - " .. econInfo.label))
 		end
 		return
 	end
@@ -27286,6 +27575,30 @@ local function refreshPanelImpl()
 				counts = counts, profMap = profMap, repState = repState,
 				econInfo = econInfo, scanBanner = scanBanner, search = search,
 			}))
+		end
+
+	elseif t == "stock_book" then
+		if app.stockBookProvider and app.stockBookProvider.Refresh then
+			app.stockBookProvider.Refresh(app.buildWatchlistContext({
+				counts = counts, profMap = profMap, repState = repState,
+				econInfo = econInfo, scanBanner = scanBanner, search = search,
+			}))
+		end
+		if app.ui and app.ui.statusText then
+			local syncStr = app.ui._statusSyncStr
+			app.ui.statusText:SetText(scanBanner or (syncStr and ("Stock Book - " .. econInfo.label .. " - " .. syncStr) or ("Stock Book - " .. econInfo.label)))
+		end
+
+	elseif t == "darkmoon" then
+		if app.darkmoonProvider and app.darkmoonProvider.Refresh then
+			app.darkmoonProvider.Refresh(app.buildWatchlistContext({
+				counts = counts, countsByID = ownedCountsByID(), profMap = profMap, repState = repState,
+				econInfo = econInfo, scanBanner = scanBanner, search = search,
+			}))
+		end
+		if app.ui and app.ui.statusText then
+			local syncStr = app.ui._statusSyncStr
+			app.ui.statusText:SetText(scanBanner or (syncStr and ("Darkmoon Tickets - " .. econInfo.label .. " - " .. syncStr) or ("Darkmoon Tickets - " .. econInfo.label)))
 		end
 
 	elseif t == "armory" then
@@ -27922,7 +28235,7 @@ local function refreshPanelImpl()
 		if app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() and app.ensureShoppingListSynced then
 			unifiedSyncOpts.profMap = unifiedSyncOpts.profMap or ns.GetPlayerProfessions()
 			unifiedSyncOpts.repState = unifiedSyncOpts.repState or ns.GetMerchantReputation()
-			unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or ownedCounts()
+			unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
 			app.ensureShoppingListSynced(unifiedSyncOpts)
 		else
 			app.syncUnifiedShoppingList(unifiedSyncOpts)
@@ -28053,6 +28366,10 @@ function app.layoutWindow(force)
 		if app.watchlistProvider then app.watchlistProvider.Layout(width, height) end
 	elseif t == "stock_portfolio" then
 		if app.stockPortfolioProvider then app.stockPortfolioProvider.Layout(width, height) end
+	elseif t == "stock_book" then
+		if app.stockBookProvider and app.stockBookProvider.Layout then app.stockBookProvider.Layout(width, height) end
+	elseif t == "darkmoon" then
+		if app.darkmoonProvider and app.darkmoonProvider.Layout then app.darkmoonProvider.Layout(width, height) end
 	elseif t == "armory" then
 		if app.armoryProvider then app.armoryProvider.Layout(width, height) end
 	elseif t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then
@@ -28066,6 +28383,9 @@ function app.layoutWindow(force)
 	elseif t == "realm_market" then
 		local rmv = app.ensureRealmMarketView and app.ensureRealmMarketView()
 		if rmv and rmv.Layout then rmv:Layout(width, height) end
+	elseif t == "goblin_finance" then
+		local gfv = app.ensureGoblinFinanceView and app.ensureGoblinFinanceView()
+		if gfv and gfv.Layout then gfv:Layout(width, height) end
 	elseif type(t) == "string" and t:sub(1, 5) == "prof_" then
 		if app.professorProvider and app.professorProvider.layout then app.professorProvider.layout() end
 	else
@@ -28830,6 +29150,7 @@ do
 		{ cmd = "/mm armory",    desc = "open Armory gear & spell-school optimizer (/mm gear)" },
 		{ cmd = "/mm deep",      desc = "open Deep Analysis (/mm deep <name|id> or /mm item <name|id>)" },
 		{ cmd = "/mm spread",   desc = "open Daily Crafts (Profit Spread)" },
+		{ cmd = "/mm stockbook", desc = "open AH Stock Book auto-restock manager (/mm restock)" },
 		{ cmd = "/mm sniper",   desc = "open Gap Sniper (/mm vsniper Vendor, /mm desniper Disenchant)" },
 		{ cmd = "/mm prof",     desc = "open 1-300 Profession Leveling guide" },
 		{ cmd = "/mm analytics", desc = "open Profit & Wealth ledger" },
@@ -28942,7 +29263,6 @@ for _, ev in ipairs({
 	"COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
 	"COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE",
 	"AUCTION_HOUSE_PURCHASE_COMPLETED",
-	"OWNED_AUCTIONS_UPDATED", "AUCTION_CANCELED",
 	"AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE", "UI_ERROR_MESSAGE",
 	"AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
 	"AUCTION_HOUSE_BROWSE_FAILURE", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
@@ -29012,6 +29332,28 @@ local function isRecentlyCrafting()
 	return last > 0 and now > 0 and (now - last) < 2.2
 end
 
+function app.noteAuctionCancelActivity()
+	local now = (type(GetTime) == "function") and GetTime() or nil
+	if type(now) == "number" and now > 0 then
+		app._lastAuctionCancelAt = now
+	end
+end
+
+function app.isAuctionCancelBusy()
+	if ns.AHCancelEngine and type(ns.AHCancelEngine.HasPendingCancels) == "function"
+		and ns.AHCancelEngine.HasPendingCancels() == true then
+		return true
+	end
+	local last = app._lastAuctionCancelAt
+	if type(last) == "number" and last > 0 then
+		local now = (type(GetTime) == "function") and GetTime() or nil
+		if type(now) == "number" and now > 0 and now >= last and (now - last) < 1.5 then
+			return true
+		end
+	end
+	return false
+end
+
 function scheduleRefresh(reason)
 	if reason == "items" and (
 		isItemInfoRefreshIgnoredTab(app.activeTab)
@@ -29023,7 +29365,7 @@ function scheduleRefresh(reason)
 	) then return end
 	if reason == "ah_buy" then
 		local t = app.activeTab
-		if t ~= "analytics" and t ~= "stock_portfolio" and t ~= "bags" and t ~= "dashboard"
+		if t ~= "analytics" and t ~= "stock_portfolio" and t ~= "stock_book" and t ~= "bags" and t ~= "dashboard"
 			and t ~= "sniper_gap" and t ~= "sniper_vendor" and t ~= "sniper_de" then
 			return
 		end
@@ -29039,6 +29381,25 @@ function scheduleRefresh(reason)
 	) then return end
 	if not panel:IsShown() then return end
 	app._pendingRefreshReason = reason
+	if (reason == "auction_cancel" or (reason == "ownership" and app.isAuctionCancelBusy()))
+		and C_Timer and type(C_Timer.After) == "function" then
+		app._cancelRefreshSeq = (app._cancelRefreshSeq or 0) + 1
+		local seq = app._cancelRefreshSeq
+		local function runAfterCancel(attempts)
+			if app._cancelRefreshSeq ~= seq or not panel:IsShown() then return end
+			if app.isAuctionCancelBusy() and (attempts or 0) < 10 then
+				C_Timer.After(0.50, function() runAfterCancel((attempts or 0) + 1) end)
+				return
+			end
+			app.refreshScheduled = false
+			app._lastRefreshReason = app._pendingRefreshReason or reason
+			app._pendingRefreshReason = nil
+			app.refresh()
+			app._lastRefreshReason = nil
+		end
+		C_Timer.After(1.50, function() runAfterCancel(0) end)
+		return
+	end
 	local isProfTab = type(app.activeTab) == "string" and app.activeTab:sub(1, 5) == "prof_"
 	if isProfTab and (reason == "bags" or reason == "skills" or reason == "professor") then
 		app._profRefreshSeq = (app._profRefreshSeq or 0) + 1
@@ -29098,6 +29459,15 @@ if ns.RegisterPriceChangeListener then
 			if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then
 				ns.DisenchantHelper.Invalidate(reason, itemIDs, true)
 			end
+			if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+				ns.GoblinFinanceTop20.Invalidate()
+			end
+			if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+				ns.StockBookModel.Invalidate()
+			end
+			if app.stockBookProvider and app.stockBookProvider.Invalidate then
+				app.stockBookProvider.Invalidate(reason, itemIDs)
+			end
 			if (app._inRefresh or 0) == 0 then
 				if panel and panel:IsShown() then
 					if app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs) then
@@ -29106,6 +29476,8 @@ if ns.RegisterPriceChangeListener then
 						if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 							app.stockPortfolioProvider.Invalidate(reason, itemIDs)
 						end
+						scheduleRefresh("prices")
+					elseif app.activeTab == "stock_book" then
 						scheduleRefresh("prices")
 					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
 						and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown())) then
@@ -29133,6 +29505,15 @@ if ns.RegisterPriceChangeListener then
 		if ns.RealmMarketModel and ns.RealmMarketModel.InvalidateCache then
 			ns.RealmMarketModel.InvalidateCache()
 		end
+		if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then
+			ns.GoblinFinanceModel.Invalidate()
+		end
+		if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+			ns.GoblinFinanceTop20.Invalidate()
+		end
+		if ns.GoblinFinanceUI and ns.GoblinFinanceUI.Invalidate then
+			ns.GoblinFinanceUI.Invalidate()
+		end
 		if ns.Analytics then
 			if ns.Analytics.Model then
 				if ns.Analytics.Model.Invalidate then
@@ -29151,6 +29532,12 @@ if ns.RegisterPriceChangeListener then
 		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
 			app.stockPortfolioProvider.Invalidate()
 		end
+		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+			ns.StockBookModel.Invalidate()
+		end
+		if app.stockBookProvider and app.stockBookProvider.Invalidate then
+			app.stockBookProvider.Invalidate(reason, itemIDs)
+		end
 		if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(reason, itemIDs) then
 			app.armoryProvider.Invalidate(reason, itemIDs)
 		end
@@ -29162,7 +29549,7 @@ if ns.RegisterPriceChangeListener then
 		end
 		if (app._inRefresh or 0) == 0 then
 			if panel and panel:IsShown() then
-				if (app.activeTab ~= "armory" and (reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio"))
+				if (app.activeTab ~= "armory" and (reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio" or app.activeTab == "stock_book"))
 					or (app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs)) then
 					scheduleRefresh("prices")
 				end
@@ -29172,6 +29559,8 @@ if ns.RegisterPriceChangeListener then
 					ns.DeepAnalysis.Refresh()
 				elseif app.activeTab == "realm_market" and app.ui.realmMarketView and app.ui.realmMarketView.Refresh then
 					app.ui.realmMarketView:Refresh(true)
+				elseif app.activeTab == "goblin_finance" and app.ui.goblinFinanceView and app.ui.goblinFinanceView.Refresh then
+					app.ui.goblinFinanceView:Refresh(true)
 				end
 			end
 			if app.refreshQuickLook then
@@ -29301,6 +29690,7 @@ local function ledgerHasCharKey(oldKey)
 	local ldb = _G.MerchantMasterLedgerDB
 	if type(ldb) ~= "table" or isSecretTbl(ldb) then return false end
 	if type(ldb.inventory) == "table" and ldb.inventory[oldKey] ~= nil then return true end
+	if type(ldb.ownedAuctions) == "table" and ldb.ownedAuctions[oldKey] ~= nil then return true end
 	if type(ldb.wealth) == "table" and ldb.wealth[oldKey] ~= nil then return true end
 	if type(ldb.snaps) == "table" and ldb.snaps[oldKey] ~= nil then return true end
 	if type(ldb.intradaySnaps) == "table" and ldb.intradaySnaps[oldKey] ~= nil then return true end
@@ -29391,6 +29781,7 @@ local function purgeStaleSingleWordSelfChars(activeEcon, realm, playerFaction, p
 			end
 		end
 		scanLedgerNames(ldb.inventory)
+		scanLedgerNames(ldb.ownedAuctions)
 		scanLedgerNames(ldb.wealth)
 		scanLedgerNames(ldb.snaps)
 		if type(ldb.stats) == "table" then scanLedgerNames(ldb.stats.chars) end
@@ -29458,10 +29849,15 @@ local function flushBagResync(forceAll, opts)
 	if app.atBank then scanBank() end
 	local oldBags = app.char and app.char.bags
 	local oldByID = app._lastBagCountsByID or app.cachedBagCountsByID
+	local oldBound = app.char and app.char.boundBags and copyCountsTable(app.char.boundBags) or nil
+	local oldBoundByID = app._lastBoundBagCountsByID or app.cachedBoundBagsByID
 	local counts = app.charKey and bagCounts()
 	local newByID = app.cachedBagCountsByID
+	local newBoundByID = app.cachedBoundBagsByID
+	local boundChanged = (oldBound ~= nil and app.cachedBoundBags ~= nil and not sameCounts(oldBound, app.cachedBoundBags))
+		or (oldBoundByID ~= nil and newBoundByID ~= nil and not sameCounts(oldBoundByID, newBoundByID))
 	local needsOrderFlowRender = false
-	if counts and (forceAll or not sameCounts(oldBags, counts) or (oldByID and not sameCounts(oldByID, newByID))) then
+	if counts and (forceAll or boundChanged or not sameCounts(oldBags, counts) or (oldByID and not sameCounts(oldByID, newByID))) then
 		local changedNames, changedIDs = {}, {}
 		for k, v in pairs(oldBags or {}) do
 			if (v or 0) ~= ((counts or {})[k] or 0) then changedNames[k] = true end
@@ -29482,22 +29878,47 @@ local function flushBagResync(forceAll, opts)
 				if id and id > 0 then changedIDs[id] = true end
 			end
 		end
+		if boundChanged then
+			for k, v in pairs(oldBound or {}) do
+				if (v or 0) ~= ((app.cachedBoundBags or {})[k] or 0) then changedNames[k] = true end
+			end
+			for k, v in pairs(app.cachedBoundBags or {}) do
+				if (v or 0) ~= ((oldBound or {})[k] or 0) then changedNames[k] = true end
+			end
+			for k, v in pairs(oldBoundByID or {}) do
+				if (v or 0) ~= ((newBoundByID or {})[k] or 0) then changedIDs[k] = true end
+			end
+			for k, v in pairs(newBoundByID or {}) do
+				if (v or 0) ~= ((oldBoundByID or {})[k] or 0) then changedIDs[k] = true end
+			end
+		end
 		local changedBag = { names = changedNames, ids = changedIDs }
 		if app.char then app.char.bags = counts end
 		app._lastBagCountsByID = copyCountsTable(newByID or {})
+		app._lastBoundBagCountsByID = copyCountsTable(newBoundByID or {})
 		if not flushedDeferred and ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
 			local inv = ns.Analytics.Inventory
 			local store = ns.Analytics.Store
 			local curChar = store and store.CurrentCharAndEcon and store.CurrentCharAndEcon() or nil
 			local root = (store and store.db) or _G.MerchantMasterLedgerDB
-			local storedBags = curChar and type(root) == "table" and type(root.inventory) == "table"
-				and type(root.inventory[curChar]) == "table" and root.inventory[curChar].bags or nil
-			local alreadySynced = (not forceAll) and type(storedBags) == "table" and type(newByID) == "table" and sameCounts(storedBags, newByID)
+			local storedRec = curChar and type(root) == "table" and type(root.inventory) == "table"
+				and type(root.inventory[curChar]) == "table" and root.inventory[curChar] or nil
+			local storedBags = storedRec and storedRec.bags or nil
+			local storedBound = storedRec and storedRec.boundBags or nil
+			local alreadySynced = (not forceAll) and (not boundChanged)
+				and type(storedBags) == "table" and type(newByID) == "table" and sameCounts(storedBags, newByID)
+				and (type(newBoundByID) ~= "table" or sameCounts(storedBound or {}, newBoundByID))
 			if not alreadySynced then
 				pcall(inv.ScanCurrentChar, { skipGear = true })
 			end
 		end
 		app.invalidateRecipeStats("ownership", changedBag)
+		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+			ns.StockBookModel.Invalidate()
+		end
+		if app.stockBookProvider and app.stockBookProvider.Invalidate then
+			app.stockBookProvider.Invalidate("ownership", changedBag)
+		end
 		if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
 		local isProfTab = type(app.activeTab) == "string" and app.activeTab:sub(1, 5) == "prof_"
 		local pdb = isProfTab and ns.GetProfessorDB and ns.GetProfessorDB() or nil
@@ -29505,8 +29926,28 @@ local function flushBagResync(forceAll, opts)
 			scheduleRefresh("bags")
 		end
 		needsOrderFlowRender = isOrderFlowVisible() and true or false
-	elseif counts and not app._lastBagCountsByID and newByID then
-		app._lastBagCountsByID = copyCountsTable(newByID)
+	elseif counts then
+		if not app._lastBagCountsByID and newByID then
+			app._lastBagCountsByID = copyCountsTable(newByID)
+		end
+		if not app._lastBoundBagCountsByID and newBoundByID then
+			app._lastBoundBagCountsByID = copyCountsTable(newBoundByID)
+		end
+		if not flushedDeferred and ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+			local inv = ns.Analytics.Inventory
+			local store = ns.Analytics.Store
+			local curChar = store and store.CurrentCharAndEcon and store.CurrentCharAndEcon() or nil
+			local root = (store and store.db) or _G.MerchantMasterLedgerDB
+			local storedRec = curChar and type(root) == "table" and type(root.inventory) == "table"
+				and type(root.inventory[curChar]) == "table" and root.inventory[curChar] or nil
+			local needsInvSync = (storedRec == nil)
+				or (type(storedRec.bags) ~= "table")
+				or (type(newByID) == "table" and not sameCounts(storedRec.bags, newByID))
+				or (type(newBoundByID) == "table" and not sameCounts(storedRec.boundBags or {}, newBoundByID))
+			if needsInvSync then
+				pcall(inv.ScanCurrentChar, { skipGear = true })
+			end
+		end
 	end
 	local skipOrderFlow = type(opts) == "table" and opts.skipOrderFlowNotify == true
 	local hasPendingCollect = app.orderFlow and app.orderFlow.HasPendingCollectTake and app.orderFlow.HasPendingCollectTake()
@@ -29660,6 +30101,9 @@ function app._onBankOpened()
 	scanBank()
 	local counts = app.charKey and bagCounts()
 	if counts then app.char.bags = counts end
+	if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+		pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+	end
 	app.invalidateRecipeStats("ownership")
 	scheduleRefresh()
 	if app.orderFlow and app.orderFlow.OnBankShow then
@@ -29680,10 +30124,15 @@ function app._onBankClosed()
 		app._lastBagCountsByID = copyCountsTable(app.cachedBagCountsByID or {})
 		flushed = true
 	end
+	if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+		pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+	end
 	if flushed then
 		app.invalidateRecipeStats("ownership")
 		if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
 		scheduleRefresh("bags")
+	elseif ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.NotifyOwnershipChange) == "function" then
+		pcall(ns.Analytics.Inventory.NotifyOwnershipChange, "ownership")
 	end
 	if app.orderFlow and app.orderFlow.OnBankClosed then
 		app._runOrderFlowSync(app.orderFlow.OnBankClosed, true)
@@ -30161,7 +30610,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if MerchantMasterDB.shoppingSortScope ~= "sub" then MerchantMasterDB.shoppingSortScope = "main" end
 			if MerchantMasterDB.craftOrderDeductOwned == nil or not MerchantMasterDB.migratedShoppingUseOwned then
 				MerchantMasterDB.craftOrderDeductOwned = true
+				MerchantMasterDB.shoppingOwnedMode = "all"
 				MerchantMasterDB.migratedShoppingUseOwned = true
+			elseif MerchantMasterDB.shoppingOwnedMode ~= "all" and MerchantMasterDB.shoppingOwnedMode ~= "char" and MerchantMasterDB.shoppingOwnedMode ~= "none" then
+				MerchantMasterDB.shoppingOwnedMode = (MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none"
 			end
 			ensureTbl(MerchantMasterDB, "learnedWritZones")
 			if ns.SanitizeLearnedWritZones then ns.SanitizeLearnedWritZones(MerchantMasterDB.learnedWritZones) end
@@ -30623,6 +31075,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				if app.allItemsProvider and app.allItemsProvider.Invalidate then
 					app.allItemsProvider.Invalidate(invReason)
 				end
+				if app.stockBookProvider and app.stockBookProvider.Invalidate then
+					app.stockBookProvider.Invalidate(invReason)
+				end
 			end
 			if keysChanged and app.warmSuperListCache and not (panel and panel:IsShown() and app.activeTab == "recipes") then
 				app.warmSuperListCache(0.05)
@@ -30652,6 +31107,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate("rep") end
 				if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate("rep") end
 				if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate("rep") end
+				if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate("rep") end
 			end
 		end
 		scheduleRefresh()
@@ -30697,7 +31153,16 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			scanBank()
 			local counts = app.charKey and bagCounts()
 			if counts then app.char.bags = counts end
+			if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+				pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+			end
 			app.invalidateRecipeStats("ownership")
+			if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+				ns.StockBookModel.Invalidate()
+			end
+			if app.stockBookProvider and app.stockBookProvider.Invalidate then
+				app.stockBookProvider.Invalidate("ownership")
+			end
 			scheduleRefresh()
 		end
 		if app.orderFlow and isOrderFlowVisible() and app.orderFlow.OnBankSlotsChanged then
@@ -30712,6 +31177,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 			app.ui.shopPanel.updateQuickRefreshButton()
 		end
+		if app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
+			app.stockBookProvider.SyncQuickRefresh()
+		end
+		if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.PrimeOwnedAuctionsQuery then
+			ns.Analytics.Capture.PrimeOwnedAuctionsQuery()
+		end
 		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 			ns.MinimizedBar.Refresh()
 		end
@@ -30719,6 +31190,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if winChrome and winChrome.ahRefresh then winChrome.ahRefresh:Update() end
 			if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 				app.ui.shopPanel.updateQuickRefreshButton()
+			end
+			if app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
+				app.stockBookProvider.SyncQuickRefresh()
 			end
 			if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 				ns.MinimizedBar.Refresh()
@@ -30770,10 +31244,16 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			scheduleRefresh()
 		end
 	elseif event == "AUCTION_HOUSE_CLOSED" then
+		if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.ResetOwnedAuctionsSession then
+			ns.Analytics.Capture.ResetOwnedAuctionsSession()
+		end
 		app.cancelMarketScan(true)
 		app.cancelOrderBookScan()
 		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 			app.ui.shopPanel.updateQuickRefreshButton()
+		end
+		if app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
+			app.stockBookProvider.SyncQuickRefresh()
 		end
 		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 			ns.MinimizedBar.Refresh()
@@ -30799,7 +31279,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			elseif winChrome.ahRefresh then
 				winChrome.ahRefresh:Update()
 			end
-			if app.activeTab == "bags" then
+			if app.activeTab == "bags" or app.activeTab == "stock_book" or app.activeTab == "stock_portfolio" then
 				scheduleRefresh("ah_closed")
 			end
 		end
@@ -30858,12 +31338,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 		scheduleRefresh("ah_buy")
-	elseif event == "OWNED_AUCTIONS_UPDATED" or event == "AUCTION_CANCELED" or event == "ITEM_KEY_ITEM_INFO_RECEIVED" or event == "OWNED_AUCTION_BIDDER_INFO_RECEIVED" then
-		if ns.AHCancelEngine and ns.AHCancelEngine.HandleEvent then
-			ns.AHCancelEngine.HandleEvent(event, arg1, arg2)
-		elseif ns.AHCancelTab and ns.AHCancelTab.HandleEvent then
-			ns.AHCancelTab.HandleEvent(event, arg1, arg2)
-		end
 	elseif event == "PLAYER_LEVEL_UP" then
 		if app.armoryProvider and app.armoryProvider.OnWearContextChanged then
 			app.armoryProvider.OnWearContextChanged("level")
@@ -31208,6 +31682,12 @@ function app.applyLegacyCharMerge(oldRef, newRef, opts)
 	if app.stockPortfolioProvider and type(app.stockPortfolioProvider.Invalidate) == "function" then
 		pcall(app.stockPortfolioProvider.Invalidate)
 	end
+	if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+		pcall(ns.StockBookModel.Invalidate)
+	end
+	if app.stockBookProvider and type(app.stockBookProvider.Invalidate) == "function" then
+		pcall(app.stockBookProvider.Invalidate)
+	end
 	if ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
 		pcall(ns.DashboardBloombergModel.InvalidateCache)
 	end
@@ -31376,10 +31856,18 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("watchlist")
 	elseif msg == "stocks" or msg == "stockportfolio" or msg == "stock_portfolio" then
 		app.togglePanel("stock_portfolio")
+	elseif msg == "stockbook" or msg == "stock_book" or msg == "restock" or msg == "restocks" then
+		app.togglePanel("stock_book")
 	elseif msg == "armory" or msg == "gear" then
 		app.togglePanel("armory")
 	elseif msg == "market" or msg == "realm" or msg == "realmmarket" or msg == "realm_market" then
 		app.togglePanel("realm_market")
+	elseif msg == "finance" or msg == "gf" or msg == "goblinfinance" or msg == "goblin_finance" then
+		app.togglePanel("goblin_finance")
+	elseif msg:match("^finance%s+") or msg:match("^gf%s+") then
+		local argStr = raw:match("^[fF][iI][nN][aA][nN][cC][eE]%s+(.+)$") or raw:match("^[gG][fF]%s+(.+)$")
+		if not panel:IsShown() then app.togglePanel("goblin_finance") end
+		if app.openGoblinFinance then app.openGoblinFinance(argStr or "") end
 	elseif msg == "vendor" or msg == "vc" or msg == "vendorcrafter" or msg == "vendor_crafter" then
 		app.togglePanel("vendor_crafter")
 	elseif msg == "decraft" or msg == "decrafter" or msg == "disenchant" or msg == "dc" then
@@ -31407,6 +31895,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 	elseif msg == "bis" or msg == "bestinclass" then
 		if MerchantMasterDB then MerchantMasterDB.bisOnly = true end
 		app.togglePanel("recipes")
+	elseif msg == "darkmoon" or msg == "dmf" or msg == "tickets" then
+		app.togglePanel("darkmoon")
 	elseif msg == "rep" or msg == "reputation" or msg == "unlocks" then
 		app.togglePanel("rep")
 	elseif msg == "calc" or msg == "calculator" or msg == "calculators" then
@@ -31576,13 +32066,14 @@ _G.MerchantMasterAPI = {
 	SetTab = function(tab) return app.setTab(tab) end,
 	OpenDeepAnalysis = function(targetSpec, returnContext) return app.openDeepAnalysis(targetSpec, returnContext) end,
 	ReturnFromDeepAnalysis = function() return app.returnFromDeepAnalysis() end,
+	OpenStockBook = function() return app.openStockBook() end,
 	OpenCraftingOrder = function(rowOrRecipe, qty) return app.openCraftingOrder(rowOrRecipe, qty) end,
 	ToggleShoppingWindow = function(force) return app.toggleShoppingWindow(force) end,
 	RefreshMarket = function() return app.refreshAllMarketValues() end,
 	SearchAH = function(name, qty, itemID) return app.searchAH(name, qty, itemID) end,
 	MultiSearchBuyer = function(title, rows) return app.multiSearchBuyer(title, rows) end,
-	GetOwnedCounts = function() return ownedCounts() end,
-	GetOwnedCountsByID = function() return ownedCountsByID() end,
+	GetOwnedCounts = function(opts) return ownedCounts(opts) end,
+	GetOwnedCountsByID = function(opts) return ownedCountsByID(opts) end,
 	GetOwnedCountByID = function(itemID)
 		local id = tonumber(itemID) or 0
 		if id <= 0 then return 0 end
@@ -31856,6 +32347,113 @@ _G.MerchantMasterAPI = {
 		if panel:IsShown() then
 			applyPanelLayout()
 			if app.activeTab == "stock_portfolio" then app.refresh() end
+		end
+		return true
+	end,
+	RegisterStockBook = function(provider)
+		if type(provider) ~= "table" then return false end
+		for _, method in ipairs({ "Create", "Refresh", "Layout", "GetSidebarControls" }) do
+			if type(provider[method]) ~= "function" then return false end
+		end
+		if app.stockBookProvider then return app.stockBookProvider == provider end
+		local sbCtx = {}
+		for k, v in pairs(superListContext) do sbCtx[k] = v end
+		sbCtx.findLabel = findLabel
+		sbCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "stock_book" end
+		sbCtx.setTab = function(tab) return app.setTab(tab) end
+		sbCtx.clearHostSearch = function()
+			if app.resetSearchBox and app.ui and app.ui.searchBox then
+				app.resetSearchBox(app.ui.searchBox)
+			elseif app.ui and app.ui.searchBox then
+				app.ui.searchBox._lastSearchText = ""
+				if app.ui.searchBox.SetText then
+					app.ui.searchBox:SetText("")
+				end
+			end
+			if app.refresh then app.refresh() end
+		end
+		sbCtx.openQuickLook = function(kindOrRow, rowOrPinned, opts)
+			local kind = type(kindOrRow) == "string" and kindOrRow or "item"
+			local row = type(kindOrRow) == "string" and rowOrPinned or kindOrRow
+			local qlOpts = type(opts) == "table" and opts or {}
+			return app.openQuickLook(kind, row, qlOpts)
+		end
+		sbCtx.openShoppingWindow = function(force) return app.toggleShoppingWindow(force) end
+		sbCtx.syncUnifiedShoppingList = function(...) return app.syncUnifiedShoppingList and app.syncUnifiedShoppingList(...) end
+		sbCtx.adjustRecipeShoppingQty = function(...) return app.adjustRecipeShoppingQty and app.adjustRecipeShoppingQty(...) end
+		sbCtx.toggleFiltersPopover = function(anchor, alignLeft)
+			if app.toggleScreenFilters then return app.toggleScreenFilters(anchor, alignLeft) end
+			if app.openSidebarPopover then return app.openSidebarPopover("filters", anchor, alignLeft) end
+		end
+		local view = provider.Create(mainArea, sbCtx)
+		app.ui.stockBookView = view
+		local seen = {}
+		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
+		local okCtrls, ctrls = pcall(provider.GetSidebarControls)
+		if okCtrls and type(ctrls) == "table" then
+			for _, w in ipairs(ctrls) do
+				if w and not seen[w] then
+					seen[w] = true
+					if w.Hide then w:Hide() end
+					app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = w
+				end
+			end
+		end
+		app.stockBookProvider = provider
+		if panel:IsShown() then
+			applyPanelLayout()
+			if app.activeTab == "stock_book" then app.refresh() end
+		end
+		return true
+	end,
+	RegisterDarkmoonTickets = function(provider)
+		if type(provider) ~= "table" then return false end
+		for _, method in ipairs({ "Create", "Refresh", "Layout", "GetSidebarControls" }) do
+			if type(provider[method]) ~= "function" then return false end
+		end
+		if app.darkmoonProvider then return app.darkmoonProvider == provider end
+		local dmCtx = {}
+		for k, v in pairs(superListContext) do dmCtx[k] = v end
+		dmCtx.moneyText = moneyText
+		dmCtx.formatComma = formatComma
+		dmCtx.getDB = function() return MerchantMasterDB end
+		dmCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "darkmoon" end
+		dmCtx.setTab = function(tab) return app.setTab(tab) end
+		dmCtx.openShoppingWindow = function(force) return app.toggleShoppingWindow(force) end
+		dmCtx.getItemShoppingQty = function(rowOrID) return app.getItemShoppingQty and app.getItemShoppingQty(rowOrID) or 0 end
+		dmCtx.adjustItemShoppingQty = function(rowOrID, delta) return app.adjustItemShoppingQty and app.adjustItemShoppingQty(rowOrID, delta) or 0 end
+		dmCtx.getRecipeShoppingQty = function(rowOrRec) return app.getRecipeShoppingQty and app.getRecipeShoppingQty(rowOrRec) or 0 end
+		dmCtx.adjustRecipeShoppingQty = function(rowOrRec, delta, meta) return app.adjustRecipeShoppingQty and app.adjustRecipeShoppingQty(rowOrRec, delta, meta) or 0 end
+		dmCtx.sendShoppingRowsToBuyer = function(rows, title)
+			return app.sendShoppingRowsToBuyer and app.sendShoppingRowsToBuyer(rows, title)
+		end
+		dmCtx.clearHostSearch = function()
+			if app.resetSearchBox and app.ui and app.ui.searchBox then
+				app.resetSearchBox(app.ui.searchBox)
+			elseif app.ui and app.ui.searchBox then
+				app.ui.searchBox._lastSearchText = ""
+				if app.ui.searchBox.SetText then app.ui.searchBox:SetText("") end
+			end
+			if app.refresh then app.refresh() end
+		end
+		local view = provider.Create(mainArea, dmCtx)
+		app.ui.darkmoonView = view
+		local seen = {}
+		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
+		local okCtrls, ctrls = pcall(provider.GetSidebarControls)
+		if okCtrls and type(ctrls) == "table" then
+			for _, w in ipairs(ctrls) do
+				if w and not seen[w] then
+					seen[w] = true
+					if w.Hide then w:Hide() end
+					app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = w
+				end
+			end
+		end
+		app.darkmoonProvider = provider
+		if panel:IsShown() then
+			applyPanelLayout()
+			if app.activeTab == "darkmoon" then app.refresh() end
 		end
 		return true
 	end,

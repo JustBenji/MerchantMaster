@@ -1009,6 +1009,167 @@ do
 	check(runtimeFrames == 0, "R2-Perf: Zero runtime frame allocations during buy/scroll/subtab redraws (got " .. runtimeFrames .. ")")
 end
 
+---------------------------------------------------------------------------------------------------
+-- Round 3 Regression Contracts (Out-of-Combat SyncSpaceBinding(true) + UI_AHSellTab Fixes)
+---------------------------------------------------------------------------------------------------
+do
+	-- R3-Buy#1: Out-of-combat SyncSpaceBinding(true) MUST clear SPACE binding (Lua 5.1 'and false or' fix)
+	tab.SelectTab()
+	mockCommResults[2447] = {
+		{ unitPrice = 100, quantity = 20, containsOwnerItem = false, numOwnerItems = 0, owners = { "SellerA" }, totalNumberOfOwners = 1 },
+	}
+	eng.SelectItem(cartSrc[1])
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	eng.SetQuantity(2)
+	tab.Render()
+	mockInCombat = false
+	mockKeyFocus = nil
+	ch.ClearAllSpaceBindings()
+	activeOverrideBtn = nil
+	tab.SyncSpaceBinding()
+	check(activeOverrideBtn == "MerchantMasterBuyPrimaryBtn", "R3-Buy#1a: SPACE bound out-of-combat when buy target ready")
+	tab.SyncSpaceBinding(true)
+	check(activeOverrideBtn == nil and tab.IsSpacePendingSync() == false,
+		"R3-Buy#1b: Out-of-combat SyncSpaceBinding(true) clears SPACE binding cleanly (not deferred)")
+	tab.SyncSpaceBinding()
+	check(activeOverrideBtn == "MerchantMasterBuyPrimaryBtn", "R3-Buy#1c: SyncSpaceBinding() restores SPACE after out-of-combat forceClear")
+
+	-- R3-Sell: UI_AHSellTab HandleBagDrop focus clear, Escape revert, and Custom reset button
+	local sellTab = ns.AHSellTab
+	check(sellTab ~= nil and type(sellTab.HandleBagDrop) == "function", "R3-Sell: ns.AHSellTab loaded with HandleBagDrop")
+	sellTab.EnsureAttached()
+	sellTab.SelectTab()
+
+	-- Seed two real bag items (bag 0 slot 1 = Peacebloom 2447 @ 100c, bag 0 slot 2 = Earthroot 2449 @ 220c)
+	local origGetNumSlots = _G.C_Container.GetContainerNumSlots
+	local origGetItemInfo = _G.C_Container.GetContainerItemInfo
+	local origIsSellValid = _G.C_AuctionHouse.IsSellItemValid
+	local mockBagSlots = {
+		[1] = { itemID = 2447, stackCount = 20, quality = 1, iconFileID = 134187, hyperlink = "|cffffffff|Hitem:2447::::::::60:::::|h[Peacebloom]|h|r", isBound = false },
+		[2] = { itemID = 2449, stackCount = 15, quality = 1, iconFileID = 134185, hyperlink = "|cffffffff|Hitem:2449::::::::60:::::|h[Earthroot]|h|r", isBound = false },
+		[3] = { itemID = 19019, stackCount = 1, quality = 4, iconFileID = 135340, hyperlink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade]|h|r", isBound = false },
+	}
+	_G.C_Container.GetContainerNumSlots = function(b) return b == 0 and 4 or 0 end
+	_G.C_Container.GetContainerItemInfo = function(b, s) return (b == 0) and mockBagSlots[s] or nil end
+	_G.C_AuctionHouse.IsSellItemValid = function() return true end
+
+	-- Instrument sellPriceGBox with stateful HasFocus/ClearFocus firing OnEditFocusLost (exact WoW behavior)
+	local gBox = sellTab.sellPriceGBox
+	local sBox = sellTab.sellPriceSBox
+	local cBox = sellTab.sellPriceCBox
+	check(gBox ~= nil and sBox ~= nil and cBox ~= nil, "R3-Sell: Price G/S/C EditBoxes exposed")
+	local origHasFocus = gBox.HasFocus
+	local origClearFocus = gBox.ClearFocus
+	local gBoxFocused = false
+	gBox.HasFocus = function() return gBoxFocused end
+	gBox.ClearFocus = function(self)
+		if gBoxFocused then
+			gBoxFocused = false
+			local fl = self:GetScript("OnEditFocusLost")
+			if fl then fl(self) end
+		end
+	end
+
+	-- Drop Peacebloom (bag 0 slot 1) into Sell queue
+	local okDrop1 = sellTab.HandleBagDrop(0, 1)
+	check(okDrop1 == true, "R3-Sell#1a: HandleBagDrop(0, 1) adds Peacebloom to Sell queue")
+	local sl = of.GetState().stages.sell
+	local cur1 = sl.items[sl.activeIndex]
+	check(cur1 ~= nil and cur1.itemID == 2447, "R3-Sell#1b: Active sell item is Peacebloom (2447)")
+	sellTab.Render()
+	local origGText = gBox:GetText()
+	check(cur1.customPrice == nil, "R3-Sell#1c: Peacebloom starts with customPrice == nil")
+
+	-- R3-Sell#2: OnEscapePressed clears focus, suppresses OnEditFocusLost commit, and reverts displayed text
+	gBoxFocused = true
+	gBox:SetText("99")
+	local onEsc = gBox:GetScript("OnEscapePressed")
+	check(type(onEsc) == "function", "R3-Sell#2a: sellPriceGBox wires OnEscapePressed")
+	onEsc(gBox)
+	check(gBoxFocused == false, "R3-Sell#2b: OnEscapePressed clears focus on sellPriceGBox")
+	check(cur1.customPrice == nil, "R3-Sell#2c: OnEscapePressed suppresses OnEditFocusLost commit (customPrice stays nil)")
+	check(gBox:GetText() == origGText,
+		"R3-Sell#2d: OnEscapePressed reverts priceGBox text to '" .. tostring(origGText) .. "' (got '" .. tostring(gBox:GetText()) .. "')")
+
+	-- R3-Sell#1: HandleBagDrop while sellPriceGBox is focused clears focus without committing stale typed text onto item 1, and syncs item 2!
+	gBoxFocused = true
+	gBox:SetText("77")
+	local okDrop2 = sellTab.HandleBagDrop(0, 2)
+	check(okDrop2 == true, "R3-Sell#1d: HandleBagDrop(0, 2) adds Earthroot (2449)")
+	check(gBoxFocused == false, "R3-Sell#1e: HandleBagDrop clears EditBox focus cleanly")
+	check(cur1.customPrice == nil, "R3-Sell#1f: HandleBagDrop does NOT commit stale typed '77' onto previous item Peacebloom")
+	local cur2 = sl.items[sl.activeIndex]
+	check(cur2 ~= nil and cur2.itemID == 2449 and cur2.customPrice == nil,
+		"R3-Sell#1g: Active sell item switched to Earthroot (2449) with customPrice == nil")
+	check(gBox:GetText() ~= "77",
+		"R3-Sell#1h: HandleBagDrop force-resyncs priceGBox away from stale '77' (got '" .. tostring(gBox:GetText()) .. "')")
+
+	-- R3-Sell#3: Custom priceSrcPill clickable Button resets Custom -> computed price cleanly
+	local pill = sellTab.sellPriceSrcPill
+	check(pill ~= nil and pill:GetObjectType() == "Button", "R3-Sell#3a: sellPriceSrcPill is a clickable Button")
+	of.SetSellItemPrice(sl.activeIndex, 50000, nil)
+	sellTab.Render()
+	check(cur2.customPrice == 50000 and pill._srcKey == "custom" and gBox:GetText() == "5",
+		"R3-Sell#3b: Setting 5g customPrice marks pill._srcKey=='custom' and displays '5' in priceGBox")
+	pill:Click("LeftButton")
+	check(cur2.customPrice == nil and pill._srcKey ~= "custom" and gBox:GetText() ~= "5",
+		"R3-Sell#3c: Clicking Custom sellPriceSrcPill clears customPrice and resyncs price boxes (src=" .. tostring(pill._srcKey) .. ", g=" .. tostring(gBox:GetText()) .. ")")
+
+	-- R3-Sell#4 (Phase C #1883): Non-commodity bid-only/listing-bid row reset via Custom pill or RefreshSellSearch clears bidPrice & bidFromListing (no false 'Bid >= BO!')
+	local okDrop3 = sellTab.HandleBagDrop(0, 3)
+	check(okDrop3 == true, "R3-Sell#4a: HandleBagDrop(0, 3) adds non-commodity Thunderfury (19019)")
+	local curGear = sl.items[sl.activeIndex]
+	check(curGear ~= nil and curGear.itemID == 19019 and not of.IsSellItemCommodity(curGear),
+		"R3-Sell#4b: Active sell item is non-commodity gear (19019)")
+	check(of.SelectSellListingPrice({ price = 0, bidPrice = 40000, containsOwnerItem = false }, false) == true,
+		"R3-Sell#4c: Selecting bid-only gear listing sets bidFromListing & selectedListingIsBidOnly")
+	check(curGear.selectedListingIsBidOnly == true and curGear.bidFromListing == true and (curGear.bidPrice or 0) > 0,
+		"R3-Sell#4d: Bid-only selection recorded bidPrice=" .. tostring(curGear.bidPrice))
+	sellTab.Render()
+	check(pill._srcKey == "custom", "R3-Sell#4e: Bid-only listing selection shows Custom source pill")
+	pill:Click("LeftButton")
+	check(curGear.customPrice == nil and (curGear.bidPrice or 0) == 0
+		and curGear.bidFromListing == false and curGear.selectedListingIsBidOnly == nil,
+		"R3-Sell#4f: Clicking Custom pill resets bidPrice=0, bidFromListing=false, selectedListingIsBidOnly=nil")
+	sellTab.Render()
+	check(not tostring(sellTab.sellBidHintFs and sellTab.sellBidHintFs:GetText() or ""):find("Bid >= BO!", 1, true),
+		"R3-Sell#4g: Custom pill reset clears false 'Bid >= BO!' warning")
+
+	-- Same clearing on RefreshSellSearch after selecting a high-bid listing row
+	check(of.SelectSellListingPrice({ price = 60000, bidPrice = 50000, containsOwnerItem = false }, false) == true,
+		"R3-Sell#4h: Selecting listing with bid=50000 sets bidFromListing=true")
+	check(curGear.bidFromListing == true and curGear.bidPrice == 50000, "R3-Sell#4i: Listing bid recorded (50000)")
+	of.RefreshSellSearch("phase_c_test")
+	check((curGear.bidPrice or 0) == 0 and curGear.bidFromListing == false and curGear.selectedListingIsBidOnly == nil,
+		"R3-Sell#4j: RefreshSellSearch clears listing-derived bidPrice=0 and bidFromListing=false")
+	sellTab.Render()
+	check(not tostring(sellTab.sellBidHintFs and sellTab.sellBidHintFs:GetText() or ""):find("Bid >= BO!", 1, true),
+		"R3-Sell#4k: RefreshSellSearch prevents false 'Bid >= BO!' warning")
+
+	-- R3-Sell#5 (Phase C #1883): commitBidPrice() runs BEFORE commitPrimaryPrice() so bid-only typing (0 BO + 4g Bid) is never wiped!
+	curGear.customPrice = 0
+	curGear.bidPrice = 0
+	curGear.bidFromListing = false
+	sellTab.Render()
+	gBox:SetText("0"); sBox:SetText("0"); cBox:SetText("0")
+	sellTab.sellBidGBox:SetText("4"); sellTab.sellBidSBox:SetText("0"); sellTab.sellBidCBox:SetText("0")
+	check(type(sellTab.commitSellInputsAndClearFocus) == "function", "R3-Sell#5a: commitSellInputsAndClearFocus exported")
+	sellTab.commitSellInputsAndClearFocus()
+	check(curGear.bidPrice == 40000 and curGear.customPrice == 0,
+		string.format("R3-Sell#5b: commitBidPrice before commitPrimaryPrice preserves bid-only entry (bid=%s, customPrice=%s)",
+			tostring(curGear.bidPrice), tostring(curGear.customPrice)))
+
+	-- Restore mocks & clean up Sell tab
+	gBox.HasFocus = origHasFocus
+	gBox.ClearFocus = origClearFocus
+	_G.C_Container.GetContainerNumSlots = origGetNumSlots
+	_G.C_Container.GetContainerItemInfo = origGetItemInfo
+	_G.C_AuctionHouse.IsSellItemValid = origIsSellValid
+	if of.ClearSellStage then of.ClearSellStage() end
+	sellTab.HideTab()
+	tab.SelectTab()
+end
+
 -- Final teardown
 tab.OnAuctionHouseClosed()
 check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown after Wave 4 regressions")

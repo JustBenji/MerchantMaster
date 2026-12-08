@@ -596,12 +596,17 @@ do
 	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
 	check(Engine.GetState().rowsByAuctionID[51] == nil, "recentlyCanceledIDs prevented out-of-order OWNED_AUCTIONS_UPDATED resurrection of 51")
 
-	-- 8s timeout rollback on 52 when AUCTION_CANCELED never arrives
+	-- 8s timeout retries RefreshOwned(true) once + extends 3.0s, then rolls back on 52 if unconfirmed
 	local okC2 = Engine.CancelNext()
 	check(okC2 == true and Engine.GetState().pendingCancel[52] ~= nil, "52 marked pendingCancel")
+	local qBeforeTimeout = ownedQueryCalls
 	fireDueTimers(simMono + 8.5)
+	check(ownedQueryCalls > qBeforeTimeout, "8s timeout triggers retry RefreshOwned(true)")
+	check(Engine.GetState().pendingCancel[52] ~= nil and Engine.GetState().pendingCancel[52].retriedRefresh == true,
+		"8s timeout extends pendingCancel 52 once by 3.0s after retry refresh")
+	fireDueTimers(simMono + 3.5)
 	check(Engine.GetState().pendingCancel[52] == nil and Engine.GetState().rowsByAuctionID[52].pendingCancel == false,
-		"8s timeout rolled back unconfirmed pendingCancel 52")
+		"Extended 3.0s timeout rolled back unconfirmed pendingCancel 52")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -671,7 +676,7 @@ do
 	Tab.cancelAuctionBtn:Click("LeftButton")
 	check(#canceledAuctionIDs == cBeforeFooter + 1 and canceledAuctionIDs[#canceledAuctionIDs] == 62,
 		"Clicking Cancel Auction button cancels selected open row 62")
-	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "rollback 62 for scan test")
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Failed to cancel auction 62 for scan test")
 	canceledAuctionIDs = {}
 	Engine.SelectAuction(61, true)
 
@@ -764,7 +769,7 @@ do
 	-- Clicking morphed Confirm btn executes CancelAuction(62)
 	ovRow2.cancelBtn:Click("LeftButton")
 	check(canceledAuctionIDs[#canceledAuctionIDs] == 62, "Clicking morphed Confirm pill dispatches CancelAuction(62)")
-	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "rollback 62 for next check")
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Failed to cancel auction 62 for next check")
 	mockCancelCost[62] = 0
 
 	-- 1-Click Row Cancel swaps Left-Click = immediate cancel in Auctions Overview, Right-Click = Market Depth; Left corner stays safe!
@@ -1124,10 +1129,12 @@ do
 	mockOwned = {
 		{ auctionID = 96002, itemKey = { itemID = 9602 }, quantity = 4, buyoutAmount = 8000, status = 0 },
 	}
+	local prevCanceledCnt = st.totals.canceledCountSession or 0
 	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
 	check(st.counts.active == 1 and st.counts.total == 1 and st.totals.totalOnSale == 32000,
 		"R2-P1#2 mid: OWNED_AUCTIONS_UPDATED leaves 1 active auction (32000)")
-	local prevCanceledCnt = st.totals.canceledCountSession or 0
+	check(st.pendingCancel[96001] == nil and st.totals.canceledCountSession == prevCanceledCnt + 1,
+		"R2-P1#2 mid: OWNED_AUCTIONS_UPDATED reconciles missing pendingCancel 96001 once")
 	Engine.HandleEvent("AUCTION_CANCELED", 96001)
 	check(st.counts.active == 1 and st.counts.total == 1 and st.counts.undercut == 1
 		and st.totals.totalOnSale == 32000 and st.totals.goldAtRisk == 32000
@@ -1911,6 +1918,988 @@ do
 	ah.RequestOwnedAuctionBidderInfo = nil
 	Tab.OnAuctionHouseClosed()
 	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6F: WoW: Forever 1.60.1 Cancel Reconciliation, Nil AUCTION_CANCELED, Stale StartScan & Idempotency
+---------------------------------------------------------------------------------------------------
+do
+	-- Scenario 1: Missing AUCTION_CANCELED -> debounced 1.5s post-cancel refresh + OWNED_AUCTIONS_UPDATED reconciliation
+	resetMocks()
+	simMono = 7000.0
+	mockItemKeyInfo[7201] = { itemName = "Forever Peacebloom", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[7202] = { itemName = "Forever Silverleaf", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 72001, itemKey = { itemID = 7201 }, quantity = 10, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 72002, itemKey = { itemID = 7201 }, quantity = 5, buyoutAmount = 4800, status = 0 },
+		{ auctionID = 72003, itemKey = { itemID = 7202 }, quantity = 8, buyoutAmount = 3000, status = 0 },
+	}
+	mockCommResults[7201] = {
+		{ unitPrice = 4500, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 4800, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 5000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[7202] = {
+		{ unitPrice = 2500, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 3000, quantity = 8, containsOwnerItem = true, numOwnerItems = 8, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.RefreshOwned(false)
+	check(Engine.eventFrame and Engine.eventFrame._events["OWNED_AUCTIONS_UPDATED"] == true
+		and Engine.eventFrame._events["AUCTION_CANCELED"] == true,
+		"6F-1a: eventFrame registers OWNED_AUCTIONS_UPDATED and AUCTION_CANCELED on RefreshOwned")
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().scanning do
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+	local st = Engine.GetState()
+	local rungsBefore = #st.marketByQuerySig[st.rowsByAuctionID[72001].queryKeySig]
+
+	-- Rapid Shift-click 72001 then 72003 within 0.5s -> debounces into ONE post-cancel refresh (bypasses cooldown!)
+	local qBeforeRapid = ownedQueryCalls
+	check(Engine.RequestCancel(72001) == true, "6F-1b: First rapid cancel (72001) dispatched")
+	check(st.ownedStale == true and st.postCancelRefreshTimer ~= nil, "6F-1c: RequestCancel sets ownedStale and arms 1.5s postCancelRefreshTimer")
+	fireDueTimers(simMono + 0.5)
+	check(ownedQueryCalls == qBeforeRapid, "6F-1d: Refresh does not fire early at 0.5s")
+	check(Engine.RequestCancel(72003) == true, "6F-1e: Second rapid cancel (72003) resets debounce timer")
+	fireDueTimers(simMono + 1.1)
+	check(ownedQueryCalls == qBeforeRapid, "6F-1f: Original 1.5s timer canceled by debounce (still 0 queries at +1.6s from first click)")
+	fireDueTimers(simMono + 0.5)
+	check(ownedQueryCalls == qBeforeRapid + 1, "6F-1g: Debounced post-cancel refresh fires ONCE at 1.5s after last cancel (got " .. tostring(ownedQueryCalls - qBeforeRapid) .. ")")
+
+	-- Server drops 72001 & 72003 in OWNED_AUCTIONS_UPDATED WITHOUT ever sending AUCTION_CANCELED!
+	mockOwned = {
+		{ auctionID = 72002, itemKey = { itemID = 7201 }, quantity = 5, buyoutAmount = 4800, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[72001] == nil and st.rowsByAuctionID[72003] == nil and st.rowsByAuctionID[72002] ~= nil,
+		"6F-1h: Server-confirmed canceled rows 72001 & 72003 removed from active list without AUCTION_CANCELED")
+	check(st.pendingCancel[72001] == nil and st.pendingCancel[72003] == nil,
+		"6F-1i: pendingCancel cleared for both reconciled auctions")
+	check(st.recentlyCanceledIDs[72001] ~= nil and st.recentlyCanceledIDs[72003] ~= nil,
+		"6F-1j: recentlyCanceledIDs recorded for both reconciled auctions")
+	check(st.totals.canceledCountSession == 2 and st.totals.canceledGoldSession == (50000 + 24000),
+		"6F-1k: Session canceled count (2) and gold (74000) updated by reconciliation (got "
+		.. tostring(st.totals.canceledCountSession) .. ", " .. tostring(st.totals.canceledGoldSession) .. ")")
+	check(#st.canceledRows == 2 and st.canceledByAuctionID[72001] ~= nil and st.canceledByAuctionID[72003] ~= nil,
+		"6F-1l: Both reconciled cancels recorded in canceledRows")
+	check(#st.marketByQuerySig[st.rowsByAuctionID[72002].queryKeySig] == rungsBefore - 1,
+		"6F-1m: Sibling market rungs recalculated after reconciled cancel")
+	check(tostring(st.notice or ""):match("^Canceled 2 auctions%.") ~= nil,
+		"6F-1n: Positive batch Canceled notice set on 2-row reconciliation (got '" .. tostring(st.notice) .. "')")
+
+	-- Double-delivery idempotency: duplicate OWNED_AUCTIONS_UPDATED + duplicate late AUCTION_CANCELED never double-count
+	Engine.eventFrame:GetScript("OnEvent")(Engine.eventFrame, "OWNED_AUCTIONS_UPDATED")
+	Engine.HandleEvent("AUCTION_CANCELED", 72001)
+	Engine.eventFrame:GetScript("OnEvent")(Engine.eventFrame, "AUCTION_CANCELED", 72001)
+	check(st.totals.canceledCountSession == 2 and st.totals.canceledGoldSession == 74000 and #st.canceledRows == 2
+		and st.counts.active == 1 and st.totals.totalOnSale == 24000,
+		"6F-1o: Double-delivered OWNED_AUCTIONS_UPDATED and late AUCTION_CANCELED are cleanly idempotent")
+
+	-- Still-present auction after >= 2.0s in OWNED_AUCTIONS_UPDATED clears stuck pendingCancel
+	check(Engine.RequestCancel(72002) == true and st.pendingCancel[72002] ~= nil, "6F-1p: 72002 marked pendingCancel")
+	simMono = simMono + 2.5
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.pendingCancel[72002] == nil and st.rowsByAuctionID[72002].pendingCancel == false,
+		"6F-1q: Still-present auction after >= 2.0s clears stuck pendingCancel on OWNED_AUCTIONS_UPDATED")
+
+	-- 8s timeout retry refresh succeeds when OWNED_AUCTIONS_UPDATED drops row during 3.0s grace period
+	check(Engine.RequestCancel(72002) == true and st.pendingCancel[72002] ~= nil, "6F-1r: Re-cancel 72002 for 8s retry recovery")
+	local qBefore8s = ownedQueryCalls
+	fireDueTimers(simMono + 8.2)
+	check(ownedQueryCalls > qBefore8s and st.pendingCancel[72002] ~= nil and st.pendingCancel[72002].retriedRefresh == true,
+		"6F-1s: 8s timeout fires retry RefreshOwned(true) and keeps row pending during 3.0s grace window")
+	mockOwned = {}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.pendingCancel[72002] == nil and st.rowsByAuctionID[72002] == nil and st.totals.canceledCountSession == 3,
+		"6F-1t: OWNED_AUCTIONS_UPDATED during 3.0s grace window confirms cancel instead of rolling back")
+
+	-- Scenario 2: AUCTION_CANCELED with nil/unreadable arg1 (1 pending vs multiple pending)
+	resetMocks()
+	simMono = 7500.0
+	mockItemKeyInfo[7210] = { itemName = "NilArg Herb A", isCommodity = true }
+	mockItemKeyInfo[7211] = { itemName = "NilArg Herb B", isCommodity = true }
+	mockItemKeyInfo[7212] = { itemName = "NilArg Herb C", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 72101, itemKey = { itemID = 7210 }, quantity = 4, buyoutAmount = 2000, status = 0 },
+		{ auctionID = 72102, itemKey = { itemID = 7211 }, quantity = 5, buyoutAmount = 3000, status = 0 },
+		{ auctionID = 72103, itemKey = { itemID = 7212 }, quantity = 6, buyoutAmount = 4000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	st = Engine.GetState()
+
+	-- Exactly 1 pending -> AUCTION_CANCELED(nil) resolves that exact auction immediately!
+	check(Engine.RequestCancel(72101) == true, "6F-2a: Single pending cancel 72101")
+	check(Engine.HandleEvent("AUCTION_CANCELED", nil) == true, "6F-2b: AUCTION_CANCELED(nil) handled with 1 pending cancel")
+	check(st.rowsByAuctionID[72101] == nil and st.pendingCancel[72101] == nil and st.canceledByAuctionID[72101] ~= nil
+		and st.totals.canceledCountSession == 1,
+		"6F-2c: AUCTION_CANCELED(nil) immediately removed sole pending auction 72101")
+	-- Duplicate nil AUCTION_CANCELED (e.g. dual eventFrame delivery) is a safe no-op
+	check(Engine.HandleEvent("AUCTION_CANCELED", nil) == false and st.totals.canceledCountSession == 1,
+		"6F-2d: Duplicate AUCTION_CANCELED(nil) with 0 pending is a safe no-op")
+
+	-- Secret/unreadable arg1 with 1 pending also resolves that exact pending auction
+	check(Engine.RequestCancel(72102) == true, "6F-2d2: Single pending cancel 72102 for unreadable arg1 test")
+	local origSecretFn = _G.issecretvalue
+	local secretArg = 999999
+	_G.issecretvalue = function(v) return v == secretArg end
+	check(Engine.HandleEvent("AUCTION_CANCELED", secretArg) == true, "6F-2d3: Unreadable AUCTION_CANCELED arg1 handled with 1 pending")
+	_G.issecretvalue = origSecretFn
+	check(st.rowsByAuctionID[72102] == nil and st.pendingCancel[72102] == nil and st.totals.canceledCountSession == 2,
+		"6F-2d4: Unreadable AUCTION_CANCELED arg1 resolved sole pending auction 72102")
+
+	-- Re-seed 72102 + 72103 to test multiple pending (2+) -> AUCTION_CANCELED(nil) does NOT guess; schedules 0.35s post-cancel refresh!
+	mockOwned = {
+		{ auctionID = 72102, itemKey = { itemID = 7211 }, quantity = 5, buyoutAmount = 3000, status = 0 },
+		{ auctionID = 72103, itemKey = { itemID = 7212 }, quantity = 6, buyoutAmount = 4000, status = 0 },
+	}
+	simMono = simMono + 15.0
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(Engine.RequestCancel(72102) == true and Engine.RequestCancel(72103) == true, "6F-2e: Two pending cancels (72102, 72103)")
+	local qBeforeNilMulti = ownedQueryCalls
+	check(Engine.HandleEvent("AUCTION_CANCELED", nil) == true, "6F-2f: AUCTION_CANCELED(nil) handled with 2 pending cancels")
+	check(st.pendingCancel[72102] ~= nil and st.pendingCancel[72103] ~= nil and st.ownedStale == true,
+		"6F-2g: Multiple pending cancels are not guessed on nil arg1; ownedStale set")
+	fireDueTimers(simMono + 0.4)
+	check(ownedQueryCalls == qBeforeNilMulti + 1,
+		"6F-2h: AUCTION_CANCELED(nil) with multiple pending fires fast 0.35s RefreshOwned(true)")
+
+	-- Scenario 3: StartScan() ("Undercut Scan") after Shift-click cancel refreshes owned auctions FIRST!
+	resetMocks()
+	simMono = 8000.0
+	mockItemKeyInfo[7220] = { itemName = "ScanFresh Herb A", isCommodity = true }
+	mockItemKeyInfo[7221] = { itemName = "ScanFresh Herb B", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 72201, itemKey = { itemID = 7220 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 72202, itemKey = { itemID = 7221 }, quantity = 5, buyoutAmount = 6000, status = 0 },
+	}
+	mockCommResults[7220] = {
+		{ unitPrice = 4000, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 5000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[7221] = {
+		{ unitPrice = 6000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	st = Engine.GetState()
+	check(Engine.RequestCancel(72201) == true, "6F-3a: Shift-click cancel 72201 sets ownedStale + pendingCancel")
+
+	-- Immediately click Undercut Scan (within cooldown!) -> MUST refresh owned auctions before scanning!
+	local qOwnedBeforeScan = ownedQueryCalls
+	local sentBeforeScan = #sentQueries
+	local okStart = Engine.StartScan()
+	check(okStart == true and st.startScanAfterOwned == true and st.scanning == false,
+		"6F-3b: StartScan defers scan and sets startScanAfterOwned=true when ownedStale/pendingCancel")
+	check(ownedQueryCalls == qOwnedBeforeScan + 1 and #sentQueries == sentBeforeScan,
+		"6F-3c: StartScan calls RefreshOwned(true) bypassing cooldown and sends 0 search queries until OWNED_AUCTIONS_UPDATED")
+
+	-- Server returns fresh owned list WITHOUT 72201 -> reconciles 72201 and auto-starts scan ONLY on 7221!
+	mockOwned = {
+		{ auctionID = 72202, itemKey = { itemID = 7221 }, quantity = 5, buyoutAmount = 6000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[72201] == nil and st.pendingCancel[72201] == nil and st.totals.canceledCountSession == 1,
+		"6F-3d: OWNED_AUCTIONS_UPDATED reconciles 72201 before starting scan")
+	check(st.startScanAfterOwned == false and st.scanning == true and st.activeQuery and st.activeQuery.itemID == 7221,
+		"6F-3e: Undercut Scan auto-starts on fresh owned auctions (7221 only, never canceled 7220)")
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 7221)
+	check(st.scanning == false and st.scanStatus == "complete", "6F-3f: Fresh scan completes cleanly")
+
+	-- Also verify StartScan -> OWNED_AUCTIONS_UPDATED with <2s still-present pending row does NOT loop QueryOwnedAuctions!
+	check(Engine.RequestCancel(72202) == true, "6F-3g: Cancel 72202")
+	local qBeforeLoopTest = ownedQueryCalls
+	Engine.StartScan()
+	check(ownedQueryCalls == qBeforeLoopTest + 1, "6F-3h: StartScan triggers single RefreshOwned(true)")
+	-- Server still lists 72202 at <2.0s elapsed
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(ownedQueryCalls == qBeforeLoopTest + 1 and st.startScanAfterOwned == false,
+		"6F-3i: OWNED_AUCTIONS_UPDATED with <2s pending row does not re-loop QueryOwnedAuctions")
+
+	-- OnAuctionHouseClosed cancels postCancelRefreshTimer and unregisters owned events cleanly
+	Engine.OnAuctionHouseClosed()
+	check(st.postCancelRefreshTimer == nil and st.ownedEventsRegistered == false
+		and Engine.eventFrame._events["OWNED_AUCTIONS_UPDATED"] == nil
+		and Engine.eventFrame._events["AUCTION_CANCELED"] == nil,
+		"6F-3j: OnAuctionHouseClosed cancels postCancelRefreshTimer and unregisters owned/cancel events")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6G: Round 3 Regressions (Out-of-Combat Space Clear, Single-Delivery Events, Live Bugs #1 & #2)
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	-- 6G-1: Out-of-combat SyncSpaceBinding(true) MUST clear SPACE binding (Lua 5.1 'and false or' fix)
+	simMono = 9000.0
+	mockItemKeyInfo[8001] = { itemName = "Space Clear Lotus", isCommodity = true, quality = 2 }
+	mockOwned = {
+		{ auctionID = 80001, itemKey = { itemID = 8001 }, quantity = 5, buyoutAmount = 10000, status = 0 },
+	}
+	mockCommResults[8001] = {
+		{ unitPrice = 9000, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 10000, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Tab.SelectTab()
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().scanning do
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+	Tab.Render()
+	combatActive = false
+	keyboardFocus = nil
+	Tab.SyncSpaceBinding()
+	check(overrideBindings["SPACE"] ~= nil and overrideBindings["SPACE"].btnName == "MerchantMasterCancelNextBtn",
+		"6G-1a: SPACE bound out-of-combat when undercut target ready")
+	Tab.SyncSpaceBinding(true)
+	check(overrideBindings["SPACE"] == nil and Tab.IsSpacePendingSync() == false,
+		"6G-1b: Out-of-combat SyncSpaceBinding(true) clears SPACE binding cleanly (not deferred)")
+	Tab.SyncSpaceBinding()
+	check(overrideBindings["SPACE"] ~= nil and overrideBindings["SPACE"].btnName == "MerchantMasterCancelNextBtn",
+		"6G-1c: SyncSpaceBinding() re-binds SPACE cleanly after out-of-combat forceClear")
+
+	-- 6G-2: Single-delivery OWNED_AUCTIONS_UPDATED / AUCTION_CANCELED (zero duplicate dispatch from MerchantMaster.lua)
+	local mmFh = io.open(addonDir .. "MerchantMaster.lua", "rb")
+	check(mmFh ~= nil, "6G-2a: MerchantMaster.lua readable for single-delivery check")
+	local mmSrc = mmFh:read("*a")
+	mmFh:close()
+	check(not mmSrc:find("OWNED_AUCTIONS_UPDATED", 1, true) and not mmSrc:find("AUCTION_CANCELED", 1, true),
+		"6G-2b: MerchantMaster.lua does NOT register or forward OWNED_AUCTIONS_UPDATED / AUCTION_CANCELED")
+	-- Broadcast OWNED_AUCTIONS_UPDATED and AUCTION_CANCELED to EVERY registered frame in createdFrames (simulating WoW):
+	-- Engine.HandleEvent MUST be invoked strictly ONCE per event (0 duplicate dispatch from MerchantMaster.lua or elsewhere).
+	local origHandleEv = Engine.HandleEvent
+	local ownedCalls, cancelCalls = 0, 0
+	Engine.HandleEvent = function(ev, a1, a2)
+		if ev == "OWNED_AUCTIONS_UPDATED" then ownedCalls = ownedCalls + 1
+		elseif ev == "AUCTION_CANCELED" then cancelCalls = cancelCalls + 1 end
+		return origHandleEv(ev, a1, a2)
+	end
+	for i = 1, #createdFrames do
+		local f = createdFrames[i]
+		if f and type(f._events) == "table" and f.GetScript then
+			local fn = f:GetScript("OnEvent")
+			if type(fn) == "function" then
+				if f._events["OWNED_AUCTIONS_UPDATED"] then pcall(fn, f, "OWNED_AUCTIONS_UPDATED") end
+				if f._events["AUCTION_CANCELED"] then pcall(fn, f, "AUCTION_CANCELED", 80999) end
+			end
+		end
+	end
+	Engine.HandleEvent = origHandleEv
+	check(ownedCalls == 1 and cancelCalls == 1,
+		string.format("6G-2c: Single-delivery broadcast invokes AHCancelEngine.HandleEvent once for OWNED_AUCTIONS_UPDATED (%d) & AUCTION_CANCELED (%d)",
+			ownedCalls, cancelCalls))
+
+	-- 6G-3: Live Bug #1 - Unsolicited AUCTION_CANCELED never marks Sold as Canceled; liveRow.isSold reconciles & reclaims cleanly
+	resetMocks()
+	simMono = 9200.0
+	local st = Engine.GetState()
+	-- Ensure external CancelAuction secure hook wraps the test mock ah.CancelAuction cleanly
+	st.cancelHookInstalled = false
+	Engine.RefreshOwned(false)
+	check(st.cancelHookInstalled == true, "6G-3a: External C_AuctionHouse.CancelAuction secure hook installed")
+
+	mockItemKeyInfo[8101] = { itemName = "Sold Lotus", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[8102] = { itemName = "Race Herb", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[8103] = { itemName = "External Reclaim Ore", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 81001, itemKey = { itemID = 8101 }, quantity = 5, buyoutAmount = 2000, status = 0 },
+		{ auctionID = 81002, itemKey = { itemID = 8102 }, quantity = 10, buyoutAmount = 3000, status = 0 },
+		{ auctionID = 81003, itemKey = { itemID = 8103 }, quantity = 4, buyoutAmount = 4000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	local qBeforeUnsol = ownedQueryCalls
+
+	-- 1) Unsolicited AUCTION_CANCELED (buyer purchase / expiry: NOT in pendingCancel, NO CancelAuction hook intent)
+	Engine.HandleEvent("AUCTION_CANCELED", 81001)
+	check(#st.canceledRows == 0 and st.canceledByAuctionID[81001] == nil and st.recentlyCanceledIDs[81001] == nil
+		and st.totals.canceledCountSession == 0 and st.totals.canceledGoldSession == 0,
+		"6G-3b: Unsolicited AUCTION_CANCELED(81001) does NOT populate canceledRows, recentlyCanceledIDs, or session cancel totals")
+	check(ownedQueryCalls > qBeforeUnsol or st.ownedStale == true,
+		"6G-3c: Unsolicited AUCTION_CANCELED triggers authoritative owned refresh")
+
+	-- Subsequent OWNED_AUCTIONS_UPDATED reports 81001 as status == 1 (Sold!) -> MUST display as Sold, never suppressed!
+	mockOwned = {
+		{ auctionID = 81001, itemKey = { itemID = 8101 }, quantity = 5, buyoutAmount = 10000, status = 1, bidder = "BuyerOne" },
+		{ auctionID = 81002, itemKey = { itemID = 8102 }, quantity = 10, buyoutAmount = 3000, status = 0 },
+		{ auctionID = 81003, itemKey = { itemID = 8103 }, quantity = 4, buyoutAmount = 4000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[81001] ~= nil and st.rowsByAuctionID[81001].isSold == true
+		and st.rowsByAuctionID[81001].status == "sold" and st.counts.sold == 1 and st.counts.canceled == 0,
+		"6G-3d: Subsequent OWNED_AUCTIONS_UPDATED status==1 displays 81001 as Sold (never suppressed as canceled)")
+
+	-- 2) Pending cancel race: player clicks Cancel on 81002, but server returns 81002 with status == 1 (Sold!)
+	check(Engine.RequestCancel(81002) == true and st.pendingCancel[81002] ~= nil, "6G-3e: 81002 enters pendingCancel")
+	mockOwned = {
+		{ auctionID = 81001, itemKey = { itemID = 8101 }, quantity = 5, buyoutAmount = 10000, status = 1, bidder = "BuyerOne" },
+		{ auctionID = 81002, itemKey = { itemID = 8102 }, quantity = 10, buyoutAmount = 30000, status = 1, bidder = "BuyerTwo" },
+		{ auctionID = 81003, itemKey = { itemID = 8103 }, quantity = 4, buyoutAmount = 4000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.pendingCancel[81002] == nil and st.rowsByAuctionID[81002] ~= nil
+		and st.rowsByAuctionID[81002].isSold == true and st.rowsByAuctionID[81002].pendingCancel == false
+		and st.canceledByAuctionID[81002] == nil and st.totals.canceledCountSession == 0 and st.counts.sold == 2,
+		"6G-3f: liveRow.isSold clears pendingCancel without miscounting sale as canceled")
+	check(tostring(st.notice or ""):find("sold before cancel completed", 1, true) ~= nil,
+		"6G-3g: Sold-before-cancel notice shown (got '" .. tostring(st.notice) .. "')")
+
+	-- 3) External C_AuctionHouse.CancelAuction hook intent accepts AUCTION_CANCELED, and subsequent status==1 reclaims cleanly
+	_G.C_AuctionHouse.CancelAuction(81003)
+	check(st.externalCancelIntent[81003] ~= nil, "6G-3h: Direct C_AuctionHouse.CancelAuction records externalCancelIntent")
+	Engine.HandleEvent("AUCTION_CANCELED", 81003)
+	check(st.canceledByAuctionID[81003] ~= nil and st.totals.canceledCountSession == 1 and #st.canceledRows == 1,
+		"6G-3i: AUCTION_CANCELED with fresh externalCancelIntent records canceled row cleanly")
+	mockOwned = {
+		{ auctionID = 81001, itemKey = { itemID = 8101 }, quantity = 5, buyoutAmount = 10000, status = 1, bidder = "BuyerOne" },
+		{ auctionID = 81002, itemKey = { itemID = 8102 }, quantity = 10, buyoutAmount = 30000, status = 1, bidder = "BuyerTwo" },
+		{ auctionID = 81003, itemKey = { itemID = 8103 }, quantity = 4, buyoutAmount = 16000, status = 1, bidder = "BuyerThree" },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[81003] ~= nil and st.rowsByAuctionID[81003].isSold == true
+		and st.canceledByAuctionID[81003] == nil and #st.canceledRows == 0
+		and st.totals.canceledCountSession == 0 and st.totals.canceledGoldSession == 0
+		and st.recentlyCanceledIDs[81003] == nil,
+		"6G-3j: Authoritative status==1 reclaims prior canceled entry and restores canceledCountSession/Gold to 0")
+
+	-- 6G-4: Live Bug #2 - CancelNext prioritizes visible/selected group, pendingCancel excluded from group counts, hoverFreeze cleared + synchronous repaint
+	resetMocks()
+	simMono = 9500.0
+	st = Engine.GetState()
+	mockItemKeyInfo[8201] = { itemName = "High Risk Lotus", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[8202] = { itemName = "Selected Group Herb", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[8203] = { itemName = "Safe Open Ore", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 82001, itemKey = { itemID = 8201 }, quantity = 20, buyoutAmount = 50000, status = 0 }, -- 100g risk
+		{ auctionID = 82002, itemKey = { itemID = 8201 }, quantity = 10, buyoutAmount = 49000, status = 0 }, -- 49g risk
+		{ auctionID = 82003, itemKey = { itemID = 8202 }, quantity = 5,  buyoutAmount = 2000,  status = 0 }, -- 1g risk
+		{ auctionID = 82004, itemKey = { itemID = 8203 }, quantity = 5,  buyoutAmount = 1500,  status = 0 }, -- safe
+	}
+	mockCommResults[8201] = {
+		{ unitPrice = 40000, quantity = 5,  containsOwnerItem = false, numOwnerItems = 0, owners = { "RivalA" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 49000, quantity = 10, containsOwnerItem = true,  numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 50000, quantity = 20, containsOwnerItem = true,  numOwnerItems = 20, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[8202] = {
+		{ unitPrice = 1800, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "RivalB" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 2000, quantity = 5, containsOwnerItem = true,  numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[8203] = {
+		{ unitPrice = 1500, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Tab.SelectTab()
+	Tab.SetSubTab("auctions")
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	while Engine.GetState().scanning do
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", Engine.GetState().activeQuery.itemID)
+	end
+	Tab.Render()
+	local function findGroup(itemID)
+		for i = 1, #st.itemGroups do
+			if st.itemGroups[i].itemID == itemID then return st.itemGroups[i] end
+		end
+		return nil
+	end
+	check(st.undercutQueue[1] and st.undercutQueue[1].auctionID == 82001,
+		"6G-4a: Global undercutQueue[1] is highest risk 82001 (100g)")
+	local gA = findGroup(8201)
+	local gB = findGroup(8202)
+	check(gA and gA.undercutCount == 2 and gA.pendingCount == 0 and gB and gB.undercutCount == 1,
+		"6G-4b: Initial group counts exact (Group A uc=2, Group B uc=1)")
+
+	-- Select Group B (8202) -> CancelNext MUST prioritize visible Group B undercut (82003) over off-screen global 82001!
+	Engine.SelectItemGroup("8202")
+	Tab.Render()
+	check(#st.filteredRows == 1 and st.filteredRows[1].auctionID == 82003, "6G-4c: Filtered to visible Group B (82003)")
+	check(Engine.CancelNext() == true and canceledAuctionIDs[#canceledAuctionIDs] == 82003,
+		"6G-4d: CancelNext prioritizes visible selected group undercut (82003) over off-screen global queue (82001)")
+	gB = findGroup(8202)
+	check(gB.undercutCount == 0 and gB.pendingCount == 1 and gB.goldAtRisk == 0,
+		"6G-4e: applyRowToGroup excludes pendingCancel from undercutCount/goldAtRisk and increments pendingCount at 0ms")
+	check(tostring(st.notice or ""):find("Canceling Selected Group Herb x5", 1, true) ~= nil,
+		"6G-4f: Immediate Canceling status feedback shown (got '" .. tostring(st.notice) .. "')")
+
+	-- Next CancelNext (0 visible undercuts left in Group B) falls back to global queue (82001) and clears group filter so target is visible
+	check(Engine.CancelNext() == true and canceledAuctionIDs[#canceledAuctionIDs] == 82001,
+		"6G-4g: CancelNext falls back to global queue (82001) when selected group has 0 visible undercuts")
+	check(st.selectedItemGroupKey == nil and #st.filteredRows == 4,
+		"6G-4h: Global fallback clears selectedItemGroupKey so canceled auction is visible in overview")
+	gA = findGroup(8201)
+	check(gA.undercutCount == 1 and gA.pendingCount == 1 and gA.goldAtRisk == 490000,
+		"6G-4i: Group A decrements undercutCount (2->1) and goldAtRisk (149g->49g) immediately while 82001 is pendingCancel")
+
+	-- Non-AH UI_ERROR_MESSAGE (e.g. "rollback 62 ...") is intentionally ignored and does NOT roll back pendingCancel
+	check(Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "rollback 82001 unrelated error") == false,
+		"6G-4i2: Non-AH UI_ERROR_MESSAGE is ignored by isAuctionCancelErrorMessage filter")
+	check(st.pendingCancel[82001] ~= nil and st.rowsByAuctionID[82001].pendingCancel == true,
+		"6G-4i3: Ignored non-AH UI_ERROR_MESSAGE preserves pendingCancel state on 82001")
+
+	-- Confirm 82003 & 82001 -> verify feedback with remaining undercut count
+	Engine.HandleEvent("AUCTION_CANCELED", 82003)
+	Engine.HandleEvent("AUCTION_CANCELED", 82001)
+	check(tostring(st.notice or ""):find("Canceled High Risk Lotus x20", 1, true) ~= nil
+		and tostring(st.notice or ""):find("1 undercut left", 1, true) ~= nil,
+		"6G-4j: AUCTION_CANCELED feedback displays canceled item + remaining undercut count (got '" .. tostring(st.notice) .. "')")
+
+	-- Arm hoverFreezeActive in 1-Click mode, then click footer Cancel Undercut -> MUST clear hoverFreezeActive and repaint synchronously!
+	Engine.SetOption("oneClickRowCancel", true)
+	Tab.Render()
+	local hovRow = Tab.auctionsRows[1]
+	check(hovRow and hovRow:IsShown() and hovRow._auctionID == 82002, "6G-4k: Auctions Overview row 1 is remaining undercut 82002")
+	hovRow:GetScript("OnEnter")(hovRow)
+	Tab.cancelNextBtn:Click("LeftButton")
+	check(canceledAuctionIDs[#canceledAuctionIDs] == 82002, "6G-4l: Footer cancelNextBtn dispatches cancel for 82002")
+	local function stripColors(s)
+		return tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	end
+	check(stripColors(Tab.w.statusFs:GetText()):find("Canceling High Risk Lotus x10", 1, true) ~= nil,
+		"6G-4m: Footer cancelNextBtn updates statusFs synchronously (got '" .. stripColors(Tab.w.statusFs:GetText()) .. "')")
+	-- Confirm 82002 while mouse has NOT fired OnLeave: because cancelNextBtn cleared hoverFreezeActive, overview repaints synchronously!
+	Engine.HandleEvent("AUCTION_CANCELED", 82002)
+	check(Tab.auctionsRows[1]._auctionID == 82004,
+		"6G-4n: Clearing hoverFreezeActive allows Auctions Overview to repaint synchronously without waiting for OnLeave (got "
+		.. tostring(Tab.auctionsRows[1]._auctionID) .. ")")
+	check(stripColors(Tab.w.statusFs:GetText()):find("Canceled High Risk Lotus x10", 1, true) ~= nil
+		and stripColors(Tab.w.statusFs:GetText()):find("0 undercut left", 1, true) ~= nil,
+		"6G-4o: statusFs reflects final '0 undercut left' synchronously (got '" .. stripColors(Tab.w.statusFs:GetText()) .. "')")
+
+	-- Footer cancelAuctionBtn also clears hoverFreezeActive & cancels selected open row 82004 synchronously
+	Engine.SelectAuction(82004, true)
+	Tab.Render()
+	Tab.auctionsRows[1]:GetScript("OnEnter")(Tab.auctionsRows[1])
+	Tab.cancelAuctionBtn:Click("LeftButton")
+	check(canceledAuctionIDs[#canceledAuctionIDs] == 82004, "6G-4p: Footer cancelAuctionBtn cancels selected open row 82004")
+	Engine.HandleEvent("AUCTION_CANCELED", 82004)
+	check(st.counts.active == 0 and st.counts.canceled == 4
+		and Tab.auctionsRows[1]._rowData and Tab.auctionsRows[1]._rowData.isCanceled == true,
+		"6G-4q: cancelAuctionBtn cleared hoverFreezeActive so row repaints synchronously to Canceled (canceled=4)")
+	Engine.SetFilter("open")
+	Tab.Render()
+	check(not Tab.auctionsRows[1]:IsShown(), "6G-4r: Open filter shows 0 rows after final cancel with hoverFreeze cleared")
+
+	-- Verify applyRowToGroup also excludes pendingCancel from cachedUndercutCount at 0ms
+	resetMocks()
+	simMono = 9700.0
+	local econC = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or "Normal-Horde"
+	_G.MerchantMasterDB.ahPrices[econC] = { [8205] = { price = 1000, qty = 20 } }
+	mockItemKeyInfo[8205] = { itemName = "Cached Undercut Herb", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 82051, itemKey = { itemID = 8205 }, quantity = 5, buyoutAmount = 2000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	st = Engine.GetState()
+	local gC = st.itemGroups[1]
+	check(gC and gC.cachedUndercutCount == 1 and gC.pendingCount == 0,
+		"6G-4s: Warm cached_undercut row initializes cachedUndercutCount=1, pendingCount=0")
+	check(Engine.RequestCancel(82051) == true, "6G-4t: RequestCancel on cached_undercut row 82051")
+	gC = st.itemGroups[1]
+	check(gC and gC.cachedUndercutCount == 0 and gC.pendingCount == 1 and gC.goldAtRisk == 0,
+		"6G-4u: applyRowToGroup excludes pendingCancel from cachedUndercutCount & goldAtRisk at 0ms")
+
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6H: Phase C Regressions (externalCancelIntent Leak on Rollback/Still-Live & Sync RefreshOwned)
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	-- 6H-1: Rolled-back & still-live (>=2.0s) RequestCancel clears externalCancelIntent so buyer sale within 15s is NEVER Canceled
+	simMono = 9900.0
+	local st = Engine.GetState()
+	st.cancelHookInstalled = false
+	Engine.RefreshOwned(false)
+	check(st.cancelHookInstalled == true, "6H-1a: External CancelAuction hook active for Phase C leak test")
+
+	mockItemKeyInfo[8301] = { itemName = "Rollback Leak Herb", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[8302] = { itemName = "StillLive Leak Ore", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 83001, itemKey = { itemID = 8301 }, quantity = 5, buyoutAmount = 2000, status = 0 },
+		{ auctionID = 83002, itemKey = { itemID = 8302 }, quantity = 4, buyoutAmount = 3000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+
+	-- Path A: RequestCancel(83001) never sets externalCancelIntent; UI_ERROR_MESSAGE rollback clears any residual intent
+	check(Engine.RequestCancel(83001) == true, "6H-1b: RequestCancel(83001) dispatched")
+	check(st.externalCancelIntent[83001] == nil,
+		"6H-1c: Internal RequestCancel does NOT arm externalCancelIntent[83001]")
+	st.externalCancelIntent[83001] = simMono -- simulate pre-existing intent before rollback
+	Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Failed to cancel auction 83001")
+	check(st.pendingCancel[83001] == nil and st.externalCancelIntent[83001] == nil,
+		"6H-1d: rollbackPendingCancel clears both pendingCancel and externalCancelIntent[83001]")
+	-- Buyer purchases 83001 5s later (<15s TTL) -> unsolicited AUCTION_CANCELED must NOT mark as Canceled!
+	simMono = simMono + 5.0
+	Engine.HandleEvent("AUCTION_CANCELED", 83001)
+	check(#st.canceledRows == 0 and st.canceledByAuctionID[83001] == nil and st.recentlyCanceledIDs[83001] == nil
+		and st.totals.canceledCountSession == 0,
+		"6H-1e: Subsequent buyer-sale AUCTION_CANCELED within 15s after rollback does NOT misclassify 83001 as Canceled")
+	mockOwned = {
+		{ auctionID = 83001, itemKey = { itemID = 8301 }, quantity = 5, buyoutAmount = 10000, status = 1, bidder = "LateBuyerA" },
+		{ auctionID = 83002, itemKey = { itemID = 8302 }, quantity = 4, buyoutAmount = 3000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[83001] ~= nil and st.rowsByAuctionID[83001].isSold == true and st.counts.sold == 1 and st.counts.canceled == 0,
+		"6H-1f: 83001 displays cleanly as Sold on subsequent OWNED_AUCTIONS_UPDATED")
+
+	-- Path B: Still-live >=2.0s pendingCancel reconciliation clears externalCancelIntent[83002]
+	check(Engine.RequestCancel(83002) == true, "6H-1g: RequestCancel(83002) dispatched")
+	st.externalCancelIntent[83002] = simMono
+	simMono = simMono + 2.5
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.pendingCancel[83002] == nil and st.externalCancelIntent[83002] == nil,
+		"6H-1h: Still-live (>=2.0s) OWNED_AUCTIONS_UPDATED clears pendingCancel and externalCancelIntent[83002]")
+	-- Buyer purchases 83002 5s later -> unsolicited AUCTION_CANCELED must NOT mark as Canceled!
+	simMono = simMono + 5.0
+	Engine.HandleEvent("AUCTION_CANCELED", 83002)
+	check(#st.canceledRows == 0 and st.canceledByAuctionID[83002] == nil and st.recentlyCanceledIDs[83002] == nil
+		and st.totals.canceledCountSession == 0,
+		"6H-1i: Subsequent buyer-sale AUCTION_CANCELED within 15s after still-live clear does NOT misclassify 83002 as Canceled")
+	mockOwned = {
+		{ auctionID = 83001, itemKey = { itemID = 8301 }, quantity = 5, buyoutAmount = 10000, status = 1, bidder = "LateBuyerA" },
+		{ auctionID = 83002, itemKey = { itemID = 8302 }, quantity = 4, buyoutAmount = 12000, status = 1, bidder = "LateBuyerB" },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.rowsByAuctionID[83002] ~= nil and st.rowsByAuctionID[83002].isSold == true and st.counts.sold == 2 and st.counts.canceled == 0,
+		"6H-1j: 83002 displays cleanly as Sold on subsequent OWNED_AUCTIONS_UPDATED")
+
+	-- 6H-2: Synchronous OWNED_AUCTIONS_UPDATED inside RefreshOwned is captured and preserves 'Loaded ...' notice
+	resetMocks()
+	simMono = 10100.0
+	st = Engine.GetState()
+	mockItemKeyInfo[8305] = { itemName = "Sync Refresh Herb", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 83051, itemKey = { itemID = 8305 }, quantity = 3, buyoutAmount = 4000, status = 0 },
+		{ auctionID = 83052, itemKey = { itemID = 8305 }, quantity = 2, buyoutAmount = 4500, status = 0 },
+	}
+	local origQueryOwned = ah.QueryOwnedAuctions
+	ah.QueryOwnedAuctions = function(sorts)
+		origQueryOwned(sorts)
+		-- Simulate WoW firing OWNED_AUCTIONS_UPDATED synchronously before QueryOwnedAuctions returns!
+		if Engine.eventFrame and Engine.eventFrame._events["OWNED_AUCTIONS_UPDATED"] then
+			Engine.eventFrame:GetScript("OnEvent")(Engine.eventFrame, "OWNED_AUCTIONS_UPDATED")
+		end
+	end
+	local okRef = Engine.RefreshOwned(false)
+	ah.QueryOwnedAuctions = origQueryOwned
+	check(okRef == true and st.ownedLoaded == true and #st.ownedRows == 2,
+		"6H-2a: Synchronous OWNED_AUCTIONS_UPDATED inside RefreshOwned captured via pre-call syncEventRegistration()")
+	check(tostring(st.notice or ""):find("Loaded ", 1, true) ~= nil
+		and tostring(st.notice or "") ~= "Refreshing owned auctions...",
+		"6H-2b: Synchronous OWNED_AUCTIONS_UPDATED preserves 'Loaded ...' notice (got '" .. tostring(st.notice) .. "')")
+
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6I: Per-Lot LIFO Commodity Undercut Accuracy & Exact Queue Depth (>50 lots, Auctionator parity)
+---------------------------------------------------------------------------------------------------
+do
+	resetMocks()
+	simMono = 10500.0
+	local st = Engine.GetState()
+	mockItemKeyInfo[8310] = { itemName = "Small Radiant Shard", isCommodity = true, quality = 3 }
+	mockItemKeyInfo[8311] = { itemName = "Frontline Dust", isCommodity = true, quality = 1 }
+	mockItemKeyInfo[8312] = { itemName = "OwnersOnly Essence", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[8313] = { itemName = "AltMixed Herb", isCommodity = true, quality = 1 }
+
+	local comm8310 = {}
+	local own8310Expected = {}
+	local cum8310 = 0
+	local lotCounter = 0
+	local function addComp(qty, price)
+		lotCounter = lotCounter + 1
+		comm8310[#comm8310 + 1] = {
+			auctionID = 900000 + lotCounter,
+			unitPrice = price or 8194,
+			quantity = qty,
+			containsOwnerItem = false,
+			numOwnerItems = 0,
+			owners = { "Competitor" },
+			totalNumberOfOwners = 1,
+		}
+		cum8310 = cum8310 + qty
+	end
+	local function addOwn(aid, qty)
+		mockOwned[#mockOwned + 1] = { auctionID = aid, itemKey = { itemID = 8310 }, quantity = qty, buyoutAmount = 8194, status = 0 }
+		own8310Expected[aid] = cum8310
+		comm8310[#comm8310 + 1] = {
+			auctionID = aid,
+			unitPrice = 8194,
+			quantity = qty,
+			containsOwnerItem = true,
+			numOwnerItems = qty,
+			owners = { "player" },
+			totalNumberOfOwners = 1,
+		}
+		cum8310 = cum8310 + qty
+	end
+
+	-- Interleave competitors + 15 own lots across >60 total lots (well beyond MAX_MARKET_RUNGS = 50)
+	addComp(10); addComp(4)                                -- 14 ahead
+	addOwn(83101, 1)                                       -- expected 14
+	addOwn(83102, 3)                                       -- expected 15
+	for _ = 1, 14 do addComp(2) end                        -- +28 -> 46 ahead (many competitor lots)
+	addOwn(83103, 1)                                       -- expected 46
+	for _ = 1, 13 do addComp(1) end                        -- +13 -> 60 ahead
+	addOwn(83104, 3)                                       -- expected 60
+	addOwn(83105, 3)                                       -- expected 63
+	addOwn(83106, 3)                                       -- expected 66
+	addOwn(83107, 3)                                       -- expected 69
+	for _ = 1, 15 do addComp(1) end                        -- +15 -> 87 ahead
+	addOwn(83108, 3)                                       -- expected 87
+	addComp(1); addOwn(83109, 3)                           -- expected 91
+	addOwn(83110, 3)                                       -- expected 94
+	addComp(6); addOwn(83111, 3)                           -- expected 103
+	addComp(4); addOwn(83112, 3)                           -- expected 110
+	addComp(1); addOwn(83113, 3)                           -- expected 114
+	addOwn(83114, 3)                                       -- expected 117
+	addOwn(83115, 3)                                       -- expected 120 (>60 lots deep!)
+	addComp(25, 8194)                                      -- trailing competitor at same price
+
+	-- 2) Frontline own lot safe even with trailing same-price competitor; second own lot behind competitor is undercut
+	mockOwned[#mockOwned + 1] = { auctionID = 83121, itemKey = { itemID = 8311 }, quantity = 2, buyoutAmount = 8194, status = 0 }
+	mockOwned[#mockOwned + 1] = { auctionID = 83122, itemKey = { itemID = 8311 }, quantity = 3, buyoutAmount = 8194, status = 0 }
+	mockCommResults[8311] = {
+		{ auctionID = 83121, unitPrice = 8194, quantity = 2, containsOwnerItem = true, numOwnerItems = 2, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 950001, unitPrice = 8194, quantity = 20, containsOwnerItem = false, numOwnerItems = 0, owners = { "RivalBack" }, totalNumberOfOwners = 1 },
+		{ auctionID = 83122, unitPrice = 8194, quantity = 3, containsOwnerItem = true, numOwnerItems = 3, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	-- 3) owners={"player"} fallback when containsOwnerItem=false and numOwnerItems=0
+	mockOwned[#mockOwned + 1] = { auctionID = 83131, itemKey = { itemID = 8312 }, quantity = 3, buyoutAmount = 5000, status = 0 }
+	mockCommResults[8312] = {
+		{ auctionID = 960001, unitPrice = 5000, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "RivalFront" }, totalNumberOfOwners = 1 },
+		{ auctionID = 83131, unitPrice = 5000, quantity = 3, containsOwnerItem = false, numOwnerItems = 0, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 960002, unitPrice = 5000, quantity = 40, containsOwnerItem = false, numOwnerItems = 0, owners = { "RivalTail" }, totalNumberOfOwners = 1 },
+	}
+
+	-- 4) Own alt ahead of own lot in per-lot mode respects skipOwnAlts
+	mockOwned[#mockOwned + 1] = { auctionID = 83142, itemKey = { itemID = 8313 }, quantity = 3, buyoutAmount = 2000, status = 0 }
+	mockCommResults[8313] = {
+		{ auctionID = 970001, unitPrice = 2000, quantity = 6, containsOwnerItem = false, numOwnerItems = 0, owners = { "AltBanker" }, totalNumberOfOwners = 1 },
+		{ auctionID = 83142, unitPrice = 2000, quantity = 3, containsOwnerItem = true, numOwnerItems = 3, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	mockCommResults[8310] = comm8310
+	check(#comm8310 > 60, "6I setup has >60 commodity lots (got " .. tostring(#comm8310) .. ")")
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	local guard = 0
+	while Engine.GetState().scanning and guard < 20 do
+		guard = guard + 1
+		local q = Engine.GetState().activeQuery
+		Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", q.itemID)
+	end
+
+	check(st.scanning == false and st.scanStatus == "complete", "6I: Scan finished across all 4 items")
+	for aid = 83101, 83115 do
+		local r = st.rowsByAuctionID[aid]
+		check(r ~= nil and r.status == "undercut" and r.itemsAhead == own8310Expected[aid],
+			string.format("6I: Small Radiant Shard #%d expected itemsAhead=%d (got %s)",
+				aid, own8310Expected[aid], tostring(r and r.itemsAhead)))
+	end
+
+	local rFront = st.rowsByAuctionID[83121]
+	local rBack = st.rowsByAuctionID[83122]
+	check(rFront.status == "safe" and rFront.itemsAhead == 0,
+		"6I: Frontline own lot ahead of same-price competitor stays Safe with 0 ahead (got " .. tostring(rFront.status) .. "/" .. tostring(rFront.itemsAhead) .. ")")
+	check(rBack.status == "undercut" and rBack.itemsAhead == 22,
+		"6I: Trailing own lot behind own(2)+competitor(20) gets exact 22 ahead (got " .. tostring(rBack.itemsAhead) .. ")")
+
+	local rOwnersOnly = st.rowsByAuctionID[83131]
+	check(rOwnersOnly.status == "undercut" and rOwnersOnly.itemsAhead == 5,
+		"6I: owners={'player'} lot stops at auctionID and reports 5 ahead ignoring trailing 40 (got " .. tostring(rOwnersOnly.itemsAhead) .. ")")
+
+	local rAltMixed = st.rowsByAuctionID[83142]
+	check(rAltMixed.status == "own_alt" and rAltMixed.itemsAhead == 6,
+		"6I: Per-lot AltBanker ahead of player gives own_alt with 6 ahead")
+	check(not rAltMixed.isActionable, "6I: skipOwnAlts=true keeps 83142 out of undercutQueue")
+	Engine.SetOption("skipOwnAlts", false)
+	check(rAltMixed.isActionable == true and rAltMixed.itemsAhead == 6,
+		"6I: skipOwnAlts=false activates 83142 with exact 6 ahead")
+
+	-- 5) Canceling 83101 (qty 1) updates downstream siblings deterministically by exact auctionID
+	mockCanCancel[83101] = true
+	check(Engine.RequestCancel(83101) == true, "6I: RequestCancel(83101) succeeds")
+	Engine.HandleEvent("AUCTION_CANCELED", 83101)
+	check(st.rowsByAuctionID[83102].itemsAhead == 14 and st.rowsByAuctionID[83115].itemsAhead == 119,
+		string.format("6I: Canceling 83101 (qty 1) shifts 83102->14 (got %s) and 83115->119 (got %s)",
+			tostring(st.rowsByAuctionID[83102].itemsAhead), tostring(st.rowsByAuctionID[83115].itemsAhead)))
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6J: Rapid Cancel Burst Debounce, Throttle Priority & Zero-Refresh Confirmed Cancels
+---------------------------------------------------------------------------------------------------
+do
+	-- 1) >6s continuous rapid cancel burst (no AUCTION_CANCELED): 0 QueryOwnedAuctions during burst, 1 refresh 1.5s after last click
+	resetMocks()
+	simMono = 11000.0
+	local st = Engine.GetState()
+	mockItemKeyInfo[8401] = { itemName = "Burst Shard", isCommodity = true, quality = 3 }
+	local comm8401 = {
+		{ auctionID = 980001, unitPrice = 5000, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+	}
+	for i = 1, 10 do
+		local aid = 84100 + i
+		mockOwned[i] = { auctionID = aid, itemKey = { itemID = 8401 }, quantity = 1, buyoutAmount = 5500, status = 0 }
+		comm8401[#comm8401 + 1] = { auctionID = aid, unitPrice = 5500, quantity = 1, containsOwnerItem = true, numOwnerItems = 1, owners = { "player" }, totalNumberOfOwners = 1 }
+		mockCanCancel[aid] = true
+	end
+	mockCommResults[8401] = comm8401
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 8401)
+	check(st.scanning == false and #st.undercutQueue == 10, "6J-1a: 10 undercut auctions queued")
+
+	local qBeforeBurst = ownedQueryCalls
+	for i = 1, 10 do
+		check(Engine.RequestCancel(84100 + i) == true, "6J-1b: Cancel click #" .. i .. " dispatched")
+		if i < 10 then
+			fireDueTimers(simMono + 0.7) -- 9 * 0.7 = 6.3s total burst (> 4.0s old cap, < 8.0s rollback)
+		end
+	end
+	check(ownedQueryCalls == qBeforeBurst,
+		"6J-1c: Zero QueryOwnedAuctions fired during 6.3s rapid cancel burst (got " .. tostring(ownedQueryCalls - qBeforeBurst) .. ")")
+	fireDueTimers(simMono + 1.4)
+	check(ownedQueryCalls == qBeforeBurst, "6J-1d: Refresh still waiting before 1.5s trailing idle completes")
+	fireDueTimers(simMono + 0.15)
+	check(ownedQueryCalls == qBeforeBurst + 1,
+		"6J-1e: Single debounced QueryOwnedAuctions fires 1.5s after 10th click (got " .. tostring(ownedQueryCalls - qBeforeBurst) .. ")")
+
+	-- 2) Confirmed cancels (AUCTION_CANCELED fires for each) -> 0 unnecessary post-cancel refreshes
+	resetMocks()
+	simMono = 11200.0
+	st = Engine.GetState()
+	mockItemKeyInfo[8402] = { itemName = "Fast Dust", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 84201, itemKey = { itemID = 8402 }, quantity = 2, buyoutAmount = 4000, status = 0 },
+		{ auctionID = 84202, itemKey = { itemID = 8402 }, quantity = 2, buyoutAmount = 4000, status = 0 },
+		{ auctionID = 84203, itemKey = { itemID = 8402 }, quantity = 2, buyoutAmount = 4000, status = 0 },
+	}
+	for i = 1, 3 do mockCanCancel[84200 + i] = true end
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	local qBeforeConf = ownedQueryCalls
+	for i = 1, 3 do
+		local aid = 84200 + i
+		check(Engine.RequestCancel(aid) == true, "6J-2a: Confirmed cancel request " .. i)
+		Engine.HandleEvent("AUCTION_CANCELED", aid)
+	end
+	check(st.postCancelRefreshTimer == nil, "6J-2b: Confirmed cancels cleared postCancelRefreshTimer")
+	check(st.ownedStale == true, "6J-2c: ownedStale kept true for explicit StartScan")
+	fireDueTimers(simMono + 3.0)
+	check(ownedQueryCalls == qBeforeConf,
+		"6J-2d: Zero QueryOwnedAuctions fired after confirmed cancels (got " .. tostring(ownedQueryCalls - qBeforeConf) .. ")")
+
+	-- 3) Throttled click clears queued background RefreshOwned so cancel gets next throttle slot
+	resetMocks()
+	simMono = 11300.0
+	st = Engine.GetState()
+	mockItemKeyInfo[8403] = { itemName = "Throttle Bar", isCommodity = true, quality = 2 }
+	mockOwned = {
+		{ auctionID = 84301, itemKey = { itemID = 8403 }, quantity = 1, buyoutAmount = 6000, status = 0 },
+		{ auctionID = 84302, itemKey = { itemID = 8403 }, quantity = 1, buyoutAmount = 6000, status = 0 },
+	}
+	mockCanCancel[84301] = true
+	mockCanCancel[84302] = true
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(Engine.RequestCancel(84301) == true, "6J-3a: First cancel sets postCancelRefreshTimer")
+	mockThrottleReady = false
+	Engine.RefreshOwned(true)
+	check(st.pendingOwnedRefresh == true and st.pendingPreserveScan == true, "6J-3b: Background RefreshOwned queued on throttle")
+	local qBeforeThr = ownedQueryCalls
+	local okThr, errThr = Engine.RequestCancel(84302)
+	check(okThr == false and errThr == "throttled", "6J-3c: Cancel click while throttled returns throttled")
+	check(st.pendingOwnedRefresh == false, "6J-3d: Cancel click cleared queued background RefreshOwned")
+	mockThrottleReady = true
+	Engine.HandleEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	check(ownedQueryCalls == qBeforeThr, "6J-3e: THROTTLED_SYSTEM_READY did NOT steal slot for background refresh")
+	check(Engine.RequestCancel(84302) == true, "6J-3f: Immediate retry of RequestCancel succeeds cleanly")
+
+	-- 4) Unsolicited buyer-sale AUCTION_CANCELED mid-burst is deferred instead of querying immediately
+	local qBeforeUnsolMid = ownedQueryCalls
+	Engine.HandleEvent("AUCTION_CANCELED", 999999)
+	check(ownedQueryCalls == qBeforeUnsolMid and st.postCancelRefreshTimer ~= nil,
+		"6J-4: Unsolicited AUCTION_CANCELED mid-burst defers refresh instead of interrupting cancelling")
+
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 6K: MM Open During Cancel Burst Coalesces UI Refreshes & Deduplicates Capture Scans
+---------------------------------------------------------------------------------------------------
+do
+	local origLedgerDB = _G.MerchantMasterLedgerDB
+	resetMocks()
+	simMono = 12000.0
+	local app = ns.app
+	local Capture = ns.Analytics and ns.Analytics.Capture
+	local Store = ns.Analytics and ns.Analytics.Store
+	local Inv = ns.Analytics and ns.Analytics.Inventory
+	local UI = ns.Analytics and ns.Analytics.UI
+	Store.Init()
+	check(app ~= nil and Capture ~= nil and Store ~= nil and Inv ~= nil and UI ~= nil,
+		"6K-0: Host, Capture, Store, Inventory, and Analytics UI loaded")
+
+	-- Track C_Timer.After delays via simMono clock during this block
+	local origAfter = _G.C_Timer.After
+	local afterQueue = {}
+	_G.C_Timer.After = function(delay, cb)
+		if type(cb) == "function" then
+			afterQueue[#afterQueue + 1] = { delay = delay or 0, due = simMono + (delay or 0), cb = cb }
+		end
+	end
+	local function advanceAfter(targetMono)
+		simMono = targetMono
+		local ran = 0
+		local progressing = true
+		while progressing do
+			progressing = false
+			for i = 1, #afterQueue do
+				local t = afterQueue[i]
+				if not t.done and t.due <= simMono then
+					t.done = true
+					ran = ran + 1
+					progressing = true
+					t.cb()
+				end
+			end
+		end
+		return ran
+	end
+
+	-- Re-hook Capture onto mocked ah.CancelAuction, and spy GetOwnedAuctionInfo / GetItemKeyInfo
+	Capture.InstallHooks()
+	local origGetOwnedInfo = ah.GetOwnedAuctionInfo
+	local origGetKeyInfo = ah.GetItemKeyInfo
+	local ownedInfoCalls, keyInfoCalls = 0, 0
+	ah.GetOwnedAuctionInfo = function(idx)
+		ownedInfoCalls = ownedInfoCalls + 1
+		return origGetOwnedInfo(idx)
+	end
+	ah.GetItemKeyInfo = function(k)
+		keyInfoCalls = keyInfoCalls + 1
+		return origGetKeyInfo(k)
+	end
+
+	-- 1) OWNED_AUCTIONS_UPDATED scans GetOwnedAuctionInfo once per item (N, not 3*N) and skips repeat GetItemKeyInfo
+	mockItemKeyInfo[8501] = { itemName = "Burst Elixir", isCommodity = true, quality = 2 }
+	mockItemKeyInfo[8502] = { itemName = "Burst Potion", isCommodity = true, quality = 2 }
+	mockOwned = {
+		{ auctionID = 85101, itemKey = { itemID = 8501 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 85102, itemKey = { itemID = 8501 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 85103, itemKey = { itemID = 8501 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 85104, itemKey = { itemID = 8502 }, quantity = 2, buyoutAmount = 9000, status = 0 },
+		{ auctionID = 85105, itemKey = { itemID = 8502 }, quantity = 2, buyoutAmount = 9000, status = 0 },
+	}
+	for i = 1, 5 do mockCanCancel[85100 + i] = true end
+	Capture.OnEvent(Capture.frame, "OWNED_AUCTIONS_UPDATED")
+	check(ownedInfoCalls == #mockOwned,
+		"6K-1a: OWNED_AUCTIONS_UPDATED reads GetOwnedAuctionInfo once per row (expected " .. #mockOwned .. ", got " .. tostring(ownedInfoCalls) .. ")")
+	check(keyInfoCalls == 2,
+		"6K-1b: First OWNED_AUCTIONS_UPDATED calls GetItemKeyInfo only once per unique itemID (expected 2, got " .. tostring(keyInfoCalls) .. ")")
+
+	ownedInfoCalls, keyInfoCalls = 0, 0
+	Capture.OnEvent(Capture.frame, "OWNED_AUCTIONS_UPDATED")
+	check(ownedInfoCalls == #mockOwned,
+		"6K-1c: Second OWNED_AUCTIONS_UPDATED reads GetOwnedAuctionInfo once per row (got " .. tostring(ownedInfoCalls) .. ")")
+	check(keyInfoCalls == 0,
+		"6K-1d: Repeat OWNED_AUCTIONS_UPDATED skips GetItemKeyInfo for already-indexed itemIDs (expected 0, got " .. tostring(keyInfoCalls) .. ")")
+
+	-- 2) Store.PruneMissingLots writes 0 DB.basisEvents when pruned == 0
+	local char = Store.CurrentCharAndEcon()
+	local ldb = _G.MerchantMasterLedgerDB
+	local basisBefore = #(ldb.basisEvents or {})
+	local pruned = Store.PruneMissingLots(char, { [85101] = true }, { [8501] = 5 })
+	check(pruned == 0 and #(ldb.basisEvents or {}) == basisBefore,
+		"6K-2: Store.PruneMissingLots appends 0 basisEvents on no-op prune (pruned=" .. tostring(pruned) .. ")")
+
+	-- 3) 5-cancel burst with MM open on stock_book: 0 refreshes during burst, 1 coalesced after 1.5s settle
+	local origRefresh = app.refresh
+	local origTab = app.activeTab
+	local origMinimized = app._minimized
+	local wasShown = app.panel:IsShown()
+	local refreshCount = 0
+	app.refresh = function(...)
+		refreshCount = refreshCount + 1
+	end
+	app._minimized = false
+	app.panel:Show()
+	app.activeTab = "stock_book"
+	app.refreshScheduled = false
+	app._cancelRefreshSeq = 0
+	afterQueue = {}
+	refreshCount = 0
+
+	local daysBefore = 0
+	local dayKey = Store.DayKey()
+	local dayBucket = ldb.days and ldb.days[dayKey]
+	for _, r in ipairs((dayBucket and dayBucket.r) or {}) do
+		if r.type == "AH_CANCEL" then daysBefore = daysBefore + 1 end
+	end
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	for i = 1, 5 do
+		local aid = 85100 + i
+		simMono = simMono + 0.1
+		local ok = Engine.RequestCancel(aid)
+		check(ok == true, "6K-3a: Burst RequestCancel #" .. i .. " succeeds")
+		-- Simulated server confirmation
+		table.remove(mockOwned, 1)
+		Engine.HandleEvent("AUCTION_CANCELED", aid)
+		Capture.OnEvent(Capture.frame, "AUCTION_CANCELED", aid)
+	end
+	check(refreshCount == 0,
+		"6K-3b: MM open on stock_book performs 0 full refreshes mid-burst (got " .. tostring(refreshCount) .. ")")
+	local snapCheck = ldb and ldb.ownedAuctions and ldb.ownedAuctions[char] or nil
+	check(snapCheck and (not snapCheck.active or (snapCheck.active[8501] or 0) == 0),
+		"6K-3c: Inventory ownedAuctions active stock decremented immediately during cancel burst")
+	local daysAfter = 0
+	dayBucket = ldb.days and ldb.days[dayKey]
+	for _, r in ipairs((dayBucket and dayBucket.r) or {}) do
+		if r.type == "AH_CANCEL" then daysAfter = daysAfter + 1 end
+	end
+	check(daysAfter == daysBefore + 5,
+		"6K-3d: All 5 AH_CANCEL ledger rows recorded synchronously (delta=" .. tostring(daysAfter - daysBefore) .. ")")
+
+	-- Before 1.5s settles (~1.0s), refreshCount is still 0; after 1.5s quiet, exactly 1 refresh runs
+	advanceAfter(simMono + 0.8)
+	check(refreshCount == 0,
+		"6K-3e: Still 0 refreshes before 1.5s cancel quiet window elapses (got " .. tostring(refreshCount) .. ")")
+	advanceAfter(simMono + 1.6)
+	check(refreshCount == 1,
+		"6K-3f: Exactly 1 coalesced MM refresh runs once cancel burst settles (got " .. tostring(refreshCount) .. ")")
+
+	-- 4) Analytics tab open during cancel schedules UI.ScheduleRefresh with 1.5s delay (not 0.5s)
+	afterQueue = {}
+	app.activeTab = "an_overview"
+	app.noteAuctionCancelActivity()
+	UI.ScheduleRefresh()
+	local maxDelay = 0
+	for _, t in ipairs(afterQueue) do
+		if t.delay > maxDelay then maxDelay = t.delay end
+	end
+	check(maxDelay >= 1.5,
+		"6K-4: Analytics UI.ScheduleRefresh uses >= 1.5s delay while cancelling (got " .. tostring(maxDelay) .. ")")
+
+	-- Restore Test 6K state cleanly
+	ah.GetOwnedAuctionInfo = origGetOwnedInfo
+	ah.GetItemKeyInfo = origGetKeyInfo
+	_G.C_Timer.After = origAfter
+	app.refresh = origRefresh
+	app.activeTab = origTab
+	app._minimized = origMinimized
+	app._lastAuctionCancelAt = nil
+	app._cancelRefreshSeq = 0
+	app.refreshScheduled = false
+	if not wasShown then app.panel:Hide() end
+	Engine.OnAuctionHouseClosed()
+	_G.MerchantMasterLedgerDB = origLedgerDB
+	Store.Init()
 end
 
 ---------------------------------------------------------------------------------------------------

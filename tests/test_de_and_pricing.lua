@@ -25,7 +25,7 @@ local stubItems = {
 	[90002] = { "Green Sword", nil, 2, 12, 7, "Weapon", "Sword", 1, "INVTYPE_WEAPON", 1, 120, 2, 7 },
 	-- Rare ilvl 58 armor (Large Brilliant Shard 99.5%, Nexus Crystal 0.5%)
 	[90003] = { "Blue Helm", nil, 3, 58, 53, "Armor", "Plate", 1, "INVTYPE_HEAD", 1, 500, 4, 4 },
-	-- Epic ilvl 62 weapon (Nexus Crystal 100% 1-2)
+	-- Epic ilvl 62 weapon (Nexus Crystal 100% 1x)
 	[90004] = { "Epic Staff", nil, 4, 62, 60, "Weapon", "Staff", 1, "INVTYPE_2HWEAPON", 1, 1000, 2, 10 },
 	-- Fishing Pole (classID 2, subclassID 20) -> MUST be rejected
 	[90005] = { "Green Pole", nil, 2, 20, 15, "Weapon", "Fishing Poles", 1, "INVTYPE_2HWEAPON", 1, 100, 2, 20 },
@@ -184,16 +184,17 @@ check(ns.IsTooltipCraftCostEnabled() == false, "tooltipCraftCost must default fa
 check(ns.IsTooltipDEValueEnabled() == true, "tooltipDEValue must default true")
 check(ns.IsTooltipDEBreakdownEnabled() == false, "tooltipDEBreakdown must default false on compact new-install preset")
 
--- Check NonDisenchantable blacklist & Astral Essence fix & Epic ilvl 62 Forever empirical amount (1.666)
+-- Check NonDisenchantable blacklist & Astral Essence fix & Epic ilvl 62 fixed 1x Nexus Crystal
 local ok38, err38 = ns.IsItemDisenchantable(38)
 check(not ok38 and err38 == "blacklisted", "NonDisenchantable item 38 must be rejected as blacklisted")
 local bdAstral = ns.GetItemDEBreakdown(90011, nil, true)
 check(bdAstral and #bdAstral.outcomes == 3 and bdAstral.outcomes[1].matID == 10998,
 	"Uncommon ilvl 24 weapon must yield Lesser Astral Essence (10998) as primary outcome")
 local bdEpic = ns.GetItemDEBreakdown(90004, nil, false)
-check(bdEpic and bdEpic.grossCopper == 166600 and bdEpic.asGrossCopper == math.floor(166600 * 1.20 + 0.5)
-	and bdEpic.minGrossCopper == 100000 and bdEpic.maxGrossCopper == 200000,
-	"Epic ilvl 62 weapon must use Forever 1.666 empirical amount and +20% AS bonus")
+check(bdEpic and bdEpic.grossCopper == 100000 and bdEpic.asGrossCopper == 100000
+	and bdEpic.minGrossCopper == 100000 and bdEpic.maxGrossCopper == 100000
+	and bdEpic.hasSalvagerBonus == false,
+	"Epic ilvl 62 weapon must yield fixed 1x Nexus Crystal (100000c) with zero AS bonus")
 
 -- Partial / unpriced outcome mats still return outcome breakdown instead of hiding tooltips
 local origDust = matPrices[10940]
@@ -696,12 +697,13 @@ do
 	local rowsHi, errHi, metaHi, estHi, reasonHi = ns.GetItemDEProfile(998010)
 	check(rowsHi ~= nil and errHi == nil and metaHi and metaHi.ilvl == 105
 		and estHi == true and reasonHi == "clamped_high_ilvl"
-		and rowsHi[1].matID == 20725 and rowsHi[1].amountOfMats == 1.666,
-		"ilvl > 99 must clamp to 61..99 bracket with isEstimated=true and reason='clamped_high_ilvl'")
+		and rowsHi[1].matID == 20725 and rowsHi[1].minAmount == 1 and rowsHi[1].maxAmount == 1
+		and rowsHi[1].amountOfMats == 1.000,
+		"ilvl > 99 must clamp to 61..99 bracket with fixed 1x Nexus Crystal, isEstimated=true and reason='clamped_high_ilvl'")
 	local bdHi = ns.GetItemDEBreakdown(998010, nil, false)
 	check(bdHi and bdHi.isEstimated == true and bdHi.estimateReason == "clamped_high_ilvl"
-		and bdHi.grossCopper == 166600,
-		"GetItemDEBreakdown must stamp isEstimated & estimateReason for clamped_high_ilvl")
+		and bdHi.grossCopper == 100000 and bdHi.asGrossCopper == 100000 and bdHi.hasSalvagerBonus == false,
+		"GetItemDEBreakdown must stamp isEstimated & estimateReason for clamped_high_ilvl with fixed 1x Nexus Crystal")
 
 	-- Low Epic ilvl 20..39 mapped to matching Rare shard (2-4, avg 3.0)
 	local lowEpicCases = {
@@ -842,17 +844,36 @@ do
 		and ns.GetFastDEExpectedValue(4, 3, 49, false, true) == 19000,
 		"GetFastDEExpectedValue (4:3:49) returns 19000 both with and without AS")
 
-	-- Epic ilvl 58 Armor (100% 1x Nexus Crystal) vs Epic ilvl 62 Weapon (90004, 1-2x Nexus Crystal)
+	-- Both Epic ilvl 58 Armor (90021) and Epic ilvl 62 Weapon (90004) yield fixed 1x Nexus Crystal (zero AS bonus)
 	local bdEpicFixed = ns.GetItemDEBreakdown(90021, nil, false)
 	check(bdEpicFixed ~= nil and bdEpicFixed.hasSalvagerBonus == false
 		and bdEpicFixed.grossCopper == 100000 and bdEpicFixed.asGrossCopper == 100000,
 		"Epic ilvl 58 Armor (fixed 1x Nexus Crystal) gets zero AS bonus")
-	check(bdEpic.hasSalvagerBonus == true and bdEpic.asGrossCopper == math.floor(166600 * 1.20 + 0.5)
-		and bdEpic.minGrossCopper == 100000 and bdEpic.maxGrossCopper == 200000
-		and bdEpic.asMaxGrossCopper == 200000 and bdEpic.asMaxNetCopper == bdEpic.maxNetCopper
-		and bdEpic.minGrossCopper <= bdEpic.grossCopper and bdEpic.grossCopper < bdEpic.asGrossCopper
-		and bdEpic.asGrossCopper <= bdEpic.maxGrossCopper,
-		"Epic ilvl 62 Weapon (1-2x Nexus Crystal) shifts avg with AS while keeping min/max bounds")
+	local bdEpic62 = ns.GetItemDEBreakdown(90004, nil, false)
+	check(bdEpic62 ~= nil and bdEpic62.hasSalvagerBonus == false
+		and bdEpic62.grossCopper == 100000 and bdEpic62.asGrossCopper == 100000
+		and bdEpic62.minGrossCopper == 100000 and bdEpic62.maxGrossCopper == 100000
+		and ns.GetFastDEExpectedValue(2, 4, 62, true, false) == 100000
+		and ns.GetFastDEExpectedValue(2, 4, 62, false, false) == 100000,
+		"Epic ilvl 62 Weapon (fixed 1x Nexus Crystal) gets zero AS bonus")
+
+	-- Ranged Epic ilvl 52 Armor (Small Brilliant Shard 14343, 2-4x, avg 3.0) shifts avg with AS while keeping min/max invariant
+	matPrices[14343] = 25000
+	stubItems[90023] = { "Synthetic Epic Bracers", nil, 4, 52, 47, "Armor", "Cloth", 1, "INVTYPE_WRIST", 1, 600, 4, 1 }
+	ns.InvalidatePriceCache()
+	local bdEpicRanged = ns.GetItemDEBreakdown(90023, nil, false)
+	check(bdEpicRanged ~= nil and bdEpicRanged.hasSalvagerBonus == true
+		and bdEpicRanged.outcomes[1].matID == 14343
+		and bdEpicRanged.grossCopper == 75000 and bdEpicRanged.asGrossCopper == 90000
+		and bdEpicRanged.minGrossCopper == 50000 and bdEpicRanged.maxGrossCopper == 100000
+		and bdEpicRanged.asMaxGrossCopper == 100000 and bdEpicRanged.asMaxNetCopper == bdEpicRanged.maxNetCopper
+		and bdEpicRanged.minGrossCopper <= bdEpicRanged.grossCopper
+		and bdEpicRanged.grossCopper < bdEpicRanged.asGrossCopper
+		and bdEpicRanged.asGrossCopper <= bdEpicRanged.maxGrossCopper,
+		"Epic ilvl 52 Armor (2-4x Small Brilliant Shard) shifts avg with AS while keeping min/max bounds")
+	matPrices[14343] = nil
+	stubItems[90023] = nil
+	ns.InvalidatePriceCache()
 
 	-- Clamping: Rare Armor ilvl 18 (Strange Dust 75% 3-4, base avg 2.625; 2.625 * 1.20 = 3.15 -> clamped to 0.75 * 4 = 3.00)
 	local clampedAmt = ns.GetDEOutcomeSalvagerAmount({ matRate = 0.75, minAmount = 3, maxAmount = 4, amountOfMats = 2.625 }, 1.20)

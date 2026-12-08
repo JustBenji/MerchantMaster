@@ -12,6 +12,7 @@ M.AH_FEE_RATE = 0.05
 M.NET_MULTIPLIER = 0.95
 M._statsCache = M._statsCache or {}
 M._statsCacheVer = M._statsCacheVer or {}
+M._mutationRev = M._mutationRev or 0
 
 M.TIMEFRAMES = {
     { key = "24h", label = "24H", days = 1 },
@@ -259,10 +260,12 @@ function M.SetTracked(itemID, enabled, econKey, opts)
             existing.manualGAK = H.nonNegInt(opts.manualGAK)
         end
         st.tracked[id] = existing
+        M._mutationRev = (M._mutationRev or 0) + 1
         return true
     else
         st.tracked[id] = nil
         st.tracked[strKey] = nil
+        M._mutationRev = (M._mutationRev or 0) + 1
         return false
     end
 end
@@ -270,6 +273,7 @@ end
 function M.ToggleTracked(itemID, econKey)
     local nextOn = not M.IsTracked(itemID, econKey)
     M.SetTracked(itemID, nextOn, econKey)
+    M._mutationRev = (M._mutationRev or 0) + 1
     return nextOn
 end
 
@@ -284,6 +288,7 @@ function M.SetManualGAK(itemID, copperOrNil, econKey)
             st.tracked[id] = entry
             entry.manualGAK = nil
         end
+        M._mutationRev = (M._mutationRev or 0) + 1
         return nil
     end
     local clean = H.nonNegInt(copperOrNil)
@@ -296,6 +301,7 @@ function M.SetManualGAK(itemID, copperOrNil, econKey)
     st.tracked[tostring(id)] = nil
     st.tracked[id] = entry
     entry.manualGAK = clean
+    M._mutationRev = (M._mutationRev or 0) + 1
     return clean
 end
 

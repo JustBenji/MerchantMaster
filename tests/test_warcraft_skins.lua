@@ -415,9 +415,9 @@ for _, mode in ipairs({ "dark", "light" }) do
 		check(ui.brandTitleFs:GetParent() == ui.skinHeader and ui.toolbar:GetParent() == ui.skinHeader, key .. " header hosts brand and toolbar")
 		check(ui.searchWrap and ui.searchWrap:IsShown(), key .. " shows sidebar searchWrap")
 		check(#ui.sidebarSections == 6, key .. " has all 6 sidebar sections")
-		check(#ui.navOrder == 22, key .. " has all 22 sidebar nav buttons")
-		check(ui.navBtns.watchlist ~= nil and ui.navBtns.stock_portfolio ~= nil and ui.navBtns.armory ~= nil and ui.navBtns.deep_analysis ~= nil and ui.navBtns.realm_market ~= nil and ui.navBtns.sniper_de ~= nil,
-			key .. " has watchlist, stock_portfolio, armory, deep_analysis, realm_market and sniper_de nav buttons")
+		check(#ui.navOrder == 25, key .. " has all 25 sidebar nav buttons")
+		check(ui.navBtns.watchlist ~= nil and ui.navBtns.stock_portfolio ~= nil and ui.navBtns.stock_book ~= nil and ui.navBtns.armory ~= nil and ui.navBtns.deep_analysis ~= nil and ui.navBtns.realm_market ~= nil and ui.navBtns.darkmoon ~= nil and ui.navBtns.sniper_de ~= nil,
+			key .. " has watchlist, stock_portfolio, stock_book, armory, deep_analysis, realm_market, darkmoon and sniper_de nav buttons")
 		check(ui.navBtns.auction_house == nil, key .. " has no auction_house nav button")
 		local sidebarH = 730 - top - bottom - ui.skinHeader:GetHeight()
 		local walletTopOffset = -(sidebarH - 24 - ui.walletCard:GetHeight())
@@ -463,7 +463,7 @@ for _, mode in ipairs({ "dark", "light" }) do
 		end
 		check(not ui.skinBasketNav:IsShown(), key .. " keeps Shopping Basket removed from OVERVIEW sidebar")
 		local _, _, _, _, lastNavY = ui.navOrder[#ui.navOrder]:GetPoint(1)
-		check(lastNavY == -480, key .. " 22nd sidebar nav button sits at customNavY[22] = -480, got " .. tostring(lastNavY))
+		check(lastNavY == -479, key .. " 25th sidebar nav button sits at customNavY[25] = -479, got " .. tostring(lastNavY))
 		check(lastNavY - ui.navOrder[#ui.navOrder]:GetHeight() > walletTopOffset,
 			key .. " final sidebar nav button stays clear above walletCard")
 		check(ui.dashBasketFooter:GetHeight() == 44 and not ui.dashBasketTotalBar:IsShown(), key .. " uses the compact shared basket footer")

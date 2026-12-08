@@ -3475,14 +3475,31 @@ local function buildUnifiedShoppingListImpl(db, opts)
 	local repState = opts.repState or ns.GetMerchantReputation()
 	local subMode = opts.subCraftMode or db.subCraftMode or "smart"
 	local overrides = opts.subCraftOverrides or db.subCraftOverrides
+	local ownedMode = opts.ownedMode
+	if ownedMode ~= "all" and ownedMode ~= "char" and ownedMode ~= "none" then
+		if ns.app and type(ns.app.getShoppingOwnedMode) == "function" then
+			ownedMode = ns.app.getShoppingOwnedMode(db)
+		elseif db.craftOrderDeductOwned == false then
+			ownedMode = "none"
+		elseif db.shoppingOwnedMode == "char" then
+			ownedMode = "char"
+		elseif db.shoppingOwnedMode == "all" or db.craftOrderDeductOwned == true then
+			ownedMode = "all"
+		else
+			ownedMode = "none"
+		end
+	end
+	local countOpts = (ownedMode == "all" and { includeAlts = true })
+		or (ownedMode == "char" and { includeAlts = false })
+		or nil
 	local ownedCounts = opts.ownedCounts
-		or (ns.GetOwnedItemCounts and ns.GetOwnedItemCounts())
-		or (_G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCounts and _G.MerchantMasterAPI.GetOwnedCounts())
-		or (_G.MerchantMaster and _G.MerchantMaster.GetOwnedCounts and _G.MerchantMaster.GetOwnedCounts())
+		or (ns.GetOwnedItemCounts and ns.GetOwnedItemCounts(countOpts))
+		or (_G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCounts and _G.MerchantMasterAPI.GetOwnedCounts(countOpts))
+		or (_G.MerchantMaster and _G.MerchantMaster.GetOwnedCounts and _G.MerchantMaster.GetOwnedCounts(countOpts))
 		or {}
 	local deductOwned = opts.deductOwned
 	if deductOwned == nil then
-		deductOwned = (db.craftOrderDeductOwned == true) or (db.deductOwnedMats == true)
+		deductOwned = (ownedMode ~= "none") or (db.deductOwnedMats == true)
 	end
 
 	local groups = {}

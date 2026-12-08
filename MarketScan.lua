@@ -2149,9 +2149,12 @@ function app.sendShoppingRowsToBuyer(rows, callerLabel)
 				or false
 			local canPreserve = (not prevDone) and (type(cartSig) == "string" and cartSig ~= ""
 				and type(prevSig) == "string" and prevSig ~= "")
+			local ownedMode = (app.getShoppingOwnedMode and app.getShoppingOwnedMode())
+				or ((MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
 			counts = MarketScan.OrderFlow.LoadFromShoppingRows(rows, {
 				title = callerLabel,
 				ownershipProvider = app.getItemOwnershipBreakdown,
+				includeAlts = (ownedMode == "all"),
 				preserveProgress = canPreserve,
 				cartSig = cartSig,
 			})
@@ -4900,6 +4903,7 @@ local cartBuyer = {
 local orderFlow = {
 	title = "Shopping List",
 	cartSig = nil,
+	includeAlts = nil,
 	activeStage = "ah",
 	active = false,
 	selectedDestKey = nil,
@@ -5221,6 +5225,7 @@ do
 			ownerCharKey = orderFlow.ownerCharKey or (app and app.charKey) or nil,
 			title = orderFlow.title or "Shopping List",
 			cartSig = (type(orderFlow.cartSig) == "string" and orderFlow.cartSig ~= "") and orderFlow.cartSig or nil,
+			includeAlts = (type(orderFlow.includeAlts) == "boolean") and orderFlow.includeAlts or nil,
 			activeStage = (orderFlow.activeStage and STAGE_INDEX_BY_KEY[orderFlow.activeStage]) and orderFlow.activeStage or "ah",
 			selectedDestKey = (type(orderFlow.selectedDestKey) == "string" and orderFlow.selectedDestKey ~= "") and orderFlow.selectedDestKey or nil,
 			stages = {
@@ -5685,7 +5690,7 @@ do
 		end
 	end
 
-	local function defaultOwnershipProvider(itemID, name)
+	local function defaultOwnershipProvider(itemID, name, opts)
 		local id = safeNumber(itemID)
 		local bags = getLiveBagCount(id)
 		local bank, mail, inTransit = 0, 0, 0
@@ -5754,7 +5759,13 @@ do
 		end
 
 		local altsOut = {}
-		if db and db.includeAlts == true then
+		local wantAlts
+		if type(opts) == "table" and opts.includeAlts ~= nil then
+			wantAlts = (opts.includeAlts == true)
+		else
+			wantAlts = (db and db.includeAlts == true) and true or false
+		end
+		if wantAlts then
 			local altList = (type(app.getAlts) == "function") and app.getAlts() or nil
 			if type(altList) == "table" then
 				for _, c in ipairs(altList) do
@@ -6348,6 +6359,7 @@ do
 		local prevExtSerial = (orderFlow.stages.ah and orderFlow.stages.ah.externalBidSerial) or 0
 		orderFlow.title = (type(title) == "string" and title ~= "") and title or "Shopping List"
 		orderFlow.cartSig = nil
+		orderFlow.includeAlts = nil
 		orderFlow.selectedDestKey = nil
 		orderFlow.stageCompletePrompt = nil
 		orderFlow.notice = nil
@@ -6449,6 +6461,7 @@ do
 		resetAllStages(saved.title)
 		orderFlow.ownerCharKey = (type(saved.ownerCharKey) == "string" and saved.ownerCharKey ~= "") and saved.ownerCharKey or nil
 		orderFlow.cartSig = (type(saved.cartSig) == "string" and saved.cartSig ~= "") and saved.cartSig or nil
+		orderFlow.includeAlts = (type(saved.includeAlts) == "boolean") and saved.includeAlts or nil
 		orderFlow.selectedDestKey = (type(saved.selectedDestKey) == "string" and saved.selectedDestKey ~= "") and saved.selectedDestKey or nil
 		local isCharSwitched = (orderFlow.ownerCharKey ~= nil and app and type(app.charKey) == "string" and app.charKey ~= "" and orderFlow.ownerCharKey ~= app.charKey)
 
@@ -6743,6 +6756,16 @@ do
 			it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
 			if it.postQty ~= nil then
 				it.postQty = math.max(0, math.floor((tonumber(it.postQty) or 0) + 0.5))
+			end
+			if it.status ~= "done" and it.customPrice ~= nil
+				and safeNumber(it.selectedListingPrice) and safeNumber(it.selectedListingPrice) > 0 then
+				it.selectedListingPrice = OrderFlow.NormalizeSellPrice(it.selectedListingPrice)
+				it.selectedListingForceMatch = (it.selectedListingForceMatch == true)
+				it.selectedListingIsOwn = (it.selectedListingIsOwn == true)
+			else
+				it.selectedListingPrice = nil
+				it.selectedListingForceMatch = nil
+				it.selectedListingIsOwn = nil
 			end
 		end)
 		sl.activeIndex = (#sl.items > 0) and math.max(1, math.min(#sl.items, math.floor(tonumber(sSl.activeIndex) or 1))) or 1
@@ -7268,6 +7291,9 @@ do
 						skipped = (it.status == "skipped"),
 						channel = it.channel,
 						customPrice = it.customPrice,
+						selectedListingPrice = it.selectedListingPrice,
+						selectedListingForceMatch = it.selectedListingForceMatch,
+						selectedListingIsOwn = it.selectedListingIsOwn,
 						bidPrice = it.bidPrice,
 					}
 				end
@@ -7276,6 +7302,7 @@ do
 		resetAllStages(title)
 		orderFlow.ownerCharKey = (app and app.charKey) or nil
 		orderFlow.cartSig = (type(opts.cartSig) == "string" and opts.cartSig ~= "") and opts.cartSig or nil
+		orderFlow.includeAlts = (type(opts.includeAlts) == "boolean") and opts.includeAlts or nil
 
 		local profMap = opts.profMap
 			or (ns.GetLivePlayerProfessions and ns.GetLivePlayerProfessions())
@@ -7746,10 +7773,11 @@ do
 		local cBase = orderFlow.stages.collect.baselineBagQty
 		local newOwnedUsedByKey = {}
 		local collectSeq = 0
+		local ownOpts = (type(orderFlow.includeAlts) == "boolean") and { includeAlts = orderFlow.includeAlts } or nil
 		for _, oRec in ipairs(ownedOrder) do
 			local oKey = oRec.itemID or (type(oRec.name) == "string" and oRec.name:lower())
 			if oKey then newOwnedUsedByKey[oKey] = (newOwnedUsedByKey[oKey] or 0) + oRec.totalNeeded end
-			local ok, owned = pcall(ownershipFn, oRec.itemID, oRec.name)
+			local ok, owned = pcall(ownershipFn, oRec.itemID, oRec.name, ownOpts)
 			owned = (ok and type(owned) == "table") and owned or { bags = getLiveBagCount(oRec.itemID), bank = 0, mail = 0, alts = {} }
 			local bagsHave = math.max(0, math.floor((tonumber(owned.bags) or 0) + 0.5))
 			local bankHave = math.max(0, math.floor((tonumber(owned.bank) or 0) + 0.5))
@@ -7826,7 +7854,7 @@ do
 			end
 
 			local altStockSum = 0
-			if rem > 0 and type(owned.alts) == "table" and #owned.alts > 0 then
+			if orderFlow.includeAlts ~= false and rem > 0 and type(owned.alts) == "table" and #owned.alts > 0 then
 				local matchedAlts = {}
 				for _, a in ipairs(owned.alts) do
 					local aq = type(a) == "table" and math.floor((tonumber(a.qty) or 0) + 0.5) or 0
@@ -8110,6 +8138,8 @@ do
 			local deductOwnedOn
 			if opts.deductOwned ~= nil then
 				deductOwnedOn = (opts.deductOwned == true)
+			elseif app and type(app.getShoppingOwnedMode) == "function" then
+				deductOwnedOn = (app.getShoppingOwnedMode(dbCfg) ~= "none") or (type(dbCfg) == "table" and dbCfg.deductOwnedMats == true)
 			else
 				deductOwnedOn = (type(dbCfg) == "table") and ((dbCfg.craftOrderDeductOwned == true) or (dbCfg.deductOwnedMats == true))
 			end
@@ -8298,7 +8328,14 @@ do
 				local old = k and prevSnap.sell and prevSnap.sell[k]
 				if old and (not prevSnap.pipelineComplete or old.isFromBag) then
 					if old.channel == "vendor" or old.channel == "ah" then it.channel = old.channel end
-					if old.customPrice ~= nil then it.customPrice = old.customPrice end
+					if old.customPrice ~= nil then
+						it.customPrice = old.customPrice
+						if safeNumber(old.selectedListingPrice) and safeNumber(old.selectedListingPrice) > 0 then
+							it.selectedListingPrice = OrderFlow.NormalizeSellPrice(old.selectedListingPrice)
+							it.selectedListingForceMatch = (old.selectedListingForceMatch == true)
+							it.selectedListingIsOwn = (old.selectedListingIsOwn == true)
+						end
+					end
 					if old.bidPrice ~= nil then it.bidPrice = math.max(0, math.floor((tonumber(old.bidPrice) or 0) + 0.5)) end
 					if old.postQty ~= nil then it.postQty = math.max(0, math.floor((tonumber(old.postQty) or 0) + 0.5)) end
 					if old.customQty and old.totalQty and old.totalQty > 0 then
@@ -10807,8 +10844,9 @@ do
 
 		local newItems = {}
 		local seq = 0
+		local ownOpts = (type(orderFlow.includeAlts) == "boolean") and { includeAlts = orderFlow.includeAlts } or nil
 		for _, g in ipairs(groupOrder) do
-			local okO, owned = pcall(ownershipFn, g.itemID, g.name)
+			local okO, owned = pcall(ownershipFn, g.itemID, g.name, ownOpts)
 			owned = (okO and type(owned) == "table") and owned or { bags = getLiveBagCount(g.itemID), bank = 0, mail = 0, alts = {} }
 			local bagsHave = math.max(0, math.floor((tonumber(owned.bags) or 0) + 0.5))
 			local mailHave = math.max(0, math.floor((tonumber(owned.mail) or 0) + 0.5))
@@ -10898,7 +10936,7 @@ do
 				rem = rem - useBank
 			end
 
-			if rem > 0 and type(owned.alts) == "table" and #owned.alts > 0 then
+			if orderFlow.includeAlts ~= false and rem > 0 and type(owned.alts) == "table" and #owned.alts > 0 then
 				local matchedAlts, altParts = {}, {}
 				local altStockSum = 0
 				for _, a in ipairs(owned.alts) do
@@ -13294,6 +13332,28 @@ do
 		end
 		sl.undercutMode = mode
 		sl.warningConfirm = nil
+		local it = sl.items and sl.items[sl.activeIndex]
+		if it and it.customPrice ~= nil then
+			if it.selectedListingPrice and it.selectedListingPrice > 0
+				and not it.selectedListingForceMatch and not it.selectedListingIsOwn then
+				if it.selectedListingIsBidOnly and not OrderFlow.IsSellItemCommodity(it) then
+					local newBid = OrderFlow.CalculateItemPriceFromPrice(it.selectedListingPrice, sl.undercutMode)
+					it.customPrice = 0
+					it.bidPrice = OrderFlow.NormalizeSellPrice(newBid)
+				else
+					local newBuyout = OrderFlow.CalculateItemPriceFromPrice(it.selectedListingPrice, sl.undercutMode)
+					it.customPrice = OrderFlow.NormalizeSellPrice(newBuyout)
+					if not OrderFlow.IsSellItemCommodity(it) then
+						local existingBid = safeNumber(it.bidPrice) or 0
+						if existingBid >= it.customPrice then
+							it.bidPrice = 0
+						end
+					end
+				end
+			else
+				setSellNotice("Rule saved; price locked by Custom override (click Custom to reset to Live AH).", "info")
+			end
+		end
 		notifyOrderFlow()
 		return sl.undercutMode
 	end
@@ -13308,10 +13368,7 @@ do
 				break
 			end
 		end
-		sl.undercutMode = nextMode
-		sl.warningConfirm = nil
-		notifyOrderFlow()
-		return nextMode
+		return OrderFlow.SetSellUndercutMode(nextMode)
 	end
 
 	function OrderFlow.SetSellItemQty(index, qty)
@@ -13368,7 +13425,7 @@ do
 		return OrderFlow.SetSellItemQty(idx, limit)
 	end
 
-	function OrderFlow.SetSellItemPrice(index, buyoutCopper, bidCopper)
+	function OrderFlow.SetSellItemPrice(index, buyoutCopper, bidCopper, keepSelectedListing)
 		local sl = orderFlow.stages.sell
 		local idx = index or sl.activeIndex
 		local it = sl.items[idx]
@@ -13378,12 +13435,30 @@ do
 		if buyoutCopper == nil then
 			it.customPrice = nil
 		else
-			it.customPrice = OrderFlow.NormalizeSellPrice(buyoutCopper)
+			local normBuyout = OrderFlow.NormalizeSellPrice(buyoutCopper)
+			if isComm and normBuyout <= 0 then
+				it.customPrice = nil
+			else
+				it.customPrice = normBuyout
+			end
+		end
+		if buyoutCopper == nil or not keepSelectedListing then
+			it.selectedListingPrice = nil
+			it.selectedListingForceMatch = nil
+			it.selectedListingIsOwn = nil
+			it.selectedListingIsBidOnly = nil
 		end
 		if isComm then
 			it.bidPrice = 0
+			it.bidFromListing = false
 		elseif bidCopper ~= nil then
 			it.bidPrice = OrderFlow.NormalizeSellPrice(bidCopper)
+			if not keepSelectedListing then
+				it.bidFromListing = false
+			end
+		elseif buyoutCopper == nil and it.bidFromListing then
+			it.bidPrice = 0
+			it.bidFromListing = false
 		end
 		notifyOrderFlow()
 		return true
@@ -13397,9 +13472,11 @@ do
 		sl.warningConfirm = nil
 		if OrderFlow.IsSellItemCommodity(it) then
 			it.bidPrice = 0
+			it.bidFromListing = false
 			return false
 		end
 		it.bidPrice = OrderFlow.NormalizeSellPrice(bidCopper)
+		it.bidFromListing = false
 		notifyOrderFlow()
 		return true
 	end
@@ -13407,31 +13484,53 @@ do
 	function OrderFlow.SelectSellListingPrice(listingRow, forceMatch)
 		local sl = orderFlow.stages.sell
 		local it = sl and sl.items and sl.items[sl.activeIndex]
-		if not it or not tableValue(listingRow) then return false end
-		local basePrice = safeNumber(listingRow.price)
-		if not basePrice or basePrice <= 0 then
-			basePrice = safeNumber(listingRow.bidPrice)
-		end
-		if not basePrice or basePrice <= 0 then return false end
+		if not it or it.status == "done" or (it.remaining or 0) <= 0 or not tableValue(listingRow) then return false end
+		local isComm = OrderFlow.IsSellItemCommodity(it)
+		local rawBuyout = safeNumber(listingRow.price)
+		local rawBid = safeNumber(listingRow.bidPrice)
 		local isOwnerRow = readable(listingRow.containsOwnerItem) and listingRow.containsOwnerItem == true
 		local shouldUndercut = (forceMatch ~= true) and (not isOwnerRow)
+		if (not isComm) and (not rawBuyout or rawBuyout <= 0) and rawBid and rawBid > 0 then
+			local normBid = OrderFlow.NormalizeSellPrice(rawBid)
+			local newBid = shouldUndercut and OrderFlow.CalculateItemPriceFromPrice(normBid) or normBid
+			it.selectedListingPrice = normBid
+			it.selectedListingForceMatch = (forceMatch == true)
+			it.selectedListingIsOwn = isOwnerRow
+			it.selectedListingIsBidOnly = true
+			it.bidFromListing = true
+			return OrderFlow.SetSellItemPrice(sl.activeIndex, 0, newBid, true)
+		end
+		local basePrice = rawBuyout
+		if not basePrice or basePrice <= 0 then
+			basePrice = rawBid
+		end
+		if not basePrice or basePrice <= 0 then return false end
+		local normBase = OrderFlow.NormalizeSellPrice(basePrice)
 		local newBuyout = shouldUndercut
-			and OrderFlow.CalculateItemPriceFromPrice(basePrice)
-			or OrderFlow.NormalizeSellPrice(basePrice)
-		local isComm = OrderFlow.IsSellItemCommodity(it)
+			and OrderFlow.CalculateItemPriceFromPrice(normBase)
+			or normBase
 		local newBid = 0
+		local fromListing = false
 		if not isComm then
-			local rowBid = safeNumber(listingRow.bidPrice) or 0
+			local rowBid = rawBid or 0
 			local existingBid = safeNumber(it.bidPrice) or 0
 			if rowBid > 0 and rowBid < newBuyout then
 				newBid = OrderFlow.NormalizeSellPrice(rowBid)
-			elseif rowBid <= 0 and existingBid > 0 and existingBid < newBuyout then
+				fromListing = true
+			elseif rowBid <= 0 and (not it.bidFromListing) and existingBid > 0 and existingBid < newBuyout then
 				newBid = OrderFlow.NormalizeSellPrice(existingBid)
+				fromListing = false
 			else
 				newBid = 0
+				fromListing = false
 			end
 		end
-		return OrderFlow.SetSellItemPrice(sl.activeIndex, newBuyout, newBid)
+		it.selectedListingPrice = normBase
+		it.selectedListingForceMatch = (forceMatch == true)
+		it.selectedListingIsOwn = isOwnerRow
+		it.selectedListingIsBidOnly = false
+		it.bidFromListing = fromListing
+		return OrderFlow.SetSellItemPrice(sl.activeIndex, newBuyout, newBid, true)
 	end
 
 	function OrderFlow.ComputeSellUnitPrice(item)
@@ -13649,7 +13748,21 @@ do
 		sl.scanRetrySerial = (sl.scanRetrySerial or 0) + 1
 		local it = sl.items[index]
 		if it then
-			it.bidPrice = 0
+			if OrderFlow.IsSellItemCommodity(it) or it.status == "done" or it.status == "skipped" then
+				it.bidPrice = 0
+				it.bidFromListing = false
+			end
+			if it.customPrice == nil or not (safeNumber(it.selectedListingPrice) and safeNumber(it.selectedListingPrice) > 0) then
+				it.selectedListingPrice = nil
+				it.selectedListingForceMatch = nil
+				it.selectedListingIsOwn = nil
+				it.selectedListingIsBidOnly = nil
+			else
+				it.selectedListingPrice = OrderFlow.NormalizeSellPrice(it.selectedListingPrice)
+				it.selectedListingForceMatch = (it.selectedListingForceMatch == true)
+				it.selectedListingIsOwn = (it.selectedListingIsOwn == true)
+				it.selectedListingIsBidOnly = (it.selectedListingIsBidOnly == true)
+			end
 			if it.itemID and it.itemID > 0 then
 				it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink)
 			end
@@ -13908,13 +14021,23 @@ do
 				it.itemLevel = (itemLevel > 0) and itemLevel or it.itemLevel
 				it.quality = quality or it.quality
 				it.inBags = inBags
-				it.bidPrice = 0
+				if isCommAdd then
+					it.bidPrice = 0
+					it.bidFromListing = false
+				end
 				if it.status == "done" or it.status == "skipped" then
 					it.totalQty = math.max(addQty, inBags)
 					it.needed = it.totalQty
 					it.soldQty = 0
 					it.remaining = it.totalQty
 					it.status = "pending"
+					it.customPrice = nil
+					it.bidPrice = 0
+					it.bidFromListing = false
+					it.selectedListingPrice = nil
+					it.selectedListingForceMatch = nil
+					it.selectedListingIsOwn = nil
+					it.selectedListingIsBidOnly = nil
 				else
 					local nextTot = math.max(it.totalQty or 1, (it.soldQty or 0) + addQty, inBags)
 					it.totalQty = nextTot
@@ -14359,7 +14482,27 @@ do
 		if not sl then return false, "no_stage" end
 		local cur = sl.items[sl.activeIndex]
 		if cur and cur.channel == "ah" and cur.itemID and cur.itemID > 0 then
-			return dispatchSellScanInternal(cur, sl.activeIndex, reason or "refresh")
+			local clearedOverride = false
+			if sl.pendingPost == nil and reason ~= "retry" then
+				clearedOverride = (cur.customPrice ~= nil or cur.selectedListingPrice ~= nil or cur.bidFromListing == true)
+				cur.customPrice = nil
+				cur.selectedListingPrice = nil
+				cur.selectedListingForceMatch = nil
+				cur.selectedListingIsOwn = nil
+				cur.selectedListingIsBidOnly = nil
+				if cur.bidFromListing then
+					cur.bidPrice = 0
+					cur.bidFromListing = false
+				end
+				if clearedOverride then
+					sl.warningConfirm = nil
+				end
+			end
+			local ok, err = dispatchSellScanInternal(cur, sl.activeIndex, reason or "refresh")
+			if not ok and clearedOverride then
+				notifyOrderFlow()
+			end
+			return ok, err
 		elseif sl.lastItemInfo and sl.lastItemInfo.itemID and sl.lastItemInfo.itemID > 0 then
 			return dispatchSellScanInternal(sl.lastItemInfo, nil, (reason == "retry") and "retry" or "refresh_last")
 		end
@@ -15229,7 +15372,6 @@ do
 		local stayOnItem = false
 		if it then
 			local liveBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
-			it.customPrice = nil
 			it.bidPrice = 0
 			sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (postedQty * (p.unitPrice or 0))
 			if p.beforeBags ~= nil then
@@ -15282,6 +15424,14 @@ do
 					end
 				end
 			end
+			if not stayOnItem then
+				it.customPrice = nil
+				it.selectedListingPrice = nil
+				it.selectedListingForceMatch = nil
+				it.selectedListingIsOwn = nil
+				it.selectedListingIsBidOnly = nil
+				it.bidFromListing = false
+			end
 		end
 
 		if stayOnItem and p.itemIndex and atAH() then
@@ -15290,7 +15440,10 @@ do
 		elseif sl.postAllActive then
 			local nextIdx = selectNextPendingSellInternal((p.itemIndex or 1) + 1, "ah")
 			if nextIdx and atAH() then
-				if sl.items[nextIdx] then sl.items[nextIdx].bidPrice = 0 end
+				if sl.items[nextIdx] then
+					sl.items[nextIdx].bidPrice = 0
+					sl.items[nextIdx].bidFromListing = false
+				end
 				OrderFlow.ScanSellItemMarket(nextIdx, "select")
 			else
 				sl.postAllActive = false

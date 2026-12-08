@@ -7,21 +7,51 @@ local unpack = unpack or table.unpack
 
 local scriptDir = (debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./"
 local addonDir = scriptDir .. "../"
--- CLI: `lua_frame_dump.lua [outDir] [--audit] [--skins] [--cart-ah-only] [--only=a,b]` (flags and outDir in any order).
+-- CLI: `lua_frame_dump.lua [outDir] [--out=dir] [--snapshot=file] [--audit] [--skins] [--cart-ah-only] [--only=a,b]` (flags and outDir in any order).
 -- --skins additionally dumps the Warcraft-skin scenes (Standard dark/light + 5 skins + options/market/recipes + cart/ah-buyer).
-local audit, skinsMode, cartAhOnly, onlyScenes, outDirArg = false, false, false, nil, nil
-for _, a in ipairs(arg or {}) do
-	if a == "--audit" then audit = true
-	elseif a == "--skins" then skinsMode = true
-	elseif a == "--cart-ah-only" then cartAhOnly = true; skinsMode = true
-	elseif a:sub(1, 7) == "--only=" then
-		onlyScenes = onlyScenes or {}
-		skinsMode = true
-		for name in a:sub(8):gmatch("[^,]+") do
-			onlyScenes[name] = true
+-- --snapshot=<path> (or MM_SNAPSHOT_FILE env var) loads a MerchantMaster_Snapshots SnapshotData.lua for real-data Goblin Finance dumps.
+local audit, skinsMode, cartAhOnly, onlyScenes, outDirArg, snapshotPathArg = false, false, false, nil, nil, nil
+do
+	local args = arg or {}
+	local i = 1
+	while i <= #args do
+		local a = args[i]
+		if a == "--audit" then
+			audit = true
+		elseif a == "--skins" then
+			skinsMode = true
+		elseif a == "--cart-ah-only" then
+			cartAhOnly = true
+			skinsMode = true
+		elseif a:sub(1, 7) == "--only=" then
+			onlyScenes = onlyScenes or {}
+			skinsMode = true
+			for name in a:sub(8):gmatch("[^,]+") do
+				onlyScenes[name] = true
+			end
+		elseif a:sub(1, 6) == "--out=" then
+			outDirArg = a:sub(7)
+		elseif a == "--out" and args[i + 1] then
+			i = i + 1
+			outDirArg = args[i]
+		elseif a:sub(1, 11) == "--snapshot=" then
+			snapshotPathArg = a:sub(12)
+		elseif a == "--snapshot" and args[i + 1] then
+			i = i + 1
+			snapshotPathArg = args[i]
+		elseif a:sub(1, 2) ~= "--" and not outDirArg then
+			outDirArg = a
 		end
-	elseif not outDirArg then outDirArg = a end
+		i = i + 1
+	end
 end
+if snapshotPathArg == nil and os and os.getenv then
+	local envSnap = os.getenv("MM_SNAPSHOT_FILE")
+	if type(envSnap) == "string" and envSnap ~= "" then
+		snapshotPathArg = envSnap
+	end
+end
+if snapshotPathArg == "" then snapshotPathArg = nil end
 local outDir = outDirArg or (scriptDir .. "scene_dumps")
 outDir = outDir:gsub("[/\\]+$", "")
 
@@ -876,6 +906,7 @@ local function makeWidget(frameType, name, parent, template)
 
 	-- Line-specific methods
 	function w:SetThickness(t) self._thickness = tonumber(t) or 1 end
+	function w:GetThickness() return self._thickness or 1 end
 	function w:SetStartPoint(pt, relOrX, xOrY, y)
 		if type(relOrX) == "number" then
 			self._lineStart = { point = pt, relTo = self._parent, x = relOrX, y = tonumber(xOrY) or 0 }
@@ -1893,10 +1924,11 @@ if ns.ITEM_NAMES_BY_ID then
 		end
 	end
 end
+local useSeededVelocity = true
 do
 	local origGetDailySold = ns.GetDailySold
 	ns.GetDailySold = function(id)
-		if seededVelocity[id] ~= nil then return seededVelocity[id] end
+		if useSeededVelocity and seededVelocity[id] ~= nil then return seededVelocity[id] end
 		return origGetDailySold and origGetDailySold(id) or nil
 	end
 end
@@ -2396,6 +2428,7 @@ local function dumpScene(sceneName, winFrameOverride, extraMeta)
 									thickness = reg._thickness or 1.5,
 									alpha = rAlpha,
 									color = reg._colorTexture or reg._vertexColor or { 1, 1, 1, 1 },
+									texture = reg._texturePath,
 									clip = emitClipBox(reg),
 									__s1 = strata, __s2 = lvl, __s3 = idx, __s4 = 0, __s5 = layerRank, __s6 = subLvl, __s7 = rIdx,
 								}
@@ -2851,7 +2884,7 @@ do
 	_G.AuctionHouseFrame:Show()
 	_G.C_AuctionHouse.HasFullBrowseResults = function() return false end
 	_G.C_AuctionHouse.RequestMoreBrowseResults = function() end
-	app.refreshAllMarketValues() -- real scan start: toast + status capsule flip to "Scanning AH…"
+	app.refreshAllMarketValues() -- real scan start: toast + status capsule flip to "Scanning AH..."
 
 	local PAGES, MATCHED, SEEN = 14, 312, 1850
 	local nextCatalog, sent = 1, 0
@@ -5554,7 +5587,7 @@ if not cartAhOnly then
 		local titleFs = ahf:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 		titleFs:SetPoint("TOPLEFT", ahf, "TOPLEFT", 28, -24)
 		titleFs:SetJustifyH("LEFT")
-		titleFs:SetText("MerchantMaster Logo A  ·  Auction House & Minimap Chrome")
+		titleFs:SetText("MerchantMaster Logo A  |  Auction House & Minimap Chrome")
 		titleFs:SetTextColor(0.97, 0.84, 0.49, 1)
 
 		local ahLbl = ahf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -5710,7 +5743,7 @@ if not cartAhOnly then
 			seedShoppingScene()
 			local db = _G.MerchantMasterDB
 			-- Rich V6 showcase order list:
-			-- 1. Fire Protection Potion -> active SUB-CRAFT (Fire Oil: CRAFT · ALCH white+cyan+swap + nested mats) + direct AH + Vendor
+			-- 1. Fire Protection Potion -> active SUB-CRAFT (Fire Oil: CRAFT | ALCH white+cyan+swap + nested mats) + direct AH + Vendor
 			-- 2. Free Action Potion -> purple CRAFTABLE (Blackmouth Oil 6370 overridden to "buy": toggleable BUY AH + swap icon!) + AH + Vendor
 			-- 3. Greater Frost Protection Potion -> long 31-char Main Order title verifying zero premature truncation
 			-- 4-5. Frost Protection Potion + Elixir of the Mongoose
@@ -6369,6 +6402,1056 @@ if not cartAhOnly then
 		_G.GetItemInfo = saved.GetItemInfo
 		if _G.C_Item then _G.C_Item.GetItemInfo = saved.C_Item_GetItemInfo end
 	end
+	end
+
+	-- Goblin Finance full-window dark institutional preview scenes
+	-- (`--only=goblin-finance-view1,goblin-finance-view2,goblin-finance-deepdive,goblin-finance-top20`):
+	-- Supports `--snapshot=<path>` (or `MM_SNAPSHOT_FILE`) for live SnapshotData ingestion,
+	-- and rich 35-flagship offline CI seeding when omitted.
+	local runGoblinFinanceScenes = (not onlyScenes and not cartAhOnly)
+		or (onlyScenes and (onlyScenes["goblin-finance-view1"] or onlyScenes["goblin-finance-view2"] or onlyScenes["goblin-finance-deepdive"] or onlyScenes["goblin-finance-top20"] or onlyScenes["goblin-finance-view1-wide"] or onlyScenes["goblin-finance-deepdive-wide"]))
+	if runGoblinFinanceScenes then
+	do
+		local gfDb = _G.MerchantMasterDB or {}
+		local gfEcon = "Normal-Horde"
+		local priorState = {
+			gfView = gfDb.goblinFinanceView,
+			vpW = VIEWPORT_W,
+			vpH = VIEWPORT_H,
+			winW = dumpWindowWidth,
+			winH = dumpWindowHeight,
+			simTime = simTime,
+			osTime = os.time,
+			gTime = _G.time,
+			getServerTime = _G.GetServerTime,
+			getCurrentRegion = _G.GetCurrentRegion,
+			osDate = os.date,
+			gDate = _G.date,
+			economy = gfDb.economy,
+			bgMode = gfDb.backgroundPriceMode,
+			priceSource = gfDb.priceSource,
+			ahDaily = gfDb.ahDaily,
+			ahSnapshots = gfDb.ahSnapshots,
+			liveEcon = gfDb.ahPrices and gfDb.ahPrices[gfEcon],
+			snapRaw = ns.snapshotRaw,
+			snapParsed = ns.snapshotParsed,
+			snapHeat = ns.snapshotHeatmapCache,
+			snapSys = ns.snapshotSystem,
+			snapLoadedAt = ns._snapshotLoadedAt,
+			snapLoadedByEcon = ns._snapshotLoadedAtByEcon,
+			snapCleared = ns.snapshotCleared,
+			useSeededVelocity = useSeededVelocity,
+			currentEconFn = ns.CurrentEconomyInfo,
+			ledgerDB = _G.MerchantMasterLedgerDB,
+			storeDB = ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.db,
+			chars = gfDb.chars,
+			stockPortfolio = gfDb.stockPortfolio,
+			invVersion = ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.version,
+			stockMutRev = ns.StockPortfolioModel and ns.StockPortfolioModel._mutationRev,
+			cItemGetItemInfoInstant = _G.C_Item and _G.C_Item.GetItemInfoInstant,
+			gGetItemInfoInstant = _G.GetItemInfoInstant,
+		}
+		local priorPricing = {}
+		if ns.Pricing then
+			priorPricing.GetItemSnapshotLatest = ns.Pricing.GetItemSnapshotLatest
+			priorPricing.GetItemSnapshotHist24 = ns.Pricing.GetItemSnapshotHist24
+			priorPricing.GetItemSnapshotHist7d = ns.Pricing.GetItemSnapshotHist7d
+			priorPricing.GetItemSnapshotDepth = ns.Pricing.GetItemSnapshotDepth
+			priorPricing.GetItemSnapshotVelocity = ns.Pricing.GetItemSnapshotVelocity
+			priorPricing.GetSnapshotMeta = ns.Pricing.GetSnapshotMeta
+			priorPricing.HasSnapshotHist24 = ns.Pricing.HasSnapshotHist24
+			priorPricing.HasSnapshotHist7d = ns.Pricing.HasSnapshotHist7d
+		end
+
+		local function pinGFClock(ts)
+			simTime = ts
+			local rawOsTime = priorState.osTime
+			local rawOsDate = priorState.osDate
+			os.time = function(t)
+				if t ~= nil then return rawOsTime(t) end
+				return simTime
+			end
+			_G.time = function(t)
+				if t ~= nil then return rawOsTime(t) end
+				return simTime
+			end
+			_G.GetServerTime = function() return simTime end
+			_G.GetCurrentRegion = function() return 3 end
+			local function pinnedDate(fmt, t)
+				if t == nil then return rawOsDate(fmt or "%c", simTime) end
+				return rawOsDate(fmt, t)
+			end
+			os.date = pinnedDate
+			_G.date = pinnedDate
+		end
+
+		-- Force active economy to Normal-Horde cleanly during Goblin Finance dumps
+		gfDb.economy = gfEcon
+		gfDb.backgroundPriceMode = "local"
+		gfDb.priceSource = "auto"
+		if ns.InvalidateEconomyDetectCache then ns.InvalidateEconomyDetectCache() end
+		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		local curEconInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
+		if not curEconInfo or curEconInfo.effectiveKey ~= gfEcon then
+			local origEconInfo = priorState.currentEconFn
+			ns.CurrentEconomyInfo = function()
+				local base = origEconInfo and origEconInfo() or {}
+				return {
+					_rawSelKey = gfEcon,
+					selectedKey = gfEcon,
+					effectiveKey = gfEcon,
+					regionKey = base.regionKey or "Forever-EU",
+					isHC = false,
+					isActive = true,
+					isRegionOnly = false,
+					label = gfEcon,
+					buttonLabel = gfEcon,
+					index = base.index or 1,
+				}
+			end
+		end
+
+		local snapshotLoaded = false
+		local gfFlagshipSeed = nil
+
+		if snapshotPathArg then
+			local snapChunk, loadErr = loadfile(snapshotPathArg)
+			if snapChunk then
+				ns.snapshotRaw = {}
+				ns.snapshotParsed = {}
+				ns.snapshotHeatmapCache = {}
+				ns.snapshotSystem = nil
+				ns._snapshotLoadedAt = nil
+				ns._snapshotLoadedAtByEcon = {}
+				ns.snapshotCleared = false
+				if ns.RealmMarketModel and ns.RealmMarketModel.InvalidateCache then
+					ns.RealmMarketModel.InvalidateCache()
+				end
+				local snapNs = {
+					LoadSnapshots = function(tag, econ, data, apiVersion)
+						if _G.MERCHANTMASTER_LOAD_SNAPSHOTS then
+							_G.MERCHANTMASTER_LOAD_SNAPSHOTS(tag, econ, data, apiVersion)
+						end
+					end,
+				}
+				local okExec, execErr = pcall(snapChunk, "MerchantMaster_Snapshots", snapNs)
+				if okExec then
+					drainTimers(200)
+					local meta = ns.Pricing and ns.Pricing.GetSnapshotMeta and ns.Pricing.GetSnapshotMeta(gfEcon)
+					local snapTs = meta and tonumber(meta.updatedAt)
+					if (not snapTs or snapTs <= 0) and ns.snapshotSystem and tonumber(ns.snapshotSystem.exportedAt) then
+						snapTs = tonumber(ns.snapshotSystem.exportedAt)
+					end
+					if not snapTs or snapTs <= 0 then
+						snapTs = 1796572800
+					end
+					pinGFClock(snapTs)
+					ns._snapshotLoadedAt = snapTs
+					ns._snapshotLoadedAtByEcon = ns._snapshotLoadedAtByEcon or {}
+					ns._snapshotLoadedAtByEcon[gfEcon] = snapTs
+					gfDb.ahPrices = gfDb.ahPrices or {}
+					gfDb.ahPrices[gfEcon] = {}
+					gfDb.ahDaily = {}
+					gfDb.ahSnapshots = {}
+					useSeededVelocity = false
+					snapshotLoaded = true
+					print(string.format(
+						"[lua_frame_dump] snapshot loaded: econ=%s items=%d hist24=%d hist7d=%d depth=%d updatedAt=%d",
+						gfEcon,
+						(meta and tonumber(meta.itemCount)) or 0,
+						(meta and tonumber(meta.hist24Count)) or 0,
+						(meta and tonumber(meta.hist7dCount)) or 0,
+						(meta and tonumber(meta.depthCount)) or 0,
+						snapTs
+					))
+				else
+					io.stderr:write("[lua_frame_dump] warn: snapshot execution failed (" .. tostring(execErr) .. "); using offline CI seed\n")
+					ns.snapshotRaw = priorState.snapRaw
+					ns.snapshotParsed = priorState.snapParsed
+					ns.snapshotHeatmapCache = priorState.snapHeat
+					ns.snapshotSystem = priorState.snapSys
+					ns._snapshotLoadedAt = priorState.snapLoadedAt
+					ns._snapshotLoadedAtByEcon = priorState.snapLoadedByEcon
+					ns.snapshotCleared = priorState.snapCleared
+				end
+			else
+				io.stderr:write("[lua_frame_dump] warn: snapshot file not loadable (" .. tostring(loadErr) .. "); using offline CI seed\n")
+			end
+		end
+
+		if not snapshotLoaded then
+			-- Offline CI seed: pin Dec 6 2026 clock and populate all 35 flagships (including #7961 Phantom Blade)
+			-- at realistic WoW: Forever 1.60.1 prices across a cleanly wiped ahPrices/snapshot state.
+			local gfNow = 1796572800
+			pinGFClock(gfNow)
+			useSeededVelocity = false
+			ns.snapshotRaw = {}
+			ns.snapshotParsed = {}
+			ns.snapshotHeatmapCache = {}
+			ns.snapshotSystem = nil
+			ns._snapshotLoadedAt = gfNow
+			ns._snapshotLoadedAtByEcon = { [gfEcon] = gfNow }
+			ns.snapshotCleared = false
+			if ns.RealmMarketModel and ns.RealmMarketModel.InvalidateCache then
+				ns.RealmMarketModel.InvalidateCache()
+			end
+
+			gfFlagshipSeed = {
+				-- 1. Herbs (5) - WoW: Forever 1.60.1 Normal-Horde ranges
+				[13468] = { price = 127900,  qty = 240,   spd = 710.0,   sec = 1, bias =  0.032, phase = 0.2, dip = -0.025 }, -- LOTUS Black Lotus (~12.79g)
+				[13463] = { price = 4100,    qty = 4800,  spd = 11200.0, sec = 1, bias =  0.014, phase = 0.7 },               -- DRMF Dreamfoil (~0.41g)
+				[8846]  = { price = 3950,    qty = 2600,  spd = 5900.0,  sec = 1, bias =  0.021, phase = 1.1 },               -- GROM Gromsblood (~0.40g)
+				[13466] = { price = 2150,    qty = 1850,  spd = 7000.0,  sec = 1, bias =  0.018, phase = 1.6 },               -- PLAG Plaguebloom (~0.22g)
+				[13465] = { price = 2070,    qty = 3900,  spd = 11500.0, sec = 1, bias = -0.004, phase = 2.0 },               -- MSLV Mountain Silversage (~0.21g)
+				-- 2. Consumables (5)
+				[13510] = { price = 290000,  qty = 42,    spd = 78.0,    sec = 2, bias =  0.038, phase = 0.3, dip = -0.036 }, -- TITAN Flask of the Titans (~29.00g)
+				[13512] = { price = 289000,  qty = 96,    spd = 160.0,   sec = 2, bias =  0.029, phase = 0.8 },               -- SUPRM Flask of Supreme Power (~28.90g)
+				[13444] = { price = 16900,   qty = 1080,  spd = 1620.0,  sec = 2, bias =  0.022, phase = 1.3 },               -- MANA Major Mana Potion (~1.69g)
+				[13452] = { price = 8450,    qty = 2100,  spd = 1480.0,  sec = 2, bias =  0.016, phase = 1.8 },               -- MONG Elixir of the Mongoose (~0.85g)
+				[12217] = { price = 2250,    qty = 1670,  spd = 1580.0,  sec = 2, bias =  0.008, phase = 2.4 },               -- FOOD Dragonbreath Chili (~0.23g)
+				-- 3. Ores (4)
+				[12360] = { price = 375900,  qty = 232,   spd = 550.0,   sec = 3, bias =  0.019, phase = 0.5 },               -- ARCN Arcanite Bar (~37.59g)
+				[12363] = { price = 154500,  qty = 405,   spd = 550.0,   sec = 3, bias =  0.024, phase = 1.0 },               -- ACRY Arcane Crystal (~15.45g)
+				[10620] = { price = 1850,    qty = 3500,  spd = 13500.0, sec = 3, bias = -0.009, phase = 1.7 },               -- THOR Thorium Ore (~0.19g)
+				[11371] = { price = 32100,   qty = 920,   spd = 710.0,   sec = 3, bias =  0.011, phase = 2.2 },               -- DIBR Dark Iron Bar (~3.21g)
+				-- 4. Skins (4)
+				[15409] = { price = 385000,  qty = 490,   spd = 475.0,   sec = 4, bias =  0.012, phase = 0.4 },               -- SALT Refined Deeprock Salt (~38.50g)
+				[15407] = { price = 209500,  qty = 530,   spd = 390.0,   sec = 4, bias = -0.014, phase = 1.2 },               -- HIDE Cured Rugged Hide (~20.95g)
+				[8170]  = { price = 1500,    qty = 17200, spd = 20800.0, sec = 4, bias = -0.008, phase = 1.9 },               -- RUGL Rugged Leather (~0.15g)
+				[15417] = { price = 5900,    qty = 2630,  spd = 2600.0,  sec = 4, bias =  0.006, phase = 2.6 },               -- DEVL Devilsaur Leather (~0.59g)
+				-- 5. Cloth (4)
+				[14342] = { price = 640000,  qty = 236,   spd = 260.0,   sec = 5, bias =  0.007, phase = 0.6 },               -- MOON Mooncloth (~64.00g)
+				[14155] = { price = 750000,  qty = 42,    spd = 38.0,    sec = 5, bias =  0.015, phase = 1.4 },               -- MBAG Mooncloth Bag (~75.00g)
+				[14047] = { price = 490,     qty = 16900, spd = 44500.0, sec = 5, bias = -0.012, phase = 2.1 },               -- RUNE Runecloth (~0.049g)
+				[14256] = { price = 13100,   qty = 830,   spd = 1890.0,  sec = 5, bias =  0.005, phase = 2.8 },               -- FELC Felcloth (~1.31g)
+				-- 6. Equipment (5: #7961 Phantom Blade)
+				[7961]  = { price = 89000,   qty = 14,    spd = 25.5,    sec = 6, bias =  0.022, phase = 0.3 },               -- WEAP Phantom Blade (~8.90g)
+				[18510] = { price = 1880000, qty = 21,    spd = 14.0,    sec = 6, bias =  0.015, phase = 1.1 },               -- CARM Hide of the Wild (~188.00g)
+				[15062] = { price = 403500,  qty = 63,    spd = 58.0,    sec = 6, bias = -0.007, phase = 1.8 },               -- LARM Devilsaur Leggings (~40.35g)
+				[15052] = { price = 850000,  qty = 14,    spd = 4.5,     sec = 6, bias = -0.013, phase = 2.5 },               -- MARM Black Dragonscale (~85.00g)
+				[12640] = { price = 5770000, qty = 14,    spd = 8.0,     sec = 6, bias =  0.028, phase = 3.1 },               -- PARM Lionheart Helm (~577.00g)
+				-- 7. Enchanting (4)
+				[16203] = { price = 37800,   qty = 1210,  spd = 1935.0,  sec = 7, bias =  0.024, phase = 0.5 },               -- GEE Greater Eternal Essence (~3.78g)
+				[20725] = { price = 620000,  qty = 85,    spd = 96.0,    sec = 7, bias =  0.019, phase = 1.3 },               -- NEXU Nexus Crystal (~62.00g)
+				[14344] = { price = 28000,   qty = 785,   spd = 1380.0,  sec = 7, bias =  0.013, phase = 2.0 },               -- LBRD Large Brilliant Shard (~2.80g)
+				[12811] = { price = 65000,   qty = 585,   spd = 348.0,   sec = 7, bias =  0.031, phase = 2.7 },               -- RORB Righteous Orb (~6.50g)
+				-- 8. Elementals (4)
+				[7080]  = { price = 58500,   qty = 420,   spd = 1210.0,  sec = 8, bias = -0.018, phase = 0.4 },               -- EWAT Essence of Water (~5.85g)
+				[12803] = { price = 38500,   qty = 960,   spd = 1360.0,  sec = 8, bias = -0.011, phase = 1.2 },               -- LIVE Living Essence (~3.85g)
+				[7067]  = { price = 3100,    qty = 960,   spd = 2780.0,  sec = 8, bias = -0.034, phase = 1.9 },               -- EEAR Elemental Earth (~0.31g)
+				[7078]  = { price = 6800,    qty = 344,   spd = 840.0,   sec = 8, bias = -0.022, phase = 2.6 },               -- EFIR Essence of Fire (~0.68g)
+			}
+
+			local secLoads = {
+				[1] = {  0.75, 0.15, 0.05, -0.15 },
+				[2] = {  0.85, 0.05, 0.10, -0.10 },
+				[3] = {  0.15, 0.80, 0.10,  0.05 },
+				[4] = {  0.10, 0.70,-0.15,  0.10 },
+				[5] = {  0.05, 0.20, 0.65,  0.10 },
+				[6] = {  0.25, 0.60, 0.25, -0.05 },
+				[7] = {  0.15, 0.05, 0.85, -0.10 },
+				[8] = { -0.35, 0.05,-0.10,  0.85 },
+			}
+			local function factorWaveDaily(k, sec, phase)
+				local f1 = 0.036 * math.sin(k * 0.42 + 0.3) + 0.018 * math.cos(k * 0.85)
+				local f2 = 0.031 * math.cos(k * 0.37 - 0.5) + 0.016 * math.sin(k * 0.78 + 1.1)
+				local f3 = 0.028 * math.sin(k * 0.51 + 1.9) - 0.015 * math.cos(k * 0.93)
+				local f4 = -0.032 * math.sin(k * 0.42 + 0.3) + 0.022 * math.cos(k * 0.63 + 0.8)
+				local ld = secLoads[sec] or secLoads[1]
+				local idio = 0.014 * math.sin(k * 0.67 + phase) + 0.008 * math.cos(k * 1.13 + phase * 1.7)
+				return ld[1] * f1 + ld[2] * f2 + ld[3] * f3 + ld[4] * f4 + idio
+			end
+			local function factorWaveHourly(h, sec, phase)
+				local f1 = 0.022 * math.sin(h * 0.34 + 0.4) + 0.010 * math.cos(h * 0.71)
+				local f2 = 0.019 * math.cos(h * 0.29 - 0.6) + 0.009 * math.sin(h * 0.66 + 1.0)
+				local f3 = 0.018 * math.sin(h * 0.41 + 1.7) - 0.009 * math.cos(h * 0.79)
+				local f4 = -0.020 * math.sin(h * 0.34 + 0.4) + 0.014 * math.cos(h * 0.53 + 0.9)
+				local ld = secLoads[sec] or secLoads[1]
+				local idio = 0.009 * math.sin(h * 0.58 + phase) + 0.005 * math.cos(h * 1.07 + phase * 1.3)
+				return ld[1] * f1 + ld[2] * f2 + ld[3] * f3 + ld[4] * f4 + idio
+			end
+
+			local curDay = math.floor(gfNow / 86400)
+			local curHour = math.floor(gfNow / 3600)
+			local startDay7 = curDay - 7
+			local startHour24 = curHour - 23
+			local depthSteps = { 1.000, 1.014, 1.028, 1.046, 1.072, 1.105, 1.148, 1.210 }
+			local depthWeights = { 0.07, 0.11, 0.15, 0.19, 0.18, 0.14, 0.10, 0.06 }
+
+			local mockLatest, mockHist24, mockHist7d, mockDepth, mockVel = {}, {}, {}, {}, {}
+			local gfDailyEcon = {}
+			gfDb.ahPrices = gfDb.ahPrices or {}
+			local gfLiveBank = {}
+			gfDb.ahPrices[gfEcon] = gfLiveBank
+			gfDb.ahSnapshots = {}
+
+			for id, rec in pairs(gfFlagshipSeed) do
+				-- Build 21 daily OHLCV buckets (curDay - 20 .. curDay) and 8-day hist7d
+				local wEndD = factorWaveDaily(20, rec.sec, rec.phase)
+				local dipEnd = rec.dip or 0
+				local dailyBuckets = {}
+				local h7Prices = {}
+				local sum7, cnt7, sumAll, cntAll = 0, 0, 0, 0
+				local prevClose = nil
+				for k = 0, 20 do
+					local d = curDay - 20 + k
+					local rel = (factorWaveDaily(k, rec.sec, rec.phase) - wEndD) + rec.bias * (k - 20) * 0.12
+					if k == 20 and dipEnd ~= 0 then
+						rel = 0
+					elseif dipEnd ~= 0 then
+						rel = rel - dipEnd
+					end
+					local mult = math.max(0.55, math.min(1.65, 1.0 + rel))
+					local closeP = (k == 20) and rec.price or math.max(1, math.floor(rec.price * mult + 0.5))
+					local openP = prevClose or closeP
+					local wick = math.max(1, math.floor(closeP * (0.012 + 0.008 * math.abs(math.sin(k * 1.3 + rec.phase))) + 0.5))
+					local loP = math.max(1, math.min(openP, closeP) - wick)
+					local hiP = math.max(openP, closeP) + wick
+					local qD = math.max(1, math.floor(rec.qty * (0.85 + 0.30 * (0.5 + 0.5 * math.sin(k * 0.7 + rec.phase))) + 0.5))
+					dailyBuckets[#dailyBuckets + 1] = {
+						d = d,
+						openP = openP,
+						minP = loP,
+						maxP = hiP,
+						lastP = closeP,
+						obsP = closeP,
+						lastQ = qD,
+						maxQ = math.max(qD, math.floor(qD * 1.25 + 0.5)),
+						at = math.min(gfNow, d * 86400 + 43200),
+						scanUnits = math.max(1, math.floor(rec.spd + 0.5)),
+						scanSeconds = 86400,
+						scanPairs = 24,
+					}
+					sumAll = sumAll + closeP
+					cntAll = cntAll + 1
+					if d >= startDay7 then
+						h7Prices[d] = closeP
+						sum7 = sum7 + closeP
+						cnt7 = cnt7 + 1
+					end
+					prevClose = closeP
+				end
+				gfDailyEcon[id] = dailyBuckets
+
+				-- Build 24 hourly prices (curHour - 23 .. curHour)
+				local wEndH = factorWaveHourly(23, rec.sec, rec.phase)
+				local h24Prices = {}
+				for h = 0, 23 do
+					local eh = startHour24 + h
+					local relH = (factorWaveHourly(h, rec.sec, rec.phase) - wEndH) + rec.bias * (h - 23) * 0.025
+					if dipEnd ~= 0 and h < 22 then
+						relH = relH - dipEnd * ((22 - h) / 22.0)
+					end
+					local multH = math.max(0.65, math.min(1.45, 1.0 + relH))
+					h24Prices[eh] = (h == 23) and rec.price or math.max(1, math.floor(rec.price * multH + 0.5))
+				end
+
+				local mkt7d = (cnt7 > 0) and math.max(1, math.floor(sum7 / cnt7 + 0.5)) or rec.price
+				local hist30d = (cntAll > 0) and math.max(1, math.floor(sumAll / cntAll + 0.5)) or mkt7d
+
+				-- Build 8 ascending Ask depth tiers (straddling 7D market avg when dipEnd < 0)
+				local tiers = {}
+				local prevTierPx = 0
+				for ti = 1, #depthSteps do
+					local tPx = math.max(prevTierPx + 1, math.floor(rec.price * depthSteps[ti] + 0.5))
+					local tQty = math.max(1, math.floor(rec.qty * depthWeights[ti] + 0.5))
+					tiers[ti] = { price = tPx, qty = tQty }
+					prevTierPx = tPx
+				end
+
+				mockLatest[id] = {
+					minBuyout = rec.price,
+					marketValue = mkt7d,
+					historical = hist30d,
+					qty = rec.qty,
+					numAuctions = math.max(1, math.min(rec.qty, math.floor(rec.qty * 0.35 + 1))),
+					updatedAt = gfNow,
+					source = "snapshot",
+				}
+				mockHist24[id] = { startHour = startHour24, prices = h24Prices, updatedAt = gfNow }
+				mockHist7d[id] = { startDay = startDay7, prices = h7Prices, updatedAt = gfNow }
+				mockDepth[id] = tiers
+				mockVel[id] = {
+					estDailySold = rec.spd,
+					obsHours = 168,
+					confidence = 86,
+					raw7d = math.max(1, math.floor(rec.spd * 7 + 0.5)),
+					updatedAt = gfNow,
+					source = "snapshot",
+				}
+
+				gfLiveBank[id] = {
+					price = rec.price,
+					qty = rec.qty,
+					marketValue = mkt7d,
+					historical = hist30d,
+					absent = false,
+					at = gfNow - 300,
+				}
+			end
+			gfLiveBank._scannedAt = gfNow - 300
+
+			local gfItemCount = 0
+			for k in pairs(gfLiveBank) do
+				if type(k) == "number" then gfItemCount = gfItemCount + 1 end
+			end
+			local dailyCopy = {}
+			if type(priorState.ahDaily) == "table" then
+				for ek, v in pairs(priorState.ahDaily) do dailyCopy[ek] = v end
+			end
+			dailyCopy[gfEcon] = gfDailyEcon
+			gfDb.ahDaily = dailyCopy
+
+			if ns.Pricing then
+				ns.Pricing.GetItemSnapshotLatest = function(itemID, econOverride, field)
+					local id = tonumber(itemID)
+					local rec = id and mockLatest[id]
+					if rec then
+						if field == "minBuyout" then return rec.minBuyout, rec end
+						return rec, rec.minBuyout
+					end
+					if priorPricing.GetItemSnapshotLatest then
+						return priorPricing.GetItemSnapshotLatest(itemID, econOverride, field)
+					end
+					return nil, nil
+				end
+				ns.Pricing.GetItemSnapshotHist24 = function(itemID, econOverride)
+					local id = tonumber(itemID)
+					if id and mockHist24[id] then return mockHist24[id] end
+					if priorPricing.GetItemSnapshotHist24 then
+						return priorPricing.GetItemSnapshotHist24(itemID, econOverride)
+					end
+					return nil
+				end
+				ns.Pricing.GetItemSnapshotHist7d = function(itemID, econOverride)
+					local id = tonumber(itemID)
+					if id and mockHist7d[id] then return mockHist7d[id] end
+					if priorPricing.GetItemSnapshotHist7d then
+						return priorPricing.GetItemSnapshotHist7d(itemID, econOverride)
+					end
+					return nil
+				end
+				ns.Pricing.GetItemSnapshotDepth = function(itemID, econOverride)
+					local id = tonumber(itemID)
+					local src = id and mockDepth[id]
+					if src then
+						local out = {}
+						for ti = 1, #src do
+							out[ti] = { price = src[ti].price, qty = src[ti].qty }
+						end
+						return out
+					end
+					if priorPricing.GetItemSnapshotDepth then
+						return priorPricing.GetItemSnapshotDepth(itemID, econOverride)
+					end
+					return nil
+				end
+				ns.Pricing.GetItemSnapshotVelocity = function(itemID, econOverride)
+					local id = tonumber(itemID)
+					local src = id and mockVel[id]
+					if src then
+						return {
+							estDailySold = src.estDailySold,
+							obsHours = src.obsHours,
+							confidence = src.confidence,
+							raw7d = src.raw7d,
+							updatedAt = src.updatedAt,
+							source = src.source,
+						}
+					end
+					if priorPricing.GetItemSnapshotVelocity then
+						return priorPricing.GetItemSnapshotVelocity(itemID, econOverride)
+					end
+					return nil
+				end
+				ns.Pricing.GetSnapshotMeta = function(econOverride)
+					return {
+						updatedAt = gfNow,
+						source = "snapshot",
+						windowDays = 30,
+						itemCount = gfItemCount,
+						heatmapCount = 35,
+						hist24Count = 35,
+						hist7dCount = 35,
+						depthCount = 35,
+						velocityCount = 35,
+						velocityObsHours = 168,
+					}
+				end
+				ns.Pricing.HasSnapshotHist24 = function() return true end
+				ns.Pricing.HasSnapshotHist7d = function() return true end
+			end
+		end
+
+		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		if ns.RealmMarketModel and ns.RealmMarketModel.InvalidateCache then
+			ns.RealmMarketModel.InvalidateCache()
+		end
+		if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then
+			ns.GoblinFinanceModel.Invalidate()
+		end
+		if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+			ns.GoblinFinanceTop20.Invalidate()
+		end
+
+		local gfTabReady = false
+		local function dumpGoblinFinanceScene(sceneName, modeKind, targetSym, customWinW, customWinH)
+			if onlyScenes and not onlyScenes[sceneName] then return end
+			local targetWinW = customWinW or 1560
+			local targetWinH = customWinH or 900
+			if not gfTabReady then
+				VIEWPORT_W, VIEWPORT_H = math.max(1600, targetWinW + 40), math.max(960, targetWinH + 60)
+				dumpWindowWidth, dumpWindowHeight = targetWinW, targetWinH
+				_G.UIParent:SetSize(VIEWPORT_W, VIEWPORT_H)
+				local savedWin = _G.MerchantMasterDB and _G.MerchantMasterDB.window
+				if savedWin then
+					savedWin.width, savedWin.height = dumpWindowWidth, dumpWindowHeight
+				end
+				if app.ui and app.ui.winChrome and app.ui.winChrome.window then
+					app.ui.winChrome.window:SetMinimumWidth(1320)
+					app.ui.winChrome.window:ApplyFull()
+				end
+				applySkin("standard")
+				setThemeMode("dark")
+				switchTab("goblin_finance")
+				if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+				drainTimers(500)
+				flushPendingLayout()
+				solveLayout(true)
+				gfTabReady = true
+			elseif dumpWindowWidth ~= targetWinW or dumpWindowHeight ~= targetWinH then
+				VIEWPORT_W, VIEWPORT_H = math.max(1600, targetWinW + 40), math.max(960, targetWinH + 60)
+				dumpWindowWidth, dumpWindowHeight = targetWinW, targetWinH
+				_G.UIParent:SetSize(VIEWPORT_W, VIEWPORT_H)
+				local savedWin = _G.MerchantMasterDB and _G.MerchantMasterDB.window
+				if savedWin then
+					savedWin.width, savedWin.height = dumpWindowWidth, dumpWindowHeight
+				end
+				if app.ui and app.ui.winChrome and app.ui.winChrome.window then
+					app.ui.winChrome.window:ApplyFull()
+				end
+				if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+				drainTimers(200)
+				flushPendingLayout()
+				solveLayout(true)
+			end
+
+			local gfView = app.ensureGoblinFinanceView and app.ensureGoblinFinanceView()
+			assert(gfView ~= nil, "app.ensureGoblinFinanceView() returned nil for " .. sceneName)
+			local cw = (app.ui.goblinFinanceContainer and app.ui.goblinFinanceContainer:GetWidth()) or 1320
+			local ch = (app.ui.goblinFinanceContainer and app.ui.goblinFinanceContainer:GetHeight()) or 812
+			if cw < 320 then cw = 1320 end
+			if ch < 240 then ch = 812 end
+
+			if modeKind == "view1" then
+				gfView:SetView("view1")
+				if targetSym and gfView._views and gfView._views.view1 then
+					gfView._views.view1:SetData(targetSym, nil)
+				end
+			elseif modeKind == "view2" then
+				gfView:SetView("view2")
+			elseif modeKind == "deepdive" then
+				gfView:SetView("view1")
+				gfView:OpenDeepDive(targetSym or "TITAN", "view1")
+			elseif modeKind == "top20" then
+				local function gfGetItemInfoInstant(idOrLink)
+					local id = tonumber(idOrLink) or tonumber(tostring(idOrLink or ""):match("item:(%d+)"))
+					if not id then return nil end
+					local cls = (ns.ITEM_CLASS and ns.ITEM_CLASS[id])
+						or (ns.DE_ITEM_META and ns.DE_ITEM_META[id] and ns.DE_ITEM_META[id].c)
+					local sub = (ns.DE_ITEM_META and ns.DE_ITEM_META[id] and ns.DE_ITEM_META[id].sc) or nil
+					if cls ~= nil then
+						local icon = (ns.ItemIcon and ns.ItemIcon(id)) or 134400
+						return id, "", "", "", icon, cls, sub
+					end
+					if priorState.cItemGetItemInfoInstant then
+						return priorState.cItemGetItemInfoInstant(idOrLink)
+					elseif priorState.gGetItemInfoInstant then
+						return priorState.gGetItemInfoInstant(idOrLink)
+					end
+					return nil
+				end
+				if _G.C_Item then _G.C_Item.GetItemInfoInstant = gfGetItemInfoInstant end
+				_G.GetItemInfoInstant = gfGetItemInfoInstant
+
+				local bankerKey = "Normal-Horde-Forever-Banker"
+				_G.MerchantMasterLedgerDB = {
+					schema = 1,
+					subSchema = 2,
+					inventory = {
+						[bankerKey] = {
+							econ = gfEcon,
+							faction = "Horde",
+							updatedAt = simTime,
+							bankAt = simTime,
+							mailAt = simTime,
+							bags = {
+								[13468] = 8,
+								[13465] = 60,
+								[13452] = 25,
+								[13512] = 3,
+								[8838]  = 40,
+								[16203] = 18,
+								[14344] = 16,
+								[13446] = 30,
+								[7078]  = 12,
+								[13463] = 80,
+								[8846]  = 40,
+								[13466] = 45,
+								[13444] = 20,
+								[12811] = 6,
+								[15417] = 20,
+								[14256] = 15,
+								[15062] = 1, -- bound trap in bags (must be subtracted by boundBags)
+							},
+							bank = {
+								[13468] = 6,
+								[13465] = 80,
+								[13510] = 4,
+								[13512] = 5,
+								[12363] = 10,
+								[8838]  = 60,
+								[16203] = 24,
+								[14047] = 160,
+								[12360] = 6,
+								[7078]  = 18,
+								[13463] = 120,
+								[8846]  = 40,
+								[13444] = 30,
+								[15409] = 6,
+								[14342] = 4,
+								[12811] = 8,
+								[20725] = 3,
+								[11371] = 24,
+								[15417] = 20,
+								[14256] = 15,
+							},
+							mail = {
+								[12363] = 4,
+								[13446] = 20,
+								[14047] = 40,
+								[13466] = 35,
+								[11371] = 16,
+							},
+							boundBags = {
+								[15062] = 1, -- Devilsaur Leggings bound in bags -> sellable = 0
+							},
+							boundBank = {},
+							gear = {
+								[12640] = 1, -- Lionheart Helm equipped -> sellable = 0
+							},
+						},
+					},
+					lots = {
+						[bankerKey] = {
+							[13452] = { { qty = 15, unit = 8450, at = simTime - 1800 } },
+							[13510] = { { qty = 2, unit = 290000, at = simTime - 1800 } },
+							[14344] = { { qty = 10, unit = 28000, at = simTime - 1800 } },
+							[12360] = { { qty = 4, unit = 375900, at = simTime - 1800 } },
+							[15409] = { { qty = 2, unit = 385000, at = simTime - 1800 } },
+							[14342] = { { qty = 2, unit = 640000, at = simTime - 1800 } },
+						},
+					},
+					basis = {
+						[gfEcon] = {
+							[13452] = { qty = 40, avg = 6200 },
+							[12363] = { qty = 14, avg = 128000 },
+							[16203] = { qty = 42, avg = 31000 },
+							[13463] = { qty = 200, avg = 3400 },
+							[12811] = { qty = 14, avg = 54000 },
+						},
+					},
+				}
+				if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
+					ns.Analytics.Store.Init()
+				end
+				gfDb.chars = {}
+				gfDb.stockPortfolio = {
+					[gfEcon] = {
+						tracked = {
+							[13468] = { enabled = true, addedAt = simTime - 259200, manualGAK = 105000 },
+							[13510] = { enabled = true, addedAt = simTime - 259200, manualGAK = 240000 },
+							[13512] = { enabled = true, addedAt = simTime - 259200, manualGAK = 235000 },
+							[12360] = { enabled = true, addedAt = simTime - 259200, manualGAK = 320000 },
+							[13444] = { enabled = true, addedAt = simTime - 259200, manualGAK = 13500 },
+							[15409] = { enabled = true, addedAt = simTime - 259200, manualGAK = 310000 },
+							[14342] = { enabled = true, addedAt = simTime - 259200, manualGAK = 520000 },
+							[20725] = { enabled = true, addedAt = simTime - 259200, manualGAK = 0 },
+						},
+					},
+				}
+				if ns.Analytics and ns.Analytics.Inventory then
+					ns.Analytics.Inventory.version = (ns.Analytics.Inventory.version or 1) + 1
+				end
+				if ns.StockPortfolioModel then
+					ns.StockPortfolioModel._mutationRev = (ns.StockPortfolioModel._mutationRev or 0) + 1
+				end
+				if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+					ns.GoblinFinanceTop20.Invalidate()
+				end
+				gfView:SetView("top20")
+			end
+			gfView:Layout(cw, ch)
+			solveLayout(true)
+			gfView:Render(false)
+			drainTimers(500)
+			flushPendingLayout()
+			solveLayout(true)
+			gfView:Layout(cw, ch)
+			solveLayout(true)
+			gfView:Render(false)
+			if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+			dumpScene(sceneName)
+		end
+
+		local okGF, errGF = pcall(function()
+			dumpGoblinFinanceScene("goblin-finance-view1", "view1")
+			dumpGoblinFinanceScene("goblin-finance-view2", "view2")
+			dumpGoblinFinanceScene("goblin-finance-deepdive", "deepdive", "TITAN")
+			dumpGoblinFinanceScene("goblin-finance-top20", "top20")
+			if onlyScenes and onlyScenes["goblin-finance-view1-wide"] then
+				dumpGoblinFinanceScene("goblin-finance-view1-wide", "view1", "LOTUS", 1640, 660)
+			end
+			if onlyScenes and onlyScenes["goblin-finance-deepdive-wide"] then
+				dumpGoblinFinanceScene("goblin-finance-deepdive-wide", "deepdive", "DRMF", 1640, 660)
+			end
+		end)
+
+		-- Restore all prior Pricing hooks, DB state, snapshot tables, and clock cleanly
+		if ns.Pricing then
+			ns.Pricing.GetItemSnapshotLatest = priorPricing.GetItemSnapshotLatest
+			ns.Pricing.GetItemSnapshotHist24 = priorPricing.GetItemSnapshotHist24
+			ns.Pricing.GetItemSnapshotHist7d = priorPricing.GetItemSnapshotHist7d
+			ns.Pricing.GetItemSnapshotDepth = priorPricing.GetItemSnapshotDepth
+			ns.Pricing.GetItemSnapshotVelocity = priorPricing.GetItemSnapshotVelocity
+			ns.Pricing.GetSnapshotMeta = priorPricing.GetSnapshotMeta
+			ns.Pricing.HasSnapshotHist24 = priorPricing.HasSnapshotHist24
+			ns.Pricing.HasSnapshotHist7d = priorPricing.HasSnapshotHist7d
+		end
+		ns.CurrentEconomyInfo = priorState.currentEconFn
+		if gfDb.ahPrices then gfDb.ahPrices[gfEcon] = priorState.liveEcon end
+		ns.snapshotRaw = priorState.snapRaw
+		ns.snapshotParsed = priorState.snapParsed
+		ns.snapshotHeatmapCache = priorState.snapHeat
+		ns.snapshotSystem = priorState.snapSys
+		ns._snapshotLoadedAt = priorState.snapLoadedAt
+		ns._snapshotLoadedAtByEcon = priorState.snapLoadedByEcon
+		ns.snapshotCleared = priorState.snapCleared
+		gfDb.ahDaily = priorState.ahDaily
+		gfDb.ahSnapshots = priorState.ahSnapshots
+		gfDb.economy = priorState.economy
+		gfDb.backgroundPriceMode = priorState.bgMode
+		gfDb.priceSource = priorState.priceSource
+		gfDb.goblinFinanceView = priorState.gfView
+		gfDb.chars = priorState.chars
+		gfDb.stockPortfolio = priorState.stockPortfolio
+		_G.MerchantMasterLedgerDB = priorState.ledgerDB
+		if ns.Analytics and ns.Analytics.Store then
+			if ns.Analytics.Store.Init then
+				ns.Analytics.Store.Init()
+			else
+				ns.Analytics.Store.db = priorState.storeDB
+			end
+		end
+		if ns.Analytics and ns.Analytics.Inventory and priorState.invVersion ~= nil then
+			ns.Analytics.Inventory.version = priorState.invVersion
+		end
+		if ns.StockPortfolioModel and priorState.stockMutRev ~= nil then
+			ns.StockPortfolioModel._mutationRev = priorState.stockMutRev
+		end
+		if _G.C_Item then _G.C_Item.GetItemInfoInstant = priorState.cItemGetItemInfoInstant end
+		_G.GetItemInfoInstant = priorState.gGetItemInfoInstant
+		useSeededVelocity = priorState.useSeededVelocity
+		simTime = priorState.simTime
+		os.time = priorState.osTime
+		_G.time = priorState.gTime
+		_G.GetServerTime = priorState.getServerTime
+		_G.GetCurrentRegion = priorState.getCurrentRegion
+		os.date = priorState.osDate
+		_G.date = priorState.gDate
+		VIEWPORT_W, VIEWPORT_H = priorState.vpW, priorState.vpH
+		dumpWindowWidth, dumpWindowHeight = priorState.winW, priorState.winH
+		if ns.InvalidateEconomyDetectCache then ns.InvalidateEconomyDetectCache() end
+		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		if ns.RealmMarketModel and ns.RealmMarketModel.InvalidateCache then
+			ns.RealmMarketModel.InvalidateCache()
+		end
+		if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then
+			ns.GoblinFinanceModel.Invalidate()
+		end
+		if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+			ns.GoblinFinanceTop20.Invalidate()
+		end
+		if not okGF then error(errGF, 0) end
+	end
+	end
+
+	-- AH Stock Book full-window dark preview scene (`--only=stock-book-dark`):
+	-- Zero new file-scope locals (wrapped in inner closure to keep topLocals <= 133/150).
+	if (not onlyScenes and not cartAhOnly) or (onlyScenes and onlyScenes["stock-book-dark"]) then
+	(function()
+		local sbDb = _G.MerchantMasterDB or {}
+		local sbEcon = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+		local sbNow = simTime
+		local Store = ns.Analytics and ns.Analytics.Store
+		local Inv = ns.Analytics and ns.Analytics.Inventory
+		local SBM = ns.StockBookModel
+		local prior = {
+			vpW = VIEWPORT_W,
+			vpH = VIEWPORT_H,
+			winW = dumpWindowWidth,
+			winH = dumpWindowHeight,
+			dbWinW = sbDb.window and sbDb.window.width,
+			dbWinH = sbDb.window and sbDb.window.height,
+			stockBook = sbDb.stockBook and _G.CopyTable(sbDb.stockBook) or nil,
+			craftOrderQueue = sbDb.craftOrderQueue and _G.CopyTable(sbDb.craftOrderQueue) or nil,
+			chars = sbDb.chars,
+			liveEcon = sbDb.ahPrices and sbDb.ahPrices[sbEcon] and _G.CopyTable(sbDb.ahPrices[sbEcon]) or nil,
+			hadAhPrices = sbDb.ahPrices ~= nil,
+			ledgerDB = _G.MerchantMasterLedgerDB,
+			storeDB = Store and Store.db,
+			invVersion = Inv and Inv.version,
+			sbMutRev = SBM and SBM._mutationRev,
+			searchText = app.ui and app.ui.searchBox and app.ui.searchBox:GetText() or "",
+		}
+
+		local okSB, errSB = pcall(function()
+			-- Seed realistic output & reagent AH prices in copper
+			sbDb.ahPrices = sbDb.ahPrices or {}
+			local bank = sbDb.ahPrices[sbEcon] and _G.CopyTable(sbDb.ahPrices[sbEcon]) or {}
+			local seededPrices = {
+				-- Outputs (8 craftables covering RESTOCK, QUEUED, STOCKED, LOSS SKIP, LOW GAP, numMade=2)
+				[10561] = 29500,   -- Mithril Casing (2.95g vs 1.35g mats -> +1.43g/u)
+				[13510] = 1850000, -- Flask of the Titans (185g vs ~145g mats -> +30.7g/u)
+				[13452] = 89000,   -- Elixir of the Mongoose (8.90g vs 6.15g mats -> +2.28g/u)
+				[13444] = 62000,   -- Major Mana Potion (6.20g vs 4.50g mats -> +1.36g/u)
+				[16006] = 485000,  -- Delicate Arcanite Converter (48.5g vs 39.2g mats -> +6.68g/u)
+				[13423] = 16500,   -- Stonescale Oil (numMade=2; 1.65g vs 0.50g/u -> +1.07g/u)
+				[13446] = 24000,   -- Major Healing Potion (LOSS SKIP: 2.40g vs 3.35g mats -> -1.09g/u)
+				[3829]  = 21000,   -- Frost Oil (numMade=2; LOW GAP: 18/20 stocked, +1.12g/u)
+				-- Reagents
+				[3860]  = 4500,    -- Mithril Bar
+				[8846]  = 2800,    -- Gromsblood
+				[13468] = 1200000, -- Black Lotus
+				[8925]  = 500,     -- Crystal Vial
+				[13465] = 16000,   -- Mountain Silversage
+				[13466] = 14500,   -- Plaguebloom
+				[13463] = 9500,    -- Dreamfoil
+				[13467] = 8000,    -- Icecap
+				[12360] = 380000,  -- Arcanite Bar
+				[14227] = 12000,   -- Ironweb Spider Silk
+				[13422] = 9500,    -- Stonescale Eel
+				[3372]  = 400,     -- Leaded Vial
+				[13464] = 8500,    -- Golden Sansam
+				[3358]  = 2500,    -- Khadgar's Whisker
+				[3819]  = 3500,    -- Wintersbite
+			}
+			for id, copper in pairs(seededPrices) do
+				bank[id] = { price = copper, qty = 40, absent = false, at = sbNow - 180 }
+			end
+			bank._scannedAt = sbNow - 180
+			sbDb.ahPrices[sbEcon] = bank
+
+			-- Fresh synthetic ledger with personal AH_SELL & AH_EXPIRE history + ON AH vs Storage split
+			local charKey = (Store and select(1, Store.CurrentCharAndEcon())) or "Normal-Horde-Forever-Grommash"
+			_G.MerchantMasterLedgerDB = {
+				schema = 1,
+				subSchema = 2,
+				inventory = {
+					[charKey] = {
+						econ = sbEcon,
+						faction = "Horde",
+						updatedAt = sbNow,
+						bankAt = sbNow,
+						mailAt = sbNow,
+						bags = {
+							[10561] = 2,
+							[13510] = 0,
+							[13452] = 4,
+							[13444] = 12,
+							[16006] = 1,
+							[13423] = 4,
+							[13446] = 2,
+							[3829]  = 6,
+						},
+						bank = {
+							[10561] = 1,
+							[13452] = 2,
+							[13444] = 8,
+							[13423] = 2,
+							[3829]  = 4,
+						},
+						mail = {
+							[13452] = 2,
+							[3829]  = 2,
+						},
+						boundBags = {
+							[13444] = 2, -- 2 bound in bags excluded from tradable storage
+						},
+						boundBank = {},
+					},
+				},
+				lots = {},
+			}
+			if Store and Store.Init then Store.Init() end
+			sbDb.chars = {}
+
+			-- Seed rolling 30d personal AH sales & expiries so adaptive SUGGESTED shows up/down/steady signals
+			if Store and Store.Append then
+				local salesPlan = {
+					{ id = 10561, name = "Mithril Casing",              last7 = 320, prev7 = 280, exp = 0,  unit = 29500,   cogs = 13500   }, -- high sell-through -> up (Sug 18 vs 15)
+					{ id = 13510, name = "Flask of the Titans",         last7 = 70,  prev7 = 56,  exp = 0,  unit = 1850000, cogs = 1450000 }, -- high sell-through -> up (Sug 4)
+					{ id = 13452, name = "Elixir of the Mongoose",      last7 = 520, prev7 = 440, exp = 0,  unit = 89000,   cogs = 61500   }, -- high sell-through -> up (Sug 29 vs 25)
+					{ id = 13444, name = "Major Mana Potion",           last7 = 630, prev7 = 600, exp = 40, unit = 62000,   cogs = 45000   }, -- steady (Sug 30)
+					{ id = 16006, name = "Delicate Arcanite Converter", last7 = 60,  prev7 = 80,  exp = 55, unit = 485000,  cogs = 392000  }, -- low sell-through -> down (Sug 3 vs 6)
+					{ id = 13423, name = "Stonescale Oil",              last7 = 420, prev7 = 360, exp = 0,  unit = 16500,   cogs = 5000    }, -- high sell-through -> up (Sug 24 vs 20)
+					{ id = 13446, name = "Major Healing Potion",        last7 = 160, prev7 = 200, exp = 90, unit = 24000,   cogs = 33500   }, -- low sell-through -> down (Sug 6)
+					{ id = 3829,  name = "Frost Oil",                   last7 = 350, prev7 = 340, exp = 30, unit = 21000,   cogs = 8700    }, -- steady (Sug 18 vs 20)
+				}
+				for _, sp in ipairs(salesPlan) do
+					local qL = math.max(1, math.floor(sp.last7 / 2))
+					for k = 1, 2 do
+						local qty = (k == 1) and qL or math.max(0, sp.last7 - qL)
+						if qty > 0 then
+							local gross = sp.unit * qty
+							local fee = math.floor(gross * 0.05)
+							Store.Append({
+								time = sbNow - (k * 86400 + 3600),
+								type = "AH_SELL",
+								char = charKey,
+								econ = sbEcon,
+								itemID = sp.id,
+								qty = qty,
+								unit = sp.unit,
+								total = gross - fee,
+								cogs = sp.cogs * qty,
+								where = "Orgrimmar",
+								skipRecon = true,
+								extra = { name = sp.name, gross = gross, fee = fee },
+							})
+						end
+					end
+					if sp.prev7 > 0 then
+						local gross = sp.unit * sp.prev7
+						local fee = math.floor(gross * 0.05)
+						Store.Append({
+							time = sbNow - (9 * 86400 + 3600),
+							type = "AH_SELL",
+							char = charKey,
+							econ = sbEcon,
+							itemID = sp.id,
+							qty = sp.prev7,
+							unit = sp.unit,
+							total = gross - fee,
+							cogs = sp.cogs * sp.prev7,
+							where = "Orgrimmar",
+							skipRecon = true,
+							extra = { name = sp.name, gross = gross, fee = fee },
+						})
+					end
+					if sp.exp > 0 then
+						Store.Append({
+							time = sbNow - (2 * 86400 + 1800),
+							type = "AH_EXPIRE",
+							char = charKey,
+							econ = sbEcon,
+							itemID = sp.id,
+							qty = sp.exp,
+							unit = sp.unit,
+							total = 0,
+							depLost = 250 * sp.exp,
+							where = "Orgrimmar",
+							skipRecon = true,
+							extra = { name = sp.name },
+						})
+					end
+				end
+			end
+
+			-- Seed CURRENT active AH listings AFTER historical AH_SELL appends so lots are not decremented
+			_G.MerchantMasterLedgerDB.lots = {
+				[charKey] = {
+					[10561] = { { qty = 3,  unit = 29500,   at = sbNow - 1200 } }, -- ON AH 3, Storage 3 -> 6/15 (RESTOCK 9u)
+					[13510] = { { qty = 1,  unit = 1850000, at = sbNow - 900  } }, -- ON AH 1, Storage 0 -> 1/4  (QUEUED 3u)
+					[13452] = { { qty = 4,  unit = 89000,   at = sbNow - 1500 } }, -- ON AH 4, Storage 8 -> 12/25 (RESTOCK 13u)
+					[13444] = { { qty = 12, unit = 62000,   at = sbNow - 600  } }, -- ON AH 12, Storage 18 -> 30/30 (STOCKED)
+					[16006] = { { qty = 1,  unit = 485000,  at = sbNow - 2400 } }, -- ON AH 1, Storage 1 -> 2/6  (RESTOCK 4u)
+					[13423] = { { qty = 4,  unit = 16500,   at = sbNow - 1800 } }, -- ON AH 4, Storage 6 -> 10/20 (RESTOCK 10u / 5x)
+					[13446] = { { qty = 2,  unit = 24000,   at = sbNow - 3000 } }, -- ON AH 2, Storage 2 -> 4/15 (LOSS SKIP)
+					[3829]  = { { qty = 6,  unit = 21000,   at = sbNow - 1000 } }, -- ON AH 6, Storage 12 -> 18/20 (LOW GAP)
+				},
+			}
+
+			-- Seed Stock Book store with all 8 recipes & 1 pre-queued Flask of the Titans row
+			sbDb.stockBook = {}
+			sbDb.craftOrderQueue = {}
+			if SBM then
+				SBM.SetSettings({ upkeepHours = 8, skipUnprofitable = true, minRestockPct = 25, minRestockQty = 1, defaultBatch = 1 }, sbEcon)
+				local bookSeed = {
+					{ id = 10561, spellID = 12599, targetQty = 15 },
+					{ id = 13510, spellID = 17635, targetQty = 4  },
+					{ id = 13452, spellID = 17571, targetQty = 25 },
+					{ id = 13444, spellID = 17580, targetQty = 30 },
+					{ id = 16006, spellID = 19815, targetQty = 6  },
+					{ id = 13423, spellID = 17551, targetQty = 20 },
+					{ id = 13446, spellID = 17556, targetQty = 15 },
+					{ id = 3829,  spellID = 3454,  targetQty = 20 },
+				}
+				for _, entry in ipairs(bookSeed) do
+					SBM.AddRecipe(entry.id, sbEcon, { spellID = entry.spellID, targetQty = entry.targetQty })
+				end
+				SBM.QueueRestocks(sbEcon, { itemID = 13510, skipSync = true })
+				SBM.Invalidate(sbEcon)
+			end
+			if Inv then Inv.version = (Inv.version or 1) + 1 end
+			if ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.Invalidate then
+				ns.Analytics.Model.Invalidate()
+			end
+			if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+
+			sizeSkinViewport("standard")
+			applySkin("standard")
+			setThemeMode("dark")
+			if app.ui and app.ui.searchBox then app.ui.searchBox:SetText("") end
+			switchTab("stock_book")
+			if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+			drainTimers(500)
+			flushPendingLayout()
+			solveLayout(true)
+			if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+			dumpScene("stock-book-dark")
+		end)
+
+		-- Cleanly restore all DB, LedgerDB, Inventory, StockBook, Search, and Viewport state
+		if prior.hadAhPrices and sbDb.ahPrices then
+			sbDb.ahPrices[sbEcon] = prior.liveEcon
+		elseif not prior.hadAhPrices then
+			sbDb.ahPrices = nil
+		end
+		sbDb.stockBook = prior.stockBook
+		sbDb.craftOrderQueue = prior.craftOrderQueue
+		sbDb.chars = prior.chars
+		_G.MerchantMasterLedgerDB = prior.ledgerDB
+		if Store then
+			if Store.Init then Store.Init() else Store.db = prior.storeDB end
+		end
+		if Inv and prior.invVersion ~= nil then Inv.version = prior.invVersion end
+		if SBM then
+			if prior.sbMutRev ~= nil then SBM._mutationRev = prior.sbMutRev end
+			SBM.Invalidate()
+		end
+		if ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.Invalidate then
+			ns.Analytics.Model.Invalidate()
+		end
+		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		if app.ui and app.ui.searchBox then app.ui.searchBox:SetText(prior.searchText or "") end
+		VIEWPORT_W, VIEWPORT_H = prior.vpW, prior.vpH
+		dumpWindowWidth, dumpWindowHeight = prior.winW, prior.winH
+		if sbDb.window then
+			sbDb.window.width, sbDb.window.height = prior.dbWinW, prior.dbWinH
+		end
+		if not okSB then error(errSB, 0) end
+	end)()
 	end
 
 	-- Restore the pre-sweep state.

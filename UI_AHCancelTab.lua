@@ -24,11 +24,11 @@ ns.AHCancelTab = AHCancelTab
 	local HISTORY_ROW_H = 24
 
 	local FILTER_SPECS = {
-		{ key = "all",      label = "All",      wWide = 66, wComp = 64 },
-		{ key = "undercut", label = "Undercut", wWide = 94, wComp = 88 },
-		{ key = "open",     label = "Open",     wWide = 72, wComp = 68 },
-		{ key = "sold",     label = "Sold",     wWide = 68, wComp = 62 },
-		{ key = "canceled", label = "Canceled", wWide = 88, wComp = 84 },
+		{ key = "all",      label = "All",      wWide = 66, wComp = 60 },
+		{ key = "undercut", label = "Undercut", wWide = 94, wComp = 86 },
+		{ key = "open",     label = "Open",     wWide = 72, wComp = 62 },
+		{ key = "sold",     label = "Sold",     wWide = 68, wComp = 58 },
+		{ key = "canceled", label = "Canceled", wWide = 88, wComp = 82 },
 	}
 
 	local ST = {
@@ -636,8 +636,10 @@ ns.AHCancelTab = AHCancelTab
 			return "Own Alt", H.palHex("hexInfo", isLight and "1064b0" or "56d4e8")
 		elseif st == "has_bid" then
 			return "Bid", H.palHex("hexGold", isLight and "8a5a00" or "f5cc5c")
-		elseif st == "safe" or st == "cached_safe" then
+		elseif st == "safe" then
 			return "Safe", H.palHex("hexPositive", "30d158")
+		elseif st == "cached_safe" then
+			return "~Safe", isLight and "|cff2e7d52" or "|cff6bbf84"
 		elseif st == "no_results" then
 			return "N/A", H.palHex("hexMuted", "98989d")
 		elseif st == "timeout" or st == "error" then
@@ -654,6 +656,8 @@ ns.AHCancelTab = AHCancelTab
 			return tostring(grp.undercutCount), H.palHex("hexDanger", "ff4d45")
 		elseif (grp.cachedUndercutCount or 0) > 0 then
 			return "~" .. tostring(grp.cachedUndercutCount), H.palHex("hexWarning", "ff9230")
+		elseif (grp.pendingCount or 0) > 0 then
+			return "...", H.palHex("hexInfo", isLight and "1064b0" or "56d4e8")
 		elseif (grp.ownAltCount or 0) > 0 then
 			return "Alt", H.palHex("hexInfo", isLight and "1064b0" or "56d4e8")
 		elseif (grp.hasBidCount or 0) > 0 then
@@ -877,7 +881,10 @@ ns.AHCancelTab = AHCancelTab
 
 		local skipAltsCheck = H.makeCheckToggle(row2, "Skip Own Alts", function(checked)
 			local eng = ns.AHCancelEngine
-			if eng and eng.SetOption then eng.SetOption("skipOwnAlts", checked) end
+			if eng and eng.SetOption then
+				eng.SetOption("skipOwnAlts", checked)
+				eng.SetOption("skipEstimatedAlts", checked)
+			end
 		end)
 		skipAltsCheck:SetPoint("RIGHT", row2, "RIGHT", -82, 0)
 		if skipAltsCheck.labelFs then
@@ -888,13 +895,13 @@ ns.AHCancelTab = AHCancelTab
 		local initSkip = not (initSt and initSt.options and initSt.options.skipOwnAlts == false)
 		skipAltsCheck:SetChecked(initSkip)
 		UI.lastSkipAlts = initSkip
-		H.addTip(skipAltsCheck, "Skip Own Alts", "Exclude auctions undercut only by your own alts from Cancel Next.")
+		H.addTip(skipAltsCheck, "Skip Own Alts", "Exclude auctions undercut only by your own alts (verified or estimated) from Cancel Next.")
 		W.skipAltsCheck = skipAltsCheck
 		AHCancelTab.skipAltsCheck = skipAltsCheck
 
 		local statusFs = row2:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		statusFs:SetPoint("LEFT", W.filterChips[#W.filterChips], "RIGHT", 12, 0)
-		statusFs:SetPoint("RIGHT", skipAltsCheck, "LEFT", -12, 0)
+		statusFs:SetPoint("LEFT", W.filterChips[#W.filterChips], "RIGHT", 8, 0)
+		statusFs:SetPoint("RIGHT", skipAltsCheck, "LEFT", -8, 0)
 		statusFs:SetHeight(20)
 		statusFs:SetJustifyH("RIGHT")
 		if statusFs.SetJustifyV then statusFs:SetJustifyV("MIDDLE") end
@@ -1437,7 +1444,27 @@ ns.AHCancelTab = AHCancelTab
 			local eng = ns.AHCancelEngine
 			local st = eng and eng.GetState() or ST.emptyTbl
 			local sel = st.selectedRow
-			local rungs = (sel and st.marketByQuerySig and st.marketByQuerySig[sel.queryKeySig]) or ST.emptyTbl
+			local rawRungs = (sel and st.marketByQuerySig and st.marketByQuerySig[sel.queryKeySig]) or ST.emptyTbl
+			local rungs = rawRungs
+			if sel and (not sel.isCommodity) and #rawRungs > 0 then
+				if UI.lastMktSel == sel and UI.lastMktRungs == rawRungs and UI.lastMktRungsVer == (rawRungs._ver or 0) then
+					rungs = UI.filteredMarketRungs
+				else
+					local matchFn = eng and eng.DoesItemVariantMatch
+					if type(matchFn) == "function" then
+						local filt = UI.filteredMarketRungs
+						local n = 0
+						for i = 1, #rawRungs do
+							if matchFn(sel, rawRungs[i]) then
+								n = n + 1
+								filt[n] = rawRungs[i]
+							end
+						end
+						for i = n + 1, #filt do filt[i] = nil end
+						rungs = filt
+					end
+				end
+			end
 			local vis = H.getVisibleRowCount(mArea, MARKET_ROW_H, MARKET_VISIBLE_ROWS, 3)
 			local maxOff = math.max(0, #rungs - vis)
 			local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
@@ -1726,6 +1753,7 @@ ns.AHCancelTab = AHCancelTab
 		local cancelAuctionBtn = H.makeFramedBtn(footer, 122, 26, "Cancel Auction", 10, { cornerSize = 5 })
 		cancelAuctionBtn:SetPoint("RIGHT", footer, "RIGHT", 0, 0)
 		cancelAuctionBtn:SetScript("OnClick", function()
+			H.clearHoverFreeze()
 			local eng = ns.AHCancelEngine
 			local st = eng and eng.GetState() or nil
 			local sel = st and st.selectedRow
@@ -1786,13 +1814,33 @@ ns.AHCancelTab = AHCancelTab
 			end
 		end
 		cancelNextBtn:SetScript("OnClick", function()
+			H.clearHoverFreeze()
 			local eng = ns.AHCancelEngine
 			if not eng then return end
 			local st = eng.GetState()
+			local okRun
 			if st and st.cancelConfirm then
-				eng.RequestCancel(st.cancelConfirm.auctionID, true)
+				okRun = eng.RequestCancel(st.cancelConfirm.auctionID, true)
 			else
-				eng.CancelNext()
+				okRun = eng.CancelNext()
+			end
+			if okRun and UI.activeSubTab == "auctions" and W.auctionsArea then
+				local fRows = st and st.filteredRows or ST.emptyTbl
+				local selID = st and st.selectedAuctionID or nil
+				if selID and #fRows > 0 then
+					local vis = H.getVisibleRowCount(W.auctionsArea, AUCTIONS_ROW_H, AUCTIONS_VISIBLE_ROWS, 3)
+					local selIdx = nil
+					for fi = 1, #fRows do
+						if fRows[fi].auctionID == selID then
+							selIdx = fi
+							break
+						end
+					end
+					if selIdx and (selIdx <= UI.auctionsScrollOffset or selIdx > (UI.auctionsScrollOffset + vis)) then
+						UI.auctionsScrollOffset = math.max(0, math.min(math.max(0, #fRows - vis), selIdx - 1))
+					end
+				end
+				AHCancelTab.Render()
 			end
 		end)
 		H.addTip(cancelNextBtn, "Cancel Next Undercut (Space)", "Cancel the highest Gold-at-Risk undercut auction. Active-bid auctions are excluded from auto-cancel. Blizzard requires one hardware press per cancel.")
@@ -2291,8 +2339,14 @@ ns.AHCancelTab = AHCancelTab
 		local statusRaw = ""
 		local statusKind = "muted"
 		if isScanning then
-			statusRaw = string.format("Scanning %d/%d (%d%%)", st.scanDone or 0, st.scanTotal or 0, math.floor(prog * 100 + 0.5))
-			statusKind = "info"
+			local nStr = (type(st.notice) == "string") and st.notice or ""
+			if nStr:sub(1, 10) == "Canceling " or nStr:sub(1, 9) == "Canceled " or st.noticeKind == "danger" or st.noticeKind == "warning" then
+				statusRaw = string.format("Scan %d/%d | %s", st.scanDone or 0, st.scanTotal or 0, nStr)
+				statusKind = st.noticeKind or "info"
+			else
+				statusRaw = string.format("Scanning %d/%d (%d%%)", st.scanDone or 0, st.scanTotal or 0, math.floor(prog * 100 + 0.5))
+				statusKind = "info"
+			end
 		elseif isPaused then
 			statusRaw = string.format("Paused (%d/%d)", st.scanDone or 0, st.scanTotal or 0)
 			statusKind = "warning"
@@ -2704,7 +2758,8 @@ ns.AHCancelTab = AHCancelTab
 			local aHex = (rec.status == "undercut" and ahead > 0) and H.palHex("hexDanger", "ff4d45")
 				or ((rec.status == "own_alt" or rec.status == "own_alt_est") and H.palHex("hexInfo", isLight and "1064b0" or "56d4e8"))
 				or (ahead == 0 and posHex) or mutedHex
-			H.setTextCached(ar.cInfo, aHex .. H.formatInt(ahead) .. "|r")
+			local aTxt = (ahead == 0) and "0 (top)" or (H.formatInt(ahead) .. " ahead")
+			H.setTextCached(ar.cInfo, aHex .. aTxt .. "|r")
 		else
 			H.setTextCached(ar.cInfo, mutedHex .. "-|r")
 		end
@@ -3355,7 +3410,7 @@ ns.AHCancelTab = AHCancelTab
 			return c.SyncSpaceBinding(
 				"ah_cancel",
 				CANCEL_NEXT_BTN_NAME,
-				forceClear and false or H.isCancelSpaceEligible
+				(not forceClear) and H.isCancelSpaceEligible or false
 			)
 		end
 		return false

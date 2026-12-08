@@ -3239,6 +3239,932 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 	check(ok, tostring(err))
 end)
 
+test("Round 1 DB.ownedAuctions Live AH Snapshot, Status 0/1 Split, Alias Merge & Wealth Conservation", function()
+	local oldLedger = _G.MerchantMasterLedgerDB
+	local oldHostDB = _G.MerchantMasterDB
+	local oldCharKey = host.app.charKey
+	local oldAppChar = host.app.char
+	local oldMoney = _G.GetMoney
+	local oldGetMarket = host.GetItemMarketPrice
+	local oldGetVendor = host.GetVendorSellPrice
+	local oldIsSellable = host.IsItemSellable
+	local oldAHFrame = _G.AuctionHouseFrame
+	local oldGetNumOwned = _G.C_AuctionHouse.GetNumOwnedAuctions
+	local oldGetOwnedInfo = _G.C_AuctionHouse.GetOwnedAuctionInfo
+	local oldHasNewMail = _G.HasNewMail
+	local oldBagInfo = _G.C_Container.GetContainerItemInfo
+	local oldBagSlots = _G.C_Container.GetContainerNumSlots
+	local oldVisited = Capture.visitedMailboxThisSession
+
+	local charMain = "Normal-Horde-Forever-Tinker Spark"
+	local charAlias = "Normal-Horde-Forever-Tinker"
+	local yday = Store.DayKey(mockNow - 86400)
+	local today = Store.DayKey(mockNow)
+
+	local ok, err = pcall(function()
+		_G.GetMoney = function() return 500000 end
+		_G.HasNewMail = function() return true end
+		_G.C_Container.GetContainerNumSlots = function() return 0 end
+		_G.C_Container.GetContainerItemInfo = function() return nil end
+		host.GetItemMarketPrice = function(id)
+			if id == 7506 then return 10000, "Saved AH" end
+			return nil, nil
+		end
+		host.GetVendorSellPrice = function(id)
+			if id == 7506 then return 500 end
+			return 0
+		end
+		host.IsItemSellable = function() return true end
+
+		_G.MerchantMasterLedgerDB = { schema = 1 }
+		_G.MerchantMasterDB = {
+			economy = "Normal-Horde",
+			itemIDs = { ["Gnomish Universal Remote"] = 7506 },
+			chars = {
+				[charMain] = { name = "Tinker Spark", economy = "Normal-Horde", faction = "Horde", bags = {}, bank = {}, mail = {}, gear = {} },
+				[charAlias] = { name = "Tinker", economy = "Normal-Horde", faction = "Horde", bags = {}, bank = {}, mail = {}, gear = {} },
+			},
+		}
+		Store.Init()
+		host.app.charKey = charMain
+		host.app.char = _G.MerchantMasterDB.chars[charMain]
+		host.app.cachedBagCounts = {}
+		host.app.cachedBagCountsByID = {}
+		Capture.visitedMailboxThisSession = false
+
+		-- Seed 4 tracked DB.lots (valued at 40000c) and cost basis for 23 units (20 active + 3 soldPending)
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = {
+				{ qty = 4, unit = 10000, auctionID = 9001, postedAt = mockNow - 600 },
+			},
+		}
+		_G.MerchantMasterLedgerDB.basis["Normal-Horde"] = {
+			[7506] = { qty = 23, avg = 6000 },
+		}
+		Store.SaveSnapshot(charMain, yday, { gold = 500000, items = 0, bags = 0, bank = 0, mail = 0, gear = 0, listed = 40000, econ = "Normal-Horde" })
+
+		-- Fire OWNED_AUCTIONS_UPDATED with 20x active (status==0) + 3x Sold: (status==1) while HasNewMail()==true
+		local ownedRows = {}
+		for i = 1, 20 do
+			ownedRows[#ownedRows + 1] = {
+				auctionID = 9000 + i,
+				itemKey = { itemID = 7506 },
+				itemID = 7506,
+				quantity = 1,
+				status = 0,
+				buyoutAmount = 10000,
+			}
+		end
+		for i = 1, 3 do
+			ownedRows[#ownedRows + 1] = {
+				auctionID = 9100 + i,
+				itemKey = { itemID = 7506 },
+				itemID = 7506,
+				quantity = 1,
+				status = 1,
+				buyoutAmount = 10000,
+			}
+		end
+		_G.AuctionHouseFrame = makeWidget("Frame", "AuctionHouseFrame", _G.UIParent)
+		_G.AuctionHouseFrame:Show()
+		_G.C_AuctionHouse.GetNumOwnedAuctions = function() return #ownedRows end
+		_G.C_AuctionHouse.GetOwnedAuctionInfo = function(idx) return ownedRows[idx] end
+
+		fire("OWNED_AUCTIONS_UPDATED")
+
+		local oa = _G.MerchantMasterLedgerDB.ownedAuctions and _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+		check(type(oa) == "table" and oa.active[7506] == 20 and oa.soldPending[7506] == 3,
+			"OWNED_AUCTIONS_UPDATED writes DB.ownedAuctions[char] with 20 active & 3 soldPending while HasNewMail()==true")
+
+		-- Store.Rebuild() must NOT erase DB.ownedAuctions (outside ledger replay)
+		Store.Rebuild()
+		local oaAfterRebuild = _G.MerchantMasterLedgerDB.ownedAuctions and _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+		check(type(oaAfterRebuild) == "table" and oaAfterRebuild.active[7506] == 20 and oaAfterRebuild.soldPending[7506] == 3,
+			"Store.Rebuild preserves DB.ownedAuctions intact")
+		-- Re-seed basis=23 (since synthetic basis had no ledger events) and verify AnalyzePortfolio includes ahSoldPending in phys (no false BASIS_EXCESS!)
+		_G.MerchantMasterLedgerDB.basis["Normal-Horde"] = { [7506] = { qty = 23, avg = 6000 } }
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = { { qty = 4, unit = 10000, auctionID = 9001, postedAt = mockNow - 600 } },
+		}
+
+		local bd = analytics.Inventory.GetItemBreakdown(7506, "Normal-Horde")
+		check(bd ~= nil and bd.ah == 20 and bd.ahActive == 20 and bd.ahSoldPending == 3,
+			string.format("Inventory.GetItemBreakdown returns ah=20, ahActive=20, ahSoldPending=3 (got %s/%s/%s)",
+				tostring(bd and bd.ah), tostring(bd and bd.ahActive), tostring(bd and bd.ahSoldPending)))
+
+		-- Post-snapshot DB.lots delta adds newer uncaptured auctionID cleanly without double-counting existing byAuctionID
+		_G.MerchantMasterLedgerDB.lots[charMain][7506][2] = { qty = 2, unit = 10000, auctionID = 9999, postedAt = mockNow + 10 }
+		local bdDelta = analytics.Inventory.GetItemBreakdown(7506, "Normal-Horde")
+		check(bdDelta.ah == 22 and bdDelta.ahActive == 22,
+			"Post-snapshot DB.lots delta adds newer auctionID cleanly (expected 22, got " .. tostring(bdDelta.ah) .. ")")
+		table.remove(_G.MerchantMasterLedgerDB.lots[charMain][7506], 2)
+
+		-- AnalyzePortfolio must include ahSoldPending (20 + 3 = 23 == basis 23) and NOT emit false BASIS_EXCESS
+		local audit = analytics.Inventory.AnalyzePortfolio({ char = charMain, econ = "Normal-Horde" })
+		local sawBasisExcess = false
+		for _, f in ipairs(audit.findings or {}) do
+			if f.code == "BASIS_EXCESS" and f.itemID == 7506 then sawBasisExcess = true end
+		end
+		check(not sawBasisExcess, "AnalyzePortfolio counts ahSoldPending in phys so 20 active + 3 soldPending == 23 basis emits 0 false BASIS_EXCESS")
+
+		-- Wealth conservation: QueueWealthSnapshot + Portfolio stays strictly anchored to DB.lots (500000 gold + 40000 listed = 540000, wealthChange == 0)
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		Model.Invalidate()
+		local port = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		local over = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(port.latestTotal == 540000 and over.kpis.wealthChange == 0,
+			string.format("Wealth conservation intact with DB.ownedAuctions alongside DB.lots (total=%s delta=%s)",
+				tostring(port.latestTotal), tostring(over.kpis.wealthChange)))
+
+		-- Store.MergeCharKey migrates DB.ownedAuctions from Forever single-word alias cleanly
+		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
+		_G.MerchantMasterLedgerDB.ownedAuctions[charAlias] = {
+			updatedAt = mockNow, econ = "Normal-Horde",
+			active = { [7506] = 12 }, soldPending = { [7506] = 2 },
+			byAuctionID = { [9501] = { itemID = 7506, qty = 12, status = 0 } },
+		}
+		local okMerge = Store.MergeCharKey(charAlias, charMain, _G.MerchantMasterDB.chars)
+		check(okMerge == true
+			and _G.MerchantMasterLedgerDB.ownedAuctions[charAlias] == nil
+			and _G.MerchantMasterLedgerDB.ownedAuctions[charMain] ~= nil
+			and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 12
+			and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].soldPending[7506] == 2,
+			"Store.MergeCharKey migrates DB.ownedAuctions from single-word alias to canonical Forever char cleanly")
+	end)
+
+	_G.MerchantMasterLedgerDB = oldLedger
+	_G.MerchantMasterDB = oldHostDB
+	host.app.charKey = oldCharKey
+	host.app.char = oldAppChar
+	_G.GetMoney = oldMoney
+	host.GetItemMarketPrice = oldGetMarket
+	host.GetVendorSellPrice = oldGetVendor
+	host.IsItemSellable = oldIsSellable
+	_G.AuctionHouseFrame = oldAHFrame
+	_G.C_AuctionHouse.GetNumOwnedAuctions = oldGetNumOwned
+	_G.C_AuctionHouse.GetOwnedAuctionInfo = oldGetOwnedInfo
+	_G.HasNewMail = oldHasNewMail
+	_G.C_Container.GetContainerItemInfo = oldBagInfo
+	_G.C_Container.GetContainerNumSlots = oldBagSlots
+	Capture.visitedMailboxThisSession = oldVisited
+	Store.Init()
+	Model.Invalidate()
+	check(ok, tostring(err))
+end)
+
+test("Round 2 Owned Auctions Settlement, 52h TTL, Snapshot Guards, Multisell PostItem & PrimeOwnedAuctionsQuery", function()
+	local oldLedger = _G.MerchantMasterLedgerDB
+	local oldHostDB = _G.MerchantMasterDB
+	local oldCharKey = host.app.charKey
+	local oldAppChar = host.app.char
+	local oldBagCounts = host.app.cachedBagCounts
+	local oldBagCountsByID = host.app.cachedBagCountsByID
+	local oldBuyingMode = host.app._ahBuyingMode
+	local oldGetMarket = host.GetItemMarketPrice
+	local oldGetVendor = host.GetVendorSellPrice
+	local oldIsSellable = host.IsItemSellable
+	local oldMarketScan = host.MarketScan
+	local oldAHChannel = host.AHChannel
+	local oldAHCancelEngine = host.AHCancelEngine
+	local oldAHFrame = _G.AuctionHouseFrame
+	local oldRemovedSubj = _G.AUCTION_REMOVED_MAIL_SUBJECT
+	local oldHasNewMail = _G.HasNewMail
+	local oldGetNumOwned = _G.C_AuctionHouse.GetNumOwnedAuctions
+	local oldGetOwnedInfo = _G.C_AuctionHouse.GetOwnedAuctionInfo
+	local oldQueryOwned = _G.C_AuctionHouse.QueryOwnedAuctions
+	local oldIsThrottledReady = _G.C_AuctionHouse.IsThrottledMessageSystemReady
+	local oldGetInboxItem = _G.GetInboxItem
+	local oldVisited = Capture.visitedMailboxThisSession
+	local oldNow, oldGetTime = mockNow, mockGetTime
+
+	local charMain = "Normal-Horde-Forever-R2Goblin"
+
+	local ok, err = pcall(function()
+		_G.HasNewMail = function() return false end
+		host.GetItemMarketPrice = function(id)
+			if id == 7506 then return 10000, "Saved AH" end
+			if id == 2447 then return 500, "Saved AH" end
+			return nil, nil
+		end
+		host.GetVendorSellPrice = function(id)
+			if id == 7506 then return 500 end
+			return 10
+		end
+		host.IsItemSellable = function() return true end
+
+		_G.MerchantMasterLedgerDB = { schema = 1 }
+		_G.MerchantMasterDB = {
+			economy = "Normal-Horde",
+			itemIDs = { ["Gnomish Universal Remote"] = 7506, ["Peacebloom"] = 2447 },
+			chars = {
+				[charMain] = { name = "R2Goblin", economy = "Normal-Horde", faction = "Horde", bags = {}, bank = {}, mail = {}, gear = {} },
+			},
+		}
+		Store.Init()
+		host.app.charKey = charMain
+		host.app.char = _G.MerchantMasterDB.chars[charMain]
+		host.app.cachedBagCounts = {}
+		host.app.cachedBagCountsByID = {}
+		Capture.visitedMailboxThisSession = true
+		if Store.IndexItemName then
+			Store.IndexItemName("Gnomish Universal Remote", 7506)
+			Store.IndexItemName("Peacebloom", 2447)
+		end
+
+		-- Ensure GetInboxItem respects slot == 1 during full mailCache scans
+		_G.GetInboxItem = function(i, slot)
+			if slot ~= nil and slot ~= 1 then return nil end
+			local m = mail[i]
+			if m and m.returned then return m.name or ("Item " .. m.id), m.id, 134400, m.qty or 20, 1, false end
+		end
+
+		-------------------------------------------------------------------------------------------
+		-- [P0-1] Inventory.OnAuctionSettled (AH_SELL, AH_EXPIRE, unmatched external AH_CANCEL +
+		--        live OnAuctionCanceled canceledQty absorption) & >52h STALE_OWNED_AH expiry
+		-------------------------------------------------------------------------------------------
+		local snapTime = mockNow
+		analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+			charMain,
+			"Normal-Horde",
+			{ [7506] = 5 },
+			{ [7506] = 3 },
+			{
+				[9601] = { itemID = 7506, qty = 5, status = 0 },
+				[9602] = { itemID = 7506, qty = 3, status = 1 },
+			},
+			snapTime
+		)
+		-- Basis = 8 matches 5 active + 3 soldPending
+		_G.MerchantMasterLedgerDB.basis["Normal-Horde"] = { [7506] = { qty = 8, avg = 6000 } }
+		_G.MerchantMasterLedgerDB.inventory = _G.MerchantMasterLedgerDB.inventory or {}
+		_G.MerchantMasterLedgerDB.inventory[charMain] = {
+			econ = "Normal-Horde", updatedAt = snapTime, bankAt = snapTime, mailAt = snapTime,
+			bags = {}, bank = {}, mail = {}, gear = {},
+		}
+
+		-- Guard: settledAt < oa.updatedAt must be ignored
+		local chgOld, handOld = analytics.Inventory.OnAuctionSettled(charMain, 7506, 2, "AH_SELL", snapTime - 10)
+		check(chgOld == false and handOld == false and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].soldPending[7506] == 3,
+			"[P0-1] OnAuctionSettled ignores settledAt < oa.updatedAt")
+
+		-- Real AH_SELL mail for 4x #7506: decrements soldPending (3 -> nil) FIRST, then active (5 -> 4),
+		-- keeping phys (4) == basis (4) so AnalyzePortfolio emits ZERO false BASIS_DEFICIT!
+		advanceTime(5)
+		mail = { {
+			id = 7506, qty = 4, days = 30, gross = 40000, deposit = 200, fee = 2000,
+			money = 38200, name = "Gnomish Universal Remote", subject = "Auction successful: Gnomish Universal Remote (4)",
+		} }
+		fire("MAIL_SHOW")
+		fire("MAIL_INBOX_UPDATE")
+		TakeInboxMoney(1)
+		fire("CLOSE_INBOX_ITEM", 1)
+		advanceTime(0.6)
+		fire("MAIL_CLOSED")
+
+		local oaAfterSell = _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+		check(oaAfterSell.soldPending[7506] == nil and oaAfterSell.active[7506] == 4,
+			string.format("[P0-1] AH_SELL decrements soldPending first then active (soldPending=%s active=%s)",
+				tostring(oaAfterSell.soldPending[7506]), tostring(oaAfterSell.active[7506])))
+		local bdSell = analytics.Inventory.GetItemBreakdown(7506, "Normal-Horde")
+		check(bdSell.ah == 4 and bdSell.ahActive == 4 and bdSell.ahSoldPending == 0,
+			"[P0-1] Breakdown after AH_SELL reflects ahActive=4, ahSoldPending=0")
+		local basisQtyAfterSell = _G.MerchantMasterLedgerDB.basis["Normal-Horde"][7506] and _G.MerchantMasterLedgerDB.basis["Normal-Horde"][7506].qty or 0
+		check(basisQtyAfterSell == 4, "[P0-1] Basis dropped from 8 to 4 on 4x AH_SELL (got " .. tostring(basisQtyAfterSell) .. ")")
+		local auditAfterSell = analytics.Inventory.AnalyzePortfolio({ char = charMain, econ = "Normal-Horde" })
+		local sawBasisDeficit, sawBasisExcess = false, false
+		for _, f in ipairs(auditAfterSell.findings or {}) do
+			if f.itemID == 7506 and f.code == "BASIS_DEFICIT" then sawBasisDeficit = true end
+			if f.itemID == 7506 and f.code == "BASIS_EXCESS" then sawBasisExcess = true end
+		end
+		check(not sawBasisDeficit and not sawBasisExcess,
+			"[P0-1] OnAuctionSettled prevents false BASIS_DEFICIT/BASIS_EXCESS in AnalyzePortfolio after AH_SELL")
+
+		-- Real AH_EXPIRE mail for 2x #7506: decrements active (4 -> 2)
+		advanceTime(5)
+		mail = { {
+			id = 7506, qty = 2, days = 30, returned = true, invoice = "", money = 0,
+			name = "Gnomish Universal Remote", subject = "Auction expired: Gnomish Universal Remote",
+		} }
+		fire("MAIL_SHOW")
+		fire("MAIL_INBOX_UPDATE")
+		TakeInboxItem(1, 1)
+		fire("CLOSE_INBOX_ITEM", 1)
+		advanceTime(0.6)
+		fire("MAIL_CLOSED")
+
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 2,
+			"[P0-1] AH_EXPIRE mail decrements ownedAuctions.active cleanly (4 -> 2, got "
+				.. tostring(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506]) .. ")")
+
+		-- Unmatched external mail AH_CANCEL (ZERO DB.lots rows!) + repeated inspection idempotency +
+		-- live OnAuctionCanceled canceledQty absorption (zero double-decrement!)
+		_G.MerchantMasterLedgerDB.lots[charMain] = nil
+		advanceTime(5)
+		analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+			charMain,
+			"Normal-Horde",
+			{ [7506] = 6 },
+			{},
+			{
+				[9701] = { itemID = 7506, qty = 2, status = 0 },
+				[9702] = { itemID = 7506, qty = 4, status = 0 },
+			},
+			mockNow
+		)
+		-- External cancel mail (no DB.lots row, no live AUCTION_CANCELED): decrements 6 -> 4 cleanly
+		advanceTime(2)
+		mail = { {
+			id = 7506, qty = 2, days = 30, returned = true, invoice = "", money = 0,
+			name = "Gnomish Universal Remote", subject = "Auction cancelled: Gnomish Universal Remote",
+		} }
+		fire("MAIL_SHOW")
+		fire("MAIL_INBOX_UPDATE")
+		TakeInboxItem(1, 1)
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 4,
+			"[P0-1] Unmatched external AH_CANCEL mail decrements ownedAuctions.active (6 -> 4) eliminating 2Q double-count")
+		-- Repeated inspection of same mail slot must NOT double-decrement!
+		TakeInboxItem(1, 1)
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 4,
+			"[P0-1] Repeated inspection of unmatched AH_CANCEL mail does NOT double-decrement")
+		fire("MAIL_CLOSED")
+
+		-- Live AUCTION_CANCELED (auctionID 9701, qty 2) decrements active 4 -> 2 and records canceledQty=2;
+		-- subsequent cancel return mail (using localized AUCTION_REMOVED_MAIL_SUBJECT) absorbs canceledQty without double-decrementing!
+		fire("AUCTION_CANCELED", 9701)
+		local oaAfterLiveCancel = _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+		check(oaAfterLiveCancel.active[7506] == 2
+			and oaAfterLiveCancel.canceledQty and oaAfterLiveCancel.canceledQty[7506] == 2,
+			"[P0-1] Live OnAuctionCanceled decrements active (4 -> 2) and records canceledQty=2")
+
+		advanceTime(2)
+		_G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction removed: %s"
+		mail = { {
+			id = 7506, qty = 2, days = 30, returned = true, invoice = "", money = 0,
+			name = "Gnomish Universal Remote", subject = "Auction removed: Gnomish Universal Remote",
+		} }
+		fire("MAIL_SHOW")
+		fire("MAIL_INBOX_UPDATE")
+		TakeInboxItem(1, 1)
+		fire("MAIL_CLOSED")
+		check(oaAfterLiveCancel.active[7506] == 2 and (oaAfterLiveCancel.canceledQty[7506] == nil),
+			"[P0-1] Cancel return mail absorbs live canceledQty=2 cleanly without double-decrementing active (active="
+				.. tostring(oaAfterLiveCancel.active[7506]) .. ")")
+
+		-- >52h stale ownedAuctions expiry: ignored in GetItemBreakdown, emits STALE_OWNED_AH in AnalyzePortfolio, pruned in SyncPortfolio
+		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = {
+			updatedAt = mockNow - (53 * 3600),
+			econ = "Normal-Horde",
+			active = { [7506] = 15 },
+			soldPending = { [7506] = 2 },
+			byAuctionID = { [9750] = { itemID = 7506, qty = 15, status = 0 } },
+		}
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = { { qty = 9, unit = 10000, auctionID = 9751, postedAt = mockNow - (53 * 3600) } },
+		}
+		analytics.Inventory.version = (analytics.Inventory.version or 1) + 1
+		local bdStale = analytics.Inventory.GetItemBreakdown(7506, "Normal-Horde")
+		check(bdStale.hasOwnedSnap == false and bdStale.hasCurCharOwnedSnap == false
+			and bdStale.ah == 0 and bdStale.ahActive == 0 and bdStale.ahSoldPending == 0,
+			string.format("[P0-1] >52h stale ownedAuctions & expired lots ignored in GetItemBreakdown (hasOwned=%s ah=%s sold=%s)",
+				tostring(bdStale.hasOwnedSnap), tostring(bdStale.ah), tostring(bdStale.ahSoldPending)))
+		local auditStale = analytics.Inventory.AnalyzePortfolio({ char = charMain, econ = "Normal-Horde" })
+		local sawStaleOwned = false
+		for _, f in ipairs(auditStale.findings or {}) do
+			if f.code == "STALE_OWNED_AH" and f.char == charMain and f.storedQty == 17 then
+				sawStaleOwned = true
+			end
+		end
+		check(sawStaleOwned and auditStale.summary and (auditStale.summary.stale or 0) >= 1,
+			"[P0-1] AnalyzePortfolio emits STALE_OWNED_AH (storedQty=17) under summary.stale for >52h ownedAuctions")
+		analytics.Inventory.SyncPortfolio({ char = charMain, econ = "Normal-Horde", pruneStaleOwnedAuctions = true })
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain] == nil,
+			"[P0-1] SyncPortfolio prunes >52h expired DB.ownedAuctions entry cleanly")
+
+		-------------------------------------------------------------------------------------------
+		-- [P1-1] captureOwnedAuctionsSnapshot: unresolved streaming rows rejected, allowEmpty=false
+		--        default when unqueried/unclosed, empty allowed when queried or canceled to 0
+		-------------------------------------------------------------------------------------------
+		_G.AuctionHouseFrame = makeWidget("Frame", "AuctionHouseFrame", _G.UIParent)
+		_G.AuctionHouseFrame:Show()
+		local queryOwnedCalls = 0
+		_G.C_AuctionHouse.QueryOwnedAuctions = function()
+			queryOwnedCalls = queryOwnedCalls + 1
+		end
+		_G.C_AuctionHouse.IsThrottledMessageSystemReady = function() return true end
+		Capture.InstallHooks()
+
+		-- Seed baseline valid snapshot (10x #7506)
+		analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+			charMain, "Normal-Horde",
+			{ [7506] = 10 }, {},
+			{ [9800] = { itemID = 7506, qty = 10, status = 0 } },
+			mockNow
+		)
+
+		-- Unresolved streaming row (resolvedRows=1 < n=2) -> MUST reject & keep 10x
+		local streamRows = {
+			{ auctionID = 9801, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 5, status = 0 },
+			{ auctionID = 9802, quantity = 1, status = 0 }, -- missing itemKey/itemID/itemLink
+		}
+		_G.C_AuctionHouse.GetNumOwnedAuctions = function() return #streamRows end
+		_G.C_AuctionHouse.GetOwnedAuctionInfo = function(idx) return streamRows[idx] end
+		fire("OWNED_AUCTIONS_UPDATED")
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 10,
+			"[P1-1] captureOwnedAuctionsSnapshot rejects partial streaming snapshot when resolvedRows < n")
+
+		-- Direct AcceptOwnedAuctionsSnapshot default allowEmpty == false rejects empty snapshot
+		local _, chgEmptyDirect = analytics.Inventory.AcceptOwnedAuctionsSnapshot(charMain, "Normal-Horde", {}, {}, {}, mockNow)
+		check(chgEmptyDirect == false and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 10,
+			"[P1-1] Inventory.AcceptOwnedAuctionsSnapshot defaults to allowEmpty=false and rejects empty snapshot")
+
+		-- Unqueried & uncanceled empty OWNED_AUCTIONS_UPDATED while AH open -> rejected (allowEmpty == false)
+		Capture.ResetOwnedAuctionsSession()
+		streamRows = {}
+		fire("OWNED_AUCTIONS_UPDATED")
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 10,
+			"[P1-1] captureOwnedAuctionsSnapshot rejects empty OWNED_AUCTIONS_UPDATED when unqueried and uncanceled")
+
+		-- AH closed while queried -> n == 0 still rejected (not ahShown and n == 0)
+		Capture.ResetOwnedAuctionsSession()
+		_G.C_AuctionHouse.QueryOwnedAuctions({})
+		_G.AuctionHouseFrame:Hide()
+		fire("OWNED_AUCTIONS_UPDATED")
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 10,
+			"[P1-1] captureOwnedAuctionsSnapshot rejects empty snapshot when AH frame is closed")
+
+		-- AH open + QueryOwnedAuctions called -> empty snapshot ACCEPTED
+		_G.AuctionHouseFrame:Show()
+		Capture.ResetOwnedAuctionsSession()
+		_G.C_AuctionHouse.QueryOwnedAuctions({})
+		fire("OWNED_AUCTIONS_UPDATED")
+		check(next(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active) == nil,
+			"[P1-1] captureOwnedAuctionsSnapshot accepts empty snapshot when queried in open AH session")
+
+		-- AH open + canceled to 0 (AUCTION_CANCELED) -> empty snapshot ACCEPTED
+		analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+			charMain, "Normal-Horde",
+			{ [7506] = 1 }, {},
+			{ [9810] = { itemID = 7506, qty = 1, status = 0 } },
+			mockNow
+		)
+		Capture.ResetOwnedAuctionsSession()
+		fire("AUCTION_CANCELED", 9810)
+		fire("OWNED_AUCTIONS_UPDATED")
+		check(next(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active) == nil,
+			"[P1-1] captureOwnedAuctionsSnapshot accepts empty snapshot when canceled to 0 in session")
+
+		-------------------------------------------------------------------------------------------
+		-- [P1-2] Multisell PostItem(qty=3) does NOT over-confirm unverified/waiting unrelated p2
+		-------------------------------------------------------------------------------------------
+		_G.MerchantMasterLedgerDB.days = {}
+		_G.MerchantMasterLedgerDB.lots = {}
+		Store.Rebuild()
+		for i = #Capture._pendingPostQueue, 1, -1 do table.remove(Capture._pendingPostQueue, i) end
+
+		bag = { [2447] = 1, [7506] = 3 } -- sorted slots: slot 1 = #2447, slot 2 = #7506
+		local loc2447 = ItemLocation:CreateFromBagAndSlot(0, 1)
+		local loc7506 = ItemLocation:CreateFromBagAndSlot(0, 2)
+		streamRows = {}
+		_G.C_AuctionHouse.GetNumOwnedAuctions = function() return #streamRows end
+		_G.C_AuctionHouse.GetOwnedAuctionInfo = function(idx) return streamRows[idx] end
+
+		-- PostItem multisell qty=3 for #7506 (p1), then unverified waiting PostItem qty=1 for unrelated #2447 (p2)
+		_G.C_AuctionHouse.PostItem(loc7506, 1, 3, 10000, 10000)
+		_G.C_AuctionHouse.PostItem(loc2447, 1, 1, 5000, 5000)
+		check(#Capture._pendingPostQueue == 2
+			and Capture._pendingPostQueue[1].itemID == 7506 and Capture._pendingPostQueue[1].isMultisell == true
+			and Capture._pendingPostQueue[2].itemID == 2447 and Capture._pendingPostQueue[2].unverified == true,
+			"[P1-2] Pending post queue holds multisell p1 (#7506 qty=3) and unverified p2 (#2447 qty=1)")
+
+		-- AH reports the 3 multisell #7506 auctions ONLY (0 #2447 auctions)
+		streamRows = {
+			{ auctionID = 9901, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 1, status = 0 },
+			{ auctionID = 9902, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 1, status = 0 },
+			{ auctionID = 9903, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 1, status = 0 },
+		}
+		fire("OWNED_AUCTIONS_UPDATED")
+
+		local postsAfterMulti = rawRows("AH_POST")
+		check(#postsAfterMulti == 1 and postsAfterMulti[1].itemID == 7506 and postsAfterMulti[1].qty == 3,
+			"[P1-2] Multisell PostItem(qty=3) confirms ONLY #7506 (got " .. tostring(#postsAfterMulti) .. " AH_POST rows)")
+		check(#Capture._pendingPostQueue == 1 and Capture._pendingPostQueue[1].itemID == 2447,
+			"[P1-2] Unverified waiting unrelated p2 (#2447) stays unconfirmed after multisell OWNED_AUCTIONS_UPDATED")
+
+		-- Even if a 4th unrelated external auction (#10561) appears (curCount > p2.ownedCount), unverified/needsConfirmation p2 is STILL not falsely confirmed
+		Capture._pendingPostQueue[1].needsConfirmation = true
+		streamRows[4] = { auctionID = 9904, itemKey = { itemID = 10561 }, itemID = 10561, quantity = 1, status = 0 }
+		fire("OWNED_AUCTIONS_UPDATED")
+		local postsAfterExtra = rawRows("AH_POST")
+		check(#postsAfterExtra == 1 and #Capture._pendingPostQueue == 1 and Capture._pendingPostQueue[1].itemID == 2447,
+			"[P1-2] Fallback loop honors isPendingPostAwaitingConfirm and never over-confirms waiting p2 on unrelated count increase")
+		for i = #Capture._pendingPostQueue, 1, -1 do table.remove(Capture._pendingPostQueue, i) end
+
+		-------------------------------------------------------------------------------------------
+		-- [P1-3] PrimeOwnedAuctionsQuery aborts when MarketScan.GetState().active, AHChannel.IsBusy,
+		--        or AHCancelEngine.lastOwnedQueryAt > 0, and succeeds when all clear
+		-------------------------------------------------------------------------------------------
+		_G.AuctionHouseFrame:Show()
+		host.app._ahBuyingMode = false
+		local msActive, msBagScan, chBusy, cancelLastQ = false, false, false, 0
+		host.MarketScan = {
+			GetState = function() return { active = msActive } end,
+			HasActiveBagScan = function() return msBagScan end,
+		}
+		host.AHChannel = {
+			IsBusy = function() return chBusy end,
+		}
+		host.AHCancelEngine = {
+			GetState = function()
+				return { pendingOwnedRefresh = false, ownedLoaded = false, scanning = false, lastOwnedQueryAt = cancelLastQ }
+			end,
+		}
+
+		local function runPrime()
+			Capture.ResetOwnedAuctionsSession()
+			queryOwnedCalls = 0
+			local scheduled = Capture.PrimeOwnedAuctionsQuery()
+			advanceTime(0.35)
+			return scheduled, queryOwnedCalls
+		end
+
+		-- Abort 1: MarketScan.GetState().active == true
+		msActive, msBagScan, chBusy, cancelLastQ = true, false, false, 0
+		local _, q1 = runPrime()
+		check(q1 == 0, "[P1-3] PrimeOwnedAuctionsQuery aborts when MarketScan.GetState().active == true")
+
+		-- Abort 2: MarketScan.HasActiveBagScan() == true
+		msActive, msBagScan, chBusy, cancelLastQ = false, true, false, 0
+		local _, q2 = runPrime()
+		check(q2 == 0, "[P1-3] PrimeOwnedAuctionsQuery aborts when MarketScan.HasActiveBagScan() == true")
+
+		-- Abort 3: AHChannel.IsBusy() == true
+		msActive, msBagScan, chBusy, cancelLastQ = false, false, true, 0
+		local _, q3 = runPrime()
+		check(q3 == 0, "[P1-3] PrimeOwnedAuctionsQuery aborts when AHChannel.IsBusy() == true")
+
+		-- Abort 4: AHCancelEngine.lastOwnedQueryAt > 0
+		msActive, msBagScan, chBusy, cancelLastQ = false, false, false, mockNow - 10
+		local _, q4 = runPrime()
+		check(q4 == 0, "[P1-3] PrimeOwnedAuctionsQuery aborts when AHCancelEngine.lastOwnedQueryAt > 0")
+
+		-- Success: all clear
+		msActive, msBagScan, chBusy, cancelLastQ = false, false, false, 0
+		local schedOk, q5 = runPrime()
+		check(schedOk == true and q5 == 1,
+			"[P1-3] PrimeOwnedAuctionsQuery fires QueryOwnedAuctions once when MarketScan/AHChannel/AHCancelEngine are all clear (got " .. tostring(q5) .. ")")
+
+		-- Idempotent within same AH session (already queried -> returns false and does not re-query)
+		local schedDup = Capture.PrimeOwnedAuctionsQuery()
+		advanceTime(0.35)
+		check(schedDup == false and queryOwnedCalls == 1,
+			"[P1-3] PrimeOwnedAuctionsQuery does not re-query within the same AH session")
+
+		-- Restore real AH host modules before Round 3 event-driven regression checks
+		host.MarketScan = oldMarketScan
+		host.AHChannel = oldAHChannel
+		host.AHCancelEngine = oldAHCancelEngine
+
+		-------------------------------------------------------------------------------------------
+		-- [R3 P1-1] Pre-snapshot AH_SELL / AH_EXPIRE / AH_CANCEL mailArrival guard &
+		--           live OnAuctionCanceled -> OWNED_AUCTIONS_UPDATED canceledQty preservation
+		-------------------------------------------------------------------------------------------
+		do
+			_G.MerchantMasterLedgerDB.seenMail = {}
+			_G.MerchantMasterLedgerDB.lots[charMain] = nil
+			_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
+			advanceTime(120)
+			local r3SnapAt = mockNow
+			analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+				charMain,
+				"Normal-Horde",
+				{ [7506] = 5 },
+				{},
+				{ [9950] = { itemID = 7506, qty = 5, status = 0 } },
+				r3SnapAt
+			)
+
+			-- 1. Pre-snapshot AH_SELL mail (days=29.9 -> mailArrivedAt < oa.updatedAt) looted 20s after snapshot
+			--    must record the sale row WITHOUT decrementing remaining oa.active (stays 5, not 1)
+			advanceTime(20)
+			local sellBefore = #rawRows("AH_SELL")
+			mail = { {
+				id = 7506, qty = 4, days = 29.9, gross = 40000, deposit = 200, fee = 2000,
+				money = 38200, name = "Gnomish Universal Remote", subject = "Auction successful: Gnomish Universal Remote (4)",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxMoney(1)
+			fire("CLOSE_INBOX_ITEM", 1)
+			advanceTime(0.6)
+			fire("MAIL_CLOSED")
+			check(#rawRows("AH_SELL") == sellBefore + 1
+				and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 5,
+				"[R3 P1-1] Pre-snapshot AH_SELL mail (days=29.9) records sale without decrementing remaining oa.active (got "
+					.. tostring(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506]) .. ")")
+
+			-- 2. Pre-snapshot AH_EXPIRE mail (days=29.9) looted after snapshot keeps oa.active == 5 (not 2)
+			advanceTime(5)
+			local expBefore = #rawRows("AH_EXPIRE")
+			mail = { {
+				id = 7506, qty = 3, days = 29.9, returned = true, invoice = "", money = 0,
+				name = "Gnomish Universal Remote", subject = "Auction expired: Gnomish Universal Remote",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxItem(1, 1)
+			fire("CLOSE_INBOX_ITEM", 1)
+			advanceTime(0.6)
+			fire("MAIL_CLOSED")
+			check(#rawRows("AH_EXPIRE") == expBefore + 1
+				and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 5,
+				"[R3 P1-1] Pre-snapshot AH_EXPIRE mail (days=29.9) records expiry without decrementing remaining oa.active (got "
+					.. tostring(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506]) .. ")")
+
+			-- 3. Pre-snapshot AH_CANCEL mail (days=29.9) leaves oa.active == 5 both unmatched (no DB.lots) and matched (open DB.lots)
+			advanceTime(5)
+			mail = { {
+				id = 7506, qty = 2, days = 29.9, returned = true, invoice = "", money = 0,
+				name = "Gnomish Universal Remote", subject = "Auction cancelled: Gnomish Universal Remote",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxItem(1, 1)
+			fire("CLOSE_INBOX_ITEM", 1)
+			advanceTime(0.6)
+			fire("MAIL_CLOSED")
+			check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 5,
+				"[R3 P1-1] Pre-snapshot unmatched AH_CANCEL mail (days=29.9) does not decrement remaining oa.active (got "
+					.. tostring(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506]) .. ")")
+
+			_G.MerchantMasterLedgerDB.lots[charMain] = {
+				[7506] = { { qty = 1, unit = 10000, auctionID = 9951, postedAt = r3SnapAt - 7200 } },
+			}
+			local cancelBefore = #rawRows("AH_CANCEL")
+			advanceTime(5)
+			mail = { {
+				id = 7506, qty = 1, days = 29.9, returned = true, invoice = "", money = 0,
+				name = "Gnomish Universal Remote", subject = "Auction cancelled: Gnomish Universal Remote",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxItem(1, 1)
+			fire("CLOSE_INBOX_ITEM", 1)
+			advanceTime(0.6)
+			fire("MAIL_CLOSED")
+			check(#rawRows("AH_CANCEL") == cancelBefore + 1
+				and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 5,
+				"[R3 P1-1] Pre-snapshot matched AH_CANCEL mail (days=29.9) records cancel without decrementing remaining oa.active (got "
+					.. tostring(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506]) .. ")")
+			_G.MerchantMasterLedgerDB.lots[charMain] = nil
+
+			-- 4. Live OnAuctionCanceled -> immediate OWNED_AUCTIONS_UPDATED (AcceptOwnedAuctionsSnapshot) preserves canceledQty
+			--    so looting cancel return mail shortly afterwards absorbs canceledQty cleanly without double-decrementing oa.active
+			_G.MerchantMasterLedgerDB.seenMail = {}
+			_G.AuctionHouseFrame:Show()
+			advanceTime(30)
+			analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+				charMain,
+				"Normal-Horde",
+				{ [7506] = 7 },
+				{},
+				{
+					[9961] = { itemID = 7506, qty = 2, status = 0 },
+					[9962] = { itemID = 7506, qty = 5, status = 0 },
+				},
+				mockNow
+			)
+			-- Live cancel 2 of 7 (#9961) -> active 7 -> 5, canceledQty = 2
+			fire("AUCTION_CANCELED", 9961)
+			local oaLiveR3 = _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+			check(oaLiveR3 and oaLiveR3.active[7506] == 5
+				and oaLiveR3.canceledQty
+				and oaLiveR3.canceledQty[7506] == 2,
+				string.format("[R3 P1-1] Live AUCTION_CANCELED drops active 7 -> 5 and seeds canceledQty=2 (active=%s canceledQty=%s)",
+					tostring(oaLiveR3 and oaLiveR3.active[7506]),
+					tostring(oaLiveR3 and oaLiveR3.canceledQty and oaLiveR3.canceledQty[7506])))
+
+			-- Immediate OWNED_AUCTIONS_UPDATED reports remaining 5 active (#9962) -> MUST preserve canceledQty=2
+			advanceTime(1)
+			streamRows = {
+				{ auctionID = 9962, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 5, status = 0 },
+			}
+			_G.C_AuctionHouse.GetNumOwnedAuctions = function() return #streamRows end
+			_G.C_AuctionHouse.GetOwnedAuctionInfo = function(idx) return streamRows[idx] end
+			fire("OWNED_AUCTIONS_UPDATED")
+			local oaPreserved = _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+			check(oaPreserved.active[7506] == 5
+				and oaPreserved.canceledQty and oaPreserved.canceledQty[7506] == 2,
+				"[R3 P1-1] Immediate OWNED_AUCTIONS_UPDATED preserves unabsorbed canceledQty=2 across AcceptOwnedAuctionsSnapshot")
+
+			-- Stale pre-snapshot cancel mail (days=29.9, older than firstAt - 120s) must NOT steal the fresh live canceledQty!
+			advanceTime(2)
+			mail = { {
+				id = 7506, qty = 2, days = 29.9, returned = true, invoice = "", money = 0,
+				name = "Gnomish Universal Remote", subject = "Auction cancelled: Gnomish Universal Remote",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxItem(1, 1)
+			fire("MAIL_CLOSED")
+			check(oaPreserved.active[7506] == 5
+				and oaPreserved.canceledQty and oaPreserved.canceledQty[7506] == 2,
+				"[R3 P1-1] Stale pre-snapshot cancel mail (days=29.9) does not steal fresh live canceledQty=2")
+
+			-- Looting live cancel return mail shortly after OWNED_AUCTIONS_UPDATED (days=30, mailArrivedAt >= snapAt):
+			-- absorbs preserved canceledQty=2 cleanly without deducting a 2nd time from remaining active (stays 5, not 3)!
+			advanceTime(7)
+			mail = { {
+				id = 7506, qty = 2, days = 30, returned = true, invoice = "", money = 0,
+				name = "Gnomish Universal Remote", subject = "Auction cancelled: Gnomish Universal Remote",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxItem(1, 1)
+			mail = {}
+			fire("MAIL_INBOX_UPDATE")
+			fire("MAIL_CLOSED")
+			check(oaPreserved.active[7506] == 5
+				and (oaPreserved.canceledQty == nil or oaPreserved.canceledQty[7506] == nil),
+				"[R3 P1-1] Cancel return mail (days=30) absorbs preserved canceledQty=2 without double-decrementing active (got "
+					.. tostring(oaPreserved.active[7506]) .. ")")
+
+			-- Also cover return mail with slight arrival lag (days = 30 - 10/86400 -> mailArrivedAt == cancelTs < snapAt):
+			-- absorbs preserved canceledQty cleanly BEFORE the sat < snapAt guard while keeping remaining active untouched
+			_G.MerchantMasterLedgerDB.seenMail = {}
+			advanceTime(30)
+			analytics.Inventory.AcceptOwnedAuctionsSnapshot(
+				charMain,
+				"Normal-Horde",
+				{ [7506] = 7 },
+				{},
+				{
+					[9971] = { itemID = 7506, qty = 2, status = 0 },
+					[9972] = { itemID = 7506, qty = 5, status = 0 },
+				},
+				mockNow
+			)
+			fire("AUCTION_CANCELED", 9971)
+			advanceTime(1)
+			streamRows = {
+				{ auctionID = 9972, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 5, status = 0 },
+			}
+			fire("OWNED_AUCTIONS_UPDATED")
+			local oaSkew = _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+			advanceTime(9)
+			mail = { {
+				id = 7506, qty = 2, days = 30 - (10 / 86400), returned = true, invoice = "", money = 0,
+				name = "Gnomish Universal Remote", subject = "Auction cancelled: Gnomish Universal Remote",
+			} }
+			fire("MAIL_SHOW")
+			fire("MAIL_INBOX_UPDATE")
+			TakeInboxItem(1, 1)
+			mail = {}
+			fire("MAIL_INBOX_UPDATE")
+			fire("MAIL_CLOSED")
+			check(oaSkew.active[7506] == 5
+				and (oaSkew.canceledQty == nil or oaSkew.canceledQty[7506] == nil),
+				"[R3 P1-1] Cancel return mail (days=30-10/86400) absorbs preserved canceledQty cleanly even when mailArrivedAt < snapAt (got "
+					.. tostring(oaSkew.active[7506]) .. ")")
+		end
+
+		-------------------------------------------------------------------------------------------
+		-- [R3 P2-1] Forever alias consolidation (Store.MergeCharKey & Inventory.SyncPortfolio)
+		--           keeps the fresher ownedAuctions.updatedAt snapshot
+		-------------------------------------------------------------------------------------------
+		do
+			local p2Alias = "Normal-Horde-Forever-R3Merge"
+			local p2AliasOlder = "Normal-Horde-R3Merge"
+			local p2Canon = "Normal-Horde-Forever-R3Merge Stone"
+			_G.MerchantMasterDB.chars[p2Alias] = { name = "R3Merge", economy = "Normal-Horde", faction = "Horde", bags = {} }
+			_G.MerchantMasterDB.chars[p2AliasOlder] = { name = "R3Merge", economy = "Normal-Horde", faction = "Horde", bags = {} }
+			_G.MerchantMasterDB.chars[p2Canon] = { name = "R3Merge Stone", economy = "Normal-Horde", faction = "Horde", bags = {} }
+
+			-- 1. Store.MergeCharKey: fresher srcOwned.updatedAt overwrites older non-zero dstOwned.updatedAt
+			_G.MerchantMasterLedgerDB.ownedAuctions[p2Canon] = {
+				updatedAt = mockNow - 600, econ = "Normal-Horde",
+				active = { [7506] = 4 }, soldPending = {},
+				byAuctionID = { [9980] = { itemID = 7506, qty = 4, status = 0 } },
+			}
+			_G.MerchantMasterLedgerDB.ownedAuctions[p2Alias] = {
+				updatedAt = mockNow, econ = "Normal-Horde",
+				active = { [7506] = 14 }, soldPending = { [7506] = 1 },
+				byAuctionID = { [9981] = { itemID = 7506, qty = 14, status = 0 } },
+			}
+			local okFresh = Store.MergeCharKey(p2Alias, p2Canon, _G.MerchantMasterDB.chars)
+			check(okFresh == true
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Alias] == nil
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Canon] ~= nil
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Canon].updatedAt == mockNow
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Canon].active[7506] == 14
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Canon].soldPending[7506] == 1,
+				"[R3 P2-1] Store.MergeCharKey keeps fresher src ownedAuctions snapshot over older non-zero dst snapshot")
+
+			-- 2. Store.MergeCharKey: stale srcOwned.updatedAt does NOT overwrite fresher dstOwned.updatedAt
+			_G.MerchantMasterLedgerDB.ownedAuctions[p2AliasOlder] = {
+				updatedAt = mockNow - 1200, econ = "Normal-Horde",
+				active = { [7506] = 1 }, soldPending = {},
+				byAuctionID = { [9982] = { itemID = 7506, qty = 1, status = 0 } },
+			}
+			local okStale = Store.MergeCharKey(p2AliasOlder, p2Canon, _G.MerchantMasterDB.chars)
+			check(okStale == true
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2AliasOlder] == nil
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Canon].updatedAt == mockNow
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2Canon].active[7506] == 14,
+				"[R3 P2-1] Store.MergeCharKey preserves fresher dst ownedAuctions snapshot over older src snapshot")
+
+			-- 3. Inventory.SyncPortfolio (Forever surname migration + cleanupAliasChars fallback path):
+			--    both keep the fresher ownedAuctions.updatedAt snapshot
+			local p2SyncOld = "Normal-Horde-Forever-R3Sync"
+			local p2SyncNew = "Normal-Horde-Forever-R3Sync Stone"
+			_G.MerchantMasterDB.chars[p2SyncOld] = { name = "R3Sync", economy = "Normal-Horde", faction = "Horde", bags = {} }
+			_G.MerchantMasterDB.chars[p2SyncNew] = { name = "R3Sync Stone", economy = "Normal-Horde", faction = "Horde", bags = {} }
+			_G.MerchantMasterLedgerDB.ownedAuctions[p2SyncNew] = {
+				updatedAt = mockNow - 400, econ = "Normal-Horde",
+				active = { [7506] = 2 }, soldPending = {},
+				byAuctionID = { [9983] = { itemID = 7506, qty = 2, status = 0 } },
+			}
+			_G.MerchantMasterLedgerDB.ownedAuctions[p2SyncOld] = {
+				updatedAt = mockNow, econ = "Normal-Horde",
+				active = { [7506] = 9 }, soldPending = {},
+				byAuctionID = { [9984] = { itemID = 7506, qty = 9, status = 0 } },
+			}
+			analytics.Inventory.SyncPortfolio({ char = charMain, econ = "Normal-Horde", now = mockNow })
+			check(_G.MerchantMasterLedgerDB.ownedAuctions[p2SyncOld] == nil
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2SyncNew] ~= nil
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2SyncNew].updatedAt == mockNow
+				and _G.MerchantMasterLedgerDB.ownedAuctions[p2SyncNew].active[7506] == 9,
+				"[R3 P2-1] SyncPortfolio Forever alias consolidation keeps fresher ownedAuctions snapshot")
+
+			-- Direct coverage of Inventory.lua cleanupAliasChars fallback merge when Store.MergeCharKey is absent
+			local p2FallbackAlias = "Normal-Horde-R2Goblin"
+			local savedMerge = Store.MergeCharKey
+			local fbOk, fbErr = pcall(function()
+				Store.MergeCharKey = nil
+				_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = {
+					updatedAt = mockNow - 500, econ = "Normal-Horde",
+					active = { [7506] = 3 }, soldPending = {},
+					byAuctionID = { [9985] = { itemID = 7506, qty = 3, status = 0 } },
+				}
+				_G.MerchantMasterLedgerDB.ownedAuctions[p2FallbackAlias] = {
+					updatedAt = mockNow, econ = "Normal-Horde",
+					active = { [7506] = 11 }, soldPending = {},
+					byAuctionID = { [9986] = { itemID = 7506, qty = 11, status = 0 } },
+				}
+				analytics.Inventory.SyncPortfolio({ char = charMain, econ = "Normal-Horde", now = mockNow })
+				check(_G.MerchantMasterLedgerDB.ownedAuctions[p2FallbackAlias] == nil
+					and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].updatedAt == mockNow
+					and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 11,
+					"[R3 P2-1] SyncPortfolio cleanupAliasChars fallback copies fresher alias ownedAuctions over older dst")
+
+				_G.MerchantMasterLedgerDB.ownedAuctions[p2FallbackAlias] = {
+					updatedAt = mockNow - 900, econ = "Normal-Horde",
+					active = { [7506] = 2 }, soldPending = {},
+					byAuctionID = { [9987] = { itemID = 7506, qty = 2, status = 0 } },
+				}
+				analytics.Inventory.SyncPortfolio({ char = charMain, econ = "Normal-Horde", now = mockNow })
+				check(_G.MerchantMasterLedgerDB.ownedAuctions[p2FallbackAlias] == nil
+					and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].updatedAt == mockNow
+					and _G.MerchantMasterLedgerDB.ownedAuctions[charMain].active[7506] == 11,
+					"[R3 P2-1] SyncPortfolio cleanupAliasChars fallback preserves fresher dst ownedAuctions over stale alias")
+			end)
+			Store.MergeCharKey = savedMerge
+			check(fbOk, "[R3 P2-1] SyncPortfolio fallback check failed: " .. tostring(fbErr))
+		end
+	end)
+
+	_G.MerchantMasterLedgerDB = oldLedger
+	_G.MerchantMasterDB = oldHostDB
+	host.app.charKey = oldCharKey
+	host.app.char = oldAppChar
+	host.app.cachedBagCounts = oldBagCounts
+	host.app.cachedBagCountsByID = oldBagCountsByID
+	host.app._ahBuyingMode = oldBuyingMode
+	host.GetItemMarketPrice = oldGetMarket
+	host.GetVendorSellPrice = oldGetVendor
+	host.IsItemSellable = oldIsSellable
+	host.MarketScan = oldMarketScan
+	host.AHChannel = oldAHChannel
+	host.AHCancelEngine = oldAHCancelEngine
+	_G.AuctionHouseFrame = oldAHFrame
+	_G.AUCTION_REMOVED_MAIL_SUBJECT = oldRemovedSubj
+	_G.HasNewMail = oldHasNewMail
+	_G.C_AuctionHouse.GetNumOwnedAuctions = oldGetNumOwned
+	_G.C_AuctionHouse.GetOwnedAuctionInfo = oldGetOwnedInfo
+	_G.C_AuctionHouse.QueryOwnedAuctions = oldQueryOwned
+	if oldQueryOwned == nil and hookTargets[_G.C_AuctionHouse] then
+		hookTargets[_G.C_AuctionHouse].QueryOwnedAuctions = nil
+	end
+	_G.C_AuctionHouse.IsThrottledMessageSystemReady = oldIsThrottledReady
+	_G.GetInboxItem = oldGetInboxItem
+	Capture.visitedMailboxThisSession = oldVisited
+	mockNow, mockGetTime = oldNow, oldGetTime
+	Capture.ResetOwnedAuctionsSession()
+	Store.Init()
+	Model.Invalidate()
+	check(ok, tostring(err))
+end)
+
 _G._MM_TEST_HOST = host
 print(string.format("Analytics suite: %d cases, %d assertions, %d failures", cases, assertions, #failures))
 if #failures > 0 then error(table.concat(failures, "\n\n"), 0) end

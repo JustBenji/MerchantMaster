@@ -3625,4 +3625,173 @@ do
     MH.inboxQuickStrip = savedStrip
 end
 
+-- Section 18: Two-phase AH gold deletion & new mail arrival never double-count lootedCopper
+do
+    local savedMF = _G.MailFrame
+    local savedIF = _G.InboxFrame
+    local savedSF = _G.SendMailFrame
+    local savedOF = _G.OpenMailFrame
+    local savedMoney = _G.GetMoney
+    local savedGetNum = _G.GetInboxNumItems
+    local savedGetHdr = _G.GetInboxHeaderInfo
+    local savedGetInv = _G.GetInboxInvoiceInfo
+    local savedGetItem = _G.GetInboxItem
+    local savedGetLink = _G.GetInboxItemLink
+    local savedTakeItem = _G.TakeInboxItem
+    local savedTakeMoney = _G.TakeInboxMoney
+    local savedAutoLoot = _G.AutoLootMailItem
+    local savedCont = _G.C_Container
+    local savedCItem = _G.C_Item
+    local savedAttach = _G.ATTACHMENTS_MAX_RECEIVE
+
+    local box = {}
+    local playerCash = 500000
+    local dynamicCash = true
+    local inFlightTake = nil
+    local pendingEmptySlot = nil
+
+    _G.ATTACHMENTS_MAX_RECEIVE = 12
+    _G.MailFrame = { IsShown = function() return true end }
+    _G.InboxFrame = { IsShown = function() return true end }
+    _G.SendMailFrame = { IsShown = function() return false end }
+    _G.OpenMailFrame = { IsShown = function() return false end }
+    _G.GetMoney = function() return playerCash end
+    _G.GetInboxNumItems = function() return #box, #box end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = box[i]
+        if not m then return end
+        return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 30, 0, true, false, false, true, false
+    end
+    _G.GetInboxInvoiceInfo = function(i)
+        local m = box[i]
+        return m and m.invoiceType or nil
+    end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+    _G.TakeInboxItem = function() end
+    _G.AutoLootMailItem = function() end
+    _G.TakeInboxMoney = function(i)
+        inFlightTake = i
+    end
+    _G.C_Container = {
+        GetContainerNumFreeSlots = function(bag) return (bag == 0) and 16 or 0, 0 end,
+    }
+    _G.C_Item = { GetItemInfoInstant = function() return nil end }
+
+    local function runTwoPhaseCase(mode, useDynamicMoney, injectArrivalAtStep)
+        box = {}
+        for i = 1, 10 do
+            box[i] = {
+                sender = "Auction House",
+                subject = "Auction successful: Benji Mongoose",
+                invoiceType = "seller",
+                money = 21000,
+                cod = 0,
+            }
+        end
+        playerCash = 500000
+        dynamicCash = useDynamicMoney
+        inFlightTake = nil
+        pendingEmptySlot = nil
+
+        MH.OnEvent(nil, "MAIL_SHOW")
+        if mode == "gold_only" then
+            MH.StartGoldFetch()
+        else
+            MH.Start("all")
+        end
+
+        local arrived = false
+        local guard = 0
+        while MH.IsActive() and guard < 80 do
+            guard = guard + 1
+            if injectArrivalAtStep and (not arrived) and guard == injectArrivalAtStep and inFlightTake ~= nil then
+                arrived = true
+                -- New mail arrives at bottom (index 1) BEFORE in-flight TakeInboxMoney finishes;
+                -- wait: AH mail also shifts existing slots up by 1, OR test slot-10 stays identical after Phase 2 delete + new mail!
+                -- Add new mail at end (index #box + 1) while inFlightTake stays untouched at same index!
+                box[#box + 1] = {
+                    sender = "Auction House",
+                    subject = "Auction successful: Late Sale",
+                    invoiceType = "seller",
+                    money = 21000,
+                    cod = 0,
+                }
+                MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+            elseif pendingEmptySlot ~= nil then
+                -- Phase 2: server deletes emptied mail BEFORE the next in-flight TakeInboxMoney completes
+                local delIdx = pendingEmptySlot
+                pendingEmptySlot = nil
+                table.remove(box, delIdx)
+                MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+            elseif inFlightTake ~= nil then
+                -- Phase 1: server zeroes money on mail (mail briefly remains empty) and credits money
+                local idx = inFlightTake
+                inFlightTake = nil
+                local m = box[idx]
+                if m and (m.money or 0) > 0 then
+                    if dynamicCash then
+                        playerCash = playerCash + m.money
+                    end
+                    m.money = 0
+                    pendingEmptySlot = idx
+                end
+                MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+            else
+                break
+            end
+        end
+        local snap = MH.GetState()
+        local out = {
+            active = snap.active,
+            lootedCopper = snap.lootedCopper,
+            lootedCount = snap.lootedCount,
+            skippedBlocked = snap.skippedBlocked,
+            statusText = snap.statusText,
+            rem = #box,
+        }
+        MH.OnEvent(nil, "MAIL_CLOSED")
+        return out
+    end
+
+    local cDynGold = runTwoPhaseCase("gold_only", true)
+    eq(cDynGold.active, false, "18.1a Two-phase gold_only (dynamic GetMoney) finishes")
+    eq(cDynGold.lootedCopper, 210000, "18.1b Exact 21g 00s (210,000c) collected, zero double-count (got " .. tostring(cDynGold.lootedCopper) .. ")")
+    eq(cDynGold.lootedCount, 10, "18.1c Exact 10 mails counted (got " .. tostring(cDynGold.lootedCount) .. ")")
+    eq(cDynGold.skippedBlocked, 0, "18.1d No phantom retries/skips across two-phase deletes")
+    eq(cDynGold.statusText, "Collected 21g 00s (10 mails)", "18.1e Status displays 'Collected 21g 00s (10 mails)' (got '" .. tostring(cDynGold.statusText) .. "')")
+
+    local cStatGold = runTwoPhaseCase("gold_only", false)
+    eq(cStatGold.lootedCopper, 210000, "18.2a Static GetMoney two-phase gold_only collects exact 210,000c (got " .. tostring(cStatGold.lootedCopper) .. ")")
+    eq(cStatGold.lootedCount, 10, "18.2b Static GetMoney gold_only counts exact 10 mails")
+    eq(cStatGold.skippedBlocked, 0, "18.2c Static GetMoney gold_only skips 0")
+
+    local cDynAll = runTwoPhaseCase("all", true)
+    eq(cDynAll.lootedCopper, 210000, "18.3a Collect All ('all') two-phase collects exact 210,000c (got " .. tostring(cDynAll.lootedCopper) .. ")")
+    eq(cDynAll.lootedCount, 10, "18.3b Collect All ('all') counts exact 10 mails")
+    eq(cDynAll.skippedBlocked, 0, "18.3c Collect All ('all') skips 0")
+
+    local cArr = runTwoPhaseCase("gold_only", true, 3)
+    eq(cArr.lootedCopper, 231000, "18.4a New mail arrival mid-take collects exact 11*21,000=231,000c with zero double-count (got " .. tostring(cArr.lootedCopper) .. ")")
+    eq(cArr.lootedCount, 11, "18.4b New mail arrival mid-take counts exact 11 mails")
+    eq(cArr.skippedBlocked, 0, "18.4c New mail arrival mid-take skips 0")
+
+    _G.MailFrame = savedMF
+    _G.InboxFrame = savedIF
+    _G.SendMailFrame = savedSF
+    _G.OpenMailFrame = savedOF
+    _G.GetMoney = savedMoney
+    _G.GetInboxNumItems = savedGetNum
+    _G.GetInboxHeaderInfo = savedGetHdr
+    _G.GetInboxInvoiceInfo = savedGetInv
+    _G.GetInboxItem = savedGetItem
+    _G.GetInboxItemLink = savedGetLink
+    _G.TakeInboxItem = savedTakeItem
+    _G.TakeInboxMoney = savedTakeMoney
+    _G.AutoLootMailItem = savedAutoLoot
+    _G.C_Container = savedCont
+    _G.C_Item = savedCItem
+    _G.ATTACHMENTS_MAX_RECEIVE = savedAttach
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

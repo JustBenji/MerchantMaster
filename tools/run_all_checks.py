@@ -50,6 +50,7 @@ SERIAL_TIMING_SUITES = {
     "perf_slice_b",
     "professor_formulas",
     "sniper_de_fixes",
+    "test_goblin_finance_top20",
 }
 
 SUMMARY_TAGS = (
@@ -85,7 +86,11 @@ SUMMARY_TAGS = (
     "Fable Apple HIG suite:",
     "Warcraft skins suite:",
     "Realm Market suite:",
+    "Goblin Finance suite:",
+    "Goblin Finance Top 20 suite:",
     "Inventory snapshots suite:",
+    "Stock Book suite:",
+    "Darkmoon Tickets suite:",
     "Legacy Merge Modal suite:",
     "Collapsible Sidebar suite:",
 )
@@ -173,10 +178,14 @@ def main() -> int:
         ("all_items", [LUA, str(TESTS / "test_all_items.lua")], TESTS),
         ("watchlist", [LUA, str(TESTS / "test_watchlist.lua")], TESTS),
         ("stock_portfolio", [LUA, str(TESTS / "test_stock_portfolio.lua")], TESTS),
+        ("stock_book", [LUA, str(TESTS / "test_stock_book.lua")], TESTS),
+        ("darkmoon_tickets", [LUA, str(TESTS / "test_darkmoon_tickets.lua")], TESTS),
         ("test_armory", [LUA, str(TESTS / "test_armory.lua")], TESTS),
         ("dashboard_brief", [LUA, str(TESTS / "test_dashboard_brief.lua")], TESTS),
         ("dashboard_bloomberg", [LUA, str(TESTS / "test_dashboard_bloomberg.lua")], TESTS),
         ("realm_market", [LUA, str(TESTS / "test_realm_market.lua")], TESTS),
+        ("test_goblin_finance", [LUA, str(TESTS / "test_goblin_finance.lua")], TESTS),
+        ("test_goblin_finance_top20", [LUA, str(TESTS / "test_goblin_finance_top20.lua")], TESTS),
         ("vendor_crafter", [LUA, str(TESTS / "test_vendor_crafter.lua")], TESTS),
         ("disenchant_crafter", [LUA, str(TESTS / "test_disenchant_crafter.lua")], TESTS),
         ("sniper", [LUA, str(TESTS / "test_sniper.lua")], TESTS),
