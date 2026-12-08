@@ -3676,14 +3676,6 @@ end
 function Proto:Invalidate()
     self._snap = nil
     self._dirty = true
-    local cur, vis = self.frame, true
-    while cur do
-        if (cur.IsVisible and not cur:IsVisible()) or (cur.IsShown and not cur:IsShown()) then vis = false; break end
-        cur = cur.GetParent and cur:GetParent() or nil
-    end
-    if vis then
-        self:Render()
-    end
 end
 
 function Proto:GetSnapshot()

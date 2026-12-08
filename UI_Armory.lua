@@ -7052,7 +7052,11 @@ function A.Create(parent, ctx)
 		S.liveEventsRegistered = true
 		pcall(v.RegisterEvent, v, "GET_ITEM_INFO_RECEIVED")
 		for evName in pairs(C.STAT_EVENTS) do
-			pcall(v.RegisterEvent, v, evName)
+			if C.UNIT_STAT_EVENTS[evName] and type(v.RegisterUnitEvent) == "function" then
+				pcall(v.RegisterUnitEvent, v, evName, "player")
+			else
+				pcall(v.RegisterEvent, v, evName)
+			end
 		end
 	end
 	local function unregisterLiveEvents()
@@ -7069,7 +7073,19 @@ function A.Create(parent, ctx)
 			if C.UNIT_STAT_EVENTS[event] and arg1 ~= nil then
 				if not H.readable(arg1) or arg1 ~= "player" then return end
 			end
-			H.updateCharacterStats()
+			if C_Timer and type(C_Timer.After) == "function" then
+				if not S._statUpdatePending then
+					S._statUpdatePending = true
+					C_Timer.After(0.15, function()
+						S._statUpdatePending = nil
+						if H.isActive() then
+							H.updateCharacterStats()
+						end
+					end)
+				end
+			else
+				H.updateCharacterStats()
+			end
 			return
 		end
 		if event ~= "GET_ITEM_INFO_RECEIVED" then return end

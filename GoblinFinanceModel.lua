@@ -4528,7 +4528,7 @@ function H.cacheSignature(econKey, now, region, hasNowOverride)
     local pRev = (type(ns.GetPriceDataRevision) == "function" and H.safeNum(ns.GetPriceDataRevision(), 0))
         or (type(ns.GetEffectivePriceVersion) == "function" and H.safeNum(ns.GetEffectivePriceVersion(), 0))
         or (ns.priceCacheEpoch or 0)
-    local timePart = hasNowOverride and now or floor(now / 300)
+    local timePart = hasNowOverride and now or floor(now / 86400)
     return format("%s|%s|%s|%d", tostring(econKey), tostring(region or "EU"), tostring(pRev), timePart)
 end
 

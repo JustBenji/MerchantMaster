@@ -300,7 +300,7 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
     if hasNowOverride then
         timeBucket = floor(now)
     else
-        timeBucket = floor(now / 300)
+        timeBucket = floor(now / 86400)
     end
     return format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
         tostring(econKey),

@@ -986,7 +986,8 @@ function Methods:Render(force)
     local bodyW = max(320, rw)
     local bodyH = max(240, rh - C.HEADER_H)
     local econKey = snapOpts and (snapOpts.econ or snapOpts.economy or snapOpts.econKey) or ""
-    local priceRev = (type(ns.GetPriceRevision) == "function" and ns.GetPriceRevision()) or 0
+    local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision())
+        or (ns.priceCacheEpoch or 0)
     local renderSig = tostring(self._invalEpoch or 0) .. "|" .. tostring(actKey) .. "|"
         .. tostring(self._selectedTicker or "") .. "|" .. tostring(self._deepTarget or "") .. "|"
         .. tostring(self._view1Tf or "") .. "|" .. tostring(self._deepTf or "") .. "|"
@@ -1591,7 +1592,17 @@ function UI.Create(parent, opts)
     self._fallbackFs = fb
 
     root:SetScript("OnSizeChanged", function(_, w, h)
-        if self:IsShown() then
+        if not self:IsShown() then return end
+        if C_Timer and type(C_Timer.After) == "function" then
+            self._resizeSeq = (self._resizeSeq or 0) + 1
+            local seq = self._resizeSeq
+            C_Timer.After(0.08, function()
+                if self._resizeSeq ~= seq or not self:IsShown() then return end
+                local cw = (root.GetWidth and root:GetWidth()) or w
+                local ch = (root.GetHeight and root:GetHeight()) or h
+                self:Layout(cw, ch)
+            end)
+        else
             self:Layout(w, h)
         end
     end)

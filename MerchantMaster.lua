@@ -176,6 +176,8 @@ end
 
 function app.invalidateRecipeStats(reason, itemIDs)
 	if reason == "sellers" then return end
+	local isMarketOrOwn = (reason == nil or reason == "ownership" or reason == "prices"
+		or reason == "snapshot" or reason == "tsm" or reason == "ah_scan" or reason == "economy")
 	if reason == "ownership" then
 		app.ownershipRev = (app.ownershipRev or 0) + 1
 		app._ownedCountsEpoch = (app._ownedCountsEpoch or 0) + 1
@@ -206,15 +208,18 @@ function app.invalidateRecipeStats(reason, itemIDs)
 	if (reason == "skills" or reason == "professions" or reason == "known" or reason == "rep" or reason == "items") and ns.InvalidateCrateTooltipCache then
 		ns.InvalidateCrateTooltipCache()
 	end
-	if reason ~= "items" then
+	if isMarketOrOwn then
 		if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
 			ns.GoblinFinanceTop20.Invalidate()
 		end
+	end
+	if not app.recipeInvalidationBound and (isMarketOrOwn or reason == "cooldown") then
 		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
 			ns.StockBookModel.Invalidate()
 		end
 	end
-	if ns.RecipeStats then ns.RecipeStats.Invalidate(reason, itemIDs)
+	if ns.RecipeStats then
+		ns.RecipeStats.Invalidate(reason, itemIDs)
 	else
 		app.recipeStatsRevision = (app.recipeStatsRevision or 0) + 1
 		if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then
@@ -223,13 +228,15 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then
 			app.disenchantCrafterProvider.Invalidate(reason, itemIDs)
 		end
-		if app.allItemsProvider and app.allItemsProvider.Invalidate then
+		if (isMarketOrOwn or reason == "items" or reason == "equipment") and app.allItemsProvider and app.allItemsProvider.Invalidate then
 			app.allItemsProvider.Invalidate(reason, itemIDs)
 		end
-		if reason ~= "items" then
+		if isMarketOrOwn or reason == "cooldown" then
 			if app.stockBookProvider and app.stockBookProvider.Invalidate then
 				app.stockBookProvider.Invalidate(reason, itemIDs)
 			end
+		end
+		if isMarketOrOwn then
 			if app.watchlistProvider and app.watchlistProvider.Invalidate then
 				app.watchlistProvider.Invalidate(reason, itemIDs)
 			end
@@ -245,7 +252,7 @@ function app.invalidateRecipeStats(reason, itemIDs)
 			end
 		end
 	end
-	if reason ~= "items" and ns.RecipeStats and not app.recipeInvalidationBound and app.stockBookProvider and app.stockBookProvider.Invalidate then
+	if (isMarketOrOwn or reason == "cooldown") and ns.RecipeStats and not app.recipeInvalidationBound and app.stockBookProvider and app.stockBookProvider.Invalidate then
 		app.stockBookProvider.Invalidate(reason, itemIDs)
 	end
 end
@@ -256,13 +263,19 @@ function app.bindRecipeStatsInvalidation()
 	local invalidate = ns.RecipeStats.Invalidate
 	ns.RecipeStats.Invalidate = function(reason, itemIDs)
 		invalidate(reason, itemIDs)
+		local isMarketOrOwn = (reason == nil or reason == "ownership" or reason == "prices"
+			or reason == "snapshot" or reason == "tsm" or reason == "ah_scan" or reason == "economy")
 		if app.superListProvider and app.superListProvider.Invalidate then app.superListProvider.Invalidate(reason, itemIDs) end
 		if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate(reason, itemIDs) end
-		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
-		if reason ~= "items" then
+		if (isMarketOrOwn or reason == "items" or reason == "equipment") and app.allItemsProvider and app.allItemsProvider.Invalidate then
+			app.allItemsProvider.Invalidate(reason, itemIDs)
+		end
+		if isMarketOrOwn or reason == "cooldown" then
 			if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then ns.StockBookModel.Invalidate() end
 			if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate(reason, itemIDs) end
+		end
+		if isMarketOrOwn then
 			if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
 			if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
 		end
@@ -273,10 +286,17 @@ function app.bindRecipeStatsInvalidation()
 				app.armoryProvider.OnWearContextChanged(reason)
 			end
 		end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter")
-			or (reason ~= "items" and (app.activeTab == "watchlist" or app.activeTab == "stock_portfolio" or app.activeTab == "stock_book"))
-			or (app.activeTab == "armory" and panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs))
-			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
+		local wantsRefresh = false
+		if app.tabAllowsRefresh and app.tabAllowsRefresh(app.activeTab, reason) then
+			if app.activeTab == "armory" then
+				wantsRefresh = (panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs)) and true or false
+			elseif reason == "items" then
+				wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "all_items")
+			else
+				wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter"
+					or app.activeTab == "watchlist" or app.activeTab == "stock_portfolio" or app.activeTab == "stock_book" or app.activeTab == "all_items")
+			end
+		end
 		if wantsRefresh and app.scheduleRecipeRefresh then app.scheduleRecipeRefresh(reason) end
 	end
 end
@@ -1854,7 +1874,7 @@ function app.getEquippedGearSig()
 	return table.concat(parts, "\31")
 end
 
-function scanGear()
+function scanGear(force)
 	if not GetInventoryItemLink and not GetInventoryItemID then return end
 	local gear, gearIDs, sigParts = {}, {}, {}
 	for slot = 1, 19 do
@@ -1898,7 +1918,12 @@ function scanGear()
 			gearIDs[id] = (gearIDs[id] or 0) + 1
 		end
 	end
-	app._lastEquipSig = table.concat(sigParts, "\31")
+	local newSig = table.concat(sigParts, "\31")
+	if not force and app._lastEquipSig ~= nil and newSig == app._lastEquipSig
+		and app.char and app.char.gear ~= nil and app._gearItemIDs ~= nil then
+		return app.char.gear
+	end
+	app._lastEquipSig = newSig
 	if app.char then
 		app.char.gear = gear
 		app._gearItemIDs = gearIDs
@@ -25107,30 +25132,6 @@ local LEGACY_TAB_ROUTES = {
 	console_setup = "console_setup2",
 }
 
-local function isItemInfoRefreshIgnoredTab(tab)
-	if type(tab) ~= "string" then return true end
-	if tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter"
-		or tab == "dashboard" or tab == "goblin_finance" or tab == "realm_market" or tab == "stock_portfolio"
-		or tab == "stock_book" or tab == "watchlist" or tab == "armory" or tab == "bags"
-		or tab == "darkmoon" or tab == "deep_analysis" or tab == "profit_spread"
-		or tab == "crates" or tab == "writs" or tab == "forged" or tab == "rep" then
-		return true
-	end
-	return tab:sub(1, 3) == "an_" or tab:sub(1, 4) == "calc" or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
-end
-
-local function isCooldownIgnoredTab(tab)
-	if type(tab) ~= "string" then return true end
-	if tab == "dashboard" or tab == "goblin_finance" or tab == "stock_portfolio" or tab == "stock_book" or tab == "realm_market"
-		or tab == "armory" or tab == "bags" or tab == "watchlist"
-		or tab == "all_items" or tab == "rep" or tab == "crates" or tab == "darkmoon"
-		or tab == "writs" or tab == "forged" or tab == "deep_analysis" then
-		return true
-	end
-	return tab:sub(1, 3) == "an_" or tab:sub(1, 4) == "calc"
-		or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
-end
-
 local VALID_LEAF_TABS = {
 	an_overview = true, an_ledger = true, an_items = true,
 	an_portfolio = true, an_invest = true, an_writs = true,
@@ -25173,6 +25174,263 @@ local VALID_LEAF_TABS = {
 	deep_analysis = true,
 	realm_market = true,
 }
+ns.VALID_LEAF_TABS = VALID_LEAF_TABS
+app.VALID_LEAF_TABS = VALID_LEAF_TABS
+
+do
+	local function copySet(src)
+		local out = {}
+		if type(src) == "table" then
+			for k, v in pairs(src) do
+				if v then out[k] = true end
+			end
+		end
+		return out
+	end
+
+	local function makePolicy(spec)
+		return {
+			needsCooldownScan = spec and spec.needsCooldownScan == true or false,
+			needsItemInfoRefresh = spec and spec.needsItemInfoRefresh == true or false,
+			needsWarmers = spec and spec.needsWarmers == true or false,
+			needsBagCrates = spec and spec.needsBagCrates == true or false,
+			needsOwnedCounts = spec and spec.needsOwnedCounts == true or false,
+			needsShoppingSync = spec and spec.needsShoppingSync == true or false,
+			refreshOn = copySet(spec and spec.refreshOn),
+		}
+	end
+
+	local SAFE_DEFAULT = makePolicy({})
+	local MARKET_ONLY_REFRESH = { prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true }
+	local TRADE_AND_BAGS_REFRESH = {
+		prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+		bags = true, ownership = true, ah_buy = true, ah_closed = true,
+	}
+	local BOOK_REFRESH = {
+		prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+		bags = true, ownership = true, ah_buy = true, ah_closed = true, auction_cancel = true,
+	}
+	local CRAFTING_REFRESH = {
+		prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+		bags = true, ownership = true, skills = true, professions = true, known = true,
+		professor = true, rep = true, cooldown = true, currency = true,
+		ah_closed = true, provider_reconcile = true,
+	}
+	local PROF_REFRESH = {
+		prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+		bags = true, ownership = true, skills = true, professions = true, known = true,
+		professor = true, rep = true, cooldown = true, currency = true,
+	}
+	local SPREAD_REFRESH = {
+		prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+		bags = true, ownership = true, skills = true, professions = true, known = true,
+		professor = true, rep = true, cooldown = true,
+	}
+	local SNIPER_REFRESH = {
+		prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+		ah_buy = true, ah_closed = true,
+	}
+	local CONSOLE_REFRESH = {}
+
+	local POLICIES = {
+		goblin_finance = makePolicy({ refreshOn = MARKET_ONLY_REFRESH }),
+		realm_market = makePolicy({ refreshOn = MARKET_ONLY_REFRESH }),
+		deep_analysis = makePolicy({ refreshOn = MARKET_ONLY_REFRESH }),
+		dashboard = makePolicy({
+			needsOwnedCounts = true,
+			refreshOn = TRADE_AND_BAGS_REFRESH,
+		}),
+		watchlist = makePolicy({
+			needsOwnedCounts = true,
+			refreshOn = BOOK_REFRESH,
+		}),
+		stock_portfolio = makePolicy({
+			needsOwnedCounts = true,
+			refreshOn = BOOK_REFRESH,
+		}),
+		stock_book = makePolicy({
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = BOOK_REFRESH,
+		}),
+		armory = makePolicy({
+			refreshOn = {
+				equipment = true, armory_db = true, economy = true,
+				snapshot = true, tsm = true, ah_scan = true, prices = true,
+			},
+		}),
+		recipes = makePolicy({
+			needsCooldownScan = true,
+			needsWarmers = true,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = CRAFTING_REFRESH,
+		}),
+		vendor_crafter = makePolicy({
+			needsCooldownScan = true,
+			needsWarmers = false,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = CRAFTING_REFRESH,
+		}),
+		disenchant_crafter = makePolicy({
+			needsCooldownScan = true,
+			needsWarmers = false,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = CRAFTING_REFRESH,
+		}),
+		all_items = makePolicy({
+			needsOwnedCounts = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, ah_closed = true, provider_reconcile = true,
+			},
+		}),
+		profit_spread = makePolicy({
+			needsCooldownScan = true,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = SPREAD_REFRESH,
+		}),
+		outliers = makePolicy({
+			needsCooldownScan = true,
+			needsItemInfoRefresh = true,
+			needsOwnedCounts = true,
+			refreshOn = SPREAD_REFRESH,
+		}),
+		bags = makePolicy({
+			needsBagCrates = true,
+			needsOwnedCounts = true,
+			refreshOn = TRADE_AND_BAGS_REFRESH,
+		}),
+		crates = makePolicy({
+			needsBagCrates = true,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true, currency = true,
+			},
+		}),
+		darkmoon = makePolicy({
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true,
+			},
+		}),
+		calc = makePolicy({
+			needsBagCrates = true,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true, currency = true,
+			},
+		}),
+		calc_favor = makePolicy({
+			needsBagCrates = true,
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true, currency = true,
+			},
+		}),
+		calc_rep = makePolicy({
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true,
+			},
+		}),
+		writs = makePolicy({
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true, skills = true, professions = true, known = true,
+			},
+		}),
+		forged = makePolicy({
+			needsOwnedCounts = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true,
+			},
+		}),
+		rep = makePolicy({
+			needsOwnedCounts = true,
+			needsShoppingSync = true,
+			refreshOn = {
+				prices = true, snapshot = true, tsm = true, ah_scan = true, economy = true,
+				bags = true, ownership = true, rep = true, currency = true, skills = true, professions = true, known = true,
+			},
+		}),
+		prof_path = makePolicy({
+			needsCooldownScan = true,
+			needsItemInfoRefresh = true,
+			needsOwnedCounts = true,
+			refreshOn = PROF_REFRESH,
+		}),
+		prof_shop = makePolicy({
+			needsCooldownScan = true,
+			needsItemInfoRefresh = true,
+			needsOwnedCounts = true,
+			refreshOn = PROF_REFRESH,
+		}),
+		prof_browse = makePolicy({
+			needsCooldownScan = true,
+			needsItemInfoRefresh = true,
+			needsOwnedCounts = true,
+			refreshOn = PROF_REFRESH,
+		}),
+		sniper_gap = makePolicy({ refreshOn = SNIPER_REFRESH }),
+		sniper_vendor = makePolicy({ refreshOn = SNIPER_REFRESH }),
+		sniper_de = makePolicy({ refreshOn = SNIPER_REFRESH }),
+		an_overview = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
+		an_ledger = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
+		an_items = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
+		an_portfolio = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
+		an_invest = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
+		an_writs = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
+		console_overview = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_database = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_perf = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_setup2 = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_settings = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_mail = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_tooltips = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_ui = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_currency = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_sounds = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+		console_data = makePolicy({ refreshOn = CONSOLE_REFRESH }),
+	}
+
+	app.SAFE_DEFAULT_TAB_POLICY = SAFE_DEFAULT
+	ns.SAFE_DEFAULT_TAB_POLICY = SAFE_DEFAULT
+	app.TAB_EVENT_POLICY = POLICIES
+	ns.TAB_EVENT_POLICY = POLICIES
+
+	function app.getTabPolicy(tab)
+		if type(tab) ~= "string" then return SAFE_DEFAULT end
+		return POLICIES[tab] or SAFE_DEFAULT
+	end
+
+	function app.tabWants(tab, capKey)
+		if type(capKey) ~= "string" then return false end
+		return app.getTabPolicy(tab)[capKey] == true
+	end
+
+	function app.tabAllowsRefresh(tab, reason)
+		if reason == nil then return true end
+		local pol = app.getTabPolicy(tab)
+		return (pol.refreshOn and pol.refreshOn[reason] == true) and true or false
+	end
+end
 
 do
 	local function syncPanelEscapeBehavior()
@@ -25376,7 +25634,7 @@ function app.setMinimized(minState, skipRefresh)
 		elseif ns.Window and ns.Window.ClampToScreen then
 			ns.Window.ClampToScreen(panel)
 		end
-		if panel:IsShown() and app._cooldownsDirty and not isCooldownIgnoredTab(app.activeTab) and app.scanPlayerCooldowns then
+		if panel:IsShown() and app._cooldownsDirty and app.tabWants(app.activeTab, "needsCooldownScan") and app.scanPlayerCooldowns then
 			app._cooldownsDirty = nil
 			local tNow = (type(GetTime) == "function") and GetTime() or nil
 			app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
@@ -26569,7 +26827,13 @@ function app.setTab(tab)
 	local isAnSubSwitch = (type(prevTab) == "string" and prevTab:sub(1, 3) == "an_")
 		and (type(tab) == "string" and tab:sub(1, 3) == "an_")
 	app._anSubTabSwitch = isAnSubSwitch and true or nil
-	if app._cooldownsDirty and not app._minimized and not isCooldownIgnoredTab(tab) and app.scanPlayerCooldowns then
+	if not app.tabWants(tab, "needsWarmers") then
+		if app.cancelWarmSuperListCache then app.cancelWarmSuperListCache() end
+		if app.cancelWarmVendorCrafterCache then app.cancelWarmVendorCrafterCache() end
+		if app.cancelWarmDisenchantCrafterCache then app.cancelWarmDisenchantCrafterCache() end
+		if app.cancelWarmAllItemsCache then app.cancelWarmAllItemsCache() end
+	end
+	if app._cooldownsDirty and not app._minimized and app.tabWants(tab, "needsCooldownScan") and app.scanPlayerCooldowns then
 		app._cooldownsDirty = nil
 		local tNow = (type(GetTime) == "function") and GetTime() or nil
 		app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
@@ -26817,7 +27081,7 @@ local function refreshPanelImpl()
 	local db = MerchantMasterDB or {}
 	local isMinimized = (app._minimized == true) and (app.activeTab ~= "bags")
 	local crates
-	if not isMinimized and not (type(app.activeTab) == "string" and (app.activeTab:sub(1, 3) == "an_" or app.activeTab:sub(1, 8) == "console_")) then
+	if not isMinimized and app.tabWants(app.activeTab, "needsBagCrates") then
 		crates = bagCrates()
 		local bagLabel = string.format("Bag Crates (%d)", #crates)
 		app.ui.bagHeaderTab:SetText(bagLabel)
@@ -27214,7 +27478,6 @@ local function refreshPanelImpl()
 		return
 	end
 
-	local counts = ownedCounts()
 	local t = app.activeTab
 	local isCalcTab = (t == "calc" or t == "calc_favor" or t == "calc_rep")
 
@@ -27242,6 +27505,8 @@ local function refreshPanelImpl()
 		end
 		return
 	end
+
+	local counts = app.tabWants(t, "needsOwnedCounts") and ownedCounts() or {}
 
 	if t == "dashboard" then
 		local effDashScope = knownRecipesOnly and "known" or (db.dashboardScope or "smart")
@@ -28235,8 +28500,11 @@ local function refreshPanelImpl()
 			end
 		end
 	end
-	if not (type(t) == "string" and t:sub(1, 5) == "prof_") then
-		if app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() and app.ensureShoppingListSynced then
+	local shopModalShown = (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) and true or false
+	local hasShopItems = (app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems()) and true or false
+	if not (type(t) == "string" and t:sub(1, 5) == "prof_")
+		and (shopModalShown or hasShopItems or app.tabWants(t, "needsShoppingSync")) then
+		if hasShopItems and app.ensureShoppingListSynced then
 			unifiedSyncOpts.profMap = unifiedSyncOpts.profMap or ns.GetPlayerProfessions()
 			unifiedSyncOpts.repState = unifiedSyncOpts.repState or ns.GetMerchantReputation()
 			unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
@@ -28444,7 +28712,8 @@ function app.refresh()
 				or rReason == "prices" or rReason == "currency" or rReason == "rep"
 				or rReason == "skills" or rReason == "professor" or rReason == "cooldown"
 				or rReason == "equipment" or rReason == "auction_cancel")
-			if not app._minimized and not skipWarm then
+			local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+			if not app._minimized and not skipWarm and not inCombat and app.tabWants(app.activeTab, "needsWarmers") then
 				local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
 				local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
 				if app.activeTab ~= "recipes" and app.superListProvider then
@@ -28638,7 +28907,7 @@ function app.scanPlayerCooldowns(skipRefresh)
 				app.allItemsProvider.Invalidate("cooldown", changedSpells)
 			end
 		end
-		if not skipRefresh and panel:IsShown() and app.refresh then app.refresh() end
+		if not skipRefresh and panel:IsShown() and scheduleRefresh then scheduleRefresh("cooldown") end
 	end
 	return changed
 end
@@ -28656,7 +28925,7 @@ panel:HookScript("OnShow", function()
 	end
 	if app.refreshSkinLayout then app.refreshSkinLayout() end
 	if not app._minimized and app.scanPlayerCooldowns then
-		if isCooldownIgnoredTab(app.activeTab) then
+		if not app.tabWants(app.activeTab, "needsCooldownScan") then
 			app._cooldownsDirty = true
 		elseif app._cooldownsDirty or not app._lastCooldownSig then
 			app._cooldownsDirty = nil
@@ -28666,7 +28935,7 @@ panel:HookScript("OnShow", function()
 		end
 	end
 	app.refresh()
-	if app.layoutWindow then app.layoutWindow() end
+	if app.layoutWindow then app.layoutWindow(false) end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 	if ns.Sounds and ns.Sounds.OnMainWindowOpen then ns.Sounds.OnMainWindowOpen() end
 end)
@@ -29363,45 +29632,24 @@ function app.isAuctionCancelBusy()
 end
 
 function scheduleRefresh(reason)
+	if not panel:IsShown() then return end
 	if reason == "items" and (
-		isItemInfoRefreshIgnoredTab(app.activeTab)
+		not app.tabWants(app.activeTab, "needsItemInfoRefresh")
 		or (app.activeTab == "recipes" and app.superListProvider)
 		or (app.activeTab == "vendor_crafter" and app.vendorCrafterProvider)
 		or (app.activeTab == "disenchant_crafter" and app.disenchantCrafterProvider)
 		or (app.activeTab == "all_items" and app.allItemsProvider)
 		or (app.activeTab == "armory" and app.armoryProvider)
 	) then return end
-	if reason == "ah_buy" then
-		local t = app.activeTab
-		if t ~= "analytics" and t ~= "stock_portfolio" and t ~= "stock_book" and t ~= "bags" and t ~= "dashboard"
-			and t ~= "sniper_gap" and t ~= "sniper_vendor" and t ~= "sniper_de" then
-			return
-		end
-	end
-	if app.activeTab == "goblin_finance" or app.activeTab == "realm_market" or app.activeTab == "deep_analysis" then
-		if reason == "bags" or reason == "ownership" or reason == "skills" or reason == "professor"
-			or reason == "cooldown" or reason == "rep" or reason == "currency" or reason == "items"
-			or reason == "equipment" or reason == "provider_reconcile" or reason == "ah_closed"
-			or reason == "ah_buy" or reason == "auction_cancel" then
-			return
-		end
-	elseif app.activeTab == "darkmoon" or app.activeTab == "stock_book" or app.activeTab == "stock_portfolio"
-		or app.activeTab == "watchlist" or app.activeTab == "dashboard" then
-		if reason == "currency" or reason == "cooldown" or reason == "skills"
-			or reason == "professor" or reason == "equipment" or reason == "items" then
-			return
-		end
+	if reason ~= nil and not app.tabAllowsRefresh(app.activeTab, reason) then
+		return
 	end
 	if app.activeTab == "armory" and app.armoryProvider then
-		if reason ~= "equipment" and reason ~= "armory_db" and reason ~= "economy"
-			and reason ~= "snapshot" and reason ~= "ah_scan" and reason ~= "prices" then
+		if reason ~= nil and reason ~= "equipment" and reason ~= "armory_db" and reason ~= "economy"
+			and reason ~= "snapshot" and reason ~= "ah_scan" and reason ~= "prices" and reason ~= "tsm" then
 			return
 		end
-	elseif app.activeTab == "armory" and (
-		reason == "bags" or reason == "ownership" or reason == "skills"
-		or reason == "professor" or reason == "cooldown" or reason == "rep"
-	) then return end
-	if not panel:IsShown() then return end
+	end
 	app._pendingRefreshReason = reason
 	if (reason == "auction_cancel" or (reason == "ownership" and app.isAuctionCancelBusy()))
 		and C_Timer and type(C_Timer.After) == "function" then
@@ -29555,10 +29803,6 @@ if ns.RegisterPriceChangeListener then
 		end
 		if (app._inRefresh or 0) == 0 then
 			if panel and panel:IsShown() then
-				if (app.activeTab ~= "armory" and (reason == "snapshot" or reason == "tsm" or app.activeTab == "stock_portfolio" or app.activeTab == "stock_book"))
-					or (app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs)) then
-					scheduleRefresh("prices")
-				end
 				if app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
 					and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown()))
 					and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
@@ -29567,6 +29811,9 @@ if ns.RegisterPriceChangeListener then
 					app.ui.realmMarketView:Refresh(true)
 				elseif app.activeTab == "goblin_finance" and app.ui.goblinFinanceView and app.ui.goblinFinanceView.Refresh then
 					app.ui.goblinFinanceView:Refresh(true)
+				elseif (app.activeTab ~= "armory" and app.tabAllowsRefresh(app.activeTab, reason or "prices"))
+					or (app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs)) then
+					scheduleRefresh("prices")
 				end
 			end
 			if app.refreshQuickLook then
@@ -29633,7 +29880,7 @@ function app.ensureSnapshotFreshnessWatcher()
 end
 
 local function scheduleItemInfoRefresh(vendorChanged, items, vendorAlreadyWiped)
-	if not panel:IsShown() or app._minimized or isItemInfoRefreshIgnoredTab(app.activeTab) then return end
+	if not panel:IsShown() or app._minimized or not app.tabWants(app.activeTab, "needsItemInfoRefresh") then return end
 	if vendorChanged and not vendorAlreadyWiped then
 		app._itemInfoPendingVendorChanged = true
 	end
@@ -29653,7 +29900,7 @@ local function scheduleItemInfoRefresh(vendorChanged, items, vendorAlreadyWiped)
 			local pendIDs = app._itemInfoPendingIDs
 			app._itemInfoPendingVendorChanged = nil
 			app._itemInfoPendingIDs = nil
-			if isItemInfoRefreshIgnoredTab(app.activeTab) then return end
+			if not app.tabWants(app.activeTab, "needsItemInfoRefresh") then return end
 			if app.uiPriceBank and app.uiPriceBank.itemNames and type(pendIDs) == "table" then
 				for id in pairs(pendIDs) do
 					app.uiPriceBank.itemNames[id] = nil
@@ -29919,12 +30166,6 @@ local function flushBagResync(forceAll, opts)
 			end
 		end
 		app.invalidateRecipeStats("ownership", changedBag)
-		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
-			ns.StockBookModel.Invalidate()
-		end
-		if app.stockBookProvider and app.stockBookProvider.Invalidate then
-			app.stockBookProvider.Invalidate("ownership", changedBag)
-		end
 		if ns.MapPins and ns.MapPins.InvalidateOwnership then ns.MapPins.InvalidateOwnership() end
 		local isProfTab = type(app.activeTab) == "string" and app.activeTab:sub(1, 5) == "prof_"
 		local pdb = isProfTab and ns.GetProfessorDB and ns.GetProfessorDB() or nil
@@ -30901,7 +31142,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		C_Timer.After(2.0, function()
 			if panel:IsShown() and not app._minimized then
 				app.refresh()
-				if app.warmSuperListCache and app.activeTab ~= "recipes" then
+				if app.warmSuperListCache and app.activeTab ~= "recipes" and app.tabWants(app.activeTab, "needsWarmers") then
 					app.warmSuperListCache(0.25)
 				end
 			end
@@ -30941,7 +31182,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				app.bagsDirty = true
 				app.bagCountsDirty = true
 				scheduleBagResync()
-				scanGear()
+				if inCachedGear then
+					scanGear(app.char and app.char.gear and app.char.gear[placeholderKey] ~= nil)
+				end
 			end
 		end
 		local wasPending = arg1 and ns.pendingItemLoads and ns.pendingItemLoads[arg1] or false
@@ -30950,7 +31193,21 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 		local isCatalogItem = arg1 and ns.ALL_CATALOG_IDS and ns.ALL_CATALOG_IDS[arg1] or false
 		if arg2 == true and (wasPending or isCatalogItem) then
-			if ns.InvalidateTooltipEconCache then ns.InvalidateTooltipEconCache() end
+			if ns.InvalidateTooltipEconCache then
+				app._tooltipItemBatch = app._tooltipItemBatch or {}
+				app._tooltipItemBatch[arg1] = true
+				if not app._tooltipItemBatchPending and C_Timer and C_Timer.After then
+					app._tooltipItemBatchPending = true
+					C_Timer.After(2.0, function()
+						local tItems = app._tooltipItemBatch
+						app._tooltipItemBatch = nil
+						app._tooltipItemBatchPending = nil
+						if ns.InvalidateTooltipEconCache and type(tItems) == "table" and next(tItems) ~= nil then
+							ns.InvalidateTooltipEconCache(tItems)
+						end
+					end)
+				end
+			end
 			local liveSell, vendorChanged = nil, false
 			if ns.SyncLiveVendorSell then
 				liveSell, vendorChanged = ns.SyncLiveVendorSell(arg1)
@@ -30990,7 +31247,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 							end
 						end
 						app.invalidateRecipeStats("items", items)
-						if panel:IsShown() and not app._minimized and not isItemInfoRefreshIgnoredTab(app.activeTab) then
+						if panel:IsShown() and not app._minimized and app.tabWants(app.activeTab, "needsItemInfoRefresh") then
 							scheduleItemInfoRefresh(vChanged, items, true)
 						elseif app.ui.shopModal and app.ui.shopModal:IsShown() then
 							app.refreshUnifiedShoppingDisplay()
@@ -31052,7 +31309,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			app._runOrderFlowSync(app.orderFlow.OnTradeSkillClosed, true)
 		end
 	elseif event == "SKILL_LINES_CHANGED" then
-		if ns.ResetEval then ns.ResetEval() end
 		local sanitized = sanitizeKnownRecipes(app.char)
 		local liveProfs = ns.GetLivePlayerProfessions and ns.GetLivePlayerProfessions() or nil
 		local profMap = (type(liveProfs) == "table") and liveProfs
@@ -31085,38 +31341,57 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					app.stockBookProvider.Invalidate(invReason)
 				end
 			end
-			if keysChanged and app.warmSuperListCache and not (panel and panel:IsShown() and app.activeTab == "recipes") then
+			if keysChanged and app.warmSuperListCache and panel and panel:IsShown() and not app._minimized
+				and app.activeTab ~= "recipes" and app.tabWants(app.activeTab, "needsWarmers") then
 				app.warmSuperListCache(0.05)
 			end
 			scheduleRefresh("skills")
 		end
 	elseif event == "TRAIT_CONFIG_UPDATED" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
-		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
-		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-		app.invalidateRecipeStats("prices")
-		scheduleRefresh("prices")
-	elseif event == "UPDATE_FACTION" or event == "CURRENCY_DISPLAY_UPDATE" then
-		if event == "UPDATE_FACTION" then
-			if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
-			if ns.ResetEval then ns.ResetEval() end
-			local rep = ns.GetMerchantReputation and ns.GetMerchantReputation()
-			local function readable(v)
-				return not ((_G.issecretvalue and _G.issecretvalue(v)) or (type(v) == "table" and _G.issecrettable and _G.issecrettable(v)))
-			end
-			if not readable(rep) or type(rep) ~= "table" or not readable(rep.standing) or not readable(rep.barValue) or not readable(rep.hasData) or not readable(rep.factionsDigest) then return end
-			local prior = app._lastMerchantRepSig
-			if prior and prior.standing == rep.standing and prior.barValue == rep.barValue and prior.hasData == rep.hasData and prior.factionsDigest == rep.factionsDigest then return end
-			app._lastMerchantRepSig = { standing = rep.standing, barValue = rep.barValue, hasData = rep.hasData, factionsDigest = rep.factionsDigest }
-			app.invalidateRecipeStats("rep")
-			if not app.recipeInvalidationBound then
-				if ns.SuperList and ns.SuperList.Invalidate then ns.SuperList.Invalidate("rep") end
-				if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate("rep") end
-				if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate("rep") end
-				if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate("rep") end
-				if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate("rep") end
-			end
+		local prevBarter, prevHonored = nil, nil
+		if ns.GetEffectiveVendorDiscount then
+			prevBarter, prevHonored = ns.GetEffectiveVendorDiscount()
 		end
-		scheduleRefresh(event == "CURRENCY_DISPLAY_UPDATE" and "currency" or "rep")
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		local curBarter, curHonored = nil, nil
+		if ns.GetEffectiveVendorDiscount then
+			curBarter, curHonored = ns.GetEffectiveVendorDiscount()
+		end
+		if event == "ACTIVE_TALENT_GROUP_CHANGED" or prevBarter == nil or curBarter ~= prevBarter or curHonored ~= prevHonored then
+			if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+			app.invalidateRecipeStats("prices")
+			scheduleRefresh("prices")
+		end
+	elseif event == "UPDATE_FACTION" then
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		if ns.ResetEval then ns.ResetEval() end
+		local rep = ns.GetMerchantReputation and ns.GetMerchantReputation()
+		local function readable(v)
+			return not ((_G.issecretvalue and _G.issecretvalue(v)) or (type(v) == "table" and _G.issecrettable and _G.issecrettable(v)))
+		end
+		if not readable(rep) or type(rep) ~= "table" or not readable(rep.standing) or not readable(rep.barValue) or not readable(rep.hasData) or not readable(rep.factionsDigest) then return end
+		local prior = app._lastMerchantRepSig
+		if prior and prior.standing == rep.standing and prior.barValue == rep.barValue and prior.hasData == rep.hasData and prior.factionsDigest == rep.factionsDigest then return end
+		app._lastMerchantRepSig = { standing = rep.standing, barValue = rep.barValue, hasData = rep.hasData, factionsDigest = rep.factionsDigest }
+		app.invalidateRecipeStats("rep")
+		if not app.recipeInvalidationBound then
+			if ns.SuperList and ns.SuperList.Invalidate then ns.SuperList.Invalidate("rep") end
+			if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate("rep") end
+			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate("rep") end
+			if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate("rep") end
+			if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate("rep") end
+		end
+		scheduleRefresh("rep")
+	elseif event == "CURRENCY_DISPLAY_UPDATE" then
+		if isSecretVal(arg1) or isSecretTbl(arg1) then return end
+		if arg1 ~= nil and ns.FAVOR_CURRENCY_ID and arg1 ~= ns.FAVOR_CURRENCY_ID then return end
+		local favor = ns.GetFavorBalance and ns.GetFavorBalance() or nil
+		if favor ~= nil and app._lastFavorBalance ~= nil and favor == app._lastFavorBalance then return end
+		app._lastFavorBalance = favor
+		scheduleRefresh("currency")
+		if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshUnifiedShoppingDisplay then
+			app.refreshUnifiedShoppingDisplay()
+		end
 	elseif event == "MAIL_SHOW" then
 		app._onMailboxOpened()
 	elseif event == "MAIL_CLOSED" then
@@ -31159,17 +31434,23 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			scanBank()
 			local counts = app.charKey and bagCounts()
 			if counts then app.char.bags = counts end
-			if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
-				pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+			local function flushBankNotify()
+				if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
+					pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+				end
+				app.invalidateRecipeStats("ownership")
+				scheduleRefresh("ownership")
 			end
-			app.invalidateRecipeStats("ownership")
-			if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
-				ns.StockBookModel.Invalidate()
+			if C_Timer and C_Timer.After then
+				app._bankSlotSyncSeq = (app._bankSlotSyncSeq or 0) + 1
+				local seq = app._bankSlotSyncSeq
+				C_Timer.After(0.15, function()
+					if app._bankSlotSyncSeq ~= seq then return end
+					flushBankNotify()
+				end)
+			else
+				flushBankNotify()
 			end
-			if app.stockBookProvider and app.stockBookProvider.Invalidate then
-				app.stockBookProvider.Invalidate("ownership")
-			end
-			scheduleRefresh(event == "CURRENCY_DISPLAY_UPDATE" and "currency" or "rep")
 		end
 		if app.orderFlow and isOrderFlowVisible() and app.orderFlow.OnBankSlotsChanged then
 			app._runOrderFlowSync(app.orderFlow.OnBankSlotsChanged, false)
@@ -31247,7 +31528,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 		end
 		if writByQuestID[qid] and ns.RecordWritTurnInCooldown and ns.RecordWritTurnInCooldown(qid) and panel:IsShown() then
-			scheduleRefresh(event == "CURRENCY_DISPLAY_UPDATE" and "currency" or "rep")
+			scheduleRefresh("rep")
 		end
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.ResetOwnedAuctionsSession then
@@ -31366,7 +31647,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 						return
 					end
 				end
-				scanGear()
+				scanGear(forceScan)
 				if app.armoryProvider and app.armoryProvider.OnEquipmentChanged then
 					app.armoryProvider.OnEquipmentChanged()
 				elseif panel and panel:IsShown() and app.activeTab == "armory" then
@@ -31394,7 +31675,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 	elseif event == "SPELL_UPDATE_COOLDOWN" then
 		if not app._minimized and panel:IsShown() and app.scanPlayerCooldowns then
-			if isCooldownIgnoredTab(app.activeTab) then
+			if not app.tabWants(app.activeTab, "needsCooldownScan") then
 				app._cooldownsDirty = true
 			else
 				local function scheduleCooldownTrailingFlush()
@@ -31402,7 +31683,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					app._cooldownFlushPending = true
 					C_Timer.After(2.0, function()
 						app._cooldownFlushPending = nil
-						if app._cooldownsDirty and not app._minimized and panel:IsShown() and not isCooldownIgnoredTab(app.activeTab) and app.scanPlayerCooldowns then
+						if app._cooldownsDirty and not app._minimized and panel:IsShown() and app.tabWants(app.activeTab, "needsCooldownScan") and app.scanPlayerCooldowns then
 							local tFlush = (type(GetTime) == "function") and GetTime() or nil
 							app._cooldownsDirty = nil
 							app._lastCooldownScanAt = (type(tFlush) == "number" and tFlush > 0) and tFlush or nil
@@ -31419,7 +31700,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					local seq = app._cdScanSeq
 					C_Timer.After(0.25, function()
 						if app._cdScanSeq == seq and not app._minimized and panel:IsShown() then
-							if isCooldownIgnoredTab(app.activeTab) then
+							if not app.tabWants(app.activeTab, "needsCooldownScan") then
 								app._cooldownsDirty = true
 							else
 								local tNow = (type(GetTime) == "function") and GetTime() or nil

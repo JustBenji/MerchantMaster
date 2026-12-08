@@ -4852,11 +4852,16 @@ do local _ = (function()
 						app.vendorCrafterProvider.Invalidate(invReason)
 					end
 				end
-				if keysChanged and app.warmSuperListCache
-					and not (mmApp.panel and mmApp.panel:IsShown() and mmApp.activeTab == "recipes") then
+				if keysChanged and app.warmSuperListCache and mmApp.panel and mmApp.panel:IsShown() and not mmApp._minimized
+					and mmApp.activeTab ~= "recipes" and mmApp.tabWants and mmApp.tabWants(mmApp.activeTab, "needsWarmers") then
 					app.warmSuperListCache(0.05)
 				end
 				scheduleProfRefresh("skills")
+			end
+		elseif event == "TRAIT_CONFIG_UPDATED" then
+			if mmApp.panel and mmApp.panel:IsShown() and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+				app.invalidateRecipeStats("skills")
+				scheduleProfRefresh("professor")
 			end
 		else
 			app.invalidateRecipeStats("skills")

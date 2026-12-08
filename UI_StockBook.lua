@@ -3654,7 +3654,10 @@ function SB.CloseModals()
     H.hideTooltip()
 end
 
-function SB.Invalidate()
+function SB.Invalidate(reason)
+    if reason == "items" or reason == "currency" or reason == "equipment" or reason == "sellers" or reason == "de_obs" then
+        return
+    end
     local M = H.getModel()
     if M and type(M.Invalidate) == "function" then
         M.Invalidate()

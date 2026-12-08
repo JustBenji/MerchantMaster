@@ -3199,7 +3199,13 @@ local function handleIntegrationEvent(_, event, arg1)
 			end
 		end
 	end
-	scheduleProfessionButtonsRefresh()
+	local profOpen = (_G.TradeSkillFrame and _G.TradeSkillFrame.IsShown and _G.TradeSkillFrame:IsShown())
+		or (_G.CraftFrame and _G.CraftFrame.IsShown and _G.CraftFrame:IsShown())
+		or (_G.ProfessionsFrame and _G.ProfessionsFrame.IsShown and _G.ProfessionsFrame:IsShown())
+		or (state.frame and state.frame.IsShown and state.frame:IsShown())
+	if profOpen or event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" or event == "PLAYER_REGEN_ENABLED" then
+		scheduleProfessionButtonsRefresh()
+	end
 end
 
 do

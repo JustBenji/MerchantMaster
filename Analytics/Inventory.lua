@@ -88,7 +88,9 @@ local function notifyOwnershipChange(reason)
     local p = a.panel
     local shown = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
     local effReason = (a.isAuctionCancelBusy and a.isAuctionCancelBusy()) and "auction_cancel" or r
-    if shown and not a._minimized and (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio") and type(a.scheduleRefresh) == "function" then
+    local wants = (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio")
+        and (type(a.tabAllowsRefresh) ~= "function" or a.tabAllowsRefresh(a.activeTab, effReason))
+    if shown and not a._minimized and wants and type(a.scheduleRefresh) == "function" then
         pcall(a.scheduleRefresh, effReason)
     end
 end

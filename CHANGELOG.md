@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.3] - 2026-12-08
+
+*   **Permanent Anti-Lag Event & Cache Architecture:** Replaced ad-hoc opt-out filters with a complete 46-tab opt-in `TAB_EVENT_POLICY` (`SAFE_DEFAULT_TAB_POLICY` fallback), decoupled item/currency/cooldown/rep invalidation channels, made `scanGear()` skip `ownershipRev` bumps when equipped gear is unchanged, removed speculative warmer cascades outside active crafting tabs, made Goblin Finance child `Invalidate()` pure dirty-flag setters and fixed its `GetPriceDataRevision()` key and day-bucket cache keys, debounced bank-slot, Goblin Finance resize, Armory unit-stat, and Disenchant Helper refreshes, and added an all-tab CI performance invariant gate (`tests/test_perf_invariants.lua`).
+
 ## [3.7.2] - 2026-12-08
 
 *   **Open-Window Lag Spike Hotfix:** Stopped passive `GET_ITEM_INFO_RECEIVED`, `CURRENCY_DISPLAY_UPDATE`, `SPELL_UPDATE_COOLDOWN`, and non-market bag/ownership events from wiping Goblin Finance and Stock Book caches, redrawing idle market charts, or re-triggering background cache warm cascades while MerchantMaster is open.
