@@ -985,6 +985,18 @@ function Methods:Render(force)
     local snapOpts = H.getSnapshotOpts(self)
     local bodyW = max(320, rw)
     local bodyH = max(240, rh - C.HEADER_H)
+    local econKey = snapOpts and (snapOpts.econ or snapOpts.economy or snapOpts.econKey) or ""
+    local priceRev = (type(ns.GetPriceRevision) == "function" and ns.GetPriceRevision()) or 0
+    local renderSig = tostring(self._invalEpoch or 0) .. "|" .. tostring(actKey) .. "|"
+        .. tostring(self._selectedTicker or "") .. "|" .. tostring(self._deepTarget or "") .. "|"
+        .. tostring(self._view1Tf or "") .. "|" .. tostring(self._deepTf or "") .. "|"
+        .. tostring(self._view2CorrWin or "") .. "|" .. tostring(self._view2ShowTickers == true) .. "|"
+        .. tostring(econKey) .. "|" .. tostring(priceRev) .. "|"
+        .. tostring(floor(bodyW)) .. "x" .. tostring(floor(bodyH))
+    local alreadyShown = (type(child.IsShown) == "function") and child:IsShown()
+    if (not force) and alreadyShown and (not child._dirty) and (not self._pendingDeepTf) and self._lastRenderSig == renderSig then
+        return
+    end
 
     if type(child.Layout) == "function" and (child._lastShellW ~= bodyW or child._lastShellH ~= bodyH) then
         child._lastShellW = bodyW
@@ -1002,7 +1014,7 @@ function Methods:Render(force)
         initCorr = self._view2CorrWin
         initRrg = self._view2ShowTickers
     end
-    local alreadyShown = (type(child.IsShown) == "function") and child:IsShown()
+    local wasShown = alreadyShown
     if type(child.SetData) == "function" then
         if actKey == "view1" then
             child:SetData(self._selectedTicker, initTf, snapOpts)
@@ -1024,11 +1036,12 @@ function Methods:Render(force)
             child:SetData(self._deepTarget or self._selectedTicker or "TITAN", ddTf, retLbl, snapOpts)
         end
     end
-    if not alreadyShown and type(child.Show) == "function" then
+    if not wasShown and type(child.Show) == "function" then
         child:Show()
     elseif type(child.SetData) ~= "function" and type(child.Render) == "function" then
         child:Render()
     end
+    self._lastRenderSig = renderSig
 end
 
 function Methods:Refresh(force)
@@ -1039,6 +1052,8 @@ function Methods:Refresh(force)
 end
 
 function Methods:Invalidate()
+    self._invalEpoch = (self._invalEpoch or 0) + 1
+    self._lastRenderSig = nil
     local m = H.model()
     if m and type(m.Invalidate) == "function" then
         m.Invalidate()

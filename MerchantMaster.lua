@@ -206,11 +206,13 @@ function app.invalidateRecipeStats(reason, itemIDs)
 	if (reason == "skills" or reason == "professions" or reason == "known" or reason == "rep" or reason == "items") and ns.InvalidateCrateTooltipCache then
 		ns.InvalidateCrateTooltipCache()
 	end
-	if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
-		ns.GoblinFinanceTop20.Invalidate()
-	end
-	if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
-		ns.StockBookModel.Invalidate()
+	if reason ~= "items" then
+		if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+			ns.GoblinFinanceTop20.Invalidate()
+		end
+		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+			ns.StockBookModel.Invalidate()
+		end
 	end
 	if ns.RecipeStats then ns.RecipeStats.Invalidate(reason, itemIDs)
 	else
@@ -224,10 +226,10 @@ function app.invalidateRecipeStats(reason, itemIDs)
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then
 			app.allItemsProvider.Invalidate(reason, itemIDs)
 		end
-		if app.stockBookProvider and app.stockBookProvider.Invalidate then
-			app.stockBookProvider.Invalidate(reason, itemIDs)
-		end
 		if reason ~= "items" then
+			if app.stockBookProvider and app.stockBookProvider.Invalidate then
+				app.stockBookProvider.Invalidate(reason, itemIDs)
+			end
 			if app.watchlistProvider and app.watchlistProvider.Invalidate then
 				app.watchlistProvider.Invalidate(reason, itemIDs)
 			end
@@ -243,7 +245,7 @@ function app.invalidateRecipeStats(reason, itemIDs)
 			end
 		end
 	end
-	if ns.RecipeStats and not app.recipeInvalidationBound and app.stockBookProvider and app.stockBookProvider.Invalidate then
+	if reason ~= "items" and ns.RecipeStats and not app.recipeInvalidationBound and app.stockBookProvider and app.stockBookProvider.Invalidate then
 		app.stockBookProvider.Invalidate(reason, itemIDs)
 	end
 end
@@ -258,9 +260,9 @@ function app.bindRecipeStatsInvalidation()
 		if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then app.vendorCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.Invalidate then app.disenchantCrafterProvider.Invalidate(reason, itemIDs) end
 		if app.allItemsProvider and app.allItemsProvider.Invalidate then app.allItemsProvider.Invalidate(reason, itemIDs) end
-		if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then ns.StockBookModel.Invalidate() end
-		if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate(reason, itemIDs) end
 		if reason ~= "items" then
+			if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then ns.StockBookModel.Invalidate() end
+			if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate(reason, itemIDs) end
 			if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate(reason, itemIDs) end
 			if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate(reason, itemIDs) end
 		end
@@ -271,8 +273,8 @@ function app.bindRecipeStatsInvalidation()
 				app.armoryProvider.OnWearContextChanged(reason)
 			end
 		end
-		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "stock_book")
-			or (reason ~= "items" and (app.activeTab == "watchlist" or app.activeTab == "stock_portfolio"))
+		local wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter")
+			or (reason ~= "items" and (app.activeTab == "watchlist" or app.activeTab == "stock_portfolio" or app.activeTab == "stock_book"))
 			or (app.activeTab == "armory" and panel and panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs))
 			or (app.activeTab == "all_items" and (reason == nil or reason == "ownership" or reason == "prices" or reason == "items" or reason == "snapshot"))
 		if wantsRefresh and app.scheduleRecipeRefresh then app.scheduleRecipeRefresh(reason) end
@@ -25109,15 +25111,17 @@ local function isItemInfoRefreshIgnoredTab(tab)
 	if type(tab) ~= "string" then return true end
 	if tab == "recipes" or tab == "all_items" or tab == "vendor_crafter" or tab == "disenchant_crafter"
 		or tab == "dashboard" or tab == "goblin_finance" or tab == "realm_market" or tab == "stock_portfolio"
-		or tab == "stock_book" or tab == "watchlist" or tab == "armory" or tab == "bags" then
+		or tab == "stock_book" or tab == "watchlist" or tab == "armory" or tab == "bags"
+		or tab == "darkmoon" or tab == "deep_analysis" or tab == "profit_spread"
+		or tab == "crates" or tab == "writs" or tab == "forged" or tab == "rep" then
 		return true
 	end
-	return tab:sub(1, 3) == "an_" or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
+	return tab:sub(1, 3) == "an_" or tab:sub(1, 4) == "calc" or tab:sub(1, 7) == "sniper_" or tab:sub(1, 8) == "console_"
 end
 
 local function isCooldownIgnoredTab(tab)
 	if type(tab) ~= "string" then return true end
-	if tab == "dashboard" or tab == "goblin_finance" or tab == "stock_portfolio" or tab == "realm_market"
+	if tab == "dashboard" or tab == "goblin_finance" or tab == "stock_portfolio" or tab == "stock_book" or tab == "realm_market"
 		or tab == "armory" or tab == "bags" or tab == "watchlist"
 		or tab == "all_items" or tab == "rep" or tab == "crates" or tab == "darkmoon"
 		or tab == "writs" or tab == "forged" or tab == "deep_analysis" then
@@ -28435,7 +28439,11 @@ function app.refresh()
 		if panelShown then
 			app.layoutWindow(false)
 			local rReason = app._lastRefreshReason
-			local skipWarm = (rReason == "bags" or rReason == "ownership" or rReason == "provider_reconcile" or rReason == "ah_buy" or rReason == "ah_closed" or rReason == "items")
+			local skipWarm = (rReason == "bags" or rReason == "ownership" or rReason == "provider_reconcile"
+				or rReason == "ah_buy" or rReason == "ah_closed" or rReason == "items"
+				or rReason == "prices" or rReason == "currency" or rReason == "rep"
+				or rReason == "skills" or rReason == "professor" or rReason == "cooldown"
+				or rReason == "equipment" or rReason == "auction_cancel")
 			if not app._minimized and not skipWarm then
 				local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
 				local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
@@ -29370,6 +29378,20 @@ function scheduleRefresh(reason)
 			return
 		end
 	end
+	if app.activeTab == "goblin_finance" or app.activeTab == "realm_market" or app.activeTab == "deep_analysis" then
+		if reason == "bags" or reason == "ownership" or reason == "skills" or reason == "professor"
+			or reason == "cooldown" or reason == "rep" or reason == "currency" or reason == "items"
+			or reason == "equipment" or reason == "provider_reconcile" or reason == "ah_closed"
+			or reason == "ah_buy" or reason == "auction_cancel" then
+			return
+		end
+	elseif app.activeTab == "darkmoon" or app.activeTab == "stock_book" or app.activeTab == "stock_portfolio"
+		or app.activeTab == "watchlist" or app.activeTab == "dashboard" then
+		if reason == "currency" or reason == "cooldown" or reason == "skills"
+			or reason == "professor" or reason == "equipment" or reason == "items" then
+			return
+		end
+	end
 	if app.activeTab == "armory" and app.armoryProvider then
 		if reason ~= "equipment" and reason ~= "armory_db" and reason ~= "economy"
 			and reason ~= "snapshot" and reason ~= "ah_scan" and reason ~= "prices" then
@@ -29459,26 +29481,10 @@ if ns.RegisterPriceChangeListener then
 			if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then
 				ns.DisenchantHelper.Invalidate(reason, itemIDs, true)
 			end
-			if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
-				ns.GoblinFinanceTop20.Invalidate()
-			end
-			if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
-				ns.StockBookModel.Invalidate()
-			end
-			if app.stockBookProvider and app.stockBookProvider.Invalidate then
-				app.stockBookProvider.Invalidate(reason, itemIDs)
-			end
 			if (app._inRefresh or 0) == 0 then
 				if panel and panel:IsShown() then
 					if app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs) then
 						scheduleRefresh("items")
-					elseif app.activeTab == "stock_portfolio" then
-						if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
-							app.stockPortfolioProvider.Invalidate(reason, itemIDs)
-						end
-						scheduleRefresh("prices")
-					elseif app.activeTab == "stock_book" then
-						scheduleRefresh("prices")
 					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
 						and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown())) then
 						local curID = app._deepAnalysisTarget and app._deepAnalysisTarget.itemID
@@ -31110,7 +31116,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate("rep") end
 			end
 		end
-		scheduleRefresh()
+		scheduleRefresh(event == "CURRENCY_DISPLAY_UPDATE" and "currency" or "rep")
 	elseif event == "MAIL_SHOW" then
 		app._onMailboxOpened()
 	elseif event == "MAIL_CLOSED" then
@@ -31163,7 +31169,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if app.stockBookProvider and app.stockBookProvider.Invalidate then
 				app.stockBookProvider.Invalidate("ownership")
 			end
-			scheduleRefresh()
+			scheduleRefresh(event == "CURRENCY_DISPLAY_UPDATE" and "currency" or "rep")
 		end
 		if app.orderFlow and isOrderFlowVisible() and app.orderFlow.OnBankSlotsChanged then
 			app._runOrderFlowSync(app.orderFlow.OnBankSlotsChanged, false)
@@ -31241,7 +31247,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 		end
 		if writByQuestID[qid] and ns.RecordWritTurnInCooldown and ns.RecordWritTurnInCooldown(qid) and panel:IsShown() then
-			scheduleRefresh()
+			scheduleRefresh(event == "CURRENCY_DISPLAY_UPDATE" and "currency" or "rep")
 		end
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.ResetOwnedAuctionsSession then

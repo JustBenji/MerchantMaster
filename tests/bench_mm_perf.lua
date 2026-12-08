@@ -917,3 +917,69 @@ hoverID=910002; tooltipOwner={}; clearTooltip(); stepTimersTo(simNow+3)
 assert(#GameTooltip._lines==0,"delayed tooltip cannot append to a different item/owner")
 print(string.format("MEASURE PRELOAD_MS=%.3f PRELOAD_MAX_CALLBACK_MS=%.3f HOVER_1000_MS=%.3f HOT_LEDGER_TRAVERSALS=%d HOT_INVENTORY_READS=%d HOT_MERCHANT_READS=%d",preloadMS,preloadMaxCallback,hoverMS,hotTraversals,hotInventoryReads,hotMerchantReads))
 print("PASS: Slice A real host mailbox, preload, hover and price-cache performance contracts")
+
+-- Open-window passive event lag-spike guards (v3.7.2): Goblin Finance, Stock Book, and Darkmoon Tickets
+do
+	local gfInvalCalls, sbInvalCalls = 0, 0
+	local origGFTopInv = ns.GoblinFinanceTop20 and ns.GoblinFinanceTop20.Invalidate
+	local origSBInv = ns.StockBookModel and ns.StockBookModel.Invalidate
+	if ns.GoblinFinanceTop20 then
+		ns.GoblinFinanceTop20.Invalidate = function(...)
+			gfInvalCalls = gfInvalCalls + 1
+			if origGFTopInv then return origGFTopInv(...) end
+		end
+	end
+	if ns.StockBookModel then
+		ns.StockBookModel.Invalidate = function(...)
+			sbInvalCalls = sbInvalCalls + 1
+			if origSBInv then return origSBInv(...) end
+		end
+	end
+
+	local origRefreshHost = app.refresh
+	local hostRefreshCount = 0
+	app.refresh = function(...)
+		hostRefreshCount = hostRefreshCount + 1
+		return origRefreshHost(...)
+	end
+
+	app.panel:Show()
+	app.setTab("goblin_finance")
+	stepTimersTo(simNow + 1)
+	hostRefreshCount, gfInvalCalls, sbInvalCalls = 0, 0, 0
+	fireAll("CURRENCY_DISPLAY_UPDATE")
+	fireAll("SPELL_UPDATE_COOLDOWN")
+	fireAll("BAG_UPDATE_DELAYED")
+	app.invalidateRecipeStats("items", { [13468] = true })
+	stepTimersTo(simNow + 3)
+	assert(hostRefreshCount == 0 and gfInvalCalls == 0 and sbInvalCalls == 0,
+		string.format("goblin_finance open ignores passive currency/cooldown/bag/item events (ref=%d gf=%d sb=%d)",
+			hostRefreshCount, gfInvalCalls, sbInvalCalls))
+
+	app.setTab("stock_book")
+	stepTimersTo(simNow + 1)
+	hostRefreshCount, sbInvalCalls = 0, 0
+	app.invalidateRecipeStats("items", { [13468] = true })
+	fireAll("CURRENCY_DISPLAY_UPDATE")
+	fireAll("SPELL_UPDATE_COOLDOWN")
+	stepTimersTo(simNow + 3)
+	assert(hostRefreshCount == 0 and sbInvalCalls == 0,
+		string.format("stock_book open ignores item/currency/cooldown events (ref=%d sb=%d)",
+			hostRefreshCount, sbInvalCalls))
+
+	app.setTab("darkmoon")
+	stepTimersTo(simNow + 1)
+	hostRefreshCount = 0
+	fireAll("CURRENCY_DISPLAY_UPDATE")
+	fireAll("SPELL_UPDATE_COOLDOWN")
+	stepTimersTo(simNow + 3)
+	assert(hostRefreshCount == 0,
+		"darkmoon open ignores passive currency/cooldown events, got ref=" .. tostring(hostRefreshCount))
+
+	app.refresh = origRefreshHost
+	if ns.GoblinFinanceTop20 then ns.GoblinFinanceTop20.Invalidate = origGFTopInv end
+	if ns.StockBookModel then ns.StockBookModel.Invalidate = origSBInv end
+	app.panel:Hide()
+	stepTimersTo(simNow + 0.5)
+	print("PASS: Open-window passive event lag-spike guards (goblin_finance / stock_book / darkmoon)")
+end

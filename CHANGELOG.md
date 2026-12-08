@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.2] - 2026-12-08
+
+*   **Open-Window Lag Spike Hotfix:** Stopped passive `GET_ITEM_INFO_RECEIVED`, `CURRENCY_DISPLAY_UPDATE`, `SPELL_UPDATE_COOLDOWN`, and non-market bag/ownership events from wiping Goblin Finance and Stock Book caches, redrawing idle market charts, or re-triggering background cache warm cascades while MerchantMaster is open.
+
 ## [3.7.1] - 2026-12-08
 
 *   **Darkmoon Tickets Rep-Cap Disclaimer:** Added an always-visible single-character reputation lockout disclaimer inside the Ticket Calculator and row tooltips explaining that Tier 1-4 turn-ins lock out at Neutral 500-2,500 rep (max 5-300 tickets per character) and cannot complete 1,200 tickets with one item alone on a single character (finish past cap with Tier 5 items or split across alts).
