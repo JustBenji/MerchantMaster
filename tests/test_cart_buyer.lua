@@ -10060,7 +10060,7 @@ end)()
 		app._ahBuyingMode = false
 	end
 
-	-- 34. Regression: Non-commodity grouped lot qty, AH transit zero double-deduction, Moo->Benji transfer, and RestoreState self-healing
+	-- 34. Regression: Non-commodity grouped lot qty, AH transit zero double-deduction, Moo->Crafter transfer, and RestoreState self-healing
 	do
 		local of = app.orderFlow
 		local origCAH = _G.C_AuctionHouse
@@ -10089,13 +10089,13 @@ end)()
 
 		local testEcon34 = "Normal-Horde"
 		local mooKey34 = "Normal-Horde-Forever-Moo Mongoose"
-		local benjiKey34 = "Normal-Horde-Forever-Benji Mongoose"
+		local crafterKey34 = "Normal-Horde-Forever-Crafter Alpha"
 		local bagCounts34 = {}
 		local inbox34 = {}
 
 		MerchantMasterDB.chars = {
 			[mooKey34] = { name = "Moo Mongoose", realm = "Forever", faction = "Horde", economy = testEcon34, bags = {}, bank = {}, mail = {} },
-			[benjiKey34] = { name = "Benji Mongoose", realm = "Forever", faction = "Horde", economy = testEcon34, bags = {}, bank = {}, mail = {} },
+			[crafterKey34] = { name = "Crafter Alpha", realm = "Forever", faction = "Horde", economy = testEcon34, bags = {}, bank = {}, mail = {} },
 		}
 		_G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {}, recon = {}, probe = { enabled = false, log = {} } }, days = {}, inTransitMail = {}, inventory = {}, lots = {}, pouches = {} }
 		if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
@@ -10245,7 +10245,7 @@ end)()
 			of.OnMailClosed()
 		end
 
-		-- 34c: Moo->Benji transfer + BuildPlan(preserveProgress=true) caps stale ahMail at plan demand (3 in bags -> 1 DONE row) & drops removed items
+		-- 34c: Moo->Crafter transfer + BuildPlan(preserveProgress=true) caps stale ahMail at plan demand (3 in bags -> 1 DONE row) & drops removed items
 		of.ClearSavedState()
 		bagCounts34 = {}
 		app.charKey = mooKey34
@@ -10255,15 +10255,15 @@ end)()
 				sourceKind = "craft_order", sourceLabel = "Crafting Order",
 				reagents = { { itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", qty = 1 } } },
 			{ indent = 1, mainGroupKey = "r34c", name = "Ultrasafe Transporter: Gadgetzan", itemID = 18986, qty = 3, ahUnitPrice = 149998, categoryName = "EZ-Thro Field Transporter: Gadgetzan", sourceKind = "craft_order", sourceLabel = "Crafting Order" },
-		}, { title = "Moo->Benji Transfer", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
-		-- Simulate stale inflated AH mail on Moo (remaining=5) before Benji logs in holding 3 in bags
+		}, { title = "Moo->Crafter Transfer", ownershipProvider = function() return { bags = 0, bank = 0, mail = 0, alts = {} } end })
+		-- Simulate stale inflated AH mail on Moo (remaining=5) before Crafter logs in holding 3 in bags
 		of.GetState().stages.collect.items = {
 			{ _order = 1, key = "18986:mail", itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", source = "mail",
 				purchasedFromAH = true, _createdByAH = true, _ahAddedQty = 5, needed = 5, collected = 0, remaining = 5, status = "pending",
 				provenance = { { qty = 3, sourceKind = "craft_order", targetName = "EZ-Thro Field Transporter: Gadgetzan" } } },
 		}
-		app.charKey = benjiKey34
-		app.char = MerchantMasterDB.chars[benjiKey34]
+		app.charKey = crafterKey34
+		app.char = MerchantMasterDB.chars[crafterKey34]
 		bagCounts34 = { [18986] = 3 }
 		of.LoadFromShoppingRows({
 			{ isMainRow = true, mainGroupKey = "r34c", name = "EZ-Thro Field Transporter: Gadgetzan", itemID = 260819, spellID = 1266932, prof = "engineering", qty = 3,
@@ -10271,14 +10271,14 @@ end)()
 				reagents = { { itemID = 18986, name = "Ultrasafe Transporter: Gadgetzan", qty = 1 } } },
 			{ indent = 1, mainGroupKey = "r34c", name = "Ultrasafe Transporter: Gadgetzan", itemID = 18986, qty = 0, ownedUsed = 3, ahUnitPrice = 149998, categoryName = "EZ-Thro Field Transporter: Gadgetzan", sourceKind = "craft_order", sourceLabel = "Crafting Order" },
 		}, {
-			title = "Moo->Benji Transfer",
+			title = "Moo->Crafter Transfer",
 			preserveProgress = true,
 			deductOwned = true,
 			ownershipProvider = function(id) return { bags = bagCounts34[id] or 0, bank = 0, mail = 0, alts = {} } end,
 		})
 		local col34c = of.GetState().stages.collect.items
 		check(#col34c == 1 and col34c[1].itemID == 18986 and col34c[1].source == "bags" and col34c[1].needed == 3 and col34c[1].status == "done",
-			"34c: Benji holding 3/3 in bags with preserveProgress gets ONLY 18986:bags 3/3 DONE (no phantom Mail or Alt rows), got count=" .. tostring(#col34c))
+			"34c: Crafter holding 3/3 in bags with preserveProgress gets ONLY 18986:bags 3/3 DONE (no phantom Mail or Alt rows), got count=" .. tostring(#col34c))
 
 		-- Removed item from cart clears stale ahMail completely
 		of.GetState().stages.collect.items = {
@@ -10299,10 +10299,10 @@ end)()
 		end
 		check(not foundRemoved18986, "34c: Removed item drops stale prevSnap.ahMail entry completely")
 
-		-- 34d: RestoreState self-heals Benji's corrupted snapshot (2 mail + 2 alt + 3 bags = 7 on 3-craft order) & leaves standalone shopping untouched
+		-- 34d: RestoreState self-heals Crafter's corrupted snapshot (2 mail + 2 alt + 3 bags = 7 on 3-craft order) & leaves standalone shopping untouched
 		of.RestoreState({
 			title = "Shopping List",
-			ownerCharKey = benjiKey34,
+			ownerCharKey = crafterKey34,
 			stages = {
 				ah = { activeIndex = 1, spentCopper = 0, items = {} },
 				vendor = { activeIndex = 1, spentCopper = 0, items = {} },

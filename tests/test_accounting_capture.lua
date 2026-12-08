@@ -3194,8 +3194,8 @@ do
     _G.MerchantMasterDB = _G.MerchantMasterDB or {}
     _G.MerchantMasterDB.chars = {
         ["Normal-Horde-Forever-Moo Mongoose"] = { name = "Moo Mongoose", realm = "Forever", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
-        ["Normal-Horde--Benji Mongoose"] = { name = "Benji Mongoose", realm = "", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
-        ["Normal-Horde-Forever-Benji Mongoose"] = { name = "Benji Mongoose", realm = "Forever", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
+        ["Normal-Horde--Crafter Alpha"] = { name = "Crafter Alpha", realm = "", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
+        ["Normal-Horde-Forever-Crafter Alpha"] = { name = "Crafter Alpha", realm = "Forever", economy = "Normal-Horde", bags = {}, bank = {}, mail = {} },
     }
     _G.MerchantMasterDB.mailPresets = nil
     ns.Store.Init()
@@ -3231,11 +3231,11 @@ do
     ns.Capture.InstallHooks()
 
     ns.Capture._SnapshotCompose()
-    _G.SendMail("Benji Mongoose")
+    _G.SendMail("Crafter Alpha")
     ns.Capture.OnEvent(nil, "MAIL_SEND_SUCCESS")
     local trG = ns.Store.db.inTransitMail or {}
-    eq(#trG, 1, "Track G: internal mail to Benji Mongoose creates 1 inTransitMail entry")
-    eq(trG[1].toChar, "Normal-Horde-Forever-Benji Mongoose",
+    eq(#trG, 1, "Track G: internal mail to Crafter Alpha creates 1 inTransitMail entry")
+    eq(trG[1].toChar, "Normal-Horde-Forever-Crafter Alpha",
         "Track G: ownAlt prefers matching Forever realm key over stale empty-realm key")
 
     ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18986 })

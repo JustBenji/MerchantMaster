@@ -3683,7 +3683,7 @@ do
         for i = 1, 10 do
             box[i] = {
                 sender = "Auction House",
-                subject = "Auction successful: Benji Mongoose",
+                subject = "Auction successful: Crafter Alpha",
                 invoiceType = "seller",
                 money = 21000,
                 cod = 0,
