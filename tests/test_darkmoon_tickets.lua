@@ -300,6 +300,8 @@ do
 	denseRowBtn:GetScript("OnClick")(denseRowBtn, "LeftButton")
 	check(view._selectedItemID == 12644 and db.dmfSelectedItemID == 12644, "Clicking row selects it in Calculator")
 	check(cc.itemFs:GetText():find("Dense Grinding Stone", 1, true) ~= nil, "Calculator displays selected item name")
+	check(cc.noticeFs ~= nil and cc.noticeFs:GetText():find("T1-T4 items lock out", 1, true) ~= nil,
+		"Calculator disclaimer explains T1-T4 lockout even when T5 item is selected, got: " .. tostring(cc.noticeFs and cc.noticeFs:GetText()))
 	check(cc.modeBtn:IsShown(), "Calculator Mode toggle shown for craftable item")
 	local prevCraftMode = cc.modeBtn.fs:GetText()
 	cc.modeBtn:GetScript("OnClick")(cc.modeBtn, "LeftButton")
@@ -318,6 +320,10 @@ do
 		end
 	end
 	check(plumeBtn ~= nil, "Vibrant Plume #5117 visible")
+	plumeBtn:GetScript("OnClick")(plumeBtn, "LeftButton")
+	check(cc.noticeFs:GetText():find("Cannot reach 1,200 tix alone on 1 char", 1, true) ~= nil
+		and cc.noticeFs:GetText():find("max 25x = 125 items / 300 tix", 1, true) ~= nil,
+		"T4 Vibrant Plume at 1,200 target displays rep-lockout cap disclaimer, got: " .. tostring(cc.noticeFs:GetText()))
 	plumeBtn.shopBtn:GetScript("OnClick")(plumeBtn.shopBtn, "LeftButton")
 	check(plumeBtn.shopBtn.fs:GetText() == "x1", "+ Shop Left-click queues 1 turn-in -> displays 'x1', got " .. tostring(plumeBtn.shopBtn.fs:GetText()))
 	check(app.getItemShoppingQty(5117) == 5, "Queued 5x Vibrant Plume in Unified Shopping List")

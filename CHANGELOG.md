@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.1] - 2026-12-08
+
+*   **Darkmoon Tickets Rep-Cap Disclaimer:** Added an always-visible single-character reputation lockout disclaimer inside the Ticket Calculator and row tooltips explaining that Tier 1-4 turn-ins lock out at Neutral 500-2,500 rep (max 5-300 tickets per character) and cannot complete 1,200 tickets with one item alone on a single character (finish past cap with Tier 5 items or split across alts).
+
 ## [3.7.0] - 2026-12-08
 
 *   **Darkmoon Faire Prize Tickets (`/mm darkmoon` / `/mm dmf`):** Added a Craftsman's-Writs-style overview comparing side-by-side **Buy AH** vs **Craft Cost**, **Prof / Skill**, **Tier** (T1-T4 Neutral rep lockout caps and unlimited T5 repeats), **c/Tix** efficiency ranking, **+ Craft** / **+ Buy** Unified Shopping List integration, and a built-in Selected-Item Ticket Calculator (`50` / `1,200` / custom targets).

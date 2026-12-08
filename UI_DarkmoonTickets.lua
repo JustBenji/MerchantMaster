@@ -18,8 +18,8 @@ local ipairs, pcall, tsort = ipairs, pcall, table.sort
 local C = {
 	SUM_H = 36,
 	CALC_TOP = -42,
-	CALC_H = 54,
-	CARD_TOP = -102,
+	CALC_H = 68,
+	CARD_TOP = -116,
 	THEAD_H = 26,
 	ROW_H = 24,
 	POOL_ROWS = 22,
@@ -41,6 +41,7 @@ local C = {
 	HL_HDR_LIGHT = { 0, 0, 0, 0.05 },
 	HL_BTN_DARK = { 1, 1, 1, 0.14 },
 	HL_BTN_LIGHT = { 0, 0, 0, 0.10 },
+	WARN_INK_LIGHT = { 0.72, 0.34, 0.00, 1.0 },
 	FALLBACK_PAL = {
 		mode = "dark",
 		text = { 0.94, 0.94, 0.96, 1.0 },
@@ -572,6 +573,10 @@ function H.showRowTooltip(view, anchor, row)
 		gt:AddDoubleLine("Tier / Min Level:", format("%s (Level %d+)", tostring(row.tierLabel), row.minLevel or 1), 0.78, 0.82, 0.88, 1, 0.9, 0.45)
 		local repDesc = row.repeatableAtCap and "+100 Rep (Repeatable past rep cap for tickets)" or format("+100 Rep (Locks out at %s; max %d turn-ins = %d tix)", tostring(row.repCutoffLabel), row.maxRepTurnIns or 0, row.maxTicketsBeforeLockout or 0)
 		gt:AddDoubleLine("Reputation Limit:", repDesc, 0.78, 0.82, 0.88, row.repeatableAtCap and 0.35 or 0.92, row.repeatableAtCap and 0.96 or 0.76, row.repeatableAtCap and 0.48 or 0.45)
+		if not row.repeatableAtCap and (row.maxRepTurnIns or 0) > 0 then
+			gt:AddLine(format("Cap Warning: Max %d turn-ins (%d items = %d tix) per char at %s. Cannot finish 1,200 tix with 1 T1-T4 item alone -- switch to T5 or use alts.",
+				row.maxRepTurnIns, row.maxRepTurnIns * (row.qty or 1), row.maxTicketsBeforeLockout or 0, tostring(row.repCutoffLabel)), 1.0, 0.58, 0.18, true)
+		end
 		gt:AddDoubleLine("Tickets Per Turn-In:", format("%dx %s -> %d Tickets", row.qty, tostring(row.name), row.tickets), 0.78, 0.82, 0.88, 0.36, 0.92, 1.0)
 	end
 
@@ -702,7 +707,7 @@ function H.buildCalcCard(view)
 
 	local icon = card:CreateTexture(nil, "ARTWORK")
 	icon:SetSize(24, 24)
-	icon:SetPoint("LEFT", card, "LEFT", 12, 0)
+	icon:SetPoint("LEFT", card, "LEFT", 12, 7)
 	if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 	icon:SetTexture(C.DEFAULT_ICON)
 	card.icon = icon
@@ -822,6 +827,7 @@ function H.buildCalcCard(view)
 		if gt.ClearLines then gt:ClearLines() end
 		gt:AddLine("1,200 Tickets: Amulet / Orb of the Darkmoon", 1, 0.84, 0.28)
 		gt:AddLine("Gelvas Grimegate level 60 epic neck rewards (1,200 Prize Tickets).", 0.90, 0.92, 0.96, true)
+		gt:AddLine("Disclaimer: T1-T4 turn-ins lock out at Neutral 500-2,500 rep (5-300 tix/char). Only T5 items can finish 1,200 tix alone on 1 char.", 1.0, 0.58, 0.18, true)
 		if T and type(T.LiftTooltip) == "function" then T.LiftTooltip(gt) end
 		gt:Show()
 	end)
@@ -843,7 +849,7 @@ function H.buildCalcCard(view)
 			end
 		end
 	end, 10.5, true)
-	addListBtn:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+	addListBtn:SetPoint("RIGHT", card, "RIGHT", -10, 7)
 	card.addListBtn = addListBtn
 
 	local resultFs = H.makeFS(card, 11, "semibold", "RIGHT")
@@ -851,6 +857,13 @@ function H.buildCalcCard(view)
 	resultFs:SetPoint("RIGHT", addListBtn, "LEFT", -8, 0)
 	resultFs:SetText("--")
 	card.resultFs = resultFs
+
+	local noticeFs = H.makeFS(card, 10, "regular", "LEFT")
+	noticeFs:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 12, 5)
+	noticeFs:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 5)
+	if noticeFs.SetWordWrap then noticeFs:SetWordWrap(false) end
+	noticeFs:SetText("Disclaimer: T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone on 1 char (finish with T5 or alts).")
+	card.noticeFs = noticeFs
 
 	return card
 end
@@ -1227,6 +1240,7 @@ function R.paintCalculator(view)
 		cc.preset1200Btn:SetVariant(targetTickets == 1200 and "primary" or "secondary")
 	end
 
+	local warnCol = (pal and pal.mode == "light") and C.WARN_INK_LIGHT or (pal.accentOrange or C.FALLBACK_PAL.accentOrange)
 	local r = H.resolveSelectedRow(view)
 	if not r or not DM then
 		cc.icon:SetTexture(C.DEFAULT_ICON)
@@ -1236,6 +1250,10 @@ function R.paintCalculator(view)
 		cc.targetLbl:ClearAllPoints()
 		cc.targetLbl:SetPoint("LEFT", cc.itemFs, "RIGHT", 10, -8)
 		cc.resultFs:SetText("--")
+		if cc.noticeFs then
+			cc.noticeFs:SetText("Disclaimer: T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone on 1 char (finish with T5 or alts).")
+			H.setTextColor(cc.noticeFs, pal.textMuted or C.FALLBACK_PAL.textMuted)
+		end
 		if cc.addListBtn and cc.addListBtn.SetEnabled then cc.addListBtn:SetEnabled(false) end
 		return
 	end
@@ -1270,6 +1288,24 @@ function R.paintCalculator(view)
 		cc.metaFs:SetText(format("%s | Lockout: max %dx (%d tix)", tostring(r.tierLabel), plan.maxRepTurnIns or 0, plan.maxTickets or 0))
 	else
 		cc.metaFs:SetText(format("%s %s | %dx -> %d tix", tostring(r.npcShort), tostring(r.tierLabel), r.qty, r.tickets))
+	end
+
+	if cc.noticeFs then
+		if plan and plan.exceedsRepCap then
+			cc.noticeFs:SetText(format(
+				"Disclaimer: %s locks out at %s rep (max %dx = %s items / %d tix per char). Cannot reach %s tix alone on 1 char -- finish with T5 or alts.",
+				tostring(r.tierLabel), tostring(r.repCutoffLabel), plan.maxRepTurnIns or 0,
+				H.comma(view, (plan.maxRepTurnIns or 0) * (r.qty or 1)), plan.maxTickets or 0, H.comma(view, targetTickets)))
+			H.setTextColor(cc.noticeFs, warnCol)
+		elseif r.tier and r.tier >= 1 and r.tier <= 4 then
+			cc.noticeFs:SetText(format(
+				"Disclaimer: %s caps at %s rep (max %dx = %d tix per char). You cannot finish 1,200 tix with one T1-T4 item alone -- use T5 past cap or alts.",
+				tostring(r.tierLabel), tostring(r.repCutoffLabel), r.maxRepTurnIns or 0, r.maxTicketsBeforeLockout or 0))
+			H.setTextColor(cc.noticeFs, warnCol)
+		else
+			cc.noticeFs:SetText("Disclaimer: T5 items repeat endlessly to 1,200 tix on 1 char. T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone.")
+			H.setTextColor(cc.noticeFs, pal.textSecondary or C.FALLBACK_PAL.textSecondary)
+		end
 	end
 
 	if not plan or plan.turnIns <= 0 then
@@ -1655,7 +1691,7 @@ function UI.Layout(width, height)
 	for i = 1, C.POOL_ROWS do
 		R.layoutRow(tc, tc.rows[i], i, colX, colW)
 	end
-	local bodyH = max(C.ROW_H, h - (102 + C.THEAD_H + 12))
+	local bodyH = max(C.ROW_H, h - (116 + C.THEAD_H + 12))
 	view._visibleRows = H.clamp(floor(bodyH / C.ROW_H), 1, C.POOL_ROWS)
 	R.paintRowsOnly(view)
 end
