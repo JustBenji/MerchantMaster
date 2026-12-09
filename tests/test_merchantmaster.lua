@@ -1933,6 +1933,45 @@ do
 		local othersRows = ns.BuildRecipeRows({ profFilter = "others" })
 		check(#othersRows == 15, "Others filter returns all 15 item-combine/tool exceptions (4 Decks + 10 Essences + Refined Salt), got " .. #othersRows)
 		check(ns.app.ui and ns.app.ui.profBtns and ns.app.ui.profBtns.others ~= nil, "Sidebar Filters popover exposes Others button")
+
+		-- Dec 8, 2026 Wowhead 384156 crafting cost nerfs & reagent updates (191 recipes across 5 profs)
+		local function regMap(rec)
+			local m = {}
+			for _, rg in ipairs((rec and rec.reagents) or {}) do m[rg[1]] = rg[2] end
+			return m
+		end
+		local etb = regMap(bySpell[1252344])
+		check(etb[251291] == 16 and etb[251290] == 8, "Enriched Thorium Breastplate uses 16x Heavy Thorium (was 24)")
+		local jPauld = regMap(bySpell[1252329])
+		check(jPauld[3860] == 12 and jPauld[7079] == 4, "Justicar's Pauldrons uses 12x Mithril Bar and 4x Essence of Earth")
+		local neckStr = regMap(bySpell[1249019])
+		check(neckStr[11176] == 10 and neckStr[249425] == 4, "Enchant Necklace - Strength nerfed to 10x Dream Dust")
+		local conduit = regMap(bySpell[1249069])
+		check(conduit[11177] == 2, "Truesilver Conduit increased Small Radiant Shard from 1 to 2")
+		local stealthman = regMap(bySpell[1266940])
+		check(bySpell[1266940] and bySpell[1266940].reagents and #bySpell[1266940].reagents == 3
+			and stealthman[16204] == 2 and stealthman[15992] == 2 and stealthman[15994] == 2
+			and stealthman[7082] == nil and stealthman[248820] == nil and stealthman[248823] == nil and stealthman[251290] == nil,
+			"Stealthman 52 swaps to 2x Illusion Dust + 2x Dense Blasting Powder + 2x Thorium Widget")
+		local grenade = regMap(bySpell[1317270])
+		check(grenade[12359] == 1 and grenade[12655] == nil, "Unsanctified Grenade swaps 2x Arcanite Bar for 1x Thorium Bar")
+		local skyBelt = regMap(bySpell[1254984])
+		check(skyBelt[7070] == 3, "Skycaller's Mail Belt nerfed Elemental Water from 8 to 3")
+		local frothing = regMap(bySpell[1257480])
+		check(frothing[14048] == 6 and frothing[249430] == 6 and frothing[7079] == 6,
+			"Frothing Sandals reflects Dec 8 Tailoring cost reductions")
+		local rbag = regMap(bySpell[18405])
+		check(bySpell[18405] and bySpell[18405].reagents and #bySpell[18405].reagents == 3
+			and rbag[14048] == 5 and rbag[8170] == 2 and rbag[14341] == 1
+			and rbag[249409] == nil and rbag[249430] == nil,
+			"Runecloth Bag removes arcane dust/shard and requires Bolt of Runecloth x5, Rugged Leather x2, Rune Thread x1")
+		local bagWrit
+		for _, w in ipairs(ns.WRITS) do
+			if w.questID == 94353 then bagWrit = w; break end
+		end
+		local wRbag = regMap(bagWrit)
+		check(bagWrit ~= nil and wRbag[14048] == 5 and wRbag[249409] == nil and wRbag[249430] == nil,
+			"Craftsman's Writ 94353 (Runecloth Bag) inherits updated Data_Recipes reagents cleanly")
 		local prevL, prevG = mockTSMPrices.dbminbuyout[16202], mockTSMPrices.dbminbuyout[16203]
 		local prevLM, prevGM = mockTSMPrices.dbmarket[16202], mockTSMPrices.dbmarket[16203]
 		local prevSrc = MerchantMasterDB.priceSource

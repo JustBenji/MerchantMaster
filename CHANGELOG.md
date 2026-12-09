@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.5] - 2026-12-09
+
+*   **Dec 8 Crafting Cost Nerfs (Wowhead 384156):** Updated all 191 affected recipes (`391` reagent updates: `350` decreased, `37` removed, `3` added, `1` increased) in `Data_Recipes.lua` across Blacksmithing (`32`), Enchanting (`18`), Engineering (`5`), Leatherworking (`35`), and Tailoring (`101`), including **Stealthman 52**, **Truesilver Conduit**, **Unsanctified Grenade**, and **Runecloth Bag** (shared with Artisan Writ `94353`).
+
 ## [3.7.4] - 2026-12-09
 
 *   **Dec 8 Craftsman's Writ Rewards & Intro Quests:** Updated all 150 Craftsman's Writs for the Dec 8 WoW Forever patch - Journeyman (`+175` Rep, Lv 10+, up to `1g` Coin Pouch / `~75s` est.), Expert (`+225` Rep, Lv 20+, up to `2g 50s` Coin Pouch / `~1g 87s 50c` est.), and Artisan (`+300` Rep, Lv 35+, up to `6g` Coin Pouch / `~4g 50s` est.), plus `REP_ONE_TIME_QUESTS` metadata for **You're Hired!** (`+3,000` Rep, `25` Favor) and **Special Deliveries** (`+4,000` Rep, `30` Favor). Coin Pouch copper averages are 75%-cap estimates pending live in-game verification.
