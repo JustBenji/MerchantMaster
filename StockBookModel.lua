@@ -361,14 +361,27 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 2. Craftable-Only Recipe Validation & Resolution
 ---------------------------------------------------------------------------------------------------
+function H.isItemSellableFast(itemID, staticSell)
+	local id = H.posInt(itemID)
+	if not id then return false end
+	if type(ns.IsItemSellable) == "function" then
+		local okS, sell = pcall(ns.IsItemSellable, id, staticSell, false)
+		if okS and not H.isSecret(sell) then
+			return sell ~= false
+		end
+	end
+	if staticSell == false then return false end
+	if type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[id] == true then return false end
+	return true
+end
+
 function H.isCraftableRecipe(rec)
 	if type(rec) ~= "table" or H.isSecret(rec) then return false end
 	local outID = H.posInt(rec.outputItemID)
 	if not outID then return false end
 	if rec.isEnchant == true or rec.ench == true then return false end
-	if rec.sellable == false then return false end
-	if rec.bop == true then return false end
-	if type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[outID] == true then return false end
+	local staticSell = (rec.sellable ~= false) and (rec.bop ~= true)
+	if not H.isItemSellableFast(outID, staticSell) then return false end
 	local prof = rec.prof
 	if prof == "gather" then return false end
 	if rec.source == "gather" or rec.acqType == "gather" then return false end
@@ -2018,6 +2031,7 @@ function H.collectCraftableCandidates(profMap)
 			end
 			cdWindowLabel = H.normalizeCDWindowLabel(normLbl, rawCd)
 		end
+		local recNameLow = (type(rec.recipeName) == "string" and not H.isSecret(rec.recipeName)) and strlower(rec.recipeName) or ""
 		list[#list + 1] = {
 			itemID = outID,
 			spellID = H.posInt(rec.spellID),
@@ -2028,7 +2042,7 @@ function H.collectCraftableCandidates(profMap)
 			prof = rec.prof,
 			profLow = profLow,
 			profLabel = pLabel,
-			hayLow = nameLow .. " " .. strlower(pLabel) .. " " .. profLow .. " " .. tostring(outID),
+			hayLow = nameLow .. " " .. recNameLow .. " " .. strlower(pLabel) .. " " .. profLow .. " " .. tostring(outID),
 			skill = H.safeNum(rec.skill, 1) or 1,
 			recipeYield = recipeYield,
 			isLongCD = isLongCD,
@@ -2071,7 +2085,7 @@ local function searchCraftablesInner(query, opts)
 	local excludeInBook = (opts.excludeInBook == true)
 	local includePricing = (opts.includePricing ~= false)
 	local limit = H.posInt(opts.limit) or 80
-	if limit > 500 then limit = 500 end
+	if limit > 2500 then limit = 2500 end
 
 	local priceMap = nil
 	if includePricing then
@@ -2598,11 +2612,7 @@ function M.CollectQuickRefreshItems(econKey, opts)
 		local id = H.posInt(rawID)
 		if not id or seen[id] then return end
 		if type(vendorTbl) == "table" and vendorTbl[id] ~= nil then return end
-		if type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[id] == true then return end
-		if type(ns.IsItemSellable) == "function" then
-			local okS, sell = pcall(ns.IsItemSellable, id)
-			if okS and not H.isSecret(sell) and sell == false then return end
-		end
+		if not H.isItemSellableFast(id) then return end
 		seen[id] = true
 		ids[#ids + 1] = id
 	end

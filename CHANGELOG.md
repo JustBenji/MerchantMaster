@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.6] - 2026-12-09
+
+*   **Stock Book & Catalog Tradeable Recipe Fixes:** Fixed `8` tradeable Engineering recipes incorrectly flagged `sell=false` or `bop=true` in `Data_Recipes.lua` (**Stealthman 52**, **Ultrasafe Rechargeable Battery**, **Ultralight Goblin Glider**, **Loot-A-Rang**, **Gnomish Army Knife**, **Compact Critter Carrier**, **Swiftfeather Arrow**, and **Swiftstrike Shot**), restored live `IsItemSellable` (`bindType`) precedence in Stock Book and Goblin Finance Top 20, included recipe scroll names in Stock Book picker search, and raised the picker limit from `120` to `2500`.
+
 ## [3.7.5] - 2026-12-09
 
 *   **Dec 8 Crafting Cost Nerfs (Wowhead 384156):** Updated all 191 affected recipes (`391` reagent updates: `350` decreased, `37` removed, `3` added, `1` increased) in `Data_Recipes.lua` across Blacksmithing (`32`), Enchanting (`18`), Engineering (`5`), Leatherworking (`35`), and Tailoring (`101`), including **Stealthman 52**, **Truesilver Conduit**, **Unsanctified Grenade**, and **Runecloth Bag** (shared with Artisan Writ `94353`).

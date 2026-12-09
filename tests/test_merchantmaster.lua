@@ -1885,7 +1885,7 @@ do
 			check(ns.IsItemSellable(r.outputItemID) == false, "Offline ITEM_BOP blocks BoP item from AH valuation: " .. tostring(r.name))
 		end
 	end
-	check(tradeableRecCount == 1653, "1653 tradeable crafting recipes across all professions, got " .. tradeableRecCount)
+	check(tradeableRecCount == 1659, "1659 tradeable crafting recipes across all professions, got " .. tradeableRecCount)
 	for pk, expectedCnt in pairs({
 		alchemy = 187, blacksmithing = 431, cooking = 123, enchanting = 235, engineering = 241,
 		firstaid = 30, leatherworking = 511, mining = 16, tailoring = 415, poisons = 19, others = 4,

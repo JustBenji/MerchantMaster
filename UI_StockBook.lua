@@ -3276,7 +3276,7 @@ function R.refreshPickerResults(view)
     local po = view._pickerOpts
     po.econKey = view._econ
     po.knownOnly = (view._pickerKnownOnly == true)
-    po.limit = 120
+    po.limit = 2500
     po.profMap = view._ctx and view._ctx.profMap or nil
     local ok, list, totalMatches = pcall(M.SearchCraftables, q, po)
     if ok and type(list) == "table" then

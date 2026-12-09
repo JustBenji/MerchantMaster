@@ -537,16 +537,27 @@ function H.resolveClassMeta(id)
     return cls, sub, quality, it
 end
 
-function H.isAllowedBuyItem(id, spotC, totalRealmItems)
-    if type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[id] == true then
-        return false, nil, nil, nil
+local function isItemTradeable(id, it)
+    local staticSell = not (type(it) == "table" and it.bop == true)
+    if type(ns.IsItemSellable) == "function" then
+        local okS, canSell = pcall(ns.IsItemSellable, id, staticSell, false)
+        if okS then
+            return canSell ~= false
+        end
     end
+    if type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[id] == true then
+        return false
+    end
+    return staticSell
+end
+
+function H.isAllowedBuyItem(id, spotC, totalRealmItems)
     local cls, sub, quality, it = H.resolveClassMeta(id)
     -- Strictly exclude Weapons (2), Armor (4), Recipes (9), Quest (12) early
     if cls == 2 or cls == 4 or cls == 9 or cls == 12 then
         return false, cls, sub, quality
     end
-    if type(it) == "table" and it.bop == true then
+    if not isItemTradeable(id, it) then
         return false, cls, sub, quality
     end
 
@@ -1530,19 +1541,10 @@ function H.runSellPipeline(ctx)
         local id = item.itemID
         local sellableQty = item.sellable or 0
         local skip = (sellableQty <= 0)
-        if (not skip) and type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[id] == true then
-            skip = true
-        end
         local cls, _, quality, itMeta = nil, nil, nil, nil
         if not skip then
             cls, _, quality, itMeta = H.resolveClassMeta(id)
-            if (type(itMeta) == "table" and itMeta.bop == true) or cls == 12 then
-                skip = true
-            end
-        end
-        if (not skip) and type(ns.IsItemSellable) == "function" then
-            local okS, canSell = pcall(ns.IsItemSellable, id)
-            if okS and canSell == false then
+            if cls == 12 or not isItemTradeable(id, itMeta) then
                 skip = true
             end
         end

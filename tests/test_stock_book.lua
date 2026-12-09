@@ -336,6 +336,48 @@ do
 	for _, c in ipairs(exclRes) do
 		check(c.itemID ~= 10561, "SearchCraftables excludeInBook=true hides already-added #10561")
 	end
+
+	-- Tradeable Merchant's Favor & world engineering items previously misflagged sell=false / bop=true
+	local fixedTradeable = { 260807, 260811, 260812, 260822, 260825, 260827, 274387, 274388 }
+	for _, tid in ipairs(fixedTradeable) do
+		local added = M.AddRecipe(tid, econ, { targetQty = 2 })
+		check(added ~= nil and added.itemID == tid, "AddRecipe accepts tradeable engineering item #" .. tid)
+		M.RemoveItem(tid, econ)
+	end
+	local function hasItem(list, wantID)
+		for _, c in ipairs(list or {}) do
+			if c.itemID == wantID then return true end
+		end
+		return false
+	end
+	check(hasItem(M.SearchCraftables("stealthman", { econKey = econ, includePricing = false }), 260827),
+		"SearchCraftables finds Stealthman 52 #260827")
+	check(hasItem(M.SearchCraftables("ultra recharge battery", { econKey = econ, includePricing = false }), 260822),
+		"SearchCraftables finds Ultrasafe Rechargeable Battery #260822")
+	check(hasItem(M.SearchCraftables("schematic: stealthman", { econKey = econ, includePricing = false }), 260827),
+		"SearchCraftables matches recipeName (Schematic: Stealthman 52)")
+	local allEng = M.SearchCraftables("engineering", { econKey = econ, includePricing = false, limit = 2500 })
+	check(#allEng > 120, "SearchCraftables allows large profession queries past old 120 cap (" .. #allEng .. ")")
+
+	-- Live C_Item.GetItemInfo bindType overrides stale static sellable=false / ITEM_BOP flags
+	local prevGetItemInfo = _G.C_Item and _G.C_Item.GetItemInfo
+	if _G.C_Item then
+		ns.ITEM_BOP = ns.ITEM_BOP or {}
+		ns.ITEM_BOP[260827] = true
+		_G.C_Item.GetItemInfo = function(id)
+			if id == 260827 then
+				return "Stealthman 52", nil, 2, 55, 55, "Trade Goods", "Devices", 1, "", 134400, 5000, 7, 3, 0
+			end
+			if prevGetItemInfo then return prevGetItemInfo(id) end
+			return nil
+		end
+		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+		check(M.IsCraftableRecipe({ outputItemID = 260827, prof = "engineering", sellable = false, bop = true, reagents = { { 16204, 2 } } }) == true,
+			"Live bindType=0 (Tradeable) overrides stale static sellable=false/ITEM_BOP in IsCraftableRecipe")
+		ns.ITEM_BOP[260827] = nil
+		_G.C_Item.GetItemInfo = prevGetItemInfo
+		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+	end
 end
 
 ---------------------------------------------------------------------------------------------------
