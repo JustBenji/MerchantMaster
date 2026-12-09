@@ -195,9 +195,9 @@ local function firstTableRow(tbl)
 end
 
 local wRow1 = firstTableRow(writsTbl)
-check(wRow1 and wRow1.cells and wRow1.cells[13] ~= nil, "Writs row 1 col 13 button exists")
-check(wRow1.cells[13].plate ~= nil, "Writs col 13 + Buy button uses framed glass_r8 plate")
-check(wRow1.cells[13]:GetScript("OnEnter") == nil, "Writs col 13 keeps OnEnter nil (preserves tooltip contract)")
+check(wRow1 and wRow1.cells and wRow1.cells[14] ~= nil, "Writs row 1 col 14 button exists")
+check(wRow1.cells[14].plate ~= nil, "Writs col 14 + Buy button uses framed glass_r8 plate")
+check(wRow1.cells[14]:GetScript("OnEnter") == nil, "Writs col 14 keeps OnEnter nil (preserves tooltip contract)")
 
 -- =========================================================================
 -- 5. P1/P2: Filter Bars, Numeric Inset, Group Breaks, Profit Spread REP, Crates, Gauge & Cart Rail

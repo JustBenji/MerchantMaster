@@ -1779,7 +1779,7 @@ test("R5 expandable wealth breakdown categories, bound/gear valuation, offline a
         -- Bags on charB (offline fallback): 7*3700 (25900) + 0 = 25900 -> total bags = 31320
         check(byKey.gold.total == 27076, "Liquid Gold category matches 27076c, got " .. tostring(byKey.gold.total))
         check(byKey.bags.total == 31320, "Bags category values tradeable at market, bound at vendor, unlisted TSM avg at vendor, plus offline alt, got " .. tostring(byKey.bags.total))
-        check(byKey.bank.total == 2 * 3536, "Bank category values 2x Journeyman Coin Pouch at Pouch Avg (7072c), got " .. tostring(byKey.bank.total))
+        check(byKey.bank.total == 2 * 7500, "Bank category values 2x Journeyman Coin Pouch at Dec 8 Pouch Avg (15000c), got " .. tostring(byKey.bank.total))
         check(byKey.mail.total == (4 + 3) * 500, "Mail category combines charA (4) + offline alt charB (3) mail items (3500c), got " .. tostring(byKey.mail.total))
         check(byKey.gear.total == 420, "Equipped Gear strictly valued at vendor sell price (420c, never 80000c AH), got " .. tostring(byKey.gear.total))
         check(byKey.listed.total == 5 * 600, "Listed on AH category values open lot at 3000c, got " .. tostring(byKey.listed.total))

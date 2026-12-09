@@ -8638,26 +8638,27 @@ function ns.GetWritPouchInfo(writ)
 	if type(writ) == "table" then
 		local byRep = ns.WRIT_POUCH_BY_REP and writ.rep and ns.WRIT_POUCH_BY_REP[tonumber(writ.rep)]
 		if byRep then
-			return tonumber(writ.pouchCopper) or tonumber(byRep.avgMoneyCopper) or 7480,
+			return tonumber(writ.pouchCopper) or tonumber(byRep.avgMoneyCopper) or 18750,
 				writ.pouchItemID or byRep.id,
-				writ.tier or byRep.tier
+				writ.tier or byRep.tier,
+				tonumber(writ.pouchMaxCopper) or tonumber(byRep.maxMoneyCopper)
 		end
 		if tonumber(writ.pouchCopper) then
-			return tonumber(writ.pouchCopper), writ.pouchItemID, writ.tier
+			return tonumber(writ.pouchCopper), writ.pouchItemID, writ.tier, tonumber(writ.pouchMaxCopper)
 		end
 		local r = tonumber(writ.rep) or 0
-		if r > 0 and r <= 75 then
-			return 3536, 284584, "Journeyman"
-		elseif r > 75 and r <= 125 then
-			return 7480, 284585, "Expert"
-		elseif r > 125 then
-			return 7480, 284586, "Artisan"
+		if r > 0 and r <= 175 then
+			return 7500, 284584, "Journeyman", 10000
+		elseif r > 175 and r <= 225 then
+			return 18750, 284585, "Expert", 25000
+		elseif r > 225 then
+			return 45000, 284586, "Artisan", 60000
 		end
 	end
 	local def = (ns.WRIT_POUCH_INFO and tonumber(ns.WRIT_POUCH_INFO.defaultCopper))
 		or tonumber(ns.DEFAULT_WRIT_POUCH_COPPER)
-		or 7480
-	return def, 284585, "Expert"
+		or 18750
+	return def, 284585, "Expert", 25000
 end
 
 function ns.GetWritPouchRefund(writ, opts)
@@ -8673,7 +8674,7 @@ function ns.GetWritPouchRefund(writ, opts)
 		return math.floor(custom + 0.5)
 	end
 	local copper = ns.GetWritPouchInfo(writ)
-	return math.floor((copper or 7480) + 0.5)
+	return math.floor((copper or (ns.DEFAULT_WRIT_POUCH_COPPER or 18750)) + 0.5)
 end
 
 function ns.GetWritZoneInfo(writ)
@@ -8811,16 +8812,131 @@ function ns.FormatWritCooldownShort(sec)
 	return string.format("%dm", math.min(59, math.max(1, math.ceil(sec / 60))))
 end
 
+local function resolveQuestFlagFn()
+	local questLog = _G.C_QuestLog
+	if readable(questLog) and type(questLog) == "table" and type(questLog.IsQuestFlaggedCompleted) == "function" then
+		return questLog.IsQuestFlaggedCompleted
+	elseif type(_G.IsQuestFlaggedCompleted) == "function" then
+		return _G.IsQuestFlaggedCompleted
+	end
+	return nil
+end
+
+local function isWritCompletedInternal(qid, charTable, defaultChar, liveFn)
+	if not qid then return false end
+	if readable(charTable) and type(charTable) == "table" then
+		local doneMap = readable(charTable.completedWrits) and type(charTable.completedWrits) == "table"
+			and charTable.completedWrits or nil
+		if doneMap and doneMap[qid] == true then
+			return true
+		end
+		if liveFn and charTable == defaultChar then
+			local ok, value = pcall(liveFn, qid)
+			if ok and readable(value) and type(value) == "boolean" and value == true then
+				charTable.completedWrits = type(charTable.completedWrits) == "table" and charTable.completedWrits or {}
+				charTable.completedWrits[qid] = true
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function ns.SyncActiveCharCompletedWrits()
+	local char = ns.activeChar or (ns.app and ns.app.char)
+	local liveFn = resolveQuestFlagFn()
+	if not readable(char) or type(char) ~= "table" or not liveFn or type(ns.WRITS) ~= "table" then
+		return 0
+	end
+	char.completedWrits = readable(char.completedWrits) and type(char.completedWrits) == "table"
+		and char.completedWrits or {}
+	local newlySynced = 0
+	for _, w in ipairs(ns.WRITS) do
+		local qid = validItemID(w.questID)
+		if qid and char.completedWrits[qid] ~= true then
+			local ok, value = pcall(liveFn, qid)
+			if ok and readable(value) and value == true then
+				char.completedWrits[qid] = true
+				newlySynced = newlySynced + 1
+			end
+		end
+	end
+	return newlySynced
+end
+
+function ns.IsWritCompletedOnChar(writOrQuestID, charTable)
+	local qid = (readable(writOrQuestID) and type(writOrQuestID) == "table")
+		and validItemID(writOrQuestID.questID) or validItemID(writOrQuestID)
+	if not qid then return false end
+	local defaultChar = ns.activeChar or (ns.app and ns.app.char)
+	local char = (readable(charTable) and type(charTable) == "table") and charTable or defaultChar
+	return isWritCompletedInternal(qid, char, defaultChar, resolveQuestFlagFn())
+end
+
+function ns.GetWritCompletionSummary(writ, cachedEconChars)
+	local qid = (readable(writ) and type(writ) == "table")
+		and validItemID(writ.questID) or validItemID(writ)
+	local defaultChar = ns.activeChar or (ns.app and ns.app.char)
+	local liveFn = resolveQuestFlagFn()
+	local doneOnActive = isWritCompletedInternal(qid, defaultChar, defaultChar, liveFn)
+	local chars = cachedEconChars or (ns._evalCache and ns._evalCache.writEconChars)
+	if not chars then
+		chars = ns.GetEconomyCharacters()
+		if ns._evalCache then ns._evalCache.writEconChars = chars end
+	end
+	local doneCount, totalChars = 0, 0
+	local doneChars, openChars = {}, {}
+	local sawActive = false
+	for _, ch in ipairs(chars or {}) do
+		if type(ch) == "table" then
+			totalChars = totalChars + 1
+			if ch == defaultChar then sawActive = true end
+			local short = ch.firstName or ch.name or "?"
+			if isWritCompletedInternal(qid, ch, defaultChar, liveFn) then
+				doneCount = doneCount + 1
+				doneChars[#doneChars + 1] = short
+			else
+				openChars[#openChars + 1] = short
+			end
+		end
+	end
+	if totalChars == 0 and type(defaultChar) == "table" then
+		totalChars = 1
+		local short = defaultChar.firstName or defaultChar.name or "Active"
+		if doneOnActive then
+			doneCount = 1
+			doneChars[1] = short
+		else
+			openChars[1] = short
+		end
+	elseif not sawActive and type(defaultChar) == "table" and doneOnActive then
+		doneCount = doneCount + 1
+		totalChars = totalChars + 1
+		doneChars[#doneChars + 1] = defaultChar.firstName or defaultChar.name or "Active"
+	end
+	return {
+		doneOnActive = doneOnActive,
+		doneCount = doneCount,
+		totalChars = totalChars,
+		doneChars = doneChars,
+		openChars = openChars,
+	}
+end
+
+-- Dec 8, 2026: Craftsman's Writs are one-time completion quests per character (were daily).
+-- Preserves RecordWritTurnInCooldown name for existing event handlers/tests while recording permanent completion.
 function ns.RecordWritTurnInCooldown(questID, nowEpoch)
 	local qid = validItemID(questID)
 	if not qid then return false end
+	if nowEpoch ~= nil and not finiteNumber(nowEpoch, true) then return false end
 	local char = ns.activeChar or (ns.app and ns.app.char)
 	if not readable(char) or type(char) ~= "table" then return false end
-	char.writCooldowns = readable(char.writCooldowns) and type(char.writCooldowns) == "table"
-		and char.writCooldowns or {}
-	local now = finiteNumber(nowEpoch, true) or (type(time) == "function" and finiteNumber(time(), true)) or 0
-	local rem = ns.GetDailyQuestResetSeconds(now)
-	char.writCooldowns[qid] = now + rem
+	char.completedWrits = readable(char.completedWrits) and type(char.completedWrits) == "table"
+		and char.completedWrits or {}
+	char.completedWrits[qid] = true
+	if readable(char.writCooldowns) and type(char.writCooldowns) == "table" then
+		char.writCooldowns[qid] = nil
+	end
 	return true
 end
 
@@ -8833,9 +8949,9 @@ function ns.GetWritCooldownInfo(writ, opts)
 		qid = validItemID(writ)
 	end
 	if not qid then
-		return { hasCooldown = false, available = false, onCooldown = false, remainingSeconds = 0, shortText = "-", sortValue = 999999 }
+		return { hasCooldown = false, isOneTime = false, completed = false, available = false, onCooldown = false, remainingSeconds = 0, shortText = "-", sortValue = 999999 }
 	end
-	local allChars = (opts.char == nil) and ns.IsAllCharsCraftableActive(opts) or false
+	local allChars = (opts.char == nil and opts.currentCharOnly ~= true) and ns.IsAllCharsCraftableActive(opts) or false
 	local ec = ns._evalCache
 	local cdBucket = ec and ec.writCdByMode and (allChars and ec.writCdByMode.all or ec.writCdByMode.self)
 	if cdBucket and opts.now == nil and opts.char == nil and cdBucket[qid] then
@@ -8855,13 +8971,11 @@ function ns.GetWritCooldownInfo(writ, opts)
 			local bestCD
 			for _, ch in ipairs(knowingChars) do
 				local cInfo = ns.GetWritCooldownInfo(writ, { char = ch, now = opts.now, currentCharOnly = true })
-				if cInfo and not cInfo.onCooldown then
+				if cInfo and not cInfo.completed then
 					bestCD = cInfo
 					break
 				end
-				if cInfo and (not bestCD or (cInfo.remainingSeconds or 0) < (bestCD.remainingSeconds or 0)) then
-					bestCD = cInfo
-				end
+				bestCD = bestCD or cInfo
 			end
 			if bestCD then
 				if cdBucket and opts.now == nil then cdBucket[qid] = bestCD end
@@ -8869,46 +8983,14 @@ function ns.GetWritCooldownInfo(writ, opts)
 			end
 		end
 	end
-	local now = finiteNumber(opts.now, true) or (type(time) == "function" and finiteNumber(time(), true)) or 0
 	local defaultChar = ns.activeChar or (ns.app and ns.app.char)
 	local char = (readable(opts.char) and opts.char) or defaultChar
-	local savedMap = readable(char) and type(char) == "table" and readable(char.writCooldowns)
-		and type(char.writCooldowns) == "table"
-		and char.writCooldowns or nil
-	local savedExp = savedMap and finiteNumber(savedMap[qid], true) or nil
-	if savedExp and savedExp <= now then savedMap[qid] = nil; savedExp = nil end
-	local questLog = _G.C_QuestLog
-	local liveFn
-	if readable(questLog) and type(questLog) == "table" and type(questLog.IsQuestFlaggedCompleted) == "function" then
-		liveFn = questLog.IsQuestFlaggedCompleted
-	elseif type(_G.IsQuestFlaggedCompleted) == "function" then
-		liveFn = _G.IsQuestFlaggedCompleted
-	end
-	local liveCompleted
-	if liveFn and char == defaultChar then
-		local ok, value = pcall(liveFn, qid)
-		if ok and readable(value) and type(value) == "boolean" then liveCompleted = value end
-	end
-	local resetSec, hasLiveReset = ns.GetDailyQuestResetSeconds(now)
-	local completed, remSec = false, nil
-	if liveCompleted == true then
-		completed = true
-		remSec = (hasLiveReset and resetSec) or (savedExp and savedExp > now and (savedExp - now)) or resetSec
-		if savedMap then savedMap[qid] = now + remSec end
-	elseif liveCompleted == false then
-		if hasLiveReset then
-			if savedMap then savedMap[qid] = nil end
-		elseif savedExp and savedExp > now then
-			completed, remSec = true, savedExp - now
-		end
-	elseif savedExp and savedExp > now then
-		completed, remSec = true, savedExp - now
-	end
+	local completed = isWritCompletedInternal(qid, char, defaultChar, resolveQuestFlagFn())
 	local result
 	if completed then
-		result = { hasCooldown = true, isDaily = true, nominalSeconds = 86400, available = false, onCooldown = true, remainingSeconds = remSec, resetAt = now + remSec, shortText = ns.FormatWritCooldownShort(remSec), sortValue = remSec }
+		result = { hasCooldown = false, isOneTime = true, isDaily = false, completed = true, available = false, onCooldown = true, remainingSeconds = 0, resetAt = nil, shortText = "Done", sortValue = 1 }
 	else
-		result = { hasCooldown = true, isDaily = true, nominalSeconds = 86400, available = true, onCooldown = false, remainingSeconds = 0, resetAt = nil, shortText = "R", sortValue = 0 }
+		result = { hasCooldown = false, isOneTime = true, isDaily = false, completed = false, available = true, onCooldown = false, remainingSeconds = 0, resetAt = nil, shortText = "Open", sortValue = 0 }
 	end
 	if qid and cdBucket and opts.now == nil and opts.char == nil then
 		cdBucket[qid] = result
@@ -8924,18 +9006,55 @@ local function buildWritRowsImpl(opts)
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.unlockFilter or "all"
 	local zoneFilter = opts.zoneFilter or (MerchantMasterDB and MerchantMasterDB.writZoneFilter) or "all"
+	local statusFilter = opts.statusFilter or (MerchantMasterDB and MerchantMasterDB.writStatusFilter) or "all" -- "all" | "open" | "done"
+	local ownedOnly = (opts.ownedOnly ~= nil) and (opts.ownedOnly == true)
+		or (MerchantMasterDB and MerchantMasterDB.writOwnedOnly == true) or false
 	local writTurnInQueue = opts.writTurnInQueue or (MerchantMasterDB and MerchantMasterDB.writTurnInQueue) or nil
 	local counts = opts.ownedCounts or {}
 	local profMap = opts.profMap or ns.GetPlayerProfessions()
 	local repState = opts.repState or ns.GetMerchantReputation()
 
+	local inv = ns.Analytics and ns.Analytics.Inventory
+	local invCtx = (inv and inv.PrepareBreakdownContext and inv.GetItemBreakdown) and inv.PrepareBreakdownContext() or nil
+	local econChars = ns.GetEconomyCharacters and ns.GetEconomyCharacters() or nil
+
 	local rows = {}
 	local pricedCount, totalWrits, nearZeroCount = 0, 0, 0
+	local ownedWritTypes, ownedWritQty, doneOnActiveCount, openOnActiveCount = 0, 0, 0, 0
 	local bestWritRow = nil
 
 	for _, writ in ipairs(ns.WRITS) do
+		local writOwned = 0
+		local writBreakdown = invCtx and inv.GetItemBreakdown(writ.itemID, nil, invCtx) or nil
+		if writBreakdown and tonumber(writBreakdown.total) then
+			writOwned = tonumber(writBreakdown.total) or 0
+		elseif opts.writOwnedCounts and tonumber(opts.writOwnedCounts[writ.itemID]) then
+			writOwned = tonumber(opts.writOwnedCounts[writ.itemID]) or 0
+		elseif ns.BagCount then
+			writOwned = tonumber(ns.BagCount(writ.itemID)) or 0
+		end
+		if writOwned > 0 then
+			ownedWritTypes = ownedWritTypes + 1
+			ownedWritQty = ownedWritQty + writOwned
+		end
+
+		local completionSummary = ns.GetWritCompletionSummary(writ, econChars)
+		if completionSummary.doneOnActive then
+			doneOnActiveCount = doneOnActiveCount + 1
+		else
+			openOnActiveCount = openOnActiveCount + 1
+		end
+
+		local cdInfo = ns.GetWritCooldownInfo(writ, opts)
+		local isDone = completionSummary.doneOnActive
+		local statusOk = (statusFilter == "all")
+			or (statusFilter == "open" and not isDone)
+			or (statusFilter == "done" and isDone)
+		local ownedOk = (not ownedOnly) or (writOwned > 0)
+
 		local unlock = ns.EvaluateUnlock(writ.prof, writ.skill, 0, 0, writ, profMap, repState)
-		if ns.MatchesGlobalFilters(writ.prof, unlock, profFilter, unlockFilter)
+		if statusOk and ownedOk
+			and ns.MatchesGlobalFilters(writ.prof, unlock, profFilter, unlockFilter)
 			and ns.MatchesWritZoneFilter(writ, zoneFilter) then
 			totalWrits = totalWrits + 1
 			local writFull = ns.ItemName(writ.itemID, writ.name)
@@ -8988,7 +9107,7 @@ local function buildWritRowsImpl(opts)
 			end
 
 			local grossTotal = (writPrice and chosenCost) and (writPrice + chosenCost) or nil
-			local _, pouchItemID, pouchTier = ns.GetWritPouchInfo(writ)
+			local _, pouchItemID, pouchTier, pouchMaxCopper = ns.GetWritPouchInfo(writ)
 			local pouchRefund = ns.GetWritPouchRefund(writ, opts)
 			local totalPrice = grossTotal and (grossTotal - pouchRefund) or nil
 			local pricePerRep = (totalPrice ~= nil and writ.rep > 0) and (totalPrice / writ.rep) or nil
@@ -9024,16 +9143,21 @@ local function buildWritRowsImpl(opts)
 			local demand = ns.EvaluateMarketDemand(reqListed, reqDailySold, true)
 			local queuedCount = (writTurnInQueue and tonumber(writTurnInQueue[writ.itemID])) or 0
 
-			local cdInfo = ns.GetWritCooldownInfo(writ, opts)
 			local row = {
 				writ = writ,
 				questID = writ.questID,
 				cdInfo = cdInfo,
-				onCooldown = cdInfo.onCooldown,
-				cdAvailable = cdInfo.available,
-				cdRemaining = cdInfo.remainingSeconds,
-				cdText = cdInfo.shortText,
-				cdSort = cdInfo.sortValue,
+				completed = isDone,
+				completionSummary = completionSummary,
+				onCooldown = isDone,
+				cdAvailable = not isDone,
+				cdRemaining = 0,
+				cdText = isDone and "Done" or "Open",
+				cdSort = isDone and 1 or 0,
+				writOwned = writOwned,
+				writOwnedBreakdown = writBreakdown,
+				reqLevel = writ.reqLevel,
+				pouchMaxCopper = pouchMaxCopper,
 				writID = writ.itemID,
 				writFullName = writFull,
 				writName = writShort,
@@ -9101,6 +9225,10 @@ local function buildWritRowsImpl(opts)
 	end
 
 	rows.nearZeroCount = nearZeroCount
+	rows.ownedWritTypes = ownedWritTypes
+	rows.ownedWritQty = ownedWritQty
+	rows.doneOnActiveCount = doneOnActiveCount
+	rows.openOnActiveCount = openOnActiveCount
 	return rows, bestWritRow, pricedCount, totalWrits, nearZeroCount
 end
 

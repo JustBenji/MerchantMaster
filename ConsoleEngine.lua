@@ -951,7 +951,7 @@ function CE.CollectStorageSnapshot(opts)
 		"economy -> {incompleteItems, variants, sellers}")
 	addSaved("MerchantMasterDB", "chars", "Characters (Bags/Bank/Mail/CDs)", mmDB.chars,
 		countMapItems(mmDB.chars),
-		"charKey -> {name, realm, faction, economy, bags, bank, mail, knownSpells, cooldowns, cooldownGroups, writCooldowns}")
+		"charKey -> {name, realm, faction, economy, bags, bank, mail, knownSpells, cooldowns, cooldownGroups, writCooldowns, completedWrits}")
 	addSaved("MerchantMasterDB", "sniper", "Sniper Config & History", mmDB.sniper,
 		countMapItems(mmDB.sniper),
 		"gapScope, minGapPct, minRoiPct, minProfitCopper, maxSpendCopper, vendorIncludeCommodities, vendorAutoFromBrowse")

@@ -3179,7 +3179,7 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
             if not dstHadMailScan and type(oldChar.mail) == "table" and (type(targetChar.mail) ~= "table" or next(targetChar.mail) == nil) then
                 targetChar.mail = copy(oldChar.mail)
             end
-            for _, fld in ipairs({ "knownSpells", "knownOutputs", "knownNames", "scannedProfs", "cooldowns", "cooldownGroups", "writCooldowns" }) do
+            for _, fld in ipairs({ "knownSpells", "knownOutputs", "knownNames", "scannedProfs", "cooldowns", "cooldownGroups", "writCooldowns", "completedWrits" }) do
                 if type(oldChar[fld]) == "table" then
                     targetChar[fld] = type(targetChar[fld]) == "table" and targetChar[fld] or {}
                     for k, v in pairs(oldChar[fld]) do

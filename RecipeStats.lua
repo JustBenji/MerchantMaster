@@ -941,8 +941,16 @@ function Stats.BuildWritQuickLook(row, context, nowOverride)
     local rep, tier = row.rep or writ.rep or 0, writ.tier or row.pouchTier or "Writ"
     local cd = row.cdInfo
     if not cd and ns.GetWritCooldownInfo then cd = ns.GetWritCooldownInfo(writ, { now = state.now }) end
-    local cdText = (cd and cd.available or row.cdAvailable or row.cdText == "R") and "Ready (Daily)"
-        or (cd and cd.shortText) or row.cdText or "-"
+    local cdText
+    if cd and (cd.available or cd.shortText == "R") or row.cdAvailable or row.cdText == "R" or row.cdText == "Open" then
+        cdText = "Open (One-Time)"
+    elseif cd and cd.shortText and cd.shortText ~= "" and cd.shortText ~= "Done" then
+        cdText = cd.shortText
+    elseif (cd and (cd.completed or cd.isOneTime)) or row.completed or row.cdText == "Done" then
+        cdText = "Done (1x/Char)"
+    else
+        cdText = row.cdText or "-"
+    end
     local zone, npc = row.zone or writ.zone, row.npc or writ.npc
     if ns.GetWritZoneInfo and (not zone or not npc) then
         local infoZone, _, infoNpc = ns.GetWritZoneInfo(writ)

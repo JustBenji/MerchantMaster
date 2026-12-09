@@ -3408,7 +3408,7 @@ local function playerMoney()
     if ws3.lootSession and not ws3.lootSession.suppressMoney and delta>0 and not merchantOpen() and not ws3.pendingPouch and not ws3.pendingFavorBuy and not ws3.questContext and not ws3.pendingTrade and not (_G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()) then lootMoney(delta) end
 end
 
-local POUCH_CASH_AVG={[284583]=1000,[284584]=3536,[284585]=7480,[284586]=7480}
+local POUCH_CASH_AVG={[284583]=1000,[284584]=7500,[284585]=18750,[284586]=45000}
 function Capture.ResolveItemID(h,hostDB,name)
     if hasSecret(name) then return nil end
     if type(name)=="number" then return name end

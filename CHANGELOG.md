@@ -2,6 +2,12 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.4] - 2026-12-09
+
+*   **Dec 8 Craftsman's Writ Rewards & Intro Quests:** Updated all 150 Craftsman's Writs for the Dec 8 WoW Forever patch - Journeyman (`+175` Rep, Lv 10+, up to `1g` Coin Pouch / `~75s` est.), Expert (`+225` Rep, Lv 20+, up to `2g 50s` Coin Pouch / `~1g 87s 50c` est.), and Artisan (`+300` Rep, Lv 35+, up to `6g` Coin Pouch / `~4g 50s` est.), plus `REP_ONE_TIME_QUESTS` metadata for **You're Hired!** (`+3,000` Rep, `25` Favor) and **Special Deliveries** (`+4,000` Rep, `30` Favor). Coin Pouch copper averages are 75%-cap estimates pending live in-game verification.
+*   **One-Time Completion Tracking (1x/Char):** Replaced daily Writ cooldowns with permanent per-character completion tracking (`Done` column showing `Open` / `Done`, `Status: All Writs / Open Only / Done Only` sidebar filter, `C_QuestLog.IsQuestFlaggedCompleted` login sync, `QUEST_TURNED_IN` persistence, 1x/char Reputation Calculator cap, and global hover tooltip status).
+*   **My Writs Inventory (`Owned` + `My Writs (N)` / `/mm mywrits`):** Added a numeric `Owned` column in the Writs table and a `My Writs (N)` top-bar toggle summing owned Writ scrolls across Bags, Bank, Mail, AH, Guild Bank, and Alts.
+
 ## [3.7.3] - 2026-12-08
 
 *   **Permanent Anti-Lag Event & Cache Architecture:** Replaced ad-hoc opt-out filters with a complete 46-tab opt-in `TAB_EVENT_POLICY` (`SAFE_DEFAULT_TAB_POLICY` fallback), decoupled item/currency/cooldown/rep invalidation channels, made `scanGear()` skip `ownershipRev` bumps when equipped gear is unchanged, removed speculative warmer cascades outside active crafting tabs, made Goblin Finance child `Invalidate()` pure dirty-flag setters and fixed its `GetPriceDataRevision()` key and day-bucket cache keys, debounced bank-slot, Goblin Finance resize, Armory unit-stat, and Disenchant Helper refreshes, and added an all-tab CI performance invariant gate (`tests/test_perf_invariants.lua`).

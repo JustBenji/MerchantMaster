@@ -168,11 +168,11 @@ do
 	for _, w in ipairs(ns.WRITS) do
 		local e = want[w.itemID]
 		if e and w.npc == e[1] and w.zone == e[2] and w.x == e[3] and w.y == e[4] then mapped = mapped + 1 end
-		if w.rep == 125 then
+		if w.rep == 225 then
 			if w.zone then expertZones = expertZones + 1 end
 			if w.npc then expertNPCs = expertNPCs + 1 end
 			if w.npc and w.zone and w.x and w.y and w.x > 0 and w.y > 0 then expertExact = expertExact + 1 end
-		elseif w.rep == 200 then
+		elseif w.rep == 300 then
 			if w.zone then artisanZones = artisanZones + 1 end
 			if w.npc then artisanNPCs = artisanNPCs + 1 end
 			if w.npc and w.zone and w.x and w.y and w.x > 0 and w.y > 0 then artisanExact = artisanExact + 1 end
@@ -222,7 +222,7 @@ do
 	end
 end
 
--- Daily Writ cooldown API, persistence, and table column contract.
+-- Dec 8, 2026: One-Time Writ completion API, Owned counts across storage/alts, My Writs filter, tooltip, and 14-column table contract.
 do
     local savedWrits = ns.WRITS
     local savedTime = _G.time
@@ -232,69 +232,127 @@ do
     local savedChar = ns.activeChar
     local savedAppChar = ns.app.char
     local savedRefresh = ns.app.refresh
+    local savedCharsDB = MerchantMasterDB and MerchantMasterDB.chars
+    local savedStatusFilter = MerchantMasterDB and MerchantMasterDB.writStatusFilter
+    local savedOwnedOnly = MerchantMasterDB and MerchantMasterDB.writOwnedOnly
     local panelWasShown = ns.app.panel:IsShown()
-    local now, resetSeconds = 200000, 18000
+    local now = 200000
     local completed = {}
-    local fixtureChar = { writCooldowns = {} }
+    local fixtureChar = { name = "WritTester", firstName = "WritTester", economy = "Normal-Horde", bags = {}, bank = {}, mail = {}, writCooldowns = {}, completedWrits = {} }
+    local altChar = { name = "BankAlt", firstName = "BankAlt", economy = "Normal-Horde", bags = {}, bank = {}, mail = {}, writCooldowns = {}, completedWrits = {} }
     ns.WRITS = { savedWrits[1], savedWrits[2], savedWrits[3] }
     ns.activeChar = fixtureChar
     ns.app.char = fixtureChar
     ns.app.refresh = function() end
+    if MerchantMasterDB then
+        MerchantMasterDB.chars = { ["WritTester-Test"] = fixtureChar, ["BankAlt-Test"] = altChar }
+    end
     _G.time = function() return now end
     _G.C_QuestLog = { IsQuestFlaggedCompleted = function(qid) return completed[qid] end }
-    _G.C_DateAndTime = { GetSecondsUntilDailyReset = function() return resetSeconds end }
+    _G.C_DateAndTime = nil
     check(ns.app.ui.writsTable.columns[3].key == "zone" and ns.app.ui.writsTable.columns[4].key == "cdSort"
-        and ns.app.ui.writsTable.columns[4].label == "CD", "Writ cooldown column follows Turn-In Area")
+        and ns.app.ui.writsTable.columns[4].label == "Done" and ns.app.ui.writsTable.columns[5].key == "writOwned"
+        and ns.app.ui.writsTable.columns[5].label == "Owned",
+        "Writ Done (col 4) and Owned (col 5) columns follow Turn-In Area")
     local validQuestIDs = true
     for _, writ in ipairs(savedWrits) do
         if type(writ.questID) ~= "number" or writ.questID <= 0 then validQuestIDs = false end
     end
     check(validQuestIDs, "Every Craftsman's Writ has a positive questID")
     local a, b, c = ns.WRITS[1], ns.WRITS[2], ns.WRITS[3]
-    completed[a.questID], completed[b.questID], completed[c.questID] = true, true, false
-    resetSeconds = 18000
+    completed[a.questID], completed[b.questID], completed[c.questID] = true, false, false
     local aInfo = ns.GetWritCooldownInfo(a, { now = now, char = fixtureChar })
-    check(aInfo.shortText == "5h" and aInfo.sortValue == 18000, "Five-hour live Writ cooldown formats and sorts as 5h")
-    resetSeconds = 1500
-    local bInfo = ns.GetWritCooldownInfo(b, { now = now, char = fixtureChar })
-    check(bInfo.shortText == "25m" and bInfo.sortValue == 1500, "Twenty-five-minute live Writ cooldown formats and sorts as 25m")
+    check(aInfo.completed == true and aInfo.available == false and aInfo.shortText == "Done" and aInfo.sortValue == 1,
+        "Live completed one-time Writ returns Done status")
     local cInfo = ns.GetWritCooldownInfo(c, { now = now, char = fixtureChar })
-    check(cInfo.shortText == "R" and cInfo.sortValue == 0, "Uncompleted Writ is Ready today")
-    completed[a.questID], completed[b.questID], completed[c.questID] = nil, nil, false
-    _G.C_DateAndTime = nil
-    fixtureChar.writCooldowns[a.questID] = now + 18000
-    fixtureChar.writCooldowns[b.questID] = now + 1500
-    local rows = ns.BuildWritRows({ zoneFilter = "all", profFilter = "all", unlockFilter = "all", now = now, char = fixtureChar })
-    ns.app.ui.writsTable.setRows(rows)
-    local visibleByQuest = {}
-    for _, frame in ipairs(ns.app.ui.writsTable.scrollBox._frames) do
-        if frame.data then visibleByQuest[frame.data.questID] = frame end
+    check(cInfo.completed == false and cInfo.available == true and cInfo.shortText == "Open" and cInfo.sortValue == 0,
+        "Uncompleted one-time Writ returns Open status")
+    local synced = ns.SyncActiveCharCompletedWrits()
+    check(fixtureChar.completedWrits[a.questID] == true and synced >= 0,
+        "SyncActiveCharCompletedWrits persists live quest completions into completedWrits")
+
+    fixtureChar.bags = { [b.name] = 2 }
+    altChar.bank = { [b.name] = 3 }
+    altChar.mail = { [c.name] = 1 }
+    if MerchantMasterDB and MerchantMasterDB.itemIDs then
+        MerchantMasterDB.itemIDs[b.name] = b.itemID
+        MerchantMasterDB.itemIDs[c.name] = c.itemID
     end
-    local rowA, rowB, rowC = visibleByQuest[a.questID], visibleByQuest[b.questID], visibleByQuest[c.questID]
-    check(rowA and rowA.cells[4]:GetText():find("5h|r", 1, true), "Writ table renders 5h in the CD cell")
-    check(rowB and rowB.cells[4]:GetText():find("25m|r", 1, true), "Writ table renders 25m in the CD cell")
-    check(rowC and rowC.cells[4]:GetText():find("R|r", 1, true), "Writ table renders ready Writ in green CD cell")
-    check(rowA and rowA.cells[5]:GetText():find(" ", 1, true) and rowA.cells[6]:GetText():find("+", 1, true)
-        and rowA.cells[7] and rowA.cells[8] and rowA.cells[9] and rowA.cells[10] and rowA.cells[11]
-        and rowA.cells[12] and rowA.cells[13], "Writ table columns 5 through 13 remain correctly populated")
-    resetSeconds = 18000
+    if ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.PrepareBreakdownContext then
+        -- Also test fallback/inventory breakdown integration
+        local origBD = ns.Analytics.Inventory.GetItemBreakdown
+        ns.Analytics.Inventory.GetItemBreakdown = function(itemID, _, _)
+            if itemID == b.itemID then
+                return { total = 5, bags = 2, bank = 3, mail = 0, inTransit = 0, ah = 0, guild = 0 }
+            elseif itemID == c.itemID then
+                return { total = 1, bags = 0, bank = 0, mail = 1, inTransit = 0, ah = 0, guild = 0 }
+            end
+            return { total = 0, bags = 0, bank = 0, mail = 0, inTransit = 0, ah = 0, guild = 0 }
+        end
+
+        local rows = ns.BuildWritRows({ zoneFilter = "all", profFilter = "all", unlockFilter = "all", statusFilter = "all", ownedOnly = false, now = now, char = fixtureChar })
+        check(rows.ownedWritQty == 6 and rows.ownedWritTypes == 2 and rows.doneOnActiveCount == 1 and rows.openOnActiveCount == 2,
+            "BuildWritRows summarizes owned writ quantities across storage and per-char completions")
+        ns.app.ui.writsTable.setRows(rows)
+        local visibleByQuest = {}
+        for _, frame in ipairs(ns.app.ui.writsTable.scrollBox._frames) do
+            if frame.data then visibleByQuest[frame.data.questID] = frame end
+        end
+        local rowA, rowB, rowC = visibleByQuest[a.questID], visibleByQuest[b.questID], visibleByQuest[c.questID]
+        check(rowA and rowA.cells[4]:GetText():find("Done|r", 1, true), "Writ table renders Done in the Done cell")
+        check(rowC and rowC.cells[4]:GetText():find("Open|r", 1, true), "Writ table renders Open in green Done cell")
+        check(rowB and rowB.cells[5]:GetText():find("5|r", 1, true), "Writ table renders owned count 5 in the Owned cell")
+        check(rowA and rowA.cells[6]:GetText():find(" ", 1, true) and rowA.cells[7]:GetText():find("+", 1, true)
+            and rowA.cells[8] and rowA.cells[9] and rowA.cells[10] and rowA.cells[11]
+            and rowA.cells[12] and rowA.cells[13] and rowA.cells[14], "Writ table columns 6 through 14 remain correctly populated")
+
+        local openRows = ns.BuildWritRows({ zoneFilter = "all", profFilter = "all", unlockFilter = "all", statusFilter = "open", ownedOnly = false })
+        check(#openRows == 2, "statusFilter='open' excludes completed writ, got " .. #openRows)
+        local doneRows = ns.BuildWritRows({ zoneFilter = "all", profFilter = "all", unlockFilter = "all", statusFilter = "done", ownedOnly = false })
+        check(#doneRows == 1 and doneRows[1].questID == a.questID, "statusFilter='done' returns only completed writs")
+        local myRows = ns.BuildWritRows({ zoneFilter = "all", profFilter = "all", unlockFilter = "all", statusFilter = "all", ownedOnly = true })
+        check(#myRows == 2 and myRows[1].writOwned > 0 and myRows[2].writOwned > 0, "ownedOnly=true filters strictly to owned writs")
+
+        local tipLines = {}
+        local fakeTip = {
+            NumLines = function() return #tipLines end,
+            AddDoubleLine = function(_, l, r) tipLines[#tipLines + 1] = tostring(l) .. "|" .. tostring(r) end,
+            AddLine = function(_, l) tipLines[#tipLines + 1] = tostring(l) end,
+        }
+        check(ns.AppendWritTooltip(fakeTip, a.itemID) == true and tipLines[2] and tipLines[2]:find("Already Completed", 1, true),
+            "AppendWritTooltip displays Already Completed (1x/char) for completed writs")
+        wipe(tipLines)
+        check(ns.AppendWritTooltip(fakeTip, b.itemID) == true and tipLines[2] and tipLines[2]:find("Open", 1, true)
+            and tipLines[4] and tipLines[4]:find("5x", 1, true),
+            "AppendWritTooltip displays Open status and owned storage breakdown for uncompleted writs")
+
+        if ns.app.ui.myWritsBtn then
+            local savedOwnedFlag = MerchantMasterDB and MerchantMasterDB.writOwnedOnly
+            if MerchantMasterDB then MerchantMasterDB.writOwnedOnly = false end
+            ns.app.ui.myWritsBtn:Click("LeftButton")
+            check(MerchantMasterDB == nil or MerchantMasterDB.writOwnedOnly == true,
+                "Clicking My Writs toggle enables writOwnedOnly")
+            ns.app.ui.myWritsBtn:Click("RightButton")
+            check(MerchantMasterDB == nil or MerchantMasterDB.writOwnedOnly == false,
+                "Right-clicking My Writs resets writOwnedOnly")
+            if MerchantMasterDB then MerchantMasterDB.writOwnedOnly = savedOwnedFlag end
+        end
+        ns.Analytics.Inventory.GetItemBreakdown = origBD
+    end
+
     local persistedQuestID = c.questID
-    _G.C_DateAndTime = { GetSecondsUntilDailyReset = function() return resetSeconds end }
     ns.app.panel:Show()
     eventFrame._scripts.OnEvent(eventFrame, "QUEST_TURNED_IN", persistedQuestID)
-    check(fixtureChar.writCooldowns[persistedQuestID] == now + 18000, "QUEST_TURNED_IN persists per-character daily reset time")
-    completed[persistedQuestID] = nil
+    check(fixtureChar.completedWrits[persistedQuestID] == true, "QUEST_TURNED_IN persists permanent one-time completion")
     local persisted = ns.GetWritCooldownInfo(c, { now = now, char = fixtureChar })
-    check(persisted.onCooldown and persisted.sortValue == 18000, "Persisted turn-in fallback remains on cooldown without live completion")
-    completed[persistedQuestID] = false
-    _G.C_DateAndTime = { GetSecondsUntilDailyReset = function() return resetSeconds end }
-    resetSeconds = 18000
-    local refreshed = ns.GetWritCooldownInfo(c, { now = now, char = fixtureChar })
-    check(refreshed.available and fixtureChar.writCooldowns[persistedQuestID] == nil,
-        "Live incomplete quest clears stale persisted cooldown")
-    fixtureChar.writCooldowns[persistedQuestID] = now + 10
-    local expired = ns.GetWritCooldownInfo(c, { now = now + 10, char = fixtureChar })
-    check(expired.available and fixtureChar.writCooldowns[persistedQuestID] == nil, "Expired persisted cooldown becomes Ready")
+    check(persisted.completed == true and persisted.available == false and persisted.shortText == "Done",
+        "Persisted one-time turn-in stays Done permanently across reloads")
+
+    if MerchantMasterDB then
+        MerchantMasterDB.chars = savedCharsDB
+        MerchantMasterDB.writStatusFilter = savedStatusFilter
+        MerchantMasterDB.writOwnedOnly = savedOwnedOnly
+    end
     ns.app.refresh = savedRefresh
     ns.app.char = savedAppChar
     ns.activeChar = savedChar
@@ -400,12 +458,24 @@ wipe(MerchantMasterDB.ahLots["Normal-Horde"])
 -- 5. Verify Calculator 2: Live Character Rep -> Target Stage + Writ Stock Switching & Shopping List
 ---------------------------------------------------------------------------------------------------
 -- Character is at Friendly 1,500/6,000 -> startRep = 4,500. Target Honored = 9,000 -> repNeeded = 4,500 (or 2,500 with +2,000 Shipping Label).
-local writA = ns.WRITS[1] -- 75 rep
-local writB = ns.WRITS[2]
-MerchantMasterDB.ahPrices["Normal-Horde"][writA.itemID] = { price = 100, qty = 10, absent = false, at = time() } -- 10 writs * 75 = 750 rep max
-MerchantMasterDB.ahPrices["Normal-Horde"][writA.requiredItemID] = { price = 50, qty = 100, absent = false, at = time() }
-MerchantMasterDB.ahPrices["Normal-Horde"][writB.itemID] = { price = 300, qty = 50, absent = false, at = time() }
-MerchantMasterDB.ahPrices["Normal-Horde"][writB.requiredItemID] = { price = 80, qty = 200, absent = false, at = time() }
+-- Dec 8, 2026: Each unique Writ is one-time per character (175 rep Journeyman -> need 15 unique Writs for 2,625 rep).
+check(type(ns.REP_ONE_TIME_QUESTS) == "table" and #ns.REP_ONE_TIME_QUESTS == 3
+	and ns.REP_ONE_TIME_QUESTS[2].name == "You're Hired!" and ns.REP_ONE_TIME_QUESTS[2].rep == 3000 and ns.REP_ONE_TIME_QUESTS[2].favor == 25
+	and ns.REP_ONE_TIME_QUESTS[3].name == "Special Deliveries" and ns.REP_ONE_TIME_QUESTS[3].rep == 4000 and ns.REP_ONE_TIME_QUESTS[3].favor == 30,
+	"REP_ONE_TIME_QUESTS records Shipping Label, You're Hired! (+3000 Rep / 25 Favor), and Special Deliveries (+4000 Rep / 30 Favor)")
+
+local writCompleted = ns.WRITS[1] -- already completed -> must be skipped!
+if ns.activeChar then
+	ns.activeChar.completedWrits = ns.activeChar.completedWrits or {}
+	ns.activeChar.completedWrits[writCompleted.questID] = true
+end
+MerchantMasterDB.ahPrices["Normal-Horde"][writCompleted.itemID] = { price = 1, qty = 10, absent = false, at = time() }
+MerchantMasterDB.ahPrices["Normal-Horde"][writCompleted.requiredItemID] = { price = 1, qty = 10, absent = false, at = time() }
+for idx = 2, 18 do
+	local w = ns.WRITS[idx]
+	MerchantMasterDB.ahPrices["Normal-Horde"][w.itemID] = { price = 100 + idx * 10, qty = 10, absent = false, at = time() }
+	MerchantMasterDB.ahPrices["Normal-Horde"][w.requiredItemID] = { price = 50 + idx * 5, qty = 50, absent = false, at = time() }
+end
 
 local repRes = ns.SolveRepShoppingList({
 	targetStanding = 6, -- Honored (9,000)
@@ -413,10 +483,19 @@ local repRes = ns.SolveRepShoppingList({
 	writMode = "buy",
 	respectStock = true,
 })
+if ns.activeChar and ns.activeChar.completedWrits then
+	ns.activeChar.completedWrits[writCompleted.questID] = nil
+end
 check(repRes.startRep == 4500 and repRes.targetThreshold == 9000, "Retrieved live character rep 4,500 -> Honored 9,000")
 check(repRes.repNeeded == 2500, "Deducted +2,000 Shipping Label -> 2,500 rep needed")
 check(repRes.repFulfilled >= 2500, "Fulfilled >= 2,500 rep")
-check(repRes.distinctWrits == 2, "Used all 10 cheap Writ A scrolls then switched to Writ B")
+local usedCompletedInPlan, allSingleUse = false, true
+for _, entry in ipairs(repRes.writPlan) do
+	if entry.writID == writCompleted.itemID then usedCompletedInPlan = true end
+	if entry.count > 1 then allSingleUse = false end
+end
+check(not usedCompletedInPlan and allSingleUse and repRes.distinctWrits >= 15,
+	"One-time Writs skip completed scrolls and cap every distinct Writ at 1x per character")
 check(#repRes.shoppingList >= 4, "Rep Shopping List generated for Writs + Turn-In Items")
 
 -- Restore auto priceSource for TSM tests
@@ -1077,53 +1156,55 @@ local dashIns = ns.BuildDashboardInsights({
 check(dashIns ~= nil and type(dashIns.topCrafts) == "table" and type(dashIns.topOutliers) == "table",
 	"BuildDashboardInsights returns topCrafts, topOutliers & adviceShoppingList")
 
--- 14d. Craftsman's Writ Tiered Coin Pouch (3536c Journeyman / 7480c Expert & Artisan) + Turn-In Area Filtering & Multi-Buy
+-- 14d. Dec 8 Craftsman's Writ Tiered Coin Pouch Estimates (7500c Journeyman / 18750c Expert / 45000c Artisan) + Turn-In Area Filtering & Multi-Buy
 local testWrit = ns.WRITS[1]
 do
-local sampleWrit75, sampleWrit125, sampleWrit200
+local sampleWrit175, sampleWrit225, sampleWrit300
 for _, w in ipairs(ns.WRITS) do
-	if w.rep == 75 and not sampleWrit75 then sampleWrit75 = w end
-	if w.rep == 125 and not sampleWrit125 then sampleWrit125 = w end
-	if w.rep == 200 and not sampleWrit200 then sampleWrit200 = w end
+	if w.rep == 175 and not sampleWrit175 then sampleWrit175 = w end
+	if w.rep == 225 and not sampleWrit225 then sampleWrit225 = w end
+	if w.rep == 300 and not sampleWrit300 then sampleWrit300 = w end
 end
-check(sampleWrit75 ~= nil and sampleWrit125 ~= nil and sampleWrit200 ~= nil,
-	"Catalog includes Journeyman (+75), Expert (+125), and Artisan (+200) Craftsman's Writs")
+check(sampleWrit175 ~= nil and sampleWrit225 ~= nil and sampleWrit300 ~= nil,
+	"Catalog includes Journeyman (+175), Expert (+225), and Artisan (+300) Craftsman's Writs")
+check(sampleWrit175.reqLevel == 10 and sampleWrit225.reqLevel == 20 and sampleWrit300.reqLevel == 35,
+	"Writs enforce Dec 8 level requirements (Jny 10 / Exp 20 / Art 35)")
 
-local c75, id75, tier75 = ns.GetWritPouchInfo(sampleWrit75)
-local c125, id125, tier125 = ns.GetWritPouchInfo(sampleWrit125)
-local c200, id200, tier200 = ns.GetWritPouchInfo(sampleWrit200)
-check(c75 == 3536 and id75 == 284584 and tier75 == "Journeyman",
-	"Journeyman Writ (+75 Rep) maps to Coin Pouch 284584 with 3536c (35s 36c)")
-check(c125 == 7480 and id125 == 284585 and tier125 == "Expert",
-	"Expert Writ (+125 Rep) maps to Coin Pouch 284585 with 7480c (74s 80c)")
-check(c200 == 7480 and id200 == 284586 and tier200 == "Artisan",
-	"Artisan Writ (+200 Rep) maps to Coin Pouch 284586 with 7480c (74s 80c)")
+local c175, id175, tier175 = ns.GetWritPouchInfo(sampleWrit175)
+local c225, id225, tier225 = ns.GetWritPouchInfo(sampleWrit225)
+local c300, id300, tier300 = ns.GetWritPouchInfo(sampleWrit300)
+check(c175 == 7500 and id175 == 284584 and tier175 == "Journeyman",
+	"Journeyman Writ (+175 Rep) maps to Coin Pouch 284584 with 7500c est. (up to 1g)")
+check(c225 == 18750 and id225 == 284585 and tier225 == "Expert",
+	"Expert Writ (+225 Rep) maps to Coin Pouch 284585 with 18750c est. (up to 2g 50s)")
+check(c300 == 45000 and id300 == 284586 and tier300 == "Artisan",
+	"Artisan Writ (+300 Rep) maps to Coin Pouch 284586 with 45000c est. (up to 6g)")
 
-check(ns.GetWritPouchRefund(sampleWrit75, { includeWritPouch = true }) == 3536,
-	"Journeyman Craftsman's Writ Pouch refund is 3536c (35s 36c)")
-check(ns.GetWritPouchRefund(sampleWrit125, { includeWritPouch = true }) == 7480,
-	"Expert Craftsman's Writ Pouch refund is 7480c (74s 80c)")
-check(ns.GetWritPouchRefund(sampleWrit200, { includeWritPouch = true }) == 7480,
-	"Artisan Craftsman's Writ Pouch refund is 7480c (74s 80c)")
-check(ns.GetWritPouchRefund(sampleWrit125, { includeWritPouch = false }) == 0,
+check(ns.GetWritPouchRefund(sampleWrit175, { includeWritPouch = true }) == 7500,
+	"Journeyman Craftsman's Writ Pouch refund estimate is 7500c")
+check(ns.GetWritPouchRefund(sampleWrit225, { includeWritPouch = true }) == 18750,
+	"Expert Craftsman's Writ Pouch refund estimate is 18750c")
+check(ns.GetWritPouchRefund(sampleWrit300, { includeWritPouch = true }) == 45000,
+	"Artisan Craftsman's Writ Pouch refund estimate is 45000c")
+check(ns.GetWritPouchRefund(sampleWrit225, { includeWritPouch = false }) == 0,
 	"Writ Pouch refund is 0c when includeWritPouch == false")
 
 -- Legacy SavedVariables writPouchCopper = 4000 must never override tiered Coin Pouch values
 MerchantMasterDB.writPouchCopper = 4000
-check(ns.GetWritPouchRefund(sampleWrit125, { includeWritPouch = true }) == 7480,
-	"Legacy MerchantMasterDB.writPouchCopper = 4000 does not override tiered 7480c Expert Coin Pouch")
+check(ns.GetWritPouchRefund(sampleWrit225, { includeWritPouch = true }) == 18750,
+	"Legacy MerchantMasterDB.writPouchCopper = 4000 does not override tiered 18750c Expert Coin Pouch")
 MerchantMasterDB.writPouchCopper = nil
 
 local writZones = ns.GetWritZones()
 check(#writZones >= 2 and writZones[1].key == "all" and writZones[2].key == "mapped",
 	"GetWritZones returns Area filter menu options starting with 'all' and 'mapped'")
 
--- Price a sample Journeyman Writ at 25s scroll + 10s item = 35s (3500c) gross -> -36c NET PROFIT with 35s 36c (3536c) Coin Pouch!
-testWrit = sampleWrit75
-mockTSMPrices.dbminbuyout[testWrit.itemID] = 2500 -- 25s writ scroll
-mockTSMPrices.dbminbuyout[testWrit.requiredItemID] = math.floor(1000 / math.max(1, testWrit.qty or 1))
-mockTSMPrices.dbminbuyout[sampleWrit125.itemID] = 4000
-mockTSMPrices.dbminbuyout[sampleWrit125.requiredItemID] = math.floor(2000 / math.max(1, sampleWrit125.qty or 1))
+-- Price a sample Journeyman Writ at 50s scroll + 20s item = 70s (7000c) gross -> -5s (-500c) NET PROFIT with 75s (7500c) Coin Pouch estimate!
+testWrit = sampleWrit175
+mockTSMPrices.dbminbuyout[testWrit.itemID] = 5000 -- 50s writ scroll
+mockTSMPrices.dbminbuyout[testWrit.requiredItemID] = math.floor(2000 / math.max(1, testWrit.qty or 1))
+mockTSMPrices.dbminbuyout[sampleWrit225.itemID] = 10000
+mockTSMPrices.dbminbuyout[sampleWrit225.requiredItemID] = math.floor(5000 / math.max(1, sampleWrit225.qty or 1))
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
 local wRowsPouch, bestWritPouch, _, _, nearZeroCount = ns.BuildWritRows({
@@ -1138,29 +1219,29 @@ local wRowsNoPouch = ns.BuildWritRows({
 local twPouch, twNoPouch, twExpertPouch
 for _, r in ipairs(wRowsPouch) do
 	if r.writID == testWrit.itemID then twPouch = r end
-	if r.writID == sampleWrit125.itemID then twExpertPouch = r end
+	if r.writID == sampleWrit225.itemID then twExpertPouch = r end
 end
 for _, r in ipairs(wRowsNoPouch) do if r.writID == testWrit.itemID then twNoPouch = r; break end end
 check(twPouch ~= nil and twNoPouch ~= nil and twExpertPouch ~= nil, "Located Journeyman & Expert Writs in BuildWritRows")
-check(twPouch.pouchRefund == 3536 and twPouch.pouchTier == "Journeyman" and twNoPouch.pouchRefund == 0,
-	"Journeyman pouchRefund is 3536c when enabled and 0c when disabled")
-check(twExpertPouch.pouchRefund == 7480 and twExpertPouch.pouchTier == "Expert",
-	"Expert pouchRefund is 7480c (74s 80c) in BuildWritRows")
-check(twPouch.totalPrice == twPouch.grossTotal - 3536, "Net totalPrice deducts 3536c Journeyman Coin Pouch refund from grossTotal")
-check(twExpertPouch.totalPrice == twExpertPouch.grossTotal - 7480, "Net totalPrice deducts 7480c Expert Coin Pouch refund from grossTotal")
+check(twPouch.pouchRefund == 7500 and twPouch.pouchTier == "Journeyman" and twNoPouch.pouchRefund == 0,
+	"Journeyman pouchRefund is 7500c when enabled and 0c when disabled")
+check(twExpertPouch.pouchRefund == 18750 and twExpertPouch.pouchTier == "Expert",
+	"Expert pouchRefund is 18750c in BuildWritRows")
+check(twPouch.totalPrice == twPouch.grossTotal - 7500, "Net totalPrice deducts 7500c Journeyman Coin Pouch refund from grossTotal")
+check(twExpertPouch.totalPrice == twExpertPouch.grossTotal - 18750, "Net totalPrice deducts 18750c Expert Coin Pouch refund from grossTotal")
 check(twPouch.totalPrice < 0 and twPouch.nearZero == true and nearZeroCount >= 1,
-	"35s Gross Journeyman Writ with 35s 36c Pouch refund yields negative Net Total (-36c profit!) and flags nearZero")
+	"70s Gross Journeyman Writ with 75s Pouch estimate yields negative Net Total (-5s profit!) and flags nearZero")
 check(twPouch.queuedCount == 2, "BuildWritRows populates queuedCount from writTurnInQueue")
 
-local turnInShop = ns.BuildWritTurnInShoppingList(wRowsPouch, { [testWrit.itemID] = 2, [sampleWrit125.itemID] = 1 }, {
+local turnInShop = ns.BuildWritTurnInShoppingList(wRowsPouch, { [testWrit.itemID] = 2, [sampleWrit225.itemID] = 1 }, {
 	writMode = "buy",
 	includeWritPouch = true,
 })
 check(turnInShop.hasQueue == true and turnInShop.writCount == 3, "BuildWritTurnInShoppingList builds for 3 queued Writs (2 Journeyman + 1 Expert)")
-local expectedMixedPouch = (2 * 3536) + 7480
+local expectedMixedPouch = (2 * 7500) + 18750
 check(turnInShop.pouchRefundTotal == expectedMixedPouch and turnInShop.netCost == turnInShop.grossSpend - expectedMixedPouch,
-	"BuildWritTurnInShoppingList sums exact tiered Coin Pouch refunds (2x 3536c + 1x 7480c = 14552c)")
-check(turnInShop.totalRep == (2 * testWrit.rep + sampleWrit125.rep) and #turnInShop.shoppingList >= 2,
+	"BuildWritTurnInShoppingList sums exact tiered Coin Pouch refunds (2x 7500c + 1x 18750c = 33750c)")
+check(turnInShop.totalRep == (2 * testWrit.rep + sampleWrit225.rep) and #turnInShop.shoppingList >= 2,
 	"BuildWritTurnInShoppingList computes totalRep and shoppingList rows for Writ scrolls + Turn-In items")
 
 -- Regression #2: Queued writs from another Area/filter never vanish when writRows is filtered!
@@ -4495,22 +4576,23 @@ do
 		check(math.abs(cdAltMin - 12 * 3600) <= 5,
 			"All Chars reports minimum remaining cooldown across characters (12h), got " .. tostring(cdAltMin))
 
-		-- Writ daily cooldowns: active char completed today, AlchAlt has not (offline alt ignores live IsQuestFlaggedCompleted).
+		-- Writ one-time completion: active char completed it, AlchAlt has not (offline alt ignores live IsQuestFlaggedCompleted).
 		_G.C_QuestLog = { IsQuestFlaggedCompleted = function() return true end }
 		db.craftableAllChars = false
 		ns.InvalidatePriceCache()
 		local wSelf = ns.GetWritCooldownInfo(alchWrit, { now = now })
-		check(wSelf.onCooldown == true, "Single-char mode treats writ as on cooldown when IsQuestFlaggedCompleted is true")
+		check(wSelf.completed == true and wSelf.onCooldown == true, "Single-char mode treats writ as Done when IsQuestFlaggedCompleted is true")
 		db.craftableAllChars = true
 		ns.InvalidatePriceCache()
 		local wAll = ns.GetWritCooldownInfo(alchWrit, { now = now })
-		check(wAll.onCooldown == false and wAll.available == true,
-			"All Chars marks writ Ready when an alt knowing it has not turned it in")
-		alchAlt.writCooldowns[alchWrit.questID] = now + 7200
+		check(wAll.completed == false and wAll.available == true,
+			"All Chars marks writ Open when an alt knowing it has not completed it")
+		alchAlt.completedWrits = alchAlt.completedWrits or {}
+		alchAlt.completedWrits[alchWrit.questID] = true
 		ns.InvalidatePriceCache()
-		local wBothCD = ns.GetWritCooldownInfo(alchWrit, { now = now })
-		check(wBothCD.onCooldown == true and wBothCD.remainingSeconds == 7200,
-			"All Chars returns shortest writ cooldown (7200s) when every knowing char is on cooldown")
+		local wBothDone = ns.GetWritCooldownInfo(alchWrit, { now = now })
+		check(wBothDone.completed == true and wBothDone.onCooldown == true,
+			"All Chars marks writ Done when every knowing char has completed it")
 
 		-- Regression guard: BuildCrateMaterialRows fallback must PopEvalOpts even when #rows == 0 inside an outer BeginEval.
 		db.knownRecipesOnly, db.unlockFilter, db.craftableAllChars = false, "all", false

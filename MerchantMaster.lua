@@ -44,7 +44,7 @@ local app = {
 		console = "console_overview",
 	},
 	charKey = nil,
-	char = { mail = {}, bought = {}, bank = {}, bags = {}, knownSpells = {}, knownOutputs = {}, knownNames = {}, scannedProfs = {}, cooldowns = {}, cooldownGroups = {}, writCooldowns = {} },
+	char = { mail = {}, bought = {}, bank = {}, bags = {}, knownSpells = {}, knownOutputs = {}, knownNames = {}, scannedProfs = {}, cooldowns = {}, cooldownGroups = {}, writCooldowns = {}, completedWrits = {} },
 	costs = {},
 	ahPrices = {},
 	itemIDs = {},
@@ -323,6 +323,12 @@ local WRIT_MODES = {
 	{ key = "cheapest", label = "Mode: Best (Craft/Buy)" },
 	{ key = "craft",    label = "Mode: Craft Only" },
 	{ key = "buy",      label = "Mode: Buy Only" },
+}
+
+local WRIT_STATUS_MODES = {
+	{ key = "all",  label = "Status: All Writs" },
+	{ key = "open", label = "Status: Open Only" },
+	{ key = "done", label = "Status: Done Only" },
 }
 
 local SELLABLE_FILTERS = {
@@ -2797,6 +2803,8 @@ end
 do
 	local seenMarketTooltip = setmetatable({}, { __mode = "k" })
 	local clearHookedMarketTooltip = setmetatable({}, { __mode = "k" })
+	local seenWritTooltip = setmetatable({}, { __mode = "k" })
+	local clearHookedWritTooltip = setmetatable({}, { __mode = "k" })
 	local origInvalidateCrateTooltipCache = ns.InvalidateCrateTooltipCache
 
 	local function ttPref(key, fallback)
@@ -2852,6 +2860,10 @@ do
 		if origInvalidateCrateTooltipCache then
 			origInvalidateCrateTooltipCache()
 		end
+	end
+
+	function ns.InvalidateWritTooltipCache()
+		wipe(seenWritTooltip)
 	end
 
 	function ns.AppendMarketTooltip(tooltip, explicitItemID)
@@ -3212,12 +3224,108 @@ do
 		seenEconTooltip[tooltip] = { key = dedupKey, afterLines = tooltip.NumLines and tooltip:NumLines() or 0 }
 		return true
 	end
+
+	function ns.AppendWritTooltip(tooltip, explicitItemID)
+		if not tooltip or isSecretVal(tooltip) or isSecretTbl(tooltip) then return false end
+		if not ttAllowed() then return false end
+		local writByItem = ns.WRIT_BY_ITEM_ID
+		if type(writByItem) ~= "table" then return false end
+		local id = discoverTooltipItem(tooltip, explicitItemID)
+		local writ = id and writByItem[id] or nil
+		if not writ then return false end
+
+		if not clearHookedWritTooltip[tooltip] and tooltip.HookScript then
+			clearHookedWritTooltip[tooltip] = true
+			pcall(tooltip.HookScript, tooltip, "OnTooltipCleared", function(self)
+				seenWritTooltip[self] = nil
+			end)
+		end
+
+		local summary = ns.GetWritCompletionSummary and ns.GetWritCompletionSummary(writ) or { doneOnActive = false, doneCount = 0, totalChars = 1 }
+		local inv = ns.Analytics and ns.Analytics.Inventory
+		local bd = (inv and inv.GetItemBreakdown) and inv.GetItemBreakdown(writ.itemID) or nil
+		local totalOwned = bd and tonumber(bd.total)
+			or (ns.BagCount and tonumber(ns.BagCount(writ.itemID))) or 0
+
+		local dedupKey = tostring(writ.itemID)
+			.. ":" .. (summary.doneOnActive and "1" or "0")
+			.. ":" .. tostring(summary.doneCount or 0)
+			.. ":" .. tostring(totalOwned)
+		local prev = seenWritTooltip[tooltip]
+		local curLines = tooltip.NumLines and tooltip:NumLines() or 0
+		if prev and prev.key == dedupKey and curLines >= (prev.afterLines or 0) and (prev.afterLines or 0) > 0 then
+			return false
+		end
+
+		local function appendWritStatusAndOwnedLines(tooltip, summary, bd, totalOwned, useColon)
+			local sDone = useColon and "One-Time Completion:" or "  Character Status"
+			local sRoster = useColon and "Completed Across Roster:" or "  Completed Roster"
+			local sOwned = useColon and "Owned Writs (All Storage):" or "  Owned (All Storage)"
+			local sByChar = useColon and "Owned By Character:" or "  By Character"
+
+			if summary and summary.doneOnActive then
+				tooltip:AddDoubleLine(sDone, "Already Completed (1x/char)", 0.90, 0.92, 0.95, 1.00, 0.28, 0.30)
+			else
+				tooltip:AddDoubleLine(sDone, "Open (Not Completed Yet)", 0.90, 0.92, 0.95, 0.28, 0.88, 0.45)
+			end
+			if summary and (summary.totalChars or 0) > 1 then
+				local doneNames = (type(summary.doneChars) == "table" and #summary.doneChars > 0)
+					and (" (" .. table.concat(summary.doneChars, ", ") .. ")") or ""
+				tooltip:AddDoubleLine(sRoster, string.format("%d / %d chars%s", summary.doneCount or 0, summary.totalChars, doneNames), 0.90, 0.92, 0.95, 0.80, 0.86, 0.94)
+			end
+
+			local ownQty = tonumber(totalOwned) or 0
+			if ownQty > 0 then
+				local parts = {}
+				if bd then
+					if (bd.bags or 0) > 0 then parts[#parts + 1] = string.format("%d Bag", bd.bags) end
+					if (bd.bank or 0) > 0 then parts[#parts + 1] = string.format("%d Bank", bd.bank) end
+					if (bd.mail or 0) > 0 then parts[#parts + 1] = string.format("%d Mail", bd.mail) end
+					if (bd.inTransit or 0) > 0 then parts[#parts + 1] = string.format("%d Transit", bd.inTransit) end
+					if (bd.ah or 0) > 0 then parts[#parts + 1] = string.format("%d AH", bd.ah) end
+					if (bd.guild or 0) > 0 then parts[#parts + 1] = string.format("%d Guild", bd.guild) end
+				end
+				local detail = (#parts > 0) and string.format("%dx (%s)", ownQty, table.concat(parts, ", ")) or string.format("%dx", ownQty)
+				tooltip:AddDoubleLine(sOwned, detail, 0.90, 0.92, 0.95, 0.28, 0.88, 0.45)
+				if bd and type(bd.byChar) == "table" then
+					local charParts = {}
+					for _, bc in ipairs(bd.byChar) do
+						local cQty = (tonumber(bc.bags) or 0) + (tonumber(bc.bank) or 0) + (tonumber(bc.mail) or 0)
+							+ (tonumber(bc.inTransit) or 0) + (tonumber(bc.ah) or 0) + (tonumber(bc.gear) or 0)
+						if cQty > 0 then
+							charParts[#charParts + 1] = string.format("%s (%d)", tostring(bc.shortName or bc.char or "?"), cQty)
+						end
+					end
+					if #charParts > 0 then
+						tooltip:AddDoubleLine(sByChar, table.concat(charParts, ", "), 0.80, 0.84, 0.90, 0.80, 0.86, 0.94)
+					end
+				end
+			else
+				tooltip:AddDoubleLine(sOwned, "0", 0.90, 0.92, 0.95, 0.62, 0.66, 0.72)
+			end
+		end
+		ns._appendWritTooltipStatusLines = appendWritStatusAndOwnedLines
+
+		local lvText = writ.reqLevel and string.format("Lv %d+", writ.reqLevel) or ""
+		local hdrRight = string.format("+%d Rep%s", tonumber(writ.rep) or 0, (lvText ~= "" and (" · " .. lvText) or ""))
+		tooltip:AddDoubleLine("MerchantMaster Writ (One-Time)", hdrRight, 1.00, 0.82, 0.00, 0.40, 0.85, 1.00)
+		appendWritStatusAndOwnedLines(tooltip, summary, bd, totalOwned, false)
+		if writ.pouchMaxCopper and writ.pouchCopper then
+			tooltip:AddDoubleLine("  Coin Pouch Est.", string.format("~%s (up to %s)", crateMoneyText(writ.pouchCopper), crateMoneyText(writ.pouchMaxCopper)), 0.90, 0.92, 0.95, 0.80, 0.86, 0.94)
+		end
+
+		seenWritTooltip[tooltip] = { key = dedupKey, afterLines = tooltip.NumLines and tooltip:NumLines() or 0 }
+		return true
+	end
 end
 
 local function onTooltipItem(tooltip, explicitItemID)
 	if isSecretVal(tooltip) or isSecretTbl(tooltip) then return end
 	if not suppressCratePostCall and ns.AppendCrateTooltip then
 		ns.AppendCrateTooltip(tooltip, explicitItemID)
+	end
+	if not ns._suppressWritTooltip and ns.AppendWritTooltip then
+		ns.AppendWritTooltip(tooltip, explicitItemID)
 	end
 	if ns.AppendMarketTooltip then
 		ns.AppendMarketTooltip(tooltip, explicitItemID)
@@ -7384,10 +7492,17 @@ end
 		"Turn-In Area / Zone Filter",
 		"Filter Craftsman's Writs by turn-in zone (Orgrimmar, Stormwind, Hillsbrad, Tanaris, Winterspring, etc.) so you can buy & complete multiple Writs in one trip! Right-click to reset.")
 
+	app.ui.writStatusBtn = makeSidebarDrop(WRIT_STATUS_MODES,
+		function() return MerchantMasterDB and MerchantMasterDB.writStatusFilter or "all" end,
+		function(k) if MerchantMasterDB then MerchantMasterDB.writStatusFilter = k end end,
+		function() if MerchantMasterDB then MerchantMasterDB.writStatusFilter = "all" end end,
+		"Writ Completion Status Filter",
+		"Dec 8 Update: Craftsman's Writs are now one-time quests per character. Filter to Open Only, Done Only, or All Writs.")
+
 	app.ui.writPouchCheck = makeSidebarCheck("Include Coin Pouch", function(self)
 		if MerchantMasterDB then MerchantMasterDB.includeWritPouch = (self:GetChecked() and true or false) end
 		app.refresh()
-	end, "Craftsman's Writ Coin Pouch (Tiered Cashback)", "Turning in a Craftsman's Writ rewards a tiered Coin Pouch: Journeyman (+75 Rep, item 284584) = 35s 36c, Expert (+125 Rep, item 284585) = 74s 80c, Artisan (+200 Rep, item 284586) = 74s 80c. Deducting the Coin Pouch makes many Writs near-zero or net-profitable Reputation!")
+	end, "Craftsman's Writ Coin Pouch (Dec 8 Estimates)", "Dec 8 Update (pending live testing): Journeyman (+175 Rep, Lv 10+, up to 1g -> ~75s est.), Expert (+225 Rep, Lv 20+, up to 2g 50s -> ~1g 87s 50c est.), Artisan (+300 Rep, Lv 35+, up to 6g -> ~4g 50s est.). Deducting the Coin Pouch makes many Writs near-zero or net-profitable Reputation!")
 
 	app.ui.clearWritRouteBtn = makeSidebarBtn("Clear Shopping List", false, function()
 		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList({ userAction = true }) end
@@ -7415,7 +7530,7 @@ end
 		app.ui.dashScopeBtn, app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.clearSpreadQueueBtn,
 		app.ui.outlierScopeBtn, app.ui.outlierQualityBtn, app.ui.resetOutlierPricesBtn,
 		app.ui.crateModeBtn, app.ui.bestOnlyCheck, app.ui.crateTooltipCheck, app.ui.quickCalcBtn,
-		app.ui.writModeBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.clearWritRouteBtn,
+		app.ui.writModeBtn, app.ui.writStatusBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.clearWritRouteBtn,
 		app.ui.subCraftBtn, app.ui.sellBtn,
 		app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn,
 		app.ui.simStartBtn, app.ui.shippingCheck,
@@ -20722,14 +20837,21 @@ end)()
 		end
 		MerchantMasterDB.writTurnInQueue = MerchantMasterDB.writTurnInQueue or {}
 		local queuedAny = false
+		local skippedCompleted = 0
 		for _, r in ipairs(app.lastVisibleWritRows or {}) do
-			if r.writID and r.totalPrice ~= nil then
-				MerchantMasterDB.writTurnInQueue[r.writID] = math.max(1, tonumber(MerchantMasterDB.writTurnInQueue[r.writID]) or 1)
+			if r.completed then
+				skippedCompleted = skippedCompleted + 1
+			elseif r.writID and r.totalPrice ~= nil then
+				MerchantMasterDB.writTurnInQueue[r.writID] = 1
 				queuedAny = true
 			end
 		end
 		if not queuedAny then
-			say("No priced Craftsman's Writs found in " .. tostring(zf) .. ".")
+			if skippedCompleted > 0 then
+				say("All priced Writs in " .. tostring(zf) .. " are already completed on this character.")
+			else
+				say("No priced Craftsman's Writs found in " .. tostring(zf) .. ".")
+			end
 			return
 		end
 		app.refresh()
@@ -20737,8 +20859,8 @@ end)()
 	end)
 	queueAreaWritsBtn:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip:AddLine("Queue All Visible / Area Writs for Multi-Buy", 1, 0.82, 0)
-		GameTooltip:AddLine("Adds all priced Craftsman's Writs in your currently selected Turn-In Area (e.g. Alterac Mountains, Ashenvale, Hillsbrad Foothills, Duskwood, etc.) into the Shopping List so you can buy every Writ + Turn-In Item in one AH trip and turn them all in together!", 1, 1, 1, true)
+		GameTooltip:AddLine("Queue All Open Area Writs for Multi-Buy", 1, 0.82, 0)
+		GameTooltip:AddLine("Adds open (uncompleted) priced Craftsman's Writs in your selected Turn-In Area into the Shopping List so you can buy and turn them in together!", 1, 1, 1, true)
 		ns._mmHostAnim.LiftTooltip(GameTooltip)
 		GameTooltip:Show()
 	end)
@@ -20747,9 +20869,31 @@ end)()
 	writsResetBtn:SetPoint("RIGHT", queueAreaWritsBtn, "LEFT", -6, 0)
 	local writsFiltersBtn = app.createFiltersButton(writAreaBar, "writsFiltersBtn", writsResetBtn)
 
+	local myWritsBtn = ns.Theme.CreatePlateButton(writAreaBar, "My Writs (0)", 114, 24, { variant = "secondary", pill = true, fontSize = 11 })
+	myWritsBtn:SetPoint("RIGHT", writsFiltersBtn, "LEFT", -6, 0)
+	myWritsBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	myWritsBtn:SetScript("OnClick", function(_, mouseBtn)
+		if not MerchantMasterDB then return end
+		if mouseBtn == "RightButton" then
+			MerchantMasterDB.writOwnedOnly = false
+		else
+			MerchantMasterDB.writOwnedOnly = not (MerchantMasterDB.writOwnedOnly == true)
+		end
+		app.refresh()
+	end)
+	myWritsBtn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine("My Writs Filter (All Storage & Alts)", 1, 0.82, 0)
+		GameTooltip:AddLine("Show only Craftsman's Writs you currently own across Bags, Bank, Mail, AH, Guild Bank, and Alts. Check Owned for counts and Done for 1x/char completion.", 1, 1, 1, true)
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
+		GameTooltip:Show()
+	end)
+	myWritsBtn:SetScript("OnLeave", GameTooltip_Hide)
+	app.ui.myWritsBtn = myWritsBtn
+
 	local writsSummaryFs = writAreaBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	writsSummaryFs:SetPoint("LEFT", 16, 0)
-	writsSummaryFs:SetPoint("RIGHT", writsFiltersBtn, "LEFT", -8, 0)
+	writsSummaryFs:SetPoint("RIGHT", myWritsBtn, "LEFT", -8, 0)
 	writsSummaryFs:SetJustifyH("LEFT")
 	writsSummaryFs:SetWordWrap(false)
 	applySafeFont(writsSummaryFs, 12, "regular")
@@ -20761,26 +20905,28 @@ end)()
 		if writsSummaryFs and pal.text then writsSummaryFs:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1) end
 	end)
 
-	-- 13 cols: widened Writ Name / Turn-In Item (>=160) / Turn-In Area (>=130) + sane 58-74px money minWidths + framed + Buy CTA
+	-- 14 cols: Writ Name / Turn-In Item (>=160) / Turn-In Area (>=130) / Done / Owned + 58-74px money minWidths + Buy CTA (minSum=1013 <= 1052)
 	local WRIT_COLS = {
-		{ key = "writName",      label = "Writ Name",    width = 152, minWidth = 96,  grow = 180, align = "LEFT",   hint = "Craftsman's Writ quest item (Click to search Writ on AH)" },
-		{ key = "reqItemName",   label = "Turn-In Item", width = 166, minWidth = 160, grow = 200, align = "LEFT",   hint = "Crafted/bought item required to complete the Writ (Click to search on AH)" },
-		{ key = "zone",          label = "Turn-In Area", width = 134, minWidth = 130, grow = 150, align = "LEFT",   hint = "Turn-In Zone & NPC (Left-Click cell to filter to this Area · Right-Click to reset to All Zones)" },
-		{ key = "cdSort",        label = "CD",           width = 34,  minWidth = 26,              align = "CENTER", defaultAsc = true, hint = "Daily repeatable quest cooldown. R = Ready today · <H>h or <M>m = time until daily quest reset." },
-		{ key = "profSkillSort", label = "Prof / Skill", width = 78,  minWidth = 56,              align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
-		{ key = "rep",           label = "Rep",          width = 38,  minWidth = 32,              align = "RIGHT",  defaultAsc = false, hint = "Reputation earned (+75 / +125 / +200)" },
-		{ key = "writPrice",     label = "Writ AH",      width = 66,  minWidth = 58,              align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_writs", hint = "AH price of the Craftsman's Writ scroll" },
-		{ key = "mode",          label = "Item Cost",    width = 74,  minWidth = 60,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
-		{ key = "grossTotal",    label = "Gross",        width = 66,  minWidth = 58,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
-		{ key = "pouchRefund",   label = "Pouch",        width = 60,  minWidth = 58,              align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Tiered Coin Pouch cashback on turn-in (Journeyman +75: 35s 36c · Expert +125 / Artisan +200: 74s 80c)" },
-		{ key = "totalPrice",    label = "Net Total",    width = 72,  minWidth = 60,              align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
-		{ key = "pricePerRep",   label = "Net / Rep",    width = 74,  minWidth = 60,              align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Total divided by Reputation gained" },
-		{ key = "queuedCount",   label = "+ Buy",        width = 62,  minWidth = 48,              align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
+		{ key = "writName",      label = "Writ Name",    width = 138, minWidth = 96,  grow = 170, align = "LEFT",   hint = "Craftsman's Writ quest item (Click to search Writ on AH)" },
+		{ key = "reqItemName",   label = "Turn-In Item", width = 160, minWidth = 160, grow = 185, align = "LEFT",   hint = "Crafted/bought item required to complete the Writ (Click to search on AH)" },
+		{ key = "zone",          label = "Turn-In Area", width = 130, minWidth = 130, grow = 140, align = "LEFT",   hint = "Turn-In Zone & NPC (Left-Click cell to filter to this Area · Right-Click to reset to All Zones)" },
+		{ key = "cdSort",        label = "Done",         width = 40,  minWidth = 36,              align = "CENTER", defaultAsc = true, hint = "One-Time Quest Status (Dec 8 patch): Open = not yet completed on this character · Done = already turned in once on this character." },
+		{ key = "writOwned",     label = "Owned",        width = 44,  minWidth = 38,              align = "RIGHT",  defaultAsc = false, hint = "Total copies of this Writ scroll you own across Bags, Bank, Mail, AH, Guild Bank & Alts." },
+		{ key = "profSkillSort", label = "Prof / Skill", width = 74,  minWidth = 56,              align = "LEFT",   hint = "Profession & skill rank needed to craft the turn-in item yourself" },
+		{ key = "rep",           label = "Rep",          width = 38,  minWidth = 32,              align = "RIGHT",  defaultAsc = false, hint = "Dec 8 Reputation earned (+175 Journeyman / +225 Expert / +300 Artisan)" },
+		{ key = "writPrice",     label = "Writ AH",      width = 62,  minWidth = 58,              align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_writs", hint = "AH price of the Craftsman's Writ scroll" },
+		{ key = "mode",          label = "Item Cost",    width = 70,  minWidth = 58,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Cheaper fulfillment method (Craft vs Buy) & item cost" },
+		{ key = "grossTotal",    label = "Gross",        width = 62,  minWidth = 58,              align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Upfront AH spend (Writ Scroll + Turn-In Item/Mats) before opening Coin Pouch" },
+		{ key = "pouchRefund",   label = "Pouch",        width = 60,  minWidth = 58,              align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Coin Pouch estimate pending live test (Dec 8 caps: Jny up to 1g -> ~75s · Exp up to 2g50s -> ~1g87s50c · Art up to 6g -> ~4g50s)" },
+		{ key = "totalPrice",    label = "Net Total",    width = 66,  minWidth = 58,              align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Cost = Gross - Coin Pouch (<= 0 means Free or Net-Profitable Reputation!)" },
+		{ key = "pricePerRep",   label = "Net / Rep",    width = 66,  minWidth = 58,              align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net Total divided by Reputation gained" },
+		{ key = "queuedCount",   label = "+ Buy",        width = 58,  minWidth = 48,              align = "CENTER", groupBreak = true, defaultAsc = false, hint = "Left-Click: add Writ + Turn-In Item to Area Shopping List · Right-Click: remove" },
 	}
 
 	local function showWritTooltip(owner, row, focus)
 		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 		local itemID = (focus == "writ") and row.writID or (focus == "item" and row.reqItemID or nil)
+		ns._suppressWritTooltip = true
 		if itemID and GameTooltip.SetItemByID then
 			GameTooltip:SetItemByID(itemID)
 		elseif itemID then
@@ -20788,8 +20934,12 @@ end)()
 		else
 			GameTooltip:AddLine(row.writFullName, 0.12, 1, 0)
 		end
+		ns._suppressWritTooltip = false
 		GameTooltip:AddLine(" ")
 		GameTooltip:AddLine("Craftsman's Writ Breakdown (" .. ns.CurrentEconomyInfo().label .. ")", 1, 0.82, 0)
+		if row.reqLevel then
+			GameTooltip:AddDoubleLine("Required Level:", string.format("Lv %d+ (%s)", row.reqLevel, row.pouchTier or "Writ"), 0.85, 0.85, 0.85, 0.8, 0.88, 1)
+		end
 		if row.zoneHint then
 			GameTooltip:AddDoubleLine("Turn-In Area:", row.zoneHint .. " (likely)", 0.85, 0.85, 0.85, 0.68, 0.68, 0.68)
 		else
@@ -20799,10 +20949,14 @@ end)()
 			local locStr = row.coordText and string.format("%s (%s)", row.npc, row.coordText) or row.npc
 			GameTooltip:AddDoubleLine("Turn-In NPC:", locStr, 0.85, 0.85, 0.85, 1, 0.9, 0.55)
 		end
-		if row.cdAvailable then
-			GameTooltip:AddDoubleLine("Daily Quest Cooldown:", "Ready today (resets daily)", 0.85, 0.85, 0.85, 0.2, 1, 0.3)
-		elseif row.onCooldown then
-			GameTooltip:AddDoubleLine("Daily Quest Cooldown:", string.format("On Cooldown (%s until daily reset)", row.cdText or "24h"), 0.85, 0.85, 0.85, 1, 0.25, 0.28)
+		if ns._appendWritTooltipStatusLines then
+			ns._appendWritTooltipStatusLines(GameTooltip, row.completionSummary, row.writOwnedBreakdown, row.writOwned, true)
+		else
+			if row.completed then
+				GameTooltip:AddDoubleLine("One-Time Completion:", "Already Completed (1x/char)", 0.85, 0.85, 0.85, 1, 0.25, 0.28)
+			else
+				GameTooltip:AddDoubleLine("One-Time Completion:", "Open (Not Completed Yet)", 0.85, 0.85, 0.85, 0.2, 1, 0.3)
+			end
 		end
 		GameTooltip:AddDoubleLine("Writ Scroll (" .. (row.writSource or "unlisted") .. ")", ns.FormatMoneyCompact(row.writPrice), 0.85, 0.85, 0.85, 1, 1, 1)
 		GameTooltip:AddDoubleLine(string.format("Option 1 — Buy %dx %s (%s)", row.reqQty, row.reqItemName, row.buySource or "unlisted"), ns.FormatMoneyCompact(row.buyCost), 0.85, 0.85, 0.85, 1, 1, 1)
@@ -20821,7 +20975,8 @@ end)()
 		GameTooltip:AddDoubleLine("Gross Upfront Spend:", ns.FormatMoneyCompact(row.grossTotal), 0.85, 0.85, 0.85, 1, 1, 1)
 		local pRef = (row.pouchRefund and row.pouchRefund > 0) and ("-" .. ns.FormatMoneyCompact(row.pouchRefund)) or ns.FormatMoneyCompact(0)
 		local pTier = row.pouchTier and (" (" .. row.pouchTier .. ")") or ""
-		GameTooltip:AddDoubleLine("Coin Pouch Refund" .. pTier .. ":", pRef, 0.75, 0.95, 0.75, 0.35, 1, 0.45)
+		local pMax = (row.pouchMaxCopper and row.pouchMaxCopper > 0) and (" · up to " .. ns.FormatMoneyCompact(row.pouchMaxCopper) .. ", est.") or ""
+		GameTooltip:AddDoubleLine("Coin Pouch Refund" .. pTier .. ":", pRef .. pMax, 0.75, 0.95, 0.75, 0.35, 1, 0.45)
 		GameTooltip:AddDoubleLine("Net Turn-In Cost:", ns.FormatMoneyCompact(row.totalPrice), 1, 0.82, 0, (row.totalPrice and row.totalPrice <= 0) and 0.25 or 1, 1, (row.totalPrice and row.totalPrice <= 0) and 0.35 or 1)
 		GameTooltip:AddDoubleLine(string.format("Reputation Gained (+%d Rep):", row.rep), row.pricePerRep ~= nil and (ns.FormatMoneyCompact(row.pricePerRep) .. " / rep") or "—", 1, 0.82, 0, 0.2, 1, 0.2)
 		GameTooltip:AddDoubleLine("Sales / Day (Writ · Turn-In):",
@@ -20950,7 +21105,7 @@ end)()
 						app.refresh()
 					end)
 					r.cells[i] = zBtn
-				elseif i == 13 then
+				elseif i == 14 then
 					local qBtn = CreateFrame("Button", nil, r)
 					qBtn:SetSize(col.width, ROW_H - 4)
 					qBtn:SetPoint("LEFT", r, "LEFT", tbl.colX[i], 0)
@@ -21025,48 +21180,54 @@ end)()
 
 		r.cells[3].fs:SetText(themeText(data.areaDisplay or (ns.Theme.PalHex("hexMuted", "98989d") .. "Unmapped|r")))
 
-		if data.cdAvailable then
-			r.cells[4]:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "R|r")
-		elseif data.onCooldown then
-			r.cells[4]:SetText(ns.Theme.PalHex("hexDanger", "ff4245") .. tostring(data.cdText or "24h") .. "|r")
+		if data.completed or data.onCooldown then
+			r.cells[4]:SetText(ns.Theme.PalHex("hexDanger", "ff4245") .. "Done|r")
+		elseif data.cdAvailable then
+			r.cells[4]:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "Open|r")
 		else
 			r.cells[4]:SetText(ns.Theme.PalHex("hexText", "ffffff") .. "-|r")
 		end
+		local wOwned = tonumber(data.writOwned) or 0
+		if wOwned > 0 then
+			r.cells[5]:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. tostring(wOwned) .. "|r")
+		else
+			r.cells[5]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "0|r")
+		end
 		local pCol = (data.unlock.known or data.unlock.meetsSkill) and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexSecondary", "ebebf5")
-		r.cells[5]:SetText(pCol .. data.profSkillLabel .. "|r")
-		r.cells[6]:SetText(ns.Theme.PalHex("hexBlue", "0091ff") .. "+" .. tostring(data.rep) .. "|r")
-		r.cells[7]:SetText(ns.FormatMoneyCompact(data.writPrice, false, "table_writs"))
+		r.cells[6]:SetText(pCol .. data.profSkillLabel .. "|r")
+		r.cells[7]:SetText(ns.Theme.PalHex("hexBlue", "0091ff") .. "+" .. tostring(data.rep) .. "|r")
+		r.cells[8]:SetText(ns.FormatMoneyCompact(data.writPrice, false, "table_writs"))
 
 		local chosenItemCost = (data.mode == "Craft") and data.craftCost or data.buyCost
 		local mPrefix = (data.mode == "Craft") and (ns.Theme.PalHex("hexBlue", "0091ff") .. "C:|r") or ((data.mode == "Buy") and (ns.Theme.PalHex("hexWarning", "ff9230") .. "B:|r") or "")
-		r.cells[8]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost, false, "table_writs")) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
+		r.cells[9]:SetText((chosenItemCost ~= nil) and (mPrefix .. ns.FormatMoneyCompact(chosenItemCost, false, "table_writs")) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
 
 		local function tintMoney(hex, moneyStr)
 			local plain = tostring(moneyStr or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 			return hex .. plain .. "|r"
 		end
-		r.cells[9]:SetText(ns.FormatMoneyCompact(data.grossTotal, false, "table_writs"))
+		r.cells[10]:SetText(ns.FormatMoneyCompact(data.grossTotal, false, "table_writs"))
 		if data.pouchRefund and data.pouchRefund > 0 then
-			r.cells[10]:SetText(tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs")))
+			r.cells[11]:SetText(tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), "-" .. ns.FormatMoneyCompact(data.pouchRefund, false, "table_writs")))
 		else
-			r.cells[10]:SetText(zeroMoney("c", "table_writs"))
+			r.cells[11]:SetText(zeroMoney("c", "table_writs"))
 		end
 
 		if data.totalPrice ~= nil then
 			local netStr = ns.FormatMoneyCompact(data.totalPrice, false, "table_writs")
-			r.cells[11]:SetText((data.totalPrice <= 0) and tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), netStr) or netStr)
-		else
-			r.cells[11]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
-		end
-
-		if data.pricePerRep ~= nil then
-			local ppr = ns.FormatMoneyCompact(data.pricePerRep, false, "table_writs")
-			r.cells[12]:SetText((isBest or isFree) and tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), ppr) or ppr)
+			r.cells[12]:SetText((data.totalPrice <= 0) and tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), netStr) or netStr)
 		else
 			r.cells[12]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
 		end
 
-		local qBtn = r.cells[13]
+		if data.pricePerRep ~= nil then
+			local ppr = ns.FormatMoneyCompact(data.pricePerRep, false, "table_writs")
+			r.cells[13]:SetText((isBest or isFree) and tintMoney(ns.Theme.PalHex("hexPositive", "30d158"), ppr) or ppr)
+		else
+			r.cells[13]:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "—|r")
+		end
+
+		local qBtn = r.cells[14]
 		local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 		local isLight = (p and p.mode == "light")
 		if data.queuedCount and data.queuedCount > 0 then
@@ -25100,7 +25261,7 @@ local function applyPanelLayout()
 	elseif t == "darkmoon" then
 		app.layoutSidebarOptions({ app.ui.subCraftBtn })
 	elseif t == "writs" then
-		app.layoutSidebarOptions({ app.ui.writsResetFiltersBtn, app.ui.writModeBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.subCraftBtn, app.ui.clearWritRouteBtn })
+		app.layoutSidebarOptions({ app.ui.writsResetFiltersBtn, app.ui.writModeBtn, app.ui.writStatusBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.subCraftBtn, app.ui.clearWritRouteBtn })
 	elseif t == "forged" then
 		app.layoutSidebarOptions({ app.ui.forgedResetFiltersBtn, app.ui.subCraftBtn, app.ui.crateTooltipCheck })
 	elseif t == "rep" then
@@ -26945,12 +27106,14 @@ end
 
 function app.resetWritsFilters()
 	app.resetSubCraftMode()
-	app.resetPageFilters({ writTier = "all", writProf = "all", writMode = "cheapest", writAreaFilter = "all",
+	app.resetPageFilters({ writTier = "all", writProf = "all", writMode = "cheapest", writStatusFilter = "all", writOwnedOnly = false, writAreaFilter = "all",
 		writZoneFilter = "all", includeWritPouch = true })
 	app.resetSearchBox(app.ui.writSearchBox)
 	app.ui.writModeBtn:SetText(findLabel(WRIT_MODES, "cheapest"))
+	app.ui.writStatusBtn:SetText(findLabel(WRIT_STATUS_MODES, "all"))
 	app.ui.writZoneBtn:SetText(formatWritZoneButtonLabel("all"))
 	app.ui.writPouchCheck:SetChecked(true)
+	if app.ui.myWritsBtn and app.ui.myWritsBtn.SetActive then app.ui.myWritsBtn:SetActive(false) end
 	return app.refresh()
 end
 
@@ -28133,8 +28296,11 @@ local function refreshPanelImpl()
 
 	elseif t == "writs" then
 		local zoneFilter = db.writZoneFilter or "all"
+		local statusFilter = db.writStatusFilter or "all"
+		local ownedOnly = (db.writOwnedOnly == true)
 		local includePouch = (db.includeWritPouch ~= false)
 		app.ui.writModeBtn:SetText(findLabel(WRIT_MODES, db.writMode or "cheapest"))
+		app.ui.writStatusBtn:SetText(findLabel(WRIT_STATUS_MODES, statusFilter))
 		app.ui.writZoneBtn:SetText(formatWritZoneButtonLabel(zoneFilter))
 		app.ui.writPouchCheck:SetChecked(includePouch)
 
@@ -28142,6 +28308,8 @@ local function refreshPanelImpl()
 			search = search,
 			writMode = db.writMode or "cheapest",
 			zoneFilter = zoneFilter,
+			statusFilter = statusFilter,
+			ownedOnly = ownedOnly,
 			includeWritPouch = includePouch,
 			writTurnInQueue = db.writTurnInQueue,
 			subCraftMode = subCraftMode,
@@ -28154,6 +28322,10 @@ local function refreshPanelImpl()
 		})
 		app.lastVisibleWritRows = rows
 		app.bestWritPPR = bestWrit and bestWrit.pricePerRep or nil
+		if app.ui.myWritsBtn then
+			app.ui.myWritsBtn:SetText(string.format("My Writs (%d)", rows.ownedWritQty or 0))
+			if app.ui.myWritsBtn.SetActive then app.ui.myWritsBtn:SetActive(ownedOnly) end
+		end
 		local st = app.sortState.writs
 		ns.SortRows(rows, st.col, st.asc, "pricePerRep", { writName = true, reqItemName = true, zone = true, profSkillSort = true, mode = true })
 		app.ui.writsTable.updateHeaders()
@@ -28176,14 +28348,15 @@ local function refreshPanelImpl()
 			subCraftOverrides = subCraftOverrides,
 			ownedCounts = counts,
 		})
-		local pouchBadge = includePouch and (ns.Theme.PalHex("hexPositive", "30d158") .. "Coin Pouch ON (35s 36c / 74s 80c)|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "Coin Pouch OFF|r")
+		local pouchBadge = includePouch and (ns.Theme.PalHex("hexPositive", "30d158") .. "Coin Pouch ON (~75s / ~1g87s / ~4g50s est.)|r") or (ns.Theme.PalHex("hexMuted", "98989d") .. "Coin Pouch OFF|r")
 		local areaLbl = (zoneFilter == "all") and "All Zones" or ((zoneFilter == "mapped") and "Known Areas" or tostring(zoneFilter))
+		local doneStats = string.format("Done: %s%d|r/%d", ns.Theme.PalHex("hexText", "ffffff"), rows.doneOnActiveCount or 0, #ns.WRITS)
 		local queueText = shopData.hasQueue
 			and string.format("Queued: %s%d|r (+%d Rep, Net %s)", ns.Theme.PalHex("hexText", "ffffff"), shopData.writCount or 0, shopData.totalRep or 0, ns.FormatMoneyCompact(shopData.netCost))
 			or ("Queued: " .. ns.Theme.PalHex("hexMuted", "98989d") .. "0|r")
 		app.ui.writsSummaryFs:SetText(string.format(
-			"%sArea:|r %s%s|r  ·  %s  ·  %sNear-Zero / Free Writs: %d|r  ·  %s",
-			ns.Theme.PalHex("hexMuted", "98989d"), ns.Theme.PalHex("hexBlue", "0091ff"), areaLbl, pouchBadge,
+			"%sArea:|r %s%s|r  ·  %s  ·  %s  ·  %sNear-Free: %d|r  ·  %s",
+			ns.Theme.PalHex("hexMuted", "98989d"), ns.Theme.PalHex("hexBlue", "0091ff"), areaLbl, doneStats, pouchBadge,
 			ns.Theme.PalHex("hexPositive", "30d158"), nearZeroCount or 0, queueText))
 
 		if scanBanner then
@@ -30061,7 +30234,7 @@ local function purgeStaleSingleWordSelfChars(activeEcon, realm, playerFaction, p
 		local oldChar = MerchantMasterDB.chars[oldKey]
 		if type(oldChar) == "table" then
 			-- Never carry stale bags/boundBags into the full-name character record
-			for _, fld in ipairs({ "bank", "boundBank", "mail", "knownSpells", "knownOutputs", "knownNames", "scannedProfs", "cooldowns", "cooldownGroups", "writCooldowns" }) do
+			for _, fld in ipairs({ "bank", "boundBank", "mail", "knownSpells", "knownOutputs", "knownNames", "scannedProfs", "cooldowns", "cooldownGroups", "writCooldowns", "completedWrits" }) do
 				if type(oldChar[fld]) == "table" then
 					targetChar[fld] = targetChar[fld] or {}
 					for k, v in pairs(oldChar[fld]) do
@@ -30956,6 +31129,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if MerchantMasterDB.includeWritPouch == nil then MerchantMasterDB.includeWritPouch = true end
 			if MerchantMasterDB.writPouchCopper == 4000 then MerchantMasterDB.writPouchCopper = nil end
 			if MerchantMasterDB.writZoneFilter == nil then MerchantMasterDB.writZoneFilter = "all" end
+			if MerchantMasterDB.writStatusFilter == nil then MerchantMasterDB.writStatusFilter = "all" end
+			if MerchantMasterDB.writOwnedOnly == nil then MerchantMasterDB.writOwnedOnly = false end
 			for tkey, defSort in pairs(app.sortState) do
 				local saved = MerchantMasterDB.sort[tkey]
 				if type(saved) == "table" and saved.col then
@@ -31066,6 +31241,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if type(app.char.cooldowns) ~= "table" then app.char.cooldowns = {} end
 		if type(app.char.cooldownGroups) ~= "table" then app.char.cooldownGroups = {} end
 		if type(app.char.writCooldowns) ~= "table" then app.char.writCooldowns = {} end
+		if type(app.char.completedWrits) ~= "table" then app.char.completedWrits = {} end
 		-- Purge legacy phantom AH-purchase cache (real bags/bank/mail snapshots are authoritative).
 		for _, c in pairs(MerchantMasterDB.chars or {}) do
 			if type(c) == "table" and type(c.bought) == "table" and next(c.bought) ~= nil then
@@ -31078,6 +31254,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		scanGear()
 		ns.activeChar = app.char
 		syncActiveCharProfs()
+		if ns.SyncActiveCharCompletedWrits then ns.SyncActiveCharCompletedWrits() end
 		sanitizeKnownRecipes(app.char)
 		scanTradeSkillWindow()
 		if app.ensureMerchantFrameHooked then app.ensureMerchantFrameHooked() end
@@ -31527,8 +31704,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				end
 			end
 		end
-		if writByQuestID[qid] and ns.RecordWritTurnInCooldown and ns.RecordWritTurnInCooldown(qid) and panel:IsShown() then
-			scheduleRefresh("rep")
+		if writByQuestID[qid] and ns.RecordWritTurnInCooldown and ns.RecordWritTurnInCooldown(qid) then
+			if ns.InvalidateWritTooltipCache then ns.InvalidateWritTooltipCache() end
+			if panel:IsShown() then scheduleRefresh("rep") end
 		end
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.ResetOwnedAuctionsSession then
@@ -32100,6 +32278,11 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("crates")
 	elseif msg == "cratemats" or msg == "crate_mats" or msg == "mats" or msg == "gather" then
 		app.togglePanel("crates")
+	elseif msg == "mywrits" or msg == "ownedwrits" then
+		if MerchantMasterDB then
+			MerchantMasterDB.writOwnedOnly = true
+		end
+		app.togglePanel("writs")
 	elseif msg == "writs" or msg == "writ" then
 		app.togglePanel("writs")
 	elseif msg == "forged" or msg == "forgeddelivery" then

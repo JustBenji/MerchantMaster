@@ -5095,8 +5095,8 @@ local function solveRepShoppingListImpl(opts)
 					craftDefaultBatches = craftDefaultBatches,
 					craftDefaultNeed = craftDefaultNeed,
 					craftNeedByBatches = craftNeedByBatches,
-					pouchRefund = ns.GetWritPouchRefund and ns.GetWritPouchRefund(writ, opts) or 7480,
-					cooldown = hybrid and opts.ignoreWritCooldowns ~= true and ns.GetWritCooldownInfo
+					pouchRefund = ns.GetWritPouchRefund and ns.GetWritPouchRefund(writ, opts) or (ns.DEFAULT_WRIT_POUCH_COPPER or 18750),
+					cooldown = opts.ignoreWritCooldowns ~= true and ns.GetWritCooldownInfo
 						and ns.GetWritCooldownInfo(writ, opts) or nil,
 				}
 			end
@@ -5125,6 +5125,7 @@ local function solveRepShoppingListImpl(opts)
 	local planOrder = {}
 	local planMap = {}
 	local usedProfCount = {}
+	local usedWritID = {}
 	local maxWritsPerProf = tonumber(opts.maxWritsPerProf) or 1
 
 	local hybridFavorCache = (hybrid and favorOpts and favorOpts.candidates) and createFavorStepCache(favorOpts.candidates) or nil
@@ -5135,8 +5136,9 @@ local function solveRepShoppingListImpl(opts)
 
 		for _, cand in ipairs(candidates) do
 			local w = cand.writ
-			if not hybrid or ((usedProfCount[w.prof] or 0) < maxWritsPerProf
-				and not (cand.cooldown and cand.cooldown.onCooldown)) then
+			local completedOrCd = cand.cooldown and (cand.cooldown.completed or cand.cooldown.onCooldown)
+			if not usedWritID[w.itemID] and not completedOrCd
+				and (not hybrid or (usedProfCount[w.prof] or 0) < maxWritsPerProf) then
 				local pouchEach = cand.pouchRefund or 0
 				-- Check 1: Buy finished turn-in item on AH
 				if writMode ~= "craft" then
@@ -5214,6 +5216,7 @@ local function solveRepShoppingListImpl(opts)
 		end
 
 		local w = bestCand.writ
+		usedWritID[w.itemID] = true
 		if hybrid then usedProfCount[w.prof] = (usedProfCount[w.prof] or 0) + 1 end
 		local pouchEach = bestCand.pouchRefund or 0
 		local stepGross = pool:consume(bestNeedMap)
@@ -5557,7 +5560,7 @@ local function buildWritTurnInShoppingListImpl(writRows, writTurnInQueue, opts)
 		areaCounts[z] = areaCounts[z] + cnt
 
 		totalRep = totalRep + (tonumber(r.rep) or 0) * cnt
-		local pEach = (r.pouchRefund ~= nil) and r.pouchRefund or (ns.GetWritPouchRefund and ns.GetWritPouchRefund(r.writ, opts) or 7480)
+		local pEach = (r.pouchRefund ~= nil) and r.pouchRefund or (ns.GetWritPouchRefund and ns.GetWritPouchRefund(r.writ, opts) or (ns.DEFAULT_WRIT_POUCH_COPPER or 18750))
 		pouchRefundTotal = pouchRefundTotal + (pEach * cnt)
 
 		demandList[#demandList + 1] = {
