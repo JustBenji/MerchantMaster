@@ -311,11 +311,11 @@ function H.getFreshnessMeta(self)
                 end
             end
         end
-        if not updatedAt and type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey then
+        if type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey then
             local bank = _G.MerchantMasterDB.ahPrices[econKey]
             if type(bank) == "table" and not H.isSecret(bank._scannedAt) then
                 local t = tonumber(bank._scannedAt)
-                if t and t > 0 then updatedAt = t end
+                if t and t > 0 and (not updatedAt or t > updatedAt) then updatedAt = t end
             end
         end
     end

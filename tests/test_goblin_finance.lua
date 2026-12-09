@@ -2929,6 +2929,55 @@ do
         "Restoring 1320x812 returns View 1 cleanly to classic 2-column layout")
 end
 
+-- 15. Live AH Refresh Overrides Stale Hourly Snapshot in SecurityQuote, Deep Dive OrderBook & FreshnessMeta
+do
+    local liveNow = SEED_NOW + 300
+    local liveOvEcon = "LiveOverride-Test"
+    ns.ITEMS = ns.ITEMS or {}
+    local prev12808 = ns.ITEMS[12808]
+    ns.ITEMS[12808] = ns.ITEMS[12808] or { name = "Essence of Undeath", sell = 2000 }
+    _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+    _G.MerchantMasterDB.ahPrices = _G.MerchantMasterDB.ahPrices or {}
+    local prevLivePool = _G.MerchantMasterDB.ahPrices[liveOvEcon]
+
+    ns.IngestSnapshotData("META", liveOvEcon, string.format("return {v=1,updatedAt=%d,source='blizzard',itemCount=1}", SEED_NOW))
+    ns.IngestSnapshotData("LATEST", liveOvEcon, string.format("12808:%s,%s,%s,%s,%s,%s",
+        encodeBase32(4700), encodeBase32(10000), encodeBase32(10000), encodeBase32(40), encodeBase32(5), encodeBase32(0)))
+    ns.IngestSnapshotData("DEPTH", liveOvEcon, string.format("12808:%s,%s|%s,%s|%s,%s",
+        encodeBase32(4700), encodeBase32(10), encodeBase32(5000), encodeBase32(15), encodeBase32(7500), encodeBase32(20)))
+
+    _G.MerchantMasterDB.ahPrices[liveOvEcon] = {
+        _scannedAt = liveNow,
+        [12808] = { price = 7500, qty = 25, at = liveNow, absent = false },
+    }
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+    Model.Invalidate()
+
+    local fmLive = Model.GetSnapshotFreshnessMeta({ econKey = liveOvEcon, now = liveNow })
+    check(fmLive.ageStr == "Live" and fmLive.updatedAt == liveNow and fmLive.ageSec == 0,
+        "GetSnapshotFreshnessMeta adopts fresher ahPrices._scannedAt ('Live', got ageStr="
+        .. tostring(fmLive.ageStr) .. ", updatedAt=" .. tostring(fmLive.updatedAt) .. ")")
+
+    local q12808 = Model.GetSecurityQuote(12808, { econKey = liveOvEcon, now = liveNow })
+    check(q12808 ~= nil and q12808.isLiveScanOverride == true
+        and approxEq(q12808.rawMinAskPx, 0.75, 0.001) and approxEq(q12808.minAskPx, 0.75, 0.001),
+        "Model.GetSecurityQuote(12808) reflects 75s live AH override over 47s snapshot + stale depth (got raw="
+        .. tostring(q12808 and q12808.rawMinAskPx) .. ")")
+
+    local ddUndeath = Model.BuildDeepDiveSnapshot(12808, "1H", { econKey = liveOvEcon, now = liveNow })
+    check(ddUndeath ~= nil and ddUndeath.orderBook ~= nil
+        and approxEq(ddUndeath.orderBook.minAsk, 0.75, 0.001)
+        and approxEq(ddUndeath.orderBook.rawMinAsk, 0.75, 0.001)
+        and ddUndeath.orderBook.asks and ddUndeath.orderBook.asks[1]
+        and approxEq(ddUndeath.orderBook.asks[1].rawPx, 0.75, 0.001),
+        "Deep Dive OrderBook uses 75s live AH ask instead of stale 47s snapshot depth (got ask1="
+        .. tostring(ddUndeath and ddUndeath.orderBook and ddUndeath.orderBook.minAsk) .. ")")
+
+    _G.MerchantMasterDB.ahPrices[liveOvEcon] = prevLivePool
+    ns.ITEMS[12808] = prev12808
+    if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+end
+
 -- Clean up snapshots and leave host in clean default View 1 state
 hostEnv.clearSyntheticSnapshots()
 Model.Invalidate()

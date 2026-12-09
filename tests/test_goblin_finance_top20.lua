@@ -1485,4 +1485,126 @@ do
     gfView:SetView("view1")
 end
 
+---------------------------------------------------------------------------------------------------
+-- 6. Live AH Refresh vs Hourly Snapshot Precedence & Open-Tab InvalidateItemPrices Sync (v3.7.7)
+---------------------------------------------------------------------------------------------------
+do
+    local syncEcon = "Normal-Horde"
+    resetInventoryState(syncEcon)
+    local T = PRE_LAUNCH_NOW
+    -- Seed 65 realm items:
+    --   #12808 (Essence of Undeath) at 47s in snapshot (40s 7D) -> 75s (+87.5% vs 40s 7D) in liveBank qualifies cleanly for Sell Top 20!
+    --   #13463 (Dreamfoil) at 47s in snapshot (1.00g 7D, stale 47s depth) -> 75s (-25% vs 1.00g 7D) in liveBank enters Buy Top 20 with hasRealDepth=false!
+    --   #13465 (Mountain Silversage) at 90s in snapshot (1.00g 7D) -> 1.30g (+30% vs 1g 7D) in liveBank drops out of Buy Top 20!
+    --   #13468 (Black Lotus) at 12.00g in snapshot (15.00g 7D) with STALE liveBank (at = T - 600) keeps 12.00g snapshot!
+    local syncItems = {
+        { id = 12808, spot = 4700,   mkt = 4000,   hist = 4000,   qty = 40, vel = 400, h24 = mkSteadyH24(4700),
+          depth = { { 4700, 10 }, { 5000, 15 }, { 7500, 20 } } },
+        { id = 13463, spot = 4700,   mkt = 8800,   hist = 8800,   qty = 40, vel = 300, h24 = mkSteadyH24(4700),
+          depth = { { 4700, 10 }, { 5000, 15 }, { 9200, 15 } } },
+        { id = 13465, spot = 9000,   mkt = 10000,  hist = 10000,  qty = 50, vel = 300, h24 = mkSteadyH24(9000),
+          depth = { { 9000, 25 }, { 10500, 25 } } },
+        { id = 13468, spot = 120000, mkt = 150000, hist = 150000, qty = 40, vel = 120, h24 = mkSteadyH24(120000),
+          depth = { { 120000, 12 }, { 155000, 48 } } },
+    }
+    for extraId = 17000, 17064 do
+        syncItems[#syncItems + 1] = { id = extraId, spot = 10000, mkt = 10000, hist = 10000, qty = 20, vel = 4 }
+    end
+    ingestCustomSnapshot(syncEcon, T, { items = syncItems })
+
+    _G.MerchantMasterDB.ahPrices[syncEcon] = {
+        _scannedAt = T + 180,
+        [12808] = { price = 7500,  qty = 25, at = T + 180, absent = false }, -- 75s overrides 47s snapshot!
+        [13463] = { price = 7500,  qty = 25, at = T + 180, absent = false }, -- 75s overrides 47s snapshot + skips stale 47s depth!
+        [13465] = { price = 13000, qty = 30, at = T + 180, absent = false }, -- 1.30g (+30% vs 1g 7D) -> exits Buy
+        [13468] = { price = 99000, qty = 15, at = T - 600, absent = false }, -- Stale live AH must NOT override newer snapshot
+        [14344] = { price = 8000,  qty = 40, at = T + 180, absent = false }, -- Live-AH-only item not in parsedItems
+    }
+    _G.MerchantMasterLedgerDB.inventory["Normal-Horde-Forever-SyncTester"] = {
+        econ = syncEcon,
+        updatedAt = T,
+        bags = { [12808] = 40, [13468] = 5 },
+    }
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    Top20.Invalidate()
+
+    local syncSnap = Top20.BuildTop20Snapshot({ econKey = syncEcon, now = T + 180, force = true })
+    local sellUndeath = findRowByID(syncSnap.sellRows, 12808)
+    check(sellUndeath ~= nil and approxEq(sellUndeath.spotG, 0.75, 0.001) and approxEq(sellUndeath.mkt7dG, 0.40, 0.01),
+        "Live AH refresh overrides 47s snapshot spot with 75s on #12808 while keeping 7D ref (got spot="
+        .. tostring(sellUndeath and sellUndeath.spotG) .. ", mkt7d=" .. tostring(sellUndeath and sellUndeath.mkt7dG) .. ")")
+
+    local buyDreamfoil = findRowByID(syncSnap.buyRows, 13463)
+    check(buyDreamfoil ~= nil and approxEq(buyDreamfoil.spotG, 0.75, 0.001) and buyDreamfoil.hasRealDepth == false,
+        "Buy pipeline uses 75s live AH price (never 47s) and skips stale snapshot depth when overridden by live AH (got spot="
+        .. tostring(buyDreamfoil and buyDreamfoil.spotG) .. ", hasRealDepth=" .. tostring(buyDreamfoil and buyDreamfoil.hasRealDepth) .. ")")
+    check(findRowByID(syncSnap.buyRows, 13465) == nil,
+        "Buy pipeline excludes #13465 once live AH jumps from 90s to 1.30g (+30% vs 1g 7D)")
+
+    local buyLotus = findRowByID(syncSnap.buyRows, 13468)
+    check(buyLotus ~= nil and approxEq(buyLotus.spotG, 12.0, 0.01),
+        "Stale live AH entry (at < snapshot updatedAt) does NOT override newer 12g snapshot on #13468 (got "
+        .. tostring(buyLotus and buyLotus.spotG) .. ")")
+
+    -- Verify live-AH-only item (14344 not in parsedItems) is still scanned by runBuyPipeline when parsedItems is non-empty
+    check(syncSnap.meta.totalScanned == #syncItems + 1,
+        string.format("runBuyPipeline scans live-AH-only #14344 alongside non-empty parsedItems (totalScanned=%d, expected=%d)",
+            tonumber(syncSnap.meta.totalScanned) or -1, #syncItems + 1))
+
+    -- Verify newer live AH absent=true hides #12808 from both Buy and Sell rows
+    _G.MerchantMasterDB.ahPrices[syncEcon][12808] = { price = nil, qty = 0, absent = true, at = T + 240 }
+    if ns.InvalidateItemPrices then ns.InvalidateItemPrices({ [12808] = true }) end
+    Top20.Invalidate()
+    local absentSnap = Top20.BuildTop20Snapshot({ econKey = syncEcon, now = T + 240, force = true })
+    check(findRowByID(absentSnap.buyRows, 12808) == nil and findRowByID(absentSnap.sellRows, 12808) == nil,
+        "Newer live AH absent=true hides #12808 from both Buy and Sell rows despite 47s snapshot entry")
+
+    -- Verify open Goblin Finance Top 20 tab automatically re-renders on single-item InvalidateItemPrices without clearing uiPriceBank
+    _G.MerchantMasterDB.ahPrices[syncEcon][12808] = { price = 4700, qty = 40, absent = false, at = T + 300 }
+    if app.panel and app.panel.Show then app.panel:Show() end
+    local gfView = app.ensureGoblinFinanceView()
+    app.setTab("goblin_finance")
+    gfView:SetView("top20")
+    gfView:Render(true)
+    local t20 = gfView._views.top20
+    local beforeRow = findRowByID(t20:GetSnapshot().sellRows, 12808)
+    check(beforeRow ~= nil and approxEq(beforeRow.spotG, 0.47, 0.001),
+        "Open Top 20 renders initial 47s price on #12808 before single-item AH refresh")
+
+    local bloomWipes = 0
+    local origBloomInv = ns.DashboardBloombergModel and ns.DashboardBloombergModel.InvalidateCache
+    if ns.DashboardBloombergModel then
+        ns.DashboardBloombergModel.InvalidateCache = function(...)
+            bloomWipes = bloomWipes + 1
+            if origBloomInv then return origBloomInv(...) end
+        end
+    end
+    local origTimerAfter = _G.C_Timer and _G.C_Timer.After
+    if _G.C_Timer then
+        _G.C_Timer.After = function(_, fn) fn() end
+    end
+    app.refreshScheduled = false
+    _G.MerchantMasterDB.ahPrices[syncEcon][12808] = { price = 7500, qty = 25, absent = false, at = T + 360 }
+    if ns.InvalidateItemPrices then ns.InvalidateItemPrices({ [12808] = true }) end
+    if _G.C_Timer then
+        _G.C_Timer.After = origTimerAfter
+    end
+    if ns.DashboardBloombergModel then ns.DashboardBloombergModel.InvalidateCache = origBloomInv end
+    local afterRow = findRowByID(t20:GetSnapshot().sellRows, 12808)
+    check(afterRow ~= nil and approxEq(afterRow.spotG, 0.75, 0.001),
+        "Open Top 20 updates live to 75s on #12808 after InvalidateItemPrices (got "
+        .. tostring(afterRow and afterRow.spotG) .. ")")
+    check(bloomWipes == 0,
+        "Single-item InvalidateItemPrices with open Top 20 does NOT broadcast-wipe unrelated DashboardBloombergModel (wipes="
+        .. tostring(bloomWipes) .. ")")
+
+    gfView:Hide()
+    if app.panel and app.panel.Hide then app.panel:Hide() end
+    app.uiPriceBank = nil
+    hostEnv.clearSyntheticSnapshots()
+    resetInventoryState(syncEcon)
+    gfView:SetView("view1")
+    app.setTab("dashboard")
+end
+
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

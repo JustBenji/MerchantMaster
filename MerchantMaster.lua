@@ -29913,6 +29913,8 @@ if ns.RegisterPriceChangeListener then
 							if ns.DeepAnalysis.Invalidate then ns.DeepAnalysis.Invalidate() end
 							if ns.DeepAnalysis.Refresh then ns.DeepAnalysis.Refresh() end
 						end
+					elseif app.activeTab == "goblin_finance" and app.ui and app.ui.goblinFinanceView then
+						scheduleRefresh("prices")
 					end
 				end
 				if app.refreshQuickLook then

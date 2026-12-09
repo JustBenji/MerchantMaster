@@ -755,8 +755,14 @@ function H.getLivePriceSnapshot(itemID, econKey)
     if not id then return nil end
     local priceCopper, source, listed, timestamp = nil, nil, nil, 0
     local snapMarketC, snapHistC = nil, nil
+    local snapPrice, snapSource, snapListed, snapAt = nil, nil, nil, 0
+    local isLiveScanOverride = false
+    local liveMarkedAbsent = false
 
-    if ns.Pricing and type(ns.Pricing.GetItemSnapshotLatest) == "function" then
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+    local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
+
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotLatest) == "function" then
         local okL, rec, val = pcall(ns.Pricing.GetItemSnapshotLatest, id, econKey)
         if okL and type(rec) == "table" then
             local mb = H.safeNum(rec.minBuyout, nil)
@@ -764,17 +770,59 @@ function H.getLivePriceSnapshot(itemID, econKey)
             local hv = H.safeNum(rec.historical, nil)
             if mv and mv > 0 then snapMarketC = mv end
             if hv and hv > 0 then snapHistC = hv end
+            snapAt = H.safeNum(rec.updatedAt, 0) or 0
             local p = (mb and mb > 0 and mb) or H.safeNum(val, nil) or mv or hv
             if p and p > 0 then
-                priceCopper = floor(p + 0.5)
-                source = type(rec.source) == "string" and rec.source or "Snapshot"
-                listed = H.safeNum(rec.qty or rec.listed, nil)
-                timestamp = H.safeNum(rec.updatedAt, 0) or 0
+                snapPrice = floor(p + 0.5)
+                snapSource = type(rec.source) == "string" and rec.source or "Snapshot"
+                snapListed = H.safeNum(rec.qty or rec.listed, nil)
             end
         end
     end
 
-    if not priceCopper and ns.Pricing and type(ns.Pricing.GetPriceSnapshot) == "function" then
+    if priceMode ~= "snapshot" and type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB)
+        and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey then
+        local liveBank = _G.MerchantMasterDB.ahPrices[econKey]
+        if type(liveBank) == "table" and not H.isSecret(liveBank) then
+            local lrec = liveBank[id] or liveBank[tostring(id)]
+            if type(lrec) == "table" and not H.isSecret(lrec) then
+                local liveAt = H.safeNum(lrec.at or lrec.timestamp or lrec.updatedAt or liveBank._scannedAt, 0) or 0
+                if priceMode == "live_ah" or liveAt > snapAt or (not snapPrice and liveAt >= snapAt) then
+                    local lp = H.safeNum(lrec.price or lrec.minBuyout, nil)
+                    local lq = H.safeNum(lrec.listed or lrec.qty, nil)
+                    if (not lrec.absent) and lp and lp > 0 and (lq == nil or lq > 0) then
+                        priceCopper = floor(lp + 0.5)
+                        source = "Live AH"
+                        listed = lq
+                        timestamp = liveAt
+                        isLiveScanOverride = true
+                    elseif lrec.absent == true or (lq ~= nil and lq <= 0) then
+                        liveMarkedAbsent = true
+                        listed = 0
+                        timestamp = liveAt
+                        isLiveScanOverride = true
+                        if priceMode ~= "live_ah" then
+                            local fb = snapMarketC or snapHistC
+                            if fb and fb > 0 then
+                                priceCopper = floor(fb + 0.5)
+                                source = "Not listed (Live AH)"
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if (not priceCopper) and (not liveMarkedAbsent) and snapPrice and priceMode ~= "live_ah" then
+        priceCopper = snapPrice
+        source = snapSource
+        listed = snapListed
+        timestamp = snapAt
+    end
+
+    if (not priceCopper) and (not liveMarkedAbsent) and (not suppressed) and priceMode ~= "live_ah"
+        and ns.Pricing and type(ns.Pricing.GetPriceSnapshot) == "function" then
         local ok, snap = pcall(ns.Pricing.GetPriceSnapshot, id, econKey)
         if ok and type(snap) == "table" then
             local p = H.safeNum(snap.price or snap.minBuyout or snap.marketValue, nil)
@@ -789,7 +837,7 @@ function H.getLivePriceSnapshot(itemID, econKey)
         end
     end
 
-    if not priceCopper and type(ns.GetCanonicalItemPrice) == "function" then
+    if (not priceCopper) and (not liveMarkedAbsent) and type(ns.GetCanonicalItemPrice) == "function" then
         local ok, can = pcall(ns.GetCanonicalItemPrice, id, econKey)
         if ok and type(can) == "table" then
             local p = H.safeNum(can.price, nil)
@@ -802,7 +850,7 @@ function H.getLivePriceSnapshot(itemID, econKey)
         end
     end
 
-    if not priceCopper and type(ns.GetItemMarketPrice) == "function" then
+    if (not priceCopper) and (not liveMarkedAbsent) and type(ns.GetItemMarketPrice) == "function" then
         local ok, p, src, stk = pcall(ns.GetItemMarketPrice, id)
         local np = ok and H.safeNum(p, nil) or nil
         if np and np > 0 then
@@ -812,13 +860,13 @@ function H.getLivePriceSnapshot(itemID, econKey)
         end
     end
 
-    if not listed and type(ns.GetNumListed) == "function" then
+    if (not listed) and (not liveMarkedAbsent) and type(ns.GetNumListed) == "function" then
         local ok, q = pcall(ns.GetNumListed, id)
         if ok then listed = H.safeNum(q, nil) end
     end
 
     local estDailyVol = nil
-    if ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local ok, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econKey)
         if ok and type(vel) == "table" then
             local ed = H.safeNum(vel.estDailySold, nil)
@@ -836,6 +884,7 @@ function H.getLivePriceSnapshot(itemID, econKey)
         listed = (listed and listed >= 0) and floor(listed + 0.5) or nil,
         timestamp = timestamp,
         estDailyVol = estDailyVol,
+        isLiveScanOverride = (isLiveScanOverride == true),
     }
 end
 
@@ -932,7 +981,7 @@ function H.readRealHourlyHistory(itemID, econKey, now, liveSnap, skipDateFmt)
             lb.close = spotG
             if spotG > lb.high then lb.high = spotG end
             if spotG < lb.low then lb.low = spotG end
-        elseif spotHr == lastHr + 1 then
+        elseif spotHr > lastHr and (spotHr <= lastHr + 1 or (liveSnap.isLiveScanOverride and spotHr <= lastHr + 48)) then
             local prevC = byHr[lastHr].close
             byHr[spotHr] = {
                 hr = spotHr, open = prevC, high = max(prevC, spotG), low = min(prevC, spotG),
@@ -1489,20 +1538,57 @@ function H.scanRealmSnapshotSectors(econKey, now)
         end
     end
 
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+    local allowLive = (priceMode ~= "snapshot") and type(liveBank) == "table"
+    local liveSeen = nil
     if items then
+        if allowLive then liveSeen = {} end
         for id, rec in pairs(items) do
             if type(id) == "number" and type(rec) == "table" then
-                accumItem(id,
-                    H.safeNum(rec.minBuyout, nil),
-                    H.safeNum(rec.marketValue, nil),
-                    H.safeNum(rec.historical, nil),
-                    H.safeNum(rec.qty, 0) or 0)
+                local minB = H.safeNum(rec.minBuyout, nil)
+                local mktV = H.safeNum(rec.marketValue, nil)
+                local histV = H.safeNum(rec.historical, nil)
+                local qtyV = H.safeNum(rec.qty, 0) or 0
+                local skipItem = false
+                if allowLive then
+                    local lrec = liveBank[id] or liveBank[tostring(id)]
+                    if type(lrec) == "table" and not H.isSecret(lrec) then
+                        local snapAt = H.safeNum(rec.updatedAt, 0) or 0
+                        local liveAt = H.safeNum(lrec.at or lrec.timestamp or lrec.updatedAt or liveBank._scannedAt, 0) or 0
+                        if priceMode == "live_ah" or liveAt > snapAt then
+                            liveSeen[id] = true
+                            local lq = H.safeNum(lrec.listed or lrec.qty, 0) or 0
+                            local lp = H.safeNum(lrec.price or lrec.minBuyout, nil)
+                            if lrec.absent == true or lq <= 0 or not lp or lp <= 0 then
+                                skipItem = true
+                            else
+                                minB = lp
+                                qtyV = lq
+                            end
+                        end
+                    end
+                end
+                if not skipItem then
+                    accumItem(id, minB, mktV, histV, qtyV)
+                end
             end
         end
-    elseif liveBank then
+        if allowLive then
+            for k, rec in pairs(liveBank) do
+                local id = H.posInt(k)
+                if id and (not liveSeen[id]) and type(rec) == "table" and not H.isSecret(rec) and not rec.absent then
+                    local lq = H.safeNum(rec.listed or rec.qty, 0) or 0
+                    local lp = H.safeNum(rec.price or rec.minBuyout, nil)
+                    if lp and lp > 0 and lq > 0 then
+                        accumItem(id, lp, H.safeNum(rec.marketValue, nil), H.safeNum(rec.historical, nil), lq)
+                    end
+                end
+            end
+        end
+    elseif allowLive then
         for k, rec in pairs(liveBank) do
             local id = H.posInt(k)
-            if id and type(rec) == "table" then
+            if id and type(rec) == "table" and not H.isSecret(rec) and not rec.absent then
                 accumItem(id,
                     H.safeNum(rec.price or rec.minBuyout, nil),
                     H.safeNum(rec.marketValue, nil),
@@ -3468,7 +3554,7 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
         if type(preloadedDepth) == "table" and #preloadedDepth >= 1 then
             liveDepth = preloadedDepth
         end
-    elseif ns.Pricing and type(ns.Pricing.GetItemSnapshotDepth) == "function" and sec.itemID then
+    elseif (not sec.isLiveScanOverride) and ns.Pricing and type(ns.Pricing.GetItemSnapshotDepth) == "function" and sec.itemID then
         local ok, tiers = pcall(ns.Pricing.GetItemSnapshotDepth, sec.itemID, econKey)
         if ok and type(tiers) == "table" and #tiers >= 1 then
             liveDepth = tiers
@@ -3756,7 +3842,16 @@ function H.finalizeSecurityObject(spec, dailyBars, dataMode, liveSnap, realDaily
         and H.round(liveSnap.estDailyVol, 1) or lastBar.volume
     local listedQty = (liveSnap and liveSnap.listed ~= nil) and liveSnap.listed or 0
     local rawSpotG = (liveSnap and liveSnap.priceGold and liveSnap.priceGold > 0) and liveSnap.priceGold or last
-    local minAskPx, minAskQty, askWallPx, supplyValueG, rawMinAskPx = H.readDepthSummary(spec.itemID, econKey, rawSpotG, listedQty)
+    local minAskPx, minAskQty, askWallPx, supplyValueG, rawMinAskPx
+    if liveSnap and liveSnap.isLiveScanOverride == true then
+        rawMinAskPx = rawSpotG
+        minAskPx = H.bucketAskPrice(rawSpotG)
+        minAskQty = listedQty
+        askWallPx = minAskPx
+        supplyValueG = H.round((listedQty or 0) * rawSpotG, 2)
+    else
+        minAskPx, minAskQty, askWallPx, supplyValueG, rawMinAskPx = H.readDepthSummary(spec.itemID, econKey, rawSpotG, listedQty)
+    end
     if listedQty == 0 and minAskQty > 0 then listedQty = minAskQty end
     -- Compute vsMarketPct strictly from raw copper rawMinAskPx (parity with isFlipProfitable)
     local vsMarketPct = marketAvg7d > 0 and (((rawMinAskPx - marketAvg7d) / marketAvg7d) * 100.0) or 0
@@ -3940,6 +4035,7 @@ function H.finalizeSecurityObject(spec, dailyBars, dataMode, liveSnap, realDaily
         signal = "NEUTRAL",
         dataMode = dataMode,
         hasLivePrice = (liveSnap ~= nil) or isReal,
+        isLiveScanOverride = (liveSnap ~= nil and liveSnap.isLiveScanOverride == true),
         liveDays = realDailyCount or 0,
         liveHours = hourlyCount or 0,
         priceSource = (liveSnap and liveSnap.source) or (isReal and "Snapshot" or "Anchored"),
@@ -6679,13 +6775,13 @@ function M.GetSnapshotFreshnessMeta(opts)
         end
     end
 
-    if (not updatedAt or itemCount == 0) and type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB)
+    if type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB)
         and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey then
         local bank = _G.MerchantMasterDB.ahPrices[econKey]
         if type(bank) == "table" and not H.isSecret(bank) then
-            if not updatedAt then
-                local ts = H.safeNum(bank._scannedAt, nil)
-                if ts and ts > 0 then updatedAt = floor(ts) end
+            local ts = H.safeNum(bank._scannedAt, nil)
+            if ts and ts > 0 and (not updatedAt or floor(ts) > updatedAt) then
+                updatedAt = floor(ts)
             end
             if itemCount == 0 then
                 local n = 0

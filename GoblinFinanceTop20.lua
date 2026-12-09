@@ -280,6 +280,8 @@ end
 function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt, parsedItems, liveBank)
     local itemsRef = tostring(parsedItems or "")
     local bankRef = tostring(liveBank or "")
+    local liveScannedAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
     local priceRev = 0
     if type(ns.GetPriceDataRevision) == "function" then
         local ok, v = pcall(ns.GetPriceDataRevision)
@@ -302,9 +304,11 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
     else
         timeBucket = floor(now / 86400)
     end
-    return format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+    return format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
         tostring(econKey),
         tostring(snapUpdatedAt or 0),
+        tostring(liveScannedAt),
+        tostring(priceMode),
         itemsRef,
         tostring(priceRev),
         tostring(invVer),
@@ -316,7 +320,8 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
         bankRef)
 end
 
-function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed)
+function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, snapUpdatedAt)
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
     local snapRec = nil
     local hasSnapEntry = false
     if not suppressed then
@@ -335,44 +340,53 @@ function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed)
     end
 
     if hasSnapEntry then
-        local mb = H.safeNum(snapRec.minBuyout, nil)
-        local qty = H.safeNum(snapRec.qty, nil)
-        if mb and mb > 0 and qty and qty > 0 then
-            local numA = H.safeNum(snapRec.numAuctions, nil)
-            return mb, floor(qty + 0.5), numA, snapRec, (type(snapRec.source) == "string" and snapRec.source or "snapshot")
-        end
-        -- Explicitly unlisted in snapshot (qty == 0): only override if liveBank has a strictly newer live listing
-        if type(liveBank) == "table" then
+        local rawSts = H.safeNum(snapRec.updatedAt, nil)
+        local sts = (rawSts and rawSts > 0) and rawSts or (H.safeNum(snapUpdatedAt, 0) or 0)
+        -- Check liveBank first whenever priceMode allows live data and live scan is strictly newer (or live_ah mode)
+        if priceMode ~= "snapshot" and type(liveBank) == "table" then
             local lrec = liveBank[id] or liveBank[tostring(id)]
-            if type(lrec) == "table" and not H.isSecret(lrec) and not lrec.absent then
+            if type(lrec) == "table" and not H.isSecret(lrec) then
                 local lts = H.safeNum(lrec.at or lrec.timestamp or lrec.updatedAt or liveBank._scannedAt, 0) or 0
-                local sts = H.safeNum(snapRec.updatedAt, 0) or 0
-                if lts > sts then
+                if priceMode == "live_ah" or lts > sts then
+                    if lrec.absent == true then
+                        return nil, 0, nil, snapRec, nil
+                    end
                     local lp = H.safeNum(lrec.price or lrec.minBuyout, nil)
                     local lq = H.safeNum(lrec.listed or lrec.qty, nil)
                     if lp and lp > 0 and lq and lq > 0 then
+                        local numA = H.safeNum(lrec.numAuctions, nil)
                         local useRec = lrec
                         if (lrec.marketValue == nil and snapRec.marketValue ~= nil)
-                            or (lrec.historical == nil and snapRec.historical ~= nil) then
+                            or (lrec.historical == nil and snapRec.historical ~= nil)
+                            or lrec.minBuyout ~= lp then
                             useRec = {
                                 minBuyout = lp,
                                 qty = floor(lq + 0.5),
-                                numAuctions = H.safeNum(lrec.numAuctions, nil),
+                                numAuctions = numA,
                                 marketValue = lrec.marketValue or snapRec.marketValue,
                                 historical = lrec.historical or snapRec.historical,
-                                updatedAt = lts,
+                                updatedAt = (lts > 0 and lts or sts),
                                 source = "live_scan",
                             }
                         end
-                        return lp, floor(lq + 0.5), H.safeNum(lrec.numAuctions, nil), useRec, "live_scan"
+                        return lp, floor(lq + 0.5), numA, useRec, "live_scan"
                     end
+                    return nil, 0, nil, snapRec, nil
                 end
+            end
+        end
+        if priceMode ~= "live_ah" then
+            local mb = H.safeNum(snapRec.minBuyout, nil)
+            local qty = H.safeNum(snapRec.qty, nil)
+            if mb and mb > 0 and qty and qty > 0 then
+                local numA = H.safeNum(snapRec.numAuctions, nil)
+                return mb, floor(qty + 0.5), numA, snapRec, (type(snapRec.source) == "string" and snapRec.source or "snapshot")
             end
         end
         return nil, 0, nil, snapRec, nil
     end
 
-    if type(liveBank) == "table" then
+    if priceMode ~= "snapshot" and type(liveBank) == "table" then
         local lrec = liveBank[id] or liveBank[tostring(id)]
         if type(lrec) == "table" and not H.isSecret(lrec) and not lrec.absent then
             local lp = H.safeNum(lrec.price or lrec.minBuyout, nil)
@@ -808,7 +822,7 @@ function H.runBuyPipeline(ctx)
     local stage1 = {}
     local totalScanned = 0
 
-    local function considerStage1(id, spotC, listed, numAuctions, rec, anchoredMkt7dC, anchoredHist30dC, anchoredDailySold)
+    local function considerStage1(id, spotC, listed, numAuctions, rec, anchoredMkt7dC, anchoredHist30dC, anchoredDailySold, spotSource)
         totalScanned = totalScanned + 1
         if not spotC or spotC <= 0 or not listed or listed <= 0 then return end
         local spotG = spotC / 10000.0
@@ -915,6 +929,7 @@ function H.runBuyPipeline(ctx)
             listed = listed,
             numAuctions = numAuctions,
             rec = rec,
+            spotSource = spotSource,
             cls = cls,
             sub = sub,
             quality = quality,
@@ -936,32 +951,51 @@ function H.runBuyPipeline(ctx)
     end
 
     if dataMode == "live" then
+        local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+        local hasLiveBank = (type(liveBank) == "table" and next(liveBank) ~= nil)
+        local allowLiveOverride = hasLiveBank and (priceMode ~= "snapshot")
+        local snapUpdatedAt = ctx.snapUpdatedAt
         if type(parsedItems) == "table" and next(parsedItems) ~= nil then
             for rawId, rawRec in pairs(parsedItems) do
-                if type(rawId) == "number" and rawId > 0 and rawId == floor(rawId)
+                local hasLiveHit = allowLiveOverride and (liveBank[rawId] ~= nil or (type(rawId) == "number" and liveBank[tostring(rawId)] ~= nil))
+                if (not hasLiveHit) and priceMode ~= "live_ah"
+                    and type(rawId) == "number" and rawId > 0 and rawId == floor(rawId)
                     and type(rawRec) == "table"
                     and type(rawRec.minBuyout) == "number" and rawRec.minBuyout > 0
                     and type(rawRec.qty) == "number" and rawRec.qty > 0 then
-                    considerStage1(rawId, rawRec.minBuyout, floor(rawRec.qty + 0.5), rawRec.numAuctions, rawRec, nil, nil, nil)
+                    considerStage1(rawId, rawRec.minBuyout, floor(rawRec.qty + 0.5), rawRec.numAuctions, rawRec, nil, nil, nil, "snapshot")
                 else
                     local id = H.posInt(rawId)
                     if id then
-                        local spotC, listed, numA, rec = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed)
+                        local spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, snapUpdatedAt)
                         if spotC then
-                            considerStage1(id, spotC, listed, numA, rec, nil, nil, nil)
+                            considerStage1(id, spotC, listed, numA, rec, nil, nil, nil, spotSrc)
                         else
                             totalScanned = totalScanned + 1
                         end
                     end
                 end
             end
-        elseif type(liveBank) == "table" then
+            if allowLiveOverride then
+                for rawId in pairs(liveBank) do
+                    local id = H.posInt(rawId)
+                    if id and parsedItems[id] == nil and parsedItems[tostring(id)] == nil then
+                        local spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, nil, liveBank, suppressed, snapUpdatedAt)
+                        if spotC then
+                            considerStage1(id, spotC, listed, numA, rec, nil, nil, nil, spotSrc)
+                        else
+                            totalScanned = totalScanned + 1
+                        end
+                    end
+                end
+            end
+        elseif type(liveBank) == "table" and priceMode ~= "snapshot" then
             for rawId in pairs(liveBank) do
                 local id = H.posInt(rawId)
                 if id then
-                    local spotC, listed, numA, rec = H.readStrictLiveSpot(id, econKey, nil, liveBank, suppressed)
+                    local spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, nil, liveBank, suppressed, snapUpdatedAt)
                     if spotC then
-                        considerStage1(id, spotC, listed, numA, rec, nil, nil, nil)
+                        considerStage1(id, spotC, listed, numA, rec, nil, nil, nil, spotSrc)
                     else
                         totalScanned = totalScanned + 1
                     end
@@ -1025,6 +1059,7 @@ function H.runBuyPipeline(ctx)
                 listed = c.listed,
                 timestamp = (c.rec and (c.rec.updatedAt or c.rec.at)) or now,
                 estDailyVol = c.estDailySold,
+                isLiveScanOverride = (c.spotSource == "live_scan"),
             }
             local tech1H = (gfm and type(gfm.computeRealHourlyTech) == "function")
                 and gfm.computeRealHourlyTech(id, econKey, now, liveSnap)
@@ -1033,7 +1068,7 @@ function H.runBuyPipeline(ctx)
 
             if techVerdict ~= "STRONG SELL" and techVerdict ~= "SELL" then
                 local liveDepth = nil
-                if depthFn then
+                if depthFn and c.spotSource ~= "live_scan" then
                     local okD, tiers = pcall(depthFn, id, econKey)
                     if okD and type(tiers) == "table" and #tiers >= 1 then
                         liveDepth = tiers
@@ -1554,7 +1589,7 @@ function H.runSellPipeline(ctx)
             local spotC, listed, rec = nil, 0, nil
             local anchoredSec = nil
             if dataMode == "live" then
-                spotC, listed, _, rec = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed)
+                spotC, listed, _, rec = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, ctx.snapUpdatedAt)
             elseif anchoredById and anchoredById[id] then
                 anchoredSec = anchoredById[id]
                 local lg = H.safeNum(anchoredSec.lastPrice, nil)
@@ -2030,6 +2065,7 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
         now = now,
         parsedItems = parsedItems,
         liveBank = liveBank,
+        snapUpdatedAt = snapUpdatedAt,
         suppressed = suppressed,
         hasRealmVelocity = hasRealmVelocity,
         totalRealmItems = totalRealmItems,
@@ -2043,6 +2079,8 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
     local buyRows, buyMeta = H.runBuyPipeline(ctx)
     local sellRows, sellMeta = H.runSellPipeline(ctx)
     local realm = H.resolveRealmName(gfm)
+    local liveScanAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
+    local effUpdatedAt = max(snapUpdatedAt or 0, liveScanAt)
 
     local snapshot = {
         viewKey = "top20",
@@ -2050,14 +2088,14 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
         realm = realm,
         now = now,
         dataMode = dataMode,
-        snapUpdatedAt = snapUpdatedAt,
+        snapUpdatedAt = effUpdatedAt,
         buyRows = buyRows,
         sellRows = sellRows,
         meta = {
             econKey = econKey,
             realm = realm,
             dataMode = dataMode,
-            snapUpdatedAt = snapUpdatedAt,
+            snapUpdatedAt = effUpdatedAt,
             totalScanned = buyMeta.totalScanned,
             totalRealmItems = totalRealmItems,
             stage1Survivors = buyMeta.stage1Survivors,

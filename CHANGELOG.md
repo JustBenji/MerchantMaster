@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.7] - 2026-12-09
+
+*   **Live AH Refresh Sync for Top 20 & Goblin Finance:** Fixed live Auction House refreshes (single-item refreshes and full AH scans) not updating **Goblin Finance** and **Top 20** when an older hourly `SnapshotData` entry existed (for example, showing a stale `47s` snapshot price instead of a freshly scanned `75s` price). Strictly newer live AH scans now override hourly snapshot spots, hide newly sold-out (`absent`) items, skip stale snapshot depth tiers, update the Goblin Finance header freshness badge when `_scannedAt` is newer, and refresh an open Goblin Finance / Top 20 window automatically on single-item scans.
+
 ## [3.7.6] - 2026-12-09
 
 *   **Stock Book & Catalog Tradeable Recipe Fixes:** Fixed `8` tradeable Engineering recipes incorrectly flagged `sell=false` or `bop=true` in `Data_Recipes.lua` (**Stealthman 52**, **Ultrasafe Rechargeable Battery**, **Ultralight Goblin Glider**, **Loot-A-Rang**, **Gnomish Army Knife**, **Compact Critter Carrier**, **Swiftfeather Arrow**, and **Swiftstrike Shot**), restored live `IsItemSellable` (`bindType`) precedence in Stock Book and Goblin Finance Top 20, included recipe scroll names in Stock Book picker search, and raised the picker limit from `120` to `2500`.
