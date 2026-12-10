@@ -1065,11 +1065,25 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 end
 
 local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
+	local cutRate = 0.05
+	if cur and cur.channel == "vendor" then
+		cutRate = 0
+	elseif type(ns.GetDynamicAHCut) == "function" then
+		local okCut, rawCut = pcall(ns.GetDynamicAHCut)
+		local nCut = okCut and tonumber(rawCut) or nil
+		if nCut and nCut > 0 and nCut < 0.99 then
+			cutRate = nCut
+		end
+	end
+	local mult = math.max(0.01, 1 - cutRate)
+	local cutPct = math.floor(cutRate * 100 + 0.5)
+	local netPct = math.max(0, 100 - cutPct)
+
 	local q = math.max(0, tonumber(qty) or 0)
 	local unit = math.max(0, tonumber(effUnit) or 0)
 	local gross = q * unit
-	local netTotal = math.floor(gross * 0.95)
-	local cut = gross - netTotal
+	local netTotal = (gross > 0) and math.floor(gross * mult + 1e-9) or 0
+	local cut = math.max(0, gross - netTotal)
 	local dur = curDur or 2
 	local dep = (cur and q > 0 and of and of.ComputeSellDeposit) and of.ComputeSellDeposit(cur, dur, q) or 0
 	local playerMoney = nil
@@ -1099,6 +1113,9 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 	if AHSellTab.sellTotalValFs then
 		AHSellTab.sellTotalValFs:SetText(formatSellCoinMoney(gross > 0 and gross or 0))
 	end
+	if AHSellTab.sellCutLbl then
+		AHSellTab.sellCutLbl:SetText(palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", cutPct))
+	end
 	if AHSellTab.sellCutValFs then
 		if cut > 0 then
 			local cutHex = isLight and "b84234" or "e87c6c"
@@ -1115,8 +1132,214 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 	if AHSellTab.sellDepValFs then
 		AHSellTab.sellDepValFs:SetText(formatSellCoinMoney(dep > 0 and dep or 0, lowMoney and palHex("hexDanger", "ff453a") or nil))
 	end
+	if AHSellTab.sellNetLbl then
+		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
+		AHSellTab.sellNetLbl:SetText((isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", netPct))
+	end
 	if AHSellTab.sellNetValFs then
-		AHSellTab.sellNetValFs:SetText(formatSellCoinMoney(netTotal > 0 and netTotal or 0))
+		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
+		local netOv = (netTotal > 0 and isBelowCost) and palHex("hexDanger", "ff453a") or nil
+		AHSellTab.sellNetValFs:SetText(formatSellCoinMoney(netTotal > 0 and netTotal or 0, netOv))
+	end
+end
+
+local function paintSellCostRowChrome(row, isLight, stateKind)
+	if not (row and row.plate) then return end
+	if stateKind == "loss" then
+		if isLight then
+			row.plate:SetFill(0.98, 0.90, 0.88, 0.96)
+			row.plate:SetStroke(0.84, 0.24, 0.18, 0.82)
+		else
+			row.plate:SetFill(0.24, 0.06, 0.05, 0.92)
+			row.plate:SetStroke(0.94, 0.36, 0.26, 0.86)
+		end
+	elseif stateKind == "profit" then
+		if isLight then
+			row.plate:SetFill(0.89, 0.96, 0.91, 0.96)
+			row.plate:SetStroke(0.14, 0.58, 0.28, 0.72)
+		else
+			row.plate:SetFill(0.05, 0.16, 0.10, 0.90)
+			row.plate:SetStroke(0.22, 0.78, 0.44, 0.68)
+		end
+	else
+		if isLight then
+			row.plate:SetFill(0.91, 0.93, 0.96, 0.95)
+			row.plate:SetStroke(0.00, 0.00, 0.00, 0.16)
+		else
+			row.plate:SetFill(0.045, 0.045, 0.048, 0.90)
+			row.plate:SetStroke(0.541, 0.451, 0.251, 0.62)
+		end
+	end
+end
+
+local function resolveSellCostRef(cur)
+	if not (cur and cur.itemID and cur.itemID > 0 and type(ns.GetItemCostBasis) == "function") then
+		return nil
+	end
+	local econ = ""
+	if type(ns.ResolveEconKey) == "function" then
+		local okE, ek = pcall(ns.ResolveEconKey)
+		if okE and type(ek) == "string" then econ = ek end
+	end
+	if econ == "" and type(ns.CurrentEconomyInfo) == "function" then
+		local okE, info = pcall(ns.CurrentEconomyInfo)
+		if okE and type(info) == "table" and type(info.effectiveKey) == "string" then econ = info.effectiveKey end
+	end
+	local Store = ns.Analytics and ns.Analytics.Store
+	local accVer = (Store and (Store.accountingVersion or Store.version)) or 0
+	local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+	local recRev = ns.recipeStateEpoch or 0
+	local spRev = (ns.StockPortfolioModel and ns.StockPortfolioModel._mutationRev) or 0
+	local cutRate = (cur.channel == "vendor") and 0 or ((type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05)
+	local cacheKey = tostring(cur.itemID) .. "|" .. econ .. "|" .. tostring(accVer) .. "|" .. tostring(priceRev)
+		.. "|" .. tostring(recRev) .. "|" .. tostring(spRev) .. "|" .. tostring(cur.channel or "ah") .. "|" .. tostring(cutRate)
+	local cached = AHSellTab._costRefCache
+	if cached and cached.key == cacheKey then
+		if cached.none then return nil end
+		return cached
+	end
+	local okC, unitCost, kind, breakEven, meta = pcall(ns.GetItemCostBasis, cur.itemID, econ ~= "" and econ or nil, { channel = cur.channel })
+	local numUnit = okC and tonumber(unitCost) or nil
+	if not numUnit or numUnit ~= numUnit or numUnit == math.huge or numUnit < 0 then
+		AHSellTab._costRefCache = { key = cacheKey, none = true }
+		return nil
+	end
+	local entry = {
+		key = cacheKey,
+		unitCost = numUnit,
+		kind = kind,
+		breakEven = tonumber(breakEven) or 0,
+		meta = type(meta) == "table" and meta or {},
+	}
+	AHSellTab._costRefCache = entry
+	return entry
+end
+
+local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight)
+	local row = AHSellTab.sellCostRow
+	local fs = AHSellTab.sellCostFs
+	if not (row and fs) then return end
+	if not cur or cur.status == "done" or (tonumber(cur.remaining) or 0) <= 0 then
+		row._isBelowCost = false
+		row._costRef = nil
+		row._stateKind = "neutral"
+		row:Hide()
+		return
+	end
+	local ref = resolveSellCostRef(cur)
+	if not ref then
+		row._isBelowCost = false
+		row._costRef = nil
+		row._stateKind = "neutral"
+		row:Hide()
+		return
+	end
+	local meta = ref.meta or {}
+	local cut = tonumber(meta.cut) or 0.05
+	local mult = math.max(0.01, 1 - cut)
+	local eff = math.max(0, tonumber(effUnit) or 0)
+	local netUnit = (eff > 0) and math.floor(eff * mult + 1e-9) or 0
+	local isLoot = (ref.kind == "loot")
+	local isZeroCost = (ref.unitCost == 0)
+	local isBelowCost = (not isLoot and not isZeroCost and eff > 0 and netUnit < ref.unitCost)
+	local isProfit = (not isLoot and not isZeroCost and eff > 0 and netUnit >= ref.unitCost)
+	local stateKind = isBelowCost and "loss" or ((isProfit or isLoot or isZeroCost) and "profit" or "neutral")
+
+	row._costRef = ref
+	row._lastCur = cur
+	row._lastLight = isLight
+	row._isBelowCost = isBelowCost
+	row._isLoot = isLoot
+	row._isZeroCost = isZeroCost
+	row._stateKind = stateKind
+	row._liveEffUnit = eff
+	row._liveQty = math.max(0, tonumber(qty) or 0)
+	row._liveBid = math.max(0, tonumber(bidUnit) or 0)
+	row._liveIsComm = isComm == true
+	row._liveChannel = cur.channel or "ah"
+
+	local posHex = palHex("hexPositive", "30d158")
+	local dangerHex = palHex("hexDanger", "ff453a")
+	local mutedHex = palHex("hexMuted", "98989d")
+	local secHex = palHex("hexSecondary", "d4d0c8")
+	local wide = (AHSellTab._isWideTopBar ~= false) and ((row.GetWidth and row:GetWidth() or 260) >= 200)
+	local beHex = isBelowCost and dangerHex or (isProfit and posHex or nil)
+
+	if isLoot then
+		fs:SetText(posHex .. "Looted (0c cost)|r")
+	elseif isZeroCost then
+		local lbl = tostring(meta.shortLabel or "Cost")
+		fs:SetText(posHex .. lbl .. " (0c cost)|r")
+	elseif wide then
+		local lbl = tostring(meta.shortLabel or "Cost")
+		fs:SetText(secHex .. lbl .. " |r" .. formatSellCoinMoney(ref.unitCost)
+			.. mutedHex .. " | BE |r" .. formatSellCoinMoney(ref.breakEven, beHex))
+	else
+		local tag = isBelowCost and (" " .. dangerHex .. "(Loss)|r") or ""
+		fs:SetText(secHex .. "BE |r" .. formatSellCoinMoney(ref.breakEven, beHex) .. tag)
+	end
+
+	paintSellCostRowChrome(row, isLight, stateKind)
+	row:Show()
+end
+
+local function appendSellCostTooltipLines(tt, row, includeHeader)
+	local ref = row and row._costRef
+	if not (tt and ref) then return end
+	local function tipMoney(copper, signed)
+		local tp = ns.TooltipPrefs
+		if tp and type(tp.FormatMoney) == "function" then
+			return tp.FormatMoney(copper, false, signed)
+		end
+		return formatSellCoinMoney(copper, "f2f2f7", signed)
+	end
+	local meta = ref.meta or {}
+	local cut = tonumber(meta.cut) or 0.05
+	local mult = math.max(0.01, 1 - cut)
+	local eff = math.max(0, tonumber(row._liveEffUnit) or 0)
+	local q = math.max(1, tonumber(row._liveQty) or 1)
+	local netUnit = (eff > 0) and math.floor(eff * mult + 1e-9) or 0
+	local cutPct = math.floor(cut * 100 + 0.5)
+	if includeHeader then
+		tt:AddLine(tostring(meta.label or "Your Cost"), 1.0, 0.85, 0.35)
+	else
+		tt:AddDoubleLine("Cost Source", tostring(meta.label or "Your Cost"), 0.84, 0.86, 0.90, 1.0, 0.85, 0.35)
+	end
+	if row._isLoot then
+		tt:AddDoubleLine("Acquired Cost / Item", "|cff30d1580c (Looted / Free)|r", 0.90, 0.92, 0.95, 0.28, 0.88, 0.45)
+	elseif row._isZeroCost then
+		tt:AddDoubleLine("Cost / Item", "|cff30d1580c (" .. tostring(meta.shortLabel or "Manual") .. ")|r", 0.90, 0.92, 0.95, 0.28, 0.88, 0.45)
+	else
+		tt:AddDoubleLine("Cost / Item", tipMoney(ref.unitCost), 0.90, 0.92, 0.95, 0.96, 0.97, 0.99)
+		local beLabel = (row._liveChannel == "vendor" or cut <= 0)
+			and "Break-Even (0% fee)"
+			or string.format("Break-Even (%d%% AH, excl. deposit)", cutPct)
+		tt:AddDoubleLine(beLabel, tipMoney(ref.breakEven), 0.90, 0.92, 0.95, 1.0, 0.85, 0.35)
+	end
+	if eff > 0 then
+		local plUnit = netUnit - ref.unitCost
+		local plPctStr = (ref.unitCost > 0) and string.format(" (%+.1f%%)", (plUnit / ref.unitCost) * 100) or ""
+		local plCol = plUnit >= 0 and { 0.28, 0.88, 0.45 } or { 1.00, 0.38, 0.36 }
+		local plHex = plUnit >= 0 and "47e073" or "ff615c"
+		local netLabel = (row._liveChannel == "vendor" or cut <= 0) and "Net / Item" or "AH Net / Item"
+		tt:AddDoubleLine(netLabel, tipMoney(netUnit), 0.90, 0.92, 0.95, 0.96, 0.97, 0.99)
+		local plMoney = formatSellCoinMoney(plUnit, plHex, true)
+		tt:AddDoubleLine("Est. Profit / Item", plMoney .. "|cffd4d0c8" .. plPctStr .. "|r",
+			0.90, 0.92, 0.95, plCol[1], plCol[2], plCol[3])
+		if q > 1 then
+			local basisQty = tonumber(meta.basisQty) or 0
+			local totalLbl = (basisQty > 0 and basisQty < q)
+				and string.format("Est. Total (x%d, ledger %d/%d)", q, math.floor(basisQty + 0.5), q)
+				or string.format("Est. Total (x%d)", q)
+			tt:AddDoubleLine(totalLbl, formatSellCoinMoney(plUnit * q, plHex, true), 0.90, 0.92, 0.95, plCol[1], plCol[2], plCol[3])
+		end
+		if not row._liveIsComm and (row._liveBid or 0) > 0 and (ref.breakEven or 0) > 0
+			and row._liveBid < ref.breakEven and eff >= ref.breakEven then
+			tt:AddLine("Note: Starting Bid is below Break-Even.", 1.0, 0.68, 0.18, true)
+		end
+	end
+	if meta.isEstimate then
+		tt:AddLine("Estimated from current recipe reagent market prices (no ledger basis found).", 0.62, 0.66, 0.72, true)
 	end
 end
 
@@ -1370,6 +1593,39 @@ local function buildUI()
 		applySafeFont(spotMetaFs, 9.5, "semibold")
 		AHSellTab.spotMetaFs = spotMetaFs
 
+		local costRow = CreateFrame("Frame", nil, zone1)
+		costRow:SetPoint("BOTTOMLEFT", zone1, "BOTTOMLEFT", 8, 4)
+		costRow:SetPoint("BOTTOMRIGHT", zone1, "BOTTOMRIGHT", -8, 4)
+		costRow:SetHeight(18)
+		if costRow.EnableMouse then costRow:EnableMouse(true) end
+		costRow.plate = ns.Theme.NineApple(costRow, "glass_r8",
+			{ 0.045, 0.045, 0.048, 0.90 },
+			{ 0.541, 0.451, 0.251, 0.62 },
+			{ layer = "BACKGROUND", sub = 0, cornerSize = 5, noSpecular = true })
+		local costFs = costRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		costFs:SetPoint("LEFT", costRow, "LEFT", 6, 0)
+		costFs:SetPoint("RIGHT", costRow, "RIGHT", -6, 0)
+		costFs:SetHeight(15)
+		costFs:SetJustifyH("LEFT")
+		costFs:SetJustifyV("MIDDLE")
+		costFs:SetWordWrap(false)
+		applySafeFont(costFs, 9.5, "semibold")
+		if costRow.SetScript then
+			costRow:SetScript("OnEnter", function(self)
+				if not (GameTooltip and self._costRef) then return end
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				appendSellCostTooltipLines(GameTooltip, self, true)
+				if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+				GameTooltip:Show()
+			end)
+			costRow:SetScript("OnLeave", function()
+				if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+			end)
+		end
+		costRow:Hide()
+		AHSellTab.sellCostRow = costRow
+		AHSellTab.sellCostFs = costFs
+
 		AHSellTab.dropHintBox = nil
 
 		if iconDropBtn.SetScript then
@@ -1460,6 +1716,7 @@ local function buildUI()
 		local bid = isComm and 0 or parseEditCopper(bidGBox, bidSBox, bidCBox)
 		local effUnit = (buyout > 0) and buyout or bid
 		local lightMode = isLightTheme()
+		updateSellCostReadout(cur, qty, effUnit, bid, isComm, lightMode)
 		updateSellSummaryReadouts(of, cur, qty, effUnit, sl.duration or 2, lightMode)
 		updateVendorValueReadout(of, cur, effUnit, lightMode)
 		if AHSellTab.sellMaxBtn then
@@ -2162,11 +2419,41 @@ local function buildUI()
 		summaryTopAccent:SetPoint("TOPRIGHT", summaryCard, "TOPRIGHT", -2, -1)
 		summaryTopAccent:SetHeight(2)
 		AHSellTab.sellSummaryTopAccent = summaryTopAccent
-		addTip(summaryCard, "Cost & Payout Summary",
-			"Price / Item: Unit buyout price per item.\n"
-			.. "Total Price: Gross buyout (Quantity x Price).\n"
-			.. "AH Cut (5%): Auction House fee deducted when your auction sells.\n"
-			.. "Net Payout (95%): Gold mailed to you after the 5% AH cut.")
+		if summaryCard.SetScript then
+			summaryCard:SetScript("OnEnter", function(self)
+				if not GameTooltip then return end
+				local row = AHSellTab.sellCostRow
+				local cutRate = 0.05
+				if row and row._liveChannel == "vendor" then
+					cutRate = 0
+				elseif row and row._costRef and row._costRef.meta and tonumber(row._costRef.meta.cut) ~= nil then
+					cutRate = tonumber(row._costRef.meta.cut) or 0.05
+				elseif type(ns.GetDynamicAHCut) == "function" then
+					local okCut, rawCut = pcall(ns.GetDynamicAHCut)
+					local nCut = okCut and tonumber(rawCut) or nil
+					if nCut and nCut > 0 and nCut < 0.99 then cutRate = nCut end
+				end
+				local cutPct = math.floor(cutRate * 100 + 0.5)
+				local netPct = math.max(0, 100 - cutPct)
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				GameTooltip:AddLine("Cost & Payout Summary", 1.0, 0.85, 0.35)
+				GameTooltip:AddLine(
+					"Price / Item: Unit buyout price per item.\n"
+					.. "Total Price: Gross buyout (Quantity x Price).\n"
+					.. string.format("AH Cut (%d%%): Auction House fee deducted when your auction sells.\n", cutPct)
+					.. string.format("Net Payout (%d%%): Gold mailed to you after the %d%% AH cut.", netPct, cutPct),
+					0.90, 0.92, 0.94, true)
+				if row and row._costRef then
+					GameTooltip:AddLine(" ")
+					appendSellCostTooltipLines(GameTooltip, row, false)
+				end
+				if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(GameTooltip) end
+				GameTooltip:Show()
+			end)
+			summaryCard:SetScript("OnLeave", function()
+				if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+			end)
+		end
 		AHSellTab.sellSummaryCard = summaryCard
 
 		-- Row 1: Price / Item (uniform 10pt font across all summary rows)
@@ -3180,6 +3467,18 @@ layoutTopBar = function()
 	AHSellTab.spotSubFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, wide and -92 or -78)
 	AHSellTab.spotSubFs:SetWidth(fullZ1W)
 	AHSellTab.spotMetaFs:SetWidth(fullZ1W)
+	AHSellTab._isWideTopBar = wide
+	if AHSellTab.sellCostRow then
+		AHSellTab.sellCostRow:ClearAllPoints()
+		AHSellTab.sellCostRow:SetPoint("BOTTOMLEFT", AHSellTab.sellZone1, "BOTTOMLEFT", z1Pad, 4)
+		AHSellTab.sellCostRow:SetPoint("BOTTOMRIGHT", AHSellTab.sellZone1, "BOTTOMRIGHT", -z1Pad, 4)
+		AHSellTab.sellCostRow:SetWidth(fullZ1W)
+		if AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._lastCur then
+			updateSellCostReadout(AHSellTab.sellCostRow._lastCur, AHSellTab.sellCostRow._liveQty,
+				AHSellTab.sellCostRow._liveEffUnit, AHSellTab.sellCostRow._liveBid,
+				AHSellTab.sellCostRow._liveIsComm, AHSellTab.sellCostRow._lastLight)
+		end
+	end
 
 	AHSellTab.topDiv1:ClearAllPoints()
 	AHSellTab.topDiv1:SetPoint("TOP", AHSellTab.topBar, "TOPLEFT", div1X, -12)
@@ -3530,12 +3829,20 @@ local function paintStaticChrome(isLight)
 	AHSellTab.sellDurLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Duration|r")
 	AHSellTab.sellUnitLbl:SetText(palHex("hexMuted", "98989d") .. "Price / Item|r")
 	AHSellTab.sellTotalLbl:SetText(palHex("hexMuted", "98989d") .. "Total Price|r")
+	local staticCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
+	if staticCut <= 0 or staticCut >= 0.99 then staticCut = 0.05 end
+	local staticCutPct = math.floor(staticCut * 100 + 0.5)
+	local staticNetPct = math.max(0, 100 - staticCutPct)
 	if AHSellTab.sellCutLbl then
-		AHSellTab.sellCutLbl:SetText(palHex("hexMuted", "98989d") .. "AH Cut (5%)|r")
+		AHSellTab.sellCutLbl:SetText(palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", staticCutPct))
 	end
 	AHSellTab.sellDepLbl:SetText(palHex("hexMuted", "98989d") .. "Deposit|r")
 	if AHSellTab.sellNetLbl then
-		AHSellTab.sellNetLbl:SetText(palHex("hexPositive", "30d158") .. "Net Payout (95%)|r")
+		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
+		AHSellTab.sellNetLbl:SetText((isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", staticNetPct))
+	end
+	if AHSellTab.sellCostRow then
+		paintSellCostRowChrome(AHSellTab.sellCostRow, isLight, AHSellTab.sellCostRow._stateKind or "neutral")
 	end
 
 	for _, bx in ipairs({ AHSellTab.sellQtyBox, AHSellTab.sellPriceGBox, AHSellTab.sellPriceSBox, AHSellTab.sellPriceCBox, AHSellTab.sellBidGBox, AHSellTab.sellBidSBox, AHSellTab.sellBidCBox }) do
@@ -4699,7 +5006,8 @@ function AHSellTab.Render()
 		end
 	end
 
-	-- Per-item Vendor Value alert bar & Complete 5-Row Cost/Payout Summary Card (Zone 3)
+	-- Per-item Vendor Value alert bar & Complete Cost/Payout Summary Card (Zone 1 Cost/BE + Zone 3)
+	updateSellCostReadout(cur, postQty, effUnit, bidP, isCommItem, isLight)
 	updateVendorValueReadout(of, cur, effUnit, isLight)
 	updateSellSummaryReadouts(of, cur, postQty, effUnit, curDur, isLight)
 

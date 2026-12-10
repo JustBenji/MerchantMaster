@@ -7457,40 +7457,167 @@ function ns.GetDynamicAHCut()
 	return 0.05
 end
 
-function ns.GetItemCostBasis(itemID)
+local BASIS_SRC_LABELS = {
+	craft = { kind = "craft_basis", label = "Your Craft Cost", shortLabel = "Craft" },
+	buy = { kind = "buy_basis", label = "Your Buy Cost", shortLabel = "Buy" },
+	de = { kind = "de_basis", label = "Your DE Cost", shortLabel = "DE" },
+	destroy = { kind = "destroy_basis", label = "Your Salvage Cost", shortLabel = "Salvage" },
+	favor = { kind = "favor_basis", label = "Your Favor Cost", shortLabel = "Favor" },
+}
+
+local function calcCostBreakEven(unitCost, cutRate)
+	if not unitCost or unitCost <= 0 then return 0 end
+	if not cutRate or cutRate <= 0 then return unitCost end
+	local mult = 1 - cutRate
+	if mult <= 0 then return unitCost end
+	local be = math.max(1, math.ceil(unitCost / mult))
+	if math.floor(be * mult + 1e-9) < unitCost then be = be + 1 end
+	if be > 1 and math.floor((be - 1) * mult + 1e-9) >= unitCost then be = be - 1 end
+	return be
+end
+
+local function isSecTbl(v)
+	if _G.issecrettable then
+		local ok, s = pcall(_G.issecrettable, v)
+		if ok and s then return true end
+	end
+	if _G.issecretvalue then
+		local ok, s = pcall(_G.issecretvalue, v)
+		if ok and s then return true end
+	end
+	return false
+end
+
+function ns.GetItemCostBasis(itemID, econOverride, opts)
 	local id = tonumber(itemID)
-	if not id or id <= 0 then return nil, nil end
-	local econ = "default"
-	if type(ns.ResolveEconKey) == "function" then
+	if not id or id <= 0 then return nil, nil, nil, nil end
+	local econ = nil
+	if type(econOverride) == "string" and econOverride ~= "" then
+		econ = econOverride
+	end
+	if (not econ or econ == "") and type(ns.ResolveEconKey) == "function" then
 		local okE, ek = pcall(ns.ResolveEconKey)
 		if okE and type(ek) == "string" and ek ~= "" then
 			econ = ek
 		end
-	elseif type(ns.CurrentEconomyInfo) == "function" then
+	end
+	if (not econ or econ == "") and type(ns.CurrentEconomyInfo) == "function" then
 		local okE, info = pcall(ns.CurrentEconomyInfo)
 		local ek = (okE and type(info) == "table") and (info.effectiveKey or info.key) or nil
 		if type(ek) == "string" and ek ~= "" then
 			econ = ek
 		end
 	end
+	if not econ or econ == "" then econ = "default" end
+
+	local activeEcon = nil
+	if type(ns.ResolveEconKey) == "function" then
+		local okE, ek = pcall(ns.ResolveEconKey)
+		if okE and type(ek) == "string" and ek ~= "" then activeEcon = ek end
+	end
+	if (not activeEcon or activeEcon == "") and type(ns.CurrentEconomyInfo) == "function" then
+		local okE, info = pcall(ns.CurrentEconomyInfo)
+		local ek = (okE and type(info) == "table") and (info.effectiveKey or info.key) or nil
+		if type(ek) == "string" and ek ~= "" then activeEcon = ek end
+	end
+
+	local cut = 0.05
+	if type(opts) == "table" and (opts.applyAHCut == false or opts.channel == "vendor") then
+		cut = 0
+	else
+		local dyn = (type(ns.GetDynamicAHCut) == "function") and tonumber(ns.GetDynamicAHCut()) or nil
+		if dyn and dyn > 0 and dyn < 0.99 then
+			cut = dyn
+		end
+	end
+
+	-- 1. Passive manual GAK override from Stock Portfolio (never mutates DB via GetStore)
+	local rawDB = _G.MerchantMasterDB
+	local spAll = (type(rawDB) == "table" and not isSecTbl(rawDB) and type(rawDB.stockPortfolio) == "table" and not isSecTbl(rawDB.stockPortfolio))
+		and rawDB.stockPortfolio or nil
+	local spRoot = (spAll and type(spAll[econ]) == "table" and not isSecTbl(spAll[econ])) and spAll[econ] or nil
+	local spTracked = (spRoot and type(spRoot.tracked) == "table" and not isSecTbl(spRoot.tracked)) and spRoot.tracked or nil
+	local tracked = spTracked and (spTracked[id] or spTracked[tostring(id)]) or nil
+	if type(tracked) == "table" and not isSecTbl(tracked) and tracked.enabled ~= false and tracked.manualGAK ~= nil then
+		local isSec = false
+		if type(_G.issecretvalue) == "function" then
+			local okS, s = pcall(_G.issecretvalue, tracked.manualGAK)
+			if okS and s then isSec = true end
+		end
+		if not isSec then
+			local mg = tonumber(tracked.manualGAK)
+			if mg and mg == mg and mg ~= math.huge and mg ~= -math.huge and mg >= 0 then
+				local unit = math.floor(mg + 0.5)
+				return unit, "manual", calcCostBreakEven(unit, cut), {
+					label = "Buy Cost (Manual)",
+					shortLabel = "Manual",
+					basisQty = 0,
+					cut = cut,
+					isManual = true,
+				}
+			end
+		end
+	end
+
+	-- 2. Active ledger FIFO cost basis (including explicit 0-cost looted stock)
 	local store = (type(ns.Analytics) == "table" and type(ns.Analytics.Store) == "table" and ns.Analytics.Store)
 		or (type(_G.MerchantMasterAnalytics) == "table" and type(_G.MerchantMasterAnalytics.Store) == "table" and _G.MerchantMasterAnalytics.Store)
 		or (type(ns.AnalyticsStore) == "table" and ns.AnalyticsStore)
 		or nil
 	if store and type(store.Basis) == "function" then
-		local ok, qty, avg = pcall(store.Basis, econ, id)
+		local ok, qty, avg, src = pcall(store.Basis, econ, id)
 		local q = ok and tonumber(qty) or 0
 		local a = ok and tonumber(avg) or 0
-		if q and q > 0 and a and a > 0 then
-			return math.floor(a + 0.5), "basis"
+		if q and q == q and q ~= math.huge and q ~= -math.huge and q > 0 then
+			if a and a == a and a ~= math.huge and a ~= -math.huge and a > 0 then
+				local unit = math.floor(a + 0.5)
+				local info = BASIS_SRC_LABELS[src]
+				return unit, (info and info.kind) or "basis", calcCostBreakEven(unit, cut), {
+					label = (info and info.label) or "Your Cost",
+					shortLabel = (info and info.shortLabel) or "Cost",
+					basisQty = q,
+					src = src,
+					cut = cut,
+				}
+			else
+				return 0, "loot", 0, {
+					label = "Looted (0 cost)",
+					shortLabel = "Looted",
+					basisQty = q,
+					src = src or "loot",
+					cut = cut,
+					isLoot = true,
+				}
+			end
 		end
 	end
-	if type(ns.GetItemCraftOption) == "function" then
-		local ok, opt = pcall(ns.GetItemCraftOption, id)
-		local uc = (ok and type(opt) == "table") and tonumber(opt.unitCraftCost) or nil
-		if uc and uc > 0 then
-			return math.floor(uc + 0.5), "craft"
+
+	-- 3. Live craft cost estimate (skipped if caller requests ledger/manual only)
+	if not (type(opts) == "table" and opts.skipCraftEstimate == true)
+		and ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id] then
+		local uc = nil
+		if (econOverride == nil or econ == activeEcon) and type(ns.GetTooltipCraftCost) == "function" then
+			local okT, tv = pcall(ns.GetTooltipCraftCost, id)
+			if okT then uc = tonumber(tv) end
+		elseif type(ns.GetItemCraftOption) == "function" then
+			if ns.BeginEval then ns.BeginEval() end
+			local okC, opt = pcall(ns.GetItemCraftOption, id)
+			if ns.EndEval then ns.EndEval() end
+			if okC and type(opt) == "table" then
+				uc = tonumber(opt.unitCraftCost) or tonumber(opt.unitCost)
+			end
+		end
+		if uc and uc == uc and uc ~= math.huge and uc > 0 then
+			local unit = math.floor(uc + 0.5)
+			return unit, "craft", calcCostBreakEven(unit, cut), {
+				label = "Est. Craft Cost",
+				shortLabel = "Est.Craft",
+				basisQty = 0,
+				cut = cut,
+				isEstimate = true,
+			}
 		end
 	end
-	return nil, nil
+
+	return nil, nil, nil, nil
 end

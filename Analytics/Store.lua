@@ -311,7 +311,7 @@ local function roll(day, char, id)
 end
 function Store.Basis(econ, itemID)
     local b = DB and DB.basis and DB.basis[econ] and DB.basis[econ][itemID]
-    return b and b.qty or 0, b and b.avg or 0
+    return b and b.qty or 0, b and b.avg or 0, b and b.src or nil
 end
 local unescapes={ ["25"]="%", ["2C"]=",", ["2c"]=",", ["0A"]="\n", ["0a"]="\n", ["0D"]="\r", ["0d"]="\r", ["3B"]=";", ["3b"]=";", ["3D"]="=", ["3d"]="=", ["7C"]="|", ["7c"]="|" }
 local function unescape(s)
@@ -436,17 +436,27 @@ local function consumeOriginPool(econ, itemID, takeQty, clearAll)
     end)
     return consumedDE
 end
-function Store.AddBasis(econ, itemID, addQty, paid, deMeta)
+function Store.AddBasis(econ, itemID, addQty, paid, deMeta, src)
     if not writable() then return end
     itemID, addQty, paid = tonumber(itemID), tonumber(addQty), tonumber(paid)
     if not itemID or itemID <= 0 or not addQty or addQty <= 0 or addQty ~= addQty or addQty == math.huge then return end
     if not paid or paid ~= paid or paid == math.huge or paid == -math.huge then return end
-    if not Store._appending and not Store._replaying then DB.basisEvents[#DB.basisEvents+1]={time=Store._basisTime or Store.Now(),econ=econ,itemID=itemID,qty=addQty,paid=paid,order=replayOrder()} end
+    local cleanSrc = (type(src) == "string" and src ~= "") and src or nil
+    if not Store._appending and not Store._replaying then DB.basisEvents[#DB.basisEvents+1]={time=Store._basisTime or Store.Now(),econ=econ,itemID=itemID,qty=addQty,paid=paid,src=cleanSrc,order=replayOrder()} end
     local b = ensure(ensure(DB.basis, econ), itemID)
     local old = (type(b.qty) == "number" and b.qty == b.qty and b.qty ~= math.huge and b.qty ~= -math.huge) and b.qty or 0
     local oldAvg = (type(b.avg) == "number" and b.avg == b.avg and b.avg ~= math.huge and b.avg ~= -math.huge) and b.avg or 0
     local qty = old + addQty
     b.avg = (oldAvg * old + paid) / qty; b.qty = qty
+    if old <= 0 then
+        b.src = cleanSrc
+    elseif cleanSrc ~= nil then
+        if b.src == nil then
+            b.src = cleanSrc
+        elseif b.src ~= cleanSrc then
+            b.src = "mixed"
+        end
+    end
     addOriginPool(econ, itemID, addQty, paid, deMeta)
     if not Store._appending and not Store._replaying then changed(nil,"basis") end
 end
@@ -462,7 +472,7 @@ function Store.ConsumeBasis(econ, itemID, takeQty)
     local known = min(max(0, takeQty), curQty)
     local cost = floor(known * curAvg + 0.5)
     if event then event.paid=-cost; event.known=known end
-    b.qty = curQty - known; if b.qty <= 0 then b.avg = 0 end
+    b.qty = curQty - known; if b.qty <= 0 then b.avg = 0; b.src = nil end
     local deConsumed = consumeOriginPool(econ, itemID, known, b.qty <= 0)
     if not Store._appending and not Store._replaying and known>0 then changed(nil,"basis") end
     return cost, max(0, takeQty - known), deConsumed
@@ -962,7 +972,7 @@ function Store.Append(row)
         elseif typ=="MAIL_ITEM" then
             row.cogs=nil; e.autoCost=nil; e.recomputeCost=nil; e.est=nil; e.estUnits=nil
         elseif buyTypes[typ] then
-            if id > 0 and qty > 0 then Store.AddBasis(econ,id,qty,math.abs(total)) end
+            if id > 0 and qty > 0 then Store.AddBasis(econ,id,qty,math.abs(total),nil,"buy") end
             if r then r.bought=r.bought+qty; r.spent=r.spent+math.abs(total) end
         elseif typ == "AH_POST" then
             if id > 0 and qty > 0 then
@@ -1045,7 +1055,7 @@ function Store.Append(row)
                     end
                 else
                     e.serviceExpensed=nil
-                    Store.AddBasis(econ,id,max(1,qty),ownCost)
+                    Store.AddBasis(econ,id,max(1,qty),ownCost,nil,"craft")
                 end
             else
                 e.serviceExpensed=nil
@@ -1058,7 +1068,7 @@ function Store.Append(row)
                     e.reagents=nil
                 end
                 e.recomputeCost=nil
-                if cost then Store.AddBasis(econ,id,max(1,qty),cost); row.cogs=cost end
+                if cost then Store.AddBasis(econ,id,max(1,qty),cost,nil,"craft"); row.cogs=cost end
             end
         elseif typ=="DESTROY" and id>0 and qty>0 then
             local cost=Store.ConsumeBasis(econ,id,qty); row.cogs=cost
@@ -1073,7 +1083,7 @@ function Store.Append(row)
             -- Proportional integer allocation; the final output receives the copper remainder.
             for i,o in ipairs(outputs) do
                 o.allocCost=i==#outputs and cost-used or floor(cost*(weight>0 and o.allocCost/weight or o.qty/max(1,units)))
-                used=used+o.allocCost; Store.AddBasis(econ,o.itemID,o.qty,o.allocCost)
+                used=used+o.allocCost; Store.AddBasis(econ,o.itemID,o.qty,o.allocCost,nil,"destroy")
                 encoded[#encoded+1]=o.itemID..":"..o.qty..":"..o.allocCost
             end
             e.outputs=table.concat(encoded,";"); e.nonCash=true
@@ -1090,7 +1100,7 @@ function Store.Append(row)
                 or (ns.Model and ns.Model.ItemName and srcID>0 and ns.Model.ItemName(srcID))
                 or (srcID>0 and ("Item #"..tostring(srcID)) or nil)
             if srcID>0 and (type(e.srcName)~="string" or e.srcName=="") and srcName then e.srcName=srcName end
-            Store.AddBasis(econ,id,qty,basis,srcID>0 and {srcItemID=srcID,srcName=srcName} or nil)
+            Store.AddBasis(econ,id,qty,basis,srcID>0 and {srcItemID=srcID,srcName=srcName} or nil,"de")
             row.profit=0
             e.nonCash=true
         elseif typ=="WRIT_TURNIN" then
@@ -1115,7 +1125,7 @@ function Store.Append(row)
         elseif typ=="FAVOR_SPEND" then
             local favor=tonumber(e.favor) or qty
             if e.favorCopperValue==nil then e.favorCopperValue=floor(favor*Store.GetRunningFavorPrice()+0.5) end
-            if id>0 and qty>0 then Store.AddBasis(econ,id,qty,max(0,-total)+(tonumber(e.favorCopperValue) or 0)) end
+            if id>0 and qty>0 then Store.AddBasis(econ,id,qty,max(0,-total)+(tonumber(e.favorCopperValue) or 0),nil,"favor") end
         end
     end
     itemMeta(row)
@@ -1142,7 +1152,7 @@ function Store.AddLoot(itemID, source, zone, qty, opts)
     if itemID==0 or source=="Money" then
         key="0|Money|"..zone; local recon=ensure(DB.stats.recon,char); recon.recorded=(recon.recorded or 0)+qty
         DB.basisEvents[#DB.basisEvents+1]={time=t,char=char,cash=qty,order=replayOrder()}
-    else key=tostring(itemID).."|"..source.."|"..zone; Store._basisTime=t; Store.AddBasis(econ,itemID,qty,0); Store._basisTime=nil; local r=roll(day,char,itemID); r.looted=r.looted+qty end
+    else key=tostring(itemID).."|"..source.."|"..zone; Store._basisTime=t; Store.AddBasis(econ,itemID,qty,0,nil,"loot"); Store._basisTime=nil; local r=roll(day,char,itemID); r.looted=r.looted+qty end
     counters[key]=(counters[key] or 0)+qty
     local prevFirst=DB.stats.firstLive[char]
     DB.stats.firstLive[char]=min(prevFirst or t,t)
@@ -1985,7 +1995,12 @@ function Store.EnsureReplayBase()
         if id<=0 or qty==0 then return end
         local b=ensure(ensure(base.basis,econ),id)
         local value=(b.qty or 0)*(b.avg or 0)+cost; b.qty=max(0,(b.qty or 0)+qty)
-        b.avg=b.qty>0 and max(0,value)/b.qty or 0
+        if b.qty>0 then
+            b.avg=max(0,value)/b.qty
+        else
+            b.avg=0
+            b.src=nil
+        end
     end
     if DB.seed.tsm then
         local seeded,already={},{}
@@ -2171,8 +2186,8 @@ local function replay(source,rows,events,base)
                 elseif ev.pruneLots then Store.PruneMissingLots(ev.char,ev.activeIDs,ev.activeCounts,ev.maxPostedAt)
                 elseif ev.tsmRemainder then
                     local b=historicalBasis[ev.econ] and historicalBasis[ev.econ][ev.itemID]
-                    if b and b.qty>0 then Store.AddBasis(ev.econ,ev.itemID,b.qty,b.qty*b.avg) end
-                elseif ev.qty>0 then Store.AddBasis(ev.econ,ev.itemID,ev.qty,ev.paid or 0) else Store.ConsumeBasis(ev.econ,ev.itemID,-ev.qty) end
+                    if b and b.qty>0 then Store.AddBasis(ev.econ,ev.itemID,b.qty,b.qty*b.avg,nil,ev.src or b.src) end
+                elseif ev.qty>0 then Store.AddBasis(ev.econ,ev.itemID,ev.qty,ev.paid or 0,nil,ev.src or ((ev.paid or 0)==0 and "loot" or nil)) else Store.ConsumeBasis(ev.econ,ev.itemID,-ev.qty) end
             else
                 local row=entry.row; local e=row.extra or {}; row.extra=e
                 if e.tsm and row.itemID>0 then
@@ -3146,6 +3161,17 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
                         local totQ = q1 + q2
                         dbRec.qty = totQ
                         dbRec.avg = totQ > 0 and ((a1 * q1 + a2 * q2) / totQ) or 0
+                        if totQ <= 0 then
+                            dbRec.src = nil
+                        elseif q1 <= 0 then
+                            dbRec.src = sb.src
+                        elseif q2 > 0 then
+                            if sb.src and dbRec.src and dbRec.src ~= sb.src then
+                                dbRec.src = "mixed"
+                            else
+                                dbRec.src = dbRec.src or sb.src
+                            end
+                        end
                     end
                 end
             end

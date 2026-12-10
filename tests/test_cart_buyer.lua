@@ -5965,6 +5965,212 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 		and st.notice == nil,
 		"Notice isolation: LoadFromShoppingRows(preserveProgress) keeps sl.notice while resetting Buyer List st.notice")
 
+	-- 7h. Sell Cost & Break-Even readout (wide + narrow responsive, live typing loss tinting, non-blocking post, tooltips, loot, cleared state)
+	do
+		local origGetCostBasis = ns.GetItemCostBasis
+		local costState = { unit = 100000, kind = "craft_basis", be = 105264, label = "Your Craft Cost", short = "Craft", basisQty = 2, src = "craft", cut = 0.05 }
+		ns.GetItemCostBasis = function(id, _, opts)
+			if id == 97001 then
+				if costState.none then return nil, nil, nil, nil end
+				if costState.loot then
+					return 0, "loot", 0, { label = "Looted (0 cost)", shortLabel = "Looted", basisQty = 3, src = "loot", cut = 0.05, isLoot = true }
+				end
+				local cut = (type(opts) == "table" and (opts.applyAHCut == false or opts.channel == "vendor")) and 0 or (costState.cut or 0.05)
+				local be = (cut > 0) and math.ceil(costState.unit / (1 - cut)) or costState.unit
+				return costState.unit, costState.kind, be, {
+					label = costState.label,
+					shortLabel = costState.short,
+					basisQty = costState.basisQty,
+					src = costState.src,
+					cut = cut,
+				}
+			end
+			return origGetCostBasis and origGetCostBasis(id, _, opts)
+		end
+
+		of.AddBagItemToSell(97001, nil, { useDefaultQty = true })
+		tab.SelectTab()
+		tab._costRefCache = nil
+		if tab.topBar.SetWidth then tab.topBar:SetWidth(1048) end
+		local wideHook = tab.topBar:GetScript("OnSizeChanged")
+		if wideHook then wideHook(tab.topBar) end
+		of.SelectSellItem(1)
+		sl.pendingSearch = nil
+		tab.Render()
+
+		-- Type losing unit price (9g, net 8g 55s < 10g Craft Cost -> BE 10g 52s 64c)
+		tab.sellQtyBox:SetText("4")
+		if qOnTxt then qOnTxt(tab.sellQtyBox, true) end
+		tab.sellPriceGBox:SetText("9")
+		tab.sellPriceSBox:SetText("0")
+		tab.sellPriceCBox:SetText("0")
+		if pOnTxt then pOnTxt(tab.sellPriceCBox, true) end
+
+		local costTxtWide = normCoin(tab.sellCostFs and tab.sellCostFs:GetText() or "")
+		check(tab.sellCostRow ~= nil and tab.sellCostRow:IsShown() == true
+			and tab.sellCostRow._isBelowCost == true
+			and costTxtWide:find("Craft", 1, true) ~= nil
+			and costTxtWide:find("10g", 1, true) ~= nil
+			and costTxtWide:find("BE", 1, true) ~= nil
+			and tab.postBtn:IsEnabled() == true,
+			"Sell Cost strip shows Craft + BE in wide mode, flags _isBelowCost=true on 9g loss, and keeps Post button enabled: " .. costTxtWide)
+		local pHex = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette().hexPositive) or "30d158"
+		local dHex = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette().hexDanger) or "ff4245"
+		check(stripColors(tab.sellNetLbl:GetText()):find("Net Payout (95%)", 1, true) ~= nil
+			and (tab.sellNetLbl:GetText() or ""):find(dHex, 1, true) ~= nil
+			and (tab.sellNetLbl:GetText() or ""):find(pHex, 1, true) == nil,
+			"Zone 3 Net Payout keeps exact label and tints danger red when below cost")
+
+		-- Hover tooltips on sellCostRow and sellSummaryCard show Craft Cost, Break-Even, and Est. Profit / Item
+		local costTipLines = {}
+		local origAddLine, origAddDbl = _G.GameTooltip.AddLine, _G.GameTooltip.AddDoubleLine
+		_G.GameTooltip.AddLine = function(self, l, ...) costTipLines[#costTipLines + 1] = tostring(l); if origAddLine then return origAddLine(self, l, ...) end end
+		_G.GameTooltip.AddDoubleLine = function(self, l, r, ...) costTipLines[#costTipLines + 1] = tostring(l) .. " :: " .. tostring(r); if origAddDbl then return origAddDbl(self, l, r, ...) end end
+		local enterCost = tab.sellCostRow:GetScript("OnEnter")
+		if enterCost then enterCost(tab.sellCostRow) end
+		local joinedTip = table.concat(costTipLines, "\n")
+		check(joinedTip:find("Your Craft Cost", 1, true) ~= nil
+			and joinedTip:find("Break-Even (5% AH, excl. deposit)", 1, true) ~= nil
+			and joinedTip:find("Est. Profit / Item", 1, true) ~= nil
+			and joinedTip:find("ledger 2/4", 1, true) ~= nil,
+			"sellCostRow hover tooltip renders source, break-even, per-item P/L, and partial ledger note")
+		costTipLines = {}
+		local enterSum = tab.sellSummaryCard:GetScript("OnEnter")
+		if enterSum then enterSum(tab.sellSummaryCard) end
+		local sumJoined = table.concat(costTipLines, "\n")
+		check(sumJoined:find("Cost Source :: Your Craft Cost", 1, true) ~= nil
+			and sumJoined:find("Break-Even (5% AH, excl. deposit)", 1, true) ~= nil,
+			"sellSummaryCard dynamic hover tooltip includes active item cost and break-even")
+		_G.GameTooltip.AddLine, _G.GameTooltip.AddDoubleLine = origAddLine, origAddDbl
+
+		-- Narrow 768px layout switches to compact BE format (no clipping) & profitable 12g clears loss
+		if tab.topBar.SetWidth then tab.topBar:SetWidth(768) end
+		if tab.sellCostRow.SetWidth then tab.sellCostRow:SetWidth(160) end
+		if wideHook then wideHook(tab.topBar) end
+		tab.sellPriceGBox:SetText("12")
+		if pOnTxt then pOnTxt(tab.sellPriceCBox, true) end
+		local costTxtNarrow = normCoin(tab.sellCostFs and tab.sellCostFs:GetText() or "")
+		check(tab.sellCostRow._isBelowCost == false
+			and costTxtNarrow:find("BE ", 1, true) == 1
+			and costTxtNarrow:find("Craft", 1, true) == nil,
+			"Sell Cost strip uses compact 'BE ...' text in narrow 768px AH frame when profitable: " .. costTxtNarrow)
+
+		-- Restore wide width and verify 0-cost loot shows Looted (0c cost) without false red warning
+		if tab.topBar.SetWidth then tab.topBar:SetWidth(1048) end
+		if tab.sellCostRow.SetWidth then tab.sellCostRow:SetWidth(270) end
+		if wideHook then wideHook(tab.topBar) end
+		costState.loot = true
+		tab._costRefCache = nil
+		tab.Render()
+		check(tab.sellCostRow:IsShown() == true and tab.sellCostRow._isBelowCost == false
+			and stripColors(tab.sellCostFs:GetText()) == "Looted (0c cost)",
+			"0-cost looted item displays 'Looted (0c cost)' with _isBelowCost=false")
+
+		-- Explicit manualGAK=0 shows 'Manual (0c cost)' (NOT 'Looted (0c cost)')
+		costState.loot = nil
+		local oldRealCost = origGetCostBasis
+		ns.GetItemCostBasis = function(id, econArg, optsArg)
+			if id == 97001 and costState.manualZero then
+				return 0, "manual", 0, { label = "Buy Cost (Manual)", shortLabel = "Manual", basisQty = 0, cut = 0.05, isManual = true }
+			end
+			return oldRealCost and oldRealCost(id, econArg, optsArg)
+		end
+		costState.manualZero = true
+		tab._costRefCache = nil
+		tab.Render()
+		check(tab.sellCostRow:IsShown() == true and tab.sellCostRow._isBelowCost == false
+			and stripColors(tab.sellCostFs:GetText()) == "Manual (0c cost)",
+			"manualGAK=0 displays 'Manual (0c cost)' instead of 'Looted (0c cost)'")
+		costState.manualZero = nil
+
+		-- Cleared/empty slot hides sellCostRow cleanly
+		sl.items[1].status = "done"
+		sl.items[1].remaining = 0
+		tab._costRefCache = nil
+		tab.Render()
+		check(tab.sellCostRow:IsShown() == false and tab.sellCostRow._isBelowCost == false,
+			"Completed/empty Sell slot hides sellCostRow cleanly")
+
+		ns.GetItemCostBasis = origGetCostBasis
+		tab._costRefCache = nil
+	end
+
+	-- 7i. Unmocked ns.GetItemCostBasis precedence (manualGAK -> Store.Basis -> Est. Craft), 15%/0% cuts, and InvalidateVendorDiscountCache
+	do
+		local store = ns.Analytics and ns.Analytics.Store
+		local origBasisFn = store and store.Basis
+		local origGetCut = ns.GetDynamicAHCut
+		local origGetCraftOpt = ns.GetItemCraftOption
+		local origRecOut = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[97099]
+		local origSP = _G.MerchantMasterDB and _G.MerchantMasterDB.stockPortfolio
+
+		local mockCut = 0.05
+		local mockBasisQty, mockBasisAvg, mockBasisSrc = 4, 10000, "craft"
+		local mockCraftCost = 20000
+		if store then
+			store.Basis = function(_, id)
+				if id == 97099 then return mockBasisQty, mockBasisAvg, mockBasisSrc end
+				return 0, 0, nil
+			end
+		end
+		ns.GetDynamicAHCut = function() return mockCut end
+		ns.RECIPES_BY_OUTPUT = ns.RECIPES_BY_OUTPUT or {}
+		ns.RECIPES_BY_OUTPUT[97099] = { itemID = 97099, spellID = 97099 }
+		ns.GetItemCraftOption = function(id)
+			if id == 97099 then return { unitCraftCost = mockCraftCost } end
+			return origGetCraftOpt and origGetCraftOpt(id)
+		end
+
+		local econKey = (ns.ResolveEconKey and ns.ResolveEconKey()) or "Normal-Horde"
+		_G.MerchantMasterDB.stockPortfolio = {
+			[econKey] = {
+				tracked = {
+					["97099"] = { manualGAK = 0, enabled = true },
+				},
+			},
+		}
+
+		-- (1) String-keyed manualGAK = 0 beats Store.Basis; disabled tracked entry falls through to Store.Basis
+		local uM0, kM0, beM0, mM0 = ns.GetItemCostBasis(97099, econKey)
+		check(uM0 == 0 and kM0 == "manual" and beM0 == 0 and mM0 and mM0.isManual == true,
+			"Real GetItemCostBasis: string-keyed manualGAK=0 overrides Store.Basis cleanly")
+		_G.MerchantMasterDB.stockPortfolio[econKey].tracked["97099"].enabled = false
+
+		-- (2) Store.Basis craft + 15% Neutral AH cut + 0% vendor cut
+		mockCut = 0.15
+		local u15, k15, be15, m15 = ns.GetItemCostBasis(97099, econKey)
+		check(u15 == 10000 and k15 == "craft_basis" and be15 == 11765 and m15 and m15.label == "Your Craft Cost",
+			"Real GetItemCostBasis: craft basis @ 15% Neutral AH cut gives BE=11765 (got " .. tostring(be15) .. ")")
+		local uV, kV, beV = ns.GetItemCostBasis(97099, econKey, { channel = "vendor" })
+		check(uV == 10000 and kV == "craft_basis" and beV == 10000,
+			"Real GetItemCostBasis: vendor channel applies 0% cut so BE == 10000")
+
+		-- (3) 0-cost loot in Store.Basis stays 'loot' (0c) and does NOT fall through to 20000c Est. Craft Cost
+		mockBasisQty, mockBasisAvg, mockBasisSrc = 2, 0, "loot"
+		local uL, kL, beL = ns.GetItemCostBasis(97099, econKey)
+		check(uL == 0 and kL == "loot" and beL == 0,
+			"Real GetItemCostBasis: 0-cost looted stock returns 0,'loot' without falling through to Est. Craft Cost")
+
+		-- (4) Empty ledger falls back to memoized GetTooltipCraftCost, and InvalidateVendorDiscountCache clears tooltipCraftMemo
+		mockBasisQty, mockBasisAvg, mockBasisSrc = 0, 0, nil
+		mockCut = 0.05
+		local uC1, kC1, beC1 = ns.GetItemCostBasis(97099, econKey)
+		check(uC1 == 20000 and kC1 == "craft" and beC1 == 21053,
+			"Real GetItemCostBasis: empty ledger falls back to Est. Craft Cost 20000 (BE=21053)")
+		mockCraftCost = 25000
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+		local uC2, kC2, beC2 = ns.GetItemCostBasis(97099, econKey)
+		check(uC2 == 25000 and kC2 == "craft" and beC2 == 26316,
+			"InvalidateVendorDiscountCache busts tooltipCraftMemo so GetItemCostBasis sees updated 25000 craft cost")
+
+		if store then store.Basis = origBasisFn end
+		ns.GetDynamicAHCut = origGetCut
+		ns.GetItemCraftOption = origGetCraftOpt
+		ns.RECIPES_BY_OUTPUT[97099] = origRecOut
+		_G.MerchantMasterDB.stockPortfolio = origSP
+		if ns.InvalidateVendorDiscountCache then ns.InvalidateVendorDiscountCache() end
+	end
+
 	-- Cleanup
 	tab.HideTab()
 	of.ClearSavedState()

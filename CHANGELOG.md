@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.9] - 2026-12-10
+
+*   **Sell Cost & Break-Even Readout (MM Sell + Tooltips):** Added your item cost basis and minimum Auction House break-even price (factoring in the dynamic AH cut) directly inside **MM Sell** and item hover tooltips so you can spot sales below cost before posting, without blocking manual undercuts or liquidation.
+*   **Craft, Flip, Manual & Loot Source Clarity:** **Analytics Store** now tracks basis origin tags (`craft`, `buy`, `de`, `destroy`, `favor`, `loot`, `mixed`), **Stock Portfolio** `manualGAK` overrides keep priority, 0-cost looted stock is flagged clearly instead of triggering false craft-loss warnings, and **MM Sell** / tooltips include **Craft / Buy Cost**, **Break-Even (excl. deposit)**, per-item & batch **Est. Profit/Loss**, and below-break-even starting-bid hints.
+
 ## [3.7.8] - 2026-12-10
 
 *   **Anti-Fake Conservative AH Wealth Valuation:** **Portfolio** (`Listed AH Value`, **Wealth Breakdown**, **Characters**, **Item Inventory**, and Dashboard **Total Portfolio Wealth**) no longer counts inflated auction listing buyouts ("fake walls") as portfolio wealth. Posted auctions are now valued at current conservative market price (capped to historical market value from Snapshot / TSM / prior-day local scan history when available, floored at vendor price, and protected against sole-seller self-echoes, absent rare BoEs, and bid-only buyouts), while keeping your raw buyout ask visible under **Your Listed Ask** in Portfolio tooltips.

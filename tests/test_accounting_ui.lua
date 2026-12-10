@@ -1162,6 +1162,126 @@ do
         _G.CreateColor = savedCreateColor
         hostNS.Theme.SetGradientFill = savedGrad
     end
+
+    -- Sell Cost & Break-Even tooltip lines (Your Craft Cost / Buy Cost (Manual) / Est. Craft Cost + Shift scaling + cache invalidation)
+    do
+        local tt = CreateFrame("GameTooltip", nil, UIParent)
+        local capturedCost = {}
+        tt.AddDoubleLine = function(_, left, right, rL, gL, bL, rR, gR, bR)
+            capturedCost[#capturedCost + 1] = { left, right, rL, gL, bL, rR, gR, bR }
+            tt._lines[#tt._lines + 1] = tostring(left) .. " | " .. tostring(right)
+        end
+        tt.AddLine = function(_, left, rL, gL, bL)
+            capturedCost[#capturedCost + 1] = { left, nil, rL, gL, bL }
+            tt._lines[#tt._lines + 1] = tostring(left)
+        end
+        local function resetCostTip()
+            tt:ClearLines()
+            capturedCost = {}
+            local onClr = tt:GetScript("OnTooltipCleared")
+            if onClr then onClr(tt) end
+        end
+        local function findCostRow(sub)
+            for _, row in ipairs(capturedCost) do
+                if type(row[1]) == "string" and row[1]:find(sub, 1, true) then return row end
+            end
+        end
+
+        local savedTimer = _G.C_Timer
+        local savedShift = _G.IsShiftKeyDown
+        local savedFormat = hostNS.FormatMoneyCompact
+        local savedDB = _G.MerchantMasterDB
+        local savedModel = ns.Model
+        local savedInv = ns.Inventory
+        local savedGetCost = hostNS.GetItemCostBasis
+        local savedSPM = hostNS.StockPortfolioModel
+        local savedCutFn = hostNS.GetDynamicAHCut
+
+        _G.C_Timer = { After = function(_, fn) fn() end }
+        _G.IsShiftKeyDown = function() return false end
+        hostNS.FormatMoneyCompact = function(v) return tostring(v) end
+        ns.Model = {
+            GetPriceSource = function() return nil end,
+            GetItemStats = function() return nil end,
+            GetSaleHint = function() return nil end,
+        }
+        ns.Inventory = { GetItemBreakdown = function() return { total = 0, byChar = {} } end }
+        tt.GetItem = function() return "Crafted Boots", "|Hitem:98765::::::::|h[Crafted Boots]|h" end
+        tt.GetTooltipData = function() return { stackCount = 3 } end
+
+        local costCfg = { unit = 10000, kind = "craft_basis", be = 10527, label = "Your Craft Cost", short = "Craft" }
+        hostNS.GetItemCostBasis = function(id, _, opts)
+            if id == 98765 then
+                if costCfg.isLoot then return 0, "loot", 0, { label = "Looted (0 cost)", shortLabel = "Looted", isLoot = true } end
+                if costCfg.skipCheck and opts and opts.skipCraftEstimate then return nil, nil, nil, nil end
+                return costCfg.unit, costCfg.kind, costCfg.be, { label = costCfg.label, shortLabel = costCfg.short }
+            end
+        end
+        hostNS.StockPortfolioModel = { _mutationRev = 1 }
+        hostNS.GetDynamicAHCut = function() return 0.05 end
+
+        -- 1. Compact mode (ttAccBasis=false, ttAccBreakEven=true) shows '  Your Craft Cost' + (BE 10527)
+        _G.MerchantMasterDB = { anTooltips = true, anTooltipInventory = false, ttAccBasis = false, ttAccBreakEven = true, ttHideEmpty = true }
+        ns.Tooltips.Invalidate()
+        resetCostTip()
+        check(ns.Tooltips.OnTooltipItem(tt, 98765, 3) == true, "Sell Cost & BE renders in Compact preset even with ttAccBasis=false")
+        local craftLine = findCostRow("  Your Craft Cost")
+        check(craftLine ~= nil and craftLine[2]:find("10000", 1, true) and craftLine[2]:find("BE 10527", 1, true),
+            "Shows '  Your Craft Cost' with unit cost and break-even")
+
+        -- 2. Shift stack scaling (x3) scales both cost and break-even
+        _G.IsShiftKeyDown = function() return true end
+        resetCostTip()
+        ns.Tooltips.OnTooltipItem(tt, 98765, 3)
+        local shiftCraftLine = findCostRow("  Your Craft Cost")
+        check(shiftCraftLine ~= nil and shiftCraftLine[2]:find("30000", 1, true) and shiftCraftLine[2]:find("BE 31581", 1, true),
+            "Shift scales both Your Craft Cost and BE by stack count (x3)")
+        _G.IsShiftKeyDown = function() return false end
+
+        -- 3. StockPortfolioModel._mutationRev invalidates prepared tooltip cache for Buy Cost (Manual)
+        costCfg = { unit = 20000, kind = "manual", be = 21053, label = "Buy Cost (Manual)", short = "Manual" }
+        hostNS.StockPortfolioModel._mutationRev = 2
+        resetCostTip()
+        ns.Tooltips.OnTooltipItem(tt, 98765, 1)
+        local manLine = findCostRow("  Buy Cost (Manual)")
+        check(manLine ~= nil and manLine[2]:find("20000", 1, true) and manLine[2]:find("BE 21053", 1, true),
+            "Bumping StockPortfolioModel._mutationRev invalidates tooltip cache to show Buy Cost (Manual)")
+
+        -- 3b. Changing GetDynamicAHCut (5% -> 15% Neutral AH) invalidates tooltip cache via sigParts[34]
+        hostNS.GetDynamicAHCut = function() return 0.15 end
+        costCfg = { unit = 20000, kind = "manual", be = 23530, label = "Buy Cost (Manual)", short = "Manual" }
+        resetCostTip()
+        ns.Tooltips.OnTooltipItem(tt, 98765, 1)
+        local neutLine = findCostRow("  Buy Cost (Manual)")
+        check(neutLine ~= nil and neutLine[2]:find("BE 23530", 1, true),
+            "Switching GetDynamicAHCut to 15% invalidates tooltip cache without bumping _mutationRev")
+        hostNS.GetDynamicAHCut = function() return 0.05 end
+
+        -- 4. 0-cost loot suppresses fake Est. Craft Cost warning; tooltipCraftCost=true suppresses duplicate Craft fallback
+        costCfg = { isLoot = true }
+        hostNS.StockPortfolioModel._mutationRev = 3
+        resetCostTip()
+        ns.Tooltips.OnTooltipItem(tt, 98765, 1)
+        check(#capturedCost == 0, "0-cost loot adds no false craft/cost loss lines")
+
+        costCfg = { skipCheck = true }
+        _G.MerchantMasterDB.tooltipCraftCost = true
+        hostNS.StockPortfolioModel._mutationRev = 4
+        resetCostTip()
+        ns.Tooltips.OnTooltipItem(tt, 98765, 1)
+        check(#capturedCost == 0, "tooltipCraftCost=true skips Est. Craft Cost duplicate in Accounting tooltips")
+
+        _G.C_Timer = savedTimer
+        _G.IsShiftKeyDown = savedShift
+        hostNS.FormatMoneyCompact = savedFormat
+        _G.MerchantMasterDB = savedDB
+        ns.Model = savedModel
+        ns.Inventory = savedInv
+        hostNS.GetItemCostBasis = savedGetCost
+        hostNS.StockPortfolioModel = savedSPM
+        hostNS.GetDynamicAHCut = savedCutFn
+        ns.Tooltips.Invalidate()
+    end
 end
 
 print("Accounting UI suite: " .. assertions .. " chart, tooltip, and UI assertions")

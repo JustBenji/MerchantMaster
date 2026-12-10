@@ -63,6 +63,7 @@ local DEFAULTS = {
     anTooltips = true,
     ttAccSell = true,
     ttAccBasis = true,
+    ttAccBreakEven = true,
     ttAccProfit = true,
     ttAccLastSold = true,
     ttAccSaleRate = true,
@@ -126,6 +127,7 @@ local COMPACT_PRESET = {
     anTooltips = true,
     ttAccSell = true,
     ttAccBasis = false,
+    ttAccBreakEven = true,
     ttAccProfit = true,
     ttAccLastSold = false,
     ttAccSaleRate = false,
@@ -241,6 +243,7 @@ local PRESETS = {
         anTooltips = true,
         ttAccSell = true,
         ttAccBasis = true,
+        ttAccBreakEven = true,
         ttAccProfit = true,
         ttAccLastSold = true,
         ttAccSaleRate = true,
@@ -518,10 +521,18 @@ function TooltipPrefs.BuildPreviewLines(sampleKey)
     push(dustLbl, fmt(30000, not showDEBD), COLORS.breakdown, COLORS.value, showDEBD, false)
 
     -- 3. Accounting
+    local showAccBE = accOn and TooltipPrefs.Get("ttAccBreakEven") ~= false
     push("MerchantMaster Accounting", "(per 1)", COLORS.header, COLORS.headerRight, accOn, true)
     push("  Avg Sell", fmt(510000, not showAccSell), COLORS.label, COLORS.value, showAccSell, false)
     push("  Min / Max Sell", fmt(475000, not showAccSell) .. " / " .. fmt(560000, not showAccSell), COLORS.label, COLORS.value, showAccSell, false)
-    push("  Current Basis", fmt(342000, not showAccBasis), COLORS.label, COLORS.value, showAccBasis, false)
+    local lensBasisRight = fmt(342000, not showAccBasis)
+    if showAccBE and showAccBasis then
+        lensBasisRight = lensBasisRight .. " |cff9ea8b8(Craft, BE " .. fmt(360000, not showAccBasis) .. ")|r"
+    end
+    push("  Current Basis", lensBasisRight, COLORS.label, COLORS.value, showAccBasis, false)
+    if showAccBE and not showAccBasis then
+        push("  Your Craft Cost", fmt(342000, false) .. " |cff9ea8b8(BE " .. fmt(360000, false) .. ")|r", COLORS.label, COLORS.value, true, false)
+    end
     push("  Avg Profit", fmt(142500, not showAccProfit, true), COLORS.label, COLORS.positive, showAccProfit, false)
     push("  Last Sold", fmt(495000, not showAccLast), COLORS.label, COLORS.value, showAccLast, false)
     push("  Sale Rate / Expires", "68% / 2", COLORS.label, COLORS.value, showAccRate, false)
@@ -701,7 +712,13 @@ local function signature()
     sigParts[26] = sigPref(options, "ttInvHideZero")
     sigParts[27] = sigPref(options, "ttInvCompact")
     sigParts[28] = tostring(math.floor((number(_G.time and _G.time()) or 0) / 86400))
-    return table.concat(sigParts, "|", 1, 28)
+    sigParts[29] = sigPref(options, "ttAccBreakEven")
+    sigParts[30] = tostring((host.StockPortfolioModel and host.StockPortfolioModel._mutationRev) or 0)
+    sigParts[31] = tostring(host.recipeStateEpoch or 0)
+    sigParts[32] = tostring((options and options.applyAHCut ~= false) and 1 or 0)
+    sigParts[33] = sigPref(options, "tooltipCraftCost")
+    sigParts[34] = tostring((host.GetDynamicAHCut and number(host.GetDynamicAHCut())) or 0.05)
+    return table.concat(sigParts, "|", 1, 34)
 end
 
 function Tooltips.Invalidate()
@@ -812,11 +829,39 @@ local function prepare(id, qty, shift)
 
     local showSell = TooltipPrefs.Get("ttAccSell") ~= false
     local showBasis = (TooltipPrefs.Get("ttAccBasis") ~= false) or expandDetails
+    local showBreakEven = TooltipPrefs.Get("ttAccBreakEven") ~= false
     local showProfit = TooltipPrefs.Get("ttAccProfit") ~= false
     local showLastSold = (TooltipPrefs.Get("ttAccLastSold") ~= false) or expandDetails
     local showSaleRate = (TooltipPrefs.Get("ttAccSaleRate") ~= false) or expandDetails
     local showSlowing = TooltipPrefs.Get("ttAccSlowing") ~= false
     local hideEmpty = TooltipPrefs.Get("ttHideEmpty") ~= false
+
+    local rawOpts = _G.MerchantMasterDB
+    local applyCut = not (type(rawOpts) == "table" and not secretTable(rawOpts) and field(rawOpts, "applyAHCut") == false)
+    local costUnit, costKind, costBE, costMeta = nil, nil, nil, nil
+    if showBreakEven and host and type(host.GetItemCostBasis) == "function" then
+        local okC, cu, ck, cbe, cmeta = pcall(host.GetItemCostBasis, id, nil, {
+            applyAHCut = applyCut,
+            skipCraftEstimate = (TooltipPrefs.Get("tooltipCraftCost") == true),
+        })
+        if okC then
+            costUnit = number(cu)
+            costKind = ck
+            costBE = number(cbe)
+            costMeta = type(cmeta) == "table" and cmeta or nil
+        end
+    end
+    local function calcBreakEvenForCost(c)
+        if not c or c <= 0 then return 0 end
+        if not applyCut then return math.floor(c + 0.5) end
+        local cut = (host and type(host.GetDynamicAHCut) == "function" and number(host.GetDynamicAHCut())) or 0.05
+        if cut <= 0 or cut >= 0.99 then cut = 0.05 end
+        local mult = 1 - cut
+        local be = math.max(1, math.ceil(c / mult))
+        if math.floor(be * mult + 1e-9) < c then be = be + 1 end
+        if be > 1 and math.floor((be - 1) * mult + 1e-9) >= c then be = be - 1 end
+        return be
+    end
 
     local multiplier = shift and math.max(1, qty) or 1
     local accLines, invLines = {}, {}
@@ -837,16 +882,36 @@ local function prepare(id, qty, shift)
         end
     end
 
+    local beHandled = false
     if showBasis then
         if avgBuy then
             pushTo(accLines, "  Avg Buy", money(avgBuy * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
         if curBasis and (not hideEmpty or curBasis ~= 0) then
-            pushTo(accLines, "  Current Basis", money(curBasis * multiplier),
+            local basisRight = money(curBasis * multiplier)
+            if showBreakEven and curBasis > 0 and costKind ~= "manual" then
+                local beUnit = (costKind and costKind ~= "craft" and costBE and costBE > 0) and costBE or calcBreakEvenForCost(curBasis)
+                if beUnit and beUnit > 0 then
+                    local allowShort = (costKind ~= "craft" and costKind ~= "loot" and costKind ~= "manual" and not (costMeta and costMeta.isEstimate))
+                    local srcShort = (allowShort and costMeta and type(costMeta.shortLabel) == "string" and costMeta.shortLabel ~= "" and costMeta.shortLabel ~= "Cost")
+                        and (costMeta.shortLabel .. ", ") or ""
+                    basisRight = basisRight .. " |cff9ea8b8(" .. srcShort .. "BE " .. money(beUnit * multiplier) .. ")|r"
+                    beHandled = true
+                end
+            end
+            pushTo(accLines, "  Current Basis", basisRight,
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
-    elseif shiftDetailsMode and (avgBuy or (curBasis and curBasis ~= 0)) then
+    end
+    if showBreakEven and not beHandled and costUnit and costUnit > 0 and costBE and costBE > 0 then
+        local costLabel = (costMeta and type(costMeta.label) == "string" and costMeta.label ~= "") and costMeta.label or "Your Cost"
+        pushTo(accLines, "  " .. costLabel,
+            money(costUnit * multiplier) .. " |cff9ea8b8(BE " .. money(costBE * multiplier) .. ")|r",
+            cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
+        beHandled = true
+    end
+    if (not showBasis) and shiftDetailsMode and (avgBuy or ((curBasis and curBasis ~= 0) and not beHandled)) then
         hasHiddenDetails = true
     end
 

@@ -1097,7 +1097,7 @@ do
 		"ttMarketEnabled", "ttMinBuyout", "ttMarketValue", "ttListedCount", "ttVendorSell",
 		"tooltipCraftCost", "ttCraftProfit", "tooltipDEValue", "ttDEArcaneSalvager",
 		"tooltipDEBreakdown", "crateTooltips",
-		"anTooltips", "ttAccSell", "ttAccBasis", "ttAccProfit", "ttAccLastSold",
+		"anTooltips", "ttAccSell", "ttAccBasis", "ttAccBreakEven", "ttAccProfit", "ttAccLastSold",
 		"ttAccSaleRate", "ttAccSlowing", "ttHideEmpty",
 		"anTooltipInventory", "ttInvByChar", "ttInvHideZero", "ttInvCompact",
 	}
@@ -1269,8 +1269,10 @@ do
 	assertCheck(_G.MerchantMasterDB.crateTooltips == true
 		and _G.MerchantMasterDB.tooltipDEValue == true
 		and _G.MerchantMasterDB.tooltipDEBreakdown == true
-		and _G.MerchantMasterDB.tooltipCraftCost == false,
-		"Reset preset restores recommended defaults")
+		and _G.MerchantMasterDB.tooltipCraftCost == false
+		and _G.MerchantMasterDB.ttAccBreakEven == true
+		and tc.checks.ttAccBreakEven ~= nil,
+		"Reset preset restores recommended defaults including ttAccBreakEven")
 	if app.ui and app.ui.optCrateTooltipCheck and app.ui.optCrateTooltipCheck.GetChecked then
 		assertCheck(app.ui.optCrateTooltipCheck:GetChecked() == true,
 			"Reset preset syncs crateTooltips = true back to app.ui.optCrateTooltipCheck")

@@ -1084,4 +1084,73 @@ test('Cycle 3 #12 & #20: PruneBefore prunes DB.roll/DB.snaps before cutoff and C
     check(fallbackEcon == econ, 'CurrentCharAndEcon falls back cleanly when ResolveEconKey is nil')
     host.ResolveEconKey = savedResolve
 end)
+test('Basis source tracking (src): 6th arg preserves deMeta, rebuilds from basisEvents, resets on depletion, and merges mixed lots',function()
+    fresh()
+    -- 1. Craft + Buy + DE + Loot tagging with Store.Basis 3rd return value
+    S.AddBasis(econ, 91001, 4, 40000, nil, 'craft')
+    local q1, a1, s1 = S.Basis(econ, 91001)
+    check(q1 == 4 and a1 == 10000 and s1 == 'craft', 'AddBasis 6th arg sets src=craft and Store.Basis returns it as 3rd value')
+
+    -- Adding same source retains src; adding different source marks mixed
+    S.AddBasis(econ, 91001, 2, 20000, nil, 'craft')
+    local q2, a2, s2 = S.Basis(econ, 91001)
+    check(q2 == 6 and a2 == 10000 and s2 == 'craft', 'Repeated AddBasis with same src keeps src=craft')
+
+    S.AddBasis(econ, 91001, 2, 12000, nil, 'buy')
+    local q3, a3, s3 = S.Basis(econ, 91001)
+    check(q3 == 8 and a3 == 9000 and s3 == 'mixed', 'Mixing craft and buy lots flips src to mixed')
+
+    -- Rebuild from DB.basisEvents preserves src (and defaults legacy 0-paid events to loot)
+    local rb = S.Rebuild()
+    check(rb and rb.ok == true, 'Store.Rebuild succeeds with basisEvents src metadata')
+    local qr, ar, sr = S.Basis(econ, 91001)
+    check(qr == 8 and ar == 9000 and sr == 'mixed', 'Store.Rebuild preserves mixed basis src across basisEvents replay')
+
+    -- ConsumeBasis clears b.src once qty hits 0 so future lots start fresh
+    S.ConsumeBasis(econ, 91001, 8)
+    local q0, a0, s0 = S.Basis(econ, 91001)
+    check(q0 == 0 and a0 == 0 and s0 == nil, 'ConsumeBasis clears b.src when qty reaches 0')
+    S.AddBasis(econ, 91001, 3, 15000, nil, 'buy')
+    local qf, af, sf = S.Basis(econ, 91001)
+    check(qf == 3 and af == 5000 and sf == 'buy', 'Fresh lot after depletion takes clean src=buy instead of stale mixed')
+
+    -- deMeta (5th arg) and src (6th arg) work together on AddBasis and AddLoot tags loot
+    S.AddBasis(econ, 91002, 2, 6000, { srcItemID = 4304, srcName = 'Dense Stone' }, 'de')
+    local qde, ade, sde = S.Basis(econ, 91002)
+    check(qde == 2 and ade == 3000 and sde == 'de' and S.db.deOriginPool[econ][91002] ~= nil,
+        '5th arg deMeta and 6th arg src=de both persist cleanly')
+
+    S.AddLoot(91003, 'Mob', 'Dungeon', 5)
+    local ql, al, sl = S.Basis(econ, 91003)
+    check(ql == 5 and al == 0 and sl == 'loot', 'AddLoot sets 0-cost basis with src=loot')
+
+    -- MergeCharKey merges legacy DB.basis src cleanly
+    local oldHostDB = MerchantMasterDB
+    local oldHostChar = host.app.charKey
+    local oldLegacy = 'Normal-Horde-Forever-LegacyBasis'
+    local newTarget = 'Normal-Horde--LegacyBasis Target'
+    S.db.wealth = S.db.wealth or {}
+    S.db.wealth[oldLegacy] = { econ = 'Normal-Horde', at = now - 100, cats = { bags = {} } }
+    S.db.wealth[newTarget] = { econ = 'Normal-Horde', at = now, cats = { bags = {} } }
+    S.db.basis[oldLegacy] = {
+        [91004] = { qty = 2, avg = 1000, src = 'craft' },
+        [91005] = { qty = 1, avg = 500, src = 'craft' },
+    }
+    S.db.basis[newTarget] = {
+        [91005] = { qty = 1, avg = 700, src = 'buy' },
+    }
+    MerchantMasterDB = {
+        chars = {
+            [oldLegacy] = { name = 'LegacyBasis', realm = 'Forever', faction = 'Horde', economy = 'Normal-Horde' },
+            [newTarget] = { name = 'LegacyBasis Target', firstName = 'LegacyBasis', realm = '', faction = 'Horde', economy = 'Normal-Horde' },
+        },
+        itemIDs = {},
+    }
+    host.app.charKey = newTarget
+    local okM = S.MergeCharKey(oldLegacy, newTarget, MerchantMasterDB.chars)
+    check(okM == true and S.db.basis[newTarget][91004].src == 'craft' and S.db.basis[newTarget][91005].src == 'mixed',
+        'MergeCharKey merges basis src (preserving matching craft and flagging craft+buy as mixed)')
+    MerchantMasterDB = oldHostDB
+    host.app.charKey = oldHostChar
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

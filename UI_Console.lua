@@ -3456,6 +3456,7 @@ local TOOLTIP_FALLBACK_DEFAULTS = {
 	anTooltips = true,
 	ttAccSell = true,
 	ttAccBasis = true,
+	ttAccBreakEven = true,
 	ttAccProfit = true,
 	ttAccLastSold = true,
 	ttAccSaleRate = true,
@@ -3494,7 +3495,8 @@ local TOOLTIP_SECTIONS = {
 		items = {
 			{ key = "anTooltips",    label = "Show Accounting section", tip = "Master switch for personal sales, cost basis, and profit history in tooltips." },
 			{ key = "ttAccSell",     label = "Avg Sell & Min / Max Sell", indent = true, parentKey = "anTooltips", tip = "Shows your average, minimum, and maximum historical sale prices." },
-			{ key = "ttAccBasis",    label = "Avg Buy & Current Basis", indent = true, parentKey = "anTooltips", tip = "Shows your average buy cost and remaining FIFO inventory cost basis." },
+			{ key = "ttAccBasis",     label = "Avg Buy & Current Basis", indent = true, parentKey = "anTooltips", tip = "Shows your average buy cost and remaining FIFO inventory cost basis." },
+			{ key = "ttAccBreakEven", label = "Sell Cost & Break-Even (AH cut)", indent = true, parentKey = "anTooltips", tip = "Shows your Craft/Buy cost and minimum AH break-even price (including AH cut) so you avoid selling at a loss." },
 			{ key = "ttAccProfit",   label = "Avg Profit", indent = true, parentKey = "anTooltips", tip = "Shows your realized average profit per unit sold." },
 			{ key = "ttAccLastSold", label = "Last Sold price", indent = true, parentKey = "anTooltips", tip = "Shows the unit price of your most recent recorded sale." },
 			{ key = "ttAccSaleRate", label = "Sale Rate & Expires", indent = true, parentKey = "anTooltips", tip = "Shows historical sell-through percentage and expired auctions count." },

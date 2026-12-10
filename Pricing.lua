@@ -398,6 +398,7 @@ end
 function ns.InvalidateVendorDiscountCache()
 	cachedBarteringRank = nil
 	cachedHonoredDiscount = nil
+	tooltipCraftMemo = {}
 	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
 	if ns._evalCache then
 		ns._evalCache.vendorDiscount = nil
@@ -598,6 +599,7 @@ function ns.InvalidateReputationOverviewCache()
 end
 
 function ns.InvalidateRecipeStateCache()
+	tooltipCraftMemo = {}
 	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
 	ns.InvalidateReputationOverviewCache()
 	if type(ns.InvalidateProfitSpreadCache) == "function" then
@@ -5352,10 +5354,12 @@ function ns.GetTooltipCraftCost(itemID)
 		return hit ~= false and hit or nil
 	end
 	if not (ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id] and ns.GetItemCraftOption) then
-		tooltipCraftMemo[id] = false
 		return nil
 	end
-	local opt = ns.GetItemCraftOption(id, {})
+	ns.BeginEval()
+	local okOpt, opt = pcall(ns.GetItemCraftOption, id, {})
+	ns.EndEval()
+	if not okOpt then opt = nil end
 	local rawUnit = nil
 	if type(opt) == "table" then
 		local uc = finiteNumber(opt.unitCraftCost)
