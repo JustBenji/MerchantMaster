@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.8] - 2026-12-10
+
+*   **Anti-Fake Conservative AH Wealth Valuation:** **Portfolio** (`Listed AH Value`, **Wealth Breakdown**, **Characters**, **Item Inventory**, and Dashboard **Total Portfolio Wealth**) no longer counts inflated auction listing buyouts ("fake walls") as portfolio wealth. Posted auctions are now valued at current conservative market price (capped to historical market value from Snapshot / TSM / prior-day local scan history when available, floored at vendor price, and protected against sole-seller self-echoes, absent rare BoEs, and bid-only buyouts), while keeping your raw buyout ask visible under **Your Listed Ask** in Portfolio tooltips.
+
 ## [3.7.7] - 2026-12-09
 
 *   **Live AH Refresh Sync for Top 20 & Goblin Finance:** Fixed live Auction House refreshes (single-item refreshes and full AH scans) not updating **Goblin Finance** and **Top 20** when an older hourly `SnapshotData` entry existed (for example, showing a stale `47s` snapshot price instead of a freshly scanned `75s` price). Strictly newer live AH scans now override hourly snapshot spots, hide newly sold-out (`absent`) items, skip stale snapshot depth tiers, update the Goblin Finance header freshness badge when `_scannedAt` is newer, and refresh an open Goblin Finance / Top 20 window automatically on single-item scans.

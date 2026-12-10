@@ -760,6 +760,10 @@ local function tooltip(owner, row)
     GameTooltip:AddLine(title, pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3])
     if row.isCategory then
         GameTooltip:AddDoubleLine("Category Total", money(row.total or 0))
+        if row.catKey == "listed" and (row.rawAskTotal or 0) > 0 and row.rawAskTotal ~= (row.total or 0) then
+            GameTooltip:AddDoubleLine("Your Listed Ask", money(row.rawAskTotal))
+            GameTooltip:AddLine("Valued at conservative market price so inflated listings do not skew wealth.", 0.96, 0.80, 0.33, true)
+        end
         GameTooltip:AddDoubleLine("Entries", num(row.itemCount or 0))
         if row.sharePct ~= nil then GameTooltip:AddDoubleLine("Portfolio Share", percent(row.sharePct)) end
         GameTooltip:AddLine(row.expanded and "Click to collapse this category." or "Click to expand individual items.", 0.72, 0.86, 1)
@@ -771,10 +775,31 @@ local function tooltip(owner, row)
         if row.owner then GameTooltip:AddDoubleLine("Character", UI._sanitizeWowText(row.owner, 80)) end
         if row.basis then GameTooltip:AddDoubleLine("Valuation Basis", UI._sanitizeWowText(row.basis, 80)) end
         if row.qty ~= nil then GameTooltip:AddDoubleLine("Quantity", num(row.qty)) end
-        if row.unit ~= nil then GameTooltip:AddDoubleLine("Unit Value", money(row.unit)) end
-        GameTooltip:AddDoubleLine("Total Value", money(row.total or 0))
+        if row.unit ~= nil then
+            GameTooltip:AddDoubleLine(row.catKey == "listed" and "Est. Unit Value" or "Unit Value", money(row.unit))
+        end
+        GameTooltip:AddDoubleLine(row.catKey == "listed" and "Est. Total Value" or "Total Value", money(row.total or 0))
+        if row.catKey == "listed" then
+            if (row.buyoutQty or 0) > 0 then
+                GameTooltip:AddDoubleLine("Your Listed Ask", money(row.listedUnit or 0))
+                if row.listedTotal ~= nil and row.listedTotal ~= row.total then
+                    GameTooltip:AddDoubleLine("Total Listed Ask", money(row.listedTotal))
+                end
+            elseif row.listedUnit ~= nil then
+                GameTooltip:AddDoubleLine("Your Listed Ask", "Bid only")
+            end
+            if row.basis == "Market (Capped)" then
+                GameTooltip:AddLine("Spot AH price was capped to historical market value to ignore price spikes.", 0.96, 0.80, 0.33, true)
+            elseif row.basis == "Vendor (Self-Listed)" or row.basis == "Self-Listed" then
+                GameTooltip:AddLine("Only your own listing was seen with no market history; excluded to avoid self-inflated wealth.", 0.96, 0.80, 0.33, true)
+            elseif row.basis == "Vendor (No Mkt)" or row.basis == "Unpriced (No Mkt)" then
+                GameTooltip:AddLine("No AH market data yet; listed ask is not counted as wealth. Scan AH to price.", 0.96, 0.80, 0.33, true)
+            elseif (row.listedTotal or 0) > (row.total or 0) then
+                GameTooltip:AddLine("Valued at conservative market price instead of your higher ask.", 0.96, 0.80, 0.33, true)
+            end
+        end
         if row.bound then GameTooltip:AddLine("Soulbound item: strictly valued at vendor sell price.", 1, 0.80, 0.33) end
-        if row.itemID then GameTooltip:AddLine("Click to search on Auction House.", 0.72, 0.86, 1) end
+        if row.itemID then GameTooltip:AddLine("Click for Deep Analysis. Shift-click to search AH.", 0.72, 0.86, 1) end
         if liftTip then liftTip(GameTooltip) end
         GameTooltip:Show()
         return
@@ -1026,7 +1051,7 @@ local TOOLTIP_COLUMNS = {
     an_overview = "name",
     an_ledger = "itemName",
     an_items = "name",
-    an_wealth = "label",
+    an_wealth = { label = true, basis = true, unit = true, total = true },
     an_inventory_matrix = "name",
     an_recipes = "recipeName",
 }
@@ -1051,7 +1076,7 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
             app().ui.applyRowHighlight(row)
             row.cells = {}
             for i, col in ipairs(cols) do
-                local hasTooltip = col.key == tooltipColumn
+                local hasTooltip = (type(tooltipColumn) == "table" and tooltipColumn[col.key] == true) or (col.key == tooltipColumn)
                 if hasTooltip or (isHistory and i == 1) then
                     local cell = CreateFrame("Button", nil, row)
                     cell:SetPoint("LEFT", tableUI.colX[i], 0)
@@ -2169,7 +2194,9 @@ local function ensureView(tab)
         view.detail.history = createTable(view.detail, -238, "an_item_history", DETAIL_TX_COLS, 8, true, true)
     elseif tab == "an_portfolio" then
         view.kpis = kpis(view, { "Total Portfolio Wealth", "Liquid Gold", "Inventory Value", "Listed AH Value" }, 64)
+        view.kpis[1].tip = "Liquid Gold + Inventory Value + Est. Listed AH Value.\nListed auctions use conservative market value (not raw ask)."
         view.kpis[3].tip = "Combined value of Bags, Bank, Mail, and Equipped Gear (soulbound and equipped items are strictly valued at vendor sell price)."
+        view.kpis[4].tip = "Estimated market value of active AH listings (capped against price spikes so inflated listings do not skew wealth)."
         view.wealth = line(view, 1056, 175, "Personal Portfolio & Wealth", -74)
         view.breakdownPane = CreateFrame("Frame", nil, view)
         view.breakdownPane:SetPoint("TOPLEFT", 0, 0); view.breakdownPane:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -3589,6 +3616,12 @@ function UI.Refresh(tab, container, status)
         end
         view.kpis[3].tip = string.format("Bags: %s | Bank: %s | Mail: %s | Gear: %s\nSoulbound and equipped items are valued at vendor sell price.",
             money(data.latestBags or 0), money(data.latestBank or 0), money(data.latestMail or 0), money(data.latestGear or 0))
+        if (data.latestListedAsk or 0) > 0 then
+            view.kpis[4].tip = string.format("Est. Market Value: %s | Your Listed Ask: %s\nAuctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth.",
+                money(data.latestListed or 0), money(data.latestListedAsk or 0))
+        else
+            view.kpis[4].tip = "Auctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth."
+        end
         local pMode = db().anPortfolioView or "breakdown"
         local showSummaryTop = (pMode ~= "inventory")
         for _, card in ipairs(view.kpis or {}) do card:SetShown(showSummaryTop) end
@@ -3610,6 +3643,7 @@ function UI.Refresh(tab, container, status)
                     expanded = exp, itemCount = cat.itemCount or 0,
                     qty = cat.catKey ~= "gold" and (cat.unitCount or 0) or nil,
                     basis = basisSummary, total = cat.total or 0,
+                    rawAskTotal = cat.rawAskTotal,
                     sharePct = (data.latestTotal or 0) > 0 and ((cat.total or 0) / grand) or nil,
                     rowIndex = #flat + 1,
                 }

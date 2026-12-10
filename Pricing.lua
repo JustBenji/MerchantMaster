@@ -776,6 +776,8 @@ function ns.BeginEval(bank)
 		if bank then
 			if not bank.canonicalPrice then bank.canonicalPrice = {} end
 			if not bank.canonicalByEcon then bank.canonicalByEcon = {} end
+			if not bank.wealthAnchor then bank.wealthAnchor = {} end
+			if not bank.wealthAnchorByEcon then bank.wealthAnchorByEcon = {} end
 			if not bank.conservativeAnchor then bank.conservativeAnchor = {} end
 			if not bank.realmDailySold then bank.realmDailySold = {} end
 			if not bank.maxStack then bank.maxStack = {} end
@@ -784,6 +786,8 @@ function ns.BeginEval(bank)
 			epoch = ns.priceCacheEpoch,
 			canonicalPrice = (bank and bank.canonicalPrice) or {},
 			canonicalByEcon = (bank and bank.canonicalByEcon) or {},
+			wealthAnchor = (bank and bank.wealthAnchor) or {},
+			wealthAnchorByEcon = (bank and bank.wealthAnchorByEcon) or {},
 			mktPrice = (bank and bank.mktPrice) or {},
 			reagentCost = (bank and bank.reagentCost) or {},
 			numListed = (bank and bank.numListed) or {},
@@ -4561,6 +4565,89 @@ function ns.GetItemMarketValue7d(itemID, econOverride)
 	return nil, nil
 end
 
+do
+	local function computePriorDailyMedianAnchor(itemID, ek)
+		local db = ns.GetDB()
+		local dailyRoot = readable(db) and type(db) == "table" and readable(db.ahDaily) and type(db.ahDaily) == "table" and db.ahDaily or nil
+		local econDaily = dailyRoot and readable(dailyRoot[ek]) and type(dailyRoot[ek]) == "table" and dailyRoot[ek] or nil
+		local raw = econDaily and econDaily[itemID]
+		if raw == nil then return nil, nil end
+		local buckets = nil
+		if ns.MarketScan and type(ns.MarketScan.ReadDaily) == "function" then
+			local okR, read = pcall(ns.MarketScan.ReadDaily, raw)
+			if okR and type(read) == "table" then buckets = read end
+		elseif readable(raw) and type(raw) == "table" then
+			buckets = raw
+		end
+		if not buckets or #buckets == 0 then return nil, nil end
+		local nowTs = (type(time) == "function" and time()) or (type(os) == "table" and type(os.time) == "function" and os.time()) or 0
+		local curDay = (type(nowTs) == "number" and nowTs > 0) and math.floor(nowTs / 86400) or 0
+		if curDay <= 0 then return nil, nil end
+		local prices = {}
+		for i = 1, #buckets do
+			local b = buckets[i]
+			if type(b) == "table" and type(b.d) == "number" and b.d < curDay then
+				local p = finiteNumber(b.lastP)
+				if not p or p <= 0 then p = finiteNumber(b.price) end
+				if not p or p <= 0 then p = finiteNumber(b.obsP) end
+				if p and p > 0 then
+					prices[#prices + 1] = math.floor(p + 0.5)
+				end
+			end
+		end
+		if #prices == 0 then return nil, nil end
+		table.sort(prices)
+		local n = #prices
+		local mid = math.floor(n / 2)
+		local med = ((n % 2) == 1) and prices[mid + 1] or math.floor((prices[mid] + prices[mid + 1]) * 0.5 + 0.5)
+		return med, "Local AH History"
+	end
+
+	-- Per-economy historical market anchor for conservative Portfolio wealth valuation:
+	-- 7D/30D Snapshot/TSM via GetItemMarketValue7d -> strictly prior-day ahDaily median (never today's live post).
+	function ns.GetWealthMarketAnchor(itemID, econOverride)
+		if not validItemID(itemID) then return nil, nil end
+		local econ = resolveEconomyForPricing(econOverride)
+		local ek = econ and econ.effectiveKey or nil
+		if not ek or ek == "" then return nil, nil end
+		local ec = ns._evalCache
+		if not econOverride then
+			if ec and ec.wealthAnchor then
+				local hit = ec.wealthAnchor[itemID]
+				if hit then
+					return hit[1] ~= false and hit[1] or nil, hit[2] ~= false and hit[2] or nil
+				end
+			end
+		elseif ec and ec.wealthAnchorByEcon and ec.wealthAnchorByEcon[ek] then
+			local hit = ec.wealthAnchorByEcon[ek][itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil, hit[2] ~= false and hit[2] or nil
+			end
+		end
+
+		local val, src = ns.GetItemMarketValue7d(itemID, econOverride)
+		local numVal = finiteNumber(val)
+		if not numVal or numVal <= 0 then
+			numVal, src = computePriorDailyMedianAnchor(itemID, ek)
+		else
+			numVal = math.floor(numVal + 0.5)
+		end
+
+		if ec then
+			local packed = { (numVal and numVal > 0) and numVal or false, src ~= nil and src or false }
+			if not econOverride then
+				ec.wealthAnchor = ec.wealthAnchor or {}
+				ec.wealthAnchor[itemID] = packed
+			else
+				ec.wealthAnchorByEcon = ec.wealthAnchorByEcon or {}
+				ec.wealthAnchorByEcon[ek] = ec.wealthAnchorByEcon[ek] or {}
+				ec.wealthAnchorByEcon[ek][itemID] = packed
+			end
+		end
+		return (numVal and numVal > 0) and numVal or nil, src
+	end
+end
+
 function ns.GetItemMarketPrice(itemID)
 	if not validItemID(itemID) then return nil, nil, nil end
 	local ec = ns._evalCache
@@ -5472,7 +5559,7 @@ end
 
 local itemEvalFields = {"canonicalPrice", "mktPrice", "reagentCost", "lastKnownAH", "vendorSell",
 	"vendorBuy", "numListed", "dailySold", "itemNames", "itemIcons",
-	"conservativeAnchor", "realmDailySold", "maxStack"}
+	"conservativeAnchor", "wealthAnchor", "realmDailySold", "maxStack"}
 
 function ns.InvalidateEvalItem(bank, itemID)
 	if bank then
@@ -5482,6 +5569,11 @@ function ns.InvalidateEvalItem(bank, itemID)
 		end
 		if type(bank.canonicalByEcon) == "table" then
 			for _, byItem in pairs(bank.canonicalByEcon) do
+				if type(byItem) == "table" then byItem[itemID] = nil end
+			end
+		end
+		if type(bank.wealthAnchorByEcon) == "table" then
+			for _, byItem in pairs(bank.wealthAnchorByEcon) do
 				if type(byItem) == "table" then byItem[itemID] = nil end
 			end
 		end

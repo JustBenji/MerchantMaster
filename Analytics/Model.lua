@@ -624,14 +624,39 @@ local WEALTH_CAT_META={
     {key="gear",title="Equipped Gear"},
     {key="listed",title="Listed on AH"},
 }
-local function appendLiveListed(char,cats)
+local function resolveActiveEcon(h, fallback)
+    local fn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
+    if type(fn) == "function" then
+        local ok, ek = pcall(fn)
+        if ok and type(ek) == "string" and ek ~= "" then return ek end
+    end
+    local detected = h and h.DetectActiveEconomy and h.DetectActiveEconomy()
+    if type(detected) == "string" and detected ~= "" then return detected end
+    return fallback
+end
+local function appendLiveListed(char,cats,charEcon)
     cats.listed={}
-    for itemID,lots in pairs(Store.Lots(char)) do
+    local cap=ns and ns.Capture
+    local h=H()
+    local lotsByItem=Store.Lots(char)
+    if cap and type(cap.ValueListedLots)=="function" and h~=nil then
+        local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
+        local econ=Store.DeriveEcon(char,charEcon)
+        local active=resolveActiveEcon(h,econ)
+        if h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
+        local ok,_,_,rows=pcall(cap.ValueListedLots,h,hostDB,econ,active,lotsByItem)
+        if h.EndEval then h.EndEval() end
+        if ok and type(rows)=="table" then
+            cats.listed=rows
+            return
+        end
+    end
+    for itemID,lots in pairs(lotsByItem) do
         if type(lots)=="table" then
             local qtySum,valSum=0,0
             for _,lot in ipairs(lots) do if type(lot)=="table" then local q,u=tonumber(lot.qty) or 0,tonumber(lot.unit) or 0; qtySum=qtySum+q; valSum=valSum+q*u end end
             if qtySum>0 then
-                cats.listed[#cats.listed+1]={id=itemID,name=Model.ItemName(itemID),qty=qtySum,unit=floor(valSum/qtySum+0.5),total=valSum,basis="AH Listing"}
+                cats.listed[#cats.listed+1]={id=itemID,name=Model.ItemName(itemID),qty=qtySum,unit=floor(valSum/qtySum+0.5),total=valSum,basis="AH Listing",listedUnit=floor(valSum/qtySum+0.5),listedTotal=valSum,buyoutQty=qtySum}
             end
         end
     end
@@ -667,16 +692,6 @@ local function dedupeWealthList(list,catKey)
     end
     return out
 end
-local function resolveActiveEcon(h, fallback)
-    local fn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
-    if type(fn) == "function" then
-        local ok, ek = pcall(fn)
-        if ok and type(ek) == "string" and ek ~= "" then return ek end
-    end
-    local detected = h and h.DetectActiveEconomy and h.DetectActiveEconomy()
-    if type(detected) == "string" and detected ~= "" then return detected end
-    return fallback
-end
 local function buildCharWealthDetail(char,snap)
     local wTbl=tbl(db().wealth)
     local stored=wTbl[char]
@@ -686,26 +701,31 @@ local function buildCharWealthDetail(char,snap)
         local active=resolveActiveEcon(h,charEcon)
         local liveCats={bags={},bank={},mail={},gear={}}
         local canValue=(ns.Capture and ns.Capture.ValueWealthItem and h~=nil)
-        for _,catKey in ipairs({"bags","bank","mail","gear"}) do
-            local deduped=dedupeWealthList(stored.cats[catKey],catKey)
-            local dst=liveCats[catKey]
-            for _,it in ipairs(deduped) do
-                if type(it)=="table" then
-                    local copy={}; for k,v in pairs(it) do copy[k]=v end
-                    local id=tonumber(copy.id)
-                    if id and id>0 and canValue then
-                        local unit,basis=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,copy.bound,catKey)
-                        unit=floor((tonumber(unit) or 0)+0.5)
-                        copy.unit=unit
-                        copy.total=floor((copy.qty or 0)*unit+0.5)
-                        if basis and basis~="" then copy.basis=basis end
+        if h and h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
+        local okStored,errStored=pcall(function()
+            for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+                local deduped=dedupeWealthList(stored.cats[catKey],catKey)
+                local dst=liveCats[catKey]
+                for _,it in ipairs(deduped) do
+                    if type(it)=="table" then
+                        local copy={}; for k,v in pairs(it) do copy[k]=v end
+                        local id=tonumber(copy.id)
+                        if id and id>0 and canValue then
+                            local unit,basis=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,copy.bound,catKey)
+                            unit=floor((tonumber(unit) or 0)+0.5)
+                            copy.unit=unit
+                            copy.total=floor((copy.qty or 0)*unit+0.5)
+                            if basis and basis~="" then copy.basis=basis end
+                        end
+                        dst[#dst+1]=copy
                     end
-                    dst[#dst+1]=copy
                 end
+                tsort(dst,function(a,b) if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end; return tostring(a.name or "")<tostring(b.name or "") end)
             end
-            tsort(dst,function(a,b) if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end; return tostring(a.name or "")<tostring(b.name or "") end)
-        end
-        appendLiveListed(char,liveCats)
+            appendLiveListed(char,liveCats,charEcon)
+        end)
+        if h and h.EndEval then h.EndEval() end
+        if not okStored then error(errStored,0) end
         return {at=stored.at,econ=stored.econ or charEcon,cats=liveCats,revalued=canValue}
     end
     local charTbl=type(hostDB.chars)=="table" and hostDB.chars[char] or nil
@@ -778,7 +798,7 @@ local function buildCharWealthDetail(char,snap)
     for _,list in pairs(cats) do
         tsort(list,function(a,b) if a.total~=b.total then return a.total>b.total end; return tostring(a.name or "")<tostring(b.name or "") end)
     end
-    appendLiveListed(char,cats)
+    appendLiveListed(char,cats,charEcon)
     return {econ=charEcon,cats=cats,synthetic=true}
 end
 local function resolveCanonicalPortfolioChars(charSet,f)
@@ -985,21 +1005,26 @@ local function revalueStoredWealthTotal(char,snap)
     local active=resolveActiveEcon(h,charEcon)
     local canValue=(ns.Capture and ns.Capture.ValueWealthItem and h~=nil) and true or false
     local sum=0
-    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
-        local deduped=dedupeWealthList(stored.cats[catKey],catKey)
-        for _,it in ipairs(deduped) do
-            if type(it)=="table" then
-                local id=tonumber(it.id)
-                if id and id>0 and canValue then
-                    local unit=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,it.bound,catKey)
-                    unit=floor((tonumber(unit) or 0)+0.5)
-                    sum=sum+floor((tonumber(it.qty) or 0)*unit+0.5)
-                else
-                    sum=sum+(tonumber(it.total) or 0)
+    if h and h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
+    local okRev,errRev=pcall(function()
+        for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+            local deduped=dedupeWealthList(stored.cats[catKey],catKey)
+            for _,it in ipairs(deduped) do
+                if type(it)=="table" then
+                    local id=tonumber(it.id)
+                    if id and id>0 and canValue then
+                        local unit=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,it.bound,catKey)
+                        unit=floor((tonumber(unit) or 0)+0.5)
+                        sum=sum+floor((tonumber(it.qty) or 0)*unit+0.5)
+                    else
+                        sum=sum+(tonumber(it.total) or 0)
+                    end
                 end
             end
         end
-    end
+    end)
+    if h and h.EndEval then h.EndEval() end
+    if not okRev then error(errRev,0) end
     return sum,canValue
 end
 local function hasInventoryData(inv)
@@ -1094,7 +1119,7 @@ local function portfolio(f,from,to,seriesOnly)
         end
     end
     if seriesOnly and next(rawCharSet)==nil then
-        return {series={},latestTotal=0,latestGold=0,latestItems=0,latestListed=0,firstTotal=0}
+        return {series={},latestTotal=0,latestGold=0,latestItems=0,latestListed=0,latestListedAsk=0,firstTotal=0}
     end
     local chars,charSnaps,aliasToCanon=resolveCanonicalPortfolioChars(rawCharSet,f)
     local transitByChar=includeTransit and collectInternalTransit(f,aliasToCanon) or {}
@@ -1134,63 +1159,77 @@ local function portfolio(f,from,to,seriesOnly)
     end
     if #series==0 and baseline then baseline.day=from; baseline.label=from; series[1]=baseline end
     if seriesOnly then
-        local headGold,headItems,headListed,first=0,0,0,series[1] or {}
-        for _,char in ipairs(chars) do
-            local tr=transitByChar[char]
-            local transitGold=(tr and tonumber(tr.gold)) or 0
-            local rawMailGold=includeTransit and charRawMailGold(char) or 0
-            local unlootedMailGold=includeTransit and max(0,rawMailGold-transitGold) or 0
-            local hasTransit=transitGold>0 or unlootedMailGold>0 or (tr and next(tr.items or {})~=nil)
-            local hasWealth=hasStoredWealth(wealthTbl[char])
-            local hasInv=hasInventoryData(invTbl[char])
-            local hc=hostCharsTbl[char]
-            local hasHost=hasHostCharData(hc)
-            local s=last[char]
-                or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
-                or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
-                or (hasInv and {gold=(type(hc)=="table" and tonumber(hc.money)) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,invTbl[char] and (invTbl[char].economyKey or invTbl[char].econ))})
-                or (hasHost and {gold=tonumber(hc.money) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,hc.economy or hc.econ)})
-                or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
-            if s then
-                local lVal=s.listed or 0
-                if type(lotsTbl[char])=="table" then
-                    lVal=0
-                    for _,lots in pairs(Store.Lots(char)) do
-                        if type(lots)=="table" then
-                            for _,lot in ipairs(lots) do if type(lot)=="table" then lVal=lVal+floor((tonumber(lot.qty) or 0)*(tonumber(lot.unit) or 0)+0.5) end end
+        local headGold,headItems,headListed,headListedAsk,first=0,0,0,0,series[1] or {}
+        local h=H(); local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
+        if h and h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
+        local okSer,errSer=pcall(function()
+            for _,char in ipairs(chars) do
+                local tr=transitByChar[char]
+                local transitGold=(tr and tonumber(tr.gold)) or 0
+                local rawMailGold=includeTransit and charRawMailGold(char) or 0
+                local unlootedMailGold=includeTransit and max(0,rawMailGold-transitGold) or 0
+                local hasTransit=transitGold>0 or unlootedMailGold>0 or (tr and next(tr.items or {})~=nil)
+                local hasWealth=hasStoredWealth(wealthTbl[char])
+                local hasInv=hasInventoryData(invTbl[char])
+                local hc=hostCharsTbl[char]
+                local hasHost=hasHostCharData(hc)
+                local s=last[char]
+                    or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                    or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                    or (hasInv and {gold=(type(hc)=="table" and tonumber(hc.money)) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,invTbl[char] and (invTbl[char].economyKey or invTbl[char].econ))})
+                    or (hasHost and {gold=tonumber(hc.money) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,hc.economy or hc.econ)})
+                    or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                if s then
+                    local lVal,lAsk=s.listed or 0,0
+                    if type(lotsTbl[char])=="table" then
+                        local charEcon=Store.DeriveEcon(char,s.econ)
+                        local active=resolveActiveEcon(h,charEcon)
+                        if ns.Capture and type(ns.Capture.ValueListedLots)=="function" and h~=nil then
+                            lVal,lAsk=ns.Capture.ValueListedLots(h,hostDB,charEcon,active,Store.Lots(char),{skipRows=true})
+                        else
+                            lVal=0
+                            for _,lots in pairs(Store.Lots(char)) do
+                                if type(lots)=="table" then
+                                    for _,lot in ipairs(lots) do if type(lot)=="table" then lVal=lVal+floor((tonumber(lot.qty) or 0)*(tonumber(lot.unit) or 0)+0.5) end end
+                                end
+                            end
+                            lAsk=lVal
                         end
                     end
-                end
-                local tItemsVal=0
-                if tr and next(tr.items or {})~=nil then
-                    local _,tv=valueTransitItems(Store.DeriveEcon(char,s.econ),tr.items)
-                    tItemsVal=tv
-                end
-                local itemsVal=s.items or 0
-                if type(wealthTbl[char])=="table" and type(wealthTbl[char].cats)=="table" then
-                    local revalSum,revalLive=revalueStoredWealthTotal(char,s)
-                    if revalSum~=nil and (revalLive or last[char]==nil) then
-                        itemsVal=revalSum
+                    local tItemsVal=0
+                    if tr and next(tr.items or {})~=nil then
+                        local _,tv=valueTransitItems(Store.DeriveEcon(char,s.econ),tr.items)
+                        tItemsVal=tv
                     end
-                elseif last[char]==nil and (hasInv or hasHost) then
-                    local detail=buildCharWealthDetail(char,s)
-                    local cats=detail and detail.cats or {}
-                    local synthSum=0
-                    for _,catKey in ipairs({"bags","bank","mail","gear"}) do
-                        for _,it in ipairs(cats[catKey] or {}) do synthSum=synthSum+(tonumber(it.total) or 0) end
+                    local itemsVal=s.items or 0
+                    if type(wealthTbl[char])=="table" and type(wealthTbl[char].cats)=="table" then
+                        local revalSum,revalLive=revalueStoredWealthTotal(char,s)
+                        if revalSum~=nil and (revalLive or last[char]==nil) then
+                            itemsVal=revalSum
+                        end
+                    elseif last[char]==nil and (hasInv or hasHost) then
+                        local detail=buildCharWealthDetail(char,s)
+                        local cats=detail and detail.cats or {}
+                        local synthSum=0
+                        for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+                            for _,it in ipairs(cats[catKey] or {}) do synthSum=synthSum+(tonumber(it.total) or 0) end
+                        end
+                        itemsVal=synthSum
                     end
-                    itemsVal=synthSum
+                    headGold=headGold+(s.gold or 0)+transitGold+unlootedMailGold
+                    headItems=headItems+itemsVal+tItemsVal
+                    headListed=headListed+lVal
+                    headListedAsk=headListedAsk+(lAsk or 0)
                 end
-                headGold=headGold+(s.gold or 0)+transitGold+unlootedMailGold
-                headItems=headItems+itemsVal+tItemsVal
-                headListed=headListed+lVal
             end
-        end
+        end)
+        if h and h.EndEval then h.EndEval() end
+        if not okSer then error(errSer,0) end
         local headTotal=headGold+headItems+headListed
         if #series>0 and series[#series].day==todayKey then
             series[#series].gold=headGold; series[#series].items=headItems; series[#series].listed=headListed; series[#series].total=headTotal
         end
-        return {series=series,latestTotal=headTotal,latestGold=headGold,latestItems=headItems,latestListed=headListed,firstTotal=first.total or 0}
+        return {series=series,latestTotal=headTotal,latestGold=headGold,latestItems=headItems,latestListed=headListed,latestListedAsk=headListedAsk,firstTotal=first.total or 0}
     end
     local needle=strlower(f.search or "")
     local catMap,categories={},{}
@@ -1199,8 +1238,11 @@ local function portfolio(f,from,to,seriesOnly)
         catMap[meta.key]=cat; categories[#categories+1]=cat
     end
     local byChar={}
-    local latestBags,latestBank,latestMail,latestGear=0,0,0,0
+    local latestBags,latestBank,latestMail,latestGear,latestListedAsk=0,0,0,0,0
     local reconciledSynthetic=false
+    local hFull=H()
+    if hFull and hFull.BeginEval then hFull.BeginEval(hFull.app and hFull.app.getUIPriceBank and hFull.app.getUIPriceBank()) end
+    local okFull,errFull=pcall(function()
     for _,char in ipairs(chars) do
         local tr=transitByChar[char]
         local transitGold=(tr and tonumber(tr.gold)) or 0
@@ -1263,16 +1305,23 @@ local function portfolio(f,from,to,seriesOnly)
                 for _,it in ipairs(cats[catKey] or {}) do
                     local nm=it.name or (it.id and Model.ItemName(it.id)) or "-"
                     charItemSum[catKey]=charItemSum[catKey]+(it.total or 0)
+                    if catKey=="listed" then
+                        latestListedAsk=latestListedAsk+(tonumber(it.listedTotal) or 0)
+                    end
                     if needle=="" or contains(nm,needle) or contains(cShort,needle) or contains(it.basis,needle) or contains(cat.title,needle) then
                         cat.total=cat.total+(it.total or 0)
                         cat.itemCount=cat.itemCount+1
                         cat.unitCount=cat.unitCount+(it.qty or 0)
+                        if catKey=="listed" then
+                            cat.rawAskTotal=(cat.rawAskTotal or 0)+(tonumber(it.listedTotal) or 0)
+                        end
                         cat.items[#cat.items+1]={
                             char=char,charShort=cShort,owner=cShort,
                             itemID=it.id,icon=it.id and Model.ItemIcon(it.id) or nil,
                             name=nm,label=nm,basis=it.basis or "-",
                             qty=it.qty or 0,unit=it.unit or 0,total=it.total or 0,
                             bound=it.bound or nil,catKey=catKey,inTransit=it.inTransit or nil,
+                            listedUnit=it.listedUnit,listedTotal=it.listedTotal,buyoutQty=it.buyoutQty,
                         }
                     end
                 end
@@ -1317,6 +1366,9 @@ local function portfolio(f,from,to,seriesOnly)
             }
         end
     end
+    end)
+    if hFull and hFull.EndEval then hFull.EndEval() end
+    if not okFull then error(errFull,0) end
     for _,cat in ipairs(categories) do
         tsort(cat.items,function(a,b)
             if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end
@@ -1337,6 +1389,7 @@ local function portfolio(f,from,to,seriesOnly)
     return {
         series=series,byChar=byChar,categories=categories,
         latestTotal=headGold+headItems+headListed,latestGold=headGold,latestItems=headItems,latestListed=headListed,
+        latestListedAsk=latestListedAsk,
         latestBags=latestBags,latestBank=latestBank,latestMail=latestMail,latestGear=latestGear,
         firstTotal=first.total or 0,
     }
@@ -2111,6 +2164,7 @@ function Model.PortfolioSeries(filters)
         latestGold=p.latestGold or 0,
         latestItems=p.latestItems or 0,
         latestListed=p.latestListed or 0,
+        latestListedAsk=p.latestListedAsk or 0,
     }
 end
 
@@ -2724,6 +2778,11 @@ function Model.GetInventoryMatrix(filters)
     if not inv or not inv.GetAllItems then return {rows=rows,totals=totals} end
     local _,activeEconomy=Store.CurrentCharAndEcon()
     local charFilter=filters.char and filters.char~="all" and filters.char or nil
+    local hInv=H(); local mmdbInv=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
+    local matrixEcon=filters.econ or (charFilter and Store.DeriveEcon(charFilter)) or activeEconomy
+    local matrixActive=resolveActiveEcon(hInv,matrixEcon)
+    if hInv and hInv.BeginEval then hInv.BeginEval(hInv.app and hInv.app.getUIPriceBank and hInv.app.getUIPriceBank()) end
+    local okMat,errMat=pcall(function()
     for _,src in ipairs(inv.GetAllItems({econ=filters.econ,char=charFilter,search=filters.search,includeOffline=true})) do
         local selected=0; local filteredChars={}
         for _,c in ipairs(src.byChar or {}) do
@@ -2739,10 +2798,17 @@ function Model.GetInventoryMatrix(filters)
                 for _,c in ipairs(filteredChars) do for _,key in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do src[key]=src[key]+(tonumber(c[key]) or 0) end end
             end
         end
-        local id=src.itemID; local unit=0; local h=H(); local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil; local source=filters.valSource or (mmdb and mmdb.anInvPriceSource) or "market"
+        local id=src.itemID; local unit=0; local h=hInv; local mmdb=mmdbInv; local source=filters.valSource or (mmdb and mmdb.anInvPriceSource) or "market"
+        local ahQty=tonumber(src.ah) or 0
+        local ahUnit=nil
         if source=="vendor" then unit=h and h.GetVendorSellPrice and tonumber(h.GetVendorSellPrice(id)) or 0
         elseif source=="basis" then local basisEcon=filters.econ or (filters.char and filters.char~="all" and Store.DeriveEcon(filters.char)) or activeEconomy; local _,v=Store.Basis(basisEcon,id); unit=v or 0
         elseif source=="avgSell" then unit=tonumber(Model.GetPriceSource("AvgSell",id,filters)) or 0
+        elseif ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
+            unit=tonumber((ns.Capture.ValueWealthItem(h,mmdb,matrixEcon,matrixActive,id,false,"bags"))) or 0
+            if ahQty>0 then
+                ahUnit=tonumber((ns.Capture.ValueWealthItem(h,mmdb,matrixEcon,matrixActive,id,false,"listed"))) or 0
+            end
         else unit=Model.MarketOrVendorPrice(id) end
         local gear=tonumber(src.gear) or 0; local bound=gear
         if filters.wealthMode then
@@ -2754,10 +2820,13 @@ function Model.GetInventoryMatrix(filters)
             end
             bound=min(bound,(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+gear)
         end
-        local totalQty=(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+(tonumber(src.mail) or 0)+(tonumber(src.inTransit) or 0)+(tonumber(src.ah) or 0)+gear+(filters.includeGuild and (tonumber(src.guild) or 0) or 0)
-        local totalValue=unit*(totalQty-gear)
+        local totalQty=(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+(tonumber(src.mail) or 0)+(tonumber(src.inTransit) or 0)+ahQty+gear+(filters.includeGuild and (tonumber(src.guild) or 0) or 0)
+        local totalValue
         if filters.wealthMode and bound>0 and h and h.GetVendorSellPrice then
-            totalValue=unit*max(0,totalQty-bound)+(tonumber(h.GetVendorSellPrice(id)) or 0)*bound
+            local tradeNonAh=max(0,totalQty-bound-ahQty)
+            totalValue=unit*tradeNonAh+(ahUnit or unit)*ahQty+(tonumber(h.GetVendorSellPrice(id)) or 0)*bound
+        elseif ahUnit~=nil and ahQty>0 then
+            totalValue=unit*max(0,totalQty-ahQty)+ahUnit*ahQty
         else totalValue=unit*totalQty end
         local weightedUnit=totalQty>0 and totalValue/totalQty or unit
         local stale=false; for _,c in ipairs(src.byChar or {}) do if c.stale and ((c.bags or 0)+(c.bank or 0)+(c.mail or 0)+(c.inTransit or 0)+(c.ah or 0)+(c.gear or 0)>0) then stale=true end end
@@ -2765,6 +2834,9 @@ function Model.GetInventoryMatrix(filters)
             totalQty=totalQty,unitValue=weightedUnit,totalValue=totalValue,charsSummary=src.byChar,updatedAt=src.updatedAt,stale=stale or (nowSec()-(tonumber(src.updatedAt) or 0)>7*86400)}
         if row.totalQty>0 then rows[#rows+1]=row; totals.items=totals.items+1; totals.units=totals.units+row.totalQty; totals.value=totals.value+row.totalValue end
     end
+    end)
+    if hInv and hInv.EndEval then hInv.EndEval() end
+    if not okMat then error(errMat,0) end
     return {rows=rows,totals=totals}
 end
 function Model.GetPriceSource(sourceKey,itemID,filters)

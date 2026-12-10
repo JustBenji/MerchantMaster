@@ -474,16 +474,56 @@ function Store.Lots(char, itemID)
     local itemLots = lots[itemID]
     return type(itemLots) == "table" and itemLots or {}
 end
+function Store.GetEconListedSummary(econ, itemID)
+    local byChar = type(DB) == "table" and type(DB.lots) == "table" and DB.lots or nil
+    if not byChar or not econ or econ == "" or not itemID then return 0, nil end
+    local qtySum, minAsk = 0, nil
+    for c, items in pairs(byChar) do
+        if type(items) == "table" and Store.DeriveEcon(c) == econ then
+            local lots = items[itemID]
+            if type(lots) == "table" then
+                for _, lot in ipairs(lots) do
+                    if type(lot) == "table" then
+                        local q = tonumber(lot.qty) or 0
+                        if q > 0 and q == q and q ~= math.huge then
+                            qtySum = qtySum + q
+                            local u = tonumber(lot.unit) or 0
+                            if u > 0 and u == u and u ~= math.huge and (not minAsk or u < minAsk) then
+                                minAsk = u
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return qtySum, minAsk
+end
 function Store.UpdateTodayListedSnap(char)
-    if not writable() or not char then return end
+    if Store._replaying or not writable() or not char then return end
     local snaps = type(DB) == "table" and type(DB.snaps) == "table" and type(DB.snaps[char]) == "table" and DB.snaps[char] or nil
     local snap = snaps and type(snaps[Store.DayKey()]) == "table" and snaps[Store.DayKey()] or nil
     if not snap then return end
     local total = 0
-    for _, lots in pairs(Store.Lots(char)) do
-        if type(lots) == "table" then
-            for _, lot in ipairs(lots) do
-                if type(lot) == "table" then total = total + (tonumber(lot.qty) or 0) * (tonumber(lot.unit) or 0) end
+    local cap = ns and ns.Capture
+    local h = H()
+    if cap and type(cap.ValueListedLots) == "function" and h ~= nil then
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
+        local charEcon = Store.DeriveEcon(char, snap.econ)
+        local active = (h.ResolveEconKey and h.ResolveEconKey()) or (h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        if h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
+        local ok, val = pcall(function()
+            return cap.ValueListedLots(h, hostDB, charEcon, active, Store.Lots(char), { skipRows = true })
+        end)
+        if h.EndEval then h.EndEval() end
+        if not ok or type(val) ~= "number" then return end
+        total = val
+    else
+        for _, lots in pairs(Store.Lots(char)) do
+            if type(lots) == "table" then
+                for _, lot in ipairs(lots) do
+                    if type(lot) == "table" then total = total + (tonumber(lot.qty) or 0) * (tonumber(lot.unit) or 0) end
+                end
             end
         end
     end

@@ -3425,22 +3425,32 @@ end
 Capture._pendingItemIDs={}
 function Capture.WithCharEconomy(h,hostDB,charEcon,fn,evalBank)
     local prevEcon=hostDB and hostDB.economy
+    local curInfo=h and h.CurrentEconomyInfo and h.CurrentEconomyInfo()
+    local sameEffective=(type(curInfo)=="table" and curInfo.effectiveKey==charEcon)
     local switched=false
-    if hostDB and charEcon and charEcon~="" and prevEcon~=charEcon then
+    if hostDB and charEcon and charEcon~="" and not sameEffective and prevEcon~=charEcon then
         hostDB.economy=charEcon
         switched=true
     end
+    local prevCache=nil
+    local isolated=false
     local began=false
     if h and h.BeginEval then
+        if switched then
+            prevCache=h._evalCache
+            h._evalCache=nil
+            isolated=true
+        end
         local cache=h.BeginEval(evalBank or (not switched and h.app and h.app.getUIPriceBank and h.app.getUIPriceBank() or nil)); began=true
         if evalBank and safeTable(cache) then for k,v in pairs(cache) do if safeTable(v) then evalBank[k]=v end end end
     end
     local ok,err=pcall(fn)
     if began and h and h.EndEval then h.EndEval() end
+    if isolated and h then h._evalCache=prevCache end
     if switched then hostDB.economy=prevEcon end
     return ok,err
 end
-function Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,id,isBound,catKey)
+function Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,id,isBound,catKey,opts)
     if not id or id<=0 then return 0,"Unscanned" end
     if POUCH_CASH_AVG[id] then return POUCH_CASH_AVG[id],"Pouch Avg" end
     local rawVendor=h and h.GetVendorSellPrice and h.GetVendorSellPrice(id) or nil
@@ -3448,27 +3458,166 @@ function Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,id,isBound,catKey)
     local vendor=tonumber(rawVendor) or 0
     if catKey=="gear" then return vendor,"Vendor (Gear)" end
     if isBound or (h and h.IsItemSellable and h.IsItemSellable(id)==false) then return vendor,"Vendor (Bound)" end
-    local mkt,src
+    local mkt,src,liveListed,liveKind=nil,nil,nil,nil
     local uiEcon=h and h.CurrentEconomyInfo and h.CurrentEconomyInfo()
     local sameEcon=uiEcon and uiEcon.effectiveKey==charEcon or (activeEcon==charEcon and (not hostDB or not hostDB.economy or hostDB.economy=="auto" or hostDB.economy==charEcon))
     if sameEcon and h and h.GetItemMarketPrice then
-        mkt,src=h.GetItemMarketPrice(id)
+        mkt,src,liveListed=h.GetItemMarketPrice(id)
+        if h.GetCanonicalItemPrice then
+            local can=h.GetCanonicalItemPrice(id)
+            if type(can)=="table" then
+                liveKind=can.kind
+                if liveListed==nil then liveListed=can.listed end
+            end
+        end
     elseif h and h.GetCanonicalItemPrice then
         local can=h.GetCanonicalItemPrice(id,charEcon)
         mkt=can and can.price or nil
         src=can and can.source or nil
+        liveListed=can and can.listed or nil
+        liveKind=can and can.kind or nil
     elseif sameEcon==false and h and h.GetItemMarketPrice then
-        mkt,src=h.GetItemMarketPrice(id)
+        mkt,src,liveListed=h.GetItemMarketPrice(id)
     else
         local pool=hostDB and hostDB.ahPrices and hostDB.ahPrices[charEcon]
         local rec=pool and pool[id]
         mkt=type(rec)=="table" and (rec.price or rec.lastPrice) or tonumber(rec)
+        liveListed=type(rec)=="table" and tonumber(rec.qty) or nil
+        liveKind=mkt and "live" or nil
         src=mkt and "Saved AH" or nil
     end
     mkt=tonumber(mkt) or 0
-    if mkt>0 and mkt>=vendor then return mkt,src or "AH Market" end
-    if vendor>0 then return vendor,"Vendor" end
-    return 0,"No Price"
+    if mkt~=mkt or mkt==math.huge or mkt==-math.huge or mkt<0 then mkt=0 end
+    liveListed=tonumber(liveListed)
+
+    local anchor,anchorSrc=nil,nil
+    if h and type(h.GetWealthMarketAnchor)=="function" then
+        local okA,av,asrc=pcall(h.GetWealthMarketAnchor,id,charEcon)
+        if okA then
+            local na=tonumber(av)
+            if na and na==na and na~=math.huge and na>0 then
+                anchor=math.floor(na+0.5)
+                anchorSrc=asrc
+            end
+        end
+    end
+
+    local selfEcho=false
+    local isLiveSpot=(liveKind=="live" or src=="Live AH" or src=="Saved AH Scan" or src=="Saved AH" or src=="Live AH Scan")
+    if (not anchor or anchor<=0) and mkt>0 and isLiveSpot and liveListed and liveListed>0 then
+        local optQty=type(opts)=="table" and tonumber(opts.ownListedQty) or nil
+        local optMinAsk=type(opts)=="table" and tonumber(opts.ownMinAsk) or nil
+        local econQty,econMinAsk=nil,nil
+        if ns.Store and type(ns.Store.GetEconListedSummary)=="function" and charEcon and charEcon~="" then
+            econQty,econMinAsk=ns.Store.GetEconListedSummary(charEcon,id)
+        end
+        local ownQty=math.max(tonumber(econQty) or 0, optQty or 0)
+        local ownMinAsk=nil
+        if econMinAsk and econMinAsk>0 then ownMinAsk=econMinAsk end
+        if optMinAsk and optMinAsk>0 and (not ownMinAsk or optMinAsk<ownMinAsk) then ownMinAsk=optMinAsk end
+        if ownQty>0 and liveListed<=ownQty and (not ownMinAsk or ownMinAsk<=0 or mkt>=ownMinAsk) then
+            mkt=0
+            selfEcho=true
+        end
+    end
+
+    local isListed=(catKey=="listed")
+    local val,basis=0,nil
+    if isListed then
+        if mkt>0 and anchor and anchor>0 then
+            if mkt>anchor then
+                val=anchor; basis="Market (Capped)"
+            else
+                val=mkt; basis=src or "AH Market"
+            end
+        elseif mkt>0 then
+            val=mkt; basis=src or "AH Market"
+        elseif anchor and anchor>0 then
+            val=anchor; basis=anchorSrc or "Market Anchor"
+        elseif vendor>0 then
+            return vendor,selfEcho and "Vendor (Self-Listed)" or "Vendor (No Mkt)"
+        else
+            return 0,selfEcho and "Self-Listed" or "Unpriced (No Mkt)"
+        end
+    else
+        if mkt>0 and anchor and anchor>0 and mkt>anchor*2.5 then
+            val=anchor; basis="Market (Capped)"
+        elseif mkt>0 then
+            val=mkt; basis=src or "AH Market"
+        elseif liveKind~="absent" and anchor and anchor>0 then
+            val=anchor; basis=anchorSrc or "Market Anchor"
+        elseif vendor>0 then
+            return vendor,selfEcho and "Vendor (Self-Listed)" or "Vendor"
+        else
+            return 0,"No Price"
+        end
+    end
+
+    if val>0 and val>=vendor then return val,basis or "AH Market" end
+    if vendor>0 then return vendor,isListed and "Vendor (Floor)" or "Vendor" end
+    return 0,basis or "No Price"
+end
+function Capture.ValueListedLots(h,hostDB,charEcon,activeEcon,lotsByItem,opts)
+    local skipRows=type(opts)=="table" and opts.skipRows==true
+    local totalVal,totalAsk=0,0
+    local rows=skipRows and nil or {}
+    if type(lotsByItem)~="table" then
+        return 0,0,rows
+    end
+    for itemID,lots in pairs(lotsByItem) do
+        local numID=tonumber(itemID)
+        if numID and numID>0 and type(lots)=="table" then
+            local qtySum,askSum,buyoutQty,minAsk=0,0,0,nil
+            for _,lot in ipairs(lots) do
+                if type(lot)=="table" then
+                    local q=tonumber(lot.qty) or 0
+                    local u=tonumber(lot.unit) or 0
+                    if q>0 and q==q and q~=math.huge then
+                        qtySum=qtySum+q
+                        if u>0 and u==u and u~=math.huge then
+                            askSum=askSum+q*u
+                            buyoutQty=buyoutQty+q
+                            if not minAsk or u<minAsk then minAsk=u end
+                        end
+                    end
+                end
+            end
+            if qtySum>0 then
+                local unit,basis=Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,numID,false,"listed",{
+                    ownListedQty=qtySum,
+                    ownMinAsk=minAsk,
+                })
+                local nUnit=tonumber(unit)
+                if not nUnit or nUnit~=nUnit or nUnit==math.huge or nUnit==-math.huge or nUnit<0 then nUnit=0 end
+                nUnit=math.floor(nUnit+0.5)
+                local valSum=math.floor(qtySum*nUnit+0.5)
+                local askTotal=math.floor(askSum+0.5)
+                totalVal=totalVal+valSum
+                totalAsk=totalAsk+askTotal
+                if rows then
+                    local nm=(h and h.ItemName and h.ItemName(numID)) or ("Item #"..tostring(numID))
+                    rows[#rows+1]={
+                        id=numID,
+                        name=nm,
+                        qty=qtySum,
+                        unit=nUnit,
+                        total=valSum,
+                        basis=basis or "AH Market",
+                        listedUnit=(buyoutQty>0) and math.floor(askSum/buyoutQty+0.5) or 0,
+                        listedTotal=askTotal,
+                        buyoutQty=buyoutQty,
+                    }
+                end
+            end
+        end
+    end
+    if rows then
+        table.sort(rows,function(a,b)
+            if a.total~=b.total then return a.total>b.total end
+            return tostring(a.name or "")<tostring(b.name or "")
+        end)
+    end
+    return totalVal,totalAsk,rows
 end
 function Capture.CollectCharEntries(h,hostDB,charTbl)
     local entries={}
@@ -3536,12 +3685,13 @@ function Capture.QueueWealthSnapshot(opts)
     if Capture._snapshotRunning then Capture._snapshotAgain=true; return end
     local h=H(); if not (h and h.app and h.app.char) then return end
     local priceVersion=(h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h.GetEffectivePriceVersion and h.GetEffectivePriceVersion()) or h.priceCacheEpoch or 0
-    if wealthEvalEpoch~=priceVersion then wealthEvalBank={}; wealthEvalEpoch=priceVersion end
     Capture._snapshotRunning=true
     lastWealthSnapAt=nowSec()
     if h.app.scanGear then pcall(h.app.scanGear) end
     local char,charEcon=Store.CurrentCharAndEcon(); charEcon=Store.DeriveEcon(char,charEcon)
     local hostDB=_G.MerchantMasterDB or {}
+    local epochKey=tostring(priceVersion).."|"..tostring(charEcon).."|"..tostring(hostDB.priceSource).."|"..tostring(math.floor(nowSec()/86400))
+    if wealthEvalEpoch~=epochKey then wealthEvalBank={}; wealthEvalEpoch=epochKey end
     if not (type(h.app.charKey)=="string" and h.app.charKey~="") and char=="Normal-Horde-Forever-Player" then
         local root=db()
         local skipGhost=(not Capture._testReady and Capture.loggedIn~=true)
@@ -3564,7 +3714,7 @@ function Capture.QueueWealthSnapshot(opts)
         if #batch==25 then batches[#batches+1]=batch; batch={} end
     end
     if #batch>0 then batches[#batches+1]=batch end
-    local parts={char,charEcon,tostring(money()),Store.DayKey(),tostring(Store.accountingVersion or Store.version),tostring(priceVersion),tostring(hostDB.priceSource),tostring(hostDB.lastRefreshAt)}
+    local parts={char,charEcon,tostring(money()),Store.DayKey(),tostring(Store.accountingVersion or 0),tostring(Store.version or 0),tostring(priceVersion),tostring(hostDB.priceSource),tostring(hostDB.lastRefreshAt)}
     for _,e in ipairs(allEntries) do parts[#parts+1]=table.concat({tostring(e.cat),tostring(e.id),tostring(e.qty),tostring(e.bound)},":") end
     table.sort(parts)
     local inputSignature=table.concat(parts,"|")
@@ -3598,18 +3748,21 @@ function Capture.QueueWealthSnapshot(opts)
     end
     local function done()
         local listed=0
-        for itemID,lots in pairs(Store.Lots(char)) do
-            local qtySum,valSum=0,0
-            for _,lot in ipairs(lots) do
-                local q,u=lot.qty or 0,lot.unit or 0
-                qtySum=qtySum+q; valSum=valSum+q*u
-            end
-            if qtySum>0 then
-                listed=listed+valSum
-                local nm=(h.ItemName and h.ItemName(itemID)) or ("Item #"..tostring(itemID))
-                detailCats.listed[#detailCats.listed+1]={id=itemID,name=nm,qty=qtySum,unit=math.floor(valSum/qtySum+0.5),total=valSum,basis="AH Listing"}
-            end
+        local resolveFn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
+        local active
+        if type(resolveFn) == "function" then
+            local ok, ek = pcall(resolveFn)
+            if ok and type(ek) == "string" and ek ~= "" then active = ek end
         end
+        if not active then
+            active = (h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
+        end
+        local okL,errL=Capture.WithCharEconomy(h,hostDB,charEcon,function()
+            local totalVal,_,rows=Capture.ValueListedLots(h,hostDB,charEcon,active,Store.Lots(char))
+            listed=totalVal
+            detailCats.listed=rows
+        end,wealthEvalBank)
+        if not okL then failed=true; Capture._snapshotRunning=nil; error(errL) end
         for _,list in pairs(detailCats) do
             table.sort(list,function(a,b) if a.total~=b.total then return a.total>b.total end; return tostring(a.name or "")<tostring(b.name or "") end)
         end

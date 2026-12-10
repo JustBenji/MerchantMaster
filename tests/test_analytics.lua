@@ -1311,12 +1311,12 @@ test("R2 snapshot maps inventory names, listed lots and carries alts forward", f
     local ok, err = pcall(function()
         Capture.QueueWealthSnapshot(); advanceTime(2)
         local snap = MerchantMasterLedgerDB.snaps[char][Store.DayKey()]
-        check(snap.gold == mockMoney and snap.items == 500 and snap.listed == 400, "snapshot maps known names and skips unknown inventory")
+        check(snap.gold == mockMoney and snap.items == 500 and snap.listed == 200, "snapshot maps known names and values listed at market price")
         check(snap.econ == econ, "snapshot retains valuation economy")
         local yesterday = Store.DayKey(mockNow - 86400)
         Store.SaveSnapshot("Normal-Horde-Forever-AnalyticsB", yesterday, { gold = 1000, items = 100, listed = 0, econ = econ })
         local portfolio = compute("portfolio")
-        check(portfolio.latestTotal == mockMoney + 500 + 400 + 1100, "unchanged alt wealth carried forward")
+        check(portfolio.latestTotal == mockMoney + 500 + 200 + 1100, "unchanged alt wealth carried forward")
         check(#portfolio.byChar == 2, "wealth breakdown includes both characters")
     end)
     host.GetItemMarketPrice, host.GetVendorSellPrice = oldMarket, oldVendor
@@ -1782,7 +1782,9 @@ test("R5 expandable wealth breakdown categories, bound/gear valuation, offline a
         check(byKey.bank.total == 2 * 7500, "Bank category values 2x Journeyman Coin Pouch at Dec 8 Pouch Avg (15000c), got " .. tostring(byKey.bank.total))
         check(byKey.mail.total == (4 + 3) * 500, "Mail category combines charA (4) + offline alt charB (3) mail items (3500c), got " .. tostring(byKey.mail.total))
         check(byKey.gear.total == 420, "Equipped Gear strictly valued at vendor sell price (420c, never 80000c AH), got " .. tostring(byKey.gear.total))
-        check(byKey.listed.total == 5 * 600, "Listed on AH category values open lot at 3000c, got " .. tostring(byKey.listed.total))
+        check(byKey.listed.total == 5 * 500, "Listed on AH category values open lot at conservative market price (2500c vs 3000c ask), got " .. tostring(byKey.listed.total))
+        check(byKey.listed.items[1] and byKey.listed.items[1].listedUnit == 600 and byKey.listed.items[1].listedTotal == 3000,
+            "Listed on AH item preserves raw listedUnit/listedTotal alongside conservative valuation")
 
         -- Verify CharShort reads MerchantMasterDB.chars[charB].name
         check(Model.CharShort(charB) == "The (Normal/Horde)", "CharShort formats offline alt cleanly")
@@ -1880,6 +1882,12 @@ test("R6 mailbox pre-hook, shifted slot rapid loot, live listed sync, AH owned s
     local oldNumOwned = _G.C_AuctionHouse.GetNumOwnedAuctions
     local oldOwnedInfo = _G.C_AuctionHouse.GetOwnedAuctionInfo
 
+    local oldMarketFn = host.GetItemMarketPrice
+    host.GetItemMarketPrice = function(id)
+        if id == 7374 then return 8990, "Live AH" end
+        if id == 6371 then return 500, "Live AH" end
+        return oldMarketFn and oldMarketFn(id) or nil
+    end
     local ok, err = pcall(function()
         -- 1. Post 2x Dusky Leather Armor (7374) and 1x Fire Oil (6371), verify live Listed on AH = 3 items
         Store.AddBasis(econ, 7374, 2, 6544)
@@ -2008,6 +2016,7 @@ test("R6 mailbox pre-hook, shifted slot rapid loot, live listed sync, AH owned s
     _G.C_QuestLog.GetQuestsOnMap = oldGetQuestsOnMap
     _G.C_AuctionHouse.GetNumOwnedAuctions = oldNumOwned
     _G.C_AuctionHouse.GetOwnedAuctionInfo = oldOwnedInfo
+    host.GetItemMarketPrice = oldMarketFn
     check(ok, tostring(err))
 end)
 
@@ -4161,6 +4170,201 @@ test("Round 2 Owned Auctions Settlement, 52h TTL, Snapshot Guards, Multisell Pos
 	mockNow, mockGetTime = oldNow, oldGetTime
 	Capture.ResetOwnedAuctionsSession()
 	Store.Init()
+	Model.Invalidate()
+	check(ok, tostring(err))
+end)
+
+test("R8 anti-fake conservative AH wealth valuation, self-echo block, tooltip fields, seriesOnly/matrix parity & replay guard", function()
+	local char, econ = current()
+	local oldMarket, oldVendor, oldCan, oldAnchor, oldSellable = host.GetItemMarketPrice, host.GetVendorSellPrice, host.GetCanonicalItemPrice, host.GetWealthMarketAnchor, host.IsItemSellable
+	host.IsItemSellable = function() return true end
+	host.GetVendorSellPrice = function(id)
+		if id == 12808 then return 2000 end -- Essence of Undeath 20s vendor
+		if id == 19991 then return 500 end  -- Sole-seller synthetic item 5s vendor
+		if id == 14470 then return 50000 end -- Rare BoE 5g vendor
+		return 100
+	end
+	host.GetCanonicalItemPrice = function(id)
+		if id == 12808 then return { price = 5000000, source = "Live AH", listed = 10, kind = "live", isAbsent = false } end -- 500g fake wall as live spot!
+		if id == 19991 then return { price = 5000000, source = "Live AH", listed = 5, kind = "live", isAbsent = false } end  -- Sole seller self-echo!
+		if id == 14470 then return { price = nil, source = "Not listed (Live AH)", listed = 0, kind = "absent", isAbsent = true } end -- Rare BoE absent!
+		if id == 14471 then return { price = 5000000, source = "Live AH", listed = 8, kind = "live", isAbsent = false } end -- Bid-only item!
+		return { price = 7500, source = "Live AH", listed = 12, kind = "live", isAbsent = false }
+	end
+	host.GetItemMarketPrice = function(id)
+		local can = host.GetCanonicalItemPrice(id)
+		return can and can.price or nil, can and can.source or nil, can and can.listed or nil
+	end
+	host.GetWealthMarketAnchor = function(id)
+		if id == 12808 then return 10000, "7d Market Value" end     -- 1g anchor caps 500g fake wall!
+		if id == 19991 then return nil, nil end                     -- No anchor: self-echo guard must fire!
+		if id == 14470 then return 30000000, "7d Market Value" end  -- Rare BoE 3000g anchor!
+		if id == 14471 then return 5000000, "7d Market Value" end   -- 500g market anchor on bid-only item!
+		return 10000, "7d Market Value"
+	end
+
+	local ok, err = pcall(function()
+		-- 1. Fake 500g buyout wall when live spot is ALSO 500g (vs 1g 7D anchor): BOTH Listed and Bags cap to 1g ("Market (Capped)")
+		local uList, bList = Capture.ValueWealthItem(host, MerchantMasterDB, econ, econ, 12808, false, "listed")
+		local uBag, bBag = Capture.ValueWealthItem(host, MerchantMasterDB, econ, econ, 12808, false, "bags")
+		check(uList == 10000 and bList == "Market (Capped)", "Fake 500g wall capped to 1g anchor on Listed (got " .. tostring(uList) .. ", " .. tostring(bList) .. ")")
+		check(uBag == 10000 and bBag == "Market (Capped)", "Extreme >2.5x wall capped to 1g anchor in Bags (got " .. tostring(uBag) .. ", " .. tostring(bBag) .. ")")
+
+		-- 2. Genuine 1.9x price move (within 2.5x) still uses live spot on Bags (preserving price sync parity), while Listed stays strict <= 1x anchor
+		local oldCanFn = host.GetCanonicalItemPrice
+		host.GetCanonicalItemPrice = function(id)
+			if id == 12808 then return { price = 19000, source = "Live AH", listed = 10, kind = "live", isAbsent = false } end
+			return oldCanFn(id)
+		end
+		local uBag19 = Capture.ValueWealthItem(host, MerchantMasterDB, econ, econ, 12808, false, "bags")
+		local uList19 = Capture.ValueWealthItem(host, MerchantMasterDB, econ, econ, 12808, false, "listed")
+		check(uBag19 == 19000 and uList19 == 10000, "1.9x move preserves live spot 1.9g in Bags while keeping Listed strictly capped at 1g")
+		host.GetCanonicalItemPrice = oldCanFn
+
+		-- 3. Post fake 500g wall + sole-seller item + absent Rare BoE + bid-only auction (`unit = 100` bid) and verify Portfolio/seriesOnly/InventoryMatrix/UI
+		host.app.char.bags = {}
+		Store.PostLot(char, econ, 12808, 4, 5000000, 50, mockNow - 60, "Essence of Undeath", 70001)
+		Store.PostLot(char, econ, 19991, 5, 5000000, 10, mockNow - 60, "Sole Self Item", 70002)
+		Store.PostLot(char, econ, 14470, 1, 50000000, 100, mockNow - 60, "Rare Absent BoE", 70003)
+		Store.PostLot(char, econ, 14471, 1, 100, 20, mockNow - 60, "Bid Only Epic", 70004)
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		Model.Invalidate()
+
+		local pf = Model.Compute("portfolio", { char = char, econ = econ, period = "30d" })
+		local pfSer = Model.PortfolioSeries({ char = char, econ = econ, period = "30d" })
+		local expectedListed = 4 * 10000 + 5 * 500 + 1 * 30000000 + 1 * 5000000
+		local expectedAsk = 4 * 5000000 + 5 * 5000000 + 1 * 50000000 + 1 * 100
+		check(pf.latestListed == expectedListed,
+			string.format("Portfolio Listed values fake wall=1g, self-echo=5s vendor, rare absent BoE=3000g, bid-only=500g (got %s, exp %s)",
+				tostring(pf.latestListed), tostring(expectedListed)))
+		check(pfSer.latestListed == pf.latestListed and pfSer.latestTotal == pf.latestTotal and pfSer.latestListedAsk == pf.latestListedAsk,
+			"Model.PortfolioSeries and Portfolio view agree identically on conservative Listed wealth and raw latestListedAsk")
+		check(pf.latestListedAsk == expectedAsk,
+			string.format("Portfolio preserves raw latestListedAsk (%s == %s)", tostring(pf.latestListedAsk), tostring(expectedAsk)))
+
+		-- True bid-only lot (lot.unit == 0) must set buyoutQty == 0 and listedTotal == 0 while still applying conservative anchor
+		local bidOnlyVal, bidOnlyAsk, bidOnlyRows = Capture.ValueListedLots(host, MerchantMasterDB, econ, econ, {
+			[14471] = { { qty = 2, unit = 0 } },
+		})
+		check(bidOnlyVal == 2 * 5000000 and bidOnlyAsk == 0 and bidOnlyRows and bidOnlyRows[1]
+			and bidOnlyRows[1].buyoutQty == 0 and bidOnlyRows[1].listedTotal == 0 and bidOnlyRows[1].listedUnit == 0,
+			"True bid-only lot (unit=0) keeps buyoutQty=0/listedTotal=0 while preserving conservative market valuation")
+
+		-- Cross-alt sole-seller self-echo on the same economy (2 on char + 3 on alt == 5 listed on live AH)
+		local altEcho = "Normal-Horde-Forever-AltEcho"
+		MerchantMasterLedgerDB.lots = MerchantMasterLedgerDB.lots or {}
+		MerchantMasterLedgerDB.lots[char][19991] = { { qty = 2, unit = 5000000, deposit = 5, postedAt = mockNow - 60, name = "Sole Self Item", auctionID = 70011 } }
+		MerchantMasterLedgerDB.lots[altEcho] = {
+			[19991] = { { qty = 3, unit = 6000000, deposit = 5, postedAt = mockNow - 60, name = "Sole Self Item", auctionID = 70012 } },
+		}
+		local echoAVal, _, echoARows = Capture.ValueListedLots(host, MerchantMasterDB, econ, econ, MerchantMasterLedgerDB.lots[char])
+		local echoBVal, _, echoBRows = Capture.ValueListedLots(host, MerchantMasterDB, econ, econ, MerchantMasterLedgerDB.lots[altEcho])
+		local rowEchoA, rowEchoB
+		for _, r in ipairs(echoARows or {}) do if r.id == 19991 then rowEchoA = r end end
+		for _, r in ipairs(echoBRows or {}) do if r.id == 19991 then rowEchoB = r end end
+		check(rowEchoA and rowEchoA.unit == 500 and rowEchoA.basis == "Vendor (Self-Listed)"
+			and rowEchoB and rowEchoB.unit == 500 and rowEchoB.basis == "Vendor (Self-Listed)",
+			"Cross-alt sole-seller self-echo on same economy blocks fake spot on BOTH alts (2 + 3 == 5 live)")
+		MerchantMasterLedgerDB.lots[altEcho] = nil
+		MerchantMasterLedgerDB.lots[char][19991] = { { qty = 5, unit = 5000000, deposit = 10, postedAt = mockNow - 60, name = "Sole Self Item", auctionID = 70002 } }
+
+		-- Verify UI breakdown category/item fields, tooltips & Inventory Matrix parity
+		local listedCat
+		for _, cat in ipairs(pf.categories or {}) do
+			if cat.catKey == "listed" then listedCat = cat end
+		end
+		check(listedCat ~= nil and listedCat.rawAskTotal == expectedAsk, "Listed category carries rawAskTotal for tooltip display")
+		local byID = {}
+		for _, it in ipairs(listedCat.items or {}) do byID[it.itemID] = it end
+		check(byID[12808] and byID[12808].basis == "Market (Capped)" and byID[12808].listedUnit == 5000000,
+			"Listed row 12808 exposes Market (Capped) basis and raw listedUnit=500g")
+		check(byID[19991] and byID[19991].basis == "Vendor (Self-Listed)" and byID[19991].unit == 500,
+			"Sole-seller live spot self-echo falls back to 5s vendor with 'Vendor (Self-Listed)'")
+		check(byID[14470] and byID[14470].unit == 30000000,
+			"Rare BoE with isAbsent=true preserves 3000g historical anchor instead of dropping to 5g vendor")
+
+		-- Inventory Matrix View 3 uses conservative capping too (1x Listed + 1.9x Bags on mixed qty)
+		host.app.panel:Show()
+		MerchantMasterAPI.SetTab("an_portfolio")
+		local view = UI.views.an_portfolio
+		check(view.kpis[1].tip ~= nil and view.kpis[4].tip ~= nil and view.kpis[4].tip:find("Your Listed Ask", 1, true) ~= nil,
+			"Portfolio KPI #1 and KPI #4 expose plain-English tooltips including Your Listed Ask")
+		local matrix = Model.GetInventoryMatrix({ econ = econ, valSource = "market" })
+		local mat12808
+		for _, r in ipairs(matrix.rows or {}) do
+			if r.itemID == 12808 then mat12808 = r end
+		end
+		check(mat12808 ~= nil and mat12808.unitValue == 10000,
+			"Portfolio Item Inventory Matrix caps 500g fake spike to 1g anchor (got " .. tostring(mat12808 and mat12808.unitValue) .. ")")
+
+		-- Mixed Bags + AH in Inventory Matrix during 1.9x move: AH capped at 1x anchor (10000), Bags priced at 1.9x spot (19000)
+		MerchantMasterLedgerDB.inventory = MerchantMasterLedgerDB.inventory or {}
+		local prevInvChar = MerchantMasterLedgerDB.inventory[char]
+		MerchantMasterLedgerDB.inventory[char] = { updatedAt = mockNow, econ = econ, bags = { [12808] = 2 }, bank = {}, mail = {}, gear = {} }
+		local oldCanMix = host.GetCanonicalItemPrice
+		host.GetCanonicalItemPrice = function(id)
+			if id == 12808 then return { price = 19000, source = "Live AH", listed = 10, kind = "live", isAbsent = false } end
+			return oldCanMix(id)
+		end
+		Model.Invalidate()
+		local matMix = Model.GetInventoryMatrix({ char = char, econ = econ, valSource = "market" })
+		local mixRow
+		for _, r in ipairs(matMix.rows or {}) do if r.itemID == 12808 then mixRow = r end end
+		check(mixRow ~= nil and mixRow.ah == 4 and mixRow.bags == 2 and mixRow.totalValue == (2 * 19000 + 4 * 10000),
+			string.format("Inventory Matrix prices AH at 1x anchor (10000) and Bags at 1.9x spot (19000) without 2.5x AH inflation (got ah=%s bags=%s total=%s)",
+				tostring(mixRow and mixRow.ah), tostring(mixRow and mixRow.bags), tostring(mixRow and mixRow.totalValue)))
+		host.GetCanonicalItemPrice = oldCanMix
+		MerchantMasterLedgerDB.inventory[char] = prevInvChar
+		Model.Invalidate()
+
+		-- Store._replaying skips UpdateTodayListedSnap pricing work
+		Store._replaying = true
+		local snapBeforeReplay = MerchantMasterLedgerDB.snaps[char][Store.DayKey()].listed
+		MerchantMasterLedgerDB.snaps[char][Store.DayKey()].listed = 123456
+		Store.UpdateTodayListedSnap(char)
+		check(MerchantMasterLedgerDB.snaps[char][Store.DayKey()].listed == 123456,
+			"Store.UpdateTodayListedSnap short-circuits when Store._replaying == true")
+		Store._replaying = nil
+		Store.UpdateTodayListedSnap(char)
+		check(MerchantMasterLedgerDB.snaps[char][Store.DayKey()].listed == expectedListed and snapBeforeReplay == expectedListed,
+			"Store.UpdateTodayListedSnap recomputes conservative value cleanly when not replaying")
+
+		-- Multi-economy WithCharEconomy inside outer BeginEval(uiPriceBank) must NOT poison uiPriceBank across economies
+		host.GetItemMarketPrice, host.GetVendorSellPrice, host.GetCanonicalItemPrice, host.GetWealthMarketAnchor, host.IsItemSellable =
+			oldMarket, oldVendor, oldCan, oldAnchor, oldSellable
+		local otherEcon = (econ == "Normal-Horde") and "Normal-Alliance" or "Normal-Horde"
+		local isoItem = 19992
+		local oldAhA = MerchantMasterDB.ahPrices and MerchantMasterDB.ahPrices[econ] and MerchantMasterDB.ahPrices[econ][isoItem]
+		local oldAhB = MerchantMasterDB.ahPrices and MerchantMasterDB.ahPrices[otherEcon] and MerchantMasterDB.ahPrices[otherEcon][isoItem]
+		local oldBankFn = host.app.getUIPriceBank
+		MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
+		MerchantMasterDB.ahPrices[econ] = MerchantMasterDB.ahPrices[econ] or { _scannedAt = mockNow }
+		MerchantMasterDB.ahPrices[otherEcon] = MerchantMasterDB.ahPrices[otherEcon] or { _scannedAt = mockNow }
+		MerchantMasterDB.ahPrices[econ][isoItem] = { price = 11100, qty = 5, at = mockNow }
+		MerchantMasterDB.ahPrices[otherEcon][isoItem] = { price = 88800, qty = 5, at = mockNow }
+		if host.InvalidatePriceCache then host.InvalidatePriceCache() end
+		local uiBank = {}
+		host.app.getUIPriceBank = function() return uiBank end
+		host.BeginEval(uiBank)
+		local vActive = Capture.ValueWealthItem(host, MerchantMasterDB, econ, econ, isoItem, false, "listed")
+		local vOther = nil
+		local okIso, errIso = Capture.WithCharEconomy(host, MerchantMasterDB, otherEcon, function()
+			vOther = Capture.ValueWealthItem(host, MerchantMasterDB, otherEcon, econ, isoItem, false, "listed")
+		end)
+		local vActiveAfter = Capture.ValueWealthItem(host, MerchantMasterDB, econ, econ, isoItem, false, "listed")
+		host.EndEval()
+		check(okIso and vActive == 11100 and vOther == 88800 and vActiveAfter == 11100,
+			string.format("WithCharEconomy isolates alt economy inside outer BeginEval(uiPriceBank) (active=%s other=%s after=%s)",
+				tostring(vActive), tostring(vOther), tostring(vActiveAfter)))
+		host.app.getUIPriceBank = oldBankFn
+		MerchantMasterDB.ahPrices[econ][isoItem] = oldAhA
+		MerchantMasterDB.ahPrices[otherEcon][isoItem] = oldAhB
+		if host.InvalidatePriceCache then host.InvalidatePriceCache() end
+	end)
+
+	host.GetItemMarketPrice, host.GetVendorSellPrice, host.GetCanonicalItemPrice, host.GetWealthMarketAnchor, host.IsItemSellable =
+		oldMarket, oldVendor, oldCan, oldAnchor, oldSellable
+	if host.app and host.app.panel then host.app.panel:Hide() end
 	Model.Invalidate()
 	check(ok, tostring(err))
 end)

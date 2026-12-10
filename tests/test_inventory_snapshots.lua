@@ -1330,7 +1330,7 @@ do
 		"5d: Model.Compute('portfolio') counts DB.inventory-only and inTransitMail-only alts")
 	eq(portSeriesOnly.latestItems, portSynthetic.latestItems,
 		"5d: Model.Compute('portfolio', seriesOnly) matches full latestItems")
-	eq(portSynthetic.latestListed, 7 * 250, "5d: Model.Compute('portfolio') counts DB.lots-only alt")
+	eq(portSynthetic.latestListed, 7 * 200, "5d: Model.Compute('portfolio') counts DB.lots-only alt at market price")
 	check(portSynthetic.latestGold >= 1000 + 2500, "5d: Model.Compute('portfolio') counts TransitOnlyAlt gold")
 
 	local matrix = Model.GetInventoryMatrix({ econ = econ, faction = "Horde" })
@@ -1673,6 +1673,75 @@ do
 	for _, fp in ipairs(zeroGlobalTargets) do
 		eq(countSetGlobals(fp), 0, "6c: SETGLOBALS == 0 in " .. fp)
 	end
+end
+
+-- 5e) End-to-end Pricing.GetWealthMarketAnchor (snapshot, prior-day ahDaily median, TSM, cross-econ isolation, Eval invalidation)
+do
+	resetAllState({ playerName = "WealthAnchorTester", money = 1000 })
+	local econA = "Normal-Horde"
+	local econB = "PvP-Alliance"
+	local dayNow = math.floor(time() / 86400)
+	local itemSnap = 95101
+	local itemDailyOnly = 95102
+	ns.ITEM_NAMES_BY_ID[itemSnap] = "Anchor Snap Item"
+	ns.ITEM_NAMES_BY_ID[itemDailyOnly] = "Anchor Daily Item"
+
+	hostEnv.loadSyntheticSnapshots({
+		econ = econA,
+		items = {
+			[itemSnap] = { minBuyout = 5000000, marketValue = 12000, historical = 10000, qty = 3, numA = 2 },
+		},
+	})
+	hostEnv.loadSyntheticSnapshots({
+		econ = econB,
+		items = {
+			[itemSnap] = { minBuyout = 45000, marketValue = 45000, historical = 40000, qty = 5, numA = 3 },
+		},
+	})
+
+	-- Prior-day ahDaily observations for itemDailyOnly (with today's spiked observation intentionally excluded!)
+	MerchantMasterDB.ahDaily = MerchantMasterDB.ahDaily or {}
+	MerchantMasterDB.ahDaily[econA] = MerchantMasterDB.ahDaily[econA] or {}
+	MerchantMasterDB.ahDaily[econA][itemDailyOnly] = {
+		{ d = dayNow - 3, lastP = 9000 },
+		{ d = dayNow - 2, lastP = 11000 },
+		{ d = dayNow - 1, lastP = 10000 },
+		{ d = dayNow,     lastP = 5000000 }, -- today's fake wall must NOT pollute prior-day anchor!
+	}
+	MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
+	MerchantMasterDB.ahPrices[econA] = {
+		_scannedAt = time(),
+		[itemSnap] = { price = 5000000, qty = 4, at = time() },
+		[itemDailyOnly] = { price = 5000000, qty = 4, at = time() },
+	}
+	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+
+	ns.BeginEval()
+	local ancA, ancSrcA = ns.GetWealthMarketAnchor(itemSnap, econA)
+	local ancB, ancSrcB = ns.GetWealthMarketAnchor(itemSnap, econB)
+	local ancDaily, ancDailySrc = ns.GetWealthMarketAnchor(itemDailyOnly, econA)
+	eq(ancA, 12000, "5e: GetWealthMarketAnchor returns 7d marketValue 12000 for econA")
+	eq(ancB, 45000, "5e: GetWealthMarketAnchor isolates econB cache (45000 != 12000)")
+	eq(ancDaily, 10000, "5e: prior-day ahDaily median ignores today's 500g spike (median {9000,10000,11000} == 10000)")
+	check(ancSrcA ~= nil and ancSrcB ~= nil and ancDailySrc == "Local AH History",
+		"5e: anchor sources populated cleanly")
+
+	-- Verify InvalidateEvalItem clears both wealthAnchor and wealthAnchorByEcon
+	MerchantMasterDB.ahDaily[econA][itemDailyOnly] = {
+		{ d = dayNow - 1, lastP = 22000 },
+	}
+	ns.InvalidateItemPrices({ [itemDailyOnly] = true })
+	local ancDailyAfter = ns.GetWealthMarketAnchor(itemDailyOnly, econA)
+	ns.EndEval()
+	eq(ancDailyAfter, 22000, "5e: InvalidateItemPrices clears wealthAnchorByEcon so updated anchor is read")
+
+	-- Verify end-to-end Portfolio caps 500g posted wall against 1g prior-day ahDaily median without snapshots on itemDailyOnly
+	Store.PostLot(app.charKey, econA, itemDailyOnly, 3, 5000000, 10, Store.Now() - 60, "Anchor Daily Item", 99123)
+	Capture.QueueWealthSnapshot({ sync = true, force = true })
+	Model.Invalidate()
+	local portAnchor = Model.Compute("portfolio", { char = app.charKey, econ = econA, period = "30d" })
+	eq(portAnchor.latestListed, 3 * 22000, "5e: end-to-end Portfolio caps 500g fake listing to 2.2g updated prior-day ahDaily anchor (66000c)")
+	eq(portAnchor.latestListedAsk, 3 * 5000000, "5e: end-to-end Portfolio preserves raw latestListedAsk (1500g)")
 end
 
 print(string.format("Inventory snapshots suite: %d assertions, 0 failures", assertions))
