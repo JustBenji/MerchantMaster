@@ -4565,6 +4565,58 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	end
 end
 
+local function installSellLifecycleHooks()
+	if not (tabFrame and tabFrame.HookScript) or tabFrame._mmHooksInstalled then return end
+	tabFrame._mmHooksInstalled = true
+	tabFrame:HookScript("OnShow", function()
+		bagCacheDirty = true
+		local of = getOrderFlow()
+		if of then
+			triggerOpenSellAutoScan(of)
+		end
+		AHSellTab.Render()
+		AHSellTab.SyncSpaceBinding()
+	end)
+	tabFrame:HookScript("OnHide", function()
+		lastAutoScanItemKey = nil
+		lastAutoScanAt = 0
+		hideBelowVendorPopup()
+		AHSellTab.SyncSpaceBinding(true)
+	end)
+end
+
+function AHSellTab.AttachEmbedded(containerFrame)
+	if not initialized then buildUI() end
+	if not (tabFrame and containerFrame) then return tabFrame end
+	installSellLifecycleHooks()
+	local prevParent = tabFrame.GetParent and tabFrame:GetParent() or nil
+	if prevParent ~= containerFrame then
+		if tabFrame.SetParent then tabFrame:SetParent(containerFrame) end
+		lastTopBarLayoutW = -1
+	end
+	if tabFrame.SetFrameLevel and containerFrame.GetFrameLevel then
+		tabFrame:SetFrameLevel((containerFrame:GetFrameLevel() or 1) + 2)
+	end
+	tabFrame:ClearAllPoints()
+	tabFrame:SetAllPoints(containerFrame)
+	return tabFrame
+end
+
+function AHSellTab.ActivateEmbedded()
+	if not initialized then buildUI() end
+	bagCacheDirty = true
+	local of = getOrderFlow()
+	if of then
+		triggerOpenSellAutoScan(of)
+	end
+	if tabFrame and tabFrame._syncBagEvent then
+		tabFrame._syncBagEvent(true)
+	end
+	AHSellTab.Render()
+	AHSellTab.SyncSpaceBinding()
+	return true
+end
+
 function AHSellTab.EnsureAttached()
 	if not initialized then buildUI() end
 	local ahf = _G.AuctionHouseFrame
@@ -4576,7 +4628,8 @@ function AHSellTab.EnsureAttached()
 		end
 		local lib = ensureLibAHTab()
 		if lib then
-			if (attachedHost ~= ahf or attachedLib ~= lib or not lib:DoesIDExist(SELL_TAB_ID)) then
+			local prevParent = tabFrame and tabFrame.GetParent and tabFrame:GetParent() or nil
+			if (attachedHost ~= ahf or attachedLib ~= lib or not lib:DoesIDExist(SELL_TAB_ID) or prevParent ~= ahf) then
 				attachedHost = ahf
 				attachedLib = lib
 				if ahIsFrame then
@@ -4588,30 +4641,15 @@ function AHSellTab.EnsureAttached()
 				tabFrame:ClearAllPoints()
 				tabFrame:SetPoint("TOPLEFT", ahf, "TOPLEFT", 6, -24)
 				tabFrame:SetPoint("BOTTOMRIGHT", ahf, "BOTTOMRIGHT", -6, 28)
+				lastTopBarLayoutW = -1
 				if not lib:DoesIDExist(SELL_TAB_ID) then
 					lib:CreateTab(SELL_TAB_ID, tabFrame, SELL_TAB_LABEL, SELL_TAB_HEADER)
 				end
 				tabBtn = (lib.GetButton and lib:GetButton(SELL_TAB_ID)) or _G["LibAHFrame-1.0-" .. SELL_TAB_ID]
 				AHSellTab.tabButton = tabBtn
-				if tabFrame.HookScript and not tabFrame._mmHooksInstalled then
-					tabFrame._mmHooksInstalled = true
-					tabFrame:HookScript("OnShow", function()
-						bagCacheDirty = true
-						local of = getOrderFlow()
-						if of then
-							triggerOpenSellAutoScan(of)
-						end
-						AHSellTab.Render()
-						AHSellTab.SyncSpaceBinding()
-					end)
-					tabFrame:HookScript("OnHide", function()
-						lastAutoScanItemKey = nil
-						lastAutoScanAt = 0
-						hideBelowVendorPopup()
-						AHSellTab.SyncSpaceBinding(true)
-					end)
-				end
+				installSellLifecycleHooks()
 			end
+			if tabBtn and tabBtn.Show then tabBtn:Show() end
 			if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 			return true
 		end
@@ -4623,6 +4661,10 @@ function AHSellTab.EnsureAttached()
 			tabFrame:SetFrameLevel((ahf:GetFrameLevel() or 1) + 5)
 		end
 	end
+	tabFrame:ClearAllPoints()
+	tabFrame:SetPoint("TOPLEFT", ahIsFrame and ahf or UIParent, "TOPLEFT", 6, -24)
+	tabFrame:SetPoint("BOTTOMRIGHT", ahIsFrame and ahf or UIParent, "BOTTOMRIGHT", -6, 28)
+	lastTopBarLayoutW = -1
 	if not tabBtn then
 		local parentForBtn = ahIsFrame and ahf or UIParent
 		tabBtn = CreateFrame("Button", "LibAHFrame-1.0-" .. SELL_TAB_ID, parentForBtn)
@@ -4633,11 +4675,18 @@ function AHSellTab.EnsureAttached()
 		end)
 		AHSellTab.tabButton = tabBtn
 	end
+	if tabBtn and tabBtn.Show then tabBtn:Show() end
 	if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 	return true
 end
 
 function AHSellTab.SelectTab()
+	local mode = (ns.AHChrome and ns.AHChrome.GetAHTabsMode and ns.AHChrome.GetAHTabsMode()) or "full"
+	if mode == "short" and ns.AHChrome and ns.AHChrome.OpenHubSubView then
+		return ns.AHChrome.OpenHubSubView("sell")
+	elseif mode == "none" then
+		return false
+	end
 	AHSellTab.EnsureAttached()
 	bagCacheDirty = true
 	local ahf = _G.AuctionHouseFrame

@@ -2233,6 +2233,65 @@ ns.AHBuyTab = AHBuyTab
 		return false
 	end
 
+	local function installBuyLifecycleHooks(tabFrame)
+		if not (tabFrame and tabFrame.HookScript) or tabFrame._mmBuyHooksInstalled then return end
+		tabFrame._mmBuyHooksInstalled = true
+		tabFrame:HookScript("OnShow", function()
+			U.didOnShowActivate = true
+			local eng = engine()
+			if eng and eng.Activate then
+				eng.Activate(true)
+			else
+				AHBuyTab.Render()
+				AHBuyTab.SyncSpaceBinding()
+			end
+		end)
+		tabFrame:HookScript("OnHide", function()
+			clearInputFocus()
+			local eng = engine()
+			if eng and eng.Deactivate then eng.Deactivate() end
+			AHBuyTab.SyncSpaceBinding(true)
+		end)
+	end
+
+	function AHBuyTab.AttachEmbedded(containerFrame)
+		if not U.initialized then buildUI() end
+		local tabFrame = U.tabFrame
+		if not (tabFrame and containerFrame) then return tabFrame end
+		installBuyLifecycleHooks(tabFrame)
+		local prevParent = tabFrame.GetParent and tabFrame:GetParent() or nil
+		if prevParent ~= containerFrame then
+			if tabFrame.SetParent then tabFrame:SetParent(containerFrame) end
+			U.lastTopBarW = -1
+			U.lastListingLayoutKey = nil
+		end
+		if tabFrame.SetFrameLevel and containerFrame.GetFrameLevel then
+			tabFrame:SetFrameLevel((containerFrame:GetFrameLevel() or 1) + 2)
+		end
+		tabFrame:ClearAllPoints()
+		tabFrame:SetAllPoints(containerFrame)
+		return tabFrame
+	end
+
+	function AHBuyTab.ActivateEmbedded()
+		if not U.initialized then buildUI() end
+		if not U.didOnShowActivate then
+			local eng = engine()
+			if eng and eng.Activate then
+				eng.Activate(true)
+				if not AHBuyTab.IsShown() then
+					AHBuyTab.Render()
+					AHBuyTab.SyncSpaceBinding()
+				end
+			else
+				AHBuyTab.Render()
+				AHBuyTab.SyncSpaceBinding()
+			end
+		end
+		U.didOnShowActivate = false
+		return true
+	end
+
 	function AHBuyTab.EnsureAttached()
 		if not U.initialized then buildUI() end
 		local ahf = _G.AuctionHouseFrame
@@ -2243,7 +2302,8 @@ ns.AHBuyTab = AHBuyTab
 			local ch = chrome()
 			local lib = ch and type(ch.EnsureLibAHTab) == "function" and ch.EnsureLibAHTab() or nil
 			if lib then
-				if U.attachedHost ~= ahf or U.attachedLib ~= lib or not lib:DoesIDExist(BUY_TAB_ID) then
+				local prevParent = tabFrame and tabFrame.GetParent and tabFrame:GetParent() or nil
+				if U.attachedHost ~= ahf or U.attachedLib ~= lib or not lib:DoesIDExist(BUY_TAB_ID) or prevParent ~= ahf then
 					U.attachedHost = ahf
 					U.attachedLib = lib
 					if ahIsFrame then
@@ -2255,31 +2315,16 @@ ns.AHBuyTab = AHBuyTab
 					tabFrame:ClearAllPoints()
 					tabFrame:SetPoint("TOPLEFT", ahf, "TOPLEFT", 6, -24)
 					tabFrame:SetPoint("BOTTOMRIGHT", ahf, "BOTTOMRIGHT", -6, 28)
+					U.lastTopBarW = -1
+					U.lastListingLayoutKey = nil
 					if not lib:DoesIDExist(BUY_TAB_ID) then
 						lib:CreateTab(BUY_TAB_ID, tabFrame, BUY_TAB_LABEL, BUY_TAB_HEADER)
 					end
 					U.tabBtn = (lib.GetButton and lib:GetButton(BUY_TAB_ID)) or _G["LibAHFrame-1.0-" .. BUY_TAB_ID]
 					AHBuyTab.tabButton = U.tabBtn
-					if tabFrame.HookScript and not tabFrame._mmBuyHooksInstalled then
-						tabFrame._mmBuyHooksInstalled = true
-						tabFrame:HookScript("OnShow", function()
-							U.didOnShowActivate = true
-							local eng = engine()
-							if eng and eng.Activate then
-								eng.Activate(true)
-							else
-								AHBuyTab.Render()
-								AHBuyTab.SyncSpaceBinding()
-							end
-						end)
-						tabFrame:HookScript("OnHide", function()
-							clearInputFocus()
-							local eng = engine()
-							if eng and eng.Deactivate then eng.Deactivate() end
-							AHBuyTab.SyncSpaceBinding(true)
-						end)
-					end
+					installBuyLifecycleHooks(tabFrame)
 				end
+				if U.tabBtn and U.tabBtn.Show then U.tabBtn:Show() end
 				if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 				return true
 			end
@@ -2291,6 +2336,11 @@ ns.AHBuyTab = AHBuyTab
 				tabFrame:SetFrameLevel((ahf:GetFrameLevel() or 1) + 5)
 			end
 		end
+		tabFrame:ClearAllPoints()
+		tabFrame:SetPoint("TOPLEFT", ahIsFrame and ahf or _G.UIParent, "TOPLEFT", 6, -24)
+		tabFrame:SetPoint("BOTTOMRIGHT", ahIsFrame and ahf or _G.UIParent, "BOTTOMRIGHT", -6, 28)
+		U.lastTopBarW = -1
+		U.lastListingLayoutKey = nil
 		if not U.tabBtn then
 			local btnParent = ahIsFrame and ahf or _G.UIParent
 			U.tabBtn = _G.CreateFrame("Button", "LibAHFrame-1.0-" .. BUY_TAB_ID, btnParent)
@@ -2301,11 +2351,19 @@ ns.AHBuyTab = AHBuyTab
 			end)
 			AHBuyTab.tabButton = U.tabBtn
 		end
+		if U.tabBtn and U.tabBtn.Show then U.tabBtn:Show() end
 		if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 		return true
 	end
 
 	function AHBuyTab.SelectTab()
+		local ch = chrome()
+		local mode = (ch and ch.GetAHTabsMode and ch.GetAHTabsMode()) or "full"
+		if mode == "short" and ch and ch.OpenHubSubView then
+			return ch.OpenHubSubView("buy")
+		elseif mode == "none" then
+			return false
+		end
 		AHBuyTab.EnsureAttached()
 		local ahf = _G.AuctionHouseFrame
 		U.didOnShowActivate = false

@@ -605,23 +605,34 @@ ns.AHChrome = AHChrome
 		local function relayoutTabs(ahf)
 			local st = lib.internalState
 			if not (st and st.Tabs and #st.Tabs > 0) then return end
-			local tabPadding, minTabWidth, offsetX = computeTabMetrics(ahf, #st.Tabs)
-			local inset = math.max(0, (math.abs(offsetX) - 3) / 2)
+			local visible = {}
 			for i = 1, #st.Tabs do
 				local t = st.Tabs[i]
+				if t and (not t.IsShown or t:IsShown()) then
+					visible[#visible + 1] = t
+				end
+			end
+			local tabPadding, minTabWidth, offsetX = computeTabMetrics(ahf, #visible)
+			local inset = math.max(0, (math.abs(offsetX) - 3) / 2)
+			for i = 1, #visible do
+				local t = visible[i]
 				if _G.PanelTemplates_TabResize then
 					pcall(_G.PanelTemplates_TabResize, t, tabPadding, nil, minTabWidth)
 				end
 				if t.ClearAllPoints then t:ClearAllPoints() end
 				if i > 1 then
-					t:SetPoint("TOPLEFT", st.Tabs[i - 1], "TOPRIGHT", offsetX, 0)
-				else
+					t:SetPoint("TOPLEFT", visible[i - 1], "TOPRIGHT", offsetX, 0)
+				elseif st.rootFrame then
 					t:SetPoint("TOPLEFT", st.rootFrame, "TOPLEFT", offsetX, 0)
 				end
 				if t.SetHitRectInsets then
 					t:SetHitRectInsets(inset, inset, 0, 0)
 				end
 			end
+		end
+
+		function lib:RelayoutTabs()
+			relayoutTabs(_G.AuctionHouseFrame)
 		end
 
 		function lib:DoesIDExist(tabID)
@@ -1243,5 +1254,782 @@ ns.AHChrome = AHChrome
 			end
 		end
 		return nil
+	end
+
+	-----------------------------------------------------------------------------------------------
+	-- 5. Auction House Tabs Display Mode ("full" | "short" | "none") & Short-Mode "MM" Hub Screen
+	-----------------------------------------------------------------------------------------------
+	do
+		local HUB_TAB_ID = "MerchantMaster_Hub"
+		local HUB_TAB_LABEL = "MM"
+		local HUB_TAB_HEADER = "MerchantMaster"
+
+		local hubFrame = nil
+		local hubTabBtn = nil
+		local hubAttachedHost = nil
+		local hubAttachedLib = nil
+		local hubBuilt = false
+		local hubMenu = nil
+		local hubHeaderBar = nil
+		local hubContent = nil
+		local hubBackBtn = nil
+		local hubListBtn = nil
+		local hubMenuListBtn = nil
+		local hubMenuSettingsBtn = nil
+		local hubLogoIcon = nil
+		local hubTitleFs = nil
+		local hubSubFs = nil
+		local hubCards = {}
+		local hubNavBtns = {}
+		local hubDivTex = nil
+		local activeHubView = nil
+		local hubSwitching = false
+		local lastHubLayoutW = -1
+		local lastHubLayoutH = -1
+
+		local HUB_VIEWS = {
+			{
+				key = "buy",
+				label = "MM Buy",
+				header = "MerchantMaster Buy",
+				tag = "SEARCH & BUY",
+				desc = "Search live listings, compare market prices, and buy commodities or gear fast.",
+				cta = "Open MM Buy",
+				icon = "Interface\\Icons\\INV_Misc_Coin_02",
+			},
+			{
+				key = "sell",
+				label = "MM Sell",
+				header = "MerchantMaster Sell",
+				tag = "POST & PROFIT",
+				desc = "Post bag items with live undercuts, craft or buy cost basis, and break-even checks.",
+				cta = "Open MM Sell",
+				icon = "Interface\\Icons\\INV_Misc_Bag_10_Green",
+			},
+			{
+				key = "cancel",
+				label = "MM Cancel",
+				header = "MerchantMaster Cancel",
+				tag = "UNDERCUT SCAN",
+				desc = "Scan your active auctions for undercuts and cancel listings quickly.",
+				cta = "Open MM Cancel",
+				icon = "Interface\\Icons\\INV_Misc_Note_01",
+			},
+		}
+
+		local function isWidgetFrame(f)
+			return type(f) == "table" and not isSecretTbl(f) and type(f.GetObjectType) == "function"
+		end
+
+		local function isHostAHFull()
+			local ahf = _G.AuctionHouseFrame
+			return ahf ~= nil and type(ahf) == "table" and not isSecretTbl(ahf)
+				and ahf.Tabs ~= nil and #ahf.Tabs > 0 and ahf.SetDisplayMode ~= nil
+		end
+
+		local function getSubModule(key)
+			if key == "buy" then return ns.AHBuyTab end
+			if key == "sell" then return ns.AHSellTab end
+			if key == "cancel" then return ns.AHCancelTab end
+			return nil
+		end
+
+		function AHChrome.NormalizeAHTabsMode(val)
+			if type(val) == "string" then
+				local low = val:lower()
+				if low == "short" then return "short" end
+				if low == "none" then return "none" end
+			end
+			return "full"
+		end
+
+		function AHChrome.GetAHTabsMode()
+			local db = _G.MerchantMasterDB
+			if type(db) == "table" and not isSecretTbl(db) then
+				return AHChrome.NormalizeAHTabsMode(db.ahTabsMode)
+			end
+			return "full"
+		end
+
+		function AHChrome.RelayoutLibAHTabs(lib)
+			local l = lib
+			if not l and _G.LibStub then
+				l = _G.LibStub("LibAHTab-1-0", true)
+			end
+			if not (l and type(l) == "table" and not isSecretTbl(l)) then return end
+			if type(l.RelayoutTabs) == "function" then
+				pcall(l.RelayoutTabs, l)
+				return
+			end
+			local st = l.internalState
+			local ahf = _G.AuctionHouseFrame
+			if not (st and type(st.Tabs) == "table" and #st.Tabs > 0) then return end
+			local visible = {}
+			for i = 1, #st.Tabs do
+				local t = st.Tabs[i]
+				if t and (not t.IsShown or t:IsShown()) then
+					visible[#visible + 1] = t
+				end
+			end
+			local baseCount = (ahf and type(ahf.Tabs) == "table") and #ahf.Tabs or 0
+			local total = baseCount + #visible
+			local isClassic = isClassicCompactProject()
+			local pad = (total > 6) and 10 or 20
+			local minW = (total > 6) and 56 or 70
+			local offX = (total > 6) and (isClassic and -16 or 1) or (isClassic and -14 or 3)
+			local inset = math.max(0, (math.abs(offX) - 3) / 2)
+			for i = 1, #visible do
+				local t = visible[i]
+				if _G.PanelTemplates_TabResize then
+					pcall(_G.PanelTemplates_TabResize, t, pad, nil, minW)
+				end
+				if t.ClearAllPoints then t:ClearAllPoints() end
+				if i > 1 then
+					t:SetPoint("TOPLEFT", visible[i - 1], "TOPRIGHT", offX, 0)
+				elseif st.rootFrame then
+					t:SetPoint("TOPLEFT", st.rootFrame, "TOPLEFT", offX, 0)
+				end
+				if t.SetHitRectInsets then
+					t:SetHitRectInsets(inset, inset, 0, 0)
+				end
+			end
+		end
+
+		local function makeHubBtn(parent, w, h, label, fs)
+			if ns.Theme and type(ns.Theme.CreateFramedButton) == "function" then
+				return ns.Theme.CreateFramedButton(parent, w, h, label, fs or 10, { pulse = true })
+			end
+			local b = AHChrome.BuildSubTabButton(parent, label, w)
+			if b and b.SetHeight then b:SetHeight(h or 24) end
+			return b
+		end
+
+		local function paintHubChrome()
+			if not (hubBuilt and hubFrame) then return end
+			local isLight = AHChrome.IsLightTheme()
+			local pal = AHChrome.GetPal()
+			if hubFrame.bgPlate then
+				if isLight then
+					local bg = (pal and pal.bg) or { 0.96, 0.96, 0.98, 0.98 }
+					local bd = (pal and pal.border) or { 0.72, 0.75, 0.80, 0.90 }
+					hubFrame.bgPlate:SetFill(bg[1], bg[2], bg[3], bg[4] or 0.98)
+					hubFrame.bgPlate:SetStroke(bd[1], bd[2], bd[3], bd[4] or 0.90)
+				else
+					hubFrame.bgPlate:SetFill(0.03, 0.08, 0.05, 0.94)
+					hubFrame.bgPlate:SetStroke(0.83, 0.64, 0.24, 0.72)
+				end
+			end
+			if hubHeaderBar and hubHeaderBar.plate then
+				if isLight then
+					hubHeaderBar.plate:SetFill(0.92, 0.93, 0.96, 0.96)
+					hubHeaderBar.plate:SetStroke(0.72, 0.75, 0.80, 0.80)
+				else
+					hubHeaderBar.plate:SetFill(0.045, 0.045, 0.048, 0.94)
+					hubHeaderBar.plate:SetStroke(0.725, 0.541, 0.180, 0.78)
+				end
+			end
+			if hubHeaderBar then
+				AHChrome.PaintObsidianWell(hubHeaderBar, isLight, nil, 0.56)
+			end
+			if hubDivTex and hubDivTex.SetColorTexture then
+				if isLight then
+					hubDivTex:SetColorTexture(0.75, 0.78, 0.84, 0.70)
+				else
+					hubDivTex:SetColorTexture(0.725, 0.541, 0.180, 0.45)
+				end
+			end
+			if hubTitleFs then
+				hubTitleFs:SetText(AHChrome.PalHex("hexText", isLight and "181c24" or "f4f2ec") .. "MerchantMaster Auction Hub|r")
+			end
+			if hubSubFs then
+				hubSubFs:SetText(AHChrome.PalHex("hexMuted", "98989d") .. "Choose Buy, Sell, or Cancel (single MM tab mode)|r")
+			end
+			local inactFill = isLight and STATIC.btnInactFillL or STATIC.btnInactFillD
+			local inactStroke = isLight and STATIC.subtleBorderL or STATIC.goldBorderD
+			local inactTxt = isLight and STATIC.btnInactTextL or STATIC.btnInactTextD
+			for _, def in ipairs(HUB_VIEWS) do
+				local card = hubCards[def.key]
+				if card then
+					if card.plate then
+						if isLight then
+							local cFill = card._hovered and { 0.98, 0.98, 1.0, 1.0 } or { 0.93, 0.95, 0.98, 0.98 }
+							local cStroke = card._hovered and { 0.12, 0.48, 0.82, 0.90 } or { 0.70, 0.74, 0.80, 0.85 }
+							card.plate:SetFill(cFill[1], cFill[2], cFill[3], cFill[4])
+							card.plate:SetStroke(cStroke[1], cStroke[2], cStroke[3], cStroke[4])
+						else
+							local cFill = card._hovered and { 0.075, 0.082, 0.092, 0.96 } or { 0.045, 0.045, 0.048, 0.94 }
+							local cStroke = card._hovered and { 0.92, 0.72, 0.28, 0.95 } or { 0.725, 0.541, 0.180, 0.78 }
+							card.plate:SetFill(cFill[1], cFill[2], cFill[3], cFill[4])
+							card.plate:SetStroke(cStroke[1], cStroke[2], cStroke[3], cStroke[4])
+						end
+					end
+					AHChrome.PaintObsidianWell(card, isLight, nil, 0.56)
+					if card.tagFs then
+						card.tagFs:SetText(AHChrome.PalHex("hexGold", "e5b84c") .. def.tag .. "|r")
+					end
+					if card.titleFs then
+						card.titleFs:SetText(AHChrome.PalHex("hexText", isLight and "181c24" or "f4f2ec") .. def.label .. "|r")
+					end
+					if card.descFs then
+						card.descFs:SetText(AHChrome.PalHex("hexMuted", "98989d") .. def.desc .. "|r")
+					end
+					if card.ctaBtn and type(card.ctaBtn.PaintStyle) == "function" then
+						if card._hovered then
+							card.ctaBtn:PaintStyle(
+								isLight and STATIC.btnActFillL or STATIC.btnActFillD,
+								isLight and STATIC.btnActStrokeL or STATIC.btnActStrokeD,
+								STATIC.btnActText)
+						else
+							card.ctaBtn:PaintStyle(inactFill, inactStroke, inactTxt)
+						end
+					end
+				end
+				local nav = hubNavBtns[def.key]
+				if nav then
+					AHChrome.PaintSubTabButton(nav, activeHubView == def.key, isLight)
+				end
+			end
+			for _, utilBtn in ipairs({ hubBackBtn, hubListBtn, hubMenuListBtn, hubMenuSettingsBtn }) do
+				if utilBtn and type(utilBtn.PaintStyle) == "function" then
+					AHChrome.PaintButtonCached(utilBtn, (isLight and "L:" or "D:") .. getSkinKey(), inactFill, inactStroke, inactTxt)
+				end
+			end
+		end
+
+		local function layoutHub()
+			if not (hubBuilt and hubFrame) then return end
+			local w = (hubFrame.GetWidth and hubFrame:GetWidth()) or 784
+			local h = (hubFrame.GetHeight and hubFrame:GetHeight()) or 486
+			if w <= 0 then w = 784 end
+			if h <= 0 then h = 486 end
+			if w == lastHubLayoutW and h == lastHubLayoutH then return end
+			lastHubLayoutW, lastHubLayoutH = w, h
+			local compact = (w < 860)
+			local padX = compact and 20 or math.min(64, math.floor(w * 0.06))
+			local gap = compact and 10 or 16
+			local usableW = math.max(540, w - (padX * 2))
+			local cardW = math.min(280, math.floor((usableW - (gap * 2)) / 3))
+			local cardH = math.min(248, math.max(196, h - 184))
+			local totalW = (cardW * 3) + (gap * 2)
+			local startX = math.floor((w - totalW) * 0.5)
+			local startY = -math.max(92, math.floor((h - cardH) * 0.5) - 6)
+			for idx, def in ipairs(HUB_VIEWS) do
+				local card = hubCards[def.key]
+				if card then
+					card:ClearAllPoints()
+					card:SetSize(cardW, cardH)
+					card:SetPoint("TOPLEFT", hubMenu, "TOPLEFT", startX + ((idx - 1) * (cardW + gap)), startY)
+					if card.ctaBtn then
+						card.ctaBtn:SetWidth(math.max(124, cardW - 28))
+					end
+				end
+			end
+			if hubMenuListBtn and hubMenuSettingsBtn then
+				local btnY = startY - cardH - 18
+				local totalUtilW = 148 + 10 + 148
+				local utilX = math.floor((w - totalUtilW) * 0.5)
+				hubMenuListBtn:ClearAllPoints()
+				hubMenuListBtn:SetPoint("TOPLEFT", hubMenu, "TOPLEFT", utilX, btnY)
+				hubMenuSettingsBtn:ClearAllPoints()
+				hubMenuSettingsBtn:SetPoint("LEFT", hubMenuListBtn, "RIGHT", 10, 0)
+			end
+		end
+
+		local function syncHubContainers()
+			if not (hubBuilt and hubFrame) then return end
+			local showSub = (activeHubView ~= nil)
+			AHChrome.SetShownCached(hubMenu, not showSub)
+			AHChrome.SetShownCached(hubHeaderBar, showSub)
+			AHChrome.SetShownCached(hubContent, showSub)
+		end
+
+		local function buildHubUI()
+			if hubBuilt then return end
+			hubBuilt = true
+			local ahf = _G.AuctionHouseFrame
+			local parentFrame = isWidgetFrame(ahf) and ahf or _G.UIParent
+			hubFrame = _G.CreateFrame("Frame", "MerchantMasterAHHubTabFrame", parentFrame)
+			hubFrame:SetSize(784, 486)
+			hubFrame:Hide()
+			if ns.Theme and type(ns.Theme.NineApple) == "function" then
+				hubFrame.bgPlate = ns.Theme.NineApple(hubFrame, "glass_r12",
+					{ 0.03, 0.08, 0.05, 0.94 },
+					{ 0.83, 0.64, 0.24, 0.72 },
+					{ layer = "BACKGROUND", sub = 0, cornerSize = 10, noSpecular = true })
+			end
+			AHChrome.hubFrame = hubFrame
+
+			hubMenu = _G.CreateFrame("Frame", nil, hubFrame)
+			hubMenu:SetAllPoints(hubFrame)
+			AHChrome.hubMenu = hubMenu
+
+			hubLogoIcon = hubMenu:CreateTexture(nil, "ARTWORK")
+			hubLogoIcon:SetSize(28, 28)
+			hubLogoIcon:SetPoint("TOP", hubMenu, "TOP", 0, -24)
+			if hubLogoIcon.SetTexture then
+				hubLogoIcon:SetTexture(ns.ADDON_ICON or "Interface\\AddOns\\MerchantMaster\\Textures\\MerchantMasterLogo")
+			end
+
+			hubTitleFs = hubMenu:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+			hubTitleFs:SetPoint("TOP", hubLogoIcon, "BOTTOM", 0, -6)
+			AHChrome.ApplySafeFont(hubTitleFs, 15, "semibold")
+
+			hubSubFs = hubMenu:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			hubSubFs:SetPoint("TOP", hubTitleFs, "BOTTOM", 0, -4)
+			AHChrome.ApplySafeFont(hubSubFs, 10.5, "regular")
+
+			for _, def in ipairs(HUB_VIEWS) do
+				local viewKey = def.key
+				local card = _G.CreateFrame("Button", nil, hubMenu)
+				card:SetSize(220, 210)
+				if ns.Theme and type(ns.Theme.NineApple) == "function" then
+					card.plate = ns.Theme.NineApple(card, "glass_r10",
+						{ 0.045, 0.045, 0.048, 0.94 },
+						{ 0.725, 0.541, 0.180, 0.78 },
+						{ layer = "BACKGROUND", sub = 0, cornerSize = 8, noSpecular = true })
+				end
+				AHChrome.DecorateObsidianWell(card, "glass_r10", 8)
+
+				local icon = card:CreateTexture(nil, "ARTWORK")
+				icon:SetSize(34, 34)
+				icon:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -14)
+				if icon.SetTexture then icon:SetTexture(def.icon) end
+				if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+				card.iconTex = icon
+
+				local tagFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+				tagFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, -2)
+				tagFs:SetPoint("RIGHT", card, "RIGHT", -12, 0)
+				tagFs:SetJustifyH("LEFT")
+				AHChrome.ApplySafeFont(tagFs, 8.5, "semibold")
+				card.tagFs = tagFs
+
+				local titleFs = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+				titleFs:SetPoint("TOPLEFT", tagFs, "BOTTOMLEFT", 0, -2)
+				titleFs:SetPoint("RIGHT", card, "RIGHT", -12, 0)
+				titleFs:SetJustifyH("LEFT")
+				AHChrome.ApplySafeFont(titleFs, 13, "semibold")
+				card.titleFs = titleFs
+
+				local descFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+				descFs:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -62)
+				descFs:SetPoint("RIGHT", card, "RIGHT", -14, 0)
+				descFs:SetPoint("BOTTOM", card, "BOTTOM", 0, 48)
+				descFs:SetJustifyH("LEFT")
+				if descFs.SetJustifyV then descFs:SetJustifyV("TOP") end
+				if descFs.SetWordWrap then descFs:SetWordWrap(true) end
+				AHChrome.ApplySafeFont(descFs, 10, "regular")
+				card.descFs = descFs
+
+				local ctaBtn = makeHubBtn(card, 160, 26, def.cta, 10)
+				ctaBtn:SetPoint("BOTTOM", card, "BOTTOM", 0, 14)
+				ctaBtn:SetScript("OnClick", function()
+					AHChrome.OpenHubSubView(viewKey)
+				end)
+				card.ctaBtn = ctaBtn
+
+				card:SetScript("OnEnter", function(self)
+					self._hovered = true
+					paintHubChrome()
+				end)
+				card:SetScript("OnLeave", function(self)
+					self._hovered = false
+					paintHubChrome()
+				end)
+				card:SetScript("OnClick", function()
+					AHChrome.OpenHubSubView(viewKey)
+				end)
+				hubCards[viewKey] = card
+			end
+
+			hubMenuListBtn = makeHubBtn(hubMenu, 148, 24, "Buying List", 10)
+			if hubMenuListBtn.RegisterForClicks then
+				hubMenuListBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+			end
+			hubMenuListBtn:SetScript("OnClick", function(_, mouseBtn)
+				if mouseBtn == "RightButton" then
+					if ns.app and ns.app.togglePanel then ns.app.togglePanel("shopping") end
+				elseif ns.app and ns.app.openAHBuyingTaskStrip then
+					ns.app.openAHBuyingTaskStrip(true)
+				end
+			end)
+			AHChrome.hubMenuListBtn = hubMenuListBtn
+
+			hubMenuSettingsBtn = makeHubBtn(hubMenu, 148, 24, "AH Tab Settings", 10)
+			hubMenuSettingsBtn:SetScript("OnClick", function()
+				if ns.app and ns.app.togglePanel then
+					if ns.app.IsShown and ns.app.IsShown() and ns.app.setTab then
+						ns.app.setTab("console_settings")
+					else
+						ns.app.togglePanel("console_settings")
+					end
+				elseif ns.Console and ns.Console.Show then
+					ns.Console.Show("console_settings")
+				end
+			end)
+			AHChrome.hubMenuSettingsBtn = hubMenuSettingsBtn
+
+			hubHeaderBar = _G.CreateFrame("Frame", nil, hubFrame)
+			hubHeaderBar:SetHeight(28)
+			hubHeaderBar:SetPoint("TOPLEFT", hubFrame, "TOPLEFT", 10, -6)
+			hubHeaderBar:SetPoint("TOPRIGHT", hubFrame, "TOPRIGHT", -10, -6)
+			if ns.Theme and type(ns.Theme.NineApple) == "function" then
+				hubHeaderBar.plate = ns.Theme.NineApple(hubHeaderBar, "glass_r8",
+					{ 0.045, 0.045, 0.048, 0.94 },
+					{ 0.725, 0.541, 0.180, 0.78 },
+					{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
+			end
+			AHChrome.DecorateObsidianWell(hubHeaderBar, "glass_r8", 6)
+			hubHeaderBar:Hide()
+			AHChrome.hubHeaderBar = hubHeaderBar
+
+			hubBackBtn = makeHubBtn(hubHeaderBar, 66, 22, "< Hub", 9.5)
+			hubBackBtn:SetPoint("LEFT", hubHeaderBar, "LEFT", 6, 0)
+			hubBackBtn:SetScript("OnClick", function()
+				AHChrome.ShowHubMenu()
+			end)
+			AHChrome.hubBackBtn = hubBackBtn
+
+			local prevNav = hubBackBtn
+			for idx, def in ipairs(HUB_VIEWS) do
+				local viewKey = def.key
+				local nb = makeHubBtn(hubHeaderBar, 88, 22, def.label, 9.5)
+				nb:SetPoint("LEFT", prevNav, "RIGHT", idx == 1 and 12 or 6, 0)
+				nb:SetScript("OnClick", function()
+					AHChrome.OpenHubSubView(viewKey)
+				end)
+				hubNavBtns[viewKey] = nb
+				prevNav = nb
+			end
+			AHChrome.hubNavBtns = hubNavBtns
+
+			hubListBtn = makeHubBtn(hubHeaderBar, 94, 22, "Buying List", 9.5)
+			hubListBtn:SetPoint("RIGHT", hubHeaderBar, "RIGHT", -6, 0)
+			if hubListBtn.RegisterForClicks then
+				hubListBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+			end
+			hubListBtn:SetScript("OnClick", function(_, mouseBtn)
+				if mouseBtn == "RightButton" then
+					if ns.app and ns.app.togglePanel then ns.app.togglePanel("shopping") end
+				elseif ns.app and ns.app.openAHBuyingTaskStrip then
+					ns.app.openAHBuyingTaskStrip(true)
+				end
+			end)
+			AHChrome.hubListBtn = hubListBtn
+
+			hubDivTex = hubHeaderBar:CreateTexture(nil, "ARTWORK")
+			hubDivTex:SetHeight(1)
+			hubDivTex:SetPoint("TOPLEFT", hubHeaderBar, "BOTTOMLEFT", 0, -2)
+			hubDivTex:SetPoint("TOPRIGHT", hubHeaderBar, "BOTTOMRIGHT", 0, -2)
+
+			hubContent = _G.CreateFrame("Frame", nil, hubFrame)
+			hubContent:SetPoint("TOPLEFT", hubFrame, "TOPLEFT", 0, -37)
+			hubContent:SetPoint("BOTTOMRIGHT", hubFrame, "BOTTOMRIGHT", 0, 0)
+			hubContent:Hide()
+			AHChrome.hubContent = hubContent
+
+			if hubFrame.HookScript then
+				hubFrame:HookScript("OnSizeChanged", function()
+					lastHubLayoutW, lastHubLayoutH = -1, -1
+					layoutHub()
+				end)
+			elseif hubFrame.SetScript then
+				hubFrame:SetScript("OnSizeChanged", function()
+					lastHubLayoutW, lastHubLayoutH = -1, -1
+					layoutHub()
+				end)
+			end
+
+			if ns.Theme and type(ns.Theme.RegisterWidget) == "function" then
+				ns.Theme.RegisterWidget(hubFrame, function()
+					paintHubChrome()
+				end)
+			end
+		end
+
+		function AHChrome.IsHubShown()
+			if not hubFrame then return false end
+			if type(hubFrame.IsVisible) == "function" then
+				return hubFrame:IsVisible() and true or false
+			end
+			return hubFrame:IsShown() and true or false
+		end
+
+		function AHChrome.RefreshHubChrome()
+			paintHubChrome()
+		end
+
+		function AHChrome.EnsureHubAttached()
+			if not hubBuilt then buildHubUI() end
+			local ahf = _G.AuctionHouseFrame
+			if not ahf then return false end
+			local ahIsFrame = isWidgetFrame(ahf)
+			if isHostAHFull() then
+				if hubAttachedHost ~= nil and hubAttachedHost ~= ahf and AHChrome._fallbackLib then
+					AHChrome._fallbackLib.internalState = nil
+				end
+				local lib = AHChrome.EnsureLibAHTab()
+				if lib then
+					if hubAttachedHost ~= ahf or hubAttachedLib ~= lib or not lib:DoesIDExist(HUB_TAB_ID) then
+						hubAttachedHost = ahf
+						hubAttachedLib = lib
+						if ahIsFrame then
+							if hubFrame.SetParent then hubFrame:SetParent(ahf) end
+							if hubFrame.SetFrameLevel and ahf.GetFrameLevel then
+								hubFrame:SetFrameLevel((ahf:GetFrameLevel() or 1) + 5)
+							end
+						end
+						hubFrame:ClearAllPoints()
+						hubFrame:SetPoint("TOPLEFT", ahf, "TOPLEFT", 6, -24)
+						hubFrame:SetPoint("BOTTOMRIGHT", ahf, "BOTTOMRIGHT", -6, 28)
+						lastHubLayoutW, lastHubLayoutH = -1, -1
+						if not lib:DoesIDExist(HUB_TAB_ID) then
+							lib:CreateTab(HUB_TAB_ID, hubFrame, HUB_TAB_LABEL, HUB_TAB_HEADER)
+						end
+						hubTabBtn = (lib.GetButton and lib:GetButton(HUB_TAB_ID)) or _G["LibAHFrame-1.0-" .. HUB_TAB_ID]
+						AHChrome.hubTabButton = hubTabBtn
+						if hubFrame.HookScript and not hubFrame._mmHubHooksInstalled then
+							hubFrame._mmHubHooksInstalled = true
+							hubFrame:HookScript("OnShow", function()
+								if not hubSwitching then
+									syncHubContainers()
+									layoutHub()
+									paintHubChrome()
+								end
+							end)
+							hubFrame:HookScript("OnHide", function()
+								if not hubSwitching then
+									local prevMod = getSubModule(activeHubView)
+									activeHubView = nil
+									if prevMod and type(prevMod.HideTab) == "function" then
+										prevMod.HideTab()
+									end
+									syncHubContainers()
+								end
+							end)
+						end
+					end
+					if hubTabBtn and hubTabBtn.Show then hubTabBtn:Show() end
+					AHChrome.RelayoutLibAHTabs(lib)
+					return true
+				end
+			end
+			if ahIsFrame then
+				if hubFrame.SetParent then hubFrame:SetParent(ahf) end
+				if hubFrame.SetFrameLevel and ahf.GetFrameLevel then
+					hubFrame:SetFrameLevel((ahf:GetFrameLevel() or 1) + 5)
+				end
+			end
+			if not hubTabBtn then
+				local parentForBtn = ahIsFrame and ahf or _G.UIParent
+				hubTabBtn = _G.CreateFrame("Button", "LibAHFrame-1.0-" .. HUB_TAB_ID, parentForBtn)
+				hubTabBtn:SetSize(48, 28)
+				hubTabBtn:SetText(HUB_TAB_LABEL)
+				hubTabBtn:SetScript("OnClick", function()
+					AHChrome.SelectHubTab()
+				end)
+				AHChrome.hubTabButton = hubTabBtn
+			end
+			if hubTabBtn and hubTabBtn.Show then hubTabBtn:Show() end
+			return true
+		end
+
+		function AHChrome.ShowHubMenu()
+			AHChrome.EnsureHubAttached()
+			local prevMod = getSubModule(activeHubView)
+			activeHubView = nil
+			if prevMod and type(prevMod.HideTab) == "function" then
+				prevMod.HideTab()
+			end
+			syncHubContainers()
+			layoutHub()
+			paintHubChrome()
+			local ahf = _G.AuctionHouseFrame
+			if ahf and ahf.SetTitle then
+				pcall(ahf.SetTitle, ahf, HUB_TAB_HEADER)
+			end
+			return true
+		end
+
+		function AHChrome.SelectHubTab()
+			AHChrome.EnsureHubAttached()
+			local prevMod = getSubModule(activeHubView)
+			activeHubView = nil
+			if prevMod and type(prevMod.HideTab) == "function" then
+				prevMod.HideTab()
+			end
+			syncHubContainers()
+			hubSwitching = true
+			local ahf = _G.AuctionHouseFrame
+			if isHostAHFull() and hubAttachedLib and hubAttachedLib.SetSelected and hubAttachedLib:DoesIDExist(HUB_TAB_ID) then
+				hubAttachedLib:SetSelected(HUB_TAB_ID)
+			else
+				if ahf and ahf.SetDisplayMode then ahf:SetDisplayMode({}) end
+				if hubFrame then hubFrame:Show() end
+			end
+			hubSwitching = false
+			layoutHub()
+			paintHubChrome()
+			if ahf and ahf.SetTitle then
+				pcall(ahf.SetTitle, ahf, HUB_TAB_HEADER)
+			end
+			return true
+		end
+
+		function AHChrome.OpenHubSubView(viewKey)
+			local targetMod = getSubModule(viewKey)
+			if not targetMod then return false end
+			AHChrome.EnsureHubAttached()
+			local ahf = _G.AuctionHouseFrame
+			if activeHubView and activeHubView ~= viewKey then
+				local prevMod = getSubModule(activeHubView)
+				if prevMod and type(prevMod.HideTab) == "function" then
+					prevMod.HideTab()
+				end
+			end
+			activeHubView = viewKey
+			syncHubContainers()
+			local tf = targetMod.AttachEmbedded and targetMod.AttachEmbedded(hubContent) or nil
+			hubSwitching = true
+			if isHostAHFull() and hubAttachedLib and hubAttachedLib.SetSelected and hubAttachedLib:DoesIDExist(HUB_TAB_ID) then
+				hubAttachedLib:SetSelected(HUB_TAB_ID)
+			else
+				if ahf and ahf.SetDisplayMode then ahf:SetDisplayMode({}) end
+				if hubFrame then hubFrame:Show() end
+			end
+			hubSwitching = false
+			if tf and tf.Show then tf:Show() end
+			if type(targetMod.ActivateEmbedded) == "function" then
+				targetMod.ActivateEmbedded()
+			end
+			local header = HUB_TAB_HEADER
+			for _, def in ipairs(HUB_VIEWS) do
+				if def.key == viewKey then header = def.header; break end
+			end
+			if ahf and ahf.SetTitle then pcall(ahf.SetTitle, ahf, header) end
+			paintHubChrome()
+			return true
+		end
+
+		function AHChrome.HideHub()
+			local prevMod = getSubModule(activeHubView)
+			activeHubView = nil
+			if prevMod and type(prevMod.HideTab) == "function" then
+				prevMod.HideTab()
+			end
+			if hubFrame and hubFrame:IsShown() then
+				hubFrame:Hide()
+			end
+			syncHubContainers()
+		end
+
+		function AHChrome.OnAuctionHouseClosed()
+			AHChrome.HideHub()
+		end
+
+		local function getTabBtnByID(tabMod, tabID)
+			return (tabMod and tabMod.tabButton) or _G["LibAHFrame-1.0-" .. tabID]
+		end
+
+		local function restoreBlizzardAHDefaultView(ahf)
+			if not ahf then return end
+			if ahf.SetDisplayMode and _G.AuctionHouseFrameDisplayMode and _G.AuctionHouseFrameDisplayMode.Buy then
+				pcall(ahf.SetDisplayMode, ahf, _G.AuctionHouseFrameDisplayMode.Buy)
+			elseif type(ahf.Tabs) == "table" and ahf.Tabs[1] and ahf.Tabs[1].Click then
+				pcall(ahf.Tabs[1].Click, ahf.Tabs[1])
+			end
+		end
+
+		function AHChrome.ApplyAHTabsMode()
+			local mode = AHChrome.GetAHTabsMode()
+			local ahf = _G.AuctionHouseFrame
+			local mmLogoBtn = (ns.app and ns.app.ui and ns.app.ui.ahMMTab) or _G.MerchantMasterAHTabBtn
+			local sellMod, buyMod, cancelMod = ns.AHSellTab, ns.AHBuyTab, ns.AHCancelTab
+
+			local prevView = nil
+			if activeHubView ~= nil then
+				prevView = activeHubView
+			elseif AHChrome.IsHubShown() then
+				prevView = "hub_menu"
+			elseif sellMod and sellMod.IsShown and sellMod.IsShown() then
+				prevView = "sell"
+			elseif buyMod and buyMod.IsShown and buyMod.IsShown() then
+				prevView = "buy"
+			elseif cancelMod and cancelMod.IsShown and cancelMod.IsShown() then
+				prevView = "cancel"
+			end
+
+			local fullBtns = {
+				getTabBtnByID(sellMod, "MerchantMaster_Sell"),
+				getTabBtnByID(buyMod, "MerchantMaster_Buy"),
+				getTabBtnByID(cancelMod, "MerchantMaster_Cancel"),
+			}
+
+			if not ahf then return mode end
+
+			if mode == "none" then
+				AHChrome.HideHub()
+				local hBtn = hubTabBtn or _G["LibAHFrame-1.0-" .. HUB_TAB_ID]
+				if hBtn and hBtn.Hide then hBtn:Hide() end
+				for _, mod in ipairs({ sellMod, buyMod, cancelMod }) do
+					if mod and mod.HideTab then mod.HideTab() end
+				end
+				for _, b in ipairs(fullBtns) do
+					if b and b.Hide then b:Hide() end
+				end
+				if mmLogoBtn and mmLogoBtn.Hide then mmLogoBtn:Hide() end
+				AHChrome.RelayoutLibAHTabs()
+				if prevView ~= nil then restoreBlizzardAHDefaultView(ahf) end
+			elseif mode == "short" then
+				for _, mod in ipairs({ sellMod, buyMod, cancelMod }) do
+					if mod and mod.HideTab and activeHubView == nil then mod.HideTab() end
+				end
+				for _, b in ipairs(fullBtns) do
+					if b and b.Hide then b:Hide() end
+				end
+				if mmLogoBtn and mmLogoBtn.Hide then mmLogoBtn:Hide() end
+				AHChrome.EnsureHubAttached()
+				if prevView == "sell" or prevView == "buy" or prevView == "cancel" then
+					AHChrome.OpenHubSubView(prevView)
+				else
+					AHChrome.RelayoutLibAHTabs()
+				end
+			else
+				AHChrome.HideHub()
+				local hBtn = hubTabBtn or _G["LibAHFrame-1.0-" .. HUB_TAB_ID]
+				if hBtn and hBtn.Hide then hBtn:Hide() end
+				for _, mod in ipairs({ sellMod, buyMod, cancelMod }) do
+					if mod and mod.EnsureAttached then mod.EnsureAttached() end
+				end
+				for _, b in ipairs({
+					getTabBtnByID(sellMod, "MerchantMaster_Sell"),
+					getTabBtnByID(buyMod, "MerchantMaster_Buy"),
+					getTabBtnByID(cancelMod, "MerchantMaster_Cancel"),
+				}) do
+					if b and b.Show then b:Show() end
+				end
+				AHChrome.RelayoutLibAHTabs()
+				if ns.app and ns.app.ensureAuctionHouseMMTab then
+					ns.app.ensureAuctionHouseMMTab()
+				end
+				if prevView == "sell" or prevView == "buy" or prevView == "cancel" then
+					local target = getSubModule(prevView)
+					if target and target.SelectTab then target.SelectTab() end
+				elseif prevView == "hub_menu" then
+					restoreBlizzardAHDefaultView(ahf)
+				end
+			end
+			return mode
+		end
+
+		function AHChrome.SetAHTabsMode(mode)
+			local norm = AHChrome.NormalizeAHTabsMode(mode)
+			if type(_G.MerchantMasterDB) ~= "table" or isSecretTbl(_G.MerchantMasterDB) then
+				_G.MerchantMasterDB = {}
+			end
+			_G.MerchantMasterDB.ahTabsMode = norm
+			AHChrome.ApplyAHTabsMode()
+			return norm
+		end
 	end
 end)()

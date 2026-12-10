@@ -3441,6 +3441,59 @@ ns.AHCancelTab = AHCancelTab
 		return true
 	end
 
+	local function installCancelLifecycleHooks(tabFrame)
+		if not (tabFrame and tabFrame.HookScript) or tabFrame._mmCancelHooksInstalled then return end
+		tabFrame._mmCancelHooksInstalled = true
+		tabFrame:HookScript("OnShow", function()
+			local eng = ns.AHCancelEngine
+			if eng and eng.RefreshOwned then
+				UI.didOnShowRefresh = true
+				eng.RefreshOwned(true)
+			end
+			AHCancelTab.Render()
+			AHCancelTab.SyncSpaceBinding()
+		end)
+		tabFrame:HookScript("OnHide", function()
+			H.clearHoverFreeze()
+			local eng = ns.AHCancelEngine
+			if eng and eng.PauseScan then eng.PauseScan() end
+			AHCancelTab.SyncSpaceBinding(true)
+		end)
+	end
+
+	function AHCancelTab.AttachEmbedded(containerFrame)
+		if not UI.initialized then H.buildUI() end
+		local tabFrame = UI.tabFrame
+		if not (tabFrame and containerFrame) then return tabFrame end
+		installCancelLifecycleHooks(tabFrame)
+		local prevParent = tabFrame.GetParent and tabFrame:GetParent() or nil
+		if prevParent ~= containerFrame then
+			if tabFrame.SetParent then tabFrame:SetParent(containerFrame) end
+			UI.lastLayoutW = -1
+			UI.lastAuctionsColKey = nil
+		end
+		if tabFrame.SetFrameLevel and containerFrame.GetFrameLevel then
+			tabFrame:SetFrameLevel((containerFrame:GetFrameLevel() or 1) + 2)
+		end
+		tabFrame:ClearAllPoints()
+		tabFrame:SetAllPoints(containerFrame)
+		return tabFrame
+	end
+
+	function AHCancelTab.ActivateEmbedded()
+		if not UI.initialized then H.buildUI() end
+		if not UI.didOnShowRefresh then
+			local eng = ns.AHCancelEngine
+			if eng and eng.RefreshOwned then
+				eng.RefreshOwned(true)
+			end
+		end
+		UI.didOnShowRefresh = false
+		AHCancelTab.Render()
+		AHCancelTab.SyncSpaceBinding()
+		return true
+	end
+
 	function AHCancelTab.EnsureAttached()
 		if not UI.initialized then H.buildUI() end
 		local ahf = _G.AuctionHouseFrame
@@ -3451,7 +3504,8 @@ ns.AHCancelTab = AHCancelTab
 		if H.isHostAHFull() and c and type(c.EnsureLibAHTab) == "function" then
 			local lib = c.EnsureLibAHTab()
 			if lib then
-				if UI.attachedHost ~= ahf or UI.attachedLib ~= lib or not lib:DoesIDExist(CANCEL_TAB_ID) then
+				local prevParent = tabFrame and tabFrame.GetParent and tabFrame:GetParent() or nil
+				if UI.attachedHost ~= ahf or UI.attachedLib ~= lib or not lib:DoesIDExist(CANCEL_TAB_ID) or prevParent ~= ahf then
 					UI.attachedHost = ahf
 					UI.attachedLib = lib
 					if ahIsFrame then
@@ -3470,25 +3524,9 @@ ns.AHCancelTab = AHCancelTab
 					end
 					UI.tabBtn = (lib.GetButton and lib:GetButton(CANCEL_TAB_ID)) or _G["LibAHFrame-1.0-" .. CANCEL_TAB_ID]
 					AHCancelTab.tabButton = UI.tabBtn
-					if tabFrame.HookScript and not tabFrame._mmCancelHooksInstalled then
-						tabFrame._mmCancelHooksInstalled = true
-						tabFrame:HookScript("OnShow", function()
-							local eng = ns.AHCancelEngine
-							if eng and eng.RefreshOwned then
-								UI.didOnShowRefresh = true
-								eng.RefreshOwned(true)
-							end
-							AHCancelTab.Render()
-							AHCancelTab.SyncSpaceBinding()
-						end)
-						tabFrame:HookScript("OnHide", function()
-							H.clearHoverFreeze()
-							local eng = ns.AHCancelEngine
-							if eng and eng.PauseScan then eng.PauseScan() end
-							AHCancelTab.SyncSpaceBinding(true)
-						end)
-					end
+					installCancelLifecycleHooks(tabFrame)
 				end
+				if UI.tabBtn and UI.tabBtn.Show then UI.tabBtn:Show() end
 				if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 				return true
 			end
@@ -3500,6 +3538,11 @@ ns.AHCancelTab = AHCancelTab
 				tabFrame:SetFrameLevel((ahf:GetFrameLevel() or 1) + 5)
 			end
 		end
+		tabFrame:ClearAllPoints()
+		tabFrame:SetPoint("TOPLEFT", ahIsFrame and ahf or _G.UIParent, "TOPLEFT", 6, -24)
+		tabFrame:SetPoint("BOTTOMRIGHT", ahIsFrame and ahf or _G.UIParent, "BOTTOMRIGHT", -6, 28)
+		UI.lastLayoutW = -1
+		UI.lastAuctionsColKey = nil
 		if not UI.tabBtn then
 			local btnParent = ahIsFrame and ahf or _G.UIParent
 			local b = _G.CreateFrame("Button", "LibAHFrame-1.0-" .. CANCEL_TAB_ID, btnParent)
@@ -3509,11 +3552,19 @@ ns.AHCancelTab = AHCancelTab
 			UI.tabBtn = b
 			AHCancelTab.tabButton = b
 		end
+		if UI.tabBtn and UI.tabBtn.Show then UI.tabBtn:Show() end
 		if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 		return true
 	end
 
 	function AHCancelTab.SelectTab()
+		local c = ns.AHChrome
+		local mode = (c and c.GetAHTabsMode and c.GetAHTabsMode()) or "full"
+		if mode == "short" and c and c.OpenHubSubView then
+			return c.OpenHubSubView("cancel")
+		elseif mode == "none" then
+			return false
+		end
 		AHCancelTab.EnsureAttached()
 		local ahf = _G.AuctionHouseFrame
 		UI.didOnShowRefresh = false

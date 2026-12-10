@@ -1648,6 +1648,51 @@ do
 		app.applyUiSkin("standard")
 	end
 
+	-- #19 Auction House Tabs Mode ("full" | "short" | "none") in Console -> Settings
+	do
+		app.setTab("console_settings")
+		local sv = UI._state.settingsView
+		local sc = UI._state.settingsControls
+		local prevAhMode = MerchantMasterDB.ahTabsMode
+		assertCheck(sc and sc.ahTabsModeBtns and sc.ahTabsModeBtns.full and sc.ahTabsModeBtns.short and sc.ahTabsModeBtns.none,
+			"#19: Console -> Settings exposes ahTabsModeBtns (full, short, none)")
+		assertCheck(sc and sc.ahTabsModeDescFs ~= nil, "#19: Console -> Settings exposes ahTabsModeDescFs")
+
+		local function isPillActive(b)
+			return (b and b._mmPlate and b._mmPlate.active == true) or (b and b.plate and b.plate.active == true) or (b and b._active == true)
+		end
+
+		MerchantMasterDB.ahTabsMode = nil
+		sv.sync()
+		assertCheck(isPillActive(sc.ahTabsModeBtns.full) and not isPillActive(sc.ahTabsModeBtns.short) and not isPillActive(sc.ahTabsModeBtns.none),
+			"#19: Default nil ahTabsMode syncs Fully Show pill active")
+
+		sc.ahTabsModeBtns.short:Click("LeftButton")
+		assertCheck(MerchantMasterDB.ahTabsMode == "short"
+			and isPillActive(sc.ahTabsModeBtns.short) and not isPillActive(sc.ahTabsModeBtns.full),
+			"#19: Clicking Short (1x MM) persists 'short' and activates Short pill")
+		assertCheck(tostring(sc.ahTabsModeDescFs:GetText() or ""):find("Single MM tab", 1, true) ~= nil,
+			"#19: Short mode updates ahTabsModeDescFs description")
+
+		sc.ahTabsModeBtns.none:Click("LeftButton")
+		assertCheck(MerchantMasterDB.ahTabsMode == "none" and isPillActive(sc.ahTabsModeBtns.none),
+			"#19: Clicking None persists 'none' and activates None pill")
+
+		sc.ahTabsModeBtns.full:Click("LeftButton")
+		assertCheck(MerchantMasterDB.ahTabsMode == "full" and isPillActive(sc.ahTabsModeBtns.full),
+			"#19: Clicking Fully Show persists 'full' and restores Full pill")
+
+		sv.frame:SetWidth(840)
+		sv.layout()
+		local rw = 840 - sv.leftCard:GetWidth() - 10
+		local pillSum = (sc.ahTabsModeBtns.full:GetWidth() * 3) + 12 + 28
+		assertCheck(pillSum <= rw + 2,
+			"#19: AH Tabs mode pills fit within rightCard at 840px width (sum=" .. tostring(pillSum) .. ", rightW=" .. tostring(rw) .. ")")
+
+		MerchantMasterDB.ahTabsMode = prevAhMode
+		sv.sync()
+	end
+
 	app.panel:Hide()
 end
 

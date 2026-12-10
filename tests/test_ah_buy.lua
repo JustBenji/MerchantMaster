@@ -1170,6 +1170,99 @@ do
 	tab.SelectTab()
 end
 
+-- Round 4: Auction House Tabs Mode ("full" | "short" | "none") + Short-Mode "MM" Hub Screen
+do
+	local sellTab = ns.AHSellTab
+	local savedMode = _G.MerchantMasterDB and _G.MerchantMasterDB.ahTabsMode
+	local lib = _G.LibStub and _G.LibStub("LibAHTab-1-0", true)
+
+	check(ch.NormalizeAHTabsMode(nil) == "full" and ch.NormalizeAHTabsMode("SHORT") == "short" and ch.NormalizeAHTabsMode("none") == "none",
+		"AH Tabs Mode normalizes nil/invalid->full, short, none")
+	check(ch.GetAHTabsMode() == "full", "Default AH Tabs Mode is full")
+
+	-- Ensure all 3 full tabs + [MM Logo] exist in full mode
+	ch.SetAHTabsMode("full")
+	if ns.AHCancelTab and ns.AHCancelTab.EnsureAttached then ns.AHCancelTab.EnsureAttached() end
+	local sellBtn = sellTab.tabButton or _G["LibAHFrame-1.0-MerchantMaster_Sell"]
+	local buyBtn = tab.tabButton or _G["LibAHFrame-1.0-MerchantMaster_Buy"]
+	local cancelBtn = (ns.AHCancelTab and ns.AHCancelTab.tabButton) or _G["LibAHFrame-1.0-MerchantMaster_Cancel"]
+	local logoBtn = _G.MerchantMasterAHTabBtn
+	check(sellBtn and sellBtn:IsShown() and buyBtn and buyBtn:IsShown() and cancelBtn and cancelBtn:IsShown(),
+		"Full mode shows MM Sell, MM Buy, and MM Cancel bottom tabs")
+	check(logoBtn and logoBtn:IsShown(), "Full mode shows [MM Logo] Buying List button")
+
+	-- Switch to Short (1x MM): preserves active tab view ("buy") inside Hub, hides 3 individual tabs + logo
+	tab.SelectTab()
+	check(tab.IsShown(), "MM Buy is active before switching full -> short")
+	ch.SetAHTabsMode("short")
+	local hubBtn = ch.hubTabButton or _G["LibAHFrame-1.0-MerchantMaster_Hub"]
+	check(hubBtn ~= nil and hubBtn:IsShown() and hubBtn:GetText() == "MM",
+		"Short mode shows single 'MM' bottom tab button")
+	check((not sellBtn:IsShown()) and (not buyBtn:IsShown()) and (not cancelBtn:IsShown()) and (not (logoBtn and logoBtn:IsShown())),
+		"Short mode hides separate MM Sell, MM Buy, MM Cancel, and [MM Logo] tabs")
+	check(ch.IsHubShown() and tab.IsShown() and ch.hubHeaderBar:IsShown() and not ch.hubMenu:IsShown(),
+		"Switching full->short while on MM Buy preserves Buy view embedded inside Hub")
+
+	-- Clicking "< Hub" returns to the 3-card chooser menu
+	ch.hubBackBtn:Click("LeftButton")
+	check(ch.IsHubShown() and ch.hubMenu:IsShown() and not ch.hubHeaderBar:IsShown() and not tab.IsShown(),
+		"Clicking '< Hub' hides sub-view and displays the 3-card MM Hub chooser")
+
+	-- Opening MM Sell from Hub chooser embeds AHSellTab inside hubContent
+	ch.OpenHubSubView("sell")
+	check(ch.IsHubShown() and not ch.hubMenu:IsShown() and ch.hubHeaderBar:IsShown() and sellTab.IsShown(),
+		"Opening MM Sell from Hub embeds AHSellTab inside hubContent")
+	check(sellTab.frame and sellTab.frame:GetParent() == ch.hubContent,
+		"Embedded AHSellTab parented to hubContent")
+
+	-- Switching to MM Cancel via top switcher pill hides Sell and embeds Cancel
+	ch.hubNavBtns.cancel:Click("LeftButton")
+	check(not sellTab.IsShown() and ns.AHCancelTab and ns.AHCancelTab.IsShown(),
+		"Hub top pill switches cleanly from MM Sell to MM Cancel")
+	check(ns.AHCancelTab and ns.AHCancelTab.frame and ns.AHCancelTab.frame:GetParent() == ch.hubContent,
+		"Embedded AHCancelTab parented to hubContent")
+
+	-- Programmatic AHBuyTab.SelectTab() while in Short mode routes into Hub instead of standalone tab
+	check(tab.SelectTab() == true and ch.IsHubShown() and tab.IsShown() and not (ns.AHCancelTab and ns.AHCancelTab.IsShown()),
+		"Short mode routes programmatic SelectTab() through Hub")
+
+	-- Closing AH resets Hub sub-view back to closed cleanly
+	ch.OnAuctionHouseClosed()
+	check(not ch.IsHubShown() and not tab.IsShown(), "OnAuctionHouseClosed hides Hub and active embedded sub-view")
+
+	-- Re-opening Hub tab directly shows the 3-card chooser screen
+	ch.SelectHubTab()
+	check(ch.IsHubShown() and ch.hubMenu:IsShown() and not ch.hubHeaderBar:IsShown(),
+		"Selecting MM Hub tab shows 3-card Buy/Sell/Cancel chooser screen")
+
+	-- None mode hides everything including Hub button, blocks SelectTab(), and restores Blizzard view
+	ch.SetAHTabsMode("none")
+	check((not hubBtn:IsShown()) and (not sellBtn:IsShown()) and (not buyBtn:IsShown()) and (not cancelBtn:IsShown())
+		and (not (logoBtn and logoBtn:IsShown())) and not ch.IsHubShown(),
+		"None mode hides Hub tab, all MM tabs, and [MM Logo]")
+	check(tab.SelectTab() == false and not tab.IsShown() and not ch.IsHubShown(),
+		"None mode blocks SelectTab() from opening MM tabs")
+
+	-- Live switching back to Full restores all 3 individual tabs, reparents frames to AH, and preserves LibAHTab spacing
+	ch.SetAHTabsMode("full")
+	check(sellBtn:IsShown() and buyBtn:IsShown() and cancelBtn:IsShown() and (logoBtn and logoBtn:IsShown()) and not hubBtn:IsShown(),
+		"Switching back to full mode restores MM Sell/Buy/Cancel + [MM Logo] and hides MM Hub tab")
+	check(tab.frame:GetParent() == _G.AuctionHouseFrame and sellTab.frame:GetParent() == _G.AuctionHouseFrame,
+		"Full mode reparents Buy/Sell tabFrames back to AuctionHouseFrame")
+
+	if lib and type(lib.RelayoutTabs) == "function" then
+		ch.SetAHTabsMode("short")
+		local pt = hubBtn._points and hubBtn._points[1]
+		check(pt ~= nil and pt[2] == (lib.internalState and lib.internalState.rootFrame),
+			"LibAHTab RelayoutTabs anchors single visible 'MM' tab cleanly at rootFrame without hidden-tab gap")
+		ch.SetAHTabsMode("full")
+	end
+
+	_G.MerchantMasterDB.ahTabsMode = savedMode
+	ch.ApplyAHTabsMode()
+	tab.SelectTab()
+end
+
 -- Final teardown
 tab.OnAuctionHouseClosed()
 check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown after Wave 4 regressions")

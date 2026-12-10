@@ -2798,6 +2798,81 @@ local function buildSettingsView(parent)
 			if ns.app and ns.app.setTooltipDEValue then ns.app.setTooltipDEValue(on) end
 		end)
 
+	sv.ahTabsModeBtns = {}
+	local ahTabsModeDescMap = {
+		full = "Fully Show: Separate MM Sell, MM Buy, MM Cancel & Buying List bottom tabs.",
+		short = "Short (1x MM): Single MM tab opens a chooser screen for Buy, Sell, or Cancel.",
+		none = "None: Hides all MerchantMaster Auction House bottom tabs cleanly.",
+	}
+
+	local rAhSep = createSeparator(rightCard)
+	rAhSep:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -296)
+	rAhSep:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -296)
+
+	local rAhTitle = makeFs(rightCard, 11, "semibold", "textMuted")
+	rAhTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -306)
+	rAhTitle:SetText("AUCTION HOUSE TABS")
+
+	local ahTabsModeDescFs = makeFs(rightCard, 11, "regular", "textSecondary", "LEFT")
+	ahTabsModeDescFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -354)
+	ahTabsModeDescFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -354)
+	ahTabsModeDescFs:SetHeight(18)
+	if ahTabsModeDescFs.SetWordWrap then ahTabsModeDescFs:SetWordWrap(false) end
+	sv.ahTabsModeDescFs = ahTabsModeDescFs
+
+	do
+		local ahTabModeDefs = {
+			{
+				key = "full",
+				label = "Fully Show",
+				tips = {
+					"Shows separate bottom tabs for MM Sell, MM Buy, MM Cancel, and Buying List at the Auction House.",
+				},
+			},
+			{
+				key = "short",
+				label = "Short (1x MM)",
+				tips = {
+					"Shows a single compact 'MM' tab at the Auction House.",
+					"Clicking 'MM' opens the MerchantMaster Hub screen to pick MM Buy, MM Sell, or MM Cancel.",
+				},
+			},
+			{
+				key = "none",
+				label = "None",
+				tips = {
+					"Hides all MerchantMaster Auction House bottom tabs while keeping Blizzard tabs clean.",
+				},
+			},
+		}
+		local prevAhBtn = nil
+		for idx, def in ipairs(ahTabModeDefs) do
+			local modeKey = def.key
+			local btn = createButton(rightCard, def.label, 128, 24, {
+				variant = "secondary",
+				pill = true,
+				fontSize = 11,
+			})
+			if idx == 1 then
+				btn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -324)
+			else
+				btn:SetPoint("LEFT", prevAhBtn, "RIGHT", 6, 0)
+			end
+			btn:SetScript("OnClick", function()
+				if ns.AHChrome and type(ns.AHChrome.SetAHTabsMode) == "function" then
+					ns.AHChrome.SetAHTabsMode(modeKey)
+				else
+					if type(_G.MerchantMasterDB) ~= "table" then _G.MerchantMasterDB = {} end
+					_G.MerchantMasterDB.ahTabsMode = modeKey
+				end
+				UI.SyncSettings()
+			end)
+			attachTooltip(btn, "Auction House Tabs: " .. def.label, def.tips)
+			sv.ahTabsModeBtns[modeKey] = btn
+			prevAhBtn = btn
+		end
+	end
+
 	local rightNote = makeFs(rightCard, 11, "regular", "textSecondary")
 	rightNote:SetPoint("BOTTOMLEFT", rightCard, "BOTTOMLEFT", 14, 14)
 	rightNote:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -14, 14)
@@ -2820,6 +2895,8 @@ local function buildSettingsView(parent)
 		tooltipShortcutBtn = tooltipShortcutBtn,
 		soundsShortcutBtn = soundsShortcutBtn,
 		currencyShortcutBtn = currencyShortcutBtn,
+		ahTabsModeBtns = sv.ahTabsModeBtns,
+		ahTabsModeDescFs = ahTabsModeDescFs,
 		checks = sv.checks,
 	}
 
@@ -2829,6 +2906,17 @@ local function buildSettingsView(parent)
 		local srcLabel = (ns.CurrentSourceInfo and ns.CurrentSourceInfo().label) or "Auto"
 		setButtonLabel(econBtn, "Economy: " .. econLabel)
 		setButtonLabel(sourceBtn, "Price Source: " .. srcLabel)
+		local ahMode = (ns.AHChrome and type(ns.AHChrome.GetAHTabsMode) == "function" and ns.AHChrome.GetAHTabsMode())
+			or (_G.MerchantMasterDB and (_G.MerchantMasterDB.ahTabsMode == "short" or _G.MerchantMasterDB.ahTabsMode == "none") and _G.MerchantMasterDB.ahTabsMode)
+			or "full"
+		for k, btn in pairs(sv.ahTabsModeBtns) do
+			if btn and type(btn.SetActive) == "function" then
+				btn:SetActive(k == ahMode)
+			end
+		end
+		if ahTabsModeDescFs then
+			ahTabsModeDescFs:SetText(ahTabsModeDescMap[ahMode] or ahTabsModeDescMap.full)
+		end
 		for _, cb in ipairs(sv.checks) do
 			if cb.SetChecked and cb._get then
 				cb:SetChecked(cb._get() == true)
@@ -2852,9 +2940,18 @@ local function buildSettingsView(parent)
 		tooltipShortcutBtn:SetWidth(ttW)
 		soundsShortcutBtn:SetWidth(sndW)
 		currencyShortcutBtn:SetWidth(max(156, mailW))
+		local rightW = max(360, w - leftW - 10)
+		local pillW = max(90, floor((rightW - 40) / 3))
+		for _, btn in pairs(sv.ahTabsModeBtns) do
+			if btn and btn.SetWidth then btn:SetWidth(pillW) end
+		end
 		if leftNote and leftNote.SetShown then
 			local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
 			leftNote:SetShown(lcH <= 0 or lcH >= 345)
+		end
+		if rightNote and rightNote.SetShown then
+			local rcH = (rightCard.GetHeight and rightCard:GetHeight()) or 0
+			rightNote:SetShown(rcH <= 0 or rcH >= 420)
 		end
 	end
 

@@ -15874,11 +15874,13 @@ do
 		local mmTabShown = (ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown())
 			or (ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown())
 			or (ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown())
+			or (ns.AHChrome and ns.AHChrome.IsHubShown and ns.AHChrome.IsHubShown())
 		if mmTabShown then
 			if _G.AuctionHouseFrame and _G.AuctionHouseFrame.SetDisplayMode
 				and _G.AuctionHouseFrameDisplayMode and _G.AuctionHouseFrameDisplayMode.Buy then
 				pcall(_G.AuctionHouseFrame.SetDisplayMode, _G.AuctionHouseFrame, _G.AuctionHouseFrameDisplayMode.Buy)
 			end
+			if ns.AHChrome and ns.AHChrome.IsHubShown and ns.AHChrome.IsHubShown() and ns.AHChrome.HideHub then ns.AHChrome.HideHub() end
 			if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.HideTab then ns.AHSellTab.HideTab() end
 			if ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown() and ns.AHBuyTab.HideTab then ns.AHBuyTab.HideTab() end
 			if ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown() and ns.AHCancelTab.HideTab then ns.AHCancelTab.HideTab() end
@@ -16003,6 +16005,10 @@ do
 			if not ahf or isSecretVal(ahf) or type(ahf) ~= "table" then return nil end
 			app.ui = app.ui or {}
 			local tab = app.ui.ahMMTab or _G.MerchantMasterAHTabBtn
+			if ns.AHChrome and type(ns.AHChrome.GetAHTabsMode) == "function" and ns.AHChrome.GetAHTabsMode() ~= "full" then
+				if tab and tab.Hide then tab:Hide() end
+				return tab
+			end
 			if not tab then
 				if type(_G.InCombatLockdown) == "function" then
 					local okC, inCombat = pcall(_G.InCombatLockdown)
@@ -31668,10 +31674,14 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		C_Timer.After(0, function()
 			ns.MarketScan.HookBuyFrame()
 			addAHSearchBarButton()
-			if ns.AHSellTab and ns.AHSellTab.EnsureAttached then ns.AHSellTab.EnsureAttached() end
-			if ns.AHBuyTab and ns.AHBuyTab.EnsureAttached then ns.AHBuyTab.EnsureAttached() end
-			if ns.AHCancelTab and ns.AHCancelTab.EnsureAttached then ns.AHCancelTab.EnsureAttached() end
-			if app.ensureAuctionHouseMMTab then app.ensureAuctionHouseMMTab() end
+			if ns.AHChrome and ns.AHChrome.ApplyAHTabsMode then
+				ns.AHChrome.ApplyAHTabsMode()
+			else
+				if ns.AHSellTab and ns.AHSellTab.EnsureAttached then ns.AHSellTab.EnsureAttached() end
+				if ns.AHBuyTab and ns.AHBuyTab.EnsureAttached then ns.AHBuyTab.EnsureAttached() end
+				if ns.AHCancelTab and ns.AHCancelTab.EnsureAttached then ns.AHCancelTab.EnsureAttached() end
+				if app.ensureAuctionHouseMMTab then app.ensureAuctionHouseMMTab() end
+			end
 			if app._ahBuyingMode and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() then
 				if panel and panel:IsShown() then panel:Hide() end
 				if app.dockCartBuyerModal then app.dockCartBuyerModal() end
@@ -31725,6 +31735,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 			ns.MinimizedBar.Refresh()
 		end
+		if ns.AHChrome and ns.AHChrome.OnAuctionHouseClosed then ns.AHChrome.OnAuctionHouseClosed() end
 		if ns.AHSellTab and ns.AHSellTab.OnAuctionHouseClosed then ns.AHSellTab.OnAuctionHouseClosed() end
 		if ns.AHBuyTab and ns.AHBuyTab.OnAuctionHouseClosed then ns.AHBuyTab.OnAuctionHouseClosed() end
 		if ns.AHBuyEngine and ns.AHBuyEngine.OnAuctionHouseClosed then ns.AHBuyEngine.OnAuctionHouseClosed() end

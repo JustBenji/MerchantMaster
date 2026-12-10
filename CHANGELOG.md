@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.10] - 2026-12-10
+
+*   **Auction House Tabs Mode (Console -> Settings):** Added a new **Auction House Tabs** selector in **Console -> Settings** with three options: **Fully Show** (default, keeps separate **MM Sell**, **MM Buy**, **MM Cancel**, and **Buying List** bottom tabs), **Short (1x MM)** (replaces them with a single compact **MM** tab), and **None** (hides all MerchantMaster Auction House bottom tabs cleanly).
+*   **New Single "MM" Auction Hub Screen (Short Mode):** Clicking the compact **MM** tab in **Short (1x MM)** mode opens the new **MerchantMaster Auction Hub** screen with clear cards to open **MM Buy**, **MM Sell**, or **MM Cancel** (plus **Buying List** and **AH Tab Settings** shortcuts), and a top switcher bar so you can jump between **MM Buy**, **MM Sell**, **MM Cancel**, and **< Hub** without leaving the tab.
+
 ## [3.7.9] - 2026-12-10
 
 *   **Sell Cost & Break-Even Readout (MM Sell + Tooltips):** Added your item cost basis and minimum Auction House break-even price (factoring in the dynamic AH cut) directly inside **MM Sell** and item hover tooltips so you can spot sales below cost before posting, without blocking manual undercuts or liquidation.
