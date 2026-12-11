@@ -853,7 +853,7 @@ function RM.Create(parent, ctx)
 		H.addColorRow(tip, tpal.accentGreen, "Est. Units Sold / Hr:", H.formatRate(cur.vel or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentBlue, "Distinct Items Moving:", H.formatInt(cur.mov or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentOrange, "Speed vs Past 7d:", string.format("%s (%+.2f)", tostring(cur.vReg or "Normal"), cur.vZH or 0), nil, tpal)
-		tip:AddLine("Estimated by watching the cheapest stacks disappear between AH scans.", 0.78, 0.82, 0.88, true)
+		tip:AddLine("Estimated from hourly Blizzard AH snapshots (counting partial stack shrinks, filtering high-price cancels and 2h/30m natural expiries; rolling 30d history updates forward as new polls arrive).", 0.78, 0.82, 0.88, true)
 	end)
 	H.attachTooltip(kpis[4], function(tip)
 		local sl = state.lastSlice

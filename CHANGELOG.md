@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.15] - 2026-12-11
+
+*   **Sales/Day v2 Engine & Unified Realm Velocity:** Upgraded the hourly AH snapshot velocity decoder (`7-field` v2 format with full `4-field` backwards compatibility) to track per-item post-launch windows, 24-hour pace, and formula reconciliation (`estSold / denomHours x 24h`). Fresh (`<=48h`) hourly snapshots are no longer diluted by 2-scan local diffs, `collecting` (`<3` diffs / `confidence = 0`) items display cleanly without fake zeros, and confirmed personal 7-day AH sales now act strictly as a one-way upward floor (`Your AH Sales (Floor)`) so selling 1 unit personally never overwrites higher realm market volume downward.
+*   **Transparent Sales/Day Tooltips Across All 14 UI Surfaces:** Replaced the ambiguous `"Blizzard"` label with `"AH Snapshots (Est.)"` and wired a shared pure-ASCII Sales/Day tooltip block (`compact` on row hover, `detailed` formula + Blizzard API note on `Sales/d` cell hover or `Shift` hold) across Super List (Recipes, Quick Look, All Items), Watchlist, Profit Spread, Outliers, Waylaid Crates, Writs, Reputation Unlocks, Favor Plan, Shopping Cart, Dashboard cards, Deep Analysis (`compCard`), Professor (`PATH`, `SHOP`, `BROWSE`), Goblin Finance (`View1`, `DeepDive`, `Top20` — never printing supply-ranking proxies as observed `/day` sales), Stock Book (with `<24h` launch-window warnings), Trainer Stats (hourly `%dh` formatting under `24h`), and Realm Market.
+
 ## [3.7.14] - 2026-12-11
 
 *   **Craftsman's Writ Delivery Locations Expanded (`148/150` Confirmed):** Mined local Forever/Questie/cache databases and upstream Forever addon catalogs to confirm `15` previously unmapped Artisan writ turn-in destinations (`43/45` Artisan, `148/150` total), including **Mount Hyjal** (`Field Repair Bot 74A` -> `Kaylaena Springwhisper`), two interactive object turn-ins (`Volcanic Breastplate` -> `Scorched Dwarf`, `Ghostweave Vest` -> `An Old Tombstone`), and in-game sighted customer `Ziv'al` (`Wicked Leather Pants` in Azshara). Updated the remaining `2` unconfirmed Slot 6 writs (`Darkrune Gauntlets`, `Cenarion Herb Bag`) to `Mount Hyjal (likely)` hints and harmonized `Mukomonji`'s coordinates (`62.39, 52.85`).

@@ -986,7 +986,7 @@ local bug3Ctx = {
 }
 local lensStats = ns.RecipeStats.Get(lensRec, bug3Ctx)
 check(lensStats ~= nil and lensStats.salesPerDay ~= nil and lensStats.salesPerDay > 0
-	and math.abs(lensStats.salesPerDay - 0.6) < 1e-6 and lensStats.salesScope == "Blizzard",
+	and math.abs(lensStats.salesPerDay - 0.6) < 1e-6 and lensStats.salesScope == "AH Snapshots (Est.)",
 	"BUG-3: expired auctions (pExp=3, pSold=0) must NOT wipe market velocity to 0, got "
 		.. tostring(lensStats and lensStats.salesPerDay) .. " / " .. tostring(lensStats and lensStats.salesScope))
 check(lensStats.marketSalesPerDay ~= nil and math.abs(lensStats.marketSalesPerDay - 0.6) < 1e-6

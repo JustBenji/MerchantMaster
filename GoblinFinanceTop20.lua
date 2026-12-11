@@ -496,19 +496,37 @@ function H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed)
         local okV, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econKey)
         if okV and type(vel) == "table" then
             local obsH = H.safeNum(vel.obsHours, nil)
-            if obsH ~= nil and obsH < 3 then
-                return 0.0, "unreliable"
+            local conf = H.safeNum(vel.confidence, nil)
+            if (obsH ~= nil and obsH < 3) or conf == 0 then
+                return 0.0, "collecting", vel
             end
             local ed = H.safeNum(vel.estDailySold, 0) or 0
             if ed < 0 then ed = 0 end
-            return ed, "live"
+            return max(0.0, ed), "live", vel
+        end
+    end
+    if ns.MarketScan and type(ns.MarketScan.GetLocalVelocity) == "function" then
+        local okL, lv = pcall(ns.MarketScan.GetLocalVelocity, id, econKey)
+        if okL and type(lv) == "table" then
+            local pairsCount = H.safeNum(lv.scanPairs, 0) or 0
+            local lEst = H.safeNum(lv.clearsPerDay, nil)
+            if pairsCount >= 2 and lEst ~= nil and lEst >= 0 then
+                return max(0.0, lEst), "local_scan", lv
+            end
         end
     end
     if hasRealmVelocity then
-        return 0.0, "observed_zero"
+        local truncated = false
+        if (not suppressed) and ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" then
+            local okM, sm = pcall(ns.Pricing.GetSnapshotMeta, econKey)
+            if okM and type(sm) == "table" and sm.velocityTruncated == true then
+                truncated = true
+            end
+        end
+        return 0.0, truncated and "no_data" or "observed_zero", nil
     end
     local fb = min(10.0, max(0, listed or 0) * 0.20)
-    return fb, "fallback"
+    return fb, "listing_proxy", nil
 end
 
 function H.resolveClassMeta(id)
@@ -667,6 +685,35 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 3. Plain-English Tooltip Line Builders (Zero WoW Escapes, Zero Jargon)
 ---------------------------------------------------------------------------------------------------
+local function formatTop20VelocityTag(row)
+    local vs = row.velSource
+    if vs == "live" then
+        local obsH = H.safeNum(row.velObsHours, nil)
+        local winTag = "7d avg"
+        if row.velIsNew == true and obsH and obsH > 0 then
+            if obsH < 48 then
+                winTag = format("New %dh", max(1, floor(obsH + 0.5)))
+            else
+                winTag = format("New %.1fd", obsH / 24.0)
+            end
+        elseif obsH and obsH > 0 then
+            if obsH >= 144 then
+                winTag = "7d avg"
+            elseif obsH >= 48 then
+                winTag = format("%.1fd", obsH / 24.0)
+            else
+                winTag = format("%dh", max(1, floor(obsH + 0.5)))
+            end
+        end
+        return "AH Snap Est.", winTag
+    elseif vs == "observed_zero" then
+        return "AH Snap 0", "7d avg"
+    elseif vs == "local_scan" then
+        return "Local Scan", "local scans"
+    end
+    return nil, nil
+end
+
 function H.buildBuyTipLines(row)
     local lines = {}
     local vs1 = H.roundClean(row.vsMed7Pct ~= nil and row.vsMed7Pct or (row.vs7dPct or 0), 1)
@@ -686,8 +733,21 @@ function H.buildBuyTipLines(row)
     end
     lines[#lines + 1] = format("1H Signal: %s  |  7D Trend: %s", techTxt, trendStr)
 
-    lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: %.1f/day (%.2fx turnover)",
-        row.listed or 0, row.estDailySold or 0, row.demSup or 0)
+    local vs = row.velSource
+    local srcShort, winTag = formatTop20VelocityTag(row)
+    local addSnapNote = false
+    if srcShort then
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: %.1f/day (%s, %s; %.2fx turnover)",
+            row.listed or 0, row.estDailySold or 0, srcShort, winTag, row.demSup or 0)
+        addSnapNote = (vs == "live" or vs == "observed_zero")
+    elseif vs == "collecting" then
+        local obsH = max(1, floor((H.safeNum(row.velObsHours, 1) or 1) + 0.5))
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: Collecting (%dh/3h diffs)",
+            row.listed or 0, obsH)
+    else
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: N/A (supply-ranked; no hourly sales feed)",
+            row.listed or 0)
+    end
     lines[#lines + 1] = format("Daily Market Volume: %s  |  Opportunity Score: %.1f/100",
         H.fmtCompactG(row.turnoverG or 0), H.roundClean(row.score or 0, 1))
 
@@ -720,6 +780,9 @@ function H.buildBuyTipLines(row)
         lines[#lines + 1] = format("Upcoming Event: %s (%s)",
             tostring(row.catalystTitle or row.catalystEventId or "Event"),
             tostring(row.catalystCountdown or ""))
+    end
+    if addSnapNote then
+        lines[#lines + 1] = "Velocity Note: Hourly Blizzard AH snapshot estimate (no official sales log; intra-hour trades unseen)."
     end
     return lines
 end
@@ -756,8 +819,21 @@ function H.buildSellTipLines(row)
             H.fmtPriceG(row.mkt7dG), vsSign, vs1, rngStr)
     end
 
-    lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: %.1f/day  |  Window Score: %.1f/100",
-        row.listed or 0, row.estDailySold or 0, H.roundClean(row.score or 0, 1))
+    local vs = row.velSource
+    local srcShort, winTag = formatTop20VelocityTag(row)
+    local addSnapNote = false
+    if srcShort then
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: %.1f/day (%s, %s)  |  Window Score: %.1f/100",
+            row.listed or 0, row.estDailySold or 0, srcShort, winTag, H.roundClean(row.score or 0, 1))
+        addSnapNote = (vs == "live" or vs == "observed_zero")
+    elseif vs == "collecting" then
+        local obsH = max(1, floor((H.safeNum(row.velObsHours, 1) or 1) + 0.5))
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: Collecting (%dh/3h diffs)  |  Window Score: %.1f/100",
+            row.listed or 0, obsH, H.roundClean(row.score or 0, 1))
+    else
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: N/A (no hourly sales feed)  |  Window Score: %.1f/100",
+            row.listed or 0, H.roundClean(row.score or 0, 1))
+    end
 
     if row.isFreeManual then
         lines[#lines + 1] = format("Avg Cost: Free (0g manual)  |  Est. Net Profit: +%s",
@@ -794,6 +870,9 @@ function H.buildSellTipLines(row)
         lines[#lines + 1] = format("Event Window: %s (%s)",
             tostring(row.catalystTitle or row.catalystEventId or "Event"),
             tostring(row.catalystCountdown or ""))
+    end
+    if addSnapNote then
+        lines[#lines + 1] = "Velocity Note: Hourly Blizzard AH snapshot estimate (no official sales log; intra-hour trades unseen)."
     end
     return lines
 end
@@ -849,11 +928,12 @@ function H.runBuyPipeline(ctx)
         if not allowed then return end
 
         -- Velocity & liquidity check (ZERO Hist7d / Depth calls before this!)
-        local estDailySold
+        local estDailySold, velSource, velRec
         if anchoredDailySold ~= nil then
             estDailySold = anchoredDailySold
+            velSource = "anchored"
         else
-            estDailySold = H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed)
+            estDailySold, velSource, velRec = H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed)
         end
         local turnoverG = spotG * estDailySold
         if totalRealmItems >= 60 then
@@ -935,6 +1015,9 @@ function H.runBuyPipeline(ctx)
             quality = quality,
             vendorCapG = vendorCapG,
             estDailySold = estDailySold,
+            velSource = velSource,
+            velObsHours = (type(velRec) == "table") and H.safeNum(velRec.obsHours or velRec.spanHours, nil) or nil,
+            velIsNew = (type(velRec) == "table" and velRec.isNewItem == true),
             turnoverG = turnoverG,
             demSup = demSup,
             mkt7dG = med7G,
@@ -1304,6 +1387,9 @@ function H.runBuyPipeline(ctx)
                         listed = c.listed,
                         numAuctions = c.numAuctions,
                         estDailySold = H.roundClean(c.estDailySold, 2),
+                        velSource = c.velSource,
+                        velObsHours = c.velObsHours,
+                        velIsNew = c.velIsNew,
                         demSup = H.roundClean(c.demSup, 2),
                         flow = H.roundClean(c.demSup, 2),
                         turnoverG = H.roundClean(c.turnoverG, 2),
@@ -1602,11 +1688,12 @@ function H.runSellPipeline(ctx)
             if spotC and spotC > 0 and listed and listed >= 1 then
                 local spotG = spotC / 10000.0
                 if spotG > 0 and spotG <= 25000.0 then
-                    local estDailySold
+                    local estDailySold, velSource, velRec
                     if anchoredSec then
                         estDailySold = max(1, floor((H.safeNum(anchoredSec.baseVol, 80) or 80) * 0.12))
+                        velSource = "anchored"
                     else
-                        estDailySold = H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed)
+                        estDailySold, velSource, velRec = H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed)
                     end
                     local netUnitG = spotG * ahNet
                     local netStackG = netUnitG * sellableQty
@@ -1639,6 +1726,9 @@ function H.runSellPipeline(ctx)
                                 rec = rec,
                                 anchoredSec = anchoredSec,
                                 estDailySold = estDailySold,
+                                velSource = velSource,
+                                velObsHours = (type(velRec) == "table") and H.safeNum(velRec.obsHours or velRec.spanHours, nil) or nil,
+                                velIsNew = (type(velRec) == "table" and velRec.isNewItem == true),
                                 netUnitG = netUnitG,
                                 netStackG = netStackG,
                                 grossStackG = spotG * sellableQty,
@@ -1927,6 +2017,9 @@ function H.runSellPipeline(ctx)
                     vs30dPct = vs30dPct,
                     listed = p.listed,
                     estDailySold = H.roundClean(p.estDailySold, 2),
+                    velSource = p.velSource,
+                    velObsHours = p.velObsHours,
+                    velIsNew = p.velIsNew,
                     demSup = H.roundClean(demSup, 2),
                     gakG = (gakG ~= nil) and ((gakG == 0) and 0.0 or H.roundPrice(gakG)) or nil,
                     gakSource = gakSource,

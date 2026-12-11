@@ -896,9 +896,22 @@ function H.buyRowEnter(btn)
         end
         n = H.tipSet(buf, n + 1, "1H Signal / 7D Trend", format("%s | %s", techV, trTxt), techCol)
     end
-    n = H.tipSet(buf, n + 1, "Daily Sell-Through",
-        format("%s (%s listed | ~%s sold/day)", H.fmtFlow(flow), H.fmtComma(listed), H.fmtDailySold(daily)),
-        (flow and flow >= 1.40) and C.COLORS.infoBright or C.COLORS.textPrimary)
+    local vs = row.velSource
+    if vs == "live" or vs == "observed_zero" or vs == "local_scan" then
+        local srcTag = (vs == "live" and "AH Snap Est.") or (vs == "observed_zero" and "AH Snap 0") or "Local Scan"
+        n = H.tipSet(buf, n + 1, "Daily Sell-Through",
+            format("%s (%s listed | %s sold/day, %s)", H.fmtFlow(flow), H.fmtComma(listed), H.fmtDailySold(daily), srcTag),
+            (flow and flow >= 1.40) and C.COLORS.infoBright or C.COLORS.textPrimary)
+    elseif vs == "collecting" then
+        local obsH = max(1, floor((tonumber(row.velObsHours) or 1) + 0.5))
+        n = H.tipSet(buf, n + 1, "Daily Sell-Through",
+            format("Collecting (%dh/3h diffs | %s listed)", obsH, H.fmtComma(listed)),
+            C.COLORS.warnBright)
+    else
+        n = H.tipSet(buf, n + 1, "Daily Sell-Through",
+            format("N/A (supply-ranked; %s listed)", H.fmtComma(listed)),
+            C.COLORS.textMuted)
+    end
     n = H.tipSet(buf, n + 1, "Est. 24h Gold Volume", H.fmtVolGold(turnG), C.COLORS.textBright)
     n = H.tipSet(buf, n + 1, "Primary Buy Edge", edgeText, edgeCol)
 
@@ -956,6 +969,24 @@ function H.sellRowEnter(btn)
         format("%s (%s net)", H.fmtGold(spotG), H.fmtGold(netUnitG)), C.COLORS.textBright)
     n = H.tipSet(buf, n + 1, "7-Day Average",
         format("%s (%s)", mkt7dG and H.fmtGold(mkt7dG) or "--", H.fmtSignedPct(vs7d, 1)), vsCol)
+    local vs = row.velSource
+    local listed = tonumber(row.listed) or 0
+    local daily = tonumber(row.estDailySold) or 0
+    if vs == "live" or vs == "observed_zero" or vs == "local_scan" then
+        local srcTag = (vs == "live" and "AH Snap Est.") or (vs == "observed_zero" and "AH Snap 0") or "Local Scan"
+        n = H.tipSet(buf, n + 1, "Est. Realm Sales",
+            format("%s/day (%s | %s listed)", H.fmtDailySold(daily), srcTag, H.fmtComma(listed)),
+            C.COLORS.infoBright)
+    elseif vs == "collecting" then
+        local obsH = max(1, floor((tonumber(row.velObsHours) or 1) + 0.5))
+        n = H.tipSet(buf, n + 1, "Est. Realm Sales",
+            format("Collecting (%dh/3h diffs | %s listed)", obsH, H.fmtComma(listed)),
+            C.COLORS.warnBright)
+    else
+        n = H.tipSet(buf, n + 1, "Est. Realm Sales",
+            format("N/A (no hourly sales feed | %s listed)", H.fmtComma(listed)),
+            C.COLORS.textMuted)
+    end
 
     if row.isFreeManual == true then
         n = H.tipSet(buf, n + 1, "Avg Cost", "Free (0g manual)", C.COLORS.textMint)

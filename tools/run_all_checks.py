@@ -175,6 +175,7 @@ def main() -> int:
         ("bugfixes_20261120", [LUA, str(TESTS / "test_bugfixes_20261120.lua")], TESTS),
         ("de_and_pricing", [LUA, str(TESTS / "test_de_and_pricing.lua")], TESTS),
         ("snapshot_pricing", [LUA, str(TESTS / "test_snapshot_pricing.lua")], TESTS),
+        ("sales_per_day_v2", [LUA, str(TESTS / "test_sales_per_day_v2.lua")], TESTS),
         ("heatmap_widgets", [LUA, str(TESTS / "test_heatmap_widgets.lua")], TESTS),
         ("deep_analysis_ui", [LUA, str(TESTS / "test_deep_analysis_ui.lua")], TESTS),
         ("snapshot_ui_status", [LUA, str(TESTS / "test_snapshot_ui_status.lua")], TESTS),

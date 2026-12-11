@@ -9808,10 +9808,15 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			end
 		end
 		if not row.isVendor then
-			local salesHdr = (ns.HasSnapshots and ns.HasSnapshots()) and "AH Stock / Snapshot Sales:" or "AH Stock / Est. Daily Sales:"
-			GameTooltip:AddDoubleLine(salesHdr,
-				string.format("%s listed  ·  %s / day", row.listed ~= nil and tostring(row.listed) or "—", row.dailySold ~= nil and string.format("%.2f", row.dailySold) or "—"),
-				0.85, 0.85, 0.85, 0.5, 0.9, 1)
+			GameTooltip:AddDoubleLine("AH Stock:", row.listed ~= nil and (tostring(row.listed) .. " listed") or "-", 0.85, 0.85, 0.85, 0.5, 0.9, 1)
+			if row.itemID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+				local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+				ns.Theme.AddSalesPerDayBlock(GameTooltip, row.itemID, {
+					mode = shiftFull and "detailed" or "compact",
+					row = row,
+					shiftHint = not shiftFull,
+				})
+			end
 		end
 		GameTooltip:AddLine(" ")
 		GameTooltip:AddLine("Click Row: search " .. tostring(row.qty) .. "x on Auction House", 0.65, 0.85, 1)
@@ -18559,7 +18564,16 @@ end
 			if d.demand then
 				GameTooltip:AddDoubleLine("Demand:", d.demand.stateLabel or d.demand.heatBadge, 0.85, 0.85, 0.85, 1, 1, 1)
 			end
-			GameTooltip:AddDoubleLine("Current AH Qty · Sales/Day:", string.format("%s listed  ·  %s / day", d.listed ~= nil and tostring(d.listed) or "—", d.dailySold and string.format("%.1f", d.dailySold) or "—"), 0.85, 0.85, 0.85, 0.5, 0.9, 1)
+			GameTooltip:AddDoubleLine("Current AH Qty:", d.listed ~= nil and (tostring(d.listed) .. " listed") or "-", 0.85, 0.85, 0.85, 0.5, 0.9, 1)
+			if d.itemID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+				local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+				ns.Theme.AddSalesPerDayBlock(GameTooltip, d.itemID, {
+					mode = shiftFull and "detailed" or "compact",
+					row = d,
+					numMade = d.numMade,
+					shiftHint = not shiftFull,
+				})
+			end
 			GameTooltip:AddDoubleLine("Unit Craft Cost:", ns.FormatMoneyCompact(d.craftCost), 0.85, 0.85, 0.85, 1, 1, 1)
 			if useOutlierTip then
 				GameTooltip:AddDoubleLine(d.isCustomPrice and "Your Custom Price:" or "Suggested Monopoly Price:", ns.FormatMoneyCompact(d.targetPrice), 0.85, 0.85, 0.85, 1, 0.85, 0.35)
@@ -19347,7 +19361,7 @@ end)()
 		{ key = "repSort",             label = "Rep",               width = 42,  minWidth = 38,  align = "LEFT", defaultAsc = true, hint = "Required faction reputation (green = met, red = required, - = none)" },
 		{ key = "goodScore",           label = "Why It Sells",      width = 92,  minWidth = 80,  grow = 240, align = "LEFT", defaultAsc = false, hint = "Best in Class, Writ Turn-In, Crate Mat, or high daily buyer volume" },
 		{ key = "listedSort",          label = "AH",                width = 36,  minWidth = 34,  align = "RIGHT", groupBreak = true, defaultAsc = true, hint = "Current quantity listed on the Auction House" },
-		{ key = "dailySold",           label = "Sales/d",           width = 60,  minWidth = 56,  align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
+		{ key = "dailySold",           label = "Sales/d",           width = 60,  minWidth = 56,  align = "RIGHT", defaultAsc = false, hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Average daily units sold." },
 		{ key = "demandSort",          label = "Hot / Cold",        width = 72,  minWidth = 68,  align = "LEFT", defaultAsc = false, hint = "Hot / Cold demand tier & Sales Ratio (Sales/Day / Current AH Qty)" },
 		{ key = "craftCost",           label = "Craft",             width = 68,  minWidth = 64,  align = "RIGHT", groupBreak = true, money = true, currencySection = "table_daily_crafts", hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
 		{ key = "ahPrice",             label = "AH Ea",             width = 64,  minWidth = 62,  align = "RIGHT", defaultAsc = false, money = true, currencySection = "table_daily_crafts", hint = "Current Auction House unit price" },
@@ -19394,7 +19408,16 @@ end)()
 		end
 		GameTooltip:AddDoubleLine("AH Unit Price:", ns.FormatMoneyCompact(row.ahPrice), 0.85, 0.85, 0.85, 1, 1, 1)
 		GameTooltip:AddDoubleLine("Realized Net Profit / Unit:", ns.FormatMoneyCompact(row.realizedProfit, true), 0.85, 0.85, 0.85, 1, 1, 1)
-		GameTooltip:AddDoubleLine("AH Qty · Sales / Day:", string.format("%s listed  ·  %.1f / day", row.listed ~= nil and tostring(row.listed) or "—", row.dailySold or 0), 0.85, 0.85, 0.85, 0.5, 0.9, 1)
+		GameTooltip:AddDoubleLine("AH Listed Qty:", row.listed ~= nil and (tostring(row.listed) .. " listed") or "-", 0.85, 0.85, 0.85, 0.5, 0.9, 1)
+		if row.itemID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			ns.Theme.AddSalesPerDayBlock(GameTooltip, row.itemID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = row,
+				numMade = row.numMade,
+				shiftHint = not shiftFull,
+			})
+		end
 		if row.demand then
 			GameTooltip:AddDoubleLine("Hot / Cold Demand:", row.demand.stateLabel or row.demand.heatBadge, 0.85, 0.85, 0.85, 1, 1, 1)
 		end
@@ -19503,6 +19526,8 @@ end)()
 				end
 				app.clickRecipeQuickLook(self, mouseBtn)
 			end)
+			r:SetScript("OnEnter", function(self) if self.data then showSpreadTooltip(self, self.data) end end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 
 		r.data = data
@@ -19756,7 +19781,7 @@ end)()
 		{ key = "repSort", label = "Rep", width = 50, minWidth = 44, align = "LEFT", defaultAsc = true, hint = "Required faction reputation (green = met, red = required, - = none)" },
 		{ key = "goodScore", label = "Product Quality", width = 92, minWidth = 78, align = "LEFT", defaultAsc = false, hint = "Why buyers want this item (Best in Class, Writ Turn-In, Crate Mat, or regional sales)" },
 		{ key = "listedSort", label = "AH Qty", width = 50, minWidth = 44, align = "RIGHT", groupBreak = true, defaultAsc = true, hint = "UNLISTED = 0 active AH listings (white bold); 1-2 = Thin Monopoly" },
-		{ key = "dailySold", label = "Sales/d", width = 64, minWidth = 58, align = "RIGHT", defaultAsc = false, hint = "Average daily units sold (Local Velocity / Region)" },
+		{ key = "dailySold", label = "Sales/d", width = 64, minWidth = 58, align = "RIGHT", defaultAsc = false, hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Average daily units sold." },
 		{ key = "demandSort", label = "Hot / Cold", width = 78, minWidth = 70, align = "LEFT", defaultAsc = false, hint = "UNLISTED (0) or Hot / Cold demand tier & Sales Ratio" },
 		{ key = "craftCost", label = "Craft Cost", width = 72, minWidth = 64, align = "RIGHT", groupBreak = true, money = true, currencySection = "table_monopolies", hint = "Smart per-item crafting cost ((Sub) indicates cheaper sub-craft)" },
 		{ key = "lastKnownSort", label = "Last AH", width = 74, minWidth = 66, align = "RIGHT", defaultAsc = false, money = true, currencySection = "table_monopolies", hint = "Last Known Auction House Price (Live AH history or Local Snapshot)" },
@@ -19786,8 +19811,16 @@ end)()
 		if row.craftAbility then
 			GameTooltip:AddDoubleLine("Able / Recipe Source:", row.craftAbility.ableToCraft and "Yes (Learned)" or (row.craftAbility.howDetail or row.craftAbility.howShort or "—"), 0.85, 0.85, 0.85, row.craftAbility.ableToCraft and 0.25 or 1, row.craftAbility.ableToCraft and 1 or 0.82, 0.35)
 		end
-		local outlierSalesHdr = (ns.HasSnapshots and ns.HasSnapshots()) and "AH Qty · Snapshot Sales/Day:" or "AH Qty · Est. Sales/Day:"
-		GameTooltip:AddDoubleLine(outlierSalesHdr, string.format("%s  ·  %s / day", (row.listed == 0) and "UNLISTED (0)" or (tostring(row.listed or "0") .. " listed"), row.dailySold and string.format("%.2f", row.dailySold) or "—"), 0.85, 0.85, 0.85, 1, 1, 1)
+		GameTooltip:AddDoubleLine("AH Stock:", (row.listed == 0) and "UNLISTED (0)" or (tostring(row.listed or "0") .. " listed"), 0.85, 0.85, 0.85, 1, 1, 1)
+		if row.itemID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			ns.Theme.AddSalesPerDayBlock(GameTooltip, row.itemID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = row,
+				numMade = row.numMade,
+				shiftHint = not shiftFull,
+			})
+		end
 		if row.demand then
 			GameTooltip:AddDoubleLine("Hot / Cold Demand:", row.demand.stateLabel or row.demand.heatBadge, 0.85, 0.85, 0.85, 1, 1, 1)
 		end
@@ -19903,6 +19936,8 @@ end)()
 				app.refreshOutlierSelection(d)
 				app.openQuickLook("recipe", app.buildRecipeQuickLookRow(d), { owner = self })
 			end)
+			r:SetScript("OnEnter", function(self) if self.data then showOutlierTooltip(self, self.data) end end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 
 		r.data = data
@@ -20097,7 +20132,7 @@ end)()
 		{ key = "reagentTotal",  label = "Reagent Total", width = 90,  minWidth = 60, align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Reagent Each x Qty" },
 		{ key = "reward",        label = "Reward",        width = 90,  minWidth = 58, align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Silver/copper cashback returned on quest turn-in" },
 		{ key = "totalPrice",    label = "Price Total",   width = 90,  minWidth = 62, align = "RIGHT",  groupBreak = true, money = true, moneySigned = true, currencySection = "table_crates", hint = "Net Cost = Crate Price + Reagent Total - Reward" },
-		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 48, align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this reagent" },
+		{ key = "dailySold",     label = "Sales / Day",   width = 64,  minWidth = 48, align = "RIGHT",  defaultAsc = false, hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Average daily sales of this reagent." },
 		{ key = "pricePerToken", label = "Price / Token", width = 90,  minWidth = 64, align = "RIGHT",  groupBreak = true, money = true, currencySection = "table_crates", hint = "Net Cost divided by Merchant's Favor tokens" },
 	}
 
@@ -20155,11 +20190,20 @@ end)()
 		if crateInfo then
 			appendCrateRepLines(GameTooltip, crateInfo)
 		end
-		GameTooltip:AddDoubleLine("Sales / Day (Crate · Reagent):",
-			string.format("%s / day  ·  %s / day",
-				row.crateDailySold ~= nil and string.format("%.2f", row.crateDailySold) or "—",
-				row.reagentDailySold ~= nil and string.format("%.1f", row.reagentDailySold) or "—"),
+		GameTooltip:AddDoubleLine("Sales / Day (Crate | Reagent):",
+			string.format("%s / day  |  %s / day",
+				row.crateDailySold ~= nil and string.format("%.2f", row.crateDailySold) or "-",
+				row.reagentDailySold ~= nil and string.format("%.1f", row.reagentDailySold) or "-"),
 			0.85, 0.85, 0.85, 0.5, 0.88, 1)
+		local salesTargetID = (focus == "crate" and row.crateID) or row.reagentID
+		if salesTargetID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			ns.Theme.AddSalesPerDayBlock(GameTooltip, salesTargetID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = row,
+				shiftHint = not shiftFull,
+			})
+		end
 		if row.profLabel ~= "" then
 			GameTooltip:AddDoubleLine("Profession / Skill:", string.format("%s (%d)", row.profLabel, row.skill or 1), 0.75, 0.75, 0.75, 0.9, 0.9, 0.9)
 		end
@@ -20369,6 +20413,8 @@ end)()
 				end
 				app.searchAH(row.reagentName, row.reagentQty, row.reagentID)
 			end)
+			r:SetScript("OnEnter", function(self) if self.data then showCrateTooltip(self, self.data, "reagent") end end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 
 		r.data = data
@@ -20985,11 +21031,20 @@ end)()
 		GameTooltip:AddDoubleLine("Coin Pouch Refund" .. pTier .. ":", pRef .. pMax, 0.75, 0.95, 0.75, 0.35, 1, 0.45)
 		GameTooltip:AddDoubleLine("Net Turn-In Cost:", ns.FormatMoneyCompact(row.totalPrice), 1, 0.82, 0, (row.totalPrice and row.totalPrice <= 0) and 0.25 or 1, 1, (row.totalPrice and row.totalPrice <= 0) and 0.35 or 1)
 		GameTooltip:AddDoubleLine(string.format("Reputation Gained (+%d Rep):", row.rep), row.pricePerRep ~= nil and (ns.FormatMoneyCompact(row.pricePerRep) .. " / rep") or "—", 1, 0.82, 0, 0.2, 1, 0.2)
-		GameTooltip:AddDoubleLine("Sales / Day (Writ · Turn-In):",
-			string.format("%s / day  ·  %s / day",
-				row.writDailySold ~= nil and string.format("%.2f", row.writDailySold) or "—",
-				row.reqDailySold ~= nil and string.format("%.2f", row.reqDailySold) or "—"),
+		GameTooltip:AddDoubleLine("Sales / Day (Writ | Turn-In):",
+			string.format("%s / day  |  %s / day",
+				row.writDailySold ~= nil and string.format("%.2f", row.writDailySold) or "-",
+				row.reqDailySold ~= nil and string.format("%.2f", row.reqDailySold) or "-"),
 			0.85, 0.85, 0.85, 0.5, 0.88, 1)
+		local writTargetID = row.reqItemID or row.writID
+		if writTargetID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			ns.Theme.AddSalesPerDayBlock(GameTooltip, writTargetID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = row,
+				shiftHint = not shiftFull,
+			})
+		end
 		GameTooltip:AddLine(" ")
 		GameTooltip:AddLine("Click [Turn-In Area]: filter to this Zone  ·  Right-Click: All Zones", 0.55, 0.9, 1)
 		GameTooltip:AddLine("Click + Buy: add Writ + Item to Shopping List  ·  Shift-Click: buy on AH", 0.65, 0.85, 1)
@@ -23269,7 +23324,7 @@ local superListContext = {
 		{ key = "favorGoldCost", label = "Est. Favor Gold",          width = 84,  minWidth = 68,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Estimated gold cost of those Favor tokens using #1 Waylaid Crate" },
 		{ key = "ahValue",       label = "AH Value",                 width = 84,  minWidth = 68,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_writs", hint = "Live Auction House buyout value for sellable crafted items and tradeable Favor recipes" },
 		{ key = "craftProfit",   label = "Net Profit",               width = 86,  minWidth = 72,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Crafted items: per-craft net AH profit. Tradeable recipes: net AH flip profit (after 5% fee minus Est. Favor Gold)" },
-		{ key = "dailySold",     label = "Sales / Day",              width = 64,  minWidth = 48,  align = "RIGHT",  defaultAsc = false, hint = "Average daily AH sales of crafted output or tradeable recipe scroll" },
+		{ key = "dailySold",     label = "Sales / Day",              width = 64,  minWidth = 48,  align = "RIGHT",  defaultAsc = false, hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Average daily AH sales of crafted output or tradeable recipe scroll." },
 		{ key = "statusSort",    label = "Status",                   width = 114, minWidth = 82,  align = "LEFT",   hint = "Current unlock or AH flip availability on your character" },
 	}
 	local REP_MASTER_BY_KEY = {}
@@ -23296,6 +23351,47 @@ local superListContext = {
 		r._layoutEpoch = nil
 	end
 
+	app.ui._showRepUnlockTooltip = function(owner, d)
+		if not d then return end
+		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+		if d.itemID and GameTooltip.SetItemByID then
+			GameTooltip:SetItemByID(d.itemID)
+		elseif d.itemID then
+			GameTooltip:SetHyperlink("item:" .. d.itemID)
+		else
+			GameTooltip:AddLine(d.name, 1, 0.82, 0)
+		end
+		if d.ahValue ~= nil then
+			GameTooltip:AddDoubleLine("AH Value:", ns.FormatMoneyCompact(d.ahValue, false, "table_writs"), 0.85, 0.85, 0.85, 1, 0.9, 0.45)
+		end
+		if d.isRecipeItem and d.craftProfit ~= nil then
+			GameTooltip:AddDoubleLine("Net Flip Profit (after 5% AH cut):", ns.FormatMoneyCompact(d.craftProfit, true, "table_writs"), 0.85, 0.85, 0.85, 0.35, 1, 0.45)
+		end
+		if d.sellable and d.itemID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			ns.Theme.AddSalesPerDayBlock(GameTooltip, d.itemID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = d,
+				shiftHint = not shiftFull,
+			})
+		end
+		if d.note then
+			GameTooltip:AddLine(" ")
+			GameTooltip:AddLine(d.note, 0.8, 0.9, 1, true)
+		end
+		if d.recipe and d.recipe.effectText and d.recipe.effectText ~= "" then
+			GameTooltip:AddLine(" ")
+			GameTooltip:AddLine("Forever Effect: " .. d.recipe.effectText, 0.45, 1, 0.65, true)
+		end
+		if d.bisInfo and d.bisInfo.hasEval then
+			GameTooltip:AddDoubleLine("Best in Class (" .. (d.bisInfo.classLabel or "") .. "):",
+				d.bisInfo.isBiS and ("* YES (#1 of " .. tostring(d.bisInfo.total) .. ")") or string.format("#%d of %d (Best: %s)", d.bisInfo.rank, d.bisInfo.total, d.bisInfo.bestName or "#1"),
+				0.85, 0.85, 0.85, d.bisInfo.isBiS and 1 or 0.8, d.bisInfo.isBiS and 0.84 or 0.85, d.bisInfo.isBiS and 0 or 0.85)
+		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
+		GameTooltip:Show()
+	end
+
 	app.ui.repTable = createSortableTable(repView, -210, "rep", UNLOCK_COLS, function(r, data, tbl)
 		if not r.cellsByKey then
 			applyRowHighlight(r)
@@ -23317,37 +23413,7 @@ local superListContext = {
 					applySafeFont(btn.fs, 11, "regular")
 					ns.Theme.AutoThemeText(btn.fs)
 					btn:SetScript("OnEnter", function(self)
-						local d = self:GetParent().data
-						if not d then return end
-						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-						if d.itemID and GameTooltip.SetItemByID then
-							GameTooltip:SetItemByID(d.itemID)
-						elseif d.itemID then
-							GameTooltip:SetHyperlink("item:" .. d.itemID)
-						else
-							GameTooltip:AddLine(d.name, 1, 0.82, 0)
-						end
-						if d.ahValue ~= nil then
-							GameTooltip:AddDoubleLine("AH Value:", ns.FormatMoneyCompact(d.ahValue, false, "table_writs"), 0.85, 0.85, 0.85, 1, 0.9, 0.45)
-						end
-						if d.isRecipeItem and d.craftProfit ~= nil then
-							GameTooltip:AddDoubleLine("Net Flip Profit (after 5% AH cut):", ns.FormatMoneyCompact(d.craftProfit, true, "table_writs"), 0.85, 0.85, 0.85, 0.35, 1, 0.45)
-						end
-						if d.note then
-							GameTooltip:AddLine(" ")
-							GameTooltip:AddLine(d.note, 0.8, 0.9, 1, true)
-						end
-						if d.recipe and d.recipe.effectText and d.recipe.effectText ~= "" then
-							GameTooltip:AddLine(" ")
-							GameTooltip:AddLine("Forever Effect: " .. d.recipe.effectText, 0.45, 1, 0.65, true)
-						end
-						if d.bisInfo and d.bisInfo.hasEval then
-							GameTooltip:AddDoubleLine("Best in Class (" .. (d.bisInfo.classLabel or "") .. "):",
-								d.bisInfo.isBiS and ("* YES (#1 of " .. tostring(d.bisInfo.total) .. ")") or string.format("#%d of %d (Best: %s)", d.bisInfo.rank, d.bisInfo.total, d.bisInfo.bestName or "#1"),
-								0.85, 0.85, 0.85, d.bisInfo.isBiS and 1 or 0.8, d.bisInfo.isBiS and 0.84 or 0.85, d.bisInfo.isBiS and 0 or 0.85)
-						end
-						ns._mmHostAnim.LiftTooltip(GameTooltip)
-						GameTooltip:Show()
+						if app.ui._showRepUnlockTooltip then app.ui._showRepUnlockTooltip(self, self:GetParent().data) end
 					end)
 					btn:SetScript("OnLeave", GameTooltip_Hide)
 					btn:SetScript("OnClick", function(self)
@@ -23386,6 +23452,10 @@ local superListContext = {
 					r.cellsByKey[col.key] = fs
 				end
 			end
+			r:SetScript("OnEnter", function(self)
+				if self.data and app.ui._showRepUnlockTooltip then app.ui._showRepUnlockTooltip(self, self.data) end
+			end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 		if r._repColEpoch ~= repColEpoch then
 			syncRepRowCells(r)
@@ -24176,9 +24246,29 @@ end)()
 		{ key = "grossTotal",    label = "Gross Cost",     width = 92, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Crate + Material spend before quest coin cashback" },
 		{ key = "rewardTotal",   label = "Reward",         width = 76, minWidth = 92,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Quest silver/copper cashback returned" },
 		{ key = "netTotal",      label = "Net Cost",       width = 92, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_crates", hint = "Gross Cost minus Quest Reward" },
-		{ key = "dailySold",     label = "Sales / Day",    width = 70,  align = "RIGHT",  defaultAsc = false, hint = "Average daily sales of this material" },
+		{ key = "dailySold",     label = "Sales / Day",    width = 70,  align = "RIGHT",  defaultAsc = false, hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Average daily sales of this material." },
 		{ key = "pricePerToken", label = "Price / Token",  width = 92, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Effective copper per Merchant's Favor token on this leg" },
 	}
+
+	app.ui._showFavorPlanTooltip = function(owner, row, itemID)
+		if not (row and itemID) then return end
+		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+		suppressCratePostCall = true
+		if GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, itemID)
+		else pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. itemID) end
+		suppressCratePostCall = false
+		if ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, itemID) end
+		if ns.Theme and ns.Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			ns.Theme.AddSalesPerDayBlock(GameTooltip, itemID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = row,
+				shiftHint = not shiftFull,
+			})
+		end
+		ns._mmHostAnim.LiftTooltip(GameTooltip)
+		GameTooltip:Show()
+	end
 
 	app.ui.favorPlanTable = createSortableTable(calcView, -63, "calc_favor", FAVOR_PLAN_COLS, function(r, data, tbl)
 		if not r.cells then
@@ -24196,15 +24286,7 @@ end)()
 					btn:SetScript("OnEnter", function(self)
 						local row = self:GetParent().data
 						local itemID = row and ((i == 2) and row.crateID or row.reagentID)
-						if not itemID then return end
-						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-						suppressCratePostCall = true
-						if GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, itemID)
-						else pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. itemID) end
-						suppressCratePostCall = false
-						if ns.AppendCrateTooltip then ns.AppendCrateTooltip(GameTooltip, itemID) end
-						ns._mmHostAnim.LiftTooltip(GameTooltip)
-						GameTooltip:Show()
+						if app.ui._showFavorPlanTooltip then app.ui._showFavorPlanTooltip(self, row, itemID) end
 					end)
 					btn:SetScript("OnLeave", GameTooltip_Hide)
 					btn:SetScript("OnClick", forwardRowClick)
@@ -24221,6 +24303,13 @@ end)()
 			r:SetScript("OnClick", function(self)
 				if self.data then app.searchAH(self.data.crateFullName, self.data.count, self.data.crateID) end
 			end)
+			r:SetScript("OnEnter", function(self)
+				local row = self.data
+				if row and app.ui._showFavorPlanTooltip then
+					app.ui._showFavorPlanTooltip(self, row, row.reagentID or row.crateID)
+				end
+			end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 		r.data = data
 		setRowStripe(r, "zebra", data.rowIndex)

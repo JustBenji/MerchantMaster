@@ -383,42 +383,38 @@ local function evaluate(recipe, context, state)
     row.coverageStart=state.coverageStart
     if row.sellable and row.outputItemID then
         row.marketDemand=ns.GetMultiSourceDemand and ns.GetMultiSourceDemand(row.outputItemID,state.econ) or nil
-        local fallbackDaily = nonnegative(row.dailySold)
         local personal=state.personal and state.personal[row.outputItemID]
         local pSold=personal and (nonnegative(personal.ahSold) or nonnegative(personal.sold)) or 0
         local pExp=personal and nonnegative(personal.expired) or 0
         if state.personal then
-            row.personalSalesPerDay=personal and (nonnegative(personal.ahVelocity) or nonnegative(personal.velocity)) or nil
+            row.personalSalesPerDay=personal and (nonnegative(personal.ahVelocity) or nonnegative(personal.velocity) or (pSold > 0 and (pSold / 7) or nil)) or nil
             row.personalSold7d=pSold; row.personalExpired7d=pExp
             row.personalSellThrough=personal and (nonnegative(personal.ahSellThrough) or nonnegative(personal.saleRate)) or nil
             row.personalCancelChurn=personal and nonnegative(personal.cancelChurn) or nil
+            if personal then
+                row.isSlowing = (readable(personal.ahIsSlowing) and personal.ahIsSlowing == true)
+                    or (readable(personal.isSlowing) and personal.isSlowing == true) or false
+            end
         end
         local md = row.marketDemand
-        local snapDaily = md and nonnegative(md.snapDailySold) or nil
-        row.marketSalesPerDay = md and nonnegative(md.effectiveDailySold) or nil
-        row.snapDailySold = snapDaily
-        row.demandSource = md and text(md.demandSource) or nil
-        if personal and pSold > 0 then
-            row.salesPerDay = nonnegative(personal.ahVelocity) or nonnegative(personal.velocity) or 0
-            row.isSlowing = (readable(personal.ahIsSlowing) and personal.ahIsSlowing == true)
-                or (readable(personal.isSlowing) and personal.isSlowing == true) or false
-            row.salesScope = "Personal"; row.salesWindowDays = 7
-        elseif snapDaily and snapDaily > 0 then
-            row.salesPerDay = snapDaily
-            row.salesScope = "Blizzard"; row.salesWindowDays = 7
-        elseif md and nonnegative(md.localClearsPerDay) then
-            row.salesPerDay = nonnegative(md.localClearsPerDay)
-            row.salesScope = "Local Scan"; row.salesWindowDays = 3
-        elseif fallbackDaily ~= nil then
-            row.salesPerDay = fallbackDaily
-            row.salesScope = "Blizzard"; row.salesWindowDays = 7
-        elseif personal and pExp > 0 then
-            row.salesPerDay = 0
-            row.isSlowing = (readable(personal.ahIsSlowing) and personal.ahIsSlowing == true)
-                or (readable(personal.isSlowing) and personal.isSlowing == true) or false
-            row.salesScope = "Personal"; row.salesWindowDays = 7
-        else
-            row.salesPerDay = nil
+        row.snapDailySold = md and nonnegative(md.snapDailySold) or nil
+        local info = ns.GetSalesDisplayInfo and ns.GetSalesDisplayInfo(row.outputItemID, state.econ, md) or nil
+        row.salesPerDay = info and nonnegative(info.salesPerDay) or nil
+        row.salesScope = info and (info.salesPerDay ~= nil or info.isCollecting) and info.scopeLabel or nil
+        row.salesWindowHours = info and nonnegative(info.itemObsHours) or nil
+        row.salesWindowDays = (row.salesWindowHours and row.salesWindowHours > 0) and (row.salesWindowHours / 24) or nil
+        row.marketSalesPerDay = (info and nonnegative(info.marketDailySold)) or row.salesPerDay
+        local pDaily = (personal and pSold > 0) and (row.personalSalesPerDay or (pSold / 7)) or nil
+        if pDaily and pDaily > 0 and (row.salesPerDay == nil or pDaily > row.salesPerDay) then
+            row.salesPerDay = pDaily
+            row.salesScope = "Your AH Sales (Floor)"
+            row.salesWindowHours = 168
+            row.salesWindowDays = 7
+        end
+        row.demandSource = row.salesScope
+        if type(ns.EvaluateMarketDemand) == "function" then
+            row.demand = ns.EvaluateMarketDemand(row.listed, row.salesPerDay, row.sellable)
+            row.demandSort = row.demand and row.demand.demandScore or nil
         end
         if row.salesPerDay and row.unitAH then row.turnoverPerDay=row.salesPerDay*row.unitAH else row.turnoverPerDay=nil end
     else
@@ -820,16 +816,24 @@ local function setQuickLookMarket(data, row, state, itemID, slotSales, listed, l
     local hasSnapVel = false
     if itemID and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local okV, snapVel = pcall(ns.Pricing.GetItemSnapshotVelocity, itemID, state.economy)
-        if okV and tableValue(snapVel) and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3 then
+        if okV and tableValue(snapVel) and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3
+            and (snapVel.confidence == nil or (number(snapVel.confidence) or 0) > 0) then
             snapVelEst = nonnegative(snapVel.estDailySold)
             if snapVelEst ~= nil then
                 hasSnapVel = true
             end
         end
     end
-    local liveSalesPerDay = nonnegative(row.salesPerDay) or nonnegative(row.dailySold)
+    local info = itemID and ns.GetSalesDisplayInfo and ns.GetSalesDisplayInfo(itemID, state.economy) or nil
+    local liveSalesPerDay = (info and nonnegative(info.salesPerDay))
+        or nonnegative(row.salesPerDay) or nonnegative(row.dailySold)
         or nonnegative(row.writDailySold) or nonnegative(row.reqDailySold) or snapVelEst or sales.last
-    local demandRate = (data.kind == "recipe" and row.demand and nonnegative(row.dailySold))
+    if info and (info.salesPerDay ~= nil or info.isCollecting) and text(info.scopeLabel) then
+        salesSource = info.scopeLabel
+    end
+    data.salesItemID = itemID
+    local demandRate = (info and nonnegative(info.salesPerDay))
+        or (data.kind == "recipe" and row.demand and nonnegative(row.salesPerDay))
         or nonnegative(row.marketSalesPerDay) or snapVelEst or liveSalesPerDay
     local demandValues = {}
     for slot = 1, slotCount do

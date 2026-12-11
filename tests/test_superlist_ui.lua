@@ -339,11 +339,11 @@ rich.sourceCost.copper=100
 box._view._initFn(pool[1],rich)
 check(pool[1].cells[17].fs:GetText()==ns.FormatMoneyCompact(100)..' + 150 Favor','explicit mixed cost remains visible for auditing')
 rich.sourceCost.copper=nil; box._view._initFn(pool[1],rich)
-check(pool[1].cells[10]:GetScript('OnEnter') == nil, 'the Sales per day cell has no tooltip script')
+check(type(pool[1].cells[10]:GetScript('OnEnter')) == 'function', 'the Sales per day cell has a dedicated tooltip script')
 local richNameCell = pool[1].cellGroup.cellsByKey.name
 richNameCell:GetScript('OnEnter')(richNameCell)
 local tip=table.concat(GameTooltip._lines,' ')
-check(tip:find('Personal',1,true) and tip:find('7 days',1,true),'sales tooltip identifies scope and window')
+check(tip:find('Your AH Sales (Floor)',1,true) and tip:find('7d personal',1,true),'sales tooltip identifies scope and window')
 check(tip:find('not realized ledger revenue',1,true),'turnover tooltip states gross estimate')
 check(tip:find('Why Buyers Need It',1,true) and tip:find('Reputation required',1,true) and tip:find('Hold Shift:',1,true),'tooltip includes Why Buyers Need It, Reputation required, and Shift hint')
 check(not tip:find('Sellers:',1,true) and not tip:find('Seller observation:',1,true),'seller statistics absent from Super List tooltip')

@@ -1240,6 +1240,8 @@ local function parseSnapshotMeta(rawData)
 		depthCount = finiteNumber(tonumber(tbl.depthCount)) or 0,
 		velocityCount = finiteNumber(tonumber(tbl.velocityCount)) or 0,
 		velocityObsHours = finiteNumber(tonumber(tbl.velocityObsHours)) or 0,
+		velocityTotalHoursX10 = finiteNumber(tonumber(tbl.velocityTotalHoursX10)) or 0,
+		velocityTruncated = (tbl.velocityTruncated == true),
 		tz = tzRaw,
 		tzOffsetMin = finiteNumber(tonumber(tbl.tzOffsetMin), true),
 	}
@@ -2900,6 +2902,9 @@ function ns.Pricing.GetSnapshotMeta(econOverride)
 		depthCount = m.depthCount or 0,
 		velocityCount = m.velocityCount or 0,
 		velocityObsHours = m.velocityObsHours or 0,
+		velocityTotalHours = (type(m.velocityTotalHoursX10) == "number" and m.velocityTotalHoursX10 > 0)
+			and (m.velocityTotalHoursX10 / 10) or nil,
+		velocityTruncated = (m.velocityTruncated == true),
 	}
 end
 
@@ -3012,17 +3017,37 @@ local function ensureVelocityParsed(raw)
 					local idStr, rest = string.match(entry, "^%s*(%d+):(.*)$")
 					local id = idStr and tonumber(idStr)
 					if id and id > 0 and rest then
-						local f1, f2, f3, f4 = string.match(rest, "^([^,]*),([^,]*),([^,]*),([^,%s]*)")
-						if f1 ~= nil then
+						local f1, f2, f3, f4, tail = string.match(rest, "^([^,]*),([^,]*),([^,]*),([^,%s]*)(.*)$")
+						if f1 ~= nil and f1 ~= "" then
 							local estX1000 = decodeBase32(f1)
 							local obsHours = decodeBase32(f2)
 							local conf = decodeBase32(f3)
 							local raw7d = decodeBase32(f4)
+							local f5, f6, f7
+							if tail and tail ~= "" then
+								f5, f6, f7 = string.match(tail, "^,([^,]*),([^,]*),([^,%s]*)")
+							end
+							local flags = (f7 and f7 ~= "") and decodeBase32(f7) or 0
+							local isCommodity = (flags % 2) == 1
+							local isNewItem = (math.floor(flags / 2) % 2) == 1
+							local has24h = (math.floor(flags / 4) % 2) == 1
+							local est24hSold = (has24h and f5 and f5 ~= "") and (decodeBase32(f5) / 1000) or nil
+							local denomHours = (f6 and f6 ~= "") and (decodeBase32(f6) / 10) or nil
+							if denomHours and denomHours <= 0 then denomHours = nil end
+							local estDailySold = estX1000 / 1000
+							local estSold = denomHours and ((estDailySold * denomHours) / 24) or nil
 							parsed[id] = {
-								estDailySold = estX1000 / 1000,
+								estDailySold = estDailySold,
 								obsHours = obsHours,
 								confidence = conf,
 								raw7d = raw7d,
+								est24hSold = est24hSold,
+								denomHours = denomHours,
+								estSold = estSold,
+								flags = flags,
+								isCommodity = isCommodity,
+								isNewItem = isNewItem,
+								has24h = has24h,
 								updatedAt = metaUpdatedAt,
 								source = metaSource,
 							}
@@ -3057,10 +3082,18 @@ function ns.Pricing.GetItemSnapshotVelocity(itemID, econOverride)
 		obsHours = rec.obsHours,
 		confidence = rec.confidence,
 		raw7d = rec.raw7d,
+		est24hSold = rec.est24hSold,
+		denomHours = rec.denomHours,
+		estSold = rec.estSold,
+		flags = rec.flags,
+		isCommodity = rec.isCommodity,
+		isNewItem = rec.isNewItem,
+		has24h = rec.has24h,
 		updatedAt = rec.updatedAt,
 		source = rec.source,
 	}
 end
+ns.Pricing._defaultGetItemSnapshotVelocity = ns.Pricing.GetItemSnapshotVelocity
 
 local function resolveClockSpec(tzSpec)
 	if type(tzSpec) == "string" then
@@ -5459,17 +5492,43 @@ function ns.GetNumListed(itemID)
 	return val
 end
 
--- Daily sales rate from Blizzard Local Snapshot hourly velocity (obsHours >= 3),
--- falling back cleanly to Live AH MarketScan.GetLocalVelocity (>= 2 scan pairs, >= 15m span).
+-- Daily sales rate from hourly AH snapshots (<=48h fresh, obsHours >= 3, confidence > 0),
+-- falling back cleanly to Live AH MarketScan.GetLocalVelocity (>= 2 scan pairs, >= 15m span)
+-- and stale snapshot velocity when no local scan velocity is available.
 local function computeDailySold(itemID, economy)
 	local econKey = (ns.ResolveEconKey or resolveEconKeyCore)(economy)
 	if not econKey or econKey == "" then return nil end
-	local snapVel = getItemSnapshotVelocityRaw(itemID, econKey)
-	local snapEst = nil
-	if snapVel and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3 then
-		snapEst = demandNumber(snapVel.estDailySold)
-		if snapEst and snapEst > 0 then
-			return snapEst
+	local suppressed = ns.IsLocalSnapshotSuppressed()
+	local snapVel = nil
+	if not suppressed then
+		if ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function"
+			and ns.Pricing.GetItemSnapshotVelocity ~= ns.Pricing._defaultGetItemSnapshotVelocity then
+			snapVel = ns.Pricing.GetItemSnapshotVelocity(itemID, econKey)
+		else
+			snapVel = getItemSnapshotVelocityRaw(itemID, econKey)
+		end
+	end
+	local hasValidSnap = snapVel and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3
+		and (snapVel.confidence == nil or snapVel.confidence > 0)
+	local snapMeta = (not suppressed) and getSnapshotMetaRaw(econKey) or nil
+	local now = (type(time) == "function" and tonumber(time())) or 0
+	local snapUpdatedAt = (snapMeta and tonumber(snapMeta.updatedAt))
+		or (snapVel and tonumber(snapVel.updatedAt)) or 0
+	local snapFresh = (not suppressed)
+		and ((snapUpdatedAt > 0 and now > 0 and (now - snapUpdatedAt) <= 172800)
+			or (snapUpdatedAt == 0 and snapVel ~= nil))
+	if snapFresh then
+		if hasValidSnap then
+			local snapEst = demandNumber(snapVel.estDailySold)
+			if snapEst ~= nil then
+				return snapEst
+			end
+		elseif snapVel == nil and snapMeta and snapMeta.velocityTruncated ~= true
+			and (tonumber(snapMeta.velocityObsHours) or 0) >= 12 then
+			local _, snapRec = ns.QueryLocalSnapshot(itemID, econKey)
+			if snapRec and (tonumber(snapRec.qty) or 0) > 0 then
+				return 0
+			end
 		end
 	end
 	local ms = ns.MarketScan
@@ -5479,13 +5538,14 @@ local function computeDailySold(itemID, economy)
 			local pairsCount = tonumber(vel.scanPairs) or 0
 			local localEst = demandNumber(vel.clearsPerDay)
 			if pairsCount >= 2 and localEst ~= nil then
-				if localEst > 0 or snapEst == nil then
-					return localEst
-				end
+				return localEst
 			end
 		end
 	end
-	return snapEst
+	if (not snapFresh) and (not suppressed) and hasValidSnap then
+		return demandNumber(snapVel.estDailySold)
+	end
+	return nil
 end
 
 function ns.GetDailySold(itemID)
@@ -5503,6 +5563,7 @@ function ns.GetDailySold(itemID)
 	end
 	return val
 end
+ns.Pricing._defaultGetDailySold = ns.GetDailySold
 
 -- Single-realm daily sales rate from Blizzard Local Snapshot hourly velocity (share = 1.0)
 function ns.GetRealmAdjustedDailySold(itemID)
@@ -5706,13 +5767,68 @@ local function queryPersonalDailySold(itemID, econKey, model, ver, storeDB, mode
 end
 
 do
+	local SOURCE_LABELS = {
+		snapshot       = { full = "AH Snapshots (Est.)",       short = "AH Snap Est." },
+		snapshot_zero  = { full = "AH Snapshots (0 sold)",     short = "AH Snap 0" },
+		snapshot_stale = { full = "AH Snapshots (Stale)",      short = "AH Snap Stale" },
+		local_scan     = { full = "Local AH Scans (Est.)",     short = "Local Scan" },
+		personal_floor = { full = "Your AH Sales (Floor)",     short = "Your Sales Floor" },
+		tsm            = { full = "TSM Region (Opt-In)",       short = "TSM Region" },
+		collecting     = { full = "AH Snapshots (Collecting)", short = "Collecting" },
+		none           = { full = "No data",                   short = "No data" },
+	}
+
+	local function resolveScopePair(key)
+		local entry = SOURCE_LABELS[key] or SOURCE_LABELS.none
+		return entry.full, entry.short
+	end
+
+	local function formatWindowTags(sourceKey, isNewItem, itemObsHours, localScanPairs, localSpanHours)
+		local obsH = (type(itemObsHours) == "number" and itemObsHours > 0) and itemObsHours or 0
+		local roundedH = math.max(1, math.floor(obsH + 0.5))
+		if sourceKey == "snapshot" or sourceKey == "snapshot_zero" or sourceKey == "snapshot_stale" then
+			if isNewItem then
+				if obsH < 48 then
+					return string.format("New item - %dh tracked", roundedH), string.format("New %dh", roundedH)
+				end
+				local dStr = string.format("%.1fd", obsH / 24)
+				return "New item - " .. dStr .. " tracked", "New " .. dStr
+			end
+			if obsH >= 144 then
+				return "7d avg", "7d avg"
+			elseif obsH >= 48 then
+				local dStr = string.format("%.1fd", obsH / 24)
+				return dStr .. " tracked", dStr
+			elseif obsH > 0 then
+				return string.format("%dh tracked", roundedH), string.format("%dh", roundedH)
+			end
+			return "7d avg", "7d avg"
+		elseif sourceKey == "local_scan" then
+			local pairsN = math.max(0, math.floor((tonumber(localScanPairs) or 0) + 0.5))
+			local spanH = (type(localSpanHours) == "number" and localSpanHours > 0) and localSpanHours or nil
+			if spanH then
+				return string.format("%d scan pairs, %.1fh", pairsN, spanH), string.format("%d scan pairs", pairsN)
+			end
+			return string.format("%d scan pairs", pairsN), string.format("%d scan pairs", pairsN)
+		elseif sourceKey == "personal_floor" then
+			return "7d personal min", "7d personal"
+		elseif sourceKey == "tsm" then
+			return "Regional avg", "Regional"
+		elseif sourceKey == "collecting" then
+			return string.format("%dh tracked - need 3 diffs", roundedH), string.format("%dh/3h", roundedH)
+		end
+		return "No data", "No data"
+	end
+
 	-- Read-only shared singleton for items with no scan/snapshot/personal demand signal.
 	local EMPTY_MULTI_DEMAND = {
 		dailySold = nil,
 		effectiveDailySold = nil,
+		marketDailySold = nil,
 		localClearsPerDay = nil,
 		localScanPairs = 0,
 		localConfidence = "None",
+		localSpanHours = nil,
 		personalDailySold = 0,
 		snapVel = nil,
 		snapDailySold = nil,
@@ -5724,6 +5840,23 @@ do
 		demandSource = nil,
 		confidence = "None",
 		liquidityScore = 0,
+		sourceKey = "none",
+		displaySourceKey = "none",
+		scopeLabel = "No data",
+		displayScopeLabel = "No data",
+		shortScopeLabel = "No data",
+		displayShortScopeLabel = "No data",
+		isCollecting = false,
+		isPersonalFloored = false,
+		itemObsHours = 0,
+		econTotalHours = nil,
+		snapUpdatedAt = 0,
+		est24hSold = nil,
+		estSold = nil,
+		denomHours = nil,
+		isNewItem = false,
+		isCommodity = false,
+		has24h = false,
 	}
 	local lastEmptyObsHours = 0
 	local lastEmptyMultiDemand = EMPTY_MULTI_DEMAND
@@ -5740,62 +5873,103 @@ do
 		local analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay = getAnalyticsLedgerStamp()
 		local byItem = multiDemandCache.byEcon[econKey]
 		local cached = byItem and byItem[itemID]
-		local now = (ring and #ring > 0 or lotAt > 0) and time and time() or nil
+		local now = (type(time) == "function" and tonumber(time())) or 0
 		local tsmActive = ns.IsTSMAvailable()
-		if cached and cached.scanAt == scanAt and cached.scanPrice == scanPrice and cached.scanQty == scanQty
+		local suppressed = ns.IsLocalSnapshotSuppressed()
+		local customDailyFn = (type(ns.GetDailySold) == "function" and ns.Pricing
+			and ns.GetDailySold ~= ns.Pricing._defaultGetDailySold) and ns.GetDailySold or nil
+		if (not customDailyFn) and cached and cached.scanAt == scanAt and cached.scanPrice == scanPrice and cached.scanQty == scanQty
 			and cached.lotAt == lotAt and cached.lotPrice == lotPrice and cached.lotQty == lotQty
 			and cached.analyticsModel == analyticsModel and cached.ledgerVer == ledgerVer
 			and cached.ledgerDB == ledgerDB and cached.modelGen == modelGen and cached.ledgerDay == ledgerDay
 			and cached.tsmActive == tsmActive
-			and (not cached.scanExpiry or (now and now < cached.scanExpiry)) then
+			and cached.suppressed == suppressed
+			and (not cached.scanExpiry or (now > 0 and now < cached.scanExpiry))
+			and (not cached.snapStaleAt or (now > 0 and now <= cached.snapStaleAt)) then
 			touchMultiDemandNode(cached)
 			return cached.result ~= false and cached.result or nil
 		end
 		local velocity = hasLocal and ns.MarketScan and ns.MarketScan.GetLocalVelocity
 			and ns.MarketScan.GetLocalVelocity(itemID, econKey) or nil
 
-		local rawSnapVel = getItemSnapshotVelocityRaw(itemID, econKey)
-		local snapMeta = getSnapshotMetaRaw(econKey)
+		local rawSnapVel = (not suppressed and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function")
+			and ns.Pricing.GetItemSnapshotVelocity(itemID, econKey) or nil
+		local snapMeta = (not suppressed) and getSnapshotMetaRaw(econKey) or nil
 		local velocityObsHours = (snapMeta and demandNumber(snapMeta.velocityObsHours)) or 0
-		local _, snapRec = ns.QueryLocalSnapshot(itemID, econKey)
+		local econTotalHours = (snapMeta and type(snapMeta.velocityTotalHoursX10) == "number" and snapMeta.velocityTotalHoursX10 > 0)
+			and (snapMeta.velocityTotalHoursX10 / 10) or nil
+		local econRoundedHours = (econTotalHours and econTotalHours > 0)
+			and math.max(1, math.floor(econTotalHours + 0.5)) or velocityObsHours
+		local velTruncated = (snapMeta and snapMeta.velocityTruncated == true) or false
+		local snapUpdatedAt = (snapMeta and tonumber(snapMeta.updatedAt))
+			or (rawSnapVel and tonumber(rawSnapVel.updatedAt)) or 0
+		local snapFresh = (not suppressed)
+			and ((snapUpdatedAt > 0 and now > 0 and (now - snapUpdatedAt) <= 172800)
+				or (snapUpdatedAt == 0 and rawSnapVel ~= nil))
+
+		if rawSnapVel == nil and customDailyFn ~= nil then
+			local okOv, ovRaw = pcall(customDailyFn, itemID)
+			local ov = okOv and demandNumber(ovRaw) or nil
+			if ov ~= nil then
+				rawSnapVel = {
+					estDailySold = ov,
+					obsHours = math.max(24, velocityObsHours),
+					confidence = 3,
+					raw7d = 0,
+					updatedAt = now,
+					source = "override",
+				}
+				snapUpdatedAt = now
+				snapFresh = true
+			end
+		end
+
+		local snapRec = nil
+		if not suppressed then
+			local _, rec = ns.QueryLocalSnapshot(itemID, econKey)
+			snapRec = rec
+		end
 		local snapQty = snapRec and demandNumber(snapRec.qty) or nil
+		local rawObsH = rawSnapVel and demandNumber(rawSnapVel.obsHours) or 0
+		local rawConf = rawSnapVel and demandNumber(rawSnapVel.confidence) or nil
+		local isCollecting = (rawSnapVel ~= nil) and (rawObsH < 3 or rawConf == 0)
 		local snapVel, snapDaily = nil, nil
-		if rawSnapVel and type(rawSnapVel.obsHours) == "number" and rawSnapVel.obsHours >= 3 then
+		if rawSnapVel ~= nil and not isCollecting then
 			snapDaily = demandNumber(rawSnapVel.estDailySold)
 			if snapDaily ~= nil then
 				snapVel = rawSnapVel
 			end
 		end
-		local snapObsHours = snapVel and snapVel.obsHours or 0
-		local snapConfidence = snapVel and snapVel.confidence or 0
+		local snapObsHours = snapVel and demandNumber(snapVel.obsHours) or 0
+		local snapConfidence = snapVel and (demandNumber(snapVel.confidence) or 0) or 0
 		local localDaily = velocity and demandNumber(velocity.clearsPerDay) or nil
 		local localConf = velocity and velocity.confidence or "None"
 		local personalDaily = queryPersonalDailySold(itemID, econKey, analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay)
-		local observedZero = (rawSnapVel == nil and velocityObsHours >= 12 and snapQty ~= nil and snapQty > 0)
+		local observedZero = snapFresh and (not velTruncated) and (rawSnapVel == nil)
+			and (velocityObsHours >= 12) and (snapQty ~= nil and snapQty > 0)
 
-		-- Unified single-realm demand estimate:
-		-- 1. Realm observations (Blizzard hourly velocity weighted by confidence + local AH clears).
-		local marketEst, marketSrc = nil, nil
-		if snapDaily ~= nil and localDaily ~= nil then
-			local wSnap = (snapConfidence >= 3 and 0.85) or (snapConfidence == 2 and 0.65) or 0.45
-			local wLocal = (localConf == "High" and 0.70) or 0.35
-			marketEst = (snapDaily * wSnap + localDaily * wLocal) / (wSnap + wLocal)
-			marketSrc = (wSnap >= wLocal) and "Blizz" or "Local"
-		elseif snapDaily ~= nil then
+		-- Strict single-realm market precedence (no local-scan dilution on fresh <=48h snapshots).
+		local marketEst, marketSrc, sourceKey = nil, nil, "none"
+		if snapFresh and snapDaily ~= nil then
 			marketEst = snapDaily
 			marketSrc = "Blizz"
+			sourceKey = (snapDaily == 0 and (snapVel.raw7d or 0) == 0) and "snapshot_zero" or "snapshot"
+		elseif observedZero then
+			snapDaily = 0
+			snapObsHours = econRoundedHours
+			marketEst = 0
+			marketSrc = "Blizz"
+			sourceKey = "snapshot_zero"
 		elseif localDaily ~= nil then
 			marketEst = localDaily
 			marketSrc = "Local"
-		elseif observedZero then
-			snapDaily = 0
-			snapObsHours = velocityObsHours
-			marketEst = 0
+			sourceKey = "local_scan"
+		elseif (not snapFresh) and snapDaily ~= nil then
+			marketEst = snapDaily
 			marketSrc = "Blizz"
-		end
-
-		if marketEst == nil and tsmActive then
-			local curEcon = economy or ns.CurrentEconomyInfo()
+			sourceKey = "snapshot_stale"
+		elseif tsmActive then
+			local curEcon = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or nil
 			local activeEconKey = ns.DetectActiveEconomy and ns.DetectActiveEconomy()
 			local isActiveEcon = (curEcon and curEcon.isActive and curEcon.effectiveKey == econKey)
 				or (activeEconKey ~= nil and econKey == activeEconKey)
@@ -5804,11 +5978,15 @@ do
 				if bundle and type(bundle.regionSoldPerDay) == "number" and bundle.regionSoldPerDay > 0 then
 					marketEst = bundle.regionSoldPerDay
 					marketSrc = "TSM"
+					sourceKey = "tsm"
 				end
 			end
 		end
+		if sourceKey == "none" and isCollecting and snapFresh then
+			sourceKey = "collecting"
+		end
 
-		-- 2. ALWAYS floor at confirmed personal 7d AH sales/day!
+		-- One-way upward personal 7d AH sales floor (never lowers realm volume).
 		local effectiveDailySold, demandSource
 		if personalDaily > 0 then
 			effectiveDailySold = math.max(marketEst or 0, personalDaily)
@@ -5830,8 +6008,16 @@ do
 			end
 		end
 
+		local isPersonalFloored = (personalDaily > 0) and (marketEst == nil or personalDaily > marketEst)
+		local displaySourceKey = isPersonalFloored and "personal_floor" or sourceKey
+		local scopeLabel, shortScopeLabel = resolveScopePair(sourceKey)
+		local displayScopeLabel, displayShortScopeLabel = resolveScopePair(displaySourceKey)
+		local itemObsHours = (snapObsHours > 0 and snapObsHours) or (isCollecting and rawObsH) or 0
+
 		local confidence
-		if personalDaily > 0
+		if sourceKey == "snapshot_stale" and personalDaily <= 0 then
+			confidence = "Low"
+		elseif personalDaily > 0
 			or (snapVel and snapConfidence >= 3 and snapObsHours >= 24)
 			or localConf == "High" then
 			confidence = "High"
@@ -5857,7 +6043,8 @@ do
 			and snapDaily == nil
 			and snapObsHours == 0
 			and snapConfidence == 0
-			and demandSource == nil then
+			and demandSource == nil
+			and not isCollecting then
 			if velocityObsHours == 0 then
 				result = EMPTY_MULTI_DEMAND
 			elseif velocityObsHours == lastEmptyObsHours then
@@ -5866,9 +6053,11 @@ do
 				result = {
 					dailySold = nil,
 					effectiveDailySold = nil,
+					marketDailySold = nil,
 					localClearsPerDay = nil,
 					localScanPairs = 0,
 					localConfidence = "None",
+					localSpanHours = nil,
 					personalDailySold = 0,
 					snapVel = nil,
 					snapDailySold = nil,
@@ -5880,6 +6069,23 @@ do
 					demandSource = nil,
 					confidence = "None",
 					liquidityScore = 0,
+					sourceKey = "none",
+					displaySourceKey = "none",
+					scopeLabel = "No data",
+					displayScopeLabel = "No data",
+					shortScopeLabel = "No data",
+					displayShortScopeLabel = "No data",
+					isCollecting = false,
+					isPersonalFloored = false,
+					itemObsHours = 0,
+					econTotalHours = nil,
+					snapUpdatedAt = 0,
+					est24hSold = nil,
+					estSold = nil,
+					denomHours = nil,
+					isNewItem = false,
+					isCommodity = false,
+					has24h = false,
 				}
 				lastEmptyObsHours = velocityObsHours
 				lastEmptyMultiDemand = result
@@ -5888,9 +6094,11 @@ do
 			result = {
 				dailySold = effectiveDailySold,
 				effectiveDailySold = effectiveDailySold,
+				marketDailySold = marketEst,
 				localClearsPerDay = localDaily,
 				localScanPairs = localScanPairs,
 				localConfidence = localConf,
+				localSpanHours = velocity and demandNumber(velocity.spanHours) or nil,
 				personalDailySold = personalDaily,
 				snapVel = snapVel,
 				snapDailySold = snapDaily,
@@ -5901,6 +6109,23 @@ do
 				snapSource = snapVel and "Blizz" or nil,
 				demandSource = demandSource,
 				confidence = confidence,
+				sourceKey = sourceKey,
+				displaySourceKey = displaySourceKey,
+				scopeLabel = scopeLabel,
+				displayScopeLabel = displayScopeLabel,
+				shortScopeLabel = shortScopeLabel,
+				displayShortScopeLabel = displayShortScopeLabel,
+				isCollecting = isCollecting,
+				isPersonalFloored = isPersonalFloored,
+				itemObsHours = itemObsHours,
+				econTotalHours = econTotalHours,
+				snapUpdatedAt = snapUpdatedAt,
+				est24hSold = snapVel and snapVel.est24hSold or nil,
+				estSold = snapVel and snapVel.estSold or nil,
+				denomHours = snapVel and snapVel.denomHours or nil,
+				isNewItem = (rawSnapVel and rawSnapVel.isNewItem == true) or false,
+				isCommodity = (rawSnapVel and rawSnapVel.isCommodity == true) or false,
+				has24h = (snapVel and snapVel.has24h == true) or false,
 			}
 			local demand = effectiveDailySold or 0
 			local supply = snapQty
@@ -5909,16 +6134,168 @@ do
 			result.liquidityScore = math.max(0, math.min(100, score))
 		end
 
-		putMultiDemandNode(econKey, itemID, {
-			result = result,
-			scanAt = scanAt, scanPrice = scanPrice, scanQty = scanQty,
-			lotAt = lotAt, lotPrice = lotPrice, lotQty = lotQty,
-			analyticsModel = analyticsModel, ledgerVer = ledgerVer,
-			ledgerDB = ledgerDB, modelGen = modelGen, ledgerDay = ledgerDay,
-			tsmActive = tsmActive,
-			scanExpiry = localScanExpiry(ring, now or (time and time() or 0)),
-		})
+		if not customDailyFn then
+			putMultiDemandNode(econKey, itemID, {
+				result = result,
+				scanAt = scanAt, scanPrice = scanPrice, scanQty = scanQty,
+				lotAt = lotAt, lotPrice = lotPrice, lotQty = lotQty,
+				analyticsModel = analyticsModel, ledgerVer = ledgerVer,
+				ledgerDB = ledgerDB, modelGen = modelGen, ledgerDay = ledgerDay,
+				tsmActive = tsmActive,
+				suppressed = suppressed,
+				scanExpiry = localScanExpiry(ring, now),
+				snapStaleAt = (snapFresh and snapUpdatedAt > 0) and (snapUpdatedAt + 172800) or nil,
+			})
+		end
 		return result
+	end
+
+	local EMPTY_SALES_DISPLAY_INFO = {
+		itemID = nil,
+		econKey = nil,
+		salesPerDay = nil,
+		marketDailySold = nil,
+		personalDailySold = 0,
+		sourceKey = "none",
+		marketSourceKey = "none",
+		scopeLabel = "No data",
+		shortScopeLabel = "No data",
+		marketScopeLabel = "No data",
+		marketShortScopeLabel = "No data",
+		confidenceLabel = "None",
+		windowTag = "No data",
+		shortWindowTag = "No data",
+		isCollecting = false,
+		isPersonalFloored = false,
+		isStale = false,
+		isNewItem = false,
+		isCommodity = false,
+		has24h = false,
+		itemObsHours = 0,
+		econTotalHours = nil,
+		velocityObsHours = 0,
+		snapUpdatedAt = 0,
+		snapAgeSec = nil,
+		snapConfidence = 0,
+		snapRaw7d = 0,
+		est24hSold = nil,
+		estSold = nil,
+		denomHours = nil,
+		localScanPairs = 0,
+		localSpanHours = nil,
+		localConfidence = "None",
+		personalSold7d = 0,
+		personalExpired7d = 0,
+		personalSellThrough = nil,
+		personalCancelChurn = nil,
+	}
+
+	function ns.GetSalesDisplayInfo(itemID, econKey, precomputedMd)
+		if not demandNumber(itemID) or itemID <= 0 or not readable(econKey) then return nil end
+		econKey = (econKey ~= nil and econKey ~= "" and econKey)
+			or ((ns.ResolveEconKey or resolveEconKeyCore)())
+		if type(econKey) ~= "string" or econKey == "" then return nil end
+		local md = (type(precomputedMd) == "table") and precomputedMd or ns.GetMultiSourceDemand(itemID, econKey)
+		if not md then return nil end
+
+		local srcKey = md.displaySourceKey or md.sourceKey or "none"
+		local snapUpdatedAt = tonumber(md.snapUpdatedAt) or 0
+		if srcKey == "none" and not md.isCollecting and snapUpdatedAt == 0 and (md.personalDailySold or 0) == 0 then
+			local hasCachedPersonal = personal7dCache.econ == econKey
+				and type(personal7dCache.byID) == "table" and personal7dCache.byID[itemID] ~= nil
+			if not hasCachedPersonal then
+				return EMPTY_SALES_DISPLAY_INFO
+			end
+		end
+
+		local now = (type(time) == "function" and tonumber(time())) or 0
+		local snapAgeSec = (snapUpdatedAt > 0 and now >= snapUpdatedAt) and (now - snapUpdatedAt) or nil
+		local isStale = (srcKey == "snapshot_stale") or (snapAgeSec ~= nil and snapAgeSec > 172800)
+
+		local pSold, pExp, pST, pChurn = 0, 0, nil, nil
+		if personal7dCache.econ == econKey and type(personal7dCache.byID) == "table" then
+			local rec = personal7dCache.byID[itemID]
+			if readable(rec) and type(rec) == "table" then
+				pSold = demandNumber(rec.ahSold) or demandNumber(rec.sold) or 0
+				pExp = demandNumber(rec.expired) or 0
+				pST = demandNumber(rec.ahSellThrough) or demandNumber(rec.saleRate)
+				pChurn = demandNumber(rec.cancelChurn)
+			end
+		end
+		if pSold == 0 and (md.personalDailySold or 0) > 0 then
+			pSold = math.floor(md.personalDailySold * 7 + 0.5)
+		end
+
+		local obsH = md.itemObsHours or 0
+		local confLabel
+		if srcKey == "snapshot" then
+			local sc = md.snapConfidence or 0
+			confLabel = (sc >= 3 and "High") or (sc == 2 and "Medium") or "Emerging"
+		elseif srcKey == "snapshot_zero" then
+			confLabel = (obsH >= 72 and "High") or (obsH >= 24 and "Medium") or "Emerging"
+		elseif srcKey == "snapshot_stale" then
+			confLabel = "Low"
+		elseif srcKey == "local_scan" then
+			confLabel = (md.localConfidence == "High") and "Medium" or "Low"
+		elseif srcKey == "personal_floor" then
+			confLabel = (pSold >= 5) and "High" or "Medium"
+		elseif srcKey == "tsm" then
+			confLabel = "Low"
+		elseif srcKey == "collecting" then
+			confLabel = "Collecting"
+		else
+			confLabel = "None"
+		end
+
+		local windowTag, shortWindowTag = formatWindowTags(
+			srcKey, md.isNewItem == true, obsH, md.localScanPairs, md.localSpanHours
+		)
+		local displayObsHours = obsH
+		if srcKey == "personal_floor" and displayObsHours <= 0 then
+			displayObsHours = 168
+		elseif srcKey == "local_scan" then
+			displayObsHours = md.localSpanHours or 72
+		end
+
+		return {
+			itemID = itemID,
+			econKey = econKey,
+			salesPerDay = md.effectiveDailySold,
+			marketDailySold = md.marketDailySold,
+			personalDailySold = md.personalDailySold or 0,
+			sourceKey = srcKey,
+			marketSourceKey = md.sourceKey or "none",
+			scopeLabel = md.displayScopeLabel or md.scopeLabel or "No data",
+			shortScopeLabel = md.displayShortScopeLabel or md.shortScopeLabel or "No data",
+			marketScopeLabel = md.scopeLabel or "No data",
+			marketShortScopeLabel = md.shortScopeLabel or "No data",
+			confidenceLabel = confLabel,
+			windowTag = windowTag,
+			shortWindowTag = shortWindowTag,
+			isCollecting = (srcKey == "collecting"),
+			isPersonalFloored = (md.isPersonalFloored == true),
+			isStale = isStale,
+			isNewItem = (md.isNewItem == true),
+			isCommodity = (md.isCommodity == true),
+			has24h = (md.has24h == true),
+			itemObsHours = displayObsHours,
+			econTotalHours = md.econTotalHours,
+			velocityObsHours = md.velocityObsHours or 0,
+			snapUpdatedAt = snapUpdatedAt,
+			snapAgeSec = snapAgeSec,
+			snapConfidence = md.snapConfidence or 0,
+			snapRaw7d = md.snapRaw7d or 0,
+			est24hSold = md.est24hSold,
+			estSold = md.estSold,
+			denomHours = md.denomHours,
+			localScanPairs = md.localScanPairs or 0,
+			localSpanHours = md.localSpanHours,
+			localConfidence = md.localConfidence or "None",
+			personalSold7d = pSold,
+			personalExpired7d = pExp,
+			personalSellThrough = pST,
+			personalCancelChurn = pChurn,
+		}
 	end
 end
 

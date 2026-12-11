@@ -869,8 +869,22 @@ function H.getLivePriceSnapshot(itemID, econKey)
     if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local ok, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econKey)
         if ok and type(vel) == "table" then
+            local obsH = H.safeNum(vel.obsHours, nil)
+            local conf = H.safeNum(vel.confidence, nil)
             local ed = H.safeNum(vel.estDailySold, nil)
-            if ed and ed > 0 then estDailyVol = ed end
+            if ed and ed >= 0 and (obsH == nil or obsH >= 3) and (conf == nil or conf > 0) then
+                estDailyVol = ed
+            end
+        end
+    end
+    if estDailyVol == nil and ns.MarketScan and type(ns.MarketScan.GetLocalVelocity) == "function" then
+        local okL, lv = pcall(ns.MarketScan.GetLocalVelocity, id, econKey)
+        if okL and type(lv) == "table" then
+            local pairsCount = H.safeNum(lv.scanPairs, 0) or 0
+            local lEst = H.safeNum(lv.clearsPerDay, nil)
+            if pairsCount >= 2 and lEst and lEst >= 0 then
+                estDailyVol = lEst
+            end
         end
     end
 
@@ -1414,6 +1428,15 @@ function H.scanRealmSnapshotSectors(econKey, now)
     local velFn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function") and ns.Pricing.GetItemSnapshotVelocity or nil
     local h7Fn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function") and ns.Pricing.GetItemSnapshotHist7d or nil
     local segFn = (ns.Pricing and type(ns.Pricing.GetItemSegmentKey) == "function") and ns.Pricing.GetItemSegmentKey or nil
+    local hasRealmVel = false
+    if econKey and ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" then
+        local okM, sm = pcall(ns.Pricing.GetSnapshotMeta, econKey)
+        if okM and type(sm) == "table"
+            and (tonumber(sm.velocityCount) or 0) > 0
+            and (tonumber(sm.velocityObsHours) or 0) >= 3 then
+            hasRealmVel = true
+        end
+    end
 
     local function accumItem(id, minBuyC, mktValC, histC, qty)
         local pxC = (minBuyC and minBuyC > 0 and minBuyC) or (mktValC and mktValC > 0 and mktValC) or histC
@@ -1421,11 +1444,16 @@ function H.scanRealmSnapshotSectors(econKey, now)
         local pxG = pxC / 10000.0
         if pxG > 25000.0 then return end
 
-        local soldPerDay = max(0.5, (qty or 0) * 0.25)
+        local soldPerDay = hasRealmVel and 0.0 or max(0.5, (qty or 0) * 0.25)
         if velFn then
             local okV, vel = pcall(velFn, id, econKey)
-            if okV and type(vel) == "table" and type(vel.estDailySold) == "number" and vel.estDailySold > 0 then
-                soldPerDay = vel.estDailySold
+            if okV and type(vel) == "table" then
+                local obsH = H.safeNum(vel.obsHours, nil)
+                local conf = H.safeNum(vel.confidence, nil)
+                local ed = H.safeNum(vel.estDailySold, nil)
+                if ed and ed >= 0 and (obsH == nil or obsH >= 3) and (conf == nil or conf > 0) then
+                    soldPerDay = max(0.0, ed)
+                end
             end
         end
         local turnG = min(25000.0, pxG * soldPerDay)

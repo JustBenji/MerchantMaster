@@ -846,21 +846,38 @@ function SE.GetItemDemand(itemID, econOverride)
 		if dt then
 			local daily = safeNumber(dt.effectiveDailySold) or safeNumber(dt.dailySold)
 			if daily and daily >= 0 then
-				return daily, safeNumber(dt.saleRate), safeString(dt.demandSource), safeNumber(dt.confidence) or 0
+				local confNum = safeNumber(dt.confidence)
+				if confNum == nil then
+					local confStr = safeString(dt.confidence)
+					if confStr == "High" then
+						confNum = 3
+					elseif confStr == "Med" or confStr == "Medium" then
+						confNum = 2
+					elseif confStr == "Low" or confStr == "Emerging" then
+						confNum = 1
+					elseif confStr == "Collecting" or confStr == "None" then
+						confNum = 0
+					else
+						confNum = safeNumber(dt.snapConfidence) or 0
+					end
+				end
+				local srcStr = safeString(dt.displayScopeLabel) or safeString(dt.scopeLabel) or safeString(dt.demandSource)
+				return daily, safeNumber(dt.saleRate), srcStr, confNum
 			end
 		end
 	end
 
-	-- 2. Snapshot hourly velocity (on ns.Pricing, obsHours >= 3 gate)
+	-- 2. Snapshot hourly velocity (on ns.Pricing, obsHours >= 3 and confidence > 0 gate)
 	local pricing = safeTable(ns.Pricing)
 	if pricing and type(pricing.GetItemSnapshotVelocity) == "function" then
 		local ok, vel = pcall(pricing.GetItemSnapshotVelocity, id, econ)
 		local vt = ok and safeTable(vel) or nil
 		if vt then
 			local obs = safeNumber(vt.obsHours) or 0
+			local conf = safeNumber(vt.confidence)
 			local est = safeNumber(vt.estDailySold)
-			if obs >= 3 and est and est >= 0 then
-				return est, nil, safeString(vt.source) or "snapshot_vel", safeNumber(vt.confidence) or 0
+			if obs >= 3 and (conf == nil or conf > 0) and est and est >= 0 then
+				return est, nil, safeString(vt.source) or "snapshot_vel", conf or 0
 			end
 		end
 	end

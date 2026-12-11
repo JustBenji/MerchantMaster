@@ -5621,7 +5621,22 @@ end
 
     local function resolveDemandSource(md)
         if type(md) ~= "table" then return nil end
-        return md.demandSource or md.source or nil
+        if type(md.displayScopeLabel) == "string" and md.displayScopeLabel ~= "" then
+            return md.displayScopeLabel
+        end
+        if type(md.scopeLabel) == "string" and md.scopeLabel ~= "" then
+            return md.scopeLabel
+        end
+        local raw = md.demandSource or md.source or nil
+        if raw == "Blizz" then return "AH Snapshots (Est.)"
+        elseif raw == "Blizz+You" then return "AH Snapshots + You"
+        elseif raw == "Local" then return "Local AH Scans (Est.)"
+        elseif raw == "Local+You" then return "Local Scans + You"
+        elseif raw == "TSM" then return "TSM Region (Opt-In)"
+        elseif raw == "TSM+You" then return "TSM Region + You"
+        elseif raw == "Personal" then return "Your AH Sales (Floor)"
+        end
+        return raw
     end
 
     local function paintMutedFs(fs, color, mutedFlag, alphaFactor)
@@ -9178,6 +9193,21 @@ end
         end
 
         state.compCard = makeInfoCard("COMPETITION, VELOCITY & QUALITY")
+        if state.compCard.EnableMouse then state.compCard:EnableMouse(true) end
+        state.compCard:SetScript("OnEnter", function(self)
+            local gt = _G.GameTooltip
+            local TT = daTheme()
+            if gt and self._salesItemID and TT and TT.AddSalesPerDayBlock then
+                TT.AddSalesPerDayBlock(gt, self._salesItemID, {
+                    owner = self,
+                    anchor = "ANCHOR_LEFT",
+                    mode = "detailed",
+                    econKey = self._salesEconKey,
+                    row = self._salesRow,
+                })
+            end
+        end)
+        state.compCard:SetScript("OnLeave", hideTooltip)
         state.compCard.heatBar = CreateFrame("Frame", nil, state.compCard)
         state.compCard.heatBar:SetHeight(24)
         state.compCard.heatTiers = {}
@@ -12620,17 +12650,37 @@ end
         if effText ~= "" then
             compLines[#compLines + 1] = mutedHex .. "Forever Effect:|r " .. textHex .. effText .. "|r"
         end
+        state.compCard._salesItemID = itemID
+        state.compCard._salesEconKey = econKey
+        state.compCard._salesRow = r
+        local velInfo = (itemID and h and h.GetSalesDisplayInfo and h.GetSalesDisplayInfo(itemID, econKey)) or nil
         local velParts = {}
-        velParts[#velParts + 1] = "Sales/Day " .. DA.daRate(liveSales) .. (salesSrc and salesSrc ~= "" and (" (" .. tostring(salesSrc) .. ")") or "")
-        if md then
-            local personalRate = tonumber(md.personalDailySold)
-            if personalRate and personalRate > 0 then
-                velParts[#velParts + 1] = "Personal " .. DA.daRate(personalRate)
+        if velInfo then
+            local rateTxt = (velInfo.salesPerDay ~= nil) and DA.daRate(velInfo.salesPerDay)
+                or (velInfo.isCollecting and "Collecting" or DA.daRate(liveSales))
+            local srcTag = (velInfo.scopeLabel and velInfo.scopeLabel ~= "") and velInfo.scopeLabel or salesSrc
+            local winTag = (velInfo.windowTag and velInfo.windowTag ~= "" and velInfo.windowTag ~= "No data") and velInfo.windowTag or nil
+            local paren = srcTag and (winTag and (srcTag .. ", " .. winTag) or srcTag) or winTag
+            velParts[#velParts + 1] = "Sales/Day " .. rateTxt .. (paren and (" (" .. tostring(paren) .. ")") or "")
+            if velInfo.has24h and tonumber(velInfo.est24hSold) ~= nil then
+                velParts[#velParts + 1] = "24h: " .. DA.daRate(velInfo.est24hSold) .. "/d"
             end
-            local snapRate = tonumber(md.snapDailySold)
-            if snapRate ~= nil then
-                local obsH = tonumber(md.snapObsHours) or tonumber(md.velocityObsHours)
-                velParts[#velParts + 1] = "Realm " .. DA.daRate(snapRate) .. ((obsH and obsH > 0) and (" (" .. DA.daNum(obsH) .. "h)") or "")
+            local personalRate = tonumber(velInfo.personalDailySold)
+            if personalRate and personalRate > 0 then
+                velParts[#velParts + 1] = "Personal " .. DA.daRate(personalRate) .. "/d"
+            end
+        else
+            velParts[#velParts + 1] = "Sales/Day " .. DA.daRate(liveSales) .. (salesSrc and salesSrc ~= "" and (" (" .. tostring(salesSrc) .. ")") or "")
+            if md then
+                local personalRate = tonumber(md.personalDailySold)
+                if personalRate and personalRate > 0 then
+                    velParts[#velParts + 1] = "Personal " .. DA.daRate(personalRate) .. "/d"
+                end
+                local snapRate = tonumber(md.snapDailySold)
+                if snapRate ~= nil then
+                    local obsH = tonumber(md.itemObsHours) or tonumber(md.snapObsHours)
+                    velParts[#velParts + 1] = "Realm " .. DA.daRate(snapRate) .. ((obsH and obsH > 0) and (" (" .. DA.daNum(obsH) .. "h)") or "")
+                end
             end
         end
         compLines[#compLines + 1] = mutedHex .. "Velocity:|r " .. textHex .. table.concat(velParts, " | ") .. "|r"

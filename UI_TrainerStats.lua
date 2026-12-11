@@ -174,7 +174,12 @@ local function render(service,stats)
     local sales="n/a (unknown)"
     if velocity and velocity>=0 then
         sales=string.format("%.2f",velocity) .. " (" .. (scope or "Unknown")
-        if window and window>0 then sales=sales .. string.format(", %dd",window) end
+        local hours=number(stats.salesWindowHours) or (window and window*24) or nil
+        if hours and hours>0 and hours<24 then
+            sales=sales .. string.format(", %dh",math.max(1,math.floor(hours+0.5)))
+        elseif window and window>0 then
+            sales=sales .. string.format(", %dd",math.max(1,math.floor(window+0.5)))
+        end
         sales=sales .. ")"
     end
     local demand=tableValue(stats.demand)

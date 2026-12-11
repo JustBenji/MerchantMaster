@@ -4462,7 +4462,7 @@ do
 
         local unitAH, ahSource, listed, marketValue, marketDemand
         local salesPerDay, salesScope, salesWindowDays
-        local personalSold7d, personalExpired7d, personalSellThrough, personalCancelChurn, isSlowing
+        local personalSalesPerDay, personalSold7d, personalExpired7d, personalSellThrough, personalCancelChurn, isSlowing
         local fallbackDailySold, marketSalesPerDay, snapDailySold, demandSource
 
         if sellable then
@@ -4484,49 +4484,39 @@ do
                 marketDemand = ns.GetMultiSourceDemand(id, econ)
             end
             local md = marketDemand
-            fallbackDailySold = (ns.GetDailySold and H.nonnegative(ns.GetDailySold(id))) or nil
             local personal = state.personal and state.personal[id]
             local pSold = personal and (H.nonnegative(personal.ahSold) or H.nonnegative(personal.sold)) or 0
             local pExp = personal and H.nonnegative(personal.expired) or 0
             if state.personal then
+                personalSalesPerDay = personal and (H.nonnegative(personal.ahVelocity) or H.nonnegative(personal.velocity) or (pSold > 0 and (pSold / 7) or nil)) or nil
                 personalSold7d = pSold
                 personalExpired7d = pExp
                 personalSellThrough = personal and (H.nonnegative(personal.ahSellThrough) or H.nonnegative(personal.saleRate)) or nil
                 personalCancelChurn = personal and H.nonnegative(personal.cancelChurn) or nil
+                if personal then
+                    isSlowing = (readable(personal.ahIsSlowing) and personal.ahIsSlowing == true)
+                        or (readable(personal.isSlowing) and personal.isSlowing == true) or false
+                end
             end
-            local snapDaily = md and H.nonnegative(md.snapDailySold) or nil
-            marketSalesPerDay = md and H.nonnegative(md.effectiveDailySold) or nil
-            snapDailySold = snapDaily
-            demandSource = md and text(md.demandSource) ~= "" and md.demandSource or nil
-            if personal and pSold > 0 then
-                salesPerDay = H.nonnegative(personal.ahVelocity) or H.nonnegative(personal.velocity) or 0
-                isSlowing = (readable(personal.ahIsSlowing) and personal.ahIsSlowing == true)
-                    or (readable(personal.isSlowing) and personal.isSlowing == true) or false
-                salesScope = "Personal"
-                salesWindowDays = 7
-            elseif snapDaily and snapDaily > 0 then
-                salesPerDay = snapDaily
-                salesScope = "Blizzard"
-                salesWindowDays = 7
-            elseif md and H.nonnegative(md.localClearsPerDay) then
-                salesPerDay = H.nonnegative(md.localClearsPerDay)
-                salesScope = "Local Scan"
-                salesWindowDays = 3
-            elseif fallbackDailySold ~= nil then
-                salesPerDay = fallbackDailySold
-                salesScope = "Blizzard"
-                salesWindowDays = 7
-            elseif personal and pExp > 0 then
-                salesPerDay = 0
-                isSlowing = (readable(personal.ahIsSlowing) and personal.ahIsSlowing == true)
-                    or (readable(personal.isSlowing) and personal.isSlowing == true) or false
-                salesScope = "Personal"
+            snapDailySold = md and H.nonnegative(md.snapDailySold) or nil
+            local info = ns.GetSalesDisplayInfo and ns.GetSalesDisplayInfo(id, econ, md) or nil
+            salesPerDay = info and H.nonnegative(info.salesPerDay) or nil
+            salesScope = info and (info.salesPerDay ~= nil or info.isCollecting) and info.scopeLabel or nil
+            local winHours = info and H.nonnegative(info.itemObsHours) or nil
+            salesWindowDays = (winHours and winHours > 0) and (winHours / 24) or nil
+            marketSalesPerDay = (info and H.nonnegative(info.marketDailySold)) or salesPerDay
+            local pDaily = (personal and pSold > 0) and (personalSalesPerDay or (pSold / 7)) or nil
+            if pDaily and pDaily > 0 and (salesPerDay == nil or pDaily > salesPerDay) then
+                salesPerDay = pDaily
+                salesScope = "Your AH Sales (Floor)"
                 salesWindowDays = 7
             end
+            fallbackDailySold = salesPerDay
+            demandSource = salesScope
         end
 
         local turnoverPerDay = (salesPerDay and unitAH) and (salesPerDay * unitAH) or nil
-        local demandDaily = marketSalesPerDay or fallbackDailySold or salesPerDay
+        local demandDaily = salesPerDay
         local demand = ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(listed, demandDaily, sellable) or nil
         local demandSort = demand and demand.demandScore or nil
 
@@ -4618,6 +4608,7 @@ do
             marketSalesPerDay = marketSalesPerDay,
             snapDailySold = snapDailySold,
             demandSource = demandSource,
+            personalSalesPerDay = personalSalesPerDay,
             personalSold7d = personalSold7d,
             personalExpired7d = personalExpired7d,
             personalSellThrough = personalSellThrough,

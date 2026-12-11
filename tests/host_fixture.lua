@@ -786,14 +786,42 @@ local function loadSyntheticSnapshots(opts)
 				encodeBase32(spec.qty or 20),
 				encodeBase32(spec.numAuctions or 4),
 				encodeBase32(spec.tsDelta or 0))
-			if spec.dailySold and spec.dailySold > 0 then
+			local emitVel = (spec.dailySold ~= nil)
+				and (spec.dailySold > 0 or spec.emitVelocity == true or spec.confidence == 0
+					or spec.est24hSold ~= nil or spec.denomHours ~= nil or spec.flags ~= nil)
+			if emitVel then
 				nVel = nVel + 1
-				vParts[#vParts + 1] = string.format("%d:%s,%s,%s,%s",
-					id,
-					encodeBase32(math.floor(spec.dailySold * 1000 + 0.5)),
-					encodeBase32(spec.obsHours or 24),
-					encodeBase32(spec.confidence or 2),
-					encodeBase32(spec.raw7d or math.floor(spec.dailySold * 7 + 0.5)))
+				local obsH = spec.obsHours or 24
+				local conf = (spec.confidence ~= nil) and spec.confidence or 2
+				local raw7d = (spec.raw7d ~= nil) and spec.raw7d or math.floor(spec.dailySold * 7 + 0.5)
+				if opts.legacyVelocity4 == true then
+					vParts[#vParts + 1] = string.format("%d:%s,%s,%s,%s",
+						id,
+						encodeBase32(math.floor(spec.dailySold * 1000 + 0.5)),
+						encodeBase32(obsH),
+						encodeBase32(conf),
+						encodeBase32(raw7d))
+				else
+					local est24hX1000 = (spec.est24hX1000 ~= nil) and spec.est24hX1000
+						or (spec.est24hSold ~= nil and math.floor(spec.est24hSold * 1000 + 0.5) or 0)
+					local denomHoursX10 = (spec.denomHoursX10 ~= nil) and spec.denomHoursX10
+						or (spec.denomHours ~= nil and math.floor(spec.denomHours * 10 + 0.5) or math.max(10, math.floor(obsH * 10 + 0.5)))
+					local flags = spec.flags
+					if flags == nil then
+						flags = (spec.isCommodity and 1 or 0)
+							+ (spec.isNewItem and 2 or 0)
+							+ ((spec.has24h or spec.est24hSold ~= nil or (spec.est24hX1000 and spec.est24hX1000 > 0)) and 4 or 0)
+					end
+					vParts[#vParts + 1] = string.format("%d:%s,%s,%s,%s,%s,%s,%s",
+						id,
+						encodeBase32(math.floor(spec.dailySold * 1000 + 0.5)),
+						encodeBase32(obsH),
+						encodeBase32(conf),
+						encodeBase32(raw7d),
+						encodeBase32(est24hX1000),
+						encodeBase32(denomHoursX10),
+						encodeBase32(flags))
+				end
 			end
 		end
 		latest = latest or table.concat(lParts, ";")
@@ -805,10 +833,13 @@ local function loadSyntheticSnapshots(opts)
 		latest = "2447:F,I,H,3O,4,0"
 		itemCount = itemCount or 1
 	end
+	local velObsH = opts.velocityObsHours or (velocity and 24 or 0)
+	local velTotX10 = (opts.velocityTotalHoursX10 ~= nil) and opts.velocityTotalHoursX10 or (velObsH * 10)
+	local velTruncStr = (opts.velocityTruncated == true) and "true" or "false"
 	local meta = opts.meta or string.format(
-		"return {v=1,updatedAt=%d,source=%q,windowDays=%d,itemCount=%d,heatmapCount=%d,depthCount=%d,velocityCount=%d,velocityObsHours=%d}",
+		"return {v=1,updatedAt=%d,source=%q,windowDays=%d,itemCount=%d,heatmapCount=%d,depthCount=%d,velocityCount=%d,velocityObsHours=%d,velocityTotalHoursX10=%d,velocityTruncated=%s}",
 		updatedAt, source, opts.windowDays or 30, itemCount or 1, opts.heatmapCount or 0,
-		opts.depthCount or 0, velocityCount, opts.velocityObsHours or (velocity and 24 or 0)
+		opts.depthCount or 0, velocityCount, velObsH, velTotX10, velTruncStr
 	)
 	if opts.registerAddon ~= false then
 		setMockAddon("MerchantMaster_Snapshots", { enabled = true, loaded = true, memKB = 640.0, version = opts.version or "1.0.0" })

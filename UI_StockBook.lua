@@ -1572,6 +1572,11 @@ function H.showSuggestedTooltip(owner, r, settings)
         if realmDaily and realmDaily > 0 then
             gt:AddLine(format("Est. Realm Daily Sold: %.1f/day (targets ~15%% share for %dh).", realmDaily, hours), 0.84, 0.88, 0.94)
         end
+        local realmObsH = tonumber(r.realmObsHours)
+        if r.realmIsNewItem == true or (realmObsH and realmObsH < 24) then
+            gt:AddLine(format("Launch window: %dh tracked so far (damped under 24h; monitor restock closely).",
+                max(1, floor((realmObsH or 1) + 0.5))), 1.00, 0.78, 0.36)
+        end
     else
         gt:AddLine("No personal 30d sales or realm velocity yet; keeping current target.", 0.74, 0.78, 0.84)
     end

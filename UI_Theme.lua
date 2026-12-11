@@ -8116,3 +8116,420 @@ end
 		return b
 	end
 end)()
+
+-- Sales/Day v2 shared pure-ASCII formatter and tooltip renderer (0 file-scope locals)
+do
+	Theme.SALES_COLUMN_HINT = "Estimated daily units sold on your realm from hourly Blizzard AH snapshots "
+		.. "(or local AH scans when snapshots are unavailable). Personal sales only act as a minimum upward "
+		.. "floor and never lower realm volume. Items under 7 days old use their post-launch window. "
+		.. "Blizzard's API does not publish a sales log; intra-hour trades are unseen. "
+		.. "Hover for breakdown (hold Shift on summary rows for full math)."
+
+	local function finiteNum(v)
+		if type(v) == "number" and v == v and v >= 0 and v < math.huge then
+			return v
+		end
+		return nil
+	end
+
+	local function fmtRate(v)
+		local n = tonumber(v) or 0
+		if math.abs(n) < 0.05 then n = 0 end
+		return string.format("%.1f", n)
+	end
+
+	function Theme.FormatAgeShort(ageSec)
+		if type(ageSec) ~= "number" or ageSec ~= ageSec or ageSec < 0 or ageSec == math.huge then
+			return nil
+		end
+		local s = math.floor(ageSec + 0.5)
+		if s < 60 then
+			return "<1m ago"
+		end
+		local mins = math.floor(s / 60)
+		if mins < 60 then
+			return string.format("%dm ago", mins)
+		end
+		local hours = math.floor(mins / 60)
+		local remM = mins % 60
+		if hours < 24 then
+			return string.format("%dh %dm ago", hours, remM)
+		end
+		local days = math.floor(hours / 24)
+		local remH = hours % 24
+		return string.format("%dd %dh ago", days, remH)
+	end
+
+	local function addDouble(out, left, right, lr, lg, lb, rr, rg, rb)
+		out[#out + 1] = {
+			kind = "double",
+			left = left,
+			right = right,
+			lr = lr or 0.72, lg = lg or 0.72, lb = lb or 0.76,
+			rr = rr or 1.00, rg = rg or 1.00, rb = rb or 1.00,
+		}
+	end
+
+	local function addLine(out, txt, r, g, b, wrap)
+		out[#out + 1] = {
+			kind = "line",
+			text = txt,
+			r = r or 0.80, g = g or 0.86, b = b or 0.94,
+			wrap = (wrap ~= false),
+		}
+	end
+
+	local function resolveInfoForDisplay(itemID, opts)
+		local row = (type(opts) == "table" and type(opts.row) == "table") and opts.row or nil
+		local econKey = type(opts) == "table" and opts.econKey or nil
+		local id = tonumber(itemID)
+		local raw = (id and id > 0 and ns.GetSalesDisplayInfo) and ns.GetSalesDisplayInfo(id, econKey) or nil
+		local info = {}
+		if type(raw) == "table" then
+			for k, v in pairs(raw) do info[k] = v end
+		else
+			local rowSales = row and (finiteNum(row.salesPerDay) or finiteNum(row.dailySold)) or nil
+			local rowScope = row and type(row.salesScope) == "string" and row.salesScope ~= "" and row.salesScope or nil
+			local rowWinH = row and (finiteNum(row.salesWindowHours)
+				or (finiteNum(row.salesWindowDays) and row.salesWindowDays * 24)) or 0
+			info.itemID = id
+			info.econKey = econKey
+			info.salesPerDay = rowSales
+			info.marketDailySold = row and finiteNum(row.marketSalesPerDay) or rowSales
+			info.personalDailySold = row and finiteNum(row.personalSalesPerDay) or 0
+			if rowSales ~= nil then
+				if rowScope == "Your AH Sales (Floor)" or rowScope == "Personal" then
+					info.sourceKey = "personal_floor"
+					info.scopeLabel = "Your AH Sales (Floor)"
+					info.shortScopeLabel = "Your Sales Floor"
+					info.confidenceLabel = "Medium"
+					info.windowTag = "7d personal min"
+					info.shortWindowTag = "7d personal"
+					info.isPersonalFloored = true
+				elseif rowScope == "Local AH Scans (Est.)" or rowScope == "Local Scan" then
+					info.sourceKey = "local_scan"
+					info.scopeLabel = "Local AH Scans (Est.)"
+					info.shortScopeLabel = "Local Scan"
+					info.confidenceLabel = "Low"
+					info.windowTag = "2 scan pairs"
+					info.shortWindowTag = "2 scan pairs"
+				else
+					info.sourceKey = (rowSales == 0 and rowScope == "AH Snapshots (0 sold)") and "snapshot_zero" or "snapshot"
+					info.scopeLabel = rowScope or "AH Snapshots (Est.)"
+					info.shortScopeLabel = (info.sourceKey == "snapshot_zero") and "AH Snap 0" or "AH Snap Est."
+					info.confidenceLabel = (rowWinH >= 72) and "High" or ((rowWinH >= 24) and "Medium" or "Emerging")
+					if rowWinH > 0 and rowWinH < 48 then
+						local rh = math.max(1, math.floor(rowWinH + 0.5))
+						info.windowTag = string.format("%dh tracked", rh)
+						info.shortWindowTag = string.format("%dh", rh)
+					elseif rowWinH >= 48 and rowWinH < 144 then
+						local dStr = string.format("%.1fd", rowWinH / 24)
+						info.windowTag = dStr .. " tracked"
+						info.shortWindowTag = dStr
+					else
+						info.windowTag = "7d avg"
+						info.shortWindowTag = "7d avg"
+					end
+				end
+			else
+				info.sourceKey = "none"
+				info.scopeLabel = "No data"
+				info.shortScopeLabel = "No data"
+				info.confidenceLabel = "None"
+				info.windowTag = "No data"
+				info.shortWindowTag = "No data"
+			end
+			info.itemObsHours = rowWinH
+			info.snapRaw7d = 0
+			info.velocityObsHours = 0
+			info.personalSold7d = 0
+			info.personalExpired7d = 0
+		end
+		if row then
+			local rSold = finiteNum(row.personalSold7d)
+			local rExp = finiteNum(row.personalExpired7d)
+			if rSold and rSold > (info.personalSold7d or 0) then info.personalSold7d = rSold end
+			if rExp and rExp > (info.personalExpired7d or 0) then info.personalExpired7d = rExp end
+			if info.personalSellThrough == nil and finiteNum(row.personalSellThrough) then
+				info.personalSellThrough = row.personalSellThrough
+			end
+			if info.personalCancelChurn == nil and finiteNum(row.personalCancelChurn) then
+				info.personalCancelChurn = row.personalCancelChurn
+			end
+			local rPersonalDaily = finiteNum(row.personalSalesPerDay)
+				or ((info.personalSold7d or 0) > 0 and (info.personalSold7d / 7) or nil)
+			if rPersonalDaily and rPersonalDaily > (info.personalDailySold or 0) then
+				info.personalDailySold = rPersonalDaily
+			end
+			local rowSales = finiteNum(row.salesPerDay)
+			if row.salesScope == "Your AH Sales (Floor)" and rowSales and rowSales > 0
+				and (info.salesPerDay == nil or rowSales > info.salesPerDay) then
+				info.marketDailySold = info.marketDailySold or info.salesPerDay
+				info.salesPerDay = rowSales
+				info.sourceKey = "personal_floor"
+				info.scopeLabel = "Your AH Sales (Floor)"
+				info.shortScopeLabel = "Your Sales Floor"
+				info.confidenceLabel = ((info.personalSold7d or 0) >= 5) and "High" or "Medium"
+				info.windowTag = "7d personal min"
+				info.shortWindowTag = "7d personal"
+				info.isPersonalFloored = true
+				info.isCollecting = false
+			end
+		end
+		return info
+	end
+
+	function Theme.BuildSalesPerDayLines(itemID, opts)
+		opts = (type(opts) == "table") and opts or {}
+		local mode = (opts.mode == "detailed") and "detailed" or "compact"
+		local info = resolveInfoForDisplay(itemID, opts)
+		local srcKey = info.sourceKey or "none"
+		local sales = finiteNum(info.salesPerDay)
+		local scopeLabel = info.scopeLabel or "No data"
+		local confLabel = info.confidenceLabel or "None"
+		local winTag = info.windowTag or "No data"
+		local shortWinTag = info.shortWindowTag or winTag
+		local ageStr = (info.snapAgeSec ~= nil) and Theme.FormatAgeShort(info.snapAgeSec) or nil
+		local isSnapBacked = (srcKey == "snapshot" or srcKey == "snapshot_zero" or srcKey == "snapshot_stale" or srcKey == "collecting")
+		local pSold = finiteNum(info.personalSold7d) or 0
+		local pExp = finiteNum(info.personalExpired7d) or 0
+		local pST = finiteNum(info.personalSellThrough)
+		local pDaily = finiteNum(info.personalDailySold) or (pSold > 0 and (pSold / 7) or 0)
+		local numMade = math.max(1, math.floor((tonumber(opts.numMade) or 1) + 0.5))
+		local out = {}
+
+		if mode == "compact" then
+			local valStr
+			local vr, vg, vb = 0.50, 0.90, 1.00
+			if sales ~= nil then
+				valStr = string.format("%s/d (%s - %s)", fmtRate(sales), confLabel, shortWinTag)
+				if numMade > 1 and sales > 0 then
+					valStr = valStr .. string.format(" (~%s crafts/d at %dx)", fmtRate(sales / numMade), numMade)
+				end
+				if srcKey == "snapshot_stale" or srcKey == "local_scan" then
+					vr, vg, vb = 1.00, 0.80, 0.35
+				end
+			elseif srcKey == "collecting" then
+				valStr = string.format("Collecting (%s)", shortWinTag)
+				vr, vg, vb = 1.00, 0.80, 0.35
+			else
+				valStr = "No data"
+				vr, vg, vb = 0.65, 0.65, 0.70
+			end
+			addDouble(out, "Est. Sales/Day", valStr, 0.72, 0.72, 0.76, vr, vg, vb)
+
+			local srcRight = scopeLabel
+			if isSnapBacked and ageStr then
+				srcRight = srcRight .. " (" .. ageStr .. ")"
+			end
+			if info.has24h and finiteNum(info.est24hSold) ~= nil and (srcKey == "snapshot" or srcKey == "snapshot_stale") then
+				srcRight = srcRight .. string.format(" | 24h: %s/d", fmtRate(info.est24hSold))
+			end
+			addDouble(out, "  Source", srcRight, 0.64, 0.68, 0.74, 0.86, 0.92, 1.00)
+
+			if pSold > 0 or pExp > 0 then
+				local pDetail = {}
+				if pDaily > 0 then
+					pDetail[#pDetail + 1] = fmtRate(pDaily) .. "/d"
+				end
+				if pST ~= nil then
+					local pct = (pST <= 1) and (pST * 100) or pST
+					pDetail[#pDetail + 1] = string.format("%.0f%% ST", pct)
+				end
+				local pStr = string.format("%d sold / %d exp", math.floor(pSold + 0.5), math.floor(pExp + 0.5))
+				if #pDetail > 0 then
+					pStr = pStr .. " (" .. table.concat(pDetail, ", ") .. ")"
+				end
+				addDouble(out, "  Your AH (7d)", pStr, 0.64, 0.68, 0.74, 0.82, 0.92, 1.00)
+			end
+
+			if opts.shiftHint == "cell" then
+				addLine(out, "  Hover Sales/d cell for full formula & Blizzard API note", 0.55, 0.78, 0.96, true)
+			elseif opts.shiftHint == true then
+				addLine(out, "  Hold Shift for full Sales/d formula & Blizzard API note", 0.55, 0.78, 0.96, true)
+			elseif type(opts.shiftHint) == "string" and opts.shiftHint ~= "" then
+				addLine(out, opts.shiftHint, 0.55, 0.78, 0.96, true)
+			end
+			return out
+		end
+
+		-- Detailed mode (Templates A, B, C)
+		local headline, hr, hg, hb
+		if sales ~= nil then
+			headline = string.format("%s / day", fmtRate(sales))
+			hr, hg, hb = (srcKey == "snapshot_stale" and 1.00 or 0.50), (srcKey == "snapshot_stale" and 0.78 or 0.92), (srcKey == "snapshot_stale" and 0.35 or 1.00)
+		elseif srcKey == "collecting" then
+			headline = "Collecting..."
+			hr, hg, hb = 1.00, 0.80, 0.35
+		else
+			headline = "No data"
+			hr, hg, hb = 0.65, 0.65, 0.70
+		end
+		addDouble(out, "Estimated Realm Sales", headline, 0.82, 0.86, 0.92, hr, hg, hb)
+
+		if numMade > 1 and sales ~= nil and sales > 0 then
+			addDouble(out, "Crafts/Day",
+				string.format("~%s crafts/day (%dx output per craft)", fmtRate(sales / numMade), numMade),
+				0.72, 0.76, 0.82, 0.85, 0.94, 1.00)
+		end
+
+		local srcVal = scopeLabel
+		if type(info.econKey) == "string" and info.econKey ~= "" and srcKey ~= "none" then
+			srcVal = srcVal .. " | " .. info.econKey
+		end
+		if isSnapBacked and ageStr then
+			srcVal = srcVal .. " (" .. ageStr .. ")"
+		end
+		addDouble(out, "Source", srcVal, 0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
+
+		local confParen = winTag
+		local obsH = finiteNum(info.itemObsHours) or 0
+		local vObs = finiteNum(info.velocityObsHours) or 0
+		if srcKey == "snapshot" and not info.isNewItem and obsH >= 144 and vObs > 0 then
+			confParen = string.format("7d avg - %d diffs", math.floor(vObs + 0.5))
+		end
+		addDouble(out, "Confidence", string.format("%s (%s)", confLabel, confParen), 0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
+
+		if info.has24h and finiteNum(info.est24hSold) ~= nil and (srcKey == "snapshot" or srcKey == "snapshot_stale") then
+			local paceStr
+			if info.isNewItem and obsH < 24 then
+				paceStr = string.format("%s / day (post-launch window)", fmtRate(info.est24hSold))
+			elseif sales and sales > 0 then
+				local pct = math.floor(((info.est24hSold - sales) / sales) * 100 + 0.5)
+				paceStr = string.format("%s / day (%+d%% vs window avg)", fmtRate(info.est24hSold), pct)
+			else
+				paceStr = string.format("%s / day", fmtRate(info.est24hSold))
+			end
+			addDouble(out, "Last 24h", paceStr, 0.72, 0.76, 0.82, 0.70, 0.94, 1.00)
+		end
+
+		addLine(out, " ", 1, 1, 1, false)
+		addLine(out, "How this is calculated:", 1.00, 0.82, 0.20, false)
+		local raw7d = math.floor((finiteNum(info.snapRaw7d) or 0) + 0.5)
+		local obsInt = math.max(1, math.floor(obsH + 0.5))
+		if srcKey == "snapshot" or srcKey == "snapshot_stale" then
+			if srcKey == "snapshot_stale" then
+				addLine(out,
+					string.format("- Snapshot is >48h old (%s) and no fresh local AH scan velocity (>=2 scan pairs) is available.", ageStr or ">48h ago"),
+					1.00, 0.78, 0.35, true)
+			end
+			if finiteNum(info.estSold) ~= nil and finiteNum(info.denomHours) ~= nil and info.denomHours > 0 then
+				addLine(out,
+					string.format("- %d non-SHORT units vanished in window; ~%.1f credited as sales after cancel & 2h-expiry filtering.", raw7d, info.estSold),
+					0.86, 0.90, 0.96, true)
+				if info.isNewItem and obsH < 24 then
+					addLine(out,
+						string.format("- Formula: %.1f est. sold / %.1fh launch-damped window x 24h = %s/day (%dh tracked + 6h launch cushion, min 12h).",
+							info.estSold, info.denomHours, fmtRate(sales or 0), obsInt),
+						0.86, 0.90, 0.96, true)
+				else
+					addLine(out,
+						string.format("- Formula: %.1f est. sold / %.1fh tracked x 24h = %s/day.",
+							info.estSold, info.denomHours, fmtRate(sales or 0)),
+						0.86, 0.90, 0.96, true)
+				end
+			else
+				addLine(out,
+					string.format("- %d non-SHORT units vanished across %dh tracked; cancel-filtered rate = %s/day.",
+						raw7d, obsInt, fmtRate(sales or 0)),
+					0.86, 0.90, 0.96, true)
+			end
+		elseif srcKey == "snapshot_zero" then
+			addLine(out,
+				string.format("- Active listings observed across %dh tracked with 0 non-expired unit clears (0.0/day).", obsInt),
+				0.86, 0.90, 0.96, true)
+		elseif srcKey == "local_scan" then
+			addLine(out,
+				string.format("- Hourly snapshot velocity is unavailable or >48h old; estimated from supply drops across %s.", winTag),
+				0.86, 0.90, 0.96, true)
+		elseif srcKey == "personal_floor" then
+			local mkt = finiteNum(info.marketDailySold)
+			if mkt ~= nil then
+				addLine(out,
+					string.format("- Your confirmed 7d AH sales (%s/day) exceed the snapshot/scan estimate (%s/day), so your confirmed rate sets a minimum floor.",
+						fmtRate(sales or 0), fmtRate(mkt)),
+					0.86, 0.90, 0.96, true)
+			else
+				addLine(out,
+					string.format("- Your confirmed 7d AH sales (%s/day) set a minimum floor because no realm snapshot or local scan rate is available.",
+						fmtRate(sales or 0)),
+					0.86, 0.90, 0.96, true)
+			end
+		elseif srcKey == "tsm" then
+			addLine(out,
+				"- Opt-in external TSM regional average used because no realm hourly snapshots or local AH scan pairs were available.",
+				0.86, 0.90, 0.96, true)
+		elseif srcKey == "collecting" then
+			addLine(out,
+				string.format("- Newly tracked item (%dh observed so far). Requires at least 3 hourly snapshot diffs before publishing a daily rate.", obsInt),
+				1.00, 0.80, 0.35, true)
+		else
+			addLine(out,
+				"- No hourly AH snapshots, local AH scan pairs (>=3 scans over >=15m), or personal 7d AH sales recorded yet.",
+				0.74, 0.78, 0.84, true)
+		end
+
+		addLine(out, " ", 1, 1, 1, false)
+		if pSold > 0 or pExp > 0 then
+			local pDetail = {}
+			if pDaily > 0 then
+				pDetail[#pDetail + 1] = fmtRate(pDaily) .. "/day"
+			end
+			if pST ~= nil then
+				local pct = (pST <= 1) and (pST * 100) or pST
+				pDetail[#pDetail + 1] = string.format("%.0f%% ST", pct)
+			end
+			local pStr = string.format("%d sold / %d expired", math.floor(pSold + 0.5), math.floor(pExp + 0.5))
+			if #pDetail > 0 then
+				pStr = pStr .. " (" .. table.concat(pDetail, ", ") .. ")"
+			end
+			addDouble(out, "Your AH (7d)", pStr, 0.72, 0.76, 0.82, 0.86, 0.94, 1.00)
+			if not info.isPersonalFloored and pDaily > 0 and sales and sales > 0 then
+				addDouble(out, "Your Share",
+					string.format("%.1f%% of est. realm volume", math.min(100.0, (pDaily / sales) * 100)),
+					0.72, 0.76, 0.82, 0.68, 0.94, 0.78)
+			end
+		else
+			addDouble(out, "Your AH (7d)", "None recorded on your characters", 0.72, 0.76, 0.82, 0.64, 0.68, 0.74)
+		end
+
+		addLine(out, " ", 1, 1, 1, false)
+		if isSnapBacked or srcKey == "personal_floor" then
+			addLine(out,
+				"Note: Blizzard's API publishes hourly active-listing snapshots, never a sales log. Items posted and bought within the same hour are unseen, and heuristic cancel filtering can vary either way.",
+				0.64, 0.70, 0.78, true)
+		else
+			addLine(out,
+				"Note: Blizzard's API publishes hourly active-listing snapshots, never a sales log.",
+				0.64, 0.70, 0.78, true)
+		end
+		return out
+	end
+
+	function Theme.AddSalesPerDayBlock(tip, itemID, opts)
+		if not tip then return end
+		opts = (type(opts) == "table") and opts or {}
+		local standalone = (opts.owner ~= nil)
+		if standalone then
+			if tip.SetOwner then tip:SetOwner(opts.owner, opts.anchor or "ANCHOR_RIGHT") end
+			if tip.ClearLines then tip:ClearLines() end
+			local title = (type(opts.title) == "string" and opts.title ~= "" and opts.title)
+				or (itemID and ns.ItemName and ns.ItemName(itemID))
+				or (itemID and ("Item #" .. tostring(itemID)) or "Estimated Realm Sales")
+			if tip.AddLine then tip:AddLine(title, 1.00, 0.82, 0.00) end
+		end
+		local lines = Theme.BuildSalesPerDayLines(itemID, opts)
+		for i = 1, #lines do
+			local ln = lines[i]
+			if ln.kind == "double" and tip.AddDoubleLine then
+				tip:AddDoubleLine(ln.left, ln.right, ln.lr, ln.lg, ln.lb, ln.rr, ln.rg, ln.rb)
+			elseif tip.AddLine then
+				tip:AddLine(ln.text, ln.r, ln.g, ln.b, ln.wrap)
+			end
+		end
+		if standalone then
+			if Theme.LiftTooltip then Theme.LiftTooltip(tip) end
+			if tip.Show then tip:Show() end
+		end
+	end
+end

@@ -198,7 +198,7 @@ local MASTER_COLUMNS = {
     {key='buyCostCopper',label='Buy',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Buy Cost: one-time recipe acquisition. * marks an estimated Favor equivalent.'},
     {key='craftCost',label='Craft',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Craft Cost: per output unit, using existing reagent and subcraft valuation.'},
     {key='unitAH',label='AH',width=62,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='AH Price: per output unit in the selected economy. Listed quantity is in the Listed column.'},
-    {key='salesPerDay',label='Sales/d',width=58,minWidth=48,grow=14,align='RIGHT',hint='Sales/day: Personal seven-day velocity when covered; otherwise live AH scan velocity. Row tooltip shows scope and window.'},
+    {key='salesPerDay',label='Sales/d',width=58,minWidth=48,grow=14,align='RIGHT',hint=(ns.Theme and ns.Theme.SALES_COLUMN_HINT) or 'Estimated daily AH units sold.'},
     {key='turnoverPerDay',label='Turnover/d',width=66,minWidth=94,grow=12,align='RIGHT',money=true,currencySection='table_recipes',hint='Turnover/day: estimated gross output revenue (Sales/day x AH Price), not realized ledger revenue.'},
     {key='demandSort',label='Heat',width=48,minWidth=40,grow=80,align='LEFT',hint='Heat: existing market demand classification. Personal slowing is a separate signal.'},
     {key='profit',label='Profit',width=64,minWidth=94,grow=14,align='RIGHT',money=true,moneySigned=true,currencySection='table_recipes',defaultAsc=false,hint='Profit: per output unit, with the configured AH cut. Acquisition cost is not deducted per craft.'},
@@ -805,30 +805,15 @@ local function tooltip(owner,row)
     else
         GameTooltip:AddDoubleLine('Craft / AH Price',money(row.craftCost)..' / '..money(row.unitAH))
         GameTooltip:AddDoubleLine('Listed AH quantity',tostring(number(row.listed) or 'n/a'))
-        GameTooltip:AddDoubleLine('Sales/day',quantity(row.salesPerDay)..' - '..(text(row.salesScope)~='' and row.salesScope or 'Unknown scope'))
-        GameTooltip:AddLine('Sales window: '..(number(row.salesWindowDays) and tostring(row.salesWindowDays)..' days' or 'provider window unknown'),0.8,0.9,1,true)
-        local market=readable(row.marketDemand) and type(row.marketDemand)=='table' and row.marketDemand
-        if market or number(row.personalSold7d) then
-            if number(row.personalSold7d) or number(row.personalExpired7d) then
-                local personal=tostring(number(row.personalSold7d) or 0)..' sold / '..tostring(number(row.personalExpired7d) or 0)..' expired'
-                if number(row.personalSellThrough) then personal=personal..string.format(', %.1f%% sell-through',row.personalSellThrough*100) end
-                if number(row.personalCancelChurn) then personal=personal..string.format(', %.1f%% cancel churn',row.personalCancelChurn*100) end
-                GameTooltip:AddLine('My AH (7d, econ): '..personal,0.8,0.9,1,true)
-            end
-            if market then
-                if number(market.effectiveDailySold) and text(market.demandSource)~='' then
-                    GameTooltip:AddLine('Realm Est ('..market.demandSource..'): '..quantity(market.effectiveDailySold)..'/d',0.5,1,0.7,true)
-                end
-                if uiCache.snapshotsAvailable() and number(market.snapDailySold) then
-                    local obsH=number(market.snapObsHours) or 0
-                    GameTooltip:AddLine('Blizzard Realm: '..quantity(market.snapDailySold)..'/d ('..tostring(obsH)..'h obs)',0.8,0.9,1,true)
-                end
-                if number(market.localClearsPerDay) then
-                    GameTooltip:AddLine('Local Scans: '..quantity(market.localClearsPerDay)..' clears/day ('..
-                        (text(market.localConfidence)~='' and market.localConfidence or 'Unknown')..', '..
-                        tostring(number(market.localScanPairs) or 0)..' pairs)',0.8,0.9,1,true)
-                end
-            end
+        if ns.Theme and ns.Theme.AddSalesPerDayBlock then
+            ns.Theme.AddSalesPerDayBlock(GameTooltip, row.outputItemID, {
+                mode = 'compact',
+                row = row,
+                numMade = row.numMade or (row.recipe and row.recipe.numMade),
+                shiftHint = 'cell',
+            })
+        else
+            GameTooltip:AddDoubleLine('Sales/day',quantity(row.salesPerDay)..' - '..(text(row.salesScope)~='' and row.salesScope or 'Unknown scope'))
         end
         if number(row.coverageStart) then GameTooltip:AddLine('Personal coverage start: '..tostring(row.coverageStart),0.8,0.9,1,true) end
         GameTooltip:AddLine('Turnover/day: '..money(row.turnoverPerDay)..' estimated gross output revenue; not realized ledger revenue.',1,1,1,true)
@@ -1580,6 +1565,26 @@ local function prepareCells()
                 end
                 if cell.icon.SetTexCoord then cell.icon:SetTexCoord(0.08,0.92,0.08,0.92) end
                 cell.fs:SetPoint('LEFT',cell.glyphBg or cell.icon,'RIGHT',5,0)
+            elseif col.key=='salesPerDay' then
+                cell:SetScript('OnEnter',function(self)
+                    local r=self:GetParent().data
+                    if not r then return end
+                    local outID=tonumber(r.outputItemID)
+                    if outID and outID>0 and not (r.recipe and r.recipe.isEnchant) and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+                        ns.Theme.AddSalesPerDayBlock(GameTooltip, outID, {
+                            owner = self,
+                            anchor = 'ANCHOR_RIGHT',
+                            mode = 'detailed',
+                            row = r,
+                            numMade = r.numMade or (r.recipe and r.recipe.numMade),
+                            title = r.name,
+                        })
+                        tooltipOwner,tooltipRow=self,r
+                    else
+                        tooltip(self,r)
+                    end
+                end)
+                cell:SetScript('OnLeave',leaveTooltip)
             end
             group.cellsByKey[col.key]=cell
     end
@@ -5403,6 +5408,20 @@ local function initQuickLook()
         row:EnableMouse(true)
         row:SetScript('OnEnter',function(self)
             local spec=self.spec
+            if spec and (spec.key=='salesPerDay' or spec.key=='sales') and spec.tag~='ENCHANT' and GameTooltip and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+                local sID=tonumber(spec.salesItemID or (hud.data and hud.data.salesItemID) or (hud.row and (hud.row.outputItemID or hud.row.itemID)))
+                if sID and sID>0 then
+                    ns.Theme.AddSalesPerDayBlock(GameTooltip, sID, {
+                        owner = self,
+                        anchor = 'ANCHOR_RIGHT',
+                        mode = 'detailed',
+                        row = hud.row,
+                        numMade = hud.data and hud.data.made,
+                    })
+                    tooltipOwner,tooltipRow=self,nil
+                    return
+                end
+            end
             local itemID=spec and tonumber(spec.itemID or (spec.item and spec.item.itemID))
             if itemID and itemID>0 and GameTooltip then
                 GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
@@ -10884,7 +10903,7 @@ do
         { key = 'vendorSell',     label = 'Vendor',       width = 70,  minWidth = 56,  grow = 0.35, align = 'RIGHT',  defaultAsc = false, money = true, currencySection = 'table_all_items',
           hint = 'NPC vendor sell price.' },
         { key = 'salesPerDay',    label = 'Sales/d',      width = 76,  minWidth = 58,  grow = 0.40, align = 'RIGHT',  defaultAsc = false,
-          hint = 'Estimated daily AH sales rate (scope tag appended).' },
+          hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or 'Estimated daily AH sales rate.' },
         { key = 'turnoverPerDay', label = 'Gold/d',       width = 78,  minWidth = 60,  grow = 0.45, align = 'RIGHT',  defaultAsc = false, money = true, currencySection = 'table_all_items',
           hint = 'Estimated daily AH gold turnover (AH Price x Sales/d).' },
         { key = 'demandSort',     label = 'Demand',       width = 102, minWidth = 78,  grow = 0.65, align = 'LEFT',   defaultAsc = false, heatStrip = true,
@@ -11704,6 +11723,12 @@ do
             GameTooltip:AddDoubleLine('Craft Profit', money(data.profit, true, 'table_all_items'), 0.72, 0.72, 0.76, data.profit >= 0 and 0.25 or 1, data.profit >= 0 and 0.9 or 0.35, 0.35)
         end
         GameTooltip:AddDoubleLine('Listed / Owned', string.format('%d / %d', math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
+        if data.sellable ~= false and number(data.itemID) and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+            ns.Theme.AddSalesPerDayBlock(GameTooltip, data.itemID, { mode = 'compact', row = data, shiftHint = 'cell' })
+        end
+        if number(data.turnoverPerDay) then
+            GameTooltip:AddDoubleLine('Est. Gold/Day', money(data.turnoverPerDay, false, 'table_all_items'), 0.72, 0.72, 0.76, 1, 1, 1)
+        end
         local used = type(data.usedInRecipes) == 'table' and data.usedInRecipes or {}
         if #used > 0 then
             GameTooltip:AddLine(' ', 1, 1, 1)
@@ -11783,7 +11808,18 @@ do
     function H.cellOnEnter(self)
         local row = self._ownerRow
         if row and row.data then
-            H.showRowTooltip(row, row.data)
+            if self._colKey == 'salesPerDay' and row.data.sellable ~= false and number(row.data.itemID)
+                and GameTooltip and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+                ns.Theme.AddSalesPerDayBlock(GameTooltip, row.data.itemID, {
+                    owner = self,
+                    anchor = 'ANCHOR_RIGHT',
+                    mode = 'detailed',
+                    row = row.data,
+                    title = row.data.name,
+                })
+            else
+                H.showRowTooltip(row, row.data)
+            end
             H.paintRowShiftUI(row, getThemePalette())
         end
     end

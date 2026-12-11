@@ -2633,7 +2633,7 @@ do local _ = (function()
 		{ key = "resale",      sortCol = "resale",           label = "Resale",             width = 72,  minWidth = 60,  align = "RIGHT",  compactMoney = true, hint = "Expected net resale for this step's outputs via the recommended channel (AH or Vendor; full split in tooltip)", defaultAsc = false },
 		{ key = "sellChannel", sortCol = "sellChannel",      label = "Sell",               width = 48,  minWidth = 42,  align = "CENTER", hint = "Recommended output channel: AH, V (Vendor), AH+V, -> #N (keep for later step), or '-'" },
 		{ key = "heatBadge",   sortCol = "demandScore",      label = "Demand",             width = 76,  minWidth = 66,  align = "CENTER", hint = "MerchantMaster Market Demand: Sales/Day divided by current AH Listed Stock", defaultAsc = false },
-		{ key = "dailySold",   sortCol = "dailySold",        label = "Sales/d",            width = 50,  minWidth = 44,  align = "RIGHT",  hint = "Estimated daily AH units sold for the crafted output", defaultAsc = false },
+		{ key = "dailySold",   sortCol = "dailySold",        label = "Sales/d",            width = 50,  minWidth = 44,  align = "RIGHT",  hint = (Theme and Theme.SALES_COLUMN_HINT) or "Estimated daily AH units sold for the crafted output.", defaultAsc = false },
 		{ key = "netCost",     sortCol = "allocatedNetCost", label = "Net / Profit",       width = 96,  minWidth = 84,  align = "RIGHT",  compactMoney = true, hint = "True net cost or green +Profit after rolling in pre-crafted inputs from earlier steps." },
 		{ key = "action",      sortCol = nil,                label = "+ Cart",             width = 68,  minWidth = 64,  align = "CENTER", hint = "Left-Click: add step crafts to Shopping Cart · Right-Click: remove · Hold Shift for manual +/- stepper" },
 	}
@@ -2728,17 +2728,16 @@ do local _ = (function()
 			GameTooltip:AddLine("Output Resale & Market Hotness:", 1, 0.82, 0)
 			if st.demand then
 				local stockPart = (st.listed ~= nil) and (tostring(st.listed) .. " on AH") or "AH stock N/A"
-				local salesPart
-				if st.dailySold ~= nil then
-					if ev.regionDailySold and ev.regionDailySold > st.dailySold * 1.05 then
-						salesPart = string.format("%.1f/d realm (%.1f/d reg)", st.dailySold, ev.regionDailySold)
-					else
-						salesPart = string.format("%.1f/day", st.dailySold)
-					end
-				else
-					salesPart = "0/day"
-				end
-				GameTooltip:AddDoubleLine("  Hotness (" .. salesPart .. " vs " .. stockPart .. "):", st.demand.stateLabel or st.demand.heatBadge or "—", 0.85, 0.85, 0.85, 1, 1, 1)
+				local salesPart = (st.dailySold ~= nil) and string.format("%.1f/day", st.dailySold) or "0/day"
+				GameTooltip:AddDoubleLine("  Hotness (" .. salesPart .. " vs " .. stockPart .. "):", st.demand.stateLabel or st.demand.heatBadge or "-", 0.85, 0.85, 0.85, 1, 1, 1)
+			end
+			if Theme and Theme.AddSalesPerDayBlock then
+				local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+				Theme.AddSalesPerDayBlock(GameTooltip, st.itemID, {
+					mode = shiftFull and "detailed" or "compact",
+					row = st,
+					shiftHint = not shiftFull,
+				})
 			end
 			if ev.isUnlisted and not ev.isCustomPrice then
 				GameTooltip:AddDoubleLine("  AH Status:", "UNLISTED (No active AH price — set custom market price in Outliers)", 0.85, 0.85, 0.85, 1, 1, 1)
@@ -2980,6 +2979,8 @@ do local _ = (function()
 			r:SetScript("OnClick", function(self, mouseBtn)
 				if self.data then handleProfRowClick(self, self.data, mouseBtn) end
 			end)
+			r:SetScript("OnEnter", function(self) if self.data then showStepTooltip(self, self.data) end end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 
 		r.data = d
@@ -3140,7 +3141,7 @@ do local _ = (function()
 		{ key = "ownedOrSelf", sortCol = "ownedOrSelf", label = "Owned / Self",                  width = 68,  align = "RIGHT",  hint = "Units covered by Bags/Bank/Mail/Alts + self-crafted intermediates from earlier steps", defaultAsc = false },
 		{ key = "buyQty",      sortCol = "buyQty",      label = "Buy Qty",                       width = 52,  align = "RIGHT",  hint = "Net quantity you still need to buy", defaultAsc = false },
 		{ key = "listed",      sortCol = "listed",      label = "AH Stock",                      width = 56,  align = "RIGHT",  hint = "Quantity currently listed on the Auction House", defaultAsc = false },
-		{ key = "dailySold",   sortCol = "dailySold",   label = "Sales/Day",                     width = 56,  align = "RIGHT",  hint = "Estimated daily AH sales", defaultAsc = false },
+		{ key = "dailySold",   sortCol = "dailySold",   label = "Sales/Day",                     width = 56,  align = "RIGHT",  hint = (Theme and Theme.SALES_COLUMN_HINT) or "Estimated daily AH sales.", defaultAsc = false },
 		{ key = "unitPrice",   sortCol = "unitPrice",   label = "Unit Price",                    width = 68, minWidth = 92,  align = "RIGHT",  hint = "Unit acquisition price (or Favor tokens)", defaultAsc = false },
 		{ key = "lineCost",    sortCol = "lineCost",    label = "Line Total",                    width = 74, minWidth = 92,  align = "RIGHT",  hint = "Buy Qty x Unit Price", defaultAsc = false },
 	}
@@ -3157,6 +3158,44 @@ do local _ = (function()
 		mmApp.refresh()
 	end
 	papp.setShoppingGroupMode = setShoppingGroupMode
+
+	papp._showProfShopTooltip = function(owner, row)
+		if not row then return end
+		GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+		if row.itemID and GameTooltip.SetItemByID then GameTooltip:SetItemByID(row.itemID) else GameTooltip:AddLine(row.name, 1, 1, 1) end
+		GameTooltip:AddLine(" ")
+		if row.skillRangesDetail or row.skillRange then
+			GameTooltip:AddDoubleLine("Skill Level Range:", tostring(row.skillRangesDetail or row.skillRange), 0.85, 0.85, 0.85, 1, 0.82, 0)
+		end
+		GameTooltip:AddDoubleLine("Acquire Via:", tostring(row.source or "AH"), 0.85, 0.85, 0.85, 0.65, 0.90, 1)
+		if row.favorTokens then
+			GameTooltip:AddDoubleLine("Vendor Recipe Cost:", string.format("%d Merchant's Favor Tokens", row.lineFavor or row.favorTokens), 0.85, 0.85, 0.85, 0.35, 0.92, 0.72)
+		end
+		GameTooltip:AddDoubleLine("Total Needed:", tostring(row.totalNeed), 0.85, 0.85, 0.85, 1, 1, 1)
+		if (row.selfCrafted or 0) > 0 then
+			GameTooltip:AddDoubleLine("Self-Crafted in Earlier Step:", tostring(row.selfCrafted) .. " (0c extra)", 0.85, 0.85, 0.85, 0.4, 0.95, 1)
+		end
+		if (row.ownedUsed or 0) > 0 then
+			GameTooltip:AddDoubleLine("Deducted from Owned Stock:", tostring(row.ownedUsed), 0.85, 0.85, 0.85, 0.3, 1, 0.5)
+		end
+		GameTooltip:AddDoubleLine("Net Buy Qty:", tostring(row.buyQty) .. "  (" .. ((row.lineFavor and row.lineFavor > 0) and (tostring(row.lineFavor) .. " Favor") or formatMoney(row.lineCost, true)) .. ")", 1, 0.82, 0, 1, 1, 1)
+		if not row.isVendor and row.itemID and Theme and Theme.AddSalesPerDayBlock then
+			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+			Theme.AddSalesPerDayBlock(GameTooltip, row.itemID, {
+				mode = shiftFull and "detailed" or "compact",
+				row = row,
+				shiftHint = not shiftFull,
+			})
+		end
+		if row.lowStock and row.listed ~= nil then
+			GameTooltip:AddLine(string.format("Low AH Stock: only %d listed right now (need %d)", row.listed, row.buyQty), 1, 0.45, 0.25, true)
+		end
+		if not row.isVendor then
+			GameTooltip:AddLine("Click to search " .. tostring(math.max(1, row.buyQty)) .. "x on Auction House", 0.65, 0.85, 1)
+		end
+		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
+		GameTooltip:Show()
+	end
 
 	local function fillShoppingRow(r, d, tbl)
 		if not r.cells then
@@ -3187,34 +3226,7 @@ do local _ = (function()
 					b.fs:SetWordWrap(false)
 					applyFont(b.fs, 12, "semibold")
 					b:SetScript("OnEnter", function(self)
-						local row = self:GetParent().data
-						if not row then return end
-						GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-						if row.itemID and GameTooltip.SetItemByID then GameTooltip:SetItemByID(row.itemID) else GameTooltip:AddLine(row.name, 1, 1, 1) end
-						GameTooltip:AddLine(" ")
-						if row.skillRangesDetail or row.skillRange then
-							GameTooltip:AddDoubleLine("Skill Level Range:", tostring(row.skillRangesDetail or row.skillRange), 0.85, 0.85, 0.85, 1, 0.82, 0)
-						end
-						GameTooltip:AddDoubleLine("Acquire Via:", tostring(row.source or "AH"), 0.85, 0.85, 0.85, 0.65, 0.90, 1)
-						if row.favorTokens then
-							GameTooltip:AddDoubleLine("Vendor Recipe Cost:", string.format("%d Merchant's Favor Tokens", row.lineFavor or row.favorTokens), 0.85, 0.85, 0.85, 0.35, 0.92, 0.72)
-						end
-						GameTooltip:AddDoubleLine("Total Needed:", tostring(row.totalNeed), 0.85, 0.85, 0.85, 1, 1, 1)
-						if (row.selfCrafted or 0) > 0 then
-							GameTooltip:AddDoubleLine("Self-Crafted in Earlier Step:", tostring(row.selfCrafted) .. " (0c extra)", 0.85, 0.85, 0.85, 0.4, 0.95, 1)
-						end
-						if (row.ownedUsed or 0) > 0 then
-							GameTooltip:AddDoubleLine("Deducted from Owned Stock:", tostring(row.ownedUsed), 0.85, 0.85, 0.85, 0.3, 1, 0.5)
-						end
-						GameTooltip:AddDoubleLine("Net Buy Qty:", tostring(row.buyQty) .. "  (" .. ((row.lineFavor and row.lineFavor > 0) and (tostring(row.lineFavor) .. " Favor") or formatMoney(row.lineCost, true)) .. ")", 1, 0.82, 0, 1, 1, 1)
-						if row.lowStock and row.listed ~= nil then
-							GameTooltip:AddLine(string.format("Low AH Stock: only %d listed right now (need %d)", row.listed, row.buyQty), 1, 0.45, 0.25, true)
-						end
-						if not row.isVendor then
-							GameTooltip:AddLine("Click to search " .. tostring(math.max(1, row.buyQty)) .. "x on Auction House", 0.65, 0.85, 1)
-						end
-						if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
-						GameTooltip:Show()
+						if papp._showProfShopTooltip then papp._showProfShopTooltip(self, self:GetParent().data) end
 					end)
 					b:SetScript("OnLeave", GameTooltip_Hide)
 					b:SetScript("OnClick", function(self)
@@ -3248,6 +3260,10 @@ do local _ = (function()
 					end
 				end
 			end)
+			r:SetScript("OnEnter", function(self)
+				if self.data and papp._showProfShopTooltip then papp._showProfShopTooltip(self, self.data) end
+			end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 		if d.favorCost and d.favorCost > 0 then
 			d.lineCost = 0
@@ -3442,7 +3458,7 @@ do local _ = (function()
 		{ key = "vendorUnit",   sortCol = "vendorUnit",   label = "Vendor",         width = 60,  minWidth = 54,  align = "RIGHT",  compactMoney = true, hint = "NPC vendor sell value for 1 craft's output", defaultAsc = false },
 		{ key = "sellChannel",  sortCol = "sellChannel",  label = "Sell",           width = 40,  minWidth = 36,  align = "CENTER", hint = "Best output channel for 1 craft: AH, V (Vendor), or '-'" },
 		{ key = "heatBadge",    sortCol = "demandScore",  label = "Hotness",        width = 72,  minWidth = 60,  align = "CENTER", hint = "MerchantMaster Market Hotness: Sales/Day divided by current AH Listed Stock", defaultAsc = false },
-		{ key = "dailySold",    sortCol = "dailySold",    label = "Sales/d",        width = 48,  minWidth = 40,  align = "RIGHT",  hint = "Estimated daily AH sales", defaultAsc = false },
+		{ key = "dailySold",    sortCol = "dailySold",    label = "Sales/d",        width = 48,  minWidth = 40,  align = "RIGHT",  hint = (Theme and Theme.SALES_COLUMN_HINT) or "Estimated daily AH sales.", defaultAsc = false },
 		{ key = "profitCraft",  sortCol = "profitCraft",  label = "Profit / Craft", width = 78,  minWidth = 72,  align = "RIGHT",  compactMoney = true, hint = "Best output resale (AH net or Vendor floor) minus Craft Cost per single craft", defaultAsc = false },
 		{ key = "status",       sortCol = "statusSort",   label = "Status",         width = 52,  minWidth = 46,  align = "CENTER", hint = "Known, Available at From skill & level, or Locked by Skill / Char Lv / Spec" },
 	}
@@ -3481,7 +3497,15 @@ do local _ = (function()
 			if ev.demand and (row.itemID or 0) > 0 then
 				local stockPart = (ev.listed ~= nil) and (tostring(ev.listed) .. " on AH") or "AH stock N/A"
 				local salesPart = (ev.dailySold ~= nil) and string.format("%.1f/day", ev.dailySold) or "0/day"
-				GameTooltip:AddDoubleLine("Market Hotness (" .. salesPart .. " vs " .. stockPart .. "):", ev.demand.stateLabel or "—", 0.85, 0.85, 0.85, 1, 1, 1)
+				GameTooltip:AddDoubleLine("Market Hotness (" .. salesPart .. " vs " .. stockPart .. "):", ev.demand.stateLabel or "-", 0.85, 0.85, 0.85, 1, 1, 1)
+			end
+			if (row.itemID or 0) > 0 and Theme and Theme.AddSalesPerDayBlock then
+				local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
+				Theme.AddSalesPerDayBlock(GameTooltip, row.itemID, {
+					mode = shiftFull and "detailed" or "compact",
+					row = row,
+					shiftHint = not shiftFull,
+				})
 			end
 			if ev.isUnlisted and not ev.isCustomPrice then
 				GameTooltip:AddDoubleLine("AH Status:", "UNLISTED (No active AH price — set custom market price in Outliers)", 0.85, 0.85, 0.85, 1, 1, 1)
@@ -3576,6 +3600,8 @@ do local _ = (function()
 			r:SetScript("OnClick", function(self, mouseBtn)
 				if self.data then handleProfRowClick(self, self.data, mouseBtn) end
 			end)
+			r:SetScript("OnEnter", function(self) if self.data then showBrowseTooltip(self, self.data) end end)
+			r:SetScript("OnLeave", GameTooltip_Hide)
 		end
 		r.data = d
 		local isLight = Theme and Theme.GetMode and Theme.GetMode() == "light"

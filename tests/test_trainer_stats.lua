@@ -267,6 +267,11 @@ statsB.demand={heatShort='Cached heat'}
 call('ClassTrainerFrame_Update');drain()
 check(ui.body.text:find('Sales/day: 0.00 (Personal, 7d)',1,true),'observed zero distinct from unknown sales')
 check(ui.body.text:find('Heat: Cached heat',1,true),'production heatShort contract displayed unchanged')
+statsB.salesPerDay=173.8;statsB.salesScope='AH Snapshots (Est.)';statsB.salesWindowHours=17;statsB.salesWindowDays=17/24
+call('ClassTrainerFrame_Update');drain()
+check(ui.body.text:find('Sales/day: 173.80 (AH Snapshots (Est.), 17h)',1,true),'sub-24h window formats as hours, not 0d')
+check(ui.body.text:find(', 0d)',1,true)==nil,'sub-24h window must never truncate to 0d')
+statsB.salesWindowHours=nil
 ClassTrainerFrame.left=700;ClassTrainerFrame.right=1050
 call('ClassTrainerFrame_Update');drain()
 eq(panel.point[1],'TOPRIGHT','overlay chooses left edge when screen right is full')

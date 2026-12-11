@@ -2418,7 +2418,14 @@ function H.renderChartHeader(view, snap, barIdx)
         -- Unified color semantics: >= 0 green (above 7D Avg), < 0 red (below 7D Avg)
         local vsHex = (vsPct or 0) >= 0 and C.HEX.bull or C.HEX.bear
         local listedQty = tonumber(sec.listedQty) or (ob and (ob.totalListed or ob.totalAskQty)) or 0
-        local estDaily = tonumber(sec.estDailySold) or tonumber(sec.avgVol) or 0
+        local salesInfo = (sec.itemID and ns.GetSalesDisplayInfo) and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey) or nil
+        local estDaily = (salesInfo and type(salesInfo.salesPerDay) == "number") and salesInfo.salesPerDay or nil
+        local estDailyStr = (estDaily ~= nil) and H.fmtInt(estDaily) or "--"
+        local estVelNote = (salesInfo and estDaily ~= nil)
+            and format(" (%s, %s; hourly snapshot est.)",
+                tostring(salesInfo.shortScopeLabel or salesInfo.scopeLabel or "AH Snap Est."),
+                tostring(salesInfo.windowTag or "7d avg"))
+            or " (unmeasured; no hourly sales feed)"
         local askQtyTxt = minAskQty > 0 and format(" x%s", H.fmtInt(minAskQty)) or ""
         local mkt7dStr = mkt7d > 0 and H.fmtTickerGold(mkt7d) or "--"
         local askStr = H.fmtTickerGold(minAskPx)
@@ -2429,7 +2436,7 @@ function H.renderChartHeader(view, snap, barIdx)
                 C.HEX.muted, C.HEX.primary, askStr, cw < 760 and "" or askQtyTxt,
                 C.HEX.muted, C.HEX.gold, mkt7dStr,
                 C.HEX.muted, C.HEX.primary, H.fmtInt(listedQty),
-                C.HEX.muted, C.HEX.cyan, H.fmtInt(estDaily)
+                C.HEX.muted, C.HEX.cyan, estDailyStr
             )
         else
             subStr = format(
@@ -2437,7 +2444,7 @@ function H.renderChartHeader(view, snap, barIdx)
                 C.HEX.muted, C.HEX.primary, askStr, askQtyTxt,
                 C.HEX.muted, C.HEX.gold, mkt7dStr, vsHex, H.cleanNegZeroStr(H.fmtSign(vsPct or 0, 1)),
                 C.HEX.muted, C.HEX.primary, H.fmtInt(listedQty),
-                C.HEX.muted, C.HEX.cyan, H.fmtInt(estDaily)
+                C.HEX.muted, C.HEX.cyan, estDailyStr
             )
         end
         view._qSubFs:SetText(subStr)
@@ -2446,14 +2453,14 @@ function H.renderChartHeader(view, snap, barIdx)
             view._qSubHit._tipTitle = "Real AH Quote Context (vs 7D Avg)"
             if hasMkt7d then
                 view._qSubHit._tipBody = format(
-                    "Ask #1 (%s) is %s%% vs 7D Market Avg (%s). Green = above 7D avg; Red = below 7D avg (flipping back to 7D avg needs <= -5.00%% vs 7D Avg, i.e. +5.26%% markup, to clear the 5%% AH cut). Listed: %s | Est/d sold: %s.",
+                    "Ask #1 (%s) is %s%% vs 7D Market Avg (%s). Green = above 7D avg; Red = below 7D avg (flipping back to 7D avg needs <= -5.00%% vs 7D Avg, i.e. +5.26%% markup, to clear the 5%% AH cut). Listed: %s | Est/d sold: %s%s.",
                     askStr, H.cleanNegZeroStr(H.fmtSign(vsPct or 0, 1)), mkt7dStr,
-                    H.fmtInt(listedQty), H.fmtInt(estDaily)
+                    H.fmtInt(listedQty), estDailyStr, estVelNote
                 )
             else
                 view._qSubHit._tipBody = format(
-                    "Live spot Ask #1 is %s with %s units listed (no 24H/7D history available yet). Est/d sold: %s.",
-                    askStr, H.fmtInt(listedQty), H.fmtInt(estDaily)
+                    "Live spot Ask #1 is %s with %s units listed (no 24H/7D history available yet). Est/d sold: %s%s.",
+                    askStr, H.fmtInt(listedQty), estDailyStr, estVelNote
                 )
             end
         end

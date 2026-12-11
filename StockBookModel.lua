@@ -1021,6 +1021,8 @@ function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTar
 	local upkeepHours = settings.upkeepHours or M.DEFAULTS.upkeepHours
 	local dailyRate = nil
 	local realmDailySold = nil
+	local realmObsHours = nil
+	local realmIsNewItem = false
 	local sugFactor = nil
 	local sugDir = "none"
 	local sugReason = "No sales data yet (keeps current target)"
@@ -1080,13 +1082,21 @@ function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTar
 			local okV, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econ)
 			if okV and type(vel) == "table" and not H.isSecret(vel) then
 				local obsHours = H.safeNum(vel.obsHours, nil)
+				local conf = H.safeNum(vel.confidence, nil)
 				local estDailySold = H.posNum(vel.estDailySold)
-				if estDailySold and (obsHours == nil or obsHours >= 3) then
+				if estDailySold and (obsHours == nil or obsHours >= 3) and (conf == nil or conf > 0) then
 					realmDailySold = estDailySold
+					realmObsHours = obsHours
+					realmIsNewItem = (vel.isNewItem == true)
 					local rawRealm = ((estDailySold * 0.15 / 24.0) * upkeepHours) / recipeYield
 					suggestedTarget = H.clamp(H.ceilClean(rawRealm) * recipeYield, recipeYield, 20 * recipeYield)
 					sugDir = "realm"
-					sugReason = format("Realm velocity %.1f/day (15%% share)", estDailySold)
+					if realmIsNewItem or (obsHours and obsHours < 24) then
+						sugReason = format("Realm velocity %.1f/day (Emerging %dh, 15%% share)",
+							estDailySold, max(1, floor((obsHours or 1) + 0.5)))
+					else
+						sugReason = format("Realm velocity %.1f/day (15%% share)", estDailySold)
+					end
 				end
 			end
 		end
@@ -1104,6 +1114,8 @@ function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTar
 		recentSellThrough = recentSellThrough,
 		dailyRate = dailyRate and H.cleanZero(dailyRate) or nil,
 		realmDailySold = realmDailySold and H.cleanZero(realmDailySold) or nil,
+		realmObsHours = realmObsHours,
+		realmIsNewItem = realmIsNewItem,
 		sugFactor = sugFactor,
 		sugDir = sugDir,
 		sugReason = sugReason,
@@ -1492,6 +1504,8 @@ local function buildSnapshotInner(econKey, opts)
 				recentSellThrough = sug.recentSellThrough,
 				dailyRate = sug.dailyRate,
 				realmDailySold = sug.realmDailySold,
+				realmObsHours = sug.realmObsHours,
+				realmIsNewItem = sug.realmIsNewItem,
 				sugFactor = sug.sugFactor,
 				sugDir = sug.sugDir,
 				sugReason = sug.sugReason,
@@ -2264,8 +2278,9 @@ function M.SeedStarterRecipes(econKey, opts)
 			local okV, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, c.itemID, econ)
 			if okV and type(vel) == "table" and not H.isSecret(vel) then
 				local obsH = H.safeNum(vel.obsHours, nil)
+				local conf = H.safeNum(vel.confidence, nil)
 				local estD = H.posNum(vel.estDailySold)
-				if estD and (obsH == nil or obsH >= 3) then
+				if estD and (obsH == nil or obsH >= 3) and (conf == nil or conf > 0) then
 					local rawR = ((estD * 0.15 / 24.0) * (st.settings.upkeepHours or 8)) / y
 					initTarget = H.clamp(H.ceilClean(rawR) * y, y, 20 * y)
 				end

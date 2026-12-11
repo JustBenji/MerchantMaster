@@ -85,7 +85,7 @@ C.COLUMNS = {
 	{ key = "marginPct",          label = "Margin",        popoverLabel = "Margin",           width = 50,  minWidth = 38,  grow = 0.20, align = "RIGHT",  defaultAsc = false,
 	  hint = "Return on craft cost (Profit / Craft Cost). Standalone items show -." },
 	{ key = "salesPerDay",        label = "Sales/d",       popoverLabel = "Sales/d",          width = 56,  minWidth = 38,  grow = 0.25, align = "RIGHT",  defaultAsc = false,
-	  hint = "Estimated daily AH sales velocity." },
+	  hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Estimated daily AH sales velocity." },
 	{ key = "demandSort",         label = "Demand",        popoverLabel = "Demand",           width = 82,  minWidth = 48,  grow = 0.50, align = "LEFT",   defaultAsc = false, heatStrip = true,
 	  hint = "Market demand rating and 24-hour heat strip. Click when snapshot data exists for hourly timing." },
 	{ key = "trend24hDelta",      label = "24h Chg",       popoverLabel = "24h Chg",          width = 72,  minWidth = 70,  grow = 0.30, align = "RIGHT",  defaultAsc = true, money = true, moneySigned = true, currencySection = "table_watchlist",
@@ -1612,6 +1612,20 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		ownedQty = (ownedQty == nil) and (ctxOwned or 0) or math.max(ownedQty, ctxOwned or 0)
 	end
 	local salesPerDay = nonnegative(rRow.salesPerDay) or nonnegative(rRow.dailySold)
+	local salesScope = rRow.salesScope
+	local salesWindowHours = nonnegative(rRow.salesWindowHours)
+	local salesWindowDays = nonnegative(rRow.salesWindowDays)
+	if salesPerDay == nil and sellable and outID and ns.GetSalesDisplayInfo then
+		local info = ns.GetSalesDisplayInfo(outID, econKey)
+		if info then
+			salesPerDay = nonnegative(info.salesPerDay)
+			salesScope = (salesPerDay ~= nil or info.isCollecting) and info.scopeLabel or salesScope
+			salesWindowHours = nonnegative(info.itemObsHours) or salesWindowHours
+			if salesWindowHours and salesWindowHours > 0 then
+				salesWindowDays = salesWindowHours / 24
+			end
+		end
+	end
 	local turnoverPerDay = nonnegative(rRow.turnoverPerDay)
 		or ((salesPerDay and unitAH) and (salesPerDay * unitAH) or nil)
 	local demand = type(rRow.demand) == "table" and rRow.demand
@@ -1664,8 +1678,14 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		profit = profit,
 		marginPct = marginPct,
 		salesPerDay = salesPerDay,
-		salesScope = rRow.salesScope,
-		salesWindowDays = rRow.salesWindowDays,
+		salesScope = salesScope,
+		salesWindowHours = salesWindowHours,
+		salesWindowDays = salesWindowDays,
+		personalSold7d = rRow.personalSold7d,
+		personalExpired7d = rRow.personalExpired7d,
+		personalSellThrough = rRow.personalSellThrough,
+		personalCancelChurn = rRow.personalCancelChurn,
+		isSlowing = rRow.isSlowing,
 		turnoverPerDay = turnoverPerDay,
 		demand = demand,
 		demandSort = demandSort,
@@ -1719,7 +1739,8 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 	local ownedQty = H.ownedQty(context, id, name)
 
 	local unitAH, ahSource, listed, marketValue, marketDemand
-	local salesPerDay, salesScope, salesWindowDays
+	local salesPerDay, salesScope, salesWindowHours, salesWindowDays
+	local personalSold7d, personalExpired7d, personalSellThrough, personalCancelChurn
 
 	if sellable then
 		local rawAH, rawSrc
@@ -1753,25 +1774,23 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 		if ns.GetMultiSourceDemand then
 			marketDemand = ns.GetMultiSourceDemand(id, econKey)
 		end
-		local md = type(marketDemand) == "table" and marketDemand or nil
-		local snapDaily = md and nonnegative(md.snapDailySold) or nil
-		local fallbackDaily = (ns.GetDailySold and nonnegative(ns.GetDailySold(id))) or nil
-		if snapDaily and snapDaily > 0 then
-			salesPerDay = snapDaily
-			salesScope = "Blizzard"
-			salesWindowDays = 7
-		elseif md and nonnegative(md.localClearsPerDay) then
-			salesPerDay = nonnegative(md.localClearsPerDay)
-			salesScope = "Local Scan"
-			salesWindowDays = 3
-		elseif md and nonnegative(md.effectiveDailySold) then
-			salesPerDay = nonnegative(md.effectiveDailySold)
-			salesScope = text(md.demandSource) ~= "" and md.demandSource or "Market"
-			salesWindowDays = 7
-		elseif fallbackDaily ~= nil then
-			salesPerDay = fallbackDaily
-			salesScope = "Blizzard"
-			salesWindowDays = 7
+		local info = ns.GetSalesDisplayInfo and ns.GetSalesDisplayInfo(id, econKey) or nil
+		if info then
+			salesPerDay = nonnegative(info.salesPerDay)
+			salesScope = (salesPerDay ~= nil or info.isCollecting) and info.scopeLabel or nil
+			salesWindowHours = nonnegative(info.itemObsHours)
+			salesWindowDays = (salesWindowHours and salesWindowHours > 0) and (salesWindowHours / 24) or nil
+			personalSold7d = info.personalSold7d
+			personalExpired7d = info.personalExpired7d
+			personalSellThrough = info.personalSellThrough
+			personalCancelChurn = info.personalCancelChurn
+		else
+			local md = type(marketDemand) == "table" and marketDemand or nil
+			local fallbackDaily = (ns.GetDailySold and nonnegative(ns.GetDailySold(id))) or nil
+			salesPerDay = (md and nonnegative(md.effectiveDailySold)) or fallbackDaily
+			salesScope = (md and text(md.displayScopeLabel or md.scopeLabel))
+				or (salesPerDay ~= nil and "AH Snapshots (Est.)" or nil)
+			salesWindowDays = (salesPerDay ~= nil) and 7 or nil
 		end
 	end
 
@@ -1815,7 +1834,12 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 		marginPct = nil,
 		salesPerDay = salesPerDay,
 		salesScope = salesScope,
+		salesWindowHours = salesWindowHours,
 		salesWindowDays = salesWindowDays,
+		personalSold7d = personalSold7d,
+		personalExpired7d = personalExpired7d,
+		personalSellThrough = personalSellThrough,
+		personalCancelChurn = personalCancelChurn,
 		turnoverPerDay = turnoverPerDay,
 		demand = demand,
 		demandSort = demandSort,
@@ -2969,6 +2993,17 @@ function H.showRowTooltip(owner, data)
 		end
 	end
 	GameTooltip:AddDoubleLine("Listed / Owned", string.format("%d / %d", math.floor(tonumber(data.listed) or 0), math.floor(tonumber(data.ownedQty) or 0)), 0.72, 0.72, 0.76, 1, 1, 1)
+	if data.sellable ~= false and (data.outputItemID or data.itemID) and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+		ns.Theme.AddSalesPerDayBlock(GameTooltip, data.outputItemID or data.itemID, {
+			mode = "compact",
+			row = data,
+			numMade = data.numMade,
+			shiftHint = "cell",
+		})
+	end
+	if number(data.turnoverPerDay) then
+		GameTooltip:AddDoubleLine("Turnover/Day", money(data.turnoverPerDay, false, false, 0), 0.72, 0.72, 0.76, 1, 1, 1)
+	end
 	GameTooltip:AddLine(" ", 1, 1, 1)
 	GameTooltip:AddLine("Left-Click: Quick Look (Demand: 7x24 Heatmap) | Right-Click: Deep Analysis", 0.60, 0.86, 1.00, true)
 	GameTooltip:AddLine("Shift-Click: Add/Remove Shopping List | Star: Remove from Watchlist", 0.40, 1.00, 0.60, true)
@@ -3097,6 +3132,17 @@ function H.prepareCells()
 					GameTooltip:SetText(isFav and "Remove from Watchlist" or "Add to Watchlist", 1, 0.85, 0.25)
 					H.liftAndShowTooltip()
 				end
+			elseif self._colKey == "salesPerDay" and row.data.sellable ~= false
+				and (row.data.outputItemID or row.data.itemID)
+				and GameTooltip and ns.Theme and ns.Theme.AddSalesPerDayBlock then
+				ns.Theme.AddSalesPerDayBlock(GameTooltip, row.data.outputItemID or row.data.itemID, {
+					owner = self,
+					anchor = "ANCHOR_RIGHT",
+					mode = "detailed",
+					row = row.data,
+					numMade = row.data.numMade,
+					title = row.data.name,
+				})
 			else
 				H.showRowTooltip(row, row.data)
 			end

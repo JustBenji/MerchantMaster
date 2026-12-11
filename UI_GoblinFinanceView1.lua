@@ -95,7 +95,7 @@ local C = {
         ["Prev Close"]       = "Previous bar closing price from real AH snapshot history.",
         ["7D Market Avg"]    = "Real 7-day market value benchmark from AH snapshots. Useful anchor for spotting undercuts or overheated ask walls.",
         ["Ask #1 / Listed"]  = "Cheapest live buyout tier (price x stack) and total units currently listed on the Auction House.",
-        ["Est. Daily Sold"]  = "Estimated units sold per day based on real AH turnover velocity.",
+        ["Est. Daily Sold"]  = "Estimated realm units sold per day from hourly Blizzard AH snapshots (or local AH scans when snapshots are unavailable). Items under 7 days old use a post-launch window. Blizzard's API does not publish a sales log.",
         ["24H Est. Turnover"] = "Estimated daily gold volume (Est. Daily Sold x Last Price).",
         ["30D Hist Avg"]     = "Longer-term 30-day historical market average. Helps separate short-term raid spikes from normal realm pricing.",
         ["AH Supply Value"]  = "Total gold value of all currently listed auctions for this item on the realm AH.",
@@ -1739,6 +1739,21 @@ function H.onStatRowEnter(btn)
             r2[3], r2[4], r2[5] = 0.96, 0.27, 0.36
         end
         lines[#lines + 1] = r2
+        local info = (sec.itemID and ns.GetSalesDisplayInfo) and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey) or nil
+        if info then
+            local r3 = rows[3]
+            r3[1] = "Source / Window"
+            r3[2] = format("%s (%s)", tostring(info.shortScopeLabel or info.scopeLabel or "No data"), tostring(info.windowTag or "No data"))
+            r3[3], r3[4], r3[5] = 0.72, 0.88, 0.98
+            lines[#lines + 1] = r3
+            if info.has24h and type(info.est24hSold) == "number" then
+                local r4 = rows[4]
+                r4[1] = "Last 24h Pace"
+                r4[2] = format("%.1f/day", info.est24hSold)
+                r4[3], r4[4], r4[5] = 0.50, 0.92, 0.80
+                lines[#lines + 1] = r4
+            end
+        end
     elseif key == "5% Flip Breakeven" and sec and s then
         local minAsk = s.minAskPx or sec.minAskPx or sec.lastPrice or 0
         local beG = sec.flipBreakevenG or s.flipBreakevenG or (minAsk / 0.95)

@@ -1093,8 +1093,9 @@ do
 				local nameCell = cellsByKey and cellsByKey.name
 				check(row._scripts.OnEnter == nil, "All Recipes row has no item tooltip handler")
 				check(nameCell and nameCell:GetScript("OnEnter"), "All Recipes item name has a tooltip handler")
+				check(cellsByKey.salesPerDay and cellsByKey.salesPerDay:GetScript("OnEnter"), "All Recipes salesPerDay cell has a dedicated Sales/d tooltip handler")
 				for key, cell in pairs(cellsByKey) do
-					if key ~= "name" and key ~= "demandSort" then
+					if key ~= "name" and key ~= "demandSort" and key ~= "salesPerDay" then
 						check(cell:GetScript("OnEnter") == nil, "All Recipes " .. key .. " cell has no item tooltip handler")
 					end
 				end
@@ -4155,9 +4156,14 @@ do
 		cell:GetScript("OnLeave")(cell)
 		check(not GameTooltip:IsShown(), label .. " hides its tooltip on mouse leave")
 	end
-	local function checkRow(label, row, kind)
+	local function checkRow(label, row, kind, expectRowHover)
 		check(row and row:IsVisible() and row.data, label .. " renders a populated row")
-		check(row._scripts.OnEnter == nil, label .. " row has no item tooltip handler")
+		if expectRowHover then
+			check(type(row._scripts.OnEnter) == "function", label .. " row has full-row Sales/d tooltip handler")
+			check(type(row._scripts.OnLeave) == "function", label .. " row has OnLeave tooltip hide handler")
+		else
+			check(row._scripts.OnEnter == nil, label .. " row has no item tooltip handler")
+		end
 		local orig = row.data._orig or row.data
 		local id = orig[itemKey[kind]] or orig.itemID
 		local materialID = orig.reagentID or orig.reqItemID
@@ -4214,7 +4220,7 @@ do
 	app.setTab("profit_spread")
 	ui.profitSpreadTable.setRows({ craft })
 	local spread = ui.profitSpreadTable.scrollBox._frames[1]
-	checkRow("Daily Crafts", spread, "recipe")
+	checkRow("Daily Crafts", spread, "recipe", true)
 	local whBtn = spread.cells[2].whBtn
 	check(whBtn:IsShown() and whBtn:GetScript("OnEnter"), "Daily Crafts Wowhead button keeps its tooltip handler")
 	whBtn:GetScript("OnEnter")(whBtn)
@@ -4243,11 +4249,11 @@ do
 
 	app.setTab("outliers")
 	ui.outliersTable.setRows({ monopoly })
-	checkRow("Monopolies", ui.outliersTable.scrollBox._frames[1], "recipe")
+	checkRow("Monopolies", ui.outliersTable.scrollBox._frames[1], "recipe", true)
 	app.setTab("writs")
 	checkRow("Writs", ui.writsTable.scrollBox._frames[1], "writ")
 	app.setTab("crates")
-	checkRow("Crates", ui.cratesTable.scrollBox._frames[1], "crate")
+	checkRow("Crates", ui.cratesTable.scrollBox._frames[1], "crate", true)
 
 	_G.AuctionHouseFrame = oldAH
 	app.setTab(oldTab)

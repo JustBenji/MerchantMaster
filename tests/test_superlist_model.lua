@@ -104,8 +104,8 @@ eq(stats.sourceCost.currencies[ns.FAVOR_CURRENCY_ID], 3, "actual Favor cost")
 eq(stats.sourceCost.copper,nil,'generic recipe buy metadata cannot become a camp fee')
 eq(stats.buyCostCopper, 75, "Favor copper equivalent")
 eq(stats.buyCostEstimated, true, "Favor conversion labelled estimate")
-eq(stats.salesPerDay, 14, "Blizzard snapshot fallback")
-eq(stats.salesScope, "Blizzard", "Blizzard snapshot scope")
+eq(stats.salesPerDay, 14, "AH Snapshots fallback")
+eq(stats.salesScope, "AH Snapshots (Est.)", "AH Snapshots scope")
 eq(stats.turnoverPerDay, 14000, "estimated gross turnover")
 eq(stats.sellerStatus, "unavailable", "unknown sellers distinct from zero")
 eq(stats.wowheadURL, ns.GetRecipeWowheadURL(rec), "Wowhead scroll URL")
@@ -144,44 +144,56 @@ eq(ns.RecipeStats.Get(rec,ctx).sellable,false,"enchant retained but not tradeabl
 rec.outputItemID=80001; rec.isEnchant=nil; rec.sellable=true
 local originalAnalytics=ns.Analytics
 local modelCalls=0
+local personalSold80001, personalVel80001 = 14, 2
 local ledger={stats={firstLive={[ctx.charKey]=ctx.now-8*86400}}}
 ns.Analytics={Store={db=ledger, DayKey=function(t) return math.floor(t/86400) end,
     DeriveEcon=function(c) return c:match("^([^%-]+%-[^%-]+)") end}, Model={Compute=function(view,filters)
         modelCalls=modelCalls+1; eq(view,"items","Analytics items consumer")
         eq(filters.char,"all","all characters"); eq(filters.econ,ctx.economy,"economy scope"); eq(filters.source,"AH","AH-only channel purity")
-        return {rows={{itemID=80001,sold=14,velocity=2,isSlowing=true},{itemID=80002,sold=0,expired=0,velocity=0},{itemID=80004,expired=2,sold=0,velocity=0}}}
+        return {rows={{itemID=80001,sold=personalSold80001,velocity=personalVel80001,isSlowing=true},{itemID=80002,sold=0,expired=0,velocity=0},{itemID=80004,expired=2,sold=0,velocity=0}}}
     end}}
 ns.RecipeStats.Invalidate("ledger")
 stats=ns.RecipeStats.Get(rec,ctx)
-eq(stats.salesPerDay,2,"covered personal seven-day velocity")
-eq(stats.salesScope,"Personal","personal scope")
-eq(stats.salesWindowDays,7,"personal window")
+eq(stats.salesPerDay,14,"lower personal velocity (2/d) preserves realm 14/d")
+eq(stats.salesScope,"AH Snapshots (Est.)","lower personal velocity preserves realm scope")
+eq(stats.personalSalesPerDay,2,"personal seven-day velocity retained separately")
 eq(stats.coverageStart,ledger.stats.firstLive[ctx.charKey],"tracking coverage")
 eq(stats.isSlowing,true,"slowing independent of heat")
-eq(stats.turnoverPerDay,2000,"turnover uses selected velocity")
+eq(stats.turnoverPerDay,14000,"turnover uses canonical realm velocity")
 local emptyRec={idx=90003,spellID=90003,name="No observed sales",prof="alchemy",skill=1,outputItemID=80002,sellable=true,reagents={}}
 stats=ns.RecipeStats.Get(emptyRec,ctx)
 eq(stats.salesPerDay,0,"untested item preserves snapshot zero")
-eq(stats.salesScope,"Blizzard","untested item retains Blizzard scope"); local expiredRec={idx=90004,spellID=90004,name="Expired AH test",prof="alchemy",outputItemID=80004,sellable=true,reagents={}}; stats=ns.RecipeStats.Get(expiredRec,ctx); eq(stats.salesPerDay,0,"real expirations retain zero"); eq(stats.salesScope,"Personal","real expirations use personal scope")
+eq(stats.salesScope,"AH Snapshots (0 sold)","untested item retains observed-zero scope")
+local expiredRec={idx=90004,spellID=90004,name="Expired AH test",prof="alchemy",outputItemID=80004,sellable=true,reagents={}}
+stats=ns.RecipeStats.Get(expiredRec,ctx)
+eq(stats.salesPerDay,nil,"expired-only item without realm signal stays unknown")
+eq(stats.salesScope,nil,"expired-only item without realm signal has no scope")
 eq(modelCalls,1,"one ledger computation for multiple recipes")
+personalSold80001, personalVel80001 = 140, 20
+ns.RecipeStats.Invalidate("personal_floor")
+stats=ns.RecipeStats.Get(rec,ctx)
+eq(stats.salesPerDay,20,"higher personal 7d velocity (20/d > 14/d) lifts upward floor")
+eq(stats.salesScope,"Your AH Sales (Floor)","upward personal floor scope")
+eq(stats.salesWindowDays,7,"personal floor window")
+eq(stats.turnoverPerDay,20000,"turnover uses floored velocity")
 ns.Analytics.Store.readOnly=true; ns.RecipeStats.Invalidate("future schema")
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Blizzard","read-only future schema cannot assert coverage")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"AH Snapshots (Est.)","read-only future schema cannot assert coverage")
 ns.Analytics.Store.readOnly=false
 ledger.stats.disabled={MAIL=true}; ns.RecipeStats.Invalidate("disabled capture")
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Blizzard","disabled sale capture cannot assert coverage")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"AH Snapshots (Est.)","disabled sale capture cannot assert coverage")
 ledger.stats.disabled={}
 ctx.charKey="Normal-Horde-Forever-Other"
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Personal","same economy shares covered AH outcomes")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Your AH Sales (Floor)","same economy shares covered AH outcomes")
 ctx.charKey="Normal-Horde-Forever-Test"
 ledger.stats.firstLive[ctx.charKey]=ctx.now-7*86400+1
 ns.RecipeStats.Invalidate("coverage boundary")
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Blizzard","one second short of covered week")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"AH Snapshots (Est.)","one second short of covered week")
 ctx.now=ctx.now+1
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Personal","coverage threshold invalidates cached snapshot rows")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Your AH Sales (Floor)","coverage threshold invalidates cached snapshot rows")
 ledger.stats.firstLive[ctx.charKey]=ctx.now-86400; ns.RecipeStats.Invalidate("coverage")
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Blizzard","short coverage falls back")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"AH Snapshots (Est.)","short coverage falls back")
 ctx.economy="Hardcore-Horde"
-eq(ns.RecipeStats.Get(rec,ctx).salesScope,"Blizzard","another economy cannot reuse personal sales")
+eq(ns.RecipeStats.Get(rec,ctx).salesScope,"AH Snapshots (Est.)","another economy cannot reuse personal sales")
 ns.Analytics=originalAnalytics
 for k,v in pairs(save) do ns[k]=v end
 

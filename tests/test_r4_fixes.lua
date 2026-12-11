@@ -155,8 +155,21 @@ do
     })
     local sRow = ns.RecipeStats.Get(soldRec, ctx)
     local uRow = ns.RecipeStats.Get(untouchedRec, ctx)
-    check(sRow.salesScope == "Personal" and math.abs(sRow.salesPerDay - 2.0) < 1e-6, "personally sold item uses Personal 7d AH velocity (2.0/d)")
-    check(uRow.salesScope == "Blizzard" and uRow.salesPerDay > 0, "untouched recipe preserves Blizzard Snapshot Sales/d (" .. tostring(uRow.salesPerDay) .. ") instead of wiping to 0!")
+    check(sRow.salesScope == "AH Snapshots (Est.)" and math.abs(sRow.salesPerDay - 8.5) < 1e-6
+        and math.abs((sRow.personalSalesPerDay or 0) - 2.0) < 1e-6,
+        "personal 2.0/d must NOT overwrite higher 8.5/d realm velocity downward (got "
+            .. tostring(sRow.salesPerDay) .. " / " .. tostring(sRow.salesScope) .. ")")
+    check(uRow.salesScope == "AH Snapshots (Est.)" and uRow.salesPerDay > 0,
+        "untouched recipe preserves AH Snapshots Sales/d (" .. tostring(uRow.salesPerDay) .. ") instead of wiping to 0!")
+    ns.Analytics.Store.Append({
+        char = char, econ = econ, type = "AH_SELL", itemID = soldRec.outputItemID,
+        qty = 56, total = 53200, time = now - 1800, extra = { gross = 56000, fee = 2800 }
+    })
+    ns.RecipeStats.Invalidate("ledger")
+    local sRowFloor = ns.RecipeStats.Get(soldRec, ctx)
+    check(sRowFloor.salesScope == "Your AH Sales (Floor)" and math.abs(sRowFloor.salesPerDay - 10.0) < 1e-6,
+        "personal 10.0/d > 8.5/d realm velocity lifts upward personal floor (got "
+            .. tostring(sRowFloor.salesPerDay) .. " / " .. tostring(sRowFloor.salesScope) .. ")")
     hostEnv.clearSyntheticSnapshots()
 
     -- Verify in-place PatchMeta updates ownership without re-pricing (#7a)

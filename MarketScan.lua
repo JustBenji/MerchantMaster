@@ -1312,6 +1312,9 @@ function MarketScan.GetLocalVelocity(itemID, econKey)
 		end
 	end
 	if result.scanPairs < 2 or not spanStart or spanEnd-spanStart < 900 or totalDt < 900 then
+		if spanStart and spanEnd and spanEnd >= spanStart then
+			result.spanHours = (spanEnd - spanStart) / 3600
+		end
 		if result.scanPairs > 0 then result.confidence = "Low" end
 		return result
 	end
@@ -1326,6 +1329,7 @@ function MarketScan.GetLocalVelocity(itemID, econKey)
 		end
 	end
 	-- Verified floor clears may be hidden by new listings; do not count both signals twice.
+	result.spanHours = (spanEnd - spanStart) / 3600
 	result.clearsPerDay = math.max(units, verified)/math.max(totalDt/86400, verifiedDt/86400, 0.25)
 	result.confidence = (verified > 0 and result.scanPairs >= 3 and totalDt >= 21600) and "High" or "Med"
 	return result
