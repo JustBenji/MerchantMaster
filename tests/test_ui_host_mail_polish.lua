@@ -351,6 +351,7 @@ do
 	-- Clear cached frames so MH mounts cleanly onto our test MailFrame
 	MH.itemPickerPanel = nil
 	MH.presetsPanel = nil
+	MH.writDumpBar = nil
 	MH.openMailBtn = nil
 	MH.inboxQuickStrip = nil
 	MH.SetInboxTab("items")
@@ -404,7 +405,10 @@ do
 	inboxF:Hide()
 	sendF:Show()
 	MH.RefreshPresetsUI()
-	check(picker:IsShown() == false, "SendMail hides itemPickerPanel")
+	check(picker:IsShown() == true and picker:GetHeight() == 56,
+		"SendMail keeps collapsed 56px itemPickerPanel bar on top (got shown=" .. tostring(picker:IsShown()) .. ", h=" .. tostring(picker:GetHeight()) .. ")")
+	local _, presetsRelTo = getAnchorPoint(presets, "TOPLEFT")
+	check(presetsRelTo == picker, "SendMail stacks presetsPanel underneath itemPickerPanel")
 	check(presets.safetyCaption ~= nil and presets.safetyCaption:IsShown() == true,
 		"SendMail displays safetyCaption")
 	local _, _, _, capX = getAnchorPoint(presets.safetyCaption, "BOTTOMLEFT")

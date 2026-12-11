@@ -1266,9 +1266,12 @@ do
     check(canSendCalls >= 1, "Clicking recipient row triggers SendMailFrame_CanSend()")
     eq(subjFocusCount, 1, "Clicking recipient row from Inbox focuses SendMailSubjectEditBox")
     eq(MH.presetsPanel:IsShown(), true, "Presets panel shows when SendMailFrame is active")
-    eq(MH.itemPickerPanel:IsShown(), false, "Mail Items picker hides when SendMailFrame is active")
-    check(hasPoint(MH.presetsPanel, "TOPLEFT", mailFrame, "TOPRIGHT", 6, 0),
-        "On SendMailFrame with presets, MH.presetsPanel anchors at TOPLEFT -> MailFrame TOPRIGHT (6, 0)")
+    eq(MH.itemPickerPanel:IsShown(), true, "Mail Items top bar stays visible when SendMailFrame is active")
+    eq(MH.itemPickerPanel:GetHeight(), 56, "Mail Items top bar collapses to 56px header+tabs on SendMailFrame")
+    check(hasPoint(MH.itemPickerPanel, "TOPLEFT", mailFrame, "TOPRIGHT", 6, 0),
+        "On SendMailFrame, MH.itemPickerPanel anchors at TOPLEFT -> MailFrame TOPRIGHT (6, 0)")
+    check(hasPoint(MH.presetsPanel, "TOPLEFT", MH.itemPickerPanel, "BOTTOMLEFT", 0, -6),
+        "On SendMailFrame with presets, MH.presetsPanel stacks underneath MH.itemPickerPanel")
     check(not hasBottomMailAnchor(MH.presetsPanel), "On SendMailFrame, MH.presetsPanel NEVER anchors below MailFrame")
     check((MH.presetsPanel.statusFs:GetText() or ""):find("Saved: Auction", 1, true) ~= nil,
         "Status pill shows Saved: Auction for Elara Vance")
@@ -1297,7 +1300,8 @@ do
     _G.MerchantMasterDB.mailPresets = nil
     MH.RefreshPresetsUI()
     eq(MH.presetsPanel:IsShown(), false, "On SendMailFrame with 0 presets, MH.presetsPanel hides")
-    eq(MH.itemPickerPanel:IsShown(), false, "On SendMailFrame with 0 presets, MH.itemPickerPanel stays hidden")
+    eq(MH.itemPickerPanel:IsShown(), true, "On SendMailFrame with 0 presets, MH.itemPickerPanel stays visible on top")
+    eq(MH.itemPickerPanel:GetHeight(), 56, "On SendMailFrame with 0 presets, MH.itemPickerPanel stays at 56px")
     sendFrame:Hide()
     inboxFrame:Show()
     MH.RefreshPresetsUI()
@@ -1428,6 +1432,9 @@ do
     eq(#sendMailCalls, 1, "warnUnsaved = false sends item mail immediately")
 
     -- Mail Items categorized scanner/fetcher + OpenMailFrame "Get all items" button tests
+    sendFrame:Hide()
+    inboxFrame:Show()
+    MH.RefreshPresetsUI()
     local mockInbox = {
         [1] = {
             sender = "The Endboss", subject = "Leather & Herbs", money = 0, cod = 0, hasItem = 2,
@@ -3182,19 +3189,20 @@ do
     _G.MailFrame = savedMF16
     MH.itemPickerPanel = mountedPicker16
 
-    -- Case B: MH.itemPickerPanel exists but is hidden (SendMail tab active)
+    -- Case B: SendMail tab active (56px top bar remains visible, zero inbox polling)
     MH.OnEvent(nil, "MAIL_SHOW")
     _G.InboxFrame:Hide()
     _G.SendMailFrame:Show()
     MH.RefreshPresetsUI()
-    eq(MH.itemPickerPanel:IsShown(), false, "16.6b itemPickerPanel hidden on SendMail tab")
+    eq(MH.itemPickerPanel:IsShown(), true, "16.6b itemPickerPanel stays visible as 56px top bar on SendMail tab")
+    eq(MH.itemPickerPanel:GetHeight(), 56, "16.6b itemPickerPanel collapses to 56px on SendMail tab")
     hdrApiCalls, itemApiCalls, presetsCalls, timerArmed = 0, 0, 0, 0
     for _ = 1, 10 do
         MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
     end
-    eq(timerArmed, 0, "16.6b MAIL_INBOX_UPDATE with hidden itemPickerPanel queues 0 timers")
-    eq(hdrApiCalls, 0, "16.6b MAIL_INBOX_UPDATE with hidden itemPickerPanel makes 0 GetInboxHeaderInfo calls")
-    eq(itemApiCalls, 0, "16.6b MAIL_INBOX_UPDATE with hidden itemPickerPanel makes 0 GetInboxItem calls")
+    eq(timerArmed, 0, "16.6b MAIL_INBOX_UPDATE on SendMail tab queues 0 timers")
+    eq(hdrApiCalls, 0, "16.6b MAIL_INBOX_UPDATE on SendMail tab makes 0 GetInboxHeaderInfo calls")
+    eq(itemApiCalls, 0, "16.6b MAIL_INBOX_UPDATE on SendMail tab makes 0 GetInboxItem calls")
 
     -- Case C: Empty unchanged inbox (0, 0) with shown picker fast-skips without arming timer
     _G.SendMailFrame:Hide()
@@ -3431,8 +3439,9 @@ do
 
     -- 17.2 Bug 1: MailFrameTab_OnClick hook toggles between SendMail and Inbox even when frames don't fire OnShow/OnHide
     _G.MailFrameTab_OnClick(tab2, 2)
-    eq(MH.itemPickerPanel:IsShown(), false, "17.2 MailFrameTab_OnClick(2) hides itemPickerPanel on SendMail tab")
-    eq(MH.presetsPanel:IsShown(), true, "17.2 MailFrameTab_OnClick(2) keeps presetsPanel shown on SendMail tab")
+    eq(MH.itemPickerPanel:IsShown(), true, "17.2 MailFrameTab_OnClick(2) keeps itemPickerPanel bar on top in SendMail tab")
+    eq(MH.itemPickerPanel:GetHeight(), 56, "17.2 MailFrameTab_OnClick(2) collapses itemPickerPanel to 56px on SendMail tab")
+    eq(MH.presetsPanel:IsShown(), true, "17.2 MailFrameTab_OnClick(2) keeps presetsPanel shown underneath itemPickerPanel")
     _G.MailFrameTab_OnClick(tab1, 1)
     eq(MH.itemPickerPanel:IsShown(), true, "17.2 MailFrameTab_OnClick(1) restores itemPickerPanel on Inbox tab")
 
@@ -3827,6 +3836,8 @@ do
     local savedMailPresets = _G.MerchantMasterDB.mailPresets
     local savedPresetsPanel = MH.presetsPanel
     local savedItemPicker = MH.itemPickerPanel
+    local savedWritDumpBar = MH.writDumpBar
+    local savedTab1 = _G.MailFrameTab1
     local savedPopups = _G.StaticPopupDialogs
     local savedPopupShow = _G.StaticPopup_Show
     local savedPopupHide = _G.StaticPopup_Hide
@@ -3858,6 +3869,12 @@ do
     local sendFrame = makeFrame("Frame", "SendMailFrame", mailFrame)
     inboxFrame:Show()
     sendFrame:Hide()
+    local tab1 = makeFrame("Button", "MailFrameTab1", mailFrame)
+    tab1:SetScript("OnClick", function()
+        sendFrame:Hide()
+        inboxFrame:Show()
+        if MH.RefreshPresetsUI then MH.RefreshPresetsUI() end
+    end)
     local tab2 = makeFrame("Button", "MailFrameTab2", mailFrame)
     tab2:SetScript("OnClick", function()
         inboxFrame:Hide()
@@ -3961,6 +3978,7 @@ do
     _G.MailFrame = mailFrame
     _G.InboxFrame = inboxFrame
     _G.SendMailFrame = sendFrame
+    _G.MailFrameTab1 = tab1
     _G.MailFrameTab2 = tab2
     _G.SendMailNameEditBox = nameBox
     _G.SendMailSubjectEditBox = subjBox
@@ -3968,6 +3986,7 @@ do
     _G.SendMailMailButton = sendBtn
     MH.presetsPanel = nil
     MH.itemPickerPanel = nil
+    MH.writDumpBar = nil
 
     -- ScanBagWrits finds exact 10 mailable writs (skipping locked, soulbound, and Black Lotus)
     local scanned = MH.ScanBagWrits()
@@ -3978,34 +3997,47 @@ do
     eq(MH.SetPresetCharacter("writDump", "WritBanker-Forever"), "WritBanker", "19.4a writDump normalizes realm suffix")
     eq(MH.IsSavedMailRecipient("WritBanker"), true, "19.4b Writ Dump character is recognized as a saved recipient")
 
-    -- Open MailFrame (Inbox view initially): Writ Dump controls stay hidden until Writ Dump recipient is selected in Send Mail
+    -- Open MailFrame (Inbox view initially): top bar shown, Writ Dump bar stays hidden until Writ Dump recipient is selected in Send Mail
     MH.OnEvent(nil, "MAIL_SHOW")
-    check(not (MH.itemPickerPanel and MH.itemPickerPanel.writDumpBtn and MH.itemPickerPanel.writDumpBtn:IsShown()),
-        "19.5a Inbox picker hides Writ Dump button (only shown when Writ Dump recipient is selected)")
-    check(not (MH.presetsPanel and MH.presetsPanel.writDumpBtn and MH.presetsPanel.writDumpBtn:IsShown()),
-        "19.5b Presets panel hides writDumpBtn on Inbox")
-    check(not (MH.presetsPanel and MH.presetsPanel.writDumpAutoSendCheck and MH.presetsPanel.writDumpAutoSendCheck:IsShown()),
-        "19.5c Presets panel hides Auto Send toggle on Inbox")
+    check(MH.itemPickerPanel and MH.itemPickerPanel:IsShown() and MH.itemPickerPanel:GetHeight() > 56,
+        "19.5a Inbox picker is shown on top")
+    check(not (MH.presetsPanel and MH.presetsPanel.writDumpBtn),
+        "19.5b Presets panel no longer embeds writDumpBtn")
+    check(MH.writDumpBar ~= nil and (not MH.writDumpBar:IsShown()),
+        "19.5c Separate writDumpBar stays hidden on Inbox")
 
-    -- Switch to Send Mail with blank recipient and then non-WritDump recipient ("Goldbank"): Writ Dump & Auto Send stay hidden!
+    -- Switch to Send Mail with blank recipient and non-WritDump recipient ("Goldbank"): 56px top bar stays on top, writDumpBar stays hidden!
     tab2:Click()
-    check(sendFrame:IsShown() and not MH.presetsPanel.writDumpBtn:IsShown() and not MH.presetsPanel.writDumpAutoSendCheck:IsShown(),
-        "19.5d Blank recipient on Send Mail hides both Writ Dump button and Auto Send toggle")
+    check(sendFrame:IsShown() and MH.itemPickerPanel:IsShown() and MH.itemPickerPanel:GetHeight() == 56,
+        "19.5d Send Mail keeps 56px Mail Items + Recipients bar visible on top")
+    check(MH.writDumpBar and (not MH.writDumpBar:IsShown()),
+        "19.5d2 Blank recipient on Send Mail hides writDumpBar")
     nameBox:SetText("Goldbank")
-    check((not MH.presetsPanel.writDumpBtn:IsShown()) and (not MH.presetsPanel.writDumpAutoSendCheck:IsShown()),
-        "19.5e Non-WritDump recipient (Goldbank) keeps both Writ Dump button and Auto Send toggle hidden")
+    check(MH.writDumpBar and (not MH.writDumpBar:IsShown()),
+        "19.5e Non-WritDump recipient (Goldbank) keeps writDumpBar hidden")
 
-    -- Selecting the Writ Dump recipient reveals BOTH Writ Dump button and Auto Send toggle
+    -- Selecting the Writ Dump recipient reveals separate writDumpBar docked underneath presetsPanel!
     nameBox:SetText("WritBanker-Forever")
-    check(MH.presetsPanel.writDumpBtn:IsShown() and MH.presetsPanel.writDumpAutoSendCheck:IsShown(),
-        "19.5f Selecting Writ Dump recipient shows both Writ Dump button and Auto Send toggle")
-    eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (10)", "19.5g Writ Dump button displays bag count 'Writ Dump (10)'")
-    eq(MH.presetsPanel.writDumpAutoSendCheck:GetChecked(), true, "19.5h Auto Send checkbox starts checked (true)")
+    check(MH.writDumpBar and MH.writDumpBar:IsShown() and MH.writDumpBar.writDumpBtn:IsShown() and MH.writDumpBar.writDumpAutoSendCheck:IsShown(),
+        "19.5f Selecting Writ Dump recipient shows docked writDumpBar with Writ Dump button and Auto Send toggle")
+    local dumpPt = MH.writDumpBar and MH.writDumpBar._points and MH.writDumpBar._points[1]
+    check(dumpPt and dumpPt[1] == "TOPLEFT" and dumpPt[2] == MH.presetsPanel and dumpPt[3] == "BOTTOMLEFT" and dumpPt[4] == 0 and dumpPt[5] == -MH.DOCK_GAP_Y,
+        "19.5f2 writDumpBar anchors directly underneath MH.presetsPanel")
+    eq(MH.writDumpBar.writDumpBtn:GetText(), "Writ Dump (10)", "19.5g Writ Dump button displays bag count 'Writ Dump (10)'")
+    eq(MH.writDumpBar.writDumpAutoSendCheck:GetChecked(), true, "19.5h Auto Send checkbox starts checked (true)")
+
+    -- Clicking Items tab on top bar from Send Mail switches cleanly back to Inbox, then tab2 returns with WritBanker still ready
+    MH.itemPickerPanel.tabItemsBtn:Click()
+    check(inboxFrame:IsShown() and (not sendFrame:IsShown()), "19.5i Clicking Items tab in persistent top bar returns to Inbox")
+    check((not MH.writDumpBar:IsShown()) and MH.itemPickerPanel:GetHeight() > 56,
+        "19.5j Switching back to Inbox hides writDumpBar and expands Mail Items")
+    tab2:Click()
+    check(sendFrame:IsShown() and MH.writDumpBar:IsShown(), "19.5k Switching back to Send Mail restores docked writDumpBar below presetsPanel")
 
     -- Turn Auto Send OFF -> clicking Writ Dump attaches 7 writs + sets subject WITHOUT sending!
-    MH.presetsPanel.writDumpAutoSendCheck:Click()
+    MH.writDumpBar.writDumpAutoSendCheck:Click()
     eq(MH.IsWritDumpAutoSend(), false, "19.6a Unchecking Auto Send toggle persists writDumpAutoSend=false")
-    MH.presetsPanel.writDumpBtn:Click()
+    MH.writDumpBar.writDumpBtn:Click()
     eq(#sentMails, 0, "19.6b Auto Send OFF does NOT send the mail automatically")
     eq(nameBox:GetText(), "WritBanker", "19.6c Recipient filled cleanly to WritBanker")
     eq(subjBox:GetText(), "Writ Dump", "19.6d Blank subject auto-filled to 'Writ Dump'")
@@ -4019,30 +4051,30 @@ do
         "19.6i Status pill reports staged writs without sending")
 
     -- Turn Auto Send back ON -> clicking Writ Dump immediately sends those 7 staged writs, then batch 2 sends remaining 3!
-    MH.presetsPanel.writDumpAutoSendCheck:Click()
+    MH.writDumpBar.writDumpAutoSendCheck:Click()
     eq(MH.IsWritDumpAutoSend(), true, "19.6j Re-checking Auto Send toggle persists writDumpAutoSend=true")
-    MH.presetsPanel.writDumpBtn:Click()
+    MH.writDumpBar.writDumpBtn:Click()
     eq(#sentMails, 1, "19.6k Auto Send ON sends the 7 staged writs immediately")
     eq(#sentMails[1].attached, 7, "19.6l Sent mail contains all 7 attached writs")
-    eq(MH.presetsPanel.writDumpBtn:GetText(), "Sending...", "19.6m Button shows Sending... while in flight")
+    eq(MH.writDumpBar.writDumpBtn:GetText(), "Sending...", "19.6m Button shows Sending... while in flight")
 
     -- Server confirms batch 1 send -> unlocks & updates count to Writ Dump (3), then click sends remaining 3!
     MH.OnEvent(nil, "MAIL_SEND_SUCCESS")
-    eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (3)", "19.7a MAIL_SEND_SUCCESS refreshes button to Writ Dump (3)")
-    MH.presetsPanel.writDumpBtn:Click()
+    eq(MH.writDumpBar.writDumpBtn:GetText(), "Writ Dump (3)", "19.7a MAIL_SEND_SUCCESS refreshes button to Writ Dump (3)")
+    MH.writDumpBar.writDumpBtn:Click()
     eq(#sentMails, 2, "19.7b Clicking Send Mail Writ Dump button sends batch 2")
     eq(#sentMails[2].attached, 3, "19.7c Batch 2 attaches remaining 3 writs")
     eq(#MH.ScanBagWrits(), 0, "19.7d All 10 mailable writs dumped (0 remaining)")
     MH.OnEvent(nil, "MAIL_SEND_SUCCESS")
-    eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (0)", "19.7e Button updates to Writ Dump (0)")
+    eq(MH.writDumpBar.writDumpBtn:GetText(), "Writ Dump (0)", "19.7e Button updates to Writ Dump (0)")
 
-    -- Switching recipient away from Writ Dump hides both Writ Dump button and Auto Send toggle immediately
+    -- Switching recipient away from Writ Dump hides writDumpBar immediately
     nameBox:SetText("Goldbank")
-    check((not MH.presetsPanel.writDumpBtn:IsShown()) and (not MH.presetsPanel.writDumpAutoSendCheck:IsShown()),
-        "19.7f Switching recipient away from Writ Dump hides both Writ Dump button and Auto Send toggle")
+    check(not MH.writDumpBar:IsShown(),
+        "19.7f Switching recipient away from Writ Dump hides writDumpBar")
     nameBox:SetText("WritBanker")
-    check(MH.presetsPanel.writDumpBtn:IsShown() and MH.presetsPanel.writDumpAutoSendCheck:IsShown(),
-        "19.7g Switching back to WritBanker reveals Writ Dump button and Auto Send toggle again")
+    check(MH.writDumpBar:IsShown() and MH.writDumpBar.writDumpBtn:IsShown() and MH.writDumpBar.writDumpAutoSendCheck:IsShown(),
+        "19.7g Switching back to WritBanker reveals writDumpBar underneath presetsPanel again")
 
     -- Clicking WritDump with 0 writs left cleanly returns no_writs and sends 0 extra mails
     local okEmpty, errEmpty = MH.WritDump()
@@ -4128,6 +4160,8 @@ do
     _G.MerchantMasterDB.mailPresets = savedMailPresets
     MH.presetsPanel = savedPresetsPanel
     MH.itemPickerPanel = savedItemPicker
+    MH.writDumpBar = savedWritDumpBar
+    _G.MailFrameTab1 = savedTab1
     _G.StaticPopupDialogs = savedPopups
     _G.StaticPopup_Show = savedPopupShow
     _G.StaticPopup_Hide = savedPopupHide

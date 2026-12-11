@@ -986,6 +986,7 @@ end
 local function hideAllMailPanels()
     hidePickerInternal(MH.itemPickerPanel)
     safeHide(MH.presetsPanel)
+    safeHide(MH.writDumpBar)
     safeHide(MH.openMailBtn)
     safeHide(MH.inboxQuickStrip)
 end
@@ -1020,7 +1021,7 @@ local function canRecoverItemPicker()
         return false
     end
     local dockMode, mf = computeMailDockState()
-    if dockMode ~= "inbox" or not mf or not MH.itemPickerPanel then
+    if (dockMode ~= "inbox" and dockMode ~= "send") or not mf or not MH.itemPickerPanel then
         return false
     end
     return true
@@ -1346,6 +1347,18 @@ end
 function MH.SetInboxTab(tabKey)
     local target = (tabKey == "recipients") and "recipients" or "items"
     state.inboxTab = target
+    if target == "items" and _G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown() then
+        local tab1 = _G.MailFrameTab1
+        if tab1 and type(tab1.Click) == "function" then
+            pcall(tab1.Click, tab1)
+        elseif type(_G.MailFrameTab_OnClick) == "function" then
+            pcall(_G.MailFrameTab_OnClick, tab1, 1)
+        end
+        if _G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown() then
+            safeHide(_G.SendMailFrame)
+            safeShow(_G.InboxFrame)
+        end
+    end
     if MH.RefreshPresetsUI then
         MH.RefreshPresetsUI()
     elseif MH.RefreshItemPickerUI then
@@ -3831,79 +3844,6 @@ local function createPresetsPanel(mf)
     safeHide(safetyCaption)
     panel.safetyCaption = safetyCaption
 
-    local writDumpBtn = makeBarButton(panel, "Writ Dump", 160, 24, "primary", function()
-        MH.WritDump()
-    end, { fontSize = 10.5, radius = 6, weight = "semibold" })
-    writDumpBtn:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 26)
-    attachMailTooltip(writDumpBtn, "Writ Dump", function()
-        local recipient, isSelf = MH.GetWritDumpRecipient()
-        local bagWrits = MH.ScanBagWrits()
-        local autoSendOn = MH.IsWritDumpAutoSend()
-        if recipient == "" then
-            return {
-                "No Writ Dump character configured yet.",
-                "Click to open Console -> Mail and choose your Writ Dump alt.",
-            }
-        end
-        local lines = {
-            "Recipient: " .. recipient .. (isSelf and " (current character)" or ""),
-            string.format("Mailable writs in bags: %d (up to %d per mail)", #bagWrits, MH.WRIT_DUMP_MAX_ATTACH or 7),
-        }
-        if autoSendOn then
-            lines[#lines + 1] = "Auto Send ON: attaches writs and sends immediately."
-        else
-            lines[#lines + 1] = "Auto Send OFF: attaches writs only so you can review before sending."
-        end
-        return lines
-    end)
-    safeHide(writDumpBtn)
-    panel.writDumpBtn = writDumpBtn
-
-    local autoSendCheck = _G.CreateFrame("CheckButton", nil, panel)
-    autoSendCheck:SetSize(18, 18)
-    autoSendCheck:SetPoint("LEFT", writDumpBtn, "RIGHT", 8, 0)
-    if autoSendCheck.SetHitRectInsets then
-        autoSendCheck:SetHitRectInsets(0, -76, -3, -3)
-    end
-    local autoSendLbl = autoSendCheck:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    autoSendLbl:SetPoint("LEFT", autoSendCheck, "RIGHT", 5, 0)
-    autoSendLbl:SetPoint("RIGHT", panel, "RIGHT", -8, 0)
-    if autoSendLbl.SetJustifyH then autoSendLbl:SetJustifyH("LEFT") end
-    if autoSendLbl.SetWordWrap then autoSendLbl:SetWordWrap(false) end
-    if theme and type(theme.ApplyFont) == "function" then
-        theme.ApplyFont(autoSendLbl, 10, "semibold")
-    end
-    autoSendLbl:SetText("Auto Send")
-    autoSendCheck.label = autoSendLbl
-    local hadNativeCheck = (type(autoSendCheck.GetChecked) == "function")
-    if not autoSendCheck.SetChecked then
-        function autoSendCheck:SetChecked(v) self._checked = (v == true) end
-    end
-    if not autoSendCheck.GetChecked then
-        function autoSendCheck:GetChecked() return self._checked == true end
-    end
-    if not hadNativeCheck and type(autoSendCheck.Click) == "function" then
-        local origCheckClick = autoSendCheck.Click
-        function autoSendCheck:Click(...)
-            self._checked = not (self._checked == true)
-            return origCheckClick(self, ...)
-        end
-    end
-    if theme and type(theme.SkinCheckButton) == "function" then
-        theme.SkinCheckButton(autoSendCheck)
-    end
-    autoSendCheck:SetChecked(MH.IsWritDumpAutoSend())
-    autoSendCheck:SetScript("OnClick", function(self)
-        local on = (self.GetChecked and self:GetChecked() == true) or false
-        MH.SetWritDumpAutoSend(on)
-    end)
-    attachMailTooltip(autoSendCheck, "Auto Send Writs", {
-        "ON: Clicking Writ Dump attaches up to 7 writs and sends the mail immediately.",
-        "OFF: Clicking Writ Dump attaches up to 7 writs without sending so you can review first.",
-    })
-    safeHide(autoSendCheck)
-    panel.writDumpAutoSendCheck = autoSendCheck
-
     if panel.EnableMouseWheel then panel:EnableMouseWheel(true) end
     if panel.SetScript then
         panel:SetScript("OnMouseWheel", function(_, delta)
@@ -3937,9 +3877,6 @@ local function createPresetsPanel(mf)
         if safetyCaption.SetTextColor and p.textMuted then
             safetyCaption:SetTextColor(p.textMuted[1], p.textMuted[2], p.textMuted[3], 0.90)
         end
-        if autoSendLbl.SetTextColor and p.text then
-            autoSendLbl:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
-        end
         local hovCol = (p and p.mode == "light") and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 }
         for _, b in ipairs(panel.buttons or {}) do
             if b.hov and b.hov.SetColorTexture then
@@ -3954,6 +3891,112 @@ local function createPresetsPanel(mf)
         theme.RegisterWidget(panel, paintPanel)
     end
     return panel
+end
+
+local function createWritDumpBar(mf)
+    local bar = _G.CreateFrame("Frame", "MerchantMasterWritDumpBar", mf)
+    bar:SetWidth(MH.DOCK_PANEL_WIDTH)
+    bar:SetHeight(38)
+    safeHide(bar)
+
+    local theme = ns.Theme
+    if theme and type(theme.NineApple) == "function" then
+        bar._bgSurf = theme.NineApple(bar, "glass_r10", "cardBg", "borderStrong", { noSpecular = true })
+    end
+
+    local topAccent = bar:CreateTexture(nil, "ARTWORK", nil, 1)
+    topAccent:SetPoint("TOPLEFT", bar, "TOPLEFT", 10, -1)
+    topAccent:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -10, -1)
+    topAccent:SetHeight(2)
+    paintTopAccent(topAccent, getPalette())
+    bar._topAccent = topAccent
+
+    local writDumpBtn = makeBarButton(bar, "Writ Dump", 160, 24, "primary", function()
+        MH.WritDump()
+    end, { fontSize = 10.5, radius = 6, weight = "semibold" })
+    writDumpBtn:SetPoint("LEFT", bar, "LEFT", 8, 0)
+    attachMailTooltip(writDumpBtn, "Writ Dump", function()
+        local recipient, isSelf = MH.GetWritDumpRecipient()
+        local bagWrits = MH.ScanBagWrits()
+        local autoSendOn = MH.IsWritDumpAutoSend()
+        if recipient == "" then
+            return {
+                "No Writ Dump character configured yet.",
+                "Click to open Console -> Mail and choose your Writ Dump alt.",
+            }
+        end
+        local lines = {
+            "Recipient: " .. recipient .. (isSelf and " (current character)" or ""),
+            string.format("Mailable writs in bags: %d (up to %d per mail)", #bagWrits, MH.WRIT_DUMP_MAX_ATTACH or 7),
+        }
+        if autoSendOn then
+            lines[#lines + 1] = "Auto Send ON: attaches writs and sends immediately."
+        else
+            lines[#lines + 1] = "Auto Send OFF: attaches writs only so you can review before sending."
+        end
+        return lines
+    end)
+    bar.writDumpBtn = writDumpBtn
+
+    local autoSendCheck = _G.CreateFrame("CheckButton", nil, bar)
+    autoSendCheck:SetSize(18, 18)
+    autoSendCheck:SetPoint("LEFT", writDumpBtn, "RIGHT", 10, 0)
+    if autoSendCheck.SetHitRectInsets then
+        autoSendCheck:SetHitRectInsets(0, -76, -3, -3)
+    end
+    local autoSendLbl = autoSendCheck:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    autoSendLbl:SetPoint("LEFT", autoSendCheck, "RIGHT", 5, 0)
+    autoSendLbl:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
+    if autoSendLbl.SetJustifyH then autoSendLbl:SetJustifyH("LEFT") end
+    if autoSendLbl.SetWordWrap then autoSendLbl:SetWordWrap(false) end
+    if theme and type(theme.ApplyFont) == "function" then
+        theme.ApplyFont(autoSendLbl, 10, "semibold")
+    end
+    autoSendLbl:SetText("Auto Send")
+    autoSendCheck.label = autoSendLbl
+    local hadNativeCheck = (type(autoSendCheck.GetChecked) == "function")
+    if not autoSendCheck.SetChecked then
+        function autoSendCheck:SetChecked(v) self._checked = (v == true) end
+    end
+    if not autoSendCheck.GetChecked then
+        function autoSendCheck:GetChecked() return self._checked == true end
+    end
+    if not hadNativeCheck and type(autoSendCheck.Click) == "function" then
+        local origCheckClick = autoSendCheck.Click
+        function autoSendCheck:Click(...)
+            self._checked = not (self._checked == true)
+            return origCheckClick(self, ...)
+        end
+    end
+    autoSendCheck:SetChecked(MH.IsWritDumpAutoSend())
+    if theme and type(theme.SkinCheckButton) == "function" then
+        theme.SkinCheckButton(autoSendCheck)
+    end
+    autoSendCheck:SetScript("OnClick", function(self)
+        local on = (self.GetChecked and self:GetChecked() == true) or false
+        MH.SetWritDumpAutoSend(on)
+    end)
+    attachMailTooltip(autoSendCheck, "Auto Send Writs", {
+        "ON: Clicking Writ Dump attaches up to 7 writs and sends the mail immediately.",
+        "OFF: Clicking Writ Dump attaches up to 7 writs without sending so you can review first.",
+    })
+    bar.writDumpAutoSendCheck = autoSendCheck
+
+    local function paintBar()
+        paintSurfaceFallback(bar._bgSurf)
+        local p = getPalette()
+        paintTopAccent(topAccent, p)
+        if autoSendLbl.SetTextColor and p.text then
+            autoSendLbl:SetTextColor(p.text[1], p.text[2], p.text[3], p.text[4] or 1)
+        end
+        if state.mailOpen and (not bar.IsShown or bar:IsShown()) then
+            MH.RefreshPresetsUI({ skipItemPicker = true })
+        end
+    end
+    if theme and type(theme.RegisterWidget) == "function" then
+        theme.RegisterWidget(bar, paintBar)
+    end
+    return bar
 end
 
 local function createInboxQuickStrip(inboxFrame)
@@ -4021,7 +4064,7 @@ local function createItemPickerPanel(mf)
         panel:HookScript("OnHide", function()
             if not state._internalPickerHide and state.mailOpen then
                 local dockMode = computeMailDockState()
-                if dockMode == "inbox" then
+                if dockMode == "inbox" or dockMode == "send" then
                     state.pickerHiddenManually = true
                 end
             end
@@ -4079,22 +4122,6 @@ local function createItemPickerPanel(mf)
         "Re-scan inbox attachments (and request CheckInbox when cooldown allows).",
     })
     panel.refreshBtn = refreshBtn
-
-    local inboxWritDumpBtn = makeBarButton(panel, "Writs", 58, 20, "primary", function()
-        MH.WritDump()
-    end, { fontSize = 9.5, radius = 6, weight = "semibold" })
-    inboxWritDumpBtn:SetPoint("RIGHT", refreshBtn, "LEFT", -4, 0)
-    attachMailTooltip(inboxWritDumpBtn, "Writ Dump", function()
-        local recipient = MH.GetWritDumpRecipient()
-        local bagWrits = MH.ScanBagWrits()
-        return {
-            string.format("Dump %d bag writ%s to %s (max %d per mail).",
-                #bagWrits, #bagWrits == 1 and "" or "s", recipient ~= "" and recipient or "Writ Dump alt", MH.WRIT_DUMP_MAX_ATTACH or 7),
-            "Switches to Send Mail, attaches writs cleanly, and sends immediately.",
-        }
-    end)
-    safeHide(inboxWritDumpBtn)
-    panel.writDumpBtn = inboxWritDumpBtn
     titleFs:SetPoint("RIGHT", refreshBtn, "LEFT", -6, 0)
 
     -- Unified tabbed Inbox switcher (keeps combined Inbox helper <= 340px tall inside MailFrame)
@@ -4482,21 +4509,26 @@ end
 function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig)
     local picker = MH.itemPickerPanel
     if not picker then return nil end
-    local groups, catCounts, meta = MH.ScanInboxItems()
-    if hasPrecomputedSig then
-        state.lastInboxHeaderSig = precomputedSig
+    local dockMode = computeMailDockState()
+    local groups, catCounts, meta
+    if dockMode == "send" then
+        groups = {}
+        catCounts = { all = state.lastItemTotal or 0 }
+        meta = nil
     else
-        state.lastInboxHeaderSig = computeInboxHeaderSig()
+        groups, catCounts, meta = MH.ScanInboxItems()
+        state.lastItemTotal = (catCounts and catCounts.all) or 0
+        if hasPrecomputedSig then
+            state.lastInboxHeaderSig = precomputedSig
+        else
+            state.lastInboxHeaderSig = computeInboxHeaderSig()
+        end
     end
     local pal = getPalette()
     local activeCat = state.itemCategory or "all"
     local presetCount = #(MH.BuildPresetRecipientEntries() or {})
-    local collapsedForRecipients = (state.inboxTab == "recipients" and presetCount > 0)
+    local collapsedForRecipients = (dockMode == "send") or (state.inboxTab == "recipients" and presetCount > 0)
 
-    -- Keep unified Inbox tab bar synchronized (Writ Dump stays hidden on Inbox until Writ Dump recipient is selected)
-    if picker.writDumpBtn then
-        safeHide(picker.writDumpBtn)
-    end
     if picker.titleFs and picker.titleFs.SetPoint and picker.refreshBtn then
         picker.titleFs:SetPoint("RIGHT", picker.refreshBtn, "LEFT", -6, 0)
     end
@@ -4727,6 +4759,9 @@ function MH.MountPresetPanels()
     if mf and not MH.presetsPanel then
         MH.presetsPanel = createPresetsPanel(mf)
     end
+    if mf and not MH.writDumpBar then
+        MH.writDumpBar = createWritDumpBar(mf)
+    end
     MH.MountOpenMailButton()
     local inbox = _G.InboxFrame
     if inbox and not MH.inboxQuickStrip then
@@ -4927,46 +4962,10 @@ function MH.RefreshPresetsUI(opts)
                 end
             end
 
-            local dumpRecip, isDumpSelf = MH.GetWritDumpRecipient()
-            local isWritTargetSelected = (dumpRecip ~= "") and (not isDumpSelf) and (curKey ~= "") and (curKey == canonicalKey(dumpRecip))
             local showSafety = (dockMode == "send") and not inboxCollapsed
-            local showWritDump = showSafety and isWritTargetSelected
             local hasPager = (not inboxCollapsed) and (totalPages > 1)
             local hiddenOverflow = math.max(0, total - visibleCount)
-            local pagerY = showWritDump and 54 or (showSafety and 26 or 8)
-            if panel.writDumpBtn then
-                if showWritDump then
-                    local bagWrits = MH.ScanBagWrits()
-                    local dumpLabel
-                    if state.writDumpInFlight then
-                        dumpLabel = "Sending..."
-                    elseif #bagWrits > 0 then
-                        dumpLabel = string.format("Writ Dump (%d)", #bagWrits)
-                    else
-                        dumpLabel = "Writ Dump (0)"
-                    end
-                    if panel.writDumpBtn.SetText then panel.writDumpBtn:SetText(dumpLabel) end
-                    if panel.writDumpBtn.SetEnabled then
-                        panel.writDumpBtn:SetEnabled((not state.writDumpInFlight) and (#bagWrits > 0 or (MH.IsWritDumpAutoSend() and MH.HasSendMailItems())))
-                    end
-                    safeShow(panel.writDumpBtn)
-                else
-                    safeHide(panel.writDumpBtn)
-                end
-            end
-            if panel.writDumpAutoSendCheck then
-                if showWritDump then
-                    if panel.writDumpAutoSendCheck.SetChecked then
-                        panel.writDumpAutoSendCheck:SetChecked(MH.IsWritDumpAutoSend())
-                    end
-                    if panel.writDumpAutoSendCheck.label and panel.writDumpAutoSendCheck.label.SetTextColor and pal.text then
-                        panel.writDumpAutoSendCheck.label:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1)
-                    end
-                    safeShow(panel.writDumpAutoSendCheck)
-                else
-                    safeHide(panel.writDumpAutoSendCheck)
-                end
-            end
+            local pagerY = showSafety and 26 or 8
             if panel.prevBtn then
                 if hasPager then
                     if panel.prevBtn.ClearAllPoints then panel.prevBtn:ClearAllPoints() end
@@ -5021,20 +5020,24 @@ function MH.RefreshPresetsUI(opts)
             elseif inboxExpanded then
                 panel:SetHeight(52 + visibleCount * rowPitch + (hasPager and 26 or 8))
             else
-                local footerH = (hasPager and 26 or 0) + (showWritDump and 30 or 0) + (showSafety and 24 or 8)
+                local footerH = (hasPager and 26 or 0) + (showSafety and 24 or 8)
                 panel:SetHeight(52 + visibleCount * rowPitch + footerH)
             end
         end
     end
 
-    -- 2. Dock Mail Items (Inbox tab) and Mail Recipients cleanly at TOPRIGHT of MailFrame
+    -- 2. Dock Mail Items (top), Mail Recipients (middle), and Writ Dump bar (bottom) at TOPRIGHT of MailFrame
     local picker = MH.itemPickerPanel
-    if dockMode == "inbox" and picker and mf then
+    local pickerDockMode = (dockMode == "inbox" or dockMode == "send")
+    if pickerDockMode and picker and mf then
         if skipItemPicker then
             -- Settle and background preset refreshes must never pop a hidden picker back out.
             if isItemPickerShown() and not state.pickerHiddenManually then
                 if picker.ClearAllPoints then picker:ClearAllPoints() end
                 picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+                if dockMode == "send" and MH.RefreshItemPickerUI and picker.GetHeight and picker:GetHeight() ~= 56 then
+                    MH.RefreshItemPickerUI()
+                end
             elseif state.pickerHiddenManually then
                 hidePickerInternal(picker)
             end
@@ -5056,11 +5059,7 @@ function MH.RefreshPresetsUI(opts)
 
     if dockMode == "hidden" or not showPanel then
         safeHide(panel)
-    elseif dockMode == "send" and panel and mf then
-        if panel.ClearAllPoints then panel:ClearAllPoints() end
-        panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
-        panel:Show()
-    elseif dockMode == "inbox" and panel and mf then
+    elseif (dockMode == "send" or dockMode == "inbox") and panel and mf then
         if panel.ClearAllPoints then panel:ClearAllPoints() end
         if picker and picker.IsShown and picker:IsShown() then
             panel:SetPoint("TOPLEFT", picker, "BOTTOMLEFT", 0, -MH.DOCK_GAP_Y)
@@ -5068,6 +5067,51 @@ function MH.RefreshPresetsUI(opts)
             panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
         end
         panel:Show()
+    end
+
+    local bar = MH.writDumpBar
+    local dumpRecip, isDumpSelf = MH.GetWritDumpRecipient()
+    local isWritTargetSelected = (dumpRecip ~= "") and (not isDumpSelf) and (curKey ~= "") and (curKey == canonicalKey(dumpRecip))
+    local showWritDumpBar = (dockMode == "send") and isWritTargetSelected
+    if bar then
+        if showWritDumpBar and mf then
+            local bagWrits = MH.ScanBagWrits()
+            local dumpLabel
+            if state.writDumpInFlight then
+                dumpLabel = "Sending..."
+            elseif #bagWrits > 0 then
+                dumpLabel = string.format("Writ Dump (%d)", #bagWrits)
+            else
+                dumpLabel = "Writ Dump (0)"
+            end
+            if bar.writDumpBtn then
+                if bar.writDumpBtn.SetText then bar.writDumpBtn:SetText(dumpLabel) end
+                if bar.writDumpBtn.SetEnabled then
+                    bar.writDumpBtn:SetEnabled((not state.writDumpInFlight) and (#bagWrits > 0 or (MH.IsWritDumpAutoSend() and MH.HasSendMailItems())))
+                end
+            end
+            if bar.writDumpAutoSendCheck then
+                local wantAuto = MH.IsWritDumpAutoSend()
+                if bar.writDumpAutoSendCheck.SetChecked
+                    and ((not bar.writDumpAutoSendCheck.GetChecked) or (bar.writDumpAutoSendCheck:GetChecked() ~= wantAuto)) then
+                    bar.writDumpAutoSendCheck:SetChecked(wantAuto)
+                end
+                if bar.writDumpAutoSendCheck.label and bar.writDumpAutoSendCheck.label.SetTextColor and pal.text then
+                    bar.writDumpAutoSendCheck.label:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1)
+                end
+            end
+            if bar.ClearAllPoints then bar:ClearAllPoints() end
+            local anchorFrame = (panel and panel.IsShown and panel:IsShown()) and panel
+                or ((picker and picker.IsShown and picker:IsShown()) and picker or nil)
+            if anchorFrame then
+                bar:SetPoint("TOPLEFT", anchorFrame, "BOTTOMLEFT", 0, -MH.DOCK_GAP_Y)
+            else
+                bar:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+            end
+            safeShow(bar)
+        else
+            safeHide(bar)
+        end
     end
 
     if MH.UpdateOpenMailButton then
@@ -5197,8 +5241,8 @@ function MH.OnEvent(self, event, arg1, arg2)
                     MH.RefreshPresetsUI({ skipItemPicker = true })
                 end
             elseif state.mailOpen and not state.active then
-                if not isItemPickerShown() then
-                    if canRecoverItemPicker() then
+                if (not isItemPickerShown()) or (computeMailDockState() == "send") then
+                    if (not isItemPickerShown()) and canRecoverItemPicker() then
                         MH.RefreshPresetsUI()
                         return
                     end

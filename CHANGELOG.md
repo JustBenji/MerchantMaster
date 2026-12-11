@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.13] - 2026-12-11
+
+*   **Persistent Top Header Bar & Docked Writ Dump Strip:** Kept the **Mail Items** header and `[Items] [Recipients]` tab bar consistently docked at the top (`56px` compact strip on **Send Mail**; clicking **Items** switches back to Inbox cleanly). Moved **Writ Dump** and **Auto Send** out of **Mail Recipients** into their own compact bar (`MerchantMasterWritDumpBar`) docked directly underneath whichever panel is at the bottom whenever your configured **Writ Dump** character is selected in **Send Mail**.
+
 ## [3.7.12] - 2026-12-11
 
 *   **Writ Dump Auto Send Toggle & Recipient-Scoped Visibility:** Added a saved **Auto Send** checkbox next to **Writ Dump** (when **Auto Send** is ON, clicking **Writ Dump** attaches up to `7` writs and sends immediately; when OFF, it attaches up to `7` writs and sets the `Writ Dump` subject without sending so you can review first). Both **Writ Dump** and **Auto Send** now appear only while composing mail to your configured **Writ Dump** character.
