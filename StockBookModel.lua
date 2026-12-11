@@ -1084,7 +1084,7 @@ function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTar
 				local obsHours = H.safeNum(vel.obsHours, nil)
 				local conf = H.safeNum(vel.confidence, nil)
 				local estDailySold = H.posNum(vel.estDailySold)
-				if estDailySold and (obsHours == nil or obsHours >= 3) and (conf == nil or conf > 0) then
+				if estDailySold and (obsHours == nil or obsHours >= 1) and (conf == nil or conf > 0) then
 					realmDailySold = estDailySold
 					realmObsHours = obsHours
 					realmIsNewItem = (vel.isNewItem == true)
@@ -1092,7 +1092,7 @@ function H.computeSuggestion(id, econ, salesRow, settings, recipeYield, entryTar
 					suggestedTarget = H.clamp(H.ceilClean(rawRealm) * recipeYield, recipeYield, 20 * recipeYield)
 					sugDir = "realm"
 					if realmIsNewItem or (obsHours and obsHours < 24) then
-						sugReason = format("Realm velocity %.1f/day (Emerging %dh, 15%% share)",
+						sugReason = format("Realm velocity %.1f/day (Day 1, %dh tracked, 15%% share)",
 							estDailySold, max(1, floor((obsHours or 1) + 0.5)))
 					else
 						sugReason = format("Realm velocity %.1f/day (15%% share)", estDailySold)

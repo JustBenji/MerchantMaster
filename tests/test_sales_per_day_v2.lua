@@ -215,17 +215,26 @@ do
 	near(infoLater.snapAgeSec, 2220, 1, "live snapAgeSec advances with time() without cache invalidation")
 	check(infoLater.isStale == false and infoLater.sourceKey == "snapshot", "still fresh under 48h")
 
-	-- Collecting item (274276: confidence=0, obsHours=2)
+	-- Collecting fallback item (274276: legacy confidence=0, estDailySold=0, obsHours=2)
 	local mdCol = ns.GetMultiSourceDemand(274276, econ)
 	check(mdCol ~= nil and mdCol.isCollecting == true and mdCol.snapVel == nil
 		and mdCol.effectiveDailySold == nil and mdCol.sourceKey == "collecting",
-		"collecting item keeps effectiveDailySold=nil and sourceKey='collecting'")
+		"collecting fallback keeps effectiveDailySold=nil and sourceKey='collecting'")
 	local infoCol = ns.GetSalesDisplayInfo(274276, econ)
 	check(infoCol ~= nil and infoCol.isCollecting == true and infoCol.salesPerDay == nil
 		and infoCol.scopeLabel == "AH Snapshots (Collecting)"
 		and infoCol.confidenceLabel == "Collecting"
-		and infoCol.windowTag == "2h tracked - need 3 diffs",
+		and infoCol.windowTag == "Building day 1 (2h)",
 		"collecting GetSalesDisplayInfo exact")
+
+	-- Day-1 item with 2h tracked and confidence=1 (274274: 17h -> immediately visible, no 3h limit)
+	local infoNew17 = ns.GetSalesDisplayInfo(274274, econ)
+	check(infoNew17 ~= nil and infoNew17.isCollecting == false
+		and math.abs((infoNew17.salesPerDay or 0) - 173.8) < 1e-3
+		and infoNew17.confidenceLabel == "Day 1"
+		and infoNew17.windowTag == "Building day 1 (17h)"
+		and infoNew17.shortWindowTag == "Day 1 (17h)",
+		"Day-1 item renders Building day 1 (17h) immediately")
 
 	-- Observed-zero item (990101: listed qty=12, absent from VELOCITY, fresh, not truncated)
 	local infoZero = ns.GetSalesDisplayInfo(990101, econ)
@@ -434,15 +443,16 @@ do
 			info = {
 				itemID = 274274, econKey = econ, salesPerDay = 173.8, marketDailySold = 173.8,
 				personalDailySold = 0, sourceKey = "snapshot", scopeLabel = "AH Snapshots (Est.)",
-				shortScopeLabel = "AH Snap Est.", confidenceLabel = "Emerging",
-				windowTag = "New item - 17h tracked", shortWindowTag = "New 17h",
+				shortScopeLabel = "AH Snap Est.", confidenceLabel = "Day 1",
+				windowTag = "Building day 1 (17h)", shortWindowTag = "Day 1 (17h)",
 				isCollecting = false, isPersonalFloored = false, isStale = false,
-				isNewItem = true, isCommodity = true, has24h = true,
+				isNewItem = true, isCommodity = true, has24h = false,
 				itemObsHours = 17, velocityObsHours = 166, snapAgeSec = 1020,
-				snapRaw7d = 211, est24hSold = 173.8, denomHours = 23.0, estSold = (173.8 * 23.0) / 24,
+				snapRaw7d = 211, est24hSold = nil, denomHours = 24.0, estSold = 173.8,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "173.8 / day", "AH Snapshots (Est.) | Normal-Horde (17m ago)", "Emerging (New item - 17h tracked)", "launch-damped window x 24h = 173.8/day", "post-launch window", "never a sales log" },
+			mustContainDetailed = { "173.8 / day", "AH Snapshots (Est.) | Normal-Horde (17m ago)", "Day 1 (Building day 1 (17h))", "Building day 1: 173.8 est. sold so far / 1 day = 173.8/day", "never a sales log" },
+			mustNotContainDetailed = { "launch-damped", "3h", "3 diffs" },
 		},
 		{
 			name = "snapshot_established_with_personal",
@@ -458,7 +468,7 @@ do
 				snapRaw7d = 3724, est24hSold = 462.0, denomHours = 168.3, estSold = (349.3 * 168.3) / 24,
 				personalSold7d = 42, personalExpired7d = 2, personalSellThrough = 0.95,
 			},
-			mustContainDetailed = { "349.3 / day", "Crafts/Day | ~174.7 crafts/day (2x output per craft)", "High (7d avg - 166 diffs)", "+32% vs window avg", "168.3h tracked x 24h = 349.3/day", "42 sold / 2 expired", "Your Share | 1.7% of est. realm volume" },
+			mustContainDetailed = { "349.3 / day", "Crafts/Day | ~174.7 crafts/day (2x output per craft)", "High (7d avg - 166 diffs)", "+32% vs window avg", "7.0 days = 349.3/day", "42 sold / 2 expired", "Your Share | 1.7% of est. realm volume" },
 		},
 		{
 			name = "snapshot_legacy4",
@@ -473,7 +483,7 @@ do
 				snapRaw7d = 171, est24hSold = nil, denomHours = nil, estSold = nil,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "171 non-SHORT units vanished across 48h tracked; cancel-filtered rate = 24.5/day." },
+			mustContainDetailed = { "171 units vanished across 48h tracked; cancel-filtered rate = 24.5/day." },
 		},
 		{
 			name = "snapshot_zero",
@@ -545,11 +555,12 @@ do
 				itemID = 274276, econKey = econ, salesPerDay = nil, marketDailySold = nil,
 				personalDailySold = 0, sourceKey = "collecting", scopeLabel = "AH Snapshots (Collecting)",
 				shortScopeLabel = "Collecting", confidenceLabel = "Collecting",
-				windowTag = "2h tracked - need 3 diffs", shortWindowTag = "2h/3h",
+				windowTag = "Building day 1 (2h)", shortWindowTag = "Day 1 (2h)",
 				isCollecting = true, isPersonalFloored = false, isStale = false,
 				itemObsHours = 2, snapAgeSec = 1020, personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "Collecting...", "AH Snapshots (Collecting)", "Collecting (2h tracked - need 3 diffs)", "Requires at least 3 hourly snapshot diffs" },
+			mustContainDetailed = { "Collecting...", "AH Snapshots (Collecting)", "Collecting (Building day 1 (2h))", "Building day 1 (2h tracked so far)." },
+			mustNotContainDetailed = { "3 hourly", "3 diffs" },
 		},
 		{
 			name = "none",
@@ -725,8 +736,8 @@ do
 		"observed_zero item #13464 gets 0.0 on velocity economy (never listing proxy) and stays out of Buy Top 20")
 	local liveTipJoined = table.concat(foundLive16203.tipLines or {}, "\n")
 	assertPureAscii(liveTipJoined, "live buyRow tipLines")
-	check(liveTipJoined:find("Est. Demand: 173.8/day (AH Snap Est., New 17h;", 1, true) ~= nil,
-		"live buyRow tipLines show AH Snap Est. and New 17h:\n" .. liveTipJoined)
+	check(liveTipJoined:find("Est. Demand: 173.8/day (AH Snap Est., Day 1 (17h);", 1, true) ~= nil,
+		"live buyRow tipLines show AH Snap Est. and Day 1 (17h):\n" .. liveTipJoined)
 	check(liveTipJoined:find("Velocity Note: Hourly Blizzard AH snapshot estimate", 1, true) ~= nil,
 		"live buyRow tipLines include Blizzard API Velocity Note")
 
@@ -785,8 +796,8 @@ do
 	local sbSnap = sbM.BuildSnapshot(econ, { now = curNow, force = true })
 	local sbRow = sbSnap and sbSnap.byItemID and sbSnap.byItemID[sampleID]
 	check(sbRow ~= nil and sbRow.sugDir == "realm" and sbRow.realmIsNewItem == true and sbRow.realmObsHours == 17
-		and type(sbRow.sugReason) == "string" and sbRow.sugReason:find("Emerging 17h", 1, true) ~= nil,
-		"StockBookModel annotates <24h/new-item launch window in sugReason (got "
+		and type(sbRow.sugReason) == "string" and sbRow.sugReason:find("Day 1, 17h tracked", 1, true) ~= nil,
+		"StockBookModel annotates Day 1 window in sugReason (got "
 			.. tostring(sbRow and sbRow.sugReason) .. ")")
 	sbM.RemoveItem(sampleID, econ)
 end

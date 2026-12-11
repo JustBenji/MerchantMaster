@@ -872,7 +872,7 @@ function H.getLivePriceSnapshot(itemID, econKey)
             local obsH = H.safeNum(vel.obsHours, nil)
             local conf = H.safeNum(vel.confidence, nil)
             local ed = H.safeNum(vel.estDailySold, nil)
-            if ed and ed >= 0 and (obsH == nil or obsH >= 3) and (conf == nil or conf > 0) then
+            if ed and ed >= 0 and (obsH == nil or obsH >= 1) and (conf == nil or conf > 0) then
                 estDailyVol = ed
             end
         end
@@ -1451,7 +1451,7 @@ function H.scanRealmSnapshotSectors(econKey, now)
                 local obsH = H.safeNum(vel.obsHours, nil)
                 local conf = H.safeNum(vel.confidence, nil)
                 local ed = H.safeNum(vel.estDailySold, nil)
-                if ed and ed >= 0 and (obsH == nil or obsH >= 3) and (conf == nil or conf > 0) then
+                if ed and ed >= 0 and (obsH == nil or obsH >= 1) and (conf == nil or conf > 0) then
                     soldPerDay = max(0.0, ed)
                 end
             end

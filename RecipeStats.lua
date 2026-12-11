@@ -816,7 +816,7 @@ local function setQuickLookMarket(data, row, state, itemID, slotSales, listed, l
     local hasSnapVel = false
     if itemID and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local okV, snapVel = pcall(ns.Pricing.GetItemSnapshotVelocity, itemID, state.economy)
-        if okV and tableValue(snapVel) and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3
+        if okV and tableValue(snapVel) and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 1
             and (snapVel.confidence == nil or (number(snapVel.confidence) or 0) > 0) then
             snapVelEst = nonnegative(snapVel.estDailySold)
             if snapVelEst ~= nil then

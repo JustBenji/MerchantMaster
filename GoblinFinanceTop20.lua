@@ -495,9 +495,8 @@ function H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed)
     if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local okV, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econKey)
         if okV and type(vel) == "table" then
-            local obsH = H.safeNum(vel.obsHours, nil)
             local conf = H.safeNum(vel.confidence, nil)
-            if (obsH ~= nil and obsH < 3) or conf == 0 then
+            if conf == 0 and (H.safeNum(vel.estDailySold, 0) or 0) <= 0 then
                 return 0.0, "collecting", vel
             end
             local ed = H.safeNum(vel.estDailySold, 0) or 0
@@ -690,19 +689,15 @@ local function formatTop20VelocityTag(row)
     if vs == "live" then
         local obsH = H.safeNum(row.velObsHours, nil)
         local winTag = "7d avg"
-        if row.velIsNew == true and obsH and obsH > 0 then
-            if obsH < 48 then
-                winTag = format("New %dh", max(1, floor(obsH + 0.5)))
-            else
-                winTag = format("New %.1fd", obsH / 24.0)
-            end
+        if obsH and obsH > 0 and obsH < 24 then
+            winTag = format("Day 1 (%dh)", max(1, floor(obsH + 0.5)))
+        elseif row.velIsNew == true and obsH and obsH >= 24 then
+            winTag = format("New %.1fd", obsH / 24.0)
         elseif obsH and obsH > 0 then
             if obsH >= 144 then
                 winTag = "7d avg"
-            elseif obsH >= 48 then
+            elseif obsH >= 24 then
                 winTag = format("%.1fd", obsH / 24.0)
-            else
-                winTag = format("%dh", max(1, floor(obsH + 0.5)))
             end
         end
         return "AH Snap Est.", winTag
@@ -742,7 +737,7 @@ function H.buildBuyTipLines(row)
         addSnapNote = (vs == "live" or vs == "observed_zero")
     elseif vs == "collecting" then
         local obsH = max(1, floor((H.safeNum(row.velObsHours, 1) or 1) + 0.5))
-        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: Collecting (%dh/3h diffs)",
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: Building day 1 (%dh)",
             row.listed or 0, obsH)
     else
         lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Demand: N/A (supply-ranked; no hourly sales feed)",
@@ -828,7 +823,7 @@ function H.buildSellTipLines(row)
         addSnapNote = (vs == "live" or vs == "observed_zero")
     elseif vs == "collecting" then
         local obsH = max(1, floor((H.safeNum(row.velObsHours, 1) or 1) + 0.5))
-        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: Collecting (%dh/3h diffs)  |  Window Score: %.1f/100",
+        lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: Building day 1 (%dh)  |  Window Score: %.1f/100",
             row.listed or 0, obsH, H.roundClean(row.score or 0, 1))
     else
         lines[#lines + 1] = format("AH Supply: %d listed  |  Est. Sales: N/A (no hourly sales feed)  |  Window Score: %.1f/100",

@@ -501,7 +501,7 @@ do
 	M.AddRecipe(13446, econ, { spellID = 17556, targetQty = 10 }) -- Case D: high sell-through + LOSS -> profit gate blocks UP (steady 1.0x)
 	M.AddRecipe(13452, econ, { targetQty = 10 }) -- Case E: 30d-only sales (last7=0, prev7=0, ahSold=90 -> 3/d)
 	M.AddRecipe(13423, econ, { targetQty = 4 })  -- Case F: 0 personal sales -> realm velocity fallback (numMade=2!)
-	M.AddRecipe(3829,  econ, { targetQty = 6 })  -- Case G: 0 personal sales + obsHours < 3 -> fallback targetQty ("none")
+	M.AddRecipe(3829,  econ, { targetQty = 6 })  -- Case G: 0 personal sales + obsHours=2 -> uses Day-1 velocity immediately ("realm")
 
 	local prevCompute = AModel.Compute
 	local prevVel = ns.Pricing and ns.Pricing.GetItemSnapshotVelocity
@@ -535,7 +535,7 @@ do
 		ns.Pricing.GetItemSnapshotVelocity = function(id)
 			-- Case F (#13423, numMade=2): estDailySold=120 -> 120*0.15/24*8 = 6.0 -> ceil(6/2)*2 = 6
 			if id == 13423 then return { estDailySold = 120, obsHours = 24 } end
-			-- Case G (#3829): obsHours=2 < 3 -> must be ignored!
+			-- Case G (#3829): obsHours=2 -> must use Day-1 realm velocity immediately!
 			if id == 3829  then return { estDailySold = 200, obsHours = 2 } end
 			return nil
 		end
@@ -587,9 +587,10 @@ do
 			tostring(rF.sugDir), tostring(rF.suggestedTarget)))
 
 	local rG = snap.byItemID[3829]
-	check(rG.sugDir == "none" and rG.suggestedTarget == 6,
-		string.format("Case G ignores obsHours<3 velocity and falls back to targetQty (dir=%s sug=%s)",
-			tostring(rG.sugDir), tostring(rG.suggestedTarget)))
+	check(rG.sugDir == "realm" and rG.suggestedTarget == 10
+		and type(rG.sugReason) == "string" and rG.sugReason:find("Day 1, 2h tracked", 1, true) ~= nil,
+		string.format("Case G uses obsHours=2 Day-1 velocity immediately (dir=%s sug=%s reason=%s)",
+			tostring(rG.sugDir), tostring(rG.suggestedTarget), tostring(rG.sugReason)))
 
 	-- Verify IsLocalSnapshotSuppressed() disables realm velocity fallback cleanly
 	mockSuppressed = true

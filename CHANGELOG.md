@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.16] - 2026-12-11
+
+*   **Simple Hourly Day-1 Sales/Day Build-Up (No 3h Limit):** Removed the 3-hour hiding gate (`Collecting`), launch cushions, and short-window multipliers across all addon modules and tooltips. Under `24` hours of data, **Sales/d** now builds up straight toward `1` full day every hour (`estimated_sales / max(1 day, tracked_days)`), and after `24` hours averages across tracked days (up to `7` days) with plain-English hover tooltips.
+
 ## [3.7.15] - 2026-12-11
 
 *   **Sales/Day v2 Engine & Unified Realm Velocity:** Upgraded the hourly AH snapshot velocity decoder (`7-field` v2 format with full `4-field` backwards compatibility) to track per-item post-launch windows, 24-hour pace, and formula reconciliation (`estSold / denomHours x 24h`). Fresh (`<=48h`) hourly snapshots are no longer diluted by 2-scan local diffs, `collecting` (`<3` diffs / `confidence = 0`) items display cleanly without fake zeros, and confirmed personal 7-day AH sales now act strictly as a one-way upward floor (`Your AH Sales (Floor)`) so selling 1 unit personally never overwrites higher realm market volume downward.

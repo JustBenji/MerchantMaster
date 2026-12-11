@@ -595,7 +595,7 @@ check(vAlli ~= nil and math.abs(vAlli.estDailySold - 9.5) < 1e-6 and vAlli.obsHo
 	"Cross-economy VELOCITY decoding mismatch")
 check(ns.Pricing.GetItemSnapshotVelocity(999888) == nil, "Missing item velocity must return nil")
 
--- 12. GetMultiSourceDemand velocity integration (TSM-free + noisy <3h filter + TSM blend)
+-- 12. GetMultiSourceDemand velocity integration (TSM-free + <3h Day-1 build-up + TSM isolation)
 local savedMockTSM = _G.TSM_API
 local savedRegionSalesCache = db.regionSalesCache
 _G.TSM_API = nil
@@ -609,10 +609,10 @@ check(demBlizz ~= nil and demBlizz.snapVel ~= nil and math.abs(demBlizz.snapDail
 	"TSM-free GetMultiSourceDemand should use Blizzard velocity and produce demand heat, got score="
 		.. tostring(demBlizz and demBlizz.liquidityScore) .. " src=" .. tostring(demBlizz and demBlizz.demandSource))
 
-local demNoisy = ns.GetMultiSourceDemand(95003, "Normal-Horde")
-check(demNoisy ~= nil and demNoisy.snapVel == nil and demNoisy.snapDailySold == nil
-	and demNoisy.snapSource == nil and demNoisy.liquidityScore == 0,
-	"GetMultiSourceDemand must ignore snapshot velocity with obsHours < 3")
+local demEarly = ns.GetMultiSourceDemand(95003, "Normal-Horde")
+check(demEarly ~= nil and demEarly.snapVel ~= nil and math.abs(demEarly.snapDailySold - 12.0) < 1e-6
+	and demEarly.snapObsHours == 2 and demEarly.snapSource == "Blizz",
+	"GetMultiSourceDemand must include <3h snapshot velocity immediately (no 3h hiding)")
 
 -- Even when _G.TSM_API is present, GetMultiSourceDemand remains 100% pure standalone Blizzard velocity
 _G.TSM_API = savedMockTSM

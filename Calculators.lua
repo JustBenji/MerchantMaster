@@ -6304,7 +6304,8 @@ local function getDailySoldWithSnapshotFallback(itemID)
 	local pricing = ns.Pricing
 	if pricing and type(pricing.GetItemSnapshotVelocity) == "function" then
 		local snapVel = pricing.GetItemSnapshotVelocity(itemID)
-		if snapVel and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3
+		if snapVel and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 1
+			and (snapVel.confidence == nil or snapVel.confidence > 0)
 			and type(snapVel.estDailySold) == "number" and snapVel.estDailySold >= 0 then
 			return snapVel.estDailySold
 		end

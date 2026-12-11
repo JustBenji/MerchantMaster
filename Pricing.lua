@@ -5492,7 +5492,7 @@ function ns.GetNumListed(itemID)
 	return val
 end
 
--- Daily sales rate from hourly AH snapshots (<=48h fresh, obsHours >= 3, confidence > 0),
+-- Daily sales rate from hourly AH snapshots (<=48h fresh, obsHours >= 1, confidence > 0),
 -- falling back cleanly to Live AH MarketScan.GetLocalVelocity (>= 2 scan pairs, >= 15m span)
 -- and stale snapshot velocity when no local scan velocity is available.
 local function computeDailySold(itemID, economy)
@@ -5508,7 +5508,7 @@ local function computeDailySold(itemID, economy)
 			snapVel = getItemSnapshotVelocityRaw(itemID, econKey)
 		end
 	end
-	local hasValidSnap = snapVel and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 3
+	local hasValidSnap = snapVel and type(snapVel.obsHours) == "number" and snapVel.obsHours >= 1
 		and (snapVel.confidence == nil or snapVel.confidence > 0)
 	local snapMeta = (not suppressed) and getSnapshotMetaRaw(econKey) or nil
 	local now = (type(time) == "function" and tonumber(time())) or 0
@@ -5787,20 +5787,20 @@ do
 		local obsH = (type(itemObsHours) == "number" and itemObsHours > 0) and itemObsHours or 0
 		local roundedH = math.max(1, math.floor(obsH + 0.5))
 		if sourceKey == "snapshot" or sourceKey == "snapshot_zero" or sourceKey == "snapshot_stale" then
+			if obsH > 0 and obsH < 24 then
+				local lbl = string.format("Building day 1 (%dh)", roundedH)
+				local shortLbl = string.format("Day 1 (%dh)", roundedH)
+				return lbl, shortLbl
+			end
 			if isNewItem then
-				if obsH < 48 then
-					return string.format("New item - %dh tracked", roundedH), string.format("New %dh", roundedH)
-				end
 				local dStr = string.format("%.1fd", obsH / 24)
-				return "New item - " .. dStr .. " tracked", "New " .. dStr
+				return "New item - " .. dStr .. " avg", "New " .. dStr
 			end
 			if obsH >= 144 then
 				return "7d avg", "7d avg"
-			elseif obsH >= 48 then
+			elseif obsH >= 24 then
 				local dStr = string.format("%.1fd", obsH / 24)
-				return dStr .. " tracked", dStr
-			elseif obsH > 0 then
-				return string.format("%dh tracked", roundedH), string.format("%dh", roundedH)
+				return dStr .. " avg", dStr
 			end
 			return "7d avg", "7d avg"
 		elseif sourceKey == "local_scan" then
@@ -5815,7 +5815,7 @@ do
 		elseif sourceKey == "tsm" then
 			return "Regional avg", "Regional"
 		elseif sourceKey == "collecting" then
-			return string.format("%dh tracked - need 3 diffs", roundedH), string.format("%dh/3h", roundedH)
+			return string.format("Building day 1 (%dh)", roundedH), string.format("Day 1 (%dh)", roundedH)
 		end
 		return "No data", "No data"
 	end
@@ -5932,7 +5932,7 @@ do
 		local snapQty = snapRec and demandNumber(snapRec.qty) or nil
 		local rawObsH = rawSnapVel and demandNumber(rawSnapVel.obsHours) or 0
 		local rawConf = rawSnapVel and demandNumber(rawSnapVel.confidence) or nil
-		local isCollecting = (rawSnapVel ~= nil) and (rawObsH < 3 or rawConf == 0)
+		local isCollecting = (rawSnapVel ~= nil) and (rawConf == 0) and ((demandNumber(rawSnapVel.estDailySold) or 0) <= 0)
 		local snapVel, snapDaily = nil, nil
 		if rawSnapVel ~= nil and not isCollecting then
 			snapDaily = demandNumber(rawSnapVel.estDailySold)
@@ -6230,9 +6230,9 @@ do
 		local confLabel
 		if srcKey == "snapshot" then
 			local sc = md.snapConfidence or 0
-			confLabel = (sc >= 3 and "High") or (sc == 2 and "Medium") or "Emerging"
+			confLabel = (sc >= 3 and "High") or (sc == 2 and "Medium") or "Day 1"
 		elseif srcKey == "snapshot_zero" then
-			confLabel = (obsH >= 72 and "High") or (obsH >= 24 and "Medium") or "Emerging"
+			confLabel = (obsH >= 72 and "High") or (obsH >= 24 and "Medium") or "Day 1"
 		elseif srcKey == "snapshot_stale" then
 			confLabel = "Low"
 		elseif srcKey == "local_scan" then

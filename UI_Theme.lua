@@ -8119,11 +8119,9 @@ end)()
 
 -- Sales/Day v2 shared pure-ASCII formatter and tooltip renderer (0 file-scope locals)
 do
-	Theme.SALES_COLUMN_HINT = "Estimated daily units sold on your realm from hourly Blizzard AH snapshots "
-		.. "(or local AH scans when snapshots are unavailable). Personal sales only act as a minimum upward "
-		.. "floor and never lower realm volume. Items under 7 days old use their post-launch window. "
-		.. "Blizzard's API does not publish a sales log; intra-hour trades are unseen. "
-		.. "Hover for breakdown (hold Shift on summary rows for full math)."
+	Theme.SALES_COLUMN_HINT = "Estimated daily units sold on your realm from hourly AH snapshots. "
+		.. "Under 24h of data builds up toward 1 full day each hour; after 24h it averages across tracked days (up to 7d). "
+		.. "Personal sales only raise the floor. Blizzard's API has no sales log; hover for the breakdown."
 
 	local function finiteNum(v)
 		if type(v) == "number" and v == v and v >= 0 and v < math.huge then
@@ -8217,7 +8215,7 @@ do
 					info.sourceKey = (rowSales == 0 and rowScope == "AH Snapshots (0 sold)") and "snapshot_zero" or "snapshot"
 					info.scopeLabel = rowScope or "AH Snapshots (Est.)"
 					info.shortScopeLabel = (info.sourceKey == "snapshot_zero") and "AH Snap 0" or "AH Snap Est."
-					info.confidenceLabel = (rowWinH >= 72) and "High" or ((rowWinH >= 24) and "Medium" or "Emerging")
+					info.confidenceLabel = (rowWinH >= 72) and "High" or ((rowWinH >= 24) and "Medium" or "Day 1")
 					if rowWinH > 0 and rowWinH < 48 then
 						local rh = math.max(1, math.floor(rowWinH + 0.5))
 						info.windowTag = string.format("%dh tracked", rh)
@@ -8390,11 +8388,9 @@ do
 		end
 		addDouble(out, "Confidence", string.format("%s (%s)", confLabel, confParen), 0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
 
-		if info.has24h and finiteNum(info.est24hSold) ~= nil and (srcKey == "snapshot" or srcKey == "snapshot_stale") then
+		if info.has24h and obsH >= 24 and finiteNum(info.est24hSold) ~= nil and (srcKey == "snapshot" or srcKey == "snapshot_stale") then
 			local paceStr
-			if info.isNewItem and obsH < 24 then
-				paceStr = string.format("%s / day (post-launch window)", fmtRate(info.est24hSold))
-			elseif sales and sales > 0 then
+			if sales and sales > 0 then
 				local pct = math.floor(((info.est24hSold - sales) / sales) * 100 + 0.5)
 				paceStr = string.format("%s / day (%+d%% vs window avg)", fmtRate(info.est24hSold), pct)
 			else
@@ -8414,23 +8410,27 @@ do
 					1.00, 0.78, 0.35, true)
 			end
 			if finiteNum(info.estSold) ~= nil and finiteNum(info.denomHours) ~= nil and info.denomHours > 0 then
-				addLine(out,
-					string.format("- %d non-SHORT units vanished in window; ~%.1f credited as sales after cancel & 2h-expiry filtering.", raw7d, info.estSold),
-					0.86, 0.90, 0.96, true)
-				if info.isNewItem and obsH < 24 then
+				if obsH < 24 then
 					addLine(out,
-						string.format("- Formula: %.1f est. sold / %.1fh launch-damped window x 24h = %s/day (%dh tracked + 6h launch cushion, min 12h).",
-							info.estSold, info.denomHours, fmtRate(sales or 0), obsInt),
+						string.format("- %d units vanished in %dh; ~%.1f credited as sales after cancel & expiry filtering.", raw7d, obsInt, info.estSold),
+						0.86, 0.90, 0.96, true)
+					addLine(out,
+						string.format("- Building day 1: %.1f est. sold so far / 1 day = %s/day (builds up each hour until 24h).",
+							info.estSold, fmtRate(sales or 0)),
 						0.86, 0.90, 0.96, true)
 				else
+					local daysVal = info.denomHours / 24.0
 					addLine(out,
-						string.format("- Formula: %.1f est. sold / %.1fh tracked x 24h = %s/day.",
-							info.estSold, info.denomHours, fmtRate(sales or 0)),
+						string.format("- %d units vanished in %.1f days; ~%.1f credited as sales after cancel & expiry filtering.", raw7d, daysVal, info.estSold),
+						0.86, 0.90, 0.96, true)
+					addLine(out,
+						string.format("- Formula: %.1f est. sold / %.1f days = %s/day.",
+							info.estSold, daysVal, fmtRate(sales or 0)),
 						0.86, 0.90, 0.96, true)
 				end
 			else
 				addLine(out,
-					string.format("- %d non-SHORT units vanished across %dh tracked; cancel-filtered rate = %s/day.",
+					string.format("- %d units vanished across %dh tracked; cancel-filtered rate = %s/day.",
 						raw7d, obsInt, fmtRate(sales or 0)),
 					0.86, 0.90, 0.96, true)
 			end
@@ -8461,7 +8461,7 @@ do
 				0.86, 0.90, 0.96, true)
 		elseif srcKey == "collecting" then
 			addLine(out,
-				string.format("- Newly tracked item (%dh observed so far). Requires at least 3 hourly snapshot diffs before publishing a daily rate.", obsInt),
+				string.format("- Building day 1 (%dh tracked so far).", obsInt),
 				1.00, 0.80, 0.35, true)
 		else
 			addLine(out,

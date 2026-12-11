@@ -905,7 +905,7 @@ function H.buyRowEnter(btn)
     elseif vs == "collecting" then
         local obsH = max(1, floor((tonumber(row.velObsHours) or 1) + 0.5))
         n = H.tipSet(buf, n + 1, "Daily Sell-Through",
-            format("Collecting (%dh/3h diffs | %s listed)", obsH, H.fmtComma(listed)),
+            format("Building day 1 (%dh | %s listed)", obsH, H.fmtComma(listed)),
             C.COLORS.warnBright)
     else
         n = H.tipSet(buf, n + 1, "Daily Sell-Through",
@@ -980,7 +980,7 @@ function H.sellRowEnter(btn)
     elseif vs == "collecting" then
         local obsH = max(1, floor((tonumber(row.velObsHours) or 1) + 0.5))
         n = H.tipSet(buf, n + 1, "Est. Realm Sales",
-            format("Collecting (%dh/3h diffs | %s listed)", obsH, H.fmtComma(listed)),
+            format("Building day 1 (%dh | %s listed)", obsH, H.fmtComma(listed)),
             C.COLORS.warnBright)
     else
         n = H.tipSet(buf, n + 1, "Est. Realm Sales",

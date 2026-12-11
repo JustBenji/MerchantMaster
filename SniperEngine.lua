@@ -853,7 +853,7 @@ function SE.GetItemDemand(itemID, econOverride)
 						confNum = 3
 					elseif confStr == "Med" or confStr == "Medium" then
 						confNum = 2
-					elseif confStr == "Low" or confStr == "Emerging" then
+					elseif confStr == "Low" or confStr == "Emerging" or confStr == "Day 1" or confStr == "Building" then
 						confNum = 1
 					elseif confStr == "Collecting" or confStr == "None" then
 						confNum = 0
@@ -867,7 +867,7 @@ function SE.GetItemDemand(itemID, econOverride)
 		end
 	end
 
-	-- 2. Snapshot hourly velocity (on ns.Pricing, obsHours >= 3 and confidence > 0 gate)
+	-- 2. Snapshot hourly velocity (on ns.Pricing, obsHours >= 1 and confidence > 0 gate)
 	local pricing = safeTable(ns.Pricing)
 	if pricing and type(pricing.GetItemSnapshotVelocity) == "function" then
 		local ok, vel = pcall(pricing.GetItemSnapshotVelocity, id, econ)
@@ -876,7 +876,7 @@ function SE.GetItemDemand(itemID, econOverride)
 			local obs = safeNumber(vt.obsHours) or 0
 			local conf = safeNumber(vt.confidence)
 			local est = safeNumber(vt.estDailySold)
-			if obs >= 3 and (conf == nil or conf > 0) and est and est >= 0 then
+			if obs >= 1 and (conf == nil or conf > 0) and est and est >= 0 then
 				return est, nil, safeString(vt.source) or "snapshot_vel", conf or 0
 			end
 		end
