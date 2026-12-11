@@ -2650,7 +2650,7 @@ local function buildSettingsView(parent)
 		end
 	end)
 	attachTooltip(mailShortcutBtn, "Mail Recipients & Safety", {
-		"Configure per-economy Bank, Investment Storage, Auction, Main Crafter, and Profession mail recipients.",
+		"Configure per-economy Bank, Investment Storage, Auction, Main Crafter, Writ Dump, and Profession mail recipients.",
 		"Customize mailbox quick-pick buttons and the unsaved-recipient confirmation popup.",
 	})
 
@@ -3147,9 +3147,10 @@ local function buildMailView(parent)
 		{ key = "investmentStorage", label = "Investment Storage", icon = 133786 },
 		{ key = "auction",           label = "Auction Character",  icon = 133785 },
 		{ key = "mainCrafter",       label = "Main Crafter",       icon = 136241 },
+		{ key = "writDump",          label = "Writ Dump",          icon = 134939 },
 	}
 	for i, spec in ipairs(coreSpecs) do
-		local yOff = -(50 + (i - 1) * 27)
+		local yOff = -(48 + (i - 1) * 26)
 		local row = CreateFrame("Frame", nil, leftCard)
 		row:SetHeight(24)
 		row:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, yOff)
@@ -3184,11 +3185,11 @@ local function buildMailView(parent)
 	end
 
 	local profSep = createSeparator(leftCard)
-	profSep:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 12, -162)
-	profSep:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, -162)
+	profSep:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 12, -182)
+	profSep:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, -182)
 
 	local profTitle = makeFs(leftCard, 12, "semibold", "text")
-	profTitle:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -170)
+	profTitle:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -190)
 	profTitle:SetText("Profession Characters")
 
 	local profSpecs = {
@@ -3477,7 +3478,7 @@ local function buildMailView(parent)
 		local profBoxW = max(126, cellW - 90)
 		for _, c in ipairs(mv.profCells) do
 			c.frame:ClearAllPoints()
-			c.frame:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + c.col * (cellW + colGap), -(190 + c.row * 46))
+			c.frame:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14 + c.col * (cellW + colGap), -(210 + c.row * 44))
 			c.frame:SetWidth(cellW)
 			if c.box and c.box.SetWidth then
 				c.box:SetWidth(profBoxW)
@@ -3494,7 +3495,7 @@ local function buildMailView(parent)
 			or { showIcon = true, showName = true, showRole = true, warnUnsaved = true }
 
 		mv.syncing = true
-		for _, k in ipairs({ "bank", "investmentStorage", "auction", "mainCrafter" }) do
+		for _, k in ipairs({ "bank", "investmentStorage", "auction", "mainCrafter", "writDump" }) do
 			local box = mv.inputs[k]
 			if box and box.SetText then
 				box:SetText(type(econ[k]) == "string" and econ[k] or "")

@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.11] - 2026-12-11
+
+*   **Writ Dump Recipient & 1-Click Mailbox Batch Sender:** Added a **Writ Dump** character preset under **Console -> Mail** and a **Writ Dump** button right at the mailbox (on both the Send Mail panel and the Inbox header bar when writs are in your bags). Clicking **Writ Dump** selects your configured Writ Dump character, attaches up to **7** mailable Craftsman's or Sealed Writs from your bags without using `UseContainerItem` (skipping soulbound/locked writs cleanly), sets a `Writ Dump` subject if blank, and sends the mail immediately (or shows remaining writs so you can click again for the next batch).
+
 ## [3.7.10] - 2026-12-10
 
 *   **Auction House Tabs Mode (Console -> Settings):** Added a new **Auction House Tabs** selector in **Console -> Settings** with three options: **Fully Show** (default, keeps separate **MM Sell**, **MM Buy**, **MM Cancel**, and **Buying List** bottom tabs), **Short (1x MM)** (replaces them with a single compact **MM** tab), and **None** (hides all MerchantMaster Auction House bottom tabs cleanly).

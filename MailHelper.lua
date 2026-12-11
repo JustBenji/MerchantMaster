@@ -2457,12 +2457,14 @@ MH.DOCK_PANEL_WIDTH = 280
 MH.STATUS_PILL_MAX_WIDTH = 260
 MH.DOCK_GAP_X = 6
 MH.DOCK_GAP_Y = 6
+MH.WRIT_DUMP_MAX_ATTACH = 7
 
 MH.PRESET_ROLE_DEFS = {
     { key = "bank",              label = "Bank",               shortLabel = "Bank",      icon = 133784, group = "core" },
     { key = "investmentStorage", label = "Investment Storage", shortLabel = "Invest",    icon = 133786, group = "core" },
     { key = "auction",           label = "Auction",            shortLabel = "AH",        icon = 133785, group = "core" },
     { key = "mainCrafter",       label = "Main Crafter",       shortLabel = "Crafter",   icon = 136241, group = "core" },
+    { key = "writDump",          label = "Writ Dump",          shortLabel = "Writs",     icon = 134939, group = "core" },
     { key = "alchemy",           label = "Alchemy",            shortLabel = "Alch",      icon = 136240, group = "profession" },
     { key = "blacksmithing",     label = "Blacksmithing",      shortLabel = "BS",        icon = 136241, group = "profession" },
     { key = "enchanting",        label = "Enchanting",         shortLabel = "Ench",      icon = 136244, group = "profession" },
@@ -2478,7 +2480,7 @@ MH.PROFESSION_ROLE_KEYS = {
     "leatherworking", "tailoring", "cooking", "firstaid",
 }
 
-local CORE_ROLE_MAP = { bank = true, investmentStorage = true, auction = true, mainCrafter = true }
+local CORE_ROLE_MAP = { bank = true, investmentStorage = true, auction = true, mainCrafter = true, writDump = true }
 local PROF_ROLE_MAP = {
     alchemy = true, blacksmithing = true, enchanting = true, engineering = true,
     leatherworking = true, tailoring = true, cooking = true, firstaid = true,
@@ -2605,6 +2607,7 @@ local function ensureEconTable(byEcon, econKey)
     if type(rec.investmentStorage) ~= "string" then rec.investmentStorage = "" end
     if type(rec.auction) ~= "string" then rec.auction = "" end
     if type(rec.mainCrafter) ~= "string" then rec.mainCrafter = "" end
+    if type(rec.writDump) ~= "string" then rec.writDump = "" end
     if type(rec.professions) ~= "table" then rec.professions = {} end
     for _, pk in ipairs(MH.PROFESSION_ROLE_KEYS) do
         if type(rec.professions[pk]) ~= "string" then
@@ -3000,6 +3003,10 @@ local function hookBlizzardMailVisibility()
         nameBox._mmPresetsTextHooked = true
         nameBox:HookScript("OnTextChanged", function()
             clearUnsavedConfirm()
+            if not state._internalWritDumpEdit then
+                state.writDumpStatus = nil
+                state.writDumpStatusKind = nil
+            end
             if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then
                 return
             end
@@ -3101,6 +3108,348 @@ local function openMailSettingsTab()
         ns.app.togglePanel("console_mail")
     elseif ns.UIConsole and type(ns.UIConsole.Show) == "function" then
         ns.UIConsole.Show("console_mail")
+    elseif ns.Console and type(ns.Console.Show) == "function" then
+        ns.Console.Show("console_mail")
+    end
+end
+
+do
+    local function extractItemIDFromLink(link)
+        if hasSecret(link) or type(link) ~= "string" or link == "" then return nil end
+        return tonumber(link:match("item:(%d+)"))
+    end
+
+    local function extractItemNameFromLink(link)
+        if hasSecret(link) or type(link) ~= "string" or link == "" then return nil end
+        local n = link:match("%[(.-)%]")
+        if type(n) == "string" and n ~= "" then return n end
+        return nil
+    end
+
+    local function isBagSlotBound(bag, slot, rawBound)
+        if rawBound == true then return true end
+        if rawBound == false then return false end
+        local ci = _G.C_Item
+        local il = _G.ItemLocation
+        if ci and type(ci.IsBound) == "function" and il and type(il.CreateFromBagAndSlot) == "function" then
+            local okLoc, loc = pcall(il.CreateFromBagAndSlot, il, bag, slot)
+            if okLoc and loc ~= nil then
+                local okB, bnd = pcall(ci.IsBound, loc)
+                if okB and not hasSecret(bnd) and bnd == true then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    local function getSendMailSlotsCount()
+        local maxSlots = tonumber(_G.ATTACHMENTS_MAX_SEND) or 12
+        if maxSlots <= 0 then maxSlots = 12 end
+        return maxSlots
+    end
+
+    local function inspectSendMailAttachments()
+        local maxSlots = getSendMailSlotsCount()
+        local occupied = {}
+        local total = 0
+        local allWrits = true
+        local getItem = _G.GetSendMailItem
+        local getLink = _G.GetSendMailItemLink
+        for slot = 1, maxSlots do
+            local itemName, itemID, _, count, link = nil, nil, nil, nil, nil
+            if type(getItem) == "function" then
+                local ok, a1, a2, a3, a4 = pcall(getItem, slot)
+                if ok and not hasSecret(a1, a2, a3, a4) then
+                    itemName = (type(a1) == "string" and a1 ~= "") and a1 or nil
+                    if type(a2) == "number" and a2 > 0 and tonumber(a4) then
+                        itemID = a2
+                        count = tonumber(a4)
+                    elseif tonumber(a3) then
+                        count = tonumber(a3)
+                    end
+                end
+            end
+            if type(getLink) == "function" then
+                local okL, rawL = pcall(getLink, slot)
+                if okL and not hasSecret(rawL) and type(rawL) == "string" and rawL ~= "" then
+                    link = rawL
+                    if not itemID then itemID = extractItemIDFromLink(rawL) end
+                    if not itemName then itemName = extractItemNameFromLink(rawL) end
+                end
+            end
+            local isOccupied = (itemName ~= nil) or (itemID ~= nil and itemID > 0) or (count ~= nil and count > 0) or (link ~= nil)
+            if isOccupied then
+                occupied[slot] = true
+                total = total + 1
+                if not MH.IsWritItem(itemID, itemName) then
+                    allWrits = false
+                end
+            end
+        end
+        return occupied, total, allWrits, maxSlots
+    end
+
+    local function setWritDumpFeedback(msg, kind)
+        state.writDumpStatus = msg
+        state.writDumpStatusKind = kind or "muted"
+        if MH.RefreshPresetsUI then
+            MH.RefreshPresetsUI({ skipItemPicker = true })
+        end
+    end
+
+    function MH.GetWritDumpRecipient(econKey)
+        local econ, resolved = MH.GetActiveEconPresets(econKey)
+        local norm = normalizeName(econ and econ.writDump or "")
+        local pKey = canonicalKey(getCurrentPlayerName())
+        local isSelf = (norm ~= "" and pKey ~= "" and canonicalKey(norm) == pKey) and true or false
+        return norm, isSelf, resolved
+    end
+
+    function MH.IsWritItem(itemID, itemName)
+        local id = tonumber(itemID)
+        if id and id > 0 and type(ns.WRIT_BY_ITEM_ID) == "table" and ns.WRIT_BY_ITEM_ID[id] ~= nil then
+            return true
+        end
+        if not hasSecret(itemName) and type(itemName) == "string" and itemName ~= "" then
+            local low = string.lower(trimOuter(itemName))
+            if low:match("^craftsman's writ%s*[:%-]") then
+                return true
+            end
+            if low:match("^sealed .+ writ$") then
+                return true
+            end
+        end
+        return false
+    end
+
+    function MH.ScanBagWrits()
+        local out = {}
+        local cc = _G.C_Container
+        local getNumSlots = (cc and cc.GetContainerNumSlots) or _G.GetContainerNumSlots
+        if type(getNumSlots) ~= "function" then return out end
+        local getInfo = (cc and cc.GetContainerItemInfo) or _G.GetContainerItemInfo
+        local getLinkLegacy = _G.GetContainerItemLink
+        local maxBag = tonumber(_G.NUM_BAG_SLOTS) or 4
+        if maxBag < 0 then maxBag = 0 end
+
+        for bag = 0, maxBag do
+            local okN, numSlots = pcall(getNumSlots, bag)
+            local nSlots = (okN and not hasSecret(numSlots)) and (tonumber(numSlots) or 0) or 0
+            for slot = 1, nSlots do
+                local id, name, link, count, locked, rawBound = nil, nil, nil, 1, false, nil
+                if cc and cc.GetContainerItemInfo then
+                    local okI, info = pcall(cc.GetContainerItemInfo, bag, slot)
+                    if okI and type(info) == "table" and not hasSecret(info) then
+                        if not hasSecret(info.hyperlink, info.itemID, info.stackCount, info.isLocked, info.isBound, info.itemName) then
+                            link = type(info.hyperlink) == "string" and info.hyperlink or nil
+                            id = tonumber(info.itemID) or extractItemIDFromLink(link)
+                            count = math.max(1, tonumber(info.stackCount) or 1)
+                            locked = (info.isLocked == true)
+                            if type(info.isBound) == "boolean" then rawBound = info.isBound end
+                            if type(info.itemName) == "string" and info.itemName ~= "" then name = info.itemName end
+                        end
+                    end
+                elseif type(getInfo) == "function" then
+                    local okI, _, itemCount, itemLocked, _, _, _, itemLink, _, itemID = pcall(getInfo, bag, slot)
+                    if okI and not hasSecret(itemCount, itemLocked, itemLink, itemID) then
+                        link = (type(itemLink) == "string" and itemLink ~= "") and itemLink
+                            or (type(getLinkLegacy) == "function" and getLinkLegacy(bag, slot)) or nil
+                        id = tonumber(itemID) or extractItemIDFromLink(link)
+                        count = math.max(1, tonumber(itemCount) or 1)
+                        locked = (itemLocked == true)
+                    end
+                end
+                if id and id > 0 and (not locked) and (not isBagSlotBound(bag, slot, rawBound)) then
+                    if (not name or name == "") and type(ns.ITEM_NAMES_BY_ID) == "table" then
+                        name = ns.ITEM_NAMES_BY_ID[id]
+                    end
+                    if not name or name == "" then
+                        name = extractItemNameFromLink(link)
+                    end
+                    if (not name or name == "") and type(_G.GetItemInfo) == "function" then
+                        local okG, gn = pcall(_G.GetItemInfo, id)
+                        if okG and not hasSecret(gn) and type(gn) == "string" and gn ~= "" then
+                            name = gn
+                        end
+                    end
+                    if MH.IsWritItem(id, name) then
+                        out[#out + 1] = {
+                            bag = bag,
+                            slot = slot,
+                            itemID = id,
+                            name = name or ("Writ #" .. tostring(id)),
+                            count = count,
+                            link = link,
+                        }
+                    end
+                end
+            end
+        end
+        return out
+    end
+
+    function MH.WritDump()
+        if _G.InCombatLockdown and _G.InCombatLockdown() then
+            setWritDumpFeedback("Cannot send writs in combat.", "orange")
+            return false, "combat", "Cannot send writs in combat."
+        end
+        local mf = _G.MailFrame
+        local mfVisible = (mf == nil) or (not mf.IsShown) or (mf:IsShown() == true)
+        if not state.mailOpen and not (mf and mfVisible) then
+            setWritDumpFeedback("Open a mailbox first.", "orange")
+            return false, "mail_closed", "Open a mailbox first."
+        end
+        if state.writDumpInFlight and (nowSec() - (state.writDumpInFlightAt or 0)) < 2.5 then
+            return false, "in_flight", "Writ Dump already sending."
+        end
+        state.writDumpInFlight = false
+
+        local recipient, isSelf = MH.GetWritDumpRecipient()
+        if recipient == "" then
+            setWritDumpFeedback("Set a Writ Dump character in Settings.", "orange")
+            openMailSettingsTab()
+            return false, "no_recipient", "Set a Writ Dump character in Console -> Mail."
+        end
+        if isSelf then
+            setWritDumpFeedback("Writ Dump cannot be current character.", "orange")
+            return false, "self_recipient", "Writ Dump target cannot be the current character."
+        end
+        if _G.CursorHasItem and _G.CursorHasItem() then
+            setWritDumpFeedback("Clear your cursor item first.", "orange")
+            return false, "cursor_busy", "Clear the item on your cursor first."
+        end
+
+        local sendShown = (_G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown()) == true
+        if not sendShown then
+            local tab2 = _G.MailFrameTab2
+            if tab2 and type(tab2.Click) == "function" then
+                pcall(tab2.Click, tab2)
+            elseif type(_G.MailFrameTab_OnClick) == "function" then
+                pcall(_G.MailFrameTab_OnClick, tab2, 2)
+            elseif _G.SendMailFrame and _G.SendMailFrame.Show then
+                _G.SendMailFrame:Show()
+            end
+        end
+
+        local occupied, existingCount, allWrits, maxSlots = inspectSendMailAttachments()
+        if existingCount > 0 and not allWrits then
+            setWritDumpFeedback("Clear non-writ attachments first.", "orange")
+            return false, "non_writ_attached", "Clear non-writ items from Send Mail first."
+        end
+        local box = _G.SendMailNameEditBox
+        local existingRecip = trimOuter((box and box.GetText and box:GetText()) or "")
+        if existingCount > 0 and existingRecip ~= "" and canonicalKey(existingRecip) ~= canonicalKey(recipient) then
+            setWritDumpFeedback("Clear current mail recipient first.", "orange")
+            return false, "different_recipient", "Clear current mail first (different recipient)."
+        end
+
+        local bagWrits = MH.ScanBagWrits()
+        local maxBatch = math.min(MH.WRIT_DUMP_MAX_ATTACH or 7, maxSlots)
+        if existingCount == 0 and #bagWrits == 0 then
+            setWritDumpFeedback("No mailable writs in bags.", "neutral")
+            return false, "no_writs", "No mailable writs found in bags."
+        end
+
+        state._internalWritDumpEdit = true
+        applyPresetRecipient(recipient, false)
+        state._internalWritDumpEdit = false
+
+        local cc = _G.C_Container
+        local pickupFn = (cc and cc.PickupContainerItem) or _G.PickupContainerItem
+        local clickSendSlot = _G.ClickSendMailItemButton
+        local attachedNow = 0
+        if existingCount < maxBatch and #bagWrits > 0 then
+            if type(pickupFn) ~= "function" or type(clickSendSlot) ~= "function" then
+                setWritDumpFeedback("Send Mail attach API unavailable.", "orange")
+                return false, "attach_api_missing", "Send Mail attach API unavailable."
+            end
+            local writIdx = 1
+            for slotIdx = 1, maxSlots do
+                if (existingCount + attachedNow) >= maxBatch or writIdx > #bagWrits then
+                    break
+                end
+                if not occupied[slotIdx] then
+                    local w = bagWrits[writIdx]
+                    writIdx = writIdx + 1
+                    pcall(pickupFn, w.bag, w.slot)
+                    pcall(clickSendSlot, slotIdx)
+                    if _G.CursorHasItem and _G.CursorHasItem() then
+                        if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
+                        setWritDumpFeedback("Could not attach writ.", "orange")
+                        return false, "attach_failed", "Could not attach writ to Send Mail."
+                    end
+                    attachedNow = attachedNow + 1
+                end
+            end
+        end
+
+        if type(_G.SendMailFrame_CanSend) == "function" then
+            pcall(_G.SendMailFrame_CanSend)
+        end
+
+        local _, verifiedTotal = inspectSendMailAttachments()
+        local sentCount = (verifiedTotal > 0) and verifiedTotal or (existingCount + attachedNow)
+        if sentCount <= 0 then
+            setWritDumpFeedback("No writs attached to send.", "orange")
+            return false, "attach_failed", "No writs could be attached to Send Mail."
+        end
+
+        local subjBox = _G.SendMailSubjectEditBox
+        local subjText = trimOuter((subjBox and subjBox.GetText and subjBox:GetText()) or "")
+        if subjText == "" then
+            subjText = "Writ Dump"
+            if subjBox and type(subjBox.SetText) == "function" then
+                subjBox:SetText(subjText)
+            end
+        end
+
+        if type(_G.GetMoney) == "function" and type(_G.GetSendMailPrice) == "function" then
+            local okM, money = pcall(_G.GetMoney)
+            local okP, price = pcall(_G.GetSendMailPrice)
+            if okM and okP and not hasSecret(money, price) and tonumber(money) and tonumber(price) then
+                if tonumber(money) < tonumber(price) then
+                    setWritDumpFeedback("Not enough copper for postage.", "orange")
+                    return false, "no_postage", "Not enough copper for mail postage."
+                end
+            end
+        end
+
+        clearUnsavedConfirm()
+        state.writDumpInFlight = true
+        state.writDumpInFlightAt = nowSec()
+        state.bypassConfirmRecipient = canonicalKey(recipient)
+        if ns.Analytics and ns.Analytics.Capture and type(ns.Analytics.Capture._SnapshotCompose) == "function" then
+            pcall(ns.Analytics.Capture._SnapshotCompose)
+        end
+        local sendBtn = _G.SendMailMailButton
+        local usedBtn = false
+        if sendBtn and type(sendBtn.Click) == "function" then
+            local canClick = (not sendBtn.IsEnabled) or (sendBtn:IsEnabled() == true)
+            if canClick then
+                usedBtn = true
+                pcall(sendBtn.Click, sendBtn, "LeftButton")
+            end
+        end
+        if not usedBtn and type(_G.SendMail) == "function" then
+            local bodyBox = _G.SendMailBodyEditBox
+            local bodyText = (bodyBox and bodyBox.GetText and bodyBox:GetText()) or ""
+            if hasSecret(bodyText) or type(bodyText) ~= "string" then bodyText = "" end
+            pcall(_G.SendMail, recipient, subjText, bodyText)
+        end
+        state.bypassConfirmRecipient = nil
+
+        local remaining = math.max(0, #bagWrits - attachedNow)
+        local doneMsg = (remaining > 0)
+            and string.format("Sent %d to %s (%d left)", sentCount, recipient, remaining)
+            or string.format("Sent %d writ%s to %s", sentCount, sentCount == 1 and "" or "s", recipient)
+        setWritDumpFeedback(doneMsg, "green")
+        return true, {
+            recipient = recipient,
+            sent = sentCount,
+            attached = attachedNow,
+            remaining = remaining,
+        }
     end
 end
 
@@ -3446,6 +3795,36 @@ local function createPresetsPanel(mf)
     safeHide(safetyCaption)
     panel.safetyCaption = safetyCaption
 
+    local writDumpBtn = makeBarButton(panel, "Writ Dump", MH.DOCK_PANEL_WIDTH - 16, 24, "primary", function()
+        MH.WritDump()
+    end, { fontSize = 10.5, radius = 6, weight = "semibold" })
+    writDumpBtn:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 8, 26)
+    writDumpBtn:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 26)
+    attachMailTooltip(writDumpBtn, "Writ Dump", function()
+        local recipient, isSelf = MH.GetWritDumpRecipient()
+        local bagWrits = MH.ScanBagWrits()
+        if recipient == "" then
+            return {
+                "No Writ Dump character configured yet.",
+                "Click to open Console -> Mail and choose your Writ Dump alt.",
+            }
+        end
+        local lines = {
+            "Recipient: " .. recipient .. (isSelf and " (current character)" or ""),
+            string.format("Mailable writs in bags: %d (sends up to %d per mail)", #bagWrits, MH.WRIT_DUMP_MAX_ATTACH or 7),
+        }
+        if #bagWrits > (MH.WRIT_DUMP_MAX_ATTACH or 7) then
+            lines[#lines + 1] = "Click again after sending to mail the next batch."
+        elseif #bagWrits == 0 then
+            lines[#lines + 1] = "No non-bound Craftsman's or Sealed Writs in bags."
+        else
+            lines[#lines + 1] = "Click to fill recipient, attach writs, and send immediately."
+        end
+        return lines
+    end)
+    safeHide(writDumpBtn)
+    panel.writDumpBtn = writDumpBtn
+
     if panel.EnableMouseWheel then panel:EnableMouseWheel(true) end
     if panel.SetScript then
         panel:SetScript("OnMouseWheel", function(_, delta)
@@ -3618,6 +3997,22 @@ local function createItemPickerPanel(mf)
         "Re-scan inbox attachments (and request CheckInbox when cooldown allows).",
     })
     panel.refreshBtn = refreshBtn
+
+    local inboxWritDumpBtn = makeBarButton(panel, "Writs", 58, 20, "primary", function()
+        MH.WritDump()
+    end, { fontSize = 9.5, radius = 6, weight = "semibold" })
+    inboxWritDumpBtn:SetPoint("RIGHT", refreshBtn, "LEFT", -4, 0)
+    attachMailTooltip(inboxWritDumpBtn, "Writ Dump", function()
+        local recipient = MH.GetWritDumpRecipient()
+        local bagWrits = MH.ScanBagWrits()
+        return {
+            string.format("Dump %d bag writ%s to %s (max %d per mail).",
+                #bagWrits, #bagWrits == 1 and "" or "s", recipient ~= "" and recipient or "Writ Dump alt", MH.WRIT_DUMP_MAX_ATTACH or 7),
+            "Switches to Send Mail, attaches writs cleanly, and sends immediately.",
+        }
+    end)
+    safeHide(inboxWritDumpBtn)
+    panel.writDumpBtn = inboxWritDumpBtn
     titleFs:SetPoint("RIGHT", refreshBtn, "LEFT", -6, 0)
 
     -- Unified tabbed Inbox switcher (keeps combined Inbox helper <= 340px tall inside MailFrame)
@@ -4017,6 +4412,24 @@ function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig)
     local collapsedForRecipients = (state.inboxTab == "recipients" and presetCount > 0)
 
     -- Keep unified Inbox tab bar synchronized
+    if picker.writDumpBtn then
+        local dumpTarget, isDumpSelf = MH.GetWritDumpRecipient()
+        local bagWrits = (dumpTarget ~= "" and not isDumpSelf) and MH.ScanBagWrits() or {}
+        if dumpTarget ~= "" and not isDumpSelf and #bagWrits > 0 then
+            if picker.writDumpBtn.SetText then
+                picker.writDumpBtn:SetText(string.format("Writs %d", #bagWrits))
+            end
+            safeShow(picker.writDumpBtn)
+            if picker.titleFs and picker.titleFs.SetPoint and picker.writDumpBtn then
+                picker.titleFs:SetPoint("RIGHT", picker.writDumpBtn, "LEFT", -4, 0)
+            end
+        else
+            safeHide(picker.writDumpBtn)
+            if picker.titleFs and picker.titleFs.SetPoint and picker.refreshBtn then
+                picker.titleFs:SetPoint("RIGHT", picker.refreshBtn, "LEFT", -6, 0)
+            end
+        end
+    end
     if picker.tabItemsBtn then
         local itemTotal = (catCounts and catCounts.all) or 0
         local lbl = (itemTotal > 0) and string.format("Items (%d)", itemTotal) or "Items"
@@ -4279,7 +4692,11 @@ function MH.RefreshPresetsUI(opts)
             -- Status pill (strictly clamped to 260px inside 280px panel)
             local isSaved, savedEntry = MH.IsSavedMailRecipient(curTrim)
             local statusText, statusVariant, statusHex
-            if curTrim == "" then
+            if dockMode == "send" and type(state.writDumpStatus) == "string" and state.writDumpStatus ~= "" then
+                statusText = state.writDumpStatus
+                statusVariant = state.writDumpStatusKind or "green"
+                statusHex = (statusVariant == "orange" and "hexWarning") or (statusVariant == "neutral" and "hexMuted") or "hexPositive"
+            elseif curTrim == "" then
                 statusText = "Pick a saved recipient"
                 statusVariant = "neutral"
                 statusHex = "hexMuted"
@@ -4441,9 +4858,33 @@ function MH.RefreshPresetsUI(opts)
             end
 
             local showSafety = (dockMode == "send") and not inboxCollapsed
+            local showWritDump = showSafety
             local hasPager = (not inboxCollapsed) and (totalPages > 1)
             local hiddenOverflow = math.max(0, total - visibleCount)
-            local pagerY = showSafety and 26 or 8
+            local pagerY = showWritDump and 54 or (showSafety and 26 or 8)
+            if panel.writDumpBtn then
+                if showWritDump then
+                    local dumpRecip, isDumpSelf = MH.GetWritDumpRecipient()
+                    local bagWrits = MH.ScanBagWrits()
+                    local dumpLabel
+                    if state.writDumpInFlight then
+                        dumpLabel = "Sending..."
+                    elseif dumpRecip == "" then
+                        dumpLabel = "Set Writ Dump Alt"
+                    elseif #bagWrits > 0 then
+                        dumpLabel = string.format("Writ Dump (%d)", #bagWrits)
+                    else
+                        dumpLabel = "Writ Dump (0)"
+                    end
+                    if panel.writDumpBtn.SetText then panel.writDumpBtn:SetText(dumpLabel) end
+                    if panel.writDumpBtn.SetEnabled then
+                        panel.writDumpBtn:SetEnabled((not state.writDumpInFlight) and (dumpRecip == "" or (not isDumpSelf and #bagWrits > 0)))
+                    end
+                    safeShow(panel.writDumpBtn)
+                else
+                    safeHide(panel.writDumpBtn)
+                end
+            end
             if panel.prevBtn then
                 if hasPager then
                     if panel.prevBtn.ClearAllPoints then panel.prevBtn:ClearAllPoints() end
@@ -4498,7 +4939,7 @@ function MH.RefreshPresetsUI(opts)
             elseif inboxExpanded then
                 panel:SetHeight(52 + visibleCount * rowPitch + (hasPager and 26 or 8))
             else
-                local footerH = (hasPager and 26 or 0) + (showSafety and 24 or 8)
+                local footerH = (hasPager and 26 or 0) + (showSafety and 54 or 8)
                 panel:SetHeight(52 + visibleCount * rowPitch + footerH)
             end
         end
@@ -4630,6 +5071,9 @@ function MH.OnEvent(self, event, arg1, arg2)
         state.lastInboxHeaderSig = nil
         state.settleSerial = (state.settleSerial or 0) + 1
         state.openSerial = (state.openSerial or 0) + 1
+        state.writDumpInFlight = false
+        state.writDumpStatus = nil
+        state.writDumpStatusKind = nil
         clearUnsavedConfirm()
         if state.active then
             MH.Stop("mail_closed")
@@ -4639,6 +5083,15 @@ function MH.OnEvent(self, event, arg1, arg2)
         setRegenWatch(false)
     elseif event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_FAILED" or event == "MAIL_SEND_SUCCESS" then
         clearUnsavedConfirm()
+        if event == "MAIL_SEND_SUCCESS" then
+            state.writDumpInFlight = false
+        elseif event == "MAIL_FAILED" then
+            if state.writDumpInFlight then
+                state.writDumpStatus = "Writ Dump send failed."
+                state.writDumpStatusKind = "orange"
+            end
+            state.writDumpInFlight = false
+        end
         if not state.mailOpen and _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then
             return
         end
@@ -4751,7 +5204,11 @@ function MH.OnEvent(self, event, arg1, arg2)
                 end
             end
         elseif state.mailOpen and not state.active then
-            if not isItemPickerShown() then
+            if _G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown() then
+                if MH.RefreshPresetsUI then
+                    MH.RefreshPresetsUI({ skipItemPicker = true })
+                end
+            elseif not isItemPickerShown() then
                 if canRecoverItemPicker() then
                     MH.RefreshPresetsUI()
                     return

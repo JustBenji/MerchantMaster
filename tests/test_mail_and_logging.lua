@@ -3794,4 +3794,296 @@ do
     _G.ATTACHMENTS_MAX_RECEIVE = savedAttach
 end
 
+-- =========================================================================
+-- 19. Writ Dump Preset Role, Bag Scanner, Max-7 Auto-Attach & Safety Guards
+-- =========================================================================
+do
+    local savedMF = _G.MailFrame
+    local savedIF = _G.InboxFrame
+    local savedSF = _G.SendMailFrame
+    local savedTab2 = _G.MailFrameTab2
+    local savedNameBox = _G.SendMailNameEditBox
+    local savedSubjBox = _G.SendMailSubjectEditBox
+    local savedBodyBox = _G.SendMailBodyEditBox
+    local savedSendBtn = _G.SendMailMailButton
+    local savedCanSend = _G.SendMailFrame_CanSend
+    local savedGetSendItem = _G.GetSendMailItem
+    local savedGetSendLink = _G.GetSendMailItemLink
+    local savedGetSendPrice = _G.GetSendMailPrice
+    local savedSendMail = _G.SendMail
+    local savedClickSend = _G.ClickSendMailItemButton
+    local savedUseItem = _G.UseContainerItem
+    local savedCursorHas = _G.CursorHasItem
+    local savedClearCursor = _G.ClearCursor
+    local savedGetMoney = _G.GetMoney
+    local savedInCombat = _G.InCombatLockdown
+    local savedCont = _G.C_Container
+    local savedCItem = _G.C_Item
+    local savedNumBags = _G.NUM_BAG_SLOTS
+    local savedMaxSend = _G.ATTACHMENTS_MAX_SEND
+    local savedGetPlayer = host.GetPlayerFullName
+    local savedGetRealm = _G.GetRealmName
+    local savedWritMap = host.WRIT_BY_ITEM_ID
+    local savedMailPresets = _G.MerchantMasterDB.mailPresets
+    local savedPresetsPanel = MH.presetsPanel
+    local savedItemPicker = MH.itemPickerPanel
+    local savedPopups = _G.StaticPopupDialogs
+    local savedPopupShow = _G.StaticPopup_Show
+    local savedPopupHide = _G.StaticPopup_Hide
+
+    _G.StaticPopupDialogs = _G.StaticPopupDialogs or {}
+    local shownPopups = {}
+    _G.StaticPopup_Show = function(which, a1)
+        shownPopups[#shownPopups + 1] = { which = which, arg1 = a1 }
+    end
+    _G.StaticPopup_Hide = function() end
+    _G.MerchantMasterDB.mailPresets = nil
+    _G.GetRealmName = function() return "Forever" end
+    host.GetPlayerFullName = function() return "TestSender" end
+    host.WRIT_BY_ITEM_ID = {
+        [264011] = { itemID = 264011, name = "Craftsman's Writ: Elixir of Ogre's Strength" },
+        [264027] = { itemID = 264027, name = "Craftsman's Writ: Big Bronze Knife" },
+    }
+
+    -- Role definition + IsWritItem checks
+    eq(MH.WRIT_DUMP_MAX_ATTACH, 7, "19.1 WRIT_DUMP_MAX_ATTACH defaults to 7")
+    check(MH.IsWritItem(264011, nil) == true, "19.2a IsWritItem matches catalog WRIT_BY_ITEM_ID")
+    check(MH.IsWritItem(999001, "Craftsman's Writ: Runecloth Bag") == true, "19.2b IsWritItem matches 'Craftsman's Writ: ...' name fallback")
+    check(MH.IsWritItem(248766, "Sealed Journeyman Writ") == true, "19.2c IsWritItem matches 'Sealed ... Writ' name fallback")
+    check(MH.IsWritItem(13468, "Black Lotus") == false, "19.2d IsWritItem rejects non-writ items")
+
+    local mailFrame = makeFrame("Frame", "MailFrame", nil)
+    local inboxFrame = makeFrame("Frame", "InboxFrame", mailFrame)
+    local sendFrame = makeFrame("Frame", "SendMailFrame", mailFrame)
+    inboxFrame:Show()
+    sendFrame:Hide()
+    local tab2 = makeFrame("Button", "MailFrameTab2", mailFrame)
+    tab2:SetScript("OnClick", function()
+        inboxFrame:Hide()
+        sendFrame:Show()
+        if MH.RefreshPresetsUI then MH.RefreshPresetsUI({ skipItemPicker = true }) end
+    end)
+
+    local nameBox = makeFrame("EditBox", "SendMailNameEditBox", sendFrame)
+    local subjBox = makeFrame("EditBox", "SendMailSubjectEditBox", sendFrame)
+    local bodyBox = makeFrame("EditBox", "SendMailBodyEditBox", sendFrame)
+    local sendBtn = makeFrame("Button", "SendMailMailButton", sendFrame)
+    local sentMails = {}
+    sendBtn:SetScript("OnClick", function()
+        if _G.SendMail then
+            _G.SendMail(nameBox:GetText(), subjBox:GetText(), bodyBox:GetText())
+        end
+    end)
+
+    local bags = {
+        [0] = {
+            [1] = { itemID = 264011, hyperlink = "|Hitem:264011::::::::|h[Craftsman's Writ: Elixir of Ogre's Strength]|h", stackCount = 1, isBound = false, isLocked = false },
+            [2] = { itemID = 264011, hyperlink = "|Hitem:264011::::::::|h[Craftsman's Writ: Elixir of Ogre's Strength]|h", stackCount = 1, isBound = true,  isLocked = false }, -- soulbound -> skipped
+            [3] = { itemID = 13468,  hyperlink = "|Hitem:13468::::::::|h[Black Lotus]|h", stackCount = 5, isBound = false, isLocked = false },
+            [4] = { itemID = 264027, hyperlink = "|Hitem:264027::::::::|h[Craftsman's Writ: Big Bronze Knife]|h", stackCount = 1, isBound = false, isLocked = true }, -- locked -> skipped
+            [5] = { itemID = 264027, hyperlink = "|Hitem:264027::::::::|h[Craftsman's Writ: Big Bronze Knife]|h", stackCount = 1, isBound = false, isLocked = false },
+            [6] = { itemID = 248766, hyperlink = "|Hitem:248766::::::::|h[Sealed Journeyman Writ]|h", itemName = "Sealed Journeyman Writ", stackCount = 1, isBound = false, isLocked = false },
+            [7] = { itemID = 264011, hyperlink = "|Hitem:264011::::::::|h[Craftsman's Writ: Elixir of Ogre's Strength]|h", stackCount = 1, isBound = false, isLocked = false },
+            [8] = { itemID = 264011, hyperlink = "|Hitem:264011::::::::|h[Craftsman's Writ: Elixir of Ogre's Strength]|h", stackCount = 1, isBound = false, isLocked = false },
+        },
+        [1] = {
+            [1] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false },
+            [2] = { itemID = 264027, stackCount = 1, isBound = false, isLocked = false },
+            [3] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false },
+            [4] = { itemID = 264027, stackCount = 1, isBound = false, isLocked = false },
+            [5] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false },
+        },
+    }
+
+    local sendSlots = {}
+    local cursorItem = nil
+    local useContainerCalls = 0
+    local canSendCalls = 0
+    local playerCopper = 50000
+    local inCombatFlag = false
+
+    _G.NUM_BAG_SLOTS = 1
+    _G.ATTACHMENTS_MAX_SEND = 12
+    _G.InCombatLockdown = function() return inCombatFlag end
+    _G.GetMoney = function() return playerCopper end
+    _G.GetSendMailPrice = function()
+        local cnt = 0
+        for s = 1, 12 do if sendSlots[s] then cnt = cnt + 1 end end
+        return math.max(30, cnt * 30)
+    end
+    _G.SendMailFrame_CanSend = function() canSendCalls = canSendCalls + 1 end
+    _G.GetSendMailItem = function(slot)
+        local it = sendSlots[slot]
+        if not it then return nil end
+        return it.itemName or "Craftsman's Writ", it.itemID, 134939, it.stackCount or 1
+    end
+    _G.GetSendMailItemLink = function(slot)
+        local it = sendSlots[slot]
+        return it and it.hyperlink or nil
+    end
+    _G.UseContainerItem = function() useContainerCalls = useContainerCalls + 1 end
+    _G.CursorHasItem = function() return cursorItem ~= nil end
+    _G.ClearCursor = function() cursorItem = nil end
+    _G.ClickSendMailItemButton = function(slot)
+        if cursorItem and not sendSlots[slot] then
+            local srcBag = bags[cursorItem.bag]
+            sendSlots[slot] = cursorItem.info
+            srcBag[cursorItem.slot] = nil
+            cursorItem = nil
+        end
+    end
+    _G.C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 8 or (b == 1 and 5 or 0) end,
+        GetContainerItemInfo = function(b, s) return bags[b] and bags[b][s] or nil end,
+        PickupContainerItem = function(b, s)
+            local info = bags[b] and bags[b][s]
+            if info then cursorItem = { bag = b, slot = s, info = info } end
+        end,
+    }
+    _G.SendMail = function(recip, subj, body)
+        local attached = {}
+        for s = 1, 12 do
+            if sendSlots[s] then attached[#attached + 1] = { slot = s, id = sendSlots[s].itemID } end
+        end
+        sentMails[#sentMails + 1] = { recipient = recip, subject = subj, body = body, attached = attached }
+        sendSlots = {}
+        subjBox:SetText("")
+    end
+
+    _G.MailFrame = mailFrame
+    _G.InboxFrame = inboxFrame
+    _G.SendMailFrame = sendFrame
+    _G.MailFrameTab2 = tab2
+    _G.SendMailNameEditBox = nameBox
+    _G.SendMailSubjectEditBox = subjBox
+    _G.SendMailBodyEditBox = bodyBox
+    _G.SendMailMailButton = sendBtn
+    MH.presetsPanel = nil
+    MH.itemPickerPanel = nil
+
+    -- ScanBagWrits finds exact 10 mailable writs (skipping locked, soulbound, and Black Lotus)
+    local scanned = MH.ScanBagWrits()
+    eq(#scanned, 10, "19.3 ScanBagWrits collects 10 mailable writs and skips soulbound/locked/non-writ items")
+
+    -- Preset configuration + zero popup on Writ Dump recipient
+    eq(MH.SetPresetCharacter("writDump", "WritBanker-Forever"), "WritBanker", "19.4a writDump normalizes realm suffix")
+    eq(MH.IsSavedMailRecipient("WritBanker"), true, "19.4b Writ Dump character is recognized as a saved recipient")
+
+    -- Open MailFrame (Inbox view initially): RefreshItemPickerUI shows compact 'Writs 10' button cleanly
+    MH.OnEvent(nil, "MAIL_SHOW")
+    check(MH.itemPickerPanel and MH.itemPickerPanel.writDumpBtn and MH.itemPickerPanel.writDumpBtn:IsShown(),
+        "19.5 Inbox picker shows compact Writ Dump button when writs exist")
+    eq(MH.itemPickerPanel.writDumpBtn:GetText(), "Writs 10", "19.5b Inbox Writ Dump button shows 'Writs 10'")
+
+    -- Clicking Inbox 'Writs 10' button switches to SendMail, attaches strictly 7 writs, fills recipient+subject, and sends batch 1
+    MH.itemPickerPanel.writDumpBtn:Click()
+    eq(#sentMails, 1, "19.6a Clicking Inbox Writ Dump sends batch 1 immediately")
+    eq(sentMails[1].recipient, "WritBanker", "19.6b Batch 1 sent to WritBanker")
+    eq(sentMails[1].subject, "Writ Dump", "19.6c Blank subject auto-filled to 'Writ Dump'")
+    eq(#sentMails[1].attached, 7, "19.6d Batch 1 attaches strictly 7 writs max per mail")
+    eq(useContainerCalls, 0, "19.6e Writ Dump NEVER calls UseContainerItem (zero accidental quest triggers)")
+    eq(#shownPopups, 0, "19.6f Writ Dump sends to configured recipient with zero unsaved popup")
+    eq(#MH.ScanBagWrits(), 3, "19.6g 3 writs remain in bags after batch 1")
+    check(sendFrame:IsShown() and MH.presetsPanel.writDumpBtn:IsShown(), "19.6h SendMail displays presetsPanel.writDumpBtn")
+    eq(MH.presetsPanel.writDumpBtn:GetText(), "Sending...", "19.6i Button shows Sending... while in flight")
+
+    -- Server confirms batch 1 send -> unlocks & updates count to Writ Dump (3), then click sends remaining 3!
+    MH.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (3)", "19.7a MAIL_SEND_SUCCESS refreshes button to Writ Dump (3)")
+    MH.presetsPanel.writDumpBtn:Click()
+    eq(#sentMails, 2, "19.7b Clicking Send Mail Writ Dump button sends batch 2")
+    eq(#sentMails[2].attached, 3, "19.7c Batch 2 attaches remaining 3 writs")
+    eq(#MH.ScanBagWrits(), 0, "19.7d All 10 mailable writs dumped (0 remaining)")
+    MH.OnEvent(nil, "MAIL_SEND_SUCCESS")
+    eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (0)", "19.7e Button updates to Writ Dump (0)")
+
+    -- Clicking WritDump with 0 writs left cleanly returns no_writs and sends 0 extra mails
+    local okEmpty, errEmpty = MH.WritDump()
+    eq(okEmpty, false, "19.8a WritDump returns false when no mailable writs remain")
+    eq(errEmpty, "no_writs", "19.8b WritDump reason is no_writs")
+    eq(#sentMails, 2, "19.8c Zero extra mails sent when no writs remain")
+
+    -- Guard: Non-writ attachment already in Send Mail blocks dump safely
+    bags[1][1] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false }
+    sendSlots[1] = { itemID = 13468, itemName = "Black Lotus", stackCount = 1 }
+    local okNonW, errNonW = MH.WritDump()
+    eq(okNonW, false, "19.9a Non-writ attachment blocks WritDump")
+    eq(errNonW, "non_writ_attached", "19.9b Reason is non_writ_attached")
+    sendSlots = {}
+
+    -- Guard: Insufficient postage blocks send cleanly
+    playerCopper = 10
+    local okPost, errPost = MH.WritDump()
+    eq(okPost, false, "19.10a Low copper blocks WritDump before sending")
+    eq(errPost, "no_postage", "19.10b Reason is no_postage")
+    sendSlots = {}
+    playerCopper = 50000
+
+    -- Guard: InCombatLockdown blocks WritDump
+    inCombatFlag = true
+    local okCbt, errCbt = MH.WritDump()
+    eq(okCbt, false, "19.11a Combat blocks WritDump")
+    eq(errCbt, "combat", "19.11b Reason is combat")
+    inCombatFlag = false
+
+    -- Guard: Self recipient blocked
+    MH.SetPresetCharacter("writDump", "TestSender")
+    local okSelf, errSelf = MH.WritDump()
+    eq(okSelf, false, "19.12a Self recipient blocks WritDump")
+    eq(errSelf, "self_recipient", "19.12b Reason is self_recipient")
+
+    -- Guard: Unconfigured writDump returns no_recipient
+    MH.SetPresetCharacter("writDump", "")
+    local okNoR, errNoR = MH.WritDump()
+    eq(okNoR, false, "19.13a Missing writDump target returns false")
+    eq(errNoR, "no_recipient", "19.13b Reason is no_recipient")
+
+    -- Guard: Cursor still holds item after ClickSendMailItemButton -> clears cursor and aborts safely
+    bags[1][1] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false }
+    MH.SetPresetCharacter("writDump", "WritBanker")
+    local origClickSend = _G.ClickSendMailItemButton
+    _G.ClickSendMailItemButton = function() end -- drop fails, cursorItem stays non-nil
+    local okFailAtt, errFailAtt = MH.WritDump()
+    eq(okFailAtt, false, "19.14a Failed attach aborts WritDump safely")
+    eq(errFailAtt, "attach_failed", "19.14b Reason is attach_failed")
+    eq(cursorItem, nil, "19.14c Cursor cleared on attach failure")
+    _G.ClickSendMailItemButton = origClickSend
+
+    MH.OnEvent(nil, "MAIL_CLOSED")
+
+    -- Restore globals cleanly
+    _G.MailFrame = savedMF
+    _G.InboxFrame = savedIF
+    _G.SendMailFrame = savedSF
+    _G.MailFrameTab2 = savedTab2
+    _G.SendMailNameEditBox = savedNameBox
+    _G.SendMailSubjectEditBox = savedSubjBox
+    _G.SendMailBodyEditBox = savedBodyBox
+    _G.SendMailMailButton = savedSendBtn
+    _G.SendMailFrame_CanSend = savedCanSend
+    _G.GetSendMailItem = savedGetSendItem
+    _G.GetSendMailItemLink = savedGetSendLink
+    _G.GetSendMailPrice = savedGetSendPrice
+    _G.SendMail = savedSendMail
+    _G.ClickSendMailItemButton = savedClickSend
+    _G.UseContainerItem = savedUseItem
+    _G.CursorHasItem = savedCursorHas
+    _G.ClearCursor = savedClearCursor
+    _G.GetMoney = savedGetMoney
+    _G.InCombatLockdown = savedInCombat
+    _G.C_Container = savedCont
+    _G.C_Item = savedCItem
+    _G.NUM_BAG_SLOTS = savedNumBags
+    _G.ATTACHMENTS_MAX_SEND = savedMaxSend
+    host.GetPlayerFullName = savedGetPlayer
+    _G.GetRealmName = savedGetRealm
+    host.WRIT_BY_ITEM_ID = savedWritMap
+    _G.MerchantMasterDB.mailPresets = savedMailPresets
+    MH.presetsPanel = savedPresetsPanel
+    MH.itemPickerPanel = savedItemPicker
+    _G.StaticPopupDialogs = savedPopups
+    _G.StaticPopup_Show = savedPopupShow
+    _G.StaticPopup_Hide = savedPopupHide
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

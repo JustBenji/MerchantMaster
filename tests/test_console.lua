@@ -896,7 +896,7 @@ do
 		assertCheck(pBtn ~= nil and (pBtn:GetWidth() or 0) >= 62,
 			"Profession Pick button " .. pk .. " has width >= 62px (got " .. tostring(pBtn and pBtn:GetWidth()) .. ")")
 	end
-	for _, ck in ipairs({ "bank", "investmentStorage", "auction", "mainCrafter" }) do
+    for _, ck in ipairs({ "bank", "investmentStorage", "auction", "mainCrafter", "writDump" }) do
 		local box = mv.inputs[ck]
 		assertCheck(box ~= nil and (box:GetWidth() or 0) >= 148,
 			"Core input " .. ck .. " exists with width >= 148px (got " .. tostring(box and box:GetWidth()) .. ")")
@@ -904,6 +904,13 @@ do
 		assertCheck(pBtn ~= nil and (pBtn:GetWidth() or 0) >= 64,
 			"Core Pick button " .. ck .. " has width >= 64px (got " .. tostring(pBtn and pBtn:GetWidth()) .. ")")
 	end
+	mv.inputs.writDump:SetText("WritBanker")
+	mv.inputs.writDump:GetScript("OnEnterPressed")(mv.inputs.writDump)
+	assertCheck(ns.MailHelper and ns.MailHelper.IsSavedMailRecipient("WritBanker") == true
+		and select(1, ns.MailHelper.GetWritDumpRecipient()) == "WritBanker",
+		"Writ Dump mail preset input saves recipient cleanly into MerchantMasterDB.mailPresets")
+	mv.inputs.writDump:SetText("")
+	mv.inputs.writDump:GetScript("OnEnterPressed")(mv.inputs.writDump)
 	mv.inputs.investmentStorage:SetText("VaultHold")
 	mv.inputs.investmentStorage:GetScript("OnEnterPressed")(mv.inputs.investmentStorage)
 	assertCheck(ns.MailHelper and ns.MailHelper.IsSavedMailRecipient("VaultHold") == true,
