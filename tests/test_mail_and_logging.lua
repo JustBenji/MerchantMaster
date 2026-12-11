@@ -3845,8 +3845,9 @@ do
         [264027] = { itemID = 264027, name = "Craftsman's Writ: Big Bronze Knife" },
     }
 
-    -- Role definition + IsWritItem checks
+    -- Role definition + IsWritItem + Auto Send default checks
     eq(MH.WRIT_DUMP_MAX_ATTACH, 7, "19.1 WRIT_DUMP_MAX_ATTACH defaults to 7")
+    eq(MH.IsWritDumpAutoSend(), true, "19.1b Auto Send defaults to true")
     check(MH.IsWritItem(264011, nil) == true, "19.2a IsWritItem matches catalog WRIT_BY_ITEM_ID")
     check(MH.IsWritItem(999001, "Craftsman's Writ: Runecloth Bag") == true, "19.2b IsWritItem matches 'Craftsman's Writ: ...' name fallback")
     check(MH.IsWritItem(248766, "Sealed Journeyman Writ") == true, "19.2c IsWritItem matches 'Sealed ... Writ' name fallback")
@@ -3865,6 +3866,13 @@ do
     end)
 
     local nameBox = makeFrame("EditBox", "SendMailNameEditBox", sendFrame)
+    local origNameSetText = nameBox.SetText
+    nameBox.SetText = function(self, t)
+        origNameSetText(self, t)
+        if self._scripts.OnTextChanged then
+            self._scripts.OnTextChanged(self, false)
+        end
+    end
     local subjBox = makeFrame("EditBox", "SendMailSubjectEditBox", sendFrame)
     local bodyBox = makeFrame("EditBox", "SendMailBodyEditBox", sendFrame)
     local sendBtn = makeFrame("Button", "SendMailMailButton", sendFrame)
@@ -3966,26 +3974,57 @@ do
     eq(#scanned, 10, "19.3 ScanBagWrits collects 10 mailable writs and skips soulbound/locked/non-writ items")
 
     -- Preset configuration + zero popup on Writ Dump recipient
+    MH.SetPresetCharacter("bank", "Goldbank")
     eq(MH.SetPresetCharacter("writDump", "WritBanker-Forever"), "WritBanker", "19.4a writDump normalizes realm suffix")
     eq(MH.IsSavedMailRecipient("WritBanker"), true, "19.4b Writ Dump character is recognized as a saved recipient")
 
-    -- Open MailFrame (Inbox view initially): RefreshItemPickerUI shows compact 'Writs 10' button cleanly
+    -- Open MailFrame (Inbox view initially): Writ Dump controls stay hidden until Writ Dump recipient is selected in Send Mail
     MH.OnEvent(nil, "MAIL_SHOW")
-    check(MH.itemPickerPanel and MH.itemPickerPanel.writDumpBtn and MH.itemPickerPanel.writDumpBtn:IsShown(),
-        "19.5 Inbox picker shows compact Writ Dump button when writs exist")
-    eq(MH.itemPickerPanel.writDumpBtn:GetText(), "Writs 10", "19.5b Inbox Writ Dump button shows 'Writs 10'")
+    check(not (MH.itemPickerPanel and MH.itemPickerPanel.writDumpBtn and MH.itemPickerPanel.writDumpBtn:IsShown()),
+        "19.5a Inbox picker hides Writ Dump button (only shown when Writ Dump recipient is selected)")
+    check(not (MH.presetsPanel and MH.presetsPanel.writDumpBtn and MH.presetsPanel.writDumpBtn:IsShown()),
+        "19.5b Presets panel hides writDumpBtn on Inbox")
+    check(not (MH.presetsPanel and MH.presetsPanel.writDumpAutoSendCheck and MH.presetsPanel.writDumpAutoSendCheck:IsShown()),
+        "19.5c Presets panel hides Auto Send toggle on Inbox")
 
-    -- Clicking Inbox 'Writs 10' button switches to SendMail, attaches strictly 7 writs, fills recipient+subject, and sends batch 1
-    MH.itemPickerPanel.writDumpBtn:Click()
-    eq(#sentMails, 1, "19.6a Clicking Inbox Writ Dump sends batch 1 immediately")
-    eq(sentMails[1].recipient, "WritBanker", "19.6b Batch 1 sent to WritBanker")
-    eq(sentMails[1].subject, "Writ Dump", "19.6c Blank subject auto-filled to 'Writ Dump'")
-    eq(#sentMails[1].attached, 7, "19.6d Batch 1 attaches strictly 7 writs max per mail")
+    -- Switch to Send Mail with blank recipient and then non-WritDump recipient ("Goldbank"): Writ Dump & Auto Send stay hidden!
+    tab2:Click()
+    check(sendFrame:IsShown() and not MH.presetsPanel.writDumpBtn:IsShown() and not MH.presetsPanel.writDumpAutoSendCheck:IsShown(),
+        "19.5d Blank recipient on Send Mail hides both Writ Dump button and Auto Send toggle")
+    nameBox:SetText("Goldbank")
+    check((not MH.presetsPanel.writDumpBtn:IsShown()) and (not MH.presetsPanel.writDumpAutoSendCheck:IsShown()),
+        "19.5e Non-WritDump recipient (Goldbank) keeps both Writ Dump button and Auto Send toggle hidden")
+
+    -- Selecting the Writ Dump recipient reveals BOTH Writ Dump button and Auto Send toggle
+    nameBox:SetText("WritBanker-Forever")
+    check(MH.presetsPanel.writDumpBtn:IsShown() and MH.presetsPanel.writDumpAutoSendCheck:IsShown(),
+        "19.5f Selecting Writ Dump recipient shows both Writ Dump button and Auto Send toggle")
+    eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (10)", "19.5g Writ Dump button displays bag count 'Writ Dump (10)'")
+    eq(MH.presetsPanel.writDumpAutoSendCheck:GetChecked(), true, "19.5h Auto Send checkbox starts checked (true)")
+
+    -- Turn Auto Send OFF -> clicking Writ Dump attaches 7 writs + sets subject WITHOUT sending!
+    MH.presetsPanel.writDumpAutoSendCheck:Click()
+    eq(MH.IsWritDumpAutoSend(), false, "19.6a Unchecking Auto Send toggle persists writDumpAutoSend=false")
+    MH.presetsPanel.writDumpBtn:Click()
+    eq(#sentMails, 0, "19.6b Auto Send OFF does NOT send the mail automatically")
+    eq(nameBox:GetText(), "WritBanker", "19.6c Recipient filled cleanly to WritBanker")
+    eq(subjBox:GetText(), "Writ Dump", "19.6d Blank subject auto-filled to 'Writ Dump'")
     eq(useContainerCalls, 0, "19.6e Writ Dump NEVER calls UseContainerItem (zero accidental quest triggers)")
-    eq(#shownPopups, 0, "19.6f Writ Dump sends to configured recipient with zero unsaved popup")
-    eq(#MH.ScanBagWrits(), 3, "19.6g 3 writs remain in bags after batch 1")
-    check(sendFrame:IsShown() and MH.presetsPanel.writDumpBtn:IsShown(), "19.6h SendMail displays presetsPanel.writDumpBtn")
-    eq(MH.presetsPanel.writDumpBtn:GetText(), "Sending...", "19.6i Button shows Sending... while in flight")
+    eq(#shownPopups, 0, "19.6f Zero unsaved recipient popup shown")
+    local stagedCnt = 0
+    for s = 1, 12 do if sendSlots[s] then stagedCnt = stagedCnt + 1 end end
+    eq(stagedCnt, 7, "19.6g Auto Send OFF staged strictly 7 writs into Send Mail")
+    eq(#MH.ScanBagWrits(), 3, "19.6h 3 writs remain in bags after staging 7")
+    check((MH.presetsPanel.statusFs:GetText() or ""):find("Staged 7 for WritBanker (3 left)", 1, true) ~= nil,
+        "19.6i Status pill reports staged writs without sending")
+
+    -- Turn Auto Send back ON -> clicking Writ Dump immediately sends those 7 staged writs, then batch 2 sends remaining 3!
+    MH.presetsPanel.writDumpAutoSendCheck:Click()
+    eq(MH.IsWritDumpAutoSend(), true, "19.6j Re-checking Auto Send toggle persists writDumpAutoSend=true")
+    MH.presetsPanel.writDumpBtn:Click()
+    eq(#sentMails, 1, "19.6k Auto Send ON sends the 7 staged writs immediately")
+    eq(#sentMails[1].attached, 7, "19.6l Sent mail contains all 7 attached writs")
+    eq(MH.presetsPanel.writDumpBtn:GetText(), "Sending...", "19.6m Button shows Sending... while in flight")
 
     -- Server confirms batch 1 send -> unlocks & updates count to Writ Dump (3), then click sends remaining 3!
     MH.OnEvent(nil, "MAIL_SEND_SUCCESS")
@@ -3996,6 +4035,14 @@ do
     eq(#MH.ScanBagWrits(), 0, "19.7d All 10 mailable writs dumped (0 remaining)")
     MH.OnEvent(nil, "MAIL_SEND_SUCCESS")
     eq(MH.presetsPanel.writDumpBtn:GetText(), "Writ Dump (0)", "19.7e Button updates to Writ Dump (0)")
+
+    -- Switching recipient away from Writ Dump hides both Writ Dump button and Auto Send toggle immediately
+    nameBox:SetText("Goldbank")
+    check((not MH.presetsPanel.writDumpBtn:IsShown()) and (not MH.presetsPanel.writDumpAutoSendCheck:IsShown()),
+        "19.7f Switching recipient away from Writ Dump hides both Writ Dump button and Auto Send toggle")
+    nameBox:SetText("WritBanker")
+    check(MH.presetsPanel.writDumpBtn:IsShown() and MH.presetsPanel.writDumpAutoSendCheck:IsShown(),
+        "19.7g Switching back to WritBanker reveals Writ Dump button and Auto Send toggle again")
 
     -- Clicking WritDump with 0 writs left cleanly returns no_writs and sends 0 extra mails
     local okEmpty, errEmpty = MH.WritDump()

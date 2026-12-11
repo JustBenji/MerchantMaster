@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.12] - 2026-12-11
+
+*   **Writ Dump Auto Send Toggle & Recipient-Scoped Visibility:** Added a saved **Auto Send** checkbox next to **Writ Dump** (when **Auto Send** is ON, clicking **Writ Dump** attaches up to `7` writs and sends immediately; when OFF, it attaches up to `7` writs and sets the `Writ Dump` subject without sending so you can review first). Both **Writ Dump** and **Auto Send** now appear only while composing mail to your configured **Writ Dump** character.
+
 ## [3.7.11] - 2026-12-11
 
 *   **Writ Dump Recipient & 1-Click Mailbox Batch Sender:** Added a **Writ Dump** character preset under **Console -> Mail** and a **Writ Dump** button right at the mailbox (on both the Send Mail panel and the Inbox header bar when writs are in your bags). Clicking **Writ Dump** selects your configured Writ Dump character, attaches up to **7** mailable Craftsman's or Sealed Writs from your bags without using `UseContainerItem` (skipping soulbound/locked writs cleanly), sets a `Writ Dump` subject if blank, and sends the mail immediately (or shows remaining writs so you can click again for the next batch).
