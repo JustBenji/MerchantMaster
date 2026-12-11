@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.17] - 2026-12-11
+
+*   **Fixed Today's Wealth (Intraday) Character Double-Counting:** Deduplicated legacy empty-realm aliases (`Normal-Horde--<Name>`) against canonical `Normal-Horde-Forever-<Name>` entries (and ghost placeholders) across **Profit & Wealth -> Overview -> Today's Wealth (Intraday)** and `PortfolioSeries` so totals match **Stock Portfolio** accurately.
+*   **Minimal Sales/Day Tooltip & Disclaimer:** Streamlined **Sales/d** hover tooltips into clean key-value rows (`Source`, `Window`, `Removed from AH`, `Est. Sold (filtered)`, `Calculation`), hides empty personal AH lines when `0` sales are recorded, and shows the concise bottom disclaimer (`Disclaimer: Estimated from Blizzard AH snapshots (no actual sales numbers are available).`).
+
 ## [3.7.16] - 2026-12-11
 
 *   **Simple Hourly Day-1 Sales/Day Build-Up (No 3h Limit):** Removed the 3-hour hiding gate (`Collecting`), launch cushions, and short-window multipliers across all addon modules and tooltips. Under `24` hours of data, **Sales/d** now builds up straight toward `1` full day every hour (`estimated_sales / max(1 day, tracked_days)`), and after `24` hours averages across tracked days (up to `7` days) with plain-English hover tooltips.

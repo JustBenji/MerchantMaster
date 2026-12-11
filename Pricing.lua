@@ -5788,8 +5788,8 @@ do
 		local roundedH = math.max(1, math.floor(obsH + 0.5))
 		if sourceKey == "snapshot" or sourceKey == "snapshot_zero" or sourceKey == "snapshot_stale" then
 			if obsH > 0 and obsH < 24 then
-				local lbl = string.format("Building day 1 (%dh)", roundedH)
-				local shortLbl = string.format("Day 1 (%dh)", roundedH)
+				local lbl = string.format("Last 24h (%dh collected)", roundedH)
+				local shortLbl = string.format("%dh / 24h", roundedH)
 				return lbl, shortLbl
 			end
 			if isNewItem then
@@ -5815,7 +5815,7 @@ do
 		elseif sourceKey == "tsm" then
 			return "Regional avg", "Regional"
 		elseif sourceKey == "collecting" then
-			return string.format("Building day 1 (%dh)", roundedH), string.format("Day 1 (%dh)", roundedH)
+			return string.format("Last 24h (%dh collected)", roundedH), string.format("%dh / 24h", roundedH)
 		end
 		return "No data", "No data"
 	end

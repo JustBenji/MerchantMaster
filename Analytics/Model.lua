@@ -877,20 +877,22 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         local short=resolveShort(c)
         local hasSpace=(type(short)=="string" and short:find("%s")~=nil) and 1 or 0
         local inHost=(type(hostChars[c])=="table") and 1 or 0
+        local hasRealm=(type(c)=="string" and c:find("--",1,true)==nil) and 1 or 0
         local w=wealthTbl[c]
         local wAt=(type(w)=="table" and tonumber(w.at)) or 0
         local maxDay=""
         for d in pairs(tbl(snapsTbl[c])) do if type(d)=="string" and d>maxDay then maxDay=d end end
-        return isExplicit,isActive,hasSpace,inHost,wAt,maxDay
+        return isExplicit,isActive,hasSpace,inHost,hasRealm,wAt,maxDay
     end
     local function betterChar(a,b)
-        local a0,a1,a2,a3,a4,a5=rankChar(a); local b0,b1,b2,b3,b4,b5=rankChar(b)
+        local a0,a1,a2,a3,a4,a5,a6=rankChar(a); local b0,b1,b2,b3,b4,b5,b6=rankChar(b)
         if a0~=b0 then return a0>b0 end
         if a1~=b1 then return a1>b1 end
         if a2~=b2 then return a2>b2 end
         if a3~=b3 then return a3>b3 end
         if a4~=b4 then return a4>b4 end
         if a5~=b5 then return a5>b5 end
+        if a6~=b6 then return a6>b6 end
         return a<b
     end
     local chars,charSnaps,aliasToCanon={},{},{}
@@ -908,6 +910,73 @@ local function resolveCanonicalPortfolioChars(charSet,f)
     end
     tsort(chars)
     return chars,charSnaps,aliasToCanon
+end
+local function buildIntradaySeries(pointsList,f)
+    if type(pointsList)~="table" or #pointsList==0 then return {} end
+    f=f or {}
+    local unionSet={}
+    for _,point in ipairs(pointsList) do
+        if type(point)=="table" and type(point.chars)=="table" then
+            for char,snap in pairs(point.chars) do
+                if type(snap)=="table" and selectedChar(char,f) then
+                    unionSet[char]=true
+                end
+            end
+        end
+    end
+    local allowed,aliasToCanon
+    if next(unionSet)~=nil then
+        local canons,unusedSnaps
+        canons,unusedSnaps,aliasToCanon=resolveCanonicalPortfolioChars(unionSet,f)
+        allowed={}
+        for _,canon in ipairs(canons) do allowed[canon]=true end
+    end
+    local series={}
+    for _,point in ipairs(pointsList) do
+        if type(point)=="table" then
+            local gold,items,listed=tonumber(point.gold),tonumber(point.items),tonumber(point.listed)
+            local matched=false
+            if type(point.chars)=="table" then
+                local byCanon={}
+                for char,snap in pairs(point.chars) do
+                    if type(snap)=="table" and selectedChar(char,f) then
+                        local canon=(aliasToCanon and aliasToCanon[char]) or char
+                        if not allowed or allowed[canon] then
+                            local isExact=(char==canon)
+                            local isFull=(type(char)=="string" and char:find("--",1,true)==nil)
+                            local cur=byCanon[canon]
+                            local take=(cur==nil)
+                                or (isExact and not cur.isExact)
+                                or (isExact==cur.isExact and isFull and not cur.isFull)
+                                or (isExact==cur.isExact and isFull==cur.isFull and tostring(char)<tostring(cur.char))
+                            if take then
+                                byCanon[canon]={char=char,snap=snap,isExact=isExact,isFull=isFull}
+                            end
+                        end
+                    end
+                end
+                gold,items,listed=0,0,0
+                for _,pick in pairs(byCanon) do
+                    matched=true
+                    gold=gold+(tonumber(pick.snap.gold) or 0)
+                    items=items+(tonumber(pick.snap.items) or 0)
+                    listed=listed+(tonumber(pick.snap.listed) or 0)
+                end
+            elseif gold~=nil or items~=nil or listed~=nil then
+                if not f.econ or point.econ==nil or point.econ==f.econ then
+                    matched=true
+                    gold=gold or 0; items=items or 0; listed=listed or 0
+                end
+            end
+            if matched then
+                local wealth=(type(point.chars)~="table" and tonumber(point.total or point.wealth)) or (gold+items+listed)
+                series[#series+1]={time=tonumber(point.time or point.at) or 0,gold=gold,items=items,listed=listed,total=wealth,wealth=wealth}
+            end
+        end
+    end
+    tsort(series,function(a,b) return a.time<b.time end)
+    while #series>1440 do table.remove(series,1) end
+    return series
 end
 local function collectInternalTransit(f,aliasToCanon)
     local root=db()
@@ -1831,23 +1900,16 @@ local function overview(f,from,to)
         acts[#acts+1]={day=day,char=char,charShort=Model.CharShort(char),soldQty=a.soldQty or 0,salesNet=a.salesNet or 0,boughtQty=a.boughtQty or 0,spent=a.spent or 0,expired=a.expired or 0,cancelled=a.cancelled or 0,netGold=a.netGold}
     end end end
     tsort(acts,function(a,b) if a.day==b.day then return a.char<b.char end return a.day>b.day end); k.activityFeed=acts
-    local intradayWealth={}; local intraday=(d.intradaySnaps or {})[Store.DayKey(nowSec())]
+    local rawIntradayPts={}; local intraday=(d.intradaySnaps or {})[Store.DayKey(nowSec())]
     if type(intraday)=="table" then
         local points=intraday.points or intraday
-        if type(points)=="table" then for _,point in pairs(points) do if type(point)=="table" then
-            local gold,items,listed=tonumber(point.gold),tonumber(point.items),tonumber(point.listed)
-            if type(point.chars)=="table" then
-                gold,items,listed=0,0,0
-                for char,snap in pairs(point.chars) do if selectedChar(char,f) then gold=gold+(tonumber(snap.gold) or 0); items=items+(tonumber(snap.items) or 0); listed=listed+(tonumber(snap.listed) or 0) end end
+        if type(points)=="table" then
+            for _,point in pairs(points) do
+                if type(point)=="table" then rawIntradayPts[#rawIntradayPts+1]=point end
             end
-            if gold or items or listed then
-                gold,items,listed=gold or 0,items or 0,listed or 0; local wealth=tonumber(point.total or point.wealth) or gold+items+listed
-                intradayWealth[#intradayWealth+1]={time=tonumber(point.time or point.at) or 0,gold=gold,items=items,listed=listed,total=wealth,wealth=wealth}
-            end
-        end end end
-        tsort(intradayWealth,function(a,b)return a.time<b.time end)
-        while #intradayWealth>1440 do table.remove(intradayWealth,1) end
+        end
     end
+    local intradayWealth=buildIntradaySeries(rawIntradayPts,f)
     return {kpis=k,profitByDay=profitByDay,wealth=p.series,top=top,activityFeed=acts,topSingleSale=topSingleSale,topSingleBuy=topSingleBuy,
         topSaleItem=topSaleItem,topBuyItem=topBuyItem,intradayWealth=#intradayWealth>0 and intradayWealth or nil}
 end
@@ -2112,7 +2174,7 @@ function Model.PortfolioSeries(filters)
     local nowTs=tonumber(filters.now) or nowSec()
     local d=db()
     local snapsTbl=type(d)=="table" and type(d.intradaySnaps)=="table" and d.intradaySnaps or nil
-    local intradayList={}
+    local rawIntradayPts={}
     if snapsTbl then
         local seenDay={}
         for _,dayKey in ipairs({Store.DayKey(nowTs-86400),Store.DayKey(nowTs)}) do
@@ -2126,28 +2188,7 @@ function Model.PortfolioSeries(filters)
                             if type(point)=="table" then
                                 local ptTime=tonumber(point.time or point.at) or 0
                                 if ptTime>=(nowTs-86400) then
-                                    local gold,items,listed=tonumber(point.gold),tonumber(point.items),tonumber(point.listed)
-                                    local matched=false
-                                    if type(point.chars)=="table" then
-                                        gold,items,listed=0,0,0
-                                        for char,snap in pairs(point.chars) do
-                                            if type(snap)=="table" and selectedChar(char,filters) then
-                                                matched=true
-                                                gold=gold+(tonumber(snap.gold) or 0)
-                                                items=items+(tonumber(snap.items) or 0)
-                                                listed=listed+(tonumber(snap.listed) or 0)
-                                            end
-                                        end
-                                    elseif gold~=nil or items~=nil or listed~=nil then
-                                        if not filters.econ or point.econ==nil or point.econ==filters.econ then
-                                            matched=true
-                                            gold=gold or 0; items=items or 0; listed=listed or 0
-                                        end
-                                    end
-                                    if matched then
-                                        local wealth=(type(point.chars)~="table" and tonumber(point.total or point.wealth)) or (gold+items+listed)
-                                        intradayList[#intradayList+1]={time=ptTime,gold=gold,items=items,listed=listed,total=wealth,wealth=wealth}
-                                    end
+                                    rawIntradayPts[#rawIntradayPts+1]=point
                                 end
                             end
                         end
@@ -2155,8 +2196,8 @@ function Model.PortfolioSeries(filters)
                 end
             end
         end
-        tsort(intradayList,function(a,b) return a.time<b.time end)
     end
+    local intradayList=buildIntradaySeries(rawIntradayPts,filters)
     return {
         series=p.series or {},
         intraday=intradayList,

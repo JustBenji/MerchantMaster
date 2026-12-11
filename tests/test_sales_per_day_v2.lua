@@ -224,7 +224,7 @@ do
 	check(infoCol ~= nil and infoCol.isCollecting == true and infoCol.salesPerDay == nil
 		and infoCol.scopeLabel == "AH Snapshots (Collecting)"
 		and infoCol.confidenceLabel == "Collecting"
-		and infoCol.windowTag == "Building day 1 (2h)",
+		and infoCol.windowTag == "Last 24h (2h collected)",
 		"collecting GetSalesDisplayInfo exact")
 
 	-- Day-1 item with 2h tracked and confidence=1 (274274: 17h -> immediately visible, no 3h limit)
@@ -232,9 +232,9 @@ do
 	check(infoNew17 ~= nil and infoNew17.isCollecting == false
 		and math.abs((infoNew17.salesPerDay or 0) - 173.8) < 1e-3
 		and infoNew17.confidenceLabel == "Day 1"
-		and infoNew17.windowTag == "Building day 1 (17h)"
-		and infoNew17.shortWindowTag == "Day 1 (17h)",
-		"Day-1 item renders Building day 1 (17h) immediately")
+		and infoNew17.windowTag == "Last 24h (17h collected)"
+		and infoNew17.shortWindowTag == "17h / 24h",
+		"Day-1 item renders Last 24h (17h collected) immediately")
 
 	-- Observed-zero item (990101: listed qty=12, absent from VELOCITY, fresh, not truncated)
 	local infoZero = ns.GetSalesDisplayInfo(990101, econ)
@@ -444,15 +444,23 @@ do
 				itemID = 274274, econKey = econ, salesPerDay = 173.8, marketDailySold = 173.8,
 				personalDailySold = 0, sourceKey = "snapshot", scopeLabel = "AH Snapshots (Est.)",
 				shortScopeLabel = "AH Snap Est.", confidenceLabel = "Day 1",
-				windowTag = "Building day 1 (17h)", shortWindowTag = "Day 1 (17h)",
+				windowTag = "Last 24h (17h collected)", shortWindowTag = "17h / 24h",
 				isCollecting = false, isPersonalFloored = false, isStale = false,
 				isNewItem = true, isCommodity = true, has24h = false,
 				itemObsHours = 17, velocityObsHours = 166, snapAgeSec = 1020,
 				snapRaw7d = 211, est24hSold = nil, denomHours = 24.0, estSold = 173.8,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "173.8 / day", "AH Snapshots (Est.) | Normal-Horde (17m ago)", "Day 1 (Building day 1 (17h))", "Building day 1: 173.8 est. sold so far / 1 day = 173.8/day", "never a sales log" },
-			mustNotContainDetailed = { "launch-damped", "3h", "3 diffs" },
+			mustContainDetailed = {
+				"Est. Sales / Day | 173.8 / day",
+				"Source | AH Snapshots (Est.) | 17m ago",
+				"Window | Last 24h (17h collected)",
+				"Removed from AH (17h) | 211",
+				"Est. Sold (filtered) | 173.8",
+				"Calculation | 173.8 / 1 day = 173.8 /day",
+				"Disclaimer: Estimated from Blizzard AH snapshots (no actual sales numbers are available).",
+			},
+			mustNotContainDetailed = { "Your AH (7d)", "launch-damped", "3h", "3 diffs", "Building day 1: " },
 		},
 		{
 			name = "snapshot_established_with_personal",
@@ -468,7 +476,18 @@ do
 				snapRaw7d = 3724, est24hSold = 462.0, denomHours = 168.3, estSold = (349.3 * 168.3) / 24,
 				personalSold7d = 42, personalExpired7d = 2, personalSellThrough = 0.95,
 			},
-			mustContainDetailed = { "349.3 / day", "Crafts/Day | ~174.7 crafts/day (2x output per craft)", "High (7d avg - 166 diffs)", "+32% vs window avg", "7.0 days = 349.3/day", "42 sold / 2 expired", "Your Share | 1.7% of est. realm volume" },
+			mustContainDetailed = {
+				"Est. Sales / Day | 349.3 / day",
+				"Crafts / Day | ~174.7 / day (2x output)",
+				"Source | AH Snapshots (Est.) | 17m ago",
+				"Window | 7-day avg | High",
+				"Last 24h | 462.0 / day (+32%)",
+				"Removed from AH (7d) | 3,724",
+				"Calculation | 2,449.5 / 7.0d = 349.3 /day",
+				"Your AH (7d) | 42 sold / 2 exp (6.0/d, 95%)",
+				"Your Share | 1.7% realm",
+				"Disclaimer: Estimated from Blizzard AH snapshots (no actual sales numbers are available).",
+			},
 		},
 		{
 			name = "snapshot_legacy4",
@@ -483,7 +502,11 @@ do
 				snapRaw7d = 171, est24hSold = nil, denomHours = nil, estSold = nil,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "171 units vanished across 48h tracked; cancel-filtered rate = 24.5/day." },
+			mustContainDetailed = {
+				"Removed from AH (48h) | 171",
+				"Calculation | Cancel-filtered = 24.5 /day",
+			},
+			mustNotContainDetailed = { "Your AH (7d)" },
 		},
 		{
 			name = "snapshot_zero",
@@ -495,7 +518,13 @@ do
 				isCollecting = false, isPersonalFloored = false, isStale = false,
 				itemObsHours = 168, snapAgeSec = 1020, personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "0.0 / day", "AH Snapshots (0 sold)", "0 non-expired unit clears (0.0/day)" },
+			mustContainDetailed = {
+				"Est. Sales / Day | 0.0 / day",
+				"Source | AH Snapshots (0 sold) | 17m ago",
+				"Removed from AH (7d) | 0",
+				"Calculation | 0 sales observed = 0.0 /day",
+			},
+			mustNotContainDetailed = { "Your AH (7d)" },
 		},
 		{
 			name = "snapshot_stale",
@@ -509,7 +538,11 @@ do
 				snapRaw7d = 84, denomHours = 168.0, estSold = 84.0,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "AH Snapshots (Stale) | Normal-Horde (3d 4h ago)", "Snapshot is >48h old (3d 4h ago)" },
+			mustContainDetailed = {
+				"Source | AH Snapshots (Stale) | 3d 4h ago",
+				"Status | Snapshot >48h old (3d 4h ago)",
+				"Calculation | 84.0 / 7.0d = 12.0 /day",
+			},
 		},
 		{
 			name = "local_scan",
@@ -522,7 +555,12 @@ do
 				itemObsHours = 38.0, localScanPairs = 4, localSpanHours = 38.0,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "12.4 / day", "Local AH Scans (Est.)", "Low (4 scan pairs, 38.0h)", "supply drops across 4 scan pairs, 38.0h" },
+			mustContainDetailed = {
+				"Est. Sales / Day | 12.4 / day",
+				"Source | Local AH Scans (Est.)",
+				"Window | 4 scan pairs, 38.0h | Low",
+				"Calculation | Supply drops (4 scan pairs, 38.0h)",
+			},
 		},
 		{
 			name = "personal_floor",
@@ -534,7 +572,12 @@ do
 				isCollecting = false, isPersonalFloored = true, isStale = false,
 				itemObsHours = 168, personalSold7d = 21, personalExpired7d = 1, personalSellThrough = 0.95,
 			},
-			mustContainDetailed = { "Your AH Sales (Floor)", "Your confirmed 7d AH sales (3.0/day) exceed the snapshot/scan estimate (1.2/day)" },
+			mustContainDetailed = {
+				"Source | Your AH Sales (Floor)",
+				"Window | 7d personal floor | High",
+				"Realm Estimate | 1.2 / day",
+				"Calculation | Your 7d sales (3.0/d) set floor",
+			},
 			mustNotContainDetailed = { "Your Share" },
 		},
 		{
@@ -547,7 +590,11 @@ do
 				isCollecting = false, isPersonalFloored = false, isStale = false,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "TSM Region (Opt-In)", "Opt-in external TSM regional average" },
+			mustContainDetailed = {
+				"Source | TSM Region (Opt-In)",
+				"Window | Regional avg | Opt-In",
+				"Calculation | Opt-in TSM regional avg",
+			},
 		},
 		{
 			name = "collecting",
@@ -555,12 +602,17 @@ do
 				itemID = 274276, econKey = econ, salesPerDay = nil, marketDailySold = nil,
 				personalDailySold = 0, sourceKey = "collecting", scopeLabel = "AH Snapshots (Collecting)",
 				shortScopeLabel = "Collecting", confidenceLabel = "Collecting",
-				windowTag = "Building day 1 (2h)", shortWindowTag = "Day 1 (2h)",
+				windowTag = "Last 24h (2h collected)", shortWindowTag = "2h / 24h",
 				isCollecting = true, isPersonalFloored = false, isStale = false,
 				itemObsHours = 2, snapAgeSec = 1020, personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "Collecting...", "AH Snapshots (Collecting)", "Collecting (Building day 1 (2h))", "Building day 1 (2h tracked so far)." },
-			mustNotContainDetailed = { "3 hourly", "3 diffs" },
+			mustContainDetailed = {
+				"Est. Sales / Day | Collecting...",
+				"Source | AH Snapshots (Collecting) | 17m ago",
+				"Window | Last 24h (2h collected)",
+				"Calculation | Building day 1 (2h)",
+			},
+			mustNotContainDetailed = { "3 hourly", "3 diffs", "Your AH (7d)" },
 		},
 		{
 			name = "none",
@@ -572,7 +624,12 @@ do
 				isCollecting = false, isPersonalFloored = false, isStale = false,
 				personalSold7d = 0, personalExpired7d = 0,
 			},
-			mustContainDetailed = { "No data", "None (No data)", "No hourly AH snapshots" },
+			mustContainDetailed = {
+				"Est. Sales / Day | No data",
+				"Window | No data",
+				"Calculation | No AH snapshots or scans yet",
+			},
+			mustNotContainDetailed = { "Your AH (7d)" },
 		},
 	}
 
@@ -581,7 +638,7 @@ do
 		local compactLines = T.BuildSalesPerDayLines(fx.info.itemID, { mode = "compact", numMade = fx.numMade, shiftHint = true })
 		local compactJoined = joinLines(compactLines)
 		check(compactJoined:find("Est. Sales/Day", 1, true) ~= nil, fx.name .. " compact has Est. Sales/Day")
-		check(compactJoined:find("Hold Shift for full Sales/d formula", 1, true) ~= nil, fx.name .. " compact has Shift hint")
+		check(compactJoined:find("Hold Shift for Sales/d breakdown", 1, true) ~= nil, fx.name .. " compact has Shift hint")
 
 		local detLines = T.BuildSalesPerDayLines(fx.info.itemID, { mode = "detailed", numMade = fx.numMade })
 		local detJoined = joinLines(detLines)

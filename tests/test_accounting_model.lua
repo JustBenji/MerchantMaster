@@ -772,3 +772,51 @@ do
     M.Invalidate()
     print("PASS: Cycle 3 #6 per-(day,char) dayHasSummary in overview()")
 end
+
+-- Intraday wealth character alias deduplication (Normal-Horde--X vs Normal-Horde-Forever-X)
+do
+    local savedIntraday = S.db.intradaySnaps
+    local curNow = S.Now()
+    local tDay = S.DayKey(curNow)
+    local h20Ts = curNow - (curNow % 3600)
+    local h19Ts = h20Ts - 3600
+    S.db.intradaySnaps = {
+        [tDay] = {
+            points = {
+                ["19"] = {
+                    time = h19Ts,
+                    hour = 19,
+                    chars = {
+                        ["Normal-Horde--The Investments"] = { gold = 0, items = 6103000, listed = 337500, econ = "Normal-Horde" },
+                    },
+                },
+                ["20"] = {
+                    time = h20Ts,
+                    hour = 20,
+                    chars = {
+                        ["Normal-Horde-Forever-The Investments"] = { gold = 90900, items = 7580600, listed = 6245400, econ = "Normal-Horde" },
+                        ["Normal-Horde--The Investments"] = { gold = 0, items = 6103000, listed = 337500, econ = "Normal-Horde" },
+                        ["Normal-Horde-Forever-Player"] = { gold = 99999999, items = 0, listed = 0, econ = "Normal-Horde" },
+                    },
+                },
+            },
+        },
+    }
+    M.Invalidate()
+    local ovToday = M.Compute("overview", { econ = "Normal-Horde", period = "today", knownCostOnly = false })
+    check(type(ovToday.intradayWealth) == "table" and #ovToday.intradayWealth == 2,
+        "overview intradayWealth keeps both hourly points")
+    check(ovToday.intradayWealth[1].total == 6440500,
+        "hour 19 carries legacy-only alias when full key absent (got " .. tostring(ovToday.intradayWealth[1].total) .. ")")
+    check(ovToday.intradayWealth[2].total == 13916900,
+        "hour 20 deduplicates legacy alias + ghost placeholder in favor of canonical Forever key (got " .. tostring(ovToday.intradayWealth[2].total) .. ")")
+
+    local pSer = M.PortfolioSeries({ econ = "Normal-Horde", period = "today", now = h20Ts + 600 })
+    check(type(pSer.intraday) == "table" and #pSer.intraday == 2,
+        "PortfolioSeries intraday exposes both hourly points")
+    check(pSer.intraday[1].total == 6440500 and pSer.intraday[2].total == 13916900,
+        "PortfolioSeries deduplicates intraday char aliases cleanly")
+    S.db.intradaySnaps = savedIntraday
+    M.Invalidate()
+    print("PASS: Intraday wealth alias deduplication")
+end
