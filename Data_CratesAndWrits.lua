@@ -487,7 +487,7 @@ addWrit(264023, 94223, "Silver Skeleton Key", 15869, "Silver Skeleton Key", 1, 1
 addWrit(264050, 94250, "Small Silk Pack", 4245, "Small Silk Pack", 1, 175, "tailoring", 150, 3813, nil, nil, "Kzixx", "Duskwood", 81.8, 19.8, "trainer", 0, "", "", "", "", 0)
 addWrit(264055, 94255, "Spider Silk Slippers", 4321, "Spider Silk Slippers", 1, 175, "tailoring", 140, 3856, nil, nil, "Kixxle", "Wetlands", 50.3, 37.8, "ah", 4350, "Pattern: Spider Silk Slippers", "", "", "", 0)
 addWrit(264081, 94281, "Advanced Target Dummy", 4392, "Advanced Target Dummy", 1, 225, "engineering", 185, 3965, nil, nil, "Bibbly F'utzbuckle", "Desolace", 62.33, 38.99, "trainer", 0, "", "", "", "", 0)
-addWrit(264100, 94300, "Big Voodoo Mask", 8201, "Big Voodoo Mask", 1, 225, "leatherworking", 220, 10531, nil, nil, "Mukomonji", "Swamp of Sorrows", 60.5, 52.1, "ah", 8387, "Pattern: Big Voodoo Mask", "", "", "", 0)
+addWrit(264100, 94300, "Big Voodoo Mask", 8201, "Big Voodoo Mask", 1, 225, "leatherworking", 220, 10531, nil, nil, "Mukomonji", "Swamp of Sorrows", 62.39, 52.85, "ah", 8387, "Pattern: Big Voodoo Mask", "", "", "", 0)
 addWrit(264101, 94301, "Big Voodoo Robe", 8200, "Big Voodoo Robe", 1, 225, "leatherworking", 215, 10520, nil, nil, "Yeh'kinya", "Tanaris", 66.99, 22.36, "ah", 8386, "Pattern: Big Voodoo Robe", "", "", "", 0)
 addWrit(264110, 94310, "Black Mageweave Vest", 9998, "Black Mageweave Vest", 1, 225, "tailoring", 205, 12048, nil, nil, "Spek", "Riverglades", 76.89, 54.15, "trainer", 0, "", "", "", "", 0)
 addWrit(264072, 94272, "Blue Glittering Axe", 7942, "Blue Glittering Axe", 1, 225, "blacksmithing", 220, 9995, nil, nil, "Scout Raroul", "Feralas", 72.4, 52.2, "ah", 7992, "Plans: Blue Glittering Axe", "", "", "", 0)
@@ -529,7 +529,7 @@ addWrit(264112, 94312, "Orange Martial Shirt", 10052, "Orange Martial Shirt", 1,
 addWrit(264071, 94271, "Ornate Mithril Shoulders", 7928, "Ornate Mithril Shoulders", 1, 225, "blacksmithing", 225, 9952, nil, nil, "Taronn Redfeather", "Felwood", 50.89, 81.62, "trainer", 0, "", "", "", "", 0)
 addWrit(264097, 94297, "Quickdraw Quiver", 8217, "Quickdraw Quiver", 1, 225, "leatherworking", 225, 14930, nil, nil, "Narianna", "Moonglade", 53.34, 42.7, "trainer", 0, "", "", "", "", 0)
 addWrit(264111, 94311, "Red Mageweave Pants", 10009, "Red Mageweave Pants", 1, 225, "tailoring", 215, 12060, nil, nil, "Lookout Captain Lolo Longstriker", "Searing Gorge", 37.74, 26.56, "ah", 10302, "Pattern: Red Mageweave Pants", "", "", "", 0)
-addWrit(264064, 94264, "Shadow Oil", 3824, "Shadow Oil", 1, 225, "alchemy", 165, 3449, 1, {{3818,4},{3369,4},{3372,1}}, "Mukomonji", "Swamp of Sorrows", 60.5, 52.1, "vendor", 6068, "Recipe: Shadow Oil", "Bliztik", "Montarr, Bliztik", "Bliztik, Montarr [H]", 1500)
+addWrit(264064, 94264, "Shadow Oil", 3824, "Shadow Oil", 1, 225, "alchemy", 165, 3449, 1, {{3818,4},{3369,4},{3372,1}}, "Mukomonji", "Swamp of Sorrows", 62.39, 52.85, "vendor", 6068, "Recipe: Shadow Oil", "Bliztik", "Montarr, Bliztik", "Bliztik, Montarr [H]", 1500)
 addWrit(264105, 94305, "Shadoweave Gloves", 10023, "Shadoweave Gloves", 1, 225, "tailoring", 225, 12071, nil, nil, "Willow", "Desolace", 62.2, 39.63, "trainer", 0, "", "", "", "", 0)
 addWrit(264107, 94307, "Shadoweave Robe", 10004, "Shadoweave Robe", 1, 225, "tailoring", 215, 12055, nil, nil, "Eridan Bluewind", "Felwood", 51.35, 81.51, "trainer", 0, "", "", "", "", 0)
 addWrit(264075, 94275, "Solid Sharpening Stone", 7964, "Solid Sharpening Stone", 1, 225, "blacksmithing", 200, 9918, nil, nil, "Master Smith Burninate", "Searing Gorge", 38.8, 28.51, "trainer", 0, "", "", "", "", 0)
@@ -546,7 +546,7 @@ addWrit(264076, 94276, "Wicked Mithril Blade", 7943, "Wicked Mithril Blade", 1, 
 addWrit(264095, 94295, "Wild Leather Helmet", 8214, "Wild Leather Helmet", 1, 225, "leatherworking", 225, 10546, nil, nil, "Ivy Leafrunner", "Felwood", 50.96, 81.58, "quest", 8405, "Pattern: Wild Leather Helmet", "", "", "", 0)
 addWrit(264096, 94296, "Wild Leather Shoulders", 8210, "Wild Leather Shoulders", 1, 225, "leatherworking", 220, 10529, nil, nil, "Scout Raroul", "Feralas", 72.4, 52.2, "quest", 8403, "Pattern: Wild Leather Shoulders", "", "", "", 0)
 addWrit(264067, 94267, "Wildvine Potion", 9144, "Wildvine Potion", 1, 225, "alchemy", 225, 11458, nil, nil, "Spark Nilminer", "Un'Goro Crater", 43.5, 7.42, "ah", 9294, "Recipe: Wildvine Potion", "", "", "", 0)
-addWrit(264132, 94332, "Arcanite Skeleton Key", 15872, "Arcanite Skeleton Key", 1, 300, "blacksmithing", 275, 19669, nil, nil, "", "", 0, 0, "trainer", 0, "", "", "", "", 0)
+addWrit(264132, 94332, "Arcanite Skeleton Key", 15872, "Arcanite Skeleton Key", 1, 300, "blacksmithing", 275, 19669, nil, nil, "Suspicious Adventurer", "Western Plaguelands", 65.74, 76.1, "trainer", 0, "", "", "", "", 0)
 addWrit(264157, 94357, "Cenarion Herb Bag", 22251, "Cenarion Herb Bag", 1, 300, "tailoring", 275, 27724, nil, nil, "", "", 0, 0, "vendor", 22310, "Pattern: Cenarion Herb Bag", "Mishta", "Mishta", "Mishta", 20000)
 addWrit(264148, 94348, "Chimeric Vest", 15075, "Chimeric Vest", 1, 300, "leatherworking", 290, 19081, nil, nil, "Earthcaller Franzahl", "Winterspring", 53.98, 90.39, "ah", 15755, "Pattern: Chimeric Vest", "", "", "", 0)
 addWrit(264130, 94330, "Darkrune Gauntlets", 20549, "Darkrune Gauntlets", 1, 300, "blacksmithing", 300, 24912, nil, nil, "", "", 0, 0, "ah", 20553, "Plans: Darkrune Gauntlets", "", "", "", 0)
@@ -555,19 +555,19 @@ addWrit(264119, 94319, "Draught of Detect Demon", 9233, "Elixir of Detect Demon"
 addWrit(264117, 94317, "Dreamless Sleep Potion", 12190, "Dreamless Sleep Potion", 1, 300, "alchemy", 230, 15833, nil, nil, "Kum'isha the Collector", "Blasted Lands", 51.98, 35.65, "trainer", 0, "", "", "", "", 0)
 addWrit(264133, 94333, "Ebon Shiv", 7947, "Ebon Shiv", 1, 300, "blacksmithing", 255, 10013, nil, nil, "Xizzer Fizzbolt", "Winterspring", 60.8, 38.6, "vendor", 8030, "Plans: Ebon Shiv", "Magnus Frostwake", "Magnus Frostwake", "Magnus Frostwake", 10000)
 addWrit(264156, 94356, "Felcloth Boots", 14108, "Felcloth Boots", 1, 300, "tailoring", 285, 18437, nil, nil, "Egan", "Eastern Plaguelands", 11.36, 26.6, "ah", 14492, "Pattern: Felcloth Boots", "", "", "", 0)
-addWrit(264139, 94339, "Field Repair Bot 74A", 18232, "Field Repair Bot 74A", 1, 300, "engineering", 300, 22704, nil, nil, "", "", 0, 0, "quest", 0, "", "Scroll on floor near Golem Lord Argelmach (BRD)", "Scroll on floor near Golem Lord Argelmach (BRD)", "Scroll on floor near Golem Lord Argelmach (BRD)", 0)
-addWrit(264121, 94321, "Flask of Chromatic Resistance", 13513, "Flask of Chromatic Resistance", 1, 300, "alchemy", 300, 17638, nil, nil, "", "", 0, 0, "ah", 13522, "Recipe: Flask of Chromatic Resistance", "", "", "", 0)
-addWrit(264151, 94351, "Frostsaber Boots", 15071, "Frostsaber Boots", 1, 300, "leatherworking", 275, 19066, nil, nil, "", "", 0, 0, "vendor", 15740, "Pattern: Frostsaber Boots", "Qia", "Qia", "Qia", 16000)
-addWrit(264159, 94359, "Ghostweave Vest", 14141, "Ghostweave Vest", 1, 300, "tailoring", 275, 18416, nil, nil, "", "", 0, 0, "ah", 14480, "Pattern: Ghostweave Vest", "", "", "", 0)
+addWrit(264139, 94339, "Field Repair Bot 74A", 18232, "Field Repair Bot 74A", 1, 300, "engineering", 300, 22704, nil, nil, "Kaylaena Springwhisper", "Mount Hyjal", 60.1, 61.18, "quest", 0, "", "Scroll on floor near Golem Lord Argelmach (BRD)", "Scroll on floor near Golem Lord Argelmach (BRD)", "Scroll on floor near Golem Lord Argelmach (BRD)", 0)
+addWrit(264121, 94321, "Flask of Chromatic Resistance", 13513, "Flask of Chromatic Resistance", 1, 300, "alchemy", 300, 17638, nil, nil, "Earthcaller Franzahl", "Winterspring", 53.98, 90.39, "ah", 13522, "Recipe: Flask of Chromatic Resistance", "", "", "", 0)
+addWrit(264151, 94351, "Frostsaber Boots", 15071, "Frostsaber Boots", 1, 300, "leatherworking", 275, 19066, nil, nil, "Blixxrak", "Winterspring", 61.67, 37.83, "vendor", 15740, "Pattern: Frostsaber Boots", "Qia", "Qia", "Qia", 16000)
+addWrit(264159, 94359, "Ghostweave Vest", 14141, "Ghostweave Vest", 1, 300, "tailoring", 275, 18416, nil, nil, "An Old Tombstone", "Western Plaguelands", 49.88, 77.5, "ah", 14480, "Pattern: Ghostweave Vest", "", "", "", 0) -- Object 642497
 addWrit(264120, 94320, "Gift of Arthas", 9088, "Gift of Arthas", 1, 300, "alchemy", 240, 11466, nil, nil, "Adon", "Eastern Plaguelands", 50.92, 11.48, "ah", 9296, "Recipe: Gift of Arthas", "", "", "", 0)
-addWrit(264137, 94337, "Gnomish Alarm-O-Bot", 18645, "Gnomish Alarm-O-Bot", 1, 300, "engineering", 265, 23096, nil, nil, "", "", 0, 0, "ah", 18654, "Schematic: Gnomish Alarm-O-Bot", "", "", "", 0)
-addWrit(264138, 94338, "Goblin Jumper Cables XL", 18587, "Goblin Jumper Cables XL", 1, 300, "engineering", 265, 23078, nil, nil, "", "", 0, 0, "ah", 18653, "Schematic: Goblin Jumper Cables XL", "", "", "", 0)
-addWrit(264144, 94344, "Gordok Ogre Suit", 18258, "Gordok Ogre Suit", 1, 300, "tailoring", 285, 22813, nil, nil, "", "", 0, 0, "quest", 0, "", "Quest: The Gordok Ogre Suit (Dire Maul North)", "Quest: The Gordok Ogre Suit (Dire Maul North)", "Quest: The Gordok Ogre Suit (Dire Maul North)", 0)
+addWrit(264137, 94337, "Gnomish Alarm-O-Bot", 18645, "Gnomish Alarm-O-Bot", 1, 300, "engineering", 265, 23096, nil, nil, "Hastings", "Deadwind Pass", 46.99, 75.32, "ah", 18654, "Schematic: Gnomish Alarm-O-Bot", "", "", "", 0)
+addWrit(264138, 94338, "Goblin Jumper Cables XL", 18587, "Goblin Jumper Cables XL", 1, 300, "engineering", 265, 23078, nil, nil, "Caretaker Alen", "Eastern Plaguelands", 69.93, 53.72, "ah", 18653, "Schematic: Goblin Jumper Cables XL", "", "", "", 0)
+addWrit(264144, 94344, "Gordok Ogre Suit", 18258, "Gordok Ogre Suit", 1, 300, "tailoring", 285, 22813, nil, nil, "Kum'isha the Collector", "Blasted Lands", 51.98, 35.65, "quest", 0, "", "Quest: The Gordok Ogre Suit (Dire Maul North)", "Quest: The Gordok Ogre Suit (Dire Maul North)", "Quest: The Gordok Ogre Suit (Dire Maul North)", 0)
 addWrit(264118, 94318, "Greater Fire Protection Potion", 13457, "Greater Fire Protection Potion", 1, 300, "alchemy", 290, 17574, nil, nil, "Gorzeeki Wildeyes", "Burning Steppes", 12.44, 31.63, "ah", 13494, "Recipe: Greater Fire Protection Potion", "", "", "", 0)
 addWrit(264135, 94335, "Green Lens", 10504, "Green Lens", 1, 300, "engineering", 245, 12622, nil, nil, "Kum'isha the Collector", "Blasted Lands", 51.98, 35.65, "trainer", 0, "", "", "", "", 0)
-addWrit(264149, 94349, "Heavy Scorpid Helm", 15080, "Heavy Scorpid Helm", 1, 300, "leatherworking", 295, 19088, nil, nil, "", "", 0, 0, "vendor", 15762, "Pattern: Heavy Scorpid Helm", "Zannok Hidepiercer", "Zannok Hidepiercer", "Zannok Hidepiercer", 25000)
-addWrit(264131, 94331, "Huge Thorium Battleaxe", 12775, "Huge Thorium Battleaxe", 1, 300, "blacksmithing", 280, 16971, nil, nil, "", "", 0, 0, "vendor", 12823, "Plans: Huge Thorium Battleaxe", "Magnus Frostwake", "Magnus Frostwake", "Magnus Frostwake", 20000)
-addWrit(264129, 94329, "Imperial Plate Chest", 12422, "Imperial Plate Chest", 1, 300, "blacksmithing", 300, 16663, nil, nil, "", "", 0, 0, "quest", 12705, "Plans: Imperial Plate Chest", "", "", "", 0)
+addWrit(264149, 94349, "Heavy Scorpid Helm", 15080, "Heavy Scorpid Helm", 1, 300, "leatherworking", 295, 19088, nil, nil, "Zannok Hidepiercer", "Silithus", 82.0, 17.74, "vendor", 15762, "Pattern: Heavy Scorpid Helm", "Zannok Hidepiercer", "Zannok Hidepiercer", "Zannok Hidepiercer", 25000)
+addWrit(264131, 94331, "Huge Thorium Battleaxe", 12775, "Huge Thorium Battleaxe", 1, 300, "blacksmithing", 280, 16971, nil, nil, "Cenarion Hold Berserker", "Silithus", 56.45, 36.28, "vendor", 12823, "Plans: Huge Thorium Battleaxe", "Magnus Frostwake", "Magnus Frostwake", "Magnus Frostwake", 20000)
+addWrit(264129, 94329, "Imperial Plate Chest", 12422, "Imperial Plate Chest", 1, 300, "blacksmithing", 300, 16663, nil, nil, "Injured Soldier", "Eastern Plaguelands", 62.99, 43.24, "quest", 12705, "Plans: Imperial Plate Chest", "", "", "", 0)
 addWrit(264136, 94336, "Lifelike Mechanical Toad", 15996, "Lifelike Mechanical Toad", 1, 300, "engineering", 265, 19793, nil, nil, "Ugkragg", "Burning Steppes", 38.33, 35.47, "ah", 16044, "Schematic: Lifelike Mechanical Toad", "", "", "", 0)
 addWrit(264122, 94322, "Limited Invulnerability Potion", 3387, "Limited Invulnerability Potion", 1, 300, "alchemy", 250, 3175, nil, nil, "Jarund Stoutstrider", "Silithus", 82.05, 18.08, "ah", 3395, "Recipe: Limited Invulnerability Potion", "", "", "", 0)
 addWrit(264123, 94323, "Major Rejuvenation Potion", 18253, "Major Rejuvenation Potion", 1, 300, "alchemy", 300, 22732, nil, nil, "Kirala Fairgrass", "Western Plaguelands", 59.57, 53.15, "ah", 18257, "Recipe: Major Rejuvenation Potion", "", "", "", 0)
@@ -576,7 +576,7 @@ addWrit(264128, 94328, "Mithril Spurs", 7969, "Mithril Spurs", 1, 300, "blacksmi
 addWrit(264127, 94327, "Orcish War Leggings", 7929, "Orcish War Leggings", 1, 300, "blacksmithing", 230, 9957, nil, nil, "Ugkragg", "Burning Steppes", 38.33, 35.47, "trainer", 0, "", "", "", "", 0)
 addWrit(264116, 94316, "Potion of Demonslaying", 9224, "Elixir of Demonslaying", 1, 300, "alchemy", 250, 11477, nil, nil, "Archmage Xylem", "Azshara", 29.25, 40.21, "vendor", 9300, "Recipe: Elixir of Demonslaying", "Nina Lightbrew", "Rartar", "Rartar [H], Nina Lightbrew [A]", 10000)
 addWrit(264126, 94326, "Radiant Belt", 12416, "Radiant Belt", 1, 300, "blacksmithing", 260, 16645, nil, nil, "Kum'isha the Collector", "Blasted Lands", 51.98, 35.65, "ah", 12685, "Plans: Radiant Belt", "", "", "", 0)
-addWrit(264125, 94325, "Radiant Circlet", 12417, "Radiant Circlet", 1, 300, "blacksmithing", 295, 16659, nil, nil, "", "", 0, 0, "ah", 12702, "Plans: Radiant Circlet", "", "", "", 0)
+addWrit(264125, 94325, "Radiant Circlet", 12417, "Radiant Circlet", 1, 300, "blacksmithing", 295, 16659, nil, nil, "Rayan Dawnrisen", "Azshara", 30.01, 40.18, "ah", 12702, "Plans: Radiant Circlet", "", "", "", 0)
 addWrit(264153, 94353, "Runecloth Bag", 14046, "Runecloth Bag", 1, 300, "tailoring", 260, 18405, nil, nil, "Kum'isha the Collector", "Blasted Lands", 51.98, 35.65, "vendor_ah", 14468, "Pattern: Runecloth Bag", "Qia", "Qia", "Qia", 12000)
 addWrit(264154, 94354, "Runecloth Boots", 13864, "Runecloth Boots", 1, 300, "tailoring", 280, 18423, nil, nil, "Gorzeeki Wildeyes", "Burning Steppes", 12.44, 31.63, "vendor", 14488, "Pattern: Runecloth Boots", "Darnall", "Darnall", "Darnall", 20000)
 addWrit(264150, 94350, "Runic Leather Bracers", 15092, "Runic Leather Bracers", 1, 300, "leatherworking", 275, 19065, nil, nil, "Fallen Adventurer", "Western Plaguelands", 38.2, 72.41, "ah", 15739, "Pattern: Runic Leather Bracers", "", "", "", 0)
@@ -584,32 +584,22 @@ addWrit(264146, 94346, "Runic Leather Headband", 15094, "Runic Leather Headband"
 addWrit(264158, 94358, "Shadoweave Mask", 10025, "Shadoweave Mask", 1, 300, "tailoring", 245, 12086, nil, nil, "Hermit Ortell", "Silithus", 67.19, 69.76, "quest", 10463, "Pattern: Shadoweave Mask", "", "", "", 0)
 addWrit(264141, 94341, "Sniper Scope", 10548, "Sniper Scope", 1, 300, "engineering", 240, 12620, nil, nil, "Suspicious Adventurer", "Western Plaguelands", 65.74, 76.1, "ah", 10608, "Schematic: Sniper Scope", "", "", "", 0)
 addWrit(264160, 94360, "Soul Pouch", 21340, "Soul Pouch", 1, 300, "tailoring", 260, 26085, nil, nil, "Zelizax", "Winterspring", 57.62, 88.08, "vendor_ah", 21358, "Pattern: Soul Pouch", "Vizzklick, Stitch Pinwizzle", "Vizzklick, Stitch Pinwizzle", "Vizzklick, Stitch Pinwizzle", 12000)
-addWrit(264142, 94342, "Tranquil Mechanical Yeti", 21277, "Tranquil Mechanical Yeti", 1, 300, "engineering", 250, 26011, nil, nil, "", "", 0, 0, "trainer", 0, "", "", "", "", 0)
+addWrit(264142, 94342, "Tranquil Mechanical Yeti", 21277, "Tranquil Mechanical Yeti", 1, 300, "engineering", 250, 26011, nil, nil, "Umi Rumplesnicker", "Winterspring", 60.88, 37.62, "trainer", 0, "", "", "", "", 0)
 addWrit(264140, 94340, "Truesilver Transformer", 18631, "Truesilver Transformer", 1, 300, "engineering", 260, 23071, nil, nil, "Khur Hornstriker", "Silithus", 48.67, 37.0, "vendor", 18651, "Schematic: Truesilver Transformer", "Mazk Snipeshot", "Mazk Snipeshot", "Mazk Snipeshot", 12000)
 addWrit(264155, 94355, "Tuxedo Jacket", 10036, "Tuxedo Jacket", 1, 300, "tailoring", 250, 12093, nil, nil, "Hastings", "Deadwind Pass", 46.99, 75.32, "vendor_ah", 10326, "Pattern: Tuxedo Jacket", "Outfitter Eric", "Millie Gregorian", "Millie Gregorian [H], Outfitter Eric [A]", 5000)
-addWrit(264145, 94345, "Volcanic Breastplate", 15053, "Volcanic Breastplate", 1, 300, "leatherworking", 285, 19076, nil, nil, "", "", 0, 0, "ah", 15749, "Pattern: Volcanic Breastplate", "", "", "", 0)
+addWrit(264145, 94345, "Volcanic Breastplate", 15053, "Volcanic Breastplate", 1, 300, "leatherworking", 285, 19076, nil, nil, "Scorched Dwarf", "Burning Steppes", 84.37, 26.83, "ah", 15749, "Pattern: Volcanic Breastplate", "", "", "", 0) -- Object 619030
 addWrit(264147, 94347, "Wicked Leather Bracers", 15084, "Wicked Leather Bracers", 1, 300, "leatherworking", 265, 19052, nil, nil, "Quartermaster Miranda Breechlock", "Eastern Plaguelands", 71.79, 50.25, "ah", 15728, "Pattern: Wicked Leather Bracers", "", "", "", 0)
-addWrit(264143, 94343, "Wicked Leather Pants", 15087, "Wicked Leather Pants", 1, 300, "leatherworking", 290, 19083, nil, nil, "", "", 0, 0, "ah", 15757, "Pattern: Wicked Leather Pants", "", "", "", 0)
+-- 94343 NPC 257425 sighted in-game with verified Azshara coordinates
+addWrit(264143, 94343, "Wicked Leather Pants", 15087, "Wicked Leather Pants", 1, 300, "leatherworking", 290, 19083, nil, nil, "Ziv'al", "Azshara", 52.5, 22.03, "ah", 15757, "Pattern: Wicked Leather Pants", "", "", "", 0)
 addWrit(264152, 94352, "Wizardweave Turban", 14130, "Wizardweave Turban", 1, 300, "tailoring", 300, 18450, nil, nil, "Joy Ar'nareth", "Azshara", 30.02, 40.14, "ah", 14505, "Pattern: Wizardweave Turban", "", "", "", 0)
 
 
--- All 45 Journeyman and 60 Expert writs have confirmed turn-in NPCs above.
+-- All 45 Journeyman, 60 Expert, and 43 of 45 Artisan writs have confirmed turn-in destinations above (148/150).
 -- Artisan writs use 9 zone slots across each profession block:
 -- Azshara, Blasted Lands, Burning Steppes, Deadwind Pass, Eastern Plaguelands,
--- [Slot 5 unhinted: Hyjal-border/unconfirmed], Silithus, Western Plaguelands, Winterspring.
--- These 13 zone-only hints stay unconfirmed until a completed turn-in is observed in play.
+-- Mount Hyjal (or Hyjal-border Winterspring), Silithus, Western Plaguelands, Winterspring.
+-- These 2 remaining Slot 6 zone-only hints stay unconfirmed until a completed turn-in is observed in play.
 ns.WRIT_ZONE_HINTS = {
-	[264125] = "Azshara",             -- Radiant Circlet
-	[264129] = "Eastern Plaguelands", -- Imperial Plate Chest
-	[264131] = "Silithus",            -- Huge Thorium Battleaxe
-	[264132] = "Western Plaguelands", -- Arcanite Skeleton Key
-	[264137] = "Deadwind Pass",       -- Gnomish Alarm-O-Bot
-	[264138] = "Eastern Plaguelands", -- Goblin Jumper Cables XL
-	[264142] = "Winterspring",        -- Tranquil Mechanical Yeti
-	[264143] = "Azshara",             -- Wicked Leather Pants
-	[264144] = "Blasted Lands",       -- Gordok Ogre Suit
-	[264145] = "Burning Steppes",     -- Volcanic Breastplate
-	[264149] = "Silithus",            -- Heavy Scorpid Helm
-	[264151] = "Winterspring",        -- Frostsaber Boots
-	[264159] = "Western Plaguelands", -- Ghostweave Vest
+	[264130] = "Mount Hyjal", -- Darkrune Gauntlets
+	[264157] = "Mount Hyjal", -- Cenarion Herb Bag
 }

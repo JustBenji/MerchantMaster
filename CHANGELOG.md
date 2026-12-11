@@ -2,6 +2,10 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.14] - 2026-12-11
+
+*   **Craftsman's Writ Delivery Locations Expanded (`148/150` Confirmed):** Mined local Forever/Questie/cache databases and upstream Forever addon catalogs to confirm `15` previously unmapped Artisan writ turn-in destinations (`43/45` Artisan, `148/150` total), including **Mount Hyjal** (`Field Repair Bot 74A` -> `Kaylaena Springwhisper`), two interactive object turn-ins (`Volcanic Breastplate` -> `Scorched Dwarf`, `Ghostweave Vest` -> `An Old Tombstone`), and in-game sighted customer `Ziv'al` (`Wicked Leather Pants` in Azshara). Updated the remaining `2` unconfirmed Slot 6 writs (`Darkrune Gauntlets`, `Cenarion Herb Bag`) to `Mount Hyjal (likely)` hints and harmonized `Mukomonji`'s coordinates (`62.39, 52.85`).
+
 ## [3.7.13] - 2026-12-11
 
 *   **Persistent Top Header Bar & Docked Writ Dump Strip:** Kept the **Mail Items** header and `[Items] [Recipients]` tab bar consistently docked at the top (`56px` compact strip on **Send Mail**; clicking **Items** switches back to Inbox cleanly). Moved **Writ Dump** and **Auto Send** out of **Mail Recipients** into their own compact bar (`MerchantMasterWritDumpBar`) docked directly underneath whichever panel is at the bottom whenever your configured **Writ Dump** character is selected in **Send Mail**.

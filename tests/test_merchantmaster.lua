@@ -153,7 +153,7 @@ do
 		"MP 289560 skillups 280/300/320/340 with Runed Truesilver Rod")
 end
 
--- 2c. Craftsman's Writ turn-ins: Expert 60/60, Artisan 28/45, 13 zone hints, 15 special Favor unlocks
+-- 2c. Craftsman's Writ turn-ins: Expert 60/60, Artisan 43/45 (148/150), 2 zone hints, 15 special Favor unlocks
 do
 	local want = {
 		[264040] = { "Murache", "Ashenvale", 64.5, 79.2 },
@@ -163,11 +163,20 @@ do
 		[264090] = { "Rhapsody Shindigger", "The Hinterlands", 26.9, 48.6 },
 		[264092] = { "Garek", "Badlands", 61.8, 54.2 },
 	}
-	local mapped, expertZones, expertNPCs, expertExact = 0, 0, 0, 0
+	local wantArtisan = {
+		[264121] = { "Earthcaller Franzahl", "Winterspring", 53.98, 90.39 },
+		[264139] = { "Kaylaena Springwhisper", "Mount Hyjal", 60.1, 61.18 },
+		[264143] = { "Ziv'al", "Azshara", 52.5, 22.03 },
+		[264145] = { "Scorched Dwarf", "Burning Steppes", 84.37, 26.83 },
+		[264159] = { "An Old Tombstone", "Western Plaguelands", 49.88, 77.5 },
+	}
+	local mapped, artisanMapped, expertZones, expertNPCs, expertExact = 0, 0, 0, 0, 0
 	local artisanZones, artisanNPCs, artisanExact = 0, 0, 0
 	for _, w in ipairs(ns.WRITS) do
 		local e = want[w.itemID]
 		if e and w.npc == e[1] and w.zone == e[2] and w.x == e[3] and w.y == e[4] then mapped = mapped + 1 end
+		local ae = wantArtisan[w.itemID]
+		if ae and w.npc == ae[1] and w.zone == ae[2] and w.x == ae[3] and w.y == ae[4] then artisanMapped = artisanMapped + 1 end
 		if w.rep == 225 then
 			if w.zone then expertZones = expertZones + 1 end
 			if w.npc then expertNPCs = expertNPCs + 1 end
@@ -182,15 +191,16 @@ do
 		end
 	end
 	check(mapped == 6, "6 newly mapped writs carry exact NPC + zone + coords, got " .. mapped)
+	check(artisanMapped == 5, "5 spot-checked newly mapped Artisan writs carry exact NPC/Object + zone + coords, got " .. artisanMapped)
 	check(expertZones == 60 and expertNPCs == 60 and expertExact == 60,
 		string.format("Expert writs have %d/60 confirmed zones, %d/60 NPCs, and %d/60 exact locations", expertZones, expertNPCs, expertExact))
-	check(artisanZones == 28 and artisanNPCs == 28 and artisanExact == 28,
-		string.format("Artisan writs have %d/28 confirmed zones, %d/28 NPCs, and %d/28 exact locations", artisanZones, artisanNPCs, artisanExact))
+	check(artisanZones == 43 and artisanNPCs == 43 and artisanExact == 43,
+		string.format("Artisan writs have %d/43 confirmed zones, %d/43 NPCs, and %d/43 exact locations", artisanZones, artisanNPCs, artisanExact))
 	local hints = 0
 	for _ in pairs(ns.WRIT_ZONE_HINTS) do hints = hints + 1 end
-	check(hints == 13 and ns.WRIT_ZONE_HINTS[264125] == "Azshara" and ns.WRIT_ZONE_HINTS[264132] == "Western Plaguelands"
-		and ns.WRIT_ZONE_HINTS[264151] == "Winterspring" and ns.WRIT_ZONE_HINTS[264121] == nil,
-		"The 13 Artisan hints retain their catalog slot zones and leave Slot 5 unhinted")
+	check(hints == 2 and ns.WRIT_ZONE_HINTS[264130] == "Mount Hyjal" and ns.WRIT_ZONE_HINTS[264157] == "Mount Hyjal"
+		and ns.WRIT_ZONE_HINTS[264125] == nil,
+		"The 2 remaining Artisan hints retain their Mount Hyjal slot and exclude confirmed writs")
 	check(#ns.SPECIAL_REP_UNLOCKS == 15, "15 SPECIAL_REP_UNLOCKS, got " .. #ns.SPECIAL_REP_UNLOCKS)
 	local sp = {}
 	for _, u in ipairs(ns.SPECIAL_REP_UNLOCKS) do sp[u.itemID] = u end
@@ -1687,20 +1697,20 @@ do
 		"Sanitizer preserves turn-ins and unsourced entries")
 
 	local hinted
-	for _, w in ipairs(savedWrits) do if w.itemID == 264125 then hinted = w end end
+	for _, w in ipairs(savedWrits) do if w.itemID == 264130 then hinted = w end end
 	check(hinted ~= nil, "Known Artisan hint fixture exists")
 	local previous = savedLearned[hinted.itemID]
 	savedLearned[hinted.itemID] = nil
 	ns.WRITS = { hinted }
 	local rows = ns.BuildWritRows({ zoneFilter = "all", profFilter = "all", unlockFilter = "all" })
-	check(rows[1].zoneSource == "hint" and rows[1].zoneHint == "Azshara" and rows[1].zone == "Unmapped"
-		and rows[1].areaDisplay == "|cff888888Azshara (likely)|r", "Hint rows expose gray likely area without confirming it")
+	check(rows[1].zoneSource == "hint" and rows[1].zoneHint == "Mount Hyjal" and rows[1].zone == "Unmapped"
+		and rows[1].areaDisplay == "|cff888888Mount Hyjal (likely)|r", "Hint rows expose gray likely area without confirming it")
 	ns.app.ui.writsTable.setRows(rows)
 	local rendered = ns.app.ui.writsTable.scrollBox._frames[1]
 	check(rendered:GetScript("OnEnter") == nil, "Writ row has no item tooltip handler")
 	GameTooltip:ClearLines()
 	rendered.cells[1]:GetScript("OnEnter")(rendered.cells[1])
-	check(table.concat(GameTooltip._lines, " "):find("Azshara (likely)", 1, true) ~= nil, "Writ tooltip shows likely area")
+	check(table.concat(GameTooltip._lines, " "):find("Mount Hyjal (likely)", 1, true) ~= nil, "Writ tooltip shows likely area")
 	GameTooltip:Hide()
 	savedLearned[hinted.itemID] = { zone = "Stormwind City", npc = "Learned NPC", x = 30, y = 40 }
 	rows = ns.BuildWritRows({ zoneFilter = "Stormwind City", profFilter = "all", unlockFilter = "all" })

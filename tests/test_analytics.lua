@@ -1958,32 +1958,32 @@ test("R6 mailbox pre-hook, shifted slot rapid loot, live listed sync, AH owned s
         MerchantMasterDB.learnedWritZones = {}
         local mapCalls = 0
         _G.C_QuestLog.GetNextWaypoint = function() mapCalls = mapCalls + 1; return 1428, 0.652, 0.241 end
-        _G.C_QuestLog.GetQuestsOnMap = function() mapCalls = mapCalls + 1; return { { questID = 94325, x = 0.409, y = 0.28 } } end
+        _G.C_QuestLog.GetQuestsOnMap = function() mapCalls = mapCalls + 1; return { { questID = 94330, x = 0.409, y = 0.28 } } end
         check(not Capture.frame._events.QUEST_ACCEPTED, "Capture does not register QUEST_ACCEPTED")
         check(Capture.LearnWritZoneFromQuest == nil, "Quest-accept location learner is removed")
-        fire("QUEST_ACCEPTED", 1, 94325)
+        fire("QUEST_ACCEPTED", 1, 94330)
         advanceTime(1)
-        check(MerchantMasterDB.learnedWritZones[264125] == nil and mapCalls == 0,
-            "Accepting Radiant Circlet does not persist or query waypoint locations")
+        check(MerchantMasterDB.learnedWritZones[264130] == nil and mapCalls == 0,
+            "Accepting Darkrune Gauntlets does not persist or query waypoint locations")
 
         mockZone = "Burning Steppes"
         _G.UnitName = function(u) return u == "npc" and "Tinkee Steamboil" or playerShort end
-        mockQuest = 94325
+        mockQuest = 94330
         GetQuestReward(1)
-        fire("QUEST_TURNED_IN", 94325, 0, 0)
+        fire("QUEST_TURNED_IN", 94330, 0, 0)
         _G.UnitName = oldUnitName
-        local lwTurnin = MerchantMasterDB.learnedWritZones[264125]
+        local lwTurnin = MerchantMasterDB.learnedWritZones[264130]
         check(lwTurnin and lwTurnin.zone == "Burning Steppes" and lwTurnin.subzone == "Test Camp"
             and lwTurnin.npc == "Tinkee Steamboil" and lwTurnin.x == 50 and lwTurnin.y == 50
             and lwTurnin.source == "turnin" and lwTurnin.at == mockNow,
             "Completed turn-in persists exact zone, subzone, NPC, coordinates and timestamp")
         local writ
-        for _, entry in ipairs(host.WRITS) do if entry.itemID == 264125 then writ = entry; break end end
+        for _, entry in ipairs(host.WRITS) do if entry.itemID == 264130 then writ = entry; break end end
         local learnedZone, learnedSource = host.GetWritZoneInfo(writ)
         check(learnedZone == "Burning Steppes" and learnedSource == "learned", "Confirmed turn-in resolves as learned")
 
         local synthetic = { zone = "Synthetic Vale", npc = "Fixture", source = "synthetic" }
-        local zones = { [264125] = lwTurnin, [900001] = { zone = "Badlands", source = "quest_accept" },
+        local zones = { [264130] = lwTurnin, [900001] = { zone = "Badlands", source = "quest_accept" },
             [900002] = { zone = "Dustwallow Marsh", source = "bettermaps" },
             [900003] = { zone = "Mulgore", source = "quest_accept" },
             [900004] = synthetic, [900005] = { source = "bettermaps" } }
@@ -1992,17 +1992,17 @@ test("R6 mailbox pre-hook, shifted slot rapid loot, live listed sync, AH owned s
         check(Capture.SanitizeLearnedWritZones(zones), "Sanitizer removes unconfirmed sources in every zone and unknown IDs")
         check(zones[900001] == nil and zones[900002] == nil and zones[900003] == nil and zones[900005] == nil,
             "Both stale source types are removed even without a zone")
-        check(zones[264125] == lwTurnin and zones[900004] == synthetic, "Sanitizer preserves completed turn-ins and synthetic entries")
+        check(zones[264130] == lwTurnin and zones[900004] == synthetic, "Sanitizer preserves completed turn-ins and synthetic entries")
         check(not Capture.SanitizeLearnedWritZones(zones), "Sanitizer is idempotent")
         zones[900006] = { source = "quest_accept", zone = "Feralas" }
         check(Capture.SyncActiveWritQuests() == 0 and zones[900006] == nil and mapCalls == 0,
             "Compatibility sync only sanitizes and never queries quests")
-        zones[264125] = { zone = "Dustwallow Marsh", source = "bettermaps" }
+        zones[264130] = { zone = "Dustwallow Marsh", source = "bettermaps" }
         local staleZone, staleSource = host.GetWritZoneInfo(writ)
-        check(staleZone == "Azshara" and staleSource == "hint", "Zone lookup ignores stale sources before login sanitization")
+        check(staleZone == "Mount Hyjal" and staleSource == "hint", "Zone lookup ignores stale sources before login sanitization")
         zones[900007] = { zone = "Badlands", source = "quest_accept" }
         reloadCapture(true)
-        check(zones[264125] == nil and zones[900007] == nil and zones[900004] == synthetic,
+        check(zones[264130] == nil and zones[900007] == nil and zones[900004] == synthetic,
             "PLAYER_LOGIN immediately sanitizes stale sources and preserves synthetic data")
 
     end)
