@@ -1010,14 +1010,18 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 			end
 		end
 		if hist7d then
+			local qty7d = (not isLocalOnly and type(ns.Pricing.GetItemSnapshotQty7d) == "function")
+				and ns.Pricing.GetItemSnapshotQty7d(itemID, econKey) or nil
 			for d = curDay - 6, curDay do
 				if not liveDays[d] then
 					local p = safeNumber(hist7d.prices[d])
 					if p and p > 0 then
+						local q7 = qty7d and type(qty7d.qtys) == "table" and safeNumber(qty7d.qtys[d]) or nil
 						points[#points + 1] = {
 							d = d,
 							lastP = p,
 							obsP = p,
+							lastQ = (q7 and q7 >= 0) and q7 or nil,
 							at = math.min(now, d * 86400),
 							source = "snapshot",
 						}
@@ -1145,12 +1149,20 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 			end
 		end
 		if hist24 then
+			local qty24 = (not isLocalOnly and type(ns.Pricing.GetItemSnapshotQty24) == "function")
+				and ns.Pricing.GetItemSnapshotQty24(itemID, econKey) or nil
 			for h = startHour, curHour do
 				if not hourSource[h] then
 					local p = safeNumber(hist24.prices[h])
 					if p and p > 0 then
+						local q24 = qty24 and type(qty24.qtys) == "table" and safeNumber(qty24.qtys[h]) or nil
 						local stamp = math.min(now, h * 3600)
-						byStamp[stamp] = { stamp = stamp, price = p, fromSnapshot = true }
+						byStamp[stamp] = {
+							stamp = stamp,
+							price = p,
+							qty = (q24 and q24 >= 0) and q24 or nil,
+							fromSnapshot = true,
+						}
 						hourSource[h] = "snapshot"
 						snapAdded = snapAdded + 1
 					end
@@ -17175,7 +17187,7 @@ local function buildLiveMacroFallback(econOverride)
 	end
 	local getSeg = ns.Pricing and ns.Pricing.GetItemSegmentKey
 	local getHist = ns.GetItemHistoricalPrice or (ns.Pricing and ns.Pricing.GetItemHistoricalPrice)
-	local function addItem(id, p, qty, ts, baseRef)
+	local function addItem(id, p, qty, ts, baseRef, numAuctions)
 		if not p or p <= 0 or not qty or qty <= 0 then return end
 		local seg = getSeg and getSeg(id) or "all"
 		local bAll = buckets.all
@@ -17183,15 +17195,16 @@ local function buildLiveMacroFallback(econOverride)
 		local ref = (baseRef and baseRef > 0) and baseRef or (getHist and getHist(id, econKey)) or p
 		local ratio = (ref and ref > 0) and (p / ref) or 1.0
 		if ratio < 0.25 then ratio = 0.25 elseif ratio > 4.0 then ratio = 4.0 end
+		local lotCnt = (tonumber(numAuctions) and tonumber(numAuctions) > 0) and tonumber(numAuctions) or 1
 		bAll.ratioSum = bAll.ratioSum + ratio
 		bAll.ratioCount = bAll.ratioCount + 1
-		bAll.lots = bAll.lots + qty
+		bAll.lots = bAll.lots + lotCnt
 		bAll.items = bAll.items + 1
 		if ts and ts > bAll.latestAt then bAll.latestAt = ts end
 		if bSeg then
 			bSeg.ratioSum = bSeg.ratioSum + ratio
 			bSeg.ratioCount = bSeg.ratioCount + 1
-			bSeg.lots = bSeg.lots + qty
+			bSeg.lots = bSeg.lots + lotCnt
 			bSeg.items = bSeg.items + 1
 			if ts and ts > bSeg.latestAt then bSeg.latestAt = ts end
 		end
@@ -17202,7 +17215,7 @@ local function buildLiveMacroFallback(econOverride)
 				local p = tonumber(rec.price) or tonumber(rec.minBuyout) or tonumber(rec.lastPrice) or tonumber(rec.lastPositive)
 				local q = tonumber(rec.qty) or (p and 1 or 0)
 				local ts = tonumber(rec.updatedAt) or tonumber(rec.at) or 0
-				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue))
+				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue), rec.numAuctions)
 			end
 		end
 	end
@@ -17213,7 +17226,7 @@ local function buildLiveMacroFallback(econOverride)
 				local p = tonumber(rec.minBuyout) or tonumber(rec.marketValue)
 				local q = tonumber(rec.qty) or 0
 				local ts = tonumber(rec.updatedAt) or 0
-				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue))
+				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue), rec.numAuctions)
 			end
 		end
 	end

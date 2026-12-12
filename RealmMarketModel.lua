@@ -229,6 +229,52 @@ local function unpackCur(cur)
 	}
 end
 
+local function computeCompatMood(idx, bLo, bHi, lots, lLo, lHi, newQ, sold, canc, exp, kappa)
+	local pLo = math.max(1, tonumber(bLo) or tonumber(idx) or 100)
+	local pHi = math.max(pLo, tonumber(bHi) or pLo)
+	local pMid = math.sqrt(pLo * pHi)
+	local sp = 0.5 * math.log(pHi / pLo)
+	if sp < 0.03 then sp = 0.03 end
+	local zp = math.max(-4, math.min(4, math.log(math.max(1, tonumber(idx) or pMid) / pMid) / sp))
+
+	local qLo = math.max(1, (tonumber(lLo) or 0) + 1)
+	local qHi = math.max(qLo, (tonumber(lHi) or 0) + 1)
+	local qMid = math.sqrt(qLo * qHi)
+	local ss = 0.5 * math.log(qHi / qLo)
+	if ss < 0.14 then ss = 0.14 end
+	local zs = math.max(-4, math.min(4, math.log(((tonumber(lots) or 0) + 1) / qMid) / ss))
+
+	local nq = tonumber(newQ) or 0
+	local so = tonumber(sold) or 0
+	local ca = tonumber(canc) or 0
+	local ex = tonumber(exp) or 0
+	local tot = nq + so + ca + ex
+	local netDrain = tot > 0 and (((so + ca + ex) - nq) / (tot + (kappa or 10))) or 0
+	local x = (zp - zs + 0.5 * netDrain) / 2.5
+	local e2x = math.exp(2 * x)
+	return (e2x - 1) / (e2x + 1)
+end
+
+local function compatMoodLabel(mood)
+	if mood <= -0.15 then return "Buyer's Market" end
+	if mood >= 0.15 then return "Seller's Market" end
+	return "Balanced"
+end
+
+local function computeScarcity(lots, lLo, lHi, fallbackMean)
+	local normLots
+	if (tonumber(lLo) or 0) > 0 and (tonumber(lHi) or 0) > 0 then
+		normLots = math.max(0, math.sqrt(((tonumber(lLo) or 0) + 1) * ((tonumber(lHi) or 0) + 1)) - 1)
+	else
+		normLots = math.max(0, tonumber(fallbackMean) or 0)
+	end
+	local curLots = math.max(0, tonumber(lots) or 0)
+	local ratio = 100.0 * ((normLots + 1.0) / (curLots + 1.0))
+	if ratio < 25.0 then ratio = 25.0 elseif ratio > 250.0 then ratio = 250.0 end
+	local pctVsNorm = normLots > 0 and (((curLots - normLots) / normLots) * 100.0) or 0.0
+	return ratio, pctVsNorm, normLots
+end
+
 local function resolveZoomStartIndex(tsArr, latestTs, zoomKey, maxN)
 	local n = maxN and math.min(#tsArr, maxN) or #tsArr
 	if n <= 1 then return 1 end
@@ -239,12 +285,11 @@ local function resolveZoomStartIndex(tsArr, latestTs, zoomKey, maxN)
 			break
 		end
 	end
-	if zoomKey == "30d" then return 1 end
 	local anchorTs = tonumber(tsArr[n]) or tonumber(latestTs) or 0
 	local cutoff = anchorTs - (hours * 3600)
 	local startIdx = n
 	for i = 1, n do
-		if (tonumber(tsArr[i]) or 0) >= cutoff then
+		if (tonumber(tsArr[i]) or 0) > cutoff then
 			startIdx = i
 			break
 		end
@@ -337,14 +382,23 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 
 	local points, bandUpper, bandLower, lotUpper, lotLower, zones = {}, {}, {}, {}, {}, {}
 	local lotsBaseSum, lotsBaseCnt = 0, 0
+	local flowSum, flowCnt = 0, 0
 	for i = startIdx, n do
 		local lv = tonumber(lotsArr[i]) or 0
 		if lv > 0 then
 			lotsBaseSum = lotsBaseSum + lv
 			lotsBaseCnt = lotsBaseCnt + 1
 		end
+		local fv = (tonumber(newQArr[i]) or 0) + (tonumber(soldArr[i]) or 0) + (tonumber(cancArr[i]) or 0) + (tonumber(expArr[i]) or 0)
+		if fv > 0 then
+			flowSum = flowSum + fv
+			flowCnt = flowCnt + 1
+		end
 	end
 	local lotsMean = lotsBaseCnt > 0 and (lotsBaseSum / lotsBaseCnt) or 0
+	local compatKappa = math.max(10.0, flowCnt > 0 and (0.1 * (flowSum / flowCnt)) or 10.0)
+	local macroVer = tonumber(data.v) or 3
+	local useCompatMood = (macroVer <= 3) and not (data.isFallback == true)
 
 	local span = n - startIdx + 1
 	if span <= MAX_SLICE_POINTS then
@@ -362,17 +416,19 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			local canc = tonumber(cancArr[i]) or 0
 			local exp = tonumber(expArr[i]) or 0
 			local act = tonumber(actArr[i]) or 0
-			local mood = (tonumber(mood1000Arr[i]) or 0) / 1000
+			local mood = useCompatMood
+				and computeCompatMood(idx, bLo, bHi, lots, lLo, lHi, newQ, sold, canc, exp, compatKappa)
+				or ((tonumber(mood1000Arr[i]) or 0) / 1000)
 			local mov = tonumber(movArr[i]) or 0
 			local lbl = M.FormatHourLabel(ts, longSpan)
 			local pIdx = #points + 1
-			local invIdx = 200 - (lotsMean > 0 and (100 * lots / lotsMean) or 100)
+			local invIdx, invPctVsNorm, normLots = computeScarcity(lots, lLo, lHi, lotsMean)
 
 			local zoneKind = nil
 			if idx < bLo and lots > lHi and lHi > 0 then
 				zoneKind = "buy"
 				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
-			elseif idx > bHi and lots < lLo and lLo > 0 then
+			elseif idx > bHi and lHi > 0 and ((lLo > 0 and lots < lLo) or (lLo == 0 and lots <= 1)) then
 				zoneKind = "sell"
 				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
 			end
@@ -398,6 +454,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				mood = mood,
 				mov = mov,
 				invSup = invIdx,
+				invPctVsNorm = invPctVsNorm,
+				normLots = normLots,
 				zone = zoneKind,
 			}
 			bandUpper[pIdx] = bHi
@@ -406,7 +464,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			lotLower[pIdx] = lLo
 		end
 	else
-		-- Downsample long-window (30d / >168pt) series into <= 168 buckets while preserving endpoints & Buy/Sell spots.
+		-- Downsample long-window (30d / >168pt) series into <= 168 buckets while preserving Buy/Sell markers cleanly.
 		for b = 1, MAX_SLICE_POINTS do
 			local bStart = startIdx + math.floor((b - 1) * span / MAX_SLICE_POINTS)
 			local bEnd = (b == MAX_SLICE_POINTS) and n or (startIdx + math.floor(b * span / MAX_SLICE_POINTS) - 1)
@@ -414,7 +472,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			local cnt = bEnd - bStart + 1
 			local sumIdx, sumBLo, sumBHi, sumLots, sumLLo, sumLHi = 0, 0, 0, 0, 0, 0
 			local sumVel, sumNewQ, sumSold, sumCanc, sumExp, sumAct, sumMood, sumMov = 0, 0, 0, 0, 0, 0, 0, 0
-			local bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneLots, bestZoneBLo, bestZoneBHi, bestZoneLLo, bestZoneLHi = nil, -1, nil, nil, nil, nil, nil, nil
+			local bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneI = nil, -1, nil, nil
 			for i = bStart, bEnd do
 				local rawIdx = tonumber(idx10Arr[i]) or 1000
 				local idx = rawIdx / 10
@@ -423,6 +481,10 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				local lots = tonumber(lotsArr[i]) or 0
 				local lLo = tonumber(lLoArr[i]) or lots
 				local lHi = tonumber(lHiArr[i]) or lots
+				local nqv = tonumber(newQArr[i]) or 0
+				local sov = tonumber(soldArr[i]) or 0
+				local cav = tonumber(cancArr[i]) or 0
+				local exv = tonumber(expArr[i]) or 0
 				sumIdx = sumIdx + idx
 				sumBLo = sumBLo + bLo
 				sumBHi = sumBHi + bHi
@@ -430,41 +492,48 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				sumLLo = sumLLo + lLo
 				sumLHi = sumLHi + lHi
 				sumVel = sumVel + (tonumber(velArr[i]) or 0)
-				sumNewQ = sumNewQ + (tonumber(newQArr[i]) or 0)
-				sumSold = sumSold + (tonumber(soldArr[i]) or 0)
-				sumCanc = sumCanc + (tonumber(cancArr[i]) or 0)
-				sumExp = sumExp + (tonumber(expArr[i]) or 0)
+				sumNewQ = sumNewQ + nqv
+				sumSold = sumSold + sov
+				sumCanc = sumCanc + cav
+				sumExp = sumExp + exv
 				sumAct = sumAct + (tonumber(actArr[i]) or 0)
-				sumMood = sumMood + ((tonumber(mood1000Arr[i]) or 0) / 1000)
+				local mv = useCompatMood
+					and computeCompatMood(idx, bLo, bHi, lots, lLo, lHi, nqv, sov, cav, exv, compatKappa)
+					or ((tonumber(mood1000Arr[i]) or 0) / 1000)
+				sumMood = sumMood + mv
 				sumMov = sumMov + (tonumber(movArr[i]) or 0)
 				if idx < bLo and lots > lHi and lHi > 0 then
 					local sc = bLo - idx
 					if sc > bestZoneScore then
-						bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneLots, bestZoneBLo, bestZoneBHi, bestZoneLLo, bestZoneLHi = "buy", sc, idx, lots, bLo, bHi, lLo, lHi
+						bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneI = "buy", sc, idx, i
 					end
-				elseif idx > bHi and lots < lLo and lLo > 0 then
+				elseif idx > bHi and lHi > 0 and ((lLo > 0 and lots < lLo) or (lLo == 0 and lots <= 1)) then
 					local sc = idx - bHi
 					if sc > bestZoneScore then
-						bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneLots, bestZoneBLo, bestZoneBHi, bestZoneLLo, bestZoneLHi = "sell", sc, idx, lots, bLo, bHi, lLo, lHi
+						bestZoneKind, bestZoneScore, bestZoneIdx, bestZoneI = "sell", sc, idx, i
 					end
 				end
 			end
 			local repI = (b == 1) and bStart or ((b == MAX_SLICE_POINTS) and bEnd or math.floor((bStart + bEnd) * 0.5))
 			local ts = tonumber(tsArr[repI]) or 0
 			local invC = 1.0 / cnt
-			local idx = bestZoneIdx or (sumIdx * invC)
-			local bLo = bestZoneBLo or (sumBLo * invC)
-			local bHi = bestZoneBHi or (sumBHi * invC)
-			local lots = bestZoneLots or (sumLots * invC)
-			local lLo = bestZoneLLo or (sumLLo * invC)
-			local lHi = bestZoneLHi or (sumLHi * invC)
+			local idx = sumIdx * invC
+			local bLo = sumBLo * invC
+			local bHi = sumBHi * invC
+			local lots = sumLots * invC
+			local lLo = sumLLo * invC
+			local lHi = sumLHi * invC
 			local lbl = M.FormatHourLabel(ts, longSpan)
 			local pIdx = #points + 1
-			local invIdx = 200 - (lotsMean > 0 and (100 * lots / lotsMean) or 100)
+			local invIdx, invPctVsNorm, normLots = computeScarcity(lots, lLo, lHi, lotsMean)
 			if bestZoneKind == "buy" then
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+				local zTs = tonumber(tsArr[bestZoneI]) or ts
+				local zLbl = M.FormatHourLabel(zTs, longSpan)
+				zones[#zones + 1] = { index = pIdx, ts = zTs, key = zLbl, value = bestZoneIdx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
 			elseif bestZoneKind == "sell" then
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+				local zTs = tonumber(tsArr[bestZoneI]) or ts
+				local zLbl = M.FormatHourLabel(zTs, longSpan)
+				zones[#zones + 1] = { index = pIdx, ts = zTs, key = zLbl, value = bestZoneIdx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
 			end
 			points[pIdx] = {
 				day = lbl,
@@ -487,6 +556,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				mood = sumMood * invC,
 				mov = sumMov * invC,
 				invSup = invIdx,
+				invPctVsNorm = invPctVsNorm,
+				normLots = normLots,
 				zone = bestZoneKind,
 			}
 			bandUpper[pIdx] = bHi
@@ -494,6 +565,13 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			lotUpper[pIdx] = lHi
 			lotLower[pIdx] = lLo
 		end
+	end
+
+	local curOut = unpackCur(segData.cur)
+	if useCompatMood and #points > 0 then
+		local lastPt = points[#points]
+		curOut.mood = lastPt.mood
+		curOut.mLbl = compatMoodLabel(lastPt.mood)
 	end
 
 	local slice = {
@@ -508,7 +586,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		segKey = key,
 		segLabel = SEG_LABELS[key] or "All Realm",
 		zoomKey = zKey,
-		cur = unpackCur(segData.cur),
+		cur = curOut,
 		points = points,
 		band = { upper = bandUpper, lower = bandLower },
 		lotBand = { upper = lotUpper, lower = lotLower },
@@ -572,14 +650,25 @@ function M.GetCompareRows(zoomKey, econOverride)
 			return meta
 		end
 
+		local useCompatMood = ((tonumber(data.v) or 3) <= 3) and not (data.isFallback == true)
 		for _, seg in ipairs(SEGMENTS) do
 			local segData = dMap[seg.key]
-			if type(segData) ~= "table" and seg.key ~= "all" and type(dMap.all) == "table" then
-				segData = dMap.all
-			end
 			local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
 			local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
 			local cur = unpackCur(type(segData) == "table" and segData.cur or nil)
+			if useCompatMood and n > 0 and type(segData) == "table" then
+				local bLoV = ((segData.bLo10 and tonumber(segData.bLo10[n])) or tonumber(idx10Arr[n]) or 1000) / 10
+				local bHiV = ((segData.bHi10 and tonumber(segData.bHi10[n])) or tonumber(idx10Arr[n]) or 1000) / 10
+				local lotsV = (segData.lots and tonumber(segData.lots[n])) or 0
+				local lLoV = (segData.lLo and tonumber(segData.lLo[n])) or lotsV
+				local lHiV = (segData.lHi and tonumber(segData.lHi[n])) or lotsV
+				local nqV = (segData.newQ and tonumber(segData.newQ[n])) or 0
+				local soV = (segData.sold and tonumber(segData.sold[n])) or 0
+				local caV = (segData.canc and tonumber(segData.canc[n])) or 0
+				local exV = (segData.exp and tonumber(segData.exp[n])) or 0
+				cur.mood = computeCompatMood(cur.idx, bLoV, bHiV, lotsV, lLoV, lHiV, nqV, soV, caV, exV, 10)
+				cur.mLbl = compatMoodLabel(cur.mood)
+			end
 			local normPts = {}
 			if n > 0 then
 				local meta = getBucketMeta(n)
@@ -612,11 +701,14 @@ function M.GetCompareRows(zoomKey, econOverride)
 					}
 				end
 			end
+			local winChgPct = (#normPts >= 2 and normPts[#normPts].value) and (normPts[#normPts].value - 100.0) or nil
 			rows[#rows + 1] = {
 				segKey = seg.key,
 				segLabel = seg.label,
+				hasData = (n > 0),
 				cur = cur,
 				normPoints = normPts,
+				windowChgPct = winChgPct,
 			}
 		end
 	else
@@ -635,11 +727,14 @@ function M.GetCompareRows(zoomKey, econOverride)
 					rawIdx = pt.idx,
 				}
 			end
+			local winChgPct = (#normPts >= 2 and normPts[#normPts].value) and (normPts[#normPts].value - 100.0) or nil
 			rows[#rows + 1] = {
 				segKey = seg.key,
 				segLabel = seg.label,
+				hasData = sl.hasData and not sl.fallbackToAll,
 				cur = sl.cur,
 				normPoints = normPts,
+				windowChgPct = winChgPct,
 			}
 		end
 	end
@@ -733,8 +828,8 @@ function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
 			label = lbl,
 			sortKey = h,
 			count = b.count,
-			value = b.count > 0 and (b.idx / c) or (sl.cur.idx or 100),
-			idx = b.count > 0 and (b.idx / c) or (sl.cur.idx or 100),
+			value = b.count > 0 and (b.idx / c) or nil,
+			idx = b.count > 0 and (b.idx / c) or nil,
 			lots = b.count > 0 and (b.lots / c) or 0,
 			vel = b.count > 0 and (b.vel / c) or 0,
 			newQ = b.count > 0 and (b.newQ / c) or 0,
@@ -779,6 +874,19 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 		}
 	end
 	local cur = unpackCur(segData.cur)
+	if (tonumber(data.v) or 3) <= 3 and not (data.isFallback == true) and n > 0 then
+		local bLoV = ((segData.bLo10 and tonumber(segData.bLo10[n])) or tonumber(idx10Arr[n]) or 1000) / 10
+		local bHiV = ((segData.bHi10 and tonumber(segData.bHi10[n])) or tonumber(idx10Arr[n]) or 1000) / 10
+		local lotsV = (segData.lots and tonumber(segData.lots[n])) or 0
+		local lLoV = (segData.lLo and tonumber(segData.lLo[n])) or lotsV
+		local lHiV = (segData.lHi and tonumber(segData.lHi[n])) or lotsV
+		local nqV = (segData.newQ and tonumber(segData.newQ[n])) or 0
+		local soV = (segData.sold and tonumber(segData.sold[n])) or 0
+		local caV = (segData.canc and tonumber(segData.canc[n])) or 0
+		local exV = (segData.exp and tonumber(segData.exp[n])) or 0
+		cur.mood = computeCompatMood(cur.idx, bLoV, bHiV, lotsV, lLoV, lHiV, nqV, soV, caV, exV, 10)
+		cur.mLbl = compatMoodLabel(cur.mood)
+	end
 	return {
 		hasData = true,
 		isFallback = (data.isFallback == true),
@@ -818,7 +926,7 @@ local GUIDE_SECTIONS = {
 			{
 				badge = "blue",
 				term = "Balanced Market",
-				text = "Both prices and available stock are sitting near normal 30-day levels. Normal day-to-day margins with no extreme shortage or flood.",
+				text = "Both prices and available stock are sitting near normal 7-day levels. Normal day-to-day margins with no extreme shortage or flood.",
 			},
 		},
 	},
@@ -829,7 +937,7 @@ local GUIDE_SECTIONS = {
 			{
 				badge = "blue",
 				term = "Price Index (100 = Normal)",
-				text = "100 is today's category price compared to its usual 30-day average. 115 means roughly 15% pricier than usual; 85 means roughly 15% cheaper than usual.",
+				text = "100 is today's category price compared to its usual 7-day average. 115 means roughly 15% pricier than usual; 85 means roughly 15% cheaper than usual.",
 			},
 			{
 				badge = "band",
@@ -849,12 +957,12 @@ local GUIDE_SECTIONS = {
 			{
 				badge = "orange",
 				term = "Active Lots (Orange Line - AH Stock)",
-				text = "Total item units currently posted on the AH in that category (shows crowded vs empty shelves -- NOT the number of online players).",
+				text = "Total active auction listings (lots) currently posted on the AH in that category (shows crowded vs empty shelves -- NOT the number of online players).",
 			},
 			{
 				badge = "green",
 				term = "Est. Sold / Hr & Total AH Action",
-				text = "Est. Sold / Hr watches the cheapest stacks actually disappear between scans. Total AH Action adds New + Sold + Cancelled + Expired per hour so you can tell real sales apart from cancel-scan repost wars.",
+				text = "Est. Sold / Hr counts partial stack shrinks and filters out cancel-repost walls and natural 30m/2h expiries. Total AH Action adds New + Sold + Cancelled + Expired units per hour so you can tell real sales apart from cancel-scan repost wars.",
 			},
 		},
 	},

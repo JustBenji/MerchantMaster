@@ -2045,7 +2045,11 @@ function Chart.CreateLineChart(parent, width, height, opts)
             for k, item in ipairs(rawStep) do
                 local y
                 if indep then
-                    y = self.plotHeight * 0.14 + ((item.v - (sLo or 0)) / sRange) * (self.plotHeight * 0.72)
+                    if (sHi or 0) <= (sLo or 0) then
+                        y = self.plotHeight * 0.50
+                    else
+                        y = self.plotHeight * 0.14 + ((item.v - (sLo or 0)) / sRange) * (self.plotHeight * 0.72)
+                    end
                 else
                     y = math.max(0, math.min(self.plotHeight, (item.v - lo) / rangeY * self.plotHeight))
                 end
@@ -2301,7 +2305,8 @@ function Chart.CreateBarChart(parent, width, height, opts)
             local barX = slotLeft + (step - barW) * 0.5
             local barY = math.min(zero, y)
             local compatColor = v > 0 and posCol or (v < 0 and negCol or zeroCol)
-            local barColor = type(point.barColor) == "table" and point.barColor or nil
+            local barColor = type(point.barColor) == "table" and point.barColor
+                or (type(settings.resolveBarColor) == "function" and settings.resolveBarColor(point, pal) or nil)
             local visualColor = barColor or (v > 0 and posTip or (v < 0 and negTip or pal.textMuted))
             local bar = texture(self.plot, self._bars, i)
             if barColor then
@@ -2543,6 +2548,62 @@ local function formatSignedPct(pct)
     if type(pct) ~= "number" or pct ~= pct or pct == math.huge or pct == -math.huge then return "—" end
     if math.abs(pct) < 0.05 then return "0.0%" end
     return string.format("%+.1f%%", pct)
+end
+
+local function formatLiveUnitsPosts(units, posts, isStacked)
+    local uNum = tonumber(units)
+    local uTxt = formatCompactQty(uNum) .. " qty"
+    local pNum = tonumber(posts)
+    if pNum and (isStacked or (uNum and math.floor(pNum + 0.5) ~= math.floor(uNum + 0.5))) then
+        return uTxt .. " (" .. formatCompactQty(pNum) .. " posts)"
+    end
+    return uTxt
+end
+
+local function formatLiveAge(ts, nowOverride)
+    local t = tonumber(ts)
+    if not t or t <= 0 then return nil end
+    local nowTs = tonumber(nowOverride) or (type(_G.time) == "function" and _G.time()) or (os and os.time and os.time()) or 0
+    if nowTs <= 0 then return nil end
+    local age = math.max(0, nowTs - t)
+    if age < 60 then return "just now"
+    elseif age < 3600 then return string.format("%dm ago", math.floor(age / 60))
+    elseif age < 86400 then return string.format("%dh ago", math.floor(age / 3600))
+    end
+    return string.format("%dd ago", math.floor(age / 86400))
+end
+
+local function epochHourToClockHour(epochHour, hm)
+    local hNum = tonumber(epochHour)
+    if not hNum then return nil end
+    local isUtc = false
+    local offsetMin = nil
+    if type(hm) == "table" then
+        if type(hm.tzOffsetMin) == "number" then
+            isUtc = true
+            offsetMin = hm.tzOffsetMin
+        elseif type(hm.tz) == "string" then
+            local low = hm.tz:lower()
+            if low == "utc" or low == "gmt" then
+                isUtc = true
+                offsetMin = 0
+            end
+        end
+    end
+    local ts = hNum * 3600
+    if isUtc then
+        local shifted = ts + ((offsetMin or 0) * 60)
+        return math.floor((shifted % 86400) / 3600)
+    end
+    local fn = _G.date or (os and os.date)
+    if type(fn) == "function" then
+        local t = fn("*t", ts)
+        if type(t) == "table" and tonumber(t.hour) then
+            local hr = tonumber(t.hour)
+            if hr >= 0 and hr <= 23 then return hr end
+        end
+    end
+    return math.floor((ts % 86400) / 3600)
 end
 
 local function heatmapBadgeStyle(variant, pal)
@@ -2805,9 +2866,12 @@ local function mergeTwoHourCell(c0, c1, overallAvg)
     local m1 = (c1.minPrice and c1.minPrice > 0 and c1.minPrice) or (c1.avgPrice and c1.avgPrice > 0 and c1.avgPrice) or nil
     local minP = (m0 and m1) and math.min(m0, m1) or (m0 or m1 or 0)
     local avgQ = math.floor(((c0.avgQty or 0) * w0 + (c1.avgQty or 0) * w1) / w + 0.5)
+    local a0 = (c0.avgAuctions ~= nil) and c0.avgAuctions or (c0.avgQty or 0)
+    local a1 = (c1.avgAuctions ~= nil) and c1.avgAuctions or (c1.avgQty or 0)
+    local avgA = math.floor((a0 * w0 + a1 * w1) / w + 0.5)
     local samples = (c0.samples or 0) + (c1.samples or 0)
     local pct = (overallAvg and overallAvg > 0) and (math.floor((((avgP - overallAvg) / overallAvg) * 100) * 10 + 0.5) / 10) or 0
-    return { avgPrice = avgP, minPrice = minP, avgQty = avgQ, samples = samples, pctVsAvg = pct }
+    return { avgPrice = avgP, minPrice = minP, avgQty = avgQ, avgAuctions = avgA, samples = samples, pctVsAvg = pct }
 end
 
 local function makeBorderRing(parent, layer, sub)
@@ -3037,6 +3101,26 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer.legendHigh:SetWordWrap(false)
     applyFont(drawer.legendHigh, 10, "regular")
     drawer.legendHigh:SetText("High")
+
+    -- 2b. Pooled Live Listed vs 30d Avg Supply Strip (shown when not compact)
+    drawer.liveStrip = CreateFrame("Frame", nil, drawer)
+    drawer.liveStrip:SetHeight(22)
+    drawer.liveStripBg = drawer.liveStrip:CreateTexture(nil, "BACKGROUND")
+    drawer.liveStripBg:SetAllPoints(drawer.liveStrip)
+    drawer.liveBadge = createBadge(drawer.liveStrip, 18, 9)
+    drawer.liveBadge.frame:SetPoint("LEFT", drawer.liveStrip, "LEFT", 6, 0)
+    drawer.liveMetaText = drawer.liveStrip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    drawer.liveMetaText:SetJustifyH("RIGHT")
+    drawer.liveMetaText:SetWordWrap(false)
+    applyFont(drawer.liveMetaText, 10, "regular")
+    drawer.liveMetaText:SetPoint("RIGHT", drawer.liveStrip, "RIGHT", -6, 0)
+    drawer.liveSupplyText = drawer.liveStrip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    drawer.liveSupplyText:SetJustifyH("LEFT")
+    drawer.liveSupplyText:SetWordWrap(false)
+    applyFont(drawer.liveSupplyText, 10, "semibold")
+    drawer.liveSupplyText:SetPoint("LEFT", drawer.liveBadge.frame, "RIGHT", 8, 0)
+    drawer.liveSupplyText:SetPoint("RIGHT", drawer.liveMetaText, "LEFT", -8, 0)
+    drawer.liveStrip:Hide()
 
     -- 3. 7x24 Day x Hour Matrix
     drawer.matrixFrame = CreateFrame("Frame", nil, drawer)
@@ -3277,6 +3361,19 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer.curveHoverDot:Hide()
     drawer._curveHoverDotEase = attachAlphaEase(drawer.curveHoverDot, 0.085, 0.25, 1.0)
 
+    drawer._curveQty24Lines = {}
+    for i = 1, 23 do
+        if drawer.curvePlot.CreateLine then
+            local qline = drawer.curvePlot:CreateLine(nil, "ARTWORK", nil, 2)
+            qline:Hide()
+            drawer._curveQty24Lines[i] = qline
+        end
+    end
+    drawer.curveLiveDot = drawer.curvePlot:CreateTexture(nil, "OVERLAY", nil, 3)
+    drawer.curveLiveDot:SetSize(7, 7)
+    drawer.curveLiveDot:SetTexture(assetPath("circle_fill"))
+    drawer.curveLiveDot:Hide()
+
     if not showCurve then
         drawer.curveFrame:Hide()
     end
@@ -3290,6 +3387,44 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer.emptyFrame:Hide()
 
     -- Internal helpers
+    function drawer:_getLiveSupplyContext()
+        local id = self._itemID
+        local h = H()
+        local pricing = h and h.Pricing
+        if not id or not pricing then return nil, nil, nil, 0 end
+        local live = pricing.GetItemLiveSupply and pricing.GetItemLiveSupply(id, self._econOverride) or nil
+        local qty24 = pricing.GetItemSnapshotQty24 and pricing.GetItemSnapshotQty24(id, self._econOverride) or nil
+        local qty24ByHour = nil
+        local delta24h = nil
+        local qty24Count = 0
+        if type(qty24) == "table" and type(qty24.qtys) == "table" then
+            local hm = self._heatmap
+            local minH, maxH, minQ, maxQ = nil, nil, nil, nil
+            local hourEpochs = {}
+            qty24ByHour = {}
+            for eh, qv in pairs(qty24.qtys) do
+                local nEpoch = tonumber(eh)
+                local nQty = finiteNum(qv)
+                if nEpoch and nQty and nQty >= 0 then
+                    qty24Count = qty24Count + 1
+                    if not minH or nEpoch < minH then minH, minQ = nEpoch, nQty end
+                    if not maxH or nEpoch > maxH then maxH, maxQ = nEpoch, nQty end
+                    local clkH = epochHourToClockHour(nEpoch, hm)
+                    if clkH and clkH >= 0 and clkH <= 23 then
+                        if not hourEpochs[clkH] or nEpoch > hourEpochs[clkH] then
+                            hourEpochs[clkH] = nEpoch
+                            qty24ByHour[clkH] = nQty
+                        end
+                    end
+                end
+            end
+            if minH and maxH and maxH > minH and minQ ~= nil and maxQ ~= nil then
+                delta24h = maxQ - minQ
+            end
+        end
+        return live, qty24ByHour, delta24h, qty24Count
+    end
+
     function drawer:_getCellForMetric(dow, hour)
         local hm = self._heatmap
         if not hm or not hm.cells or not hm.cells[dow] then return nil end
@@ -3464,12 +3599,30 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             GameTooltip:ClearLines()
             GameTooltip:AddLine(string.format("All Days %02d:00 - %02d:00", displayHour, endHour), 0.36, 0.72, 1.0)
             if slot then
+                local live = select(1, self:_getLiveSupplyContext())
                 GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(slot.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
                 GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(slot.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
-                local refP = tonumber(overall.avgPrice) or 0
-                local pct = (refP > 0 and slot.avgPrice) and (((slot.avgPrice - refP) / refP) * 100) or 0
-                GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, 1, 1, 1)
-                GameTooltip:AddDoubleLine("Avg Supply", formatCompactQty(slot.avgQty), 0.82, 0.82, 0.86, 1, 1, 1)
+                local pct
+                local pr, pg, pb = 1, 1, 1
+                if self._metric == "supply" then
+                    local refQ = math.max(1, tonumber(overall.avgQty) or 1)
+                    pct = (slot.avgQty ~= nil) and (((slot.avgQty - refQ) / refQ) * 100) or 0
+                    if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
+                    elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                else
+                    local refP = tonumber(overall.avgPrice) or 0
+                    pct = (refP > 0 and slot.avgPrice) and (((slot.avgPrice - refP) / refP) * 100) or 0
+                end
+                GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
+                GameTooltip:AddDoubleLine("Avg Supply", formatLiveUnitsPosts(slot.avgQty, slot.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
+                if live then
+                    local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
+                    if not live.isAbsent and slot.avgQty and slot.avgQty > 0 and live.qty ~= nil then
+                        local pctSlot = ((live.qty - slot.avgQty) / slot.avgQty) * 100
+                        liveTxt = liveTxt .. " (" .. formatSignedPct(pctSlot) .. " vs slot)"
+                    end
+                    GameTooltip:AddDoubleLine("Live Listed", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                end
                 GameTooltip:AddDoubleLine("Samples", tostring(slot.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
             else
                 GameTooltip:AddLine("No data recorded for this hour", 0.65, 0.65, 0.70)
@@ -3559,8 +3712,18 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                     if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
                     elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
                 end
+                local overall = self._heatmap and self._heatmap.overall or {}
+                local live = select(1, self:_getLiveSupplyContext())
                 GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
-                GameTooltip:AddDoubleLine("Avg Supply", formatCompactQty(cell.avgQty), 0.82, 0.82, 0.86, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Avg Supply", formatLiveUnitsPosts(cell.avgQty, cell.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
+                if live then
+                    local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
+                    if not live.isAbsent and cell.avgQty and cell.avgQty > 0 and live.qty ~= nil then
+                        local pctCell = ((live.qty - cell.avgQty) / cell.avgQty) * 100
+                        liveTxt = liveTxt .. " (" .. formatSignedPct(pctCell) .. " vs slot)"
+                    end
+                    GameTooltip:AddDoubleLine("Live Listed", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                end
                 GameTooltip:AddDoubleLine("Samples", tostring(cell.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
                 if cell.is24hFallback or (self._heatmap and self._heatmap.is24hFallback) then
                     GameTooltip:AddLine("24h hourly curve fallback (day-of-week grid unavailable)", 0.65, 0.72, 0.80, true)
@@ -3658,6 +3821,15 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             local bsPct = (bs.pctVsAvg ~= nil) and string.format(" (%s)", formatSignedPct(bs.pctVsAvg)) or ""
             headlineParts[#headlineParts + 1] = string.format("Best Sell %s %02d:00%s", DOW_LABELS[bs.dow] or "?", bs.hour, bsPct)
         end
+        if self._compact and self._metric == "supply" then
+            local live = select(1, self:_getLiveSupplyContext())
+            if live then
+                local overall = hm.overall or {}
+                local liveBit = live.isAbsent and "Live Unlisted"
+                    or ("Live " .. formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked))
+                headlineParts[#headlineParts + 1] = liveBit
+            end
+        end
         self.verdictHeadline:SetText(table.concat(headlineParts, " · "))
         setColor(self.verdictHeadline, p.text)
     end
@@ -3710,6 +3882,71 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             self.closeBtn._bg:SetColorTexture(track[1], track[2], track[3], track[4] or 0.08)
             self.closeBtn._icon:SetVertexColor(p.textSecondary[1], p.textSecondary[2], p.textSecondary[3], p.textSecondary[4] or 0.85)
         end
+    end
+
+    function drawer:_renderLiveStrip(p)
+        local hm = self._heatmap
+        if not hm or self._compact then
+            self.liveStrip:Hide()
+            return
+        end
+        if p.mode == "light" then
+            self.liveStripBg:SetColorTexture(0.949, 0.949, 0.969, 0.92)
+        else
+            local alt = p.cardAltBg or { 0.12, 0.12, 0.14, 1.0 }
+            self.liveStripBg:SetColorTexture(alt[1], alt[2], alt[3], 0.72)
+        end
+        local overall = hm.overall or {}
+        local avgQty = tonumber(overall.avgQty) or 0
+        local avgPosts = tonumber(overall.avgAuctions)
+        local isStacked = (overall.isStacked == true)
+        local live, _, delta24h = self:_getLiveSupplyContext()
+
+        local badgeVar, badgeTxt
+        if not live then
+            badgeVar, badgeTxt = "neutral", "LIVE N/A"
+        elseif live.isAbsent or (tonumber(live.qty) or 0) <= 0 then
+            badgeVar, badgeTxt = "danger", "UNLISTED"
+        elseif avgQty > 0 and ((tonumber(live.qty) or 0) / avgQty) <= 0.5 then
+            badgeVar, badgeTxt = "warning", "THIN"
+        elseif avgQty > 0 and ((tonumber(live.qty) or 0) / avgQty) >= 1.5 then
+            badgeVar, badgeTxt = "positive", "SURGE"
+        else
+            badgeVar, badgeTxt = "blue", "NORMAL"
+        end
+        self.liveBadge:Set(badgeVar, badgeTxt, p, 12, 62)
+
+        local avgTxt = formatLiveUnitsPosts(avgQty, avgPosts, isStacked)
+        if live then
+            local liveQty = tonumber(live.qty) or 0
+            local stackedNow = isStacked or (live.posts ~= nil and math.floor((tonumber(live.posts) or 0) + 0.5) ~= math.floor(liveQty + 0.5))
+            local liveTxt = live.isAbsent and "0 qty" or formatLiveUnitsPosts(liveQty, live.posts, stackedNow)
+            local pctStr = (avgQty > 0) and (" (" .. formatSignedPct(((liveQty - avgQty) / avgQty) * 100) .. ")") or ""
+            self.liveSupplyText:SetText(string.format("Live Listed: %s  |  30d Avg: %s%s", liveTxt, avgTxt, pctStr))
+        else
+            self.liveSupplyText:SetText(string.format("Live Listed: No live scan  |  30d Avg: %s", avgTxt))
+        end
+        setColor(self.liveSupplyText, p.text)
+
+        local metaParts = {}
+        if delta24h ~= nil then
+            local dSign = (delta24h > 0) and "+" or ((delta24h < 0) and "-" or "")
+            metaParts[#metaParts + 1] = "24h Listed: " .. dSign .. formatCompactQty(math.abs(delta24h))
+        end
+        if live then
+            local ageStr = formatLiveAge(live.updatedAt, self._nowOverride)
+            local srcLbl = tostring(live.source or "")
+            if srcLbl ~= "" and ageStr then
+                metaParts[#metaParts + 1] = srcLbl .. " (" .. ageStr .. ")"
+            elseif srcLbl ~= "" then
+                metaParts[#metaParts + 1] = srcLbl
+            elseif ageStr then
+                metaParts[#metaParts + 1] = ageStr
+            end
+        end
+        self.liveMetaText:SetText(table.concat(metaParts, " | "))
+        setColor(self.liveMetaText, p.textMuted)
+        self.liveStrip:Show()
     end
 
     function drawer:_renderMatrix(p)
@@ -3866,11 +4103,44 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             hi = math.max(hi or refAvg, refAvg)
         end
 
+        local liveCtx, qty24ByHour, _, qty24Count
+        if self._metric == "supply" then
+            liveCtx, qty24ByHour, _, qty24Count = self:_getLiveSupplyContext()
+            if qty24ByHour then
+                for hIdx = 0, 23, stepHours do
+                    local qv
+                    if is12 then
+                        local q0 = finiteNum(qty24ByHour[hIdx])
+                        local q1 = finiteNum(qty24ByHour[hIdx + 1])
+                        if q0 and q1 then qv = (q0 + q1) * 0.5 else qv = q0 or q1 end
+                    else
+                        qv = finiteNum(qty24ByHour[hIdx])
+                    end
+                    if qv ~= nil and qv >= 0 then
+                        lo = math.min(lo or qv, qv)
+                        hi = math.max(hi or qv, qv)
+                    end
+                end
+            end
+            if liveCtx and liveCtx.qty ~= nil then
+                local lq = finiteNum(liveCtx.qty)
+                if lq and lq >= 0 then
+                    lo = math.min(lo or lq, lq)
+                    hi = math.max(hi or lq, lq)
+                end
+            end
+            self.curveTitle:SetText(((qty24Count or 0) >= 2) and "30d Avg Supply vs Last 24h" or "30d Avg Supply Curve")
+        end
+
         for i = 1, #self.curveGlowLines do self.curveGlowLines[i]:Hide() end
         for i = 1, #self.curveLines do self.curveLines[i]:Hide() end
         for i = 1, #self._curveSubGlowLines do self._curveSubGlowLines[i]:Hide() end
         for i = 1, #self._curveSubLines do self._curveSubLines[i]:Hide() end
         for i = 1, #self._curveAreaStrips do self._curveAreaStrips[i]:Hide() end
+        if self._curveQty24Lines then
+            for i = 1, #self._curveQty24Lines do self._curveQty24Lines[i]:Hide() end
+        end
+        if self.curveLiveDot then self.curveLiveDot:Hide() end
         for hIdx = 0, 23 do self.curveDots[hIdx]:Hide() end
         for _, g in ipairs(self.curveYGrids) do g:Hide() end
         for _, l in ipairs(self.curveYLabels) do l:Hide() end
@@ -4016,6 +4286,54 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             end
         end
 
+        if self._metric == "supply" and self._curveQty24Lines then
+            local oc = p.accentOrange
+            local qSeg = 0
+            local prevPt = nil
+            if qty24ByHour then
+                for hIdx = 0, 23, stepHours do
+                    local qv
+                    if is12 then
+                        local q0 = finiteNum(qty24ByHour[hIdx])
+                        local q1 = finiteNum(qty24ByHour[hIdx + 1])
+                        if q0 and q1 then qv = (q0 + q1) * 0.5 else qv = q0 or q1 end
+                    else
+                        qv = finiteNum(qty24ByHour[hIdx])
+                    end
+                    if qv ~= nil and qv >= 0 then
+                        local qx = is12 and ((math.floor(hIdx / 2) + 0.5) * (plotW / 12)) or ((hIdx + 0.5) * (plotW / 24))
+                        local qy = clamp01((qv - yLo) / range) * plotH
+                        if prevPt and canDrawLine then
+                            qSeg = qSeg + 1
+                            local qline = self._curveQty24Lines[qSeg]
+                            if qline then
+                                applySmoothLine(qline, 1.8, oc[1], oc[2], oc[3], 0.90)
+                                qline:SetStartPoint("BOTTOMLEFT", self.curvePlot, prevPt.x, prevPt.y)
+                                qline:SetEndPoint("BOTTOMLEFT", self.curvePlot, qx, qy)
+                                qline:Show()
+                            end
+                        end
+                        prevPt = { x = qx, y = qy }
+                    else
+                        prevPt = nil
+                    end
+                end
+            end
+            if liveCtx and liveCtx.qty ~= nil and self.curveLiveDot then
+                local lq = finiteNum(liveCtx.qty)
+                if lq and lq >= 0 then
+                    local _, nowH = nowIsoDowAndHour(self._nowOverride, hm)
+                    local lx = is12 and ((math.floor(nowH / 2) + 0.5) * (plotW / 12)) or ((nowH + 0.5) * (plotW / 24))
+                    local ly = clamp01((lq - yLo) / range) * plotH
+                    local dc = liveCtx.isAbsent and p.accentRed or p.accentOrange
+                    self.curveLiveDot:ClearAllPoints()
+                    self.curveLiveDot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", lx - 3.5, ly - 3.5)
+                    self.curveLiveDot:SetVertexColor(dc[1], dc[2], dc[3], 1.0)
+                    self.curveLiveDot:Show()
+                end
+            end
+        end
+
         -- Position 24 hit strips aligned to matrix columns
         local colW24 = plotW / 24
         for hIdx = 0, 23 do
@@ -4076,11 +4394,13 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self.metricTrack:SetShown(hasData)
         self.resTrack:SetShown(hasData)
         self.legend:SetShown(hasData and not self._hideLegendNarrow)
+        self.liveStrip:SetShown(hasData and not self._compact)
         self.matrixFrame:SetShown(hasData)
         self.curveFrame:SetShown(hasData and self._showCurve)
         self.emptyFrame:SetShown(not hasData)
 
         if hasData then
+            self:_renderLiveStrip(p)
             self:_renderMatrix(p)
             if self._showCurve then
                 self:_renderCurve(p)
@@ -4127,8 +4447,18 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 + (self.deepAnalysisBtn and (112 + (self.closeBtn and 6 or 0)) or 0)
             self._hideLegendNarrow = (innerW - 240 - rightBtnsW) < 146
 
-            -- Matrix & Curve vertical budget
-            local bodyTop = ctrlY + 28 + 6
+            -- Live Strip (22px, shown only when not compact) & Matrix/Curve vertical budget
+            local bodyTop
+            if self._compact then
+                self.liveStrip:Hide()
+                bodyTop = ctrlY + 28 + 6
+            else
+                local liveY = ctrlY + 28 + 4
+                self.liveStrip:ClearAllPoints()
+                self.liveStrip:SetPoint("TOPLEFT", self, "TOPLEFT", padX, -liveY)
+                self.liveStrip:SetSize(innerW, 22)
+                bodyTop = liveY + 22 + 6
+            end
             local bodyH = math.max(100, h - bodyTop - padTop)
             local curveH = self._showCurve and math.min(124, math.max(88, math.floor(bodyH * 0.38))) or 0
             local gapMC = self._showCurve and 8 or 0

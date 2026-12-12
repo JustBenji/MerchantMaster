@@ -173,8 +173,8 @@ function H.plainMoodText(moodNum, rawLabel)
 		return "Balanced"
 	end
 	local s = tostring(rawLabel or ""):lower()
-	if s:find("buyer") then return "Good to Buy" end
-	if s:find("seller") then return "Good to Sell" end
+	if s:find("buyer") or s:find("flood") or s:find("cheap") or s:find("buy") then return "Good to Buy" end
+	if s:find("seller") or s:find("drain") or s:find("spike") or s:find("sell") then return "Good to Sell" end
 	return "Balanced"
 end
 
@@ -187,11 +187,13 @@ function H.moodColor(pal, moodNum, label)
 		return H.resolveBlue(p), "blue"
 	end
 	local s = tostring(label or ""):lower()
-	if s:find("buyer") or s:find("cheap") or s:find("low") or s:find("quiet") or s:find("buy") then
-		if s:find("buyer") or s:find("cheap") or s:find("buy") then return p.accentGreen, "green" end
+	if s:find("buyer") or s:find("cheap") or s:find("buy") or s:find("flood") or s:find("oversupply") then
+		return p.accentGreen, "green"
+	elseif s:find("seller") or s:find("spike") or s:find("sell") or s:find("drain") or s:find("scarcity") then
+		return p.accentRed, "red"
+	elseif s:find("low") or s:find("quiet") or s:find("slow") then
 		return H.resolveBlue(p), "blue"
-	elseif s:find("seller") or s:find("elevated") or s:find("spike") or s:find("high") or s:find("busy") or s:find("active") or s:find("sell") then
-		if s:find("seller") or s:find("spike") or s:find("sell") then return p.accentRed, "red" end
+	elseif s:find("elevated") or s:find("high") or s:find("busy") or s:find("active") or s:find("peak") then
 		return p.accentOrange, "orange"
 	end
 	return H.resolveBlue(p), "blue"
@@ -702,14 +704,19 @@ function RM.Create(parent, ctx)
 		tip:AddLine("Realm Market Data Source", gCol[1], gCol[2], gCol[3])
 		if not sl or not sl.hasData then
 			H.addColorRow(tip, tpal.accentOrange, "Source:", "No Realm Market Data", tpal.accentOrange, tpal)
-			tip:AddLine("Run an AH scan or sync MerchantMasterSync to populate Realm Market history.", 0.78, 0.82, 0.88, true)
+			tip:AddLine("Run an AH scan or sync MerchantMaster_Snapshots to populate Realm Market history.", 0.78, 0.82, 0.88, true)
 		elseif sl.isFallback then
 			H.addColorRow(tip, tpal.accentOrange, "Source:", "Local AH Scan (1 point)", nil, tpal)
-			tip:AddLine("Install/sync MerchantMasterSync to unlock 30-day hourly history, Buy/Sell ranges, and hourly demand.", 0.78, 0.82, 0.88, true)
+			tip:AddLine("Sync MerchantMaster_Snapshots to unlock 30-day hourly history, Buy/Sell ranges, and hourly demand.", 0.78, 0.82, 0.88, true)
 		else
-			H.addColorRow(tip, tpal.accentGreen, "Source:", "MerchantMasterSync Snapshot", nil, tpal)
+			local shownCount = #(sl.points or {})
+			local rawCount = tonumber(sl.rawPointCount) or shownCount
+			local ptsText = (rawCount ~= shownCount)
+				and string.format("%d (from %d raw)", shownCount, rawCount)
+				or tostring(shownCount)
+			H.addColorRow(tip, tpal.accentGreen, "Source:", "MerchantMaster_Snapshots", nil, tpal)
 			H.addColorRow(tip, tpal.accentBlue, "Latest Update:", H.formatAge(sl.latestTs or sl.updatedAt or 0), nil, tpal)
-			H.addColorRow(tip, tpal.textSecondary, "Points Shown:", tostring(#(sl.points or {})), nil, tpal)
+			H.addColorRow(tip, tpal.textSecondary, "Points Shown:", ptsText, nil, tpal)
 		end
 	end)
 
@@ -731,7 +738,7 @@ function RM.Create(parent, ctx)
 			tip:AddLine("Time Window: " .. zDef.label, gCol[1], gCol[2], gCol[3])
 			if sl and sl.isFallback then
 				H.addColorRow(tip, tpal.accentOrange, "Unavailable:", "Live AH Scan only holds 1 point", tpal.accentOrange, tpal)
-				tip:AddLine("Sync MerchantMasterSync to unlock 24h / 7d / 30d history zoom.", 0.78, 0.82, 0.88, true)
+				tip:AddLine("Sync MerchantMaster_Snapshots to unlock 24h / 7d / 30d history zoom.", 0.78, 0.82, 0.88, true)
 			else
 				H.addColorRow(tip, tpal.accentBlue, "Window:", "Show trailing " .. zDef.label .. " of hourly Realm Market data", nil, tpal)
 			end
@@ -790,7 +797,7 @@ function RM.Create(parent, ctx)
 	kpiRow:SetHeight(54)
 
 	local kpis = {}
-	local kpiTitles = { "PRICE INDEX (100 = NORMAL)", "ACTIVE LOTS (AH STOCK)", "EST. SOLD / HR", "MARKET MOOD" }
+	local kpiTitles = { "PRICE INDEX (100 = 7D NORM)", "ACTIVE LOTS (LISTINGS)", "EST. SOLD / HR", "MARKET MOOD" }
 	local kpiAccents = { "blue", "orange", "green", "neutral" }
 	for i = 1, 4 do
 		local c = H.makeStudioCard(kpiRow, "cardBg", kpiAccents[i])
@@ -826,10 +833,10 @@ function RM.Create(parent, ctx)
 		local tpal = H.getTooltipPal()
 		local gCol = H.tooltipGold(tpal)
 		local pCol = select(1, H.moodColor(tpal, nil, cur.pReg))
-		tip:AddLine("Price Index (30-Day Typical Price = 100)", gCol[1], gCol[2], gCol[3])
-		H.addColorRow(tip, tpal.accentBlue, "Current Price:", string.format("%.1f (%s)", cur.idx or 100, tostring(cur.pReg or "Normal")), pCol, tpal)
-		H.addColorRow(tip, tpal.textSecondary, "Past 7 Days:", string.format("%+.2f vs normal", cur.pZ7 or 0), nil, tpal)
-		H.addColorRow(tip, tpal.accentOrange, "Same Hour Usual:", string.format("%+.2f vs this hour", cur.pZH or 0), nil, tpal)
+		tip:AddLine("Price Index (7-Day Normal = 100)", gCol[1], gCol[2], gCol[3])
+		H.addColorRow(tip, tpal.accentBlue, "Current Price:", string.format("%.1f (%s, z %+.2f)", cur.idx or 100, tostring(cur.pReg or "Normal"), cur.pZH or 0), pCol, tpal)
+		H.addColorRow(tip, tpal.textSecondary, "7-Day Baseline:", string.format("%+.2f vs normal", cur.pZ7 or 0), nil, tpal)
+		H.addColorRow(tip, tpal.accentOrange, "Same Hour (7d):", string.format("%+.2f vs this hour", cur.pZH or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentGreen, "Green Buy Dot:", "Price unusually low + Lots high", tpal.accentGreen, tpal)
 		H.addColorRow(tip, tpal.accentRed, "Red Sell Dot:", "Price unusually high + Lots thin", tpal.accentRed, tpal)
 	end)
@@ -838,11 +845,11 @@ function RM.Create(parent, ctx)
 		local cur = sl and sl.cur or {}
 		local tpal = H.getTooltipPal()
 		local gCol = H.tooltipGold(tpal)
-		tip:AddLine("Active Lots (Total AH Stock Listed)", gCol[1], gCol[2], gCol[3])
-		H.addColorRow(tip, tpal.accentOrange, "Units on AH:", H.formatInt(cur.lots or 0), nil, tpal)
-		H.addColorRow(tip, tpal.textSecondary, "Stock vs Past 7d:", string.format("%s (%+.2f)", tostring(cur.sReg or "Normal"), cur.sZ7 or 0), nil, tpal)
-		H.addColorRow(tip, tpal.accentBlue, "vs This Hour:", string.format("%+.2f", cur.sZH or 0), nil, tpal)
-		tip:AddLine("Shows how crowded the AH shelves are (NOT a count of online players).", 0.78, 0.82, 0.88, true)
+		tip:AddLine("Active Lots (Auction Listings)", gCol[1], gCol[2], gCol[3])
+		H.addColorRow(tip, tpal.accentOrange, "Lots on AH:", H.formatInt(cur.lots or 0), nil, tpal)
+		H.addColorRow(tip, tpal.textSecondary, "Same Hour (7d):", string.format("%s (z %+.2f)", tostring(cur.sReg or "Normal"), cur.sZH or 0), nil, tpal)
+		H.addColorRow(tip, tpal.accentBlue, "vs 7-Day Baseline:", string.format("%+.2f", cur.sZ7 or 0), nil, tpal)
+		tip:AddLine("Counts individual auction listings (NOT total item units or online players).", 0.78, 0.82, 0.88, true)
 	end)
 	H.attachTooltip(kpis[3], function(tip)
 		local sl = state.lastSlice
@@ -852,7 +859,7 @@ function RM.Create(parent, ctx)
 		tip:AddLine("Estimated Sales Speed (Per Hour)", gCol[1], gCol[2], gCol[3])
 		H.addColorRow(tip, tpal.accentGreen, "Est. Units Sold / Hr:", H.formatRate(cur.vel or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentBlue, "Distinct Items Moving:", H.formatInt(cur.mov or 0), nil, tpal)
-		H.addColorRow(tip, tpal.accentOrange, "Speed vs Past 7d:", string.format("%s (%+.2f)", tostring(cur.vReg or "Normal"), cur.vZH or 0), nil, tpal)
+		H.addColorRow(tip, tpal.accentOrange, "vs This Hour (7d):", string.format("%s (z %+.2f)", tostring(cur.vReg or "Normal"), cur.vZH or 0), nil, tpal)
 		tip:AddLine("Estimated from hourly Blizzard AH snapshots (counting partial stack shrinks, filtering high-price cancels and 2h/30m natural expiries; rolling 30d history updates forward as new polls arrive).", 0.78, 0.82, 0.88, true)
 	end)
 	H.attachTooltip(kpis[4], function(tip)
@@ -956,12 +963,21 @@ function RM.Create(parent, ctx)
 			local cur = row.cur or {}
 			local rc = rb._rowColor or tpal.accentBlue
 			local mc = select(1, H.moodColor(tpal, cur.mood, cur.mLbl))
+			local chgLabel = (state.zoomKey == "24h" and "24h Chg:") or (state.zoomKey == "30d" and "30d Chg:") or "7d Chg:"
+			local chgVal = row.windowChgPct
+			local chgTxt = (chgVal ~= nil) and string.format("%+.1f%%", chgVal) or H.formatSignedNum(cur.pZ7, "%+.1f")
+			local chgCmp = chgVal or (cur.pZ7 or 0)
+			local chgCol = (chgCmp <= -0.1) and tpal.accentGreen or ((chgCmp >= 0.1) and tpal.accentRed or tpal.textSecondary)
 			tip:AddLine(H.swatch(rc) .. tostring(row.segLabel or "Category"), rc[1], rc[2], rc[3])
-			H.addColorRow(tip, tpal.accentBlue, "Price Index:", string.format("%.1f (%s)", cur.idx or 100, tostring(cur.pReg or "Normal")), nil, tpal)
-			H.addColorRow(tip, (cur.pZ7 or 0) >= 0 and tpal.accentGreen or tpal.accentRed, "7d Trend:", H.formatSignedNum(cur.pZ7), nil, tpal)
-			H.addColorRow(tip, tpal.accentOrange, "Active Lots:", H.formatInt(cur.lots or 0), nil, tpal)
-			H.addColorRow(tip, tpal.accentGreen, "Sold / Action /h:", string.format("%s/h  |  %s/h", H.formatRate(cur.vel or 0), H.formatRate(cur.act or 0)), nil, tpal)
-			H.addColorRow(tip, mc, "Market Mood:", string.format("%s (%s)", H.plainMoodText(cur.mood, cur.mLbl), H.formatSignedNum(cur.mood)), mc, tpal)
+			if row.hasData == false then
+				H.addColorRow(tip, tpal.textMuted, "Status:", "No Data", tpal.textMuted, tpal)
+			else
+				H.addColorRow(tip, tpal.accentBlue, "Price Index:", string.format("%.1f (%s)", cur.idx or 100, tostring(cur.pReg or "Normal")), nil, tpal)
+				H.addColorRow(tip, chgCol, chgLabel, chgTxt, nil, tpal)
+				H.addColorRow(tip, tpal.accentOrange, "Active Lots:", H.formatInt(cur.lots or 0), nil, tpal)
+				H.addColorRow(tip, tpal.accentGreen, "Sold / Action /h:", string.format("%s/h  |  %s/h", H.formatRate(cur.vel or 0), H.formatRate(cur.act or 0)), nil, tpal)
+				H.addColorRow(tip, mc, "Market Mood:", string.format("%s (%s)", H.plainMoodText(cur.mood, cur.mLbl), H.formatSignedNum(cur.mood)), mc, tpal)
+			end
 		end)
 		cmpRows[ri] = rb
 	end
@@ -1169,12 +1185,12 @@ function RM.Create(parent, ctx)
 		kpis[1].valFs:SetText(string.format("%.1f", cur.idx or 100))
 		kpis[1].valFs:SetTextColor(pCol[1], pCol[2], pCol[3], 1.0)
 		kpis[1].subFs:SetText(isFb and string.format("%s | Live Scan", tostring(cur.pReg or "Normal"))
-			or string.format("%s | Past 7d: %s", tostring(cur.pReg or "Normal"), H.formatSignedNum(cur.pZ7, "%+.1f")))
+			or string.format("%s | z %s (7d hr)", tostring(cur.pReg or "Normal"), H.formatSignedNum(cur.pZH, "%+.1f")))
 
 		kpis[2].valFs:SetText(H.formatInt(cur.lots or 0))
 		kpis[2].valFs:SetTextColor(sCol[1], sCol[2], sCol[3], 1.0)
 		kpis[2].subFs:SetText(isFb and string.format("%s | Live Scan", tostring(cur.sReg or "Normal"))
-			or string.format("%s | Past 7d: %s", tostring(cur.sReg or "Normal"), H.formatSignedNum(cur.sZ7, "%+.1f")))
+			or string.format("%s | z %s (7d hr)", tostring(cur.sReg or "Normal"), H.formatSignedNum(cur.sZH, "%+.1f")))
 
 		kpis[3].valFs:SetText(H.formatRate(cur.vel or 0) .. "/h")
 		kpis[3].valFs:SetTextColor(vCol[1], vCol[2], vCol[3], 1.0)
@@ -1299,11 +1315,12 @@ function RM.Create(parent, ctx)
 			state.layoutDirty.cmp = false
 		elseif bucket == "deck" then
 			local qw = math.max(140, math.floor((w - 6) / 2))
+			local qw2 = math.max(140, (w - 6) - qw)
 			local qh = math.max(76, math.floor((bodyH - 6) / 2))
 			deckPrice:ClearAllPoints(); deckPrice:SetPoint("TOPLEFT", deckBox, "TOPLEFT", 0, 0); deckPrice:Layout(qw, qh, skipRedraw)
-			deckLots:ClearAllPoints(); deckLots:SetPoint("TOPLEFT", deckBox, "TOPLEFT", qw + 6, 0); deckLots:Layout(qw, qh, skipRedraw)
+			deckLots:ClearAllPoints(); deckLots:SetPoint("TOPLEFT", deckBox, "TOPLEFT", qw + 6, 0); deckLots:Layout(qw2, qh, skipRedraw)
 			deckVel:ClearAllPoints(); deckVel:SetPoint("TOPLEFT", deckBox, "TOPLEFT", 0, -(qh + 6)); deckVel:Layout(qw, qh, skipRedraw)
-			deckAct:ClearAllPoints(); deckAct:SetPoint("TOPLEFT", deckBox, "TOPLEFT", qw + 6, -(qh + 6)); deckAct:Layout(qw, qh, skipRedraw)
+			deckAct:ClearAllPoints(); deckAct:SetPoint("TOPLEFT", deckBox, "TOPLEFT", qw + 6, -(qh + 6)); deckAct:Layout(qw2, qh, skipRedraw)
 			state.layoutDirty.deck = false
 		else
 			local topChart, botChart, boxFrame
@@ -1395,8 +1412,8 @@ function RM.Create(parent, ctx)
 		local pts = sl.points or {}
 		invPts = {}
 		for i, p in ipairs(pts) do
-			local clampedInv = math.max(50, math.min(150, tonumber(p.invSup) or 100))
-			invPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = clampedInv, lots = p.lots, rawInv = p.invSup }
+			local clampedInv = math.max(25, math.min(250, tonumber(p.invSup) or 100))
+			invPts[i] = { day = p.day, label = p.label, sortKey = p.sortKey, ts = p.ts, value = clampedInv, lots = p.lots, rawInv = p.invSup, invPctVsNorm = p.invPctVsNorm, normLots = p.normLots }
 		end
 		sl._invPts = invPts
 		return invPts
@@ -1473,6 +1490,7 @@ function RM.Create(parent, ctx)
 		studioBot:SetData(barPts, {
 			title = sl.segLabel .. " Total AH Action / Hr",
 			summary = string.format("Act %s/h | Sold %s/h", H.formatRate(sl.cur.act or 0), H.formatRate(sl.cur.vel or 0)),
+			summaryColor = pal.textSecondary,
 			aggregate = "avg",
 			resolveBarColor = function(bp)
 				return H.moodBarColor(pal, bp.mood, 0.90)
@@ -1502,11 +1520,25 @@ function RM.Create(parent, ctx)
 		local profile = mod.GetHourlyCycleProfile(state.segKey, nil, state.zoomKey)
 		local blueCol = H.resolveBlue(pal)
 		local tpal = H.getTooltipPal()
+		local activePts = {}
+		local bestBuy, bestSell = nil, nil
+		for _, pt in ipairs(profile) do
+			if (pt.count or 0) > 0 then
+				activePts[#activePts + 1] = pt
+				local idxVal = tonumber(pt.idx) or 100
+				if not bestBuy or idxVal < (tonumber(bestBuy.idx) or 100) then bestBuy = pt end
+				if not bestSell or idxVal > (tonumber(bestSell.idx) or 100) then bestSell = pt end
+			end
+		end
+		local cycleLinePts = (#activePts > 0) and activePts or profile
+		local cycleSummary = (bestBuy and bestSell)
+			and string.format("Best Buy %s (%.1f) | Best Sell %s (%.1f)", bestBuy.label or "00:00", bestBuy.idx or 100, bestSell.label or "00:00", bestSell.idx or 100)
+			or string.format("No hourly samples (%s window)", state.zoomKey)
 		cycleTop:SetData({
-			{ name = "Avg Price Index by Hour", colorKey = "blue", points = profile },
+			{ name = "Avg Price Index by Hour", colorKey = "blue", points = cycleLinePts },
 		}, {
 			title = string.format("%s Hourly Pattern (%s Avg, 00:00 - 23:00)", sl.segLabel, state.zoomKey),
-			summary = string.format("Best buy/sell hour (%s window)", state.zoomKey),
+			summary = cycleSummary,
 			preserveColor = true,
 			preserveOrder = true,
 			refLines = { { value = 100, label = "100 Normal" } },
@@ -1516,7 +1548,7 @@ function RM.Create(parent, ctx)
 			onHoverFraction = makePairHover(cycleBot),
 			formatY = function(v) return string.format("%.1f", tonumber(v) or 0) end,
 			formatTooltip = function(tip, _, idx, _, _, refPt)
-				local pt = refPt or profile[idx]
+				local pt = refPt or cycleLinePts[idx]
 				if not pt then return end
 				tip:AddLine("Hour " .. (pt.label or "") .. string.format(" (%s, %d samples)", state.zoomKey, pt.count or 0), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
 				H.addColorRow(tip, tpal.accentBlue, "Avg Price Index:", string.format("%.1f", pt.idx or 100), nil, tpal)
@@ -1527,21 +1559,25 @@ function RM.Create(parent, ctx)
 		local flowBars = {}
 		local neutralBarCol = pal.textMuted or pal.textSecondary
 		for i, pt in ipairs(profile) do
-			local soldVal = tonumber(pt.sold) or 0
-			local cancVal = tonumber(pt.canc) or 0
-			local expVal = tonumber(pt.exp) or 0
-			local newVal = tonumber(pt.newQ) or 0
+			local hasCnt = (pt.count or 0) > 0
+			local soldVal = hasCnt and (tonumber(pt.sold) or 0) or 0
+			local cancVal = hasCnt and (tonumber(pt.canc) or 0) or 0
+			local expVal = hasCnt and (tonumber(pt.exp) or 0) or 0
+			local newVal = hasCnt and (tonumber(pt.newQ) or 0) or 0
 			local unsoldVal = cancVal + expVal
-			local totalFlow = newVal + soldVal + unsoldVal
+			local resolvedFlow = soldVal + unsoldVal
+			local barVal = (resolvedFlow > 0) and resolvedFlow or newVal
+			local netFlow = newVal - resolvedFlow
 			local flowState, barCol
-			if soldVal <= 0 and unsoldVal <= 0 then
-				if newVal > 0 then
-					flowState = "new_only"
-					barCol = blueCol
-				else
-					flowState = "none"
-					barCol = neutralBarCol
-				end
+			if (not hasCnt) or (resolvedFlow <= 0 and newVal <= 0) then
+				flowState = "none"
+				barCol = neutralBarCol
+			elseif resolvedFlow <= 0 and newVal > 0 then
+				flowState = "new_only"
+				barCol = blueCol
+			elseif math.abs(soldVal - unsoldVal) < 0.01 then
+				flowState = "balanced"
+				barCol = blueCol
 			elseif unsoldVal > soldVal then
 				flowState = "unsold"
 				barCol = pal.accentOrange
@@ -1550,8 +1586,8 @@ function RM.Create(parent, ctx)
 				barCol = pal.accentGreen
 			end
 			flowBars[i] = {
-				day = pt.day, label = pt.label, value = totalFlow,
-				newQ = newVal, sold = soldVal, canc = cancVal, exp = expVal,
+				day = pt.day, label = pt.label, value = barVal,
+				newQ = newVal, sold = soldVal, canc = cancVal, exp = expVal, net = netFlow,
 				flowState = flowState,
 				barColor = barCol,
 			}
@@ -1559,8 +1595,10 @@ function RM.Create(parent, ctx)
 		cycleBot:SetData(flowBars, {
 			title = string.format("Hourly Listing Flow (%s Avg: Sales vs Unsold)", state.zoomKey),
 			summary = "Hover any hour for New / Sold / Cancelled / Expired",
+			summaryColor = pal.textSecondary,
 			legend = {
 				{ color = pal.accentGreen, label = "Sales Leading", shape = "bar" },
+				{ color = blueCol, label = "Balanced", shape = "bar" },
 				{ color = pal.accentOrange, label = "Unsold Listings Leading", shape = "bar" },
 			},
 			onHoverFraction = makePairHover(cycleTop),
@@ -1573,6 +1611,9 @@ function RM.Create(parent, ctx)
 				elseif pt.flowState == "new_only" then
 					fc = tpal.accentBlue
 					domText = "New Listings Only"
+				elseif pt.flowState == "balanced" then
+					fc = tpal.accentBlue
+					domText = "Balanced Sales & Unsold"
 				elseif pt.flowState == "unsold" then
 					fc = tpal.accentOrange
 					domText = "Unsold Listings Leading"
@@ -1580,12 +1621,15 @@ function RM.Create(parent, ctx)
 					fc = tpal.accentGreen
 					domText = "Real Sales Leading"
 				end
+				local netVal = tonumber(pt.net) or ((tonumber(pt.newQ) or 0) - (tonumber(pt.sold) or 0) - (tonumber(pt.canc) or 0) - (tonumber(pt.exp) or 0))
+				local netCol = (netVal > 0.01) and tpal.accentRed or ((netVal < -0.01) and tpal.accentGreen or tpal.textSecondary)
 				tip:AddLine("Hour " .. (pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
 				H.addColorRow(tip, fc, "What Dominates:", domText, fc, tpal)
 				H.addColorRow(tip, tpal.accentBlue, "New Listings / h:", H.formatRate(pt.newQ), nil, tpal)
 				H.addColorRow(tip, tpal.accentGreen, "Est. Sold / h:", H.formatRate(pt.sold), nil, tpal)
 				H.addColorRow(tip, tpal.accentOrange, "Cancelled / h:", H.formatRate(pt.canc), nil, tpal)
 				H.addColorRow(tip, tpal.accentRed, "Expired / h:", H.formatRate(pt.exp), nil, tpal)
+				H.addColorRow(tip, netCol, "Net Stock Flow / h:", H.formatSignedNum(netVal, "%+.1f"), nil, tpal)
 			end,
 		})
 	end
@@ -1603,20 +1647,28 @@ function RM.Create(parent, ctx)
 		if primary then colorByName[primary.segLabel] = tpal.accentGreen end
 		if peer then colorByName[peer.segLabel] = tpal.accentOrange end
 		local series, legendItems = {}, {}
-		if primary then
+		if primary and primary.hasData ~= false then
 			series[#series + 1] = { name = primary.segLabel, colorKey = "green", points = downsamplePoints(primary.normPoints, MAX_CHART_POINTS) }
 			legendItems[#legendItems + 1] = { color = pal.accentGreen, label = primary.segLabel .. " (Selected)", shape = "line" }
 		end
-		if peer and peer ~= primary then
+		if peer and peer ~= primary and peer.hasData ~= false then
 			series[#series + 1] = { name = peer.segLabel, colorKey = "orange", points = downsamplePoints(peer.normPoints, MAX_CHART_POINTS) }
 			legendItems[#legendItems + 1] = { color = pal.accentOrange, label = peer.segLabel .. " (vs)", shape = "line" }
 		end
-		if realmAll and realmAll ~= primary and realmAll ~= peer then
+		if realmAll and realmAll ~= primary and realmAll ~= peer and realmAll.hasData ~= false then
 			series[#series + 1] = { name = "All Realm", colorKey = "blue", points = downsamplePoints(realmAll.normPoints, MAX_CHART_POINTS) }
 			legendItems[#legendItems + 1] = { color = blueCol, label = "All Realm (Baseline)", shape = "line" }
 		end
+		local raceTitle
+		if #series >= 3 then
+			raceTitle = "Category Race (All Start at 100)"
+		elseif #series == 2 then
+			raceTitle = string.format("Category Race: %s vs %s (Both Start at 100)", series[1].name or "Category", series[2].name or "Category")
+		else
+			raceTitle = string.format("Category Race: %s (Start at 100)", (series[1] and series[1].name) or (primary and primary.segLabel) or "Realm")
+		end
 		cmpLine:SetData(series, {
-			title = string.format("Category Race: %s vs %s (Both Start at 100)", primary and primary.segLabel or "Realm", peer and peer.segLabel or "All"),
+			title = raceTitle,
 			preserveColor = true,
 			preserveOrder = true,
 			refLines = { { value = 100, label = "100 Start" } },
@@ -1633,6 +1685,10 @@ function RM.Create(parent, ctx)
 				end
 			end,
 		})
+		if cmpHdrCells[3] then
+			local chgColTitle = (state.zoomKey == "24h" and "24h Chg") or (state.zoomKey == "30d" and "30d Chg") or "7d Chg"
+			cmpHdrCells[3]:SetText(chgColTitle)
+		end
 		for _, hfs in ipairs(cmpHdrCells) do
 			hfs:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], 1.0)
 		end
@@ -1657,15 +1713,28 @@ function RM.Create(parent, ctx)
 					isSel and pal.accentGreen[3] or pal.cardAltBg[3],
 					isSel and 0.16 or ((ri % 2 == 0) and 0.35 or 0.14)
 				)
-				local shiftCol = (cur.pZ7 or 0) >= 0 and pal.accentGreen or pal.accentRed
-				local mCol = select(1, H.moodColor(pal, cur.mood, cur.mLbl))
-				rb.cells[1]:SetText(row.segLabel); rb.cells[1]:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1.0)
-				rb.cells[2]:SetText(string.format("%.1f", cur.idx or 100)); rb.cells[2]:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1.0)
-				rb.cells[3]:SetText(H.formatSignedNum(cur.pZ7, "%+.1f")); rb.cells[3]:SetTextColor(shiftCol[1], shiftCol[2], shiftCol[3], 1.0)
-				rb.cells[4]:SetText(H.formatInt(cur.lots or 0)); rb.cells[4]:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1.0)
-				rb.cells[5]:SetText(H.formatRate(cur.vel or 0)); rb.cells[5]:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1.0)
-				rb.cells[6]:SetText(H.formatRate(cur.act or 0)); rb.cells[6]:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1.0)
-				rb.cells[7]:SetText(H.plainMoodText(cur.mood, cur.mLbl)); rb.cells[7]:SetTextColor(mCol[1], mCol[2], mCol[3], 1.0)
+				if row.hasData == false then
+					local muted = pal.textMuted or pal.textSecondary
+					rb.cells[1]:SetText(row.segLabel); rb.cells[1]:SetTextColor(muted[1], muted[2], muted[3], 1.0)
+					rb.cells[2]:SetText("No Data"); rb.cells[2]:SetTextColor(muted[1], muted[2], muted[3], 1.0)
+					for ci = 3, 7 do
+						rb.cells[ci]:SetText("-")
+						rb.cells[ci]:SetTextColor(muted[1], muted[2], muted[3], 1.0)
+					end
+				else
+					local chgVal = row.windowChgPct
+					local chgTxt = (chgVal ~= nil) and string.format("%+.1f%%", chgVal) or H.formatSignedNum(cur.pZ7, "%+.1f")
+					local chgCmp = chgVal or (cur.pZ7 or 0)
+					local shiftCol = (chgCmp <= -0.1) and pal.accentGreen or ((chgCmp >= 0.1) and pal.accentRed or pal.textSecondary)
+					local mCol = select(1, H.moodColor(pal, cur.mood, cur.mLbl))
+					rb.cells[1]:SetText(row.segLabel); rb.cells[1]:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1.0)
+					rb.cells[2]:SetText(string.format("%.1f", cur.idx or 100)); rb.cells[2]:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1.0)
+					rb.cells[3]:SetText(chgTxt); rb.cells[3]:SetTextColor(shiftCol[1], shiftCol[2], shiftCol[3], 1.0)
+					rb.cells[4]:SetText(H.formatInt(cur.lots or 0)); rb.cells[4]:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1.0)
+					rb.cells[5]:SetText(H.formatRate(cur.vel or 0)); rb.cells[5]:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1.0)
+					rb.cells[6]:SetText(H.formatRate(cur.act or 0)); rb.cells[6]:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1.0)
+					rb.cells[7]:SetText(H.plainMoodText(cur.mood, cur.mLbl)); rb.cells[7]:SetTextColor(mCol[1], mCol[2], mCol[3], 1.0)
+				end
 				rb:Show()
 			elseif rb then
 				rb:Hide()
@@ -1764,8 +1833,10 @@ function RM.Create(parent, ctx)
 				onHoverFraction = makeDeckHover(deckAct),
 				formatY = H.formatRate,
 				formatTooltip = function(tip, pt)
-					local mc = select(1, H.moodColor(tpal, pt.mood))
+					local mv = tonumber(pt.mood) or 0
+					local mc = select(1, H.moodColor(tpal, mv))
 					tip:AddLine(tostring(pt.day or pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
+					H.addColorRow(tip, mc, "Market Mood:", string.format("%s (%+.2f)", H.plainMoodText(mv), mv), mc, tpal)
 					H.addColorRow(tip, mc, "Total AH Action:", H.formatRate(pt.value) .. "/h", mc, tpal)
 					H.addColorRow(tip, tpal.accentGreen, "Est. Sold:", H.formatRate(tonumber(pt.sold) or 0), nil, tpal)
 					H.addColorRow(tip, tpal.accentBlue, "New:", H.formatRate(tonumber(pt.newQ) or 0), nil, tpal)
@@ -1835,10 +1906,12 @@ function RM.Create(parent, ctx)
 				local pt = refPt or pts[idx]
 				local ipt = (maps and maps[2] and maps[2][pointKey]) or invPts[idx]
 				if not pt then return end
+				local rawInv = tonumber((ipt and ipt.rawInv) or pt.invSup) or 100
+				local pctNorm = tonumber((ipt and ipt.invPctVsNorm) or pt.invPctVsNorm) or (rawInv - 100)
 				tip:AddLine(pt.label or "", tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
 				H.addColorRow(tip, tpal.accentBlue, "Price Index:", string.format("%.1f", pt.idx or 100), nil, tpal)
-				H.addColorRow(tip, tpal.accentPurple, "Scarcity Score:", string.format("%.1f (Above 100 = Scarce)", (ipt and ipt.rawInv) or pt.invSup or 100), nil, tpal)
-				H.addColorRow(tip, tpal.accentOrange, "Actual AH Stock:", H.formatInt(pt.lots or 0) .. " units", nil, tpal)
+				H.addColorRow(tip, tpal.accentPurple, "Scarcity Score:", string.format("%.1f (%+.0f%% vs norm)", rawInv, pctNorm), nil, tpal)
+				H.addColorRow(tip, tpal.accentOrange, "Actual AH Stock:", H.formatInt(pt.lots or 0) .. " lots", nil, tpal)
 			end,
 		})
 		local summaryMoodCol = select(1, H.moodColor(pal, sl.cur.mood, sl.cur.mLbl))
@@ -1944,7 +2017,13 @@ function RM.Create(parent, ctx)
 		elseif sl.isFallback then
 			freshFs:SetText("Live Scan (1 pt)")
 		else
-			freshFs:SetText(string.format("%s | %d pts", H.formatAge(sl.latestTs or sl.updatedAt), #(sl.points or {})))
+			local shownCount = #(sl.points or {})
+			local rawCount = tonumber(sl.rawPointCount) or shownCount
+			if rawCount ~= shownCount then
+				freshFs:SetText(string.format("%s | %d/%d pts", H.formatAge(sl.latestTs or sl.updatedAt), shownCount, rawCount))
+			else
+				freshFs:SetText(string.format("%s | %d pts", H.formatAge(sl.latestTs or sl.updatedAt), shownCount))
+			end
 		end
 		local bucket = resolveBucket(state.viewKey)
 		local wantSig

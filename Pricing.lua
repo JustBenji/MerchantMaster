@@ -1926,6 +1926,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 	end
 	if tag ~= "META" and tag ~= "LATEST" and tag ~= "HEAT24" and tag ~= "HEAT7X24"
 		and tag ~= "HIST24" and tag ~= "HIST7D"
+		and tag ~= "QTY24" and tag ~= "QTY7D"
 		and tag ~= "DEPTH" and tag ~= "VELOCITY" and tag ~= "MACRO" then
 		return
 	end
@@ -1943,6 +1944,10 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		or bucket.hist24Decoded ~= nil
 		or bucket.hist7dIndex ~= nil
 		or bucket.hist7dDecoded ~= nil
+		or bucket.qty24Index ~= nil
+		or bucket.qty24Decoded ~= nil
+		or bucket.qty7dIndex ~= nil
+		or bucket.qty7dDecoded ~= nil
 		or bucket.depthIndex ~= nil
 		or bucket.depthDecoded ~= nil
 		or bucket.velocityParsed ~= nil
@@ -1966,6 +1971,12 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 				hist7dChunks = {},
 				hist7dIndex = nil,
 				hist7dDecoded = nil,
+				qty24Chunks = {},
+				qty24Index = nil,
+				qty24Decoded = nil,
+				qty7dChunks = {},
+				qty7dIndex = nil,
+				qty7dDecoded = nil,
 				heat24Chunks = {},
 				heat24Index = nil,
 				heat24Decoded = nil,
@@ -1986,6 +1997,8 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket.meta = meta
 			bucket.hist24Decoded = nil
 			bucket.hist7dDecoded = nil
+			bucket.qty24Decoded = nil
+			bucket.qty7dDecoded = nil
 			bucket.heat24Decoded = nil
 			bucket.heat24OverlayCache = nil
 			bucket.heat7x24OverlayCache = nil
@@ -2003,6 +2016,12 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 				hist7dChunks = {},
 				hist7dIndex = nil,
 				hist7dDecoded = nil,
+				qty24Chunks = {},
+				qty24Index = nil,
+				qty24Decoded = nil,
+				qty7dChunks = {},
+				qty7dIndex = nil,
+				qty7dDecoded = nil,
 				heat24Chunks = {},
 				heat24Index = nil,
 				heat24Decoded = nil,
@@ -2032,6 +2051,16 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 			bucket.hist7dChunks[#bucket.hist7dChunks + 1] = rawData
 			bucket.hist7dIndex = nil
 			bucket.hist7dDecoded = nil
+		elseif tag == "QTY24" then
+			bucket.qty24Chunks = bucket.qty24Chunks or {}
+			bucket.qty24Chunks[#bucket.qty24Chunks + 1] = rawData
+			bucket.qty24Index = nil
+			bucket.qty24Decoded = nil
+		elseif tag == "QTY7D" then
+			bucket.qty7dChunks = bucket.qty7dChunks or {}
+			bucket.qty7dChunks[#bucket.qty7dChunks + 1] = rawData
+			bucket.qty7dIndex = nil
+			bucket.qty7dDecoded = nil
 		elseif tag == "HEAT24" then
 			bucket.heat24Chunks[#bucket.heat24Chunks + 1] = rawData
 			bucket.heat24Index = nil
@@ -2162,16 +2191,18 @@ function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
 		end
 	end
 	local seg = "all"
-	if cls == 2 or cls == 4 then
+	if id and MACRO_ORE_IDS[id] then
+		seg = "ores"
+	elseif cls == 2 or cls == 4 then
 		seg = "equipment"
 	elseif cls == 0 then
 		seg = "consumables"
-	elseif cls == 1 then
+	elseif cls == 1 or cls == 11 then
 		seg = "bags"
 	elseif cls == 7 then
 		if sub == 9 then
 			seg = "herbs"
-		elseif sub == 7 or (id and MACRO_ORE_IDS[id]) then
+		elseif sub == 7 then
 			seg = "ores"
 		elseif sub == 12 and not (id and MACRO_ENCHANT_RODS[id]) then
 			seg = "enchanting"
@@ -2355,8 +2386,12 @@ local function parseHeat24Entry(rest, metaUpdatedAt, metaSource)
 	local pipePos = string.find(rest, "|", 1, true)
 	local headStr = pipePos and string.sub(rest, 1, pipePos - 1) or rest
 	local hoursStr = pipePos and string.sub(rest, pipePos + 1) or ""
-	local medS, avgS, avgQtyS, cvS, sampS, bbSlotS, bbPS, bsSlotS, bsPS =
-		string.match(headStr, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,%s]*)")
+	local medS, avgS, avgQtyS, cvS, sampS, bbSlotS, bbPS, bsSlotS, bsPS, avgAucS =
+		string.match(headStr, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,%s]*)")
+	if medS == nil then
+		medS, avgS, avgQtyS, cvS, sampS, bbSlotS, bbPS, bsSlotS, bsPS =
+			string.match(headStr, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,%s]*)")
+	end
 	if medS == nil then return nil end
 	local bbSlot = finiteNumber(tonumber(bbSlotS))
 	local bestBuy = nil
@@ -2406,11 +2441,14 @@ local function parseHeat24Entry(rest, metaUpdatedAt, metaSource)
 			idx = idx + 1
 		end
 	end
+	local avgQ = decodeBase32(avgQtyS)
+	local avgA = (avgAucS and avgAucS ~= "") and decodeBase32(avgAucS) or avgQ
 	return {
 		hourly = hourly,
 		medianPrice = decodeBase32(medS),
 		avgPrice = decodeBase32(avgS),
-		avgQty = decodeBase32(avgQtyS),
+		avgQty = avgQ,
+		avgAuctions = avgA,
 		cvPct = decodeBase32(cvS),
 		totalSamples = decodeBase32(sampS),
 		bestBuy = bestBuy,
@@ -2472,7 +2510,7 @@ do
 		return idx
 	end
 
-	local function parseHistSeriesEntry(rest, maxSlots, startKey, metaUpdatedAt)
+	local function parseHistSeriesEntry(rest, maxSlots, startKey, metaUpdatedAt, allowZero)
 		local comma = string.find(rest, ",", 1, true)
 		if not comma then return nil end
 		local startTok = string.sub(rest, 1, comma - 1)
@@ -2495,7 +2533,7 @@ do
 			end
 			if tok ~= "" then
 				local v = decodeBase32(tok)
-				if v > 0 then
+				if (allowZero and v >= 0) or (not allowZero and v > 0) then
 					prices[startBucket + idx] = v
 					count = count + 1
 				end
@@ -2507,11 +2545,12 @@ do
 		return {
 			[startKey] = startBucket,
 			prices = prices,
+			qtys = allowZero and prices or nil,
 			updatedAt = metaUpdatedAt,
 		}
 	end
 
-	local function getDecodedHistSeries(itemID, econOverride, chunksKey, indexKey, decodedKey, maxSlots, startKey)
+	local function getDecodedHistSeries(itemID, econOverride, chunksKey, indexKey, decodedKey, maxSlots, startKey, allowZero)
 		if ns.IsLocalSnapshotSuppressed() then return nil end
 		local id = validItemID(itemID)
 		if not id then return nil end
@@ -2538,7 +2577,7 @@ do
 		end
 		local meta = raw.meta
 		local metaUpdatedAt = (meta and meta.updatedAt) or 0
-		local parsed = parseHistSeriesEntry(rest, maxSlots, startKey, metaUpdatedAt)
+		local parsed = parseHistSeriesEntry(rest, maxSlots, startKey, metaUpdatedAt, allowZero)
 		decoded[id] = parsed or false
 		return parsed
 	end
@@ -2564,12 +2603,28 @@ do
 		return hasSnapshotHistKind(econOverride, "hist7dChunks", "hist7dCount")
 	end
 
+	function ns.Pricing.HasSnapshotQty24(econOverride)
+		return hasSnapshotHistKind(econOverride, "qty24Chunks", "qty24Count")
+	end
+
+	function ns.Pricing.HasSnapshotQty7d(econOverride)
+		return hasSnapshotHistKind(econOverride, "qty7dChunks", "qty7dCount")
+	end
+
 	function ns.Pricing.GetItemSnapshotHist24(itemID, econOverride)
-		return getDecodedHistSeries(itemID, econOverride, "hist24Chunks", "hist24Index", "hist24Decoded", 24, "startHour")
+		return getDecodedHistSeries(itemID, econOverride, "hist24Chunks", "hist24Index", "hist24Decoded", 24, "startHour", false)
 	end
 
 	function ns.Pricing.GetItemSnapshotHist7d(itemID, econOverride)
-		return getDecodedHistSeries(itemID, econOverride, "hist7dChunks", "hist7dIndex", "hist7dDecoded", 8, "startDay")
+		return getDecodedHistSeries(itemID, econOverride, "hist7dChunks", "hist7dIndex", "hist7dDecoded", 8, "startDay", false)
+	end
+
+	function ns.Pricing.GetItemSnapshotQty24(itemID, econOverride)
+		return getDecodedHistSeries(itemID, econOverride, "qty24Chunks", "qty24Index", "qty24Decoded", 24, "startHour", true)
+	end
+
+	function ns.Pricing.GetItemSnapshotQty7d(itemID, econOverride)
+		return getDecodedHistSeries(itemID, econOverride, "qty7dChunks", "qty7dIndex", "qty7dDecoded", 8, "startDay", true)
 	end
 
 	function ns.Pricing.GetItemHistoricalPriceAt(itemID, epochSec, econOverride)
@@ -2868,6 +2923,68 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 	allAuctionHousesCache.entries[cacheKey] = result
 	allAuctionHousesCache.count = allAuctionHousesCache.count + 1
 	return result
+end
+
+function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local econKey = resolveSnapshotEconomyKey(econOverride)
+	if not econKey then return nil end
+	local liveVal, liveRec, livePoolAt = nil, nil, nil
+	if type(ns.QueryLiveAH) == "function" then
+		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
+	end
+	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
+	local liveAt = 0
+	local liveIsRecent = false
+	local snapAt = 0
+	if type(liveRec) == "table" and readable(liveRec) then
+		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
+		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
+	end
+	if type(snapRec) == "table" and readable(snapRec) then
+		snapAt = finiteNumber(snapRec.updatedAt) or 0
+	end
+	if liveRec and liveRec.absent and liveIsRecent then
+		if snapRec and snapAt > liveAt then
+			local q = finiteNumber(snapRec.qty) or 0
+			return {
+				qty = q,
+				posts = finiteNumber(snapRec.numAuctions),
+				source = "Snapshot",
+				updatedAt = snapAt,
+				isAbsent = (q <= 0),
+			}
+		end
+		return {
+			qty = 0,
+			posts = 0,
+			source = "Not listed",
+			updatedAt = liveAt,
+			isAbsent = true,
+		}
+	end
+	if snapRec and (not liveVal or snapAt > liveAt) then
+		local q = finiteNumber(snapRec.qty) or 0
+		return {
+			qty = q,
+			posts = finiteNumber(snapRec.numAuctions),
+			source = "Snapshot",
+			updatedAt = snapAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
+		local q = finiteNumber(liveRec and liveRec.qty) or 0
+		return {
+			qty = q,
+			posts = nil,
+			source = liveIsRecent and "Live AH" or "Saved AH",
+			updatedAt = liveAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	return nil
 end
 
 ns.GetAllAuctionHousesForItem = ns.Pricing.GetAllAuctionHousesForItem
@@ -3397,6 +3514,68 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 	return result
 end
 
+function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local econKey = resolveSnapshotEconomyKey(econOverride)
+	if not econKey then return nil end
+	local liveVal, liveRec, livePoolAt = nil, nil, nil
+	if type(ns.QueryLiveAH) == "function" then
+		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
+	end
+	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
+	local liveAt = 0
+	local liveIsRecent = false
+	local snapAt = 0
+	if type(liveRec) == "table" and readable(liveRec) then
+		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
+		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
+	end
+	if type(snapRec) == "table" and readable(snapRec) then
+		snapAt = finiteNumber(snapRec.updatedAt) or 0
+	end
+	if liveRec and liveRec.absent and liveIsRecent then
+		if snapRec and snapAt > liveAt then
+			local q = finiteNumber(snapRec.qty) or 0
+			return {
+				qty = q,
+				posts = finiteNumber(snapRec.numAuctions),
+				source = "Snapshot",
+				updatedAt = snapAt,
+				isAbsent = (q <= 0),
+			}
+		end
+		return {
+			qty = 0,
+			posts = 0,
+			source = "Not listed",
+			updatedAt = liveAt,
+			isAbsent = true,
+		}
+	end
+	if snapRec and (not liveVal or snapAt > liveAt) then
+		local q = finiteNumber(snapRec.qty) or 0
+		return {
+			qty = q,
+			posts = finiteNumber(snapRec.numAuctions),
+			source = "Snapshot",
+			updatedAt = snapAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
+		local q = finiteNumber(liveRec and liveRec.qty) or 0
+		return {
+			qty = q,
+			posts = nil,
+			source = liveIsRecent and "Live AH" or "Saved AH",
+			updatedAt = liveAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	return nil
+end
+
 local function round1Decimal(x)
 	if type(x) ~= "number" or x ~= x then return 0 end
 	local r
@@ -3439,6 +3618,8 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 	local totalSamples = 0
 	local sumPriceW = 0
 	local sumQtyW = 0
+	local sumAucW = 0
+	local anyStacked = false
 	local overallMin = nil
 	local overallMax = nil
 	local populatedCount = 0
@@ -3451,6 +3632,8 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 				local avgP = cell.avgPrice
 				local minP = (cell.minPrice and cell.minPrice > 0) and cell.minPrice or avgP
 				local avgQ = cell.avgQty or 0
+				local avgA = (cell.avgAuctions ~= nil) and cell.avgAuctions or avgQ
+				if avgA ~= avgQ then anyStacked = true end
 				local samples = cell.samples or 0
 				local w = (samples > 0) and samples or 1
 
@@ -3460,15 +3643,17 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 				totalSamples = totalSamples + samples
 				sumPriceW = sumPriceW + avgP * w
 				sumQtyW = sumQtyW + avgQ * w
+				sumAucW = sumAucW + avgA * w
 				if not overallMin or minP < overallMin then overallMin = minP end
 				if not overallMax or avgP > overallMax then overallMax = avgP end
 
 				local da = dailyAcc[dow]
 				if not da then
-					dailyAcc[dow] = { sumP = avgP * w, sumQ = avgQ * w, w = w, minP = minP, samples = samples }
+					dailyAcc[dow] = { sumP = avgP * w, sumQ = avgQ * w, sumA = avgA * w, w = w, minP = minP, samples = samples }
 				else
 					da.sumP = da.sumP + avgP * w
 					da.sumQ = da.sumQ + avgQ * w
+					da.sumA = da.sumA + avgA * w
 					da.w = da.w + w
 					if minP < da.minP then da.minP = minP end
 					da.samples = da.samples + samples
@@ -3476,10 +3661,11 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 
 				local ha = hourlyAcc[hour]
 				if not ha then
-					hourlyAcc[hour] = { sumP = avgP * w, sumQ = avgQ * w, w = w, minP = minP, samples = samples }
+					hourlyAcc[hour] = { sumP = avgP * w, sumQ = avgQ * w, sumA = avgA * w, w = w, minP = minP, samples = samples }
 				else
 					ha.sumP = ha.sumP + avgP * w
 					ha.sumQ = ha.sumQ + avgQ * w
+					ha.sumA = ha.sumA + avgA * w
 					ha.w = ha.w + w
 					if minP < ha.minP then ha.minP = minP end
 					ha.samples = ha.samples + samples
@@ -3492,6 +3678,8 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 
 	local overallAvg = math.floor((sumPriceW / totalW) + 0.5)
 	local overallQty = math.floor((sumQtyW / totalW) + 0.5)
+	local overallAuc = math.floor((sumAucW / totalW) + 0.5)
+	if overallAuc ~= overallQty then anyStacked = true end
 
 	table.sort(allPrices)
 	local medianPrice
@@ -3555,6 +3743,7 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 				avgPrice = math.floor((da.sumP / da.w) + 0.5),
 				minPrice = da.minP,
 				avgQty = math.floor((da.sumQ / da.w) + 0.5),
+				avgAuctions = math.floor((da.sumA / da.w) + 0.5),
 				samples = da.samples,
 			}
 		end
@@ -3568,6 +3757,7 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 				avgPrice = math.floor((ha.sumP / ha.w) + 0.5),
 				minPrice = ha.minP,
 				avgQty = math.floor((ha.sumQ / ha.w) + 0.5),
+				avgAuctions = math.floor((ha.sumA / ha.w) + 0.5),
 				samples = ha.samples,
 			}
 		end
@@ -3591,6 +3781,8 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 			minPrice = overallMin,
 			maxPrice = overallMax,
 			avgQty = overallQty,
+			avgAuctions = overallAuc,
+			isStacked = anyStacked,
 			totalSamples = totalSamples,
 			cvPct = cvPct,
 		},
@@ -3609,6 +3801,7 @@ local function buildHeat24FallbackGrid(strip, meta, id, resolvedKey)
 	local cells = { {}, {}, {}, {}, {}, {}, {} }
 	local populatedHours = 0
 	local avgQty = strip.avgQty or 0
+	local avgAuctions = (strip.avgAuctions ~= nil) and strip.avgAuctions or avgQty
 	for hour = 0, 23 do
 		local p = strip.hourly[hour]
 		if type(p) == "number" and p > 0 then
@@ -3618,6 +3811,7 @@ local function buildHeat24FallbackGrid(strip, meta, id, resolvedKey)
 					avgPrice = p,
 					minPrice = p,
 					avgQty = avgQty,
+					avgAuctions = avgAuctions,
 					samples = 1,
 					pctVsAvg = 0,
 					is24hFallback = true,
@@ -3704,7 +3898,10 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 			if payload and payload ~= "" then
 				local cells = { {}, {}, {}, {}, {}, {}, {} }
 				for seg in string.gmatch(payload, "([^|]+)") do
-					local slotStr, avgS, minS, qtyS, nS = string.match(seg, "^%s*(%d+)=([^,]*),([^,]*),([^,]*),([^,%s]*)")
+					local slotStr, avgS, minS, qtyS, nS, aucS = string.match(seg, "^%s*(%d+)=([^,]*),([^,]*),([^,]*),([^,]*),([^,%s]*)")
+					if slotStr == nil then
+						slotStr, avgS, minS, qtyS, nS = string.match(seg, "^%s*(%d+)=([^,]*),([^,]*),([^,]*),([^,%s]*)")
+					end
 					local slot = slotStr and tonumber(slotStr)
 					if slot and slot >= 0 and slot <= 167 then
 						local avgP = decodeBase32(avgS)
@@ -3712,6 +3909,7 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 							local minP = (minS ~= "" and decodeBase32(minS)) or avgP
 							if minP <= 0 then minP = avgP end
 							local avgQ = decodeBase32(qtyS)
+							local avgA = (aucS and aucS ~= "") and decodeBase32(aucS) or avgQ
 							local samples = decodeBase32(nS)
 							local dow = math.floor(slot / 24) + 1
 							local hour = slot % 24
@@ -3719,6 +3917,7 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 								avgPrice = avgP,
 								minPrice = minP,
 								avgQty = avgQ,
+								avgAuctions = avgA,
 								samples = samples,
 								pctVsAvg = 0,
 							}
@@ -3858,6 +4057,7 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 						avgPrice = c.avgPrice,
 						minPrice = c.minPrice,
 						avgQty = c.avgQty,
+						avgAuctions = c.avgAuctions,
 						samples = c.samples,
 						pctVsAvg = c.pctVsAvg,
 						is24hFallback = c.is24hFallback,
@@ -3919,6 +4119,68 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 		}
 	end
 	return result
+end
+
+function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local econKey = resolveSnapshotEconomyKey(econOverride)
+	if not econKey then return nil end
+	local liveVal, liveRec, livePoolAt = nil, nil, nil
+	if type(ns.QueryLiveAH) == "function" then
+		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
+	end
+	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
+	local liveAt = 0
+	local liveIsRecent = false
+	local snapAt = 0
+	if type(liveRec) == "table" and readable(liveRec) then
+		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
+		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
+	end
+	if type(snapRec) == "table" and readable(snapRec) then
+		snapAt = finiteNumber(snapRec.updatedAt) or 0
+	end
+	if liveRec and liveRec.absent and liveIsRecent then
+		if snapRec and snapAt > liveAt then
+			local q = finiteNumber(snapRec.qty) or 0
+			return {
+				qty = q,
+				posts = finiteNumber(snapRec.numAuctions),
+				source = "Snapshot",
+				updatedAt = snapAt,
+				isAbsent = (q <= 0),
+			}
+		end
+		return {
+			qty = 0,
+			posts = 0,
+			source = "Not listed",
+			updatedAt = liveAt,
+			isAbsent = true,
+		}
+	end
+	if snapRec and (not liveVal or snapAt > liveAt) then
+		local q = finiteNumber(snapRec.qty) or 0
+		return {
+			qty = q,
+			posts = finiteNumber(snapRec.numAuctions),
+			source = "Snapshot",
+			updatedAt = snapAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
+		local q = finiteNumber(liveRec and liveRec.qty) or 0
+		return {
+			qty = q,
+			posts = nil,
+			source = liveIsRecent and "Live AH" or "Saved AH",
+			updatedAt = liveAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	return nil
 end
 
 -- Release cold parsed snapshot caches (7x24 heatmap grids + non-active parsed economies)
@@ -9471,6 +9733,68 @@ function ns.GetWritCooldownInfo(writ, opts)
 	return result
 end
 
+function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local econKey = resolveSnapshotEconomyKey(econOverride)
+	if not econKey then return nil end
+	local liveVal, liveRec, livePoolAt = nil, nil, nil
+	if type(ns.QueryLiveAH) == "function" then
+		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
+	end
+	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
+	local liveAt = 0
+	local liveIsRecent = false
+	local snapAt = 0
+	if type(liveRec) == "table" and readable(liveRec) then
+		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
+		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
+	end
+	if type(snapRec) == "table" and readable(snapRec) then
+		snapAt = finiteNumber(snapRec.updatedAt) or 0
+	end
+	if liveRec and liveRec.absent and liveIsRecent then
+		if snapRec and snapAt > liveAt then
+			local q = finiteNumber(snapRec.qty) or 0
+			return {
+				qty = q,
+				posts = finiteNumber(snapRec.numAuctions),
+				source = "Snapshot",
+				updatedAt = snapAt,
+				isAbsent = (q <= 0),
+			}
+		end
+		return {
+			qty = 0,
+			posts = 0,
+			source = "Not listed",
+			updatedAt = liveAt,
+			isAbsent = true,
+		}
+	end
+	if snapRec and (not liveVal or snapAt > liveAt) then
+		local q = finiteNumber(snapRec.qty) or 0
+		return {
+			qty = q,
+			posts = finiteNumber(snapRec.numAuctions),
+			source = "Snapshot",
+			updatedAt = snapAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
+		local q = finiteNumber(liveRec and liveRec.qty) or 0
+		return {
+			qty = q,
+			posts = nil,
+			source = liveIsRecent and "Live AH" or "Saved AH",
+			updatedAt = liveAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	return nil
+end
+
 local function buildWritRowsImpl(opts)
 	opts = opts or {}
 	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
@@ -10405,6 +10729,68 @@ function ns.BuildForgedDeliveryRows(opts)
 	return result
 end
 
+function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local econKey = resolveSnapshotEconomyKey(econOverride)
+	if not econKey then return nil end
+	local liveVal, liveRec, livePoolAt = nil, nil, nil
+	if type(ns.QueryLiveAH) == "function" then
+		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
+	end
+	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
+	local liveAt = 0
+	local liveIsRecent = false
+	local snapAt = 0
+	if type(liveRec) == "table" and readable(liveRec) then
+		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
+		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
+	end
+	if type(snapRec) == "table" and readable(snapRec) then
+		snapAt = finiteNumber(snapRec.updatedAt) or 0
+	end
+	if liveRec and liveRec.absent and liveIsRecent then
+		if snapRec and snapAt > liveAt then
+			local q = finiteNumber(snapRec.qty) or 0
+			return {
+				qty = q,
+				posts = finiteNumber(snapRec.numAuctions),
+				source = "Snapshot",
+				updatedAt = snapAt,
+				isAbsent = (q <= 0),
+			}
+		end
+		return {
+			qty = 0,
+			posts = 0,
+			source = "Not listed",
+			updatedAt = liveAt,
+			isAbsent = true,
+		}
+	end
+	if snapRec and (not liveVal or snapAt > liveAt) then
+		local q = finiteNumber(snapRec.qty) or 0
+		return {
+			qty = q,
+			posts = finiteNumber(snapRec.numAuctions),
+			source = "Snapshot",
+			updatedAt = snapAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
+		local q = finiteNumber(liveRec and liveRec.qty) or 0
+		return {
+			qty = q,
+			posts = nil,
+			source = liveIsRecent and "Live AH" or "Saved AH",
+			updatedAt = liveAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	return nil
+end
+
 local function buildReputationOverviewImpl(opts)
 	local repState = opts.repState or ns.GetMerchantReputation()
 	local profMap = opts.profMap or ns.GetPlayerProfessions()
@@ -11334,4 +11720,66 @@ function ns.BuildCrateTooltipData(target, opts)
 		result = result,
 	}
 	return result
+end
+
+function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
+	local id = validItemID(itemID)
+	if not id then return nil end
+	local econKey = resolveSnapshotEconomyKey(econOverride)
+	if not econKey then return nil end
+	local liveVal, liveRec, livePoolAt = nil, nil, nil
+	if type(ns.QueryLiveAH) == "function" then
+		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
+	end
+	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
+	local liveAt = 0
+	local liveIsRecent = false
+	local snapAt = 0
+	if type(liveRec) == "table" and readable(liveRec) then
+		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
+		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
+	end
+	if type(snapRec) == "table" and readable(snapRec) then
+		snapAt = finiteNumber(snapRec.updatedAt) or 0
+	end
+	if liveRec and liveRec.absent and liveIsRecent then
+		if snapRec and snapAt > liveAt then
+			local q = finiteNumber(snapRec.qty) or 0
+			return {
+				qty = q,
+				posts = finiteNumber(snapRec.numAuctions),
+				source = "Snapshot",
+				updatedAt = snapAt,
+				isAbsent = (q <= 0),
+			}
+		end
+		return {
+			qty = 0,
+			posts = 0,
+			source = "Not listed",
+			updatedAt = liveAt,
+			isAbsent = true,
+		}
+	end
+	if snapRec and (not liveVal or snapAt > liveAt) then
+		local q = finiteNumber(snapRec.qty) or 0
+		return {
+			qty = q,
+			posts = finiteNumber(snapRec.numAuctions),
+			source = "Snapshot",
+			updatedAt = snapAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
+		local q = finiteNumber(liveRec and liveRec.qty) or 0
+		return {
+			qty = q,
+			posts = nil,
+			source = liveIsRecent and "Live AH" or "Saved AH",
+			updatedAt = liveAt,
+			isAbsent = (q <= 0),
+		}
+	end
+	return nil
 end

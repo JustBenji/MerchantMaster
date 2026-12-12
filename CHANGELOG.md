@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.18] - 2026-12-12
+
+*   **Fixed Realm Market Mood, AH Action & All 5 Dashboard Views:** Aligned `Market Mood` polarity across the studio, Deep Analysis strip, and KPI cards so low-price / high-stock markets accurately show green **Good to Buy** (`Buyer's Market`) and scarce / high-price markets show red **Good to Sell** (`Seller's Market`), added backwards-compatible `v=3` mood overrides, changed `Total AH Action / Hr` to sum item-unit flows cleanly with outlier price protection, clarified **Active Lots (Listings)** as auction lot counts, anchored **5: Shortages** scarcity to 7-day normal bounds (`25..250`), omitted empty hours in **2: Cycle & Flow** (`resolvedFlow` + Net Stock Flow tooltip), and stopped **3: Compare** from fabricating missing category lines (`No Data` + window-matching `% Chg` column).
+*   **Heatmap Live Listed vs 30d Avg Supply & 24h Trend:** Added a live supply comparison strip (`SURGE`, `THIN`, `UNLISTED`, `NORMAL`) to the full Heatmap Timing Drawer (plus compact banner readout and upgraded hover tooltips), separated **Units** vs **Auction Posts** for stacked commodities, and overlaid the trailing 24-hour stocked supply curve (`QTY24`) in **Supply** mode.
+
 ## [3.7.17] - 2026-12-11
 
 *   **Fixed Today's Wealth (Intraday) Character Double-Counting:** Deduplicated legacy empty-realm aliases (`Normal-Horde--<Name>`) against canonical `Normal-Horde-Forever-<Name>` entries (and ghost placeholders) across **Profit & Wealth -> Overview -> Today's Wealth (Intraday)** and `PortfolioSeries` so totals match **Stock Portfolio** accurately.

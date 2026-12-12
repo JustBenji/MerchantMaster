@@ -110,7 +110,7 @@ local function makeSegPayload(baseIdx10, baseLots, isHerb)
 end
 
 ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
-local macroBody = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+local macroBody = "return {v=4,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
 	.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},"
 	.. "segs={\"all\",\"equipment\",\"consumables\",\"bags\",\"herbs\",\"ores\",\"enchanting\"},"
 	.. "d={all=" .. makeSegPayload(1000, 3200, false)
@@ -140,7 +140,7 @@ end
 check(buyFound and sellFound, "Buy (idx 10) and Sell (idx 25) regime zones flagged automatically")
 
 local sl24 = Model.GetSlice("herbs", "24h", econ)
-check(#sl24.points == 25, "24h zoom slices trailing 24h window (25 inclusive hourly points), got " .. tostring(#sl24.points))
+check(#sl24.points == 24, "24h zoom slices trailing 24h window (24 strict hourly points), got " .. tostring(#sl24.points))
 
 local cyc = Model.GetHourlyCycleProfile("herbs", econ)
 check(#cyc == 24, "24h intraday cycle profile produces 24 hour buckets")
@@ -345,7 +345,7 @@ do
 		mov[i] = "40"
 	end
 	local payload168 = string.format(
-		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1020,pZH100=10,pZ7100=10,pReg=\"Normal\",lots=3000,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=90,vZH100=0,vReg=\"Normal\",act=205,aZH100=0,aReg=\"Normal\",mood1000=0,mLbl=\"Balanced\",mov=40},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		"return {v=4,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1020,pZH100=10,pZ7100=10,pReg=\"Normal\",lots=3000,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=90,vZH100=0,vReg=\"Normal\",act=205,aZH100=0,aReg=\"Normal\",mood1000=0,mLbl=\"Balanced\",mov=40},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
 		ts168[n168], ts168[n168], table.concat(ts168, ","),
 		table.concat(idx, ","), table.concat(bLo, ","), table.concat(bHi, ","),
 		table.concat(lots, ","), table.concat(lLo, ","), table.concat(lHi, ","),
@@ -421,7 +421,7 @@ do
 	end
 	local staleLatest = tostring(tonumber(ts720[n720]) + 72 * 3600)
 	local payload720 = string.format(
-		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,aZH100=0,aReg=\"Normal\",mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		"return {v=4,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,aZH100=0,aReg=\"Normal\",mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
 		staleLatest, staleLatest, table.concat(ts720, ","),
 		table.concat(idx, ","), table.concat(bLo, ","), table.concat(bHi, ","),
 		table.concat(lots, ","), table.concat(lLo, ","), table.concat(lHi, ","),
@@ -435,9 +435,10 @@ do
 	Model.InvalidateCache()
 
 	local sl24 = Model.GetSlice("all", "24h", econ)
-	check(#sl24.points == 25, "24h slice stays 25 inclusive hourly points even when latestTs leads tsArr by 72h, got " .. tostring(#sl24.points))
+	check(#sl24.points == 24, "24h slice stays 24 strict hourly points even when latestTs leads tsArr by 72h, got " .. tostring(#sl24.points))
 
 	local sl7 = Model.GetSlice("all", "7d", econ)
+	check(#sl7.points == 168, "7d slice spans exact 168 hourly points on 720pt payload, got " .. tostring(#sl7.points))
 	local seenDays, dupDays = {}, 0
 	for _, pt in ipairs(sl7.points) do
 		if seenDays[pt.day] then dupDays = dupDays + 1 end
@@ -508,10 +509,10 @@ Model.InvalidateCache()
 MerchantMasterDB = MerchantMasterDB or {}
 MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
 MerchantMasterDB.ahPrices[econ] = MerchantMasterDB.ahPrices[econ] or {}
-MerchantMasterDB.ahPrices[econ][22786] = { price = 15000, qty = 240, historical = 14000, updatedAt = baseTs }
+MerchantMasterDB.ahPrices[econ][22786] = { price = 15000, qty = 240, numAuctions = 12, historical = 14000, updatedAt = baseTs }
 local fbSlice = Model.GetSlice("herbs", "7d", econ)
-check(fbSlice.isFallback == true and fbSlice.hasData == true and fbSlice.cur.lots == 240,
-	"Standalone fallback builds single-pass live macro metrics when MACRO chunks absent")
+check(fbSlice.isFallback == true and fbSlice.hasData == true and fbSlice.cur.lots == 12,
+	"Standalone fallback builds single-pass live macro metrics counting auction lots (12) instead of unit qty")
 
 -- 7. Wave 1 regression tests: clicked buttons, tooltips across skins, guide close/tab-switch/light contrast,
 --    View 5 summary polarity, live pill corner style, fallback zoom disable/tooltip, empty/malformed MACRO,
@@ -725,7 +726,7 @@ do
 
 	-- 7i. Empty / malformed MACRO fabrication prevention + fallbackToAll + zero-activity (0/0) Cycle hours
 	-- Partial MACRO with only `all` segment exposes fallbackToAll = true for other segments
-	local onlyAllMacro = "return {v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+	local onlyAllMacro = "return {v=4,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
 		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={all=" .. makeSegPayload(1000, 3200, false) .. "}}"
 	ns.IngestSnapshotData("CLEARED", econ, "1")
 	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
@@ -767,7 +768,7 @@ do
 		zZero[i] = "0"
 	end
 	local zeroFlowMacro = string.format(
-		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,lots=0,vel=0,act=0,mood1000=0,mLbl=\"Balanced\",mov=0},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		"return {v=4,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,lots=0,vel=0,act=0,mood1000=0,mLbl=\"Balanced\",mov=0},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
 		zeroTs[24], zeroTs[24], table.concat(zeroTs, ","),
 		table.concat(zIdx, ","), table.concat(zIdx, ","), table.concat(zIdx, ","),
 		table.concat(zZero, ","), table.concat(zZero, ","), table.concat(zZero, ","),
@@ -946,7 +947,7 @@ do
 		nOnlyZero[i] = "0"
 	end
 	local newOnlyMacro = string.format(
-		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,lots=15,vel=0,act=15,mood1000=0,mLbl=\"Balanced\",mov=0},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		"return {v=4,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,lots=15,vel=0,act=15,mood1000=0,mLbl=\"Balanced\",mov=0},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
 		nOnlyTs[24], nOnlyTs[24], table.concat(nOnlyTs, ","),
 		table.concat(nOnlyIdx, ","), table.concat(nOnlyIdx, ","), table.concat(nOnlyIdx, ","),
 		table.concat(nOnlyNew, ","), table.concat(nOnlyNew, ","), table.concat(nOnlyNew, ","),
@@ -1055,7 +1056,7 @@ do
 		mov[i] = "25"
 	end
 	local payload720 = string.format(
-		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		"return {v=4,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
 		ts720[n720], ts720[n720], table.concat(ts720, ","),
 		table.concat(idx, ","), table.concat(bLo, ","), table.concat(bHi, ","),
 		table.concat(lots, ","), table.concat(lLo, ","), table.concat(lHi, ","),
@@ -1152,6 +1153,90 @@ do
 	local _, resolvedEcon = Model.GetData(nil)
 	ns.ResolveEconKey = origResEcon
 	check(resEconCalled and resolvedEcon == econ, "C3 #20: RealmMarketModel.GetData delegates to ns.ResolveEconKey when available")
+end
+
+-- 10. Macro Audit v4 + UI fixes: v3 compat mood, <=45 BarChart resolveBarColor, scarcity [25,250],
+--     sparse Cycle hours + tie state, Compare No Data + dynamic Chg col, Deep Analysis numeric mood
+do
+	-- 10a. Legacy v=3 payload with inverted/stale mood1000=470 on cheap+overstocked market recomputes Buyer's Market
+	local compatMacro = "return {v=3,updatedAt=" .. tostring(baseTs + 7200) .. ",latestTs=" .. tostring(baseTs + 7200)
+		.. ",windowDays=30,ts={" .. tostring(baseTs) .. "," .. tostring(baseTs + 3600) .. "," .. tostring(baseTs + 7200) .. "},"
+		.. "segs={\"all\",\"herbs\"},d={all={cur={idx10=820,pZH100=-180,pZ7100=-150,pReg=\"Cheap\",lots=4800,sZH100=180,sZ7100=160,sReg=\"High\",vel=120,vZH100=0,vReg=\"Normal\",act=260,mood1000=470,mLbl=\"Seller's Market\",mov=30},"
+		.. "idx10={830,825,820},bLo10={940,940,940},bHi10={1060,1060,1060},lots={4600,4700,4800},lLo={2600,2600,2600},lHi={3200,3200,3200},"
+		.. "vel={110,115,120},newQ={100,100,100},sold={120,120,120},canc={10,10,10},exp={10,10,10},act={240,240,240},mood1000={470,470,470},mov={30,30,30}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(baseTs + 7200) .. ",itemCount=100,heatmapCount=10,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, compatMacro)
+	Model.InvalidateCache()
+	local slCompat = Model.GetSlice("all", "7d", econ)
+	check(slCompat.hasData and slCompat.cur.mood <= -0.15 and slCompat.cur.mLbl == "Buyer's Market",
+		string.format("10a: Legacy v=3 low-price high-stock overrides bogus mood1000=+470 -> %s (%+.2f)",
+			tostring(slCompat.cur.mLbl), tonumber(slCompat.cur.mood) or 0))
+	local daCompat = Model.GetDeepAnalysisMacroSummary(22786, econ)
+	check(daCompat.hasData and daCompat.mood <= -0.15 and daCompat.mLbl == "Buyer's Market",
+		"10a2: Deep Analysis compat summary resolves Buyer's Market numerically")
+	app.openDeepAnalysis({ kind = "item", itemID = 22786, name = "Felweed" })
+	local DA = ns.DeepAnalysis
+	local daTxt = DA and DA.macroStrip and DA.macroStrip.textFs and DA.macroStrip.textFs:GetText() or ""
+	check(daTxt:find("Good to Buy", 1, true) ~= nil, "10a3: Deep Analysis macroStrip renders Good to Buy for negative mood: " .. daTxt)
+
+	-- 10b. CreateBarChart <= 45 bars respects resolveBarColor when point.barColor is nil
+	local zoomChart = Chart.CreateBarChart(UIParent, 300, 140, { title = "Zoom Color Test", deferThemeRedraw = true })
+	zoomChart:SetData({
+		{ day = "H1", label = "H1", value = 100, mood = -0.4 },
+		{ day = "H2", label = "H2", value = 120, mood = 0.4 },
+	}, {
+		resolveBarColor = function(bp)
+			return (bp.mood < 0) and { 0.10, 0.90, 0.20, 1.0 } or { 0.90, 0.20, 0.20, 1.0 }
+		end,
+	})
+	check(zoomChart._bars and zoomChart._bars[1] and zoomChart._bars[2], "10b: BarChart renders <= 45 bars")
+
+	-- 10c. 7d-anchored Scarcity [25, 250] + Compare missing segments ("No Data") + dynamic Chg header + sparse Cycle
+	local sparseMacro = "return {v=4,updatedAt=" .. tostring(baseTs + 12 * 3600) .. ",latestTs=" .. tostring(baseTs + 12 * 3600)
+		.. ",windowDays=30,ts={" .. tostring(baseTs) .. "," .. tostring(baseTs + 12 * 3600) .. "},"
+		.. "segs={\"all\"},d={all={cur={idx10=1200,pZH100=120,pZ7100=120,pReg=\"High\",lots=100,sZH100=-220,sZ7100=-220,sReg=\"Thin\",vel=50,vZH100=0,vReg=\"Normal\",act=150,mood1000=450,mLbl=\"Seller's Market\",mov=10},"
+		.. "idx10={900,1200},bLo10={950,950},bHi10={1050,1050},lots={99999,1},lLo={2000,2000},lHi={2500,2500},"
+		.. "vel={40,50},newQ={50,50},sold={25,40},canc={15,20},exp={10,20},act={100,130},mood1000={-300,450},mov={10,10}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=4,updatedAt=" .. tostring(baseTs + 12 * 3600) .. ",itemCount=50,heatmapCount=5,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, sparseMacro)
+	Model.InvalidateCache()
+	local slScarcity = Model.GetSlice("all", "7d", econ)
+	check(slScarcity.points[1].invSup == 25 and slScarcity.points[2].invSup == 250,
+		string.format("10c: Scarcity clamps cleanly to [25, 250] (got %.1f, %.1f)", slScarcity.points[1].invSup, slScarcity.points[2].invSup))
+	check(slScarcity.points[2].normLots > 0 and slScarcity.points[2].invPctVsNorm < 0,
+		"10c2: Scarcity populates normLots and negative invPctVsNorm when thin")
+
+	local cycSparse = Model.GetHourlyCycleProfile("all", econ, "7d")
+	local hasEmptyNil = false
+	for _, cp in ipairs(cycSparse) do
+		if cp.count == 0 and cp.idx == nil then
+			hasEmptyNil = true
+			break
+		end
+	end
+	check(hasEmptyNil, "10c3: GetHourlyCycleProfile keeps idx == nil for hours with count == 0")
+
+	app.setTab("realm_market")
+	rmView:SelectSegment("all")
+	rmView:SelectView("cycle")
+	rmView:Refresh(true)
+	local cycTieBar = nil
+	for _, fb in ipairs(rmView._cycleBot._lastBars or {}) do
+		if fb.flowState == "balanced" then cycTieBar = fb; break end
+	end
+	check(cycTieBar ~= nil, "10c4: Cycle flow ties (sold == canc + exp > 0) tag flowState == 'balanced'")
+
+	rmView:SelectView("compare")
+	rmView:SelectZoom("7d")
+	check(rmView._cmpHdrCells[3]:GetText() == "7d Chg", "10c5: Compare header col 3 tracks 7d -> '7d Chg'")
+	check(rmView._cmpRows[2] and rmView._cmpRows[2].cells[2]:GetText() == "No Data",
+		"10c6: Missing Compare segment displays 'No Data' instead of fabricated 100.0")
+	rmView:SelectZoom("24h")
+	check(rmView._cmpHdrCells[3]:GetText() == "24h Chg", "10c7: Compare header col 3 updates to '24h Chg'")
+	rmView:SelectZoom("30d")
+	check(rmView._cmpHdrCells[3]:GetText() == "30d Chg", "10c8: Compare header col 3 updates to '30d Chg'")
 end
 
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

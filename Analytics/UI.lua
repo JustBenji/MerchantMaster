@@ -8572,12 +8572,14 @@ end
             local orange = palM.accentOrange or { 0.96, 0.66, 0.22, 1 }
             local green = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
             local red = palM.accentRed or { 0.95, 0.32, 0.30, 1 }
+            local moodNum = tonumber(ms.mood)
             local rawM = tostring(ms.mLbl or "Balanced")
+            local lowerM = rawM:lower()
             local mCol = blue
             local plainM = "Balanced"
-            if rawM:lower():find("buyer") then
+            if (moodNum and moodNum <= -0.15) or (not moodNum and (lowerM:find("buyer") or lowerM:find("flood"))) then
                 mCol = green; plainM = "Good to Buy (Buyer's Market)"
-            elseif rawM:lower():find("seller") then
+            elseif (moodNum and moodNum >= 0.15) or (not moodNum and (lowerM:find("seller") or lowerM:find("drain"))) then
                 mCol = red; plainM = "Good to Sell (Seller's Market)"
             end
             tip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
@@ -11546,12 +11548,17 @@ end
             local ms = (rmm and rmm.GetDeepAnalysisMacroSummary) and rmm.GetDeepAnalysisMacroSummary(itemID, econKey) or nil
             if ms and ms.hasData then
                 local palM = daPal()
+                local moodNum = tonumber(ms.mood)
                 local mStr = tostring(ms.mLbl or "Balanced")
+                local lowerM = mStr:lower()
                 local dCol = palM.accentBlue or { 0.26, 0.62, 0.98, 1 }
-                if mStr:lower():find("buyer") then
+                local plainMood = "Balanced"
+                if (moodNum and moodNum <= -0.15) or (not moodNum and (lowerM:find("buyer") or lowerM:find("flood"))) then
                     dCol = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
-                elseif mStr:lower():find("seller") then
+                    plainMood = "Good to Buy"
+                elseif (moodNum and moodNum >= 0.15) or (not moodNum and (lowerM:find("seller") or lowerM:find("drain"))) then
                     dCol = palM.accentRed or { 0.95, 0.32, 0.30, 1 }
+                    plainMood = "Good to Sell"
                 end
                 if state.macroStrip.dotTex then
                     state.macroStrip.dotTex:SetVertexColor(dCol[1], dCol[2], dCol[3], 1.0)
@@ -11561,7 +11568,6 @@ end
                 state.macroStrip._moodCol = dCol
                 if state.macroStrip.textFs then
                     local hexCol = string.format("%02x%02x%02x", math.floor(dCol[1] * 255 + 0.5), math.floor(dCol[2] * 255 + 0.5), math.floor(dCol[3] * 255 + 0.5))
-                    local plainMood = mStr:lower():find("buyer") and "Good to Buy" or (mStr:lower():find("seller") and "Good to Sell" or "Balanced")
                     state.macroStrip.textFs:SetText(string.format(
                         "%s%s: Index %.1f (%s)  |  Lots %s  |  Sold ~%.1f/h  |  |cff%s%s|r",
                         tostring(ms.segLabel or "All Realm"),

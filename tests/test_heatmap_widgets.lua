@@ -821,4 +821,134 @@ do
     if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 9. Live Listed vs 30d Avg Supply Strip, Stacked Posts, QTY24 Last 24h Overlay & Supply Hover
+---------------------------------------------------------------------------------------------------
+do
+    local origDate9 = _G.date
+    local origTime9 = _G.time
+    local origLiveSupply = ns.Pricing and ns.Pricing.GetItemLiveSupply
+    local origQty24 = ns.Pricing and ns.Pricing.GetItemSnapshotQty24
+    local mockNowTs = 1796500000
+    _G.time = function() return mockNowTs end
+    _G.date = function(fmt, ts)
+        if fmt == "*t" or fmt == "!*t" then
+            return origDate9 and origDate9("!%Y-%m-%d", ts) and { wday = 2, hour = 14, min = 0, sec = 0 }
+                or { wday = 2, hour = 14, min = 0, sec = 0 }
+        end
+        return origDate9 and origDate9(fmt, ts) or "2026-12-12"
+    end
+
+    local framesStart9 = #createdFrames
+    local liveDrawer = Chart.CreateHeatmapTimingDrawer(UIParent, 860, 440, { showCurve = true })
+    local createdInLiveDrawer = #createdFrames - framesStart9
+    check(createdInLiveDrawer < 50,
+        "non-compact drawer with liveStrip stays under 50 frames total, created " .. tostring(createdInLiveDrawer))
+    check(liveDrawer.liveStrip ~= nil and liveDrawer.liveBadge ~= nil and #liveDrawer._curveQty24Lines == 23 and liveDrawer.curveLiveDot ~= nil,
+        "liveStrip, liveBadge, 23 pooled _curveQty24Lines, and curveLiveDot pre-allocated cleanly")
+
+    local baseHm9 = buildSyntheticHeatmap({ itemID = 250953 })
+    baseHm9.overall.avgQty = 100
+    baseHm9.overall.avgAuctions = 20
+    baseHm9.overall.isStacked = true
+    baseHm9.tzOffsetMin = 0
+    for d9 = 1, 7 do
+        for h9 = 0, 23 do
+            if baseHm9.cells[d9][h9] then
+                baseHm9.cells[d9][h9].avgQty = 100
+                baseHm9.cells[d9][h9].avgAuctions = 20
+            end
+        end
+    end
+    for h9 = 0, 23 do
+        if baseHm9.hourly[h9] then
+            baseHm9.hourly[h9].avgQty = 100
+            baseHm9.hourly[h9].avgAuctions = 20
+        end
+    end
+
+    local mockLiveRec = { qty = 180, posts = 30, source = "Snapshot", updatedAt = mockNowTs - 600, isAbsent = false }
+    local startEpochH = math.floor(mockNowTs / 3600) - 23
+    local mockQtyMap = {}
+    for step = 0, 23 do
+        mockQtyMap[startEpochH + step] = 80 + step * 4
+    end
+    ns.Pricing.GetItemLiveSupply = function() return mockLiveRec end
+    ns.Pricing.GetItemSnapshotQty24 = function() return { startHour = startEpochH, qtys = mockQtyMap, prices = mockQtyMap, updatedAt = mockNowTs } end
+
+    local framesBeforeSet9 = #createdFrames
+    liveDrawer:SetItem(250953, baseHm9, nil, "Normal-Horde")
+    check(#createdFrames == framesBeforeSet9, "liveStrip + QTY24 SetItem allocates zero new frames")
+    check(liveDrawer.liveStrip:IsShown(), "non-compact drawer shows liveStrip when heatmap present")
+    check(liveDrawer.liveBadge.text:GetText() == "SURGE",
+        "180 vs 100 avg triggers SURGE badge, got " .. tostring(liveDrawer.liveBadge.text:GetText()))
+    local stripTxt = liveDrawer.liveSupplyText:GetText() or ""
+    check(stripTxt:find("180 qty (30 posts)", 1, true) ~= nil and stripTxt:find("30d Avg: 100 qty (20 posts)", 1, true) ~= nil,
+        "liveStrip shows stacked Units + Posts vs 30d Avg: " .. stripTxt)
+
+    -- Check THIN, UNLISTED, NORMAL badge states
+    mockLiveRec = { qty = 35, posts = 8, source = "Live AH", updatedAt = mockNowTs - 60, isAbsent = false }
+    liveDrawer:_redraw()
+    check(liveDrawer.liveBadge.text:GetText() == "THIN", "35 vs 100 avg shows THIN")
+
+    mockLiveRec = { qty = 0, posts = 0, source = "Not listed", updatedAt = mockNowTs - 30, isAbsent = true }
+    liveDrawer:_redraw()
+    check(liveDrawer.liveBadge.text:GetText() == "UNLISTED", "absent/0 qty shows UNLISTED")
+
+    mockLiveRec = { qty = 110, posts = 22, source = "Snapshot", updatedAt = mockNowTs - 300, isAbsent = false }
+    liveDrawer:_redraw()
+    check(liveDrawer.liveBadge.text:GetText() == "NORMAL", "110 vs 100 avg shows NORMAL")
+
+    -- Verify QTY24 polyline & curveLiveDot only appear in supply metric
+    liveDrawer.metricBtns.avg:Click()
+    check(not liveDrawer.curveLiveDot:IsShown(), "avg mode keeps curveLiveDot hidden")
+    local qVisibleAvg = 0
+    for i = 1, #liveDrawer._curveQty24Lines do
+        if liveDrawer._curveQty24Lines[i]:IsShown() then qVisibleAvg = qVisibleAvg + 1 end
+    end
+    check(qVisibleAvg == 0, "avg mode keeps QTY24 Last 24h lines hidden")
+
+    liveDrawer.metricBtns.supply:Click()
+    check(liveDrawer.curveLiveDot:IsShown(), "supply mode shows curveLiveDot at nowHour")
+    local qVisibleSup = 0
+    for i = 1, #liveDrawer._curveQty24Lines do
+        if liveDrawer._curveQty24Lines[i]:IsShown() then qVisibleSup = qVisibleSup + 1 end
+    end
+    check(qVisibleSup >= 20, "supply mode draws QTY24 Last 24h overlay polyline (got " .. tostring(qVisibleSup) .. ")")
+    check(liveDrawer.curveTitle:GetText() == "30d Avg Supply vs Last 24h",
+        "supply mode curve title updates to 30d Avg Supply vs Last 24h")
+
+    -- Verify SimulateCurveHover & SimulateHover show Avg Supply + posts + Live Listed in supply mode
+    baseHm9.hourly[20].avgQty = 150
+    liveDrawer:SimulateCurveHover(20)
+    local cTipSup = table.concat(GameTooltip._lines or {}, "\n")
+    check(cTipSup:find("Avg Supply", 1, true) ~= nil and cTipSup:find("+50.0%", 1, true) ~= nil and cTipSup:find("Live Listed", 1, true) ~= nil,
+        "SimulateCurveHover in supply mode uses supply % vs avg and shows Live Listed: " .. cTipSup)
+    liveDrawer:SimulateCurveHover(nil)
+
+    liveDrawer:SimulateHover(1, 14)
+    local cellTipSup = table.concat(GameTooltip._lines or {}, "\n")
+    check(cellTipSup:find("100 qty (20 posts)", 1, true) ~= nil and cellTipSup:find("Live Listed", 1, true) ~= nil,
+        "SimulateHover cell tooltip shows stacked Avg Supply posts and Live Listed")
+    liveDrawer:SimulateHover(nil, nil)
+
+    -- Compact 580x280 drawer hides liveStrip & appends Live suffix in supply banner without overflowing [266, 280]
+    local cmpPop = Chart.CreateHeatmapTimingDrawer(UIParent, 580, 280, { compact = true, showCurve = true })
+    cmpPop:SetItem(250953, baseHm9, nil, "Normal-Horde")
+    cmpPop.metricBtns.supply:Click()
+    check(not cmpPop.liveStrip:IsShown(), "compact 580x280 drawer keeps liveStrip hidden")
+    local cmpHl = cmpPop.verdictHeadline:GetText() or ""
+    check(cmpHl:find("Live 110 qty (22 posts)", 1, true) ~= nil,
+        "compact supply banner appends Live readout: " .. cmpHl)
+    local cfPt9 = cmpPop.curveFrame and cmpPop.curveFrame._points and cmpPop.curveFrame._points[1]
+    local cfBot9 = (cfPt9 and -(cfPt9[5] or 0) or 0) + (cmpPop.curveFrame and cmpPop.curveFrame:GetHeight() or 0)
+    check(cfBot9 >= 266 and cfBot9 <= 280,
+        "compact 580x280 supply drawer keeps curveBottom in [266, 280], got " .. tostring(cfBot9))
+
+    ns.Pricing.GetItemLiveSupply = origLiveSupply
+    ns.Pricing.GetItemSnapshotQty24 = origQty24
+    _G.date = origDate9
+    _G.time = origTime9
+end
+
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

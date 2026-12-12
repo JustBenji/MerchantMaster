@@ -3774,10 +3774,88 @@ do
 	db.ahDaily = {}
 	db.ahHistory = {}
 	db.ahPrices = {}
-	ns.snapshotRaw = savedRaw
-	ns.snapshotParsed = savedParsed
-	ns.snapshotHeatmapCache = savedHeatmap
+	if ns.snapshotRaw then ns.snapshotRaw = savedRaw end
+	if ns.snapshotParsed then ns.snapshotParsed = savedParsed end
+	if ns.snapshotHeatmapCache then ns.snapshotHeatmapCache = savedHeatmap end
 	nowTs = savedNow
+	ns.InvalidatePriceCache()
+end
+
+-- 37. QTY24 / QTY7D hourly/daily stock series, sparse HEAT ,avgA auctions, and GetItemLiveSupply
+do
+	local savedRaw37 = ns.snapshotRaw
+	local savedParsed37 = ns.snapshotParsed
+	local savedHeat37 = ns.snapshotHeatmapCache
+	local econ37 = "Normal-Horde"
+	local refTs37 = 1795300000
+	local startH37 = math.floor(refTs37 / 3600) - 2
+	local startD37 = math.floor(refTs37 / 86400) - 2
+
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", econ37, "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econ37, string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,heatmapCount=2,qty24Count=1,qty7dCount=1}]],
+		refTs37 - 120
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", econ37, table.concat({
+		"250953:" .. encB32(25000) .. "," .. encB32(26000) .. "," .. encB32(24000) .. "," .. encB32(180) .. "," .. encB32(24) .. ",0",
+		"250954:" .. encB32(15000) .. "," .. encB32(16000) .. "," .. encB32(15000) .. "," .. encB32(45) .. "," .. encB32(45) .. ",0",
+	}, ";"))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("QTY24", econ37,
+		"250953:" .. encB32(startH37) .. "," .. encB32(120) .. ",0," .. encB32(180))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("QTY7D", econ37,
+		"250953:" .. encB32(startD37) .. "," .. encB32(95) .. "," .. encB32(140) .. ",0")
+
+	local h24Cells = {}
+	for h = 0, 23 do
+		h24Cells[h + 1] = (h == 14) and (encB32(24500) .. "," .. encB32(20)) or encB32(25000)
+	end
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT24", econ37,
+		"250953:" .. table.concat({ encB32(25000), encB32(25000), encB32(100), encB32(24), encB32(120), "0", encB32(24500), "14", encB32(25500) }, ",")
+		.. "|" .. table.concat(h24Cells, ","))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", econ37,
+		"250953:14=" .. encB32(24500) .. "," .. encB32(24000) .. "," .. encB32(100) .. ",5," .. encB32(20)
+		.. "|38=" .. encB32(25000) .. "," .. encB32(24500) .. "," .. encB32(80) .. ",4")
+	ns.InvalidatePriceCache()
+
+	check(ns.Pricing.HasSnapshotQty24(250953, econ37) == true, "37.1: HasSnapshotQty24 returns true when QTY24 loaded")
+	check(ns.Pricing.HasSnapshotQty7d(250953, econ37) == true, "37.2: HasSnapshotQty7d returns true when QTY7D loaded")
+	local q24 = ns.Pricing.GetItemSnapshotQty24(250953, econ37)
+	check(q24 and q24.qtys[startH37] == 120 and q24.qtys[startH37 + 1] == 0 and q24.qtys[startH37 + 2] == 180,
+		"37.3: GetItemSnapshotQty24 decodes positive and explicit-zero quantities")
+	local q7 = ns.Pricing.GetItemSnapshotQty7d(250953, econ37)
+	check(q7 and q7.qtys[startD37] == 95 and q7.qtys[startD37 + 1] == 140 and q7.qtys[startD37 + 2] == 0,
+		"37.4: GetItemSnapshotQty7d decodes daily quantities cleanly")
+
+	local hm7 = ns.Pricing.GetItemHeatmap(250953, econ37)
+	check(hm7 and hm7.cells[1][14].avgAuctions == 20 and hm7.cells[2][14].avgAuctions == 80,
+		"37.5: Sparse HEAT7X24 parses optional ,avgA when present and falls back to avgQty when omitted")
+	check(hm7.overall and hm7.overall.avgAuctions == 47 and hm7.overall.isStacked == true,
+		"37.6: Heatmap overall sample-weights avgAuctions (47) and marks isStacked=true")
+
+	local lsSnap = ns.Pricing.GetItemLiveSupply(250953, econ37)
+	check(lsSnap and lsSnap.qty == 180 and lsSnap.posts == 24 and lsSnap.source == "Snapshot",
+		"37.7: GetItemLiveSupply returns Snapshot units + posts")
+
+	db.ahPrices[econ37] = db.ahPrices[econ37] or {}
+	db.ahPrices[econ37][250953] = { price = 24000, qty = 210, at = refTs37 - 10, itemWide = true, absent = false }
+	local lsLive = ns.Pricing.GetItemLiveSupply(250953, econ37)
+	check(lsLive and lsLive.qty == 210 and lsLive.source == "Live AH",
+		"37.8: Newer Live AH scan beats Snapshot in GetItemLiveSupply")
+
+	db.ahPrices[econ37][250953] = { price = 0, qty = 0, at = refTs37 - 5, itemWide = true, absent = true }
+	local lsAbsent = ns.Pricing.GetItemLiveSupply(250953, econ37)
+	check(lsAbsent and lsAbsent.isAbsent == true and lsAbsent.source == "Not listed",
+		"37.9: Recent absent scan marks GetItemLiveSupply Not listed")
+
+	db.ahPrices[econ37][250953] = { price = 23000, qty = 50, at = refTs37 - 500000, itemWide = true, absent = false }
+	local lsOlder = ns.Pricing.GetItemLiveSupply(250953, econ37)
+	check(lsOlder and lsOlder.qty == 180 and lsOlder.source == "Snapshot",
+		"37.10: Newer Snapshot beats stale Live AH in GetItemLiveSupply")
+
+	db.ahPrices[econ37] = {}
+	ns.snapshotRaw = savedRaw37
+	ns.snapshotParsed = savedParsed37
+	ns.snapshotHeatmapCache = savedHeat37
 	ns.InvalidatePriceCache()
 end
 
