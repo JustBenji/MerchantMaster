@@ -2,6 +2,18 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.19] - 2026-12-12
+
+*   **Heatmap `30 Day Avg` / `Last 24h` Mode, Control Labels & Combined Quantity Chart:** Upgraded both the full Deep Analysis and compact table Heatmap drawers:
+    *   Added a **`30 Day Avg` | `Last 24h`** selector next to `24h | 12x2h` so you can switch between 30-day hour-of-week patterns and the actual last 24 hourly snapshots (`Price` & `Quantity`).
+    *   Renamed the metric pills and labels for clarity: **Average Price**, **Min Price**, and **Quantity** (with **`30d Avg Qty`** in tooltips).
+    *   Fixed hovered Heatmap tooltips so **`Live Listed (Now)`** only appears on the actual `NOW` slot instead of repeating identically across past and future hours, while non-`NOW` hours show that hour's **`Last 24h Qty`** when available.
+    *   Redesigned the bottom **Quantity** chart as a combined **Overall Listed Bars (24h)** + **30d Avg Quantity Line** visualization with automatic dual Y-axis scaling whenever total listed quantity dwarfs the hourly average (so neither series gets squashed flat).
+*   **Fixed MM Sell Clearing Selected Item Too Early After Posting:** Fixed six interacting post-reconciliation bugs in **MM Sell** so posting partial stacks or repeated individual copies keeps the item selected cleanly with accurate remaining quantities until the last unit leaves your bags:
+    *   Captured pre-post bag counts **before** calling `PostCommodity` / `PostItem` so immediate client bag updates no longer double-subtract and falsely wipe out remaining stacks (for example posting 1 of 2 or half a stack).
+    *   Matched identical stacked items and unstacked copies (such as bags, writs, or crafted gear) by canonical item variant instead of raw per-instance hyperlink IDs while still keeping different random-suffix / enchant / pet-level variants separate.
+    *   Stopped transient locked-stack updates, temporary AH validity flickers, or intermediate bag refreshes from clearing the selected slot or resetting your chosen post quantity to `0`.
+
 ## [3.7.18] - 2026-12-12
 
 *   **Fixed Realm Market Mood, AH Action & All 5 Dashboard Views:** Aligned `Market Mood` polarity across the studio, Deep Analysis strip, and KPI cards so low-price / high-stock markets accurately show green **Good to Buy** (`Buyer's Market`) and scarce / high-price markets show red **Good to Sell** (`Seller's Market`), added backwards-compatible `v=3` mood overrides, changed `Total AH Action / Hr` to sum item-unit flows cleanly with outlier price protection, clarified **Active Lots (Listings)** as auction lot counts, anchored **5: Shortages** scarcity to 7-day normal bounds (`25..250`), omitted empty hours in **2: Cycle & Flow** (`resolvedFlow` + Net Stock Flow tooltip), and stopped **3: Compare** from fabricating missing category lines (`No Data` + window-matching `% Chg` column).

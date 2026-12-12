@@ -3829,6 +3829,227 @@ local function runStage5AuctionatorParityTests()
 		markBagsDirty()
 	end
 
+	-- Repeat/Partial Post Stay-Selected Regressions (sync bag decrement, commodity link mismatch, non-commodity uniqueID vs suffixID, transient IsSellItemValid, locked split BAG_UPDATE_DELAYED)
+	do
+		tab.SelectTab()
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.postAllActive = false
+		sl.pendingPost = nil
+		sl.pendingSearch = nil
+		sl.warningConfirm = nil
+		sl.lastItemInfo = nil
+
+		-- (1) Synchronous bag decrement inside PostCommodity (20 -> 10 on post 10; 2 -> 1 on post 1) must NOT double-subtract
+		local origPostComm = _G.C_AuctionHouse.PostCommodity
+		_G.C_AuctionHouse.PostCommodity = function(loc, dur, qty, unitPrice)
+			local slot = loc and bagState[loc.bagID] and bagState[loc.bagID][loc.slotIndex]
+			if slot then
+				local rem = (slot.stackCount or 1) - (qty or 1)
+				if rem <= 0 then
+					bagState[loc.bagID][loc.slotIndex] = nil
+				else
+					slot.stackCount = rem
+				end
+				markBagsDirty()
+			end
+			return origPostComm(loc, dur, qty, unitPrice)
+		end
+
+		bagState[0][7] = { itemID = 81004, stackCount = 20, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81004, 10)
+		local sIdx = #sl.items
+		sl.activeIndex = sIdx
+		of.SetSellItemPrice(sIdx, 25000, 0)
+		tab.Render()
+		check(of.PostSellItem(sIdx) == true, "Repeat-post(1a): Started 10-of-20 post with sync bag decrement")
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56201)
+		tab.Render()
+		check(sl.items[sIdx].status ~= "done" and sl.items[sIdx].remaining == 10 and sl.items[sIdx].inBags == 10
+			and sl.items[sIdx].postQty == 10 and sl.activeIndex == sIdx
+			and tab.postBtn:IsEnabled() and stripColors(tab.zone1EyebrowFs:GetText()) == "SELECTED ITEM",
+			"Repeat-post(1a): Sync decrement 20->10 keeps item selected with remaining=10, inBags=10, postQty=10")
+
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingSearch = nil
+		bagState[0][7] = { itemID = 81004, stackCount = 2, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81004, 1)
+		sIdx = #sl.items
+		of.SetSellItemPrice(sIdx, 25000, 0)
+		check(of.PostSellItem(sIdx) == true, "Repeat-post(1b): Started 1-of-2 post with sync bag decrement")
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56202)
+		tab.Render()
+		check(sl.items[sIdx].status ~= "done" and sl.items[sIdx].remaining == 1 and sl.items[sIdx].inBags == 1
+			and sl.items[sIdx].postQty == 1 and sl.activeIndex == sIdx and tab.postBtn:IsEnabled(),
+			"Repeat-post(1b): Sync decrement 2->1 keeps item selected instead of clearing")
+		check(of.PostSellItem(sIdx) == true, "Repeat-post(1c): Started final 1-of-1 post with sync bag decrement")
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56203)
+		tab.Render()
+		check(sl.items[sIdx].status == "done" and sl.items[sIdx].remaining == 0 and sl.items[sIdx].inBags == 0,
+			"Repeat-post(1c): Final sync decrement 1->0 marks item done cleanly")
+		_G.C_AuctionHouse.PostCommodity = origPostComm
+
+		-- (2) Multi-stack commodity with differing hyperlink metadata (linkLevel=60 vs linkLevel=1:259)
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingSearch = nil
+		bagState[0][7] = { itemID = 81004, stackCount = 5, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
+		bagState[0][6] = { itemID = 81004, stackCount = 5, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::1:259::::::|h[Bag Herb D]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81004, 5, { itemLink = bagState[0][7].hyperlink })
+		local cIdx = #sl.items
+		check(sl.items[cIdx].inBags == 10 and of.GetSellPostLimit(sl.items[cIdx]) == 10,
+			"Repeat-post(2): Commodity counts both stacks (inBags=10) despite link metadata differences")
+		of.SetSellItemPrice(cIdx, 25000, 0)
+		of.SetSellItemQty(cIdx, 5)
+		check(of.PostSellItem(cIdx) == true, "Repeat-post(2): Started post of first stack (5)")
+		bagState[0][7] = nil
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56204)
+		tab.Render()
+		check(sl.items[cIdx].status ~= "done" and sl.items[cIdx].remaining == 5 and sl.items[cIdx].inBags == 5
+			and sl.items[cIdx].postQty == 5 and sl.activeIndex == cIdx,
+			"Repeat-post(2): Posting stack 1 keeps stack 2 (differing hyperlink) selected with remaining=5, inBags=5")
+		bagState[0][6] = nil
+		markBagsDirty()
+
+		-- (3) Identical non-commodities with distinct per-instance uniqueIDs vs distinct suffixID variants
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingSearch = nil
+		bagState[0][3] = { itemID = 81005, stackCount = 1, isLocked = false, isBound = false,
+			hyperlink = "|cff0070dd|Hitem:81005:0:0:0:0:0:-42:2001:60:::::::|h[Tempered Blade]|h|r" }
+		bagState[0][4] = { itemID = 81005, stackCount = 1, isLocked = false, isBound = false,
+			hyperlink = "|cff0070dd|Hitem:81005:0:0:0:0:0:0:1001:60:::::::|h[Tempered Blade]|h|r" }
+		bagState[0][5] = { itemID = 81005, stackCount = 1, isLocked = false, isBound = false,
+			hyperlink = "|cff0070dd|Hitem:81005:0:0:0:0:0:0:1002:60:::::::|h[Tempered Blade]|h|r" }
+		bagState[0][6] = { itemID = 81005, stackCount = 1, isLocked = false, isBound = false,
+			hyperlink = "|cff0070dd|Hitem:81005:0:0:0:0:0:0:1003:60:::::::|h[Tempered Blade]|h|r" }
+		markBagsDirty()
+		local bagList = of.ScanSellableBags()
+		local baseTileCount, suffixTileCount = 0, 0
+		for _, br in ipairs(bagList) do
+			if br.itemID == 81005 then
+				if br.itemLink and br.itemLink:find(":-42:", 1, true) then
+					suffixTileCount = br.totalCount
+				else
+					baseTileCount = br.totalCount
+				end
+			end
+		end
+		check(baseTileCount == 3 and suffixTileCount == 1,
+			"Repeat-post(3): Groups 3 uniqueID copies into 1 bag tile while keeping -42 suffix separate")
+
+		of.AddBagItemToSell(81005, nil, { name = "Tempered Blade", itemLink = bagState[0][4].hyperlink, classID = 2, itemLevel = 58, quality = 3, useDefaultQty = true })
+		local ncIdx = #sl.items
+		check(sl.items[ncIdx].inBags == 3 and of.GetSellPostLimit(sl.items[ncIdx]) == 3 and of.GetSellPostQty(sl.items[ncIdx]) == 1,
+			"Repeat-post(3): Staged non-commodity sees all 3 identical copies and defaults postQty=1")
+		of.SetSellItemPrice(ncIdx, 90000, 0)
+		check(of.PostSellItem(ncIdx) == true, "Repeat-post(3): Posted 1st of 3 identical non-commodities")
+		bagState[0][4] = nil
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56205)
+		tab.Render()
+		check(sl.items[ncIdx].status ~= "done" and sl.items[ncIdx].remaining == 2 and sl.items[ncIdx].inBags == 2
+			and sl.items[ncIdx].postQty == 1 and sl.activeIndex == ncIdx
+			and sl.items[ncIdx].itemLink ~= "|cff0070dd|Hitem:81005:0:0:0:0:0:0:1001:60:::::::|h[Tempered Blade]|h|r",
+			"Repeat-post(3): 1st non-commodity post keeps item selected (remaining=2) and refreshes itemLink to remaining copy")
+		check(of.PostSellItem(ncIdx) == true, "Repeat-post(3): Posted 2nd of 3 identical non-commodities")
+		bagState[0][5] = nil
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56206)
+		tab.Render()
+		check(sl.items[ncIdx].status ~= "done" and sl.items[ncIdx].remaining == 1 and sl.items[ncIdx].inBags == 1
+			and sl.items[ncIdx].postQty == 1 and sl.activeIndex == ncIdx,
+			"Repeat-post(3): 2nd non-commodity post keeps last copy selected (remaining=1)")
+		check(of.PostSellItem(ncIdx) == true, "Repeat-post(3): Posted 3rd of 3 identical non-commodities")
+		bagState[0][6] = nil
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56207)
+		tab.Render()
+		check(sl.items[ncIdx].status == "done" and sl.items[ncIdx].remaining == 0 and sl.items[ncIdx].inBags == 0,
+			"Repeat-post(3): 3rd non-commodity post finishes cleanly (status='done', remaining=0)")
+		bagState[0][3] = nil
+		markBagsDirty()
+
+		-- (4) Transient IsSellItemValid == false during AUCTION_HOUSE_AUCTION_CREATED on a partial post
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingSearch = nil
+		bagState[0][7] = { itemID = 81004, stackCount = 20, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81004, 5)
+		local vIdx = #sl.items
+		of.SetSellItemPrice(vIdx, 25000, 0)
+		check(of.PostSellItem(vIdx) == true, "Repeat-post(4): Started partial post before transient IsSellItemValid=false")
+		mockSellValidByID[81004] = false
+		bagState[0][7].stackCount = 15
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56208)
+		mockSellValidByID[81004] = nil
+		tab.Render()
+		check(sl.items[vIdx].status ~= "done" and sl.items[vIdx].remaining == 15 and sl.items[vIdx].inBags == 15
+			and sl.items[vIdx].postQty == 5 and sl.activeIndex == vIdx,
+			"Repeat-post(4): Transient IsSellItemValid=false during AUCTION_HOUSE_AUCTION_CREATED keeps partial post selected")
+
+		-- (5) Intermediate BAG_UPDATE_DELAYED while split stack is still isLocked=true preserves postQty=5 and _bagLagCap
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingSearch = nil
+		bagState[0][7] = { itemID = 81004, stackCount = 20, isLocked = false, isBound = false,
+			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
+		markBagsDirty()
+		of.AddBagItemToSell(81004, 5)
+		local lIdx = #sl.items
+		of.SetSellItemQty(lIdx, 5)
+		of.SetSellItemPrice(lIdx, 25000, 0)
+		check(of.PostSellItem(lIdx) == true, "Repeat-post(5): Started partial post before locked BAG_UPDATE_DELAYED")
+		bagState[0][7].isLocked = true
+		bagState[0][7].stackCount = 20
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 56209)
+		check(sl.items[lIdx].remaining == 15 and sl.items[lIdx].inBags == 15 and sl.items[lIdx]._bagLagCap == 15
+			and sl.items[lIdx].postQty == 5,
+			"Repeat-post(5): Pre-event locked completion sets remaining=15, _bagLagCap=15, postQty=5")
+		bagState[0][7].stackCount = 15
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("BAG_UPDATE_DELAYED")
+		tab.Render()
+		check(sl.items[lIdx]._bagLagCap == 15 and sl.items[lIdx].inBags == 15 and sl.items[lIdx].postQty == 5
+			and sl.items[lIdx].status ~= "done" and sl.activeIndex == lIdx,
+			"Repeat-post(5): Intermediate BAG_UPDATE_DELAYED while locked preserves _bagLagCap=15 and postQty=5")
+		bagState[0][7].isLocked = false
+		markBagsDirty()
+		ns.MarketScan.HandleEvent("BAG_UPDATE_DELAYED")
+		tab.Render()
+		local postQUnlock, limUnlock = of.GetSellPostQty(sl.items[lIdx])
+		check(postQUnlock == 5 and limUnlock == 15 and sl.items[lIdx]._bagLagCap == nil and tab.postBtn:IsEnabled(),
+			"Repeat-post(5): Unlocking stack clears _bagLagCap and keeps GetSellPostQty=5, limit=15")
+
+		mockSellValidByID[81004] = nil
+		bagState[0][3] = nil
+		bagState[0][4] = nil
+		bagState[0][5] = nil
+		bagState[0][6] = nil
+		bagState[0][7] = nil
+		sl.items = {}
+		sl.activeIndex = nil
+		sl.pendingPost = nil
+		sl.pendingSearch = nil
+		sl.warningConfirm = nil
+		sl.lastItemInfo = nil
+		sl.postAllActive = false
+		markBagsDirty()
+	end
+
 	-- MM Sell Unit Price Update Bug Fix regressions (Pristine Leather partial-stack post, row click sync, undercut recalc, Refresh reset, pill width, restore)
 	do
 		tab.SelectTab()

@@ -5566,7 +5566,52 @@ do
 		return false
 	end
 
-	local function getSellableBagCount(itemID, forVendor, expectedLink, includeLocked)
+	local function normalizeSellLinkKey(link)
+		if type(link) ~= "string" or link == "" then return nil end
+		local sp, petLvl, petQual = link:match("battlepet:(%d+):(%d*):(%d*)")
+		if not sp then
+			sp = link:match("battlepet:(%d+)")
+		end
+		if sp then
+			return "battlepet:" .. sp .. ":" .. ((petLvl and petLvl ~= "") and petLvl or "0") .. ":" .. ((petQual and petQual ~= "") and petQual or "0")
+		end
+		local payload = link:match("|Hitem:([^|]+)|h") or link:match("^item:([^|]+)$")
+		if payload then
+			local fields = {}
+			local idx = 0
+			for part in (payload .. ":"):gmatch("([^:]*):") do
+				idx = idx + 1
+				fields[idx] = part
+			end
+			if idx >= 1 then
+				for i = 2, math.min(idx, 13) do
+					if i == 8 or i == 9 or i == 10 then
+						fields[i] = ""
+					elseif fields[i] == "0" then
+						fields[i] = ""
+					end
+				end
+				local lastNonEmpty = 1
+				for i = 2, idx do
+					if fields[i] ~= "" and fields[i] ~= "0" then
+						lastNonEmpty = i
+					end
+				end
+				return "item:" .. table.concat(fields, ":", 1, lastNonEmpty)
+			end
+		end
+		return link
+	end
+
+	local function sellLinksMatch(slotLink, expectedLink, isCommodity)
+		if isCommodity == true then return true end
+		if (not expectedLink) or expectedLink == "" then return true end
+		if (not slotLink) or slotLink == "" then return true end
+		if slotLink == expectedLink then return true end
+		return normalizeSellLinkKey(slotLink) == normalizeSellLinkKey(expectedLink)
+	end
+
+	local function getSellableBagCount(itemID, forVendor, expectedLink, includeLocked, isCommodity)
 		itemID = safeNumber(itemID)
 		if not itemID or itemID <= 0 then return 0 end
 		local ci = _G.C_Item
@@ -5593,7 +5638,7 @@ do
 				end
 				if sid == itemID and (includeLocked or not locked) and cnt and cnt > 0 then
 					local slotLink = (info and readable(info.hyperlink) and type(info.hyperlink) == "string") and info.hyperlink or nil
-					local linkOk = (not expectedLink) or expectedLink == "" or (slotLink == nil) or (slotLink == expectedLink)
+					local linkOk = sellLinksMatch(slotLink, expectedLink, isCommodity == true)
 					if linkOk then
 						local loc = createSellBagLocation(bag, slot)
 						local exists = true
@@ -5606,7 +5651,7 @@ do
 								total = total + cnt
 							elseif not isSellSlotBound(loc, info) then
 								local sellable = true
-								if not (includeLocked and locked) and ah and type(ah.IsSellItemValid) == "function" then
+								if (not includeLocked) and ah and type(ah.IsSellItemValid) == "function" then
 									local okV, v = pcall(ah.IsSellItemValid, loc, false)
 									if okV and readable(v) and v == false then sellable = false end
 								end
@@ -5628,15 +5673,16 @@ do
 		for _, it in ipairs(sellItems) do
 			local id = safeNumber(it and it.itemID)
 			if id and id > 0 then
-				it._bagLagCap = nil
 				wanted[id] = true
 				anyWanted = true
 				queries[#queries + 1] = {
 					item = it,
 					itemID = id,
 					forVendor = (it.channel == "vendor"),
+					isCommodity = (it.isCommodity == true),
 					expectedLink = (it.itemLink and it.itemLink ~= "") and it.itemLink or nil,
 					total = 0,
+					lockedTotal = 0,
 				}
 			end
 		end
@@ -5662,7 +5708,7 @@ do
 				else
 					sid, cnt, locked = getContainerSlotInfoSafe(bag, slot)
 				end
-				if sid and wanted[sid] and not locked and cnt and cnt > 0 then
+				if sid and wanted[sid] and cnt and cnt > 0 then
 					local loc = createSellBagLocation(bag, slot)
 					local exists = true
 					if ci and type(ci.DoesItemExist) == "function" then
@@ -5674,24 +5720,32 @@ do
 						local boundChecked, slotBound = false, false
 						local ahChecked, slotSellable = false, true
 						for _, q in ipairs(queries) do
-							if q.itemID == sid and (not q.expectedLink or slotLink == nil or slotLink == q.expectedLink) then
+							if q.itemID == sid and sellLinksMatch(slotLink, q.expectedLink, q.isCommodity) then
 								if q.forVendor then
-									q.total = q.total + cnt
+									if locked then
+										q.lockedTotal = q.lockedTotal + cnt
+									else
+										q.total = q.total + cnt
+									end
 								else
 									if not boundChecked then
 										slotBound = isSellSlotBound(loc, info)
 										boundChecked = true
 									end
 									if not slotBound then
-										if not ahChecked then
-											if ah and type(ah.IsSellItemValid) == "function" then
-												local okV, v = pcall(ah.IsSellItemValid, loc, false)
-												if okV and readable(v) and v == false then slotSellable = false end
+										if locked then
+											q.lockedTotal = q.lockedTotal + cnt
+										else
+											if not ahChecked then
+												if ah and type(ah.IsSellItemValid) == "function" then
+													local okV, v = pcall(ah.IsSellItemValid, loc, false)
+													if okV and readable(v) and v == false then slotSellable = false end
+												end
+												ahChecked = true
 											end
-											ahChecked = true
-										end
-										if slotSellable then
-											q.total = q.total + cnt
+											if slotSellable then
+												q.total = q.total + cnt
+											end
 										end
 									end
 								end
@@ -5702,7 +5756,12 @@ do
 			end
 		end
 		for _, q in ipairs(queries) do
-			q.item.inBags = q.total
+			if q.item._bagLagCap and q.item._bagLagCap > 0 and q.lockedTotal > 0 and q.total < q.item._bagLagCap then
+				q.item.inBags = math.min(q.item._bagLagCap, q.total + q.lockedTotal)
+			else
+				q.item._bagLagCap = nil
+				q.item.inBags = q.total
+			end
 		end
 	end
 
@@ -6769,7 +6828,7 @@ do
 			end
 			it.channel = (it.channel == "vendor") and "vendor" or "ah"
 			it.bidPrice = 0
-			it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
+			it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true) or 0
 			if it.postQty ~= nil then
 				it.postQty = math.max(0, math.floor((tonumber(it.postQty) or 0) + 0.5))
 			end
@@ -13113,7 +13172,7 @@ do
 							if isComm == nil then
 								isComm = (maxStack > 1)
 							end
-							local linkMatch = isComm or (not expectedLink) or expectedLink == "" or (slotLink == nil) or (slotLink == expectedLink)
+							local linkMatch = sellLinksMatch(slotLink, expectedLink, isComm)
 							if linkMatch then
 								totalAvail = totalAvail + cnt
 								if not bestLoc or cnt > bestCount then
@@ -13226,7 +13285,9 @@ do
 		end
 		local limit = OrderFlow.GetSellPostLimit(it)
 		if limit <= 0 then
-			it.postQty = 0
+			if it.status == "done" or it.status == "skipped" or (it.remaining or 0) <= 0 then
+				it.postQty = 0
+			end
 			return 0, 0
 		end
 		if it.postQty == nil then
@@ -13415,7 +13476,7 @@ do
 		it.postQty = clamped
 		it.customQty = true
 		if it.itemID and it.itemID > 0 then
-			it.inBags = getSellableBagCount(it.itemID, false, it.itemLink)
+			it.inBags = getSellableBagCount(it.itemID, false, it.itemLink, false, it.isCommodity == true)
 		end
 		if clamped > 0 then
 			if it.status == "done" or it.status == "skipped" then
@@ -13780,7 +13841,7 @@ do
 				it.selectedListingIsBidOnly = (it.selectedListingIsBidOnly == true)
 			end
 			if it.itemID and it.itemID > 0 then
-				it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink)
+				it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true)
 			end
 			OrderFlow.GetSellPostQty(it)
 		end
@@ -13801,7 +13862,7 @@ do
 		sl.scanRetrySerial = (sl.scanRetrySerial or 0) + 1
 		it.channel = (channel == "vendor") and "vendor" or "ah"
 		if it.itemID and it.itemID > 0 then
-			it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink)
+			it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true)
 		end
 		if it.channel == "ah" and atAH() and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped" then
 			OrderFlow.ScanSellItemMarket(idx, "select")
@@ -13865,6 +13926,8 @@ do
 					itComm = OrderFlow.IsSellItemCommodity(it)
 				end
 				if (not itComm) and it.itemLink and it.itemLink ~= "" then
+					local canonKey = normalizeSellLinkKey(it.itemLink)
+					if canonKey then inQueueByKey[canonKey] = true end
 					inQueueByKey[it.itemLink] = true
 				else
 					inQueueByKey[it.itemID] = true
@@ -13951,7 +14014,8 @@ do
 									elseif stNum == itemVal then isComm = false end
 								end
 								if isComm == nil then isComm = (maxStack > 1) end
-								local recKey = ((not isComm) and link and link ~= "") and link or sid
+								local normLink = ((not isComm) and link and link ~= "") and normalizeSellLinkKey(link) or nil
+								local recKey = normLink or sid
 								local rec = byKey[recKey]
 								if rec then
 									rec.totalCount = rec.totalCount + cnt
@@ -13963,6 +14027,7 @@ do
 										or "Miscellaneous"
 									local catOrder = (catMeta and catMeta.order) or 10
 									local inQ = (inQueueByKey[recKey] == true)
+										or ((not isComm) and link and link ~= "" and inQueueByKey[link] == true)
 										or ((not isComm) and (not link or link == "") and inQueueByKey[sid] == true)
 									rec = {
 										itemID = sid,
@@ -14006,10 +14071,6 @@ do
 		sl.warningConfirm = nil
 		local defaultChannel = (opts.channel == "vendor") and "vendor" or "ah"
 		local reqLink = (type(opts.itemLink) == "string" and opts.itemLink ~= "") and opts.itemLink or nil
-		local inBags = getSellableBagCount(itemID, defaultChannel == "vendor", reqLink)
-		local explicitQty = safeNumber(qtyOverride)
-		local addQty = math.max(1, math.floor(explicitQty or (inBags > 0 and inBags or 1)))
-
 		local bagInfoAdd = findSellableBagSlot(itemID, 1, reqLink)
 		local meta = resolveSellItemInfoSafe(itemID, reqLink or (bagInfoAdd and bagInfoAdd.itemLink))
 		local isCommAdd
@@ -14018,6 +14079,9 @@ do
 		else
 			isCommAdd = ((meta.maxStack or 1) > 1)
 		end
+		local inBags = getSellableBagCount(itemID, defaultChannel == "vendor", reqLink, false, isCommAdd)
+		local explicitQty = safeNumber(qtyOverride)
+		local addQty = math.max(1, math.floor(explicitQty or (inBags > 0 and inBags or 1)))
 		local classID = (bagInfoAdd and bagInfoAdd.classID) or opts.classID or meta.classID
 		local itemLevel = (bagInfoAdd and bagInfoAdd.itemLevel) or opts.itemLevel or meta.itemLevel or 0
 		local quality = (bagInfoAdd and bagInfoAdd.quality) or opts.quality or meta.quality or 1
@@ -14025,12 +14089,9 @@ do
 		local isSingleDefault = (classID == 2 or classID == 4 or classID == 17)
 			or (type(effLink) == "string" and effLink:find("battlepet:", 1, true) ~= nil)
 
-		-- If already present, select & refresh/reactivate (keep non-commodity random-suffix variants separate by itemLink)
+		-- If already present, select & refresh/reactivate (keep non-commodity random-suffix variants separate by canonical link)
 		for idx, it in ipairs(sl.items or {}) do
-			local linkMatch = isCommAdd
-				or (not reqLink)
-				or (not it.itemLink or it.itemLink == "")
-				or (it.itemLink == reqLink)
+			local linkMatch = sellLinksMatch(it.itemLink, reqLink, isCommAdd)
 			if it.itemID == itemID and linkMatch then
 				if effLink and (not it.itemLink or it.itemLink == "") then it.itemLink = effLink end
 				it.classID = classID or it.classID
@@ -14931,6 +14992,9 @@ do
 			if not okCh then return false, "channel_busy" end
 		end
 
+		local countedBefore = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true, bagInfo.isCommodity == true) or 0
+		local beforeBags = math.max(countedBefore, bagInfo.totalAvail or 0)
+
 		local startBidArg = nil
 		local buyoutArg = nil
 		local okCall, needsConfirm
@@ -14958,7 +15022,6 @@ do
 		sl.postSerial = (sl.postSerial or 0) + 1
 		local serial = sl.postSerial
 		sl.activeIndex = idx
-		local beforeBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true) or bagInfo.totalAvail
 		sl.pendingPost = {
 			itemIndex = idx,
 			itemID = it.itemID,
@@ -15035,7 +15098,8 @@ do
 		p.location = bagInfo.location
 		p.bag = bagInfo.bag
 		p.slot = bagInfo.slot
-		p.beforeBags = p.itemID and getSellableBagCount(p.itemID, false, p.itemLink, true) or bagInfo.totalAvail
+		local countedBefore = p.itemID and getSellableBagCount(p.itemID, false, p.itemLink, true, bagInfo.isCommodity == true) or 0
+		p.beforeBags = math.max(countedBefore, bagInfo.totalAvail or 0)
 		p.state = "confirming"
 		sl.postSerial = (sl.postSerial or 0) + 1
 		local serial = sl.postSerial
@@ -15079,7 +15143,7 @@ do
 		local cur = sl.items[sl.activeIndex]
 		local idx = nil
 		if cur and cur.channel == "ah" and (cur.remaining or 0) > 0 and cur.status ~= "done" and cur.status ~= "skipped"
-			and getSellableBagCount(cur.itemID, false, cur.itemLink) > 0 then
+			and getSellableBagCount(cur.itemID, false, cur.itemLink, false, cur.isCommodity == true) > 0 then
 			idx = sl.activeIndex
 		else
 			local n = #(sl.items or {})
@@ -15087,7 +15151,7 @@ do
 				local cand = (((sl.activeIndex or 1) - 1 + offset) % n) + 1
 				local it = sl.items[cand]
 				if it and it.channel == "ah" and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped"
-					and getSellableBagCount(it.itemID, false, it.itemLink) > 0 then
+					and getSellableBagCount(it.itemID, false, it.itemLink, false, it.isCommodity == true) > 0 then
 					idx = cand
 					break
 				end
@@ -15387,18 +15451,39 @@ do
 		local postedQty = math.max(1, math.floor(p.qty or 1))
 		local stayOnItem = false
 		if it then
-			local liveBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
+			local isCommPost = (p.isCommodity == true) or (it.isCommodity == true)
+			local liveBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, isCommPost) or 0
 			it.bidPrice = 0
 			sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (postedQty * (p.unitPrice or 0))
 			if p.beforeBags ~= nil then
 				it.soldQty = (it.soldQty or 0) + postedQty
-				local rawTotalBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true) or 0
+				local rawTotalBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true, isCommPost) or 0
 				local unlockedBags = liveBags
+				local expectedRemaining = math.max(0, p.beforeBags - postedQty)
 				local bagLagged = (rawTotalBags >= p.beforeBags)
-				local remainingBags = bagLagged and math.max(0, rawTotalBags - postedQty) or rawTotalBags
+				local remainingBags
+				if bagLagged then
+					remainingBags = math.max(0, rawTotalBags - postedQty)
+				elseif rawTotalBags == 0 and expectedRemaining > 0 then
+					local rawLive = it.itemID and getLiveBagCount(it.itemID) or 0
+					if rawLive > 0 then
+						remainingBags = math.min(expectedRemaining, rawLive)
+						bagLagged = true
+					else
+						remainingBags = 0
+					end
+				else
+					remainingBags = rawTotalBags
+				end
 				it.inBags = remainingBags
 				it._bagLagCap = ((bagLagged or unlockedBags < remainingBags) and remainingBags > 0) and remainingBags or nil
 				if remainingBags > 0 then
+					if not isCommPost then
+						local nextSlot = findSellableBagSlot(it.itemID, 1, it.itemLink)
+						if nextSlot and nextSlot.itemLink and nextSlot.itemLink ~= "" then
+							it.itemLink = nextSlot.itemLink
+						end
+					end
 					it.remaining = math.max(math.max(0, (it.totalQty or 0) - it.soldQty), remainingBags)
 					it.totalQty = math.max(it.totalQty or 0, it.soldQty + it.remaining)
 					local newLimit = OrderFlow.GetSellPostLimit(it)
@@ -16911,7 +16996,7 @@ do
 					if applied > 0 then
 						it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + applied), (it.soldQty or 0) + applied)
 						it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
-						it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink) or 0
+						it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true) or 0
 						sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (applied * (p.unitPrice or 0))
 						if it.remaining <= 0 then
 							it.status = "done"

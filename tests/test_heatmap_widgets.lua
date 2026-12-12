@@ -369,8 +369,8 @@ do
     local tip24 = table.concat(GameTooltip._lines or {}, "\n")
     check(tip24:find("Wed 14:00 - 15:00", 1, true) ~= nil, "tooltip header shows Wed 14:00 - 15:00")
     check(tip24:find("Avg Price", 1, true) ~= nil and tip24:find("Min Price", 1, true) ~= nil, "tooltip shows Avg and Min Price")
-    check(tip24:find("vs Weekly Avg", 1, true) ~= nil and tip24:find("Avg Supply", 1, true) ~= nil and tip24:find("Samples", 1, true) ~= nil,
-        "tooltip shows vs Weekly Avg, Avg Supply, Samples")
+    check(tip24:find("vs Weekly Avg", 1, true) ~= nil and tip24:find("30d Avg Qty", 1, true) ~= nil and tip24:find("Samples", 1, true) ~= nil,
+        "tooltip shows vs Weekly Avg, 30d Avg Qty, Samples")
 
     -- Verify LiftTooltip is called during SimulateHover
     local liftCount = 0
@@ -844,8 +844,13 @@ do
     local createdInLiveDrawer = #createdFrames - framesStart9
     check(createdInLiveDrawer < 50,
         "non-compact drawer with liveStrip stays under 50 frames total, created " .. tostring(createdInLiveDrawer))
-    check(liveDrawer.liveStrip ~= nil and liveDrawer.liveBadge ~= nil and #liveDrawer._curveQty24Lines == 23 and liveDrawer.curveLiveDot ~= nil,
-        "liveStrip, liveBadge, 23 pooled _curveQty24Lines, and curveLiveDot pre-allocated cleanly")
+    check(liveDrawer.liveStrip ~= nil and liveDrawer.liveBadge ~= nil and liveDrawer.windowTrack ~= nil
+        and liveDrawer.curveHitOverlay ~= nil and liveDrawer._curveBars ~= nil and liveDrawer.curveLiveDot ~= nil,
+        "liveStrip, liveBadge, windowTrack, curveHitOverlay, pooled _curveBars, and curveLiveDot pre-allocated cleanly")
+    for hb = 0, 23 do
+        check(liveDrawer._curveBars[hb] and liveDrawer._curveBars[hb]:GetObjectType() == "Texture",
+            "pooled _curveBars[" .. hb .. "] is Texture")
+    end
 
     local baseHm9 = buildSyntheticHeatmap({ itemID = 250953 })
     baseHm9.overall.avgQty = 100
@@ -899,37 +904,49 @@ do
     liveDrawer:_redraw()
     check(liveDrawer.liveBadge.text:GetText() == "NORMAL", "110 vs 100 avg shows NORMAL")
 
-    -- Verify QTY24 polyline & curveLiveDot only appear in supply metric
+    -- Verify Quantity bars + line combo & curveLiveDot only appear in supply metric
     liveDrawer.metricBtns.avg:Click()
     check(not liveDrawer.curveLiveDot:IsShown(), "avg mode keeps curveLiveDot hidden")
-    local qVisibleAvg = 0
-    for i = 1, #liveDrawer._curveQty24Lines do
-        if liveDrawer._curveQty24Lines[i]:IsShown() then qVisibleAvg = qVisibleAvg + 1 end
+    local barsVisibleAvg = 0
+    for hb = 0, 23 do
+        if liveDrawer._curveBars[hb]:IsShown() then barsVisibleAvg = barsVisibleAvg + 1 end
     end
-    check(qVisibleAvg == 0, "avg mode keeps QTY24 Last 24h lines hidden")
+    check(barsVisibleAvg == 0, "avg mode keeps Quantity bars hidden")
 
     liveDrawer.metricBtns.supply:Click()
     check(liveDrawer.curveLiveDot:IsShown(), "supply mode shows curveLiveDot at nowHour")
-    local qVisibleSup = 0
-    for i = 1, #liveDrawer._curveQty24Lines do
-        if liveDrawer._curveQty24Lines[i]:IsShown() then qVisibleSup = qVisibleSup + 1 end
+    local barsVisibleSup = 0
+    for hb = 0, 23 do
+        if liveDrawer._curveBars[hb]:IsShown() then barsVisibleSup = barsVisibleSup + 1 end
     end
-    check(qVisibleSup >= 20, "supply mode draws QTY24 Last 24h overlay polyline (got " .. tostring(qVisibleSup) .. ")")
-    check(liveDrawer.curveTitle:GetText() == "30d Avg Supply vs Last 24h",
-        "supply mode curve title updates to 30d Avg Supply vs Last 24h")
+    check(barsVisibleSup >= 20, "supply mode draws Overall Listed bars (got " .. tostring(barsVisibleSup) .. ")")
+    local qTitle = liveDrawer.curveTitle:GetText() or ""
+    check(qTitle:find("Listed (24h)", 1, true) ~= nil and qTitle:find("30d Avg Qty", 1, true) ~= nil,
+        "supply mode curve title labels Listed (24h) Bars and 30d Avg Qty Line: " .. qTitle)
 
-    -- Verify SimulateCurveHover & SimulateHover show Avg Supply + posts + Live Listed in supply mode
+    -- Verify SimulateCurveHover & SimulateHover show 30d Avg Qty + Last 24h Qty, and scope Live Listed (Now) strictly to NOW
     baseHm9.hourly[20].avgQty = 150
     liveDrawer:SimulateCurveHover(20)
     local cTipSup = table.concat(GameTooltip._lines or {}, "\n")
-    check(cTipSup:find("Avg Supply", 1, true) ~= nil and cTipSup:find("+50.0%", 1, true) ~= nil and cTipSup:find("Live Listed", 1, true) ~= nil,
-        "SimulateCurveHover in supply mode uses supply % vs avg and shows Live Listed: " .. cTipSup)
+    check(cTipSup:find("30d Avg Qty", 1, true) ~= nil and cTipSup:find("+50.0%", 1, true) ~= nil
+        and cTipSup:find("Last 24h Qty", 1, true) ~= nil and not cTipSup:find("Live Listed", 1, true),
+        "SimulateCurveHover(20) on non-NOW hour shows 30d Avg Qty & Last 24h Qty without repeating Live Listed: " .. cTipSup)
+    liveDrawer:SimulateCurveHover(14)
+    local cTipNow = table.concat(GameTooltip._lines or {}, "\n")
+    check(cTipNow:find("Live Listed (Now)", 1, true) ~= nil,
+        "SimulateCurveHover(14) on NOW hour shows Live Listed (Now): " .. cTipNow)
     liveDrawer:SimulateCurveHover(nil)
+
+    liveDrawer:SimulateHover(3, 14)
+    local cellTipOther = table.concat(GameTooltip._lines or {}, "\n")
+    check(cellTipOther:find("30d Avg Qty", 1, true) ~= nil and cellTipOther:find("100 qty (20 posts)", 1, true) ~= nil
+        and not cellTipOther:find("Live Listed", 1, true),
+        "SimulateHover on non-NOW cell does NOT repeat Live Listed: " .. cellTipOther)
 
     liveDrawer:SimulateHover(1, 14)
     local cellTipSup = table.concat(GameTooltip._lines or {}, "\n")
-    check(cellTipSup:find("100 qty (20 posts)", 1, true) ~= nil and cellTipSup:find("Live Listed", 1, true) ~= nil,
-        "SimulateHover cell tooltip shows stacked Avg Supply posts and Live Listed")
+    check(cellTipSup:find("100 qty (20 posts)", 1, true) ~= nil and cellTipSup:find("Live Listed (Now)", 1, true) ~= nil,
+        "SimulateHover on NOW cell shows stacked 30d Avg Qty posts and Live Listed (Now)")
     liveDrawer:SimulateHover(nil, nil)
 
     -- Compact 580x280 drawer hides liveStrip & appends Live suffix in supply banner without overflowing [266, 280]
@@ -949,6 +966,147 @@ do
     ns.Pricing.GetItemSnapshotQty24 = origQty24
     _G.date = origDate9
     _G.time = origTime9
+end
+
+---------------------------------------------------------------------------------------------------
+-- 10. Renamed Controls, 30 Day Avg / Last 24h Toggle, and Dual-Axis Quantity Combo Chart
+---------------------------------------------------------------------------------------------------
+do
+    local origDate10 = _G.date
+    local origTime10 = _G.time
+    local origLive10 = ns.Pricing and ns.Pricing.GetItemLiveSupply
+    local origQty24_10 = ns.Pricing and ns.Pricing.GetItemSnapshotQty24
+    local origHist24_10 = ns.Pricing and ns.Pricing.GetItemSnapshotHist24
+
+    local mockNow10 = 1796562000 -- Mon 2026-12-07 14:00:00 UTC (epochHour 499045)
+    local nowEpochH10 = math.floor(mockNow10 / 3600)
+    local startEpochH10 = nowEpochH10 - 23
+    _G.time = function() return mockNow10 end
+    _G.date = function(fmt, ts)
+        return origDate10 and origDate10(fmt, ts)
+    end
+
+    local d10 = Chart.CreateHeatmapTimingDrawer(UIParent, 980, 440, { showCurve = true })
+    check(d10.metricBtns.avg.text:GetText() == "Average Price", "Full drawer shows Average Price pill")
+    check(d10.metricBtns.min.text:GetText() == "Min Price", "Full drawer shows Min Price pill")
+    check(d10.metricBtns.supply.text:GetText() == "Quantity", "Full drawer shows Quantity pill")
+    check(d10.windowBtns["30d"].text:GetText() == "30 Day Avg", "Full drawer shows 30 Day Avg pill")
+    check(d10.windowBtns["last"].text:GetText() == "Last 24h", "Full drawer shows Last 24h pill")
+
+    local c10 = Chart.CreateHeatmapTimingDrawer(UIParent, 580, 280, {
+        compact = true,
+        showCurve = true,
+        onClose = function() end,
+        onDeepAnalysis = function() end,
+    })
+    check(c10.metricBtns.avg.text:GetText() == "Avg Price"
+        and c10.metricBtns.min.text:GetText() == "Min Price"
+        and c10.metricBtns.supply.text:GetText() == "Quantity",
+        "Compact drawer uses Avg Price, Min Price, Quantity labels")
+    check(c10.windowBtns["30d"].text:GetText() == "30d Avg"
+        and c10.windowBtns["last"].text:GetText() == "Last 24h",
+        "Compact drawer uses 30d Avg and Last 24h labels")
+
+    -- Marefoil-scale data: 30d Avg Qty ~500..1250 vs QTY24 peaking at 5139 (> 4x scale difference -> dual-axis)
+    local mfHm = buildSyntheticHeatmap({ itemID = 248823, baseAvg = 4500, source = "blizzard" })
+    mfHm.tzOffsetMin = 0
+    mfHm.overall.avgQty = 915
+    for d = 1, 7 do
+        if mfHm.daily[d] then mfHm.daily[d].avgQty = 915 end
+        for h = 0, 23 do
+            if mfHm.cells[d][h] then
+                mfHm.cells[d][h].avgQty = 480 + (h * 33)
+            end
+        end
+    end
+    for h = 0, 23 do
+        if mfHm.hourly[h] then
+            mfHm.hourly[h].avgQty = 480 + (h * 33) -- 480 .. 1239
+        end
+    end
+
+    local mfQtys = {}
+    local mfPrices = {}
+    local rawQty24 = { 1628, 1654, 1533, 1135, 1728, 1509, 981, 3193, 3501, 2747, 3585, 4895, 5139, 4702, 4966, 4142, 3846, 2456, 1850, 953, 1128, 897, 1486, 3614 }
+    for step = 0, 23 do
+        local eh = startEpochH10 + step
+        mfQtys[eh] = rawQty24[step + 1]
+        mfPrices[eh] = 4200 + step * 90
+    end
+
+    ns.Pricing.GetItemLiveSupply = function()
+        return { qty = 4700, posts = 180, source = "Snapshot", updatedAt = mockNow10 - 300, isAbsent = false }
+    end
+    ns.Pricing.GetItemSnapshotQty24 = function()
+        return { startHour = startEpochH10, qtys = mfQtys, updatedAt = mockNow10 }
+    end
+    ns.Pricing.GetItemSnapshotHist24 = function()
+        return { startHour = startEpochH10, prices = mfPrices, updatedAt = mockNow10 }
+    end
+
+    local framesBefore10 = #createdFrames
+    d10:SetItem(248823, mfHm, nil, "Normal-Horde")
+    d10:SetMetric("quantity")
+    check(d10._metric == "supply", "SetMetric('quantity') maps cleanly to supply mode")
+    check(d10._curveDualAxis == true, "Marefoil 5.1k Listed vs 1.2k Avg Qty triggers dual-axis chart")
+    check(d10._curveBarHi and d10._curveBarHi >= 5000, "Bars Y-axis scales to >= 5000 for 5.1k Listed peak")
+    check(d10._curveLineHi and d10._curveLineHi <= 2000, "Line Y-axis stays <= 2000 so smaller 30d Avg line is not squashed")
+    check(d10._curveRightYLabels[1]:IsShown() and d10._curveRightYLabels[2]:IsShown() and d10._curveRightYLabels[3]:IsShown(),
+        "Dual-axis Quantity chart renders all 3 right Y-axis labels")
+    check(not d10.curveAvgLabel:IsShown(), "Dual-axis chart hides curveAvgLabel to prevent right-margin collision")
+
+    local barShown10 = 0
+    for h = 0, 23 do
+        if d10._curveBars[h]:IsShown() then barShown10 = barShown10 + 1 end
+    end
+    check(barShown10 == 24, "Quantity combo renders all 24 pooled Listed bars, got " .. tostring(barShown10))
+
+    d10:SimulateCurveHover(12)
+    local ro10 = d10.curveHoverReadout:GetText() or ""
+    check(ro10:find("Listed", 1, true) ~= nil and ro10:find("30d Avg", 1, true) ~= nil,
+        "Quantity hover readout displays both Listed and 30d Avg values: " .. ro10)
+    d10:SimulateCurveHover(nil)
+
+    -- Window toggle: 30 Day Avg -> Last 24h -> 30 Day Avg
+    d10:SetMetric("avg")
+    d10.windowBtns["last"]:Click()
+    check(d10._window == "last", "Last 24h button switches window to 'last'")
+    check((d10.freshnessText:GetText() or ""):find("Last 24h", 1, true) ~= nil,
+        "Last 24h mode updates freshnessText: " .. tostring(d10.freshnessText:GetText()))
+    check(d10.dayAvgHeader:GetText() == "24h Avg", "Last 24h Price mode header shows 24h Avg")
+
+    -- Wednesday (dow=3) is outside a Sun-Mon Last 24h window -> tooltip reports Outside Last 24h window
+    d10:SimulateHover(3, 12)
+    local outTip = table.concat(GameTooltip._lines or {}, "\n")
+    check(outTip:find("Outside Last 24h window", 1, true) ~= nil,
+        "Last 24h mode marks out-of-window day tooltip: " .. outTip)
+
+    -- Current hour on today's row in UTC has Last 24h data
+    local nowDow10 = ((math.floor(mockNow10 / 86400) + 3) % 7) + 1
+    local nowHour10 = math.floor((mockNow10 % 86400) / 3600)
+    d10:SimulateHover(nowDow10, nowHour10)
+    local inTip = table.concat(GameTooltip._lines or {}, "\n")
+    check(inTip:find("Price (Last 24h)", 1, true) ~= nil and inTip:find("Quantity (Last 24h)", 1, true) ~= nil,
+        "Last 24h mode shows actual recorded Price & Quantity in tooltip: " .. inTip)
+    d10:SimulateHover(nil, nil)
+
+    d10.windowBtns["30d"]:Click()
+    check(d10._window == "30d", "30 Day Avg button restores 30d window")
+    check(#createdFrames == framesBefore10, "Metric, window, dual-axis, and hover toggles allocate zero new frames")
+
+    -- Light mode contrast check on dual-axis right labels
+    Theme.SetMode("light", true)
+    d10:SetMetric("supply")
+    local lr, lg, lb = d10._curveRightYLabels[1]:GetTextColor()
+    local lRatio = contrastRatio(Theme.GetActivePalette().cardBg, { lr, lg, lb, 1 })
+    check(lRatio >= 3.0, string.format("Light mode dual-axis right label contrast %.2f >= 3.0", lRatio))
+    Theme.SetMode("dark", true)
+
+    ns.Pricing.GetItemLiveSupply = origLive10
+    ns.Pricing.GetItemSnapshotQty24 = origQty24_10
+    ns.Pricing.GetItemSnapshotHist24 = origHist24_10
+    _G.date = origDate10
+    _G.time = origTime10
 end
 
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

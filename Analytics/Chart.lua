@@ -2606,6 +2606,55 @@ local function epochHourToClockHour(epochHour, hm)
     return math.floor((ts % 86400) / 3600)
 end
 
+local function epochHourToIsoDowAndHour(epochHour, hm, refEpochHour, refDow, refHour)
+    local hNum = tonumber(epochHour)
+    if not hNum then return nil, nil end
+    local isUtc = false
+    local offsetMin = nil
+    if type(hm) == "table" then
+        if type(hm.tzOffsetMin) == "number" then
+            isUtc = true
+            offsetMin = hm.tzOffsetMin
+        elseif type(hm.tz) == "string" then
+            local low = hm.tz:lower()
+            if low == "utc" or low == "gmt" then
+                isUtc = true
+                offsetMin = 0
+            end
+        end
+    end
+    local ts = hNum * 3600
+    if isUtc then
+        local shifted = ts + ((offsetMin or 0) * 60)
+        local clockHour = math.floor((shifted % 86400) / 3600)
+        local epochDay = math.floor(shifted / 86400)
+        local isoDow = ((epochDay + 3) % 7) + 1
+        return isoDow, clockHour
+    end
+    local fn = _G.date or (os and os.date)
+    if type(fn) == "function" then
+        local t1 = fn("*t", ts)
+        local t0 = fn("*t", ts - 3600)
+        if type(t1) == "table" and tonumber(t1.wday) and tonumber(t1.hour) then
+            local isVarying = (type(t0) ~= "table") or (t1.hour ~= t0.hour) or (t1.wday ~= t0.wday)
+            if isVarying then
+                local hr = tonumber(t1.hour)
+                if hr >= 0 and hr <= 23 then
+                    return Chart.IsoDowFromWday(tonumber(t1.wday)), hr
+                end
+            end
+        end
+    end
+    if type(refEpochHour) == "number" and type(refDow) == "number" and type(refHour) == "number" then
+        local deltaH = hNum - refEpochHour
+        local totalH = (refDow - 1) * 24 + refHour + deltaH
+        local norm = totalH % 168
+        return math.floor(norm / 24) + 1, norm % 24
+    end
+    local epochDay = math.floor(ts / 86400)
+    return ((epochDay + 3) % 7) + 1, math.floor((ts % 86400) / 3600)
+end
+
 local function heatmapBadgeStyle(variant, pal)
     local isLight = (pal.mode == "light")
     if isLight and variant == "positive" then
@@ -2860,18 +2909,35 @@ local function mergeTwoHourCell(c0, c1, overallAvg)
     if c1 and not c0 then return c1 end
     local w0 = (c0.samples and c0.samples > 0) and c0.samples or 1
     local w1 = (c1.samples and c1.samples > 0) and c1.samples or 1
-    local w = w0 + w1
-    local avgP = math.floor(((c0.avgPrice or 0) * w0 + (c1.avgPrice or 0) * w1) / w + 0.5)
+    local pSum, pW = 0, 0
+    if c0.avgPrice and c0.avgPrice > 0 then pSum = pSum + c0.avgPrice * w0; pW = pW + w0 end
+    if c1.avgPrice and c1.avgPrice > 0 then pSum = pSum + c1.avgPrice * w1; pW = pW + w1 end
+    local avgP = (pW > 0) and math.floor(pSum / pW + 0.5) or nil
     local m0 = (c0.minPrice and c0.minPrice > 0 and c0.minPrice) or (c0.avgPrice and c0.avgPrice > 0 and c0.avgPrice) or nil
     local m1 = (c1.minPrice and c1.minPrice > 0 and c1.minPrice) or (c1.avgPrice and c1.avgPrice > 0 and c1.avgPrice) or nil
-    local minP = (m0 and m1) and math.min(m0, m1) or (m0 or m1 or 0)
-    local avgQ = math.floor(((c0.avgQty or 0) * w0 + (c1.avgQty or 0) * w1) / w + 0.5)
-    local a0 = (c0.avgAuctions ~= nil) and c0.avgAuctions or (c0.avgQty or 0)
-    local a1 = (c1.avgAuctions ~= nil) and c1.avgAuctions or (c1.avgQty or 0)
-    local avgA = math.floor((a0 * w0 + a1 * w1) / w + 0.5)
+    local minP = (m0 and m1) and math.min(m0, m1) or (m0 or m1 or nil)
+    local qSum, qW = 0, 0
+    if c0.avgQty ~= nil then qSum = qSum + c0.avgQty * w0; qW = qW + w0 end
+    if c1.avgQty ~= nil then qSum = qSum + c1.avgQty * w1; qW = qW + w1 end
+    local avgQ = (qW > 0) and math.floor(qSum / qW + 0.5) or nil
+    local a0 = (c0.avgAuctions ~= nil) and c0.avgAuctions or c0.avgQty
+    local a1 = (c1.avgAuctions ~= nil) and c1.avgAuctions or c1.avgQty
+    local aSum, aW = 0, 0
+    if a0 ~= nil then aSum = aSum + a0 * w0; aW = aW + w0 end
+    if a1 ~= nil then aSum = aSum + a1 * w1; aW = aW + w1 end
+    local avgA = (aW > 0) and math.floor(aSum / aW + 0.5) or nil
     local samples = (c0.samples or 0) + (c1.samples or 0)
-    local pct = (overallAvg and overallAvg > 0) and (math.floor((((avgP - overallAvg) / overallAvg) * 100) * 10 + 0.5) / 10) or 0
-    return { avgPrice = avgP, minPrice = minP, avgQty = avgQ, avgAuctions = avgA, samples = samples, pctVsAvg = pct }
+    local pct = (avgP and overallAvg and overallAvg > 0) and (math.floor((((avgP - overallAvg) / overallAvg) * 100) * 10 + 0.5) / 10) or nil
+    return {
+        avgPrice = avgP,
+        minPrice = minP,
+        avgQty = avgQ,
+        avgAuctions = avgA,
+        samples = samples,
+        pctVsAvg = pct,
+        isLast24 = (c0.isLast24 == true or c1.isLast24 == true) or nil,
+        is24hFallback = (c0.is24hFallback == true or c1.is24hFallback == true) or nil,
+    }
 end
 
 local function makeBorderRing(parent, layer, sub)
@@ -2935,6 +3001,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer._showCurve = showCurve
     drawer._metric = "avg"
     drawer._resolution = "24h"
+    drawer._window = "30d"
     drawer._onDeepAnalysis = opts.onDeepAnalysis
     drawer._onClose = opts.onClose
     drawer._nowOverride = opts.nowOverride
@@ -3010,10 +3077,14 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     drawer.metricTrack, drawer.metricTrackBg, drawer.metricBtns, drawer._metricOrdered = makeSegmentedGroup(
         drawer.controls,
-        {
-            { key = "avg", label = "Avg", width = 40 },
-            { key = "min", label = "Min", width = 40 },
-            { key = "supply", label = "Supply", width = 52 },
+        compact and {
+            { key = "avg", label = "Avg Price", width = 60 },
+            { key = "min", label = "Min Price", width = 56 },
+            { key = "supply", label = "Quantity", width = 54 },
+        } or {
+            { key = "avg", label = "Average Price", width = 86 },
+            { key = "min", label = "Min Price", width = 64 },
+            { key = "supply", label = "Quantity", width = 60 },
         },
         function(mode) drawer:SetMetric(mode) end
     )
@@ -3021,13 +3092,29 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     drawer.resTrack, drawer.resTrackBg, drawer.resBtns, drawer._resOrdered = makeSegmentedGroup(
         drawer.controls,
-        {
-            { key = "24h", label = "24h", width = 38 },
+        compact and {
+            { key = "24h", label = "24h", width = 30 },
+            { key = "12x2h", label = "12x2h", width = 42 },
+        } or {
+            { key = "24h", label = "24h", width = 36 },
             { key = "12x2h", label = "12x2h", width = 48 },
         },
         function(res) drawer:SetResolution(res) end
     )
-    drawer.resTrack:SetPoint("LEFT", drawer.metricTrack, "RIGHT", 8, 0)
+    drawer.resTrack:SetPoint("LEFT", drawer.metricTrack, "RIGHT", compact and 4 or 8, 0)
+
+    drawer.windowTrack, drawer.windowTrackBg, drawer.windowBtns, drawer._windowOrdered = makeSegmentedGroup(
+        drawer.controls,
+        compact and {
+            { key = "30d", label = "30d Avg", width = 50 },
+            { key = "last", label = "Last 24h", width = 52 },
+        } or {
+            { key = "30d", label = "30 Day Avg", width = 72 },
+            { key = "last", label = "Last 24h", width = 60 },
+        },
+        function(win) drawer:SetWindow(win) end
+    )
+    drawer.windowTrack:SetPoint("LEFT", drawer.resTrack, "RIGHT", compact and 4 or 8, 0)
 
     -- Optional compact Close + Deep Analysis > buttons on the right
     if opts.onClose then
@@ -3303,13 +3390,24 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     drawer.curveYGrids = {}
     drawer.curveYLabels = {}
+    drawer._curveRightYLabels = {}
     drawer.curveGlowLines = {}
     drawer.curveLines = {}
     drawer._curveSubGlowLines = {}
     drawer._curveSubLines = {}
     drawer._curveAreaStrips = {}
+    drawer._curveBars = {}
     drawer.curveDots = {}
     drawer.curveHits = {}
+
+    for i = 1, 3 do
+        local rl = drawer.curveFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rl:SetJustifyH("LEFT")
+        rl:SetWordWrap(false)
+        applyFont(rl, 10, "regular")
+        rl:Hide()
+        drawer._curveRightYLabels[i] = rl
+    end
 
     for i = 1, 23 do
         if drawer.curvePlot.CreateLine then
@@ -3323,23 +3421,101 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     end
 
     for hIdx = 0, 23 do
+        local bar = drawer.curvePlot:CreateTexture(nil, "BORDER", nil, 1)
+        bar:Hide()
+        drawer._curveBars[hIdx] = bar
+
         local dot = drawer.curvePlot:CreateTexture(nil, "ARTWORK", nil, 2)
         dot:SetSize(5, 5)
         dot:SetTexture(assetPath("circle_fill"))
         dot:Hide()
         drawer.curveDots[hIdx] = dot
-
-        local hit = CreateFrame("Button", nil, drawer.curvePlot)
-        hit:EnableMouse(true)
-        hit._hour = hIdx
-        hit:SetScript("OnEnter", function(btn)
-            drawer:SimulateCurveHover(btn._hour)
-        end)
-        hit:SetScript("OnLeave", function()
-            drawer:SimulateCurveHover(nil)
-        end)
-        drawer.curveHits[hIdx] = hit
     end
+
+    -- Single mouse hit overlay across entire curvePlot (keeps total drawer frame count well under 50)
+    drawer.curveHitOverlay = CreateFrame("Frame", nil, drawer.curvePlot)
+    drawer.curveHitOverlay:SetAllPoints(drawer.curvePlot)
+    drawer.curveHitOverlay:EnableMouse(true)
+
+    local function curveHourFromCursor()
+        if not _G.GetCursorPosition or not drawer.curvePlot.GetLeft or not drawer.curvePlot.GetTop then
+            return nil
+        end
+        local cx, cy = _G.GetCursorPosition()
+        if type(cx) ~= "number" or type(cy) ~= "number" then return nil end
+        local scale = (drawer.curvePlot.GetEffectiveScale and drawer.curvePlot:GetEffectiveScale()) or 1
+        if not scale or scale == 0 then scale = 1 end
+        local left = drawer.curvePlot:GetLeft()
+        local top = drawer.curvePlot:GetTop()
+        local pw = drawer._gridW or (drawer.curvePlot.GetWidth and drawer.curvePlot:GetWidth()) or 0
+        local ph = drawer._curvePlotH or (drawer.curvePlot.GetHeight and drawer.curvePlot:GetHeight()) or 0
+        if type(left) ~= "number" or type(top) ~= "number" or pw <= 0 or ph <= 0 then return nil end
+        local rx = (cx / scale) - left
+        local ry = top - (cy / scale)
+        if rx < 0 or rx > pw or ry < 0 or ry > ph then return nil end
+        local hour = math.max(0, math.min(23, math.floor((rx / pw) * 24)))
+        if drawer._resolution == "12x2h" then
+            hour = math.floor(hour / 2) * 2
+        end
+        return hour
+    end
+
+    local function syncCurveCursor()
+        if not drawer.curveHitOverlay._hovering or not drawer:IsShown() then
+            if drawer._curveHoverTrackerAG and drawer._curveHoverTrackerAG.Stop then
+                drawer._curveHoverTrackerAG:Stop()
+            end
+            return
+        end
+        local hour = curveHourFromCursor()
+        if hour ~= nil then
+            if hour ~= drawer._curveHoverHour then
+                drawer:SimulateCurveHover(hour)
+            end
+        elseif drawer._curveHoverHour ~= nil then
+            drawer:SimulateCurveHover(nil)
+        end
+    end
+
+    if drawer.curveHitOverlay.CreateAnimationGroup then
+        local cag = drawer.curveHitOverlay:CreateAnimationGroup()
+        local cTick = cag:CreateAnimation("Animation")
+        if cTick and cTick.SetDuration then
+            cTick:SetOrder(1)
+            cTick:SetDuration(0.04)
+        end
+        if cag.SetLooping then cag:SetLooping("REPEAT") end
+        if cag.SetScript then
+            cag:SetScript("OnLoop", syncCurveCursor)
+        end
+        drawer._curveHoverTrackerAG = cag
+    end
+
+    drawer.curveHitOverlay:SetScript("OnEnter", function(self)
+        self._hovering = true
+        syncCurveCursor()
+        if drawer._curveHoverTrackerAG and drawer._curveHoverTrackerAG.Play then
+            drawer._curveHoverTrackerAG:Play()
+        end
+    end)
+    drawer.curveHitOverlay:SetScript("OnMouseDown", function() syncCurveCursor() end)
+    drawer.curveHitOverlay:SetScript("OnMouseUp", function() syncCurveCursor() end)
+    drawer.curveHitOverlay:SetScript("OnLeave", function(self)
+        self._hovering = false
+        if drawer._curveHoverTrackerAG and drawer._curveHoverTrackerAG.Stop then
+            drawer._curveHoverTrackerAG:Stop()
+        end
+        drawer:SimulateCurveHover(nil)
+    end)
+    drawer.curveHitOverlay:SetScript("OnHide", function(self)
+        self._hovering = false
+        if drawer._curveHoverTrackerAG and drawer._curveHoverTrackerAG.Stop then
+            drawer._curveHoverTrackerAG:Stop()
+        end
+        if drawer._curveHoverHour ~= nil then
+            drawer:SimulateCurveHover(nil)
+        end
+    end)
 
     drawer.curveAvgLine = drawer.curvePlot:CreateTexture(nil, "BORDER")
     drawer.curveAvgLine:Hide()
@@ -3389,16 +3565,22 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     -- Internal helpers
     function drawer:_getLiveSupplyContext()
         local id = self._itemID
+        local hm = self._heatmap
         local h = H()
         local pricing = h and h.Pricing
-        if not id or not pricing then return nil, nil, nil, 0 end
+        if not id or not pricing then return nil, nil, nil, 0, nil end
         local live = pricing.GetItemLiveSupply and pricing.GetItemLiveSupply(id, self._econOverride) or nil
         local qty24 = pricing.GetItemSnapshotQty24 and pricing.GetItemSnapshotQty24(id, self._econOverride) or nil
+        local hist24 = pricing.GetItemSnapshotHist24 and pricing.GetItemSnapshotHist24(id, self._econOverride) or nil
         local qty24ByHour = nil
         local delta24h = nil
         local qty24Count = 0
+
+        local epochSet = {}
+        local epochs = {}
+        local maxEpoch = nil
+
         if type(qty24) == "table" and type(qty24.qtys) == "table" then
-            local hm = self._heatmap
             local minH, maxH, minQ, maxQ = nil, nil, nil, nil
             local hourEpochs = {}
             qty24ByHour = {}
@@ -3407,6 +3589,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 local nQty = finiteNum(qv)
                 if nEpoch and nQty and nQty >= 0 then
                     qty24Count = qty24Count + 1
+                    if not epochSet[nEpoch] then
+                        epochSet[nEpoch] = true
+                        epochs[#epochs + 1] = nEpoch
+                    end
+                    if not maxEpoch or nEpoch > maxEpoch then maxEpoch = nEpoch end
                     if not minH or nEpoch < minH then minH, minQ = nEpoch, nQty end
                     if not maxH or nEpoch > maxH then maxH, maxQ = nEpoch, nQty end
                     local clkH = epochHourToClockHour(nEpoch, hm)
@@ -3422,18 +3609,117 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 delta24h = maxQ - minQ
             end
         end
-        return live, qty24ByHour, delta24h, qty24Count
+
+        local price24Count = 0
+        if type(hist24) == "table" and type(hist24.prices) == "table" then
+            for eh, pv in pairs(hist24.prices) do
+                local nEpoch = tonumber(eh)
+                local nPrice = finiteNum(pv)
+                if nEpoch and nPrice and nPrice > 0 then
+                    price24Count = price24Count + 1
+                    if not epochSet[nEpoch] then
+                        epochSet[nEpoch] = true
+                        epochs[#epochs + 1] = nEpoch
+                    end
+                    if not maxEpoch or nEpoch > maxEpoch then maxEpoch = nEpoch end
+                end
+            end
+        end
+
+        local last24 = nil
+        if #epochs > 0 then
+            table.sort(epochs)
+            local overallAvg = hm and hm.overall and finiteNum(hm.overall.avgPrice) or nil
+            local nowDow, nowHour = nowIsoDowAndHour(self._nowOverride, hm)
+            last24 = {
+                cells = { {}, {}, {}, {}, {}, {}, {} },
+                hourly = {},
+                daily = {},
+                priceByHour = {},
+                qtyCount = qty24Count,
+                priceCount = price24Count,
+                pointCount = #epochs,
+            }
+            local hPrices = (type(hist24) == "table" and type(hist24.prices) == "table") and hist24.prices or nil
+            local qQtys = (type(qty24) == "table" and type(qty24.qtys) == "table") and qty24.qtys or nil
+            for i = 1, #epochs do
+                local eh = epochs[i]
+                local dow, clkH = epochHourToIsoDowAndHour(eh, hm, maxEpoch, nowDow, nowHour)
+                if dow and dow >= 1 and dow <= 7 and clkH and clkH >= 0 and clkH <= 23 then
+                    local pVal = hPrices and finiteNum(hPrices[eh]) or nil
+                    if pVal and pVal <= 0 then pVal = nil end
+                    local qVal = qQtys and finiteNum(qQtys[eh]) or nil
+                    if qVal and qVal < 0 then qVal = nil end
+                    local pct = (pVal and overallAvg and overallAvg > 0)
+                        and (math.floor((((pVal - overallAvg) / overallAvg) * 100) * 10 + 0.5) / 10) or nil
+                    local cell = {
+                        avgPrice = pVal,
+                        minPrice = pVal,
+                        avgQty = qVal,
+                        samples = 1,
+                        pctVsAvg = pct,
+                        epochHour = eh,
+                        isLast24 = true,
+                    }
+                    local prevCell = last24.cells[dow][clkH]
+                    if not prevCell or eh >= (prevCell.epochHour or 0) then
+                        last24.cells[dow][clkH] = cell
+                    end
+                    local prevHourly = last24.hourly[clkH]
+                    if not prevHourly or eh >= (prevHourly.epochHour or 0) then
+                        last24.hourly[clkH] = cell
+                        if pVal then last24.priceByHour[clkH] = pVal end
+                    end
+                end
+            end
+            for dow = 1, 7 do
+                local pSum, pN, minP = 0, 0, nil
+                local qSum, qN = 0, 0
+                local sampSum = 0
+                for clkH = 0, 23 do
+                    local c = last24.cells[dow][clkH]
+                    if c then
+                        sampSum = sampSum + (c.samples or 1)
+                        if c.avgPrice and c.avgPrice > 0 then
+                            pSum = pSum + c.avgPrice
+                            pN = pN + 1
+                            minP = minP and math.min(minP, c.minPrice or c.avgPrice) or (c.minPrice or c.avgPrice)
+                        end
+                        if c.avgQty ~= nil then
+                            qSum = qSum + c.avgQty
+                            qN = qN + 1
+                        end
+                    end
+                end
+                if sampSum > 0 then
+                    last24.daily[dow] = {
+                        avgPrice = (pN > 0) and math.floor(pSum / pN + 0.5) or nil,
+                        minPrice = minP,
+                        avgQty = (qN > 0) and math.floor(qSum / qN + 0.5) or nil,
+                        samples = sampSum,
+                    }
+                end
+            end
+        end
+        return live, qty24ByHour, delta24h, qty24Count, last24
     end
 
-    function drawer:_getCellForMetric(dow, hour)
+    function drawer:_getCellForMetric(dow, hour, last24Ctx)
         local hm = self._heatmap
-        if not hm or not hm.cells or not hm.cells[dow] then return nil end
-        local overallAvg = hm.overall and hm.overall.avgPrice or 0
+        local overallAvg = hm and hm.overall and hm.overall.avgPrice or 0
+        local sourceCells
+        if self._window == "last" then
+            local l24 = last24Ctx or select(5, self:_getLiveSupplyContext())
+            sourceCells = l24 and l24.cells or nil
+        else
+            sourceCells = hm and hm.cells or nil
+        end
+        if not sourceCells or not sourceCells[dow] then return nil end
         if self._resolution == "12x2h" then
             local bStart = math.floor(hour / 2) * 2
-            return mergeTwoHourCell(hm.cells[dow][bStart], hm.cells[dow][bStart + 1], overallAvg)
+            return mergeTwoHourCell(sourceCells[dow][bStart], sourceCells[dow][bStart + 1], overallAvg)
         end
-        return hm.cells[dow][hour]
+        return sourceCells[dow][hour]
     end
 
     function drawer:_cellColorArgs(cell)
@@ -3441,27 +3727,42 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local hm = self._heatmap
         local overall = hm and hm.overall or {}
         if self._metric == "min" then
+            if self._window == "last" and cell.minPrice == nil and cell.avgPrice == nil then
+                return nil, nil
+            end
             local ref = (overall.avgPrice and overall.avgPrice > 0) and overall.avgPrice or overall.minPrice
             local pct = (ref and ref > 0 and cell.minPrice) and (((cell.minPrice - ref) / ref) * 100) or cell.pctVsAvg
             return pct, nil
         elseif self._metric == "supply" then
+            if cell.avgQty == nil then return nil, nil end
             local overallQty = math.max(1, tonumber(overall.avgQty) or 1)
             local ratio = (tonumber(cell.avgQty) or 0) / overallQty
             return cell.pctVsAvg, ratio
         end
+        if self._window == "last" and cell.avgPrice == nil then
+            return nil, nil
+        end
         return cell.pctVsAvg, nil
     end
 
-    function drawer:_getCurvePointValue(hour)
+    function drawer:_getCurvePointValue(hour, last24Ctx)
         local hm = self._heatmap
-        if not hm or not hm.hourly then return nil, nil end
+        if not hm then return nil, nil end
         local overall = hm.overall or {}
+        local sourceHourly
+        if self._window == "last" and self._metric ~= "supply" then
+            local l24 = last24Ctx or select(5, self:_getLiveSupplyContext())
+            sourceHourly = l24 and l24.hourly or nil
+        else
+            sourceHourly = hm.hourly
+        end
+        if not sourceHourly then return nil, nil end
         local slot
         if self._resolution == "12x2h" then
             local bStart = math.floor(hour / 2) * 2
-            slot = mergeTwoHourCell(hm.hourly[bStart], hm.hourly[bStart + 1], overall.avgPrice)
+            slot = mergeTwoHourCell(sourceHourly[bStart], sourceHourly[bStart + 1], overall.avgPrice)
         else
-            slot = hm.hourly[hour]
+            slot = sourceHourly[hour]
         end
         if not slot then return nil, nil end
         if self._metric == "min" then
@@ -3529,10 +3830,67 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self.curveHoverLine:Show()
         if self._curveHoverLineEase then self._curveHoverLineEase:Play(instant == true) end
 
+        local overall = self._heatmap.overall or {}
+        local hourSpan = (self._resolution == "12x2h")
+            and string.format("%02d:00-%02d:00", displayHour, displayHour + 2)
+            or string.format("%02d:00", displayHour)
+
+        if self._metric == "supply" then
+            local bv = self._curveBarVals and finiteNum(self._curveBarVals[displayHour]) or nil
+            local lv = self._curveLineVals and finiteNum(self._curveLineVals[displayHour]) or nil
+            if lv == nil then lv = finiteNum(self:_getCurvePointValue(displayHour)) end
+            local barLo = self._curveBarLo or 0
+            local barHi = self._curveBarHi or 1
+            local lineLo = self._curveLineLo or self._curveLo or 0
+            local lineHi = self._curveLineHi or self._curveHi or 1
+            local dotY = nil
+            if lv ~= nil and lineHi > lineLo then
+                dotY = clamp01((lv - lineLo) / (lineHi - lineLo)) * plotH
+            elseif bv ~= nil and barHi > barLo then
+                dotY = clamp01((bv - barLo) / (barHi - barLo)) * plotH
+            end
+            if dotY ~= nil then
+                self.curveHoverDot:ClearAllPoints()
+                self.curveHoverDot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", x - 4, dotY - 4)
+                self.curveHoverDot:SetVertexColor(accent[1], accent[2], accent[3], 1)
+                self.curveHoverDot:Show()
+                if self._curveHoverDotEase then self._curveHoverDotEase:Play(instant == true) end
+            else
+                self.curveHoverDot:Hide()
+            end
+
+            if bv ~= nil and lv ~= nil and self._curveBarKind == "qty24" then
+                local refQ = math.max(1, tonumber(overall.avgQty) or 1)
+                local pctTxt = formatSignedPct(((lv - refQ) / refQ) * 100)
+                if self._compact then
+                    self.curveHoverReadout:SetText(string.format("%s | Listed %s | Avg %s", hourSpan, formatCompactQty(bv), formatCompactQty(lv)))
+                else
+                    self.curveHoverReadout:SetText(string.format("%s | Listed %s | 30d Avg %s (%s)", hourSpan, formatCompactQty(bv), formatCompactQty(lv), pctTxt))
+                end
+                setColor(self.curveHoverReadout, p.text)
+                self.curveHoverReadout:Show()
+            elseif bv ~= nil and lv ~= nil and self._curveLineKind == "posts" then
+                self.curveHoverReadout:SetText(string.format("%s | Listed %s | Posts %s", hourSpan, formatCompactQty(bv), formatCompactQty(lv)))
+                setColor(self.curveHoverReadout, p.text)
+                self.curveHoverReadout:Show()
+            elseif lv ~= nil or bv ~= nil then
+                local showV = lv or bv
+                local refQ = math.max(1, tonumber(overall.avgQty) or 1)
+                local pctTxt = formatSignedPct(((showV - refQ) / refQ) * 100)
+                self.curveHoverReadout:SetText(string.format("%s | %s qty (%s vs avg)", hourSpan, formatCompactQty(showV), pctTxt))
+                setColor(self.curveHoverReadout, p.text)
+                self.curveHoverReadout:Show()
+            else
+                self.curveHoverReadout:SetText(string.format("%02d:00 | No data", displayHour))
+                setColor(self.curveHoverReadout, p.textMuted)
+                self.curveHoverReadout:Show()
+            end
+            return
+        end
+
         local val = self:_getCurvePointValue(displayHour)
         local lo = self._curveLo or 0
         local hi = self._curveHi or 1
-        local overall = self._heatmap.overall or {}
         if val ~= nil and hi > lo then
             local y = clamp01((val - lo) / (hi - lo)) * plotH
             self.curveHoverDot:ClearAllPoints()
@@ -3541,19 +3899,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             self.curveHoverDot:Show()
             if self._curveHoverDotEase then self._curveHoverDotEase:Play(instant == true) end
 
-            local hourSpan = (self._resolution == "12x2h")
-                and string.format("%02d:00-%02d:00", displayHour, displayHour + 2)
-                or string.format("%02d:00", displayHour)
-            local valTxt, pctTxt
-            if self._metric == "supply" then
-                valTxt = formatCompactQty(val) .. " qty"
-                local refQ = math.max(1, tonumber(overall.avgQty) or 1)
-                pctTxt = formatSignedPct(((val - refQ) / refQ) * 100)
-            else
-                valTxt = formatMoneyPartsText(val, false, p)
-                local refP = tonumber(overall.avgPrice) or 0
-                pctTxt = (refP > 0) and formatSignedPct(((val - refP) / refP) * 100) or "—"
-            end
+            local valTxt = formatMoneyPartsText(val, false, p)
+            local refP = tonumber(overall.avgPrice) or 0
+            local pctTxt = (refP > 0) and formatSignedPct(((val - refP) / refP) * 100) or "—"
             self.curveHoverReadout:SetText(string.format("%s · %s (%s vs avg)", hourSpan, valTxt, pctTxt))
             setColor(self.curveHoverReadout, p.text)
             self.curveHoverReadout:Show()
@@ -3590,42 +3938,112 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self:_highlightCurveHour(hour, wasHovering)
         if GameTooltip then
             local p = fullPalette()
+            local hm = self._heatmap
+            local overall = hm.overall or {}
             local displayHour = (self._resolution == "12x2h") and (math.floor(hour / 2) * 2) or hour
             local endHour = (self._resolution == "12x2h") and (displayHour + 2) or (displayHour + 1)
-            local _, slot = self:_getCurvePointValue(displayHour)
-            local overall = self._heatmap.overall or {}
-            self._tooltipOwner = self.curvePlot
-            GameTooltip:SetOwner(self.curveHits[hour] or self.curvePlot, "ANCHOR_RIGHT")
-            GameTooltip:ClearLines()
-            GameTooltip:AddLine(string.format("All Days %02d:00 - %02d:00", displayHour, endHour), 0.36, 0.72, 1.0)
-            if slot then
-                local live = select(1, self:_getLiveSupplyContext())
-                GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(slot.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
-                GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(slot.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
-                local pct
-                local pr, pg, pb = 1, 1, 1
-                if self._metric == "supply" then
-                    local refQ = math.max(1, tonumber(overall.avgQty) or 1)
-                    pct = (slot.avgQty ~= nil) and (((slot.avgQty - refQ) / refQ) * 100) or 0
-                    if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
-                    elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+            local _, nowHour = nowIsoDowAndHour(self._nowOverride, hm)
+            local nowBucketHour = (self._resolution == "12x2h") and (math.floor(nowHour / 2) * 2) or nowHour
+            local isNowHour = (displayHour == nowBucketHour)
+            local live, qty24ByHour, _, _, last24 = self:_getLiveSupplyContext()
+
+            local q24 = nil
+            if qty24ByHour then
+                if self._resolution == "12x2h" then
+                    local q0 = finiteNum(qty24ByHour[displayHour])
+                    local q1 = finiteNum(qty24ByHour[displayHour + 1])
+                    if q0 and q1 then q24 = math.floor((q0 + q1) * 0.5 + 0.5) else q24 = q0 or q1 end
                 else
-                    local refP = tonumber(overall.avgPrice) or 0
-                    pct = (refP > 0 and slot.avgPrice) and (((slot.avgPrice - refP) / refP) * 100) or 0
+                    q24 = finiteNum(qty24ByHour[displayHour])
                 end
-                GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
-                GameTooltip:AddDoubleLine("Avg Supply", formatLiveUnitsPosts(slot.avgQty, slot.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
-                if live then
-                    local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
-                    if not live.isAbsent and slot.avgQty and slot.avgQty > 0 and live.qty ~= nil then
-                        local pctSlot = ((live.qty - slot.avgQty) / slot.avgQty) * 100
-                        liveTxt = liveTxt .. " (" .. formatSignedPct(pctSlot) .. " vs slot)"
+            end
+
+            local slot30
+            if hm.hourly then
+                if self._resolution == "12x2h" then
+                    slot30 = mergeTwoHourCell(hm.hourly[displayHour], hm.hourly[displayHour + 1], overall.avgPrice)
+                else
+                    slot30 = hm.hourly[displayHour]
+                end
+            end
+
+            local owner = self.curvePlot
+            local anchorSide = (hour >= 18) and "ANCHOR_LEFT" or "ANCHOR_RIGHT"
+            self._tooltipOwner = owner
+            GameTooltip:SetOwner(owner, anchorSide)
+            GameTooltip:ClearLines()
+
+            if self._window == "last" then
+                GameTooltip:AddLine(string.format("Last 24h %02d:00 - %02d:00", displayHour, endHour), 0.36, 0.72, 1.0)
+                local lSlot
+                if last24 and last24.hourly then
+                    if self._resolution == "12x2h" then
+                        lSlot = mergeTwoHourCell(last24.hourly[displayHour], last24.hourly[displayHour + 1], overall.avgPrice)
+                    else
+                        lSlot = last24.hourly[displayHour]
                     end
-                    GameTooltip:AddDoubleLine("Live Listed", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
                 end
-                GameTooltip:AddDoubleLine("Samples", tostring(slot.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
+                local price24 = lSlot and lSlot.avgPrice or nil
+                local qtyHour = (lSlot and lSlot.avgQty ~= nil) and lSlot.avgQty or q24
+                if price24 or qtyHour ~= nil then
+                    if price24 then
+                        GameTooltip:AddDoubleLine("Price (Last 24h)", formatMoneyPartsText(price24, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    if qtyHour ~= nil then
+                        GameTooltip:AddDoubleLine("Quantity (Last 24h)", formatCompactQty(qtyHour) .. " qty", 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    if slot30 then
+                        if slot30.avgPrice then
+                            GameTooltip:AddDoubleLine("30d Avg Price", formatMoneyPartsText(slot30.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
+                        end
+                        if slot30.avgQty ~= nil then
+                            GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(slot30.avgQty, slot30.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
+                        end
+                    end
+                    if isNowHour and live then
+                        local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
+                        GameTooltip:AddDoubleLine("Live Listed (Now)", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                else
+                    GameTooltip:AddLine("No data recorded in Last 24h", 0.65, 0.65, 0.70)
+                end
             else
-                GameTooltip:AddLine("No data recorded for this hour", 0.65, 0.65, 0.70)
+                GameTooltip:AddLine(string.format("All Days %02d:00 - %02d:00", displayHour, endHour), 0.36, 0.72, 1.0)
+                if slot30 then
+                    GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(slot30.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
+                    GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(slot30.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
+                    local pct
+                    local pr, pg, pb = 1, 1, 1
+                    if self._metric == "supply" then
+                        local refQ = math.max(1, tonumber(overall.avgQty) or 1)
+                        pct = (slot30.avgQty ~= nil) and (((slot30.avgQty - refQ) / refQ) * 100) or 0
+                        if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                    else
+                        local refP = tonumber(overall.avgPrice) or 0
+                        pct = (refP > 0 and slot30.avgPrice) and (((slot30.avgPrice - refP) / refP) * 100) or 0
+                    end
+                    GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
+                    GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(slot30.avgQty, slot30.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
+                    if q24 ~= nil then
+                        local qTxt = formatCompactQty(q24) .. " qty"
+                        if slot30.avgQty and slot30.avgQty > 0 then
+                            qTxt = qTxt .. " (" .. formatSignedPct(((q24 - slot30.avgQty) / slot30.avgQty) * 100) .. " vs slot)"
+                        end
+                        GameTooltip:AddDoubleLine("Last 24h Qty", qTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    if isNowHour and live then
+                        local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
+                        if not live.isAbsent and slot30.avgQty and slot30.avgQty > 0 and live.qty ~= nil then
+                            local pctSlot = ((live.qty - slot30.avgQty) / slot30.avgQty) * 100
+                            liveTxt = liveTxt .. " (" .. formatSignedPct(pctSlot) .. " vs slot)"
+                        end
+                        GameTooltip:AddDoubleLine("Live Listed (Now)", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    GameTooltip:AddDoubleLine("Samples", tostring(slot30.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
+                else
+                    GameTooltip:AddLine("No data recorded for this hour", 0.65, 0.65, 0.70)
+                end
             end
             local h = H()
             if h and h.Theme and h.Theme.LiftTooltip then h.Theme.LiftTooltip(GameTooltip) end
@@ -3686,50 +4104,124 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
         if GameTooltip then
             local p = fullPalette()
+            local hm = self._heatmap
+            local overall = hm and hm.overall or {}
             local displayHour = (self._resolution == "12x2h") and (math.floor(hour / 2) * 2) or hour
             local endHour = (self._resolution == "12x2h") and (displayHour + 2) or (displayHour + 1)
-            local cell = self:_getCellForMetric(dow, hour)
+            local nowDow, nowHour = nowIsoDowAndHour(self._nowOverride, hm)
+            local nowBucketHour = (self._resolution == "12x2h") and (math.floor(nowHour / 2) * 2) or nowHour
+            local isNowCell = (dow == nowDow and displayHour == nowBucketHour)
+            local live, _, _, _, last24 = self:_getLiveSupplyContext()
+            local cell = self:_getCellForMetric(dow, hour, last24)
+
+            local cell30 = nil
+            if hm and hm.cells and hm.cells[dow] then
+                if self._resolution == "12x2h" then
+                    cell30 = mergeTwoHourCell(hm.cells[dow][displayHour], hm.cells[dow][displayHour + 1], overall.avgPrice)
+                else
+                    cell30 = hm.cells[dow][displayHour]
+                end
+            end
+
             local owner = (self._hoverCellAnchor and self._hoverCellAnchor:IsShown()) and self._hoverCellAnchor or self.hitOverlay
             local anchorSide = (hour >= 18) and "ANCHOR_LEFT" or "ANCHOR_RIGHT"
             local anchorOffX = (hour >= 18) and -4 or 4
             self._tooltipOwner = owner
             GameTooltip:SetOwner(owner, anchorSide, anchorOffX, 0)
             GameTooltip:ClearLines()
-            GameTooltip:AddLine(string.format("%s %02d:00 - %02d:00", DOW_LABELS[dow] or "?", displayHour, endHour), 0.36, 0.72, 1.0)
-            if cell then
-                GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(cell.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
-                GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(cell.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
-                local cellPct, supplyRatio = self:_cellColorArgs(cell)
-                local pct = cellPct or 0
-                if self._metric == "supply" and supplyRatio ~= nil then
-                    pct = (supplyRatio - 1) * 100
-                end
-                local pr, pg, pb = 0.88, 0.88, 0.92
-                if self._metric == "supply" then
-                    if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
-                    elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
-                else
-                    if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
-                    elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
-                end
-                local overall = self._heatmap and self._heatmap.overall or {}
-                local live = select(1, self:_getLiveSupplyContext())
-                GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
-                GameTooltip:AddDoubleLine("Avg Supply", formatLiveUnitsPosts(cell.avgQty, cell.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
-                if live then
-                    local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
-                    if not live.isAbsent and cell.avgQty and cell.avgQty > 0 and live.qty ~= nil then
-                        local pctCell = ((live.qty - cell.avgQty) / cell.avgQty) * 100
-                        liveTxt = liveTxt .. " (" .. formatSignedPct(pctCell) .. " vs slot)"
+
+            if self._window == "last" then
+                GameTooltip:AddLine(string.format("%s %02d:00 - %02d:00 (Last 24h)", DOW_LABELS[dow] or "?", displayHour, endHour), 0.36, 0.72, 1.0)
+                if cell then
+                    if cell.avgPrice then
+                        GameTooltip:AddDoubleLine("Price (Last 24h)", formatMoneyPartsText(cell.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
                     end
-                    GameTooltip:AddDoubleLine("Live Listed", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
-                end
-                GameTooltip:AddDoubleLine("Samples", tostring(cell.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
-                if cell.is24hFallback or (self._heatmap and self._heatmap.is24hFallback) then
-                    GameTooltip:AddLine("24h hourly curve fallback (day-of-week grid unavailable)", 0.65, 0.72, 0.80, true)
+                    if cell.avgQty ~= nil then
+                        GameTooltip:AddDoubleLine("Quantity (Last 24h)", formatCompactQty(cell.avgQty) .. " qty", 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    local cellPct, supplyRatio = self:_cellColorArgs(cell)
+                    if self._metric == "supply" and supplyRatio ~= nil then
+                        local pct = (supplyRatio - 1) * 100
+                        local pr, pg, pb = 0.88, 0.88, 0.92
+                        if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                        GameTooltip:AddDoubleLine("vs 30d Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
+                    elseif cellPct ~= nil then
+                        local pr, pg, pb = 0.88, 0.88, 0.92
+                        if cellPct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif cellPct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                        GameTooltip:AddDoubleLine("vs 30d Avg", formatSignedPct(cellPct), 0.82, 0.82, 0.86, pr, pg, pb)
+                    end
+                    if cell30 then
+                        if cell30.avgQty ~= nil then
+                            GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(cell30.avgQty, cell30.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
+                        end
+                    end
+                    if isNowCell and live then
+                        local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
+                        GameTooltip:AddDoubleLine("Live Listed (Now)", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                else
+                    GameTooltip:AddLine("Outside Last 24h window", 0.65, 0.65, 0.70)
+                    if cell30 then
+                        if cell30.avgPrice then
+                            GameTooltip:AddDoubleLine("30d Avg Price", formatMoneyPartsText(cell30.avgPrice, false, p), 0.68, 0.68, 0.74, 0.85, 0.85, 0.90)
+                        end
+                        if cell30.avgQty ~= nil then
+                            GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(cell30.avgQty, cell30.avgAuctions, overall.isStacked), 0.68, 0.68, 0.74, 0.85, 0.85, 0.90)
+                        end
+                    end
                 end
             else
-                GameTooltip:AddLine("No data recorded for this hour", 0.65, 0.65, 0.70)
+                GameTooltip:AddLine(string.format("%s %02d:00 - %02d:00", DOW_LABELS[dow] or "?", displayHour, endHour), 0.36, 0.72, 1.0)
+                if cell then
+                    GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(cell.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
+                    GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(cell.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
+                    local cellPct, supplyRatio = self:_cellColorArgs(cell)
+                    local pct = cellPct or 0
+                    if self._metric == "supply" and supplyRatio ~= nil then
+                        pct = (supplyRatio - 1) * 100
+                    end
+                    local pr, pg, pb = 0.88, 0.88, 0.92
+                    if self._metric == "supply" then
+                        if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                    else
+                        if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                    end
+                    GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
+                    GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(cell.avgQty, cell.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
+                    local l24Cell = nil
+                    if last24 and last24.cells and last24.cells[dow] then
+                        if self._resolution == "12x2h" then
+                            l24Cell = mergeTwoHourCell(last24.cells[dow][displayHour], last24.cells[dow][displayHour + 1], overall.avgPrice)
+                        else
+                            l24Cell = last24.cells[dow][displayHour]
+                        end
+                    end
+                    if l24Cell and l24Cell.avgQty ~= nil then
+                        local q24Txt = formatCompactQty(l24Cell.avgQty) .. " qty"
+                        if cell.avgQty and cell.avgQty > 0 then
+                            q24Txt = q24Txt .. " (" .. formatSignedPct(((l24Cell.avgQty - cell.avgQty) / cell.avgQty) * 100) .. " vs slot)"
+                        end
+                        GameTooltip:AddDoubleLine("Last 24h Qty", q24Txt, 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    if isNowCell and live then
+                        local liveTxt = live.isAbsent and "Not listed" or formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked)
+                        if not live.isAbsent and cell.avgQty and cell.avgQty > 0 and live.qty ~= nil then
+                            local pctCell = ((live.qty - cell.avgQty) / cell.avgQty) * 100
+                            liveTxt = liveTxt .. " (" .. formatSignedPct(pctCell) .. " vs slot)"
+                        end
+                        GameTooltip:AddDoubleLine("Live Listed (Now)", liveTxt, 0.82, 0.82, 0.86, 1, 1, 1)
+                    end
+                    GameTooltip:AddDoubleLine("Samples", tostring(cell.samples or 0), 0.82, 0.82, 0.86, 1, 1, 1)
+                    if cell.is24hFallback or (self._heatmap and self._heatmap.is24hFallback) then
+                        GameTooltip:AddLine("24h hourly curve fallback (day-of-week grid unavailable)", 0.65, 0.72, 0.80, true)
+                    end
+                else
+                    GameTooltip:AddLine("No data recorded for this hour", 0.65, 0.65, 0.70)
+                end
             end
             local h = H()
             if h and h.Theme and h.Theme.LiftTooltip then h.Theme.LiftTooltip(GameTooltip) end
@@ -3759,7 +4251,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local nowDow, nowHour, isUtc = nowIsoDowAndHour(self._nowOverride, hm)
         local overall = hm.overall or {}
         local overallAvg = tonumber(overall.avgPrice) or 0
-        local curCell = hm.cells and hm.cells[nowDow] and hm.cells[nowDow][nowHour]
+        local live, _, _, _, last24 = self:_getLiveSupplyContext()
+        local curCell = (self._window == "last" and last24 and last24.cells and last24.cells[nowDow] and last24.cells[nowDow][nowHour])
+            or (hm.cells and hm.cells[nowDow] and hm.cells[nowDow][nowHour])
         local curPct
         if curCell and curCell.pctVsAvg ~= nil then
             curPct = curCell.pctVsAvg
@@ -3794,7 +4288,13 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
         local src = tostring(hm.source or "snapshot")
         local winDays = tonumber(hm.windowDays) or 30
-        if hm.is24hFallback then
+        if self._window == "last" then
+            if last24 and (last24.pointCount or 0) > 0 then
+                self.freshnessText:SetText(string.format("%s · Last 24h", src))
+            else
+                self.freshnessText:SetText(string.format("%s · Last 24h (no data)", src))
+            end
+        elseif hm.is24hFallback then
             self.freshnessText:SetText(string.format("%s · 24h avg · %dd", src, winDays))
         else
             self.freshnessText:SetText(string.format("%s · %dd", src, winDays))
@@ -3822,9 +4322,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             headlineParts[#headlineParts + 1] = string.format("Best Sell %s %02d:00%s", DOW_LABELS[bs.dow] or "?", bs.hour, bsPct)
         end
         if self._compact and self._metric == "supply" then
-            local live = select(1, self:_getLiveSupplyContext())
             if live then
-                local overall = hm.overall or {}
                 local liveBit = live.isAbsent and "Live Unlisted"
                     or ("Live " .. formatLiveUnitsPosts(live.qty or 0, live.posts, overall.isStacked))
                 headlineParts[#headlineParts + 1] = liveBit
@@ -3839,6 +4337,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local thumb = p.pillThumb
         self.metricTrackBg:SetColorTexture(track[1], track[2], track[3], track[4] or 0.08)
         self.resTrackBg:SetColorTexture(track[1], track[2], track[3], track[4] or 0.08)
+        if self.windowTrackBg then
+            self.windowTrackBg:SetColorTexture(track[1], track[2], track[3], track[4] or 0.08)
+        end
 
         for _, btn in ipairs(self._metricOrdered) do
             local on = (btn._key == self._metric)
@@ -3855,6 +4356,16 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 btn._activeBg:SetColorTexture(thumb[1], thumb[2], thumb[3], thumb[4] or 0.2)
             end
             setColor(btn.text, on and p.text or p.textSecondary)
+        end
+        if self._windowOrdered then
+            for _, btn in ipairs(self._windowOrdered) do
+                local on = (btn._key == self._window)
+                btn._activeBg:SetShown(on)
+                if on then
+                    btn._activeBg:SetColorTexture(thumb[1], thumb[2], thumb[3], thumb[4] or 0.2)
+                end
+                setColor(btn.text, on and p.text or p.textSecondary)
+            end
         end
 
         if self._metric == "supply" then
@@ -3970,24 +4481,46 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             wbg:Show()
         end
 
+        local last24 = (self._window == "last") and select(5, self:_getLiveSupplyContext()) or nil
+
         -- Day labels & right-hand Day Avg / Min / Avg Qty column
-        self.dayAvgHeader:SetText(self._metric == "supply" and "Avg Qty" or (self._metric == "min" and "Day Min" or "Day Avg"))
+        if self._window == "last" then
+            self.dayAvgHeader:SetText(self._metric == "supply" and "24h Qty" or "24h Avg")
+        else
+            self.dayAvgHeader:SetText(self._metric == "supply" and "Avg Qty" or (self._metric == "min" and "Day Min" or "Day Avg"))
+        end
         setColor(self.dayAvgHeader, p.textMuted)
 
+        local dailySource = (self._window == "last") and (last24 and last24.daily) or hm.daily
         for dow = 1, 7 do
             setColor(self.dayLabels[dow], (dow >= 6) and p.text or p.textSecondary)
-            local d = hm.daily and hm.daily[dow]
+            local d = dailySource and dailySource[dow]
             local avgLbl = self.dayAvgLabels[dow]
             if d then
                 if self._metric == "supply" then
-                    avgLbl:SetText(formatCompactQty(d.avgQty))
-                    setColor(avgLbl, p.text)
+                    if d.avgQty ~= nil then
+                        avgLbl:SetText(formatCompactQty(d.avgQty))
+                        setColor(avgLbl, p.text)
+                    else
+                        avgLbl:SetText("—")
+                        setColor(avgLbl, p.textMuted)
+                    end
                 elseif self._metric == "min" then
-                    avgLbl:SetText(formatMoneyPartsText(d.minPrice, false, p))
-                    setColor(avgLbl, p.text)
+                    if d.minPrice or d.avgPrice then
+                        avgLbl:SetText(formatMoneyPartsText(d.minPrice or d.avgPrice, false, p))
+                        setColor(avgLbl, p.text)
+                    else
+                        avgLbl:SetText("—")
+                        setColor(avgLbl, p.textMuted)
+                    end
                 else
-                    avgLbl:SetText(formatMoneyPartsText(d.avgPrice, false, p))
-                    setColor(avgLbl, p.text)
+                    if d.avgPrice then
+                        avgLbl:SetText(formatMoneyPartsText(d.avgPrice, false, p))
+                        setColor(avgLbl, p.text)
+                    else
+                        avgLbl:SetText("—")
+                        setColor(avgLbl, p.textMuted)
+                    end
                 end
             else
                 avgLbl:SetText("—")
@@ -4015,6 +4548,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
         -- Paint 168 pooled quads (hiding odd columns in 12x2h mode while widening even columns)
         local overallAvg = hm.overall and hm.overall.avgPrice or 0
+        local gridCells = (self._window == "last") and (last24 and last24.cells) or hm.cells
         for dow = 1, 7 do
             local isWeekend = (dow == 6 or dow == 7)
             local yTop = (dow - 1) * rowH
@@ -4030,12 +4564,12 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                         local bw = gridW / 12
                         x = bucket * bw
                         cellW = math.max(2, bw - gap)
-                        cell = mergeTwoHourCell(hm.cells and hm.cells[dow] and hm.cells[dow][hour],
-                            hm.cells and hm.cells[dow] and hm.cells[dow][hour + 1], overallAvg)
+                        cell = mergeTwoHourCell(gridCells and gridCells[dow] and gridCells[dow][hour],
+                            gridCells and gridCells[dow] and gridCells[dow][hour + 1], overallAvg)
                     else
                         x = hour * colW24
                         cellW = math.max(2, colW24 - gap)
-                        cell = hm.cells and hm.cells[dow] and hm.cells[dow][hour]
+                        cell = gridCells and gridCells[dow] and gridCells[dow][hour]
                     end
                     local pct, ratio = self:_cellColorArgs(cell)
                     local r, g, b, a = Chart.HeatmapCellColor(pct, self._metric, p, isWeekend, ratio)
@@ -4072,64 +4606,12 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local plotW = self._gridW or 240
         local plotH = self._curvePlotH or 84
         local isMoney = (self._metric ~= "supply")
-
-        self.curveTitle:SetText(self._metric == "supply" and "24h Average Supply Curve"
-            or (self._metric == "min" and "24h Min Price Curve" or "24h Average Price Curve"))
-        setColor(self.curveTitle, p.textSecondary)
+        local stepHours = is12 and 2 or 1
 
         if p.mode == "light" then
             self.curvePlotBg:SetColorTexture(0.955, 0.955, 0.968, 0.85)
         else
             self.curvePlotBg:SetColorTexture(0.055, 0.059, 0.067, 0.78)
-        end
-
-        local vals = {}
-        local lo, hi = nil, nil
-        local stepHours = is12 and 2 or 1
-        local count = 0
-        for hIdx = 0, 23, stepHours do
-            local v = finiteNum(self:_getCurvePointValue(hIdx))
-            if v ~= nil then
-                vals[hIdx] = v
-                lo = math.min(lo or v, v)
-                hi = math.max(hi or v, v)
-                count = count + 1
-            end
-        end
-
-        local refAvg = finiteNum((self._metric == "supply") and overall.avgQty or overall.avgPrice)
-        if refAvg and refAvg > 0 then
-            lo = math.min(lo or refAvg, refAvg)
-            hi = math.max(hi or refAvg, refAvg)
-        end
-
-        local liveCtx, qty24ByHour, _, qty24Count
-        if self._metric == "supply" then
-            liveCtx, qty24ByHour, _, qty24Count = self:_getLiveSupplyContext()
-            if qty24ByHour then
-                for hIdx = 0, 23, stepHours do
-                    local qv
-                    if is12 then
-                        local q0 = finiteNum(qty24ByHour[hIdx])
-                        local q1 = finiteNum(qty24ByHour[hIdx + 1])
-                        if q0 and q1 then qv = (q0 + q1) * 0.5 else qv = q0 or q1 end
-                    else
-                        qv = finiteNum(qty24ByHour[hIdx])
-                    end
-                    if qv ~= nil and qv >= 0 then
-                        lo = math.min(lo or qv, qv)
-                        hi = math.max(hi or qv, qv)
-                    end
-                end
-            end
-            if liveCtx and liveCtx.qty ~= nil then
-                local lq = finiteNum(liveCtx.qty)
-                if lq and lq >= 0 then
-                    lo = math.min(lo or lq, lq)
-                    hi = math.max(hi or lq, lq)
-                end
-            end
-            self.curveTitle:SetText(((qty24Count or 0) >= 2) and "30d Avg Supply vs Last 24h" or "30d Avg Supply Curve")
         end
 
         for i = 1, #self.curveGlowLines do self.curveGlowLines[i]:Hide() end
@@ -4140,6 +4622,14 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         if self._curveQty24Lines then
             for i = 1, #self._curveQty24Lines do self._curveQty24Lines[i]:Hide() end
         end
+        if self._curveBars then
+            for hIdx = 0, 23 do
+                if self._curveBars[hIdx] then self._curveBars[hIdx]:Hide() end
+            end
+        end
+        if self._curveRightYLabels then
+            for i = 1, #self._curveRightYLabels do self._curveRightYLabels[i]:Hide() end
+        end
         if self.curveLiveDot then self.curveLiveDot:Hide() end
         for hIdx = 0, 23 do self.curveDots[hIdx]:Hide() end
         for _, g in ipairs(self.curveYGrids) do g:Hide() end
@@ -4147,86 +4637,14 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self.curveAvgLine:Hide()
         self.curveAvgLabel:Hide()
 
-        if count == 0 then
-            self._curveLo, self._curveHi = 0, 1
-            return
-        end
+        self._curveBarVals = nil
+        self._curveLineVals = nil
+        self._curveBarKind = nil
+        self._curveLineKind = nil
+        self._curveBarLo, self._curveBarHi = nil, nil
+        self._curveLineLo, self._curveLineHi = nil, nil
+        self._curveDualAxis = false
 
-        local yLo, yHi, yTicks, yStep = computeNiceYAxis(lo, hi, plotH, isMoney)
-        self._curveLo, self._curveHi = yLo, yHi
-        local range = math.max(1e-6, yHi - yLo)
-
-        for i, tv in ipairs(yTicks) do
-            local frac = clamp01((tv - yLo) / range)
-            local yPos = frac * plotH
-            local gl = self.curveYGrids[i]
-            if not gl then
-                gl = self.curvePlot:CreateTexture(nil, "BACKGROUND")
-                self.curveYGrids[i] = gl
-            end
-            gl:ClearAllPoints()
-            gl:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", 0, yPos)
-            gl:SetSize(plotW, 1)
-            gl:SetColorTexture(p.separator[1], p.separator[2], p.separator[3], (p.separator[4] or 0.4) * 0.36)
-            gl:Show()
-
-            local yl = self.curveYLabels[i]
-            if not yl then
-                yl = self.curveFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                yl:SetJustifyH("RIGHT")
-                yl:SetWordWrap(false)
-                applyFont(yl, 10, "regular")
-                self.curveYLabels[i] = yl
-            end
-            yl:ClearAllPoints()
-            local clampedY = math.max(5, math.min(plotH - 5, yPos))
-            yl:SetPoint("RIGHT", self.curvePlot, "BOTTOMLEFT", -6, clampedY)
-            yl:SetWidth(math.max(30, (self._dayColW or 48)))
-            setColor(yl, p.textSecondary)
-            yl:SetText(isMoney and formatAxisMoney(tv, yStep, p) or formatCompactQty(tv))
-            yl:Show()
-        end
-
-        -- Weekly average horizontal reference line
-        if refAvg and refAvg >= yLo and refAvg <= yHi then
-            local avgY = clamp01((refAvg - yLo) / range) * plotH
-            self.curveAvgLine:ClearAllPoints()
-            self.curveAvgLine:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", 0, avgY)
-            self.curveAvgLine:SetSize(plotW, 1)
-            local ac = p.accentGreen
-            self.curveAvgLine:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
-            self.curveAvgLine:Show()
-
-            self.curveAvgLabel:ClearAllPoints()
-            self.curveAvgLabel:SetPoint("LEFT", self.curvePlot, "BOTTOMRIGHT", 6, math.max(5, math.min(plotH - 5, avgY)))
-            self.curveAvgLabel:SetWidth(math.max(40, self._avgColW or 80))
-            self.curveAvgLabel:SetText("Avg " .. (isMoney and formatAxisMoney(refAvg, yStep, p) or formatCompactQty(refAvg)))
-            setColor(self.curveAvgLabel, p.textSecondary)
-            self.curveAvgLabel:Show()
-        end
-
-        -- Draw smooth Fritsch-Carlson monotone cubic curve + pooled area gradient strips aligned 1:1 with matrix columns
-        local lineCol = (self._metric == "supply") and p.accentPurple or p.accentBlue
-        local r, g, b, a = lineCol[1], lineCol[2], lineCol[3], lineCol[4] or 1
-        local glowAlpha = (p.mode == "light") and 0.10 or 0.16
-        local areaTopAlpha = (p.mode == "light") and 0.14 or 0.20
-        local segIdx, areaIdx = 0, 0
-        local runs = {}
-        local curRun = nil
-        for hIdx = 0, 23, stepHours do
-            local v = vals[hIdx]
-            if v ~= nil and v == v and v ~= math.huge and v ~= -math.huge then
-                local x = is12 and ((math.floor(hIdx / 2) + 0.5) * (plotW / 12)) or ((hIdx + 0.5) * (plotW / 24))
-                local y = clamp01((v - yLo) / range) * plotH
-                if not curRun then
-                    curRun = {}
-                    runs[#runs + 1] = curRun
-                end
-                curRun[#curRun + 1] = { x = x, y = y, hIdx = hIdx }
-            else
-                curRun = nil
-            end
-        end
         local function getCurvePair(idx)
             if idx <= 23 then
                 return self.curveGlowLines[idx], self.curveLines[idx]
@@ -4244,87 +4662,297 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             end
             return glow, line
         end
-        local canDrawLine = (self.curvePlot.CreateLine ~= nil)
-        for _, run in ipairs(runs) do
-            if (not canDrawLine) or #run == 1 then
-                for k = 1, #run do
-                    local pt = run[k]
-                    local dot = self.curveDots[pt.hIdx]
-                    if dot then
-                        dot:ClearAllPoints()
-                        dot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", pt.x - 2.5, pt.y - 2.5)
-                        dot:SetVertexColor(r, g, b, a)
-                        dot:Show()
-                    end
-                end
-            elseif #run >= 2 then
-                local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
-                if type(smooth) == "table" and #smooth >= 2 then
-                    local runSpanX = math.max(0, (smooth[#smooth].x or 0) - (smooth[1].x or 0))
-                    local runCols = math.min(180, math.max(16, math.floor(runSpanX / 2)))
-                    areaIdx = paintSmoothAreaFill(
-                        self.curvePlot, self._curveAreaStrips, smooth,
-                        plotW, plotH, 0, lineCol, lineCol, areaTopAlpha, false, areaIdx, runCols
-                    )
-                    for k = 2, #smooth do
-                        local p0, p1 = smooth[k - 1], smooth[k]
-                        segIdx = segIdx + 1
-                        local glow, line = getCurvePair(segIdx)
-                        if glow and line then
-                            applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
-                            glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
-                            glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
-                            glow:Show()
 
-                            applySmoothLine(line, 2.3, r, g, b, a)
-                            line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
-                            line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
-                            line:Show()
+        local function drawLeftYAxis(yTicks, yLo, range, yStep, moneyFmt)
+            for i, tv in ipairs(yTicks) do
+                local frac = clamp01((tv - yLo) / range)
+                local yPos = frac * plotH
+                local gl = self.curveYGrids[i]
+                if not gl then
+                    gl = self.curvePlot:CreateTexture(nil, "BACKGROUND")
+                    self.curveYGrids[i] = gl
+                end
+                gl:ClearAllPoints()
+                gl:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", 0, yPos)
+                gl:SetSize(plotW, 1)
+                gl:SetColorTexture(p.separator[1], p.separator[2], p.separator[3], (p.separator[4] or 0.4) * 0.36)
+                gl:Show()
+
+                local yl = self.curveYLabels[i]
+                if not yl then
+                    yl = self.curveFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    yl:SetJustifyH("RIGHT")
+                    yl:SetWordWrap(false)
+                    applyFont(yl, 10, "regular")
+                    self.curveYLabels[i] = yl
+                end
+                yl:ClearAllPoints()
+                local clampedY = math.max(5, math.min(plotH - 5, yPos))
+                yl:SetPoint("RIGHT", self.curvePlot, "BOTTOMLEFT", -6, clampedY)
+                yl:SetWidth(math.max(30, (self._dayColW or 48)))
+                setColor(yl, p.textSecondary)
+                yl:SetText(moneyFmt and formatAxisMoney(tv, yStep, p) or formatCompactQty(tv))
+                yl:Show()
+            end
+        end
+
+        local function drawSmoothRuns(seriesVals, yLo, range, lineCol, drawArea)
+            local r, g, b, a = lineCol[1], lineCol[2], lineCol[3], lineCol[4] or 1
+            local glowAlpha = (p.mode == "light") and 0.10 or 0.16
+            local areaTopAlpha = (p.mode == "light") and 0.14 or 0.20
+            local segIdx, areaIdx = 0, 0
+            local runs = {}
+            local curRun = nil
+            for hIdx = 0, 23, stepHours do
+                local v = seriesVals[hIdx]
+                if v ~= nil and v == v and v ~= math.huge and v ~= -math.huge then
+                    local x = is12 and ((math.floor(hIdx / 2) + 0.5) * (plotW / 12)) or ((hIdx + 0.5) * (plotW / 24))
+                    local y = clamp01((v - yLo) / range) * plotH
+                    if not curRun then
+                        curRun = {}
+                        runs[#runs + 1] = curRun
+                    end
+                    curRun[#curRun + 1] = { x = x, y = y, hIdx = hIdx }
+                else
+                    curRun = nil
+                end
+            end
+            local canDrawLine = (self.curvePlot.CreateLine ~= nil)
+            for _, run in ipairs(runs) do
+                if (not canDrawLine) or #run == 1 then
+                    for k = 1, #run do
+                        local pt = run[k]
+                        local dot = self.curveDots[pt.hIdx]
+                        if dot then
+                            dot:ClearAllPoints()
+                            dot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", pt.x - 2.5, pt.y - 2.5)
+                            dot:SetVertexColor(r, g, b, a)
+                            dot:Show()
+                        end
+                    end
+                elseif #run >= 2 then
+                    local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
+                    if type(smooth) == "table" and #smooth >= 2 then
+                        if drawArea then
+                            local runSpanX = math.max(0, (smooth[#smooth].x or 0) - (smooth[1].x or 0))
+                            local runCols = math.min(180, math.max(16, math.floor(runSpanX / 2)))
+                            areaIdx = paintSmoothAreaFill(
+                                self.curvePlot, self._curveAreaStrips, smooth,
+                                plotW, plotH, 0, lineCol, lineCol, areaTopAlpha, false, areaIdx, runCols
+                            )
+                        end
+                        for k = 2, #smooth do
+                            local p0, p1 = smooth[k - 1], smooth[k]
+                            segIdx = segIdx + 1
+                            local glow, line = getCurvePair(segIdx)
+                            if glow and line then
+                                applySmoothLine(glow, 5.2, r, g, b, glowAlpha)
+                                glow:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                                glow:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                                glow:Show()
+
+                                applySmoothLine(line, 2.3, r, g, b, a)
+                                line:SetStartPoint("BOTTOMLEFT", self.curvePlot, p0.x, p0.y)
+                                line:SetEndPoint("BOTTOMLEFT", self.curvePlot, p1.x, p1.y)
+                                line:Show()
+                            end
                         end
                     end
                 end
             end
         end
 
-        if self._metric == "supply" and self._curveQty24Lines then
-            local oc = p.accentOrange
-            local qSeg = 0
-            local prevPt = nil
-            if qty24ByHour then
+        -- Quantity mode: Combined Overall Listed Bars (left Y-axis) + Quantity Line (dual-scaled right Y-axis when needed)
+        if not isMoney then
+            local liveCtx, qty24ByHour, _, qty24Count, last24 = self:_getLiveSupplyContext()
+            local barVals = {}
+            local lineVals = {}
+            local barCount, lineCount = 0, 0
+            local barHiRaw = nil
+            local lineLoRaw, lineHiRaw = nil, nil
+
+            local barKind = ((qty24Count or 0) >= 2 and qty24ByHour) and "qty24" or "avg30"
+            local lineKind = (barKind == "qty24") and "avg30" or "avg30"
+            local hasDistinctPosts = false
+            if barKind == "avg30" and overall.isStacked and hm.hourly then
                 for hIdx = 0, 23, stepHours do
-                    local qv
+                    local slot = is12 and mergeTwoHourCell(hm.hourly[hIdx], hm.hourly[hIdx + 1], overall.avgPrice) or hm.hourly[hIdx]
+                    if slot and slot.avgAuctions ~= nil and slot.avgQty ~= nil and math.floor(slot.avgAuctions + 0.5) ~= math.floor(slot.avgQty + 0.5) then
+                        hasDistinctPosts = true
+                        break
+                    end
+                end
+                if hasDistinctPosts then lineKind = "posts" end
+            end
+
+            for hIdx = 0, 23, stepHours do
+                local bv = nil
+                if barKind == "qty24" then
                     if is12 then
                         local q0 = finiteNum(qty24ByHour[hIdx])
                         local q1 = finiteNum(qty24ByHour[hIdx + 1])
-                        if q0 and q1 then qv = (q0 + q1) * 0.5 else qv = q0 or q1 end
+                        if q0 and q1 then bv = (q0 + q1) * 0.5 else bv = q0 or q1 end
                     else
-                        qv = finiteNum(qty24ByHour[hIdx])
+                        bv = finiteNum(qty24ByHour[hIdx])
                     end
-                    if qv ~= nil and qv >= 0 then
-                        local qx = is12 and ((math.floor(hIdx / 2) + 0.5) * (plotW / 12)) or ((hIdx + 0.5) * (plotW / 24))
-                        local qy = clamp01((qv - yLo) / range) * plotH
-                        if prevPt and canDrawLine then
-                            qSeg = qSeg + 1
-                            local qline = self._curveQty24Lines[qSeg]
-                            if qline then
-                                applySmoothLine(qline, 1.8, oc[1], oc[2], oc[3], 0.90)
-                                qline:SetStartPoint("BOTTOMLEFT", self.curvePlot, prevPt.x, prevPt.y)
-                                qline:SetEndPoint("BOTTOMLEFT", self.curvePlot, qx, qy)
-                                qline:Show()
-                            end
-                        end
-                        prevPt = { x = qx, y = qy }
-                    else
-                        prevPt = nil
-                    end
+                elseif hm.hourly then
+                    local slot = is12 and mergeTwoHourCell(hm.hourly[hIdx], hm.hourly[hIdx + 1], overall.avgPrice) or hm.hourly[hIdx]
+                    bv = slot and finiteNum(slot.avgQty) or nil
+                end
+                if bv ~= nil and bv >= 0 then
+                    barVals[hIdx] = bv
+                    barHiRaw = math.max(barHiRaw or 0, bv)
+                    barCount = barCount + 1
+                end
+
+                local lv = nil
+                if lineKind == "posts" and hm.hourly then
+                    local slot = is12 and mergeTwoHourCell(hm.hourly[hIdx], hm.hourly[hIdx + 1], overall.avgPrice) or hm.hourly[hIdx]
+                    lv = slot and finiteNum(slot.avgAuctions) or nil
+                else
+                    lv = finiteNum(self:_getCurvePointValue(hIdx, last24))
+                end
+                if lv ~= nil and lv >= 0 then
+                    lineVals[hIdx] = lv
+                    lineLoRaw = math.min(lineLoRaw or lv, lv)
+                    lineHiRaw = math.max(lineHiRaw or lv, lv)
+                    lineCount = lineCount + 1
                 end
             end
+
+            local refAvgQty = finiteNum(overall.avgQty)
+            if lineKind == "avg30" and refAvgQty and refAvgQty > 0 then
+                lineLoRaw = math.min(lineLoRaw or refAvgQty, refAvgQty)
+                lineHiRaw = math.max(lineHiRaw or refAvgQty, refAvgQty)
+            end
+            if barKind == "qty24" and liveCtx and liveCtx.qty ~= nil then
+                local lq = finiteNum(liveCtx.qty)
+                if lq and lq >= 0 then
+                    barHiRaw = math.max(barHiRaw or 0, lq)
+                end
+            end
+
+            if barCount == 0 and lineCount == 0 then
+                self._curveLo, self._curveHi = 0, 1
+                self.curveTitle:SetText("Quantity (no data)")
+                setColor(self.curveTitle, p.textSecondary)
+                return
+            end
+
+            local isDualAxis = (barCount > 0 and lineCount > 0 and barKind ~= lineKind
+                and barHiRaw and barHiRaw > 0 and lineHiRaw and lineHiRaw > 0
+                and (math.max(barHiRaw, lineHiRaw) / math.min(barHiRaw, lineHiRaw) >= 2.0))
+
+            local barYLo, barYHi, yTicks, yStep
+            local lineYLo, lineYHi
+            if isDualAxis then
+                barYLo, barYHi, yTicks, yStep = computeNiceYAxis(0, barHiRaw, plotH, false)
+                if barYLo > 0 then barYLo = 0 end
+                lineYLo, lineYHi = computeNiceYAxis(lineLoRaw, lineHiRaw, plotH, false)
+            else
+                local combHi = math.max(barHiRaw or 0, lineHiRaw or 0, 1)
+                local yLo, yHi
+                yLo, yHi, yTicks, yStep = computeNiceYAxis(0, combHi, plotH, false)
+                if yLo > 0 then yLo = 0 end
+                barYLo, barYHi = yLo, yHi
+                lineYLo, lineYHi = yLo, yHi
+            end
+
+            local barRange = math.max(1e-6, barYHi - barYLo)
+            local lineRange = math.max(1e-6, lineYHi - lineYLo)
+            self._curveLo, self._curveHi = lineYLo, lineYHi
+            self._curveBarLo, self._curveBarHi = barYLo, barYHi
+            self._curveLineLo, self._curveLineHi = lineYLo, lineYHi
+            self._curveDualAxis = isDualAxis
+            self._curveBarKind = barKind
+            self._curveLineKind = lineKind
+            self._curveBarVals = barVals
+            self._curveLineVals = lineVals
+
+            drawLeftYAxis(yTicks, barYLo, barRange, yStep, false)
+
+            -- Title with concise color legend
+            if barKind == "qty24" then
+                if self._compact then
+                    self.curveTitle:SetText("Listed (24h) Bars vs 30d Avg Qty")
+                else
+                    self.curveTitle:SetText(string.format("%sBars:|r Listed (24h)  %sLine:|r 30d Avg Qty%s",
+                        palHex("hexBlue", p, "5aa9ff"), palHex("hexWarning", p, "ff9230"),
+                        isDualAxis and " (2-axis)" or ""))
+                end
+            elseif lineKind == "posts" then
+                self.curveTitle:SetText("Bars: 30d Avg Listed | Line: Avg Posts")
+            else
+                self.curveTitle:SetText("24h Quantity Curve")
+            end
+            setColor(self.curveTitle, p.textSecondary)
+
+            -- Right axis ticks (dual-axis mode) OR weekly avg line + label (single-axis mode)
+            if isDualAxis then
+                local rCol = (p.mode == "light") and { 0.620, 0.294, 0.000, 1.0 } or p.accentOrange
+                local rVals = { lineYLo, (lineYLo + lineYHi) * 0.5, lineYHi }
+                local rFracs = { 0, 0.5, 1 }
+                for i = 1, 3 do
+                    local rl = self._curveRightYLabels[i]
+                    if rl then
+                        local yPos = math.max(5, math.min(plotH - 5, rFracs[i] * plotH))
+                        rl:ClearAllPoints()
+                        rl:SetPoint("LEFT", self.curvePlot, "BOTTOMRIGHT", 6, yPos)
+                        rl:SetWidth(math.max(40, self._avgColW or 80))
+                        rl:SetText(formatCompactQty(rVals[i]))
+                        setColor(rl, rCol)
+                        rl:Show()
+                    end
+                end
+            elseif refAvgQty and refAvgQty >= lineYLo and refAvgQty <= lineYHi then
+                local avgY = clamp01((refAvgQty - lineYLo) / lineRange) * plotH
+                self.curveAvgLine:ClearAllPoints()
+                self.curveAvgLine:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", 0, avgY)
+                self.curveAvgLine:SetSize(plotW, 1)
+                local ac = p.accentGreen
+                self.curveAvgLine:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
+                self.curveAvgLine:Show()
+
+                self.curveAvgLabel:ClearAllPoints()
+                self.curveAvgLabel:SetPoint("LEFT", self.curvePlot, "BOTTOMRIGHT", 6, math.max(5, math.min(plotH - 5, avgY)))
+                self.curveAvgLabel:SetWidth(math.max(40, self._avgColW or 80))
+                self.curveAvgLabel:SetText("Avg " .. formatCompactQty(refAvgQty))
+                setColor(self.curveAvgLabel, p.textSecondary)
+                self.curveAvgLabel:Show()
+            end
+
+            -- 1. Render background vertical bars for Overall Listed Items
+            local _, nowH = nowIsoDowAndHour(self._nowOverride, hm)
+            local nowBucket = is12 and (math.floor(nowH / 2) * 2) or nowH
+            local slotW = is12 and (plotW / 12) or (plotW / 24)
+            local barW = math.max(2, math.floor(slotW - (is12 and 4 or 2)))
+            local bc = p.accentBlue
+            for hIdx = 0, 23, stepHours do
+                local bv = barVals[hIdx]
+                local bar = self._curveBars and self._curveBars[hIdx]
+                if bar and bv ~= nil and bv >= 0 then
+                    local bh = math.max(1, clamp01((bv - barYLo) / barRange) * plotH)
+                    local cx = is12 and ((math.floor(hIdx / 2) + 0.5) * slotW) or ((hIdx + 0.5) * slotW)
+                    bar:ClearAllPoints()
+                    bar:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", cx - barW * 0.5, 0)
+                    bar:SetSize(barW, bh)
+                    local ba = (hIdx == nowBucket) and ((p.mode == "light") and 0.50 or 0.58) or ((p.mode == "light") and 0.28 or 0.34)
+                    bar:SetColorTexture(bc[1], bc[2], bc[3], ba)
+                    bar:Show()
+                end
+            end
+
+            -- 2. Render crisp contrasting foreground line for Quantity (30d Avg Qty or Avg Posts)
+            if lineCount > 0 then
+                drawSmoothRuns(lineVals, lineYLo, lineRange, p.accentOrange, false)
+            end
+
+            -- 3. Live listed dot aligned with current hour on the Listed Bars axis
             if liveCtx and liveCtx.qty ~= nil and self.curveLiveDot then
                 local lq = finiteNum(liveCtx.qty)
                 if lq and lq >= 0 then
-                    local _, nowH = nowIsoDowAndHour(self._nowOverride, hm)
                     local lx = is12 and ((math.floor(nowH / 2) + 0.5) * (plotW / 12)) or ((nowH + 0.5) * (plotW / 24))
-                    local ly = clamp01((lq - yLo) / range) * plotH
+                    local ly = clamp01((lq - barYLo) / barRange) * plotH
                     local dc = liveCtx.isAbsent and p.accentRed or p.accentOrange
                     self.curveLiveDot:ClearAllPoints()
                     self.curveLiveDot:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", lx - 3.5, ly - 3.5)
@@ -4332,17 +4960,67 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                     self.curveLiveDot:Show()
                 end
             end
+            return
         end
 
-        -- Position 24 hit strips aligned to matrix columns
-        local colW24 = plotW / 24
-        for hIdx = 0, 23 do
-            local hit = self.curveHits[hIdx]
-            hit:ClearAllPoints()
-            hit:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", hIdx * colW24, 0)
-            hit:SetSize(math.max(1, colW24), math.max(1, plotH))
-            hit:Show()
+        -- Price modes (Average Price / Min Price): 30d Avg smooth curve or Last 24h smooth curve
+        local vals = {}
+        local lo, hi = nil, nil
+        local count = 0
+        local last24 = (self._window == "last") and select(5, self:_getLiveSupplyContext()) or nil
+        for hIdx = 0, 23, stepHours do
+            local v = finiteNum(self:_getCurvePointValue(hIdx, last24))
+            if v ~= nil then
+                vals[hIdx] = v
+                lo = math.min(lo or v, v)
+                hi = math.max(hi or v, v)
+                count = count + 1
+            end
         end
+
+        local refAvg = finiteNum(overall.avgPrice)
+        if refAvg and refAvg > 0 then
+            lo = math.min(lo or refAvg, refAvg)
+            hi = math.max(hi or refAvg, refAvg)
+        end
+
+        if self._window == "last" then
+            self.curveTitle:SetText((count > 0) and "Last 24h Price Curve" or "Last 24h Price (no data)")
+        else
+            self.curveTitle:SetText((self._metric == "min") and "24h Min Price Curve" or "24h Average Price Curve")
+        end
+        setColor(self.curveTitle, p.textSecondary)
+
+        if count == 0 then
+            self._curveLo, self._curveHi = 0, 1
+            return
+        end
+
+        local yLo, yHi, yTicks, yStep = computeNiceYAxis(lo, hi, plotH, true)
+        self._curveLo, self._curveHi = yLo, yHi
+        self._curveLineLo, self._curveLineHi = yLo, yHi
+        local range = math.max(1e-6, yHi - yLo)
+
+        drawLeftYAxis(yTicks, yLo, range, yStep, true)
+
+        if refAvg and refAvg >= yLo and refAvg <= yHi then
+            local avgY = clamp01((refAvg - yLo) / range) * plotH
+            self.curveAvgLine:ClearAllPoints()
+            self.curveAvgLine:SetPoint("BOTTOMLEFT", self.curvePlot, "BOTTOMLEFT", 0, avgY)
+            self.curveAvgLine:SetSize(plotW, 1)
+            local ac = p.accentGreen
+            self.curveAvgLine:SetColorTexture(ac[1], ac[2], ac[3], 0.72)
+            self.curveAvgLine:Show()
+
+            self.curveAvgLabel:ClearAllPoints()
+            self.curveAvgLabel:SetPoint("LEFT", self.curvePlot, "BOTTOMRIGHT", 6, math.max(5, math.min(plotH - 5, avgY)))
+            self.curveAvgLabel:SetWidth(math.max(40, self._avgColW or 80))
+            self.curveAvgLabel:SetText("Avg " .. formatAxisMoney(refAvg, yStep, p))
+            setColor(self.curveAvgLabel, p.textSecondary)
+            self.curveAvgLabel:Show()
+        end
+
+        drawSmoothRuns(vals, yLo, range, p.accentBlue, true)
     end
 
     function drawer:_renderEmpty(p)
@@ -4393,6 +5071,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self.controls:SetShown(hasData or (self.deepAnalysisBtn ~= nil) or (self.closeBtn ~= nil))
         self.metricTrack:SetShown(hasData)
         self.resTrack:SetShown(hasData)
+        if self.windowTrack then self.windowTrack:SetShown(hasData) end
         self.legend:SetShown(hasData and not self._hideLegendNarrow)
         self.liveStrip:SetShown(hasData and not self._compact)
         self.matrixFrame:SetShown(hasData)
@@ -4445,7 +5124,10 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             self.controls:SetSize(innerW, 28)
             local rightBtnsW = (self.closeBtn and 22 or 0)
                 + (self.deepAnalysisBtn and (112 + (self.closeBtn and 6 or 0)) or 0)
-            self._hideLegendNarrow = (innerW - 240 - rightBtnsW) < 146
+            local leftCtrlW = (self.metricTrack:GetWidth() or 180)
+                + (self._compact and 4 or 8) + (self.resTrack:GetWidth() or 80)
+                + (self._compact and 4 or 8) + (self.windowTrack and self.windowTrack:GetWidth() or 110)
+            self._hideLegendNarrow = (innerW - leftCtrlW - rightBtnsW) < 144
 
             -- Live Strip (22px, shown only when not compact) & Matrix/Curve vertical budget
             local bodyTop
@@ -4571,6 +5253,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     function drawer:SetMetric(mode)
         local m = (type(mode) == "string") and mode:lower() or "avg"
+        if m == "quantity" or m == "qty" then m = "supply" end
         if m ~= "avg" and m ~= "min" and m ~= "supply" then m = "avg" end
         self._metric = m
         self:_redraw()
@@ -4579,6 +5262,17 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     function drawer:SetResolution(res)
         local r = (res == "12x2h") and "12x2h" or "24h"
         self._resolution = r
+        self:_redraw()
+    end
+
+    function drawer:SetWindow(win)
+        local w = (type(win) == "string") and win:lower() or "30d"
+        if w == "last" or w == "last24h" or w == "24h" then
+            w = "last"
+        else
+            w = "30d"
+        end
+        self._window = w
         self:_redraw()
     end
 
