@@ -2560,8 +2560,12 @@ function provider.Invalidate(reason, itemIDs)
         if myRecSeq~=uiCache.reconcileSeq then return end
         reconcilePending=false
         local itemsOnly=uiCache.applyPendingChanges()
+        if host and host._minimized and host.activeTab ~= 'bags' then
+            return
+        end
         if latest and active() and uiCache.hostMatchesTab(host, 'recipes') then
-            if not itemsOnly and latest.hostManaged then
+            local busyDefer = (host and type(host.isBusyDeferringRefresh) == 'function' and host.isBusyDeferringRefresh()) == true
+            if (not itemsOnly and latest.hostManaged) or busyDefer then
                 if type(host.scheduleRefresh)=='function' then host.scheduleRefresh('provider_reconcile')
                 elseif host.refresh then host.refresh() end
             else provider.Refresh(latest) end
@@ -9244,8 +9248,12 @@ do
             if myRecSeq ~= S.reconcileSeq then return end
             S.reconcilePending = false
             local itemsOnly = H.applyPendingChanges()
+            if S.host and S.host._minimized and S.host.activeTab ~= 'bags' then
+                return
+            end
             if S.latest and H.active() and uiCache.hostMatchesTab(S.host, spec.tabKey) then
-                if not itemsOnly and S.latest.hostManaged and S.host then
+                local busyDefer = (S.host and type(S.host.isBusyDeferringRefresh) == 'function' and S.host.isBusyDeferringRefresh()) == true
+                if ((not itemsOnly and S.latest.hostManaged) or busyDefer) and S.host then
                     if type(S.host.scheduleRefresh) == 'function' then
                         S.host.scheduleRefresh('provider_reconcile')
                     elseif S.host.refresh then
@@ -13380,8 +13388,12 @@ do
             if myRecSeq ~= S.reconcileSeq then return end
             S.reconcilePending = false
             local itemsOnly = H.applyPendingChanges()
+            if S.host and S.host._minimized and S.host.activeTab ~= 'bags' then
+                return
+            end
             if S.latest and H.active() and uiCache.hostMatchesTab(S.host, 'all_items') then
-                if not itemsOnly and S.latest.hostManaged and S.host then
+                local busyDefer = (S.host and type(S.host.isBusyDeferringRefresh) == 'function' and S.host.isBusyDeferringRefresh()) == true
+                if ((not itemsOnly and S.latest.hostManaged) or busyDefer) and S.host then
                     if type(S.host.scheduleRefresh) == 'function' then
                         S.host.scheduleRefresh('provider_reconcile')
                     elseif S.host.refresh then

@@ -1576,6 +1576,72 @@ do
 	app.setMinimized(false)
 end
 
+-- Cycle 4: 60s Visible-Only Minimized Redraw & Passive Event Suppression
+do
+	local origGetTime60 = _G.GetTime
+	local mockT60 = 6000.0
+	_G.GetTime = function() return mockT60 end
+
+	app.setMinimizedStyle("strip")
+	app.panel:Show()
+	app.setTab("dashboard")
+	app.setMinimized(true)
+	app._minimizedDirty = nil
+	local st60 = MB.GetState()
+	st60.dirty = false
+
+	local minRefCalls, minAhStatusCalls, minTelCalls, fullLayoutCalls = 0, 0, 0, 0
+	local origMinRef60 = MB.Refresh
+	local origMinAh60 = MB.RefreshAHStatus
+	local origTel60 = MB.CollectTelemetry
+	local origLayout60 = app.layoutWindow
+	MB.Refresh = function(...) minRefCalls = minRefCalls + 1; return origMinRef60(...) end
+	MB.RefreshAHStatus = function(...) minAhStatusCalls = minAhStatusCalls + 1; return origMinAh60(...) end
+	MB.CollectTelemetry = function(...) minTelCalls = minTelCalls + 1; return origTel60(...) end
+	app.layoutWindow = function(...) fullLayoutCalls = fullLayoutCalls + 1; return origLayout60(...) end
+
+	-- 1. app.refresh() while minimized updates only the visible minimized bar ONCE (no full-panel layout/chrome rebuild)
+	app.refresh()
+	check(minRefCalls == 1 and fullLayoutCalls == 0,
+		string.format("60s-min: app.refresh() calls MinimizedBar.Refresh once (%d) and skips hidden layout (%d)", minRefCalls, fullLayoutCalls))
+
+	-- 2. Passive background refreshes while minimized do NOT redraw; they mark dirty for the 60s tick
+	minRefCalls = 0
+	for _, rsn in ipairs({ "bags", "prices", "ownership", "currency" }) do
+		app.scheduleRefresh(rsn)
+	end
+	check(app._minimizedDirty == true and st60.dirty == true and minRefCalls == 0,
+		"60s-min: passive scheduleRefresh calls mark dirty and trigger 0 immediate redraws while minimized")
+
+	-- 3. AH scan progress while minimized routes to light RefreshAHStatus with 0 full CollectTelemetry calls
+	local telBeforeScan = minTelCalls
+	app.updateScanChrome({ active = true, page = 3, matchedCount = 10 })
+	check(minAhStatusCalls == 1 and minTelCalls == telBeforeScan and fullLayoutCalls == 0,
+		"60s-min: updateScanChrome routes through RefreshAHStatus with 0 CollectTelemetry and 0 full layout")
+
+	-- 4. Single 60s tick refreshes ONLY the visible minimized bar and clears _minimizedDirty
+	minRefCalls = 0
+	app.tickSnapshotFreshnessWatcher()
+	check(minRefCalls == 1 and app._minimizedDirty == nil and fullLayoutCalls == 0,
+		"60s-min: 60s watcher redraws minimized bar once and clears _minimizedDirty")
+
+	-- 5. Restoring full window runs 1 app.refresh() and lays out full window cleanly
+	local unminRefreshCalls = 0
+	local origRefresh60 = app.refresh
+	app.refresh = function(...) unminRefreshCalls = unminRefreshCalls + 1; return origRefresh60(...) end
+	app.setMinimized(false)
+	app.refresh = origRefresh60
+	check(unminRefreshCalls == 1 and fullLayoutCalls >= 1,
+		string.format("60s-min: un-minimizing restores full window with 1 refresh (ref=%d, layout=%d)", unminRefreshCalls, fullLayoutCalls))
+
+	MB.Refresh = origMinRef60
+	MB.RefreshAHStatus = origMinAh60
+	MB.CollectTelemetry = origTel60
+	app.layoutWindow = origLayout60
+	_G.GetTime = origGetTime60
+	app.panel:Hide()
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

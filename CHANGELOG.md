@@ -2,6 +2,11 @@
 
 All notable player-facing changes to **MerchantMaster** are documented in this file.
 
+## [3.7.20] - 2026-12-12
+
+*   **60-Second Visible-Only Minimized Bar Redraw:** Minimizing MerchantMaster now pauses hidden full-window refreshes and ignores passive background update storms while minimized, redrawing only the small visible bar (`Strip` or `Pill`) once every `60` seconds (while keeping clicks, AH scan progress text, drawer toggles, style switches, and restoring the full window instant).
+*   **Smooth Crafting & MM Sell Performance (`Dirty-on-Busy` Deferral):** Stopped continuous side-window rebuilds while you are crafting (both during casts and across the short pause between crafts in a batch) or clicking/refreshing/posting in **MM Sell**, deferring background UI refreshes, catalog reconciles, Profit & Wealth redraws, and wealth snapshot valuations until you finish or switch tabs.
+
 ## [3.7.19] - 2026-12-12
 
 *   **Heatmap `30 Day Avg` / `Last 24h` Mode, Control Labels & Combined Quantity Chart:** Upgraded both the full Deep Analysis and compact table Heatmap drawers:

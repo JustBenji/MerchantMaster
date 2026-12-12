@@ -983,3 +983,61 @@ do
 	stepTimersTo(simNow + 0.5)
 	print("PASS: Open-window passive event lag-spike guards (goblin_finance / stock_book / darkmoon)")
 end
+
+-- Crafting batch & MM Sell dirty-on-busy deferral guarantees (v3.7.20)
+do
+	local origRefreshBusy = app.refresh
+	local busyRefreshes = 0
+	app.refresh = function(...)
+		busyRefreshes = busyRefreshes + 1
+		return origRefreshBusy(...)
+	end
+
+	app.panel:Show()
+	app.setTab("recipes")
+	stepTimersTo(simNow + 1.0)
+	busyRefreshes = 0
+
+	-- 1. Multi-craft batch with inter-craft gaps (< 2.2s): 0 UI rebuilds during batch, 1 coalesced flush after idle
+	for craftStep = 1, 5 do
+		eventFrame._scripts.OnEvent(eventFrame, "UNIT_SPELLCAST_SUCCEEDED", "player", "cast-" .. craftStep, 11478)
+		bagData[0][2].stackCount = (bagData[0][2].stackCount or 5) + 1
+		fireAll("BAG_UPDATE_DELAYED")
+		stepTimersTo(simNow + 0.8)
+	end
+	assert(busyRefreshes == 0,
+		"Crafting batch inter-craft gaps must trigger 0 app.refresh() calls while busy (got " .. tostring(busyRefreshes) .. ")")
+	stepTimersTo(simNow + 3.5)
+	assert(busyRefreshes == 1,
+		"Settling after crafting batch must run exactly 1 coalesced app.refresh() (got " .. tostring(busyRefreshes) .. ")")
+
+	-- 2. MM Sell active window on Goblin Finance: 0 synchronous refreshes during click/result window, 1 after settle
+	app.setTab("goblin_finance")
+	stepTimersTo(simNow + 0.5)
+	busyRefreshes = 0
+	app.noteAHSellActivity(2.5)
+	ns.InvalidateItemPrices({ [13468] = true })
+	stepTimersTo(simNow + 0.6)
+	assert(busyRefreshes == 0,
+		"MM Sell active window must defer goblin_finance rebuilds until settle (got " .. tostring(busyRefreshes) .. ")")
+	stepTimersTo(simNow + 3.0)
+	assert(busyRefreshes == 1,
+		"MM Sell settle window must flush exactly 1 coalesced goblin_finance refresh (got " .. tostring(busyRefreshes) .. ")")
+
+	-- 3. Switching tabs while busy renders new tab immediately once AND cancels stale deferred timer
+	app.setTab("profit_spread")
+	stepTimersTo(simNow + 0.5)
+	busyRefreshes = 0
+	app.noteAHSellActivity(2.5)
+	app.scheduleRefresh("prices")
+	assert(busyRefreshes == 0, "scheduleRefresh('prices') during MM Sell defers instead of firing immediately")
+	app.setTab("dashboard")
+	assert(busyRefreshes == 1, "Tab switch while busy immediately refreshes destination tab once (got " .. tostring(busyRefreshes) .. ")")
+	stepTimersTo(simNow + 4.0)
+	assert(busyRefreshes == 1, "Cancelled stale busy timer fires 0 extra refreshes after tab switch (got " .. tostring(busyRefreshes) .. ")")
+
+	app.refresh = origRefreshBusy
+	app.panel:Hide()
+	stepTimersTo(simNow + 0.5)
+	print("PASS: Crafting batch & MM Sell dirty-on-busy deferral contracts")
+end

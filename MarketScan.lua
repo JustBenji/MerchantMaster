@@ -14547,6 +14547,7 @@ do
 	end
 
 	function OrderFlow.ScanSellItemMarket(index, reason)
+		if app and app.noteAHSellActivity then app.noteAHSellActivity(2.5) end
 		local sl = orderFlow.stages.sell
 		local idx = index or sl.activeIndex
 		local it = sl.items[idx]
@@ -14555,6 +14556,7 @@ do
 	end
 
 	function OrderFlow.RefreshSellSearch(reason)
+		if app and app.noteAHSellActivity then app.noteAHSellActivity(2.5) end
 		local sl = orderFlow.stages.sell
 		if not sl then return false, "no_stage" end
 		local cur = sl.items[sl.activeIndex]
@@ -14804,6 +14806,7 @@ do
 		end
 
 		if ps.itemID and ps.itemID > 0 and (isCommodity or isBaseItemKey(ps.itemKey)) then
+			if app and app.noteAHSellActivity then app.noteAHSellActivity(2.5) end
 			if sellBuyoutMin and sellBuyoutMin > 0 and sellObservedQty > 0 then
 				MarketScan.RecordLiveItemPrice(ps.itemID, sellBuyoutMin, sellObservedQty, {
 					itemWide = (isCommodity == true and sellHasFull == true) or isBaseItemKey(ps.itemKey),
@@ -14912,6 +14915,7 @@ do
 
 	-- Synchronous hardware-click posting (Auctionator SaleItem.lua parity)
 	function OrderFlow.PostSellItem(index, opts)
+		if app and app.noteAHSellActivity then app.noteAHSellActivity(2.5) end
 		local sl = orderFlow.stages.sell
 		opts = type(opts) == "table" and opts or {}
 		local idx = index or sl.activeIndex

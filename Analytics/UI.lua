@@ -3721,17 +3721,23 @@ end
 
 function UI.ScheduleRefresh()
     local a = app()
+    if a and a._minimized and a.activeTab ~= "bags" then return end
     local p = a and a.panel
     local pVis = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
     if not (pVis and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_") then return end
     UI.refreshGeneration = (UI.refreshGeneration or 0) + 1
     local generation = UI.refreshGeneration
-    local cancelBusy = (a and a.isAuctionCancelBusy and a.isAuctionCancelBusy()) and true or false
-    local delay = cancelBusy and 1.5 or 0.5
+    local function isBusy(aRef)
+        return aRef and ((aRef.isBusyDeferringRefresh and aRef.isBusyDeferringRefresh())
+            or (aRef.isAuctionCancelBusy and aRef.isAuctionCancelBusy())) and true or false
+    end
+    local busyNow = isBusy(a)
+    local delay = busyNow and 1.5 or 0.5
     local function run(attempts)
         if generation ~= UI.refreshGeneration then return end
         local a2 = app()
-        if a2 and a2.isAuctionCancelBusy and a2.isAuctionCancelBusy() and (attempts or 0) < 10 then
+        if a2 and a2._minimized and a2.activeTab ~= "bags" then return end
+        if isBusy(a2) and (attempts or 0) < 20 then
             if C_Timer and C_Timer.After then
                 C_Timer.After(0.5, function() run((attempts or 0) + 1) end)
             end

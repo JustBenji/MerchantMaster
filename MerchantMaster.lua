@@ -5779,6 +5779,18 @@ do
 			marketState = (ns.MarketScan and ns.MarketScan.GetState and ns.MarketScan.GetState()) or {}
 		end
 		local refresh = winChrome and winChrome.ahRefresh
+		if app._minimized and app.activeTab ~= "bags" then
+			if refresh then refresh:Update(marketState.active == true, app.formatScanStatus(marketState)) end
+			if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+				app.ui.shopPanel.updateQuickRefreshButton()
+			end
+			if ns.MinimizedBar and ns.MinimizedBar.RefreshAHStatus then
+				ns.MinimizedBar.RefreshAHStatus()
+			elseif ns.MinimizedBar and ns.MinimizedBar.Refresh then
+				ns.MinimizedBar.Refresh()
+			end
+			return
+		end
 		if refresh then refresh:Update(marketState.active == true, app.formatScanStatus(marketState)) end
 		local econStr = ui._statusEconStr or ui.statusEconFs:GetText() or ""
 		local syncStr = ui._statusSyncStr or "AH Ready"
@@ -25781,6 +25793,10 @@ function app.setMinimized(minState, skipRefresh)
 		end
 		app._minimized = true
 		panel._mmHideCrest = true
+		app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
+		app._cancelRefreshSeq = (app._cancelRefreshSeq or 0) + 1
+		app._profRefreshSeq = (app._profRefreshSeq or 0) + 1
+		app._craftIdleRefreshSeq = (app._craftIdleRefreshSeq or 0) + 1
 		ns.Theme.CloseDropDown()
 		if ns.SuperList and ns.SuperList.CloseQuickLook then ns.SuperList.CloseQuickLook() end
 		app._closeSubViewModals()
@@ -25846,8 +25862,11 @@ function app.setMinimized(minState, skipRefresh)
 		if winChrome.resizeGrip then winChrome.resizeGrip:Hide() end
 		if winChrome.heightGrip then winChrome.heightGrip:Hide() end
 		applyPanelLayout()
+		if app.ensureSnapshotFreshnessWatcher then app.ensureSnapshotFreshnessWatcher() end
 	else
 		app._minimized = false
+		app._minimizedDirty = nil
+		app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
 		panel._mmMinimized = false
 		panel._mmHideCrest = false
 		if ns.MinimizedBar and ns.MinimizedBar.Hide then
@@ -27095,6 +27114,8 @@ function app.setTab(tab)
 		app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
 		app.scanPlayerCooldowns(true)
 	end
+	app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
+	app._craftIdleRefreshSeq = (app._craftIdleRefreshSeq or 0) + 1
 	if app.refresh then app.refresh() end
 	app._anSubTabSwitch = nil
 end
@@ -28943,14 +28964,24 @@ function app.layoutWindow(force)
 end
 
 function app.refresh()
-	if winChrome.ahRefresh then winChrome.ahRefresh:Update() end
-	if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
+	app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
 	local panelShown = panel:IsShown()
 	local shopShown = (app.ui.shopModal and app.ui.shopModal:IsShown()) and true or false
 	if not panelShown and not shopShown then
+		if winChrome.ahRefresh then winChrome.ahRefresh:Update() end
 		notifyRefreshListeners()
 		return
 	end
+	if app._minimized and app.activeTab ~= "bags" and not shopShown then
+		if app.refreshStatusAgeOnly then app.refreshStatusAgeOnly() end
+		if winChrome.ahRefresh then winChrome.ahRefresh:Update() end
+		if ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
+		app._minimizedDirty = nil
+		notifyRefreshListeners()
+		return
+	end
+	if winChrome.ahRefresh then winChrome.ahRefresh:Update() end
+	if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
 	ns.BeginEval(app.getUIPriceBank())
 	local savedTab = app.activeTab
 	local shopSource = LEGACY_TAB_ROUTES[app.activeShoppingSourceTab] or app.activeShoppingSourceTab
@@ -29899,8 +29930,49 @@ function app.isAuctionCancelBusy()
 	return false
 end
 
+function app.isCraftingBusy()
+	return isPlayerCasting() or isRecentlyCrafting()
+end
+
+function app.noteAHSellActivity(ttlSec)
+	local now = (type(GetTime) == "function") and GetTime() or nil
+	if type(now) == "number" and now > 0 then
+		app._lastAHSellActivityAt = now
+		app._ahSellBusyWindow = tonumber(ttlSec) or 2.5
+	end
+end
+
+function app.isAHSellBusy()
+	local sl = app.orderFlow and app.orderFlow.GetState and app.orderFlow.GetState()
+	sl = sl and sl.stages and sl.stages.sell or nil
+	if type(sl) == "table" and (sl.pendingSearch ~= nil or sl.pendingPost ~= nil or sl.postAllActive == true) then
+		return true
+	end
+	local last = app._lastAHSellActivityAt
+	if type(last) == "number" and last > 0 then
+		local now = (type(GetTime) == "function") and GetTime() or nil
+		local win = tonumber(app._ahSellBusyWindow) or 2.5
+		if type(now) == "number" and now > 0 and now >= last and (now - last) < win then
+			return true
+		end
+	end
+	return false
+end
+
+function app.isBusyDeferringRefresh()
+	return app.isCraftingBusy() or app.isAHSellBusy() or app.isAuctionCancelBusy()
+end
+
 function scheduleRefresh(reason)
 	if not panel:IsShown() then return end
+	if app._minimized and app.activeTab ~= "bags"
+		and not (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) then
+		app._minimizedDirty = true
+		if ns.MinimizedBar and ns.MinimizedBar.MarkDirty then
+			ns.MinimizedBar.MarkDirty()
+		end
+		return
+	end
 	if reason == "items" and (
 		not app.tabWants(app.activeTab, "needsItemInfoRefresh")
 		or (app.activeTab == "recipes" and app.superListProvider)
@@ -29956,20 +30028,37 @@ function scheduleRefresh(reason)
 		C_Timer.After(delay, function() runWhenIdle(0) end)
 		return
 	end
-	if (reason == "bags" or reason == "ownership" or reason == "provider_reconcile") and isPlayerCasting() then
-		app._craftIdleRefreshSeq = (app._craftIdleRefreshSeq or 0) + 1
-		local seq = app._craftIdleRefreshSeq
-		local function runAfterCast(attempts)
-			if app._craftIdleRefreshSeq ~= seq or not panel:IsShown() then return end
-			if isPlayerCasting() and (attempts or 0) < 15 then
-				C_Timer.After(0.50, function() runAfterCast((attempts or 0) + 1) end)
+	local busyDeferReasons = (reason == "bags" or reason == "ownership" or reason == "provider_reconcile"
+		or reason == "prices" or reason == "items" or reason == "ah_buy"
+		or reason == "skills" or reason == "professor" or reason == "cooldown"
+		or reason == "currency" or reason == "rep")
+	if busyDeferReasons and (app.isCraftingBusy() or app.isAHSellBusy())
+		and C_Timer and type(C_Timer.After) == "function" then
+		app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
+		local seq = app._busyDeferredSeq
+		local castingNow = isPlayerCasting()
+		local initialDelay = castingNow and 0.50 or (app.isAHSellBusy() and 2.00 or 1.50)
+		local function runAfterBusy(attempts)
+			if app._busyDeferredSeq ~= seq or not panel:IsShown() then return end
+			if app._minimized and app.activeTab ~= "bags"
+				and not (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) then
+				app._minimizedDirty = true
+				if ns.MinimizedBar and ns.MinimizedBar.MarkDirty then
+					ns.MinimizedBar.MarkDirty()
+				end
 				return
 			end
+			if (app.isCraftingBusy() or app.isAHSellBusy() or app.isAuctionCancelBusy()) and (attempts or 0) < 20 then
+				C_Timer.After(0.50, function() runAfterBusy((attempts or 0) + 1) end)
+				return
+			end
+			app.refreshScheduled = false
 			app._lastRefreshReason = app._pendingRefreshReason or reason
+			app._pendingRefreshReason = nil
 			app.refresh()
 			app._lastRefreshReason = nil
 		end
-		C_Timer.After(0.50, function() runAfterCast(0) end)
+		C_Timer.After(initialDelay, function() runAfterBusy(0) end)
 		return
 	end
 	if app.refreshScheduled then return end
@@ -29999,6 +30088,14 @@ if ns.RegisterPriceChangeListener then
 			end
 			if (app._inRefresh or 0) == 0 then
 				if panel and panel:IsShown() then
+					if app._minimized and app.activeTab ~= "bags"
+						and not (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) then
+						app._minimizedDirty = true
+						if ns.MinimizedBar and ns.MinimizedBar.MarkDirty then
+							ns.MinimizedBar.MarkDirty()
+						end
+						return
+					end
 					if app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs) then
 						scheduleRefresh("items")
 					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
@@ -30006,13 +30103,18 @@ if ns.RegisterPriceChangeListener then
 						local curID = app._deepAnalysisTarget and app._deepAnalysisTarget.itemID
 						if curID and type(itemIDs) == "table" and itemIDs[curID] then
 							if ns.DeepAnalysis.Invalidate then ns.DeepAnalysis.Invalidate() end
-							if ns.DeepAnalysis.Refresh then ns.DeepAnalysis.Refresh() end
+							if app.isBusyDeferringRefresh and app.isBusyDeferringRefresh() then
+								scheduleRefresh("prices")
+							elseif ns.DeepAnalysis.Refresh then
+								ns.DeepAnalysis.Refresh()
+							end
 						end
 					elseif app.activeTab == "goblin_finance" and app.ui and app.ui.goblinFinanceView then
 						scheduleRefresh("prices")
 					end
 				end
-				if app.refreshQuickLook then
+				if app.refreshQuickLook and not (app._minimized and app.activeTab ~= "bags")
+					and not (app.isBusyDeferringRefresh and app.isBusyDeferringRefresh()) then
 					app.refreshQuickLook()
 				end
 			end
@@ -30073,7 +30175,20 @@ if ns.RegisterPriceChangeListener then
 		end
 		if (app._inRefresh or 0) == 0 then
 			if panel and panel:IsShown() then
-				if app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
+				if app._minimized and app.activeTab ~= "bags"
+					and not (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) then
+					app._minimizedDirty = true
+					if ns.MinimizedBar and ns.MinimizedBar.MarkDirty then
+						ns.MinimizedBar.MarkDirty()
+					end
+					return
+				elseif app.isBusyDeferringRefresh and app.isBusyDeferringRefresh() then
+					if (app.activeTab ~= "armory" and app.tabAllowsRefresh(app.activeTab, reason or "prices"))
+						or (app.activeTab == "armory" and isArmoryInvalidationReason(reason, itemIDs)) then
+						scheduleRefresh(reason or "prices")
+					end
+					return
+				elseif app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
 					and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown()))
 					and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
 					ns.DeepAnalysis.Refresh()
@@ -30086,7 +30201,7 @@ if ns.RegisterPriceChangeListener then
 					scheduleRefresh("prices")
 				end
 			end
-			if app.refreshQuickLook then
+			if app.refreshQuickLook and not (app._minimized and app.activeTab ~= "bags") then
 				app.refreshQuickLook()
 			end
 		end
@@ -30116,9 +30231,22 @@ local function refreshStatusAgeOnly()
 	end
 end
 
+app.refreshStatusAgeOnly = refreshStatusAgeOnly
+
 local function tickSnapshotFreshnessWatcher()
 	if not (panel and panel.IsShown and panel:IsShown()) then return end
 	refreshStatusAgeOnly()
+	if app._minimized and app.activeTab ~= "bags" then
+		local refresh = (app.ui and app.ui.ahRefresh) or (winChrome and winChrome.ahRefresh)
+		if refresh and type(refresh.Update) == "function" then
+			refresh:Update()
+		end
+		if ns.MinimizedBar and type(ns.MinimizedBar.Refresh) == "function" then
+			ns.MinimizedBar.Refresh()
+		end
+		app._minimizedDirty = nil
+		return
+	end
 	if app.updateScanChrome then
 		app.updateScanChrome()
 	else

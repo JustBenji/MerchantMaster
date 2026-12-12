@@ -3675,10 +3675,14 @@ local wealthEvalBank,wealthEvalEpoch={},nil
 local lastWealthSnapAt
 function Capture.QueueWealthSnapshot(opts)
     opts=opts or {}; if not ready() or Store.IsDisabled("SNAPSHOT") then return end
-    if not opts.sync and not opts.force and ws3.isCancelBusy() then
+    local hCheck=H()
+    local busySnap=ws3.isCancelBusy()
+        or (hCheck and hCheck.app and ((hCheck.app.isCraftingBusy and hCheck.app.isCraftingBusy())
+            or (hCheck.app.isAHSellBusy and hCheck.app.isAHSellBusy())))
+    if not opts.sync and not opts.force and busySnap then
         if not Capture._snapshotQueued then
             Capture._snapshotQueued=true
-            after(1.5,function() Capture._snapshotQueued=nil; if ready() then safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end end)
+            after(2.0,function() Capture._snapshotQueued=nil; if ready() then safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end end)
         end
         return
     end

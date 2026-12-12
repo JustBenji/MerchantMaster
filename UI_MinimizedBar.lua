@@ -2378,6 +2378,10 @@ local function syncThemeAfterRefresh(d, pal, style)
 	end
 end
 
+function MinimizedBar.MarkDirty()
+	state.dirty = true
+end
+
 function MinimizedBar.RefreshAHStatus()
 	if not state.built then return end
 	if state.root and state.root.IsShown and not state.root:IsShown() then
