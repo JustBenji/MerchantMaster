@@ -2851,7 +2851,7 @@ end
 local function seedShoppingScene()
 	local db = _G.MerchantMasterDB
 	db.shoppingList = {}
-	db.writCraftQueue, db.spreadQueue, db.writTurnInQueue = {}, {}, {}
+	db.spreadQueue, db.writTurnInQueue = {}, {}
 	db.subCraftOverrides = {}
 	db.subCraftMode = "smart"
 	db.craftOrderDeductOwned = true
@@ -5976,7 +5976,6 @@ if not cartAhOnly then
 						it.liveTotal = liveUnit * (it.remaining or it.needed or 1)
 						it.priceDeltaPct = pct
 						it.priceDiffCopper = diff
-						it.priceDiffPct = pct
 						it.priceDiffTotalCopper = diff * (it.remaining or it.needed or 1)
 						it.priceAlert = pct >= 20 and "high" or (pct > 0 and "up" or "ok")
 						if it.maxBuyUnit and it.maxBuyUnit > 0 then

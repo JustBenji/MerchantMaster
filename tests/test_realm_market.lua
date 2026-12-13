@@ -1960,4 +1960,38 @@ do
 		"UI-083(1): Resetting Deck Q1 zoom resets Q2, Q3, and Q4")
 end
 
+-- 15. Phase 4 Cleanup: UI-092 (shared PlainMoodText, zero-reverse FormatInt, ApplyLatestCompatMood, dead export removal)
+do
+	check(Model.MAX_SLICE_POINTS == nil, "UI-092: unused M.MAX_SLICE_POINTS export removed")
+	check(type(Model.PlainMoodText) == "function", "UI-092: M.PlainMoodText exported")
+	check(Model.PlainMoodText(-0.2) == "Good to Buy"
+		and Model.PlainMoodText(0.2) == "Good to Sell"
+		and Model.PlainMoodText(0) == "Balanced"
+		and Model.PlainMoodText(nil, "Buyer's Market") == "Good to Buy"
+		and Model.PlainMoodText(nil, "Seller's Market") == "Good to Sell",
+		"UI-092: M.PlainMoodText matches numeric and label thresholds")
+	check(rmView._H.plainMoodText(-0.2) == "Good to Buy" and rmView._H.plainMoodText(0.25) == "Good to Sell",
+		"UI-092: UI H.plainMoodText delegates cleanly to M.PlainMoodText")
+
+	check(type(Model.FormatInt) == "function", "UI-092: M.FormatInt exported")
+	check(Model.FormatInt(0) == "0" and Model.FormatInt(-0.3) == "0"
+		and Model.FormatInt(999) == "999" and Model.FormatInt(1000) == "1,000"
+		and Model.FormatInt(123456) == "123,456" and Model.FormatInt(-1234567) == "-1,234,567"
+		and Model.FormatInt(0 / 0) == "0" and Model.FormatInt(-1 / 0) == "0",
+		"UI-092: M.FormatInt formats integers cleanly without reverse()")
+	check(rmView._H.formatInt(1234567) == "1,234,567",
+		"UI-092: UI H.formatInt delegates cleanly to M.FormatInt")
+
+	check(type(Model.ApplyLatestCompatMood) == "function", "UI-092: M.ApplyLatestCompatMood exported")
+
+	-- Direct empty-row builder in GetCompareRows when data has no ts
+	local origGetData = Model.GetData
+	Model.GetData = function() return nil, "Empty-Realm" end
+	local emptyRows = Model.GetCompareRows("7d", "Empty-Realm")
+	Model.GetData = origGetData
+	check(type(emptyRows) == "table" and #emptyRows == #Model.SEGMENTS
+		and emptyRows[1].hasData == false and #emptyRows[1].normPoints == 0,
+		"UI-092: GetCompareRows builds empty segment rows directly without redundant GetSlice calls")
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

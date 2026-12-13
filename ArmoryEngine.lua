@@ -1519,11 +1519,10 @@ local function parseItemStatsDirect(link, itemID, suffixID, overrideIlvl, allowT
 		if not id then
 			id = ArmoryEngine.ExtractItemIDFromLink(link)
 		end
-		if dataMod and type(dataMod.ResolveSuffixFromLink) == "function" and (sfx == nil or ilvl == nil) then
-			local okRes, resID, resIlvl, resSfx = pcall(dataMod.ResolveSuffixFromLink, link)
+		if dataMod and type(dataMod.ResolveSuffixFromLink) == "function" and sfx == nil then
+			local okRes, resID, _, resSfx = pcall(dataMod.ResolveSuffixFromLink, link)
 			if okRes then
 				if not id and finiteNumber(resID) then id = math_floor(resID) end
-				if (ilvl == nil or ilvl == 0) and finiteNumber(resIlvl) and resIlvl > 0 then ilvl = math_floor(resIlvl) end
 				if sfx == nil and finiteNumber(resSfx, true) then sfx = math_floor(resSfx) end
 			end
 		end
@@ -2119,10 +2118,9 @@ local function inspectSingleSlot(slotID, schoolKey, isCosmetic)
 	local resolvedIlvl = info.ilvl
 	local dataMod = ns.ArmoryData
 	if link and dataMod and type(dataMod.ResolveSuffixFromLink) == "function" then
-		local okRes, _, rIlvl, rSfx = pcall(dataMod.ResolveSuffixFromLink, link)
-		if okRes then
-			if finiteNumber(rIlvl) and rIlvl > 0 then resolvedIlvl = math_floor(rIlvl) end
-			if finiteNumber(rSfx, true) and rSfx ~= 0 then suffixID = math_floor(rSfx) end
+		local okRes, _, _, rSfx = pcall(dataMod.ResolveSuffixFromLink, link)
+		if okRes and finiteNumber(rSfx, true) and rSfx ~= 0 then
+			suffixID = math_floor(rSfx)
 		end
 	end
 
@@ -2934,13 +2932,6 @@ local function computeRecipeCraftCost(recipe, econKey, costCache)
 		local cost = math_floor((sum / numMade) + 0.5)
 		return (cost > 0) and cost or nil
 	end
-	local craftCostFn = ns.ComputeCraftCost
-	if type(craftCostFn) == "function" then
-		local cost = craftCostFn(reagents, recipe.numMade or 1, recipe.outputItemID, econKey)
-		if type(cost) == "number" and cost == cost and cost > 0 and cost ~= math_huge then
-			return math_floor(cost + 0.5)
-		end
-	end
 	return nil
 end
 
@@ -3398,24 +3389,6 @@ local function collapseOneRawAHEntry(idxState, vKey, raw, completeSeq)
 	sfx = (type(sfx) == "number" and sfx == sfx) and math_floor(sfx) or 0
 	local isLive = ((type(seenSeq) == "number" and seenSeq or 0) == (completeSeq or 0))
 	collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, isLive, rec)
-end
-
-local function collapseOneAHEntry(idxState, vKey, entry)
-	if not readable(entry) or type(entry) ~= "table" then
-		return
-	end
-	local iid = finiteNumber(entry.itemID) and math_floor(entry.itemID) or nil
-	local price = finiteNumber(entry.price)
-	if not iid or iid <= 0 or not price or price <= 0 then
-		return
-	end
-	local skip, rec = shouldSkipItemIDForBuild(idxState, iid)
-	if skip then
-		return
-	end
-	local rawIlvl = finiteNumber(entry.itemLevel) and math_floor(entry.itemLevel) or 0
-	local sfx = finiteNumber(entry.suffixID, true) and math_floor(entry.suffixID) or 0
-	collapseOneAHFields(idxState, vKey, iid, rawIlvl, sfx, price, entry.isLive == true, rec)
 end
 
 local function isWishedKey(wishlist, key, baseKey, suffixID)
@@ -4090,17 +4063,10 @@ local function createBuildState(ctx, skipCollapse)
 	local fnParseKey = (dbMod and type(dbMod.ParseKey) == "function") and dbMod.ParseKey or nil
 	local fnUnpackEntry = (dbMod and type(dbMod.UnpackEntry) == "function") and dbMod.UnpackEntry or nil
 	local rawCursor = nil
-	local allAH = nil
 	if dbMod and type(dbMod.GetRawPriceCursor) == "function" and fnParseKey and fnUnpackEntry then
 		local okC, cur = pcall(dbMod.GetRawPriceCursor, econKey)
 		if okC and readable(cur) and type(cur) == "table" then
 			rawCursor = cur
-		end
-	end
-	if not rawCursor and dbMod and type(dbMod.GetAllPrices) == "function" then
-		local okP, prices = pcall(dbMod.GetAllPrices, econKey)
-		if okP and readable(prices) and type(prices) == "table" then
-			allAH = prices
 		end
 	end
 
@@ -4144,7 +4110,6 @@ local function createBuildState(ctx, skipCollapse)
 		reagentCostCache = {},
 		rawCursor = rawCursor,
 		rawCursorRetries = 0,
-		allAH = allAH,
 		ahCollapsed = {},
 		ahCollapseKey = nil,
 		ahList = {},
@@ -4180,10 +4145,6 @@ local function createBuildState(ctx, skipCollapse)
 			end
 			rawCursor.index = totalKeys + 1
 			rawCursor.done = true
-		elseif allAH then
-			for vKey, entry in pairs(allAH) do
-				collapseOneAHEntry(st, vKey, entry)
-			end
 		end
 	end
 
@@ -4381,22 +4342,6 @@ function ArmoryEngine.BuildCatalogAsync(ctx, onDone, onProgress)
 					end
 				end
 				rawCursor.done = true
-			elseif st.allAH then
-				local allAH = st.allAH
-				while true do
-					local vKey, entry = next(allAH, st.ahCollapseKey)
-					if vKey == nil then
-						break
-					end
-					st.ahCollapseKey = vKey
-					collapseOneAHEntry(st, vKey, entry)
-					if budgetReached(1) then
-						if type(onProgress) == "function" then
-							pcall(onProgress, 0.25, "init")
-						end
-						return false, nil
-					end
-				end
 			end
 			phase = "ah"
 			if type(onProgress) == "function" then
@@ -6063,6 +6008,7 @@ do
 		SHAMAN  = { r = 0.00, g = 0.44, b = 0.87 },
 		PALADIN = { r = 0.96, g = 0.55, b = 0.73 },
 	}
+	ArmoryEngine.CLASS_COLORS = CLASS_COLORS
 	local DEFAULT_CLASS_COLOR = { r = 0.92, g = 0.86, b = 0.66 }
 
 	local CLASS_DISPLAY_NAMES = {

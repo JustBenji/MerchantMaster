@@ -329,10 +329,6 @@ local STATIC_TRAINER_SEED = {
 ["alchemy|Catseye Draught"] = {
 ["req"] = 200,
 },
-["poisons|Blind"] = {
-["rlv"] = 34,
-["req"] = 1,
-},
 ["poisons|Mind-numbing Poison II"] = {
 ["rlv"] = 38,
 ["req"] = 170,
@@ -387,8 +383,6 @@ local PROF_DEFAULTS = {
 	includeVendorSell = true,
 	useOwned = true,
 	subCraftMode = "smart",
-	minimap = { hide = true, minimapPos = 242 },
-	window = {},
 	profTargets = {},
 	profTargetsByChar = {},
 	lockedRoutesByChar = {},
@@ -417,11 +411,9 @@ function MP.GetDB()
 	local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
 	local ext = (type(_G.MerchantProfessorDB) == "table") and _G.MerchantProfessorDB or nil
 	if mmdb and type(mmdb.professor) == "table" and mmdb.professor._defaultsApplied
-		and (not ext or ext == mmdb.professor or mmdb.professor._migratedLegacyProfDB)
-		and (not STATIC_TRAINER_SEED or mmdb.professor._migratedStandaloneSeed) then
+		and (not ext or ext == mmdb.professor or mmdb.professor._migratedLegacyProfDB) then
 		return mmdb.professor
-	elseif not mmdb and ext and ext._defaultsApplied
-		and (not STATIC_TRAINER_SEED or ext._migratedStandaloneSeed) then
+	elseif not mmdb and ext and ext._defaultsApplied then
 		return ext
 	end
 	local db
@@ -440,15 +432,6 @@ function MP.GetDB()
 			_G.MerchantProfessorDB = ext
 		end
 		db = ext
-	end
-	if STATIC_TRAINER_SEED and not db._migratedStandaloneSeed then
-		db.trainerCosts = db.trainerCosts or {}
-		deepMergeMissing(db.trainerCosts, STATIC_TRAINER_SEED.trainerCosts)
-		db.trainerReqs = db.trainerReqs or {}
-		deepMergeMissing(db.trainerReqs, STATIC_TRAINER_SEED.trainerReqs)
-		db.trainerReqsByName = db.trainerReqsByName or {}
-		deepMergeMissing(db.trainerReqsByName, STATIC_TRAINER_SEED.trainerReqsByName)
-		db._migratedStandaloneSeed = true
 	end
 	deepMergeMissing(db, PROF_DEFAULTS)
 	if db.subCraftMode == "cheapest" then db.subCraftMode = "smart" end
@@ -470,22 +453,14 @@ ns.GetProfessorDB = MP.GetDB
 local math_min, math_max, math_floor, math_ceil = math.min, math.max, math.floor, math.ceil
 local liveThresholdsRev = 0
 local solveCacheRev = 0
-local ITEM_ID_BY_NAME = {}
-for id, info in pairs(MP.ITEM_INFO or {}) do
-	if info and info.name and info.name ~= "" and not ITEM_ID_BY_NAME[info.name] then
-		ITEM_ID_BY_NAME[info.name] = id
-	end
-end
 
 -- Build fast output-item -> recipes index per profession for same-profession sub-crafting
 MP.RECIPES_BY_OUTPUT = {}
-MP.PROF_BY_SPELL = {}
-MP.RECIPE_BY_SPELL = {}
+MP.RECIPE_BY_SPELL = MP.RECIPES_BY_SPELL or {}
 for pk, list in pairs(MP.RECIPES or {}) do
 	local byOut = {}
 	for _, r in ipairs(list) do
-		if r.s then
-			MP.PROF_BY_SPELL[r.s] = pk
+		if r.s and not MP.RECIPE_BY_SPELL[r.s] then
 			MP.RECIPE_BY_SPELL[r.s] = r
 		end
 		if (r.i or 0) > 0 and not r.ench then
@@ -522,7 +497,7 @@ local function resolveOwnedID(name)
 	if mns and mns.ITEM_IDS_BY_NAME and mns.ITEM_IDS_BY_NAME[name] then
 		return mns.ITEM_IDS_BY_NAME[name]
 	end
-	return ITEM_ID_BY_NAME[name]
+	return ns.ITEM_IDS_BY_NAME and ns.ITEM_IDS_BY_NAME[name] or nil
 end
 
 local function getOwnedQtyByID(itemID, ctx)
@@ -562,17 +537,18 @@ end
 function MP.InitPricingBridge()
 	local mns = resolveMns()
 	if not mns then return false end
+	if mns == ns and mns.ALL_CATALOG_IDS and mns.ITEM_IDS_BY_NAME then
+		return true
+	end
 
 	mns.ALL_CATALOG_IDS = mns.ALL_CATALOG_IDS or {}
 	mns.VENDOR_REAGENTS = mns.VENDOR_REAGENTS or {}
-	mns.ITEM_NAMES = mns.ITEM_NAMES or {}
 	mns.ITEM_NAMES_BY_ID = mns.ITEM_NAMES_BY_ID or {}
 	mns.ITEM_IDS_BY_NAME = mns.ITEM_IDS_BY_NAME or {}
 
 	for id, info in pairs(MP.ITEM_INFO or {}) do
 		mns.ALL_CATALOG_IDS[id] = true
 		if info.name and info.name ~= "" then
-			if not mns.ITEM_NAMES[id] then mns.ITEM_NAMES[id] = info.name end
 			if not mns.ITEM_NAMES_BY_ID[id] then mns.ITEM_NAMES_BY_ID[id] = info.name end
 			if not mns.ITEM_IDS_BY_NAME[info.name] then mns.ITEM_IDS_BY_NAME[info.name] = id end
 		end
@@ -874,18 +850,22 @@ function MP.GetEffectiveRecipeReqs(rec, db, profKey)
 	local effReq = rec.req or 1
 	local effRlv = rec.rlv or 1
 
-	-- MerchantProfessor live trainer scanner (highest authority: exact server values)
-	if type(db) == "table" then
-		local tSpell = db.trainerReqs and pk and db.trainerReqs[pk] and db.trainerReqs[pk][rec.s]
-		local tName = (not tSpell) and db.trainerReqsByName and pk and rec.n and db.trainerReqsByName[pk .. "|" .. rec.n] or nil
-		local tr = tSpell or tName
-		if type(tr) == "table" then
-			if tonumber(tr.req) and tonumber(tr.req) > 0 then
-				effReq = math_floor(tonumber(tr.req))
-			end
-			if tonumber(tr.rlv) and tonumber(tr.rlv) > 0 then
-				effRlv = math_max(effRlv, math_floor(tonumber(tr.rlv)))
-			end
+	-- MerchantProfessor live trainer scanner (highest authority: exact server values),
+	-- falling back to static trainer seed when DB has no live entry.
+	local tSpell = (type(db) == "table" and db.trainerReqs and pk and db.trainerReqs[pk] and db.trainerReqs[pk][rec.s])
+		or (STATIC_TRAINER_SEED.trainerReqs and pk and STATIC_TRAINER_SEED.trainerReqs[pk] and STATIC_TRAINER_SEED.trainerReqs[pk][rec.s])
+		or nil
+	local tName = (not tSpell) and pk and rec.n and (
+		(type(db) == "table" and db.trainerReqsByName and db.trainerReqsByName[pk .. "|" .. rec.n])
+		or (STATIC_TRAINER_SEED.trainerReqsByName and STATIC_TRAINER_SEED.trainerReqsByName[pk .. "|" .. rec.n])
+	) or nil
+	local tr = tSpell or tName
+	if type(tr) == "table" then
+		if tonumber(tr.req) and tonumber(tr.req) > 0 then
+			effReq = math_floor(tonumber(tr.req))
+		end
+		if tonumber(tr.rlv) and tonumber(tr.rlv) > 0 then
+			effRlv = math_max(effRlv, math_floor(tonumber(tr.rlv)))
 		end
 	end
 
@@ -949,7 +929,7 @@ function MP.IsRecipeKnownByPlayer(rec, ignoreCharLearned)
 	if ignoreCharLearned then return false end
 	local mns = resolveMns()
 	if mns and mns.IsRecipeKnown and rec.s then
-		local recProf = rec.prof or (MP.PROF_BY_SPELL and MP.PROF_BY_SPELL[rec.s]) or nil
+		local recProf = rec.prof or nil
 		local adapter = KNOWN_ADAPTER_BY_REC[rec]
 		if not adapter or adapter.spellID ~= rec.s or adapter.name ~= rec.n or adapter.prof ~= recProf or adapter.skill ~= rec.req then
 			adapter = { spellID = rec.s, name = rec.n, prof = recProf, skill = rec.req }
@@ -1135,7 +1115,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Recipe Economics: Reagent Cost, Same-Prof Sub-Crafting, One-Time Unlock & Market Hotness Resale
 
-local function getBestFavorUnitPrice(mns, _perfYieldMult)
+local function getBestFavorUnitPrice(mns)
 	if not (mns and type(mns.BuildCrateRows) == "function") then return 0 end
 	local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
 	local crateMode = (mmdb and mmdb.crateMode) or "cheapest"
@@ -1446,6 +1426,9 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 			unlockLabel = sourceDisplay
 		elseif rec.src == "trainer" then
 			local cachedTC = ctx.trainerCosts and (ctx.trainerCosts[rec.s] or ctx.trainerCosts[rec.n])
+			if cachedTC == nil and rec.n and STATIC_TRAINER_SEED.trainerCosts then
+				cachedTC = STATIC_TRAINER_SEED.trainerCosts[rec.n]
+			end
 			baseUnlockCost = tonumber(cachedTC) or tonumber(rec.tc) or 0
 			unlockLabel = "Trainer"
 		elseif rec.src == "vendor" then
@@ -1468,7 +1451,7 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 			baseUnlockCost = 0
 			local favorUnit = ctx.favorUnitPrice
 			if favorUnit == nil then
-				favorUnit = getBestFavorUnitPrice(mns, legacy and legacy.favorYieldMult)
+				favorUnit = getBestFavorUnitPrice(mns)
 				ctx.favorUnitPrice = favorUnit
 			end
 			favorUnlockCopper = (favorTokens and favorTokens > 0 and favorUnit > 0)
@@ -1632,7 +1615,7 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 	local spotAHGrossUnit = nil
 	local conservativeCapped, conservativeAnchorSrc = false, nil
 	local lastKnownAHUnit, lastKnownAHSource = nil, nil
-	local rawDailySold, realmDailySold, listed, saleRate = nil, nil, nil, nil
+	local rawDailySold, realmDailySold, listed = nil, nil, nil
 	local isUnlisted, isCustomPrice = false, false
 	if canAH and mns then
 		rawAHUnit, rawAHSource = mns.GetItemMarketPrice(outID)
@@ -1757,13 +1740,6 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 	end
 
 	local effSaleRate = defaultSaleRate
-	if saleRate and saleRate > 0 then
-		if demand.isHot and saleRate > defaultSaleRate then
-			effSaleRate = math_min(0.98, saleRate)
-		else
-			effSaleRate = math_max(0.08, math_min(0.95, (saleRate + defaultSaleRate) * 0.5))
-		end
-	end
 
 	local unitDeposit12h = (mns and mns.GetAHUnitDeposit and outID > 0)
 		and mns.GetAHUnitDeposit(outID, 1, rec.c or 1, ctx.econKey)
@@ -1839,7 +1815,6 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 		dailySold = (realmDailySold ~= nil) and realmDailySold or nil,
 		regionDailySold = (rawDailySold ~= nil) and rawDailySold or nil,
 		listed = listed,
-		saleRate = saleRate,
 		effSaleRate = effSaleRate,
 		demand = demand,
 		hotnessMult = hotnessMult,
@@ -5759,144 +5734,5 @@ function MP.SolveProfessionPathAsync(profKey, opts, onDone, onProgress)
 		return finalResult, true
 	end
 	return handle, false
-end
-
----------------------------------------------------------------------------------------------------
--- Working Overtime Lab: 0/5 (+0%) vs Active vs 5/5 (+20%) Across All 10 Craftable Professions
-
-local function computeLevelingSpend(res)
-	if not res then return 0 end
-	local spend = 0
-	for _, st in ipairs(res.steps or {}) do
-		if st.isMilestone then
-			spend = spend + (st.unlockCost or 0)
-		elseif not st.isPureInvestment then
-			local alloc = (st.allocatedNetCost ~= nil) and st.allocatedNetCost or (st.netCost or 0)
-			if alloc > 0 then
-				spend = spend + alloc
-			end
-		end
-	end
-	return spend
-end
-
-function MP.CompareOvertimeForProfession(profKey, opts)
-	opts = opts or {}
-	local mns = ns
-	local openedEval = false
-	if mns and mns.BeginEval and not mns._evalCache then
-		local bank = mns.app and mns.app.getUIPriceBank and mns.app.getUIPriceBank() or nil
-		mns.BeginEval(bank)
-		openedEval = true
-	end
-	local ok, cmp = pcall(function()
-		local sharedEval = {}
-		local baseOpts0 = {}
-		local baseOpts5 = {}
-		for k, v in pairs(opts) do baseOpts0[k] = v; baseOpts5[k] = v end
-		baseOpts0.overtimeRank = 0
-		baseOpts5.overtimeRank = 5
-		baseOpts0._sharedEval = sharedEval
-		baseOpts5._sharedEval = sharedEval
-
-		local r0 = MP.SolveProfessionPath(profKey, baseOpts0)
-		local r5 = MP.SolveProfessionPath(profKey, baseOpts5)
-		if not r0 or not r5 or r0.unreachable or r5.unreachable or r0.levelLocked or r5.levelLocked then
-			return { profKey = profKey, r0 = r0, r5 = r5 }
-		end
-
-		local spells5 = {}
-		for _, st in ipairs(r5.steps) do
-			if st.spellID then spells5[st.spellID] = true end
-		end
-		local skippedList = {}
-		local skippedSeen = {}
-		for _, st in ipairs(r0.steps) do
-			if st.spellID and not spells5[st.spellID] and not skippedSeen[st.spellID] then
-				skippedSeen[st.spellID] = true
-				skippedList[#skippedList + 1] = st.rawRecipeName or st.name
-			end
-		end
-
-		local lvl0 = computeLevelingSpend(r0)
-		local lvl5 = computeLevelingSpend(r5)
-		return {
-			profKey = profKey,
-			profName = MP.PROFESSIONS[profKey].name,
-			category = MP.PROFESSIONS[profKey].cat,
-			startSkill = r0.startSkill,
-			targetSkill = r0.targetSkill,
-			crafts0 = r0.totalCrafts,
-			crafts5 = r5.totalCrafts,
-			craftsSaved = r0.totalCrafts - r5.totalCrafts,
-			unlocks0 = r0.totalTrainUnlocks,
-			unlocks5 = r5.totalTrainUnlocks,
-			unlocksSaved = r0.totalTrainUnlocks - r5.totalTrainUnlocks,
-			net0 = r0.netCost,
-			net5 = r5.netCost,
-			goldSaved = r0.netCost - r5.netCost,
-			levelingCost0 = lvl0,
-			levelingCost5 = lvl5,
-			levelingSaved = lvl0 - lvl5,
-			skippedSummary = (#skippedList > 0) and ("Skips: " .. table.concat(skippedList, ", ")) or "Fewer yellow/green crafts",
-			r0 = r0,
-			r5 = r5,
-		}
-	end)
-	if openedEval then
-		if ok then
-			if mns.EndEval then mns.EndEval() end
-		else
-			if mns.ResetEval then mns.ResetEval() end
-		end
-	end
-	if not ok then error(cmp, 2) end
-	return cmp
-end
-
-function MP.BuildAllProfessionsOvertimeMatrix(opts)
-	opts = opts or {}
-	local mns = ns
-	local openedEval = false
-	if mns and mns.BeginEval and not mns._evalCache then
-		local bank = mns.app and mns.app.getUIPriceBank and mns.app.getUIPriceBank() or nil
-		mns.BeginEval(bank)
-		openedEval = true
-	end
-	local ok, rows = pcall(function()
-		local liveProfs = MP.ScanPlayerProfessions()
-		local out = {}
-		for _, pk in ipairs(MP.PROF_ORDER) do
-			local pInfo = MP.PROFESSIONS[pk]
-			local pOpts = {}
-			for k, v in pairs(opts) do pOpts[k] = v end
-			pOpts.liveProfs = liveProfs
-			if opts.useFullRange then
-				pOpts.startSkill = pInfo.defaultStart or 1
-				pOpts.targetSkill = 300
-				pOpts.ignoreCharLevel = true
-			else
-				pOpts.startSkill = (liveProfs[pk] and liveProfs[pk].rank) or pInfo.defaultStart or 1
-				pOpts.targetSkill = 300
-				if pOpts.startSkill >= 300 then
-					pOpts.startSkill = pInfo.defaultStart or 1
-				end
-			end
-			local cmp = MP.CompareOvertimeForProfession(pk, pOpts)
-			cmp.isLearned = (liveProfs[pk] and liveProfs[pk].learned) or false
-			cmp.liveRank = liveProfs[pk] and liveProfs[pk].rank or 0
-			out[#out + 1] = cmp
-		end
-		return out
-	end)
-	if openedEval then
-		if ok then
-			if mns.EndEval then mns.EndEval() end
-		else
-			if mns.ResetEval then mns.ResetEval() end
-		end
-	end
-	if not ok then error(rows, 2) end
-	return rows
 end
 end)() end

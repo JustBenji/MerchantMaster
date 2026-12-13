@@ -13,7 +13,7 @@ local tconcat, tsort = table.concat, table.sort
 local C = {
     AXIS_W = 70,
     RIGHT_CUSHION = 12,
-    X_TICK_INDICES = { 1, 9, 17, 25, 33, 41, 49, 57, 65 },
+    X_TICK_SLOTS = 9,
     TF_LIST = { "24H", "7D", "1M", "3M", "ALL" },
     TF_ALIAS = { ["1D"] = "24H", ["5D"] = "7D" },
     MOVER_TAB_WIDTHS = { 52, 46, 70 },
@@ -36,10 +36,10 @@ local C = {
         ["AH-VIX"]  = false,
     },
     IND_SPECS = {
-        { key = "sma20", label = "SMA(20)",  color = { 0.961, 0.620, 0.043, 1.00 }, valHex = "FDE68A", dashed = false },
-        { key = "ema50", label = "EMA(50)",  color = { 0.220, 0.741, 0.973, 1.00 }, valHex = "BAE6FD", dashed = false },
-        { key = "bb",    label = "BB(20,2)", color = { 0.506, 0.549, 0.973, 1.00 }, valHex = "C7D2FE", dashed = false },
-        { key = "vwap",  label = "AVWAP",    color = { 0.910, 0.475, 0.976, 1.00 }, valHex = "F5D0FE", dashed = false },
+        { key = "sma20", label = "SMA(20)",  color = { 0.961, 0.620, 0.043, 1.00 }, valHex = "FDE68A" },
+        { key = "ema50", label = "EMA(50)",  color = { 0.220, 0.741, 0.973, 1.00 }, valHex = "BAE6FD" },
+        { key = "bb",    label = "BB(20,2)", color = { 0.506, 0.549, 0.973, 1.00 }, valHex = "C7D2FE" },
+        { key = "vwap",  label = "AVWAP",    color = { 0.910, 0.475, 0.976, 1.00 }, valHex = "F5D0FE" },
     },
     STAT_LABELS_1 = { "24H Ago", "7D Market Avg", "Ask #1 / Listed", "Est. Daily Sold", "24H Est. Turnover" },
     STAT_LABELS_2 = { "30D Hist Avg", "AH Supply Value", "5% Flip Breakeven", "7D Daily Swing", "vs 7D Avg" },
@@ -139,7 +139,6 @@ local C = {
         accentBright  = { 0.486, 0.361, 1.000, 1.00 },
         accentSoft    = { 0.165, 0.137, 0.310, 1.00 },
         accentBorder  = { 0.486, 0.361, 1.000, 0.62 },
-        accentText    = { 0.867, 0.839, 0.996, 1.00 },
         accentLight   = { 0.769, 0.710, 0.992, 1.00 },
         accentMid     = { 0.655, 0.545, 0.980, 1.00 },
         up            = { 0.000, 0.753, 0.529, 1.00 },
@@ -155,8 +154,6 @@ local C = {
         warnBorder    = { 0.961, 0.620, 0.043, 0.48 },
         amber         = { 0.961, 0.620, 0.043, 1.00 },
         sky           = { 0.220, 0.741, 0.973, 1.00 },
-        indigo        = { 0.506, 0.549, 0.973, 1.00 },
-        magenta       = { 0.910, 0.475, 0.976, 1.00 },
         orange        = { 0.984, 0.573, 0.235, 1.00 },
         slateBar      = { 0.278, 0.333, 0.412, 1.00 },
         openTick      = { 0.796, 0.835, 0.882, 1.00 },
@@ -165,7 +162,6 @@ local C = {
         textPrimary   = { 0.945, 0.961, 0.976, 1.00 },
         textSecondary = { 0.580, 0.639, 0.722, 1.00 },
         textMuted     = { 0.451, 0.510, 0.600, 1.00 },
-        clear         = { 0.000, 0.000, 0.000, 0.00 },
     },
     HEX = {
         up        = "00C087",
@@ -177,8 +173,6 @@ local C = {
         primary   = "F1F5F9",
         secondary = "94A3B8",
         muted     = "738299",
-        openLbl   = "CBD5E1",
-        white     = "FFFFFF",
     },
 }
 
@@ -187,6 +181,8 @@ local H = {}
 ---------------------------------------------------------------------------------------------------
 -- 1. Pure-ASCII Formatting & Widget Helpers
 ---------------------------------------------------------------------------------------------------
+local CH = ns.GoblinFinanceCharts
+
 function H.Charts()
     return ns.GoblinFinanceCharts
 end
@@ -195,57 +191,20 @@ function H.Model()
     return ns.GoblinFinanceModel
 end
 
-function H.clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
-
-function H.setSolid(tex, col, alphaOverride)
-    if not tex or not col then return end
-    local r, g, b = col[1] or 1, col[2] or 1, col[3] or 1
-    local a = alphaOverride ~= nil and alphaOverride or (col[4] ~= nil and col[4] or 1)
-    if tex.SetColorTexture then
-        tex:SetColorTexture(r, g, b, a)
-    elseif tex.SetTexture then
-        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
-        if tex.SetVertexColor then tex:SetVertexColor(r, g, b, a) end
-    end
-end
-
-function H.setTextCol(fs, col, alphaOverride)
-    if not fs or not fs.SetTextColor or not col then return end
-    local a = alphaOverride ~= nil and alphaOverride or (col[4] ~= nil and col[4] or 1)
-    fs:SetTextColor(col[1] or 1, col[2] or 1, col[3] or 1, a)
-end
+H.clamp = CH.Clamp
+H.setSolid = CH.SetSolid
+H.setTextCol = CH.SetTextColor
+H.addCommas = CH.AddCommas
 
 function H.applyFont(fs, size, weight, justifyH)
-    local ch = H.Charts()
-    if ch and ch.ApplyFont then
-        ch.ApplyFont(fs, size or 10, weight or "regular")
-    elseif fs and fs.SetFont then
-        fs:SetFont(_G.STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF", size or 10, "")
-    end
+    CH.ApplyFont(fs, size or 10, weight or "regular")
     if fs and fs.SetJustifyH and justifyH then fs:SetJustifyH(justifyH) end
     if fs and fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
     if fs and fs.SetWordWrap then fs:SetWordWrap(false) end
 end
 
 function H.makeFS(parent, size, weight, col, justifyH, layer)
-    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
-    H.applyFont(fs, size, weight, justifyH)
-    if col then H.setTextCol(fs, col) end
-    return fs
-end
-
-function H.addCommas(intStr)
-    local out = intStr
-    local k
-    while true do
-        out, k = out:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
-        if k == 0 then break end
-    end
-    return out
+    return CH.MakeFS(parent, size, weight, justifyH, col, layer)
 end
 
 function H.fmtNum(val, decimals)
@@ -257,17 +216,13 @@ function H.fmtNum(val, decimals)
     local s = format("%." .. tostring(d) .. "f", n)
     local intPart, fracPart = s:match("^(-?%d+)(%.%d+)$")
     if intPart then
-        return H.addCommas(intPart) .. fracPart
+        return CH.AddCommas(intPart) .. fracPart
     end
-    return H.addCommas(s)
+    return CH.AddCommas(s)
 end
 
 function H.fmtInt(val)
-    local n = tonumber(val)
-    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local r = (n >= 0) and floor(n + 0.5) or -floor(-n + 0.5)
-    if r == 0 then return "0" end
-    return H.addCommas(format("%.0f", r))
+    return CH.FormatInt(val, "--", "--")
 end
 
 function H.fmtSigned(val, decimals, suffix)
@@ -411,7 +366,7 @@ end
 function H.fillXTickIndices(view, n, plotL, plotR)
     local out = view._xTickIndices
     if not out then out = {}; view._xTickIndices = out end
-    local maxSlots = #C.X_TICK_INDICES
+    local maxSlots = C.X_TICK_SLOTS
     local maxTicks = (plotR - plotL) < 620 and min(7, maxSlots) or maxSlots
     local tickCount = min(maxTicks, n)
     local cnt = 0
@@ -1350,9 +1305,6 @@ function H.buildHeroCard(view)
     card._metaFs = H.makeFS(card, 9, "regular", C.COL.textMuted, "LEFT")
 
     card._priceValFs = H.makeFS(card, 20, "semibold", C.COL.textWhite, "LEFT")
-    card._priceUnitFs = H.makeFS(card, 12, "semibold", C.COL.amber, "LEFT")
-    card._priceUnitFs:SetText("g")
-    card._priceUnitFs:Hide()
     card._deltaFs = H.makeFS(card, 11, "semibold", C.COL.up, "LEFT")
     card._pctPill = H.createPill(card, 9.5, "semibold", false, 4)
     local deltaHit = CreateFrame("Frame", nil, card)
@@ -1404,23 +1356,11 @@ function H.buildHeroCard(view)
         chip._txt:ClearAllPoints()
         chip._txt:SetPoint("LEFT", chip, "LEFT", 13, 0)
         chip._txt:SetJustifyH("LEFT")
-        if sp.dashed then
-            local d1 = chip:CreateTexture(nil, "OVERLAY", nil, 2)
-            d1:SetPoint("LEFT", chip, "LEFT", 4, 0)
-            d1:SetSize(3, 2)
-            H.setSolid(d1, sp.color)
-            local d2 = chip:CreateTexture(nil, "OVERLAY", nil, 2)
-            d2:SetPoint("LEFT", chip, "LEFT", 8, 0)
-            d2:SetSize(3, 2)
-            H.setSolid(d2, sp.color)
-            chip._swatches = { d1, d2 }
-        else
-            local sw = chip:CreateTexture(nil, "OVERLAY", nil, 2)
-            sw:SetPoint("LEFT", chip, "LEFT", 4, 0)
-            sw:SetSize(6, 2)
-            H.setSolid(sw, sp.color)
-            chip._swatches = { sw }
-        end
+        local sw = chip:CreateTexture(nil, "OVERLAY", nil, 2)
+        sw:SetPoint("LEFT", chip, "LEFT", 4, 0)
+        sw:SetSize(6, 2)
+        H.setSolid(sw, sp.color)
+        chip._swatches = { sw }
         chip:SetScript("OnClick", H.onIndChipClick)
         chip:SetScript("OnEnter", H.onIndChipEnter)
         chip:SetScript("OnLeave", H.onIndChipLeave)
@@ -1815,7 +1755,7 @@ function H.buildChartCard(view)
         card._paneBands[p] = band
 
         local vg = {}
-        for g = 1, #C.X_TICK_INDICES do
+        for g = 1, C.X_TICK_SLOTS do
             local tx = pn:CreateTexture(nil, "BACKGROUND", nil, 2)
             H.setSolid(tx, C.COL.gridV)
             tx:Hide()
@@ -1844,8 +1784,8 @@ function H.buildChartCard(view)
     H.setSolid(xAxisSep, C.COL.borderStrong)
     xStrip._axisSep = xAxisSep
     xStrip._labels = {}
-    for i = 1, #C.X_TICK_INDICES do
-        local just = (i == 1) and "LEFT" or ((i == #C.X_TICK_INDICES) and "RIGHT" or "CENTER")
+    for i = 1, C.X_TICK_SLOTS do
+        local just = (i == 1) and "LEFT" or ((i == C.X_TICK_SLOTS) and "RIGHT" or "CENTER")
         local fs = H.makeFS(xStrip, 9, "regular", C.COL.textMuted, just)
         xStrip._labels[i] = fs
     end
@@ -2212,7 +2152,6 @@ function H.buildSummaryCard(view)
                 sep:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", 0, 0)
                 sep:SetHeight(1)
                 H.setSolid(sep, C.COL.borderRow)
-                r._sep = sep
             end
             rows[i] = r
         end
@@ -2243,7 +2182,6 @@ function H.buildSummaryCard(view)
         sep:SetPoint("BOTTOMRIGHT", blk, "BOTTOMRIGHT", 0, 0)
         sep:SetHeight(1)
         H.setSolid(sep, C.COL.borderRow)
-        blk._sep = sep
         return blk
     end
 
@@ -2429,7 +2367,6 @@ function H.buildMoversCard(view)
             sep:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -1, 0)
             sep:SetHeight(1)
             H.setSolid(sep, C.COL.borderSubtle, 0.72)
-            r._sep = sep
         end
 
         r._symFs = H.makeFS(r, 10, "semibold", C.COL.textPrimary, "LEFT")
@@ -2737,7 +2674,6 @@ function H.buildBreadthCard(view)
     hdrHit._view = view
     hdrHit:SetScript("OnEnter", H.onBreadthHeaderEnter)
     hdrHit:SetScript("OnLeave", H.hideTooltip)
-    card._hdrHit = hdrHit
 
     local body = CreateFrame("Frame", nil, card)
     card._body = body
@@ -2769,7 +2705,7 @@ function H.buildBreadthCard(view)
         local mBg = m:CreateTexture(nil, "BACKGROUND", nil, 1)
         mBg:SetAllPoints(m)
         H.setSolid(mBg, C.COL.bgMiniBox)
-        m._borders = H.createBoxBorders(m, C.COL.borderMini, "BORDER")
+        H.createBoxBorders(m, C.COL.borderMini, "BORDER")
         m._k = H.makeFS(m, 7.5, "semibold", C.COL.textMuted, "LEFT")
         m._k:SetPoint("TOPLEFT", m, "TOPLEFT", 6, -4)
         m._k:SetText(miniKeys[i])
@@ -2959,7 +2895,6 @@ function H.buildCalendarCard(view)
             sep:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -1, 0)
             sep:SetHeight(1)
             H.setSolid(sep, C.COL.borderSubtle, 0.72)
-            r._sep = sep
         end
 
         r._dayFs = H.makeFS(r, 9.5, "semibold", C.COL.textPrimary, "LEFT")
@@ -3085,8 +3020,6 @@ function H.layoutHero(view, x, yTop, w, h)
 
     card._priceValFs:ClearAllPoints()
     card._priceValFs:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 12, 9)
-    card._priceUnitFs:ClearAllPoints()
-    card._priceUnitFs:Hide()
     card._deltaFs:ClearAllPoints()
     card._deltaFs:SetPoint("BOTTOMLEFT", card._priceValFs, "BOTTOMRIGHT", 8, 2)
     card._pctPill:ClearAllPoints()
@@ -3117,7 +3050,6 @@ function H.layoutHeroIndChips(view)
         chip:SetSize(cw, 19)
         rightX = rightX + cw + 3
     end
-    card._indTotalW = rightX
     local pxW = H.measureTextWidth(card._priceValFs, 56)
     local dlW = H.measureTextWidth(card._deltaFs, 32)
     local pctW = card._pctPill:GetWidth()
@@ -4040,7 +3972,6 @@ function H.renderHero(view)
 
     local pDec = H.priceDecimals(sec.lastPrice, sec.dayChg)
     card._priceValFs:SetText(format("%s|cff%sg|r", H.fmtNum(sec.lastPrice, pDec), C.HEX.amber))
-    if card._priceUnitFs then card._priceUnitFs:Hide() end
     card._deltaFs:SetText(H.fmtSigned(sec.dayChg, pDec, "g"))
     H.setTextCol(card._deltaFs, dirCol)
 
@@ -4354,7 +4285,7 @@ function H.renderChart(view)
     local startX, stepX = H.Charts().ComputeBarGeometry(plotL, plotR, C.RIGHT_CUSHION, n)
     local xs = cc._xAxisStrip
 
-    local maxSlots = #C.X_TICK_INDICES
+    local maxSlots = C.X_TICK_SLOTS
     local ticks, tickCount = H.fillXTickIndices(view, n, plotL, plotR)
 
     for i = 1, maxSlots do

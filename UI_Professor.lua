@@ -76,26 +76,8 @@ do local _ = (function()
 		if not fs or not fs.SetFont then return end
 		if Theme and Theme.ApplyFont then
 			Theme.ApplyFont(fs, size, weight, flags)
-			if fs.SetShadowOffset then fs:SetShadowOffset(0, 0) end
-			if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 0) end
-			return
-		end
-		local wantBold = (weight == "semibold" or weight == "bold" or weight == "heavy")
-		local primaryPath = (Theme and Theme.ResolveFontPath and Theme.ResolveFontPath(weight))
-			or (Theme and Theme.FONTS and (wantBold and Theme.FONTS.semibold or Theme.FONTS.regular))
-			or STANDARD_TEXT_FONT
-			or "Fonts\\ARIALN.TTF"
-		local sz = size or 12
-		local fl = flags or ""
-		local ok = fs:SetFont(primaryPath, sz, fl)
-		if ok == false or (ok == nil and fs.GetFont and select(1, fs:GetFont()) ~= primaryPath) then
-			ok = fs:SetFont(STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF", sz, fl)
-			if ok == false then
-				ok = fs:SetFont("Fonts\\ARIALN.TTF", sz, fl)
-				if ok == false then
-					fs:SetFont("Fonts\\FRIZQT__.TTF", sz, fl)
-				end
-			end
+		else
+			fs:SetFont(STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF", size or 12, flags or "")
 		end
 		if fs.SetShadowOffset then fs:SetShadowOffset(0, 0) end
 		if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 0) end
@@ -111,12 +93,7 @@ do local _ = (function()
 	end
 
 	local function getProfPalette()
-		local active = Theme and Theme.GetActivePalette and Theme.GetActivePalette()
-		if active then return active end
-		if Theme and Theme.PALETTES and Theme.GetMode then
-			return Theme.PALETTES[Theme.GetMode()] or Theme.PALETTES.dark
-		end
-		return nil
+		return Theme and Theme.GetActivePalette and Theme.GetActivePalette() or nil
 	end
 
 	-- Zero amount with the themed copper "c" unit (ink defaults to muted)
@@ -4361,7 +4338,6 @@ do local _ = (function()
 				tostring(legacy.bartering),
 				tostring(legacy.masterChef),
 				tostring(legacy.vendorMult),
-				tostring(legacy.favorYieldMult),
 				brTextHex, brSecHex, brMutedHex, brGreenHex, brBlueHex, brOrangeHex, brRedHex,
 			}, "|")
 
@@ -4373,7 +4349,7 @@ do local _ = (function()
 				and bc.fnCrates == ns.BuildCrateRows then
 				allRows = bc.rows
 			else
-				local liveFavorUnit = (MP.GetBestFavorUnitPrice and MP.GetBestFavorUnitPrice(ns, legacy.favorYieldMult)) or 0
+				local liveFavorUnit = (MP.GetBestFavorUnitPrice and MP.GetBestFavorUnitPrice(ns)) or 0
 				local dummyCtx = {
 					db = db,
 					profKey = profKey,
@@ -4584,14 +4560,10 @@ do local _ = (function()
 		local tab = mmApp.activeTab
 		if mmApp.resetSubCraftMode then mmApp.resetSubCraftMode() end
 		if tab == "prof_browse" then
-			db.browseTier, db.browseProf, db.browseOwnedOnly, db.browseSearch = "all", "all", false, ""
-			papp.browseTier, papp.browseProf, papp.browseOwnedOnly, papp.browseSearch = "all", "all", false, ""
 			mmApp.resetSearchBox(mmApp.ui.searchBox)
 			return mmApp.refresh()
 		end
 		if tab == "prof_shop" then
-			db.shopSearch = ""
-			papp.shopSearch = ""
 			mmApp.resetSearchBox(mmApp.ui.searchBox)
 			setShoppingGroupMode("consolidated")
 			return
@@ -4634,10 +4606,7 @@ do local _ = (function()
 		end
 		mmApp.refresh()
 	end
-	local profResetFiltersBtn = mmApp.ui.makeSidebarBtn("Reset Filters", false, papp.resetFilters)
-	papp.ui.profResetFiltersBtn = profResetFiltersBtn
 	local profControls = {
-		profResetFiltersBtn,
 		scanRow,
 		boundsRow,
 		charLvBtn,
@@ -5187,7 +5156,5 @@ do local _ = (function()
 			end
 		end,
 		SolveProfessionPath = MP.SolveProfessionPath,
-		CompareOvertimeForProfession = MP.CompareOvertimeForProfession,
-		BuildAllProfessionsOvertimeMatrix = MP.BuildAllProfessionsOvertimeMatrix,
 	}
 end)() end

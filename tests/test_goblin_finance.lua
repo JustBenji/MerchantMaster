@@ -1425,8 +1425,8 @@ do
     local cleanPxTxt = stripWoWColors(rawPxTxt)
     check(rawPxTxt:find("12.51", 1, true) ~= nil and rawPxTxt:find("g|r", 1, true) ~= nil and cleanPxTxt == "12.51g",
         "View 1 Black Lotus _priceValFs renders '12.51' + amber 'g' inline")
-    check(hero._priceUnitFs ~= nil and not hero._priceUnitFs:IsShown(),
-        "View 1 _priceUnitFs is hidden (no separate colliding unit FontString)")
+    check(hero._priceUnitFs == nil,
+        "View 1 _priceUnitFs removed (no separate colliding unit FontString)")
     local dPt, dRel, dRelPt, dOffX = hero._deltaFs:GetPoint(1)
     check(dPt == "BOTTOMLEFT" and dRel == hero._priceValFs and dRelPt == "BOTTOMRIGHT" and dOffX > 0,
         "View 1 _deltaFs anchors cleanly to _priceValFs with positive offset (zero -5 overlap)")

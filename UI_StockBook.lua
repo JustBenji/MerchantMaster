@@ -6,17 +6,16 @@
 -- Pure ASCII, Lua 5.1 safe (locals <= 150, upvalues <= 40), zero OnUpdate,
 -- zero runtime frame/region allocations on Refresh/Layout/Sort/Hover, WCAG >= 3.0:1 across all skins.
 
-local addonName, ns = ...
+local _, ns = ...
 ns = ns or {}
 
 local SB = ns.StockBookUI or {}
 ns.StockBookUI = SB
-SB._instances = setmetatable({}, { __mode = "k" })
 
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
 local lower, find = string.lower, string.find
-local pcall, ipairs, pairs, tsort = pcall, ipairs, pairs, table.sort
+local pcall, pairs, tsort = pcall, pairs, table.sort
 
 local C = {
     CONTROL_H = 68,
@@ -1002,7 +1001,7 @@ function H.getQueuedQty(view, row)
         end
         return 0
     end
-    return floor(H.safeNum(row.queuedQty or row.queuedCrafts, 0) or 0)
+    return floor(H.safeNum(row.queuedQty, 0) or 0)
 end
 
 function H.effectiveStatusKey(view, row)
@@ -1053,11 +1052,11 @@ function H.formatQueueFeedback(res, fallbackName)
         end
         return "Restock queue updated.", "ok", true
     end
-    local qCount = floor(H.safeNum(res.queued or res.queuedCount or res.added or 0, 0) or 0)
-    local qUnits = floor(H.safeNum(res.totalUnits or res.queuedUnits or 0, 0) or 0)
-    local skipLoss = floor(H.safeNum(res.skippedLoss or res.lossSkipped or 0, 0) or 0)
-    local skipGap = floor(H.safeNum(res.skippedGap or res.skippedBelowMin or res.lowGapSkipped or 0, 0) or 0)
-    local skipNoPrice = floor(H.safeNum(res.skippedNoPrice or res.noPriceSkipped or 0, 0) or 0)
+    local qCount = floor(H.safeNum(res.queued or res.added or 0, 0) or 0)
+    local qUnits = floor(H.safeNum(res.totalUnits or 0, 0) or 0)
+    local skipLoss = floor(H.safeNum(res.skippedLoss or 0, 0) or 0)
+    local skipGap = floor(H.safeNum(res.skippedGap or 0, 0) or 0)
+    local skipNoPrice = floor(H.safeNum(res.skippedNoPrice or 0, 0) or 0)
     local skipCD = floor(H.safeNum(res.skippedCooldown or 0, 0) or 0)
 
     local msg
@@ -1544,10 +1543,10 @@ function H.showStockTooltip(owner, r)
     local total = floor(H.safeNum(r.totalStock, onAH + inStorage) or 0)
     local target = floor(H.safeNum(r.targetQty, 0) or 0)
     local bd = type(r.breakdown) == "table" and r.breakdown or nil
-    local readyBags = floor(H.safeNum(r.readyBags or (bd and (bd.readyBags or max(0, (bd.bags or 0) - (bd.boundBags or 0)))), 0) or 0)
-    local readyBank = floor(H.safeNum(r.readyBank or (bd and (bd.readyBank or max(0, (bd.bank or 0) - (bd.boundBank or 0)))), 0) or 0)
-    local mail = floor(H.safeNum(r.mailQty or r.mail or (bd and bd.mail), 0) or 0)
-    local inTransit = floor(H.safeNum(r.inTransitQty or r.inTransit or (bd and bd.inTransit), 0) or 0)
+    local readyBags = floor(H.safeNum(r.readyBags or (bd and bd.readyBags), 0) or 0)
+    local readyBank = floor(H.safeNum(r.readyBank or (bd and bd.readyBank), 0) or 0)
+    local mail = floor(H.safeNum(r.mailQty or (bd and bd.mail), 0) or 0)
+    local inTransit = floor(H.safeNum(r.inTransitQty or (bd and bd.inTransit), 0) or 0)
     local ahSoldPending = floor(H.safeNum(r.ahSoldPending or (bd and bd.ahSoldPending), 0) or 0)
     local guildQty = floor(H.safeNum(r.guildQty or (bd and bd.guild), 0) or 0)
     local bound = floor(H.safeNum((r.boundBags or 0) + (r.boundBank or 0), 0) or 0)
@@ -1608,10 +1607,10 @@ function H.showSuggestedTooltip(owner, r, settings)
     local yld = max(1, floor(H.safeNum(r.recipeYield, 1) or 1))
     local sold7 = floor(H.safeNum(r.ahSoldLast7, 0) or 0)
     local prev7 = floor(H.safeNum(r.ahSoldPrev7, 0) or 0)
-    local sold30 = floor(H.safeNum(r.ahSold30d or r.ahSold, 0) or 0)
-    local exp30 = floor(H.safeNum(r.expired30d or r.expired, 0) or 0)
+    local sold30 = floor(H.safeNum(r.ahSold30d, 0) or 0)
+    local exp30 = floor(H.safeNum(r.expired30d, 0) or 0)
     local st = H.safeNum(r.recentSellThrough, nil)
-    local realmDaily = H.safeNum(r.realmDailySold or r.estDailySold, nil)
+    local realmDaily = H.safeNum(r.realmDailySold, nil)
 
     gt:AddLine(format("Suggested Target: %d units (Upkeep window: %dh)", sug, hours), 0.98, 0.90, 0.56)
     if sugMake > 0 then
@@ -1751,13 +1750,13 @@ function H.showRecipeTooltip(owner, r)
     local gt = H.beginTooltip(owner, "ANCHOR_RIGHT", H.safeNum(r.itemID, nil), tostring(r.name or "Recipe"))
     if not gt then return end
     local yld = max(1, floor(H.safeNum(r.recipeYield, 1) or 1))
-    local knownFlag = (r.isKnown ~= nil) and r.isKnown or (r.known ~= false)
+    local knownFlag = (r.isKnown ~= false)
     local knownStr = knownFlag and "Known" or "Unlearned"
     gt:AddLine(format("Profession: %s  |  Yield: %dx  |  %s", r.profLabel or H.profShort(r.prof), yld, knownStr), 0.88, 0.92, 0.98)
     if r.onCooldown == true then
         local rem = (type(r.cdRemainingLabel) == "string" and r.cdRemainingLabel ~= "") and (" (" .. r.cdRemainingLabel .. " remaining)") or ""
         gt:AddLine("On cooldown" .. rem .. ": paused until ready.", 1.00, 0.76, 0.36)
-    elseif r.isLongCD or (H.safeNum(r.cdSeconds or r.cd, 0) or 0) >= 82800 then
+    elseif r.isLongCD then
         local lbl = (type(r.cdWindowLabel) == "string" and r.cdWindowLabel ~= "" and lower(r.cdWindowLabel) ~= "cd") and (" (" .. r.cdWindowLabel .. ")") or ""
         gt:AddLine("Cooldown recipe" .. lbl .. ": capped at 1 craft per queue sync.", 1.00, 0.80, 0.42)
     end
@@ -2716,7 +2715,7 @@ function B.tableCard(view)
             profMap = view._ctx and view._ctx.profMap or nil,
         })
         SB.Refresh(view._ctx)
-        local nAdded = type(added) == "table" and #added or (floor(H.safeNum(added, 0) or 0))
+        local nAdded = floor(H.safeNum(added, 0) or 0)
         if nAdded > 0 then
             H.setFeedback(view, format("Seeded %d profitable craftable %s.", nAdded, nAdded == 1 and "recipe" or "recipes"), "ok", false)
         else
@@ -2971,8 +2970,8 @@ function B.addModal(view)
             if not cand then return end
             local gt = H.beginTooltip(self, "ANCHOR_RIGHT", H.safeNum(cand.itemID, nil), tostring(cand.name or "Recipe"))
             if not gt then return end
-            local yld = max(1, floor(H.safeNum(cand.recipeYield or cand.numMade, 1) or 1))
-            local isKnown = (cand.isKnown ~= nil) and cand.isKnown or (cand.known == true)
+            local yld = max(1, floor(H.safeNum(cand.recipeYield, 1) or 1))
+            local isKnown = (cand.isKnown == true)
             gt:AddLine(format("Profession: %s  |  Yield: %dx  |  %s", cand.profLabel or H.profShort(cand.prof), yld, isKnown and "Known" or "Unlearned"), 0.88, 0.92, 0.98)
             if cand.profitPerUnitG ~= nil then
                 gt:AddLine("Est. Net Profit / Unit: " .. H.fmtGoldDetail(cand.profitPerUnitG, true),
@@ -3091,7 +3090,7 @@ function R.paintControlBar(view)
     if cc.skipLossBtn.SetActive then cc.skipLossBtn:SetActive(skipLoss) end
 
     local restockN = floor(H.safeNum(sum.restockCount, 0) or 0)
-    local totalUnits = floor(H.safeNum(sum.restockUnits or sum.totalToMake, 0) or 0)
+    local totalUnits = floor(H.safeNum(sum.restockUnits, 0) or 0)
     local totalItems = floor(H.safeNum(sum.totalItems, snap and snap.rows and #snap.rows or 0) or 0)
     local totalOnAH = floor(H.safeNum(sum.totalOnAH, 0) or 0)
     local totalInStorage = floor(H.safeNum(sum.totalInStorage, 0) or 0)
@@ -3099,7 +3098,7 @@ function R.paintControlBar(view)
     local belowMinN = floor(H.safeNum(sum.belowMinCount, 0) or 0)
     local noPriceN = floor(H.safeNum(sum.noPriceCount, 0) or 0)
     local hasSug = floor(H.safeNum(sum.hasSuggestions, 0) or 0)
-    local estProfitG = H.cleanZero(sum.estProfitG or sum.estRestockProfitG, 0.00005)
+    local estProfitG = H.cleanZero(sum.estProfitG, 0.00005)
 
     local unqueuedRestockN = 0
     local rows = (snap and snap.rows) or C.EMPTY_TBL
@@ -3232,12 +3231,12 @@ function R.paintSingleRow(view, row, r, dataIdx, pal)
     local yld = max(1, floor(H.safeNum(r.recipeYield, 1) or 1))
     local sub = r.profLabel or H.profShort(r.prof)
     if yld > 1 then sub = sub .. format("  |  x%d yield", yld) end
-    local isKnown = (r.isKnown ~= nil) and r.isKnown or (r.known ~= false)
+    local isKnown = (r.isKnown ~= false)
     if not isKnown then sub = sub .. "  |  Unlearned" end
     if r.onCooldown == true then
         local rem = (type(r.cdRemainingLabel) == "string" and r.cdRemainingLabel ~= "") and (" (" .. r.cdRemainingLabel .. ")") or ""
         sub = sub .. "  |  On CD" .. rem
-    elseif r.isLongCD or (H.safeNum(r.cdSeconds or r.cd, 0) or 0) >= 82800 then
+    elseif r.isLongCD then
         local cdLbl = (type(r.cdWindowLabel) == "string" and r.cdWindowLabel ~= "") and r.cdWindowLabel or nil
         if cdLbl then
             if find(lower(cdLbl), "cd", 1, true) then
@@ -3495,13 +3494,13 @@ function R.paintPickerRowsOnly(view)
             r.nameFs:SetText(tostring(cand.name or ("Item #" .. tostring(cand.itemID or 0))))
             H.setTextColor(r.nameFs, H.qualityRGB(cand.quality, pal))
 
-            local yld = max(1, floor(H.safeNum(cand.recipeYield or cand.numMade, 1) or 1))
+            local yld = max(1, floor(H.safeNum(cand.recipeYield, 1) or 1))
             local meta = cand.profLabel or H.profShort(cand.prof)
             if yld > 1 then meta = meta .. format("  |  x%d yield", yld) end
             r.metaFs:SetText(meta)
             H.setTextColor(r.metaFs, pal.textMuted)
 
-            local isKnown = (cand.isKnown ~= nil) and cand.isKnown or (cand.known == true)
+            local isKnown = (cand.isKnown == true)
             if isKnown then
                 r.knownFs:SetText("Known")
                 H.setTextColor(r.knownFs, pal.accentGreen)
@@ -3762,7 +3761,6 @@ function SB.Create(parent, ctx)
     end
 
     SB._view = view
-    SB._instances[view] = true
 
     local initW = (parent and parent.GetWidth and H.safeNum(parent:GetWidth(), 0)) or 0
     local initH = (parent and parent.GetHeight and H.safeNum(parent:GetHeight(), 0)) or 0

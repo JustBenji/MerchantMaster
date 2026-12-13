@@ -66,11 +66,11 @@ local C = {
     TIER1_LAUNCH_UTC = 1796857200, -- 2026-12-09 23:00:00 UTC (Dec 10 00:00 CET)
     DMF_FIRST_MON_DAY = { [1] = 9, [2] = 8, [3] = 7, [4] = 6, [5] = 5, [6] = 4, [7] = 10 },
     REGION_CFG = {
-        EU = { utcOffset = 3600,   dstOffset = 7200,   resetUtcWday = 4, resetUtcHr = 4,  resetUtcMn = 0, resetWday = 4, resetHr = 5, resetMn = 0, resetDay = "WED 05:00", primeWday = 4, primeDay = "WED 19:30" },
-        US = { utcOffset = -28800, dstOffset = -25200, resetUtcWday = 3, resetUtcHr = 15, resetUtcMn = 0, resetWday = 3, resetHr = 7, resetMn = 0, resetDay = "TUE 07:00", primeWday = 3, primeDay = "TUE 19:30" },
-        KR = { utcOffset = 32400,  dstOffset = 32400,  resetUtcWday = 4, resetUtcHr = 23, resetUtcMn = 0, resetWday = 5, resetHr = 8, resetMn = 0, resetDay = "THU 08:00", primeWday = 5, primeDay = "THU 19:30" },
-        TW = { utcOffset = 28800,  dstOffset = 28800,  resetUtcWday = 4, resetUtcHr = 23, resetUtcMn = 0, resetWday = 5, resetHr = 7, resetMn = 0, resetDay = "THU 07:00", primeWday = 5, primeDay = "THU 19:30" },
-        CN = { utcOffset = 28800,  dstOffset = 28800,  resetUtcWday = 4, resetUtcHr = 23, resetUtcMn = 0, resetWday = 5, resetHr = 7, resetMn = 0, resetDay = "THU 07:00", primeWday = 5, primeDay = "THU 19:30" },
+        EU = { utcOffset = 3600,   dstOffset = 7200,   resetUtcWday = 4, resetUtcHr = 4,  resetUtcMn = 0, primeWday = 4 },
+        US = { utcOffset = -28800, dstOffset = -25200, resetUtcWday = 3, resetUtcHr = 15, resetUtcMn = 0, primeWday = 3 },
+        KR = { utcOffset = 32400,  dstOffset = 32400,  resetUtcWday = 4, resetUtcHr = 23, resetUtcMn = 0, primeWday = 5 },
+        TW = { utcOffset = 28800,  dstOffset = 28800,  resetUtcWday = 4, resetUtcHr = 23, resetUtcMn = 0, primeWday = 5 },
+        CN = { utcOffset = 28800,  dstOffset = 28800,  resetUtcWday = 4, resetUtcHr = 23, resetUtcMn = 0, primeWday = 5 },
     },
     CORR_TICKERS = { "TITAN", "LOTUS", "ARCN", "HIDE", "PARM", "MOON", "GEE", "EWAT" },
     CORR_CLUSTER_SPLITS = { 2, 4, 6, 7 },
@@ -84,40 +84,40 @@ local C = {
         {
             sym = "LOTUS", itemID = 13468, name = "Black Lotus", sector = "Herbs",
             exchange = "AZX | Herbalism Reagent", craftLabel = "Flask Craft ROI",
-            targetLast = 28.50, baseVol = 365, lastVolMult = 1.46, circulatingUnits = 28500,
-            bidSize = 14, askSize = 9, spreadPct = 0.0059, tick = 0.10, seed = 7319,
+            targetLast = 28.50, baseVol = 365, lastVolMult = 1.46,
+            tick = 0.10, seed = 7319,
             primary = true, regime = "trend_up", drift = 0.0052, vol = 0.025, lastDayBias = 0.045,
             load = { raid = 0.76, herb = 0.50, craft = 0.04, ench = 0.04, elem = -0.22, equip = 0.06, idio = 0.34 },
         },
         {
             sym = "DRMF", itemID = 13463, name = "Dreamfoil", sector = "Herbs",
             exchange = "AZX | Herbalism Reagent", craftLabel = "Elixir Craft ROI",
-            targetLast = 0.87, baseVol = 29600, lastVolMult = 0.86, circulatingUnits = 680000,
-            bidSize = 240, askSize = 210, spreadPct = 0.0074, tick = 0.01, seed = 8811,
+            targetLast = 0.87, baseVol = 29600, lastVolMult = 0.86,
+            tick = 0.01, seed = 8811,
             primary = true, regime = "range", drift = -0.0022, vol = 0.019, lastDayBias = -0.009,
             load = { raid = 0.28, herb = 0.80, craft = 0.02, ench = 0.04, elem = -0.16, equip = 0.04, idio = 0.38 },
         },
         {
             sym = "GROM", itemID = 8846, name = "Gromsblood", sector = "Herbs",
             exchange = "AZX | Herbalism Reagent", craftLabel = "Flask Craft ROI",
-            targetLast = 0.42, baseVol = 28500, lastVolMult = 1.18, circulatingUnits = 540000,
-            bidSize = 190, askSize = 165, spreadPct = 0.0076, tick = 0.01, seed = 8846,
+            targetLast = 0.42, baseVol = 28500, lastVolMult = 1.18,
+            tick = 0.01, seed = 8846,
             primary = false, regime = "trend_up", drift = 0.0018, vol = 0.021, lastDayBias = 0.021,
             load = { raid = 0.44, herb = 0.72, craft = 0.04, ench = 0.04, elem = -0.18, equip = 0.04, idio = 0.36 },
         },
         {
             sym = "PLAG", itemID = 13466, name = "Plaguebloom", sector = "Herbs",
             exchange = "AZX | Herbalism Reagent", craftLabel = "Mongoose ROI",
-            targetLast = 1.59, baseVol = 16400, lastVolMult = 1.27, circulatingUnits = 420000,
-            bidSize = 180, askSize = 140, spreadPct = 0.0082, tick = 0.01, seed = 9103,
+            targetLast = 1.59, baseVol = 16400, lastVolMult = 1.27,
+            tick = 0.01, seed = 9103,
             primary = false, regime = "breakout", drift = -0.0014, vol = 0.020, lastDayBias = 0.017,
             load = { raid = 0.32, herb = 0.78, craft = 0.04, ench = 0.04, elem = -0.16, equip = 0.04, idio = 0.38 },
         },
         {
             sym = "MSLV", itemID = 13465, name = "Mountain Silversage", sector = "Herbs",
             exchange = "AZX | Herbalism Reagent", craftLabel = "Elixir Craft ROI",
-            targetLast = 1.06, baseVol = 20400, lastVolMult = 0.78, circulatingUnits = 510000,
-            bidSize = 210, askSize = 190, spreadPct = 0.0079, tick = 0.01, seed = 2749,
+            targetLast = 1.06, baseVol = 20400, lastVolMult = 0.78,
+            tick = 0.01, seed = 2749,
             primary = false, regime = "pullback", drift = -0.0020, vol = 0.018, lastDayBias = 0.000,
             load = { raid = 0.24, herb = 0.72, craft = 0.04, ench = 0.06, elem = -0.10, equip = 0.04, idio = 0.44 },
         },
@@ -125,32 +125,32 @@ local C = {
         {
             sym = "TITAN", itemID = 13510, name = "Flask of the Titans", sector = "Consumables",
             exchange = "AZX | Raid Consumable", craftLabel = "Flask Craft ROI",
-            targetLast = 48.50, baseVol = 320, lastVolMult = 1.28, circulatingUnits = 21400,
-            bidSize = 22, askSize = 16, spreadPct = 0.0048, tick = 0.10, seed = 4219,
+            targetLast = 48.50, baseVol = 320, lastVolMult = 1.28,
+            tick = 0.10, seed = 4219,
             primary = true, regime = "breakout", drift = 0.0035, vol = 0.023, lastDayBias = 0.036,
             load = { raid = 0.80, herb = 0.34, craft = 0.06, ench = 0.05, elem = -0.20, equip = 0.08, idio = 0.36 },
         },
         {
             sym = "SUPRM", itemID = 13512, name = "Flask of Supreme Power", sector = "Consumables",
             exchange = "AZX | Raid Consumable", craftLabel = "Flask Craft ROI",
-            targetLast = 29.00, baseVol = 1650, lastVolMult = 1.34, circulatingUnits = 24200,
-            bidSize = 28, askSize = 22, spreadPct = 0.0052, tick = 0.10, seed = 3512,
+            targetLast = 29.00, baseVol = 1650, lastVolMult = 1.34,
+            tick = 0.10, seed = 3512,
             primary = false, regime = "trend_up", drift = 0.0032, vol = 0.022, lastDayBias = 0.028,
             load = { raid = 0.78, herb = 0.40, craft = 0.06, ench = 0.06, elem = -0.18, equip = 0.08, idio = 0.34 },
         },
         {
             sym = "MANA", itemID = 13444, name = "Major Mana Potion", sector = "Consumables",
             exchange = "AZX | Raid Consumable", craftLabel = "Brew Spread ROI",
-            targetLast = 4.96, baseVol = 10750, lastVolMult = 1.26, circulatingUnits = 340000,
-            bidSize = 125, askSize = 95, spreadPct = 0.0065, tick = 0.01, seed = 6421,
+            targetLast = 4.96, baseVol = 10750, lastVolMult = 1.26,
+            tick = 0.01, seed = 6421,
             primary = false, regime = "range", drift = 0.0010, vol = 0.021, lastDayBias = 0.020,
             load = { raid = 0.68, herb = 0.38, craft = 0.04, ench = 0.08, elem = -0.14, equip = 0.06, idio = 0.44 },
         },
         {
             sym = "MONG", itemID = 13452, name = "Elixir of the Mongoose", sector = "Consumables",
             exchange = "AZX | Raid Consumable", craftLabel = "Elixir Craft ROI",
-            targetLast = 1.85, baseVol = 14800, lastVolMult = 1.15, circulatingUnits = 410000,
-            bidSize = 160, askSize = 135, spreadPct = 0.0068, tick = 0.01, seed = 3452,
+            targetLast = 1.85, baseVol = 14800, lastVolMult = 1.15,
+            tick = 0.01, seed = 3452,
             primary = false, regime = "trend_up", drift = 0.0016, vol = 0.020, lastDayBias = 0.014,
             load = { raid = 0.66, herb = 0.44, craft = 0.04, ench = 0.06, elem = -0.16, equip = 0.06, idio = 0.38 },
         },
@@ -158,8 +158,8 @@ local C = {
             sym = "FOOD", itemID = 12217, name = "Dragonbreath Chili", sector = "Consumables",
             subCategory = "Cooking", displayLabel = "Cooking",
             exchange = "AZX | Raid Food", craftLabel = "Cook Craft ROI",
-            targetLast = 0.35, baseVol = 62000, lastVolMult = 1.08, circulatingUnits = 920000,
-            bidSize = 310, askSize = 270, spreadPct = 0.0084, tick = 0.01, seed = 2217,
+            targetLast = 0.35, baseVol = 62000, lastVolMult = 1.08,
+            tick = 0.01, seed = 2217,
             primary = false, regime = "range", drift = 0.0008, vol = 0.018, lastDayBias = 0.009,
             load = { raid = 0.56, herb = 0.14, craft = 0.06, ench = 0.06, elem = -0.10, equip = 0.08, idio = 0.52 },
         },
@@ -167,32 +167,32 @@ local C = {
         {
             sym = "ARCN", itemID = 12360, name = "Arcanite Bar", sector = "Ores",
             exchange = "AZX | Mining & Bars", craftLabel = "Xmute Spread ROI",
-            targetLast = 38.50, baseVol = 580, lastVolMult = 1.28, circulatingUnits = 56000,
-            bidSize = 32, askSize = 28, spreadPct = 0.0054, tick = 0.05, seed = 1943,
+            targetLast = 38.50, baseVol = 580, lastVolMult = 1.28,
+            tick = 0.05, seed = 1943,
             primary = true, regime = "pullback", drift = 0.0012, vol = 0.021, lastDayBias = 0.023,
             load = { raid = 0.10, herb = 0.04, craft = 0.84, ench = 0.14, elem = 0.04, equip = 0.46, idio = 0.32 },
         },
         {
             sym = "ACRY", itemID = 12363, name = "Arcane Crystal", sector = "Ores",
             exchange = "AZX | Mining Gem", craftLabel = "Smelt / Xmute ROI",
-            targetLast = 14.66, baseVol = 2150, lastVolMult = 1.32, circulatingUnits = 112000,
-            bidSize = 48, askSize = 42, spreadPct = 0.0062, tick = 0.05, seed = 2363,
+            targetLast = 14.66, baseVol = 2150, lastVolMult = 1.32,
+            tick = 0.05, seed = 2363,
             primary = false, regime = "breakout", drift = 0.0020, vol = 0.022, lastDayBias = 0.026,
             load = { raid = 0.12, herb = 0.02, craft = 0.82, ench = 0.12, elem = 0.02, equip = 0.42, idio = 0.34 },
         },
         {
             sym = "THOR", itemID = 10620, name = "Thorium Ore", sector = "Ores",
             exchange = "AZX | Mining Ore", craftLabel = "Smelt Bar ROI",
-            targetLast = 0.24, baseVol = 92000, lastVolMult = 0.96, circulatingUnits = 1600000,
-            bidSize = 540, askSize = 490, spreadPct = 0.0080, tick = 0.01, seed = 1620,
+            targetLast = 0.24, baseVol = 92000, lastVolMult = 0.96,
+            tick = 0.01, seed = 1620,
             primary = false, regime = "range", drift = -0.0006, vol = 0.019, lastDayBias = -0.008,
             load = { raid = 0.08, herb = 0.04, craft = 0.72, ench = 0.10, elem = 0.04, equip = 0.38, idio = 0.40 },
         },
         {
             sym = "DIBR", itemID = 11371, name = "Dark Iron Bar", sector = "Ores",
             exchange = "AZX | Raid Smelting", craftLabel = "Dark Iron Forge ROI",
-            targetLast = 3.25, baseVol = 6800, lastVolMult = 1.12, circulatingUnits = 185000,
-            bidSize = 90, askSize = 84, spreadPct = 0.0072, tick = 0.02, seed = 1371,
+            targetLast = 3.25, baseVol = 6800, lastVolMult = 1.12,
+            tick = 0.02, seed = 1371,
             primary = false, regime = "range", drift = 0.0005, vol = 0.020, lastDayBias = 0.011,
             load = { raid = 0.14, herb = 0.02, craft = 0.68, ench = 0.08, elem = 0.08, equip = 0.48, idio = 0.38 },
         },
@@ -200,32 +200,32 @@ local C = {
         {
             sym = "SALT", itemID = 15409, name = "Refined Deeprock Salt", sector = "Skins",
             exchange = "AZX | Salt Shaker", craftLabel = "Salt CD ROI",
-            targetLast = 41.00, baseVol = 620, lastVolMult = 1.18, circulatingUnits = 38000,
-            bidSize = 24, askSize = 20, spreadPct = 0.0068, tick = 0.05, seed = 5409,
+            targetLast = 41.00, baseVol = 620, lastVolMult = 1.18,
+            tick = 0.05, seed = 5409,
             primary = false, regime = "trend_up", drift = 0.0010, vol = 0.021, lastDayBias = 0.016,
             load = { raid = 0.08, herb = 0.02, craft = 0.74, ench = 0.08, elem = 0.10, equip = 0.44, idio = 0.36 },
         },
         {
             sym = "HIDE", itemID = 15407, name = "Cured Rugged Hide", sector = "Skins",
             exchange = "AZX | Cooldown Hide", craftLabel = "Salt Cure ROI",
-            targetLast = 29.15, baseVol = 960, lastVolMult = 0.78, circulatingUnits = 42000,
-            bidSize = 28, askSize = 30, spreadPct = 0.0076, tick = 0.05, seed = 5167,
+            targetLast = 29.15, baseVol = 960, lastVolMult = 0.78,
+            tick = 0.05, seed = 5167,
             primary = false, regime = "pullback", drift = -0.0003, vol = 0.020, lastDayBias = -0.011,
             load = { raid = 0.08, herb = 0.02, craft = 0.78, ench = 0.08, elem = 0.06, equip = 0.46, idio = 0.38 },
         },
         {
             sym = "RUGL", itemID = 8170, name = "Rugged Leather", sector = "Skins",
             exchange = "AZX | Skinning Mat", craftLabel = "Armor Kit ROI",
-            targetLast = 0.18, baseVol = 115000, lastVolMult = 0.92, circulatingUnits = 1950000,
-            bidSize = 620, askSize = 590, spreadPct = 0.0085, tick = 0.01, seed = 8170,
+            targetLast = 0.18, baseVol = 115000, lastVolMult = 0.92,
+            tick = 0.01, seed = 8170,
             primary = false, regime = "range", drift = -0.0009, vol = 0.018, lastDayBias = -0.006,
             load = { raid = 0.06, herb = 0.02, craft = 0.64, ench = 0.08, elem = 0.04, equip = 0.42, idio = 0.42 },
         },
         {
             sym = "DEVL", itemID = 15417, name = "Devilsaur Leather", sector = "Skins",
             exchange = "AZX | Un'Goro Scale", craftLabel = "Devilsaur Set ROI",
-            targetLast = 0.75, baseVol = 22500, lastVolMult = 1.04, circulatingUnits = 310000,
-            bidSize = 140, askSize = 128, spreadPct = 0.0082, tick = 0.01, seed = 5417,
+            targetLast = 0.75, baseVol = 22500, lastVolMult = 1.04,
+            tick = 0.01, seed = 5417,
             primary = false, regime = "range", drift = 0.0004, vol = 0.022, lastDayBias = 0.007,
             load = { raid = 0.14, herb = 0.04, craft = 0.56, ench = 0.06, elem = 0.02, equip = 0.58, idio = 0.38 },
         },
@@ -233,32 +233,32 @@ local C = {
         {
             sym = "MOON", itemID = 14342, name = "Mooncloth", sector = "Cloth",
             exchange = "AZX | Cooldown Craft", craftLabel = "Mooncloth CD ROI",
-            targetLast = 31.80, baseVol = 740, lastVolMult = 0.74, circulatingUnits = 36800,
-            bidSize = 26, askSize = 20, spreadPct = 0.0085, tick = 0.05, seed = 4481,
+            targetLast = 31.80, baseVol = 740, lastVolMult = 0.74,
+            tick = 0.05, seed = 4481,
             primary = false, regime = "range", drift = -0.0008, vol = 0.019, lastDayBias = 0.006,
             load = { raid = 0.10, herb = 0.06, craft = 0.68, ench = 0.16, elem = 0.06, equip = 0.40, idio = 0.40 },
         },
         {
             sym = "MBAG", itemID = 14155, name = "Mooncloth Bag", sector = "Cloth",
             exchange = "AZX | 16-Slot Container", craftLabel = "Tailoring Bag ROI",
-            targetLast = 78.90, baseVol = 240, lastVolMult = 1.05, circulatingUnits = 11200,
-            bidSize = 16, askSize = 14, spreadPct = 0.0088, tick = 0.10, seed = 4155,
+            targetLast = 78.90, baseVol = 240, lastVolMult = 1.05,
+            tick = 0.10, seed = 4155,
             primary = false, regime = "trend_up", drift = 0.0009, vol = 0.020, lastDayBias = 0.012,
             load = { raid = 0.12, herb = 0.04, craft = 0.64, ench = 0.14, elem = 0.04, equip = 0.38, idio = 0.42 },
         },
         {
             sym = "RUNE", itemID = 14047, name = "Runecloth", sector = "Cloth",
             exchange = "AZX | Tailoring Cloth", craftLabel = "Bolt / Bandage ROI",
-            targetLast = 0.08, baseVol = 195000, lastVolMult = 0.88, circulatingUnits = 3200000,
-            bidSize = 950, askSize = 880, spreadPct = 0.0090, tick = 0.01, seed = 4047,
+            targetLast = 0.08, baseVol = 195000, lastVolMult = 0.88,
+            tick = 0.01, seed = 4047,
             primary = false, regime = "range", drift = -0.0012, vol = 0.017, lastDayBias = -0.014,
             load = { raid = 0.06, herb = 0.04, craft = 0.56, ench = 0.18, elem = 0.04, equip = 0.34, idio = 0.44 },
         },
         {
             sym = "FELC", itemID = 14256, name = "Felcloth", sector = "Cloth",
             exchange = "AZX | Mooncloth Input", craftLabel = "Mooncloth CD ROI",
-            targetLast = 0.92, baseVol = 18500, lastVolMult = 0.95, circulatingUnits = 260000,
-            bidSize = 120, askSize = 110, spreadPct = 0.0084, tick = 0.01, seed = 4256,
+            targetLast = 0.92, baseVol = 18500, lastVolMult = 0.95,
+            tick = 0.01, seed = 4256,
             primary = false, regime = "range", drift = -0.0004, vol = 0.020, lastDayBias = 0.004,
             load = { raid = 0.08, herb = 0.04, craft = 0.66, ench = 0.14, elem = 0.06, equip = 0.36, idio = 0.40 },
         },
@@ -267,8 +267,8 @@ local C = {
             sym = "WEAP", itemID = 7961, name = "Phantom Blade", sector = "Equipment",
             equipSub = "weapon", displayLabel = "Weapons",
             exchange = "AZX | Weapons Gear", craftLabel = "Weapon Craft ROI",
-            targetLast = 8.91, baseVol = 45, lastVolMult = 1.24, circulatingUnits = 6400,
-            bidSize = 6, askSize = 5, spreadPct = 0.0110, tick = 0.05, seed = 7961,
+            targetLast = 8.91, baseVol = 45, lastVolMult = 1.24,
+            tick = 0.05, seed = 7961,
             primary = false, regime = "breakout", drift = 0.0018, vol = 0.024, lastDayBias = 0.022,
             load = { raid = 0.18, herb = 0.02, craft = 0.44, ench = 0.22, elem = -0.06, equip = 0.78, idio = 0.34 },
         },
@@ -276,8 +276,8 @@ local C = {
             sym = "CARM", itemID = 18510, name = "Hide of the Wild", sector = "Equipment",
             equipSub = "cloth", displayLabel = "Cloth",
             exchange = "AZX | Cloth & Cloaks", craftLabel = "Tailor Gear ROI",
-            targetLast = 195.80, baseVol = 210, lastVolMult = 1.12, circulatingUnits = 11800,
-            bidSize = 8, askSize = 7, spreadPct = 0.0096, tick = 0.25, seed = 8510,
+            targetLast = 195.80, baseVol = 210, lastVolMult = 1.12,
+            tick = 0.25, seed = 8510,
             primary = false, regime = "trend_up", drift = 0.0012, vol = 0.021, lastDayBias = 0.015,
             load = { raid = 0.16, herb = 0.04, craft = 0.46, ench = 0.20, elem = -0.04, equip = 0.74, idio = 0.36 },
         },
@@ -285,8 +285,8 @@ local C = {
             sym = "LARM", itemID = 15062, name = "Devilsaur Leggings", sector = "Equipment",
             equipSub = "leather", displayLabel = "Leather",
             exchange = "AZX | Leather Armor", craftLabel = "LW Gear ROI",
-            targetLast = 42.50, baseVol = 920, lastVolMult = 1.08, circulatingUnits = 34000,
-            bidSize = 18, askSize = 15, spreadPct = 0.0086, tick = 0.10, seed = 5062,
+            targetLast = 42.50, baseVol = 920, lastVolMult = 1.08,
+            tick = 0.10, seed = 5062,
             primary = false, regime = "range", drift = 0.0008, vol = 0.020, lastDayBias = -0.007,
             load = { raid = 0.14, herb = 0.02, craft = 0.48, ench = 0.18, elem = -0.04, equip = 0.76, idio = 0.36 },
         },
@@ -294,8 +294,8 @@ local C = {
             sym = "MARM", itemID = 15052, name = "Black Dragonscale", sector = "Equipment",
             equipSub = "mail", displayLabel = "Mail",
             exchange = "AZX | Mail Armor", craftLabel = "Mail Gear ROI",
-            targetLast = 85.00, baseVol = 380, lastVolMult = 0.90, circulatingUnits = 16500,
-            bidSize = 10, askSize = 9, spreadPct = 0.0098, tick = 0.10, seed = 5052,
+            targetLast = 85.00, baseVol = 380, lastVolMult = 0.90,
+            tick = 0.10, seed = 5052,
             primary = false, regime = "pullback", drift = -0.0005, vol = 0.021, lastDayBias = -0.012,
             load = { raid = 0.12, herb = 0.02, craft = 0.44, ench = 0.16, elem = -0.02, equip = 0.72, idio = 0.38 },
         },
@@ -303,8 +303,8 @@ local C = {
             sym = "PARM", itemID = 12640, name = "Lionheart Helm", sector = "Equipment",
             equipSub = "plate", displayLabel = "Plate",
             exchange = "AZX | Plate Armor", craftLabel = "BS Plate ROI",
-            targetLast = 550.00, baseVol = 78, lastVolMult = 1.38, circulatingUnits = 3900,
-            bidSize = 5, askSize = 4, spreadPct = 0.0092, tick = 0.50, seed = 2640,
+            targetLast = 550.00, baseVol = 78, lastVolMult = 1.38,
+            tick = 0.50, seed = 2640,
             primary = false, regime = "breakout", drift = 0.0022, vol = 0.023, lastDayBias = 0.029,
             load = { raid = 0.20, herb = 0.02, craft = 0.50, ench = 0.18, elem = -0.06, equip = 0.78, idio = 0.32 },
         },
@@ -312,32 +312,32 @@ local C = {
         {
             sym = "GEE", itemID = 16203, name = "Greater Eternal Essence", sector = "Enchanting",
             exchange = "AZX | Disenchant Mat", craftLabel = "DE Shuffle ROI",
-            targetLast = 3.96, baseVol = 6800, lastVolMult = 1.36, circulatingUnits = 240000,
-            bidSize = 140, askSize = 120, spreadPct = 0.0072, tick = 0.02, seed = 6203,
+            targetLast = 3.96, baseVol = 6800, lastVolMult = 1.36,
+            tick = 0.02, seed = 6203,
             primary = false, regime = "trend_up", drift = 0.0018, vol = 0.021, lastDayBias = 0.024,
             load = { raid = 0.14, herb = 0.04, craft = 0.18, ench = 0.80, elem = -0.14, equip = 0.28, idio = 0.34 },
         },
         {
             sym = "NEXU", itemID = 20725, name = "Nexus Crystal", sector = "Enchanting",
             exchange = "AZX | Raid Disenchant", craftLabel = "Epic DE ROI",
-            targetLast = 63.00, baseVol = 340, lastVolMult = 1.22, circulatingUnits = 18500,
-            bidSize = 14, askSize = 12, spreadPct = 0.0080, tick = 0.10, seed = 7250,
+            targetLast = 63.00, baseVol = 340, lastVolMult = 1.22,
+            tick = 0.10, seed = 7250,
             primary = false, regime = "squeeze", drift = 0.0016, vol = 0.022, lastDayBias = 0.019,
             load = { raid = 0.18, herb = 0.04, craft = 0.14, ench = 0.78, elem = -0.16, equip = 0.26, idio = 0.36 },
         },
         {
             sym = "LBRD", itemID = 14344, name = "Large Brilliant Shard", sector = "Enchanting",
             exchange = "AZX | Enchanting Mat", craftLabel = "Wizard Oil ROI",
-            targetLast = 6.55, baseVol = 2950, lastVolMult = 0.92, circulatingUnits = 128000,
-            bidSize = 85, askSize = 72, spreadPct = 0.0084, tick = 0.02, seed = 6217,
+            targetLast = 6.55, baseVol = 2950, lastVolMult = 0.92,
+            tick = 0.02, seed = 6217,
             primary = false, regime = "trend_up", drift = 0.0004, vol = 0.019, lastDayBias = 0.014,
             load = { raid = 0.14, herb = 0.08, craft = 0.16, ench = 0.76, elem = -0.14, equip = 0.24, idio = 0.42 },
         },
         {
             sym = "RORB", itemID = 12811, name = "Righteous Orb", sector = "Enchanting",
             exchange = "AZX | Enchanting Mat", craftLabel = "Crusader ROI",
-            targetLast = 47.40, baseVol = 720, lastVolMult = 1.44, circulatingUnits = 34500,
-            bidSize = 18, askSize = 12, spreadPct = 0.0091, tick = 0.05, seed = 5527,
+            targetLast = 47.40, baseVol = 720, lastVolMult = 1.44,
+            tick = 0.05, seed = 5527,
             primary = true, regime = "squeeze", drift = 0.0014, vol = 0.022, lastDayBias = 0.031,
             load = { raid = 0.16, herb = 0.06, craft = 0.18, ench = 0.80, elem = -0.18, equip = 0.22, idio = 0.38 },
         },
@@ -345,32 +345,32 @@ local C = {
         {
             sym = "EWAT", itemID = 7080, name = "Essence of Water", sector = "Elementals",
             exchange = "AZX | Raid Material", craftLabel = "Essence Craft ROI",
-            targetLast = 13.90, baseVol = 1580, lastVolMult = 0.94, circulatingUnits = 86000,
-            bidSize = 54, askSize = 60, spreadPct = 0.0080, tick = 0.05, seed = 3253,
+            targetLast = 13.90, baseVol = 1580, lastVolMult = 0.94,
+            tick = 0.05, seed = 3253,
             primary = false, regime = "range", drift = -0.0019, vol = 0.021, lastDayBias = -0.016,
             load = { raid = -0.36, herb = -0.16, craft = 0.04, ench = -0.08, elem = 0.68, equip = -0.08, idio = 0.44 },
         },
         {
             sym = "LIVE", itemID = 12803, name = "Living Essence", sector = "Elementals",
             exchange = "AZX | Hide of Wild Mat", craftLabel = "Wild Cloak ROI",
-            targetLast = 3.32, baseVol = 4800, lastVolMult = 1.08, circulatingUnits = 190000,
-            bidSize = 115, askSize = 105, spreadPct = 0.0076, tick = 0.02, seed = 2803,
+            targetLast = 3.32, baseVol = 4800, lastVolMult = 1.08,
+            tick = 0.02, seed = 2803,
             primary = false, regime = "range", drift = -0.0012, vol = 0.020, lastDayBias = -0.009,
             load = { raid = -0.28, herb = -0.12, craft = 0.06, ench = -0.06, elem = 0.64, equip = 0.06, idio = 0.42 },
         },
         {
             sym = "EEAR", itemID = 7067, name = "Elemental Earth", sector = "Elementals",
             exchange = "AZX | Raid Material", craftLabel = "GNPP Craft ROI",
-            targetLast = 8.45, baseVol = 2280, lastVolMult = 1.44, circulatingUnits = 162000,
-            bidSize = 95, askSize = 110, spreadPct = 0.0088, tick = 0.02, seed = 3107,
+            targetLast = 8.45, baseVol = 2280, lastVolMult = 1.44,
+            tick = 0.02, seed = 3107,
             primary = false, regime = "pullback", drift = -0.0066, vol = 0.025, lastDayBias = -0.041,
             load = { raid = -0.54, herb = -0.26, craft = 0.04, ench = -0.14, elem = 0.70, equip = -0.12, idio = 0.36 },
         },
         {
             sym = "EFIR", itemID = 7078, name = "Essence of Fire", sector = "Elementals",
             exchange = "AZX | Raid Material", craftLabel = "Essence Craft ROI",
-            targetLast = 18.85, baseVol = 1320, lastVolMult = 1.10, circulatingUnits = 94000,
-            bidSize = 62, askSize = 74, spreadPct = 0.0078, tick = 0.05, seed = 3191,
+            targetLast = 18.85, baseVol = 1320, lastVolMult = 1.10,
+            tick = 0.05, seed = 3191,
             primary = false, regime = "pullback", drift = -0.0034, vol = 0.023, lastDayBias = -0.024,
             load = { raid = -0.44, herb = -0.20, craft = 0.06, ench = -0.10, elem = 0.72, equip = -0.10, idio = 0.38 },
         },
@@ -421,7 +421,9 @@ end
 function H.posInt(v)
     local n = H.safeNum(v, nil)
     if not n or n <= 0 then return nil end
-    return floor(n)
+    local r = floor(n)
+    if r >= 1 then return r end
+    return nil
 end
 
 function H.clamp(v, lo, hi)
@@ -1403,11 +1405,6 @@ function H.lookupRecipesForItem(itemID)
     return (type(hit) == "table" and #hit > 0) and hit or nil
 end
 
-function H.lookupRecipeForItem(itemID)
-    local list = H.lookupRecipesForItem(itemID)
-    return list and list[1] or nil
-end
-
 function H.evalRecipeUnitCostG(rec, econKey)
     local costCopper = 0
     for i = 1, #rec.reagents do
@@ -2226,15 +2223,6 @@ function H.calcWilliamsR(bars, period)
                 out[i] = (hh == ll) and -50.0 or (-100.0 * (hh - bars[i].close) / (hh - ll))
             end
         end
-    end
-    return out
-end
-
-function H.calcReturns(closes)
-    local out = {}
-    for i = 2, #closes do
-        local prev, cur = closes[i - 1], closes[i]
-        out[i - 1] = (prev and prev > 0 and cur and cur > 0) and ((cur - prev) / prev) or 0
     end
     return out
 end
@@ -3953,11 +3941,6 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
     }
 end
 
-function H.computeFlagshipCraftArb(sec, bySym, econKey)
-    -- Honest live recipe calculation only (ZERO hardcoded gold outputs or constant m*P tautologies!)
-    return H.computeLiveRecipeCraft(sec.itemID, sec.lastPrice, econKey)
-end
-
 function H.readDepthSummary(itemID, econKey, spotPx, listedQty)
     local rawMinAskPx = spotPx
     local minAskPx = H.bucketAskPrice(spotPx)
@@ -4853,7 +4836,7 @@ function H.computeSessionStatus(now, region, calendar, hasNowOverride)
 end
 
 function H.enrichSecurityCraftAndVerdict(sec, bySym, econKey, calendar, now, utcOffset)
-    local arb = H.computeFlagshipCraftArb(sec, bySym, econKey)
+    local arb = H.computeLiveRecipeCraft(sec.itemID, sec.lastPrice, econKey)
     if arb then
         sec.craftArbPct = arb.roiPct
         sec.craftNetProfitG = arb.netProfitG
@@ -5102,10 +5085,6 @@ function H.resolveSecurity(u, tickerOrItemID)
             targetLast = fallbackG,
             baseVol = max(25, (liveSnap and liveSnap.listed and liveSnap.listed * 3) or 140),
             lastVolMult = 1.12,
-            circulatingUnits = 15000,
-            bidSize = 15,
-            askSize = 15,
-            spreadPct = 0.0085,
             tick = fallbackG >= 50 and 0.10 or (fallbackG >= 5 and 0.05 or 0.01),
             seed = (id * 2654435) % 2147483647,
             primary = false,
@@ -6506,7 +6485,7 @@ function M.BuildView2Snapshot(corrWinKey, showTickersInRRG, opts)
     local coreAdv, coreDec, coreFlat, coreUpT, coreDnT, coreFlT, coreAbv20, coreAbv50 = 0, 0, 0, 0, 0, 0, 0, 0
     local newHighs, newLows, screenerRows = {}, {}, {}
     local chg1dVals, roiVals = {}, {}
-    local sigCounts = { ALL = nSec, BUY = 0, NEUT = 0, SELL = 0, NODATA = 0, EVENT = 0, DIP = 0, REV = 0, EXT = 0 }
+    local sigCounts = { ALL = nSec, BUY = 0, NEUT = 0, SELL = 0, NODATA = 0, EVENT = 0 }
 
     for i = 1, nSec do
         local s = secs[i]
@@ -7235,15 +7214,11 @@ M._top20Helpers = {
     FOREVER_VENDOR_CAP_G = C.FOREVER_VENDOR_CAP_G,
     COOLDOWN_RECIPE_IDS = C.COOLDOWN_RECIPE_IDS,
     FLAGSHIP_BY_ID = C.FLAGSHIP_BY_ID,
-    SECTOR_ORDER = C.SECTOR_ORDER,
-    SECTOR_META = C.SECTOR_META,
     resolveEconKey = H.resolveEconKey,
     resolveAhNet = H.resolveAhNet,
     isNeutralEcon = H.isNeutralEcon,
-    realmUtcOffsetSec = H.realmUtcOffsetSec,
     nowSec = H.nowSec,
     getUniverse = H.getUniverse,
-    classifyItemMarket = H.classifyItemMarket,
     inferSectorForItem = H.inferSectorForItem,
     getLivePriceSnapshot = H.getLivePriceSnapshot,
     readRealHourlyHistory = H.readRealHourlyHistory,
@@ -7257,14 +7232,11 @@ M._top20Helpers = {
     resolveItemName = H.resolveItemName,
     resolveItemIcon = H.resolveItemIcon,
     buildRaidCalendar = H.buildRaidCalendar,
-    calcRSI = H.calcAdaptiveRSI,
-    formatShortCountdown = H.formatShortCountdown,
     round = H.round,
     roundPrice = H.roundPrice,
     clamp = H.clamp,
     safeNum = H.safeNum,
     posInt = H.posInt,
-    cleanZero = H.cleanZero,
     resolveRealmName = H.resolveRealmName,
     isSecret = H.isSecret,
     makeSyntheticTicker = H.makeSyntheticTicker,

@@ -538,12 +538,9 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 				if suf == 0 then
 					local rowLink = safeString(row.itemLink)
 					if rowLink and ns.ArmoryData and type(ns.ArmoryData.ResolveSuffixFromLink) == "function" then
-						local _, linkIlvl, linkSuf = ns.ArmoryData.ResolveSuffixFromLink(rowLink)
+						local _, _, linkSuf = ns.ArmoryData.ResolveSuffixFromLink(rowLink)
 						if linkSuf and linkSuf ~= 0 then
 							suf = linkSuf
-							if ilvl == 0 and linkIlvl and linkIlvl > 0 then
-								ilvl = linkIlvl
-							end
 						end
 					end
 				end
@@ -1208,36 +1205,6 @@ function ArmoryDB.GetPrice(variantKey, econKey)
 	local completeSeq = (meta and safeNumber(meta.completeSeq)) or 0
 	local isLive = (seenSeq == completeSeq)
 	return copper, isLive, seenSeq, dayNum
-end
-
-function ArmoryDB.GetAllPrices(econKey)
-	local out = {}
-	local econ = resolveEconKey(econKey)
-	if not econ then return out end
-	local db = getDB()
-	if not db then return out end
-	local prices = tableValue(db.armoryMinPrices[econ])
-	if not prices then return out end
-	local meta = tableValue(db.armoryMeta[econ])
-	local completeSeq = (meta and safeNumber(meta.completeSeq)) or 0
-
-	for vKey, raw in pairs(prices) do
-		local copper, seenSeq, dayNum = unpackEntry(raw)
-		local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
-		if copper and id then
-			out[vKey] = {
-				key = vKey,
-				itemID = id,
-				itemLevel = ilvl or 0,
-				suffixID = suf or 0,
-				price = copper,
-				isLive = (seenSeq == completeSeq),
-				seenSeq = seenSeq,
-				dayNum = dayNum,
-			}
-		end
-	end
-	return out
 end
 
 ensureBaseIndex = function(econ)

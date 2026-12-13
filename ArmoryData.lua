@@ -8,8 +8,6 @@ local _, ns = ...
 local ArmoryData = {}
 ns.ArmoryData = ArmoryData
 
-ArmoryData.CRAFT_SUFFIX_ITEMS = { [3474] = 32, [8210] = 35, [8211] = 35, [8212] = 35, [8213] = 35, [8214] = 35, [8215] = 41, [10504] = 10, [20039] = 12, [280306] = 24, [280307] = 36, [280308] = 32, [280309] = 32, [280310] = 24, [280311] = 35, [280312] = 33, [280313] = 32 }
-
 local RAW_RPP = {
 [[1|1,1,1,1,1|1,1,1,1,1|1,1,1,1,1
 2|1,1,1,1,1|1,1,1,1,1|1,1,1,1,1
@@ -13646,8 +13644,6 @@ local error = error
 local sfind = string.find
 local ssub = string.sub
 local sbyte = string.byte
-local smatch = string.match
-local sgmatch = string.gmatch
 local mfloor = math.floor
 local mmin = math.min
 local mmax = math.max

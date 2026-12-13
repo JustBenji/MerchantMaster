@@ -136,9 +136,10 @@ do
 	end
 	check(hasFloppyShadow, "280310 Floppy Goggles suffix pool includes 14340 (of Shadow Wrath)")
 
+	check(ArmoryData.CRAFT_SUFFIX_ITEMS == nil, "AH-054: Dead ArmoryData.CRAFT_SUFFIX_ITEMS table removed")
 	local suffixCount = 0
-	if type(ArmoryData.CRAFT_SUFFIX_ITEMS) == "table" then
-		for _ in pairs(ArmoryData.CRAFT_SUFFIX_ITEMS) do suffixCount = suffixCount + 1 end
+	for id in pairs(ArmoryData.GetAllItems()) do
+		if ArmoryData.GetCraftSuffixPool(id) ~= nil then suffixCount = suffixCount + 1 end
 	end
 	check(suffixCount >= 17, "At least 17 random-suffix crafted items registered, got " .. tostring(suffixCount))
 
@@ -4029,7 +4030,7 @@ do
 		-- Pick a non-crafted random-suffix world-drop item so it hits buildWorldDropRow directly
 		local randDropID = nil
 		for id, rec in pairs(ArmoryData.GetAllItems()) do
-			if not rec.bop and ArmoryData.GetItemSuffixPool(id) and not ArmoryData.CRAFT_SUFFIX_ITEMS[id] then
+			if not rec.bop and ArmoryData.GetItemSuffixPool(id) and not ArmoryData.GetCraftSuffixPool(id) then
 				randDropID = id
 				break
 			end

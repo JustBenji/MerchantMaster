@@ -725,23 +725,6 @@ do
 	check(ccCreated == 2, "#20: SetGradientFill reuses 2 cached CreateColor objects across calls (got " .. tostring(ccCreated) .. ")")
 	_G.CreateColor = savedCC
 
-	check(type(Theme.FitColumnBudgets) == "function", "#20: Theme.FitColumnBudgets exported")
-	local fitCols = {
-		{ key = "name",   minWidth = 200, width = 200 },
-		{ key = "source", minWidth = 140, width = 140 },
-		{ key = "cost",   minWidth = 100, width = 100, money = true },
-		{ key = "profit", minWidth = 100, width = 100, money = true },
-	}
-	-- Natural minimum = 4 + (200+140+100+100) + 4*5 = 564. Fit into 500 -> trims non-money first, preserves money cols!
-	local shrunk, finalW = Theme.FitColumnBudgets(fitCols, 500)
-	check(shrunk == true and finalW <= 500 and fitCols[3].minWidth == 100 and fitCols[4].minWidth == 100
-		and fitCols[1].minWidth < 200 and fitCols[2].minWidth < 140,
-		"#20: FitColumnBudgets Pass 1 trims non-money columns first while preserving money column minWidths")
-	-- Extra tight viewport (400px): Pass 2 scales all columns proportionally down to >= 18px floor
-	local shrunk2, finalW2 = Theme.FitColumnBudgets(fitCols, 400, { resetToBase = true })
-	check(shrunk2 == true and finalW2 <= 400 and fitCols[1].minWidth >= 18 and fitCols[3].minWidth >= 18,
-		"#20: FitColumnBudgets Pass 2 fits extra-tight viewport while respecting 18px floor")
-
 	-- UI-001: OpenDropDown combat keyboard cleanup (PLAYER_REGEN_DISABLED/ENABLED) + owner OnHide dismissal
 	do
 		local origInCombat = _G.InCombatLockdown

@@ -18,19 +18,6 @@ check(type(ns.BuildRecipeRow) == "function", "shared single-recipe evaluator exi
 assert(loadfile(addon .. "RecipeStats.lua"))("MerchantMaster", ns)
 assert(loadfile(addon .. "SuperListModel.lua"))("MerchantMaster", ns)
 
--- Verify ns.BuildRecipeRows handles all filter options cleanly and returns 5 values.
-for _, opts in ipairs({{}, {profFilter="alchemy"}, {merchantVendorOnly=true},
-    {recipeSources={vendor=true, trainer=true}, knownRecipesOnly=true},
-    {search="potion", applyAHCut=false}, {sourceFilter="gather"},
-    {demandFilter="hot", craftableFilter="yes"}, {sellableFilter="no", bisOnly=true}}) do
-    local rows, bestProfitRow, profitableCount, totalMatched, summary = ns.BuildRecipeRows(opts)
-    check(type(rows) == "table", "BuildRecipeRows returns rows table")
-    check(bestProfitRow == nil or type(bestProfitRow) == "table", "BuildRecipeRows returns optional bestProfitRow")
-    check(type(profitableCount) == "number", "BuildRecipeRows returns numeric profitableCount")
-    check(type(totalMatched) == "number", "BuildRecipeRows returns numeric totalMatched")
-    check(type(summary) == "table", "BuildRecipeRows returns summary table")
-end
-
 local complete, progress = nil, 0
 local timers = {}
 local context = {profMap={}, repState={standing=4}, defer=function(fn) timers[#timers+1]=fn end}
@@ -108,7 +95,6 @@ eq(stats.buyCostEstimated, true, "Favor conversion labelled estimate")
 eq(stats.salesPerDay, 14, "AH Snapshots fallback")
 eq(stats.salesScope, "AH Snapshots (Est.)", "AH Snapshots scope")
 eq(stats.turnoverPerDay, 14000, "estimated gross turnover")
-eq(stats.sellerStatus, "unavailable", "unknown sellers distinct from zero")
 eq(stats.wowheadURL, ns.GetRecipeWowheadURL(rec), "Wowhead scroll URL")
 eq(ns.RecipeStats.Get(rec, ctx), stats, "same context cached")
 ns.RecipeStats.Invalidate("prices")
@@ -217,7 +203,6 @@ local catalog=ns.RecipeStats.GetCatalog()
 eq(catalog[1].isWrit,true,"exact Writ spell")
 eq(catalog[2].isWrit,false,"same output does not override exact Writ spell")
 eq(catalog[3].isWrit,true,"documented Writ output fallback")
-eq(catalog[3].writMatch,"requiredItemID (no catalog spell match)","fallback provenance")
 eq(catalog[4].isWrit,false,"fallback respects profession")
 ns.RECIPES=catalogRecipes; ns.WRITS=catalogWrits; ns.RecipeStats.Invalidate("catalog")
 
@@ -263,7 +248,7 @@ do
     end
 
     -- Normalized profFilter casing & whitespace
-    local normOrder = model.BuildPriorityOrder(catalog, { profFilter = "  Tailoring ", profMap = mockProfs, key = "norm_tail" })
+    local normOrder = model.Reprioritize({ index = 1, catalog = catalog }, { profFilter = "  Tailoring ", profMap = mockProfs, key = "norm_tail" })
     for i = 1, tailCount do
         eq(catalog[normOrder[i]].recipe.prof, "tailoring", "normalized profFilter puts tailoring first at " .. i)
     end
@@ -344,12 +329,12 @@ do
     -- VendorCrafterModel: priority queue, mid-scan reprioritization, signature stability, and RepairItems
     do
         local VC = ns.VendorCrafterModel
-        check(type(VC.BuildPriorityOrder) == "function" and type(VC.Reprioritize) == "function"
+        check(type(VC.Reprioritize) == "function"
             and type(VC.Attach) == "function" and type(VC.RepairItems) == "function",
             "VendorCrafterModel exposes priority and RepairItems APIs")
 
-        local vcOrder = VC.BuildPriorityOrder(catalog, { profFilter = "tailoring", profMap = mockProfs, key = "vc_tail" })
-        eq(#vcOrder, #catalog, "VC.BuildPriorityOrder covers full catalog")
+        local vcOrder = VC.Reprioritize({ index = 1, catalog = catalog }, { profFilter = "tailoring", profMap = mockProfs, key = "vc_tail" })
+        eq(#vcOrder, #catalog, "VC.Reprioritize covers full catalog")
         for i = 1, tailCount do
             eq(catalog[vcOrder[i]].recipe.prof, "tailoring", "VC Tier 1 is tailoring at " .. i)
         end
@@ -798,8 +783,9 @@ do
             if ns.Analytics and ns.Analytics.Model then ns.Analytics.Model.Compute = origCompute end
             eq(computeCalls, 0, "LIST-023: GetMeta skips Analytics.Model.Compute (personalSales)")
             -- Calling Get on the same metaCtx must NOT return the meta-only row (must still populate full fields)
+            local metaSample3 = ns.RecipeStats.GetMeta(sampleRecs[3], metaCtx)
             local promoted = ns.RecipeStats.Get(sampleRecs[3], metaCtx)
-            check(promoted ~= nil and promoted.sellerStatus == "unavailable",
+            check(promoted ~= nil and promoted ~= metaSample3,
                 "LIST-023: GetMeta does not pollute full RecipeStats.Get cache on same context")
 
             -- VC.Start invokes RecipeStats.WarmStep(context, budget, true) before evaluating recipes

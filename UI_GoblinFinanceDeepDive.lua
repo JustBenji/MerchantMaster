@@ -37,7 +37,7 @@ local C = {
         ["3M"]  = "1D",
         ["ALL"] = "1D",
     },
-    TIME_TICKS = { 5, 14, 23, 32, 41, 50, 59, 65 },
+    TIME_TICK_SLOTS = 8,
     LEGEND_DEFS = {
         { key = "ema9",   label = "EMA9",   swatch = { 1.000, 0.596, 0.000, 1.00 }, tip = "Toggle EMA(9) fast trend curve" },
         { key = "ema21",  label = "EMA21",  swatch = { 0.161, 0.384, 1.000, 1.00 }, tip = "Toggle EMA(21) medium trend curve" },
@@ -100,7 +100,6 @@ local C = {
         bullText    = { 0.369, 0.941, 0.878, 1.00 }, -- #5EF0E0
         bullPx      = { 0.180, 0.769, 0.714, 1.00 }, -- #2EC4B6
         bear        = { 0.937, 0.325, 0.314, 1.00 }, -- #EF5350
-        bearBright  = { 0.949, 0.212, 0.271, 1.00 }, -- #F23645
         bearDark    = { 0.690, 0.180, 0.196, 1.00 }, -- #B02E32
         bearBg      = { 0.251, 0.110, 0.133, 1.00 }, -- #401C22
         bearText    = { 0.980, 0.537, 0.529, 1.00 }, -- #FA8987
@@ -108,7 +107,6 @@ local C = {
         cobalt      = { 0.161, 0.384, 1.000, 1.00 }, -- #2962FF
         cobaltText  = { 0.608, 0.706, 1.000, 1.00 }, -- #9BB4FF
         orange      = { 1.000, 0.596, 0.000, 1.00 }, -- #FF9800
-        bbBlue      = { 0.498, 0.635, 0.788, 1.00 }, -- #7FA2C9
         rsiViolet   = { 0.847, 0.706, 0.996, 1.00 }, -- #D8B4FE
         rsiSmaGold  = { 0.910, 0.745, 0.353, 1.00 }, -- #E8BE5A
         stochSky    = { 0.161, 0.714, 0.965, 1.00 }, -- #29B6F6
@@ -146,7 +144,6 @@ local C = {
         sky     = "29b6f6",
         cobalt  = "6b9aff",
         violet  = "d8b4fe",
-        violetL = "d8b4fe",
     },
 }
 
@@ -163,6 +160,8 @@ V.__index = V
 ---------------------------------------------------------------------------------------------------
 -- 1. Pure Helpers, Formatting & Pooled UI Primitives
 ---------------------------------------------------------------------------------------------------
+local CH = ns.GoblinFinanceCharts
+
 function H.charts()
     return ns.GoblinFinanceCharts
 end
@@ -171,57 +170,23 @@ function H.model()
     return ns.GoblinFinanceModel
 end
 
-function H.clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
+H.clamp = CH.Clamp
 
 function H.unpackCol(col, aOv)
-    local c = col or C.COL.textWhite
-    return c[1] or 1, c[2] or 1, c[3] or 1, (aOv ~= nil) and aOv or ((c[4] ~= nil) and c[4] or 1)
+    return CH.UnpackCol(col, C.COL.textWhite, aOv)
 end
 
 function H.setSolid(tex, col, aOv)
-    if not tex then return end
-    local r, g, b, a = H.unpackCol(col, aOv)
-    if tex.SetColorTexture then
-        tex:SetColorTexture(r, g, b, a)
-    elseif tex.SetTexture then
-        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
-        if tex.SetVertexColor then tex:SetVertexColor(r, g, b, a) end
-    end
+    CH.SetSolid(tex, col, aOv, C.COL.textWhite)
 end
 
 function H.setTextCol(fs, col, aOv)
-    if not fs or not fs.SetTextColor then return end
-    local r, g, b, a = H.unpackCol(col, aOv)
-    fs:SetTextColor(r, g, b, a)
+    CH.SetTextColor(fs, col, aOv, C.COL.textWhite)
 end
 
-function H.applyFont(fs, size, weight)
-    local ch = H.charts()
-    if ch and ch.ApplyFont then
-        ch.ApplyFont(fs, size or 10, weight or "regular")
-        return
-    end
-    if fs and fs.SetFont then
-        fs:SetFont(_G.STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF", size or 10, "")
-    end
-end
-
-function H.asset(name)
-    local ch = H.charts()
-    if ch and ch.AssetPath then return ch.AssetPath(name) end
-    return "Interface\\AddOns\\MerchantMaster\\Assets\\goblin_finance\\" .. tostring(name)
-end
-
-function H.setLine(ln, parent, x1, y1, x2, y2, thick, col, aOv)
-    local ch = H.charts()
-    if ch and ch.SetLine then
-        ch.SetLine(ln, parent, x1, y1, x2, y2, thick, col, aOv)
-    end
-end
+H.applyFont = CH.ApplyFont
+H.asset = CH.AssetPath
+H.setLine = CH.SetLine
 
 function H.createLine(parent, layer, sub)
     if type(parent.CreateLine) == "function" then
@@ -236,24 +201,11 @@ function H.createLine(parent, layer, sub)
     return tx
 end
 
-function H.mkFs(parent, size, weight, justifyH, col, layer)
-    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
-    H.applyFont(fs, size or 10, weight or "regular")
-    if fs.SetJustifyH and justifyH then fs:SetJustifyH(justifyH) end
-    if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
-    if fs.SetWordWrap then fs:SetWordWrap(false) end
-    if col then H.setTextCol(fs, col) end
-    return fs
-end
+H.mkFs = CH.MakeFS
 
 function H.createPill(parent, kind, layer, sub)
     local f = CreateFrame(kind or "Frame", nil, parent)
-    local bg = f:CreateTexture(nil, layer or "BACKGROUND", nil, sub or 1)
-    bg:SetAllPoints(f)
-    if bg.SetTexture then bg:SetTexture(H.asset("pill_r4_fill.tga")) end
-    local brd = f:CreateTexture(nil, layer or "BORDER", nil, (sub or 1) + 1)
-    brd:SetAllPoints(f)
-    if brd.SetTexture then brd:SetTexture(H.asset("pill_r4_stroke.tga")) end
+    local bg, brd = CH.CreatePillTextures(f, layer or "BACKGROUND", sub or 1, layer or "BORDER", (sub or 1) + 1)
     f._bg = bg
     f._brd = brd
     return f
@@ -298,80 +250,12 @@ function H.fmtPx(v)
     return format("%.2f", n)
 end
 
-function H.fmtGold(v)
-    local n = tonumber(v)
-    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local an = abs(n)
-    if an > 0 and an < 0.05 then
-        if an < 0.00005 then n = 0 end
-        return format("%.4fg", n)
-    elseif an > 0 and an < 0.25 then
-        if an < 0.0005 then n = 0 end
-        return format("%.3fg", n)
-    end
-    if an < 0.005 then n = 0 end
-    return format("%.2fg", n)
-end
-
-function H.fmtTickerGold(v)
-    local n = tonumber(v)
-    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local an = abs(n)
-    if an > 0 and an < 0.05 then
-        if an < 0.00005 then n = 0 end
-        return format("%.4fg", n)
-    elseif an > 0 and an < 0.25 then
-        if an < 0.0005 then n = 0 end
-        return format("%.3fg", n)
-    end
-    if an < 0.005 then n = 0 end
-    return format("%.2fg", n)
-end
-
-function H.fmtSign(v, dec)
-    local n = tonumber(v)
-    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local d = dec or 2
-    if abs(n) < (0.5 * (10 ^ (-d))) then n = 0 end
-    local p = n > 0 and "+" or ""
-    return p .. format("%." .. tostring(d) .. "f", n)
-end
+H.fmtGold = CH.FormatAdaptiveGold
+H.fmtTickerGold = CH.FormatAdaptiveGold
+H.fmtSign = CH.FormatSigned
 
 function H.fmtInt(v)
-    local raw = tonumber(v)
-    if raw == nil then return "0" end
-    if raw ~= raw or raw == math.huge or raw == -math.huge then return "--" end
-    local n = floor(abs(raw) + 0.5)
-    if n == 0 then return "0" end
-    local s = format("%.0f", n)
-    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-    return (raw < 0) and ("-" .. out) or out
-end
-
-function H.fmtK(v)
-    local n = tonumber(v)
-    if n == nil then return "0" end
-    if n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local an = abs(n)
-    if an < 0.5 then return "0" end
-    if an >= 1000000 then
-        return format("%.1fm", n / 1000000)
-    elseif an >= 1000 then
-        return format("%.1fk", n / 1000)
-    end
-    return format("%.0f", (n >= 0) and floor(n + 0.5) or -floor(-n + 0.5))
-end
-
-function H.fmtKGold(v)
-    local n = tonumber(v)
-    if n == nil then return "0 g" end
-    if n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local an = abs(n)
-    if an < 0.5 then return "0 g" end
-    if an >= 1000 then
-        return format("%.1fk g", n / 1000)
-    end
-    return format("%.0f g", (n >= 0) and floor(n + 0.5) or -floor(-n + 0.5))
+    return CH.FormatInt(v, "0", "--")
 end
 
 function H.fmtResetGold(v)
@@ -509,7 +393,7 @@ function H.computeXTickIndices(view, snap)
     local plotL = 8
     local plotR = max(plotL + 40, cw - C.AXIS_W)
     local startX, stepX = H.charts().ComputeBarGeometry(plotL, plotR, C.RIGHT_CUSHION, n)
-    local maxSlots = #C.TIME_TICKS
+    local maxSlots = C.TIME_TICK_SLOTS
     local wantTicks = min(maxSlots, n, max(2, floor((n * stepX) / 76)))
     local startIdx = (n >= 20) and max(1, floor(n * 0.06)) or 1
     local prevIdx = 0
@@ -1288,7 +1172,7 @@ function H.buildChartStack(view)
     for i = 1, #subPanes do
         view._syncCross[i] = H.createLine(subPanes[i], "OVERLAY", 5)
         local vg = {}
-        for g = 1, #C.TIME_TICKS do
+        for g = 1, C.TIME_TICK_SLOTS do
             local tx = subPanes[i]:CreateTexture(nil, "BACKGROUND", nil, 2)
             H.setSolid(tx, C.COL.gridV)
             tx:Hide()
@@ -1309,7 +1193,7 @@ function H.buildChartStack(view)
 
     xAxis._ticks = {}
     xAxis._labels = {}
-    for i = 1, #C.TIME_TICKS do
+    for i = 1, C.TIME_TICK_SLOTS do
         local tk = xAxis:CreateTexture(nil, "ARTWORK", nil, 2)
         tk:SetSize(1, 4)
         H.setSolid(tk, C.COL.borderCtrl)
@@ -1718,7 +1602,6 @@ function H.buildRightOrderBookCard(view, rp)
     tierTxt:SetText("0 TIERS | 0 LISTED")
     tierBadge._txt = tierTxt
     view._obTierBadge = tierBadge
-    view._obSpreadBadge = tierBadge
 
     local body = CreateFrame("Frame", nil, card)
     body:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -(C.MOD_HDR_H + 5))
@@ -2062,7 +1945,6 @@ function H.layoutChartArea(view, x, bodyY, cw, bodyH, compactH)
     local xAxisH = C.XAXIS_H
     local stackH = max(140, wrapH - xAxisH)
     view._centerW = cw
-    view._chartWrapH = wrapH
     view._chartStackH = stackH
 
     H.layoutChartPanes(view, view._snap)
@@ -4317,9 +4199,6 @@ function V:SetData(tickerOrItemID, tfKey, returnLabel, snapshotOpts)
     if type(tfKey) == "string" and tfKey ~= "" then
         self._tfKey = H.normTfKey(tfKey)
     end
-    if type(returnLabel) == "string" and returnLabel ~= "" then
-        self._returnLabel = returnLabel
-    end
     if snapshotOpts ~= nil then
         self._snapshotOpts = snapshotOpts
     end
@@ -4383,7 +4262,6 @@ function M.Create(parent, opts)
         _opts = opts,
         _ticker = "TITAN",
         _tfKey = "1H",
-        _returnLabel = "View 1",
         _snapshotOpts = nil,
         _hoverIdx = nil,
         _signalsOpen = false,

@@ -2037,7 +2037,6 @@ function SE.EvaluateCommodityGap(itemID, tiers, opts)
 		deposit = best.deposit,
 		depositHours = durationHours,
 		netProfit = best.netProfit,
-		netProfitAfterDeposit = best.netProfit - best.deposit,
 		roiPct = best.roiPct,
 		gapPct = best.gapPct,
 		dailySold = dailySold,
@@ -2387,7 +2386,6 @@ function SE.EvaluateItemGap(itemID, rawRows, opts)
 		deposit = best.deposit,
 		depositHours = durationHours,
 		netProfit = best.netProfit,
-		netProfitAfterDeposit = best.netProfit - best.deposit,
 		roiPct = best.roiPct,
 		gapPct = best.gapPct,
 		dailySold = dailySold,
@@ -5684,7 +5682,6 @@ local function recalcItemGapDealRemaining(deal)
 	deal.ahCut = ahCut
 	deal.netProfit = netProfit
 	deal.deposit = deposit
-	deal.netProfitAfterDeposit = netProfit - deposit
 	deal.roiPct = roiPct
 	deal.gapPct = gapPct
 	deal.estHoursToSell = estHours
@@ -5877,7 +5874,6 @@ local function applyGapItemCheckRows(deal, rows, itemKey)
 		deal.deposit = fresh.deposit
 		deal.depositHours = fresh.depositHours
 		deal.netProfit = fresh.netProfit
-		deal.netProfitAfterDeposit = fresh.netProfitAfterDeposit
 		deal.roiPct = fresh.roiPct
 		deal.gapPct = fresh.gapPct
 		deal.dailySold = fresh.dailySold

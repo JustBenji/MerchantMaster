@@ -96,24 +96,8 @@ end
 function Transfer.ExportBundle(filters)
     local store, database = ns.Store, db()
     if not store or not database or store.readOnly then return nil, "store unavailable" end
-    local rows
-    if store.SelectRows then
-        rows = store.SelectRows(filters or {})
-    else
-        rows = {}
-        store.IterDays((filters and filters.from) or "0000-00-00", (filters and filters.to) or "9999-99-99", function(day, dayRows)
-            for index, row in ipairs(dayRows or {}) do
-                local ok = not filters or not filters.char or row.char == filters.char
-                if ok and filters and filters.type then ok = row.type == filters.type end
-                if ok then
-                    local copy = {}
-                    for key, value in pairs(row) do copy[key] = value end
-                    rows[#rows + 1] = { row = copy, day = day, index = index }
-                end
-            end
-        end)
-        for i, item in ipairs(rows) do rows[i] = item.row end
-    end
+    if type(store.SelectRows) ~= "function" then return nil, "row selection unavailable" end
+    local rows = store.SelectRows(filters or {})
     if type(rows) ~= "table" then return nil, "row selection failed" end
     local ordered = {}
     for i, row in ipairs(rows) do ordered[i] = { row = row, index = i } end

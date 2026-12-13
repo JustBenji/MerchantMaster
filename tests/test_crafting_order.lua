@@ -172,12 +172,162 @@ end
 app.setTab("recipes")
 drain()
 
+check(ns.BuildCraftingOrderPlan == nil, "CORE-069: retired ns.BuildCraftingOrderPlan removed")
+local function buildCraftingOrderPlan(activeRef, targetQty, orderQueue, opts)
+	opts = opts or {}
+	ns.BeginEval(opts.priceBank)
+	local ok, res = pcall(function()
+		local profMap = opts.profMap or ns.GetPlayerProfessions()
+		local repState = opts.repState or ns.GetMerchantReputation()
+		local counts = opts.ownedCounts or {}
+		local countsByID = type(opts.ownedCountsByID) == "table" and opts.ownedCountsByID or nil
+		local subMode = opts.subCraftMode or "smart"
+		local overrides = opts.subCraftOverrides
+		local deductOwned = (opts.deductOwned == true)
+		local applyAHCut = (opts.applyAHCut ~= false)
+		local queueEntries = {}
+		if type(orderQueue) == "table" then
+			for _, q in ipairs(orderQueue) do
+				local qQty = math.floor((tonumber(q and q.qty) or 0) + 0.5)
+				if qQty > 0 then
+					local qRec = ns.ResolveCraftingOrderRecipe(q, profMap, false)
+					if qRec then
+						local qMade = math.max(1, tonumber(qRec.numMade) or 1)
+						local qBatches = math.ceil(qQty / qMade)
+						local qOut = qBatches * qMade
+						local qReused = tonumber(q.reusedQty) or 0
+						queueEntries[#queueEntries + 1] = {
+							recipe = qRec, idx = qRec.idx, spellID = qRec.spellID,
+							outputItemID = qRec.outputItemID, prof = qRec.prof,
+							name = ns.GetRecipeDisplayName(qRec), reqQty = qQty,
+							batches = qBatches, actualOutput = qOut,
+							reagentOverride = (type(q.reagentOverride) == "table" and #q.reagentOverride > 0) and q.reagentOverride or nil,
+							reusedQty = (qReused > 0) and math.min(qOut, math.floor(qReused + 0.5)) or nil,
+						}
+					end
+				end
+			end
+		end
+		local queueGroups = ns.BuildCraftOrderGroups(queueEntries)
+		local queueRows, queueCost, queueMissing = {}, 0, 0
+		if #queueGroups > 0 then
+			queueRows, queueCost, queueMissing = ns.BuildHierarchicalShoppingList(queueGroups, {
+				profMap = profMap, repState = repState, subCraftMode = subMode,
+				subCraftOverrides = overrides, ownedCounts = counts,
+				ownedCountsByID = countsByID, deductOwned = deductOwned,
+			})
+		end
+		local completeQueueCost = 0
+		if #queueEntries > 0 then
+			if queueMissing == 0 then
+				completeQueueCost = queueCost
+			else
+				completeQueueCost = nil
+			end
+		end
+		local recipe
+		if activeRef ~= nil then
+			recipe = ns.ResolveCraftingOrderRecipe(activeRef, profMap, false)
+		else
+			recipe = ns.ResolveCraftingOrderRecipe(nil, profMap, true)
+		end
+		if not recipe then
+			if #queueEntries > 0 then
+				return {
+					recipe = nil, row = nil, queueEntries = queueEntries, queueRows = queueRows,
+					queueCost = completeQueueCost, rawQueueCost = queueCost, queueMissing = queueMissing,
+				}
+			end
+			return nil
+		end
+		local row = ns.BuildRecipeRow(recipe, {
+			profMap = profMap, repState = repState, ownedCounts = counts, applyAHCut = applyAHCut,
+			subCraftMode = subMode, subCraftOverrides = overrides,
+			outlierPrices = opts.outlierPrices, priceBank = opts.priceBank,
+		})
+		local numMade = math.max(1, tonumber(recipe.numMade) or tonumber(row.numMade) or 1)
+		local reqQty = math.max(1, math.floor((tonumber(targetQty) or numMade) + 0.5))
+		local batches = math.ceil(reqQty / numMade)
+		local actualOutput = batches * numMade
+		local demand = {}
+		for _, pair in ipairs(ns.ResolveRecipeReagents(recipe) or {}) do
+			if pair[1] and pair[2] and pair[2] > 0 then
+				demand[#demand + 1] = { itemID = pair[1], qty = pair[2] * batches, role = "Reagent", parentProf = recipe.prof }
+			end
+		end
+		local baseOpts = {
+			profMap = profMap, repState = repState, ownedCounts = counts,
+			ownedCountsByID = countsByID, deductOwned = deductOwned,
+		}
+		local function runList(mode, ov)
+			return ns.BuildShoppingListRows(demand, {
+				profMap = baseOpts.profMap, repState = baseOpts.repState, subCraftMode = mode,
+				subCraftOverrides = ov, ownedCounts = baseOpts.ownedCounts,
+				ownedCountsByID = baseOpts.ownedCountsByID, deductOwned = baseOpts.deductOwned,
+			})
+		end
+		local orderRows, orderCost, missingCount = runList(subMode, overrides)
+		local _, buyAllCost, buyMissing = runList("buy_only", nil)
+		local _, bestAllSubCost, bestAllMissing = runList("all_sub", nil)
+		local _, smartMyProfCost, smartMissing = runList("smart", nil)
+		local craftableMatCount, selfCraftCount, canDoSelfCount, needProfSelfCount = 0, 0, 0, 0
+		local seenCraftable, seenSelf = {}, {}
+		for _, r in ipairs(orderRows) do
+			local rKey = r.itemID or r.name
+			if rKey and (r.craftUnitPrice ~= nil or r.craftProfLabel ~= nil) and not seenCraftable[rKey] then
+				seenCraftable[rKey] = true
+				craftableMatCount = craftableMatCount + 1
+			end
+			if r.makeMyself and rKey and not seenSelf[rKey] then
+				seenSelf[rKey] = true
+				selfCraftCount = selfCraftCount + 1
+				if r.craftCanDo then canDoSelfCount = canDoSelfCount + 1 else needProfSelfCount = needProfSelfCount + 1 end
+			end
+		end
+		local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+		local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
+		local unitGross = row.ahValue or row.unitAH
+		local grossSale = (row.sellable and unitGross) and (unitGross * actualOutput) or nil
+		local netSale = grossSale and ((applyAHCut and not row.usedVendorFloor) and math.floor(grossSale * ahNetMult + 0.5) or grossSale) or nil
+		local completeOrderCost = (missingCount == 0 and #demand > 0) and orderCost or (#demand == 0 and 0 or nil)
+		local completeBuyAllCost = (buyMissing == 0 and #demand > 0) and buyAllCost or nil
+		local completeBestSubCost = (bestAllMissing == 0 and #demand > 0) and bestAllSubCost or nil
+		local completeSmartCost = (smartMissing == 0 and #demand > 0) and smartMyProfCost or nil
+		local netProfit = (netSale ~= nil and completeOrderCost ~= nil) and (netSale - completeOrderCost) or nil
+		local marginPct = (netProfit ~= nil and completeOrderCost and completeOrderCost > 0) and ((netProfit / completeOrderCost) * 100) or nil
+		local dailySold = row.dailySold
+		if type(opts.salesPerDay) == "number" then
+			dailySold = opts.salesPerDay
+		elseif opts.statsContext and ns.RecipeStats and ns.RecipeStats.Get then
+			local okStat, statRow = pcall(ns.RecipeStats.Get, recipe, opts.statsContext)
+			if okStat and type(statRow) == "table" and type(statRow.salesPerDay) == "number" then
+				dailySold = statRow.salesPerDay
+			end
+		end
+		return {
+			recipe = recipe, row = row, reqQty = reqQty, numMade = numMade, batches = batches,
+			actualOutput = actualOutput, orderRows = orderRows, orderCost = completeOrderCost,
+			rawOrderCost = orderCost, missingCount = missingCount, buyAllCost = completeBuyAllCost,
+			bestAllSubCost = completeBestSubCost, smartMyProfCost = completeSmartCost,
+			savingsVsBuyAll = (completeBuyAllCost and completeOrderCost) and (completeBuyAllCost - completeOrderCost) or nil,
+			craftableMatCount = craftableMatCount, selfCraftCount = selfCraftCount,
+			canDoSelfCount = canDoSelfCount, needProfSelfCount = needProfSelfCount,
+			grossSale = grossSale, netSale = netSale, netProfit = netProfit, marginPct = marginPct,
+			dailySold = dailySold, queueEntries = queueEntries, queueRows = queueRows,
+			rawQueueCost = queueCost, queueCost = completeQueueCost, queueMissing = queueMissing,
+		}
+	end)
+	ns.EndEval()
+	if not ok then error(res, 0) end
+	return res
+end
+
 -- Planning remains independent of the removed crafting window.
 local planRecipe, planQty, currentPlan
 local function rebuildPlan()
 	local ctx = app.buildSuperListContext()
 	ns.BeginEval(app.getUIPriceBank())
-	currentPlan = ns.BuildCraftingOrderPlan(planRecipe, planQty, MerchantMasterDB.craftOrderQueue, {
+	currentPlan = buildCraftingOrderPlan(planRecipe, planQty, MerchantMasterDB.craftOrderQueue, {
 		profMap = ctx.profMap, repState = ctx.repState, ownedCounts = ctx.counts,
 		subCraftMode = MerchantMasterDB.subCraftMode, subCraftOverrides = MerchantMasterDB.subCraftOverrides,
 		deductOwned = MerchantMasterDB.craftOrderDeductOwned == true, applyAHCut = MerchantMasterDB.applyAHCut ~= false,
@@ -442,7 +592,7 @@ if spyglassRec then
 	end
 	priceTreeCheaperToCraft(spyglassRec, 1)
 	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-	local spyPlan = ns.BuildCraftingOrderPlan(spyglassRec, 1, nil, {
+	local spyPlan = buildCraftingOrderPlan(spyglassRec, 1, nil, {
 		profMap = {},
 		subCraftMode = "all_sub",
 		deductOwned = false,
@@ -466,7 +616,7 @@ MerchantMasterDB.ahPrices[econ][synMid] = { price = 50, qty = 50, at = time() } 
 MerchantMasterDB.ahPrices[econ][synTop] = { price = 200, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local roundPlan = ns.BuildCraftingOrderPlan(recTop, 1, nil, {
+local roundPlan = buildCraftingOrderPlan(recTop, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -475,7 +625,7 @@ check(roundPlan.orderCost == 50 and roundPlan.orderRows[1].makeMyself == false a
 	"Best Price buys synMid for 50c instead of crafting 1 rounded batch for 60c")
 
 local synLeafName = ns.ItemName(synLeaf)
-local ownedFlipPlan = ns.BuildCraftingOrderPlan(recTop, 1, nil, {
+local ownedFlipPlan = buildCraftingOrderPlan(recTop, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [synLeafName] = 5 },
@@ -520,9 +670,9 @@ check(ns.ResolveCraftingOrderRecipe({ idx = 999999, spellID = 88888888, outputIt
 	"Unresolved explicit table reference returns nil instead of falling back to first recipe")
 check(ns.ResolveCraftingOrderRecipe(77777777, {}) == nil,
 	"Unresolved explicit numeric itemID returns nil")
-check(ns.BuildCraftingOrderPlan({ spellID = 88888888 }, 5, nil, {}) == nil,
+check(buildCraftingOrderPlan({ spellID = 88888888 }, 5, nil, {}) == nil,
 	"BuildCraftingOrderPlan rejects stale explicit activeRef")
-local staleQueuePlan = ns.BuildCraftingOrderPlan(grfRec, 2, {
+local staleQueuePlan = buildCraftingOrderPlan(grfRec, 2, {
 	{ idx = 999999, spellID = 88888888, outputItemID = 77777777, prof = "alchemy", qty = 10 },
 }, { profMap = {} })
 check(#staleQueuePlan.queueEntries == 0 and #staleQueuePlan.queueRows == 0,
@@ -573,7 +723,7 @@ MerchantMasterDB.ahPrices[econ][compMid] = { price = 50, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][compLeaf] = { price = 80, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][compParent] = { price = 300, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local compPlan = ns.BuildCraftingOrderPlan(recCompParent, 1, nil, {
+local compPlan = buildCraftingOrderPlan(recCompParent, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(compLeaf)] = 1 },
@@ -598,7 +748,7 @@ MerchantMasterDB.ahPrices[econ][surpBranchA] = { price = 200, qty = 50, at = tim
 MerchantMasterDB.ahPrices[econ][surpBranchB] = { price = 200, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][surpRoot] = { price = 500, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local surpPlan = ns.BuildCraftingOrderPlan(recSurpRoot, 1, nil, {
+local surpPlan = buildCraftingOrderPlan(recSurpRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -609,13 +759,13 @@ check(surpPlan.orderCost == 40, "Surplus from 2x intermediate batch supplies sec
 MerchantMasterDB.ahPrices[econ][surpLeaf] = { price = 60, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][surpMid] = { price = 50, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local singleBranchPlan = ns.BuildCraftingOrderPlan(recBranchA, 1, nil, {
+local singleBranchPlan = buildCraftingOrderPlan(recBranchA, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
 })
 check(singleBranchPlan.orderCost == 50, "Single branch needing 1 unit buys on AH for 50c instead of crafting 2x batch for 60c")
-local sharedBatchPlan = ns.BuildCraftingOrderPlan(recSurpRoot, 1, nil, {
+local sharedBatchPlan = buildCraftingOrderPlan(recSurpRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -655,7 +805,7 @@ MerchantMasterDB.ahPrices[econ][surpOther] = { price = 80, qty = 50, at = time()
 MerchantMasterDB.ahPrices[econ][990038] = { price = 70, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][990039] = { price = 500, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local trapPlan = ns.BuildCraftingOrderPlan(recTrapRoot, 1, nil, {
+local trapPlan = buildCraftingOrderPlan(recTrapRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -728,13 +878,13 @@ MerchantMasterDB.ahPrices[econ][ownPriceyB] = { price = 100, qty = 50, at = time
 MerchantMasterDB.ahPrices[econ][ownRootAB] = { price = 500, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][ownRootBA] = { price = 500, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local planAB = ns.BuildCraftingOrderPlan(recRootAB, 1, nil, {
+local planAB = buildCraftingOrderPlan(recRootAB, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(ownSharedLeaf)] = 1 },
 	deductOwned = true,
 })
-local planBA = ns.BuildCraftingOrderPlan(recRootBA, 1, nil, {
+local planBA = buildCraftingOrderPlan(recRootBA, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(ownSharedLeaf)] = 1 },
@@ -783,7 +933,7 @@ MerchantMasterDB.ahPrices[econ][cCheap] = { price = 1, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][cPricey] = { price = 100, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][cRoot] = { price = 900, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local cSurpPlan = ns.BuildCraftingOrderPlan(recCRoot, 1, nil, {
+local cSurpPlan = buildCraftingOrderPlan(recCRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -853,7 +1003,7 @@ for pIdx, p in ipairs(perms) do
 	local rPerm = { idx = 100020 + pIdx, spellID = 1000020 + pIdx, name = "PermRoot" .. pIdx, prof = "alchemy", skill = 1, numMade = 1, outputItemID = permRoot, sellable = true, reagents = { { p[1], 1 }, { p[2], 1 }, { p[3], 1 } } }
 	ns.RECIPES_BY_OUTPUT[permRoot] = { rPerm }
 	if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-	local pPlan = ns.BuildCraftingOrderPlan(rPerm, 1, nil, {
+	local pPlan = buildCraftingOrderPlan(rPerm, 1, nil, {
 		profMap = { alchemy = 300 },
 		subCraftMode = "all_sub",
 		ownedCounts = { [ns.ItemName(permLeaf)] = 1 },
@@ -865,7 +1015,7 @@ local rNestedSuper = { idx = 100029, spellID = 1000029, name = "PermNestedSuper"
 ns.RECIPES_BY_OUTPUT[permRoot] = { { idx = 100028, spellID = 1000028, name = "PermRoot50_1_100", prof = "alchemy", skill = 1, numMade = 1, outputItemID = permRoot, sellable = true, reagents = { { perm50, 1 }, { perm1, 1 }, { perm100, 1 } } } }
 ns.RECIPES_BY_OUTPUT[permSuper] = { rNestedSuper }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local nestedPermPlan = ns.BuildCraftingOrderPlan(rNestedSuper, 1, nil, {
+local nestedPermPlan = buildCraftingOrderPlan(rNestedSuper, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(permLeaf)] = 1 },
@@ -961,13 +1111,13 @@ MerchantMasterDB.ahPrices[econ][pExParent] = { price = 500, qty = 50, at = time(
 MerchantMasterDB.ahPrices[econ][pExWrapB] = { price = 400, qty = 50, at = time() }
 MerchantMasterDB.ahPrices[econ][pExRoot] = { price = 900, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local pExAutoPlan = ns.BuildCraftingOrderPlan(recPExRoot, 1, nil, {
+local pExAutoPlan = buildCraftingOrderPlan(recPExRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(pExLeaf)] = 1 },
 	deductOwned = true,
 })
-local pExForcedPlan = ns.BuildCraftingOrderPlan(recPExRoot, 1, nil, {
+local pExForcedPlan = buildCraftingOrderPlan(recPExRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	subCraftOverrides = { [pExChild] = "craft" },
@@ -1006,7 +1156,7 @@ MerchantMasterDB.ahPrices[econ][mixSubRoot] = { price = 900, qty = 50, at = time
 MerchantMasterDB.ahPrices[econ][mixSurpRoot] = { price = 900, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local mixTopPlan = ns.BuildCraftingOrderPlan(recMixTopRoot, 1, nil, {
+local mixTopPlan = buildCraftingOrderPlan(recMixTopRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -1022,14 +1172,14 @@ check(mixTerms ~= nil and #mixTerms == 2 and mixTerms[1].itemID == mixOre and (m
 	and mixTerms[2].itemID == mixBar and (mixTerms[2].needed or mixTerms[2].remaining) == 1,
 	"Mixed top-level shopping list sends 1x raw ore + 1x remainder bar to built-in AH Buyer")
 
-local mixSubPlan = ns.BuildCraftingOrderPlan(recMixSubRoot, 1, nil, {
+local mixSubPlan = buildCraftingOrderPlan(recMixSubRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
 })
 check(mixSubPlan.orderCost == 110, "Nested sub-mat 3x of 2-yield item also chooses 110c mixed batch + AH top-up")
 
-local mixSurpWinPlan = ns.BuildCraftingOrderPlan(recMixSurpRoot, 1, nil, {
+local mixSurpWinPlan = buildCraftingOrderPlan(recMixSurpRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -1076,7 +1226,7 @@ MerchantMasterDB.ahPrices[econ][poSingleRoot] = { price = 1000, qty = 50, at = t
 MerchantMasterDB.ahPrices[econ][poLargeRoot] = { price = 5000, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local poPlanTop4 = ns.BuildCraftingOrderPlan(recPOTop4, 1, nil, {
+local poPlanTop4 = buildCraftingOrderPlan(recPOTop4, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(poLeaf)] = 1 },
@@ -1092,7 +1242,7 @@ local poRowsNested, poCostNested = ns.BuildShoppingListRows({ { itemID = poNeste
 })
 check(poCostNested == 100 and #poRowsNested >= 3, "Nested sub-craft 4x of 2-yield with 1 owned batch also achieves 100c (not 200c)")
 
-local poPlanTop5 = ns.BuildCraftingOrderPlan(recPOTop5, 1, nil, {
+local poPlanTop5 = buildCraftingOrderPlan(recPOTop5, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(poLeaf)] = 1 },
@@ -1100,7 +1250,7 @@ local poPlanTop5 = ns.BuildCraftingOrderPlan(recPOTop5, 1, nil, {
 })
 check(poPlanTop5.orderCost == 150, "Non-multiple 5x of 2-yield with 1 owned batch crafts 2 (0c) + buys 3 (150c) = 150c (not 250c)")
 
-local poPlanSingle = ns.BuildCraftingOrderPlan(recPOSingle, 1, nil, {
+local poPlanSingle = buildCraftingOrderPlan(recPOSingle, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(poLeaf)] = 1 },
@@ -1108,7 +1258,7 @@ local poPlanSingle = ns.BuildCraftingOrderPlan(recPOSingle, 1, nil, {
 })
 check(poPlanSingle.orderCost == 50, "Single-output 2x with 1 owned ingredient crafts 1 (0c) + buys 1 (50c) = 50c (not 100c)")
 
-local poPlanLarge = ns.BuildCraftingOrderPlan(recPOLarge, 1, nil, {
+local poPlanLarge = buildCraftingOrderPlan(recPOLarge, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(poLeaf)] = 3 },
@@ -1141,14 +1291,14 @@ MerchantMasterDB.ahPrices[econ][nbRoot4] = { price = 1000, qty = 100, at = time(
 MerchantMasterDB.ahPrices[econ][nbRoot31] = { price = 5000, qty = 100, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local nbPlan4 = ns.BuildCraftingOrderPlan(recNBRoot4, 1, nil, {
+local nbPlan4 = buildCraftingOrderPlan(recNBRoot4, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
 })
 check(nbPlan4.orderCost == 90, "Nested 3-yield child batch boundary splits 4x into 3 crafted (60c) + 1 bought (30c) = 90c (not 120c)")
 
-local nbPlan31 = ns.BuildCraftingOrderPlan(recNBRoot31, 1, nil, {
+local nbPlan31 = buildCraftingOrderPlan(recNBRoot31, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -1176,7 +1326,7 @@ MerchantMasterDB.ahPrices[econ][upTopRoot] = { price = 900, qty = 50, at = time(
 MerchantMasterDB.ahPrices[econ][upSubRoot] = { price = 900, qty = 50, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local upTopPlan = ns.BuildCraftingOrderPlan(recUPTopRoot, 1, nil, {
+local upTopPlan = buildCraftingOrderPlan(recUPTopRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(upLeaf)] = 1 },
@@ -1185,7 +1335,7 @@ local upTopPlan = ns.BuildCraftingOrderPlan(recUPTopRoot, 1, nil, {
 check(upTopPlan.orderCost == 50 and upTopPlan.missingCount == 0 and upTopPlan.craftableMatCount == 1 and upTopPlan.selfCraftCount == 1,
 	"Unpriced excess ingredient still crafts 1 owned unit (0c) + buys 1 on AH (50c) = 50c (not 100c)")
 
-local upSubPlan = ns.BuildCraftingOrderPlan(recUPSubRoot, 1, nil, {
+local upSubPlan = buildCraftingOrderPlan(recUPSubRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	ownedCounts = { [ns.ItemName(upLeaf)] = 1 },
@@ -1216,7 +1366,7 @@ MerchantMasterDB.ahPrices[econ][lcmMid] = { price = 230, qty = 100, at = time() 
 MerchantMasterDB.ahPrices[econ][lcmRoot] = { price = 9000, qty = 100, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local lcmPlan = ns.BuildCraftingOrderPlan(recLCMRoot, 1, nil, {
+local lcmPlan = buildCraftingOrderPlan(recLCMRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
@@ -1251,13 +1401,13 @@ MerchantMasterDB.ahPrices[econ][ib8] = { price = 21, qty = 500, at = time() }
 MerchantMasterDB.ahPrices[econ][ibRoot] = { price = 99999, qty = 500, at = time() }
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
-local ibPlanNoDeduct = ns.BuildCraftingOrderPlan(recIBRoot, 1, nil, {
+local ibPlanNoDeduct = buildCraftingOrderPlan(recIBRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = false,
 	ownedCounts = {},
 })
-local ibPlanDeduct = ns.BuildCraftingOrderPlan(recIBRoot, 1, nil, {
+local ibPlanDeduct = buildCraftingOrderPlan(recIBRoot, 1, nil, {
 	profMap = { alchemy = 300 },
 	subCraftMode = "all_sub",
 	deductOwned = true,
@@ -1343,11 +1493,11 @@ local rowsTE, costTE = ns.BuildShoppingListRows({
 check(costET == 400 and costTE == 400 and rowsET[1].makeMyself == true and rowsTE[1].makeMyself == true,
 	"Cross-profession merged material preserves tailoring eligibility (400c Craft in both engineering-first and tailoring-first)")
 
-local qPlanET = ns.BuildCraftingOrderPlan(recEng, 1, {
+local qPlanET = buildCraftingOrderPlan(recEng, 1, {
 	{ idx = recEng.idx, spellID = recEng.spellID, outputItemID = cpEngOut, qty = 1 },
 	{ idx = recTailor.idx, spellID = recTailor.spellID, outputItemID = cpTailorOut, qty = 1 },
 }, { subCraftMode = "smart", profMap = {} })
-local qPlanTE = ns.BuildCraftingOrderPlan(recEng, 1, {
+local qPlanTE = buildCraftingOrderPlan(recEng, 1, {
 	{ idx = recTailor.idx, spellID = recTailor.spellID, outputItemID = cpTailorOut, qty = 1 },
 	{ idx = recEng.idx, spellID = recEng.spellID, outputItemID = cpEngOut, qty = 1 },
 }, { subCraftMode = "smart", profMap = {} })

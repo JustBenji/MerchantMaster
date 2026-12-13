@@ -92,133 +92,34 @@ local function paintTopAccent(tex, pal)
 end
 
 -- Combat-safe, zero-idle-OnUpdate micro-animation & tooltip helpers.
--- Delegates to shared ns.Theme (FadeAlpha/StopFade/AttachTactileMicroUX/LiftTooltip),
--- with minimal instant fallback for standalone MailHelper tests without UI_Theme.
-local mailAttachPressFeedback, mailLiftTooltip
-do
-    local function safeHook(frame, eventName, fn)
-        if not (frame and fn) then return end
-        if frame.HookScript then
-            local ok = pcall(frame.HookScript, frame, eventName, fn)
-            if ok then return end
-        end
-        if frame.GetScript and frame.SetScript then
-            local prev = frame:GetScript(eventName)
-            if prev then
-                frame:SetScript(eventName, function(...)
-                    prev(...)
-                    return fn(...)
-                end)
-            else
-                frame:SetScript(eventName, fn)
-            end
-        end
+-- Delegates directly to shared ns.Theme (AttachTactileMicroUX / AttachButtonPressFeedback / LiftTooltip).
+local function mailLiftTooltip(tip)
+    local T = ns.Theme
+    if T and type(T.LiftTooltip) == "function" then
+        T.LiftTooltip(tip or _G.GameTooltip)
+    elseif ns._mmHostAnim and type(ns._mmHostAnim.LiftTooltip) == "function" then
+        ns._mmHostAnim.LiftTooltip(tip or _G.GameTooltip)
     end
+end
 
-    mailLiftTooltip = function(tip)
-        local T = ns.Theme
-        if T and type(T.LiftTooltip) == "function" then
-            T.LiftTooltip(tip or _G.GameTooltip)
-        elseif ns._mmHostAnim and type(ns._mmHostAnim.LiftTooltip) == "function" then
-            ns._mmHostAnim.LiftTooltip(tip or _G.GameTooltip)
-        end
-    end
-
-    local function shiftY(target, down)
-        if not (target and target.GetNumPoints and target.GetPoint and target.ClearAllPoints and target.SetPoint) then return end
-        local want = (down == true)
-        local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
-        if inCombat and want then return end
-        if inCombat and target.IsProtected then
-            local ok, prot = pcall(target.IsProtected, target)
-            if ok and prot then return end
-        end
-        if (target._mmPressShifted == true) == want then return end
-        if not target._mmRestPts then
-            local n = target:GetNumPoints() or 0
-            if n <= 0 then return end
-            local pts = {}
-            for i = 1, n do
-                local pt, rel, relPt, x, y = target:GetPoint(i)
-                if pt then pts[#pts + 1] = { pt, rel, relPt, tonumber(x) or 0, tonumber(y) or 0 } end
-            end
-            if #pts == 0 then return end
-            target._mmRestPts = pts
-        end
-        target._mmPressShifted = want
-        local dy = want and -1 or 0
-        target:ClearAllPoints()
-        for i = 1, #target._mmRestPts do
-            local p = target._mmRestPts[i]
-            target:SetPoint(p[1], p[2], p[3], p[4], p[5] + dy)
-        end
-    end
-
-    mailAttachPressFeedback = function(btn, opts)
-        if not btn or btn._mmPressBound then return btn end
-        opts = opts or {}
-        local T = ns.Theme
-        if not opts.hoverTex and T and type(T.AttachButtonPressFeedback) == "function" then
-            btn._mmPressBound = true
-            pcall(T.AttachButtonPressFeedback, btn, opts)
-            return btn
-        end
-        if not opts.hoverTex and ns._mmHostAnim and type(ns._mmHostAnim.AttachPressFeedback) == "function" then
-            return ns._mmHostAnim.AttachPressFeedback(btn, opts)
-        end
+local function mailAttachPressFeedback(btn, opts)
+    if not btn or btn._mmPressBound then return btn end
+    opts = opts or {}
+    local T = ns.Theme
+    if T and type(T.AttachTactileMicroUX) == "function" then
         btn._mmPressBound = true
-        local hoverTex = opts.hoverTex
-        local hoverAlpha = tonumber(opts.hoverAlpha) or 0.14
-        local hoverDur = tonumber(opts.hoverDur) or 0.09
-        local function getTarget()
-            if opts.noShift then return nil end
-            return opts.target or btn._mmPressTarget or btn.fs or btn._mmLabel or btn.nameFs
-        end
-        local function setHovInstant(a)
-            if not hoverTex then return end
-            if hoverTex.SetAlpha then hoverTex:SetAlpha(a) end
-            if hoverTex.SetShown then hoverTex:SetShown(a > 0.005)
-            elseif a > 0.005 and hoverTex.Show then hoverTex:Show()
-            elseif a <= 0.005 and hoverTex.Hide then hoverTex:Hide() end
-        end
-        if hoverTex then setHovInstant(0) end
-        if hoverTex and not opts.noHoverHook then
-            safeHook(btn, "OnEnter", function(self)
-                if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
-                local th = ns.Theme
-                if th and type(th.FadeAlpha) == "function" then
-                    th.FadeAlpha(hoverTex, hoverAlpha, hoverDur, false)
-                else
-                    setHovInstant(hoverAlpha)
-                end
-            end)
-            safeHook(btn, "OnLeave", function(self)
-                shiftY(getTarget(), false)
-                local th = ns.Theme
-                if th and type(th.FadeAlpha) == "function" then
-                    th.FadeAlpha(hoverTex, 0, hoverDur, true)
-                else
-                    setHovInstant(0)
-                end
-            end)
-        end
-        safeHook(btn, "OnMouseDown", function(self)
-            if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
-            shiftY(getTarget(), true)
-        end)
-        safeHook(btn, "OnMouseUp", function(self)
-            shiftY(getTarget(), false)
-        end)
-        safeHook(btn, "OnHide", function(self)
-            shiftY(getTarget(), false)
-            if hoverTex then
-                local th = ns.Theme
-                if th and type(th.StopFade) == "function" then th.StopFade(hoverTex) end
-                setHovInstant(0)
-            end
-        end)
+        pcall(T.AttachTactileMicroUX, btn, opts)
         return btn
     end
+    if not opts.hoverTex and T and type(T.AttachButtonPressFeedback) == "function" then
+        btn._mmPressBound = true
+        pcall(T.AttachButtonPressFeedback, btn, opts)
+        return btn
+    end
+    if not opts.hoverTex and ns._mmHostAnim and type(ns._mmHostAnim.AttachPressFeedback) == "function" then
+        return ns._mmHostAnim.AttachPressFeedback(btn, opts)
+    end
+    return btn
 end
 
 local function matchSubjectPrefix(subject, globalTmpl, fallbackSubstr)
@@ -497,11 +398,11 @@ function MH.GetState()
         refreshPending = state.refreshPending == true,
         lastCheckInboxAt = state.lastCheckInboxAt,
         presetPage = state.presetPage,
-        barShown = (MH.bar ~= nil and MH.bar.IsShown and MH.bar:IsShown()) == true,
+        barShown = false,
         presetsPanelShown = (MH.presetsPanel ~= nil and MH.presetsPanel.IsShown and MH.presetsPanel:IsShown()) == true,
         itemPickerShown = (MH.itemPickerPanel ~= nil and MH.itemPickerPanel.IsShown and MH.itemPickerPanel:IsShown()) == true,
         openMailBtnShown = (MH.openMailBtn ~= nil and MH.openMailBtn.IsShown and MH.openMailBtn:IsShown()) == true,
-        inboxQuickStripShown = (MH.inboxQuickStrip ~= nil and MH.inboxQuickStrip.IsShown and MH.inboxQuickStrip:IsShown()) == true,
+        inboxQuickStripShown = false,
         pendingConfirm = state.pendingConfirm and state.pendingConfirm.recipient or nil,
         bypassConfirmRecipient = state.bypassConfirmRecipient,
         pendingInitialDock = state.pendingInitialDock == true,
@@ -991,7 +892,6 @@ local function hideAllMailPanels()
     safeHide(MH.presetsPanel)
     safeHide(MH.writDumpBar)
     safeHide(MH.openMailBtn)
-    safeHide(MH.inboxQuickStrip)
 end
 
 local function computeMailDockState()
@@ -3011,8 +2911,7 @@ local function hookBlizzardMailVisibility()
             state._lastVisSig = nil
             if isItemPickerShown()
                 or (MH.presetsPanel and MH.presetsPanel.IsShown and MH.presetsPanel:IsShown())
-                or (MH.openMailBtn and MH.openMailBtn.IsShown and MH.openMailBtn:IsShown())
-                or (MH.inboxQuickStrip and MH.inboxQuickStrip.IsShown and MH.inboxQuickStrip:IsShown()) then
+                or (MH.openMailBtn and MH.openMailBtn.IsShown and MH.openMailBtn:IsShown()) then
                 hideAllMailPanels()
             end
             return
@@ -3023,7 +2922,6 @@ local function hookBlizzardMailVisibility()
                 hidePickerInternal(MH.itemPickerPanel)
                 safeHide(MH.presetsPanel)
                 safeHide(MH.writDumpBar)
-                safeHide(MH.inboxQuickStrip)
                 if MH.UpdateOpenMailButton then MH.UpdateOpenMailButton() end
             else
                 hideAllMailPanels()
@@ -3072,12 +2970,8 @@ local function hookBlizzardMailVisibility()
             end
             hideAllMailPanels()
             setMailOpenEventsRegistered(false)
-            if not state.pendingMount then
-                setRegenWatch(false)
-            else
-                state.pendingMount = false
-                setRegenWatch(false)
-            end
+            state.pendingMount = false
+            setRegenWatch(false)
         end)
     end
     hookShowHide(_G.SendMailFrame)
@@ -4103,61 +3997,6 @@ local function createWritDumpBar(mf)
     return bar
 end
 
-local function createInboxQuickStrip(inboxFrame)
-    local strip = _G.CreateFrame("Frame", "MerchantMasterInboxQuickStrip", inboxFrame)
-    strip:SetHeight(24)
-    strip:SetWidth(30)
-    strip:SetPoint("TOPRIGHT", inboxFrame, "TOPRIGHT", -14, -26)
-    strip:Hide()
-
-    local theme = ns.Theme
-    if theme and type(theme.NineApple) == "function" then
-        strip._bgSurf = theme.NineApple(strip, "pill", "cardBg", "borderStrong", { noSpecular = true })
-    end
-
-    strip.buttons = {}
-    for i = 1, 6 do
-        local b = _G.CreateFrame("Button", nil, strip)
-        b:SetSize(18, 18)
-        b:SetPoint("LEFT", strip, "LEFT", 5 + (i - 1) * 21, 0)
-        local tex = b:CreateTexture(nil, "ARTWORK")
-        if tex.SetAllPoints then tex:SetAllPoints(b) else tex:SetSize(18, 18); tex:SetPoint("CENTER", 0, 0) end
-        tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        b.iconTex = tex
-        b:SetScript("OnClick", function(self)
-            local e = self._entry
-            if not e then return end
-            local tab2 = _G.MailFrameTab2
-            if tab2 and type(tab2.Click) == "function" then
-                pcall(tab2.Click, tab2)
-            elseif type(_G.MailFrameTab_OnClick) == "function" then
-                pcall(_G.MailFrameTab_OnClick, tab2, 2)
-            end
-            applyPresetRecipient(e.name, true)
-        end)
-        attachMailTooltip(b,
-            function(self) return self._entry and self._entry.name or "" end,
-            function(self)
-                local e = self._entry
-                if not e then return {} end
-                return {
-                    "Roles: " .. tostring(e.allRolesText or e.roleLabel or ""),
-                    "Click to switch to Send Mail and fill this recipient.",
-                }
-            end)
-        b:Hide()
-        strip.buttons[i] = b
-    end
-
-    local function paintStrip()
-        paintSurfaceFallback(strip._bgSurf)
-    end
-    if theme and type(theme.RegisterWidget) == "function" then
-        theme.RegisterWidget(strip, paintStrip)
-    end
-    return strip
-end
-
 local function createItemPickerPanel(mf)
     local panel = _G.CreateFrame("Frame", "MerchantMasterMailItemsPanel", mf)
     panel:SetWidth(MH.DOCK_PANEL_WIDTH)
@@ -4548,9 +4387,6 @@ local function anchorOpenMailButton(btn, omf)
         btn:SetSize(w, 21)
         btn:SetPoint("BOTTOMLEFT", omf, "BOTTOMLEFT", 8, 6)
     end
-    if btn._cushionTex and btn._cushionTex.SetTexCoord then
-        btn._cushionTex:SetTexCoord(0, w / 72, 0, 21 / 72)
-    end
 end
 
 function MH.MountOpenMailButton()
@@ -4874,10 +4710,6 @@ function MH.MountPresetPanels()
         MH.writDumpBar = createWritDumpBar(mf)
     end
     MH.MountOpenMailButton()
-    local inbox = _G.InboxFrame
-    if inbox and not MH.inboxQuickStrip then
-        MH.inboxQuickStrip = createInboxQuickStrip(inbox)
-    end
     hookBlizzardMailVisibility()
     return true
 end
@@ -5240,12 +5072,6 @@ function MH.RefreshPresetsUI(opts)
         MH.UpdateOpenMailButton()
     end
 
-    -- 3. Keep legacy Inbox quick strip hidden
-    local strip = MH.inboxQuickStrip
-    if strip and strip.Hide then
-        strip:Hide()
-    end
-
     if not skipItemPicker then
         state._lastVisSig = computeMailVisSig()
     end
@@ -5510,13 +5336,11 @@ function MH.OnEvent(self, event, arg1, arg2)
             MH.UpdateUI()
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
-        if state.pendingMount and state.mailOpen then
-            state.pendingMount = false
-            setRegenWatch(false)
+        local doMount = state.pendingMount and state.mailOpen
+        state.pendingMount = false
+        setRegenWatch(false)
+        if doMount then
             MH.MountOnMailFrame()
-        else
-            state.pendingMount = false
-            setRegenWatch(false)
         end
     end
 end

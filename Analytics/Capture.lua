@@ -455,21 +455,6 @@ function Capture.CacheAuctionInfo(info, fallbackItemKey)
     ws3.auctionCache[aid]=info
     return true
 end
-function Capture.CacheOwnedAuctions()
-    local ah=_G.C_AuctionHouse
-    if not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo then return 0 end
-    local n=ah.GetNumOwnedAuctions(); if hasSecret(n) or not tonumber(n) then return 0 end
-    for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
-    local cached=0
-    for i=1,tonumber(n) do
-        local info=ah.GetOwnedAuctionInfo(i)
-        if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID~=nil then
-            ws3.ownedByID[info.auctionID]=info
-            cached=cached+1
-        end
-    end
-    return cached
-end
 local function auctionItem(info)
     if not safeTable(info) or hasSecret(info.itemID,info.itemLink,info.itemKey) then return nil end
     local key=safeTable(info.itemKey) and info.itemKey or nil
@@ -499,6 +484,10 @@ local function parseSoldSubject(subject)
     return body,1
 end
 local function decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
+    local h=H()
+    if h and type(h.DecodeInboxAttachment)=="function" then
+        return h.DecodeInboxAttachment(nm,a2,a3,a4,a5,a6,lnk)
+    end
     local linkID=itemID(lnk)
     local sid,cnt
     if linkID and linkID>0 then
@@ -540,6 +529,7 @@ local function decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
     end
     return sid,cnt
 end
+ns.DecodeInboxAttachment=decodeInboxItem
 local function readMail(index,subIndex,identityOnly)
     if not _G.GetInboxHeaderInfo then return end
     local pkgIcon,stationeryIcon,sender,subject,copper,cod,daysLeft,hasItem,wasRead,wasReturned,textCreated,canReply,isGM=_G.GetInboxHeaderInfo(index)
@@ -1153,7 +1143,6 @@ do
                     end
                 end
             end
-            ws3.pendingMailTake=q[#q]
             return
         end
         local subSlots=nil
@@ -1171,7 +1160,6 @@ do
         }
         q[#q+1]=entry
         while #q>ws3.maxPendingMailTake do table.remove(q,1) end
-        ws3.pendingMailTake=q[#q]
     end
 end
 local function confirmBuyerInvoices()
@@ -1399,7 +1387,6 @@ local function confirmIncomingMail()
             end
         end
     end
-    ws3.pendingMailTake=q[#q]
 end
 Capture._confirmMail=function(attempt,beforeCall) if ready() then confirmSellerMail(attempt,beforeCall); confirmIncomingMail() end end
 Capture._preTakeMail=function(index,subIndex,beforeMoney)
@@ -1839,10 +1826,10 @@ local function buyMerchant(index,quantity)
     local infoFn=merchantAPI and (merchantAPI.GetItemInfo or merchantAPI.GetMerchantItemInfo)
     local info=infoFn and infoFn(index)
     if hasSecret(info) then return end
-    local name,price,stack,extended
-    if safeTable(info) then name=info.name; price=info.price or info.buyPrice; stack=info.stackCount or info.quantity or info.stackSize; extended=info.hasExtendedCost end
+    local name,price,stack
+    if safeTable(info) then name=info.name; price=info.price or info.buyPrice; stack=info.stackCount or info.quantity or info.stackSize end
     if _G.GetMerchantItemInfo and (not name or price==nil) then
-        local n,_,p,s,_,_,_,e=_G.GetMerchantItemInfo(index); name=name or n; price=price or p; stack=stack or s; extended=extended or e
+        local n,_,p,s=_G.GetMerchantItemInfo(index); name=name or n; price=price or p; stack=stack or s
     end
     local link=_G.GetMerchantItemLink and _G.GetMerchantItemLink(index); local id=safeTable(info) and info.itemID or nil
     if hasSecret(name,price,stack,link,id,quantity) then return end
@@ -1975,30 +1962,6 @@ do
         for _ in pairs(t) do n = n + 1 end
         return n
     end
-    local function normalizeCharName(raw, mh, rawRealm)
-        if type(raw) ~= "string" then return "" end
-        local t = raw:match("^%s*(.-)%s*$")
-        if not t or t == "" then return "" end
-        if mh and type(mh.NormalizeCharacterName) == "function" then
-            local okN, res = pcall(mh.NormalizeCharacterName, t)
-            if okN and not hasSecret(res) and type(res) == "string" and res ~= "" then return res end
-        end
-        local base, suffix = t:match("^(.-)%-([^%-]+)$")
-        if base and base ~= "" and suffix and suffix ~= "" and rawRealm ~= "" then
-            local compactRealm = rawRealm:gsub("%s+", "")
-            local sufLow = (suffix:match("^%s*(.-)%s*$") or ""):lower()
-            local sufCompact = suffix:gsub("%s+", ""):lower()
-            if sufLow == rawRealm:lower() or sufLow == compactRealm:lower() or sufCompact == compactRealm:lower() then
-                return base:match("^%s*(.-)%s*$") or base
-            end
-        end
-        return t
-    end
-    local function extractTailName(canonical)
-        local _, _, nm = canonical:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
-        if nm and nm ~= "" then return nm end
-        return canonical:match("%-([^%-]+)$") or canonical
-    end
     local function collapseFirstBucket(list, chars, curChar)
         local uniqueList, byGuid = {}, {}
         for _, c in ipairs(list) do
@@ -2102,7 +2065,7 @@ do
             rankByChar[c] = idx
             local cLow = c:lower()
             if not byCanon[cLow] then byCanon[cLow] = c end
-            local tailShort = (extractTailName(c):match("^%s*(.-)%s*$") or ""):lower()
+            local tailShort = Store.ExtractCharTail(c):lower()
             if tailShort ~= "" and not byName[tailShort] then byName[tailShort] = c end
             local meta = entryMeta[c]
             local en = meta and meta.entryName or nil
@@ -2123,15 +2086,15 @@ do
                         b[#b + 1] = c
                     end
                 end
-                local firstFromTail = tailShort:match("^([^%s]+)%s+.+$")
-                if firstFromTail then addFirst(firstFromTail) end
+                local firstFromTail, isTwoTail = Store.SplitForeverName(tailShort)
+                if isTwoTail then addFirst(firstFromTail) end
                 local ff = meta and meta.firstField or nil
                 if type(ff) == "string" and ff ~= "" then
                     addFirst((ff:match("^%s*(.-)%s*$") or ff):lower())
                 end
                 if eLow then
-                    local firstFromEntry = eLow:match("^([^%s]+)%s+.+$")
-                    if firstFromEntry then addFirst(firstFromEntry) end
+                    local firstFromEntry, isTwoEntry = Store.SplitForeverName(eLow)
+                    if isTwoEntry then addFirst(firstFromEntry) end
                 end
             end
         end
@@ -2155,7 +2118,7 @@ do
             local prio = 0
             local function regPreset(rawVal)
                 if type(rawVal) ~= "string" or rawVal == "" then return end
-                local pNorm = normalizeCharName(rawVal, mh, rawRealm)
+                local pNorm = Store.NormalizeCharName(rawVal, rawRealm)
                 if pNorm == "" then return end
                 prio = prio + 1
                 local pLow = pNorm:lower()
@@ -2251,7 +2214,7 @@ do
             return memo ~= false and memo or nil
         end
 
-        local normalized = normalizeCharName(trimmed, mh, rawRealm)
+        local normalized = Store.NormalizeCharName(trimmed, rawRealm)
         local rawLow = trimmed:lower()
         local normLow = normalized:lower()
         local bareLow = ((trimmed:match("^([^%-]+)%-") or trimmed):match("^%s*(.-)%s*$") or trimmed):lower()
@@ -2473,7 +2436,6 @@ local function completeSendMail()
                     local rawInfoName=(_G.GetItemInfo and _G.GetItemInfo(sid)) or nil
                     if hasSecret(rawInfoName) or type(rawInfoName)~="string" then rawInfoName=nil end
                     local nm=(h and h.ItemName and h.ItemName(sid))
-                        or (app and app.itemIDs_reverse and app.itemIDs_reverse[sid])
                         or rawInfoName
                         or sent.name
                     local bagKey=(charBags and nm and charBags[nm] and nm)
@@ -2515,17 +2477,7 @@ function Capture.ReconcileNewlyRegisteredChar(charKey)
     local econ=Store.DeriveEcon(charKey)
     local hostDB=_G.MerchantMasterDB or {}
     local hostChars=type(hostDB.chars)=="table" and hostDB.chars or {}
-    local function extractCharName(ck)
-        local hc=hostChars[ck]
-        if type(hc)=="table" and type(hc.name)=="string" and hc.name~="" then
-            return (hc.name:match("^%s*(.-)%s*$") or hc.name)
-        end
-        local _,_,nm=ck:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
-        if nm and nm~="" then return (nm:match("^%s*(.-)%s*$") or nm) end
-        local tail=ck:match("%-([^%-]+)$") or ck
-        return (tail:match("^%s*(.-)%s*$") or tail)
-    end
-    local targetFull=extractCharName(charKey):lower()
+    local targetFull=Store.ExtractCharTail(charKey, hostChars):lower()
     if targetFull=="" then return 0 end
     local targetFirst
     do
@@ -2533,8 +2485,8 @@ function Capture.ReconcileNewlyRegisteredChar(charKey)
         if type(hc)=="table" and type(hc.firstName)=="string" and hc.firstName~="" then
             targetFirst=(hc.firstName:match("^%s*(.-)%s*$") or hc.firstName):lower()
         else
-            local f,rest=targetFull:match("^([^%s]+)%s+(.+)$")
-            if f and rest and rest~="" then targetFirst=f end
+            local f,isTwo=Store.SplitForeverName(targetFull)
+            if isTwo then targetFirst=f end
         end
     end
     -- Only allow first-name matching when no other character in the same economy shares targetFirst.
@@ -2549,9 +2501,9 @@ function Capture.ReconcileNewlyRegisteredChar(charKey)
                     local oh=hostChars[ck]
                     local oGuid=type(oh)=="table" and oh.guid or nil
                     if not (targetGuid and oGuid and targetGuid==oGuid) then
-                        local oName=extractCharName(ck):lower()
+                        local oName=Store.ExtractCharTail(ck, hostChars):lower()
                         local oFirst=(type(oh)=="table" and type(oh.firstName)=="string" and oh.firstName~="" and oh.firstName:lower())
-                            or oName:match("^([^%s]+)%s+.+$") or oName
+                            or select(1, Store.SplitForeverName(oName))
                         if oFirst==targetFirst then seenOthers=true; return end
                     end
                 end
@@ -2650,7 +2602,7 @@ end
 stageRepair=function()
     local expected=0; if _G.GetRepairAllCost then expected=_G.GetRepairAllCost() end
     if hasSecret(expected) then return end
-    ws3.pendingRepair={before=ws3.lastMoney or money(),expected=tonumber(expected) or 0,beforeDurability=ws3.lastDurability or durabilitySnapshot(),at=nowSec(),guild=false}
+    ws3.pendingRepair={before=ws3.lastMoney or money(),expected=tonumber(expected) or 0,beforeDurability=ws3.lastDurability or durabilitySnapshot(),at=nowSec()}
 end
 local function confirmRepair(current)
     local p=ws3.pendingRepair
@@ -3085,7 +3037,6 @@ function Capture.InstallHooks()
     if ah and not (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient()) then
         hook(ah,"StartCommoditiesPurchase","AH_BUY",function(id,qty) ws3.pendingCommodity={itemID=id,qty=qty,unit=0,total=0} end)
         hook(ah,"CancelCommoditiesPurchase","AH_BUY",function() ws3.pendingCommodity=nil end)
-        hook(ah,"ConfirmCommoditiesPurchase","AH_BUY",function() end)
         hook(ah,"PlaceBid","AH_BUY",function(id,amount)
             if hasSecret(id,amount) then return end
             local amt=tonumber(amount) or 0
@@ -6045,14 +5996,12 @@ handlers.MAIL_SUCCESS=function()
                 end
                 if charMail then
                     local hName=(h and h.ItemName and h.ItemName(sid)) or nil
-                    local revName=(app and app.itemIDs_reverse and app.itemIDs_reverse[sid]) or nil
                     local infoName=(_G.GetItemInfo and _G.GetItemInfo(sid)) or nil
                     if hasSecret(infoName) or type(infoName)~="string" then infoName=nil end
                     local mailKey=(sent.name and charMail[sent.name] and sent.name)
                         or (hName and charMail[hName] and hName)
-                        or (revName and charMail[revName] and revName)
                         or (infoName and charMail[infoName] and infoName)
-                        or sent.name or hName or revName or infoName
+                        or sent.name or hName or infoName
                     if mailKey and charMail[mailKey] then
                         local nextMail=charMail[mailKey]-sqty
                         charMail[mailKey]=nextMail>0 and nextMail or nil
@@ -6273,7 +6222,6 @@ end
 Capture.frame=_G.CreateFrame("Frame")
 Capture.frame:SetScript("OnEvent",Capture.OnEvent)
 Capture.frame:RegisterEvent("ADDON_LOADED"); Capture.frame:RegisterEvent("PLAYER_LOGIN")
-for _,event in ipairs({"MAIL_SEND_SUCCESS","MAIL_SUCCESS","MAIL_FAILED","TRADE_SHOW","TRADE_PLAYER_ITEM_CHANGED","TRADE_TARGET_ITEM_CHANGED","TRADE_MONEY_CHANGED","TRADE_ACCEPT_UPDATE","TRADE_CLOSED","UI_INFO_MESSAGE","GUILDBANKFRAME_OPENED","GUILDBANKBAGSLOTS_CHANGED","GUILDBANK_UPDATE_MONEY","GUILDBANKFRAME_CLOSED","PLAYERREAGENTBANKSLOTS_CHANGED","REAGENTBANK_PURCHASED","PLAYERBANKBAGSLOTS_CHANGED"}) do handlers[event]=handlers[event] or function() end end
 for event in pairs(handlers) do
     -- Event availability differs between modern Forever and legacy clients.
     pcall(Capture.frame.RegisterEvent,Capture.frame,event)

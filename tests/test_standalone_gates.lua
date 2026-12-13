@@ -587,7 +587,9 @@ local p3 = ns.GetFallbackMarketPrice(2447)
 local ds = ns.GetDailySold(2447)
 local nl = ns.GetNumListed(2447)
 local _ = p1, p2, p3, ds, nl
-ns.BuildRecipeRows({ profFilter = "alchemy" })
+if ns.RECIPES and ns.RECIPES[1] and ns.BuildRecipeRow then
+	ns.BuildRecipeRow(ns.RECIPES[1], { profFilter = "alchemy" })
+end
 ns.BuildCrateRows({ crateMode = "cheapest" })
 ns.BuildWritRows({ profFilter = "all" })
 assertZeroThirdParty("after_pricing_and_builders")

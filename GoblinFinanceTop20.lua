@@ -33,52 +33,26 @@ local H = {}
 ---------------------------------------------------------------------------------------------------
 -- 1. Safe Primitives, Helper Bridge & Formatters
 ---------------------------------------------------------------------------------------------------
-function H.isSecret(v)
-    local sv = _G.issecretvalue
-    if sv and sv(v) then return true end
-    if type(v) == "table" then
-        local st = _G.issecrettable
-        if st and st(v) then return true end
-    end
-    return false
-end
+local GFM = ns.GoblinFinanceModel and ns.GoblinFinanceModel._top20Helpers or {}
 
-function H.safeNum(v, fb)
-    if H.isSecret(v) then return fb end
-    local n = tonumber(v)
-    if not n or n ~= n or n == math.huge or n == -math.huge then return fb end
-    return n
-end
-
-function H.posInt(v)
-    local n = H.safeNum(v, nil)
-    if not n or n <= 0 then return nil end
-    local r = floor(n)
-    if r >= 1 then return r end
-    return nil
-end
-
-function H.clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
+H.isSecret = GFM.isSecret
+H.safeNum = GFM.safeNum
+H.posInt = GFM.posInt
+H.clamp = GFM.clamp
 
 function H.roundClean(v, dec)
     local n = H.safeNum(v, nil)
     if not n then return 0.0 end
     local d = dec or 2
-    local mult = 10 ^ d
-    local r = floor(n * mult + 0.5) / mult
-    if r == 0 or abs(r) < (0.5 / mult) then return 0.0 end
+    local r = GFM.round(n, d)
+    if r == 0 or abs(r) < (0.5 / (10 ^ d)) then return 0.0 end
     return r
 end
 
 function H.roundPrice(g)
     local n = H.safeNum(g, nil)
     if not n or n <= 0 then return 0.01 end
-    if n < 0.25 then return H.roundClean(n, 4) end
-    return H.roundClean(n, 2)
+    return GFM.roundPrice(n)
 end
 
 function H.gfm()
@@ -324,10 +298,10 @@ function H.fmtCompactG(g)
     local av = abs(n)
     local sign = ""
     if n < 0 then sign = "-" end
-    if av >= 10000.0 then
-        return format("%s%.1fk", sign, av / 1000.0) .. "g"
+    if av >= 1000000.0 then
+        return format("%s%.1fMg", sign, av / 1000000.0)
     elseif av >= 1000.0 then
-        return format("%s%.1fk", sign, av / 1000.0) .. "g"
+        return format("%s%.1fkg", sign, av / 1000.0)
     elseif av >= 10.0 then
         return format("%s%.0fg", sign, av)
     elseif av >= 1.0 then

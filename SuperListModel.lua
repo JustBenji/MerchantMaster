@@ -405,10 +405,6 @@ local function applyPriority(state, catalog, priority)
     state.tier1Notified=false
     return order
 end
-function Model.BuildPriorityOrder(catalog, priority)
-    local state={index=1}
-    return applyPriority(state,catalog or {},priority)
-end
 function Model.Reprioritize(state, priority)
     if not state or state.completed then return state and state.order end
     local catalog=state.catalog or ns.RecipeStats.GetCatalog()
@@ -473,9 +469,8 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
             if state.index>#state.order then break end
             local entry=catalog[state.order[state.index]]
             local isFirstFavor=not state.favorWarmed and (entry.recipe.favorCost or 0)>0
-            local recipeStarted=isFirstFavor and clockMS()
             state.rows[#state.rows+1]=stats.Get(entry.recipe,context)
-            if isFirstFavor then state.favorWarmed=true; state.favorWarmMS=clockMS()-recipeStarted end
+            if isFirstFavor then state.favorWarmed=true end
             state.index=state.index+1; count=count+1
             if isFirstFavor then break end
             if state.tier1Authoritative and not state.tier1Notified and state.onTierReady and state.index>state.tier1Target then break end
@@ -2333,11 +2328,6 @@ do
     function VC.ClearCache()
         buildCache = setmetatable({}, { __mode = "k" })
         invalidateOutputsByReagentCache()
-    end
-
-    function VC.BuildPriorityOrder(catalog, priority)
-        local state = { index = 1 }
-        return applyPriority(state, catalog or {}, priority)
     end
 
     function VC.Reprioritize(state, priority)
@@ -4865,8 +4855,6 @@ do
                 name = rawName or ("Item #" .. tostring(id)),
                 icon = iconHint,
                 sell = type(item) == "table" and item.sell or nil,
-                buy = type(item) == "table" and item.buy or nil,
-                vendorPrice = type(item) == "table" and item.vendorPrice or nil,
                 bop = isBop,
                 itemType = itemType,
                 prof = prof,
@@ -5711,11 +5699,6 @@ do
     function DC.ClearCache()
         buildCache = setmetatable({}, { __mode = "k" })
         invalidateOutputsByReagentCache()
-    end
-
-    function DC.BuildPriorityOrder(catalog, priority)
-        local state = { index = 1 }
-        return applyPriority(state, catalog or {}, priority)
     end
 
     function DC.Reprioritize(state, priority)

@@ -3983,9 +3983,6 @@ local function buildTooltipsView(parent)
 		end
 		syncExternalControls()
 		UI.SyncSettings()
-		if not state.built then
-			tv.sync()
-		end
 	end
 
 	local function applyPreset(name)
@@ -4022,9 +4019,6 @@ local function buildTooltipsView(parent)
 		end
 		syncExternalControls()
 		UI.SyncSettings()
-		if not state.built then
-			tv.sync()
-		end
 	end
 
 	-- -----------------------------------------------------------------------------------------------
@@ -6961,16 +6955,6 @@ local function buildDataView(parent)
 			local res = CE.RunAction(actionKey, arg)
 			if res and res.ok then
 				setStatusMsg(res.message, "green")
-				if actionKey == "export_ledger_csv" and res.data then
-					if dv.setCsvContent then
-						dv.setCsvContent(res.data, res.message)
-					else
-						state.exportCsvText = res.data
-						if dv.csvBox and dv.csvBox.SetText then
-							dv.csvBox:SetText(res.data)
-						end
-					end
-				end
 			else
 				setStatusMsg((res and res.message) or "Action failed.", "danger")
 			end

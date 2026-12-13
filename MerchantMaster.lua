@@ -63,16 +63,11 @@ local app = {
 	simStartIdx = 1,
 	selectedOutlierItemID = nil,
 	selectedRecipeItemID = nil,
-	bestCratePPT = nil,
 	bestWritPPR = nil,
-	bestRecipeProfit = nil,
 	lastCalcResult = nil,
 	lastDashInsights = nil,
-	lastSpreadSummary = nil,
-	lastOutlierSummary = nil,
 	activeShoppingRows = {},
 	activeShoppingSummary = "",
-	activeShoppingLabel = "Shopping List",
 	sortState = {
 		profit_spread = { col = "expectedDailyProfit", asc = false },
 		outliers      = { col = "outlierScore",        asc = false },
@@ -747,31 +742,6 @@ local function getForeverPlayerName()
 end
 app.getForeverPlayerName = getForeverPlayerName
 
-local function markSeenChar(seen, c)
-	if type(c) ~= "table" or type(c.name) ~= "string" then return end
-	local normRealm = (_G.GetNormalizedRealmName and _G.GetNormalizedRealmName()) or nil
-	local function addVariant(nm)
-		if type(nm) ~= "string" or nm == "" then return end
-		seen[nm:lower()] = true
-		if type(c.realm) == "string" and c.realm ~= "" then
-			seen[(nm .. "-" .. c.realm):lower()] = true
-		end
-		if type(normRealm) == "string" and normRealm ~= "" then
-			seen[(nm .. "-" .. normRealm):lower()] = true
-		end
-	end
-	addVariant(c.name)
-	if c == app.char then
-		if type(c.firstName) == "string" and c.firstName ~= "" then
-			addVariant(c.firstName)
-		end
-		local firstWord = c.name:match("^([^%s]+)%s+")
-		if type(firstWord) == "string" and firstWord ~= "" then
-			addVariant(firstWord)
-		end
-	end
-end
-
 local alts
 do
 	local function invIDMapToNames(idMap)
@@ -784,7 +754,6 @@ do
 					if nid and nid > 0 and nq > 0 then
 						local nm = (ns.ItemName and ns.ItemName(nid))
 							or (_G.GetItemInfo and _G.GetItemInfo(nid))
-							or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
 							or ("Item #" .. tostring(nid))
 						out[nm] = (out[nm] or 0) + nq
 					end
@@ -1237,7 +1206,6 @@ local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName
 								if outByName ~= nil or (excludeOrderFlowAH and isAHTransit) then
 									nm = (ns.ItemName and ns.ItemName(nid))
 										or (_G.GetItemInfo and _G.GetItemInfo(nid))
-										or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
 										or ("Item #" .. tostring(nid))
 								end
 								if not (excludeOrderFlowAH and isAHTransit and hasOrderFlowTrackedAHPurchase(nid, nm)) then
@@ -1652,10 +1620,7 @@ function app.getItemOwnershipBreakdown(itemID, name, opts)
 		wantAlts = (db and db.includeAlts == true) and true or false
 	end
 	if wantAlts then
-		local seen = {}
-		markSeenChar(seen, app.char)
 		for _, c in ipairs(alts()) do
-			markSeenChar(seen, c)
 			local cKey = findCharKeyByTable(c)
 			local cInv = getLedgerInvChar(cKey)
 			if (id and id > 0) or itemName then
@@ -1869,14 +1834,57 @@ function app.CommitMailboxSnapshot(snapshot)
     if analytics and analytics.Capture and analytics.Capture.MailboxSnapshotCommitted then analytics.Capture.MailboxSnapshotCommitted() end
     return changed
 end
-function readMailboxOwnership(allowEmpty, allowPartial)
+local function isInboxRetrievingText(s)
+    return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
+end
+
+function ns.DecodeInboxAttachment(name, a2, a3, a4, a5, a6, link)
+    local linkID = (type(link) == "string") and tonumber(link:match("item:(%d+)")) or nil
+    local id, qty
+    if linkID and linkID > 0 then
+        id = math.floor(linkID)
+        if a6 == nil and type(a5) == "boolean" then
+            qty = tonumber(a3)
+        elseif tonumber(a2) == linkID then
+            qty = tonumber(a4)
+        else
+            qty = tonumber(a3)
+            if qty == nil then qty = tonumber(a4) end
+        end
+    elseif a6 ~= nil then
+        id = tonumber(a2)
+        if id and id <= 0 then id = nil end
+        qty = tonumber(a4)
+    elseif type(a2) == "number" and a2 > 0 and type(a3) ~= "number" and type(a4) == "number" then
+        id = a2
+        qty = a4
+    elseif type(a2) == "number" and a2 > 0 and type(a4) == "number" and type(a5) == "number" then
+        id = a2
+        qty = a4
+    else
+        id = nil
+        qty = tonumber(a3)
+        if type(name) == "string" and name ~= "" and not isInboxRetrievingText(name) then
+            local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+            if type(instFn) == "function" then
+                local okI, instID = pcall(instFn, link or name)
+                if okI and not isSecretVal(instID) and tonumber(instID) and tonumber(instID) > 0 then
+                    id = math.floor(tonumber(instID))
+                end
+            end
+        end
+    end
+    if id ~= nil then
+        id = (id > 0) and math.floor(id) or nil
+    end
+    return id, qty
+end
+
+function ns.ReadMailboxSnapshot(allowEmpty, allowPartial)
     if not _G.GetInboxNumItems or not _G.GetInboxHeaderInfo or not _G.GetInboxItem then return end
     local count,total=_G.GetInboxNumItems()
     local function secret(v)
         return (_G.issecretvalue and _G.issecretvalue(v)) or (type(v)=="table" and _G.issecrettable and _G.issecrettable(v))
-    end
-    local function isRetrievingText(s)
-        return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
     end
     if secret(count) or secret(total) or count==nil then return end
     count=tonumber(count)
@@ -1891,7 +1899,7 @@ function readMailboxOwnership(allowEmpty, allowPartial)
         if secret(sender) or secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or tonumber(codAmount)==nil then
             return nil
         end
-        local subjectPending=isRetrievingText(subject)
+        local subjectPending=isInboxRetrievingText(subject)
         local declared=tonumber(hasItem)
         if subjectPending then
             if (tonumber(money) or 0)~=0 or tonumber(codAmount)~=0 or not (hasItem==true or (declared and declared>0)) then
@@ -1930,27 +1938,12 @@ function readMailboxOwnership(allowEmpty, allowPartial)
                 if secret(name) or secret(a2) or secret(a3) or secret(a4) or secret(a5) or secret(a6) or secret(link) then
                     return nil
                 end
-                if isRetrievingText(name) then
+                if isInboxRetrievingText(name) then
                     return nil
                 end
-                local linkID=(type(link)=="string") and tonumber(link:match("item:(%d+)")) or nil
-                local id,qty
-                if linkID and linkID>0 then
-                    id=linkID
-                    if a6==nil and type(a5)=="boolean" then
-                        qty=tonumber(a3) or 1
-                    elseif tonumber(a2)==linkID then
-                        qty=tonumber(a4)
-                    else
-                        qty=tonumber(a3)
-                    end
-                elseif a6~=nil or (type(a2)=="number" and type(a4)=="number" and type(a5)=="number") or (type(a2)=="number" and a2>0 and type(a3)~="number" and type(a4)=="number") then
-                    id=tonumber(a2)
-                    qty=tonumber(a4)
-                else
-                    qty=tonumber(a3)
-                end
-                if (not id or id<=0) and name and name~="" then
+                local id,qty = ns.DecodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
+                local explicitZero = (type(link)=="string" and tonumber(link:match("item:(%d+)"))==0) or (a6~=nil and tonumber(a2)==0)
+                if (not id or id<=0) and not explicitZero and name and name~="" then
                     local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
                     if type(instFn)=="function" then
                         local okI,instID=pcall(instFn, name)
@@ -1964,12 +1957,12 @@ function readMailboxOwnership(allowEmpty, allowPartial)
                 end
                 if id and id>0 and (name==nil or name=="") and ns.ItemName then
                     local resolvedName=ns.ItemName(math.floor(id))
-                    if type(resolvedName)=="string" and resolvedName~="" and not isRetrievingText(resolvedName) then
+                    if type(resolvedName)=="string" and resolvedName~="" and not isInboxRetrievingText(resolvedName) then
                         name=resolvedName
                     end
                 end
                 if (name and name~="") or (id and id>0 and (hasItem==true or (declared and declared>0))) then
-                    if not id or id<=0 or not name or name=="" or isRetrievingText(name) then
+                    if not id or id<=0 or not name or name=="" or isInboxRetrievingText(name) then
                         return nil
                     end
                     id=math.floor(id)
@@ -1995,7 +1988,8 @@ function readMailboxOwnership(allowEmpty, allowPartial)
     snapshot.inboxPlayerMoney=inboxPlayerMoney
     return snapshot
 end
-app.readMailboxOwnership = readMailboxOwnership
+readMailboxOwnership = ns.ReadMailboxSnapshot
+app.readMailboxOwnership = ns.ReadMailboxSnapshot
 function app.QueueMailboxScan(reason)
     if not app.atMailbox or (reason~="open" and reason~="take" and reason~="settled" and reason~="sync") then return end
     if ns.MailHelper and ns.MailHelper.IsActive and ns.MailHelper.IsActive() then return end
@@ -2113,9 +2107,13 @@ end
 app.scanBags = bagCounts
 app.scanBank = scanBank
 
-function app.getEquippedGearSig()
-	if not GetInventoryItemLink and not GetInventoryItemID then return "" end
-	local parts = {}
+local function scanEquippedGearSlots(collectDetails)
+	if not GetInventoryItemLink and not GetInventoryItemID then
+		return "", nil, nil
+	end
+	local sigParts = {}
+	local gear = collectDetails and {} or nil
+	local gearIDs = collectDetails and {} or nil
 	for slot = 1, 19 do
 		local id = nil
 		if type(GetInventoryItemID) == "function" then
@@ -2139,59 +2137,43 @@ function app.getEquippedGearSig()
 		if id and id > 0 then
 			local ench = (link and link:match("item:[^:]+:([^:]*)")) or ""
 			if ench == "" then ench = "0" end
-			parts[slot] = tostring(id) .. ":" .. ench
-		else
-			parts[slot] = ""
-		end
-	end
-	return table.concat(parts, "\31")
-end
-
-function scanGear(force)
-	if not GetInventoryItemLink and not GetInventoryItemID then return end
-	local gear, gearIDs, sigParts = {}, {}, {}
-	for slot = 1, 19 do
-		local link = nil
-		if type(GetInventoryItemLink) == "function" then
-			local ok, l = pcall(GetInventoryItemLink, "player", slot)
-			if ok and not isSecretVal(l) and type(l) == "string" then link = l end
-		end
-		local id = link and tonumber(link:match("item:(%d+)")) or nil
-		if (not id or id <= 0) and type(GetInventoryItemID) == "function" then
-			local ok, rawID = pcall(GetInventoryItemID, "player", slot)
-			if ok and not isSecretVal(rawID) then
-				local nid = tonumber(rawID)
-				if nid and nid > 0 and nid == math.floor(nid) then id = nid end
-			end
-		end
-		if id and id > 0 then
-			local ench = (link and link:match("item:[^:]+:([^:]*)")) or ""
-			if ench == "" then ench = "0" end
 			sigParts[slot] = tostring(math.floor(id)) .. ":" .. ench
 		else
 			sigParts[slot] = ""
 		end
-		local name = link and link:match("%[(.-)%]") or nil
-		if (not name or name == "") and id and id > 0 and ns.ItemName then
-			local resolved = ns.ItemName(id)
-			if type(resolved) == "string" and resolved ~= "" then
-				name = resolved
+		if collectDetails then
+			local name = link and link:match("%[(.-)%]") or nil
+			if (not name or name == "") and id and id > 0 and ns.ItemName then
+				local resolved = ns.ItemName(id)
+				if type(resolved) == "string" and resolved ~= "" then
+					name = resolved
+				end
 			end
-		end
-		if name and name ~= "" then
-			gear[name] = (gear[name] or 0) + 1
-			if link then
-				learnID(name, link)
-			elseif id and id > 0 then
-				app.itemIDs[name] = id
-				ns.ITEM_IDS_BY_NAME[name] = id
+			if name and name ~= "" then
+				gear[name] = (gear[name] or 0) + 1
+				if link then
+					learnID(name, link)
+				elseif id and id > 0 then
+					app.itemIDs[name] = id
+					ns.ITEM_IDS_BY_NAME[name] = id
+				end
 			end
-		end
-		if id and id > 0 then
-			gearIDs[id] = (gearIDs[id] or 0) + 1
+			if id and id > 0 then
+				gearIDs[id] = (gearIDs[id] or 0) + 1
+			end
 		end
 	end
-	local newSig = table.concat(sigParts, "\31")
+	return table.concat(sigParts, "\31"), gear, gearIDs
+end
+
+function app.getEquippedGearSig()
+	local sig = scanEquippedGearSlots(false)
+	return sig
+end
+
+function scanGear(force)
+	if not GetInventoryItemLink and not GetInventoryItemID then return end
+	local newSig, gear, gearIDs = scanEquippedGearSlots(true)
 	if not force and app._lastEquipSig ~= nil and newSig == app._lastEquipSig
 		and app.char and app.char.gear ~= nil and app._gearItemIDs ~= nil then
 		return app.char.gear
@@ -3955,7 +3937,6 @@ local winChrome = ns.Theme.DecorateMainWindow(panel, {
 })
 app.ui.winChrome = winChrome
 app.ui.kpiPill = winChrome.kpiPill
-app.ui.headerInfo = winChrome.kpiText
 if ns.AHRefresh and ns.AHRefresh.Create then
 	winChrome.ahRefresh = ns.AHRefresh.Create(panel, nil)
 	app.ui.ahRefresh = winChrome.ahRefresh
@@ -4372,12 +4353,6 @@ do
 				layer = "BACKGROUND",
 				sub = 0,
 			}) or nil
-			b.skinHover = T and T.NineApple and T.NineApple(b, "glass_r8", { 1, 0.94, 0.78, 1 }, false, {
-				cornerSize = 6,
-				noSpecular = true,
-				layer = "ARTWORK",
-				sub = 0,
-			}) or nil
 			local hovWrap = CreateFrame("Frame", nil, b)
 			hovWrap:SetAllPoints(b)
 			if b.GetFrameLevel and hovWrap.SetFrameLevel then hovWrap:SetFrameLevel(b:GetFrameLevel() + 1) end
@@ -4391,7 +4366,6 @@ do
 			}) or nil
 			b._hovWrap = hovWrap
 			b._hovSurf = hovSurf
-			if b.skinHover and b.skinHover.SetShown then b.skinHover:SetShown(false) end
 
 			-- Dedicated inner glyph host so 1px press shifts the whole vector glyph cleanly
 			local glyphHost = CreateFrame("Frame", nil, b)
@@ -4510,51 +4484,9 @@ local function applyRowHighlight(r)
 	end
 end
 
--- Legacy top menu compatibility objects (hidden under Fable shell; Compact Bag header still active)
+-- Compact Bag header (active when activeTab == "bags")
 do
-	local menuDefs = {
-		{ key = "dashboard",  label = "Dashboard",           w = 128, icon = 133784 },
-		{ key = "profit",     label = "Market & Crafts",     w = 152, icon = 134941 },
-		{ key = "token",      label = "Merchant Token",      w = 148, icon = 236994 },
-		{ key = "reputation", label = "Merchant Reputation", w = 176, icon = 134939 },
-		{ key = "analytics",  label = "Analytics",           w = 126, icon = 133785 },
-		{ key = "professor",  label = "Professor",           w = 122, icon = 133741 },
-	}
-	app.ui.menuDefs = menuDefs
-	app.ui.menuBtns = {}
 	app.ui.tabBtns = {}
-
-	local prev
-	for _, md in ipairs(menuDefs) do
-		local btn = ns.Theme.CreateBrowserTab(panel, md.label, md.w, 29, md.icon)
-		if prev then
-			btn:SetPoint("LEFT", prev, "RIGHT", 4, 0)
-		else
-			btn:SetPoint("TOPLEFT", 16, -76)
-		end
-		local mkey = md.key
-		btn:SetScript("OnClick", function() app.setTab(mkey) end)
-		btn:Hide()
-		app.ui.menuBtns[mkey] = btn
-		app.ui.tabBtns[mkey] = btn
-		prev = btn
-	end
-
-	local topAuctionatorBtn = ns.Theme.CreatePlateButton(panel, "Send to Auction House", 158, 25, { primary = true })
-	topAuctionatorBtn:SetPoint("TOPRIGHT", -16, -77)
-	topAuctionatorBtn:SetScript("OnClick", function()
-		app.sendShoppingRowsToBuyer(app.rawUnifiedShoppingRows or app.activeShoppingRows, "Shopping List")
-	end)
-	topAuctionatorBtn:Hide()
-	app.ui.topAuctionatorBtn = topAuctionatorBtn
-
-	local openShopBtn = ns.Theme.CreatePlateButton(panel, string.format("Shopping List (%d)", 0), 152, 25)
-	openShopBtn:SetPoint("RIGHT", topAuctionatorBtn, "LEFT", -6, 0)
-	openShopBtn:SetScript("OnClick", function()
-		if app.toggleShoppingWindow then app.toggleShoppingWindow() end
-	end)
-	openShopBtn:Hide()
-	app.ui.openShopBtn = openShopBtn
 
 	-- Compact Docked-Mode Bag Header Tab + Back Button (shown only when activeTab == "bags")
 	local bagHeaderTab = ns.Theme.CreateBrowserTab(panel, string.format("Bag Crates (%d)", 0), 152, 29, 133633)
@@ -4820,8 +4752,6 @@ if ns.Theme and ns.Theme.OnSkinChanged then
 		if not changed then return end
 		if panel:IsShown() and app.refresh then
 			app.refresh()
-		elseif app.ui.appearanceSwitch and app.ui.appearanceSwitch.UpdateTheme then
-			app.ui.appearanceSwitch:UpdateTheme()
 		end
 	end)
 end
@@ -8096,25 +8026,7 @@ end
 		if app.clearUnifiedShoppingList then app.clearUnifiedShoppingList({ userAction = true }) end
 	end, "Clear Shopping List", "Clears all queued and added items from the unified Shopping List across every screen.")
 
-	for _, reset in ipairs({
-		{ "dashResetFiltersBtn", "resetDashboardFilters" },
-		{ "spreadResetFiltersBtn", "resetSpreadFilters" },
-		{ "outliersResetFiltersBtn", "resetOutliersFilters" },
-		{ "cratesResetFiltersBtn", "resetCratesFilters" },
-		{ "writsResetFiltersBtn", "resetWritsFilters" },
-		{ "forgedResetFiltersBtn", "resetForgedFilters" },
-		{ "repResetFiltersBtn", "resetRepViewFilters" },
-		{ "favorResetFiltersBtn", "resetFavorCalcFilters" },
-		{ "repCalcResetFiltersBtn", "resetRepCalcFilters" },
-	}) do
-		local method = reset[2]
-		app.ui[reset[1]] = makeSidebarBtn("Reset Filters", false, function() app[method]() end)
-	end
-
 	app.allDynamicSidebarControls = {
-		app.ui.dashResetFiltersBtn, app.ui.spreadResetFiltersBtn, app.ui.outliersResetFiltersBtn,
-		app.ui.cratesResetFiltersBtn, app.ui.writsResetFiltersBtn, app.ui.forgedResetFiltersBtn, app.ui.repResetFiltersBtn,
-		app.ui.favorResetFiltersBtn, app.ui.repCalcResetFiltersBtn,
 		app.ui.dashScopeBtn, app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.clearSpreadQueueBtn,
 		app.ui.outlierScopeBtn, app.ui.outlierQualityBtn, app.ui.resetOutlierPricesBtn,
 		app.ui.crateModeBtn, app.ui.bestOnlyCheck, app.ui.crateTooltipCheck, app.ui.quickCalcBtn,
@@ -8727,7 +8639,6 @@ end)()
 			return true
 		end
 		flyoutOpen = true
-		app._sidebarFlyoutOpen = true
 		flyoutClosing = false
 		app._sidebarFlyoutClosing = false
 		app._sidebarFlyoutSuppressReopen = false
@@ -8822,7 +8733,6 @@ end)()
 			ns._mmHostAnim.Cancel(FLYOUT_ANIM_KEY)
 		end
 		flyoutOpen = false
-		app._sidebarFlyoutOpen = false
 		if animate == true and wasOpen and not isAnimDisabled()
 			and app.isSidebarCollapsed() and not app._minimized and app.activeTab ~= "bags"
 			and panel and panel.IsShown and panel:IsShown()
@@ -8858,7 +8768,6 @@ end)()
 			checkClose()
 		end
 	end
-	app._scheduleSidebarFlyoutClose = scheduleFlyoutClose
 
 	local function onHoverEnter(fromRail)
 		if flyoutClosing and (app._sidebarFlyoutSuppressReopen or not fromRail) then return end
@@ -11727,9 +11636,6 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 	local emptyMedWrap = CreateFrame("Frame", nil, emptyState)
 	emptyMedWrap:SetSize(52, 52)
 	emptyMedWrap:SetPoint("CENTER", emptyState, "CENTER", 0, 44)
-	emptyMedWrap.sock = emptyMedWrap:CreateTexture(nil, "BORDER")
-	emptyMedWrap.sock:SetAllPoints(emptyMedWrap)
-	emptyMedWrap.sock:Hide()
 	emptyMedWrap.icon = emptyMedWrap:CreateTexture(nil, "ARTWORK")
 	emptyMedWrap.icon:SetAllPoints(emptyMedWrap)
 	if emptyMedWrap.icon.SetTexCoord then emptyMedWrap.icon:SetTexCoord(0, 1, 0, 1) end
@@ -12107,7 +12013,6 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local empFill = isLight and { 0.97, 0.97, 0.98, 1 } or { 0.047, 0.133, 0.086, 0.94 }
 		emptyState.plate:SetFill(empFill[1], empFill[2], empFill[3], empFill[4])
 		emptyState.plate:SetStroke(goldRailEdge[1], goldRailEdge[2], goldRailEdge[3], isLight and 0.35 or 0.65)
-		emptyMedWrap.sock:Hide()
 		local medTex = (ns.Theme.GetCartMedallionAsset and ns.Theme.GetCartMedallionAsset(skinKey))
 			or (isCustom and ns.Theme.GetSkinAsset and ns.Theme.GetSkinAsset(skinKey, "portrait"))
 			or ns.ADDON_ICON_SMALL or ns.ADDON_ICON or ns.CRATE_ICON
@@ -14918,7 +14823,7 @@ do
 				dr:SetPoint("TOPRIGHT", cbDestList, "TOPRIGHT", destRightPad, -((i - 1) * CB_DEST_H))
 
 				local isSelectedDest = (hasFilter and dr._destKey == activeDestKey)
-				local allDone = ((d.boughtItems or d.boughtMats or 0) >= (d.totalItems or d.totalMats or 0) and (d.totalItems or d.totalMats or 0) > 0)
+				local allDone = ((d.boughtItems or 0) >= (d.totalItems or 0) and (d.totalItems or 0) > 0)
 				if isSelectedDest then
 					local selBg = isLight and { 0.00, 0.48, 0.18, 0.12 } or (isCustom and { 0.10, 0.26, 0.17, 0.96 } or { 0.16, 0.26, 0.21, 0.96 })
 					dr.plate:SetFill(selBg[1], selBg[2], selBg[3], selBg[4])
@@ -14932,8 +14837,8 @@ do
 				end
 
 				dr.nameFs:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(d.targetName or "Order") .. "|r")
-				local bCnt = d.boughtItems or d.boughtMats or 0
-				local tCnt = d.totalItems or d.totalMats or 0
+				local bCnt = d.boughtItems or 0
+				local tCnt = d.totalItems or 0
 				local pHex = allDone and ns.Theme.PalHex("hexPositive", "30d158") or ns.Theme.PalHex("hexSecondary", "ebebf5")
 				dr.progFs:SetText(pHex .. string.format("%d/%d|r", bCnt, tCnt))
 
@@ -15670,7 +15575,7 @@ do
 						elseif expUnit > 0 then
 							local diff = cur.priceDiffCopper
 							if diff == nil then diff = cur.liveUnit - expUnit end
-							local pct = cur.priceDiffPct
+							local pct = cur.priceDeltaPct
 							if pct == nil then pct = math.floor((diff / expUnit) * 100 + 0.5) end
 							if diff < 0 then
 								ui.mColDiff.valFs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "-" .. ns.FormatMoneyCompact(-diff, false, "mm_merchant") .. string.format(" (%d%%)|r", pct))
@@ -17097,7 +17002,7 @@ do
 		if type(db.craftOrderQueue) == "table" and #db.craftOrderQueue > 0 then return true end
 		if type(db.shoppingList) == "table" and #db.shoppingList > 0 then return true end
 		if app.getForgedQueuedCount() > 0 then return true end
-		for _, mapTbl in ipairs({ db.writCraftQueue, db.spreadQueue, db.writTurnInQueue }) do
+		for _, mapTbl in ipairs({ db.spreadQueue, db.writTurnInQueue }) do
 			if type(mapTbl) == "table" then
 				for _, v in pairs(mapTbl) do
 					if (tonumber(v) or 0) > 0 then return true end
@@ -17114,13 +17019,10 @@ do
 		local hadAny = (app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() == true)
 			or (ofState ~= nil and ofState.active == true)
 			or (db.orderFlowState ~= nil)
-			or (type(db.crateTurnInQueue) == "table" and next(db.crateTurnInQueue) ~= nil)
 		if type(db.craftOrderQueue) == "table" then wipe(db.craftOrderQueue) end
-		if type(db.writCraftQueue) == "table" then wipe(db.writCraftQueue) end
 		if type(db.spreadQueue) == "table" then wipe(db.spreadQueue) end
 		if type(db.writTurnInQueue) == "table" then wipe(db.writTurnInQueue) end
 		if type(db.forgedTurnInQueue) == "table" then wipe(db.forgedTurnInQueue) end
-		if type(db.crateTurnInQueue) == "table" then wipe(db.crateTurnInQueue) end
 		if type(db.shoppingList) == "table" then wipe(db.shoppingList) end
 
 		app._profPreviewCleared = true
@@ -17172,11 +17074,6 @@ do
 						break
 					end
 				end
-			end
-		elseif ref.sourceKind == "writ_craft" and type(db.writCraftQueue) == "table" and ref.itemID ~= nil then
-			if db.writCraftQueue[ref.itemID] ~= nil then
-				db.writCraftQueue[ref.itemID] = nil
-				removed = true
 			end
 		elseif ref.sourceKind == "spread" and type(db.spreadQueue) == "table" then
 			local key = ref.queueKey or ref.itemID
@@ -17262,13 +17159,6 @@ do
 					e.qty = nextQty
 					if e.reusedQty and e.reusedQty > nextQty then e.reusedQty = nextQty end
 				end
-				changed = true
-			end
-		elseif ref.sourceKind == "writ_craft" and type(db.writCraftQueue) == "table" and ref.itemID ~= nil then
-			local cur = math.floor((tonumber(db.writCraftQueue[ref.itemID]) or 0) + 0.5)
-			if cur > 0 or d > 0 then
-				local nextQty = cur + d
-				db.writCraftQueue[ref.itemID] = nextQty > 0 and nextQty or nil
 				changed = true
 			end
 		elseif ref.sourceKind == "spread" and type(db.spreadQueue) == "table" then
@@ -17375,9 +17265,6 @@ do
 				if e.reusedQty and e.reusedQty > qty then e.reusedQty = qty end
 				changed = true
 			end
-		elseif ref.sourceKind == "writ_craft" and type(db.writCraftQueue) == "table" and ref.itemID ~= nil then
-			db.writCraftQueue[ref.itemID] = qty
-			changed = true
 		elseif ref.sourceKind == "spread" and type(db.spreadQueue) == "table" then
 			local key = ref.queueKey or ref.itemID
 			if key ~= nil then
@@ -17568,7 +17455,7 @@ do
 		return true
 	end
 
-	function app.setActiveShoppingList(rows, summaryStr, contextLabel, sourceTabOverride, meta)
+	function app.setActiveShoppingList(rows, summaryStr, _, sourceTabOverride, meta)
 		rows = rows or {}
 		if #rows == 0 then
 			app._shoppingSyncSig = nil
@@ -17577,7 +17464,6 @@ do
 		app._singleCraftPreviewDirty = nil
 		app.rawUnifiedShoppingRows = rows
 		app.activeShoppingSummary = summaryStr or "Shopping List"
-		app.activeShoppingLabel = "Shopping List"
 		app.activeShoppingSourceTab = sourceTabOverride or app.activeTab
 
 		local displayed = shopPanel.setShoppingData(rows, app.activeShoppingSummary, rows, not shopModal:IsShown(), meta)
@@ -17617,9 +17503,6 @@ do
 		local dispCount = topLineCount > 0 and topLineCount or #rows
 		app.ui._basketSummary = { count = dispCount, spend = totalSpend, unpriced = unpricedCount }
 		if app.ui._updateTopCartButton then app.ui._updateTopCartButton() end
-		if app.ui.openShopBtn then
-			app.ui.openShopBtn:SetText(string.format("Shopping List (%d)", dispCount))
-		end
 		if app.syncDashboardBasketCard then
 			app.syncDashboardBasketCard()
 		end
@@ -17666,7 +17549,6 @@ do
 			end
 			parts[#parts + 1] = "cq:" .. table.concat(cq, ",")
 		end
-		addQueueMap("wc", db.writCraftQueue)
 		addQueueMap("sp", db.spreadQueue)
 		addQueueMap("wt", db.writTurnInQueue)
 		if type(db.forgedTurnInQueue) == "table" then
@@ -17682,7 +17564,6 @@ do
 				parts[#parts + 1] = "ft:" .. table.concat(ft, ",")
 			end
 		end
-		addQueueMap("ct", db.crateTurnInQueue)
 		if type(db.shoppingList) == "table" and #db.shoppingList > 0 then
 			local sl = {}
 			for i, e in ipairs(db.shoppingList) do
@@ -17972,7 +17853,6 @@ do
 		local actN, actH = hashCartRowList(actRows)
 		local slN, slH = hashCartRowList(db and db.shoppingList)
 		local coN, coH = hashCartRowList(db and db.craftOrderQueue)
-		local wcN, wcH = hashCartQueueMap(db and db.writCraftQueue, false, false)
 		local wtN, wtH = hashCartQueueMap(db and db.writTurnInQueue, false, false)
 		local spN, spH = hashCartQueueMap(db and db.spreadQueue, true, false)
 		local fgN, fgH = hashCartQueueMap(db and db.forgedTurnInQueue, false, true)
@@ -17989,7 +17869,6 @@ do
 			and c.actN == actN and c.actH == actH
 			and c.slN == slN and c.slH == slH
 			and c.coN == coN and c.coH == coH
-			and c.wcN == wcN and c.wcH == wcH
 			and c.wtN == wtN and c.wtH == wtH
 			and c.spN == spN and c.spH == spH
 			and c.fgN == fgN and c.fgH == fgH then
@@ -18111,11 +17990,6 @@ do
 		if db then
 			walkRows(db.shoppingList)
 			walkRows(db.craftOrderQueue)
-			if type(db.writCraftQueue) == "table" and not isSecretTbl(db.writCraftQueue) then
-				for k, qty in pairs(db.writCraftQueue) do
-					if positiveCartQty(qty) then walkItemAndCrafts(k, nil, 0) end
-				end
-			end
 			if type(db.writTurnInQueue) == "table" and not isSecretTbl(db.writTurnInQueue) and next(db.writTurnInQueue) ~= nil then
 				local writByID = getWritByIDMap()
 				for wid, qty in pairs(db.writTurnInQueue) do
@@ -18157,7 +18031,7 @@ do
 			recipesBySpell = recipesBySpell, nsRecipesBySpell = nsRecipesBySpell, writsRef = ns.WRITS,
 			rawN = rawN, rawH = rawH, actN = actN, actH = actH,
 			slN = slN, slH = slH, coN = coN, coH = coH,
-			wcN = wcN, wcH = wcH, wtN = wtN, wtH = wtH,
+			wtN = wtN, wtH = wtH,
 			spN = spN, spH = spH, fgN = fgN, fgH = fgH,
 			ids = ids,
 		}
@@ -18745,9 +18619,6 @@ end
 	})
 	kpi1.frame:SetPoint("TOPLEFT", dashClassicBody, "TOPLEFT", 0, 0)
 	kpi1.frame:SetWidth(349)
-
-	app.ui.dashExpectedDailyFs = kpi1.valueFs
-	app.ui.dashBreakdownFs = kpi1.subFs
 
 	local h1Roi = kpi1.frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	h1Roi:SetPoint("TOPRIGHT", kpi1.frame, "TOPRIGHT", -16, -12)
@@ -19816,7 +19687,6 @@ end
 		local customSkin = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() or false
 		if basketTotalBar then basketTotalBar:SetShown(not customSkin and #preview > 0) end
 		if basketEmptyFs then basketEmptyFs:SetShown(#preview == 0) end
-		if app.ui._syncSkinBasketCount then app.ui._syncSkinBasketCount() end
 		if customSkin and app.refreshDashRowIcons then app.refreshDashRowIcons() end
 	end
 
@@ -26017,36 +25887,29 @@ local function applyPanelLayout()
 		if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(0) end
 		app.ui.bagHeaderTab:Hide()
 		app.ui.backFullBtn:Hide()
-		app.ui.openShopBtn:Hide()
-		app.ui.topAuctionatorBtn:Hide()
 		if winChrome.kpiPill then winChrome.kpiPill:Hide() end
 		if winChrome.resizeGrip then winChrome.resizeGrip:Hide() end
 		if winChrome.heightGrip then winChrome.heightGrip:Hide() end
-		for _, md in ipairs(app.ui.menuDefs) do
-			app.ui.menuBtns[md.key]:Hide()
-		end
-		app.ui.headerInfo:SetShown(false)
 		app.ui.bagView:SetShown(false)
 		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
-	for _, nb in ipairs(app.ui.navOrder or {}) do
-		if nb and nb.skinActive then
-			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
-			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			if nb and nb.skinActive then
+				if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+				if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+			end
 		end
-	end
-	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
-		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
-		app.ui.statusCapsule._hovAlpha = 0
-		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
-		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
-	end
+		if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
+			app.ui.statusCapsule._hovAlpha = 0
+			if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
+			if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
+		end
 		app.ui.sidebar:SetShown(false)
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
 		if app.ui.rightPane then app.ui.rightPane:SetShown(false) end
 		if app.ui.skinHeader then app.ui.skinHeader:SetShown(false) end
 		if app.ui.skinControls then app.ui.skinControls:SetShown(false) end
 		if app.ui.toolbar then app.ui.toolbar:SetShown(false) end
-		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(false) end
 		if app.ui.topCartBtn then app.ui.topCartBtn:SetShown(false) end
 		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:SetShown(false) end
 		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:SetShown(false) end
@@ -26086,30 +25949,20 @@ local function applyPanelLayout()
 		winChrome.window:ApplyFull()
 		app.ui.bagHeaderTab:Hide()
 		app.ui.backFullBtn:Hide()
-		app.ui.openShopBtn:Hide()
-		app.ui.topAuctionatorBtn:Hide()
 		if winChrome.kpiPill then winChrome.kpiPill:Hide() end
 		if winChrome.resizeGrip then winChrome.resizeGrip:Show() end
 		if winChrome.heightGrip then winChrome.heightGrip:Show() end
-		for _, md in ipairs(app.ui.menuDefs) do
-			app.ui.menuBtns[md.key]:Hide()
-		end
 	else
 		winChrome.window:SetCompact(true)
 		panel:SetScale(1)
 		local ah = (AuctionHouseFrame and AuctionHouseFrame:IsShown() and AuctionHouseFrame)
 			or (AuctionFrame and AuctionFrame:IsShown() and AuctionFrame)
 		panel:SetSize(BAGS_W, ah and math.max(460, ah:GetHeight()) or BAGS_H)
-		for _, md in ipairs(app.ui.menuDefs) do
-			app.ui.menuBtns[md.key]:Hide()
-		end
 		app.ui.bagHeaderTab:ClearAllPoints()
 		app.ui.bagHeaderTab:SetPoint("TOPLEFT", 14, -14)
 		app.ui.bagHeaderTab:SetActive(true)
 		app.ui.bagHeaderTab:Show()
 		app.ui.backFullBtn:Show()
-		app.ui.openShopBtn:Hide()
-		app.ui.topAuctionatorBtn:Hide()
 		if winChrome.kpiPill then winChrome.kpiPill:Hide() end
 		if winChrome.resizeGrip then winChrome.resizeGrip:Hide() end
 		if winChrome.heightGrip then winChrome.heightGrip:Hide() end
@@ -26121,18 +25974,18 @@ local function applyPanelLayout()
 	if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(t == "bags" and 1 or 0) end
 	if t == "bags" then
 		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
-	for _, nb in ipairs(app.ui.navOrder or {}) do
-		if nb and nb.skinActive then
-			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
-			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			if nb and nb.skinActive then
+				if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
+				if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
+			end
 		end
-	end
-	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
-		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
-		app.ui.statusCapsule._hovAlpha = 0
-		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
-		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
-	end
+		if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
+			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
+			app.ui.statusCapsule._hovAlpha = 0
+			if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
+			if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
+		end
 		app.ui.sidebar:SetShown(false)
 		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:SetShown(false) end
 	else
@@ -26143,7 +25996,6 @@ local function applyPanelLayout()
 	end
 	if app.ui.rightPane then app.ui.rightPane:SetShown(t ~= "bags") end
 	if app.ui.toolbar then app.ui.toolbar:SetShown(t ~= "bags") end
-	if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:SetShown(false) end
 	if app.ui.topCartBtn then app.ui.topCartBtn:SetShown(t ~= "bags") end
 	if app.ui.topTaskListBtn then app.ui.topTaskListBtn:SetShown(t ~= "bags") end
 	if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:SetShown(t ~= "bags") end
@@ -26152,7 +26004,6 @@ local function applyPanelLayout()
 		winChrome.ahRefresh.button:SetShown(t ~= "bags")
 	end
 	app.ui.mainArea:SetShown(t ~= "bags")
-	app.ui.headerInfo:SetShown(false)
 	app.ui.bagView:SetShown(t == "bags")
 
 	if t == "bags" then
@@ -26169,9 +26020,6 @@ local function applyPanelLayout()
 	end
 
 	local activeMenu = resolveMenuForTab(t, calcMode)
-	for mkey, btn in pairs(app.ui.menuBtns) do
-		btn:SetActive(mkey == activeMenu)
-	end
 
 	-- Update Fable Sidebar Nav active state
 	local navTab = t
@@ -26409,7 +26257,7 @@ local function applyPanelLayout()
 			app.layoutSidebarOptions({})
 		end
 	elseif t == "dashboard" then
-		app.layoutSidebarOptions({ app.ui.dashResetFiltersBtn, app.ui.dashScopeBtn, app.ui.recipeSourcesBtn, app.ui.crateTooltipCheck })
+		app.layoutSidebarOptions({ app.ui.dashScopeBtn, app.ui.recipeSourcesBtn, app.ui.crateTooltipCheck })
 	elseif t == "watchlist" then
 		app.layoutSidebarOptions(app.watchlistProvider and app.watchlistProvider.GetSidebarControls() or {})
 	elseif t == "stock_portfolio" then
@@ -26417,11 +26265,11 @@ local function applyPanelLayout()
 	elseif t == "armory" then
 		app.layoutSidebarOptions(app.armoryProvider and app.armoryProvider.GetSidebarControls() or {})
 	elseif t == "profit_spread" then
-		app.layoutSidebarOptions({ app.ui.spreadResetFiltersBtn, app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn, app.ui.subCraftBtn, app.ui.clearSpreadQueueBtn })
+		app.layoutSidebarOptions({ app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn, app.ui.subCraftBtn, app.ui.clearSpreadQueueBtn })
 	elseif t == "stock_book" then
 		app.layoutSidebarOptions(app.stockBookProvider and app.stockBookProvider.GetSidebarControls and app.stockBookProvider.GetSidebarControls() or {})
 	elseif t == "outliers" then
-		app.layoutSidebarOptions({ app.ui.outliersResetFiltersBtn, app.ui.outlierScopeBtn, app.ui.outlierQualityBtn, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.subCraftBtn, app.ui.resetOutlierPricesBtn })
+		app.layoutSidebarOptions({ app.ui.outlierScopeBtn, app.ui.outlierQualityBtn, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.subCraftBtn, app.ui.resetOutlierPricesBtn })
 	elseif t == "recipes" then
 		app.layoutSidebarOptions(app.superListProvider and app.superListProvider.GetSidebarControls() or {})
 	elseif t == "all_items" then
@@ -26431,20 +26279,20 @@ local function applyPanelLayout()
 	elseif t == "disenchant_crafter" then
 		app.layoutSidebarOptions(app.disenchantCrafterProvider and app.disenchantCrafterProvider.GetSidebarControls() or {})
 	elseif t == "crates" then
-		app.layoutSidebarOptions({ app.ui.cratesResetFiltersBtn, app.ui.crateModeBtn, app.ui.bestOnlyCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn })
+		app.layoutSidebarOptions({ app.ui.crateModeBtn, app.ui.bestOnlyCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn })
 	elseif t == "darkmoon" then
 		app.layoutSidebarOptions({ app.ui.subCraftBtn })
 	elseif t == "writs" then
-		app.layoutSidebarOptions({ app.ui.writsResetFiltersBtn, app.ui.writModeBtn, app.ui.writStatusBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.subCraftBtn, app.ui.clearWritRouteBtn })
+		app.layoutSidebarOptions({ app.ui.writModeBtn, app.ui.writStatusBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.subCraftBtn, app.ui.clearWritRouteBtn })
 	elseif t == "forged" then
-		app.layoutSidebarOptions({ app.ui.forgedResetFiltersBtn, app.ui.subCraftBtn, app.ui.crateTooltipCheck })
+		app.layoutSidebarOptions({ app.ui.subCraftBtn, app.ui.crateTooltipCheck })
 	elseif t == "rep" then
-		app.layoutSidebarOptions({ app.ui.repResetFiltersBtn, app.ui.simStartBtn, app.ui.shippingCheck, app.ui.writPouchCheck, app.ui.crateTooltipCheck })
+		app.layoutSidebarOptions({ app.ui.simStartBtn, app.ui.shippingCheck, app.ui.writPouchCheck, app.ui.crateTooltipCheck })
 	elseif isCalcView then
 		if calcMode == "rep" or t == "calc_rep" then
-			app.layoutSidebarOptions({ app.ui.repCalcResetFiltersBtn, app.ui.calcModeBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.respectStockCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn, app.ui.deepScanBtn })
+			app.layoutSidebarOptions({ app.ui.calcModeBtn, app.ui.writZoneBtn, app.ui.writPouchCheck, app.ui.respectStockCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn, app.ui.deepScanBtn })
 		else
-			app.layoutSidebarOptions({ app.ui.favorResetFiltersBtn, app.ui.calcModeBtn, app.ui.respectStockCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn, app.ui.deepScanBtn })
+			app.layoutSidebarOptions({ app.ui.calcModeBtn, app.ui.respectStockCheck, app.ui.crateTooltipCheck, app.ui.subCraftBtn, app.ui.deepScanBtn })
 		end
 	else
 		app.layoutSidebarOptions({})
@@ -26918,37 +26766,6 @@ function app.setMinimized(minState, skipRefresh)
 		for _, sec in ipairs(app.ui.sidebarSections or {}) do sec:Hide() end
 		for _, nb in ipairs(app.ui.navOrder or {}) do nb:Hide() end
 		if app.ui.walletCard then app.ui.walletCard:Hide() end
-		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
-	for _, nb in ipairs(app.ui.navOrder or {}) do
-		if nb and nb.skinActive then
-			if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(nb.skinActive) end
-			if nb.skinActive.SetAlpha then nb.skinActive:SetAlpha(1.0) end
-		end
-	end
-	if app.ui and app.ui.statusCapsule and app.ui.statusCapsule.hoverPill then
-		if ns._mmHostAnim and ns._mmHostAnim.Cancel then ns._mmHostAnim.Cancel(app.ui.statusCapsule.hoverPill) end
-		app.ui.statusCapsule._hovAlpha = 0
-		if app.ui.statusCapsule.hoverPill.SetAlpha then app.ui.statusCapsule.hoverPill:SetAlpha(0) end
-		if app.ui.statusCapsule.hoverPill.Hide then app.ui.statusCapsule.hoverPill:Hide() end
-	end
-		if app.ui.sidebar then app.ui.sidebar:Hide() end
-		if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end
-		if app.ui.rightPane then app.ui.rightPane:Hide() end
-		if app.ui.skinHeader then app.ui.skinHeader:Hide() end
-		if app.ui.skinControls then app.ui.skinControls:Hide() end
-		if app.ui.toolbar then app.ui.toolbar:Hide() end
-		if app.ui.appearanceSwitch and app.ui.appearanceSwitch.frame then app.ui.appearanceSwitch.frame:Hide() end
-		if app.ui.topCartBtn then app.ui.topCartBtn:Hide() end
-		if app.ui.topTaskListBtn then app.ui.topTaskListBtn:Hide() end
-		if app.ui.topSendAuctionatorBtn then app.ui.topSendAuctionatorBtn:Hide() end
-		if app.ui.topDisenchantBtn then app.ui.topDisenchantBtn:Hide() end
-		if winChrome and winChrome.ahRefresh and winChrome.ahRefresh.button then
-			winChrome.ahRefresh.button:Hide()
-		end
-		if app.ui.mainArea then app.ui.mainArea:Hide() end
-		if app.ui.subStrip then app.ui.subStrip:Hide() end
-		if winChrome.resizeGrip then winChrome.resizeGrip:Hide() end
-		if winChrome.heightGrip then winChrome.heightGrip:Hide() end
 		applyPanelLayout()
 		if app.ensureSnapshotFreshnessWatcher then app.ensureSnapshotFreshnessWatcher() end
 	else
@@ -27053,9 +26870,6 @@ end
 	ns._mmHostAnim.AttachPressFeedback(basketNav, { target = basketNavLabel, hoverTex = basketHov, hoverAlpha = 0.85, hoverDur = 0.085 })
 	app.ui.skinBasketNav = basketNav
 	app.ui.basketNavCount = basketNavCount
-	app.ui._syncSkinBasketCount = function()
-		basketNavCount:SetVariant("neutral", tostring((app.ui._basketSummary or {}).count or 0))
-	end
 	local originalNavPoints, originalScopeButtons = {}, {}
 	for _, nb in ipairs(app.ui.navOrder) do originalNavPoints[nb] = { nb:GetPoint(1) } end
 	for _, key in ipairs({ "known", "mine", "all" }) do
@@ -27427,6 +27241,17 @@ end
 		end)
 	end
 
+	local function layoutWarcraftChrome(isCompact, isSkinOn)
+		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then
+			winChrome.warcraftChrome:Layout()
+			if isCompact and isSkinOn and winChrome.warcraftChrome.pools and winChrome.warcraftChrome.pools.top then
+				for _, tile in ipairs(winChrome.warcraftChrome.pools.top) do
+					if tile.Hide then tile:Hide() end
+				end
+			end
+		end
+	end
+
 	function app.refreshSkinLayout(force)
 		local on = T.IsCustomSkin and T.IsCustomSkin() or false
 		local compact = app._minimized and app.activeTab ~= "bags"
@@ -27446,7 +27271,6 @@ end
 		local forced = (force ~= nil and force ~= false)
 		if not forced and app._lastSkinLayoutSig == sig then
 			syncSkinNavHighlight(on)
-			if app.ui._syncSkinBasketCount then app.ui._syncSkinBasketCount() end
 			if compact then
 				sidebar:Hide(); if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end; if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end; rightPane:Hide(); headerFrame:Hide(); controls:Hide()
 				if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then ns.MinimizedBar.ApplyTheme() end
@@ -27761,7 +27585,6 @@ end
 			end
 		end
 		trafficLights.frame:SetShown(not on)
-		appearanceSwitch.frame:SetShown(false)
 		controls:SetShown(on and (not compact) and app.activeTab ~= "bags")
 		portrait:SetParent(on and headerFrame or sidebar)
 		brandTitleFs:SetParent(on and headerFrame or sidebar)
@@ -27862,25 +27685,6 @@ end
 				nb.hoverFrame.surface:UpdateTheme(pal.glassHover or { 1, 1, 1, 0.08 }, false)
 			end
 		end
-		basketNav:ClearAllPoints()
-		basketNav:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 12, -143)
-		basketNav:SetSize(196, 17)
-		basketNav:SetShown(false)
-		material(basketNav, "skinBackground", nil, false)
-		perimeter(basketNav, false)
-		if basketNav.hoverFrame and basketNav.hoverFrame.surface and basketNav.hoverFrame.surface.UpdateTheme then
-			basketNav.hoverFrame.surface:UpdateTheme(pal.glassHover or { 1, 1, 1, 0.08 }, false)
-		end
-		applySafeFont(basketNavLabel, 12, "semibold")
-		if on then
-			basketNavLabel:SetTextColor(0.969, 0.953, 0.925, 1.0)
-			if basketNavLabel.SetShadowOffset then basketNavLabel:SetShadowOffset(1, -1) end
-			if basketNavLabel.SetShadowColor then basketNavLabel:SetShadowColor(0, 0, 0, 0.85) end
-		else
-			basketNavLabel:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1)
-			if basketNavLabel.SetShadowOffset then basketNavLabel:SetShadowOffset(0, 0) end
-		end
-		basketNavCount:SetVariant("neutral", tostring((app.ui._basketSummary or {}).count or 0))
 		local function applyDashClassicSkin(skinOn, skinPal)
 			for _, key in ipairs({ "dashLeftCard", "dashRightCard", "dashTurninCard", "dashBasketCard" }) do
 				local card = app.ui[key]
@@ -27967,14 +27771,7 @@ end
 			if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end
 		end
 		if app._paintSidebarCollapseChrome then app._paintSidebarCollapseChrome() end
-		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then
-			winChrome.warcraftChrome:Layout()
-			if compact and on and winChrome.warcraftChrome.pools and winChrome.warcraftChrome.pools.top then
-				for _, tile in ipairs(winChrome.warcraftChrome.pools.top) do
-					if tile.Hide then tile:Hide() end
-				end
-			end
-		end
+		layoutWarcraftChrome(compact, on)
 		if compact and ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then
 			ns.MinimizedBar.ApplyTheme()
 		end
@@ -27996,14 +27793,7 @@ end
 			if app.refreshSkinLayout then app.refreshSkinLayout(false) end
 			return
 		end
-		if winChrome.warcraftChrome and winChrome.warcraftChrome.Layout then
-			winChrome.warcraftChrome:Layout()
-			if compact and on and winChrome.warcraftChrome.pools and winChrome.warcraftChrome.pools.top then
-				for _, tile in ipairs(winChrome.warcraftChrome.pools.top) do
-					if tile.Hide then tile:Hide() end
-				end
-			end
-		end
+		layoutWarcraftChrome(compact, on)
 		if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
 		if not compact and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
 		if not compact and app.isSidebarCollapsed and app.isSidebarCollapsed()
@@ -28321,7 +28111,7 @@ end
 
 function app.resetWritsFilters()
 	app.resetSubCraftMode()
-	app.resetPageFilters({ writTier = "all", writProf = "all", writMode = "cheapest", writStatusFilter = "all", writOwnedOnly = false, writAreaFilter = "all",
+	app.resetPageFilters({ writTier = "all", writProf = "all", writMode = "cheapest", writStatusFilter = "all", writOwnedOnly = false,
 		writZoneFilter = "all", includeWritPouch = true })
 	app.resetSearchBox(app.ui.writSearchBox)
 	app.ui.writModeBtn:SetText(findLabel(WRIT_MODES, "cheapest"))
@@ -28370,7 +28160,7 @@ end
 
 function app.resetRepCalcFilters()
 	app.resetSubCraftMode()
-	app.resetPageFilters({ calcRepTarget = 8, calcRepFaction = "all", writMode = "cheapest", writZoneFilter = "all",
+	app.resetPageFilters({ calcRepTarget = 8, writMode = "cheapest", writZoneFilter = "all",
 		calcUseOwned = false, calcRespectStock = true, includeShippingLabel = false, includeWritPouch = true, repSourceMode = "hybrid" })
 	app.simStartIdx = 1
 	app.ui.calcSimBtn:SetText(SIM_START_OPTIONS[1].label)
@@ -28580,15 +28370,7 @@ local function refreshPanelImpl()
 	local econInfo = ns.CurrentEconomyInfo()
 	local marketState = ns.MarketScan.GetState() -- read once per refresh: status capsule, Refresh button, scan banner
 
-	-- Banner KPI Pill & Fable Sidebar / Floating Toolbar Live Sync
-	local favStr = favorBal ~= nil and (tostring(favorBal) .. " " .. favorIconMarkup(favorIconID) .. " Favor") or ""
-	app.ui.headerInfo:SetText(string.format("%s (%d/%d)%s",
-		repState.standingName, repState.inTierCurrent, repState.inTierMax,
-		favStr ~= "" and ("  ·  " .. favStr) or ""))
-
-	if app.ui.appearanceSwitch and app.ui.appearanceSwitch.UpdateTheme then
-		app.ui.appearanceSwitch:UpdateTheme()
-	end
+	-- Fable Sidebar / Floating Toolbar Live Sync
 	if app.ui.scopeSeg and app.ui.scopeSeg.SetActive then
 		local sk = knownRecipesOnly and "known" or ((unlockFilter == "mine_profs" or profFilter == "mine_profs") and "mine" or "all")
 		app.ui.scopeSeg:SetActive(sk, true)
@@ -28764,9 +28546,8 @@ local function refreshPanelImpl()
 	end
 
 	if type(app.activeTab) == "string" and app.activeTab:sub(1, 8) == "console_" then
-		if (app.activeTab == "console_settings" or app.activeTab == "console_mail" or app.activeTab == "console_tooltips" or app.activeTab == "console_ui" or app.activeTab == "console_currency" or app.activeTab == "console_sounds")
-			and app.consoleProvider and app.consoleProvider.SyncSettings then
-			app.consoleProvider.SyncSettings()
+		if app.consoleProvider and app.consoleProvider.Refresh then
+			app.consoleProvider.Refresh("app_refresh")
 		end
 		app.ui.statusText:SetText(scanBanner or "Console - Static snapshot (click Refresh to update)")
 		return
@@ -28898,9 +28679,6 @@ local function refreshPanelImpl()
 					outCnt, outCnt == 1 and "monopoly" or "monopolies"),
 				valueColor = false,
 			})
-		else
-			app.ui.dashExpectedDailyFs:SetText(expNumStr .. " / day")
-			app.ui.dashBreakdownFs:SetText(string.format("%d daily sellers + %d monopolies", craftCnt, outCnt))
 		end
 		app.ui.dashRoiFs:SetText(string.format("Known (Can Do): %s/d · Potential: %s/d",
 			moneyText(ins.knownProfitPerDay or 0, true), moneyText(ins.potentialProfitPerDay or 0, true)))
@@ -29218,7 +28996,6 @@ local function refreshPanelImpl()
                 ns.Analytics.Tooltips.PrimeItems(ids)
             end
         end
-		app.lastSpreadSummary = summary
 		app.lastSpreadRows = rows
 
 		local st = app.sortState.profit_spread
@@ -29312,7 +29089,6 @@ local function refreshPanelImpl()
 			profMap = profMap,
 			repState = repState,
 		})
-		app.lastOutlierSummary = summary
 		app.lastOutlierRows = rows
 
 		local st = app.sortState.outliers
@@ -29355,7 +29131,6 @@ local function refreshPanelImpl()
 			profMap = profMap,
 			repState = repState,
 		})
-		app.bestCratePPT = bestRow and bestRow.pricePerToken or nil
 		local st = app.sortState.crates
 		ns.SortRows(rows, st.col, st.asc, "pricePerToken", { crateName = true, reagentName = true, mode = true })
 		app.ui.cratesTable.updateHeaders()
@@ -29503,7 +29278,7 @@ local function refreshPanelImpl()
 	elseif t == "recipes" then
 		if app.cancelWarmSuperListCache then app.cancelWarmSuperListCache() end
 		if app.superListProvider then
-			app.bestRecipeProfit = app.superListProvider.Refresh(app.buildSuperListContext({
+			app.superListProvider.Refresh(app.buildSuperListContext({
 				counts = counts, profMap = profMap, repState = repState,
 				econInfo = econInfo, scanBanner = scanBanner, search = search, profFilter = profFilter,
 			}))
@@ -30182,11 +29957,6 @@ function app.refresh()
 			if not app._minimized and not skipWarm and not inCombat and app.tabWants(app.activeTab, "needsWarmers") then
 				local superWarming = app.superListProvider and app.superListProvider.IsWarming and app.superListProvider.IsWarming()
 				local superWarm = app.superListProvider and app.superListProvider.HasWarmData and app.superListProvider.HasWarmData()
-				if app.activeTab ~= "recipes" and app.superListProvider then
-					if not superWarming and not superWarm and not app._warmSuperPending and app.warmSuperListCache then
-						app.warmSuperListCache(0.05)
-					end
-				end
 				if app.activeTab ~= "vendor_crafter" and app.vendorCrafterProvider
 					and app._vcWarmUnsupported ~= app.vendorCrafterProvider
 					and superWarm and not superWarming then
@@ -30423,8 +30193,6 @@ if ns.Theme and ns.Theme.OnModeChanged then
 		_refreshingMode = true
 		if panel:IsShown() and app.refresh then
 			app.refresh()
-		elseif app.ui.appearanceSwitch and app.ui.appearanceSwitch.UpdateTheme then
-			app.ui.appearanceSwitch:UpdateTheme()
 		end
 		_refreshingMode = false
 	end)
@@ -31164,7 +30932,7 @@ end
 function app.isAHSellBusy()
 	local sl = app.orderFlow and app.orderFlow.GetState and app.orderFlow.GetState()
 	sl = sl and sl.stages and sl.stages.sell or nil
-	if type(sl) == "table" and (sl.pendingSearch ~= nil or sl.pendingPost ~= nil or sl.postAllActive == true) then
+	if type(sl) == "table" and (sl.pendingSearch ~= nil or sl.pendingPost ~= nil) then
 		return true
 	end
 	local last = app._lastAHSellActivityAt
@@ -31444,12 +31212,8 @@ if ns.RegisterPriceChangeListener then
 			ns.GoblinFinanceUI.Invalidate()
 		end
 		if ns.Analytics then
-			if ns.Analytics.Model then
-				if ns.Analytics.Model.Invalidate then
-					ns.Analytics.Model.Invalidate()
-				elseif ns.Analytics.Model.InvalidateCache then
-					ns.Analytics.Model.InvalidateCache()
-				end
+			if ns.Analytics.Model and ns.Analytics.Model.Invalidate then
+				ns.Analytics.Model.Invalidate()
 			end
 			if ns.Analytics.Tooltips and ns.Analytics.Tooltips.InvalidateAll then
 				ns.Analytics.Tooltips.InvalidateAll()
@@ -32646,7 +32410,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ensureTbl(MerchantMasterDB, "knownSpells")
 			ensureTbl(MerchantMasterDB, "learnedSchematics")
 			ensureTbl(MerchantMasterDB, "subCraftOverrides")
-			ensureTbl(MerchantMasterDB, "writCraftQueue")
 			ensureTbl(MerchantMasterDB, "spreadQueue")
 			if MerchantMasterDB.priceDisplayMode == nil then MerchantMasterDB.priceDisplayMode = "compact" end
 			if MerchantMasterDB.minimizedStyle ~= "pill" then MerchantMasterDB.minimizedStyle = "strip" end
@@ -32657,6 +32420,37 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			ensureTbl(MerchantMasterDB, "forgedTurnInQueue")
 			ensureTbl(MerchantMasterDB, "craftOrderQueue")
 			ensureTbl(MerchantMasterDB, "shoppingList")
+			-- CORE-069: Migrate any residual legacy writCraftQueue/crateTurnInQueue SavedVariables entries and retire keys.
+			if type(MerchantMasterDB.writCraftQueue) == "table" then
+				for itemID, rawQty in pairs(MerchantMasterDB.writCraftQueue) do
+					local nid = tonumber(itemID)
+					local qty = math.floor((tonumber(rawQty) or 0) + 0.5)
+					if nid and nid > 0 and qty > 0 then
+						MerchantMasterDB.shoppingList[#MerchantMasterDB.shoppingList + 1] = {
+							key = "migrated_wc:" .. tostring(nid),
+							itemID = nid,
+							qty = qty,
+							source = "Migrated",
+						}
+					end
+				end
+				MerchantMasterDB.writCraftQueue = nil
+			end
+			if type(MerchantMasterDB.crateTurnInQueue) == "table" then
+				for crateID, rawQty in pairs(MerchantMasterDB.crateTurnInQueue) do
+					local nid = tonumber(crateID)
+					local qty = math.floor((tonumber(rawQty) or 0) + 0.5)
+					if nid and nid > 0 and qty > 0 then
+						MerchantMasterDB.shoppingList[#MerchantMasterDB.shoppingList + 1] = {
+							key = "migrated_ct:" .. tostring(nid),
+							itemID = nid,
+							qty = qty,
+							source = "Migrated",
+						}
+					end
+				end
+				MerchantMasterDB.crateTurnInQueue = nil
+			end
 			if MerchantMasterDB.shoppingSortScope ~= "sub" then MerchantMasterDB.shoppingSortScope = "main" end
 			if MerchantMasterDB.craftOrderDeductOwned == nil or not MerchantMasterDB.migratedShoppingUseOwned then
 				MerchantMasterDB.craftOrderDeductOwned = true
@@ -32804,9 +32598,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			if app.syncUiSkinWidgets then app.syncUiSkinWidgets() end
 			if app.setSidebarCollapsed then
 				app.setSidebarCollapsed(MerchantMasterDB.sidebarCollapsed == true, true)
-			end
-			if app.ui.appearanceSwitch and app.ui.appearanceSwitch.UpdateTheme then
-				app.ui.appearanceSwitch:UpdateTheme()
 			end
 			app.ui.hideWithAH:SetChecked(isAutoOpenAtAHDisabled())
 			app.ui.includeMail:SetChecked(MerchantMasterDB.includeMail)
@@ -32980,9 +32771,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		C_Timer.After(2.0, function()
 			if panel:IsShown() and not app._minimized then
 				app.refresh()
-				if app.warmSuperListCache and app.activeTab ~= "recipes" and app.tabWants(app.activeTab, "needsWarmers") then
-					app.warmSuperListCache(0.25)
-				end
 			end
 		end)
 		if C_Timer and C_Timer.After then
@@ -33187,10 +32975,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				if app.stockBookProvider and app.stockBookProvider.Invalidate then
 					app.stockBookProvider.Invalidate(invReason)
 				end
-			end
-			if keysChanged and app.warmSuperListCache and panel and panel:IsShown() and not app._minimized
-				and app.activeTab ~= "recipes" and app.tabWants(app.activeTab, "needsWarmers") then
-				app.warmSuperListCache(0.05)
 			end
 			scheduleRefresh("skills")
 		end
@@ -33514,21 +33298,15 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		app.bagCountsDirty = true
 		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
 			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
-		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
-			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 		scheduleRefresh("ah_buy")
 	elseif event == "COMMODITY_PURCHASE_FAILED" then
 		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
 			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
-		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
-			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 	elseif event == "COMMODITY_PRICE_UPDATED" or event == "COMMODITY_PRICE_UNAVAILABLE" then
 		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
 			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
-		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
-			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 	elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
 		app.bagsDirty = true
@@ -33536,8 +33314,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		app.bagCountsDirty = true
 		if ns.AHBuyEngine and ns.AHBuyEngine.HandleEvent then
 			ns.AHBuyEngine.HandleEvent(event, arg1, arg2)
-		elseif ns.AHBuyTab and ns.AHBuyTab.HandleEvent then
-			ns.AHBuyTab.HandleEvent(event, arg1, arg2)
 		end
 		scheduleRefresh("ah_buy")
 	elseif event == "PLAYER_LEVEL_UP" then
@@ -34338,10 +34114,6 @@ _G.MerchantMasterAPI = {
 		if app.consoleProvider then
 			if type(app.consoleProvider.SyncExtensions) == "function" then
 				pcall(app.consoleProvider.SyncExtensions)
-			elseif type(app.consoleProvider.OnSnapshotExtensionRegistered) == "function" then
-				pcall(app.consoleProvider.OnSnapshotExtensionRegistered, provider)
-			elseif type(app.consoleProvider.RefreshTabs) == "function" then
-				pcall(app.consoleProvider.RefreshTabs)
 			end
 			if type(app.consoleProvider.SyncSettings) == "function" then
 				pcall(app.consoleProvider.SyncSettings)

@@ -540,9 +540,6 @@ end
 -- 6. UI_Window.lua 1440p Support (Preserves 1920x1080 Invariants!)
 ---------------------------------------------------------------------------------------------------
 do
-    check(Window.IsLargeDisplay(1920, 1080) == false, "1920x1080 is not 1440p+")
-    check(Window.IsLargeDisplay(2560, 1440) == true, "2560x1440 is 1440p+")
-
     local w1080, h1080 = Window.GetPreferredDefaultSize(1840, 730, 1920, 1080)
     check(w1080 == 1840 and h1080 == 730, "1920x1080 default size unchanged (1840x730)")
 

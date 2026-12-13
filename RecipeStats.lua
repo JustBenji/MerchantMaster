@@ -2,7 +2,6 @@
 local _, ns = ...
 local Stats = {}; ns.RecipeStats = Stats
 local caches = setmetatable({}, {__mode="k"})
-local itemEconomics = setmetatable({}, {__mode="k"})
 local catalog, byRecipe, outputsByReagent, indexedReagents, favorInputs
 local defaultContext = {}
 local activeBatchContext, activeBatchState
@@ -201,10 +200,9 @@ function Stats.GetCatalog()
     for _, writ in ipairs(ns.WRITS or {}) do
         local matches=spells[writ.spellID]
         -- Output fallback is only for writs without a catalog spell match; never match the writ scroll.
-        local reason="spellID"
-        if not matches then matches=outputs[writ.requiredItemID]; reason="requiredItemID (no catalog spell match)" end
+        if not matches then matches=outputs[writ.requiredItemID] end
         for _, entry in ipairs(matches or {}) do
-            if not writ.prof or writ.prof==entry.recipe.prof then entry.isWrit=true; entry.writMatch=reason end
+            if not writ.prof or writ.prof==entry.recipe.prof then entry.isWrit=true end
         end
     end
     return catalog
@@ -224,7 +222,7 @@ end
 function Stats.Invalidate(reason, itemIDs)
     -- These domains are accepted through immutable context snapshots, not notifications.
     if reason=="ownership" or reason=="snapshot" or reason=="trainer" or reason=="items"
-        or reason=="skills" or reason=="known" or reason=="rep" or reason=="sellers" or reason=="cooldown" then return end
+        or reason=="skills" or reason=="known" or reason=="rep" or reason=="cooldown" then return end
     caches=setmetatable({}, {__mode="k"})
     if reason=="catalog" then catalog,byRecipe,outputsByReagent,indexedReagents,favorInputs=nil,nil,nil,nil,nil end
 end
@@ -376,36 +374,6 @@ function Stats.WarmStep(context, budgetMS, skipPersonal)
     return false
 end
 
-local function dependencyPrices(id, recipe)
-    local vendor
-    local isScroll = recipe and id == recipe.recipeItemID
-    if ns.GetVendorBuyPrice then vendor=nonnegative(ns.GetVendorBuyPrice(id, isScroll and recipe.recipeVendorPrice or nil, isScroll))
-    elseif recipe and ns.GetRecipeVendorBuyPrice then vendor=nonnegative(ns.GetRecipeVendorBuyPrice(id,recipe.recipeVendorPrice))
-    else
-        vendor=ns.VENDOR_REAGENTS and nonnegative(ns.VENDOR_REAGENTS[id])
-    end
-    return {vendor=vendor,market=ns.GetItemMarketPrice and nonnegative(ns.GetItemMarketPrice(id))}
-end
-local function repairDependency(row, id, recipe, current)
-    local prices=itemEconomics[row]
-    if not prices and row.craftCost==nil then return true end
-    current=current or dependencyPrices(id,recipe)
-    local previous=prices and prices[id]
-    if previous and (previous.vendor~=current.vendor or previous.market~=current.market) then return true end
-    if not prices then prices={}; itemEconomics[row]=prices end
-    if not previous then prices[id]=current end
-    return false
-end
-local function rememberItemEconomics(row, recipe, state)
-    state.itemPrices=state.itemPrices or {}
-    local prices=state.itemPrices; itemEconomics[row]=prices
-    if recipe.recipeItemID and not prices[recipe.recipeItemID] then prices[recipe.recipeItemID]=dependencyPrices(recipe.recipeItemID,recipe) end
-    for _,rg in ipairs(recipe.reagents or {}) do
-        local id=rg.itemID or rg.id or rg[1]
-        if id and not prices[id] then prices[id]=dependencyPrices(id) end
-    end
-end
-
 local function owned(context, id, name)
     local ids=tableValue(context.ownedCountsByID)
     local counts=tableValue(context.ownedCounts)
@@ -506,8 +474,8 @@ local function evaluate(recipe, context, state)
     local entry=byRecipe[recipe]
     row.key=entry and entry.key or (baseKey(recipe) .. ":1")
     row.spellID=recipe.spellID; row.outputItemID=recipe.outputItemID; row.requiredSkill=recipe.skill
-    local MP=ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
-    local bySpell=MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
+    local MP=ns.MP
+    local bySpell=MP and MP.RECIPES_BY_SPELL
     local profRec=bySpell and recipe.spellID and bySpell[recipe.spellID]
     if profRec and MP.GetEffectiveThresholds then
         local _,sy,sg,sgr=MP.GetEffectiveThresholds(profRec)
@@ -519,7 +487,7 @@ local function evaluate(recipe, context, state)
     row.ownedScrollQty=owned(context,recipe.recipeItemID,scrollName)
     row.known=row.craftAbility.known==true; row.knownSort=row.known and 1 or 0
     row.sourceBucket=ns.GetRecipeSourceBucket(recipe)
-    row.isWrit=entry and entry.isWrit or false; row.writMatch=entry and entry.writMatch
+    row.isWrit=entry and entry.isWrit or false
     row.sourceLabel=cleanSourceLabel(recipe,row.craftAbility,row.sourceBucket)
     applyRepFields(row,recipe,context)
     -- Only an explicit clock override belongs in the live cooldown query.
@@ -588,8 +556,6 @@ local function evaluate(recipe, context, state)
             row.goodPlain=type(plainParts)=="string" and (plainParts:gsub("|c%x%x%x%x%x%x%x%x",""):gsub("|r","")) or nil
         end
     end
-    row.sellerStatus="unavailable"
-    rememberItemEconomics(row,recipe,state)
     return row
 end
 
@@ -656,8 +622,8 @@ local function evaluateMeta(recipe, context, state)
         unlock=unlock,
         craftAbility=craftAbility,
     }
-    local MP=ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
-    local bySpell=MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
+    local MP=ns.MP
+    local bySpell=MP and MP.RECIPES_BY_SPELL
     local profRec=bySpell and recipe.spellID and bySpell[recipe.spellID]
     if profRec and MP.GetEffectiveThresholds then
         local _,sy,sg,sgr=MP.GetEffectiveThresholds(profRec)
@@ -671,7 +637,6 @@ local function evaluateMeta(recipe, context, state)
     row.knownSort=row.known and 1 or 0
     row.sourceBucket=ns.GetRecipeSourceBucket and ns.GetRecipeSourceBucket(recipe) or nil
     row.isWrit=entry and entry.isWrit or false
-    row.writMatch=entry and entry.writMatch
     row.sourceLabel=cleanSourceLabel(recipe,craftAbility,row.sourceBucket)
     applyRepFields(row,recipe,context)
     applyCooldownFields(row,recipe,number(context.now))
@@ -2080,35 +2045,6 @@ function Stats.PatchMetaTargeted(rows, context, targets)
     return patchedCount
 end
 
--- Names/icons are presentation changes; unresolved economic dependencies need one new version.
-function Stats.RepairItems(rows, context, itemIDs)
-    context=tableValue(context) or defaultContext
-    itemIDs=itemIDs or {}
-    local economic=false
-    for _,row in ipairs(rows or {}) do
-        local r=row.recipe or {}
-        local output=itemIDs[r.outputItemID]
-        if output then
-            row.name=ns.GetRecipeDisplayName and ns.GetRecipeDisplayName(r) or ns.ItemName(r.outputItemID,r.name)
-            if ns.ItemIcon then row.icon=ns.ItemIcon(r.outputItemID,row.icon) end
-            local qty=owned(context,r.outputItemID,row.name)
-            row.ownedOutputQty=qty
-            if ns.IsItemSellable and ns.IsItemSellable(r.outputItemID,r.sellable,r.isEnchant)~=row.sellable then economic=true end
-            if ns.GetVendorSellPrice and (nonnegative(ns.GetVendorSellPrice(r.outputItemID)) or 0)~=(nonnegative(row.vendorSell) or 0) then economic=true end
-        end
-        if itemIDs[r.recipeItemID] then
-            row.ownedScrollQty=owned(context,r.recipeItemID,ns.ItemName(r.recipeItemID,r.recipeName))
-            if repairDependency(row,r.recipeItemID,r) then economic=true end
-        end
-        local reags=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(r)) or r.reagents
-        for _,rg in ipairs(reags or {}) do
-            local id=rg.itemID or rg.id or rg[1]
-            if id and itemIDs[id] and repairDependency(row,id) then economic=true end
-        end
-    end
-    return economic
-end
-
 function Stats.PrepareRepair(rows, context, itemIDs, metaOnly)
     Stats.GetCatalog()
     return {rows=rows or {}, context=tableValue(context) or defaultContext, itemIDs=itemIDs or {},
@@ -2147,7 +2083,6 @@ local function prepareRepairSlice(job,context,deadline)
     while job.invalidate<=#job.ids and clockMS()<deadline do
         local id=job.ids[job.invalidate]
         ns.InvalidateEvalItem(bank,id)
-        if state and state.itemPrices then state.itemPrices[id]=nil end
         if job.favorInputs[id] then job.repairFavor=true end
         job.invalidate=job.invalidate+1
     end

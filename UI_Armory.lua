@@ -43,7 +43,6 @@ C.DEFAULT_CHEAP_MAX_VALUE = 5
 C.DEFAULT_CHEAP_UNIT = "gold"
 
 C.OBSIDIAN_BG = { 0.02, 0.02, 0.03, 1.0 }
-C.SLOT_EMPTY_BG = { 0.06, 0.06, 0.08, 0.95 }
 C.SLOT_EMPTY_BORDER = { 0.28, 0.20, 0.13, 0.72 }
 C.ENCHANT_IDLE_BG = { 0.08, 0.05, 0.04, 0.96 }
 C.ENCHANT_IDLE_RING = { 0.74, 0.58, 0.32, 0.94 }
@@ -66,17 +65,6 @@ C.QUALITY_BORDER = {
 	[3] = { 0.00, 0.44, 0.87, 1.0 }, -- #0070DD Rare
 	[4] = { 0.64, 0.21, 0.93, 1.0 }, -- #A335EE Epic
 	[5] = { 1.00, 0.50, 0.00, 1.0 }, -- #FF8000 Legendary
-}
-C.FALLBACK_CLASS_COLORS = {
-	WARLOCK = { 0.58, 0.51, 0.79 },
-	MAGE    = { 0.41, 0.80, 0.94 },
-	PRIEST  = { 1.00, 1.00, 1.00 },
-	ROGUE   = { 1.00, 0.96, 0.41 },
-	WARRIOR = { 0.78, 0.61, 0.43 },
-	HUNTER  = { 0.67, 0.83, 0.45 },
-	DRUID   = { 1.00, 0.49, 0.04 },
-	SHAMAN  = { 0.00, 0.44, 0.87 },
-	PALADIN = { 0.96, 0.55, 0.73 },
 }
 C.STAT_TILE_DEFAULTS = {
 	{ key = "health",   label = "HEALTH",          iconName = "stat_heart", color = { 0.18, 0.84, 0.36 } },
@@ -103,20 +91,6 @@ C.UNIT_STAT_EVENTS = {
 	UNIT_MAXPOWER = true,
 	UNIT_DISPLAYPOWER = true,
 	UNIT_ATTACK_POWER = true,
-}
-
-C.FALLBACK_SCHOOLS = {
-	{ key = "shadow",  label = "Shadow",  short = "Shadow" },
-	{ key = "fire",    label = "Fire",    short = "Fire" },
-	{ key = "frost",   label = "Frost",   short = "Frost" },
-	{ key = "arcane",  label = "Arcane",  short = "Arcane" },
-	{ key = "nature",  label = "Nature",  short = "Nature" },
-	{ key = "holy",    label = "Holy",    short = "Holy" },
-	{ key = "healing", label = "Healing", short = "Heal" },
-	{ key = "all_sp",  label = "All SP",  short = "SP" },
-	{ key = "melee",   label = "Melee",   short = "Melee" },
-	{ key = "ranged",  label = "Ranged",  short = "Ranged" },
-	{ key = "tank",    label = "Tank",    short = "Tank" },
 }
 
 C.LEFT_SLOTS = {
@@ -743,10 +717,7 @@ function H.profFullLabel(profKey)
 end
 
 function H.getSchools()
-	if ns.ArmoryEngine and type(ns.ArmoryEngine.SCHOOLS) == "table" and #ns.ArmoryEngine.SCHOOLS > 0 then
-		return ns.ArmoryEngine.SCHOOLS
-	end
-	return C.FALLBACK_SCHOOLS
+	return (ns.ArmoryEngine and ns.ArmoryEngine.SCHOOLS) or {}
 end
 
 function H.resolveDefaultSchool(dbArg)
@@ -3207,58 +3178,8 @@ function H.getQualityBorderColor(quality)
 end
 
 function H.readCharacterProfile()
-	if ns.ArmoryEngine and type(ns.ArmoryEngine.ReadCharacterProfile) == "function" then
-		local ok, prof = pcall(ns.ArmoryEngine.ReadCharacterProfile)
-		if ok and type(prof) == "table" then
-			return prof
-		end
-	end
-	local name = H.getPlayerName()
-	local level = H.getPlayerLevel()
-	local race = ""
-	if type(_G.UnitRace) == "function" then
-		local ok, r = pcall(_G.UnitRace, "player")
-		if ok and H.readable(r) and type(r) == "string" then race = r end
-	end
-	local className, classFile = "", H.getPlayerClass()
-	if type(_G.UnitClass) == "function" then
-		local ok, cn, cf = pcall(_G.UnitClass, "player")
-		if ok then
-			if H.readable(cn) and type(cn) == "string" then className = cn end
-			if H.readable(cf) and type(cf) == "string" and cf ~= "" then classFile = cf end
-		end
-	end
-	if className == "" and type(classFile) == "string" and classFile ~= "" then
-		className = classFile:sub(1, 1):upper() .. classFile:sub(2):lower()
-	end
-	local classColor = nil
-	if _G.RAID_CLASS_COLORS and type(_G.RAID_CLASS_COLORS[classFile]) == "table" then
-		local r, g, b = H.extractRGB(_G.RAID_CLASS_COLORS[classFile], C.FALLBACK_CLASS_COLORS.WARLOCK)
-		classColor = { r = r, g = g, b = b }
-	else
-		local fb = C.FALLBACK_CLASS_COLORS[classFile] or C.FALLBACK_CLASS_COLORS.WARLOCK
-		classColor = { r = fb[1], g = fb[2], b = fb[3] }
-	end
-	local guildName = nil
-	if type(_G.GetGuildInfo) == "function" then
-		local ok, g = pcall(_G.GetGuildInfo, "player")
-		if ok and H.readable(g) and type(g) == "string" and g ~= "" then guildName = g end
-	end
-	local realmName = ""
-	if type(_G.GetRealmName) == "function" then
-		local ok, rn = pcall(_G.GetRealmName)
-		if ok and H.readable(rn) and type(rn) == "string" then realmName = rn end
-	end
-	return {
-		name = name,
-		level = level,
-		race = race,
-		className = className,
-		classFile = classFile,
-		classColor = classColor,
-		guildName = guildName,
-		realmName = realmName,
-	}
+	local ok, prof = pcall(ns.ArmoryEngine.ReadCharacterProfile)
+	return (ok and type(prof) == "table") and prof or { name = H.getPlayerName(), level = H.getPlayerLevel(), classFile = H.getPlayerClass() }
 end
 
 function H.formatCharSubtitle(profile)
@@ -3280,76 +3201,8 @@ function H.formatCharSubtitle(profile)
 end
 
 function H.readCharacterStats(schoolKey, eq)
-	if ns.ArmoryEngine and type(ns.ArmoryEngine.ReadCharacterStats) == "function" then
-		local ok, stats = pcall(ns.ArmoryEngine.ReadCharacterStats, schoolKey, eq)
-		if ok and type(stats) == "table" then
-			return stats
-		end
-	end
-	local hp, mp = 0, 0
-	if type(_G.UnitHealthMax) == "function" then
-		local ok, v = pcall(_G.UnitHealthMax, "player")
-		if ok then hp = floor((H.safeNum(v, 0) or 0) + 0.5) end
-	end
-	if type(_G.UnitPowerMax) == "function" then
-		local ok, v = pcall(_G.UnitPowerMax, "player")
-		if ok then mp = floor((H.safeNum(v, 0) or 0) + 0.5) end
-	end
-	local resLabel, resIcon, resCol = "MANA", "stat_mana", { 0.18, 0.55, 1.00 }
-	if type(_G.UnitPowerType) == "function" then
-		local ok, pt = pcall(_G.UnitPowerType, "player")
-		local ptn = ok and H.safeNum(pt, 0) or 0
-		if ptn == 1 then
-			resLabel, resIcon, resCol = "RAGE", "stat_rage", { 0.90, 0.22, 0.21 }
-		elseif ptn == 3 then
-			resLabel, resIcon, resCol = "ENERGY", "stat_energy", { 0.95, 0.79, 0.30 }
-		end
-	end
-	local attrs = { 0, 0, 0, 0, 0 }
-	if type(_G.UnitStat) == "function" then
-		for i = 1, 5 do
-			local ok, _, eff = pcall(_G.UnitStat, "player", i)
-			if ok then attrs[i] = floor((H.safeNum(eff, 0) or 0) + 0.5) end
-		end
-	end
-	local crit = 0
-	if type(_G.GetSpellCritChance) == "function" then
-		local ok, sc = pcall(_G.GetSpellCritChance, 6)
-		if ok then crit = H.safeNum(sc, 0) or 0 end
-	elseif type(_G.GetCritChance) == "function" then
-		local ok, mc = pcall(_G.GetCritChance)
-		if ok then crit = H.safeNum(mc, 0) or 0 end
-	end
-	local armor = 0
-	if type(_G.UnitArmor) == "function" then
-		local ok, _, eff = pcall(_G.UnitArmor, "player")
-		if ok then armor = floor((H.safeNum(eff, 0) or 0) + 0.5) end
-	end
-	local tiles = {
-		{ key = "health",   label = "HEALTH",          valueText = tostring(hp),       iconName = "stat_heart", color = C.STAT_TILE_DEFAULTS[1].color, tooltipTitle = "Health",          tooltipLines = { "Max Health: " .. tostring(hp) } },
-		{ key = "resource", label = resLabel,          valueText = tostring(mp),       iconName = resIcon,      color = resCol,                        tooltipTitle = resLabel,          tooltipLines = { "Max " .. resLabel .. ": " .. tostring(mp) } },
-		{ key = "str",      label = "STRENGTH",        valueText = tostring(attrs[1]), iconName = "stat_str",   color = C.STAT_TILE_DEFAULTS[3].color, tooltipTitle = "Strength",        tooltipLines = { "Effective: " .. tostring(attrs[1]) } },
-		{ key = "int",      label = "INTELLECT",       valueText = tostring(attrs[4]), iconName = "stat_int",   color = C.STAT_TILE_DEFAULTS[4].color, tooltipTitle = "Intellect",       tooltipLines = { "Effective: " .. tostring(attrs[4]) } },
-		{ key = "agi",      label = "AGILITY",         valueText = tostring(attrs[2]), iconName = "stat_agi",   color = C.STAT_TILE_DEFAULTS[5].color, tooltipTitle = "Agility",         tooltipLines = { "Effective: " .. tostring(attrs[2]) } },
-		{ key = "sta",      label = "STAMINA",         valueText = tostring(attrs[3]), iconName = "stat_sta",   color = C.STAT_TILE_DEFAULTS[6].color, tooltipTitle = "Stamina",         tooltipLines = { "Effective: " .. tostring(attrs[3]) } },
-		{ key = "crit",     label = "CRITICAL STRIKE", valueText = format("%d%%", floor(crit + 0.5)), iconName = "stat_crit", color = C.STAT_TILE_DEFAULTS[7].color, tooltipTitle = "Critical Strike", tooltipLines = { format("Crit Chance: %.2f%%", crit) } },
-		{ key = "spi",      label = "SPIRIT",          valueText = tostring(attrs[5]), iconName = "stat_spi",   color = C.STAT_TILE_DEFAULTS[8].color, tooltipTitle = "Spirit",          tooltipLines = { "Effective: " .. tostring(attrs[5]) } },
-	}
-	return {
-		source = "fallback",
-		tiles = tiles,
-		combat = {
-			spellPower = floor((eq and H.safeNum(eq.totalBase, 0) or 0) + 0.5),
-			maxSpellPower = floor((eq and H.safeNum(eq.totalPower, 0) or 0) + 0.5),
-			spSchoolName = "Spell",
-			healingPower = 0,
-			attackPower = 0,
-			rangedAttackPower = 0,
-			armor = armor,
-			meleeHit = 0,
-			spellHit = 0,
-		},
-	}
+	local ok, stats = pcall(ns.ArmoryEngine.ReadCharacterStats, schoolKey, eq)
+	return (ok and type(stats) == "table") and stats or { tiles = {}, combat = {} }
 end
 
 function H.showStatTileTooltip(tile)
@@ -3592,7 +3445,8 @@ function H.updatePaperDoll()
 
 	if v.charHeaderFs then
 		v.charHeaderFs:SetText(tostring(profile.name or H.getPlayerName()))
-		local r, g, b = H.extractRGB(profile.classColor, C.FALLBACK_CLASS_COLORS.WARLOCK)
+		local ccTbl = ns.ArmoryEngine and ns.ArmoryEngine.CLASS_COLORS
+		local r, g, b = H.extractRGB(profile.classColor, ccTbl and ccTbl.WARLOCK or { 0.58, 0.51, 0.79 })
 		v.charHeaderFs:SetTextColor(r, g, b, 1)
 	end
 	if v.charSubFs then
@@ -3837,9 +3691,6 @@ function H.getScanMeta(econ)
 	if type(ns.ArmoryDB.GetScanMeta) == "function" then
 		local ok, meta = pcall(ns.ArmoryDB.GetScanMeta, econ)
 		if ok and type(meta) == "table" then return meta end
-	elseif type(ns.ArmoryDB.GetStatsSummary) == "function" then
-		local ok, st = pcall(ns.ArmoryDB.GetStatsSummary, econ)
-		if ok and type(st) == "table" then return st end
 	end
 	return nil
 end
@@ -5287,8 +5138,9 @@ function H.buildLeftPane(v, T)
 	v.charHeaderFs:SetPoint("TOPLEFT", hdr, "TOPLEFT", 4, -1)
 	v.charHeaderFs:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -92, -1)
 	v.charHeaderFs:SetText(H.getPlayerName())
-	local fbCol = C.FALLBACK_CLASS_COLORS[H.getPlayerClass()] or C.FALLBACK_CLASS_COLORS.WARLOCK
-	v.charHeaderFs:SetTextColor(fbCol[1], fbCol[2], fbCol[3], 1)
+	local ccTbl = ns.ArmoryEngine and ns.ArmoryEngine.CLASS_COLORS
+	local cr, cg, cb = H.extractRGB(ccTbl and (ccTbl[H.getPlayerClass()] or ccTbl.WARLOCK), { 0.58, 0.51, 0.79 })
+	v.charHeaderFs:SetTextColor(cr, cg, cb, 1)
 
 	v.schoolBtn = H.makeBtn(hdr, "Shadow v", 88, 20, "secondary", function(self)
 		local T2 = H.getTheme()
@@ -5332,13 +5184,6 @@ function H.buildLeftPane(v, T)
 	if stageBg.SetTexCoord then stageBg:SetTexCoord(0, 1, 104 / 1024, 616 / 1024) end
 	if stageBg.SetVertexColor then stageBg:SetVertexColor(1, 1, 1, 1) end
 	v.stageBg = stageBg
-	local statsSep = stage:CreateTexture(nil, "BORDER")
-	statsSep:SetPoint("BOTTOMLEFT", stage, "BOTTOMLEFT", 4, 0)
-	statsSep:SetPoint("BOTTOMRIGHT", stage, "BOTTOMRIGHT", -4, 0)
-	statsSep:SetHeight(1)
-	statsSep:SetColorTexture(0.42, 0.28, 0.14, 0.0)
-	statsSep:Hide()
-	v.statsSep = statsSep
 	v.modelStage = stage
 
 	local okM, model = pcall(_G.CreateFrame, "DressUpModel", nil, stage)
@@ -6571,9 +6416,6 @@ function H.applyTheme()
 	end
 	if v.leftHdrSep and v.leftHdrSep.SetColorTexture then
 		v.leftHdrSep:SetColorTexture(0.42, 0.28, 0.14, 0.50)
-	end
-	if v.statsSep and v.statsSep.Hide then
-		v.statsSep:Hide()
 	end
 	if v.combatStatsBtn then
 		local cbtn = v.combatStatsBtn

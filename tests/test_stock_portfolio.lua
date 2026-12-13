@@ -249,9 +249,9 @@ do
     check(#searched == 1 and searched[1].itemID == 13444, "Multi-token search 'major pot' finds Major Healing Potion")
 
     -- Candidate picker
-    local candsPort = M.BuildPortfolioCandidates({ econKey = "Normal-Horde", scope = "portfolio" })
+    local candsPort = M.FilterCandidates(M.BuildRawCandidates({ econKey = "Normal-Horde", scope = "portfolio" }), {})
     check(#candsPort == 4, "Portfolio candidates includes owned + tracked items (4)")
-    local candsWl = M.BuildPortfolioCandidates({ econKey = "Normal-Horde", scope = "watchlist" })
+    local candsWl = M.FilterCandidates(M.BuildRawCandidates({ econKey = "Normal-Horde", scope = "watchlist" }), {})
     check(#candsWl == 1 and candsWl[1].itemID == 7077, "Watchlist candidates tab surfaces Watchlist items")
 end
 
@@ -817,15 +817,12 @@ do
     SP.Layout(960, 640)
 end
 
--- #2: Nearest-unit fmtMoneyShort rounding & ceil-rounded Break-Even AH labels
+-- #2: Nearest-unit fmtMoneyShort rounding & pure English Avg Cost labels
 do
     local H = SP._H
     check(H.fmtMoneyShort(131579) == "13g 16s", "fmtMoneyShort rounds 13g 15s 79c to nearest silver -> 13g 16s, got " .. tostring(H.fmtMoneyShort(131579)))
     check(H.fmtMoneyShort(999960) == "100g", "fmtMoneyShort carries 99g 99s 60c -> 100g, got " .. tostring(H.fmtMoneyShort(999960)))
     check(H.fmtMoneyShort(9960) == "1g", "fmtMoneyShort carries 99s 60c -> 1g, got " .. tostring(H.fmtMoneyShort(9960)))
-    check(H.fmtMoneyShortCeil(131579) == "13g 16s", "fmtMoneyShortCeil(131579) = 13g 16s (nets >= 12g 50s GAK)")
-    check(H.fmtMoneyShortCeil(10527) == "1g 06s", "fmtMoneyShortCeil(10527) = 1g 06s (nets >= 1g GAK)")
-    check(H.fmtMoneyShortCeil(421052632) == "42,106g", "fmtMoneyShortCeil(42105g 26s 32c) = 42,106g (nets >= 40,000g GAK)")
 
     -- Verify focused item & holding row use pure English Avg Cost (zero GAK/BE labels)
     SP.Layout(960, 640)
@@ -835,8 +832,8 @@ do
     check(r1.gakBot:GetText():find("Avg Cost: 1g 20s", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil and r1.gakBot:GetText():find("GAK", 1, true) == nil,
         "Holding row displays pure 'Avg Cost: 1g 20s' with no BE/GAK text, got " .. tostring(r1.gakBot:GetText()))
     r1:Click("LeftButton")
-    check(not view.insightCard.bePanel.beValFs:IsShown() and not view.insightCard.bePanel.beLblFs:IsShown(),
-        "Focus bePanel hides legacy BE row cleanly")
+    check(view.insightCard.bePanel.beValFs == nil and view.insightCard.bePanel.beLblFs == nil,
+        "Focus bePanel omits retired legacy BE FontStrings")
     check(view.insightCard.bePanel.gaugeDeltaFs:GetText():find("vs Cost", 1, true) ~= nil,
         "Focus gauge compares net sell price vs Cost, got " .. tostring(view.insightCard.bePanel.gaugeDeltaFs:GetText()))
     check(view.insightCard.focusPlot.beTagFs:GetText() == "Cost 1g 20s",
@@ -851,8 +848,8 @@ do
     local r1 = view.holdingsCard.rows[1]
     check(r1.gakBot:GetText():find("Avg Cost: ", 1, true) ~= nil and r1.gakBot:GetText():find("BE", 1, true) == nil,
         "At 700px narrow split, gakBot displays pure 'Avg Cost:' without BE (" .. tostring(r1.gakBot:GetText()) .. ")")
-    check(not r1.dayTop:IsShown() and r1.plTop:GetText():find("1g 90s", 1, true) ~= nil,
-        "At 700px narrow split, redundant dayTop stays hidden and plTop displays 24H profit (" .. tostring(r1.plTop:GetText()) .. ")")
+    check(r1.dayTop == nil and r1.plTop:GetText():find("1g 90s", 1, true) ~= nil,
+        "At 700px narrow split, retired dayTop is absent and plTop displays 24H profit (" .. tostring(r1.plTop:GetText()) .. ")")
     local _, _, _, _, tvY = view.heroCard.totalValFs:GetPoint(1)
     check(tvY == -31, "heroCard.totalValFs shifted to y=-31 for clean vertical clearance below feePill")
 
@@ -1200,8 +1197,8 @@ do
 
     local r2Txt = view.holdingsCard.rows[2].plTop:GetText()
     local r3Txt = view.holdingsCard.rows[3].plTop:GetText()
-    check(r2Txt:find("+5g (+10.0%)", 1, true) ~= nil and not view.holdingsCard.rows[2].dayTop:IsShown(),
-        "24h mode plTop renders 24H profit cleanly while hiding duplicate dayTop (got " .. tostring(r2Txt) .. ")")
+    check(r2Txt:find("+5g (+10.0%)", 1, true) ~= nil and view.holdingsCard.rows[2].dayTop == nil,
+        "24h mode plTop renders 24H profit cleanly with retired dayTop absent (got " .. tostring(r2Txt) .. ")")
     check(r3Txt:find("+1,250,000g", 1, true) ~= nil and r3Txt:find("+17.0%", 1, true) ~= nil,
         "24h mode plTop renders huge 20+ char delta cleanly without clipping (got " .. tostring(r3Txt) .. ")")
     check(view.holdingsCard.rows[1].plTop:GetText() == "24H -",
@@ -1211,7 +1208,7 @@ do
     M.GetStore("Normal-Horde").overviewPeriod = "all"
     SP._Render.paintRowsOnly(view)
     local r2AllTxt = view.holdingsCard.rows[2].plTop:GetText()
-    check(r2AllTxt:find("+1g 50s (+18.8%)", 1, true) ~= nil and not view.holdingsCard.rows[2].dayTop:IsShown(),
+    check(r2AllTxt:find("+1g 50s (+18.8%)", 1, true) ~= nil and view.holdingsCard.rows[2].dayTop == nil,
         "All-time mode plTop switches row profit to All-Time P/L (+1g 50s (+18.8%)), got " .. tostring(r2AllTxt))
     M.GetStore("Normal-Horde").overviewPeriod = "24h"
 

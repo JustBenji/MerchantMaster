@@ -27,10 +27,6 @@ M.DEFAULTS = {
 	defaultBatch = 1,
 }
 
-M.UPKEEP_OPTIONS = { 4, 8, 12, 24 }
-M.TRIGGER_OPTIONS = { 0, 25, 50 }
-M.BATCH_OPTIONS = { 1, 5, 10 }
-
 M.STATUS = {
 	RESTOCK = "RESTOCK",
 	STOCKED = "STOCKED",
@@ -51,7 +47,7 @@ local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, ma
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
 local strlower = string.lower
 local tsort, tremove, tconcat = table.sort, table.remove, table.concat
-local pcall, ipairs, pairs = pcall, ipairs, pairs
+local pcall, pairs = pcall, pairs
 
 local H = {}
 

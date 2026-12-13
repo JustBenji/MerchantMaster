@@ -34,19 +34,9 @@ local BAG_CAT_HDR_H = 18
 local BAG_TILE_ROW_H = BAG_TILE_SZ + BAG_TILE_GAP
 local BAG_VIEW_H = 260
 
-local function getPal()
-	local active = ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()
-	if active then return active end
-	if ns.Theme and ns.Theme.PALETTES and ns.Theme.GetMode then
-		local p = ns.Theme.PALETTES[ns.Theme.GetMode()]
-		if p then return p end
-	end
-	return (ns.Theme and (ns.Theme.PALETTE or ns.Theme.COLORS)) or {}
-end
-
-local function isLightTheme()
-	return ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == "light"
-end
+local AHChrome = ns.AHChrome
+local getPal = AHChrome.GetPal
+local isLightTheme = AHChrome.IsLightTheme
 
 local function getGoblinSkinAsset(name)
 	if ns.Theme and type(ns.Theme.GetSkinAsset) == "function" then
@@ -55,51 +45,21 @@ local function getGoblinSkinAsset(name)
 	return "Interface\\AddOns\\MerchantMaster\\Assets\\skins\\goblin\\" .. tostring(name)
 end
 
-local function applyVerticalGradient(tex, topCol, botCol)
-	if not (tex and topCol and botCol) then return end
-	if ns.Theme and type(ns.Theme.SetGradientFill) == "function" then
-		local ok = pcall(ns.Theme.SetGradientFill, tex, "VERTICAL", topCol, botCol)
-		if ok then return end
-	end
-	if tex.SetColorTexture then
-		tex:SetColorTexture(
-			((topCol[1] or 0) + (botCol[1] or 0)) * 0.5,
-			((topCol[2] or 0) + (botCol[2] or 0)) * 0.5,
-			((topCol[3] or 0) + (botCol[3] or 0)) * 0.5,
-			((topCol[4] or 1) + (botCol[4] or 1)) * 0.5
-		)
-	end
-end
+local applyVerticalGradient = AHChrome.ApplyVerticalGradient
+local decorateObsidianWell = AHChrome.DecorateObsidianWell
+local clearObsidianWell = AHChrome.ClearObsidianWell
+local paintObsidianWell = AHChrome.PaintObsidianWell
+local palHex = AHChrome.PalHex
+local formatSellCoinMoney = AHChrome.FormatCoinMoney
+AHSellTab.FormatCoinMoney = AHChrome.FormatCoinMoney
+local applySafeFont = AHChrome.ApplySafeFont
+local resolveIconTex = AHChrome.ResolveIconTex
+local getQualityRGB = AHChrome.GetQualityRGB
 
-local function decorateObsidianWell(frame, kind, cornerSize)
-	if not frame then return end
-	local depthTex = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
-	depthTex:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
-	depthTex:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
-	frame.wellDepthTex = depthTex
-
-	local marbleTex = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
-	marbleTex:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
-	marbleTex:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
-	if marbleTex.SetTexture then
-		pcall(marbleTex.SetTexture, marbleTex, "Interface\\FrameGeneral\\UI-Background-Marble", "REPEAT", "REPEAT")
-	end
-	if marbleTex.SetHorizTile then pcall(marbleTex.SetHorizTile, marbleTex, true) end
-	if marbleTex.SetVertTile then pcall(marbleTex.SetVertTile, marbleTex, true) end
-	marbleTex:SetVertexColor(0.22, 0.22, 0.24, 0.34)
-	frame.wellMarbleTex = marbleTex
-
-	frame.innerRim = ns.Theme.NineApple(frame, kind or "glass_r8", false,
-		{ 0.267, 0.278, 0.302, 0.60 },
-		{ layer = "BORDER", strokeLayer = "BORDER", sub = 2, inset = 1, cornerSize = math.max(3, (cornerSize or 8) - 1), noSpecular = true })
-end
-
-local WELL_GRAD_TOP = { 0.068, 0.070, 0.076, 0.44 }
-local WELL_GRAD_BOT = { 0.022, 0.023, 0.026, 0.70 }
 local SUMMARY_BRONZE_TOP = { 0.220, 0.152, 0.060, 0.54 }
 local SUMMARY_BRONZE_BOT = { 0.105, 0.072, 0.028, 0.50 }
-local HDR_METAL_TOP = { 0.165, 0.180, 0.212, 0.96 }
-local HDR_METAL_BOT = { 0.106, 0.118, 0.141, 0.96 }
+local HDR_METAL_TOP = AHChrome.HDR_METAL_TOP
+local HDR_METAL_BOT = AHChrome.HDR_METAL_BOT
 local DEPTH_DARK_BASE = { 0.96, 0.78, 0.34, 1 }
 local DEPTH_DARK_OWN = { 0.24, 0.92, 0.54, 1 }
 
@@ -112,18 +72,6 @@ local SELL_STATIC = {
 	bagSigParts = {},
 	sparkPts = {},
 	sparkMeta = {},
-	fmtOptsUnsigned = { section = "mm_sell", signed = false },
-	fmtOptsSigned = { section = "mm_sell", signed = true },
-	qualLightText = { 0.10, 0.12, 0.16 },
-	qualLightGreen = { 0.10, 0.56, 0.24 },
-	qualFb = {
-		[0] = { 0.62, 0.62, 0.62 },
-		[1] = { 0.96, 0.96, 0.96 },
-		[2] = { 0.12, 1.00, 0.00 },
-		[3] = { 0.00, 0.44, 0.87 },
-		[4] = { 0.64, 0.21, 0.93 },
-		[5] = { 1.00, 0.50, 0.00 },
-	},
 	goldBorderL = { 0.45, 0.48, 0.54, 0.65 },
 	goldBorderD = { 0.725, 0.541, 0.180, 0.82 },
 	goldBorderQD = { 0.725, 0.541, 0.180, 0.80 },
@@ -138,20 +86,6 @@ local SELL_STATIC = {
 	btnActStrokeL = { 0.00, 0.36, 0.16, 1.0 },
 	btnActStrokeD = { 0.24, 0.92, 0.54, 0.95 },
 	btnActText = { 1.0, 1.0, 1.0, 1.0 },
-	noticeFillLDanger = { 0.98, 0.90, 0.90, 1.0 },
-	noticeFillLPos = { 0.88, 0.96, 0.90, 1.0 },
-	noticeFillLWarn = { 0.99, 0.95, 0.86, 1.0 },
-	noticeFillLInfo = { 0.90, 0.94, 0.98, 1.0 },
-	noticeFillDDanger = { 0.14, 0.03, 0.04, 0.95 },
-	noticeFillDWarn = { 0.16, 0.10, 0.02, 0.95 },
-	noticeFillDDef = { 0.045, 0.045, 0.048, 0.94 },
-	noticeStrokeLDanger = { 0.85, 0.24, 0.24, 0.85 },
-	noticeStrokeLWarn = { 0.82, 0.48, 0.08, 0.85 },
-	noticeStrokeLPos = { 0.12, 0.56, 0.28, 0.75 },
-	noticeStrokeLInfo = { 0.10, 0.46, 0.82, 0.75 },
-	noticeStrokeDDanger = { 0.94, 0.34, 0.34, 0.76 },
-	noticeStrokeDWarn = { 0.96, 0.64, 0.18, 0.82 },
-	noticeStrokeDDef = { 0.725, 0.541, 0.180, 0.74 },
 	postBlockReasons = {
 		ah_closed = "Open the Auction House to post.",
 		legacy_ah = "Modern Auction House API required.",
@@ -167,8 +101,6 @@ local SELL_STATIC = {
 		invalid_price = "Enter a valid Buyout (or Bid) price above 0.",
 		insufficient_money = "Not enough gold to cover the auction deposit.",
 	},
-	idleFillL = { 0.93, 0.94, 0.96, 0.85 },
-	idleStrokeL = { 0.00, 0.00, 0.00, 0.12 },
 	postConfirmFill = { 0.42, 0.28, 0.06, 0.96 },
 	postLightFill = { 0.74, 0.14, 0.18, 1.0 },
 	postDarkFill = { 0.48, 0.09, 0.12, 0.96 },
@@ -235,164 +167,6 @@ local SELL_STATIC = {
 	},
 }
 
-local function clearObsidianWell(frame)
-	if not frame then return end
-	frame._obsWellKey = nil
-	if frame.wellDepthTex then frame.wellDepthTex:Hide() end
-	if frame.wellMarbleTex then frame.wellMarbleTex:Hide() end
-	if frame.innerRim then frame.innerRim:SetShown(false) end
-end
-
-local function paintObsidianWell(frame, isLight, outerStroke, rimAlpha)
-	if not frame then return end
-	local rAlpha = rimAlpha or 0.60
-	local key = isLight and "L" or ("D:" .. tostring(rAlpha))
-	if frame._obsWellKey ~= key then
-		frame._obsWellKey = key
-		if isLight then
-			if frame.wellDepthTex then frame.wellDepthTex:Hide() end
-			if frame.wellMarbleTex then frame.wellMarbleTex:Hide() end
-			if frame.innerRim then frame.innerRim:SetShown(false) end
-		else
-			if frame.wellDepthTex then
-				applyVerticalGradient(frame.wellDepthTex, WELL_GRAD_TOP, WELL_GRAD_BOT)
-				frame.wellDepthTex:Show()
-			end
-			if frame.wellMarbleTex then
-				frame.wellMarbleTex:SetVertexColor(0.22, 0.22, 0.24, 0.34)
-				frame.wellMarbleTex:Show()
-			end
-			if frame.innerRim then
-				frame.innerRim:SetStroke(0.267, 0.278, 0.302, rAlpha)
-				frame.innerRim:SetShown(true)
-			end
-		end
-	end
-	if (not isLight) and frame.plate and outerStroke then
-		frame.plate:SetStroke(outerStroke[1], outerStroke[2], outerStroke[3], outerStroke[4] or 0.80)
-	end
-end
-
-local function palHex(key, fb)
-	if ns.Theme and type(ns.Theme.PalHex) == "function" then
-		return ns.Theme.PalHex(key, fb)
-	end
-	local p = getPal()
-	return "|cff" .. tostring((p and p[key]) or fb or "ffffff")
-end
-
-local sellCoinOvCache = {}
-local function formatSellCoinMoney(copper, overrideHex, signed)
-	if copper == nil then return palHex("hexMuted", "98989d") .. "-|r" end
-	if ns.Theme and ns.Theme.FormatCurrency then
-		if type(overrideHex) == "string" and overrideHex ~= "" then
-			local cleanHex = overrideHex:gsub("^|cff", ""):gsub("^|c%x%x", "")
-			local p = getPal()
-			local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("mm_sell")
-			local isCurCol = st and st.colorMode == "currency"
-			local skinKey = tostring((p and p.skin) or (ns.Theme.GetSkin and ns.Theme.GetSkin()) or "")
-			local cacheKey = cleanHex .. "|" .. (isCurCol and "1" or "0") .. "|" .. (signed and "1" or "0") .. "|" .. tostring((p and p.mode) or "") .. "|" .. skinKey
-			local fmtOpts = sellCoinOvCache[cacheKey]
-			if not fmtOpts then
-				local ovPal = {
-					hexText     = cleanHex,
-					hexPositive = cleanHex,
-					hexRed      = cleanHex,
-					hexGold     = isCurCol and cleanHex or ((p and p.hexGold) or "ffd60a"),
-					hexSilver   = isCurCol and cleanHex or ((p and p.hexSilver) or "c7c7cc"),
-					hexCopper   = isCurCol and cleanHex or ((p and p.hexCopper) or "e08a5e"),
-					hexMuted    = (p and p.hexMuted) or "98989d",
-				}
-				fmtOpts = { section = "mm_sell", signed = signed and true or false, paletteOverride = ovPal }
-				sellCoinOvCache[cacheKey] = fmtOpts
-			end
-			return ns.Theme.FormatCurrency(copper, fmtOpts)
-		end
-		return ns.Theme.FormatCurrency(copper, signed and SELL_STATIC.fmtOptsSigned or SELL_STATIC.fmtOptsUnsigned)
-	end
-	local num = tonumber(copper) or 0
-	local sign = num < 0 and "-" or ""
-	local v = math.floor(math.abs(num) + 0.5)
-	local g = math.floor(v / 10000)
-	local s = math.floor((v % 10000) / 100)
-	local c = v % 100
-	local cGold = ns.COIN_GOLD or "|TInterface\\MoneyFrame\\UI-GoldIcon:11:11:1:0|t"
-	local cSilver = ns.COIN_SILVER or "|TInterface\\MoneyFrame\\UI-SilverIcon:11:11:1:0|t"
-	local cCopper = ns.COIN_COPPER or "|TInterface\\MoneyFrame\\UI-CopperIcon:11:11:1:0|t"
-	local ov = nil
-	if type(overrideHex) == "string" and overrideHex ~= "" then
-		ov = (overrideHex:sub(1, 2) == "|c") and overrideHex or ("|cff" .. overrideHex)
-	end
-	local gHex = ov or palHex("hexGold", "ffd60a")
-	local sHex = ov or palHex("hexSilver", "c7c7cc")
-	local cHex = ov or palHex("hexCopper", "e08a5e")
-	if g > 0 then
-		local out = sign .. gHex .. tostring(g) .. "|r" .. cGold
-		if s > 0 or c > 0 then
-			out = out .. " " .. sHex .. string.format("%02d", s) .. "|r" .. cSilver
-		end
-		if c > 0 then
-			out = out .. " " .. cHex .. string.format("%02d", c) .. "|r" .. cCopper
-		end
-		return out
-	elseif s > 0 then
-		local out = sign .. sHex .. tostring(s) .. "|r" .. cSilver
-		if c > 0 then
-			out = out .. " " .. cHex .. string.format("%02d", c) .. "|r" .. cCopper
-		end
-		return out
-	else
-		return sign .. cHex .. tostring(c) .. "|r" .. cCopper
-	end
-end
-AHSellTab.FormatCoinMoney = formatSellCoinMoney
-
-local function applySafeFont(fs, size, weight)
-	if not fs then return end
-	if ns.Theme and ns.Theme.ApplyFont then
-		ns.Theme.ApplyFont(fs, size, weight)
-	elseif ns.Theme and ns.Theme.SetFont then
-		ns.Theme.SetFont(fs, size, "")
-	end
-end
-
-local function resolveIconTex(itemID, spellID)
-	if itemID and itemID > 0 then
-		local tex = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(itemID))
-			or (GetItemIcon and GetItemIcon(itemID))
-		if tex then return tex end
-	end
-	if spellID and spellID > 0 then
-		local stex = (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spellID))
-			or (GetSpellTexture and GetSpellTexture(spellID))
-		if stex then return stex end
-	end
-	return ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark"
-end
-
-local function getQualityRGB(q)
-	if isLightTheme() then
-		local p = getPal()
-		if (q or 1) == 1 then
-			local c = (p and p.text) or SELL_STATIC.qualLightText
-			return c[1], c[2], c[3]
-		elseif q == 2 then
-			local c = (p and p.accentGreen) or SELL_STATIC.qualLightGreen
-			return c[1], c[2], c[3]
-		end
-	end
-	if ns.GetItemQualityColor then
-		local r, g, b = ns.GetItemQualityColor(q or 1)
-		if r and g and b then return r, g, b end
-	end
-	if _G.ITEM_QUALITY_COLORS and _G.ITEM_QUALITY_COLORS[q or 1] then
-		local c = _G.ITEM_QUALITY_COLORS[q or 1]
-		return c.r or 1, c.g or 1, c.b or 1
-	end
-	local c = SELL_STATIC.qualFb[q or 1] or SELL_STATIC.qualFb[1]
-	return c[1], c[2], c[3]
-end
-
 local function formatSellTitle(of, item)
 	if not item then return "No Item Selected", "Drag an item here or click one from Bags below." end
 	local name = (of and of.FormatSellItemTitle and of.FormatSellItemTitle(item)) or tostring(item.name or "Item")
@@ -423,7 +197,6 @@ local function setTileIconInset(tile, px)
 end
 
 local function bagTilePlayPressPulse(self)
-	self._pressGen = (self._pressGen or 0) + 1
 	self._pressPending = (self._pressPending or 0) + 1
 	setTileIconInset(self, 5)
 	if self.pressTex then self.pressTex:Show() end
@@ -510,138 +283,12 @@ local function addTip(widget, title, bodyFnOrText)
 	end
 end
 
--- Bootstrap compatible LibAHTab-1-0 if Auctionator (or another provider) is not loaded
-local function ensureLibAHTab()
-	if ns.AHChrome and type(ns.AHChrome.EnsureLibAHTab) == "function" then
-		return ns.AHChrome.EnsureLibAHTab()
-	end
-	local ls = _G.LibStub
-	if ls then
-		local existing = ls("LibAHTab-1-0", true)
-		if existing and existing.CreateTab then
-			return existing
-		end
-	end
-
-	local lib = ls and ls:NewLibrary("LibAHTab-1-0", 5) or AHSellTab._fallbackLib
-	if not lib then
-		lib = {}
-		AHSellTab._fallbackLib = lib
-	end
-	if lib.internalState and lib.CreateTab then
-		return lib
-	end
-
-	local MIN_TAB_WIDTH = 70
-	local TAB_PADDING = 20
-	local OFFSET_X = 3
-	if _G.WOW_PROJECT_ID and _G.WOW_PROJECT_MAINLINE and _G.WOW_PROJECT_ID ~= _G.WOW_PROJECT_MAINLINE
-		and (_G.WOW_PROJECT_CAMELOT == nil or _G.WOW_PROJECT_ID ~= _G.WOW_PROJECT_CAMELOT) then
-		OFFSET_X = -14
-	end
-
-	function lib:DoesIDExist(tabID)
-		return lib.internalState ~= nil and lib.internalState.usedIDs[tabID] ~= nil
-	end
-
-	function lib:CreateTab(tabID, attachedFrame, displayText, tabHeader)
-		local ahf = _G.AuctionHouseFrame
-		if not ahf then return nil end
-		if not lib.internalState then
-			lib.internalState = {
-				Tabs = {},
-				usedIDs = {},
-				selectedTab = nil,
-			}
-			local root = CreateFrame("Frame", nil, ahf)
-			root:SetSize(10, 10)
-			if ahf.Tabs and #ahf.Tabs > 0 then
-				root:SetPoint("TOPLEFT", ahf.Tabs[#ahf.Tabs], "TOPRIGHT")
-			else
-				root:SetPoint("BOTTOMLEFT", ahf, "BOTTOMLEFT", 12, -28)
-			end
-			lib.internalState.rootFrame = root
-			if _G.hooksecurefunc and ahf.SetDisplayMode then
-				_G.hooksecurefunc(ahf, "SetDisplayMode", function(_, mode)
-					if type(mode) == "table" and not (_G.issecretvalue and _G.issecretvalue(mode)) and not (_G.issecrettable and _G.issecrettable(mode)) and #mode > 0 and lib.internalState then
-						for _, tab in ipairs(lib.internalState.Tabs) do
-							if tab.frameRef and tab.frameRef.Hide then tab.frameRef:Hide() end
-							if _G.PanelTemplates_DeselectTab then pcall(_G.PanelTemplates_DeselectTab, tab) end
-						end
-					end
-				end)
-			end
-		end
-		if lib:DoesIDExist(tabID) then
-			return lib.internalState.usedIDs[tabID]
-		end
-		local newTab = CreateFrame("Button", "LibAHFrame-1.0-" .. tabID, lib.internalState.rootFrame, "AuctionHouseFrameDisplayModeTabTemplate")
-		table.insert(lib.internalState.Tabs, newTab)
-		newTab:SetText(displayText)
-		lib.internalState.usedIDs[tabID] = newTab
-		if _G.PanelTemplates_TabResize then
-			pcall(_G.PanelTemplates_TabResize, newTab, TAB_PADDING, nil, MIN_TAB_WIDTH)
-		end
-		if #lib.internalState.Tabs > 1 then
-			newTab:SetPoint("TOPLEFT", lib.internalState.Tabs[#lib.internalState.Tabs - 1], "TOPRIGHT", OFFSET_X, 0)
-		else
-			newTab:SetPoint("TOPLEFT", lib.internalState.rootFrame, "TOPLEFT", OFFSET_X, 0)
-		end
-		if newTab.SetHitRectInsets then
-			newTab:SetHitRectInsets((math.abs(OFFSET_X) - 3) / 2, (math.abs(OFFSET_X) - 3) / 2, 0, 0)
-		end
-		if _G.PanelTemplates_DeselectTab then
-			pcall(_G.PanelTemplates_DeselectTab, newTab)
-		end
-		newTab.frameRef = attachedFrame
-		newTab.tabHeader = tabHeader or displayText
-		attachedFrame:Hide()
-		newTab:SetScript("OnClick", function()
-			lib:SetSelected(tabID)
-		end)
-		return newTab
-	end
-
-	function lib:GetButton(tabID)
-		return lib.internalState and lib.internalState.usedIDs[tabID] or nil
-	end
-
-	function lib:SetSelected(tabID)
-		local ahf = _G.AuctionHouseFrame
-		if not (lib.internalState and lib:DoesIDExist(tabID)) then return end
-		if ahf and ahf.SetDisplayMode then
-			ahf:SetDisplayMode({})
-		end
-		for _, tab in ipairs(lib.internalState.Tabs) do
-			if tab.frameRef and tab.frameRef.Hide then tab.frameRef:Hide() end
-			if _G.PanelTemplates_DeselectTab then pcall(_G.PanelTemplates_DeselectTab, tab) end
-		end
-		if ahf and ahf.Tabs then
-			for _, tab in ipairs(ahf.Tabs) do
-				if _G.PanelTemplates_DeselectTab then pcall(_G.PanelTemplates_DeselectTab, tab) end
-			end
-		end
-		local selectedTab = lib:GetButton(tabID)
-		if selectedTab then
-			if _G.PanelTemplates_SelectTab then pcall(_G.PanelTemplates_SelectTab, selectedTab) end
-			if ahf and ahf.SetTitle then pcall(ahf.SetTitle, ahf, selectedTab.tabHeader) end
-			if selectedTab.frameRef and selectedTab.frameRef.Show then selectedTab.frameRef:Show() end
-		end
-	end
-
-	return lib
-end
-
 -- Build UI cleanly and lazily on first attachment / inspection
 local initialized = false
 local attachedHost = nil
 local attachedLib = nil
 local pickupHooked = false
 local lastPickedBag, lastPickedSlot = nil, nil
-
-local spaceBindOwner = CreateFrame("Frame", nil, UIParent)
-local spaceBound = false
-local spacePendingSync = false
 
 local tabFrame = nil
 local tabBtn = nil
@@ -787,71 +434,12 @@ do
 		end
 		return 0.05
 	end
-	function C.setShown(w, show)
-		local ch = ns.AHChrome
-		if ch and ch.SetShownCached then
-			return ch.SetShownCached(w, show)
-		end
-		if not w then return end
-		local want = (show == true)
-		if w.IsShown then
-			local cur = w:IsShown() and true or false
-			if cur == want then return end
-		end
-		if want then
-			if w.Show then w:Show() end
-		elseif w.Hide then
-			w:Hide()
-		end
-	end
-	function C.setText(fs, txt)
-		local ch = ns.AHChrome
-		if ch and ch.SetFontTextCached then
-			return ch.SetFontTextCached(fs, txt)
-		end
-		if not fs or fs._mmCachedText == txt then return end
-		fs._mmCachedText = txt
-		fs:SetText(txt)
-	end
-	function C.setBtnText(btn, txt)
-		local ch = ns.AHChrome
-		if ch and ch.SetButtonTextCached then
-			return ch.SetButtonTextCached(btn, txt)
-		end
-		if not btn or btn._mmCachedText == txt then return end
-		btn._mmCachedText = txt
-		btn:SetText(txt)
-	end
-	function C.setBtnEnabled(btn, en)
-		local ch = ns.AHChrome
-		if ch and ch.SetButtonEnabledCached then
-			return ch.SetButtonEnabledCached(btn, en)
-		end
-		if not btn then return end
-		local b = (en == true)
-		if btn._mmCachedEnabled == b then return end
-		btn._mmCachedEnabled = b
-		btn:SetEnabled(b)
-	end
-	function C.paintBtn(btn, sig, fill, stroke, textCol, opt4, opt5)
-		local ch = ns.AHChrome
-		if ch and ch.PaintButtonCached then
-			return ch.PaintButtonCached(btn, sig, fill, stroke, textCol, opt4, opt5)
-		end
-		if not btn or btn._mmLastPaintSig == sig then return end
-		btn._mmLastPaintSig = sig
-		if type(btn.PaintStyle) == "function" then
-			btn:PaintStyle(fill, stroke, textCol, opt4, opt5)
-		end
-	end
-	function C.syncBtn(btn, en, sig, fill, stroke, textCol, opt4, opt5)
-		local ch = ns.AHChrome
-		if ch and ch.SyncButtonStateAndPaint then
-			return ch.SyncButtonStateAndPaint(btn, en, sig, fill, stroke, textCol, opt4, opt5)
-		end
-		C.setBtnEnabled(btn, en)
-		C.paintBtn(btn, sig, fill, stroke, textCol, opt4, opt5)
-	end
+	C.setShown = AHChrome.SetShownCached
+	C.setText = AHChrome.SetFontTextCached
+	C.setBtnText = AHChrome.SetButtonTextCached
+	C.setBtnEnabled = AHChrome.SetButtonEnabledCached
+	C.paintBtn = AHChrome.PaintButtonCached
+	C.syncBtn = AHChrome.SyncButtonStateAndPaint
 	function C.getBagRev()
 		local appRev = (app and (app.bagMutationRev or app._bagResyncSeq)) or 0
 		return (AHSellTab._bagRev or 0), appRev
@@ -1108,10 +696,7 @@ function AHSellTab.IsShown()
 end
 
 function AHSellTab.IsSpacePendingSync()
-	if ns.AHChrome and type(ns.AHChrome.IsSpacePendingSync) == "function" then
-		return ns.AHChrome.IsSpacePendingSync()
-	end
-	return spacePendingSync
+	return AHChrome.IsSpacePendingSync()
 end
 
 local function isSellSpaceEligible()
@@ -1129,38 +714,16 @@ local function isSellSpaceEligible()
 end
 
 function AHSellTab.SyncSpaceBinding(forceClear)
-	if ns.AHChrome and type(ns.AHChrome.SyncSpaceBinding) == "function" then
-		if ns.AHChrome.spaceBindOwner then
-			AHSellTab.spaceBindOwner = ns.AHChrome.spaceBindOwner
-		end
-		spaceBound = ns.AHChrome.SyncSpaceBinding(
-			"ah_sell",
-			"MerchantMasterSellPostBtn",
-			(not forceClear) and isSellSpaceEligible or false
-		) and true or false
-		spacePendingSync = ns.AHChrome.IsSpacePendingSync and ns.AHChrome.IsSpacePendingSync() or false
-		return spaceBound
+	if AHChrome.spaceBindOwner then
+		AHSellTab.spaceBindOwner = AHChrome.spaceBindOwner
 	end
-	local shouldBind = (not forceClear) and isSellSpaceEligible()
-	if _G.InCombatLockdown and _G.InCombatLockdown() then
-		spacePendingSync = true
-		return false
-	end
-	spacePendingSync = false
-	if shouldBind then
-		if not spaceBound and type(_G.SetOverrideBindingClick) == "function" then
-			pcall(_G.SetOverrideBindingClick, spaceBindOwner, false, "SPACE", "MerchantMasterSellPostBtn", "LeftButton")
-			spaceBound = true
-		end
-	elseif spaceBound then
-		if type(_G.ClearOverrideBindings) == "function" then
-			pcall(_G.ClearOverrideBindings, spaceBindOwner)
-		end
-		spaceBound = false
-	end
-	return spaceBound
+	return AHChrome.SyncSpaceBinding(
+		"ah_sell",
+		"MerchantMasterSellPostBtn",
+		(not forceClear) and isSellSpaceEligible or false
+	) and true or false
 end
-AHSellTab.spaceBindOwner = (ns.AHChrome and ns.AHChrome.spaceBindOwner) or spaceBindOwner
+AHSellTab.spaceBindOwner = AHChrome.spaceBindOwner
 
 local function buildBagCategoryLayout(items)
 	local out = {}
@@ -1886,7 +1449,6 @@ local function buildUI()
 		iconDropBtn:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -26)
 		iconDropBtn._hovered = false
 		iconDropBtn._pressed = false
-		iconDropBtn._pressGen = 0
 		iconDropBtn._pressPending = 0
 		iconDropBtn._texInset = 5
 		iconDropBtn.plate = ns.Theme.NineApple(iconDropBtn, "glass_r8",
@@ -1930,7 +1492,6 @@ local function buildUI()
 			dropPressTex:Hide()
 		end
 		function iconDropBtn:PlayPressPulse()
-			self._pressGen = (self._pressGen or 0) + 1
 			self._pressPending = (self._pressPending or 0) + 1
 			H.setTileIconInset(self, 7)
 			dropPressTex:Show()
@@ -2010,8 +1571,6 @@ local function buildUI()
 		costRow:Hide()
 		AHSellTab.sellCostRow = costRow
 		AHSellTab.sellCostFs = costFs
-
-		AHSellTab.dropHintBox = nil
 
 		if iconDropBtn.SetScript then
 			iconDropBtn:SetScript("OnReceiveDrag", function(self)
@@ -2517,38 +2076,6 @@ local function buildUI()
 		end
 		AHSellTab.sellUcBtns = ucBtns
 
-		-- Backward-compatible cycle proxy for existing tests referencing AHSellTab.sellUcBtn
-		AHSellTab.sellUcBtn = {
-			Click = function()
-				clearSellInputFocus()
-				local of = getOrderFlow()
-				if of and of.CycleSellUndercutMode then
-					local prevSerial = AHSellTab._renderSerial or 0
-					AHSellTab._forceSyncPriceBoxes = true
-					local okCall = pcall(of.CycleSellUndercutMode)
-					if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
-						pcall(AHSellTab.Render)
-					end
-					AHSellTab._forceSyncPriceBoxes = false
-				end
-			end,
-			GetText = function()
-				local of = getOrderFlow()
-				local sl = of and of.GetState and of.GetState().stages.sell
-				local mode = (sl and sl.undercutMode) or "match"
-				return "Rule: " .. (H.SELL_UNDERCUT_LABELS[mode] or "Match")
-			end,
-			IsEnabled = function()
-				return ucBtns[1] and ucBtns[1]:IsEnabled() or false
-			end,
-			SetEnabled = function(_, en)
-				for _, ub in ipairs(ucBtns) do ub:SetEnabled(en) end
-			end,
-			IsShown = function()
-				return ucBtns[1] and ucBtns[1]:IsShown() or false
-			end,
-		}
-
 		-- Row 4: Optional Starting Bid row (non-commodities only) on identical rail
 		bidRow = CreateFrame("Frame", nil, form)
 		bidRow:SetHeight(24)
@@ -2938,41 +2465,10 @@ local function buildUI()
 		netValFs:SetWordWrap(false)
 		applySafeFont(netValFs, 10.5, "bold")
 		AHSellTab.sellNetValFs = netValFs
-
-		-- Compatibility proxies for tests reading sellDepFs / sellTotalFs text directly
-		AHSellTab.sellDepFs = {
-			GetText = function()
-				return "Deposit: " .. tostring(depValFs:GetText() or "")
-			end,
-			IsShown = function() return depValFs:IsShown() end,
-		}
-		AHSellTab.sellTotalFs = {
-			GetText = function()
-				local lbl = tostring(totalLbl:GetText() or "Total Price")
-				return lbl .. ": " .. tostring(totalValFs:GetText() or "")
-			end,
-			IsShown = function() return totalValFs:IsShown() end,
-		}
 	end
 
 	-- Always-Shown Zero-Shift Notice Banner directly under Top Sale Bar
-	local noticeBar = CreateFrame("Frame", nil, tabFrame)
-	noticeBar:SetHeight(20)
-	noticeBar:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -4)
-	noticeBar:SetPoint("TOPRIGHT", topBar, "BOTTOMRIGHT", 0, -4)
-	noticeBar.plate = ns.Theme.NineApple(noticeBar, "glass_r8",
-		{ 0.045, 0.045, 0.048, 0.94 },
-		{ 0.541, 0.451, 0.251, 0.72 },
-		{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
-	H.decorateObsidianWell(noticeBar, "glass_r8", 6)
-	local noticeFs = noticeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	noticeFs:SetPoint("LEFT", noticeBar, "LEFT", 8, 0)
-	noticeFs:SetPoint("RIGHT", noticeBar, "RIGHT", -8, 0)
-	noticeFs:SetJustifyH("LEFT")
-	noticeFs:SetWordWrap(false)
-	applySafeFont(noticeFs, 9.5, "semibold")
-	noticeFs:SetText(palHex("hexMuted", "98989d") .. "Waiting for first action...|r")
-	noticeBar:Show()
+	local noticeBar, noticeFs = AHChrome.BuildNoticeBanner(tabFrame, topBar)
 	AHSellTab.noticeBar = noticeBar
 	AHSellTab.noticeFs = noticeFs
 
@@ -3022,7 +2518,6 @@ local function buildUI()
 	bagCountFs:SetPoint("RIGHT", bagHdrBg, "RIGHT", -8, 0)
 	applySafeFont(bagCountFs, 9.5, "semibold")
 	AHSellTab.sellBagCountFs = bagCountFs
-	AHSellTab.sellBagHintFs = nil
 
 	local bagGrid = CreateFrame("Frame", nil, bagPane)
 	bagGrid:SetPoint("TOPLEFT", bagPane, "TOPLEFT", 8, -28)
@@ -3063,7 +2558,6 @@ local function buildUI()
 		tile:SetSize(H.BAG_TILE_SZ, H.BAG_TILE_SZ)
 		tile._hovered = false
 		tile._pressed = false
-		tile._pressGen = 0
 		tile._pressPending = 0
 		tile._texInset = 3
 		tile._br, tile._bg, tile._bb, tile._ba = 0.83, 0.64, 0.24, 0.45
@@ -3326,7 +2820,6 @@ local function buildUI()
 		pr.hoverTex:SetColorTexture(1.0, 0.95, 0.80, 0.10)
 		if pr.hoverTex.SetAlpha then pr.hoverTex:SetAlpha(0) end
 		pr.hoverTex:Hide()
-		pr._hovAlpha = 0
 		local function makeCell(align)
 			local fs = pr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 			fs:SetJustifyH(align or "LEFT")
@@ -3710,7 +3203,7 @@ local function buildUI()
 		{ key = "history", label = "Price History", w = 112 },
 	}
 	for idx, spec in ipairs(subSpecs) do
-		local b = makeFramedBtn(tabFrame, spec.w, 24, spec.label, 10)
+		local b = AHChrome.BuildSubTabButton(tabFrame, spec.label, spec.w)
 		if idx == 1 then
 			b:SetPoint("TOPLEFT", pricesBox, "BOTTOMLEFT", 6, -4)
 		else
@@ -3831,15 +3324,10 @@ layoutTopBar = function()
 	if w == lastTopBarLayoutW then return end
 	lastTopBarLayoutW = w
 
-	local wide = (w >= 1020)
-	local pad = wide and 12 or 8
-	local gap = wide and 12 or 6
-	local z1W = wide and math.min(286, math.floor(w * 0.27)) or math.min(176, math.floor(w * 0.228))
-	local z3W = wide and math.min(324, math.floor(w * 0.305)) or math.min(244, math.floor(w * 0.318))
-	local div1X = pad + z1W + gap
-	local z2X = div1X + gap
-	local div2X = w - pad - z3W - gap
-	local z2W = math.max(200, div2X - z2X - gap)
+	local tb = AHChrome.ComputeTopBarWidths(w)
+	local wide, pad, gap = tb.wide, tb.pad, tb.gap
+	local z1W, z2W, z3W = tb.z1W, tb.z2W, tb.z3W
+	local div1X, z2X, div2X = tb.div1X, tb.z2X, tb.div2X
 
 	AHSellTab.sellZone1:ClearAllPoints()
 	AHSellTab.sellZone1:SetPoint("TOPLEFT", AHSellTab.topBar, "TOPLEFT", pad, -10)
@@ -4411,7 +3899,6 @@ renderBagGrid = function(forceRescan, isLight)
 			tile._bagRec = nil
 			tile._hovered = false
 			tile._pressed = false
-			tile._pressGen = (tile._pressGen or 0) + 1
 			if tile.hoverTex then tile.hoverTex:Hide() end
 			if tile.pressTex then tile.pressTex:Hide() end
 			setTileIconInset(tile, 3)
@@ -5310,10 +4797,7 @@ function AHSellTab.EnsureAttached()
 	if not ahf then return false end
 	local ahIsFrame = isWidgetFrame(ahf)
 	if isHostAHFull() then
-		if attachedHost ~= nil and attachedHost ~= ahf and AHSellTab._fallbackLib then
-			AHSellTab._fallbackLib.internalState = nil
-		end
-		local lib = ensureLibAHTab()
+		local lib = AHChrome.EnsureLibAHTab()
 		if lib then
 			local prevParent = tabFrame and tabFrame.GetParent and tabFrame:GetParent() or nil
 			if (attachedHost ~= ahf or attachedLib ~= lib or not lib:DoesIDExist(SELL_TAB_ID) or prevParent ~= ahf) then
@@ -5471,50 +4955,7 @@ function AHSellTab.Render()
 	local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
 
 	-- Always-Shown Zero-Shift Notice Banner (never hides or re-anchors bottom panes)
-	if ns.AHChrome and type(ns.AHChrome.PaintNoticeBanner) == "function" then
-		ns.AHChrome.PaintNoticeBanner(AHSellTab.noticeBar, AHSellTab.noticeFs, sl.notice, sl.noticeKind, isLight)
-	else
-		local hasNotice = (type(sl.notice) == "string" and sl.notice ~= "")
-		if hasNotice then
-			local nk = sl.noticeKind or "info"
-			local nFill = isLight
-				and ((nk == "danger" and SELL_STATIC.noticeFillLDanger)
-					or (nk == "warning" and SELL_STATIC.noticeFillLWarn)
-					or (nk == "positive" and SELL_STATIC.noticeFillLPos)
-					or SELL_STATIC.noticeFillLInfo)
-				or ((nk == "danger" and SELL_STATIC.noticeFillDDanger)
-					or (nk == "warning" and SELL_STATIC.noticeFillDWarn)
-					or SELL_STATIC.noticeFillDDef)
-			local nStroke = isLight
-				and ((nk == "danger" and SELL_STATIC.noticeStrokeLDanger)
-					or (nk == "warning" and SELL_STATIC.noticeStrokeLWarn)
-					or (nk == "positive" and SELL_STATIC.noticeStrokeLPos)
-					or SELL_STATIC.noticeStrokeLInfo)
-				or ((nk == "danger" and SELL_STATIC.noticeStrokeDDanger)
-					or (nk == "warning" and SELL_STATIC.noticeStrokeDWarn)
-					or SELL_STATIC.noticeStrokeDDef)
-			local nHex = (nk == "danger" and palHex("hexDanger", "ff453a"))
-				or (nk == "warning" and palHex("hexWarning", "ff9230"))
-				or (nk == "positive" and palHex("hexPositive", "30d158"))
-				or palHex("hexInfo", "56d4e8")
-			AHSellTab.noticeBar.plate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
-			AHSellTab.noticeBar.plate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
-			if (not isLight) and (nk == "danger" or nk == "warning") then
-				clearObsidianWell(AHSellTab.noticeBar)
-			else
-				paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
-			end
-			C.setText(AHSellTab.noticeFs, nHex .. sl.notice .. "|r")
-		else
-			local idleFill = isLight and SELL_STATIC.idleFillL or SELL_STATIC.noticeFillDDef
-			local idleStroke = isLight and SELL_STATIC.idleStrokeL or SELL_STATIC.subtleBorderD
-			AHSellTab.noticeBar.plate:SetFill(idleFill[1], idleFill[2], idleFill[3], idleFill[4])
-			AHSellTab.noticeBar.plate:SetStroke(idleStroke[1], idleStroke[2], idleStroke[3], idleStroke[4])
-			paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
-			C.setText(AHSellTab.noticeFs, palHex("hexMuted", "98989d") .. "Waiting for first action...|r")
-		end
-		C.setShown(AHSellTab.noticeBar, true)
-	end
+	AHChrome.PaintNoticeBanner(AHSellTab.noticeBar, AHSellTab.noticeFs, sl.notice, sl.noticeKind, isLight)
 
 	-- Compute active item commodity flag & post qty/limit ONCE per Render
 	local isCommItem = false
@@ -5840,10 +5281,7 @@ function AHSellTab.Render()
 		if sKey == "queue" then
 			C.setBtnText(sb, #items > 0 and string.format("Sell Queue (%d)", #items) or "Sell Queue")
 		end
-		C.paintBtn(sb, (isAct and "A:" or "I:") .. themeSig,
-			isAct and btnActFill or btnInactFill,
-			isAct and btnActStroke or goldBorder,
-			isAct and btnActText or btnInactText)
+		AHChrome.PaintSubTabButton(sb, isAct, isLight)
 	end
 
 	C.setShown(AHSellTab.sellPricesView, activeSubTab == "prices")

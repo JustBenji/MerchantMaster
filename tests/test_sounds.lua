@@ -111,7 +111,11 @@ end
 ---------------------------------------------------------------------------------------------------
 assertCheck(type(Sounds) == "table", "ns.Sounds loaded")
 assertCheck(#playCalls == 0, "Zero PlaySoundFile calls occurred during ADDON_LOADED/PLAYER_LOGIN boot, got " .. tostring(#playCalls))
-assertCheck(Sounds.IsReady() == true, "PLAYER_LOGIN C_Timer.After marks Sounds ready after boot")
+do
+	local okBootTab = Sounds.OnTabSwitch()
+	assertCheck(okBootTab == true, "PLAYER_LOGIN C_Timer.After marks Sounds ready after boot")
+	clearAudioLog()
+end
 
 -- Pre-OnShow Blizzard optionsFrame verification: checks[1..10] & 2-col slash help initialized before Show()
 do
@@ -489,7 +493,6 @@ end
 ---------------------------------------------------------------------------------------------------
 do
 	resetDefaults(false) -- bootReady = false
-	assertCheck(Sounds.IsReady() == false, "_ResetRuntimeState(false) clears bootReady")
 	setFixedRoll(1)
 
 	assertCheck(Sounds.OnMainWindowOpen() == false, "Pre-ready blocks OnMainWindowOpen")
@@ -519,7 +522,6 @@ do
 	clearAudioLog()
 	setFixedRoll(50)
 	Sounds.MarkReady()
-	assertCheck(Sounds.IsReady() == true, "Sounds.MarkReady() sets IsReady() == true")
 	local okOpen, idOpen = Sounds.OnMainWindowOpen()
 	local okTab, idTab = Sounds.OnTabSwitch()
 	assertCheck(okOpen and idOpen ~= nil and okTab and idTab == 567422 and #playCalls == 2,
@@ -907,35 +909,12 @@ do
 	assertCheck(marked == true and #playCalls == 2 and playCalls[1].id == 567413 and playCalls[2].id == 558132,
 		"OrderFlow.MarkCraftDone finishing final task plays 567413 (craft_done) + 558132 (Work complete)")
 
-	-- 9E. Sell postAllActive finish -> 567413 (all_posted)
+	-- 9E. Single manual post does NOT fire all_posted (postAllActive retired in CORE-073)
 	local sl = ofSt.stages.sell
 	sl.items = {
 		{ itemID = 2447, name = "Peacebloom", channel = "ah", totalQty = 5, soldQty = 0, remaining = 5, status = "pending", postQty = 5 },
 	}
 	sl.activeIndex = 1
-	sl.postAllActive = true
-	sl.pendingPost = {
-		itemIndex = 1,
-		itemID = 2447,
-		name = "Peacebloom",
-		kind = "commodity",
-		qty = 5,
-		unitPrice = 100,
-		buyout = 500,
-		startBid = 0,
-		state = "posting",
-	}
-	clearAudioLog()
-	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 99001)
-	assertCheck(sl.postAllActive == false and #playCalls == 1 and playCalls[1].id == 567413,
-		"Sell postAllActive completion fires OnAllPosted -> 567413")
-
-	-- Single manual post (postAllActive == false) does NOT fire all_posted
-	sl.items = {
-		{ itemID = 2447, name = "Peacebloom", channel = "ah", totalQty = 5, soldQty = 0, remaining = 5, status = "pending", postQty = 5 },
-	}
-	sl.activeIndex = 1
-	sl.postAllActive = false
 	sl.pendingPost = {
 		itemIndex = 1,
 		itemID = 2447,
@@ -949,7 +928,7 @@ do
 	}
 	clearAudioLog()
 	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 99002)
-	assertCheck(#playCalls == 0, "Single manual Sell post (postAllActive=false) does not play all_posted")
+	assertCheck(#playCalls == 0, "Single manual Sell post does not play all_posted")
 
 	-- 9F. Clear Cart user action hook -> 567501 (or Goblin pissed when roll==1)
 	MerchantMasterDB.shoppingList = { { itemID = 2447, name = "Peacebloom", qty = 5 } }
@@ -1265,7 +1244,7 @@ do
 	assertCheck(okRecOpen == true and okRecClose == true and okRecStep == true and #playCalls == 3,
 		"Cooldowns were NOT stamped on nil, nil so subsequent valid calls play immediately")
 
-	-- 12B. OrderFlow postAllActive finishing with atAH() == false and remaining stacks/items does NOT play 567413
+	-- 12B. OrderFlow Sell completion with atAH() == false and remaining stacks/items does NOT play 567413
 	setFixedRoll(50)
 	_G.AuctionHouseFrame:Hide()
 	local ofSt = OrderFlow.GetState()
@@ -1276,7 +1255,6 @@ do
 		{ itemID = 2447, name = "Peacebloom", channel = "ah", totalQty = 10, soldQty = 0, remaining = 10, status = "pending", postQty = 5 },
 	}
 	sl.activeIndex = 1
-	sl.postAllActive = true
 	sl.pendingPost = {
 		itemIndex = 1,
 		itemID = 2447,
@@ -1290,8 +1268,8 @@ do
 	}
 	clearAudioLog()
 	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 99101)
-	assertCheck(sl.postAllActive == false and sl.items[1].remaining == 5 and #playCalls == 0,
-		"postAllActive stopping with atAH()==false and remaining stacks does NOT play 567413")
+	assertCheck(sl.items[1].remaining == 5 and #playCalls == 0,
+		"Sell completion with atAH()==false and remaining stacks does NOT play 567413")
 
 	-- Remaining pending AH item (nextIdx ~= nil) with atAH() == false
 	sl.items = {
@@ -1299,7 +1277,6 @@ do
 		{ itemID = 248682, name = "Waylaid Crate", channel = "ah", totalQty = 1, soldQty = 0, remaining = 1, status = "pending", postQty = 1 },
 	}
 	sl.activeIndex = 1
-	sl.postAllActive = true
 	sl.pendingPost = {
 		itemIndex = 1,
 		itemID = 2447,
@@ -1313,8 +1290,8 @@ do
 	}
 	clearAudioLog()
 	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 99102)
-	assertCheck(sl.postAllActive == false and sl.items[1].status == "done" and #playCalls == 0,
-		"postAllActive stopping with atAH()==false and remaining AH items does NOT play 567413")
+	assertCheck(sl.items[1].status == "done" and #playCalls == 0,
+		"Sell completion with atAH()==false and remaining AH items does NOT play 567413")
 
 	-- 12C. Compact OrderFlow (app._ahBuyingMode == true) hiding panel does NOT play Farewell voice; entering 'craft' plays Peon Open line
 	setClock(6000)

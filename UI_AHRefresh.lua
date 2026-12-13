@@ -18,8 +18,7 @@ local function isReducedMotion()
     return ns.Theme and type(ns.Theme.AnimationsDisabled) == 'function' and ns.Theme.AnimationsDisabled() == true
 end
 
--- Zero-idle-OnUpdate 90ms hover fade helper (driven by button OnUpdate while visible; snaps immediately when hidden)
-local activeHoverFades = {}
+-- Hover fade helper (routed through shared ns.Theme.Animate; snaps immediately when hidden/reduced motion)
 local function setTargetShown(target, shown)
     if not target then return end
     if target.SetShown then
@@ -31,39 +30,24 @@ local function setTargetShown(target, shown)
     end
 end
 local function stopHoverFade(target)
-    if target and activeHoverFades[target] then
-        activeHoverFades[target] = nil
-    end
-end
-local function stepHoverFade(target, dt)
-    local anim = target and activeHoverFades[target]
-    if not anim then return end
-    dt = tonumber(dt) or 0.016
-    if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
-    anim.elapsed = anim.elapsed + dt
-    local t = (anim.dur > 0) and (anim.elapsed / anim.dur) or 1
-    if t >= 1 then
-        if target.SetAlpha then target:SetAlpha(anim.to) end
-        target._mmFadeAlpha = anim.to
-        if anim.hideAtEnd and anim.to <= 0.001 then setTargetShown(target, false) end
-        activeHoverFades[target] = nil
-    else
-        local inv = 1 - t
-        local ease = 1 - (inv * inv * inv)
-        local a = anim.from + (anim.to - anim.from) * ease
-        if target.SetAlpha then target:SetAlpha(a) end
-        target._mmFadeAlpha = a
+    if not target then return end
+    target._mmHoverFadeActive = nil
+    target._mmHoverFadeTo = nil
+    target._mmHoverFadeHide = nil
+    if ns.Theme and type(ns.Theme.StopAnimation) == 'function' then
+        ns.Theme.StopAnimation(target, false)
     end
 end
 local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd, canAnimate)
     if not target then return end
-    if not canAnimate or not target.SetAlpha then
+    local hideFlag = hideAtEnd == true
+    if not canAnimate or not target.SetAlpha or not (ns.Theme and type(ns.Theme.Animate) == 'function') then
         stopHoverFade(target)
         if target.SetAlpha then target:SetAlpha(toAlpha) end
         target._mmFadeAlpha = toAlpha
         if toAlpha > 0 then
             setTargetShown(target, true)
-        elseif hideAtEnd and toAlpha <= 0.001 then
+        elseif hideFlag and toAlpha <= 0.001 then
             setTargetShown(target, false)
         end
         return
@@ -78,7 +62,7 @@ local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd, canAnimate)
         target._mmFadeAlpha = toAlpha
         if toAlpha > 0 then
             setTargetShown(target, true)
-        elseif hideAtEnd and toAlpha <= 0.001 then
+        elseif hideFlag and toAlpha <= 0.001 then
             setTargetShown(target, false)
         end
         return
@@ -86,17 +70,28 @@ local function fadeHoverTarget(target, toAlpha, dur, hideAtEnd, canAnimate)
     target:SetAlpha(cur)
     target._mmFadeAlpha = cur
     if toAlpha > 0 then setTargetShown(target, true) end
-    local existing = activeHoverFades[target]
-    if existing and math.abs(existing.to - toAlpha) < 0.004 and existing.hideAtEnd == (hideAtEnd == true) then
+    if target._mmHoverFadeActive and target._mmHoverFadeTo ~= nil
+        and math.abs(target._mmHoverFadeTo - toAlpha) < 0.004
+        and target._mmHoverFadeHide == hideFlag then
         return
     end
-    activeHoverFades[target] = {
-        from = cur,
-        to = toAlpha,
-        dur = dur or 0.09,
-        elapsed = 0,
-        hideAtEnd = hideAtEnd == true,
-    }
+    local token = {}
+    target._mmHoverFadeActive = token
+    target._mmHoverFadeTo = toAlpha
+    target._mmHoverFadeHide = hideFlag
+    ns.Theme.Animate(target, dur or 0.09, { cur, toAlpha }, function(a)
+        if target.SetAlpha then target:SetAlpha(a) end
+        target._mmFadeAlpha = a
+    end, 'easeOut', function()
+        if target._mmHoverFadeActive == token then
+            target._mmHoverFadeActive = nil
+            target._mmHoverFadeTo = nil
+            target._mmHoverFadeHide = nil
+        end
+        if hideFlag and toAlpha <= 0.001 then
+            setTargetShown(target, false)
+        end
+    end)
 end
 local function inCombat()
     if type(_G.InCombatLockdown) ~= 'function' then return false end
@@ -381,7 +376,7 @@ local function isOrderFlowBusy()
                     return true, 'crafting is in progress'
                 end
                 local sell = safe(stages.sell) and type(stages.sell) == 'table' and stages.sell or nil
-                if sell and (sell.pendingPost ~= nil or sell.pendingSearch ~= nil or sell.pendingVendorSell ~= nil or sell.postAllActive == true) then
+                if sell and (sell.pendingPost ~= nil or sell.pendingSearch ~= nil or sell.pendingVendorSell ~= nil) then
                     return true, 'Auction House posting is in progress'
                 end
             end
@@ -1089,7 +1084,7 @@ function Refresh.Create(panel, anchor)
     local onButtonUpdate
     local function hasActiveFade()
         local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
-        return fillTarget ~= nil and activeHoverFades[fillTarget] ~= nil
+        return fillTarget ~= nil and fillTarget._mmHoverFadeActive ~= nil
     end
     local function syncOnUpdate()
         local reduced = isReducedMotion()
@@ -1117,7 +1112,9 @@ function Refresh.Create(panel, anchor)
     onButtonUpdate = function(_, dt)
         if isReducedMotion() then
             local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
-            if activeFill then stepHoverFade(activeFill, 10) end
+            if activeFill and activeFill._mmHoverFadeActive and ns.Theme and type(ns.Theme.StopAnimation) == 'function' then
+                ns.Theme.StopAnimation(activeFill, true)
+            end
             if (c._spinAngle or 0) ~= 0 then
                 c._spinAngle = 0
                 if icon.SetRotation then icon:SetRotation(0) end
@@ -1128,7 +1125,9 @@ function Refresh.Create(panel, anchor)
         dt = tonumber(dt) or 0
         if dt ~= dt or dt < 0 or dt == math.huge then dt = 0 end
         local activeFill = button._mmFreshnessPlate or button._mmFreshnessFill
-        if activeFill then stepHoverFade(activeFill, dt) end
+        if activeFill and activeFill._mmHoverFadeActive and ns.Theme and type(ns.Theme.StepAnimations) == 'function' then
+            ns.Theme.StepAnimations(dt)
+        end
         if c.scanning then
             c._spinAngle = ((c._spinAngle or 0) - dt * 6.2831853) % 6.2831853
             if icon.SetRotation then icon:SetRotation(c._spinAngle) end
@@ -1168,7 +1167,9 @@ function Refresh.Create(panel, anchor)
         local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
         if fillTarget then
             if c.scanning then
-                stepHoverFade(fillTarget, 10)
+                if fillTarget._mmHoverFadeActive and ns.Theme and type(ns.Theme.StopAnimation) == 'function' then
+                    ns.Theme.StopAnimation(fillTarget, true)
+                end
             else
                 stopHoverFade(fillTarget)
                 if fillTarget.SetAlpha then fillTarget:SetAlpha(0) end

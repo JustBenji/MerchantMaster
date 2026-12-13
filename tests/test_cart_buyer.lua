@@ -307,8 +307,8 @@ end
 -- 8c. Bigger Spotlight with Expected / Live AH / Difference + zero clutter
 ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 50001)
 local v3st = cb.GetState()
-check(v3st.items[1].priceDiffCopper == -200 and v3st.items[1].priceDiffPct == -20,
-	"Cheaper live AH stores signed priceDiffCopper=-200 and priceDiffPct=-20")
+check(v3st.items[1].priceDiffCopper == -200 and v3st.items[1].priceDeltaPct == -20,
+	"Cheaper live AH stores signed priceDiffCopper=-200 and priceDeltaPct=-20")
 check(modal.metricsBox and modal.metricsBox:IsShown(), "Expected / Live AH / Difference metrics box shown in Spotlight")
 check(stripColors(modal.spotExpectedFs:GetText()):find("10s", 1, true) ~= nil, "Spotlight Expected shows 10s, got: " .. stripColors(modal.spotExpectedFs:GetText()))
 check(stripColors(modal.spotLiveFs:GetText()):find("8s", 1, true) ~= nil, "Spotlight Live AH shows 8s, got: " .. stripColors(modal.spotLiveFs:GetText()))
@@ -318,13 +318,13 @@ check(modal.noticeFs:IsShown() and modal.noticeBar and modal.noticeBar:IsShown()
 -- Exact match check on item 2
 cb.SelectItem(2)
 ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 50002)
-check(v3st.items[2].priceDiffCopper == 0 and v3st.items[2].priceDiffPct == 0, "Exact match diff is 0c / 0%")
+check(v3st.items[2].priceDiffCopper == 0 and v3st.items[2].priceDeltaPct == 0, "Exact match diff is 0c / 0%")
 check(modal.spotDiffFs:GetText():find("0%", 1, true) ~= nil, "Spotlight Difference shows 0c (0%) on exact match")
 
 -- Pricier check on item 3
 cb.SelectItem(3)
 ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 50003)
-check(v3st.items[3].priceDiffCopper == 300 and v3st.items[3].priceDiffPct == 30, "Pricier live AH stores +300c / +30%")
+check(v3st.items[3].priceDiffCopper == 300 and v3st.items[3].priceDeltaPct == 30, "Pricier live AH stores +300c / +30%")
 check(modal.spotDiffFs:GetText():find("+30%", 1, true) ~= nil, "Spotlight Difference shows +30% warning")
 
 -- 8d. Overview stats track Bought & To Buy in BOTH price and quantities
@@ -2063,7 +2063,7 @@ local function runWS4Tests()
 	local paConfirm = cb.GetPrimaryAction()
 	check(paConfirm.state == "awaiting_confirm" and paConfirm.enabled == true and paConfirm.wideConfirm == true,
 		"WS4: GetPrimaryAction awaiting_confirm sets wideConfirm=true")
-	check(cb.GetDirectBuyState().verifiedTotal == 5100, "WS4: verifiedTotal preserved from arg2 (5100)")
+	check(dst.directBuy and dst.directBuy.verifiedTotal == 5100, "WS4: verifiedTotal preserved from arg2 (5100)")
 
 	-- Expired quote blocks ConfirmDirectBuy
 	mockQuoteRemaining = 0
@@ -2076,13 +2076,13 @@ local function runWS4Tests()
 	check(cb.StartDirectBuy() == true, "WS4: restart commodity quote for jump test")
 	local cancelBefore = ahCalls.cancel
 	ns.MarketScan.HandleEvent("COMMODITY_PRICE_UPDATED", 1100, 5500) -- 5500 > floor(5000*1.05)=5250
-	check(cb.GetDirectBuyState() == nil and ch.GetOwner() == nil and ahCalls.cancel == cancelBefore + 1,
+	check(dst.directBuy == nil and ch.GetOwner() == nil and ahCalls.cancel == cancelBefore + 1,
 		"WS4: price jump above 5% tolerance cancels quote and releases lease")
 
 	-- COMMODITY_PRICE_UNAVAILABLE aborts cleanly
 	check(cb.StartDirectBuy() == true, "WS4: restart commodity quote for unavailable test")
 	local unavailHandled = ns.MarketScan.HandleEvent("COMMODITY_PRICE_UNAVAILABLE")
-	check(unavailHandled == true and cb.GetDirectBuyState() == nil and ch.GetOwner() == nil,
+	check(unavailHandled == true and dst.directBuy == nil and ch.GetOwner() == nil,
 		"WS4: COMMODITY_PRICE_UNAVAILABLE cancels quote and releases lease")
 
 	-- Full 2-click commodity buy completion records exact verifiedTotal (5100c) and advances to item 2
@@ -2164,11 +2164,11 @@ local function runWS4Tests()
 	cb.CancelDirectBuy("user cancel")
 	check(cb.StartDirectBuy() == true, "WS4: restart quote with new serial")
 	firstWatchdog.fn()
-	check(cb.GetDirectBuyState() ~= nil and ch.GetOwner() == "cart_buyer",
+	check(dst.directBuy ~= nil and ch.GetOwner() == "cart_buyer",
 		"WS4: stale watchdog serial does not cancel active directBuy")
 	-- Firing active watchdog cancels and releases lease
 	flushTimers(30)
-	check(cb.GetDirectBuyState() == nil and ch.GetOwner() == nil,
+	check(dst.directBuy == nil and ch.GetOwner() == nil,
 		"WS4: active 30s watchdog cancels wedged quote and releases AHChannel")
 
 	-- 11g. SniperEngine WS4/WS2 guards: AHChannel mutual exclusion, qty==0 skip, 1.25x snapHist cap
@@ -3046,11 +3046,11 @@ local function runStage5AuctionatorParityTests()
 	-- Duration click immediately recalculates Deposit
 	tab.sellDurBtns[1]:Click("LeftButton")
 	local dep2h = of.ComputeSellDeposit(sl.items[1], 1, 5)
-	local depTxt2h = stripColors(tab.sellDepFs:GetText())
+	local depTxt2h = stripColors(tab.sellDepValFs:GetText())
 	tab.sellDurBtns[3]:Click("LeftButton")
 	local dep24h = of.ComputeSellDeposit(sl.items[1], 3, 5)
-	local depTxt24h = stripColors(tab.sellDepFs:GetText())
-	check(sl.duration == 3 and dep24h > dep2h and depTxt2h ~= depTxt24h and depTxt24h:find("Deposit:", 1, true) ~= nil,
+	local depTxt24h = stripColors(tab.sellDepValFs:GetText())
+	check(sl.duration == 3 and dep24h > dep2h and depTxt2h ~= depTxt24h and depTxt24h ~= "" and depTxt24h ~= "-",
 		"Switching Duration 2h -> 24h immediately recalculates live Deposit (" .. tostring(dep2h) .. " -> " .. tostring(dep24h) .. ")")
 	tab.sellDurBtns[2]:Click("LeftButton")
 
@@ -3077,14 +3077,14 @@ local function runStage5AuctionatorParityTests()
 	check(of.ComputeSellUnitPrice(sl.items[1]) == 25000,
 		"Default Match (0% LIFO) matches competitor price 25000c")
 
-	-- Cycle undercut: match -> 1c -> 1s -> pct -> match
-	tab.sellUcBtn:Click("LeftButton")
+	-- Switch undercut rules: 1c -> 1s -> pct
+	tab.sellUcBtns[2]:Click("LeftButton")
 	check(sl.undercutMode == "1c" and of.ComputeSellUnitPrice(sl.items[1]) == 24999,
 		"Undercut -1c computes 24999c (exact 1c copper precision on Forever 16001)")
-	tab.sellUcBtn:Click("LeftButton")
+	tab.sellUcBtns[3]:Click("LeftButton")
 	check(sl.undercutMode == "1s" and of.ComputeSellUnitPrice(sl.items[1]) == 24900,
 		"Undercut -1s computes 24900c")
-	tab.sellUcBtn:Click("LeftButton")
+	tab.sellUcBtns[4]:Click("LeftButton")
 	check(sl.undercutMode == "pct" and of.ComputeSellUnitPrice(sl.items[1]) == 24750,
 		"Undercut -1% computes 24750c")
 	of.SetSellUndercutMode("1c")
@@ -3109,7 +3109,7 @@ local function runStage5AuctionatorParityTests()
 	if onTxtPrice then onTxtPrice(tab.sellPriceGBox, true) end
 	check(sl.items[1].customPrice == 25500,
 		"Typing in sellPriceGBox does NOT corrupt model mid-keystroke (stays 25500)")
-	local liveTotRaw = stripColors(tab.sellTotalFs:GetText())
+	local liveTotRaw = stripColors(tab.sellTotalValFs:GetText())
 	check(liveTotRaw:find("UI-GoldIcon", 1, true) ~= nil and liveTotRaw:find("6|T", 1, true) ~= nil
 		and liveTotRaw:find("17|T", 1, true) ~= nil and liveTotRaw:find("25|T", 1, true) ~= nil,
 		"Typing updates Total Price live with coin icons (5 * 1g23s45c = 6g 17s 25c), got: " .. tostring(liveTotRaw))
@@ -3377,33 +3377,24 @@ local function runStage5AuctionatorParityTests()
 	of.RemoveSellItem(petIdx)
 	of.RemoveSellItem(bladeIdx)
 
-	-- 7. Backend SkipSellItem + Refresh + Bags grid + Sell Queue tab + backend Vendor channel (AH form stays shown in MM Sell!)
-	of.SelectSellItem(2)
-	local okSkip, nextSkipIdx = of.SkipSellItem()
-	check(okSkip == true and nextSkipIdx == 3 and sl.activeIndex == 3,
-		"Backend OrderFlow.SkipSellItem advances to next pending item (3)")
+	-- 7. Bags grid + Sell Queue tab + backend Vendor channel (AH form stays shown in MM Sell!)
+	of.SelectSellItem(3)
 	-- Vendor channel clears SPACE override binding while MM Sell keeps AH pricing form visible cleanly
 	clearOverrideCalls = 0
-	of.ToggleSellItemChannel(3)
-	check(sl.items[3].channel == "vendor", "ToggleSellItemChannel switches item 3 to Vendor")
+	sl.items[3].channel = "vendor"
 	mfShown = true
 	of.OnMerchantShow()
 	tab.Render()
 	tab.SyncSpaceBinding()
 	check(clearOverrideCalls >= 1 and tab.sellForm:IsShown() and tab.sellVendorBar == nil,
 		"Vendor channel clears SPACE override while MM Sell keeps AH pricing form visible cleanly")
-	local soldVend = of.SellAllToVendor()
-	check(soldVend == 1 and #vendorUseCalls == 1 and sl.items[3].status == "done",
-		"SellAllToVendor sells vendor-flagged item 3 and marks it done")
+	local okVend = of.SellToVendor(3)
+	check(okVend == true and #vendorUseCalls == 1 and sl.items[3].status == "done",
+		"SellToVendor sells vendor-flagged item 3 and marks it done")
 	mfShown = false
 	of.OnMerchantClosed()
-
-	-- Only item 2 remains pending -> backend SkipSellItem returns false
 	of.SelectSellItem(2)
 	tab.Render()
-	local okSkip2, errSkip2 = of.SkipSellItem()
-	check(okSkip2 == false and errSkip2 == "no_other_pending",
-		"Backend OrderFlow.SkipSellItem returns no_other_pending when no other pending item exists")
 
 	-- Left-side Bags grid & Sell Queue mini-tab per-row X remove
 	bagState[0][7] = { itemID = 81004, stackCount = 9, isLocked = false, isBound = false }
@@ -3590,7 +3581,7 @@ local function runStage5AuctionatorParityTests()
 		"Fix #2: Clicking Qty - while Qty box focused clears focus and updates box text cleanly")
 	tab.sellPriceGBox:SetFocus()
 	tab.sellPriceGBox:SetText("77")
-	tab.sellUcBtn:Click("LeftButton")
+	tab.sellUcBtns[2]:Click("LeftButton")
 	check((not tab.sellPriceGBox:HasFocus()) and tab.sellPriceGBox:GetText() == "2",
 		"Fix #2: Clicking Rule button while Price box focused clears focus and updates price boxes cleanly")
 	of.SetSellUndercutMode("match")
@@ -3614,7 +3605,7 @@ local function runStage5AuctionatorParityTests()
 	ns.MarketScan.HandleEvent("AUCTION_HOUSE_AUCTION_CREATED", 55701)
 
 	-- Fix #5: Completing the LAST item in queue refreshes Current Prices directly into the displayed ladder (Owned? = Yes)
-	-- Also test backend PostAllNext and throttled post_complete_refresh 0.45s retry!
+	-- Also test throttled post_complete_refresh 0.45s retry!
 	postCommCalls = {}
 	of.SetSellItemQty(rIdx, 6)
 	tab.Render()
@@ -3624,9 +3615,9 @@ local function runStage5AuctionatorParityTests()
 	tab.sellPriceCBox:SetText("0")
 	tab.sellPriceGBox:GetScript("OnTextChanged")(tab.sellPriceGBox, true)
 	tab.commitSellInputsAndClearFocus()
-	of.PostAllNext()
+	of.PostSellItem()
 	check(#postCommCalls == 1 and postCommCalls[1].qty == 6 and postCommCalls[1].unitPrice == 24500,
-		"Fix #1: Backend PostAllNext posts committed 24500 via PostCommodity")
+		"Fix #1: PostSellItem posts committed 24500 via PostCommodity")
 	bagState[0][7] = nil
 	markBagsDirty()
 	searchCalls = {}
@@ -3745,7 +3736,6 @@ local function runStage5AuctionatorParityTests()
 
 		sl.items = {}
 		sl.activeIndex = nil
-		sl.postAllActive = false
 		bagState[0][7] = { itemID = 81004, stackCount = 20, isLocked = false, isBound = false,
 			hyperlink = "|cffffffff|Hitem:81004::::::::60:::::::|h[Bag Herb D]|h|r" }
 		markBagsDirty()
@@ -3837,7 +3827,6 @@ local function runStage5AuctionatorParityTests()
 		tab.SelectTab()
 		sl.items = {}
 		sl.activeIndex = nil
-		sl.postAllActive = false
 		sl.pendingPost = nil
 		sl.pendingSearch = nil
 		sl.warningConfirm = nil
@@ -4049,7 +4038,6 @@ local function runStage5AuctionatorParityTests()
 		sl.pendingSearch = nil
 		sl.warningConfirm = nil
 		sl.lastItemInfo = nil
-		sl.postAllActive = false
 		markBagsDirty()
 	end
 
@@ -4059,7 +4047,6 @@ local function runStage5AuctionatorParityTests()
 		tab.SetSubTab("prices")
 		sl.items = {}
 		sl.activeIndex = nil
-		sl.postAllActive = false
 		sl.pendingPost = nil
 		sl.pendingSearch = nil
 		sl.warningConfirm = nil
@@ -4153,8 +4140,9 @@ local function runStage5AuctionatorParityTests()
 		check(sl.undercutMode == "pct" and sl.items[plIdx].customPrice == 297
 			and tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "97",
 			"Sell price fix: Switching rule -1s -> -1% recalculates selectedListingPrice 300c -> 297c (0/2/97)")
-		tab.sellUcBtn:Click("LeftButton")
-		tab.sellUcBtn:Click("LeftButton")
+		of.CycleSellUndercutMode()
+		of.CycleSellUndercutMode()
+		tab.Render()
 		check(sl.undercutMode == "1c" and sl.items[plIdx].customPrice == 299
 			and tab.sellPriceGBox:GetText() == "0" and tab.sellPriceSBox:GetText() == "2" and tab.sellPriceCBox:GetText() == "99",
 			"Sell price fix: CycleSellUndercutMode (pct -> match -> 1c) recalculates selectedListingPrice 300c -> 299c")
@@ -4631,7 +4619,7 @@ local function runAuditFix46_47_48Regressions()
 	check(tab.sellBagPane:IsShown() and modal.sellBagPane == nil, "MM Sell displays categorized Bags pane independently of Task Strip")
 
 	-- Vendor-flagged item keeps AH pricing form visible cleanly in MM Sell while backend SellToVendor guards oversell
-	of.SetSellItemChannel(2, "vendor")
+	sl.items[2].channel = "vendor"
 	of.SelectSellItem(2)
 	mfFrame:Show()
 	of.OnMerchantShow()
@@ -4671,7 +4659,7 @@ local function runAuditFix46_47_48Regressions()
 		"COMMODITY_SEARCH_RESULTS_UPDATED accepted despite mismatched isCommodity=false guess (liveUnit=32000)")
 
 	-- (b) Non-commodity prefers lowest buyout listing over bid-only bait (88000c over 5000c bid-only)
-	of.SetSellItemChannel(2, "ah")
+	sl.items[2].channel = "ah"
 	of.SelectSellItem(2)
 	keyInfoMap[92402] = { itemName = "Crafted Blade", isCommodity = true }
 	itemLadder[92402] = {
@@ -5218,25 +5206,23 @@ local function runCraftCompleteClearAndRebuyRegression()
 	check(midAH and midAH.bought == 0 and midAH.remaining == 4,
 		"RegA: Mid-session expansion subtracts mailCollected (4) from old.bought (4) so remaining stays 4 (zero double-deduction)")
 
-	-- Clear Queue wipes craftOrderQueue, crateTurnInQueue, and OrderFlow cleanly
+	-- Clear Queue wipes craftOrderQueue and OrderFlow cleanly
 	bagCounts[95001] = 0
 	of.GetState().stages.ah.items[1].bought = 4; of.GetState().stages.ah.items[1].remaining = 0; of.GetState().stages.ah.items[1].status = "done"
 	of.SetActiveStage("craft")
 	of.MarkCraftDone(1)
 	MerchantMasterDB.craftOrderQueue = { { spellID = 99502, count = 1 } }
-	MerchantMasterDB.crateTurnInQueue = { ["999"] = 2 }
 	modal.Render()
 	modal.nextStageBtn:Click("LeftButton")
 	check(not of.HasAnyItems() and MerchantMasterDB.orderFlowState == nil
-		and #MerchantMasterDB.craftOrderQueue == 0 and next(MerchantMasterDB.crateTurnInQueue) == nil,
-		"RegA: Clicking Clear Queue -> clears OrderFlow, craftOrderQueue, and crateTurnInQueue")
+		and #MerchantMasterDB.craftOrderQueue == 0,
+		"RegA: Clicking Clear Queue -> clears OrderFlow and craftOrderQueue")
 
 	-- Header Clear button works equivalently
 	of.LoadFromShoppingRows(buyCraftRows, { title = "Header Clear Test" })
-	MerchantMasterDB.crateTurnInQueue = { ["998"] = 1 }
 	modal.clearBtn:Click("LeftButton")
-	check(not of.HasAnyItems() and next(MerchantMasterDB.crateTurnInQueue) == nil,
-		"RegA: Clicking header Clear button clears OrderFlow and crateTurnInQueue")
+	check(not of.HasAnyItems(),
+		"RegA: Clicking header Clear button clears OrderFlow")
 
 	app.exitAHBuyingMode(false)
 	_G.AuctionHouseFrame = origAHF
@@ -5808,16 +5794,16 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 	searchDispatches = {}
 	throttleReady = false
 	of.ScanSellItemMarket(1, "select")
-	of.SetSellItemChannel(1, "vendor")
+	sl.items[1].channel = "vendor"
 	throttleReady = true
 	runTimers(0.45)
 	check(#searchDispatches == 0,
 		"RegD: 0.45s retry cancels cleanly when item channel switches to vendor")
-	of.SetSellItemChannel(1, "ah")
+	sl.items[1].channel = "ah"
 	sl.pendingSearch = nil
 	if ns.AHChannel and ns.AHChannel.Release then ns.AHChannel.Release("orderflow_sell") end
 
-	-- 4. Side-by-side sellUcBtns (Match, -1c, -1s, -1%) + backward-compat sellUcBtn
+	-- 4. Side-by-side sellUcBtns (Match, -1c, -1s, -1%)
 	check(tab.sellUcBtns and #tab.sellUcBtns == 4,
 		"RegD: sellUcBtns exposes 4 side-by-side undercut rule buttons")
 	tab.sellUcBtns[2]:Click("LeftButton")
@@ -5828,8 +5814,6 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 	check(sl.undercutMode == "pct", "RegD: sellUcBtns[4] sets undercutMode = 'pct'")
 	tab.sellUcBtns[1]:Click("LeftButton")
 	check(sl.undercutMode == "match", "RegD: sellUcBtns[1] sets undercutMode = 'match'")
-	tab.sellUcBtn:Click("LeftButton")
-	check(sl.undercutMode == "1c", "RegD: Backward-compat sellUcBtn proxy still cycles match -> 1c")
 
 	-- 5. Commodity vs Equipment vs Vendor visibility & live vendor typing readout
 	of.SelectSellItem(1)
@@ -5845,7 +5829,7 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 		"RegD: Equipment shows Starting Bid row and keeps Price/Item summary card visible")
 
 	-- Vendor-flagged item keeps AH form & Zone 3 Vendor Value alert bar visible cleanly; typing live updates Vendor Value warning!
-	of.SetSellItemChannel(1, "vendor")
+	sl.items[1].channel = "vendor"
 	of.SelectSellItem(1)
 	tab.Render()
 	check(tab.sellForm:IsShown() and tab.sellVendorBar == nil and tab.sellVendorRow:IsShown()
@@ -5854,7 +5838,7 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 		and tab.sellRuleLbl:IsShown() and tab.sellUcBtns[1]:IsShown(),
 		"RegD: MM Sell keeps AH form, Vendor Value bar, Duration, and Rule buttons visible cleanly")
 
-	of.SetSellItemChannel(1, "ah")
+	sl.items[1].channel = "ah"
 	sl.pendingSearch = nil
 	tab.Render()
 	-- Live typing in price boxes triggers sellVendorRow 5% AH cut warning live (vendorSell=500c -> 526c * 0.95 = 499c < 500c!)

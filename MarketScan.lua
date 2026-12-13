@@ -158,9 +158,36 @@ end
 
 local PACK_PREFIX = "v1:"
 local READ_CACHE_MAX = 8192
-local historyReadCache, historyReadCount = {}, 0
-local dailyReadCache, dailyReadCount = {}, 0
-local snapshotsReadCache, snapshotsReadCount = {}, 0
+local packedReadCaches = {}
+
+local function makePackedCodec(decodeBody)
+	local cache, count = {}, 0
+	packedReadCaches[#packedReadCaches + 1] = function()
+		cache, count = {}, 0
+	end
+	local function decodeFresh(val)
+		if not readable(val) or type(val) ~= "string" or val:sub(1, 3) ~= PACK_PREFIX then return nil end
+		local body = val:sub(4)
+		if body == "" then return nil end
+		return decodeBody(body)
+	end
+	local function readCached(val)
+		local tbl = tableValue(val)
+		if tbl then return tbl end
+		if not readable(val) or type(val) ~= "string" or val:sub(1, 3) ~= PACK_PREFIX then return nil end
+		local cached = cache[val]
+		if cached then return cached end
+		local decoded = decodeFresh(val)
+		if not decoded then return nil end
+		if count >= READ_CACHE_MAX then
+			cache, count = {}, 0
+		end
+		cache[val] = decoded
+		count = count + 1
+		return decoded
+	end
+	return decodeFresh, readCached
+end
 
 local function packNum(v)
 	if not safeNumber(v, true) then return "" end
@@ -169,10 +196,7 @@ local function packNum(v)
 	return string.format("%.12g", v)
 end
 
-local function decodeHistoryFresh(str)
-	if not readable(str) or type(str) ~= "string" or str:sub(1, 3) ~= PACK_PREFIX then return nil end
-	local body = str:sub(4)
-	if body == "" then return nil end
+local function decodeHistoryBody(body)
 	local out = {}
 	for rec in string.gmatch(body, "([^;]+)") do
 		local ts, ps, qs = rec:match("^([^,]+),([^,]+),([^,]+)$")
@@ -184,10 +208,7 @@ local function decodeHistoryFresh(str)
 	return #out > 0 and out or nil
 end
 
-local function decodeSnapshotsFresh(str)
-	if not readable(str) or type(str) ~= "string" or str:sub(1, 3) ~= PACK_PREFIX then return nil end
-	local body = str:sub(4)
-	if body == "" then return nil end
+local function decodeSnapshotsBody(body)
 	local out = {}
 	for rec in string.gmatch(body, "([^;]+)") do
 		local ts, ps, qs = rec:match("^([^,]+),([^,]+),([^,]+)$")
@@ -200,10 +221,7 @@ local function decodeSnapshotsFresh(str)
 	return #out >= 3 and out or nil
 end
 
-local function decodeDailyFresh(str)
-	if not readable(str) or type(str) ~= "string" or str:sub(1, 3) ~= PACK_PREFIX then return nil end
-	local body = str:sub(4)
-	if body == "" then return nil end
+local function decodeDailyBody(body)
 	local out = {}
 	for rec in string.gmatch(body, "([^;]+)") do
 		local f = {}
@@ -237,53 +255,12 @@ local function decodeDailyFresh(str)
 	return #out > 0 and out or nil
 end
 
-function MarketScan.ReadHistory(val)
-	local tbl = tableValue(val)
-	if tbl then return tbl end
-	if not readable(val) or type(val) ~= "string" or val:sub(1, 3) ~= PACK_PREFIX then return nil end
-	local cached = historyReadCache[val]
-	if cached then return cached end
-	local decoded = decodeHistoryFresh(val)
-	if not decoded then return nil end
-	if historyReadCount >= READ_CACHE_MAX then
-		historyReadCache, historyReadCount = {}, 0
-	end
-	historyReadCache[val] = decoded
-	historyReadCount = historyReadCount + 1
-	return decoded
-end
-
-function MarketScan.ReadDaily(val)
-	local tbl = tableValue(val)
-	if tbl then return tbl end
-	if not readable(val) or type(val) ~= "string" or val:sub(1, 3) ~= PACK_PREFIX then return nil end
-	local cached = dailyReadCache[val]
-	if cached then return cached end
-	local decoded = decodeDailyFresh(val)
-	if not decoded then return nil end
-	if dailyReadCount >= READ_CACHE_MAX then
-		dailyReadCache, dailyReadCount = {}, 0
-	end
-	dailyReadCache[val] = decoded
-	dailyReadCount = dailyReadCount + 1
-	return decoded
-end
-
-function MarketScan.ReadSnapshots(val)
-	local tbl = tableValue(val)
-	if tbl then return tbl end
-	if not readable(val) or type(val) ~= "string" or val:sub(1, 3) ~= PACK_PREFIX then return nil end
-	local cached = snapshotsReadCache[val]
-	if cached then return cached end
-	local decoded = decodeSnapshotsFresh(val)
-	if not decoded then return nil end
-	if snapshotsReadCount >= READ_CACHE_MAX then
-		snapshotsReadCache, snapshotsReadCount = {}, 0
-	end
-	snapshotsReadCache[val] = decoded
-	snapshotsReadCount = snapshotsReadCount + 1
-	return decoded
-end
+local decodeHistoryFresh, readHistoryCached = makePackedCodec(decodeHistoryBody)
+local decodeDailyFresh, readDailyCached = makePackedCodec(decodeDailyBody)
+local decodeSnapshotsFresh, readSnapshotsCached = makePackedCodec(decodeSnapshotsBody)
+MarketScan.ReadHistory = readHistoryCached
+MarketScan.ReadDaily = readDailyCached
+MarketScan.ReadSnapshots = readSnapshotsCached
 
 function MarketScan.PackHistoryRing(val)
 	if readable(val) and type(val) == "string" and val:sub(1, 3) == PACK_PREFIX then return val end
@@ -927,9 +904,7 @@ do
 
 		local function finalizePrune()
 			if packedTouched then
-				historyReadCache, historyReadCount = {}, 0
-				dailyReadCache, dailyReadCount = {}, 0
-				snapshotsReadCache, snapshotsReadCount = {}, 0
+				for i = 1, #packedReadCaches do packedReadCaches[i]() end
 			end
 			if not (opts and opts.skipStamp == true) then
 				db._ahStalePrunedAt = now
@@ -1144,14 +1119,10 @@ local function recordHistorySnapshot(econKey, itemID, minPrice, totalQty, stamp)
 	while #ring > 16 do table.remove(ring, 1) end
 end
 
-local function trendResult(points, source, curDay, rawDayOffset)
+local function trendResult(points, source, curDay)
 	local inRange, seen = {}, {}
 	for _, point in ipairs(points or {}) do
 		local day = tableValue(point) and safeNumber(point.d)
-		if not day and rawDayOffset and tableValue(point) then
-			local rawDay = safeNumber(point.day)
-			day = rawDay and rawDay + rawDayOffset
-		end
 		if day and day % 1 == 0 and day >= curDay - 6 and day <= curDay and not seen[day] then
 			seen[day] = true
 			inRange[#inRange + 1] = { d = day,
@@ -3786,7 +3757,7 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 			if job.splitPendingID then
 				if scopeStateRef and scopeStateRef.active then
 					scopeStateRef.splitAgg = scopeStateRef.splitAgg or {}
-					scopeStateRef.splitAgg[job.splitPendingID] = { qty = 0, minPrice = nil, incomplete = true, seenSigs = {} }
+					scopeStateRef.splitAgg[job.splitPendingID] = { qty = 0, minPrice = nil, incomplete = true }
 				end
 				batchDone, batchUpdated, batchFailed = 0, 0, 0
 			else
@@ -3853,7 +3824,6 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 				end
 			end
 			local stamp = time()
-			local lotsRoot = MerchantMasterDB and MerchantMasterDB.ahLots and MerchantMasterDB.ahLots[activeEcon]
 			local changedIDs = {}
 			local requeueIDs = nil
 			if job.splitPendingID then
@@ -3864,16 +3834,13 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 					local src = agg[sid]
 					if src or not batchComplete or hasUnknownSecretRow then
 						if not acc then
-							acc = { qty = 0, minPrice = nil, incomplete = false, seenSigs = {} }
+							acc = { qty = 0, minPrice = nil, incomplete = false }
 							scopeStateRef.splitAgg[sid] = acc
 						end
 						if not batchComplete or hasUnknownSecretRow or (src and src.incomplete) then
 							acc.incomplete = true
 						end
 						if src and not src.incomplete and not acc.incomplete then
-							for sig in pairs(src.seenSigs or {}) do
-								acc.seenSigs[sig] = true
-							end
 							acc.qty = acc.qty + (src.qty or 0)
 							if src.minPrice and src.minPrice > 0 then
 								acc.minPrice = acc.minPrice and math.min(acc.minPrice, src.minPrice) or src.minPrice
@@ -3905,84 +3872,29 @@ local function finishBagJob(lots, whole, failed, complete, marketMinPrice, marke
 					for i = 1, #ids do
 						local id = ids[i]
 						local rec = agg[id]
-						local prev = tableValue(ahTbl[id])
-						local prevLast, prevLastAt = lastPositiveQuote(prev)
 						if rec and not rec.incomplete and rec.qty > 0 then
 							local writePrice = (rec.minPrice and rec.minPrice > 0) and rec.minPrice or nil
-							local writeQty = rec.qty
-							local writeAbsent = (writeQty == 0)
 							local itemWide = batchComplete and not hasUnknownSecretRow
 								and not MarketScan.HasKnownVariants(id, activeEcon)
-							if lotsRoot then
-								local oldLots = tableValue(lotsRoot[id])
-								if oldLots and (not safeNumber(oldLots.at) or oldLots.at < stamp) then
-									lotsRoot[id] = nil
-								end
-							end
-							local changed = (type(prev) ~= "table"
-								or prev.price ~= writePrice
-								or prev.qty ~= writeQty
-								or prev.absent ~= writeAbsent
-								or prev.itemWide ~= itemWide
-								or not prev.at
-								or stamp - prev.at > 1800
-								or stamp < prev.at)
-							if not changed and ns.QueryLocalSnapshot then
-								local _, srec = ns.QueryLocalSnapshot(id, activeEcon)
-								local snapAt = srec and safeNumber(srec.updatedAt) or 0
-								if snapAt > 0 and prev and safeNumber(prev.at) and prev.at <= snapAt and stamp > snapAt then
-									changed = true
-								end
-							end
-							ahTbl[id] = {
-								price = writePrice,
-								lastPrice = writePrice or prevLast,
-								lastAt = writePrice and stamp or prevLastAt,
-								qty = writeQty,
-								absent = writeAbsent,
-								at = stamp,
+							if MarketScan.RecordLiveItemPrice(id, writePrice, rec.qty, {
+								stamp = stamp,
 								itemWide = itemWide,
-							}
-							if itemWide then
-								recordHistorySnapshot(activeEcon, id, writePrice or 0, writeQty, stamp)
+								recordHistory = true,
+								deferInvalidate = true,
+							}) then
+								changedIDs[id] = true
 							end
-							if changed then changedIDs[id] = true end
 							batchUpdated = batchUpdated + 1
 						elseif (not rec or not rec.incomplete) and batchComplete and not hasUnknownSecretRow
 							and not MarketScan.HasKnownVariants(id, activeEcon) then
-							local itemWide = true
-							if lotsRoot then
-								local oldLots = tableValue(lotsRoot[id])
-								if oldLots and (not safeNumber(oldLots.at) or oldLots.at < stamp) then
-									lotsRoot[id] = nil
-								end
+							if MarketScan.RecordLiveItemPrice(id, nil, 0, {
+								stamp = stamp,
+								itemWide = true,
+								recordHistory = true,
+								deferInvalidate = true,
+							}) then
+								changedIDs[id] = true
 							end
-							local changed = (type(prev) ~= "table"
-								or prev.price ~= nil
-								or prev.qty ~= 0
-								or prev.absent ~= true
-								or prev.itemWide ~= itemWide
-								or not prev.at
-								or stamp - prev.at > 1800
-								or stamp < prev.at)
-							if not changed and ns.QueryLocalSnapshot then
-								local _, srec = ns.QueryLocalSnapshot(id, activeEcon)
-								local snapAt = srec and safeNumber(srec.updatedAt) or 0
-								if snapAt > 0 and prev and safeNumber(prev.at) and prev.at <= snapAt and stamp > snapAt then
-									changed = true
-								end
-							end
-							ahTbl[id] = {
-								price = nil,
-								lastPrice = prevLast,
-								lastAt = prevLastAt,
-								qty = 0,
-								absent = true,
-								at = stamp,
-								itemWide = itemWide,
-							}
-							recordHistorySnapshot(activeEcon, id, 0, 0, stamp)
-							if changed then changedIDs[id] = true end
 							batchUpdated = batchUpdated + 1
 						elseif payload and payload.truncated == true and (not rec or (not rec.incomplete and rec.qty == 0)) then
 							requeueIDs = requeueIDs or {}
@@ -4857,10 +4769,6 @@ function app.scanOrderBookItems(itemIDList, maxUnitsPerItem, options)
 	if not bagScan.job then nextBagJob() end
 end
 
-function MarketScan.ScanSellers(items)
-	app.scanOrderBookItems(items, 1, {sellers=true})
-end
-
 function MarketScan.CancelSniperQueue()
 	for i = #bagScan.queue, 1, -1 do
 		if bagScan.queue[i] and bagScan.queue[i].sniperKind == "queue" then
@@ -5422,7 +5330,6 @@ local orderFlow = {
 			warningConfirm = nil,
 			lastItemInfo = nil,
 			lastItemListings = nil,
-			postAllActive = false,
 			totalEarnedCopper = 0,
 			totalListedCopper = 0,
 			throttleBlockedAt = nil,
@@ -5602,7 +5509,6 @@ do
 		liveTotal = true,
 		priceDeltaPct = true,
 		priceDiffCopper = true,
-		priceDiffPct = true,
 		priceDiffTotalCopper = true,
 		priceAlert = true,
 		vendorCheaperAlert = true,
@@ -6866,7 +6772,6 @@ do
 			liveTotal = nil,
 			priceDeltaPct = nil,
 			priceDiffCopper = nil,
-			priceDiffPct = nil,
 			priceDiffTotalCopper = nil,
 			priceAlert = nil,
 			vendorUnitPrice = nil,
@@ -6976,7 +6881,6 @@ do
 			warningConfirm = nil,
 			lastItemInfo = nil,
 			lastItemListings = nil,
-			postAllActive = false,
 			totalEarnedCopper = 0,
 			totalListedCopper = 0,
 			throttleBlockedAt = nil,
@@ -7387,17 +7291,6 @@ do
 			local pk, pf = OrderFlow.GetOpenProfession()
 			orderFlow.env.openProfKey = pk
 			orderFlow.env.openProfFrame = pf
-		elseif stageKey == "sell" then
-			local sl = orderFlow.stages.sell
-			sl.warningConfirm = nil
-			sl._sellBagsDirty = nil
-			applySellableBagCounts(sl.items)
-			if orderFlow.env.atAH and OrderFlow.ScanSellItemMarket then
-				local cur = sl.items[sl.activeIndex]
-				if cur and cur.channel == "ah" and (cur.remaining or 0) > 0 and cur.status ~= "done" and cur.status ~= "skipped" then
-					OrderFlow.ScanSellItemMarket(sl.activeIndex, "select")
-				end
-			end
 		end
 		notifyOrderFlow()
 		return true
@@ -7667,25 +7560,6 @@ do
 				end
 			end
 			return nil
-		elseif stageKey == "sell" then
-			local sl = orderFlow.stages.sell
-			local st = OrderFlow.GetStageStats("sell")
-			if not st or st.empty or st.complete then return nil end
-			local cur = sl.items[sl.activeIndex]
-			if not cur or cur.status == "done" or cur.status == "skipped" or (cur.remaining or 0) <= 0 then
-				for _, it in ipairs(sl.items or {}) do
-					if it and it.status ~= "done" and it.status ~= "skipped" and (it.remaining or 0) > 0 then
-						cur = it
-						break
-					end
-				end
-			end
-			if cur and cur.channel == "vendor" then
-				if not orderFlow.env.atVendor then return "Please open a Vendor to sell." end
-			else
-				if not orderFlow.env.atAH then return "Please open Auction House to sell." end
-			end
-			return nil
 		end
 		return nil
 	end
@@ -7725,7 +7599,6 @@ do
 		crSt.craftingBatch = nil
 		if sl then
 			sl.pendingVendorSell = nil
-			sl.postAllActive = false
 			sl.warningConfirm = nil
 			sl.pendingPost = nil
 			sl.pendingSearch = nil
@@ -8675,13 +8548,7 @@ do
 				local okM, mp = pcall(ns.GetItemMarketPrice, itemID)
 				if okM and safeNumber(mp) and mp > 0 then marketRef = math.floor(mp + 0.5) end
 			end
-			local cut = (type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut()) or 0.05
-			if cut <= 0 or cut >= 0.99 then cut = 0.05 end
-			local vendorFloor = (vendorSell > 0) and math.ceil(vendorSell / (1 - cut)) or 0
-			local costFloor = (costBasis > 0) and math.ceil(costBasis / (1 - cut)) or 0
-			local defaultMin = math.max(vendorFloor, costFloor)
-			local defaultFixed = (marketRef > 0) and marketRef or math.max(defaultMin, vendorSell * 2, 100)
-			return vendorSell, costBasis, marketRef, defaultMin, defaultFixed
+			return vendorSell, costBasis, marketRef
 		end
 
 		for _, task in ipairs(sortedTasks) do
@@ -8940,10 +8807,6 @@ do
 				sl.notice = prevSnap.sellMeta.notice
 				sl.noticeKind = prevSnap.sellMeta.noticeKind or "info"
 			end
-			if prevSnap.pipelineComplete then
-				prevSnap.ah, prevSnap.collect, prevSnap.vendor, prevSnap.craft, prevSnap.craftBySpell = {}, {}, {}, {}, {}
-				prevSnap.ahSpent, prevSnap.venSpent = 0, 0
-			end
 			for _, it in ipairs(sellItems) do
 				local k = it.itemID or (type(it.name) == "string" and it.name:lower())
 				local old = k and prevSnap.sell and prevSnap.sell[k]
@@ -9090,8 +8953,6 @@ do
 								itemIndices = {},
 								totalItems = 0,
 								boughtItems = 0,
-								totalMats = 0,
-								boughtMats = 0,
 								totalUnits = 0,
 								boughtUnits = 0,
 								estCopper = 0,
@@ -9132,10 +8993,8 @@ do
 									dest.itemIndices[#dest.itemIndices + 1] = idx
 								end
 								dest.totalItems = dest.totalItems + 1
-								dest.totalMats = dest.totalItems
 								if isDone then
 									dest.boughtItems = dest.boughtItems + 1
-									dest.boughtMats = dest.boughtItems
 								end
 							end
 						end
@@ -9231,7 +9090,7 @@ do
 		if orderFlow.env.atAH and ahRem > 0 then
 			orderFlow.activeStage = "ah"
 		end
-		local idx = selectNextPendingAH(ah.activeIndex or 1) or selectNextPendingAH(1)
+		local idx = selectNextPendingAH(ah.activeIndex or 1)
 		if idx and orderFlow.env.atAH then
 			return CartBuyer.OpenInAH(idx)
 		end
@@ -9261,7 +9120,6 @@ do
 			sl.pendingKeyPrime = nil
 			sl.pendingRetryScan = nil
 			sl.warningConfirm = nil
-			sl.postAllActive = false
 			sl.throttleBlockedAt = nil
 		end
 		if ns.AHChannel and ns.AHChannel.Release then
@@ -9482,9 +9340,7 @@ do
 		if vn then orderFlow.env.vendorName = vn end
 		local stocked = OrderFlow.ScanOpenVendor()
 		local vStats = OrderFlow.GetStageStats("vendor")
-		local ahStats = OrderFlow.GetStageStats("ah")
-		local cStats = OrderFlow.GetStageStats("collect")
-		if stocked > 0 and not orderFlow.env._vendorAutoSwitched and vStats.remaining > 0 and (stocked > 0 or ((ahStats.empty or ahStats.complete) and (cStats.empty or cStats.complete))) then
+		if stocked > 0 and not orderFlow.env._vendorAutoSwitched and vStats.remaining > 0 then
 			orderFlow.env._vendorAutoSwitched = true
 			orderFlow.activeStage = "vendor"
 			selectNextPendingVendorInternal(1, true)
@@ -9533,7 +9389,7 @@ do
 			end
 		end
 		local chunkCost = (stackCount > 1) and (packs * (slotPrice or 0)) or (buyUnits * (unitCopper or 0))
-		return buyUnits, chunkCost, packs
+		return buyUnits, chunkCost
 	end
 
 	local function isReagentItemSafe(itemID)
@@ -12594,7 +12450,7 @@ do
 		if item.itemID then
 			cSt.baselineBagQty[item.itemID] = getLiveBagCount(item.itemID)
 		end
-		local pref = (orderFlow.env.atBank and not orderFlow.env.atMail) and "bank" or (orderFlow.env.atMail and "mail" or "mail")
+		local pref = (orderFlow.env.atBank and not orderFlow.env.atMail) and "bank" or "mail"
 		local nextIdx = selectNextPendingCollectInternal(idx + 1, pref)
 		if not nextIdx then
 			orderFlow.notice = "All owned items collected!"
@@ -13746,8 +13602,7 @@ do
 		-- 4. Recompute Stage 5 (Sell) live bag counts & reconcile pending vendor sell(s)
 		local sl = orderFlow.stages.sell
 		if sl and type(sl.items) == "table" then
-			local shouldScanSellBags = (orderFlow.activeStage == "sell")
-				or (sl.pendingVendorSell ~= nil)
+			local shouldScanSellBags = (sl.pendingVendorSell ~= nil)
 				or (orderFlow.env and (orderFlow.env.atAH or orderFlow.env.atVendor))
 			if shouldScanSellBags then
 				sl._sellBagsDirty = nil
@@ -13869,7 +13724,6 @@ do
 	local SELL_POST_WATCHDOG_SEC = 15
 	local SELL_SEARCH_WATCHDOG_SEC = 15
 	local SELL_THROTTLE_WEDGE_SEC = 8
-	OrderFlow.SELL_THROTTLE_WEDGE_SEC = SELL_THROTTLE_WEDGE_SEC
 
 	local function nowSellMono(overrideSec)
 		local ov = safeNumber(overrideSec)
@@ -14944,55 +14798,6 @@ do
 		return true
 	end
 
-	function OrderFlow.SetSellItemChannel(index, channel)
-		local sl = orderFlow.stages.sell
-		local idx = index or sl.activeIndex
-		local it = sl.items[idx]
-		if not it then return false end
-		sl.warningConfirm = nil
-		sl.pendingRetryScan = nil
-		sl.scanRetrySerial = (sl.scanRetrySerial or 0) + 1
-		it.channel = (channel == "vendor") and "vendor" or "ah"
-		if it.itemID and it.itemID > 0 then
-			it.inBags = getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true)
-		end
-		if it.channel == "ah" and atAH() and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped" then
-			OrderFlow.ScanSellItemMarket(idx, "select")
-		end
-		notifyOrderFlow()
-		return true
-	end
-
-	function OrderFlow.ToggleSellItemChannel(index)
-		local sl = orderFlow.stages.sell
-		local idx = index or sl.activeIndex
-		local it = sl.items[idx]
-		if not it then return false end
-		local nextCh = (it.channel == "vendor") and "ah" or "vendor"
-		OrderFlow.SetSellItemChannel(idx, nextCh)
-		return it.channel
-	end
-
-	function OrderFlow.SkipSellItem(index)
-		local sl = orderFlow.stages.sell
-		local idx = index or sl.activeIndex
-		local n = #(sl.items or {})
-		if n <= 1 or not sl.items[idx] then return false, "no_other_pending" end
-		local nextIdx = nil
-		for offset = 1, n - 1 do
-			local cand = ((idx - 1 + offset) % n) + 1
-			local it = sl.items[cand]
-			if it and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped" then
-				nextIdx = cand
-				break
-			end
-		end
-		if not nextIdx then return false, "no_other_pending" end
-		sl.warningConfirm = nil
-		OrderFlow.SelectSellItem(nextIdx)
-		return true, nextIdx
-	end
-
 	local SELL_CATEGORY_META = {
 		[2]  = { name = "Weapon",        order = 1 },
 		[4]  = { name = "Armor",         order = 2 },
@@ -15383,7 +15188,6 @@ do
 		sl.warningConfirm = nil
 		sl.pendingRetryScan = nil
 		sl.scanRetrySerial = (sl.scanRetrySerial or 0) + 1
-		sl.postAllActive = false
 		sl.lastItemInfo = nil
 		sl.lastItemListings = nil
 		setSellNotice("Cleared Sell Queue.", "info")
@@ -16123,7 +15927,6 @@ do
 		sl.postSerial = (sl.postSerial or 0) + 1
 		sl.pendingPost = nil
 		sl.warningConfirm = nil
-		sl.postAllActive = false
 		if sl.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
 			ns.AHChannel.Release("orderflow_sell")
 		end
@@ -16140,7 +15943,6 @@ do
 				local s = orderFlow.stages.sell
 				if s and s.pendingPost and s.pendingPost.serial == serial then
 					s.pendingPost = nil
-					s.postAllActive = false
 					if s.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
 						ns.AHChannel.Release("orderflow_sell")
 					end
@@ -16375,42 +16177,6 @@ do
 		return true, "confirming"
 	end
 
-	-- Auctionator-style Post All: 1 hardware click posts current/next AH item and auto-advances
-	function OrderFlow.PostAllNext()
-		local sl = orderFlow.stages.sell
-		if sl.pendingPost and sl.pendingPost.state == "awaiting_confirm" then
-			return OrderFlow.ConfirmPendingSellPost()
-		end
-		if sl.warningConfirm then
-			return OrderFlow.ConfirmLowPriceSellPost()
-		end
-		sl.postAllActive = true
-		local cur = sl.items[sl.activeIndex]
-		local idx = nil
-		if cur and cur.channel == "ah" and (cur.remaining or 0) > 0 and cur.status ~= "done" and cur.status ~= "skipped"
-			and getSellableBagCount(cur.itemID, false, cur.itemLink, false, cur.isCommodity == true) > 0 then
-			idx = sl.activeIndex
-		else
-			local n = #(sl.items or {})
-			for offset = 0, n - 1 do
-				local cand = (((sl.activeIndex or 1) - 1 + offset) % n) + 1
-				local it = sl.items[cand]
-				if it and it.channel == "ah" and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped"
-					and getSellableBagCount(it.itemID, false, it.itemLink, false, it.isCommodity == true) > 0 then
-					idx = cand
-					break
-				end
-			end
-		end
-		if not idx then
-			sl.postAllActive = false
-			setSellNotice("No remaining AH items in bags to post.", "info")
-			notifyOrderFlow()
-			return false, "none_ready"
-		end
-		return OrderFlow.PostSellItem(idx)
-	end
-
 	-- Vendor Selling (synchronous hardware click when MerchantFrame is open)
 	function OrderFlow.SellToVendor(index)
 		if ns.VendorHelper and type(ns.VendorHelper.IsActive) == "function" and ns.VendorHelper.IsActive() then
@@ -16529,123 +16295,6 @@ do
 		)
 		notifyOrderFlow()
 		return true
-	end
-
-	function OrderFlow.SellAllToVendor()
-		if ns.VendorHelper and type(ns.VendorHelper.IsActive) == "function" and ns.VendorHelper.IsActive() then
-			setSellNotice("Vendor Helper is currently active - wait or click Stop first.", "info")
-			notifyOrderFlow()
-			return 0, "vendor_helper_active"
-		end
-		local sl = orderFlow.stages.sell
-		syncLiveEnvironmentInternal()
-		if not orderFlow.env.atVendor then return 0, "vendor_closed" end
-		local useFn = (C_Container and C_Container.UseContainerItem) or _G.UseContainerItem
-		if type(useFn) ~= "function" then return 0, "no_api" end
-
-		local hasCInfo = (C_Container and type(C_Container.GetContainerItemInfo) == "function")
-		local totalSlots = 0
-		local itemsSold = 0
-		local skippedOversizeItems = 0
-		local pendingAsync = {}
-		local now = nowSellMono()
-		for idx, it in ipairs(sl.items or {}) do
-			if totalSlots >= 12 then break end
-			if it.channel == "vendor" and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped"
-				and OrderFlow.IsSellItemVendorable(it) then
-				local beforeBags = getSellableBagCount(it.itemID, true, it.itemLink, false, it.isCommodity == true)
-				if beforeBags > 0 then
-					local itemSlots = 0
-					local itemSoldEst = 0
-					local itemOversize = false
-					local left = it.remaining
-					for _, bag in ipairs(getBagContainerList()) do
-						if totalSlots >= 12 or left <= 0 then break end
-						local slots = getContainerNumSlotsSafe(bag)
-						for slot = 1, slots do
-							if totalSlots >= 12 or left <= 0 then break end
-							local sid, cnt, locked, rawInfo = nil, 0, false, nil
-							if hasCInfo then
-								local okI, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
-								if okI and tableValue(info) then
-									rawInfo = info
-									sid = safeNumber(info.itemID)
-									if (not sid or sid <= 0) and readable(info.hyperlink) and type(info.hyperlink) == "string" then
-										sid = tonumber(info.hyperlink:match("item:(%d+)"))
-									end
-									cnt = safeNumber(info.stackCount) or 1
-									locked = (readable(info.isLocked) and info.isLocked == true)
-								end
-							else
-								sid, cnt, locked = getContainerSlotInfoSafe(bag, slot)
-							end
-							if sid == it.itemID and not locked and cnt and cnt > 0 then
-								local slotLink = (rawInfo and readable(rawInfo.hyperlink) and type(rawInfo.hyperlink) == "string") and rawInfo.hyperlink or nil
-								local linkOk = sellLinksMatch(slotLink, it.itemLink, it.isCommodity == true)
-								local loc = createSellBagLocation(bag, slot)
-								local boundOk = (it.allowBound == true) or (not isSellSlotBound(loc, rawInfo))
-								if linkOk and boundOk then
-									if cnt > left then
-										itemOversize = true
-									else
-										local ok = pcall(useFn, bag, slot)
-										if ok then
-											totalSlots = totalSlots + 1
-											itemSlots = itemSlots + 1
-											itemSoldEst = itemSoldEst + cnt
-											left = math.max(0, left - cnt)
-										end
-									end
-								end
-							end
-						end
-					end
-					if itemSlots > 0 then
-						itemsSold = itemsSold + 1
-						local afterBags = getSellableBagCount(it.itemID, true, it.itemLink, false, it.isCommodity == true)
-						local delta = math.max(0, beforeBags - afterBags)
-						if delta > 0 then
-							local applied = math.min(it.remaining or 0, delta)
-							it.soldQty = (it.soldQty or 0) + applied
-							it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
-							it.inBags = afterBags
-							sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + applied * (it.vendorSell or 0)
-							if it.remaining <= 0 then
-								it.status = "done"
-							end
-						else
-							pendingAsync[#pendingAsync + 1] = {
-								itemIndex = idx,
-								itemID = it.itemID,
-								beforeBags = beforeBags,
-								expectedQty = itemSoldEst,
-								ts = now,
-							}
-						end
-					elseif itemOversize then
-						skippedOversizeItems = skippedOversizeItems + 1
-					end
-				end
-			end
-		end
-		if #pendingAsync > 0 then
-			sl.pendingVendorSell = pendingAsync
-		end
-		if itemsSold > 0 then
-			clearSellSlotCache()
-			if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
-				ns.AHSellTab.MarkBagsDirty()
-			end
-			selectNextPendingSellInternal(1, "vendor")
-			local suffix = (skippedOversizeItems > 0) and string.format(" (%d item(s) need stack split)", skippedOversizeItems) or ""
-			setSellNotice(string.format("Sold %d vendor item(s) (%d stack(s))%s.", itemsSold, totalSlots, suffix),
-				(skippedOversizeItems > 0) and "warning" or "positive")
-			notifyOrderFlow()
-		elseif skippedOversizeItems > 0 then
-			setSellNotice("Split oversized bag stack(s) before vendoring partial quantities.", "warning")
-			notifyOrderFlow()
-		end
-		return itemsSold
 	end
 
 	function OrderFlow.GetSellPrimaryAction()
@@ -16767,91 +16416,68 @@ do
 			local liveBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, isCommPost) or 0
 			if isCommPost then it.bidPrice = 0 end
 			sl.totalListedCopper = (sl.totalListedCopper or 0) + (postedQty * (p.unitPrice or 0))
-			if p.beforeBags ~= nil then
-				it.soldQty = (it.soldQty or 0) + postedQty
-				local rawTotalBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true, isCommPost) or 0
-				local unlockedBags = liveBags
-				local expectedRemaining = math.max(0, p.beforeBags - postedQty)
-				local bagLagged = (rawTotalBags >= p.beforeBags)
-				local remainingBags
-				if bagLagged then
-					remainingBags = math.max(0, rawTotalBags - postedQty)
-				elseif rawTotalBags == 0 and expectedRemaining > 0 then
-					local rawLive = it.itemID and getLiveBagCount(it.itemID) or 0
-					if rawLive > 0 then
-						remainingBags = math.min(expectedRemaining, rawLive)
-						bagLagged = true
-					else
-						remainingBags = 0
-					end
+			it.soldQty = (it.soldQty or 0) + postedQty
+			local rawTotalBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true, isCommPost) or 0
+			local unlockedBags = liveBags
+			local beforeBags = (p.beforeBags ~= nil) and p.beforeBags or math.max(liveBags, rawTotalBags)
+			local expectedRemaining = math.max(0, beforeBags - postedQty)
+			local bagLagged = (rawTotalBags >= beforeBags)
+			local remainingBags
+			if bagLagged then
+				remainingBags = math.max(0, rawTotalBags - postedQty)
+			elseif rawTotalBags == 0 and expectedRemaining > 0 then
+				local rawLive = it.itemID and getLiveBagCount(it.itemID) or 0
+				if rawLive > 0 then
+					remainingBags = math.min(expectedRemaining, rawLive)
+					bagLagged = true
 				else
-					remainingBags = rawTotalBags
+					remainingBags = 0
 				end
-				it.inBags = remainingBags
-				it._bagLagCap = ((bagLagged or unlockedBags < remainingBags) and remainingBags > 0) and remainingBags or nil
-				if remainingBags > 0 then
-					if not isCommPost then
-						local nextSlot = findSellableBagSlot(it.itemID, 1, it.itemLink)
-						if nextSlot and nextSlot.itemLink and nextSlot.itemLink ~= "" then
-							it.itemLink = nextSlot.itemLink
-						end
+			else
+				remainingBags = rawTotalBags
+			end
+			it.inBags = remainingBags
+			it._bagLagCap = ((bagLagged or unlockedBags < remainingBags) and remainingBags > 0) and remainingBags or nil
+			if remainingBags > 0 then
+				if not isCommPost then
+					local nextSlot = findSellableBagSlot(it.itemID, 1, it.itemLink)
+					if nextSlot and nextSlot.itemLink and nextSlot.itemLink ~= "" then
+						it.itemLink = nextSlot.itemLink
 					end
-					if it.isFromBag == true then
-						it.remaining = math.max(math.max(0, (it.totalQty or 0) - it.soldQty), remainingBags)
-						it.totalQty = math.max(it.totalQty or 0, it.soldQty + it.remaining)
+				end
+				if it.isFromBag == true then
+					it.remaining = math.max(math.max(0, (it.totalQty or 0) - it.soldQty), remainingBags)
+					it.totalQty = math.max(it.totalQty or 0, it.soldQty + it.remaining)
+					local newLimit = OrderFlow.GetSellPostLimit(it)
+					local effectiveLimit = (newLimit > 0) and math.min(newLimit, remainingBags) or remainingBags
+					it.postQty = math.min(math.max(1, postedQty), it.remaining, effectiveLimit)
+					if it.status == "done" or it.status == "skipped" then
+						it.status = "pending"
+					end
+					stayOnItem = true
+				else
+					it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
+					if it.remaining <= 0 then
+						it.status = "done"
+						it.postQty = 0
+						it.customQty = false
+						stayOnItem = false
+					else
 						local newLimit = OrderFlow.GetSellPostLimit(it)
 						local effectiveLimit = (newLimit > 0) and math.min(newLimit, remainingBags) or remainingBags
 						it.postQty = math.min(math.max(1, postedQty), it.remaining, effectiveLimit)
-						if it.status == "done" or it.status == "skipped" then
-							it.status = "pending"
-						end
-						local hasOther = sl.postAllActive and OrderFlow.HasOtherPendingSellItem(p.itemIndex)
-						stayOnItem = not hasOther
-					else
-						it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
-						if it.remaining <= 0 then
-							it.status = "done"
-							it.postQty = 0
-							it.customQty = false
-							stayOnItem = false
-						else
-							local newLimit = OrderFlow.GetSellPostLimit(it)
-							local effectiveLimit = (newLimit > 0) and math.min(newLimit, remainingBags) or remainingBags
-							it.postQty = math.min(math.max(1, postedQty), it.remaining, effectiveLimit)
-							local hasOther = sl.postAllActive and OrderFlow.HasOtherPendingSellItem(p.itemIndex)
-							stayOnItem = not hasOther
-						end
+						stayOnItem = true
 					end
-				else
-					it.totalQty = math.max(it.totalQty or 0, it.soldQty)
-					it.remaining = 0
-					it.inBags = 0
-					it._bagLagCap = nil
-					it.status = "done"
-					it.postQty = 0
-					it.customQty = false
-					stayOnItem = false
 				end
 			else
-				it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + postedQty), (it.soldQty or 0) + postedQty)
-				it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
-				it.inBags = liveBags
+				it.totalQty = math.max(it.totalQty or 0, it.soldQty)
+				it.remaining = 0
+				it.inBags = 0
 				it._bagLagCap = nil
-				if it.remaining <= 0 then
-					it.status = "done"
-					it.postQty = 0
-					it.customQty = false
-					stayOnItem = false
-				else
-					local newLimit = OrderFlow.GetSellPostLimit(it)
-					if newLimit > 0 then
-						it.postQty = math.min(math.max(1, it.postQty or 1), it.remaining, newLimit)
-						stayOnItem = true
-					else
-						it.postQty = 0
-						it.customQty = false
-					end
-				end
+				it.status = "done"
+				it.postQty = 0
+				it.customQty = false
+				stayOnItem = false
 			end
 			if not stayOnItem then
 				it.bidPrice = 0
@@ -16867,26 +16493,7 @@ do
 		if stayOnItem and p.itemIndex and atAH() then
 			sl.activeIndex = p.itemIndex
 			OrderFlow.ScanSellItemMarket(p.itemIndex, "post_refresh")
-		elseif sl.postAllActive then
-			local nextIdx = selectNextPendingSellInternal((p.itemIndex or 1) + 1, "ah")
-			if nextIdx and atAH() then
-				if sl.items[nextIdx] then
-					sl.items[nextIdx].bidPrice = 0
-					sl.items[nextIdx].bidFromListing = false
-				end
-				OrderFlow.ScanSellItemMarket(nextIdx, "select")
-			else
-				sl.postAllActive = false
-				if atAH() and sl.lastItemInfo then
-					local refreshIdx = (p.itemIndex and sl.items[p.itemIndex]) and p.itemIndex or nil
-					dispatchSellScanInternal(sl.lastItemInfo, refreshIdx, "post_complete_refresh")
-				end
-				if not stayOnItem and not nextIdx and ns.Sounds and ns.Sounds.OnAllPosted then
-					ns.Sounds.OnAllPosted()
-				end
-			end
 		else
-			sl.postAllActive = false
 			if p.itemIndex and sl.items[p.itemIndex] then
 				sl.activeIndex = p.itemIndex
 			end
@@ -16975,10 +16582,6 @@ do
 	function CartBuyer.IsPurchaseInFlight()
 		local ah = orderFlow.stages.ah
 		return ah.directBuy ~= nil or ah.pendingExternal ~= nil or ah.pendingExternalBid ~= nil
-	end
-
-	function CartBuyer.GetDirectBuyState()
-		return orderFlow.stages.ah.directBuy
 	end
 
 	function CartBuyer.CancelDirectBuy(reason, cancelServerOrOpts)
@@ -17719,7 +17322,6 @@ do
 		cur.vendorCheaperAlert = nil
 		cur.vendorOverpayCopper = nil
 		cur.priceDiffCopper = nil
-		cur.priceDiffPct = nil
 		cur.priceDiffTotalCopper = nil
 		cur.priceDeltaPct = nil
 	end
@@ -18098,7 +17700,6 @@ do
 							local pct = math.floor((diff / cur.targetUnit) * 100 + 0.5)
 							cur.priceDeltaPct = pct
 							cur.priceDiffCopper = diff
-							cur.priceDiffPct = pct
 							cur.priceDiffTotalCopper = diff * (cur.remaining or 0)
 							if pct >= 20 then
 								cur.priceAlert = "high"
@@ -18210,7 +17811,6 @@ do
 							local pct = math.floor((diff / cur.targetUnit) * 100 + 0.5)
 							cur.priceDeltaPct = pct
 							cur.priceDiffCopper = diff
-							cur.priceDiffPct = pct
 							cur.priceDiffTotalCopper = diff * (cur.remaining or 0)
 							if pct >= 20 then
 								cur.priceAlert = "high"
@@ -18321,7 +17921,6 @@ do
 					end
 				end
 				sl.pendingPost = nil
-				sl.postAllActive = false
 				if sl.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
 					ns.AHChannel.Release("orderflow_sell")
 				end
@@ -18380,7 +17979,6 @@ do
 					end
 					clearSellSlotCache()
 					sl.pendingPost = nil
-					sl.postAllActive = false
 					if sl.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
 						ns.AHChannel.Release("orderflow_sell")
 					end
@@ -18419,7 +18017,6 @@ do
 					end
 					clearSellSlotCache()
 					sl.pendingPost = nil
-					sl.postAllActive = false
 					setSellNotice("AH throttled - please click again.", "warning")
 					changed = true
 				end
@@ -18434,7 +18031,7 @@ do
 					ns.AHChannel.Release("orderflow_sell")
 				end
 				notifyOrderFlow()
-			elseif (orderFlow.active and orderFlow.activeStage == "sell") or (ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown()) then
+			elseif ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() then
 				notifyOrderFlow(true)
 			end
 			return false
@@ -18443,7 +18040,7 @@ do
 			if sl and not sl.throttleBlockedAt then
 				sl.throttleBlockedAt = nowSellMono()
 			end
-			if (orderFlow.active and orderFlow.activeStage == "sell") or (ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown()) then
+			if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() then
 				notifyOrderFlow(true)
 			end
 			return false
@@ -18483,7 +18080,7 @@ do
 					end
 				end
 			end
-			if (orderFlow.active and orderFlow.activeStage == "sell") or (ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown()) then
+			if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() then
 				notifyOrderFlow(true)
 			end
 			return false

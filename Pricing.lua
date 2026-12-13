@@ -1909,21 +1909,6 @@ function ns.HasRawSnapshots(econOverride)
 			if parsedHasSnapshotItems(parsed) then return true end
 		end
 	end
-	if readable(ns.SnapshotMeta) and type(ns.SnapshotMeta) == "table" then
-		if (tonumber(ns.SnapshotMeta.itemCount) or 0) > 0
-			or (tonumber(ns.SnapshotMeta.heatmapCount) or 0) > 0 then
-			return true
-		end
-		for _, meta in pairs(ns.SnapshotMeta) do
-			if readable(meta) and type(meta) == "table"
-				and ((tonumber(meta.itemCount) or 0) > 0 or (tonumber(meta.heatmapCount) or 0) > 0) then
-				return true
-			end
-		end
-	end
-	if readable(ns.SnapshotData) and type(ns.SnapshotData) == "table" and next(ns.SnapshotData) ~= nil then
-		return true
-	end
 	return false
 end
 
@@ -2244,21 +2229,12 @@ function ns.Pricing.GetMacroChunks(econOverride)
 	if ns.IsLocalSnapshotSuppressed and ns.IsLocalSnapshotSuppressed() then return nil, nil end
 	local activeKey = resolveSnapshotEconomyKey(econOverride)
 	if not activeKey then return nil, nil end
-	local raw = findSnapshotRaw(activeKey)
+	local raw, resolvedKey = findSnapshotRaw(activeKey)
+	local outKey = resolvedKey or activeKey
 	if raw and type(raw.macroChunks) == "table" and #raw.macroChunks > 0 then
-		return raw.macroChunks, activeKey, raw
+		return raw.macroChunks, outKey, raw
 	end
-	if snapshotCacheCtl and snapshotCacheCtl.resolveActiveKey then
-		local fallbackKey = snapshotCacheCtl.resolveActiveKey(econOverride)
-		if fallbackKey and fallbackKey ~= activeKey then
-			local fbRaw = findSnapshotRaw(fallbackKey)
-			if fbRaw and type(fbRaw.macroChunks) == "table" and #fbRaw.macroChunks > 0 then
-				return fbRaw.macroChunks, fallbackKey, fbRaw
-			end
-			return nil, fallbackKey, fbRaw
-		end
-	end
-	return nil, activeKey, raw
+	return nil, outKey, raw
 end
 
 function ns.Pricing.GetItemSegmentKey(itemID, classID, subClassID)
@@ -2702,14 +2678,6 @@ do
 
 	function ns.Pricing.HasSnapshotHist7d(econOverride)
 		return hasSnapshotHistKind(econOverride, "hist7dChunks", "hist7dCount")
-	end
-
-	function ns.Pricing.HasSnapshotQty24(econOverride)
-		return hasSnapshotHistKind(econOverride, "qty24Chunks", "qty24Count")
-	end
-
-	function ns.Pricing.HasSnapshotQty7d(econOverride)
-		return hasSnapshotHistKind(econOverride, "qty7dChunks", "qty7dCount")
 	end
 
 	function ns.Pricing.GetItemSnapshotHist24(itemID, econOverride)
@@ -5193,10 +5161,6 @@ function ns.GetFallbackMarketPrice(itemID, econOverride)
 	if snapVal then
 		return snapVal, econ.isActive and "Snapshot" or ("Snapshot (" .. econ.label .. ")")
 	end
-	if liveVal then
-		local _, liveIsRecent = extractTimestamps(liveRec, nil, livePoolAt)
-		return liveVal, econ.isActive and (liveIsRecent and "Live AH" or "Saved AH Scan") or ("Saved AH (" .. econ.label .. ")")
-	end
 	local lp2 = (readable(liveRec) and type(liveRec) == "table") and finiteNumber(liveRec.lastPrice) or nil
 	if lp2 and lp2 > 0 then
 		return math.floor(lp2 + 0.5), "Last Seen AH"
@@ -5430,8 +5394,6 @@ local function currentVendorCharKey()
 	local key = nil
 	if ns.app and type(ns.app.charKey) == "string" and ns.app.charKey ~= "" then
 		key = ns.app.charKey
-	elseif ns.activeCharKey and type(ns.activeCharKey) == "string" and ns.activeCharKey ~= "" then
-		key = ns.activeCharKey
 	else
 		local rawFirst = UnitName and UnitName("player")
 		if readable(rawFirst) and type(rawFirst) == "string" and rawFirst ~= "" then
@@ -10211,29 +10173,6 @@ function ns.MatchesWritZoneFilter(writ, zoneFilter)
 	return z:lower():find( tostring(zoneFilter):lower(), 1, true ) ~= nil
 end
 
-function ns.GetDailyQuestResetSeconds(nowEpoch)
-	local liveReset = _G.C_DateAndTime
-	if readable(liveReset) and type(liveReset) == "table" and type(liveReset.GetSecondsUntilDailyReset) == "function" then
-		local ok, value = pcall(liveReset.GetSecondsUntilDailyReset)
-		local fv = ok and finiteNumber(value) or nil
-		if fv and fv > 0 and fv <= 172800 then return fv, true end
-	end
-	if type(_G.GetQuestResetTime) == "function" then
-		local ok, value = pcall(_G.GetQuestResetTime)
-		local fv = ok and finiteNumber(value) or nil
-		if fv and fv > 0 and fv <= 172800 then return fv, true end
-	end
-	local now = finiteNumber(nowEpoch, true) or (type(time) == "function" and finiteNumber(time(), true)) or 0
-	local rem = 86400 - (now % 86400)
-	return math.max(60, math.min(86400, rem)), false
-end
-
-function ns.FormatWritCooldownShort(sec)
-	sec = finiteNumber(sec) or 0
-	if sec >= 3600 then return string.format("%dh", math.max(1, math.floor(sec / 3600 + 0.5))) end
-	return string.format("%dm", math.min(59, math.max(1, math.ceil(sec / 60))))
-end
-
 local function resolveQuestFlagFn()
 	local questLog = _G.C_QuestLog
 	if readable(questLog) and type(questLog) == "table" and type(questLog.IsQuestFlaggedCompleted) == "function" then
@@ -10284,15 +10223,6 @@ function ns.SyncActiveCharCompletedWrits()
 		end
 	end
 	return newlySynced
-end
-
-function ns.IsWritCompletedOnChar(writOrQuestID, charTable)
-	local qid = (readable(writOrQuestID) and type(writOrQuestID) == "table")
-		and validItemID(writOrQuestID.questID) or validItemID(writOrQuestID)
-	if not qid then return false end
-	local defaultChar = ns.activeChar or (ns.app and ns.app.char)
-	local char = (readable(charTable) and type(charTable) == "table") and charTable or defaultChar
-	return isWritCompletedInternal(qid, char, defaultChar, resolveQuestFlagFn())
 end
 
 function ns.GetWritCompletionSummary(writ, cachedEconChars)
@@ -10842,212 +10772,6 @@ function ns.BuildRecipeRow(recipe, opts, evaluated)
 	end
 	if not ok then error(row, 0) end
 	return row
-end
-
-local function buildRecipeRowsImpl(opts)
-	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
-	local needle = rawSearch:lower():match("^%s*(.-)%s*$")
-	local profFilter = opts.profFilter or "all"
-	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
-	local sellableFilter = opts.sellableFilter or "all" -- "all" | "yes" | "no"
-	local sourceFilter = opts.merchantVendorOnly and "camp" or (opts.sourceFilter or "all") -- "all" | "camp" | "classic" | "gather"
-	local recipeSources = opts.recipeSources
-	local hasMultiSources = ns.HasActiveRecipeSourceFilter(recipeSources)
-	local demandFilter = opts.demandFilter or "all"
-	local craftableFilter = opts.craftableFilter or "all"
-	local bisOnly = opts.bisOnly and true or false
-	local applyAHCut = (opts.applyAHCut ~= false)
-	local counts = opts.ownedCounts or {}
-	local profMap = opts.profMap or ns.GetPlayerProfessions()
-	local repState = opts.repState or ns.GetMerchantReputation()
-
-	local rows = {}
-	local profitableCount, totalMatched = 0, 0
-	local bestProfitRow = nil
-	local summary = {
-		canCraftCount = 0,
-		monopolyCount = 0,
-		hotCount = 0,
-		unlistedCount = 0,
-		bisCount = 0,
-	}
-
-	-- A. Crafting recipes across all professions (Merchant, Vendor, Trainer, AH, Quest/BoP)
-	local onlyGatherMulti = hasMultiSources
-		and recipeSources.gather == true
-		and not recipeSources.merchant
-		and not recipeSources.vendor
-		and not recipeSources.trainer
-		and not recipeSources.ah
-		and not recipeSources.quest_drop
-	if sourceFilter ~= "gather" and not onlyGatherMulti then
-		for _, recipe in ipairs(ns.RECIPES) do
-			local srcPass = ns.MatchesRecipeSourceFilter(recipe, recipeSources, opts.merchantVendorOnly, sourceFilter)
-			if srcPass then
-				local unlock = ns.EvaluateUnlock(recipe.prof, recipe.skill, recipe.rep, recipe.favorCost, recipe, profMap, repState)
-				if ns.MatchesGlobalFilters(recipe.prof, unlock, profFilter, unlockFilter) then
-					local sellable, bindReason = ns.IsItemSellable(recipe.outputItemID, recipe.sellable, recipe.isEnchant)
-					local sellPass = (sellableFilter == "all")
-						or (sellableFilter == "yes" and sellable)
-						or (sellableFilter == "no" and not sellable)
-						or (sellableFilter == "enchant" and recipe.isEnchant == true)
-					if sellPass then
-						local bisInfo = ns.EvaluateBestInClass(recipe)
-						if not bisOnly or bisInfo.isBiS then
-							local craftAbility = ns.EvaluateCraftAbility(recipe, profMap, repState)
-							if ns.MatchesCraftableFilter(craftAbility, craftableFilter) then
-								local listed, dailySold = nil, nil
-								if sellable and recipe.outputItemID then
-									listed = ns.GetNumListed(recipe.outputItemID)
-									dailySold = ns.GetDailySold(recipe.outputItemID)
-								end
-								local demand = ns.EvaluateMarketDemand(listed, dailySold, sellable)
-								if ns.MatchesDemandFilter(demand, demandFilter) then
-									local displayName = recipe.outputItemID and ns.ItemName(recipe.outputItemID, recipe.name) or recipe.name
-									if needle == ""
-										or displayName:lower():find(needle, 1, true)
-										or (recipe.recipeName and recipe.recipeName:lower():find(needle, 1, true))
-										or recipe.prof:lower():find(needle, 1, true)
-										or (bisInfo.classLabel and bisInfo.classLabel:lower():find(needle, 1, true))
-										or (recipe.effectText and recipe.effectText:lower():find(needle, 1, true))
-										or (craftAbility.howShort and craftAbility.howShort:lower():find(needle, 1, true))
-										or (craftAbility.howDetail and craftAbility.howDetail:lower():find(needle, 1, true)) then
-										totalMatched = totalMatched + 1
-										local row = ns.BuildRecipeRow(recipe, opts, {
-										    profMap=profMap, repState=repState, unlock=unlock, sellable=sellable, bindReason=bindReason,
-										    bisInfo=bisInfo, craftAbility=craftAbility, demand=demand, listed=listed, dailySold=dailySold, displayName=displayName,
-										})
-										if row.profit and row.profit > 0 then profitableCount = profitableCount + 1 end
-										if craftAbility.ableToCraft then summary.canCraftCount = summary.canCraftCount + 1 end
-										if demand.isMonopoly then summary.monopolyCount = summary.monopolyCount + 1 end
-										if demand.isHot then summary.hotCount = summary.hotCount + 1 end
-										if (demand.isListed == false or row.isUnlisted) and sellable then summary.unlistedCount = summary.unlistedCount + 1 end
-										if bisInfo.isBiS then summary.bisCount = summary.bisCount + 1 end
-										if row.profit ~= nil and (not bestProfitRow or row.profit > bestProfitRow.profit) then
-											bestProfitRow = row
-										end
-										rows[#rows + 1] = row
-									end
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-
-	-- B. Gathering nodes (shown when Herbalism/Mining/Skinning selected, or Gather selected in multi-select / sourceFilter)
-	local profObjSel = ns.PROF_BY_KEY[profFilter]
-	local includeGather
-	if hasMultiSources then
-		includeGather = (recipeSources.gather == true)
-	else
-		includeGather = (sourceFilter == "gather")
-			or (sourceFilter == "all" and profObjSel and profObjSel.kind == "gather")
-	end
-	if includeGather and sellableFilter ~= "no" and sellableFilter ~= "enchant" and not bisOnly then
-		for idx, g in ipairs(ns.GATHER_ITEMS) do
-			local fakeRec = { prof = g.prof, skill = g.skill, source = "gather", acqType = "gather" }
-			local unlock = ns.EvaluateUnlock(g.prof, g.skill, 0, 0, fakeRec, profMap, repState)
-			if ns.MatchesGlobalFilters(g.prof, unlock, profFilter, unlockFilter) then
-				local craftAbility = ns.EvaluateCraftAbility(fakeRec, profMap, repState)
-				if ns.MatchesCraftableFilter(craftAbility, craftableFilter) then
-					local listed = ns.GetNumListed(g.itemID)
-					local dailySold = ns.GetDailySold(g.itemID)
-					local demand = ns.EvaluateMarketDemand(listed, dailySold, true)
-					if ns.MatchesDemandFilter(demand, demandFilter) then
-						local displayName = ns.ItemName(g.itemID, g.name)
-						if needle == ""
-							or displayName:lower():find(needle, 1, true)
-							or g.prof:lower():find(needle, 1, true)
-							or (g.note and g.note:lower():find(needle, 1, true)) then
-							totalMatched = totalMatched + 1
-							local val = ns.ResolveOutputSaleValuation(
-								g.itemID,
-								listed,
-								true,
-								0,
-								applyAHCut,
-								opts.outlierPrices
-							)
-							local netProfit = val.profit
-							if netProfit and netProfit > 0 then
-								profitableCount = profitableCount + 1
-							end
-							if craftAbility.ableToCraft then summary.canCraftCount = summary.canCraftCount + 1 end
-							if demand.isMonopoly then summary.monopolyCount = summary.monopolyCount + 1 end
-							if demand.isHot then summary.hotCount = summary.hotCount + 1 end
-							if demand.isListed == false or val.isUnlisted then summary.unlistedCount = summary.unlistedCount + 1 end
-							local bisInfo = ns.EvaluateBestInClass(nil)
-							local pObj = ns.PROF_BY_KEY[g.prof]
-							local row = {
-								idx = 100000 + idx,
-								gather = g,
-								isGather = true,
-								itemID = g.itemID,
-								name = displayName,
-								icon = ns.ItemIcon(g.itemID, QUESTION_ICON),
-								prof = g.prof,
-								profLabel = pObj and pObj.label or g.prof,
-								skill = g.skill,
-								rep = 0,
-								favorCost = 0,
-								source = "gather",
-								numMade = 1,
-								unlock = unlock,
-								unlockSort = unlock.sortScore,
-								craftAbility = craftAbility,
-								canCraftSort = craftAbility.sortScore,
-								bisInfo = bisInfo,
-								bisSort = bisInfo.sortScore,
-								demand = demand,
-								demandSort = demand.demandScore,
-								listedSort = demand.listedSort,
-								sellable = true,
-								sellableSort = 1,
-								bindReason = "Tradeable Gathered Material (Sellable on AH)",
-								craftCost = 0,
-								craftBreakdown = {},
-								unitAH = val.unitAH,
-								ahValue = val.ahValue,
-								ahSource = val.ahSource,
-								isUnlisted = val.isUnlisted,
-								isCustomPrice = val.isCustomPrice,
-								usedVendorFloor = val.usedVendorFloor,
-								lastKnownPrice = val.lastKnownPrice,
-								lastKnownSource = val.lastKnownSource,
-								vendorSell = val.vendorSell,
-								profit = netProfit,
-								marginPct = nil,
-								listed = listed,
-								dailySold = dailySold,
-								ownedCount = counts[displayName] or 0,
-							}
-							if row.profit ~= nil and (not bestProfitRow or row.profit > bestProfitRow.profit) then
-								bestProfitRow = row
-							end
-							rows[#rows + 1] = row
-						end
-					end
-				end
-			end
-		end
-	end
-
-	return rows, bestProfitRow, profitableCount, totalMatched, summary
-end
-
-function ns.BuildRecipeRows(opts)
-	opts = (readable(opts) and type(opts) == "table") and opts or {}
-	local parentDepth = evalDepth
-	ns.BeginEval()
-	local evalTok = ns.PushEvalOpts(opts)
-	local ok, r1, r2, r3, r4, r5 = pcall(buildRecipeRowsImpl, opts)
-	ns.PopEvalOpts(evalTok)
-	while evalDepth > parentDepth do ns.EndEval() end
-	if not ok then error(r1, 0) end
-	return r1, r2, r3, r4, r5
 end
 
 ---------------------------------------------------------------------------------------------------

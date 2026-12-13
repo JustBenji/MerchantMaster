@@ -4175,10 +4175,6 @@ function W.ToggleColumnSettings(force)
 		H.themeColumnSettingsPopover()
 		if pop._catcher and pop._catcher.Show then pop._catcher:Show() end
 		pop:Show()
-		if pop.EnableKeyboard and not combatLocked() then
-			pop:EnableKeyboard(true)
-			if pop.SetPropagateKeyboardInput then pop:SetPropagateKeyboardInput(true) end
-		end
 	else
 		pop:Hide()
 	end

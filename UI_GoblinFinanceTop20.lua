@@ -38,8 +38,6 @@ local C = {
         rowDivider   = { 0.110, 0.149, 0.212, 0.48 },
         hoverTint    = { 0.220, 0.741, 0.973, 0.12 },
         chipHoverBg  = { 0.114, 0.145, 0.208, 0.90 },
-        chipActBg    = { 0.220, 0.741, 0.973, 0.18 },
-        chipActBrd   = { 0.220, 0.741, 0.973, 0.54 },
         textPrimary  = { 0.922, 0.945, 0.973, 1.00 }, -- #EBF1F8
         textBright   = { 0.973, 0.980, 0.988, 1.00 }, -- #F8FAFC
         textSkyLight = { 0.878, 0.949, 0.996, 1.00 }, -- #E0F2FE
@@ -54,7 +52,6 @@ local C = {
         posTagBrd    = { 0.063, 0.725, 0.506, 0.48 },
         tealTagBg    = { 0.078, 0.722, 0.651, 0.15 },
         tealTagBrd   = { 0.078, 0.722, 0.651, 0.42 },
-        neg          = { 0.957, 0.247, 0.369, 1.00 }, -- #F43F5E
         negBright    = { 0.984, 0.443, 0.522, 1.00 }, -- #FB7185
         negTagBg     = { 0.957, 0.247, 0.369, 0.18 },
         negTagBrd    = { 0.957, 0.247, 0.369, 0.52 },
@@ -64,15 +61,11 @@ local C = {
         warnLight    = { 1.000, 0.882, 0.451, 1.00 }, -- #FFE173
         warnTagBg    = { 0.961, 0.620, 0.043, 0.16 },
         warnTagBrd   = { 0.961, 0.620, 0.043, 0.46 },
-        info         = { 0.220, 0.741, 0.973, 1.00 }, -- #38BDF8
         infoBright   = { 0.490, 0.827, 0.988, 1.00 }, -- #7DD3FC
         infoTagBg    = { 0.220, 0.741, 0.973, 0.15 },
         infoTagBrd   = { 0.220, 0.741, 0.973, 0.44 },
         violetTagBg  = { 0.506, 0.549, 0.973, 0.16 },
         violetTagBrd = { 0.506, 0.549, 0.973, 0.44 },
-        slateTagBg   = { 0.580, 0.639, 0.722, 0.14 },
-        slateTagBrd  = { 0.580, 0.639, 0.722, 0.36 },
-        slateLight   = { 0.796, 0.835, 0.882, 1.00 }, -- #CBD5E1
     },
     BUY_COLS = {
         { key = "name",     label = "#  ITEM",  flex = true, align = "LEFT",   tip = "Rank and item name. Click to sort by name; right-click any header to restore default Top 20 rank." },
@@ -100,6 +93,8 @@ local H = {}
 ---------------------------------------------------------------------------------------------------
 -- 1. Core Primitives, Nine-Slice Surfaces & Formatting Helpers (Zero Allocations)
 ---------------------------------------------------------------------------------------------------
+local CH = ns.GoblinFinanceCharts
+
 function H.charts()
     return ns.GoblinFinanceCharts
 end
@@ -108,11 +103,7 @@ function H.top20Model()
     return ns.GoblinFinanceTop20
 end
 
-function H.clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
+H.clamp = CH.Clamp
 
 function H.cleanZero(n, eps)
     local v = tonumber(n)
@@ -125,21 +116,11 @@ function H.cleanZero(n, eps)
 end
 
 function H.unpackCol(col, fb)
-    local c = type(col) == "table" and col or fb or C.COLORS.textPrimary
-    local a = (c[4] ~= nil) and c[4] or 1
-    return c[1] or 1, c[2] or 1, c[3] or 1, a
+    return CH.UnpackCol(col, fb or C.COLORS.textPrimary)
 end
 
 function H.setTexSolid(tex, col, alphaOv)
-    if not tex then return end
-    local r, g, b, a = H.unpackCol(col, C.COLORS.panel)
-    local aa = (alphaOv ~= nil) and alphaOv or a
-    if tex.SetColorTexture then
-        tex:SetColorTexture(r, g, b, aa)
-    elseif tex.SetTexture then
-        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
-        if tex.SetVertexColor then tex:SetVertexColor(r, g, b, aa) end
-    end
+    CH.SetSolid(tex, col, alphaOv, C.COLORS.panel)
 end
 
 function H.setSurfaceColor(surf, col, alphaOv)
@@ -149,9 +130,8 @@ function H.setSurfaceColor(surf, col, alphaOv)
         return
     end
     if surf.SetVertexColor then
-        local r, g, b, a = H.unpackCol(col, C.COLORS.panel)
-        local aa = (alphaOv ~= nil) and alphaOv or a
-        surf:SetVertexColor(r, g, b, aa)
+        local r, g, b, a = CH.UnpackCol(col, C.COLORS.panel, alphaOv)
+        surf:SetVertexColor(r, g, b, a)
     end
 end
 
@@ -167,121 +147,41 @@ function H.setSurfaceShown(surf, show)
 end
 
 function H.setTextColor(fs, col, alphaOv)
-    if not fs or not fs.SetTextColor then return end
-    local r, g, b, a = H.unpackCol(col, C.COLORS.textPrimary)
-    local aa = (alphaOv ~= nil) and alphaOv or a
-    fs:SetTextColor(r, g, b, aa)
+    CH.SetTextColor(fs, col, alphaOv, C.COLORS.textPrimary)
 end
 
-function H.applyFont(fs, size, weight, flags)
-    if not fs then return end
-    local ch = H.charts()
-    if ch and type(ch.ApplyFont) == "function" then
-        ch.ApplyFont(fs, size or 9, weight or "regular", flags)
-        return
-    end
-    local theme = ns.Theme
-    if theme and type(theme.ApplyFont) == "function" then
-        pcall(theme.ApplyFont, fs, size or 9, weight or "regular", flags)
-        return
-    end
-    if fs.SetFont then
-        fs:SetFont(_G.STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF", size or 9, flags or "")
-    end
-    if fs.SetShadowOffset then fs:SetShadowOffset(0, 0) end
-end
-
-function H.assetPath(name)
-    local ch = H.charts()
-    if ch and type(ch.AssetPath) == "function" then
-        return ch.AssetPath(name)
-    end
-    return "Interface\\AddOns\\MerchantMaster\\Assets\\goblin_finance\\" .. tostring(name)
-end
+H.applyFont = CH.ApplyFont
+H.assetPath = CH.AssetPath
 
 function H.mkFS(parent, size, weight, justifyH, col, layer)
-    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
-    H.applyFont(fs, size or 9, weight or "regular")
-    if fs.SetJustifyH and justifyH then fs:SetJustifyH(justifyH) end
-    if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
-    if fs.SetWordWrap then fs:SetWordWrap(false) end
-    H.setTextColor(fs, col or C.COLORS.textPrimary)
-    return fs
+    return CH.MakeFS(parent, size or 9, weight, justifyH, col or C.COLORS.textPrimary, layer)
 end
 
 function H.mkSolid(parent, col, layer, sublevel, alphaOv)
-    local tx = parent:CreateTexture(nil, layer or "ARTWORK", nil, sublevel or 1)
-    H.setTexSolid(tx, col, alphaOv)
-    return tx
+    return CH.MakeSolid(parent, col, layer, sublevel, alphaOv, C.COLORS.panel)
 end
 
 function H.createPillSurface(frame, fillCol, borderCol, layer, sub)
     local lyr = layer or "BACKGROUND"
     local sb = sub or 0
-    local ch = H.charts()
-    if ch and type(ch.CreateNineSlice) == "function" then
-        local bg = ch.CreateNineSlice(frame, H.assetPath("pill_r4_fill.tga"), 4, lyr, sb, fillCol or C.COLORS.chipIdle, false)
-        local brd = ch.CreateNineSlice(frame, H.assetPath("pill_r4_stroke.tga"), 4, "BORDER", sb + 1, borderCol or C.COLORS.borderStrong, true)
-        if not borderCol then
-            H.setSurfaceShown(brd, false)
-        end
-        return bg, brd
-    end
-    local bg = frame:CreateTexture(nil, lyr, nil, sb)
-    bg:SetAllPoints(frame)
-    if bg.SetTexture then bg:SetTexture(H.assetPath("pill_r4_fill.tga")) end
-    H.setSurfaceColor(bg, fillCol or C.COLORS.chipIdle)
-
-    local brd = frame:CreateTexture(nil, lyr, nil, sb + 1)
-    brd:SetAllPoints(frame)
-    if brd.SetTexture then brd:SetTexture(H.assetPath("pill_r4_stroke.tga")) end
-    if borderCol then
-        H.setSurfaceColor(brd, borderCol)
-        brd:Show()
-    else
-        brd:Hide()
+    local bg = CH.CreateNineSlice(frame, CH.AssetPath("pill_r4_fill.tga"), 4, lyr, sb, fillCol or C.COLORS.chipIdle, false)
+    local brd = CH.CreateNineSlice(frame, CH.AssetPath("pill_r4_stroke.tga"), 4, "BORDER", sb + 1, borderCol or C.COLORS.borderStrong, true)
+    if not borderCol then
+        H.setSurfaceShown(brd, false)
     end
     return bg, brd
 end
 
 function H.createCardFrame(parent, bgCol, brdCol, cornerSize)
-    local ch = H.charts()
-    if ch and type(ch.CreateCard) == "function" then
-        return ch.CreateCard(parent, {
-            bgColor = bgCol or C.COLORS.panel,
-            borderColor = brdCol or C.COLORS.border,
-            cornerSize = cornerSize or 6,
-        })
-    end
-    local f = CreateFrame("Frame", nil, parent)
-    local brd = H.mkSolid(f, brdCol or C.COLORS.border, "BACKGROUND", 0)
-    brd:SetAllPoints(f)
-    local bg = H.mkSolid(f, bgCol or C.COLORS.panel, "BACKGROUND", 1)
-    bg:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
-    bg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
-    f._fill = bg
-    f._stroke = brd
-    return f
+    return CH.CreateCard(parent, {
+        bgColor = bgCol or C.COLORS.panel,
+        borderColor = brdCol or C.COLORS.border,
+        cornerSize = cornerSize or 6,
+    })
 end
 
 function H.fmtComma(v)
-    local raw = tonumber(v)
-    if raw == nil or raw ~= raw or raw == math.huge or raw == -math.huge then
-        return "0"
-    end
-    local neg = (raw < 0)
-    local n = floor(abs(raw) + 0.5)
-    local s = tostring(n)
-    local out = s
-    while true do
-        local nextOut, k = out:gsub("^(%d+)(%d%d%d)", "%1,%2")
-        out = nextOut
-        if k == 0 then break end
-    end
-    if neg and n > 0 then
-        return "-" .. out
-    end
-    return out
+    return CH.FormatInt(v, "0", "0")
 end
 
 function H.fmtGold(v)
@@ -301,17 +201,6 @@ function H.fmtGold(v)
         return format("%s%.3fg", sign, av)
     end
     return format("%s%.4fg", sign, av)
-end
-
-function H.fmtSignedGold(v)
-    local n = H.cleanZero(v, 0.005)
-    if n == nil then return "--" end
-    if n > 0 then
-        return "+" .. H.fmtGold(n)
-    elseif n < 0 then
-        return "-" .. H.fmtGold(-n)
-    end
-    return "0.00g"
 end
 
 function H.fmtVolGold(v)
@@ -378,13 +267,6 @@ function H.fmtFlow(v)
     if n > 10.0 then return ">10x" end
     if n >= 1.0 then return format("%.1fx", n) end
     return format("%.2fx", n)
-end
-
-function H.fmtDailySold(v)
-    local n = H.cleanZero(v, 0.05)
-    if n == nil or n <= 0 then return "0" end
-    if n >= 10 then return H.fmtComma(n) end
-    return format("%.1f", n)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -813,14 +695,6 @@ function H.hideTooltip(ownerOrView)
     pcall(tt.Hide, tt)
 end
 
-function H.tipSet(buf, idx, k, v, col)
-    local r = buf[idx]
-    if r then
-        r[1], r[2], r[3] = k, v, col
-    end
-    return idx
-end
-
 function H.showDoubleTooltip(owner, title, rightText, rightCol, rows, nRows, footer)
     local tt = _G.GameTooltip
     if not tt or type(tt.SetOwner) ~= "function" then return end
@@ -919,73 +793,7 @@ function H.buyRowEnter(btn)
         H.showLinesTooltip(btn, name, rightTitle, edgeCol, row.tipLines, foot)
         return
     end
-
-    local buf = view._tipRows
-    local spotG = H.buySpot(row)
-    local mkt7dG = tonumber(row.med7G or row.mkt7dG or row.marketAvg7d)
-    local vs7d = H.buyVs7d(row)
-    local flow = H.buyFlow(row)
-    local listed = tonumber(row.listed or row.listedQty) or 0
-    local daily = tonumber(row.estDailySold) or 0
-    local turnG = H.buyTurnover(row)
-    local vsCol = C.COLORS.textSecondary
-    if vs7d ~= nil then
-        if vs7d > 0.05 then vsCol = C.COLORS.posBright
-        elseif vs7d < -0.05 then vsCol = C.COLORS.negBright end
-    end
-
-    local refTitle = (row.isCapped30d == true) and "Lowest Buyout / 7D Median (30D Cap)" or "Lowest Buyout / 7D Median"
-    local n = H.tipSet(buf, 1, refTitle,
-        format("%s / %s (%s)", H.fmtGold(spotG), mkt7dG and H.fmtGold(mkt7dG) or "--", H.fmtSignedPct(vs7d, 1)), vsCol)
-    if row.tech1HVerdict ~= nil or row.trend7dPct ~= nil then
-        local techV = tostring(row.tech1HVerdict or "NO DATA")
-        local trTxt = (row.trend7dPct ~= nil) and H.fmtSignedPct(row.trend7dPct, 1) or "N/A"
-        local techCol = C.COLORS.textSecondary
-        if techV == "STRONG BUY" or techV == "BUY" then
-            techCol = C.COLORS.posBright
-        elseif techV == "SELL" or techV == "STRONG SELL" then
-            techCol = C.COLORS.negBright
-        end
-        n = H.tipSet(buf, n + 1, "1H Signal / 7D Trend", format("%s | %s", techV, trTxt), techCol)
-    end
-    local vs = row.velSource
-    if vs == "live" or vs == "observed_zero" or vs == "local_scan" or vs == "tsm_region" then
-        local srcTag = (vs == "live" and "AH Snap Est.")
-            or (vs == "observed_zero" and "AH Snap 0")
-            or (vs == "tsm_region" and "TSM Region")
-            or "Local Scan"
-        n = H.tipSet(buf, n + 1, "Daily Sell-Through",
-            format("%s (%s listed | %s sold/day, %s)", H.fmtFlow(flow), H.fmtComma(listed), H.fmtDailySold(daily), srcTag),
-            (flow and flow >= 1.40) and C.COLORS.infoBright or C.COLORS.textPrimary)
-    elseif vs == "collecting" then
-        local obsH = max(1, floor((tonumber(row.velObsHours) or 1) + 0.5))
-        n = H.tipSet(buf, n + 1, "Daily Sell-Through",
-            format("Building day 1 (%dh | %s listed)", obsH, H.fmtComma(listed)),
-            C.COLORS.warnBright)
-    else
-        n = H.tipSet(buf, n + 1, "Daily Sell-Through",
-            format("N/A (supply-ranked; %s listed)", H.fmtComma(listed)),
-            C.COLORS.textMuted)
-    end
-    n = H.tipSet(buf, n + 1, "Est. 24h Gold Volume", H.fmtVolGold(turnG), C.COLORS.textBright)
-    n = H.tipSet(buf, n + 1, "Primary Buy Edge", edgeText, edgeCol)
-
-    local cutPct = H.snapCutPct(view._snapshot, row)
-    local flipNet = tonumber(row.flipNetG or row.effFlipNetG or row.flipNetProfitG)
-    if flipNet and flipNet > 0 then
-        local q = floor((tonumber(row.flipQty or row.absQty or row.belowNetProfitQty) or 0) + 0.5)
-        n = H.tipSet(buf, n + 1, format("Flip Net Profit (After %d%% Fee)", cutPct),
-            format("%s (%d units)", H.fmtSignedGold(flipNet), q), C.COLORS.posBright)
-    end
-    local craftCost = tonumber(row.craftCostG)
-    if craftCost and craftCost > 0 then
-        n = H.tipSet(buf, n + 1, "Live Craft Material Cost", H.fmtGold(craftCost), C.COLORS.textSkyLight)
-    end
-    local vCap = tonumber(row.vendorCapG)
-    if vCap and vCap > 0 then
-        n = H.tipSet(buf, n + 1, "NPC Vendor Price Cap", H.fmtGold(vCap), C.COLORS.warnBright)
-    end
-    H.showDoubleTooltip(btn, name, rightTitle, edgeCol, buf, n, foot)
+    H.showDoubleTooltip(btn, name, rightTitle, edgeCol, nil, 0, foot)
 end
 
 function H.sellRowEnter(btn)
@@ -1005,68 +813,7 @@ function H.sellRowEnter(btn)
         H.showLinesTooltip(btn, name, rightTitle, winCol, row.tipLines, foot)
         return
     end
-
-    local buf = view._tipRows
-    local qty = H.sellQty(row)
-    local spotG = H.sellSpot(row)
-    local ahNet = H.snapAhNet(view._snapshot, row)
-    local cutPct = H.snapCutPct(view._snapshot, row)
-    local netUnitG = tonumber(row.netUnitG) or (spotG * ahNet)
-    local netStackG = H.sellNetPay(row, view._snapshot)
-    local mkt7dG = tonumber(row.mkt7dG or row.marketAvg7d)
-    local vs7d = H.sellVs7d(row)
-    local vsCol = C.COLORS.textSecondary
-    if vs7d ~= nil then
-        if vs7d > 0.05 then vsCol = C.COLORS.posBright
-        elseif vs7d < -0.05 then vsCol = C.COLORS.negBright end
-    end
-
-    local n = H.tipSet(buf, 1, "Tradable Stock / Est. Net",
-        format("%s units (%s after %d%% AH fee)", H.fmtQty(qty), H.fmtNetPay(netStackG), cutPct), C.COLORS.posBright)
-    n = H.tipSet(buf, n + 1, "Lowest Buyout / Net Each",
-        format("%s (%s net)", H.fmtGold(spotG), H.fmtGold(netUnitG)), C.COLORS.textBright)
-    n = H.tipSet(buf, n + 1, "7-Day Average",
-        format("%s (%s)", mkt7dG and H.fmtGold(mkt7dG) or "--", H.fmtSignedPct(vs7d, 1)), vsCol)
-    local vs = row.velSource
-    local listed = tonumber(row.listed) or 0
-    local daily = tonumber(row.estDailySold) or 0
-    if vs == "live" or vs == "observed_zero" or vs == "local_scan" or vs == "tsm_region" then
-        local srcTag = (vs == "live" and "AH Snap Est.")
-            or (vs == "observed_zero" and "AH Snap 0")
-            or (vs == "tsm_region" and "TSM Region")
-            or "Local Scan"
-        n = H.tipSet(buf, n + 1, "Est. Realm Sales",
-            format("%s/day (%s | %s listed)", H.fmtDailySold(daily), srcTag, H.fmtComma(listed)),
-            C.COLORS.infoBright)
-    elseif vs == "collecting" then
-        local obsH = max(1, floor((tonumber(row.velObsHours) or 1) + 0.5))
-        n = H.tipSet(buf, n + 1, "Est. Realm Sales",
-            format("Building day 1 (%dh | %s listed)", obsH, H.fmtComma(listed)),
-            C.COLORS.warnBright)
-    else
-        n = H.tipSet(buf, n + 1, "Est. Realm Sales",
-            format("N/A (no hourly sales feed | %s listed)", H.fmtComma(listed)),
-            C.COLORS.textMuted)
-    end
-
-    if row.isFreeManual == true then
-        n = H.tipSet(buf, n + 1, "Avg Cost", "Free (0g manual)", C.COLORS.textMint)
-    elseif row.gakG ~= nil then
-        local costVal = tonumber(row.gakG) or 0
-        local profVal = tonumber(row.netProfitTotalG)
-        local profCol = (profVal and profVal >= 0) and C.COLORS.posBright or C.COLORS.negBright
-        if profVal ~= nil then
-            n = H.tipSet(buf, n + 1, "Avg Cost / Est. Profit",
-                format("%s (%s)", H.fmtGold(costVal), H.fmtSignedGold(profVal)), profCol)
-        else
-            n = H.tipSet(buf, n + 1, "Avg Cost", H.fmtGold(costVal), C.COLORS.textPrimary)
-        end
-    else
-        n = H.tipSet(buf, n + 1, "Avg Cost", "Not recorded (farmed / uncosted)", C.COLORS.textMuted)
-    end
-
-    n = H.tipSet(buf, n + 1, "Sell Window", winText, winCol)
-    H.showDoubleTooltip(btn, name, rightTitle, winCol, buf, n, foot)
+    H.showDoubleTooltip(btn, name, rightTitle, winCol, nil, 0, foot)
 end
 
 function H.rowLeave(btn)
@@ -1157,7 +904,6 @@ function H.narrowTabClick(btn)
     local tab = btn._tabKey
     if not view or not tab or view._narrowTab == tab then return end
     view._narrowTab = tab
-    view.activeNarrowTab = tab
     H.syncNarrowVisuals(view)
     if view._isNarrow then
         H.applyNarrowVisibility(view)
@@ -1943,7 +1689,6 @@ function Proto:Layout(w, h)
     fw = max(480, floor(fw + 0.5))
     fh = max(360, floor(fh + 0.5))
     self._w, self._h = fw, fh
-    self._lastW, self._lastH = fw, fh
 
     self._inLayout = true
     self.frame:SetSize(fw, fh)
@@ -2100,12 +1845,9 @@ function M.Create(parent, opts)
         _inLayout = false,
         _w = C.DEFAULT_W,
         _h = C.DEFAULT_H,
-        _lastW = C.DEFAULT_W,
-        _lastH = C.DEFAULT_H,
         _rowH = 29,
         _isNarrow = false,
         _narrowTab = "buy",
-        activeNarrowTab = "buy",
         _buySortKey = "score",
         _buySortDir = -1,
         _sellSortKey = "score",
@@ -2118,10 +1860,6 @@ function M.Create(parent, opts)
         _sellColW = { 0, 0, 0, 0, 0, 0 },
         _buySortBuf = {},
         _sellSortBuf = {},
-        _tipRows = {
-            { "", "", nil }, { "", "", nil }, { "", "", nil }, { "", "", nil }, { "", "", nil },
-            { "", "", nil }, { "", "", nil }, { "", "", nil }, { "", "", nil }, { "", "", nil },
-        },
     }, Proto)
     f._view = view
 

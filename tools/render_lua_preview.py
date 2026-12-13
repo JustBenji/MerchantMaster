@@ -32,43 +32,10 @@ from typing import Dict, List, Optional, Tuple
 ADDON_DIR = Path(__file__).resolve().parent.parent
 DUMPER_LUA = Path(__file__).resolve().parent / "lua_frame_dump.lua"
 
-
-def find_lua_exe() -> str:
-    env_lua = os.environ.get("LUA_BIN", "").strip()
-    if env_lua:
-        return env_lua
-    for name in ("lua5.1", "lua51", "lua"):
-        found = shutil.which(name)
-        if found:
-            return found
-    for cand in sorted(
-        Path.home().glob(".vscode/extensions/actboy168.lua-debug-*/runtime/**/lua51/lua.exe"),
-        reverse=True,
-    ):
-        if cand.is_file():
-            return str(cand)
-    return "lua5.1"
-
-
-def find_chrome_exe() -> str:
-    for env_key in ("MM_CHROME_EXE", "CHROME_BIN"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            return val
-    for name in ("chrome", "google-chrome", "chromium", "chromium-browser"):
-        found = shutil.which(name)
-        if found:
-            return found
-    candidates: List[Path] = []
-    for env_dir in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
-        base = os.environ.get(env_dir, "").strip()
-        if base:
-            candidates.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
-    candidates.append(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
-    for cand in candidates:
-        if cand.is_file():
-            return str(cand)
-    return "chrome"
+try:
+    from tools._common import find_chrome_exe, find_lua_exe
+except ImportError:
+    from _common import find_chrome_exe, find_lua_exe
 
 
 def find_arialn_ttf() -> Optional[Path]:
@@ -869,12 +836,6 @@ def snap_rect(x: float, y: float, w: float, h: float) -> Tuple[float, float, flo
     x1 = round((x + w) * 2.0) / 2.0
     y1 = round((y + h) * 2.0) / 2.0
     return x0, y0, x1 - x0, y1 - y0
-
-
-def wrap_with_clip(inner_html: str, clip: Optional[dict], ox: float, oy: float) -> Tuple[str, float, float]:
-    if not clip:
-        return inner_html, ox, oy
-    return inner_html, ox, oy
 
 
 def _apple_item_badge_html(

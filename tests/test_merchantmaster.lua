@@ -96,12 +96,70 @@ do
 	check(unchanged, "EvaluateUnlock keeps its discarded standing return local")
 end
 
+-- Test-local recipe row helper over live ns.BuildRecipeRow (CORE-070 retired ns.BuildRecipeRows)
+check(ns.BuildRecipeRows == nil and ns.BuildWritProfitRows == nil and ns.BuildWritCraftShoppingList == nil
+	and ns.BuildCrateMaterialRows == nil and ns.BuildCraftingOrderPlan == nil and ns.REP_ONE_TIME_QUESTS == nil,
+	"CORE-069/070/074: retired builders and REP_ONE_TIME_QUESTS removed")
+
+local function buildTestRecipeRows(opts)
+	opts = opts or {}
+	local profFilter = opts.profFilter or "all"
+	local merchantOnly = opts.merchantVendorOnly == true
+	local sellableOnly = opts.sellableOnly == true
+	local knownOnly = opts.knownRecipesOnly == true
+	local bisOnly = opts.bisOnly == true
+	local demandFilter = opts.demandFilter or "all"
+	local recipeSources = opts.recipeSources
+	local hasSourceSel = type(recipeSources) == "table" and next(recipeSources) ~= nil
+	local rows, bisCount = {}, 0
+	ns.BeginEval()
+	local pushed = opts.craftableAllChars ~= nil
+	if pushed and ns.PushEvalOpts then ns.PushEvalOpts({ craftableAllChars = opts.craftableAllChars }) end
+	local ok, err = pcall(function()
+		local profMap = opts.profMap or ns.GetPlayerProfessions()
+		local repState = opts.repState or ns.GetMerchantReputation()
+		local rowOpts = {
+			profMap = profMap,
+			repState = repState,
+			applyAHCut = opts.applyAHCut,
+			subCraftMode = opts.subCraftMode,
+			subCraftOverrides = opts.subCraftOverrides,
+			ownedCounts = opts.ownedCounts,
+		}
+		for _, rec in ipairs(ns.RECIPES or {}) do
+			local keep = true
+			if profFilter == "others" then
+				if not (rec.prof == "others" or (ns.IsOtherExceptionRecipe and ns.IsOtherExceptionRecipe(rec))) then keep = false end
+			elseif profFilter ~= "all" and rec.prof ~= profFilter then
+				keep = false
+			end
+			if keep and merchantOnly and rec.source ~= "camp" then keep = false end
+			if keep and hasSourceSel and not recipeSources[ns.GetRecipeSourceBucket(rec)] then keep = false end
+			if keep then
+				local row = ns.BuildRecipeRow(rec, rowOpts)
+				if row then
+					if row.bisInfo and row.bisInfo.isBiS then bisCount = bisCount + 1 end
+					if sellableOnly and row.demand and row.demand.sellable == false then keep = false end
+					if keep and knownOnly and not (row.unlock and row.unlock.known == true) then keep = false end
+					if keep and bisOnly and not (row.bisInfo and row.bisInfo.isBiS == true) then keep = false end
+					if keep and demandFilter == "unlisted" and not (row.demand and row.demand.isListed == false) then keep = false end
+					if keep then rows[#rows + 1] = row end
+				end
+			end
+		end
+	end)
+	if pushed and ns.PopEvalOpts then ns.PopEvalOpts() end
+	ns.EndEval()
+	if not ok then error(err) end
+	return rows, nil, nil, #rows, { bisCount = bisCount }
+end
+
 -- 2. Verify New Filter #1: Recipes "Merchant Vendor Only" (314 live currency=3402 Camp Recipes Only)
 ---------------------------------------------------------------------------------------------------
-local recAll = ns.BuildRecipeRows({ profFilter = "all", sourceFilter = "all" })
+local recAll = buildTestRecipeRows({ profFilter = "all", sourceFilter = "all" })
 check(#recAll == COUNTS.totalRecipes, "All crafting recipes = " .. COUNTS.totalRecipes .. ", got " .. #recAll)
 
-local recMerchantOnly = ns.BuildRecipeRows({ profFilter = "all", merchantVendorOnly = true })
+local recMerchantOnly = buildTestRecipeRows({ profFilter = "all", merchantVendorOnly = true })
 check(#recMerchantOnly == COUNTS.campRecipes, "Merchant Vendor Only filter must return exact " .. COUNTS.campRecipes .. " Camp vendor recipes, got " .. #recMerchantOnly)
 for _, r in ipairs(recMerchantOnly) do
 	check(r.source == "camp", "Every recipe in Merchant Vendor Only mode must have source == 'camp'")
@@ -469,10 +527,6 @@ wipe(MerchantMasterDB.ahLots["Normal-Horde"])
 ---------------------------------------------------------------------------------------------------
 -- Character is at Friendly 1,500/6,000 -> startRep = 4,500. Target Honored = 9,000 -> repNeeded = 4,500 (or 2,500 with +2,000 Shipping Label).
 -- Dec 8, 2026: Each unique Writ is one-time per character (175 rep Journeyman -> need 15 unique Writs for 2,625 rep).
-check(type(ns.REP_ONE_TIME_QUESTS) == "table" and #ns.REP_ONE_TIME_QUESTS == 3
-	and ns.REP_ONE_TIME_QUESTS[2].name == "You're Hired!" and ns.REP_ONE_TIME_QUESTS[2].rep == 3000 and ns.REP_ONE_TIME_QUESTS[2].favor == 25
-	and ns.REP_ONE_TIME_QUESTS[3].name == "Special Deliveries" and ns.REP_ONE_TIME_QUESTS[3].rep == 4000 and ns.REP_ONE_TIME_QUESTS[3].favor == 30,
-	"REP_ONE_TIME_QUESTS records Shipping Label, You're Hired! (+3000 Rep / 25 Favor), and Special Deliveries (+4000 Rep / 30 Favor)")
 
 local writCompleted = ns.WRITS[1] -- already completed -> must be skipped!
 if ns.activeChar then
@@ -553,50 +607,46 @@ mockTSMPrices.dbnumauctions[lwWrit.requiredItemID] = 6
 mockTSMPrices.dbregionsoldperday[lwWrit.requiredItemID] = 14.5
 mockTSMPrices.vendorsell[lwWrit.requiredItemID] = 4000 -- 40s vendor sell -> 2h Forever AH deposit = 5% = 200c!
 
-local wpRows, bestWP, wpProfCount = ns.BuildWritProfitRows({
-	applyAHCut = true,
-	postDuration = 1, -- 2h (5% vendor sell on WoW Forever)
+local smartCost, _, _, directCost, usedSub = ns.ComputeSmartCraftCost(lwWrit.reagents, 1, lwWrit.requiredItemID, {
+	parentProf = lwWrit.prof,
 	subCraftMode = "smart",
 })
-check(#wpRows == 150, "Writ Profit built all 150 Writ items")
-local lwRow
-for _, r in ipairs(wpRows) do
-	if r.writID == lwWrit.itemID then lwRow = r; break end
-end
-check(lwRow ~= nil, "Found Leatherworking Writ Profit row")
-check(lwRow.usedSubCraft == true and lwRow.subSavings > 2000, "Smart Craft Cost automatically sub-crafted Cured Hide to save >20s")
-check(lwRow.ahListingCost == 200, "2h Forever AH Listing Deposit = 5% of 4000c = 200c, got " .. tostring(lwRow.ahListingCost))
-check(lwRow.dailySold ~= nil and lwRow.dailySold > 0 and lwRow.listed == 6, "Sales/Day and AH Listed populated on Writ Profit row")
-check(lwRow.profit == math.floor(9500 * 0.95 + 0.5) - lwRow.craftCost, "Writ Profit per item matches net 95% AH - smart craft cost")
+local subSavings = (directCost and smartCost) and (directCost - smartCost) or 0
+local ahDep2h = ns.GetAHListingDeposit(lwWrit.requiredItemID, 1)
+check(usedSub == true and subSavings > 2000, "Smart Craft Cost automatically sub-crafted Cured Hide to save >20s")
+check(ahDep2h == 200, "2h Forever AH Listing Deposit = 5% of 4000c = 200c, got " .. tostring(ahDep2h))
 
 -- Build Shopping List for this Leatherworking Writ item & verify BOTH AH Price and Craft Price appear on Cured Hide!
-local byID = { [lwRow.itemID] = lwRow }
-local shopOut = ns.BuildWritCraftShoppingList(byID, {}, lwRow.itemID, {
-	applyAHCut = true,
-	postDuration = 1,
+local lwDemand = {}
+for _, rg in ipairs(lwWrit.reagents) do
+	lwDemand[#lwDemand + 1] = { itemID = rg[1], qty = rg[2], role = "Reagent", parentProf = lwWrit.prof }
+end
+local shopRowsSmart = ns.BuildShoppingListRows(lwDemand, {
+	parentProf = lwWrit.prof,
 	subCraftMode = "smart",
 	subCraftOverrides = MerchantMasterDB.subCraftOverrides,
+	expandSubCrafts = true,
 })
 local hideShopRow, subMatCount = nil, 0
-for _, sr in ipairs(shopOut.shoppingList) do
+for _, sr in ipairs(shopRowsSmart) do
 	if sr.itemID == curedHideID then hideShopRow = sr end
 	if sr.isSubRow then subMatCount = subMatCount + 1 end
 end
-check(hideShopRow ~= nil, "Cured Hide appears in Writ Profit Shopping List")
+check(hideShopRow ~= nil, "Cured Hide appears in Writ Shopping List")
 check(hideShopRow.ahUnitPrice == 3000, "Shopping List shows Cured Hide AH unit price (3000c)")
 check(hideShopRow.craftUnitPrice ~= nil and hideShopRow.craftUnitPrice < 600, "Shopping List ALSO shows Cured Hide Craft unit price (<600c)")
 check(hideShopRow.makeMyself == true and subMatCount >= 2, "Cured Hide defaults to Craft Yourself and expands indented Sub-Mat rows (Hide + Salt)")
 
 -- Toggle user override to force Buy AH on Cured Hide:
 MerchantMasterDB.subCraftOverrides[curedHideID] = "buy"
-local shopOutBuy = ns.BuildWritCraftShoppingList(byID, {}, lwRow.itemID, {
-	applyAHCut = true,
-	postDuration = 1,
+local shopRowsBuy = ns.BuildShoppingListRows(lwDemand, {
+	parentProf = lwWrit.prof,
 	subCraftMode = "smart",
 	subCraftOverrides = MerchantMasterDB.subCraftOverrides,
+	expandSubCrafts = true,
 })
 local hideShopBuy, subMatCountBuy = nil, 0
-for _, sr in ipairs(shopOutBuy.shoppingList) do
+for _, sr in ipairs(shopRowsBuy) do
 	if sr.itemID == curedHideID then hideShopBuy = sr end
 	if sr.isSubRow then subMatCountBuy = subMatCountBuy + 1 end
 end
@@ -605,16 +655,11 @@ check(hideShopBuy.makeMyself == false and hideShopBuy.lineCost == hideShopBuy.ah
 MerchantMasterDB.subCraftOverrides[curedHideID] = nil
 
 ---------------------------------------------------------------------------------------------------
--- 7. Verify Crate Mats Explorer (Gatherer Volume, Sales/Day, Best Filler ★)
+-- 7. Seed Peacebloom Market Metrics for Downstream Volume Checks
 ---------------------------------------------------------------------------------------------------
 mockTSMPrices.dbminbuyout[2447] = 18
 mockTSMPrices.dbnumauctions[2447] = 420
 mockTSMPrices.dbregionsoldperday[2447] = 950.5
-local cmAll = ns.BuildCrateMaterialRows({ matTypeFilter = "all" })
-local cmGather = ns.BuildCrateMaterialRows({ matTypeFilter = "gather" })
-local cmCrafted = ns.BuildCrateMaterialRows({ matTypeFilter = "crafted" })
-check(#cmAll == 96, "All 96 crate material bundles listed")
-check(#cmGather + #cmCrafted == 96, "Gather (" .. #cmGather .. ") + Crafted (" .. #cmCrafted .. ") partition all 96 crate bundles cleanly")
 
 ---------------------------------------------------------------------------------------------------
 -- 8. Exercise sidebar views, slash commands, tooltips, sort headers and interactive buttons
@@ -760,11 +805,9 @@ for _, mode in ipairs({ "buy", "cheapest", "craft" }) do
 	end
 end
 
--- Verify Crates & Crate Mats auto-fallback when profFilter = "alchemy"
+-- Verify Crates auto-fallback when profFilter = "alchemy"
 local alcCrates, _, _, _, cProfFallback = ns.BuildCrateRows({ profFilter = "alchemy", crateMode = "buy" })
 check(#alcCrates == 96 and cProfFallback == "alchemy", "BuildCrateRows auto-falls back from alchemy to all 96 crates")
-local alcCrateMats, _, _, cmProfFallback = ns.BuildCrateMaterialRows({ profFilter = "alchemy" })
-check(#alcCrateMats == 96 and cmProfFallback == "alchemy", "BuildCrateMaterialRows auto-falls back from alchemy to all 96 crate materials")
 
 -- Verify Sales/Day populated across all market & plan builders
 local verifyCrates = ns.BuildCrateRows({ crateMode = "buy" })
@@ -781,12 +824,12 @@ for _, r in ipairs(verifyWrits) do
 end
 check(writSalesCount > 50, "BuildWritRows populates Sales/Day across writs (" .. writSalesCount .. "/" .. #verifyWrits .. ")")
 
-local verifyRecipes = ns.BuildRecipeRows({ profFilter = "all", sellableOnly = true })
+local verifyRecipes = buildTestRecipeRows({ profFilter = "all", sellableOnly = true })
 local recSalesCount = 0
 for _, r in ipairs(verifyRecipes) do
 	if r.dailySold and r.dailySold > 0 then recSalesCount = recSalesCount + 1 end
 end
-check(recSalesCount > 100, "BuildRecipeRows populates Sales/Day across sellable recipes (" .. recSalesCount .. ")")
+check(recSalesCount > 100, "BuildRecipeRow populates Sales/Day across sellable recipes (" .. recSalesCount .. ")")
 
 -- Verify standalone GetDailySold reads Blizzard Snapshot velocity (legacy CaptureActiveEconomySnapshot removed)
 check(ns.CaptureActiveEconomySnapshot == nil and ns.tsmRawAppHelper == nil,
@@ -860,26 +903,24 @@ check(dmCold.tierKey == "cold" and dmCold.isHot == false, "0.01x classified as C
 local dmBop = ns.EvaluateMarketDemand(nil, nil, false)
 check(dmBop.tierKey == "bop" and dmBop.sellable == false, "Soulbound/BoP item classified cleanly as non-tradeable")
 
--- 12b. Writ Profit: Able to Craft + How to Get (Trainer, Recipe Vendor, Auction House, Quest)
-local allWritProfitRows, _, _, wpMatched, wpSummary = ns.BuildWritProfitRows({ profFilter = "all", unlockFilter = "all" })
-check(#allWritProfitRows == 150 and wpMatched == 150, "All 150 Writ Profit rows built with v2.3.0 metadata")
+-- 12b. Writs: Able to Craft + How to Get (Trainer, Recipe Vendor, Auction House, Quest)
 local seenAcq = {}
-for _, wr in ipairs(allWritProfitRows) do
-	check(wr.craftAbility ~= nil and wr.demand ~= nil, "Writ row has craftAbility & demand attached: " .. tostring(wr.name))
-	seenAcq[wr.craftAbility.howCategory] = (seenAcq[wr.craftAbility.howCategory] or 0) + 1
+local sampleLWSpell = nil
+local profMap12b = ns.GetPlayerProfessions()
+local repState12b = ns.GetMerchantReputation()
+for _, w in ipairs(ns.WRITS) do
+	local ca = ns.EvaluateCraftAbility(w, profMap12b, repState12b)
+	check(ca ~= nil and ca.howCategory ~= nil, "Writ has craftAbility attached: " .. tostring(w.name))
+	seenAcq[ca.howCategory] = (seenAcq[ca.howCategory] or 0) + 1
+	if not sampleLWSpell and w.prof == "leatherworking" and w.spellID and w.spellID > 0 then
+		sampleLWSpell = w.spellID
+	end
 end
 check((seenAcq.trainer or 0) >= 40 and (seenAcq.vendor or 0) >= 20 and (seenAcq.ah or 0) >= 50,
 	string.format("Writ sources span Trainer (%d), Recipe Vendor (%d), and Auction House (%d)",
 		seenAcq.trainer or 0, seenAcq.vendor or 0, seenAcq.ah or 0))
 
--- Simulate syncing a learned Leatherworking recipe via TradeSkill window & verify Able to Craft flips to Yes ✓
-local sampleLWSpell = nil
-for _, wr in ipairs(allWritProfitRows) do
-	if wr.prof == "leatherworking" and wr.writ.spellID and wr.writ.spellID > 0 then
-		sampleLWSpell = wr.writ.spellID
-		break
-	end
-end
+-- Simulate syncing a learned Leatherworking recipe via TradeSkill window & verify Able to Craft flips to Yes
 check(sampleLWSpell ~= nil, "Found sample Leatherworking writ spellID")
 _G.C_TradeSkillUI = {
 	GetBaseProfessionInfo = function() return { professionID = 165, professionName = "Leatherworking" } end,
@@ -891,13 +932,13 @@ for _, f in ipairs(createdFrames) do
 		f._scripts.OnEvent(f, "TRADE_SKILL_SHOW")
 	end
 end
-local ableWrits = ns.BuildWritProfitRows({ craftableFilter = "yes" })
-check(#ableWrits == 1 and ableWrits[1].writ.spellID == sampleLWSpell and ableWrits[1].canCraft == true,
-	"Synced TradeSkill spell marks Writ Profit item Able to Craft (Yes ✓) and filters cleanly")
-check(ableWrits[1].craftAbility.cellText:find("Yes", 1, true) ~= nil, "Able-to-craft cell renders 'Yes ✓'")
-
-local ahSourceWrits = ns.BuildWritProfitRows({ craftableFilter = "ah" })
-check(#ahSourceWrits >= 50, "Craftable filter 'Get: Auction House' returns AH-sourced writs (" .. #ahSourceWrits .. ")")
+local syncedW = nil
+for _, w in ipairs(ns.WRITS) do
+	if w.spellID == sampleLWSpell then syncedW = w; break end
+end
+local syncedCA = syncedW and ns.EvaluateCraftAbility(syncedW, ns.GetPlayerProfessions(), ns.GetMerchantReputation())
+check(syncedCA and syncedCA.ableToCraft == true and syncedCA.cellText:find("Yes", 1, true) ~= nil,
+	"Synced TradeSkill spell marks Writ Able to Craft (Yes)")
 
 -- Legacy writ-profit and crate-material commands redirect to sidebar views.
 MerchantMasterDB.craftableFilter = "all"
@@ -942,11 +983,11 @@ check(rfBiS.isBiS == false and rfBiS.rank == 2 and rfBiS.bestName == "Elixir of 
 	"Elixir of Fortitude is #2/3 and points to Elixir of Greater Fortitude as strongest")
 
 -- 12d. Recipes: Listed Yes/No, Unlisted (0) Monopoly detection & bisOnly filter
-local bisRows, _, _, bisMatched, recSummary = ns.BuildRecipeRows({ bisOnly = true })
+local bisRows, _, _, bisMatched, recSummary = buildTestRecipeRows({ bisOnly = true })
 check(#bisRows == totalBiSCount and bisMatched == totalBiSCount and recSummary.bisCount == totalBiSCount,
 	"bisOnly filter returns exact #1 Best-in-Class recipes (" .. #bisRows .. ")")
 
-local unlistedRows = ns.BuildRecipeRows({ demandFilter = "unlisted" })
+local unlistedRows = buildTestRecipeRows({ demandFilter = "unlisted" })
 check(#unlistedRows > 0, "Recipes 'Demand: Unlisted (0)' filter finds unlisted monopoly opportunities (" .. #unlistedRows .. ")")
 for i = 1, math.min(10, #unlistedRows) do
 	check(unlistedRows[i].demand.isListed == false, "Unlisted row has demand.isListed == false")
@@ -1415,18 +1456,7 @@ for _, w in ipairs(ns.WRITS) do
 end
 check(writWithWhUrl == 150, "100% of Writs have valid Wowhead Forever URLs (" .. writWithWhUrl .. "/150)")
 
--- 15b. Crate Materials & Profit Spread attach demand / Hot-Cold ratio & honor demandFilter
-local cmAll = ns.BuildCrateMaterialRows({ profFilter = "all", unlockFilter = "all" })
-check(#cmAll > 0, "BuildCrateMaterialRows returns rows")
-for _, cmr in ipairs(cmAll) do
-	check(cmr.demand ~= nil and cmr.demandSort == cmr.demand.demandScore and cmr.listedSort ~= nil,
-		"Crate Material row attaches demand, demandSort & listedSort")
-end
-local cmHot = ns.BuildCrateMaterialRows({ profFilter = "all", unlockFilter = "all", demandFilter = "hot" })
-for _, cmr in ipairs(cmHot) do
-	check(cmr.demand.isHot == true, "Crate Material demandFilter='hot' keeps only hot/favorable/monopoly rows")
-end
-
+-- 15b. Profit Spread attaches demand / Hot-Cold ratio & honors demandFilter
 local psHot = ns.BuildProfitSpreadRows({ demandFilter = "hot" })
 for _, psr in ipairs(psHot) do
 	check(psr.demand ~= nil and psr.demand.isHot == true, "Profit Spread demandFilter='hot' keeps only hot rows")
@@ -1586,13 +1616,9 @@ do
 	SlashCmdList.MERCHANTMASTER("known")
 	check(MerchantMasterDB.knownRecipesOnly == true and MerchantMasterDB.unlockFilter == "known",
 		"/mm known enables Known Recipes Only mode")
-	local knRecRows = ns.BuildRecipeRows({ knownRecipesOnly = true, profFilter = "all" })
+	local knRecRows = buildTestRecipeRows({ knownRecipesOnly = true, profFilter = "all" })
 	for _, kr in ipairs(knRecRows) do
-		check(kr.unlock and kr.unlock.known == true, "BuildRecipeRows(knownRecipesOnly=true) returns only known recipes")
-	end
-	local knWritRows = ns.BuildWritProfitRows({ knownRecipesOnly = true, profFilter = "all" })
-	for _, kw in ipairs(knWritRows) do
-		check(kw.canCraft == true, "BuildWritProfitRows(knownRecipesOnly=true) returns only known craftable writs")
+		check(kr.unlock and kr.unlock.known == true, "BuildRecipeRow(knownRecipesOnly=true) returns only known recipes")
 	end
 	local insKnown = ns.BuildDashboardInsights({ dashboardScope = "known" })
 	local insPot = ns.BuildDashboardInsights({ dashboardScope = "potential" })
@@ -1779,12 +1805,12 @@ do
 	check(#app.allDynamicSidebarControls == before + 1 and control:IsShown(), "Provider controls deduplicate and show")
 	api.RegisterAnalytics(provider)
 	check(#app.allDynamicSidebarControls == before + 1, "Re-registering controls does not grow host list")
-	local oldSlots, oldBuild = C_Container.GetContainerNumSlots, ns.BuildRecipeRows
+	local oldSlots, oldBuild = C_Container.GetContainerNumSlots, ns.BuildRecipeRow
 	C_Container.GetContainerNumSlots = function() error("Analytics scanned bags") end
-	ns.BuildRecipeRows = function() error("Analytics built recipes") end
+	ns.BuildRecipeRow = function() error("Analytics built recipes") end
 	app.bagsDirty = true
 	local ok, err = pcall(app.refresh)
-	C_Container.GetContainerNumSlots, ns.BuildRecipeRows = oldSlots, oldBuild
+	C_Container.GetContainerNumSlots, ns.BuildRecipeRow = oldSlots, oldBuild
 	check(ok, "Analytics skips bag scans, owned-count scans and recipe rows: " .. tostring(err))
 
 	provider.refresh = function() error("mock refresh failure") end
@@ -1922,17 +1948,17 @@ do
 		quest_drop = 339,
 	}
 	for bk, expN in pairs(srcCounts) do
-		local singleRows = ns.BuildRecipeRows({ profFilter = "all", recipeSources = { [bk] = true } })
+		local singleRows = buildTestRecipeRows({ profFilter = "all", recipeSources = { [bk] = true } })
 		check(#singleRows == expN, string.format("Single source filter '%s' returns %d recipes, got %d", bk, expN, #singleRows))
 		for _, rr in ipairs(singleRows) do
 			check(ns.GetRecipeSourceBucket(rr.recipe) == bk, "Filtered recipe matches bucket " .. bk)
 		end
 	end
 
-	local multiMV = ns.BuildRecipeRows({ profFilter = "all", recipeSources = { merchant = true, vendor = true } })
+	local multiMV = buildTestRecipeRows({ profFilter = "all", recipeSources = { merchant = true, vendor = true } })
 	check(#multiMV == 314 + 397, "Multi-select {merchant, vendor} returns 711 recipes, got " .. #multiMV)
 
-	local multiMVT = ns.BuildRecipeRows({ profFilter = "all", recipeSources = { merchant = true, vendor = true, trainer = true } })
+	local multiMVT = buildTestRecipeRows({ profFilter = "all", recipeSources = { merchant = true, vendor = true, trainer = true } })
 	check(#multiMVT == 314 + 397 + 513, "Multi-select {merchant, vendor, trainer} returns 1224 recipes, got " .. #multiMVT)
 
 	-- Forever Smelts, Instant Right-Click Essence Conversions & Darkmoon Set Card Decks
@@ -1950,7 +1976,7 @@ do
 			check(dRec and dRec.prof == "others" and dRec.anyChar == true and #dRec.reagents == 8 and ns.IsRecipeKnown(dRec),
 				"Darkmoon Deck spell " .. dSpell .. " has 8 cards under Others and is known on any character")
 		end
-		local othersRows = ns.BuildRecipeRows({ profFilter = "others" })
+		local othersRows = buildTestRecipeRows({ profFilter = "others" })
 		check(#othersRows == 15, "Others filter returns all 15 item-combine/tool exceptions (4 Decks + 10 Essences + Refined Salt), got " .. #othersRows)
 		check(ns.app.ui and ns.app.ui.profBtns and ns.app.ui.profBtns.others ~= nil, "Sidebar Filters popover exposes Others button")
 
@@ -2035,12 +2061,6 @@ do
 		local b = ns.GetRecipeSourceBucket(orow.recipe)
 		check(b == "merchant" or b == "vendor", "Outliers row honors {merchant, vendor}, got " .. tostring(b))
 	end
-	local wpVT = ns.BuildWritProfitRows({ profFilter = "all", recipeSources = { vendor = true, trainer = true } })
-	check(#wpVT > 0 and #wpVT < 150, "Writ Profit multi-select {vendor, trainer} filters subset (" .. #wpVT .. "/150)")
-	for _, wr in ipairs(wpVT) do
-		local b = ns.GetRecipeSourceBucket(wr.writ)
-		check(b == "vendor" or b == "trainer", "Writ Profit row honors {vendor, trainer}, got " .. tostring(b))
-	end
 	local dashT = ns.BuildDashboardInsights({ dashboardScope = "all", recipeSources = { trainer = true } })
 	for _, dc in ipairs(dashT.topCrafts or {}) do
 		check(ns.GetRecipeSourceBucket(dc.recipe) == "trainer", "Dashboard topCraft honors {trainer}")
@@ -2106,7 +2126,7 @@ do
 
 	local matsBefore = MP.app.lastPathResult and MP.app.lastPathResult.totalGrossMats or 0
 	local mhpBefore = nil
-	for _, r in ipairs(ns.BuildRecipeRows({ profFilter = "alchemy" })) do
+	for _, r in ipairs(buildTestRecipeRows({ profFilter = "alchemy" })) do
 		if r.itemID == 118 then mhpBefore = r.craftCost; break end
 	end
 	check(matsBefore > 0 and mhpBefore ~= nil, "Recorded pre-scan Professor route mats (" .. tostring(matsBefore) .. ") & Market Minor Healing Potion cost (" .. tostring(mhpBefore) .. ")")
@@ -2126,10 +2146,10 @@ do
 	_G.AuctionHouseFrame:Hide()
 	eventFrame._scripts.OnEvent(eventFrame, "AUCTION_HOUSE_CLOSED")
 
-	-- Immediately read MP.app.lastPathResult (without manually calling refresh!) AND Market BuildRecipeRows:
+	-- Immediately read MP.app.lastPathResult (without manually calling refresh!) AND Market BuildRecipeRow:
 	local matsAfter = MP.app.lastPathResult and MP.app.lastPathResult.totalGrossMats or 0
 	local mhpAfter = nil
-	for _, r in ipairs(ns.BuildRecipeRows({ profFilter = "alchemy" })) do
+	for _, r in ipairs(buildTestRecipeRows({ profFilter = "alchemy" })) do
 		if r.itemID == 118 then mhpAfter = r.craftCost; break end
 	end
 	check(matsAfter > matsBefore * 5 and mhpAfter > mhpBefore * 5,
@@ -2157,7 +2177,7 @@ do
 	for _, r in ipairs(ns.RECIPES) do
 		if r.spellID then recipeBySpell[r.spellID] = r end
 	end
-	for _, r in ipairs(ns.BuildRecipeRows({ profFilter = "all", sourceFilter = "all" })) do
+	for _, r in ipairs(buildTestRecipeRows({ profFilter = "all", sourceFilter = "all" })) do
 		local sid = r.recipe and r.recipe.spellID
 		if sid then rowBySpell[sid] = r end
 	end
@@ -3578,7 +3598,7 @@ do
 			check(chosen and chosen.itemID == hood and sellerAtDispatch.status == "partial"
 				and sellerAtDispatch.count == 1 and #seller.GetKeys(hood, econ) == 2,
 				"Slice 14 bag Browse expands seller coverage before the initial Search")
-			market.ScanSellers({hood})
+			app.scanOrderBookItems({hood}, 1, {sellers=true})
 			local _, queued = market.GetBagStatus()
 			check(queued == 1, "Slice 14 seller refresh queues the distinct suffix while the base is in flight")
 			app.cancelOrderBookScan()
@@ -3968,33 +3988,34 @@ do
 		local tab, prefix = page[1], page[2]
 		app.setTab(tab)
 		local inline, sidebar = ui[prefix .. "ResetBtn"], ui[prefix .. "ResetFiltersBtn"]
-		assertButtons(inline, sidebar, app.allDynamicSidebarControls, tab)
-		for index, button in ipairs({ inline, sidebar }) do
-			for key, value in pairs(dirty) do db[key] = value end
-			for key, value in pairs(page[3]) do db[key] = value end
-			db.recipeSources = { vendor = true }
-			dirtySearch()
-			setSubCraftBuy()
-			button:Click("LeftButton")
-			assertSearchReset(tab)
-			if exposesSubCraft[tab] then
-				assertSubCraftReset(tab)
-			else
-				check(db.subCraftMode == "buy_only", tab .. " preserves the hidden sub-material setting")
-			end
-			for key, value in pairs(shared) do check(db[key] == value, tab .. " resets shared filter " .. key) end
-			for key, value in pairs(page[4]) do check(db[key] == value, tab .. " resets " .. key) end
-			check(next(db.recipeSources) == nil and ui.sellBtn:GetText() == "Sellable: All", tab .. " syncs source and sellability controls")
-			if page[6] then check(ui[page[5]]:GetText() == page[6], tab .. " syncs " .. page[5]) end
-			if index == 1 and tab == "calc_favor" then
-				check(not ui.deductCheck:GetChecked() and not ui.calcUseOwnedCheck:GetChecked() and ui.respectStockCheck:GetChecked(),
-					"Favor reset syncs deduction, owned inventory and listing stock")
-			elseif index == 1 and tab == "rep" then
-				check((ui.repHintFs:GetText() or "") ~= "" and app.simStartIdx == 1
-					and not ui.shippingCheck:GetChecked() and ui.writPouchCheck:GetChecked(), "Standing reset refreshes the rank summary and simulation controls")
-			end
+		local inlineLabel = inline and ((inline._mmLabel and inline._mmLabel:GetText()) or inline:GetText())
+		check(inline and inline:IsShown() and inlineLabel == "Reset Filters", tab .. " has a visible Reset Filters pill")
+		check(sidebar == nil, tab .. " CORE-071 removed retired hidden sidebar ResetFiltersBtn")
+		for key, value in pairs(dirty) do db[key] = value end
+		for key, value in pairs(page[3]) do db[key] = value end
+		db.recipeSources = { vendor = true }
+		dirtySearch()
+		setSubCraftBuy()
+		inline:Click("LeftButton")
+		assertSearchReset(tab)
+		if exposesSubCraft[tab] then
+			assertSubCraftReset(tab)
+		else
+			check(db.subCraftMode == "buy_only", tab .. " preserves the hidden sub-material setting")
+		end
+		for key, value in pairs(shared) do check(db[key] == value, tab .. " resets shared filter " .. key) end
+		for key, value in pairs(page[4]) do check(db[key] == value, tab .. " resets " .. key) end
+		check(next(db.recipeSources) == nil and ui.sellBtn:GetText() == "Sellable: All", tab .. " syncs source and sellability controls")
+		if page[6] then check(ui[page[5]]:GetText() == page[6], tab .. " syncs " .. page[5]) end
+		if tab == "calc_favor" then
+			check(not ui.deductCheck:GetChecked() and not ui.calcUseOwnedCheck:GetChecked() and ui.respectStockCheck:GetChecked(),
+				"Favor reset syncs deduction, owned inventory and listing stock")
+		elseif tab == "rep" then
+			check((ui.repHintFs:GetText() or "") ~= "" and app.simStartIdx == 1
+				and not ui.shippingCheck:GetChecked() and ui.writPouchCheck:GetChecked(), "Standing reset refreshes the rank summary and simulation controls")
 		end
 	end
+	check(ui.forgedResetFiltersBtn == nil, "CORE-071 removed retired hidden forgedResetFiltersBtn")
 	app.setTab("bags")
 	db.includeMail, db.includeBank, db.includeAlts = false, false, true
 	ui.bagsResetBtn:Click("LeftButton")
@@ -4014,15 +4035,15 @@ do
 		profDB.selectedProf = view == "path" and "leatherworking" or "alchemy"
 		app.setTab(tab)
 		local widgets = professor.ui
-		local inline, sidebar = widgets[view .. "ResetBtn"], widgets.profResetFiltersBtn
-		assertButtons(inline, sidebar, professor.GetSidebarControls(), tab)
+		local inline = widgets[view .. "ResetBtn"]
+		local inlineLbl = inline and ((inline._mmLabel and inline._mmLabel:GetText()) or inline:GetText())
+		check(inline and inline:IsShown() and inlineLbl == "Reset Filters", tab .. " has a visible Reset Filters pill")
+		check(widgets.profResetFiltersBtn == nil, tab .. " AH-053 removed retired hidden profResetFiltersBtn")
 		professor.activeBracket, profDB.goalMode, profDB.recipeFilter = "artisan", "cheapest", "all"
 		profDB.sellDays, profDB.charLevelMode, profDB.overtimeMode = 7, 60, 5
 		profDB.useOwned, profDB.knownRecipesOnly = true, true
 		profDB.profTargets.alchemy = { from = 80, to = 110 }
 		profDB.profTargets.leatherworking = { from = 50, to = 220 }
-		profDB.browseTier, profDB.browseProf, profDB.browseOwnedOnly = "expert", "alchemy", true
-		profDB.browseSearch, profDB.shopSearch = "recipe filter", "shopping filter"
 		profDB.shoppingGroupMode = "by_level"
 		professor.sortState.shop = { col = "sortSkill", asc = true }
 		widgets.fromBox:SetText("50"); widgets.toBox:SetText("220"); widgets.ownedChk:SetChecked(true)
@@ -4054,20 +4075,12 @@ do
 			check(profDB.profTargets.leatherworking.from == 50 and profDB.profTargets.leatherworking.to == 220,
 				tab .. " preserves saved Leatherworking bounds")
 		end
-		if view == "browse" then
-			check(profDB.browseTier == "all" and profDB.browseProf == "all" and not profDB.browseOwnedOnly
-				and profDB.browseSearch == "",
-				tab .. " resets the browse controls")
-		else
-			check(profDB.browseTier == "expert" and profDB.browseSearch == "recipe filter", tab .. " preserves Browse options")
-		end
 		if view == "shop" then
 			local sort = professor.sortState.shop
-			check(profDB.shoppingGroupMode == "consolidated" and sort.col == "lineCost" and not sort.asc
-				and profDB.shopSearch == "",
-				tab .. " restores Consolidated grouping, descending line total and blank search")
+			check(profDB.shoppingGroupMode == "consolidated" and sort.col == "lineCost" and not sort.asc,
+				tab .. " restores Consolidated grouping and descending line total")
 		else
-			check(profDB.shoppingGroupMode == "by_level" and profDB.shopSearch == "shopping filter",
+			check(profDB.shoppingGroupMode == "by_level",
 				tab .. " preserves Shopping options")
 		end
 	end
@@ -4581,7 +4594,7 @@ do
 		ns.app.charKey = "Normal-Horde-Forever-Banker"
 		ns.InvalidatePriceCache()
 
-		local recSelf = ns.BuildRecipeRows({ profFilter = "all", knownRecipesOnly = true, craftableAllChars = false })
+		local recSelf = buildTestRecipeRows({ profFilter = "all", knownRecipesOnly = true, craftableAllChars = false })
 		local nonAnySelf = 0
 		for _, r in ipairs(recSelf) do
 			if not (r.recipe and r.recipe.anyChar) then nonAnySelf = nonAnySelf + 1 end
@@ -4598,7 +4611,7 @@ do
 		local liveOnlyProfs = ns.MP.ScanPlayerProfessions()
 		check(next(liveOnlyProfs) == nil, "Professor leveling scan stays scoped to current character")
 
-		local recAll = ns.BuildRecipeRows({ profFilter = "all", knownRecipesOnly = true, craftableAllChars = true })
+		local recAll = buildTestRecipeRows({ profFilter = "all", knownRecipesOnly = true, craftableAllChars = true })
 		local sawAlch, sawCross = false, false
 		for _, r in ipairs(recAll) do
 			if r.recipe.spellID == alchRec.spellID then
@@ -4616,16 +4629,15 @@ do
 		local spRows = ns.BuildProfitSpreadRows({ profFilter = "all", knownRecipesOnly = true, craftableAllChars = true })
 		local outRows = ns.BuildOutlierRows({ profFilter = "all", outlierQuality = "all", knownRecipesOnly = true, craftableAllChars = true })
 		local dashIns = ns.BuildDashboardInsights({ knownRecipesOnly = true, craftableAllChars = true, profFilter = "all" })
-		local wpRows = ns.BuildWritProfitRows({ profFilter = "all", knownRecipesOnly = true, craftableAllChars = true })
 		local wRows = ns.BuildWritRows({ profFilter = "all", unlockFilter = "known", craftableAllChars = true })
 		local cRows = ns.BuildCrateRows({ profFilter = "all", unlockFilter = "known", craftableAllChars = true })
 		local function hasID(list, idKey, val)
 			for _, x in ipairs(list or {}) do if x[idKey] == val then return true end end
 			return false
 		end
-		check(hasID(outRows, "itemID", alchRec.outputItemID) and hasID(wpRows, "itemID", alchWrit.requiredItemID)
+		check(hasID(outRows, "itemID", alchRec.outputItemID)
 			and hasID(wRows, "writID", alchWrit.itemID) and type(spRows) == "table" and dashIns.knownPickCount >= 0 and type(cRows) == "table",
-			"Spread, Outliers, Dashboard, Writ Profit, Writs, and Crates honor All Chars scope")
+			"Spread, Outliers, Dashboard, Writs, and Crates honor All Chars scope")
 
 		-- Multi-char cooldowns: Active char on 40h CD + AlchAlt ready -> Ready; Active 40h + AlchAlt 12h -> 12h.
 		_G.GetProfessions = function() return 1, nil, nil, nil, nil, nil end
@@ -4673,12 +4685,12 @@ do
 		check(wBothDone.completed == true and wBothDone.onCooldown == true,
 			"All Chars marks writ Done when every knowing char has completed it")
 
-		-- Regression guard: BuildCrateMaterialRows fallback must PopEvalOpts even when #rows == 0 inside an outer BeginEval.
+		-- Regression guard: BuildCrateRows fallback must PopEvalOpts even when #rows == 0 inside an outer BeginEval.
 		db.knownRecipesOnly, db.unlockFilter, db.craftableAllChars = false, "all", false
 		ns.BeginEval()
-		ns.BuildCrateMaterialRows({ profFilter = "engineering", unlockFilter = "known", craftableAllChars = true })
+		ns.BuildCrateRows({ profFilter = "engineering", unlockFilter = "known", craftableAllChars = true })
 		check(ns.IsAllCharsCraftableActive() == false,
-			"BuildCrateMaterialRows fallback pops evalOpts cleanly without leaking craftableAllChars")
+			"BuildCrateRows fallback pops evalOpts cleanly without leaking craftableAllChars")
 		ns.EndEval()
 	end)
 

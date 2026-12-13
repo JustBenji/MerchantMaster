@@ -7,7 +7,43 @@ function GameTooltip:Show() self.hidden=false end
 function GameTooltip:Hide() self.hidden=true end
 local econ='A'; local scans={A={_scannedAt=9401},B={_scannedAt=8000}}
 MerchantMasterDB={ahPrices=scans}; local clicks=0; MerchantMasterAPI={RefreshMarket=function() clicks=clicks+1; return false end}
-local ns={CurrentEconomyInfo=function() return {effectiveKey=econ} end,Theme={ASSETS={icon_close='close',icon_refresh='refresh'},CreatePlateButton=function(p)
+local mockTweens = {}
+local ns={CurrentEconomyInfo=function() return {effectiveKey=econ} end,Theme={ASSETS={icon_close='close',icon_refresh='refresh'},
+	Animate=function(key, dur, range, setter, _, onDone)
+		mockTweens[key] = { dur = dur or 0.09, elapsed = 0, from = range[1], to = range[2], setter = setter, done = onDone }
+		return true
+	end,
+	StopAnimation=function(key, snap)
+		local tw = mockTweens[key]
+		if not tw then return false end
+		mockTweens[key] = nil
+		if snap then
+			tw.setter(tw.to)
+			if tw.done then tw.done(key) end
+		end
+		return true
+	end,
+	StepAnimations=function(dt)
+		local keys = {}
+		for k in pairs(mockTweens) do keys[#keys + 1] = k end
+		for i = 1, #keys do
+			local k = keys[i]
+			local tw = mockTweens[k]
+			if tw then
+				tw.elapsed = tw.elapsed + (tonumber(dt) or 0)
+				local p = (tw.dur > 0) and math.min(1, tw.elapsed / tw.dur) or 1
+				if p >= 1 then
+					mockTweens[k] = nil
+					tw.setter(tw.to)
+					if tw.done then tw.done(k) end
+				else
+					local inv = 1 - p
+					tw.setter(tw.from + (tw.to - tw.from) * (1 - inv * inv * inv))
+				end
+			end
+		end
+	end,
+	CreatePlateButton=function(p)
 	local button=F.widget(p)
 	function button:CreateTexture()
 		local texture=F.widget(self)

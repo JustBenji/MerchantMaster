@@ -4780,9 +4780,8 @@ end
 ns.RECIPE_CAST_TIME_MS = ns.RECIPE_CAST_TIME_MS or {}
 
 local function R(t)
-	if type(t.ct) == 'number' then
-		if t.s then ns.RECIPE_CAST_TIME_MS[t.s] = t.ct end
-		if t.mpS then ns.RECIPE_CAST_TIME_MS[t.mpS] = t.ct end
+	if type(t.ct) == 'number' and t.s then
+		ns.RECIPE_CAST_TIME_MS[t.s] = t.ct
 	end
 	if not t.mpOnly then
 		local outID = t.i
@@ -4811,6 +4810,7 @@ local function R(t)
 			acqType = t.acq,
 			numMade = t.c or 1,
 			sellable = sellable,
+			bop = isBoP or nil,
 			isEnchant = isEnch,
 			reagents = reagents,
 			trainerCost = t.tc,
@@ -4852,36 +4852,36 @@ local function R(t)
 			for k, v in pairs(t) do
 				if k ~= 'mpOnly' and k ~= 'pk' and k ~= 'mpIdx' and k ~= 'bySp' then m[k] = v end
 			end
-			m.prof = t.mpProf or pk
+			m.prof = pk
 		else
 			local mpR
 			if t.mpR == false then mpR = nil
 			elseif t.mpR ~= nil then mpR = t.mpR
 			else mpR = cloneReagents(t.r) end
 			m = {
-				s = (t.mpS ~= nil) and t.mpS or t.s,
+				s = t.s,
 				i = (t.mpI ~= nil) and t.mpI or t.i,
 				n = (t.mpN ~= nil) and t.mpN or t.n,
-				c = mpVal(t.mpC, t.c or 1),
+				c = t.c or 1,
 				req = (t.mpReq ~= nil) and t.mpReq or t.skill,
 				y = t.y, g = t.g, gr = t.gr,
 				src = t.mpSrc or t.acq,
 				rlv = mpVal(t.mpRlv, t.rlv),
 				elv = t.elv,
-				tc = mpVal(t.mpTc, t.tc),
+				tc = t.tc,
 				ri = mpVal(t.mpRi, t.ri),
 				rn = mpVal(t.mpRn, t.rn),
 				rbuy = mpVal(t.mpRbuy, t.rbuy),
-				fav = mpVal(t.mpFav, t.fav),
-				rep = mpVal(t.mpRep, t.rep),
+				fav = t.fav,
+				rep = t.rep,
 				repFacID = t.repFacID,
 				repFac = t.repFac,
 				vn = mpVal(t.vn, (t.vAll ~= "" and t.vAll) or nil),
 				fac = t.fac, pre = t.pre, spec = t.spec, rod = t.rod, sf = t.sf, tcat = t.tcat, cd = t.cd, ct = t.ct,
-				ench = mpVal(t.mpEnch, t.ench),
+				ench = t.ench,
 				bop = t.bop,
 				r = mpR,
-				prof = t.mpProf or pk,
+				prof = pk,
 			}
 		end
 		MP.RECIPES[pk][t.mpIdx] = m
@@ -5956,7 +5956,7 @@ do (function()
 	R({idx=1012,pk="blacksmithing",mpIdx=234,bySp=true,s=16647,i=12424,ri=12688,n="Imperial Plate Belt",rn="Plans: Imperial Plate Belt",skill=265,mpReq=240,source="world",acq="quest",r={{12359,22},{8170,6},{7909,1}},mpRbuy=12000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=260,g=270,gr=280,elv=47,ct=60000,sf=1,tcat=162})
 	R({idx=1013,pk="blacksmithing",mpIdx=243,bySp=true,s=16648,i=12415,ri=12689,n="Radiant Breastplate",rn="Plans: Radiant Breastplate",skill=270,mpReq=245,source="world",acq="ah",r={{12359,18},{7077,2},{7910,1}},mpRbuy=14000,vA="",vH="",vAll="",vn=false,y=265,g=275,gr=285,elv=49,ct=60000,sf=1,tcat=162})
 	R({idx=1014,pk="blacksmithing",mpIdx=244,bySp=true,s=16649,i=12425,ri=12690,n="Imperial Plate Bracers",rn="Plans: Imperial Plate Bracers",skill=270,mpReq=245,source="world",acq="quest",r={{12359,20},{7910,1}},mpRbuy=12000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=265,g=275,gr=285,elv=49,ct=60000,sf=1,tcat=162})
-	R({mmOnly=true,idx=1015,s=16650,ri=12691,i=12624,n="Wildthorn Mail",rn="Pattern: Wildthorn Mail",prof="leatherworking",skill=245,source="world",acq="ah",r={{8170,40},{12810,2},{12803,4},{8153,4},{12364,1},{14341,1}},vA="",vH="",vAll="",eff="Equip: Improves your chance to hit by 1.0%. · Equip: Increases damage and healing done by magical spells and effects by up to 11.",ct=60000})
+	R({idx=1015,pk="leatherworking",mpIdx=265,bySp=true,s=16650,ri=12691,i=12624,n="Wildthorn Mail",rn="Pattern: Wildthorn Mail",skill=245,source="world",acq="ah",r={{8170,40},{12810,2},{12803,4},{8153,4},{12364,1},{14341,1}},mpRbuy=16000,vA="",vH="",vAll="",vn=false,y=265,g=275,gr=285,elv=49,eff="Equip: Improves your chance to hit by 1.0%. · Equip: Increases damage and healing done by magical spells and effects by up to 11.",ct=60000})
 	R({idx=1016,pk="blacksmithing",mpIdx=249,bySp=true,s=16651,i=12645,ri=12692,n="Thorium Shield Spike",rn="Plans: Thorium Shield Spike",skill=275,mpReq=250,source="world",acq="ah",r={{12359,4},{12644,4},{7076,2}},mpRbuy=16000,vA="",vH="",vAll="",vn=false,y=270,g=280,gr=290,eff="Attaches a Thorium Spike to your shield that deals damage every time you block with it.",bis=true,bisC="Shield: Spike",bisV="Skill 275 Block Dmg",bisR=1,bisT=3,bisBN="Thorium Shield Spike",bisBV="Skill 275 Block Dmg",ct=60000,sf=1,tcat=162})
 	R({idx=1017,pk="blacksmithing",mpIdx=260,bySp=true,s=16652,i=12409,ri=12693,n="Thorium Boots",rn="Plans: Thorium Boots",skill=280,mpReq=255,source="world",acq="ah",r={{12359,20},{8170,8},{11185,4}},mpRbuy=20000,vA="",vH="",vAll="",vn=false,y=275,g=285,gr=295,elv=51,ct=60000,sf=1,tcat=162})
 	R({idx=1018,pk="blacksmithing",mpIdx=261,bySp=true,s=16653,i=12410,ri=12694,n="Thorium Helm",rn="Plans: Thorium Helm",skill=280,mpReq=255,source="world",acq="ah",r={{12359,24},{7910,1},{11188,4}},mpRbuy=20000,vA="",vH="",vAll="",vn=false,y=275,g=285,gr=295,elv=51,ct=60000,sf=1,tcat=162})
@@ -5967,7 +5967,7 @@ do (function()
 	R({idx=1023,pk="blacksmithing",mpIdx=280,bySp=true,s=16658,i=12427,ri=12701,n="Imperial Plate Helm",rn="Plans: Imperial Plate Helm",skill=295,mpReq=270,source="world",acq="quest",r={{12359,34},{7910,2}},mpRbuy=25000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=290,g=300,gr=310,elv=54,ct=60000,sf=1,tcat=162})
 	R({idx=1024,pk="blacksmithing",mpIdx=281,bySp=true,s=16659,i=12417,ri=12702,n="Radiant Circlet",rn="Plans: Radiant Circlet",skill=295,mpReq=270,source="world",acq="ah",r={{12359,18},{7077,4}},mpRbuy=25000,vA="",vH="",vAll="",vn=false,y=290,g=300,gr=310,elv=54,ct=60000,sf=1,tcat=162})
 	R({idx=1025,pk="blacksmithing",mpIdx=274,bySp=true,s=16660,i=12625,ri=12698,n="Dawnbringer Shoulders",rn="Plans: Dawnbringer Shoulders",skill=290,mpReq=265,source="world",acq="ah",r={{12359,20},{12360,4},{12364,2},{7080,2}},mpRbuy=22000,vA="",vH="",vAll="",vn=false,y=285,g=295,gr=305,elv=53,eff="Equip: Increases healing done by up to 44 and damage done by up to 15 for all magical spells and effects.",ct=60000,sf=1,tcat=162})
-	R({mmOnly=true,idx=1026,s=16661,ri=12703,i=12632,n="Storm Gauntlets",rn="Pattern: Storm Gauntlets",prof="leatherworking",skill=270,source="world",acq="vendor_ah",r={{8170,20},{12810,4},{7080,4},{12361,4},{14341,1}},rbuy=40000,vA="Magnus Frostwake",vH="Magnus Frostwake",vAll="Magnus Frostwake",eff="Equip: Improves your chance to hit by 1.0%. · Equip: Increases damage and healing done by magical spells and effects by up to 18. · Equip: Adds 3 Lightning damage to your melee att",ct=60000})
+	R({idx=1026,pk="leatherworking",mpIdx=324,bySp=true,s=16661,ri=12703,i=12632,n="Storm Gauntlets",rn="Pattern: Storm Gauntlets",skill=270,source="world",acq="vendor_ah",mpSrc="ah",r={{8170,20},{12810,4},{7080,4},{12361,4},{14341,1}},rbuy=40000,vA="Magnus Frostwake",vH="Magnus Frostwake",vAll="Magnus Frostwake",vn=false,y=290,g=300,gr=310,elv=54,eff="Equip: Improves your chance to hit by 1.0%. · Equip: Increases damage and healing done by magical spells and effects by up to 18. · Equip: Adds 3 Lightning damage to your melee att",ct=60000})
 	R({idx=1027,pk="blacksmithing",mpIdx=287,bySp=true,s=16662,i=12414,ri=12704,n="Thorium Leggings",rn="Plans: Thorium Leggings",skill=300,mpReq=275,source="world",acq="ah",r={{12359,26},{11186,4}},mpRbuy=30000,vA="",vH="",vAll="",vn=false,y=295,g=305,gr=315,elv=55,ct=60000,sf=1,tcat=162})
 	R({idx=1028,pk="blacksmithing",mpIdx=288,bySp=true,s=16663,i=12422,ri=12705,n="Imperial Plate Chest",rn="Plans: Imperial Plate Chest",skill=300,mpReq=275,source="world",acq="quest",r={{12359,40},{7910,2}},mpRbuy=30000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=295,g=305,gr=315,elv=55,ct=60000,sf=1,tcat=162})
 	R({idx=1029,pk="blacksmithing",mpIdx=289,bySp=true,s=16664,i=12610,ri=12706,n="Runic Plate Shoulders",rn="Plans: Runic Plate Shoulders",skill=300,mpReq=275,source="world",acq="ah",mpSrc="drop_bop",r={{12359,20},{12360,2},{3577,6}},mpRbuy=30000,vA="",vH="",vAll="",vn=false,y=295,g=305,gr=315,elv=55,ct=60000,sf=1,tcat=162})
@@ -5976,7 +5976,7 @@ do (function()
 	R({idx=1032,pk="blacksmithing",mpIdx=302,bySp=true,s=16724,i=12633,ri=12711,n="Whitesoul Helm",rn="Plans: Whitesoul Helm",skill=300,mpReq=290,source="world",acq="ah",r={{12359,20},{12655,4},{6037,6},{3577,6},{12800,2}},mpRbuy=40000,vA="",vH="",vAll="",vn=false,y=310,g=320,gr=330,elv=55,eff="Equip: Increases healing done by up to 35 and damage done by up to 12 for all magical spells and effects.",ct=60000,sf=2261,tcat=162})
 	R({idx=1033,pk="blacksmithing",mpIdx=292,bySp=true,s=16725,i=12420,ri=12713,n="Radiant Leggings",rn="Plans: Radiant Leggings",skill=300,mpReq=280,source="world",acq="ah",r={{12359,20},{7077,4}},mpRbuy=40000,vA="",vH="",vAll="",vn=false,y=300,g=310,gr=320,elv=56,ct=60000,sf=1,tcat=162})
 	R({idx=1034,pk="blacksmithing",mpIdx=293,bySp=true,s=16726,i=12612,ri=12714,n="Runic Plate Helm",rn="Plans: Runic Plate Helm",skill=300,mpReq=280,source="world",acq="ah",mpSrc="drop_bop",r={{12359,30},{12360,2},{6037,2},{12364,1}},mpRbuy=40000,vA="",vH="",vAll="",vn=false,y=300,g=310,gr=320,elv=56,ct=60000,sf=1,tcat=162})
-	R({mmOnly=true,idx=1035,s=16728,ri=12716,i=12636,n="Helm of the Great Chief",rn="Pattern: Helm of the Great Chief",prof="leatherworking",skill=290,source="world",acq="ah",r={{8170,40},{12810,4},{8168,60},{12799,6},{12364,2},{14341,1}},vA="",vH="",vAll="",eff="Equip: Increases healing done by up to 30 and damage done by up to 15 for all magical spells and effects.",ct=60000})
+	R({idx=1035,pk="leatherworking",mpIdx=352,bySp=true,s=16728,ri=12716,i=12636,n="Helm of the Great Chief",rn="Pattern: Helm of the Great Chief",skill=290,source="world",acq="ah",r={{8170,40},{12810,4},{8168,60},{12799,6},{12364,2},{14341,1}},mpRbuy=60000,vA="",vH="",vAll="",vn=false,y=290,g=300,gr=310,elv=56,eff="Equip: Increases healing done by up to 30 and damage done by up to 15 for all magical spells and effects.",ct=60000})
 	R({idx=1036,pk="blacksmithing",mpIdx=337,bySp=true,s=16729,i=12640,ri=12717,n="Lionheart Helm",rn="Plans: Lionheart Helm",skill=300,source="world",acq="ah",r={{12359,80},{12360,12},{8146,40},{12361,10},{12800,4}},mpRbuy=60000,vA="",vH="",vAll="",vn=false,y=320,g=330,gr=340,elv=56,eff="Equip: Improves your chance to hit by 2.0%. · Equip: Improves your chance to get a critical strike by 2.0%.",ct=60000,sf=2261,tcat=162})
 	R({idx=1037,pk="blacksmithing",mpIdx=294,bySp=true,s=16730,i=12429,ri=12715,n="Imperial Plate Leggings",rn="Plans: Imperial Plate Leggings",skill=300,mpReq=280,source="world",acq="quest",r={{12359,44},{7910,2}},mpRbuy=40000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=300,g=310,gr=320,elv=56,ct=60000,sf=1,tcat=162})
 	R({idx=1038,pk="blacksmithing",mpIdx=298,bySp=true,s=16731,i=12613,ri=12718,n="Runic Breastplate",rn="Plans: Runic Breastplate",skill=300,mpReq=285,source="world",acq="ah",mpSrc="drop_bop",r={{12359,40},{12360,2},{7910,1}},mpRbuy=60000,vA="",vH="",vAll="",vn=false,y=305,g=315,gr=325,elv=57,ct=60000,sf=1,tcat=162})
@@ -5985,7 +5985,7 @@ do (function()
 	R({idx=1041,pk="blacksmithing",mpIdx=339,bySp=true,s=16742,i=12620,ri=12725,n="Enchanted Thorium Helm",rn="Plans: Enchanted Thorium Helm",skill=300,source="world",acq="quest",r={{12360,6},{12655,16},{7076,6},{12799,2},{12800,1}},mpRbuy=60000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=320,g=330,gr=340,elv=57,eff="Equip: Increased Defense +9.",ct=60000,sf=2261,tcat=162})
 	R({idx=1042,pk="blacksmithing",mpIdx=340,bySp=true,s=16744,i=12619,ri=12726,n="Enchanted Thorium Leggings",rn="Plans: Enchanted Thorium Leggings",skill=300,source="world",acq="quest",r={{12360,10},{12655,20},{7080,6},{12361,2},{12364,1}},mpRbuy=60000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=320,g=330,gr=340,elv=58,eff="Equip: Increased Defense +8.",ct=60000,sf=2261,tcat=162})
 	R({idx=1043,pk="blacksmithing",mpIdx=341,bySp=true,s=16745,i=12618,ri=12727,n="Enchanted Thorium Breastplate",rn="Plans: Enchanted Thorium Breastplate",skill=300,source="world",acq="quest",r={{12360,8},{12655,24},{7076,4},{7080,4},{12364,2},{12800,2}},mpRbuy=60000,vA="",vH="",vAll="",vn=false,mpRlv=50,y=320,g=330,gr=340,elv=58,eff="Equip: Increased Defense +9.",ct=60000,sf=2261,tcat=162})
-	R({mmOnly=true,idx=1044,s=16746,ri=12728,i=12641,n="Invulnerable Mail",rn="Pattern: Invulnerable Mail",prof="leatherworking",skill=295,source="world",acq="ah",r={{249427,20},{12810,30},{12364,6},{12800,6},{249429,10},{14341,2}},vA="",vH="",vAll="",eff="Equip: When struck in combat has a 5% chance to make you invulnerable to melee damage for 3 sec. This effect can only occur once every 10 sec. (Proc chance: 5%, 10s cooldown)",ct=60000})
+	R({idx=1044,pk="leatherworking",mpIdx=371,bySp=true,s=16746,ri=12728,i=12641,n="Invulnerable Mail",rn="Pattern: Invulnerable Mail",skill=295,source="world",acq="ah",r={{249427,20},{12810,30},{12364,6},{12800,6},{249429,10},{14341,2}},mpRbuy=80000,vA="",vH="",vAll="",vn=false,y=295,g=302,gr=310,elv=57,eff="Equip: When struck in combat has a 5% chance to make you invulnerable to melee damage for 3 sec. This effect can only occur once every 10 sec. (Proc chance: 5%, 10s cooldown)",ct=60000})
 	R({idx=1045,pk="blacksmithing",mpIdx=257,bySp=true,s=16969,i=12773,ri=12819,n="Ornate Thorium Handaxe",rn="Plans: Ornate Thorium Handaxe",skill=275,mpReq=250,source="world",acq="vendor",mpSrc="drop_bop",bop=true,r={{12359,20},{12799,2},{12644,2},{8170,4}},rbuy=16000,vA="Magnus Frostwake",vH="Magnus Frostwake",vAll="Magnus Frostwake",vn=false,y=275,g=287,gr=300,elv=50,ct=60000,sf=1,tcat=162})
 	R({idx=1046,pk="blacksmithing",mpIdx=258,bySp=true,s=16970,i=12774,ri=12821,n="Dawn's Edge",rn="Plans: Dawn's Edge",skill=275,mpReq=250,source="world",acq="quest",r={{12359,30},{12655,4},{7910,4},{12361,4},{12644,2},{8170,4}},mpRbuy=16000,vA="",vH="",vAll="",vn=false,y=275,g=287,gr=300,elv=50,eff="Equip: Improves your chance to get a critical strike by 1.0%.",ct=60000,sf=1,tcat=162})
 	R({idx=1047,pk="blacksmithing",mpIdx=264,bySp=true,s=16971,i=12775,ri=12823,n="Huge Thorium Battleaxe",rn="Plans: Huge Thorium Battleaxe",skill=280,mpReq=255,source="world",acq="vendor",mpSrc="drop_bop",r={{12359,40},{12644,6},{8170,6}},rbuy=20000,vA="Magnus Frostwake",vH="Magnus Frostwake",vAll="Magnus Frostwake",vn=false,y=280,g=292,gr=305,elv=51,eff="Equip: Increased Two-Handed Axes +2.",ct=60000,sf=1,tcat=162})
@@ -6015,8 +6015,8 @@ do (function()
 	R({idx=1071,pk="blacksmithing",mpIdx=387,bySp=true,s=21161,i=17193,ri=18592,n="Sulfuron Hammer",rn="Plans: Sulfuron Hammer",skill=300,source="world",acq="quest",r={{17203,8},{11371,20},{12360,50},{7078,25},{11382,10},{17011,10},{17010,10}},mpRbuy=80000,vA="",vH="",vAll="",vn=false,mpRlv=60,y=325,g=337,gr=350,elv=60,ct=60000,sf=623,tcat=162})
 	R({idx=1072,pk="blacksmithing",mpIdx=147,bySp=true,s=21913,i=17704,ri=17706,n="Edge of Winter",rn="Plans: Edge of Winter",skill=190,mpReq=165,source="world",acq="ah",r={{3859,10},{3829,1},{7070,2},{7069,2},{4234,2}},mpRbuy=3800,vA="",vH="",vAll="",vn=false,y=190,g=202,gr=215,elv=33,ct=25000,sf=1,tcat=162})
 	R({idx=1073,pk="blacksmithing",mpIdx=305,bySp=true,s=22757,i=18262,ri=18264,n="Elemental Sharpening Stone",rn="Plans: Elemental Sharpening Stone",skill=300,source="world",acq="ah",mpSrc="drop_bop",r={{7067,2},{12365,3}},mpRbuy=100000,vA="",vH="",vAll="",vn=false,y=300,g=300,gr=300,elv=50,eff="Increase critical chance on a melee weapon by 2% for 30 minutes.",bis=true,bisC="Weapon Stone: Melee Crit",bisV="+2% Melee Crit (30m)",bisR=1,bisT=1,bisBN="Elemental Sharpening Stone",bisBV="+2% Melee Crit (30m)",ct=8000})
-	R({mmOnly=true,idx=1074,s=23628,ri=19202,i=19043,n="Heavy Timbermaw Belt",rn="Pattern: Heavy Timbermaw Belt",prof="leatherworking",skill=265,rep=6,repFacID=576,repFac="Timbermaw Hold",source="world",acq="vendor",r={{8170,12},{7076,3},{12803,3},{14341,1}},rbuy=22000,vA="Meilosh",vH="Meilosh",vAll="Meilosh",eff="Equip: +42 Attack Power.",ct=60000})
-	R({mmOnly=true,idx=1075,s=23629,ri=19204,i=19048,n="Heavy Timbermaw Boots",rn="Pattern: Heavy Timbermaw Boots",prof="leatherworking",skill=295,rep=7,repFacID=576,repFac="Timbermaw Hold",source="world",acq="vendor",r={{8170,20},{7076,6},{12803,6},{14341,1}},rbuy=40000,vA="Meilosh",vH="Meilosh",vAll="Meilosh",eff="Equip: +20 Attack Power.",ct=60000,sf=2264})
+	R({idx=1074,pk="leatherworking",mpIdx=319,bySp=true,s=23628,ri=19202,i=19043,n="Heavy Timbermaw Belt",rn="Pattern: Heavy Timbermaw Belt",skill=265,rep=6,repFacID=576,repFac="Timbermaw Hold",source="world",acq="vendor",mpSrc="drop_bop",r={{8170,12},{7076,3},{12803,3},{14341,1}},rbuy=22000,vA="Meilosh",vH="Meilosh",vAll="Meilosh",vn=false,y=285,g=295,gr=305,elv=53,eff="Equip: +42 Attack Power.",ct=60000})
+	R({idx=1075,pk="leatherworking",mpIdx=372,bySp=true,s=23629,ri=19204,i=19048,n="Heavy Timbermaw Boots",rn="Pattern: Heavy Timbermaw Boots",skill=295,rep=7,repFacID=576,repFac="Timbermaw Hold",source="world",acq="vendor",mpSrc="drop_bop",r={{8170,20},{7076,6},{12803,6},{14341,1}},rbuy=40000,vA="Meilosh",vH="Meilosh",vAll="Meilosh",vn=false,y=300,g=310,gr=320,elv=56,eff="Equip: +20 Attack Power.",ct=60000,sf=2264})
 	R({idx=1076,pk="blacksmithing",mpIdx=275,bySp=true,s=23632,i=19051,ri=19203,n="Girdle of the Dawn",rn="Plans: Girdle of the Dawn",skill=290,mpReq=265,rep=6,repFacID=529,repFac="Argent Dawn",source="world",acq="vendor",mpSrc="drop_bop",r={{12359,8},{6037,6},{12811,1}},rbuy=22000,vA="Argent Quartermaster Hasana, Argent Quartermaster Lightspark",vH="Argent Quartermaster Hasana, Argent Quartermaster Lightspark",vAll="Argent Quartermaster Hasana, Argent Quartermaster Lightspark",vn=false,y=285,g=295,gr=305,elv=53,ct=60000,sf=1,tcat=162})
 	R({idx=1077,pk="blacksmithing",mpIdx=352,bySp=true,s=23633,i=19057,ri=19205,n="Gloves of the Dawn",rn="Plans: Gloves of the Dawn",skill=300,rep=7,repFacID=529,repFac="Argent Dawn",source="world",acq="vendor",mpSrc="drop_bop",r={{12360,2},{6037,10},{12811,1}},rbuy=40000,vA="Argent Quartermaster Hasana, Argent Quartermaster Lightspark",vH="Argent Quartermaster Hasana, Argent Quartermaster Lightspark",vAll="Argent Quartermaster Hasana, Argent Quartermaster Lightspark",vn=false,y=320,g=330,gr=340,elv=56,ct=60000,sf=2261,tcat=162})
 	R({idx=1078,pk="blacksmithing",mpIdx=353,bySp=true,s=23636,i=19148,ri=19206,n="Dark Iron Helm",rn="Plans: Dark Iron Helm",skill=300,rep=6,repFacID=59,repFac="Thorium Brotherhood",source="world",acq="vendor",mpSrc="drop_bop",r={{17011,4},{17010,2},{11371,4}},rbuy=60000,vA="Lokhtos Darkbargainer",vH="Lokhtos Darkbargainer",vAll="Lokhtos Darkbargainer",vn=false,y=320,g=330,gr=340,elv=60,ct=60000,sf=623,tcat=162})
@@ -7028,12 +7028,6 @@ do (function()
 	R({mmOnly=true,idx=2072,s=23678,i=19257,n="Warlords Deck",prof="others",skill=1,source="trainer",acq="start",any=true,r={{19258,1},{19259,1},{19260,1},{19261,1},{19262,1},{19263,1},{19264,1},{19265,1}},vA="",vH="",vAll="",eff="Right-click Ace of Warlords with Two through Eight of Warlords in your bags to assemble Warlords Deck.",ct=3000})
 	R({mmOnly=true,idx=2073,s=23679,i=19267,n="Elementals Deck",prof="others",skill=1,source="trainer",acq="start",any=true,r={{19268,1},{19269,1},{19270,1},{19271,1},{19272,1},{19273,1},{19274,1},{19275,1}},vA="",vH="",vAll="",eff="Right-click Ace of Elementals with Two through Eight of Elementals in your bags to assemble Elementals Deck.",ct=3000})
 	R({mmOnly=true,idx=2074,s=23680,i=19277,n="Portals Deck",prof="others",skill=1,source="trainer",acq="start",any=true,r={{19276,1},{19278,1},{19279,1},{19280,1},{19281,1},{19282,1},{19283,1},{19284,1}},vA="",vH="",vAll="",eff="Right-click Ace of Portals with Two through Eight of Portals in your bags to assemble Portals Deck.",ct=3000})
-	R({mpOnly=true,pk="leatherworking",mpIdx=265,c=1,elv=49,g=275,gr=285,i=12624,n="Wildthorn Mail",r={{8170,40},{12810,2},{12803,4},{8153,4},{12364,1},{14341,1}},rbuy=16000,req=245,ri=12691,rn="Pattern: Wildthorn Mail",s=16650,src="ah",y=265,bySp=true,ct=60000})
-	R({mpOnly=true,pk="leatherworking",mpIdx=319,c=1,elv=53,g=295,gr=305,i=19043,n="Heavy Timbermaw Belt",rep=6,repFacID=576,repFac="Timbermaw Hold",r={{8170,12},{7076,3},{12803,3},{14341,1}},rbuy=22000,req=265,ri=19202,rn="Pattern: Heavy Timbermaw Belt",s=23628,src="drop_bop",y=285,bySp=true,ct=60000})
-	R({mpOnly=true,pk="leatherworking",mpIdx=324,c=1,elv=54,g=300,gr=310,i=12632,n="Storm Gauntlets",r={{8170,20},{12810,4},{7080,4},{12361,4},{14341,1}},rbuy=40000,req=270,ri=12703,rn="Pattern: Storm Gauntlets",s=16661,src="ah",y=290,bySp=true,ct=60000})
-	R({mpOnly=true,pk="leatherworking",mpIdx=352,c=1,elv=56,g=300,gr=310,i=12636,n="Helm of the Great Chief",r={{8170,40},{12810,4},{8168,60},{12799,6},{12364,2},{14341,1}},rbuy=60000,req=290,ri=12716,rn="Pattern: Helm of the Great Chief",s=16728,src="ah",y=290,bySp=true,ct=60000})
-	R({mpOnly=true,pk="leatherworking",mpIdx=371,c=1,elv=57,g=302,gr=310,i=12641,n="Invulnerable Mail",r={{249427,20},{12810,30},{12364,6},{12800,6},{249429,10},{14341,2}},rbuy=80000,req=295,ri=12728,rn="Pattern: Invulnerable Mail",s=16746,src="ah",y=295,bySp=true,ct=60000})
-	R({mpOnly=true,pk="leatherworking",mpIdx=372,c=1,elv=56,g=310,gr=320,i=19048,n="Heavy Timbermaw Boots",rep=7,repFacID=576,repFac="Timbermaw Hold",r={{8170,20},{7076,6},{12803,6},{14341,1}},rbuy=40000,req=295,ri=19204,rn="Pattern: Heavy Timbermaw Boots",s=23629,src="drop_bop",y=300,bySp=true,ct=60000,sf=2264})
 	R({mpOnly=true,pk="mining",mpIdx=8,bop=true,c=0,ench=true,g=162,gr=175,i=0,n="Mine Iron Deposits (World Veins)",r={},req=125,s=9000186,src="gather",y=150,bySp=true})
 	R({mpOnly=true,pk="mining",mpIdx=10,bop=true,c=0,ench=true,g=225,gr=250,i=0,n="Mine Mithril Deposits (World Veins)",r={},req=175,rlv=10,s=9000187,src="gather",y=200,bySp=true})
 	R({mpOnly=true,pk="mining",mpIdx=11,bop=true,c=0,ench=true,g=277,gr=300,i=0,n="Mine Small Thorium Veins (World Veins)",r={},req=230,rlv=25,s=9000188,src="gather",y=255,bySp=true})

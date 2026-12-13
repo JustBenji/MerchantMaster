@@ -215,10 +215,6 @@ function Sounds.MarkReady()
 	state.bootReady = true
 end
 
-function Sounds.IsReady()
-	return state.bootReady == true
-end
-
 function Sounds._ResetRuntimeState(keepReady)
 	stopLastVoice()
 	state.bootReady = (keepReady == true)

@@ -49,15 +49,12 @@ local recycled={cells={F.widget(),F.widget()}}; tbl.layoutRow(recycled); check(r
 tbl.professor=true; tbl.scrollBox.GetWidth=function() return 378 end
 ns.Window.LayoutTable(tbl,400,0)
 check(tbl.colX[2]+tbl.columns[2].width<=378,'Professor last cell fits narrower scroll viewport')
-local retained={{points={{value=7}}}}; local chart=F.widget(); chart.plot=F.widget(); chart.title=F.widget(); chart.summary=F.widget(); chart.yLabels={F.widget(),F.widget(),F.widget()}; chart.xLabels={F.widget(),F.widget(),F.widget()}; chart._lastBars={}; chart._lastSeries=retained
-function chart:SetData(data) self.drawn=data end
-local view=F.widget(); view.wealth=chart
-ns.Window.LayoutAnalytics({UI={views={view}}},1500)
-check(chart.drawn==retained,'line chart redraw uses retained series, never bars')
-check(chart.width==1500 and chart.plotWidth==1406,'chart plot follows window width')
-local hiddenParent=F.widget(); hiddenParent:Hide(); view.parent=hiddenParent; chart.drawn=nil
-ns.Window.LayoutAnalytics({UI={views={view}}},1600)
-check(chart.drawn==nil,'hidden analytics chart does not redraw on other tabs')
+local layoutW, layoutH = nil, nil
+ns.Window.LayoutAnalytics({ UI = { content = { GetHeight = function() return 620 end }, Layout = function(w, h) layoutW, layoutH = w, h end } }, 1500, 500)
+check(layoutW == 1500 and layoutH == 620, 'LayoutAnalytics delegates width and content height to ui.Layout')
+layoutW, layoutH = nil, nil
+ns.Window.LayoutAnalytics({ UI = { Layout = function(w, h) layoutW, layoutH = w, h end } }, 1600, 540)
+check(layoutW == 1600 and layoutH == 540, 'LayoutAnalytics falls back to explicit height when ui.content is absent')
 do
     local function trackWidget(parent)
         local w=F.widget(parent)
@@ -313,12 +310,8 @@ do
     check(p:GetWidth() == p:GetWidth() and p:GetWidth() >= 960 and p:GetHeight() >= 540,
         'SetSize guards scale <= 0 without NaN or division by zero')
 
-    local kTitle, kVal = F.widget(), F.widget()
-    local card = F.widget(); card.title, card.value = kTitle, kVal
-    local view = F.widget(); view.shown = true; view.kpis = { card }
-    ns.Window.LayoutAnalytics({ UI = { views = { main = view } } }, 10, 10)
-    check(card:GetWidth() >= 1 and kTitle:GetWidth() >= 1 and kVal:GetWidth() >= 1,
-        'LayoutAnalytics clamps narrow card and label widths to >= 1')
+    local noLayoutOk = pcall(ns.Window.LayoutAnalytics, { UI = {} }, 10, 10)
+    check(noLayoutOk == true, 'LayoutAnalytics safely ignores UI without Layout callback')
 end
 
 -- Cycle 2 UIUX-31: Light-mode Opacity slider thumb uses high-contrast ink + ring backing (never white-on-white)

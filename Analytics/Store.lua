@@ -89,6 +89,7 @@ local function clearUnpackedCache(day)
 end
 Store.ClearUnpackedCache = clearUnpackedCache
 local function finite(n) return type(n)=="number" and n==n and n~=math.huge and n~=-math.huge end
+local function fin(v) local n=tonumber(v); return finite(n) and n or 0 end
 local suffixedNameIndex = {}
 Store.suffixedNameIndex = suffixedNameIndex
 function Store.IndexItemName(name, id)
@@ -105,6 +106,30 @@ local function ensure(t, k)
     if type(t) ~= "table" then return {} end
     if type(t[k]) ~= "table" then t[k] = {} end
     return t[k]
+end
+local function mergeDayStatsChar(dstStats, srcStats)
+    if type(srcStats) ~= "table" then return end
+    for k, v in pairs(srcStats) do
+        if k == "tiers" and type(v) == "table" then
+            local dstTiers = ensure(dstStats, "tiers")
+            for tier, td in pairs(v) do
+                if type(td) == "table" then
+                    local dt = ensure(dstTiers, tier)
+                    for tk, tv in pairs(td) do
+                        if type(tv) == "number" then
+                            dt[tk] = (tonumber(dt[tk]) or 0) + tv
+                        elseif dt[tk] == nil then
+                            dt[tk] = tv
+                        end
+                    end
+                end
+            end
+        elseif type(v) == "number" then
+            dstStats[k] = (tonumber(dstStats[k]) or 0) + v
+        elseif dstStats[k] == nil then
+            dstStats[k] = v
+        end
+    end
 end
 local function copy(t)
     if type(t)~="table" then return t end
@@ -173,6 +198,111 @@ function Store.Now() return nowSec() end
 function Store.DayKey(t) return fmtDate("%Y-%m-%d", t or Store.Now()) end
 function Store.DeriveEcon(char, fallback)
     return type(char) == "string" and (char:match("^([^%-]+%-[^%-]+)%-") or char:match("^([^%-]+)%-")) or fallback or "Normal-Horde"
+end
+function Store.ExtractCharTail(charKey, hostChars)
+    if type(charKey) ~= "string" or charKey == "" then return "" end
+    local hc = type(hostChars) == "table" and hostChars[charKey] or nil
+    if type(hc) == "table" and not secret(hc.name) and type(hc.name) == "string" and hc.name ~= "" then
+        return hc.name:match("^%s*(.-)%s*$") or hc.name
+    end
+    local _, _, nm = charKey:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
+    if nm and nm ~= "" then return nm:match("^%s*(.-)%s*$") or nm end
+    local tail = charKey:match("%-([^%-]+)$") or charKey
+    return tail:match("^%s*(.-)%s*$") or tail
+end
+function Store.SplitForeverName(rawName)
+    if type(rawName) ~= "string" or rawName == "" then return "", false end
+    local shortLow = string.lower(rawName:match("^%s*(.-)%s*$") or rawName)
+    local firstW, restW = shortLow:match("^([^%s]+)%s+(.+)$")
+    if firstW and restW and restW:match("%S") then
+        return firstW, true
+    end
+    return shortLow, false
+end
+function Store.NormalizeCharName(name, rawRealmOpt)
+    if secret(name) or type(name) ~= "string" then return "" end
+    local t = name:match("^%s*(.-)%s*$")
+    if not t or t == "" then return "" end
+    local h = H()
+    local mh = (h and h.MailHelper) or ns.MailHelper
+    if mh and type(mh.NormalizeCharacterName) == "function" then
+        local okN, res = pcall(mh.NormalizeCharacterName, t)
+        if okN and not secret(res) and type(res) == "string" and res ~= "" then
+            t = res:match("^%s*(.-)%s*$") or res
+        end
+    end
+    local base, suffix = t:match("^(.-)%-([^%-]+)$")
+    if base and base ~= "" and suffix and suffix ~= "" then
+        local rawRealm
+        if rawRealmOpt ~= nil then
+            rawRealm = type(rawRealmOpt) == "string" and (rawRealmOpt:match("^%s*(.-)%s*$") or "") or ""
+        else
+            rawRealm = (_G.GetRealmName and _G.GetRealmName()) or ""
+            if secret(rawRealm) or type(rawRealm) ~= "string" then rawRealm = "" end
+            rawRealm = rawRealm:match("^%s*(.-)%s*$") or ""
+            if rawRealm == "" and Store.CurrentCharAndEcon then
+                local curChar = Store.CurrentCharAndEcon()
+                if type(curChar) == "string" then
+                    local _, realmPart = curChar:match("^([^%-]+%-[^%-]+)%-(.-)%-([^%-]+)$")
+                    if realmPart and realmPart ~= "" then rawRealm = realmPart:match("^%s*(.-)%s*$") or "" end
+                end
+            end
+        end
+        if rawRealm ~= "" then
+            local compactRealm = rawRealm:gsub("%s+", "")
+            local sufLow = string.lower(suffix:match("^%s*(.-)%s*$") or "")
+            local sufCompact = string.lower(suffix:gsub("%s+", ""))
+            if sufLow == string.lower(rawRealm) or sufLow == string.lower(compactRealm) or sufCompact == string.lower(compactRealm) then
+                t = base:match("^%s*(.-)%s*$") or base
+            end
+        end
+    end
+    return t
+end
+function Store.FoldForeverLegacyAliases(groups, groupMeta, twoWordByFirst, hostChars, isListMode, onFold)
+    local isDeclined = type(Store.IsCharMergeDeclined) == "function" and Store.IsCharMergeDeclined or nil
+    for gk, meta in pairs(groupMeta) do
+        if not meta.isTwoWord and groups[gk] then
+            local cands = twoWordByFirst[meta.econLow .. "|" .. meta.shortLow]
+            if cands and #cands == 1 and groups[cands[1]] then
+                if isListMode then
+                    local dstList = groups[cands[1]]
+                    local conflict = false
+                    local dstGuid
+                    for _, dc in ipairs(dstList) do
+                        local dh = hostChars[dc]
+                        if type(dh) == "table" and dh.guid then dstGuid = dh.guid; break end
+                    end
+                    local kept, toFold = {}, {}
+                    for _, sc in ipairs(groups[gk]) do
+                        if isDeclined and isDeclined(sc) then
+                            kept[#kept + 1] = sc
+                        else
+                            local sh = hostChars[sc]
+                            if dstGuid and type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then
+                                conflict = true; break
+                            end
+                            toFold[#toFold + 1] = sc
+                        end
+                    end
+                    if not conflict and #toFold > 0 then
+                        for _, sc in ipairs(toFold) do dstList[#dstList + 1] = sc end
+                        if #kept > 0 then groups[gk] = kept else groups[gk] = nil end
+                    end
+                else
+                    local oldKey = groups[gk].char
+                    local newKey = groups[cands[1]].char
+                    local declined = isDeclined and isDeclined(oldKey)
+                    local oldRec = hostChars[oldKey]
+                    local newRec = hostChars[newKey]
+                    if not declined and not (type(oldRec) == "table" and type(newRec) == "table" and oldRec.guid and newRec.guid and oldRec.guid ~= newRec.guid) then
+                        if onFold then onFold(oldKey, newKey) end
+                        groups[gk] = nil
+                    end
+                end
+            end
+        end
+    end
 end
 function Store.CurrentCharAndEcon()
     local h = H(); local char = h and h.app and h.app.charKey
@@ -294,25 +424,7 @@ function Store.Init()
                 local dstDay = ensure(DB.dayStats, Store.ARCHIVE_DAY)
                 for c, ds in pairs(DB.dayStats[day]) do
                     if type(ds) == "table" then
-                        local dstStats = ensure(dstDay, c)
-                        for k, v in pairs(ds) do
-                            if k == "tiers" and type(v) == "table" then
-                                local dstTiers = ensure(dstStats, "tiers")
-                                for tier, td in pairs(v) do
-                                    if type(td) == "table" then
-                                        local dt = ensure(dstTiers, tier)
-                                        for tk, tv in pairs(td) do
-                                            if type(tv) == "number" then dt[tk] = (tonumber(dt[tk]) or 0) + tv
-                                            elseif dt[tk] == nil then dt[tk] = tv end
-                                        end
-                                    end
-                                end
-                            elseif type(v) == "number" then
-                                dstStats[k] = (tonumber(dstStats[k]) or 0) + v
-                            elseif dstStats[k] == nil then
-                                dstStats[k] = v
-                            end
-                        end
+                        mergeDayStatsChar(ensure(dstDay, c), ds)
                     end
                 end
                 DB.dayStats[day] = nil
@@ -421,6 +533,27 @@ local function encodeDeOrigins(origins)
         parts[#parts+1]=tostring(tonumber(o.srcItemID) or 0).."|"..tostring(o.qty or 0).."|"..tostring(tonumber(o.srcCost) or 0).."|"..escOriginName(o.srcName or "")
     end
     return tconcat(parts,";")
+end
+local function applyDeOrigin(e, origins, saleQty, clearWhenEmpty)
+    if origins and #origins > 0 then
+        local totalDeQty, totalDeCost = 0, 0
+        for _, orig in ipairs(origins) do
+            totalDeQty = totalDeQty + (tonumber(orig.qty) or 0)
+            totalDeCost = totalDeCost + (tonumber(orig.srcCost) or 0)
+        end
+        local primary = origins[1]
+        e.deOrigin = {
+            srcItemID = primary.srcItemID,
+            srcName = primary.srcName,
+            qty = roundNearInt(totalDeQty),
+            srcCost = totalDeCost,
+            share = min(1, totalDeQty / max(1, saleQty)),
+        }
+        e.deOrigins = #origins > 1 and origins or nil
+        e.deOriginPack = encodeDeOrigins(origins)
+    elseif clearWhenEmpty then
+        e.deOrigin = nil; e.deOrigins = nil; e.deOriginPack = nil
+    end
 end
 local function hydrateDeOrigin(row)
     local e=row and row.extra
@@ -1125,25 +1258,7 @@ function Store.Append(row)
                     row.cogs=excessCost
                     e.autoCost=true; e.recomputeCost=nil
                     if excessMissing > 0 then e.est=1; e.estUnits=excessMissing else e.est=nil; e.estUnits=nil end
-                    if excessDE and #excessDE > 0 then
-                        local totalDeQty,totalDeCost=0,0
-                        for _,orig in ipairs(excessDE) do
-                            totalDeQty=totalDeQty+(tonumber(orig.qty) or 0)
-                            totalDeCost=totalDeCost+(tonumber(orig.srcCost) or 0)
-                        end
-                        local primary=excessDE[1]
-                        e.deOrigin={
-                            srcItemID=primary.srcItemID,
-                            srcName=primary.srcName,
-                            qty=roundNearInt(totalDeQty),
-                            srcCost=totalDeCost,
-                            share=min(1,totalDeQty/max(1,qty)),
-                        }
-                        e.deOrigins=#excessDE>1 and excessDE or nil
-                        e.deOriginPack=encodeDeOrigins(excessDE)
-                    else
-                        e.deOrigin=nil; e.deOrigins=nil; e.deOriginPack=nil
-                    end
+                    applyDeOrigin(e, excessDE, qty, true)
                 end
                 if r then
                     r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
@@ -1174,25 +1289,7 @@ function Store.Append(row)
                 local cost,missing,deConsumed=consumeCost(econ,id,qty); row.cogs=cost
                 e.autoCost=true; e.recomputeCost=nil
                 if missing>0 then e.est=1; e.estUnits=missing end
-                if deConsumed and #deConsumed>0 then
-                    local totalDeQty,totalDeCost=0,0
-                    for _,orig in ipairs(deConsumed) do
-                        totalDeQty=totalDeQty+(tonumber(orig.qty) or 0)
-                        totalDeCost=totalDeCost+(tonumber(orig.srcCost) or 0)
-                    end
-                    local primary=deConsumed[1]
-                    e.deOrigin={
-                        srcItemID=primary.srcItemID,
-                        srcName=primary.srcName,
-                        qty=roundNearInt(totalDeQty),
-                        srcCost=totalDeCost,
-                        share=min(1,totalDeQty/max(1,qty)),
-                    }
-                    e.deOrigins=#deConsumed>1 and deConsumed or nil
-                    e.deOriginPack=encodeDeOrigins(deConsumed)
-                elseif Store._replaying then
-                    e.deOrigin=nil; e.deOrigins=nil; e.deOriginPack=nil
-                end
+                applyDeOrigin(e, deConsumed, qty, Store._replaying)
             end
             if r then
                 r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
@@ -1827,10 +1924,6 @@ end
 
 function Store.SaveSnapshot(char,day,snap,detail)
     if not writable() or type(char)~="string" or char=="" or type(day)~="string" or type(snap)~="table" then return end
-    local function fin(v)
-        local n=tonumber(v)
-        return (n and n==n and n~=math.huge and n~=-math.huge) and n or 0
-    end
     local sGold,sItems,sListed=fin(snap.gold),fin(snap.items),fin(snap.listed)
     ensure(DB.snaps,char)[day]={
         gold=sGold,items=sItems,listed=sListed,
@@ -1904,10 +1997,6 @@ function Store.SaveSnapshot(char,day,snap,detail)
 end
 
 do
-    local function fin(v)
-        local n = tonumber(v)
-        return (n and n == n and n ~= math.huge and n ~= -math.huge) and n or 0
-    end
     local function optFin(v)
         if v == nil then return nil end
         local n = tonumber(v)
@@ -2899,6 +2988,35 @@ local function applyEditToRow(row,correction)
     end
     return true
 end
+local function markRecomputeIfNeeded(r)
+    if sellTypes[r.type] or r.type == "MAIL_ITEM" or (r.type == "CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
+        r.extra.recomputeCost = true
+    end
+end
+local function cleanupOrphanGroup(rows, groupID)
+    if type(groupID) ~= "string" or groupID == "" then return end
+    local siblings = {}
+    local hasAnchor = false
+    for _, r in ipairs(rows) do
+        if r.extra and r.extra.serviceGroup == groupID then
+            siblings[#siblings + 1] = r
+            local sr = r.extra.serviceRole
+            if sr == "fee" or sr == "output_out" or sr == "craft" then hasAnchor = true end
+        end
+    end
+    if #siblings < 2 or not hasAnchor then
+        for _, r in ipairs(siblings) do
+            r.extra.serviceGroup = nil
+            r.extra.serviceRole = nil
+            r.extra.serviceExpensed = nil
+            markRecomputeIfNeeded(r)
+        end
+    else
+        for _, r in ipairs(siblings) do
+            markRecomputeIfNeeded(r)
+        end
+    end
+end
 function Store.Correct(eventID,correction)
     if not writable() then return {ok=false,err="store is read-only"} end
     if type(correction)~="table" or (correction.action~="delete" and correction.action~="edit") then return {ok=false,err="invalid correction"} end
@@ -2916,33 +3034,7 @@ function Store.Correct(eventID,correction)
     if correction.action=="delete" then
         local deletedRow=table.remove(rows,target)
         local deletedGroup=deletedRow and deletedRow.extra and deletedRow.extra.serviceGroup
-        if type(deletedGroup)=="string" and deletedGroup~="" then
-            local siblings={}
-            local hasAnchor=false
-            for _,r in ipairs(rows) do
-                if r.extra and r.extra.serviceGroup==deletedGroup then
-                    siblings[#siblings+1]=r
-                    local sr=r.extra.serviceRole
-                    if sr=="fee" or sr=="output_out" or sr=="craft" then hasAnchor=true end
-                end
-            end
-            if #siblings<2 or not hasAnchor then
-                for _,r in ipairs(siblings) do
-                    r.extra.serviceGroup=nil
-                    r.extra.serviceRole=nil
-                    r.extra.serviceExpensed=nil
-                    if sellTypes[r.type] or r.type=="MAIL_ITEM" or (r.type=="CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
-                        r.extra.recomputeCost=true
-                    end
-                end
-            else
-                for _,r in ipairs(siblings) do
-                    if sellTypes[r.type] or r.type=="MAIL_ITEM" or (r.type=="CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
-                        r.extra.recomputeCost=true
-                    end
-                end
-            end
-        end
+        cleanupOrphanGroup(rows, deletedGroup)
     else
         local okE,errE=applyEditToRow(rows[target],correction)
         if not okE then return {ok=false,err=errE} end
@@ -3011,37 +3103,6 @@ do
             if ok and not secret(rv) and type(rv) == "number" and finite(rv) then seed = seed .. ":" .. tostring(rv) end
         end
         return serviceSaltHash(seed)
-    end
-
-    local function markRecomputeIfNeeded(r)
-        if sellTypes[r.type] or r.type == "MAIL_ITEM" or (r.type == "CRAFT" and (r.extra.reagentInputs or r.extra.reagentCost)) then
-            r.extra.recomputeCost = true
-        end
-    end
-
-    local function cleanupOrphanGroup(rows, groupID)
-        if type(groupID) ~= "string" or groupID == "" then return end
-        local siblings = {}
-        local hasAnchor = false
-        for _, r in ipairs(rows) do
-            if r.extra and r.extra.serviceGroup == groupID then
-                siblings[#siblings + 1] = r
-                local sr = r.extra.serviceRole
-                if sr == "fee" or sr == "output_out" or sr == "craft" then hasAnchor = true end
-            end
-        end
-        if #siblings < 2 or not hasAnchor then
-            for _, r in ipairs(siblings) do
-                r.extra.serviceGroup = nil
-                r.extra.serviceRole = nil
-                r.extra.serviceExpensed = nil
-                markRecomputeIfNeeded(r)
-            end
-        else
-            for _, r in ipairs(siblings) do
-                markRecomputeIfNeeded(r)
-            end
-        end
     end
 
     function Store.LinkServiceGroup(entries, roleMap)
@@ -3179,18 +3240,10 @@ do
     end
 end
 
-local function validDay(day)
-    if type(day)~="string" then return false end
-    local y,m,d=day:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$"); y,m,d=tonumber(y),tonumber(m),tonumber(d)
-    if not y or y<1970 or m<1 or m>12 or d<1 then return false end
-    local lengths={31,28,31,30,31,30,31,31,30,31,30,31}
-    if y%4==0 and (y%100~=0 or y%400==0) then lengths[2]=29 end
-    return d<=lengths[m]
-end
-function Store.PreviewPrune(beforeDay,options)
+function Store.PreviewPrune(beforeDay)
     if not DB then Store.Init() end
     if Store.readOnly then return {ok=false,err="store is read-only"} end
-    if not validDay(beforeDay) then return {ok=false,err="invalid cutoff day"} end
+    if dayKeyToDayNum(beforeDay)==nil then return {ok=false,err="invalid cutoff day"} end
     local p={daysToPrune=0,rowsToPrune=0,rollDaysToFold=0,snapsToPrune=0,estBytesBefore=Store.EstimateBytes(),estBytesAfter=0}
     local saved=0
     for day,d in pairs(DB.days) do if day<beforeDay then
@@ -3216,9 +3269,9 @@ function Store.PreviewPrune(beforeDay,options)
     end end
     p.estBytesAfter=max(0,p.estBytesBefore-saved); return p
 end
-function Store.PruneBefore(beforeDay,options)
+function Store.PruneBefore(beforeDay)
     if not writable() then return {ok=false,err="store is read-only"} end
-    local preview=Store.PreviewPrune(beforeDay,options); if preview.ok==false then return preview end
+    local preview=Store.PreviewPrune(beforeDay); if preview.ok==false then return preview end
     if DB.prunedBefore and beforeDay<DB.prunedBefore then return {ok=false,err="cutoff precedes archived checkpoint"} end
     local rows=allRows()
     local svcBefore,svcAfter={},{}
@@ -3253,25 +3306,7 @@ function Store.PruneBefore(beforeDay,options)
             local dstDay=ensure(DB.dayStats,Store.ARCHIVE_DAY)
             for c,ds in pairs(chars) do
                 if type(ds)=="table" then
-                    local dstStats=ensure(dstDay,c)
-                    for k,v in pairs(ds) do
-                        if k=="tiers" and type(v)=="table" then
-                            local dstTiers=ensure(dstStats,"tiers")
-                            for tier,td in pairs(v) do
-                                if type(td)=="table" then
-                                    local dt=ensure(dstTiers,tier)
-                                    for tk,tv in pairs(td) do
-                                        if type(tv)=="number" then dt[tk]=(tonumber(dt[tk]) or 0)+tv
-                                        elseif dt[tk]==nil then dt[tk]=tv end
-                                    end
-                                end
-                            end
-                        elseif type(v)=="number" then
-                            dstStats[k]=(tonumber(dstStats[k]) or 0)+v
-                        elseif dstStats[k]==nil then
-                            dstStats[k]=v
-                        end
-                    end
+                    mergeDayStatsChar(ensure(dstDay,c),ds)
                 end
             end
         end
@@ -3394,31 +3429,6 @@ local function mergeCounterMap(dstMap, srcMap)
             dstMap[k] = (tonumber(dstMap[k]) or 0) + v
         elseif dstMap[k] == nil then
             dstMap[k] = v
-        end
-    end
-end
-
-local function mergeDayStatsChar(dstStats, srcStats)
-    if type(srcStats) ~= "table" then return end
-    for k, v in pairs(srcStats) do
-        if k == "tiers" and type(v) == "table" then
-            local dstTiers = ensure(dstStats, "tiers")
-            for tier, td in pairs(v) do
-                if type(td) == "table" then
-                    local dt = ensure(dstTiers, tier)
-                    for tk, tv in pairs(td) do
-                        if type(tv) == "number" then
-                            dt[tk] = (tonumber(dt[tk]) or 0) + tv
-                        elseif dt[tk] == nil then
-                            dt[tk] = tv
-                        end
-                    end
-                end
-            end
-        elseif type(v) == "number" then
-            dstStats[k] = (tonumber(dstStats[k]) or 0) + v
-        elseif dstStats[k] == nil then
-            dstStats[k] = v
         end
     end
 end

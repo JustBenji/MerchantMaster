@@ -635,7 +635,6 @@ do
             econKey = "Normal-Horde", rangeKey = "7d", filterKey = "all",
             allStocks = { mockStock1, mockStock2 },
             stocks = { mockStock1, mockStock2 },
-            mostActive = { mockStock1, mockStock2 },
             selectedStock = mockStock1,
             slides = {
                 {
@@ -717,12 +716,8 @@ do
             "Stage Profit bar #" .. i .. " uses SetColorTexture(1,1,1,1) before SetGradient")
     end
 
-    -- MOST ACTIVE separates xNN count into dedicated row.countFs
-    local actRow1 = view._active.rows[1]
-    check(actRow1:IsShown() and actRow1.nameFs:GetText() == "Major Mana Potion",
-        "MOST ACTIVE row.nameFs holds clean item name without glued xNN (got '" .. tostring(actRow1.nameFs:GetText()) .. "')")
-    check(actRow1.countFs and actRow1.countFs:GetText() == "x24",
-        "MOST ACTIVE separates 'x24' into dedicated row.countFs (got '" .. tostring(actRow1.countFs and actRow1.countFs:GetText()) .. "')")
+    -- UI-089: Retired hidden MOST ACTIVE panel is no longer allocated
+    check(view._active == nil, "UI-089: retired _active panel is not allocated")
 
     -- Right Rail removes :upper() and uses natural Title Case + smooth sparklines
     local railTile1 = view._rail.tiles[1]

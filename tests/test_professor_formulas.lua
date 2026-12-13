@@ -300,26 +300,33 @@ do
 		resetCaches()
 	end
 
-	-- Verify CompareOvertimeForProfession monotonicity across all 10 professions in cheapest (Vendor Net) mode
+	-- Verify Working Overtime (OT 5/5 vs OT 0/5) monotonicity across all 10 professions in cheapest (Vendor Net) mode
 	-- (In smart mode, a net-profitable AH step crafted fewer times under OT 5/5 can legitimately earn less AH profit.)
-	local otMatrix = MP.BuildAllProfessionsOvertimeMatrix({
-		useFullRange = true,
-		goalMode = "cheapest",
-		recipeFilter = "trainer_vendor",
-		useOwned = false,
-	})
-	check(#otMatrix == #MP.PROF_ORDER, "Overtime matrix returns all " .. tostring(#MP.PROF_ORDER) .. " professions")
-	for _, row in ipairs(otMatrix) do
-		check(row.r0 and not row.r0.unreachable and row.r5 and not row.r5.unreachable,
-			"Overtime matrix reachable for " .. tostring(row.profKey))
+	check(MP.CompareOvertimeForProfession == nil and MP.BuildAllProfessionsOvertimeMatrix == nil,
+		"AH-053: Dead overtime matrix exports removed")
+	for _, pk in ipairs(MP.PROF_ORDER) do
+		local pInfo = MP.PROFESSIONS[pk]
+		local commonOpts = {
+			startSkill = pInfo.defaultStart or 1,
+			targetSkill = 300,
+			ignoreCharLevel = true,
+			goalMode = "cheapest",
+			recipeFilter = "trainer_vendor",
+			useOwned = false,
+		}
+		local opts0, opts5 = { overtimeRank = 0 }, { overtimeRank = 5 }
+		for k, v in pairs(commonOpts) do opts0[k] = v; opts5[k] = v end
+		local r0 = MP.SolveProfessionPath(pk, opts0)
+		local r5 = MP.SolveProfessionPath(pk, opts5)
+		check(r0 and not r0.unreachable and r5 and not r5.unreachable,
+			"Overtime solve reachable for " .. tostring(pk))
+		local goldSaved = (r0.netCost or 0) - (r5.netCost or 0)
 		-- Under OT 5/5, crafts normally decrease; allow sub-craft chain upticks only when switching to a strictly cheaper chain
-		check((row.crafts5 or 99999) <= (row.crafts0 or 0) or ((row.goldSaved or 0) > 0 and (row.crafts5 or 99999) <= (row.crafts0 or 0) + 60),
+		check((r5.totalCrafts or 99999) <= (r0.totalCrafts or 0) or (goldSaved > 0 and (r5.totalCrafts or 99999) <= (r0.totalCrafts or 0) + 60),
 			string.format("OT 5/5 crafts <= OT 0/5 (or strictly cheaper chain) for %s (%d <= %d, saved=%dc)",
-				row.profKey, row.crafts5 or -1, row.crafts0 or 0, row.goldSaved or 0))
-		check((row.goldSaved or -1) >= -50,
-			string.format("OT 5/5 has no green-farm gold inversion for %s (goldSaved=%dc)", row.profKey, row.goldSaved or 0))
-		check(type(row.levelingCost0) == "number" and type(row.levelingCost5) == "number" and type(row.levelingSaved) == "number",
-			"Overtime row exposes levelingCost0/5/Saved for " .. tostring(row.profKey))
+				pk, r5.totalCrafts or -1, r0.totalCrafts or 0, goldSaved))
+		check(goldSaved >= -50,
+			string.format("OT 5/5 has no green-farm gold inversion for %s (goldSaved=%dc)", pk, goldSaved))
 	end
 end
 
@@ -474,10 +481,14 @@ do
 	check(next(freshProf.knownSpells or {}) == nil, "Fresh install seeds zero personal knownSpells keys")
 	check(next(freshProf.profTargets or {}) == nil, "Fresh install seeds zero personal profTargets")
 	check(freshProf.trainerCosts["Sinister Strike"] == nil and freshProf.trainerCosts["Stealth"] == nil
-		and freshProf.trainerCosts["Backstab"] == nil and freshProf.trainerCosts["Kidney Shot"] == nil,
-		"Fresh install seeds zero Rogue combat class spells in trainerCosts")
-	check(freshProf.trainerCosts["Mana Potion"] == 5000 and freshProf.trainerReqs and freshProf.trainerReqs.alchemy ~= nil,
-		"Fresh install preserves static profession trainer costs and requirements")
+		and freshProf.trainerCosts["Backstab"] == nil and freshProf.trainerCosts["Kidney Shot"] == nil
+		and next(freshProf.trainerCosts or {}) == nil and next(freshProf.trainerReqs or {}) == nil
+		and freshProf.minimap == nil and freshProf.window == nil,
+		"AH-053: Fresh install does not copy static trainer seed or dead minimap/window tables into SavedVariables")
+	local manaPotRec = MP.RECIPE_BY_SPELL and MP.RECIPE_BY_SPELL[3452]
+	local reqMana = manaPotRec and MP.GetEffectiveRecipeReqs(manaPotRec, freshProf, "alchemy")
+	check(reqMana == 160 and MP.RECIPE_BY_SPELL == MP.RECIPES_BY_SPELL and MP.PROF_BY_SPELL == nil,
+		"AH-053: Static trainer seed fallback resolves Alchemy Mana Potion req=160 and RECIPIES alias is intact")
 	_G.MerchantMasterDB = savedMMDB
 	_G.MerchantProfessorDB = savedMPDB
 
@@ -1348,17 +1359,6 @@ do
 		db.recipeFilter = savedFilter
 		ns.GetMerchantReputation = origGetRep
 
-		-- 9q-5: CompareOvertimeForProfession caches both overtimeRank=0 and overtimeRank=5 safely
-		resetCaches()
-		local tCold0 = os.clock()
-		local cmp1 = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
-		local coldMs = (os.clock() - tCold0) * 1000
-		local tHit0 = os.clock()
-		local cmp2 = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
-		local hitMs = (os.clock() - tHit0) * 1000
-		check(cmp1 and cmp2 and cmp1.r0 == cmp2.r0 and cmp1.r5 == cmp2.r5 and cmp1.r0 ~= cmp1.r5,
-			string.format("CompareOvertimeForProfession caches r0 and r5 independently (cold=%.2fms hit=%.2fms)", coldMs, hitMs))
-
 		-- 9q-6: Data_CratesAndWrits writ 264132 (Arcanite Skeleton Key) trainer metadata + WRIT_ACQ_BY_WRIT_ID removed
 		check(ns.WRIT_ACQ_BY_WRIT_ID == nil, "Dead table ns.WRIT_ACQ_BY_WRIT_ID is removed")
 		local keyWrit = nil
@@ -1368,30 +1368,8 @@ do
 		check(keyWrit ~= nil and keyWrit.acqType == "trainer" and keyWrit.recipeItemID == nil and keyWrit.recipeName == nil,
 			"Writ 264132 (Arcanite Skeleton Key) has acqType='trainer' and no recipe item matching Data_Recipes.lua")
 
-		-- 9r. Round-2 Regressions: CompareOvertimeForProfession shares candidate evals + 5 Calculators builders pcall-safe
-		resetCaches()
-		local origEvalRec = MP.EvaluateRecipeForSolver
-		local evalCallsSingle = 0
-		MP.EvaluateRecipeForSolver = function(...)
-			evalCallsSingle = evalCallsSingle + 1
-			return origEvalRec(...)
-		end
-		MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 300, overtimeRank = 0, forceRecompute = true })
-		MP.EvaluateRecipeForSolver = origEvalRec
-		resetCaches()
-		local evalCallsCompare = 0
-		MP.EvaluateRecipeForSolver = function(...)
-			evalCallsCompare = evalCallsCompare + 1
-			return origEvalRec(...)
-		end
-		local cmpShared = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
-		MP.EvaluateRecipeForSolver = origEvalRec
-		check(cmpShared and cmpShared.r0 and cmpShared.r5 and evalCallsCompare == evalCallsSingle,
-			string.format("R2: CompareOvertimeForProfession shares evaluated candidates between r0 and r5 (single=%d compare=%d)", evalCallsSingle, evalCallsCompare))
-
+		-- 9r. Round-2 Regressions: 3 Calculators builders pcall-safe
 		local guardedBuilders = {
-			"BuildWritProfitRows",
-			"BuildCrateMaterialRows",
 			"BuildProfitSpreadRows",
 			"BuildOutlierRows",
 			"BuildDashboardInsights",

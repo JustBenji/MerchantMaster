@@ -82,16 +82,6 @@ stats.Get(recipe,explicitContext)
 check(banks[#banks]~=callerBank,'caller-supplied bank is not reused across a changed price version')
 local ok=pcall(stats.Get,{name='broken',fail=true},sc)
 check(not ok and depth==0,'failed recipe closes its evaluation')
-local metadataRow={recipe={outputItemID=1,name='Old'},name='Old',ownedOutputQty=0,sellable=true,vendorSell=0}
-statsNS.ItemName=function() return 'Resolved' end
-statsNS.ItemIcon=function() return 123 end
-statsNS.IsItemSellable=function() return true end
-statsNS.GetVendorSellPrice=function() return nil end
-check(not stats.RepairItems({metadataRow},sc,{[1]=true}),'metadata-only resolution preserves economic version')
-check(metadataRow.name=='Resolved' and metadataRow.icon==123,'metadata repair updates same row object')
-statsNS.IsItemSellable=function() return false end
-check(stats.RepairItems({metadataRow},sc,{[1]=true}),'resolved binding creates economic update')
-check(stats.RepairItems({{recipe={reagents={{itemID=2}}}}},sc,{[2]=true}),'reagent metadata can require revaluation')
 local favorCalls=0
 statsNS.BuildCrateRows=function() favorCalls=favorCalls+1;return {},{pricePerToken=5} end
 local normalBuild=statsNS.BuildRecipeRow
@@ -214,8 +204,7 @@ local recipes=live.RecipeStats.GetCatalog()
 for _,entry in ipairs(recipes) do check(rowBuilds[entry.recipe]==1,'real recipe computed once through host pause/storm') end
 local shown=nativeBox._dp:GetCollection()
 check(#shown==#recipes,'real host commits complete catalog')
-check(acceptedState.favorWarmed and type(acceptedState.favorWarmMS)=='number','first Favor cost measured separately on accepted dataset')
-print(string.format('MEASURE SUPERLIST_FIRST_FAVOR_MS=%.3f',acceptedState.favorWarmMS))
+check(acceptedState.favorWarmed,'first Favor cost warmed on accepted dataset')
 provider.Cancel();provider.Refresh(context);drain()
 for _,entry in ipairs(recipes) do check(rowBuilds[entry.recipe]==1,'real completed version reused on reopen') end
 local sample=shown[1]

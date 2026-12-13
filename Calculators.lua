@@ -584,24 +584,14 @@ end
 -- 2. Recursive Sub-Craft Cost Engine (e.g. Cured Medium Hide, Bolt of Cloth, Smelted Bars, Parts)
 ---------------------------------------------------------------------------------------------------
 
-local function matchesParentProfession(recProf, parentProf, parentProfs, allowMiningSmelt)
+local function matchesParentProfession(recProf, parentProf, parentProfs)
 	if not isSafeVendorString(recProf) then return false end
-	if isSafeVendorString(parentProf) then
-		if recProf == parentProf then return true end
-		if allowMiningSmelt and recProf == "mining" and (parentProf == "blacksmithing" or parentProf == "engineering") then
-			return true
-		end
+	if isSafeVendorString(parentProf) and recProf == parentProf then
+		return true
 	end
 	if isSafeTable(parentProfs) then
 		local pv = parentProfs[recProf]
 		if not (issecretvalue and issecretvalue(pv)) and pv then return true end
-		if allowMiningSmelt and recProf == "mining" then
-			local bs, eng = parentProfs["blacksmithing"], parentProfs["engineering"]
-			if (not (issecretvalue and issecretvalue(bs)) and bs)
-				or (not (issecretvalue and issecretvalue(eng)) and eng) then
-				return true
-			end
-		end
 	end
 	return false
 end
@@ -614,7 +604,7 @@ function ns.SelectBestRecipeForItem(itemID, parentProf, profMap, parentProfs)
 	local best, bestScore = nil, 999999
 	for _, rec in ipairs(list) do
 		local score = (rec.skill or 1)
-		if matchesParentProfession(rec.prof, parentProf, parentProfs, false) then
+		if matchesParentProfession(rec.prof, parentProf, parentProfs) then
 			score = score - 10000
 		elseif isSafeTable(profMap) and rec.prof and profMap[rec.prof] then
 			score = score - 5000
@@ -641,7 +631,7 @@ function ns.GetRecipeCraftEligibility(recipe, profMap, parentProf, parentProfs, 
 	if not isSafeTable(recipe) then return false, false end
 	local anyChar = (not (issecretvalue and issecretvalue(recipe.anyChar))) and (recipe.anyChar == true) or false
 	local recProf = isSafeVendorString(recipe.prof) and recipe.prof or nil
-	local sameProf = anyChar or matchesParentProfession(recProf, parentProf, parentProfs, false)
+	local sameProf = anyChar or matchesParentProfession(recProf, parentProf, parentProfs)
 	local rawSkill = (recProf and isSafeTable(profMap)) and profMap[recProf] or nil
 	local skill = isSafeVendorNumber(rawSkill) and rawSkill or nil
 	local reqSkill = isSafeVendorNumber(recipe.skill) and recipe.skill or 1
@@ -3655,47 +3645,7 @@ local function appendTurnInQueueGroups(groups, db, opts, planOpts)
 		end
 	end
 
-	local crateSummary = { feederCount = 0, entries = {} }
-	local crateQ = (type(db) == "table" and db.crateTurnInQueue) or opts.crateTurnInQueue
-	local crateRows
-	for _, target in ipairs(sortedTurnInQueue(crateQ)) do
-		local entry, count = target.entry, target.count
-		local crateID = queuedCrateID(target)
-		local row = type(entry.row) == "table" and entry.row
-			or ((entry.matDetails or entry.reagentID) and entry)
-			or findTurnInRow(opts.crateRowsByID, crateID, entry.rowKey)
-			or findTurnInRow(opts.crateRows, crateID, entry.rowKey)
-		crateID = crateIDFromRow(row) or crateID
-		if not row and crateID and ns.BuildCrateRows then
-			if not crateRows then
-				crateRows = ns.BuildCrateRows({
-					bestOnly = true, crateMode = planOpts.crateMode,
-					subCraftMode = planOpts.subCraftMode, subCraftOverrides = planOpts.subCraftOverrides,
-					ownedCounts = planOpts.ownedCounts, ownedCountsByID = planOpts.ownedCountsByID,
-					profMap = planOpts.profMap, repState = planOpts.repState,
-				}) or {}
-			end
-			row = findTurnInRow(crateRows, crateID, entry.rowKey)
-		end
-		if crateID then
-			row = row or findTurnInRow(ns.CRATES, crateID) or {}
-			local demand = {}
-			local missing = appendCrateTurnInDemand(demand, row, count, crateID)
-			local name = row.crateFullName or row.name or row.crateName or ns.ItemName(crateID)
-			local removeRef = {
-				sourceKind = "crate_turnin", crateID = crateID, rowKey = entry.rowKey or row.rowKey,
-				queueKey = target.key, index = target.index,
-			}
-			groups[#groups + 1] = {
-				key = "crate_turnin:" .. tostring(entry.rowKey or target.key),
-				mainName = name, mainItemID = crateID, qty = count, sourceKind = "crate_turnin", sourceLabel = "Crate Turn-In",
-				removeRef = removeRef, demandList = demand, missingDemandCount = missing,
-			}
-			crateSummary.feederCount = crateSummary.feederCount + count
-			crateSummary.entries[#crateSummary.entries + 1] = { row = row, crateID = crateID, count = count, removeRef = removeRef }
-		end
-	end
-	return forgedTargets, forgedByRef, crateSummary
+	return forgedTargets, forgedByRef
 end
 
 local function buildUnifiedShoppingListImpl(db, opts)
@@ -3781,58 +3731,7 @@ local function buildUnifiedShoppingListImpl(db, opts)
 		groups[#groups + 1] = g
 	end
 
-	-- 2. Writ Craft Queue (map: requiredItemID -> qty)
-	local writCraftKeys = sortedPositiveQueueKeys(db.writCraftQueue)
-	if #writCraftKeys > 0 then
-		local writByReqID = {}
-		for _, w in ipairs(ns.WRITS or {}) do
-			if w.requiredItemID and not writByReqID[w.requiredItemID] then
-				writByReqID[w.requiredItemID] = w
-			end
-		end
-		for _, k in ipairs(writCraftKeys) do
-			local reqQty = math.floor((tonumber(db.writCraftQueue[k]) or 0) + 0.5)
-			local rowHit = opts.writProfitRowsByItemID and opts.writProfitRowsByItemID[k] or nil
-			local writ = rowHit and rowHit.writ or writByReqID[k]
-			local reagents, numMade, prof, mainName
-			if rowHit and rowHit.craftBreakdown and #rowHit.craftBreakdown > 0 then
-				reagents = rowHit.craftBreakdown
-				numMade = rowHit.numMade or 1
-				prof = rowHit.prof
-				mainName = rowHit.name
-			elseif writ then
-				reagents = writ.reagents
-				numMade = writ.numMade or 1
-				prof = writ.prof
-				mainName = ns.ItemName(k, writ.name)
-			else
-				local rec = ns.SelectBestRecipeForItem and ns.SelectBestRecipeForItem(tonumber(k), nil, profMap) or nil
-				if rec then
-					reagents = ns.ResolveRecipeReagents(rec)
-					numMade = rec.numMade or 1
-					prof = rec.prof
-					mainName = ns.ItemName(k, rec.name)
-				end
-			end
-			local made = math.max(1, tonumber(numMade) or 1)
-			local batches = math.ceil(reqQty / made)
-			local demand = resolveDemandFromReagents(reagents, batches, prof)
-			groups[#groups + 1] = {
-				key = "writ_craft:" .. tostring(k),
-				mainName = mainName or (tonumber(k) and ns.ItemName(tonumber(k))) or ("Writ Craft #" .. tostring(k)),
-				mainItemID = tonumber(k),
-				prof = prof,
-				qty = (#demand > 0) and (batches * made) or reqQty,
-				batches = batches,
-				sourceKind = "writ_craft",
-				sourceLabel = "Writ Craft",
-				removeRef = { sourceKind = "writ_craft", itemID = k },
-				demandList = demand,
-			}
-		end
-	end
-
-	-- 3. Spread Queue (map: itemID -> qty)
+	-- 2. Spread Queue (map: itemID -> qty)
 	local spreadKeys = sortedPositiveQueueKeys(db.spreadQueue)
 	if #spreadKeys > 0 then
 		for _, k in ipairs(spreadKeys) do
@@ -4005,7 +3904,7 @@ local function buildUnifiedShoppingListImpl(db, opts)
 		deductOwned = deductOwned,
 		spentPool = opts.spentPool,
 	}
-	local forgedTargets, forgedByRef, crateSummary = appendTurnInQueueGroups(groups, db, opts, shopOpts)
+	local forgedTargets, forgedByRef = appendTurnInQueueGroups(groups, db, opts, shopOpts)
 	local outRows, grandTotalCost, grandMissing, meta = ns.BuildHierarchicalShoppingList(groups, shopOpts)
 
 	meta.buyList, meta.craftQueue = {}, {}
@@ -4041,7 +3940,6 @@ local function buildUnifiedShoppingListImpl(db, opts)
 		forgedSummary.leftoverFavor = forgedSummary.leftoverFavor + plan.leftoverFavor
 	end
 	meta.forgedTurnInQueue = forgedSummary
-	meta.crateTurnInQueue = crateSummary
 	return outRows, grandTotalCost, grandMissing, meta
 end
 
@@ -4051,236 +3949,6 @@ function ns.BuildUnifiedShoppingList(db, opts)
 	ns.EndEval()
 	if not ok then error(r1, 0) end
 	return r1, r2, r3, r4
-end
-
-local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts)
-	opts = opts or {}
-	local profMap = opts.profMap or ns.GetPlayerProfessions()
-	local repState = opts.repState or ns.GetMerchantReputation()
-	local counts = opts.ownedCounts or {}
-	local countsByID = isSafeTable(opts.ownedCountsByID) and opts.ownedCountsByID or nil
-	local subMode = opts.subCraftMode or "smart"
-	local overrides = opts.subCraftOverrides
-	local deductOwned = (opts.deductOwned == true)
-	local applyAHCut = (opts.applyAHCut ~= false)
-
-	local queueEntries = {}
-	if type(orderQueue) == "table" then
-		for _, q in ipairs(orderQueue) do
-			local qQty = math.floor((tonumber(q and q.qty) or 0) + 0.5)
-			if qQty > 0 then
-				local qRec = ns.ResolveCraftingOrderRecipe(q, profMap, false)
-				if qRec then
-					local qMade = math.max(1, tonumber(qRec.numMade) or 1)
-					local qBatches = math.ceil(qQty / qMade)
-					local qOut = qBatches * qMade
-					local qReused = tonumber(q.reusedQty) or 0
-					queueEntries[#queueEntries + 1] = {
-						recipe = qRec,
-						idx = qRec.idx,
-						spellID = qRec.spellID,
-						outputItemID = qRec.outputItemID,
-						prof = qRec.prof,
-						name = ns.GetRecipeDisplayName(qRec),
-						reqQty = qQty,
-						batches = qBatches,
-						actualOutput = qOut,
-						reagentOverride = (type(q.reagentOverride) == "table" and #q.reagentOverride > 0) and q.reagentOverride or nil,
-						reusedQty = (qReused > 0) and math.min(qOut, math.floor(qReused + 0.5)) or nil,
-					}
-				end
-			end
-		end
-	end
-
-	local queueGroups = ns.BuildCraftOrderGroups(queueEntries)
-	local queueRows, queueCost, queueMissing = {}, 0, 0
-	if #queueGroups > 0 then
-		queueRows, queueCost, queueMissing = ns.BuildHierarchicalShoppingList(queueGroups, {
-			profMap = profMap,
-			repState = repState,
-			subCraftMode = subMode,
-			subCraftOverrides = overrides,
-			ownedCounts = counts,
-			ownedCountsByID = countsByID,
-			deductOwned = deductOwned,
-		})
-	end
-
-	local completeQueueCost = 0
-	if #queueEntries > 0 then
-		if queueMissing == 0 then
-			completeQueueCost = queueCost
-		else
-			completeQueueCost = nil
-		end
-	end
-
-	local recipe
-	if activeRef ~= nil then
-		recipe = ns.ResolveCraftingOrderRecipe(activeRef, profMap, false)
-	else
-		recipe = ns.ResolveCraftingOrderRecipe(nil, profMap, true)
-	end
-	if not recipe then
-		if #queueEntries > 0 then
-			return {
-				recipe = nil,
-				row = nil,
-				queueEntries = queueEntries,
-				queueRows = queueRows,
-				queueCost = completeQueueCost,
-				rawQueueCost = queueCost,
-				queueMissing = queueMissing,
-			}
-		end
-		return nil
-	end
-
-	local row = ns.BuildRecipeRow(recipe, {
-		profMap = profMap,
-		repState = repState,
-		ownedCounts = counts,
-		applyAHCut = applyAHCut,
-		subCraftMode = subMode,
-		subCraftOverrides = overrides,
-		outlierPrices = opts.outlierPrices,
-		priceBank = opts.priceBank,
-	})
-
-	local numMade = math.max(1, tonumber(recipe.numMade) or tonumber(row.numMade) or 1)
-	local reqQty = math.max(1, math.floor((tonumber(targetQty) or numMade) + 0.5))
-	local batches = math.ceil(reqQty / numMade)
-	local actualOutput = batches * numMade
-
-	local reagents = ns.ResolveRecipeReagents(recipe) or {}
-	local demand = {}
-	for _, pair in ipairs(reagents) do
-		if pair[1] and pair[2] and pair[2] > 0 then
-			demand[#demand + 1] = {
-				itemID = pair[1],
-				qty = pair[2] * batches,
-				role = "Reagent",
-				parentProf = recipe.prof,
-			}
-		end
-	end
-
-	local orderRows, orderCost, missingCount = ns.BuildShoppingListRows(demand, {
-		profMap = profMap,
-		repState = repState,
-		subCraftMode = subMode,
-		subCraftOverrides = overrides,
-		ownedCounts = counts,
-		ownedCountsByID = countsByID,
-		deductOwned = deductOwned,
-	})
-	local _, buyAllCost, buyMissing = ns.BuildShoppingListRows(demand, {
-		profMap = profMap,
-		repState = repState,
-		subCraftMode = "buy_only",
-		subCraftOverrides = nil,
-		ownedCounts = counts,
-		ownedCountsByID = countsByID,
-		deductOwned = deductOwned,
-	})
-	local _, bestAllSubCost, bestAllMissing = ns.BuildShoppingListRows(demand, {
-		profMap = profMap,
-		repState = repState,
-		subCraftMode = "all_sub",
-		subCraftOverrides = nil,
-		ownedCounts = counts,
-		ownedCountsByID = countsByID,
-		deductOwned = deductOwned,
-	})
-	local _, smartMyProfCost, smartMissing = ns.BuildShoppingListRows(demand, {
-		profMap = profMap,
-		repState = repState,
-		subCraftMode = "smart",
-		subCraftOverrides = nil,
-		ownedCounts = counts,
-		ownedCountsByID = countsByID,
-		deductOwned = deductOwned,
-	})
-
-	local craftableMatCount, selfCraftCount, canDoSelfCount, needProfSelfCount = 0, 0, 0, 0
-	local seenCraftable, seenSelf = {}, {}
-	for _, r in ipairs(orderRows) do
-		local rKey = r.itemID or r.name
-		if rKey and (r.craftUnitPrice ~= nil or r.craftProfLabel ~= nil) and not seenCraftable[rKey] then
-			seenCraftable[rKey] = true
-			craftableMatCount = craftableMatCount + 1
-		end
-		if r.makeMyself and rKey and not seenSelf[rKey] then
-			seenSelf[rKey] = true
-			selfCraftCount = selfCraftCount + 1
-			if r.craftCanDo then
-				canDoSelfCount = canDoSelfCount + 1
-			else
-				needProfSelfCount = needProfSelfCount + 1
-			end
-		end
-	end
-
-	local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
-	local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
-	local unitGross = row.ahValue or row.unitAH
-	local grossSale = (row.sellable and unitGross) and (unitGross * actualOutput) or nil
-	local netSale = grossSale and ((applyAHCut and not row.usedVendorFloor) and math.floor(grossSale * ahNetMult + 0.5) or grossSale) or nil
-	local completeOrderCost = (missingCount == 0 and #demand > 0) and orderCost or (#demand == 0 and 0 or nil)
-	local completeBuyAllCost = (buyMissing == 0 and #demand > 0) and buyAllCost or nil
-	local completeBestSubCost = (bestAllMissing == 0 and #demand > 0) and bestAllSubCost or nil
-	local completeSmartCost = (smartMissing == 0 and #demand > 0) and smartMyProfCost or nil
-	local netProfit = (netSale ~= nil and completeOrderCost ~= nil) and (netSale - completeOrderCost) or nil
-	local marginPct = (netProfit ~= nil and completeOrderCost and completeOrderCost > 0) and ((netProfit / completeOrderCost) * 100) or nil
-	local dailySold = row.dailySold
-	if type(opts.salesPerDay) == "number" then
-		dailySold = opts.salesPerDay
-	elseif opts.statsContext and ns.RecipeStats and ns.RecipeStats.Get then
-		local okStat, statRow = pcall(ns.RecipeStats.Get, recipe, opts.statsContext)
-		if okStat and type(statRow) == "table" and type(statRow.salesPerDay) == "number" then
-			dailySold = statRow.salesPerDay
-		end
-	end
-
-	return {
-		recipe = recipe,
-		row = row,
-		reqQty = reqQty,
-		numMade = numMade,
-		batches = batches,
-		actualOutput = actualOutput,
-		orderRows = orderRows,
-		orderCost = completeOrderCost,
-		rawOrderCost = orderCost,
-		missingCount = missingCount,
-		buyAllCost = completeBuyAllCost,
-		bestAllSubCost = completeBestSubCost,
-		smartMyProfCost = completeSmartCost,
-		savingsVsBuyAll = (completeBuyAllCost and completeOrderCost) and (completeBuyAllCost - completeOrderCost) or nil,
-		craftableMatCount = craftableMatCount,
-		selfCraftCount = selfCraftCount,
-		canDoSelfCount = canDoSelfCount,
-		needProfSelfCount = needProfSelfCount,
-		grossSale = grossSale,
-		netSale = netSale,
-		netProfit = netProfit,
-		marginPct = marginPct,
-		dailySold = dailySold,
-		queueEntries = queueEntries,
-		queueRows = queueRows,
-		rawQueueCost = queueCost,
-		queueCost = completeQueueCost,
-		queueMissing = queueMissing,
-	}
-end
-
-function ns.BuildCraftingOrderPlan(activeRef, targetQty, orderQueue, opts)
-	ns.BeginEval(opts and opts.priceBank)
-	local ok, res = pcall(buildCraftingOrderPlanImpl, activeRef, targetQty, orderQueue, opts)
-	ns.EndEval()
-	if not ok then error(res, 0) end
-	return res
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -5898,408 +5566,7 @@ function ns.BuildWritTurnInShoppingList(writRows, writTurnInQueue, opts)
 end
 
 ---------------------------------------------------------------------------------------------------
--- 7. Craftsman's Writ Crafter Profit Explorer + Craft Queue Shopping List
----------------------------------------------------------------------------------------------------
-
-local function buildWritProfitRowsImpl(opts)
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
-	local profFilter = opts.profFilter or "all"
-	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
-	local demandFilter = opts.demandFilter or "all"
-	local craftableFilter = opts.craftableFilter or "all"
-	local applyAHCut = (opts.applyAHCut ~= false)
-	local postDuration = tonumber(opts.postDuration) or 1
-	local subMode = opts.subCraftMode or "smart"
-	local overrides = opts.subCraftOverrides
-	local craftQueue = opts.craftQueue or {}
-	local profMap = opts.profMap or ns.GetPlayerProfessions()
-	local repState = opts.repState or ns.GetMerchantReputation()
-
-	local rows = {}
-	local bestProfitRow = nil
-	local profitableCount, totalMatched = 0, 0
-	local summary = {
-		canCraftCount = 0,
-		monopolyCount = 0,
-		highTurnCount = 0,
-		hotCount = 0,
-		coldCount = 0,
-	}
-
-	for idx, writ in ipairs(ns.WRITS) do
-		local srcPass = (not ns.MatchesRecipeSourceFilter)
-			or ns.MatchesRecipeSourceFilter(writ, opts.recipeSources, opts.merchantVendorOnly, opts.sourceFilter)
-		if srcPass then
-		local unlock = ns.EvaluateUnlock(writ.prof, writ.skill, 0, 0, writ, profMap, repState)
-		if ns.MatchesGlobalFilters(writ.prof, unlock, profFilter, unlockFilter) then
-			local craftAbility = ns.EvaluateCraftAbility(writ, profMap, repState)
-			if ns.MatchesCraftableFilter(craftAbility, craftableFilter) then
-				local listed = ns.GetNumListed(writ.requiredItemID)
-				local dailySold = ns.GetDailySold(writ.requiredItemID)
-				local demand = ns.EvaluateMarketDemand(listed, dailySold, true)
-				if ns.MatchesDemandFilter(demand, demandFilter) then
-					local itemName = ns.ItemName(writ.requiredItemID, writ.requiredItemName)
-					local writFull = ns.ItemName(writ.itemID, writ.name)
-					local writShort = writFull:gsub("^Craftsman's Writ:%s*", "")
-					if needle == ""
-						or itemName:lower():find(needle, 1, true)
-						or writShort:lower():find(needle, 1, true)
-						or writ.prof:lower():find(needle, 1, true)
-						or (craftAbility.howShort and craftAbility.howShort:lower():find(needle, 1, true))
-						or (craftAbility.howDetail and craftAbility.howDetail:lower():find(needle, 1, true))
-						or (demand.tierKey and demand.tierKey:lower():find(needle, 1, true)) then
-						totalMatched = totalMatched + 1
-
-						local craftCost, breakdown, craftSrc, directCraftCost, usedSubCraft = ns.ComputeSmartCraftCost(
-							writ.reagents, writ.numMade or 1, writ.requiredItemID, {
-								parentProf = writ.prof,
-								profMap = profMap,
-								subCraftMode = subMode,
-								subCraftOverrides = overrides,
-							}
-						)
-						local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
-						local cutRate = (type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05
-						local listingDeposit, depositExact, vendorSell = ns.GetAHListingDeposit(writ.requiredItemID, postDuration, 1, nil, econKey)
-						local val = ns.ResolveOutputSaleValuation(
-							writ.requiredItemID,
-							listed,
-							true,
-							craftCost,
-							applyAHCut,
-							opts.outlierPrices
-						)
-						local ahPrice, ahSource = val.ahValue, val.ahSource
-						local ahCut = (ahPrice and not val.usedVendorFloor) and math.floor(ahPrice * cutRate + 0.5) or nil
-
-						local profitPerItem, marginPct, orderProfit = val.profit, val.marginPct, nil
-						if profitPerItem ~= nil then
-							orderProfit = profitPerItem * writ.qty
-							if profitPerItem > 0 then
-								profitableCount = profitableCount + 1
-							end
-						end
-
-						if craftAbility.ableToCraft then summary.canCraftCount = summary.canCraftCount + 1 end
-						if demand.isMonopoly then summary.monopolyCount = summary.monopolyCount + 1 end
-						if demand.tierKey == "high_turn" then summary.highTurnCount = summary.highTurnCount + 1 end
-						if demand.isHot then summary.hotCount = summary.hotCount + 1 end
-						if demand.tierKey == "cold" then summary.coldCount = summary.coldCount + 1 end
-
-						local subSavings = (usedSubCraft and directCraftCost and craftCost and directCraftCost > craftCost)
-							and (directCraftCost - craftCost) or 0
-
-						local pObj = ns.PROF_BY_KEY[writ.prof]
-						local qQty = craftQueue[writ.requiredItemID] or 0
-
-						local row = {
-							idx = idx,
-							writ = writ,
-							writID = writ.itemID,
-							writName = writShort,
-							writFullName = writFull,
-							itemID = writ.requiredItemID,
-							recipeItemID = craftAbility.recipeItemID,
-							name = itemName,
-							icon = ns.ItemIcon(writ.requiredItemID, ns.QUESTION_ICON),
-							writQty = writ.qty,
-							rep = writ.rep,
-							numMade = writ.numMade or 1,
-							prof = writ.prof,
-							profLabel = (pObj and pObj.label or writ.prof) .. " " .. tostring(writ.skill),
-							profSort = (pObj and pObj.label or writ.prof) .. string.format("%03d", writ.skill),
-							skill = writ.skill,
-							unlock = unlock,
-							craftAbility = craftAbility,
-							canCraft = craftAbility.ableToCraft,
-							canCraftSort = craftAbility.sortScore,
-							demand = demand,
-							demandSort = demand.demandScore,
-							salesRatio = demand.salesRatio,
-							listedSort = demand.listedSort,
-							demandState = demand.stateLabel,
-							dailySold = dailySold,
-							craftCost = craftCost,
-							directCraftCost = directCraftCost,
-							usedSubCraft = usedSubCraft,
-							subSavings = subSavings,
-							craftBreakdown = breakdown,
-							craftSource = craftSrc,
-							listed = listed,
-							ahPrice = ahPrice,
-							ahValue = ahPrice,
-							ahSource = ahSource,
-							isUnlisted = val.isUnlisted,
-							isCustomPrice = val.isCustomPrice,
-							usedVendorFloor = val.usedVendorFloor,
-							lastKnownPrice = val.lastKnownPrice,
-							lastKnownSource = val.lastKnownSource,
-							ahListingCost = listingDeposit,
-							depositExact = depositExact,
-							vendorSell = vendorSell,
-							ahCut = ahCut,
-							profit = profitPerItem,
-							orderProfit = orderProfit,
-							marginPct = marginPct,
-							queuedQty = qQty,
-						}
-
-						if row.profit ~= nil and (not bestProfitRow or row.profit > bestProfitRow.profit) then
-							bestProfitRow = row
-						end
-						rows[#rows + 1] = row
-					end
-				end
-			end
-		end
-		end
-	end
-
-	return rows, bestProfitRow, profitableCount, totalMatched, summary
-end
-
-function ns.BuildWritProfitRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
-	local ok, rows, bestProfitRow, profitableCount, totalMatched, summary = pcall(buildWritProfitRowsImpl, opts)
-	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
-	ns.EndEval()
-	if not ok then error(rows, 0) end
-	return rows, bestProfitRow, profitableCount, totalMatched, summary
-end
-
--- Builds the Shopping List for the Writ Profit screen (from Craft Queue, or selected/top Writ item)
-function ns.BuildWritCraftShoppingList(writRowsByItemID, craftQueue, selectedItemID, opts)
-	opts = opts or {}
-	local targets = {}
-	local hasQueue = false
-	for itemID, qty in pairs(craftQueue or {}) do
-		if qty and qty > 0 and writRowsByItemID[itemID] then
-			hasQueue = true
-			targets[#targets + 1] = { row = writRowsByItemID[itemID], qty = qty }
-		end
-	end
-	table.sort(targets, function(a, b) return a.row.name < b.row.name end)
-
-	if not hasQueue and selectedItemID and writRowsByItemID[selectedItemID] then
-		local r = writRowsByItemID[selectedItemID]
-		targets[#targets + 1] = { row = r, qty = r.writQty or 1, isPreview = true }
-	end
-
-	local demandList = {}
-	local estRevenue, estDeposit = 0, 0
-	local applyAHCut = (opts.applyAHCut ~= false)
-	local postDuration = tonumber(opts.postDuration) or 1
-	local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
-	local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
-
-	for _, t in ipairs(targets) do
-		local r = t.row
-		local batches = math.ceil(t.qty / math.max(1, r.numMade or 1))
-		local actualProduced = batches * math.max(1, r.numMade or 1)
-		if r.ahPrice then
-			local unitNet = applyAHCut and math.floor(r.ahPrice * ahNetMult + 0.5) or r.ahPrice
-			estRevenue = estRevenue + (unitNet * actualProduced)
-		end
-		local dep = ns.GetAHListingDeposit(r.itemID, postDuration, actualProduced, nil, econKey)
-		if dep then estDeposit = estDeposit + dep end
-
-		for _, rg in ipairs(r.craftBreakdown or {}) do
-			demandList[#demandList + 1] = {
-				itemID = rg.itemID,
-				qty = rg.qty * batches,
-				role = "Reagent",
-				parentProf = r.prof,
-			}
-		end
-	end
-
-	local shoppingRows, totalCraftSpend, missingCount = ns.BuildShoppingListRows(demandList, opts)
-	local estProfit = (#targets > 0 and missingCount == 0 and estRevenue > 0) and (estRevenue - totalCraftSpend) or nil
-
-	return {
-		hasQueue = hasQueue,
-		targets = targets,
-		shoppingList = shoppingRows,
-		totalCraftCost = totalCraftSpend,
-		estNetRevenue = estRevenue,
-		estListingDeposit = estDeposit,
-		estTotalProfit = estProfit,
-	}
-end
-
----------------------------------------------------------------------------------------------------
--- 8. Most Profitable Waylaid Crate Materials Explorer (For Gatherers & Material Suppliers)
----------------------------------------------------------------------------------------------------
-
-local function buildCrateMaterialRowsImpl(opts)
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
-	local profFilter = opts.profFilter or "all"
-	local unlockFilter = opts.knownRecipesOnly and "known" or (opts.unlockFilter or "all")
-	local matTypeFilter = opts.matTypeFilter or "all" -- "all" | "gather" | "crafted"
-	local demandFilter = opts.demandFilter or "all"
-	local applyAHCut = (opts.applyAHCut ~= false)
-	local subMode = opts.subCraftMode or "smart"
-	local profMap = opts.profMap or ns.GetPlayerProfessions()
-	local repState = opts.repState or ns.GetMerchantReputation()
-
-	local rows = {}
-	local bestRow = nil
-	local totalMatched = 0
-
-	for _, crate in ipairs(ns.CRATES) do
-		local crateDisplay = ns.ItemName(crate.itemID, crate.name):gsub("^Waylaid Crate:%s*", "")
-		local tokens = ns.GetCrateReward(crate)
-
-		-- Find which bundle is currently the #1 cheapest filler for this crate (highest buyer demand!)
-		local cheapestBundleID, cheapestBundleCost = nil, nil
-		for _, b in ipairs(crate.bundles) do
-			local p = ns.GetItemMarketPrice(b.itemID)
-			if p then
-				local bTot = p * b.qty
-				if not cheapestBundleCost or bTot < cheapestBundleCost then
-					cheapestBundleCost, cheapestBundleID = bTot, b.itemID
-				end
-			end
-		end
-
-		for _, bundle in ipairs(crate.bundles) do
-			local id = bundle.itemID
-			local gatherInfo = ns.GATHER_BY_ITEM[id]
-			local craftOpt = ns.GetItemCraftOption(id, {
-				parentProf = bundle.prof,
-				profMap = profMap,
-				subCraftMode = subMode,
-			})
-			local isCraftedMat = (craftOpt ~= nil) and (gatherInfo == nil)
-			local isGatherOrFarm = not isCraftedMat
-
-			local passType = (matTypeFilter == "all")
-				or (matTypeFilter == "gather" and isGatherOrFarm)
-				or (matTypeFilter == "crafted" and isCraftedMat)
-
-			if passType then
-				local fakeRec = isGatherOrFarm and { source = "gather" } or (craftOpt and craftOpt.recipe)
-				local unlock = ns.EvaluateUnlock(bundle.prof, bundle.skill, 0, 0, fakeRec, profMap, repState)
-				if ns.MatchesGlobalFilters(bundle.prof, unlock, profFilter, unlockFilter) then
-					local matName = ns.ItemName(id, bundle.name)
-					if needle == ""
-						or matName:lower():find(needle, 1, true)
-						or crateDisplay:lower():find(needle, 1, true)
-						or bundle.prof:lower():find(needle, 1, true)
-						or (gatherInfo and gatherInfo.note and gatherInfo.note:lower():find(needle, 1, true)) then
-						local listed = ns.GetNumListed(id)
-						local dailySold = ns.GetDailySold(id)
-						local demand = ns.EvaluateMarketDemand(listed, dailySold, true)
-						if ns.MatchesDemandFilter(demand, demandFilter) then
-							totalMatched = totalMatched + 1
-							local unitCraftCost = isCraftedMat and craftOpt.unitCraftCost or 0
-							local val = ns.ResolveOutputSaleValuation(
-								id,
-								listed,
-								true,
-								unitCraftCost,
-								applyAHCut,
-								opts.outlierPrices
-							)
-							local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
-							local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
-							local ahPrice, ahSource = val.ahValue, val.ahSource
-							local bundleGross = ahPrice and (ahPrice * bundle.qty) or nil
-							local bundleNet = bundleGross and (
-								(applyAHCut and not val.usedVendorFloor) and math.floor(bundleGross * ahNetMult + 0.5) or bundleGross
-							) or nil
-
-							local bundleCraftCost = (unitCraftCost ~= nil) and (unitCraftCost * bundle.qty) or nil
-							local bundleProfit = (bundleNet ~= nil and bundleCraftCost ~= nil) and (bundleNet - bundleCraftCost) or nil
-							local dailyGoldVol = (ahPrice and dailySold) and math.floor(ahPrice * dailySold + 0.5) or nil
-							local isBestFiller = (cheapestBundleID == id)
-							local craftAbility = (isCraftedMat and craftOpt and craftOpt.recipe)
-								and ns.EvaluateCraftAbility(craftOpt.recipe, profMap, repState)
-								or nil
-
-							local pObj = ns.PROF_BY_KEY[bundle.prof]
-							local profLabel = pObj and (pObj.label .. " " .. tostring(bundle.skill)) or "Farm"
-
-							local row = {
-								itemID = id,
-								name = matName,
-								icon = ns.ItemIcon(id, ns.QUESTION_ICON),
-								crateID = crate.itemID,
-								crateName = crateDisplay,
-								crateQuality = crate.quality,
-								tokens = tokens,
-								bundleQty = bundle.qty,
-								crateLabel = string.format("%s (x%d)", crateDisplay, bundle.qty),
-								isBestFiller = isBestFiller,
-								isGather = isGatherOrFarm,
-								isCraftedMat = isCraftedMat,
-								gatherInfo = gatherInfo,
-								craftOpt = craftOpt,
-								craftAbility = craftAbility,
-								prof = bundle.prof,
-								profLabel = profLabel,
-								profSort = profLabel,
-								skill = bundle.skill,
-								unlock = unlock,
-								ahPrice = ahPrice,
-								ahValue = ahPrice,
-								ahSource = ahSource,
-								isUnlisted = val.isUnlisted,
-								isCustomPrice = val.isCustomPrice,
-								usedVendorFloor = val.usedVendorFloor,
-								lastKnownPrice = val.lastKnownPrice,
-								lastKnownSource = val.lastKnownSource,
-								vendorSell = val.vendorSell,
-								bundleValue = bundleGross,
-								craftCost = isCraftedMat and unitCraftCost or 0,
-								bundleProfit = bundleProfit,
-								listed = listed,
-								listedSort = (listed ~= nil) and listed or 999999,
-								dailySold = dailySold,
-								demand = demand,
-								demandSort = demand.demandScore,
-								dailyGoldVol = dailyGoldVol,
-							}
-
-							if row.dailyGoldVol ~= nil and (not bestRow or row.dailyGoldVol > bestRow.dailyGoldVol) then
-								bestRow = row
-							end
-							rows[#rows + 1] = row
-						end
-					end
-				end
-			end
-		end
-	end
-
-	if #rows == 0 and needle == "" and (profFilter ~= "all" or unlockFilter ~= "all") and not opts._isFallback then
-		local fbOpts = {}
-		for k, v in pairs(opts) do fbOpts[k] = v end
-		fbOpts.profFilter = "all"
-		fbOpts.unlockFilter = "all"
-		fbOpts._isFallback = true
-		local fbRows, fbBest, fbTotal = ns.BuildCrateMaterialRows(fbOpts)
-		return fbRows, fbBest, fbTotal, profFilter
-	end
-
-	return rows, bestRow, totalMatched, nil
-end
-
-function ns.BuildCrateMaterialRows(opts)
-	ns.BeginEval()
-	opts = opts or {}
-	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
-	local ok, rows, bestRow, totalMatched, fallbackFrom = pcall(buildCrateMaterialRowsImpl, opts)
-	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
-	ns.EndEval()
-	if not ok then error(rows, 0) end
-	return rows, bestRow, totalMatched, fallbackFrom
-end
-
----------------------------------------------------------------------------------------------------
--- 9. v3.0 Profit-Maximizing Engines: Profit Spread, Outliers (Custom Price), Dashboard & Simple View
+-- 7. v3.0 Profit-Maximizing Engines: Profit Spread, Outliers (Custom Price), Dashboard & Simple View
 ---------------------------------------------------------------------------------------------------
 
 ns.SPREAD_COUNTS = {
@@ -6951,6 +6218,7 @@ function ns.InvalidateProfitSpreadCache()
 	profitSpreadMemo.order = {}
 end
 
+-- Diagnostic/test-only memoization counters (asserted by tests/test_de_and_pricing.lua).
 function ns.GetProfitSpreadMemoStats()
 	return profitSpreadMemo.hits or 0, profitSpreadMemo.misses or 0, #(profitSpreadMemo.order or {})
 end
@@ -8025,7 +7293,7 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 			local okC, opt = pcall(ns.GetItemCraftOption, id, { economy = econ, econOverride = econ })
 			if ns.EndEval then ns.EndEval() end
 			if okC and type(opt) == "table" and not isSecTbl(opt) then
-				local rawUC = (not isSecVal(opt.unitCraftCost) and opt.unitCraftCost) or (not isSecVal(opt.unitCost) and opt.unitCost) or nil
+				local rawUC = (not isSecVal(opt.unitCraftCost) and opt.unitCraftCost) or nil
 				uc = tonumber(rawUC)
 			end
 		end

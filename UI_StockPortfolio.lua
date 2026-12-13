@@ -37,7 +37,6 @@ local C = {
     MAX_CURVE_PTS = 90,
     MAX_CURVE_SEGS = 220,
     MAX_AREA_STRIPS = 240,
-    MAX_BARS = 90,
     MAX_HITS = 90,
     MAX_X_LABELS = 6,
     MAX_GRID_TICKS = 4,
@@ -349,38 +348,6 @@ function H.fmtMoneyShort(copper, signed)
         return format("%s%ds", prefix, s)
     end
     return format("%s%dc", prefix, a)
-end
-
--- Ceil-rounded compact format for Break-Even AH labels so displayed BE always nets >= GAK.
-function H.fmtMoneyShortCeil(copper)
-    local n = H.safeNum(copper, nil)
-    if n == nil then return "-" end
-    local a = ceil(max(0, n))
-    if a >= 1000000 then
-        local g = ceil(a / 10000)
-        return format("%sg", H.commaInt(g))
-    elseif a >= 1000 then
-        local totalS = ceil(a / 100)
-        local g = floor(totalS / 100)
-        local s = totalS % 100
-        if g >= 100 then
-            return format("%sg", H.commaInt(g))
-        elseif g > 0 then
-            if s > 0 then
-                return format("%dg %02ds", g, s)
-            end
-            return format("%dg", g)
-        end
-        return format("%ds", s)
-    elseif a >= 100 then
-        local s = floor(a / 100)
-        local c = a % 100
-        if c > 0 then
-            return format("%ds %02dc", s, c)
-        end
-        return format("%ds", s)
-    end
-    return format("%dc", a)
 end
 
 function H.fmtPct(pct, signed, decimals)
@@ -1464,7 +1431,6 @@ function Builders.heroCard(view)
         dayBadge.frame:SetPoint("LEFT", totalValFs, "RIGHT", 8, 0)
     end
     card.dayBadge = dayBadge
-    card.profitBadge = dayBadge
 
     local statusMetaFs = H.makeFS(card, 10, "regular", "RIGHT")
     statusMetaFs:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 8)
@@ -1624,13 +1590,9 @@ function Builders.chartCard(view)
         plot.fillStrips[i] = f
     end
 
-    -- Subtle low-alpha baseline delta bars
+    -- Legacy bar pool retired (both Return and Value render smooth curves + area fill);
+    -- keep empty table for test assertions checking zero bars shown.
     plot.bars = {}
-    for i = 1, C.MAX_BARS do
-        local b = plot:CreateTexture(nil, "ARTWORK", nil, -1)
-        b:Hide()
-        plot.bars[i] = b
-    end
 
     -- Dual-layer smooth lines: 5.8px outer glow under 2.5px crisp core
     plot.glowSegs = {}
@@ -1993,17 +1955,6 @@ function Builders.insightCard(view)
     gakValFs:SetPoint("LEFT", gakLblFs, "RIGHT", 2, 0)
     bePanel.gakLblFs, bePanel.gakValFs = gakLblFs, gakValFs
 
-    local beLblFs = H.makeFS(bePanel, 9, "regular", "LEFT")
-    beLblFs:SetPoint("TOPLEFT", bePanel, "TOPLEFT", 6, -33)
-    beLblFs:SetText("")
-    beLblFs:Hide()
-    local beValFs = H.makeFS(bePanel, 9.5, "semibold", "RIGHT")
-    beValFs:SetPoint("TOPRIGHT", bePanel, "TOPRIGHT", -6, -33)
-    beValFs:SetPoint("LEFT", beLblFs, "RIGHT", 2, 0)
-    beValFs:SetText("")
-    beValFs:Hide()
-    bePanel.beLblFs, bePanel.beValFs = beLblFs, beValFs
-
     -- GAK net comparison visual gauge bar
     local gaugeTrack = _G.CreateFrame("Frame", nil, bePanel)
     gaugeTrack:SetSize(96, 6)
@@ -2103,12 +2054,10 @@ function Builders.insightCard(view)
     beLine:SetHeight(1)
     beLine:Hide()
     fPlot.beLine = beLine
-    fPlot.gakLine = beLine
 
     local beTagFs = H.makeFS(fPlot, 8.5, "semibold", "RIGHT")
     beTagFs:Hide()
     fPlot.beTagFs = beTagFs
-    fPlot.gakTagFs = beTagFs
 
     local fHoverLine = fPlot:CreateTexture(nil, "OVERLAY", nil, 2)
     fHoverLine:SetWidth(1)
@@ -2266,8 +2215,6 @@ function Builders.holdingsSection(view)
         end,
     })
     card.scrollbar = scrollbar
-    card.scrollTrack = scrollbar.track
-    card.scrollThumb = scrollbar.thumb
 
     local emptyListFs = H.makeFS(listFrame, 11.5, "regular", "CENTER")
     emptyListFs:SetWordWrap(true)
@@ -2318,12 +2265,6 @@ function Builders.holdingsSection(view)
         plTop:SetSize(132, 14)
         plTop:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -21)
         row.plTop = plTop
-
-        local dayTop = H.makeFS(row, 9.5, "semibold", "RIGHT")
-        dayTop:SetSize(120, 14)
-        dayTop:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -8, 4)
-        dayTop:Hide()
-        row.dayTop = dayTop
 
         -- Left text column: Line 1 Item Name, Line 2 AH x Qty, Line 3 Clickable Avg Cost Pill
         local nameFs = H.makeFS(row, 11.5, "semibold", "LEFT")
@@ -2590,8 +2531,6 @@ function Builders.pickerModal(view)
         end,
     })
     modal.scrollbar = scrollbar
-    modal.scrollTrack = scrollbar.track
-    modal.scrollThumb = scrollbar.thumb
 
     local pEmptyFs = H.makeFS(listArea, 12, "regular", "CENTER")
     pEmptyFs:SetPoint("CENTER", listArea, "CENTER", 0, 0)
@@ -3352,7 +3291,6 @@ function Render.paintChart(view)
         for _, yl in ipairs(card.yTickLabels or {}) do yl:Hide() end
         for _, seg in ipairs(plot.glowSegs or {}) do seg:Hide() end
         for _, seg in ipairs(plot.curveSegs or {}) do seg:Hide() end
-        for _, b in ipairs(plot.bars or {}) do b:Hide() end
         for _, f in ipairs(plot.fillStrips or {}) do f:Hide() end
         for _, xfs in ipairs(plot.xLabels or {}) do xfs:Hide() end
         for _, h in ipairs(plot.hits or {}) do h:Hide() end
@@ -3501,15 +3439,6 @@ function Render.paintChart(view)
     end
     for k = spCount + 1, #screenPts do
         screenPts[k] = nil
-    end
-
-    -- Always hide legacy bars so both Return and Portfolio Value render as clean curves with smooth gradient area fill
-    for i = 1, C.MAX_BARS do
-        local bTex = plot.bars[i]
-        if bTex then
-            bTex._ptIdx = nil
-            bTex:Hide()
-        end
     end
 
     -- Dual-layer smooth monotone cubic curve + pixel-snapped smooth area fill
@@ -3863,8 +3792,6 @@ function Render.paintInsightFocus(view, row)
     bp.bg:SetColorTexture(altCol[1], altCol[2], altCol[3], isLight and 0.82 or 0.68)
     H.setTextColor(bp.liveLblFs, pal.textMuted)
     H.setTextColor(bp.gakLblFs, pal.textMuted)
-    if bp.beLblFs then bp.beLblFs:SetText(""); bp.beLblFs:Hide() end
-    if bp.beValFs then bp.beValFs:SetText(""); bp.beValFs:Hide() end
 
     bp.liveValFs:SetText(H.fmtMoneyShort(series.currentPrice))
     H.setTextColor(bp.liveValFs, gold)
@@ -4301,11 +4228,6 @@ function Render.paintRowsOnly(view)
                     rf.plTop:SetText("Profit -")
                     H.setTextColor(rf.plTop, pal.textMuted)
                 end
-            end
-
-            if rf.dayTop then
-                rf.dayTop:SetText("")
-                rf.dayTop:Hide()
             end
         else
             rf:Hide()

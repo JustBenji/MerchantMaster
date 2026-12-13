@@ -130,7 +130,7 @@ for _, entry in ipairs(catalog) do
 end
 check(alchCount > 0 and enchCount > 0 and alchCount + enchCount < #catalog, "Catalog has Tier-1, Tier-2, and Tier-3 slices")
 
-local order = model.BuildPriorityOrder(catalog, { profFilter = "alchemy", profMap = mockProfs, key = "t1_alch" })
+local order = model.Reprioritize({ index = 1, catalog = catalog }, { profFilter = "alchemy", profMap = mockProfs, key = "t1_alch" })
 check(#order == #catalog, "Priority order covers all 2057 recipes")
 for i = 1, alchCount do
 	check(catalog[order[i]].recipe.prof == "alchemy", "Tier-1 slice contains active filter recipe at " .. i)
@@ -271,44 +271,8 @@ app.refresh()
 queuedAdded = #queued - queuedBefore
 check(queuedAdded == 0 and evalCount == 0 and sortCalls == 0, "Return from Bags renders Super List in 0 frames with 0 sorts/evals")
 
--- 5a. RecipeStats.RepairItems on real evaluated craftCost == nil rows
 local econ = ns.CurrentEconomyInfo().effectiveKey
 MerchantMasterDB.ahPrices[econ] = MerchantMasterDB.ahPrices[econ] or {}
-local nilCraftRec, nilReagID
-for _, entry in ipairs(catalog) do
-	local rec = entry.recipe
-	local reags = ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec) or rec.reagents
-	if reags and #reags > 0 then
-		for _, pair in ipairs(reags) do
-			local rid = pair[1] or pair.itemID
-			if rid and not (ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[rid]) and not (MerchantMasterDB.ahPrices[econ][rid]) then
-				local ctxProbe = { economy = econ, charKey = app.charKey, favorCopper = 0, ownedCounts = {}, profMap = mockProfs, repState = {} }
-				local probeRow = origGet(rec, ctxProbe)
-				if probeRow and probeRow.craftCost == nil then
-					nilCraftRec, nilReagID = rec, rid
-					break
-				end
-			end
-		end
-	end
-	if nilCraftRec then break end
-end
-check(nilCraftRec ~= nil and nilReagID ~= nil, "Found real catalog recipe with craftCost == nil")
-local repairCtx = { economy = econ, charKey = app.charKey, favorCopper = 0, ownedCounts = {}, profMap = mockProfs, repState = {} }
-local realNilRow = origGet(nilCraftRec, repairCtx)
-check(realNilRow.craftCost == nil, "Real evaluated row has craftCost == nil")
-check(stats.RepairItems({ realNilRow }, repairCtx, { [nilReagID] = true }) == false,
-	"RepairItems returns false for real evaluated craftCost == nil row when reagent prices are unchanged")
-local prevAH = MerchantMasterDB.ahPrices[econ][nilReagID]
-MerchantMasterDB.ahPrices[econ][nilReagID] = { price = 500, qty = 10, at = time() }
-if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-check(stats.RepairItems({ realNilRow }, repairCtx, { [nilReagID] = true }) == true,
-	"RepairItems returns true when real craftCost == nil row gains a reagent AH price")
-MerchantMasterDB.ahPrices[econ][nilReagID] = prevAH
-if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-local syntheticRow = { recipe = { reagents = { { itemID = nilReagID } } } }
-check(stats.RepairItems({ syntheticRow }, repairCtx, { [nilReagID] = true }) == true,
-	"RepairItems retains true fallback for unevaluated synthetic nil-craft row")
 
 do
 	local ah = MerchantMasterDB.ahPrices[econ]

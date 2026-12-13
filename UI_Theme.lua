@@ -2694,86 +2694,6 @@ function Theme.SetGradientFill(tex, orientation, a1, a2, a3, a4, a5, a6, a7, a8)
 	return false
 end
 
--- Shared narrow-viewport column budget fitter:
--- Pass 1 trims non-money columns proportionally down to nonMoneyFloorRatio of _baseMinW so currency cells stay legible.
--- Pass 2 scales all columns proportionally down to minFloor (default 18px) when viewport is still tighter.
-function Theme.FitColumnBudgets(cols, availWidth, minimumOrOpts, optsArg)
-	if type(cols) ~= "table" or #cols == 0 then return false, 0 end
-	local opts = (type(minimumOrOpts) == "table") and minimumOrOpts or (type(optsArg) == "table" and optsArg or nil)
-	local w = tonumber(availWidth) or 0
-	local minViewport = (opts and tonumber(opts.minViewport)) or 400
-	local basePad = (opts and tonumber(opts.basePad)) or 4
-	local colGap = (opts and tonumber(opts.colGap)) or 5
-	local minFloor = (opts and tonumber(opts.minFloor)) or 18
-	local nonMoneyFloorRatio = (opts and tonumber(opts.nonMoneyFloorRatio)) or 0.58
-
-	local computedMin = basePad
-	for _, col in ipairs(cols) do
-		if not col._baseMinW then col._baseMinW = col.minWidth or col.width or minFloor end
-		if opts and opts.resetToBase then
-			col.minWidth = col._baseMinW
-		elseif col.minWidth == nil then
-			col.minWidth = col._baseMinW
-		end
-		computedMin = computedMin + (tonumber(col.minWidth) or 0) + colGap
-	end
-	local minimum = (type(minimumOrOpts) == "number" and minimumOrOpts) or computedMin
-	if w < minViewport or w >= minimum then return false, minimum end
-
-	local gapBudget = basePad + #cols * colGap
-	local targetColsW = math.max(#cols * minFloor, math.floor(w - gapBudget))
-	local overflow = math.floor(minimum - gapBudget) - targetColsW
-	if overflow <= 0 then return false, minimum end
-
-	local nonMoneySlack = 0
-	for _, col in ipairs(cols) do
-		if not col.money then
-			local baseMin = tonumber(col._baseMinW) or tonumber(col.minWidth) or minFloor
-			local floorW = math.max(minFloor, math.floor(baseMin * nonMoneyFloorRatio))
-			nonMoneySlack = nonMoneySlack + math.max(0, (tonumber(col.minWidth) or 0) - floorW)
-		end
-	end
-	if nonMoneySlack > 0 then
-		local take = math.min(overflow, nonMoneySlack)
-		for _, col in ipairs(cols) do
-			if not col.money and overflow > 0 then
-				local baseMin = tonumber(col._baseMinW) or tonumber(col.minWidth) or minFloor
-				local floorW = math.max(minFloor, math.floor(baseMin * nonMoneyFloorRatio))
-				local slack = math.max(0, (tonumber(col.minWidth) or 0) - floorW)
-				if slack > 0 then
-					local trim = math.min(overflow, slack, math.ceil(take * (slack / nonMoneySlack)))
-					col.minWidth = col.minWidth - trim
-					overflow = overflow - trim
-				end
-			end
-		end
-	end
-	if overflow > 0 then
-		local curColsW = 0
-		for _, col in ipairs(cols) do curColsW = curColsW + (tonumber(col.minWidth) or 0) end
-		local scale = targetColsW / math.max(1, curColsW)
-		local used = 0
-		for _, col in ipairs(cols) do
-			local mw = math.max(minFloor, math.floor((tonumber(col.minWidth) or 0) * scale))
-			col.minWidth = mw
-			used = used + mw
-		end
-		local rem = used - targetColsW
-		for i = #cols, 1, -1 do
-			if rem <= 0 then break end
-			local trim = math.min(rem, math.max(0, (tonumber(cols[i].minWidth) or 0) - minFloor))
-			if trim > 0 then
-				cols[i].minWidth = cols[i].minWidth - trim
-				rem = rem - trim
-			end
-		end
-	end
-
-	local finalSum = basePad
-	for _, col in ipairs(cols) do finalSum = finalSum + (tonumber(col.minWidth) or 0) + colGap end
-	return true, finalSum
-end
-
 local APPLE_SURFACE_META = {
 	glass_r22 = { fill = "glass_r22_fill", stroke = "glass_r22_stroke", c = 22, defaultFill = "winBg",     defaultStroke = "windowEdge",  specular = true  },
 	glass_r16 = { fill = "glass_r16_fill", stroke = "glass_r16_stroke", c = 16, defaultFill = "toolbarBg", defaultStroke = "glassBorder", specular = true  },
@@ -3096,6 +3016,7 @@ local function stepAnimTweens(dt)
 		return
 	end
 	local delta = tonumber(dt) or 0
+	if delta ~= delta or delta == math.huge or delta == -math.huge then delta = 0 end
 	if delta <= 0 and type(_G.GetTime) == "function" then
 		local now = tonumber(_G.GetTime()) or 0
 		if animLastClock > 0 and now > animLastClock then
@@ -3185,11 +3106,6 @@ function Theme.SetAnimationsDisabled(disabled)
 			for i = 1, #keys do
 				Theme.StopAnimation(keys[i], true)
 			end
-		end
-		if type(Theme.FlushFades) == "function" then
-			Theme.FlushFades()
-		elseif type(Theme.StepFades) == "function" then
-			Theme.StepFades(10)
 		end
 	end
 	return on
@@ -3330,6 +3246,7 @@ end
 
 local function collectPressShiftTargets(btn, opts)
 	if opts and type(opts.targets) == "table" then return opts.targets end
+	if opts and type(opts.shiftRegions) == "table" then return opts.shiftRegions end
 	local list = {}
 	local seen = {}
 	local function add(r)
@@ -3339,8 +3256,8 @@ local function collectPressShiftTargets(btn, opts)
 		end
 	end
 	if opts and opts.target then add(opts.target) end
-	add(btn._mmLabel or btn.fs or (btn.GetFontString and btn:GetFontString()))
-	add(btn._mmIcon or btn.icon)
+	add(btn._mmLabel or btn.label or btn.fs or (btn.GetFontString and btn:GetFontString()))
+	add(btn._mmIcon or btn.icon or btn.iconTex)
 	add(btn._mmDropArrow)
 	add(btn.glyph)
 	return list
@@ -3441,13 +3358,14 @@ local function setPressShiftState(btn, state, on, forceRestore)
 	if on then
 		if state.pressed then return end
 		if isProtectedInCombat(btn) then return end
+		local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+		if inCombat and state.opts and state.opts.combatSkipPress then return end
 		local canon = state._mmCanonPts
 		if not canon or #canon == 0 then
 			canon = captureCanonPoints(btn, state)
 		end
 		local canonSet = state._mmCanonSet
 		local shiftY = state.pressOffset
-		local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
 		for i = 1, #canon do
 			local entry = canon[i]
 			local r = entry.region
@@ -3472,11 +3390,13 @@ local function setPressShiftState(btn, state, on, forceRestore)
 			end
 		end
 		state.pressed = true
+		btn._mmPressed = true
 		applyPressHoverVisual(btn, state, state.hoverProgress)
 	else
 		local wasPressed = state.pressed == true
 		if not wasPressed and not forceRestore then return end
 		state.pressed = false
+		btn._mmPressed = false
 		local canon = state._mmCanonPts
 		if canon and #canon > 0 then
 			local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
@@ -3504,17 +3424,24 @@ end
 local function resetPressFeedbackFor(btn)
 	local state = btn and btn._mmPressState
 	if not state then return end
-	setPressShiftState(btn, state, false, true)
+	if not state.skipPress then
+		setPressShiftState(btn, state, false, true)
+	end
 	state.hovered = false
 	Theme.StopAnimation(state)
 	if state.hoverProgress ~= 0 then
 		applyPressHoverVisual(btn, state, 0)
 	end
+	if state.hoverTex then
+		if Theme.StopFade then Theme.StopFade(state.hoverTex) end
+		if state.hoverTex.SetAlpha then state.hoverTex:SetAlpha(0) end
+		if state.hoverTex.Hide then state.hoverTex:Hide() end
+	end
 end
 
 local function releasePressShiftFor(btn)
 	local state = btn and btn._mmPressState
-	if state then setPressShiftState(btn, state, false, true) end
+	if state and not state.skipPress then setPressShiftState(btn, state, false, true) end
 end
 
 local function refreshPressBaseFor(btn)
@@ -3531,12 +3458,12 @@ end
 local function onPressFeedbackMouseDown(self)
 	if not isButtonInteractive(self) then return end
 	local state = self._mmPressState
-	if state then setPressShiftState(self, state, true) end
+	if state and not state.skipPress then setPressShiftState(self, state, true) end
 end
 
 local function onPressFeedbackMouseUp(self)
 	local state = self._mmPressState
-	if state then setPressShiftState(self, state, false, true) end
+	if state and not state.skipPress then setPressShiftState(self, state, false, true) end
 end
 
 local function onPressFeedbackEnter(self)
@@ -3544,6 +3471,9 @@ local function onPressFeedbackEnter(self)
 	local state = self._mmPressState
 	if not state then return end
 	state.hovered = true
+	if state.hoverTex and Theme.FadeAlpha then
+		Theme.FadeAlpha(state.hoverTex, state.hoverMax or 0.08, state.hoverInDur or 0.09, false)
+	end
 	local fromT = state.hoverProgress
 	Theme.Animate(state, state.hoverDur, { fromT, 1 }, function(v)
 		applyPressHoverVisual(self, state, v)
@@ -3554,22 +3484,80 @@ local function onPressFeedbackLeave(self)
 	local state = self._mmPressState
 	if not state then return end
 	state.hovered = false
-	setPressShiftState(self, state, false, true)
+	if not state.skipPress then
+		setPressShiftState(self, state, false, true)
+	end
+	if state.hoverTex and Theme.FadeAlpha then
+		Theme.FadeAlpha(state.hoverTex, 0, state.hoverOutDur or 0.095, true)
+	end
 	local fromT = state.hoverProgress
 	Theme.Animate(state, state.hoverDur, { fromT, 0 }, function(v)
 		applyPressHoverVisual(self, state, v)
 	end, "easeOut")
 end
 
+local function createButtonHoverTex(btn, opts)
+	local hoverTex = opts.hoverTex
+	if not hoverTex and opts.addHover and btn.CreateTexture then
+		local layer = (type(opts.hoverLayer) == "string" and opts.hoverLayer ~= "") and opts.hoverLayer or "ARTWORK"
+		if layer == "HIGHLIGHT" and opts.hoverSubLevel == nil then
+			hoverTex = btn:CreateTexture(nil, "HIGHLIGHT")
+		else
+			hoverTex = btn:CreateTexture(nil, layer, nil, opts.hoverSubLevel or 1)
+		end
+		if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
+		if hoverTex.SetColorTexture then
+			local hc = type(opts.hoverColor) == "table" and opts.hoverColor or nil
+			hoverTex:SetColorTexture(
+				(hc and hc[1]) or 1,
+				(hc and hc[2]) or 1,
+				(hc and hc[3]) or 1,
+				(hc and hc[4]) or 1
+			)
+		end
+		if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
+		if hoverTex.Hide then hoverTex:Hide() end
+	end
+	if hoverTex and not btn._mmHoverTint then
+		btn._mmHoverTint = hoverTex
+	end
+	return hoverTex
+end
+
+local function isReadablePressVal(v)
+	if v == nil then return false end
+	if issecretvalue and issecretvalue(v) then return false end
+	if type(v) == "table" and issecrettable and issecrettable(v) then return false end
+	return true
+end
+
 function Theme.AttachButtonPressFeedback(btn, opts)
-	if not btn then return btn end
+	if not isReadablePressVal(btn) or (type(btn) ~= "table" and type(btn) ~= "userdata") or not (btn.HookScript or btn.SetScript) then return btn end
 	if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
-	if btn._mmPressFeedbackAttached then return btn end
+	opts = (isReadablePressVal(opts) and type(opts) == "table") and opts or nil
+	if btn._mmPressFeedbackAttached then
+		local existing = btn._mmPressState
+		if existing and opts and (opts.hoverTex or opts.addHover) and not existing.hoverTex then
+			existing.hoverTex = createButtonHoverTex(btn, opts)
+			existing.hoverMax = math.max(0, math.min(1, tonumber(opts.hoverAlpha) or 0.08))
+			existing.hoverInDur = tonumber(opts.hoverInDur) or 0.09
+			existing.hoverOutDur = tonumber(opts.hoverOutDur) or 0.095
+			if existing.hoverTex and not existing.hoverHooked then
+				existing.hoverHooked = true
+				hookOrSetScript(btn, "OnEnter", onPressFeedbackEnter)
+				hookOrSetScript(btn, "OnLeave", onPressFeedbackLeave)
+			end
+		end
+		return btn
+	end
 	btn._mmPressFeedbackAttached = true
 
 	local pressOffset = math.max(1, math.floor((tonumber(opts and opts.pressOffset) or 1) + 0.5))
 	local hoverDur = tonumber(opts and opts.hoverDuration) or 0.10
 	if hoverDur < 0.08 then hoverDur = 0.08 elseif hoverDur > 0.12 then hoverDur = 0.12 end
+	local hoverTex = opts and (opts.hoverTex or opts.addHover) and createButtonHoverTex(btn, opts) or nil
+	local skipPress = (opts and opts.skipPress == true) or false
+	local hoverHooked = (hoverTex ~= nil) or not (opts and opts.noHoverHook)
 
 	local state = {
 		pressed = false,
@@ -3580,22 +3568,32 @@ function Theme.AttachButtonPressFeedback(btn, opts)
 		pressOffset = pressOffset,
 		hoverDur = hoverDur,
 		opts = opts,
+		skipPress = skipPress,
+		hoverHooked = hoverHooked,
+		hoverTex = hoverTex,
+		hoverMax = opts and math.max(0, math.min(1, tonumber(opts.hoverAlpha) or 0.08)) or 0.08,
+		hoverInDur = opts and (tonumber(opts.hoverInDur) or 0.09) or 0.09,
+		hoverOutDur = opts and (tonumber(opts.hoverOutDur) or 0.095) or 0.095,
 		strokeBase = opts and type(opts.strokeBase) == "table" and opts.strokeBase or nil,
 		onHover = opts and type(opts.onHover) == "function" and opts.onHover or nil,
 	}
 	btn._mmPressState = state
-	captureCanonPoints(btn, state)
+	if not skipPress then
+		captureCanonPoints(btn, state)
+	end
 
 	btn._mmResetPressFeedback = resetPressFeedbackFor
 	btn._mmReleasePressShift = releasePressShiftFor
 	btn._mmRefreshPressBase = refreshPressBaseFor
 
-	hookOrSetScript(btn, "OnMouseDown", onPressFeedbackMouseDown)
-	hookOrSetScript(btn, "OnMouseUp", onPressFeedbackMouseUp)
-	if not (opts and opts.noHoverHook) then
+	if not skipPress then
+		hookOrSetScript(btn, "OnMouseDown", onPressFeedbackMouseDown)
+		hookOrSetScript(btn, "OnMouseUp", onPressFeedbackMouseUp)
+	end
+	if hoverHooked then
 		hookOrSetScript(btn, "OnEnter", onPressFeedbackEnter)
 		hookOrSetScript(btn, "OnLeave", onPressFeedbackLeave)
-	else
+	elseif not skipPress then
 		hookOrSetScript(btn, "OnLeave", releasePressShiftFor)
 	end
 	hookOrSetScript(btn, "OnHide", resetPressFeedbackFor)
@@ -6497,119 +6495,95 @@ function Theme.DecorateMainWindow(panel, opts)
 	local warcraftChrome = isFable and Theme.CreateWarcraftFrameChrome(panel) or nil
 	panel.warcraftChrome = warcraftChrome
 
-	-- Legacy header controls kept hidden in fableShell mode while preserving returned API refs
-	local crestBox = CreateFrame("Frame", nil, panel)
-	crestBox:SetSize(44, 44)
-	crestBox:SetPoint("TOPLEFT", 16, -13)
-	Theme.Card(crestBox, crestBox, 10)
-	local crestIcon = crestBox:CreateTexture(nil, "ARTWORK")
-	crestIcon:SetPoint("TOPLEFT", 3, -3)
-	crestIcon:SetPoint("BOTTOMRIGHT", -3, 3)
-	local crestTex = opts.icon or ns.ADDON_ICON or ns.CRATE_ICON
-	if crestIcon.SetTexCoord then
-		if crestTex == ns.ADDON_ICON or crestTex == ns.ADDON_ICON_SMALL then
-			crestIcon:SetTexCoord(0, 1, 0, 1)
-		else
-			crestIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	local crestBox, crestIcon, brandTitle, brandSub, closeBtn, gearBtn, kpiPill, kpiText, verFs
+	if not isFable then
+		crestBox = CreateFrame("Frame", nil, panel)
+		crestBox:SetSize(44, 44)
+		crestBox:SetPoint("TOPLEFT", 16, -13)
+		Theme.Card(crestBox, crestBox, 10)
+		crestIcon = crestBox:CreateTexture(nil, "ARTWORK")
+		crestIcon:SetPoint("TOPLEFT", 3, -3)
+		crestIcon:SetPoint("BOTTOMRIGHT", -3, 3)
+		local crestTex = opts.icon or ns.ADDON_ICON or ns.CRATE_ICON
+		if crestIcon.SetTexCoord then
+			if crestTex == ns.ADDON_ICON or crestTex == ns.ADDON_ICON_SMALL then
+				crestIcon:SetTexCoord(0, 1, 0, 1)
+			else
+				crestIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+			end
 		end
-	end
-	crestIcon:SetTexture(crestTex)
+		crestIcon:SetTexture(crestTex)
 
-	local brandTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
-	brandTitle:SetPoint("TOPLEFT", 70, -15)
-	Theme.ApplyFont(brandTitle, 20, "semibold")
-	brandTitle:SetText(opts.title or "MerchantMaster")
+		brandTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
+		brandTitle:SetPoint("TOPLEFT", 70, -15)
+		Theme.ApplyFont(brandTitle, 20, "semibold")
+		brandTitle:SetText(opts.title or "MerchantMaster")
 
-	local brandSub = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	brandSub:SetPoint("TOPLEFT", brandTitle, "BOTTOMLEFT", 1, -3)
-	Theme.ApplyFont(brandSub, 10, "regular")
-	brandSub:SetText(opts.subtitle or "WOW FOREVER  ·  FAVOR, WRITS & MARKET OPTIMIZER")
+		brandSub = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		brandSub:SetPoint("TOPLEFT", brandTitle, "BOTTOMLEFT", 1, -3)
+		Theme.ApplyFont(brandSub, 10, "regular")
+		brandSub:SetText(opts.subtitle or "WOW FOREVER  ·  FAVOR, WRITS & MARKET OPTIMIZER")
 
-	local closeBtn = Theme.CreatePlateButton(panel, "", 28, 24, { icon = Theme.ASSETS.icon_close, iconSize = 13, variant = "ghost", pill = true })
-	closeBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -12)
-	if panel.GetFrameLevel and closeBtn.SetFrameLevel then closeBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
-	closeBtn:SetScript("OnClick", function() panel:Hide() end)
-	local function hideWinTooltip()
-		if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
-	end
-	closeBtn:SetScript("OnEnter", function(self)
-		if not GameTooltip then return end
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip:SetText(CLOSE or "Close")
-		if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
-		GameTooltip:Show()
-	end)
-	closeBtn:SetScript("OnLeave", hideWinTooltip)
-
-	local gearBtn = Theme.CreatePlateButton(panel, "", 28, 24, { icon = Theme.ASSETS.icon_gear, iconSize = 14, variant = "ghost", pill = true })
-	gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -5, 0)
-	if panel.GetFrameLevel and gearBtn.SetFrameLevel then gearBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
-	if opts.onSettings then gearBtn:SetScript("OnClick", opts.onSettings) end
-	gearBtn:SetScript("OnEnter", function(self)
-		if not GameTooltip then return end
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip:AddLine(opts.settingsTitle or "MerchantMaster Settings", 1, 1, 1)
-		GameTooltip:AddLine(opts.settingsDesc or "Open Options (Economy, Price Source, Mail/Bank/Alt Inventory & Minimap).", 0.85, 0.85, 0.88, true)
-		if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
-		GameTooltip:Show()
-	end)
-	gearBtn:SetScript("OnLeave", hideWinTooltip)
-
-	local rightAnchor = gearBtn
-	local ahRefresh
-	if opts.refreshAH and not isFable then
-		ahRefresh = ns.AHRefresh.Create(panel, rightAnchor)
-		rightAnchor = ahRefresh.button
-	end
-	local companionBtn
-	if opts.companionBtn and not isFable then
-		local cb = opts.companionBtn
-		companionBtn = Theme.CreatePlateButton(panel, cb.label or "Professor", cb.width or 78, 24, { variant = "secondary", pill = true })
-		companionBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -6, 0)
-		if panel.GetFrameLevel and companionBtn.SetFrameLevel then companionBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
-		if cb.onClick then companionBtn:SetScript("OnClick", cb.onClick) end
-		companionBtn:SetScript("OnEnter", function(self)
+		closeBtn = Theme.CreatePlateButton(panel, "", 28, 24, { icon = Theme.ASSETS.icon_close, iconSize = 13, variant = "ghost", pill = true })
+		closeBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -12)
+		if panel.GetFrameLevel and closeBtn.SetFrameLevel then closeBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
+		closeBtn:SetScript("OnClick", function() panel:Hide() end)
+		local function hideWinTooltip()
+			if GameTooltip_Hide then GameTooltip_Hide() elseif GameTooltip then GameTooltip:Hide() end
+		end
+		closeBtn:SetScript("OnEnter", function(self)
 			if not GameTooltip then return end
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
-			GameTooltip:AddLine(cb.tooltipTitle or cb.label or "Companion Addon", 1, 1, 1)
-			if cb.tooltipBody then GameTooltip:AddLine(cb.tooltipBody, 0.85, 0.85, 0.88, true) end
+			GameTooltip:SetText(CLOSE or "Close")
 			if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 			GameTooltip:Show()
 		end)
-		companionBtn:SetScript("OnLeave", hideWinTooltip)
-		rightAnchor = companionBtn
-	end
+		closeBtn:SetScript("OnLeave", hideWinTooltip)
 
-	local kpiPill = CreateFrame("Frame", nil, panel)
-	kpiPill:SetSize(opts.kpiWidth or 330, 24)
-	kpiPill:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
-	Theme.NineApple(kpiPill, "pill", "pillTrack", false, { noSpecular = true })
-	local kpiText = kpiPill:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	kpiText:SetPoint("LEFT", 10, 0)
-	kpiText:SetPoint("RIGHT", -10, 0)
-	kpiText:SetJustifyH("CENTER")
-	kpiText:SetWordWrap(false)
-	Theme.ApplyFont(kpiText, 11, "regular")
+		gearBtn = Theme.CreatePlateButton(panel, "", 28, 24, { icon = Theme.ASSETS.icon_gear, iconSize = 14, variant = "ghost", pill = true })
+		gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -5, 0)
+		if panel.GetFrameLevel and gearBtn.SetFrameLevel then gearBtn:SetFrameLevel(panel:GetFrameLevel() + 25) end
+		if opts.onSettings then gearBtn:SetScript("OnClick", opts.onSettings) end
+		gearBtn:SetScript("OnEnter", function(self)
+			if not GameTooltip then return end
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:AddLine(opts.settingsTitle or "MerchantMaster Settings", 1, 1, 1)
+			GameTooltip:AddLine(opts.settingsDesc or "Open Options (Economy, Price Source, Mail/Bank/Alt Inventory & Minimap).", 0.85, 0.85, 0.88, true)
+			if Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
+			GameTooltip:Show()
+		end)
+		gearBtn:SetScript("OnLeave", hideWinTooltip)
 
-	local verFs = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	verFs:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -34, 4)
-	Theme.ApplyFont(verFs, 10, "regular")
-	local verLabel = opts.versionText
-	if verLabel == nil then
-		local v = tostring((ns.GetAddonVersion and ns.GetAddonVersion()) or "dev")
-		local prefix = (v:sub(1, 1) == "v" or v:sub(1, 1) == "V") and "" or "v"
-		verLabel = prefix .. v .. "  \194\183  /mm"
-	end
-	verFs:SetText(verLabel)
+		kpiPill = CreateFrame("Frame", nil, panel)
+		kpiPill:SetSize(opts.kpiWidth or 330, 24)
+		kpiPill:SetPoint("RIGHT", gearBtn, "LEFT", -8, 0)
+		Theme.NineApple(kpiPill, "pill", "pillTrack", false, { noSpecular = true })
+		kpiText = kpiPill:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		kpiText:SetPoint("LEFT", 10, 0)
+		kpiText:SetPoint("RIGHT", -10, 0)
+		kpiText:SetJustifyH("CENTER")
+		kpiText:SetWordWrap(false)
+		Theme.ApplyFont(kpiText, 11, "regular")
 
-	if isFable then
-		crestBox:Hide()
-		brandTitle:Hide()
-		brandSub:Hide()
-		closeBtn:Hide()
-		gearBtn:Hide()
+		verFs = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		verFs:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -34, 4)
+		Theme.ApplyFont(verFs, 10, "regular")
+		local verLabel = opts.versionText
+		if verLabel == nil then
+			local v = tostring((ns.GetAddonVersion and ns.GetAddonVersion()) or "dev")
+			local prefix = (v:sub(1, 1) == "v" or v:sub(1, 1) == "V") and "" or "v"
+			verLabel = prefix .. v .. "  \194\183  /mm"
+		end
+		verFs:SetText(verLabel)
+	else
+		-- Preserve lightweight hidden crestIcon/kpiPill/kpiText refs for host compatibility
+		kpiPill = CreateFrame("Frame", nil, panel)
 		kpiPill:Hide()
-		verFs:Hide()
+		kpiText = kpiPill:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		kpiText:Hide()
+		crestIcon = kpiPill:CreateTexture(nil, "ARTWORK")
+		crestIcon:SetTexture(opts.icon or ns.ADDON_ICON or ns.CRATE_ICON)
+		crestIcon:Hide()
 	end
 
 	local resizeGrip
@@ -6619,10 +6593,10 @@ function Theme.DecorateMainWindow(panel, opts)
 		-- The split-pane shell paints its own panes; only the compact (bags) layout needs this backdrop.
 		if isFable then outerGlass:SetAlpha((panel._mmCompactBackdrop and not panel._mmMinimized) and 1 or 0) end
 		outerShadow:SetColor(0, 0, 0, (pal.mode == "light") and 0.28 or 0.50)
-		if brandTitle.SetTextColor then brandTitle:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
-		if brandSub.SetTextColor then brandSub:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], pal.textSecondary[4] or 1) end
-		if kpiText.SetTextColor then kpiText:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
-		if verFs.SetTextColor then verFs:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], pal.textMuted[4] or 1) end
+		if brandTitle and brandTitle.SetTextColor then brandTitle:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
+		if brandSub and brandSub.SetTextColor then brandSub:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], pal.textSecondary[4] or 1) end
+		if not isFable and kpiText and kpiText.SetTextColor then kpiText:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
+		if verFs and verFs.SetTextColor then verFs:SetTextColor(pal.textMuted[1], pal.textMuted[2], pal.textMuted[3], pal.textMuted[4] or 1) end
 		if resizeGrip then
 			local gc = pal.textSecondary or pal.textMuted
 			if gc then
@@ -6723,7 +6697,6 @@ function Theme.DecorateMainWindow(panel, opts)
 		verFs       = verFs,
 		snapToPixels = snapToPixels,
 		window      = window,
-		ahRefresh   = ahRefresh,
 	}
 end
 
@@ -7677,8 +7650,7 @@ end
 		return Theme.PalHex(key, fallback, pal) .. s .. "|r"
 	end
 
-	-- 2. Shared Zero-Idle-OnUpdate Alpha Fade Driver
-	local fadeDriver = nil
+	-- 2. Shared Alpha Fade Helper (routed through Theme.Animate)
 	local activeFades = {}
 	local activeFadeCount = 0
 
@@ -7686,46 +7658,10 @@ end
 		if target ~= nil and readable(target) and activeFades[target] then
 			activeFades[target] = nil
 			activeFadeCount = math.max(0, activeFadeCount - 1)
-			if activeFadeCount == 0 and fadeDriver then
-				if fadeDriver.SetScript then fadeDriver:SetScript("OnUpdate", nil) end
-				if fadeDriver.Hide then fadeDriver:Hide() end
-			end
+			Theme.StopAnimation(target, false)
 			return true
 		end
 		return false
-	end
-
-	local function stepFades(_, dt, skipClamp)
-		dt = safeFinite(dt, 0.016) or 0.016
-		if dt < 0 then dt = 0 elseif not skipClamp and dt > 0.1 then dt = 0.1 end
-		local doneList = nil
-		for target, st in pairs(activeFades) do
-			st.elapsed = st.elapsed + dt
-			local p = (st.dur > 0) and math.min(1, st.elapsed / st.dur) or 1
-			local inv = 1 - p
-			local eased = 1 - (inv * inv * inv)
-			local a = st.from + (st.to - st.from) * eased
-			if target.SetAlpha then pcall(target.SetAlpha, target, a) end
-			if p >= 1 then
-				doneList = doneList or {}
-				doneList[#doneList + 1] = { target = target, st = st }
-			end
-		end
-		if doneList then
-			for i = 1, #doneList do
-				local item = doneList[i]
-				local target, st = item.target, item.st
-				if activeFades[target] == st then
-					stopFade(target)
-					if st.hideAtZero and st.to <= 0.001 and target.Hide then
-						pcall(target.Hide, target)
-					end
-					if type(st.onDone) == "function" then
-						pcall(st.onDone, target)
-					end
-				end
-			end
-		end
 	end
 
 	Theme.StopFade = stopFade
@@ -7736,13 +7672,9 @@ end
 
 	function Theme.StepFades(dt, skipClamp)
 		if activeFadeCount > 0 then
-			stepFades(fadeDriver, dt, skipClamp)
-		end
-	end
-
-	function Theme.FlushFades()
-		if activeFadeCount > 0 then
-			stepFades(fadeDriver, 1e6, true)
+			local stepDt = safeFinite(dt, 0.016) or 0.016
+			if stepDt < 0 then stepDt = 0 elseif not skipClamp and stepDt > 0.1 then stepDt = 0.1 end
+			Theme.StepAnimations(stepDt)
 		end
 	end
 
@@ -7778,207 +7710,43 @@ end
 			if doneFn then pcall(doneFn, target) end
 			return
 		end
-		if not fadeDriver and type(_G.CreateFrame) == "function" then
-			fadeDriver = _G.CreateFrame("Frame", nil, _G.UIParent)
-			if fadeDriver and fadeDriver.Hide then fadeDriver:Hide() end
-		end
-		if not (fadeDriver and fadeDriver.SetScript) then
-			stopFade(target)
-			pcall(target.SetAlpha, target, dest)
-			if hideAtZero and dest <= 0.001 and target.Hide then pcall(target.Hide, target) end
-			if doneFn then pcall(doneFn, target) end
-			return
-		end
 		local immediate = cur + (dest - cur) * 0.30
 		pcall(target.SetAlpha, target, immediate)
-		local isNew = (activeFades[target] == nil)
-		activeFades[target] = {
-			from = immediate,
-			to = dest,
-			elapsed = 0,
-			dur = dur,
-			hideAtZero = hideAtZero,
-			onDone = doneFn,
-		}
-		if isNew then activeFadeCount = activeFadeCount + 1 end
-		if fadeDriver.Show then fadeDriver:Show() end
-		fadeDriver:SetScript("OnUpdate", stepFades)
+		local token = {}
+		if activeFades[target] == nil then
+			activeFadeCount = activeFadeCount + 1
+		end
+		activeFades[target] = token
+		Theme.Animate(target, dur, { immediate, dest }, function(a)
+			if target.SetAlpha then pcall(target.SetAlpha, target, a) end
+		end, "easeOut", function()
+			if activeFades[target] == token then
+				activeFades[target] = nil
+				activeFadeCount = math.max(0, activeFadeCount - 1)
+			end
+			if hideAtZero and dest <= 0.001 and target.Hide then
+				pcall(target.Hide, target)
+			end
+			if doneFn then
+				pcall(doneFn, target)
+			end
+		end)
 	end
 
-	-- 3. Unified Tactile Micro-UX (1px Press Shift + Hover Fade, Combat/Protected Safe)
+	-- 3. Unified Tactile Micro-UX (delegates to AttachButtonPressFeedback)
 	function Theme.AttachTactileMicroUX(btn, opts)
 		if not readable(btn) or (type(btn) ~= "table" and type(btn) ~= "userdata") or btn._mmTactileMicroUX or not (btn.HookScript or btn.SetScript) then
 			return btn
 		end
 		btn._mmTactileMicroUX = true
-		if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
 		opts = (readable(opts) and type(opts) == "table") and opts or {}
-
-		local hoverTex = opts.hoverTex
-		if not hoverTex and opts.addHover and btn.CreateTexture then
-			local layer = (type(opts.hoverLayer) == "string" and opts.hoverLayer ~= "") and opts.hoverLayer or "ARTWORK"
-			if layer == "HIGHLIGHT" and opts.hoverSubLevel == nil then
-				hoverTex = btn:CreateTexture(nil, "HIGHLIGHT")
-			else
-				hoverTex = btn:CreateTexture(nil, layer, nil, opts.hoverSubLevel or 1)
-			end
-			if hoverTex.SetAllPoints then hoverTex:SetAllPoints(btn) end
-			if hoverTex.SetColorTexture then
-				local hc = type(opts.hoverColor) == "table" and opts.hoverColor or nil
-				hoverTex:SetColorTexture(
-					(hc and hc[1]) or 1,
-					(hc and hc[2]) or 1,
-					(hc and hc[3]) or 1,
-					(hc and hc[4]) or 1
-				)
-			end
-			if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-			if hoverTex.Hide then hoverTex:Hide() end
+		local merged = {}
+		for k, v in pairs(opts) do merged[k] = v end
+		merged.combatSkipPress = true
+		if not merged.hoverTex and not merged.addHover then
+			merged.noHoverHook = true
 		end
-		if hoverTex and not btn._mmHoverTint then
-			btn._mmHoverTint = hoverTex
-		end
-
-		local hoverMax = clampNum(safeFinite(opts.hoverAlpha, 0.08) or 0.08, 0, 1)
-		local hoverInDur = safeFinite(opts.hoverInDur, 0.09) or 0.09
-		local hoverOutDur = safeFinite(opts.hoverOutDur, 0.095) or 0.095
-		local explicitTargets = (type(opts.targets) == "table" and opts.targets)
-			or (type(opts.shiftRegions) == "table" and opts.shiftRegions)
-			or nil
-
-		local function captureBasePts(reg)
-			if not (reg and reg.GetNumPoints and reg.GetPoint) then return nil end
-			if reg._mmBasePts then return reg._mmBasePts end
-			local pts = {}
-			local n = safeFinite(reg:GetNumPoints(), 0) or 0
-			for i = 1, n do
-				local p, rel, rp, ox, oy = reg:GetPoint(i)
-				if p then pts[#pts + 1] = { p, rel, rp, safeFinite(ox, 0) or 0, safeFinite(oy, 0) or 0 } end
-			end
-			if #pts > 0 then reg._mmBasePts = pts end
-			return reg._mmBasePts
-		end
-
-		local function regionDrifted(reg, basePts)
-			if not (reg and basePts and #basePts > 0 and reg.GetPoint) then return false end
-			local p, _, _, ox, oy = reg:GetPoint(1)
-			local b1 = basePts[1]
-			if not p or not b1 then return false end
-			return math.abs((safeFinite(ox, 0) or 0) - (b1[4] or 0)) > 0.01
-				or math.abs((safeFinite(oy, 0) or 0) - (b1[5] or 0)) > 0.01
-		end
-
-		local function collectTargets()
-			if explicitTargets then return explicitTargets end
-			local targets, seen = {}, {}
-			local function add(reg)
-				if reg and not seen[reg] and reg.GetPoint and reg.SetPoint then
-					seen[reg] = true
-					targets[#targets + 1] = reg
-				end
-			end
-			add(btn.label)
-			add(btn.fs or (btn.GetFontString and btn:GetFontString()))
-			add(btn._mmIcon)
-			add(btn.iconTex)
-			return targets
-		end
-
-		if not opts.skipPress then
-			local initTargets = collectTargets()
-			for i = 1, #initTargets do
-				captureBasePts(initTargets[i])
-			end
-		end
-
-		local function shiftTargets(dy, forceCheck)
-			local inCombat = inCombatSafe()
-			if inCombat and dy ~= 0 then return end
-			local targets = collectTargets()
-			for i = 1, #targets do
-				local reg = targets[i]
-				local blocked = false
-				if inCombat and reg and reg.IsProtected then
-					local ok, prot = pcall(reg.IsProtected, reg)
-					if ok and prot then blocked = true end
-				end
-				if (not blocked) and reg and reg.GetNumPoints and reg.GetPoint and reg.ClearAllPoints and reg.SetPoint then
-					local basePts = captureBasePts(reg)
-					if basePts and (dy ~= 0 or not forceCheck or regionDrifted(reg, basePts)) then
-						reg:ClearAllPoints()
-						for j = 1, #basePts do
-							local pt = basePts[j]
-							reg:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5] + dy)
-						end
-					end
-				end
-			end
-		end
-
-		local function resetPress(self)
-			local targetBtn = self or btn
-			if targetBtn and targetBtn._mmPressed then
-				targetBtn._mmPressed = false
-				shiftTargets(0, false)
-			elseif not opts.skipPress then
-				shiftTargets(0, true)
-			end
-			if hoverTex then
-				stopFade(hoverTex)
-				if hoverTex.SetAlpha then hoverTex:SetAlpha(0) end
-				if hoverTex.Hide then hoverTex:Hide() end
-			end
-		end
-
-		local prevReset = btn._mmResetPressFeedback
-		if type(prevReset) == "function" then
-			btn._mmResetPressFeedback = function(self)
-				prevReset(self)
-				resetPress(self)
-			end
-		else
-			btn._mmResetPressFeedback = resetPress
-		end
-
-		local function isInteractive(self)
-			if self._enabled == false then return false end
-			if self.IsEnabled and not self:IsEnabled() then return false end
-			return true
-		end
-
-		if not opts.skipPress then
-			hookScript(btn, "OnMouseDown", function(self)
-				if self._mmPressed or not isInteractive(self) then return end
-				self._mmPressed = true
-				shiftTargets(-1, false)
-			end)
-			hookScript(btn, "OnMouseUp", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0, false)
-				end
-			end)
-			hookScript(btn, "OnLeave", function(self)
-				if self._mmPressed then
-					self._mmPressed = false
-					shiftTargets(0, false)
-				end
-			end)
-			hookScript(btn, "OnHide", resetPress)
-		elseif hoverTex then
-			hookScript(btn, "OnHide", resetPress)
-		end
-
-		if hoverTex then
-			hookScript(btn, "OnEnter", function(self)
-				if not isInteractive(self) then return end
-				Theme.FadeAlpha(hoverTex, hoverMax, hoverInDur, false)
-			end)
-			hookScript(btn, "OnLeave", function()
-				Theme.FadeAlpha(hoverTex, 0, hoverOutDur, true)
-			end)
-		end
-		return btn
+		return Theme.AttachButtonPressFeedback(btn, merged)
 	end
 
 	-- 4. Shared Scrollbar Drag Binder & Light 2-Texture Scrollbar

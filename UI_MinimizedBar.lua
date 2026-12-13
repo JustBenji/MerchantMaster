@@ -49,7 +49,6 @@ local state = {
 	lastFullDrawerOpen = nil,
 	lastTelemetry = nil,
 	telemetryCache = nil,
-	lastStyle = nil,
 	_themeApplyGen = 0,
 }
 
@@ -122,31 +121,7 @@ local function getPalette()
 		local ok, p = pcall(T.GetActivePalette)
 		if ok and type(p) == "table" then return p end
 	end
-	if T and type(T.GetPalette) == "function" then
-		local ok, p = pcall(T.GetPalette)
-		if ok and type(p) == "table" then return p end
-	end
-	return {
-		mode = "dark",
-		winBg = { 0.11, 0.11, 0.12, 0.99 },
-		toolbarBg = { 0.15, 0.15, 0.17, 0.96 },
-		cardBg = { 0.17, 0.17, 0.18, 1.0 },
-		cardAltBg = { 0.20, 0.20, 0.22, 1.0 },
-		cardHover = { 0.24, 0.24, 0.26, 1.0 },
-		border = { 1, 1, 1, 0.14 },
-		borderStrong = { 1, 1, 1, 0.22 },
-		glassSep = { 1, 1, 1, 0.16 },
-		frameBorder = { 0.75, 0.56, 0.18, 1.0 },
-		text = { 1, 1, 1, 1 },
-		textSecondary = { 0.85, 0.85, 0.90, 0.80 },
-		textMuted = { 0.65, 0.65, 0.70, 1.0 },
-		accentGreen = { 0.19, 0.82, 0.35, 1.0 },
-		accentRed = { 1.0, 0.38, 0.40, 1.0 },
-		accentBlue = { 0.0, 0.57, 1.0, 1.0 },
-		accentOrange = { 1.0, 0.57, 0.19, 1.0 },
-		accentPurple = { 0.83, 0.65, 1.0, 1.0 },
-		gold = { 0.97, 0.84, 0.49, 1.0 },
-	}
+	return T and type(T.GetPalette) == "function" and T.GetPalette() or {}
 end
 
 local function isCustomSkin()
@@ -220,28 +195,7 @@ local function formatMoney(copper, signed, section)
 			return txt
 		end
 	end
-	local mag = floor(abs(n) + 0.5)
-	if mag == 0 then
-		return "0c"
-	end
-	local g = floor(mag / 10000)
-	local s = floor((mag % 10000) / 100)
-	local c = mag % 100
-	local prefix = (n < 0) and "-" or (signed and "+" or "")
-	local mode = (type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.priceDisplayMode) or "compact"
-	if mode == "full_fixed" then
-		return format("%s%dg %02ds %02dc", prefix, g, s, c)
-	elseif mode == "no_copper" and g > 0 then
-		return format("%s%dg %02ds", prefix, g, s)
-	end
-	if g > 0 then
-		if s > 0 then return format("%s%dg %ds", prefix, g, s) end
-		return format("%s%dg", prefix, g)
-	elseif s > 0 then
-		if c > 0 then return format("%s%ds %dc", prefix, s, c) end
-		return format("%s%ds", prefix, s)
-	end
-	return format("%s%dc", prefix, c)
+	return "0c"
 end
 
 local function formatPct24h(pct)
@@ -260,18 +214,7 @@ local function isAHOpen()
 			return rawOpen and modern, rawOpen, modern
 		end
 	end
-	local rawCAH = _G.C_AuctionHouse
-	if rawCAH ~= nil and isSecret(rawCAH) then return false, false, false end
-	local modern = (type(rawCAH) == "table") and true or false
-	local function shownSafe(f)
-		if isSecret(f) or (type(f) ~= "table" and type(f) ~= "userdata") then return false end
-		local fn = f.IsShown
-		if isSecret(fn) or type(fn) ~= "function" then return false end
-		local ok, shown = pcall(fn, f)
-		return ok and not isSecret(shown) and shown == true
-	end
-	local rawOpen = shownSafe(_G.AuctionHouseFrame) or shownSafe(_G.AuctionFrame)
-	return rawOpen and modern, rawOpen, modern
+	return false, false, false
 end
 
 local function isDraggingPanel()
@@ -546,7 +489,6 @@ function MinimizedBar.CollectAHStatus(appRef)
 	local refreshCtrl = (ui.winChrome and ui.winChrome.ahRefresh) or ui.ahRefresh
 	local staleForReload = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload == true) or false
 	local snapAgeMin = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.snapAgeMin) or nil
-	local reloadCue = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.reloadCue) or nil
 	local ahStatus = "green"
 	if marketState and marketState.active then
 		ahStatus = "blue"
@@ -571,7 +513,6 @@ function MinimizedBar.CollectAHStatus(appRef)
 		ahFullText = rawSync,
 		staleForReload = staleForReload,
 		snapAgeMin = snapAgeMin,
-		reloadCue = reloadCue,
 		cartQR = cartQR,
 	}
 end
@@ -608,7 +549,7 @@ function MinimizedBar.CollectTelemetry(appRef)
 	local wealthTotal, change24h, pct24h
 	local wealthPoints
 	local latestGold, latestItems, latestListed
-	local sessionPnL, todaySalesCount
+	local sessionPnL
 
 	local tc = state.telemetryCache
 	if tc and tc.sig == telSig and tc.pfFn == pfFn and tc.wealthFn == wealthFn and tc.salesFn == salesFn then
@@ -620,14 +561,12 @@ function MinimizedBar.CollectTelemetry(appRef)
 		latestItems = tc.latestItems
 		latestListed = tc.latestListed
 		sessionPnL = tc.sessionPnL
-		todaySalesCount = tc.todaySalesCount
 	else
 		wealthTotal = 0
 		change24h = 0
 		wealthPoints = {}
 		latestGold, latestItems, latestListed = 0, 0, 0
 		sessionPnL = 0
-		todaySalesCount = 0
 
 		local pf = nil
 		if Model and type(Model.PortfolioSeries) == "function" then
@@ -679,7 +618,6 @@ function MinimizedBar.CollectTelemetry(appRef)
 			local okS, sum = pcall(salesFn, econKey, "24h")
 			if okS and type(sum) == "table" then
 				sessionPnL = safeNum(sum.todayProfit, 0) or 0
-				todaySalesCount = safeNum(sum.todaySalesCount, 0) or 0
 			end
 		end
 
@@ -703,7 +641,6 @@ function MinimizedBar.CollectTelemetry(appRef)
 			latestItems = latestItems,
 			latestListed = latestListed,
 			sessionPnL = sessionPnL,
-			todaySalesCount = todaySalesCount,
 		}
 	end
 
@@ -742,7 +679,6 @@ function MinimizedBar.CollectTelemetry(appRef)
 		latestItems = latestItems,
 		latestListed = latestListed,
 		sessionPnL = sessionPnL,
-		todaySalesCount = todaySalesCount,
 		cartCount = cartCount,
 		cartSpend = cartSpend,
 		cartRefreshCount = cartRefreshCount,
@@ -756,7 +692,6 @@ function MinimizedBar.CollectTelemetry(appRef)
 		ahFullText = ah.ahFullText,
 		staleForReload = ah.staleForReload,
 		snapAgeMin = ah.snapAgeMin,
-		reloadCue = ah.reloadCue,
 		cartQR = ah.cartQR,
 	}
 end
@@ -1038,45 +973,22 @@ end
 
 local function makeWindowControl(parent, kind, size, onClick, tooltip)
 	local hostAnim = ns._mmHostAnim
-	if hostAnim and type(hostAnim.CreateWindowControlButton) == "function" then
-		local b = hostAnim.CreateWindowControlButton(parent, kind, onClick, {
-			size = size,
-			tooltip = false,
-		})
-		if b then
-			b:SetSize(size, size)
-			if tooltip and tooltip ~= "" then
-				hookOrSet(b, "OnEnter", function(self)
-					if _G.GameTooltip then
-						_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
-						_G.GameTooltip:AddLine(tooltip, 1, 1, 1)
-						liftTooltip()
-						_G.GameTooltip:Show()
-					end
-				end)
-				hookOrSet(b, "OnLeave", hideTooltip)
-			end
-			return b
-		end
-	end
-	local b = CreateFrame("Button", nil, parent)
+	local b = hostAnim.CreateWindowControlButton(parent, kind, onClick, {
+		size = size,
+		tooltip = false,
+	})
 	b:SetSize(size, size)
-	b.surface = makeSurface(b, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 6, noSpecular = true })
-	b.fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	b.fs:SetAllPoints(b)
-	b.fs:SetJustifyH("CENTER")
-	applyFont(b.fs, 11, "semibold")
-	b.fs:SetText((kind == "close" and "x") or (kind == "opacity" and "O") or "+")
-	b:SetScript("OnClick", onClick)
-	b:SetScript("OnEnter", function(self)
-		if _G.GameTooltip and tooltip then
-			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
-			_G.GameTooltip:AddLine(tooltip, 1, 1, 1)
-			liftTooltip()
-			_G.GameTooltip:Show()
-		end
-	end)
-	b:SetScript("OnLeave", hideTooltip)
+	if tooltip and tooltip ~= "" then
+		hookOrSet(b, "OnEnter", function(self)
+			if _G.GameTooltip then
+				_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
+				_G.GameTooltip:AddLine(tooltip, 1, 1, 1)
+				liftTooltip()
+				_G.GameTooltip:Show()
+			end
+		end)
+		hookOrSet(b, "OnLeave", hideTooltip)
+	end
 	return b
 end
 
@@ -2755,7 +2667,6 @@ function MinimizedBar.RefreshAHStatus()
 	d.ahFullText = ah.ahFullText
 	d.staleForReload = ah.staleForReload
 	d.snapAgeMin = ah.snapAgeMin
-	d.reloadCue = ah.reloadCue
 	d.cartQR = ah.cartQR
 	paintAHLabels(d, pal, style)
 	syncThemeAfterRefresh(d, pal, style)
@@ -2793,7 +2704,6 @@ function MinimizedBar.Refresh()
 				prev.ahFullText = ah.ahFullText
 				prev.staleForReload = ah.staleForReload
 				prev.snapAgeMin = ah.snapAgeMin
-				prev.reloadCue = ah.reloadCue
 				prev.cartQR = ah.cartQR
 				paintAHLabels(prev, pal, style)
 				syncThemeAfterRefresh(prev, pal, style)
@@ -2965,9 +2875,6 @@ function MinimizedBar.Ensure(panel, appRef)
 		if ns.Window and ns.Window.SavePosition and state.panel then
 			ns.Window.SavePosition(state.panel, "minimized")
 		end
-		if state.drawerOpen then
-			positionDrawer()
-		end
 	end
 
 	if ns.Window and ns.Window.MakeDragHandle then
@@ -2988,8 +2895,6 @@ function MinimizedBar.Ensure(panel, appRef)
 		if ev == "PLAYER_REGEN_DISABLED" then
 			if state.drawerOpen then
 				MinimizedBar.CloseDrawer()
-			elseif state.drawer and not inCombat() then
-				disableDrawerEscape(state.drawer)
 			end
 		elseif ev == "PLAYER_REGEN_ENABLED" then
 			if state.drawerOpen then
@@ -3070,7 +2975,6 @@ function MinimizedBar.Sync(panel, appRef)
 	if state.panel and state.panel._mmWindowFrameRing and state.panel._mmWindowFrameRing.SyncShown then
 		state.panel._mmWindowFrameRing:SyncShown()
 	end
-	state.lastStyle = style
 	if isBarVisible() then
 		MinimizedBar.Refresh()
 	else

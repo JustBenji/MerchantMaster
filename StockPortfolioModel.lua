@@ -759,7 +759,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Price History & DEGIRO Performance Series Reconstruction
 ---------------------------------------------------------------------------------------------------
-local function collectItemPriceHistory(itemID, econKey, curUnit, curDay, tNow)
+local function collectItemPriceHistory(itemID, econKey, curDay, tNow)
     local ms = ns.MarketScan
     local db = _G.MerchantMasterDB
     local Store = ns.Analytics and ns.Analytics.Store
@@ -1003,11 +1003,11 @@ local function formatBucketLabel(ts, isHourly, count, step)
     return H.fmtDate("!%m/%d", ts)
 end
 
-local function computeSeriesBounds(timeframeKey, isHourlyOnly, earliestDay, tNow)
+local function computeSeriesBounds(timeframeKey, earliestDay, tNow)
     local curDay = floor(tNow / 86400)
     local curHour = floor(tNow / 3600)
-    if timeframeKey == "24h" or isHourlyOnly then
-        return true, 24, curHour - 23, curHour, curDay, curHour
+    if timeframeKey == "24h" then
+        return true, 24, curHour - 23, curHour
     end
     local days = 7
     if timeframeKey == "14d" then
@@ -1018,7 +1018,7 @@ local function computeSeriesBounds(timeframeKey, isHourlyOnly, earliestDay, tNow
         local minDay = (earliestDay and earliestDay < (curDay - 6)) and earliestDay or (curDay - 6)
         days = max(7, min(90, curDay - minDay + 1))
     end
-    return false, days, curDay - days + 1, curDay, curDay, curHour
+    return false, days, curDay - days + 1, curDay
 end
 
 local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, isHourly, tNow)
@@ -1290,7 +1290,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
     local minEarliest = nil
     for _, r in ipairs(openRows or {}) do
         if (r.qty or 0) > 0 and (r.ahUnit or 0) > 0 then
-            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econ, r.ahUnit, curDay, tNow)
+            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econ, curDay, tNow)
             if earliestDay and (not minEarliest or earliestDay < minEarliest) then
                 minEarliest = earliestDay
             end
@@ -1326,7 +1326,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
         }
     end
 
-    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, false, minEarliest, tNow)
+    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, minEarliest, tNow)
     local anyHistory = false
     local seriesPerItem = {}
     for _, item in ipairs(pricedRows) do
@@ -1485,7 +1485,7 @@ local function buildStocksValueSeries(openRows, tf, econKey, requestedScope, use
     local minEarliest = nil
     for _, r in ipairs(openRows or {}) do
         if (r.qty or 0) > 0 and (r.ahUnit or 0) > 0 then
-            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econKey, r.ahUnit, curDay, tNow)
+            local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(r.itemID, econKey, curDay, tNow)
             if earliestDay and (not minEarliest or earliestDay < minEarliest) then
                 minEarliest = earliestDay
             end
@@ -1516,7 +1516,7 @@ local function buildStocksValueSeries(openRows, tf, econKey, requestedScope, use
         }
     end
 
-    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, false, minEarliest, tNow)
+    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, minEarliest, tNow)
     local anyHistory = false
     local seriesPerItem = {}
     for _, item in ipairs(pricedRows) do
@@ -1877,8 +1877,8 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         or M.ComputeBreakEven(gak, cut, econ)
 
     local curDay = floor(tNow / 86400)
-    local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(id, econ, curUnit, curDay, tNow)
-    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, false, earliestDay, tNow)
+    local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(id, econ, curDay, tNow)
+    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, earliestDay, tNow)
 
     local mapTbl = isHourly and byHour or byDay
     local prices = buildFilledPrices(mapTbl, firstIdx, lastIdx, curUnit)
@@ -2354,8 +2354,7 @@ function M.FilterAndSortRows(rows, opts)
         if va == nil and vb == nil then
             local na, nb = lowByRow[a], lowByRow[b]
             if na ~= nb then return na < nb end
-            if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
-            return tostring(a.key or "") < tostring(b.key or "")
+            return (a.itemID or 0) < (b.itemID or 0)
         elseif va == nil then
             return false
         elseif vb == nil then
@@ -2367,10 +2366,7 @@ function M.FilterAndSortRows(rows, opts)
         if (a.netValue or 0) ~= (b.netValue or 0) then
             return (a.netValue or 0) > (b.netValue or 0)
         end
-        if (a.itemID or 0) ~= (b.itemID or 0) then
-            return (a.itemID or 0) < (b.itemID or 0)
-        end
-        return tostring(a.key or "") < tostring(b.key or "")
+        return (a.itemID or 0) < (b.itemID or 0)
     end)
     return out
 end
@@ -2531,8 +2527,7 @@ local function buildRawCandidatesInner(st, econ, opts)
         end
         local na, nb = a.nameLower or "", b.nameLower or ""
         if na ~= nb then return na < nb end
-        if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
-        return tostring(a.key or "") < tostring(b.key or "")
+        return (a.itemID or 0) < (b.itemID or 0)
     end)
     return out
 end
@@ -2561,18 +2556,4 @@ function M.FilterCandidates(raw, opts)
         end
     end
     return out
-end
-
-function M.BuildPortfolioCandidates(opts)
-    opts = type(opts) == "table" and opts or {}
-    local scope = opts.scope or "portfolio"
-    local raw = M.BuildRawCandidates({
-        econKey = opts.econKey,
-        counts = opts.counts,
-        scope = scope,
-        applyAHCut = opts.applyAHCut,
-        itemStatsCache = opts.itemStatsCache,
-        forceRefresh = opts.forceRefresh,
-    })
-    return M.FilterCandidates(raw, { search = opts.search })
 end

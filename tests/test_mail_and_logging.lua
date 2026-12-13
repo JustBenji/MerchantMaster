@@ -1237,8 +1237,8 @@ do
     check(hasPoint(MH.presetsPanel.statusPill.label, "LEFT", MH.presetsPanel.statusPill.frame, "LEFT", 10, 0)
         and hasPoint(MH.presetsPanel.statusPill.label, "RIGHT", MH.presetsPanel.statusPill.frame, "RIGHT", -10, 0),
         "statusPill label is strictly clamped inside pill (+10 LEFT .. -10 RIGHT)")
-    check(MH.inboxQuickStrip ~= nil, "Inbox quick-pick struct preserved if referenced")
-    eq(MH.inboxQuickStrip:IsShown(), false, "Inbox quick strip stays hidden to avoid duplicate Inbox clutter")
+    eq(MH.inboxQuickStrip, nil, "AH-055: Dead inboxQuickStrip frame is not allocated")
+    eq(MH.GetState().inboxQuickStripShown, false, "AH-055: GetState().inboxQuickStripShown stays false")
 
     -- InboxFrame stacking: MH.itemPickerPanel on top (MailFrame TOPRIGHT 6,0), MH.presetsPanel cleanly underneath
     eq(MH.itemPickerPanel:IsShown(), true, "Mail Items picker shown on InboxFrame")
@@ -1253,7 +1253,7 @@ do
     MH.RefreshPresetsUI()
     eq(MH.itemPickerPanel:IsShown(), false, "OpenMailFrame shown hides MH.itemPickerPanel")
     eq(MH.presetsPanel:IsShown(), false, "OpenMailFrame shown hides MH.presetsPanel")
-    eq(MH.inboxQuickStrip:IsShown(), false, "OpenMailFrame shown keeps inboxQuickStrip hidden")
+    eq(MH.GetState().inboxQuickStripShown, false, "OpenMailFrame shown keeps inboxQuickStripShown false")
     openMailFrame:Hide()
     MH.RefreshPresetsUI()
     eq(MH.itemPickerPanel:IsShown(), true, "Closing OpenMailFrame restores MH.itemPickerPanel on InboxFrame")
@@ -1608,7 +1608,7 @@ do
     eq(MH.bar, nil, "MAIL_CLOSED keeps removed Mail Helper bar nil")
     eq(MH.itemPickerPanel:IsShown(), false, "MAIL_CLOSED hides Mail Items picker panel")
     eq(MH.presetsPanel:IsShown(), false, "MAIL_CLOSED hides presets panel")
-    eq(MH.inboxQuickStrip:IsShown(), false, "MAIL_CLOSED hides inbox quick strip")
+    eq(MH.GetState().inboxQuickStripShown, false, "MAIL_CLOSED keeps inboxQuickStripShown false")
     if MH.openMailBtn then
         eq(MH.openMailBtn:IsShown(), false, "MAIL_CLOSED hides OpenMail Get all items button")
     end

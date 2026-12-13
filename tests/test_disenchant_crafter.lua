@@ -465,13 +465,18 @@ do
 		string.format("DeepAnalysis shows deCard with 2 outcomes (shown=%s, count=%s)",
 			tostring(st.deShown), tostring(st.deOutcomeCount)))
 
-	local sumTxt = DA.deCard.summaryFs:GetText() or ""
-	local exitTxt = DA.deCard.exitFs:GetText() or ""
-	check(sumTxt:find("DE EV", 1, true) ~= nil and sumTxt:find("Craft", 1, true) ~= nil and sumTxt:find("AS (+20%)", 1, true) ~= nil,
-		"DeepAnalysis deCard summary includes Craft, DE EV, and AS (+20%) metrics: " .. sumTxt)
-	check(exitTxt:find("Best Exit:", 1, true) ~= nil and exitTxt:find("AH Net", 1, true) ~= nil
-		and exitTxt:find("Vendor", 1, true) ~= nil,
-		"DeepAnalysis deCard shows 3-way exit comparison (AH vs DE vs Vendor): " .. exitTxt)
+	local deStats = {}
+	for _, sr in ipairs(DA.deCard.statRows or {}) do
+		if sr and sr:IsShown() and sr._label then
+			deStats[sr._label] = sr._fullVal or (sr.valFs and sr.valFs:GetText()) or ""
+		end
+	end
+	local exitTxt = deStats["Best Exit"] or ""
+	check(deStats["Craft Cost"] ~= nil and deStats["DE Expected Value"] ~= nil and deStats["Arcane Salvager"] ~= nil
+		and (deStats["Arcane Salvager"] or ""):find("+20%", 1, true) ~= nil,
+		"DeepAnalysis deCard statRows include Craft Cost, DE Expected Value, and Arcane Salvager +20%: " .. tostring(deStats["Arcane Salvager"]))
+	check(exitTxt ~= "" and exitTxt:find("DE", 1, true) ~= nil and exitTxt:find("Vendor", 1, true) ~= nil,
+		"DeepAnalysis deCard Best Exit shows exit comparison (DE vs Vendor): " .. exitTxt)
 
 	-- Find clickable material outcome row on deCard and drill into Deep Analysis for that material
 	local matBtn
@@ -1130,9 +1135,15 @@ do
 		string.format("Bayesian blend increases OUT_ARMOR_GREEN avgDE (%s -> %s) with deLearnedCasts=3",
 			tostring(preObsRow and preObsRow.avgDE), tostring(postObsRow and postObsRow.avgDE)))
 	app.openDeepAnalysis({ kind = "recipe", recipe = recArmor, row = postObsRow })
-	local daLearnedTxt = ns.DeepAnalysis.deCard.summaryFs:GetText() or ""
-	check(daLearnedTxt:find("Learned: 3 casts", 1, true) ~= nil,
-		"DeepAnalysis deCard summary displays 'Learned: 3 casts': " .. daLearnedTxt)
+	local daLearnedTxt = ""
+	for _, sr in ipairs((ns.DeepAnalysis.deCard and ns.DeepAnalysis.deCard.statRows) or {}) do
+		if sr and sr:IsShown() and sr._label == "Learned Data" then
+			daLearnedTxt = sr._fullVal or (sr.valFs and sr.valFs:GetText()) or ""
+			break
+		end
+	end
+	check(daLearnedTxt:find("3 casts", 1, true) ~= nil,
+		"DeepAnalysis deCard statRows display 'Learned Data: 3 casts': " .. daLearnedTxt)
 	app.returnFromDeepAnalysis()
 
 	-- Row tooltip on postObsRow displays 'Learned: 3 casts'
@@ -1374,12 +1385,21 @@ do
 	local function stripColors(s)
 		return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
 	end
-	local daASTxt = stripColors(ns.DeepAnalysis.deCard.summaryFs:GetText() or "")
-	local daExitTxt = stripColors(ns.DeepAnalysis.deCard.exitFs:GetText() or "")
-	check(daASTxt:find("20s 52c", 1, true) ~= nil and daASTxt:find("+9s 52c", 1, true) ~= nil
-		and daASTxt:find("86.5%", 1, true) ~= nil and daASTxt:find("AS (+20% Active", 1, true) ~= nil
-		and daASTxt:find("9s 50c .. 38s", 1, true) ~= nil and daASTxt:find("45s 60c", 1, true) == nil,
-		"DeepAnalysis with disenchantCrafterArcaneSalvager=true uses AS EV/profit/margin while keeping Roll min..max unscaled: " .. daASTxt)
+	local asStats = {}
+	for _, sr in ipairs((ns.DeepAnalysis.deCard and ns.DeepAnalysis.deCard.statRows) or {}) do
+		if sr and sr:IsShown() and sr._label then
+			asStats[sr._label] = stripColors(sr._fullVal or (sr.valFs and sr.valFs:GetText()) or "")
+		end
+	end
+	local daEvTxt = asStats["DE Expected Value"] or ""
+	local daProfitTxt = asStats["DE Profit / Craft"] or ""
+	local daAsTxt = asStats["Arcane Salvager"] or ""
+	local daRollTxt = asStats["Roll Range"] or ""
+	local daExitTxt = asStats["Best Exit"] or ""
+	check(daEvTxt:find("20s 52c", 1, true) ~= nil and daProfitTxt:find("+9s 52c", 1, true) ~= nil
+		and daProfitTxt:find("86.5%", 1, true) ~= nil and daAsTxt:find("Active +20%", 1, true) ~= nil
+		and daRollTxt:find("9s 50c - 38s", 1, true) ~= nil and daRollTxt:find("45s 60c", 1, true) == nil,
+		"DeepAnalysis with disenchantCrafterArcaneSalvager=true uses AS EV/profit/margin while keeping Roll min..max unscaled: " .. daEvTxt .. " | " .. daProfitTxt .. " | " .. daAsTxt .. " | " .. daRollTxt)
 	check(daExitTxt:find("20s 52c", 1, true) ~= nil,
 		"DeepAnalysis Best Exit reflects active AS EV (20s 52c): " .. daExitTxt)
 	app.returnFromDeepAnalysis()

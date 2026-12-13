@@ -19,16 +19,6 @@ if type(ns.RegisterItem) == "function" then
 	ns.RegisterItem(ns.DARKMOON_TICKET_ITEM_ID, "Darkmoon Faire Prize Ticket")
 end
 
--- Gelvas Grimegate ticket rewards reference (for presets and tooltips)
-ns.DARKMOON_REWARDS = {
-	{ tickets = 5,    itemID = 19295, name = "Darkmoon Flower",        note = "Held off-hand flower" },
-	{ tickets = 10,   itemID = 19292, name = "Last Month's Mutton",    note = "Novelty food weapon" },
-	{ tickets = 12,   itemID = 19293, name = "Last Year's Mutton",     note = "Novelty food weapon" },
-	{ tickets = 50,   itemID = 19291, name = "Darkmoon Storage Box",   note = "14-slot bag (50 tickets)" },
-	{ tickets = 1200, itemID = 19491, name = "Amulet of the Darkmoon", note = "Level 60 epic melee/agi neck (1,200 tickets)" },
-	{ tickets = 1200, itemID = 19426, name = "Orb of the Darkmoon",    note = "Level 60 epic caster/healer neck (1,200 tickets)" },
-}
-
 -- All 21 repeatable Darkmoon Faire Prize Ticket turn-ins + Morja's Dark Iron Ale Mug pet turn-in.
 -- Every ticket quest awards +100 Darkmoon Faire reputation up to repCutoff; Tier 5 repeats for tickets past rep cap.
 ns.DARKMOON_TURNINS = {
@@ -540,7 +530,6 @@ function DM.BuildRows(opts)
 	if not ok then error(rows, 0) end
 	return rows, summary
 end
-ns.BuildDarkmoonTicketRows = DM.BuildRows
 
 local SORT_NUMERIC = {
 	tier = true,
@@ -714,8 +703,4 @@ function DM.BuildBuyerRows(row, turnInCount)
 			ahUnitPrice = row.buyEach,
 		},
 	}
-end
-
-function DM.Invalidate()
-	return true
 end

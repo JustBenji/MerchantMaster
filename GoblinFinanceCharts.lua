@@ -246,23 +246,109 @@ function H.preallocPts(count)
     return pool
 end
 
-function Charts.ColorForChange(val, neutralEps)
-    local n = tonumber(val) or 0
-    local eps = tonumber(neutralEps) or 0.0001
-    if n > eps then return C.COLORS.up end
-    if n < -eps then return C.COLORS.down end
-    return C.COLORS.neutral
-end
-
-function H.unpackCol(col, fb)
+function H.unpackCol(col, fb, alphaOverride)
     local c = type(col) == "table" and col or fb or C.COLORS.white
-    return c[1] or 1, c[2] or 1, c[3] or 1, (c[4] ~= nil) and c[4] or 1
+    local a = (alphaOverride ~= nil) and alphaOverride or ((c[4] ~= nil) and c[4] or 1)
+    return c[1] or 1, c[2] or 1, c[3] or 1, a
 end
+Charts.UnpackCol = H.unpackCol
 
 function H.clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
     return v
+end
+Charts.Clamp = H.clamp
+
+function Charts.SetSolid(tex, col, alphaOverride, fb)
+    if not tex then return end
+    if col == nil and fb == nil then return end
+    local r, g, b, a = H.unpackCol(col, fb, alphaOverride)
+    if tex.SetColorTexture then
+        tex:SetColorTexture(r, g, b, a)
+    elseif tex.SetTexture then
+        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
+        if tex.SetVertexColor then tex:SetVertexColor(r, g, b, a) end
+    end
+end
+
+function Charts.SetTextColor(fs, col, alphaOverride, fb)
+    if not fs or not fs.SetTextColor then return end
+    if col == nil and fb == nil then return end
+    local r, g, b, a = H.unpackCol(col, fb, alphaOverride)
+    fs:SetTextColor(r, g, b, a)
+end
+
+function Charts.MakeFS(parent, size, weight, justifyH, col, layer)
+    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+    Charts.ApplyFont(fs, size or 10, weight or "regular")
+    if fs.SetJustifyH and justifyH then fs:SetJustifyH(justifyH) end
+    if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
+    if fs.SetWordWrap then fs:SetWordWrap(false) end
+    if col then Charts.SetTextColor(fs, col) end
+    return fs
+end
+
+function Charts.MakeSolid(parent, col, layer, sublevel, alphaOverride, fb)
+    local tx = parent:CreateTexture(nil, layer or "ARTWORK", nil, sublevel or 1)
+    Charts.SetSolid(tx, col, alphaOverride, fb)
+    return tx
+end
+
+function Charts.AddCommas(intStr)
+    local out = intStr
+    local k
+    while true do
+        out, k = out:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return out
+end
+
+function Charts.FormatInt(val, nilFallback, nanFallback)
+    local raw = tonumber(val)
+    if raw == nil then return nilFallback or "0" end
+    if raw ~= raw or raw == math.huge or raw == -math.huge then
+        return nanFallback or nilFallback or "--"
+    end
+    local n = floor(abs(raw) + 0.5)
+    if n == 0 then return "0" end
+    local out = Charts.AddCommas(format("%.0f", n))
+    return (raw < 0) and ("-" .. out) or out
+end
+
+function Charts.FormatAdaptiveGold(v)
+    local n = tonumber(v)
+    if n == nil or n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local an = abs(n)
+    if an > 0 and an < 0.05 then
+        if an < 0.00005 then n = 0 end
+        return format("%.4fg", n)
+    elseif an > 0 and an < 0.25 then
+        if an < 0.0005 then n = 0 end
+        return format("%.3fg", n)
+    end
+    if an < 0.005 then n = 0 end
+    return format("%.2fg", n)
+end
+
+function Charts.FormatSigned(v, dec, suffix)
+    local n = tonumber(v)
+    if n == nil or n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local d = dec ~= nil and dec or 2
+    if abs(n) < (0.5 * (10 ^ (-d))) then n = 0 end
+    local sign = n > 0 and "+" or ""
+    return sign .. format("%." .. tostring(d) .. "f", n) .. (suffix or "")
+end
+
+function Charts.CreatePillTextures(frame, bgLayer, bgSub, brdLayer, brdSub)
+    local bg = frame:CreateTexture(nil, bgLayer or "BACKGROUND", nil, bgSub or 1)
+    bg:SetAllPoints(frame)
+    if bg.SetTexture then bg:SetTexture(Charts.AssetPath("pill_r4_fill.tga")) end
+    local brd = frame:CreateTexture(nil, brdLayer or bgLayer or "BORDER", nil, brdSub or ((bgSub or 1) + 1))
+    brd:SetAllPoints(frame)
+    if brd.SetTexture then brd:SetTexture(Charts.AssetPath("pill_r4_stroke.tga")) end
+    return bg, brd
 end
 
 function H.frameSize(frame, defW, defH)
@@ -961,7 +1047,7 @@ function H.renderSparkline(self, series, opts)
     end
 end
 
-function Charts.CreateSparkline(parent, opts)
+function Charts.CreateSparkline(parent)
     local f = CreateFrame("Frame", nil, parent)
     f._sampledBuf = {}
     f._ptsBuf = {}
@@ -1026,7 +1112,7 @@ function H.renderRangeSlider(self, pct, opts)
     self._dotCore:Show()
 end
 
-function Charts.CreateRangeSlider(parent, opts)
+function Charts.CreateRangeSlider(parent)
     local f = CreateFrame("Frame", nil, parent)
     f._track = f:CreateTexture(nil, "BACKGROUND", nil, 1)
     f._fill = f:CreateTexture(nil, "ARTWORK", nil, 1)
@@ -1894,7 +1980,7 @@ function H.renderVolumePane(self, data, opts)
     self._legend:SetText(format("VOL %s   MA(20) %s   RVOL %.2fx", Charts.FormatCompact(lastB.volume), Charts.FormatCompact(lastMa), rvol))
 end
 
-function Charts.CreateVolumePane(parent, opts)
+function Charts.CreateVolumePane(parent)
     local f = CreateFrame("Frame", nil, parent)
     f._tickBuf = {}
     f._ptsBuf = {}
@@ -2246,7 +2332,7 @@ function H.renderMacdPane(self, data, opts)
     self._legend:SetText(format(legFmt, lastM, lastS, lastH, crossSuffix))
 end
 
-function Charts.CreateMacdPane(parent, opts)
+function Charts.CreateMacdPane(parent)
     local f = CreateFrame("Frame", nil, parent)
     f._tickBuf = {}
     f._mPtsBuf = {}
@@ -3541,7 +3627,7 @@ function H.renderDepthPane(self, ob, opts)
     self._lblMaxAsk:SetText(Charts.FormatGold(maxAsk, 2))
 end
 
-function Charts.CreateDepthPane(parent, opts)
+function Charts.CreateDepthPane(parent)
     local f = CreateFrame("Frame", nil, parent)
     f._askBuf = {}
     f._askPool = {}

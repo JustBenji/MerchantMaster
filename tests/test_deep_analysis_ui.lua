@@ -40,8 +40,8 @@ check(type(app.openDeepAnalysis) == "function", "app.openDeepAnalysis must be de
 check(type(app.returnFromDeepAnalysis) == "function", "app.returnFromDeepAnalysis must be defined")
 check(type(MerchantMasterAPI.OpenDeepAnalysis) == "function", "MerchantMasterAPI.OpenDeepAnalysis must be exported")
 check(type(MerchantMasterAPI.ReturnFromDeepAnalysis) == "function", "MerchantMasterAPI.ReturnFromDeepAnalysis must be exported")
-check(type(provider.CloseHeatPopover) == "function" and type(ns.CloseSuperListHeatPopover) == "function",
-    "Super List must expose CloseHeatPopover and ns.CloseSuperListHeatPopover")
+check(type(provider.CloseHeatPopover) == "function" and ns.CloseSuperListHeatPopover == nil,
+    "Super List exposes provider.CloseHeatPopover and retires dead ns.CloseSuperListHeatPopover")
 
 -- Seed realistic market, daily history, ledger, and 7x24 snapshot data for Flask of Supreme Power (13512) + Black Lotus (13468)
 local nowTs = 1795300000
@@ -1980,11 +1980,10 @@ do
     check(fg2Model and fg2Model.rows[1] and math.abs(fg2Model.rows[1].craftsPerHr - (72 * 3600 / 2988)) < 0.01,
         "16: Field Guide 2/3 (-17%) yields ~86.7/hr")
 
-    -- Vertical list checks on deCard + hidden legacy FontStrings still populated
+    -- Vertical list checks on deCard + retired hidden legacy FontStrings removed (LIST-051)
     check((stShoes.deStatUsed or 0) >= 4, "16: deCard shows >= 4 vertical stat rows, got " .. tostring(stShoes.deStatUsed))
-    check(not deC.summaryFs:IsShown() and not deC.exitFs:IsShown()
-        and (deC.summaryFs:GetText() or "") ~= "" and (deC.exitFs:GetText() or "") ~= "",
-        "16: deCard hides horizontal summary/exit text visually while keeping text synced")
+    check(deC.summaryFs == nil and deC.exitFs == nil,
+        "16: deCard retires dead hidden summaryFs/exitFs in favor of statRows")
     local prevStatY = nil
     for idx = 1, stShoes.deStatUsed do
         local sr = deC.statRows and deC.statRows[idx]
@@ -2745,8 +2744,15 @@ do
     ns.InvalidatePriceCache()
     app.openDeepAnalysis({ kind = "item", itemID = bopId }, { tab = "all_items" })
     drain()
-    local exitTxt = plain(DA.deCard and DA.deCard.exitFs and DA.deCard.exitFs:GetText() or "")
-    check(exitTxt:find("Best Exit: AH", 1, true) == nil and exitTxt:find("BoP", 1, true) ~= nil,
+    local exitTxt = ""
+    for si = 1, 8 do
+        local sr = DA.deCard and DA.deCard.statRows and DA.deCard.statRows[si]
+        if sr and sr:IsShown() and sr._label == "Best Exit" then
+            exitTxt = plain(sr._fullVal or sr.valFs:GetText() or "")
+            break
+        end
+    end
+    check(exitTxt:find("AH (", 1, true) == nil and exitTxt:find("BoP", 1, true) ~= nil,
         "LIST-011: BoP item opened as kind=='item' never displays 'Best Exit: AH' (got: " .. exitTxt .. ")")
     if ns.ITEM_BOP then ns.ITEM_BOP[bopId] = prevBopFlag end
     db.ahPrices[econ][11177] = prevDePrices
@@ -3162,13 +3168,20 @@ do
         }, { tab = "disenchant_crafter" })
         drain()
         local deBadge = plain(DA.deCard and DA.deCard.badgeFs and DA.deCard.badgeFs:GetText() or "")
-        local deExit = plain(DA.deCard and DA.deCard.exitFs and DA.deCard.exitFs:GetText() or "")
+        local deExit, deEvStat = "", ""
+        for si = 1, 8 do
+            local sr = DA.deCard and DA.deCard.statRows and DA.deCard.statRows[si]
+            if sr and sr:IsShown() then
+                if sr._label == "Best Exit" then deExit = plain(sr._fullVal or sr.valFs:GetText() or "")
+                elseif sr._label == "DE Expected Value" then deEvStat = plain(sr._fullVal or sr.valFs:GetText() or "") end
+            end
+        end
         -- 1x AS clamped to 100000 -> 2x yield = 200000 (20g) vs craftC = 150000 (15g) => Profitable DE (+5g)
         -- 2x AH net = 110000 * 2 * 0.95 = 209000 (20g 90s) > 2x DE 200000 > 2x Vendor 80000 -> Best Exit: AH (20g 90s)
         check(deBadge:find("Profitable DE", 1, true) ~= nil,
             "LIST-038a: deCard scales DE EV by deYield=2 (20g vs 15g craft => Profitable DE), got: " .. deBadge)
-        check(deExit:find("Best Exit: AH", 1, true) ~= nil and deExit:find("20g 90s", 1, true) ~= nil and deExit:find("20g", 1, true) ~= nil,
-            "LIST-038a: deCard Best Exit evaluates 2x AH (20g 90s), 2x clamped AS DE (20g), and 2x Vendor (8g) consistently: " .. deExit)
+        check(deExit:find("AH (20g 90s)", 1, true) ~= nil and deExit:find("Vendor 8g", 1, true) ~= nil and deEvStat:find("20g", 1, true) ~= nil,
+            "LIST-038a: deCard Best Exit & statRows evaluate 2x AH (20g 90s), 2x clamped AS DE (20g), and 2x Vendor (8g) consistently: " .. deExit .. " | " .. deEvStat)
         ns.GetItemDEBreakdown = origDE
         ns.GetVendorSellPrice = origVSell
         db.disenchantCrafterArcaneSalvager = origPrevAS
@@ -3351,18 +3364,20 @@ do
         ns.InvalidatePriceCache()
         app.openDeepAnalysis({ kind = "item", itemID = de40ID, name = "Neutral DE Gear" }, { tab = "all_items" })
         drain()
-        local de40Sum = plain(DA.deCard.summaryFs:GetText())
-        local de40Exit = plain(DA.deCard.exitFs:GetText())
-        local de40StatTxt = ""
+        local de40StatTxt, de40Exit = "", ""
         for si = 1, 8 do
             local sr = DA.deCard.statRows and DA.deCard.statRows[si]
-            if sr and sr:IsShown() and sr._label == "DE Expected Value" then
-                de40StatTxt = plain(sr.valFs:GetText())
+            if sr and sr:IsShown() then
+                if sr._label == "DE Expected Value" then
+                    de40StatTxt = plain(sr._fullVal or sr.valFs:GetText())
+                elseif sr._label == "Best Exit" then
+                    de40Exit = plain(sr._fullVal or sr.valFs:GetText())
+                end
             end
         end
-        check(de40Sum:find("net 15% AH", 1, true) ~= nil and de40StatTxt:find("net 15% AH", 1, true) ~= nil,
-            "LIST-040a: deCard summaryFs & statRows show dynamic 'net 15% AH', got: " .. de40Sum .. " | " .. de40StatTxt)
-        check(de40Exit:find("AH Net 8g 50s", 1, true) ~= nil,
+        check(de40StatTxt:find("net 15% AH", 1, true) ~= nil,
+            "LIST-040a: deCard statRows show dynamic 'net 15% AH', got: " .. de40StatTxt)
+        check(de40Exit:find("AH (8g 50s)", 1, true) ~= nil,
             "LIST-040a: deCard Best Exit computes AH Net with 15% Neutral AH cut (8g 50s), got: " .. de40Exit)
 
         ns.GetItemDEBreakdown = origDE40

@@ -61,7 +61,6 @@ local shopPool, renderShop = setupScrollTable(app.ui.shopPanel.table)
 
 -- Clean DB queues and deterministic profession/price stubs
 MerchantMasterDB.craftOrderQueue = {}
-MerchantMasterDB.writCraftQueue = {}
 MerchantMasterDB.spreadQueue = {}
 MerchantMasterDB.writTurnInQueue = {}
 MerchantMasterDB.shoppingList = {}
@@ -267,20 +266,21 @@ for _, r in ipairs(app.activeShoppingRows) do
 end
 check(postAlphaBuy == true and postFppCraft == true, "Toggling Fire Oil in one category does NOT alter Fire Oil in another category")
 
--- Add items via writCraftQueue and writTurnInQueue too, then switch across ALL screens
-MerchantMasterDB.writCraftQueue = { [2450] = 2 }
+-- Add a 3rd Main Order item via unified shoppingList too, then switch across ALL screens
+app.addUnifiedShoppingItem({ key = "briarthorn:2450", itemID = 2450, name = "Briarthorn", qty = 2 })
 app.refresh()
 local expectedTitle = stripColors(app.ui.shopModal.titleFs:GetText())
 local isCustomSkinNow = ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 local wantModalTitle = isCustomSkinNow and "SHOPPING LIST" or "Shopping List"
 check(expectedTitle == wantModalTitle, "Unified shopModal title is " .. wantModalTitle .. ", got: " .. expectedTitle)
+check(app.ui.openShopBtn == nil and app.ui.topAuctionatorBtn == nil, "CORE-071: retired legacy openShopBtn / topAuctionatorBtn removed")
 local expectedCount = #app.activeShoppingRows
 local tabs = { "dashboard", "profit_spread", "outliers", "crates", "writs", "recipes", "rep", "calc_favor", "calc_rep", "prof_path", "an_overview", "bags" }
 for _, tab in ipairs(tabs) do
 	app.setTab(tab)
 	check(stripColors(app.ui.shopModal.titleFs:GetText()) == wantModalTitle, "Modal title stays unified on tab " .. tab)
 	check(#app.activeShoppingRows == expectedCount, "Unified activeShoppingRows preserved (" .. expectedCount .. ") when switching to tab " .. tab .. ", got " .. tostring(#app.activeShoppingRows))
-	check(btnText(app.ui.openShopBtn) == "Shopping List (3)", "Top-right Shopping List (3) count preserved on tab " .. tab .. ", got " .. tostring(btnText(app.ui.openShopBtn)))
+	check((app.ui._basketSummary and app.ui._basketSummary.count) == 3, "Basket summary count (3) preserved on tab " .. tab .. ", got " .. tostring(app.ui._basketSummary and app.ui._basketSummary.count))
 end
 
 -- 6. Sort: Main Items vs Sort: Sub-Items
@@ -369,14 +369,14 @@ for _, r in ipairs(app.activeShoppingRows) do
 	if r.name == "Alpha Fire Bundle" or r.categoryName == "Alpha Fire Bundle" then hasAlpha = true end
 end
 check(not hasAlpha, "[Remove] removes only clicked Main Item and its children")
-check(btnText(app.ui.openShopBtn) == "Shopping List (2)", "Shopping List badge decrements to 2")
+check((app.ui._basketSummary and app.ui._basketSummary.count) == 2, "Basket summary count decrements to 2")
 
--- Click Clear Shopping List button -> wipes ALL 5 sources cleanly across screens
+-- Click Clear Shopping List button -> wipes ALL unified sources cleanly across screens
 app.ui.shopPanel.clearShopBtn:Click("LeftButton")
 renderShop()
-check(not app.hasUnifiedShoppingItems(), "Clear Shopping List clears all 5 unified sources")
+check(not app.hasUnifiedShoppingItems(), "Clear Shopping List clears all unified sources")
 check(#app.activeShoppingRows == 0, "Shopping List rows emptied to 0")
-check(btnText(app.ui.openShopBtn) == "Shopping List (0)", "Top-right Shopping List (0) badge reset")
+check((app.ui._basketSummary and app.ui._basketSummary.count) == 0, "Basket summary count reset to 0")
 app.setTab("dashboard")
 check(#app.activeShoppingRows == 0, "Empty Shopping List stays empty on Dashboard too")
 
@@ -514,13 +514,13 @@ PRICE_TABLE[4402][1] = 5000
 if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 app.clearUnifiedShoppingList()
 
--- Nested BeginEval exception safety in BuildCraftingOrderPlan -> BuildRecipeRow & BuildUnifiedShoppingList -> BuildWritRows
+-- Nested BeginEval exception safety in BuildRecipeRow & BuildUnifiedShoppingList -> BuildWritRows
 local savedEvalUnlock = ns.EvaluateUnlock
 ns.EvaluateUnlock = function() error("injected unlock boom (craft)") end
-local okCraftErr = pcall(ns.BuildCraftingOrderPlan, { spellID = 7257, outputItemID = 6049, prof = "alchemy" }, 1, MerchantMasterDB.craftOrderQueue, {})
+local okCraftErr = pcall(ns.BuildRecipeRow, { spellID = 7257, outputItemID = 6049, prof = "alchemy", reagents = { { 6371, 1 }, { 4402, 1 }, { 3372, 1 } } }, {})
 ns.EvaluateUnlock = savedEvalUnlock
-check(okCraftErr == false, "Injected EvaluateUnlock error propagates out of BuildCraftingOrderPlan")
-check(ns._evalCache == nil, "ns._evalCache cleaned up when nested BuildRecipeRow errors")
+check(okCraftErr == false, "Injected EvaluateUnlock error propagates out of BuildRecipeRow")
+check(ns._evalCache == nil, "ns._evalCache cleaned up when BuildRecipeRow errors")
 
 local someWrit = ns.WRITS and ns.WRITS[1]
 check(someWrit and someWrit.itemID, "Have writ entry for nested BuildWritRows error probe")
@@ -835,11 +835,7 @@ do
 	app.adjustShoppingMainQty(app.activeShoppingRows[1].removeRef, -2)
 	check(#MerchantMasterDB.craftOrderQueue == 0 and #app.activeShoppingRows == 0, "Decrementing craft_order qty to 0 removes it cleanly")
 
-	-- 13c. adjustShoppingMainQty across remaining 5 queue backends (writ_craft, spread, writ_turnin, forged_turnin, shopping)
-	MerchantMasterDB.writCraftQueue = { [2450] = 2 }
-	check(app.adjustShoppingMainQty({ sourceKind = "writ_craft", itemID = 2450 }, 3) == true and MerchantMasterDB.writCraftQueue[2450] == 5, "writ_craft +3 -> 5")
-	check(app.adjustShoppingMainQty({ sourceKind = "writ_craft", itemID = 2450 }, -5) == true and MerchantMasterDB.writCraftQueue[2450] == nil, "writ_craft -5 -> nil")
-
+	-- 13c. adjustShoppingMainQty across remaining 4 queue backends (spread, writ_turnin, forged_turnin, shopping)
 	MerchantMasterDB.spreadQueue = { [4402] = 1 }
 	check(app.adjustShoppingMainQty({ sourceKind = "spread", queueKey = 4402, itemID = 4402 }, 2) == true and MerchantMasterDB.spreadQueue[4402] == 3, "spread +2 -> 3")
 	check(app.adjustShoppingMainQty({ sourceKind = "spread", queueKey = 4402, itemID = 4402 }, -3) == true and MerchantMasterDB.spreadQueue[4402] == nil, "spread -3 -> nil")
@@ -985,12 +981,6 @@ do
 		"V4: setShoppingMainQty sets craft_order qty 25 -> 1")
 	check(app.setShoppingMainQty(ref, 0) == true and #MerchantMasterDB.craftOrderQueue == 0,
 		"V4: setShoppingMainQty(ref, 0) removes craft_order entry cleanly")
-
-	MerchantMasterDB.writCraftQueue = { [2450] = 3 }
-	check(app.setShoppingMainQty({ sourceKind = "writ_craft", itemID = 2450 }, 12) == true and MerchantMasterDB.writCraftQueue[2450] == 12,
-		"V4: setShoppingMainQty sets writ_craft qty -> 12")
-	check(app.setShoppingMainQty({ sourceKind = "writ_craft", itemID = 2450 }, 0) == true and MerchantMasterDB.writCraftQueue[2450] == nil,
-		"V4: setShoppingMainQty(0) removes writ_craft")
 
 	app.addUnifiedShoppingItem({ key = "set:bundle", name = "Set Bundle", qty = 2, isBundle = true, demandList = { { itemID = 4402, qty = 6, role = "Test" } } })
 	check(app.setShoppingMainQty({ sourceKind = "shopping", index = 1, key = "set:bundle" }, 5) == true
@@ -1220,9 +1210,9 @@ do
 	-- Empty Cart medallion uses V3 cart_medallion
 	app.clearUnifiedShoppingList()
 	renderShop()
-	check(sp.emptyMedWrap and sp.emptyMedWrap.sock:IsShown() == false
+	check(sp.emptyMedWrap and sp.emptyMedWrap.sock == nil
 		and tostring(sp.emptyMedWrap.icon:GetTexture()):find("goblin\\cart_medallion", 1, true) ~= nil,
-		"V6: Empty Cart hero medallion uses Goblin cart_medallion with socket hidden")
+		"V6: Empty Cart hero medallion uses Goblin cart_medallion with legacy sock removed")
 
 	-- Standard skin: Shopping List title + standard Assets\skins\cart_medallion
 	if ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end

@@ -5,7 +5,6 @@ _G.MerchantMasterAnalytics = ns
 local Inventory = { version=1 }
 ns.Inventory = Inventory
 local OWNED_AUCTION_TTL_SEC = 52 * 3600
-Inventory.OWNED_AUCTION_TTL_SEC = OWNED_AUCTION_TTL_SEC
 local CANCELED_QTY_TTL_SEC = 3600
 local CANCELED_CLOCK_SKEW_SEC = 120
 local canonicalInventoryChars
@@ -493,104 +492,95 @@ local function getBankContainerIDs()
 end
 Inventory.GetBagContainerIDs = getBagContainerIDs
 Inventory.GetBankContainerIDs = getBankContainerIDs
-local function scanContainerIndices(indices, wantBound)
+local function scanContainerIndices(indices, wantBound, nameResolver)
     local out, boundOut, totalSlots, incomplete = {}, wantBound and {} or nil, 0, false
+    local byName, boundByName = nameResolver and {} or nil, (nameResolver and wantBound) and {} or nil
     local c = _G.C_Container
     local api = wantBound and _G.C_Item or nil
     local itemLoc = (api and api.ItemLocation) or _G.ItemLocation
     local canBound = api and type(api.IsBound) == "function" and itemLoc and type(itemLoc.CreateFromBagAndSlot) == "function"
+    local function checkBound(bag, slot, rawBound)
+        if rawBound ~= nil and not safe(rawBound) then
+            incomplete = true
+            return false
+        end
+        local isBound = (rawBound == true)
+        if not isBound and rawBound == nil and canBound then
+            local ok, loc
+            if itemLoc == _G.ItemLocation or (type(_G.ItemLocationMixin) == "table" and itemLoc == _G.ItemLocationMixin) then
+                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
+            else
+                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
+            end
+            if not (ok and safe(loc)) then
+                incomplete = true
+            else
+                local boundOk, bound = pcall(api.IsBound, loc)
+                if not (boundOk and safe(bound)) then
+                    incomplete = true
+                elseif bound then
+                    isBound = true
+                end
+            end
+        end
+        return isBound
+    end
     for _, bag in ipairs(indices or {}) do
         local n = nil
         if c and c.GetContainerNumSlots then n = c.GetContainerNumSlots(bag) end
-        if not safe(n) then return out, boundOut or {}, totalSlots, true end
+        if not safe(n) then return out, boundOut or {}, totalSlots, true, byName, boundByName end
         if n == nil and _G.GetContainerNumSlots then n = _G.GetContainerNumSlots(bag) end
-        if not safe(n) then return out, boundOut or {}, totalSlots, true end
+        if not safe(n) then return out, boundOut or {}, totalSlots, true, byName, boundByName end
         n = tonumber(n) or 0
         totalSlots = totalSlots + n
         for slot = 1, n do
-            local id, qty
+            local id, qty, link, isBound
             if c and c.GetContainerItemInfo then
                 local info = c.GetContainerItemInfo(bag, slot)
                 if info ~= nil then
                     if not safe(info) or type(info) ~= "table" or not safe(info.itemID) or not safe(info.stackCount) or not safe(info.hyperlink) then
                         incomplete = true
                     else
-                        id = tonumber(info.itemID) or tonumber(type(info.hyperlink) == "string" and info.hyperlink:match("item:(%d+)"))
+                        link = info.hyperlink
+                        id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
                         qty = tonumber(info.stackCount)
                         if wantBound and id and id > 0 then
-                            if not safe(info.isBound) then
-                                incomplete = true
-                            else
-                                local isBound = info.isBound == true
-                                if not isBound and info.isBound == nil and canBound then
-                                    local ok, loc
-                                    if itemLoc == _G.ItemLocation then
-                                        ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-                                    else
-                                        ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-                                    end
-                                    if ok and safe(loc) then
-                                        local boundOk, bound = pcall(api.IsBound, loc)
-                                        if boundOk and safe(bound) and bound then
-                                            isBound = true
-                                        elseif boundOk and not safe(bound) then
-                                            incomplete = true
-                                        end
-                                    elseif ok and not safe(loc) then
-                                        incomplete = true
-                                    end
-                                end
-                                if isBound then
-                                    boundOut[id] = (boundOut[id] or 0) + (qty or 1)
-                                end
-                            end
+                            isBound = checkBound(bag, slot, info.isBound)
                         end
                     end
                 end
             elseif _G.GetContainerItemInfo then
-                local icon, count, _, _, _, _, link, _, _, itemIDRet, bound = _G.GetContainerItemInfo(bag, slot)
-                if icon ~= nil or count ~= nil or link ~= nil then
-                    if not safe(icon) or not safe(count) or not safe(link) then
-                        incomplete = true
-                    else
-                        id = tonumber(type(link) == "string" and link:match("item:(%d+)"))
-                            or (safe(itemIDRet) and tonumber(itemIDRet) or nil)
-                        qty = tonumber(count)
-                        if wantBound and id and id > 0 then
-                            if not safe(bound) then
-                                incomplete = true
-                            else
-                                local isBound = (bound == true)
-                                if not isBound and bound == nil and canBound then
-                                    local ok, loc
-                                    if itemLoc == _G.ItemLocation then
-                                        ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-                                    else
-                                        ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-                                    end
-                                    if ok and safe(loc) then
-                                        local boundOk, bVal = pcall(api.IsBound, loc)
-                                        if boundOk and safe(bVal) and bVal then
-                                            isBound = true
-                                        elseif boundOk and not safe(bVal) then
-                                            incomplete = true
-                                        end
-                                    elseif ok and not safe(loc) then
-                                        incomplete = true
-                                    end
-                                end
-                                if isBound then
-                                    boundOut[id] = (boundOut[id] or 0) + (qty or 1)
-                                end
-                            end
+                local icon, count, _, _, _, _, l, _, _, itemIDRet, bound = _G.GetContainerItemInfo(bag, slot)
+                if not (safe(icon) and safe(count) and safe(l) and safe(itemIDRet)) or (wantBound and not safe(bound)) then
+                    incomplete = true
+                elseif icon ~= nil or count ~= nil or l ~= nil or itemIDRet ~= nil then
+                    link = l
+                    id = tonumber(type(l) == "string" and l:match("item:(%d+)")) or tonumber(itemIDRet)
+                    qty = tonumber(count)
+                    if wantBound and id and id > 0 then
+                        isBound = checkBound(bag, slot, bound)
+                    end
+                end
+            end
+            if id and id > 0 then
+                qty = qty or 1
+                out[id] = (out[id] or 0) + qty
+                if isBound and boundOut then
+                    boundOut[id] = (boundOut[id] or 0) + qty
+                end
+                if byName then
+                    local nm = (type(link) == "string" and link:match("%[(.-)%]")) or nameResolver(id)
+                    if nm and nm ~= "" then
+                        byName[nm] = (byName[nm] or 0) + qty
+                        if isBound and boundByName then
+                            boundByName[nm] = (boundByName[nm] or 0) + qty
                         end
                     end
                 end
             end
-            if id and id > 0 then out[id] = (out[id] or 0) + (qty or 1) end
         end
     end
-    return out, boundOut or {}, totalSlots, incomplete
+    return out, boundOut or {}, totalSlots, incomplete, byName, boundByName
 end
 function Inventory.IsBankOpen()
     local cap = ns.Capture
@@ -991,123 +981,40 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     if changed then Inventory.version=Inventory.version+1; notifyOwnershipChange("ownership") end
     return snap,arrived
 end
-local function isRetrievingText(s)
-    return type(s) == "string" and (s == _G.RETRIEVING_DATA or s == "Retrieving data" or s == "Retrieving data...")
-end
-local function decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
-    local linkID=(type(link)=="string") and tonumber(link:match("item:(%d+)")) or nil
-    local id,qty
-    if linkID and linkID>0 then
-        id=linkID
-        if a6==nil and type(a5)=="boolean" then
-            qty=tonumber(a3)
-        elseif tonumber(a2)==linkID then
-            qty=tonumber(a4)
-        else
-            qty=tonumber(a3)
-            if qty==nil then qty=tonumber(a4) end
-        end
-    elseif a6~=nil then
-        -- 6-return WoW API: name, itemID, texture, count, quality, canUse
-        id=tonumber(a2)
-        if id and id<=0 then id=nil end
-        qty=tonumber(a4)
-    elseif type(a2)=="number" and a2>0 and type(a3)~="number" and type(a4)=="number" then
-        -- 4-return synthetic mock or 6-return with string texture and nil canUse
-        id=a2
-        qty=a4
-    elseif type(a2)=="number" and a2>0 and type(a4)=="number" and type(a5)=="number" then
-        -- 6-return without canUse: name, itemID, textureFileID, count, quality
-        id=a2
-        qty=a4
-    else
-        -- 5-return Classic API without link: name, itemTexture, count, quality, canUse
-        id=nil
-        qty=tonumber(a3)
-        if type(name)=="string" and name~="" and not isRetrievingText(name) then
-            local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
-            if type(instFn)=="function" then
-                local okI,instID=pcall(instFn,link or name)
-                if okI and safe(instID) and tonumber(instID) and tonumber(instID)>0 then
-                    id=tonumber(instID)
-                end
-            end
-        end
-    end
-    return id,qty
-end
 function Inventory.ScanMailbox()
-    local store=ns.Store; local char
-    if store and store.CurrentCharAndEcon then char=store.CurrentCharAndEcon() end
+    local store = ns.Store; local char
+    if store and store.CurrentCharAndEcon then char = store.CurrentCharAndEcon() end
     if not writable() or not char or not _G.GetInboxNumItems or not _G.GetInboxItem then return nil end
-    local mail={}; local n,total=_G.GetInboxNumItems(); if not safe(n) or not safe(total) then return nil end
-    local visibleInbox = tonumber(n) or 0
-    local totalInbox = tonumber(total) or visibleInbox
-    if visibleInbox==0 and totalInbox>0 then return nil end
-    local paginated = (totalInbox > visibleInbox)
-    local inboxPlayerMoney = 0
-    local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
-    if maxAtt<=0 then maxAtt=16 end
-    for i=1,visibleInbox do
-        local skipMail = false
-        local declared = nil
-        local hasItemFlag = false
-        local subjectPending = false
-        if _G.GetInboxHeaderInfo then
-            local _, _, sender, subj, money, cod, _, hItem = _G.GetInboxHeaderInfo(i)
-            if not safe(sender) or not safe(subj) or not safe(money) or not safe(cod) or not safe(hItem) then return nil end
-            if subj == nil then return nil end
-            subjectPending = isRetrievingText(subj)
-            if subjectPending then
-                if not ((tonumber(money) or 0) == 0 and tonumber(cod) == 0 and (hItem == true or (tonumber(hItem) or 0) > 0)) then
-                    return nil
-                end
-            end
-            local moneyNum = tonumber(money) or 0
-            local codNum = tonumber(cod)
-            if moneyNum > 0 and codNum ~= nil and codNum == 0 and sender ~= "Auction House" then
-                local invType = nil
-                if _G.GetInboxInvoiceInfo then
-                    local okInv, t = pcall(_G.GetInboxInvoiceInfo, i)
-                    if okInv and safe(t) and type(t) == "string" and t ~= "" then invType = t end
-                end
-                local subjLow = type(subj) == "string" and subj:lower() or ""
-                if not invType and not subjLow:find("outbid on", 1, true) then
-                    inboxPlayerMoney = inboxPlayerMoney + moneyNum
-                end
-            end
-            if (codNum or 0) > 0 then skipMail = true end
-            if hItem == false or (type(hItem) == "number" and hItem <= 0) then skipMail = true end
-            if not skipMail and codNum == nil then return nil end
-            if type(hItem) == "number" and hItem > 0 then declared = hItem
-            elseif hItem == true then hasItemFlag = true end
-        end
-        if not skipMail then
-            local loaded = 0
-            for slot=1,maxAtt do
-                local name,a2,a3,a4,a5,a6=_G.GetInboxItem(i,slot)
-                local link=_G.GetInboxItemLink and _G.GetInboxItemLink(i,slot)
+    local snapshot
+    if _G.GetInboxHeaderInfo and ns.Capture and type(ns.Capture.ScanMailboxSnapshot) == "function" then
+        snapshot = ns.Capture.ScanMailboxSnapshot(true)
+    elseif not _G.GetInboxHeaderInfo then
+        local n, total = _G.GetInboxNumItems()
+        if not safe(n) or not safe(total) then return nil end
+        local visibleInbox = tonumber(n) or 0
+        local totalInbox = tonumber(total) or visibleInbox
+        if visibleInbox == 0 and totalInbox > 0 then return nil end
+        local mail = {}
+        local maxAtt = tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
+        if maxAtt <= 0 then maxAtt = 16 end
+        local decode = ns.DecodeInboxAttachment or (host and host.DecodeInboxAttachment)
+        for i = 1, visibleInbox do
+            for slot = 1, maxAtt do
+                local name, a2, a3, a4, a5, a6 = _G.GetInboxItem(i, slot)
+                local link = _G.GetInboxItemLink and _G.GetInboxItemLink(i, slot)
                 if not safe(name) or not safe(a2) or not safe(a3) or not safe(a4) or not safe(a5) or not safe(a6) or not safe(link) then return nil end
-                if isRetrievingText(name) then return nil end
-                local id,qty=decodeInboxAttachment(name,a2,a3,a4,a5,a6,link)
-                if (name~=nil and name~="") and not (id and id>0) then return nil end
-                if id and id>0 then
-                    if subjectPending and (type(name) ~= "string" or name == "" or isRetrievingText(name)) then return nil end
-                    loaded=loaded+1
-                    mail[id]=(mail[id] or 0)+(tonumber(qty) or 1)
-                end
+                local id, qty
+                if decode then id, qty = decode(name, a2, a3, a4, a5, a6, link) end
+                if (name ~= nil and name ~= "") and not (id and id > 0) then return nil end
+                if id and id > 0 then mail[id] = (mail[id] or 0) + (tonumber(qty) or 1) end
             end
-            if (declared and loaded < declared) or (hasItemFlag and loaded == 0) then return nil end
-            if subjectPending and (loaded == 0 or (declared and loaded < declared)) then return nil end
         end
+        snapshot = { items = mail, visibleInbox = visibleInbox, totalInbox = totalInbox, paginated = (totalInbox > visibleInbox), inboxPlayerMoney = 0 }
+    elseif host and type(host.ReadMailboxSnapshot) == "function" then
+        snapshot = host.ReadMailboxSnapshot(true, false)
     end
-    return Inventory.AcceptMailboxSnapshot({
-        items = mail,
-        visibleInbox = visibleInbox,
-        totalInbox = totalInbox,
-        paginated = paginated,
-        inboxPlayerMoney = inboxPlayerMoney,
-    })
+    if not snapshot then return nil end
+    return Inventory.AcceptMailboxSnapshot(snapshot)
 end
 function Inventory.DeductMailGold(char, amount)
     if not writable() or type(char) ~= "string" or char == "" then return 0 end
@@ -1226,13 +1133,11 @@ canonicalInventoryChars = function(rawChars, explicitChar)
             local oa = type(ownedRoot[c]) == "table" and ownedRoot[c] or nil
             local econ = (inv and type(inv.econ) == "string" and inv.econ) or (oa and type(oa.econ) == "string" and oa.econ) or charEconomy(c)
             local legacy = type(hostChars[c]) == "table" and hostChars[c] or nil
-            local short = (legacy and safe(legacy.name) and type(legacy.name) == "string" and legacy.name ~= "" and legacy.name)
-                or tostring(c):match("%-([^%-]+)$") or tostring(c)
+            local short = ns.Store.ExtractCharTail(c, hostChars)
             local econLow, shortLow = tostring(econ):lower(), tostring(short):lower()
             local gk = econLow .. "|" .. shortLow
             if not groupMeta[gk] then
-                local firstW, restW = shortLow:match("^([^%s]+)%s+(.+)$")
-                local isTwo = (firstW ~= nil and restW ~= nil and restW ~= "")
+                local firstW, isTwo = ns.Store.SplitForeverName(short)
                 groupMeta[gk] = { econLow = econLow, shortLow = shortLow, isTwoWord = isTwo }
                 if isTwo then
                     local fk = econLow .. "|" .. firstW
@@ -1266,22 +1171,9 @@ canonicalInventoryChars = function(rawChars, explicitChar)
         end
     end
     -- Drop unambiguous single-word Forever alias when exactly one two-word match exists in same economy (unless declined).
-    for gk, meta in pairs(groupMeta) do
-        if not meta.isTwoWord and groups[gk] then
-            local cands = twoWordByFirst[meta.econLow .. "|" .. meta.shortLow]
-            if cands and #cands == 1 and groups[cands[1]] then
-                local oldKey = groups[gk].char
-                local newKey = groups[cands[1]].char
-                local declined = ns.Store and ns.Store.IsCharMergeDeclined and ns.Store.IsCharMergeDeclined(oldKey)
-                local oldRec = hostChars[oldKey]
-                local newRec = hostChars[newKey]
-                if not declined and not (type(oldRec) == "table" and type(newRec) == "table" and oldRec.guid and newRec.guid and oldRec.guid ~= newRec.guid) then
-                    aliasToTarget[oldKey] = newKey
-                    groups[gk] = nil
-                end
-            end
-        end
-    end
+    ns.Store.FoldForeverLegacyAliases(groups, groupMeta, twoWordByFirst, hostChars, false, function(oldKey, newKey)
+        aliasToTarget[oldKey] = newKey
+    end)
     local resolvedAlias = {}
     for k, target in pairs(aliasToTarget) do
         local cur = target
@@ -1874,198 +1766,17 @@ do
         return out
     end
 
-    local function scanLiveBagsByName()
-        local byName, boundByName, byID, boundByID, totalSlots, incomplete = {}, {}, {}, {}, 0, false
-        local c = _G.C_Container
-        local api = _G.C_Item
-        local itemLoc = (api and api.ItemLocation) or _G.ItemLocation
-        local canBound = api and type(api.IsBound) == "function" and itemLoc and type(itemLoc.CreateFromBagAndSlot) == "function"
-        local indices = getBagContainerIDs()
-        for _, bag in ipairs(indices) do
-            local n = nil
-            if c and c.GetContainerNumSlots then n = c.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
-            if n == nil and _G.GetContainerNumSlots then n = _G.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
-            n = tonumber(n) or 0
-            totalSlots = totalSlots + n
-            for slot = 1, n do
-                local id, qty, link, isBound
-                if c and c.GetContainerItemInfo then
-                    local info = c.GetContainerItemInfo(bag, slot)
-                    if not safe(info) then
-                        incomplete = true
-                    elseif type(info) == "table" then
-                        if not (safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink)) then
-                            incomplete = true
-                        else
-                            link = info.hyperlink
-                            id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
-                            qty = tonumber(info.stackCount) or 1
-                            if info.isBound ~= nil and not safe(info.isBound) then
-                                incomplete = true
-                            else
-                                isBound = safe(info.isBound) and info.isBound == true
-                            end
-                            if not incomplete and not isBound and info.isBound == nil and canBound and id and id > 0 then
-                                local ok, loc
-                                if itemLoc == _G.ItemLocation then
-                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-                                else
-                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-                                end
-                                if not (ok and safe(loc)) then
-                                    incomplete = true
-                                else
-                                    local bOk, bVal = pcall(api.IsBound, loc)
-                                    if not (bOk and safe(bVal)) then
-                                        incomplete = true
-                                    elseif bVal then
-                                        isBound = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                elseif _G.GetContainerItemInfo then
-                    local icon, count, _, _, _, _, l, _, _, itemIDRet, bound = _G.GetContainerItemInfo(bag, slot)
-                    if not (safe(icon) and safe(count) and safe(l) and safe(itemIDRet) and safe(bound)) then
-                        incomplete = true
-                    elseif icon ~= nil or count ~= nil or l ~= nil or itemIDRet ~= nil then
-                        link = l
-                        id = tonumber(type(l) == "string" and l:match("item:(%d+)")) or tonumber(itemIDRet)
-                        qty = tonumber(count) or 1
-                        isBound = (bound == true)
-                        if not isBound and bound == nil and canBound and id and id > 0 then
-                            local ok, loc
-                            if itemLoc == _G.ItemLocation or (type(_G.ItemLocationMixin) == "table" and itemLoc == _G.ItemLocationMixin) then
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-                            else
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-                            end
-                            if not (ok and safe(loc)) then
-                                incomplete = true
-                            else
-                                local bOk, bVal = pcall(api.IsBound, loc)
-                                if not (bOk and safe(bVal)) then
-                                    incomplete = true
-                                elseif bVal then
-                                    isBound = true
-                                end
-                            end
-                        end
-                    end
-                end
-                if id and id > 0 then
-                    qty = qty or 1
-                    byID[id] = (byID[id] or 0) + qty
-                    if isBound then boundByID[id] = (boundByID[id] or 0) + qty end
-                    local nm = (type(link) == "string" and link:match("%[(.-)%]")) or itemNameOf(id)
-                    if nm and nm ~= "" then
-                        byName[nm] = (byName[nm] or 0) + qty
-                        if isBound then boundByName[nm] = (boundByName[nm] or 0) + qty end
-                    end
-                end
-            end
-        end
+    local function scanLiveByName(indices)
+        local byID, boundByID, totalSlots, incomplete, byName, boundByName = scanContainerIndices(indices, true, itemNameOf)
         return byName, boundByName, byID, boundByID, totalSlots, incomplete
     end
 
+    local function scanLiveBagsByName()
+        return scanLiveByName(getBagContainerIDs())
+    end
+
     local function scanLiveBankByName()
-        local byName, boundByName, byID, boundByID, totalSlots, incomplete = {}, {}, {}, {}, 0, false
-        local c = _G.C_Container
-        local api = _G.C_Item
-        local itemLoc = (api and api.ItemLocation) or _G.ItemLocation
-        local canBound = api and type(api.IsBound) == "function" and itemLoc and type(itemLoc.CreateFromBagAndSlot) == "function"
-        local indices = getBankContainerIDs()
-        for _, bag in ipairs(indices) do
-            local n = nil
-            if c and c.GetContainerNumSlots then n = c.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
-            if n == nil and _G.GetContainerNumSlots then n = _G.GetContainerNumSlots(bag) end
-            if not safe(n) then return byName, boundByName, byID, boundByID, totalSlots, true end
-            n = tonumber(n) or 0
-            totalSlots = totalSlots + n
-            for slot = 1, n do
-                local id, qty, link, isBound
-                if c and c.GetContainerItemInfo then
-                    local info = c.GetContainerItemInfo(bag, slot)
-                    if not safe(info) then
-                        incomplete = true
-                    elseif type(info) == "table" then
-                        if not (safe(info.itemID) and safe(info.stackCount) and safe(info.hyperlink)) then
-                            incomplete = true
-                        else
-                            link = info.hyperlink
-                            id = tonumber(info.itemID) or tonumber(type(link) == "string" and link:match("item:(%d+)"))
-                            qty = tonumber(info.stackCount) or 1
-                            if info.isBound ~= nil and not safe(info.isBound) then
-                                incomplete = true
-                            else
-                                isBound = safe(info.isBound) and info.isBound == true
-                            end
-                            if not incomplete and not isBound and info.isBound == nil and canBound and id and id > 0 then
-                                local ok, loc
-                                if itemLoc == _G.ItemLocation then
-                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-                                else
-                                    ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-                                end
-                                if not (ok and safe(loc)) then
-                                    incomplete = true
-                                else
-                                    local bOk, bVal = pcall(api.IsBound, loc)
-                                    if not (bOk and safe(bVal)) then
-                                        incomplete = true
-                                    elseif bVal then
-                                        isBound = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                elseif _G.GetContainerItemInfo then
-                    local icon, count, _, _, _, _, l, _, _, itemIDRet, bound = _G.GetContainerItemInfo(bag, slot)
-                    if not (safe(icon) and safe(count) and safe(l) and safe(itemIDRet) and safe(bound)) then
-                        incomplete = true
-                    elseif icon ~= nil or count ~= nil or l ~= nil or itemIDRet ~= nil then
-                        link = l
-                        id = tonumber(type(l) == "string" and l:match("item:(%d+)")) or tonumber(itemIDRet)
-                        qty = tonumber(count) or 1
-                        isBound = (bound == true)
-                        if not isBound and bound == nil and canBound and id and id > 0 then
-                            local ok, loc
-                            if itemLoc == _G.ItemLocation or (type(_G.ItemLocationMixin) == "table" and itemLoc == _G.ItemLocationMixin) then
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, itemLoc, bag, slot)
-                            else
-                                ok, loc = pcall(itemLoc.CreateFromBagAndSlot, bag, slot)
-                            end
-                            if not (ok and safe(loc)) then
-                                incomplete = true
-                            else
-                                local bOk, bVal = pcall(api.IsBound, loc)
-                                if not (bOk and safe(bVal)) then
-                                    incomplete = true
-                                elseif bVal then
-                                    isBound = true
-                                end
-                            end
-                        end
-                    end
-                end
-                if id and id > 0 then
-                    qty = qty or 1
-                    byID[id] = (byID[id] or 0) + qty
-                    if isBound then boundByID[id] = (boundByID[id] or 0) + qty end
-                    local nm = (type(link) == "string" and link:match("%[(.-)%]")) or itemNameOf(id)
-                    if nm and nm ~= "" then
-                        byName[nm] = (byName[nm] or 0) + qty
-                        if isBound then boundByName[nm] = (boundByName[nm] or 0) + qty end
-                    end
-                end
-            end
-        end
-        return byName, boundByName, byID, boundByID, totalSlots, incomplete
+        return scanLiveByName(getBankContainerIDs())
     end
 
     local function scanLiveGearByID(opts)

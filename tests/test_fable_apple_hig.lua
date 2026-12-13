@@ -1188,7 +1188,7 @@ do
 		queue = MerchantMasterDB.craftOrderQueue, shoppingList = MerchantMasterDB.shoppingList,
 		overrides = MerchantMasterDB.subCraftOverrides, mode = MerchantMasterDB.subCraftMode,
 		deduct = MerchantMasterDB.craftOrderDeductOwned, scope = MerchantMasterDB.shoppingSortScope,
-		writQ = MerchantMasterDB.writCraftQueue, spreadQ = MerchantMasterDB.spreadQueue, turnQ = MerchantMasterDB.writTurnInQueue,
+		spreadQ = MerchantMasterDB.spreadQueue, turnQ = MerchantMasterDB.writTurnInQueue,
 	}
 	local PRICES = {
 		[6049] = { 22000, "AH", false },     -- Fire Protection Potion
@@ -1210,7 +1210,7 @@ do
 	ns.InvalidatePriceCache()
 
 	MerchantMasterDB.shoppingList, MerchantMasterDB.subCraftOverrides = {}, {}
-	MerchantMasterDB.writCraftQueue, MerchantMasterDB.spreadQueue, MerchantMasterDB.writTurnInQueue = {}, {}, {}
+	MerchantMasterDB.spreadQueue, MerchantMasterDB.writTurnInQueue = {}, {}
 	MerchantMasterDB.subCraftMode = "smart"
 	MerchantMasterDB.craftOrderDeductOwned = false
 	MerchantMasterDB.shoppingSortScope = "main"
@@ -1309,7 +1309,7 @@ do
 	MerchantMasterDB.craftOrderQueue, MerchantMasterDB.shoppingList = saved.queue, saved.shoppingList
 	MerchantMasterDB.subCraftOverrides, MerchantMasterDB.subCraftMode = saved.overrides, saved.mode
 	MerchantMasterDB.craftOrderDeductOwned, MerchantMasterDB.shoppingSortScope = saved.deduct, saved.scope
-	MerchantMasterDB.writCraftQueue, MerchantMasterDB.spreadQueue, MerchantMasterDB.writTurnInQueue = saved.writQ, saved.spreadQ, saved.turnQ
+	MerchantMasterDB.spreadQueue, MerchantMasterDB.writTurnInQueue = saved.spreadQ, saved.turnQ
 	ns.InvalidatePriceCache()
 	app.setTab("dashboard")
 	app.refresh()

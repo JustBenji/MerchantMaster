@@ -288,6 +288,7 @@ local function copyColumn(col)
     for k,v in pairs(col) do copy[k]=v end
     return copy
 end
+uiCache.copyColumn = copyColumn
 local function getActiveColumnDefs(db)
     local cfg=normalizeColumnConfig(db)
     local active={}
@@ -427,28 +428,32 @@ end
 local function number(v) return readable(v) and type(v)=='number' and v==v and v~=math.huge and v~=-math.huge and v end
 local function text(v) return readable(v) and type(v)=='string' and v or '' end
 do
-    local function commaInt(n)
+    local function formatIntComma(n)
         local num = math.floor(tonumber(n) or 0)
-        if num < 1000 then return tostring(num) end
-        local s = tostring(num)
+        local neg = num < 0
+        local absNum = neg and -num or num
+        if absNum < 1000 then return neg and ('-' .. tostring(absNum)) or tostring(absNum) end
+        local s = tostring(absNum)
         local pos = #s % 3
         if pos == 0 then pos = 3 end
         local out = { s:sub(1, pos) }
         for i = pos + 1, #s, 3 do out[#out + 1] = s:sub(i, i + 2) end
-        return table.concat(out, ',')
+        local r = table.concat(out, ',')
+        return neg and ('-' .. r) or r
     end
+    uiCache.formatIntComma = formatIntComma
     local function formatMoneyFallback(v, signed, noCopperWhenGold)
         local neg = v < 0
         local absVal = math.floor(math.abs(v) + 0.5)
         local g = math.floor(absVal / 10000)
         local s = math.floor((absVal % 10000) / 100)
         local c = absVal % 100
-        local prefix = neg and '-' or (signed == true and absVal > 0 and '+' or '')
+        local prefix = neg and '-' or ((signed == true or signed == 'neutral') and absVal > 0 and '+' or '')
         if g > 0 then
             if c > 0 and not noCopperWhenGold then
-                return string.format('%s%sg %02ds %02dc', prefix, commaInt(g), s, c)
+                return string.format('%s%sg %02ds %02dc', prefix, formatIntComma(g), s, c)
             end
-            return string.format('%s%sg %02ds', prefix, commaInt(g), s)
+            return string.format('%s%sg %02ds', prefix, formatIntComma(g), s)
         elseif s > 0 then
             return string.format('%s%ds %02dc', prefix, s, c)
         end
@@ -900,225 +905,250 @@ local function queuedQtyFor(data)
     if not data or not host or type(host.getRecipeShoppingQty)~='function' then return 0 end
     return tonumber(host.getRecipeShoppingQty(data)) or 0
 end
-local function updateShiftHeader()
-    if not view then return end
-    if view.shiftBadge and view.shiftBadge.SetShown then
-        view.shiftBadge:SetShown(shiftActive)
+function uiCache.updateShiftHeader(v, isShift, leftGap, extraRightAnchor)
+    if not v then return end
+    if v.shiftBadge and v.shiftBadge.SetShown then
+        v.shiftBadge:SetShown(isShift == true)
     end
-    if view.summary and view.summary.ClearAllPoints and view.summary.SetPoint then
-        view.summary:ClearAllPoints()
-        if view.summaryLeftAnchor then
-            view.summary:SetPoint('LEFT',view.summaryLeftAnchor,'RIGHT',10,0)
+    if v.summary and v.summary.ClearAllPoints and v.summary.SetPoint then
+        v.summary:ClearAllPoints()
+        if v.summaryLeftAnchor then
+            v.summary:SetPoint('LEFT', v.summaryLeftAnchor, 'RIGHT', leftGap or 10, 0)
         end
-        if shiftActive and view.shiftBadge then
-            view.summary:SetPoint('RIGHT',view.shiftBadge,'LEFT',-8,0)
-        elseif view.filtersButton then
-            view.summary:SetPoint('RIGHT',view.filtersButton,'LEFT',-10,0)
-        elseif view.resetButton then
-            view.summary:SetPoint('RIGHT',view.resetButton,'LEFT',-10,0)
+        if isShift and v.shiftBadge then
+            v.summary:SetPoint('RIGHT', v.shiftBadge, 'LEFT', -8, 0)
+        elseif extraRightAnchor then
+            v.summary:SetPoint('RIGHT', extraRightAnchor, 'LEFT', -8, 0)
+        elseif v.filtersButton then
+            v.summary:SetPoint('RIGHT', v.filtersButton, 'LEFT', -(leftGap or 10), 0)
+        elseif v.resetButton then
+            v.summary:SetPoint('RIGHT', v.resetButton, 'LEFT', -(leftGap or 10), 0)
         end
     end
 end
-local function styleRowStepper(stepper, qty, pal)
+local function updateShiftHeader()
+    uiCache.updateShiftHeader(view, shiftActive, 10)
+end
+function uiCache.styleRowStepper(stepper, qty, pal, isAllItems)
     if not stepper then return end
-    local isLight=(pal and pal.mode=='light')
-    local bgCol=(pal and pal.cardAltBg) or (isLight and {0.949,0.949,0.969,1} or {0.204,0.204,0.220,1})
-    local stCol=(pal and pal.borderStrong) or (isLight and {0,0,0,0.14} or {1,1,1,0.22})
-    local textCol=(pal and pal.text) or (isLight and {0,0,0,1} or {1,1,1,1})
-    local mutedCol=(pal and pal.textMuted) or (isLight and {0.369,0.384,0.416,1} or {0.596,0.596,0.616,0.88})
-    local greenCol=(pal and pal.accentGreen) or (isLight and {0,0.478,0.169,1} or {0.188,0.820,0.345,1})
+    local bgCol, stCol, textCol, mutedCol, greenCol
+    if isAllItems then
+        local T = ns.Theme
+        local dark = not (T and T.GetMode and T.GetMode() == 'light')
+        bgCol = dark and { 0.16, 0.17, 0.19 } or { 0.92, 0.93, 0.95 }
+        stCol = dark and { 1, 1, 1, 0.22 } or { 0, 0, 0, 0.18 }
+        textCol = (pal and pal.text) or { 1, 1, 1 }
+        greenCol = (pal and pal.accentGreen) or { 0.20, 0.78, 0.35 }
+        mutedCol = (pal and pal.textSecondary) or { 0.82, 0.82, 0.85 }
+    else
+        local isLight = (pal and pal.mode == 'light')
+        bgCol = (pal and pal.cardAltBg) or (isLight and {0.949,0.949,0.969,1} or {0.204,0.204,0.220,1})
+        stCol = (pal and pal.borderStrong) or (isLight and {0,0,0,0.14} or {1,1,1,0.22})
+        textCol = (pal and pal.text) or (isLight and {0,0,0,1} or {1,1,1,1})
+        mutedCol = (pal and pal.textMuted) or (isLight and {0.369,0.384,0.416,1} or {0.596,0.596,0.616,0.88})
+        greenCol = (pal and pal.accentGreen) or (isLight and {0,0.478,0.169,1} or {0.188,0.820,0.345,1})
+    end
     if stepper.bg then
-        if stepper.bg.SetColor then stepper.bg:SetColor(bgCol[1],bgCol[2],bgCol[3],1)
-        elseif stepper.bg.SetColorTexture then stepper.bg:SetColorTexture(bgCol[1],bgCol[2],bgCol[3],1) end
+        if stepper.bg.SetColor then stepper.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], 1)
+        elseif stepper.bg.SetColorTexture then stepper.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], 1) end
     end
     if stepper.stroke and stepper.stroke.SetColor then
-        stepper.stroke:SetColor(stCol[1],stCol[2],stCol[3],stCol[4] or 0.22)
+        stepper.stroke:SetColor(stCol[1], stCol[2], stCol[3], stCol[4] or 0.22)
     end
     if stepper.minusBtn and stepper.minusBtn.fs and stepper.minusBtn.fs.SetTextColor then
-        stepper.minusBtn.fs:SetTextColor(textCol[1],textCol[2],textCol[3],1)
+        stepper.minusBtn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
     end
     if stepper.plusBtn and stepper.plusBtn.fs and stepper.plusBtn.fs.SetTextColor then
-        stepper.plusBtn.fs:SetTextColor(textCol[1],textCol[2],textCol[3],1)
+        stepper.plusBtn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
     end
     if stepper.qtyFs then
-        stepper.qtyFs:SetText(tostring(qty))
+        local q = qty or 0
+        stepper.qtyFs:SetText(tostring(q))
         if stepper.qtyFs.SetTextColor then
-            local qc=(qty>0) and greenCol or mutedCol
-            stepper.qtyFs:SetTextColor(qc[1],qc[2],qc[3],qc[4] or 1)
+            local qc = (q > 0) and greenCol or mutedCol
+            stepper.qtyFs:SetTextColor(qc[1], qc[2], qc[3], qc[4] or 1)
         end
     end
 end
-local function ensureRowStepper(r)
+function uiCache.ensureRowStepper(r, opts)
     if r.shiftStepper then return r.shiftStepper end
-    local T=ns.Theme
-    local stepper=CreateFrame('Frame',nil,r)
-    stepper:SetSize(76,20)
-    stepper:SetPoint('RIGHT',r,'RIGHT',-2,0)
+    opts = opts or {}
+    local T = ns.Theme
+    local stepper = CreateFrame('Frame', nil, r)
+    stepper:SetSize(opts.width or 76, 20)
+    stepper:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
     if r.GetFrameLevel and stepper.SetFrameLevel then
-        stepper:SetFrameLevel((r:GetFrameLevel() or 1)+4)
+        stepper:SetFrameLevel((r:GetFrameLevel() or 1) + 4)
     end
     if stepper.EnableMouse then stepper:EnableMouse(true) end
-    if type(T)=='table' and type(T.RoundRect)=='function' and type(T.ASSETS)=='table' and T.ASSETS.pill_fill then
-        stepper.bg=T.RoundRect(stepper,stepper,'BACKGROUND',0,10,0,0.204,0.204,0.220,1,T.ASSETS.pill_fill)
+    if type(T) == 'table' and type(T.RoundRect) == 'function' and type(T.ASSETS) == 'table' and T.ASSETS.pill_fill then
+        stepper.bg = T.RoundRect(stepper, stepper, 'BACKGROUND', 0, 10, 0, 0.204, 0.204, 0.220, 1, T.ASSETS.pill_fill)
         if T.ASSETS.pill_stroke then
-            stepper.stroke=T.RoundRect(stepper,stepper,'BORDER',1,10,0,1,1,1,0.22,T.ASSETS.pill_stroke)
+            stepper.stroke = T.RoundRect(stepper, stepper, 'BORDER', 1, 10, 0, 1, 1, 1, 0.22, T.ASSETS.pill_stroke)
         end
     else
-        stepper.bg=stepper:CreateTexture(nil,'BACKGROUND')
+        stepper.bg = stepper:CreateTexture(nil, 'BACKGROUND')
         stepper.bg:SetAllPoints()
-        stepper.bg:SetColorTexture(0.204,0.204,0.220,1)
+        stepper.bg:SetColorTexture(0.204, 0.204, 0.220, 1)
     end
-    local minusBtn=CreateFrame('Button',nil,stepper)
-    minusBtn:SetSize(22,18)
-    minusBtn:SetPoint('LEFT',stepper,'LEFT',1,0)
-    minusBtn:RegisterForClicks('LeftButtonUp','RightButtonUp')
-    minusBtn.hl=minusBtn:CreateTexture(nil,'HIGHLIGHT')
-    minusBtn.hl:SetAllPoints()
-    minusBtn.hl:SetColorTexture(1,1,1,0.08)
-    minusBtn.fs=minusBtn:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
-    minusBtn.fs:SetAllPoints()
-    minusBtn.fs:SetJustifyH('CENTER')
-    applyFont(minusBtn.fs,12,'semibold')
-    minusBtn.fs:SetText('-')
-    minusBtn:SetScript('OnClick',function(_,button)
-        local row=r.data
-        if not row or not host or type(host.adjustRecipeShoppingQty)~='function' then return end
-        local cur=queuedQtyFor(row)
-        local delta=(button=='RightButton') and -math.max(1,cur) or -1
-        host.adjustRecipeShoppingQty(row,delta)
-    end)
-
-    local plusBtn=CreateFrame('Button',nil,stepper)
-    plusBtn:SetSize(22,18)
-    plusBtn:SetPoint('RIGHT',stepper,'RIGHT',-1,0)
-    plusBtn:RegisterForClicks('LeftButtonUp','RightButtonUp')
-    plusBtn.hl=plusBtn:CreateTexture(nil,'HIGHLIGHT')
-    plusBtn.hl:SetAllPoints()
-    plusBtn.hl:SetColorTexture(1,1,1,0.08)
-    plusBtn.fs=plusBtn:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
-    plusBtn.fs:SetAllPoints()
-    plusBtn.fs:SetJustifyH('CENTER')
-    applyFont(plusBtn.fs,12,'semibold')
-    plusBtn.fs:SetText('+')
-    plusBtn:SetScript('OnClick',function(_,button)
-        local row=r.data
-        if not row or not host or type(host.adjustRecipeShoppingQty)~='function' then return end
-        local delta=(button=='RightButton') and 5 or 1
-        host.adjustRecipeShoppingQty(row,delta)
-    end)
-
-    local qtyFs=stepper:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
-    qtyFs:SetPoint('LEFT',minusBtn,'RIGHT',0,0)
-    qtyFs:SetPoint('RIGHT',plusBtn,'LEFT',0,0)
+    local btnH = opts.btnHeight or 18
+    local btnPad = opts.btnPad ~= nil and opts.btnPad or 1
+    local function makeBtn(anchor, sign, onClick)
+        local b = CreateFrame('Button', nil, stepper)
+        b:SetSize(22, btnH)
+        b:SetPoint(anchor, stepper, anchor, anchor == 'LEFT' and btnPad or -btnPad, 0)
+        b:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        if opts.tactile then
+            uiCache.attachTactileMicroUX(b, { addHover = true, hoverAlpha = 0.12 })
+        else
+            b.hl = b:CreateTexture(nil, 'HIGHLIGHT')
+            b.hl:SetAllPoints()
+            b.hl:SetColorTexture(1, 1, 1, 0.08)
+        end
+        b.fs = b:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+        b.fs:SetAllPoints()
+        b.fs:SetJustifyH('CENTER')
+        applyFont(b.fs, 12, 'semibold')
+        b.fs:SetText(sign)
+        b:SetScript('OnClick', onClick)
+        return b
+    end
+    local minusBtn = makeBtn('LEFT', '-', opts.onMinus)
+    local plusBtn = makeBtn('RIGHT', '+', opts.onPlus)
+    local qtyFs = stepper:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+    qtyFs:SetPoint('LEFT', minusBtn, 'RIGHT', 0, 0)
+    qtyFs:SetPoint('RIGHT', plusBtn, 'LEFT', 0, 0)
     qtyFs:SetJustifyH('CENTER')
     qtyFs:SetWordWrap(false)
-    applyFont(qtyFs,11,'semibold')
+    applyFont(qtyFs, 11, 'semibold')
     qtyFs:SetText('0')
-
-    stepper.minusBtn=minusBtn
-    stepper.plusBtn=plusBtn
-    stepper.qtyFs=qtyFs
+    stepper.minusBtn, stepper.plusBtn, stepper.qtyFs = minusBtn, plusBtn, qtyFs
     stepper:Hide()
-    r.shiftStepper=stepper
+    r.shiftStepper = stepper
     return stepper
 end
-local function paintSelection(r)
-    local pal=getThemePalette()
-    local isLight=(pal and pal.mode=='light')
-    local hasRow=(r.data~=nil)
-    local isSel=hasRow and r.data.key==selectedKey
-    if shiftActive and hasRow then
-        local qty=queuedQtyFor(r.data)
-        local stepper=ensureRowStepper(r)
-        styleRowStepper(stepper,qty,pal)
+local function ensureRowStepper(r)
+    return uiCache.ensureRowStepper(r, {
+        onMinus = function(_, button)
+            local row = r.data
+            if not row or not host or type(host.adjustRecipeShoppingQty) ~= 'function' then return end
+            local cur = queuedQtyFor(row)
+            host.adjustRecipeShoppingQty(row, (button == 'RightButton') and -math.max(1, cur) or -1)
+        end,
+        onPlus = function(_, button)
+            local row = r.data
+            if not row or not host or type(host.adjustRecipeShoppingQty) ~= 'function' then return end
+            host.adjustRecipeShoppingQty(row, (button == 'RightButton') and 5 or 1)
+        end,
+    })
+end
+function uiCache.paintSelection(r, opts)
+    local pal = getThemePalette()
+    local isLight = (pal and pal.mode == 'light')
+    local hasRow = (r.data ~= nil)
+    local isSel = hasRow and r.data.key == opts.selectedKey
+    if opts.shiftActive and hasRow then
+        local qty = opts.queuedQtyFor(r.data)
+        local stepper = opts.ensureRowStepper(r)
+        uiCache.styleRowStepper(stepper, qty, pal)
         stepper:Show()
-        local n=r.cells and #r.cells or 0
-        if n>0 then
-            r._shiftHidden=true
-            local activeCols=tbl and tbl.columns
-            local colX=tbl and tbl.colX
-            local lastCol=activeCols and activeCols[n]
-            local lastX=colX and colX[n]
-            local tblRight=(lastCol and lastX) and (lastX+(lastCol.width or 0)) or 0
-            local rawRowW=(r.GetWidth and r:GetWidth()) or 0
-            local rowW=(rawRowW>=math.max(200,tblRight*0.5)) and rawRowW or tblRight
-            local hidAny=false
-            if rowW>80 and activeCols and colX then
-                local cutoff=rowW-80
-                for i=1,n do
-                    local c=r.cells[i]
-                    local cx=colX[i] or 0
-                    local cw=(activeCols[i] and activeCols[i].width) or 0
-                    local overlap=(cx+cw>cutoff)
+        local n = r.cells and #r.cells or 0
+        if n > 0 then
+            r._shiftHidden = true
+            local activeCols = opts.tbl and opts.tbl.columns
+            local colX = opts.tbl and opts.tbl.colX
+            local lastCol = activeCols and activeCols[n]
+            local lastX = colX and colX[n]
+            local tblRight = (lastCol and lastX) and (lastX + (lastCol.width or 0)) or 0
+            local rawRowW = (r.GetWidth and r:GetWidth()) or 0
+            local rowW = (rawRowW >= math.max(200, tblRight * 0.5)) and rawRowW or tblRight
+            local hidAny = false
+            if rowW > 80 and activeCols and colX then
+                local cutoff = rowW - 80
+                for i = 1, n do
+                    local c = r.cells[i]
+                    local cx = colX[i] or 0
+                    local cw = (activeCols[i] and activeCols[i].width) or 0
+                    local overlap = (cx + cw > cutoff)
                     if c and c.SetShown then c:SetShown(not overlap) end
-                    if overlap then hidAny=true end
+                    if overlap then hidAny = true end
                 end
             end
             if not hidAny then
-                for i=math.max(1,n-1),n do
-                    local c=r.cells[i]
+                for i = math.max(1, n - 1), n do
+                    local c = r.cells[i]
                     if c and c.SetShown then c:SetShown(false) end
                 end
             end
         end
-        local sr,sg,sb,sa
+        local sr, sg, sb, sa
         if pal then
-            if qty>0 and pal.accentGreen then
-                sr,sg,sb,sa=pal.accentGreen[1],pal.accentGreen[2],pal.accentGreen[3],isLight and 0.10 or 0.14
+            if qty > 0 and pal.accentGreen then
+                sr, sg, sb, sa = pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], isLight and 0.10 or 0.14
             elseif pal.accentBlue then
-                sr,sg,sb,sa=pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],isLight and 0.05 or 0.07
+                sr, sg, sb, sa = pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], isLight and 0.05 or 0.07
             end
         else
-            if qty>0 then sr,sg,sb,sa=0.188,0.820,0.345,0.14
-            else sr,sg,sb,sa=0.00,0.569,1.0,0.07 end
+            if qty > 0 then sr, sg, sb, sa = 0.188, 0.820, 0.345, 0.14
+            else sr, sg, sb, sa = 0.00, 0.569, 1.0, 0.07 end
         end
-        if sr and (r._stripeR~=sr or r._stripeG~=sg or r._stripeB~=sb or r._stripeA~=sa) then
-            r._stripeR,r._stripeG,r._stripeB,r._stripeA=sr,sg,sb,sa
-            r.stripe:SetColorTexture(sr,sg,sb,sa)
+        if sr and (r._stripeR ~= sr or r._stripeG ~= sg or r._stripeB ~= sb or r._stripeA ~= sa) then
+            r._stripeR, r._stripeG, r._stripeB, r._stripeA = sr, sg, sb, sa
+            r.stripe:SetColorTexture(sr, sg, sb, sa)
         end
     else
         if r.shiftStepper and r.shiftStepper.Hide then r.shiftStepper:Hide() end
         if r._shiftHidden and r.cells then
-            r._shiftHidden=false
-            for _,c in ipairs(r.cells) do
+            r._shiftHidden = false
+            for _, c in ipairs(r.cells) do
                 if c and c.SetShown then c:SetShown(true) end
             end
         end
-        local sr,sg,sb,sa
+        local sr, sg, sb, sa
         if pal then
             if isSel and pal.accentBlue then
-                sr,sg,sb,sa=pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],0.16
+                sr, sg, sb, sa = pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], 0.16
             else
-                sr,sg,sb,sa=0,0,0,0
+                sr, sg, sb, sa = 0, 0, 0, 0
             end
         else
-            sr,sg,sb,sa=0.00,0.569,1.0,isSel and 0.16 or 0
+            sr, sg, sb, sa = 0.00, 0.569, 1.0, isSel and 0.16 or 0
         end
-        if r._stripeR~=sr or r._stripeG~=sg or r._stripeB~=sb or r._stripeA~=sa then
-            r._stripeR,r._stripeG,r._stripeB,r._stripeA=sr,sg,sb,sa
-            r.stripe:SetColorTexture(sr,sg,sb,sa)
+        if r._stripeR ~= sr or r._stripeG ~= sg or r._stripeB ~= sb or r._stripeA ~= sa then
+            r._stripeR, r._stripeG, r._stripeB, r._stripeA = sr, sg, sb, sa
+            r.stripe:SetColorTexture(sr, sg, sb, sa)
         end
     end
-    if type(r.sep)=='table' then
-        if not r._sepAnchored and type(r.sep.ClearAllPoints)=='function' and type(r.sep.SetPoint)=='function' then
-            r._sepAnchored=true
+    if type(r.sep) == 'table' then
+        if not r._sepAnchored and type(r.sep.ClearAllPoints) == 'function' and type(r.sep.SetPoint) == 'function' then
+            r._sepAnchored = true
             r.sep:ClearAllPoints()
-            r.sep:SetPoint('BOTTOMLEFT',r,'BOTTOMLEFT',16,0)
-            r.sep:SetPoint('BOTTOMRIGHT',r,'BOTTOMRIGHT',-16,0)
+            r.sep:SetPoint('BOTTOMLEFT', r, 'BOTTOMLEFT', 16, 0)
+            r.sep:SetPoint('BOTTOMRIGHT', r, 'BOTTOMRIGHT', -16, 0)
         end
-        if pal and type(r.sep.SetColorTexture)=='function' and pal.separator then
-            local er,eg,eb,ea=pal.separator[1],pal.separator[2],pal.separator[3],(pal.separator[4] or 0.45)*0.45
-            if r._sepR~=er or r._sepG~=eg or r._sepB~=eb or r._sepA~=ea then
-                r._sepR,r._sepG,r._sepB,r._sepA=er,eg,eb,ea
-                r.sep:SetColorTexture(er,eg,eb,ea)
+        if pal and type(r.sep.SetColorTexture) == 'function' and pal.separator then
+            local er, eg, eb, ea = pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.45
+            if r._sepR ~= er or r._sepG ~= eg or r._sepB ~= eb or r._sepA ~= ea then
+                r._sepR, r._sepG, r._sepB, r._sepA = er, eg, eb, ea
+                r.sep:SetColorTexture(er, eg, eb, ea)
             end
         end
     end
-    if r.hl and pal and pal.glassHover and r._hlPal~=pal then
-        r._hlPal=pal
-        local hc=pal.glassHover
-        r.hl:SetColorTexture(hc[1],hc[2],hc[3],hc[4] or 0.06)
+    if opts.paintHover and r.hl and pal and pal.glassHover and r._hlPal ~= pal then
+        r._hlPal = pal
+        local hc = pal.glassHover
+        r.hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.06)
     end
+end
+local function paintSelection(r)
+    uiCache.paintSelection(r, {
+        selectedKey = selectedKey,
+        shiftActive = shiftActive,
+        tbl = tbl,
+        queuedQtyFor = queuedQtyFor,
+        ensureRowStepper = ensureRowStepper,
+        paintHover = true,
+    })
 end
 local function selectRow(row, button)
     if not row then return end
@@ -1202,55 +1232,64 @@ local function selectRow(row, button)
         provider.OpenQuickLook(row,true)
     end
 end
-local function styleCellPill(cell,kind,pal)
-    local pill=cell.pillBg
+function uiCache.styleCellPill(cell, kind, pal)
+    local pill = cell.pillBg
     if not pill then return end
     if not kind then
         if cell._pillKind then pill:SetShown(false) end
-        cell._pillKind=nil
+        cell._pillKind = nil
         return
     end
-    if cell._pillKind==kind and cell._pillPalette==pal then return end
-    cell._pillKind,cell._pillPalette=kind,pal
+    if cell._pillKind == kind and cell._pillPalette == pal then return end
+    cell._pillKind, cell._pillPalette = kind, pal
     local bgCol
-    local isLight=(pal and pal.mode=='light')
+    local isLight = (pal and pal.mode == 'light')
     if pal then
-        if kind=='hot' and pal.accentOrange then bgCol={pal.accentOrange[1],pal.accentOrange[2],pal.accentOrange[3],isLight and 0.11 or 0.12}
-        elseif kind=='pos' and pal.accentGreen then bgCol={pal.accentGreen[1],pal.accentGreen[2],pal.accentGreen[3],isLight and 0.11 or 0.14}
-        elseif kind=='blue' and pal.accentBlue then bgCol={pal.accentBlue[1],pal.accentBlue[2],pal.accentBlue[3],isLight and 0.11 or 0.14}
-        elseif pal and pal.pillTrack then bgCol={pal.pillTrack[1],pal.pillTrack[2],pal.pillTrack[3],0.12}
+        if kind == 'hot' and pal.accentOrange then bgCol = {pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], isLight and 0.11 or 0.12}
+        elseif kind == 'warn' and pal.accentOrange then bgCol = {pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], isLight and 0.10 or 0.12}
+        elseif kind == 'pos' and pal.accentGreen then bgCol = {pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], isLight and 0.11 or 0.14}
+        elseif kind == 'blue' and pal.accentBlue then bgCol = {pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], isLight and 0.11 or 0.14}
+        elseif pal.pillTrack then bgCol = {pal.pillTrack[1], pal.pillTrack[2], pal.pillTrack[3], 0.12}
         end
     else
-        if kind=='hot' then bgCol={1,0.55,0.16,0.12}
-        elseif kind=='pos' then bgCol={0.20,0.78,0.35,0.14}
-        elseif kind=='blue' then bgCol={0.04,0.52,1.0,0.14}
-        else bgCol={0.47,0.47,0.50,0.12} end
+        if kind == 'hot' then bgCol = {1, 0.55, 0.16, 0.12}
+        elseif kind == 'warn' then bgCol = {1.0, 0.65, 0.16, 0.12}
+        elseif kind == 'pos' then bgCol = {0.20, 0.78, 0.35, 0.14}
+        elseif kind == 'blue' then bgCol = {0.04, 0.52, 1.0, 0.14}
+        else bgCol = {0.47, 0.47, 0.50, 0.12} end
     end
     if bgCol and cell.pillBg.SetColor then
-        cell.pillBg:SetColor(bgCol[1],bgCol[2],bgCol[3],bgCol[4] or 0.16)
+        cell.pillBg:SetColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4] or 0.16)
     end
     if cell.pillBg.SetShown then cell.pillBg:SetShown(true) end
 end
-local function syncCellGroup(group)
-    local cells,byKey=group.cells,group.cellsByKey
-    local active={}
-    for i=#cells,#tbl.columns+1,-1 do cells[i]=nil end
-    for i,col in ipairs(tbl.columns) do
-        local cell=byKey[col.key]
-        cells[i]=cell
-        active[col.key]=true
+local styleCellPill = uiCache.styleCellPill
+function uiCache.syncCellGroup(group, tblRef, colEpochVal)
+    local cells, byKey = group.cells, group.cellsByKey
+    local active = {}
+    for i = #cells, #tblRef.columns + 1, -1 do cells[i] = nil end
+    for i, col in ipairs(tblRef.columns) do
+        local cell = byKey[col.key]
+        cells[i] = cell
+        active[col.key] = true
         cell:Show()
     end
-    for key,cell in pairs(byKey) do
+    for key, cell in pairs(byKey) do
         if not active[key] then cell:Hide() end
     end
-    group._colEpoch=colEpoch
-    group._layoutEpoch=nil
+    group._colEpoch = colEpochVal
+    group._layoutEpoch = nil
+end
+function uiCache.syncRowCells(r, tblRef, colEpochVal)
+    uiCache.syncCellGroup(r.cellGroup, tblRef, colEpochVal)
+    r._colEpoch = colEpochVal
+    r._layoutEpoch = nil
+end
+local function syncCellGroup(group)
+    uiCache.syncCellGroup(group, tbl, colEpoch)
 end
 local function syncRowCells(r)
-    syncCellGroup(r.cellGroup)
-    r._colEpoch=colEpoch
-    r._layoutEpoch=nil
+    uiCache.syncRowCells(r, tbl, colEpoch)
 end
 local HEAT_DOW_NAMES={'Mon','Tue','Wed','Thu','Fri','Sat','Sun'}
 local HEAT_POPOVER_W,HEAT_POPOVER_H=580,280
@@ -1400,50 +1439,14 @@ local function ensureHeatPopover()
     })
     drawer:SetAllPoints(pop)
     pop.drawer=drawer
-    pop:SetScript('OnEvent',function(self,event)
-        if event=='PLAYER_REGEN_DISABLED' then
-            uiCache.disableEscape(self,true)
-        elseif event=='PLAYER_REGEN_ENABLED' then
-            if self._pendingKeyDisable or not shown(self) then
-                uiCache.disableEscape(self,true)
-                if not shown(self) and not self._pendingKeyDisable then
-                    self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-                end
-            else
-                uiCache.enableEscape(self)
-            end
-        elseif event=='GLOBAL_MOUSE_DOWN' then
-            if not isMouseOverFrame(self) and not isMouseOverFrame(self.ownerCell) then
-                closeHeatPopover()
-            end
-        end
-    end)
-    pop:SetScript('OnKeyDown',function(self,key)
-        if not readable(key) or type(key)~='string' then return end
-        if self.SetPropagateKeyboardInput and not combatLocked() then
-            self:SetPropagateKeyboardInput(key~='ESCAPE')
-        end
-        if key=='ESCAPE' then closeHeatPopover() end
-    end)
-    pop:SetScript('OnShow',function(self)
-        self._pendingKeyDisable=false
-        self:RegisterEvent('GLOBAL_MOUSE_DOWN')
-        self:RegisterEvent('PLAYER_REGEN_DISABLED')
-        self:RegisterEvent('PLAYER_REGEN_ENABLED')
-        uiCache.enableEscape(self)
-    end)
-    pop:SetScript('OnHide',function(self)
-        self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
-        self:UnregisterEvent('PLAYER_REGEN_DISABLED')
-        uiCache.disableEscape(self)
-        if not self._pendingKeyDisable then self:UnregisterEvent('PLAYER_REGEN_ENABLED') end
+    uiCache.attachPopoverDismiss(pop,function(self) return self.ownerCell end,closeHeatPopover,function(self)
         if self.drawer and self.drawer.SimulateHover then self.drawer:SimulateHover(nil,nil) end
         self.row,self.ownerCell,self.itemID=nil,nil,nil
     end)
     view.heatPopover=pop
     return pop
 end
-function uiCache.attachPopoverDismiss(pop, anchorBtn, onClose)
+function uiCache.attachPopoverDismiss(pop, anchorOrFn, onClose, onHideExtra)
     if not pop then return end
     if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
     pop:SetScript('OnEvent', function(self, event)
@@ -1453,13 +1456,14 @@ function uiCache.attachPopoverDismiss(pop, anchorBtn, onClose)
             if self._pendingKeyDisable or not shown(self) then
                 uiCache.disableEscape(self, true)
                 if not shown(self) and not self._pendingKeyDisable then
-                    self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+                    if self.UnregisterEvent then self:UnregisterEvent('PLAYER_REGEN_ENABLED') end
                 end
             else
                 uiCache.enableEscape(self)
             end
         elseif event == 'GLOBAL_MOUSE_DOWN' then
-            if not isMouseOverFrame(self) and not isMouseOverFrame(anchorBtn) then
+            local anchor = type(anchorOrFn) == 'function' and anchorOrFn(self) or anchorOrFn
+            if not isMouseOverFrame(self) and not isMouseOverFrame(anchor) then
                 onClose()
             end
         end
@@ -1473,16 +1477,23 @@ function uiCache.attachPopoverDismiss(pop, anchorBtn, onClose)
     end)
     pop:SetScript('OnShow', function(self)
         self._pendingKeyDisable = false
-        self:RegisterEvent('GLOBAL_MOUSE_DOWN')
-        self:RegisterEvent('PLAYER_REGEN_DISABLED')
-        self:RegisterEvent('PLAYER_REGEN_ENABLED')
+        if self.RegisterEvent then
+            self:RegisterEvent('GLOBAL_MOUSE_DOWN')
+            self:RegisterEvent('PLAYER_REGEN_DISABLED')
+            self:RegisterEvent('PLAYER_REGEN_ENABLED')
+        end
         uiCache.enableEscape(self)
     end)
     pop:SetScript('OnHide', function(self)
-        self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
-        self:UnregisterEvent('PLAYER_REGEN_DISABLED')
+        if self.UnregisterEvent then
+            self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
+            self:UnregisterEvent('PLAYER_REGEN_DISABLED')
+        end
         uiCache.disableEscape(self)
-        if not self._pendingKeyDisable then self:UnregisterEvent('PLAYER_REGEN_ENABLED') end
+        if not self._pendingKeyDisable and self.UnregisterEvent then
+            self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+        end
+        if onHideExtra then onHideExtra(self) end
     end)
 end
 local function toggleHeatPopover(ownerCell,row)
@@ -1657,7 +1668,7 @@ local function formatSalesCell(val, pal)
     end
     return themeText(raw) or raw
 end
-local function formatCooldownCell(cdInfo)
+function uiCache.formatCooldownCell(cdInfo)
     if type(cdInfo)~='table' or not cdInfo.hasCooldown then return '-' end
     if cdInfo.available==true then return 'R' end
     local sec=(cdInfo.onCooldown and number(cdInfo.remainingSeconds)) or number(cdInfo.nominalSeconds) or 0
@@ -1666,6 +1677,7 @@ local function formatCooldownCell(cdInfo)
     end
     return string.format('%dm',math.min(59,math.max(1,math.ceil(sec/60))))
 end
+local formatCooldownCell = uiCache.formatCooldownCell
 local function formatBisCell(bisInfo)
     if type(bisInfo)~='table' or not bisInfo.hasEval then return 'n/a' end
     local raw=tostring(bisInfo.cellText or '')
@@ -2239,13 +2251,21 @@ local function migrateSources(db)
     if db.merchantVendorOnly==true and not next(db.superListSources) then db.superListSources={merchant=true} end
     db.merchantVendorOnly=false
 end
+function uiCache.sourceLabel(db, sourcesList, dbKey)
+    local map = (type(db) == 'table' and type(db[dbKey]) == 'table') and db[dbKey] or {}
+    local labels = {}
+    for _, s in ipairs(sourcesList) do
+        if s.key ~= 'all' and map[s.key] then
+            labels[#labels + 1] = (s.key == 'merchant') and 'Merchant' or s.label
+        end
+    end
+    if #labels == 0 then return 'Sources: All' end
+    if #labels == 1 then return 'Sources: ' .. labels[1] end
+    if #labels == 2 then return 'Src: ' .. table.concat(labels, ' + ') end
+    return 'Sources: ' .. #labels .. ' selected'
+end
 local function sourceLabel(db)
-    local labels={}
-    for _,s in ipairs(sources) do if s.key~='all' and db.superListSources[s.key] then labels[#labels+1]=s.key=='merchant' and 'Merchant' or s.label end end
-    if #labels==0 then return 'Sources: All' end
-    if #labels==1 then return 'Sources: '..labels[1] end
-    if #labels==2 then return 'Src: '..table.concat(labels,' + ') end
-    return 'Sources: '..#labels..' selected'
+    return uiCache.sourceLabel(db, sources, 'superListSources')
 end
 local function syncSkills(db)
     local lo=ns.SuperListModel.SkillBound(db.superListSkillMin)
@@ -2326,12 +2346,12 @@ local function present(sourceRows, warmTotal)
         dataRows=dataRows, warmTotal=warmTotal,
         hasRepair=repairPatch~=nil, hasMeta=metaPatch~=nil,
     }
-    local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='sourceCostSort',wowheadURL='name'}
+    uiCache.SORT_ALIASES = uiCache.SORT_ALIASES or {ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='sourceCostSort',wowheadURL='name'}
     local filters={sources=db.superListSources,search=c.search,profFilter=c.profFilter,
         profMap=c.profMap,unlockFilter=c.unlockFilter,knownRecipesOnly=c.knownRecipesOnly,sellableFilter=db.sellableFilter,
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
-    local sort={key=aliases[col] or col,ascending=asc}
+    local sort={key=uiCache.SORT_ALIASES[col] or col,ascending=asc}
     local sortWorkspace=uiCache.sortWorkspace
     if not sortWorkspace then
         sortWorkspace={values={},profs={},names={},keys={},mergeBuf={}}
@@ -2445,7 +2465,6 @@ local function present(sourceRows, warmTotal)
                 uiCache.earlyBoundResult=result
                 uiCache.earlyCountShown=#result
                 uiCache.earlyTier1Done=#dataRows
-                uiCache.earlyWarmTotal=warmTotal
                 uiCache.earlyPresentedFilterKey=fKey
                 local doneNow=buildState and #(buildState.rows or {}) or #dataRows
                 view.summary:SetText(string.format('%d / %d recipes (warming %d/%d)',#result,#dataRows,doneNow,warmTotal))
@@ -2468,7 +2487,6 @@ local function present(sourceRows, warmTotal)
                 view.emptyText:SetShown(#result == 0 and not (sourceRows and warmTotal))
             end
             host.statusText:SetText(c.scanBanner or string.format('%d recipes - %s',#result,c.econInfo and c.econInfo.label or 'selected economy'))
-            local top=result[1]; provider.bestProfit=top and top.profit
             if repairRan and not (sourceRows and warmTotal) and provider.RefreshQuickLook then
                 local ql=provider.GetQuickLookFrame and provider.GetQuickLookFrame()
                 if ql and shown(ql) then provider.RefreshQuickLook() end
@@ -2540,12 +2558,12 @@ function uiCache.prewarmPresentation(context)
         laterGuarded(function() prewarmWidgets(cached) end, 0.05)
         return
     end
-    local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='sourceCostSort',wowheadURL='name'}
+    uiCache.SORT_ALIASES = uiCache.SORT_ALIASES or {ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='sourceCostSort',wowheadURL='name'}
     local filters={sources=db.superListSources,search=context.search,profFilter=context.profFilter,
         profMap=context.profMap,unlockFilter=context.unlockFilter,knownRecipesOnly=context.knownRecipesOnly,sellableFilter=db.sellableFilter,
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
         skillMin=db.superListSkillMin,skillMax=db.superListSkillMax}
-    local sort={key=aliases[col] or col,ascending=asc}
+    local sort={key=uiCache.SORT_ALIASES[col] or col,ascending=asc}
     local sortWorkspace=uiCache.sortWorkspace
     if not sortWorkspace then
         sortWorkspace={values={},profs={},names={},keys={},mergeBuf={}}
@@ -3123,28 +3141,38 @@ function provider.Create(parent,context)
         tbl.growWeights[i]=col.grow
     end
     if tbl.headerBar and tbl.headerBar.SetHeight then tbl.headerBar:SetHeight(28) end
-    local function clearInsetChrome()
-        if type(tbl.inset)~='table' then return end
-        if type(tbl.inset._mmCard)=='table' then
-            for _,k in ipairs({'fill','border','stroke'}) do
-                local obj=tbl.inset._mmCard[k]
-                if type(obj)=='table' then
-                    if type(obj.SetColor)=='function' then obj:SetColor(0,0,0,0) end
-                    if type(obj.SetAlpha)=='function' then obj:SetAlpha(0) end
-                    if type(obj.SetShown)=='function' then obj:SetShown(false) end
+    function uiCache.clearInsetChrome(tblRef, hideBorderRegs)
+        if not tblRef or type(tblRef.inset) ~= 'table' then return end
+        if type(tblRef.inset._mmCard) == 'table' then
+            for _, k in ipairs({'fill', 'border', 'stroke'}) do
+                local obj = tblRef.inset._mmCard[k]
+                if type(obj) == 'table' then
+                    if type(obj.SetColor) == 'function' then obj:SetColor(0, 0, 0, 0) end
+                    if type(obj.SetAlpha) == 'function' then obj:SetAlpha(0) end
+                    if type(obj.SetShown) == 'function' then obj:SetShown(false) end
                 end
             end
         end
-        if type(tbl.inset.GetRegions)=='function' then
-            for _,r in ipairs({tbl.inset:GetRegions()}) do
-                if type(r)=='table' and r.GetObjectType and r:GetObjectType()=='Texture' and type(r.SetAlpha)=='function' then
+        if type(tblRef.inset.GetRegions) == 'function' then
+            for _, r in ipairs({tblRef.inset:GetRegions()}) do
+                if type(r) == 'table' and r.GetObjectType and r:GetObjectType() == 'Texture' and type(r.SetAlpha) == 'function' then
                     r:SetAlpha(0)
                 end
             end
         end
-        for _,k in ipairs({'NineSlice','Bg','TopLeftCorner','TopRightCorner','BotLeftCorner','BotRightCorner','TopBorder','BottomBorder','LeftBorder','RightBorder'}) do
-            if type(tbl.inset[k])=='table' and type(tbl.inset[k].SetAlpha)=='function' then tbl.inset[k]:SetAlpha(0) end
+        for _, k in ipairs({'NineSlice', 'Bg', 'TopLeftCorner', 'TopRightCorner', 'BotLeftCorner', 'BotRightCorner', 'TopBorder', 'BottomBorder', 'LeftBorder', 'RightBorder'}) do
+            local reg = tblRef.inset[k]
+            if type(reg) == 'table' then
+                if hideBorderRegs then
+                    if type(reg.Hide) == 'function' then reg:Hide() end
+                elseif type(reg.SetAlpha) == 'function' then
+                    reg:SetAlpha(0)
+                end
+            end
         end
+    end
+    local function clearInsetChrome()
+        uiCache.clearInsetChrome(tbl)
     end
     clearInsetChrome()
     if type(tbl.inset)=='table' then
@@ -3152,56 +3180,71 @@ function provider.Create(parent,context)
         tbl.inset:SetPoint('TOPLEFT',0,-68)
         tbl.inset:SetPoint('BOTTOMRIGHT',0,0)
     end
-    local chevPath=(T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
-    local function styleHeaders()
-        local pal=getThemePalette()
-        local st=host.getSort and host.getSort() or nil
-        local tStyle=(T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or 'standard'
-        local styled=(tStyle=='t5_ruled' or tStyle=='t5_well' or tStyle=='t3_strips')
-        local activeHex=(T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue),'0091ff')) or '0091ff'
-        local mutedCol=styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or {0.60,0.60,0.65}
-        local activeCol=(pal and (pal.textBlue or pal.accentBlue)) or {0.00,0.569,1.0}
-        if type(tbl.headerBar)=='table' and type(tbl.headerBar.GetRegions)=='function' then
-            for _,r in ipairs({tbl.headerBar:GetRegions()}) do
-                if type(r)=='table' and r.GetObjectType and r:GetObjectType()=='Texture' and r.SetColorTexture then
+    function uiCache.styleHeaders(tblRef, hostRef, fallbackMuted, fallbackActive, opts)
+        if not tblRef then return end
+        local Theme = ns.Theme
+        local pal = getThemePalette()
+        local st = hostRef and hostRef.getSort and hostRef.getSort() or nil
+        local tStyle = (Theme and Theme.IsCustomSkin and Theme.IsCustomSkin() and Theme.GetTableStyle and Theme.GetTableStyle()) or 'standard'
+        local styled = (tStyle == 't5_ruled' or tStyle == 't5_well' or tStyle == 't3_strips')
+        local chevPath = (Theme and Theme.ASSETS and Theme.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
+        local activeHex = (Theme and Theme.ColorHex and Theme.ColorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')) or '0091ff'
+        local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or fallbackMuted or {0.60, 0.60, 0.65}
+        local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or fallbackActive or {0.00, 0.569, 1.0}
+        if type(tblRef.headerBar) == 'table' and type(tblRef.headerBar.GetRegions) == 'function' then
+            for _, reg in ipairs({tblRef.headerBar:GetRegions()}) do
+                if type(reg) == 'table' and reg.GetObjectType and reg:GetObjectType() == 'Texture' and reg.SetColorTexture then
                     if styled then
-                        r:SetColorTexture(0,0,0,0)
+                        reg:SetColorTexture(0, 0, 0, 0)
                     elseif pal and pal.separator then
-                        r:SetColorTexture(pal.separator[1],pal.separator[2],pal.separator[3],(pal.separator[4] or 0.45)*0.65)
+                        reg:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.65)
                     end
                 end
             end
         end
-        for i,col in ipairs(tbl.columns) do
-            local btn=tbl.headerBtns and tbl.headerBtns[i]
-            if type(btn)=='table' then
+        for i, col in ipairs(tblRef.columns or {}) do
+            local btn = tblRef.headerBtns and tblRef.headerBtns[i]
+            if type(btn) == 'table' then
                 if btn.SetHeight then btn:SetHeight(26) end
-                if type(btn.sep)=='table' and type(btn.sep.Hide)=='function' then
-                    btn.sep:Hide()
+                if type(btn.sep) == 'table' and type(btn.sep.Hide) == 'function' then btn.sep:Hide() end
+                if type(btn.bg) == 'table' and btn.bg.SetColorTexture then btn.bg:SetColorTexture(0, 0, 0, 0) end
+                if btn.fs then
+                    if opts and opts.anchorFs then
+                        if btn.fs.ClearAllPoints and btn.fs.SetPoint then
+                            btn.fs:ClearAllPoints()
+                            btn.fs:SetPoint('LEFT', btn, 'LEFT', 3, 0)
+                            btn.fs:SetPoint('RIGHT', btn, 'RIGHT', -3, 0)
+                        end
+                        if btn.fs.SetJustifyH then btn.fs:SetJustifyH(col.align or 'LEFT') end
+                        if btn.fs.SetJustifyV then btn.fs:SetJustifyV('MIDDLE') end
+                    end
+                    applyFont(btn.fs, styled and 10 or 11, styled and 'semibold' or 'regular')
+                    local lbl = col.label or ''
+                    local dispLbl = styled and string.upper(lbl) or lbl
+                    if st and col.key == st.col then
+                        local chevTint = string.format(':%d:%d:%d',
+                            math.floor((activeCol[1] or 0) * 255 + 0.5),
+                            math.floor((activeCol[2] or 0.57) * 255 + 0.5),
+                            math.floor((activeCol[3] or 1) * 255 + 0.5))
+                        local arrow = st.asc
+                            and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0' .. chevTint .. '|t')
+                            or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16' .. chevTint .. '|t')
+                        btn.fs:SetText('|cff' .. activeHex .. dispLbl .. '|r' .. arrow)
+                        if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
+                    else
+                        btn.fs:SetText(dispLbl)
+                        if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
+                    end
                 end
-                if type(btn.bg)=='table' and btn.bg.SetColorTexture then
-                    btn.bg:SetColorTexture(0,0,0,0)
-                end
-                applyFont(btn.fs,styled and 10 or 11,styled and 'semibold' or 'regular')
-                local lbl=col.label or ''
-                local dispLbl=styled and string.upper(lbl) or lbl
-                if st and col.key==st.col then
-                    local chevTint=string.format(':%d:%d:%d',
-                        math.floor((activeCol[1] or 0)*255+0.5),
-                        math.floor((activeCol[2] or 0.57)*255+0.5),
-                        math.floor((activeCol[3] or 1)*255+0.5))
-                    local arrow=st.asc
-                        and (' |T'..chevPath..':9:9:0:0:16:16:0:16:16:0'..chevTint..'|t')
-                        or (' |T'..chevPath..':9:9:0:0:16:16:0:16:0:16'..chevTint..'|t')
-                    btn.fs:SetText('|cff'..activeHex..dispLbl..'|r'..arrow)
-                    if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1],activeCol[2],activeCol[3],1) end
-                else
-                    btn.fs:SetText(dispLbl)
-                    if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1],mutedCol[2],mutedCol[3],1) end
+                if opts and opts.tactile then
+                    uiCache.attachTactileMicroUX(btn, { addHover = true, hoverAlpha = 0.06 })
                 end
             end
         end
-        if tbl.paintTableChrome then tbl.paintTableChrome() end
+        if tblRef.paintTableChrome then tblRef.paintTableChrome() end
+    end
+    local function styleHeaders()
+        uiCache.styleHeaders(tbl, host)
     end
     tbl.updateHeaders=styleHeaders
     tbl.proportional=true; tbl.measuredDataset=setmetatable({}, {__mode='k'}); tbl.measuredStrings={}; tbl.measuredHeaders={}
@@ -3877,7 +3920,6 @@ local function makeForegroundHandlers(token)
         uiCache.earlyBoundResult=nil
         uiCache.earlyCountShown=nil
         uiCache.earlyTier1Done=done
-        uiCache.earlyWarmTotal=total
         uiCache.earlyAuthoritative=buildState and buildState.tier1Authoritative==true
         present(shallowCopyRows(partialRows),total)
     end
@@ -3952,7 +3994,7 @@ function provider.WarmInBackground(context)
     migrateSources(db)
     local sig=computeDatasetSig(context)
     syncEvaluationState(context,sig)
-    local priority=buildPriority(context,true)
+    local priority=buildPriority(context)
     if buildState and buildState.completed then
         rows=rows or buildState.rows
         if not active() then
@@ -4022,9 +4064,9 @@ function provider.Refresh(context)
     sidebar.recCraftFilterBtn:SetText(host.findLabel(ns.CRAFTABLE_FILTERS,db.craftableFilter or 'all'))
     sidebar.recDemandFilterBtn:SetText(host.findLabel(ns.DEMAND_FILTERS,db.demandFilter or 'all'))
     sidebar.bisOnlyCheck:SetChecked(db.bisOnly==true)
-    if not active() then provider.CancelPresentation(); return provider.bestProfit end
+    if not active() then provider.CancelPresentation(); return end
     -- Accept dependency changes together after their notification burst has settled.
-    if reconcilePending and next(changes) then return provider.bestProfit end
+    if reconcilePending and next(changes) then return end
     -- Filter/sort state is excluded: warm presentation never revalues recipes.
     local sig=computeDatasetSig(context)
     syncEvaluationState(context,sig)
@@ -4036,10 +4078,6 @@ function provider.Refresh(context)
             uiCache.retainedResult=nil; uiCache.boundResult=nil; uiCache.boundFilterKey=nil
             uiCache.earlyPresentedFilterKey=nil; uiCache.earlyBoundResult=nil; uiCache.earlyCountShown=nil
             uiCache.filterLRU:clear()
-        elseif rows and ns.RecipeStats.RepairItems and ns.RecipeStats.RepairItems(rows,evaluation or {},ids) then
-            forceVersion=forceVersion+1
-            sig=computeDatasetSig(context)
-            syncEvaluationState(context,sig)
         end
     end
     local col,asc=resolveSort(db)
@@ -4091,13 +4129,12 @@ function provider.Refresh(context)
             view.emptyText:SetShown(#uiCache.retainedResult == 0)
         end
         host.statusText:SetText(context.scanBanner or string.format('%d recipes - %s',#uiCache.retainedResult,context.econInfo and context.econInfo.label or 'selected economy'))
-        local top=uiCache.retainedResult[1]; provider.bestProfit=top and top.profit
-        return provider.bestProfit
+        return
     end
     if buildState and buildState.running then
         local wasBackground=buildState.background==true
         evaluation.background=false
-        local priority=buildPriority(context,false)
+        local priority=buildPriority(context)
         local prioChanged=buildState.priorityKey~=priority.key
         evaluation.priority=priority
         if wasBackground or not buildState.onProgress or not buildState.onTierReady then
@@ -4162,20 +4199,20 @@ function provider.Refresh(context)
             uiCache.earlyPresentedFilterKey=nil; uiCache.earlyBoundResult=nil; uiCache.earlyCountShown=nil
             view.summary:SetText(string.format(rows and 'Updating recipes: %d / %d' or 'Loading recipes: %d / %d',#(buildState.rows or {}),#(buildState.order or {})))
         end
-        return provider.bestProfit
+        return
     end
     local inflight=uiCache.inFlightPresent
     if buildState and buildState.completed and rows and inflight
         and inflight.sig==sig and inflight.metaEpoch==uiCache.metaEpoch
         and inflight.fKey==fKey and inflight.dataRows==rows
         and inflight.hasRepair==(repairPatch~=nil) and inflight.hasMeta==(metaPatch~=nil) then
-        return provider.bestProfit
+        return
     end
     presentSeq=presentSeq+1; uiCache.inFlightPresent=nil
     if buildState and buildState.completed and rows and fKey~=uiCache.boundFilterKey then
         view.summary:SetText('Filtering recipes...')
     end
-    if pending or cancelBuild then return provider.bestProfit end
+    if pending or cancelBuild then return end
     pending=true
     -- One kickoff per frame coalesces refresh bursts before constructing or sorting.
     local scheduledGeneration=generation
@@ -4186,7 +4223,7 @@ function provider.Refresh(context)
         if buildState and buildState.completed then rows=rows or buildState.rows; present(); return end
         local token=generation
         evaluation.background=false
-        evaluation.priority=buildPriority(latest,false)
+        evaluation.priority=buildPriority(latest)
         if buildState and not buildState.completed then
             local kCol,kAsc=resolveSort(latest.db)
             local kFKey=buildFilterKey(latest,kCol,kAsc)
@@ -4204,7 +4241,6 @@ function provider.Refresh(context)
         if not finished and token==generation then cancelBuild=cancel end
     end
     laterGuarded(kickoff)
-    return provider.bestProfit
 end
 local function initQuickLook()
     local hud
@@ -4535,29 +4571,6 @@ local function initQuickLook()
         return {key=key,name=name,value=value,valueKind=kind,series=series,lowerIsBetter=lowerIsBetter,badgeText=badgeText}
     end
 
-    local function legacyOverview(data, row)
-        if hud.kind=='recipe' then
-            local demand=row.demand or {}
-            return {
-                overviewMetric('profit','Profit',row.profit,'signed_money',data.net),
-                overviewMetric('sell','Sell price',row.unitAH,'money',data.output),
-                overviewMetric('cost','Craft cost',row.craftCost,'money',data.cost,true),
-                overviewMetric('sales','Sales per day',row.salesPerDay,'rate',data.sales),
-                overviewMetric('listed','AH listed',row.listed or (data.scan and data.scan.qty),'int',nil,true),
-                overviewMetric('demand','Demand',demand.salesRatio,'demand',nil,false,demand.heatBadge),
-            }
-        end
-        local meta,writ=data.meta or {},hud.kind=='writ'
-        return {
-            overviewMetric('net','Net cost',meta.totalPrice,'money',data.net,true),
-            overviewMetric('item',writ and 'Writ price' or 'Crate price',data.scrollCost,'money',data.scroll,true),
-            overviewMetric('materials',writ and 'Turn-in cost' or 'Bundle cost',nil,'money',data.cost,true),
-            overviewMetric('refund',writ and 'Coin pouch' or 'Crate reward',meta.pouchRefund or meta.reward,'money'),
-            overviewMetric('unitCost',writ and 'Cost per rep' or 'Cost per favor',meta.pricePerRep or meta.pricePerToken,'money',nil,true),
-            overviewMetric('reward',writ and 'Reputation' or 'Favor',meta.rep or meta.tokens,'int'),
-        }
-    end
-
     local function recipeScrollMetric(data, row, info)
         local ability=row.craftAbility or {}
         local scrollID=info.itemID or data.scrollID
@@ -4591,7 +4604,7 @@ local function initQuickLook()
     end
 
     local function buildMetricRows(data, row)
-        local overview=data.overviewRows or legacyOverview(data,row)
+        local overview=data.overviewRows or {}
         local movers,occurrences={},{}
         for i,mover in ipairs(data.movers or {}) do
             local id=mover.key or table.concat({mover.itemID or mover.name,mover.tag or '',mover.indent or 0,mover.qty or ''},':')
@@ -5850,7 +5863,6 @@ local function initQuickLook()
             if sFrame.EnableMouse then sFrame:EnableMouse(false) end
             sFrame._mmCompactChrome=true
             sFrame._mmHideCrest=true
-            hud.skinFrame=sFrame
             if T.CreateWarcraftFrameChrome then
                 hud.warcraftChrome=T.CreateWarcraftFrameChrome(sFrame)
             end
@@ -6276,7 +6288,6 @@ local function initQuickLook()
             self._qrCachedIDs,self._qrCacheRow,self._qrCacheData,self._qrCacheVendor=nil,nil,nil,nil
             self._evalForgedMode,self._evalHumanDip,self._evalWritMode,self._evalCrateMode,self._evalSubCraftMode=nil,nil,nil,nil,nil
         end)
-        hud.SyncFavButton=qr.syncFavButton
         hud.SyncRefreshButton=qr.syncButton
         hud.CollectQuickRefreshItems=qr.collectItems
         if ns.Watchlist and type(ns.Watchlist.RegisterListener)=='function' then
@@ -6519,7 +6530,6 @@ function provider.GetHeatPopover()
     local pop=type(view)=='table' and rawget(view,'heatPopover') or nil
     return (type(pop)=='table' or type(pop)=='userdata') and pop or nil
 end
-ns.CloseSuperListHeatPopover=closeHeatPopover
 function provider.GetColumnConfig()
     local cfg=normalizeColumnConfig(getColumnDB())
     local orderCopy,hiddenCopy={},{}
@@ -6661,22 +6671,13 @@ do
         text = {1, 1, 1},
         muted = {0.6, 0.6, 0.6},
         secondary = {0.82, 0.82, 0.85},
-        pillText = {0.88, 0.88, 0.90},
         green = {0.20, 0.78, 0.35},
         blue = {0.36, 0.72, 1.00},
         orange = {1.00, 0.57, 0.19},
         red = {1.00, 0.26, 0.27},
         lightRed = {0.722, 0.078, 0.102},
     }
-
-    C.VC_NUMERIC_KEYS = spec.numericKeys or {
-        craftCost = true, minVendor = true, avgVendor = true, maxVendor = true,
-        avgProfit = true, minProfit = true, maxProfit = true, marginPct = true,
-        moatScore = true, profitableCrafts = true, totalProfitCap = true, totalSpendCap = true,
-        buyCeiling = true, safeProfitCrafts = true, planCrafts = true, planProfit = true,
-        planRank = true, requiredSkill = true, knownSort = true, cdSort = true,
-        buyCostCopper = true, numMade = true, repSort = true, ownedOutputQty = true, ownedScrollQty = true,
-    }
+    C.SORT_ALIASES = { wowheadURL = 'name' }
 
     S.generation = 0
     S.presentSeq = 0
@@ -6695,8 +6696,6 @@ do
     S.earlyPresentedFilterKey = nil
     S.earlyBoundResult = nil
     S.earlyCountShown = nil
-    S.earlyTier1Done = nil
-    S.earlyWarmTotal = nil
     S.earlyAuthoritative = nil
     S.shiftActive = false
     S.lastShiftDown = false
@@ -6746,11 +6745,7 @@ do
         GameTooltip:Show()
     end
 
-    function H.copyColumn(col)
-        local copy = {}
-        for k, v in pairs(col) do copy[k] = v end
-        return copy
-    end
+    H.copyColumn = uiCache.copyColumn
 
     function H.normalizeColumnConfig(db)
         local cfg
@@ -6886,15 +6881,7 @@ do
         return money(rounded, true, crafterSec, (rounded > 0 and 1) or (rounded < 0 and -1) or 0)
     end
 
-    function H.formatCooldown(cdInfo)
-        if type(cdInfo) ~= 'table' or not cdInfo.hasCooldown then return '-' end
-        if cdInfo.available == true then return 'R' end
-        local sec = (cdInfo.onCooldown and number(cdInfo.remainingSeconds)) or number(cdInfo.nominalSeconds) or 0
-        if sec >= 3600 then
-            return string.format('%dh', math.max(1, math.floor(sec / 3600 + 0.5)))
-        end
-        return string.format('%dm', math.min(59, math.max(1, math.ceil(sec / 60))))
-    end
+    H.formatCooldown = uiCache.formatCooldownCell
 
     function H.isOnlyProfitable(context)
         if spec.mode ~= 'disenchant' then return true end
@@ -6978,17 +6965,7 @@ do
     end
 
     function H.sourceLabel(db)
-        local map = (type(db) == 'table' and type(db[dbPrefix .. 'Sources']) == 'table') and db[dbPrefix .. 'Sources'] or {}
-        local labels = {}
-        for _, s in ipairs(sources) do
-            if s.key ~= 'all' and map[s.key] then
-                labels[#labels + 1] = (s.key == 'merchant') and 'Merchant' or s.label
-            end
-        end
-        if #labels == 0 then return 'Sources: All' end
-        if #labels == 1 then return 'Sources: ' .. labels[1] end
-        if #labels == 2 then return 'Src: ' .. table.concat(labels, ' + ') end
-        return 'Sources: ' .. #labels .. ' selected'
+        return uiCache.sourceLabel(db, sources, dbPrefix .. 'Sources')
     end
 
     function H.syncSkills(db)
@@ -7046,10 +7023,7 @@ do
         return C.YIELD_PILL_LABELS[key] or H.findOptionLabel(C.YIELD_MODES, key, 'Yield: Auto')
     end
 
-    function H.formatIntComma(v)
-        local s = tostring(math.floor(tonumber(v) or 0))
-        return (s:reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', ''))
-    end
+    H.formatIntComma = uiCache.formatIntComma
 
     function H.formatPlanSummary(plan, availW)
         if type(plan) ~= 'table' or type(plan.entries) ~= 'table' or #plan.entries == 0 then
@@ -7228,224 +7202,37 @@ do
     end
 
     function H.updateShiftHeader()
-        local v = S.view
-        if not v then return end
-        if v.shiftBadge and v.shiftBadge.SetShown then
-            v.shiftBadge:SetShown(S.shiftActive)
-        end
-        if v.summary and v.summary.ClearAllPoints and v.summary.SetPoint then
-            v.summary:ClearAllPoints()
-            if v.summaryLeftAnchor then
-                v.summary:SetPoint('LEFT', v.summaryLeftAnchor, 'RIGHT', 10, 0)
-            end
-            if S.shiftActive and v.shiftBadge then
-                v.summary:SetPoint('RIGHT', v.shiftBadge, 'LEFT', -8, 0)
-            elseif v.filtersButton then
-                v.summary:SetPoint('RIGHT', v.filtersButton, 'LEFT', -10, 0)
-            elseif v.resetButton then
-                v.summary:SetPoint('RIGHT', v.resetButton, 'LEFT', -10, 0)
-            end
-        end
+        uiCache.updateShiftHeader(S.view, S.shiftActive, 10)
     end
 
-    function H.styleRowStepper(stepper, qty, pal)
-        if not stepper then return end
-        local isLight = (pal and pal.mode == 'light')
-        local bgCol = (pal and pal.cardAltBg) or (isLight and {0.949, 0.949, 0.969, 1} or {0.204, 0.204, 0.220, 1})
-        local stCol = (pal and pal.borderStrong) or (isLight and {0, 0, 0, 0.14} or {1, 1, 1, 0.22})
-        local textCol = (pal and pal.text) or (isLight and {0, 0, 0, 1} or {1, 1, 1, 1})
-        local mutedCol = (pal and pal.textMuted) or (isLight and {0.369, 0.384, 0.416, 1} or {0.596, 0.596, 0.616, 0.88})
-        local greenCol = (pal and pal.accentGreen) or (isLight and {0, 0.478, 0.169, 1} or {0.188, 0.820, 0.345, 1})
-        if stepper.bg then
-            if stepper.bg.SetColor then stepper.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], 1)
-            elseif stepper.bg.SetColorTexture then stepper.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], 1) end
-        end
-        if stepper.stroke and stepper.stroke.SetColor then
-            stepper.stroke:SetColor(stCol[1], stCol[2], stCol[3], stCol[4] or 0.22)
-        end
-        if stepper.minusBtn and stepper.minusBtn.fs and stepper.minusBtn.fs.SetTextColor then
-            stepper.minusBtn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
-        end
-        if stepper.plusBtn and stepper.plusBtn.fs and stepper.plusBtn.fs.SetTextColor then
-            stepper.plusBtn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
-        end
-        if stepper.qtyFs then
-            stepper.qtyFs:SetText(tostring(qty))
-            if stepper.qtyFs.SetTextColor then
-                local qc = (qty > 0) and greenCol or mutedCol
-                stepper.qtyFs:SetTextColor(qc[1], qc[2], qc[3], qc[4] or 1)
-            end
-        end
-    end
+    H.styleRowStepper = uiCache.styleRowStepper
 
     function H.ensureRowStepper(r)
-        if r.shiftStepper then return r.shiftStepper end
-        local T = ns.Theme
-        local stepper = CreateFrame('Frame', nil, r)
-        stepper:SetSize(76, 20)
-        stepper:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
-        if r.GetFrameLevel and stepper.SetFrameLevel then
-            stepper:SetFrameLevel((r:GetFrameLevel() or 1) + 4)
-        end
-        if stepper.EnableMouse then stepper:EnableMouse(true) end
-        if type(T) == 'table' and type(T.RoundRect) == 'function' and type(T.ASSETS) == 'table' and T.ASSETS.pill_fill then
-            stepper.bg = T.RoundRect(stepper, stepper, 'BACKGROUND', 0, 10, 0, 0.204, 0.204, 0.220, 1, T.ASSETS.pill_fill)
-            if T.ASSETS.pill_stroke then
-                stepper.stroke = T.RoundRect(stepper, stepper, 'BORDER', 1, 10, 0, 1, 1, 1, 0.22, T.ASSETS.pill_stroke)
-            end
-        else
-            stepper.bg = stepper:CreateTexture(nil, 'BACKGROUND')
-            stepper.bg:SetAllPoints()
-            stepper.bg:SetColorTexture(0.204, 0.204, 0.220, 1)
-        end
-
-        local minusBtn = CreateFrame('Button', nil, stepper)
-        minusBtn:SetSize(22, 18)
-        minusBtn:SetPoint('LEFT', stepper, 'LEFT', 1, 0)
-        minusBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
-        minusBtn.hl = minusBtn:CreateTexture(nil, 'HIGHLIGHT')
-        minusBtn.hl:SetAllPoints()
-        minusBtn.hl:SetColorTexture(1, 1, 1, 0.08)
-        minusBtn.fs = minusBtn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        minusBtn.fs:SetAllPoints()
-        minusBtn.fs:SetJustifyH('CENTER')
-        applyFont(minusBtn.fs, 12, 'semibold')
-        minusBtn.fs:SetText('-')
-        minusBtn:SetScript('OnClick', function(_, button)
-            local row = r.data
-            if not row or not S.host or type(S.host.adjustRecipeShoppingQty) ~= 'function' then return end
-            local cur = H.queuedQtyFor(row)
-            local delta = (button == 'RightButton') and -math.max(1, cur) or -1
-            S.host.adjustRecipeShoppingQty(row, delta, row.reagentBuyCaps and { buyCaps = row.reagentBuyCaps } or nil)
-        end)
-
-        local plusBtn = CreateFrame('Button', nil, stepper)
-        plusBtn:SetSize(22, 18)
-        plusBtn:SetPoint('RIGHT', stepper, 'RIGHT', -1, 0)
-        plusBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
-        plusBtn.hl = plusBtn:CreateTexture(nil, 'HIGHLIGHT')
-        plusBtn.hl:SetAllPoints()
-        plusBtn.hl:SetColorTexture(1, 1, 1, 0.08)
-        plusBtn.fs = plusBtn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        plusBtn.fs:SetAllPoints()
-        plusBtn.fs:SetJustifyH('CENTER')
-        applyFont(plusBtn.fs, 12, 'semibold')
-        plusBtn.fs:SetText('+')
-        plusBtn:SetScript('OnClick', function(_, button)
-            local row = r.data
-            if not row or not S.host or type(S.host.adjustRecipeShoppingQty) ~= 'function' then return end
-            local delta = (button == 'RightButton') and 5 or 1
-            S.host.adjustRecipeShoppingQty(row, delta, row.reagentBuyCaps and { buyCaps = row.reagentBuyCaps } or nil)
-        end)
-
-        local qtyFs = stepper:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        qtyFs:SetPoint('LEFT', minusBtn, 'RIGHT', 0, 0)
-        qtyFs:SetPoint('RIGHT', plusBtn, 'LEFT', 0, 0)
-        qtyFs:SetJustifyH('CENTER')
-        qtyFs:SetWordWrap(false)
-        applyFont(qtyFs, 11, 'semibold')
-        qtyFs:SetText('0')
-
-        stepper.minusBtn = minusBtn
-        stepper.plusBtn = plusBtn
-        stepper.qtyFs = qtyFs
-        stepper:Hide()
-        r.shiftStepper = stepper
-        return stepper
+        return uiCache.ensureRowStepper(r, {
+            onMinus = function(_, button)
+                local row = r.data
+                if not row or not S.host or type(S.host.adjustRecipeShoppingQty) ~= 'function' then return end
+                local cur = H.queuedQtyFor(row)
+                local delta = (button == 'RightButton') and -math.max(1, cur) or -1
+                S.host.adjustRecipeShoppingQty(row, delta, row.reagentBuyCaps and { buyCaps = row.reagentBuyCaps } or nil)
+            end,
+            onPlus = function(_, button)
+                local row = r.data
+                if not row or not S.host or type(S.host.adjustRecipeShoppingQty) ~= 'function' then return end
+                local delta = (button == 'RightButton') and 5 or 1
+                S.host.adjustRecipeShoppingQty(row, delta, row.reagentBuyCaps and { buyCaps = row.reagentBuyCaps } or nil)
+            end,
+        })
     end
 
     function H.paintSelection(r)
-        local pal = getThemePalette()
-        local isLight = (pal and pal.mode == 'light')
-        local hasRow = (r.data ~= nil)
-        local isSel = hasRow and r.data.key == S.selectedKey
-        if S.shiftActive and hasRow then
-            local qty = H.queuedQtyFor(r.data)
-            local stepper = H.ensureRowStepper(r)
-            H.styleRowStepper(stepper, qty, pal)
-            stepper:Show()
-            local n = r.cells and #r.cells or 0
-            if n > 0 then
-                r._shiftHidden = true
-                local activeCols = S.tbl and S.tbl.columns
-                local colX = S.tbl and S.tbl.colX
-                local lastCol = activeCols and activeCols[n]
-                local lastX = colX and colX[n]
-                local tblRight = (lastCol and lastX) and (lastX + (lastCol.width or 0)) or 0
-                local rawRowW = (r.GetWidth and r:GetWidth()) or 0
-                local rowW = (rawRowW >= math.max(200, tblRight * 0.5)) and rawRowW or tblRight
-                local hidAny = false
-                if rowW > 80 and activeCols and colX then
-                    local cutoff = rowW - 80
-                    for i = 1, n do
-                        local c = r.cells[i]
-                        local cx = colX[i] or 0
-                        local cw = (activeCols[i] and activeCols[i].width) or 0
-                        local overlap = (cx + cw > cutoff)
-                        if c and c.SetShown then c:SetShown(not overlap) end
-                        if overlap then hidAny = true end
-                    end
-                end
-                if not hidAny then
-                    for i = math.max(1, n - 1), n do
-                        local c = r.cells[i]
-                        if c and c.SetShown then c:SetShown(false) end
-                    end
-                end
-            end
-            local sr, sg, sb, sa
-            if pal then
-                if qty > 0 and pal.accentGreen then
-                    sr, sg, sb, sa = pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], isLight and 0.10 or 0.14
-                elseif pal.accentBlue then
-                    sr, sg, sb, sa = pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], isLight and 0.05 or 0.07
-                end
-            else
-                if qty > 0 then sr, sg, sb, sa = 0.188, 0.820, 0.345, 0.14
-                else sr, sg, sb, sa = 0.00, 0.569, 1.0, 0.07 end
-            end
-            if sr and (r._stripeR ~= sr or r._stripeG ~= sg or r._stripeB ~= sb or r._stripeA ~= sa) then
-                r._stripeR, r._stripeG, r._stripeB, r._stripeA = sr, sg, sb, sa
-                r.stripe:SetColorTexture(sr, sg, sb, sa)
-            end
-        else
-            if r.shiftStepper and r.shiftStepper.Hide then r.shiftStepper:Hide() end
-            if r._shiftHidden and r.cells then
-                r._shiftHidden = false
-                for _, c in ipairs(r.cells) do
-                    if c and c.SetShown then c:SetShown(true) end
-                end
-            end
-            local sr, sg, sb, sa
-            if pal then
-                if isSel and pal.accentBlue then
-                    sr, sg, sb, sa = pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], 0.16
-                else
-                    sr, sg, sb, sa = 0, 0, 0, 0
-                end
-            else
-                sr, sg, sb, sa = 0.00, 0.569, 1.0, isSel and 0.16 or 0
-            end
-            if r._stripeR ~= sr or r._stripeG ~= sg or r._stripeB ~= sb or r._stripeA ~= sa then
-                r._stripeR, r._stripeG, r._stripeB, r._stripeA = sr, sg, sb, sa
-                r.stripe:SetColorTexture(sr, sg, sb, sa)
-            end
-        end
-        if type(r.sep) == 'table' then
-            if not r._sepAnchored and type(r.sep.ClearAllPoints) == 'function' and type(r.sep.SetPoint) == 'function' then
-                r._sepAnchored = true
-                r.sep:ClearAllPoints()
-                r.sep:SetPoint('BOTTOMLEFT', r, 'BOTTOMLEFT', 16, 0)
-                r.sep:SetPoint('BOTTOMRIGHT', r, 'BOTTOMRIGHT', -16, 0)
-            end
-            if pal and type(r.sep.SetColorTexture) == 'function' and pal.separator then
-                local er, eg, eb, ea = pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.45
-                if r._sepR ~= er or r._sepG ~= eg or r._sepB ~= eb or r._sepA ~= ea then
-                    r._sepR, r._sepG, r._sepB, r._sepA = er, eg, eb, ea
-                    r.sep:SetColorTexture(er, eg, eb, ea)
-                end
-            end
-        end
+        uiCache.paintSelection(r, {
+            selectedKey = S.selectedKey,
+            shiftActive = S.shiftActive,
+            tbl = S.tbl,
+            queuedQtyFor = H.queuedQtyFor,
+            ensureRowStepper = H.ensureRowStepper,
+        })
     end
 
     function H.selectRow(row, button, rowFrame)
@@ -7773,64 +7560,14 @@ do
         H.liftAndShowTooltip()
     end
 
-    function H.styleCellPill(cell, kind, pal)
-        local pill = cell.pillBg
-        if not pill then return end
-        if not kind then
-            if cell._pillKind then pill:SetShown(false) end
-            cell._pillKind = nil
-            return
-        end
-        if cell._pillKind == kind and cell._pillPalette == pal then return end
-        cell._pillKind, cell._pillPalette = kind, pal
-        local bgCol
-        local isLight = (pal and pal.mode == 'light')
-        if pal then
-            if kind == 'pos' and pal.accentGreen then
-                bgCol = {pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], isLight and 0.11 or 0.14}
-            elseif kind == 'blue' and pal.accentBlue then
-                bgCol = {pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3], isLight and 0.11 or 0.14}
-            elseif kind == 'hot' and pal.accentOrange then
-                bgCol = {pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], isLight and 0.11 or 0.12}
-            elseif kind == 'warn' and pal.accentOrange then
-                bgCol = {pal.accentOrange[1], pal.accentOrange[2], pal.accentOrange[3], isLight and 0.10 or 0.12}
-            elseif pal.pillTrack then
-                bgCol = {pal.pillTrack[1], pal.pillTrack[2], pal.pillTrack[3], 0.12}
-            end
-        else
-            if kind == 'pos' then bgCol = {0.20, 0.78, 0.35, 0.14}
-            elseif kind == 'blue' then bgCol = {0.04, 0.52, 1.0, 0.14}
-            elseif kind == 'hot' then bgCol = {1.0, 0.55, 0.16, 0.12}
-            elseif kind == 'warn' then bgCol = {1.0, 0.65, 0.16, 0.12}
-            else bgCol = {0.47, 0.47, 0.50, 0.12} end
-        end
-        if bgCol and cell.pillBg.SetColor then
-            cell.pillBg:SetColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4] or 0.16)
-        end
-        if cell.pillBg.SetShown then cell.pillBg:SetShown(true) end
-    end
+    H.styleCellPill = uiCache.styleCellPill
 
     function H.syncCellGroup(group)
-        local cells, byKey = group.cells, group.cellsByKey
-        local active = {}
-        for i = #cells, #S.tbl.columns + 1, -1 do cells[i] = nil end
-        for i, col in ipairs(S.tbl.columns) do
-            local cell = byKey[col.key]
-            cells[i] = cell
-            active[col.key] = true
-            cell:Show()
-        end
-        for key, cell in pairs(byKey) do
-            if not active[key] then cell:Hide() end
-        end
-        group._colEpoch = S.colEpoch
-        group._layoutEpoch = nil
+        uiCache.syncCellGroup(group, S.tbl, S.colEpoch)
     end
 
     function H.syncRowCells(r)
-        H.syncCellGroup(r.cellGroup)
-        r._colEpoch = S.colEpoch
-        r._layoutEpoch = nil
+        uiCache.syncRowCells(r, S.tbl, S.colEpoch)
     end
 
     function H.prepareCells()
@@ -8260,81 +7997,11 @@ do
     end
 
     function H.clearInsetChrome()
-        local t = S.tbl
-        if not t or type(t.inset) ~= 'table' then return end
-        if type(t.inset._mmCard) == 'table' then
-            for _, k in ipairs({'fill', 'border', 'stroke'}) do
-                local obj = t.inset._mmCard[k]
-                if type(obj) == 'table' then
-                    if type(obj.SetColor) == 'function' then obj:SetColor(0, 0, 0, 0) end
-                    if type(obj.SetAlpha) == 'function' then obj:SetAlpha(0) end
-                    if type(obj.SetShown) == 'function' then obj:SetShown(false) end
-                end
-            end
-        end
-        if type(t.inset.GetRegions) == 'function' then
-            for _, r in ipairs({t.inset:GetRegions()}) do
-                if type(r) == 'table' and r.GetObjectType and r:GetObjectType() == 'Texture' and type(r.SetAlpha) == 'function' then
-                    r:SetAlpha(0)
-                end
-            end
-        end
-        for _, k in ipairs({'NineSlice', 'Bg', 'TopLeftCorner', 'TopRightCorner', 'BotLeftCorner', 'BotRightCorner', 'TopBorder', 'BottomBorder', 'LeftBorder', 'RightBorder'}) do
-            if type(t.inset[k]) == 'table' and type(t.inset[k].SetAlpha) == 'function' then
-                t.inset[k]:SetAlpha(0)
-            end
-        end
+        uiCache.clearInsetChrome(S.tbl)
     end
 
     function H.styleHeaders()
-        local t = S.tbl
-        if not t then return end
-        local T = ns.Theme
-        local pal = getThemePalette()
-        local st = S.host and S.host.getSort and S.host.getSort() or nil
-        local tStyle = (T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or 'standard'
-        local styled = (tStyle == 't5_ruled' or tStyle == 't5_well' or tStyle == 't3_strips')
-        local activeHex = (T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')) or '0091ff'
-        local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or {0.60, 0.60, 0.65}
-        local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or C.FALLBACK.blue
-        local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
-        if type(t.headerBar) == 'table' and type(t.headerBar.GetRegions) == 'function' then
-            for _, r in ipairs({t.headerBar:GetRegions()}) do
-                if type(r) == 'table' and r.GetObjectType and r:GetObjectType() == 'Texture' and r.SetColorTexture then
-                    if styled then
-                        r:SetColorTexture(0, 0, 0, 0)
-                    elseif pal and pal.separator then
-                        r:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.65)
-                    end
-                end
-            end
-        end
-        for i, col in ipairs(t.columns or {}) do
-            local btn = t.headerBtns and t.headerBtns[i]
-            if type(btn) == 'table' then
-                if btn.SetHeight then btn:SetHeight(26) end
-                if type(btn.sep) == 'table' and type(btn.sep.Hide) == 'function' then btn.sep:Hide() end
-                if type(btn.bg) == 'table' and btn.bg.SetColorTexture then btn.bg:SetColorTexture(0, 0, 0, 0) end
-                applyFont(btn.fs, styled and 10 or 11, styled and 'semibold' or 'regular')
-                local lbl = col.label or ''
-                local dispLbl = styled and string.upper(lbl) or lbl
-                if st and col.key == st.col then
-                    local chevTint = string.format(':%d:%d:%d',
-                        math.floor((activeCol[1] or 0) * 255 + 0.5),
-                        math.floor((activeCol[2] or 0.57) * 255 + 0.5),
-                        math.floor((activeCol[3] or 1) * 255 + 0.5))
-                    local arrow = st.asc
-                        and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0' .. chevTint .. '|t')
-                        or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16' .. chevTint .. '|t')
-                    btn.fs:SetText('|cff' .. activeHex .. dispLbl .. '|r' .. arrow)
-                    if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
-                else
-                    btn.fs:SetText(dispLbl)
-                    if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
-                end
-            end
-        end
-        if t.paintTableChrome then t.paintTableChrome() end
+        uiCache.styleHeaders(S.tbl, S.host, nil, C.FALLBACK.blue)
     end
 
     function H.refreshColumnPopover()
@@ -8573,8 +8240,6 @@ do
             db[dbPrefix .. 'MaxCrafts'] = 0
             db[dbPrefix .. 'Budget'] = 0
             db[dbPrefix .. 'TopOnly'] = false
-            db[dbPrefix .. 'SkillMin'] = nil
-            db[dbPrefix .. 'SkillMax'] = nil
             db[dbPrefix .. 'Sources'] = {}
         end
         if S.latest then
@@ -9061,7 +8726,6 @@ do
             seq = mySeq, sig = presentSig, metaEpoch = presentMetaEpoch,
             fKey = fKey, dataRows = dataRows, warmTotal = warmTotal,
         }
-        local aliases = { wowheadURL = 'name' }
         local filters = {
             sources = db[dbPrefix .. 'Sources'],
             search = c.search,
@@ -9076,7 +8740,7 @@ do
             skillMin = db[dbPrefix .. 'SkillMin'],
             skillMax = db[dbPrefix .. 'SkillMax'],
         }
-        local sort = { key = aliases[col] or col, ascending = asc }
+        local sort = { key = C.SORT_ALIASES[col] or col, ascending = asc }
         local topN, maxCrafts, budget, topOnly = H.resolvePlanOpts(c)
         local econKey = uiCache.resolveEconKey(c, S.evaluation and S.evaluation.economy)
         local deadline
@@ -9161,8 +8825,6 @@ do
                 if sourceRows and warmTotal then
                     S.earlyBoundResult = result
                     S.earlyCountShown = #result
-                    S.earlyTier1Done = (S.buildState and S.buildState.scanned) or #dataRows
-                    S.earlyWarmTotal = warmTotal
                     S.earlyPresentedFilterKey = fKey
                     local doneNow = (S.buildState and S.buildState.scanned) or #dataRows
                     if S.view.summary then
@@ -9194,8 +8856,6 @@ do
                 if S.host and S.host.statusText then
                     S.host.statusText:SetText(c.scanBanner or string.format('%d %s - %s', #result, H.craftCountNoun(c), c.econInfo and c.econInfo.label or 'selected economy'))
                 end
-                local top = result[1]
-                vcProvider.bestProfit = top and top.avgProfit
             end
             H.laterGuarded(commit)
         end
@@ -9259,7 +8919,6 @@ do
             H.laterGuarded(function() prewarmWidgets(lruHit.result) end, 0.05)
             return
         end
-        local aliases = { wowheadURL = 'name' }
         local filters = {
             sources = db[dbPrefix .. 'Sources'],
             search = context.search,
@@ -9274,7 +8933,7 @@ do
             skillMin = db[dbPrefix .. 'SkillMin'],
             skillMax = db[dbPrefix .. 'SkillMax'],
         }
-        local sort = { key = aliases[col] or col, ascending = asc }
+        local sort = { key = C.SORT_ALIASES[col] or col, ascending = asc }
         local topN, maxCrafts, budget, topOnly = H.resolvePlanOpts(context)
         local econKey = uiCache.resolveEconKey(context, S.evaluation and S.evaluation.economy)
         local deadline
@@ -9322,8 +8981,6 @@ do
             S.earlyPresentedFilterKey = nil
             S.earlyBoundResult = nil
             S.earlyCountShown = nil
-            S.earlyTier1Done = done
-            S.earlyWarmTotal = total
             S.earlyAuthoritative = S.buildState and S.buildState.tier1Authoritative == true
             local copy = {}
             for i = 1, #(partialRows or {}) do copy[i] = partialRows[i] end
@@ -9954,9 +9611,9 @@ do
         end
         if not H.active() then
             vcProvider.CancelPresentation()
-            return vcProvider.bestProfit
+            return
         end
-        if S.reconcilePending and next(S.changes) then return vcProvider.bestProfit end
+        if S.reconcilePending and next(S.changes) then return end
 
         local leg = H.resolveLegacy(context)
         local sig = H.computeDatasetSig(context, leg)
@@ -10041,9 +9698,7 @@ do
             if S.host and S.host.statusText then
                 S.host.statusText:SetText(context.scanBanner or string.format('%d %s - %s', #S.retainedResult, H.craftCountNoun(context), context.econInfo and context.econInfo.label or 'selected economy'))
             end
-            local top = S.retainedResult[1]
-            vcProvider.bestProfit = top and top.avgProfit
-            return vcProvider.bestProfit
+            return
         end
 
         if S.buildState and S.buildState.running then
@@ -10122,14 +9777,14 @@ do
                     S.view.summary:SetText(string.format('Scanning %s: %d / %d (%d %s)', spec.craftWordPlural, doneNow, totalNow, #(S.buildState.rows or {}), scanLabel))
                 end
             end
-            return vcProvider.bestProfit
+            return
         end
 
         local inflight = S.inFlightPresent
         if S.buildState and S.buildState.completed and S.rows and inflight
             and inflight.sig == sig and inflight.metaEpoch == S.metaEpoch
             and inflight.fKey == fKey and inflight.dataRows == S.rows then
-            return vcProvider.bestProfit
+            return
         end
         S.presentSeq = S.presentSeq + 1
         S.inFlightPresent = nil
@@ -10137,7 +9792,7 @@ do
             S.view.summary:SetText('Filtering ' .. spec.craftWordPlural .. '...')
         end
 
-        if S.pending or S.cancelBuild then return vcProvider.bestProfit end
+        if S.pending or S.cancelBuild then return end
         S.pending = true
         local scheduledGen = S.generation
         local function kickoff()
@@ -10179,7 +9834,6 @@ do
             end
         end
         H.laterGuarded(kickoff)
-        return vcProvider.bestProfit
     end
 
     function H.buildRow1(v, T)
@@ -11182,15 +10836,6 @@ do
                 {key='buyCostCopper',label='Buy Recipe',width=64,minWidth=60,grow=12,align='RIGHT',money=true,currencySection='table_disenchant_crafter',hint='Buy Recipe: one-time recipe acquisition cost. * marks an estimated Favor equivalent.'},
                 {key='wowheadURL',label='WH',width=28,minWidth=24,grow=8,align='CENTER',hint='Wowhead: copy the recipe item or spell URL with the Ctrl+C window.'},
             },
-            numericKeys = {
-                craftCost = true, minDE = true, avgDE = true, avgDEAS = true, maxDE = true,
-                avgProfit = true, minProfit = true, maxProfit = true, marginPct = true,
-                moatScore = true, profitableCrafts = true, totalProfitCap = true, totalSpendCap = true,
-                buyCeiling = true, safeProfitCrafts = true, planCrafts = true, planProfit = true,
-                planRank = true, requiredSkill = true, knownSort = true, cdSort = true,
-                buyCostCopper = true, numMade = true, repSort = true, ownedOutputQty = true, ownedScrollQty = true,
-                deIlvl = true, deQuality = true,
-            },
         })
         ns.DisenchantCrafter = dc
         if MerchantMasterAPI and MerchantMasterAPI.RegisterDisenchantCrafter then
@@ -11298,7 +10943,6 @@ do
         text = { 1, 1, 1 },
         muted = { 0.6, 0.6, 0.6 },
         secondary = { 0.82, 0.82, 0.85 },
-        pillText = { 0.88, 0.88, 0.90 },
         green = { 0.20, 0.78, 0.35 },
         blue = { 0.36, 0.72, 1.00 },
         orange = { 1.00, 0.57, 0.19 },
@@ -11308,7 +10952,6 @@ do
 
     S.generation = 0
     S.presentSeq = 0
-    S.prewarmSeq = 0
     S.reconcileSeq = 0
     S.pending = false
     S.reconcilePending = false
@@ -11330,8 +10973,6 @@ do
     S.earlyPresentedFilterKey = nil
     S.earlyBoundResult = nil
     S.earlyCountShown = nil
-    S.earlyTier1Done = nil
-    S.earlyWarmTotal = nil
     S.earlyAuthoritative = nil
     S.warmContext = nil
     S.filterLRU = uiCache.createFilterLRU(8)
@@ -11388,11 +11029,7 @@ do
         GameTooltip:Show()
     end
 
-    function H.copyColumn(col)
-        local copy = {}
-        for k, v in pairs(col) do copy[k] = v end
-        return copy
-    end
+    H.copyColumn = uiCache.copyColumn
 
     function H.demandFilters()
         return (type(ns.DEMAND_FILTERS) == 'table' and #ns.DEMAND_FILTERS > 0) and ns.DEMAND_FILTERS or C.DEMAND_FILTERS_FALLBACK
@@ -11539,29 +11176,7 @@ do
     end
 
     function H.clearInsetChrome()
-        local t = S.tbl
-        if not t or type(t.inset) ~= 'table' then return end
-        if type(t.inset._mmCard) == 'table' then
-            for _, k in ipairs({ 'fill', 'border', 'stroke' }) do
-                local obj = t.inset._mmCard[k]
-                if type(obj) == 'table' then
-                    if type(obj.SetColor) == 'function' then obj:SetColor(0, 0, 0, 0) end
-                    if type(obj.SetAlpha) == 'function' then obj:SetAlpha(0) end
-                    if type(obj.SetShown) == 'function' then obj:SetShown(false) end
-                end
-            end
-        end
-        if type(t.inset.GetRegions) == 'function' then
-            for _, r in ipairs({ t.inset:GetRegions() }) do
-                if type(r) == 'table' and r.GetObjectType and r:GetObjectType() == 'Texture' and type(r.SetAlpha) == 'function' then
-                    r:SetAlpha(0)
-                end
-            end
-        end
-        for _, k in ipairs({ 'NineSlice', 'Bg', 'TopLeftCorner', 'TopRightCorner', 'BotLeftCorner', 'BotRightCorner', 'TopBorder', 'BottomBorder', 'LeftBorder', 'RightBorder' }) do
-            local reg = t.inset[k]
-            if type(reg) == 'table' and type(reg.Hide) == 'function' then reg:Hide() end
-        end
+        uiCache.clearInsetChrome(S.tbl, true)
     end
 
     function H.getHeatStripForRow(data)
@@ -11642,49 +11257,7 @@ do
             pop.drawer:SetPoint('TOPLEFT', pop, 'TOPLEFT', 0, 0)
             pop.drawer:Show()
         end
-        pop:SetScript('OnEvent', function(self, event)
-            if event == 'PLAYER_REGEN_DISABLED' then
-                uiCache.disableEscape(self, true)
-            elseif event == 'PLAYER_REGEN_ENABLED' then
-                if self._pendingKeyDisable or not shown(self) then
-                    uiCache.disableEscape(self, true)
-                    if not shown(self) and not self._pendingKeyDisable then
-                        self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-                    end
-                else
-                    uiCache.enableEscape(self)
-                end
-            elseif event == 'GLOBAL_MOUSE_DOWN' then
-                if not isMouseOverFrame(self) and not isMouseOverFrame(self.ownerCell) then
-                    H.closeHeatPopover()
-                end
-            end
-        end)
-        pop:SetScript('OnKeyDown', function(self, key)
-            if not readable(key) or type(key) ~= 'string' then return end
-            if self.SetPropagateKeyboardInput and not combatLocked() then
-                self:SetPropagateKeyboardInput(key ~= 'ESCAPE')
-            end
-            if key == 'ESCAPE' then H.closeHeatPopover() end
-        end)
-        pop:SetScript('OnShow', function(self)
-            self._pendingKeyDisable = false
-            if self.RegisterEvent then
-                self:RegisterEvent('GLOBAL_MOUSE_DOWN')
-                self:RegisterEvent('PLAYER_REGEN_DISABLED')
-                self:RegisterEvent('PLAYER_REGEN_ENABLED')
-            end
-            uiCache.enableEscape(self)
-        end)
-        pop:SetScript('OnHide', function(self)
-            if self.UnregisterEvent then
-                self:UnregisterEvent('GLOBAL_MOUSE_DOWN')
-                self:UnregisterEvent('PLAYER_REGEN_DISABLED')
-            end
-            uiCache.disableEscape(self)
-            if not self._pendingKeyDisable and self.UnregisterEvent then
-                self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-            end
+        uiCache.attachPopoverDismiss(pop, function(self) return self.ownerCell end, function() H.closeHeatPopover() end, function(self)
             self.ownerCell = nil
             self.itemID = nil
             self.row = nil
@@ -11733,68 +11306,7 @@ do
     end
 
     function H.styleHeaders()
-        local t = S.tbl
-        if not t then return end
-        local T = ns.Theme
-        local pal = getThemePalette()
-        local sort = S.host and S.host.getSort and S.host.getSort() or {}
-        local tStyle = (T and T.IsCustomSkin and T.IsCustomSkin() and T.GetTableStyle and T.GetTableStyle()) or 'standard'
-        local styled = (tStyle == 't5_ruled' or tStyle == 't5_well' or tStyle == 't3_strips')
-        local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
-        local activeHex = (T and T.ColorHex and T.ColorHex(pal and (pal.textBlue or pal.accentBlue), '0091ff')) or '0091ff'
-        local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or C.FALLBACK.muted
-        local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or C.FALLBACK.blue
-        if type(t.headerBar) == 'table' and type(t.headerBar.GetRegions) == 'function' then
-            for _, reg in ipairs({ t.headerBar:GetRegions() }) do
-                if type(reg) == 'table' and reg.GetObjectType and reg:GetObjectType() == 'Texture' and reg.SetColorTexture then
-                    if styled then
-                        reg:SetColorTexture(0, 0, 0, 0)
-                    elseif pal and pal.separator then
-                        reg:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.65)
-                    end
-                end
-            end
-        end
-        for i, col in ipairs(t.columns or {}) do
-            local btn = t.headerBtns and t.headerBtns[i]
-            if type(btn) == 'table' then
-                if btn.SetHeight then btn:SetHeight(26) end
-                if type(btn.sep) == 'table' and type(btn.sep.Hide) == 'function' then
-                    btn.sep:Hide()
-                end
-                if type(btn.bg) == 'table' and btn.bg.SetColorTexture then
-                    btn.bg:SetColorTexture(0, 0, 0, 0)
-                end
-                if btn.fs then
-                    if btn.fs.ClearAllPoints and btn.fs.SetPoint then
-                        btn.fs:ClearAllPoints()
-                        btn.fs:SetPoint('LEFT', btn, 'LEFT', 3, 0)
-                        btn.fs:SetPoint('RIGHT', btn, 'RIGHT', -3, 0)
-                    end
-                    applyFont(btn.fs, styled and 10 or 11, styled and 'semibold' or 'regular')
-                    if btn.fs.SetJustifyH then btn.fs:SetJustifyH(col.align or 'LEFT') end
-                    if btn.fs.SetJustifyV then btn.fs:SetJustifyV('MIDDLE') end
-                    local lbl = col.label or ''
-                    local dispLbl = styled and string.upper(lbl) or lbl
-                    if sort.col == col.key then
-                        local chevTint = string.format(':%d:%d:%d',
-                            math.floor((activeCol[1] or 0) * 255 + 0.5),
-                            math.floor((activeCol[2] or 0.57) * 255 + 0.5),
-                            math.floor((activeCol[3] or 1) * 255 + 0.5))
-                        local arrow = sort.asc
-                            and (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:16:0' .. chevTint .. '|t')
-                            or (' |T' .. chevPath .. ':9:9:0:0:16:16:0:16:0:16' .. chevTint .. '|t')
-                        btn.fs:SetText('|cff' .. activeHex .. dispLbl .. '|r' .. arrow)
-                        if btn.fs.SetTextColor then btn.fs:SetTextColor(activeCol[1], activeCol[2], activeCol[3], 1) end
-                    else
-                        btn.fs:SetText(dispLbl)
-                        if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
-                    end
-                end
-                uiCache.attachTactileMicroUX(btn, { addHover = true, hoverAlpha = 0.06 })
-            end
-        end
-        if t.paintTableChrome then t.paintTableChrome() end
+        uiCache.styleHeaders(S.tbl, S.host, C.FALLBACK.muted, C.FALLBACK.blue, { anchorFs = true, tactile = true })
     end
 
     function H.compactRatingBadge(gs)
@@ -11865,93 +11377,29 @@ do
     end
 
     function H.styleRowStepper(stepper, qty, pal)
-        if not stepper then return end
-        local T = ns.Theme
-        local dark = not (T and T.GetMode and T.GetMode() == 'light')
-        local bgCol = dark and { 0.16, 0.17, 0.19 } or { 0.92, 0.93, 0.95 }
-        local stCol = dark and { 1, 1, 1, 0.22 } or { 0, 0, 0, 0.18 }
-        local textCol = (pal and pal.text) or C.FALLBACK.text
-        local activeCol = (pal and pal.accentGreen) or C.FALLBACK.green
-        local qc = (qty and qty > 0) and activeCol or ((pal and pal.textSecondary) or C.FALLBACK.secondary)
-        if stepper.bg then
-            if stepper.bg.SetColor then stepper.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], 1)
-            elseif stepper.bg.SetColorTexture then stepper.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], 1) end
-        end
-        if stepper.stroke and stepper.stroke.SetColor then
-            stepper.stroke:SetColor(stCol[1], stCol[2], stCol[3], stCol[4] or 0.22)
-        end
-        if stepper.minusBtn and stepper.minusBtn.fs then
-            stepper.minusBtn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
-        end
-        if stepper.plusBtn and stepper.plusBtn.fs then
-            stepper.plusBtn.fs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
-        end
-        if stepper.qtyFs then
-            stepper.qtyFs:SetText(tostring(qty or 0))
-            stepper.qtyFs:SetTextColor(qc[1], qc[2], qc[3], qc[4] or 1)
-        end
+        uiCache.styleRowStepper(stepper, qty, pal, true)
     end
 
     function H.ensureRowStepper(r)
-        if r.shiftStepper then return r.shiftStepper end
-        local T = ns.Theme
-        local stepper = CreateFrame('Frame', nil, r)
-        stepper:SetSize(74, 20)
-        stepper:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
-        if r.GetFrameLevel and stepper.SetFrameLevel then
-            stepper:SetFrameLevel((r:GetFrameLevel() or 1) + 4)
-        end
-        if stepper.EnableMouse then stepper:EnableMouse(true) end
-        if T and T.RoundRect and T.ASSETS and T.ASSETS.pill_fill then
-            stepper.bg = T.RoundRect(stepper, stepper, 'BACKGROUND', 0, 10, 0, 0.204, 0.204, 0.220, 1, T.ASSETS.pill_fill)
-            stepper.stroke = T.RoundRect(stepper, stepper, 'BORDER', 1, 10, 0, 1, 1, 1, 0.22, T.ASSETS.pill_stroke)
-        else
-            stepper.bg = stepper:CreateTexture(nil, 'BACKGROUND')
-            stepper.bg:SetAllPoints()
-            stepper.bg:SetColorTexture(0.204, 0.204, 0.220, 1)
-        end
-        local minusBtn = CreateFrame('Button', nil, stepper)
-        minusBtn:SetSize(22, 20)
-        minusBtn:SetPoint('LEFT', stepper, 'LEFT', 0, 0)
-        minusBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
-        minusBtn.fs = minusBtn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        minusBtn.fs:SetAllPoints()
-        minusBtn.fs:SetJustifyH('CENTER')
-        minusBtn.fs:SetText('-')
-        applyFont(minusBtn.fs, 12, 'semibold')
-        minusBtn:SetScript('OnClick', function(_, button)
-            if r.data and S.host and S.host.adjustItemShoppingQty then
-                local cur = (S.host.getItemShoppingQty and S.host.getItemShoppingQty(r.data)) or 0
-                local delta = (button == 'RightButton') and -math.max(1, cur) or -1
-                S.host.adjustItemShoppingQty(r.data, delta)
-            end
-        end)
-        uiCache.attachTactileMicroUX(minusBtn, { addHover = true, hoverAlpha = 0.12 })
-        local plusBtn = CreateFrame('Button', nil, stepper)
-        plusBtn:SetSize(22, 20)
-        plusBtn:SetPoint('RIGHT', stepper, 'RIGHT', 0, 0)
-        plusBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
-        plusBtn.fs = plusBtn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        plusBtn.fs:SetAllPoints()
-        plusBtn.fs:SetJustifyH('CENTER')
-        plusBtn.fs:SetText('+')
-        applyFont(plusBtn.fs, 12, 'semibold')
-        plusBtn:SetScript('OnClick', function(_, button)
-            if r.data and S.host and S.host.adjustItemShoppingQty then
-                local delta = (button == 'RightButton') and 5 or 1
-                S.host.adjustItemShoppingQty(r.data, delta)
-            end
-        end)
-        uiCache.attachTactileMicroUX(plusBtn, { addHover = true, hoverAlpha = 0.12 })
-        local qtyFs = stepper:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        qtyFs:SetPoint('LEFT', minusBtn, 'RIGHT', 0, 0)
-        qtyFs:SetPoint('RIGHT', plusBtn, 'LEFT', 0, 0)
-        qtyFs:SetJustifyH('CENTER')
-        applyFont(qtyFs, 11, 'semibold')
-        stepper.minusBtn, stepper.plusBtn, stepper.qtyFs = minusBtn, plusBtn, qtyFs
-        stepper:Hide()
-        r.shiftStepper = stepper
-        return stepper
+        return uiCache.ensureRowStepper(r, {
+            width = 74,
+            btnHeight = 20,
+            btnPad = 0,
+            tactile = true,
+            onMinus = function(_, button)
+                if r.data and S.host and S.host.adjustItemShoppingQty then
+                    local cur = (S.host.getItemShoppingQty and S.host.getItemShoppingQty(r.data)) or 0
+                    local delta = (button == 'RightButton') and -math.max(1, cur) or -1
+                    S.host.adjustItemShoppingQty(r.data, delta)
+                end
+            end,
+            onPlus = function(_, button)
+                if r.data and S.host and S.host.adjustItemShoppingQty then
+                    local delta = (button == 'RightButton') and 5 or 1
+                    S.host.adjustItemShoppingQty(r.data, delta)
+                end
+            end,
+        })
     end
 
     function H.paintRowShiftUI(r, pal)
@@ -12648,7 +12096,7 @@ do
                 lbl:SetJustifyH('LEFT')
                 lbl:SetWordWrap(false)
                 applyFont(lbl, 12, 'regular')
-                r.checkBtn, r.lbl, r.label, r.up, r.upBtn, r.dn, r.downBtn, r._byKey = chk, lbl, lbl, up, up, dn, dn, C.ITEM_BY_KEY
+                r.checkBtn, r.lbl, r.label, r.up, r.upBtn, r.dn, r.downBtn = chk, lbl, lbl, up, up, dn, dn
                 pop.rows[idx] = r
             end
         end
@@ -13031,7 +12479,6 @@ do
                 S.earlyPresentedFilterKey = fKey
                 S.earlyBoundResult = filtered
                 S.earlyCountShown = #filtered
-                S.earlyTier1Done = #dataRows
                 S.earlyWarmTotal = warmTotal
                 H.bindFilteredRows(filtered, warmTotal, sig, fKey, warmTotal)
                 if v.summary then
@@ -13178,8 +12625,6 @@ do
             S.earlyPresentedFilterKey = nil
             S.earlyBoundResult = nil
             S.earlyCountShown = nil
-            S.earlyTier1Done = done
-            S.earlyWarmTotal = total
             S.earlyAuthoritative = S.buildState and S.buildState.tier1Authoritative == true
             H.present(copy, total or #copy, sig or S.signature, curFKey, curCol, total or #copy)
         end
@@ -13291,23 +12736,8 @@ do
     function H.updateShiftHeader()
         local v = S.view
         if not v then return end
-        if v.shiftBadge and v.shiftBadge.SetShown then
-            v.shiftBadge:SetShown(S.shiftActive == true)
-        end
-        if v.summary and v.summary.ClearAllPoints and v.summary.SetPoint then
-            v.summary:ClearAllPoints()
-            if v.summaryLeftAnchor then
-                v.summary:SetPoint('LEFT', v.summaryLeftAnchor, 'RIGHT', 8, 0)
-            end
-            if S.shiftActive and v.shiftBadge then
-                v.summary:SetPoint('RIGHT', v.shiftBadge, 'LEFT', -8, 0)
-            elseif v.equipmentToggleBtn then
-                v.summary:SetPoint('RIGHT', v.equipmentToggleBtn, 'LEFT', -8, 0)
-            elseif v.filtersButton then
-                v.summary:SetPoint('RIGHT', v.filtersButton, 'LEFT', -8, 0)
-            elseif v.resetButton then
-                v.summary:SetPoint('RIGHT', v.resetButton, 'LEFT', -8, 0)
-            end
+        uiCache.updateShiftHeader(v, S.shiftActive, 8, v.equipmentToggleBtn)
+        if v.summary then
             local vw = (v.GetWidth and v:GetWidth()) or 0
             if vw < 400 and S.host and S.host.parent and S.host.parent.GetWidth then
                 vw = S.host.parent:GetWidth() or vw
@@ -13366,7 +12796,6 @@ do
         profBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
         uiCache.attachTactileMicroUX(profBtn, { skipPress = true, addHover = true, hoverAlpha = 0.08 })
         v.profDropdownBtn = profBtn
-        v.profButton = profBtn
 
         -- Pure-Lua compatibility proxies (zero hidden WoW Button/FontString frame allocations).
         local proxyMeta = {
@@ -13785,7 +13214,6 @@ do
     function aiProvider.Cancel()
         S.generation = S.generation + 1
         S.presentSeq = S.presentSeq + 1
-        S.prewarmSeq = S.prewarmSeq + 1
         S.pending = false
         S.inFlightPresent = nil
         if S.reconcilePending then
@@ -14196,7 +13624,6 @@ do
         end)
         v:SetScript('OnHide', function(self)
             if self.UnregisterEvent then self:UnregisterEvent('MODIFIER_STATE_CHANGED') end
-            self:SetScript('OnUpdate', nil)
             S.lastShiftDown = false
             if S.shiftActive then aiProvider.SetShiftMode(false) end
             if self.colSettingsPopover and self.colSettingsPopover.Hide then self.colSettingsPopover:Hide() end

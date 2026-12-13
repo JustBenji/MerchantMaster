@@ -116,7 +116,7 @@ local s=stats.Get(100,"A")
 check(s.count==3 and s.status=="complete", "deduplicates across pages and includes own listings and distinct realms")
 check(s.display=="3" and s.at==time() and s.scope=="Item variants", "complete result exposes display, time and scope")
 check(MerchantMasterDB.ahPrices.A[100].price==100, "own auction is excluded from pricing after seller capture")
-check(e.invalidated=="sellers", "publishing invalidates recipe statistics")
+check(e.invalidated==nil, "CORE-074/LIST-047: publishing no longer fires dead RecipeStats.Invalidate('sellers')")
 e.discover({key(100)})
 s=stats.Get(100,"A")
 check(s.count==3 and s.status=="complete", "subsequent browse price write preserves nonempty seller metadata")
@@ -868,7 +868,7 @@ do
     check(env.selected == env.browse[1] and selectedCoverage.status == "partial" and selectedCoverage.count == 1
         and #seller.GetKeys(100, "A") == 2 and #seller.GetKeys(100, "B") == 0,
         "Before selection, the newly observed suffix joins the seller keys and makes the count partial")
-    env.ns.MarketScan.ScanSellers({100})
+    env.app.scanOrderBookItems({100}, 1, {sellers=true})
     env.advance(1)
     check(env.lastKey.itemSuffix == 0, "The seller refresh starts with the base key")
     env.items(); env.advance(1)
@@ -1290,8 +1290,8 @@ end
     check(badRec and badRec.status == "unavailable", "Cycle 2 #606: SellerStats.Get survives scalar saved.keys[sig]")
 end)()
 
--- Phase-2 (CORE-044): Commodity zero-alloc fast path (no stub persistence), Publish bounded pruning,
--- gated RecipeStats.Invalidate("sellers"), and single-token "0" fast path
+-- Phase-2 (CORE-044) & Phase-4 (CORE-074/LIST-047): Commodity zero-alloc fast path (no stub persistence),
+-- Publish bounded pruning, zero RecipeStats.Invalidate("sellers") calls, and single-token "0" fast path
 ;(function()
     local env = boot()
     local stats = env.ns.SellerStats
@@ -1317,38 +1317,29 @@ end)()
     env.start(); env.items()
     check(stats.Get(100, "A").count == 1 and stats.Get(100, "A").status == "complete",
         "CORE-044: baseline non-commodity item has complete seller count=1")
-    local invBeforeComm = invalidateCount
     stats.Commodity(key(100), "A")
     local savedA = MerchantMasterDB.sellerStats.A
     check(savedA.keys["100:0:0:0"] == nil and savedA.items[100] == nil and savedA.coverage[100] == nil,
         "CORE-044: Commodity() clears stale non-commodity keys, items index, and coverage without persisting stubs")
-    check(invalidateCount == invBeforeComm + 1,
-        "CORE-044: Commodity() fires Invalidate once when clearing stale state")
+    check(invalidateCount == 0,
+        "CORE-074/LIST-047: SellerStats no longer fires dead RecipeStats.Invalidate('sellers')")
     check(rawequal(stats.Get(100, "A"), u1),
         "CORE-044: Get() after Commodity() returns shared UNAVAILABLE constant")
     -- Repeated Commodity() calls on same commodity item are pure no-ops (0 invalidations, 0 keys written)
     stats.Commodity(key(100), "A")
     stats.Commodity(key(100), "A")
-    check(invalidateCount == invBeforeComm + 1 and savedA.keys["100:0:0:0"] == nil,
+    check(invalidateCount == 0 and savedA.keys["100:0:0:0"] == nil,
         "CORE-044: repeated Commodity() calls fire 0 invalidations and persist 0 stubs")
 
-    -- 3. Publish() and RecordBrowse() gate RecipeStats.Invalidate("sellers") on actual mutations
+    -- 3. Publish() and RecordBrowse() do not fire RecipeStats.Invalidate("sellers")
     env.discover({ key(100) })
-    local invAfterDisc = invalidateCount
-    -- Re-recording identical complete browse must not re-fire Invalidate("sellers")
     stats.RecordBrowse("A", { key(100) }, true)
-    check(invalidateCount == invAfterDisc,
-        "CORE-044: idempotent RecordBrowse fires 0 redundant RecipeStats invalidations")
     env.rows = { row({ "Alice-HomeRealm" }, 1) }
     env.start(); env.items()
-    local invAfterPub1 = invalidateCount
-    check(invAfterPub1 == invAfterDisc + 1,
-        "CORE-044: first Publish mutating state fires Invalidate once")
-    -- Re-publishing identical observation (same status/count/names/reason) fires 0 invalidations
     env.advance(10)
     env.start(); env.items()
-    check(invalidateCount == invAfterPub1,
-        "CORE-044: identical re-Publish fires 0 redundant RecipeStats invalidations")
+    check(invalidateCount == 0,
+        "CORE-074/LIST-047: Publish and RecordBrowse fire 0 RecipeStats.Invalidate('sellers') calls")
 
     -- 4. Publish() enforces MAX_SELLER_KEYS=2500 inline while keeping saved.items consistent
     local realEpoch = 1796000000

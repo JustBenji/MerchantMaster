@@ -173,7 +173,6 @@ ns.AHCancelEngine = AHCancelEngine
 		cancelConfirm = nil,
 		cancelConfirmTimer = nil,
 		postCancelRefreshTimer = nil,
-		postCancelRefreshFirstAt = nil,
 		lastCancelAttemptAt = 0,
 		selectedAuctionID = nil,
 		selectedRow = nil,
@@ -460,13 +459,10 @@ ns.AHCancelEngine = AHCancelEngine
 			or (low:find("throttled", 1, true) ~= nil)
 	end
 
-	local function cancelPostCancelRefreshTimer(keepFirstAt)
+	local function cancelPostCancelRefreshTimer()
 		if S.postCancelRefreshTimer then
 			cancelTimerObj(S.postCancelRefreshTimer)
 			S.postCancelRefreshTimer = nil
-		end
-		if not keepFirstAt then
-			S.postCancelRefreshFirstAt = nil
 		end
 	end
 
@@ -481,7 +477,6 @@ ns.AHCancelEngine = AHCancelEngine
 		timerRef = _G.C_Timer.NewTimer(delay, function()
 			if S.postCancelRefreshTimer ~= timerRef then return end
 			S.postCancelRefreshTimer = nil
-			S.postCancelRefreshFirstAt = nil
 			if S.ownedStale or next(S.pendingCancel) ~= nil then
 				local _, reason = AHCancelEngine.RefreshOwned(true)
 				if reason == "scanning" and (S.ownedStale or next(S.pendingCancel) ~= nil) then
@@ -716,9 +711,7 @@ ns.AHCancelEngine = AHCancelEngine
 		end
 
 		if not queryKey then
-			if isEquipment and not isCommodity then
-				queryKey = { itemID = iid, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
-			elseif isCommodity then
+			if isCommodity or isEquipment then
 				queryKey = { itemID = iid, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
 			else
 				queryKey = {
@@ -2618,7 +2611,6 @@ ns.AHCancelEngine = AHCancelEngine
 			setNotice("Search timed out for " .. tostring(q.itemID) .. " - continuing scan.", "warning")
 			advanceAfterActiveQuery()
 		end
-		q.watchdogCb = onWatchdog
 		if _G.C_Timer and type(_G.C_Timer.NewTimer) == "function" then
 			q.watchdogTimer = _G.C_Timer.NewTimer(QUERY_WATCHDOG_SEC, onWatchdog)
 		end
@@ -3519,7 +3511,6 @@ ns.AHCancelEngine = AHCancelEngine
 						markDirty()
 					end
 				end
-				confirmRec.expireCb = onExpire
 				if _G.C_Timer and type(_G.C_Timer.NewTimer) == "function" then
 					S.cancelConfirmTimer = _G.C_Timer.NewTimer(CONFIRM_COST_TTL_SEC, onExpire)
 				end
@@ -3579,7 +3570,6 @@ ns.AHCancelEngine = AHCancelEngine
 			S.ownedStale = true
 			rollbackPendingCancel(aid, "Cancel timed out - restored auction row.")
 		end
-		pendRec.rollbackCb = onRollbackTimeout
 		if _G.C_Timer and type(_G.C_Timer.NewTimer) == "function" then
 			pendRec.timer = _G.C_Timer.NewTimer(CANCEL_ROLLBACK_SEC, onRollbackTimeout)
 		end

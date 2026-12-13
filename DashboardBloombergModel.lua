@@ -28,7 +28,6 @@ local C = {
     MAX_LEDGER_CRAFTS = 16,
     MAX_LEDGER_ITEMS = 16,
     MAX_HEADLINES = 16,
-    MAX_MOST_ACTIVE = 5,
     MAX_FALLBACK_STOCKS = 6,
     CRAFT_COST_PCT_THRESHOLD = 10.0,
     DEAL_DIP_PCT_THRESHOLD = -10.0,
@@ -490,12 +489,36 @@ function H.resolveItemIcon(itemID)
     return fallbackIcon or ns.QUESTION_ICON
 end
 
+local fallbackBySpellRef = nil
+local fallbackBySpellCount = -1
+local fallbackBySpellMap = nil
+
+local function getFallbackRecipesBySpell()
+    local recs = ns.RECIPES
+    if type(recs) ~= "table" then return nil end
+    local n = #recs
+    if fallbackBySpellMap and fallbackBySpellRef == recs and fallbackBySpellCount == n then
+        return fallbackBySpellMap
+    end
+    local map = {}
+    for i = 1, n do
+        local r = recs[i]
+        if type(r) == "table" then
+            local sp = H.posInt(r.spellID)
+            if sp and not map[sp] then
+                map[sp] = r
+            end
+        end
+    end
+    fallbackBySpellRef = recs
+    fallbackBySpellCount = n
+    fallbackBySpellMap = map
+    return map
+end
+
 function H.lookupRecipeBySpell(spellID)
     local id = H.posInt(spellID)
     if not id then return nil end
-    if type(ns.RECIPES_BY_SPELL) == "table" and ns.RECIPES_BY_SPELL[id] then
-        return ns.RECIPES_BY_SPELL[id]
-    end
     local AModel = ns.Analytics and ns.Analytics.Model
     if AModel and type(AModel.GetIndexes) == "function" then
         local ok, idx = pcall(AModel.GetIndexes)
@@ -503,13 +526,13 @@ function H.lookupRecipeBySpell(spellID)
             return idx.RECIPE_BY_SPELL[id]
         end
     end
-    if type(ns.RECIPES) == "table" then
-        for i = 1, #ns.RECIPES do
-            local r = ns.RECIPES[i]
-            if type(r) == "table" and H.posInt(r.spellID) == id then
-                return r
-            end
-        end
+    local bySpell = getFallbackRecipesBySpell()
+    if bySpell and bySpell[id] then
+        return bySpell[id]
+    end
+    local mp = ns.MP
+    if type(mp) == "table" and type(mp.RECIPES_BY_SPELL) == "table" and mp.RECIPES_BY_SPELL[id] then
+        return mp.RECIPES_BY_SPELL[id]
     end
     return nil
 end
@@ -961,7 +984,6 @@ function H.computeLedgerActivity(econKey, now)
                     local e = type(r.extra) == "table" and r.extra or nil
                     local rawQty = H.safeNum(r.qty, nil)
                     local qty = max(1, rawQty or 1)
-                    local ts = H.safeNum(r.time, 0) or 0
                     local oid = H.posInt(r.itemID)
                     local rName = (e and type(e.name) == "string" and e.name ~= "" and not H.isSecret(e.name)) and e.name or nil
 
@@ -1002,7 +1024,6 @@ function H.computeLedgerActivity(econKey, now)
                                         craftCount = 0,
                                         craftCostSum = 0,
                                         craftCostQty = 0,
-                                        lastTime = 0,
                                     }
                                     craftBySpell[sp] = rec
                                 end
@@ -1013,7 +1034,6 @@ function H.computeLedgerActivity(econKey, now)
                                 end
                                 if oid and not rec.itemID then rec.itemID = oid end
                                 if rName and not rec.name then rec.name = rName end
-                                if ts > rec.lastTime then rec.lastTime = ts end
                             end
 
                             if oid then
@@ -1026,7 +1046,6 @@ function H.computeLedgerActivity(econKey, now)
                                         craftCount = 0,
                                         craftCostSum = 0,
                                         craftCostQty = 0,
-                                        lastTime = 0,
                                     }
                                     craftByItem[oid] = rec
                                 end
@@ -1037,7 +1056,6 @@ function H.computeLedgerActivity(econKey, now)
                                 end
                                 if sp and not rec.spellID then rec.spellID = sp end
                                 if rName and not rec.name then rec.name = rName end
-                                if ts > rec.lastTime then rec.lastTime = ts end
 
                                 if not sp then
                                     local nrec = craftByItemNoSpell[oid]
@@ -1048,7 +1066,6 @@ function H.computeLedgerActivity(econKey, now)
                                             craftCount = 0,
                                             craftCostSum = 0,
                                             craftCostQty = 0,
-                                            lastTime = 0,
                                         }
                                         craftByItemNoSpell[oid] = nrec
                                     end
@@ -1058,7 +1075,6 @@ function H.computeLedgerActivity(econKey, now)
                                         nrec.craftCostQty = nrec.craftCostQty + qty
                                     end
                                     if rName and not nrec.name then nrec.name = rName end
-                                    if ts > nrec.lastTime then nrec.lastTime = ts end
                                 end
                             end
                         end
@@ -1077,25 +1093,19 @@ function H.computeLedgerActivity(econKey, now)
                                 itemID = oid,
                                 name = rName,
                                 sellCount = 0,
-                                sellEvents = 0,
                                 sellProfitSum = 0,
-                                sellNetSum = 0,
                                 sellCogsSum = 0,
                                 sellCogsQty = 0,
-                                lastTime = 0,
                             }
                             sellByItem[oid] = rec
                         end
                         rec.sellCount = rec.sellCount + qty
-                        rec.sellEvents = rec.sellEvents + 1
                         rec.sellProfitSum = rec.sellProfitSum + profit
-                        rec.sellNetSum = rec.sellNetSum + net
                         if cogs > 0 then
                             rec.sellCogsSum = rec.sellCogsSum + cogs
                             rec.sellCogsQty = rec.sellCogsQty + qty
                         end
                         if rName and not rec.name then rec.name = rName end
-                        if ts > rec.lastTime then rec.lastTime = ts end
 
                     elseif rType == "AH_BUY" and oid then
                         local tot = H.safeNum(r.total, nil)
@@ -1113,21 +1123,17 @@ function H.computeLedgerActivity(econKey, now)
                                 itemID = oid,
                                 name = rName,
                                 buyCount = 0,
-                                buyEvents = 0,
                                 buySpendSum = 0,
                                 buySpendQty = 0,
-                                lastTime = 0,
                             }
                             buyByItem[oid] = rec
                         end
                         rec.buyCount = rec.buyCount + qty
-                        rec.buyEvents = rec.buyEvents + 1
                         if spend > 0 then
                             rec.buySpendSum = rec.buySpendSum + spend
                             rec.buySpendQty = rec.buySpendQty + qty
                         end
                         if rName and not rec.name then rec.name = rName end
-                        if ts > rec.lastTime then rec.lastTime = ts end
                     end
                 end
             end
@@ -1826,8 +1832,7 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
         end
     end
 
-    local topDriverID, topDriverName, topDriverPct = nil, nil, nil
-    local topDriverUnit, topDriverBase, topDriverQty = nil, nil, nil
+    local topDriverID, topDriverName, topDriverPct, topDriverQty = nil, nil, nil, nil
     local topDriverImpact = 0
 
     if type(reagents) == "table" and #reagents > 0 then
@@ -1854,8 +1859,6 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
                         topDriverID = rgID
                         topDriverName = H.resolveItemName(rgID)
                         topDriverPct = rgPct
-                        topDriverUnit = unitCost
-                        topDriverBase = baseUnit
                         topDriverQty = rgQty
                     end
                 end
@@ -1887,8 +1890,6 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
                 topDriverID = b.itemID
                 topDriverName = b.name
                 topDriverPct = b.deltaPct
-                topDriverUnit = b.unitCost
-                topDriverBase = b.baselineUnit
                 topDriverQty = b.qty
             end
         end
@@ -1915,7 +1916,7 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
     end
 
     return craftCost, netProfit, marginPct, topDriverID, topDriverName, topDriverPct,
-        topDriverUnit, topDriverBase, topDriverQty, breakdown
+        topDriverQty, breakdown
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2244,14 +2245,12 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
 
     -- Recipe craft cost, net profit, and top driver reagent
     local craftCost, netProfit, marginPct = nil, nil, nil
-    local topDriverID, topDriverName, topDriverPct = nil, nil, nil
-    local topDriverUnit, topDriverBase, topDriverQty = nil, nil, nil
+    local topDriverID, topDriverName, topDriverPct, topDriverQty = nil, nil, nil, nil
     local reagentBreakdown = nil
     if recipe then
         craftCost, netProfit, marginPct,
         topDriverID, topDriverName, topDriverPct,
-        topDriverUnit, topDriverBase, topDriverQty,
-        reagentBreakdown = H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, memo)
+        topDriverQty, reagentBreakdown = H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, memo)
     end
 
     -- Disenchant breakdown (gear / craftable items, strictly non-requesting, econ & AH cut aware)
@@ -2292,9 +2291,8 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         craftDeltaPct = ((craftCost - ledgerAvgCraftCost) / ledgerAvgCraftCost) * 100
     end
 
-    local buyDeltaCopper, buyDeltaPct = nil, nil
+    local buyDeltaPct = nil
     if ahPrice and ahPrice > 0 and ledgerAvgBuyPrice and ledgerAvgBuyPrice > 0 then
-        buyDeltaCopper = floor(ahPrice - ledgerAvgBuyPrice + 0.5)
         buyDeltaPct = ((ahPrice - ledgerAvgBuyPrice) / ledgerAvgBuyPrice) * 100
     end
 
@@ -2346,15 +2344,12 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         topDriverID = topDriverID,
         topDriverName = topDriverName,
         topDriverPct = topDriverPct,
-        topDriverUnit = topDriverUnit,
-        topDriverBase = topDriverBase,
         topDriverQty = topDriverQty,
         reagentBreakdown = reagentBreakdown,
         ledgerAvgCraftCost = ledgerAvgCraftCost,
         ledgerAvgBuyPrice = ledgerAvgBuyPrice,
         craftDeltaCopper = craftDeltaCopper,
         craftDeltaPct = craftDeltaPct,
-        buyDeltaCopper = buyDeltaCopper,
         buyDeltaPct = buyDeltaPct,
         points = points,
         baseline = baseline,
@@ -2366,8 +2361,6 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         trendSource = trendSource,
         bestBuyText = bestBuyText,
         bestSellText = bestSellText,
-        bestBuy = bestBuyMeta,
-        bestSell = bestSellMeta,
         _rangeKey = rangeKey,
         _econKey = econKey,
         _builtNow = now,
@@ -2577,25 +2570,7 @@ function H.buildStocks(ledger, econKey, rangeKey, filterKey, now, priceBank, mem
 
     local filtered = Model.FilterStocks(allStocks, filterKey)
 
-    local activePool = {}
-    for i = 1, #allStocks do activePool[i] = allStocks[i] end
-    tsort(activePool, function(a, b)
-        if a.activityScore ~= b.activityScore then return a.activityScore > b.activityScore end
-        local da = abs(a.deltaPct or 0)
-        local db = abs(b.deltaPct or 0)
-        if da ~= db then return da > db end
-        if a.isWatched ~= b.isWatched then return a.isWatched end
-        local na, nb = H.safeStr(a.name) or "", H.safeStr(b.name) or ""
-        if na ~= nb then return na < nb end
-        local ka, kb = H.safeStr(a.key) or "", H.safeStr(b.key) or ""
-        return ka < kb
-    end)
-    local mostActive = {}
-    for i = 1, min(#activePool, C.MAX_MOST_ACTIVE) do
-        mostActive[i] = activePool[i]
-    end
-
-    return allStocks, filtered, stocksByKey, mostActive, watchlistCount
+    return allStocks, filtered, stocksByKey, watchlistCount
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2757,21 +2732,12 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
 
     local volRefVal = volStock and (volStock.ledgerAvgBuyPrice or volStock.baseline) or nil
     local volRefLbl = volStock and (volStock.ledgerAvgBuyPrice and "Your Avg Buy" or (volStock.baseline and format("%s Avg", rangeKey or "7d") or nil)) or nil
-    local volSub = "Star items or buy reagents on AH to track supply vs price"
-    if volStock then
-        local buyNote = (volStock.buyCount or 0) > 0 and volStock.ledgerAvgBuyPrice
-            and format("Bought x%d (avg %s)", volStock.buyCount, H.formatCopper(volStock.ledgerAvgBuyPrice))
-            or (volStock.baseline and format("Avg %s", H.formatCopper(volStock.baseline)) or "Market feed")
-        volSub = format("Now %s | Listed %d | %s",
-            H.formatCopper(volStock.primaryPrice), volStock.vol or 0, buyNote)
-    end
 
     local slideVol = {
         id = "vol_price",
         kind = "vol_price",
         badge = "PRICE & VOL",
         title = volStock and volStock.name or "Price & Supply",
-        subtitle = volSub,
         price = volStock and volStock.primaryPrice or nil,
         deltaPct = volStock and volStock.deltaPct or nil,
         deltaCopper = volStock and volStock.deltaCopper or nil,
@@ -2881,7 +2847,6 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
         refValue = (rangeKey ~= "24h" and avg7d and avg7d ~= 0) and avg7d or nil,
         refLabel = (rangeKey ~= "24h" and avg7d and avg7d ~= 0) and "7d Daily Avg" or nil,
         series1Label = "AH Profit",
-        isBarChart = true,
         hasVolume = false,
         rangeKey = rangeKey,
         now = now,
@@ -3422,7 +3387,7 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
         memo.useArcaneSalvager = (opts.useArcaneSalvager == true)
     end
 
-    local allStocks, stocks, stocksByKey, mostActive, watchlistCount = H.buildStocks(
+    local allStocks, stocks, stocksByKey, watchlistCount = H.buildStocks(
         ledger, ek, rKey, fKey, now, opts.priceBank, memo
     )
 
@@ -3467,7 +3432,6 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
         allStocks = allStocks,
         stocks = stocks,
         stocksByKey = stocksByKey,
-        mostActive = mostActive,
         slides = slides,
         headlines = headlines,
         kpis = kpis,

@@ -141,28 +141,9 @@ local function formatCopperCompact(copper)
     return stripMoneyTags(formatCopperSimple(copper))
 end
 
--- Micro-interaction & tooltip helpers (same contract as MailHelper.lua)
+-- Micro-interaction & tooltip helpers (delegating to shared ns.Theme)
 local vhAttachPressFeedback, vhLiftTooltip, attachVendorTooltip
 do
-    local function safeHook(frame, eventName, fn)
-        if not (frame and fn) then return end
-        if frame.HookScript then
-            local ok = pcall(frame.HookScript, frame, eventName, fn)
-            if ok then return end
-        end
-        if frame.GetScript and frame.SetScript then
-            local prev = frame:GetScript(eventName)
-            if prev then
-                frame:SetScript(eventName, function(...)
-                    prev(...)
-                    return fn(...)
-                end)
-            else
-                frame:SetScript(eventName, fn)
-            end
-        end
-    end
-
     vhLiftTooltip = function(tip)
         local T = ns.Theme
         if T and type(T.LiftTooltip) == "function" then
@@ -172,40 +153,15 @@ do
         end
     end
 
-    local function shiftY(target, down)
-        if not (target and target.GetNumPoints and target.GetPoint and target.ClearAllPoints and target.SetPoint) then return end
-        local want = (down == true)
-        local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
-        if inCombat and want then return end
-        if inCombat and target.IsProtected then
-            local ok, prot = pcall(target.IsProtected, target)
-            if ok and prot then return end
-        end
-        if (target._mmPressShifted == true) == want then return end
-        if not target._mmRestPts then
-            local n = target:GetNumPoints() or 0
-            if n <= 0 then return end
-            local pts = {}
-            for i = 1, n do
-                local pt, rel, relPt, x, y = target:GetPoint(i)
-                if pt then pts[#pts + 1] = { pt, rel, relPt, tonumber(x) or 0, tonumber(y) or 0 } end
-            end
-            if #pts == 0 then return end
-            target._mmRestPts = pts
-        end
-        target._mmPressShifted = want
-        local dy = want and -1 or 0
-        target:ClearAllPoints()
-        for i = 1, #target._mmRestPts do
-            local p = target._mmRestPts[i]
-            target:SetPoint(p[1], p[2], p[3], p[4], p[5] + dy)
-        end
-    end
-
     vhAttachPressFeedback = function(btn, opts)
         if not btn or btn._mmPressBound then return btn end
         opts = opts or {}
         local T = ns.Theme
+        if T and type(T.AttachTactileMicroUX) == "function" then
+            btn._mmPressBound = true
+            pcall(T.AttachTactileMicroUX, btn, opts)
+            return btn
+        end
         if not opts.hoverTex and T and type(T.AttachButtonPressFeedback) == "function" then
             btn._mmPressBound = true
             pcall(T.AttachButtonPressFeedback, btn, opts)
@@ -214,57 +170,6 @@ do
         if not opts.hoverTex and ns._mmHostAnim and type(ns._mmHostAnim.AttachPressFeedback) == "function" then
             return ns._mmHostAnim.AttachPressFeedback(btn, opts)
         end
-        btn._mmPressBound = true
-        local hoverTex = opts.hoverTex
-        local hoverAlpha = tonumber(opts.hoverAlpha) or 0.14
-        local hoverDur = tonumber(opts.hoverDur) or 0.09
-        local function getTarget()
-            if opts.noShift then return nil end
-            return opts.target or btn._mmPressTarget or btn.fs or btn._mmLabel or btn.nameFs
-        end
-        local function setHovInstant(a)
-            if not hoverTex then return end
-            if hoverTex.SetAlpha then hoverTex:SetAlpha(a) end
-            if hoverTex.SetShown then hoverTex:SetShown(a > 0.005)
-            elseif a > 0.005 and hoverTex.Show then hoverTex:Show()
-            elseif a <= 0.005 and hoverTex.Hide then hoverTex:Hide() end
-        end
-        if hoverTex then setHovInstant(0) end
-        if hoverTex and not opts.noHoverHook then
-            safeHook(btn, "OnEnter", function(self)
-                if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
-                local th = ns.Theme
-                if th and type(th.FadeAlpha) == "function" then
-                    th.FadeAlpha(hoverTex, hoverAlpha, hoverDur, false)
-                else
-                    setHovInstant(hoverAlpha)
-                end
-            end)
-            safeHook(btn, "OnLeave", function()
-                shiftY(getTarget(), false)
-                local th = ns.Theme
-                if th and type(th.FadeAlpha) == "function" then
-                    th.FadeAlpha(hoverTex, 0, hoverDur, true)
-                else
-                    setHovInstant(0)
-                end
-            end)
-        end
-        safeHook(btn, "OnMouseDown", function(self)
-            if self._enabled == false or (self.IsEnabled and not self:IsEnabled()) then return end
-            shiftY(getTarget(), true)
-        end)
-        safeHook(btn, "OnMouseUp", function()
-            shiftY(getTarget(), false)
-        end)
-        safeHook(btn, "OnHide", function()
-            shiftY(getTarget(), false)
-            if hoverTex then
-                local th = ns.Theme
-                if th and type(th.StopFade) == "function" then th.StopFade(hoverTex) end
-                setHovInstant(0)
-            end
-        end)
         return btn
     end
 
@@ -1733,8 +1638,7 @@ function VH.UpdateDockPosition()
     end
 
     if cbDockedToMerchant then
-        local _, cbR = safeFrameHorizontalBounds(cbModal, uiScale)
-        local cbL = select(1, safeFrameHorizontalBounds(cbModal, uiScale))
+        local cbL, cbR = safeFrameHorizontalBounds(cbModal, uiScale)
         if cbSide == "right" then
             if cbR and (cbR + gapPx + panelW) <= screenW then
                 panel:SetPoint("TOPLEFT", cbModal, "TOPRIGHT", VH.DOCK_GAP_X, 0)

@@ -1578,17 +1578,16 @@ end
 	check(okW1 and type(w1) == "table" and okW2 and type(w2) == "table", "H-CORE-20: GetWritCooldownInfo survives scalar/secret opts")
 	check(okW3 and w3.hasCooldown == false and okW4 and w4.hasCooldown == false and okW5 and w5.hasCooldown == false,
 		"H-CORE-20: GetWritCooldownInfo rejects NaN/Inf/fractional questIDs")
-	local shortInf = ns.FormatWritCooldownShort(inf)
-	check(shortInf == "1m", "H-CORE-20: FormatWritCooldownShort clamps Inf safely (got " .. tostring(shortInf) .. ")")
+	check(ns.FormatWritCooldownShort == nil and ns.GetDailyQuestResetSeconds == nil and ns.IsWritCompletedOnChar == nil,
+		"CORE-070: pre-Dec-8 daily-writ relics removed")
 
-	-- H-CORE-23: BuildCrateRows/BuildRecipeRows/BuildReputationOverview sanitize opts & never leak evalDepth
+	-- H-CORE-23: BuildCrateRows/BuildReputationOverview sanitize opts & never leak evalDepth
 	local okC1 = pcall(ns.BuildCrateRows, 123)
 	local okC2 = pcall(ns.BuildCrateRows, { search = 123 })
-	local okR1 = pcall(ns.BuildRecipeRows, 123)
-	local okR2 = pcall(ns.BuildRecipeRows, { search = 123 })
 	local okO1 = pcall(ns.BuildReputationOverview, 123)
 	local okO2 = pcall(ns.BuildReputationOverview, { search = 123, simStartRep = "bad_rep" })
-	check(okC1 and okC2 and okR1 and okR2 and okO1 and okO2, "H-CORE-23: row builders survive non-table opts and bad search/simStartRep")
+	check(okC1 and okC2 and okO1 and okO2, "H-CORE-23: row builders survive non-table opts and bad search/simStartRep")
+	check(ns.BuildRecipeRows == nil, "CORE-070: dead ns.BuildRecipeRows removed")
 	check(ns._evalCache == nil, "H-CORE-23: _evalCache is nil after builder calls (zero evalDepth leak)")
 
 	-- H-CORE-24: SyncLiveRecipeReagents & RecordRecipeYieldRange reject secret/NaN/Inf
@@ -3817,8 +3816,8 @@ do
 		.. "|38=" .. encB32(25000) .. "," .. encB32(24500) .. "," .. encB32(80) .. ",4")
 	ns.InvalidatePriceCache()
 
-	check(ns.Pricing.HasSnapshotQty24(250953, econ37) == true, "37.1: HasSnapshotQty24 returns true when QTY24 loaded")
-	check(ns.Pricing.HasSnapshotQty7d(250953, econ37) == true, "37.2: HasSnapshotQty7d returns true when QTY7D loaded")
+	check(ns.Pricing.HasSnapshotQty24 == nil and ns.Pricing.HasSnapshotQty7d == nil,
+		"37.1-37.2 (CORE-070): unused HasSnapshotQty24/HasSnapshotQty7d wrappers removed")
 	local q24 = ns.Pricing.GetItemSnapshotQty24(250953, econ37)
 	check(q24 and q24.qtys[startH37] == 120 and q24.qtys[startH37 + 1] == 0 and q24.qtys[startH37 + 2] == 180,
 		"37.3: GetItemSnapshotQty24 decodes positive and explicit-zero quantities")

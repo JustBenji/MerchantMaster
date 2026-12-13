@@ -12,24 +12,6 @@ local function isFrameVisible(f)
 	return false
 end
 
-local MAX_CHART_POINTS = 168
-
-local function downsamplePoints(pts, maxN)
-	if type(pts) ~= "table" then return {} end
-	local n = #pts
-	local cap = maxN or MAX_CHART_POINTS
-	if n <= cap or cap < 2 then return pts end
-	local out = { pts[1] }
-	local inner = cap - 2
-	for k = 1, inner do
-		local idx = 1 + math.floor((k * (n - 2)) / (inner + 1) + 0.5)
-		if idx < 2 then idx = 2 elseif idx > n - 1 then idx = n - 1 end
-		out[#out + 1] = pts[idx]
-	end
-	out[#out + 1] = pts[n]
-	return out
-end
-
 function H.T()
 	return ns.Theme
 end
@@ -297,12 +279,15 @@ local function formatInvBotTooltip(tip, pt)
 end
 
 function H.formatInt(v)
-	local n = math.floor(finiteNum(v, 0) + 0.5)
-	local neg = n < 0
-	if neg then n = -n end
-	local s = tostring(n)
-	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-	return neg and ("-" .. out) or out
+	local m = H.Model()
+	if m and type(m.FormatInt) == "function" then
+		return m.FormatInt(v)
+	end
+	local shared = ns._uiHelpers and ns._uiHelpers.formatInt
+	if type(shared) == "function" then
+		return shared(v)
+	end
+	return tostring(math.floor(finiteNum(v, 0) + 0.5))
 end
 
 function H.formatRate(v)
@@ -340,15 +325,10 @@ function H.safeFont(fs, size, weight)
 end
 
 function H.plainMoodText(moodNum, rawLabel)
-	local n = finiteNum(moodNum, nil)
-	if n ~= nil then
-		if n <= -0.15 then return "Good to Buy" end
-		if n >= 0.15 then return "Good to Sell" end
-		return "Balanced"
+	local m = H.Model()
+	if m and type(m.PlainMoodText) == "function" then
+		return m.PlainMoodText(moodNum, rawLabel)
 	end
-	local s = tostring(rawLabel or ""):lower()
-	if s:find("buyer") or s:find("flood") or s:find("cheap") or s:find("buy") then return "Good to Buy" end
-	if s:find("seller") or s:find("drain") or s:find("spike") or s:find("sell") then return "Good to Sell" end
 	return "Balanced"
 end
 
@@ -832,7 +812,7 @@ function H.buildGuideModal(root, mod)
 	return modal
 end
 
-function RM.Create(parent, ctx)
+function RM.Create(parent, _ctx)
 	local db = function() return _G.MerchantMasterDB or {} end
 	local mod = H.Model()
 	local chartApi = H.ChartMod()
@@ -1657,7 +1637,7 @@ function RM.Create(parent, ctx)
 			for i, p in ipairs(pts) do
 				local dispLbl = p.label or p.day
 				actPts[i] = {
-					day = dispLbl, label = dispLbl, ts = p.ts, value = p.act, vel = p.vel,
+					day = dispLbl, label = dispLbl, ts = p.ts, value = p.act,
 					newQ = p.newQ, sold = p.sold, canc = p.canc, exp = p.exp, mood = p.mood,
 					barColor = precolor and H.moodBarColor(pal, p.mood, 0.90) or nil,
 				}
@@ -2212,7 +2192,7 @@ function RM.Create(parent, ctx)
 			nSer = nSer + 1
 			local sObj = cfg.cmpSeriesPool[1]
 			sObj.name = primary.segLabel
-			sObj.points = downsamplePoints(primary.normPoints, MAX_CHART_POINTS)
+			sObj.points = primary.normPoints or {}
 			series[nSer] = sObj
 			local lObj = cfg.cmpLegendPool[1]
 			lObj.color = pal.accentGreen
@@ -2223,7 +2203,7 @@ function RM.Create(parent, ctx)
 			nSer = nSer + 1
 			local sObj = cfg.cmpSeriesPool[2]
 			sObj.name = peer.segLabel
-			sObj.points = downsamplePoints(peer.normPoints, MAX_CHART_POINTS)
+			sObj.points = peer.normPoints or {}
 			series[nSer] = sObj
 			local lObj = cfg.cmpLegendPool[2]
 			lObj.color = pal.accentOrange
@@ -2233,7 +2213,7 @@ function RM.Create(parent, ctx)
 		if realmAll and realmAll ~= primary and realmAll ~= peer and realmAll.hasData ~= false then
 			nSer = nSer + 1
 			local sObj = cfg.cmpSeriesPool[3]
-			sObj.points = downsamplePoints(realmAll.normPoints, MAX_CHART_POINTS)
+			sObj.points = realmAll.normPoints or {}
 			series[nSer] = sObj
 			local lObj = cfg.cmpLegendPool[3]
 			lObj.color = blueCol

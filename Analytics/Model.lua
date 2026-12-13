@@ -140,9 +140,9 @@ local function charMatches(char,f)
     end
     return true
 end
-local function rollKeyMatches(key,f)
-    return charMatches(key,f)
-end
+Model.ExtractCharTail = Store.ExtractCharTail
+Model.SplitForeverName = Store.SplitForeverName
+Model.FoldForeverLegacyAliases = Store.FoldForeverLegacyAliases
 function Model.CharShort(char)
     if type(char)~="string" or char=="" then return "-" end
     local mmdb=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or nil
@@ -156,40 +156,9 @@ function Model.CharShort(char)
     if player and econ then return player.." ("..econ:gsub("%-","/")..")" end
     return char
 end
+Model.NormalizeCharName = Store.NormalizeCharName
 function Model.NormalizeCounterparty(name)
-    if (_G.issecretvalue and _G.issecretvalue(name)) or type(name)~="string" then return "" end
-    local t=name:match("^%s*(.-)%s*$")
-    if not t or t=="" then return "" end
-    local h=H()
-    local mh=(h and h.MailHelper) or ns.MailHelper
-    if mh and type(mh.NormalizeCharacterName)=="function" then
-        local okN,res=pcall(mh.NormalizeCharacterName,t)
-        if okN and not (_G.issecretvalue and _G.issecretvalue(res)) and type(res)=="string" and res~="" then
-            t=res:match("^%s*(.-)%s*$") or res
-        end
-    end
-    local base,suffix=t:match("^(.-)%-([^%-]+)$")
-    if base and base~="" and suffix and suffix~="" then
-        local rawRealm=(_G.GetRealmName and _G.GetRealmName()) or ""
-        if (_G.issecretvalue and _G.issecretvalue(rawRealm)) or type(rawRealm)~="string" then rawRealm="" end
-        rawRealm=rawRealm:match("^%s*(.-)%s*$") or ""
-        if rawRealm=="" and Store and Store.CurrentCharAndEcon then
-            local curChar=Store.CurrentCharAndEcon()
-            if type(curChar)=="string" then
-                local _,realmPart=curChar:match("^([^%-]+%-[^%-]+)%-(.-)%-([^%-]+)$")
-                if realmPart and realmPart~="" then rawRealm=realmPart:match("^%s*(.-)%s*$") or "" end
-            end
-        end
-        if rawRealm~="" then
-            local compactRealm=rawRealm:gsub("%s+","")
-            local sufLow=strlower(suffix:match("^%s*(.-)%s*$") or "")
-            local sufCompact=strlower(suffix:gsub("%s+",""))
-            if sufLow==strlower(rawRealm) or sufLow==strlower(compactRealm) or sufCompact==strlower(compactRealm) then
-                t=base:match("^%s*(.-)%s*$") or base
-            end
-        end
-    end
-    return strlower(t)
+    return strlower(Store.NormalizeCharName(name))
 end
 local function contains(s,needle) return needle=="" or strfind(strlower(tostring(s or "")),needle,1,true)~=nil end
 local function sortedKeys(t) local keys={}; for k in pairs(t) do keys[#keys+1]=k end; tsort(keys); return keys end
@@ -378,7 +347,7 @@ local function itemRows(f,from,to)
     local recent={}
     for day,econs in pairs(tbl(db().roll)) do
         local inPeriod=day>=from and day<=to; local inRecent=day>=prev7 and day<=today
-        if (inPeriod or inRecent) and type(econs)=="table" then for ck,items in pairs(econs) do if type(items)=="table" and rollKeyMatches(ck,f) then for id,r in pairs(items) do checkpoint();
+        if (inPeriod or inRecent) and type(econs)=="table" then for ck,items in pairs(econs) do if type(items)=="table" and charMatches(ck,f) then for id,r in pairs(items) do checkpoint();
             if inPeriod and tonumber(id) and tonumber(id)>0 then
                 local row=totals[id]; if not row then row={itemID=id}; totals[id]=row end
                 for _,key in ipairs(Store.ROLL_FIELDS) do row[key]=(row[key] or 0)+(r[key] or 0) end
@@ -413,9 +382,6 @@ end
 
 -- Accounting views use transaction records for prices and consecutive auction
 -- outcomes, while rollups remain the fast source for the existing item totals.
-local function selectedChar(char,f)
-    return charMatches(char,f)
-end
 local function selectedSource(row,f)
     local choices=f.sources or (f.source and { [f.source]=true })
     if not choices or f.source=="all" then return true end
@@ -496,7 +462,7 @@ local function richItemRows(f,from,to)
     local recent={}
     if not sourceFiltered then
         for day,chars in pairs(tbl(db().roll)) do if type(chars)=="table" and day>=d180 and day<=to then
-            for char,items in pairs(chars) do if type(items)=="table" and rollKeyMatches(char,f) then
+            for char,items in pairs(chars) do if type(items)=="table" and charMatches(char,f) then
                 for id,r in pairs(items) do checkpoint();
                     local key=tonumber(id)
                     if key and key>0 then
@@ -510,7 +476,7 @@ local function richItemRows(f,from,to)
     local groupByLevel = (f.groupBy == "level")
     local trackVariants = (groupByLevel or f.groupBy == "specific")
     Store.IterDays(scanFrom,to,function(day,rows) for _,r in ipairs(rows) do checkpoint();
-                if selectedChar(r.char,f) and (not f.econ or (r.econ or Store.DeriveEcon(r.char))==f.econ) and selectedSource(r,f) then
+                if charMatches(r.char,f) and (not f.econ or (r.econ or Store.DeriveEcon(r.char))==f.econ) and selectedSource(r,f) then
                     local id=tonumber(r.itemID); if id and id>0 then
                         local d=details[id]
                         if not d then
@@ -682,7 +648,7 @@ local function richItemRows(f,from,to)
             local breakdown=ns.Inventory.GetItemBreakdown(id,invEconomy,invCtx)
             if breakdown then
                 local inventoryQty,hasSnapshot=0,false
-                for _,entry in ipairs(breakdown.byChar or {}) do if selectedChar(entry.char,f) then
+                for _,entry in ipairs(breakdown.byChar or {}) do if charMatches(entry.char,f) then
                     if invRoot and invRoot[entry.char] then hasSnapshot=true end
                     inventoryQty=inventoryQty+(entry.bags or 0)+(entry.bank or 0)+(entry.mail or 0)+(entry.inTransit or 0)+(entry.ah or 0)+(entry.gear or 0)
                 end end
@@ -965,25 +931,17 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         if c~="Normal-Horde-Forever-Player" and Store.DeriveEcon(c)=="Normal-Horde" then hasRealNH=true; break end
     end
     local groups,groupMeta,twoWordByFirst={},{},{}
-    local function resolveShort(c)
-        local hc=hostChars[c]
-        return (type(hc)=="table" and type(hc.name)=="string" and hc.name~="" and hc.name)
-            or c:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$")
-            or c:match("%-([^%-]+)$")
-            or c
-    end
     for _,c in ipairs(sortedKeys(charSet)) do
         if c=="Normal-Horde-Forever-Player" and hasRealNH and not explicitPlaceholder then
             -- Skip ghost placeholder alongside real Normal-Horde characters.
         else
-            local short=resolveShort(c)
+            local short=Model.ExtractCharTail(c, hostChars)
             local econ=Store.DeriveEcon(c)
             local econLow,shortLow=strlower(econ),strlower(short)
             local gk=econLow.."|"..shortLow
             if not groups[gk] then
                 groups[gk]={}
-                local firstW,restW=shortLow:match("^([^%s]+)%s+(.+)$")
-                local isTwo=(firstW~=nil and restW~=nil and restW~="")
+                local firstW,isTwo=Model.SplitForeverName(short)
                 groupMeta[gk]={econLow=econLow,shortLow=shortLow,firstLow=isTwo and firstW or shortLow,isTwoWord=isTwo}
                 if isTwo then
                     local fk=econLow.."|"..firstW
@@ -994,41 +952,11 @@ local function resolveCanonicalPortfolioChars(charSet,f)
         end
     end
     -- Fold unambiguous single-word Forever legacy keys (<First>) into matching two-word (<First> <Last>) group in same economy.
-    local isDeclined=Store and type(Store.IsCharMergeDeclined)=="function" and Store.IsCharMergeDeclined or nil
-    for gk,meta in pairs(groupMeta) do
-        if not meta.isTwoWord and groups[gk] then
-            local cands=twoWordByFirst[meta.econLow.."|"..meta.shortLow]
-            if cands and #cands==1 and groups[cands[1]] then
-                local dstList=groups[cands[1]]
-                local conflict=false
-                local dstGuid
-                for _,dc in ipairs(dstList) do
-                    local dh=hostChars[dc]
-                    if type(dh)=="table" and dh.guid then dstGuid=dh.guid; break end
-                end
-                local kept,toFold={},{}
-                for _,sc in ipairs(groups[gk]) do
-                    if isDeclined and isDeclined(sc) then
-                        kept[#kept+1]=sc
-                    else
-                        local sh=hostChars[sc]
-                        if dstGuid and type(sh)=="table" and sh.guid and sh.guid~=dstGuid then
-                            conflict=true; break
-                        end
-                        toFold[#toFold+1]=sc
-                    end
-                end
-                if not conflict and #toFold>0 then
-                    for _,sc in ipairs(toFold) do dstList[#dstList+1]=sc end
-                    if #kept>0 then groups[gk]=kept else groups[gk]=nil end
-                end
-            end
-        end
-    end
+    Model.FoldForeverLegacyAliases(groups, groupMeta, twoWordByFirst, hostChars, true)
     local function rankChar(c)
         local isExplicit=(f and ((f.char and f.char~="all" and f.char==c) or (f.chars and f.chars[c]==true))) and 1 or 0
         local isActive=(activeKey and c==activeKey) and 1 or 0
-        local short=resolveShort(c)
+        local short=Model.ExtractCharTail(c, hostChars)
         local hasSpace=(type(short)=="string" and short:find("%s")~=nil) and 1 or 0
         local inHost=(type(hostChars[c])=="table") and 1 or 0
         local hasRealm=(type(c)=="string" and c:find("--",1,true)==nil) and 1 or 0
@@ -1121,7 +1049,7 @@ local function buildIntradaySeries(pointsList,f)
     for _,point in ipairs(pointsList) do
         if type(point)=="table" and type(point.chars)=="table" then
             for char,snap in pairs(point.chars) do
-                if type(snap)=="table" and selectedChar(char,f) then
+                if type(snap)=="table" and charMatches(char,f) then
                     unionSet[char]=true
                 end
             end
@@ -1144,7 +1072,7 @@ local function buildIntradaySeries(pointsList,f)
             if type(point.chars)=="table" then
                 local byCanon={}
                 for char,snap in pairs(point.chars) do
-                    if type(snap)=="table" and selectedChar(char,f) then
+                    if type(snap)=="table" and charMatches(char,f) then
                         local canon=(aliasToCanon and aliasToCanon[char]) or char
                         if not allowed or allowed[canon] then
                             local isExact=(char==canon)
@@ -1871,7 +1799,7 @@ local function collectOverviewTopSingles(d,dayStatsTbl,from,to,isAllRange,unrest
             if type(dayObj)=="table" and day~=archiveDay and (isAllRange or (day>=from and day<=to)) then
                 local byChar=getDayTopSingles(d,day,dayObj,dayStatsTbl,todayKey,accVer)
                 for char,rec in next,byChar do
-                    if unrestricted or selectedChar(char,f) then
+                    if unrestricted or charMatches(char,f) then
                         mergeCharRec(rec)
                     end
                 end
@@ -1880,7 +1808,7 @@ local function collectOverviewTopSingles(d,dayStatsTbl,from,to,isAllRange,unrest
     end
     if isAllRange and type(dayStatsTbl[archiveDay])=="table" then
         for char,ds in next,dayStatsTbl[archiveDay] do
-            if type(ds)=="table" and (ds.topSingleSale or ds.topSingleBuy) and (unrestricted or selectedChar(char,f)) then
+            if type(ds)=="table" and (ds.topSingleSale or ds.topSingleBuy) and (unrestricted or charMatches(char,f)) then
                 mergeCharRec({sale=ds.topSingleSale,buy=ds.topSingleBuy})
             end
         end
@@ -1928,9 +1856,8 @@ local function overview(f,from,to)
     local hasArchiveData=false
     local allChars=(not f.char or f.char=="all")
     local unrestricted=allChars and not f.chars and (not f.faction or f.faction=="all") and not f.econ
-    local unrestrictedChars=unrestricted
     local trackEst=(f.knownCostOnly~=false)
-    local activityByDay,activityStats,activityDaySet={},{},{}
+    local activityByDay,activityDaySet={},{}
     local activeCandidates,nTop={},0
     local nowTs=nowSec()
     local todayKey=Store.DayKey(nowTs)
@@ -1973,7 +1900,7 @@ local function overview(f,from,to)
                 end
             else
                 for char,ds in next,chars do
-                    if type(ds)=="table" and selectedChar(char,f) then
+                    if type(ds)=="table" and charMatches(char,f) then
                         if not selected and next(ds) then selected=true end
                         if inRange then
                             if not sumChars then sumChars={} end
@@ -2013,10 +1940,9 @@ local function overview(f,from,to)
         end
     end
     for i=1,nTop do
-        local day=activeCandidates[i]; activityDaySet[day]=true; activityByDay[day]={}; activityStats[day]={}
-        for char,ds in next,(dayStatsTbl[day] or {}) do if unrestrictedChars or selectedChar(char,f) then
+        local day=activeCandidates[i]; activityDaySet[day]=true; activityByDay[day]={}
+        for char in next,(dayStatsTbl[day] or {}) do if unrestricted or charMatches(char,f) then
             activityByDay[day][char]={soldQty=0,salesNet=0,boughtQty=0,spent=0,expired=0,cancelled=0}
-            activityStats[day][char]=ds
         end end
     end
     -- Item KPIs stay complete even when estimated-cost rankings are hidden.
@@ -2025,14 +1951,14 @@ local function overview(f,from,to)
             if day==archiveDay then
                 if isAllRange and not hasArchiveData then
                     for ck,items in next,econs do
-                        if type(items)=="table" and next(items)~=nil and (unrestricted or selectedChar(ck,f)) then
+                        if type(items)=="table" and next(items)~=nil and (unrestricted or charMatches(ck,f)) then
                             hasArchiveData=true; break
                         end
                     end
                 end
             elseif not minRollDay or day<minRollDay then
                 for ck,items in next,econs do
-                    if type(items)=="table" and next(items)~=nil and (unrestricted or selectedChar(ck,f)) then
+                    if type(items)=="table" and next(items)~=nil and (unrestricted or charMatches(ck,f)) then
                         minRollDay=day; break
                     end
                 end
@@ -2046,7 +1972,7 @@ local function overview(f,from,to)
                     local noBuys=(not dayHasBuys[day])
                     local addP,addSales,addBuys,addDep,hasUnsum=0,0,0,0,false
                     if trackEst then
-                        for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
+                        for ck,items in next,econs do if type(items)=="table" and (unrestricted or charMatches(ck,f)) then
                             local a=acts and acts[ck]
                             if sumChars[ck] then
                                 for id,r in next,items do
@@ -2246,7 +2172,7 @@ local function overview(f,from,to)
                             end
                         end
                     else
-                        for ck,items in next,econs do if type(items)=="table" and selectedChar(ck,f) then
+                        for ck,items in next,econs do if type(items)=="table" and charMatches(ck,f) then
                             local a=acts and acts[ck]
                             if sumChars[ck] then
                                 if noDepositLoss then for id,r in next,items do
@@ -2333,7 +2259,7 @@ local function overview(f,from,to)
                     end
                 else
                     local p,sales,buys,deposits=0,0,0,0
-                    for ck,items in next,econs do if type(items)=="table" and (unrestricted or selectedChar(ck,f)) then
+                    for ck,items in next,econs do if type(items)=="table" and (unrestricted or charMatches(ck,f)) then
                         local a=acts and acts[ck]
                         for id,r in next,items do
                             local gross,fee,cogs,lost=r.gross or 0,r.fee or 0,r.cogs or 0,r.depLost or 0
@@ -2368,7 +2294,7 @@ local function overview(f,from,to)
                     k.profit=k.profit+p; k.sales=k.sales+sales; k.purchases=k.purchases+buys; k.depLost=k.depLost+deposits
                 end
             elseif acts then
-                for ck,items in next,econs do local a=acts[ck]; if a and type(items)=="table" and (unrestrictedChars or selectedChar(ck,f)) then
+                for ck,items in next,econs do local a=acts[ck]; if a and type(items)=="table" and (unrestricted or charMatches(ck,f)) then
                     for _,r in next,items do
                         a.soldQty=a.soldQty+(r.sold or 0); a.salesNet=a.salesNet+(r.gross or 0)-(r.fee or 0)
                         a.boughtQty=a.boughtQty+(r.bought or 0); a.spent=a.spent+(r.spent or 0)
@@ -2477,7 +2403,7 @@ local function overview(f,from,to)
             local firstLive=type(d.stats)=="table" and type(d.stats.firstLive)=="table" and d.stats.firstLive or nil
             if firstLive then
                 for cKey,ts in pairs(firstLive) do
-                    if unrestricted or selectedChar(cKey,f) then
+                    if unrestricted or charMatches(cKey,f) then
                         local nTs=finiteNum(ts)
                         if nTs and nTs>0 then
                             local flDay=Store.DayKey(nTs)
@@ -2505,11 +2431,8 @@ local function overview(f,from,to)
         return (tonumber(current.gold) or 0)-(tonumber(previous.gold) or 0)
     end
     for day,dayActivity in next,activityByDay do
-        local chars=dayStatsTbl[day]
-        local statsDay=activityStats[day]
         for char,a in next,dayActivity do
-            local ds=(statsDay and statsDay[char]) or (type(chars)=="table" and chars[char] or nil)
-            a.netGold=type(ds)=="table" and tonumber(ds.goldDelta) or snapshotGoldDelta(char,day)
+            a.netGold=snapshotGoldDelta(char,day)
         end
     end
     k.daysInPeriod=daysInPeriod; k.avgDailyProfit=k.profit/daysInPeriod; k.avgDailySales=k.sales/daysInPeriod; k.avgDailyPurchases=k.purchases/daysInPeriod
@@ -2532,7 +2455,7 @@ local function overview(f,from,to)
     k.high52w=high or 0; k.low52w=low or 0
     k.dailyChange=(prevW and lastW) and ((lastW.total or 0)-(prevW.total or 0)) or 0
     local acts={}; local activeDays=sortedKeys(activityByDay)
-    for _,day in ipairs(activeDays) do for char,a in pairs(activityByDay[day]) do if selectedChar(char,f) then
+    for _,day in ipairs(activeDays) do for char,a in pairs(activityByDay[day]) do if charMatches(char,f) then
         acts[#acts+1]={day=day,char=char,charShort=Model.CharShort(char),soldQty=a.soldQty or 0,salesNet=a.salesNet or 0,boughtQty=a.boughtQty or 0,spent=a.spent or 0,expired=a.expired or 0,cancelled=a.cancelled or 0,netGold=a.netGold}
     end end end
     tsort(acts,function(a,b) if a.day==b.day then return a.char<b.char end return a.day>b.day end); k.activityFeed=acts
@@ -2550,52 +2473,6 @@ local function dayEnd(day)
     if not tf then return 0 end
     local ok,ts=pcall(tf,{year=tonumber(y),month=tonumber(m),day=tonumber(d),hour=23,min=59,sec=59})
     return (ok and finiteNum(ts)) or 0
-end
-local function ledger(f,from,to)
-    local rows={}; local totalMatched=0; local needle=strlower(f.search or ""); local keys={}
-    for day in pairs(tbl(db().days)) do if day>=from and day<=to then keys[day]=true end end
-    if not f.type or f.type=="all" or f.type=="loot" then for day in pairs(tbl(db().loot)) do if day>=from and day<=to then keys[day]=true end end end
-    local days=sortedKeys(keys)
-    local function matches(r)
-        local typeOK=Store.MatchesTypeGroup(r.type,f.type) or ((f.type=="trade" or f.ledgerPreset=="trade") and r.type=="MONEY_TRANSFER" and r.where=="Trade")
-        return charMatches(r.char,f) and typeOK and (not f.zone or f.zone=="all" or r.where==f.zone or r.zone==f.zone)
-            and (needle=="" or contains(Model.ItemName(r.itemID),needle) or contains(r.where,needle) or contains(r.type,needle) or contains(r.char,needle))
-    end
-    local getLootPrice,finishLootPrice=makeLootPricer()
-    local okL,errL=pcall(function()
-    for i=#days,1,-1 do
-        local day=days[i]; local chunk={}
-        Store.IterDays(day,day,function(_,rs) for _,r in ipairs(rs) do if matches(r) then chunk[#chunk+1]=r end end end,{desc=true})
-        if not f.type or f.type=="all" or f.type=="loot" then
-            for char,counters in pairs(tbl(tbl(db().loot)[day])) do if type(counters)=="table" and charMatches(char,f) then
-                local charEcon=Store.DeriveEcon(char)
-                for key,count in pairs(counters) do
-                    local id,src,zone=key:match("^(%d+)|([^|]+)|(.*)$"); id=tonumber(id)
-                    if id then local money=src=="Money"; local price=money and count or getLootPrice(charEcon,id)
-                        local r={time=dayEnd(day),char=char,econ=charEcon,type=money and "MONEY_LOOT" or src=="Mob" and "LOOT" or "GATHER",where=zone.." ("..src..")",zone=zone,itemID=id,qty=money and 1 or count,unit=price,total=money and count or 0,extra={source=src}}
-                        if matches(r) then chunk[#chunk+1]=r end
-                    end
-                end
-            end end
-        end
-        totalMatched=totalMatched+#chunk
-        if #rows<500 and #chunk>0 then
-            tsort(chunk,function(a,b) return a.time>b.time end)
-            for _,r in ipairs(chunk) do
-                if #rows>=500 then break end
-                local copy={}; for key,value in pairs(r) do copy[key]=value end
-                copy.typeLabel=Model.TYPE_LABELS[r.type] or r.type
-                copy.charShort=Model.CharShort(r.char)
-                copy.itemName=r.itemID>0 and Model.ItemName(r.itemID) or ""; copy.name=copy.itemName
-                if r.itemID>0 then copy.icon=Model.ItemIcon(r.itemID) end
-                rows[#rows+1]=copy
-            end
-        end
-    end
-    end)
-    finishLootPrice()
-    if not okL then error(errL,0) end
-    return {rows=rows,totalMatched=totalMatched}
 end
 local function pending(f)
     local count,refund=0,0; local perChar={}; local idx=Model.GetIndexes(); local h=H()
@@ -2766,7 +2643,7 @@ local function investments(f,from,to)
         for day,econs in pairs(tbl(db().roll)) do
             if type(econs)=="table" and day>=minPurchaseDay and day<=to then
                 for ck,rolls in pairs(econs) do
-                    if type(rolls)=="table" and rollKeyMatches(ck,f) then
+                    if type(rolls)=="table" and charMatches(ck,f) then
                         local ckEcon=Store.DeriveEcon(ck)
                         for id,rr in pairs(rolls) do
                             if neededOutputs[id] and type(rr)=="table" then
@@ -2936,7 +2813,7 @@ function Model.Compute(view,filters)
     local from,to=Model.PeriodBounds(filters.period); local value
     if view=="items" then value=itemRows(filters,from,to)
     elseif view=="overview" then value=overview(filters,from,to)
-    elseif view=="ledger" then value=ledger(filters,from,to)
+    elseif view=="ledger" then value=Model.QueryLedger(filters,0,500)
     elseif view=="portfolio" then value=portfolio(filters,from,to)
     elseif view=="invest" then value=investments(filters,from,to)
     elseif view=="writs" or view=="averages" then value=averages(filters,from,to)
@@ -3051,7 +2928,7 @@ local function ledgerRows(filters)
             typeGroupOK=Store.MatchesTypeGroup(r.type,filters.type) or isTradeGold
             typeOK=not filters.types or filters.types[r.type]==true or isTradeGold
         end
-        local match=selectedChar(r.char,filters) and (not filters.econ or (r.econ or Store.DeriveEcon(r.char))==filters.econ)
+        local match=charMatches(r.char,filters) and (not filters.econ or (r.econ or Store.DeriveEcon(r.char))==filters.econ)
             and typeGroupOK and (not filters.zone or filters.zone=="all" or r.zone==filters.zone or r.where==filters.zone)
             and typeOK and sourceOK
         if match and needle~="" then
@@ -3072,7 +2949,7 @@ local function ledgerRows(filters)
         local getLootPrice,finishLootPrice=makeLootPricer()
         local okL,errL=pcall(function()
             for day,chars in pairs(tbl(db().loot)) do if type(chars)=="table" and day>=from and day<=to then for char,counters in pairs(chars) do
-                if type(counters)=="table" and selectedChar(char,filters) then
+                if type(counters)=="table" and charMatches(char,filters) then
                     local charEcon=Store.DeriveEcon(char)
                     for keyStr,count in pairs(counters) do
                         local id,src,zone=keyStr:match("^(%d+)|([^|]+)|(.*)$"); id=tonumber(id)
@@ -3395,7 +3272,7 @@ function Model.GetItemDetail(itemKey,filters)
                 if inPeriod or inRecent or inSlowWin then
                     for ck,items in pairs(econs) do
                         local r=type(items)=="table" and items[id] or nil
-                        if r and rollKeyMatches(ck,sp.f) then
+                        if r and charMatches(ck,sp.f) then
                             if inPeriod then
                                 sp.hasDirect=true
                                 sp.sold=sp.sold+(r.sold or 0); sp.gross=sp.gross+(r.gross or 0); sp.fee=sp.fee+(r.fee or 0)
@@ -3464,7 +3341,7 @@ function Model.GetItemDetail(itemKey,filters)
     end
     local function maybeRecordTx(r,day,extra,rowVariant,rowLevel)
         if txProfExcluded or txRarityExcluded or day<txFrom or day>txTo then return end
-        if not selectedChar(r.char,txFilters) then return end
+        if not charMatches(r.char,txFilters) then return end
         if txFilters.econ and (r.econ or Store.DeriveEcon(r.char))~=txFilters.econ then return end
         if txFilters.zone and txFilters.zone~="all" and r.zone~=txFilters.zone and r.where~=txFilters.zone then return end
         if not selectedSource(r,txFilters) then return end
@@ -3496,7 +3373,7 @@ function Model.GetItemDetail(itemKey,filters)
 
     local function processEventForSpec(sp,r,day,rid,extra,rowVariant,rowLevel)
         if sp.excluded or day<sp.scanFrom or day>sp.to then return end
-        if not selectedChar(r.char,sp.f) then return end
+        if not charMatches(r.char,sp.f) then return end
         if sp.f.econ and (r.econ or Store.DeriveEcon(r.char))~=sp.f.econ then return end
         if not selectedSource(r,sp.f) then return end
         local typ=r.type; local qty=tonumber(r.qty) or 0
@@ -3630,7 +3507,7 @@ function Model.GetItemDetail(itemKey,filters)
             for day,chars in pairs(tbl(db().loot)) do
                 if type(chars)=="table" and day>=txFrom and day<=txTo then
                     for char,counters in pairs(chars) do
-                        if type(counters)=="table" and selectedChar(char,txFilters) then
+                        if type(counters)=="table" and charMatches(char,txFilters) then
                             local charEcon=Store.DeriveEcon(char)
                             for keyStr,count in pairs(counters) do
                                 local lid,src,zone=keyStr:match("^(%d+)|([^|]+)|(.*)$")
@@ -3680,7 +3557,7 @@ function Model.GetItemDetail(itemKey,filters)
                 local breakdown=ns.Inventory.GetItemBreakdown(id,economy)
                 if breakdown then
                     local inventoryQty,hasSnapshot=0,false
-                    for _,entry in ipairs(breakdown.byChar or {}) do if selectedChar(entry.char,sp.f) then
+                    for _,entry in ipairs(breakdown.byChar or {}) do if charMatches(entry.char,sp.f) then
                         if db().inventory and db().inventory[entry.char] then hasSnapshot=true end
                         inventoryQty=inventoryQty+(entry.bags or 0)+(entry.bank or 0)+(entry.mail or 0)+(entry.inTransit or 0)+(entry.ah or 0)+(entry.gear or 0)
                     end end
@@ -3763,7 +3640,7 @@ function Model.GetInventoryMatrix(filters)
     for _,src in ipairs(inv.GetAllItems({econ=filters.econ,char=charFilter,search=filters.search,includeOffline=true})) do
         local selected=0; local filteredChars={}
         for _,c in ipairs(src.byChar or {}) do
-            local keep=selectedChar(c.char,filters)
+            local keep=charMatches(c.char,filters)
             if keep and filters.faction and filters.faction~="all" then
                 keep=(resolveCharFaction(c.char)==filters.faction)
             end
@@ -3962,8 +3839,8 @@ do
         end
         local srcName = (type(info) == "table" and type(info.name) == "string" and info.name ~= "" and info.name)
             or playerPart or tail or ""
-        local firstWord, restWord = srcName:match("^%s*([^%s]+)%s+(.+)$")
-        if firstWord and restWord and restWord:match("%S") then
+        local firstWord, isTwo = Model.SplitForeverName(srcName)
+        if isTwo then
             recordFirst(firstWord)
         end
     end
@@ -4209,7 +4086,7 @@ do
                 if SERVICE_ROW_TYPES[r.type] then
                     local extra = r.extra or {}
                     if not (type(extra.serviceGroup) == "string" and extra.serviceGroup ~= "") and extra.internal ~= true then
-                        if selectedChar(rc, opts) and (not opts.econ or (r.econ or Store.DeriveEcon(rc)) == opts.econ) then
+                        if charMatches(rc, opts) and (not opts.econ or (r.econ or Store.DeriveEcon(rc)) == opts.econ) then
                             local rowEcon = r.econ or Store.DeriveEcon(rc)
                             local eid = tostring(extra.eid or r.eid or (Store.EventID and Store.EventID(r, day, idx)) or (tostring(day) .. ":" .. tostring(idx)))
                             local ts = tonumber(r.time) or 0

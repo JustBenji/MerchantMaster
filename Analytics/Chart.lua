@@ -36,76 +36,109 @@ end
 
 local FALLBACK_PALETTES = {
     dark = {
+        _isFull = true,
         mode = "dark",
+        winBg = { 0.110, 0.110, 0.118, 1.0 },
         cardBg = { 0.173, 0.173, 0.180, 1.0 },
         cardAltBg = { 0.110, 0.110, 0.118, 1.0 },
+        cardHover = { 1.0, 1.0, 1.0, 0.06 },
         pillTrack = { 1.0, 1.0, 1.0, 0.08 },
+        pillThumb = { 1.0, 1.0, 1.0, 0.17 },
+        navActiveBg = { 1.0, 1.0, 1.0, 0.13 },
         border = { 1.0, 1.0, 1.0, 0.14 },
+        borderStrong = { 1.0, 1.0, 1.0, 0.24 },
         specular = { 1.0, 1.0, 1.0, 0.24 },
         separator = { 0.329, 0.329, 0.345, 0.48 },
         text = { 1.0, 1.0, 1.0, 1.0 },
         textSecondary = { 0.922, 0.922, 0.961, 0.62 },
         textMuted = { 0.596, 0.596, 0.616, 1.0 },
+        textBlue = { 0.361, 0.722, 1.000, 1.0 },
         accentBlue = { 0.000, 0.569, 1.000, 1.0 },
         accentGreen = { 0.188, 0.820, 0.345, 1.0 },
         accentOrange = { 1.000, 0.573, 0.188, 1.0 },
         accentRed = { 1.000, 0.271, 0.227, 1.0 },
         accentPurple = { 0.749, 0.353, 0.949, 1.0 },
         gold = { 1.000, 0.820, 0.200, 1.0 },
+        hexText = "ffffff",
+        hexSecondary = "ebebf5",
+        hexMuted = "98989d",
+        hexGreen = "30d158",
+        hexPositive = "30d158",
+        hexRed = "ff453a",
+        hexDanger = "ff4245",
+        hexOrange = "ff9230",
+        hexWarning = "ff9230",
+        hexBlue = "5ac8fa",
     },
     light = {
+        _isFull = true,
         mode = "light",
+        winBg = { 0.949, 0.949, 0.969, 1.0 },
         cardBg = { 1.0, 1.0, 1.0, 1.0 },
         cardAltBg = { 0.949, 0.949, 0.969, 1.0 },
+        cardHover = { 0.0, 0.0, 0.0, 0.04 },
         pillTrack = { 0.0, 0.0, 0.0, 0.06 },
+        pillThumb = { 1.0, 1.0, 1.0, 1.0 },
+        navActiveBg = { 0.0, 0.0, 0.0, 0.10 },
         border = { 0.0, 0.0, 0.0, 0.12 },
+        borderStrong = { 0.0, 0.0, 0.0, 0.22 },
         specular = { 1.0, 1.0, 1.0, 0.75 },
         separator = { 0.235, 0.235, 0.263, 0.24 },
         text = { 0.0, 0.0, 0.0, 1.0 },
         textSecondary = { 0.235, 0.235, 0.263, 0.76 },
         textMuted = { 0.431, 0.431, 0.451, 1.0 },
+        textBlue = { 0.000, 0.384, 0.800, 1.0 },
         accentBlue = { 0.000, 0.533, 1.000, 1.0 },
         accentGreen = { 0.000, 0.478, 0.169, 1.0 },
         accentOrange = { 0.702, 0.290, 0.000, 1.0 },
         accentRed = { 0.839, 0.141, 0.161, 1.0 },
         accentPurple = { 0.686, 0.322, 0.871, 1.0 },
         gold = { 0.702, 0.490, 0.000, 1.0 },
+        hexText = "000000",
+        hexSecondary = "3c3c43",
+        hexMuted = "5e626a",
+        hexGreen = "007a2b",
+        hexPositive = "007a2b",
+        hexRed = "d62429",
+        hexDanger = "b8141a",
+        hexOrange = "b34a00",
+        hexWarning = "9e4b00",
+        hexBlue = "0062cc",
     },
 }
 
 local cachedPalSrc, cachedPalMode, cachedPalNorm
-local function getPalette()
+local function getPalette(palOverride)
+    if type(palOverride) == "table" and palOverride._isFull then
+        return palOverride, palOverride.mode or "dark"
+    end
     local h = H()
     local theme = h and h.Theme
-    local mode = (theme and theme.GetMode and theme.GetMode()) or "dark"
-    if mode ~= "light" then mode = "dark" end
-    local pal = (theme and theme.GetActivePalette and theme.GetActivePalette()) or (theme and theme.PALETTES and theme.PALETTES[mode])
+    local activePal = theme and theme.GetActivePalette and theme.GetActivePalette()
+    local basePal = type(palOverride) == "table" and palOverride or nil
+    local mode
+    if basePal then
+        mode = (basePal.mode == "light") and "light" or "dark"
+    else
+        mode = (theme and theme.GetMode and theme.GetMode()) or "dark"
+        if mode ~= "light" then mode = "dark" end
+        basePal = activePal or (theme and theme.PALETTES and theme.PALETTES[mode])
+    end
     local fb = FALLBACK_PALETTES[mode]
-    if not pal then return fb, mode end
-    if pal == cachedPalSrc and mode == cachedPalMode and cachedPalNorm then
+    if not basePal then return fb, mode end
+    local isLive = (palOverride == nil) or (basePal == activePal)
+    if isLive and basePal == cachedPalSrc and mode == cachedPalMode and cachedPalNorm then
         return cachedPalNorm, mode
     end
-    cachedPalSrc = pal
-    cachedPalMode = mode
-    cachedPalNorm = {
-        mode = mode,
-        cardBg = pal.cardBg or fb.cardBg,
-        cardAltBg = pal.cardAltBg or fb.cardAltBg,
-        pillTrack = pal.pillTrack or fb.pillTrack,
-        border = pal.border or fb.border,
-        specular = pal.specular or fb.specular,
-        separator = pal.separator or fb.separator,
-        text = pal.text or fb.text,
-        textSecondary = pal.textSecondary or fb.textSecondary,
-        textMuted = pal.textMuted or fb.textMuted,
-        accentBlue = pal.accentBlue or fb.accentBlue,
-        accentGreen = pal.accentGreen or fb.accentGreen,
-        accentOrange = pal.accentOrange or fb.accentOrange,
-        accentRed = pal.accentRed or fb.accentRed,
-        accentPurple = pal.accentPurple or fb.accentPurple,
-        gold = pal.gold or fb.gold,
-    }
-    return cachedPalNorm, mode
+    local out = {}
+    for k, v in pairs(basePal) do out[k] = v end
+    for k, v in pairs(fb) do if out[k] == nil then out[k] = v end end
+    out._isFull = true
+    out.mode = mode
+    if isLive then
+        cachedPalSrc, cachedPalMode, cachedPalNorm = basePal, mode, out
+    end
+    return out, mode
 end
 
 function Chart.SeriesColors()
@@ -161,28 +194,142 @@ local function setColor(fs, col, fallbackA)
     end
 end
 
-local function money(value, signed)
+local function formatThousandsInt(v)
+    local x = tonumber(v)
+    if not x or x ~= x or x == math.huge or x == -math.huge then x = 0 end
+    local rounded = math.floor(x + 0.5)
+    local neg = rounded < 0
+    if neg then rounded = -rounded end
+    local s = tostring(rounded)
+    local len = #s
+    if len <= 3 then return neg and ("-" .. s) or s end
+    local head = len % 3
+    if head == 0 then head = 3 end
+    local parts = { s:sub(1, head) }
+    for i = head + 1, len, 3 do
+        parts[#parts + 1] = s:sub(i, i + 2)
+    end
+    local out = table.concat(parts, ",")
+    return neg and ("-" .. out) or out
+end
+
+local function money(value, signed, sectionKey, marketDir)
     local n = tonumber(value)
     if not n or n ~= n or n == math.huge or n == -math.huge then return "-" end
     local h = H()
+    local sec = sectionKey or "overview_portfolio"
     if h and h.Theme and h.Theme.FormatMoneyFable then
-        return h.Theme.FormatMoneyFable(n, signed == true, { section = "overview_portfolio" })
+        return h.Theme.FormatMoneyFable(n, signed == true, { section = sec, marketDir = marketDir })
     elseif h and h.Theme and h.Theme.FormatMoneyParts then
-        local parts = h.Theme.FormatMoneyParts(n, signed == true, true, nil, "overview_portfolio")
+        local parts = h.Theme.FormatMoneyParts(n, signed == true, true, nil, sec, marketDir)
         if type(parts) == "table" and parts.text then return parts.text end
     end
-    return h and h.FormatMoneyCompact and h.FormatMoneyCompact(n, signed == true, "overview_portfolio") or tostring(n)
+    if h and h.FormatMoneyCompact then
+        return h.FormatMoneyCompact(n, signed == true, sec)
+    end
+    local pal = getPalette()
+    local rounded = math.floor(n + 0.5)
+    local absN = math.abs(rounded)
+    local digitHex = pal.hexText
+    local prefix = ""
+    if signed then
+        if rounded > 0 then
+            digitHex = pal.hexGreen
+            prefix = "|cff" .. digitHex .. "+|r"
+        elseif rounded < 0 then
+            digitHex = pal.hexRed
+            prefix = "|cff" .. digitHex .. "-|r"
+        else
+            digitHex = pal.hexMuted
+        end
+    elseif rounded < 0 then
+        digitHex = pal.hexRed
+        prefix = "|cff" .. digitHex .. "-|r"
+    end
+    local unitHex = pal.hexMuted
+    local g = math.floor(absN / 10000)
+    local sv = math.floor((absN % 10000) / 100)
+    local c = absN % 100
+    local chunks = {}
+    if g > 0 then
+        chunks[#chunks + 1] = "|cff" .. digitHex .. formatThousandsInt(g) .. "|r|cff" .. unitHex .. "g|r"
+        if sv > 0 or c > 0 then
+            chunks[#chunks + 1] = "|cff" .. digitHex .. string.format("%02d", sv) .. "|r|cff" .. unitHex .. "s|r"
+        end
+    elseif sv > 0 then
+        chunks[#chunks + 1] = "|cff" .. digitHex .. tostring(sv) .. "|r|cff" .. unitHex .. "s|r"
+        if c > 0 then
+            chunks[#chunks + 1] = "|cff" .. digitHex .. string.format("%02d", c) .. "|r|cff" .. unitHex .. "c|r"
+        end
+    else
+        chunks[#chunks + 1] = "|cff" .. digitHex .. tostring(c) .. "|r|cff" .. unitHex .. "c|r"
+    end
+    return prefix .. table.concat(chunks, " ")
 end
+
+local function ensureStudioChrome(frame, bgKey, edgesKey, topKey)
+    if not (frame and frame.CreateTexture) then return end
+    if not frame[bgKey] then
+        local bg = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
+        bg:SetPoint("TOPLEFT", 1, -1)
+        bg:SetPoint("BOTTOMRIGHT", -1, 1)
+        bg:Hide()
+        frame[bgKey] = bg
+    end
+    if not frame[edgesKey] then
+        local edges = {}
+        for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+            local e = frame:CreateTexture(nil, "BORDER", nil, 2)
+            if side == "top" then
+                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("TOPRIGHT", 0, 0); e:SetHeight(1)
+            elseif side == "bottom" then
+                e:SetPoint("BOTTOMLEFT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetHeight(1)
+            elseif side == "left" then
+                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("BOTTOMLEFT", 0, 0); e:SetWidth(1)
+            else
+                e:SetPoint("TOPRIGHT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetWidth(1)
+            end
+            e:Hide()
+            edges[#edges + 1] = e
+        end
+        frame[edgesKey] = edges
+    end
+    if not frame[topKey] then
+        local topE = frame:CreateTexture(nil, "BORDER", nil, 3)
+        topE:SetPoint("TOPLEFT", 1, -1)
+        topE:SetPoint("TOPRIGHT", -1, -1)
+        topE:SetHeight(2)
+        topE:Hide()
+        frame[topKey] = topE
+    end
+end
+
+local function paintStudioEdges(edges, thick, col, alpha)
+    for idx, e in ipairs(edges or {}) do
+        if idx <= 2 then
+            e:SetHeight(thick)
+        else
+            e:SetWidth(thick)
+        end
+        e:SetColorTexture(col[1], col[2], col[3], alpha or col[4] or 1)
+        e:Show()
+    end
+end
+
+local uiHelpers = host._uiHelpers or {}
+uiHelpers.FALLBACK_PALETTES = FALLBACK_PALETTES
+uiHelpers.getPalette = getPalette
+uiHelpers.assetPath = assetPath
+uiHelpers.applyFont = applyFont
+uiHelpers.setTextColor = setColor
+uiHelpers.formatInt = formatThousandsInt
+uiHelpers.formatMoney = money
+uiHelpers.ensureStudioChrome = ensureStudioChrome
+uiHelpers.paintStudioEdges = paintStudioEdges
+host._uiHelpers = uiHelpers
 
 local MONTH_NAMES = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 local BOTTOM_AXIS_PAD = 26
-
-local function formatThousandsInt(n)
-    local rounded = math.floor((tonumber(n) or 0) + 0.5)
-    local s = tostring(math.abs(rounded))
-    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-    return (rounded < 0) and ("-" .. out) or out
-end
 
 local function trimCompactDecimal(val, decimals)
     local fmt = string.format("%." .. tostring(decimals or 1) .. "f", val)
@@ -1054,39 +1201,7 @@ local function applySurface(chart, pal, strokeKey, studioAccent)
     end
     local ak = chart._studioAccent
     if ak and chart.CreateTexture then
-        if not chart._studioBg then
-            local bg = chart:CreateTexture(nil, "BACKGROUND", nil, 2)
-            bg:SetPoint("TOPLEFT", 1, -1)
-            bg:SetPoint("BOTTOMRIGHT", -1, 1)
-            bg:Hide()
-            chart._studioBg = bg
-        end
-        if not chart._studioEdges then
-            local edges = {}
-            for _, side in ipairs({ "top", "bottom", "left", "right" }) do
-                local e = chart:CreateTexture(nil, "BORDER", nil, 2)
-                if side == "top" then
-                    e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("TOPRIGHT", 0, 0); e:SetHeight(1)
-                elseif side == "bottom" then
-                    e:SetPoint("BOTTOMLEFT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetHeight(1)
-                elseif side == "left" then
-                    e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("BOTTOMLEFT", 0, 0); e:SetWidth(1)
-                else
-                    e:SetPoint("TOPRIGHT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetWidth(1)
-                end
-                e:Hide()
-                edges[#edges + 1] = e
-            end
-            chart._studioEdges = edges
-        end
-        if not chart._studioTopEdge then
-            local topE = chart:CreateTexture(nil, "BORDER", nil, 3)
-            topE:SetPoint("TOPLEFT", 1, -1)
-            topE:SetPoint("TOPRIGHT", -1, -1)
-            topE:SetHeight(2)
-            topE:Hide()
-            chart._studioTopEdge = topE
-        end
+        ensureStudioChrome(chart, "_studioBg", "_studioEdges", "_studioTopEdge")
         local isLight = pal and (pal.mode == "light")
         local isGold = (ak == "gold" or ak == "amber")
         if not isLight then
@@ -1095,15 +1210,7 @@ local function applySurface(chart, pal, strokeKey, studioAccent)
             chart._studioBg:Show()
             local edgeThick = isGold and 1 or 2
             local ec = isGold and { 0.95, 0.72, 0.22, 0.56 } or { 0.20, 0.74, 0.98, custom and 0.78 or 0.58 }
-            for idx, e in ipairs(chart._studioEdges) do
-                if idx <= 2 then
-                    e:SetHeight(edgeThick)
-                else
-                    e:SetWidth(edgeThick)
-                end
-                e:SetColorTexture(ec[1], ec[2], ec[3], ec[4])
-                e:Show()
-            end
+            paintStudioEdges(chart._studioEdges, edgeThick, ec, ec[4])
             local tc = isGold and { 0.98, 0.76, 0.24, 0.94 } or { 0.30, 0.80, 1.00, 0.95 }
             chart._studioTopEdge:SetColorTexture(tc[1], tc[2], tc[3], tc[4])
             chart._studioTopEdge:Show()
@@ -1330,7 +1437,6 @@ local function base(parent, width, height, opts)
         if self._hoverBar then self._hoverBar:Hide() end
         if self._hoverBg then self._hoverBg:Hide() end
         if self._hoverText then self._hoverText:Hide() end
-        if self._onHover then self._onHover(nil) end
         if self._onHoverIndex and not self._syncHoverActive then self._onHoverIndex(nil) end
         if self._onHoverFraction and not self._syncHoverActive then self._onHoverFraction(nil) end
     end
@@ -1986,7 +2092,6 @@ local function base(parent, width, height, opts)
                         if GameTooltip and self._tooltipOwner == button then GameTooltip:Hide() end
                         return
                     end
-                    if self._onHover then self._onHover(hm.rawDate) end
                     if self._onHoverIndex and not self._syncHoverActive then self._onHoverIndex(i) end
                     if self._onHoverFraction and not self._syncHoverActive then
                         local frac = (type(hm.x) == "number")
@@ -3058,60 +3163,8 @@ local function nowIsoDowAndHour(nowOverride, heatmap)
     return dow, hour, false
 end
 
-local lastFullSrc, lastFullMode, lastFullPal
 local function fullPalette(palOverride)
-    if type(palOverride) == "table" and palOverride._isFull then
-        return palOverride
-    end
-    local h = H()
-    local theme = h and h.Theme
-    local activePal = theme and theme.GetActivePalette and theme.GetActivePalette()
-    local basePal = palOverride
-    if type(basePal) ~= "table" then
-        basePal = activePal
-            or (theme and theme.PALETTES and theme.PALETTES[(theme.GetMode and theme.GetMode()) or "dark"])
-    end
-    local mode = (basePal and basePal.mode == "light") and "light" or "dark"
-    if not palOverride and theme and theme.GetMode and theme.GetMode() == "light" then
-        mode = "light"
-    end
-    if basePal ~= nil and basePal == activePal and basePal == lastFullSrc and mode == lastFullMode and lastFullPal then
-        return lastFullPal
-    end
-    local fb = FALLBACK_PALETTES[mode]
-    local isLight = (mode == "light")
-    local p = basePal or fb
-    local out = {
-        _isFull = true,
-        mode = mode,
-        skin = p.skin,
-        cardBg = p.cardBg or fb.cardBg,
-        cardAltBg = p.cardAltBg or fb.cardAltBg,
-        pillTrack = p.pillTrack or fb.pillTrack,
-        pillThumb = p.pillThumb or (isLight and { 1.0, 1.0, 1.0, 1.0 } or { 1.0, 1.0, 1.0, 0.17 }),
-        border = p.border or fb.border,
-        separator = p.separator or fb.separator,
-        text = p.text or fb.text,
-        textSecondary = p.textSecondary or fb.textSecondary,
-        textMuted = p.textMuted or fb.textMuted,
-        textBlue = p.textBlue or (isLight and { 0.0, 0.384, 0.800, 1.0 } or { 0.361, 0.722, 1.0, 1.0 }),
-        accentBlue = p.accentBlue or fb.accentBlue,
-        accentGreen = p.accentGreen or fb.accentGreen,
-        accentOrange = p.accentOrange or fb.accentOrange,
-        accentRed = p.accentRed or fb.accentRed,
-        accentPurple = p.accentPurple or fb.accentPurple,
-        hexText = p.hexText or (isLight and "000000" or "ffffff"),
-        hexSecondary = p.hexSecondary or (isLight and "3c3c43" or "ebebf5"),
-        hexMuted = p.hexMuted or (isLight and "5e626a" or "98989d"),
-        hexPositive = p.hexPositive or (isLight and "007a2b" or "30d158"),
-        hexBlue = p.hexBlue or (isLight and "0062cc" or "5ac8fa"),
-        hexWarning = p.hexWarning or (isLight and "9e4b00" or "ff9230"),
-        hexDanger = p.hexDanger or (isLight and "b8141a" or "ff4245"),
-    }
-    if basePal ~= nil and basePal == activePal then
-        lastFullSrc, lastFullMode, lastFullPal = basePal, mode, out
-    end
-    return out
+    return (getPalette(palOverride))
 end
 
 local function palHex(key, pal, fbHex)
@@ -4106,7 +4159,6 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer._curveAreaStrips = {}
     drawer._curveBars = {}
     drawer.curveDots = {}
-    drawer.curveHits = {}
 
     for i = 1, 3 do
         local rl = drawer.curveFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -4245,14 +4297,6 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
     drawer.curveHoverDot:Hide()
     drawer._curveHoverDotEase = attachAlphaEase(drawer.curveHoverDot, 0.085, 0.25, 1.0)
 
-    drawer._curveQty24Lines = {}
-    for i = 1, 23 do
-        if drawer.curvePlot.CreateLine then
-            local qline = drawer.curvePlot:CreateLine(nil, "ARTWORK", nil, 2)
-            qline:Hide()
-            drawer._curveQty24Lines[i] = qline
-        end
-    end
     drawer.curveLiveDot = drawer.curvePlot:CreateTexture(nil, "OVERLAY", nil, 3)
     drawer.curveLiveDot:SetSize(7, 7)
     drawer.curveLiveDot:SetTexture(assetPath("circle_fill"))
@@ -5371,9 +5415,6 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         for i = 1, #self._curveSubGlowLines do self._curveSubGlowLines[i]:Hide() end
         for i = 1, #self._curveSubLines do self._curveSubLines[i]:Hide() end
         for i = 1, #self._curveAreaStrips do self._curveAreaStrips[i]:Hide() end
-        if self._curveQty24Lines then
-            for i = 1, #self._curveQty24Lines do self._curveQty24Lines[i]:Hide() end
-        end
         if self._curveBars then
             for hIdx = 0, 23 do
                 if self._curveBars[hIdx] then self._curveBars[hIdx]:Hide() end

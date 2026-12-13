@@ -38,7 +38,6 @@ M.SEGMENTS = SEGMENTS
 M.SEG_LABELS = SEG_LABELS
 M.VIEWS = VIEWS
 M.ZOOMS = ZOOMS
-M.MAX_SLICE_POINTS = MAX_SLICE_POINTS
 
 local cachedFallback = nil
 local cachedFallbackEcon = nil
@@ -538,6 +537,51 @@ local function computeLatestCompatMood(segData, n, kappa)
 	return mood, compatMoodLabel(mood)
 end
 
+local function applyLatestCompatMood(cur, data, segData, n, kappa)
+	if type(cur) ~= "table" or type(data) ~= "table" or type(segData) ~= "table" then return cur end
+	if finiteNum(data.v, 3) <= 3 and not (data.isFallback == true) and (n or 0) > 0 then
+		cur.mood, cur.mLbl = computeLatestCompatMood(segData, n, kappa)
+	end
+	return cur
+end
+M.ApplyLatestCompatMood = applyLatestCompatMood
+
+function M.PlainMoodText(moodNum, rawLabel)
+	local n = finiteNum(moodNum, nil)
+	if n ~= nil then
+		if n <= -0.15 then return "Good to Buy" end
+		if n >= 0.15 then return "Good to Sell" end
+		return "Balanced"
+	end
+	local s = tostring(rawLabel or ""):lower()
+	if s:find("buyer") or s:find("flood") or s:find("cheap") or s:find("buy") then return "Good to Buy" end
+	if s:find("seller") or s:find("drain") or s:find("spike") or s:find("sell") then return "Good to Sell" end
+	return "Balanced"
+end
+
+function M.FormatInt(v)
+	local shared = ns._uiHelpers and ns._uiHelpers.formatInt
+	if type(shared) == "function" then
+		return shared(v)
+	end
+	local n = math.floor(finiteNum(v, 0) + 0.5)
+	local neg = n < 0
+	if neg then n = -n end
+	local s = string.format("%.0f", n)
+	local len = #s
+	if len <= 3 then
+		return neg and ("-" .. s) or s
+	end
+	local rem = len % 3
+	local out
+	if rem == 0 then
+		out = s:gsub("(%d%d%d)", "%1,"):sub(1, -2)
+	else
+		out = s:sub(1, rem) .. s:sub(rem + 1):gsub("(%d%d%d)", ",%1")
+	end
+	return neg and ("-" .. out) or out
+end
+
 local function makeUniqueDayKey(seenKeys, ts, seqIdx)
 	local baseKey = tostring(ts)
 	if not seenKeys[baseKey] then
@@ -869,9 +913,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 	end
 
 	local curOut = unpackCur(segData.cur)
-	if useCompatMood and n > 0 then
-		curOut.mood, curOut.mLbl = computeLatestCompatMood(segData, n, compatKappa)
-	end
+	applyLatestCompatMood(curOut, data, segData, n, compatKappa)
 
 	local slice = {
 		hasData = (#points > 0),
@@ -952,15 +994,14 @@ function M.GetCompareRows(zoomKey, econOverride)
 			return meta
 		end
 
-		local useCompatMood = (finiteNum(data.v, 3) <= 3) and not (data.isFallback == true)
 		for _, seg in ipairs(SEGMENTS) do
 			local segData = dMap[seg.key]
 			local segUsable = (type(segData) == "table") and not isFallbackSegEmpty(data, segData)
 			local idx10Arr = (segUsable and type(segData.idx10) == "table") and segData.idx10 or nil
 			local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
 			local cur = unpackCur(segUsable and segData.cur or nil)
-			if useCompatMood and n > 0 and segUsable then
-				cur.mood, cur.mLbl = computeLatestCompatMood(segData, n)
+			if segUsable then
+				applyLatestCompatMood(cur, data, segData, n)
 			end
 			local normPts = {}
 			if n > 0 then
@@ -1007,28 +1048,15 @@ function M.GetCompareRows(zoomKey, econOverride)
 		end
 	else
 		for _, seg in ipairs(SEGMENTS) do
-			local sl = M.GetSlice(seg.key, zKey, econOverride)
-			local baseIdx = sl.points[1] and sl.points[1].idx or sl.cur.idx
-			if not baseIdx or baseIdx <= 0 then baseIdx = 100 end
-			local normPts = {}
-			for i, pt in ipairs(sl.points) do
-				normPts[i] = {
-					day = pt.day,
-					label = pt.label,
-					sortKey = pt.sortKey,
-					ts = pt.ts,
-					value = 100.0 * (pt.idx / baseIdx),
-					rawIdx = pt.idx,
-				}
-			end
-			local winChgPct = (#normPts >= 2 and normPts[#normPts].value) and (normPts[#normPts].value - 100.0) or nil
+			local segData = dMap and dMap[seg.key] or nil
+			local segUsable = (data and type(segData) == "table") and not isFallbackSegEmpty(data, segData)
 			rows[#rows + 1] = {
 				segKey = seg.key,
 				segLabel = seg.label,
-				hasData = sl.hasData and not sl.fallbackToAll,
-				cur = sl.cur,
-				normPoints = normPts,
-				windowChgPct = winChgPct,
+				hasData = false,
+				cur = unpackCur(segUsable and segData.cur or nil),
+				normPoints = {},
+				windowChgPct = nil,
 			}
 		end
 	end
@@ -1121,23 +1149,6 @@ function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
 				b.mood = b.mood + moodV
 			end
 		end
-	else
-		for _, pt in ipairs(sl.points) do
-			local hr = getHourOfDay(pt.ts, data)
-			local b = hr and buckets[hr]
-			if b then
-				b.count = b.count + 1
-				b.idx = b.idx + pt.idx
-				b.lots = b.lots + pt.lots
-				b.vel = b.vel + pt.vel
-				b.newQ = b.newQ + pt.newQ
-				b.sold = b.sold + pt.sold
-				b.canc = b.canc + pt.canc
-				b.exp = b.exp + pt.exp
-				b.act = b.act + pt.act
-				b.mood = b.mood + pt.mood
-			end
-		end
 	end
 	local profile = {}
 	for h = 0, 23 do
@@ -1201,9 +1212,7 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 		}
 	end
 	local cur = unpackCur(segData.cur)
-	if finiteNum(data.v, 3) <= 3 and not (data.isFallback == true) and n > 0 then
-		cur.mood, cur.mLbl = computeLatestCompatMood(segData, n)
-	end
+	applyLatestCompatMood(cur, data, segData, n)
 	return {
 		hasData = true,
 		isFallback = (data.isFallback == true),

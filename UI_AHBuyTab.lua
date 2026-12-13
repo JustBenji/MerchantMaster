@@ -52,8 +52,6 @@ ns.AHBuyTab = AHBuyTab
 		sparkMeta = {},
 		goldBorderL = { 0.45, 0.48, 0.54, 0.65 },
 		goldBorderD = { 0.725, 0.541, 0.180, 0.82 },
-		subtleBorderL = { 0.00, 0.00, 0.00, 0.14 },
-		subtleBorderD = { 0.541, 0.451, 0.251, 0.70 },
 		btnInactFillL = { 0.90, 0.92, 0.96, 1.0 },
 		btnInactFillD = { 0.062, 0.066, 0.074, 0.92 },
 		btnInactTextL = { 0.12, 0.15, 0.19, 1.0 },
@@ -88,10 +86,6 @@ ns.AHBuyTab = AHBuyTab
 		sparkUpL = { 0.000, 0.369, 0.125, 1 },
 		sparkDnL = { 0.640, 0.055, 0.080, 1 },
 		sparkFlL = { 0.000, 0.302, 0.660, 1 },
-		txtL = { 0.08, 0.10, 0.14 },
-		txtD = { 1.0, 1.0, 1.0 },
-		secL = { 0.28, 0.32, 0.38 },
-		secD = { 0.84, 0.86, 0.90 },
 	}
 
 	local U = {
@@ -110,8 +104,6 @@ ns.AHBuyTab = AHBuyTab
 		lastListingLayoutKey = nil,
 		lastHistoryKey = nil,
 		historyRows = {},
-		historyT7 = nil,
-		historyT24 = nil,
 		spaceBound = false,
 		spacePending = false,
 		suppressQtyCommit = false,
@@ -785,7 +777,7 @@ ns.AHBuyTab = AHBuyTab
 		AHBuyTab.intelFs = intelFs
 
 		-- Row 5: Primary Buy / Confirm Buy [Space] + Refresh + context-only Cancel
-		local primaryBtn = makeFramedBtn(topBar, 174, 30, "Buy", 11, { name = PRIMARY_BTN_NAME, useSkinArt = true })
+		local primaryBtn = makeFramedBtn(topBar, 174, 30, "Buy", 11, { name = PRIMARY_BTN_NAME })
 		primaryBtn:SetPoint("BOTTOMLEFT", form, "BOTTOMLEFT", 0, 2)
 		primaryBtn:SetScript("OnClick", function()
 			clearInputFocus()
@@ -2319,7 +2311,6 @@ ns.AHBuyTab = AHBuyTab
 				end
 			end
 			U.historyRows = rows
-			U.historyT7 = t7
 		end
 
 		local curRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
@@ -2396,12 +2387,6 @@ ns.AHBuyTab = AHBuyTab
 		AHBuyTab.activeSubTab = key
 		AHBuyTab.Render()
 		return true
-	end
-
-	function AHBuyTab.SetSource(src)
-		local eng = engine()
-		if eng and eng.SetSource then return eng.SetSource(src) end
-		return false
 	end
 
 	local function installBuyLifecycleHooks(tabFrame)
@@ -2607,14 +2592,6 @@ ns.AHBuyTab = AHBuyTab
 				AHBuyTab.SyncSpaceBinding()
 			end
 			return ok
-		end
-		return false
-	end
-
-	function AHBuyTab.HandleEvent(event, arg1, arg2)
-		local eng = engine()
-		if eng and type(eng.HandleEvent) == "function" then
-			return eng.HandleEvent(event, arg1, arg2)
 		end
 		return false
 	end

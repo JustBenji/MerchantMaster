@@ -122,39 +122,6 @@ for _, u in ipairs(ns.SPECIAL_REP_UNLOCKS) do
 	ns.RegisterItem(u.itemID, u.name)
 end
 
--- Dec 8, 2026 WoW Forever one-time Reputation intro quests (kept separate from SPECIAL_REP_UNLOCKS).
-ns.REP_ONE_TIME_QUESTS = {
-	{
-		id = "shipping_label",
-		name = "Shipping Label",
-		prereq = nil,
-		requirement = "Complete initial Shipping Label intro quest",
-		rep = 2000,
-		favor = 0,
-		rewardNote = "Unlocks Waylaid Crates & Craftsman's Writs",
-	},
-	{
-		id = "youre_hired",
-		name = "You're Hired!",
-		prereq = "Shipping Label",
-		requirement = "Turn in 3 additional stocked Waylaid Crates",
-		rep = 3000,
-		favor = 25,
-		rewardNote = "Sealed Journeyman Writ",
-		givers = "Dokimi / Marcy Baker",
-	},
-	{
-		id = "special_deliveries",
-		name = "Special Deliveries",
-		prereq = "You're Hired!",
-		requirement = "Fulfill 3 Craftsman's Writs (retroactive after Dec 8 patch)",
-		rep = 4000,
-		favor = 30,
-		rewardNote = "Choice of Sealed Journeyman, Expert, or Artisan Writ",
-		givers = "Dokimi / Marcy Baker",
-	},
-}
-
 -- Verified Beta P2 Waylaid Crate turn-in rewards (Merchant's Favor + copper cashback)
 ns.DEFAULT_REWARDS = {
 	Apprentice = {
@@ -360,28 +327,28 @@ addCrate(248713, 2, 35, "Artisan Parts", cb(5, 15994, "Thorium Widget"), cb(5, 1
 -- Dec 8, 2026 update: Writs are one-time quests per character with boosted rep and up to 1g/2g50s/6g Coin Pouches.
 -- avgMoneyCopper uses a 75% midpoint estimate of each pouch's max silver/gold payout pending live testing.
 ns.DEFAULT_WRIT_POUCH_COPPER = 18750
-ns.WRIT_POUCH_BY_TIER = {
+local WRIT_POUCH_BY_TIER = {
 	Apprentice = { id = 284583, name = "Coin Pouch", tier = "Apprentice", rep = 25,  reqLevel = 1,  maxMoneyCopper = 2500,  avgMoneyCopper = 1000,  estimated = true },
 	Journeyman = { id = 284584, name = "Coin Pouch", tier = "Journeyman", rep = 175, reqLevel = 10, maxMoneyCopper = 10000, avgMoneyCopper = 7500,  estimated = true },
 	Expert     = { id = 284585, name = "Coin Pouch", tier = "Expert",     rep = 225, reqLevel = 20, maxMoneyCopper = 25000, avgMoneyCopper = 18750, estimated = true },
 	Artisan    = { id = 284586, name = "Coin Pouch", tier = "Artisan",    rep = 300, reqLevel = 35, maxMoneyCopper = 60000, avgMoneyCopper = 45000, estimated = true },
 }
 ns.WRIT_POUCH_BY_REP = {
-	[25]  = ns.WRIT_POUCH_BY_TIER.Apprentice,
-	[75]  = ns.WRIT_POUCH_BY_TIER.Journeyman,
-	[175] = ns.WRIT_POUCH_BY_TIER.Journeyman,
-	[125] = ns.WRIT_POUCH_BY_TIER.Expert,
-	[225] = ns.WRIT_POUCH_BY_TIER.Expert,
-	[200] = ns.WRIT_POUCH_BY_TIER.Artisan,
-	[300] = ns.WRIT_POUCH_BY_TIER.Artisan,
+	[25]  = WRIT_POUCH_BY_TIER.Apprentice,
+	[75]  = WRIT_POUCH_BY_TIER.Journeyman,
+	[175] = WRIT_POUCH_BY_TIER.Journeyman,
+	[125] = WRIT_POUCH_BY_TIER.Expert,
+	[225] = WRIT_POUCH_BY_TIER.Expert,
+	[200] = WRIT_POUCH_BY_TIER.Artisan,
+	[300] = WRIT_POUCH_BY_TIER.Artisan,
 }
 ns.WRIT_POUCH_INFO = {
 	defaultCopper = 18750,
 	pouches = {
-		ns.WRIT_POUCH_BY_TIER.Apprentice,
-		ns.WRIT_POUCH_BY_TIER.Journeyman,
-		ns.WRIT_POUCH_BY_TIER.Expert,
-		ns.WRIT_POUCH_BY_TIER.Artisan,
+		WRIT_POUCH_BY_TIER.Apprentice,
+		WRIT_POUCH_BY_TIER.Journeyman,
+		WRIT_POUCH_BY_TIER.Expert,
+		WRIT_POUCH_BY_TIER.Artisan,
 	},
 }
 ns.RegisterItem(284583, "Coin Pouch")
@@ -391,7 +358,6 @@ ns.RegisterItem(284586, "Coin Pouch")
 
 ns.WRITS = {}
 ns.WRIT_BY_ITEM_ID = {}
-ns.WRIT_BY_QUEST_ID = {}
 local function addWrit(itemID, questID, shortName, reqID, reqName, qty, rep, prof, skill, spellID, numMade, reagents, npc, zone, x, y, acqType, recID, recName, vA, vH, vAll, recVendorPrice)
 	local fullName = "Craftsman's Writ: " .. shortName
 	local pouchMeta = ns.WRIT_POUCH_BY_REP[rep]
@@ -437,7 +403,6 @@ local function addWrit(itemID, questID, shortName, reqID, reqName, qty, rep, pro
 	end
 	ns.WRITS[#ns.WRITS + 1] = entry
 	ns.WRIT_BY_ITEM_ID[itemID] = entry
-	ns.WRIT_BY_QUEST_ID[questID] = entry
 end
 
 addWrit(264049, 94249, "Azure Silk Hood", 7048, "Azure Silk Hood", 1, 175, "tailoring", 145, 8760, nil, nil, "Cowardly Peon", "Ashenvale", 78.4, 68.8, "trainer", 0, "", "", "", "", 0)

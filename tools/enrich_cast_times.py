@@ -15,55 +15,32 @@ import argparse
 from collections import Counter
 import csv
 import io
-import os
 from pathlib import Path
 import statistics
-import sys
 from typing import Any, Dict, List, Optional, Tuple
-import urllib.error
-import urllib.request
 
-DEFAULT_BUILD = "1.60.1.71037"
-WAGO_CSV_URL = "https://wago.tools/db2/{table}/csv?build={build}"
+try:
+    from tools._common import (
+        DEFAULT_BUILD,
+        WAGO_CSV_URL,
+        default_cache_dir,
+        fetch_or_load_csv,
+        parse_top_level_recipe_fields,
+    )
+except ImportError:
+    from _common import (
+        DEFAULT_BUILD,
+        WAGO_CSV_URL,
+        default_cache_dir,
+        fetch_or_load_csv,
+        parse_top_level_recipe_fields,
+    )
+
 USER_AGENT = "MerchantMaster-CastTimeEnricher/1.0 (+https://wago.tools)"
 
 TOOLS_DIR = Path(__file__).resolve().parent
 MM_ROOT = TOOLS_DIR.parent
 DEFAULT_CATALOG_PATH = MM_ROOT / "Data_Recipes.lua"
-
-
-def default_cache_dir() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
-    base = Path(local_app_data) if local_app_data else Path.home()
-    return base / "MerchantMaster" / "wago_db2_cache"
-
-
-def fetch_or_load_csv(
-    table: str,
-    build: str,
-    cache_dir: Path,
-    refresh: bool = False,
-    timeout: float = 60.0,
-) -> str:
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    safe_build = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in build)
-    cache_file = cache_dir / f"{table}_{safe_build}.csv"
-    if cache_file.exists() and not refresh:
-        return cache_file.read_text(encoding="utf-8-sig")
-
-    url = WAGO_CSV_URL.format(table=table, build=build)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw_bytes = resp.read()
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Failed to fetch {url}: {exc}") from exc
-
-    text = raw_bytes.decode("utf-8-sig")
-    tmp_file = cache_file.with_suffix(".csv.tmp")
-    tmp_file.write_text(text, encoding="utf-8", newline="")
-    tmp_file.replace(cache_file)
-    return text
 
 
 def parse_spell_cast_times(csv_text: str) -> Dict[int, int]:
@@ -110,108 +87,6 @@ def parse_spell_misc(csv_text: str) -> Dict[int, Tuple[int, int]]:
         elif prev[1] != 0 and diff_id == 0:
             out[spell_id] = (ct_idx, diff_id)
     return out
-
-
-def parse_top_level_recipe_fields(line: str) -> Optional[Tuple[Dict[str, Tuple[str, int, int]], int]]:
-    """Parse top-level key=value fields of an `R({...})` line.
-
-    Returns `(fields, close_brace_pos)` where `fields[key] = (raw_value, val_start, val_end)`,
-    and `close_brace_pos` is the index of the matching `}` in `R({...})`.
-    Returns None if the line is not an `R({...})` recipe call.
-    """
-    stripped = line.lstrip(" \t")
-    if not stripped.startswith("R({"):
-        return None
-    open_brace = line.find("R({") + 2
-    n = len(line)
-    pos = open_brace + 1
-    fields: Dict[str, Tuple[str, int, int]] = {}
-
-    def skip_ws(i: int) -> int:
-        while i < n and line[i] in " \t":
-            i += 1
-        return i
-
-    def scan_string(i: int) -> int:
-        quote = line[i]
-        i += 1
-        while i < n:
-            ch = line[i]
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == quote:
-                return i + 1
-            i += 1
-        return n
-
-    def scan_nested_table(i: int) -> int:
-        depth = 1
-        i += 1
-        while i < n and depth > 0:
-            ch = line[i]
-            if ch in ('"', "'"):
-                i = scan_string(i)
-            elif ch == "{":
-                depth += 1
-                i += 1
-            elif ch == "}":
-                depth -= 1
-                i += 1
-            else:
-                i += 1
-        return i
-
-    while pos < n:
-        pos = skip_ws(pos)
-        if pos >= n:
-            return None
-        if line[pos] == "}":
-            return fields, pos
-
-        # Key: identifier or [expr]
-        if line[pos] == "[":
-            k_start = pos
-            pos += 1
-            while pos < n and line[pos] != "]":
-                if line[pos] in ('"', "'"):
-                    pos = scan_string(pos)
-                else:
-                    pos += 1
-            pos += 1
-            key = line[k_start:pos]
-        else:
-            k_start = pos
-            while pos < n and (line[pos].isalnum() or line[pos] == "_"):
-                pos += 1
-            key = line[k_start:pos]
-        pos = skip_ws(pos)
-        if pos >= n or line[pos] != "=":
-            return None
-        pos += 1
-        pos = skip_ws(pos)
-        if pos >= n:
-            return None
-
-        val_start = pos
-        ch = line[pos]
-        if ch in ('"', "'"):
-            pos = scan_string(pos)
-        elif ch == "{":
-            pos = scan_nested_table(pos)
-        else:
-            while pos < n and line[pos] not in ",}":
-                pos += 1
-            while pos > val_start and line[pos - 1] in " \t":
-                pos -= 1
-        val_end = pos
-        fields[key] = (line[val_start:val_end], val_start, val_end)
-
-        pos = skip_ws(pos)
-        if pos < n and line[pos] in (",", ";"):
-            pos += 1
-
-    return None
 
 
 def _parse_int_literal(raw: Optional[str]) -> Optional[int]:

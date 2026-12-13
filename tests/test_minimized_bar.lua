@@ -687,21 +687,19 @@ do
 		check(realSet[spRec.r[1][1]], "#827 #1: spellID-only craftOrderQueue / spreadQueue resolves compact MP rec.r[1][1]")
 	end
 
-	-- Secret qty guard in writCraftQueue / writTurnInQueue / spreadQueue
+	-- Secret qty guard in writTurnInQueue / spreadQueue
 	local origIsSecV, origIsSecT = _G.issecretvalue, _G.issecrettable
 	local secQty = setmetatable({}, { __tostring = function() error("secret qty touched") end })
 	_G.issecretvalue = function(v) return v == secQty end
 	_G.issecrettable = function(v) return v == secQty end
-	MerchantMasterDB.writCraftQueue = { [2840] = secQty }
 	MerchantMasterDB.writTurnInQueue = { [22600] = secQty }
 	MerchantMasterDB.spreadQueue = { ["spell:7156"] = secQty }
 	MerchantMasterDB.shoppingList = {}
 	MerchantMasterDB.craftOrderQueue = {}
 	local okSecQ, secOut = pcall(app.collectCartQuickRefreshItems)
 	check(okSecQ and type(secOut) == "table" and #secOut == 0,
-		"#827 #1: secret qty values in writCraftQueue/writTurnInQueue/spreadQueue never throw and are skipped")
+		"#827 #1: secret qty values in writTurnInQueue/spreadQueue never throw and are skipped")
 	_G.issecretvalue, _G.issecrettable = origIsSecV, origIsSecT
-	MerchantMasterDB.writCraftQueue = {}
 	MerchantMasterDB.writTurnInQueue = {}
 	MerchantMasterDB.spreadQueue = {}
 

@@ -81,13 +81,7 @@ ns.AHCancelTab = AHCancelTab
 		chipActFillL = { 0.140, 0.380, 0.680, 1.00 },
 		chipActStrokeL = { 0.100, 0.280, 0.520, 1.00 },
 		chipActTextL = { 1.000, 1.000, 1.000, 1.00 },
-		-- Footer / Action buttons (3-tier hierarchy: burgundy Scan, vibrant gold-rimmed crimson CTA, neutral Blizzard Cancel Auction)
-		scanFillD = { 0.500, 0.095, 0.105, 0.96 },
-		scanStrokeD = { 0.740, 0.360, 0.240, 0.86 },
-		scanTextD = { 1.000, 0.910, 0.640, 1.00 },
-		scanFillL = { 0.720, 0.140, 0.160, 1.00 },
-		scanStrokeL = { 0.540, 0.100, 0.120, 0.92 },
-		scanTextL = { 1.000, 0.970, 0.920, 1.00 },
+		-- Footer / Action buttons (vibrant gold-rimmed crimson CTA, neutral Blizzard Cancel Auction)
 		ctaFillD = { 0.680, 0.125, 0.135, 0.98 },
 		ctaStrokeD = { 0.940, 0.700, 0.260, 0.94 },
 		ctaTextD = { 1.000, 0.980, 0.940, 1.00 },
@@ -167,14 +161,6 @@ ns.AHCancelTab = AHCancelTab
 
 	-- Consolidated internal helpers table (keeps per-function upvalues tiny)
 	local H = {}
-
-	function H.chrome()
-		return ns.AHChrome
-	end
-
-	function H.engine()
-		return ns.AHCancelEngine
-	end
 
 	function H.clearHoverFreeze()
 		UI.hoverFreezeActive = false

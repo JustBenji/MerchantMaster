@@ -22,7 +22,7 @@ end
 local dateFn = _G.date or (os and os.date)
 local APPLE_ASSET = "Interface\\AddOns\\" .. tostring(addonName or "MerchantMaster") .. "\\Assets\\apple\\"
 
-local FALLBACK_PALETTES = {
+local FALLBACK_PALETTES = (host._uiHelpers and host._uiHelpers.FALLBACK_PALETTES) or {
     dark = {
         mode = "dark",
         winBg = { 0.110, 0.110, 0.118, 1.0 },
@@ -86,6 +86,12 @@ local FALLBACK_PALETTES = {
 }
 
 local function getPalette()
+    local uih = host._uiHelpers
+    if uih and uih.getPalette then
+        local out, mode = uih.getPalette()
+        UI._palCacheOut = out
+        return out, mode
+    end
     local h = H()
     local theme = h and h.Theme
     local mode = (theme and theme.GetMode and theme.GetMode()) or "dark"
@@ -93,20 +99,16 @@ local function getPalette()
     local pal = (theme and theme.GetActivePalette and theme.GetActivePalette()) or (theme and theme.PALETTES and theme.PALETTES[mode])
     local fb = FALLBACK_PALETTES[mode]
     if not pal then return fb, mode end
-    if pal == UI._palCacheSrc and mode == UI._palCacheMode and UI._palCacheOut then
-        return UI._palCacheOut, mode
-    end
     local out = {}
     for k, v in pairs(pal) do out[k] = v end
     for k, v in pairs(fb) do if out[k] == nil then out[k] = v end end
     out.mode = mode
-    UI._palCacheSrc = pal
-    UI._palCacheMode = mode
-    UI._palCacheOut = out
     return out, mode
 end
 
 local function assetPath(name)
+    local uih = host._uiHelpers
+    if uih and uih.assetPath then return uih.assetPath(name) end
     local h = H()
     local assets = h and h.Theme and h.Theme.ASSETS
     if assets and assets[name] then return assets[name] end
@@ -114,28 +116,17 @@ local function assetPath(name)
 end
 
 local function applyFont(fs, size, weight, flags)
+    local uih = host._uiHelpers
+    if uih and uih.applyFont then uih.applyFont(fs, size, weight, flags); return end
     if type(fs) ~= "table" then return end
     local h = H()
     local theme = h and h.Theme
-    if theme and theme.ApplyFont then
-        theme.ApplyFont(fs, size, weight, flags)
-        return
-    end
+    if theme and theme.ApplyFont then theme.ApplyFont(fs, size, weight, flags); return end
     if fs.SetFont then
         local fonts = theme and theme.FONTS
-        local isSemi = (weight == "semibold" or weight == "bold" or weight == "heavy")
         local fallbackFont = (fonts and fonts.fallback) or _G.STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF"
-        local target = (fonts and (isSemi and fonts.semibold or fonts.regular)) or fallbackFont
-        local sz = tonumber(size) or 12
-        local fl = flags or ""
-        local ok = fs:SetFont(target, sz, fl)
-        local loaded = fs.GetFont and select(1, fs:GetFont())
-        if ok == false or (ok == nil and loaded ~= target) then
-            fs:SetFont(fallbackFont, sz, fl)
-        end
+        fs:SetFont(fallbackFont, tonumber(size) or 12, flags or "")
     end
-    if fs.SetShadowOffset then fs:SetShadowOffset(0, 0) end
-    if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 0) end
 end
 
 local function setFontSize(fs, size, weight)
@@ -143,6 +134,8 @@ local function setFontSize(fs, size, weight)
 end
 
 local function setTextColor(fs, col, fallbackA)
+    local uih = host._uiHelpers
+    if uih and uih.setTextColor then uih.setTextColor(fs, col, fallbackA); return end
     if fs and fs.SetTextColor and col then
         fs:SetTextColor(col[1], col[2], col[3], col[4] or fallbackA or 1)
     end
@@ -174,15 +167,30 @@ local function applySurface(frame, kind, fillCol, strokeCol)
 end
 
 local function groupThousands(n)
-    local s = tostring(n)
-    local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-    if formatted:sub(1, 1) == "," then formatted = formatted:sub(2) end
-    return formatted
+    local uih = host._uiHelpers
+    if uih and uih.formatInt then return uih.formatInt(n) end
+    local rounded = math.floor((tonumber(n) or 0) + 0.5)
+    local neg = rounded < 0
+    if neg then rounded = -rounded end
+    local s = tostring(rounded)
+    local len = #s
+    if len <= 3 then return neg and ("-" .. s) or s end
+    local head = len % 3
+    if head == 0 then head = 3 end
+    local parts = { s:sub(1, head) }
+    for i = head + 1, len, 3 do
+        parts[#parts + 1] = s:sub(i, i + 2)
+    end
+    local out = table.concat(parts, ",")
+    return neg and ("-" .. out) or out
 end
 
 local function formatMoneyApple(v, signed, sectionKey, marketDir)
-    local pal = getPalette()
     if not readable(v) then return "-" end
+    local uih = host._uiHelpers
+    if uih and uih.formatMoney then
+        return uih.formatMoney(v, signed, sectionKey, marketDir)
+    end
     local copper = tonumber(v)
     if not copper or copper ~= copper or copper == math.huge or copper == -math.huge then return "-" end
     local h = H()
@@ -193,43 +201,7 @@ local function formatMoneyApple(v, signed, sectionKey, marketDir)
         local parts = h.Theme.FormatMoneyParts(copper, signed, true, nil, sec, marketDir)
         if type(parts) == "table" and parts.text then return parts.text end
     end
-    local n = math.floor(copper + 0.5)
-    local absN = math.abs(n)
-    local digitHex = pal.hexText
-    local prefix = ""
-    if signed then
-        if n > 0 then
-            digitHex = pal.hexGreen
-            prefix = "|cff" .. digitHex .. "+|r"
-        elseif n < 0 then
-            digitHex = pal.hexRed
-            prefix = "|cff" .. digitHex .. "-|r"
-        else
-            digitHex = pal.hexMuted
-        end
-    elseif n < 0 then
-        digitHex = pal.hexRed
-        prefix = "|cff" .. digitHex .. "-|r"
-    end
-    local unitHex = pal.hexMuted
-    local g = math.floor(absN / 10000)
-    local s = math.floor((absN % 10000) / 100)
-    local c = absN % 100
-    local chunks = {}
-    if g > 0 then
-        chunks[#chunks + 1] = "|cff" .. digitHex .. groupThousands(g) .. "|r|cff" .. unitHex .. "g|r"
-        if s > 0 or c > 0 then
-            chunks[#chunks + 1] = "|cff" .. digitHex .. string.format("%02d", s) .. "|r|cff" .. unitHex .. "s|r"
-        end
-    elseif s > 0 then
-        chunks[#chunks + 1] = "|cff" .. digitHex .. tostring(s) .. "|r|cff" .. unitHex .. "s|r"
-        if c > 0 then
-            chunks[#chunks + 1] = "|cff" .. digitHex .. string.format("%02d", c) .. "|r|cff" .. unitHex .. "c|r"
-        end
-    else
-        chunks[#chunks + 1] = "|cff" .. digitHex .. tostring(c) .. "|r|cff" .. unitHex .. "c|r"
-    end
-    return prefix .. table.concat(chunks, " ")
+    return tostring(math.floor(copper + 0.5))
 end
 
 local PERIODS = { { key = "today", label = "Today" }, { key = "3d", label = "3 Days" }, { key = "7d", label = "7 Days" }, { key = "14d", label = "14 Days" },
@@ -2191,7 +2163,7 @@ local function ensureView(tab)
         view.purchases = action(view.toolbar, "Purchases", 6, -4, function() db().anItemMode = "purchases"; refresh() end, 72)
         view.expired = action(view.toolbar, "Expired / Cancelled", 6, -4, function() db().anItemMode = "relists"; refresh() end, 114)
         view.slow = action(view.toolbar, "Slowing", 6, -4, function() db().anItemMode = "slowing"; refresh() end, 64)
-        view.columns = action(view.toolbar, "Columns", 6, -4, function() UI.ToggleItemColumns(view.columns) end, 64)
+        view.columns = action(view.toolbar, "Columns", 6, -4, function() UI.ShowColumnPicker(view.columns) end, 64)
         view.csv = action(view.toolbar, "Copy CSV", 6, -4, function() copyCsv("items") end, 68)
         local itemRow1 = { view.preset, view.sales, view.purchases, view.expired, view.slow, view.columns, view.csv }
         for i, b in ipairs(itemRow1) do
@@ -2844,8 +2816,6 @@ function UI.Layout(width,height)
     layoutTables(UI.tables); layoutTables(UI.auxTables)
 end
 
-UI.ToggleItemColumns = UI.ShowColumnPicker
-
 function UI.ShowGroupPicker(anchor)
     if UI._charPickerMenu then UI._charPickerMenu:Hide() end
     local vals, seen = { { key="", label="All Categories" } }, { [""]=true }
@@ -3310,13 +3280,9 @@ function UI.ApplyTheme()
     end
 end
 
-local function ensureThemeHook()
-    if UI._themeHooked then return end
-    UI._themeHooked = true
-end
-
 local function registerContentWidget()
     if UI._widgetRegistered or not UI.content then return end
+    UI._themeHooked = true
     local h = H()
     if h and h.Theme and type(h.Theme.RegisterWidget) == "function" then
         UI._widgetRegistered = true
@@ -3411,7 +3377,6 @@ function UI.Refresh(tab, container, status)
         applyFont(UI.filterSummaryFs, 11, "regular")
         setTextColor(UI.filterSummaryFs, pal.textSecondary)
         UI.filterSummaryFs:SetText("")
-        ensureThemeHook()
         registerContentWidget()
     end
     styleSubBar(pal)
@@ -3952,7 +3917,6 @@ end
 function UI.Register()
     if UI.registered or not H() or not app() or not app().ui.makeSidebarDrop then return false end
     createControls()
-    ensureThemeHook()
     styleSubBar(getPalette())
     UI.provider = { controls = UI.controls, sidebarControls = UI.GetSidebarControls, refresh = UI.Refresh, resetFilters = UI.ResetFilters,
         Invalidate = function(kind) if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate(kind) end end,
@@ -5598,12 +5562,7 @@ end
     end
 
     local function daPal()
-        local T = daTheme()
-        if T and T.GetActivePalette then
-            local p = T.GetActivePalette()
-            if type(p) == "table" then return p end
-        end
-        return getPalette()
+        return (getPalette())
     end
 
     local function daLinkColor(pal)
@@ -5696,35 +5655,32 @@ end
             local pal = daPal()
             applySurface(f, kind or "glass_r10", pal[fillKey or "cardBg"] or pal.cardBg, pal[strokeKey or "border"] or pal.border)
         end
-        local studioBg = f:CreateTexture(nil, "BACKGROUND", nil, 2)
-        studioBg:SetPoint("TOPLEFT", 1, -1)
-        studioBg:SetPoint("BOTTOMRIGHT", -1, 1)
-        studioBg:Hide()
-        f._daStudioBg = studioBg
-
-        local topEdge = f:CreateTexture(nil, "BORDER", nil, 3)
-        topEdge:SetPoint("TOPLEFT", 1, -1)
-        topEdge:SetPoint("TOPRIGHT", -1, -1)
-        topEdge:SetHeight(2)
-        topEdge:Hide()
-        f._daTopEdge = topEdge
-
-        local edges = {}
-        for _, side in ipairs({ "top", "bottom", "left", "right" }) do
-            local e = f:CreateTexture(nil, "BORDER", nil, 2)
-            if side == "top" then
-                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("TOPRIGHT", 0, 0); e:SetHeight(1)
-            elseif side == "bottom" then
-                e:SetPoint("BOTTOMLEFT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetHeight(1)
-            elseif side == "left" then
-                e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("BOTTOMLEFT", 0, 0); e:SetWidth(1)
-            else
-                e:SetPoint("TOPRIGHT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetWidth(1)
+        local uih = host._uiHelpers
+        if uih and uih.ensureStudioChrome then
+            uih.ensureStudioChrome(f, "_daStudioBg", "_daBorderEdges", "_daTopEdge")
+        else
+            local studioBg = f:CreateTexture(nil, "BACKGROUND", nil, 2)
+            studioBg:SetPoint("TOPLEFT", 1, -1)
+            studioBg:SetPoint("BOTTOMRIGHT", -1, 1)
+            studioBg:Hide()
+            f._daStudioBg = studioBg
+            local topEdge = f:CreateTexture(nil, "BORDER", nil, 3)
+            topEdge:SetPoint("TOPLEFT", 1, -1)
+            topEdge:SetPoint("TOPRIGHT", -1, -1)
+            topEdge:SetHeight(2)
+            topEdge:Hide()
+            f._daTopEdge = topEdge
+            local edges = {}
+            for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+                local e = f:CreateTexture(nil, "BORDER", nil, 2)
+                if side == "top" then e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("TOPRIGHT", 0, 0); e:SetHeight(1)
+                elseif side == "bottom" then e:SetPoint("BOTTOMLEFT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetHeight(1)
+                elseif side == "left" then e:SetPoint("TOPLEFT", 0, 0); e:SetPoint("BOTTOMLEFT", 0, 0); e:SetWidth(1)
+                else e:SetPoint("TOPRIGHT", 0, 0); e:SetPoint("BOTTOMRIGHT", 0, 0); e:SetWidth(1) end
+                e:Hide(); edges[#edges + 1] = e
             end
-            e:Hide()
-            edges[#edges + 1] = e
+            f._daBorderEdges = edges
         end
-        f._daBorderEdges = edges
         state.studioCards[#state.studioCards + 1] = f
         return f
     end
@@ -7082,14 +7038,15 @@ end
                 edgeCol = (pal and pal.border) or { 0.44, 0.54, 0.66, 1.0 }
                 edgeA = custom and 0.48 or 0.34
             end
-            for idx, e in ipairs(card._daBorderEdges or {}) do
-                if idx <= 2 then
-                    e:SetHeight(edgeThick)
-                else
-                    e:SetWidth(edgeThick)
+            local uih = host._uiHelpers
+            if uih and uih.paintStudioEdges then
+                uih.paintStudioEdges(card._daBorderEdges, edgeThick, edgeCol, edgeA)
+            else
+                for idx, e in ipairs(card._daBorderEdges or {}) do
+                    if idx <= 2 then e:SetHeight(edgeThick) else e:SetWidth(edgeThick) end
+                    e:SetColorTexture(edgeCol[1], edgeCol[2], edgeCol[3], edgeA)
+                    e:Show()
                 end
-                e:SetColorTexture(edgeCol[1], edgeCol[2], edgeCol[3], edgeA)
-                e:Show()
             end
         else
             card._daStudioBg:Hide()
@@ -7853,8 +7810,6 @@ end
             local de = state.deCard
             paintFs(de.titleFs, pal.accentPurple or pal.textMuted)
             paintFs(de.badgeFs, de._badgeColKey and pal[de._badgeColKey] or pal.textBlue or pal.text)
-            paintFs(de.summaryFs, pal.text)
-            paintFs(de.exitFs, de._exitColKey and pal[de._exitColKey] or pal.textSecondary)
             for _, sr in ipairs(de.statRows or {}) do
                 paintFs(sr.lblFs, pal.textSecondary)
                 paintFs(sr.valFs, sr._valColKey and pal[sr._valColKey] or pal.text)
@@ -9140,12 +9095,8 @@ end
                     bindScrollWheel(drawer.hitOverlay)
                     bindScrollWheel(drawer.curveFrame)
                     bindScrollWheel(drawer.curvePlot)
+                    bindScrollWheel(drawer.curveHitOverlay)
                     bindScrollWheel(drawer.emptyFrame)
-                    if type(drawer.curveHits) == "table" then
-                        for hIdx = 0, 23 do
-                            bindScrollWheel(drawer.curveHits[hIdx])
-                        end
-                    end
                 end
                 return drawer
             end
@@ -9235,21 +9186,6 @@ end
         de.badgeFs:SetPoint("LEFT", de.titleFs, "RIGHT", 8, 0)
         de.badgeFs:SetPoint("TOPRIGHT", -12, -10)
         de.badgeFs:SetText("")
-
-        -- Keep summaryFs / exitFs populated for automated test contracts while displaying vertical statRows visually
-        de.summaryFs = makeFs(de, 11, "regular", "LEFT", "text")
-        if de.summaryFs.SetWordWrap then de.summaryFs:SetWordWrap(false) end
-        de.summaryFs:SetPoint("TOPLEFT", 12, -28)
-        de.summaryFs:SetPoint("TOPRIGHT", -12, -28)
-        de.summaryFs:SetHeight(16)
-        de.summaryFs:Hide()
-
-        de.exitFs = makeFs(de, 10, "semibold", "LEFT", "textSecondary")
-        if de.exitFs.SetWordWrap then de.exitFs:SetWordWrap(false) end
-        de.exitFs:SetPoint("TOPLEFT", 12, -46)
-        de.exitFs:SetPoint("TOPRIGHT", -12, -46)
-        de.exitFs:SetHeight(15)
-        de.exitFs:Hide()
 
         de.statRows = {}
         for i = 1, 8 do
@@ -9360,10 +9296,7 @@ end
             gr.gphFs = makeFs(gr, 11, "semibold", "RIGHT", "text")
             if gr.gphFs.SetWordWrap then gr.gphFs:SetWordWrap(false) end
             gr:EnableMouse(true)
-            if gr.EnableMouseWheel then gr:EnableMouseWheel(true) end
-            gr:SetScript("OnMouseWheel", function(_, delta)
-                setScrollOffset((state.scrollOffset or 0) - (tonumber(delta) or 0) * 48)
-            end)
+            bindScrollWheel(gr)
             gr:SetScript("OnEnter", function(self)
                 if not self._spec then return end
                 local sp = self._spec
@@ -9381,9 +9314,7 @@ end
                 if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(gt) end
                 gt:Show()
             end)
-            gr:SetScript("OnLeave", function()
-                if GameTooltip_Hide then GameTooltip_Hide() elseif _G.GameTooltip then _G.GameTooltip:Hide() end
-            end)
+            gr:SetScript("OnLeave", hideTooltip)
             gr:Hide()
             gph.rows[i] = gr
         end
@@ -11690,6 +11621,8 @@ end
         end
         if p.ahNet and p.bestLabel ~= "AH" then
             exitParts[#exitParts + 1] = "AH " .. DA.daMoney(p.ahNet, false)
+        elseif p.isBoP and p.bestLabel ~= "AH" then
+            exitParts[#exitParts + 1] = "AH BoP"
         end
         local fullExitStr = table.concat(exitParts, " | ")
         local compactExitStr = (#exitParts > 2) and (exitParts[1] .. " | " .. exitParts[2]) or fullExitStr
@@ -12335,7 +12268,6 @@ end
                 end
                 state.macroStrip._segKey = ms.segKey or "all"
                 state.macroStrip._macroSummary = ms
-                state.macroStrip._moodCol = dCol
                 if state.macroStrip.textFs then
                     local hexCol = string.format("%02x%02x%02x", math.floor(dCol[1] * 255 + 0.5), math.floor(dCol[2] * 255 + 0.5), math.floor(dCol[3] * 255 + 0.5))
                     state.macroStrip.textFs:SetText(string.format(
@@ -13043,35 +12975,6 @@ end
             end
             DA.setTextColor(de.badgeFs, pal[de._badgeColKey] or pal.textBlue or pal.text)
 
-            local learnedSuffix = (deBD.learnedCasts and deBD.learnedCasts > 0)
-                and ("  ·  Learned: " .. tostring(deBD.learnedCasts) .. " casts")
-                or ""
-            local asSuffix
-            if not asEligibleDE then
-                asSuffix = "  ·  AS (Fixed qty - no bonus)"
-            else
-                asSuffix = asActive
-                    and (baseNetDE and ("  ·  AS (+20% Active; Base " .. DA.daMoney(baseNetDE, false) .. ")") or "  ·  AS (+20% Active)")
-                    or (asDE and ("  ·  AS (+20%) " .. DA.daMoney(asDE, false)) or "")
-            end
-            if not hasNet then
-                de.summaryFs:SetText("DE EV Unpriced  ·  Outcomes shown below (awaiting tracked material prices)" .. learnedSuffix)
-            elseif craftC ~= nil and deProfit ~= nil then
-                local capSuffix = ""
-                if deRow and deRow.profitableCrafts and deRow.profitableCrafts > 0 and deRow.totalProfitCap then
-                    local capCrafts = (deRow.profitableCrafts == math.huge) and "Inf" or (DA.daNum(deRow.profitableCrafts) .. "x")
-                    capSuffix = string.format("  ·  Optimal %s (%s)", capCrafts, DA.daMoney(deRow.totalProfitCap, true))
-                end
-                de.summaryFs:SetText(string.format("Craft %s  ·  DE EV %s (%s%s)%s  ·  Roll %s .. %s%s%s",
-                    DA.daMoney(craftC, false), DA.daMoney(netDE, false), DA.daMoney(deProfit, true),
-                    deMargin and (" · " .. DA.daPct(deMargin, false)) or "",
-                    asSuffix, DA.daMoney(minDE, false), DA.daMoney(maxDE, false), capSuffix, learnedSuffix))
-            else
-                de.summaryFs:SetText(string.format("DE EV %s (%s)%s  ·  Min Roll %s  ·  Max Roll %s%s",
-                    DA.daMoney(netDE, false), (applyAHCut and deCutRate > 0) and ("net " .. DA.formatCutPct(deCutRate) .. " AH") or "gross",
-                    asSuffix, DA.daMoney(minDE, false), DA.daMoney(maxDE, false), learnedSuffix))
-            end
-
             local isBoP = (crec and crec.bop) or (crec and crec.sellable == false) or (deRow and deRow.isBoP)
                 or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID])
                 or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, crec and crec.isEnchant) == false)
@@ -13087,15 +12990,6 @@ end
             if vSell and vSell > bestVal then
                 bestLabel, bestVal = "Vendor", vSell
             end
-            de._exitColKey = (bestLabel == "DE") and "accentGreen" or "textSecondary"
-            DA.setTextColor(de.exitFs, pal[de._exitColKey] or pal.textSecondary)
-            de.exitFs:SetText(string.format("Best Exit: %s (%s)  ·  AH Net %s  ·  DE EV %s  ·  Vendor %s",
-                bestLabel, (bestVal >= 0) and DA.daMoney(bestVal, false) or "-",
-                ahNet and DA.daMoney(ahNet, false) or (isBoP and "BoP" or "-"),
-                netDE and DA.daMoney(netDE, false) or "Unpriced",
-                vSell and DA.daMoney(vSell, false) or "-"))
-            de.summaryFs:Hide()
-            de.exitFs:Hide()
             DA.populateDeStatRows({
                 de = de,
                 hasNet = hasNet,
@@ -13117,6 +13011,7 @@ end
                 bestLabel = bestLabel,
                 bestVal = bestVal,
                 ahNet = ahNet,
+                isBoP = isBoP,
                 vSell = vSell,
                 pal = pal,
             })

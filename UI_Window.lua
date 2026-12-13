@@ -21,17 +21,6 @@ local function screen()
         number(UIParent and UIParent.GetHeight and UIParent:GetHeight(), 1080)
 end
 
-function Window.IsLargeDisplay(sw, sh)
-    if sw == nil or sh == nil then
-        local curW, curH = screen()
-        sw = sw or curW
-        sh = sh or curH
-    end
-    sw = number(sw, 1920)
-    sh = number(sh, 1080)
-    return sw >= LARGE_SCREEN_W and sh >= LARGE_SCREEN_H
-end
-
 function Window.GetPreferredDefaultSize(baseW, baseH, sw, sh)
     local w = math.floor(clamp(baseW, MIN_W, MAX_W, MIN_W) + 0.5)
     local h = math.floor(clamp(baseH, MIN_H, MAX_H, MIN_H) + 0.5)
@@ -529,61 +518,9 @@ end
 
 function Window.LayoutAnalytics(analytics, width, height)
     local ui = analytics and analytics.UI
-    if not ui then return end
-    if type(ui.Layout) == 'function' then
-        local contentH = ui.content and ui.content.GetHeight and ui.content:GetHeight()
-        ui.Layout(width, (type(contentH) == 'number' and contentH > 0) and contentH or height)
-        return
-    end
-    for _, view in pairs(ui.views or {}) do
-        if (view.IsVisible and view:IsVisible()) or (not view.IsVisible and view:IsShown()) then
-            local cards = view.kpis or {}
-            local cardWidth = #cards > 0 and math.max(1, (width - (#cards - 1) * 6) / #cards) or 0
-            for i, card in ipairs(cards) do
-                card:SetWidth(cardWidth); card:ClearAllPoints(); card:SetPoint('TOPLEFT', (i - 1) * (cardWidth + 6), -4)
-                card.title:SetWidth(math.max(1, cardWidth - 16)); card.value:SetWidth(math.max(1, cardWidth - 16))
-            end
-            -- Chart's retained points are already evaluated; a redraw uses no ledger queries.
-            for _, key in ipairs({ 'profit', 'wealth', 'trend' }) do
-                local chart = view[key]
-                if chart then
-                    local half = view.profit ~= nil
-                    local chartWidth = math.max(1, half and (width - 12) / 2 or width)
-                    local height = chart:GetHeight()
-                    chart:SetWidth(chartWidth)
-                    if half and key == 'wealth' then chart:ClearAllPoints(); chart:SetPoint('TOPLEFT', chartWidth + 12, -64) end
-                    chart.plotWidth, chart.plotHeight = math.max(1, chartWidth - 94), math.max(1, height - 66)
-                    chart.plot:SetSize(chart.plotWidth, chart.plotHeight)
-                    chart.title:SetWidth(math.max(1, chartWidth * 0.66)); chart.summary:SetWidth(math.max(1, chartWidth * 0.28))
-                    for i = 1, 3 do
-                        local fraction = (i - 1) / 2
-                        chart.yLabels[i]:ClearAllPoints()
-                        chart.yLabels[i]:SetPoint('RIGHT', chart.plot, 'BOTTOMLEFT', -8, chart.plotHeight * fraction)
-                        chart.xLabels[i]:ClearAllPoints()
-                        chart.xLabels[i]:SetPoint(i == 1 and 'LEFT' or (i == 3 and 'RIGHT' or 'CENTER'), chart.plot, 'BOTTOMLEFT', chart.plotWidth * fraction, -16)
-                    end
-                    if chart.Layout then
-                        chart:Layout(chartWidth, height)
-                    else
-                        local data = key == 'profit' and chart._lastBars or chart._lastSeries
-                        if data and chart.SetData then chart:SetData(data) end
-                    end
-                end
-            end
-            for _, tbl in pairs(ui.tables or {}) do
-                local rp = tbl.resizeParent
-                if rp and ((rp.IsVisible and rp:IsVisible()) or (not rp.IsVisible and rp:IsShown())) and Window.LayoutTable then
-                    Window.LayoutTable(tbl, width, 1)
-                end
-            end
-            for _, tbl in pairs(ui.auxTables or {}) do
-                local rp = tbl.resizeParent
-                if rp and ((rp.IsVisible and rp:IsVisible()) or (not rp.IsVisible and rp:IsShown())) and Window.LayoutTable then
-                    Window.LayoutTable(tbl, width, 1)
-                end
-            end
-        end
-    end
+    if not ui or type(ui.Layout) ~= 'function' then return end
+    local contentH = ui.content and ui.content.GetHeight and ui.content:GetHeight()
+    ui.Layout(width, (type(contentH) == 'number' and contentH > 0) and contentH or height)
 end
 
 local fallbackPositions = {}
@@ -634,7 +571,7 @@ function Window.CycleMode(key, defaultMode)
     return Window.SetMode(key, nextMode)
 end
 
-function Window.ClearMode(key)
+local function clearMode(key)
     if key == nil then
         local mdb = modesDB()
         for k in pairs(mdb) do mdb[k] = nil end
@@ -698,7 +635,7 @@ function Window.ClearSavedPosition(key)
             MerchantMasterDB.windowPositions = {}
         end
         fallbackPositions = {}
-        Window.ClearMode(nil)
+        clearMode(nil)
         return true
     end
     if type(key) == 'string' and key ~= '' then

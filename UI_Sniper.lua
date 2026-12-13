@@ -34,26 +34,6 @@ local LADDER_ROW_HEIGHT = 17
 local SCROLLBAR_WIDTH = 12
 local SECTION_GAP = 8
 
-local DEFAULT_CONFIG = {
-	gapScope = "all",
-	minGapPct = 15,
-	minRoiPct = 15,
-	minProfitCopper = 10000, -- 1g
-	maxSpendCopper = 5000000, -- 500g
-	maxBuyShareDailyPct = 50,
-	minDailySales = 1,
-	minQty = 2,
-	fastSellersFirst = true,
-	vendorMinProfitCopper = 1000, -- 10s
-	vendorIncludeCommodities = true,
-	vendorAutoFromBrowse = true,
-	deMinProfitCopper = 1000, -- 10s
-	deAutoFromBrowse = true,
-	deUseArcaneSalvager = false,
-	deApplyAHCut = true,
-	deQualityFilter = "all",
-}
-
 local DE_QUALITY_LABELS = {
 	all = "All (Green+)",
 	green = "Uncommon",
@@ -635,7 +615,6 @@ local function getMergedDefaults()
 		return uiCache.mergedDefaults
 	end
 	local out = {}
-	for k, v in pairs(DEFAULT_CONFIG) do out[k] = v end
 	if defFn then
 		local ok, engDef = pcall(defFn)
 		if ok and type(engDef) == "table" then
@@ -2904,7 +2883,7 @@ end
 do
 	local H = state._h
 	H.SECTION_GAP = SECTION_GAP
-	H.DEFAULT_CONFIG = DEFAULT_CONFIG
+	H.getMergedDefaults = getMergedDefaults
 	H.GAP_SCOPE_LABELS = GAP_SCOPE_LABELS
 	H.GAP_COLUMNS = GAP_COLUMNS
 	H.normalizeGapScope = normalizeGapScope
@@ -3475,7 +3454,7 @@ local function buildGapView(parent)
 
 	local function syncFilterInputs()
 		local cfg = getConfig()
-		local defs = H.DEFAULT_CONFIG
+		local defs = H.getMergedDefaults()
 		local function setUnfocused(box, text)
 			if not box or (box.HasFocus and box:HasFocus()) then return end
 			box:SetText(text)
@@ -3659,8 +3638,6 @@ local function buildGapView(parent)
 			pillText, pillVar = "Scanning", "info"
 		elseif isNeutral then
 			pillText, pillVar = "Neutral 15%", "warning"
-		elseif hasSnapshotMode() and safeStr(sc.source, ""):lower() == "snapshot" then
-			pillText, pillVar = "Snapshot", "purple"
 		elseif dealsN > 0 then
 			pillText, pillVar = format("%d Deals", dealsN), "positive"
 		elseif not isAtAH() then

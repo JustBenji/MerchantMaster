@@ -168,6 +168,8 @@ local H = {}
 ---------------------------------------------------------------------------------------------------
 -- 1. Core Primitives, Styling & Safe Tooltip Helpers
 ---------------------------------------------------------------------------------------------------
+local CH = ns.GoblinFinanceCharts
+
 function H.charts()
     return ns.GoblinFinanceCharts
 end
@@ -176,11 +178,7 @@ function H.model()
     return ns.GoblinFinanceModel
 end
 
-function H.clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
+H.clamp = CH.Clamp
 
 function H.nowTime()
     if type(_G.GetTime) == "function" then
@@ -199,61 +197,26 @@ function H.isShiftDown()
 end
 
 function H.unpackCol(col, fb)
-    local c = type(col) == "table" and col or fb or C.COLORS.textPrimary
-    return c[1] or 1, c[2] or 1, c[3] or 1, (c[4] ~= nil) and c[4] or 1
+    return CH.UnpackCol(col, fb or C.COLORS.textPrimary)
 end
 
 function H.setTexSolid(tex, col, alphaOv)
-    if not tex then return end
-    local r, g, b, a = H.unpackCol(col, C.COLORS.panel)
-    local aa = alphaOv ~= nil and alphaOv or a
-    if tex.SetColorTexture then
-        tex:SetColorTexture(r, g, b, aa)
-    elseif tex.SetTexture then
-        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
-        if tex.SetVertexColor then tex:SetVertexColor(r, g, b, aa) end
-    end
+    CH.SetSolid(tex, col, alphaOv, C.COLORS.panel)
 end
 
 function H.setTextColor(fs, col, alphaOv)
-    if not fs or not fs.SetTextColor then return end
-    local r, g, b, a = H.unpackCol(col, C.COLORS.textPrimary)
-    fs:SetTextColor(r, g, b, alphaOv ~= nil and alphaOv or a)
+    CH.SetTextColor(fs, col, alphaOv, C.COLORS.textPrimary)
 end
 
-function H.applyFont(fs, size, weight, flags)
-    local ch = H.charts()
-    if ch and type(ch.ApplyFont) == "function" then
-        ch.ApplyFont(fs, size, weight, flags)
-        return
-    end
-    if fs and fs.SetFont then
-        fs:SetFont(_G.STANDARD_TEXT_FONT or "Fonts\\ARIALN.TTF", size or 9, flags or "")
-    end
-end
-
-function H.assetPath(name)
-    local ch = H.charts()
-    if ch and type(ch.AssetPath) == "function" then
-        return ch.AssetPath(name)
-    end
-    return "Interface\\AddOns\\MerchantMaster\\Assets\\goblin_finance\\" .. tostring(name)
-end
+H.applyFont = CH.ApplyFont
+H.assetPath = CH.AssetPath
 
 function H.mkFS(parent, size, weight, justifyH, col, layer)
-    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
-    H.applyFont(fs, size or 9, weight or "regular")
-    if fs.SetJustifyH and justifyH then fs:SetJustifyH(justifyH) end
-    if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
-    if fs.SetWordWrap then fs:SetWordWrap(false) end
-    H.setTextColor(fs, col or C.COLORS.textPrimary)
-    return fs
+    return CH.MakeFS(parent, size or 9, weight, justifyH, col or C.COLORS.textPrimary, layer)
 end
 
 function H.mkSolid(parent, col, layer, sublevel, alphaOv)
-    local tx = parent:CreateTexture(nil, layer or "ARTWORK", nil, sublevel or 1)
-    H.setTexSolid(tx, col, alphaOv)
-    return tx
+    return CH.MakeSolid(parent, col, layer, sublevel, alphaOv, C.COLORS.panel)
 end
 
 function H.mkBorderBox(parent, bgCol, brdCol, layer)
@@ -270,12 +233,8 @@ end
 
 function H.mkPill(parent, textSize, weight, layer)
     local f = CreateFrame("Frame", nil, parent)
-    local bg = f:CreateTexture(nil, layer or "ARTWORK", nil, 1)
-    bg:SetAllPoints(f)
-    if bg.SetTexture then bg:SetTexture(H.assetPath("pill_r4_fill.tga")) end
-    local brd = f:CreateTexture(nil, layer or "ARTWORK", nil, 2)
-    brd:SetAllPoints(f)
-    if brd.SetTexture then brd:SetTexture(H.assetPath("pill_r4_stroke.tga")) end
+    local lyr = layer or "ARTWORK"
+    local bg, brd = CH.CreatePillTextures(f, lyr, 1, lyr, 2)
     local txt = H.mkFS(f, textSize or 8, weight or "semibold", "CENTER", C.COLORS.posBright)
     txt:SetPoint("CENTER", f, "CENTER", 0, 0)
     f._bg = bg
@@ -306,12 +265,7 @@ end
 
 function H.mkChipBtn(parent, textSize, weight)
     local b = CreateFrame("Button", nil, parent)
-    local bg = b:CreateTexture(nil, "BACKGROUND", nil, 1)
-    bg:SetAllPoints(b)
-    if bg.SetTexture then bg:SetTexture(H.assetPath("pill_r4_fill.tga")) end
-    local brd = b:CreateTexture(nil, "ARTWORK", nil, 1)
-    brd:SetAllPoints(b)
-    if brd.SetTexture then brd:SetTexture(H.assetPath("pill_r4_stroke.tga")) end
+    local bg, brd = CH.CreatePillTextures(b, "BACKGROUND", 1, "ARTWORK", 1)
     local txt = H.mkFS(b, textSize or 8, weight or "semibold", "CENTER", C.COLORS.textSecondary)
     txt:SetPoint("CENTER", b, "CENTER", 0, 0)
     b._bg = bg
@@ -437,44 +391,13 @@ function H.mkLegendRamp(parent, rampCols, leftText, rightText, leftCol, rightCol
 end
 
 function H.fmtSigned(v, dec, suffix)
-    local n = tonumber(v)
-    if n == nil or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local d = dec ~= nil and dec or 2
-    local sfx = suffix ~= nil and suffix or "%"
-    local eps = 0.5 * (10 ^ (-d))
-    if abs(n) < eps then n = 0 end
-    local sign = n > 0 and "+" or ""
-    return sign .. format("%." .. tostring(d) .. "f", n) .. sfx
+    return CH.FormatSigned(v, dec, suffix ~= nil and suffix or "%")
 end
 
-function H.fmtGold(v)
-    local n = tonumber(v)
-    if n == nil or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    local an = abs(n)
-    if an > 0 and an < 0.05 then
-        if an < 0.00005 then n = 0 end
-        return format("%.4fg", n)
-    elseif an > 0 and an < 0.25 then
-        if an < 0.0005 then n = 0 end
-        return format("%.3fg", n)
-    end
-    if an < 0.005 then n = 0 end
-    return format("%.2fg", n)
-end
+H.fmtGold = CH.FormatAdaptiveGold
 
 function H.fmtComma(v)
-    local raw = tonumber(v)
-    if raw == nil then return "0" end
-    if raw ~= raw or raw == math.huge or raw == -math.huge then return "--" end
-    local n = floor(abs(raw) + 0.5)
-    if n == 0 then return "0" end
-    local out = format("%.0f", n)
-    while true do
-        local nextOut, k = out:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
-        out = nextOut
-        if k == 0 then break end
-    end
-    return (raw < 0 and "-" or "") .. out
+    return CH.FormatInt(v, "0", "--")
 end
 
 function H.normCorrWin(k)
@@ -694,54 +617,56 @@ function H.rowCtxBadge(d)
     return nil, nil
 end
 
-function H.scrSortCmp(a, b)
-    local sk = H._sortKey or "chg1d"
-    local sd = H._sortDir or -1
-    if sk == "signal" then
-        local va = H.rowTechRank(a, H._sortTf or "1H")
-        local vb = H.rowTechRank(b, H._sortTf or "1H")
-        if va ~= va then va = nil end
-        if vb ~= vb then vb = nil end
-        if va == nil and vb == nil then return (a.sym or "") < (b.sym or "") end
-        if va == nil then return false end
-        if vb == nil then return true end
-        if va == vb then return (a.sym or "") < (b.sym or "") end
-        if sd == 1 then return va < vb else return va > vb end
-    elseif sk == "craftArbPct" then
-        local va, vb = tonumber(a.craftArbPct), tonumber(b.craftArbPct)
-        if va ~= va then va = nil end
-        if vb ~= vb then vb = nil end
-        if va == nil and vb == nil then return (a.sym or "") < (b.sym or "") end
-        if va == nil then return false end
-        if vb == nil then return true end
-        if va == vb then return (a.sym or "") < (b.sym or "") end
-        if sd == 1 then return va < vb else return va > vb end
-    elseif sk == "relVol" then
-        local va = (H._sortTurnStk and a.sellThrough ~= nil) and tonumber(a.sellThrough) or tonumber(a.relVol) or 0
-        local vb = (H._sortTurnStk and b.sellThrough ~= nil) and tonumber(b.sellThrough) or tonumber(b.relVol) or 0
-        if va ~= va then va = 0 end
-        if vb ~= vb then vb = 0 end
-        if va == vb then return (a.sym or "") < (b.sym or "") end
-        if sd == 1 then return va < vb else return va > vb end
-    elseif sk == "vsSma20" then
-        local va = tonumber((a.vsMarketPct ~= nil) and a.vsMarketPct or a.vsSma20) or 0
-        local vb = tonumber((b.vsMarketPct ~= nil) and b.vsMarketPct or b.vsSma20) or 0
+function H.makeScrSortCmp(view)
+    return function(a, b)
+        local sk = view.sortKey or "chg1d"
+        local sd = view.sortDir or -1
+        if sk == "signal" then
+            local va = H.rowTechRank(a, view._sortTf or "1H")
+            local vb = H.rowTechRank(b, view._sortTf or "1H")
+            if va ~= va then va = nil end
+            if vb ~= vb then vb = nil end
+            if va == nil and vb == nil then return (a.sym or "") < (b.sym or "") end
+            if va == nil then return false end
+            if vb == nil then return true end
+            if va == vb then return (a.sym or "") < (b.sym or "") end
+            if sd == 1 then return va < vb else return va > vb end
+        elseif sk == "craftArbPct" then
+            local va, vb = tonumber(a.craftArbPct), tonumber(b.craftArbPct)
+            if va ~= va then va = nil end
+            if vb ~= vb then vb = nil end
+            if va == nil and vb == nil then return (a.sym or "") < (b.sym or "") end
+            if va == nil then return false end
+            if vb == nil then return true end
+            if va == vb then return (a.sym or "") < (b.sym or "") end
+            if sd == 1 then return va < vb else return va > vb end
+        elseif sk == "relVol" then
+            local va = (view._sortTurnStk and a.sellThrough ~= nil) and tonumber(a.sellThrough) or tonumber(a.relVol) or 0
+            local vb = (view._sortTurnStk and b.sellThrough ~= nil) and tonumber(b.sellThrough) or tonumber(b.relVol) or 0
+            if va ~= va then va = 0 end
+            if vb ~= vb then vb = 0 end
+            if va == vb then return (a.sym or "") < (b.sym or "") end
+            if sd == 1 then return va < vb else return va > vb end
+        elseif sk == "vsSma20" then
+            local va = tonumber((a.vsMarketPct ~= nil) and a.vsMarketPct or a.vsSma20) or 0
+            local vb = tonumber((b.vsMarketPct ~= nil) and b.vsMarketPct or b.vsSma20) or 0
+            if va ~= va then va = 0 end
+            if vb ~= vb then vb = 0 end
+            if va == vb then return (a.sym or "") < (b.sym or "") end
+            if sd == 1 then return va < vb else return va > vb end
+        end
+        local va, vb = a[sk], b[sk]
+        if type(va) == "string" or type(vb) == "string" then
+            va, vb = tostring(va or ""), tostring(vb or "")
+            if va == vb then return (a.sym or "") < (b.sym or "") end
+            if sd == 1 then return va < vb else return va > vb end
+        end
+        va, vb = tonumber(va) or 0, tonumber(vb) or 0
         if va ~= va then va = 0 end
         if vb ~= vb then vb = 0 end
         if va == vb then return (a.sym or "") < (b.sym or "") end
         if sd == 1 then return va < vb else return va > vb end
     end
-    local va, vb = a[sk], b[sk]
-    if type(va) == "string" or type(vb) == "string" then
-        va, vb = tostring(va or ""), tostring(vb or "")
-        if va == vb then return (a.sym or "") < (b.sym or "") end
-        if sd == 1 then return va < vb else return va > vb end
-    end
-    va, vb = tonumber(va) or 0, tonumber(vb) or 0
-    if va ~= va then va = 0 end
-    if vb ~= vb then vb = 0 end
-    if va == vb then return (a.sym or "") < (b.sym or "") end
-    if sd == 1 then return va < vb else return va > vb end
 end
 
 function H.showTooltip(owner, title, rightText, rightCol, rows, footer, nRows)
@@ -1228,7 +1153,6 @@ function H.buildTreemapPanel(view)
 
     local pane = ch.CreateTreemapPane(panel._body, {
         onHover = function(td, btn)
-            view._focusedTicker = td.sym
             H.setHoveredTicker(view, td.sym)
             local chgCol = (td.chg1d or 0) >= 0 and C.COLORS.posBright or C.COLORS.negBright
             local arbTxt, arbCol = H.fmtCraftTip(td)
@@ -1246,7 +1170,6 @@ function H.buildTreemapPanel(view)
         end,
         onClick = function(td)
             if not td then return end
-            view._focusedTicker = td.sym
             local now = H.nowTime()
             local isDbl = (view._lastTmSym == td.sym) and ((now - (view._lastTmAt or 0)) <= 0.40) and (now > 0)
             if H.isShiftDown() or isDbl then
@@ -1695,7 +1618,6 @@ function H.scrRowEnter(btn)
     local row = btn._rowData
     if btn._hover then btn._hover:Show() end
     if not view or not row then return end
-    view._focusedTicker = row.sym
     local tfKey = H.activeTechTf(view)
     local t1h = H.rowTechLabel(row, "1H")
     local t1d = H.rowTechLabel(row, "1D")
@@ -2861,11 +2783,9 @@ function H.renderScreener(view, snap)
     for i = n + 1, #sorted do sorted[i] = nil end
     view._scrFilteredCount = n
 
-    H._sortKey = view.sortKey or "chg1d"
-    H._sortDir = view.sortDir or -1
-    H._sortTf = tfKey
-    H._sortTurnStk = turnStk
-    tsort(sorted, H.scrSortCmp)
+    view._sortTf = tfKey
+    view._sortTurnStk = turnStk
+    tsort(sorted, view._scrSortCmp)
 
     local maxOff = max(0, n - C.MAX_SCREENER_ROWS)
     local off = H.clamp(view.screenerOffset or 0, 0, maxOff)
@@ -3711,7 +3631,6 @@ function M.Create(parent, opts)
         _colW = {},
         sortKey = "chg1d",
         sortDir = -1,
-        _focusedTicker = "TITAN",
         _hoveredTicker = nil,
         _lastTmSym = nil,
         _lastTmAt = 0,
@@ -3730,6 +3649,7 @@ function M.Create(parent, opts)
         _h = 780,
     }, Proto)
     f._view = view
+    view._scrSortCmp = H.makeScrSortCmp(view)
 
     H.buildBreadthRibbon(view)
     H.buildTreemapPanel(view)

@@ -329,7 +329,6 @@ ns.AHBuyEngine = AHBuyEngine
 		source = "search", -- "search" | "cart" | "watchlist" | "recent"
 		searchText = "",
 		queryGen = 0,
-		browseGen = 0,
 		browsePending = false,
 		browseLoadingMore = false,
 		browseHasMore = false,
@@ -349,7 +348,6 @@ ns.AHBuyEngine = AHBuyEngine
 		itemRowPool = {},
 		listingsScanned = false,
 		selectedQty = 1,
-		selectedTierIndex = 1,
 		selectedAuctionID = nil,
 		totalBuyableQty = 0,
 		marketRef = nil,
@@ -1509,7 +1507,6 @@ ns.AHBuyEngine = AHBuyEngine
 			return false, chErr or "channel_busy"
 		end
 
-		S.browseGen = S.browseGen + 1
 		S.browseWatchdogSerial = (S.browseWatchdogSerial or 0) + 1
 		local wdSerial = S.browseWatchdogSerial
 		S.browsePending = true
@@ -2130,7 +2127,6 @@ ns.AHBuyEngine = AHBuyEngine
 		S.listingsScanned = false
 		S.totalBuyableQty = 0
 		S.selectedAuctionID = nil
-		S.selectedTierIndex = 1
 		S.selectedQty = math.max(1, safeInt(opts.qty) or preferredQty or 1)
 
 		recordRecent(S.selectedItem)
@@ -2175,7 +2171,6 @@ ns.AHBuyEngine = AHBuyEngine
 	function AHBuyEngine.SelectCommodityTier(tierIndex)
 		local idx = safeInt(tierIndex)
 		if not idx or idx < 1 or idx > #S.commodityListings then return false end
-		S.selectedTierIndex = idx
 		local cum = 0
 		for i = 1, idx do
 			cum = cum + (S.commodityListings[i].buyableQty or 0)
@@ -3371,7 +3366,6 @@ ns.AHBuyEngine = AHBuyEngine
 		wipePooledRows(S.itemListings, S.itemRowPool)
 		S.listingsScanned = false
 		S.selectedQty = 1
-		S.selectedTierIndex = 1
 		S.selectedAuctionID = nil
 		S.totalBuyableQty = 0
 		S.marketRef = nil

@@ -668,7 +668,6 @@ ns.AHChrome = AHChrome
 					hostFrame = ahf,
 					Tabs = {},
 					usedIDs = {},
-					selectedTab = nil,
 				}
 				local root = _G.CreateFrame("Frame", nil, ahf)
 				root:SetSize(10, 10)
@@ -901,10 +900,6 @@ ns.AHChrome = AHChrome
 
 	function AHChrome.IsSpacePendingSync()
 		return spacePendingSync and true or false
-	end
-
-	function AHChrome.GetSpaceBindingState()
-		return activeSpaceOwner, boundSpaceBtn, spaceBound
 	end
 
 	function AHChrome.HookEditBoxForSpace(editBox, syncFn)
@@ -1199,16 +1194,6 @@ ns.AHChrome = AHChrome
 		if bareLow ~= low then
 			hit = set[bareLow]
 			if type(hit) == "string" and hit ~= "" then return hit end
-		end
-
-		if not bareLow:find("%s") then
-			if bareLow:find("-", 1, true) then
-				local firstLow = extractFirstWord(bareLow)
-				if firstLow ~= "" and firstLow ~= bareLow and firstLow ~= curPlay and firstLow ~= curFull then
-					hit = set[firstLow]
-					if type(hit) == "string" and hit ~= "" then return hit end
-				end
-			end
 		end
 		return nil
 	end
@@ -1821,10 +1806,6 @@ ns.AHChrome = AHChrome
 				return hubFrame:IsVisible() and true or false
 			end
 			return hubFrame:IsShown() and true or false
-		end
-
-		function AHChrome.RefreshHubChrome()
-			paintHubChrome()
 		end
 
 		function AHChrome.EnsureHubAttached()

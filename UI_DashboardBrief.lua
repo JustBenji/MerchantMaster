@@ -136,7 +136,6 @@ local function getPalette()
     return {
         mode = "dark",
         cardBg = { 0.11, 0.12, 0.14, 0.94 },
-        cardAltBg = { 0.08, 0.09, 0.11, 0.90 },
         border = { 1, 1, 1, 0.12 },
         separator = { 1, 1, 1, 0.14 },
         text = { 0.96, 0.96, 0.98, 1 },
@@ -146,10 +145,6 @@ local function getPalette()
         accentGreen = { 0.19, 0.82, 0.35, 1 },
         accentOrange = { 1.00, 0.62, 0.16, 1 },
         accentRed = { 1.00, 0.27, 0.23, 1 },
-        accentPurple = { 0.75, 0.35, 0.95, 1 },
-        rowHover = { 1, 1, 1, 0.07 },
-        pillTrack = { 1, 1, 1, 0.09 },
-        pillThumb = { 1, 1, 1, 0.18 },
     }
 end
 
@@ -382,23 +377,6 @@ local function attachAlphaEase(region, durationSec, fromAlpha, toAlpha)
     return ctrl
 end
 
-local function setFallbackLabelPressed(btn, down)
-    if not btn or btn._labelDown == down then return end
-    if btn.IsProtected and btn:IsProtected() and _G.InCombatLockdown and _G.InCombatLockdown() then
-        return
-    end
-    btn._labelDown = down
-    local lfs = btn._label
-    if not lfs then return end
-    lfs:ClearAllPoints()
-    if down then
-        lfs:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-        lfs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 1, -1)
-    else
-        lfs:SetAllPoints()
-    end
-end
-
 local QUESTION_ICON_ID = 134400
 
 local function isPlaceholderItemName(nm)
@@ -611,8 +589,7 @@ end
 function Brief.GetGreeting(hourOverride, playerNameOverride)
     local hr = safeNum(hourOverride, nil)
     if hr == nil then
-        local tbl = fmtDate("*t", nowSec())
-        hr = (type(tbl) == "table" and safeNum(tbl.hour, nil)) or hourFromSec(nowSec())
+        hr = hourFromSec(nowSec())
     end
     hr = clamp(floor(hr), 0, 23)
     local prefix
@@ -1756,7 +1733,7 @@ end
 local function gatherCandidateRecipes(summary)
     local candidates = {}
     local seen = {}
-    local function addRec(rec, weight, isSuggested)
+    local function addRec(rec, isSuggested)
         if type(rec) ~= "table" then return end
         local key = rec.spellID and ("s:" .. tostring(rec.spellID))
             or (rec.outputItemID and ("i:" .. tostring(rec.outputItemID)))
@@ -1765,7 +1742,6 @@ local function gatherCandidateRecipes(summary)
         seen[key] = true
         candidates[#candidates + 1] = {
             recipe = rec,
-            weight = weight or 1,
             isSuggested = isSuggested == true,
         }
     end
@@ -1784,7 +1760,7 @@ local function gatherCandidateRecipes(summary)
         local sp = entry.key:match("^spell:(%d+)$")
         local oid = entry.key:match("^item:(%d+)$")
         local rec = sp and lookupRecipeBySpell(tonumber(sp)) or (oid and lookupRecipeByOutput(tonumber(oid)))
-        if rec then addRec(rec, 1000 + entry.weight, false) end
+        if rec then addRec(rec, false) end
     end
 
     -- 2. Ledger AH_SELL output items that are craftable
@@ -1799,7 +1775,7 @@ local function gatherCandidateRecipes(summary)
     for _, entry in ipairs(ahRanked) do
         if #candidates >= 28 then break end
         local rec = lookupRecipeByOutput(entry.itemID)
-        if rec then addRec(rec, 500 + entry.weight, false) end
+        if rec then addRec(rec, false) end
     end
 
     -- 3. Watchlist favorited recipes
@@ -1812,7 +1788,7 @@ local function gatherCandidateRecipes(summary)
                 if type(ent) == "table" then
                     local rec = (ent.spellID and lookupRecipeBySpell(ent.spellID))
                         or (ent.itemID and lookupRecipeByOutput(ent.itemID))
-                    if rec then addRec(rec, 750, false) end
+                    if rec then addRec(rec, false) end
                 end
             end
         end
@@ -1826,7 +1802,7 @@ local function gatherCandidateRecipes(summary)
                 if #candidates >= 25 then break end
                 local rec = type(row) == "table" and (row.recipe or (row.spellID and lookupRecipeBySpell(row.spellID))
                     or (row.outputItemID and lookupRecipeByOutput(row.outputItemID)))
-                if rec then addRec(rec, 100, true) end
+                if rec then addRec(rec, true) end
             end
         end
     end
@@ -1835,7 +1811,7 @@ local function gatherCandidateRecipes(summary)
             if #candidates >= 25 then break end
             local rec = ns.RECIPES[i]
             if type(rec) == "table" and rec.reagents then
-                addRec(rec, 50, true)
+                addRec(rec, true)
             end
         end
     end
@@ -1937,7 +1913,7 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                 if vendorPrice and vendorPrice <= 0 then vendorPrice = nil end
             end
 
-            local curUnit, curSrc, listedQty
+            local curUnit, listedQty
             if type(getCanonFn) == "function" then
                 local okC, can = pcall(getCanonFn, rgID, ek)
                 if okC and type(can) == "table" then
@@ -1946,15 +1922,14 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                         return nil
                     end
                     curUnit = safeNum(can.price, nil)
-                    curSrc = can.source
                     listedQty = safeNum(can.listed, nil)
                 end
             elseif isActiveEcon then
                 local isVendor = false
                 if type(getCostFn) == "function" then
-                    curUnit, curSrc, isVendor = getCostFn(rgID)
+                    curUnit, _, isVendor = getCostFn(rgID)
                 elseif type(ns.GetItemMarketPrice) == "function" then
-                    curUnit, curSrc = ns.GetItemMarketPrice(rgID)
+                    curUnit = ns.GetItemMarketPrice(rgID)
                 end
                 if isVendor == true then
                     reagentEval[rgID] = false
@@ -2016,7 +1991,6 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                 baselineUnit = roundedBase,
                 unitSaved = unitSaved,
                 dropPct = dropPct,
-                curSrc = curSrc,
                 baseSrc = baseSrc,
             }
             reagentEval[rgID] = rec
@@ -2101,13 +2075,7 @@ end
 local function createCardFrame(parent, borderKey)
     local T = ns.Theme
     local frame = CreateFrame("Frame", nil, parent)
-    if T and T.NineApple then
-        frame._surface = T.NineApple(frame, "glass_r10", "cardBg", borderKey or false, { noSpecular = true })
-    else
-        local bg = frame:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        frame._fallbackBg = bg
-    end
+    frame._surface = T.NineApple(frame, "glass_r10", "cardBg", borderKey or false, { noSpecular = true })
 
     -- Custom Warcraft skin surface & edges (matches UI_Theme CreateKpiCard)
     local skinTile = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -2146,9 +2114,6 @@ local function createCardFrame(parent, borderKey)
             elseif not custom and self._surface.Show then
                 self._surface:Show()
             end
-        elseif self._fallbackBg then
-            self._fallbackBg:SetColorTexture(pal.cardBg[1], pal.cardBg[2], pal.cardBg[3], pal.cardBg[4] or 0.94)
-            if self._fallbackBg.SetShown then self._fallbackBg:SetShown(not custom) end
         end
         if custom and pal.frameBorder and T.GetSkinAsset and T.GetSkin then
             local tex = T.GetSkinAsset(T.GetSkin(), "surface")
@@ -2303,101 +2268,11 @@ local function createCompactKpi(parent, hasWealthBar)
 end
 
 local function createSegmentedFallback(parent, items, opts)
-    local T = ns.Theme
-    if T and type(T.CreateSegmentedControl) == "function" then
-        return T.CreateSegmentedControl(parent, items, opts)
-    end
-    local f = CreateFrame("Frame", nil, parent)
-    local h = (opts and opts.height) or 26
-    f:SetHeight(h)
-    local activeKey = (opts and opts.activeKey) or (items[1] and items[1].key)
-    local buttons = {}
-    local x = 2
-    local ctrl = { frame = f, buttons = buttons }
-    local function paintBtns()
-        local pal = getPalette()
-        local isLight = (pal.mode == "light")
-        for bk, b in pairs(buttons) do
-            local act = (bk == activeKey)
-            local bg = act
-                and (isLight and { 0.14, 0.18, 0.24, 0.16 } or { 0.20, 0.25, 0.34, 0.92 })
-                or (isLight and { 0.93, 0.94, 0.96, 0.92 } or { 0.09, 0.11, 0.15, 0.88 })
-            local brd = act and (pal.accentBlue or pal.border) or (pal.border or { 1, 1, 1, 0.24 })
-            if b._bg then b._bg:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.90) end
-            for _, e in ipairs(b._borders or {}) do
-                e:SetColorTexture(brd[1] or 1, brd[2] or 1, brd[3] or 1, act and 0.85 or 0.32)
-            end
-            setTextColor(b._label, act and pal.text or pal.textSecondary)
-        end
-    end
-    function ctrl:SetActive(k, silent)
-        activeKey = k
-        paintBtns()
-        if not silent and opts and opts.onChange then opts.onChange(k) end
-    end
-    function ctrl:GetActive() return activeKey end
-    function ctrl:UpdateTheme() paintBtns() end
-    for _, def in ipairs(items or {}) do
-        local b = CreateFrame("Button", nil, f)
-        local bw = def.width or max(36, #(def.label or "") * 7 + 14)
-        b:SetSize(bw, h - 4)
-        b:SetPoint("LEFT", f, "LEFT", x, 0)
-        b._bg = b:CreateTexture(nil, "BACKGROUND", nil, 0)
-        b._bg:SetAllPoints()
-        local bT = b:CreateTexture(nil, "BORDER", nil, 1); bT:SetPoint("TOPLEFT", 0, 0); bT:SetPoint("TOPRIGHT", 0, 0); bT:SetHeight(1)
-        local bB = b:CreateTexture(nil, "BORDER", nil, 1); bB:SetPoint("BOTTOMLEFT", 0, 0); bB:SetPoint("BOTTOMRIGHT", 0, 0); bB:SetHeight(1)
-        local bL = b:CreateTexture(nil, "BORDER", nil, 1); bL:SetPoint("TOPLEFT", 0, 0); bL:SetPoint("BOTTOMLEFT", 0, 0); bL:SetWidth(1)
-        local bR = b:CreateTexture(nil, "BORDER", nil, 1); bR:SetPoint("TOPRIGHT", 0, 0); bR:SetPoint("BOTTOMRIGHT", 0, 0); bR:SetWidth(1)
-        b._borders = { bT, bB, bL, bR }
-        local hv = b:CreateTexture(nil, "OVERLAY", nil, 1)
-        hv:SetPoint("TOPLEFT", 1, -1); hv:SetPoint("BOTTOMRIGHT", -1, 1)
-        hv:SetColorTexture(1, 0.98, 0.92, 0.10)
-        hv:Hide()
-        b._hoverTex = hv
-        b._hoverEase = attachAlphaEase(hv, 0.085, 0.0, 1.0)
-        local lbl = makeFS(b, (opts and opts.fontSize) or 11, "semibold", "CENTER")
-        lbl:SetAllPoints()
-        lbl:SetText(def.label or def.key)
-        b._label = lbl
-        b:SetScript("OnEnter", function(self)
-            self._hoverTex:Show()
-            self._hoverEase:Play(false)
-        end)
-        b:SetScript("OnLeave", function(self)
-            self._hoverEase:Stop()
-            self._hoverTex:Hide()
-            setFallbackLabelPressed(self, false)
-        end)
-        b:SetScript("OnMouseDown", function(self) setFallbackLabelPressed(self, true) end)
-        b:SetScript("OnMouseUp", function(self) setFallbackLabelPressed(self, false) end)
-        b:SetScript("OnClick", function() ctrl:SetActive(def.key, false) end)
-        buttons[def.key] = b
-        x = x + bw + 2
-    end
-    f:SetWidth(x + 2)
-    paintBtns()
-    return ctrl
+    return ns.Theme.CreateSegmentedControl(parent, items, opts)
 end
 
 local function createBadgeFallback(parent, text, variant, opts)
-    local T = ns.Theme
-    if T and type(T.CreateBadgePill) == "function" then
-        return T.CreateBadgePill(parent, text, variant, opts)
-    end
-    local f = CreateFrame("Frame", nil, parent)
-    f:SetSize(80, (opts and opts.height) or 20)
-    local lbl = makeFS(f, (opts and opts.fontSize) or 10, "semibold", "CENTER")
-    lbl:SetAllPoints()
-    lbl:SetText(text or "")
-    local pill = { frame = f, label = lbl, variant = variant or "neutral" }
-    function pill:SetVariant(newVar, newText)
-        if newVar then self.variant = newVar end
-        if newText ~= nil then lbl:SetText(tostring(newText)) end
-        local pal = getPalette()
-        setTextColor(lbl, pal.textSecondary)
-        f:SetWidth(max(36, #(lbl:GetText() or "") * 6 + 12))
-    end
-    return pill
+    return ns.Theme.CreateBadgePill(parent, text, variant, opts)
 end
 
 local function attachTooltip(ctrl, titleOrFn, bodyOrFn, anchor)
@@ -2507,7 +2382,7 @@ local function createBentoPanel(parent, titleText)
     scrollHit:Hide()
     card.scrollHit = scrollHit
 
-    local sbState = { maxOff = 0, bodyH = 200, thumbH = 24, travel = 0, thumbTopY = 0, dragging = false, dragStartY = 0, dragStartOff = 0 }
+    local sbState = { maxOff = 0, thumbH = 24, travel = 0, thumbTopY = 0, dragging = false, dragStartY = 0, dragStartOff = 0 }
     local function stopScrollDrag()
         sbState.dragging = false
         if scrollHit.SetScript then scrollHit:SetScript("OnUpdate", nil) end
@@ -2587,7 +2462,6 @@ local function createBentoPanel(parent, titleText)
         local ratio = clamp((offset or 0) / maxOff, 0, 1)
         local thumbTopRel = floor(travel * ratio + 0.5)
         local yOff = -(2 + insetTop) - thumbTopRel
-        sbState.bodyH = bodyH
         sbState.thumbH = thumbH
         sbState.travel = travel
         sbState.thumbTopY = thumbTopRel
@@ -3157,8 +3031,11 @@ function Brief.Create(parent, opts)
             _G.GameTooltip:AddLine(tostring(a.recipeName) .. " <- " .. tostring(a.reagentName), 1, 1, 1)
             _G.GameTooltip:AddDoubleLine("Baseline -> Now", format("%s -> %s (%.1f%%)",
                 formatCopper(a.baselineUnit, false), formatCopper(a.curUnit, false), a.dropPct or 0))
-            _G.GameTooltip:AddDoubleLine("Craft Savings (x" .. tostring(a.reagentQty) .. ")",
-                "-" .. formatCopper(a.craftSaved, false) .. " cost (+" .. formatCopper(a.craftSaved, false) .. "/craft)")
+            local craftTip = "-" .. formatCopper(a.craftSaved, false) .. "/craft"
+            if (a.numMade or 1) > 1 and a.perItemSaved then
+                craftTip = craftTip .. " (-" .. formatCopper(a.perItemSaved, false) .. "/item)"
+            end
+            _G.GameTooltip:AddDoubleLine("Craft Savings (x" .. tostring(a.reagentQty) .. ")", craftTip)
             _G.GameTooltip:AddLine("Left-Click: Recipe Deep Analysis", 0.65, 0.78, 0.95)
             _G.GameTooltip:AddLine("Right-Click: Reagent Deep Analysis", 0.65, 0.78, 0.95)
             _G.GameTooltip:AddLine("Shift-Click: Add Reagent to Cart", 0.45, 0.90, 0.55)

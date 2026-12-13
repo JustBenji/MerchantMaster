@@ -58,7 +58,6 @@ local C = {
     MAX_SPOT_AREA_STRIPS = 160,
     MAX_SPOT_BASE = 24,
     MAX_SPOT_X_LABELS = 5,
-    MAX_ACT_ROWS = 5,
     MAX_RAIL_TILES = 5,
     RAIL_VISIBLE_TILES = 5,
     RAIL_TILE_GAP = 6,
@@ -334,38 +333,14 @@ function H.formatThousandsInt(n)
 end
 
 function H.formatCopper(copper, signed, marketDir)
-    local T = ns.Theme
-    if T and type(T.HasEffectiveCurrencyOverride) == "function" and T.HasEffectiveCurrencyOverride("overview_goblintv")
-        and type(T.FormatCurrency) == "function" then
-        return T.FormatCurrency(copper, { section = "overview_goblintv", signed = signed, marketDir = marketDir })
+    local Model = ns.DashboardBloombergModel
+    if Model and type(Model.FormatCopper) == "function" then
+        return Model.FormatCopper(copper, signed, marketDir)
     end
     local v = H.safeNum(copper, 0) or 0
     local av = floor(abs(v) + 0.5)
     local neg = (v < 0 and av > 0)
     local pfx = neg and "-" or ((signed and av > 0) and "+" or "")
-    if av >= 10000000 then
-        local rg = floor(av / 10000 + 0.5)
-        return format("%s%sg", pfx, H.formatThousandsInt(rg))
-    elseif av >= 10000 then
-        local totS = floor(av / 100 + 0.5)
-        local rg = floor(totS / 100)
-        local rs = totS % 100
-        if rg >= 1000 then
-            local rg2 = floor(av / 10000 + 0.5)
-            return format("%s%sg", pfx, H.formatThousandsInt(rg2))
-        end
-        return (rs > 0) and format("%s%dg %ds", pfx, rg, rs) or format("%s%dg", pfx, rg)
-    elseif av >= 1000 then
-        local totS = floor(av / 100 + 0.5)
-        if totS >= 100 then
-            return format("%s1g", pfx)
-        end
-        return format("%s%ds", pfx, totS)
-    elseif av >= 100 then
-        local s = floor(av / 100)
-        local c = av % 100
-        return (c > 0) and format("%s%ds %dc", pfx, s, c) or format("%s%ds", pfx, s)
-    end
     return format("%s%dc", pfx, av)
 end
 
@@ -1207,26 +1182,6 @@ function H.resolveEconKey(override)
         local ok, ek = pcall(Model.ResolveEconKey, override)
         if ok and not H.isSecret(ek) and type(ek) == "string" and ek ~= "" then return ek end
     end
-    local function isPlaceholder(s)
-        if H.isSecret(s) or type(s) ~= "string" or s == "" then return true end
-        local lo = s:lower()
-        return lo == "auto" or lo == "tsm_alt" or lo == "region"
-    end
-    local req = (not isPlaceholder(override)) and override or nil
-    if type(ns.ResolveEconKey) == "function" then
-        local ok, ek = pcall(ns.ResolveEconKey, req)
-        if ok and not isPlaceholder(ek) then return ek end
-    end
-    if req then return req end
-    if ns.DetectActiveEconomy then
-        local ok, ek = pcall(ns.DetectActiveEconomy)
-        if ok and not isPlaceholder(ek) then return ek end
-    end
-    local Store = ns.Analytics and ns.Analytics.Store
-    if Store and type(Store.CurrentCharAndEcon) == "function" then
-        local ok, _, ek = pcall(Store.CurrentCharAndEcon)
-        if ok and not isPlaceholder(ek) then return ek end
-    end
     return "Normal-Horde"
 end
 
@@ -1846,10 +1801,6 @@ function H.paintRailTileCard(tile, tileH, isSel, pal)
         tile.plateBg:SetColorTexture(pc[1], pc[2], pc[3], pc[4])
         tile.plateBg._mmGradSig = nil
         tile.plateBg:Show()
-    end
-
-    if tile.glowBg then
-        tile.glowBg:Hide()
     end
 
     if tile.edges then
@@ -2660,7 +2611,6 @@ function H.emptySnapshot(econKey, rangeKey, filterKey, freshness)
         filterKey = filterKey or "all",
         allStocks = {},
         stocks = {},
-        mostActive = {},
         slides = {
             { id = "vol_price", kind = "vol_price", title = "Market Supply vs Min Price", points = {} },
             { id = "wealth", kind = "wealth", title = "Net Worth Trajectory", points = {} },
@@ -3567,115 +3517,8 @@ function Builders.buildSpotlightPanel(ctx)
         priceFs = priceFs, deltaFs = deltaFs, deltaSubFs = deltaSubFs,
         stat1L = stat1L, stat1R = stat1R, stat2L = stat2L, stat2R = stat2R, statSep = statSep,
         canvas = canvas, topGraph = topGraph, botGraph = botGraph,
-        -- Backwards-compatible aliases to topGraph
-        plotWell = topGraph.plotWell, legendFs = topGraph.legendFs, styleChip = topGraph.styleChip,
-        midGrid = topGraph.midGrid, vGrid = topGraph.vGrid,
-        hiPillBg = topGraph.hiPillBg, loPillBg = topGraph.loPillBg,
-        hiFs = topGraph.hiFs, loFs = topGraph.loFs,
-        xStartFs = topGraph.xLabels[1], xEndFs = topGraph.xLabels[2], emptyFs = topGraph.emptyFs,
-        bodyPool = topGraph.bodyPool, dotPool = topGraph.dotPool, baseDots = topGraph.baseDots,
-        areaPool = topGraph.areaPool, wickPool = topGraph.wickPool,
-        glowPool = topGraph.glowPool, linePool = topGraph.linePool,
     }
     ctx.view.spotlightPanel = panel
-end
-
-function Builders.buildActivePanel(ctx)
-    local panel = H.createCard(ctx.view, "cardBg", "border", "neutral", 25)
-
-    local hdr = CreateFrame("Frame", nil, panel)
-    hdr:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
-    hdr:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0)
-    hdr:SetHeight(28)
-
-    local titleFs = H.makeFS(hdr, 11, "semibold", "LEFT")
-    titleFs:SetPoint("LEFT", hdr, "LEFT", 10, 0)
-    titleFs:SetText("MOST ACTIVE")
-
-    local subFs = H.makeFS(hdr, 9, "regular", "RIGHT")
-    subFs:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
-    subFs:SetText("30D LEDGER")
-
-    local hdrSep = panel:CreateTexture(nil, "BORDER")
-    hdrSep:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -28)
-    hdrSep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -28)
-    hdrSep:SetHeight(1)
-
-    local body = CreateFrame("Frame", nil, panel)
-    body:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -30)
-    body:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, 4)
-
-    local emptyFs = H.makeFS(body, 10, "regular", "CENTER")
-    emptyFs:SetPoint("LEFT", body, "LEFT", 10, 0)
-    emptyFs:SetPoint("RIGHT", body, "RIGHT", -10, 0)
-    emptyFs:SetWordWrap(true)
-    if emptyFs.SetMaxLines then emptyFs:SetMaxLines(2) end
-    emptyFs:SetText("No ledger activity yet")
-    emptyFs:Hide()
-
-    local rows = {}
-    for i = 1, C.MAX_ACT_ROWS do
-        local row = CreateFrame("Button", nil, body)
-        row.hl = row:CreateTexture(nil, "BACKGROUND")
-        row.hl:SetAllPoints()
-        row.hl:Hide()
-        row._hlEase = H.attachAlphaEase(row.hl, 0.085, 0.25, 1.0)
-
-        row.selBar = row:CreateTexture(nil, "ARTWORK")
-        row.selBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
-        row.selBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2)
-        row.selBar:SetWidth(2)
-        row.selBar:Hide()
-
-        row.deltaFs = H.makeFS(row, 10, "semibold", "RIGHT")
-        row.deltaFs:SetWidth(58)
-        row.deltaFs:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-
-        row.priceFs = H.makeFS(row, 11, "semibold", "RIGHT")
-        row.priceFs:SetWidth(56)
-        row.priceFs:SetPoint("RIGHT", row.deltaFs, "LEFT", -4, 0)
-
-        row.countFs = H.makeFS(row, 10, "regular", "RIGHT")
-        row.countFs:SetWidth(32)
-        row.countFs:SetPoint("RIGHT", row.priceFs, "LEFT", -4, 0)
-
-        row.nameFs = H.makeFS(row, 11, "semibold", "LEFT")
-        row.nameFs:SetPoint("LEFT", row, "LEFT", 7, 0)
-        row.nameFs:SetPoint("RIGHT", row.countFs, "LEFT", -4, 0)
-
-        row.sep = row:CreateTexture(nil, "BORDER")
-        row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 0)
-        row.sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -6, 0)
-        row.sep:SetHeight(1)
-
-        row:SetScript("OnEnter", function(self)
-            local r, g, b, a = H.getHoverColor(H.getPalette())
-            self.hl:SetColorTexture(r, g, b, a)
-            self.hl:Show()
-            if self._hlEase then self._hlEase:Play(false) end
-            Render.showStockTooltip(ctx, self, self._stock, "Click to inspect in Market Spotlight")
-        end)
-        row:SetScript("OnLeave", function(self)
-            if self._hlEase then self._hlEase:Stop() end
-            self.hl:Hide()
-            if _G.GameTooltip then _G.GameTooltip:Hide() end
-        end)
-        row:SetScript("OnClick", function(self)
-            if self._stock and self._stock.key then
-                ctx.view:SelectStock(self._stock.key, false)
-            end
-        end)
-        row:Hide()
-        rows[i] = row
-    end
-
-    panel:Hide()
-    ctx.active = {
-        panel = panel, hdr = hdr, titleFs = titleFs, subFs = subFs,
-        hdrSep = hdrSep, body = body, emptyFs = emptyFs, rows = rows,
-    }
-    ctx.view.activePanel = panel
-    ctx.view._active = ctx.active
 end
 
 function Builders.buildTimingPanel(ctx)
@@ -3777,30 +3620,6 @@ function Builders.buildRailPanel(ctx)
         { key = "crafts",    label = "Crafts", tipTitle = "Tracked Crafts", tipBody = "Show craftable recipes with live margin and cost data." },
         { key = "reagents",  label = "Mats",   tipTitle = "Tracked Reagents & Mats", tipBody = "Show standalone reagents and trade materials." },
     }
-    local function filterRailStocks(allStocks, filterKey)
-        local Model = ns.DashboardBloombergModel
-        if Model and type(Model.FilterStocks) == "function" then
-            return Model.FilterStocks(allStocks, filterKey)
-        end
-        local out = {}
-        for i = 1, #(allStocks or {}) do
-            local st = allStocks[i]
-            local keep = true
-            if filterKey == "watchlist" then
-                keep = (st.isWatched == true)
-            elseif filterKey == "crafts" then
-                keep = (st.kind == "recipe" or (st.craftCount or 0) > 0)
-            elseif filterKey == "reagents" then
-                local buyC = st.buyCount or 0
-                local craftC = st.craftCount or 0
-                keep = (st.kind == "item")
-                    and ((buyC > 0 and buyC >= craftC) or (craftC == 0 and st.isReagent == true))
-            end
-            if keep then out[#out + 1] = st end
-        end
-        return out
-    end
-
     local filterBtns = {}
     for idx, def in ipairs(defs) do
         local b = H.createMiniButton(filterBar, def.label, 42, 22, 10, function()
@@ -3810,7 +3629,10 @@ function Builders.buildRailPanel(ctx)
             local canAnim = H.isViewVisible(ctx.view) and not H.animationsDisabled()
             if ctx.state.snap and type(ctx.state.snap.allStocks) == "table" then
                 ctx.state.snap.filterKey = def.key
-                ctx.state.snap.stocks = filterRailStocks(ctx.state.snap.allStocks, def.key)
+                local Model = ns.DashboardBloombergModel
+                ctx.state.snap.stocks = (Model and type(Model.FilterStocks) == "function")
+                    and Model.FilterStocks(ctx.state.snap.allStocks, def.key)
+                    or ctx.state.snap.allStocks
                 if not ctx.state.selectedKey and ctx.state.snap.stocks[1] then
                     ctx.state.selectedStock = ctx.state.snap.stocks[1]
                     ctx.state.selectedKey = ctx.state.selectedStock.key
@@ -3876,12 +3698,6 @@ function Builders.buildRailPanel(ctx)
         tile.plateBg = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
         tile.plateBg:SetAllPoints(tile)
         tile.plateBg:Hide()
-
-        tile.glowBg = tile:CreateTexture(nil, "BACKGROUND", nil, 1)
-        tile.glowBg:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 1, 1)
-        tile.glowBg:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -1, 1)
-        tile.glowBg:SetHeight(24)
-        tile.glowBg:Hide()
 
         tile.hl = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
         tile.hl:SetPoint("TOPLEFT", tile, "TOPLEFT", 1, -1)
@@ -5357,12 +5173,14 @@ function Render.renderSpotlight(ctx)
     end
 
     local chartStyle = (ctx.state.chartStyle == "candles") and "candles" or "line"
-    if sp.styleChip then
-        sp.styleChip.label:SetText(chartStyle == "candles" and "Candles" or "Line")
-        sp.styleChip._active = (chartStyle == "candles")
-        sp.styleChip:Paint(pal)
+    local topStyleChip = sp.topGraph and sp.topGraph.styleChip
+    if topStyleChip then
+        topStyleChip.label:SetText(chartStyle == "candles" and "Candles" or "Line")
+        topStyleChip._active = (chartStyle == "candles")
+        topStyleChip:Paint(pal)
     end
 
+    local topLegendFs = sp.topGraph and sp.topGraph.legendFs
     if not st then
         Render.hideSpotlightSlotPools(sp.topGraph)
         Render.hideSpotlightSlotPools(sp.botGraph)
@@ -5375,7 +5193,7 @@ function Render.renderSpotlight(ctx)
         sp.stat1R:SetText("Activity: 0")
         sp.stat2L:SetText("Avg: --")
         sp.stat2R:SetText("Profit: --")
-        if sp.legendFs then sp.legendFs:SetText("") end
+        if topLegendFs then topLegendFs:SetText("") end
         if sp.topGraph and sp.topGraph.titleFs then
             sp.topGraph.titleFs:SetText("")
             sp.topGraph.titleFs:Hide()
@@ -5498,11 +5316,11 @@ function Render.renderSpotlight(ctx)
     local redHex = isLight and "c02620" or "ff524d"
     local amberHex = isLight and "8f3800" or "ffa63d"
     local mutHex = isLight and "525866" or "b8c4d4"
-    if sp.legendFs then
+    if topLegendFs then
         if chartStyle == "candles" then
-            sp.legendFs:SetText(format("|cff%s+Up|r |cff%s-Dn|r", greenHex, redHex))
+            topLegendFs:SetText(format("|cff%s+Up|r |cff%s-Dn|r", greenHex, redHex))
         else
-            sp.legendFs:SetText(format("|cff%sPrice|r |cff%s-- Avg|r", amberHex, mutHex))
+            topLegendFs:SetText(format("|cff%sPrice|r |cff%s-- Avg|r", amberHex, mutHex))
         end
     end
 
@@ -5520,69 +5338,6 @@ function Render.renderSpotlight(ctx)
         sp.botGraph, pts24, st.baseline24h or st.baseline,
         price, "Intraday (24h)", chartStyle, pal, ct, false, true
     )
-end
-
-function Render.renderActive(ctx)
-    local ap = ctx.active
-    local pal = H.getPalette()
-    local isLight = (pal.mode == "light")
-    local list = (ctx.state.snap and ctx.state.snap.mostActive) or {}
-    if #list == 0 then
-        for i = 1, C.MAX_ACT_ROWS do ap.rows[i]:Hide() end
-        ap.emptyFs:Show()
-        return
-    end
-    ap.emptyFs:Hide()
-
-    local bw = max(120, H.safeNum(ap.body:GetWidth(), 240) or 240)
-    local bh = max(90, H.safeNum(ap.body:GetHeight(), 140) or 140)
-    local rowCount = min(C.MAX_ACT_ROWS, #list)
-    local rowH = H.clamp(floor(bh / C.MAX_ACT_ROWS), 22, 42)
-    local deltaW = (bw < 260) and 48 or 58
-    local maxPriceW = max(52, min(floor(bw * 0.34), bw - 195))
-    local priceW = H.currencyColW("overview_goblintv", false, 52, 0, maxPriceW)
-    local sepCol = pal.glassSep or pal.separator or { 1, 1, 1, 0.14 }
-    local accCol = pal.accentOrange or { 1, 0.6, 0.18, 1 }
-
-    for i = 1, C.MAX_ACT_ROWS do
-        local row = ap.rows[i]
-        local st = list[i]
-        if st then
-            row._stock = st
-            row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", ap.body, "TOPLEFT", 0, -((i - 1) * rowH))
-            row:SetSize(bw, rowH)
-            if row.deltaFs then row.deltaFs:SetWidth(deltaW) end
-            if row.priceFs then row.priceFs:SetWidth(priceW) end
-
-            local actCount = floor(H.safeNum(st.activityScore, 0) or 0)
-            row.nameFs:SetText(H.formatNaturalItemName(st))
-            H.setTextColor(row.nameFs, pal.text)
-            if row.countFs then
-                row.countFs:SetWidth(actCount > 0 and 24 or 1)
-                row.countFs:SetText(actCount > 0 and ("x" .. tostring(actCount)) or "")
-                H.setTextColor(row.countFs, pal.textMuted)
-            end
-
-            local price = H.safeNum(st.primaryPrice, H.safeNum(st.ahPrice, 0)) or 0
-            row.priceFs:SetText(H.formatCopper(price, false))
-            H.setTextColor(row.priceFs, pal.text)
-
-            local dPct = H.safeNum(st.deltaPct, 0) or 0
-            row.deltaFs:SetText(H.formatPct(dPct))
-            H.setTextColor(row.deltaFs, H.deltaColor(dPct, pal, "textSecondary"))
-
-            local isSel = (ctx.state.selectedKey == st.key)
-            row.selBar:SetColorTexture(accCol[1], accCol[2], accCol[3], 0.95)
-            row.selBar:SetShown(isSel)
-            row.sep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.24 or 0.16)
-            row.sep:SetShown(i < rowCount)
-            row:Show()
-        else
-            row._stock = nil
-            row:Hide()
-        end
-    end
 end
 
 function Render.renderTiming(ctx)
@@ -6098,11 +5853,10 @@ function Render.layoutView(ctx, w, h)
         ctx.news.statusPill:SetWidth((col1W < 460) and 68 or 78)
     end
 
-    -- Column 2: Full Dual-Graph Spotlight (~80-88%) + compact Coming Up / Timing (86..152px); Most Active hidden
+    -- Column 2: Full Dual-Graph Spotlight (~80-88%) + compact Coming Up / Timing (86..152px)
     local col2Avail = bodyH - gap
     local timH = H.clamp(floor(col2Avail * 0.20), 86, 152)
     local spotH = col2Avail - timH
-    local actH = 0
 
     ctx.spot.panel:ClearAllPoints()
     ctx.spot.panel:SetPoint("TOPLEFT", ctx.view, "TOPLEFT", col2X, -bodyTop)
@@ -6124,9 +5878,6 @@ function Render.layoutView(ctx, w, h)
         ctx.spot.botGraph.frame:SetPoint("TOPLEFT", ctx.spot.canvas, "TOPLEFT", 0, -(topGH + graphGap))
         ctx.spot.botGraph.frame:SetSize(spotCanvasW, botGH)
     end
-
-    ctx.active.panel:Hide()
-    ctx.active.body:SetSize(max(100, col2W - 8), 110)
 
     local timY = bodyTop + spotH + gap
     ctx.timing.panel:ClearAllPoints()
@@ -6164,7 +5915,7 @@ function Render.layoutView(ctx, w, h)
         bannerH = bannerH, bodyTop = bodyTop, bodyH = bodyH,
         col1W = col1W, col2W = col2W, col3W = col3W,
         stageH = stageH, newsH = newsH,
-        spotH = spotH, actH = actH, timH = timH,
+        spotH = spotH, timH = timH,
         banner = bannerRects.banner,
         bloomBadge = bannerRects.bloomBadge,
         greeting = bannerRects.greeting,
@@ -6178,7 +5929,6 @@ function Render.layoutView(ctx, w, h)
         spotlightPanel = { x = col2X, y = bodyTop, w = col2W, h = spotH },
         spotTopGraph = { x = col2X + 8, y = bodyTop + 97, w = spotCanvasW, h = topGH },
         spotBotGraph = { x = col2X + 8, y = bodyTop + 97 + topGH + graphGap, w = spotCanvasW, h = botGH },
-        activePanel = { x = col2X, y = bodyTop + spotH, w = 0, h = 0, hidden = true },
         timingPanel = { x = col2X, y = timY, w = col2W, h = timH },
         railPanel = { x = col3X, y = bodyTop, w = col3W, h = bodyH },
         railBody = { x = col3X + 4, y = bodyTop + 35, w = max(120, col3W - 8), h = railBodyH },
@@ -6190,7 +5940,6 @@ function Render.layoutView(ctx, w, h)
         Render.renderTickerStrip(ctx)
         Render.renderNews(ctx)
         Render.renderSpotlight(ctx)
-        Render.renderActive(ctx)
         Render.renderTiming(ctx)
         Render.renderRail(ctx)
     end
@@ -6312,7 +6061,6 @@ function Render.applyThemeView(ctx, chromeOnly)
     ctx.stage.panel:PaintCard(pal)
     ctx.news.panel:PaintCard(pal)
     ctx.spot.panel:PaintCard(pal)
-    ctx.active.panel:PaintCard(pal)
     ctx.timing.panel:PaintCard(pal)
     ctx.rail.panel:PaintCard(pal)
 
@@ -6400,8 +6148,6 @@ function Render.applyThemeView(ctx, chromeOnly)
     H.setTextColor(ctx.spot.stat1L, spotStatCol)
     H.setTextColor(ctx.spot.stat1R, spotStatCol)
     H.setTextColor(ctx.spot.stat2L, spotStatCol)
-    H.setTextColor(ctx.spot.hiFs, pal.textMuted)
-    H.setTextColor(ctx.spot.loFs, pal.textMuted)
     if ctx.spot.topGraph then
         H.applyFont(ctx.spot.topGraph.titleFs, 10, "bold")
         H.setTextColor(ctx.spot.topGraph.titleFs, spotSlotTitleCol)
@@ -6414,16 +6160,9 @@ function Render.applyThemeView(ctx, chromeOnly)
     end
     ctx.spot.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
     ctx.spot.statSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.24 or 0.16)
-    if ctx.spot.styleChip then ctx.spot.styleChip:Paint(pal) end
+    if ctx.spot.topGraph and ctx.spot.topGraph.styleChip then ctx.spot.topGraph.styleChip:Paint(pal) end
     ctx.spot.pinBtn:Paint(pal)
     ctx.spot.deepBtn:Paint(pal)
-
-    -- Most Active chrome
-    H.applyFont(ctx.active.titleFs, 11, "semibold")
-    H.setTextColor(ctx.active.titleFs, amberText)
-    H.setTextColor(ctx.active.subFs, pal.textMuted)
-    H.setTextColor(ctx.active.emptyFs, pal.textMuted)
-    ctx.active.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
 
     -- Timing footer chrome ("Peak Windows | Best Trade Hours")
     ctx.timing.watchBtn:Paint(pal)
@@ -6445,7 +6184,6 @@ function Render.applyThemeView(ctx, chromeOnly)
         Render.renderTickerStrip(ctx)
         Render.renderNews(ctx)
         Render.renderSpotlight(ctx)
-        Render.renderActive(ctx)
         Render.renderRail(ctx)
     end
 end
@@ -6658,7 +6396,6 @@ function UI.Create(parent, opts)
     Builders.buildStagePanel(ctx)
     Builders.buildNewsPanel(ctx)
     Builders.buildSpotlightPanel(ctx)
-    Builders.buildActivePanel(ctx)
     Builders.buildTimingPanel(ctx)
     Builders.buildRailPanel(ctx)
 
@@ -6912,7 +6649,6 @@ function UI.Create(parent, opts)
         Render.renderTickerStrip(ctx)
         Render.renderNews(ctx)
         Render.renderSpotlight(ctx)
-        Render.renderActive(ctx)
         Render.renderTiming(ctx)
         if refreshOpts and refreshOpts.animateRail == true then
             Render.animateRailTransition(ctx, state.railOffset)
@@ -6981,7 +6717,6 @@ function UI.Create(parent, opts)
                 Model.PopulateSpotlightDualSeries(state.selectedStock, state.snap.econKey, state.snap.now, state.snap._memo)
             end
             Render.renderSpotlight(ctx)
-            Render.renderActive(ctx)
             Render.renderTiming(ctx)
             Render.renderRail(ctx)
         else
@@ -7250,7 +6985,6 @@ function UI.Create(parent, opts)
             Render.renderTickerStrip(ctx)
             Render.renderNews(ctx)
             Render.renderSpotlight(ctx)
-            Render.renderActive(ctx)
             Render.renderTiming(ctx)
             Render.renderRail(ctx)
         else
@@ -7368,12 +7102,6 @@ function UI.Create(parent, opts)
         end
         if ctx.news and ctx.news.rows then
             for _, r in ipairs(ctx.news.rows) do
-                if r._hlEase then r._hlEase:Stop() end
-                if r.hl then r.hl:Hide() end
-            end
-        end
-        if ctx.active and ctx.active.rows then
-            for _, r in ipairs(ctx.active.rows) do
                 if r._hlEase then r._hlEase:Stop() end
                 if r.hl then r.hl:Hide() end
             end

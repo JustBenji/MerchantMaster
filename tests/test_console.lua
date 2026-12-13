@@ -162,35 +162,16 @@ do
 		"Unloaded enabled companion shows Restart WoW to Load instead of falsely claiming Esc -> AddOns unchecked")
 	hostEnv.setMockAddon("MerchantMaster_Snapshots", nil)
 
-	-- Standalone fallback presets & OS-aware command builder
-	local fallbackPresets = CE.GetServerPresets()
-	assertCheck(type(fallbackPresets) == "table" and #fallbackPresets == 13,
-		"CE.GetServerPresets() returns 13 default WoW Forever presets standalone, got " .. tostring(fallbackPresets and #fallbackPresets))
-	local winCmds = CE.BuildSetupCommands({ osMode = "windows", region = "eu", presetKey = "Normal-Horde" })
-	local linCmds = CE.BuildSetupCommands({ osMode = "linux", region = "us", presetKey = "PvP-Alliance" })
-	local macCmds = CE.BuildSetupCommands({ osMode = "macos", region = "eu", presetKey = "RP-Horde" })
-	assertCheck(winCmds and winCmds.guiCmd:find("python -m snapshot_builder setup-gui", 1, true) ~= nil
-		and winCmds.apiKeyCmd:find("setx BLIZZARD_CLIENT_ID", 1, true) ~= nil,
-		"Fallback Windows commands use python -m snapshot_builder and setx")
-	assertCheck(linCmds and linCmds.guiCmd == "~/.local/bin/mm-snapshots setup-gui"
-		and linCmds.configureCmd:find("--prompt-creds", 1, true) ~= nil
-		and linCmds.configureCmd:find("1:110=PvP-Alliance", 1, true) ~= nil
-		and linCmds.apiKeyCmd:find("--clear-houses --house '1:110=PvP-Alliance' --prompt-creds", 1, true) ~= nil,
-		"Fallback Linux commands use ~/.local/bin/mm-snapshots with --prompt-creds and single-quoted --clear-houses --house")
-	assertCheck(macCmds and macCmds.guiCmd == "python3 -m snapshot_builder setup-gui"
-		and macCmds.configureCmd:find("--prompt-creds", 1, true) ~= nil
-		and macCmds.configureCmd:find("3:120=RP-Horde", 1, true) ~= nil
-		and macCmds.apiKeyCmd:find("--clear-houses --house '3:120=RP-Horde' --prompt-creds", 1, true) ~= nil,
-		"Fallback macOS commands use python3 -m snapshot_builder with --prompt-creds and single-quoted --clear-houses --house")
-	local evilKey = "x'$(whoami)\"\n\r;rm"
-	local evilLin = CE.BuildSetupCommands({ osMode = "linux", region = "eu", presetKey = "custom", customHouse = evilKey, snapDir = evilKey })
-	local evilWin = CE.BuildSetupCommands({ osMode = "windows", region = "eu", presetKey = "custom", customHouse = evilKey, snapDir = evilKey })
-	assertCheck(evilLin and evilLin.configureCmd:find("'x'\\''$(whoami)\";rm'", 1, true) ~= nil
-		and evilLin.configureCmd:find("[\r\n]") == nil,
-		"Linux shell quoting neutralizes single quotes, subshells, and strips newlines")
-	assertCheck(evilWin and evilWin.configureCmd:find("'x''$(whoami)\";rm'", 1, true) ~= nil
-		and evilWin.configureCmd:find("[\r\n]") == nil,
-		"Windows PowerShell quoting doubles single quotes and strips newlines")
+	-- CORE-075: Retired V1 setup builders & unused V2 fields are removed; active V2 commands remain intact
+	assertCheck(CE.GetServerPresets == nil and CE.BuildSetupCommands == nil,
+		"CORE-075: retired V1 GetServerPresets / BuildSetupCommands removed")
+	assertCheck(type(CE.INSTALL_COMMANDS_V2) == "table"
+		and CE.INSTALL_COMMANDS_V2.windowsGui == nil
+		and CE.INSTALL_COMMANDS_V2.dataRepoUrl == nil
+		and type(CE.INSTALL_COMMANDS_V2.windows) == "string"
+		and type(CE.INSTALL_COMMANDS_V2.macosRebuild) == "string"
+		and type(CE.INSTALL_COMMANDS_V2.macosUninstall) == "string",
+		"CORE-075: INSTALL_COMMANDS_V2 drops unused windowsGui/dataRepoUrl while keeping active V2 commands")
 
 	-- Standalone /mm snapshots, /mm setup, /mm builder, /mm setup1, /mm snapshots2, and /mm github all open console_setup2
 	app.setTab("dashboard")

@@ -409,7 +409,7 @@ do
 
 	-- Also verify Slide 2 (wealth), Slide 3 (profit), Slide 4 (craft_spread)
 	check(snap.slides[2].id == "wealth", "Slide 2 is wealth")
-	check(snap.slides[3].id == "profit" and snap.slides[3].isBarChart == true, "Slide 3 is profit bar chart")
+	check(snap.slides[3].id == "profit" and snap.slides[3].kind == "profit", "Slide 3 is profit bar chart")
 	check(snap.slides[4].id == "craft_spread" and snap.slides[4].spellID == 12622,
 		"Slide 4 is craft_spread featuring top crafted recipe Green Lens (12622)")
 	check(#snap.slides[4].points == 7 and snap.slides[4].points[7].value2 ~= nil and snap.slides[4].points[7].value2 > 0,
@@ -437,16 +437,8 @@ do
 			"filter=reagents entry is a reagent item: " .. tostring(st.key))
 	end
 
-	-- MOST ACTIVE ordering: strictly descending by activityScore (Thick Leather 400 > Green Lens 253 > GAE 20)
-	check(#snapAll.mostActive >= 3, "mostActive has at least 3 stocks")
-	check(snapAll.mostActive[1].key == "item:4304" and snapAll.mostActive[1].activityScore == 400,
-		"MOST ACTIVE #1 is Thick Leather (400 activity)")
-	check(snapAll.mostActive[2].key == "recipe:12622" and snapAll.mostActive[2].activityScore == 253,
-		"MOST ACTIVE #2 is Green Lens (250 crafts + 3 sales = 253 activity)")
-	for i = 2, #snapAll.mostActive do
-		check((snapAll.mostActive[i - 1].activityScore or 0) >= (snapAll.mostActive[i].activityScore or 0),
-			"mostActive sorted descending at index " .. i)
-	end
+	-- UI-089: dead mostActive removed from snapshot
+	check(snapAll.mostActive == nil, "UI-089: dead mostActive removed from snapshot")
 
 	-- Create real UI view and test interactive Watchlist star toggle, Spotlight update, Pin/Unpin
 	local host = CreateFrame("Frame", "MMTestBloombergHost", UIParent)
@@ -709,8 +701,8 @@ do
 		check(g.col1W + g.col2W + g.col3W + 2 * g.gap == vp.w,
 			vp.label .. " 3 columns + gaps equal exact viewport width")
 		check(g.timH >= 86, vp.label .. " timingPanel height >= 86 (got " .. tostring(g.timH) .. ")")
-		check(g.actH == 0 and g.activePanel and g.activePanel.hidden == true and not view.activePanel:IsShown(),
-			vp.label .. " activePanel hidden cleanly with actH == 0")
+		check(g.actH == nil and g.activePanel == nil and view.activePanel == nil,
+			vp.label .. " UI-089: dead activePanel removed cleanly")
 
 		-- All 6 visible top-level panels fit inside [0, W] x [0, H]
 		for _, pk in ipairs(panelKeys) do
@@ -1144,30 +1136,12 @@ do
 		Theme.SetCurrencySectionConfig("overview_goblintv", { colorMode = "currency", unitStyle = "icons", formatMode = "fixed_4g" })
 		viewC2:Layout(960, 540)
 		viewC2:Refresh(true)
-		local sp = ctx2.spot
+		local sp = ctx2.spot.topGraph
 		check(sp.hiFs:GetWidth() > 52 and sp.loFs:GetWidth() > 52,
 			"UIUX-34: Wide fixed_4g+icons currency expands Spotlight hiFs/loFs width beyond 52px (got " .. tostring(sp.hiFs:GetWidth()) .. ")")
-		local _, _, _, xEndOff = sp.xEndFs:GetPoint(1)
+		local _, _, _, xEndOff = sp.xLabels[2]:GetPoint(1)
 		check(xEndOff and xEndOff < -60,
-			"UIUX-34: Spotlight xEndFs shifts left to -(padR+2) for wide currency axis (got " .. tostring(xEndOff) .. ")")
-
-		-- UIUX-35: Narrow Most Active caps priceFs, shrinks deltaFs to 48px, collapses zero-count countFs to 1px
-		local ap = ctx2.active
-		local row1 = ap and ap.rows and ap.rows[1]
-		check(row1 and row1:IsShown() and row1.deltaFs:GetWidth() == 48 and row1.priceFs:GetWidth() <= 64,
-			"UIUX-35: Narrow Most Active shrinks deltaFs to 48px and caps priceFs cleanly")
-		if st2.snap and st2.snap.mostActive and st2.snap.mostActive[1] then
-			local prevAct = st2.snap.mostActive[1].activityScore
-			st2.snap.mostActive[1].activityScore = 0
-			BUI._Render.renderActive(ctx2)
-			check(row1.countFs:GetWidth() == 1 and row1.countFs:GetText() == "",
-				"UIUX-35: Most Active collapses countFs to 1px when activityScore == 0")
-			st2.snap.mostActive[1].activityScore = 12
-			BUI._Render.renderActive(ctx2)
-			check(row1.countFs:GetWidth() == 24 and row1.countFs:GetText() == "x12",
-				"UIUX-35: Most Active sizes countFs to 24px when activityScore > 0")
-			st2.snap.mostActive[1].activityScore = prevAct
-		end
+			"UIUX-34: Spotlight xLabels[2] shifts left to -(padR+2) for wide currency axis (got " .. tostring(xEndOff) .. ")")
 		Theme.ResetAllCurrencyConfig()
 	end
 
@@ -1436,7 +1410,7 @@ do
 			if onLeave then onLeave(ctrl) end
 		end
 	end
-	verifyBloombergTip(ctxW1.spot.styleChip, "spot.styleChip")
+	verifyBloombergTip(ctxW1.spot.topGraph.styleChip, "spot.topGraph.styleChip")
 	verifyBloombergTip(ctxW1.timing.watchBtn, "timing.watchBtn")
 	verifyBloombergTip(ctxW1.news.filterBtns.costs, "news.filterBtns.costs")
 	verifyBloombergTip(ctxW1.rail.filterBtns[2], "rail.filterBtns[2]")
@@ -2069,7 +2043,6 @@ do
 	check(viewR2B.stagePanel._hdrTint:GetHeight() == 31, "Round 2 GoblinTV: stagePanel _hdrTint height == 31")
 	check(viewR2B.newsPanel._hdrTint:GetHeight() == 30, "Round 2 GoblinTV: newsPanel _hdrTint height == 30")
 	check(viewR2B.spotlightPanel._hdrTint:GetHeight() == 33, "Round 2 GoblinTV: spotlightPanel _hdrTint height == 33")
-	check(viewR2B.activePanel._hdrTint:GetHeight() <= 25, "Round 2 GoblinTV: activePanel _hdrTint height <= 25")
 	check(viewR2B.timingPanel._hdrTint:GetHeight() == 24, "Round 2 GoblinTV: timingPanel _hdrTint height == 24")
 	check(viewR2B.railPanel._hdrTint:GetHeight() <= 28, "Round 2 GoblinTV: railPanel _hdrTint height <= 28")
 
@@ -2181,7 +2154,7 @@ do
 		return spans
 	end
 	local darkStageSpans = verifyContiguousAreaPool(ctxR2B.stage.areaPool, "Round 2 Stage")
-	verifyContiguousAreaPool(ctxR2B.spot.areaPool, "Round 2 Spotlight")
+	verifyContiguousAreaPool(ctxR2B.spot.topGraph.areaPool, "Round 2 Spotlight")
 
 	-- (e) Luminous Bloomberg palette assertions: Dark amber + ivory core + 4.5px glow; Light burnt-amber + moderated fill
 	local dGrad = darkStageSpans[1].strip._lastGradient
@@ -2387,7 +2360,7 @@ do
 			check(ctxR3.stage.refLabelFs:IsShown() and rr <= 0.60 and rg <= 0.25 and rb <= 0.05,
 				string.format("Round 3 P2 Hygiene Light: refLabelFs WCAG AA #8F3800 (r=%.3f, g=%.3f, b=%.3f)", rr, rg, rb))
 			local stageLeg = tostring(ctxR3.stage.legendFs:GetText() or "")
-			local spotLeg = tostring(ctxR3.spot.legendFs:GetText() or "")
+			local spotLeg = tostring(ctxR3.spot.topGraph.legendFs:GetText() or "")
 			check(stageLeg:find("8f3800", 1, true) ~= nil and stageLeg:find("b85c04", 1, true) == nil,
 				"Round 3 P2 Hygiene Light: stage legend uses 8f3800 and not b85c04 (" .. stageLeg .. ")")
 			check(spotLeg:find("8f3800", 1, true) ~= nil and spotLeg:find("b85c04", 1, true) == nil,
@@ -2406,8 +2379,8 @@ do
 			check(e and e:IsShown() and thick == 1,
 				label .. ": tile.edges[" .. idx .. "] shown crisp 1px")
 		end
-		check(tile.glowBg and not tile.glowBg:IsShown(),
-			label .. ": tile.glowBg stays hidden (zero orange interior wash)")
+		check(tile.glowBg == nil,
+			label .. ": UI-089 dead tile.glowBg removed")
 		local pc = tile.plateBg and tile.plateBg._colorTexture
 		check(tile.plateBg and tile.plateBg:IsShown() and type(pc) == "table",
 			label .. ": tile.plateBg painted solid via SetColorTexture")
@@ -3059,9 +3032,6 @@ do
 			local sr, sg, sb = ctxR4.stage.slideBadge.label:GetTextColor()
 			check(isBurntAmberAA(sr, sg, sb),
 				string.format("Round 4 Light WCAG AA: stage.slideBadge.label uses #8F3800 (%.3f, %.3f, %.3f)", sr, sg, sb))
-			local ar, ag, ab = ctxR4.active.titleFs:GetTextColor()
-			check(isBurntAmberAA(ar, ag, ab),
-				string.format("Round 4 Light WCAG AA: active.titleFs uses #8F3800 (%.3f, %.3f, %.3f)", ar, ag, ab))
 			local tr, tg, tb = ctxR4.timing.calloutFs:GetTextColor()
 			check(isBurntAmberAA(tr, tg, tb),
 				string.format("Round 4 Light WCAG AA: timing.calloutFs uses #8F3800 (%.3f, %.3f, %.3f)", tr, tg, tb))
@@ -3719,10 +3689,8 @@ do
 				"Round 5 Empty 6-Card (" .. th.name .. "): Stage emptyFs & 'No movers yet'")
 			check(ctxR5.news.emptyFs:IsShown() and ctxR5.news.statusPill:GetWidth() == 78,
 				"Round 5 Empty 6-Card (" .. th.name .. "): Top News emptyFs & 78px statusPill")
-			check(ctxR5.spot.emptyFs:IsShown() and ctxR5.spot.titleFs:GetText() == "Market Spotlight" and ctxR5.spot.priceFs:GetText() == "--",
+			check(ctxR5.spot.topGraph.emptyFs:IsShown() and ctxR5.spot.titleFs:GetText() == "Market Spotlight" and ctxR5.spot.priceFs:GetText() == "--",
 				"Round 5 Empty 6-Card (" .. th.name .. "): Spotlight emptyFs, title & '--'")
-			check(ctxR5.active.emptyFs:IsShown(),
-				"Round 5 Empty 6-Card (" .. th.name .. "): Most Active emptyFs shown")
 			check(ctxR5.timing.line1:GetText() == "Peak Sell: --  |  Best Buy: --"
 				and ctxR5.timing.calloutFs:GetText() == "Scan AH for Live Trade Windows",
 				"Round 5 Empty 6-Card (" .. th.name .. "): Timing empty line1 & calloutFs")
@@ -3905,7 +3873,7 @@ do
 		for idx = 1, 5 do
 			local tile = rp.tiles[idx]
 			check(tile:IsShown(), "Cycle 1 Rail 960x540: tile #" .. idx .. " shown")
-			check(not tile.glowBg:IsShown(), "Cycle 1 Rail: tile #" .. idx .. " glowBg hidden")
+			check(tile.glowBg == nil, "Cycle 1 Rail: tile #" .. idx .. " dead glowBg removed")
 			local pc = tile.plateBg._colorTexture
 			check(pc and pc[1] <= 0.05 and pc[2] <= 0.05 and pc[3] <= 0.06 and pc[4] >= 0.90,
 				"Cycle 1 Rail Dark: tile #" .. idx .. " plateBg obsidian black (zero orange wash)")
@@ -3960,7 +3928,7 @@ do
 		check(sb and sb[3] > sb[2] and sb[2] > sb[1] and sb[4] >= 0.66 and sb[4] <= 0.78,
 			string.format("Cycle 1 Spotlight Dark: translucent blue glass (%.2f, %.2f, %.2f, a=%.2f)",
 				sb and sb[1] or 0, sb and sb[2] or 0, sb and sb[3] or 0, sb and sb[4] or 0))
-		check(not viewC1.activePanel:IsShown(), "Cycle 1 Column 2: Most Active panel hidden cleanly")
+		check(viewC1.activePanel == nil, "Cycle 1 Column 2: UI-089 dead Most Active panel removed")
 		check(sp.topGraph and sp.botGraph, "Cycle 1 Spotlight: dual stacked topGraph & botGraph pre-allocated")
 		check(sp.topGraph.titleFs:GetText() == "1 Month",
 			"Cycle 1 Spotlight: topGraph title is '1 Month' (got '" .. tostring(sp.topGraph.titleFs:GetText()) .. "')")
@@ -4662,7 +4630,7 @@ do
 		local savedSelKey = stC2.selectedKey
 		stC2.snap = {
 			econKey = ECON, now = BASE_NOW, stocks = { sparseSt }, allStocks = { sparseSt },
-			stocksByKey = { [sparseSt.key] = sparseSt }, mostActive = {}, headlines = {},
+			stocksByKey = { [sparseSt.key] = sparseSt }, headlines = {},
 			slides = savedSnap.slides, kpis = savedSnap.kpis, timing = savedSnap.timing,
 		}
 		stC2.selectedKey = sparseSt.key
@@ -5040,12 +5008,8 @@ do
 	local testStock = snapP0 and snapP0.allStocks and snapP0.allStocks[1]
 	if testStock and testStock.itemID then
 		local origBuildSnap = BModel.BuildSnapshot
-		local origRenderActive = BUI._Render and BUI._Render.renderActive
-		local buildCalls, activeRenderCalls = 0, 0
+		local buildCalls = 0
 		BModel.BuildSnapshot = function(...) buildCalls = buildCalls + 1; return origBuildSnap(...) end
-		if BUI._Render and origRenderActive then
-			BUI._Render.renderActive = function(...) activeRenderCalls = activeRenderCalls + 1; return origRenderActive(...) end
-		end
 		local rgIdTest = 997761
 		local bsIdTest = 997762
 		testStock.name = "Item #" .. tostring(testStock.itemID)
@@ -5076,15 +5040,14 @@ do
 		BModel.ResolveItemName = origResName
 		BModel.BuildHeadlines = origBuildHL
 		BModel.BuildSnapshot = origBuildSnap
-		if BUI._Render and origRenderActive then BUI._Render.renderActive = origRenderActive end
 		check(patchedB == true and buildCalls == 0 and testStock.name == "Patched Bloomberg Item",
 			"Wave 1A OnItemInfoLoaded: matching Bloomberg item patches stock in-place with 0 BuildSnapshot rebuilds")
 		check(testStock.reagentBreakdown[1].name == "Patched Reagent Name"
 			and snapP0.summary.bestSingleSale.name == "Patched Best Sale"
 			and (not snapP0.slides or not snapP0.slides[1] or snapP0.slides[1].title == "Patched Bloomberg Item")
 			and snapP0.kpis.topMover.name == "Patched Bloomberg Item"
-			and hlRebuilt == 1 and activeRenderCalls == 1,
-			"UI-010 Bloomberg: OnItemInfoLoaded syncs reagentBreakdown, bestSingleSale, Stage slide title, Top Mover KPI, Headlines, and Most Active")
+			and hlRebuilt == 1,
+			"UI-010 Bloomberg: OnItemInfoLoaded syncs reagentBreakdown, bestSingleSale, Stage slide title, Top Mover KPI, and Headlines")
 	end
 
 	-- UI-015 (Bloomberg half): ResolveEconKey rejects "auto"/"tsm_alt"/"region" & canonicalizes case; fallback skips rec.absent == true
@@ -6280,6 +6243,32 @@ do
 	end
 
 	restoreMarketHooks()
+end
+
+-- Phase 4 Cleanup: UI-089 (dead Most Active/glowBg/ctx.spot aliases/fields removed, MP.RECIPES_BY_SPELL + FormatCopper unified)
+do
+	check(BUI._Render.renderActive == nil, "UI-089: Render.renderActive removed")
+	check(BUI._H.formatCopper(10006000, false) == BModel.FormatCopper(10006000, false),
+		"UI-089: UI H.formatCopper delegates directly to Model.FormatCopper")
+	local origMP = ns.MP
+	ns.MP = { RECIPES_BY_SPELL = { [998877] = { spellID = 998877, name = "MP Indexed Recipe", outputItemID = 12345 } } }
+	Store.Append({
+		time = BASE_NOW - 600,
+		type = "CRAFT",
+		char = CHAR_MAIN,
+		econ = ECON,
+		itemID = 12345,
+		qty = 1,
+		unit = 10000,
+		total = 0,
+		cogs = 10000,
+		extra = { spellID = 998877 },
+	})
+	local snapMP = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, {})
+	ns.MP = origMP
+	local mpSt = snapMP and snapMP.stocksByKey and snapMP.stocksByKey["recipe:998877"]
+	check(mpSt and mpSt.recipe and mpSt.recipe.name == "MP Indexed Recipe",
+		"UI-089: lookupRecipeBySpell resolves O(1) via ns.MP.RECIPES_BY_SPELL")
 end
 
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

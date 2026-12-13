@@ -1,5 +1,5 @@
 -- Best-effort identities are separate from prices, which browse refresh replaces.
-local ADDON, ns = ...
+local _, ns = ...
 local SellerStats = {}
 ns.SellerStats = SellerStats
 -- Read-only missing-data result avoids per-recipe allocations during cold builds.
@@ -343,6 +343,7 @@ local function bank(economy, create)
     return saved
 end
 
+-- Diagnostic/test-only single-economy compaction; production calls SellerStats.CompactAll().
 function SellerStats.Compact(economy)
     local saved = bank(economy)
     if not saved then return 0 end
@@ -524,25 +525,6 @@ local function mergeBrowseKeys(coverage, keys)
     return changed
 end
 
-local function notifySellersChanged()
-    if ns.RecipeStats and type(ns.RecipeStats.Invalidate) == "function" then
-        ns.RecipeStats.Invalidate("sellers")
-    end
-end
-
-local function sellerNamesEqual(a, b, count)
-    if count == 0 then
-        return (a == nil or next(a) == nil) and (b == nil or next(b) == nil)
-    end
-    if type(a) ~= "table" or type(b) ~= "table" then return false end
-    local seen = 0
-    for name in pairs(a) do
-        if not b[name] then return false end
-        seen = seen + 1
-    end
-    return seen == count
-end
-
 function SellerStats.Publish(observation, reason)
     if not readable(observation) or type(observation) ~= "table" or type(observation.key) ~= "table" then return end
     local saved = bank(observation.economy, true)
@@ -555,33 +537,20 @@ function SellerStats.Publish(observation, reason)
         end
     end
     local complete = observation.complete and not reason and observation.observed
-    local changed = false
     if complete and saved.pendingBrowse and saved.pendingBrowse[observation.signature] == observation.browseDiscovery then
         saved.pendingBrowse[observation.signature] = nil
         if next(saved.pendingBrowse) == nil then saved.pendingBrowse = nil end
-        changed = true
     end
     local id = observation.key.itemID
     local rawCov = saved.coverage[id]
     if observation.hasSupply and rawCov ~= nil and not coverageHas(rawCov, observation.signature, observation.key) then
-        if mergeBrowseKey(saved.coverage, observation.signature, observation.key) then
-            changed = true
-        end
+        mergeBrowseKey(saved.coverage, observation.signature, observation.key)
         if not saved.incompleteItems[id] then
             saved.incompleteItems[id] = true
-            changed = true
         end
     end
     local status = complete and "complete" or count > 0 and "partial" or "unavailable"
     local newReason = (not complete) and (reason or observation.reason) or nil
-    local prev = saved.keys[observation.signature]
-    if type(prev) ~= "table"
-        or prev.status ~= status
-        or prev.count ~= count
-        or prev.reason ~= newReason
-        or not sellerNamesEqual(prev.names, names, count) then
-        changed = true
-    end
     saved.keys[observation.signature] = {
         key=observation.key,
         names=names,
@@ -593,10 +562,7 @@ function SellerStats.Publish(observation, reason)
     }
     if type(saved.items[id]) ~= "table" then saved.items[id] = {} end
     saved.items[id][observation.signature] = true
-    if pruneStaleKeys(saved) > 0 then
-        changed = true
-    end
-    if changed then notifySellersChanged() end
+    pruneStaleKeys(saved)
 end
 
 function SellerStats.Commodity(key, economy)
@@ -612,33 +578,26 @@ function SellerStats.Commodity(key, economy)
     if not hasItems and items == nil and not hasCov and not hasIncomp and not pb then
         return
     end
-    local changed = false
     if hasItems then
         for sig in pairs(items) do
             if type(saved.keys) == "table" and saved.keys[sig] ~= nil then
                 saved.keys[sig] = nil
-                changed = true
             end
             if pb and pb[sig] ~= nil then
                 pb[sig] = nil
-                changed = true
             end
         end
         saved.items[id] = nil
-        changed = true
     elseif items ~= nil then
         saved.items[id] = nil
-        changed = true
     end
     if pb ~= nil or (not hasItems and type(saved.keys) == "table" and items ~= nil) then
         local sig = string.format("%d:%d:%d:%d", id, l, s, p)
         if type(saved.keys) == "table" and saved.keys[sig] ~= nil then
             saved.keys[sig] = nil
-            changed = true
         end
         if pb and pb[sig] ~= nil then
             pb[sig] = nil
-            changed = true
         end
     end
     if pb and next(pb) == nil then
@@ -646,13 +605,10 @@ function SellerStats.Commodity(key, economy)
     end
     if hasCov then
         saved.coverage[id] = nil
-        changed = true
     end
     if hasIncomp then
         saved.incompleteItems[id] = nil
-        changed = true
     end
-    if changed then notifySellersChanged() end
 end
 
 local function markBrowsePending(saved, signature, activeVariant)
@@ -670,39 +626,22 @@ end
 function SellerStats.MergeBrowseKeys(economy, keys, stockedKeys)
     local saved = bank(economy, true)
     if not saved then return end
-    local changed = mergeBrowseKeys(saved.coverage, keys)
+    mergeBrowseKeys(saved.coverage, keys)
     for signature, activeVariant in pairs(stockedKeys or EMPTY_TABLE) do
-        local _, isNew = markBrowsePending(saved, signature, activeVariant)
-        if isNew then changed = true end
+        markBrowsePending(saved, signature, activeVariant)
     end
-    if changed then notifySellersChanged() end
 end
 
 function SellerStats.NoteBrowseSupply(economy, stockedKeys, scanKeys)
     local saved = bank(economy)
     if not saved or not readable(stockedKeys) or type(stockedKeys) ~= "table" then return end
-    local changed = false
     for signature, key in pairs(stockedKeys) do
-        local pending, isNew = markBrowsePending(saved, signature)
+        local pending = markBrowsePending(saved, signature)
         if pending then
             if type(scanKeys) == "table" then scanKeys[signature] = key end
-            if mergeBrowseKey(saved.coverage, signature, key) or isNew then changed = true end
+            mergeBrowseKey(saved.coverage, signature, key)
         end
     end
-    if changed then notifySellersChanged() end
-end
-
-local function coverageTablesEqual(a, b)
-    if a == b then return true end
-    if type(a) ~= "table" or type(b) ~= "table" then return false end
-    local countA = 0
-    for k, v in pairs(a) do
-        if b[k] ~= v then return false end
-        countA = countA + 1
-    end
-    local countB = 0
-    for _ in pairs(b) do countB = countB + 1 end
-    return countA == countB
 end
 
 -- Only a full browse can replace the economy's set of known variants.
@@ -710,24 +649,11 @@ function SellerStats.RecordBrowse(economy, keys, complete, incompleteItems)
     local saved = bank(economy, true)
     if not saved then return end
     local isComplete = (complete == true)
-    local prevComplete = (saved.coverageComplete == true)
-    local prevCoverage = saved.coverage
-    local changed = (prevComplete ~= isComplete)
     local coverage = isComplete and {} or (saved.coverage or {})
-    local merged = mergeBrowseKeys(coverage, keys)
-    if isComplete then
-        if not changed and not coverageTablesEqual(prevCoverage, coverage) then
-            changed = true
-        end
-    elseif merged then
-        changed = true
-    end
+    mergeBrowseKeys(coverage, keys)
     saved.coverage = coverage
     saved.coverageComplete = isComplete
     if saved.coverageComplete then
-        if type(saved.incompleteItems) == "table" and next(saved.incompleteItems) ~= nil then
-            changed = true
-        end
         saved.incompleteItems = {}
         if type(saved.pendingBrowse) == "table" then
             for sig in pairs(saved.pendingBrowse) do
@@ -735,30 +661,24 @@ function SellerStats.RecordBrowse(economy, keys, complete, incompleteItems)
                 local inCov = id and coverageHas(coverage[id], sig)
                 if not inCov and not saved.keys[sig] then
                     saved.pendingBrowse[sig] = nil
-                    changed = true
                 end
             end
             if next(saved.pendingBrowse) == nil then saved.pendingBrowse = nil end
         end
-        if pruneStaleKeys(saved) > 0 then
-            changed = true
-        end
+        pruneStaleKeys(saved)
     elseif incompleteItems then
         for itemID in pairs(incompleteItems) do
             if not saved.incompleteItems[itemID] then
                 saved.incompleteItems[itemID] = true
-                changed = true
             end
         end
     end
-    if changed then notifySellersChanged() end
 end
 
 function SellerStats.NoteIncompleteCoverage(itemID, economy)
     local saved = bank(economy, true)
     if not saved or saved.incompleteItems[itemID] then return end
     saved.incompleteItems[itemID] = true
-    notifySellersChanged()
 end
 
 function SellerStats.HasIncompleteCoverage(itemID, economy)

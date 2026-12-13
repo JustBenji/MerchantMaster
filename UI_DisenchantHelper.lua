@@ -1112,7 +1112,6 @@ local function ensureBuilt()
 		end
 	end
 	f._eventFrame = ev
-	state.openEventFrame = ev
 	if isFrameVisible(f) then
 		setOpenEventsRegistered(true)
 	end
@@ -1226,8 +1225,9 @@ local function ensureBuilt()
 		end
 	end)
 
-	f:SetScript("OnShow", function()
+	f:HookScript("OnShow", function()
 		setOpenEventsRegistered(true)
+		local wasDirty = (state._uiDirty ~= false)
 		state._uiDirty = false
 		state.pendingRemovedKey = nil
 		state.pendingRemovedBag = nil
@@ -1236,7 +1236,7 @@ local function ensureBuilt()
 		state.pendingRemovedAt = 0
 		state.castingNotice = nil
 		syncButtonClickEdge(f.deBtn)
-		DisenchantHelper.ScanBags()
+		DisenchantHelper.ScanBags({ skipIfUnchanged = not wasDirty })
 	end)
 	f:HookScript("OnHide", function()
 		setOpenEventsRegistered(false)
@@ -3374,7 +3374,7 @@ local function handleIntegrationEvent(_, event, arg1)
 		or (_G.CraftFrame and _G.CraftFrame.IsShown and _G.CraftFrame:IsShown())
 		or (_G.ProfessionsFrame and _G.ProfessionsFrame.IsShown and _G.ProfessionsFrame:IsShown())
 		or (state.frame and state.frame.IsShown and state.frame:IsShown())
-	if profOpen or event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" or event == "PLAYER_REGEN_ENABLED" then
+	if profOpen or event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" then
 		scheduleProfessionButtonsRefresh()
 	end
 end

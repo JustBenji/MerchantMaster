@@ -428,7 +428,7 @@ end
 function H.activeDeepTf(self)
     if self._mode == "deepdive" then
         local dd = self._views and self._views.deepdive
-        local tf = (dd and dd._tfKey) or self._pendingDeepTf or self._deepTf
+        local tf = (dd and dd._tfKey) or self._pendingDeepTf
         if type(tf) == "string" and tf ~= "" then
             local up = tf:upper()
             if up == "1H" or up == "4H" or up == "1D" then
@@ -439,7 +439,7 @@ function H.activeDeepTf(self)
     end
     if self._activeView == "view2" then
         local v2 = self._views and self._views.view2
-        local wk = (v2 and (v2.corrWindow or v2.corrWinKey)) or self._view2CorrWin or "24H"
+        local wk = (v2 and (v2.corrWindow or v2.corrWinKey)) or "24H"
         local up = tostring(wk):upper()
         if up == "24H" or up == "24" or up == "1D" then
             return "1H"
@@ -449,7 +449,7 @@ function H.activeDeepTf(self)
         return "1H"
     end
     local v1 = self._views and self._views.view1
-    local tf = (v1 and v1.tfKey) or self._view1Tf
+    local tf = v1 and v1.tfKey
     if type(tf) == "string" and tf ~= "" then
         local up = tf:upper()
         if up == "7D" or up == "5D" or up == "1M" or up == "3M" or up == "ALL" or up == "1W" then
@@ -1062,8 +1062,8 @@ function Methods:Render(force)
 
     local rw = (self.frame and self.frame.GetWidth and tonumber(self.frame:GetWidth())) or self._lastW or 1180
     local rh = (self.frame and self.frame.GetHeight and tonumber(self.frame:GetHeight())) or self._lastH or 720
-    if rw < 100 then rw = self._lastW or 1180 end
-    if rh < 100 then rh = self._lastH or 720 end
+    if rw <= 100 then rw = self._lastW or 1180 end
+    if rh <= 100 then rh = self._lastH or 720 end
     H.layoutHeader(self, rw)
 
     local actKey = H.activeChildKey(self)
@@ -1106,10 +1106,13 @@ function Methods:Render(force)
         top20Sig = "|" .. tostring(invVer) .. "|" .. tostring(ownRev) .. "|" .. tostring(accVer)
             .. "|" .. tostring(stockMutRev) .. "|" .. tostring(floor(ahCut * 1000 + 0.5))
     end
+    local v1 = self._views and self._views.view1
+    local v2 = self._views and self._views.view2
+    local dd = self._views and self._views.deepdive
     local renderSig = tostring(self._invalEpoch or 0) .. "|" .. tostring(actKey) .. "|"
         .. tostring(self._selectedTicker or "") .. "|" .. tostring(self._deepTarget or "") .. "|"
-        .. tostring(self._view1Tf or "") .. "|" .. tostring(self._deepTf or "") .. "|"
-        .. tostring(self._view2CorrWin or "") .. "|" .. tostring(self._view2ShowTickers == true) .. "|"
+        .. tostring((v1 and v1.tfKey) or "") .. "|" .. tostring((dd and dd._tfKey) or "") .. "|"
+        .. tostring((v2 and (v2.corrWindow or v2.corrWinKey)) or "") .. "|" .. tostring((v2 and v2.showTickersInRRG) == true) .. "|"
         .. tostring(econKey) .. "|" .. tostring(priceRev) .. "|" .. tostring(timeBucket) .. top20Sig .. "|"
         .. tostring(floor(bodyW)) .. "x" .. tostring(floor(bodyH))
     local alreadyShown = (type(child.IsShown) == "function") and child:IsShown()
@@ -1125,21 +1128,12 @@ function Methods:Render(force)
         child:Layout(bodyW, bodyH, willSetData)
         if prevSnap then child._renderedOnce = true end
     end
-    local initTf = nil
-    local initCorr = nil
-    local initRrg = nil
-    if not self._seededViews[actKey] then
-        self._seededViews[actKey] = true
-        initTf = (actKey == "view1") and self._view1Tf or self._deepTf
-        initCorr = self._view2CorrWin
-        initRrg = self._view2ShowTickers
-    end
     local wasShown = alreadyShown
     if type(child.SetData) == "function" then
         if actKey == "view1" then
-            child:SetData(self._selectedTicker, initTf, snapOpts)
+            child:SetData(self._selectedTicker, nil, snapOpts)
         elseif actKey == "view2" then
-            child:SetData(initCorr, initRrg, snapOpts)
+            child:SetData(nil, nil, snapOpts)
         elseif actKey == "top20" then
             child:SetData(nil, snapOpts)
         elseif actKey == "deepdive" then
@@ -1151,7 +1145,7 @@ function Methods:Render(force)
             else
                 retLbl = "View 1"
             end
-            local ddTf = self._pendingDeepTf or initTf
+            local ddTf = self._pendingDeepTf
             self._pendingDeepTf = nil
             child:SetData(self._deepTarget or self._selectedTicker or "TITAN", ddTf, retLbl, snapOpts)
         end
@@ -1691,8 +1685,6 @@ function H.buildHeader(self, root)
         H.hideTooltip()
     end)
     self._statusPill = statusPill
-    self._statusBg = statusPill._bg
-    self._statusBrd = statusPill._brd
     self._statusDot = dot
     self._statusTxt = stTxt
 end
@@ -1712,16 +1704,11 @@ function UI.Create(parent, opts)
         _parent = parent,
         _opts = type(opts) == "table" and opts or {},
         _views = {},
-        _seededViews = {},
         _mode = "main",
         _activeView = H.readSavedView(),
         _deepReturnView = "view1",
         _selectedTicker = "LOTUS",
         _deepTarget = "TITAN",
-        _view1Tf = nil,
-        _view2CorrWin = nil,
-        _view2ShowTickers = false,
-        _deepTf = nil,
         _lastW = 1180,
         _lastH = 720,
     }
