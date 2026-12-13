@@ -1994,4 +1994,221 @@ do
 		"UI-092: GetCompareRows builds empty segment rows directly without redundant GetSlice calls")
 end
 
+-- 16. Phase 5 UI-109: Contrast/Highlights/textBlue, Stock-regime moodColor, KPI hasData+LiveScan gates,
+--     fallbackToAll propagation & badges, Guide layout/fallback/hidden-hide, Compare cmpBotH>=126 & layoutBars<500 & vsBtn relayout,
+--     action-breakdown Sold Flow label, and strict Lua 5.1 bytecode caps (<=150 locals / <=40 upvalues).
+do
+	-- Restore full multi-segment MACRO first
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+	app.setTab("realm_market")
+
+	-- (1) Light-mode pal.textBlue, Buy/Sell spot palette colors, and Light HIGHLIGHT {0,0,0,0.06}
+	if Theme and Theme.SetSkin and Theme.SetMode then
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("light")
+	end
+	rmView:SelectSegment("herbs")
+	rmView:SelectZoom("7d")
+	rmView:SelectView("studio")
+	rmView:Refresh(true)
+	local lightPal = rmView._H.getPal()
+	local resBlue = rmView._H.resolveBlue(lightPal)
+	check(resBlue == lightPal.textBlue, "UI-109(1): H.resolveBlue prefers pal.textBlue in Light mode")
+	local stLeg = rmView._studioTop._legendItems or {}
+	check(stLeg[4] and stLeg[4].color == lightPal.accentGreen and stLeg[5] and stLeg[5].color == lightPal.accentRed,
+		"UI-109(1): Studio Buy/Sell legend spots resolve from pal.accentGreen / pal.accentRed")
+	local slLight = Model.GetSlice("herbs", "7d", econ)
+	local buyZoneCol = slLight.zones and slLight.zones[1] and slLight.zones[1].color
+	check(buyZoneCol == lightPal.accentGreen or buyZoneCol == lightPal.accentRed,
+		"UI-109(1): Zone marker dots use active palette accentGreen/accentRed instead of hardcoded neon")
+	local vbHl = rmView._viewBtns[1]._hlTex
+	check(vbHl ~= nil, "UI-109(1): Pill button exposes _hlTex for theme-reactive highlight")
+	if vbHl and vbHl._colorTexture then
+		local ct = vbHl._colorTexture
+		check(ct[1] == 0 and ct[2] == 0 and ct[3] == 0 and math.abs((ct[4] or 0) - 0.06) < 0.01,
+			string.format("UI-109(1): Light-mode pill HIGHLIGHT tinted {0,0,0,0.06} (got %.2f,%.2f,%.2f,%.2f)", ct[1] or -1, ct[2] or -1, ct[3] or -1, ct[4] or -1))
+	end
+	rmView:SelectView("compare")
+	rmView:Refresh(true)
+	local cmpHl = rmView._cmpRows[1] and rmView._cmpRows[1]._hlTex
+	check(cmpHl ~= nil, "UI-109(1): Compare row exposes _hlTex for theme-reactive highlight")
+	if cmpHl and cmpHl._colorTexture then
+		local ct = cmpHl._colorTexture
+		check(ct[1] == 0 and ct[2] == 0 and ct[3] == 0 and math.abs((ct[4] or 0) - 0.06) < 0.01,
+			string.format("UI-109(1): Light-mode compare row HIGHLIGHT tinted {0,0,0,0.06} (got %.2f,%.2f,%.2f,%.2f)", ct[1] or -1, ct[2] or -1, ct[3] or -1, ct[4] or -1))
+	end
+
+	-- (2) Stock-regime colors in H.moodColor ("thin"/"scarce" -> red, "high" -> green)
+	local cThin, kThin = rmView._H.moodColor(lightPal, nil, "Thin")
+	local cScarce, kScarce = rmView._H.moodColor(lightPal, nil, "Scarce")
+	local cHigh, kHigh = rmView._H.moodColor(lightPal, nil, "High")
+	check(cThin == lightPal.accentRed and kThin == "red", "UI-109(2): H.moodColor maps 'Thin' stock regime to red")
+	check(cScarce == lightPal.accentRed and kScarce == "red", "UI-109(2): H.moodColor maps 'Scarce' stock regime to red")
+	check(cHigh == lightPal.accentGreen and kHigh == "green", "UI-109(2): H.moodColor maps 'High' oversupply stock regime to green")
+
+	-- (7) Action-breakdown tooltip row renamed to "Sold Flow (in Action) / h:"
+	rmView:SelectView("studio")
+	rmView:Refresh(true)
+	local botHit = rmView._studioBot._hits and rmView._studioBot._hits[1]
+	check(botHit ~= nil, "UI-109(7): Studio bottom bar chart exposes hit zone")
+	withTooltipSpy(function()
+		botHit:GetScript("OnEnter")(botHit)
+		botHit:GetScript("OnLeave")(botHit)
+	end)
+	local sawSoldFlow = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.l) == "string" and r.l:find("Sold Flow (in Action) / h:", 1, true) then sawSoldFlow = true end
+	end
+	check(sawSoldFlow, "UI-109(7): Studio action breakdown tooltip uses 'Sold Flow (in Action) / h:'")
+
+	-- (6) Compare cmpBotH >= 126px at compact height, drop 500px clamp in layoutBars, vsBtn._idealWidth + relayout on cmpSegKey change
+	rmView:SelectView("compare")
+	rmView:Refresh(true)
+	rmView:Layout(440, 300, true)
+	local cmpBotHCompact = rmView._cmpTable:GetHeight() or 0
+	check(cmpBotHCompact >= 126, "UI-109(6): Compare table enforces cmpBotH >= 126px at compact height (got " .. tostring(cmpBotHCompact) .. ")")
+	local rightEdge440 = 8
+	for i = 1, #Model.SEGMENTS do
+		rightEdge440 = rightEdge440 + (rmView._segBtns[i]:GetWidth() or 0) + ((i < #Model.SEGMENTS) and 2 or 0)
+	end
+	local vsLeft440 = 440 - 8 - (rmView._vsBtn:GetWidth() or 0)
+	check(rightEdge440 < vsLeft440,
+		string.format("UI-109(6): Narrow w=440 (<500px) SegBar lays out cleanly without 500px clamp overflow (segRight=%d < vsLeft=%d)", rightEdge440, vsLeft440))
+	rmView:Layout(880, 580, true)
+	local prevVsIdeal = rmView._vsBtn._idealWidth
+	local prevVsLabel = rmView._vsBtn.fs:GetText()
+	rmView._vsBtn:Click("LeftButton")
+	check(rmView._vsBtn.fs:GetText() ~= prevVsLabel and type(rmView._vsBtn._idealWidth) == "number",
+		"UI-109(6): Clicking vsBtn updates label and recomputes _idealWidth (" .. tostring(prevVsIdeal) .. " -> " .. tostring(rmView._vsBtn._idealWidth) .. ")")
+
+	-- (4) fallbackToAll in GetDeepAnalysisMacroSummary (including no-data path) + Realm Market badges
+	local origGetData109 = Model.GetData
+	Model.GetData = function() return nil, econ end
+	local daNoData = Model.GetDeepAnalysisMacroSummary(22786, econ)
+	Model.GetData = origGetData109
+	check(daNoData.hasData == false and daNoData.fallbackToAll == false,
+		"UI-109(4): GetDeepAnalysisMacroSummary returns fallbackToAll=false on no-data path")
+
+	local onlyAllMacro109 = "return {v=4,updatedAt=" .. tostring(tsArr[nPts]) .. ",latestTs=" .. tostring(tsArr[nPts])
+		.. ",windowDays=30,ts={" .. table.concat(tsArr, ",") .. "},segs={\"all\"},d={all=" .. makeSegPayload(1000, 3200, false) .. "}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, onlyAllMacro109)
+	Model.InvalidateCache()
+	rmView:SelectSegment("herbs")
+	rmView:SelectView("studio")
+	rmView:Refresh(true)
+	local studioTitleFb = rmView._studioTop.title:GetText() or ""
+	check(studioTitleFb:find("All Realm fallback", 1, true) ~= nil,
+		"UI-109(4): Studio title badges fallbackToAll cleanly (got '" .. studioTitleFb .. "')")
+	local daFbAll109 = Model.GetDeepAnalysisMacroSummary(22786, econ)
+	check(daFbAll109.hasData == true and daFbAll109.fallbackToAll == true,
+		"UI-109(4): GetDeepAnalysisMacroSummary propagates fallbackToAll=true when segment falls back to all")
+
+	-- (3) KPIs & tooltips gated on sl.hasData + Live Scan (needs Snapshots)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	Model.InvalidateCache()
+	local savedPrices109 = MerchantMasterDB.ahPrices and MerchantMasterDB.ahPrices[econ]
+	MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
+	MerchantMasterDB.ahPrices[econ] = { [22786] = { price = 15000, qty = 240, numAuctions = 12, historical = 14000, updatedAt = baseTs } }
+	rmView:Refresh(true)
+	check(rmView._kpis[3].valFs:GetText() == "-" and rmView._kpis[3].subFs:GetText() == "Live Scan (needs Snapshots)",
+		"UI-109(3): Live Scan fallback KPI #3 shows '-' and 'Live Scan (needs Snapshots)' instead of '0/h'")
+	withTooltipSpy(function()
+		rmView._kpis[3]:GetScript("OnEnter")(rmView._kpis[3])
+		rmView._kpis[3]:GetScript("OnLeave")(rmView._kpis[3])
+	end)
+	local sawLiveScanTip = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.r) == "string" and r.r:find("Live Scan (needs Snapshots)", 1, true) then sawLiveScanTip = true end
+	end
+	check(sawLiveScanTip, "UI-109(3): Live Scan fallback KPI #3 tooltip explains 'Live Scan (needs Snapshots)'")
+
+	MerchantMasterDB.ahPrices[econ] = {}
+	Model.InvalidateCache()
+	rmView:Refresh(true)
+	for ki = 1, 4 do
+		withTooltipSpy(function()
+			rmView._kpis[ki]:GetScript("OnEnter")(rmView._kpis[ki])
+			rmView._kpis[ki]:GetScript("OnLeave")(rmView._kpis[ki])
+		end)
+		local sawNoDataTip = false
+		for _, r in ipairs(tipSpy.rows) do
+			if type(r.r) == "string" and r.r:find("No Realm Market Data", 1, true) then sawNoDataTip = true end
+		end
+		check(sawNoDataTip, "UI-109(3): Empty-data KPI #" .. ki .. " tooltip gates on sl.hasData ('No Realm Market Data')")
+	end
+	MerchantMasterDB.ahPrices[econ] = savedPrices109
+
+	-- (5) Guide modal fallback styling, clean scroll derivation, and hidden-hide restyling only helpBtn
+	local origCreateFloat = Theme and Theme.CreateFloatingWindow
+	if Theme then Theme.CreateFloatingWindow = nil end
+	local fbModal = rmView._H.buildGuideModal(rmView, Model)
+	if Theme then Theme.CreateFloatingWindow = origCreateFloat end
+	check(fbModal ~= nil and (fbModal._fbSurf ~= nil or fbModal._fbBg ~= nil) and fbModal._fbTitleFs ~= nil,
+		"UI-109(5): Fallback guide modal creates styled surface/background and title")
+	check(type(fbModal._layoutGuide) == "function" and type(fbModal._maxScroll) == "number",
+		"UI-109(5): Guide modal exposes dynamic layoutGuide and derived _maxScroll")
+
+	-- Bytecode cap audit (<= 150 locals, <= 40 upvalues) on RealmMarketModel.lua & UI_RealmMarket.lua
+	local function inspectLua51Bytecode(filePath)
+		local fn, err = loadfile(filePath)
+		check(fn ~= nil, "Bytecode compile " .. filePath .. ": " .. tostring(err))
+		local dump = string.dump(fn)
+		local intSize, sizeT, instSize, numSize = dump:byte(8), dump:byte(9), dump:byte(10), dump:byte(11)
+		local pos = 13
+		local function readU8() local b = dump:byte(pos); pos = pos + 1; return b end
+		local function readInt(sz)
+			local v = 0
+			for i = 0, sz - 1 do v = v + dump:byte(pos + i) * (256 ^ i) end
+			pos = pos + sz
+			return v
+		end
+		local function skipStr() local n = readInt(sizeT); pos = pos + n end
+		local maxLocals, maxUpvalues = 0, 0
+		local function readProto()
+			skipStr(); readInt(intSize); readInt(intSize)
+			local nups, numparams = readU8(), readU8()
+			readU8(); readU8()
+			if nups > maxUpvalues then maxUpvalues = nups end
+			local codeN = readInt(intSize)
+			pos = pos + codeN * instSize
+			local constN = readInt(intSize)
+			for _ = 1, constN do
+				local t = readU8()
+				if t == 1 then pos = pos + 1 elseif t == 3 then pos = pos + numSize elseif t == 4 then skipStr() end
+			end
+			local subN = readInt(intSize)
+			for _ = 1, subN do readProto() end
+			local lineN = readInt(intSize)
+			pos = pos + lineN * intSize
+			local locN = readInt(intSize)
+			local events = {}
+			for _ = 1, locN do
+				skipStr()
+				local spc, epc = readInt(intSize), readInt(intSize)
+				events[#events + 1] = { pc = spc, d = 1 }
+				events[#events + 1] = { pc = epc + 1, d = -1 }
+			end
+			table.sort(events, function(a, b) if a.pc ~= b.pc then return a.pc < b.pc end return a.d < b.d end)
+			local cur = numparams
+			if cur > maxLocals then maxLocals = cur end
+			for i = 1, #events do cur = cur + events[i].d; if cur > maxLocals then maxLocals = cur end end
+			local upNameN = readInt(intSize)
+			for _ = 1, upNameN do skipStr() end
+		end
+		readProto()
+		return maxLocals, maxUpvalues
+	end
+	local rmLoc, rmUp = inspectLua51Bytecode(addonDir .. "RealmMarketModel.lua")
+	local uiLoc, uiUp = inspectLua51Bytecode(addonDir .. "UI_RealmMarket.lua")
+	print(string.format("BYTECODE_CAPS RealmMarketModel.lua locals=%d/150 upvalues=%d/40", rmLoc, rmUp))
+	print(string.format("BYTECODE_CAPS UI_RealmMarket.lua locals=%d/150 upvalues=%d/40", uiLoc, uiUp))
+	check(rmLoc <= 150 and rmUp <= 40, string.format("UI-109 Bytecode: RealmMarketModel.lua within caps (%d/150 locals, %d/40 upvalues)", rmLoc, rmUp))
+	check(uiLoc <= 150 and uiUp <= 40, string.format("UI-109 Bytecode: UI_RealmMarket.lua within caps (%d/150 locals, %d/40 upvalues)", uiLoc, uiUp))
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

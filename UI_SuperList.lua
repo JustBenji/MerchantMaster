@@ -139,7 +139,8 @@ function uiCache.squeezeNarrowColumns(cols, tblW, minimum)
     local nonMoneySlack = 0
     for _, col in ipairs(cols) do
         if not col.money then
-            local floorW = math.max(18, math.floor(col._baseMinW * 0.58))
+            local baseMin = col._naturalMinW or col._baseMinW or col.minWidth or col.width or 18
+            local floorW = math.max(18, math.floor(baseMin * 0.58))
             nonMoneySlack = nonMoneySlack + math.max(0, col.minWidth - floorW)
         end
     end
@@ -147,7 +148,8 @@ function uiCache.squeezeNarrowColumns(cols, tblW, minimum)
         local take = math.min(overflow, nonMoneySlack)
         for _, col in ipairs(cols) do
             if not col.money and overflow > 0 then
-                local floorW = math.max(18, math.floor(col._baseMinW * 0.58))
+                local baseMin = col._naturalMinW or col._baseMinW or col.minWidth or col.width or 18
+                local floorW = math.max(18, math.floor(baseMin * 0.58))
                 local slack = math.max(0, col.minWidth - floorW)
                 if slack > 0 then
                     local trim = math.min(overflow, slack, math.ceil(take * (slack / nonMoneySlack)))
@@ -882,9 +884,12 @@ local function tooltip(owner,row)
         else
             GameTooltip:AddDoubleLine('Sales/day',quantity(row.salesPerDay)..' - '..(text(row.salesScope)~='' and row.salesScope or 'Unknown scope'))
         end
-        if number(row.coverageStart) then GameTooltip:AddLine('Personal coverage start: '..tostring(row.coverageStart),0.8,0.9,1,true) end
+        if number(row.coverageStart) then
+            local covStr = (type(date) == 'function' and date('%Y-%m-%d', row.coverageStart)) or tostring(row.coverageStart)
+            GameTooltip:AddLine('Personal coverage start: '..covStr,0.8,0.9,1,true)
+        end
         GameTooltip:AddLine('Turnover/day: '..money(row.turnoverPerDay)..' estimated gross output revenue; not realized ledger revenue.',1,1,1,true)
-        GameTooltip:AddDoubleLine('Heat',text(row.demand and (row.demand.stateLabel or row.demand.heatBadge)))
+        GameTooltip:AddDoubleLine('Heat',uiCache.normalizeDemandBadge(row.demand,text(row.demand and (row.demand.stateLabel or row.demand.heatBadge))))
         if row.isSlowing then GameTooltip:AddLine('Personal sales are slowing.',1,0.7,0.3,true) end
         GameTooltip:AddDoubleLine('Profit per output',money(row.profit,true))
         if not row.sellable then GameTooltip:AddLine('Output is not tradeable; market metrics are unavailable.',1,0.7,0.3,true) end
@@ -1023,6 +1028,11 @@ function uiCache.ensureRowStepper(r, opts)
     applyFont(qtyFs, 11, 'semibold')
     qtyFs:SetText('0')
     stepper.minusBtn, stepper.plusBtn, stepper.qtyFs = minusBtn, plusBtn, qtyFs
+    if type(opts.onLeave) == 'function' then
+        uiCache.hookBtnScript(stepper, 'OnLeave', opts.onLeave)
+        uiCache.hookBtnScript(minusBtn, 'OnLeave', opts.onLeave)
+        uiCache.hookBtnScript(plusBtn, 'OnLeave', opts.onLeave)
+    end
     stepper:Hide()
     r.shiftStepper = stepper
     return stepper
@@ -1065,7 +1075,7 @@ function uiCache.paintSelection(r, opts)
             local hidAny = false
             if rowW > 80 and activeCols and colX then
                 local cutoff = rowW - 80
-                for i = 1, n do
+                for i = 2, n do
                     local c = r.cells[i]
                     local cx = colX[i] or 0
                     local cw = (activeCols[i] and activeCols[i].width) or 0
@@ -1074,8 +1084,8 @@ function uiCache.paintSelection(r, opts)
                     if overlap then hidAny = true end
                 end
             end
-            if not hidAny then
-                for i = math.max(1, n - 1), n do
+            if not hidAny and n >= 2 then
+                for i = math.max(2, n - 1), n do
                     local c = r.cells[i]
                     if c and c.SetShown then c:SetShown(false) end
                 end
@@ -1157,8 +1167,9 @@ local function selectRow(row, button)
     if shiftValue==nil then return end
     local shiftHeld=shiftValue or shiftActive
     if shiftHeld and host and type(host.adjustRecipeShoppingQty)=='function' then
-        if button=='LeftButton' and row.outputItemID and type(host.tryQuickLookChatLink)=='function'
-            and host.tryQuickLookChatLink(row.outputItemID)==true then
+        local linkID=row.outputItemID or (row.recipe and row.recipe.recipeItemID)
+        if button=='LeftButton' and linkID and type(host.tryQuickLookChatLink)=='function'
+            and host.tryQuickLookChatLink(linkID)==true then
             return
         end
         selectedKey=row.key; host.selectRecipe(row.outputItemID)
@@ -1178,7 +1189,6 @@ local function selectRow(row, button)
             end
             openFn({kind='recipe',row=row},{
                 tab=(host and host.getActiveTab and host.getActiveTab()) or 'recipes',
-                wasQuickLookOpen=false,
                 superListScrollPct=scrollPct,
             })
         end
@@ -1210,9 +1220,15 @@ local function selectRow(row, button)
         end
     end
     if button~='RightButton' then
-        local searchID=row.outputItemID
+        local searchID=nil
         local searchName
-        if searchID then
+        local outSellable=row.outputItemID
+            and row.sellable~=false
+            and row.isBoP~=true
+            and not (row.recipe and row.recipe.bop==true)
+            and (not ns.IsItemSellable or ns.IsItemSellable(row.outputItemID))
+        if outSellable then
+            searchID=row.outputItemID
             searchName=ns.ItemName(searchID)
             if searchName=='Item #'..searchID then searchName=nil end
         elseif row.recipe and row.recipe.isEnchant and number(row.recipe.recipeItemID) and row.recipe.recipeItemID>0 then
@@ -1910,6 +1926,7 @@ local function measureCell(key,value,header,prefOnly)
             masterCol.prefWidth=math.max(masterCol.prefWidth or masterCol.minWidth or masterCol.width,need)
         else
             masterCol.minWidth=math.max(masterCol.minWidth or masterCol.width,need)
+            masterCol._naturalMinW=math.max(masterCol._naturalMinW or masterCol._baseMinW or masterCol.minWidth or masterCol.width,masterCol.minWidth)
         end
     end
     local minChanged=false
@@ -1922,9 +1939,10 @@ local function measureCell(key,value,header,prefOnly)
                     minChanged=true
                 end
             else
-                local prevMin=col.minWidth or col.width
+                local prevMin=col._naturalMinW or col.minWidth or col.width
                 if need>prevMin then
                     col.minWidth=need
+                    col._naturalMinW=need
                     minChanged=true
                 end
             end
@@ -2420,10 +2438,16 @@ local function present(sourceRows, warmTotal)
                 laidOut=true
                 local width=host.parent and host.parent:GetWidth() or view:GetWidth()
                 local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-                local needsLayout=(uiCache.boundWidth~=width) or (tbl._layoutDirty==true) or (uiCache.boundCurRev~=curRev)
+                local curChanged=(uiCache.boundCurRev~=curRev)
+                local needsLayout=(uiCache.boundWidth~=width) or (tbl._layoutDirty==true) or curChanged
                 if needsLayout then
                     uiCache.boundWidth=width
                     uiCache.boundCurRev=curRev
+                    if curChanged then
+                        tbl.measuredStrings={}
+                        tbl.measuredDataset=setmetatable({},{__mode='k'})
+                        if uiCache.remeasureRecipeMoneySamples then uiCache.remeasureRecipeMoneySamples() end
+                    end
                     -- The data-provider swap will refresh the ScrollBox after cells are ready.
                     provider.Layout(width,nil,true)
                     tbl._layoutDirty=false
@@ -3272,6 +3296,7 @@ function provider.Create(parent,context)
             if fm then
                 local cw=(curW and curW('table_recipes', col.moneySigned)) or 0
                 col.minWidth=fm
+                col._naturalMinW=fm
                 col.prefWidth=math.max(fm, cw)
             end
             measureCell(col.key,col.label,true)
@@ -3295,14 +3320,17 @@ function provider.Create(parent,context)
             local m=MASTER_BY_KEY[col.key]
             if m then
                 col.minWidth=m.minWidth
+                col._naturalMinW=m._naturalMinW or m.minWidth
                 col.prefWidth=m.prefWidth
             end
         end
         tbl._layoutDirty=true
     end
     uiCache.remeasureRecipeMoneySamples()
+    uiCache.boundCurRev=(T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
 
-    local pop=CreateFrame('Frame',nil,view)
+    local pop=CreateFrame('Frame','MerchantMasterColSettingsPopover',view)
+    if UISpecialFrames and pop.GetName and pop:GetName() then table.insert(UISpecialFrames,pop:GetName()) end
     local slRowsPerCol=math.ceil(#MASTER_COLUMNS/2)
     local slColW,slColGap=216,12
     pop:SetSize(12+slColW*2+slColGap+12,48+slRowsPerCol*24+8)
@@ -3622,6 +3650,7 @@ function provider.Create(parent,context)
         local activeBtns={}
         local x=4
         for i,col in ipairs(active) do
+            col._naturalMinW=col._naturalMinW or col.minWidth or col.width
             tbl.columns[i]=col
             tbl.baseWidths[i]=col.width
             tbl.growWeights[i]=col.grow
@@ -4376,7 +4405,10 @@ local function initQuickLook()
     end
 
     local function formatValue(value, kind, badgeText)
-        if kind=='demand' and badgeText then return badgeText end
+        if kind=='demand' and badgeText then
+            local dm = number(value) and { salesRatio = value } or (hud and hud.row and hud.row.demand)
+            return uiCache.normalizeDemandBadge(dm, badgeText)
+        end
         if not number(value) then return '-' end
         if kind=='rate' then return string.format('%.1f/d',value) end
         if kind=='int' then return tostring(math.floor(value+0.5)) end
@@ -4575,14 +4607,19 @@ local function initQuickLook()
         local ability=row.craftAbility or {}
         local scrollID=info.itemID or data.scrollID
         local tag=text(info.tag or info.sourceTag):upper()
-        if tag~='VENDOR' and tag~='FAVOR' and tag~='TRAINER' then
+        if tag~='VENDOR' and tag~='FAVOR' and tag~='TRAINER' and tag~='BOP' then
             tag=nil
             if ability.vendorFavorCost or row.sourceLabel=='Merchant' then tag='FAVOR'
             elseif data.scrollFixed or ability.howCategory=='vendor' or row.sourceLabel=='Vendor' then tag='VENDOR'
-            elseif ability.howCategory=='trainer' or row.sourceLabel=='Trainer' then tag='TRAINER' end
+            elseif ability.howCategory=='trainer' or row.sourceLabel=='Trainer' then tag='TRAINER'
+            elseif data.canTradeScroll==false then tag='BOP' end
         end
         local pureVendor=info.pureVendor
-        if pureVendor==nil then pureVendor=tag=='VENDOR' and data.scrollFixed end
+        if pureVendor==nil then
+            pureVendor=(tag=='VENDOR' and data.scrollFixed==true)
+                or tag=='FAVOR' or tag=='TRAINER' or tag=='BOP'
+                or (data.canTradeScroll==false)
+        end
         return {key=info.key or 'recipeScroll',name='Recipe scroll',itemID=scrollID,icon=scrollID and ns.ItemIcon(scrollID) or ns.Theme.ASSETS.icon_book,
             qty=info.qty or (scrollID and 1),value=info.value or info.price or data.scrollCost,valueKind='money',
             valueText=info.priceText or (tag=='FAVOR' and ability.vendorCostText or nil),series=info.series or data.scroll,
@@ -4691,8 +4728,8 @@ local function initQuickLook()
         widgets.spark:SetShown(not fixedTag)
         widgets.fixed:SetShown(fixedTag~=nil)
         widgets.fixed:SetText(fixedTag or '')
-        if widgets.expandBtn then widgets.expandBtn:SetShown(not isFixed) end
-        paintSpark(widgets,series,ink)
+        if widgets.expandBtn then widgets.expandBtn:SetShown(not isFixed and not hud.weekOnly) end
+        if not fixedTag then paintSpark(widgets,series,ink) end
         colorText(widgets.impact,formatImpact(delta,kind,ink),ink)
         colorText(widgets.pct,spec.tag=='ENCHANT' and '-' or percent(pct,isFixed),changeInk(pct,lowerIsBetter))
     end
@@ -5590,7 +5627,7 @@ local function initQuickLook()
     end
 
     local function toggleExpanded(widgets)
-        if widgets.spec and (widgets.spec.pureVendor==true or widgets.spec.fixed==true) then return end
+        if hud.weekOnly or (widgets.spec and (widgets.spec.pureVendor==true or widgets.spec.fixed==true)) then return end
         local key,section=widgets.metricKey,widgets.section
         if key==nil or not hud.data then return end
         if hud.expandedKey==key and hud.expandedSection==section then
@@ -6129,9 +6166,11 @@ local function initQuickLook()
             local before=host.getRecipeShoppingQty(row)
             local buyCaps=(type(row)=='table' and row.reagentBuyCaps) or hud.buyCaps
             local addOpts=buyCaps and { buyCaps = buyCaps } or nil
-            if (host.adjustRecipeShoppingQty(row,1,addOpts) or 0)>before then
-                self:SetText('Added')
-                if self.fs then self.fs:SetText('Added') end
+            local after=host.adjustRecipeShoppingQty(row,1,addOpts) or 0
+            if after>before then
+                local label=string.format('Added (%dx)',after)
+                self:SetText(label)
+                if self.fs then self.fs:SetText(label) end
             end
         end)
         hud.deepAnalysisButton:SetScript('OnClick',function()
@@ -6139,13 +6178,14 @@ local function initQuickLook()
             local openFn=(host and host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
             if type(openFn)~='function' then return end
             local kind=hud.kind or (hud.data and hud.data.kind) or 'recipe'
+            local returnTab=hud.openedTab or (host and host.getActiveTab and host.getActiveTab()) or 'recipes'
             local returnCtx={
-                tab=hud.openedTab or (host and host.getActiveTab and host.getActiveTab()) or 'recipes',
+                tab=returnTab,
                 wasQuickLookOpen=true,
                 quickLookKind=kind,
                 quickLookRow=hud.row,
                 quickLookWindow=hud.window or qr.activeWindow(),
-                superListScrollPct=getSuperListScrollPct(),
+                superListScrollPct=(returnTab=='recipes') and getSuperListScrollPct() or nil,
             }
             openFn({
                 kind=kind,
@@ -6294,6 +6334,13 @@ local function initQuickLook()
             ns.Watchlist.RegisterListener(function() if hud and shown(hud) then qr.syncFavButton() end end)
         end
         T.RegisterWidget(hud,qr.applyTheme)
+        if T and T.OnCurrencyChanged then
+            T.OnCurrencyChanged(function()
+                if hud and shown(hud) and provider.RefreshQuickLook then
+                    provider.RefreshQuickLook()
+                end
+            end)
+        end
     end
 
     local function resolveQuickLook(target,context,recipe)
@@ -6479,7 +6526,8 @@ function provider.Layout(width,height,deferScrollRefresh)
     local minimum=4
     for _,col in ipairs(tbl.columns) do
         if not col._baseMinW then col._baseMinW=col.minWidth or col.width end
-        col.minWidth=col._baseMinW
+        if not col._naturalMinW then col._naturalMinW=col._baseMinW end
+        col.minWidth=col._naturalMinW
         minimum=minimum+col.minWidth+5
     end
     if active() and host.setMinimumWidth then
@@ -7035,19 +7083,25 @@ do
             or ('Top ' .. tostring(cnt))
         local profTxt = H.formatRoundedMoney(plan.totalProfit, true)
         local spendTxt = H.formatRoundedMoney(plan.totalSpend)
-        local roi = number(plan.roiPct) and math.floor(plan.roiPct + 0.5) or 0
+        local roiTxt
+        if plan.roiPct == math.huge then
+            roiTxt = 'Inf% ROI'
+        else
+            local roi = number(plan.roiPct) and math.floor(plan.roiPct + 0.5) or 0
+            roiTxt = string.format('%+d%% ROI', roi)
+        end
         local craftsTxt = H.formatIntComma(plan.totalCrafts or 0) .. 'x'
         local w = tonumber(availW)
-        if w and w > 0 and w < 220 then
-            return string.format('%s: %s (+%d%% ROI)', prefix, profTxt, roi)
-        elseif w and w > 0 and w < 320 then
-            return string.format('%s: %s | +%d%% ROI | %s', prefix, profTxt, roi, craftsTxt)
+        if w and w < 220 then
+            return string.format('%s: %s (%s)', prefix, profTxt, roiTxt)
+        elseif w and w < 320 then
+            return string.format('%s: %s | %s | %s', prefix, profTxt, roiTxt, craftsTxt)
         end
         local vLoops = tonumber(plan.vendorLoopCount) or 0
         local loopPart = (vLoops > 0)
             and string.format(' · %d Vendor %s', vLoops, (vLoops == 1) and 'Loop' or 'Loops')
             or ''
-        return string.format('%s: %s (Spend %s · +%d%% ROI · %s%s)', prefix, profTxt, spendTxt, roi, craftsTxt, loopPart)
+        return string.format('%s: %s (Spend %s · %s · %s%s)', prefix, profTxt, spendTxt, roiTxt, craftsTxt, loopPart)
     end
 
     function H.resolvePlanOpts(context)
@@ -7097,6 +7151,9 @@ do
                 or (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
                 or (v.GetWidth and v:GetWidth()) or 0
             local availPlanW = (pw and pw > 0) and (pw - (16 + 96 + 6 + 94 + 6 + 102 + 6 + 88 + 10 + 10 + 118 + 12)) or nil
+            if v.planSummaryFs.SetShown then
+                v.planSummaryFs:SetShown(availPlanW == nil or availPlanW >= 72)
+            end
             v.planSummaryFs:SetText(H.formatPlanSummary(S.activePlan, availPlanW))
         end
     end
@@ -7201,8 +7258,37 @@ do
         end
     end
 
+    function H.computeRow1SummaryGap(v, w)
+        if not v or not w or w <= 0 then return nil end
+        local titleW = (v.hdrTitle and v.hdrTitle.GetStringWidth and v.hdrTitle:GetStringWidth()) or 0
+        if titleW <= 0 then titleW = #(spec.title or '') * 8 + 16 end
+        local leftEdge
+        if v._row1Wrap then
+            leftEdge = 16 + titleW + 10
+        else
+            local pillsW = 0
+            for i, pb in ipairs(v.profPills or {}) do
+                local pw = (pb.GetWidth and pb:GetWidth()) or 30
+                pillsW = pillsW + pw + (i > 1 and 3 or 0)
+            end
+            leftEdge = 16 + titleW + 10 + pillsW + 10
+        end
+        local rightW = 12 + 54 + 6 + 62 + 6 + 58 + 6 + 78 + 10 + (S.shiftActive and 112 or 0)
+        return w - leftEdge - rightW
+    end
+
     function H.updateShiftHeader()
         uiCache.updateShiftHeader(S.view, S.shiftActive, 10)
+        local v = S.view
+        if v and v.summary and v.summary.SetShown then
+            local w = (v.headerBar and v.headerBar.GetWidth and v.headerBar:GetWidth())
+                or (S.host and S.host.parent and S.host.parent.GetWidth and S.host.parent:GetWidth())
+                or (v.GetWidth and v:GetWidth()) or 0
+            if w > 0 then
+                local gap = H.computeRow1SummaryGap(v, w)
+                v.summary:SetShown(gap == nil or gap >= 64)
+            end
+        end
     end
 
     H.styleRowStepper = uiCache.styleRowStepper
@@ -7232,6 +7318,7 @@ do
             tbl = S.tbl,
             queuedQtyFor = H.queuedQtyFor,
             ensureRowStepper = H.ensureRowStepper,
+            paintHover = true,
         })
     end
 
@@ -7242,8 +7329,9 @@ do
         if shiftValue == nil then return end
         local shiftHeld = shiftValue or S.shiftActive
         if shiftHeld and S.host and type(S.host.adjustRecipeShoppingQty) == 'function' then
-            if button == 'LeftButton' and row.outputItemID and type(S.host.tryQuickLookChatLink) == 'function'
-                and S.host.tryQuickLookChatLink(row.outputItemID) == true then
+            local linkID = row.outputItemID or (row.recipe and row.recipe.recipeItemID)
+            if button == 'LeftButton' and linkID and type(S.host.tryQuickLookChatLink) == 'function'
+                and S.host.tryQuickLookChatLink(linkID) == true then
                 return
             end
             S.selectedKey = row.key
@@ -7255,7 +7343,12 @@ do
         local leftClick = (button == nil or button == 'LeftButton')
         local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
         if button == 'RightButton' and row.recipe and type(openFn) == 'function' then
-            openFn({ kind = 'recipe', row = row, recipe = row.recipe }, { tab = spec.tabKey, wasQuickLookOpen = false })
+            S.selectedKey = row.key
+            if S.host and S.host.selectRecipe then S.host.selectRecipe(row.outputItemID) end
+            if S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame then
+                S.tbl.scrollBox:ForEachFrame(H.paintSelection)
+            end
+            openFn({ kind = 'recipe', row = row, recipe = row.recipe }, { tab = spec.tabKey })
             return
         end
         if leftClick and ns.SuperList and ns.SuperList.GetQuickLookFrame then
@@ -7276,7 +7369,10 @@ do
             and S.host.showSingleCraftShoppingPreview and S.latest then
             S.host.showSingleCraftShoppingPreview(row, row.numMade or 1, S.latest.counts, S.latest.profMap, S.latest.subCraftMode, S.latest.subCraftOverrides)
         end
-        if button ~= 'RightButton' and row.outputItemID and S.host and S.host.searchAH then
+        if button ~= 'RightButton' and row.outputItemID and S.host and S.host.searchAH
+            and row.sellable ~= false and row.isBoP ~= true
+            and not (row.recipe and row.recipe.bop == true)
+            and (not ns.IsItemSellable or ns.IsItemSellable(row.outputItemID)) then
             local nm = ns.ItemName and ns.ItemName(row.outputItemID) or nil
             if nm == 'Item #' .. tostring(row.outputItemID) then nm = nil end
             S.host.searchAH(nm, 1, row.outputItemID, { silentNoAH = true, coalesce = true })
@@ -7419,8 +7515,14 @@ do
                 0.78, 0.62, 1.0, 1, 1, 1)
         end
 
-        local avgProfitTxt = (number(row.avgProfit) and row.avgProfit > 0 and row.avgProfit < 0.5)
-            and '+<1c' or (H.formatRoundedMoney(row.avgProfit, true) .. H.formatExactCopperNote(row.avgProfit))
+        local avgProfitTxt
+        if number(row.avgProfit) and row.avgProfit > 0 and row.avgProfit < 0.5 then
+            avgProfitTxt = '+<1c'
+        elseif number(row.avgProfit) and row.avgProfit < 0 and row.avgProfit > -0.5 then
+            avgProfitTxt = '-<1c'
+        else
+            avgProfitTxt = H.formatRoundedMoney(row.avgProfit, true) .. H.formatExactCopperNote(row.avgProfit)
+        end
         local profR, profG, profB = 0.60, 0.60, 0.64
         if number(row.avgProfit) then
             if row.avgProfit > 0 then profR, profG, profB = 0.30, 0.90, 0.45
@@ -7641,7 +7743,7 @@ do
                 end
                 if cell.icon.SetTexCoord then cell.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
                 cell.fs:SetPoint('LEFT', cell.glyphBg or cell.icon, 'RIGHT', 5, 0)
-            elseif col.key == 'moatScore' or col.key == 'buyCeiling' or col.key == 'profitableCrafts' then
+            elseif col.key == 'moatScore' or col.key == 'buyCeiling' or col.key == 'profitableCrafts' or col.key == 'totalProfitCap' then
                 cell:SetScript('OnEnter', function(self) H.showMoatTooltip(self, self:GetParent().data) end)
                 cell:SetScript('OnLeave', leaveTooltip)
             end
@@ -7660,7 +7762,11 @@ do
         local priceMode = (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode()) or 'compact'
         local qty = H.queuedQtyFor(data)
         local cd = data.cdInfo
+        local cdAvail = cd and cd.available
+        local cdOn = cd and cd.onCooldown
+        local cdRem = cd and cd.remaining
         local ca = type(data.craftAbility) == 'table' and data.craftAbility or nil
+        local caActive = ca and ca.knownOnActive
         local moat = type(data.moat) == 'table' and data.moat or nil
         local moatShort = moat and moat.short
         local planEntry = S.activePlan and S.activePlan.byKey and S.activePlan.byKey[data.key] or nil
@@ -7711,7 +7817,13 @@ do
             and entry.planCrafts == planCrafts
             and entry.planProfit == planProfit
             and entry.buyCost == data.buyCostCopper
+            and entry.buyCostEstimated == data.buyCostEstimated
             and entry.known == data.known
+            and entry.cdInfo == cd
+            and entry.cdAvail == cdAvail
+            and entry.cdOn == cdOn
+            and entry.cdRem == cdRem
+            and entry.caActive == caActive
             and entry.deEligible == data.deEligible
             and entry.deReason == data.deReason
             and entry.dePartialPrice == data.dePartialPrice then
@@ -7728,7 +7840,7 @@ do
         end
 
         local prof = (ns.PROF_BY_KEY or {})[data.prof]
-        local level = (prof and (prof.short or prof.label) or text(data.prof):sub(1, 3)) .. ' ' .. tostring(number(data.requiredSkill) or 'n/a')
+        local level = (prof and (prof.short or prof.label) or text(data.prof):sub(1, 3)) .. ' ' .. tostring(number(data.requiredSkill) or nilFallback)
         local nameTxt = text(data.name) .. yieldBadge
         if not S.shiftActive and qty > 0 then
             nameTxt = '|cff' .. greenHex .. '[' .. tostring(qty) .. 'x]|r ' .. nameTxt
@@ -7819,7 +7931,13 @@ do
         entry.planCrafts = planCrafts
         entry.planProfit = planProfit
         entry.buyCost = data.buyCostCopper
+        entry.buyCostEstimated = data.buyCostEstimated
         entry.known = data.known
+        entry.cdInfo = cd
+        entry.cdAvail = cdAvail
+        entry.cdOn = cdOn
+        entry.cdRem = cdRem
+        entry.caActive = caActive
         entry.deEligible = data.deEligible
         entry.deReason = data.deReason
         entry.dePartialPrice = data.dePartialPrice
@@ -7908,8 +8026,17 @@ do
                     color = textCol
                 end
             elseif key == 'totalProfitCap' then
-                if txt == 'n/a' or txt == '-' then color = mutedCol
-                else color = greenCol end
+                local pe = S.activePlan and S.activePlan.byKey and S.activePlan.byKey[data.key]
+                local capVal = (pe and number(pe.profit)) and pe.profit or data.totalProfitCap
+                if txt == 'n/a' or txt == '-' or not number(capVal) then
+                    color = mutedCol
+                elseif capVal > 0 then
+                    color = greenCol
+                elseif capVal < 0 then
+                    color = redCol
+                else
+                    color = mutedCol
+                end
             elseif key == 'moatScore' then
                 local bKind = (data.moat and data.moat.badgeKind) or 'neutral'
                 if txt == 'n/a' or txt == '-' or bKind == 'neutral' then
@@ -7942,7 +8069,7 @@ do
 
     function H.bindRow(r, data)
         if not r.cells then
-            if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r) end
+            if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r, { softSep = true }) end
             if #S.prepared == 0 then H.prepareCells() end
             r.cellGroup = table.remove(S.prepared)
             r.cellGroup:SetParent(r)
@@ -8971,7 +9098,7 @@ do
                     local warmLabel = H.isOnlyProfitable() and 'profitable' or 'crafts'
                     S.view.summary:SetText(string.format('%d %s (warming %d/%d)', S.earlyCountShown, warmLabel, done or 0, total or 0))
                 else
-                    local scanLabel = H.isOnlyProfitable() and 'profitable' or 'matched'
+                    local scanLabel = (spec.mode == 'disenchant') and 'evaluated' or (H.isOnlyProfitable() and 'profitable' or 'matched')
                     S.view.summary:SetText(string.format('Scanning %s: %d / %d (%d %s)', spec.craftWordPlural, done or 0, total or 0, #(partialRows or {}), scanLabel))
                 end
             end
@@ -9423,6 +9550,10 @@ do
             v.summaryLeftAnchor = wrapPills and v.hdrTitle or prevPill
             H.updateShiftHeader()
         end
+        if v.summary and v.summary.SetShown then
+            local gap = H.computeRow1SummaryGap(v, w)
+            v.summary:SetShown(gap == nil or gap >= 64)
+        end
         return row1H
     end
 
@@ -9507,6 +9638,9 @@ do
             H.layoutRow2(w)
             if S.view.planSummaryFs and S.activePlan then
                 local availPlanW = w - (16 + 96 + 6 + 94 + 6 + 102 + 6 + 88 + 10 + 10 + 118 + 12)
+                if S.view.planSummaryFs.SetShown then
+                    S.view.planSummaryFs:SetShown(availPlanW >= 72)
+                end
                 S.view.planSummaryFs:SetText(H.formatPlanSummary(S.activePlan, availPlanW))
             end
         end
@@ -9773,7 +9907,7 @@ do
                 if S.view and S.view.summary then
                     local doneNow = S.buildState.scanned or 0
                     local totalNow = #(S.buildState.order or {})
-                    local scanLabel = H.isOnlyProfitable(context) and 'profitable' or 'matched'
+                    local scanLabel = (spec.mode == 'disenchant') and 'evaluated' or (H.isOnlyProfitable(context) and 'profitable' or 'matched')
                     S.view.summary:SetText(string.format('Scanning %s: %d / %d (%d %s)', spec.craftWordPlural, doneNow, totalNow, #(S.buildState.rows or {}), scanLabel))
                 end
             end
@@ -10750,6 +10884,10 @@ do
                     or (v.GetWidth and v:GetWidth()) or 0
                 if curW > 0 then vcProvider.Layout(curW) end
                 if S.tbl and S.tbl.updateHeaders then S.tbl.updateHeaders() end
+                if v.summary and S.retainedResult then
+                    v.summary:SetText(H.formatSummary(S.retainedResult))
+                end
+                if S.activePlan then H.syncPlanControls(S.latest) end
                 vcProvider.RepaintVisible()
             end)
         end
@@ -10866,12 +11004,13 @@ do
     }
 
     C.ITEM_TYPES = {
-        { key = 'gather',   label = 'Gathering' },
-        { key = 'crafted',  label = 'Crafted' },
-        { key = 'material', label = 'Materials & Cloth' },
-        { key = 'scroll',   label = 'Recipe Scrolls' },
-        { key = 'turnin',   label = 'Crates / Writs' },
-        { key = 'vendor',   label = 'Vendor Supplies' },
+        { key = 'gather',    label = 'Gathering' },
+        { key = 'crafted',   label = 'Crafted' },
+        { key = 'material',  label = 'Materials & Cloth' },
+        { key = 'scroll',    label = 'Recipe Scrolls' },
+        { key = 'turnin',    label = 'Crates / Writs' },
+        { key = 'vendor',    label = 'Vendor Supplies' },
+        { key = 'equipment', label = 'Equipment' },
     }
 
     C.ROLE_FILTERS = {
@@ -11094,6 +11233,9 @@ do
             if v.skillControl.maxBox and v.skillControl.maxBox.GetText and v.skillControl.maxBox:GetText() ~= hiText then
                 v.skillControl.maxBox:SetText(hiText)
             end
+            if v.skillError and v.skillError.SetText then
+                v.skillError:SetText((lo and hi and lo > hi) and 'Min skill > Max skill' or '')
+            end
         end
         if v.equipmentToggleBtn and ns.AllItemsModel and ns.AllItemsModel.IsEquipmentIncluded then
             local eqOn = ns.AllItemsModel.IsEquipmentIncluded()
@@ -11208,16 +11350,23 @@ do
         local pL, pT, pR, pB = uiCache.frameBounds(parent, scale)
         local cL, cT, cR = uiCache.frameBounds(ownerCell, scale)
         if not (pL and cL) then return end
-        local x = cR - pL + 8
-        if x + HEAT_POPOVER_W > (pR - pL - 6) then
-            x = cL - pL - HEAT_POPOVER_W - 8
+        local sL, sT, sR, sB = uiCache.frameBounds(UIParent, scale)
+        local minX = math.max(pL, sL or pL) + 6
+        local maxX = math.min(pR, sR or pR) - 6
+        local minY = math.max(pB, sB or pB) + 6
+        local maxY = math.min(pT, sT or pT) - 6
+        local absX = cR + 8
+        if absX + HEAT_POPOVER_W > maxX then
+            absX = cL - HEAT_POPOVER_W - 8
         end
-        x = math.max(6, math.min(x, (pR - pL) - HEAT_POPOVER_W - 6))
-        local yTop = pT - cT - 4
-        local maxTop = (pT - pB) - AI_HEAT_POPOVER_H - 6
-        yTop = math.max(6, math.min(yTop, maxTop))
+        absX = math.max(minX, math.min(absX, maxX - HEAT_POPOVER_W))
+        local absTop = cT + 4
+        if absTop - AI_HEAT_POPOVER_H < minY then
+            absTop = minY + AI_HEAT_POPOVER_H
+        end
+        absTop = math.min(maxY, math.max(minY + AI_HEAT_POPOVER_H, absTop))
         pop:ClearAllPoints()
-        pop:SetPoint('TOPLEFT', parent, 'TOPLEFT', x, -yTop)
+        pop:SetPoint('TOPLEFT', parent, 'TOPLEFT', absX - pL, absTop - pT)
     end
 
     function H.ensureHeatPopover()
@@ -11248,7 +11397,8 @@ do
                 local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
                 if type(openFn) == 'function' then
                     local spec = targetRow and { kind = 'item', row = targetRow, itemID = targetItemID } or { kind = 'item', itemID = targetItemID }
-                    openFn(spec, { tab = 'all_items', wasQuickLookOpen = false })
+                    local ql = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
+                    openFn(spec, { tab = 'all_items', wasQuickLookOpen = shown(ql) == true })
                 end
             end,
         })
@@ -11282,17 +11432,24 @@ do
             return
         end
         H.closeHeatPopover()
+        if ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.CloseQuickLook then
+            local ql = ns.SuperList.GetQuickLookFrame()
+            if shown(ql) and ql.data and ql.data.kind == 'item' then
+                ns.SuperList.CloseQuickLook()
+            end
+        end
         pop = H.ensureHeatPopover()
         if not pop or not pop.drawer then return end
         local econ = uiCache.resolveEconKey(S.latest)
         local heatmap = ns.Pricing and ns.Pricing.GetItemHeatmap and ns.Pricing.GetItemHeatmap(itemID, econ) or nil
         local fallbackQL = nil
         if not heatmap and ns.RecipeStats and ns.RecipeStats.BuildQuickLook then
+            local db = H.getDB()
             local ctx = {
                 kind = 'item',
                 econInfo = S.latest and S.latest.econInfo,
-                applyAHCut = not MerchantMasterDB or MerchantMasterDB.applyAHCut ~= false,
-                window = (MerchantMasterDB and MerchantMasterDB.quickLookWindow) or '7d',
+                applyAHCut = not db or db.applyAHCut ~= false,
+                window = (db and db.quickLookWindow) or '7d',
             }
             fallbackQL = ns.RecipeStats.BuildQuickLook(row, ctx)
         end
@@ -11327,18 +11484,46 @@ do
     function H.formatCellValues(data, pal)
         local cached = S.cellValueCache[data]
         local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-        if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal and cached.metaEpoch == S.metaEpoch
+        local palMode = pal and pal.mode
+        local palSkin = pal and pal.skin
+        local priceMode = (ns.Theme and ns.Theme.GetPriceDisplayMode and ns.Theme.GetPriceDisplayMode()) or nil
+        local priceVer = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch
+        local qty = (S.host and S.host.getItemShoppingQty and S.host.getItemShoppingQty(data)) or 0
+        if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal
+            and cached.palMode == palMode and cached.palSkin == palSkin and cached.priceMode == priceMode
+            and cached.metaEpoch == S.metaEpoch
             and cached.curRev == curRev
-            and cached.priceVer == ((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch) then
+            and cached.priceVer == priceVer then
+            if cached.shift ~= S.shiftActive or cached.qty ~= qty then
+                local greenHex = (pal and pal.hexPositive) or cachedGreenHex or '30d158'
+                local nameTxt = data.name or ''
+                if not S.shiftActive and qty > 0 then
+                    nameTxt = '|cff' .. greenHex .. '[' .. tostring(qty) .. 'x]|r ' .. nameTxt
+                end
+                cached.values.name = nameTxt
+                cached.shift = S.shiftActive
+                cached.qty = qty
+            end
             return cached.values
         end
         local mutedHex = (pal and pal.hexMuted) or (ns.Theme and ns.Theme.ColorHex and ns.Theme.ColorHex(pal and pal.textMuted, '888888')) or '888888'
+        local greenHex = (pal and pal.hexPositive) or cachedGreenHex or '30d158'
         local naTag = '|cff' .. mutedHex .. 'n/a|r'
         local values = {}
-        values.name = data.name or ''
+        local nameTxt = data.name or ''
+        if not S.shiftActive and qty > 0 then
+            nameTxt = '|cff' .. greenHex .. '[' .. tostring(qty) .. 'x]|r ' .. nameTxt
+        end
+        values.name = nameTxt
         values.categoryLabel = text(data.categoryLabel) ~= '' and data.categoryLabel or 'Item'
         values.ownedQty = (number(data.ownedQty) and data.ownedQty > 0) and tostring(math.floor(data.ownedQty + 0.5)) or '-'
-        values.listed = (number(data.listed) and data.listed > 0) and tostring(math.floor(data.listed + 0.5)) or '0'
+        if data.sellable == false or not number(data.listed) then
+            values.listed = '-'
+        elseif data.listed > 0 then
+            values.listed = tostring(math.floor(data.listed + 0.5))
+        else
+            values.listed = '0'
+        end
         local gs = text(data.goodShort)
         values.goodScore = gs ~= '' and H.compactRatingBadge(gs) or '-'
         values.unitAH = number(data.unitAH) and uiCache.moneyNoCopperGold(data.unitAH, false, 'table_all_items') or naTag
@@ -11368,9 +11553,14 @@ do
         S.cellValueCache[data] = {
             epoch = S.cellCacheEpoch,
             pal = pal,
+            palMode = palMode,
+            palSkin = palSkin,
+            priceMode = priceMode,
             metaEpoch = S.metaEpoch,
             curRev = curRev,
-            priceVer = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch,
+            priceVer = priceVer,
+            shift = S.shiftActive,
+            qty = qty,
             values = values,
         }
         return values
@@ -11399,6 +11589,9 @@ do
                     S.host.adjustItemShoppingQty(r.data, delta)
                 end
             end,
+            onLeave = function()
+                if r and r.data then H.paintRowShiftUI(r, getThemePalette()) end
+            end,
         })
     end
 
@@ -11415,7 +11608,7 @@ do
             H.styleRowStepper(stepper, qty, pal)
             stepper:Show()
             local n = activeCols and #activeCols or 0
-            local hidAny = false
+            local cutoff = nil
             if n > 0 and cellsByKey and colX then
                 r._shiftHidden = true
                 local lastCol = activeCols[n]
@@ -11424,21 +11617,23 @@ do
                 local rawRowW = (r.GetWidth and r:GetWidth()) or 0
                 local rowW = (rawRowW >= math.max(200, tblRight * 0.5)) and rawRowW or tblRight
                 if rowW > 80 then
-                    local cutoff = rowW - 80
-                    for i = 1, n do
+                    cutoff = rowW - 80
+                    for i = 2, n do
                         local col = activeCols[i]
                         local c = col and cellsByKey[col.key]
                         local cx = colX[i] or 0
                         local cw = (col and col.width) or 0
                         local overlap = (cx + cw > cutoff)
                         if c and c.SetShown then c:SetShown(not overlap) end
-                        if overlap then hidAny = true end
                     end
                 end
             end
             local nameCell = cellsByKey and cellsByKey.name
             if nameCell and nameCell.fs then
-                if not hidAny then
+                local nameOverlaps = (n == 1)
+                    or (cutoff ~= nil and colX and activeCols and activeCols[1]
+                        and ((colX[1] or 0) + (activeCols[1].width or 0) > cutoff))
+                if nameOverlaps then
                     r._nameFsShifted = true
                     nameCell.fs:ClearAllPoints()
                     nameCell.fs:SetPoint('LEFT', nameCell.icon and 22 or 3, 0)
@@ -11497,6 +11692,10 @@ do
                     r.sep:SetColorTexture(er, eg, eb, ea)
                 end
             end
+        end
+        if r.hl and pal and pal.glassHover and type(r.hl.SetColorTexture) == 'function' then
+            local hc = pal.glassHover
+            r.hl:SetColorTexture(hc[1], hc[2], hc[3], hc[4] or 0.06)
         end
     end
 
@@ -11597,6 +11796,11 @@ do
         if shiftValue == nil then return end
         local shiftHeld = shiftValue or S.shiftActive
         if shiftHeld and button == 'LeftButton' then
+            local linkID = data.outputItemID or data.itemID
+            if linkID and S.host and type(S.host.tryQuickLookChatLink) == 'function'
+                and S.host.tryQuickLookChatLink(linkID) == true then
+                return
+            end
             if S.host and S.host.adjustItemShoppingQty then
                 S.host.adjustItemShoppingQty(data, 1)
             end
@@ -11639,7 +11843,8 @@ do
         elseif button == 'RightButton' then
             local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
             if type(openFn) == 'function' then
-                openFn({ kind = 'item', row = data }, { tab = 'all_items', wasQuickLookOpen = false })
+                local ql = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
+                openFn({ kind = 'item', row = data }, { tab = 'all_items', wasQuickLookOpen = shown(ql) == true })
             end
         end
     end
@@ -11696,7 +11901,9 @@ do
         if fs.SetJustifyV then fs:SetJustifyV('MIDDLE') end
         fs:SetWordWrap(false)
         applyFont(fs, 11, col.key == 'name' and 'semibold' or 'regular')
+        if ns.Theme and ns.Theme.AutoThemeText then ns.Theme.AutoThemeText(fs) end
         cell.fs = fs
+        cell._textPalette = false
         cell._colKey = col.key
         cell:SetScript('OnClick', H.cellOnClick)
         cell:SetScript('OnEnter', H.cellOnEnter)
@@ -11722,7 +11929,7 @@ do
     function H.bindRow(r, data)
         if not r then return end
         if not r.cellGroup then
-            if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r) end
+            if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r, { softSep = true }) end
             if r.stripe and r.stripe.SetColorTexture then
                 r.stripe:SetColorTexture(0, 0, 0, 0)
             end
@@ -11827,6 +12034,9 @@ do
             local textCol = (pal and pal.text) or C.FALLBACK.text
             local mutedCol = (pal and pal.textMuted) or C.FALLBACK.muted
             local secCol = (pal and pal.textSecondary) or C.FALLBACK.secondary
+            local greenCol = (pal and (pal.textGreen or pal.accentGreen)) or C.FALLBACK.green or { 0.19, 0.82, 0.35, 1 }
+            local redCol = (pal and (pal.textRed or pal.accentRed)) or C.FALLBACK.red or { 1.0, 0.27, 0.23, 1 }
+            local orangeCol = (pal and (pal.textOrange or pal.accentOrange)) or C.FALLBACK.orange or { 1.0, 0.62, 0.04, 1 }
             for i = 1, #cols do
                 local col = cols[i]
                 local cell = activeCells[i]
@@ -11834,9 +12044,18 @@ do
                     local strip = (col.heatStrip and H.getHeatStripForRow(data)) or nil
                     if cell.fs then
                         local cellTxt = (strip and vals.demandHasBadge ~= true) and '' or (vals[col.key] or '-')
+                        local plainTxt = cellTxt:find('|', 1, true)
+                            and cellTxt:gsub('|c%x%x%x%x%x%x%x%x', ''):gsub('|r', '')
+                            or cellTxt
                         local c
-                        if cellTxt == '-' then
+                        if cellTxt == '-' or plainTxt == 'n/a' then
                             c = mutedCol
+                        elseif col.key == 'listed' and data.sellable ~= false and number(data.listed) and data.listed <= 0 then
+                            c = orangeCol
+                        elseif col.key == 'profit' and number(data.profit) then
+                            if data.profit > 0 then c = greenCol
+                            elseif data.profit < 0 then c = redCol
+                            else c = mutedCol end
                         elseif col.key == 'categoryLabel' or col.key == 'sourceLabel' then
                             c = secCol
                         else
@@ -11846,9 +12065,13 @@ do
                             cell._textColor = c
                             cell.fs:SetTextColor(c[1], c[2], c[3], 1)
                         end
-                        if cell._lastText ~= cellTxt then
-                            cell._lastText = cellTxt
-                            cell.fs:SetText(cellTxt)
+                        if cell._lastText ~= cellTxt or cell._textPalette ~= pal then
+                            cell._lastText, cell._textPalette = cellTxt, pal
+                            if cell.fs._mmThemedText then
+                                cell.fs:SetText(cellTxt, true)
+                            else
+                                cell.fs:SetText(cellTxt)
+                            end
                         end
                     end
                     if cell.icon then
@@ -11897,6 +12120,11 @@ do
                 if shiftValue == nil then return end
                 local shiftHeld = shiftValue or S.shiftActive
                 if shiftHeld and button == 'LeftButton' then
+                    local linkID = self.data.outputItemID or self.data.itemID
+                    if linkID and S.host and type(S.host.tryQuickLookChatLink) == 'function'
+                        and S.host.tryQuickLookChatLink(linkID) == true then
+                        return
+                    end
                     if S.host and S.host.adjustItemShoppingQty then
                         S.host.adjustItemShoppingQty(self.data, 1)
                     end
@@ -11920,7 +12148,8 @@ do
                 elseif button == 'RightButton' then
                     local openFn = (S.host and S.host.openDeepAnalysis) or (ns.app and ns.app.openDeepAnalysis)
                     if type(openFn) == 'function' then
-                        openFn({ kind = 'item', row = self.data }, { tab = 'all_items', wasQuickLookOpen = false })
+                        local ql = ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.GetQuickLookFrame()
+                        openFn({ kind = 'item', row = self.data }, { tab = 'all_items', wasQuickLookOpen = shown(ql) == true })
                     end
                 end
             end)
@@ -11933,6 +12162,14 @@ do
             r:SetScript('OnLeave', function(self)
                 if GameTooltip then GameTooltip:Hide() end
                 H.paintRowShiftUI(self, getThemePalette())
+            end)
+            r:SetScript('OnHide', function(self)
+                H.closeHeatPopover(self)
+                if self.shiftStepper and self.shiftStepper.Hide then self.shiftStepper:Hide() end
+                if GameTooltip and tooltipOwner and (tooltipOwner == self or tooltipOwner._ownerRow == self) then
+                    GameTooltip:Hide()
+                    clearTooltipCache()
+                end
             end)
         end
     end
@@ -12467,7 +12704,7 @@ do
         col = col or resolvedCol
         fKey = fKey or H.buildFilterKey(S.latest, col, asc)
         local filters = H.filtersFromDB()
-        local sort = { key = col, ascending = asc }
+        local sort = { key = ({ wowheadURL = 'name' })[col] or col, ascending = asc }
         S.presentSeq = S.presentSeq + 1
         local mySeq = S.presentSeq
         local token = S.generation
@@ -12775,7 +13012,12 @@ do
         profBtn:SetPoint('LEFT', bar, 'LEFT', 8, 0)
         local profFs = (profBtn.GetFontString and profBtn:GetFontString()) or profBtn.fs
         if profFs and profFs.SetJustifyV then profFs:SetJustifyV('MIDDLE') end
-        profBtn:SetScript('OnClick', function(self)
+        profBtn:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        profBtn:SetScript('OnClick', function(self, button)
+            if button == 'RightButton' then
+                selectProfession('all')
+                return
+            end
             local db = H.getDB()
             local cur = (type(db) == 'table' and db.allItemsProfFilter) or 'all'
             local opts = {}
@@ -12791,6 +13033,7 @@ do
             GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMLEFT')
             GameTooltip:SetText('Profession Filter', 1, 0.85, 0.25)
             GameTooltip:AddLine('Filter catalog items by gathering or crafting profession.', 1, 1, 1, true)
+            GameTooltip:AddLine('Right-click: Profession: All', 0.7, 0.9, 1)
             H.liftAndShowTooltip()
         end)
         profBtn:SetScript('OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
@@ -12983,10 +13226,29 @@ do
         end)
         uiCache.hookBtnScript(v.categoryButton, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
 
-        v.typeButton = makeSidebarBtn('Types: All', function(self)
+        local function attachSidebarTooltip(btn, title, body, resetHint)
+            uiCache.hookBtnScript(btn, 'OnEnter', function(self)
+                if not GameTooltip then return end
+                GameTooltip:SetOwner(self, 'ANCHOR_RIGHT')
+                GameTooltip:AddLine(title, 1, 0.82, 0)
+                GameTooltip:AddLine(body, 1, 1, 1, true)
+                if resetHint then GameTooltip:AddLine(resetHint, 0.7, 0.9, 1) end
+                if T and T.LiftTooltip then T.LiftTooltip(GameTooltip) end
+                GameTooltip:Show()
+            end)
+            uiCache.hookBtnScript(btn, 'OnLeave', function() if GameTooltip then GameTooltip:Hide() end end)
+        end
+
+        v.typeButton = makeSidebarBtn('Types: All', function(self, button)
             local db = H.getDB()
             if type(db) ~= 'table' then return end
             db.allItemsTypes = type(db.allItemsTypes) == 'table' and db.allItemsTypes or {}
+            if button == 'RightButton' then
+                wipe(db.allItemsTypes)
+                H.updateFilterControls(db)
+                aiProvider.Refresh()
+                return
+            end
             local opts = { { key = 'all', label = 'All Types', checked = (next(db.allItemsTypes) == nil) } }
             for _, spec in ipairs(C.ITEM_TYPES) do
                 opts[#opts + 1] = { key = spec.key, label = spec.label, checked = db.allItemsTypes[spec.key] == true }
@@ -12998,15 +13260,34 @@ do
                     else
                         db.allItemsTypes[key] = not db.allItemsTypes[key]
                         if db.allItemsTypes[key] == false then db.allItemsTypes[key] = nil end
+                        local checkedCount = 0
+                        for _, spec in ipairs(C.ITEM_TYPES) do
+                            if db.allItemsTypes[spec.key] == true then checkedCount = checkedCount + 1 end
+                        end
+                        if checkedCount >= #C.ITEM_TYPES then wipe(db.allItemsTypes) end
                     end
                     H.updateFilterControls(db)
                     aiProvider.Refresh()
-                end)
+                end, 214, {
+                    multiSelect = true,
+                    isSelected = function(key)
+                        if key == 'all' then return next(db.allItemsTypes) == nil end
+                        return db.allItemsTypes[key] == true
+                    end,
+                })
             end
         end, true)
+        v.typeButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        attachSidebarTooltip(v.typeButton, 'Item Types', 'Filter items by source or craft type (multi-select).', 'Right-click: Types: All')
 
-        v.roleButton = makeSidebarBtn('Role: All', function(self)
+        v.roleButton = makeSidebarBtn('Role: All', function(self, button)
             local db = H.getDB()
+            if button == 'RightButton' then
+                if type(db) == 'table' then db.allItemsRoleFilter = 'all' end
+                H.updateFilterControls(db)
+                aiProvider.Refresh()
+                return
+            end
             local cur = (type(db) == 'table' and db.allItemsRoleFilter) or 'all'
             if T and T.OpenDropDown then
                 T.OpenDropDown(self, C.ROLE_FILTERS, cur, function(key)
@@ -13016,9 +13297,17 @@ do
                 end)
             end
         end, true)
+        v.roleButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        attachSidebarTooltip(v.roleButton, 'Economy Role', 'Filter items by whether they are gathered, used as reagents, craftable, turn-ins, or priced on the AH.', 'Right-click: Role: All')
 
-        v.sellableButton = makeSidebarBtn('Trade: All', function(self)
+        v.sellableButton = makeSidebarBtn('Trade: All', function(self, button)
             local db = H.getDB()
+            if button == 'RightButton' then
+                if type(db) == 'table' then db.allItemsSellableFilter = 'all' end
+                H.updateFilterControls(db)
+                aiProvider.Refresh()
+                return
+            end
             local cur = (type(db) == 'table' and db.allItemsSellableFilter) or 'all'
             if T and T.OpenDropDown then
                 T.OpenDropDown(self, C.SELLABLE_FILTERS, cur, function(key)
@@ -13028,9 +13317,17 @@ do
                 end)
             end
         end, true)
+        v.sellableButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        attachSidebarTooltip(v.sellableButton, 'Tradeability', 'Filter by AH-sellable vs Soulbound items.', 'Right-click: Trade: All')
 
-        v.demandButton = makeSidebarBtn('Demand: All', function(self)
+        v.demandButton = makeSidebarBtn('Demand: All', function(self, button)
             local db = H.getDB()
+            if button == 'RightButton' then
+                if type(db) == 'table' then db.allItemsDemandFilter = 'all' end
+                H.updateFilterControls(db)
+                aiProvider.Refresh()
+                return
+            end
             local cur = (type(db) == 'table' and db.allItemsDemandFilter) or 'all'
             if T and T.OpenDropDown then
                 T.OpenDropDown(self, H.demandFilters(), cur, function(key)
@@ -13040,47 +13337,77 @@ do
                 end)
             end
         end, true)
+        v.demandButton:RegisterForClicks('LeftButtonUp', 'RightButtonUp')
+        attachSidebarTooltip(v.demandButton, 'Market Demand', 'Filter items by sales heat and buyer demand tier.', 'Right-click: Demand: All')
 
         local skillWrap = CreateFrame('Frame', nil, sbParent)
-        skillWrap:SetSize(194, 22)
-        skillWrap._sidebarHeight = 24
+        skillWrap:SetSize(194, 34)
+        skillWrap._sidebarHeight = 35
         skillWrap:Hide()
-        local lbl = skillWrap:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        lbl:SetPoint('LEFT', skillWrap, 'LEFT', 2, 0)
-        lbl:SetText('Skill')
+        local lbl = skillWrap:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
         applyFont(lbl, 11, 'regular')
-        local minBox = CreateFrame('EditBox', nil, skillWrap, 'InputBoxTemplate')
-        minBox:SetSize(56, 20)
-        minBox:SetPoint('LEFT', lbl, 'RIGHT', 8, 0)
-        minBox:SetAutoFocus(false)
+        lbl:SetPoint('TOPLEFT', 2, -1)
+        lbl:SetText('Skill')
         local dash = skillWrap:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        dash:SetPoint('LEFT', minBox, 'RIGHT', 4, 0)
-        dash:SetText('-')
         applyFont(dash, 11, 'regular')
-        local maxBox = CreateFrame('EditBox', nil, skillWrap, 'InputBoxTemplate')
-        maxBox:SetSize(56, 20)
-        maxBox:SetPoint('LEFT', dash, 'RIGHT', 4, 0)
-        maxBox:SetAutoFocus(false)
-        local function commitSkill()
+        dash:SetPoint('TOPLEFT', 105, -1)
+        dash:SetText('-')
+        v.skillError = skillWrap:CreateFontString(nil, 'OVERLAY', 'GameFontNormalSmall')
+        applyFont(v.skillError, 11, 'regular')
+        v.skillError:SetPoint('BOTTOMLEFT', 2, 0)
+        v.skillError:SetTextColor(1, 0.4, 0.3)
+
+        local minBox, maxBox
+        local function commitSkills()
             skillWrap._editing = false
             local db = H.getDB()
-            if type(db) == 'table' then
-                local lo = ns.SuperListModel and ns.SuperListModel.SkillBound(minBox:GetText())
-                local hi = ns.SuperListModel and ns.SuperListModel.SkillBound(maxBox:GetText())
-                db.allItemsSkillMin = lo
-                db.allItemsSkillMax = hi
-            end
+            if type(db) ~= 'table' then return end
+            local lo = ns.SuperListModel and ns.SuperListModel.SkillBound and ns.SuperListModel.SkillBound(minBox and minBox:GetText()) or nil
+            local hi = ns.SuperListModel and ns.SuperListModel.SkillBound and ns.SuperListModel.SkillBound(maxBox and maxBox:GetText()) or nil
+            local changed = (db.allItemsSkillMin ~= lo) or (db.allItemsSkillMax ~= hi)
+            db.allItemsSkillMin = lo
+            db.allItemsSkillMax = hi
             H.updateFilterControls(db)
-            aiProvider.Refresh()
+            if changed then aiProvider.Refresh() end
         end
-        for _, box in ipairs({ minBox, maxBox }) do
-            if box.SetNumeric then box:SetNumeric(true) end
-            if T and T.StyleEditBox then T.StyleEditBox(box) end
-            box:SetScript('OnEditFocusGained', function() skillWrap._editing = true end)
-            box:SetScript('OnEnterPressed', function(self) if self.ClearFocus then self:ClearFocus() end; commitSkill() end)
-            box:SetScript('OnEditFocusLost', commitSkill)
-            box:SetScript('OnEscapePressed', function(self) skillWrap._editing = false; H.updateFilterControls(); if self.ClearFocus then self:ClearFocus() end end)
+        for _, skSpec in ipairs({ { name = 'minBox', alias = 'skillMin', x = 43 }, { name = 'maxBox', alias = 'skillMax', x = 119 } }) do
+            local edit = CreateFrame('EditBox', nil, skillWrap, 'InputBoxTemplate')
+            edit:SetSize(52, 20)
+            edit:SetPoint('TOPLEFT', skSpec.x, -1)
+            edit:SetAutoFocus(false)
+            if edit.SetNumeric then edit:SetNumeric(true) end
+            if T and T.StyleEditBox then T.StyleEditBox(edit) end
+            v[skSpec.alias] = edit
+            if skSpec.name == 'minBox' then minBox = edit else maxBox = edit end
+            edit:SetScript('OnEditFocusGained', function() skillWrap._editing = true end)
+            edit:SetScript('OnEnterPressed', function(self) commitSkills(); if self.ClearFocus then self:ClearFocus() end end)
+            edit:SetScript('OnEditFocusLost', commitSkills)
+            edit:SetScript('OnEscapePressed', function(self)
+                skillWrap._editing = false
+                H.updateFilterControls()
+                if self.ClearFocus then self:ClearFocus() end
+            end)
         end
+        local function clearSkills()
+            skillWrap._editing = false
+            local db = H.getDB()
+            if type(db) ~= 'table' then return end
+            local changed = (db.allItemsSkillMin ~= nil) or (db.allItemsSkillMax ~= nil)
+            db.allItemsSkillMin, db.allItemsSkillMax = nil, nil
+            H.updateFilterControls(db)
+            if changed then aiProvider.Refresh() end
+        end
+        v.skillClear = CreateFrame('Button', nil, skillWrap, 'UIPanelButtonTemplate')
+        v.skillClear:SetSize(16, 18)
+        v.skillClear:SetPoint('TOPLEFT', 178, -1)
+        v.skillClear:SetText('x')
+        if T and T.SkinButton then
+            local closeIc = (T.ASSETS and T.ASSETS.icon_close) or (uiCache.appleRoot .. 'icon_close')
+            T.SkinButton(v.skillClear, { icon = closeIc, iconSize = 9 })
+        end
+        v.skillClear:SetScript('OnClick', clearSkills)
+        skillWrap:EnableMouse(true)
+        skillWrap:SetScript('OnMouseUp', function(_, button) if button == 'RightButton' then clearSkills() end end)
         skillWrap.lbl, skillWrap.minBox, skillWrap.dash, skillWrap.maxBox = lbl, minBox, dash, maxBox
         v.skillControl = skillWrap
 
@@ -13182,7 +13509,22 @@ do
         if not (S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame) then return end
         local pal = getThemePalette()
         S.tbl.scrollBox:ForEachFrame(function(r)
-            if r.data then H.paintRowShiftUI(r, pal) end
+            if r.data then
+                local nameCell = r.cellGroup and r.cellGroup.cellsByKey and r.cellGroup.cellsByKey.name
+                if nameCell and nameCell.fs then
+                    local vals = H.formatCellValues(r.data, pal)
+                    local txt = vals and vals.name or ''
+                    if nameCell._lastText ~= txt or nameCell._textPalette ~= pal then
+                        nameCell._lastText, nameCell._textPalette = txt, pal
+                        if nameCell.fs._mmThemedText then
+                            nameCell.fs:SetText(txt, true)
+                        else
+                            nameCell.fs:SetText(txt)
+                        end
+                    end
+                end
+                H.paintRowShiftUI(r, pal)
+            end
         end)
     end
 
@@ -13628,6 +13970,12 @@ do
             if S.shiftActive then aiProvider.SetShiftMode(false) end
             if self.colSettingsPopover and self.colSettingsPopover.Hide then self.colSettingsPopover:Hide() end
             H.closeHeatPopover()
+            if ns.SuperList and ns.SuperList.GetQuickLookFrame and ns.SuperList.CloseQuickLook then
+                local ql = ns.SuperList.GetQuickLookFrame()
+                if shown(ql) and ql.data and ql.data.kind == 'item' then
+                    ns.SuperList.CloseQuickLook()
+                end
+            end
             aiProvider.CancelPresentation()
         end)
         v.CloseHeatPopover = aiProvider.CloseHeatPopover

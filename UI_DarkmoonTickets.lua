@@ -422,16 +422,44 @@ end
 
 function H.getRowQueuedCounts(view, r)
 	local hc = H.getHost(view)
-	if not (r and hc) then return 0, 0 end
-	local itemQ = 0
-	if r.mode == "Craft" and r.recipe and type(hc.getRecipeShoppingQty) == "function" then
-		itemQ = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
-	elseif type(hc.getItemShoppingQty) == "function" then
-		itemQ = max(0, floor(H.safeNum(hc.getItemShoppingQty(r.itemID), 0) or 0))
+	if not (r and hc) then return 0, 0, 0, 0 end
+	local craftQ = 0
+	if r.recipe and type(hc.getRecipeShoppingQty) == "function" then
+		craftQ = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
 	end
+	local buyQ = 0
+	if r.itemID and type(hc.getItemShoppingQty) == "function" then
+		buyQ = max(0, floor(H.safeNum(hc.getItemShoppingQty(r.itemID), 0) or 0))
+	end
+	local itemQ = craftQ + buyQ
 	local qPer = max(1, r.qty or 1)
 	local turnIns = (itemQ > 0) and ceil(itemQ / qPer) or 0
-	return turnIns, itemQ
+	return turnIns, itemQ, craftQ, buyQ
+end
+
+function H.migrateRowQueue(view, r, targetMode)
+	local hc = H.getHost(view)
+	if not (hc and r and r.recipe and targetMode) then return end
+	if type(hc.getRecipeShoppingQty) ~= "function"
+		or type(hc.adjustRecipeShoppingQty) ~= "function"
+		or type(hc.getItemShoppingQty) ~= "function"
+		or type(hc.adjustItemShoppingQty) ~= "function" then
+		return
+	end
+	if targetMode == "Buy" then
+		local curCraft = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
+		if curCraft > 0 then
+			hc.adjustRecipeShoppingQty(r.recipe, -curCraft)
+			r.sourceLabel = C.CALC_SOURCE_LABEL
+			hc.adjustItemShoppingQty(r, curCraft)
+		end
+	elseif targetMode == "Craft" then
+		local curBuy = max(0, floor(H.safeNum(hc.getItemShoppingQty(r.itemID), 0) or 0))
+		if curBuy > 0 then
+			hc.adjustItemShoppingQty(r, -curBuy)
+			hc.adjustRecipeShoppingQty(r.recipe, curBuy, C.CALC_META_CRAFT_SRC)
+		end
+	end
 end
 
 function H.adjustRowShopping(view, r, turnInDelta)
@@ -440,21 +468,56 @@ function H.adjustRowShopping(view, r, turnInDelta)
 	local qPer = max(1, r.qty or 1)
 	local itemDelta = (tonumber(turnInDelta) or 0) * qPer
 	if itemDelta == 0 then return 0 end
-	local newQty = 0
-	if r.mode == "Craft" and r.recipe and type(hc.adjustRecipeShoppingQty) == "function" then
-		if itemDelta < 0 and type(hc.getRecipeShoppingQty) == "function" then
-			local curQ = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
-			itemDelta = -min(curQ, -itemDelta)
+	local canCraftQ = (r.recipe ~= nil and type(hc.adjustRecipeShoppingQty) == "function")
+	local canBuyQ = (type(hc.adjustItemShoppingQty) == "function")
+	local preferCraft = (r.mode == "Craft" and canCraftQ)
+	if itemDelta > 0 then
+		if preferCraft then
+			hc.adjustRecipeShoppingQty(r.recipe, itemDelta, C.CALC_META_CRAFT_SRC)
+		elseif canBuyQ then
+			r.sourceLabel = C.CALC_SOURCE_LABEL
+			hc.adjustItemShoppingQty(r, itemDelta)
 		end
-		if itemDelta ~= 0 then
-			newQty = hc.adjustRecipeShoppingQty(r.recipe, itemDelta, C.CALC_META_CRAFT_SRC) or 0
+	else
+		local rem = -itemDelta
+		if preferCraft then
+			local curCraft = (type(hc.getRecipeShoppingQty) == "function")
+				and max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0)) or 0
+			local takeCraft = min(curCraft, rem)
+			if takeCraft > 0 then
+				hc.adjustRecipeShoppingQty(r.recipe, -takeCraft, C.CALC_META_CRAFT_SRC)
+				rem = rem - takeCraft
+			end
+			if rem > 0 and canBuyQ and type(hc.getItemShoppingQty) == "function" then
+				local curBuy = max(0, floor(H.safeNum(hc.getItemShoppingQty(r.itemID), 0) or 0))
+				local takeBuy = min(curBuy, rem)
+				if takeBuy > 0 then
+					r.sourceLabel = C.CALC_SOURCE_LABEL
+					hc.adjustItemShoppingQty(r, -takeBuy)
+				end
+			end
+		else
+			if canBuyQ and type(hc.getItemShoppingQty) == "function" then
+				local curBuy = max(0, floor(H.safeNum(hc.getItemShoppingQty(r.itemID), 0) or 0))
+				local takeBuy = min(curBuy, rem)
+				if takeBuy > 0 then
+					r.sourceLabel = C.CALC_SOURCE_LABEL
+					hc.adjustItemShoppingQty(r, -takeBuy)
+					rem = rem - takeBuy
+				end
+			end
+			if rem > 0 and canCraftQ and type(hc.getRecipeShoppingQty) == "function" then
+				local curCraft = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
+				local takeCraft = min(curCraft, rem)
+				if takeCraft > 0 then
+					hc.adjustRecipeShoppingQty(r.recipe, -takeCraft, C.CALC_META_CRAFT_SRC)
+				end
+			end
 		end
-	elseif type(hc.adjustItemShoppingQty) == "function" then
-		r.sourceLabel = C.CALC_SOURCE_LABEL
-		newQty = hc.adjustItemShoppingQty(r, itemDelta) or 0
 	end
 	R.paintShoppingOnly(view)
-	return newQty
+	local _, totalItems = H.getRowQueuedCounts(view, r)
+	return totalItems
 end
 
 function H.sendTurnInToBuyer(view, r, turnInCount)
@@ -494,25 +557,8 @@ function H.toggleRowMode(view, r, mouseBtn)
 	end
 
 	-- Migrate any already-queued quantity cleanly between craftOrderQueue and shoppingList
-	local hc = H.getHost(view)
-	if hc and targetMode ~= r.mode and r.recipe and type(hc.getRecipeShoppingQty) == "function"
-		and type(hc.adjustRecipeShoppingQty) == "function"
-		and type(hc.getItemShoppingQty) == "function"
-		and type(hc.adjustItemShoppingQty) == "function" then
-		if targetMode == "Buy" then
-			local curCraft = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
-			if curCraft > 0 then
-				hc.adjustRecipeShoppingQty(r.recipe, -curCraft)
-				r.sourceLabel = C.CALC_SOURCE_LABEL
-				hc.adjustItemShoppingQty(r, curCraft)
-			end
-		elseif targetMode == "Craft" then
-			local curBuy = max(0, floor(H.safeNum(hc.getItemShoppingQty(r.itemID), 0) or 0))
-			if curBuy > 0 then
-				hc.adjustItemShoppingQty(r, -curBuy)
-				hc.adjustRecipeShoppingQty(r.recipe, curBuy, C.CALC_META_CRAFT_SRC)
-			end
-		end
+	if targetMode ~= r.mode then
+		H.migrateRowQueue(view, r, targetMode)
 	end
 
 	UI.Refresh(view._ctx)
@@ -611,9 +657,17 @@ function H.showRowTooltip(view, anchor, row)
 		gt:AddDoubleLine("Owned Stock:", format("%d (%d turn-ins ready)", row.owned, row.ownedTurnIns or 0), 0.45, 0.90, 1.0, 1, 1, 1)
 	end
 
-	local qTurns, qItems = H.getRowQueuedCounts(view, row)
+	local qTurns, qItems, craftQ, buyQ = H.getRowQueuedCounts(view, row)
 	if qItems > 0 then
-		gt:AddDoubleLine("In Shopping List:", format("%dx %s (%d turn-ins)", qItems, row.mode == "Craft" and "craft" or "buy", qTurns), 0.35, 0.96, 0.55, 1, 1, 1)
+		local qDesc
+		if craftQ > 0 and buyQ > 0 then
+			qDesc = format("%dx craft + %dx buy (%d turn-ins)", craftQ, buyQ, qTurns)
+		elseif craftQ > 0 then
+			qDesc = format("%dx craft (%d turn-ins)", craftQ, qTurns)
+		else
+			qDesc = format("%dx buy (%d turn-ins)", buyQ, qTurns)
+		end
+		gt:AddDoubleLine("In Shopping List:", qDesc, 0.35, 0.96, 0.55, 1, 1, 1)
 	end
 
 	gt:AddLine(" ")
@@ -727,7 +781,7 @@ function H.buildCalcCard(view)
 
 	local modeBtn = _G.CreateFrame("Button", nil, card)
 	modeBtn:SetSize(48, 22)
-	modeBtn:SetPoint("LEFT", itemFs, "RIGHT", 6, -8)
+	modeBtn:SetPoint("LEFT", icon, "RIGHT", 154, 0)
 	if modeBtn.RegisterForClicks then modeBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	modeBtn._pill = H.makeRoundedPill(modeBtn, 5, true)
 	modeBtn.hl = modeBtn:CreateTexture(nil, "HIGHLIGHT")
@@ -859,12 +913,51 @@ function H.buildCalcCard(view)
 	resultFs:SetText("--")
 	card.resultFs = resultFs
 
+	local resultHit = _G.CreateFrame("Frame", nil, card)
+	resultHit:SetPoint("TOPLEFT", resultFs, "TOPLEFT", -2, 6)
+	resultHit:SetPoint("BOTTOMRIGHT", resultFs, "BOTTOMRIGHT", 2, -6)
+	if resultHit.EnableMouse then resultHit:EnableMouse(true) end
+	resultHit:SetScript("OnEnter", function(self)
+		local full = card._resultFullText
+		local gt = _G.GameTooltip
+		if not (gt and full and full ~= "" and type(gt.SetOwner) == "function") then return end
+		gt:SetOwner(self, "ANCHOR_TOP")
+		if gt.ClearLines then gt:ClearLines() end
+		gt:AddLine("Ticket Plan Summary", 1, 0.84, 0.28)
+		gt:AddLine(full, 0.92, 0.94, 0.98, true)
+		if T and type(T.LiftTooltip) == "function" then T.LiftTooltip(gt) end
+		gt:Show()
+	end)
+	resultHit:SetScript("OnLeave", H.hideTooltip)
+	resultHit:SetScript("OnHide", H.hideTooltip)
+	card.resultHit = resultHit
+
 	local noticeFs = H.makeFS(card, 10, "regular", "LEFT")
 	noticeFs:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 12, 5)
 	noticeFs:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 5)
 	if noticeFs.SetWordWrap then noticeFs:SetWordWrap(false) end
 	noticeFs:SetText("Disclaimer: T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone on 1 char (finish with T5 or alts).")
 	card.noticeFs = noticeFs
+
+	local noticeHit = _G.CreateFrame("Frame", nil, card)
+	noticeHit:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 10, 2)
+	noticeHit:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -10, 2)
+	noticeHit:SetHeight(16)
+	if noticeHit.EnableMouse then noticeHit:EnableMouse(true) end
+	noticeHit:SetScript("OnEnter", function(self)
+		local full = card._noticeFullText or (noticeFs.GetText and noticeFs:GetText())
+		local gt = _G.GameTooltip
+		if not (gt and full and full ~= "" and type(gt.SetOwner) == "function") then return end
+		gt:SetOwner(self, "ANCHOR_TOP")
+		if gt.ClearLines then gt:ClearLines() end
+		gt:AddLine("Darkmoon Faire Reputation Cap", 1, 0.84, 0.28)
+		gt:AddLine(full, 0.92, 0.94, 0.98, true)
+		if T and type(T.LiftTooltip) == "function" then T.LiftTooltip(gt) end
+		gt:Show()
+	end)
+	noticeHit:SetScript("OnLeave", H.hideTooltip)
+	noticeHit:SetScript("OnHide", H.hideTooltip)
+	card.noticeHit = noticeHit
 
 	return card
 end
@@ -1118,6 +1211,12 @@ function UI.Create(parent, ctx)
 		db.dmfModeOverrides = {}
 		db.dmfSelectedItemID = nil
 		view._selectedItemID = nil
+		for _, r in ipairs(view._rows or C.EMPTY_TBL) do
+			if r and r.hasCraft and r.hasBuy then
+				local targetMode = r.craftCheaper and "Craft" or "Buy"
+				H.migrateRowQueue(view, r, targetMode)
+			end
+		end
 		local hc = H.getHost(view)
 		if hc and type(hc.clearHostSearch) == "function" then
 			hc.clearHostSearch()
@@ -1129,7 +1228,22 @@ function UI.Create(parent, ctx)
 	local modeFilterBtn = H.makeBtn(sumBar, "Mode: Best", 104, 24, "secondary", function()
 		local DM = H.getModel()
 		local db = H.getDB(view)
-		db.dmfMode = H.cycleList(DM.MODES, db.dmfMode or "cheapest").key
+		local nextMode = H.cycleList(DM.MODES, db.dmfMode or "cheapest").key
+		db.dmfMode = nextMode
+		local ovs = db.dmfModeOverrides
+		for _, r in ipairs(view._rows or C.EMPTY_TBL) do
+			if r and r.hasCraft and r.hasBuy and not (ovs and ovs[r.itemID] ~= nil) then
+				local targetMode
+				if nextMode == "craft" then
+					targetMode = "Craft"
+				elseif nextMode == "buy" then
+					targetMode = "Buy"
+				else
+					targetMode = r.craftCheaper and "Craft" or "Buy"
+				end
+				H.migrateRowQueue(view, r, targetMode)
+			end
+		end
 		UI.Refresh(view._ctx)
 	end, 10.5, true)
 	modeFilterBtn:SetPoint("RIGHT", resetBtn, "LEFT", -5, 0)
@@ -1155,7 +1269,27 @@ function UI.Create(parent, ctx)
 	summaryFs:SetPoint("RIGHT", tierFilterBtn, "LEFT", -8, 0)
 	summaryFs:SetText("Darkmoon Faire Tickets")
 
+	local summaryHit = _G.CreateFrame("Frame", nil, sumBar)
+	summaryHit:SetPoint("TOPLEFT", sumBar, "TOPLEFT", 10, -4)
+	summaryHit:SetPoint("BOTTOMRIGHT", tierFilterBtn, "BOTTOMLEFT", -6, 0)
+	if summaryHit.EnableMouse then summaryHit:EnableMouse(true) end
+	summaryHit:SetScript("OnEnter", function(self)
+		local full = sumBar._summaryFullText or (summaryFs.GetText and summaryFs:GetText())
+		local gt = _G.GameTooltip
+		if not (gt and full and full ~= "" and type(gt.SetOwner) == "function") then return end
+		gt:SetOwner(self, "ANCHOR_BOTTOM")
+		if gt.ClearLines then gt:ClearLines() end
+		gt:AddLine("Darkmoon Faire Ticket Summary", 1, 0.84, 0.28)
+		gt:AddLine(full, 0.92, 0.94, 0.98, true)
+		local T = ns.Theme
+		if T and type(T.LiftTooltip) == "function" then T.LiftTooltip(gt) end
+		gt:Show()
+	end)
+	summaryHit:SetScript("OnLeave", H.hideTooltip)
+	summaryHit:SetScript("OnHide", H.hideTooltip)
+
 	sumBar.summaryFs = summaryFs
+	sumBar.summaryHit = summaryHit
 	sumBar.tierFilterBtn = tierFilterBtn
 	sumBar.npcFilterBtn = npcFilterBtn
 	sumBar.modeFilterBtn = modeFilterBtn
@@ -1249,10 +1383,13 @@ function R.paintCalculator(view)
 		cc.metaFs:SetText("Adjust filters to select an item")
 		cc.modeBtn:Hide()
 		cc.targetLbl:ClearAllPoints()
-		cc.targetLbl:SetPoint("LEFT", cc.itemFs, "RIGHT", 10, -8)
+		cc.targetLbl:SetPoint("LEFT", cc.modeBtn, "LEFT", 0, 0)
 		cc.resultFs:SetText("--")
+		cc._resultFullText = nil
 		if cc.noticeFs then
-			cc.noticeFs:SetText("Disclaimer: T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone on 1 char (finish with T5 or alts).")
+			local nTxt = "Disclaimer: T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone on 1 char (finish with T5 or alts)."
+			cc._noticeFullText = nTxt
+			cc.noticeFs:SetText(nTxt)
 			H.setTextColor(cc.noticeFs, pal.textMuted or C.FALLBACK_PAL.textMuted)
 		end
 		if cc.addListBtn and cc.addListBtn.SetEnabled then cc.addListBtn:SetEnabled(false) end
@@ -1275,11 +1412,11 @@ function R.paintCalculator(view)
 		end
 		cc.modeBtn:Show()
 		cc.targetLbl:ClearAllPoints()
-		cc.targetLbl:SetPoint("LEFT", cc.modeBtn, "RIGHT", 8, 0)
+		cc.targetLbl:SetPoint("LEFT", cc.modeBtn, "RIGHT", (view._lastWidth and view._lastWidth < 760) and 4 or 8, 0)
 	else
 		cc.modeBtn:Hide()
 		cc.targetLbl:ClearAllPoints()
-		cc.targetLbl:SetPoint("LEFT", cc.itemFs, "RIGHT", 10, -8)
+		cc.targetLbl:SetPoint("LEFT", cc.modeBtn, "LEFT", 0, 0)
 	end
 
 	local plan = DM.CalculatePlan(r, targetTickets)
@@ -1292,24 +1429,28 @@ function R.paintCalculator(view)
 	end
 
 	if cc.noticeFs then
+		local nTxt
 		if plan and plan.exceedsRepCap then
-			cc.noticeFs:SetText(format(
+			nTxt = format(
 				"Disclaimer: %s locks out at %s rep (max %dx = %s items / %d tix per char). Cannot reach %s tix alone on 1 char -- finish with T5 or alts.",
 				tostring(r.tierLabel), tostring(r.repCutoffLabel), plan.maxRepTurnIns or 0,
-				H.comma(view, (plan.maxRepTurnIns or 0) * (r.qty or 1)), plan.maxTickets or 0, H.comma(view, targetTickets)))
+				H.comma(view, (plan.maxRepTurnIns or 0) * (r.qty or 1)), plan.maxTickets or 0, H.comma(view, targetTickets))
 			H.setTextColor(cc.noticeFs, warnCol)
 		elseif r.tier and r.tier >= 1 and r.tier <= 4 then
-			cc.noticeFs:SetText(format(
+			nTxt = format(
 				"Disclaimer: %s caps at %s rep (max %dx = %d tix per char). You cannot finish 1,200 tix with one T1-T4 item alone -- use T5 past cap or alts.",
-				tostring(r.tierLabel), tostring(r.repCutoffLabel), r.maxRepTurnIns or 0, r.maxTicketsBeforeLockout or 0))
+				tostring(r.tierLabel), tostring(r.repCutoffLabel), r.maxRepTurnIns or 0, r.maxTicketsBeforeLockout or 0)
 			H.setTextColor(cc.noticeFs, warnCol)
 		else
-			cc.noticeFs:SetText("Disclaimer: T5 items repeat endlessly to 1,200 tix on 1 char. T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone.")
+			nTxt = "Disclaimer: T5 items repeat endlessly to 1,200 tix on 1 char. T1-T4 items lock out at Neutral 500-2,500 rep and cannot finish 1,200 tix alone."
 			H.setTextColor(cc.noticeFs, pal.textSecondary or C.FALLBACK_PAL.textSecondary)
 		end
+		cc._noticeFullText = nTxt
+		cc.noticeFs:SetText(nTxt)
 	end
 
 	if not plan or plan.turnIns <= 0 then
+		cc._resultFullText = nil
 		cc.resultFs:SetText("Enter Tickets > 0")
 		H.setTextColor(cc.resultFs, pal.textMuted or C.FALLBACK_PAL.textMuted)
 		if cc.addListBtn and cc.addListBtn.SetEnabled then cc.addListBtn:SetEnabled(false) end
@@ -1318,7 +1459,10 @@ function R.paintCalculator(view)
 
 	if cc.addListBtn and cc.addListBtn.SetEnabled then cc.addListBtn:SetEnabled(true) end
 	if plan.isSpecialPet then
-		cc.resultFs:SetText(format("Jubling Pet: %dx = %s (bring 2+ to lure)", plan.itemQty, H.money(view, plan.totalCost)))
+		local petFull = format("Jubling Pet: %dx = %s (bring 2+ to lure)", plan.itemQty, H.money(view, plan.totalCost))
+		cc._resultFullText = petFull
+		cc.resultFs:SetText((view._lastWidth and view._lastWidth < 760)
+			and format("Pet: %dx = %s", plan.itemQty, H.money(view, plan.totalCost)) or petFull)
 		H.setTextColor(cc.resultFs, bp.petTxt)
 	else
 		local actWord = (plan.mode == "Craft") and "Craft" or "Buy"
@@ -1327,9 +1471,15 @@ function R.paintCalculator(view)
 		local capNote = plan.exceedsRepCap and format(" [Max %d]", plan.maxRepTurnIns or 0) or ""
 		local costStr = H.money(view, plan.totalCost)
 		local pptStr = plan.pricePerTicket and (H.money(view, plan.pricePerTicket) .. "/tix") or "--"
-		cc.resultFs:SetText(format("%dx = %s %s%s | %s (%s)%s",
-			plan.turnIns, actWord, H.comma(view, plan.itemQty), batchNote, costStr, pptStr, capNote))
-		H.setTextColor(cc.resultFs, plan.exceedsRepCap and (pal.accentOrange or C.FALLBACK_PAL.accentOrange) or H.goldInk(pal))
+		local fullRes = format("%dx = %s %s%s | %s (%s)%s",
+			plan.turnIns, actWord, H.comma(view, plan.itemQty), batchNote, costStr, pptStr, capNote)
+		cc._resultFullText = fullRes
+		if view._lastWidth and view._lastWidth < 760 then
+			cc.resultFs:SetText(format("%dx %s | %s%s", plan.turnIns, actWord, costStr, capNote))
+		else
+			cc.resultFs:SetText(fullRes)
+		end
+		H.setTextColor(cc.resultFs, plan.exceedsRepCap and warnCol or H.goldInk(pal))
 	end
 end
 
@@ -1619,7 +1769,15 @@ function UI.Refresh(ctx)
 	local bAll, bUnl = summary.bestOverall, summary.bestUnlimited
 	local sAll = bAll and format("%s %s/tix", tostring(bAll.name), H.money(view, bAll.pricePerTicket)) or "--"
 	local sUnl = bUnl and format("%s %s/tix", tostring(bUnl.name), H.money(view, bUnl.pricePerTicket)) or "--"
-	sb.summaryFs:SetText(format("Best: %s | T5: %s | Bags: %s tix", sAll, sUnl, H.comma(view, summary.ticketsOwned or 0)))
+	local fullSum = format("Best: %s | T5: %s | Bags: %s tix", sAll, sUnl, H.comma(view, summary.ticketsOwned or 0))
+	sb._summaryFullText = fullSum
+	if view._lastWidth and view._lastWidth < 760 then
+		local sAllShort = bAll and (H.money(view, bAll.pricePerTicket) .. "/tix") or "--"
+		local sUnlShort = bUnl and (H.money(view, bUnl.pricePerTicket) .. "/tix") or "--"
+		sb.summaryFs:SetText(format("Best: %s | T5: %s | %s tix", sAllShort, sUnlShort, H.comma(view, summary.ticketsOwned or 0)))
+	else
+		sb.summaryFs:SetText(fullSum)
+	end
 
 	R.sortAndPaintRows(view)
 end
@@ -1633,24 +1791,51 @@ function UI.Layout(width, height)
 	if not view then return end
 	local w = max(620, floor(H.safeNum(width, C.DEFAULT_W) or C.DEFAULT_W))
 	local h = max(360, floor(H.safeNum(height, C.DEFAULT_H) or C.DEFAULT_H))
+	local prevCompact = (view._lastWidth ~= nil and view._lastWidth < 760)
+	local compactBar = w < 760
+	view._lastWidth = w
 
-	-- Adapt Calculator left item width cleanly for 620px..1600px+ widths
+	-- Adapt Calculator left item width and compact controls cleanly for 620px..1600px+ widths
 	local cc = view.calcCard
 	if cc and cc.itemFs and cc.metaFs then
-		local itemW = (w >= 1100 and 216) or (w >= 860 and 172) or 132
+		local itemW = (w >= 1100 and 216) or (w >= 860 and 172) or (compactBar and 104 or 132)
 		cc.itemFs:SetWidth(itemW)
 		cc.metaFs:SetWidth(itemW)
+		if cc.modeBtn then
+			cc.modeBtn:ClearAllPoints()
+			cc.modeBtn:SetPoint("LEFT", cc.icon, "RIGHT", 8 + itemW + (compactBar and 4 or 6), 0)
+			cc.modeBtn:SetWidth(compactBar and 42 or 48)
+		end
+		if cc.targetEdit then cc.targetEdit:SetWidth(compactBar and 40 or 46) end
+		if cc.preset50Btn then cc.preset50Btn:SetWidth(compactBar and 26 or 30) end
+		if cc.preset1200Btn then cc.preset1200Btn:SetWidth(compactBar and 38 or 44) end
+		if cc.addListBtn then
+			cc.addListBtn:SetWidth(compactBar and 74 or 92)
+			cc.addListBtn:SetText(compactBar and "+ Add" or "+ Add to List")
+		end
 	end
 
 	-- Adapt top sumBar button widths on narrow 620px windows so summary text remains visible
 	local sb = view.sumBar
 	if sb then
-		local compactBar = w < 760
-		sb.tierFilterBtn:SetWidth(compactBar and 76 or 92)
-		sb.npcFilterBtn:SetWidth(compactBar and 62 or 74)
-		sb.modeFilterBtn:SetWidth(compactBar and 86 or 104)
-		sb.resetBtn:SetWidth(compactBar and 42 or 48)
-		sb.shopListBtn:SetWidth(compactBar and 82 or 96)
+		sb.tierFilterBtn:SetWidth(compactBar and 72 or 92)
+		sb.npcFilterBtn:SetWidth(compactBar and 58 or 74)
+		sb.modeFilterBtn:SetWidth(compactBar and 82 or 104)
+		sb.resetBtn:SetWidth(compactBar and 40 or 48)
+		sb.shopListBtn:SetWidth(compactBar and 78 or 96)
+		if prevCompact ~= compactBar and view._summary then
+			local bAll, bUnl = view._summary.bestOverall, view._summary.bestUnlimited
+			if compactBar then
+				local sAllShort = bAll and (H.money(view, bAll.pricePerTicket) .. "/tix") or "--"
+				local sUnlShort = bUnl and (H.money(view, bUnl.pricePerTicket) .. "/tix") or "--"
+				sb.summaryFs:SetText(format("Best: %s | T5: %s | %s tix", sAllShort, sUnlShort, H.comma(view, view._summary.ticketsOwned or 0)))
+			elseif sb._summaryFullText then
+				sb.summaryFs:SetText(sb._summaryFullText)
+			end
+		end
+	end
+	if prevCompact ~= compactBar then
+		R.paintCalculator(view)
 	end
 
 	local tc = view.tableCard

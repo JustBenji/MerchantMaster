@@ -1338,6 +1338,157 @@ do
 	end
 end
 
+	-- UI-093: translateHex matches uppercase |cFF / |CFF color escapes in Light mode
+	do
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("light", true)
+		local upper1 = Theme.ThemeText("|cFFffffffWhite|r")
+		local upper2 = Theme.ThemeText("|CFFffffffWhite2|r")
+		local lower1 = Theme.ThemeText("|cffffffffWhite3|r")
+		check(upper1 ~= "|cFFffffffWhite|r" and upper1:find("|cff", 1, true) ~= nil,
+			"UI-093: ThemeText translates uppercase |cFFffffff in Light mode, got: " .. tostring(upper1))
+		check(upper2 ~= "|CFFffffffWhite2|r" and upper2:find("|cff", 1, true) ~= nil,
+			"UI-093: ThemeText translates uppercase |CFFffffff in Light mode, got: " .. tostring(upper2))
+		check(upper1:sub(1, 10) == lower1:sub(1, 10),
+			"UI-093: Uppercase |cFFffffff maps to identical Light-mode ink as lowercase |cffffffff")
+		Theme.SetMode("dark", true)
+		Theme.SetSkin("goblin", true)
+	end
+
+	-- UI-095: SkinCheckButton preserveLabelColor + Disable/Enable, StyleEditBox inside clearBtn + OnTextChanged,
+	--         CreateKpiCard _rawTitle + arg9 + no double syncInlineLayout, CreateSubTabBar live geometry, CreateFramedButton circle_fill
+	do
+		-- (1) SkinCheckButton
+		local cb95 = CreateFrame("CheckButton", nil, app.panel)
+		cb95:SetSize(20, 20)
+		cb95.label = cb95:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		cb95.label:SetTextColor(0.22, 0.44, 0.66, 1)
+		local cbEnabled = true
+		function cb95:IsEnabled() return cbEnabled end
+		function cb95:Disable() cbEnabled = false end
+		function cb95:Enable() cbEnabled = true end
+		Theme.SkinCheckButton(cb95, { preserveLabelColor = true })
+		local lr, lg, lb = cb95.label:GetTextColor()
+		check(math.abs(lr - 0.22) < 0.01 and math.abs(lg - 0.44) < 0.01 and math.abs(lb - 0.66) < 0.01,
+			"UI-095: SkinCheckButton preserveLabelColor keeps custom label color")
+		cb95:Disable()
+		check(math.abs((cb95:GetAlpha() or 1) - 0.45) < 0.01,
+			"UI-095: SkinCheckButton wrapped Disable() repaints disabled alpha")
+		cb95:Enable()
+		check(math.abs((cb95:GetAlpha() or 0) - 1.0) < 0.01,
+			"UI-095: SkinCheckButton wrapped Enable() restores enabled alpha")
+
+		-- (2) StyleEditBox withClear inside box + OnTextChanged
+		local eb95 = CreateFrame("EditBox", nil, app.panel)
+		eb95:SetSize(160, 24)
+		eb95:SetText("")
+		Theme.StyleEditBox(eb95, { withClear = true })
+		local clr95 = eb95._mmClearBtn
+		check(clr95 ~= nil and clr95:GetParent() == eb95 and not clr95:IsShown(),
+			"UI-095: StyleEditBox withClear parents _mmClearBtn inside box and hides when empty")
+		local cpt, crel, crpt, cx = clr95:GetPoint(1)
+		check(cpt == "RIGHT" and crel == eb95 and crpt == "RIGHT" and cx == -3,
+			"UI-095: StyleEditBox _mmClearBtn anchors RIGHT -3 inside box")
+		eb95:SetText("copper")
+		if eb95:GetScript("OnTextChanged") then eb95:GetScript("OnTextChanged")(eb95) end
+		check(clr95:IsShown(), "UI-095: StyleEditBox OnTextChanged shows _mmClearBtn when non-empty")
+		clr95:Click("LeftButton")
+		check(eb95:GetText() == "" and not clr95:IsShown(),
+			"UI-095: Clicking _mmClearBtn clears text and hides button")
+
+		-- (3) CreateKpiCard _rawTitle restore + arg9 + single syncInlineLayout
+		Theme.SetSkin("goblin", true)
+		local kpi95 = Theme.CreateKpiCard(app.panel, { width = 220, height = 104 })
+		kpi95:SetData("Total Profit", "120g", "24h", nil, nil, "gold", "+5%", "warning")
+		check(kpi95.titleFs:GetText() == "TOTAL PROFIT" and kpi95._rawTitle == "Total Profit",
+			"UI-095: CreateKpiCard stores _rawTitle and uppercases on Warcraft skin")
+		check(kpi95._tagText == "+5%" and kpi95._tagVariant == "warning",
+			"UI-095: CreateKpiCard colon SetData preserves arg9 tagVariant ('warning')")
+		Theme.SetSkin("standard", true)
+		check(kpi95.titleFs:GetText() == "Total Profit" and kpi95._skinTitle == nil,
+			"UI-095: CreateKpiCard restores original mixed-case _rawTitle on Warcraft -> Standard switch")
+
+		-- (4) CreateSubTabBar live geometry via getButtonGeom
+		local bar95 = Theme.CreateSubTabBar(app.panel, {
+			{ key = "a", label = "Alpha", width = 80 },
+			{ key = "b", label = "Beta", width = 80 },
+		}, function() end)
+		bar95:SetActiveKey("a")
+		bar95.buttons.b:ClearAllPoints()
+		bar95.buttons.b:SetWidth(52)
+		bar95.buttons.b:SetPoint("LEFT", bar95, "LEFT", 60, 0)
+		bar95:SetActiveKey("b")
+		Theme.StepAnimations(0.065)
+		local _, _, _, midX = bar95.thumb:GetPoint(1)
+		local midW = bar95.thumb:GetWidth()
+		check(midX and midX < 60 and midW and midW < 80 and midW > 52,
+			"UI-095: CreateSubTabBar tweens thumb toward live re-anchored button geometry (midX=" .. tostring(midX) .. ", midW=" .. tostring(midW) .. ")")
+		Theme.StepAnimations(0.20)
+
+		-- (5) CreateFramedButton withDot uses circle_fill
+		local dotBtn95 = Theme.CreateFramedButton(app.panel, 100, 26, "Status", 10, { withDot = true })
+		check(dotBtn95.dot ~= nil and dotBtn95.dot:GetTexture() == Theme.ASSETS.circle_fill,
+			"UI-095: CreateFramedButton withDot uses Theme.ASSETS.circle_fill")
+	end
+
+	-- UI-097: AHChrome Hub semantic palette + ctaBtn hover preservation
+	if ns.AHChrome then
+		local ch = ns.AHChrome
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("dark", true)
+		local origAHF97 = _G.AuctionHouseFrame
+		local mockAH97 = CreateFrame("Frame", "MMTestHub97AH", UIParent)
+		mockAH97:SetSize(784, 486)
+		_G.AuctionHouseFrame = mockAH97
+		ch.EnsureHubAttached()
+		if ch.hubFrame then ch.hubFrame:Show() end
+		if ch.hubFrame and ch.hubFrame.bgPlate and ch.hubFrame.bgPlate.fill and ch.hubFrame.bgPlate.fill.pieces then
+			local p0 = ch.hubFrame.bgPlate.fill.pieces[1]
+			local vc = p0 and p0._vertexColor
+			local palD = Theme.GetActivePalette()
+			check(vc and math.abs(vc[1] - palD.winBg[1]) < 0.02 and math.abs(vc[2] - palD.winBg[2]) < 0.02,
+				"UI-097: AHChrome Hub bgPlate resolves pal.winBg on Standard Dark instead of hardcoded Goblin green")
+		end
+		if ch.hubMenu and ch.hubMenu.GetChildren then
+			local cards = {}
+			for _, child in ipairs({ ch.hubMenu:GetChildren() }) do
+				if child.ctaBtn and child.plate then cards[#cards + 1] = child end
+			end
+			if #cards >= 1 then
+				local c0 = cards[1]
+				c0.mouseOver = true
+				c0:GetScript("OnEnter")(c0)
+				check(c0._hovered == true, "UI-097: Hub card OnEnter sets _hovered=true")
+				c0.mouseOver = false
+				c0.ctaBtn.mouseOver = true
+				c0:GetScript("OnLeave")(c0)
+				check(c0._hovered == true, "UI-097: Moving cursor from hub card onto child ctaBtn preserves _hovered=true")
+				c0.ctaBtn.mouseOver = false
+				c0.ctaBtn:GetScript("OnLeave")(c0.ctaBtn)
+				check(c0._hovered == false, "UI-097: Leaving ctaBtn clears hub card _hovered=false")
+			end
+		end
+		if ch.hubFrame then ch.hubFrame:Hide() end
+		_G.AuctionHouseFrame = origAHF97
+		Theme.SetSkin("goblin", true)
+	end
+
+	-- UI-098: DecorateMainWindow outerShadow hides when panel._mmMinimized == true and restores on un-minimize
+	do
+		local os98 = app.ui and app.ui.winChrome and app.ui.winChrome.outerShadow
+		local ring98 = app.panel and app.panel._mmWindowFrameRing
+		if os98 and ring98 and os98.pieces and os98.pieces[1] then
+			local prevMin = app.panel._mmMinimized
+			app.panel._mmMinimized = true
+			ring98:SyncShown()
+			check(not os98.pieces[1]:IsShown(), "UI-098: WindowFrame.SyncShown hides outerShadow when panel._mmMinimized is true")
+			app.panel._mmMinimized = false
+			ring98:SyncShown()
+			check(os98.pieces[1]:IsShown(), "UI-098: WindowFrame.SyncShown restores outerShadow when panel._mmMinimized is false")
+			app.panel._mmMinimized = prevMin
+		end
+	end
+
 -- Final zero-idle invariant check
 Theme.StepAnimations(1.0)
 local finalTicker = Theme.GetAnimationTicker()

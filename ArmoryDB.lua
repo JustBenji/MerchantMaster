@@ -1311,6 +1311,7 @@ function ArmoryDB.GetScanMeta(econKey)
 		out.uniqueItems = safeNumber(meta.uniqueItems) or 0
 		out.totalVariants = safeNumber(meta.totalVariants) or 0
 	end
+	ensureBaseIndex(econ)
 	local cachedCounts = byBaseCounts[econ]
 	if cachedCounts then
 		out.uniqueItems = cachedCounts.uniqueItems

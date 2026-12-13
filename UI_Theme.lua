@@ -2131,7 +2131,7 @@ end
 local strfind = string.find
 local translateMemo = setmetatable({}, { __mode = "k" })
 local function translateHex(str, map)
-	if type(str) ~= "string" or not strfind(str, "|cff", 1, true) then return str end
+	if type(str) ~= "string" or not strfind(str, "|[cC]", 1) then return str end
 	local memo = translateMemo[map]
 	if not memo then
 		memo = { n = 0 }
@@ -2139,7 +2139,7 @@ local function translateHex(str, map)
 	end
 	local hit = memo[str]
 	if hit then return hit end
-	local out = str:gsub("|cff(%x%x%x%x%x%x)", function(hex)
+	local out = str:gsub("|[cC][fF][fF](%x%x%x%x%x%x)", function(hex)
 		local to = map[hex] or map[hex:lower()]
 		if to then return "|cff" .. to end
 	end)
@@ -2906,8 +2906,12 @@ function Theme.WindowFrame(deco, frame)
 	local pCol = Theme.COLORS.windowEdge or Theme.COLORS.perimeter
 	local ring = Theme.RoundRect(deco, frame, "OVERLAY", 0, 22, 0, pCol[1], pCol[2], pCol[3], pCol[4] or 0.14, Theme.ASSETS.glass_r22_stroke)
 	local function syncShown()
+		local minimized = (frame and frame._mmMinimized == true)
 		if ring.SetShown then
-			ring:SetShown(not Theme.IsCustomSkin() and not (frame and frame._mmMinimized == true))
+			ring:SetShown(not Theme.IsCustomSkin() and not minimized)
+		end
+		if frame and frame._mmOuterShadow and frame._mmOuterShadow.SetShown then
+			frame._mmOuterShadow:SetShown(not minimized)
 		end
 	end
 	ring.SyncShown = syncShown
@@ -4244,7 +4248,7 @@ function Theme.SkinCheckButton(cb, opts)
 		hov:SetShown(en)
 		local lbl = cb.label or cb.Text or cb.text
 		hideDuplicateLabels(lbl)
-		if lbl and lbl.SetTextColor then
+		if lbl and lbl.SetTextColor and not (opts.preserveLabelColor or cb._mmCustomLabelColor) then
 			local tc = readableDisabled and pal.textMuted or (on and pal.text or pal.textSecondary)
 			lbl:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
 		end
@@ -4283,6 +4287,14 @@ function Theme.SkinCheckButton(cb, opts)
 	local origSetEnabled = cb.SetEnabled
 	if origSetEnabled then
 		function cb:SetEnabled(v) origSetEnabled(self, v); paint(false) end
+	end
+	local origDisable = cb.Disable
+	if origDisable then
+		function cb:Disable() origDisable(self); paint(false) end
+	end
+	local origEnable = cb.Enable
+	if origEnable then
+		function cb:Enable() origEnable(self); paint(false) end
 	end
 	hookOrSetScript(cb, "PostClick", function() paint(true) end)
 	hookOrSetScript(cb, "OnShow", function() paint(false) end)
@@ -4351,11 +4363,28 @@ function Theme.StyleEditBox(box, opts)
 	end
 
 	if opts.withClear then
-		local clr = Theme.CreatePlateButton(box:GetParent(), "", 20, 20, { icon = Theme.ASSETS.icon_close, iconSize = 10, variant = "ghost", pill = true })
-		clr:SetPoint("LEFT", box, "RIGHT", 3, 0)
-		clr:Hide()
+		local clr = Theme.CreatePlateButton(box, "", 20, 20, { icon = Theme.ASSETS.icon_close, iconSize = 10, variant = "ghost", pill = true })
+		clr:SetPoint("RIGHT", box, "RIGHT", -3, 0)
+		if box.GetFrameLevel and clr.SetFrameLevel then
+			clr:SetFrameLevel((box:GetFrameLevel() or 0) + 2)
+		end
+		local function syncClearBtn()
+			local txt = (box.GetText and box:GetText()) or ""
+			if clr.SetShown then
+				clr:SetShown(txt ~= "")
+			elseif txt ~= "" then
+				clr:Show()
+			else
+				clr:Hide()
+			end
+		end
+		syncClearBtn()
+		if box.HookScript then
+			box:HookScript("OnTextChanged", syncClearBtn)
+		end
 		clr:SetScript("OnClick", function()
 			box:SetText("")
+			syncClearBtn()
 			if box.ClearFocus then box:ClearFocus() end
 		end)
 		box._mmClearBtn = clr
@@ -5577,6 +5606,15 @@ function Theme.CreateKpiCard(parent, opts)
 			skinBg:Hide()
 			for _, t in ipairs(skinEdges) do t:Hide() end
 		end
+		if card._rawTitle ~= nil then
+			if Theme.IsCustomSkin and Theme.IsCustomSkin() then
+				card._skinTitle = card._rawTitle
+				titleFs:SetText(card._rawTitle:upper())
+			else
+				card._skinTitle = nil
+				titleFs:SetText(card._rawTitle)
+			end
+		end
 		if titleFs.SetTextColor then
 			local tc = pal.textSecondary
 			titleFs:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
@@ -5600,10 +5638,10 @@ function Theme.CreateKpiCard(parent, opts)
 		syncInlineLayout()
 	end
 
-	function card.SetData(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
+	function card.SetData(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9)
 		local titleOrTbl, value, sub, _, valueColor, unitArg, tagArg, tagVarArg
 		if arg1 == card then
-			titleOrTbl, value, sub, _, valueColor, unitArg, tagArg, tagVarArg = arg2, arg3, arg4, arg5, arg6, arg7, arg8, nil
+			titleOrTbl, value, sub, _, valueColor, unitArg, tagArg, tagVarArg = arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9
 		else
 			titleOrTbl, value, sub, _, valueColor, unitArg, tagArg, tagVarArg = arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8
 		end
@@ -5633,10 +5671,12 @@ function Theme.CreateKpiCard(parent, opts)
 				wantUpper = (opts.uppercase == true)
 			end
 			if wantUpper then str = str:upper() end
+			card._rawTitle = str
 			if Theme.IsCustomSkin and Theme.IsCustomSkin() then
 				card._skinTitle = str
 				titleFs:SetText(str:upper())
 			else
+				card._skinTitle = nil
 				titleFs:SetText(str)
 			end
 		end
@@ -5663,7 +5703,6 @@ function Theme.CreateKpiCard(parent, opts)
 		if tgv ~= nil then
 			card._tagVariant = tgv
 		end
-		syncInlineLayout()
 		paint()
 	end
 
@@ -6477,6 +6516,7 @@ function Theme.DecorateMainWindow(panel, opts)
 	-- Soft macOS drop shadow behind outer 22px Liquid Glass frame
 	local outerShadow = Theme.Nine(panel, panel, Theme.ASSETS.shadow_r22, 24, 16, "BACKGROUND", -8)
 	outerShadow:SetColor(0, 0, 0, 0.45)
+	panel._mmOuterShadow = outerShadow
 
 	-- 22px outer Liquid Glass rounded frame (fableShell paints split sidebar/rightPane fills + single WindowFrame perimeter)
 	local outerGlass = Theme.NineApple(panel, "glass_r22", "winBg", "windowEdge", { layer = "BACKGROUND", sub = -7, noSpecular = true, noRegister = true })
@@ -6593,6 +6633,7 @@ function Theme.DecorateMainWindow(panel, opts)
 		-- The split-pane shell paints its own panes; only the compact (bags) layout needs this backdrop.
 		if isFable then outerGlass:SetAlpha((panel._mmCompactBackdrop and not panel._mmMinimized) and 1 or 0) end
 		outerShadow:SetColor(0, 0, 0, (pal.mode == "light") and 0.28 or 0.50)
+		if outerShadow.SetShown then outerShadow:SetShown(not panel._mmMinimized) end
 		if brandTitle and brandTitle.SetTextColor then brandTitle:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
 		if brandSub and brandSub.SetTextColor then brandSub:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], pal.textSecondary[4] or 1) end
 		if not isFable and kpiText and kpiText.SetTextColor then kpiText:SetTextColor(pal.text[1], pal.text[2], pal.text[3], pal.text[4] or 1) end
@@ -6731,6 +6772,7 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 	local byKey = {}
 	local thumbAnimKey = {}
 	local thumbPos = { x = nil, w = nil }
+	local thumbAnimating = false
 	local x = 4
 	local padX = 22
 	for _, d in ipairs(defs or {}) do
@@ -6773,12 +6815,37 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 	bar:SetWidth(math.max(48, x))
 	bar.rightStart = x + 6
 
+	local function getButtonGeom(entry)
+		if not entry then return 0, 0 end
+		local btn = entry.button
+		local w = (btn and btn.GetWidth and tonumber(btn:GetWidth())) or entry.w or 0
+		if w <= 0 then w = entry.w or 0 end
+		local bx = nil
+		if btn and btn.GetPoint then
+			local pt, rel, relPt, ox = btn:GetPoint(1)
+			if rel == bar and (pt == "LEFT" or pt == "TOPLEFT" or pt == "BOTTOMLEFT")
+				and (relPt == "LEFT" or relPt == "TOPLEFT" or relPt == "BOTTOMLEFT")
+				and tonumber(ox) then
+				bx = tonumber(ox)
+			end
+		end
+		if bx == nil and btn and btn.GetLeft and bar.GetLeft then
+			local bl, barL = tonumber(btn:GetLeft()), tonumber(bar:GetLeft())
+			if bl and barL and (bl ~= 0 or barL ~= 0) then
+				bx = bl - barL
+			end
+		end
+		if bx == nil then bx = entry.x or 0 end
+		return bx, w
+	end
+
 	local function snapThumb(entry)
+		thumbAnimating = false
 		if not entry or not entry.button then
 			thumb:Hide()
 			return
 		end
-		thumbPos.x, thumbPos.w = entry.x, (entry.button.GetWidth and entry.button:GetWidth()) or entry.w
+		thumbPos.x, thumbPos.w = getButtonGeom(entry)
 		if not isProtectedInCombat(thumb) then
 			thumb:ClearAllPoints()
 			thumb:SetPoint("TOPLEFT", entry.button, "TOPLEFT", 0, 0)
@@ -6819,12 +6886,16 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 		end
 		local entry = byKey[activeKey]
 		if not entry then
+			thumbAnimating = false
 			Theme.StopAnimation(thumbAnimKey)
 			thumb:Hide()
 			return
 		end
-		local targetX = entry.x
-		local targetW = (entry.button.GetWidth and entry.button:GetWidth()) or entry.w
+		local targetX, targetW = getButtonGeom(entry)
+		local prevEntry = prevKey and byKey[prevKey] or nil
+		if prevEntry and not thumbAnimating then
+			thumbPos.x, thumbPos.w = getButtonGeom(prevEntry)
+		end
 		local canAnimate = (prevKey ~= nil and prevKey ~= activeKey)
 			and thumbPos.x ~= nil
 			and thumbPos.w ~= nil
@@ -6832,6 +6903,7 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 			and not isProtectedInCombat(thumb)
 		if canAnimate then
 			local fromX, fromW = thumbPos.x, thumbPos.w
+			thumbAnimating = true
 			thumb:Show()
 			Theme.Animate(thumbAnimKey, 0.13, nil, function(t)
 				local cx = fromX + (targetX - fromX) * t
@@ -6847,6 +6919,7 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 				snapThumb(entry)
 			end)
 		else
+			thumbAnimating = false
 			Theme.StopAnimation(thumbAnimKey)
 			snapThumb(entry)
 		end
@@ -8093,10 +8166,10 @@ end
 		local padR = usePulse and -4 or -6
 		if opts.withDot then
 			local dot = b:CreateTexture(nil, "OVERLAY", nil, 2)
-			if Theme.ASSETS and Theme.ASSETS.circle and dot.SetTexture then
-				dot:SetTexture(Theme.ASSETS.circle)
+			if Theme.ASSETS and Theme.ASSETS.circle_fill and dot.SetTexture then
+				dot:SetTexture(Theme.ASSETS.circle_fill)
 			elseif dot.SetColorTexture then
-				dot:SetColorTexture(0.18, 0.95, 0.56, 1)
+				dot:SetColorTexture(1, 1, 1, 1)
 			end
 			dot:SetSize(7, 7)
 			dot:SetPoint("LEFT", b, "LEFT", 12, 0)

@@ -673,13 +673,17 @@ do
 	check(ui.statusCapsule._compactEcon == true and wGob1320 <= 200,
 		"Goblin 1320px expanded engages compactEcon cleanly (w=" .. tostring(wGob1320) .. ")")
 
-	-- Apple 1140px collapsed engages compactEcon cleanly with bumped leftUsed=498
+	-- Apple 1140px collapsed: with 102px empty cart (CORE-076 +36px fix) fits 308px, and with 184px max cart engages compactEcon cleanly
 	app.applyUiSkin("standard")
 	wCtrl:SetSize(1320, 730)
 	app.setSidebarCollapsed(true)
+	local wApp1140Empty = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
+	check(ui.statusCapsule._compactEcon == false and wApp1140Empty <= 308,
+		"Apple 1140px collapsed with 102px cart fits full statusCapsule (w=" .. tostring(wApp1140Empty) .. ")")
+	if ui.topCartBtn then ui.topCartBtn:SetWidth(184) end
 	local wApp1140 = ui._updateStatusCapsuleWidth("Auto \194\183 Normal \194\183 Horde", "AH Ready")
 	check(ui.statusCapsule._compactEcon == true and wApp1140 <= 192,
-		"Apple 1140px collapsed engages compactEcon cleanly (w=" .. tostring(wApp1140) .. ")")
+		"Apple 1140px collapsed with 184px cart engages compactEcon cleanly (w=" .. tostring(wApp1140) .. ")")
 
 	app.setSidebarCollapsed(false)
 	if rb then rb:SetWidth(origRbW) end

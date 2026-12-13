@@ -373,27 +373,27 @@ local function render(service,stats)
     end
 end
 function UI.Refresh()
-    UI.Clear()
-    if not UI.frame or not open or not ClassTrainerFrame:IsShown() then return end
+    if not UI.frame or not open or not ClassTrainerFrame:IsShown() then UI.Clear(); return end
     local services,stats=ns.TrainerServices,ns.RecipeStats
-    if not services or not services.Resolve or not stats or not stats.Get then return end
-    if services.IsScanning and services.IsScanning() then return end
+    if not services or not services.Resolve or not stats or not stats.Get then UI.Clear(); return end
+    if services.IsScanning and services.IsScanning() then UI.Clear(); return end
     local trade=read(IsTradeskillTrainer)
-    if not readable(trade) or not (trade==true or trade==1) then return end
+    if not readable(trade) or not (trade==true or trade==1) then UI.Clear(); return end
     local selected=number(read(GetTrainerSelectionIndex))
-    if not selected or selected<1 or selected~=math.floor(selected) then return end
+    if not selected or selected<1 or selected~=math.floor(selected) then UI.Clear(); return end
     local service=tableValue(read(services.Resolve,selected))
-    if not service or not tableValue(service.statsRecipe) then return end
+    if not service or not tableValue(service.statsRecipe) then UI.Clear(); return end
     local context=defaultContext
     if getContext then
         context=tableValue(read(getContext))
-        if not context then return end
+        if not context then UI.Clear(); return end
     end
     local row=tableValue(read(stats.Get,service.statsRecipe,context))
-    if not row then return end
+    if not row then UI.Clear(); return end
+    UI.frame:Show()
     render(service,row)
     UI.service,UI.stats=service,row
-    anchor();UI.frame:Show()
+    anchor()
 end
 local function queue()
     if pending or not open then return end

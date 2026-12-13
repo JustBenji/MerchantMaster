@@ -89,8 +89,18 @@ local shiftHeld = false
 local oldShift = _G.IsShiftKeyDown
 _G.IsShiftKeyDown = function() return shiftHeld end
 
--- Plain Left-Click stays on All Recipes and triggers normal single-item AH search
-pool[1].cells[1]:Click("LeftButton")
+-- Plain Left-Click stays on All Recipes and triggers normal single-item AH search (sellable non-BoP row per LIST-053)
+local targetRow = pool[1]
+for _, r in ipairs(pool) do
+	local d = r.data
+	if d and d.outputItemID and d.sellable ~= false and d.isBoP ~= true and not (d.recipe and d.recipe.bop == true)
+		and (not ns.IsItemSellable or ns.IsItemSellable(d.outputItemID)) then
+		targetRow = r
+		break
+	end
+end
+check(targetRow ~= nil and targetRow.data and targetRow.data.outputItemID ~= nil, "Visible AH-searchable All Recipes row found")
+targetRow.cells[1]:Click("LeftButton")
 drain()
 check(app.activeTab == "recipes", "Plain Left-Click stays on All Recipes")
 check(searches == 1, "Plain Left-Click searches output once")
@@ -99,9 +109,9 @@ check(searches == 1, "Plain Left-Click searches output once")
 searches = 0
 shiftHeld = true
 provider.SetShiftMode(true)
-local clickedRow = pool[1].data
-check(clickedRow ~= nil, "First All Recipes row bound")
-pool[1].cells[1]:Click("LeftButton")
+local clickedRow = targetRow.data
+check(clickedRow ~= nil, "Selected All Recipes row bound")
+targetRow.cells[1]:Click("LeftButton")
 drain()
 
 check(app.activeTab == "recipes", "SHIFT + Left-Click stays on 'recipes' tab")
@@ -109,9 +119,9 @@ check(app.ui.recipesView:IsShown(), "recipesView remains shown during SHIFT + Le
 check(searches == 0, "SHIFT + Left-Click issues zero AH searches")
 check(#MerchantMasterDB.craftOrderQueue == 1 and app.getRecipeShoppingQty(clickedRow) == 1,
 	"SHIFT + Left-Click adds clicked All Recipes recipe to craftOrderQueue")
-check(pool[1].shiftStepper ~= nil and pool[1].shiftStepper:IsShown() and pool[1].shiftStepper.qtyFs:GetText() == "1",
+check(targetRow.shiftStepper ~= nil and targetRow.shiftStepper:IsShown() and targetRow.shiftStepper.qtyFs:GetText() == "1",
 	"Shift stepper shows queued qty 1")
-pool[1].shiftStepper.minusBtn:Click("LeftButton")
+targetRow.shiftStepper.minusBtn:Click("LeftButton")
 drain()
 check(#MerchantMasterDB.craftOrderQueue == 0 and app.getRecipeShoppingQty(clickedRow) == 0,
 	"Stepper minusBtn removes queued item back to 0")

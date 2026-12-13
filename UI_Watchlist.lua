@@ -383,8 +383,8 @@ local function commaInt(n)
 end
 
 local function formatMoneyFallback(v, signed, noCopperWhenGold)
-	local neg = v < 0
 	local absVal = math.floor(math.abs(v) + 0.5)
+	local neg = (v < 0 and absVal > 0)
 	local g = math.floor(absVal / 10000)
 	local s = math.floor((absVal % 10000) / 100)
 	local c = absVal % 100
@@ -3296,7 +3296,7 @@ function H.prepareCells()
 			fs:SetPoint("LEFT", col.icon and 22 or 3, 0)
 			fs:SetPoint("RIGHT", -3, 0)
 			fs:SetJustifyH(col.align or "LEFT")
-			if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
+			if not col.heatStrip and fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
 			fs:SetWordWrap(false)
 			applyFont(fs, 11, col.key == "name" and "semibold" or "regular")
 			cell.fs = fs
@@ -3359,7 +3359,8 @@ end
 function H.bindRow(r, data)
 	if not r then return end
 	if not r.cellGroup then
-		if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r) end
+		r._mmSoftSep = true
+		if S.host and S.host.applyRowHighlight then S.host.applyRowHighlight(r, { softSep = true }) end
 		if r.sep and type(r.sep.ClearAllPoints) == "function" and type(r.sep.SetPoint) == "function" then
 			r._sepAnchored = true
 			r.sep:ClearAllPoints()
@@ -3835,6 +3836,24 @@ function H.resetFilters()
 	W.Refresh(S.latest)
 end
 
+function H.syncSummaryVisibility(v, width)
+	if not (v and v.summary and v.summary.SetShown) then return end
+	local vw = tonumber(width) or 0
+	if vw <= 0 then
+		vw = (v.GetWidth and tonumber(v:GetWidth())) or 0
+	end
+	if vw <= 0 and S.host and S.host.parent and S.host.parent.GetWidth then
+		vw = tonumber(S.host.parent:GetWidth()) or 0
+	end
+	if vw <= 0 then return end
+	local shiftW = 0
+	if S.shiftActive then
+		local bw = (v.shiftBadge and v.shiftBadge.GetWidth and tonumber(v.shiftBadge:GetWidth())) or 0
+		shiftW = (bw > 0 and bw or 110) + 8
+	end
+	v.summary:SetShown((vw - 324 - (318 + shiftW)) >= 64)
+end
+
 function H.updateShiftHeader()
 	local v = S.view
 	if not v then return end
@@ -3855,13 +3874,7 @@ function H.updateShiftHeader()
 		elseif v.resetButton then
 			v.summary:SetPoint("RIGHT", v.resetButton, "LEFT", -8, 0)
 		end
-		local vw = (v.GetWidth and v:GetWidth()) or 0
-		if vw < 400 and S.host and S.host.parent and S.host.parent.GetWidth then
-			vw = S.host.parent:GetWidth() or vw
-		end
-		if vw >= 400 and v.summary.SetShown then
-			v.summary:SetShown((vw - 324 - (318 + (S.shiftActive and 110 or 0))) >= 64)
-		end
+		H.syncSummaryVisibility(v)
 	end
 end
 
@@ -4361,11 +4374,7 @@ function W.Layout(width, _, deferScrollRefresh)
 		if w <= 0 and v.GetWidth then w = v:GetWidth() or 0 end
 	end
 	if w <= 0 then return end
-	if w >= 400 and v.summary and v.summary.SetShown then
-		local leftUsed = 324
-		local rightUsed = 318 + (S.shiftActive and 110 or 0)
-		v.summary:SetShown((w - leftUsed - rightUsed) >= 64)
-	end
+	H.syncSummaryVisibility(v, w)
 	if ns.Window and ns.Window.LayoutTable then
 		local hdrW = (t.headerBar and t.headerBar.GetWidth and t.headerBar:GetWidth()) or 0
 		local tblW = math.max(hdrW, w - 24)
@@ -4607,15 +4616,6 @@ function W.Create(parent, context)
 			W.SetShiftMode(down)
 		end
 	end)
-	v:SetScript("OnShow", function(self)
-		local vis = isViewVisible(self)
-		syncViewEvents(self, vis)
-		if not vis then return end
-		local down = shiftKeyDown()
-		S.lastShiftDown = down
-		if down ~= S.shiftActive then W.SetShiftMode(down) end
-		H.syncQuickRefreshBtn()
-	end)
 	v:SetScript("OnHide", function(self)
 		syncViewEvents(self, false)
 		S.lastShiftDown = false
@@ -4821,9 +4821,7 @@ function W.Create(parent, context)
 			W.Refresh(S.latest)
 		end
 	end
-	if v.HookScript then
-		v:HookScript("OnShow", flushOnVisible)
-	end
+	v:SetScript("OnShow", flushOnVisible)
 	if ns.app and ns.app.panel and ns.app.panel.HookScript and not S.panelShowHooked then
 		S.panelShowHooked = true
 		ns.app.panel:HookScript("OnShow", function()

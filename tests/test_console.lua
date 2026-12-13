@@ -1439,7 +1439,7 @@ do
 
 	-- Controls verification
 	local cc = UI._state.currencyControls
-	assertCheck(cc ~= nil and type(cc.catBtns) == "table" and cc.sectionBtn ~= nil and cc.sectionMenu ~= nil
+	assertCheck(cc ~= nil and type(cc.catBtns) == "table" and cc.sectionBtn ~= nil and cc.sectionMenu == nil
 		and type(cc.selectSection) == "function" and type(cc.colorBtns) == "table"
 		and type(cc.unitBtns) == "table" and type(cc.formatBtns) == "table"
 		and cc.hideLeadingZerosBtn ~= nil and cc.hideLeadingZerosHintFs ~= nil
@@ -1447,7 +1447,7 @@ do
 		and cc.inheritBtn ~= nil and cc.applyGroupBtn ~= nil
 		and cc.resetSectionBtn ~= nil and cc.resetAllBtn ~= nil
 		and type(cc.previewRows) == "table" and #cc.previewRows == 6,
-		"state.currencyControls exposes full Currency UI surface including hideLeadingZerosBtn and 6 preview rows")
+		"state.currencyControls exposes full Currency UI surface including hideLeadingZerosBtn and 6 preview rows (uses Theme.OpenDropDown)")
 	assertCheck(cc.previewRows[3].valueFs:GetJustifyH() == "RIGHT",
 		"Live preview output column is right-aligned")
 
@@ -1478,9 +1478,11 @@ do
 	assertCheck(UI._state.currencySection == "tables" and cc.applyGroupBtn:IsShown(),
 		"Selecting Tables category selects All Tables and shows group Apply button")
 	cc.sectionBtn:Click("LeftButton")
-	assertCheck(cc.sectionMenu:IsShown(), "Clicking sectionBtn opens section dropdown menu")
+	local ddMenu = Theme.GetDropDownMenu and Theme.GetDropDownMenu()
+	assertCheck(ddMenu ~= nil and ddMenu:IsShown() and ddMenu.owner == cc.sectionBtn,
+		"Clicking sectionBtn opens Theme.OpenDropDown section menu")
 	cc.sectionBtn:Click("LeftButton")
-	assertCheck(not cc.sectionMenu:IsShown(), "Clicking sectionBtn again closes section dropdown menu")
+	assertCheck(not ddMenu:IsShown(), "Clicking sectionBtn again closes Theme.OpenDropDown section menu")
 
 	-- ApplyCurrencyToGroup propagates from Tables group to Watchlist
 	cc.colorBtns.mono:Click("LeftButton")
@@ -1735,8 +1737,30 @@ do
 		app.setTab("console_tooltips")
 		local tv = UI._state.tooltipsView
 		local invMeta = tv and tv.checkMeta and tv.checkMeta.anTooltipInventory
-		assertCheck(invMeta ~= nil and invMeta.parentKey == "anTooltips",
-			"#20 CORE-029: anTooltipInventory row declares parentKey='anTooltips'")
+		assertCheck(invMeta ~= nil and invMeta.parentKey == nil,
+			"#20 CORE-029/AN-072: anTooltipInventory is decoupled from anTooltips (parentKey == nil)")
+		local prevAnTT = MerchantMasterDB.anTooltips
+		local prevAnInv = MerchantMasterDB.anTooltipInventory
+		local prevTTEn = MerchantMasterDB.ttEnabled
+		MerchantMasterDB.ttEnabled = true
+		MerchantMasterDB.anTooltips = false
+		MerchantMasterDB.anTooltipInventory = true
+		tv.sync()
+		local invCb = tv.checks and tv.checks.anTooltipInventory
+		local pal = Theme.GetActivePalette()
+		local ir, ig, ib
+		if invCb and invCb.label and invCb.label.GetTextColor then
+			ir, ig, ib = invCb.label:GetTextColor()
+		end
+		assertCheck(invCb ~= nil and ir ~= nil
+			and math.abs(ir - pal.text[1]) < 0.02
+			and math.abs(ig - pal.text[2]) < 0.02
+			and math.abs(ib - pal.text[3]) < 0.02,
+			"#20 CORE-029/AN-072: anTooltipInventory label is NOT dimmed when anTooltips=false and anTooltipInventory=true")
+		MerchantMasterDB.anTooltips = prevAnTT
+		MerchantMasterDB.anTooltipInventory = prevAnInv
+		MerchantMasterDB.ttEnabled = prevTTEn
+		tv.sync()
 	end
 
 	-- #21 CORE-046: Lazy debug bundle, useCache=true, read-only >200KB chunked multiline, active-tab SyncSettings, ring buffers & bootPhases
@@ -2128,6 +2152,86 @@ do
 			"#22 CORE-061: uv.sync() does not highlight legacy compact when global currency formatMode is zero_padded")
 		Theme.ResetAllCurrencyConfig()
 		uv.sync()
+	end
+
+	-- CORE-082: Console layout, anchor, dropdown, macOS selector, HookScript, and theme-sync regression tests
+	do
+		-- 1. Currency FontString anchors use TOPLEFT + TOPRIGHT (no card RIGHT vertical-center pull) and scroll with vscroll
+		app.setTab("console_currency")
+		local cv = UI._state.currencyView
+		local function hasTopRightCardAnchor(fs, card)
+			if not (fs and fs.GetNumPoints and fs.GetPoint) then return false end
+			for i = 1, fs:GetNumPoints() do
+				local pt, rel, relPt = fs:GetPoint(i)
+				if rel == card and pt == "TOPRIGHT" and relPt == "TOPRIGHT" then return true end
+			end
+			return false
+		end
+		assertCheck(hasTopRightCardAnchor(cv.sourceBadge, cv.leftCard)
+			and hasTopRightCardAnchor(cv.hideLeadingZerosHintFs, cv.leftCard)
+			and hasTopRightCardAnchor(cv.patternStatusFs, cv.leftCard),
+			"CORE-082: console_currency labels anchor TOPRIGHT to leftCard so they align and scroll with vscroll")
+
+		-- 2. patternStatusFs re-themes across Dark -> Light switch in cv.sync()
+		cv.customPatternBox:SetText("0g 00s 00c")
+		cv.applyPatternBtn:Click("LeftButton")
+		local darkPatText = cv.patternStatusFs:GetText() or ""
+		Theme.SetSkin("standard")
+		Theme.SetMode("light")
+		UI.ApplyTheme()
+		local lightPatText = cv.patternStatusFs:GetText() or ""
+		assertCheck(darkPatText ~= lightPatText and lightPatText:find("Applied", 1, true) ~= nil,
+			"CORE-082: patternStatusFs re-wraps hex color across Dark -> Light theme switch")
+		Theme.SetMode("dark")
+		UI.ApplyTheme()
+
+		-- 3. unixCard Linux / macOS selector wires macosRebuild & macosUninstall
+		app.setTab("console_setup2")
+		local su2 = UI._state.setupV2View
+		assertCheck(su2 and type(su2.setUnixOsMode) == "function" and su2.unixMacBtn ~= nil and su2.unixLinuxBtn ~= nil,
+			"CORE-082: unixCard exposes Linux/macOS OS selector")
+		su2.unixMacBtn:Click("LeftButton")
+		assertCheck(su2.unixOsMode == "macos"
+			and su2.linuxRebuildBox:GetText() == CE.INSTALL_COMMANDS_V2.macosRebuild
+			and su2.linuxUninstallBox:GetText() == CE.INSTALL_COMMANDS_V2.macosUninstall,
+			"CORE-082: selecting macOS wires macosRebuild and macosUninstall into unixCard rows 4-5")
+		su2.unixLinuxBtn:Click("LeftButton")
+		assertCheck(su2.unixOsMode == "linux"
+			and su2.linuxRebuildBox:GetText() == CE.INSTALL_COMMANDS_V2.linuxRebuild
+			and su2.linuxUninstallBox:GetText() == CE.INSTALL_COMMANDS_V2.linuxUninstall,
+			"CORE-082: selecting Linux restores linuxRebuild and linuxUninstall")
+
+		-- 4. Overview leftCard catSep anchored dynamically below svRows, rightCard midSep below snapDetailFs, KPI 4 shows SnapErr | LedgerErr
+		app.setTab("console_overview")
+		local ov = UI._state.overviewView
+		UI.Refresh("test_core082")
+		local sepPt, sepRel = ov.catSep:GetPoint(1)
+		assertCheck(sepPt == "TOPLEFT" and sepRel == ov.leftCard,
+			"CORE-082: Overview catSep anchors dynamically from TOPLEFT below visible svRows")
+		local midPt, midRel = ov.midSep:GetPoint(1)
+		assertCheck(midPt == "TOPLEFT" and midRel == ov.snapDetailFs,
+			"CORE-082: Overview midSep anchors dynamically below snapDetailFs")
+		local kpi4Sub = (ov.kpis[4] and ov.kpis[4].subFs and ov.kpis[4].subFs:GetText()) or ""
+		assertCheck(kpi4Sub:find("SnapErr:", 1, true) ~= nil and kpi4Sub:find("LedgerErr:", 1, true) ~= nil,
+			"CORE-082: Overview KPI 4 sub shows SnapErr and LedgerErr (got: " .. kpi4Sub .. ")")
+
+		-- 5. Tooltip Setup checkboxes preserve custom dimmed label color across theme switch
+		app.setTab("console_tooltips")
+		local tv = UI._state.tooltipsView
+		assertCheck(tv.checks and tv.checks.ttMinBuyout and tv.checks.ttMinBuyout._mmCustomLabelColor == true,
+			"CORE-082: Tooltip Setup checkboxes opt into preserveLabelColor (_mmCustomLabelColor)")
+
+		-- 6. SubTabBar layoutTabs constrains button labels and syncs thumb geometry
+		local bar = UI._state.subTabBar
+		bar:SetWidth(620)
+		bar.layoutTabs()
+		local btn = bar.buttons.console_setup2
+		local lbl = btn and (btn._mmLabel or btn.fs)
+		assertCheck(lbl ~= nil, "CORE-082: subTabBar button exposes label")
+		local p1, r1 = lbl:GetPoint(1)
+		local p2, r2 = lbl:GetPoint(2)
+		assertCheck(p1 == "LEFT" and r1 == btn and p2 == "RIGHT" and r2 == btn,
+			"CORE-082: layoutTabs constrains tab button label LEFT/RIGHT insets")
 	end
 
 	app.panel:Hide()

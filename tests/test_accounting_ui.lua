@@ -154,8 +154,19 @@ do
     check(ok, "secret inventory character table does not raise")
     ns.Inventory.GetItemBreakdown=oldBreakdown
     _G.issecrettable, _G.C_Container = oldSecretTable, oldContainer
-    _G.MerchantMasterDB = { anTooltips = false }
-    check(not ns.Tooltips.OnTooltipItem(tooltip, 12345, 1), "tooltip master toggle disables accounting lines")
+    _G.MerchantMasterDB = { anTooltips = false, anTooltipInventory = true }
+    clearTooltip()
+    check(ns.Tooltips.OnTooltipItem(tooltip, 12345, 1) and lines():find("MerchantMaster Inventory", 1, true)
+        and not lines():find("MerchantMaster Accounting", 1, true),
+        "disabling accounting tooltips keeps standalone inventory section enabled")
+    _G.MerchantMasterDB = { anTooltips = false, anTooltipInventory = false }
+    clearTooltip()
+    check(not ns.Tooltips.OnTooltipItem(tooltip, 12345, 1) and tooltip:NumLines() == 0,
+        "disabling both accounting and inventory tooltips suppresses all analytics lines")
+    _G.MerchantMasterDB = { ttEnabled = false }
+    clearTooltip()
+    check(not ns.Tooltips.OnTooltipItem(tooltip, 12345, 1) and tooltip:NumLines() == 0,
+        "tooltip master toggle disables both accounting and inventory lines")
     ns.Model, ns.Inventory = model, inventory
     _G.C_Timer=oldTooltipTimer
     apiNS.FormatMoneyCompact = oldFormat
@@ -1880,6 +1891,148 @@ do
                 hostApp.activeTab, hostApp.refresh = savedActive, savedRefresh
             end
             testPhase3UI()
+
+            local function testPhase5UI()
+                local ui = ns.UI
+                local hostApp = hostNS and hostNS.app or {}
+                local savedPreset = MerchantMasterDB.anLedgerPreset
+                local savedGroupBy = MerchantMasterDB.anGroupBy
+                local savedInvSrc = MerchantMasterDB.anInvPriceSource
+                local savedPView = MerchantMasterDB.anPortfolioView
+                local savedItemOpt = MerchantMasterDB.anItemOptional
+                local savedItemMode = MerchantMasterDB.anItemMode
+                local savedActive = hostApp.activeTab
+
+                -- AN-071: preset == "other" includes AH_BID
+                MerchantMasterDB.anLedgerPreset = "other"
+                local otherF = ui.Filters()
+                check(otherF and otherF.types and otherF.types.AH_BID == true,
+                    "AN-071: ledger preset 'other' includes AH_BID")
+
+                -- AN-071: expiredCancelled footer & Restore Dismissed button
+                MerchantMasterDB.anLedgerPreset = "expiredCancelled"
+                hostApp.activeTab = "an_ledger"
+                ui.Refresh("an_ledger", ui.content)
+                local ledView = ui.views.an_ledger
+                local ledFooter = ledView and ledView.footer and ledView.footer:GetText() or ""
+                check(ledFooter:find("Items Expired / Cancelled", 1, true) ~= nil,
+                    "AN-071: expiredCancelled ledger preset formats dedicated footer (got: " .. tostring(ledFooter) .. ")")
+                local clearedDismissed = 0
+                local origClearDis = ns.Store.ClearDismissedServices
+                ns.Store.ClearDismissedServices = function() clearedDismissed = clearedDismissed + 1; return true end
+                local pBox = ui.ShowPendingServices()
+                check(pBox and pBox.restoreDismissedBtn ~= nil, "AN-071: ShowPendingServices exposes Restore Dismissed button")
+                if pBox and pBox.restoreDismissedBtn then pBox.restoreDismissedBtn:Click() end
+                check(clearedDismissed == 1, "AN-071: Restore Dismissed in ShowPendingServices calls Store.ClearDismissedServices()")
+                ui.ShowSettings()
+                check(ui.settingsActions and ui.settingsActions.restoreDismissed ~= nil,
+                    "AN-071: ShowSettings exposes Restore Dismissed button")
+                if ui.settingsActions and ui.settingsActions.restoreDismissed then
+                    ui.settingsActions.restoreDismissed:Click()
+                end
+                check(clearedDismissed == 2, "AN-071: Restore Dismissed in ShowSettings calls Store.ClearDismissedServices()")
+                ns.Store.ClearDismissedServices = origClearDis
+                if pBox and pBox.Hide then pBox:Hide() end
+
+                -- AN-070: optional columns fit at narrow width & pricing gated on active columns
+                MerchantMasterDB.anItemOptional = { market = true, craftCost = true }
+                hostApp.activeTab = "an_items"
+                ui.Refresh("an_items", ui.content)
+                ui.Layout(920, 520)
+                local itView = ui.views.an_items
+                local hasMarketCol, hasCraftCol = false, false
+                for _, c in ipairs(itView and itView.table and itView.table.columns or {}) do
+                    if c.key == "market" then hasMarketCol = true end
+                    if c.key == "craftCost" then hasCraftCol = true end
+                end
+                check(hasMarketCol and hasCraftCol,
+                    "AN-070: selected optional columns (market, craftCost) remain active at 920px width")
+
+                -- AN-071: narrow toolbar wrap for an_items & RebuildItemColumns layout sync (new + cached sig)
+                local origCW, origCH = ui.content:GetWidth(), ui.content:GetHeight()
+                local origRefreshFn = hostApp.refresh
+                hostApp.refresh = function() return ui.Refresh(hostApp.activeTab, ui.content) end
+                ui.content:SetSize(460, 520)
+                ui.Layout(460, 520)
+                local wrappedH = itView and itView.toolbar and itView.toolbar:GetHeight() or 0
+                check(wrappedH > 58,
+                    "AN-071: an_items toolbar wraps and grows height at narrow width (h=" .. tostring(wrappedH) .. ")")
+                -- Toggle a brand-new optional column sig at narrow width without resizing
+                MerchantMasterDB.anItemOptional = { market = true, craftCost = true, lastSoldTs = true }
+                ui.RebuildItemColumns()
+                local _, _, _, _, hdrYNew = itView.table.headerBar:GetPoint(1)
+                local minY = -(8 + itView.toolbar:GetHeight())
+                check((tonumber(itView.table.analyticsY) or 0) <= minY and (tonumber(hdrYNew) or 0) <= minY,
+                    string.format("AN-071: RebuildItemColumns (new sig) positions analyticsY=%s headerBarY=%s <= %s",
+                        tostring(itView.table.analyticsY), tostring(hdrYNew), tostring(minY)))
+                -- Round-trip back to cached sig (originally created at wide width) at narrow width without resizing
+                MerchantMasterDB.anItemOptional = { market = true, craftCost = true }
+                ui.RebuildItemColumns()
+                local _, _, _, _, hdrYCached = itView.table.headerBar:GetPoint(1)
+                local minYCached = -(8 + itView.toolbar:GetHeight())
+                check((tonumber(itView.table.analyticsY) or 0) <= minYCached and (tonumber(hdrYCached) or 0) <= minYCached,
+                    string.format("AN-071: RebuildItemColumns (cached sig) updates analyticsY=%s headerBarY=%s <= %s",
+                        tostring(itView.table.analyticsY), tostring(hdrYCached), tostring(minYCached)))
+                hostApp.refresh = origRefreshFn
+                if origCW and origCW > 0 and origCH and origCH > 0 then
+                    ui.content:SetSize(origCW, origCH)
+                    ui.Layout(origCW, origCH)
+                end
+
+                -- AN-073: display labels for anGroupBy & anInvPriceSource + sales/purchases in MODES
+                MerchantMasterDB.anGroupBy = "base"
+                MerchantMasterDB.anItemMode = "sales"
+                ui.Refresh("an_items", ui.content)
+                check(itView and itView.group and itView.group:GetText() == "Group: Base",
+                    "AN-073: anGroupBy maps to display label 'Group: Base' (got: " .. tostring(itView and itView.group and itView.group:GetText()) .. ")")
+                ui.GetSidebarControls("an_items")
+                check(ui.itemModeBtn and ui.itemModeBtn:GetText() == "View: Sales",
+                    "AN-073: MODES includes 'sales' ('View: Sales'), got: " .. tostring(ui.itemModeBtn and ui.itemModeBtn:GetText()))
+
+                -- AN-069 + AN-073: height & sub-pane change trigger UI.Layout, inventoryPrice display label
+                hostApp.activeTab = "an_portfolio"
+                MerchantMasterDB.anPortfolioView = "breakdown"
+                MerchantMasterDB.anInvPriceSource = "avgSell"
+                ui.Refresh("an_portfolio", ui.content)
+                local pView = ui.views.an_portfolio
+                local oldSub = pView and pView._layoutSubMode
+                MerchantMasterDB.anPortfolioView = "inventory"
+                ui.Refresh("an_portfolio", ui.content)
+                check(pView and pView._layoutSubMode ~= oldSub and pView._layoutHeight ~= nil,
+                    "AN-069: portfolio sub-pane switch updates _layoutSubMode and tracks _layoutHeight")
+                check(pView and pView.inventoryPrice and pView.inventoryPrice:GetText() == "Price: Avg Sell",
+                    "AN-073: anInvPriceSource maps 'avgSell' -> 'Price: Avg Sell' (got: " .. tostring(pView and pView.inventoryPrice and pView.inventoryPrice:GetText()) .. ")")
+
+                -- AN-072: BuildPreviewLines decoupling, waylaid_crate header, silk_cloth toggles, visible tooltip alpha skip
+                local savedDB72 = _G.MerchantMasterDB
+                _G.MerchantMasterDB = { ttEnabled = true, anTooltips = false, anTooltipInventory = true, ttShiftDetails = true, ttModifier = "none" }
+                local wcPrev = ns.TooltipPrefs.BuildPreviewLines("waylaid_crate")
+                local sawInvHdr = false
+                for _, row in ipairs(wcPrev and wcPrev.rows or {}) do
+                    if row.left == "MerchantMaster Inventory" and row.enabled == true then sawInvHdr = true end
+                end
+                check(sawInvHdr, "AN-072: waylaid_crate preview uses enabled 'MerchantMaster Inventory' header when anTooltips=false")
+                _G.MerchantMasterDB = { ttEnabled = true, anTooltips = true, anTooltipInventory = true, ttAccBreakEven = true, ttAccSlowing = true, ttShiftDetails = true, ttModifier = "none" }
+                local scPrev = ns.TooltipPrefs.BuildPreviewLines("silk_cloth")
+                local sawBE, sawSlow, sawHoldShift = false, false, false
+                for _, row in ipairs(scPrev and scPrev.rows or {}) do
+                    if row.left == "  Your Buy Cost" then sawBE = true end
+                    if row.left == "  Slowing" then sawSlow = true end
+                    if row.left == "  Hold Shift for details" and row.right == "" then sawHoldShift = true end
+                end
+                check(sawBE and sawSlow and sawHoldShift,
+                    "AN-072: silk_cloth preview honors ttAccBreakEven, ttAccSlowing, and single-line '  Hold Shift for details'")
+                _G.MerchantMasterDB = savedDB72
+
+                MerchantMasterDB.anLedgerPreset = savedPreset
+                MerchantMasterDB.anGroupBy = savedGroupBy
+                MerchantMasterDB.anInvPriceSource = savedInvSrc
+                MerchantMasterDB.anPortfolioView = savedPView
+                MerchantMasterDB.anItemOptional = savedItemOpt
+                MerchantMasterDB.anItemMode = savedItemMode
+                hostApp.activeTab = savedActive
+            end
+            testPhase5UI()
         end
     end
 end

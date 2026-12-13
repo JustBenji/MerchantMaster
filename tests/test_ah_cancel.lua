@@ -3485,6 +3485,54 @@ do
 	Engine.OnAuctionHouseClosed()
 end
 
+---------------------------------------------------------------------------------------------------
+-- Test 8: Phase 5 Polish Regressions (AH-060: checkbox hit-rect, dual alt sync, cancelCost fee)
+---------------------------------------------------------------------------------------------------
+do
+	resetMocks()
+	simMono = 9000.0
+	mockItemKeyInfo[7801] = { itemName = "Bid Fee Silk", isCommodity = false, quality = 2 }
+	mockOwned = {
+		{ auctionID = 78001, itemKey = { itemID = 7801 }, quantity = 1, buyoutAmount = 50000, bidAmount = 25000, status = 0 },
+	}
+	ah.GetCancelCost = function(aid)
+		return (aid == 78001) and 12500 or 0
+	end
+	Tab.SelectTab()
+	Engine.RefreshOwned(false)
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+
+	-- Dynamic hit-rect must not exceed 82px right extent (never overflows row2 by 8px)
+	check(Tab.skipAltsCheck ~= nil and type(Tab.skipAltsCheck.UpdateHitRect) == "function",
+		"AH-060: makeCheckToggle exposes UpdateHitRect for dynamic hit-rect sizing")
+
+	-- skipAltsCheck syncs with BOTH skipOwnAlts and skipEstimatedAlts
+	Engine.SetOption("skipOwnAlts", true)
+	Engine.SetOption("skipEstimatedAlts", false)
+	Tab.Render()
+	check(Tab.skipAltsCheck:GetChecked() == false,
+		"AH-060: skipAltsCheck unchecks when skipEstimatedAlts == false even if skipOwnAlts == true")
+	Engine.SetOption("skipEstimatedAlts", true)
+	Tab.Render()
+	check(Tab.skipAltsCheck:GetChecked() == true,
+		"AH-060: skipAltsCheck checks when both skipOwnAlts and skipEstimatedAlts are true")
+
+	-- Active-bid cancel confirmation includes formatted cancelCost fee in engine notice & UI status/button
+	local okC, errC, feeC = Engine.RequestCancel(78001, false)
+	check(okC == false and errC == "confirm_cancel_cost" and feeC == 12500,
+		"AH-060: RequestCancel arms cancelConfirm with cancelCost=12500")
+	check(tostring(Engine.GetState().notice or ""):find("1g 25s", 1, true) ~= nil,
+		"AH-060: AHCancelEngine cancel confirmation notice includes exact fee (got '" .. tostring(Engine.GetState().notice) .. "')")
+	Tab.Render()
+	check(tostring(Tab.statusFs:GetText() or ""):find("fee", 1, true) ~= nil
+		and tostring(Tab.cancelNextBtn:GetText() or ""):find("Confirm (", 1, true) ~= nil,
+		"AH-060: UI_AHCancelTab shows fmtCoin(cancelCost) on active-bid confirmation status & button")
+
+	ah.GetCancelCost = nil
+	Tab.OnAuctionHouseClosed()
+	Engine.OnAuctionHouseClosed()
+end
+
 local engLoc, engUps, engStack, engProtos = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")
 local uiLoc, uiUps, uiStack, uiProtos = inspectLua51Bytecode(addonDir .. "UI_AHCancelTab.lua")
 

@@ -1688,6 +1688,9 @@ function H.buildRightOrderBookCard(view, rp)
     view._obAskRows = {}
     for i = 1, 10 do
         local r = CreateFrame("Frame", nil, body)
+        if r.EnableMouse then r:EnableMouse(true) end
+        r:SetScript("OnEnter", H.onInfoEnter)
+        r:SetScript("OnLeave", H.onInfoLeave)
         local cumBar = r:CreateTexture(nil, "BACKGROUND", nil, 1)
         H.setSolid(cumBar, C.COL.obAskCum)
         local qtyBar = r:CreateTexture(nil, "BACKGROUND", nil, 2)
@@ -1783,9 +1786,13 @@ function H.layoutTopBar(view, w, topBarH)
     local xMax = w - 6 - liveW - 6 - tfW - 5
     local compactPx = (xMax - xCur) < 760
 
-    -- Place visible primary chips (plus dynamic chip if active)
-    for i = 1, #view._primChips do
-        local btn = view._primChips[i]
+    -- Place visible primary chips (render active custom dynamic chip first so it is never hidden on narrow widths)
+    local nPrim = #view._primChips
+    local dynBtn = view._primChips[nPrim]
+    local dynFirst = dynBtn and dynBtn._isDynamic and dynBtn._hasDynamic
+    for step = 1, nPrim do
+        local idx = dynFirst and ((step == 1) and nPrim or (step - 1)) or step
+        local btn = view._primChips[idx]
         local wantShow = (not btn._isDynamic) or btn._hasDynamic
         if wantShow then
             local symW = H.estTextW(btn._symFs, btn._symFs:GetText(), 8.8)
@@ -1878,8 +1885,10 @@ function H.layoutChartPanes(view, snap)
     local h3 = showRsi and H.clamp(floor(stackH * 0.20), 48, 92) or 0
     local h4 = showStoch and H.clamp(floor(stackH * 0.18), 44, 84) or 0
     local h5 = showMacd and H.clamp(floor(stackH * 0.21), 50, 96) or 0
+    local minPriceH = min(80, stackH)
+    local subBudget = max(0, stackH - minPriceH)
     local subTot = h2 + h3 + h4 + h5
-    local maxSub = max(0, floor(stackH * 0.46))
+    local maxSub = min(subBudget, max(0, floor(stackH * 0.46)))
     if subTot > maxSub and subTot > 0 then
         local sc = maxSub / subTot
         if h2 > 0 then h2 = max(24, floor(h2 * sc)) end
@@ -1887,7 +1896,23 @@ function H.layoutChartPanes(view, snap)
         if h4 > 0 then h4 = max(30, floor(h4 * sc)) end
         if h5 > 0 then h5 = max(34, floor(h5 * sc)) end
     end
-    local h1 = max(80, stackH - h2 - h3 - h4 - h5)
+    -- Budget sub-pane floors strictly inside max(0, stackH - minPriceH) by auto-collapsing lowest-priority oscillators
+    subTot = h2 + h3 + h4 + h5
+    if subTot > subBudget then
+        if h4 > 0 and (h2 + h3 + h4 + h5) > subBudget then h4 = 0 end
+        if h5 > 0 and (h2 + h3 + h4 + h5) > subBudget then h5 = 0 end
+        if h3 > 0 and (h2 + h3 + h4 + h5) > subBudget then h3 = 0 end
+        if h2 > 0 and (h2 + h3 + h4 + h5) > subBudget then h2 = 0 end
+        subTot = h2 + h3 + h4 + h5
+        if subTot > subBudget and subTot > 0 then
+            local sc2 = subBudget / subTot
+            if h2 > 0 then h2 = floor(h2 * sc2) end
+            if h3 > 0 then h3 = floor(h3 * sc2) end
+            if h4 > 0 then h4 = floor(h4 * sc2) end
+            if h5 > 0 then h5 = floor(h5 * sc2) end
+        end
+    end
+    local h1 = max(0, stackH - h2 - h3 - h4 - h5)
 
     heights[1] = h1; heights[2] = h2; heights[3] = h3; heights[4] = h4; heights[5] = h5
     local cy = 0
@@ -3934,8 +3959,14 @@ function H.renderOrderBookCard(view, snap)
             r._qty:SetText(H.fmtInt(qty))
             r._cum:SetText(H.fmtInt(cum))
             r._not:SetText(H.fmtResetGold(cumNot))
+            local tierStatus = isFlipProf and "Flip-profitable below 7D net" or (isFeeDead and "Below 7D raw (fee-dead)" or "Above 7D market")
+            r._tipTitle = format("Ask Tier #%d - %s", i, H.fmtTickerGold(px))
+            r._tipBody = format("Tier Qty: %s | Cumulative: %s | Reset Cost: %s | %s",
+                H.fmtInt(qty), H.fmtInt(cum), H.fmtResetGold(cumNot), tierStatus)
             r:Show()
         else
+            r._tipTitle = nil
+            r._tipBody = nil
             r:Hide()
         end
     end
@@ -4246,6 +4277,13 @@ function V:Invalidate()
     end
 end
 
+function H.onRootSizeChanged(frame, w, h)
+    local view = frame and frame._gfDeepDive
+    if not view or view._inLayout or not w or not h or w < 100 or h < 100 then return end
+    if abs(w - (view._w or 0)) < 1 and abs(h - (view._h or 0)) < 1 then return end
+    view:Layout(w, h)
+end
+
 ---------------------------------------------------------------------------------------------------
 -- 7. Public Constructor: M.Create(parent, opts)
 ---------------------------------------------------------------------------------------------------
@@ -4310,6 +4348,7 @@ function M.Create(parent, opts)
     }, V)
     root._gfDeepDive = view
     root:SetScript("OnHide", H.onRootHide)
+    root:SetScript("OnSizeChanged", H.onRootSizeChanged)
     view._cleanupOnHide = H.cleanupOnHide
 
     H.buildTopBar(view)

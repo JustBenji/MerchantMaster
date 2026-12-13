@@ -2980,7 +2980,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                 stockKey = st.key,
                 itemID = st.itemID,
                 spellID = st.spellID,
+                targetName = st.name,
                 cartItemID = st.topDriverID or st.itemID,
+                cartName = (st.topDriverID and st.topDriverName) or st.name,
                 cartQty = st.topDriverQty and max(1, floor(st.topDriverQty * 5 + 0.5)) or 5,
                 priority = 100 + abs(pct) + min(40, (st.craftCount or 0) * 0.2),
             })
@@ -3009,7 +3011,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                         stockKey = st.key,
                         itemID = st.itemID,
                         spellID = st.spellID,
+                        targetName = st.name,
                         cartItemID = st.itemID,
+                        cartName = st.name,
                         cartQty = max(5, min(200, st.buyCount)),
                         priority = 95 + abs(st.buyDeltaPct) + min(30, st.buyCount * 0.15),
                     })
@@ -3032,7 +3036,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                         stockKey = st.key,
                         itemID = st.itemID,
                         spellID = st.spellID,
+                        targetName = st.name,
                         cartItemID = st.itemID,
+                        cartName = st.name,
                         cartQty = max(5, min(100, st.buyCount)),
                         priority = 82 + st.buyDeltaPct,
                     })
@@ -3052,7 +3058,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     stockKey = st.key,
                     itemID = st.itemID,
                     spellID = st.spellID,
+                    targetName = st.name,
                     cartItemID = st.itemID,
+                    cartName = st.name,
                     cartQty = max(5, min(200, st.buyCount)),
                     priority = 80 + abs(st.deltaPct),
                 })
@@ -3074,7 +3082,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     stockKey = st.key,
                     itemID = st.itemID,
                     spellID = st.spellID,
+                    targetName = st.name,
                     cartItemID = st.itemID,
+                    cartName = st.name,
                     cartQty = max(5, min(200, st.buyCount)),
                     priority = 72 + min(25, (st.vol / st.avgVol) * 10),
                 })
@@ -3103,7 +3113,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     stockKey = st.key,
                     itemID = st.itemID,
                     spellID = st.spellID,
+                    targetName = st.name,
                     cartItemID = (not isUp) and st.itemID or nil,
+                    cartName = (not isUp) and st.name or nil,
                     cartQty = (not isUp) and 5 or nil,
                     priority = 68 + abs(st.deltaPct),
                 })
@@ -3125,7 +3137,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     stockKey = st.key,
                     itemID = st.itemID,
                     spellID = st.spellID,
+                    targetName = st.name,
                     cartItemID = st.itemID,
+                    cartName = st.name,
                     cartQty = 1,
                     priority = 76 + min(30, (spread / st.ahPrice) * 50),
                 })
@@ -3172,6 +3186,21 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
 
         local bs = summary.bestSingleSale
         if type(bs) == "table" and (bs.profit or 0) > 0 then
+            local bsItemID = H.posInt(bs.itemID)
+            local bsStockKey = bsItemID and ("item:" .. tostring(bsItemID)) or nil
+            local bsSpellID = nil
+            local bsName = bs.name or "Item"
+            if bsItemID then
+                for j = 1, #allStocks do
+                    local st = allStocks[j]
+                    if st and st.itemID == bsItemID then
+                        bsStockKey = st.key
+                        bsSpellID = st.spellID
+                        bsName = st.name or bsName
+                        break
+                    end
+                end
+            end
             pushStory({
                 id = "sales:best",
                 category = "sales",
@@ -3182,8 +3211,11 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                     rangeKey, bs.name or "Item", bs.qty or 1, H.formatCopper(bs.profit or 0, true)),
                 detail = format("Net %s, COGS %s on %s.",
                     H.formatCopper(bs.net or 0), H.formatCopper(bs.cogs or 0), tostring(bs.day or "")),
-                itemID = H.posInt(bs.itemID),
-                stockKey = H.posInt(bs.itemID) and ("item:" .. tostring(H.posInt(bs.itemID))) or nil,
+                itemID = bsItemID,
+                spellID = bsSpellID,
+                stockKey = bsStockKey,
+                targetName = bsName,
+                cartName = bsName,
                 priority = 60,
             })
         end
@@ -3321,12 +3353,7 @@ function H.buildKpisAndTiming(allStocks, selectedStock, summary, wealthSeries, e
         local st = allStocks[i]
         if (st.craftCount or 0) > 0 then trackedCraftsCount = trackedCraftsCount + 1 end
         if (st.buyCount or 0) > 0 then trackedReagentsCount = trackedReagentsCount + 1 end
-        if bestSellText == "--" and st.bestSellText and st.bestSellText ~= "--" then
-            bestSellText = st.bestSellText
-            snapshotActive = true
-        end
-        if bestBuyText == "--" and st.bestBuyText and st.bestBuyText ~= "--" then
-            bestBuyText = st.bestBuyText
+        if not snapshotActive and ((st.bestSellText and st.bestSellText ~= "--") or (st.bestBuyText and st.bestBuyText ~= "--")) then
             snapshotActive = true
         end
         if not snapshotActive and (st.trendSource == "snapshot" or st.trendSource == "merged") then

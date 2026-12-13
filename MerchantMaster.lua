@@ -3547,9 +3547,25 @@ do
 		end
 
 		ensureCrateClearHook(tooltip)
+		local db = MerchantMasterDB
 		local priceFmt = ttPref("ttPriceFormat", "colored")
+		local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+		local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+		local ownRev = (opts and opts.ownershipRev) or app.ownershipRev or 0
+		local cMode = (opts and opts.crateMode) or (db and db.crateMode) or "cheapest"
+		local scMode = (opts and opts.subCraftMode) or (db and db.subCraftMode) or "smart"
+		local fMode = (opts and opts.forgedMode) or (db and db.forgedMode) or "self_funded"
+		local dipFlag = ((opts and opts.humanDiplomacy ~= nil) and opts.humanDiplomacy or (db and db.forgedHumanDiplomacy)) and "1" or "0"
 		local baseKey = id or itemLink or itemName
-		local dedupKey = baseKey and (tostring(baseKey) .. ":" .. tostring(priceFmt)) or nil
+		local dedupKey = baseKey and (tostring(baseKey)
+			.. ":" .. tostring(priceFmt)
+			.. ":" .. tostring(priceRev)
+			.. ":" .. tostring(curRev)
+			.. ":" .. tostring(ownRev)
+			.. ":" .. tostring(cMode)
+			.. ":" .. tostring(scMode)
+			.. ":" .. tostring(fMode)
+			.. ":" .. dipFlag) or nil
 		local saved = dedupKey and seenCrateTooltip[tooltip]
 		local curLines = tooltip.NumLines and tooltip:NumLines() or 0
 		if saved and saved.key == dedupKey and curLines >= saved.afterLines and saved.afterLines > 1 then
@@ -3595,8 +3611,6 @@ do
 		if dedupKey then
 			seenCrateTooltip[tooltip] = { key = dedupKey, afterLines = tooltip.NumLines and tooltip:NumLines() or 0 }
 		end
-		if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tooltip) end
-		if tooltip.Show then tooltip:Show() end
 		return true
 	end
 
@@ -3782,10 +3796,14 @@ do
 			or (app.getBagCountByID and tonumber(app.getBagCountByID(writ.itemID)))
 			or (_G.C_Item and _G.C_Item.GetItemCount and tonumber(_G.C_Item.GetItemCount(writ.itemID, true))) or 0
 
+		local priceFmt = ttPref("ttPriceFormat", "colored")
+		local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
 		local dedupKey = tostring(writ.itemID)
 			.. ":" .. (summary.doneOnActive and "1" or "0")
 			.. ":" .. tostring(summary.doneCount or 0)
 			.. ":" .. tostring(totalOwned)
+			.. ":" .. tostring(curRev)
+			.. ":" .. tostring(priceFmt)
 		local prev = seenWritTooltip[tooltip]
 		local curLines = tooltip.NumLines and tooltip:NumLines() or 0
 		if prev and prev.key == dedupKey and curLines >= (prev.afterLines or 0) and (prev.afterLines or 0) > 0 then
@@ -3807,24 +3825,27 @@ end
 
 local function onTooltipItem(tooltip, explicitItemID)
 	if isSecretVal(tooltip) or isSecretTbl(tooltip) then return end
+	local appended = false
 	if not suppressCratePostCall and ns.AppendCrateTooltip then
-		ns.AppendCrateTooltip(tooltip, explicitItemID)
+		if ns.AppendCrateTooltip(tooltip, explicitItemID) then appended = true end
 	end
 	if not ns._suppressWritTooltip and ns.AppendWritTooltip then
-		ns.AppendWritTooltip(tooltip, explicitItemID)
+		if ns.AppendWritTooltip(tooltip, explicitItemID) then appended = true end
 	end
 	if ns.AppendMarketTooltip then
-		ns.AppendMarketTooltip(tooltip, explicitItemID)
+		if ns.AppendMarketTooltip(tooltip, explicitItemID) then appended = true end
 	end
 	if ns.AppendEconTooltip then
-		ns.AppendEconTooltip(tooltip, explicitItemID)
+		if ns.AppendEconTooltip(tooltip, explicitItemID) then appended = true end
 	end
 	local analytics = ns.Analytics
 	if analytics and analytics.Tooltips and type(analytics.Tooltips.OnTooltipItem) == "function" then
-		pcall(analytics.Tooltips.OnTooltipItem, tooltip, explicitItemID)
+		local okA, resA = pcall(analytics.Tooltips.OnTooltipItem, tooltip, explicitItemID)
+		if okA and resA then appended = true end
 	end
 	-- Lines appended after the tooltip is already visible never see OnShow: lift light-palette ink here too
 	if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tooltip) end
+	if appended and tooltip and tooltip.Show then tooltip:Show() end
 end
 
 if TooltipDataProcessor and Enum and Enum.TooltipDataType then
@@ -4456,16 +4477,31 @@ do
 	ns._mmHostAnim = hostAnim
 end
 
-local function applyRowHighlight(r)
+local function applyRowHighlight(r, opts)
 	local p = ns.Theme.PALETTE
+	local isSoftSep = (type(opts) == "table" and opts.softSep == true) or (r and r._mmSoftSep == true)
+	if isSoftSep then r._mmSoftSep = true end
+	local function paintSep(pal)
+		if not r.sep then return end
+		if r._mmSoftSep then
+			local sep = pal and pal.separator
+			if sep then
+				r.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.45) * 0.45)
+			else
+				r.sep:SetColorTexture(0.5, 0.5, 0.54, 0.18)
+			end
+		else
+			local sc = (pal and (pal.glassSep or pal.separator)) or { 1, 1, 1, 0.08 }
+			r.sep:SetColorTexture(sc[1], sc[2], sc[3], sc[4] or 0.08)
+		end
+	end
 	r.stripe = r:CreateTexture(nil, "BACKGROUND")
 	r.stripe:SetAllPoints()
 	r.sep = r:CreateTexture(nil, "BORDER")
 	r.sep:SetPoint("BOTTOMLEFT", 16, 0)
 	r.sep:SetPoint("BOTTOMRIGHT", -16, 0)
 	r.sep:SetHeight(1)
-	local sc = (p and (p.glassSep or p.separator)) or { 1, 1, 1, 0.08 }
-	r.sep:SetColorTexture(sc[1], sc[2], sc[3], sc[4] or 0.08)
+	paintSep(p)
 	r.hl = r:CreateTexture(nil, "HIGHLIGHT")
 	r.hl:SetAllPoints()
 	local hc = p and p.glassHover or { 1, 1, 1, 0.06 }
@@ -4473,11 +4509,8 @@ local function applyRowHighlight(r)
 	if ns.Theme and ns.Theme.RegisterWidget then
 		ns.Theme.RegisterWidget(r, function()
 			local pal = ns.Theme.PALETTE
-			local nsc = pal and (pal.glassSep or pal.separator)
-			if r.sep and nsc then
-				r.sep:SetColorTexture(nsc[1], nsc[2], nsc[3], nsc[4] or 0.08)
-			end
-			if r.hl and pal.glassHover then
+			paintSep(pal)
+			if r.hl and pal and pal.glassHover then
 				r.hl:SetColorTexture(pal.glassHover[1], pal.glassHover[2], pal.glassHover[3], pal.glassHover[4] or 0.06)
 			end
 		end)
@@ -5258,8 +5291,7 @@ do
 			if taskBtn.iconTex then
 				taskBtn.iconTex:Show()
 				if taskBtn.iconTex.SetVertexColor then
-					local tc = pal.textOnAccent or { 1, 1, 1, 1 }
-					taskBtn.iconTex:SetVertexColor(tc[1], tc[2], tc[3], tc[4] or 1)
+					taskBtn.iconTex:SetVertexColor(1, 1, 1, 1)
 				end
 			end
 		end
@@ -5317,8 +5349,7 @@ do
 			if deBtn.iconTex then
 				deBtn.iconTex:Show()
 				if deBtn.iconTex.SetVertexColor then
-					local tc = pal.textOnAccent or { 1, 1, 1, 1 }
-					deBtn.iconTex:SetVertexColor(tc[1], tc[2], tc[3], tc[4] or 1)
+					deBtn.iconTex:SetVertexColor(1, 1, 1, 1)
 				end
 			end
 		end
@@ -5537,7 +5568,7 @@ function app.canFitToolbarCharScope()
 		local cartW = (app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
 		local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
 		local sbW = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and 36 or 216
-		tw = pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8)
+		tw = pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 48 + 8)
 	end
 	local rbW = (app.ui and app.ui.statusCapsule and app.ui.statusCapsule._getRefreshButtonWidth)
 		and app.ui.statusCapsule._getRefreshButtonWidth() or 24
@@ -5577,7 +5608,7 @@ local scopeSeg = ns.Theme.CreateSegmentedControl(toolbar, {
 			MerchantMasterDB.unlockFilter = "known"
 		elseif key == "mine" then
 			MerchantMasterDB.knownRecipesOnly = false
-			MerchantMasterDB.unlockFilter = "mine_profs"
+			MerchantMasterDB.unlockFilter = "applies"
 		else
 			MerchantMasterDB.knownRecipesOnly = false
 			MerchantMasterDB.unlockFilter = "all"
@@ -6126,7 +6157,7 @@ local function updateStatusCapsuleWidth(econStr, syncStr, minSyncW, floorW, stal
 			local cartW = (app.ui and app.ui.topCartBtn and app.ui.topCartBtn.GetWidth and app.ui.topCartBtn:GetWidth()) or 184
 			local pw = (panel and panel.GetWidth and panel:GetWidth()) or 1840
 			local sbW = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and 36 or 216
-			tbW = math.max(520, pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 84 + 8))
+			tbW = math.max(520, pw - sbW - 12 - (12 + 48 + 6 + 48 + 6 + cartW + 8 + 48 + 8))
 		end
 		local scopeFrame = app.ui and app.ui.scopeSeg and app.ui.scopeSeg.frame
 		if hasRealTbW and scopeFrame then
@@ -6994,6 +7025,7 @@ end
 	function app.layoutSidebarNavScroll(wheelDelta)
 		if app._minimized or (panel and panel._mmMinimized) then return end
 		local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() and true or false
+		local showCustomDiv = isCustom and app.activeTab ~= "bags" and not (panel and panel._mmCompactBackdrop)
 		local pH = (panel and panel.GetHeight and panel:GetHeight()) or PANEL_H
 		if pH < 200 then return end
 		local rawSbH = (sidebar.GetHeight and sidebar:GetHeight()) or 0
@@ -7013,7 +7045,10 @@ end
 		if maxScroll <= 0 then
 			sidebar._navScroll = 0
 			if prev == 0 then
-				for _, sec in ipairs(app.ui.sidebarSections or {}) do sec:Show() end
+				for _, sec in ipairs(app.ui.sidebarSections or {}) do
+					sec:Show()
+					if sec._mmOpt4Divider then sec._mmOpt4Divider:SetShown(showCustomDiv) end
+				end
 				for _, nb in ipairs(app.ui.navOrder or {}) do nb:Show() end
 				return
 			end
@@ -7032,7 +7067,7 @@ end
 				sec:SetPoint("TOPRIGHT", secHeaderLayer, "TOPRIGHT", -14, y)
 				local showSec = (maxScroll <= 0 or (y <= clipTop + 2 and (y - sh) >= clipBottom))
 				sec:SetShown(showSec)
-				if sec._mmOpt4Divider and not showSec then sec._mmOpt4Divider:Hide() end
+				if sec._mmOpt4Divider then sec._mmOpt4Divider:SetShown(showCustomDiv and showSec) end
 			end
 		end
 		for _, nb in ipairs(app.ui.navOrder or {}) do
@@ -7712,7 +7747,8 @@ end
 			if MerchantMasterDB.craftableAllChars and app.invalidateCraftableScope then app.invalidateCraftableScope() end
 			app.refresh()
 		else
-			ns.Theme.OpenDropDown(self, UNLOCK_FILTERS, MerchantMasterDB.unlockFilter or "all", function(k)
+			local curUnlock = (MerchantMasterDB.unlockFilter == "mine_profs") and "applies" or (MerchantMasterDB.unlockFilter or "all")
+			ns.Theme.OpenDropDown(self, UNLOCK_FILTERS, curUnlock, function(k)
 				MerchantMasterDB.unlockFilter = k
 				MerchantMasterDB.knownRecipesOnly = (k == "known")
 				if MerchantMasterDB.craftableAllChars and app.invalidateCraftableScope then app.invalidateCraftableScope() end
@@ -10565,10 +10601,14 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 					app.removeShoppingMainItem(d.removeRef)
 				elseif d.canToggleCraft then
 					toggleSubCraftOverride(d.overrideKey or d.itemID, d.makeMyself, mouseBtn, d.itemID)
-				elseif not d.isMainRow and not d.isVendor then
+				elseif not d.isMainRow and not d.isVendor and not d.isBundle and (tonumber(d.qty) or 0) > 0 then
 					searchShoppingRow(d)
 				end
 			end)
+			actBtn:SetScript("OnEnter", function(self)
+				if r.data then showShoppingRowTooltip(self, r.data) end
+			end)
+			actBtn:SetScript("OnLeave", GameTooltip_Hide)
 			ns._mmHostAnim.AttachPressFeedback(actBtn, { target = actBtn.fs })
 
 			-- Stacked Cost Column (r.cells[9]): optional micro-label "ORDER COST" on Main Orders + bold right-aligned gold total
@@ -11293,9 +11333,13 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			costFs:ClearAllPoints()
 			costFs:SetPoint("RIGHT", card, "RIGHT", -10, 0)
 			if isCraft then
-				costFs:SetText(hSub .. "(|r" .. ns.FormatMoneyCompact(data.craftTotalPrice or data.lineCost or 0, false, "crafting_strip") .. hSub .. ")|r")
+				local cVal = data.craftTotalPrice
+				if cVal == nil then cVal = data.lineCost end
+				costFs:SetText(cVal ~= nil and (hSub .. "(|r" .. ns.FormatMoneyCompact(cVal, false, "crafting_strip") .. hSub .. ")|r") or (hMuted .. "—|r"))
 			else
-				costFs:SetText(ns.FormatMoneyCompact(data.ahTotalPrice or data.lineCost or 0, false, "mm_merchant"))
+				local aVal = data.ahTotalPrice
+				if aVal == nil then aVal = data.lineCost end
+				costFs:SetText(aVal ~= nil and ns.FormatMoneyCompact(aVal, false, "mm_merchant") or (hMuted .. "—|r"))
 			end
 
 			-- Dimensional Toggle Pill: V7-parity 122x22 CRAFT / 96x22 BUY AH aligned on uniform 132px right action rail
@@ -11430,7 +11474,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			end
 			r.inlineMetaFs:ClearAllPoints()
 			r.inlineMetaFs:SetPoint("LEFT", r.qtyBadge, "RIGHT", 7, 0)
-			r.inlineMetaFs:SetPoint("RIGHT", costFs, "LEFT", -140, 0)
+			r.inlineMetaFs:SetPoint("RIGHT", actBtn, "LEFT", -8, 0)
 			r.inlineMetaFs:SetText(subTxt)
 			r.inlineMetaFs:Show()
 
@@ -11476,9 +11520,9 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			if isOwnedCovered then
 				costFs:SetText(hMuted .. "0c|r")
 			elseif data.isSubRow then
-				costFs:SetText(hSub .. "(|r" .. ns.FormatMoneyCompact(data.lineCost or 0, false, "crafting_strip") .. hSub .. ")|r")
+				costFs:SetText(data.lineCost ~= nil and (hSub .. "(|r" .. ns.FormatMoneyCompact(data.lineCost, false, "crafting_strip") .. hSub .. ")|r") or (hMuted .. "—|r"))
 			else
-				costFs:SetText((data.lineFavor and data.lineFavor > 0) and (hText .. tostring(data.lineFavor) .. " Favor|r") or ns.FormatMoneyCompact(data.lineCost or 0, false, "mm_merchant"))
+				costFs:SetText((data.lineFavor and data.lineFavor > 0) and (hText .. tostring(data.lineFavor) .. " Favor|r") or (data.lineCost ~= nil and ns.FormatMoneyCompact(data.lineCost, false, "mm_merchant") or (hMuted .. "—|r")))
 			end
 
 			-- Dimensional Semantic Pill: V7-parity 96x22 (BUY AH / VENDOR / OWNED) aligned on uniform 132px right action rail
@@ -11620,7 +11664,7 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			end
 			r.inlineMetaFs:ClearAllPoints()
 			r.inlineMetaFs:SetPoint("LEFT", r.qtyBadge, "RIGHT", 7, 0)
-			r.inlineMetaFs:SetPoint("RIGHT", costFs, "LEFT", -140, 0)
+			r.inlineMetaFs:SetPoint("RIGHT", actBtn, "LEFT", -8, 0)
 			r.inlineMetaFs:SetText(mktLine)
 			r.inlineMetaFs:Show()
 		end
@@ -11728,11 +11772,17 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			or (ns.ComputeShoppingBuckets and ns.ComputeShoppingBuckets(rows))
 			or { ahCount = 0, ahUnits = 0, ahCost = 0, craftCount = 0, craftUnits = 0, craftSavings = 0, vendorCount = 0, vendorCost = 0, ownedCount = 0 }
 
-		local mainOrders = 0
-		for _, r in ipairs(rows) do
-			if r.isMainRow then mainOrders = mainOrders + 1 end
+		local mainOrders = (wrap.lastMeta and tonumber(wrap.lastMeta.mainCount)) or 0
+		if mainOrders == 0 then
+			for _, r in ipairs(rows) do
+				if r.isMainRow then mainOrders = mainOrders + 1 end
+			end
 		end
-		if mainOrders == 0 and #rows > 0 then mainOrders = #rows end
+		if mainOrders == 0 and #rows > 0 then
+			for _, r in ipairs(rows) do
+				if not r.isSubRow then mainOrders = mainOrders + 1 end
+			end
+		end
 
 		-- Clean Left Subheader: CART ORDERS & BREAKDOWN + [N Main Orders] pill + non-overlapping right hint
 		titleFs:SetText("CART ORDERS & BREAKDOWN")
@@ -14134,10 +14184,26 @@ do
 	cartBuyerModal.treeChainNodes = cbChainNodes
 	cartBuyerModal.treeDestRows = cbDestRows
 
+	local function getVisibleDestCount()
+		local chainH = (cbTreeChainBox and cbTreeChainBox.GetHeight and tonumber(cbTreeChainBox:GetHeight())) or 196
+		local paneH = (cbTreePane and cbTreePane.GetHeight and tonumber(cbTreePane:GetHeight())) or 0
+		local availDestH
+		if paneH >= 200 then
+			availDestH = paneH - chainH - 74
+		else
+			local listH = (cbDestList and cbDestList.GetHeight and tonumber(cbDestList:GetHeight())) or 0
+			availDestH = (listH >= 100) and listH or (CB_WIN_H - 174 - chainH - 74)
+		end
+		return math.min(CB_VISIBLE_DESTS, math.max(3, math.floor((availDestH + 4) / CB_DEST_H)))
+	end
+	cartBuyerModal.GetVisibleDestCount = getVisibleDestCount
+
 	function cartBuyerModal.GetDestScrollOffset() return cbDestScrollOffset end
 	function cartBuyerModal.SetDestScrollOffset(off)
-		local dests = (app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {}
-		local maxOff = math.max(0, #dests - CB_VISIBLE_DESTS)
+		local dests = (app.orderFlow and app.orderFlow.GetAllDestinations) and app.orderFlow.GetAllDestinations()
+			or ((app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {})
+		local visDests = getVisibleDestCount()
+		local maxOff = math.max(0, #dests - visDests)
 		local nextOff = math.max(0, math.min(maxOff, math.floor(tonumber(off) or 0)))
 		if nextOff == cbDestScrollOffset then return cbDestScrollOffset end
 		cbDestScrollOffset = nextOff
@@ -14258,8 +14324,10 @@ do
 	cbDestList:SetPoint("BOTTOMRIGHT", cbTreePane, "BOTTOMRIGHT", -8, 8)
 	if cbDestList.EnableMouseWheel then cbDestList:EnableMouseWheel(true) end
 	local function stepDestScroll(delta)
-		local dests = (app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {}
-		local maxOff = math.max(0, #dests - CB_VISIBLE_DESTS)
+		local dests = (app.orderFlow and app.orderFlow.GetAllDestinations) and app.orderFlow.GetAllDestinations()
+			or ((app.cartBuyer and app.cartBuyer.GetAllDestinations) and app.cartBuyer.GetAllDestinations() or {})
+		local visDests = getVisibleDestCount()
+		local maxOff = math.max(0, #dests - visDests)
 		local nextOff = math.max(0, math.min(maxOff, cbDestScrollOffset - (delta > 0 and 1 or -1)))
 		if nextOff == cbDestScrollOffset then return end
 		cbDestScrollOffset = nextOff
@@ -14759,7 +14827,7 @@ do
 			end
 			if cur and provList then
 				local firstP = provList[1]
-				if #provList == 1 or (firstP.subCraftName and firstP.subCraftName ~= "") then
+				if #provList == 1 then
 					pushNode(0, matBorder, matBg, cur.itemID,
 						ns.Theme.PalHex("hexText", "ffffff") .. string.format("%dx %s|r", firstP.qty or cur.needed or 1, tostring(cur.name or "")),
 						ns.Theme.PalHex("hexSecondary", "ebebf5") .. srcSub .. "|r")
@@ -14785,10 +14853,22 @@ do
 						ns.Theme.PalHex("hexSecondary", "ebebf5") .. "Shared across " .. tostring(#provList) .. " goals|r")
 					for pIdx = 1, math.min(2, #provList) do
 						local p = provList[pIdx]
-						pushConn(0, string.format("v %dx for goal", p.qty or 1))
+						local connLbl = (p.subCraftName and p.subCraftName ~= "")
+							and string.format("v %dx via %s", p.qty or 1, tostring(p.subCraftName))
+							or string.format("v %dx for goal", p.qty or 1)
+						pushConn(0, connLbl)
 						pushNode(10, goalBorder, goalBg, p.targetItemID or cur.itemID,
 							ns.Theme.PalHex("hexText", "ffffff") .. tostring(p.targetName or "Order") .. "|r",
 							ns.Theme.PalHex("hexGold", "f7d57c") .. tostring(p.sourceLabel or "Crafting Order") .. "|r")
+					end
+					local moreGoals = #provList - 2
+					if moreGoals > 0 and ui.chainOverflowFs then
+						ui.chainOverflowFs:ClearAllPoints()
+						ui.chainOverflowFs:SetPoint("TOPLEFT", cbTreeChainBox, "TOPLEFT", 10, yOff)
+						ui.chainOverflowFs:SetPoint("TOPRIGHT", cbTreeChainBox, "TOPRIGHT", -10, yOff)
+						ui.chainOverflowFs:SetText(ns.Theme.PalHex("hexGold", "f7d57c") .. string.format("+%d more goal%s", moreGoals, moreGoals == 1 and "" or "s") .. "|r")
+						ui.chainOverflowFs:Show()
+						cbTreeChainBox:SetHeight(212)
 					end
 				end
 			elseif cur then
@@ -14806,16 +14886,17 @@ do
 		ui.destCountPill:Paint(pTagFill, pTagStroke, ns.Theme.PalHex("hexCartSub", "d4b3ff"),
 			string.format("%d %s", #dests, #dests == 1 and "Goal" or "Goals"))
 
-		local maxDestOff = math.max(0, #dests - CB_VISIBLE_DESTS)
+		local visDests = getVisibleDestCount()
+		local maxDestOff = math.max(0, #dests - visDests)
 		if cbDestScrollOffset > maxDestOff then cbDestScrollOffset = maxDestOff end
 		if cbDestScrollOffset < 0 then cbDestScrollOffset = 0 end
 
-		local hasDestScroll = ui.destScroll:Update(cbDestScrollOffset, CB_VISIBLE_DESTS, #dests, isLight, goldBorder, accentGreen)
+		local hasDestScroll = ui.destScroll:Update(cbDestScrollOffset, visDests, #dests, isLight, goldBorder, accentGreen)
 		local destRightPad = hasDestScroll and -11 or 0
 
 		for i = 1, CB_VISIBLE_DESTS do
 			local dr = cbDestRows[i]
-			local d = dests[cbDestScrollOffset + i]
+			local d = (i <= visDests) and dests[cbDestScrollOffset + i] or nil
 			if d then
 				dr._destKey = d.key or d.targetName
 				dr:ClearAllPoints()
@@ -19158,8 +19239,12 @@ end
 			if row.velFs and pal.textSecondary then
 				row.velFs:SetTextColor(pal.textSecondary[1], pal.textSecondary[2], pal.textSecondary[3], 1)
 			end
-			if row.metricBig and pal.accentGreen then
-				row.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1)
+			if row.metricBig then
+				local mv = row.data and tonumber(row.data.profit)
+				local mc = (mv and mv > 0 and pal.accentGreen)
+					or (mv and mv < 0 and pal.accentRed)
+					or pal.textSecondary or pal.textMuted
+				if mc then row.metricBig:SetTextColor(mc[1], mc[2], mc[3], 1) end
 			end
 		end)
 
@@ -19618,24 +19703,28 @@ end
 			if sr.isVendor or sr.source == "vendor" or (type(sr.sourceLabel) == "string" and sr.sourceLabel:lower():find("vendor", 1, true)) then
 				return true
 			end
-			if sr.itemID and ns.VENDOR_ITEMS and ns.VENDOR_ITEMS[sr.itemID] then return true end
+			if sr.itemID and ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[sr.itemID] then return true end
 			return false
 		end
 		local srcRows = app.rawUnifiedShoppingRows or app.activeShoppingRows or {}
 		local seenKeys, preview = {}, {}
 		for _, sr in ipairs(srcRows) do
-			if not sr.isSubRow and not sr.isMainRow then
+			local q = tonumber(sr.qty) or 0
+			if not sr.isMainRow and not sr.makeMyself and q > 0 then
 				local k = tostring(sr.itemID or sr.name or "")
 				if k ~= "" then
 					if seenKeys[k] then
 						local ex = seenKeys[k]
-						ex.qty = ex.qty + (tonumber(sr.qty or sr.rawQty or 0) or 0)
-						ex.cost = (ex.cost or 0) + (tonumber(sr.groupTotalCost or sr.lineCost or 0) or 0)
+						ex.qty = ex.qty + q
+						local addCost = tonumber(sr.groupTotalCost or sr.lineCost)
+						if addCost ~= nil then
+							ex.cost = (ex.cost or 0) + addCost
+						end
 					else
 						local entry = {
 							itemID = sr.itemID or lookupID(sr.name),
 							name = sr.name or "Item",
-							qty = tonumber(sr.qty or sr.rawQty or 1) or 1,
+							qty = q,
 							cost = sr.groupTotalCost or sr.lineCost,
 							isVendor = rowIsVendor(sr),
 						}
@@ -19647,13 +19736,14 @@ end
 		end
 		if #preview == 0 then
 			for _, sr in ipairs(srcRows) do
-				if not sr.isSubRow then
+				local q = tonumber(sr.qty) or 0
+				if not sr.isSubRow and not sr.makeMyself and q > 0 then
 					local k = tostring(sr.itemID or sr.name or "")
 					if k ~= "" and not seenKeys[k] then
 						local entry = {
 							itemID = sr.itemID or lookupID(sr.name),
 							name = sr.name or "Item",
-							qty = tonumber(sr.qty or sr.rawQty or 1) or 1,
+							qty = q,
 							cost = sr.groupTotalCost or sr.lineCost,
 							isVendor = rowIsVendor(sr),
 						}
@@ -19796,8 +19886,26 @@ end
 		if brief and not showBrief then
 			brief:SetShown(false)
 		end
+		local wasClassic = app.ui.dashClassicWrap and app.ui.dashClassicWrap.IsShown and app.ui.dashClassicWrap:IsShown()
 		if app.ui.dashClassicWrap and not showClassic then
 			app.ui.dashClassicWrap:SetShown(false)
+		end
+		if not showClassic then
+			local popHost = app.ui.sidebarOptionsHost
+			local popFiltersShown = popHost and popHost.IsShown and popHost:IsShown() and popHost._mode == "filters"
+			if (wasClassic or popFiltersShown) and popHost and popHost.Hide then
+				popHost:Hide()
+			end
+			if (wasClassic or popFiltersShown) and ns.Theme and ns.Theme.CloseDropDown then
+				ns.Theme.CloseDropDown()
+			end
+		end
+		if app.activeTab == "dashboard" and app.layoutSidebarOptions then
+			if showClassic then
+				app.layoutSidebarOptions({ app.ui.dashScopeBtn, app.ui.recipeSourcesBtn, app.ui.crateTooltipCheck })
+			else
+				app.layoutSidebarOptions({})
+			end
 		end
 		if bloom then
 			if bloom.SetMode then bloom:SetMode(mode, true) end
@@ -20209,7 +20317,7 @@ end)()
 			r.cells[13].fs:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. "[" .. tostring(data.queuedQty) .. "x]|r")
 		else
 			r.cells[13].bg:SetColorTexture(qBg[1], qBg[2], qBg[3], (qBg[4] or 0.06) * 0.7)
-			r.cells[13].fs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "[+" .. tostring(data.recDailyQty or 1) .. "]|r")
+			r.cells[13].fs:SetText(ns.Theme.PalHex("hexMuted", "98989d") .. "[+" .. tostring(isLongCD and 1 or (data.recDailyQty or 1)) .. "]|r")
 		end
 		if tbl._hideRepCol and r.cells[3] and r.cells[3].Hide then
 			r.cells[3]:Hide()
@@ -20604,9 +20712,8 @@ end)()
 		local subBadge = data.usedSubCraft and (" " .. ns.Theme.PalHex("hexPositive", "30d158") .. "(Sub)|r") or ""
 		r.cells[8]:SetText(moneyText(data.craftCost) .. subBadge)
 		r.cells[9]:SetText(data.lastKnownPrice and moneyText(data.lastKnownPrice) or "")
-		local pPrefix = data.isCustomPrice and (ns.Theme.PalHex("hexWarning", "ff9230") .. "[Own] ") or ""
-		local pSuffix = data.isCustomPrice and "|r" or ""
-		r.cells[10]:SetText(pPrefix .. moneyText(data.targetPrice) .. pSuffix)
+		local pPrefix = data.isCustomPrice and (ns.Theme.PalHex("hexWarning", "ff9230") .. "[Own]|r ") or ""
+		r.cells[10]:SetText(pPrefix .. moneyText(data.targetPrice))
 		r.cells[11]:SetText(moneyText(data.profit, true))
 		r.cells[12]:SetText(data.expectedDailyProfit and moneyText(data.expectedDailyProfit, true) or (ns.Theme.PalHex("hexMuted", "98989d") .. "—|r"))
 	end)
@@ -22115,6 +22222,7 @@ function app.buildSuperListContext(opts)
 	local econInfo = opts.econInfo or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or {})
 	local knownRecipesOnly = (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
 	local unlockFilter = knownRecipesOnly and "known" or (db.unlockFilter or "all")
+	if unlockFilter == "mine_profs" then unlockFilter = "applies" end
 	local subCraftMode = db.subCraftMode or "smart"
 	local subCraftOverrides = db.subCraftOverrides
 	local search = opts.search
@@ -24236,7 +24344,16 @@ end
 			GameTooltip:AddDoubleLine("AH Value:", ns.FormatMoneyCompact(d.ahValue, false, "table_writs"), 0.85, 0.85, 0.85, 1, 0.9, 0.45)
 		end
 		if d.isRecipeItem and d.craftProfit ~= nil then
-			GameTooltip:AddDoubleLine("Net Flip Profit (after 5% AH cut):", ns.FormatMoneyCompact(d.craftProfit, true, "table_writs"), 0.85, 0.85, 0.85, 0.35, 1, 0.45)
+			local applyCut = not MerchantMasterDB or MerchantMasterDB.applyAHCut ~= false
+			local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or nil
+			local econKey = econInfo and (econInfo.effectiveKey or econInfo.selectedKey) or nil
+			local cutRate = (ns.GetDynamicAHCut and ns.GetDynamicAHCut(econKey)) or 0.05
+			local cutPct = math.floor(cutRate * 100 + 0.5)
+			local cutLbl = applyCut and string.format("Net Flip Profit (after %d%% AH cut):", cutPct) or "Net Flip Profit (no AH cut):"
+			local pr, pg, pb = 0.62, 0.66, 0.72
+			if d.craftProfit > 0 then pr, pg, pb = 0.35, 1, 0.45
+			elseif d.craftProfit < 0 then pr, pg, pb = 1, 0.38, 0.36 end
+			GameTooltip:AddDoubleLine(cutLbl, ns.FormatMoneyCompact(d.craftProfit, true, "table_writs"), 0.85, 0.85, 0.85, pr, pg, pb)
 		end
 		if d.sellable and d.itemID and ns.Theme and ns.Theme.AddSalesPerDayBlock then
 			local shiftFull = (IsShiftKeyDown and IsShiftKeyDown() == true) or false
@@ -25115,7 +25232,7 @@ end)()
 		{ key = "mode",          label = "Mode",           width = 56,  align = "CENTER", hint = "Buy AH vs Craft Yourself" },
 		{ key = "tokensTotal",   label = "Tokens",         width = 62,  align = "RIGHT",  defaultAsc = false, hint = "Merchant's Favor earned from this combo" },
 		{ key = "grossTotal",    label = "Gross Cost",     width = 92, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Crate + Material spend before quest coin cashback" },
-		{ key = "rewardTotal",   label = "Reward",         width = 76, minWidth = 92,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Quest silver/copper cashback returned" },
+		{ key = "rewardTotal",   label = "Reward",         width = 76, minWidth = 76,  align = "RIGHT",  defaultAsc = false, money = true, currencySection = "table_crates", hint = "Quest silver/copper cashback returned" },
 		{ key = "netTotal",      label = "Net Cost",       width = 92, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_crates", hint = "Gross Cost minus Quest Reward" },
 		{ key = "dailySold",     label = "Sales / Day",    width = 70,  align = "RIGHT",  defaultAsc = false, hint = (ns.Theme and ns.Theme.SALES_COLUMN_HINT) or "Average daily sales of this material." },
 		{ key = "pricePerToken", label = "Price / Token",  width = 92, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_crates", hint = "Effective copper per Merchant's Favor token on this leg" },
@@ -25206,10 +25323,10 @@ end)()
 		{ key = "profSkillLabel", label = "Prof / Skill",      width = 80,  align = "LEFT",   hint = "Crafting profession & skill rank" },
 		{ key = "mode",           label = "Mode",              width = 73, minWidth = 66, align = "CENTER", hint = "Writ acquisition or Forged Favor sourcing mode" },
 		{ key = "repTotal",       label = "Rep",               width = 64,  align = "RIGHT",  defaultAsc = false, hint = "Total reputation earned from the turn-ins" },
-		{ key = "grossCost",      label = "Gross",             width = 76, minWidth = 92,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Spend before cashback" },
-		{ key = "pouchRefund",    label = "Pouch",             width = 68, minWidth = 92,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Coin Pouch and Forged turn-in cashback" },
-		{ key = "totalCost",      label = "Net Cost",          width = 80, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net cost after deducting cashback" },
-		{ key = "pricePerRep",    label = "Net / Rep",         width = 76, minWidth = 92,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Effective net cost per 1 point of Reputation" },
+		{ key = "grossCost",      label = "Gross",             width = 76, minWidth = 76,  align = "RIGHT",  money = true, currencySection = "table_writs", hint = "Spend before cashback" },
+		{ key = "pouchRefund",    label = "Pouch",             width = 68, minWidth = 68,  align = "RIGHT",  defaultAsc = false, money = true, moneySigned = true, currencySection = "table_writs", hint = "Coin Pouch and Forged turn-in cashback" },
+		{ key = "totalCost",      label = "Net Cost",          width = 80, minWidth = 80,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Net cost after deducting cashback" },
+		{ key = "pricePerRep",    label = "Net / Rep",         width = 76, minWidth = 76,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "table_writs", hint = "Effective net cost per 1 point of Reputation" },
 	}
 
 	app.ui.repPlanTable = createSortableTable(calcView, -63, "calc_rep", REP_PLAN_COLS, function(r, data, tbl)
@@ -25885,6 +26002,9 @@ local function applyPanelLayout()
 		panel._mmMinimized = true
 		panel._mmHideCrest = true
 		if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(0) end
+		if winChrome and winChrome.outerShadow and winChrome.outerShadow.SetShown then
+			winChrome.outerShadow:SetShown(not panel._mmMinimized)
+		end
 		app.ui.bagHeaderTab:Hide()
 		app.ui.backFullBtn:Hide()
 		if winChrome.kpiPill then winChrome.kpiPill:Hide() end
@@ -25972,6 +26092,9 @@ local function applyPanelLayout()
 	-- Compact bags layout hides both glass panes: give it the opaque window backdrop instead of see-through chrome
 	panel._mmCompactBackdrop = (t == "bags")
 	if winChrome and winChrome.outerGlass then winChrome.outerGlass:SetAlpha(t == "bags" and 1 or 0) end
+	if winChrome and winChrome.outerShadow and winChrome.outerShadow.SetShown then
+		winChrome.outerShadow:SetShown(not panel._mmMinimized)
+	end
 	if t == "bags" then
 		if app.closeSidebarFlyout then app.closeSidebarFlyout() end
 		for _, nb in ipairs(app.ui.navOrder or {}) do
@@ -26257,7 +26380,12 @@ local function applyPanelLayout()
 			app.layoutSidebarOptions({})
 		end
 	elseif t == "dashboard" then
-		app.layoutSidebarOptions({ app.ui.dashScopeBtn, app.ui.recipeSourcesBtn, app.ui.crateTooltipCheck })
+		local dashMode = app.getDashboardMode and app.getDashboardMode() or "bloomberg"
+		if dashMode == "classic" then
+			app.layoutSidebarOptions({ app.ui.dashScopeBtn, app.ui.recipeSourcesBtn, app.ui.crateTooltipCheck })
+		else
+			app.layoutSidebarOptions({})
+		end
 	elseif t == "watchlist" then
 		app.layoutSidebarOptions(app.watchlistProvider and app.watchlistProvider.GetSidebarControls() or {})
 	elseif t == "stock_portfolio" then
@@ -27169,6 +27297,23 @@ end
 	if ns.Window and ns.Window.CreateOpacityControl then
 		app.ui.opacityControl = ns.Window.CreateOpacityControl(panel, controls.opacity, {
 			name = "MerchantMasterOpacityPopover",
+			onChange = function(pct)
+				local mb = ns.MinimizedBar
+				if not mb then return end
+				if type(mb.SyncOpacity) == "function" then
+					mb.SyncOpacity(pct, panel)
+				elseif type(mb.SyncDrawerAlpha) == "function" then
+					mb.SyncDrawerAlpha(pct)
+				elseif type(mb.GetDrawer) == "function" then
+					local dr = mb.GetDrawer()
+					if dr and dr.SetAlpha then
+						local a = (panel and panel.GetAlpha and panel:GetAlpha()) or ((tonumber(pct) or 100) / 100)
+						dr:SetAlpha(a)
+					end
+				elseif app._minimized and type(mb.Sync) == "function" then
+					mb.Sync(panel, app)
+				end
+			end,
 		})
 	end
 	local portrait = sidebar:CreateTexture(nil, "ARTWORK", nil, 3)
@@ -28055,7 +28200,8 @@ function app.resetPageFilters(defaults)
 	for _, key in ipairs({ "knownRecipesCheck", "bisOnlyCheck" }) do
 		if app.ui[key] then app.ui[key]:SetChecked(false) end
 	end
-	app.ui.unlockBtn:SetText(findLabel(UNLOCK_FILTERS, db.unlockFilter))
+	local normUnlock = (db.unlockFilter == "mine_profs") and "applies" or db.unlockFilter
+	app.ui.unlockBtn:SetText(findLabel(UNLOCK_FILTERS, normUnlock))
 	app.ui.sellBtn:SetText(findLabel(SELLABLE_FILTERS, db.sellableFilter))
 	app.ui.recipeSourcesBtn:SetText(ns.FormatRecipeSourcesLabel(db.recipeSources))
 	app.ui.recCraftFilterBtn:SetText(findLabel(ns.CRAFTABLE_FILTERS, db.craftableFilter))
@@ -28360,6 +28506,7 @@ local function refreshPanelImpl()
 	local profFilter = db.profFilter or "all"
 	local knownRecipesOnly = (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
 	local unlockFilter = knownRecipesOnly and "known" or (db.unlockFilter or "all")
+	if unlockFilter == "mine_profs" then unlockFilter = "applies" end
 	local subCraftMode = db.subCraftMode or "smart"
 	local subCraftOverrides = db.subCraftOverrides
 	local search = app.ui.searchBox:GetText() or ""
@@ -28372,7 +28519,7 @@ local function refreshPanelImpl()
 
 	-- Fable Sidebar / Floating Toolbar Live Sync
 	if app.ui.scopeSeg and app.ui.scopeSeg.SetActive then
-		local sk = knownRecipesOnly and "known" or ((unlockFilter == "mine_profs" or profFilter == "mine_profs") and "mine" or "all")
+		local sk = knownRecipesOnly and "known" or ((unlockFilter == "applies" or unlockFilter == "mine_profs" or profFilter == "mine_profs") and "mine" or "all")
 		app.ui.scopeSeg:SetActive(sk, true)
 	end
 	if app.syncToolbarCharScope then app.syncToolbarCharScope(true) end
@@ -28845,8 +28992,14 @@ local function refreshPanelImpl()
 				if cRow.velFs then
 					cRow.velFs:SetText(d.dailySold and string.format("%.1f / day", d.dailySold) or "-- / day")
 				end
-				cRow.metricBig:SetText(moneyText(d.profit or d.expectedDailyProfit, true))
-				if pal.accentGreen then cRow.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1) end
+				local cProfVal = tonumber(d.profit)
+				cRow.metricBig:SetText(moneyText(cProfVal, true))
+				do
+					local mc = (cProfVal and cProfVal > 0 and pal.accentGreen)
+						or (cProfVal and cProfVal < 0 and pal.accentRed)
+						or pal.textSecondary or pal.textMuted
+					if mc then cRow.metricBig:SetTextColor(mc[1], mc[2], mc[3], 1) end
+				end
 			else
 				cRow:Hide()
 			end
@@ -28883,8 +29036,14 @@ local function refreshPanelImpl()
 					local supLbl = tostring(lNum) .. " listed"
 					oRow.demandPill:SetVariant(lNum == 0 and "strong" or "neutral", supLbl)
 				end
-				oRow.metricBig:SetText(moneyText(od.profit, true))
-				if pal.accentGreen then oRow.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1) end
+				local oProfVal = tonumber(od.profit)
+				oRow.metricBig:SetText(moneyText(oProfVal, true))
+				do
+					local mc = (oProfVal and oProfVal > 0 and pal.accentGreen)
+						or (oProfVal and oProfVal < 0 and pal.accentRed)
+						or pal.textSecondary or pal.textMuted
+					if mc then oRow.metricBig:SetTextColor(mc[1], mc[2], mc[3], 1) end
+				end
 			else
 				oRow:Hide()
 			end
@@ -29051,17 +29210,24 @@ local function refreshPanelImpl()
 				})
 			end
 		end
+		local expDaily = summary.totalExpectedDailyProfit or 0
+		local roiVal = math.min(9999, summary.roiPct or 0)
+		local roiHex = roiVal > 0 and ns.Theme.PalHex("hexPositive", "30d158")
+			or (roiVal < 0 and ns.Theme.PalHex("hexNegative", "ff453a") or ns.Theme.PalHex("hexMuted", "98989d"))
 		app.ui.spreadSummaryFs:SetText(string.format(
-			"%s%s:|r  Expected %s+%s / day|r  ·  Daily Spend: %s  ·  ROI: %s%+.0f%%|r  ·  %d crafts",
-			ns.Theme.PalHex("hexText", "ffffff"), planTag, ns.Theme.PalHex("hexPositive", "30d158"),
-			moneyText(summary.totalExpectedDailyProfit or 0), moneyText(summary.totalDailySpend or 0),
-			ns.Theme.PalHex("hexPositive", "30d158"), math.min(9999, summary.roiPct or 0), summary.totalMatched or #rows))
+			"%s%s:|r  Expected %s / day  ·  Daily Spend: %s  ·  ROI: %s%+.0f%%|r  ·  %d crafts",
+			ns.Theme.PalHex("hexText", "ffffff"), planTag,
+			moneyText(expDaily, true), moneyText(summary.totalDailySpend or 0),
+			roiHex, roiVal, summary.totalMatched or #rows))
 
 		if scanBanner then
 			app.ui.statusText:SetText(themeText(scanBanner))
 		elseif summary.bestRow then
-			app.ui.statusText:SetText(string.format("Top Daily Seller: %s%s|r (+%s/day · %.1f sold/d) · Spread: +%s/day",
-				ns.Theme.PalHex("hexPositive", "30d158"), summary.bestRow.name, ns.FormatMoneyCompact(summary.bestRow.expectedDailyProfit), summary.bestRow.dailySold or 0, ns.FormatMoneyCompact(summary.totalExpectedDailyProfit or 0)))
+			app.ui.statusText:SetText(string.format("Top Daily Seller: %s%s|r (%s/day · %.1f sold/d) · Spread: %s/day",
+				ns.Theme.PalHex("hexPositive", "30d158"), summary.bestRow.name,
+				ns.FormatMoneyCompact(summary.bestRow.expectedDailyProfit, true),
+				summary.bestRow.dailySold or 0,
+				ns.FormatMoneyCompact(summary.totalExpectedDailyProfit or 0, true)))
 		else
 			app.ui.statusText:SetText("No high-velocity crafts matched in " .. econInfo.label)
 		end
@@ -29403,10 +29569,8 @@ local function refreshPanelImpl()
 				end
 				if m.repNeeded == 0 then
 					rowBtn.cells[5]:SetText("--")
-				elseif m.estGoldCost ~= nil and m.estGoldCost <= 0 then
-					rowBtn.cells[5]:SetText(ns.Theme.PalHex("hexPositive", "30d158") .. ns.FormatMoneyCompact(m.estGoldCost) .. "|r")
 				else
-					rowBtn.cells[5]:SetText(ns.FormatMoneyCompact(m.estGoldCost))
+					rowBtn.cells[5]:SetText(ns.FormatMoneyCompact(m.estGoldCost, false))
 				end
 				rowBtn.cells[6]:SetText(tostring(m.unlockSummary or ""))
 			end
@@ -29424,7 +29588,7 @@ local function refreshPanelImpl()
 		local avgs = getAnalyticsAverages()
 		if avgs and avgs.perRep then writInfo = writInfo .. "  ·  My Avg: " .. ns.FormatMoneyCompact(avgs.perRep) .. "/rep" end
 		if avgs and avgs.favorPrice then crateInfo = crateInfo .. "  ·  My Avg: " .. ns.FormatMoneyCompact(avgs.favorPrice) .. "/F" end
-		app.ui.repHintFs:SetText(ns.Theme.PalHex("hexSecondary", "ebebf5") .. writInfo .. "  ·  " .. crateInfo .. "|r")
+		app.ui.repHintFs:SetText(writInfo .. "  ·  " .. crateInfo)
 		app.ui.statusText:SetText(scanBanner or string.format("%s: %d / 42,000 Rep (%s)", ov.repState.factionName, ov.currentTotalRep, econInfo.label))
 
 		if app.applyRepColumnConfig and app._lastRepColDB and app._lastRepColDB() ~= db then
@@ -30440,15 +30604,15 @@ do
 	local subFs = optText("GameFontHighlight", "Unified profit dashboard, crafting economics, live AH pricing, ledger, and 1-300 profession optimizer for WoW Forever.", optLogoTex, -10)
 
 	local openBtn = CreateFrame("Button", nil, optionsFrame, "UIPanelButtonTemplate")
-	openBtn:SetSize(190, 25)
+	openBtn:SetSize(166, 25)
 	openBtn:SetPoint("TOPLEFT", subFs, "BOTTOMLEFT", 0, -14)
 	openBtn:SetText("Open MerchantMaster")
 	ns.Theme.SkinButton(openBtn, { primary = true })
 	openBtn:SetScript("OnClick", function() app.togglePanel() end)
 
 	local optEconBtn = CreateFrame("Button", nil, optionsFrame, "UIPanelButtonTemplate")
-	optEconBtn:SetSize(250, 25)
-	optEconBtn:SetPoint("LEFT", openBtn, "RIGHT", 10, 0)
+	optEconBtn:SetSize(210, 25)
+	optEconBtn:SetPoint("LEFT", openBtn, "RIGHT", 8, 0)
 	optEconBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	ns.Theme.SkinButton(optEconBtn, { dropdown = true })
 	optEconBtn:SetScript("OnClick", function(self, mouseBtn) app.cycleEconomy(mouseBtn, self) end)
@@ -30457,8 +30621,8 @@ do
 	app.ui.optEconBtn = optEconBtn
 
 	local optSourceBtn = CreateFrame("Button", nil, optionsFrame, "UIPanelButtonTemplate")
-	optSourceBtn:SetSize(210, 25)
-	optSourceBtn:SetPoint("LEFT", optEconBtn, "RIGHT", 10, 0)
+	optSourceBtn:SetSize(195, 25)
+	optSourceBtn:SetPoint("LEFT", optEconBtn, "RIGHT", 8, 0)
 	optSourceBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	ns.Theme.SkinButton(optSourceBtn, { dropdown = true })
 	optSourceBtn:SetScript("OnClick", function(self, mouseBtn)
@@ -30484,7 +30648,7 @@ do
 	app.ui.optSourceBtn = optSourceBtn
 
 	local optPriceFmtBtn = CreateFrame("Button", nil, optionsFrame, "UIPanelButtonTemplate")
-	optPriceFmtBtn:SetSize(210, 25)
+	optPriceFmtBtn:SetSize(201, 25)
 	optPriceFmtBtn:SetPoint("TOPLEFT", openBtn, "BOTTOMLEFT", 0, -8)
 	optPriceFmtBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	ns.Theme.SkinButton(optPriceFmtBtn, { dropdown = true })
@@ -30629,7 +30793,7 @@ do
 	app.ui.optIncludeBankCheck = checks[5]
 	checks[6] = optCheck("Include items on alts", hdr, -10,
 		function() return MerchantMasterDB and MerchantMasterDB.includeAlts end,
-		function(on) app.setIncludeAlts(on) end, 395)
+		function(on) app.setIncludeAlts(on) end, 300)
 	app.ui.optIncludeAltsCheck = checks[6]
 
 	checks[7] = optCheck("Craftable Now: include all chars", checks[6], -4,
@@ -30740,14 +30904,14 @@ do
 	local cmdHdr = optText("GameFontNormal", "Slash Commands", forgetBtn, -18)
 	app.ui.optSlashFs = optionsFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	app.ui.optSlashFs:SetPoint("TOPLEFT", cmdHdr, "BOTTOMLEFT", 0, -6)
-	app.ui.optSlashFs:SetWidth(380)
+	app.ui.optSlashFs:SetWidth(290)
 	app.ui.optSlashFs:SetJustifyH("LEFT")
 	if app.ui.optSlashFs.SetJustifyV then app.ui.optSlashFs:SetJustifyV("TOP") end
 	if app.ui.optSlashFs.SetWordWrap then app.ui.optSlashFs:SetWordWrap(true) end
 
 	app.ui.optSlashRightFs = optionsFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	app.ui.optSlashRightFs:SetPoint("TOPLEFT", cmdHdr, "BOTTOMLEFT", 395, -6)
-	app.ui.optSlashRightFs:SetWidth(390)
+	app.ui.optSlashRightFs:SetPoint("TOPLEFT", cmdHdr, "BOTTOMLEFT", 300, -6)
+	app.ui.optSlashRightFs:SetWidth(295)
 	app.ui.optSlashRightFs:SetJustifyH("LEFT")
 	if app.ui.optSlashRightFs.SetJustifyV then app.ui.optSlashRightFs:SetJustifyV("TOP") end
 	if app.ui.optSlashRightFs.SetWordWrap then app.ui.optSlashRightFs:SetWordWrap(true) end

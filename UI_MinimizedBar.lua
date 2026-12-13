@@ -237,18 +237,63 @@ local function smartTooltipAnchor(owner)
 	if bottom ~= nil then
 		local scale = (owner.GetEffectiveScale and safeNum(owner:GetEffectiveScale(), nil))
 			or (owner.GetScale and safeNum(owner:GetScale(), 1)) or 1
+		local uiScale = (_G.UIParent and _G.UIParent.GetEffectiveScale and safeNum(_G.UIParent:GetEffectiveScale(), 1)) or 1
 		if scale <= 0 then scale = 1 end
-		if (bottom * scale) < 180 then
+		if uiScale <= 0 then uiScale = 1 end
+		local relScale = scale / uiScale
+		if (bottom * relScale) < 180 then
 			return "ANCHOR_TOP"
 		end
 	end
 	return "ANCHOR_BOTTOM"
 end
 
+local function utf8Len(s)
+	local n = 0
+	local i, len = 1, #s
+	while i <= len do
+		local b = string.byte(s, i)
+		if b >= 240 then
+			i = i + 4
+		elseif b >= 224 then
+			i = i + 3
+		elseif b >= 192 then
+			i = i + 2
+		else
+			i = i + 1
+		end
+		n = n + 1
+	end
+	return n
+end
+
+local function utf8Truncate(s, maxChars)
+	if type(s) ~= "string" or maxChars <= 0 then return "" end
+	local n = 0
+	local i, len = 1, #s
+	while i <= len do
+		if n >= maxChars then
+			return s:sub(1, i - 1)
+		end
+		local b = string.byte(s, i)
+		if b >= 240 then
+			i = i + 4
+		elseif b >= 224 then
+			i = i + 3
+		elseif b >= 192 then
+			i = i + 2
+		else
+			i = i + 1
+		end
+		n = n + 1
+	end
+	return s
+end
+
 local function visibleTextLen(txt)
 	local s = tostring(txt or "")
-	s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "  ")
-	return #s
+	s = s:gsub("|[cC]%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "  ")
+	return utf8Len(s)
 end
 
 local function applyAdaptiveFont(fs, baseSize, weight, txt, mode)
@@ -261,6 +306,18 @@ local function applyAdaptiveFont(fs, baseSize, weight, txt, mode)
 		if visLen > 15 or (hasIcons and visLen > 12) then
 			targetSize = math.max(9, baseSize - 2)
 		elseif hasIcons or visLen > 11 then
+			targetSize = baseSize - 1
+		end
+	elseif mode == "pill_pct" then
+		if visLen > 13 then
+			targetSize = math.max(8, baseSize - 2)
+		elseif visLen > 10 then
+			targetSize = baseSize - 1
+		end
+	elseif mode == "strip_cart" then
+		if visLen > 12 or (hasIcons and visLen > 9) then
+			targetSize = math.max(8, baseSize - 2)
+		elseif hasIcons or visLen > 9 then
 			targetSize = baseSize - 1
 		end
 	elseif mode == "drawer_metric" then
@@ -483,14 +540,16 @@ function MinimizedBar.CollectAHStatus(appRef)
 	local shortSync = rawSync
 	if shortSync == "No AH Scan Yet" then
 		shortSync = "AH --"
-	elseif #shortSync > 12 then
-		shortSync = shortSync:sub(1, 12)
+	elseif utf8Len(shortSync) > 12 then
+		shortSync = utf8Truncate(shortSync, 12)
 	end
 	local refreshCtrl = (ui.winChrome and ui.winChrome.ahRefresh) or ui.ahRefresh
 	local staleForReload = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.staleForReload == true) or false
 	local snapAgeMin = (refreshCtrl and type(refreshCtrl.state) == "table" and refreshCtrl.state.snapAgeMin) or nil
+	local lotScanTotal = (type(app) == "table" and safeNum(app.lotScanTotal, 0)) or 0
+	local isScanning = ((marketState and marketState.active == true) or (lotScanTotal > 0)) and true or false
 	local ahStatus = "green"
-	if marketState and marketState.active then
+	if isScanning then
 		ahStatus = "blue"
 		shortSync = "Scanning"
 	elseif ui._statusNoScanYet then
@@ -498,16 +557,16 @@ function MinimizedBar.CollectAHStatus(appRef)
 	elseif refreshCtrl and type(refreshCtrl.state) == "table" and type(refreshCtrl.state.status) == "string" then
 		ahStatus = refreshCtrl.state.status
 	end
-	if staleForReload and not (marketState and marketState.active) then
+	if staleForReload and not isScanning then
 		ahStatus = "blue"
-		shortSync = "Fresh \194\183 Click"
+		shortSync = "Reload"
 	end
 	local ahOpen, ahRawOpen, ahModern = isAHOpen()
 	return {
 		ahOpen = ahOpen,
 		ahRawOpen = ahRawOpen,
 		ahModern = ahModern,
-		ahScanning = (marketState and marketState.active == true) or false,
+		ahScanning = isScanning,
 		ahStatus = ahStatus,
 		ahText = shortSync,
 		ahFullText = rawSync,
@@ -1330,10 +1389,10 @@ local function buildStripView(root)
 	s.taskBadge = createCountBadge(s.taskBtn, 15)
 	s.taskBadge:SetPoint("TOPRIGHT", s.taskBtn, "TOPRIGHT", 2, 2)
 
-	-- Cart Pill (124x28 at 428..552)
+	-- Cart Pill (130x28 at 427..557)
 	local cartBtn = CreateFrame("Button", nil, s)
-	cartBtn:SetSize(124, 28)
-	cartBtn:SetPoint("LEFT", s, "LEFT", 428, 0)
+	cartBtn:SetSize(130, 28)
+	cartBtn:SetPoint("LEFT", s, "LEFT", 427, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	cartBtn.icon:SetSize(13, 13)
@@ -1382,16 +1441,16 @@ local function buildStripView(root)
 	end)
 	s.cartBtn = cartBtn
 
-	-- Divider 2 (x = 559)
+	-- Divider 2 (x = 562)
 	local div2 = s:CreateTexture(nil, "ARTWORK", nil, 2)
 	div2:SetSize(1, 26)
-	div2:SetPoint("LEFT", s, "LEFT", 559, 0)
+	div2:SetPoint("LEFT", s, "LEFT", 562, 0)
 	s.div2 = div2
 
-	-- Zone 3: AH Status + Quick Refresh + Window Controls (567..781 -> 11px right padding to 792)
+	-- Zone 3: AH Status + Quick Refresh + Window Controls (568..781 -> 11px right padding to 792)
 	local ahBox = CreateFrame("Button", nil, s)
 	ahBox:SetSize(100, 28)
-	ahBox:SetPoint("LEFT", s, "LEFT", 567, 0)
+	ahBox:SetPoint("LEFT", s, "LEFT", 568, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
 	if ahBox.RegisterForClicks then ahBox:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	ahBox:SetScript("OnEnter", function(self)
@@ -1452,7 +1511,9 @@ local function buildStripView(root)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
 			if d.staleForReload and not d.ahScanning then
 				_G.GameTooltip:AddLine("Fresh snapshot ready (" .. tostring(d.snapAgeMin or "65+") .. "m old)", 0.35, 0.76, 1.0)
-				_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
+				if not d.ahOpen then
+					_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
+				end
 			end
 			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or (d.staleForReload and d.ahOpen and "Click icon to scan live AH." or "Click to refresh AH prices."), 0.65, 0.85, 1)
 			liftTooltip()
@@ -1762,16 +1823,16 @@ local function buildPillView(root)
 	applyFont(pctFs, 10, "semibold")
 	p.pctFs = pctFs
 
-	-- Divider (LEFT 158)
+	-- Divider (LEFT 157)
 	local div1 = p:CreateTexture(nil, "ARTWORK", nil, 2)
 	div1:SetSize(1, 26)
-	div1:SetPoint("LEFT", p, "LEFT", 158, 0)
+	div1:SetPoint("LEFT", p, "LEFT", 157, 0)
 	p.div1 = div1
 
-	-- Compact Cart Badge (50x28 at LEFT 163..213)
+	-- Compact Cart Badge (54x28 at LEFT 161..215)
 	local cartBtn = CreateFrame("Button", nil, p)
-	cartBtn:SetSize(50, 28)
-	cartBtn:SetPoint("LEFT", p, "LEFT", 163, 0)
+	cartBtn:SetSize(54, 28)
+	cartBtn:SetPoint("LEFT", p, "LEFT", 161, 0)
 	cartBtn.plate = makeSurface(cartBtn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
 	cartBtn.icon = cartBtn:CreateTexture(nil, "ARTWORK", nil, 2)
 	cartBtn.icon:SetSize(12, 12)
@@ -1811,10 +1872,10 @@ local function buildPillView(root)
 	end)
 	p.cartBtn = cartBtn
 
-	-- AH Status + Refresh Pill (96x28 at LEFT 217..313)
+	-- AH Status + Refresh Pill (96x28 at LEFT 218..314)
 	local ahBox = CreateFrame("Button", nil, p)
 	ahBox:SetSize(96, 28)
-	ahBox:SetPoint("LEFT", p, "LEFT", 217, 0)
+	ahBox:SetPoint("LEFT", p, "LEFT", 218, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
 	if ahBox.RegisterForClicks then ahBox:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	ahBox:SetScript("OnEnter", function(self)
@@ -1875,7 +1936,9 @@ local function buildPillView(root)
 			_G.GameTooltip:AddLine(d.ahFullText or "AH Ready", 0.85, 0.88, 0.92)
 			if d.staleForReload and not d.ahScanning then
 				_G.GameTooltip:AddLine("Fresh snapshot ready (" .. tostring(d.snapAgeMin or "65+") .. "m old)", 0.35, 0.76, 1.0)
-				_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
+				if not d.ahOpen then
+					_G.GameTooltip:AddLine("Left-click to reload UI and load fresh data (out of combat), or run /mm reload.", 0.82, 0.92, 1.0, true)
+				end
 			end
 			_G.GameTooltip:AddLine(d.ahScanning and "Click to stop scan." or (d.staleForReload and d.ahOpen and "Click icon to scan live AH." or "Click to refresh AH prices."), 0.65, 0.85, 1)
 			liftTooltip()
@@ -1969,10 +2032,13 @@ local function positionDrawer()
 	if scale <= 0 then scale = 1 end
 	if uiScale <= 0 then uiScale = 1 end
 	local relScale = scale / uiScale
+	if drawer.SetScale then
+		drawer:SetScale(relScale)
+	end
 	local flipUp = false
 	if bottom ~= nil then
 		local uiBottom = bottom * relScale
-		if (uiBottom - DRAWER_H - 12) < 8 then
+		if (uiBottom - (DRAWER_H + 12) * relScale) < 8 then
 			flipUp = true
 		end
 	end
@@ -1983,6 +2049,25 @@ local function positionDrawer()
 		drawer:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 0, -10)
 	end
 	drawer._flippedUp = flipUp
+end
+
+function MinimizedBar.SyncOpacity(alphaOrPct, forPanel)
+	if not state.drawer or type(state.drawer.SetAlpha) ~= "function" then return end
+	if forPanel ~= nil and state.panel ~= nil and forPanel ~= state.panel then return end
+	local alpha = nil
+	if alphaOrPct ~= nil then
+		local n = safeNum(alphaOrPct, nil)
+		if n ~= nil then
+			alpha = (n > 1) and (n / 100) or n
+		end
+	end
+	if alpha == nil and state.panel and type(state.panel.GetAlpha) == "function" then
+		alpha = safeNum(state.panel:GetAlpha(), 1)
+	end
+	if alpha ~= nil then
+		alpha = max(0.05, min(1, alpha))
+		state.drawer:SetAlpha(alpha)
+	end
 end
 
 local function enableDrawerEscape(drawer)
@@ -2061,6 +2146,7 @@ function MinimizedBar.OpenDrawer()
 	local beforeThemeGen = state._themeApplyGen or 0
 	MinimizedBar.Refresh()
 	positionDrawer()
+	MinimizedBar.SyncOpacity()
 	state.drawer:Show()
 	if state.drawer.Raise then state.drawer:Raise() end
 	enableDrawerEscape(state.drawer)
@@ -2758,7 +2844,9 @@ function MinimizedBar.Refresh()
 		end
 		s.cartBtn.cntPill.fs:SetText(cartCountText)
 		s.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
-		s.cartBtn.costFs:SetText("\194\183 " .. cartCostStr)
+		local cartCostLabel = "\194\183 " .. cartCostStr
+		applyAdaptiveFont(s.cartBtn.costFs, 10, "semibold", cartCostLabel, "strip_cart")
+		s.cartBtn.costFs:SetText(cartCostLabel)
 	end
 
 	-- Pill updates
@@ -2766,7 +2854,9 @@ function MinimizedBar.Refresh()
 	if p and style == "pill" then
 		applyAdaptiveFont(p.wealthFs, 11, "semibold", wealthStr, "pill_wealth")
 		p.wealthFs:SetText(wealthStr)
-		p.pctFs:SetText(pctStr and format("%s 24h", pctStr) or "-- 24h")
+		local pctLabel = pctStr and format("%s 24h", pctStr) or "-- 24h"
+		applyAdaptiveFont(p.pctFs, 10, "semibold", pctLabel, "pill_pct")
+		p.pctFs:SetText(pctLabel)
 		setColor(p.pctFs, gainCol)
 		p.cartBtn.cntPill.fs:SetText(cartCountText)
 		p.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
@@ -2958,6 +3048,21 @@ function MinimizedBar.Sync(panel, appRef)
 	if winCtrl and type(winCtrl.SetCompact) == "function" then
 		winCtrl:SetCompact(true)
 	end
+	if state.panel and state.panel.SetScale then
+		local sw = safeNum(_G.UIParent and _G.UIParent.GetWidth and _G.UIParent:GetWidth(), 1920)
+		local sh = safeNum(_G.UIParent and _G.UIParent.GetHeight and _G.UIParent:GetHeight(), 1080)
+		local wdb = type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.window) == "table" and _G.MerchantMasterDB.window or nil
+		local pref = max(0.65, min(1.35, safeNum(wdb and wdb.scale, 1)))
+		local minScale = max(0.1, min(pref, (sw - 24) / max(1, w), (sh - 24) / max(1, h)))
+		local oldScale = state.panel.GetScale and safeNum(state.panel:GetScale(), minScale) or minScale
+		local left = state.panel.GetLeft and safeNum(state.panel:GetLeft(), nil) or nil
+		local top = state.panel.GetTop and safeNum(state.panel:GetTop(), nil) or nil
+		state.panel:SetScale(minScale)
+		if oldScale > 0 and abs(oldScale - minScale) > 0.0001 and left and top and state.panel.ClearAllPoints and state.panel.SetPoint then
+			state.panel:ClearAllPoints()
+			state.panel:SetPoint("TOPLEFT", _G.UIParent, "BOTTOMLEFT", left * oldScale / minScale, top * oldScale / minScale)
+		end
+	end
 	if state.panel and state.panel.SetSize then
 		state.panel._mmSuppressResizeLayout = true
 		state.panel:SetSize(w, h)
@@ -2965,6 +3070,9 @@ function MinimizedBar.Sync(panel, appRef)
 	end
 	if state.panel and state.panel.SetClampedToScreen then
 		state.panel:SetClampedToScreen(true)
+	end
+	if state.panel and state.panel.SetClampRectInsets then
+		state.panel:SetClampRectInsets(-4, 0, 6, -8)
 	end
 	if ns.Window and ns.Window.ClampToScreen and state.panel then
 		ns.Window.ClampToScreen(state.panel)
@@ -2980,6 +3088,7 @@ function MinimizedBar.Sync(panel, appRef)
 	else
 		state.dirty = true
 	end
+	MinimizedBar.SyncOpacity()
 	if state.drawerOpen then
 		positionDrawer()
 	end
@@ -3010,6 +3119,9 @@ function MinimizedBar.Hide()
 	end
 	if state.root and state.root.Hide then
 		state.root:Hide()
+	end
+	if state.panel and state.panel.SetClampRectInsets then
+		state.panel:SetClampRectInsets(0, 0, 0, 0)
 	end
 	if wasShown or wasOpen then
 		if state.panel and state.panel._mmWindowFrameRing and state.panel._mmWindowFrameRing.SyncShown then

@@ -136,10 +136,11 @@ for _, list in ipairs({ C.LEFT_SLOTS, C.RIGHT_SLOTS, C.BOTTOM_SLOTS }) do
 	end
 end
 
-C.EQUIPLOC_LABEL = {
+C.EQUIPLOC_LABEL = (ns.ArmoryEngine and ns.ArmoryEngine.EQUIPLOC_LABELS) or {
 	INVTYPE_HEAD = "Head",
 	INVTYPE_NECK = "Neck",
 	INVTYPE_SHOULDER = "Shldr",
+	INVTYPE_BODY = "Shirt",
 	INVTYPE_CLOAK = "Back",
 	INVTYPE_CHEST = "Chest",
 	INVTYPE_ROBE = "Chest",
@@ -157,9 +158,10 @@ C.EQUIPLOC_LABEL = {
 	INVTYPE_HOLDABLE = "OH",
 	INVTYPE_SHIELD = "Shield",
 	INVTYPE_RANGED = "Ranged",
-	INVTYPE_RANGEDRIGHT = "Wand",
+	INVTYPE_RANGEDRIGHT = "Ranged",
 	INVTYPE_THROWN = "Thrown",
 	INVTYPE_RELIC = "Relic",
+	INVTYPE_TABARD = "Tabard",
 }
 
 C.MODES = {
@@ -186,7 +188,7 @@ C.WEAR_SCOPES = {
 -- 9 default visible columns + 11 optional toggleable columns in lazy Cols popover
 C.COLUMNS = {
 	{ key = "name",             label = "Item",      popoverLabel = "Item",           width = 185, minWidth = 138, grow = 1.6,  align = "LEFT",   defaultAsc = true,  locked = true, icon = true, hasStar = true,
-	  hint = "Item name, source badges, and Wishlist star. Left-click previews on 3D model; Right-click opens AH or Recipe; Shift-click links in chat." },
+	  hint = "Item name, source badges, and Wishlist star. Left-click previews on 3D model; Right-click / Alt+Click opens Deep Analysis; Shift-click links in chat." },
 	{ key = "slotLabel",        label = "Slot",      popoverLabel = "Slot",           width = 48,  minWidth = 46,  grow = 0,    align = "LEFT",   defaultAsc = true,
 	  hint = "Equipment slot or weapon hand." },
 	{ key = "reqLv",            label = "Lv",        popoverLabel = "Req Level",      width = 34,  minWidth = 33,  grow = 0,    align = "RIGHT",  defaultAsc = false,
@@ -802,8 +804,24 @@ function H.slotLabelForRow(data)
 		if data.wornText and data.wornText ~= "" then return data.wornText end
 		return "Set"
 	end
-	if data.equipLoc and C.EQUIPLOC_LABEL[data.equipLoc] then
-		return C.EQUIPLOC_LABEL[data.equipLoc]
+	if data.equipLoc then
+		local sub = data.subClassID
+		if sub == nil then sub = data.sub end
+		if ns.ArmoryEngine and type(ns.ArmoryEngine.GetSlotLabel) == "function" then
+			local lbl = ns.ArmoryEngine.GetSlotLabel(data.equipLoc, sub)
+			if type(lbl) == "string" and lbl ~= "" then
+				return lbl
+			end
+		end
+		if data.equipLoc == "INVTYPE_RANGEDRIGHT" then
+			if sub == 19 then return "Wand"
+			elseif sub == 3 then return "Gun"
+			elseif sub == 18 then return "Crossbow"
+			end
+		end
+		if C.EQUIPLOC_LABEL[data.equipLoc] then
+			return C.EQUIPLOC_LABEL[data.equipLoc]
+		end
 	end
 	if data.targetSlotID and C.SLOT_BY_ID[data.targetSlotID] then
 		return C.SLOT_BY_ID[data.targetSlotID].short
@@ -1667,8 +1685,21 @@ function H.themeColumnPopover()
 		pop.surface:UpdateTheme(pal.toolbarBg, pal.borderStrong)
 	end
 	if pop.titleFs then H.setTextColor(pop.titleFs, pal.text) end
+	local gh = pal.glassHover or { 1, 1, 1, 0.06 }
+	local ghR, ghG, ghB = gh[1] or 1, gh[2] or 1, gh[3] or 1
+	local lblA = gh[4] or 0.06
+	local btnA = min(0.22, max(lblA * 2.2, 0.10))
 	for _, r in ipairs(pop.rows or {}) do
 		if r.cb then H.paintCheckBox(r.cb) end
+		if r.lblHov and r.lblHov.SetColorTexture then
+			r.lblHov:SetColorTexture(ghR, ghG, ghB, lblA)
+		end
+		if r.up and r.up._hov and r.up._hov.SetColorTexture then
+			r.up._hov:SetColorTexture(ghR, ghG, ghB, btnA)
+		end
+		if r.dn and r.dn._hov and r.dn._hov.SetColorTexture then
+			r.dn._hov:SetColorTexture(ghR, ghG, ghB, btnA)
+		end
 	end
 	H.refreshColumnPopover()
 end
@@ -1854,6 +1885,7 @@ function H.ensureColumnPopover()
 		local lblHov = lblBtn:CreateTexture(nil, "HIGHLIGHT")
 		lblHov:SetAllPoints(lblBtn)
 		lblHov:SetColorTexture(1, 1, 1, 0.06)
+		lblBtn._hov = lblHov
 		local lbl = H.makeFS(lblBtn, 11, "regular", "LEFT")
 		lbl:SetAllPoints(lblBtn)
 		lblBtn:SetScript("OnClick", function()
@@ -1886,7 +1918,7 @@ function H.ensureColumnPopover()
 			if r.colKey then A.MoveColumn(r.colKey, 1) end
 		end)
 
-		r.cb, r.lbl, r.lblBtn, r.up, r.dn = cb, lbl, lblBtn, up, dn
+		r.cb, r.lbl, r.lblBtn, r.lblHov, r.up, r.dn = cb, lbl, lblBtn, lblHov, up, dn
 		pop.rows[idx] = r
 	end
 
@@ -2418,7 +2450,11 @@ function H.showRowTooltip(owner, data)
 	local baseP = H.safeNum(data.basePower, 0) or 0
 	local schP = H.safeNum(data.schoolPower, 0) or 0
 	local totP = H.safeNum(data.totalPower, 0) or 0
-	gt:AddDoubleLine(sc.label .. " Power", format("%d (%d Base + %d %s)", totP, baseP, schP, sc.short or "School"), 0.72, 0.74, 0.78, 0.95, 0.97, 1.0)
+	if sc.key == "all_sp" then
+		gt:AddDoubleLine(sc.label .. " Power", format("%d Base SP%s", baseP, schP > 0 and format(" (+%d Max School)", schP) or ""), 0.72, 0.74, 0.78, 0.95, 0.97, 1.0)
+	else
+		gt:AddDoubleLine(sc.label .. " Power", format("%d (%d Base + %d %s)", totP, baseP, schP, sc.short or "School"), 0.72, 0.74, 0.78, 0.95, 0.97, 1.0)
+	end
 
 	local otherTxt = H.resolveOtherSchoolsText(data)
 	if otherTxt ~= "" then
@@ -3343,14 +3379,36 @@ function H.updateCharacterStats()
 		v.combatStatsBtn._combatData = cm
 	end
 	if v.combatStatsFs then
-		local sp = floor((H.safeNum(cm.maxSpellPower, nil) or H.safeNum(cm.spellPower, 0) or 0) + 0.5)
-		local ap = floor((H.safeNum(cm.attackPower, 0) or 0) + 0.5)
-		local mHit = H.safeNum(cm.meleeHit, 0) or 0
-		local sHit = H.safeNum(cm.spellHit, nil)
-		local showHit = (schoolKey == "melee" or schoolKey == "ranged" or schoolKey == "tank") and mHit or (sHit or mHit)
-		local hitStr = (abs(showHit - floor(showHit + 0.5)) < 0.05) and format("+%d%%", floor(showHit + 0.5)) or format("+%.1f%%", showHit)
-		local armor = floor((H.safeNum(cm.armor, 0) or 0) + 0.5)
-		v.combatStatsFs:SetText(format("SP |cFFFFFFFF%d|r  |  AP |cFFFFFFFF%d|r  |  Hit |cFFFFFFFF%s|r  |  Armor |cFFFFFFFF%d|r", sp, ap, hitStr, armor))
+		local metrics = type(cm.summaryMetrics) == "table" and cm.summaryMetrics or nil
+		local rendered = nil
+		if metrics and #metrics > 0 then
+			local parts = {}
+			for i = 1, #metrics do
+				local m = metrics[i]
+				if type(m) == "table" then
+					local lbl = tostring(m.shortLabel or m.label or "")
+					local val = tostring(m.valueText ~= nil and m.valueText or (m.value ~= nil and m.value or "0"))
+					if lbl ~= "" then
+						parts[#parts + 1] = format("%s |cFFFFFFFF%s|r", lbl, val)
+					end
+				end
+			end
+			if #parts > 0 then
+				rendered = table.concat(parts, "  |  ")
+			end
+		end
+		if rendered then
+			v.combatStatsFs:SetText(rendered)
+		else
+			local sp = floor((H.safeNum(cm.maxSpellPower, nil) or H.safeNum(cm.spellPower, 0) or 0) + 0.5)
+			local ap = floor((H.safeNum(cm.attackPower, 0) or 0) + 0.5)
+			local mHit = H.safeNum(cm.meleeHit, 0) or 0
+			local sHit = H.safeNum(cm.spellHit, nil)
+			local showHit = (schoolKey == "melee" or schoolKey == "ranged" or schoolKey == "tank") and mHit or (sHit or mHit)
+			local hitStr = (abs(showHit - floor(showHit + 0.5)) < 0.05) and format("+%d%%", floor(showHit + 0.5)) or format("+%.1f%%", showHit)
+			local armor = floor((H.safeNum(cm.armor, 0) or 0) + 0.5)
+			v.combatStatsFs:SetText(format("SP |cFFFFFFFF%d|r  |  AP |cFFFFFFFF%d|r  |  Hit |cFFFFFFFF%s|r  |  Armor |cFFFFFFFF%d|r", sp, ap, hitStr, armor))
+		end
 		v.combatStatsFs:SetTextColor(0.82, 0.72, 0.54, 1)
 	end
 end
@@ -3973,7 +4031,7 @@ function H.getCachedSetRows(sig, engineCtx)
 				for _, piece in ipairs(sr.pieces) do
 					local loc = piece.equipLoc
 					local spec = C.SLOT_BY_ID[slotID]
-					if piece.slotID == slotID or (spec and loc and (loc == spec.equipLoc or (slotID == 5 and loc == "INVTYPE_ROBE") or (slotID == 17 and (loc == "INVTYPE_SHIELD" or loc == "INVTYPE_HOLDABLE" or loc == "INVTYPE_WEAPONOFFHAND")) or (slotID == 16 and (loc == "INVTYPE_WEAPON" or loc == "INVTYPE_2HWEAPON")) or (slotID == 18 and (loc == "INVTYPE_RANGED" or loc == "INVTYPE_RANGEDRIGHT" or loc == "INVTYPE_THROWN" or loc == "INVTYPE_RELIC")))) then
+					if piece.slotID == slotID or (spec and loc and (loc == spec.equipLoc or (slotID == 5 and loc == "INVTYPE_ROBE") or (slotID == 17 and (loc == "INVTYPE_SHIELD" or loc == "INVTYPE_HOLDABLE" or loc == "INVTYPE_WEAPONOFFHAND" or loc == "INVTYPE_WEAPON")) or (slotID == 16 and (loc == "INVTYPE_WEAPON" or loc == "INVTYPE_2HWEAPON")) or (slotID == 18 and (loc == "INVTYPE_RANGED" or loc == "INVTYPE_RANGEDRIGHT" or loc == "INVTYPE_THROWN" or loc == "INVTYPE_RELIC")))) then
 						hasSlot = true
 						break
 					end
@@ -4497,6 +4555,106 @@ function H.collectWishlistedExtras(rows, engineCtx, search, sig, wl)
 	return out
 end
 
+function H.resolveOwnedItemIDs(engineCtx)
+	local out = nil
+	local function markID(rawID, rawQty)
+		if not H.readable(rawID) or not H.readable(rawQty) then return end
+		local id = H.safeNum(rawID, nil)
+		if not id or id <= 0 then return end
+		if rawQty ~= true then
+			local q = H.safeNum(rawQty, 0) or 0
+			if q <= 0 then return end
+		end
+		if not out then out = {} end
+		out[floor(id)] = true
+	end
+	local function addIDMap(tbl)
+		if not H.readable(tbl) or type(tbl) ~= "table" then return end
+		for k, v in pairs(tbl) do
+			markID(k, v)
+		end
+	end
+
+	-- 1. Explicit ownedItemIDs injected via context
+	local ctxOwned = (S.latest and type(S.latest.ownedItemIDs) == "table" and S.latest.ownedItemIDs)
+		or (S.host and type(S.host.ownedItemIDs) == "table" and S.host.ownedItemIDs)
+		or nil
+	if ctxOwned then
+		addIDMap(ctxOwned)
+	end
+
+	-- 2. Host GetOwnedCountsByID (cached current-char bags/bank/mail)
+	local api = _G.MerchantMasterAPI
+	if H.readable(api) and type(api) == "table" and type(api.GetOwnedCountsByID) == "function" then
+		local ok, byID = pcall(api.GetOwnedCountsByID, { includeAlts = false })
+		if ok and H.readable(byID) and type(byID) == "table" then
+			addIDMap(byID)
+		end
+	end
+
+	-- 3. Analytics.Inventory snapshot for current character (bags, bank, mail, gear, bound)
+	local an = ns.Analytics
+	local charKey = (type(engineCtx) == "table" and type(engineCtx.charKey) == "string" and engineCtx.charKey ~= "" and engineCtx.charKey)
+		or H.getCharKey()
+	local econKey = (type(engineCtx) == "table" and type(engineCtx.econKey) == "string" and engineCtx.econKey ~= "" and engineCtx.econKey)
+		or H.getEconKey()
+	local usedDirectInv = false
+	local ledgerRoot = (type(an) == "table" and type(an.Store) == "table" and type(an.Store.db) == "table" and an.Store.db)
+		or (H.readable(_G.MerchantMasterLedgerDB) and type(_G.MerchantMasterLedgerDB) == "table" and _G.MerchantMasterLedgerDB)
+		or nil
+	if type(ledgerRoot) == "table" and type(ledgerRoot.inventory) == "table" and type(charKey) == "string" and charKey ~= "" then
+		local inv = ledgerRoot.inventory[charKey]
+		if H.readable(inv) and type(inv) == "table" then
+			usedDirectInv = true
+			addIDMap(inv.bags)
+			addIDMap(inv.bank)
+			addIDMap(inv.mail)
+			addIDMap(inv.gear)
+			addIDMap(inv.boundBags)
+			addIDMap(inv.boundBank)
+		end
+	end
+	if not usedDirectInv and type(an) == "table" and type(an.Inventory) == "table" and type(an.Inventory.GetAllItems) == "function" and type(charKey) == "string" and charKey ~= "" then
+		local okInv, items = pcall(an.Inventory.GetAllItems, { char = charKey, econ = econKey, includeOffline = false })
+		if okInv and H.readable(items) and type(items) == "table" then
+			for i = 1, #items do
+				local entry = items[i]
+				if type(entry) == "table" and entry.itemID and (H.safeNum(entry.total, 0) or 0) > 0 then
+					markID(entry.itemID, entry.total)
+				end
+			end
+		end
+	end
+
+	-- 4. Context getOwnedCounts fallback (supports numeric itemID keys or name->qty maps)
+	local getOwnedFn = (S.latest and type(S.latest.getOwnedCounts) == "function" and S.latest.getOwnedCounts)
+		or (S.host and type(S.host.getOwnedCounts) == "function" and S.host.getOwnedCounts)
+		or nil
+	if getOwnedFn then
+		local okC, rawCounts = pcall(getOwnedFn, { includeAlts = false })
+		if okC and H.readable(rawCounts) and type(rawCounts) == "table" then
+			local byName = (type(ns.ITEM_IDS_BY_NAME) == "table") and ns.ITEM_IDS_BY_NAME or nil
+			local lookupFn = (type(ns.LookupItemID) == "function") and ns.LookupItemID or nil
+			for k, qty in pairs(rawCounts) do
+				if H.readable(k) and H.readable(qty) then
+					local q = (qty == true) and 1 or (H.safeNum(qty, 0) or 0)
+					if q > 0 then
+						local numK = H.safeNum(k, nil)
+						if numK and numK > 0 then
+							markID(numK, q)
+						elseif type(k) == "string" and k ~= "" then
+							local id = (byName and byName[k]) or (lookupFn and lookupFn(k)) or nil
+							if id then markID(id, q) end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return out
+end
+
 function H.applyFiltersAndRender()
 	local v = S.view
 	local t = S.tbl
@@ -4565,6 +4723,10 @@ function H.applyFiltersAndRender()
 		end
 		rows = H.sortLocalRows(rows, sortCol, sortAsc)
 	else
+		local ownedIDs = nil
+		if S.wearScope == "now" then
+			ownedIDs = H.resolveOwnedItemIDs(engineCtx)
+		end
 		local filterOpts = {
 			mode = S.mode,
 			school = engineCtx.school,
@@ -4578,6 +4740,7 @@ function H.applyFiltersAndRender()
 			upgradesOnly = S.upgradesOnly,
 			includeEnchants = (S.includeEnchants ~= false),
 			equipped = cat.equipped or S.equipped,
+			ownedItemIDs = ownedIDs,
 			wearScope = S.wearScope,
 			equipDeltaEpoch = cat.equipDeltaEpoch,
 			search = search,
@@ -6116,12 +6279,13 @@ function H.buildRightPane(v, T)
 			elseif hbtn.SetScript then
 				hbtn:SetScript("OnClick", function()
 					local curCol, curAsc = H.resolveSort()
+					local modeKey = H.currentSortModeKey()
 					local effKey = col.key
-					if S.mode == "bis" and col.key == "totalPower" then
+					if modeKey == "bis" and col.key == "totalPower" then
 						effKey = (S.bisWeightMode == "pure") and "totalPower" or "bisScore"
-					elseif S.mode == "cheap" and col.key == "costCopper" then
+					elseif modeKey == "cheap" and col.key == "costCopper" then
 						effKey = "ahPrice"
-					elseif S.mode == "bis" and S.bisSubMode == "sets" and col.key == "slotLabel" then
+					elseif modeKey == "sets" and col.key == "slotLabel" then
 						effKey = "wornCount"
 					end
 					if curCol == effKey or H.headerSortCol(curCol) == col.key then
@@ -6798,7 +6962,7 @@ function A.Layout(w, h, deferScrollRefresh)
 			v.compactStrip:Show()
 			local avail = max(200, width - 190)
 			local step = floor(avail / #C.STAT_SLOTS)
-			local btnSz = max(18, min(28, step - 3))
+			local btnSz = max(12, min(28, step - 2))
 			for idx, spec in ipairs(C.STAT_SLOTS) do
 				local sb = v.compactSlotButtons and v.compactSlotButtons[spec.id]
 				if sb then
@@ -6827,6 +6991,9 @@ function A.Layout(w, h, deferScrollRefresh)
 			v.rightPane:SetPoint("BOTTOMRIGHT", v, "BOTTOMRIGHT", 0, 0)
 		end
 		rightW = max(360, width - C.LEFT_PANE_W - C.PANE_GAP)
+	end
+	if v.scanAgePill and v.scanAgePill.frame and v.scanAgePill.frame.SetShown then
+		v.scanAgePill.frame:SetShown(rightW >= 680)
 	end
 	H.layoutRow2(rightW)
 	H.snapScrollBoxHeight()
@@ -6984,6 +7151,8 @@ function A.Create(parent, ctx)
 		table = S.tbl,
 		state = S,
 		sortLocalRows = H.sortLocalRows,
+		slotLabelForRow = H.slotLabelForRow,
+		resolveOwnedItemIDs = H.resolveOwnedItemIDs,
 		fitNameWithTags = H.fitNameWithTags,
 		truncateHeaderFS = H.truncateHeaderFS,
 		updateSlotSelectionRings = H.updateSlotSelectionRings,
@@ -7024,10 +7193,10 @@ function A.Create(parent, ctx)
 			if C.UNIT_STAT_EVENTS[event] and arg1 ~= nil then
 				if not H.readable(arg1) or arg1 ~= "player" then return end
 			end
-			if C_Timer and type(C_Timer.After) == "function" then
+			if _G.C_Timer and type(_G.C_Timer.After) == "function" then
 				if not S._statUpdatePending then
 					S._statUpdatePending = true
-					C_Timer.After(0.15, function()
+					_G.C_Timer.After(0.15, function()
 						S._statUpdatePending = nil
 						if H.isActive() then
 							H.updateCharacterStats()

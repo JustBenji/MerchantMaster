@@ -3411,6 +3411,171 @@ do
 		resetState(seedEcon2)
 	end
 
+	-- 13e (LIST-057 & LIST-058): Phase-5 layout, bypassMin, forceOnce toggle, Restock All sync/prune, shared-CD ranking, targetEdit lifecycle, tooltip trigger source & modal craftable count
+	do
+		local econ5 = "SB-P5-Horde"
+		resetState(econ5)
+		hostEnv.setFixtureNow(FIXED_NOW)
+		seedPrices(econ5, {
+			[10561] = 29500,  [3860]  = 4500,                -- Mithril Casing (profitable)
+			[3829]  = 21000,  [3358]  = 2500, [3819] = 3500, -- Frost Oil (profitable)
+			[13423] = 5000,   [13422] = 9500, [3372] = 400,  -- Stonescale Oil (loss)
+			[7082]  = 500000, [7080]  = 200000,              -- Transmute: Water to Air (shared transmute)
+			[7076]  = 480000, [7078]  = 200000,              -- Transmute: Fire to Earth (shared transmute)
+		})
+		M.SetSettings({ upkeepHours = 8, skipUnprofitable = true, minRestockPct = 25, minRestockQty = 5, defaultBatch = 1 }, econ5)
+		M.AddRecipe(10561, econ5, { targetQty = 10 })
+		M.AddRecipe(3829,  econ5, { targetQty = 20 })
+		M.AddRecipe(13423, econ5, { targetQty = 20 })
+		_G.MerchantMasterLedgerDB.inventory[econ5 .. "-Forever-P5Hero"] = {
+			econ = econ5, updatedAt = FIXED_NOW,
+			bags = { [3829] = 18, [13423] = 18 }, -- both BELOW_MIN (shortfall=2 < effMin=5)
+		}
+		Inv._canonCache = nil
+		Inv.version = (Inv.version or 1) + 1
+
+		-- LIST-058(a): bypassMin = true queues profitable BELOW_MIN (#3829) while preserving SKIP_LOSS (#13423) and onCooldown
+		local resLossMin = M.QueueRestocks(econ5, { itemID = 13423, bypassMin = true, skipSync = true })
+		check(resLossMin.queued == 0 and resLossMin.skippedLoss == 1,
+			"LIST-058a: bypassMin preserves SKIP_LOSS guard on unprofitable BELOW_MIN row")
+		local resOkMin = M.QueueRestocks(econ5, { itemID = 3829, bypassMin = true, skipSync = true })
+		check(resOkMin.queued == 1 and resOkMin.added == 1 and M.GetQueuedQty(3829, nil, econ5) == 2,
+			"LIST-058a: bypassMin queues profitable BELOW_MIN row (#3829)")
+
+		local prevGetCD5 = ns.GetRecipeCooldownInfo
+		ns.GetRecipeCooldownInfo = function(rec)
+			if rec and (rec.outputItemID == 7082 or rec.outputItemID == 7076) then
+				return {
+					nominalSeconds = 82800,
+					sharedGroup = "alchemy_transmute",
+					windowLabel = "23h",
+					onCooldown = false,
+					remainingSeconds = 0,
+				}
+			end
+			if prevGetCD5 then return prevGetCD5(rec) end
+			return nil
+		end
+		M.AddRecipe(7082, econ5, { targetQty = 3 })
+		M.AddRecipe(7076, econ5, { targetQty = 3 })
+		M.Invalidate(econ5)
+
+		-- LIST-058(c): Shared-CD contention in BuildSnapshot marks second transmute cdBlocked & excludes from restockCount
+		local snapCD5 = M.BuildSnapshot(econ5, { now = FIXED_NOW, force = true })
+		local r7082 = snapCD5.byItemID[7082]
+		local r7076 = snapCD5.byItemID[7076]
+		local blockedN = (r7082 and r7082.cdBlocked and 1 or 0) + (r7076 and r7076.cdBlocked and 1 or 0)
+		check(blockedN == 1, "LIST-058c: Exactly 1 of 2 shared-CD RESTOCK recipes is marked cdBlocked in BuildSnapshot (got " .. tostring(blockedN) .. ")")
+		check(snapCD5.summary.restockCount == 2,
+			"LIST-058c: summary.restockCount counts #10561 + 1 shared-CD transmute (excluding cdBlocked sibling, got " .. tostring(snapCD5.summary.restockCount) .. ")")
+		local readyRank = SB._H.statusSortRank(SB._view, snapCD5.byItemID[10561])
+		local blockedRow = (r7082 and r7082.cdBlocked) and r7082 or r7076
+		local blockedRank = SB._H.statusSortRank(SB._view, blockedRow)
+		check(readyRank > blockedRank,
+			string.format("LIST-058c: CD_BLOCKED ranks strictly below ready RESTOCK (%d > %d)", readyRank, blockedRank))
+
+		-- LIST-057: addModal height >= 466, picker row nameFs/metaFs TOPRIGHT/BOTTOMRIGHT, controlCard summaryFs BOTTOMRIGHT
+		if not app.panel:IsShown() then app.togglePanel("stock_book") else app.setTab("stock_book") end
+		local view5 = app.ui.stockBookView
+		local uiCtx5 = { econInfo = { effectiveKey = econ5 }, search = "" }
+		SB.Layout(960, 620)
+		SB.Refresh(uiCtx5)
+		check(view5.addModal:GetHeight() >= 466,
+			"LIST-057: addModal height >= 466px so 10x34px listArea fits without clipping (got " .. tostring(view5.addModal:GetHeight()) .. ")")
+		local pr1 = view5.addModal.rows[1]
+		local nameHasRightOnly, metaHasRightOnly = false, false
+		for _, pt in ipairs(pr1.nameFs._points or {}) do
+			if pt[1] == "RIGHT" then nameHasRightOnly = true end
+		end
+		for _, pt in ipairs(pr1.metaFs._points or {}) do
+			if pt[1] == "RIGHT" then metaHasRightOnly = true end
+		end
+		check(not nameHasRightOnly and not metaHasRightOnly,
+			"LIST-057: addModal picker nameFs/metaFs avoid vertical-center RIGHT anchor collisions")
+		SB._H.setFeedback(view5, "Test feedback", "info", false)
+		local sumHasRightOnly = false
+		for _, pt in ipairs(view5.controlCard.summaryFs._points or {}) do
+			if pt[1] == "RIGHT" then sumHasRightOnly = true end
+		end
+		check(not sumHasRightOnly, "LIST-057: controlCard.summaryFs uses BOTTOMRIGHT anchor when feedback is shown")
+		SB._H.setFeedback(view5, "", "info", false)
+		sumHasRightOnly = false
+		for _, pt in ipairs(view5.controlCard.summaryFs._points or {}) do
+			if pt[1] == "RIGHT" then sumHasRightOnly = true end
+		end
+		check(not sumHasRightOnly, "LIST-057: controlCard.summaryFs uses BOTTOMRIGHT anchor when feedback is hidden")
+
+		-- LIST-058(b): Restock All counts queuedQty ~= desiredQty and prunable entries; formatQueueFeedback reports res.pruned
+		_G.MerchantMasterDB.craftOrderQueue = {
+			{ spellID = snapCD5.byItemID[10561].spellID, outputItemID = 10561, qty = 4, source = "stock_book", econ = econ5 }, -- mismatched qty (4 ~= 10)
+			{ spellID = 999999, outputItemID = 999999, qty = 2, source = "stock_book", econ = econ5 }, -- prunable stale entry
+		}
+		SB.Refresh(uiCtx5)
+		local raTxt = view5.controlCard.restockAllBtn:GetText() or ""
+		check(raTxt == "Restock All (3)" and view5.controlCard.restockAllBtn:IsEnabled(),
+			"LIST-058b: Restock All enables and counts mismatched qty + unqueued ready + prunable entry (got '" .. raTxt .. "')")
+		-- Shared-CD sibling already queued externally must not mark unforced stock_book entry as prunable (no infinite no-op Restock All)
+		_G.MerchantMasterDB.craftOrderQueue = {
+			{ spellID = snapCD5.byItemID[10561].spellID, outputItemID = 10561, qty = 10, source = "stock_book", econ = econ5 },
+			{ spellID = r7082.spellID, outputItemID = 7082, qty = 1, source = "stock_book", econ = econ5 },
+			{ spellID = r7076.spellID, outputItemID = 7076, qty = 1, source = "crafter", econ = econ5 },
+		}
+		SB.Refresh(uiCtx5)
+		local raCdTxt = view5.controlCard.restockAllBtn:GetText() or ""
+		check(raCdTxt == "Restock All (0)" and not view5.controlCard.restockAllBtn:IsEnabled(),
+			"LIST-058b: cdBlocked unforced stock_book entry is not counted as prunable when M.QueueRestocks retains it (got '" .. raCdTxt .. "')")
+		local fbPruneMsg = SB._H.formatQueueFeedback({ queued = 0, pruned = 2 })
+		check(fbPruneMsg:find("Pruned 2", 1, true) ~= nil,
+			"LIST-058b: formatQueueFeedback includes res.pruned count (got '" .. tostring(fbPruneMsg) .. "')")
+
+		-- LIST-058(d): Focused targetEdit preserved across background SB.Refresh + ClearFocus on hideTargetEdit
+		local visRow10561 = nil
+		for i = 1, #view5.tableCard.rows do
+			local rw = view5.tableCard.rows[i]
+			if rw:IsShown() and rw._row and rw._row.itemID == 10561 then visRow10561 = rw; break end
+		end
+		check(visRow10561 ~= nil, "LIST-058d: Found visible row #10561")
+		if visRow10561 then
+			visRow10561.valBtn:Click("LeftButton")
+			local eb = view5.tableCard.targetEdit
+			local clearCount = 0
+			local prevCF = eb.ClearFocus
+			eb.ClearFocus = function(self) clearCount = clearCount + 1; if prevCF then return prevCF(self) end end
+			eb.HasFocus = function() return true end
+			eb:SetText("77")
+			SB.Refresh(uiCtx5)
+			check(eb:IsShown() and eb._itemID == 10561 and eb:GetText() == "77",
+				"LIST-058d: Background SB.Refresh preserves focused targetEdit text and itemID")
+			SB._H.hideTargetEdit(view5)
+			check(not eb:IsShown() and eb._itemID == nil and clearCount >= 1,
+				"LIST-058d: H.hideTargetEdit clears _itemID, calls ClearFocus(), and hides targetEdit")
+			eb.ClearFocus = prevCF
+			eb.HasFocus = nil
+		end
+
+		-- LIST-058(e): showTargetMakeTooltip shows governing trigger source + Add Modal counts craftables from view._snapshot
+		local gt5 = _G.GameTooltip
+		if gt5 then
+			gt5._lines = {}
+			SB._H.showTargetMakeTooltip(view5, { targetQty = 10, totalStock = 8, rawShortfall = 2, effMin = 4, minRestock = 4, batchStep = 1, recipeYield = 1, toMake = 0, craftsNeeded = 0 }, { minRestockPct = 25, minRestockQty = 1 })
+			local sawOverride = false
+			for _, ln in ipairs(gt5._lines or {}) do
+				local txt = type(ln) == "table" and tostring(ln.left or "") or tostring(ln or "")
+				if txt:find("per-item override", 1, true) then sawOverride = true end
+			end
+			check(sawOverride, "LIST-058e: showTargetMakeTooltip displays 'per-item override' when r.minRestock is set")
+		end
+		M.GetStore(econ5).items[888888] = { itemID = 888888, targetQty = 5 } -- raw non-craftable entry
+		SB._R.paintPickerRowsOnly(view5)
+		local modalCountTxt = view5.addModal.countFs:GetText() or ""
+		check(modalCountTxt == format("%d recipes in Stock Book", #view5._snapshot.rows),
+			"LIST-058e: Add Modal countFs counts craftable snapshot rows instead of raw bookItems (got '" .. modalCountTxt .. "')")
+
+		ns.GetRecipeCooldownInfo = prevGetCD5
+		SB.CloseModals()
+		resetState(econ5)
+	end
+
 	resetState(econ)
 	resetState(neutralEcon)
 end

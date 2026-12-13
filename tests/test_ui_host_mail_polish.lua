@@ -1586,6 +1586,150 @@ do
 					ns.GetMerchantReputation = origRepFn
 					ui.walletMeterTrack.GetWidth = origTrackW
 				end
+
+				-- CORE-076..079 Phase 5 Host/OrderFlow UI & UX polish regressions
+				do
+					local prevSkin76 = ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+					if ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+					if ui._paintTopRightControls then ui._paintTopRightControls() end
+					if ui.topTaskListBtn and ui.topTaskListBtn.iconTex and ui.topTaskListBtn.iconTex._vertexColor then
+						local vc = ui.topTaskListBtn.iconTex._vertexColor
+						check(vc[1] == 1 and vc[2] == 1 and vc[3] == 1, "CORE-076: taskBtn.iconTex vertex color is white {1,1,1,1}")
+					end
+					if ui.topDisenchantBtn and ui.topDisenchantBtn.iconTex and ui.topDisenchantBtn.iconTex._vertexColor then
+						local vc = ui.topDisenchantBtn.iconTex._vertexColor
+						check(vc[1] == 1 and vc[2] == 1 and vc[3] == 1, "CORE-076: deBtn.iconTex vertex color is white {1,1,1,1}")
+					end
+					if app.buildSuperListContext then
+						local slHost = app.buildSuperListContext().host
+						if slHost and slHost.applyRowHighlight then
+							local testRow = CreateFrame("Button", nil, app.panel)
+							slHost.applyRowHighlight(testRow, { softSep = true })
+							check(testRow._mmSoftSep == true and testRow.sep ~= nil and testRow.hl ~= nil,
+								"CORE-076: applyRowHighlight({ softSep = true }) marks _mmSoftSep and builds sep + hl")
+							local sepCol = testRow.sep._color
+							local palSep = ns.Theme.PALETTE and ns.Theme.PALETTE.separator
+							if sepCol and palSep then
+								local expA = (palSep[4] or 0.45) * 0.45
+								check(math.abs((sepCol[4] or 0) - expA) < 0.001,
+									"CORE-076: softSep paints r.sep at 0.45x separator alpha")
+							end
+						end
+					end
+					check(ui.opacityControl ~= nil and ui.opacityControl._opts and type(ui.opacityControl._opts.onChange) == "function",
+						"CORE-076: CreateOpacityControl wires onChange callback for MinimizedBar drawer alpha")
+					if ui.winChrome and ui.winChrome.outerShadow then
+						local sh = ui.winChrome.outerShadow
+						local shShown = function()
+							if sh.IsShown then return sh:IsShown() end
+							return sh.pieces and sh.pieces[1] and sh.pieces[1]:IsShown() or false
+						end
+						local prevMin = app._minimized
+						app._minimized = true
+						app.applyPanelLayout()
+						check(shShown() == false, "CORE-076: outerShadow hides when panel is minimized")
+						app._minimized = false
+						app.applyPanelLayout()
+						check(shShown() == true, "CORE-076: outerShadow restores when panel is un-minimized")
+						app._minimized = prevMin
+					end
+					if ns.Theme.SetSkin then ns.Theme.SetSkin(prevSkin76) end
+
+					local prevUnlock77 = MerchantMasterDB.unlockFilter
+					local prevKnown77 = MerchantMasterDB.knownRecipesOnly
+					MerchantMasterDB.unlockFilter = "mine_profs"
+					MerchantMasterDB.knownRecipesOnly = false
+					app.panel:Show()
+					app.refresh()
+					eq(ui.unlockBtn:GetText(), "Show: My Profs (Potential)",
+						"CORE-077: legacy unlockFilter='mine_profs' normalizes to 'Show: My Profs (Potential)' on unlockBtn")
+					if ui.scopeSeg and ui.scopeSeg.SetActive then
+						ui.scopeSeg:SetActive("mine", false)
+						eq(MerchantMasterDB.unlockFilter, "applies",
+							"CORE-077: scopeSeg 'My Profs' sets unlockFilter='applies' matching UNLOCK_FILTERS")
+					end
+					MerchantMasterDB.unlockFilter = prevUnlock77
+					MerchantMasterDB.knownRecipesOnly = prevKnown77
+
+					local prevRawShop = app.rawUnifiedShoppingRows
+					local prevDashMode78 = MerchantMasterDB.dashboardMode
+					MerchantMasterDB.dashboardMode = "classic"
+					local vendorItemID
+					for vid in pairs(ns.VENDOR_REAGENTS or {}) do vendorItemID = vid; break end
+					app.rawUnifiedShoppingRows = {
+						{ itemID = 90001, name = "Main Goal", qty = 1, isMainRow = true },
+						{ itemID = 90002, name = "Crafted Sub", qty = 2, makeMyself = true, lineCost = 500 },
+						{ itemID = 90003, name = "Owned Leaf", qty = 0, rawQty = 3, lineCost = 0 },
+						{ itemID = 90004, name = "Sub AH Leaf", qty = 4, isSubRow = true, lineCost = 400 },
+						{ itemID = vendorItemID or 90005, name = "Vendor Flux", qty = 2, isSubRow = true, lineCost = 200 },
+					}
+					app.syncDashboardBasketCard()
+					local shownNames78 = {}
+					local vendorPillSeen = false
+					for _, br in ipairs(ui.dashBasketRows or {}) do
+						if br:IsShown() and br.rowData then
+							shownNames78[br.rowData.name] = true
+							if br.rowData.name == "Vendor Flux" and br.rowData.isVendor == true then
+								vendorPillSeen = true
+							end
+						end
+					end
+					check(shownNames78["Sub AH Leaf"] == true and not shownNames78["Crafted Sub"] and not shownNames78["Owned Leaf"],
+						"CORE-078: syncDashboardBasketCard includes isSubRow AH leaves and excludes makeMyself / qty==0")
+					if vendorItemID then
+						check(vendorPillSeen == true, "CORE-078: syncDashboardBasketCard detects vendor items via ns.VENDOR_REAGENTS")
+					end
+					app.rawUnifiedShoppingRows = prevRawShop
+					MerchantMasterDB.dashboardMode = prevDashMode78
+
+					for _, col in ipairs((ui.favorPlanTable and ui.favorPlanTable.columns) or {}) do
+						if col.minWidth then
+							check(col.minWidth <= col.width, "CORE-079: FAVOR_PLAN_COLS '" .. tostring(col.key) .. "' minWidth <= width")
+						end
+					end
+					for _, col in ipairs((ui.repPlanTable and ui.repPlanTable.columns) or {}) do
+						if col.minWidth then
+							check(col.minWidth <= col.width, "CORE-079: REP_PLAN_COLS '" .. tostring(col.key) .. "' minWidth <= width")
+						end
+					end
+					if ui.optSlashFs and ui.optSlashRightFs then
+						check((ui.optSlashFs:GetWidth() or 0) <= 300 and (ui.optSlashRightFs:GetWidth() or 0) <= 300,
+							"CORE-079: Blizzard Settings slash columns fit <= 625px canvas")
+					end
+
+					local of79 = ns.MarketScan and ns.MarketScan.OrderFlow
+					if of79 then
+						if of79.Reset then of79.Reset() end
+						local st79 = of79.GetState()
+						st79.stages.craft.tasks = {
+							{ key = "t1", name = "Ready Craft", neededCrafts = 2, completedCrafts = 0, remainingCrafts = 2, reagents = {} },
+							{ key = "t2", name = "Blocked Craft", neededCrafts = 1, completedCrafts = 0, remainingCrafts = 1, reagents = { { itemID = 999991, name = "Unobtainium", qtyPerCraft = 5 } } },
+						}
+						local crStats79 = of79.GetStageStats("craft")
+						eq(crStats79.ready, 1, "CORE-079: OrderFlow.GetStageStats('craft') returns ready=1 for 1 craftable task")
+
+						st79.stages.ah.items = {}
+						st79.stages.vendor.items = {}
+						if st79.stages.sell then st79.stages.sell.items = {} end
+						st79.stages.craft.tasks = {
+							{ key = "t1", name = "Done Craft", neededCrafts = 1, completedCrafts = 1, remainingCrafts = 0, status = "done", reagents = {} },
+						}
+						st79.stages.collect.items = {
+							{ itemID = 2770, name = "Copper Ore", needed = 5, collected = 0, remaining = 5, source = "alt", status = "alt_info" },
+						}
+						st79.activeStage = "craft"
+						of79.SetActiveStage("craft")
+						local stAfter79 = of79.GetState()
+						check(of79.IsPipelineComplete() == true, "CORE-079: IsPipelineComplete() is true with only alt_info remaining")
+						check(stAfter79.stageCompletePrompt and stAfter79.stageCompletePrompt.action == "clear_queue",
+							"CORE-079: stageCompletePrompt resolves to clear_queue when pipeline is complete despite alt_info row")
+
+						local okBag79, errBag79 = of79.AddBagItemToSell(999992, nil, { requireInBags = true, classID = 19 })
+						check(okBag79 == false and errBag79 == "not_in_bags",
+							"CORE-079: AddBagItemToSell rejects missing item when requireInBags=true")
+						if of79.Reset then of79.Reset() end
+					end
+				end
 			end
 		end
 		app.panel:Hide()

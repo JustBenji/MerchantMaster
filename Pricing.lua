@@ -978,8 +978,8 @@ function ns.FormatMoneyCompact(copper, colorizeSign, sectionKey, marketDir)
 		return "|cff777777—|r"
 	end
 	copper = validCopper
-	local sign = copper < 0 and "-" or ""
 	local val = math.floor(math.abs(copper) + 0.5)
+	local sign = (copper < 0 and val > 0) and "-" or ""
 	local gold = math.floor(val / 10000)
 	local silver = math.floor((val % 10000) / 100)
 	local cop = val % 100
@@ -1002,12 +1002,12 @@ function ns.FormatMoneyCompact(copper, colorizeSign, sectionKey, marketDir)
 	end
 	local text = sign .. table.concat(parts, " ")
 	if colorizeSign then
-		if copper > 0 then
+		if val > 0 and copper > 0 then
 			return "|cff33ff33+" .. text .. "|r"
-		elseif copper < 0 then
+		elseif val > 0 and copper < 0 then
 			return "|cffff5555" .. text .. "|r"
 		end
-	elseif copper < 0 then
+	elseif val > 0 and copper < 0 then
 		return "|cff33ff33" .. text .. "|r"
 	end
 	return text
@@ -9817,13 +9817,16 @@ local function buildCrateRowsImpl(opts, evalState)
 	end
 
 	local allRows = {}
-	local pricedCount, totalCombos = 0, 0
+	local pricedCount, totalCombos, matchedFilterCombos = 0, 0, 0
 	local bestOverallRow = nil
 	local craftOptions = {profMap=profMap, subCraftMode=subCraftMode, subCraftOverrides=subCraftOverrides, econOverride=econOverride}
 
 	for _, crate in ipairs(ns.CRATES) do
 		local crateDisplay = ns.ItemName(crate.itemID, crate.name)
 		local crateShort = crateDisplay:gsub("^Waylaid Crate:%s*", "")
+		local crateDisplayLow = (needle ~= "") and crateDisplay:lower() or nil
+		local crateShortLow = (needle ~= "") and crateShort:lower() or nil
+		local crateTierLow = (needle ~= "") and crate.tier:lower() or nil
 		local cratePrice, crateSource, crateStock = ns.GetItemMarketPrice(crate.itemID, econOverride)
 		local tokens, rewardCopper, unconfirmed = ns.GetCrateReward(crate)
 		local bestForThisCrate = nil
@@ -9837,6 +9840,15 @@ local function buildCrateRowsImpl(opts, evalState)
 				local fakeRec = hasCraft and craftOpt.recipe or nil
 				local unlock = ns.EvaluateUnlock(bundle.prof, bundle.skill, 0, 0, fakeRec, profMap, repState)
 				if ns.MatchesGlobalFilters(bundle.prof, unlock, profFilter, unlockFilter) then
+					matchedFilterCombos = matchedFilterCombos + 1
+					local reagentDisplay = ns.ItemName(bundle.itemID, bundle.name)
+					local matchesSearch = (needle == "")
+						or crateDisplayLow:find(needle, 1, true)
+						or crateShortLow:find(needle, 1, true)
+						or reagentDisplay:lower():find(needle, 1, true)
+						or crateTierLow:find(needle, 1, true)
+						or bundle.prof:lower():find(needle, 1, true)
+					if matchesSearch then
 					totalCombos = totalCombos + 1
 					local qty = bundle.qty
 
@@ -9888,7 +9900,6 @@ local function buildCrateRowsImpl(opts, evalState)
 					and (bestForThisCrate.reagentTotal == nil or reagentTotal < bestForThisCrate.reagentTotal))
 
 			if not bestOnly or replacesBest then
-					local reagentDisplay = ns.ItemName(bundle.itemID, bundle.name)
 					local profObj = ns.PROF_BY_KEY[bundle.prof]
 					local crateDailySold = ns.GetDailySold(crate.itemID, econOverride)
 					local reagentDailySold = ns.GetDailySold(bundle.itemID, econOverride)
@@ -9949,6 +9960,7 @@ local function buildCrateRowsImpl(opts, evalState)
 						allRows[#allRows + 1] = row
 					end
 			end
+					end
 				end
 			end
 			if yieldBudget and not opts._isFallback and coroutine.running()
@@ -9968,7 +9980,7 @@ local function buildCrateRowsImpl(opts, evalState)
 
 	-- If a non-crate profession filter (e.g. Alchemy, Cooking, First Aid, Enchanting) hid all 96 crate rows,
 	-- automatically fall back to showing all crates so Favor buyers never face a blank table.
-	if totalCombos == 0 and (profFilter ~= "all" or unlockFilter ~= "all") and not opts._isFallback then
+	if matchedFilterCombos == 0 and (profFilter ~= "all" or unlockFilter ~= "all") and not opts._isFallback then
 		local fbOpts = {}
 		for k, v in pairs(opts) do fbOpts[k] = v end
 		fbOpts.profFilter = "all"
@@ -9978,19 +9990,7 @@ local function buildCrateRowsImpl(opts, evalState)
 		return fbRows, fbBest, fbPriced, fbTotal, profFilter
 	end
 
-	local filtered = {}
-	for _, row in ipairs(allRows) do
-		if needle == ""
-			or row.crateFullName:lower():find(needle, 1, true)
-			or row.crateName:lower():find(needle, 1, true)
-			or row.reagentName:lower():find(needle, 1, true)
-			or row.crate.tier:lower():find(needle, 1, true)
-			or row.prof:lower():find(needle, 1, true) then
-			filtered[#filtered + 1] = row
-		end
-	end
-
-	return filtered, bestOverallRow, pricedCount, totalCombos, nil
+	return allRows, bestOverallRow, pricedCount, totalCombos, nil
 end
 
 function ns.BuildCrateRows(opts)
@@ -10421,10 +10421,21 @@ local function buildWritRowsImpl(opts)
 		if statusOk and ownedOk
 			and ns.MatchesGlobalFilters(writ.prof, unlock, profFilter, unlockFilter)
 			and ns.MatchesWritZoneFilter(writ, zoneFilter) then
-			totalWrits = totalWrits + 1
 			local writFull = ns.ItemName(writ.itemID, writ.name)
 			local writShort = writFull:gsub("^Craftsman's Writ:%s*", "")
 			local reqName = ns.ItemName(writ.requiredItemID, writ.requiredItemName)
+			local infoZone, zoneSrc, infoNpc, infoX, infoY = ns.GetWritZoneInfo(writ)
+			local zoneLabel = ns.GetWritZoneLabel(writ)
+			local npcName = (infoNpc and infoNpc ~= "") and infoNpc or nil
+			local matchesSearch = (needle == "")
+				or writFull:lower():find(needle, 1, true)
+				or writShort:lower():find(needle, 1, true)
+				or reqName:lower():find(needle, 1, true)
+				or writ.prof:lower():find(needle, 1, true)
+				or zoneLabel:lower():find(needle, 1, true)
+				or (npcName and npcName:lower():find(needle, 1, true))
+			if matchesSearch then
+			totalWrits = totalWrits + 1
 
 			local writPrice, writSource = ns.GetItemMarketPrice(writ.itemID)
 			local buyUnit, buySource = ns.GetItemMarketPrice(writ.requiredItemID)
@@ -10505,9 +10516,6 @@ local function buildWritRowsImpl(opts)
 				pricedCount = pricedCount + 1
 			end
 
-			local infoZone, zoneSrc, infoNpc, infoX, infoY = ns.GetWritZoneInfo(writ)
-			local zoneLabel = ns.GetWritZoneLabel(writ)
-			local npcName = (infoNpc and infoNpc ~= "") and infoNpc or nil
 			local coordText = (infoX and infoY and ((tonumber(infoX) or 0) > 0 or (tonumber(infoY) or 0) > 0))
 				and string.format("%.1f, %.1f", tonumber(infoX) or 0, tonumber(infoY) or 0) or nil
 			local shortInfoZone = (infoZone or "Unmapped"):gsub("^Stormwind City$", "Stormwind"):gsub("^Hillsbrad Foothills$", "Hillsbrad")
@@ -10596,18 +10604,10 @@ local function buildWritRowsImpl(opts)
 			if row.pricePerRep ~= nil and (not bestWritRow or row.pricePerRep < bestWritRow.pricePerRep) then
 				bestWritRow = row
 			end
-
-			if needle == ""
-				or row.writFullName:lower():find(needle, 1, true)
-				or row.writName:lower():find(needle, 1, true)
-				or row.reqItemName:lower():find(needle, 1, true)
-				or row.prof:lower():find(needle, 1, true)
-				or row.zone:lower():find(needle, 1, true)
-				or (npcName and npcName:lower():find(needle, 1, true)) then
-				if isNearZero then
-					nearZeroCount = nearZeroCount + 1
-				end
-				rows[#rows + 1] = row
+			if isNearZero then
+				nearZeroCount = nearZeroCount + 1
+			end
+			rows[#rows + 1] = row
 			end
 		end
 	end

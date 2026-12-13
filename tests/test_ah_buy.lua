@@ -2089,6 +2089,92 @@ do
 	mockCommResults[2447] = savedComm2447
 end
 
+---------------------------------------------------------------------------------------------------
+-- Round 11: Phase 5 UI/UX & Polish Regressions (AH-056, AH-057, AH-058, AH-059)
+---------------------------------------------------------------------------------------------------
+do
+	-- AH-056: Preserve purchase receipt & failure notice across post-purchase refresh
+	tab.SelectTab()
+	mockKeyInfo[2447] = { itemName = "Peacebloom", quality = 1, iconFileID = 134217, isCommodity = true }
+	mockCommResults[2447] = {
+		{ unitPrice = 500, quantity = 20, containsOwnerItem = false, numOwnerItems = 0, owners = { "SellerA" }, totalNumberOfOwners = 1 },
+	}
+	eng.SelectItem(2447)
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	eng.SetQuantity(5)
+	eng.ExecutePrimaryAction()
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 500, 2500)
+	eng.ExecutePrimaryAction()
+	eng.HandleEvent("COMMODITY_PURCHASE_SUCCEEDED")
+	local st56 = eng.GetState()
+	check(tostring(st56.notice or ""):find("Bought 5x", 1, true) ~= nil,
+		"AH-056: COMMODITY_PURCHASE_SUCCEEDED preserves receipt across immediate sendSelectedItemQuery (got '" .. tostring(st56.notice) .. "')")
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	check(tostring(eng.GetState().notice or ""):find("Bought 5x", 1, true) ~= nil,
+		"AH-056: processCommodityResults preserves purchase receipt when preserveNotice=true")
+
+	-- AH-057: Tooltips & hoverTex on iconBtn, sourceRows, listingRows, cartRows, vendorPill, stockHit, sparkCard, primaryBtn
+	check(tab.iconBtn and tab.iconBtn.hoverTex ~= nil and type(tab.iconBtn:GetScript("OnEnter")) == "function",
+		"AH-057: iconBtn has hoverTex and OnEnter tooltip handler")
+	check(tab.sourceRows[1] and tab.sourceRows[1].hoverTex ~= nil and type(tab.sourceRows[1]:GetScript("OnEnter")) == "function",
+		"AH-057: sourceRows have pooled hoverTex and OnEnter handler")
+	check(tab.listingRows[1] and tab.listingRows[1].hoverTex ~= nil and type(tab.listingRows[1]:GetScript("OnEnter")) == "function",
+		"AH-057: listingRows have pooled hoverTex and OnEnter handler")
+	check(tab.cartRows[1] and tab.cartRows[1].hoverTex ~= nil and type(tab.cartRows[1]:GetScript("OnEnter")) == "function",
+		"AH-057: cartRows have pooled hoverTex and OnEnter handler")
+	check(tab.vendorPill and type(tab.vendorPill:GetScript("OnEnter")) == "function",
+		"AH-057: vendorPill has OnEnter tooltip handler")
+	check(tab.stockHit and type(tab.stockHit:GetScript("OnEnter")) == "function",
+		"AH-057: stockHit has OnEnter cross-alt stock breakdown tooltip handler")
+	check(tab.sparkCard and type(tab.sparkCard:GetScript("OnEnter")) == "function",
+		"AH-057: sparkCard has OnEnter tooltip handler")
+	check(tab.primaryBtn and type(tab.primaryBtn:GetScript("OnEnter")) == "function",
+		"AH-057: primaryBtn has OnEnter disabled-reason tooltip handler")
+
+	-- AH-058: Responsive non-commodity listings at 320px, history headers + sep lines, sourceBtns x=6
+	check(tab.cartHdrSep ~= nil and tab.historyHdrSep ~= nil and tab.historyColSep ~= nil and tab.histCol1 ~= nil and tab.histCol5 ~= nil,
+		"AH-058: cartHdrSep, historyHdrSep, historyColSep, and 5-column history headers exist")
+	local srcBtn1Pt = tab.sourceBtns and tab.sourceBtns[1] and tab.sourceBtns[1]._points and tab.sourceBtns[1]._points[1]
+	check(srcBtn1Pt ~= nil and srcBtn1Pt[4] == 6,
+		"AH-058: sourceBtns[1] starts at x=6 (got " .. tostring(srcBtn1Pt and srcBtn1Pt[4]) .. ")")
+	local savedAreaW = tab.listingsArea.GetWidth
+	tab.listingsArea.GetWidth = function() return 320 end
+	local ncKey58 = { itemID = 19019, itemLevel = 60, itemSuffix = 0 }
+	mockKeyInfo[19019] = { itemName = "Thunderfury Blade", quality = 4, iconFileID = 135340, isCommodity = false }
+	mockItemResults[19019] = {
+		{ auctionID = 95801, itemKey = ncKey58, itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade]|h|r",
+			buyoutAmount = 50000, bidAmount = 40000, quantity = 3, containsOwnerItem = false, owners = { "SellerA", "SellerB", "SellerC" }, totalNumberOfOwners = 3 },
+	}
+	eng.SelectItem({ itemID = 19019, itemKey = ncKey58, name = "Thunderfury Blade", isCommodity = false })
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", ncKey58)
+	tab.Render()
+	local c1Pt = tab.listCol1._points and tab.listCol1._points[1]
+	local c2Pt = tab.listCol2._points and tab.listCol2._points[1]
+	check(c1Pt and c2Pt and ((c1Pt[4] or 0) + (tab.listCol1:GetWidth() or 0)) < (c2Pt[4] or 0),
+		"AH-058: Non-commodity columns do not overlap at 320px width")
+	check(tostring(tab.listingRows[1].c3:GetText() or ""):find("(3 avail)", 1, true) ~= nil,
+		"AH-058: Non-commodity multi-unit bucket displays '(3 avail)' (got '" .. tostring(tab.listingRows[1].c3:GetText()) .. "')")
+	tab.listingsArea.GetWidth = savedAreaW
+
+	-- AH-059: openSellBtn disabled when bags == 0 + History 24h fallback + per-point pt.source
+	check(tab.openSellBtn:IsEnabled() == false and type(tab.openSellBtn._disabledReason) == "string",
+		"AH-059: openSellBtn disabled with tooltip reason when stk.bags == 0")
+	local origT7 = ns.MarketScan.GetItemTrend7d
+	local origT24 = ns.MarketScan.GetItemTrend24h
+	ns.MarketScan.GetItemTrend7d = function() return { source = "merged", points = {} } end
+	ns.MarketScan.GetItemTrend24h = function()
+		return { source = "merged", curHour = 100, points = { { h = 99, price = 4200, qty = 7, source = "snapshot" } } }
+	end
+	ns.priceCacheEpoch = (ns.priceCacheEpoch or 0) + 1
+	tab.SetSubTab("history")
+	check(tab.historyRows[1]:IsShown() == true
+		and tostring(tab.historyRows[1].c5:GetText() or ""):find("snapshot", 1, true) ~= nil,
+		"AH-059: AHBuyTab history falls back to GetItemTrend24h and preserves per-point pt.source")
+	ns.MarketScan.GetItemTrend7d = origT7
+	ns.MarketScan.GetItemTrend24h = origT24
+	tab.SetSubTab("listings")
+end
+
 -- Final teardown
 tab.OnAuctionHouseClosed()
 check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown after Wave 4 regressions")

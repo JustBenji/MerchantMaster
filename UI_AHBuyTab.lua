@@ -238,14 +238,14 @@ ns.AHBuyTab = AHBuyTab
 		return b
 	end
 
-	local function makeScrollbar(parent, onStep, onSetOffset)
+	local function makeScrollbar(parent, onStep, onSetOffset, rowH)
 		if ns.Theme and type(ns.Theme.CreateLightScrollbar) == "function" then
 			return ns.Theme.CreateLightScrollbar(parent, onStep, onSetOffset, {
 				width = 6,
 				thumbWidth = 4,
 				rightOffset = 0,
 				padY = 2,
-				rowH = 22,
+				rowH = rowH or 22,
 			})
 		end
 		local track = _G.CreateFrame("Frame", nil, parent)
@@ -256,6 +256,59 @@ ns.AHBuyTab = AHBuyTab
 			return show
 		end
 		return track
+	end
+
+	local function hideBuyTooltip()
+		local tt = _G.GameTooltip
+		if tt and type(tt.Hide) == "function" then tt:Hide() end
+	end
+
+	local function attachHoverTex(row)
+		if not (row and row.CreateTexture) then return nil end
+		local tex = row:CreateTexture(nil, "BACKGROUND", nil, 2)
+		tex:SetAllPoints(row)
+		tex:SetColorTexture(1, 1, 1, 0.08)
+		tex:Hide()
+		row.hoverTex = tex
+		return tex
+	end
+
+	local function setRowHover(row, on)
+		if not (row and row.hoverTex) then return end
+		if on then
+			if isLightTheme() then
+				row.hoverTex:SetColorTexture(0.08, 0.24, 0.52, 0.09)
+			else
+				row.hoverTex:SetColorTexture(1.0, 0.88, 0.55, 0.09)
+			end
+			row.hoverTex:Show()
+		else
+			row.hoverTex:Hide()
+		end
+	end
+
+	local function showItemTooltip(owner, link, itemID, fallbackTitle)
+		local tt = _G.GameTooltip
+		if not (tt and owner) then return false end
+		tt:SetOwner(owner, "ANCHOR_RIGHT")
+		local shown = false
+		if type(link) == "string" and link ~= "" and type(tt.SetHyperlink) == "function" then
+			local ok = pcall(tt.SetHyperlink, tt, link)
+			if ok then shown = true end
+		end
+		if (not shown) and type(itemID) == "number" and itemID > 0 and type(tt.SetItemByID) == "function" then
+			local ok = pcall(tt.SetItemByID, tt, itemID)
+			if ok then shown = true end
+		end
+		if (not shown) and type(fallbackTitle) == "string" and fallbackTitle ~= "" then
+			tt:SetText(fallbackTitle, 1.0, 0.85, 0.35)
+			shown = true
+		end
+		if shown then
+			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+			tt:Show()
+		end
+		return shown
 	end
 
 	local function isWidgetFrame(f)
@@ -493,7 +546,6 @@ ns.AHBuyTab = AHBuyTab
 
 		local eyebrow = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		eyebrow:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -6)
-		eyebrow:SetWidth(160)
 		eyebrow:SetHeight(14)
 		eyebrow:SetJustifyH("LEFT")
 		eyebrow:SetWordWrap(false)
@@ -504,6 +556,7 @@ ns.AHBuyTab = AHBuyTab
 		local mktPctPill = _G.CreateFrame("Frame", nil, zone1)
 		mktPctPill:SetSize(74, 16)
 		mktPctPill:SetPoint("TOPRIGHT", zone1, "TOPRIGHT", -8, -5)
+		eyebrow:SetPoint("RIGHT", mktPctPill, "LEFT", -6, 0)
 		mktPctPill.plate = makeNine(mktPctPill, "pill",
 			{ 0.06, 0.18, 0.24, 0.90 },
 			{ 0.34, 0.83, 0.91, 0.72 },
@@ -539,6 +592,20 @@ ns.AHBuyTab = AHBuyTab
 		socketTex:SetAllPoints(iconBtn)
 		socketTex:SetTexture(getGoblinAsset("socket"))
 		iconBtn.socketTex = socketTex
+		attachHoverTex(iconBtn)
+		iconBtn:SetScript("OnEnter", function(self)
+			setRowHover(self, true)
+			local eng = engine()
+			local st = eng and eng.GetState and eng.GetState()
+			local sel = st and st.selectedItem
+			if sel then
+				showItemTooltip(self, sel.itemLink, tonumber(sel.itemID), sel.name)
+			end
+		end)
+		iconBtn:SetScript("OnLeave", function(self)
+			setRowHover(self, false)
+			hideBuyTooltip()
+		end)
 		AHBuyTab.iconBtn = iconBtn
 
 		local nameFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -565,6 +632,29 @@ ns.AHBuyTab = AHBuyTab
 		applyFont(vendorPillFs, 9, "bold")
 		vendorPillFs:SetText("|cffffd60aVendor Cheaper!|r")
 		vendorPill:Hide()
+		if vendorPill.EnableMouse then vendorPill:EnableMouse(true) end
+		vendorPill:SetScript("OnEnter", function(self)
+			local tt = _G.GameTooltip
+			local eng = engine()
+			local st = eng and eng.GetState and eng.GetState()
+			local va = st and st.vendorAlert
+			if not tt then return end
+			tt:SetOwner(self, "ANCHOR_TOP")
+			tt:AddLine("Vendor Cheaper Than AH", 1.0, 0.84, 0.25)
+			if type(va) == "table" then
+				if tonumber(va.vendorUnit) and tonumber(va.vendorUnit) > 0 then
+					tt:AddDoubleLine("Vendor Price", fmtMoney(va.vendorUnit), 0.78, 0.82, 0.88, 0.25, 0.90, 0.45)
+				end
+				if tonumber(va.ahUnit) and tonumber(va.ahUnit) > 0 then
+					tt:AddDoubleLine("AH Price", fmtMoney(va.ahUnit), 0.78, 0.82, 0.88, 1.0, 0.45, 0.35)
+				end
+			else
+				tt:AddLine("This item can be purchased cheaper from a vendor.", 0.88, 0.90, 0.94, true)
+			end
+			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+			tt:Show()
+		end)
+		vendorPill:SetScript("OnLeave", hideBuyTooltip)
 		AHBuyTab.vendorPill = vendorPill
 		AHBuyTab.vendorPillFs = vendorPillFs
 
@@ -577,26 +667,69 @@ ns.AHBuyTab = AHBuyTab
 		applyFont(stockFs, 9.5, "regular")
 		AHBuyTab.stockFs = stockFs
 
+		local stockHit = _G.CreateFrame("Frame", nil, zone1)
+		stockHit:SetAllPoints(stockFs)
+		if stockHit.EnableMouse then stockHit:EnableMouse(true) end
+		stockHit:SetScript("OnEnter", function(self)
+			local tt = _G.GameTooltip
+			local eng = engine()
+			local st = eng and eng.GetState and eng.GetState()
+			local sel = st and st.selectedItem
+			local stk = st and st.stock
+			if not (tt and sel and type(stk) == "table") then return end
+			tt:SetOwner(self, "ANCHOR_TOP")
+			tt:AddLine("Cross-Alt Stock Breakdown", 1.0, 0.85, 0.35)
+			tt:AddDoubleLine("Bags", tostring(tonumber(stk.bags) or 0), 0.78, 0.82, 0.88, 0.96, 0.97, 0.99)
+			tt:AddDoubleLine("Bank", tostring(tonumber(stk.bank) or 0), 0.78, 0.82, 0.88, 0.96, 0.97, 0.99)
+			tt:AddDoubleLine("Mail", tostring(tonumber(stk.mail) or 0), 0.78, 0.82, 0.88, 0.96, 0.97, 0.99)
+			tt:AddDoubleLine("Alts", tostring(tonumber(stk.altsTotal) or 0), 0.78, 0.82, 0.88, 0.96, 0.97, 0.99)
+			tt:AddDoubleLine("Total Owned", tostring(tonumber(stk.total) or 0), 1.0, 0.85, 0.35, 1.0, 0.95, 0.70)
+			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+			tt:Show()
+		end)
+		stockHit:SetScript("OnLeave", hideBuyTooltip)
+		AHBuyTab.stockHit = stockHit
+
 		local openSellBtn = makeFramedBtn(zone1, 118, 22, "Open in MM Sell", 9.5)
 		openSellBtn:SetPoint("BOTTOMLEFT", zone1, "BOTTOMLEFT", 8, 8)
-		openSellBtn:SetScript("OnClick", function()
+		if openSellBtn.SetMotionScriptsWhileDisabled then openSellBtn:SetMotionScriptsWhileDisabled(true) end
+		openSellBtn:SetScript("OnClick", function(self)
+			if self.IsEnabled and not self:IsEnabled() then return end
 			clearInputFocus()
 			local eng = engine()
 			local st = eng and eng.GetState and eng.GetState()
 			local sel = st and st.selectedItem
+			local addedOk = true
 			if sel and sel.itemID and ns.MarketScan and ns.MarketScan.OrderFlow and ns.MarketScan.OrderFlow.AddBagItemToSell then
-				pcall(ns.MarketScan.OrderFlow.AddBagItemToSell, sel.itemID, nil, {
+				local okCall, res = pcall(ns.MarketScan.OrderFlow.AddBagItemToSell, sel.itemID, nil, {
 					channel = "ah",
 					itemLink = sel.itemLink,
 					name = sel.name,
 					quality = sel.quality,
 					useDefaultQty = true,
+					requireInBags = true,
 				})
+				if (not okCall) or res == false then
+					addedOk = false
+				end
 			end
-			if ns.AHSellTab and type(ns.AHSellTab.SelectTab) == "function" then
+			if addedOk and ns.AHSellTab and type(ns.AHSellTab.SelectTab) == "function" then
 				ns.AHSellTab.SelectTab()
 			end
 		end)
+		openSellBtn:SetScript("OnEnter", function(self)
+			local tt = _G.GameTooltip
+			if not tt then return end
+			local reason = self._disabledReason
+			if reason and reason ~= "" then
+				tt:SetOwner(self, "ANCHOR_TOP")
+				tt:AddLine("Open in MM Sell", 1.0, 0.85, 0.35)
+				tt:AddLine(reason, 0.95, 0.45, 0.40, true)
+				if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+				tt:Show()
+			end
+		end)
+		openSellBtn:SetScript("OnLeave", hideBuyTooltip)
 		AHBuyTab.openSellBtn = openSellBtn
 
 		local metaFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -779,6 +912,7 @@ ns.AHBuyTab = AHBuyTab
 		-- Row 5: Primary Buy / Confirm Buy [Space] + Refresh + context-only Cancel
 		local primaryBtn = makeFramedBtn(topBar, 174, 30, "Buy", 11, { name = PRIMARY_BTN_NAME })
 		primaryBtn:SetPoint("BOTTOMLEFT", form, "BOTTOMLEFT", 0, 2)
+		if primaryBtn.SetMotionScriptsWhileDisabled then primaryBtn:SetMotionScriptsWhileDisabled(true) end
 		primaryBtn:SetScript("OnClick", function()
 			clearInputFocus()
 			local eng = engine()
@@ -786,6 +920,17 @@ ns.AHBuyTab = AHBuyTab
 				eng.ExecutePrimaryAction()
 			end
 		end)
+		primaryBtn:SetScript("OnEnter", function(self)
+			local tt = _G.GameTooltip
+			local reason = self._disabledReason
+			if not (tt and reason and reason ~= "") then return end
+			tt:SetOwner(self, "ANCHOR_TOP")
+			tt:AddLine(tostring(self:GetText() or "Buy"), 1.0, 0.85, 0.35)
+			tt:AddLine(reason, 0.95, 0.45, 0.40, true)
+			if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+			tt:Show()
+		end)
+		primaryBtn:SetScript("OnLeave", hideBuyTooltip)
 		AHBuyTab.primaryBtn = primaryBtn
 
 		local refreshBtn = makeFramedBtn(topBar, 92, 30, "Refresh", 10)
@@ -831,6 +976,7 @@ ns.AHBuyTab = AHBuyTab
 
 		local sparkLbl = sparkCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		sparkLbl:SetPoint("TOPLEFT", sparkCard, "TOPLEFT", 8, -4)
+		sparkLbl:SetHeight(14)
 		sparkLbl:SetJustifyH("LEFT")
 		sparkLbl:SetWordWrap(false)
 		applyFont(sparkLbl, 9, "semibold")
@@ -839,6 +985,7 @@ ns.AHBuyTab = AHBuyTab
 
 		local sparkTrendFs = sparkCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		sparkTrendFs:SetPoint("BOTTOMLEFT", sparkCard, "BOTTOMLEFT", 8, 5)
+		sparkTrendFs:SetHeight(14)
 		sparkTrendFs:SetJustifyH("LEFT")
 		sparkTrendFs:SetWordWrap(false)
 		applyFont(sparkTrendFs, 9.5, "semibold")
@@ -847,6 +994,8 @@ ns.AHBuyTab = AHBuyTab
 		local sparkHost = _G.CreateFrame("Frame", nil, sparkCard)
 		sparkHost:SetSize(136, 28)
 		sparkHost:SetPoint("RIGHT", sparkCard, "RIGHT", -8, 0)
+		sparkLbl:SetPoint("RIGHT", sparkHost, "LEFT", -6, 0)
+		sparkTrendFs:SetPoint("RIGHT", sparkHost, "LEFT", -6, 0)
 		sparkHost.baseline = sparkHost:CreateTexture(nil, "BACKGROUND", nil, 0)
 		sparkHost.baseline:SetPoint("BOTTOMLEFT", sparkHost, "BOTTOMLEFT", 0, 0)
 		sparkHost.baseline:SetPoint("BOTTOMRIGHT", sparkHost, "BOTTOMRIGHT", 0, 0)
@@ -926,6 +1075,27 @@ ns.AHBuyTab = AHBuyTab
 		end
 		sparkHost:Hide()
 		AHBuyTab.sparkline = sparkHost
+		if sparkCard.EnableMouse then sparkCard:EnableMouse(true) end
+		if sparkCard.SetScript then
+			sparkCard:SetScript("OnEnter", function(self)
+				local sh = AHBuyTab.sparkline
+				if sh and (tonumber(sh._pointCount) or 0) >= 2 and sh.GetScript then
+					local fn = sh:GetScript("OnEnter")
+					if type(fn) == "function" then
+						fn(sh)
+						return
+					end
+				end
+				local tt = _G.GameTooltip
+				if not tt then return end
+				tt:SetOwner(self, "ANCHOR_TOP")
+				tt:AddLine("7d Price Trend", 1.0, 0.85, 0.35)
+				tt:AddLine("Not enough price history points recorded yet.", 0.84, 0.86, 0.90, true)
+				if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+				tt:Show()
+			end)
+			sparkCard:SetScript("OnLeave", hideBuyTooltip)
+		end
 
 		local summaryCard = _G.CreateFrame("Frame", nil, zone3)
 		summaryCard:SetPoint("TOPLEFT", zone3, "TOPLEFT", 0, -48)
@@ -1010,7 +1180,7 @@ ns.AHBuyTab = AHBuyTab
 			local b = makeFramedBtn(pane, bw, 20, spec.label, 9)
 			b._srcKey = spec.key
 			if i == 1 then
-				b:SetPoint("TOPLEFT", pane, "TOPLEFT", 5, -5)
+				b:SetPoint("TOPLEFT", pane, "TOPLEFT", 6, -5)
 			else
 				b:SetPoint("LEFT", srcBtns[i - 1], "RIGHT", 3, 0)
 			end
@@ -1066,7 +1236,7 @@ ns.AHBuyTab = AHBuyTab
 		end
 		if listArea.EnableMouseWheel then listArea:EnableMouseWheel(true) end
 		listArea:SetScript("OnMouseWheel", function(_, d) stepSrcScroll(d) end)
-		AHBuyTab.sourceScrollBar = makeScrollbar(listArea, stepSrcScroll, setSrcScroll)
+		AHBuyTab.sourceScrollBar = makeScrollbar(listArea, stepSrcScroll, setSrcScroll, SOURCE_ROW_H)
 
 		local rows = {}
 		for i = 1, SOURCE_VISIBLE_ROWS do
@@ -1076,6 +1246,7 @@ ns.AHBuyTab = AHBuyTab
 			r:SetPoint("TOPRIGHT", listArea, "TOPRIGHT", -8, -((i - 1) * SOURCE_ROW_H))
 			r.bg = r:CreateTexture(nil, "BACKGROUND")
 			r.bg:SetAllPoints()
+			attachHoverTex(r)
 			r.icon = r:CreateTexture(nil, "ARTWORK")
 			r.icon:SetSize(16, 16)
 			r.icon:SetPoint("LEFT", r, "LEFT", 4, 0)
@@ -1099,6 +1270,17 @@ ns.AHBuyTab = AHBuyTab
 				if eng and eng.SelectItem then
 					eng.SelectItem(self._entry)
 				end
+			end)
+			r:SetScript("OnEnter", function(self)
+				setRowHover(self, true)
+				local e = self._entry
+				if type(e) == "table" then
+					showItemTooltip(self, e.itemLink, tonumber(e.itemID), e.name)
+				end
+			end)
+			r:SetScript("OnLeave", function(self)
+				setRowHover(self, false)
+				hideBuyTooltip()
 			end)
 			r:Hide()
 			rows[i] = r
@@ -1182,7 +1364,7 @@ ns.AHBuyTab = AHBuyTab
 		end
 		if lArea.EnableMouseWheel then lArea:EnableMouseWheel(true) end
 		lArea:SetScript("OnMouseWheel", function(_, d) stepListScroll(d) end)
-		AHBuyTab.listingsScrollBar = makeScrollbar(lArea, stepListScroll, setListScroll)
+		AHBuyTab.listingsScrollBar = makeScrollbar(lArea, stepListScroll, setListScroll, LISTING_ROW_H)
 
 		local lRows = {}
 		for i = 1, LISTING_VISIBLE_ROWS do
@@ -1195,6 +1377,7 @@ ns.AHBuyTab = AHBuyTab
 			lr.depthBar:SetPoint("BOTTOMRIGHT", lr, "BOTTOMRIGHT", 0, 1)
 			lr.depthBar:SetWidth(1)
 			lr.depthBar:Hide()
+			attachHoverTex(lr)
 			local function mkCell(align)
 				local fs = lr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 				fs:SetJustifyH(align or "RIGHT")
@@ -1217,6 +1400,23 @@ ns.AHBuyTab = AHBuyTab
 					eng.SelectItemAuction(self._auctionID)
 				end
 			end)
+			lr:SetScript("OnEnter", function(self)
+				setRowHover(self, true)
+				local rec = self._rec
+				local eng = engine()
+				local st = eng and eng.GetState and eng.GetState()
+				local sel = st and st.selectedItem
+				local link = (type(rec) == "table" and rec.itemLink) or (sel and sel.itemLink) or nil
+				local itemID = (sel and tonumber(sel.itemID)) or nil
+				local title = (sel and sel.name) or nil
+				if link or itemID or title then
+					showItemTooltip(self, link, itemID, title)
+				end
+			end)
+			lr:SetScript("OnLeave", function(self)
+				setRowHover(self, false)
+				hideBuyTooltip()
+			end)
 			lr:Hide()
 			lRows[i] = lr
 		end
@@ -1233,6 +1433,12 @@ ns.AHBuyTab = AHBuyTab
 		cHdrBg:SetPoint("TOPRIGHT", cartView, "TOPRIGHT", -2, -2)
 		cHdrBg:SetHeight(24)
 		AHBuyTab.cartHdrBg = cHdrBg
+
+		local cHdrSep = cartView:CreateTexture(nil, "ARTWORK", nil, 2)
+		cHdrSep:SetPoint("TOPLEFT", cHdrBg, "BOTTOMLEFT", 0, 0)
+		cHdrSep:SetPoint("TOPRIGHT", cHdrBg, "BOTTOMRIGHT", 0, 0)
+		cHdrSep:SetHeight(1)
+		AHBuyTab.cartHdrSep = cHdrSep
 
 		local cHdrFs = cartView:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		cHdrFs:SetPoint("TOPLEFT", cartView, "TOPLEFT", 10, -7)
@@ -1268,7 +1474,7 @@ ns.AHBuyTab = AHBuyTab
 		end
 		if cArea.EnableMouseWheel then cArea:EnableMouseWheel(true) end
 		cArea:SetScript("OnMouseWheel", function(_, d) stepCartScroll(d) end)
-		AHBuyTab.cartScrollBar = makeScrollbar(cArea, stepCartScroll, setCartScroll)
+		AHBuyTab.cartScrollBar = makeScrollbar(cArea, stepCartScroll, setCartScroll, CART_ROW_H)
 
 		local cRows = {}
 		for i = 1, CART_VISIBLE_ROWS do
@@ -1278,6 +1484,7 @@ ns.AHBuyTab = AHBuyTab
 			cr:SetPoint("TOPRIGHT", cArea, "TOPRIGHT", -8, -((i - 1) * CART_ROW_H))
 			cr.bg = cr:CreateTexture(nil, "BACKGROUND")
 			cr.bg:SetAllPoints()
+			attachHoverTex(cr)
 			cr.icon = cr:CreateTexture(nil, "ARTWORK")
 			cr.icon:SetSize(18, 18)
 			cr.icon:SetPoint("LEFT", cr, "LEFT", 4, 0)
@@ -1307,6 +1514,17 @@ ns.AHBuyTab = AHBuyTab
 					AHBuyTab.SetSubTab("listings")
 				end
 			end)
+			cr:SetScript("OnEnter", function(self)
+				setRowHover(self, true)
+				local e = self._entry
+				if type(e) == "table" then
+					showItemTooltip(self, e.itemLink, tonumber(e.itemID), e.name)
+				end
+			end)
+			cr:SetScript("OnLeave", function(self)
+				setRowHover(self, false)
+				hideBuyTooltip()
+			end)
 			cr:Hide()
 			cRows[i] = cr
 		end
@@ -1324,6 +1542,12 @@ ns.AHBuyTab = AHBuyTab
 		hHdrBg:SetHeight(24)
 		AHBuyTab.historyHdrBg = hHdrBg
 
+		local hHdrSep = histView:CreateTexture(nil, "ARTWORK", nil, 2)
+		hHdrSep:SetPoint("TOPLEFT", hHdrBg, "BOTTOMLEFT", 0, 0)
+		hHdrSep:SetPoint("TOPRIGHT", hHdrBg, "BOTTOMRIGHT", 0, 0)
+		hHdrSep:SetHeight(1)
+		AHBuyTab.historyHdrSep = hHdrSep
+
 		local hSummaryFs = histView:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		hSummaryFs:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -7)
 		hSummaryFs:SetPoint("TOPRIGHT", histView, "TOPRIGHT", -10, -7)
@@ -1332,8 +1556,34 @@ ns.AHBuyTab = AHBuyTab
 		applyFont(hSummaryFs, 10, "semibold")
 		AHBuyTab.historySummaryFs = hSummaryFs
 
+		local hColHdr = _G.CreateFrame("Frame", nil, histView)
+		hColHdr:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -27)
+		hColHdr:SetPoint("TOPRIGHT", histView, "TOPRIGHT", -10, -27)
+		hColHdr:SetHeight(18)
+		AHBuyTab.historyHdr = hColHdr
+
+		local hColSep = histView:CreateTexture(nil, "ARTWORK", nil, 2)
+		hColSep:SetPoint("TOPLEFT", hColHdr, "BOTTOMLEFT", -8, 0)
+		hColSep:SetPoint("TOPRIGHT", hColHdr, "BOTTOMRIGHT", 8, 0)
+		hColSep:SetHeight(1)
+		AHBuyTab.historyColSep = hColSep
+
+		local function mkHistHdr(txt, align)
+			local fs = hColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fs:SetJustifyH(align or "LEFT")
+			fs:SetWordWrap(false)
+			applyFont(fs, 9, "semibold")
+			fs:SetText(txt)
+			return fs
+		end
+		AHBuyTab.histCol1 = mkHistHdr("When", "LEFT")
+		AHBuyTab.histCol2 = mkHistHdr("Price", "RIGHT")
+		AHBuyTab.histCol3 = mkHistHdr("Qty", "RIGHT")
+		AHBuyTab.histCol4 = mkHistHdr("Sales/d", "RIGHT")
+		AHBuyTab.histCol5 = mkHistHdr("Source", "RIGHT")
+
 		local hArea = _G.CreateFrame("Frame", nil, histView)
-		hArea:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -30)
+		hArea:SetPoint("TOPLEFT", histView, "TOPLEFT", 10, -47)
 		hArea:SetPoint("BOTTOMRIGHT", histView, "BOTTOMRIGHT", -10, 6)
 		AHBuyTab.historyArea = hArea
 
@@ -1358,7 +1608,7 @@ ns.AHBuyTab = AHBuyTab
 		end
 		if hArea.EnableMouseWheel then hArea:EnableMouseWheel(true) end
 		hArea:SetScript("OnMouseWheel", function(_, d) stepHistoryScroll(d) end)
-		AHBuyTab.historyScrollBar = makeScrollbar(hArea, stepHistoryScroll, setHistoryScroll)
+		AHBuyTab.historyScrollBar = makeScrollbar(hArea, stepHistoryScroll, setHistoryScroll, HISTORY_ROW_H)
 
 		local hRows = {}
 		for i = 1, HISTORY_VISIBLE_ROWS do
@@ -1545,6 +1795,11 @@ ns.AHBuyTab = AHBuyTab
 		AHBuyTab.buyZone3:SetPoint("TOPRIGHT", AHBuyTab.topBar, "TOPRIGHT", -m.pad, -10)
 		AHBuyTab.buyZone3:SetPoint("BOTTOMRIGHT", AHBuyTab.topBar, "BOTTOMRIGHT", -m.pad, 10)
 		AHBuyTab.buyZone3:SetWidth(m.z3W)
+
+		if AHBuyTab.sparkline then
+			local sparkW = (m.z3W < 250) and math.max(76, math.floor(m.z3W * 0.44)) or 136
+			AHBuyTab.sparkline:SetSize(sparkW, 28)
+		end
 	end
 
 	paintStaticChrome = function(isLight)
@@ -1637,8 +1892,10 @@ ns.AHBuyTab = AHBuyTab
 				bg:Show()
 			end
 		end
-		for _, sep in ipairs({ AHBuyTab.sourceHdrSep, AHBuyTab.listingsHdrSep }) do
-			sep:SetColorTexture(isLight and 0 or 0.659, isLight and 0 or 0.510, isLight and 0 or 0.212, isLight and 0.18 or 0.85)
+		for _, sep in ipairs({ AHBuyTab.sourceHdrSep, AHBuyTab.listingsHdrSep, AHBuyTab.cartHdrSep, AHBuyTab.historyHdrSep, AHBuyTab.historyColSep }) do
+			if sep then
+				sep:SetColorTexture(isLight and 0 or 0.659, isLight and 0 or 0.510, isLight and 0 or 0.212, isLight and 0.18 or 0.85)
+			end
 		end
 
 		local boxFill = isLight and { 0.98, 0.99, 1.00, 1.0 } or { 0.042, 0.042, 0.046, 0.95 }
@@ -1986,13 +2243,19 @@ ns.AHBuyTab = AHBuyTab
 					lr.c5:ClearAllPoints(); lr.c5:SetPoint("LEFT", lr, "LEFT", x5, 0); lr.c5:SetWidth(w5)
 				end
 			else
-				local w5, w4, w3, w2 = 58, 118, 90, 96
-				local x5 = availW - w5 - 4
-				local x4 = x5 - w4 - 6
-				local x3 = x4 - w3 - 6
-				local x2 = x3 - w2 - 6
-				local w1 = math.max(96, x2 - 12)
-				AHBuyTab.listCol1:ClearAllPoints(); AHBuyTab.listCol1:SetPoint("LEFT", hdr, "LEFT", 6, 0); AHBuyTab.listCol1:SetWidth(w1); AHBuyTab.listCol1:SetText("Buyout"); AHBuyTab.listCol1:Show()
+				local gap = (availW < 420) and 4 or 6
+				local padL, padR = 6, 4
+				local innerW = math.max(280, availW - padL - padR - gap * 4)
+				local w5 = math.min(58, math.max(40, math.floor(innerW * 0.125)))
+				local w4 = math.min(118, math.max(58, math.floor(innerW * 0.24)))
+				local w3 = math.min(90, math.max(54, math.floor(innerW * 0.19)))
+				local w2 = math.min(96, math.max(54, math.floor(innerW * 0.20)))
+				local w1 = math.max(66, innerW - (w2 + w3 + w4 + w5))
+				local x2 = padL + w1 + gap
+				local x3 = x2 + w2 + gap
+				local x4 = x3 + w3 + gap
+				local x5 = x4 + w4 + gap
+				AHBuyTab.listCol1:ClearAllPoints(); AHBuyTab.listCol1:SetPoint("LEFT", hdr, "LEFT", padL, 0); AHBuyTab.listCol1:SetWidth(w1); AHBuyTab.listCol1:SetText("Buyout"); AHBuyTab.listCol1:Show()
 				AHBuyTab.listCol2:ClearAllPoints(); AHBuyTab.listCol2:SetPoint("LEFT", hdr, "LEFT", x2, 0); AHBuyTab.listCol2:SetWidth(w2); AHBuyTab.listCol2:SetText("Bid"); AHBuyTab.listCol2:Show()
 				AHBuyTab.listCol3:ClearAllPoints(); AHBuyTab.listCol3:SetPoint("LEFT", hdr, "LEFT", x3, 0); AHBuyTab.listCol3:SetWidth(w3); AHBuyTab.listCol3:SetText("iLvl / Suffix"); AHBuyTab.listCol3:Show()
 				AHBuyTab.listCol4:ClearAllPoints(); AHBuyTab.listCol4:SetPoint("LEFT", hdr, "LEFT", x4, 0); AHBuyTab.listCol4:SetWidth(w4); AHBuyTab.listCol4:SetText("Seller"); AHBuyTab.listCol4:Show()
@@ -2003,7 +2266,7 @@ ns.AHBuyTab = AHBuyTab
 					lr:ClearAllPoints()
 					lr:SetPoint("TOPLEFT", lArea, "TOPLEFT", 0, -((i - 1) * LISTING_ROW_H))
 					lr:SetPoint("TOPRIGHT", lArea, "TOPRIGHT", rPad, -((i - 1) * LISTING_ROW_H))
-					lr.c1:ClearAllPoints(); lr.c1:SetPoint("LEFT", lr, "LEFT", 6, 0); lr.c1:SetWidth(w1)
+					lr.c1:ClearAllPoints(); lr.c1:SetPoint("LEFT", lr, "LEFT", padL, 0); lr.c1:SetWidth(w1)
 					lr.c2:ClearAllPoints(); lr.c2:SetPoint("LEFT", lr, "LEFT", x2, 0); lr.c2:SetWidth(w2)
 					lr.c3:ClearAllPoints(); lr.c3:SetPoint("LEFT", lr, "LEFT", x3, 0); lr.c3:SetWidth(w3)
 					lr.c4:ClearAllPoints(); lr.c4:SetPoint("LEFT", lr, "LEFT", x4, 0); lr.c4:SetWidth(w4); lr.c4:Show()
@@ -2042,6 +2305,7 @@ ns.AHBuyTab = AHBuyTab
 			local lr = AHBuyTab.listingRows[i]
 			local rec = (i <= vis) and arr[U.listingScroll + i] or nil
 			if rec then
+				lr._rec = rec
 				local isSel, dirty
 				if isComm then
 					lr._tierIndex = rec.rowIndex
@@ -2087,12 +2351,16 @@ ns.AHBuyTab = AHBuyTab
 					lr._auctionID = rec.auctionID
 					isSel = (selAid == rec.auctionID)
 					local isOwn = (rec.containsOwnerItem == true)
+					local lotQty = math.max(1, math.floor(tonumber(rec.lotQty or rec.quantity) or 1))
+					local bucketCount = math.max(1, math.floor(tonumber(rec.bucketCount) or 1))
 					dirty = lr._rIsComm ~= false
 						or lr._rAid ~= rec.auctionID
 						or lr._rBuyout ~= rec.buyoutAmount
 						or lr._rBid ~= rec.bidAmount
 						or lr._rIlvl ~= rec.itemLevel
 						or lr._rSuf ~= rec.suffix
+						or lr._rLotQty ~= lotQty
+						or lr._rBucketCount ~= bucketCount
 						or lr._rSeller ~= rec.sellerText
 						or lr._rPct ~= rec.marketPct
 						or lr._rOwn ~= isOwn
@@ -2108,6 +2376,8 @@ ns.AHBuyTab = AHBuyTab
 						lr._rBid = rec.bidAmount
 						lr._rIlvl = rec.itemLevel
 						lr._rSuf = rec.suffix
+						lr._rLotQty = lotQty
+						lr._rBucketCount = bucketCount
 						lr._rSeller = rec.sellerText
 						lr._rPct = rec.marketPct
 						lr._rOwn = isOwn
@@ -2188,9 +2458,17 @@ ns.AHBuyTab = AHBuyTab
 						lr._pPrice = nil
 						setTextCached(lr.c1, (rec.buyoutAmount and rec.buyoutAmount > 0) and fmtMoney(rec.buyoutAmount) or mutedDash)
 						setTextCached(lr.c2, (rec.bidAmount and rec.bidAmount > 0) and fmtMoney(rec.bidAmount) or mutedDash)
+						local lotQty = math.max(1, math.floor(tonumber(rec.lotQty or rec.quantity) or 1))
+						local bucketCount = math.max(1, math.floor(tonumber(rec.bucketCount) or 1))
 						local lvlStr = (rec.itemLevel and rec.itemLevel > 0) and ("i" .. tostring(rec.itemLevel)) or "-"
 						if rec.suffix and rec.suffix ~= "" then
 							lvlStr = lvlStr .. " " .. rec.suffix
+						end
+						if lotQty > 1 then
+							lvlStr = (lvlStr == "-") and ("x" .. tostring(lotQty)) or (lvlStr .. " x" .. tostring(lotQty))
+						end
+						if bucketCount > 1 then
+							lvlStr = (lvlStr == "-") and string.format("(%d avail)", bucketCount) or (lvlStr .. string.format(" (%d avail)", bucketCount))
 						end
 						setTextCached(lr.c3, txtHex .. lvlStr .. "|r")
 						local sTag = tostring(rec.sellerText or "-")
@@ -2211,6 +2489,7 @@ ns.AHBuyTab = AHBuyTab
 				end
 				setShownCached(lr, true)
 			else
+				lr._rec = nil
 				lr._tierIndex = nil
 				lr._auctionID = nil
 				lr._rIsComm = nil
@@ -2295,6 +2574,7 @@ ns.AHBuyTab = AHBuyTab
 			local nowSec = (type(_G.time) == "function" and _G.time()) or 0
 			local curDay = math.floor(nowSec / 86400)
 			if type(t7) == "table" and type(t7.points) == "table" then
+				local defSrc = (t7.source == "merged") and "live" or (t7.source or "7d")
 				for idx = #t7.points, 1, -1 do
 					local pt = t7.points[idx]
 					if type(pt) == "table" and tonumber(pt.price) and tonumber(pt.price) > 0 then
@@ -2305,8 +2585,29 @@ ns.AHBuyTab = AHBuyTab
 							price = tonumber(pt.price),
 							qty = math.max(0, math.floor(tonumber(pt.qty) or 0)),
 							vel = tonumber(pt.salesPerDay),
-							source = tostring(t7.source or "7d"),
+							source = tostring(pt.source or defSrc),
 						}
+					end
+				end
+			end
+			if #rows == 0 and id > 0 and ns.MarketScan and type(ns.MarketScan.GetItemTrend24h) == "function" then
+				local t24 = ns.MarketScan.GetItemTrend24h(id)
+				if type(t24) == "table" and type(t24.points) == "table" then
+					local defSrc24 = (t24.source == "merged") and "live" or (t24.source or "24h")
+					local curHour = tonumber(t24.curHour) and math.floor(t24.curHour) or math.floor(nowSec / 3600)
+					for idx = #t24.points, 1, -1 do
+						local pt = t24.points[idx]
+						if type(pt) == "table" and tonumber(pt.price) and tonumber(pt.price) > 0 then
+							local hNum = tonumber(pt.h) and math.floor(pt.h) or curHour
+							local diffH = curHour - hNum
+							rows[#rows + 1] = {
+								when = (diffH == 0) and "Now" or (diffH > 0 and string.format("-%dh", diffH) or string.format("H%d", hNum)),
+								price = tonumber(pt.price),
+								qty = math.max(0, math.floor(tonumber(pt.qty) or 0)),
+								vel = tonumber(pt.salesPerDay),
+								source = tostring(pt.source or defSrc24),
+							}
+						end
 					end
 				end
 			end
@@ -2336,8 +2637,48 @@ ns.AHBuyTab = AHBuyTab
 		local maxOff = math.max(0, #rows - vis)
 		if U.historyScroll > maxOff then U.historyScroll = maxOff end
 		if U.historyScroll < 0 then U.historyScroll = 0 end
+		local hasHScroll = false
 		if AHBuyTab.historyScrollBar then
-			AHBuyTab.historyScrollBar:Update(U.historyScroll, vis, #rows, isLight)
+			hasHScroll = AHBuyTab.historyScrollBar:Update(U.historyScroll, vis, #rows, isLight) == true
+		end
+		local hArea = AHBuyTab.historyArea
+		local rawHW = (hArea and hArea.GetWidth and hArea:GetWidth()) or 0
+		if rawHW < 240 then rawHW = 500 end
+		local availHW = math.max(300, math.floor(rawHW + 0.5) - (hasHScroll and 9 or 0))
+		local hLayoutKey = tostring(availHW) .. ":" .. tostring(hasHScroll)
+		if hLayoutKey ~= U.lastHistoryLayoutKey then
+			U.lastHistoryLayoutKey = hLayoutKey
+			local gap = (availHW < 420) and 4 or 6
+			local padL, padR = 4, 4
+			local innerW = math.max(260, availHW - padL - padR - gap * 4)
+			local w1 = math.min(72, math.max(46, math.floor(innerW * 0.14)))
+			local w3 = math.min(76, math.max(48, math.floor(innerW * 0.16)))
+			local w4 = math.min(94, math.max(54, math.floor(innerW * 0.19)))
+			local w5 = math.min(72, math.max(46, math.floor(innerW * 0.15)))
+			local w2 = math.max(66, innerW - (w1 + w3 + w4 + w5))
+			local x1 = padL
+			local x2 = x1 + w1 + gap
+			local x3 = x2 + w2 + gap
+			local x4 = x3 + w3 + gap
+			local x5 = x4 + w4 + gap
+			local hdr = AHBuyTab.historyHdr
+			if hdr and AHBuyTab.histCol1 then
+				AHBuyTab.histCol1:ClearAllPoints(); AHBuyTab.histCol1:SetPoint("LEFT", hdr, "LEFT", x1, 0); AHBuyTab.histCol1:SetWidth(w1)
+				AHBuyTab.histCol2:ClearAllPoints(); AHBuyTab.histCol2:SetPoint("LEFT", hdr, "LEFT", x2, 0); AHBuyTab.histCol2:SetWidth(w2)
+				AHBuyTab.histCol3:ClearAllPoints(); AHBuyTab.histCol3:SetPoint("LEFT", hdr, "LEFT", x3, 0); AHBuyTab.histCol3:SetWidth(w3)
+				AHBuyTab.histCol4:ClearAllPoints(); AHBuyTab.histCol4:SetPoint("LEFT", hdr, "LEFT", x4, 0); AHBuyTab.histCol4:SetWidth(w4)
+				AHBuyTab.histCol5:ClearAllPoints(); AHBuyTab.histCol5:SetPoint("LEFT", hdr, "LEFT", x5, 0); AHBuyTab.histCol5:SetWidth(w5)
+			end
+			for i = 1, HISTORY_VISIBLE_ROWS do
+				local hr = AHBuyTab.historyRows[i]
+				if hr then
+					hr.c1:ClearAllPoints(); hr.c1:SetPoint("LEFT", hr, "LEFT", x1, 0); hr.c1:SetWidth(w1)
+					hr.c2:ClearAllPoints(); hr.c2:SetPoint("LEFT", hr, "LEFT", x2, 0); hr.c2:SetWidth(w2)
+					hr.c3:ClearAllPoints(); hr.c3:SetPoint("LEFT", hr, "LEFT", x3, 0); hr.c3:SetWidth(w3)
+					hr.c4:ClearAllPoints(); hr.c4:SetPoint("LEFT", hr, "LEFT", x4, 0); hr.c4:SetWidth(w4)
+					hr.c5:ClearAllPoints(); hr.c5:SetPoint("LEFT", hr, "LEFT", x5, 0); hr.c5:SetWidth(w5)
+				end
+			end
 		end
 		if #rows == 0 then
 			setTextCached(AHBuyTab.historyEmptyFs, palHex("hexMuted", "98989d") .. "No price history recorded for this item yet.|r")
@@ -2765,7 +3106,21 @@ ns.AHBuyTab = AHBuyTab
 				setTextCached(AHBuyTab.itemMetaFs, "")
 			end
 		end
-		syncBtnStateAndPaint(AHBuyTab.openSellBtn, sel ~= nil, "inact:" .. themeSig, btnInactFill, goldBorder, btnInactText)
+		local chMode = (chrome() and type(chrome().GetAHTabsMode) == "function" and chrome().GetAHTabsMode())
+			or (_G.MerchantMasterDB and _G.MerchantMasterDB.ahTabsMode)
+			or "full"
+		local inBagsCount = tonumber(stk.bags) or 0
+		local openSellEn = (sel ~= nil and inBagsCount > 0 and chMode ~= "none")
+		if not sel then
+			AHBuyTab.openSellBtn._disabledReason = "Select an item first."
+		elseif chMode == "none" then
+			AHBuyTab.openSellBtn._disabledReason = "MM Sell tab is disabled in Settings (AH Tabs Mode: None)."
+		elseif inBagsCount <= 0 then
+			AHBuyTab.openSellBtn._disabledReason = "You have 0 of this item in your bags to sell."
+		else
+			AHBuyTab.openSellBtn._disabledReason = nil
+		end
+		syncBtnStateAndPaint(AHBuyTab.openSellBtn, openSellEn, "inact:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 
 		-- Zone 2: Search, Qty, Quick-Qty Pills, Intel, Primary CTA
 		paintBtnCached(AHBuyTab.searchBtn, "inact:" .. themeSig, btnInactFill, goldBorder, btnInactText)
@@ -2834,6 +3189,7 @@ ns.AHBuyTab = AHBuyTab
 			pStroke = isLight and BUY_STATIC.buyStrokeL or BUY_STATIC.buyStrokeD
 			pText = BUY_STATIC.ctaText
 		end
+		AHBuyTab.primaryBtn._disabledReason = (not paEn) and (pa.reason or "Action currently unavailable.") or nil
 		syncBtnStateAndPaint(AHBuyTab.primaryBtn, paEn, paStyleKey, pFill, pStroke, pText)
 
 		syncBtnStateAndPaint(AHBuyTab.refreshBtn, isAHOpenSafe() and sel ~= nil and st.quote == nil and st.pendingItemBuy == nil,

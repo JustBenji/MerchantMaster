@@ -2891,13 +2891,14 @@ do
             deAfterRenderNonDe, deCalls))
 
     -- Disenchantable gear (Mender's Leather Shoes 252533): Render caches deBD outcomes, CollectQuickRefreshItems(true) makes 0 extra calls
+    -- Note: With LIST-060, craftable kind='item' also runs DisenchantCrafterModel.EvaluateRecipe (render<=2), and CollectQuickRefreshItems adds 0 extra calls.
     deCalls = 0
     app.openDeepAnalysis({ kind = "item", itemID = 252533, name = "Mender's Leather Shoes" }, { tab = "all_items" })
     drain()
     local deAfterRenderDe = deCalls
     local deQrIDs = DA.CollectQuickRefreshItems(true)
-    check(deAfterRenderDe == 1 and deCalls == 1 and #deQrIDs >= 1,
-        string.format("LIST-021c: Disenchantable Render + CollectQuickRefreshItems(true) calls GetItemDEBreakdown once total (render=%d total=%d ids=%d)",
+    check(deAfterRenderDe >= 1 and deAfterRenderDe <= 2 and deCalls == deAfterRenderDe and #deQrIDs >= 1,
+        string.format("LIST-021c: Disenchantable Render + CollectQuickRefreshItems(true) adds 0 extra GetItemDEBreakdown calls (render=%d total=%d ids=%d)",
             deAfterRenderDe, deCalls, #deQrIDs))
     ns.GetItemDEBreakdown = origGetDe
 
@@ -3578,6 +3579,104 @@ do
         db.ahDaily[econ][myOutID] = nil
         db.ahDaily[econ][myReagID] = nil
         ns.InvalidatePriceCache()
+    end
+
+    -- 24. Phase 5: AN-073 (allAh filtered summary), LIST-060, LIST-061, LIST-062
+    do
+        -- LIST-060: BoP / unsellable / Enchant hides searchBtn & item addBtn
+        local origBoP = ns.ITEM_BOP
+        ns.ITEM_BOP = setmetatable({ [999111] = true }, { __index = origBoP or {} })
+        DA.Render({ kind = "item", itemID = 999111, name = "Bound Test Trinket" }, false)
+        check(not DA.header.searchBtn:IsShown() and not DA.header.addBtn:IsShown(),
+            "LIST-060: BoP item hides both searchBtn and item addBtn")
+        ns.ITEM_BOP = origBoP
+
+        -- LIST-061: Narrow layout compaction & scroll wheel bindings
+        app.openDeepAnalysis({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow }, { tab = "recipes" })
+        drain()
+        DA.Layout(560, 520)
+        check(DA.header.addBtn:GetText() == "+ Cart" and DA.header:GetHeight() == 86,
+            string.format("LIST-061: Narrow header compacts addBtn to '+ Cart' and wraps search (lbl=%s h=%s)",
+                tostring(DA.header.addBtn:GetText()), tostring(DA.header:GetHeight())))
+        check(DA.compCard and DA.compCard:GetScript("OnMouseWheel") ~= nil,
+            "LIST-061: compCard binds OnMouseWheel forwarding")
+        if DA.chart24h and DA.chart24h.plot then
+            check(DA.chart24h.plot:GetScript("OnMouseWheel") ~= nil, "LIST-061: chart24h.plot binds OnMouseWheel forwarding")
+        end
+        if DA.chart7d and DA.chart7d.plot then
+            check(DA.chart7d.plot:GetScript("OnMouseWheel") ~= nil, "LIST-061: chart7d.plot binds OnMouseWheel forwarding")
+        end
+        DA.Layout(1200, 760)
+        check(DA.header:GetHeight() == 54, "LIST-061: Wide layout restores 54px header height")
+
+        -- AN-073 + LIST-061: allAh.summaryFs reflects filtered rows and barTrack/barFill sync on sort
+        if DA.allAhCard and DA.allAhCard.filterBtns and ns.Pricing then
+            local origGetAllAh = ns.Pricing.GetAllAuctionHousesForItem
+            ns.Pricing.GetAllAuctionHousesForItem = function()
+                return {
+                    totalHouses = 4, listedHouses = 4, totalQty = 100,
+                    lowest = { economy = "PvP-Blackwater", minBuyout = 5000 },
+                    highest = { economy = "PvP-Horde", minBuyout = 9000 },
+                    rows = {
+                        { economy = "Normal-Alliance", faction = "Alliance", listed = true, isHome = true, minBuyout = 7000, marketValue = 7200, qty = 20, diffPct = 0 },
+                        { economy = "Normal-Horde", faction = "Horde", listed = true, minBuyout = 8000, marketValue = 8200, qty = 30, diffPct = 14.3 },
+                        { economy = "PvP-Horde", faction = "Horde", listed = true, minBuyout = 9000, marketValue = 9200, qty = 40, diffPct = 28.6 },
+                        { economy = "PvP-Blackwater", faction = "Blackwater", listed = true, minBuyout = 5000, marketValue = 5100, qty = 10, diffPct = -28.6 },
+                    },
+                }
+            end
+            DA.Render({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power", row = flaskRow }, false)
+            DA.allAhCard.filterBtns.faction8:Click("LeftButton")
+            local sumFaction = plain(DA.allAhCard.summaryFs:GetText())
+            check(sumFaction:find("Listed 3/3", 1, true) ~= nil and sumFaction:find("Total 90 units", 1, true) ~= nil and sumFaction:find("Blackwater", 1, true) == nil,
+                "AN-073: Faction filter allAh.summaryFs computes over filtered rows only (got: " .. sumFaction .. ")")
+            DA.allAhCard.filterBtns.all:Click("LeftButton")
+            local sumAll = plain(DA.allAhCard.summaryFs:GetText())
+            check(sumAll:find("Listed 4/4", 1, true) ~= nil and sumAll:find("Total 100 units", 1, true) ~= nil and sumAll:find("Blackwater", 1, true) ~= nil,
+                "AN-073: All filter allAh.summaryFs updates to all 4 houses (got: " .. sumAll .. ")")
+            local qtyBtn = DA.allAhCard.colBtns and DA.allAhCard.colBtns[5]
+            if qtyBtn then qtyBtn:Click("LeftButton") end
+            local ahRows = DA.GetState().allAhRows
+            local r1 = ahRows and ahRows[1]
+            check(r1 and r1.barTrack and r1.barTrack:IsShown() and r1.barFill and r1.barFill:IsShown(),
+                "LIST-061: allAh sort syncs barTrack/barFill immediately")
+            ns.Pricing.GetAllAuctionHousesForItem = origGetAllAh
+        end
+
+        -- LIST-062: macroStrip hides empty fallback and labels fallbackToAll as 'All Realm'
+        local origRMM = ns.RealmMarketModel
+        ns.RealmMarketModel = {
+            GetDeepAnalysisMacroSummary = function()
+                return { hasData = true, isFallback = true, lots = 0, idx = 100, vel = 0, mood = 0, mLbl = "Balanced", segKey = "consumables", segLabel = "Consumables", fallbackToAll = false }
+            end,
+            PlainMoodText = function() return "Balanced" end,
+        }
+        DA.Render({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" }, false)
+        check(DA.macroStrip and not DA.macroStrip:IsShown(),
+            "LIST-062: macroStrip hides fabricated 0-lot live fallback")
+        ns.RealmMarketModel = {
+            GetDeepAnalysisMacroSummary = function()
+                return { hasData = true, isFallback = false, lots = 42, idx = 104, vel = 3.5, mood = -0.35, mLbl = "Cheap", segKey = "consumables", segLabel = "Consumables", fallbackToAll = true }
+            end,
+            PlainMoodText = function() return "Good to Buy" end,
+        }
+        DA.Render({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" }, false)
+        local mTxt = DA.macroStrip and DA.macroStrip.textFs and plain(DA.macroStrip.textFs:GetText()) or ""
+        check(DA.macroStrip and DA.macroStrip:IsShown() and mTxt:find("All Realm", 1, true) ~= nil and mTxt:find("Good to Buy", 1, true) ~= nil,
+            "LIST-062: macroStrip shows 'All Realm' when fallbackToAll=true and shares PlainMoodText (got: " .. mTxt .. ")")
+        ns.RealmMarketModel = origRMM
+
+        -- LIST-062: k1._daAccentKey resets to 'gold' on writ/crate/forged
+        local origBuildQL62 = ns.RecipeStats and ns.RecipeStats.BuildQuickLook
+        if ns.RecipeStats then
+            ns.RecipeStats.BuildQuickLook = function()
+                return { kind = "writ", window = "7d", kpis = { { label = "Net Cost", value = 5000, sub = "Test" } }, overviewRows = {}, movers = {} }
+            end
+            DA.Render({ kind = "writ", row = { name = "Test Writ" } }, false)
+            check(DA.kpiCards and DA.kpiCards[1] and DA.kpiCards[1]._daAccentKey == "gold",
+                "LIST-062: k1._daAccentKey resets to 'gold' on writ targets")
+            ns.RecipeStats.BuildQuickLook = origBuildQL62
+        end
     end
 
     app.setTab("recipes")

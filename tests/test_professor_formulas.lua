@@ -2000,6 +2000,30 @@ do
 			end
 		end
 	end
+
+	-- AH-061: MP.BuildVendorStops deduplicates duplicate itemID rows and sums qty/cost/favor without mutating caller rows
+	do
+		local dupRow1 = { itemID = 2320, name = "Coarse Thread", buyQty = 4, isVendor = true, lineCost = 40, lineFavor = 0 }
+		local dupRow2 = { itemID = 2320, name = "Coarse Thread", buyQty = 6, isVendor = true, lineCost = 60, lineFavor = 0 }
+		local otherRow = { itemID = 2321, name = "Fine Thread", buyQty = 2, isVendor = true, lineCost = 200, lineFavor = 0 }
+		local res = MP.BuildVendorStops({ dupRow1, dupRow2, otherRow }, "A")
+		check(res and res.vendorItemCount == 2 and res.stopCount == 1,
+			string.format("AH-061: BuildVendorStops deduplicates itemID 2320 (vendorItemCount=%s, stopCount=%s)",
+				tostring(res and res.vendorItemCount), tostring(res and res.stopCount)))
+		local st = res.stops[1]
+		check(st and #st.items == 2 and st.totalCost == 300,
+			string.format("AH-061: BuildVendorStops merges duplicate item into single stop line with totalCost=300 (items=%s, cost=%s)",
+				tostring(st and #st.items), tostring(st and st.totalCost)))
+		local mergedThread = nil
+		for _, it in ipairs(st.items) do
+			if it.itemID == 2320 then mergedThread = it end
+		end
+		check(mergedThread and mergedThread.qty == 10 and mergedThread.cost == 100,
+			string.format("AH-061: Merged Coarse Thread has qty=10, cost=100 (got qty=%s, cost=%s)",
+				tostring(mergedThread and mergedThread.qty), tostring(mergedThread and mergedThread.cost)))
+		check(dupRow1.buyQty == 4 and dupRow1.lineCost == 40,
+			"AH-061: BuildVendorStops does not mutate caller shoppingList row")
+	end
 end
 
 print(string.format("PASS: Professor formulas suite (%d assertions, 0 failures)", n))

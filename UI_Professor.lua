@@ -295,13 +295,15 @@ do local _ = (function()
 		stringCols = stringCols or {}
 		table.sort(rows, function(a, b)
 			local va, vb = a[col], b[col]
+			local activeCol = col
 			if va == vb and fallbackCol then
 				va, vb = a[fallbackCol], b[fallbackCol]
+				activeCol = fallbackCol
 			end
 			if va == nil and vb == nil then return false end
 			if va == nil then return false end
 			if vb == nil then return true end
-			if stringCols[col] or (type(va) == "string" and type(vb) == "string") then
+			if stringCols[activeCol] or (type(va) == "string" and type(vb) == "string") then
 				local sa, sb = tostring(va):lower(), tostring(vb):lower()
 				if sa == sb then return (a.stepNum or a.itemID or 0) < (b.stepNum or b.itemID or 0) end
 				if asc then return sa < sb else return sa > sb end
@@ -311,6 +313,7 @@ do local _ = (function()
 			if asc then return na < nb else return na > nb end
 		end)
 	end
+	papp._sortProfRows = sortProfRows
 
 	local PROF_ROW_H = 34
 	local PROF_COL_GAP = 5
@@ -418,7 +421,7 @@ do local _ = (function()
 		if emptyFs.SetWordWrap then emptyFs:SetWordWrap(true) end
 		applyFont(emptyFs, 12, "regular")
 		emptyFs:SetText(sortKey == "shop"
-			and "No shopping items for the active filters.\nTry clearing search or switching to All (1-300)."
+			and "No shopping items for the active filters.\nTry clearing search, or adjust Skill bounds or Reset Filters."
 			or (sortKey == "browse"
 				and "No matching recipes found.\nTry clearing search or clicking Reset Filters."
 				or "No leveling steps for the current skill range or filters.\nAdjust Skill bounds or click Reset Filters."))
@@ -3838,9 +3841,29 @@ do local _ = (function()
 			papp.ui.browseTable.inset:SetShown(true)
 		end
 
-		local function paintPillState(pill, active)
+		local function paintPillState(pill, active, isDone)
+			local wasDone = (pill._isDone == true)
+			local wantDoneTint = (isDone == true) and (not active)
+			pill._isDone = (isDone == true)
+			if wasDone and not wantDoneTint then
+				if pill._mmPlate then
+					pill._mmPlate._paintedActive = nil
+				elseif pill.fs and pill.fs.SetTextColor then
+					local palNorm = getProfPalette()
+					local nc = (palNorm and (palNorm.textSecondary or palNorm.text)) or { 0.85, 0.85, 0.88 }
+					pill.fs:SetTextColor(nc[1], nc[2], nc[3], 1)
+				end
+			end
 			pill:SetActive(active)
 			applyFont(pill.fs, 11, active and "semibold" or "regular")
+			if pill.SetAlpha then
+				pill:SetAlpha(wantDoneTint and 0.65 or 1.0)
+			end
+			if wantDoneTint and pill.fs and pill.fs.SetTextColor then
+				local palDone = getProfPalette()
+				local gc = (palDone and palDone.accentGreen) or { 0.19, 0.82, 0.35 }
+				pill.fs:SetTextColor(gc[1], gc[2], gc[3], 1)
+			end
 		end
 
 		local function updateSkillMeter(card, skillVal, pal, pathRes, targetFallback)
@@ -4198,7 +4221,7 @@ do local _ = (function()
 				if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
 				papp.ui.shopTable.updateHeaders()
 				papp.ui.shopTable.setRows(shopRows)
-				local vendorStops = MP.BuildVendorStops and MP.BuildVendorStops(activeShopList, MP.GetPlayerFactionCode()) or nil
+				local vendorStops = MP.BuildVendorStops and MP.BuildVendorStops(consolidatedShop, MP.GetPlayerFactionCode()) or nil
 				papp.lastVendorStops = vendorStops
 				local stopSuffix = (vendorStops and (vendorStops.stopCount or 0) > 0)
 					and string.format(" (%d %s)", vendorStops.stopCount, vendorStops.stopCount == 1 and "stop" or "stops")
@@ -4550,6 +4573,11 @@ do local _ = (function()
 			papp.lastBrowseRows = bRows
 			if papp.layoutSecondaryTables then papp.layoutSecondaryTables() end
 			papp.ui.browseTable.updateHeaders()
+			if papp.ui.browseTable.emptyFs and papp.ui.browseTable.emptyFs.SetText then
+				papp.ui.browseTable.emptyFs:SetText(filterKnownOnly
+					and "No matching recipes found (Known Recipes Only is active).\nTry clearing search or clicking Reset Filters."
+					or "No matching recipes found.\nTry clearing search or clicking Reset Filters.")
+			end
 			papp.ui.browseTable.setRows(bRows)
 		end
 	end
@@ -4560,6 +4588,15 @@ do local _ = (function()
 		local tab = mmApp.activeTab
 		if mmApp.resetSubCraftMode then mmApp.resetSubCraftMode() end
 		if tab == "prof_browse" then
+			db.knownRecipesOnly = false
+			if MerchantMasterDB then
+				MerchantMasterDB.knownRecipesOnly = false
+			end
+			if mmApp.ui.knownRecipesCheck then mmApp.ui.knownRecipesCheck:SetChecked(false) end
+			if mmApp.ui.scopeSeg then mmApp.ui.scopeSeg:SetActive("all", true) end
+			if recFilterBtn and recFilterBtn.SetText then
+				recFilterBtn:SetText(findOptLabel(RECIPE_FILTER_OPTIONS, db.recipeFilter or "trainer_vendor"))
+			end
 			mmApp.resetSearchBox(mmApp.ui.searchBox)
 			return mmApp.refresh()
 		end

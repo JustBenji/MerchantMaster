@@ -554,6 +554,47 @@ do
     GetTrainerServiceInfo=savedInfo; GetTrainerServiceCost=savedCost; GetTrainerSelectionIndex=savedSel
     IsTradeskillTrainer=savedTrade; C_TooltipInfo=savedTip
 end
+-- AH-061: UI_TrainerStats.Refresh() shows UI.frame before render() reads widths/heights, and hides on early-return guards
+do
+    local savedCTF,savedHooks,savedRS=ClassTrainerFrame,hooks,ns.RecipeStats
+    local savedInfo,savedCost,savedSel,savedTrade,savedTip=GetTrainerServiceInfo,GetTrainerServiceCost,GetTrainerSelectionIndex,IsTradeskillTrainer,C_TooltipInfo
+    ClassTrainerFrame=widget(); ClassTrainerFrame.left=100; ClassTrainerFrame.right=450
+    hooks={}
+    local ui61ns={TrainerServices=ns.TrainerServices,RecipeStats={Get=function() return {profit=100,craftCost=50,unitAH=150,outputItemID=501,sellable=true} end}}
+    GetTrainerServiceInfo=function() return 'Potion','Rank 1','available' end
+    GetTrainerServiceCost=function() return 250 end
+    GetTrainerSelectionIndex=function() return 1 end
+    IsTradeskillTrainer=function() return true end
+    C_TooltipInfo={GetTrainerService=function() return {id=101} end}
+    assert(loadfile(addon .. 'UI_TrainerStats.lua'))('MerchantMaster',ui61ns)
+    local ui61=ui61ns.TrainerStats
+    ui61.Initialize(function() return {economy='mock'} end)
+    -- Open trainer so UI.frame is created
+    for _,f in ipairs(frames) do
+        if f.events and f.events.TRAINER_SHOW and f.scripts and f.scripts.OnEvent then
+            f.scripts.OnEvent(f,'TRAINER_SHOW')
+        end
+    end
+    for _,fn in ipairs(timers) do fn() end; timers={}
+    check(ui61.frame~=nil,'AH-061: UI_TrainerStats frame created')
+    local shownDuringBodyMeasure=nil
+    local origGetStrH=ui61.body.GetStringHeight
+    ui61.body.GetStringHeight=function(self)
+        shownDuringBodyMeasure=ui61.frame:IsShown()
+        return origGetStrH and origGetStrH(self) or 120
+    end
+    ui61.frame:Hide()
+    ui61.Refresh()
+    check(shownDuringBodyMeasure==true and ui61.frame:IsShown()==true,
+        'AH-061: UI_TrainerStats.frame is shown BEFORE render() reads GetStringHeight()')
+    -- Early-return guard hides frame cleanly
+    GetTrainerSelectionIndex=function() return 0 end
+    ui61.Refresh()
+    check(ui61.frame:IsShown()==false,'AH-061: UI_TrainerStats.frame hides on early-return guard')
+    ClassTrainerFrame=savedCTF; hooks=savedHooks; ns.RecipeStats=savedRS
+    GetTrainerServiceInfo=savedInfo; GetTrainerServiceCost=savedCost; GetTrainerSelectionIndex=savedSel
+    IsTradeskillTrainer=savedTrade; C_TooltipInfo=savedTip
+end
 if arg and arg[1]=='--real' then
     local scratch=((debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./")
     C_AuctionHouse=nil

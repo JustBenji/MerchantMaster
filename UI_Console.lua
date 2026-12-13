@@ -386,7 +386,7 @@ local function setButtonLabel(btn, text)
 	end
 end
 
-local function createCheck(parent, label, size, onClick)
+local function createCheck(parent, label, size, onClick, skinOpts)
 	local cb = CreateFrame("CheckButton", nil, parent)
 	cb:SetSize(20, 20)
 	local lbl = cb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -396,9 +396,12 @@ local function createCheck(parent, label, size, onClick)
 	if lbl.SetWordWrap then lbl:SetWordWrap(false) end
 	applyFont(lbl, size or 11, "regular")
 	cb.label = lbl
+	if type(skinOpts) == "table" and skinOpts.preserveLabelColor then
+		cb._mmCustomLabelColor = true
+	end
 	local T = getTheme()
 	if T and type(T.SkinCheckButton) == "function" then
-		T.SkinCheckButton(cb)
+		T.SkinCheckButton(cb, skinOpts)
 	else
 		registerThemedFs(lbl, "text")
 	end
@@ -838,6 +841,7 @@ local function buildOverviewView(parent)
 	leftCard:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -114)
 	leftCard:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
 	leftCard:SetWidth(500)
+	if leftCard.SetClipsChildren then leftCard:SetClipsChildren(true) end
 	ov.leftCard = leftCard
 
 	local leftTitle = makeFs(leftCard, 13, "semibold", "text")
@@ -872,22 +876,25 @@ local function buildOverviewView(parent)
 	end
 
 	local catSep = createSeparator(leftCard)
-	catSep:SetPoint("TOPLEFT", leftCard, "BOTTOMLEFT", 12, 58)
-	catSep:SetPoint("TOPRIGHT", leftCard, "BOTTOMRIGHT", -12, 58)
+	catSep:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 12, -312)
+	catSep:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, -312)
+	ov.catSep = catSep
 
 	local catHdr = makeFs(leftCard, 11, "semibold", "textSecondary")
-	catHdr:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 38)
+	catHdr:SetPoint("TOPLEFT", catSep, "BOTTOMLEFT", 2, -6)
 	catHdr:SetText("Static Addon Catalog")
+	ov.catHdr = catHdr
 
 	local catBody = makeFs(leftCard, 11, "regular", "text")
-	catBody:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 14, 14)
-	catBody:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
+	catBody:SetPoint("TOPLEFT", catHdr, "BOTTOMLEFT", 0, -4)
+	catBody:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -334)
 	if catBody.SetWordWrap then catBody:SetWordWrap(true) end
 	ov.catBody = catBody
 
 	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
 	rightCard:SetPoint("TOPLEFT", leftCard, "TOPRIGHT", 10, 0)
 	rightCard:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+	if rightCard.SetClipsChildren then rightCard:SetClipsChildren(true) end
 	ov.rightCard = rightCard
 
 	local rightTitle = makeFs(rightCard, 13, "semibold", "text")
@@ -902,27 +909,55 @@ local function buildOverviewView(parent)
 	local snapDetailFs = makeFs(rightCard, 11, "regular", "text")
 	snapDetailFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -44)
 	snapDetailFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, -44)
-	snapDetailFs:SetHeight(185)
 	if snapDetailFs.SetJustifyV then snapDetailFs:SetJustifyV("TOP") end
 	if snapDetailFs.SetWordWrap then snapDetailFs:SetWordWrap(true) end
 	ov.snapDetailFs = snapDetailFs
 
 	local midSep = createSeparator(rightCard)
-	midSep:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -236)
-	midSep:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -236)
+	midSep:SetPoint("TOPLEFT", snapDetailFs, "BOTTOMLEFT", -2, -10)
+	midSep:SetPoint("TOPRIGHT", snapDetailFs, "BOTTOMRIGHT", 2, -10)
 	ov.midSep = midSep
 
 	local manTitle = makeFs(rightCard, 13, "semibold", "text")
-	manTitle:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -246)
+	manTitle:SetPoint("TOPLEFT", midSep, "BOTTOMLEFT", 2, -8)
 	manTitle:SetText("In-Game Manual Scans & Economy State")
 	ov.manTitle = manTitle
 
 	local manDetailFs = makeFs(rightCard, 11, "regular", "text")
-	manDetailFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -270)
+	manDetailFs:SetPoint("TOPLEFT", manTitle, "BOTTOMLEFT", 0, -6)
 	manDetailFs:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -14, 14)
 	if manDetailFs.SetJustifyV then manDetailFs:SetJustifyV("TOP") end
 	if manDetailFs.SetWordWrap then manDetailFs:SetWordWrap(true) end
 	ov.manDetailFs = manDetailFs
+
+	local function layoutLeftFooter()
+		local totalItems = tonumber(ov._svCount) or 0
+		local lcH = (leftCard.GetHeight and leftCard:GetHeight()) or 0
+		local maxVis = #ov.svRows
+		if lcH > 120 then
+			maxVis = max(1, min(#ov.svRows, floor((lcH - 40 - 66) / 19)))
+		end
+		local shown = 0
+		for i = 1, #ov.svRows do
+			local row = ov.svRows[i]
+			if i <= totalItems and i <= maxVis then
+				row.frame:Show()
+				shown = i
+			else
+				row.frame:Hide()
+			end
+		end
+		local sepY = -(40 + shown * 19 + 6)
+		catSep:ClearAllPoints()
+		catSep:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 12, sepY)
+		catSep:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, sepY)
+		catHdr:ClearAllPoints()
+		catHdr:SetPoint("TOPLEFT", catSep, "BOTTOMLEFT", 2, -6)
+		catBody:ClearAllPoints()
+		catBody:SetPoint("TOPLEFT", catHdr, "BOTTOMLEFT", 0, -4)
+		catBody:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, sepY - 22)
+	end
+	ov.layoutLeftFooter = layoutLeftFooter
 
 	function ov.layout()
 		local w = (frame.GetWidth and frame:GetWidth()) or 1000
@@ -948,14 +983,20 @@ local function buildOverviewView(parent)
 			c.frame:SetWidth(kw)
 		end
 		leftCard:SetWidth(max(340, floor((w - gap) * 0.50)))
+		layoutLeftFooter()
 
+		ov.midSep:ClearAllPoints()
+		ov.manTitle:ClearAllPoints()
 		ov.manDetailFs:ClearAllPoints()
 		if showSnap then
 			ov.rightTitle:SetText("Snapshot Sync & Manual AH Refreshes")
 			ov.snapDetailFs:Show()
+			ov.midSep:SetPoint("TOPLEFT", ov.snapDetailFs, "BOTTOMLEFT", -2, -10)
+			ov.midSep:SetPoint("TOPRIGHT", ov.snapDetailFs, "BOTTOMRIGHT", 2, -10)
 			ov.midSep:Show()
+			ov.manTitle:SetPoint("TOPLEFT", ov.midSep, "BOTTOMLEFT", 2, -8)
 			ov.manTitle:Show()
-			ov.manDetailFs:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, -270)
+			ov.manDetailFs:SetPoint("TOPLEFT", ov.manTitle, "BOTTOMLEFT", 0, -6)
 			ov.manDetailFs:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -14, 14)
 		else
 			ov.rightTitle:SetText("In-Game Live AH Scans & Economy State")
@@ -1051,9 +1092,16 @@ local function buildOverviewView(parent)
 		local warnCnt = #warnings
 		local healthVal = totalErr > 0 and format("%d Errs", totalErr)
 			or (warnCnt > 0 and format("%d Warn%s", warnCnt, warnCnt == 1 and "" or "s") or "Healthy")
-		local healthSub = warnCnt > 0
-			and format("Runtime: %s | LedgerErr: %d | Warn: %d", perf.enabled and "ON" or "OFF", txErr, warnCnt)
-			or format("Runtime: %s | LedgerErr: %d", perf.enabled and "ON" or "OFF", txErr)
+		local healthSub
+		if showSnap then
+			healthSub = warnCnt > 0
+				and format("SnapErr: %d | LedgerErr: %d | Warn: %d", errTotal, txErr, warnCnt)
+				or format("SnapErr: %d | LedgerErr: %d", errTotal, txErr)
+		else
+			healthSub = warnCnt > 0
+				and format("LedgerErr: %d | Warn: %d", txErr, warnCnt)
+				or format("LedgerErr: %d", txErr)
+		end
 		ov.kpis[4]:SetData({
 			title = "Health & Profiler",
 			value = healthVal,
@@ -1064,11 +1112,12 @@ local function buildOverviewView(parent)
 
 		-- SavedVariables breakdown rows
 		ov.leftTotalFs:SetText("Est Total: " .. fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
+		local svCount = 0
 		for i = 1, #ov.svRows do
 			local row = ov.svRows[i]
 			local item = storage.savedTables[i]
 			if item then
-				row.frame:Show()
+				svCount = i
 				row.nameFs:SetText(format("%s (%s)", item.label, item.store .. "." .. item.key))
 				row.countFs:SetText(CE.FormatInt(item.rows or 0) .. " rows")
 				row.sizeFs:SetText(fmtEstBytes(CE, item.estBytes, item.truncated))
@@ -1076,6 +1125,8 @@ local function buildOverviewView(parent)
 				row.frame:Hide()
 			end
 		end
+		ov._svCount = svCount
+		layoutLeftFooter()
 
 		local sc = storage.staticCatalog
 		if showMapPins and sc.npcPins ~= nil then
@@ -2202,7 +2253,16 @@ local function buildSetupV2View(parent)
 
 	local unixTitle = makeFs(unixCard, 13, "semibold", "text")
 	unixTitle:SetPoint("TOPLEFT", unixCard, "TOPLEFT", 14, -8)
-	unixTitle:SetText("Linux / Steam Deck & macOS Auto-Sync (Terminal)")
+	unixTitle:SetText("Linux / Steam Deck & macOS Auto-Sync")
+
+	local unixMacBtn = createButton(unixCard, "macOS", 56, 18, { variant = "secondary", pill = true, fontSize = 10 })
+	unixMacBtn:SetPoint("TOPRIGHT", unixCard, "TOPRIGHT", -12, -7)
+	local unixLinuxBtn = createButton(unixCard, "Linux", 54, 18, { variant = "secondary", pill = true, fontSize = 10 })
+	unixLinuxBtn:SetPoint("RIGHT", unixMacBtn, "LEFT", -4, 0)
+	v2.unixOsMode = "linux"
+	v2.unixLinuxBtn = unixLinuxBtn
+	v2.unixMacBtn = unixMacBtn
+	v2.unixOsBtns = { linux = unixLinuxBtn, macos = unixMacBtn }
 
 	local unixSub = makeFs(unixCard, 10, "regular", "textSecondary")
 	unixSub:SetPoint("TOPLEFT", unixCard, "TOPLEFT", 14, -24)
@@ -2226,6 +2286,33 @@ local function buildSetupV2View(parent)
 	if unixNote.SetWordWrap then unixNote:SetWordWrap(true) end
 	unixNote:SetText("Uses isolated ~/.local/bin/mm-snapshots with SHA256 verification. Feed: github.com/JustBenji/MerchantMaster-SnapshotData")
 	v2.unixNote = unixNote
+
+	local function syncUnixCommands()
+		local CE = getCE()
+		local cmds = (CE and CE.INSTALL_COMMANDS_V2) or {}
+		local isMac = (v2.unixOsMode == "macos")
+		if unixLinuxBtn.SetActive then unixLinuxBtn:SetActive(not isMac) end
+		if unixMacBtn.SetActive then unixMacBtn:SetActive(isMac) end
+		local checkCmd = isMac
+			and (cmds.macosCheck or "python3 -m snapshot_builder pull-github --check-only")
+			or (cmds.linuxCheck or "")
+		local rebuildCmd = isMac and (cmds.macosRebuild or "") or (cmds.linuxRebuild or "")
+		local uninstallCmd = isMac and (cmds.macosUninstall or "") or (cmds.linuxUninstall or "")
+		if v2.linuxCheckBox and v2.linuxCheckBox.SetText then v2.linuxCheckBox:SetText(checkCmd) end
+		if v2.linuxRebuildBox and v2.linuxRebuildBox.SetText then v2.linuxRebuildBox:SetText(rebuildCmd) end
+		if v2.linuxUninstallBox and v2.linuxUninstallBox.SetText then v2.linuxUninstallBox:SetText(uninstallCmd) end
+		if isMac then
+			unixNote:SetText("Uses Python 3 snapshot_builder CLI on macOS (launchd background sync). Feed: github.com/JustBenji/MerchantMaster-SnapshotData")
+		else
+			unixNote:SetText("Uses isolated ~/.local/bin/mm-snapshots with SHA256 verification. Feed: github.com/JustBenji/MerchantMaster-SnapshotData")
+		end
+	end
+	function v2.setUnixOsMode(osKey)
+		v2.unixOsMode = (osKey == "macos") and "macos" or "linux"
+		syncUnixCommands()
+	end
+	unixLinuxBtn:SetScript("OnClick", function() v2.setUnixOsMode("linux") end)
+	unixMacBtn:SetScript("OnClick", function() v2.setUnixOsMode("macos") end)
 
 	local function applyDrawerLayout()
 		local open = v2.advExpanded == true
@@ -2471,9 +2558,7 @@ local function buildSetupV2View(parent)
 		if v2.winUninstallBox and v2.winUninstallBox.SetText then v2.winUninstallBox:SetText(cmds.windowsUninstall or "") end
 		if v2.linuxInstallBox and v2.linuxInstallBox.SetText then v2.linuxInstallBox:SetText(cmds.linux or "") end
 		if v2.macInstallBox and v2.macInstallBox.SetText then v2.macInstallBox:SetText(cmds.macos or "") end
-		if v2.linuxCheckBox and v2.linuxCheckBox.SetText then v2.linuxCheckBox:SetText(cmds.linuxCheck or "") end
-		if v2.linuxRebuildBox and v2.linuxRebuildBox.SetText then v2.linuxRebuildBox:SetText(cmds.linuxRebuild or "") end
-		if v2.linuxUninstallBox and v2.linuxUninstallBox.SetText then v2.linuxUninstallBox:SetText(cmds.linuxUninstall or "") end
+		syncUnixCommands()
 
 		v2.retheme()
 	end
@@ -2614,8 +2699,10 @@ local function buildSettingsView(parent)
 			btn:SetPoint("TOPLEFT", dbPriceCard, "TOPLEFT", 14, def.y)
 
 			local descFs = makeFs(dbPriceCard, 11, "regular", "textSecondary", "LEFT")
-			descFs:SetPoint("LEFT", btn, "RIGHT", 14, 0)
-			descFs:SetPoint("RIGHT", dbPriceCard, "RIGHT", -14, 0)
+			descFs:SetPoint("TOPLEFT", btn, "TOPRIGHT", 14, 0)
+			descFs:SetPoint("TOPRIGHT", dbPriceCard, "TOPRIGHT", -14, def.y)
+			descFs:SetHeight(24)
+			if descFs.SetJustifyV then descFs:SetJustifyV("MIDDLE") end
 			descFs:SetText(def.desc)
 
 			local modeKey = def.key
@@ -2754,7 +2841,11 @@ local function buildSettingsView(parent)
 		end)
 		cb:SetPoint("TOPLEFT", hostCard, "TOPLEFT", 14, yOff)
 		if cb.label and cb.label.SetPoint then
-			cb.label:SetPoint("RIGHT", hostCard, "RIGHT", -14, 0)
+			if cb.label.ClearAllPoints then cb.label:ClearAllPoints() end
+			cb.label:SetPoint("TOPLEFT", cb, "TOPRIGHT", 6, 0)
+			cb.label:SetPoint("TOPRIGHT", hostCard, "TOPRIGHT", -14, yOff)
+			if cb.label.SetHeight then cb.label:SetHeight(20) end
+			if cb.label.SetJustifyV then cb.label:SetJustifyV("MIDDLE") end
 		end
 		cb._get = getFn
 		if tipTitle then
@@ -3304,9 +3395,15 @@ local function buildMailView(parent)
 				if self.ClearFocus then self:ClearFocus() end
 				commitBox(self)
 			end)
-			box:SetScript("OnEditFocusLost", function(self)
-				commitBox(self)
-			end)
+			if box.HookScript then
+				box:HookScript("OnEditFocusLost", function(self)
+					commitBox(self)
+				end)
+			else
+				box:SetScript("OnEditFocusLost", function(self)
+					commitBox(self)
+				end)
+			end
 			box:SetScript("OnTextChanged", function(self, isUser)
 				syncClearBtn(self)
 				if isUser and not mv.syncing then
@@ -3510,7 +3607,10 @@ local function buildMailView(parent)
 		end)
 		cb:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 14, yOff)
 		if cb.label then
-			cb.label:SetPoint("RIGHT", rightCard, "RIGHT", -14, 0)
+			if cb.label.ClearAllPoints then cb.label:ClearAllPoints() end
+			cb.label:SetPoint("TOPLEFT", cb, "TOPRIGHT", 6, -3)
+			cb.label:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -14, yOff - 3)
+			if cb.label.SetJustifyV then cb.label:SetJustifyV("TOP") end
 			if cb.label.SetWordWrap then cb.label:SetWordWrap(true) end
 		end
 		if tipTitle then
@@ -3853,7 +3953,7 @@ local TOOLTIP_SECTIONS = {
 	{
 		title = "Inventory",
 		items = {
-			{ key = "anTooltipInventory", label = "Show Inventory section", parentKey = "anTooltips", tip = "Cross-character bag, bank, mail, and AH counts in tooltips (requires Accounting tooltips enabled)." },
+			{ key = "anTooltipInventory", label = "Show Inventory section", tip = "Cross-character bag, bank, mail, and AH counts in tooltips." },
 			{ key = "ttInvByChar",        label = "Per-character breakdown", indent = true, parentKey = "anTooltipInventory", tip = "Lists each character's owned quantities above the Total Inventory line." },
 			{ key = "ttInvHideZero",      label = "Hide zero-count alts", indent = true, parentKey = "anTooltipInventory", tip = "Omits characters that currently hold 0 of the hovered item." },
 			{ key = "ttInvCompact",       label = "Compact inventory line format", indent = true, parentKey = "anTooltipInventory", tip = "Uses compact counts like '42 (12 bags, 20 bank, 0 mail, 10 AH)' instead of verbose labels." },
@@ -3905,7 +4005,7 @@ local function buildFallbackTooltipPreview(sampleKey, getPref)
 	local cOn = getPref("tooltipCraftCost") == true
 	local deOn = getPref("tooltipDEValue") ~= false
 	local aOn = getPref("anTooltips") ~= false
-	local iOn = aOn and getPref("anTooltipInventory") ~= false
+	local iOn = getPref("anTooltipInventory") ~= false
 	return {
 		header = { name = name, qualityRGB = qRGB, subtitle = sub, sellPrice = sell },
 		rows = {
@@ -4237,7 +4337,7 @@ local function buildTooltipsView(parent)
 				local key = item.key
 				local cb = createCheck(optChild, item.label, 11, function(_, on)
 					setPref(key, on)
-				end)
+				end, { preserveLabelColor = true })
 				local xOff = item.indent and 22 or 8
 				cb:SetPoint("TOPLEFT", optChild, "TOPLEFT", xOff, -y)
 				if item.tip then
@@ -5608,13 +5708,13 @@ local function buildCurrencyView(parent)
 	local cv = {
 		frame = frame,
 		catBtns = {},
-		sectionMenuBtns = {},
 		colorBtns = {},
 		unitBtns = {},
 		formatBtns = {},
 		previewRows = {},
 		overrideRows = {},
 		_syncingPattern = false,
+		_lastPatternAppliedMsg = nil,
 	}
 
 	local CATEGORIES = {
@@ -5719,8 +5819,10 @@ local function buildCurrencyView(parent)
 	cv.sectionBtn = sectionBtn
 
 	local sourceBadge = makeFs(leftCard, 10, "semibold", "textSecondary", "RIGHT")
-	sourceBadge:SetPoint("LEFT", sectionBtn, "RIGHT", 8, 0)
-	sourceBadge:SetPoint("RIGHT", leftCard, "TOPRIGHT", -14, -96)
+	sourceBadge:SetPoint("TOPLEFT", sectionBtn, "TOPRIGHT", 8, 0)
+	sourceBadge:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -84)
+	sourceBadge:SetHeight(24)
+	if sourceBadge.SetJustifyV then sourceBadge:SetJustifyV("MIDDLE") end
 	sourceBadge:SetText("Built-in Default")
 	cv.sourceBadge = sourceBadge
 
@@ -5731,74 +5833,27 @@ local function buildCurrencyView(parent)
 	if sectionHintFs.SetWordWrap then sectionHintFs:SetWordWrap(true) end
 	cv.sectionHintFs = sectionHintFs
 
-	-- Section picker popup
-	local sectionMenu = createSurfaceCard(frame, "glass_r12", "cardAltBg")
-	sectionMenu:SetPoint("TOPLEFT", sectionBtn, "BOTTOMLEFT", 0, -4)
-	sectionMenu:SetWidth(332)
-	sectionMenu:SetHeight(80)
-	if frame.GetFrameLevel and sectionMenu.SetFrameLevel then
-		sectionMenu:SetFrameLevel(frame:GetFrameLevel() + 30)
-	end
-	sectionMenu:Hide()
-	cv.sectionMenu = sectionMenu
-
-	for idx = 1, 16 do
-		local mBtn = CreateFrame("Button", nil, sectionMenu)
-		mBtn:SetHeight(22)
-		mBtn:SetPoint("TOPLEFT", sectionMenu, "TOPLEFT", 6, -(6 + (idx - 1) * 23))
-		mBtn:SetPoint("TOPRIGHT", sectionMenu, "TOPRIGHT", -6, -(6 + (idx - 1) * 23))
-		local bg = mBtn:CreateTexture(nil, "BACKGROUND", nil, 1)
-		bg:SetAllPoints(mBtn)
-		bg:SetColorTexture(0, 0, 0, 0)
-		local lbl = makeFs(mBtn, 11, "regular", "text", "LEFT")
-		lbl:SetPoint("LEFT", mBtn, "LEFT", 8, 0)
-		local tag = makeFs(mBtn, 10, "semibold", "textSecondary", "RIGHT")
-		tag:SetPoint("RIGHT", mBtn, "RIGHT", -8, 0)
-		lbl:SetPoint("RIGHT", tag, "LEFT", -6, 0)
-		if lbl.SetWordWrap then lbl:SetWordWrap(false) end
-		if tag.SetWordWrap then tag:SetWordWrap(false) end
-		mBtn:SetScript("OnClick", function(self)
-			sectionMenu:Hide()
-			if self.secKey then
-				cv.selectSection(self.secKey)
-			end
-		end)
-		mBtn:Hide()
-		cv.sectionMenuBtns[idx] = { frame = mBtn, bg = bg, labelFs = lbl, tagFs = tag, secKey = nil }
-	end
-
-	sectionBtn:SetScript("OnClick", function()
-		if sectionMenu:IsShown() then
-			sectionMenu:Hide()
-			return
-		end
+	sectionBtn:SetScript("OnClick", function(self)
 		local T = getTheme()
+		if not (T and type(T.OpenDropDown) == "function") then return end
 		local list = (T and T.CURRENCY_SECTIONS) or {}
 		local pal = getPal()
 		local cat = state.currencyCategory or "Global"
-		local count = 0
+		local opts = {}
 		for _, sec in ipairs(list) do
-			if sec.group == cat and count < #cv.sectionMenuBtns then
-				count = count + 1
-				local row = cv.sectionMenuBtns[count]
-				row.secKey = sec.key
-				row.labelFs:SetText(sec.label or sec.key)
+			if sec.group == cat then
 				local tagText, tagHexKey = sectionStatusTag(sec.key)
-				row.tagFs:SetText(ns.Theme.WrapPalColor(tagHexKey, tagText, pal))
-				if sec.key == state.currencySection then
-					local ab = pal.accentBlue or { 0.24, 0.64, 0.98 }
-					row.bg:SetColorTexture(ab[1], ab[2], ab[3], 0.18)
-				else
-					row.bg:SetColorTexture(0, 0, 0, 0)
-				end
-				row.frame:Show()
+				opts[#opts + 1] = {
+					key = sec.key,
+					label = format("%s  %s", sec.label or sec.key, ns.Theme.WrapPalColor(tagHexKey, "[" .. tagText .. "]", pal)),
+				}
 			end
 		end
-		for i = count + 1, #cv.sectionMenuBtns do
-			cv.sectionMenuBtns[i].frame:Hide()
-		end
-		sectionMenu:SetHeight(max(36, 12 + count * 23))
-		sectionMenu:Show()
+		T.OpenDropDown(self, opts, state.currencySection, function(pickedKey)
+			if pickedKey then
+				cv.selectSection(pickedKey)
+			end
+		end, 332)
 	end)
 
 	-- Inheritance & group actions
@@ -5989,8 +6044,10 @@ local function buildCurrencyView(parent)
 	cv.hideLeadingZerosBtn = hideLeadingZerosBtn
 
 	local hideLeadingZerosHintFs = makeFs(leftCard, 10, "regular", "textSecondary", "LEFT")
-	hideLeadingZerosHintFs:SetPoint("LEFT", hideLeadingZerosBtn, "RIGHT", 8, 0)
-	hideLeadingZerosHintFs:SetPoint("RIGHT", leftCard, "RIGHT", -12, 0)
+	hideLeadingZerosHintFs:SetPoint("TOPLEFT", hideLeadingZerosBtn, "TOPRIGHT", 8, 0)
+	hideLeadingZerosHintFs:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, -356)
+	hideLeadingZerosHintFs:SetHeight(24)
+	if hideLeadingZerosHintFs.SetJustifyV then hideLeadingZerosHintFs:SetJustifyV("MIDDLE") end
 	hideLeadingZerosHintFs:SetText("")
 	cv.hideLeadingZerosHintFs = hideLeadingZerosHintFs
 
@@ -6022,16 +6079,20 @@ local function buildCurrencyView(parent)
 	local function applyCustomPattern()
 		local trimmed, valid = validatePatternInput(customPatternBox:GetText() or "")
 		if not valid then
+			cv._lastPatternAppliedMsg = nil
 			return false
 		end
+		local msg = "Applied: " .. trimmed
+		cv._lastPatternAppliedMsg = msg
 		applySectionPatch({ formatMode = "custom", customPattern = trimmed })
-		validatePatternInput(trimmed, "Applied: " .. trimmed)
+		validatePatternInput(trimmed, msg)
 		return true
 	end
 
 	customPatternBox = createSingleLineBox(leftCard, 152, 24, function(box)
 		if cv._syncingPattern then return end
 		cv._editingPattern = true
+		cv._lastPatternAppliedMsg = nil
 		local trimmed, valid = validatePatternInput(box:GetText() or "")
 		if valid then
 			state.currencyPreview.customPattern = trimmed
@@ -6061,8 +6122,10 @@ local function buildCurrencyView(parent)
 	cv.applyPatternBtn = applyPatternBtn
 
 	patternStatusFs = makeFs(leftCard, 10, "regular", "textSecondary", "LEFT")
-	patternStatusFs:SetPoint("LEFT", applyPatternBtn, "RIGHT", 8, 0)
-	patternStatusFs:SetPoint("RIGHT", leftCard, "RIGHT", -12, 0)
+	patternStatusFs:SetPoint("TOPLEFT", applyPatternBtn, "TOPRIGHT", 8, 0)
+	patternStatusFs:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -12, -410)
+	patternStatusFs:SetHeight(24)
+	if patternStatusFs.SetJustifyV then patternStatusFs:SetJustifyV("MIDDLE") end
 	patternStatusFs:SetText("")
 	cv.patternStatusFs = patternStatusFs
 
@@ -6078,6 +6141,7 @@ local function buildCurrencyView(parent)
 		elseif T and type(T.ClearCurrencySectionOverride) == "function" then
 			T.ClearCurrencySectionOverride(secKey, false)
 		end
+		cv._lastPatternAppliedMsg = nil
 		patternStatusFs:SetText("")
 		cv.sync()
 	end)
@@ -6096,6 +6160,7 @@ local function buildCurrencyView(parent)
 		elseif T and type(T.ResetAllCurrencyConfig) == "function" then
 			T.ResetAllCurrencyConfig()
 		end
+		cv._lastPatternAppliedMsg = nil
 		patternStatusFs:SetText("")
 		cv.sync()
 	end)
@@ -6107,12 +6172,23 @@ local function buildCurrencyView(parent)
 		obj = resetSectionBtn, x = 14, y = 452,
 		restore = { "BOTTOMLEFT", "BOTTOMLEFT", 14, 14 },
 	}, function()
-		local list = { cv.sectionBtn, cv.inheritBtn, cv.hideLeadingZerosBtn, cv.customPatternBox }
+		local list = { cv.sectionBtn, cv.sourceBadge, cv.inheritBtn, cv.hideLeadingZerosBtn, cv.hideLeadingZerosHintFs, cv.customPatternBox, cv.patternStatusFs }
 		for _, tbl in ipairs({ cv.catBtns, cv.colorBtns, cv.unitBtns, cv.formatBtns }) do
 			for _, b in pairs(tbl) do list[#list + 1] = b end
 		end
 		return list
 	end)
+	do
+		local origSetOffset = cv.vscroll.setOffset
+		cv.vscroll.setOffset = function(v)
+			local T = getTheme()
+			local dd = T and type(T.GetDropDownMenu) == "function" and T.GetDropDownMenu() or nil
+			if dd and dd.owner == sectionBtn and type(T.CloseDropDown) == "function" then
+				T.CloseDropDown()
+			end
+			return origSetOffset(v)
+		end
+	end
 
 	-- Right Card: Live Preview & Active Overrides
 	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
@@ -6300,7 +6376,10 @@ local function buildCurrencyView(parent)
 		state.currencySection = info.key
 		state.currencyCategory = info.group or "Global"
 		clearHoverPreview()
-		sectionMenu:Hide()
+		local dd = T and type(T.GetDropDownMenu) == "function" and T.GetDropDownMenu() or nil
+		if dd and dd.owner == sectionBtn and type(T.CloseDropDown) == "function" then
+			T.CloseDropDown()
+		end
 		cv.sync()
 	end
 
@@ -6450,6 +6529,9 @@ local function buildCurrencyView(parent)
 			end
 			cv._syncingPattern = false
 		end
+		if patternStatusFs and (patternStatusFs.GetText and (patternStatusFs:GetText() or "") ~= "") then
+			validatePatternInput(customPatternBox:GetText() or "", cv._lastPatternAppliedMsg)
+		end
 
 		-- Refresh Active Overrides list
 		local sections = (T and T.CURRENCY_SECTIONS) or {}
@@ -6508,7 +6590,11 @@ local function buildCurrencyView(parent)
 	if frame.HookScript then
 		frame:HookScript("OnHide", function()
 			clearHoverPreview()
-			sectionMenu:Hide()
+			local T = getTheme()
+			local dd = T and type(T.GetDropDownMenu) == "function" and T.GetDropDownMenu() or nil
+			if dd and dd.owner == sectionBtn and type(T.CloseDropDown) == "function" then
+				T.CloseDropDown()
+			end
 		end)
 	end
 
@@ -7353,10 +7439,20 @@ local function buildSubTabBar(root)
 					btn:ClearAllPoints()
 					btn:SetPoint("LEFT", bar, "LEFT", x, 0)
 				end
+				local lbl = btn._mmLabel or btn.fs
+				if lbl and lbl.ClearAllPoints and lbl.SetPoint then
+					lbl:ClearAllPoints()
+					lbl:SetPoint("LEFT", btn, "LEFT", 4, 0)
+					lbl:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+					if lbl.SetWordWrap then lbl:SetWordWrap(false) end
+				end
 				x = x + bw + gap
 			end
 		end
 		bar.rightStart = x + 4
+		if bar._activeKey and type(bar.SetActiveKey) == "function" then
+			bar:SetActiveKey(bar._activeKey)
+		end
 	end
 end
 
@@ -7551,8 +7647,13 @@ function UI.Show(subTab)
 			state.systemSubBar:Hide()
 		end
 	end
-	if target ~= "console_currency" and state.currencyView and state.currencyView.sectionMenu then
-		state.currencyView.sectionMenu:Hide()
+	if target ~= "console_currency" then
+		local T = getTheme()
+		local secBtn = state.currencyView and state.currencyView.sectionBtn or nil
+		local dd = T and type(T.GetDropDownMenu) == "function" and T.GetDropDownMenu() or nil
+		if secBtn and dd and dd.owner == secBtn and type(T.CloseDropDown) == "function" then
+			T.CloseDropDown()
+		end
 	end
 	if prevTab ~= target then
 		if type(state.uiPreview) == "table" then
@@ -7586,8 +7687,11 @@ end
 
 function UI.Hide()
 	state.dirty = true
-	if state.currencyView and state.currencyView.sectionMenu then
-		state.currencyView.sectionMenu:Hide()
+	local T = getTheme()
+	local secBtn = state.currencyView and state.currencyView.sectionBtn or nil
+	local dd = T and type(T.GetDropDownMenu) == "function" and T.GetDropDownMenu() or nil
+	if secBtn and dd and dd.owner == secBtn and type(T.CloseDropDown) == "function" then
+		T.CloseDropDown()
 	end
 	if state.dataView and type(state.dataView.resetArmed) == "function" then
 		state.dataView.resetArmed()
@@ -7632,6 +7736,14 @@ end
 function UI.ApplyTheme()
 	if not state.built then return end
 	applyThemeSlice(1, 1, 1, 1)
+	local _, mode = getPal()
+	local isLight = (mode == "light")
+	for _, v in ipairs({ state.uiView, state.currencyView }) do
+		local bar = v and v.vscroll and v.vscroll.bar
+		if bar and type(bar.PaintTheme) == "function" then
+			bar:PaintTheme(isLight)
+		end
+	end
 	if state.dataView and state.dataView.actionStatusFs then
 		setStatusMsg(state.actionStatus, state.actionStatusVariant)
 	end

@@ -759,10 +759,10 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			local zoneKind = nil
 			if idx < bLo and lots > lHi and lHi > 0 then
 				zoneKind = "buy"
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "buy", size = 7 }
 			elseif idx > bHi and lHi > 0 and ((lLo > 0 and lots < lLo) or (lLo == 0 and lots <= 1)) then
 				zoneKind = "sell"
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "sell", size = 7 }
 			end
 
 			points[pIdx] = {
@@ -871,7 +871,6 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 					label = zLbl,
 					value = bestZoneIdx,
 					kind = bestZoneKind,
-					color = (bestZoneKind == "buy") and { 0.14, 0.84, 0.46, 1.0 } or { 0.96, 0.30, 0.28, 1.0 },
 					size = 7,
 				}
 			end
@@ -1187,6 +1186,7 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 		return {
 			hasData = false,
 			isFallback = true,
+			fallbackToAll = false,
 			segKey = segKey,
 			segLabel = SEG_LABELS[segKey] or "All Realm",
 		}

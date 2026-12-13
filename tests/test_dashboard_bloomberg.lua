@@ -1015,19 +1015,22 @@ do
 	local page2FirstKey = stocks[st.railOffset + 1] and stocks[st.railOffset + 1].key
 	check(page2FirstKey ~= nil and page2FirstKey ~= firstTileKeyPage1, "Page 2 exposes fresh stock at slot 1")
 	rp.tiles[1]._outAg:_Finish()
-	local _, _, _, startX, _ = rp.tiles[1]:GetPoint(1)
+	local _, _, _, btnStartX, _ = rp.tiles[1]:GetPoint(1)
+	local animBox1 = rp.tiles[1]._content or rp.tiles[1]
+	local _, _, _, startX, _ = animBox1:GetPoint(1)
 	check(rp.tiles[1]._stock and rp.tiles[1]._stock.key == page2FirstKey,
 		"Out OnFinished rebinds tile 1 to fresh Page 2 stock")
-	check(startX == slideDist and rp.tiles[1]:GetAlpha() == 0,
-		"Tile 1 stages off right edge (+dx, alpha=0) before sliding in left")
+	check(btnStartX == 0 and startX == slideDist and animBox1:GetAlpha() == 0,
+		"Tile 1 keeps Button at x=0 while inner content stages off right edge (+dx, alpha=0) before sliding in left")
 	check(rp.tiles[1]._inAg:IsPlaying() == true and rp.tiles[1]._inTr._offsetX == -slideDist,
 		"Tile 1 starts slide-in animation to the left (-dx)")
 
 	-- Finishing in-animation lands cleanly at x=0, alpha=1
 	rp.tiles[1]._inAg:_Finish()
 	local _, _, _, landX, _ = rp.tiles[1]:GetPoint(1)
-	check(landX == 0 and rp.tiles[1]:GetAlpha() == 1 and not rp.tiles[1]._inAg:IsPlaying(),
-		"In OnFinished settles tile 1 back at x=0, alpha=1")
+	local _, _, _, boxLandX, _ = animBox1:GetPoint(1)
+	check(landX == 0 and (boxLandX or 0) == 0 and animBox1:GetAlpha() == 1 and not rp.tiles[1]._inAg:IsPlaying(),
+		"In OnFinished settles tile 1 and inner content back at x=0, alpha=1")
 	for i = 2, vis do
 		if rp.tiles[i]._outAg:IsPlaying() then rp.tiles[i]._outAg:_Finish() end
 		if rp.tiles[i]._inAg:IsPlaying() then rp.tiles[i]._inAg:_Finish() end
@@ -6269,6 +6272,224 @@ do
 	local mpSt = snapMP and snapMP.stocksByKey and snapMP.stocksByKey["recipe:998877"]
 	check(mpSt and mpSt.recipe and mpSt.recipe.name == "MP Indexed Recipe",
 		"UI-089: lookupRecipeBySpell resolves O(1) via ns.MP.RECIPES_BY_SPELL")
+end
+
+-- Phase 5 Polish: UI-102 (rangeSeg), UI-103 (story cartName/targetName, sales:best recipe stockKey, LeftButton guard, strict selectedStock timing),
+--                 UI-104 (tile inner content slide, OnDoubleClick LeftButton, selectedKey fallback sync, greetingFs SetWidth(0), skinKey _modeSig,
+--                         rail filter SelectStock, gated showNewsTooltip hint, fitTextToWidth on single-line headlines incl. tips)
+do
+	resetState(BASE_NOW)
+	local priceBank5, priceMap5 = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMap5)
+
+	-- UI-103: H.buildHeadlines sets cartName/targetName and resolves sales:best stockKey against allStocks by itemID
+	local mockStocks = {
+		{
+			key = "recipe:12622", kind = "recipe", itemID = 10504, spellID = 12622,
+			name = "Green Lens", shortName = "Green Lens",
+			craftCount = 5, craftCost = 180000, ledgerAvgCraftCost = 120000, craftDeltaPct = 50.0,
+			topDriverID = 4304, topDriverName = "Thick Leather", topDriverQty = 4, topDriverPct = 20.0,
+			ahPrice = 250000, primaryPrice = 250000, vol = 10,
+			bestSellText = "--", bestBuyText = "--",
+		},
+		{
+			key = "item:4304", kind = "item", itemID = 4304,
+			name = "Thick Leather", shortName = "Thick Leather",
+			buyCount = 20, ledgerAvgBuyPrice = 1000, ahPrice = 700, primaryPrice = 700, buyDeltaPct = -30.0,
+			vol = 50, bestSellText = "Fri 19:00", bestBuyText = "Mon 06:00",
+		},
+	}
+	local mockSum = {
+		todaySalesCount = 1, todayProfit = 50000, rangeTotalProfit = 50000, rangeSalesCount = 1,
+		bestSingleSale = { itemID = 10504, name = "Green Lens", qty = 1, profit = 50000, net = 200000, cogs = 150000, day = "2026-11-20" },
+	}
+	local stories5 = BModel.BuildHeadlines(mockStocks, mockSum, "7d", 1, 1, true, ECON)
+	local byId5 = {}
+	for _, s in ipairs(stories5) do byId5[s.id] = s end
+	check(byId5["cost:recipe:12622"] and byId5["cost:recipe:12622"].cartName == "Thick Leather"
+		and byId5["cost:recipe:12622"].targetName == "Green Lens",
+		"UI-103: cost story sets cartName=topDriverName and targetName=stock.name")
+	check(byId5["deal_buy:item:4304"] and byId5["deal_buy:item:4304"].cartName == "Thick Leather"
+		and byId5["deal_buy:item:4304"].targetName == "Thick Leather",
+		"UI-103: deal_buy story sets cartName and targetName to item name")
+	check(byId5["sales:best"] and byId5["sales:best"].stockKey == "recipe:12622"
+		and byId5["sales:best"].spellID == 12622 and byId5["sales:best"].targetName == "Green Lens",
+		"UI-103: sales:best resolves stockKey='recipe:12622' against allStocks by itemID (got " .. tostring(byId5["sales:best"] and byId5["sales:best"].stockKey) .. ")")
+
+	-- UI-103: BuildSnapshot/buildKpisAndTiming scopes bestSellText/bestBuyText strictly to selectedStock -> '--' when absent
+	WL.Add({ kind = "item", itemID = 10504 })
+	WL.Add({ kind = "item", itemID = 4304 })
+	local origGetHM5 = ns.Pricing and ns.Pricing.GetItemHeatmap
+	if ns.Pricing then
+		ns.Pricing.GetItemHeatmap = function(id)
+			if id == 4304 then
+				return {
+					bestSell = { dow = 5, hour = 19, avgPrice = 1200 },
+					bestBuy = { dow = 1, hour = 6, avgPrice = 600 },
+				}
+			end
+			return nil
+		end
+	end
+	local snapHm5 = BModel.BuildSnapshot(ECON, "7d", "all", "item:10504", BASE_NOW, { priceBank = priceBank5 })
+	if ns.Pricing then ns.Pricing.GetItemHeatmap = origGetHM5 end
+	local tm5 = snapHm5 and snapHm5.timing or {}
+	check(tm5.bestSellText == "--" and tm5.bestBuyText == "--" and tm5.snapshotActive == true,
+		"UI-103: buildKpisAndTiming keeps bestSellText/bestBuyText='--' when selectedStock has no heatmap while preserving snapshotActive=true (sell="
+		.. tostring(tm5.bestSellText) .. ", buy=" .. tostring(tm5.bestBuyText) .. ", active=" .. tostring(tm5.snapshotActive) .. ")")
+
+	-- UI-102 + UI-103 + UI-104 live view checks
+	local deepCalls5, cartCalls5 = {}, {}
+	local host5 = CreateFrame("Frame", "MMTestBloombergP5Host", UIParent)
+	host5:SetSize(1280, 720)
+	host5:Show()
+	local view5 = BUI.Create(host5, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBank5 end,
+		getPlayerName = function() return "VeryLongGoblinTraderNameForBannerCheck" end,
+		onOpenDeepAnalysis = function(spec) deepCalls5[#deepCalls5 + 1] = spec end,
+		onAddToCart = function(id, qty, name) cartCalls5[#cartCalls5 + 1] = { id = id, qty = qty, name = name } end,
+	})
+	view5:Layout(1280, 720)
+	view5:Show()
+	view5:Refresh(true, BASE_NOW)
+	local ctx5 = view5._ctx
+	local st5 = view5:GetState()
+
+	-- UI-102: rangeSeg widths 36/34/38/38 (matching Brief)
+	local rBtns5 = ctx5.rangeSeg and ctx5.rangeSeg.buttons
+	check(rBtns5 and rBtns5["24h"]:GetWidth() >= 36 and rBtns5["7d"]:GetWidth() >= 34
+		and rBtns5["14d"]:GetWidth() >= 38 and rBtns5["30d"]:GetWidth() >= 38,
+		"UI-102: Bloomberg rangeSeg buttons meet 36/34/38/38 minimum widths")
+	local fhB5 = io.open(addonDir .. "UI_DashboardBloomberg.lua", "rb")
+	local srcB5 = fhB5 and fhB5:read("*a") or ""
+	if fhB5 then fhB5:close() end
+	check(srcB5:find('{ key = "24h", label = "24h", width = 36 }', 1, true) ~= nil
+		and srcB5:find('{ key = "7d",  label = "7d",  width = 34 }', 1, true) ~= nil
+		and srcB5:find('{ key = "14d", label = "14d", width = 38 }', 1, true) ~= nil
+		and srcB5:find('{ key = "30d", label = "30d", width = 38 }', 1, true) ~= nil,
+		"UI-102: Bloomberg rangeSeg config matches Brief 36/34/38/38 widths")
+
+	-- UI-103: news row:OnClick guards LeftButton, uses targetName for openDeep & cartName for Shift-click
+	local row1 = ctx5.news.rows[1]
+	row1._story = byId5["cost:recipe:12622"]
+	row1:GetScript("OnClick")(row1, "RightButton")
+	check(#deepCalls5 == 0, "UI-103: news row:OnClick ignores RightButton")
+	row1:GetScript("OnClick")(row1, "LeftButton")
+	check(#deepCalls5 == 1 and deepCalls5[1].name == "Green Lens",
+		"UI-103: news row Left-click passes story.targetName ('Green Lens') to openDeep")
+	local origShift5 = _G.IsShiftKeyDown
+	_G.IsShiftKeyDown = function() return true end
+	row1:GetScript("OnClick")(row1, "LeftButton")
+	_G.IsShiftKeyDown = origShift5
+	check(#cartCalls5 == 1 and cartCalls5[1].name == "Thick Leather",
+		"UI-103: news row Shift-click passes story.cartName ('Thick Leather') to addToCart")
+
+	-- UI-103: renderTiming & timing.panel OnEnter strictly scope to selectedStock ('--' when absent)
+	st5.snap.timing.bestSellText = "Fri 19:00"
+	st5.snap.timing.bestBuyText = "Mon 06:00"
+	st5.selectedStock = mockStocks[1]
+	BUI._Render.renderTiming(ctx5)
+	local l1Txt5 = tostring(ctx5.timing.line1:GetText() or "")
+	check(l1Txt5:find("Fri 19:00", 1, true) == nil and l1Txt5:find("--", 1, true) ~= nil,
+		"UI-103: renderTiming shows '--' when selectedStock has no heatmap instead of unrelated timing fallback ('" .. l1Txt5 .. "')")
+	local tt5 = {}
+	local origGT5 = _G.GameTooltip
+	_G.GameTooltip = {
+		SetOwner = function() tt5 = {} end,
+		ClearLines = function() tt5 = {} end,
+		AddLine = function(_, t) tt5[#tt5 + 1] = tostring(t) end,
+		AddDoubleLine = function(_, l, r) tt5[#tt5 + 1] = tostring(l) .. "=" .. tostring(r) end,
+		Show = function() end,
+		Hide = function() end,
+	}
+	ctx5.timing.panel:GetScript("OnEnter")(ctx5.timing.panel)
+	local tmTip5 = table.concat(tt5, " | ")
+	check(tmTip5:find("Best Sell=--", 1, true) ~= nil and tmTip5:find("Best Buy=--", 1, true) ~= nil,
+		"UI-103: timing panel tooltip shows '--' when selectedStock has no heatmap (" .. tmTip5 .. ")")
+
+	-- UI-104 (1): animateRailTransition keeps tile Button anchored at x=0 while translating tile._content
+	local origAnimOff = _G.MerchantMasterDB and _G.MerchantMasterDB.disableAnimations
+	if _G.MerchantMasterDB then _G.MerchantMasterDB.disableAnimations = false end
+	st5.snap.stocks = mockStocks
+	st5.snap.allStocks = mockStocks
+	BUI._Render.renderRail(ctx5)
+	local t1 = ctx5.rail.tiles[1]
+	t1:Hide()
+	BUI._Render.animateRailTransition(ctx5, 0)
+	local _, _, _, tx1 = t1:GetPoint(1)
+	local _, _, _, cx1 = t1._content:GetPoint(1)
+	check(tx1 == 0 and (cx1 or 0) > 0,
+		"UI-104: animateRailTransition keeps tile Button at x=0 while translating tile._content (tx=" .. tostring(tx1) .. ", cx=" .. tostring(cx1) .. ")")
+	BUI._H.cancelRailAnim(ctx5)
+	if _G.MerchantMasterDB then _G.MerchantMasterDB.disableAnimations = origAnimOff end
+
+	-- UI-104 (2): tile:OnDoubleClick guards LeftButton
+	st5.pinnedKey = nil
+	t1._stock = mockStocks[2]
+	t1:GetScript("OnDoubleClick")(t1, "RightButton")
+	check(st5.pinnedKey == nil, "UI-104: tile:OnDoubleClick ignores RightButton")
+	t1:GetScript("OnDoubleClick")(t1, "LeftButton")
+	check(st5.pinnedKey == "item:4304", "UI-104: tile:OnDoubleClick pins stock on LeftButton")
+
+	-- UI-104 (3): renderSpotlight & SelectStock sync selectedKey on fallback
+	st5.snap.stocks = mockStocks
+	st5.snap.allStocks = mockStocks
+	st5.snap.selectedStock = nil
+	st5.selectedKey = "item:999999"
+	BUI._Render.renderSpotlight(ctx5)
+	check(st5.selectedKey == mockStocks[1].key and st5.selectedKey == (st5.selectedStock and st5.selectedStock.key),
+		"UI-104: renderSpotlight syncs selectedKey on fallback (got " .. tostring(st5.selectedKey) .. ")")
+	st5.snap.selectedStock = nil
+	view5:SelectStock("item:888888", false)
+	check(st5.selectedKey == mockStocks[1].key and st5.selectedKey == (st5.selectedStock and st5.selectedStock.key),
+		"UI-104: SelectStock syncs selectedKey on fallback (got " .. tostring(st5.selectedKey) .. ")")
+
+	-- UI-104 (4): layoutBanner resets greetingFs:SetWidth(0) before measuring
+	local gFs5 = ctx5.greetingFs
+	local origGSetW5 = gFs5.SetWidth
+	local sawResetZero5 = false
+	gFs5.SetWidth = function(self, w)
+		if w == 0 then sawResetZero5 = true end
+		return origGSetW5(self, w)
+	end
+	BUI._Render.layoutBanner(ctx5, 1280, 32)
+	gFs5.SetWidth = origGSetW5
+	check(sawResetZero5, "UI-104: layoutBanner calls greetingFs:SetWidth(0) before measuring")
+
+	-- UI-104 (5): row._modeSig includes skinKey and applyThemeView clears it
+	BUI._Render.renderNews(ctx5)
+	local sig5 = ctx5.news.rows[1]._modeSig
+	check(type(sig5) == "string" and select(2, sig5:gsub(":", "")) >= 2,
+		"UI-104: renderNews row._modeSig includes skinKey (got '" .. tostring(sig5) .. "')")
+	BUI._Render.applyThemeView(ctx5, true)
+	check(ctx5.news.rows[1]._modeSig == nil,
+		"UI-104: applyThemeView clears row._modeSig")
+
+	-- UI-104 (6): rail filter click calls SelectStock and populates Spotlight when selectedKey is nil
+	st5.selectedKey = nil
+	st5.selectedStock = nil
+	ctx5.rail.filterBtns[1]:Click("LeftButton")
+	check(st5.selectedKey == mockStocks[1].key and st5.selectedStock == mockStocks[1]
+		and ctx5.spot.titleFs:GetText() == mockStocks[1].name,
+		"UI-104: rail filter click calls SelectStock and populates Spotlight")
+
+	-- UI-104 (7): showNewsTooltip gates click hint on clickable stories
+	row1._story = { id = "tip:watchlist", title = "Tip", detail = "Detail" }
+	BUI._Render.showNewsTooltip(ctx5, row1)
+	local tipJoined5 = table.concat(tt5, " | ")
+	check(tipJoined5:find("Left-click", 1, true) == nil and tipJoined5:find("Shift-click", 1, true) == nil,
+		"UI-104: showNewsTooltip omits click hint on non-clickable tip row (" .. tipJoined5 .. ")")
+
+	-- UI-104 (8): formatHeadlineTitle routes single-line headlines including tip:* through fitTextToWidth
+	local tipFit = BUI._H.formatHeadlineTitle({ id = "tip:watchlist" }, 110, 6.2, row1.titleFs)
+	check(tostring(tipFit):sub(-3) == "...",
+		"UI-104: formatHeadlineTitle truncates tip:* via fitTextToWidth at narrow width (got '" .. tostring(tipFit) .. "')")
+
+	_G.GameTooltip = origGT5
+	view5:Hide()
+	host5:Hide()
+	restoreMarketHooks()
 end
 
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

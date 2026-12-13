@@ -1921,7 +1921,10 @@ local function setBuyQuantity(itemID)
 	local name = itemID and ns.ItemName(itemID)
 	local w = app.wanted
 	local matchedWanted = w and w.dispatched and ((w.itemID and w.itemID == itemID) or (name and w.name and w.name:lower() == name:lower()))
+	local bagsTabVisible = app.activeTab == "bags" and app.panel and app.panel.IsShown and app.panel:IsShown()
+	if not matchedWanted and not bagsTabVisible then return end
 	local qty = matchedWanted and w.qty or (name and missingFor(name) or 0)
+	if matchedWanted then w.dispatched = nil end
 	if not qty or qty <= 0 then return end
 	if AuctionHouseFrame and AuctionHouseFrame.TriggerEvent and AuctionHouseFrameMixin and AuctionHouseFrameMixin.Event then
 		AuctionHouseFrame:TriggerEvent(AuctionHouseFrameMixin.Event.CommoditiesQuantitySelectionChanged, qty)
@@ -5447,20 +5450,20 @@ do
 		local stKey = orderFlow.activeStage or "ah"
 		local stats = OrderFlow.GetStageStats(stKey)
 		if stats and not stats.empty and stats.complete then
+			if OrderFlow.IsPipelineComplete and OrderFlow.IsPipelineComplete() then
+				orderFlow.stageCompletePrompt = {
+					from = stKey,
+					action = "clear_queue",
+					label = "Clear Queue ->",
+				}
+				return
+			end
 			local nextKey = OrderFlow.GetNextIncompleteStage(stKey)
 			if nextKey then
 				orderFlow.stageCompletePrompt = {
 					from = stKey,
 					nextStage = nextKey,
 					label = "Next: " .. (STAGE_LABEL_BY_KEY[nextKey] or nextKey) .. " ->",
-				}
-				return
-			end
-			if OrderFlow.IsPipelineComplete and OrderFlow.IsPipelineComplete() then
-				orderFlow.stageCompletePrompt = {
-					from = stKey,
-					action = "clear_queue",
-					label = "Clear Queue ->",
 				}
 				return
 			end
@@ -7413,7 +7416,7 @@ do
 			}
 		elseif stageKey == "craft" then
 			local crSt = orderFlow.stages.craft
-			local total, done, remaining = 0, 0, 0
+			local total, done, remaining, ready = 0, 0, 0, 0
 			local totalUnits, doneUnits, remainingUnits = 0, 0, 0
 			for _, t in ipairs(crSt.tasks or {}) do
 				total = total + 1
@@ -7427,12 +7430,17 @@ do
 				else
 					remaining = remaining + 1
 					remainingUnits = remainingUnits + rem
+					local rd = OrderFlow.ComputeTaskReadiness and OrderFlow.ComputeTaskReadiness(t) or nil
+					if rd and (rd.canCraftNow or 0) > 0 then
+						ready = ready + 1
+					end
 				end
 			end
 			return {
 				total = total,
 				done = done,
 				remaining = remaining,
+				ready = ready,
 				actionableRemaining = remaining,
 				empty = (total == 0),
 				complete = (remaining == 0),
@@ -14202,7 +14210,7 @@ do
 		if limit <= 0 then return 0 end
 		if it.isFromBag then
 			local cid = it.classID
-			local isSingle = (cid == 2 or cid == 4 or cid == 17)
+			local isSingle = (cid == 2 or cid == 4 or cid == 17 or cid == 19)
 				or (type(it.itemLink) == "string" and it.itemLink:find("battlepet:", 1, true) ~= nil)
 			if isSingle then return 1 end
 			return limit
@@ -14808,7 +14816,8 @@ do
 		[9]  = { name = "Recipe",        order = 7 },
 		[1]  = { name = "Container",     order = 8 },
 		[17] = { name = "Battle Pets",   order = 9 },
-		[15] = { name = "Miscellaneous", order = 10 },
+		[15] = { name = "Miscellaneous",        order = 10 },
+		[19] = { name = "Profession Equipment", order = 11 },
 	}
 
 	function OrderFlow.ScanSellableBags()
@@ -14900,7 +14909,7 @@ do
 							if not iconTex then iconTex = meta.icon end
 							if vendorSell <= 0 and (meta.vendorSell or 0) > 0 then vendorSell = meta.vendorSell end
 							-- Match Auctionator: hide Poor (grey) non-equipment from AH posting
-							if quality == 0 and classID ~= 2 and classID ~= 4 then
+							if quality == 0 and classID ~= 2 and classID ~= 4 and classID ~= 19 then
 								ahValid = false
 							end
 							if ahValid or vendorSell > 0 then
@@ -14987,7 +14996,7 @@ do
 		local itemLevel = (bagInfoAdd and bagInfoAdd.itemLevel) or opts.itemLevel or meta.itemLevel or 0
 		local quality = (bagInfoAdd and bagInfoAdd.quality) or opts.quality or meta.quality or 1
 		local effLink = reqLink or (bagInfoAdd and bagInfoAdd.itemLink) or meta.itemLink
-		local isSingleDefault = (classID == 2 or classID == 4 or classID == 17)
+		local isSingleDefault = (classID == 2 or classID == 4 or classID == 17 or classID == 19)
 			or (type(effLink) == "string" and effLink:find("battlepet:", 1, true) ~= nil)
 
 		-- If already present, select & refresh/reactivate (keep non-commodity random-suffix variants separate by canonical link)

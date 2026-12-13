@@ -71,9 +71,9 @@ local C = {
         { key = "name",     label = "#  ITEM",  flex = true, align = "LEFT",   tip = "Rank and item name. Click to sort by name; right-click any header to restore default Top 20 rank." },
         { key = "spot",     label = "LOWEST",   w = 66,      align = "RIGHT",  tip = "Current lowest live AH buyout price per unit." },
         { key = "vs7d",     label = "VS 7D",    w = 54,      align = "RIGHT",  tip = "Current lowest price compared to the 7-day AH median price (capped against 30-day history)." },
-        { key = "flow",     label = "FLOW",     w = 46,      align = "RIGHT",  tip = "Daily sell-through rate (estimated daily units sold divided by listed stock)." },
+        { key = "flow",     label = "FLOW",     w = 52,      align = "RIGHT",  tip = "Daily sell-through rate (estimated daily units sold divided by listed stock)." },
         { key = "turnover", label = "24H VOL",  w = 66,      align = "RIGHT",  tip = "Estimated 24-hour AH gold volume (lowest price times estimated daily units sold)." },
-        { key = "edge",     label = "BUY EDGE", w = 114,     align = "CENTER", tip = "Verified buying reason after the 5% AH cut, 1H technical trend, and NPC price caps (Flip, Below Mats, Event Buy, Tech Trend, Vendor Floor, or Dip)." },
+        { key = "edge",     label = "BUY EDGE", w = 122,     align = "CENTER", tip = "Verified buying reason after the 5% AH cut, 1H technical trend, and NPC price caps (Flip, Below Mats, Event Buy, Tech Trend, Vendor Floor, or Dip)." },
     },
     SELL_COLS = {
         { key = "name",     label = "#  ITEM",  flex = true, align = "LEFT",   tip = "Rank and tradable item name from your stock. Click to sort by name; right-click any header to restore default Top 20 rank." },
@@ -764,8 +764,44 @@ function H.openDeepDive(view, row)
     if not target then return end
     local cb = view.opts and view.opts.onOpenDeepDive
     if type(cb) == "function" then
-        pcall(cb, target, "top20")
+        pcall(cb, target, "top20", "1H")
     end
+end
+
+function H.cardHdrEnter(hdr)
+    local card = hdr and hdr._card
+    if not card or not card._hdrTipBody then return end
+    H.showDoubleTooltip(hdr, card._hdrTipTitle or "Held Stock Breakdown", card._hdrTipRight or "", C.COLORS.warnBright, nil, 0, card._hdrTipBody)
+end
+
+function H.repositionCardRows(card)
+    if not card or not card._rows then return end
+    local rowH = card._rowH or 22
+    local rowsH = card._rowsH or (C.MAX_ROWS * rowH)
+    local visRows = max(1, floor(rowsH / max(1, rowH)))
+    local totalRows = card._rowCount or C.MAX_ROWS
+    local maxOff = max(0, totalRows - visRows)
+    local off = H.clamp(card._scrollOffset or 0, 0, maxOff)
+    card._scrollOffset = off
+    for i = 1, C.MAX_ROWS do
+        local r = card._rows[i]
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", card._rowsWrap, "TOPLEFT", 0, -((i - 1) - off) * rowH)
+    end
+end
+
+function H.rowsWrapWheel(wrap, delta)
+    local card = wrap and wrap._card
+    if not card then return end
+    local rowH = card._rowH or 22
+    local rowsH = card._rowsH or (C.MAX_ROWS * rowH)
+    if rowsH >= C.MAX_ROWS * rowH then
+        card._scrollOffset = 0
+        return
+    end
+    local step = (tonumber(delta) or 0) > 0 and -2 or 2
+    card._scrollOffset = (card._scrollOffset or 0) + step
+    H.repositionCardRows(card)
 end
 
 function H.rowClick(btn)
@@ -1012,6 +1048,10 @@ function H.buildTableCard(view, isSell)
     hdr:SetHeight(C.CARD_HDR_H)
     local hdrBg = H.mkSolid(hdr, C.COLORS.panelHdr, "BACKGROUND", 1)
     hdrBg:SetAllPoints(hdr)
+    if hdr.EnableMouse then hdr:EnableMouse(true) end
+    hdr._card = card
+    hdr:SetScript("OnEnter", H.cardHdrEnter)
+    hdr:SetScript("OnLeave", H.hideTooltip)
     local hdrSep = H.mkSolid(hdr, C.COLORS.border, "ARTWORK", 1)
     hdrSep:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 0, 0)
     hdrSep:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 0)
@@ -1065,6 +1105,9 @@ function H.buildTableCard(view, isSell)
 
     local rowsWrap = CreateFrame("Frame", nil, body)
     if rowsWrap.SetClipsChildren then rowsWrap:SetClipsChildren(true) end
+    if rowsWrap.EnableMouseWheel then rowsWrap:EnableMouseWheel(true) end
+    rowsWrap._card = card
+    rowsWrap:SetScript("OnMouseWheel", H.rowsWrapWheel)
     local rows = {}
     for i = 1, C.MAX_ROWS do
         rows[i] = H.mkRowButton(rowsWrap, view, i, isSell)
@@ -1257,9 +1300,17 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
     end
 
     local rowsH = max(44, bodyH - theadH - footerH)
+    card._rowsH = rowsH
+    card._rowH = rowH
     card._rowsWrap:ClearAllPoints()
     card._rowsWrap:SetPoint("TOPLEFT", card._body, "TOPLEFT", 0, -theadH)
     card._rowsWrap:SetSize(bodyW, rowsH)
+
+    local visRows = max(1, floor(rowsH / max(1, rowH)))
+    local totalRows = card._rowCount or C.MAX_ROWS
+    local maxOff = max(0, totalRows - visRows)
+    local scrollOff = H.clamp(card._scrollOffset or 0, 0, maxOff)
+    card._scrollOffset = scrollOff
 
     local iconSz = (rowH >= 24) and 18 or 16
     local nameFontSz = (rowH <= 23) and 9 or 9.5
@@ -1272,7 +1323,7 @@ function H.layoutTableCard(card, cols, colX, colW, cardW, cardH, rowH)
     for i = 1, C.MAX_ROWS do
         local r = card._rows[i]
         r:ClearAllPoints()
-        r:SetPoint("TOPLEFT", card._rowsWrap, "TOPLEFT", 0, -(i - 1) * rowH)
+        r:SetPoint("TOPLEFT", card._rowsWrap, "TOPLEFT", 0, -((i - 1) - scrollOff) * rowH)
         r:SetSize(bodyW, rowH)
 
         r._rankFs:ClearAllPoints()
@@ -1379,6 +1430,8 @@ function H.renderBuyCard(view, snap)
     else
         card._subFs:SetText(format("%d qualified", n))
     end
+    card._rowCount = n
+    H.repositionCardRows(card)
 
     if n == 0 then
         for i = 1, C.MAX_ROWS do
@@ -1398,8 +1451,9 @@ function H.renderBuyCard(view, snap)
                 r._rowData = d
                 r._hover:Hide()
 
-                r._rankFs:SetText(tostring(i))
-                if sk == "score" and sd == -1 and i <= 3 then
+                local rankNum = tonumber(d.rank) or i
+                r._rankFs:SetText(tostring(rankNum))
+                if rankNum <= 3 then
                     H.setTextColor(r._rankFs, C.COLORS.warnGold)
                 else
                     H.setTextColor(r._rankFs, C.COLORS.textMuted)
@@ -1504,15 +1558,24 @@ function H.renderSellCard(view, snap)
 
     local heldN = floor((tonumber(meta.heldSellCount) or 0) + 0.5)
     local heldSummary = (type(meta.heldReasonSummary) == "string" and meta.heldReasonSummary ~= "") and meta.heldReasonSummary or nil
-    if heldSummary then
-        card._subFs:SetText(heldSummary)
-    elseif heldN > 0 then
-        card._subFs:SetText(format("%d ready | %d owned items held", n, heldN))
+    if heldN > 0 or heldSummary then
+        card._subFs:SetText(format("%d ready | %d held", n, heldN))
+        card._hdrTipTitle = "Held Stock Breakdown"
+        card._hdrTipRight = format("%d ready | %d held", n, heldN)
+        card._hdrTipBody = heldSummary or format("%d owned tradable items are currently held rather than listed for sale.", heldN)
     elseif n > 0 then
         card._subFs:SetText(format("%d actionable | Net %s", n, H.fmtNetPay(totalNetG)))
+        card._hdrTipTitle = nil
+        card._hdrTipRight = nil
+        card._hdrTipBody = nil
     else
         card._subFs:SetText("0 actionable windows")
+        card._hdrTipTitle = nil
+        card._hdrTipRight = nil
+        card._hdrTipBody = nil
     end
+    card._rowCount = n
+    H.repositionCardRows(card)
 
     if n == 0 then
         for i = 1, C.MAX_ROWS do
@@ -1536,8 +1599,9 @@ function H.renderSellCard(view, snap)
                 r._rowData = d
                 r._hover:Hide()
 
-                r._rankFs:SetText(tostring(i))
-                if sk == "score" and sd == -1 and i <= 3 then
+                local rankNum = tonumber(d.rank) or i
+                r._rankFs:SetText(tostring(rankNum))
+                if rankNum <= 3 then
                     H.setTextColor(r._rankFs, C.COLORS.warnGold)
                 else
                     H.setTextColor(r._rankFs, C.COLORS.textMuted)

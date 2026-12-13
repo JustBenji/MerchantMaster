@@ -52,6 +52,9 @@ function Window.Attach(panel, grip, heightGrip, opts)
     end
     local defaultW = clamp(opts.defaultW, minWidth, math.max(MAX_W, minWidth), minWidth)
     local defaultH = clamp(opts.defaultH, MIN_H, MAX_H, MIN_H)
+    local function effectiveDefaultW()
+        return math.max(minWidth, defaultW + minWidthAdj)
+    end
     c.pulse = CreateFrame('Frame', nil, panel)
     local function db()
         if opts.getWindowDB then return opts.getWindowDB() end
@@ -81,7 +84,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
         if compact then self.pending = false; self.waiting = false; self.pulse:SetScript('OnUpdate', nil) end
     end
     function c:GetPreferredDefaultSize()
-        return Window.GetPreferredDefaultSize(math.max(minWidth, defaultW), defaultH)
+        return Window.GetPreferredDefaultSize(effectiveDefaultW(), defaultH)
     end
     local function computeZoomBounds(comfortable, scale)
         local sw, sh = screen()
@@ -117,7 +120,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
             end
             return
         end
-        local defW, defH = math.max(minWidth, defaultW + minWidthAdj), defaultH
+        local defW, defH = effectiveDefaultW(), defaultH
         if opts.adaptiveLargeDefault == true and saved.width == nil and saved.height == nil then
             defW, defH = self:GetPreferredDefaultSize()
             defW = math.max(minWidth, defW)
@@ -185,7 +188,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
         if scale <= 0 then scale = 1 end
         if self._zoomed then
             local pre = self._preZoom or {}
-            local defW = math.max(minWidth, defaultW)
+            local defW = effectiveDefaultW()
             local w = math.floor(clamp(pre.width, minWidth, math.max(MAX_W, minWidth), defW) + 0.5)
             local h = math.floor(clamp(pre.height, MIN_H, MAX_H, defaultH) + 0.5)
             self._zoomed = false
@@ -205,7 +208,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
             self:Flush()
             return false
         end
-        local defW = math.max(minWidth, defaultW)
+        local defW = effectiveDefaultW()
         self._preZoom = {
             width = number(panel:GetWidth(), defW),
             height = number(panel:GetHeight(), defaultH),
@@ -256,7 +259,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
     end
     panel:HookScript('OnSizeChanged', function(_, w, h)
         if c.applying or c.compact or panel._mmMinimized or panel._mmSuppressResizeLayout then return end
-        local defW = math.max(minWidth, defaultW)
+        local defW = effectiveDefaultW()
         db().width = math.floor(clamp(w, minWidth, math.max(MAX_W, minWidth), defW) + 0.5)
         db().height = math.floor(clamp(h, MIN_H, MAX_H, defaultH) + 0.5)
         c:Schedule()
@@ -279,14 +282,14 @@ function Window.Attach(panel, grip, heightGrip, opts)
             if c.compact then return end
             if button == 'RightButton' then
                 c._zoomed = false; c._preZoom = nil
-                local defW = math.max(minWidth, defaultW + minWidthAdj)
+                local defW = effectiveDefaultW()
                 c:SetSize(heightOnly and panel:GetWidth() or defW, defaultH); c:Flush(); return
             end
             if button ~= 'LeftButton' or not GetCursorPosition then return end
             local startX, startY = GetCursorPosition()
             startX, startY = number(startX, nil), number(startY, nil)
             if not startX or not startY then return end
-            local defW = math.max(minWidth, defaultW + minWidthAdj)
+            local defW = effectiveDefaultW()
             local w, h = number(panel:GetWidth(), defW), number(panel:GetHeight(), defaultH)
             local scale = number(panel:GetEffectiveScale(), 1)
             if scale <= 0 then return end
@@ -861,12 +864,12 @@ function Window.MakeDragHandle(handle, target, onStop, opts)
         if type(canFn) == 'function' and canFn(target) == false then
             return
         end
-        local left0 = target.GetLeft and number(target:GetLeft(), nil) or nil
-        local top0 = target.GetTop and number(target:GetTop(), nil) or nil
         local onStartFn = (effOpts and effOpts.onDragStart) or target._mmOnDragStart
         if type(onStartFn) == 'function' then
             onStartFn(target)
         end
+        local left0 = target.GetLeft and number(target:GetLeft(), nil) or nil
+        local top0 = target.GetTop and number(target:GetTop(), nil) or nil
 
         local curFn = _G and _G.GetCursorPosition
         local cx0, cy0 = nil, nil
@@ -1033,6 +1036,9 @@ function Window.ApplyOpacity(panel, pct, persist, opts)
         panel._mmOpacityPct = clamped
         if type(panel.SetAlpha) == 'function' then
             panel:SetAlpha(clamped / 100)
+        end
+        if ns.MinimizedBar and type(ns.MinimizedBar.SyncOpacity) == 'function' then
+            ns.MinimizedBar.SyncOpacity(clamped / 100, panel)
         end
     end
     return clamped

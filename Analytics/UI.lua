@@ -214,9 +214,13 @@ local TYPES = { { key = "all", label = "All Types" }, { key = "buys", label = "B
     { key = "GUILD_WITHDRAW", label = "Guild Withdraw" }, { key = "AH_BID", label = "AH Bid" },
     { key = "AH_OUTBID", label = "AH Outbid" } }
 local MODES = { { key = "profit", label = "View: Best Profit", col = "profit" },
+    { key = "sales", label = "View: Sales", col = "gross" },
+    { key = "purchases", label = "View: Purchases", col = "spent" },
     { key = "turnaround", label = "View: High Turnaround", col = "daysToSell", asc = true },
     { key = "slowing", label = "View: Slowing Sales", col = "slowRatio", asc = true },
     { key = "relists", label = "View: Constant Relists", col = "relists" } }
+local GROUP_BY_LABELS = { base = "Base", level = "Level", specific = "Specific" }
+local INV_PRICE_LABELS = { market = "Market", vendor = "Vendor", basis = "Basis", avgSell = "Avg Sell" }
 local PORTFOLIO_VIEWS = { { key = "breakdown", label = "View: Wealth Breakdown" },
     { key = "chars", label = "View: By Character" }, { key = "inventory", label = "View: Item Inventory" } }
 
@@ -526,7 +530,7 @@ function UI.Filters()
     elseif preset == "services" then types = nil
     elseif preset == "other" then types = { OTHER_INCOME=true, OTHER_EXPENSE=true, REPAIR=true, POSTAGE=true,
         MONEY_TRANSFER=true, QUEST_MONEY=true, POUCH_MONEY=true, MONEY_LOOT=true,
-        TRAINER_FEE=true, GUILD_DEPOSIT=true, GUILD_WITHDRAW=true, AH_OUTBID=true } end
+        TRAINER_FEE=true, GUILD_DEPOSIT=true, GUILD_WITHDRAW=true, AH_BID=true, AH_OUTBID=true } end
     return { char = d.anChar or "all", period = d.anPeriod or "30d", type = d.anType or "all",
         zone = d.anZone or "all", search = a and a.ui.searchBox and a.ui.searchBox:GetText() or "",
         knownCostOnly = d.anKnownCostOnly == true, chars = d.anChars and next(d.anChars) and d.anChars or nil, faction = itemsRoute and d.anFaction or "all",
@@ -613,7 +617,7 @@ function UI.ResetFilters()
             d.sort.an_items = { col = "profit", asc = false }
         end
         if view then
-            if view.group then view.group:SetText("Group: base") end
+            if view.group then view.group:SetText("Group: " .. (GROUP_BY_LABELS.base or "Base")) end
             if view.source then view.source:SetText("Source: All") end
             if view.faction then view.faction:SetText("Faction: All") end
         end
@@ -627,7 +631,7 @@ function UI.ResetFilters()
                 a.resetSearchBox(view.inventorySearch)
                 view.inventorySearch._mmSuppressSearch = nil
             end
-            if view.inventoryPrice then view.inventoryPrice:SetText("Price: market") end
+            if view.inventoryPrice then view.inventoryPrice:SetText("Price: " .. (INV_PRICE_LABELS.market or "Market")) end
             if view.inventoryGuild then view.inventoryGuild:SetText("Guild: Off") end
         end
     end
@@ -665,7 +669,12 @@ local function createControls()
                 db().sort = db().sort or {}; db().sort.an_items = { col = mode.col, asc = mode.asc == true }
             end
         end
-    end, function() db().anItemMode = "profit"; app().sortState.an_items = { col = "profit", asc = false } end,
+    end, function()
+        db().anItemMode = "profit"
+        app().sortState.an_items = { col = "profit", asc = false }
+        db().sort = db().sort or {}
+        db().sort.an_items = { col = "profit", asc = false }
+    end,
         "Item View", "Choose a ranking or show slowing sales and repeated relists.")
     UI.knownCostCheck = hostUI.makeSidebarCheck("Known Cost Only", function(self)
         db().anKnownCostOnly = self:GetChecked() == true; refresh()
@@ -1903,7 +1912,7 @@ local function createTsmOverviewSummary(parent)
         self._stats.topBuy.value:SetText((buy.total or 0) > 0 and money(buy.total) or "-")
 
         local function trendTag(deltaPct, invert)
-            if deltaPct == nil or deltaPct == 0 then return "" end
+            if deltaPct == nil or math.abs(deltaPct) < 0.5 then return "" end
             local good = (invert and (deltaPct < 0)) or ((not invert) and (deltaPct > 0))
             local hex = good and p.hexGreen or p.hexRed
             local arrow = deltaPct > 0 and "+" or ""
@@ -2166,6 +2175,7 @@ local function ensureView(tab)
         view.columns = action(view.toolbar, "Columns", 6, -4, function() UI.ShowColumnPicker(view.columns) end, 64)
         view.csv = action(view.toolbar, "Copy CSV", 6, -4, function() copyCsv("items") end, 68)
         local itemRow1 = { view.preset, view.sales, view.purchases, view.expired, view.slow, view.columns, view.csv }
+        view.itemRow1 = itemRow1
         for i, b in ipairs(itemRow1) do
             b:ClearAllPoints()
             if i == 1 then
@@ -2188,6 +2198,7 @@ local function ensureView(tab)
         end, 68)
         view.shopSelected = action(view.toolbar, "Send Selected", 6, -31, function() UI.SendToShopping(UI.selectedItem) end, 88)
         local itemRow2 = { view.source, view.faction, view.chars, view.filters, view.rarity, view.group, view.shop, view.shopSelected }
+        view.itemRow2 = itemRow2
         for i, b in ipairs(itemRow2) do
             b:ClearAllPoints()
             if i == 1 then
@@ -2570,14 +2581,10 @@ local function computeItemColumns(targetWidth)
         if col.key=="name" or not hidden[col.key] then local copy={}; for k,v in pairs(col) do copy[k]=v end; cols[#cols + 1]=copy end
     end
     local selected = db().anItemOptional or {}
-    local optBudget = targetWidth
-    local curWidth = 4 + #cols * 5
-    for _, c in ipairs(cols) do curWidth = curWidth + c.width end
     for _, entry in ipairs(EXTRA_ITEM_COLS) do
-        if selected[entry.key] and curWidth + entry.col.width + 5 <= optBudget then
+        if selected[entry.key] then
             local copy = {}; for k, v in pairs(entry.col) do copy[k] = v end
             cols[#cols + 1] = copy
-            curWidth = curWidth + copy.width + 5
         end
     end
     local factor=({Narrow=0.85,Normal=1,Wide=1.12})[db().anItemWidthMode or "Normal"] or 1
@@ -2610,6 +2617,7 @@ function UI.RebuildItemColumns(silent)
     local view = UI.views.an_items; if not view then return end
     local availW = tonumber(view._layoutWidth) or (view.GetWidth and tonumber(view:GetWidth())) or 0
     local targetWidth = (availW >= 520) and (availW - 22) or 1048
+    local tblY = (view.toolbar and view.toolbar.GetHeight) and -(8 + math.max(58, tonumber(view.toolbar:GetHeight()) or 58)) or -66
     local cols = computeItemColumns(targetWidth)
     local sig = itemColSig(cols)
     local old = UI.tables.an_items
@@ -2624,8 +2632,14 @@ function UI.RebuildItemColumns(silent)
                 old.columns[i].minWidth = cols[i].minWidth
                 old.baseWidths[i] = cols[i].width
             end
+            old.analyticsY = tblY
             old._layoutDirty = true
-            if silent then setRows(old, UI.lastItemRows or {}) else refresh() end
+            if silent then
+                setRows(old, UI.lastItemRows or {})
+            else
+                view._layoutSubMode = nil
+                refresh()
+            end
             return
         end
         old.headerBar:Hide(); old.inset:Hide()
@@ -2647,6 +2661,7 @@ function UI.RebuildItemColumns(silent)
             cached.columns[i].minWidth = cols[i].minWidth
             cached.baseWidths[i] = cols[i].width
         end
+        cached.analyticsY = tblY
         cached._layoutDirty = true
         cached.headerBar:Show(); cached.inset:Show()
         if cached.scrollBox and cached.scrollBox.Show then cached.scrollBox:Show() end
@@ -2666,10 +2681,26 @@ function UI.RebuildItemColumns(silent)
         styleTableChrome(cached, getPalette())
         cached.updateHeaders()
     else
-        view.table = createTable(view, -66, "an_items", cols, 32)
+        view.table = createTable(view, tblY, "an_items", cols, 32)
         view._tablesByColSig[sig] = view.table
     end
-    if silent then setRows(view.table,UI.lastItemRows or {}) else refresh() end
+    if silent then
+        setRows(view.table, UI.lastItemRows or {})
+    else
+        view._layoutSubMode = nil
+        refresh()
+    end
+end
+
+local function layoutSubModeFor(tab)
+    local d = db()
+    local bannerOn = (UI.banner and UI.banner.IsShown and UI.banner:IsShown()) and "1" or "0"
+    if tab == "an_portfolio" then
+        return tostring(d.anPortfolioView or "breakdown") .. "|" .. bannerOn
+    elseif tab == "an_overview" then
+        return (d.anShowActivity == true and "activity" or "top5") .. "|" .. bannerOn
+    end
+    return bannerOn
 end
 
 function UI.Layout(width,height)
@@ -2682,7 +2713,8 @@ function UI.Layout(width,height)
     for key,view in pairs(UI.views) do if visible(view) then
         local changed=view._layoutWidth~=width
         local viewHeight=height>0 and height or view:GetHeight()
-        view._layoutWidth=width; view:SetSize(width,viewHeight)
+        view._layoutWidth=width; view._layoutHeight=viewHeight; view._layoutSubMode=layoutSubModeFor(key)
+        view:SetSize(width,viewHeight)
         if key=="an_items" and changed then
             local tbl = view.table
             local tblW = (width >= 520) and (width - 22) or 1048
@@ -2707,23 +2739,77 @@ function UI.Layout(width,height)
         end
         for _,pane in ipairs({view.breakdownPane,view.charsPane,view.inventoryPane}) do pane:SetSize(width,viewHeight) end
         if view.toolbar then view.toolbar:SetWidth(width) end
-        if key == "an_ledger" and view.toolbar and view.ledgerRow2 then
-            local curX, curY, rowsUsed = 8, -31, 1
-            local maxX = math.max(240, width - 8)
-            for i, b in ipairs(view.ledgerRow2) do
-                local bw = (b.GetWidth and tonumber(b:GetWidth())) or 68
-                if i > 1 and (curX + bw > maxX) then
-                    curX = 8
-                    curY = curY - 28
-                    rowsUsed = rowsUsed + 1
+        if key == "an_ledger" and view.toolbar and (view.presetBtns or view.ledgerRow2) then
+            local curY = -4
+            if view.presetBtns and #view.presetBtns > 0 then
+                local curX = 8
+                local row1MaxX = math.max(180, width - 96)
+                for i, b in ipairs(view.presetBtns) do
+                    local bw = (b.GetWidth and tonumber(b:GetWidth())) or 56
+                    if i > 1 and (curX + bw > row1MaxX) then
+                        curX = 8
+                        curY = curY - 27
+                    end
+                    b:ClearAllPoints()
+                    b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", curX, curY)
+                    curX = curX + bw + 4
                 end
-                b:ClearAllPoints()
-                b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", curX, curY)
-                curX = curX + bw + 4
+                curY = curY - 27
+            else
+                curY = -31
             end
-            local tbH = (rowsUsed > 1) and (58 + (rowsUsed - 1) * 28) or 58
+            if view.ledgerRow2 and #view.ledgerRow2 > 0 then
+                local curX = 8
+                local maxX = math.max(240, width - 8)
+                for i, b in ipairs(view.ledgerRow2) do
+                    local bw = (b.GetWidth and tonumber(b:GetWidth())) or 68
+                    if i > 1 and (curX + bw > maxX) then
+                        curX = 8
+                        curY = curY - 28
+                    end
+                    b:ClearAllPoints()
+                    b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", curX, curY)
+                    curX = curX + bw + 4
+                end
+            end
+            local tbH = math.max(58, -curY + 27)
             view.toolbar:SetHeight(tbH)
             if view.table then view.table.analyticsY = -(96 + tbH) end
+        elseif key == "an_items" and view.toolbar and (view.itemRow1 or view.itemRow2) then
+            local curY = -4
+            local maxX = math.max(240, width - 6)
+            if view.itemRow1 and #view.itemRow1 > 0 then
+                local curX = 6
+                for i, b in ipairs(view.itemRow1) do
+                    local bw = (b.GetWidth and tonumber(b:GetWidth())) or 68
+                    if i > 1 and (curX + bw > maxX) then
+                        curX = 6
+                        curY = curY - 27
+                    end
+                    b:ClearAllPoints()
+                    b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", curX, curY)
+                    curX = curX + bw + 4
+                end
+                curY = curY - 27
+            else
+                curY = -31
+            end
+            if view.itemRow2 and #view.itemRow2 > 0 then
+                local curX = 6
+                for i, b in ipairs(view.itemRow2) do
+                    local bw = (b.GetWidth and tonumber(b:GetWidth())) or 68
+                    if i > 1 and (curX + bw > maxX) then
+                        curX = 6
+                        curY = curY - 27
+                    end
+                    b:ClearAllPoints()
+                    b:SetPoint("TOPLEFT", view.toolbar, "TOPLEFT", curX, curY)
+                    curX = curX + bw + 4
+                end
+            end
+            local tbH = math.max(58, -curY + 27)
+            view.toolbar:SetHeight(tbH)
+            if view.table then view.table.analyticsY = -(8 + tbH) end
         end
         if view.feed then view.feed:SetWidth(math.max(1,width-16)) end
         if view.detail then
@@ -3037,6 +3123,13 @@ function UI.ShowSettings()
         UI.pruneConfirm:SetEnabled(cutoff~=nil and preview~=nil and preview.ok~=false)
         UI.pruneCancel = action(confirm, "Cancel", 410, -200, function() confirm:Hide() end, 60)
     end, 100)
+    UI.settingsActions.restoreDismissed = action(box, "Restore Dismissed", 436, -174, function()
+        if ns.Store and ns.Store.ClearDismissedServices then
+            ns.Store.ClearDismissedServices()
+            refresh()
+        end
+        box:Hide()
+    end, 144)
     UI.settingsActions.export = action(box, "Export Bundle", 134, -204, function()
         local bundle, err
         if ns.Transfer and ns.Transfer.ExportBundle then
@@ -3682,12 +3775,17 @@ function UI.Refresh(tab, container, status)
             view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Expired")
         elseif presetKey == "cancelled" then
             view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Cancelled")
+        elseif presetKey == "expiredCancelled" then
+            view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Expired / Cancelled")
         else
             view.footer:SetText("Matched: |cff" .. goldHex .. num(data.totalMatched) .. "|r  ·  Qty: " .. num(totals.qty) ..
                 "  ·  Inflow: " .. money(inflow, true) .. "  ·  Outflow: " .. money(-outflow, true) .. "  ·  Net: " .. money(netFlow, true))
         end
         view.preset:SetText("Preset: " .. (LEDGER_PRESET_NAMES[presetKey] or "All"))
     elseif tab == "an_items" then
+        if wasNew and (next(db().anItemOptional or {}) or next(db().anItemHidden or {})) then
+            UI.RebuildItemColumns(true)
+        end
         local mode = db().anItemMode or "profit"
         local visible, totals = {}, {qtySold=0,qtyBought=0,gross=0,spent=0,fee=0,cogs=0,depLost=0,profit=0}
         for _, r in ipairs(data.rows or {}) do
@@ -3699,9 +3797,15 @@ function UI.Refresh(tab, container, status)
                 for _,k in ipairs({"gross","spent","fee","cogs","depLost","profit"}) do totals[k]=totals[k]+(r[k] or 0) end
             end
         end
-        local optional=db().anItemOptional or {}; local hostApi=H()
-        local needMarket = (optional.market == true) and hostApi and (hostApi.GetCanonicalItemPrice or hostApi.GetItemMarketPrice)
-        local needCraft = (optional.craftCost == true) and hostApi and hostApi.RECIPES_BY_OUTPUT and hostApi.ComputeCraftCost
+        local activeCols = {}
+        if view.table and view.table.columns then
+            for _, c in ipairs(view.table.columns) do
+                if c and c.key then activeCols[c.key] = true end
+            end
+        end
+        local hostApi = H()
+        local needMarket = (activeCols.market == true) and hostApi and (hostApi.GetCanonicalItemPrice or hostApi.GetItemMarketPrice)
+        local needCraft = (activeCols.craftCost == true) and hostApi and hostApi.RECIPES_BY_OUTPUT and hostApi.ComputeCraftCost
         if (needMarket or needCraft) and #visible > 0 then
             local evalStarted = false
             if type(hostApi.BeginEval) == "function" then
@@ -3739,7 +3843,7 @@ function UI.Refresh(tab, container, status)
             end
         end
         UI.lastItemRows=setRows(view.table, visible, nil, nil, true)
-        if view.preset then stylePillToggle(view.preset, mode == "profit", pal) end
+        if view.preset then stylePillToggle(view.preset, mode == "profit" or mode == "turnaround", pal) end
         if view.sales then stylePillToggle(view.sales, mode == "sales", pal) end
         if view.purchases then stylePillToggle(view.purchases, mode == "purchases", pal) end
         if view.expired then stylePillToggle(view.expired, mode == "relists", pal) end
@@ -3756,7 +3860,8 @@ function UI.Refresh(tab, container, status)
         local goldHex = (pal.mode == "light") and "9a6700" or "ffd100"
         view.footer:SetText("Sold: |cff" .. goldHex .. num(totals.qtySold) .. "|r  ·  Bought: |cff" .. goldHex .. num(totals.qtyBought) .. "|r  ·  Gross: " ..
             money(totals.gross) .. "  ·  Spent: " .. money(totals.spent) .. "  ·  Profit: " .. money(totals.profit, true))
-        view.group:SetText("Group: " .. tostring(db().anGroupBy or "base"))
+        local gKey = db().anGroupBy or "base"
+        view.group:SetText("Group: " .. (GROUP_BY_LABELS[gKey] or tostring(gKey)))
         view.source:SetText("Source: " .. tostring(db().anSource or "All"))
         view.faction:SetText("Faction: " .. tostring(db().anFaction or "All"))
         if UI.detailKey and view.detail and view.detail:IsShown() then UI.ShowItemDetail(UI.detailKey) end
@@ -3839,7 +3944,7 @@ function UI.Refresh(tab, container, status)
                 local invUnits = (matrix.totals and matrix.totals.units) or 0
                 view.inventoryFooterBar.text:SetText("Total Value:  " .. money(invVal) .. "   |cff" .. pal.hexMuted .. "(" .. num(invUnits) .. " items)|r")
             end
-            view.inventoryPrice:SetText("Price: " .. tostring(db().anInvPriceSource or "market"))
+            view.inventoryPrice:SetText("Price: " .. (INV_PRICE_LABELS[valSource] or tostring(valSource)))
             view.inventoryGuild:SetText(db().anInvIncludeGuild and "Guild: On" or "Guild: Off")
         end
     elseif tab == "an_invest" then
@@ -3869,7 +3974,8 @@ function UI.Refresh(tab, container, status)
     if UI.content and UI.content.GetWidth then
         local cw = tonumber(UI.content:GetWidth()) or 0
         local ch = tonumber(UI.content:GetHeight()) or 0
-        if cw > 0 and (wasNew or view._layoutWidth ~= cw) then
+        local subMode = layoutSubModeFor(tab)
+        if cw > 0 and (wasNew or view._layoutWidth ~= cw or view._layoutHeight ~= ch or view._layoutSubMode ~= subMode) then
             UI.Layout(cw, ch)
         end
     end
@@ -5187,6 +5293,21 @@ do
                 refresh()
             end, 104)
 
+            box.restoreDismissedBtn = action(box, "Restore Dismissed", 124, -384, function()
+                if not (ns.Store and ns.Store.ClearDismissedServices) then return end
+                local ok = ns.Store.ClearDismissedServices()
+                local rem = (ns.Model and ns.Model.FindPendingServices) and ns.Model.FindPendingServices() or {}
+                renderPendingModal(box, rem)
+                if ok then
+                    box.statusFs:SetText(#rem > 0
+                        and ("Restored dismissed service candidates (" .. tostring(#rem) .. " pending).")
+                        or "Cleared dismissed service list (no matching pending candidates).")
+                else
+                    box.statusFs:SetText("|cff" .. getPalette().hexRed .. "Unable to restore dismissed services (store read-only).|r")
+                end
+                refresh()
+            end, 128)
+
             box.closeBtn = action(box, "Close", 634, -384, function() box:Hide() end, 72)
         end
         paintPendingModal(box, pal)
@@ -6269,7 +6390,64 @@ end
     end
 
     local function scrollTopInset()
-        return (state.macroStrip and state.macroStrip:IsShown()) and 90 or 60
+        local hdrH = (state.header and state.header.GetHeight and tonumber(state.header:GetHeight())) or 54
+        return hdrH + ((state.macroStrip and state.macroStrip:IsShown()) and 36 or 6)
+    end
+
+    local function syncBodyTopOffset()
+        if not state.root then return end
+        local hdrH = (state.header and state.header.GetHeight and tonumber(state.header:GetHeight())) or 54
+        if state.macroStrip then
+            state.macroStrip:ClearAllPoints()
+            state.macroStrip:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, -(hdrH + 4))
+            state.macroStrip:SetPoint("TOPRIGHT", state.root, "TOPRIGHT", 0, -(hdrH + 4))
+        end
+        local bodyTop = scrollTopInset()
+        if state.scrollFrame then
+            state.scrollFrame:ClearAllPoints()
+            state.scrollFrame:SetPoint("TOPLEFT", 0, -bodyTop)
+            state.scrollFrame:SetPoint("BOTTOMRIGHT", -12, 0)
+        end
+        if state.scrollBar then
+            state.scrollBar:ClearAllPoints()
+            state.scrollBar:SetPoint("TOPRIGHT", -2, -(bodyTop + 2))
+            state.scrollBar:SetPoint("BOTTOMRIGHT", -2, 4)
+        end
+        if state.emptyCard then
+            state.emptyCard:ClearAllPoints()
+            state.emptyCard:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, -(hdrH + 6))
+            state.emptyCard:SetPoint("BOTTOMRIGHT", state.root, "BOTTOMRIGHT", 0, 0)
+        end
+    end
+
+    local function resolveMacroMood(ms, palM)
+        local hh = H()
+        local rmm = hh and hh.RealmMarketModel
+        local moodNum = tonumber(ms and ms.mood)
+        local rawM = tostring((ms and ms.mLbl) or "Balanced")
+        local plain
+        if rmm and type(rmm.PlainMoodText) == "function" then
+            plain = rmm.PlainMoodText(moodNum, rawM)
+        else
+            local lowerM = rawM:lower()
+            if (moodNum and moodNum <= -0.15) or (not moodNum and (lowerM:find("buyer") or lowerM:find("flood") or lowerM:find("cheap") or lowerM:find("buy"))) then
+                plain = "Good to Buy"
+            elseif (moodNum and moodNum >= 0.15) or (not moodNum and (lowerM:find("seller") or lowerM:find("drain") or lowerM:find("spike") or lowerM:find("sell"))) then
+                plain = "Good to Sell"
+            else
+                plain = "Balanced"
+            end
+        end
+        local col = (palM and palM.accentBlue) or { 0.26, 0.62, 0.98, 1 }
+        local tipLabel = plain
+        if plain == "Good to Buy" then
+            col = (palM and palM.accentGreen) or { 0.16, 0.84, 0.48, 1 }
+            tipLabel = "Good to Buy (Buyer's Market)"
+        elseif plain == "Good to Sell" then
+            col = (palM and palM.accentRed) or { 0.95, 0.32, 0.30, 1 }
+            tipLabel = "Good to Sell (Seller's Market)"
+        end
+        return plain, tipLabel, col
     end
 
     local function updateScrollMetrics()
@@ -6675,8 +6853,31 @@ end
         end)
 
         local maxQty = 1
+        local listedCount, totalUnits = 0, 0
+        local lowRow, highRow = nil, nil
         for _, r in ipairs(filtered) do
             if (r.qty or 0) > maxQty then maxQty = r.qty end
+            if r.listed then
+                listedCount = listedCount + 1
+                totalUnits = totalUnits + (tonumber(r.qty) or 0)
+                if r.minBuyout then
+                    if not lowRow or r.minBuyout < lowRow.minBuyout then lowRow = r end
+                    if not highRow or r.minBuyout > highRow.minBuyout then highRow = r end
+                end
+            end
+        end
+        if allAh.summaryFs then
+            local parts = {
+                string.format("Listed %d/%d", listedCount, #filtered),
+            }
+            if lowRow then
+                parts[#parts + 1] = "Low " .. daMoney(lowRow.minBuyout, false) .. " (" .. tostring(lowRow.economy) .. ")"
+            end
+            if highRow then
+                parts[#parts + 1] = "High " .. daMoney(highRow.minBuyout, false) .. " (" .. tostring(highRow.economy) .. ")"
+            end
+            parts[#parts + 1] = "Total " .. daNum(totalUnits) .. " units"
+            allAh.summaryFs:SetText(table.concat(parts, "  ·  "))
         end
 
         local used = 0
@@ -6710,6 +6911,19 @@ end
             row.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.55)
             row.barTrack:SetColorTexture(trackCol[1], trackCol[2], trackCol[3], trackCol[4])
             row.barFill:SetColorTexture(barCol[1], barCol[2], barCol[3], barCol[4] or 0.85)
+            local ratio = tonumber(row._qtyRatio) or 0
+            if ratio > 0 then
+                local trackW = (row.barTrack.GetWidth and tonumber(row.barTrack:GetWidth())) or 64
+                if trackW <= 0 then trackW = 64 end
+                row.barTrack:Show()
+                row.barFill:ClearAllPoints()
+                row.barFill:SetPoint("LEFT", row.barTrack, "LEFT", 0, 0)
+                row.barFill:SetSize(math.max(3, math.floor(trackW * ratio + 0.5)), 5)
+                row.barFill:Show()
+            else
+                row.barTrack:Hide()
+                row.barFill:Hide()
+            end
             if r.isHome then
                 row.bg:SetColorTexture(homeBgCol[1], homeBgCol[2], homeBgCol[3], math.min(0.28, homeBgCol[4] or 0.14))
                 row.bg:Show()
@@ -6746,17 +6960,6 @@ end
             return
         end
         state.allAhData = ahData
-        local parts = {
-            string.format("Listed %d/%d", ahData.listedHouses or 0, ahData.totalHouses or 0),
-        }
-        if ahData.lowest then
-            parts[#parts + 1] = "Low " .. daMoney(ahData.lowest.minBuyout, false) .. " (" .. tostring(ahData.lowest.economy) .. ")"
-        end
-        if ahData.highest then
-            parts[#parts + 1] = "High " .. daMoney(ahData.highest.minBuyout, false) .. " (" .. tostring(ahData.highest.economy) .. ")"
-        end
-        parts[#parts + 1] = "Total " .. daNum(ahData.totalQty or 0) .. " units"
-        allAh.summaryFs:SetText(table.concat(parts, "  ·  "))
         paintAllAhRows()
         allAh:Show()
     end
@@ -7723,10 +7926,14 @@ end
                 if state.header.itemSearchPlaceholder then
                     paintFs(state.header.itemSearchPlaceholder, pal.textMuted or pal.textSecondary)
                 end
+                if state.header.itemSearchClearBtn and state.header.itemSearchClearBtn.textFs then
+                    paintFs(state.header.itemSearchClearBtn.textFs, pal.textMuted or pal.textSecondary)
+                end
             end
             if state.header.itemSearchDrop then
                 local dr = state.header.itemSearchDrop
                 local dbg = pal.cardBg or pal.winBg or { 0.08, 0.10, 0.14, 0.97 }
+                local hlCol = pal.cardHover or (isLight and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 })
                 if dr.bgTex then dr.bgTex:SetColorTexture(dbg[1], dbg[2], dbg[3], 0.98) end
                 if dr.borderEdges then
                     local bc = pal.border or sep
@@ -7738,6 +7945,7 @@ end
                 for _, rr in ipairs(dr.rows or {}) do
                     paintFs(rr.nameFs, pal.text)
                     paintFs(rr.metaFs, pal.textSecondary)
+                    if rr.hlTex then rr.hlTex:SetColorTexture(hlCol[1], hlCol[2], hlCol[3], hlCol[4] or 0.08) end
                     if rr.sep then rr.sep:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.35) * 0.5) end
                 end
             end
@@ -7745,6 +7953,7 @@ end
             if not willRerender then QR.syncBtn() end
         end
         if state.emptyCard then
+            local hlCol = pal.cardHover or (isLight and { 0, 0, 0, 0.06 } or { 1, 1, 1, 0.08 })
             paintFs(state.emptyCard.titleFs, pal.text)
             paintFs(state.emptyCard.subFs, pal.textSecondary)
             paintFs(state.emptyCard.pickHdrFs, pal.gold or pal.textMuted)
@@ -7753,6 +7962,7 @@ end
                 paintFs(pb.metaFs, pal.textSecondary)
                 local pbg = pal.cardAltBg or pal.glassFill or { 0.12, 0.14, 0.18, 0.85 }
                 if pb.bgTex then pb.bgTex:SetColorTexture(pbg[1], pbg[2], pbg[3], pbg[4] or 0.85) end
+                if pb.hlTex then pb.hlTex:SetColorTexture(hlCol[1], hlCol[2], hlCol[3], hlCol[4] or 0.08) end
             end
         end
         if state.macroStrip then
@@ -8356,22 +8566,70 @@ end
         return picks
     end
 
+    local function anchorHeaderRightChain(hasTarget, wrapSearch)
+        local hdr = state.header
+        if not hdr then return end
+        local anchor = nil
+        local function attachRight(btn, gap)
+            if not (btn and btn.IsShown and btn:IsShown()) then return end
+            btn:ClearAllPoints()
+            if anchor then
+                btn:SetPoint("RIGHT", anchor, "LEFT", -(gap or 6), 0)
+            else
+                btn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -10, -13)
+            end
+            anchor = btn
+        end
+        if hasTarget then
+            attachRight(hdr.wowheadBtn, 6)
+            attachRight(hdr.searchBtn, 6)
+            attachRight(hdr.addBtn, 6)
+            attachRight(hdr.quickRefreshBtn, 6)
+            attachRight(hdr.favBtn, 6)
+        end
+        if hdr.itemSearchWrap then
+            hdr.itemSearchWrap:ClearAllPoints()
+            if hasTarget and wrapSearch then
+                hdr.itemSearchWrap:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 10, 6)
+                hdr.itemSearchWrap:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", -10, 6)
+            elseif anchor then
+                hdr.itemSearchWrap:SetPoint("RIGHT", anchor, "LEFT", -8, 0)
+            else
+                hdr.itemSearchWrap:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -10, -13)
+            end
+        end
+        local titleRightTarget = (hasTarget and wrapSearch) and anchor or hdr.itemSearchWrap
+        if hdr.titleFs then
+            hdr.titleFs:ClearAllPoints()
+            hdr.titleFs:SetPoint("TOPLEFT", hdr.icon, "TOPRIGHT", 10, 0)
+            if titleRightTarget then
+                hdr.titleFs:SetPoint("RIGHT", titleRightTarget, "LEFT", -10, 0)
+            else
+                hdr.titleFs:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
+            end
+            hdr.titleFs:SetHeight(20)
+        end
+        if hdr.subtitleFs then
+            hdr.subtitleFs:ClearAllPoints()
+            hdr.subtitleFs:SetPoint("TOPLEFT", hdr.titleFs, "BOTTOMLEFT", 0, -1)
+            if titleRightTarget then
+                hdr.subtitleFs:SetPoint("RIGHT", titleRightTarget, "LEFT", -10, 0)
+            else
+                hdr.subtitleFs:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
+            end
+            hdr.subtitleFs:SetHeight(15)
+        end
+    end
+
     local function syncHeaderMode(hasTarget)
         local hdr = state.header
         if not hdr then return end
-        if hdr.addBtn then hdr.addBtn:SetShown(hasTarget) end
-        if hdr.searchBtn then hdr.searchBtn:SetShown(hasTarget) end
+        if hdr.addBtn then hdr.addBtn:SetShown(hasTarget and state.targetCanAddCart ~= false) end
+        if hdr.searchBtn then hdr.searchBtn:SetShown(hasTarget and state.targetCanSearchAH ~= false) end
         if hdr.favBtn then hdr.favBtn:SetShown(hasTarget) end
         if hdr.quickRefreshBtn then hdr.quickRefreshBtn:SetShown(hasTarget) end
         if not hasTarget and hdr.wowheadBtn then hdr.wowheadBtn:Hide() end
-        if hdr.itemSearchWrap then
-            hdr.itemSearchWrap:ClearAllPoints()
-            if hasTarget and hdr.favBtn then
-                hdr.itemSearchWrap:SetPoint("RIGHT", hdr.favBtn, "LEFT", -8, 0)
-            else
-                hdr.itemSearchWrap:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
-            end
-        end
+        anchorHeaderRightChain(hasTarget, state._hdrSearchWrapped == true)
     end
 
     local function buildHeaderItemSearch(hdr, root, T, pal)
@@ -8435,6 +8693,7 @@ end
         local clrFs = makeFs(clr, 10, "semibold", "CENTER", "textMuted")
         clrFs:SetAllPoints(clr)
         clrFs:SetText("x")
+        clr.textFs = clrFs
         clr:SetScript("OnClick", function()
             box:SetText("")
             if box.ClearFocus then box:ClearFocus() end
@@ -8479,6 +8738,7 @@ end
 
         drop.rows = {}
         local rowH = 26
+        local dropHl = (pal and pal.cardHover) or { 1, 1, 1, 0.08 }
         for i = 1, ITEM_SEARCH_MAX_ROWS do
             local rb = CreateFrame("Button", nil, drop)
             rb:SetHeight(rowH)
@@ -8486,7 +8746,8 @@ end
             rb:SetPoint("TOPRIGHT", drop, "TOPRIGHT", -6, -(6 + (i - 1) * rowH))
             local hl = rb:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(rb)
-            hl:SetColorTexture(1, 1, 1, 0.08)
+            hl:SetColorTexture(dropHl[1], dropHl[2], dropHl[3], dropHl[4] or 0.08)
+            rb.hlTex = hl
             local ic = rb:CreateTexture(nil, "ARTWORK")
             ic:SetSize(18, 18)
             ic:SetPoint("LEFT", rb, "LEFT", 4, 0)
@@ -8600,6 +8861,7 @@ end
 
         card.pickBtns = {}
         local pbg = (pal and (pal.cardAltBg or pal.glassFill)) or { 0.12, 0.14, 0.18, 0.85 }
+        local pickHl = (pal and pal.cardHover) or { 1, 1, 1, 0.08 }
         for i = 1, EMPTY_PICK_MAX_BTNS do
             local pb = CreateFrame("Button", nil, card)
             pb:SetSize(260, 42)
@@ -8609,7 +8871,8 @@ end
             pb.bgTex = bgTex
             local hl = pb:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(pb)
-            hl:SetColorTexture(1, 1, 1, 0.08)
+            hl:SetColorTexture(pickHl[1], pickHl[2], pickHl[3], pickHl[4] or 0.08)
+            pb.hlTex = hl
             local ic = pb:CreateTexture(nil, "ARTWORK")
             ic:SetSize(26, 26)
             ic:SetPoint("LEFT", pb, "LEFT", 10, 0)
@@ -8686,7 +8949,11 @@ end
                 end
             end
             state.emptyCard:Show()
+            local palNow = daPal()
+            paintStudioCard(state.emptyCard, palNow)
+            if state.header then paintStudioCard(state.header, palNow) end
         end
+        syncBodyTopOffset()
         DeepAnalysis.Layout()
         local a = app()
         if a and a.ui and a.ui.statusText then
@@ -8729,7 +8996,7 @@ end
         end
 
         hdr.returnBtn = mkBtn(hdr, "< Return", 136, 28, { variant = "secondary", pill = true, border = true, fontSize = 11, weight = "semibold" })
-        hdr.returnBtn:SetPoint("LEFT", hdr, "LEFT", 10, 0)
+        hdr.returnBtn:SetPoint("TOPLEFT", hdr, "TOPLEFT", 10, -13)
         hdr.returnBtn:SetScript("OnClick", function()
             local cur = app()
             if cur and cur.returnFromDeepAnalysis then cur.returnFromDeepAnalysis() end
@@ -8741,7 +9008,7 @@ end
         hdr.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
         hdr.wowheadBtn = mkBtn(hdr, "Wowhead", 86, 28, { variant = "secondary", pill = true, border = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_send, iconSize = 11 })
-        hdr.wowheadBtn:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
+        hdr.wowheadBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -10, -13)
         hdr.wowheadBtn:SetScript("OnClick", function()
             local cur = app()
             if cur and cur.openWowheadPopup and state.wowheadCA then
@@ -8753,6 +9020,7 @@ end
         hdr.searchBtn = mkBtn(hdr, "Search AH", 92, 28, { variant = "secondary", pill = true, border = true, fontSize = 11, icon = T and T.ASSETS and T.ASSETS.icon_search, iconSize = 11 })
         hdr.searchBtn:SetPoint("RIGHT", hdr.wowheadBtn, "LEFT", -6, 0)
         hdr.searchBtn:SetScript("OnClick", function()
+            if state.targetCanSearchAH == false then return end
             local cur = app()
             local id = getTargetItemID(state.target)
             if cur and cur.searchAH and id then
@@ -8763,18 +9031,33 @@ end
         hdr.addBtn = mkBtn(hdr, "+ Add to Cart", 118, 28, { variant = "primary", fontSize = 11, weight = "semibold" })
         hdr.addBtn:SetPoint("RIGHT", hdr.searchBtn, "LEFT", -6, 0)
         hdr.addBtn:SetScript("OnClick", function(self)
+            if state.targetCanAddCart == false then return end
             local cur = app()
             local tgt = state.target
             if not (cur and tgt) then return end
             local kind = tgt.kind or "recipe"
             if kind == "recipe" and tgt.row and cur.adjustRecipeShoppingQty then
                 local before = cur.getRecipeShoppingQty and cur.getRecipeShoppingQty(tgt.row) or 0
-                local caps = (state.vcRow and state.vcRow.reagentBuyCaps) or tgt.row.reagentBuyCaps
+                local isVcOrigin = (tgt.row.avgVendor ~= nil and tgt.row.avgDE == nil)
+                    or (tgt.context and tgt.context.tab == "vendor_crafter")
+                local isDeOrigin = (tgt.row.avgDE ~= nil)
+                    or (tgt.context and tgt.context.tab == "disenchant_crafter")
+                local caps = tgt.row.reagentBuyCaps
+                    or (isVcOrigin and state.vcRow and state.vcRow.reagentBuyCaps)
+                    or (isDeOrigin and state.deRow and state.deRow.reagentBuyCaps)
+                    or nil
                 local after = cur.adjustRecipeShoppingQty(tgt.row, 1, caps and { buyCaps = caps } or nil) or 0
-                if after > before then self:SetText("Added (" .. tostring(after) .. ")") end
+                if after > before then
+                    self._fullLabel = "Added (" .. tostring(after) .. ")"
+                    self._compactLabel = "Added (" .. tostring(after) .. ")"
+                    self:SetText(self._fullLabel)
+                end
             elseif (kind == "writ" or kind == "crate" or kind == "forged") and tgt.row and cur.addQuickLookItem then
                 if cur.addQuickLookItem(kind, tgt.row) then
-                    self:SetText(kind == "writ" and "Queued" or "Added")
+                    local lbl = kind == "writ" and "Queued" or "Added"
+                    self._fullLabel = lbl
+                    self._compactLabel = lbl
+                    self:SetText(lbl)
                 end
             elseif kind == "item" and cur.addUnifiedShoppingItem then
                 local id = getTargetItemID(tgt)
@@ -8787,6 +9070,8 @@ end
                         demandList = { { itemID = id, qty = 1, role = "Market Item" } },
                         sourceLabel = "Deep Analysis",
                     })
+                    self._fullLabel = "Added"
+                    self._compactLabel = "Added"
                     self:SetText("Added")
                 end
             end
@@ -8917,19 +9202,11 @@ end
             local blue = palM.accentBlue or { 0.26, 0.62, 0.98, 1 }
             local orange = palM.accentOrange or { 0.96, 0.66, 0.22, 1 }
             local green = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
-            local red = palM.accentRed or { 0.95, 0.32, 0.30, 1 }
-            local moodNum = tonumber(ms.mood)
-            local rawM = tostring(ms.mLbl or "Balanced")
-            local lowerM = rawM:lower()
-            local mCol = blue
-            local plainM = "Balanced"
-            if (moodNum and moodNum <= -0.15) or (not moodNum and (lowerM:find("buyer") or lowerM:find("flood"))) then
-                mCol = green; plainM = "Good to Buy (Buyer's Market)"
-            elseif (moodNum and moodNum >= 0.15) or (not moodNum and (lowerM:find("seller") or lowerM:find("drain"))) then
-                mCol = red; plainM = "Good to Sell (Seller's Market)"
-            end
+            local goldCol = palM.gold or palM.accentOrange or { 1.0, 0.82, 0.20, 1 }
+            local _, plainM, mCol = resolveMacroMood(ms, palM)
+            local hdrSeg = (ms.fallbackToAll == true) and "All Realm" or tostring(ms.segLabel or "All Realm")
             tip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
-            tip:AddLine((ms.segLabel or "All Realm") .. " Market Overview", palM.gold[1], palM.gold[2], palM.gold[3])
+            tip:AddLine(hdrSeg .. " Market Overview", goldCol[1], goldCol[2], goldCol[3])
             tip:AddDoubleLine(sw(blue) .. "Price Index (100 = Normal):", string.format("%.1f (%s)", tonumber(ms.idx) or 100, tostring(ms.pReg or "Normal")), blue[1], blue[2], blue[3], 1, 1, 1)
             tip:AddDoubleLine(sw(orange) .. "Active Lots (AH Stock):", num(ms.lots or 0), orange[1], orange[2], orange[3], 1, 1, 1)
             tip:AddDoubleLine(sw(green) .. "Est. Sold / Hr:", string.format("%.1f/h", tonumber(ms.vel) or 0), green[1], green[2], green[3], 1, 1, 1)
@@ -9057,6 +9334,14 @@ end
 
         state.chart24h = chart24h
         state.chart7d = chart7d
+        if chart24h then
+            bindScrollWheel(chart24h)
+            bindScrollWheel(chart24h.plot)
+        end
+        if chart7d then
+            bindScrollWheel(chart7d)
+            bindScrollWheel(chart7d.plot)
+        end
         state.baselineCard = baselineCard
         state.chartsRow = {
             frame = chartsFrame,
@@ -9107,12 +9392,15 @@ end
         end
 
         -- Vendor Yield & Material Buy Caps Card (Proposal A, shown for recipes with buy caps / variable or measured yield)
+        local sep = pal.separator or pal.border or { 1, 1, 1, 0.14 }
         local vc = makeCard(sc, "glass_r10", "cardBg", "border", "orange")
         vc.titleFs = makeFs(vc, 10, "semibold", "LEFT", "textMuted")
         vc.titleFs:SetPoint("TOPLEFT", 12, -10)
         vc.titleFs:SetText("VENDOR YIELD & MATERIAL BUY CAPS")
 
         vc.badgeFs = makeFs(vc, 10, "semibold", "RIGHT", "accentGreen")
+        if vc.badgeFs.SetWordWrap then vc.badgeFs:SetWordWrap(false) end
+        vc.badgeFs:SetPoint("LEFT", vc.titleFs, "RIGHT", 8, 0)
         vc.badgeFs:SetPoint("TOPRIGHT", -12, -10)
         vc.badgeFs:SetText("")
 
@@ -9126,11 +9414,11 @@ end
         vc.div:SetHeight(1)
         vc.div:SetPoint("TOPLEFT", 12, -50)
         vc.div:SetPoint("TOPRIGHT", -12, -50)
-        vc.div:SetColorTexture(1, 1, 1, 0.14)
+        vc.div:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
 
         vc.vDiv = vc:CreateTexture(nil, "BORDER")
         vc.vDiv:SetWidth(1)
-        vc.vDiv:SetColorTexture(1, 1, 1, 0.12)
+        vc.vDiv:SetColorTexture(sep[1], sep[2], sep[3], (sep[4] or 0.4) * 0.7)
 
         vc.capHdrFs = makeFs(vc, 9, "semibold", "LEFT", "textMuted")
         vc.capHdrFs:SetText("MATERIAL BUY CAPS (AH LIMITS)")
@@ -9220,7 +9508,7 @@ end
         de.div:SetHeight(1)
         de.div:SetPoint("TOPLEFT", 12, -66)
         de.div:SetPoint("TOPRIGHT", -12, -66)
-        de.div:SetColorTexture(1, 1, 1, 0.14)
+        de.div:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
 
         de.matHdrFs = makeFs(de, 9, "semibold", "LEFT", "textMuted")
         de.matHdrFs:SetText("MATERIAL OUTCOMES (CLICK TO INSPECT)")
@@ -9255,7 +9543,7 @@ end
         gph.div:SetHeight(1)
         gph.div:SetPoint("TOPLEFT", 12, -48)
         gph.div:SetPoint("TOPRIGHT", -12, -48)
-        gph.div:SetColorTexture(1, 1, 1, 0.14)
+        gph.div:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
 
         local gphColDefs = {
             { "ROUTE",          "LEFT" },
@@ -9311,7 +9599,8 @@ end
                 gt:AddLine(string.format("Profit/craft: %s  |  Profit/hr: %s",
                     tostring(self.profitFs:GetText() or "-"),
                     tostring(self.gphFs:GetText() or "-")), 0.9, 0.92, 0.96, true)
-                if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(gt) end
+                local TT = daTheme()
+                if TT and TT.LiftTooltip then TT.LiftTooltip(gt) end
                 gt:Show()
             end)
             gr:SetScript("OnLeave", hideTooltip)
@@ -9414,7 +9703,6 @@ end
         left.econBarCard = econCard
 
         left.overviewRows = {}
-        local sep = pal.separator or pal.border or { 1, 1, 1, 0.14 }
         for i = 1, 6 do
             local r = CreateFrame("Frame", nil, left)
             r:SetHeight(19)
@@ -9436,6 +9724,7 @@ end
         left.divider:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
 
         left.reagTitle = makeFs(left, 10, "semibold", "LEFT", "textMuted")
+        if left.reagTitle.SetWordWrap then left.reagTitle:SetWordWrap(false) end
         left.reagTitle:SetText("CRAFTING BREAKDOWN")
 
         left.colHeaders = {}
@@ -9462,6 +9751,7 @@ end
         left.usedInDivider:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4)
 
         left.usedInTitle = makeFs(left, 10, "semibold", "LEFT", "textMuted")
+        if left.usedInTitle.SetWordWrap then left.usedInTitle:SetWordWrap(false) end
         left.usedInTitle:SetText("USED IN")
 
         left.usedInToggleBtn = mkBtn(left, "Show all", 88, 18, pillOpts)
@@ -9557,6 +9847,7 @@ end
 
         state.compCard = makeInfoCard("COMPETITION, VELOCITY & QUALITY")
         if state.compCard.EnableMouse then state.compCard:EnableMouse(true) end
+        bindScrollWheel(state.compCard)
         state.compCard:SetScript("OnEnter", function(self)
             local gt = _G.GameTooltip
             local TT = daTheme()
@@ -9905,6 +10196,7 @@ end
         end
 
         state.built = true
+        applyTheme()
         return root
     end
 
@@ -10083,6 +10375,10 @@ end
         local hdr = state.header
         if hdr then
             local compactHdr = (W < 1080)
+            local narrowHdr = (W < 720)
+            local wrapSearch = (state.target ~= nil) and (W < 620)
+            state._hdrSearchWrapped = wrapSearch
+            hdr:SetHeight(wrapSearch and 86 or 54)
             if hdr.wowheadBtn then
                 hdr.wowheadBtn:SetText(compactHdr and "WH" or "Wowhead")
                 hdr.wowheadBtn:SetWidth(compactHdr and 46 or 86)
@@ -10091,19 +10387,36 @@ end
                 hdr.searchBtn:SetText(compactHdr and "AH" or "Search AH")
                 hdr.searchBtn:SetWidth(compactHdr and 54 or 92)
             end
+            if hdr.addBtn then
+                local fullLbl = hdr.addBtn._fullLabel or "+ Add to Cart"
+                local shortLbl = hdr.addBtn._compactLabel or "+ Cart"
+                if narrowHdr then
+                    hdr.addBtn:SetText(shortLbl)
+                    hdr.addBtn:SetWidth(math.max(62, math.min(84, #shortLbl * 7 + 16)))
+                else
+                    hdr.addBtn:SetText(fullLbl)
+                    hdr.addBtn:SetWidth(118)
+                end
+            end
             if hdr.returnBtn then
-                local maxRetW = compactHdr and 140 or 196
+                local maxRetW = narrowHdr and 112 or (compactHdr and 140 or 196)
                 local curW = tonumber(hdr.returnBtn._fullWidth) or (hdr.returnBtn.GetWidth and tonumber(hdr.returnBtn:GetWidth())) or 136
-                hdr.returnBtn:SetWidth(math.max(96, math.min(maxRetW, curW)))
+                hdr.returnBtn:SetWidth(math.max(88, math.min(maxRetW, curW)))
             end
             if hdr.itemSearchWrap then
-                local swW = (state.target == nil) and math.min(320, math.max(200, math.floor(W * 0.34)))
-                    or (compactHdr and 154 or 210)
-                hdr.itemSearchWrap:SetWidth(swW)
+                if wrapSearch then
+                    hdr.itemSearchWrap:SetWidth(math.max(180, W - 20))
+                else
+                    local swW = (state.target == nil) and math.min(320, math.max(180, math.floor(W * 0.34)))
+                        or (narrowHdr and 104 or (compactHdr and 154 or 210))
+                    hdr.itemSearchWrap:SetWidth(swW)
+                end
             end
+            anchorHeaderRightChain(state.target ~= nil, wrapSearch)
             if hdr.itemSearchDrop then
                 hdr.itemSearchDrop:SetWidth(math.min(360, math.max(220, W - 20)))
             end
+            syncBodyTopOffset()
         end
 
         if state.emptyCard and state.emptyCard.pickBtns then
@@ -10442,10 +10755,19 @@ end
         local reagTitleY = divY - 8
         left.reagTitle:ClearAllPoints()
         left.reagTitle:SetPoint("TOPLEFT", left, "TOPLEFT", 12, reagTitleY)
+        left.reagTitle:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, reagTitleY)
         state.sectionAnchorY.crafting = math.abs(row3Y) + math.abs(reagTitleY)
 
         local hdrY = reagTitleY - 14
-        local colDefs = {
+        local compactLeft = (leftW < 520)
+        local colDefs = compactLeft and {
+            { x = 26,   w = math.max(76, rw - 314) },
+            { r = -258, w = 28 },
+            { r = -196, w = 58 },
+            { r = -114, w = 78 },
+            { r = -54,  w = 56 },
+            { r = -2,   w = 48 },
+        } or {
             { x = 28, w = math.max(96, rw - 392) },
             { r = -324, w = 34 },
             { r = -244, w = 74 },
@@ -10522,15 +10844,21 @@ end
         end
 
         local usedInTitleY = craftBottomY - 10
-        if left.usedInTitle then
-            left.usedInTitle:ClearAllPoints()
-            left.usedInTitle:SetPoint("TOPLEFT", left, "TOPLEFT", 12, usedInTitleY)
-        end
-        state.sectionAnchorY.used_in = math.abs(row3Y) + math.abs(usedInTitleY)
-        if left.usedInToggleBtn and left.usedInToggleBtn:IsShown() then
+        local showUsedInToggle = (left.usedInToggleBtn and left.usedInToggleBtn:IsShown()) and true or false
+        if showUsedInToggle then
             left.usedInToggleBtn:ClearAllPoints()
             left.usedInToggleBtn:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, usedInTitleY + 4)
         end
+        if left.usedInTitle then
+            left.usedInTitle:ClearAllPoints()
+            left.usedInTitle:SetPoint("TOPLEFT", left, "TOPLEFT", 12, usedInTitleY)
+            if showUsedInToggle then
+                left.usedInTitle:SetPoint("RIGHT", left.usedInToggleBtn, "LEFT", -8, 0)
+            else
+                left.usedInTitle:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, usedInTitleY)
+            end
+        end
+        state.sectionAnchorY.used_in = math.abs(row3Y) + math.abs(usedInTitleY)
 
         local uUsed = state.usedInShownCount or 0
         local usedInBottomY
@@ -10889,7 +11217,16 @@ end
             end
 
             local hdrY = -57
-            local ahColDefs = {
+            local compactAh = (W < 620)
+            local qtyW = compactAh and 44 or 58
+            local barW = compactAh and 34 or 64
+            local ahColDefs = compactAh and {
+                { x = 6,    w = math.max(92, aw - 328) },
+                { r = -242, w = 78 },
+                { r = -160, w = 78 },
+                { r = -102, w = 54 },
+                { r = -4,   w = 92 },
+            } or {
                 { x = 8,    w = math.max(150, aw - 446) },
                 { r = -326, w = 110 },
                 { r = -212, w = 110 },
@@ -10914,20 +11251,20 @@ end
                     row:ClearAllPoints()
                     row:SetPoint("TOPLEFT", allAh, "TOPLEFT", 12, rowsTopY - (i - 1) * 24)
                     row:SetSize(aw, 24)
-                    row.nameFs:ClearAllPoints(); row.nameFs:SetPoint("LEFT", 8, 0); row.nameFs:SetWidth(ahColDefs[1].w)
+                    row.nameFs:ClearAllPoints(); row.nameFs:SetPoint("LEFT", ahColDefs[1].x, 0); row.nameFs:SetWidth(ahColDefs[1].w)
                     row.minFs:ClearAllPoints(); row.minFs:SetPoint("RIGHT", row, "RIGHT", ahColDefs[2].r, 0); row.minFs:SetWidth(ahColDefs[2].w)
                     row.mktFs:ClearAllPoints(); row.mktFs:SetPoint("RIGHT", row, "RIGHT", ahColDefs[3].r, 0); row.mktFs:SetWidth(ahColDefs[3].w)
                     row.diffFs:ClearAllPoints(); row.diffFs:SetPoint("RIGHT", row, "RIGHT", ahColDefs[4].r, 0); row.diffFs:SetWidth(ahColDefs[4].w)
-                    row.qtyFs:ClearAllPoints(); row.qtyFs:SetPoint("RIGHT", row, "RIGHT", ahColDefs[5].r, 0); row.qtyFs:SetWidth(58)
+                    row.qtyFs:ClearAllPoints(); row.qtyFs:SetPoint("RIGHT", row, "RIGHT", ahColDefs[5].r, 0); row.qtyFs:SetWidth(qtyW)
                     row.barTrack:ClearAllPoints()
-                    row.barTrack:SetPoint("RIGHT", row.qtyFs, "LEFT", -8, 0)
-                    row.barTrack:SetSize(64, 5)
+                    row.barTrack:SetPoint("RIGHT", row.qtyFs, "LEFT", -6, 0)
+                    row.barTrack:SetSize(barW, 5)
                     local ratio = tonumber(row._qtyRatio) or 0
                     if ratio > 0 then
                         row.barTrack:Show()
                         row.barFill:ClearAllPoints()
                         row.barFill:SetPoint("LEFT", row.barTrack, "LEFT", 0, 0)
-                        row.barFill:SetSize(math.max(3, math.floor(64 * ratio + 0.5)), 5)
+                        row.barFill:SetSize(math.max(3, math.floor(barW * ratio + 0.5)), 5)
                         row.barFill:Show()
                     else
                         row.barTrack:Hide()
@@ -10970,8 +11307,9 @@ end
         btn:SetText(lbl)
         local w = math.max(96, math.min(196, #lbl * 7 + 26))
         btn._fullWidth = w
-        local maxRetW = (state.viewportW and (state.viewportW - 18) < 860) and 140 or 196
-        btn:SetWidth(math.min(maxRetW, w))
+        local effW = state.viewportW and (state.viewportW - 18) or 1080
+        local maxRetW = (effW < 720) and 112 or ((effW < 1080) and 140 or 196)
+        btn:SetWidth(math.max(88, math.min(maxRetW, w)))
     end
 
     local function paintWindowButtons(win)
@@ -11315,6 +11653,9 @@ end
         getTargetIcon = getTargetIcon,
         paintReturnButton = paintReturnButton,
         syncHeaderMode = syncHeaderMode,
+        anchorHeaderRightChain = anchorHeaderRightChain,
+        syncBodyTopOffset = syncBodyTopOffset,
+        resolveMacroMood = resolveMacroMood,
         buildSubtitle = buildSubtitle,
         syncFavButton = syncFavButton,
         syncQuickRefreshBtn = QR.syncBtn,
@@ -12249,30 +12590,21 @@ end
         if state.macroStrip then
             local rmm = h and h.RealmMarketModel
             local ms = (rmm and rmm.GetDeepAnalysisMacroSummary) and rmm.GetDeepAnalysisMacroSummary(itemID, econKey) or nil
-            if ms and ms.hasData then
+            local hideEmptyFallback = (ms and ms.isFallback == true and (tonumber(ms.lots) or 0) <= 0)
+            if ms and ms.hasData and not hideEmptyFallback then
                 local palM = daPal()
-                local moodNum = tonumber(ms.mood)
-                local mStr = tostring(ms.mLbl or "Balanced")
-                local lowerM = mStr:lower()
-                local dCol = palM.accentBlue or { 0.26, 0.62, 0.98, 1 }
-                local plainMood = "Balanced"
-                if (moodNum and moodNum <= -0.15) or (not moodNum and (lowerM:find("buyer") or lowerM:find("flood"))) then
-                    dCol = palM.accentGreen or { 0.16, 0.84, 0.48, 1 }
-                    plainMood = "Good to Buy"
-                elseif (moodNum and moodNum >= 0.15) or (not moodNum and (lowerM:find("seller") or lowerM:find("drain"))) then
-                    dCol = palM.accentRed or { 0.95, 0.32, 0.30, 1 }
-                    plainMood = "Good to Sell"
-                end
+                local plainMood, _, dCol = DA.resolveMacroMood(ms, palM)
                 if state.macroStrip.dotTex then
                     state.macroStrip.dotTex:SetVertexColor(dCol[1], dCol[2], dCol[3], 1.0)
                 end
-                state.macroStrip._segKey = ms.segKey or "all"
+                local segLabel = (ms.fallbackToAll == true) and "All Realm" or tostring(ms.segLabel or "All Realm")
+                state.macroStrip._segKey = (ms.fallbackToAll == true) and "all" or (ms.segKey or "all")
                 state.macroStrip._macroSummary = ms
                 if state.macroStrip.textFs then
                     local hexCol = string.format("%02x%02x%02x", math.floor(dCol[1] * 255 + 0.5), math.floor(dCol[2] * 255 + 0.5), math.floor(dCol[3] * 255 + 0.5))
                     state.macroStrip.textFs:SetText(string.format(
                         "%s%s: Index %.1f (%s)  |  Lots %s  |  Sold ~%.1f/h  |  |cff%s%s|r",
-                        tostring(ms.segLabel or "All Realm"),
+                        segLabel,
                         ms.isFallback and " [Live Scan]" or "",
                         tonumber(ms.idx) or 100,
                         tostring(ms.pReg or "Normal"),
@@ -12283,60 +12615,51 @@ end
                     ))
                 end
                 state.macroStrip:Show()
-                if state.scrollFrame then
-                    state.scrollFrame:ClearAllPoints()
-                    state.scrollFrame:SetPoint("TOPLEFT", 0, -90)
-                    state.scrollFrame:SetPoint("BOTTOMRIGHT", -12, 0)
-                end
-                if state.scrollBar then
-                    state.scrollBar:ClearAllPoints()
-                    state.scrollBar:SetPoint("TOPRIGHT", -2, -92)
-                    state.scrollBar:SetPoint("BOTTOMRIGHT", -2, 4)
-                end
             else
                 state.macroStrip:Hide()
-                if state.scrollFrame then
-                    state.scrollFrame:ClearAllPoints()
-                    state.scrollFrame:SetPoint("TOPLEFT", 0, -60)
-                    state.scrollFrame:SetPoint("BOTTOMRIGHT", -12, 0)
-                end
-                if state.scrollBar then
-                    state.scrollBar:ClearAllPoints()
-                    state.scrollBar:SetPoint("TOPRIGHT", -2, -62)
-                    state.scrollBar:SetPoint("BOTTOMRIGHT", -2, 4)
-                end
             end
+            DA.syncBodyTopOffset()
         end
         if state.scrollFrame then state.scrollFrame:Show() end
         DeepAnalysis.CloseItemSearchDrop()
         local hdr = state.header
+        local isTargetEnchant = (crec and crec.isEnchant == true) or (cr and cr.isEnchant == true)
+            or (r and r.isEnchant == true) or (rec and rec.isEnchant == true) or false
+        local isTargetBoP = (crec and crec.bop == true) or (rec and rec.bop == true)
+            or (cr and cr.isBoP == true) or (r and r.isBoP == true)
+            or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID] == true) or false
+        local isTargetUnsellable = (crec and crec.sellable == false) or (rec and rec.sellable == false)
+            or (cr and cr.sellable == false) or (r and r.sellable == false)
+            or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, isTargetEnchant) == false)
+            or false
+        local isRestrictedTarget = isTargetBoP or isTargetUnsellable or isTargetEnchant
+        state.targetCanSearchAH = (itemID ~= nil and itemID > 0) and (not isRestrictedTarget)
+        state.targetCanAddCart = not (kind == "item" and isRestrictedTarget)
+
+        -- Right action buttons
+        if kind == "writ" then
+            hdr.addBtn._fullLabel = "+ Queue Writ"
+            hdr.addBtn._compactLabel = "+ Writ"
+        elseif kind == "forged" then
+            hdr.addBtn._fullLabel = "+ Queue Forged"
+            hdr.addBtn._compactLabel = "+ Forged"
+        else
+            local curQty = (kind == "recipe" and target.row and a and a.getRecipeShoppingQty and a.getRecipeShoppingQty(target.row)) or 0
+            hdr.addBtn._fullLabel = curQty > 0 and ("+ Add (" .. tostring(curQty) .. ")") or "+ Add to Cart"
+            hdr.addBtn._compactLabel = curQty > 0 and ("+ (" .. tostring(curQty) .. ")") or "+ Cart"
+        end
+        hdr.addBtn:SetText(hdr.addBtn._fullLabel)
+
+        local srcInfo = qlData and (qlData.scrollInfo or qlData.sourceInfo)
+        state.wowheadCA = srcInfo and srcInfo.wowheadCA or nil
+        local hasWowhead = (srcInfo and srcInfo.wowheadURL and srcInfo.wowheadURL ~= "") and true or false
+        hdr.wowheadBtn:SetShown(hasWowhead)
         DA.syncHeaderMode(true)
         DA.paintReturnButton()
         hdr.icon:SetTexture(icon)
         hdr.titleFs:SetText(title)
         hdr.subtitleFs:SetText(DA.buildSubtitle(target, qlData, craftRow, craftRec))
         DA.syncFavButton()
-
-        -- Right action buttons
-        if kind == "writ" then
-            hdr.addBtn:SetText("+ Queue Writ")
-        elseif kind == "forged" then
-            hdr.addBtn:SetText("+ Queue Forged")
-        else
-            local curQty = (kind == "recipe" and target.row and a and a.getRecipeShoppingQty and a.getRecipeShoppingQty(target.row)) or 0
-            hdr.addBtn:SetText(curQty > 0 and ("+ Add (" .. tostring(curQty) .. ")") or "+ Add to Cart")
-        end
-
-        local srcInfo = qlData and (qlData.scrollInfo or qlData.sourceInfo)
-        state.wowheadCA = srcInfo and srcInfo.wowheadCA or nil
-        local hasWowhead = (srcInfo and srcInfo.wowheadURL and srcInfo.wowheadURL ~= "") and true or false
-        hdr.wowheadBtn:SetShown(hasWowhead)
-        hdr.searchBtn:ClearAllPoints()
-        if hasWowhead then
-            hdr.searchBtn:SetPoint("RIGHT", hdr.wowheadBtn, "LEFT", -6, 0)
-        else
-            hdr.searchBtn:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
-        end
 
         -- Gather shared market metrics for KPIs + right cards
         local dep24 = (itemID and h and h.GetAHListingDeposit) and h.GetAHListingDeposit(itemID, 3, 1, nil, econKey) or (qlData and qlData.dep24)
@@ -12349,8 +12672,8 @@ end
             and h.SellerStats.Get(itemID, econKey)
             or { status = "unavailable", display = "n/a", reason = "No seller search recorded." }
         local ownedOut = DA.getOwnedTotal(itemID)
-        local scrollID = (qlData and qlData.scrollID) or (rec and rec.recipeItemID)
-        local ownedScroll = (kind == "recipe" and scrollID and scrollID > 0) and DA.getOwnedTotal(scrollID) or 0
+        local scrollID = (qlData and qlData.scrollID) or (crec and crec.recipeItemID)
+        local ownedScroll = (hasCraftBreakdown and scrollID and scrollID > 0) and DA.getOwnedTotal(scrollID) or 0
         local md = r.marketDemand or (qlData and qlData.marketDemand)
             or (itemID and h and h.GetMultiSourceDemand and h.GetMultiSourceDemand(itemID, econKey))
         local mdPrimary = md and (md.effectiveDailySold ~= nil and tonumber(md.effectiveDailySold)
@@ -12440,6 +12763,7 @@ end
             k1.titleFs:SetText((kpis[1] and kpis[1].label or "NET COST"):upper())
             k1.valueFs:SetText(DA.daMoney(netVal, false))
             k1._valColorKey = "text"
+            k1._daAccentKey = "gold"
             DA.setTextColor(k1.valueFs, pal.text)
             k1.subFs:SetText(DA.stripCodes((kpis[1] and kpis[1].sub) or ("Mode: " .. tostring(qlData and qlData.meta and qlData.meta.mode or "-"))))
 
@@ -12647,19 +12971,19 @@ end
         state.vcCapUsed = 0
         state.vcHistBuckets = {}
         state.vcHistMaxCount = 0
-        local loMade = tonumber(r.minMade or (rec and rec.numMade) or 1) or 1
-        local hiMade = tonumber(r.maxMade or (rec and rec.numMade) or 1) or 1
-        local ys = (rec and rec.spellID and ns.Store and ns.Store.GetCraftYieldStats)
-            and ns.Store.GetCraftYieldStats(rec.spellID) or nil
-        if kind == "recipe" and rec then
+        local loMade = tonumber(cr.minMade or (crec and crec.numMade) or 1) or 1
+        local hiMade = tonumber(cr.maxMade or (crec and crec.numMade) or 1) or 1
+        local ys = (crec and crec.spellID and ns.Store and ns.Store.GetCraftYieldStats)
+            and ns.Store.GetCraftYieldStats(crec.spellID) or nil
+        if hasCraftBreakdown and crec then
             if h and h.ResolveRecipeYieldRange then
-                local rLo, rHi = h.ResolveRecipeYieldRange(rec)
+                local rLo, rHi = h.ResolveRecipeYieldRange(crec)
                 if rLo and rHi then loMade, hiMade = rLo, rHi end
             end
-            if type(ys) == "table" and tonumber(ys.minSeen) and ys.minSeen > 0 and rec.prof ~= "cooking" then
+            if type(ys) == "table" and tonumber(ys.minSeen) and ys.minSeen > 0 and crec.prof ~= "cooking" then
                 loMade = math.min(loMade, math.floor(ys.minSeen + 0.5))
             end
-            if type(ys) == "table" and tonumber(ys.maxSeen) and ys.maxSeen > 0 and rec.prof ~= "cooking" then
+            if type(ys) == "table" and tonumber(ys.maxSeen) and ys.maxSeen > 0 and crec.prof ~= "cooking" then
                 hiMade = math.max(hiMade, math.floor(ys.maxSeen + 0.5))
             end
             local vcSig = tostring(priceVer) .. "|" .. tostring(econKey or "") .. "|" .. routeSig .. "|"
@@ -12667,14 +12991,14 @@ end
                 .. tostring(dRef.vendorCrafterMasterChef) .. "|"
                 .. tostring(dRef.vendorCrafterBartering) .. "|"
                 .. tostring(dRef.vendorCrafterHonored)
-            local canReuseVc = (cr == r) and r and r.avgVendor ~= nil and r.avgDE == nil
-                and (r.moat ~= nil or r.reagentBuyCaps ~= nil or r.yieldSource ~= nil)
-                and (r._daVcSig == nil or r._daVcSig == vcSig)
-            local vcRow = canReuseVc and r or nil
+            local canReuseVc = cr and cr.avgVendor ~= nil and cr.avgDE == nil
+                and (cr.moat ~= nil or cr.reagentBuyCaps ~= nil or cr.yieldSource ~= nil)
+                and (cr._daVcSig == nil or cr._daVcSig == vcSig)
+            local vcRow = canReuseVc and cr or nil
             if vcRow then
                 vcRow._daVcSig = vcSig
             elseif h and h.VendorCrafterModel and h.VendorCrafterModel.EvaluateRecipe then
-                vcRow = h.VendorCrafterModel.EvaluateRecipe(rec, {
+                vcRow = h.VendorCrafterModel.EvaluateRecipe(crec, {
                     economy = econKey,
                     subCraftMode = dRef.subCraftMode or "smart",
                     subCraftOverrides = dRef.subCraftOverrides,
@@ -12740,12 +13064,23 @@ end
                         end
                     end
                 elseif vcRow and type(vcRow.reagentBuyCaps) == "table" then
+                    local recQtyByID = {}
+                    if crec and type(crec.reagents) == "table" then
+                        for _, rr in ipairs(crec.reagents) do
+                            local rrid = tonumber(rr and (rr.itemID or rr.id or rr[1]))
+                            local rrq = tonumber(rr and (rr.qty or rr.count or rr[2]))
+                            if rrid and rrid > 0 and rrq and rrq > 0 then
+                                recQtyByID[rrid] = (recQtyByID[rrid] or 0) + rrq
+                            end
+                        end
+                    end
                     for rid, cp in pairs(vcRow.reagentBuyCaps) do
-                        if tonumber(rid) and rid > 0 and type(cp) == "table" then
+                        local numRid = tonumber(rid)
+                        if numRid and numRid > 0 and type(cp) == "table" then
                             capEntries[#capEntries + 1] = {
-                                itemID = rid,
-                                name = h and h.ItemName and h.ItemName(rid) or ("Item #" .. tostring(rid)),
-                                qty = cp.qty or 1,
+                                itemID = numRid,
+                                name = h and h.ItemName and h.ItemName(numRid) or ("Item #" .. tostring(numRid)),
+                                qty = tonumber(cp.qty) or recQtyByID[numRid] or 1,
                                 maxBuy = cp.maxBuyUnit,
                                 breakEven = cp.breakEvenUnit,
                                 wall = cp.wallUnit,
@@ -12882,7 +13217,7 @@ end
 
         -- Disenchanting Analysis Card (disenchantable gear + crafted items)
         local de = state.deCard
-        local deTargetLink = target.link or r.outputLink or (rec and rec.outputLink)
+        local deTargetLink = target.link or cr.outputLink or (crec and crec.outputLink)
         local deChecked = (de ~= nil and itemID ~= nil and itemID > 0 and h ~= nil and type(h.GetItemDEBreakdown) == "function")
         local deBD = deChecked and h.GetItemDEBreakdown(itemID, deTargetLink, applyAHCut, nil, econKey) or nil
         if deChecked then
@@ -12895,19 +13230,19 @@ end
         if de and type(deBD) == "table" and type(deBD.outcomes) == "table" and #deBD.outcomes > 0 then
             local deRow = nil
             local hasNet = (deBD.netCopper ~= nil and deBD.netCopper > 0)
-            if kind == "recipe" and hasNet then
+            if hasCraftBreakdown and crec and hasNet then
                 local deSig = tostring(priceVer) .. "|" .. tostring(econKey or "") .. "|" .. routeSig .. "|"
                     .. (applyAHCut and "1" or "0") .. "|" .. tostring(ahCutRate) .. "|"
                     .. ((dRef.disenchantCrafterArcaneSalvager == true) and "1" or "0") .. "|"
                     .. tostring(dRef.disenchantCrafterBartering) .. "|"
                     .. tostring(dRef.disenchantCrafterHonored) .. "|"
                     .. tostring((h and h.GetDEObservationVersion and h.GetDEObservationVersion()) or 0)
-                if cr == r and r.avgDE ~= nil and type(r.deOutcomes) == "table"
-                    and (r._daDeSig == nil or r._daDeSig == deSig) then
-                    deRow = r
+                if cr and cr.avgDE ~= nil and type(cr.deOutcomes) == "table"
+                    and (cr._daDeSig == nil or cr._daDeSig == deSig) then
+                    deRow = cr
                     deRow._daDeSig = deSig
-                elseif rec and h and h.DisenchantCrafterModel and h.DisenchantCrafterModel.EvaluateRecipe then
-                    deRow = h.DisenchantCrafterModel.EvaluateRecipe(rec, {
+                elseif crec and h and h.DisenchantCrafterModel and h.DisenchantCrafterModel.EvaluateRecipe then
+                    deRow = h.DisenchantCrafterModel.EvaluateRecipe(crec, {
                         economy = econKey,
                         applyAHCut = applyAHCut,
                         arcaneSalvager = (dRef.disenchantCrafterArcaneSalvager == true),
@@ -12928,7 +13263,7 @@ end
             local deCutRate = (type(deBD.ahCutRate) == "number") and deBD.ahCutRate or ahCutRate
             local deMade = math.max(1, tonumber(qlData and qlData.made or cr.numMade or (crec and crec.numMade)) or 1)
             local craftC = (deRow and DA.resolveBatchCraftCost(deRow, deMade, nil))
-                or (kind == "recipe" and DA.resolveBatchCraftCost(cr, deMade, qlData))
+                or (hasCraftBreakdown and DA.resolveBatchCraftCost(cr, deMade, qlData))
                 or nil
             local deYield = (craftC ~= nil)
                 and ((deRow and tonumber(deRow.effYield or deRow.yieldAvg)) or deMade)
@@ -12979,7 +13314,7 @@ end
                 or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID])
                 or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, crec and crec.isEnchant) == false)
                 or false
-            local rawAH = (not isBoP) and (liveSpot or ((kind == "recipe" and tonumber(r.unitAH or r.ahPrice or r.targetPrice)) or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last)))) or nil
+            local rawAH = (not isBoP) and (liveSpot or ((hasCraftBreakdown and tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice)) or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last)))) or nil
             local ahGross = (rawAH and rawAH > 0) and (rawAH * deYield) or nil
             local ahNet = ahGross and ((applyAHCut and ahCutRate > 0) and math.floor(ahGross * (1 - ahCutRate) + 0.5) or math.floor(ahGross + 0.5)) or nil
             local vSell = (vendorFloor and vendorFloor > 0) and math.floor(vendorFloor * deYield + 0.5) or nil
@@ -13483,21 +13818,21 @@ end
         local textHex = DA.daHex(pal, "hexText")
         local blueHex = DA.daHex(pal, "hexBlue")
 
-        local whyText = DA.stripCodes(r.goodFull or r.goodPlain or (rec and (rec.goodFull or rec.good)) or "")
+        local whyText = DA.stripCodes(cr.goodFull or cr.goodPlain or (crec and (crec.goodFull or crec.good)) or "")
         if whyText ~= "" then
             compLines[#compLines + 1] = mutedHex .. "Why It Sells:|r " .. textHex .. whyText .. "|r"
         end
-        local bisText = DA.stripCodes(r.bisInfo or (rec and rec.bis) or "")
+        local bisText = DA.stripCodes(cr.bisInfo or (crec and crec.bis) or "")
         if bisText ~= "" then
             compLines[#compLines + 1] = mutedHex .. "BiS / Rank:|r " .. blueHex .. bisText .. "|r"
         end
-        local effText = DA.stripCodes(r.effectText or (rec and rec.effect) or "")
+        local effText = DA.stripCodes(cr.effectText or (crec and crec.effect) or "")
         if effText ~= "" then
             compLines[#compLines + 1] = mutedHex .. "Forever Effect:|r " .. textHex .. effText .. "|r"
         end
         state.compCard._salesItemID = itemID
         state.compCard._salesEconKey = econKey
-        state.compCard._salesRow = r
+        state.compCard._salesRow = cr
         local velInfo = (itemID and h and h.GetSalesDisplayInfo and h.GetSalesDisplayInfo(itemID, econKey)) or nil
         local velParts = {}
         if velInfo then
@@ -13742,7 +14077,7 @@ end
                 acqLines[#acqLines + 1] = mutedHex .. "Source:|r " .. textHex .. "Live AH Scans (scan at an Auctioneer to build local history)|r"
             end
             if hasCraftBreakdown and crec then
-                local reqInfo = DA.buildRecipeRequirements(crec, r, mutedHex, textHex)
+                local reqInfo = DA.buildRecipeRequirements(crec, cr, mutedHex, textHex)
                 for _, pl in ipairs(reqInfo.pills) do
                     pillSpecs[#pillSpecs + 1] = pl
                 end
@@ -13901,6 +14236,10 @@ end
                 local kpis = (nextQl and nextQl.kpis) or {}
                 local moverCount = nextQl and nextQl.movers and #nextQl.movers or 0
                 k3.subFs:SetText((kpis[3] and DA.stripCodes(kpis[3].sub) or win) .. " · " .. tostring(moverCount) .. " parts")
+            elseif not DA.hasSnapshotUI() and ctx.kind == "item" then
+                local obsCount = nextQl and nextQl.output and nextQl.output.count or 0
+                k3.subFs:SetText(obsCount > 0 and (DA.daNum(obsCount) .. " scan points · Live AH")
+                    or "Scan AH to build history")
             end
         end
 

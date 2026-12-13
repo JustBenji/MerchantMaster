@@ -4183,6 +4183,166 @@ do
         check(rCol ~= nil and rCol[1] > 0.80 and (rCol[2] or 1) < 0.45,
             "UI-080: DepthPane preserves explicit t.isBelowMkt=false (renders downTv coral, not amber/teal)")
     end
+
+    -- Phase 5 Regression Suite: UI-105, UI-106, UI-107
+    do
+        -- UI-105: _searchBox OnEditFocusLost dismisses _searchDD
+        gfView:SetView("view1")
+        gfView:Layout(1180, 740)
+        gfView:Render(false)
+        local focusGained = gfView._searchBox:GetScript("OnEditFocusGained")
+        local focusLost = gfView._searchBox:GetScript("OnEditFocusLost")
+        check(type(focusLost) == "function", "UI-105: _searchBox registers OnEditFocusLost script")
+        if focusGained then focusGained(gfView._searchBox) end
+        check(gfView._searchDD:IsShown(), "UI-105: _searchDD opens on OnEditFocusGained")
+        local origAfter = _G.C_Timer and _G.C_Timer.After
+        if _G.C_Timer then _G.C_Timer.After = function(_, fn) fn() end end
+        focusLost(gfView._searchBox)
+        if _G.C_Timer then _G.C_Timer.After = origAfter end
+        check(not gfView._searchDD:IsShown(), "UI-105: OnEditFocusLost hides _searchDD when not moused over")
+
+        -- UI-105: Compact header below w=718 in Deep Dive prevents _searchWrap overlap onto _statusPill
+        gfView:OpenDeepDive("TITAN", "view1")
+        gfView:Layout(660, 560)
+        local swPt = gfView._searchWrap._points and gfView._searchWrap._points[1]
+        local swLeft = (swPt and swPt[4]) or 0
+        local swRight = swLeft + (gfView._searchWrap:GetWidth() or 0)
+        local statusLeft = 660 - (10 + 64 + 6 + (gfView._statusPill:GetWidth() or 132) + 10)
+        check(gfView._brandBadge:GetWidth() <= 60 and gfView._segTrack:GetWidth() <= 160 and swRight <= statusLeft + 1,
+            string.format("UI-105: Deep Dive w=660 compacts header without overlap (badge=%d, seg=%d, swRight=%d, statusLeft=%d)",
+                gfView._brandBadge:GetWidth() or 0, gfView._segTrack:GetWidth() or 0, swRight, statusLeft))
+
+        -- UI-105: Clearing search syncs app.ui.searchBox
+        if app.ui and app.ui.searchBox and app.ui.searchBox.SetText then
+            app.ui.searchBox:SetText("Black Lotus")
+            gfView:ApplyExternalSearch("", false)
+            check((app.ui.searchBox:GetText() or "") == "", "UI-105: ApplyExternalSearch('') clears app.ui.searchBox")
+        end
+
+        -- UI-105: Treemap tile _sub/_name SetWordWrap(false) and LEFT(+3)/RIGHT(-3) anchors
+        local tmHost = CreateFrame("Frame", nil, _G.UIParent)
+        tmHost:SetSize(480, 320)
+        local tm = Charts.CreateTreemapPane(tmHost)
+        tm:SetSize(480, 320)
+        tm:Render({
+            sectors = {
+                { id = "CONS", name = "Consumables", x = 0, y = 0, w = 1, h = 1, wChg = 2.5, tiles = {
+                    { sym = "LOTUS", name = "Black Lotus", x = 0, y = 0, w = 1, h = 1, chg = 3.2, pct = 3.2, last = 120, turnover24h = 54000 },
+                } },
+            },
+        })
+        local tile1 = tm._tiles[1]
+        local subHasL, subHasR, nmHasL, nmHasR = false, false, false, false
+        for _, p in ipairs(tile1._sub._points or {}) do
+            if p[1] == "LEFT" and p[4] == 3 then subHasL = true end
+            if p[1] == "RIGHT" and p[4] == -3 then subHasR = true end
+        end
+        for _, p in ipairs(tile1._name._points or {}) do
+            if p[1] == "LEFT" and p[4] == 3 then nmHasL = true end
+            if p[1] == "RIGHT" and p[4] == -3 then nmHasR = true end
+        end
+        check(subHasL and subHasR and nmHasL and nmHasR,
+            "UI-105: Treemap tile _sub and _name have LEFT (+3) and RIGHT (-3) horizontal clamp anchors")
+
+        -- UI-106: View 1 compact chart height never overflows card stageH
+        gfView:BackFromDeepDive()
+        gfView:SetView("view1")
+        local v1 = gfView._views.view1
+        v1._volCollapsed = false; v1._rsiCollapsed = false; v1._macdCollapsed = false
+        v1:Layout(1020, 480)
+        local cc1 = v1._chartCard
+        local cCardH = cc1:GetHeight() or 0
+        local stageBudget = math.max(80, cCardH - 29 - 18 - 2)
+        local sumPaneH = (cc1._candlePane:GetHeight() or 0) + (cc1._volPane:GetHeight() or 0)
+            + (cc1._rsiPane:GetHeight() or 0) + (cc1._macdPane:GetHeight() or 0)
+        check(sumPaneH <= stageBudget + 1,
+            string.format("UI-106: View1 compact chart panes fit within stageH (sum=%d <= stage=%d)", sumPaneH, stageBudget))
+
+        -- UI-106: Deep Dive compact stackH budgets sub-panes strictly within stackH
+        gfView:OpenDeepDive("TITAN", "view1")
+        local dd = gfView._views.deepdive
+        dd._vis.rsi = true; dd._vis.stoch = true; dd._vis.macd = true
+        dd:Layout(920, 460)
+        dd:Render()
+        local ddStackH = dd._chartStackH or 0
+        local ddSum = (dd._paneHeights[1] or 0) + (dd._paneHeights[2] or 0) + (dd._paneHeights[3] or 0)
+            + (dd._paneHeights[4] or 0) + (dd._paneHeights[5] or 0)
+        check(ddSum <= ddStackH + 1,
+            string.format("UI-106: DeepDive compact chart panes fit within stackH (sum=%d <= stackH=%d)", ddSum, ddStackH))
+
+        -- UI-107: Deep Dive root has OnSizeChanged handler
+        local ddOnSize = dd.frame:GetScript("OnSizeChanged")
+        check(type(ddOnSize) == "function", "UI-107: DeepDive root registers OnSizeChanged")
+        ddOnSize(dd.frame, 1080, 620)
+        check(dd._w == 1080 and dd._h == 620, "UI-107: DeepDive OnSizeChanged triggers Layout on >=1px resize")
+
+        -- UI-107: Deep Dive _obAskRows[1..10] have OnEnter/OnLeave tier tooltips
+        local obRow1 = dd._obAskRows[1]
+        check(type(obRow1:GetScript("OnEnter")) == "function" and type(obRow1:GetScript("OnLeave")) == "function",
+            "UI-107: DeepDive _obAskRows[1] has pooled OnEnter/OnLeave handlers")
+        if obRow1:IsShown() then
+            check(type(obRow1._tipTitle) == "string" and obRow1._tipTitle:find("Ask Tier #1", 1, true) ~= nil,
+                "UI-107: DeepDive _obAskRows[1] populates tier tooltip title on render")
+        end
+
+        -- UI-107: Deep Dive active custom chip _primChips[6] renders first and stays visible at narrow width
+        local prevDdSnap = dd._snap
+        if prevDdSnap and prevDdSnap.security then
+            local origSym = prevDdSnap.security.sym
+            local origName = prevDdSnap.security.name
+            prevDdSnap.security.sym = "MONG"
+            prevDdSnap.security.name = "Elixir of the Mongoose"
+            dd:Layout(700, 560)
+            dd:Render(prevDdSnap)
+            local dynChip = dd._primChips[6]
+            local dynPt = dynChip and dynChip._points and dynChip._points[1]
+            check(dynChip ~= nil and dynChip._hasDynamic and dynChip:IsShown() and (dynPt and dynPt[4] == 8),
+                string.format("UI-107: DeepDive active custom _primChips[6] renders first at x=8 and stays visible at w=700 (hasDyn=%s, shown=%s, x=%s)",
+                    tostring(dynChip and dynChip._hasDynamic), tostring(dynChip and dynChip:IsShown()), tostring(dynPt and dynPt[4])))
+            prevDdSnap.security.sym = origSym
+            prevDdSnap.security.name = origName
+            dd:Render(prevDdSnap)
+        end
+
+        -- UI-107: View 1 spot_only disables/dims RSI & MACD toggle buttons
+        gfView:BackFromDeepDive()
+        gfView:SetView("view1")
+        local v1Spot = gfView._views.view1
+        local prevSnap = v1Spot._snapshot
+        v1Spot._snapshot = {
+            security = { sym = "SPOT", name = "Spot Item", dataMode = "spot_only", last = 10 },
+            chart = { bars = { { o = 10, h = 10, l = 10, c = 10, v = 0 } } },
+            meta = { tf = "1H", tfLabel = "1H" },
+        }
+        v1Spot:Layout(1180, 740)
+        v1Spot._isSpotOnly = true
+        -- Trigger renderChart via spot_only button state check
+        local rsiBtn1 = v1Spot._chartCard._rsiToggleBtn
+        local macdBtn1 = v1Spot._chartCard._macdToggleBtn
+        v1Spot:Layout(1180, 740)
+        check((rsiBtn1:GetAlpha() or 1) < 0.6 and (macdBtn1:GetAlpha() or 1) < 0.6,
+            "UI-107: View1 spot_only dims/disables _rsiToggleBtn and _macdToggleBtn")
+        v1Spot._isSpotOnly = false
+        v1Spot._snapshot = prevSnap
+
+        -- UI-107: View 2 sortColEnter notes daily RSI fallback & correlation count derives from #corr.tickers
+        gfView:SetView("view2")
+        gfView:Layout(1240, 740)
+        gfView:Render(false)
+        local v2 = gfView._views.view2
+        local v2Corr = v2._snap and v2._snap.correlation
+        if v2Corr then
+            local origTickers = v2Corr.tickers
+            v2Corr.tickers = { "CONS", "HERB", "ORES", "ENCH", "ELEM" }
+            v2:Render()
+            local ttlTxt = v2.corrPanel._titleFs:GetText() or ""
+            local subTxt = v2.corrPanel._subFs:GetText() or ""
+            check(ttlTxt:find("5x5", 1, true) ~= nil and subTxt:find("5 Sectors", 1, true) ~= nil,
+                string.format("UI-107: View2 correlation title/subtitle derives count from #corr.tickers (ttl='%s', sub='%s')", ttlTxt, subTxt))
+            v2Corr.tickers = origTickers
+            v2:Render()
+        end
+    end
 end
 
 -- Clean up snapshots and leave host in clean default View 1 state

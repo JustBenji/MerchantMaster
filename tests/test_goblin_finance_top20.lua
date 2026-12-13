@@ -2390,4 +2390,91 @@ do
     resetInventoryState(supEcon)
 end
 
+-- Phase 5 Regression Suite: UI-108
+do
+    local uiT20 = ns.GoblinFinanceTop20UI
+    check(uiT20 ~= nil and type(uiT20.Create) == "function", "UI-108: GoblinFinanceTop20UI.Create available")
+    local capturedTarget, capturedFrom, capturedTf
+    local host108 = CreateFrame("Frame", nil, _G.UIParent)
+    host108:SetSize(1200, 720)
+    local t20v = uiT20.Create(host108, {
+        onOpenDeepDive = function(target, fromView, tf)
+            capturedTarget, capturedFrom, capturedTf = target, fromView, tf
+        end,
+    })
+    t20v:Layout(1200, 720)
+
+    -- Build a synthetic 20-row Buy + Sell snapshot with heldReasonSummary
+    local buyRows108, sellRows108 = {}, {}
+    for i = 1, 20 do
+        buyRows108[i] = {
+            rank = i, itemID = 10000 + i, sym = "B" .. i, name = "Buy Item " .. i,
+            spotG = 1.0 + i, med7G = 2.0 + i, vs7dPct = -10.0 - i, flow = 0.5 + i * 0.1,
+            turnover24hG = 100 * i, edgeKind = "FLIP", edgeLabel = "FLIP +15%", score = 100 - i,
+        }
+        sellRows108[i] = {
+            rank = i, itemID = 20000 + i, sym = "S" .. i, name = "Sell Item " .. i,
+            qty = i * 5, spotG = 2.0 + i, med7G = 1.5 + i, vs7dPct = 15.0 + i,
+            netValG = 50 * i, windowKind = "SELL_NOW", windowLabel = "SELL NOW", score = 100 - i,
+        }
+    end
+    t20v:SetData({
+        buyRows = buyRows108,
+        sellRows = sellRows108,
+        meta = {
+            dataMode = "live",
+            totalScanned = 500,
+            heldSellCount = 7,
+            heldReasonSummary = "4 dipped below 7D, 2 below cost basis, 1 pre-event hold",
+        },
+    })
+    t20v:Render()
+
+    -- 1. H.openDeepDive passes "1H" as 3rd arg
+    local clickFn = t20v._buyCard._rows[1]:GetScript("OnClick")
+    clickFn(t20v._buyCard._rows[1])
+    check(capturedTarget == 10001 and capturedFrom == "top20" and capturedTf == "1H",
+        string.format("UI-108: openDeepDive passes '1H' as 3rd arg (got target=%s, from=%s, tf=%s)",
+            tostring(capturedTarget), tostring(capturedFrom), tostring(capturedTf)))
+
+    -- 2. Sell header renders concise "%d ready | %d held" and attaches heldReasonSummary tooltip
+    local sellSub = t20v._sellCard._subFs:GetText() or ""
+    check(sellSub == "20 ready | 7 held",
+        "UI-108: Sell header renders concise '%d ready | %d held' (got '" .. sellSub .. "')")
+    check(t20v._sellCard._hdrTipBody == "4 dipped below 7D, 2 below cost basis, 1 pre-event hold",
+        "UI-108: Sell header stores heldReasonSummary for tooltip")
+    local hdrEnter = t20v._sellCard._hdr:GetScript("OnEnter")
+    check(type(hdrEnter) == "function", "UI-108: Sell card header has OnEnter tooltip handler")
+    if hdrEnter then hdrEnter(t20v._sellCard._hdr) end
+
+    -- 3. FLOW >= 52 and BUY EDGE >= 122
+    check((t20v._buyColW[4] or 0) >= 52 and (t20v._buyColW[6] or 0) >= 122,
+        string.format("UI-108: FLOW widened to >=52 (%d) and BUY EDGE >=122 (%d)",
+            t20v._buyColW[4] or 0, t20v._buyColW[6] or 0))
+
+    -- 4. Sorting preserves true Top-20 d.rank in r._rankFs instead of overwriting with row index i
+    t20v._buySortKey = "spot"
+    t20v._buySortDir = -1 -- highest spot (rank 20) sorts to row 1
+    t20v:Render()
+    check(t20v._buyCard._rows[1]._rankFs:GetText() == "20",
+        "UI-108: Buy sort preserves true d.rank='20' in row 1 _rankFs (got '" .. tostring(t20v._buyCard._rows[1]._rankFs:GetText()) .. "')")
+    t20v._sellSortKey = "spot"
+    t20v._sellSortDir = -1
+    t20v:Render()
+    check(t20v._sellCard._rows[1]._rankFs:GetText() == "20",
+        "UI-108: Sell sort preserves true d.rank='20' in row 1 _rankFs (got '" .. tostring(t20v._sellCard._rows[1]._rankFs:GetText()) .. "')")
+
+    -- 5. Mouse-wheel scrolling on rowsWrap when rowsH < 20 * rowH
+    t20v:Layout(1040, 420)
+    local wheelFn = t20v._buyCard._rowsWrap:GetScript("OnMouseWheel")
+    check(type(wheelFn) == "function", "UI-108: rowsWrap registers OnMouseWheel handler")
+    check((t20v._buyCard._scrollOffset or 0) == 0, "UI-108: initial scroll offset is 0")
+    wheelFn(t20v._buyCard._rowsWrap, -1)
+    check((t20v._buyCard._scrollOffset or 0) == 2,
+        "UI-108: scrolling down increments _scrollOffset to 2 when rowsH < 20 * rowH (got " .. tostring(t20v._buyCard._scrollOffset) .. ")")
+    local r1Pt = t20v._buyCard._rows[1]._points and t20v._buyCard._rows[1]._points[1]
+    check(r1Pt ~= nil and r1Pt[5] > 0,
+        "UI-108: scrolled row 1 shifts upward by offset * rowH (y=" .. tostring(r1Pt and r1Pt[5]) .. ")")
+end
+
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

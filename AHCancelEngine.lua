@@ -3514,7 +3514,20 @@ ns.AHCancelEngine = AHCancelEngine
 				if _G.C_Timer and type(_G.C_Timer.NewTimer) == "function" then
 					S.cancelConfirmTimer = _G.C_Timer.NewTimer(CONFIRM_COST_TTL_SEC, onExpire)
 				end
-				setNotice("Active bid on auction: click Confirm to cancel (5% fee applies).", "warning")
+				local feeG = math.floor(cancelCost / 10000)
+				local feeS = math.floor((cancelCost % 10000) / 100)
+				local feeC = cancelCost % 100
+				local feeStr
+				if feeG > 0 then
+					feeStr = (feeS > 0 or feeC > 0)
+						and string.format("%dg %ds %dc", feeG, feeS, feeC)
+						or string.format("%dg", feeG)
+				elseif feeS > 0 then
+					feeStr = (feeC > 0) and string.format("%ds %dc", feeS, feeC) or string.format("%ds", feeS)
+				else
+					feeStr = string.format("%dc", feeC)
+				end
+				setNotice(string.format("Active bid on auction: click Confirm to cancel (%s fee applies).", feeStr), "warning")
 				markDirty()
 				return false, "confirm_cancel_cost", cancelCost
 			end

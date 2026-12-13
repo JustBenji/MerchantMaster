@@ -2077,11 +2077,28 @@ local function createCardFrame(parent, borderKey)
     local frame = CreateFrame("Frame", nil, parent)
     frame._surface = T.NineApple(frame, "glass_r10", "cardBg", borderKey or false, { noSpecular = true })
 
-    -- Custom Warcraft skin surface & edges (matches UI_Theme CreateKpiCard)
+    -- Custom Warcraft skin surface, kpi_bg plate & edges (matches UI_Theme CreateKpiCard)
     local skinTile = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
     skinTile:SetAllPoints()
     skinTile:Hide()
     frame._skinTile = skinTile
+
+    local skinBg = frame:CreateTexture(nil, "BACKGROUND", nil, 3)
+    skinBg:SetAllPoints()
+    skinBg:Hide()
+    frame._skinBg = skinBg
+
+    local function syncSkinTile()
+        if not (T and T.IsCustomSkin and T.IsCustomSkin()) then return end
+        if skinTile.SetHorizTile then skinTile:SetHorizTile(false) end
+        if skinTile.SetVertTile then skinTile:SetVertTile(false) end
+        if skinTile.SetTexCoord then skinTile:SetTexCoord(0, 1, 0, 1) end
+    end
+    frame._syncSkinTile = syncSkinTile
+    if frame.HookScript then
+        frame:HookScript("OnSizeChanged", syncSkinTile)
+        frame:HookScript("OnShow", syncSkinTile)
+    end
 
     local skinEdges = {}
     for _, side in ipairs({ "top", "bottom", "left", "right" }) do
@@ -2116,12 +2133,21 @@ local function createCardFrame(parent, borderKey)
             end
         end
         if custom and pal.frameBorder and T.GetSkinAsset and T.GetSkin then
-            local tex = T.GetSkinAsset(T.GetSkin(), "surface")
+            local skinName = T.GetSkin()
+            local tex = T.GetSkinAsset(skinName, "surface")
             if tex then
                 self._skinTile:SetTexture(tex, "CLAMP", "CLAMP")
+                syncSkinTile()
                 self._skinTile:Show()
             else
                 self._skinTile:Hide()
+            end
+            local kpiTex = T.GetSkinAsset(skinName, "kpi_bg")
+            if kpiTex and self._skinBg then
+                self._skinBg:SetTexture(kpiTex)
+                self._skinBg:Show()
+            elseif self._skinBg then
+                self._skinBg:Hide()
             end
             local fb = pal.frameBorder
             for _, e in ipairs(self._skinEdges) do
@@ -2130,6 +2156,7 @@ local function createCardFrame(parent, borderKey)
             end
         else
             self._skinTile:Hide()
+            if self._skinBg then self._skinBg:Hide() end
             for _, e in ipairs(self._skinEdges) do e:Hide() end
         end
     end
@@ -2644,7 +2671,11 @@ function Brief.Create(parent, opts)
         local rangeW = safeNum(rangeSeg.frame and rangeSeg.frame.GetWidth and rangeSeg.frame:GetWidth(), 146) or 146
         local pillW = safeNum(metaPill.frame and metaPill.frame.GetWidth and metaPill.frame:GetWidth(), 160) or 160
         local maxGreetW = max(160, w - modeW - rangeW - pillW - 32)
-        local strW = greetingFs.GetStringWidth and safeNum(greetingFs:GetStringWidth(), 0) or 0
+        local strW = greetingFs.GetUnboundedStringWidth and safeNum(greetingFs:GetUnboundedStringWidth(), nil) or nil
+        if not strW or strW <= 0 then
+            if greetingFs.SetWidth then greetingFs:SetWidth(0) end
+            strW = greetingFs.GetStringWidth and safeNum(greetingFs:GetStringWidth(), 0) or 0
+        end
         if strW > maxGreetW then
             greetingFs:SetWidth(maxGreetW)
         elseif greetingFs.SetWidth then
@@ -2728,15 +2759,17 @@ function Brief.Create(parent, opts)
         end
     end)
     bestClickBtn:SetScript("OnEnter", function(self)
+        local bi = state.summary and state.summary.bestItem
+        local bs = state.summary and state.summary.bestSingleSale
+        if not (bi or bs) then return end
         local pal = getPalette()
         local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
         self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
         self.hl:Show()
         self._hlEase:Play(false)
-        local bi = state.summary and state.summary.bestItem
-        local bs = state.summary and state.summary.bestSingleSale
-        if not (_G.GameTooltip and (bi or bs)) then return end
+        if not _G.GameTooltip then return end
         _G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        if _G.GameTooltip.ClearLines then _G.GameTooltip:ClearLines() end
         _G.GameTooltip:AddLine("Best AH Performance (" .. tostring(state.rangeKey) .. ")", 1, 1, 1)
         if bi then
             _G.GameTooltip:AddDoubleLine("Top Earning Item", tostring(bi.name))
@@ -2867,7 +2900,8 @@ function Brief.Create(parent, opts)
     view.wealthChart = wealthChart
 
     -- Inline Hourly | Daily toggle placed cleanly on the top-right of Wealth Chart header
-    local wealthToggle = createSegmentedFallback(wealthChart, {
+    local wealthToggle
+    wealthToggle = createSegmentedFallback(wealthChart, {
         { key = "hourly", label = "Hourly", width = 48 },
         { key = "daily",  label = "Daily",  width = 44 },
     }, {
@@ -2875,6 +2909,13 @@ function Brief.Create(parent, opts)
         fontSize = 10,
         activeKey = "hourly",
         onChange = function(k)
+            if k == "daily" and ((state.wealthSeries and state.wealthSeries.dailyCount) or 0) < 2 then
+                state.wealthMode = "hourly"
+                if wealthToggle and wealthToggle.SetActive then
+                    wealthToggle:SetActive("hourly", true)
+                end
+                return
+            end
             state.wealthMode = (k == "daily") and "daily" or "hourly"
             state.lastRenderSig = nil
             view:Refresh(false)
@@ -2886,9 +2927,25 @@ function Brief.Create(parent, opts)
         wealthToggle.frame:SetFrameLevel(wealthChart:GetFrameLevel() + 4)
     end
     view.wealthToggle = wealthToggle
+    local function syncWealthToggleDailyState()
+        local btn = wealthToggle and type(wealthToggle.buttons) == "table" and wealthToggle.buttons.daily or nil
+        if not btn then return end
+        local avail = ((state.wealthSeries and state.wealthSeries.dailyCount) or 0) >= 2
+        btn._dailyUnavailable = not avail
+        if btn.SetAlpha then btn:SetAlpha(avail and 1.0 or 0.45) end
+    end
     if type(wealthToggle.buttons) == "table" then
         attachTooltip(wealthToggle.buttons.hourly, "Hourly Wealth Curve", "Display rolling 24-hour wealth points from hourly snapshots or ledger deltas.", "ANCHOR_TOP")
-        attachTooltip(wealthToggle.buttons.daily, "Daily Wealth Curve", "Display end-of-day wealth snapshots across the selected time range.", "ANCHOR_TOP")
+        attachTooltip(wealthToggle.buttons.daily, "Daily Wealth Curve", function()
+            local cnt = (state.wealthSeries and state.wealthSeries.dailyCount) or 0
+            if cnt < 2 then
+                return {
+                    "Display end-of-day wealth snapshots across the selected time range.",
+                    format("Requires at least 2 daily snapshots (%d recorded so far).", cnt),
+                }
+            end
+            return "Display end-of-day wealth snapshots across the selected time range."
+        end, "ANCHOR_TOP")
     end
 
     local function anchorWealthChartHeader()
@@ -2898,7 +2955,12 @@ function Brief.Create(parent, opts)
         local sumW = currencyColW("overview_today", true, 76, 0, max(116, cw - togW - 168))
         local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         if state.lastCurrencyRev == nil or state.lastCurrencyRev == curCurRev then
-            local measuredSummaryW = (wealthChart.summary.GetStringWidth and safeNum(wealthChart.summary:GetStringWidth(), nil)) or nil
+            local measuredSummaryW = (wealthChart.summary.GetUnboundedStringWidth
+                and safeNum(wealthChart.summary:GetUnboundedStringWidth(), nil)) or nil
+            if not measuredSummaryW or measuredSummaryW <= 0 then
+                if wealthChart.summary.SetWidth then wealthChart.summary:SetWidth(0) end
+                measuredSummaryW = (wealthChart.summary.GetStringWidth and safeNum(wealthChart.summary:GetStringWidth(), nil)) or nil
+            end
             if measuredSummaryW and measuredSummaryW > 0 then
                 local sumTxt = (wealthChart.summary.GetText and tostring(wealthChart.summary:GetText() or "")) or ""
                 local iconCount = 0
@@ -2953,6 +3015,7 @@ function Brief.Create(parent, opts)
             local item = (i <= vis) and list[state.alertsOffset + i] or nil
             if item then
                 r._alert = item
+                r._addedFeedback = nil
                 r:ClearAllPoints()
                 r:SetPoint("TOPLEFT", alertsPanel.body, "TOPLEFT", 0, -(i - 1) * rowH)
                 r:SetSize(bodyW, rowH - 2)
@@ -3028,6 +3091,7 @@ function Brief.Create(parent, opts)
             local a = self._alert
             if not (_G.GameTooltip and a) then return end
             _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            if _G.GameTooltip.ClearLines then _G.GameTooltip:ClearLines() end
             _G.GameTooltip:AddLine(tostring(a.recipeName) .. " <- " .. tostring(a.reagentName), 1, 1, 1)
             _G.GameTooltip:AddDoubleLine("Baseline -> Now", format("%s -> %s (%.1f%%)",
                 formatCopper(a.baselineUnit, false), formatCopper(a.curUnit, false), a.dropPct or 0))
@@ -3045,6 +3109,10 @@ function Brief.Create(parent, opts)
         row:SetScript("OnLeave", function(self)
             if self._hlEase then self._hlEase:Stop() end
             self.hl:Hide()
+            if self._addedFeedback and self._alert and self.saveFs then
+                self._addedFeedback = nil
+                self.saveFs:SetText("-" .. formatCopper(self._alert.craftSaved, false, nil, 1) .. " cost")
+            end
             if _G.GameTooltip then _G.GameTooltip:Hide() end
         end)
         row:SetScript("OnClick", function(self, button)
@@ -3052,6 +3120,7 @@ function Brief.Create(parent, opts)
             if not a then return end
             if _G.IsShiftKeyDown and _G.IsShiftKeyDown() then
                 if addReagentToCart(a.reagentID, a.reagentQty, a.reagentName) then
+                    self._addedFeedback = true
                     self.saveFs:SetText("Added x" .. tostring(a.reagentQty))
                 end
                 return
@@ -3212,6 +3281,7 @@ function Brief.Create(parent, opts)
             local s = self._sale
             if not (_G.GameTooltip and s) then return end
             _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            if _G.GameTooltip.ClearLines then _G.GameTooltip:ClearLines() end
             _G.GameTooltip:AddLine(format("%s x%d", tostring(s.name), s.qty or 1), 1, 1, 1)
             local de = type(s.deOrigin) == "table" and s.deOrigin or nil
             if de and type(de.srcName) == "string" and de.srcName ~= "" then
@@ -3301,14 +3371,16 @@ function Brief.Create(parent, opts)
     bestSaleStrip.hl:Hide()
     bestSaleStrip._hlEase = attachAlphaEase(bestSaleStrip.hl, 0.085, 0.25, 1.0)
     bestSaleStrip:SetScript("OnEnter", function(self)
+        local bs = state.summary and state.summary.bestSingleSale
+        if not bs then return end
         local pal = getPalette()
         local hv = pal.glassHover or ((pal.mode == "light") and { 0, 0, 0, 0.05 } or { 1, 1, 1, 0.07 })
         self.hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4] or 0.07)
         self.hl:Show()
         self._hlEase:Play(false)
-        local bs = state.summary and state.summary.bestSingleSale
-        if not (_G.GameTooltip and bs) then return end
+        if not _G.GameTooltip then return end
         _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if _G.GameTooltip.ClearLines then _G.GameTooltip:ClearLines() end
         _G.GameTooltip:AddLine(format("%s x%d", tostring(bs.name or "Item"), bs.qty or 1), 1, 1, 1)
         if bs.gross ~= nil then _G.GameTooltip:AddDoubleLine("Gross", formatCopper(bs.gross, false)) end
         if bs.fee ~= nil then _G.GameTooltip:AddDoubleLine("AH Cut", "-" .. formatCopper(bs.fee, false)) end
@@ -3474,6 +3546,7 @@ function Brief.Create(parent, opts)
             local it = self._item
             if not (_G.GameTooltip and it) then return end
             _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            if _G.GameTooltip.ClearLines then _G.GameTooltip:ClearLines() end
             _G.GameTooltip:AddLine(tostring(it.name or "Item"), 1, 1, 1)
             _G.GameTooltip:AddDoubleLine("Net Profit", formatCopper(it.profit, true))
             _G.GameTooltip:AddDoubleLine("Units Sold", tostring(it.qty or 0))
@@ -3666,6 +3739,8 @@ function Brief.Create(parent, opts)
         if modeSeg and modeSeg.UpdateTheme then modeSeg:UpdateTheme() end
         if rangeSeg and rangeSeg.UpdateTheme then rangeSeg:UpdateTheme() end
         if wealthToggle and wealthToggle.UpdateTheme then wealthToggle:UpdateTheme() end
+        syncWealthToggleDailyState()
+        fitBannerHeader()
         for _, card in ipairs(view.kpis) do
             card:PaintKpi(pal)
         end
@@ -3783,10 +3858,14 @@ function Brief.Create(parent, opts)
         state.lastCurrencyRev = currencyRev
         state.lastRenderSig = (nowOverride == nil) and renderSig or nil
 
-        -- Sync wealth toggle silently
+        -- Sync wealth toggle silently & dim Daily when < 2 daily snapshots exist
+        if state.wealthMode == "daily" and ((wealthSeries.dailyCount or 0) < 2) then
+            state.wealthMode = "hourly"
+        end
         if wealthToggle and wealthToggle.SetActive then
             wealthToggle:SetActive(wealthSeries.mode, true)
         end
+        syncWealthToggleDailyState()
 
         -- KPI 1: Today's Profit (Running, AH_SELL only)
         kpiToday.valueFs:SetText(formatCopper(summary.todayProfit, true))
@@ -3923,6 +4002,11 @@ function Brief.Create(parent, opts)
             return
         end
         state.rangeKey = rangeKey
+        if rangeKey == "24h" then
+            state.wealthMode = "hourly"
+        elseif state.wealthMode ~= "daily" then
+            state.wealthMode = "auto"
+        end
         state.lastRenderSig = nil
         if rangeSeg and rangeSeg.SetActive then
             rangeSeg:SetActive(rangeKey, silent == true)

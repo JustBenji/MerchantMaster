@@ -939,7 +939,7 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 	end
 
-	local function processCommodityResults(itemID)
+	local function processCommodityResults(itemID, preserveNotice)
 		local ah = _G.C_AuctionHouse
 		local entries = S.commodityListings
 		if type(entries) ~= "table" then
@@ -1072,15 +1072,19 @@ ns.AHBuyEngine = AHBuyEngine
 		local checkUnit = cheapestBuyable or firstUnit
 		if checkUnit and checkUnit > 0 then
 			if not updateVendorNoticeIfApplicable(checkUnit) then
-				if rBuy > 0 then
-					setNotice(string.format("%d tiers (%d buyable) starting at %s ea.", outIdx, rBuy, formatMoneyPlain(checkUnit)), "info")
-				else
-					setNotice("Only your own auctions are listed for this commodity.", "warning")
+				if not preserveNotice then
+					if rBuy > 0 then
+						setNotice(string.format("%d tiers (%d buyable) starting at %s ea.", outIdx, rBuy, formatMoneyPlain(checkUnit)), "info")
+					else
+						setNotice("Only your own auctions are listed for this commodity.", "warning")
+					end
 				end
 			end
 		else
 			S.vendorAlert = nil
-			setNotice("No live listings found for this commodity.", "warning")
+			if not preserveNotice then
+				setNotice("No live listings found for this commodity.", "warning")
+			end
 		end
 	end
 
@@ -1172,7 +1176,7 @@ ns.AHBuyEngine = AHBuyEngine
 		return math.max(1, lotQty), rawQty
 	end
 
-	local function processItemResults(itemKey)
+	local function processItemResults(itemKey, preserveNotice)
 		local ah = _G.C_AuctionHouse
 		local entries = S.itemListings
 		if type(entries) ~= "table" then
@@ -1314,14 +1318,20 @@ ns.AHBuyEngine = AHBuyEngine
 
 		if cheapestBuyable and cheapestBuyable > 0 then
 			if not updateVendorNoticeIfApplicable(cheapestBuyable) then
-				setNotice(string.format("%d auctions found (lowest buyout %s).", #entries, formatMoneyPlain(cheapestBuyable)), "info")
+				if not preserveNotice then
+					setNotice(string.format("%d auctions found (lowest buyout %s).", #entries, formatMoneyPlain(cheapestBuyable)), "info")
+				end
 			end
 		elseif #entries > 0 then
 			S.vendorAlert = nil
-			setNotice(string.format("%d auctions found (own or bid-only).", #entries), "info")
+			if not preserveNotice then
+				setNotice(string.format("%d auctions found (own or bid-only).", #entries), "info")
+			end
 		else
 			S.vendorAlert = nil
-			setNotice("No live auctions found for this item.", "warning")
+			if not preserveNotice then
+				setNotice("No live auctions found for this item.", "warning")
+			end
 		end
 	end
 
@@ -1928,7 +1938,8 @@ ns.AHBuyEngine = AHBuyEngine
 	-----------------------------------------------------------------------------------------------
 	-- Selecting an Item & Running Live Search Query
 	-----------------------------------------------------------------------------------------------
-	local function sendSelectedItemQuery(immediate, reuseQueryGen)
+	local function sendSelectedItemQuery(immediate, reuseQueryGen, opts)
+		local preserveNotice = (type(opts) == "table" and opts.preserveNotice == true)
 		if not (S.selectedItem and S.selectedItemKey) then return false, "no_item" end
 		if not isAHOpen() then
 			setNotice("Open the Auction House to scan listings.", "warning")
@@ -1986,10 +1997,12 @@ ns.AHBuyEngine = AHBuyEngine
 					end
 					S.selectedItem.name = afterMeta.name
 					if S.active and isAHOpen() then
-						sendSelectedItemQuery(false, true)
+						sendSelectedItemQuery(false, true, opts)
 					end
 				end)
-				setNotice("Loading item info for " .. tostring(S.selectedItem.name) .. "...", "info")
+				if not preserveNotice then
+					setNotice("Loading item info for " .. tostring(S.selectedItem.name) .. "...", "info")
+				end
 				notify("search_priming", immediate == true)
 				return true
 			end
@@ -2002,16 +2015,20 @@ ns.AHBuyEngine = AHBuyEngine
 			local expectedSig = S.selectedItemKeySig
 			S.queuedThrottledAction = function()
 				if S.queryGen ~= expectedGen or S.selectedItemKeySig ~= expectedSig then return end
-				sendSelectedItemQuery(false, true)
+				sendSelectedItemQuery(false, true, opts)
 			end
-			setNotice("AH throttled - waiting to scan listings...", "warning")
+			if not preserveNotice then
+				setNotice("AH throttled - waiting to scan listings...", "warning")
+			end
 			notify("search_throttled", immediate == true)
 			return false, "throttled"
 		end
 
 		local okCh, chErr = acquireChannel()
 		if not okCh then
-			setNotice("Auction House busy (" .. tostring(chErr or "busy") .. "). Wait a moment.", "warning")
+			if not preserveNotice then
+				setNotice("Auction House busy (" .. tostring(chErr or "busy") .. "). Wait a moment.", "warning")
+			end
 			notify("channel_busy", immediate == true)
 			return false, chErr or "channel_busy"
 		end
@@ -2036,6 +2053,7 @@ ns.AHBuyEngine = AHBuyEngine
 			sig = S.selectedItemKeySig,
 			isCommodity = isComm,
 			retriedEmpty = false,
+			preserveNotice = preserveNotice,
 			startedAt = nowMono(),
 		}
 		S.pendingSearch = ps
@@ -2058,7 +2076,9 @@ ns.AHBuyEngine = AHBuyEngine
 					notify("search_timeout")
 				end
 			end)
-			setNotice("Scanning live AH for " .. tostring(S.selectedItem.name) .. "...", "info")
+			if not preserveNotice then
+				setNotice("Scanning live AH for " .. tostring(S.selectedItem.name) .. "...", "info")
+			end
 			notify("search_started", immediate == true)
 		end
 		return true
@@ -2964,7 +2984,7 @@ ns.AHBuyEngine = AHBuyEngine
 					return false
 				end
 			end
-			processCommodityResults(id)
+			processCommodityResults(id, ps and ps.preserveNotice == true)
 			releaseChannelIfIdle(false)
 			notify("commodity_results")
 			return true
@@ -3019,7 +3039,7 @@ ns.AHBuyEngine = AHBuyEngine
 					return false
 				end
 			end
-			processItemResults(key)
+			processItemResults(key, ps and ps.preserveNotice == true)
 			releaseChannelIfIdle(false)
 			notify("item_results")
 			return true
@@ -3123,7 +3143,7 @@ ns.AHBuyEngine = AHBuyEngine
 			releaseChannelIfIdle(false)
 			notify("commodity_purchased")
 			if S.active and S.selectedItem and isAHOpen() then
-				sendSelectedItemQuery()
+				sendSelectedItemQuery(false, false, { preserveNotice = true })
 			end
 			return true
 		elseif event == "COMMODITY_PURCHASE_FAILED" then
@@ -3135,7 +3155,7 @@ ns.AHBuyEngine = AHBuyEngine
 			setNotice("Commodity purchase failed - listings moved. Refreshing...", "danger")
 			notify("commodity_failed")
 			if S.active and S.selectedItem and isAHOpen() then
-				sendSelectedItemQuery()
+				sendSelectedItemQuery(false, false, { preserveNotice = true })
 			end
 			return true
 		elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
@@ -3157,7 +3177,7 @@ ns.AHBuyEngine = AHBuyEngine
 			releaseChannelIfIdle(false)
 			notify("item_purchased")
 			if bucketNeedsRefresh and S.active and S.selectedItem and isAHOpen() then
-				sendSelectedItemQuery()
+				sendSelectedItemQuery(false, false, { preserveNotice = true })
 			end
 			return true
 		elseif event == "UI_ERROR_MESSAGE" then

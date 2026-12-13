@@ -142,9 +142,9 @@ local C = {
         { "Low (<35%)", "Individual item picking matters most" },
     },
     CORR_KPI3_ROWS = {
-        { "Above 4.0 / 8", "Well diversified across independent markets" },
-        { "3.0 - 4.0 / 8", "Moderate diversification; watch linked pairs" },
-        { "Below 3.0 / 8", "Concentrated risk; assets move in lockstep" },
+        { "Above 4.0", "Well diversified across independent markets" },
+        { "3.0 - 4.0", "Moderate diversification; watch linked pairs" },
+        { "Below 3.0", "Concentrated risk; assets move in lockstep" },
     },
 }
 
@@ -1533,7 +1533,7 @@ function H.sortColEnter(btn)
     if col.key == "relVol" and view and view._isTurnStkMode then
         tip = "Daily Demand / Listed Supply (Est. Daily Sold / Listed Qty). Higher = faster AH sell-through; cyan >= 1.40x, capped at >10x, -- when 0."
     elseif col.key == "rsi14" and view then
-        tip = format("14-period Wilder RSI on active %s timeframe (0-100): <=30 oversold dip (cyan), >=70 overheated (amber). Syncs with Correlation 24H/7D/ALL toggle (24H->1H, 7D/ALL->1D).", H.activeTechTf(view))
+        tip = format("14-period Wilder RSI on active %s timeframe (falls back to 1D daily RSI when 1H history is unavailable; 0-100): <=30 oversold dip (cyan), >=70 overheated (amber). Syncs with Correlation 24H/7D/ALL toggle (24H->1H, 7D/ALL->1D).", H.activeTechTf(view))
     elseif col.key == "craftArbPct" and view then
         local _, cutPct = H.ahCutInfo(view._snap)
         tip = format("Live crafting/transmute profit after %d%% AH cut (-- = no recipe). Green >=5%%, amber 0-5%% thin buffer, red negative. Cooldowns show net gold per CD (+Xg CD).", cutPct)
@@ -1955,7 +1955,9 @@ function H.corrWinBtnEnter(btn)
         if dup then
             H.showTooltip(btn, "Window: ALL (Matches 7D Today)", "Syncs Screener -> 1D", C.COLORS.warnBright, nil, "Currently identical to 7D (<=8 shared daily bars exist on common date grid). Auto-expands as more daily snapshots build. Switches Screener TECH and RSI to 1D.")
         else
-            H.showTooltip(btn, "Window: ALL (Full Common History)", "Syncs Screener -> 1D", C.COLORS.infoBright, nil, "Uses all shared daily return periods across all 8 series (no zero-padding). Also switches Screener TECH and RSI to 1D.")
+            local nSer = corr and #(corr.tickers or C.EMPTY_TBL) or 8
+            if nSer < 1 then nSer = 8 end
+            H.showTooltip(btn, "Window: ALL (Full Common History)", "Syncs Screener -> 1D", C.COLORS.infoBright, nil, format("Uses all shared daily return periods across all %d series (no zero-padding). Also switches Screener TECH and RSI to 1D.", nSer))
         end
     end
 end
@@ -1976,7 +1978,9 @@ function H.corrKpiEnter(btn)
     elseif idx == 2 then
         H.showTooltip(btn, "MARKET SYNC (PC1 Variance Share)", format("%.1f%%", corr.pc1VarPct or 0), H.corrKpiColor(2, corr.pc1VarPct), C.CORR_KPI2_ROWS, sampNote)
     else
-        H.showTooltip(btn, "INDEP. BETS (Effective Diversified Markets)", format("%.1f / 8", corr.effBets or 0), H.corrKpiColor(3, corr.effBets), C.CORR_KPI3_ROWS, sampNote)
+        local nSer = #(corr.tickers or C.EMPTY_TBL)
+        if nSer < 1 then nSer = 8 end
+        H.showTooltip(btn, "INDEP. BETS (Effective Diversified Markets)", format("%.1f / %d", corr.effBets or 0, nSer), H.corrKpiColor(3, corr.effBets), C.CORR_KPI3_ROWS, sampNote)
     end
 end
 
@@ -3007,10 +3011,14 @@ function H.renderCorrelation(view, snap)
     else
         isHr = (activeWk == "24H")
     end
+    local nSer = #(corr.tickers or C.EMPTY_TBL)
+    if nSer < 1 then nSer = 8 end
+    view._corrSeriesCount = nSer
     local freqStr = isHr and "Hourly" or "Daily"
-    local modeStr = activeMode == "sectors" and "8 Sectors" or "8 Items"
+    local modeStr = activeMode == "sectors" and format("%d Sectors", nSer) or format("%d Items", nSer)
     local sampN = tonumber(corr.sampleReturns) or 0
     local cpw = view.corrPanel:GetWidth() or 780
+    view.corrPanel._titleFs:SetText(cpw < 580 and format("CORRELATION (%dx%d)", nSer, nSer) or format("MARKET CORRELATION (%dx%d)", nSer, nSer))
     local shrinkTag = (corr.rankDeficient and cpw >= 720) and " | Low-N Shrink" or ""
     if sampN > 0 then
         view.corrPanel._subFs:SetText(format("%s %s | %s | n=%d%s", activeWk, freqStr, modeStr, sampN, shrinkTag))
@@ -3093,13 +3101,13 @@ function H.renderCorrelation(view, snap)
     local nHex = n1r < -0.10 and "34D399" or "7DD3FC"
     local intro
     if pc1 > 50.0 or effBets < 3.0 then
-        intro = format("Realm-wide wave (%.0f%% sync, %.1f/8 bets).", pc1, effBets)
+        intro = format("Realm-wide wave (%.0f%% sync, %.1f/%d bets).", pc1, effBets, nSer)
         H.setTexSolid(view.corrRiskBox._brd, C.COLORS.warnTagBrd)
     elseif effBets >= 4.0 then
-        intro = format("Well spread (%.1f/8 bets).", effBets)
+        intro = format("Well spread (%.1f/%d bets).", effBets, nSer)
         H.setTexSolid(view.corrRiskBox._brd, C.COLORS.riskBrd)
     else
-        intro = format("Moderate link (%.1f/8 bets).", effBets)
+        intro = format("Moderate link (%.1f/%d bets).", effBets, nSer)
         H.setTexSolid(view.corrRiskBox._brd, C.COLORS.infoTagBrd)
     end
     local pairCue
@@ -3116,8 +3124,8 @@ function H.renderCorrelation(view, snap)
             ))
         else
             view.corrRiskFs:SetText(format(
-                "|cffEBF1F8Gold Split:|r %s No tight pairs (max |cffEBF1F8%s+%s|r |cff%s%s|r); gold spreads cleanly across all 8 markets.",
-                intro, p1a, p1b, pHex, H.fmtSigned(p1r, 2, "")
+                "|cffEBF1F8Gold Split:|r %s No tight pairs (max |cffEBF1F8%s+%s|r |cff%s%s|r); gold spreads cleanly across all %d %s.",
+                intro, p1a, p1b, pHex, H.fmtSigned(p1r, 2, ""), nSer, activeMode == "sectors" and "markets" or "items"
             ))
         end
     else
@@ -3389,7 +3397,8 @@ function H.layoutRightColumn(view, rightX, wsTop, rightW, wsH, gapY)
     view.corrPanel:ClearAllPoints()
     view.corrPanel:SetPoint("TOPLEFT", view.frame, "TOPLEFT", rightX, -(wsTop + scrH + gapY))
     view.corrPanel:SetSize(rightW, corrH)
-    view.corrPanel._titleFs:SetText(rightW < 580 and "CORRELATION (8x8)" or "MARKET CORRELATION (8x8)")
+    local nSer = view._corrSeriesCount or 8
+    view.corrPanel._titleFs:SetText(rightW < 580 and format("CORRELATION (%dx%d)", nSer, nSer) or format("MARKET CORRELATION (%dx%d)", nSer, nSer))
     if rightW < 635 then view.corrPanel._subFs:Hide() else view.corrPanel._subFs:Show() end
 
     local cBodyW = max(300, rightW - 2)

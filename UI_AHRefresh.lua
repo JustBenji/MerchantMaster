@@ -171,10 +171,17 @@ local function scanStatus(knownActive, knownText)
     return (isApiScanning == true) or lots > 0, text, (isApiScanning ~= true) and lots > 0
 end
 local function activeColors()
-    if ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == 'light' then
-        return lightColors
+    local isLight = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() == 'light'
+    local fallback = isLight and lightColors or darkColors
+    local pal = ns.Theme and type(ns.Theme.GetActivePalette) == 'function' and ns.Theme.GetActivePalette() or nil
+    if type(pal) == 'table' then
+        return {
+            red = pal.accentRed or fallback.red,
+            orange = pal.accentOrange or fallback.orange,
+            green = pal.accentGreen or fallback.green,
+        }
     end
-    return darkColors
+    return fallback
 end
 local function hasSnapshotsActive()
     if safe(ns.HasSnapshots) and type(ns.HasSnapshots) == 'function' then
@@ -615,12 +622,7 @@ function Refresh.Create(panel, anchor)
                 GameTooltip:AddLine('Last snapshot: ' .. fmtTimestamp(state.snapAt), 0.75, 0.76, 0.80)
             end
         end
-        if state.staleForReload and not c.scanning then
-            local orange = activeColors().orange
-            local cue = state.reloadCue or '65m+ \194\183 Reload'
-            GameTooltip:AddLine(cue, orange[1], orange[2], orange[3])
-            GameTooltip:AddLine('Hourly snapshot on disk may be newer. Shift-click or run /mm reload (out of combat) to load fresh data.', 0.96, 0.80, 0.42, true)
-        elseif state.diskStale and not state.staleForReload and not c.scanning then
+        if state.diskStale and not state.staleForReload and not c.scanning then
             local orange = activeColors().orange
             local ageStr = tostring(state.snapAgeMin or '65+')
             GameTooltip:AddLine(string.format('Snap %sm (stale on disk)', ageStr), orange[1], orange[2], orange[3])
@@ -631,7 +633,7 @@ function Refresh.Create(panel, anchor)
         elseif state.staleForReload then
             GameTooltip:AddLine(string.format('Fresh snapshot ready (%sm old)', tostring(state.snapAgeMin or '65+')), 0.35, 0.76, 1.0)
             if isAHOpen() then
-                GameTooltip:AddLine('Click this icon to scan live AH, or left-click the blue banner to reload UI (out of combat).', 0.82, 0.92, 1.0, true)
+                GameTooltip:AddLine('Click this icon to scan live AH, or Shift-click / run /mm reload (out of combat) to load fresh data.', 0.82, 0.92, 1.0, true)
             else
                 GameTooltip:AddLine('Left-click to reload UI and load fresh data (out of combat), or run /mm reload.', 0.82, 0.92, 1.0, true)
             end
@@ -700,7 +702,12 @@ function Refresh.Create(panel, anchor)
     end
 
     local function syncStatusCapsuleLayout(btnW)
-        if c._syncingCapsule or inCombat() then return end
+        if c._syncingCapsule then return end
+        if inCombat() then
+            c._capsuleLayoutDirty = true
+            return
+        end
+        c._capsuleLayoutDirty = false
         local app = safe(ns.app) and type(ns.app) == 'table' and ns.app or nil
         local ui = app and safe(app.ui) and type(app.ui) == 'table' and app.ui or nil
         if not (ui and ui.statusCapsule and ui.statusSyncFs and ui.statusVDiv) then return end
@@ -922,6 +929,8 @@ function Refresh.Create(panel, anchor)
             if button.fs and button.fs.SetTextColor then
                 button.fs:SetTextColor(iconColor[1], iconColor[2], iconColor[3], 1)
             end
+        elseif self._capsuleLayoutDirty and not inCombat() then
+            syncStatusCapsuleLayout(btnW)
         end
         local reducedMotion = isReducedMotion()
         if (not scanning or reducedMotion) and (self._spinAngle or 0) ~= 0 then

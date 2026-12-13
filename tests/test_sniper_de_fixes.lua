@@ -1706,6 +1706,93 @@ do
 	lad.frame:Hide()
 end
 
+-------------------------------------------------------------------------------
+-- 7. Phase 5 Polish Regressions (AH-060: DE filter wrap, 0g/decimal gold, preserveInProgress)
+-------------------------------------------------------------------------------
+do
+	local SUI = ns.UISniper
+	SUI.Show("sniper_de")
+	local views = SUI.GetViews()
+	local dv = views and views.de
+	local gv = views and views.gap
+	local vv = views and views.vendor
+
+	-- 7a. DE filterCard wraps to 2 rows (64px) below 740px and stays 38px at >= 740px; topCard compacts
+	dv.filterCard:SetWidth(680)
+	dv.topCard:SetWidth(680)
+	dv.refresh()
+	check(dv.filterCard:GetHeight() == 64 and dv.topCard:GetHeight() == 64,
+		"AH-060: deView filterCard & topCard wrap/compact below 740px (got fcH=" .. tostring(dv.filterCard:GetHeight()) .. " topH=" .. tostring(dv.topCard:GetHeight()) .. ")")
+	dv.filterCard:SetWidth(860)
+	dv.topCard:SetWidth(860)
+	dv.refresh()
+	check(dv.filterCard:GetHeight() == 38 and dv.topCard:GetHeight() == 52,
+		"AH-060: deView filterCard & topCard return to single-row heights at >=740px")
+
+	-- 7b. Max Spend (g) allows 0 and fractional gold is preserved in syncFilterInputs + unchanged blur skips SetOption
+	SUI.Show("sniper_gap")
+	SE.SetOption("minProfitCopper", 5000) -- 0.5g
+	SE.SetOption("maxSpendCopper", 0)
+	gv.refresh()
+	check(gv.filters.minProfitGold.box:GetText() == "0.5",
+		"AH-060: syncFilterInputs preserves fractional gold '0.5' (got '" .. tostring(gv.filters.minProfitGold.box:GetText()) .. "')")
+	check(gv.filters.maxSpendGold.box:GetText() == "0",
+		"AH-060: syncFilterInputs displays '0' for maxSpendCopper=0")
+	local setOptCalls = 0
+	local origSetOpt = SE.SetOption
+	SE.SetOption = function(k, v)
+		setOptCalls = setOptCalls + 1
+		return origSetOpt(k, v)
+	end
+	local onFocusGain = gv.filters.minProfitGold.box:GetScript("OnEditFocusGained")
+	local onFocusLost = gv.filters.minProfitGold.box:GetScript("OnEditFocusLost")
+	if onFocusGain then onFocusGain(gv.filters.minProfitGold.box) end
+	if onFocusLost then onFocusLost(gv.filters.minProfitGold.box) end
+	check(setOptCalls == 0,
+		"AH-060: unchanged blur on numeric filter box skips SetOption (got calls=" .. tostring(setOptCalls) .. ")")
+	SE.SetOption = origSetOpt
+	-- Typing "0" into Max Spend (g) clamps from 0 (not 1)
+	gv.filters.maxSpendGold.box:SetText("0")
+	local onEnterMax = gv.filters.maxSpendGold.box:GetScript("OnEnterPressed")
+	if onEnterMax then onEnterMax(gv.filters.maxSpendGold.box) end
+	check(_G.MerchantMasterDB and _G.MerchantMasterDB.sniper and _G.MerchantMasterDB.sniper.maxSpendCopper == 0,
+		"AH-060: Max Spend (g) clamps from 0 instead of 1 (got " .. tostring(_G.MerchantMasterDB and _G.MerchantMasterDB.sniper and _G.MerchantMasterDB.sniper.maxSpendCopper) .. ")")
+
+	-- 7c. preserveInProgress strictly matches active states (excludes terminal 'bought'/'unavailable'/'expired')
+	local origGetDE = SE.GetDEDeals
+	local origGetVend = SE.GetVendorDeals
+	SE.SetOption("deMinProfitCopper", 50000)
+	SE.SetOption("vendorMinProfitCopper", 50000)
+	SE.GetDEDeals = function()
+		return {
+			{ idKey = "de:active", mode = "de", itemID = 61001, quality = 2, ahPrice = 10000, deNet = 10500, profitPerUnit = 500, status = "buying" },
+			{ idKey = "de:gone", mode = "de", itemID = 61002, quality = 2, ahPrice = 10000, deNet = 10500, profitPerUnit = 500, status = "unavailable" },
+			{ idKey = "de:bought", mode = "de", itemID = 61003, quality = 2, ahPrice = 10000, deNet = 10500, profitPerUnit = 500, status = "bought" },
+		}
+	end
+	SE.GetVendorDeals = function()
+		return {
+			{ idKey = "v:active", mode = "vendor", itemID = 61004, buyoutAmount = 10000, vendorSell = 10500, profitPerUnit = 500, status = "confirming" },
+			{ idKey = "v:gone", mode = "vendor", itemID = 61005, buyoutAmount = 10000, vendorSell = 10500, profitPerUnit = 500, status = "expired" },
+		}
+	end
+	SUI.Show("sniper_de")
+	dv.refresh()
+	check(dv.table.rows[1]:IsShown() and not dv.table.rows[2]:IsShown()
+		and dv.table.rows[1]._deal and dv.table.rows[1]._deal.idKey == "de:active",
+		"AH-060: collectDEDeals preserves active 'buying' deal and filters terminal 'unavailable'/'bought'")
+	SUI.Show("sniper_vendor")
+	vv = SUI.GetViews().vendor
+	vv.refresh()
+	check(vv.table.rows[1]:IsShown() and not vv.table.rows[2]:IsShown()
+		and vv.table.rows[1]._deal and vv.table.rows[1]._deal.idKey == "v:active",
+		"AH-060: collectVendorDeals preserves active 'confirming' deal and filters terminal 'expired'")
+	SE.GetDEDeals = origGetDE
+	SE.GetVendorDeals = origGetVend
+	SE.SetOption("deMinProfitCopper", 0)
+	SE.SetOption("vendorMinProfitCopper", 0)
+end
+
 SE.ClearDEDeals()
 ns._defaultGetItemDEBreakdown = origDefaultDE
 ns.GetItemDEBreakdown = origGetDE

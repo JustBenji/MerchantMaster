@@ -286,12 +286,12 @@ end
 function H.fmtMoneyPlain(copper, signed)
     local n = H.safeNum(copper, nil)
     if n == nil then return "-" end
-    local neg = n < 0
     local a = floor(abs(n) + 0.5)
+    local neg = (n < 0 and a > 0)
     local g = floor(a / 10000)
     local s = floor((a % 10000) / 100)
     local c = a % 100
-    local prefix = neg and "-" or ((signed and n > 0) and "+" or "")
+    local prefix = neg and "-" or ((signed and n > 0 and a > 0) and "+" or "")
     if g > 0 then
         return format("%s%sg %02ds %02dc", prefix, H.commaInt(g), s, c)
     elseif s > 0 then
@@ -316,8 +316,8 @@ end
 function H.fmtMoneyShort(copper, signed)
     local n = H.safeNum(copper, nil)
     if n == nil then return "-" end
-    local neg = n < 0
     local a = floor(abs(n) + 0.5)
+    local neg = (n < 0 and a > 0)
     local prefix = neg and "-" or ((signed and a > 0) and "+" or "")
     if a >= 1000000 then
         local g = floor((a + 5000) / 10000)
@@ -353,7 +353,9 @@ end
 function H.fmtPct(pct, signed, decimals)
     local n = H.safeNum(pct, nil)
     if n == nil then return "-" end
-    local prefix = (signed and n > 0.005) and "+" or ""
+    local eps = (decimals == 1) and 0.05 or 0.005
+    if abs(n) < eps then n = 0 end
+    local prefix = (signed and n > 0) and "+" or ""
     if decimals == 1 then
         return format("%s%.1f%%", prefix, n)
     end
@@ -1483,6 +1485,7 @@ function Builders.chartCard(view)
         tfTrack._bgSurf = ns.Theme.NineApple(tfTrack, "glass_r8", "cardAltBg", "border", { noSpecular = true })
     end
     card.tfTrack = tfTrack
+    card._tfOrder = tfs
     for i, tf in ipairs(tfs) do
         local b = H.makeBtn(tfTrack, tf.label, 33, 18, "secondary", function()
             local mod = ns.StockPortfolioModel
@@ -5027,6 +5030,59 @@ function SP.Layout(width, height, opts)
         end
         if hold.scrollbar and hold.scrollbar.track then
             hold.scrollbar.track:SetHeight(listH)
+        end
+    end
+
+    local chartCardW = (view._layoutMode == "split") and view._leftColW or w
+    if chart and chart.modeTrack and chart.tfTrack then
+        local compactRow1 = (chartCardW < 400)
+        local retBtn = chart.modeBtns and chart.modeBtns["return"]
+        local valBtn = chart.modeBtns and chart.modeBtns["value"]
+        if compactRow1 then
+            chart.modeTrack:SetSize(138, 22)
+            if retBtn then
+                retBtn:SetSize(54, 18)
+                retBtn:ClearAllPoints()
+                retBtn:SetPoint("LEFT", chart.modeTrack, "LEFT", 2, 0)
+            end
+            if valBtn then
+                valBtn:SetSize(78, 18)
+                valBtn:ClearAllPoints()
+                valBtn:SetPoint("LEFT", chart.modeTrack, "LEFT", 58, 0)
+                if valBtn.SetText then valBtn:SetText("Value") end
+            end
+        else
+            chart.modeTrack:SetSize(170, 22)
+            if retBtn then
+                retBtn:SetSize(64, 18)
+                retBtn:ClearAllPoints()
+                retBtn:SetPoint("LEFT", chart.modeTrack, "LEFT", 3, 0)
+            end
+            if valBtn then
+                valBtn:SetSize(98, 18)
+                valBtn:ClearAllPoints()
+                valBtn:SetPoint("LEFT", chart.modeTrack, "LEFT", 69, 0)
+                if valBtn.SetText then valBtn:SetText("Portfolio Value") end
+            end
+        end
+        local tfs = chart._tfOrder
+        if type(tfs) == "table" and #tfs > 0 then
+            local tfW = compactRow1 and 27 or 33
+            local tfGap = compactRow1 and 1 or 2
+            local tfStep = tfW + tfGap
+            chart.tfTrack:SetSize(6 + #tfs * tfW + (#tfs - 1) * tfGap, 22)
+            for i = 1, #tfs do
+                local b = chart.tfBtns and chart.tfBtns[tfs[i].key]
+                if b then
+                    b:SetSize(tfW, 18)
+                    b:ClearAllPoints()
+                    b:SetPoint("LEFT", chart.tfTrack, "LEFT", 3 + (i - 1) * tfStep, 0)
+                end
+            end
+        end
+        if chart.infoBtn then
+            chart.infoBtn:ClearAllPoints()
+            chart.infoBtn:SetPoint("RIGHT", chart.tfTrack, "LEFT", compactRow1 and -3 or -4, 0)
         end
     end
 

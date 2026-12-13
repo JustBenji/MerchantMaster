@@ -152,7 +152,14 @@ CreateFrame=function(...)
     end
     return frame
 end
-local first=pool[1]; first:Click('LeftButton')
+local first=pool[1]
+for _,fr in ipairs(pool) do
+    local d=fr.data
+    if d and d.outputItemID and d.sellable~=false and d.isBoP~=true and not (d.recipe and d.recipe.bop==true) then
+        first=fr; break
+    end
+end
+first:Click('LeftButton')
 CreateFrame=originalCreateFrame
 local selected=app.selectedRecipeItemID
 local framesBefore=#frames; local getsBefore=gets
@@ -1047,7 +1054,7 @@ do
     end
     local searchRowIndex
     for i,row in ipairs(stressRows) do
-        if row.outputItemID then searchRowIndex=i; break end
+        if row.outputItemID and row.sellable~=false and row.isBoP~=true and not (row.recipe and row.recipe.bop==true) then searchRowIndex=i; break end
     end
     check(searchRowIndex~=nil,'stress catalog has an AH-searchable output row')
     offset=searchRowIndex
@@ -1648,7 +1655,8 @@ local function checkRecipeQuickLook()
     check(frame:IsShown() and frame.row==row and ahCalls==2,'the same name cell reopens Quick Look')
     local secondRow
     for _,candidate in ipairs(all) do
-        if candidate.outputItemID and candidate.outputItemID~=row.outputItemID and candidate.recipe then
+        if candidate.outputItemID and candidate.outputItemID~=row.outputItemID and candidate.recipe
+            and candidate.sellable~=false and candidate.isBoP~=true and not candidate.recipe.bop then
             secondRow=candidate
             break
         end
@@ -1676,8 +1684,8 @@ local function checkRecipeQuickLook()
     end
     checkTraceGap(overview[3].trace,frame.data.cost.values,1,3,'weekly Craft cost sparkline')
     check(overview[4].price:GetText()=='7.0/d' and overview[5].price:GetText()=='14'
-        and overview[6].qty:GetText()=='Hot/Cold' and plain(overview[6].price:GetText())=='Hot'
-        and frame.data.overviewRows[6].liveValue==7/14, 'Demand shows Hot at seven daily sales for fourteen listings')
+        and overview[6].qty:GetText()=='Hot/Cold' and plain(overview[6].price:GetText())=='Warm'
+        and frame.data.overviewRows[6].liveValue==7/14, 'Demand shows Warm at seven daily sales for fourteen listings (ratio 0.5 normalized)')
     check(overview[6].qty:GetWidth()==48 and overview[6].qty:GetStringWidth()<=overview[6].qty:GetWidth()
         and overview[6].qty.wordWrap==false, 'the full Hot/Cold label fits the Quantity cell on one line')
     row.salesPerDay=0.5
@@ -2154,7 +2162,7 @@ local function checkRecipeQuickLook()
         and not frame.moverScrollTrack:IsShown(),'recipes without reagents show the centered empty state')
     provider.OpenQuickLook(row,true)
     frame.addButton:Click()
-    check(frame.addButton:GetText()=='Added' and app.getRecipeShoppingQty(row)==1,'cart action queues one craft and confirms the addition')
+    check(frame.addButton:GetText()=='Added (1x)' and app.getRecipeShoppingQty(row)==1,'cart action queues one craft and confirms the addition')
     AuctionHouseFrame:Hide()
     local beforeClosedSearch=ahCalls
     frame.searchButton:Click()
@@ -2579,7 +2587,7 @@ do
     check(frame.data.kind == 'writ' and frame.addButton:GetText() == '+ Queue Writ', 'Writ row selects Writ HUD labels and CTA')
     checkTurnInHUD(frame, {
         labels = {'Net turn-in cost', 'Writ scroll', 'Turn-in item', 'Coin pouch', 'AH listed', 'Demand'},
-        pricePct = '+4.8%', demand = 'Hot', ratio = 6 / 12,
+        pricePct = '+4.8%', demand = 'Warm', ratio = 6 / 12,
         source = 'Turn-in source: The Hinterlands — Juo (35m)', url = 'https://www.wowhead.com/forever/item=264066',
     })
     checkModes(frame)

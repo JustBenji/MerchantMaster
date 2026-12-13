@@ -4335,6 +4335,14 @@ end
 -- 21. AH-034: Coalesce MailHelper tab/recipient/writ scans & guard 1-page wheel ticks
 -- ============================================================================
 do
+    local function hasPoint(widget, pt, relFrame, relPt, x, y)
+        for _, p in ipairs((widget and widget._points) or {}) do
+            if p[1] == pt and p[2] == relFrame and p[3] == relPt and p[4] == x and p[5] == y then
+                return true
+            end
+        end
+        return false
+    end
     local savedMF, savedIF, savedSF, savedOF = _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame
     local savedTab1, savedTab2 = _G.MailFrameTab1, _G.MailFrameTab2
     local savedTabFn, savedOpenMailUpd = _G.MailFrameTab_OnClick, _G.OpenMail_Update
@@ -4501,6 +4509,122 @@ do
     _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxItem, _G.GetInboxItemLink = savedGetNum, savedGetHdr, savedGetItem, savedGetLink
     _G.MerchantMasterDB.mailPresets = savedPresets
     host.WRIT_BY_ITEM_ID = savedWritMap
+end
+
+-- =========================================================================
+-- AH-065: MailHelper pagination hiddenOverflow, pageFs X shift, & right-edge dock flip
+-- =========================================================================
+do
+    local function hasPoint(widget, pt, relFrame, relPt, x, y)
+        for _, p in ipairs((widget and widget._points) or {}) do
+            if p[1] == pt and p[2] == relFrame and p[3] == relPt and p[4] == x and p[5] == y then
+                return true
+            end
+        end
+        return false
+    end
+    local savedMF, savedIF, savedSF, savedOF = _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame
+    local savedUIParent = _G.UIParent
+    local savedGetNum, savedGetHdr, savedGetItem, savedGetLink = _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxItem, _G.GetInboxItemLink
+    local savedPresets = _G.MerchantMasterDB.mailPresets
+
+    local mf65 = makeFrame("MailFrame")
+    mf65._left, mf65._right = 100, 450
+    mf65.GetLeft = function(self) return self._left end
+    mf65.GetRight = function(self) return self._right end
+    mf65.GetEffectiveScale = function() return 1 end
+    local if65 = makeFrame("InboxFrame")
+    local sf65 = makeFrame("SendMailFrame")
+    local of65 = makeFrame("OpenMailFrame")
+    mf65:Show(); if65:Show(); sf65:Hide(); of65:Hide()
+    _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame = mf65, if65, sf65, of65
+    _G.UIParent = {
+        GetWidth = function() return 1200 end,
+        GetEffectiveScale = function() return 1 end,
+    }
+
+    -- 8 distinct items in inbox (page size 6 -> page 1 shows 6 with "+2 more", page 2 shows 2 with hiddenOverflow=0)
+    local mockInbox65 = {}
+    for idx = 1, 8 do
+        mockInbox65[idx] = {
+            sender = "Sender", subject = "Item " .. idx, money = 0, cod = 0,
+            atts = { [1] = { name = "Ore " .. idx, id = 9000 + idx, icon = 134400, count = 1, quality = 1 } },
+        }
+    end
+    _G.GetInboxNumItems = function() return #mockInbox65, #mockInbox65 end
+    _G.GetInboxHeaderInfo = function(i)
+        local m = mockInbox65[i]
+        if not m then return end
+        return nil, nil, m.sender, m.subject, 0, 0, 30, 1, false, false
+    end
+    _G.GetInboxItem = function(i, att)
+        local a = mockInbox65[i] and mockInbox65[i].atts[att]
+        if not a then return end
+        return a.name, a.id, a.icon, a.count, a.quality, true
+    end
+    _G.GetInboxItemLink = function(i, att)
+        local a = mockInbox65[i] and mockInbox65[i].atts[att]
+        if not a then return end
+        return "|cffffffff|Hitem:" .. a.id .. "::::::::60:::::|h[" .. a.name .. "]|h|r"
+    end
+
+    -- 9 saved recipients (Send Mail page size 8 -> page 1 shows 8 with "+1 more", page 2 shows 1 with hiddenOverflow=0)
+    _G.MerchantMasterDB.mailPresets = nil
+    MH.SetPresetCharacter("bank", "RecipOne")
+    MH.SetPresetCharacter("alchemy", "RecipTwo")
+    MH.SetPresetCharacter("mainCrafter", "RecipThree")
+    MH.SetPresetCharacter("blacksmithing", "RecipFour")
+    MH.SetPresetCharacter("enchanting", "RecipFive")
+    MH.SetPresetCharacter("engineering", "RecipSix")
+    MH.SetPresetCharacter("leatherworking", "RecipSeven")
+    MH.SetPresetCharacter("tailoring", "RecipEight")
+    MH.SetPresetCharacter("cooking", "RecipNine")
+
+    MH.presetsPanel, MH.itemPickerPanel, MH.writDumpBar = nil, nil, nil
+    MH.OnEvent(nil, "MAIL_SHOW")
+    MH.SetInboxTab("items")
+
+    -- Mail Items page 1: +2 more shown, pageFs shifted X=-14
+    eq(MH.itemPickerPanel.moreBadge:IsShown(), true, "AH-065: Mail Items page 1 shows moreBadge")
+    eq(MH.itemPickerPanel.moreBadge:GetText(), "+2 more", "AH-065: Mail Items page 1 shows '+2 more'")
+    check(hasPoint(MH.itemPickerPanel.pageFs, "CENTER", MH.itemPickerPanel, "BOTTOM", -14, 32),
+        "AH-065: Mail Items pageFs shifts X by -14 when moreBadge is shown")
+    -- Mail Items page 2 (final page): hiddenOverflow = 0 -> moreBadge hidden, pageFs X=0
+    MH.itemPickerPanel.nextBtn:Click()
+    eq(MH.itemPickerPanel.pageFs:GetText(), "2 / 2", "AH-065: Mail Items advances to page 2 / 2")
+    eq(MH.itemPickerPanel.moreBadge:IsShown(), false, "AH-065: Mail Items final page hides moreBadge (hiddenOverflow=0)")
+    check(hasPoint(MH.itemPickerPanel.pageFs, "CENTER", MH.itemPickerPanel, "BOTTOM", 0, 32),
+        "AH-065: Mail Items pageFs centers at X=0 when moreBadge is hidden")
+
+    -- Mail Recipients in Send Mail mode: page 1 -> +1 more & X=-14; page 2 -> hidden & X=0
+    if65:Hide(); sf65:Show()
+    MH.RefreshPresetsUI()
+    eq(MH.presetsPanel.moreBadge:IsShown(), true, "AH-065: Mail Recipients page 1 shows moreBadge")
+    eq(MH.presetsPanel.moreBadge:GetText(), "+1 more", "AH-065: Mail Recipients page 1 shows '+1 more'")
+    check(hasPoint(MH.presetsPanel.pageFs, "CENTER", MH.presetsPanel, "BOTTOM", -14, 36),
+        "AH-065: Mail Recipients pageFs shifts X by -14 when moreBadge is shown")
+    MH.presetsPanel.nextBtn:Click()
+    eq(MH.presetsPanel.pageFs:GetText(), "2 / 2", "AH-065: Mail Recipients advances to page 2 / 2")
+    eq(MH.presetsPanel.moreBadge:IsShown(), false, "AH-065: Mail Recipients final page hides moreBadge (hiddenOverflow=0)")
+    check(hasPoint(MH.presetsPanel.pageFs, "CENTER", MH.presetsPanel, "BOTTOM", 0, 36),
+        "AH-065: Mail Recipients pageFs centers at X=0 when moreBadge is hidden")
+
+    -- Right-edge dock flip: when MailFrame is near right edge (right=1000, screenW=1200, panelW=280), dock flips to TOPRIGHT -> MailFrame TOPLEFT (-6, 0)
+    mf65._left, mf65._right = 650, 1000
+    MH.RefreshPresetsUI()
+    check(hasPoint(MH.itemPickerPanel, "TOPRIGHT", mf65, "TOPLEFT", -6, 0),
+        "AH-065: Right-edge bounds flip docks MailHelper to TOPRIGHT -> MailFrame TOPLEFT (-6, 0)")
+    -- Restoring MailFrame to left side returns dock to TOPLEFT -> MailFrame TOPRIGHT (6, 0)
+    mf65._left, mf65._right = 100, 450
+    MH.RefreshPresetsUI()
+    check(hasPoint(MH.itemPickerPanel, "TOPLEFT", mf65, "TOPRIGHT", 6, 0),
+        "AH-065: Normal MailFrame position docks MailHelper to TOPLEFT -> MailFrame TOPRIGHT (6, 0)")
+
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame = savedMF, savedIF, savedSF, savedOF
+    _G.UIParent = savedUIParent
+    _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxItem, _G.GetInboxItemLink = savedGetNum, savedGetHdr, savedGetItem, savedGetLink
+    _G.MerchantMasterDB.mailPresets = savedPresets
 end
 
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

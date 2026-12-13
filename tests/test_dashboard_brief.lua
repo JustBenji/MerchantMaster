@@ -2466,4 +2466,186 @@ do
     end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 19. Phase 5 Regression Tests: UI-101 & UI-102
+---------------------------------------------------------------------------------------------------
+do
+    resetLedger()
+    local t101 = os.time({ year = 2026, month = 11, day = 21, hour = 14, min = 0, sec = 0 })
+    hostEnv.setFixtureNow(t101)
+    local origPf = Model and Model.PortfolioSeries
+    local origGM = _G.GetMoney
+    local mockPort = { series = {}, latestTotal = 500000, latestGold = 500000, latestItems = 0, latestListed = 0 }
+    _G.GetMoney = function() return 500000 end
+    if Model then Model.PortfolioSeries = function() return mockPort end end
+
+    local host5 = CreateFrame("Frame", "MMTestBriefP5Host", UIParent)
+    host5:SetSize(1036, 612)
+    host5:Show()
+    local view5 = Brief.Create(host5, {
+        getEconKey = function() return ECON end,
+        getPlayerName = function() return "VeryLongCharacterNameForTruncationCheck" end,
+    })
+    view5:Layout(1036, 612)
+    view5:Show()
+    view5:Refresh(true, t101)
+    local st5 = view5:GetState()
+
+    -- UI-101: GetUnboundedStringWidth / SetWidth(0) in fitBannerHeader & anchorWealthChartHeader + ApplyTheme calls fitBannerHeader
+    local gFs = view5.greetingFs
+    local origGetStrW = gFs.GetStringWidth
+    local origGetUnb = gFs.GetUnboundedStringWidth
+    local origSetW = gFs.SetWidth
+    local clampedW = 0
+    local setWidthCalls = 0
+    gFs.SetWidth = function(self, w)
+        setWidthCalls = setWidthCalls + 1
+        clampedW = w or 0
+        return origSetW(self, w)
+    end
+    gFs.GetStringWidth = function(self)
+        if clampedW > 0 then return math.min(600, clampedW) end
+        return 600
+    end
+    gFs.GetUnboundedStringWidth = function() return 600 end
+    view5:Layout(1036, 612)
+    local wPass1 = clampedW
+    view5:Layout(1036, 612)
+    local wPass2 = clampedW
+    check(wPass1 > 0 and wPass1 == wPass2,
+        "UI-101: fitBannerHeader stays consistently clamped across consecutive passes (p1=" .. tostring(wPass1) .. ", p2=" .. tostring(wPass2) .. ")")
+    setWidthCalls = 0
+    view5:ApplyTheme()
+    check(setWidthCalls >= 1, "UI-101: view:ApplyTheme() invokes fitBannerHeader()")
+    gFs.GetStringWidth = origGetStrW
+    gFs.GetUnboundedStringWidth = origGetUnb
+    gFs.SetWidth = origSetW
+
+    local sFs = view5.wealthChart.summary
+    local origSSetW = sFs.SetWidth
+    local origSGetW = sFs.GetStringWidth
+    local origSUnb = sFs.GetUnboundedStringWidth
+    local sW = 0
+    sFs.SetWidth = function(self, w) sW = w or 0; return origSSetW(self, w) end
+    sFs.GetStringWidth = function() return 78 end
+    sFs.GetUnboundedStringWidth = function() return 100 end
+    view5:Layout(1280, 720)
+    local sw1 = sW
+    view5:Layout(1280, 720)
+    local sw2 = sW
+    check(sw1 >= 100 and sw1 == sw2,
+        "UI-101: anchorWealthChartHeader measures unbounded width without under-sizing (sw1=" .. tostring(sw1) .. ", sw2=" .. tostring(sw2) .. ")")
+    sFs.SetWidth = origSSetW
+    sFs.GetStringWidth = origSGetW
+    sFs.GetUnboundedStringWidth = origSUnb
+
+    -- UI-102 (1): view:SetRange reconciles state.wealthMode & daily toggle dimmed/explained when < 2 daily snapshots
+    view5:SetRange("24h", true)
+    check(st5.wealthMode == "hourly", "UI-102: SetRange('24h', true) reconciles state.wealthMode='hourly' (got " .. tostring(st5.wealthMode) .. ")")
+    view5:SetRange("7d", true)
+    check(st5.wealthMode == "auto", "UI-102: SetRange('7d', true) reconciles state.wealthMode='auto' (got " .. tostring(st5.wealthMode) .. ")")
+    view5:Refresh(true, t101)
+    local dailyBtn = view5.wealthToggle and view5.wealthToggle.buttons and view5.wealthToggle.buttons.daily
+    check(dailyBtn and dailyBtn._dailyUnavailable == true and (dailyBtn:GetAlpha() or 1) < 0.8,
+        "UI-102: wealthToggle.buttons.daily dimmed when < 2 daily snapshots exist")
+    if view5.wealthToggle and view5.wealthToggle.SetActive then
+        view5.wealthToggle:SetActive("daily", false)
+    end
+    check(st5.wealthMode == "hourly",
+        "UI-102: clicking Daily with < 2 snapshots snaps back to hourly without leaving wealthMode='daily'")
+    local origGT5 = _G.GameTooltip
+    local clearLinesCount = 0
+    local tipLines5 = {}
+    _G.GameTooltip = {
+        SetOwner = function() tipLines5 = {} end,
+        ClearLines = function() clearLinesCount = clearLinesCount + 1; tipLines5 = {} end,
+        AddLine = function(_, txt) tipLines5[#tipLines5 + 1] = tostring(txt) end,
+        AddDoubleLine = function(_, l, r) tipLines5[#tipLines5 + 1] = tostring(l) .. "=" .. tostring(r) end,
+        Show = function() end,
+        Hide = function() end,
+    }
+    if dailyBtn and dailyBtn.GetScript and dailyBtn:GetScript("OnEnter") then
+        dailyBtn:GetScript("OnEnter")(dailyBtn)
+    end
+    local dailyTipJoined = table.concat(tipLines5, " | ")
+    check(dailyTipJoined:find("at least 2 daily snapshots", 1, true) ~= nil,
+        "UI-102: daily toggle tooltip explains 2-snapshot requirement (" .. dailyTipJoined .. ")")
+
+    -- UI-102 (2): Warcraft kpi_bg plate + tile/texCoord reset in createCardFrame:PaintCard
+    local origSkin5 = Theme and Theme.GetSkin and Theme.GetSkin() or "standard"
+    local origMode5 = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+    if Theme and Theme.SetSkin then
+        Theme.SetSkin("goblin", false)
+        view5:ApplyTheme()
+        check(view5.kpiToday._skinBg and view5.kpiToday._skinBg:IsShown(),
+            "UI-102: Warcraft skin shows kpi_bg plate on Brief cards")
+        Theme.SetSkin("standard", false)
+        Theme.SetMode(origMode5, false)
+        view5:ApplyTheme()
+        check(view5.kpiToday._skinBg and not view5.kpiToday._skinBg:IsShown(),
+            "UI-102: Standard skin hides kpi_bg plate on Brief cards")
+        Theme.SetSkin(origSkin5, false)
+    end
+
+    -- UI-102 (3): rangeSeg widths 36/34/38/38
+    local rBtns = view5.rangeSeg and view5.rangeSeg.buttons
+    check(rBtns and rBtns["24h"]:GetWidth() >= 36 and rBtns["7d"]:GetWidth() >= 34
+        and rBtns["14d"]:GetWidth() >= 38 and rBtns["30d"]:GetWidth() >= 38,
+        "UI-102: Brief rangeSeg buttons meet 36/34/38/38 minimum widths")
+
+    -- UI-102 (4): empty kpiBest & bestSaleStrip suppress click highlights on OnEnter
+    view5.kpiBest.clickBtn:GetScript("OnEnter")(view5.kpiBest.clickBtn)
+    check(not view5.kpiBest.clickBtn.hl:IsShown(),
+        "UI-102: empty kpiBest suppresses hover highlight")
+    view5.bestPanel.bestSaleStrip:GetScript("OnEnter")(view5.bestPanel.bestSaleStrip)
+    check(not view5.bestPanel.bestSaleStrip.hl:IsShown(),
+        "UI-102: empty bestSaleStrip suppresses hover highlight")
+
+    -- UI-102 (5) & (6): All 5 manual OnEnter handlers call GameTooltip:ClearLines() + Shift-click restores saveFs on OnLeave
+    local origShift = _G.IsShiftKeyDown
+    st5.summary = {
+        bestItem = { itemID = 4304, name = "Thick Leather", profit = 50000, qty = 5 },
+        bestSingleSale = { itemID = 4304, name = "Thick Leather", profit = 25000, qty = 2, gross = 30000, fee = 1500, cogs = 3500 },
+        recentSales = { { itemID = 4304, name = "Thick Leather", profit = 25000, qty = 2, gross = 30000, fee = 1500, cogs = 3500 } },
+        topItems = { { itemID = 4304, name = "Thick Leather", profit = 50000, qty = 5, salesCount = 2 } },
+    }
+    local alertRow = view5.alertsPanel.rows[1]
+    alertRow._alert = {
+        recipeName = "Craft", reagentName = "Leather", reagentID = 4304, reagentQty = 4,
+        baselineUnit = 1000, curUnit = 700, dropPct = -30, craftSaved = 1200,
+    }
+    alertRow.saveFs:SetText("-12s cost")
+    local saleRow = view5.salesPanel.rows[1]
+    saleRow._sale = st5.summary.recentSales[1]
+    local bestRow = view5.bestPanel.rows[1]
+    bestRow._item = st5.summary.topItems[1]
+
+    clearLinesCount = 0
+    view5.kpiBest.clickBtn:GetScript("OnEnter")(view5.kpiBest.clickBtn)
+    alertRow:GetScript("OnEnter")(alertRow)
+    saleRow:GetScript("OnEnter")(saleRow)
+    view5.bestPanel.bestSaleStrip:GetScript("OnEnter")(view5.bestPanel.bestSaleStrip)
+    bestRow:GetScript("OnEnter")(bestRow)
+    check(clearLinesCount == 5,
+        "UI-102: all 5 manual OnEnter handlers call GameTooltip:ClearLines() (got " .. tostring(clearLinesCount) .. ")")
+
+    _G.IsShiftKeyDown = function() return true end
+    local origAddCart = ns.app and ns.app.addUnifiedShoppingItem
+    ns.app = ns.app or {}
+    ns.app.addUnifiedShoppingItem = function() return true end
+    alertRow:GetScript("OnClick")(alertRow, "LeftButton")
+    check(alertRow.saveFs:GetText() == "Added x4",
+        "UI-102: Shift-click sets temporary 'Added x4' feedback on saveFs")
+    alertRow:GetScript("OnLeave")(alertRow)
+    check(alertRow.saveFs:GetText() ~= "Added x4" and tostring(alertRow.saveFs:GetText()):find("cost", 1, true) ~= nil,
+        "UI-102: OnLeave restores saveFs savings text after Shift-click (got '" .. tostring(alertRow.saveFs:GetText()) .. "')")
+
+    ns.app.addUnifiedShoppingItem = origAddCart
+    _G.IsShiftKeyDown = origShift
+    _G.GameTooltip = origGT5
+    view5:Hide(); host5:Hide()
+    if Model then Model.PortfolioSeries = origPf end
+    _G.GetMoney = origGM
+end
+
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

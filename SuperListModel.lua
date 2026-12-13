@@ -2253,6 +2253,7 @@ do
                     maxBuyU = bePrice
                 end
                 buyCaps[rd.itemID] = {
+                    qty = numeric(rd.qty) and rd.qty or nil,
                     maxBuyUnit = maxBuyU,
                     breakEvenUnit = bePrice,
                     wallUnit = numeric(rd.wallUnitPrice) and rd.wallUnitPrice or nil,
@@ -3706,7 +3707,10 @@ do
                         or (baseCap and baseCap.maxBuyUnit)
                     local beU = baseCap and baseCap.breakEvenUnit or nil
                     local wallU = baseCap and baseCap.wallUnit or nil
+                    local perCraftQty = (baseCap and numeric(baseCap.qty) and baseCap.qty)
+                        or ((numeric(rb.qty) and numeric(e.crafts) and e.crafts > 0) and (rb.qty / e.crafts) or nil)
                     local capRec = {
+                        qty = perCraftQty,
                         maxBuyUnit = maxU,
                         breakEvenUnit = beU,
                         wallUnit = wallU,
@@ -5867,6 +5871,7 @@ do
                             maxBuyU = bePrice
                         end
                         buyCaps[rd.itemID] = {
+                            qty = numeric(rd.qty) and rd.qty or nil,
                             maxBuyUnit = maxBuyU,
                             breakEvenUnit = bePrice,
                             wallUnit = numeric(rd.wallUnitPrice) and rd.wallUnitPrice or nil,

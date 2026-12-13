@@ -2763,6 +2763,29 @@ do
             view._snapshot = savedSnap
             SP.Refresh(view._ctx)
         end
+
+        -- 19 (LIST-059): Narrow stacked chartCard Row 1 compaction + sign-after-rounding formatters
+        do
+            SP.Layout(360, 560)
+            local cc = view.chartCard
+            local modeW = cc.modeTrack:GetWidth() or 0
+            local tfW = cc.tfTrack:GetWidth() or 0
+            local infoW = cc.infoBtn:GetWidth() or 18
+            local row1Total = 10 + modeW + 3 + infoW + tfW + 10
+            check(modeW == 138 and row1Total <= 360,
+                string.format("LIST-059a: Narrow stacked w=360 compacts chartCard Row 1 cleanly without collision (modeW=%d tfW=%d total=%d)", modeW, tfW, row1Total))
+            SP.Layout(960, 620)
+            check(cc.modeTrack:GetWidth() == 170,
+                "LIST-059a: Wide layout restores chartCard modeTrack width to 170px")
+
+            local H = SP._H
+            check(H.fmtMoneyPlain(-0.4, true) == "0c" and H.fmtMoneyPlain(0.4, true) == "0c",
+                "LIST-059b: fmtMoneyPlain checks sign after rounding (no '-0c'/' +0c', got " .. tostring(H.fmtMoneyPlain(-0.4, true)) .. "/" .. tostring(H.fmtMoneyPlain(0.4, true)) .. ")")
+            check(H.fmtMoneyShort(-0.4, true) == "0c" and H.fmtMoneyShort(0.4, true) == "0c",
+                "LIST-059b: fmtMoneyShort checks sign after rounding (no '-0c'/' +0c')")
+            check(H.fmtPct(-0.04, true, 1) == "0.0%" and H.fmtPct(0.04, true, 1) == "0.0%" and H.fmtPct(-0.004, true, 2) == "0.00%",
+                "LIST-059b: fmtPct clamps near-zero values to '0.0%'/'0.00%' without '-0.0%'/'+0.0%'")
+        end
     end
 end
 

@@ -778,5 +778,38 @@ do
     end
     ns.Theme = origThemeOp
     _G.CreateFrame = origCFOp
+
+    -- UI-096: Window.Attach effectiveDefaultW() consistency with minWidthAdj + MakeDragHandle captures left0/top0 after onDragStart
+    local p96, g96 = F.widget(UIParent), F.widget(UIParent)
+    local db96 = {}
+    local c96 = ns.Window.Attach(p96, g96, nil, { getWindowDB = function() return db96 end, defaultW = 1400, defaultH = 800 })
+    c96:SetMinWidthAdjustment(120, true)
+    local prefW96 = c96:GetPreferredDefaultSize()
+    check(prefW96 == 1520, 'UI-096: GetPreferredDefaultSize uses effectiveDefaultW() (defaultW + minWidthAdj = 1520), got ' .. tostring(prefW96))
+    g96:Fire('OnMouseDown', 'RightButton')
+    check(p96.width == 1520 and db96.width == 1520, 'UI-096: Right-click reset uses effectiveDefaultW() = 1520')
+
+    local dragTgt = F.widget(UIParent)
+    dragTgt:SetSize(200, 100)
+    dragTgt.left, dragTgt.top = 100, 500
+    function dragTgt:GetLeft() return self.left end
+    function dragTgt:GetTop() return self.top end
+    function dragTgt:GetEffectiveScale() return 1 end
+    function dragTgt:GetScale() return 1 end
+    local dragPts = {}
+    function dragTgt:ClearAllPoints() dragPts = {} end
+    function dragTgt:SetPoint(pt, rel, rpt, x, y) dragPts[#dragPts + 1] = { pt, rel, rpt, x, y } end
+    local origCur96 = _G.GetCursorPosition
+    _G.GetCursorPosition = function() return 300, 400 end
+    ns.Window.MakeDragHandle(dragTgt, dragTgt, nil, {
+        onDragStart = function(t)
+            t.left, t.top = 260, 620
+        end,
+    })
+    dragTgt:Fire('OnDragStart')
+    check(dragPts[1] and dragPts[1][4] == 260 and dragPts[1][5] == 620,
+        'UI-096: MakeDragHandle captures left0/top0 AFTER onDragStart(target) repositions target')
+    dragTgt:Fire('OnDragStop')
+    _G.GetCursorPosition = origCur96
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

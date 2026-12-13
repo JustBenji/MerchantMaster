@@ -1354,21 +1354,30 @@ local function createNumericField(parent, labelText, boxW, tooltipText, onCommit
 		bg:SetColorTexture(1, 1, 1, 0.08)
 	end
 
-	local function commit()
+	local function commit(isBlur)
+		local curTxt = box:GetText()
+		if isBlur and box._mmFocusVal ~= nil and curTxt == box._mmFocusVal then
+			return
+		end
+		box._mmFocusVal = curTxt
 		if type(onCommit) == "function" then
-			onCommit(box:GetText(), box)
+			onCommit(curTxt, box)
 		end
 	end
+	box:SetScript("OnEditFocusGained", function(self)
+		self._mmFocusVal = self:GetText()
+	end)
 	box:SetScript("OnEnterPressed", function(self)
-		commit()
+		commit(false)
 		if self.ClearFocus then self:ClearFocus() end
 	end)
 	box:SetScript("OnEscapePressed", function(self)
+		self._mmFocusVal = self:GetText()
 		if self.ClearFocus then self:ClearFocus() end
 		if UI.IsShown() then UI.Refresh("escape_filter") end
 	end)
 	box:SetScript("OnEditFocusLost", function()
-		commit()
+		commit(true)
 	end)
 
 	if tooltipText and tooltipText ~= "" then
@@ -2331,6 +2340,22 @@ local function collectGapDeals()
 	return sortDeals(out, state.gapSort, gapSortValue, ctx)
 end
 
+local function isInProgressDealStep(step)
+	return step == "checking"
+		or step == "quoting"
+		or step == "awaiting_confirm"
+		or step == "confirming"
+		or step == "buying"
+end
+
+local function formatGoldInput(copper)
+	local g = safeNum(copper, 0) / 10000
+	if g == floor(g) then
+		return tostring(floor(g))
+	end
+	return format("%.4f", g):gsub("0+$", ""):gsub("%.$", "")
+end
+
 local function collectVendorDeals()
 	local SE = getSE()
 	local raw = {}
@@ -2347,12 +2372,14 @@ local function collectVendorDeals()
 	local out = uiCache.wipeArray(state.vendorRows)
 	for _, d in ipairs(raw) do
 		if type(d) == "table" then
+			local step = resolveDealStep(d, ps)
+			local preserveInProgress = isInProgressDealStep(step)
 			local pUnit = getVendorProfitUnit(d)
 			local pass = (pUnit >= minProfit)
 			if not includeComm and (d.isCommodity == true or d.kind == "commodity") then
 				pass = false
 			end
-			if pass then
+			if pass or preserveInProgress then
 				out[#out + 1] = d
 			end
 		end
@@ -2381,7 +2408,7 @@ local function collectDEDeals()
 	for _, d in ipairs(raw) do
 		if type(d) == "table" then
 			local step = resolveDealStep(d, ps)
-			local preserveInProgress = (step ~= "ready" and step ~= "unverified")
+			local preserveInProgress = isInProgressDealStep(step)
 			local pUnit = getDEProfitUnit(d, useAS, applyAHCut)
 			local pass = (pUnit >= minProfit)
 			local q = safeNum(d.quality)
@@ -3022,22 +3049,28 @@ local function buildGapView(parent)
 		local v = safeNum(txt)
 		if v then
 			v = clamp(v, 0, 999999)
-			updateConfig("minProfitCopper", floor(v * 10000 + 0.5))
-			refreshAfterFilter()
+			local nextCopper = floor(v * 10000 + 0.5)
+			if nextCopper ~= safeNum(getConfig().minProfitCopper, 0) then
+				updateConfig("minProfitCopper", nextCopper)
+				refreshAfterFilter()
+			end
 		else
-			box:SetText(tostring(floor((getConfig().minProfitCopper or 0) / 10000 + 0.5)))
+			box:SetText(formatGoldInput(getConfig().minProfitCopper))
 		end
 	end, { labelW = RAIL3_LBL_W, labelJustify = "RIGHT" })
 	filters.minProfitGold.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL3_X, -7)
 
-	filters.maxSpendGold = createNumericField(filterCard, "Max Spend (g)", RAIL4_BOX_W, "Maximum total gold to invest in a single gap flip.", function(txt, box)
+	filters.maxSpendGold = createNumericField(filterCard, "Max Spend (g)", RAIL4_BOX_W, "Maximum total gold to invest in a single gap flip (0 = character available gold).", function(txt, box)
 		local v = safeNum(txt)
 		if v then
-			v = clamp(v, 1, 9999999)
-			updateConfig("maxSpendCopper", floor(v * 10000 + 0.5))
-			refreshAfterFilter()
+			v = clamp(v, 0, 9999999)
+			local nextCopper = floor(v * 10000 + 0.5)
+			if nextCopper ~= safeNum(getConfig().maxSpendCopper, 0) then
+				updateConfig("maxSpendCopper", nextCopper)
+				refreshAfterFilter()
+			end
 		else
-			box:SetText(tostring(floor((getConfig().maxSpendCopper or 0) / 10000 + 0.5)))
+			box:SetText(formatGoldInput(getConfig().maxSpendCopper))
 		end
 	end, { labelW = RAIL4_LBL_W, labelJustify = "RIGHT" })
 	filters.maxSpendGold.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", RAIL4_X, -7)
@@ -3461,8 +3494,8 @@ local function buildGapView(parent)
 		end
 		setUnfocused(filters.minGapPct.box, tostring(safeNum(cfg.minGapPct, defs.minGapPct)))
 		setUnfocused(filters.minRoiPct.box, tostring(safeNum(cfg.minRoiPct, defs.minRoiPct)))
-		setUnfocused(filters.minProfitGold.box, tostring(floor(safeNum(cfg.minProfitCopper, defs.minProfitCopper) / 10000 + 0.5)))
-		setUnfocused(filters.maxSpendGold.box, tostring(floor(safeNum(cfg.maxSpendCopper, defs.maxSpendCopper) / 10000 + 0.5)))
+		setUnfocused(filters.minProfitGold.box, formatGoldInput(safeNum(cfg.minProfitCopper, defs.minProfitCopper)))
+		setUnfocused(filters.maxSpendGold.box, formatGoldInput(safeNum(cfg.maxSpendCopper, defs.maxSpendCopper)))
 		setUnfocused(filters.maxBuyShareDailyPct.box, tostring(safeNum(cfg.maxBuyShareDailyPct, defs.maxBuyShareDailyPct)))
 		setUnfocused(filters.minDailySales.box, tostring(safeNum(cfg.minDailySales, defs.minDailySales)))
 		setUnfocused(filters.minQty.box, tostring(safeNum(cfg.minQty, defs.minQty)))
@@ -4288,23 +4321,6 @@ local function buildDEView(parent)
 		end)
 	end
 
-	local function syncDESnapshotLayout()
-		local showSnap = hasSnapshotMode()
-		if showSnap then
-			snapBtn:Show()
-			if snapBtn.SetVariant then snapBtn:SetVariant("primary") end
-			if browseBtn.ClearAllPoints then browseBtn:ClearAllPoints() end
-			browseBtn:SetPoint("LEFT", snapBtn, "RIGHT", 6, 0)
-			if browseBtn.SetVariant then browseBtn:SetVariant("secondary") end
-		else
-			snapBtn:Hide()
-			if browseBtn.ClearAllPoints then browseBtn:ClearAllPoints() end
-			browseBtn:SetPoint("LEFT", topCard, "LEFT", 12, 0)
-			if browseBtn.SetVariant then browseBtn:SetVariant("primary") end
-		end
-	end
-	syncDESnapshotLayout()
-
 	local kpiPill = createBadgePill(topCard, format("Est. DE Profit: %s", formatMoney(0, nil, "disenchant")), "positive", { height = 22, fontSize = 11, weight = "semibold" })
 	kpiPill.frame:SetPoint("RIGHT", topCard, "RIGHT", -12, 0)
 
@@ -4318,6 +4334,63 @@ local function buildDEView(parent)
 	applyFont(statusFs, 11, "regular")
 	registerThemedFs(statusFs, "textSecondary")
 	statusFs:SetText("")
+
+	local deTopCompact = false
+	local function layoutDETopCard()
+		local showSnap = hasSnapshotMode()
+		local topW = (topCard.GetWidth and topCard:GetWidth()) or 0
+		if topW <= 0 and view.GetWidth then topW = view:GetWidth() or 0 end
+		local compact = (topW > 0 and topW < 740)
+		deTopCompact = compact
+		topCard:SetHeight(compact and 64 or 52)
+		if showSnap then
+			snapBtn:Show()
+			if snapBtn.SetVariant then snapBtn:SetVariant("primary") end
+			if snapBtn.ClearAllPoints then snapBtn:ClearAllPoints() end
+			if compact then
+				snapBtn:SetPoint("TOPLEFT", topCard, "TOPLEFT", 12, -8)
+			else
+				snapBtn:SetPoint("LEFT", topCard, "LEFT", 12, 0)
+			end
+			if browseBtn.ClearAllPoints then browseBtn:ClearAllPoints() end
+			browseBtn:SetPoint("LEFT", snapBtn, "RIGHT", compact and 4 or 6, 0)
+			if browseBtn.SetVariant then browseBtn:SetVariant("secondary") end
+		else
+			snapBtn:Hide()
+			if browseBtn.ClearAllPoints then browseBtn:ClearAllPoints() end
+			if compact then
+				browseBtn:SetPoint("TOPLEFT", topCard, "TOPLEFT", 12, -8)
+			else
+				browseBtn:SetPoint("LEFT", topCard, "LEFT", 12, 0)
+			end
+			if browseBtn.SetVariant then browseBtn:SetVariant("primary") end
+		end
+		if clearBtn.ClearAllPoints then clearBtn:ClearAllPoints() end
+		clearBtn:SetPoint("LEFT", browseBtn, "RIGHT", compact and 4 or 6, 0)
+		if kpiPill and kpiPill.frame and kpiPill.frame.ClearAllPoints then
+			kpiPill.frame:ClearAllPoints()
+			if compact then
+				kpiPill.frame:SetPoint("TOPRIGHT", topCard, "TOPRIGHT", -12, -10)
+			else
+				kpiPill.frame:SetPoint("RIGHT", topCard, "RIGHT", -12, 0)
+			end
+		end
+		if statusFs and statusFs.ClearAllPoints then
+			statusFs:ClearAllPoints()
+			if compact then
+				statusFs:SetPoint("BOTTOMLEFT", topCard, "BOTTOMLEFT", 12, 8)
+				statusFs:SetPoint("BOTTOMRIGHT", topCard, "BOTTOMRIGHT", -12, 8)
+			else
+				statusFs:SetPoint("LEFT", clearBtn, "RIGHT", 10, 0)
+				statusFs:SetPoint("RIGHT", kpiPill.frame, "LEFT", -8, 0)
+			end
+		end
+	end
+
+	layoutDETopCard()
+	if topCard.HookScript then
+		topCard:HookScript("OnSizeChanged", layoutDETopCard)
+	end
 
 	-- 2. Filter Strip Card
 	local filterCard = createSurfaceCard(view, "glass_r10", "cardBg")
@@ -4423,6 +4496,38 @@ local function buildDEView(parent)
 		refreshAfterFilter()
 	end)
 	filters.autoBrowse:SetPoint("LEFT", qualBtn, "RIGHT", 14, 0)
+
+	local function layoutDEFilterCard()
+		local fcW = (filterCard.GetWidth and filterCard:GetWidth()) or 0
+		if fcW <= 0 and view.GetWidth then fcW = view:GetWidth() or 0 end
+		local wrap2 = (fcW > 0 and fcW < 740)
+		filterCard:SetHeight(wrap2 and 64 or 38)
+		filters.minProfit.wrap:ClearAllPoints()
+		filters.useAS:ClearAllPoints()
+		filters.applyAHCut:ClearAllPoints()
+		qualLbl:ClearAllPoints()
+		qualBtn:ClearAllPoints()
+		filters.autoBrowse:ClearAllPoints()
+		if wrap2 then
+			filters.minProfit.wrap:SetPoint("TOPLEFT", filterCard, "TOPLEFT", 12, -8)
+			filters.useAS:SetPoint("LEFT", filters.minProfit.wrap, "RIGHT", 12, 0)
+			filters.applyAHCut:SetPoint("LEFT", filters.useAS.label, "RIGHT", 12, 0)
+			qualLbl:SetPoint("TOPLEFT", filterCard, "TOPLEFT", 12, -40)
+			qualBtn:SetPoint("LEFT", qualLbl, "RIGHT", 6, 0)
+			filters.autoBrowse:SetPoint("LEFT", qualBtn, "RIGHT", 14, 0)
+		else
+			filters.minProfit.wrap:SetPoint("LEFT", filterCard, "LEFT", 12, 0)
+			filters.useAS:SetPoint("LEFT", filters.minProfit.wrap, "RIGHT", 14, 0)
+			filters.applyAHCut:SetPoint("LEFT", filters.useAS.label, "RIGHT", 14, 0)
+			qualLbl:SetPoint("LEFT", filters.applyAHCut.label, "RIGHT", 16, 0)
+			qualBtn:SetPoint("LEFT", qualLbl, "RIGHT", 6, 0)
+			filters.autoBrowse:SetPoint("LEFT", qualBtn, "RIGHT", 14, 0)
+		end
+	end
+	layoutDEFilterCard()
+	if filterCard.HookScript then
+		filterCard:HookScript("OnSizeChanged", layoutDEFilterCard)
+	end
 
 	-- 3. Sortable Deals Table
 	deTable = createPooledTable(view, H.DE_COLUMNS, {
@@ -4815,7 +4920,8 @@ local function buildDEView(parent)
 	end
 
 	local function refreshDEView()
-		syncDESnapshotLayout()
+		layoutDETopCard()
+		layoutDEFilterCard()
 		syncFilterInputs()
 		state.deRows = H.collectDEDeals()
 
@@ -4837,9 +4943,16 @@ local function buildDEView(parent)
 			end
 		end
 
-		local kpiText = activeCount > 0
-			and format("Est. DE Profit: %s (%d items, %d units)", formatMoney(totalProfit, nil, "disenchant"), activeCount, totalUnits)
-			or format("Est. DE Profit: %s", formatMoney(0, nil, "disenchant"))
+		local kpiText
+		if deTopCompact then
+			kpiText = activeCount > 0
+				and format("DE: %s (%d items, %d units)", formatMoney(totalProfit, nil, "disenchant"), activeCount, totalUnits)
+				or format("DE: %s", formatMoney(0, nil, "disenchant"))
+		else
+			kpiText = activeCount > 0
+				and format("Est. DE Profit: %s (%d items, %d units)", formatMoney(totalProfit, nil, "disenchant"), activeCount, totalUnits)
+				or format("Est. DE Profit: %s", formatMoney(0, nil, "disenchant"))
+		end
 		state._h.setPill(kpiPill, totalProfit > 0 and "positive" or "neutral", kpiText)
 
 		local SE = getSE()

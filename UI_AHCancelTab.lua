@@ -377,7 +377,6 @@ ns.AHCancelTab = AHCancelTab
 	function H.makeCheckToggle(parent, label, onToggle)
 		local btn = _G.CreateFrame("CheckButton", nil, parent)
 		btn:SetSize(14, 14)
-		if btn.SetHitRectInsets then btn:SetHitRectInsets(0, -90, -4, -4) end
 		btn._checked = false
 		btn._hovered = false
 		btn.IsChecked = function(self) return self:GetChecked() and true or false end
@@ -423,6 +422,16 @@ ns.AHCancelTab = AHCancelTab
 		btn.Text = fs
 		btn.label = fs
 		btn.labelFs = fs
+
+		local function updateHitRect()
+			if not btn.SetHitRectInsets then return end
+			local sw = (fs.GetStringWidth and fs:GetStringWidth()) or 0
+			if sw <= 0 then sw = #tostring(label or "") * 6 end
+			local rightExtent = math.min(82, math.max(24, math.ceil(sw) + 8))
+			btn:SetHitRectInsets(0, -rightExtent, -4, -4)
+		end
+		updateHitRect()
+		btn.UpdateHitRect = updateHitRect
 
 		function btn:PaintCheck(isLight)
 			local light = (isLight ~= nil) and isLight or H.isLightTheme()
@@ -885,7 +894,7 @@ ns.AHCancelTab = AHCancelTab
 		end
 		local initEng = ns.AHCancelEngine
 		local initSt = initEng and initEng.GetState and initEng.GetState() or nil
-		local initSkip = not (initSt and initSt.options and initSt.options.skipOwnAlts == false)
+		local initSkip = not (initSt and initSt.options and (initSt.options.skipOwnAlts == false or initSt.options.skipEstimatedAlts == false))
 		skipAltsCheck:SetChecked(initSkip)
 		UI.lastSkipAlts = initSkip
 		H.addTip(skipAltsCheck, "Skip Own Alts", "Exclude auctions undercut only by your own alts (verified or estimated) from Cancel Next.")
@@ -2254,6 +2263,7 @@ ns.AHCancelTab = AHCancelTab
 		if W.skipAltsCheck then
 			if W.skipAltsCheck.PaintCheck then W.skipAltsCheck:PaintCheck(isLight) end
 			if W.skipAltsCheck.labelFs then W.skipAltsCheck.labelFs:SetText(lblHex .. "Skip Own Alts|r") end
+			if W.skipAltsCheck.UpdateHitRect then W.skipAltsCheck:UpdateHitRect() end
 		end
 		if W.oneClickCheck then
 			if W.oneClickCheck.PaintCheck then W.oneClickCheck:PaintCheck(isLight) end
@@ -2495,7 +2505,7 @@ ns.AHCancelTab = AHCancelTab
 		end
 
 		-- Row 2 Right: inline Skip Own Alts + 1-line live scan/notice status text
-		local wantSkip = (opts.skipOwnAlts ~= false)
+		local wantSkip = (opts.skipOwnAlts ~= false) and (opts.skipEstimatedAlts ~= false)
 		if UI.lastSkipAlts ~= wantSkip then
 			UI.lastSkipAlts = wantSkip
 			W.skipAltsCheck:SetChecked(wantSkip)
@@ -2515,6 +2525,9 @@ ns.AHCancelTab = AHCancelTab
 			end
 		elseif isPaused then
 			statusRaw = string.format("Paused (%d/%d)", st.scanDone or 0, st.scanTotal or 0)
+			statusKind = "warning"
+		elseif st.cancelConfirm and (tonumber(st.cancelConfirm.cancelCost) or 0) > 0 then
+			statusRaw = string.format("Active bid: confirm cancel (%s fee)", H.fmtCoin(st.cancelConfirm.cancelCost))
 			statusKind = "warning"
 		elseif type(st.notice) == "string" and st.notice ~= "" then
 			local nUc = st.notice:match("^Scan complete:%s*(%d+)%s+undercut")
@@ -2584,8 +2597,11 @@ ns.AHCancelTab = AHCancelTab
 		local sMode = isScanning and "scA:" or (scanIsPrimary and "scP:" or "scS:")
 		H.syncBtnStateAndPaint(W.scanBtn, true, sMode .. themeSig, sFill, sStroke, sText)
 
+		local confirmFeeTxt = (hasConfirm and (tonumber(st.cancelConfirm.cancelCost) or 0) > 0)
+			and ("Confirm (" .. H.fmtCoin(st.cancelConfirm.cancelCost) .. ")")
+			or "Confirm Fee"
 		H.setBtnTextCached(W.cancelNextBtn,
-			hasConfirm and "Confirm Fee"
+			hasConfirm and confirmFeeTxt
 			or (queueCount > 0 and string.format("Cancel Next (%d)", queueCount) or "Cancel Undercut"))
 		local cnSig = (hasConfirm and "cf:" or (canCancelNext and "cta:" or "dis:")) .. themeSig
 		local cnFill = hasConfirm and ST.confirmFill

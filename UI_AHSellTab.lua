@@ -234,14 +234,14 @@ local function makeFramedBtn(parent, w, h, label, fontSize, opts)
 end
 
 -- Ultra-light 2-texture scrollbar delegating to shared UI_Theme.CreateLightScrollbar
-local function makeLightScrollbar(parent, onStep, onSetOffset)
+local function makeLightScrollbar(parent, onStep, onSetOffset, rowH)
 	if ns.Theme and type(ns.Theme.CreateLightScrollbar) == "function" then
 		return ns.Theme.CreateLightScrollbar(parent, onStep, onSetOffset, {
 			width = 6,
 			thumbWidth = 4,
 			rightOffset = 0,
 			padY = 2,
-			rowH = 24,
+			rowH = rowH or 24,
 		})
 	end
 	local track = CreateFrame("Frame", nil, parent)
@@ -832,6 +832,7 @@ local function getHistoryRowsData(target)
 	local nowSec = (time and finiteNum(time())) or 0
 	local curDay = math.floor(nowSec / 86400)
 	local pts7 = (type(t7) == "table" and type(t7.points) == "table") and t7.points or {}
+	local defSrc7 = (type(t7) == "table" and t7.source == "merged") and "live" or ((type(t7) == "table" and t7.source) or "7d")
 	for idx = #pts7, 1, -1 do
 		local pt = pts7[idx]
 		if type(pt) == "table" then
@@ -848,7 +849,7 @@ local function getHistoryRowsData(target)
 					price = p,
 					qty = qVal and math.max(0, math.floor(qVal)) or 0,
 					vel = (vVal and vVal >= 0) and vVal or nil,
-					source = tostring(t7.source or "7d"),
+					source = tostring(pt.source or defSrc7),
 					dayNum = dVal and math.floor(dVal) or nil,
 				}
 			end
@@ -856,6 +857,7 @@ local function getHistoryRowsData(target)
 	end
 	if #rows == 0 and type(t24) == "table" and type(t24.points) == "table" then
 		local pts24 = t24.points
+		local defSrc24 = (t24.source == "merged") and "live" or (t24.source or "24h")
 		local curHourVal = finiteNum(t24.curHour)
 		local curHour = curHourVal and math.floor(curHourVal) or math.floor(nowSec / 3600)
 		for idx = #pts24, 1, -1 do
@@ -873,7 +875,7 @@ local function getHistoryRowsData(target)
 						price = p,
 						qty = qVal and math.max(0, math.floor(qVal)) or 0,
 						vel = (vVal and vVal >= 0) and vVal or nil,
-						source = tostring(t24.source or "24h"),
+						source = tostring(pt.source or defSrc24),
 					}
 				end
 			end
@@ -1104,6 +1106,7 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 	local fs = AHSellTab.sellCostFs
 	if not (row and fs) then return end
 	if not cur or cur.status == "done" or (tonumber(cur.remaining) or 0) <= 0 then
+		row._liveChannel = cur and cur.channel or nil
 		row._isBelowCost = false
 		row._costRef = nil
 		row._stateKind = "neutral"
@@ -1112,6 +1115,7 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 	end
 	local ref = resolveSellCostRef(cur)
 	if not ref then
+		row._liveChannel = cur and cur.channel or nil
 		row._isBelowCost = false
 		row._costRef = nil
 		row._stateKind = "neutral"
@@ -1699,7 +1703,7 @@ local function buildUI()
 		of.SetSellItemQty(sl.activeIndex, q)
 	end
 
-	local function commitPrimaryPrice()
+	local function commitPrimaryPrice(skipZeroRevert)
 		local of = getOrderFlow()
 		local sl = of and of.GetState and of.GetState().stages.sell
 		local cur = sl and sl.items and sl.items[sl.activeIndex]
@@ -1709,6 +1713,7 @@ local function buildUI()
 			or (of.IsSellItemCommodity and of.IsSellItemCommodity(cur) or false)
 		local curBid = isComm and 0 or math.max(0, math.floor(tonumber(cur.bidPrice) or 0))
 		if copper == 0 and (isComm or curBid <= 0) then
+			if skipZeroRevert then return end
 			AHSellTab._forceSyncPriceBoxes = true
 			if cur.customPrice ~= nil then
 				pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
@@ -1839,11 +1844,21 @@ local function buildUI()
 				if isUser then updateSellLiveReadouts() end
 			end)
 			box:SetScript("OnTabPressed", function(self)
-				if onCommit then onCommit() end
 				local shift = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true
 				local target = shift and (onTabPrev and onTabPrev()) or (onTabNext and onTabNext())
+				local targetVis = target and target.SetFocus and ((target.IsVisible and target:IsVisible()) or (not target.IsVisible and target:IsShown()))
+				local isPriceSib = targetVis
+					and (self == priceGBox or self == priceSBox or self == priceCBox)
+					and (target == priceGBox or target == priceSBox or target == priceCBox)
+				if onCommit then
+					if isPriceSib then
+						onCommit(true)
+					else
+						onCommit()
+					end
+				end
 				suppressSellEditCommit = true
-				if target and target.SetFocus and target:IsShown() then
+				if targetVis then
 					target:SetFocus()
 					if target.HighlightText then target:HighlightText() end
 				elseif self.ClearFocus then
@@ -1893,7 +1908,8 @@ local function buildUI()
 		AHSellTab.sellQtyMinus = qtyMinus
 
 		qtyBox = makeSellEditBox(qtyRow, 56, 5, commitQty, triggerSellPostFromEnter,
-			function() return priceGBox end, function() return bidCBox end)
+			function() return priceGBox end,
+			function() return (bidRow and bidRow:IsShown()) and bidCBox or priceCBox end)
 		qtyBox:SetPoint("LEFT", qtyMinus, "RIGHT", 4, 0)
 		AHSellTab.sellQtyBox = qtyBox
 
@@ -2537,7 +2553,7 @@ local function buildUI()
 	end
 	if bagGrid.EnableMouseWheel then bagGrid:EnableMouseWheel(true) end
 	bagGrid:SetScript("OnMouseWheel", function(_, delta) stepBagScroll(delta) end)
-	local bagScroll = makeLightScrollbar(bagGrid, stepBagScroll, setBagScroll)
+	local bagScroll = makeLightScrollbar(bagGrid, stepBagScroll, setBagScroll, BAG_TILE_ROW_H)
 	AHSellTab.sellBagScroll = bagScroll
 
 	local bagCatHdrs = {}
@@ -2791,7 +2807,7 @@ local function buildUI()
 	end
 	if pListArea.EnableMouseWheel then pListArea:EnableMouseWheel(true) end
 	pListArea:SetScript("OnMouseWheel", function(_, delta) stepPricesScroll(delta) end)
-	local pScroll = makeLightScrollbar(pListArea, stepPricesScroll, setPricesScroll)
+	local pScroll = makeLightScrollbar(pListArea, stepPricesScroll, setPricesScroll, H.SELL_PRICES_ROW_H)
 	AHSellTab.sellPricesScroll = pScroll
 
 	local pRows = {}
@@ -2977,7 +2993,7 @@ local function buildUI()
 	end
 	if qListArea.EnableMouseWheel then qListArea:EnableMouseWheel(true) end
 	qListArea:SetScript("OnMouseWheel", function(_, delta) stepQueueScroll(delta) end)
-	local qScroll = makeLightScrollbar(qListArea, stepQueueScroll, setQueueScroll)
+	local qScroll = makeLightScrollbar(qListArea, stepQueueScroll, setQueueScroll, H.SELL_QUEUE_ROW_H)
 	AHSellTab.sellQueueScroll = qScroll
 
 	local qRows = {}
@@ -3167,7 +3183,7 @@ local function buildUI()
 	end
 	if hListArea.EnableMouseWheel then hListArea:EnableMouseWheel(true) end
 	hListArea:SetScript("OnMouseWheel", function(_, delta) stepHistoryScroll(delta) end)
-	local hScroll = makeLightScrollbar(hListArea, stepHistoryScroll, setHistoryScroll)
+	local hScroll = makeLightScrollbar(hListArea, stepHistoryScroll, setHistoryScroll, H.SELL_HISTORY_ROW_H)
 	AHSellTab.sellHistoryScroll = hScroll
 
 	local hRows = {}
@@ -3405,6 +3421,7 @@ layoutTopBar = function()
 	AHSellTab.sellMaxBtn:SetPoint("LEFT", AHSellTab.sellQtyPlus, "RIGHT", maxGap, 0)
 	AHSellTab.sellMaxInfoFs:ClearAllPoints()
 	AHSellTab.sellMaxInfoFs:SetPoint("LEFT", AHSellTab.sellMaxBtn, "RIGHT", maxInfoGap, 0)
+	AHSellTab.sellMaxInfoFs:SetPoint("RIGHT", AHSellTab.sellForm, "RIGHT", 0, 0)
 
 	local gW = wide and 62 or 50
 	local scW = wide and 36 or 30
@@ -3427,7 +3444,9 @@ layoutTopBar = function()
 	AHSellTab.sellPriceCBox:SetPoint("LEFT", AHSellTab.sellPriceSTag, "RIGHT", segGap, 0)
 	AHSellTab.sellPriceCTag:ClearAllPoints()
 	AHSellTab.sellPriceCTag:SetPoint("LEFT", AHSellTab.sellPriceCBox, "RIGHT", tagGap, 0)
-	AHSellTab.sellPriceSrcPill:SetWidth(wide and 76 or 66)
+	local priceUsedW = lblW + railGap + gW + tagGap + 13 + segGap + scW + tagGap + 13 + segGap + scW + tagGap + 13 + pillGap
+	local maxPillW = math.max(36, z2W - priceUsedW)
+	AHSellTab.sellPriceSrcPill:SetWidth(math.min(wide and 76 or 66, maxPillW))
 	AHSellTab.sellPriceSrcPill:ClearAllPoints()
 	AHSellTab.sellPriceSrcPill:SetPoint("LEFT", AHSellTab.sellPriceCTag, "RIGHT", pillGap, 0)
 
@@ -3467,6 +3486,7 @@ layoutTopBar = function()
 	AHSellTab.sellBidCTag:SetPoint("LEFT", AHSellTab.sellBidCBox, "RIGHT", tagGap, 0)
 	AHSellTab.sellBidHintFs:ClearAllPoints()
 	AHSellTab.sellBidHintFs:SetPoint("LEFT", AHSellTab.sellBidCTag, "RIGHT", pillGap, 0)
+	AHSellTab.sellBidHintFs:SetPoint("RIGHT", AHSellTab.sellForm, "RIGHT", 0, 0)
 
 	-- Zone 2 Row 5: Post | Refresh | context-only Cancel (both wide and compact)
 	local actGap = wide and 8 or 6
@@ -4101,6 +4121,12 @@ renderPricesList = function(of, sl, cur, isLight)
 
 	local selPrice = (cur and cur.customPrice ~= nil) and cur.selectedListingPrice or nil
 	local selBidOnly = (cur and cur.customPrice ~= nil and cur.selectedListingIsBidOnly == true)
+	local ownAltSet = (ns.AHChrome and type(ns.AHChrome.BuildOwnAltSet) == "function") and ns.AHChrome.BuildOwnAltSet() or nil
+	local isOwnAltFn = (ns.AHChrome and type(ns.AHChrome.IsOwnAltOwner) == "function") and ns.AHChrome.IsOwnAltOwner or nil
+	local findEstAltFn = (ns.AHChrome and type(ns.AHChrome.FindEstimatedAltLot) == "function") and ns.AHChrome.FindEstimatedAltLot or nil
+	local curItemID = cur and tonumber(cur.itemID) or 0
+	local nowSecAlt = (time and time()) or 0
+	local warnHex = palHex("hexWarning", "ff9230")
 	for i = 1, SELL_PRICES_VISIBLE_ROWS do
 		local pr = AHSellTab.sellPricesRows[i]
 		local rec = (i <= visPRows) and listings[pricesScrollOffset + i] or nil
@@ -4116,6 +4142,27 @@ renderPricesList = function(of, sl, cur, isLight)
 			runningDepthQty = runningDepthQty + depthQty
 			local isOwn = (rec.containsOwnerItem == true)
 			local ownCnt = tonumber(rec.numOwnerItems) or 0
+			local ownAltName = nil
+			if not isOwn then
+				if rec.ownAltName and rec.ownAltName ~= "" then
+					ownAltName = rec.ownAltName
+				elseif rec.containsAccountItem == true then
+					ownAltName = "Alt"
+				elseif isOwnAltFn or findEstAltFn then
+					local owners = type(rec.owners) == "table" and rec.owners or nil
+					local numListed = owners and #owners or 0
+					local totalOwners = tonumber(rec.totalNumberOfOwners) or 0
+					if owners and numListed > 0 and isOwnAltFn then
+						for oi = 1, numListed do
+							local hit = isOwnAltFn(owners[oi], ownAltSet)
+							if hit then ownAltName = hit; break end
+						end
+					end
+					if not ownAltName and curItemID > 0 and not (totalOwners > 0 and numListed >= totalOwners) and findEstAltFn then
+						ownAltName = findEstAltFn(curItemID, tonumber(rec.price) or 0, qtyNum, ownAltSet, nowSecAlt)
+					end
+				end
+			end
 			local dirty = pr._pInit ~= true
 				or pr._pPrice ~= rec.price
 				or pr._pBid ~= rec.bidPrice
@@ -4123,6 +4170,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				or pr._pIlvl ~= rec.itemLevel
 				or pr._pOwn ~= isOwn
 				or pr._pOwnCnt ~= ownCnt
+				or pr._pAlt ~= ownAltName
 				or pr._pSel ~= isSelected
 				or pr._pRunD ~= runningDepthQty
 				or pr._pTotD ~= totalDepthQty
@@ -4139,6 +4187,7 @@ renderPricesList = function(of, sl, cur, isLight)
 				pr._pIlvl = rec.itemLevel
 				pr._pOwn = isOwn
 				pr._pOwnCnt = ownCnt
+				pr._pAlt = ownAltName
 				pr._pSel = isSelected
 				pr._pRunD = runningDepthQty
 				pr._pTotD = totalDepthQty
@@ -4215,6 +4264,8 @@ renderPricesList = function(of, sl, cur, isLight)
 					else
 						C.setText(pr.c5, posHex .. "Yes|r")
 					end
+				elseif ownAltName then
+					C.setText(pr.c5, warnHex .. "Alt|r")
 				else
 					C.setText(pr.c5, mutedDash)
 				end
@@ -5024,7 +5075,7 @@ function AHSellTab.Render()
 				local isPet = (cid == 17) or (type(slotCur.itemLink) == "string" and slotCur.itemLink:find("battlepet:", 1, true) ~= nil)
 				if isPet then
 					kindTag = "Battle Pet"
-				elseif cid == 2 or cid == 4 then
+				elseif cid == 2 or cid == 4 or cid == 19 then
 					kindTag = "Equipment"
 				else
 					kindTag = "Item"

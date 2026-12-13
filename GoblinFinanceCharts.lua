@@ -3140,14 +3140,20 @@ function H.renderTreemapPane(self, tmData, opts)
                     tb._pct:Hide()
                 end
                 if showSub then
-                    tb._sub:ClearAllPoints(); tb._sub:SetPoint("TOP", tb._pct, "BOTTOM", 0, -2)
+                    tb._sub:ClearAllPoints()
+                    tb._sub:SetPoint("TOP", tb._pct, "BOTTOM", 0, -2)
+                    tb._sub:SetPoint("LEFT", tb, "LEFT", 3, 0)
+                    tb._sub:SetPoint("RIGHT", tb, "RIGHT", -3, 0)
                     tb._sub:SetText(format("%.2fg | %sg", td.last or 0, Charts.FormatCompact(td.turnover24h or 0)))
                     tb._sub:Show()
                 else
                     tb._sub:Hide()
                 end
                 if showNm then
-                    tb._name:ClearAllPoints(); tb._name:SetPoint("BOTTOM", tb, "BOTTOM", 0, 5)
+                    tb._name:ClearAllPoints()
+                    tb._name:SetPoint("BOTTOM", tb, "BOTTOM", 0, 5)
+                    tb._name:SetPoint("LEFT", tb, "LEFT", 3, 0)
+                    tb._name:SetPoint("RIGHT", tb, "RIGHT", -3, 0)
                     tb._name:SetText(td.name or "")
                     tb._name:Show()
                 else
@@ -3199,7 +3205,11 @@ function Charts.CreateTreemapPane(parent, opts)
         local pct = tb:CreateFontString(nil, "OVERLAY"); Charts.ApplyFont(pct, 9.5, "semibold"); H.setTextColor(pct, C.COLORS.white)
         if pct.SetWordWrap then pct:SetWordWrap(false) end
         local sub = tb:CreateFontString(nil, "OVERLAY"); Charts.ApplyFont(sub, 8, "regular"); H.setTextColor(sub, { 0.96, 0.98, 1.00, 0.96 })
+        if sub.SetWordWrap then sub:SetWordWrap(false) end
+        if sub.SetJustifyH then sub:SetJustifyH("CENTER") end
         local nm  = tb:CreateFontString(nil, "OVERLAY"); Charts.ApplyFont(nm, 8, "semibold"); H.setTextColor(nm, { 0.96, 0.98, 1.00, 0.96 })
+        if nm.SetWordWrap then nm:SetWordWrap(false) end
+        if nm.SetJustifyH then nm:SetJustifyH("CENTER") end
         tb._border = brd; tb._fill = fill; tb._sym = sym; tb._pct = pct; tb._sub = sub; tb._name = nm
         tb:SetScript("OnEnter", H.tmTileOnEnter)
         tb:SetScript("OnLeave", H.tmTileOnLeave)

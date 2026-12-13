@@ -64,6 +64,26 @@ local state = {
 }
 local SPOT_HEIGHT_EMPTY = 78
 local SPOT_HEIGHT_ACTIVE = 144
+local MAX_ROW_POOL = 10
+local ROW_HEIGHT = 30
+local DEFAULT_VISIBLE_ROWS = 7
+
+local function getVisibleRows()
+	local f = state.frame
+	local lc = f and f.listCard or nil
+	local h = (lc and lc.GetHeight and lc:GetHeight()) or 0
+	if type(h) ~= "number" or h < (ROW_HEIGHT + 12) then
+		if f and f.spotCard and f.spotCard.GetHeight then
+			local sh = f.spotCard:GetHeight()
+			if type(sh) == "number" and sh > 0 and sh <= SPOT_HEIGHT_EMPTY then
+				return 9
+			end
+		end
+		return DEFAULT_VISIBLE_ROWS
+	end
+	local count = math.floor((h - 12) / ROW_HEIGHT)
+	return math.max(1, math.min(MAX_ROW_POOL, count))
+end
 
 -- Crisp zero-idle-OnUpdate micro-interactions delegating to shared ns.Theme helpers
 do
@@ -259,7 +279,7 @@ local LIGHT_Q4_COL = { 0.50, 0.14, 0.76, 1 }
 local function scrollListBy(delta)
 	local d = tonumber(delta) or 0
 	if d == 0 then return false end
-	local maxOff = math.max(0, #state.items - 7)
+	local maxOff = math.max(0, #state.items - getVisibleRows())
 	local step = (d > 0) and -1 or 1
 	local nextOff = math.max(0, math.min(maxOff, (state.scrollOffset or 0) + step))
 	if nextOff ~= state.scrollOffset then
@@ -271,7 +291,7 @@ local function scrollListBy(delta)
 end
 
 local function scrollListToOffset(newOff)
-	local maxOff = math.max(0, #state.items - 7)
+	local maxOff = math.max(0, #state.items - getVisibleRows())
 	local nextOff = math.max(0, math.min(maxOff, math.floor(tonumber(newOff) or 0)))
 	if nextOff ~= state.scrollOffset then
 		state.scrollOffset = nextOff
@@ -864,6 +884,14 @@ local function ensureBuilt()
 	listCard:SetScript("OnMouseWheel", function(_, delta)
 		scrollListBy(delta)
 	end)
+	listCard:SetScript("OnSizeChanged", function()
+		if isFrameVisible(state.frame) and updateUI then
+			local vr = getVisibleRows()
+			if vr ~= state._lastVisibleRows then
+				updateUI()
+			end
+		end
+	end)
 	f.listCard = listCard
 
 	local scrollTrack = CreateFrame("Frame", nil, listCard)
@@ -889,7 +917,7 @@ local function ensureBuilt()
 			onStep = scrollListBy,
 			onSetOffset = scrollListToOffset,
 			getState = function()
-				local maxOff = math.max(0, #state.items - 7)
+				local maxOff = math.max(0, #state.items - getVisibleRows())
 				local trackH = (scrollTrack.GetHeight and scrollTrack:GetHeight()) or 0
 				if trackH <= 0 then trackH = 206 end
 				local thumbH = (scrollThumb.GetHeight and scrollThumb:GetHeight()) or 40
@@ -910,11 +938,11 @@ local function ensureBuilt()
 	f.emptyFs = emptyFs
 
 	local checkIconAsset = (T and T.ASSETS and T.ASSETS.icon_check) or nil
-	for i = 1, 7 do
+	for i = 1, MAX_ROW_POOL do
 		local row = CreateFrame("Button", nil, listCard)
-		row:SetHeight(30)
-		row:SetPoint("TOPLEFT", listCard, "TOPLEFT", 6, -6 - (i - 1) * 30)
-		row:SetPoint("TOPRIGHT", listCard, "TOPRIGHT", -6, -6 - (i - 1) * 30)
+		row:SetHeight(ROW_HEIGHT)
+		row:SetPoint("TOPLEFT", listCard, "TOPLEFT", 6, -6 - (i - 1) * ROW_HEIGHT)
+		row:SetPoint("TOPRIGHT", listCard, "TOPRIGHT", -6, -6 - (i - 1) * ROW_HEIGHT)
 		row:RegisterForClicks("LeftButtonUp")
 		if row.EnableMouseWheel then row:EnableMouseWheel(true) end
 		row:SetScript("OnMouseWheel", function(_, delta)
@@ -1038,7 +1066,7 @@ local function ensureBuilt()
 
 	local spotSub = spotCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	spotSub:SetPoint("TOPLEFT", spotName, "BOTTOMLEFT", 0, -2)
-	spotSub:SetPoint("TOPRIGHT", spotCard, "TOPRIGHT", -12, -46)
+	spotSub:SetPoint("RIGHT", spotCard, "RIGHT", -12, 0)
 	spotSub:SetJustifyH("LEFT")
 	spotSub:SetWordWrap(false)
 	T.ApplyFont(spotSub, 10, "regular")
@@ -1329,21 +1357,31 @@ updateUI = function(forceInCombat)
 
 	local selCount, totalCopper, unpricedCount, firstIdx = countSelected()
 	state.activeIndex = firstIdx
+	local cur = state.activeIndex and state.items[state.activeIndex] or nil
+	local hasCur = (cur ~= nil)
+	local spotModeChanged = (state._lastSpotHasCur ~= hasCur)
+	state._lastSpotHasCur = hasCur
+	if spotModeChanged and f.spotCard and f.spotCard.SetHeight then
+		f.spotCard:SetHeight(hasCur and SPOT_HEIGHT_ACTIVE or SPOT_HEIGHT_EMPTY)
+	end
 
 	local totalItems = #state.items
-	local maxOff = math.max(0, totalItems - 7)
+	local visibleRows = getVisibleRows()
+	state._lastVisibleRows = visibleRows
+	local maxOff = math.max(0, totalItems - visibleRows)
 	if (state.scrollOffset or 0) > maxOff then state.scrollOffset = maxOff end
-	local hasScroll = totalItems > 7
+	local hasScroll = totalItems > visibleRows
 
+	local unpricedNote = (unpricedCount and unpricedCount > 0) and string.format(" (+%d unpriced)", unpricedCount) or ""
 	local asNote = state.arcaneSalvager and " (AS +20%)" or ""
-	local rangeNote = hasScroll and string.format("  ·  Showing %d-%d", (state.scrollOffset or 0) + 1, math.min(totalItems, (state.scrollOffset or 0) + 7)) or ""
+	local rangeNote = hasScroll and string.format("  ·  Showing %d-%d", (state.scrollOffset or 0) + 1, math.min(totalItems, (state.scrollOffset or 0) + visibleRows)) or ""
 	if palChanged then
 		f.summaryFs:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
 		f.emptyFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 		f.spotHdr:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 	end
-	f.summaryFs:SetText(string.format("%d found  ·  %d selected  ·  Est. %s%s%s",
-		totalItems, selCount, moneyTxt(totalCopper), asNote, rangeNote))
+	f.summaryFs:SetText(string.format("%d found  ·  %d selected  ·  Est. %s%s%s%s",
+		totalItems, selCount, moneyTxt(totalCopper), unpricedNote, asNote, rangeNote))
 	f.emptyFs:SetShown(totalItems == 0)
 
 	if f.scrollTrack and f.scrollThumb then
@@ -1364,7 +1402,7 @@ updateUI = function(forceInCombat)
 			end
 			local trackH = (f.scrollTrack.GetHeight and f.scrollTrack:GetHeight()) or 0
 			if trackH <= 0 then trackH = 206 end
-			local thumbH = math.max(24, math.floor(trackH * (7 / totalItems) + 0.5))
+			local thumbH = math.max(24, math.floor(trackH * (visibleRows / totalItems) + 0.5))
 			local travel = math.max(0, trackH - thumbH)
 			local topOffset = (maxOff > 0) and math.floor(travel * ((state.scrollOffset or 0) / maxOff) + 0.5) or 0
 			if state._lastThumbH ~= thumbH then
@@ -1386,15 +1424,15 @@ updateUI = function(forceInCombat)
 	local acCol = p.accentBlue or DEF_AC_COL
 	local brdCol = p.border or mutedCol
 	local wellCol = p.cardAltBg or DEF_WELL_COL
-	for i = 1, 7 do
+	for i = 1, MAX_ROW_POOL do
 		local row = state.rows[i]
 		if row._hasScrollAnchor ~= hasScroll then
 			row._hasScrollAnchor = hasScroll
 			row:ClearAllPoints()
-			row:SetPoint("TOPLEFT", f.listCard, "TOPLEFT", 6, -6 - (i - 1) * 30)
-			row:SetPoint("TOPRIGHT", f.listCard, "TOPRIGHT", hasScroll and -18 or -6, -6 - (i - 1) * 30)
+			row:SetPoint("TOPLEFT", f.listCard, "TOPLEFT", 6, -6 - (i - 1) * ROW_HEIGHT)
+			row:SetPoint("TOPRIGHT", f.listCard, "TOPRIGHT", hasScroll and -18 or -6, -6 - (i - 1) * ROW_HEIGHT)
 		end
-		local it = state.items[state.scrollOffset + i]
+		local it = (i <= visibleRows) and state.items[state.scrollOffset + i] or nil
 		if it then
 			local isSel = (state.selected[it.key] == true)
 			local wasSel = (row._selectedBg == true)
@@ -1492,16 +1530,9 @@ updateUI = function(forceInCombat)
 		end
 	end
 
-	local cur = state.activeIndex and state.items[state.activeIndex] or nil
 	local busy, busyBtnLabel, busyStatus = isDisenchantBusy(cur)
-	local hasCur = (cur ~= nil)
-	local spotModeChanged = (state._lastSpotHasCur ~= hasCur)
-	state._lastSpotHasCur = hasCur
 	if cur then
 		if spotModeChanged then
-			if f.spotCard and f.spotCard.SetHeight then
-				f.spotCard:SetHeight(SPOT_HEIGHT_ACTIVE)
-			end
 			f.spotIcon:Show()
 			if f.spotName.ClearAllPoints then
 				f.spotName:ClearAllPoints()
@@ -1511,7 +1542,7 @@ updateUI = function(forceInCombat)
 			if f.spotSub.ClearAllPoints then
 				f.spotSub:ClearAllPoints()
 				f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
-				f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -46)
+				f.spotSub:SetPoint("RIGHT", f.spotCard, "RIGHT", -12, 0)
 			end
 		end
 		if f._lastSpotIcon ~= cur.icon then
@@ -1561,9 +1592,6 @@ updateUI = function(forceInCombat)
 		end
 	else
 		if spotModeChanged then
-			if f.spotCard and f.spotCard.SetHeight then
-				f.spotCard:SetHeight(SPOT_HEIGHT_EMPTY)
-			end
 			f.spotIcon:Hide()
 			if f.spotName.ClearAllPoints then
 				f.spotName:ClearAllPoints()
@@ -1573,7 +1601,7 @@ updateUI = function(forceInCombat)
 			if f.spotSub.ClearAllPoints then
 				f.spotSub:ClearAllPoints()
 				f.spotSub:SetPoint("TOPLEFT", f.spotName, "BOTTOMLEFT", 0, -2)
-				f.spotSub:SetPoint("TOPRIGHT", f.spotCard, "TOPRIGHT", -12, -41)
+				f.spotSub:SetPoint("RIGHT", f.spotCard, "RIGHT", -12, 0)
 			end
 			f.spotName:SetText("Select items above to disenchant")
 			f.spotSub:SetText("Click rows individually or use All / Green / Blue pills.")
@@ -3442,7 +3470,8 @@ function DisenchantHelper.GetState()
 		unpricedCount = unpricedCount,
 		arcaneSalvager = state.arcaneSalvager,
 		scrollOffset = state.scrollOffset or 0,
-		maxScrollOffset = math.max(0, #state.items - 7),
+		maxScrollOffset = math.max(0, #state.items - getVisibleRows()),
+		visibleRows = getVisibleRows(),
 		activeItem = active,
 		actionType = state.frame and state.frame.deBtn and state.frame.deBtn:GetAttribute("type") or nil,
 		spell = state.frame and state.frame.deBtn and state.frame.deBtn:GetAttribute("spell") or nil,

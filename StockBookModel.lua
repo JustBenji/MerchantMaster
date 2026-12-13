@@ -37,10 +37,12 @@ M.STATUS = {
 
 local STATUS_RANK = {
 	RESTOCK = 1,
-	SKIP_LOSS = 2,
-	BELOW_MIN = 3,
-	NO_PRICE = 4,
-	STOCKED = 5,
+	ON_CD = 2,
+	CD_BLOCKED = 2,
+	SKIP_LOSS = 3,
+	BELOW_MIN = 4,
+	NO_PRICE = 5,
+	STOCKED = 6,
 }
 
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
@@ -1615,17 +1617,19 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				else
 					status = M.STATUS.RESTOCK
 					queueQty = toMake
-					if not onCooldown then
-						restockCount = restockCount + 1
-						restockUnits = restockUnits + queueQty
-						restockCrafts = restockCrafts + craftsNeeded
-						if pricing.profitPerUnitG ~= nil then
-							estProfitG = estProfitG + (pricing.profitPerUnitG * queueQty)
-						end
-						if pricing.craftCostG ~= nil then
-							estCostG = estCostG + (pricing.craftCostG * queueQty)
-						end
-					end
+				end
+			end
+
+			local cdBlocked = false
+			if status == M.STATUS.RESTOCK and not onCooldown and cdSharedGroup then
+				cdBlocked = H.isSharedGroupBusy(queue, cdSharedGroup, spellID, id, profMap, econ)
+			end
+			local rowStatusRank = STATUS_RANK[status] or 9
+			if status == M.STATUS.RESTOCK then
+				if onCooldown then
+					rowStatusRank = STATUS_RANK.ON_CD
+				elseif cdBlocked then
+					rowStatusRank = STATUS_RANK.CD_BLOCKED
 				end
 			end
 
@@ -1664,6 +1668,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				cdRemainingLabel = cdRemLbl,
 				cdWindowLabel = cdWindowLabel,
 				cdSharedGroup = cdSharedGroup,
+				cdBlocked = cdBlocked,
 				recipe = rec,
 
 				onAH = onAH,
@@ -1709,7 +1714,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				isQueued = (queuedQty > 0),
 
 				status = status,
-				statusRank = STATUS_RANK[status] or 9,
+				statusRank = rowStatusRank,
 
 				sellPriceC = pricing.sellPriceC,
 				sellPriceG = pricing.sellPriceG,
@@ -1753,7 +1758,7 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 		end
 	end
 
-	tsort(rows, function(a, b)
+	local function sortRowsCmp(a, b)
 		if a.statusRank ~= b.statusRank then
 			if a.statusRank < b.statusRank then return true else return false end
 		end
@@ -1769,7 +1774,43 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 			if a.nameLow < b.nameLow then return true else return false end
 		end
 		if a.itemID < b.itemID then return true else return false end
-	end)
+	end
+
+	tsort(rows, sortRowsCmp)
+
+	local claimedSharedCD = {}
+	local anyCdBlockedFlip = false
+	for i = 1, #rows do
+		local r = rows[i]
+		if r.status == M.STATUS.RESTOCK and not r.onCooldown then
+			if r.cdSharedGroup then
+				if r.cdBlocked or claimedSharedCD[r.cdSharedGroup] then
+					if not r.cdBlocked then
+						r.cdBlocked = true
+						r.statusRank = STATUS_RANK.CD_BLOCKED
+						anyCdBlockedFlip = true
+					end
+				else
+					claimedSharedCD[r.cdSharedGroup] = true
+				end
+			end
+			if not r.cdBlocked then
+				local qQty = r.queueQty or 0
+				restockCount = restockCount + 1
+				restockUnits = restockUnits + qQty
+				restockCrafts = restockCrafts + (r.craftsNeeded or 0)
+				if r.profitPerUnitG ~= nil then
+					estProfitG = estProfitG + (r.profitPerUnitG * qQty)
+				end
+				if r.craftCostG ~= nil then
+					estCostG = estCostG + (r.craftCostG * qQty)
+				end
+			end
+		end
+	end
+	if anyCdBlockedFlip then
+		tsort(rows, sortRowsCmp)
+	end
 
 	local usedLiveOwned = (type(liveCtx) == "table" and liveCtx.scanned == true)
 	local snap = {
@@ -2688,6 +2729,14 @@ function M.QueueRestocks(econKey, opts)
 				elseif opts.qty ~= nil then
 					desiredQty = H.posInt(opts.qty) or 0
 				end
+			elseif opts.bypassMin == true and row.status == M.STATUS.BELOW_MIN then
+				if row.profitPerUnitG == nil and not row.allowUnprofitable then
+					skippedNoPrice = 1
+				elseif row.profitPerUnitG ~= nil and row.profitPerUnitG < 0 and st.settings.skipUnprofitable and not row.allowUnprofitable then
+					skippedLoss = 1
+				elseif row.rawShortfall > 0 then
+					desiredQty = H.ceilClean(row.rawShortfall / row.batchStep) * row.batchStep
+				end
 			else
 				if row.status == M.STATUS.SKIP_LOSS then
 					skippedLoss = 1
@@ -2707,7 +2756,9 @@ function M.QueueRestocks(econKey, opts)
 					or (row.cdSharedGroup and H.isSharedGroupBusy(queue, row.cdSharedGroup, row.spellID, row.itemID, profMap, econ)) then
 					skippedCooldown = 1
 				else
-					local isForced = (opts.force == true) or (row.forceOnce == true and row.rawShortfall < row.effMin)
+					local isForced = (opts.force == true)
+						or (opts.bypassMin == true and row.status == M.STATUS.BELOW_MIN)
+						or (row.forceOnce == true and row.rawShortfall < row.effMin)
 					local op = H.upsertQueueEntry(queue, row, desiredQty, econ, isForced)
 					if op == "added" then
 						addedCount = 1

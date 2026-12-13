@@ -891,6 +891,16 @@ function H.populateSearchDropdown(self, query)
     return results
 end
 
+function H.clearExternalSearchBox()
+    local extBox = ns.app and ns.app.ui and ns.app.ui.searchBox
+    if extBox and extBox.GetText and extBox.SetText then
+        local cur = extBox:GetText()
+        if cur and cur ~= "" then
+            extBox:SetText("")
+        end
+    end
+end
+
 function H.selectSearchResult(self, rec)
     if not rec then return end
     local target = rec.itemID or rec.sym
@@ -903,6 +913,7 @@ function H.selectSearchResult(self, rec)
         if self._searchClearBtn then self._searchClearBtn:Hide() end
         if self._searchBox.ClearFocus then self._searchBox:ClearFocus() end
     end
+    H.clearExternalSearchBox()
     local fromView = (self._mode == "deepdive") and (self._deepReturnView or self._activeView) or self._activeView
     self:OpenDeepDive(target, fromView, H.activeDeepTf(self))
 end
@@ -922,34 +933,58 @@ function H.layoutHeader(self, width)
         self._statusPill:SetWidth(statusW)
     end
 
+    -- Check whether standard left cluster leaves >= 84px for search (prevents overlap below w=718 in Deep Dive)
+    local stdBackW = isDeep and (((w >= 960) and 80 or 72) + 8) or 0
+    local stdLeft = (10 + 24 + 6 + 90) + 10 + 184 + 8 + stdBackW
+    local compactHdr = (w - stdLeft - rightReserved) < 84
+
     -- Left cluster: Brand (logo + GOBLIN FINANCE pill) + Switcher
+    local brandGap = compactHdr and 4 or 6
+    local brandBadgeW = compactHdr and 56 or 90
     if self._brandBadge and self._brandLogo then
         self._brandBadge:ClearAllPoints()
-        self._brandBadge:SetPoint("LEFT", self._brandLogo, "RIGHT", 6, 0)
+        self._brandBadge:SetPoint("LEFT", self._brandLogo, "RIGHT", brandGap, 0)
+        self._brandBadge:SetSize(brandBadgeW, 20)
+        if self._brandBadgeFs then
+            self._brandBadgeFs:SetText(compactHdr and "GF" or "GOBLIN FINANCE")
+        end
     end
-    local brandW = 10 + 24 + 6 + 90
+    local brandW = 10 + 24 + brandGap + brandBadgeW
 
-    local segW = 184
-    local curX = brandW + 10
+    local segBtnW = compactHdr and 48 or 58
+    local segStep = segBtnW + 2
+    local segW = 10 + segBtnW * 3
+    local curX = brandW + (compactHdr and 6 or 10)
     if self._segTrack then
         self._segTrack:ClearAllPoints()
         self._segTrack:SetPoint("LEFT", self._header, "LEFT", curX, 0)
         self._segTrack:SetSize(segW, 28)
     end
-    curX = curX + segW + 8
+    if self._segBtns then
+        local keys = C.VIEW_KEYS
+        for i = 1, #keys do
+            local b = self._segBtns[keys[i]]
+            if b then
+                b:ClearAllPoints()
+                b:SetSize(segBtnW, 22)
+                b:SetPoint("LEFT", self._segTrack, "LEFT", 3 + (i - 1) * segStep, 0)
+            end
+        end
+    end
+    curX = curX + segW + (compactHdr and 6 or 8)
 
     -- Deep Dive Back button (only visible in Deep Dive mode; redundant DEEP DIVE pill removed)
     if isDeep then
-        local backW = (w >= 960) and 80 or 72
+        local backW = compactHdr and 64 or ((w >= 960) and 80 or 72)
         if self._backBtn then
             self._backBtn:ClearAllPoints()
             self._backBtn:SetPoint("LEFT", self._header, "LEFT", curX, 0)
             self._backBtn:SetSize(backW, 26)
         end
-        curX = curX + backW + 8
+        curX = curX + backW + (compactHdr and 6 or 8)
     end
 
-    local availMid = max(84, w - curX - rightReserved)
+    local availMid = max(48, w - curX - rightReserved)
 
     -- Budget Search EditBox + Quick Ticker Chips inside availMid (chips hidden in Deep Dive)
     local chipW = 46
@@ -973,7 +1008,7 @@ function H.layoutHeader(self, width)
     if showChips == 1 then showChips = 0 end -- avoid orphan single chip when tight
 
     local chipsTotalW = (showChips > 0) and (showChips * chipW + (showChips - 1) * chipGap) or 0
-    local searchW = min(maxSearchW, max(minSearchW, min(prefSearchW, availMid - (showChips > 0 and (chipsTotalW + 8) or 0))))
+    local searchW = min(availMid, min(maxSearchW, max(minSearchW, min(prefSearchW, availMid - (showChips > 0 and (chipsTotalW + 8) or 0)))))
 
     if self._searchWrap then
         self._searchWrap:ClearAllPoints()
@@ -1282,6 +1317,7 @@ function Methods:ApplyExternalSearch(query, openFirst)
     end
     if q == "" then
         H.hideSearchDropdown(self)
+        H.clearExternalSearchBox()
         return {}
     end
     self._searchSeq = (self._searchSeq or 0) + 1
@@ -1327,6 +1363,7 @@ function H.buildHeader(self, root)
     badgeFs:SetText("GOBLIN FINANCE")
     H.setTextCol(badgeFs, C.COL.textBadge)
     self._brandBadge = badge
+    self._brandBadgeFs = badgeFs
 
     -- Segmented Switcher: View 1 | View 2 | Top 20
     local segTrack = CreateFrame("Frame", nil, hdr)
@@ -1451,6 +1488,7 @@ function H.buildHeader(self, root)
         ph:Show()
         clearBtn:Hide()
         H.hideSearchDropdown(self)
+        H.clearExternalSearchBox()
         if box.ClearFocus then box:ClearFocus() end
     end)
 
@@ -1486,6 +1524,23 @@ function H.buildHeader(self, root)
         local txt = eb:GetText() or ""
         self._searchSeq = (self._searchSeq or 0) + 1
         H.populateSearchDropdown(self, txt)
+    end)
+    box:SetScript("OnEditFocusLost", function()
+        local ddCur = self._searchDD
+        if not ddCur or not ddCur:IsShown() then return end
+        local timer = _G.C_Timer
+        if timer and type(timer.After) == "function" then
+            timer.After(0.08, function()
+                local ddNow = self._searchDD
+                if not ddNow or not ddNow:IsShown() then return end
+                if ddNow.IsMouseOver and ddNow:IsMouseOver() then return end
+                if self._searchBox and self._searchBox.HasFocus and self._searchBox:HasFocus() then return end
+                H.hideSearchDropdown(self)
+            end)
+        else
+            if ddCur.IsMouseOver and ddCur:IsMouseOver() then return end
+            H.hideSearchDropdown(self)
+        end
     end)
     box:SetScript("OnEscapePressed", function(eb)
         H.hideSearchDropdown(self)

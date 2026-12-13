@@ -2551,6 +2551,37 @@ do
 		if W.CloseHeatPopover then W.CloseHeatPopover() end
 		W.Clear()
 	end
+
+	-- 16e (LIST-059): Narrow summary visibility (< 400px + live shiftBadge width), softSep row highlight, heatStrip justifyV preservation
+	do
+		W.Layout(360)
+		check(view.summary and not view.summary:IsShown(),
+			"LIST-059c: W.Layout(360) hides v.summary cleanly without vw >= 400 guard")
+		W.Layout(960)
+		check(view.summary and view.summary:IsShown(),
+			"LIST-059c: W.Layout(960) shows v.summary when header has >= 64px gap")
+
+		-- Shift badge live width check: at w=760, gap = 760 - 324 - (318 + shiftW) = 118 - shiftW; shiftBadge width 60 -> shiftW=68 -> gap=50 < 64 -> hidden
+		if view.shiftBadge and view.shiftBadge.SetWidth then
+			local prevBW = view.shiftBadge:GetWidth()
+			view.shiftBadge:SetWidth(60)
+			W.SetShiftMode(true)
+			W.Layout(760)
+			check(not view.summary:IsShown(),
+				"LIST-059c: W.Layout uses live shiftBadge:GetWidth()+8 when computing summary clearance")
+			W.SetShiftMode(false)
+			if prevBW and prevBW > 0 then view.shiftBadge:SetWidth(prevBW) end
+		end
+		W.Layout(960)
+
+		-- Soft separator flag set on bound Watchlist rows
+		W.Add({ kind = "item", itemID = 4304 })
+		W.Refresh({ db = MerchantMasterDB, econInfo = { effectiveKey = "Normal-Horde" }, totalPortfolioValue = 100000 })
+		local boundFrame = tbl.scrollBox._frames and tbl.scrollBox._frames[1]
+		check(boundFrame and boundFrame._mmSoftSep == true,
+			"LIST-059d: Watchlist bound rows set _mmSoftSep = true for CORE-076 soft separator unification")
+		W.Clear()
+	end
 end
 
 -- Cleanup

@@ -753,4 +753,98 @@ do
 		'UI-028: deferred Theme OnShow flush + panel OnShow runs Update strictly once (got ' .. tostring(econQueries) .. ')')
 end
 
+-- UI-094: combat capsule layout deferral + activeColors from Theme.GetActivePalette + merged staleForReload tooltip
+do
+	local origCombat94 = _G.InCombatLockdown
+	local origHook94 = _G.hooksecurefunc
+	local inCombat94 = true
+	_G.InCombatLockdown = function() return inCombat94 end
+	local hookedFns = 0
+	_G.hooksecurefunc = function(_, name)
+		if name == 'updateScanChrome' then hookedFns = hookedFns + 1 end
+	end
+	local pal94 = {
+		mode = 'dark',
+		skin = 'goblin',
+		accentRed = { 0.99, 0.41, 0.42 },
+		accentOrange = { 0.98, 0.65, 0.21 },
+		accentGreen = { 0.25, 0.88, 0.40 },
+		accentBlue = { 0.20, 0.65, 1.0 },
+		text = { 0.95, 0.95, 0.95 },
+	}
+	local now94 = 3000000
+	local origTime94 = _G.time
+	_G.time = function() return now94 end
+	local ns94 = {
+		CurrentEconomyInfo = function() return { effectiveKey = 'Normal-Horde', isActive = false } end,
+		HasSnapshots = function() return false end,
+		HasSnapshotExtension = function() return true end,
+		Pricing = {
+			GetSnapshotMeta = function() return { updatedAt = now94 - 66 * 60, source = 'blizzard' } end,
+		},
+		Theme = {
+			ASSETS = { icon_close = 'close', icon_refresh = 'refresh' },
+			CreatePlateButton = ns.Theme.CreatePlateButton,
+			GetMode = function() return 'dark' end,
+			GetActivePalette = function() return pal94 end,
+		},
+	}
+	assert(loadfile(F.addon .. 'UI_AHRefresh.lua'))('MerchantMaster', ns94)
+	local p94 = F.widget(UIParent); p94:Show()
+	local cap94 = F.widget(p94); cap94:SetWidth(180)
+	local vdiv94 = F.widget(cap94)
+	local econ94 = F.widget(cap94); econ94:SetText('Normal')
+	local sync94 = F.widget(cap94); sync94:SetText('Never scanned')
+	local syncCalls94 = 0
+	function sync94:ClearAllPoints() end
+	function sync94:SetPoint() syncCalls94 = syncCalls94 + 1 end
+	local c94 = ns94.AHRefresh.Create(p94, nil)
+	c94.button.parent = cap94
+	function c94.button:GetParent() return cap94 end
+	ns94.app = {
+		lotScanTotal = 0,
+		updateScanChrome = function() end,
+		ui = {
+			statusCapsule = cap94,
+			statusVDiv = vdiv94,
+			statusEconFs = econ94,
+			statusSyncFs = sync94,
+		},
+	}
+	-- Trigger initial Update in combat -> sets _capsuleLayoutDirty without hooking/laying out
+	c94._lastVisSig = nil
+	c94:Update()
+	check(c94._capsuleLayoutDirty == true and hookedFns == 0 and syncCalls94 == 0,
+		'UI-094: syncStatusCapsuleLayout sets _capsuleLayoutDirty=true when bailing on inCombat()')
+	-- Leave combat and run Update with identical visSig -> flushes layout & hooks updateScanChrome
+	inCombat94 = false
+	c94:Update()
+	check(c94._capsuleLayoutDirty == false and hookedFns == 1 and syncCalls94 > 0,
+		'UI-094: Next out-of-combat Update() flushes _capsuleLayoutDirty even when visSig is unchanged')
+
+	-- activeColors() pulls pal.accentRed from Theme.GetActivePalette()
+	local vr, vg, vb = nil, nil, nil
+	function c94.icon:SetVertexColor(r, g, b) vr, vg, vb = r, g, b end
+	c94.ahNotOpen = true
+	c94._lastVisSig = nil
+	c94:Update()
+	check(vr and math.abs(vr - 0.99) < 0.001 and math.abs(vg - 0.41) < 0.001,
+		'UI-094: activeColors() reads pal.accentRed from Theme.GetActivePalette()')
+	c94.ahNotOpen = false
+
+	-- staleForReload tooltip merges duplicate reload lines (no redundant 'Hourly snapshot on disk may be newer')
+	c94._lastVisSig = nil
+	c94:Update()
+	c94.button:Fire('OnEnter')
+	local tip94 = table.concat(GameTooltip.lines or {}, '\n')
+	check(tip94:find('Fresh snapshot ready (66m old)', 1, true) ~= nil
+		and tip94:find('Hourly snapshot on disk may be newer', 1, true) == nil,
+		'UI-094: staleForReload tooltip emits single merged reload prompt without duplicate orange lines')
+	c94.button:Fire('OnLeave')
+
+	_G.InCombatLockdown = origCombat94
+	_G.hooksecurefunc = origHook94
+	_G.time = origTime94
+end
+
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

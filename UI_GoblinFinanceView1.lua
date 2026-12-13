@@ -451,8 +451,14 @@ function H.createBoxBorders(parent, col, layer)
 end
 
 function H.measureTextWidth(fs, fallbackPx)
-    if fs and fs.GetStringWidth then
-        local w = tonumber(fs:GetStringWidth()) or 0
+    if fs then
+        local w = 0
+        if fs.GetUnboundedStringWidth then
+            w = tonumber(fs:GetUnboundedStringWidth()) or 0
+        end
+        if w <= 4 and fs.GetStringWidth then
+            w = tonumber(fs:GetStringWidth()) or 0
+        end
         if w > 4 then return ceil(w) end
     end
     local txt = fs and fs.GetText and fs:GetText() or ""
@@ -1400,7 +1406,7 @@ end
 function H.onSubPaneToggleClick(btn)
     local view = btn and btn._view
     local cc = view and view._chartCard
-    if not view or not cc then return end
+    if not view or not cc or view._isSpotOnly then return end
     local isCollapsed = view[btn._flagKey] == true
     view[btn._modeKey] = isCollapsed and "show" or "hide"
     if cc._chartLayoutW and cc._chartLayoutH then
@@ -1412,27 +1418,37 @@ function H.onSubPaneToggleClick(btn)
 end
 
 function H.onSubPaneToggleEnter(btn)
-    if btn._isStrip and btn._bg then
-        H.setSolid(btn._bg, C.COL.bgHover)
-    else
-        H.stylePill(btn, C.COL.bgChipHover, C.COL.accentBorder, C.COL.textWhite)
-    end
     local view = btn._view
     if not view then return end
+    if not view._isSpotOnly then
+        if btn._isStrip and btn._bg then
+            H.setSolid(btn._bg, C.COL.bgHover)
+        else
+            H.stylePill(btn, C.COL.bgChipHover, C.COL.accentBorder, C.COL.textWhite)
+        end
+    end
     local lines = view._pillTipLines
     for i = #lines, 1, -1 do lines[i] = nil end
     local snap = view._snapshot
     if btn._kind == "rsi" then
         lines[#lines + 1] = "RSI(14) momentum oscillator (30 oversold / 70 overbought)."
-        lines[#lines + 1] = view._rsiCollapsed and "Click to expand the RSI(14) sub-pane." or "Click to collapse the RSI(14) pane and give price candles more height."
+        if view._isSpotOnly then
+            lines[#lines + 1] = "Unavailable in Live Spot Only mode (needs >=2 historical bars)."
+        else
+            lines[#lines + 1] = view._rsiCollapsed and "Click to expand the RSI(14) sub-pane." or "Click to collapse the RSI(14) pane and give price candles more height."
+        end
         H.showTooltip(btn, "Toggle RSI(14) Pane", lines)
     else
         local macdWarmed, bHave, bNeed = H.macdWarmupInfo(snap)
         lines[#lines + 1] = "MACD(12,26,9) trend-following momentum histogram and signal line."
-        if not macdWarmed then
-            lines[#lines + 1] = format("Currently warming up (%d/%d bars - not voting). Auto-collapsed to maximize candle height.", bHave, bNeed)
+        if view._isSpotOnly then
+            lines[#lines + 1] = "Unavailable in Live Spot Only mode (needs >=2 historical bars)."
+        else
+            if not macdWarmed then
+                lines[#lines + 1] = format("Currently warming up (%d/%d bars - not voting). Auto-collapsed to maximize candle height.", bHave, bNeed)
+            end
+            lines[#lines + 1] = view._macdCollapsed and "Click to expand the MACD(12,26,9) sub-pane." or "Click to collapse the MACD(12,26,9) pane and give price candles more height."
         end
-        lines[#lines + 1] = view._macdCollapsed and "Click to expand the MACD(12,26,9) sub-pane." or "Click to collapse the MACD(12,26,9) pane and give price candles more height."
         H.showTooltip(btn, "Toggle MACD(12,26,9) Pane", lines)
     end
 end
@@ -1440,11 +1456,11 @@ end
 function H.onSubPaneToggleLeave(btn)
     local view = btn and btn._view
     if view then
-        local isCollapsed = view[btn._flagKey] == true
+        local isOff = (view._isSpotOnly == true) or (view[btn._flagKey] == true)
         if btn._isStrip and btn._bg then
             H.setSolid(btn._bg, C.COL.bgPaneBand)
         else
-            if not isCollapsed then
+            if not isOff then
                 H.stylePill(btn, C.COL.accentSoft, C.COL.accentBorder, C.COL.textWhite)
             else
                 H.stylePill(btn, C.COL.bgChipOff, C.COL.borderChipOff, C.COL.textMuted)
@@ -3078,7 +3094,7 @@ function H.layoutChart(view, x, yTop, w, h)
     local tbH = 29
     local xAxisH = 18
     local innerW = max(120, w - 2)
-    local stageH = max(160, h - tbH - xAxisH - 2)
+    local stageH = max(80, h - tbH - xAxisH - 2)
 
     card._toolbar:ClearAllPoints()
     card._toolbar:SetPoint("TOPLEFT", card, "TOPLEFT", 1, -1)
@@ -3087,20 +3103,44 @@ function H.layoutChart(view, x, yTop, w, h)
     local volCollapsed = (view._volCollapsed == true)
     local rsiCollapsed = (view._rsiCollapsed == true)
     local macdCollapsed = (view._macdCollapsed == true)
+    local minPriceH = min(110, stageH)
+    local subBudget = max(0, stageH - minPriceH)
     local collapsedH = (volCollapsed and 18 or 0) + (rsiCollapsed and 18 or 0) + (macdCollapsed and 18 or 0)
-    local availH = max(120, stageH - collapsedH)
+    local availH = max(60, stageH - collapsedH)
     local hVol = volCollapsed and 18 or H.clamp(floor(availH * 0.16), 34, 62)
     local hRsi = rsiCollapsed and 18 or H.clamp(floor(availH * 0.21), 46, 86)
     local hMacd = macdCollapsed and 18 or H.clamp(floor(availH * 0.22), 48, 92)
     local expSub = (volCollapsed and 0 or hVol) + (rsiCollapsed and 0 or hRsi) + (macdCollapsed and 0 or hMacd)
-    local maxExpSub = floor(availH * 0.48)
+    local maxExpSub = min(floor(availH * 0.48), max(0, subBudget - collapsedH))
     if expSub > maxExpSub and expSub > 0 then
         local sc = maxExpSub / expSub
         if not volCollapsed then hVol = max(24, floor(hVol * sc)) end
         if not rsiCollapsed then hRsi = max(36, floor(hRsi * sc)) end
         if not macdCollapsed then hMacd = max(38, floor(hMacd * sc)) end
     end
-    local hPrice = max(110, stageH - hVol - hRsi - hMacd)
+    -- Budget sub-pane floors strictly inside max(0, stageH - minPriceH) by auto-collapsing lowest-priority panes
+    if (hVol + hRsi + hMacd) > subBudget then
+        if not macdCollapsed then
+            macdCollapsed = true
+            hMacd = 18
+        end
+        if (hVol + hRsi + hMacd) > subBudget and not rsiCollapsed then
+            rsiCollapsed = true
+            hRsi = 18
+        end
+        if (hVol + hRsi + hMacd) > subBudget and not volCollapsed then
+            volCollapsed = true
+            hVol = 18
+        end
+        local totSub = hVol + hRsi + hMacd
+        if totSub > subBudget and totSub > 0 then
+            local sc2 = subBudget / totSub
+            hVol = floor(hVol * sc2)
+            hRsi = floor(hRsi * sc2)
+            hMacd = floor(hMacd * sc2)
+        end
+    end
+    local hPrice = max(0, stageH - hVol - hRsi - hMacd)
 
     local curY = 1 + tbH
     card._candlePane:ClearAllPoints()
@@ -3171,17 +3211,32 @@ function H.layoutChart(view, x, yTop, w, h)
     end
     curY = curY + hMacd
 
+    local spotOff = (view._isSpotOnly == true)
     if card._rsiToggleBtn then
+        local rOff = spotOff or rsiCollapsed
         H.stylePill(card._rsiToggleBtn,
-            rsiCollapsed and C.COL.bgChipOff or C.COL.accentSoft,
-            rsiCollapsed and C.COL.borderChipOff or C.COL.accentBorder,
-            rsiCollapsed and C.COL.textMuted or C.COL.textWhite)
+            rOff and C.COL.bgChipOff or C.COL.accentSoft,
+            rOff and C.COL.borderChipOff or C.COL.accentBorder,
+            rOff and C.COL.textMuted or C.COL.textWhite)
+        if card._rsiToggleBtn.SetAlpha then card._rsiToggleBtn:SetAlpha(spotOff and 0.45 or 1.0) end
+        if spotOff then
+            if card._rsiToggleBtn.Disable then card._rsiToggleBtn:Disable() end
+        else
+            if card._rsiToggleBtn.Enable then card._rsiToggleBtn:Enable() end
+        end
     end
     if card._macdToggleBtn then
+        local mOff = spotOff or macdCollapsed
         H.stylePill(card._macdToggleBtn,
-            macdCollapsed and C.COL.bgChipOff or C.COL.accentSoft,
-            macdCollapsed and C.COL.borderChipOff or C.COL.accentBorder,
-            macdCollapsed and C.COL.textMuted or C.COL.textWhite)
+            mOff and C.COL.bgChipOff or C.COL.accentSoft,
+            mOff and C.COL.borderChipOff or C.COL.accentBorder,
+            mOff and C.COL.textMuted or C.COL.textWhite)
+        if card._macdToggleBtn.SetAlpha then card._macdToggleBtn:SetAlpha(spotOff and 0.45 or 1.0) end
+        if spotOff then
+            if card._macdToggleBtn.Disable then card._macdToggleBtn:Disable() end
+        else
+            if card._macdToggleBtn.Enable then card._macdToggleBtn:Enable() end
+        end
     end
 
     card._paneDivs[4]:ClearAllPoints()
@@ -4080,6 +4135,7 @@ function H.renderChart(view)
     local bars = ch.bars or C.EMPTY_TBL
     local n = #bars
     local isSpotOnly = (snap.security and snap.security.dataMode == "spot_only") or (n < 2)
+    view._isSpotOnly = isSpotOnly
     local hasVarVol = (not isSpotOnly) and H.hasVariableVolume(snap)
     local wantCollapsed = not hasVarVol
     local nFull = H.chartFullBars(snap)
@@ -4116,16 +4172,30 @@ function H.renderChart(view)
             else cc._macdStrip:Hide(); cc._macdPane:Show() end
         end
         if cc._rsiToggleBtn then
+            local rOff = isSpotOnly or wantRsiCollapsed
             H.stylePill(cc._rsiToggleBtn,
-                wantRsiCollapsed and C.COL.bgChipOff or C.COL.accentSoft,
-                wantRsiCollapsed and C.COL.borderChipOff or C.COL.accentBorder,
-                wantRsiCollapsed and C.COL.textMuted or C.COL.textWhite)
+                rOff and C.COL.bgChipOff or C.COL.accentSoft,
+                rOff and C.COL.borderChipOff or C.COL.accentBorder,
+                rOff and C.COL.textMuted or C.COL.textWhite)
+            if cc._rsiToggleBtn.SetAlpha then cc._rsiToggleBtn:SetAlpha(isSpotOnly and 0.45 or 1.0) end
+            if isSpotOnly then
+                if cc._rsiToggleBtn.Disable then cc._rsiToggleBtn:Disable() end
+            else
+                if cc._rsiToggleBtn.Enable then cc._rsiToggleBtn:Enable() end
+            end
         end
         if cc._macdToggleBtn then
+            local mOff = isSpotOnly or wantMacdCollapsed
             H.stylePill(cc._macdToggleBtn,
-                wantMacdCollapsed and C.COL.bgChipOff or C.COL.accentSoft,
-                wantMacdCollapsed and C.COL.borderChipOff or C.COL.accentBorder,
-                wantMacdCollapsed and C.COL.textMuted or C.COL.textWhite)
+                mOff and C.COL.bgChipOff or C.COL.accentSoft,
+                mOff and C.COL.borderChipOff or C.COL.accentBorder,
+                mOff and C.COL.textMuted or C.COL.textWhite)
+            if cc._macdToggleBtn.SetAlpha then cc._macdToggleBtn:SetAlpha(isSpotOnly and 0.45 or 1.0) end
+            if isSpotOnly then
+                if cc._macdToggleBtn.Disable then cc._macdToggleBtn:Disable() end
+            else
+                if cc._macdToggleBtn.Enable then cc._macdToggleBtn:Enable() end
+            end
         end
     end
 

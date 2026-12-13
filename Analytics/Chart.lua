@@ -5229,7 +5229,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local metaParts = {}
         if delta24h ~= nil then
             local dSign = (delta24h > 0) and "+" or ((delta24h < 0) and "-" or "")
-            metaParts[#metaParts + 1] = "24h Listed: " .. dSign .. formatCompactQty(math.abs(delta24h))
+            metaParts[#metaParts + 1] = "24h Change: " .. dSign .. formatCompactQty(math.abs(delta24h))
         end
         if live then
             local ageStr = formatLiveAge(live.updatedAt, self._nowOverride)

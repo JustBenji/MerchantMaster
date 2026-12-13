@@ -141,7 +141,7 @@ do
 	assertCheck(optChecks[10] == app.ui.optMasterSoundCheck and optChecks[10]:GetChecked() == true,
 		"optionsFrame checks[10] is optMasterSoundCheck and checked before OnShow")
 	local _, _, _, col2X = optChecks[6]:GetPoint(1)
-	assertCheck(col2X == 395, "optionsFrame checks[6] starts column 2 at xOffset 395")
+	assertCheck(col2X == 300, "optionsFrame checks[6] starts column 2 at xOffset 300")
 	assertCheck(app.ui.optSlashFs ~= nil and app.ui.optSlashRightFs ~= nil,
 		"optionsFrame 2-column slash help FontStrings exist")
 	local leftTxt = app.ui.optSlashFs:GetText() or ""

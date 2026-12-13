@@ -177,8 +177,10 @@ local C = {
     },
 
     STATUS_SORT_RANK = {
-        RESTOCK = 6,
-        QUEUED = 5,
+        RESTOCK = 7,
+        QUEUED = 6,
+        ON_CD = 5,
+        CD_BLOCKED = 5,
         SKIP_LOSS = 4,
         BELOW_MIN = 3,
         NO_PRICE = 2,
@@ -1014,6 +1016,13 @@ end
 
 function H.statusSortRank(view, row)
     local k = H.effectiveStatusKey(view, row)
+    if k == "RESTOCK" and row then
+        if row.onCooldown == true then
+            return C.STATUS_SORT_RANK.ON_CD or 5
+        elseif row.cdBlocked == true then
+            return C.STATUS_SORT_RANK.CD_BLOCKED or 5
+        end
+    end
     return C.STATUS_SORT_RANK[k] or 0
 end
 
@@ -1054,6 +1063,7 @@ function H.formatQueueFeedback(res, fallbackName)
     end
     local qCount = floor(H.safeNum(res.queued or res.added or 0, 0) or 0)
     local qUnits = floor(H.safeNum(res.totalUnits or 0, 0) or 0)
+    local pruned = floor(H.safeNum(res.pruned or 0, 0) or 0)
     local skipLoss = floor(H.safeNum(res.skippedLoss or 0, 0) or 0)
     local skipGap = floor(H.safeNum(res.skippedGap or 0, 0) or 0)
     local skipNoPrice = floor(H.safeNum(res.skippedNoPrice or 0, 0) or 0)
@@ -1066,6 +1076,11 @@ function H.formatQueueFeedback(res, fallbackName)
         else
             msg = format("Queued %d %s", qCount, qCount == 1 and "recipe" or "recipes")
         end
+        if pruned > 0 then
+            msg = msg .. format(" | Pruned %d", pruned)
+        end
+    elseif pruned > 0 then
+        msg = format("Pruned %d completed %s", pruned, pruned == 1 and "entry" or "entries")
     else
         msg = "Queued 0 recipes"
     end
@@ -1116,8 +1131,96 @@ function H.hideTargetEdit(view)
     local eb = view and view.tableCard and view.tableCard.targetEdit
     if eb then
         eb._itemID = nil
+        if eb.ClearFocus then eb:ClearFocus() end
         if eb.Hide then eb:Hide() end
     end
+end
+
+function H.isTargetEditFocused(view)
+    local eb = view and view.tableCard and view.tableCard.targetEdit
+    if not (eb and eb._itemID ~= nil and H.shown(eb)) then return false end
+    if type(eb.HasFocus) == "function" then
+        local ok, focused = pcall(eb.HasFocus, eb)
+        if ok then return focused == true end
+    end
+    return true
+end
+
+function H.syncTargetEditAnchor(view)
+    local tc = view and view.tableCard
+    local eb = tc and tc.targetEdit
+    if not (eb and eb._itemID ~= nil and H.shown(eb)) then return end
+    local targetItemID = eb._itemID
+    local matchBtn = nil
+    if tc.rows then
+        for i = 1, C.POOL_ROWS do
+            local row = tc.rows[i]
+            if row and row._row and row._row.itemID == targetItemID and H.shown(row) then
+                matchBtn = row.valBtn
+                break
+            end
+        end
+    end
+    if matchBtn then
+        if eb.SetFrameLevel then
+            local baseLvl = (matchBtn.GetFrameLevel and H.safeNum(matchBtn:GetFrameLevel(), 20)) or 20
+            eb:SetFrameLevel(baseLvl + 10)
+        end
+        eb:ClearAllPoints()
+        eb:SetPoint("CENTER", matchBtn, "CENTER", 0, 0)
+        eb:SetSize(max(40, (matchBtn.GetWidth and H.safeNum(matchBtn:GetWidth(), 40)) or 40), 22)
+    else
+        H.hideTargetEdit(view)
+    end
+end
+
+function H.countPrunableQueueEntries(view, snap)
+    local db = _G.MerchantMasterDB
+    local q = type(db) == "table" and db.craftOrderQueue or nil
+    if type(q) ~= "table" then return 0 end
+    local econ = view and (view._econ or H.resolveEcon(view._ctx or view._hostCtx)) or nil
+    local rows = (snap and snap.rows) or C.EMPTY_TBL
+    local prunable = 0
+    for i = 1, #q do
+        local entry = q[i]
+        if type(entry) == "table" and not H.isSecret(entry)
+            and (entry.source == "stock_book" or entry.source == "stock_book_forced")
+            and (entry.econ == nil or econ == nil or entry.econ == econ) then
+            local isForcedQ = (entry.source == "stock_book_forced" or entry.forced == true)
+            local qSp = H.safeNum(entry.spellID, nil)
+            if qSp and qSp > 0 then qSp = floor(qSp + 0.5) else qSp = nil end
+            local qOid = H.safeNum(entry.outputItemID or entry.itemID, nil)
+            if qOid and qOid > 0 then qOid = floor(qOid + 0.5) else qOid = nil end
+            local keep = false
+            for j = 1, #rows do
+                local sr = rows[j]
+                if sr then
+                    local rSp = H.safeNum(sr.spellID, nil)
+                    if rSp and rSp > 0 then rSp = floor(rSp + 0.5) else rSp = nil end
+                    local rId = H.safeNum(sr.itemID, nil)
+                    if rId and rId > 0 then rId = floor(rId + 0.5) else rId = nil end
+                    local matched = (qSp and rSp and qSp == rSp) or ((not qSp or not rSp) and qOid and rId and qOid == rId)
+                    if matched then
+                        if isForcedQ then
+                            if (H.safeNum(sr.rawShortfall, 0) or 0) > 0 then
+                                keep = true
+                            end
+                        else
+                            if sr.status == "RESTOCK" and (H.safeNum(sr.queueQty, 0) or 0) > 0
+                                and sr.onCooldown ~= true then
+                                keep = true
+                            end
+                        end
+                        break
+                    end
+                end
+            end
+            if not keep then
+                prunable = prunable + 1
+            end
+        end
+    end
+    return prunable
 end
 
 function H.isBookItem(bookItems, itemID)
@@ -1582,9 +1685,23 @@ function H.showTargetMakeTooltip(owner, r, settings)
     local toMake = floor(H.safeNum(r.toMake, 0) or 0)
     local crafts = floor(H.safeNum(r.craftsNeeded, 0) or 0)
     local pct = floor(H.safeNum(settings and settings.minRestockPct, 25) or 25)
+    local baseMin = floor(H.safeNum(settings and settings.minRestockQty, 1) or 1)
+    local triggerSource
+    if r.minRestock ~= nil then
+        triggerSource = "per-item override"
+    elseif pct <= 0 then
+        triggerSource = (baseMin <= 1) and "any shortfall" or format("min %d floor", baseMin)
+    else
+        local pctMin = ceil(target * (pct / 100.0) - 1e-9)
+        if baseMin > pctMin then
+            triggerSource = format("min %d floor", baseMin)
+        else
+            triggerSource = format("%d%% trigger rule", pct)
+        end
+    end
 
     gt:AddLine(format("Target: %d  |  Current Stock: %d  |  Shortfall: %d", target, total, rawGap), 0.94, 0.96, 1.00)
-    gt:AddLine(format("Min Trigger: %d units (%d%% trigger rule)", effMin, pct), 0.82, 0.88, 0.94)
+    gt:AddLine(format("Min Trigger: %d units (%s)", effMin, triggerSource), 0.82, 0.88, 0.94)
     gt:AddLine(format("Batch Step: %d units (recipe yields %d per craft)", batchStep, yld), 0.82, 0.88, 0.94)
     if toMake > 0 then
         gt:AddLine(format("To Make: %d units (%d %s)", toMake, crafts, crafts == 1 and "craft" or "crafts"), 0.50, 0.95, 0.68)
@@ -1723,6 +1840,9 @@ function H.showStatusTooltip(owner, view, r)
             local rem = (type(r.cdRemainingLabel) == "string" and r.cdRemainingLabel ~= "") and (" (" .. r.cdRemainingLabel .. " remaining)") or ""
             gt:AddLine("On cooldown" .. rem .. "; skipped by Restock All until ready.", 1.00, 0.82, 0.42)
             gt:AddLine("Shift-click to force-queue anyway.", 0.78, 0.84, 0.90)
+        elseif r.cdBlocked == true then
+            gt:AddLine("Shared cooldown slot is already queued or claimed by a higher-priority recipe.", 1.00, 0.82, 0.42)
+            gt:AddLine("Skipped by Restock All to avoid shared-CD conflicts.", 0.78, 0.84, 0.90)
         else
             local toMake = floor(H.safeNum(r.toMake, 0) or 0)
             local crafts = floor(H.safeNum(r.craftsNeeded, 0) or 0)
@@ -1992,7 +2112,7 @@ function B.controlBar(view)
     local summaryFs = H.makeFS(card, 10.5, "regular", "LEFT")
     summaryFs:SetHeight(16)
     summaryFs:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 12, 10)
-    summaryFs:SetPoint("RIGHT", card, "RIGHT", -12, 0)
+    summaryFs:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 10)
     card.summaryFs = summaryFs
 
     view.controlCard = card
@@ -2028,9 +2148,10 @@ function B.openRowMenu(view, anchor, r)
             SB.Refresh(view._ctx)
             H.setFeedback(view, nextAllow and ("Allowed loss crafting for " .. tostring(r.name or "item") .. ".") or ("Restored Skip Loss protection for " .. tostring(r.name or "item") .. "."), "info", false)
         elseif choice == "force" then
-            M.SetItemConfig(r.itemID, { forceOnce = true }, view._econ)
+            local nextForce = not (r.forceOnce == true)
+            M.SetItemConfig(r.itemID, { forceOnce = nextForce }, view._econ)
             SB.Refresh(view._ctx)
-            H.setFeedback(view, "Forced restock enabled once for " .. tostring(r.name or "item") .. ".", "info", false)
+            H.setFeedback(view, nextForce and ("Forced restock enabled once for " .. tostring(r.name or "item") .. ".") or ("Cleared forced restock for " .. tostring(r.name or "item") .. "."), "info", false)
         elseif choice == "ql" then
             H.openRowQuickLook(view, anchor, r)
         elseif choice == "remove" then
@@ -2125,10 +2246,7 @@ function B.tableCard(view)
     local scrollbar = H.createSliderScrollbar(card, C.THEAD_H + 6, 6, -3, function(nextOff)
         if nextOff ~= (view._scrollOffset or 0) then
             view._scrollOffset = nextOff
-            if card.targetEdit then
-                card.targetEdit._itemID = nil
-                if card.targetEdit.Hide then card.targetEdit:Hide() end
-            end
+            H.hideTargetEdit(view)
             R.paintRowsOnly(view)
         end
     end)
@@ -2146,21 +2264,26 @@ function B.tableCard(view)
     if ns.Theme and type(ns.Theme.StyleEditBox) == "function" then
         ns.Theme.StyleEditBox(targetEdit, { pill = false, border = true, fontSize = 11, leftInset = 3, rightInset = 3 })
     end
-    local function commitTargetEdit(self)
+    local function commitTargetEdit(self, skipRefresh)
         local itemID = self._itemID
         self._itemID = nil
         local ok, txt = pcall(self.GetText, self)
+        if self.ClearFocus then self:ClearFocus() end
         self:Hide()
-        if not (itemID and ok and not H.isSecret(txt)) then return end
+        if not (itemID and ok and not H.isSecret(txt)) then return false end
         local raw = H.safeNum(txt, nil)
         if raw ~= nil and raw >= 0 then
             local val = H.clamp(floor(raw + 0.5), 0, 9999)
             local M = H.getModel()
             if M then
                 M.SetTargetQty(itemID, val, view._econ)
-                SB.Refresh(view._ctx)
+                if not skipRefresh then
+                    SB.Refresh(view._ctx)
+                end
+                return true
             end
         end
+        return false
     end
     targetEdit:SetScript("OnEnterPressed", commitTargetEdit)
     targetEdit:SetScript("OnEscapePressed", function(self)
@@ -2312,7 +2435,23 @@ function B.tableCard(view)
         valBtn:SetScript("OnClick", function(self)
             local r = self:GetParent():GetParent()._row
             if not r then return end
+            local clickedItemID = r.itemID
             local eb = card.targetEdit
+            if eb._itemID ~= nil and eb._itemID ~= clickedItemID and H.shown(eb) then
+                commitTargetEdit(eb, false)
+                r = nil
+                if card.rows then
+                    for ri = 1, C.POOL_ROWS do
+                        local prow = card.rows[ri]
+                        if prow and prow._row and prow._row.itemID == clickedItemID and H.shown(prow) then
+                            r = prow._row
+                            self = prow.valBtn
+                            break
+                        end
+                    end
+                end
+                if not r then return end
+            end
             eb._itemID = r.itemID
             if eb.SetFrameLevel then
                 local baseLvl = (self.GetFrameLevel and H.safeNum(self:GetFrameLevel(), 20)) or 20
@@ -2623,7 +2762,7 @@ function B.tableCard(view)
             elseif eff == "BELOW_MIN" then
                 local res = M.QueueRestocks(view._econ, {
                     itemID = r.itemID,
-                    force = true,
+                    bypassMin = true,
                     onQueueChanged = function() H.notifyQueueChanged(view) end,
                 })
                 SB.Refresh(view._ctx)
@@ -2756,7 +2895,7 @@ function B.addModal(view)
     catcher:Hide()
 
     local modal = H.makeCard(modalParent, "glass_r12", "cardBg", "borderStrong")
-    modal:SetSize(560, 456)
+    modal:SetSize(560, 466)
     modal:SetPoint("CENTER", parent, "CENTER", 0, 0)
     modal:SetFrameStrata("DIALOG")
     modal:SetFrameLevel(90)
@@ -2952,13 +3091,13 @@ function B.addModal(view)
         local nameFs = H.makeFS(r, 11, "semibold", "LEFT")
         nameFs:SetHeight(14)
         nameFs:SetPoint("TOPLEFT", ic, "TOPRIGHT", 8, 3)
-        nameFs:SetPoint("RIGHT", knownFs, "LEFT", -8, 0)
+        nameFs:SetPoint("TOPRIGHT", r, "TOPRIGHT", -176, -3)
         r.nameFs = nameFs
 
         local metaFs = H.makeFS(r, 9.5, "regular", "LEFT")
         metaFs:SetHeight(12)
         metaFs:SetPoint("BOTTOMLEFT", ic, "BOTTOMRIGHT", 8, -3)
-        metaFs:SetPoint("RIGHT", knownFs, "LEFT", -8, 0)
+        metaFs:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -176, 3)
         r.metaFs = metaFs
 
         r:SetScript("OnClick", function(self)
@@ -3028,7 +3167,7 @@ function R.paintFeedback(view)
         fb:Hide()
         cc.summaryFs:ClearAllPoints()
         cc.summaryFs:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 12, 10)
-        cc.summaryFs:SetPoint("RIGHT", cc, "RIGHT", -12, 0)
+        cc.summaryFs:SetPoint("BOTTOMRIGHT", cc, "BOTTOMRIGHT", -12, 10)
         return
     end
     local pal = H.getPalette()
@@ -3062,7 +3201,7 @@ function R.paintFeedback(view)
 
     cc.summaryFs:ClearAllPoints()
     cc.summaryFs:SetPoint("BOTTOMLEFT", cc, "BOTTOMLEFT", 12, 10)
-    cc.summaryFs:SetPoint("RIGHT", fb, "LEFT", -8, 0)
+    cc.summaryFs:SetPoint("BOTTOMRIGHT", fb, "BOTTOMLEFT", -8, 2)
 end
 
 function R.paintControlBar(view)
@@ -3100,19 +3239,25 @@ function R.paintControlBar(view)
     local hasSug = floor(H.safeNum(sum.hasSuggestions, 0) or 0)
     local estProfitG = H.cleanZero(sum.estProfitG, 0.00005)
 
-    local unqueuedRestockN = 0
+    local restockActionN = 0
     local rows = (snap and snap.rows) or C.EMPTY_TBL
     for i = 1, #rows do
         local r = rows[i]
-        if r and r.status == "RESTOCK" and r.onCooldown ~= true then
-            if H.getQueuedQty(view, r) <= 0 then
-                unqueuedRestockN = unqueuedRestockN + 1
+        if r and r.status == "RESTOCK" and r.onCooldown ~= true and r.cdBlocked ~= true then
+            local desired = floor(H.safeNum(r.queueQty, 0) or 0)
+            if r.isLongCD then
+                local cdCap = max(1, floor(H.safeNum(r.recipeYield, 1) or 1))
+                if desired > cdCap then desired = cdCap end
+            end
+            if desired > 0 and H.getQueuedQty(view, r) ~= desired then
+                restockActionN = restockActionN + 1
             end
         end
     end
+    restockActionN = restockActionN + H.countPrunableQueueEntries(view, snap)
 
-    cc.restockAllBtn:SetText(format("Restock All (%d)", unqueuedRestockN))
-    if cc.restockAllBtn.SetEnabled then cc.restockAllBtn:SetEnabled(unqueuedRestockN > 0) end
+    cc.restockAllBtn:SetText(format("Restock All (%d)", restockActionN))
+    if cc.restockAllBtn.SetEnabled then cc.restockAllBtn:SetEnabled(restockActionN > 0) end
     if cc.useAllSugBtn.SetEnabled then cc.useAllSugBtn:SetEnabled(hasSug > 0) end
     H.syncQuickRefreshBtn(view)
 
@@ -3186,6 +3331,9 @@ function R.paintStatusPill(view, row, r, pal)
         if r.onCooldown == true then
             bg, brd, txt = bp.gapBg, bp.gapBrd, bp.gapTxt
             label = "ON CD"
+        elseif r.cdBlocked == true then
+            bg, brd, txt = bp.gapBg, bp.gapBrd, bp.gapTxt
+            label = "CD SHARED"
         else
             bg, brd, txt = bp.queueBg, bp.queueBrd, bp.queueTxt
             label = "+Queue"
@@ -3530,8 +3678,8 @@ function R.paintPickerRowsOnly(view)
     modal.emptyFs:SetShown(#cands == 0)
     H.setTextColor(modal.emptyFs, pal.textMuted)
 
-    local bookCount = 0
-    for _ in pairs(bookItems) do bookCount = bookCount + 1 end
+    local snapRows = view._snapshot and view._snapshot.rows
+    local bookCount = (type(snapRows) == "table") and #snapRows or 0
     modal.countFs:SetText(format("%d %s in Stock Book", bookCount, bookCount == 1 and "recipe" or "recipes"))
     H.setTextColor(modal.countFs, H.goldInk(pal))
     local totalM = view._pickerTotalMatches or #cands
@@ -3706,9 +3854,7 @@ function SB.Create(parent, ctx)
 
     view._openAddModal = function()
         view._pickerOffset = 0
-        if view.tableCard and view.tableCard.targetEdit then
-            view.tableCard.targetEdit:Hide()
-        end
+        H.hideTargetEdit(view)
         R.refreshPickerResults(view)
         if view.addCatcher then
             if view.addCatcher.SetFrameStrata then view.addCatcher:SetFrameStrata("DIALOG") end
@@ -3777,10 +3923,7 @@ end
 function SB.CloseModals()
     local view = SB._view
     if not view then return end
-    if view.tableCard and view.tableCard.targetEdit then
-        view.tableCard.targetEdit._itemID = nil
-        view.tableCard.targetEdit:Hide()
-    end
+    H.hideTargetEdit(view)
     if view.addModal and view.addModal.Hide then view.addModal:Hide() end
     if view.addCatcher and view.addCatcher.Hide then view.addCatcher:Hide() end
     H.hideTooltip()
@@ -3846,7 +3989,10 @@ function SB.Refresh(ctx, opts)
     local view = SB._view
     local M = H.getModel()
     if not (view and M) then return end
-    H.hideTargetEdit(view)
+    local keepTargetEdit = H.isTargetEditFocused(view)
+    if not keepTargetEdit then
+        H.hideTargetEdit(view)
+    end
     local skipPicker = (type(opts) == "table" and opts.skipPickerRepaint == true)
     if type(ctx) == "table" then
         if view._hostCtx then
@@ -3873,6 +4019,9 @@ function SB.Refresh(ctx, opts)
     H.syncQueueLookup(view)
     H.filterAndSort(view)
     R.paintAll(view, false, skipPicker)
+    if keepTargetEdit then
+        H.syncTargetEditAnchor(view)
+    end
 end
 
 function SB.Layout(width, height)
@@ -4045,6 +4194,7 @@ function SB.Layout(width, height)
         R.paintFeedback(view)
         R.paintRowsOnly(view)
     end
+    H.syncTargetEditAnchor(view)
 end
 
 -- Expose internal helpers for unit verification without polluting globals

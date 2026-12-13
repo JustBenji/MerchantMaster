@@ -1477,6 +1477,19 @@ do
     end
     check(countSetGlobals(testsDir .. "../Analytics/Chart.lua") == 0,
         "OP_SETGLOBAL == 0 enforced on Analytics/Chart.lua")
+
+    -- AN-073: liveMetaText uses "24h Change: " for signed delta24h
+    local chHost = CreateFrame("Frame", nil, UIParent)
+    chHost:SetSize(720, 420)
+    local chDrawer = Chart.CreateHeatmapTimingDrawer(chHost, 700, 415, { showCurve = true })
+    local hm73 = buildSyntheticHeatmap({ itemID = 1728 })
+    chDrawer._getLiveSupplyContext = function()
+        return { qty = 15, posts = 3, source = "Live" }, nil, 5, 0, nil
+    end
+    chDrawer:SetItem(1728, hm73)
+    local metaTxt = chDrawer.liveMetaText and chDrawer.liveMetaText:GetText() or ""
+    check(metaTxt:find("24h Change: +5", 1, true) ~= nil and metaTxt:find("24h Listed:", 1, true) == nil,
+        "AN-073: liveMetaText formats signed delta24h as '24h Change: +5' (got: " .. tostring(metaTxt) .. ")")
 end
 
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

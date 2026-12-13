@@ -52,6 +52,8 @@ USER_AGENT = "MerchantMaster-DECatalogBuilder/1.0"
 DEFAULT_OUTPUT_PATH = MM_ROOT / "Data_DisenchantMeta.lua"
 CHUNK_SIZE = 500
 EXCLUDED_INVENTORY_TYPES: Set[int] = {0, 4, 12, 18, 19, 24, 25, 27}
+# Hardcoded non-disenchantable equipment IDs excluded from DE_EQUIP_PACKED (AH-035)
+EXPLICIT_NO_DE_IDS: Set[int] = {24358}
 
 # WoW Enum.InventoryType -> GetItemInfo equipLoc string
 INVENTORY_TYPE_TO_EQUIPLOC: Dict[int, str] = {
@@ -406,6 +408,7 @@ def build_catalog(
     if unresolved:
         raise RuntimeError(f"Unresolved craftable outputItemIDs ({len(unresolved)}): {unresolved[:20]}")
 
+    emitted_meta_ids: Set[int] = {iid for iid, *_ in entries}
     equip_packed: List[Tuple[int, int]] = []
     db2_no_de_ids: List[int] = []
     max_ilvl = 0
@@ -424,6 +427,8 @@ def build_catalog(
             continue
         if f0 & 0x8000:
             db2_no_de_ids.append(iid)
+            continue
+        if iid in emitted_meta_ids or iid in EXPLICIT_NO_DE_IDS:
             continue
         if ilvl <= 0:
             continue

@@ -230,7 +230,7 @@ local CONST = {
 	EQUIPLOC_LABELS = {
 		INVTYPE_HEAD           = "Head",
 		INVTYPE_NECK           = "Neck",
-		INVTYPE_SHOULDER       = "Shoulder",
+		INVTYPE_SHOULDER       = "Shldr",
 		INVTYPE_BODY           = "Shirt",
 		INVTYPE_CHEST          = "Chest",
 		INVTYPE_ROBE           = "Chest",
@@ -243,16 +243,21 @@ local CONST = {
 		INVTYPE_TRINKET        = "Trinket",
 		INVTYPE_CLOAK          = "Back",
 		INVTYPE_WEAPON         = "1H",
-		INVTYPE_WEAPONMAINHAND = "Main Hand",
+		INVTYPE_WEAPONMAINHAND = "MH",
 		INVTYPE_2HWEAPON       = "2H",
-		INVTYPE_WEAPONOFFHAND  = "Off Hand",
+		INVTYPE_WEAPONOFFHAND  = "OH",
 		INVTYPE_SHIELD         = "Shield",
-		INVTYPE_HOLDABLE       = "Off Hand",
+		INVTYPE_HOLDABLE       = "OH",
 		INVTYPE_RANGED         = "Ranged",
 		INVTYPE_RANGEDRIGHT    = "Ranged",
 		INVTYPE_THROWN         = "Thrown",
 		INVTYPE_RELIC          = "Relic",
 		INVTYPE_TABARD         = "Tabard",
+	},
+	RANGEDRIGHT_SUB_LABELS = {
+		[3]  = "Gun",
+		[18] = "Crossbow",
+		[19] = "Wand",
 	},
 	SLOT_TO_EQUIPLOC = {
 		[1]  = "INVTYPE_HEAD",
@@ -376,13 +381,27 @@ local CONST = {
 for _, lbl in pairs(CONST.EQUIPLOC_LABELS) do
 	CONST.SLOT_LABEL_LOWER[lbl] = string_lower(lbl)
 end
+for _, lbl in pairs(CONST.RANGEDRIGHT_SUB_LABELS) do
+	CONST.SLOT_LABEL_LOWER[lbl] = string_lower(lbl)
+end
 for _, nm in pairs(CONST.SLOT_NAMES) do
 	CONST.SLOT_LABEL_LOWER[nm] = string_lower(nm)
+end
+
+local function resolveSlotLabel(equipLoc, subClassID)
+	if equipLoc == "INVTYPE_RANGEDRIGHT" then
+		local subLbl = subClassID and CONST.RANGEDRIGHT_SUB_LABELS[subClassID]
+		if subLbl then
+			return subLbl
+		end
+	end
+	return CONST.EQUIPLOC_LABELS[equipLoc] or ""
 end
 
 ArmoryEngine.SLOT_NAMES = CONST.SLOT_NAMES
 ArmoryEngine.EQUIPLOC_LABELS = CONST.EQUIPLOC_LABELS
 ArmoryEngine.EQUIPLOC_SLOTS = CONST.EQUIPLOC_SLOTS
+ArmoryEngine.GetSlotLabel = resolveSlotLabel
 
 function ArmoryEngine.GetDefaultSchool(classFile)
 	local cf = nil
@@ -3087,10 +3106,10 @@ end
 
 local function finalizeCandidateRow(row, stats, schoolKey)
 	local equipLoc = row.equipLoc or ""
-	local slotLabel = CONST.EQUIPLOC_LABELS[equipLoc] or ""
+	local slotLabel = resolveSlotLabel(equipLoc, row.subClassID)
 	row.slotIDs = CONST.EQUIPLOC_SLOTS[equipLoc] or EMPTY_TABLE
 	row.slotLabel = slotLabel
-	row._slotLower = CONST.SLOT_LABEL_LOWER[slotLabel] or ""
+	row._slotLower = CONST.SLOT_LABEL_LOWER[slotLabel] or string_lower(slotLabel)
 	row._schoolKey = schoolKey
 
 	local cc = row.costCopper
@@ -4667,6 +4686,15 @@ local function matchesSlotFilter(row, slotFilter, slotFilterLower)
 		if row.equipLoc == slotFilter then return true end
 		local sl = row._slotLower or string_lower(row.slotLabel or "")
 		if sl == slotFilterLower then return true end
+		local ids = row.slotIDs
+		if type(ids) == "table" then
+			for i = 1, #ids do
+				local sn = CONST.SLOT_NAMES[ids[i]]
+				if sn and CONST.SLOT_LABEL_LOWER[sn] == slotFilterLower then
+					return true
+				end
+			end
+		end
 	end
 	return false
 end
@@ -5434,20 +5462,24 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 		if readable(setRec) and type(setRec) == "table" and type(setRec.items) == "table" and #setRec.items > 0 then
 			local totalCount = #setRec.items
 			local setAllowed = true
-			if filterSetByClass and getItemFn then
-				local ableCount = 0
+			if getItemFn then
 				local checkedCount = 0
+				local ableCount = 0
 				for i = 1, totalCount do
 					local rec = getItemFn(setRec.items[i])
 					if readable(rec) and type(rec) == "table" then
 						checkedCount = checkedCount + 1
-						if isClassAbleResolved(rec, classFile, classID, nil) then
+						if not filterSetByClass then
+							break
+						elseif isClassAbleResolved(rec, classFile, classID, nil) then
 							ableCount = ableCount + 1
 							break
 						end
 					end
 				end
-				if checkedCount > 0 and ableCount == 0 then
+				if checkedCount == 0 then
+					setAllowed = false
+				elseif filterSetByClass and ableCount == 0 then
 					setAllowed = false
 				end
 			end
@@ -5531,7 +5563,7 @@ local function buildSetRowsImpl(schoolKey, equippedState, ctx)
 					icon = info.icon,
 					quality = info.quality,
 					equipLoc = info.equipLoc,
-					slotLabel = CONST.EQUIPLOC_LABELS[info.equipLoc] or "",
+					slotLabel = resolveSlotLabel(info.equipLoc, info.subClassID),
 					reqLv = info.reqLv,
 					ilvl = info.ilvl,
 					link = buildLinkForCandidate(pid, info.ilvl, 0, dataMod),

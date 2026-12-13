@@ -2316,6 +2316,173 @@ do
 			drainTimers()
 		end
 	end
+
+	-- AH-061: sortProfRows numeric tiebreaker, BuildVendorStops consolidated list, shop emptyFs, browse reset knownRecipesOnly, paintPillState isDone
+	do
+		-- (a) sortProfRows uses activeCol = fallbackCol so numeric fallback sorts numerically (#2 before #10, 500 before 10000)
+		check(type(papp._sortProfRows) == "function", "AH-061a: papp._sortProfRows exposed")
+		local tieRows = {
+			{ sourceLabel = "Trainer", stepNum = 10, lineCost = 10000 },
+			{ sourceLabel = "Trainer", stepNum = 2,  lineCost = 500 },
+			{ sourceLabel = "Trainer", stepNum = 1,  lineCost = 2000 },
+		}
+		papp._sortProfRows(tieRows, "sourceLabel", true, "stepNum", { name = true, sourceLabel = true })
+		check(tieRows[1].stepNum == 1 and tieRows[2].stepNum == 2 and tieRows[3].stepNum == 10,
+			string.format("AH-061a: numeric fallback stepNum sorts 1, 2, 10 (got %s, %s, %s)",
+				tostring(tieRows[1].stepNum), tostring(tieRows[2].stepNum), tostring(tieRows[3].stepNum)))
+		papp._sortProfRows(tieRows, "sourceLabel", true, "lineCost", { sourceLabel = true })
+		check(tieRows[1].lineCost == 500 and tieRows[2].lineCost == 2000 and tieRows[3].lineCost == 10000,
+			string.format("AH-061a: numeric fallback lineCost sorts 500, 2000, 10000 (got %s, %s, %s)",
+				tostring(tieRows[1].lineCost), tostring(tieRows[2].lineCost), tostring(tieRows[3].lineCost)))
+
+		-- (b) prof_shop passes consolidatedShop (not by_level activeShopList) to MP.BuildVendorStops
+		local origBVS = MP.BuildVendorStops
+		local capturedStopList = nil
+		MP.BuildVendorStops = function(list, fac)
+			capturedStopList = list
+			return origBVS(list, fac)
+		end
+		app.setTab("prof_shop")
+		if papp.ui.shopByLevelBtn and papp.ui.shopByLevelBtn:GetScript("OnClick") then
+			papp.ui.shopByLevelBtn:GetScript("OnClick")(papp.ui.shopByLevelBtn)
+		end
+		drainTimers()
+		local seenShopIDs, dupStopIDs = {}, 0
+		for _, row in ipairs(capturedStopList or {}) do
+			if row.itemID then
+				if seenShopIDs[row.itemID] then dupStopIDs = dupStopIDs + 1 end
+				seenShopIDs[row.itemID] = true
+			end
+		end
+		check(capturedStopList ~= nil and dupStopIDs == 0,
+			"AH-061b: prof_shop in by_level mode passes consolidatedShop without duplicate itemIDs to MP.BuildVendorStops (dups=" .. tostring(dupStopIDs) .. ")")
+		MP.BuildVendorStops = origBVS
+		if papp.ui.shopConsolidatedBtn and papp.ui.shopConsolidatedBtn:GetScript("OnClick") then
+			papp.ui.shopConsolidatedBtn:GetScript("OnClick")(papp.ui.shopConsolidatedBtn)
+		end
+		drainTimers()
+
+		-- (c) prof_shop emptyFs references Skill bounds or Reset Filters (not hidden All (1-300) pills)
+		local shopEmptyTxt = papp.ui.shopTable and papp.ui.shopTable.emptyFs and papp.ui.shopTable.emptyFs:GetText() or ""
+		check(shopEmptyTxt:find("Skill bounds or Reset Filters", 1, true) ~= nil and shopEmptyTxt:find("All (1-300)", 1, true) == nil,
+			"AH-061c: prof_shop emptyFs references 'Skill bounds or Reset Filters' (got '" .. shopEmptyTxt .. "')")
+
+		-- (d) prof_browse reset clears knownRecipesOnly (both db and MerchantMasterDB) and browse emptyFs surfaces Known Recipes Only
+		local profDB = MP.GetDB()
+		app.setTab("prof_browse")
+		profDB.knownRecipesOnly = true
+		MerchantMasterDB.knownRecipesOnly = true
+		app.refresh()
+		drainTimers()
+		local browseEmptyKnown = papp.ui.browseTable and papp.ui.browseTable.emptyFs and papp.ui.browseTable.emptyFs:GetText() or ""
+		check(browseEmptyKnown:find("Known Recipes Only", 1, true) ~= nil,
+			"AH-061c: prof_browse emptyFs surfaces 'Known Recipes Only' when active (got '" .. browseEmptyKnown .. "')")
+		papp.resetFilters()
+		drainTimers()
+		check(profDB.knownRecipesOnly == false and MerchantMasterDB.knownRecipesOnly == false,
+			"AH-061c: prof_browse resetFilters() clears knownRecipesOnly on both profDB and MerchantMasterDB")
+
+		-- (e) paintPillState styles isDone bracket pills (sets _isDone and dimmed alpha when inactive, resets text color on direct (false,true)->(false,false))
+		local bp = papp.ui.bracketPills and papp.ui.bracketPills[2]
+		check(bp ~= nil and type(papp._paintPillState) == "function", "AH-061d: bracket pill and _paintPillState exist")
+		papp._paintPillState(bp, false, false)
+		local baseCol = bp.fs and bp.fs._textColor and { bp.fs._textColor[1], bp.fs._textColor[2], bp.fs._textColor[3] } or nil
+		papp._paintPillState(bp, false, true)
+		local doneCol = bp.fs and bp.fs._textColor and { bp.fs._textColor[1], bp.fs._textColor[2], bp.fs._textColor[3] } or nil
+		check(bp._isDone == true and (not bp.GetAlpha or math.abs((bp:GetAlpha() or 1) - 0.65) < 0.01),
+			"AH-061d: inactive isDone bracket pill marks _isDone=true and dims alpha to 0.65")
+		-- Direct (false, true) -> (false, false) must reset text color back from accentGreen (not no-op in SetActive)
+		papp._paintPillState(bp, false, false)
+		local resetCol = bp.fs and bp.fs._textColor and { bp.fs._textColor[1], bp.fs._textColor[2], bp.fs._textColor[3] } or nil
+		check(bp._isDone == false and (not bp.GetAlpha or math.abs((bp:GetAlpha() or 0) - 1.0) < 0.01),
+			"AH-061d: direct (false, true) -> (false, false) resets _isDone=false and alpha 1.0")
+		if baseCol and doneCol and resetCol then
+			local doneDiffers = math.abs(doneCol[1] - baseCol[1]) > 0.01 or math.abs(doneCol[2] - baseCol[2]) > 0.01 or math.abs(doneCol[3] - baseCol[3]) > 0.01
+			local resetMatches = math.abs(resetCol[1] - baseCol[1]) < 0.01 and math.abs(resetCol[2] - baseCol[2]) < 0.01 and math.abs(resetCol[3] - baseCol[3]) < 0.01
+			check(doneDiffers and resetMatches,
+				string.format("AH-061d: direct (false,true)->(false,false) resets text color (base=%.2f,%.2f,%.2f done=%.2f,%.2f,%.2f reset=%.2f,%.2f,%.2f)",
+					baseCol[1], baseCol[2], baseCol[3], doneCol[1], doneCol[2], doneCol[3], resetCol[1], resetCol[2], resetCol[3]))
+		end
+		papp._paintPillState(bp, true, true)
+		check(bp._isDone == true and (not bp.GetAlpha or math.abs((bp:GetAlpha() or 0) - 1.0) < 0.01),
+			"AH-061d: active isDone bracket pill keeps full alpha 1.0")
+		papp._paintPillState(bp, false, false)
+
+		app.setTab("prof_path")
+		drainTimers()
+	end
+
+	-- AH-065: UI_DisenchantHelper 10-row pool, dynamic visibleRows from listCard height, (+N unpriced) summary, spotSub RIGHT anchor
+	do
+		local DH = ns.DisenchantHelper
+		check(DH ~= nil, "AH-065: ns.DisenchantHelper loaded")
+		local origCCont = _G.C_Container
+		local origNumBags = _G.NUM_BAG_SLOTS
+		local origCItem = _G.C_Item
+		local origBD = ns.GetItemDEBreakdown
+		_G.NUM_BAG_SLOTS = 0
+		_G.C_Item = nil
+		local bagItems65 = {}
+		for s = 1, 9 do
+			bagItems65[s] = {
+				itemID = 990000 + s,
+				iconFileID = 134400,
+				hyperlink = "|cff1eff00|Hitem:" .. (990000 + s) .. "::::::::60:::::|h[DE Test Item " .. s .. "]|h|r",
+				isBound = false,
+			}
+		end
+		_G.C_Container = {
+			GetContainerNumSlots = function(b) return b == 0 and 9 or 0 end,
+			GetContainerItemInfo = function(b, s) return b == 0 and bagItems65[s] or nil end,
+		}
+		ns.GetItemDEBreakdown = function(id)
+			local isUnpriced = (id == 990001 or id == 990002)
+			local val = (not isUnpriced) and 2500 or nil
+			return {
+				name = "DE Test Item " .. tostring(id - 990000),
+				quality = 2, qualityName = "Uncommon", ilvl = 45, className = "Armor",
+				netCopper = val,
+				outcomes = { { matRate = 1, minAmount = 1, maxAmount = 1, name = "Vision Dust", evNetRounded = val } },
+			}
+		end
+		DH.Show()
+		DH.ScanBags()
+		DH.SelectAll()
+		local st65 = DH.GetState()
+		local f65 = st65.frame
+		check(f65 and f65.rows and #f65.rows == 10,
+			"AH-065: UI_DisenchantHelper pools 10 rows (got " .. tostring(f65 and f65.rows and #f65.rows) .. ")")
+		local sumTxt65 = f65.summaryFs and f65.summaryFs:GetText() or ""
+		check(sumTxt65:find("(+2 unpriced)", 1, true) ~= nil,
+			"AH-065: summaryFs appends ' (+2 unpriced)' when 2 selected items are unpriced (got '" .. sumTxt65 .. "')")
+		-- Dynamic visibleRows from listCard height: 312px -> floor((312-12)/30) = 10 rows -> 9 items fit without scroll
+		local prevLcH = f65.listCard:GetHeight()
+		f65.listCard:SetHeight(312)
+		if f65.listCard:GetScript("OnSizeChanged") then
+			f65.listCard:GetScript("OnSizeChanged")(f65.listCard, 380, 312)
+		end
+		local stTall = DH.GetState()
+		check(stTall.visibleRows == 10 and stTall.maxScrollOffset == 0 and f65.rows[9]:IsShown() == true,
+			string.format("AH-065: listCard height 312px computes visibleRows=10 and shows row 9 (vr=%s, maxOff=%s)",
+				tostring(stTall.visibleRows), tostring(stTall.maxScrollOffset)))
+		-- spotSub uses RIGHT anchor (no conflicting TOPRIGHT Y anchor)
+		local hasRightAnchor, hasTopRightAnchor = false, false
+		for _, pt in ipairs(f65.spotSub._points or {}) do
+			if pt[1] == "RIGHT" and pt[2] == f65.spotCard and pt[3] == "RIGHT" and pt[4] == -12 and pt[5] == 0 then
+				hasRightAnchor = true
+			elseif pt[1] == "TOPRIGHT" then
+				hasTopRightAnchor = true
+			end
+		end
+		check(hasRightAnchor and not hasTopRightAnchor,
+			"AH-065: spotSub replaces TOPRIGHT with SetPoint('RIGHT', spotCard, 'RIGHT', -12, 0)")
+		f65.listCard:SetHeight(prevLcH)
+		DH.Hide()
+		_G.C_Container = origCCont
+		_G.NUM_BAG_SLOTS = origNumBags
+		_G.C_Item = origCItem
+		ns.GetItemDEBreakdown = origBD
+	end
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

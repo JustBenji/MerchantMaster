@@ -4527,6 +4527,93 @@ do
 		"39f (CORE-063): finalizeHeatmapGrid computes sample-weighted variance (30@100k + 1@200k -> cvPct=17, got "
 			.. tostring(hm84 and hm84.overall and hm84.overall.cvPct) .. ")")
 
+	-- 39g (CORE-080): BuildCrateRows & BuildWritRows apply needle search BEFORE bestOverallRow/bestWritRow/KPIs;
+	--                 FormatMoneyCompact non-themed fallback checks rounded val > 0 for sign/color.
+	do
+		local cCrate = ns.CRATES and ns.CRATES[1]
+		if cCrate and cCrate.bundles and #cCrate.bundles >= 2 then
+			local bCheap = cCrate.bundles[1]
+			local bExp = cCrate.bundles[2]
+			local cheapName = ns.ItemName(bCheap.itemID, bCheap.name)
+			local expName = ns.ItemName(bExp.itemID, bExp.name)
+			if cheapName:lower() ~= expName:lower() then
+				local savedP = db.ahPrices
+				db.ahPrices = {
+					["Normal-Horde"] = {
+						[cCrate.itemID] = { price = 1000, qty = 5, at = nowTs },
+						[bCheap.itemID] = { price = 10, qty = 20, at = nowTs },
+						[bExp.itemID] = { price = 5000, qty = 20, at = nowTs },
+					},
+				}
+				ns.InvalidatePriceCache()
+				local rows80, best80, priced80, total80 = ns.BuildCrateRows({
+					search = expName,
+					bestOnly = true,
+					crateMode = "buy",
+					profFilter = "all",
+					unlockFilter = "all",
+				})
+				check(#rows80 >= 1 and best80 ~= nil and best80.reagentID == bExp.itemID,
+					"39g (CORE-080): BuildCrateRows bestOnly+search keeps matching bundle and sets bestOverallRow to matching row")
+				check(total80 == #rows80 and priced80 <= total80,
+					"39g (CORE-080): BuildCrateRows totalCombos/pricedCount reflect search-filtered rows only (total="
+						.. tostring(total80) .. ", rows=" .. tostring(#rows80) .. ")")
+				db.ahPrices = savedP
+				ns.InvalidatePriceCache()
+			end
+		end
+
+		local w1 = ns.WRITS and ns.WRITS[1]
+		local w2 = ns.WRITS and ns.WRITS[2]
+		if w1 and w2 then
+			local w2Name = ns.ItemName(w2.itemID, w2.name)
+			local savedP = db.ahPrices
+			db.ahPrices = {
+				["Normal-Horde"] = {
+					[w1.itemID] = { price = 100, qty = 5, at = nowTs },
+					[w1.requiredItemID] = { price = 10, qty = 50, at = nowTs },
+					[w2.itemID] = { price = 9000, qty = 5, at = nowTs },
+					[w2.requiredItemID] = { price = 500, qty = 50, at = nowTs },
+				},
+			}
+			ns.InvalidatePriceCache()
+			local wRows80, wBest80, wPriced80, wTotal80 = ns.BuildWritRows({
+				search = w2Name,
+				writMode = "buy",
+				profFilter = "all",
+				unlockFilter = "all",
+				statusFilter = "all",
+				ownedOnly = false,
+			})
+			check(#wRows80 == 1 and wBest80 ~= nil and wBest80.writID == w2.itemID,
+				"39g (CORE-080): BuildWritRows sets bestWritRow strictly from search-matched writs")
+			check(wTotal80 == 1 and wPriced80 == 1,
+				"39g (CORE-080): BuildWritRows totalWrits/pricedCount reflect search-matched writs only")
+			db.ahPrices = savedP
+			ns.InvalidatePriceCache()
+		end
+
+		-- FormatMoneyCompact non-themed fallback sign/color after rounding val > 0
+		local savedTheme80 = ns.Theme
+		ns.Theme = nil
+		local negZero = ns.FormatMoneyCompact(-0.4, true)
+		local posZero = ns.FormatMoneyCompact(0.4, true)
+		local negCostZero = ns.FormatMoneyCompact(-0.4, false)
+		local negCostOne = ns.FormatMoneyCompact(-1, false)
+		local negSignOne = ns.FormatMoneyCompact(-1, true)
+		ns.Theme = savedTheme80
+		check(negZero:sub(1, 1) ~= "-" and not negZero:find("|cff", 1, true),
+			"39g (CORE-080): FormatMoneyCompact fallback formats -0.4 without minus or color tag (got " .. tostring(negZero) .. ")")
+		check(posZero:sub(1, 1) ~= "+" and not posZero:find("|cff", 1, true),
+			"39g (CORE-080): FormatMoneyCompact fallback formats +0.4 without plus or color tag (got " .. tostring(posZero) .. ")")
+		check(negCostZero:sub(1, 1) ~= "-" and not negCostZero:find("|cff", 1, true),
+			"39g (CORE-080): FormatMoneyCompact fallback formats -0.4 cost without minus or green tag")
+		check(negCostOne:find("|cff33ff33-", 1, true) ~= nil,
+			"39g (CORE-080): FormatMoneyCompact fallback preserves green |cff33ff33 on negative cost -1")
+		check(negSignOne:find("|cffff5555-", 1, true) ~= nil,
+			"39g (CORE-080): FormatMoneyCompact fallback colors signed -1 red |cffff5555")
+	end
+
 	-- Restore section 39 state
 	ns.snapshotRaw = savedRaw39
 	ns.snapshotParsed = savedParsed39

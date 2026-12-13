@@ -787,9 +787,13 @@ do
     view:Layout(1600, 642)
     view:Refresh(true, 1794400000)
 
-    -- Hover smoke test on bestSaleStrip & kpiBest
+    -- Hover smoke test on bestSaleStrip & kpiBest (UI-102: suppressed when empty, shown when populated)
     view.bestPanel.bestSaleStrip:GetScript("OnEnter")(view.bestPanel.bestSaleStrip)
-    check(view.bestPanel.bestSaleStrip.hl:IsShown(), "bestSaleStrip OnEnter shows hover highlight")
+    check(not view.bestPanel.bestSaleStrip.hl:IsShown(), "UI-102: empty bestSaleStrip suppresses hover highlight")
+    view._state.summary = view._state.summary or {}
+    view._state.summary.bestSingleSale = { itemID = 13512, name = "Flask of Supreme Power", qty = 1, profit = 50000 }
+    view.bestPanel.bestSaleStrip:GetScript("OnEnter")(view.bestPanel.bestSaleStrip)
+    check(view.bestPanel.bestSaleStrip.hl:IsShown(), "bestSaleStrip OnEnter shows hover highlight when populated")
     view.bestPanel.bestSaleStrip:GetScript("OnLeave")(view.bestPanel.bestSaleStrip)
     check(not view.bestPanel.bestSaleStrip.hl:IsShown(), "bestSaleStrip OnLeave hides hover highlight")
 

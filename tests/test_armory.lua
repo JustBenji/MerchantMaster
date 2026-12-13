@@ -5565,6 +5565,246 @@ do
 			local cloakSub1 = ArmoryData.GetEnchantsForSlot("INVTYPE_CLOAK", 4, 1)
 			check(#cloakSub5 == #cloakSub1 and #cloakSub5 >= 17,
 				string.format("AH-044f: Cloak sub==5 matches all %d cloak enchants (sub==1 has %d)", #cloakSub5, #cloakSub1))
+
+			-- =================================================================================
+			-- Phase 5 Regression Suite: AH-062, AH-063, AH-064
+			-- =================================================================================
+
+			-- AH-062: Zero dead sets in ArmoryData.GetSets() & unconditional checkedCount == 0 rejection in BuildSetRows
+			local allSets62 = ArmoryData.GetSets()
+			local setCount62, missingRefCount62 = 0, 0
+			for _, sRec in pairs(allSets62) do
+				setCount62 = setCount62 + 1
+				check(type(sRec.items) == "table" and #sRec.items > 0, "AH-062: Set " .. tostring(sRec.setID) .. " has >= 1 item")
+				for _, pid in ipairs(sRec.items) do
+					if ArmoryData.GetItem(pid) == nil then
+						missingRefCount62 = missingRefCount62 + 1
+					end
+				end
+			end
+			check(setCount62 == 211 and missingRefCount62 == 0,
+				string.format("AH-062: ArmoryData.RAW_SETS has 211 live sets and 0 missing item refs (got sets=%d, missing=%d)", setCount62, missingRefCount62))
+			local origGetSets62 = ArmoryData.GetSets
+			ArmoryData.GetSets = function()
+				return {
+					[99991] = { setID = 99991, name = "Ghost SoD Set", items = { 9999901, 9999902 }, bonuses = { { threshold = 2, spellID = 1, text = "+10 SP" } } },
+					[41] = origGetSets62()[41],
+				}
+			end
+			local setsAll62 = ArmoryEngine.BuildSetRows("melee", { slots = {} }, { wearScope = "all", playerClass = "WARRIOR", econKey = testEcon })
+			local setsAble62 = ArmoryEngine.BuildSetRows("melee", { slots = {} }, { wearScope = "able", playerClass = "WARRIOR", econKey = testEcon })
+			ArmoryData.GetSets = origGetSets62
+			check(#setsAll62 == 1 and setsAll62[1].setID == 41 and #setsAble62 == 1 and setsAble62[1].setID == 41,
+				string.format("AH-062: BuildSetRows rejects checkedCount==0 sets unconditionally under wearScope='all' and 'able' (got all=%d, able=%d)", #setsAll62, #setsAble62))
+
+			-- AH-063(b): INVTYPE_RANGEDRIGHT subClassID labels & unified EQUIPLOC_LABELS
+			check(ArmoryEngine.GetSlotLabel("INVTYPE_RANGEDRIGHT", 19) == "Wand"
+				and ArmoryEngine.GetSlotLabel("INVTYPE_RANGEDRIGHT", 3) == "Gun"
+				and ArmoryEngine.GetSlotLabel("INVTYPE_RANGEDRIGHT", 18) == "Crossbow"
+				and ArmoryEngine.GetSlotLabel("INVTYPE_SHOULDER") == "Shldr"
+				and ArmoryEngine.GetSlotLabel("INVTYPE_WEAPONMAINHAND") == "MH"
+				and ArmoryEngine.GetSlotLabel("INVTYPE_WEAPONOFFHAND") == "OH"
+				and ArmoryEngine.GetSlotLabel("INVTYPE_HOLDABLE") == "OH",
+				"AH-063b: ArmoryEngine.GetSlotLabel distinguishes Wand/Gun/Crossbow and uses unified Shldr/MH/OH")
+			check(tHooks.slotLabelForRow({ equipLoc = "INVTYPE_RANGEDRIGHT", subClassID = 19 }) == "Wand"
+				and tHooks.slotLabelForRow({ equipLoc = "INVTYPE_RANGEDRIGHT", subClassID = 3 }) == "Gun"
+				and tHooks.slotLabelForRow({ equipLoc = "INVTYPE_RANGEDRIGHT", subClassID = 18 }) == "Crossbow"
+				and tHooks.slotLabelForRow({ equipLoc = "INVTYPE_SHOULDER" }) == "Shldr",
+				"AH-063b: UI_Armory slotLabelForRow matches ArmoryEngine.GetSlotLabel for Wand/Gun/Crossbow/Shldr")
+
+			-- AH-063(a): Wearable Now passes ownedItemIDs & equipped in filterOpts
+			local prevMode63 = tHooks.state.mode
+			local prevWS63 = tHooks.state.wearScope
+			local prevSlot63 = tHooks.state.selectedSlotID
+			local prevEnch63 = tHooks.state.enchantSlotID
+			local prevFilterAndSort = ArmoryEngine.FilterAndSort
+			local capturedFilterOpts63 = nil
+			ArmoryEngine.FilterAndSort = function(rowsArg, fOpts, sOpts)
+				capturedFilterOpts63 = fOpts
+				return prevFilterAndSort(rowsArg, fOpts, sOpts)
+			end
+			app.panel:Show()
+			app.setTab("armory")
+			tHooks.state.enchantSlotID = nil
+			tHooks.state.bisSubMode = "items"
+			app.armoryProvider.SetMode("bis")
+			app.armoryProvider.SetWearScope("now")
+			local ownedCtx63 = app.buildArmoryContext()
+			ownedCtx63.getOwnedCounts = function() return { [14136] = 1 } end
+			app.armoryProvider.Refresh(ownedCtx63)
+			ArmoryEngine.FilterAndSort = prevFilterAndSort
+			check(type(capturedFilterOpts63) == "table"
+				and type(capturedFilterOpts63.equipped) == "table"
+				and type(capturedFilterOpts63.ownedItemIDs) == "table"
+				and capturedFilterOpts63.ownedItemIDs[14136] == true,
+				"AH-063a: applyFiltersAndRender passes equipped and ownedItemIDs (14136=true) into FilterAndSort under wearScope='now'")
+
+			-- Verify Analytics.Inventory snapshot also populates resolveOwnedItemIDs
+			local prevLed63 = _G.MerchantMasterLedgerDB
+			local prevStoreDB63 = ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.db
+			local fakeLedger63 = { inventory = { [testChar] = { bags = { [18407] = 1 } } } }
+			_G.MerchantMasterLedgerDB = fakeLedger63
+			if ns.Analytics and ns.Analytics.Store then ns.Analytics.Store.db = fakeLedger63 end
+			local resolvedAn63 = tHooks.resolveOwnedItemIDs({ charKey = testChar, econKey = testEcon })
+			_G.MerchantMasterLedgerDB = prevLed63
+			if ns.Analytics and ns.Analytics.Store then ns.Analytics.Store.db = prevStoreDB63 end
+			check(type(resolvedAn63) == "table" and resolvedAn63[18407] == true,
+				"AH-063a: resolveOwnedItemIDs reads Analytics.Inventory current-char snapshot (18407=true)")
+
+			-- AH-063(c): Column-header sort remapping keyed on currentSortModeKey()
+			if tHooks.table and tHooks.table.headerBtnsByKey then
+				local totBtn = tHooks.table.headerBtnsByKey.totalPower
+				local costBtn = tHooks.table.headerBtnsByKey.costCopper
+				local slotBtn = tHooks.table.headerBtnsByKey.slotLabel
+				-- Sets mode: Total -> totalPower, Slot -> wornCount
+				app.armoryProvider.SetMode("bis")
+				if tHooks.bisSetsBtn and tHooks.bisSetsBtn._scripts and tHooks.bisSetsBtn._scripts.OnClick then
+					tHooks.bisSetsBtn._scripts.OnClick(tHooks.bisSetsBtn)
+				else
+					tHooks.state.bisSubMode = "sets"
+				end
+				tHooks.state.enchantSlotID = nil
+				if totBtn and totBtn._scripts and totBtn._scripts.OnClick then
+					totBtn._scripts.OnClick(totBtn)
+					check(tHooks.state.sortByMode.sets and tHooks.state.sortByMode.sets.col == "totalPower",
+						"AH-063c: Gear Sets Total click sorts by totalPower (got " .. tostring(tHooks.state.sortByMode.sets and tHooks.state.sortByMode.sets.col) .. ")")
+				end
+				if slotBtn and slotBtn._scripts and slotBtn._scripts.OnClick then
+					slotBtn._scripts.OnClick(slotBtn)
+					check(tHooks.state.sortByMode.sets and tHooks.state.sortByMode.sets.col == "wornCount",
+						"AH-063c: Gear Sets Slot click sorts by wornCount (got " .. tostring(tHooks.state.sortByMode.sets and tHooks.state.sortByMode.sets.col) .. ")")
+				end
+				-- Enchants entered from Sets/BiS/Cheap: Total -> totalPower, Min Cost -> costCopper, Slot -> slotLabel
+				app.armoryProvider.SelectEnchantSlot(1)
+				if totBtn and totBtn._scripts and totBtn._scripts.OnClick then
+					totBtn._scripts.OnClick(totBtn)
+					check(tHooks.state.sortByMode.enchants and tHooks.state.sortByMode.enchants.col == "totalPower",
+						"AH-063c: Enchants (from Sets/BiS) Total click sorts by totalPower")
+				end
+				if slotBtn and slotBtn._scripts and slotBtn._scripts.OnClick then
+					slotBtn._scripts.OnClick(slotBtn)
+					check(tHooks.state.sortByMode.enchants and tHooks.state.sortByMode.enchants.col == "slotLabel",
+						"AH-063c: Enchants (from Sets) Slot click sorts by slotLabel (not wornCount)")
+				end
+				tHooks.state.mode = "cheap"
+				if costBtn and costBtn._scripts and costBtn._scripts.OnClick then
+					costBtn._scripts.OnClick(costBtn)
+					check(tHooks.state.sortByMode.enchants and tHooks.state.sortByMode.enchants.col == "costCopper",
+						"AH-063c: Enchants (from Cheap) Min Cost click sorts by costCopper (not ahPrice)")
+				end
+				tHooks.state.enchantSlotID = nil
+			end
+
+			-- AH-063(d): Combat Stats summary bar renders role-aware cm.summaryMetrics
+			local prevSchool63 = tHooks.state.school
+			app.armoryProvider.SetSchool("healing")
+			local healBarTxt = tostring(tHooks.combatStatsFs and tHooks.combatStatsFs:GetText() or "")
+			check(healBarTxt:find("Heal", 1, true) ~= nil and healBarTxt:find("|cFFFFFFFF", 1, true) ~= nil,
+				"AH-063d: combatStatsFs renders cm.summaryMetrics for healing (got '" .. healBarTxt .. "')")
+			app.armoryProvider.SetSchool("ranged")
+			local rapBarTxt = tostring(tHooks.combatStatsFs and tHooks.combatStatsFs:GetText() or "")
+			check(rapBarTxt:find("RAP", 1, true) ~= nil,
+				"AH-063d: combatStatsFs renders cm.summaryMetrics for ranged (got '" .. rapBarTxt .. "')")
+			app.armoryProvider.SetSchool("tank")
+			local tankBarTxt = tostring(tHooks.combatStatsFs and tHooks.combatStatsFs:GetText() or "")
+			check(tankBarTxt:find("Def", 1, true) ~= nil,
+				"AH-063d: combatStatsFs renders cm.summaryMetrics for tank (got '" .. tankBarTxt .. "')")
+			app.armoryProvider.SetSchool(prevSchool63 or "shadow")
+
+			-- AH-063(e): Slot 17 set filter keeps INVTYPE_WEAPON dual-wield sets (e.g. 41 Dal'Rend's Arms)
+			app.armoryProvider.SetMode("bis")
+			app.armoryProvider.SetWearScope("all")
+			tHooks.state.bisSubMode = "sets"
+			tHooks.state.enchantSlotID = nil
+			tHooks.state.selectedSlotID = 17
+			tHooks.state.setRowsCache = nil
+			app.armoryProvider.Refresh(app.buildArmoryContext())
+			local foundDalRend17 = false
+			for _, sr in ipairs(tHooks.state.displayedRows or {}) do
+				if sr.setID == 41 then foundDalRend17 = true; break end
+			end
+			check(foundDalRend17, "AH-063e: Slot 17 Gear Sets keeps INVTYPE_WEAPON dual-wield set 41 (Dal'Rend's Arms)")
+			tHooks.state.selectedSlotID = prevSlot63
+			tHooks.state.enchantSlotID = prevEnch63
+			tHooks.state.mode = prevMode63 or "upgrades"
+			tHooks.state.wearScope = prevWS63 or "able"
+
+			-- AH-064(a): Special-case all_sp in showRowTooltip
+			local prevGT64 = _G.GameTooltip
+			local tipLines64 = {}
+			_G.GameTooltip = {
+				SetOwner = function() end,
+				SetText = function() end,
+				SetHyperlink = function() return false end,
+				SetItemByID = function() return false end,
+				AddLine = function(_, txt) tipLines64[#tipLines64 + 1] = tostring(txt) end,
+				AddDoubleLine = function(_, l, r) tipLines64[#tipLines64 + 1] = tostring(l) .. "=" .. tostring(r) end,
+				SetFrameStrata = function() end,
+				SetFrameLevel = function() end,
+				Show = function() end,
+				Hide = function() end,
+			}
+			app.armoryProvider.SetSchool("all_sp")
+			tHooks.showRowTooltip(tHooks.scanBtn, { name = "Test Staff", basePower = 10, schoolPower = 25, totalPower = 10, reqLv = 60, ilvl = 65 })
+			_G.GameTooltip = prevGT64
+			local foundAllSpLine64 = false
+			for _, ln in ipairs(tipLines64) do
+				if ln:find("10 Base SP (+25 Max School)", 1, true) ~= nil then
+					foundAllSpLine64 = true
+					break
+				end
+			end
+			check(foundAllSpLine64, "AH-064a: showRowTooltip special-cases all_sp as '10 Base SP (+25 Max School)'")
+			app.armoryProvider.SetSchool(prevSchool63 or "shadow")
+
+			-- AH-064(b): scanAgePill hides when rightW < 680 & compact strip btnSz clamps to [12,28] without overlap
+			app.armoryProvider.Layout(980, 620)
+			check(tHooks.scanAgePill and tHooks.scanAgePill.frame and not tHooks.scanAgePill.frame:IsShown(),
+				"AH-064b: scanAgePill hides when width=980 (rightW=640 < 680)")
+			app.armoryProvider.Layout(1080, 620)
+			check(tHooks.scanAgePill and tHooks.scanAgePill.frame and tHooks.scanAgePill.frame:IsShown(),
+				"AH-064b: scanAgePill shows when width=1080 (rightW=740 >= 680)")
+			app.armoryProvider.Layout(480, 620)
+			local sbHead480 = tHooks.compactSlotButtons and tHooks.compactSlotButtons[1]
+			local step480 = math.floor(math.max(200, 480 - 190) / 17)
+			check(sbHead480 and sbHead480:GetWidth() >= 12 and sbHead480:GetWidth() <= step480,
+				string.format("AH-064b: compact strip btnSz=%s fits inside step=%d at width=480 without collision",
+					tostring(sbHead480 and sbHead480:GetWidth()), step480))
+			app.armoryProvider.Layout(1080, 620)
+
+			-- AH-064(c): C.COLUMNS[1].hint, cold ArmoryDB.GetScanMeta, and Light-mode popover pal.glassHover
+			local nameColHint = tHooks.table and tHooks.table.columns and tHooks.table.columns[1] and tHooks.table.columns[1].hint or ""
+			check(nameColHint:find("Right-click / Alt+Click opens Deep Analysis", 1, true) ~= nil,
+				"AH-064c: C.COLUMNS[1].hint advertises 'Right-click / Alt+Click opens Deep Analysis'")
+
+			local coldMetaDB = {
+				armoryMinPrices = { ["Cold-Econ"] = { ["10025"] = "180000:1:" .. tostring(FIXED_DAY), ["10504:45:14340"] = "420000:1:" .. tostring(FIXED_DAY) } },
+				armoryMeta = { ["Cold-Econ"] = { completeSeq = 1, lastScanAt = FIXED_TS, isPartial = false } },
+			}
+			local coldMetaEnv = { ArmoryData = ArmoryData }
+			local loadDBChunk = assert(loadfile(testsDir .. "../ArmoryDB.lua"))
+			loadDBChunk("MerchantMaster", coldMetaEnv)
+			local prevColdDB = _G.MerchantMasterDB
+			_G.MerchantMasterDB = coldMetaDB
+			coldMetaEnv.ArmoryDB.Init(coldMetaDB)
+			local coldMeta = coldMetaEnv.ArmoryDB.GetScanMeta("Cold-Econ")
+			_G.MerchantMasterDB = prevColdDB
+			check(coldMeta and coldMeta.uniqueItems == 2 and coldMeta.totalVariants == 2,
+				string.format("AH-064c: Cold ArmoryDB.GetScanMeta builds base index and returns uniqueItems=2, totalVariants=2 (got %s/%s)",
+					tostring(coldMeta and coldMeta.uniqueItems), tostring(coldMeta and coldMeta.totalVariants)))
+
+			-- Light-mode popover highlight uses pal.glassHover (dark RGB, not hardcoded white)
+			local prevModeTheme64 = Theme and Theme.GetMode and Theme.GetMode() or "dark"
+			app.armoryProvider.ToggleColumnSettings(true)
+			if Theme and Theme.SetMode then Theme.SetMode("light") end
+			local pop64 = tHooks.colsPopover
+			local r1Hov = pop64 and pop64.rows and pop64.rows[1] and pop64.rows[1].lblHov
+			local hr, hg, hb = r1Hov and r1Hov._colorR, r1Hov and r1Hov._colorG, r1Hov and r1Hov._colorB
+			if hr == nil and r1Hov and r1Hov._color then hr, hg, hb = r1Hov._color[1], r1Hov._color[2], r1Hov._color[3] end
+			if Theme and Theme.SetMode then Theme.SetMode(prevModeTheme64) end
+			app.armoryProvider.ToggleColumnSettings(false)
+			check(r1Hov ~= nil and (hr == nil or hr < 0.5),
+				string.format("AH-064c: Popover highlight themed via pal.glassHover in Light Mode (r=%s)", tostring(hr)))
 		end
 	end
 

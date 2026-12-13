@@ -2093,6 +2093,102 @@ do
 	app.setMinimized(false)
 end
 
+-- 15. UI-099 & UI-100: Minimized scale clamp, Drawer relScale + opacity sync, lotScanTotal, UTF-8, Reload label, ClampRectInsets
+do
+	local st = MB.Ensure(panel, app)
+
+	-- UI-099(a): MinimizedBar.Sync() applies minimized scale clamp instead of keeping full-window 0.7288x
+	local origUIW, origUIH = UIParent.GetWidth, UIParent.GetHeight
+	local origWinScale = MerchantMasterDB.window and MerchantMasterDB.window.scale
+	MerchantMasterDB.window = MerchantMasterDB.window or {}
+	MerchantMasterDB.window.scale = 1.0
+	UIParent.GetWidth = function() return 1365 end
+	UIParent.GetHeight = function() return 768 end
+	panel:SetScale(0.7288)
+	app.setMinimizedStyle("pill")
+	app.setMinimized(true)
+	check(math.abs((panel:GetScale() or 0) - 1.0) < 0.001,
+		"UI-099: MinimizedBar.Sync() restores minimized Pill scale to 1.0 on 1365x768 instead of crushed 0.7288x")
+	-- Drawer inherits relScale and flips using scaled (DRAWER_H + 12) * relScale
+	panel:SetScale(0.8)
+	local origUIEff = UIParent.GetEffectiveScale
+	UIParent.GetEffectiveScale = function() return 1.0 end
+	local origPanelEff = panel.GetEffectiveScale
+	panel.GetEffectiveScale = function() return 0.8 end
+	local origPanelBot = panel.GetBottom
+	panel.GetBottom = function() return 240 end -- uiBottom = 192; 192 - (206+12)*0.8 = 17.6 >= 8 -> should NOT flip!
+	MB.OpenDrawer()
+	check(math.abs((st.drawer:GetScale() or 0) - 0.8) < 0.001 and st.drawer._flippedUp == false,
+		"UI-099: positionDrawer scales drawer to relScale (0.8) and uses scaled DRAWER_H for flip-up check")
+	-- Opacity sync in OpenDrawer(), Sync(), and Window.ApplyOpacity()
+	ns.Window.ApplyOpacity(panel, 45, false)
+	check(math.abs((st.drawer:GetAlpha() or 1) - 0.45) < 0.01,
+		"UI-099: Window.ApplyOpacity syncs drawer alpha to panel alpha (0.45)")
+	ns.Window.ApplyOpacity(panel, 100, false)
+	check(math.abs((st.drawer:GetAlpha() or 0) - 1.0) < 0.01,
+		"UI-099: Window.ApplyOpacity restores drawer alpha to 1.0")
+	MB.CloseDrawer()
+	panel.GetBottom = origPanelBot
+	panel.GetEffectiveScale = origPanelEff
+	UIParent.GetEffectiveScale = origUIEff
+	UIParent.GetWidth, UIParent.GetHeight = origUIW, origUIH
+	MerchantMasterDB.window.scale = origWinScale
+
+	-- UI-100(a): CollectAHStatus detects active Deep Lot Scan (app.lotScanTotal > 0)
+	local origLotTotal = app.lotScanTotal
+	app.lotScanTotal = 12
+	local ahLot = MB.CollectAHStatus(app)
+	check(ahLot.ahScanning == true and ahLot.ahStatus == "blue" and ahLot.ahText == "Scanning",
+		"UI-100: CollectAHStatus detects app.lotScanTotal > 0 as active scan")
+	app.lotScanTotal = origLotTotal
+
+	-- UI-100(b): UTF-8 codepoint boundary truncation (multi-byte middot/accented chars never split)
+	local origSyncStr = app.ui._statusSyncStr
+	app.ui._statusSyncStr = "AH 12m \194\183 Live\194\183Extra"
+	local ahUtf = MB.CollectAHStatus(app)
+	local lastByte = string.byte(ahUtf.ahText, #ahUtf.ahText)
+	check(lastByte and (lastByte < 128 or lastByte >= 192 or (string.byte(ahUtf.ahText, #ahUtf.ahText - 1) or 0) >= 192),
+		"UI-100: CollectAHStatus truncates UTF-8 on codepoint boundary without dangling continuation bytes")
+	app.ui._statusSyncStr = origSyncStr
+
+	-- UI-100(c): Shortened 'Reload' label, widened Strip/Pill cartBtn, and gated refreshBtn tooltip on not d.ahOpen
+	local rc = (app.ui.winChrome and app.ui.winChrome.ahRefresh) or app.ui.ahRefresh
+	local origStale = rc and rc.state and rc.state.staleForReload
+	if rc and rc.state then
+		rc.state.staleForReload = true
+		local ahReload = MB.CollectAHStatus(app)
+		check(ahReload.ahText == "Reload", "UI-100: staleForReload label shortened to 'Reload', got: " .. tostring(ahReload.ahText))
+		_G.AuctionHouseFrame:Show()
+		MB.Refresh()
+		st.pill.refreshBtn:GetScript("OnEnter")(st.pill.refreshBtn)
+		check(not tooltipContains("Left-click to reload UI") and tooltipContains("Click icon to scan live AH."),
+			"UI-100: refreshBtn tooltip omits 'Left-click to reload UI' when d.ahOpen is true")
+		st.pill.refreshBtn:GetScript("OnLeave")(st.pill.refreshBtn)
+		_G.AuctionHouseFrame:Hide()
+		MB.Refresh()
+		st.pill.refreshBtn:GetScript("OnEnter")(st.pill.refreshBtn)
+		check(tooltipContains("Left-click to reload UI"),
+			"UI-100: refreshBtn tooltip shows 'Left-click to reload UI' when d.ahOpen is false")
+		st.pill.refreshBtn:GetScript("OnLeave")(st.pill.refreshBtn)
+		rc.state.staleForReload = origStale
+	end
+	check((st.strip.cartBtn:GetWidth() or 0) == 130 and (st.pill.cartBtn:GetWidth() or 0) == 54,
+		"UI-100: Strip cartBtn widened to 130px and Pill cartBtn widened to 54px")
+
+	-- UI-100(d): SetClampRectInsets toggled on minimize/restore
+	local clampArgs = nil
+	local origSetClamp = panel.SetClampRectInsets
+	panel.SetClampRectInsets = function(_, l, r, t, b) clampArgs = { l, r, t, b } end
+	MB.Sync(panel, app)
+	check(clampArgs and clampArgs[1] == -4 and clampArgs[2] == 0 and clampArgs[3] == 6 and clampArgs[4] == -8,
+		"UI-100: MinimizedBar.Sync sets SetClampRectInsets(-4, 0, 6, -8) for medallion overhang")
+	MB.Hide()
+	check(clampArgs and clampArgs[1] == 0 and clampArgs[2] == 0 and clampArgs[3] == 0 and clampArgs[4] == 0,
+		"UI-100: MinimizedBar.Hide resets SetClampRectInsets(0, 0, 0, 0)")
+	panel.SetClampRectInsets = origSetClamp
+	app.setMinimized(false)
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

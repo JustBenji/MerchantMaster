@@ -48,6 +48,7 @@ function H.getPal()
 		text = { 1.0, 1.0, 1.0, 1.0 },
 		textSecondary = { 0.922, 0.922, 0.961, 0.62 },
 		textMuted = { 0.682, 0.682, 0.698, 1.0 },
+		textBlue = { 0.361, 0.722, 1.000, 1.0 },
 		accentBlue = { 0.000, 0.569, 1.000, 1.0 },
 		accentGreen = { 0.188, 0.820, 0.345, 1.0 },
 		accentRed = { 1.000, 0.380, 0.396, 1.0 },
@@ -85,7 +86,7 @@ end
 
 function H.resolveBlue(pal)
 	local p = pal or H.getPal()
-	return p.accentBlue or { 0.000, 0.569, 1.000, 1.0 }
+	return p.textBlue or p.accentBlue or { 0.000, 0.569, 1.000, 1.0 }
 end
 
 function H.swatch(col)
@@ -112,8 +113,6 @@ local function finiteNum(v, default)
 	return n
 end
 
-local BUY_GREEN = { 0.14, 0.84, 0.46, 1.0 }
-local SELL_RED = { 0.96, 0.30, 0.28, 1.0 }
 local REF_100_NORMAL = { { value = 100, label = "100 Normal" } }
 local REF_100_START = { { value = 100, label = "100 Start" } }
 local REF_100_SHORT = { { value = 100, label = "100" } }
@@ -121,6 +120,41 @@ local REF_MOOD_BANDS = {
 	{ value = 0.15, label = "+0.15 Sell" },
 	{ value = -0.15, label = "-0.15 Buy" },
 }
+
+function H.tintZones(zones, pal)
+	if type(zones) ~= "table" then return zones end
+	local p = pal or H.getPal()
+	local buyCol = p.accentGreen or { 0.188, 0.820, 0.345, 1.0 }
+	local sellCol = p.accentRed or { 1.000, 0.380, 0.396, 1.0 }
+	for i = 1, #zones do
+		local z = zones[i]
+		if type(z) == "table" then
+			z.color = (z.kind == "sell") and sellCol or buyCol
+		end
+	end
+	return zones
+end
+
+function H.sliceDisplayLabel(sl)
+	local base = (sl and sl.segLabel) or "All Realm"
+	if sl and sl.fallbackToAll then
+		return base .. " (All Realm fallback)"
+	end
+	return base
+end
+
+function H.updateVsBtnIdealWidth(vsBtn, segLabel)
+	if not vsBtn or not vsBtn.fs then return end
+	local lbl = "vs " .. tostring(segLabel or "Consumables")
+	vsBtn.fs:SetText(lbl)
+	if vsBtn.fs.SetWidth then vsBtn.fs:SetWidth(0) end
+	local tw = (vsBtn.fs.GetUnboundedStringWidth and vsBtn.fs:GetUnboundedStringWidth())
+		or (vsBtn.fs.GetStringWidth and vsBtn.fs:GetStringWidth()) or 0
+	if tw <= 1 then tw = #lbl * 6.4 end
+	vsBtn._idealWidth = math.max(72, math.ceil(tw + 18))
+	local curW = (vsBtn.GetWidth and vsBtn:GetWidth()) or vsBtn._idealWidth
+	if vsBtn.fs.SetWidth then vsBtn.fs:SetWidth(math.max(12, curW - 8)) end
+end
 
 local function fmtOneDec(v)
 	return string.format("%.1f", finiteNum(v, 0))
@@ -218,7 +252,7 @@ local function formatStudioBotTooltip(tip, pt)
 	local mTxt = H.plainMoodText(mv)
 	tip:AddLine(tostring(pt.day or pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
 	H.addColorRow(tip, mc, "Total Action (" .. mTxt .. "):", H.formatRate(pt.value) .. "/h", mc, tpal)
-	H.addColorRow(tip, tpal.accentGreen, "Est. Sold / h:", H.formatRate(finiteNum(pt.sold, 0)), nil, tpal)
+	H.addColorRow(tip, tpal.accentGreen, "Sold Flow (in Action) / h:", H.formatRate(finiteNum(pt.sold, 0)), nil, tpal)
 	H.addColorRow(tip, tpal.accentBlue, "New Listings / h:", H.formatRate(finiteNum(pt.newQ, 0)), nil, tpal)
 	H.addColorRow(tip, tpal.accentOrange, "Cancelled / h:", H.formatRate(finiteNum(pt.canc, 0)), nil, tpal)
 	H.addColorRow(tip, tpal.accentRed, "Expired / h:", H.formatRate(finiteNum(pt.exp, 0)), nil, tpal)
@@ -251,7 +285,7 @@ local function formatCycleBotTooltip(tip, pt)
 	tip:AddLine("Hour " .. (pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
 	H.addColorRow(tip, fc, "What Dominates:", domText, fc, tpal)
 	H.addColorRow(tip, tpal.accentBlue, "New Listings / h:", H.formatRate(pt.newQ), nil, tpal)
-	H.addColorRow(tip, tpal.accentGreen, "Est. Sold / h:", H.formatRate(pt.sold), nil, tpal)
+	H.addColorRow(tip, tpal.accentGreen, "Sold Flow (in Action) / h:", H.formatRate(pt.sold), nil, tpal)
 	H.addColorRow(tip, tpal.accentOrange, "Cancelled / h:", H.formatRate(pt.canc), nil, tpal)
 	H.addColorRow(tip, tpal.accentRed, "Expired / h:", H.formatRate(pt.exp), nil, tpal)
 	H.addColorRow(tip, netCol, "Net Stock Flow / h:", H.formatSignedNum(netVal, "%+.1f"), nil, tpal)
@@ -264,7 +298,7 @@ local function formatDeckActTooltip(tip, pt)
 	tip:AddLine(tostring(pt.day or pt.label or ""), tpal.accentBlue[1], tpal.accentBlue[2], tpal.accentBlue[3])
 	H.addColorRow(tip, mc, "Market Mood:", string.format("%s (%+.2f)", H.plainMoodText(mv), mv), mc, tpal)
 	H.addColorRow(tip, mc, "Total AH Action:", H.formatRate(pt.value) .. "/h", mc, tpal)
-	H.addColorRow(tip, tpal.accentGreen, "Est. Sold:", H.formatRate(finiteNum(pt.sold, 0)), nil, tpal)
+	H.addColorRow(tip, tpal.accentGreen, "Sold Flow (in Action) / h:", H.formatRate(finiteNum(pt.sold, 0)), nil, tpal)
 	H.addColorRow(tip, tpal.accentBlue, "New:", H.formatRate(finiteNum(pt.newQ, 0)), nil, tpal)
 	H.addColorRow(tip, tpal.accentOrange, "Cancelled / Exp:", string.format("%s / %s", H.formatRate(finiteNum(pt.canc, 0)), H.formatRate(finiteNum(pt.exp, 0))), nil, tpal)
 end
@@ -341,13 +375,13 @@ function H.moodColor(pal, moodNum, label)
 		return H.resolveBlue(p), "blue"
 	end
 	local s = tostring(label or ""):lower()
-	if s:find("buyer") or s:find("cheap") or s:find("buy") or s:find("flood") or s:find("oversupply") then
+	if s:find("buyer") or s:find("cheap") or s:find("buy") or s:find("flood") or s:find("oversupply") or s:find("high") then
 		return p.accentGreen, "green"
-	elseif s:find("seller") or s:find("spike") or s:find("sell") or s:find("drain") or s:find("scarcity") then
+	elseif s:find("seller") or s:find("spike") or s:find("sell") or s:find("drain") or s:find("scarcity") or s:find("thin") or s:find("scarce") then
 		return p.accentRed, "red"
 	elseif s:find("low") or s:find("quiet") or s:find("slow") then
 		return H.resolveBlue(p), "blue"
-	elseif s:find("elevated") or s:find("high") or s:find("busy") or s:find("active") or s:find("peak") then
+	elseif s:find("elevated") or s:find("busy") or s:find("active") or s:find("peak") then
 		return p.accentOrange, "orange"
 	end
 	return H.resolveBlue(p), "blue"
@@ -494,7 +528,12 @@ function H.makePillButton(parent, label, minW, height)
 
 	local hl = btn:CreateTexture(nil, "HIGHLIGHT")
 	hl:SetAllPoints(btn)
-	hl:SetColorTexture(1, 1, 1, 0.08)
+	if pal.mode == "light" then
+		hl:SetColorTexture(0, 0, 0, 0.06)
+	else
+		hl:SetColorTexture(1, 1, 1, 0.08)
+	end
+	btn._hlTex = hl
 
 	local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	fs:SetWordWrap(false)
@@ -581,6 +620,13 @@ function H.stylePillButton(btn, active, accent)
 			btn._bgTex:SetColorTexture(bg[1], bg[2], bg[3], isLight and 0.65 or 0.78)
 		end
 	end
+	if btn._hlTex then
+		if isLight then
+			btn._hlTex:SetColorTexture(0, 0, 0, 0.06)
+		else
+			btn._hlTex:SetColorTexture(1, 1, 1, 0.08)
+		end
+	end
 	if active then
 		btn._accentBar:SetColorTexture(ac[1], ac[2], ac[3], 0.95)
 		btn._accentBar:Show()
@@ -663,6 +709,23 @@ function H.buildGuideModal(root, mod)
 		modal:SetPoint("CENTER", 0, 0)
 		modal:SetFrameStrata("DIALOG")
 		modal:EnableMouse(true)
+		local pal0 = H.getPal()
+		if t and t.NineApple then
+			modal._fbSurf = t.NineApple(modal, "glass_r10", "winBg", "border", { noSpecular = true })
+		else
+			local fbBg = modal:CreateTexture(nil, "BACKGROUND", nil, 0)
+			fbBg:SetAllPoints(modal)
+			local c = pal0.winBg or { 0.11, 0.11, 0.12, 0.99 }
+			fbBg:SetColorTexture(c[1], c[2], c[3], c[4] or 0.98)
+			modal._fbBg = fbBg
+		end
+		local fbTitle = modal:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		fbTitle:SetPoint("TOPLEFT", 14, -12)
+		fbTitle:SetPoint("TOPRIGHT", -76, -12)
+		fbTitle:SetJustifyH("LEFT")
+		H.safeFont(fbTitle, 13, "semibold")
+		fbTitle:SetText("How Realm Market Works - Plain English Guide")
+		modal._fbTitleFs = fbTitle
 		modal.closeBtn = H.makePillButton(modal, "Close", 60, 22)
 		modal.closeBtn:SetPoint("TOPRIGHT", -10, -10)
 		modal.closeBtn:SetScript("OnClick", function() modal:Hide() end)
@@ -701,18 +764,18 @@ function H.buildGuideModal(root, mod)
 	end)
 	sf:SetScript("OnMouseWheel", function(_, delta)
 		local cur = (sb.GetValue and sb:GetValue()) or 0
-		local _, hi = 0, 260
-		if sb.GetMinMaxValues then _, hi = sb:GetMinMaxValues() end
-		if sb.SetValue then sb:SetValue(math.max(0, math.min(hi or 260, cur - delta * 36))) end
+		local hi = modal._maxScroll or 0
+		if sb.GetMinMaxValues then
+			local _, sbHi = sb:GetMinMaxValues()
+			if sbHi ~= nil then hi = sbHi end
+		end
+		if sb.SetValue then sb:SetValue(math.max(0, math.min(hi, cur - delta * 36))) end
 	end)
 
 	local cards, rowRefs = {}, {}
-	local y = -2
 	local sections = (mod and mod.GetGuideSections) and mod.GetGuideSections() or {}
 	for _, sec in ipairs(sections) do
 		local c = H.makeStudioCard(sc, "cardBg", sec.accent or "gold")
-		c:SetPoint("TOPLEFT", sc, "TOPLEFT", 0, y)
-		c:SetPoint("TOPRIGHT", sc, "TOPRIGHT", 0, y)
 		local hdr = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		hdr:SetPoint("TOPLEFT", 12, -8)
 		hdr:SetPoint("TOPRIGHT", -12, -8)
@@ -720,42 +783,82 @@ function H.buildGuideModal(root, mod)
 		H.safeFont(hdr, 11, "semibold")
 		hdr:SetText(sec.title)
 		c.hdr = hdr
+		c._rows = {}
 
-		local ry = -28
 		for _, r in ipairs(sec.rows or {}) do
 			local sw = c:CreateTexture(nil, "ARTWORK", nil, 2)
 			sw:SetSize(10, 10)
-			sw:SetPoint("TOPLEFT", c, "TOPLEFT", 14, ry - 2)
 			local tFs = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			tFs:SetPoint("TOPLEFT", sw, "TOPRIGHT", 8, 2)
-			tFs:SetPoint("TOPRIGHT", c, "TOPRIGHT", -12, ry)
 			tFs:SetJustifyH("LEFT")
 			H.safeFont(tFs, 11, "semibold")
 			tFs:SetText(r.term)
 
 			local bFs = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			bFs:SetPoint("TOPLEFT", tFs, "BOTTOMLEFT", 0, -2)
-			bFs:SetPoint("TOPRIGHT", c, "TOPRIGHT", -14, ry - 15)
 			bFs:SetJustifyH("LEFT")
 			bFs:SetWordWrap(true)
 			H.safeFont(bFs, 10, "regular")
 			bFs:SetText(r.text)
 
-			local linesEst = math.max(1, math.ceil(#(r.text or "") / 78))
-			local rowH = 22 + linesEst * 13
-			ry = ry - rowH
-			rowRefs[#rowRefs + 1] = { sw = sw, tFs = tFs, bFs = bFs, badge = r.badge }
+			local rowObj = { sw = sw, tFs = tFs, bFs = bFs, badge = r.badge, text = r.text or "" }
+			c._rows[#c._rows + 1] = rowObj
+			rowRefs[#rowRefs + 1] = rowObj
 		end
-		local cardH = math.abs(ry) + 8
-		c:SetHeight(cardH)
-		y = y - cardH - 8
 		cards[#cards + 1] = c
 	end
-	local contentH = math.abs(y) + 12
-	sc:SetHeight(contentH)
-	local maxScroll = math.max(0, contentH - 410)
-	if sb.SetMinMaxValues then sb:SetMinMaxValues(0, maxScroll) end
-	sb:SetShown(maxScroll > 0)
+
+	local function layoutGuide()
+		local sfW = (sf.GetWidth and finiteNum(sf:GetWidth(), 0)) or 0
+		local scW = (sfW > 100) and sfW or 580
+		sc:SetWidth(scW)
+		local textW = math.max(200, scW - 46)
+		local charsPerLine = math.max(40, math.floor(textW / 6.2))
+		local y = -2
+		for _, c in ipairs(cards) do
+			c:ClearAllPoints()
+			c:SetPoint("TOPLEFT", sc, "TOPLEFT", 0, y)
+			c:SetPoint("TOPRIGHT", sc, "TOPRIGHT", 0, y)
+			local ry = -28
+			for _, r in ipairs(c._rows or {}) do
+				r.sw:ClearAllPoints()
+				r.sw:SetPoint("TOPLEFT", c, "TOPLEFT", 14, ry - 2)
+				r.tFs:ClearAllPoints()
+				r.tFs:SetPoint("TOPLEFT", r.sw, "TOPRIGHT", 8, 2)
+				r.tFs:SetPoint("RIGHT", c, "RIGHT", -12, 0)
+				if r.tFs.SetWidth then r.tFs:SetWidth(textW) end
+				r.bFs:ClearAllPoints()
+				r.bFs:SetPoint("TOPLEFT", r.tFs, "BOTTOMLEFT", 0, -2)
+				r.bFs:SetPoint("RIGHT", c, "RIGHT", -14, 0)
+				if r.bFs.SetWidth then r.bFs:SetWidth(textW) end
+				local termH = (r.tFs.GetStringHeight and finiteNum(r.tFs:GetStringHeight(), 0)) or 0
+				if termH <= 1 then termH = 14 end
+				local bodyH = (r.bFs.GetStringHeight and finiteNum(r.bFs:GetStringHeight(), 0)) or 0
+				if bodyH <= 1 then
+					bodyH = math.max(1, math.ceil(#r.text / charsPerLine)) * 13
+				end
+				local rowH = math.max(30, math.ceil(termH + 2 + bodyH + 8))
+				ry = ry - rowH
+			end
+			local cardH = math.abs(ry) + 8
+			c:SetHeight(cardH)
+			y = y - cardH - 8
+		end
+		local contentH = math.abs(y) + 12
+		sc:SetHeight(contentH)
+		local sfH = (sf.GetHeight and finiteNum(sf:GetHeight(), 0)) or 0
+		if sfH <= 1 then sfH = 410 end
+		local maxScroll = math.max(0, math.ceil(contentH - sfH))
+		modal._maxScroll = maxScroll
+		if sb.SetMinMaxValues then sb:SetMinMaxValues(0, maxScroll) end
+		if sb.GetValue and sb.SetValue then
+			local curVal = finiteNum(sb:GetValue(), 0)
+			if curVal > maxScroll then sb:SetValue(maxScroll) end
+		end
+		sb:SetShown(maxScroll > 0)
+	end
+	layoutGuide()
+	if sf.HookScript then
+		sf:HookScript("OnSizeChanged", layoutGuide)
+	end
 
 	local function paintModal()
 		local pal = H.getPal()
@@ -767,10 +870,19 @@ function H.buildGuideModal(root, mod)
 			orange = pal.accentOrange,
 			purple = pal.accentPurple,
 			band = { blueCol[1], blueCol[2], blueCol[3], 0.45 },
-			dot_green = { 0.14, 0.84, 0.46, 1.0 },
-			dot_red = { 0.96, 0.30, 0.28, 1.0 },
+			dot_green = pal.accentGreen,
+			dot_red = pal.accentRed,
 		}
 		local hc = H.headerGold(pal)
+		if modal._fbSurf and modal._fbSurf.UpdateTheme then
+			pcall(modal._fbSurf.UpdateTheme, modal._fbSurf, "winBg", "border")
+		elseif modal._fbBg then
+			local bg = pal.winBg or { 0.11, 0.11, 0.12, 0.99 }
+			modal._fbBg:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.98)
+		end
+		if modal._fbTitleFs then
+			modal._fbTitleFs:SetTextColor(hc[1], hc[2], hc[3], 1)
+		end
 		for _, c in ipairs(cards) do
 			H.paintStudioCard(c, pal, c._rmAccentKey)
 			c.hdr:SetTextColor(hc[1], hc[2], hc[3], 1)
@@ -783,16 +895,26 @@ function H.buildGuideModal(root, mod)
 			r.bFs:SetTextColor(scCol[1], scCol[2], scCol[3], scCol[4] or 1)
 		end
 		H.stylePillButton(gotItBtn, true, blueCol)
-		if modal.closeBtn and modal.closeBtn._mmPaint then modal.closeBtn._mmPaint() end
+		if modal.closeBtn then
+			if modal.closeBtn._mmPaint then
+				modal.closeBtn._mmPaint()
+			elseif modal.closeBtn._accentBar then
+				H.stylePillButton(modal.closeBtn, false, blueCol)
+			end
+		end
 	end
 
 	paintModal()
 	modal._paintModal = paintModal
+	modal._layoutGuide = layoutGuide
+	modal._sf = sf
+	modal._sb = sb
 	modal._cards = cards
 	modal._rowRefs = rowRefs
 	modal._dirtyTheme = false
 	if modal.HookScript then
 		modal:HookScript("OnShow", function()
+			layoutGuide()
 			if modal._dirtyTheme then
 				modal._dirtyTheme = false
 				paintModal()
@@ -878,6 +1000,7 @@ function RM.Create(parent, _ctx)
 		layoutDirty = { studio = true, cycle = true, cmp = true, deck = true, inversion = true },
 		layoutBarsW = 0,
 		layoutBarsCompare = nil,
+		layoutBarsCmpSeg = nil,
 		renderSig = {},
 		renderSliceRef = {},
 		kpiSig = nil,
@@ -919,6 +1042,9 @@ function RM.Create(parent, _ctx)
 			tip:AddLine("Run an AH scan or sync MerchantMaster_Snapshots to populate Realm Market history.", 0.78, 0.82, 0.88, true)
 		elseif sl.isFallback then
 			H.addColorRow(tip, tpal.accentOrange, "Source:", "Local AH Scan (1 point)", nil, tpal)
+			if sl.fallbackToAll then
+				H.addColorRow(tip, tpal.accentOrange, "Segment Fallback:", string.format("No %s data - showing All Realm", tostring(sl.segLabel or "segment")), tpal.accentOrange, tpal)
+			end
 			tip:AddLine("Sync MerchantMaster_Snapshots to unlock 30-day hourly history, Buy/Sell ranges, and hourly demand.", 0.78, 0.82, 0.88, true)
 		else
 			local shownCount = #(sl.points or {})
@@ -929,6 +1055,9 @@ function RM.Create(parent, _ctx)
 			H.addColorRow(tip, tpal.accentGreen, "Source:", "MerchantMaster_Snapshots", nil, tpal)
 			H.addColorRow(tip, tpal.accentBlue, "Latest Update:", H.formatAge(sl.latestTs or sl.updatedAt or 0), nil, tpal)
 			H.addColorRow(tip, tpal.textSecondary, "Points Shown:", ptsText, nil, tpal)
+			if sl.fallbackToAll then
+				H.addColorRow(tip, tpal.accentOrange, "Segment Fallback:", string.format("No %s data - showing All Realm", tostring(sl.segLabel or "segment")), tpal.accentOrange, tpal)
+			end
 		end
 	end)
 
@@ -1041,11 +1170,16 @@ function RM.Create(parent, _ctx)
 
 	H.attachTooltip(kpis[1], function(tip)
 		local sl = state.lastSlice
-		local cur = sl and sl.cur or {}
 		local tpal = H.getTooltipPal()
 		local gCol = H.tooltipGold(tpal)
-		local pCol = select(1, H.moodColor(tpal, nil, cur.pReg))
 		tip:AddLine("Price Index (7-Day Normal = 100)", gCol[1], gCol[2], gCol[3])
+		if not (sl and sl.hasData) then
+			H.addColorRow(tip, tpal.accentOrange, "Status:", "No Realm Market Data", tpal.accentOrange, tpal)
+			tip:AddLine("Run an AH scan or sync MerchantMaster_Snapshots to populate this metric.", 0.78, 0.82, 0.88, true)
+			return
+		end
+		local cur = sl.cur or {}
+		local pCol = select(1, H.moodColor(tpal, nil, cur.pReg))
 		H.addColorRow(tip, tpal.accentBlue, "Current Price:", string.format("%.1f (%s, z %+.2f)", cur.idx or 100, tostring(cur.pReg or "Normal"), cur.pZH or 0), pCol, tpal)
 		H.addColorRow(tip, tpal.textSecondary, "7-Day Baseline:", string.format("%+.2f vs normal", cur.pZ7 or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentOrange, "Same Hour (7d):", string.format("%+.2f vs this hour", cur.pZH or 0), nil, tpal)
@@ -1054,10 +1188,15 @@ function RM.Create(parent, _ctx)
 	end)
 	H.attachTooltip(kpis[2], function(tip)
 		local sl = state.lastSlice
-		local cur = sl and sl.cur or {}
 		local tpal = H.getTooltipPal()
 		local gCol = H.tooltipGold(tpal)
 		tip:AddLine("Active Lots (Auction Listings)", gCol[1], gCol[2], gCol[3])
+		if not (sl and sl.hasData) then
+			H.addColorRow(tip, tpal.accentOrange, "Status:", "No Realm Market Data", tpal.accentOrange, tpal)
+			tip:AddLine("Run an AH scan or sync MerchantMaster_Snapshots to populate this metric.", 0.78, 0.82, 0.88, true)
+			return
+		end
+		local cur = sl.cur or {}
 		H.addColorRow(tip, tpal.accentOrange, "Lots on AH:", H.formatInt(cur.lots or 0), nil, tpal)
 		H.addColorRow(tip, tpal.textSecondary, "Same Hour (7d):", string.format("%s (z %+.2f)", tostring(cur.sReg or "Normal"), cur.sZH or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentBlue, "vs 7-Day Baseline:", string.format("%+.2f", cur.sZ7 or 0), nil, tpal)
@@ -1065,10 +1204,20 @@ function RM.Create(parent, _ctx)
 	end)
 	H.attachTooltip(kpis[3], function(tip)
 		local sl = state.lastSlice
-		local cur = sl and sl.cur or {}
 		local tpal = H.getTooltipPal()
 		local gCol = H.tooltipGold(tpal)
 		tip:AddLine("Estimated Sales Speed (Per Hour)", gCol[1], gCol[2], gCol[3])
+		if not (sl and sl.hasData) then
+			H.addColorRow(tip, tpal.accentOrange, "Status:", "No Realm Market Data", tpal.accentOrange, tpal)
+			tip:AddLine("Run an AH scan or sync MerchantMaster_Snapshots to populate this metric.", 0.78, 0.82, 0.88, true)
+			return
+		end
+		if sl.isFallback then
+			H.addColorRow(tip, tpal.accentOrange, "Est. Units Sold / Hr:", "Live Scan (needs Snapshots)", tpal.accentOrange, tpal)
+			tip:AddLine("Live AH Scan holds a single snapshot. Sync MerchantMaster_Snapshots to estimate hourly sales velocity.", 0.78, 0.82, 0.88, true)
+			return
+		end
+		local cur = sl.cur or {}
 		H.addColorRow(tip, tpal.accentGreen, "Est. Units Sold / Hr:", H.formatRate(cur.vel or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentBlue, "Distinct Items Moving:", H.formatInt(cur.mov or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentOrange, "vs This Hour (7d):", string.format("%s (z %+.2f)", tostring(cur.vReg or "Normal"), cur.vZH or 0), nil, tpal)
@@ -1076,14 +1225,19 @@ function RM.Create(parent, _ctx)
 	end)
 	H.attachTooltip(kpis[4], function(tip)
 		local sl = state.lastSlice
-		local cur = sl and sl.cur or {}
 		local tpal = H.getTooltipPal()
 		local gCol = H.tooltipGold(tpal)
+		tip:AddLine("Market Mood (Who Has the Advantage)", gCol[1], gCol[2], gCol[3])
+		if not (sl and sl.hasData) then
+			H.addColorRow(tip, tpal.accentOrange, "Status:", "No Realm Market Data", tpal.accentOrange, tpal)
+			tip:AddLine("Run an AH scan or sync MerchantMaster_Snapshots to populate this metric.", 0.78, 0.82, 0.88, true)
+			return
+		end
+		local cur = sl.cur or {}
 		local mCol = select(1, H.moodColor(tpal, cur.mood, cur.mLbl))
 		local pMood = H.plainMoodText(cur.mood, cur.mLbl)
-		tip:AddLine("Market Mood (Who Has the Advantage)", gCol[1], gCol[2], gCol[3])
 		H.addColorRow(tip, mCol, "Current Mood:", string.format("%s (%+.2f)", pMood, cur.mood or 0), mCol, tpal)
-		H.addColorRow(tip, tpal.accentBlue, "Total AH Action / Hr:", H.formatRate(cur.act or 0), nil, tpal)
+		H.addColorRow(tip, tpal.accentBlue, "Total AH Action / Hr:", sl.isFallback and "Live Scan (needs Snapshots)" or H.formatRate(cur.act or 0), nil, tpal)
 		H.addColorRow(tip, tpal.accentGreen, "Green (Buyer's Market):", "Good to BUY - prices low, heavy stock.", nil, tpal)
 		H.addColorRow(tip, tpal.accentRed, "Red (Seller's Market):", "Good to SELL - prices high, scarce stock.", nil, tpal)
 	end)
@@ -1157,6 +1311,7 @@ function RM.Create(parent, _ctx)
 		local rHl = rb:CreateTexture(nil, "HIGHLIGHT")
 		rHl:SetAllPoints(rb)
 		rHl:SetColorTexture(1, 1, 1, 0.07)
+		rb._hlTex = rHl
 		rb.cells = {}
 		for ci, col in ipairs(cmpCols) do
 			local fs = rb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1242,11 +1397,11 @@ function RM.Create(parent, _ctx)
 	end
 
 	local function layoutBars(barW)
-		local w = math.max(500, tonumber(barW) or 880)
+		local w = math.max(100, tonumber(barW) or 880)
 		local gap = (w < 840) and 2 or 4
 		local rightPad = 8
 		local freshGap = (w < 640) and 4 or 6
-		local fw = (w < 620) and 76 or ((w < 800) and 92 or 124)
+		local fw = (w < 460) and 56 or ((w < 620) and 76 or ((w < 800) and 92 or 124))
 		freshBtn:SetSize(fw, 22)
 		freshBtn:ClearAllPoints()
 		freshBtn:SetPoint("RIGHT", viewBar, "RIGHT", -rightPad, 0)
@@ -1279,7 +1434,7 @@ function RM.Create(parent, _ctx)
 		for i = 1, #mod.VIEWS do
 			rawViewSum = rawViewSum + (viewBtns[i]._idealWidth or 84)
 		end
-		local availViewW = math.max(100, (w - rightUsed) - 8 - (gap + 2) - ((#mod.VIEWS - 1) * gap))
+		local availViewW = math.max(40, (w - rightUsed) - 8 - (gap + 2) - ((#mod.VIEWS - 1) * gap))
 		local viewScale = math.min(1.0, availViewW / math.max(1, rawViewSum))
 		local minViewW = math.min(44, math.floor(availViewW / math.max(1, #mod.VIEWS)))
 		local viewWidths, sumViewW = {}, 0
@@ -1291,7 +1446,7 @@ function RM.Create(parent, _ctx)
 		if sumViewW > availViewW and sumViewW > 0 then
 			local shrink = availViewW / sumViewW
 			for i = 1, #mod.VIEWS do
-				viewWidths[i] = math.max(24, math.floor(viewWidths[i] * shrink))
+				viewWidths[i] = math.max(16, math.floor(viewWidths[i] * shrink))
 			end
 		end
 		local vx = 8
@@ -1305,7 +1460,8 @@ function RM.Create(parent, _ctx)
 		end
 
 		local vsShown = (state.viewKey == "compare")
-		local vsW = vsShown and ((w < 620) and 88 or math.max(96, math.min(138, vsBtn._idealWidth or 122))) or 0
+		local vsIdeal = vsBtn._idealWidth or 122
+		local vsW = vsShown and ((w < 620) and math.min(88, vsIdeal) or math.max(72, math.min(148, vsIdeal))) or 0
 		if vsShown then
 			setPillSize(vsBtn, vsW, 20)
 			vsBtn:ClearAllPoints()
@@ -1316,7 +1472,7 @@ function RM.Create(parent, _ctx)
 			rawSegSum = rawSegSum + (segBtns[i]._idealWidth or 68)
 		end
 		local segRightPad = vsShown and (vsW + 12) or 8
-		local availSegW = math.max(120, w - 8 - segRightPad - ((#mod.SEGMENTS - 1) * gap))
+		local availSegW = math.max(60, w - 8 - segRightPad - ((#mod.SEGMENTS - 1) * gap))
 		local segScale = math.min(1.0, availSegW / math.max(1, rawSegSum))
 		local minSegW = math.min(36, math.floor(availSegW / math.max(1, #mod.SEGMENTS)))
 		local segWidths, sumSegW = {}, 0
@@ -1328,7 +1484,7 @@ function RM.Create(parent, _ctx)
 		if sumSegW > availSegW and sumSegW > 0 then
 			local shrink = availSegW / sumSegW
 			for i = 1, #mod.SEGMENTS do
-				segWidths[i] = math.max(22, math.floor(segWidths[i] * shrink))
+				segWidths[i] = math.max(16, math.floor(segWidths[i] * shrink))
 			end
 		end
 		local sx = 8
@@ -1342,6 +1498,7 @@ function RM.Create(parent, _ctx)
 		end
 		state.layoutBarsW = w
 		state.layoutBarsCompare = vsShown
+		state.layoutBarsCmpSeg = vsShown and state.cmpSegKey or nil
 	end
 
 	local function paintControls()
@@ -1371,7 +1528,7 @@ function RM.Create(parent, _ctx)
 		H.stylePillButton(helpBtn, root._guideModal and root._guideModal:IsShown(), pal.gold or pal.accentOrange)
 		vsBtn:SetShown(state.viewKey == "compare")
 		if vsBtn:IsShown() then
-			vsBtn.fs:SetText("vs " .. (mod.SEG_LABELS[state.cmpSegKey] or "Consumables"))
+			H.updateVsBtnIdealWidth(vsBtn, mod.SEG_LABELS[state.cmpSegKey] or "Consumables")
 			H.stylePillButton(vsBtn, true, pal.accentPurple or pal.accentOrange)
 		end
 		local mc = pal.textMuted or pal.textSecondary
@@ -1407,23 +1564,32 @@ function RM.Create(parent, _ctx)
 			kpis[i].titleFs:SetTextColor(mc[1], mc[2], mc[3], 1.0)
 			kpis[i].subFs:SetTextColor(sc[1], sc[2], sc[3], sc[4] or 1.0)
 		end
+		local fbAllTag = sl.fallbackToAll and " | All Realm" or ""
 		kpis[1].valFs:SetText(string.format("%.1f", cur.idx or 100))
 		kpis[1].valFs:SetTextColor(pCol[1], pCol[2], pCol[3], 1.0)
-		kpis[1].subFs:SetText(isFb and string.format("%s | Live Scan", tostring(cur.pReg or "Normal"))
-			or string.format("%s | z %s (7d hr)", tostring(cur.pReg or "Normal"), H.formatSignedNum(cur.pZH, "%+.1f")))
+		kpis[1].subFs:SetText((isFb and string.format("%s | Live Scan", tostring(cur.pReg or "Normal"))
+			or string.format("%s | z %s (7d hr)", tostring(cur.pReg or "Normal"), H.formatSignedNum(cur.pZH, "%+.1f"))) .. fbAllTag)
 
 		kpis[2].valFs:SetText(H.formatInt(cur.lots or 0))
 		kpis[2].valFs:SetTextColor(sCol[1], sCol[2], sCol[3], 1.0)
 		kpis[2].subFs:SetText(isFb and string.format("%s | Live Scan", tostring(cur.sReg or "Normal"))
 			or string.format("%s | z %s (7d hr)", tostring(cur.sReg or "Normal"), H.formatSignedNum(cur.sZH, "%+.1f")))
 
-		kpis[3].valFs:SetText(H.formatRate(cur.vel or 0) .. "/h")
-		kpis[3].valFs:SetTextColor(vCol[1], vCol[2], vCol[3], 1.0)
-		kpis[3].subFs:SetText(string.format("%s | %d items selling", tostring(cur.vReg or "Normal"), cur.mov or 0))
+		if isFb then
+			local muted = pal.textMuted or pal.textSecondary
+			kpis[3].valFs:SetText("-")
+			kpis[3].valFs:SetTextColor(muted[1], muted[2], muted[3], 1.0)
+			kpis[3].subFs:SetText("Live Scan (needs Snapshots)")
+		else
+			kpis[3].valFs:SetText(H.formatRate(cur.vel or 0) .. "/h")
+			kpis[3].valFs:SetTextColor(vCol[1], vCol[2], vCol[3], 1.0)
+			kpis[3].subFs:SetText(string.format("%s | %d items selling", tostring(cur.vReg or "Normal"), cur.mov or 0))
+		end
 
 		kpis[4].valFs:SetText(H.plainMoodText(cur.mood, cur.mLbl))
 		kpis[4].valFs:SetTextColor(mCol[1], mCol[2], mCol[3], 1.0)
-		kpis[4].subFs:SetText(string.format("AH Action %s/h | %s", H.formatRate(cur.act or 0), H.formatSignedNum(cur.mood)))
+		kpis[4].subFs:SetText(isFb and string.format("Live Scan | %s", H.formatSignedNum(cur.mood))
+			or string.format("AH Action %s/h | %s", H.formatRate(cur.act or 0), H.formatSignedNum(cur.mood)))
 	end
 
 	local function layoutCmpTable(w, h)
@@ -1459,7 +1625,7 @@ function RM.Create(parent, _ctx)
 			cmpHdrCells[ci]:SetWidth(cw)
 			x = x + cw
 		end
-		local rowH = math.max(12, math.min(26, math.floor((h - 44) / 7)))
+		local rowH = math.max(12, math.min(26, math.floor((h - 42) / 7)))
 		for ri, rb in ipairs(cmpRows) do
 			rb:ClearAllPoints()
 			rb:SetPoint("TOPLEFT", cmpTable, "TOPLEFT", 6, -(38 + (ri - 1) * rowH))
@@ -1530,8 +1696,11 @@ function RM.Create(parent, _ctx)
 		if w < 100 or h < 100 then return end
 		local bucket = resolveBucket(state.viewKey)
 		local isCmp = (state.viewKey == "compare")
+		local cmpSegTag = isCmp and state.cmpSegKey or nil
 		local sizeChanged = (math.abs(w - state.lastW) >= 2 or math.abs(h - state.lastH) >= 2)
-		local barsNeedLayout = (math.abs(w - (state.layoutBarsW or 0)) >= 2) or (state.layoutBarsCompare ~= isCmp)
+		local barsNeedLayout = (math.abs(w - (state.layoutBarsW or 0)) >= 2)
+			or (state.layoutBarsCompare ~= isCmp)
+			or (state.layoutBarsCmpSeg ~= cmpSegTag)
 		if not sizeChanged and not state.layoutDirty[bucket] and not barsNeedLayout then
 			return
 		end
@@ -1562,10 +1731,9 @@ function RM.Create(parent, _ctx)
 		local bodyH = math.max(160, h - 132)
 		if bucket == "cmp" then
 			local availH = math.max(154, bodyH - 6)
-			local minBotH = math.min(176, math.max(110, availH - 96))
-			local cmpBotH = math.max(minBotH, math.floor(availH * 0.46))
-			local cmpTopH = math.max(96, availH - cmpBotH)
-			cmpBotH = math.max(110, availH - cmpTopH)
+			local cmpBotH = math.max(126, math.floor(availH * 0.46))
+			local cmpTopH = math.max(28, availH - cmpBotH)
+			cmpBotH = math.max(126, availH - cmpTopH)
 			cmpLine:ClearAllPoints()
 			cmpLine:SetPoint("TOPLEFT", cmpBox, "TOPLEFT", 0, 0)
 			cmpLine:Layout(w, cmpTopH, skipRedraw)
@@ -1735,8 +1903,8 @@ function RM.Create(parent, _ctx)
 			{ color = nil, label = "Price Index", shape = "line" },
 			{ color = c.studioBandCol, label = "Usual Price Range", shape = "band" },
 			{ color = nil, label = "AH Stock (Scaled)", shape = "step" },
-			{ color = BUY_GREEN, label = "Cheap Buy Spot", shape = "dot" },
-			{ color = SELL_RED, label = "High Sell Spot", shape = "dot" },
+			{ color = nil, label = "Cheap Buy Spot", shape = "dot" },
+			{ color = nil, label = "High Sell Spot", shape = "dot" },
 		}
 		c.studioTopOpts = {
 			title = "",
@@ -1763,16 +1931,18 @@ function RM.Create(parent, _ctx)
 				H.addColorRow(tip, tpal.accentGreen, "Est. Sold / Hr:", H.formatRate(pt.vel or 0) .. "/h", nil, tpal)
 				H.addColorRow(tip, tpal.textSecondary, "Total AH Action / Hr:", H.formatRate(pt.act or 0) .. "/h", nil, tpal)
 				if pt.zone == "buy" then
+					local bg = tpal.accentGreen
 					if pt.zoneIdx ~= nil and (pt.bucketCount or 1) > 1 then
-						tip:AddLine(H.swatch(BUY_GREEN) .. string.format("Cheap Buy Spot: %.1f at %s", pt.zoneIdx, tostring(pt.zoneLabel or pt.label or "")), BUY_GREEN[1], BUY_GREEN[2], BUY_GREEN[3])
+						tip:AddLine(H.swatch(bg) .. string.format("Cheap Buy Spot: %.1f at %s", pt.zoneIdx, tostring(pt.zoneLabel or pt.label or "")), bg[1], bg[2], bg[3])
 					else
-						tip:AddLine(H.swatch(BUY_GREEN) .. "Cheap Buy Spot (Low price + High stock)", BUY_GREEN[1], BUY_GREEN[2], BUY_GREEN[3])
+						tip:AddLine(H.swatch(bg) .. "Cheap Buy Spot (Low price + High stock)", bg[1], bg[2], bg[3])
 					end
 				elseif pt.zone == "sell" then
+					local sr = tpal.accentRed
 					if pt.zoneIdx ~= nil and (pt.bucketCount or 1) > 1 then
-						tip:AddLine(H.swatch(SELL_RED) .. string.format("High Sell Spot: %.1f at %s", pt.zoneIdx, tostring(pt.zoneLabel or pt.label or "")), SELL_RED[1], SELL_RED[2], SELL_RED[3])
+						tip:AddLine(H.swatch(sr) .. string.format("High Sell Spot: %.1f at %s", pt.zoneIdx, tostring(pt.zoneLabel or pt.label or "")), sr[1], sr[2], sr[3])
 					else
-						tip:AddLine(H.swatch(SELL_RED) .. "High Sell Spot (High price + Thin stock)", SELL_RED[1], SELL_RED[2], SELL_RED[3])
+						tip:AddLine(H.swatch(sr) .. "High Sell Spot (High price + Thin stock)", sr[1], sr[2], sr[3])
 					end
 				end
 			end,
@@ -1880,8 +2050,8 @@ function RM.Create(parent, _ctx)
 		c.deckPriceLegend = {
 			{ color = nil, label = "Price", shape = "line" },
 			{ color = c.deckPriceLegBandCol, label = "Usual Range", shape = "band" },
-			{ color = BUY_GREEN, label = "Buy Spot", shape = "dot" },
-			{ color = SELL_RED, label = "Sell Spot", shape = "dot" },
+			{ color = nil, label = "Buy Spot", shape = "dot" },
+			{ color = nil, label = "Sell Spot", shape = "dot" },
 		}
 		c.deckPriceOpts = {
 			title = "1. Price Index",
@@ -1906,12 +2076,12 @@ function RM.Create(parent, _ctx)
 					local sigTxt = (pt.zoneIdx ~= nil and (pt.bucketCount or 1) > 1)
 						and string.format("Cheap Buy Spot (%.1f at %s)", pt.zoneIdx, tostring(pt.zoneLabel or pt.label or ""))
 						or "Cheap Buy Spot"
-					H.addColorRow(tip, BUY_GREEN, "Signal:", sigTxt, BUY_GREEN, tpal)
+					H.addColorRow(tip, tpal.accentGreen, "Signal:", sigTxt, tpal.accentGreen, tpal)
 				elseif pt.zone == "sell" then
 					local sigTxt = (pt.zoneIdx ~= nil and (pt.bucketCount or 1) > 1)
 						and string.format("High Sell Spot (%.1f at %s)", pt.zoneIdx, tostring(pt.zoneLabel or pt.label or ""))
 						or "High Sell Spot"
-					H.addColorRow(tip, SELL_RED, "Signal:", sigTxt, SELL_RED, tpal)
+					H.addColorRow(tip, tpal.accentRed, "Signal:", sigTxt, tpal.accentRed, tpal)
 				end
 			end,
 		}
@@ -2064,8 +2234,11 @@ function RM.Create(parent, _ctx)
 		cfg.deckPriceBand.lower = sl.band.lower
 		cfg.deckPriceSeries[1].points = pts
 		cfg.deckPriceLegend[1].color = blueCol
+		cfg.deckPriceLegend[3].color = pal.accentGreen
+		cfg.deckPriceLegend[4].color = pal.accentRed
+		cfg.deckPriceOpts.title = sl.fallbackToAll and ("1. Price Index (" .. H.sliceDisplayLabel(sl) .. ")") or "1. Price Index"
 		cfg.deckPriceOpts.summary = string.format("%.1f", sl.cur.idx or 100)
-		cfg.deckPriceOpts.zones = sl.zones
+		cfg.deckPriceOpts.zones = H.tintZones(sl.zones, pal)
 		deckPrice:SetData(cfg.deckPriceSeries, cfg.deckPriceOpts)
 	end
 
@@ -2121,23 +2294,26 @@ function RM.Create(parent, _ctx)
 		state.studioPts = pts
 		setRgbInPlace(cfg.studioBandCol, blueCol)
 		setRgbInPlace(cfg.studioStepCol, pal.accentOrange)
-		cfg.studioTopSeries[1].name = sl.segLabel .. " Price Index"
+		local dispLbl = H.sliceDisplayLabel(sl)
+		cfg.studioTopSeries[1].name = dispLbl .. " Price Index"
 		cfg.studioTopSeries[1].points = pts
 		cfg.studioBand.upper = sl.band.upper
 		cfg.studioBand.lower = sl.band.lower
 		cfg.studioStep.points = normLots
 		cfg.studioTopLegend[1].color = blueCol
 		cfg.studioTopLegend[3].color = pal.accentOrange
-		cfg.studioTopOpts.title = sl.segLabel .. " Price Index & Usual Price Range"
+		cfg.studioTopLegend[4].color = pal.accentGreen
+		cfg.studioTopLegend[5].color = pal.accentRed
+		cfg.studioTopOpts.title = dispLbl .. " Price Index & Usual Price Range"
 		cfg.studioTopOpts.summary = string.format("Idx %.1f | %s", sl.cur.idx or 100, H.plainMoodText(sl.cur.mood, sl.cur.mLbl))
-		cfg.studioTopOpts.zones = sl.zones
+		cfg.studioTopOpts.zones = H.tintZones(sl.zones, pal)
 		studioTop:SetData(cfg.studioTopSeries, cfg.studioTopOpts)
 
 		local barPts = getActPts(sl, pal)
 		cfg.studioBotLegend[1].color = pal.accentGreen
 		cfg.studioBotLegend[2].color = blueCol
 		cfg.studioBotLegend[3].color = pal.accentRed
-		cfg.studioBotOpts.title = sl.segLabel .. " Total AH Action / Hr"
+		cfg.studioBotOpts.title = dispLbl .. " Total AH Action / Hr"
 		cfg.studioBotOpts.summary = string.format("Act %s/h | Sold %s/h", H.formatRate(sl.cur.act or 0), H.formatRate(sl.cur.vel or 0))
 		cfg.studioBotOpts.summaryColor = pal.textSecondary
 		studioBot:SetData(barPts, cfg.studioBotOpts)
@@ -2155,7 +2331,7 @@ function RM.Create(parent, _ctx)
 			or string.format("No hourly samples (%s window)", state.zoomKey)
 		cfg.cycleTopSeries[1].points = hasActive and profile or cfg.emptySeries
 		cfg.cycleTopLegend[1].color = blueCol
-		cfg.cycleTopOpts.title = string.format("%s Hourly Pattern (%s Avg, 00:00 - 23:00)", sl.segLabel, state.zoomKey)
+		cfg.cycleTopOpts.title = string.format("%s Hourly Pattern (%s Avg, 00:00 - 23:00)", H.sliceDisplayLabel(sl), state.zoomKey)
 		cfg.cycleTopOpts.summary = cycleSummary
 		cycleTop:SetData(hasActive and cfg.cycleTopSeries or cfg.emptySeries, cfg.cycleTopOpts)
 
@@ -2261,6 +2437,13 @@ function RM.Create(parent, _ctx)
 					isSel and pal.accentGreen[3] or pal.cardAltBg[3],
 					isSel and 0.16 or ((ri % 2 == 0) and 0.35 or 0.14)
 				)
+				if rb._hlTex then
+					if pal.mode == "light" then
+						rb._hlTex:SetColorTexture(0, 0, 0, 0.06)
+					else
+						rb._hlTex:SetColorTexture(1, 1, 1, 0.07)
+					end
+				end
 				if row.hasData == false then
 					local muted = pal.textMuted or pal.textSecondary
 					rb.cells[1]:SetText(row.segLabel); rb.cells[1]:SetTextColor(muted[1], muted[2], muted[3], 1.0)
@@ -2357,7 +2540,7 @@ function RM.Create(parent, _ctx)
 		cfg.invTopSeries[2].points = invPts
 		cfg.invTopLegend[1].color = blueCol
 		cfg.invTopLegend[2].color = pal.accentPurple
-		cfg.invTopOpts.title = sl.segLabel .. " Price vs Stock Shortage (Purple Goes UP When Stock Drops)"
+		cfg.invTopOpts.title = H.sliceDisplayLabel(sl) .. " Price vs Stock Shortage (Purple Goes UP When Stock Drops)"
 		cfg.invTopOpts.summary = string.format("Idx %.1f | Lots %s", sl.cur.idx or 100, H.formatInt(sl.cur.lots or 0))
 		invTop:SetData(cfg.invTopSeries, cfg.invTopOpts)
 
@@ -2376,7 +2559,12 @@ function RM.Create(parent, _ctx)
 			if modal and modal.HookScript then
 				modal:HookScript("OnHide", function()
 					state.controlsSig = nil
-					paintControls()
+					if isFrameVisible(root) then
+						paintControls()
+					else
+						local pal = H.getPal()
+						H.stylePillButton(helpBtn, false, pal.gold or pal.accentOrange)
+					end
 				end)
 			end
 			self._guideModal = modal
@@ -2437,14 +2625,15 @@ function RM.Create(parent, _ctx)
 		if not sl.hasData then
 			freshFs:SetText("No Data")
 		elseif sl.isFallback then
-			freshFs:SetText("Live Scan (1 pt)")
+			freshFs:SetText(sl.fallbackToAll and "Live Scan (All)" or "Live Scan (1 pt)")
 		else
 			local shownCount = #(sl.points or {})
 			local rawCount = tonumber(sl.rawPointCount) or shownCount
+			local fbTag = sl.fallbackToAll and " | All" or ""
 			if rawCount ~= shownCount then
-				freshFs:SetText(string.format("%s | %d/%d pts", H.formatAge(sl.latestTs or sl.updatedAt), shownCount, rawCount))
+				freshFs:SetText(string.format("%s | %d/%d pts%s", H.formatAge(sl.latestTs or sl.updatedAt), shownCount, rawCount, fbTag))
 			else
-				freshFs:SetText(string.format("%s | %d pts", H.formatAge(sl.latestTs or sl.updatedAt), shownCount))
+				freshFs:SetText(string.format("%s | %d pts%s", H.formatAge(sl.latestTs or sl.updatedAt), shownCount, fbTag))
 			end
 		end
 		state.dirtySelection = false

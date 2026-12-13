@@ -3575,11 +3575,83 @@ local function clampStatusPillBounds(statusPill)
     end
 end
 
+local function safeDockHorizontalBounds(frameObj, fallbackScale)
+    if not frameObj or hasSecret(frameObj) then return nil, nil end
+    local effScale = fallbackScale or 1
+    if type(frameObj.GetEffectiveScale) == "function" then
+        local okS, s = pcall(frameObj.GetEffectiveScale, frameObj)
+        if okS and not hasSecret(s) and type(s) == "number" and s > 0 then
+            effScale = s
+        end
+    end
+    local left, right
+    if type(frameObj.GetLeft) == "function" then
+        local okL, rawL = pcall(frameObj.GetLeft, frameObj)
+        if okL and not hasSecret(rawL) and type(rawL) == "number" then
+            left = rawL * effScale
+        end
+    end
+    if type(frameObj.GetRight) == "function" then
+        local okR, rawR = pcall(frameObj.GetRight, frameObj)
+        if okR and not hasSecret(rawR) and type(rawR) == "number" then
+            right = rawR * effScale
+        end
+    end
+    if not left and right and type(frameObj.GetWidth) == "function" then
+        local okW, rawW = pcall(frameObj.GetWidth, frameObj)
+        if okW and not hasSecret(rawW) and type(rawW) == "number" and rawW > 0 then
+            left = right - rawW * effScale
+        end
+    end
+    if not right and left and type(frameObj.GetWidth) == "function" then
+        local okW, rawW = pcall(frameObj.GetWidth, frameObj)
+        if okW and not hasSecret(rawW) and type(rawW) == "number" and rawW > 0 then
+            right = left + rawW * effScale
+        end
+    end
+    return left, right
+end
+
+local function shouldFlipMailDockLeft(mf)
+    if not mf or hasSecret(mf) then return false end
+    local uiScale = 1
+    if _G.UIParent and type(_G.UIParent.GetEffectiveScale) == "function" then
+        local okU, us = pcall(_G.UIParent.GetEffectiveScale, _G.UIParent)
+        if okU and not hasSecret(us) and type(us) == "number" and us > 0 then
+            uiScale = us
+        end
+    end
+    local screenW = 1920
+    if _G.UIParent and type(_G.UIParent.GetWidth) == "function" then
+        local okW, rw = pcall(_G.UIParent.GetWidth, _G.UIParent)
+        if okW and not hasSecret(rw) and type(rw) == "number" and rw > 0 then
+            screenW = rw * uiScale
+        end
+    end
+    local panelW = (MH.DOCK_PANEL_WIDTH or 280) * uiScale
+    local gapPx = (MH.DOCK_GAP_X or 6) * uiScale
+    local mfL, mfR = safeDockHorizontalBounds(mf, uiScale)
+    if mfR and (mfR + gapPx + panelW) > screenW and mfL and (mfL - gapPx - panelW) >= 0 then
+        return true
+    end
+    return false
+end
+
+local function anchorDockFrameToMail(frame, mf)
+    if not (frame and mf and frame.SetPoint) then return end
+    if frame.ClearAllPoints then frame:ClearAllPoints() end
+    if shouldFlipMailDockLeft(mf) then
+        frame:SetPoint("TOPRIGHT", mf, "TOPLEFT", -MH.DOCK_GAP_X, 0)
+    else
+        frame:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+    end
+end
+
 local function createPresetsPanel(mf)
     local panel = _G.CreateFrame("Frame", "MerchantMasterMailPresetsPanel", mf)
     panel:SetWidth(MH.DOCK_PANEL_WIDTH)
     panel:SetHeight(120)
-    panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+    anchorDockFrameToMail(panel, mf)
     panel:Hide()
 
     local theme = ns.Theme
@@ -4001,7 +4073,7 @@ local function createItemPickerPanel(mf)
     local panel = _G.CreateFrame("Frame", "MerchantMasterMailItemsPanel", mf)
     panel:SetWidth(MH.DOCK_PANEL_WIDTH)
     panel:SetHeight(128)
-    panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+    anchorDockFrameToMail(panel, mf)
     hidePickerInternal(panel)
     if type(panel.HookScript) == "function" then
         panel:HookScript("OnHide", function()
@@ -4594,7 +4666,8 @@ function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig, presetEntries
 
     picker._totalPages = collapsedForRecipients and 1 or totalPages
     local hasPager = (not collapsedForRecipients) and (totalPages > 1)
-    local hiddenOverflow = math.max(0, total - visibleCount)
+    local hiddenOverflow = math.max(0, total - ((state.itemPage - 1) * pageSize + visibleCount))
+    local showMoreBadge = hasPager and hiddenOverflow > 0
     if picker.prevBtn then
         if hasPager then
             picker.prevBtn:Show()
@@ -4613,6 +4686,8 @@ function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig, presetEntries
     end
     if picker.pageFs then
         if hasPager then
+            if picker.pageFs.ClearAllPoints then picker.pageFs:ClearAllPoints() end
+            picker.pageFs:SetPoint("CENTER", picker, "BOTTOM", showMoreBadge and -14 or 0, 32)
             safeShow(picker.pageFs)
             picker.pageFs:SetText(string.format("%d / %d", state.itemPage, totalPages))
         else
@@ -4620,7 +4695,7 @@ function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig, presetEntries
         end
     end
     if picker.moreBadge then
-        if hasPager and hiddenOverflow > 0 then
+        if showMoreBadge then
             picker.moreBadge:SetText(string.format("+%d more", hiddenOverflow))
             safeShow(picker.moreBadge)
         else
@@ -4918,7 +4993,8 @@ function MH.RefreshPresetsUI(opts)
             panel._totalPages = inboxCollapsed and 1 or totalPages
             local showSafety = (dockMode == "send") and not inboxCollapsed
             local hasPager = (not inboxCollapsed) and (totalPages > 1)
-            local hiddenOverflow = math.max(0, total - visibleCount)
+            local hiddenOverflow = math.max(0, total - ((state.presetPage - 1) * pageSize + visibleCount))
+            local showMoreBadge = hasPager and hiddenOverflow > 0
             local pagerY = showSafety and 26 or 8
             if panel.prevBtn then
                 if hasPager then
@@ -4943,7 +5019,7 @@ function MH.RefreshPresetsUI(opts)
             if panel.pageFs then
                 if hasPager then
                     if panel.pageFs.ClearAllPoints then panel.pageFs:ClearAllPoints() end
-                    panel.pageFs:SetPoint("CENTER", panel, "BOTTOM", 0, pagerY + 10)
+                    panel.pageFs:SetPoint("CENTER", panel, "BOTTOM", showMoreBadge and -14 or 0, pagerY + 10)
                     safeShow(panel.pageFs)
                     panel.pageFs:SetText(string.format("%d / %d", state.presetPage, totalPages))
                 else
@@ -4951,7 +5027,7 @@ function MH.RefreshPresetsUI(opts)
                 end
             end
             if panel.moreBadge then
-                if hasPager and hiddenOverflow > 0 then
+                if showMoreBadge then
                     panel.moreBadge:SetText(string.format("+%d more", hiddenOverflow))
                     safeShow(panel.moreBadge)
                 else
@@ -4987,8 +5063,7 @@ function MH.RefreshPresetsUI(opts)
         if skipItemPicker then
             -- Settle and background preset refreshes must never pop a hidden picker back out.
             if isItemPickerShown() and not state.pickerHiddenManually then
-                if picker.ClearAllPoints then picker:ClearAllPoints() end
-                picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+                anchorDockFrameToMail(picker, mf)
                 if dockMode == "send" and MH.RefreshItemPickerUI and picker.GetHeight and picker:GetHeight() ~= 56 then
                     MH.RefreshItemPickerUI(nil, false, entries)
                 end
@@ -4996,8 +5071,7 @@ function MH.RefreshPresetsUI(opts)
                 hidePickerInternal(picker)
             end
         elseif not state.pickerHiddenManually then
-            if picker.ClearAllPoints then picker:ClearAllPoints() end
-            picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+            anchorDockFrameToMail(picker, mf)
             showPickerInternal(picker)
             state.pendingInitialDock = false
             if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI(nil, false, entries) end
@@ -5018,7 +5092,7 @@ function MH.RefreshPresetsUI(opts)
         if picker and picker.IsShown and picker:IsShown() then
             panel:SetPoint("TOPLEFT", picker, "BOTTOMLEFT", 0, -MH.DOCK_GAP_Y)
         else
-            panel:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+            anchorDockFrameToMail(panel, mf)
         end
         panel:Show()
     end
@@ -5060,7 +5134,7 @@ function MH.RefreshPresetsUI(opts)
             if anchorFrame then
                 bar:SetPoint("TOPLEFT", anchorFrame, "BOTTOMLEFT", 0, -MH.DOCK_GAP_Y)
             else
-                bar:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
+                anchorDockFrameToMail(bar, mf)
             end
             safeShow(bar)
         else

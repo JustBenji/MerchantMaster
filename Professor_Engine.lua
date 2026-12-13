@@ -5155,11 +5155,39 @@ function MP.BuildVendorStops(shoppingList, playerFaction)
 	if pFac == "Alliance" then pFac = "A" elseif pFac == "Horde" then pFac = "H" end
 	local idx = getVendorStopsIndex()
 	local needRows = {}
+	local needByItem = {}
 	for _, row in ipairs(shoppingList or {}) do
 		local qty = tonumber(row.buyQty) or 0
 		local isVend = (row.isVendor == true) or ((tonumber(row.favorCost) or tonumber(row.favorTokens) or 0) > 0)
 		if qty > 0 and isVend then
-			needRows[#needRows + 1] = row
+			local iid = tonumber(row.itemID)
+			if iid and iid > 0 and needByItem[iid] then
+				local merged = needByItem[iid]
+				merged.buyQty = (tonumber(merged.buyQty) or 0) + qty
+				merged.lineCost = (tonumber(merged.lineCost) or 0) + (tonumber(row.lineCost) or 0)
+				merged.lineFavor = (tonumber(merged.lineFavor) or 0) + (tonumber(row.lineFavor) or 0)
+				if (tonumber(row.favorCost) or 0) > (tonumber(merged.favorCost) or 0) then
+					merged.favorCost = row.favorCost
+				end
+				if (tonumber(row.favorTokens) or 0) > (tonumber(merged.favorTokens) or 0) then
+					merged.favorTokens = row.favorTokens
+				end
+			else
+				local entry = {
+					itemID = row.itemID,
+					name = row.name,
+					buyQty = qty,
+					isVendor = row.isVendor,
+					lineCost = tonumber(row.lineCost) or 0,
+					lineFavor = tonumber(row.lineFavor) or 0,
+					favorCost = row.favorCost,
+					favorTokens = row.favorTokens,
+				}
+				needRows[#needRows + 1] = entry
+				if iid and iid > 0 then
+					needByItem[iid] = entry
+				end
+			end
 		end
 	end
 	if #needRows == 0 then

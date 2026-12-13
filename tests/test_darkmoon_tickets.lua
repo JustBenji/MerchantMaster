@@ -400,6 +400,103 @@ do
 	app.refresh()
 	check(app.ui.darkmoonView:IsShown(), "darkmoonView survives standard <-> goblin skin switches")
 
+	-- CORE-081: Dual-queue counts/spillover decrements/tooltip, responsive narrow layout + tooltips, Light-mode WARN_INK_LIGHT
+	do
+		app.panel:Show()
+		app.setTab("darkmoon")
+		app.refresh()
+		local db = _G.MerchantMasterDB
+		db.shoppingList = {}
+		db.craftOrderQueue = {}
+		local view = app.ui.darkmoonView
+		local tc = view.tableCard
+		local cc = view.calcCard
+		local sb = view.sumBar
+
+		-- Find Dense Grinding Stone #12644 (craftable + buyable, qty=8)
+		local denseRow
+		for _, r in ipairs(view._rows or {}) do
+			if r.itemID == 12644 then denseRow = r; break end
+		end
+		check(denseRow ~= nil and denseRow.recipe ~= nil, "CORE-081: Dense Grinding Stone #12644 resolved")
+
+		-- Queue 1 turn-in in Craft (8x) AND 1 turn-in in Buy (8x) simultaneously
+		app.adjustRecipeShoppingQty(denseRow.recipe, 8, UI._C.CALC_META_CRAFT_SRC)
+		app.adjustItemShoppingQty(denseRow, 8)
+		local qTurns, qItems, craftQ, buyQ = UI._H.getRowQueuedCounts(view, denseRow)
+		check(qTurns == 2 and qItems == 16 and craftQ == 8 and buyQ == 8,
+			string.format("CORE-081: getRowQueuedCounts sums both queues (turns=%d items=%d craft=%d buy=%d)", qTurns, qItems, craftQ, buyQ))
+
+		-- Spillover decrement: remove 2 turn-ins via adjustRowShopping clears both queues even when active mode is Craft
+		UI._H.adjustRowShopping(view, denseRow, -1)
+		local qT1, qI1 = UI._H.getRowQueuedCounts(view, denseRow)
+		check(qT1 == 1 and qI1 == 8, "CORE-081: first right-click removes 1 turn-in from active queue")
+		UI._H.adjustRowShopping(view, denseRow, -1)
+		local qT2, qI2 = UI._H.getRowQueuedCounts(view, denseRow)
+		check(qT2 == 0 and qI2 == 0 and app.getRecipeShoppingQty(denseRow.recipe) == 0 and app.getItemShoppingQty(12644) == 0,
+			"CORE-081: second right-click spills over to secondary queue and clears both queues to 0")
+
+		-- Tooltip reports both queues when both are populated
+		app.adjustRecipeShoppingQty(denseRow.recipe, 8, UI._C.CALC_META_CRAFT_SRC)
+		app.adjustItemShoppingQty(denseRow, 8)
+		local tipLines = {}
+		local origGT = _G.GameTooltip
+		_G.GameTooltip = {
+			SetOwner = function() end,
+			ClearLines = function() tipLines = {} end,
+			SetItemByID = function() end,
+			AddLine = function(_, txt) tipLines[#tipLines + 1] = tostring(txt or "") end,
+			AddDoubleLine = function(_, l, r) tipLines[#tipLines + 1] = tostring(l or "") .. " " .. tostring(r or "") end,
+			Show = function() end,
+			Hide = function() end,
+		}
+		UI._H.showRowTooltip(view, tc, denseRow)
+		local joinedTip = table.concat(tipLines, "\n")
+		check(joinedTip:find("8x craft + 8x buy", 1, true) ~= nil,
+			"CORE-081: showRowTooltip displays both craft and buy queued counts")
+		app.adjustRecipeShoppingQty(denseRow.recipe, -8)
+		app.adjustItemShoppingQty(denseRow, -8)
+
+		-- Responsive narrow layout (620px) + hover tooltips on resultHit/noticeHit/summaryHit
+		UI.Layout(620, 520)
+		check(cc.resultHit ~= nil and cc.noticeHit ~= nil and sb.summaryHit ~= nil,
+			"CORE-081: pre-allocated hover hit-frames exist for resultFs, noticeFs, and summaryFs")
+		check(cc.addListBtn:GetWidth() == 74 and cc.modeBtn:GetWidth() == 42,
+			"CORE-081: narrow 620px layout compacts Calculator buttons cleanly")
+		cc.resultHit:GetScript("OnEnter")(cc.resultHit)
+		check(#tipLines >= 2 and tipLines[1] == "Ticket Plan Summary",
+			"CORE-081: resultHit OnEnter shows full Ticket Plan Summary tooltip")
+		cc.noticeHit:GetScript("OnEnter")(cc.noticeHit)
+		check(#tipLines >= 2 and tipLines[1] == "Darkmoon Faire Reputation Cap",
+			"CORE-081: noticeHit OnEnter shows full Reputation Cap tooltip")
+		sb.summaryHit:GetScript("OnEnter")(sb.summaryHit)
+		check(#tipLines >= 2 and tipLines[1] == "Darkmoon Faire Ticket Summary",
+			"CORE-081: summaryHit OnEnter shows full Summary tooltip")
+		_G.GameTooltip = origGT
+
+		-- Light mode exceedsRepCap uses C.WARN_INK_LIGHT on resultFs
+		local origMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+		local origSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "goblin"
+		API.SetSkin("standard")
+		if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode("light") end
+		db.dmfTargetTickets = 1200
+		local plumeRow
+		for _, r in ipairs(view._rows or {}) do
+			if r.itemID == 5117 then plumeRow = r; break end
+		end
+		if plumeRow then
+			UI._H.selectRow(view, plumeRow)
+			local cr, cg, cb = cc.resultFs:GetTextColor()
+			approxEq(cr, UI._C.WARN_INK_LIGHT[1], 0.01, "CORE-081: Light mode exceedsRepCap resultFs uses WARN_INK_LIGHT R")
+			approxEq(cg, UI._C.WARN_INK_LIGHT[2], 0.01, "CORE-081: Light mode exceedsRepCap resultFs uses WARN_INK_LIGHT G")
+			approxEq(cb, UI._C.WARN_INK_LIGHT[3], 0.01, "CORE-081: Light mode exceedsRepCap resultFs uses WARN_INK_LIGHT B")
+		end
+		if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode(origMode) end
+		API.SetSkin(origSkin)
+		UI.Layout(960, 580)
+		app.setTab("dashboard")
+	end
+
 	-- Reset state cleanly
 	view.sumBar.resetBtn:GetScript("OnClick")(view.sumBar.resetBtn)
 	app.setTab(origTab or "dashboard")

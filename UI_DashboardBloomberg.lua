@@ -746,6 +746,12 @@ function H.cancelRailAnim(ctx)
         if tile then
             if tile._outAg and tile._outAg.Stop then tile._outAg:Stop() end
             if tile._inAg and tile._inAg.Stop then tile._inAg:Stop() end
+            local content = tile._content
+            if content then
+                content:ClearAllPoints()
+                content:SetAllPoints(tile)
+                if content.SetAlpha then content:SetAlpha(1.0) end
+            end
             if tile.SetAlpha then tile:SetAlpha(1.0) end
             if tile:IsShown() and tile._animTileH and clip then
                 local sy = tile._animStrideY or (tile._animTileH + C.RAIL_TILE_GAP)
@@ -757,9 +763,10 @@ function H.cancelRailAnim(ctx)
 end
 
 function H.attachRailTileAnims(tile, idx, ctx)
-    if not (tile and tile.CreateAnimationGroup) then return false end
-    local outAg = tile:CreateAnimationGroup()
-    local inAg = tile:CreateAnimationGroup()
+    local animTarget = (tile and tile._content) or tile
+    if not (animTarget and animTarget.CreateAnimationGroup) then return false end
+    local outAg = animTarget:CreateAnimationGroup()
+    local inAg = animTarget:CreateAnimationGroup()
     if not (outAg and inAg and outAg.CreateAnimation and inAg.CreateAnimation) then return false end
     if outAg.SetToFinalAlpha then outAg:SetToFinalAlpha(true) end
     if inAg.SetToFinalAlpha then inAg:SetToFinalAlpha(true) end
@@ -808,24 +815,38 @@ function H.attachRailTileAnims(tile, idx, ctx)
         local vis = tile._animVis or C.RAIL_VISIBLE_TILES
         local slideDist = tile._animSlideDist or max(140, bw)
         local clip = rp.tileClip or rp.body
+        local content = tile._content
         Render.bindRailTile(ctx, idx, tile._animTargetOffset or s.railOffset or 0, bw, th, vis, H.getPalette())
+        tile:ClearAllPoints()
+        tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
+        if tile.SetAlpha then tile:SetAlpha(1.0) end
         if tile._stock ~= nil then
-            tile:ClearAllPoints()
             if H.animationsDisabled() then
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
-                if tile.SetAlpha then tile:SetAlpha(1.0) end
+                if content then
+                    content:ClearAllPoints()
+                    content:SetAllPoints(tile)
+                    if content.SetAlpha then content:SetAlpha(1.0) end
+                end
             else
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((idx - 1) * sy))
-                if tile.SetAlpha then tile:SetAlpha(0.0) end
+                if content then
+                    content:ClearAllPoints()
+                    content:SetPoint("TOPLEFT", tile, "TOPLEFT", slideDist, 0)
+                    content:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", slideDist, 0)
+                    if content.SetAlpha then content:SetAlpha(0.0) end
+                elseif tile.SetAlpha then
+                    tile:SetAlpha(0.0)
+                end
                 inTr:SetOffset(-slideDist, 0)
                 if inTr.SetStartDelay then inTr:SetStartDelay(0) end
                 if inAl and inAl.SetStartDelay then inAl:SetStartDelay(0) end
                 inAg:Play()
             end
         else
-            tile:ClearAllPoints()
-            tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
-            if tile.SetAlpha then tile:SetAlpha(1.0) end
+            if content then
+                content:ClearAllPoints()
+                content:SetAllPoints(tile)
+                if content.SetAlpha then content:SetAlpha(1.0) end
+            end
             tile:Hide()
             if s.railEmptyGen == tile._animGen and tile._isLastOutTile and rp.emptyFs then
                 s.railEmptyGen = nil
@@ -840,9 +861,15 @@ function H.attachRailTileAnims(tile, idx, ctx)
         if not (s and rp) or tile._animGen ~= s.railAnimGen then return end
         local sy = tile._animStrideY or ((tile._animTileH or 78) + C.RAIL_TILE_GAP)
         local clip = rp.tileClip or rp.body
+        local content = tile._content
         tile:ClearAllPoints()
         tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((idx - 1) * sy))
         if tile.SetAlpha then tile:SetAlpha(1.0) end
+        if content then
+            content:ClearAllPoints()
+            content:SetAllPoints(tile)
+            if content.SetAlpha then content:SetAlpha(1.0) end
+        end
     end)
 
     return true
@@ -1112,48 +1139,59 @@ function H.truncateSafe(str, maxVisible)
     return table.concat(outParts)
 end
 
-function H.formatHeadlineTitle(story, availWidthPx, charPx)
+function H.formatHeadlineTitle(story, availWidthPx, charPx, fs)
     if type(story) ~= "table" then return "" end
     local id = tostring(story.id or "")
-    if id == "tip:watchlist" then return "Star Watchlist items to pin them to the right ticker rail" end
-    if id == "tip:crafts" then return "Craft items to track live reagent cost spikes" end
-    if id == "tip:sales" then return "Collect AH mail to stream profit bars and top sales" end
-    if id == "tip:scan" then return "Scan AH or enable Snapshots for 7x24 Best Buy/Sell windows" end
-    if id == "empty_1" then return "Star Watchlist items or scan AH to populate live feeds" end
-
-    local raw = tostring(story.title or story.headline or "")
-    local out = raw
-    local nm, dir, pct, avgStr, _, curStr = raw:match("^(.-) craft cost (up) ([%+%-]?[%d%.]+%%) %((.-) avg across (%d+) crafts %-> (.-) now%)$")
-    if not nm then
-        nm, dir, pct, avgStr, _, curStr = raw:match("^(.-) craft cost (down) ([%+%-]?[%d%.]+%%) %((.-) avg across (%d+) crafts %-> (.-) now%)$")
-    end
-    if nm then
-        out = format("%s cost %s %s (%s -> %s)", nm, dir, pct, avgStr, curStr)
+    local out
+    if id == "tip:watchlist" then
+        out = "Star Watchlist items to pin them to the right ticker rail"
+    elseif id == "tip:crafts" then
+        out = "Craft items to track live reagent cost spikes"
+    elseif id == "tip:sales" then
+        out = "Collect AH mail to stream profit bars and top sales"
+    elseif id == "tip:scan" then
+        out = "Scan AH or enable Snapshots for 7x24 Best Buy/Sell windows"
+    elseif id == "empty_1" then
+        out = "Star Watchlist items or scan AH to populate live feeds"
     else
-        local dNm, dPct, dAvg, dNow = raw:match("^(.-) dipped ([%+%-]?[%d%.]+%%) below your (.-) avg buy %(now (.-), %d+ listed[^%)]*%).*$")
-        if dNm then
-            out = format("%s %s vs avg buy (%s -> %s)", dNm, dPct, dAvg, dNow)
+        local raw = tostring(story.title or story.headline or "")
+        out = raw
+        local nm, dir, pct, avgStr, _, curStr = raw:match("^(.-) craft cost (up) ([%+%-]?[%d%.]+%%) %((.-) avg across (%d+) crafts %-> (.-) now%)$")
+        if not nm then
+            nm, dir, pct, avgStr, _, curStr = raw:match("^(.-) craft cost (down) ([%+%-]?[%d%.]+%%) %((.-) avg across (%d+) crafts %-> (.-) now%)$")
+        end
+        if nm then
+            out = format("%s cost %s %s (%s -> %s)", nm, dir, pct, avgStr, curStr)
         else
-            local sNm, sPct, sAvg, sNow = raw:match("^(.-) spiked ([%+%-]?[%d%.]+%%) above your (.-) avg buy %(now (.-), %d+ listed[^%)]*%).*$")
-            if sNm then
-                out = format("%s %s vs avg buy (%s -> %s)", sNm, sPct, sAvg, sNow)
+            local dNm, dPct, dAvg, dNow = raw:match("^(.-) dipped ([%+%-]?[%d%.]+%%) below your (.-) avg buy %(now (.-), %d+ listed[^%)]*%).*$")
+            if dNm then
+                out = format("%s %s vs avg buy (%s -> %s)", dNm, dPct, dAvg, dNow)
             else
-                local aNm, aPct, aBase, aNow = raw:match("^(.-) dipped ([%+%-]?[%d%.]+%%) vs avg %((.-) %-> (.-), %d+ listed[^%)]*%).*$")
-                if aNm then
-                    out = format("%s %s vs avg (%s -> %s)", aNm, aPct, aBase, aNow)
+                local sNm, sPct, sAvg, sNow = raw:match("^(.-) spiked ([%+%-]?[%d%.]+%%) above your (.-) avg buy %(now (.-), %d+ listed[^%)]*%).*$")
+                if sNm then
+                    out = format("%s %s vs avg buy (%s -> %s)", sNm, sPct, sAvg, sNow)
                 else
-                    local vNm, vCur, vAvg, vPrice = raw:match("^(.-) supply surged to (%d+) listed %(avg (%d+)%) at (.+)$")
-                    if vNm then
-                        out = format("%s supply %s (avg %s) @ %s", vNm, vCur, vAvg, vPrice)
+                    local aNm, aPct, aBase, aNow = raw:match("^(.-) dipped ([%+%-]?[%d%.]+%%) vs avg %((.-) %-> (.-), %d+ listed[^%)]*%).*$")
+                    if aNm then
+                        out = format("%s %s vs avg (%s -> %s)", aNm, aPct, aBase, aNow)
                     else
-                        local deNm, deVal, ahVal, spVal = raw:match("^(.-) DE value (.-) beats AH buyout (.-) %((.-) spread%)$")
-                        if deNm then
-                            out = format("%s DE %s vs AH %s (%s)", deNm, deVal, ahVal, spVal)
+                        local vNm, vCur, vAvg, vPrice = raw:match("^(.-) supply surged to (%d+) listed %(avg (%d+)%) at (.+)$")
+                        if vNm then
+                            out = format("%s supply %s (avg %s) @ %s", vNm, vCur, vAvg, vPrice)
+                        else
+                            local deNm, deVal, ahVal, spVal = raw:match("^(.-) DE value (.-) beats AH buyout (.-) %((.-) spread%)$")
+                            if deNm then
+                                out = format("%s DE %s vs AH %s (%s)", deNm, deVal, ahVal, spVal)
+                            end
                         end
                     end
                 end
             end
         end
+    end
+    if fs and availWidthPx then
+        local fitted = H.fitTextToWidth(fs, out, availWidthPx, 12)
+        return fitted
     end
     local pxPerChar = (type(charPx) == "number" and charPx > 0) and charPx or 6.2
     local maxChars = availWidthPx and max(28, floor(availWidthPx / pxPerChar)) or 60
@@ -2749,10 +2787,10 @@ function Builders.buildBanner(ctx)
     end
 
     local rangeSeg = H.createSegmented(banner, {
-        { key = "24h", label = "24h", width = 34 },
-        { key = "7d",  label = "7d",  width = 32 },
-        { key = "14d", label = "14d", width = 36 },
-        { key = "30d", label = "30d", width = 36 },
+        { key = "24h", label = "24h", width = 36 },
+        { key = "7d",  label = "7d",  width = 34 },
+        { key = "14d", label = "14d", width = 38 },
+        { key = "30d", label = "30d", width = 38 },
     }, {
         height = 26,
         fontSize = 11,
@@ -3218,11 +3256,12 @@ function Builders.buildNewsPanel(ctx)
             self.hl:Hide()
             if _G.GameTooltip then _G.GameTooltip:Hide() end
         end)
-        row:SetScript("OnClick", function(self)
+        row:SetScript("OnClick", function(self, button)
+            if button ~= nil and button ~= "LeftButton" then return end
             local story = self._story
             if not story then return end
             if _G.IsShiftKeyDown and _G.IsShiftKeyDown() and story.cartItemID then
-                ctx.addToCart(story.cartItemID, story.cartQty or 1, story.cartName or story.title)
+                ctx.addToCart(story.cartItemID, story.cartQty or 1, story.cartName or story.targetName or story.title)
                 return
             end
             if story.stockKey then
@@ -3230,10 +3269,11 @@ function Builders.buildNewsPanel(ctx)
             end
             local id = H.safeNum(story.itemID, 0) or 0
             local sp = H.safeNum(story.spellID, 0) or 0
+            local targetLabel = story.targetName or story.cartName or story.title
             if sp > 0 then
-                ctx.openDeep({ kind = "recipe", spellID = sp, itemID = id > 0 and id or nil, name = story.cartName or story.title })
+                ctx.openDeep({ kind = "recipe", spellID = sp, itemID = id > 0 and id or nil, name = targetLabel })
             elseif id > 0 then
-                ctx.openDeep({ kind = "item", itemID = id, name = story.cartName or story.title })
+                ctx.openDeep({ kind = "item", itemID = id, name = targetLabel })
             end
         end)
         row:Hide()
@@ -3573,12 +3613,10 @@ function Builders.buildTimingPanel(ctx)
         local tt = _G.GameTooltip
         local tm = (ctx.state.snap and ctx.state.snap.timing) or {}
         local st = ctx.state.selectedStock
-        local sellTxt = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText)
-            or (tm.bestSellText and tm.bestSellText ~= "--" and tm.bestSellText)
-            or "Open AH to scan"
-        local buyTxt = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText)
-            or (tm.bestBuyText and tm.bestBuyText ~= "--" and tm.bestBuyText)
-            or "Open AH to scan"
+        local sellTxt = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText ~= "" and st.bestSellText)
+            or "--"
+        local buyTxt = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText ~= "" and st.bestBuyText)
+            or "--"
         tt:SetOwner(self, "ANCHOR_TOP")
         tt:ClearLines()
         tt:AddLine("Market Windows", 1, 0.82, 0.2)
@@ -3634,8 +3672,7 @@ function Builders.buildRailPanel(ctx)
                     and Model.FilterStocks(ctx.state.snap.allStocks, def.key)
                     or ctx.state.snap.allStocks
                 if not ctx.state.selectedKey and ctx.state.snap.stocks[1] then
-                    ctx.state.selectedStock = ctx.state.snap.stocks[1]
-                    ctx.state.selectedKey = ctx.state.selectedStock.key
+                    ctx.view:SelectStock(ctx.state.snap.stocks[1].key, false)
                 end
                 if canAnim then
                     Render.animateRailTransition(ctx, 0)
@@ -3695,59 +3732,63 @@ function Builders.buildRailPanel(ctx)
         local tile = CreateFrame("Button", nil, tileClip)
         tile:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
-        tile.plateBg = tile:CreateTexture(nil, "BACKGROUND", nil, 0)
-        tile.plateBg:SetAllPoints(tile)
+        local content = CreateFrame("Frame", nil, tile)
+        content:SetAllPoints(tile)
+        tile._content = content
+
+        tile.plateBg = content:CreateTexture(nil, "BACKGROUND", nil, 0)
+        tile.plateBg:SetAllPoints(content)
         tile.plateBg:Hide()
 
-        tile.hl = tile:CreateTexture(nil, "BACKGROUND", nil, 2)
-        tile.hl:SetPoint("TOPLEFT", tile, "TOPLEFT", 1, -1)
-        tile.hl:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -1, 1)
+        tile.hl = content:CreateTexture(nil, "BACKGROUND", nil, 2)
+        tile.hl:SetPoint("TOPLEFT", content, "TOPLEFT", 1, -1)
+        tile.hl:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -1, 1)
         tile.hl:Hide()
         tile._hlEase = H.attachAlphaEase(tile.hl, 0.085, 0.25, 1.0)
 
-        local eTop = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eTop:SetPoint("TOPLEFT", tile, "TOPLEFT", 0, 0)
-        eTop:SetPoint("TOPRIGHT", tile, "TOPRIGHT", 0, 0)
+        local eTop = content:CreateTexture(nil, "BORDER", nil, 1)
+        eTop:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+        eTop:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, 0)
         eTop:SetHeight(1)
         eTop:Hide()
-        local eBot = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eBot:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 0, 0)
-        eBot:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", 0, 0)
+        local eBot = content:CreateTexture(nil, "BORDER", nil, 1)
+        eBot:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 0, 0)
+        eBot:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
         eBot:SetHeight(1)
         eBot:Hide()
-        local eLeft = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eLeft:SetPoint("TOPLEFT", tile, "TOPLEFT", 0, 0)
-        eLeft:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 0, 0)
+        local eLeft = content:CreateTexture(nil, "BORDER", nil, 1)
+        eLeft:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+        eLeft:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 0, 0)
         eLeft:SetWidth(1)
         eLeft:Hide()
-        local eRight = tile:CreateTexture(nil, "BORDER", nil, 1)
-        eRight:SetPoint("TOPRIGHT", tile, "TOPRIGHT", 0, 0)
-        eRight:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", 0, 0)
+        local eRight = content:CreateTexture(nil, "BORDER", nil, 1)
+        eRight:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, 0)
+        eRight:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
         eRight:SetWidth(1)
         eRight:Hide()
         tile.edges = { eTop, eBot, eLeft, eRight }
 
-        tile.selBar = tile:CreateTexture(nil, "ARTWORK", nil, 2)
-        tile.selBar:SetPoint("TOPLEFT", tile, "TOPLEFT", 1, -1)
-        tile.selBar:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 1, 1)
+        tile.selBar = content:CreateTexture(nil, "ARTWORK", nil, 2)
+        tile.selBar:SetPoint("TOPLEFT", content, "TOPLEFT", 1, -1)
+        tile.selBar:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 1, 1)
         tile.selBar:SetWidth(3)
         tile.selBar:Hide()
 
-        tile.nameFs = H.makeFS(tile, 12, "bold", "LEFT")
-        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -7)
+        tile.nameFs = H.makeFS(content, 12, "bold", "LEFT")
+        tile.nameFs:SetPoint("TOPLEFT", content, "TOPLEFT", 9, -7)
 
-        tile.chgFs = H.makeFS(tile, 11, "bold", "LEFT")
+        tile.chgFs = H.makeFS(content, 11, "bold", "LEFT")
         tile.chgFs:SetPoint("LEFT", tile.nameFs, "RIGHT", 6, 0)
 
-        tile.priceFs = H.makeFS(tile, 12, "bold", "LEFT")
-        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", 9, -24)
+        tile.priceFs = H.makeFS(content, 12, "bold", "LEFT")
+        tile.priceFs:SetPoint("TOPLEFT", content, "TOPLEFT", 9, -24)
 
-        tile.pctFs = H.makeFS(tile, 11, "bold", "LEFT")
+        tile.pctFs = H.makeFS(content, 11, "bold", "LEFT")
         tile.pctFs:SetPoint("LEFT", tile.priceFs, "RIGHT", 6, 0)
 
-        tile.spark = CreateFrame("Frame", nil, tile)
-        tile.spark:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 9, 6)
-        tile.spark:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -9, 6)
+        tile.spark = CreateFrame("Frame", nil, content)
+        tile.spark:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 9, 6)
+        tile.spark:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -9, 6)
         tile.spark:SetHeight(24)
 
         tile.baseDots = {}
@@ -3793,7 +3834,8 @@ function Builders.buildRailPanel(ctx)
                 ctx.view:SelectStock(st.key, false)
             end
         end)
-        tile:SetScript("OnDoubleClick", function(self)
+        tile:SetScript("OnDoubleClick", function(self, button)
+            if button ~= nil and button ~= "LeftButton" then return end
             if self._stock and self._stock.key then
                 ctx.view:SelectStock(self._stock.key, true)
             end
@@ -3938,10 +3980,17 @@ function Render.showNewsTooltip(ctx, row)
     if story.detail and story.detail ~= "" then
         tt:AddLine(tostring(story.detail), 0.9, 0.92, 0.95, true)
     end
-    local hint = story.cartItemID
-        and "Left-click: Deep Analysis | Shift-click: Add to Cart"
-        or "Left-click: Inspect / Deep Analysis"
-    tt:AddLine(hint, 0.6, 0.7, 0.82, true)
+    local hasCart = (H.safeNum(story.cartItemID, 0) or 0) > 0
+    local hasInspect = (story.stockKey ~= nil)
+        or ((H.safeNum(story.spellID, 0) or 0) > 0)
+        or ((H.safeNum(story.itemID, 0) or 0) > 0)
+    if hasCart and hasInspect then
+        tt:AddLine("Left-click: Deep Analysis | Shift-click: Add to Cart", 0.6, 0.7, 0.82, true)
+    elseif hasInspect then
+        tt:AddLine("Left-click: Inspect / Deep Analysis", 0.6, 0.7, 0.82, true)
+    elseif hasCart then
+        tt:AddLine("Shift-click: Add to Cart", 0.6, 0.7, 0.82, true)
+    end
     H.liftTooltip()
     tt:Show()
 end
@@ -4651,6 +4700,8 @@ function Render.renderNews(ctx)
     local leadInk = isLight and STUDIO_PAL.lightHeadInk or STUDIO_PAL.darkWhiteInk
     local bulletInk = isLight and pal.text or STUDIO_PAL.darkBulletInk
 
+    local T = ns.Theme
+    local skinKey = (T and type(T.GetSkin) == "function" and tostring(T.GetSkin() or "")) or ""
     for i = 1, C.MAX_NEWS_ROWS do
         local row = np.rows[i]
         local story = (i <= vis) and filtered[ctx.state.newsOffset + i] or nil
@@ -4664,7 +4715,7 @@ function Render.renderNews(ctx)
             row:SetPoint("TOPLEFT", np.body, "TOPLEFT", 0, ry)
             row:SetSize(bodyW - 6, rh)
 
-            local modeSig = (isLead and "lead:" or "bullet:") .. themeMode
+            local modeSig = (isLead and "lead:" or "bullet:") .. themeMode .. ":" .. skinKey
             if row._modeSig ~= modeSig then
                 row._modeSig = modeSig
                 if isLead then
@@ -4731,7 +4782,11 @@ function Render.renderNews(ctx)
                 badgeKind = "good"
             end
 
-            row.titleFs:SetText(H.formatHeadlineTitle(story, isLead and leadTitleW or availTitleW, isLead and 7.6 or 6.2))
+            if isLead then
+                row.titleFs:SetText(H.formatHeadlineTitle(story, leadTitleW, 7.6))
+            else
+                H.formatHeadlineTitle(story, availTitleW, 6.2, row.titleFs)
+            end
 
             local bTxt = story.badge or C.NEWS_BADGES[cat] or "INFO"
             row.badge.label:SetText(bTxt)
@@ -5165,7 +5220,13 @@ function Render.renderSpotlight(ctx)
     local snap = ctx.state.snap
     local st = H.findStock(snap, ctx.state.selectedKey)
     ctx.state.selectedStock = st
-    if st and not ctx.state.selectedKey then ctx.state.selectedKey = st.key end
+    if st and st.key then
+        ctx.state.selectedKey = st.key
+        if snap then
+            snap.selectedKey = st.key
+            snap.selectedStock = st
+        end
+    end
 
     local Model = ns.DashboardBloombergModel
     if st and not st._dualPopulated and Model and type(Model.PopulateSpotlightDualSeries) == "function" then
@@ -5455,12 +5516,8 @@ function Render.renderTiming(ctx)
 
     local tm = (ctx.state.snap and ctx.state.snap.timing) or {}
     local st = ctx.state.selectedStock
-    local rawSell = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText ~= "" and st.bestSellText)
-        or (tm.bestSellText and tm.bestSellText ~= "--" and tm.bestSellText ~= "" and tm.bestSellText)
-        or nil
-    local rawBuy = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText ~= "" and st.bestBuyText)
-        or (tm.bestBuyText and tm.bestBuyText ~= "--" and tm.bestBuyText ~= "" and tm.bestBuyText)
-        or nil
+    local rawSell = (st and st.bestSellText and st.bestSellText ~= "--" and st.bestSellText ~= "" and st.bestSellText) or nil
+    local rawBuy = (st and st.bestBuyText and st.bestBuyText ~= "--" and st.bestBuyText ~= "" and st.bestBuyText) or nil
     local bestSell = rawSell or "--"
     local bestBuy = rawBuy or "--"
     local econKey = tostring(tm.econKey or "Normal-Horde")
@@ -5584,6 +5641,7 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
         tile:ClearAllPoints()
         tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * strideY))
         tile:SetSize(tileW, tileH)
+        if tile._content then tile._content:SetSize(tileW, tileH) end
 
         local isSel = (ctx.state.selectedKey == st.key)
         local sbCol = isLight and STUDIO_PAL.tileSelBarLight or STUDIO_PAL.tileSelBarDark
@@ -5610,8 +5668,9 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
         local maxNameW = max(24, innerW - chgW - 6)
         local _, nameW = H.fitTextToWidth(tile.nameFs, naturalName, maxNameW, 4)
 
+        local content = tile._content or tile
         tile.nameFs:ClearAllPoints()
-        tile.nameFs:SetPoint("TOPLEFT", tile, "TOPLEFT", padX, -7)
+        tile.nameFs:SetPoint("TOPLEFT", content, "TOPLEFT", padX, -7)
         tile.nameFs:SetWidth(nameW)
         tile.chgFs:ClearAllPoints()
         tile.chgFs:SetPoint("LEFT", tile.nameFs, "RIGHT", 6, 0)
@@ -5631,7 +5690,7 @@ function Render.bindRailTile(ctx, i, offset, bw, tileH, vis, pal)
         local finalPctW = min(max(pctW, ceil(rawPctW) + 2), max(24, innerW - priceW - 6))
 
         tile.priceFs:ClearAllPoints()
-        tile.priceFs:SetPoint("TOPLEFT", tile, "TOPLEFT", padX, -24)
+        tile.priceFs:SetPoint("TOPLEFT", content, "TOPLEFT", padX, -24)
         tile.priceFs:SetWidth(priceW)
         tile.pctFs:ClearAllPoints()
         tile.pctFs:SetPoint("LEFT", tile.priceFs, "RIGHT", 6, 0)
@@ -5730,10 +5789,16 @@ function Render.animateRailTransition(ctx, targetOffset)
             tile._animVis = vis
             tile._animSlideDist = slideDist
             tile._isLastOutTile = (i == lastOutIdx)
+            local content = tile._content
             if tile:IsShown() then
                 tile:ClearAllPoints()
                 tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * strideY))
                 if tile.SetAlpha then tile:SetAlpha(1.0) end
+                if content then
+                    content:ClearAllPoints()
+                    content:SetAllPoints(tile)
+                    if content.SetAlpha then content:SetAlpha(1.0) end
+                end
                 tile._outTr:SetOffset(slideDist, 0)
                 if tile._outTr.SetStartDelay then tile._outTr:SetStartDelay(delay) end
                 if tile._outAl and tile._outAl.SetStartDelay then tile._outAl:SetStartDelay(delay) end
@@ -5741,8 +5806,16 @@ function Render.animateRailTransition(ctx, targetOffset)
             elseif i <= vis and list[destOff + i] ~= nil then
                 Render.bindRailTile(ctx, i, destOff, bw, tileH, vis, pal)
                 tile:ClearAllPoints()
-                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", slideDist, -((i - 1) * strideY))
-                if tile.SetAlpha then tile:SetAlpha(0.0) end
+                tile:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, -((i - 1) * strideY))
+                if tile.SetAlpha then tile:SetAlpha(1.0) end
+                if content then
+                    content:ClearAllPoints()
+                    content:SetPoint("TOPLEFT", tile, "TOPLEFT", slideDist, 0)
+                    content:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", slideDist, 0)
+                    if content.SetAlpha then content:SetAlpha(0.0) end
+                elseif tile.SetAlpha then
+                    tile:SetAlpha(0.0)
+                end
                 local inDelay = (lastOutIdx > 0) and (delay + C.RAIL_OUT_DUR_SEC) or delay
                 tile._inTr:SetOffset(-slideDist, 0)
                 if tile._inTr.SetStartDelay then tile._inTr:SetStartDelay(inDelay) end
@@ -5770,6 +5843,7 @@ function Render.layoutBanner(ctx, W, bannerH)
     local availLeft = max(120, rightLimit - leftStart)
 
     local metaW = H.clamp(ceil(H.safeNum(ctx.metaPill.frame:GetWidth(), 130) or 130), 76, 185)
+    if ctx.greetingFs.SetWidth then ctx.greetingFs:SetWidth(0) end
     local greetNat = max(90, ceil(H.safeNum(ctx.greetingFs:GetStringWidth(), 170) or 170) + 6)
     local maxGreetW = max(84, availLeft - metaW - 8)
     local greetW = min(greetNat, maxGreetW)
@@ -6136,6 +6210,9 @@ function Render.applyThemeView(ctx, chromeOnly)
     ctx.news.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
     ctx.news.sb:Paint(pal)
     H.setTextColor(ctx.news.emptyFs, pal.textMuted)
+    for i = 1, #(ctx.news.rows or {}) do
+        if ctx.news.rows[i] then ctx.news.rows[i]._modeSig = nil end
+    end
     Render.paintNewsFilters(ctx)
 
     -- Spotlight chrome
@@ -6709,7 +6786,10 @@ function UI.Create(parent, opts)
         end
         if state.snap then
             state.selectedStock = H.findStock(state.snap, key)
-            state.snap.selectedKey = state.selectedStock and state.selectedStock.key or state.selectedKey
+            if state.selectedStock and state.selectedStock.key then
+                state.selectedKey = state.selectedStock.key
+            end
+            state.snap.selectedKey = state.selectedKey
             state.snap.selectedStock = state.selectedStock
             local Model = ns.DashboardBloombergModel
             if state.selectedStock and not state.selectedStock._dualPopulated

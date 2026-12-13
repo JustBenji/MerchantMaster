@@ -1457,39 +1457,72 @@ ns.AHChrome = AHChrome
 			return b
 		end
 
+		local function resolveHubPalette(pal, isLight)
+			local isCustom = ns.Theme and type(ns.Theme.IsCustomSkin) == "function" and ns.Theme.IsCustomSkin() == true
+			local winBg = (pal and pal.winBg) or (isLight and { 0.96, 0.96, 0.98, 0.98 } or { 0.08, 0.08, 0.10, 0.96 })
+			local toolbarBg = (pal and pal.toolbarBg) or (isLight and { 0.92, 0.93, 0.96, 0.96 } or { 0.10, 0.10, 0.12, 0.94 })
+			local cardBg = (pal and pal.cardBg) or (isLight and { 0.93, 0.95, 0.98, 0.98 } or { 0.11, 0.11, 0.13, 0.94 })
+			local cardHover = (pal and (pal.cardHoverBg or pal.cardAltBg)) or (isLight and { 0.98, 0.98, 1.0, 1.0 } or { 0.15, 0.16, 0.19, 0.96 })
+			local border = (pal and (pal.frameBorder or pal.borderStrong)) or (isLight and { 0.70, 0.74, 0.80, 0.85 } or { 0.35, 0.37, 0.42, 0.80 })
+			local hoverStroke = (pal and ((isCustom and (pal.accentGold or pal.frameBorder)) or pal.accentBlue))
+				or (isLight and { 0.12, 0.48, 0.82, 0.90 } or { 0.30, 0.62, 0.98, 0.92 })
+			local inactFill = (pal and (pal.btnBg or pal.cardAltBg)) or (isLight and STATIC.btnInactFillL or STATIC.btnInactFillD)
+			local inactStroke = border
+			local inactTxt = (pal and pal.text) or (isLight and STATIC.btnInactTextL or STATIC.btnInactTextD)
+			return winBg, toolbarBg, cardBg, cardHover, border, hoverStroke, inactFill, inactStroke, inactTxt
+		end
+
+		local function paintHubCard(def, card)
+			if not (hubBuilt and card and def) then return end
+			local isLight = AHChrome.IsLightTheme()
+			local pal = AHChrome.GetPal()
+			local _, _, cardBg, cardHover, border, hoverStroke, inactFill, inactStroke, inactTxt = resolveHubPalette(pal, isLight)
+			if card.plate then
+				local cFill = card._hovered and cardHover or cardBg
+				local cStroke = card._hovered and hoverStroke or border
+				card.plate:SetFill(cFill[1], cFill[2], cFill[3], cFill[4] or (card._hovered and 0.98 or 0.94))
+				card.plate:SetStroke(cStroke[1], cStroke[2], cStroke[3], card._hovered and 0.95 or (cStroke[4] or 0.82))
+			end
+			AHChrome.PaintObsidianWell(card, isLight, nil, 0.56)
+			if card.tagFs then
+				card.tagFs:SetText(AHChrome.PalHex("hexGold", "e5b84c") .. def.tag .. "|r")
+			end
+			if card.titleFs then
+				card.titleFs:SetText(AHChrome.PalHex("hexText", isLight and "181c24" or "f4f2ec") .. def.label .. "|r")
+			end
+			if card.descFs then
+				card.descFs:SetText(AHChrome.PalHex("hexMuted", "98989d") .. def.desc .. "|r")
+			end
+			if card.ctaBtn and type(card.ctaBtn.PaintStyle) == "function" then
+				if card._hovered then
+					card.ctaBtn:PaintStyle(
+						isLight and STATIC.btnActFillL or STATIC.btnActFillD,
+						isLight and STATIC.btnActStrokeL or STATIC.btnActStrokeD,
+						STATIC.btnActText)
+				else
+					card.ctaBtn:PaintStyle(inactFill, inactStroke, inactTxt)
+				end
+			end
+		end
+
 		local function paintHubChrome()
 			if not (hubBuilt and hubFrame) then return end
 			local isLight = AHChrome.IsLightTheme()
 			local pal = AHChrome.GetPal()
+			local winBg, toolbarBg, _, _, border, _, inactFill, inactStroke, inactTxt = resolveHubPalette(pal, isLight)
 			if hubFrame.bgPlate then
-				if isLight then
-					local bg = (pal and pal.bg) or { 0.96, 0.96, 0.98, 0.98 }
-					local bd = (pal and pal.border) or { 0.72, 0.75, 0.80, 0.90 }
-					hubFrame.bgPlate:SetFill(bg[1], bg[2], bg[3], bg[4] or 0.98)
-					hubFrame.bgPlate:SetStroke(bd[1], bd[2], bd[3], bd[4] or 0.90)
-				else
-					hubFrame.bgPlate:SetFill(0.03, 0.08, 0.05, 0.94)
-					hubFrame.bgPlate:SetStroke(0.83, 0.64, 0.24, 0.72)
-				end
+				hubFrame.bgPlate:SetFill(winBg[1], winBg[2], winBg[3], winBg[4] or 0.96)
+				hubFrame.bgPlate:SetStroke(border[1], border[2], border[3], border[4] or 0.82)
 			end
 			if hubHeaderBar and hubHeaderBar.plate then
-				if isLight then
-					hubHeaderBar.plate:SetFill(0.92, 0.93, 0.96, 0.96)
-					hubHeaderBar.plate:SetStroke(0.72, 0.75, 0.80, 0.80)
-				else
-					hubHeaderBar.plate:SetFill(0.045, 0.045, 0.048, 0.94)
-					hubHeaderBar.plate:SetStroke(0.725, 0.541, 0.180, 0.78)
-				end
+				hubHeaderBar.plate:SetFill(toolbarBg[1], toolbarBg[2], toolbarBg[3], toolbarBg[4] or 0.95)
+				hubHeaderBar.plate:SetStroke(border[1], border[2], border[3], border[4] or 0.80)
 			end
 			if hubHeaderBar then
 				AHChrome.PaintObsidianWell(hubHeaderBar, isLight, nil, 0.56)
 			end
 			if hubDivTex and hubDivTex.SetColorTexture then
-				if isLight then
-					hubDivTex:SetColorTexture(0.75, 0.78, 0.84, 0.70)
-				else
-					hubDivTex:SetColorTexture(0.725, 0.541, 0.180, 0.45)
-				end
+				hubDivTex:SetColorTexture(border[1], border[2], border[3], isLight and 0.70 or 0.45)
 			end
 			if hubTitleFs then
 				hubTitleFs:SetText(AHChrome.PalHex("hexText", isLight and "181c24" or "f4f2ec") .. "MerchantMaster Auction Hub|r")
@@ -1497,45 +1530,10 @@ ns.AHChrome = AHChrome
 			if hubSubFs then
 				hubSubFs:SetText(AHChrome.PalHex("hexMuted", "98989d") .. "Choose Buy, Sell, or Cancel (single MM tab mode)|r")
 			end
-			local inactFill = isLight and STATIC.btnInactFillL or STATIC.btnInactFillD
-			local inactStroke = isLight and STATIC.subtleBorderL or STATIC.goldBorderD
-			local inactTxt = isLight and STATIC.btnInactTextL or STATIC.btnInactTextD
 			for _, def in ipairs(HUB_VIEWS) do
 				local card = hubCards[def.key]
 				if card then
-					if card.plate then
-						if isLight then
-							local cFill = card._hovered and { 0.98, 0.98, 1.0, 1.0 } or { 0.93, 0.95, 0.98, 0.98 }
-							local cStroke = card._hovered and { 0.12, 0.48, 0.82, 0.90 } or { 0.70, 0.74, 0.80, 0.85 }
-							card.plate:SetFill(cFill[1], cFill[2], cFill[3], cFill[4])
-							card.plate:SetStroke(cStroke[1], cStroke[2], cStroke[3], cStroke[4])
-						else
-							local cFill = card._hovered and { 0.075, 0.082, 0.092, 0.96 } or { 0.045, 0.045, 0.048, 0.94 }
-							local cStroke = card._hovered and { 0.92, 0.72, 0.28, 0.95 } or { 0.725, 0.541, 0.180, 0.78 }
-							card.plate:SetFill(cFill[1], cFill[2], cFill[3], cFill[4])
-							card.plate:SetStroke(cStroke[1], cStroke[2], cStroke[3], cStroke[4])
-						end
-					end
-					AHChrome.PaintObsidianWell(card, isLight, nil, 0.56)
-					if card.tagFs then
-						card.tagFs:SetText(AHChrome.PalHex("hexGold", "e5b84c") .. def.tag .. "|r")
-					end
-					if card.titleFs then
-						card.titleFs:SetText(AHChrome.PalHex("hexText", isLight and "181c24" or "f4f2ec") .. def.label .. "|r")
-					end
-					if card.descFs then
-						card.descFs:SetText(AHChrome.PalHex("hexMuted", "98989d") .. def.desc .. "|r")
-					end
-					if card.ctaBtn and type(card.ctaBtn.PaintStyle) == "function" then
-						if card._hovered then
-							card.ctaBtn:PaintStyle(
-								isLight and STATIC.btnActFillL or STATIC.btnActFillD,
-								isLight and STATIC.btnActStrokeL or STATIC.btnActStrokeD,
-								STATIC.btnActText)
-						else
-							card.ctaBtn:PaintStyle(inactFill, inactStroke, inactTxt)
-						end
-					end
+					paintHubCard(def, card)
 				end
 				local nav = hubNavBtns[def.key]
 				if nav then
@@ -1681,14 +1679,40 @@ ns.AHChrome = AHChrome
 				end)
 				card.ctaBtn = ctaBtn
 
-				card:SetScript("OnEnter", function(self)
-					self._hovered = true
-					paintHubChrome()
+				local cardDef = def
+				local function syncCardHover(wantHover)
+					local over = wantHover == true
+					if not over then
+						local overCard = card.IsMouseOver and card:IsMouseOver() == true
+						local overCta = ctaBtn.IsMouseOver and ctaBtn:IsMouseOver() == true
+						over = overCard or overCta
+					end
+					if card._hovered ~= over then
+						card._hovered = over
+						paintHubCard(cardDef, card)
+					end
+				end
+				card:SetScript("OnEnter", function()
+					syncCardHover(true)
 				end)
-				card:SetScript("OnLeave", function(self)
-					self._hovered = false
-					paintHubChrome()
+				card:SetScript("OnLeave", function()
+					syncCardHover(false)
 				end)
+				if type(ctaBtn.HookScript) == "function" then
+					ctaBtn:HookScript("OnEnter", function() syncCardHover(true) end)
+					ctaBtn:HookScript("OnLeave", function() syncCardHover(false) end)
+				elseif type(ctaBtn.SetScript) == "function" then
+					local prevEnter = ctaBtn.GetScript and ctaBtn:GetScript("OnEnter")
+					local prevLeave = ctaBtn.GetScript and ctaBtn:GetScript("OnLeave")
+					ctaBtn:SetScript("OnEnter", function(self, ...)
+						if prevEnter then prevEnter(self, ...) end
+						syncCardHover(true)
+					end)
+					ctaBtn:SetScript("OnLeave", function(self, ...)
+						if prevLeave then prevLeave(self, ...) end
+						syncCardHover(false)
+					end)
+				end
 				card:SetScript("OnClick", function()
 					AHChrome.OpenHubSubView(viewKey)
 				end)
