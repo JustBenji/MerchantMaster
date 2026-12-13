@@ -1224,10 +1224,11 @@ local function buildStripView(root)
 	s.div2 = div2
 
 	-- Zone 3: AH Status + Quick Refresh + Window Controls (567..781 -> 11px right padding to 792)
-	local ahBox = CreateFrame("Frame", nil, s)
+	local ahBox = CreateFrame("Button", nil, s)
 	ahBox:SetSize(100, 28)
 	ahBox:SetPoint("LEFT", s, "LEFT", 567, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
+	if ahBox.RegisterForClicks then ahBox:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	ahBox:SetScript("OnEnter", function(self)
 		self._hovered = true
 		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
@@ -1238,7 +1239,8 @@ local function buildStripView(root)
 		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
-	ahBox:SetScript("OnMouseUp", function(_, button)
+	ahBox:SetScript("OnClick", function(_, button)
+		if isDraggingPanel() then return end
 		if button == "LeftButton" then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			if isShiftDown() or (d and d.staleForReload and not d.ahScanning) then
@@ -1644,10 +1646,11 @@ local function buildPillView(root)
 	p.cartBtn = cartBtn
 
 	-- AH Status + Refresh Pill (96x28 at LEFT 217..313)
-	local ahBox = CreateFrame("Frame", nil, p)
+	local ahBox = CreateFrame("Button", nil, p)
 	ahBox:SetSize(96, 28)
 	ahBox:SetPoint("LEFT", p, "LEFT", 217, 0)
 	if ahBox.EnableMouse then ahBox:EnableMouse(true) end
+	if ahBox.RegisterForClicks then ahBox:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	ahBox:SetScript("OnEnter", function(self)
 		self._hovered = true
 		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
@@ -1658,7 +1661,8 @@ local function buildPillView(root)
 		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
 		hideTooltip()
 	end)
-	ahBox:SetScript("OnMouseUp", function(_, button)
+	ahBox:SetScript("OnClick", function(_, button)
+		if isDraggingPanel() then return end
 		if button == "LeftButton" then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			if isShiftDown() or (d and d.staleForReload and not d.ahScanning) then
@@ -2679,6 +2683,14 @@ function MinimizedBar.Sync(panel, appRef)
 	end
 	if state.strip then state.strip:SetShown(style == "strip") end
 	if state.pill then state.pill:SetShown(style == "pill") end
+	local appSync = state.app or ns.app
+	if state.panel then
+		state.panel._mmMinimized = true
+	end
+	local winCtrl = appSync and appSync.ui and appSync.ui.winChrome and appSync.ui.winChrome.window
+	if winCtrl and type(winCtrl.SetCompact) == "function" then
+		winCtrl:SetCompact(true)
+	end
 	if state.panel and state.panel.SetSize then
 		state.panel._mmSuppressResizeLayout = true
 		state.panel:SetSize(w, h)

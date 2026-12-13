@@ -1462,6 +1462,188 @@ do
 		ns.AllItems.SetShiftMode = origSetShift
 		_G.IsShiftKeyDown = origIsShift
 	end
+
+	-- 15. Phase-1 P0 regressions (LIST-002, LIST-003, LIST-007, LIST-013)
+	do
+		-- LIST-013(c): All 7 previously nil Data_Recipes.lua item entries now have static names
+		for _, id in ipairs({ 2665, 10647, 10648, 18240, 238786, 238787, 238788 }) do
+			local nm = ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[id]
+			check(type(nm) == "string" and nm ~= "" and not nm:match("^Item #"),
+				"LIST-013: Static name populated in Data_Recipes.lua for item " .. tostring(id) .. " (got " .. tostring(nm) .. ")")
+		end
+
+		-- LIST-013(b): aiProvider.GetColumnConfig returns a defensive copy (mutating it does not mutate db.allItemsColumns)
+		local colCfg1 = ns.AllItems.GetColumnConfig()
+		check(type(colCfg1) == "table" and type(colCfg1.order) == "table" and type(colCfg1.hidden) == "table",
+			"LIST-013: AllItems.GetColumnConfig returns { order, hidden } table")
+		local origFirst = colCfg1.order[1]
+		colCfg1.order[1] = "__mutated__"
+		colCfg1.hidden.__bogus__ = true
+		local colCfg2 = ns.AllItems.GetColumnConfig()
+		check(colCfg2.order[1] == origFirst and colCfg2.hidden.__bogus__ == nil,
+			"LIST-013: Mutating AllItems.GetColumnConfig() copy does not corrupt SavedVariables")
+
+		-- LIST-002(b): AI.GetCatalog increments catalogVersion when rebuilding on newly discovered ahPrices item
+		local prevEquip = MerchantMasterDB.includeEquipmentInAllItems
+		MerchantMasterDB.includeEquipmentInAllItems = false
+		AI.InvalidateCatalog()
+		AI.GetCatalog()
+		local sigBeforeDyn = AI.GetCatalogSig()
+		local syntheticDynID = 987654
+		local origAh = ns.ahPrices
+		ns.ahPrices = ns.ahPrices or {}
+		local prevDynPrice = ns.ahPrices[syntheticDynID]
+		local origItemName = ns.ITEM_NAMES_BY_ID[syntheticDynID]
+		ns.ITEM_NAMES_BY_ID[syntheticDynID] = "Synthetic AH Herb"
+		ns.ITEM_CLASS[syntheticDynID] = 7
+		ns.ahPrices[syntheticDynID] = { price = 500, qty = 5, at = time() }
+		ns.priceCacheEpoch = (ns.priceCacheEpoch or 1) + 1
+		AI.GetCatalog()
+		local sigAfterDyn = AI.GetCatalogSig()
+		check(sigAfterDyn ~= sigBeforeDyn,
+			"LIST-002: AI.GetCatalog increments catalogVersion on dynamic ahPrices rebuild so GetCatalogSig changes")
+		ns.ahPrices[syntheticDynID] = prevDynPrice
+		ns.ITEM_NAMES_BY_ID[syntheticDynID] = origItemName
+		ns.ITEM_CLASS[syntheticDynID] = nil
+		ns.ahPrices = origAh
+		MerchantMasterDB.includeEquipmentInAllItems = prevEquip
+		AI.InvalidateCatalog()
+
+		-- LIST-002(a) & LIST-013(a): AI.Start resets non-Armory resumeState when asyncArmory=true and validates context signature + invokes onComplete on completed state
+		local origIsLoaded = ns.ArmoryData.IsLoaded
+		local origStep = ns.ArmoryData.EnsureLoadedStep
+		local fakeLoaded = false
+		ns.ArmoryData.IsLoaded = function() return fakeLoaded end
+		ns.ArmoryData.EnsureLoadedStep = function() fakeLoaded = true; return true, 1 end
+		MerchantMasterDB.includeEquipmentInAllItems = true
+		AI.InvalidateCatalog()
+		local bgCtx = { dataset = "arm_upgrade_test", background = true, defer = false, includeEquipment = true, applyAHCut = true, subCraftMode = "smart" }
+		local bgDoneCount = 0
+		local _, bgSt = AI.Start(bgCtx, nil, function() bgDoneCount = bgDoneCount + 1 end)
+		check(bgSt.completed == true and bgSt.armoryPending == false and bgDoneCount == 1,
+			"LIST-002: Background warm builds non-Armory state with armoryPending=false")
+		-- Calling AI.Start again on completed state invokes onComplete synchronously (LIST-013a)
+		AI.Start(bgCtx, nil, function() bgDoneCount = bgDoneCount + 1 end, bgSt)
+		check(bgDoneCount == 2, "LIST-013: Completed AI.Start invokes onComplete synchronously")
+		-- Foreground open with asyncArmory=true must reset non-Armory bgSt instead of reusing it
+		local fgQ = {}
+		local fgCtx = { dataset = "arm_upgrade_test", background = false, defer = function(fn) fgQ[#fgQ + 1] = fn end, includeEquipment = true, applyAHCut = true, subCraftMode = "smart" }
+		local fgCancel, fgSt = AI.Start(fgCtx, nil, nil, bgSt)
+		check(fgSt ~= bgSt and fgSt.armoryPending == true,
+			"LIST-002: Foreground asyncArmory=true resets non-Armory resumeState instead of hiding Armory items")
+		if fgCancel then fgCancel() end
+		-- Context signature mismatch (applyAHCut flip) resets completed state
+		local cutCtx = { dataset = "arm_upgrade_test", background = true, defer = false, includeEquipment = true, applyAHCut = false, subCraftMode = "smart" }
+		local _, cutSt = AI.Start(cutCtx, nil, nil, bgSt)
+		check(cutSt ~= bgSt, "LIST-013: AI.Start resets state when applyAHCut/context signature changes")
+		ns.ArmoryData.IsLoaded = origIsLoaded
+		ns.ArmoryData.EnsureLoadedStep = origStep
+		MerchantMasterDB.includeEquipmentInAllItems = prevEquip
+		AI.InvalidateCatalog()
+
+		-- LIST-002(provider): WarmInBackground (unloaded Armory) -> foreground AllItems.Refresh (async Armory upgrade) -> second Refresh causes 0 extra Start rebuilds
+		do
+			local origIsLoaded2 = ns.ArmoryData.IsLoaded
+			local origStep2 = ns.ArmoryData.EnsureLoadedStep
+			local origGetAll2 = ns.ArmoryData.GetAllItems
+			local origStart2 = AI.Start
+			local origAfter2 = _G.C_Timer.After
+			local prevTab2 = app.activeTab
+			local fakeLoaded2 = false
+			local stepCalls2 = 0
+			local startCalls2 = 0
+			local q2 = {}
+			local okProv, errProv = pcall(function()
+				ns.ArmoryData.IsLoaded = function() return fakeLoaded2 end
+				ns.ArmoryData.EnsureLoadedStep = function()
+					stepCalls2 = stepCalls2 + 1
+					if stepCalls2 >= 2 then
+						fakeLoaded2 = true
+						return true, 1
+					end
+					return false, 0.5
+				end
+				ns.ArmoryData.GetAllItems = function()
+					return {
+						[990777] = { id = 990777, name = "Synthetic Armory Blade", c = 2, sc = 7, q = 3, ilvl = 60, bop = false },
+					}
+				end
+				MerchantMasterDB.includeEquipmentInAllItems = true
+				app.setTab("dashboard")
+				AI.InvalidateCatalog()
+				ns.AllItems.Invalidate()
+
+				-- Startup background warm while on another tab builds non-Armory catalog
+				ns.AllItems.WarmInBackground(app.buildAllItemsContext({ defer = false }))
+				check(fakeLoaded2 == false and ns.AllItems.HasWarmData() == true,
+					string.format("LIST-002: AllItems.WarmInBackground finishes non-Armory warm while Armory stays unloaded (fakeLoaded=%s hasWarm=%s steps=%d)",
+						tostring(fakeLoaded2), tostring(ns.AllItems.HasWarmData()), stepCalls2))
+
+				-- Spy on AI.Start and capture async deferred ticks for foreground open
+				AI.Start = function(...)
+					startCalls2 = startCalls2 + 1
+					return origStart2(...)
+				end
+				_G.C_Timer.After = function(_, fn)
+					if type(fn) == "function" then q2[#q2 + 1] = fn end
+				end
+
+				-- Opening foreground All Items triggers exactly 1 async Armory upgrade build
+				app.setTab("all_items")
+				check(startCalls2 == 1 and fakeLoaded2 == false,
+					"LIST-002: Foreground AllItems.Refresh starts 1 async Armory build (calls=" .. tostring(startCalls2) .. ", loaded=" .. tostring(fakeLoaded2) .. ")")
+
+				-- Drain async Armory EnsureLoadedStep + catalog upgrade + row evaluation
+				local guard2 = 0
+				while #q2 > 0 and guard2 < 4000 do
+					guard2 = guard2 + 1
+					local fn = table.remove(q2, 1)
+					fn()
+				end
+				check(#q2 == 0 and fakeLoaded2 == true and stepCalls2 == 2,
+					"LIST-002: Foreground async Armory build drained cleanly (steps=" .. tostring(stepCalls2) .. ")")
+
+				local foundArmoryRow = false
+				for _, r in ipairs(ns.AllItems.GetRows() or {}) do
+					if r.itemID == 990777 then foundArmoryRow = true; break end
+				end
+				check(foundArmoryRow == true,
+					"LIST-002: Upgraded foreground All Items catalog contains decoded Armory item 990777")
+
+				-- Subsequent foreground AllItems.Refresh must NOT bump catalogVersion or trigger a second Start rebuild
+				ns.AllItems.Refresh(app.buildAllItemsContext())
+				local guard3 = 0
+				while #q2 > 0 and guard3 < 200 do
+					guard3 = guard3 + 1
+					local fn = table.remove(q2, 1)
+					fn()
+				end
+				check(startCalls2 == 1,
+					"LIST-002: Second foreground AllItems.Refresh after async Armory upgrade triggers 0 extra Start rebuilds (calls=" .. tostring(startCalls2) .. ")")
+			end)
+			_G.C_Timer.After = origAfter2
+			AI.Start = origStart2
+			ns.ArmoryData.IsLoaded = origIsLoaded2
+			ns.ArmoryData.EnsureLoadedStep = origStep2
+			ns.ArmoryData.GetAllItems = origGetAll2
+			MerchantMasterDB.includeEquipmentInAllItems = prevEquip
+			AI.InvalidateCatalog()
+			ns.AllItems.Invalidate()
+			if prevTab2 then app.setTab(prevTab2) end
+			if not okProv then error(errProv, 0) end
+		end
+
+		-- LIST-003(a): AI.RepairItems evicts replaced rows from idx.byName so PatchMetaTargeted patches only 1 live row
+		local repRows
+		local repCtx = { dataset = "list003_test", defer = false, db = MerchantMasterDB, econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or {}, ownedCounts = { ["Solid Stone"] = 10 } }
+		AI.Start(repCtx, nil, function(r) repRows = r end)
+		for _ = 1, 3 do
+			AI.RepairItems(repRows, repCtx, { [7912] = true })
+		end
+		local patchedAfterRepairs = AI.PatchMetaTargeted(repRows, repCtx, { names = { ["Solid Stone"] = true } })
+		check(patchedAfterRepairs == 1,
+			"LIST-003: Repeated AI.RepairItems evicts stale rows from idx.byName (PatchMetaTargeted patched=" .. tostring(patchedAfterRepairs) .. ")")
+	end
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

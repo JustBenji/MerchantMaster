@@ -899,14 +899,19 @@ local function buildOverviewView(parent)
 			for _, v in pairs(statsErr) do txErr = txErr + (tonumber(v) or 0) end
 		end
 		local totalErr = errTotal + txErr
+		local warnings = (CE.GetWarnings and CE.GetWarnings()) or {}
+		local warnCnt = #warnings
+		local healthVal = totalErr > 0 and format("%d Errs", totalErr)
+			or (warnCnt > 0 and format("%d Warn%s", warnCnt, warnCnt == 1 and "" or "s") or "Healthy")
+		local healthSub = warnCnt > 0
+			and format("Runtime: %s | LedgerErr: %d | Warn: %d", perf.enabled and "ON" or "OFF", txErr, warnCnt)
+			or format("Runtime: %s | LedgerErr: %d", perf.enabled and "ON" or "OFF", txErr)
 		ov.kpis[4]:SetData({
 			title = "Health & Profiler",
-			value = totalErr == 0 and "Healthy" or format("%d Errs", totalErr),
+			value = healthVal,
 			tag = perf.enabled and "Prof ON" or "Prof OFF",
 			tagVariant = perf.enabled and "orange" or "neutral",
-			sub = format("Runtime: %s | LedgerErr: %d",
-				perf.enabled and "ON" or "OFF",
-				txErr),
+			sub = healthSub,
 		})
 
 		-- SavedVariables breakdown rows
@@ -1678,6 +1683,15 @@ local function buildPerfView(parent)
 			for i = 1, min(6, #perf.bootPhases) do
 				local bp = perf.bootPhases[i]
 				tLines[#tLines + 1] = format("  %-18s %.2fms", tostring(bp.phase or "?"), bp.ms or 0)
+			end
+		end
+		local warnings = (CE.GetWarnings and CE.GetWarnings()) or {}
+		if #warnings > 0 then
+			tLines[#tLines + 1] = ""
+			tLines[#tLines + 1] = format("Runtime Warnings (%d):", #warnings)
+			for i = max(1, #warnings - 3), #warnings do
+				local w = warnings[i]
+				tLines[#tLines + 1] = format("  [%s] %s", tostring(w.key or "warn"), tostring(w.msg or ""))
 			end
 		end
 		pv.timingBody:SetText(table.concat(tLines, "\n"))
@@ -2547,6 +2561,10 @@ local function buildSettingsView(parent)
 		},
 		function() return not (_G.MerchantMasterDB and _G.MerchantMasterDB.minimap and _G.MerchantMasterDB.minimap.hide) end,
 		function(on)
+			if ns.app and type(ns.app.setMinimapShown) == "function" then
+				ns.app.setMinimapShown(on)
+				return
+			end
 			_G.MerchantMasterDB.minimap = _G.MerchantMasterDB.minimap or {}
 			_G.MerchantMasterDB.minimap.hide = not on
 			local LDBI = _G.LibStub and _G.LibStub("LibDBIcon-1.0", true)
@@ -2582,6 +2600,10 @@ local function buildSettingsView(parent)
 		},
 		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.applyAHCut ~= false end,
 		function(on)
+			if ns.app and type(ns.app.setApplyAHCut) == "function" then
+				ns.app.setApplyAHCut(on)
+				return
+			end
 			_G.MerchantMasterDB.applyAHCut = on
 			if ns.app and ns.app.refresh then ns.app.refresh() end
 		end)
@@ -2593,6 +2615,10 @@ local function buildSettingsView(parent)
 		},
 		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.smartFilterColdItems ~= false end,
 		function(on)
+			if ns.app and type(ns.app.setSmartFilterColdItems) == "function" then
+				ns.app.setSmartFilterColdItems(on)
+				return
+			end
 			_G.MerchantMasterDB.smartFilterColdItems = on
 			if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 			if ns.app and ns.app.refresh then ns.app.refresh() end
@@ -2707,6 +2733,10 @@ local function buildSettingsView(parent)
 		},
 		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.includeMail ~= false end,
 		function(on)
+			if ns.app and type(ns.app.setIncludeMail) == "function" then
+				ns.app.setIncludeMail(on)
+				return
+			end
 			_G.MerchantMasterDB.includeMail = on
 			if ns.app and ns.app.mapPinsProvider and type(ns.app.mapPinsProvider.OnEvent) == "function" then
 				ns.app.mapPinsProvider.OnEvent("HOST_CONTEXT_CHANGED")
@@ -2725,6 +2755,10 @@ local function buildSettingsView(parent)
 		},
 		function() return not _G.MerchantMasterDB or _G.MerchantMasterDB.includeBank ~= false end,
 		function(on)
+			if ns.app and type(ns.app.setIncludeBank) == "function" then
+				ns.app.setIncludeBank(on)
+				return
+			end
 			_G.MerchantMasterDB.includeBank = on
 			if ns.app and ns.app.mapPinsProvider and type(ns.app.mapPinsProvider.OnEvent) == "function" then
 				ns.app.mapPinsProvider.OnEvent("HOST_CONTEXT_CHANGED")
@@ -2743,6 +2777,10 @@ local function buildSettingsView(parent)
 		},
 		function() return _G.MerchantMasterDB and _G.MerchantMasterDB.includeAlts == true end,
 		function(on)
+			if ns.app and type(ns.app.setIncludeAlts) == "function" then
+				ns.app.setIncludeAlts(on)
+				return
+			end
 			_G.MerchantMasterDB.includeAlts = on
 			if ns.app and ns.app.mapPinsProvider and type(ns.app.mapPinsProvider.OnEvent) == "function" then
 				ns.app.mapPinsProvider.OnEvent("HOST_CONTEXT_CHANGED")
@@ -3605,7 +3643,7 @@ local TOOLTIP_SECTIONS = {
 	{
 		title = "Inventory",
 		items = {
-			{ key = "anTooltipInventory", label = "Show Inventory section", tip = "Master switch for cross-character bag, bank, mail, and AH counts." },
+			{ key = "anTooltipInventory", label = "Show Inventory section", parentKey = "anTooltips", tip = "Cross-character bag, bank, mail, and AH counts in tooltips (requires Accounting tooltips enabled)." },
 			{ key = "ttInvByChar",        label = "Per-character breakdown", indent = true, parentKey = "anTooltipInventory", tip = "Lists each character's owned quantities above the Total Inventory line." },
 			{ key = "ttInvHideZero",      label = "Hide zero-count alts", indent = true, parentKey = "anTooltipInventory", tip = "Omits characters that currently hold 0 of the hovered item." },
 			{ key = "ttInvCompact",       label = "Compact inventory line format", indent = true, parentKey = "anTooltipInventory", tip = "Uses compact counts like '42 (12 bags, 20 bank, 0 mail, 10 AH)' instead of verbose labels." },
@@ -3657,7 +3695,7 @@ local function buildFallbackTooltipPreview(sampleKey, getPref)
 	local cOn = getPref("tooltipCraftCost") == true
 	local deOn = getPref("tooltipDEValue") ~= false
 	local aOn = getPref("anTooltips") ~= false
-	local iOn = getPref("anTooltipInventory") ~= false
+	local iOn = aOn and getPref("anTooltipInventory") ~= false
 	return {
 		header = { name = name, qualityRGB = qRGB, subtitle = sub, sellPrice = sell },
 		rows = {
@@ -4350,8 +4388,17 @@ local function buildTooltipsView(parent)
 				if key ~= "ttEnabled" then
 					if not masterOn then
 						dimmed = true
-					elseif meta and meta.parentKey and getPref(meta.parentKey) == false then
-						dimmed = true
+					else
+						local curMeta = meta
+						local depth = 0
+						while curMeta and curMeta.parentKey and depth < 6 do
+							if getPref(curMeta.parentKey) == false then
+								dimmed = true
+								break
+							end
+							curMeta = tv.checkMeta[curMeta.parentKey]
+							depth = depth + 1
+						end
 					end
 				end
 				setFsColor(cb.label, dimmed and (pal.textMuted or pal.textSecondary) or pal.text)

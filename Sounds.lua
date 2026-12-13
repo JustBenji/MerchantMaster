@@ -176,6 +176,7 @@ local state = {
 	lastOpenVoiceAt = nil,
 	lastExitVoiceAt = nil,
 	lastCraftPissedAt = nil,
+	lastCartPissedAt = nil,
 	lastPlayedId = nil,
 	bags = {},
 	lastPoolPick = {},
@@ -224,6 +225,7 @@ function Sounds._ResetRuntimeState(keepReady)
 	state.lastOpenVoiceAt = nil
 	state.lastExitVoiceAt = nil
 	state.lastCraftPissedAt = nil
+	state.lastCartPissedAt = nil
 	state.lastPlayedId = nil
 	state.bags = {}
 	state.lastPoolPick = {}
@@ -491,7 +493,7 @@ function Sounds.OnMainWindowOpen()
 	if not id then return false, nil end
 	local ok, playedId = playFile(id, true)
 	if ok then state.lastOpenVoiceAt = now end
-	return ok, playedId, "greeting"
+	return ok, playedId, ok and "greeting" or nil
 end
 
 function Sounds.OnMainWindowClose()
@@ -515,7 +517,7 @@ function Sounds.OnMainWindowClose()
 	if not id then return false, nil end
 	local ok, playedId = playFile(id, true)
 	if ok then state.lastExitVoiceAt = now end
-	return ok, playedId, "farewell"
+	return ok, playedId, ok and "farewell" or nil
 end
 
 function Sounds.OnTabSwitch()
@@ -543,9 +545,20 @@ function Sounds.OnCartCleared()
 	if not state.bootReady or not Sounds.IsEnabled() then
 		return false, nil
 	end
-	local pissedOk, pissedId = tryRollGoblinPissed()
-	if pissedOk then
-		return true, pissedId, "pissed"
+	local now = getNow()
+	local canPissed = true
+	if state.lastCartPissedAt ~= nil then
+		local dt = now - state.lastCartPissedAt
+		if dt >= 0 and dt < Sounds.CRAFT_PISSED_COOLDOWN then
+			canPissed = false
+		end
+	end
+	if canPissed then
+		local pissedOk, pissedId = tryRollGoblinPissed()
+		if pissedOk then
+			state.lastCartPissedAt = now
+			return true, pissedId, "pissed"
+		end
 	end
 	if not Sounds.IsUiEnabled() then
 		return false, nil
@@ -631,7 +644,7 @@ function Sounds.PreviewGreeting()
 	local id = pickFromPool(raceKey, Sounds.GetGender(), "greeting")
 	if not id then return false, nil, "empty" end
 	local ok, playedId = playFile(id, true)
-	return ok, playedId, Sounds.GetRaceLabel(raceKey) .. " Greeting"
+	return ok, playedId, ok and (Sounds.GetRaceLabel(raceKey) .. " Greeting") or "playback_failed"
 end
 
 function Sounds.PreviewFarewell()
@@ -640,11 +653,11 @@ function Sounds.PreviewFarewell()
 	local id = pickFromPool(raceKey, Sounds.GetGender(), "farewell")
 	if not id then return false, nil, "empty" end
 	local ok, playedId = playFile(id, true)
-	return ok, playedId, Sounds.GetRaceLabel(raceKey) .. " Farewell"
+	return ok, playedId, ok and (Sounds.GetRaceLabel(raceKey) .. " Farewell") or "playback_failed"
 end
 
 function Sounds.PreviewUiClick()
 	if not Sounds.IsEnabled() then return false, nil, "muted" end
 	local ok, playedId = playFile(Sounds.UI_SOUNDS.tab, false)
-	return ok, playedId, "UI Tab Click"
+	return ok, playedId, ok and "UI Tab Click" or "playback_failed"
 end

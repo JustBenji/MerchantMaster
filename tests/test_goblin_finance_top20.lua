@@ -1607,4 +1607,164 @@ do
     app.setTab("dashboard")
 end
 
+-- =================================================================================================
+-- 7. Phase 1 Audit Regressions: UI-015, UI-017, UI-018, UI-020, UI-021
+-- =================================================================================================
+do
+    local T = PRE_LAUNCH_NOW
+
+    -- UI-015: econ/economy aliases + reject "auto"/"tsm_alt"/"region" + case canonicalization
+    local origResEcon = ns.ResolveEconKey
+    local lastReq = "UNSET"
+    ns.ResolveEconKey = function(req)
+        lastReq = req
+        if type(req) == "string" and req ~= "" then return req end
+        return "Normal-Horde"
+    end
+    Top20.Invalidate()
+    local sAuto = Top20.BuildTop20Snapshot({ econ = "auto", now = T, force = true })
+    check(sAuto.econKey == "Normal-Horde" and lastReq == nil,
+        "UI-015: Top20 accepts opts.econ and rejects raw 'auto'")
+    local sReg = Top20.BuildTop20Snapshot({ economy = "region", now = T, force = true })
+    check(sReg.econKey == "Normal-Horde" and lastReq == nil,
+        "UI-015: Top20 accepts opts.economy and rejects raw 'region'")
+    ns.ResolveEconKey = origResEcon
+
+    -- UI-017: Live Top20 cache rolls over across 5-minute (300s) GetServerTime advance
+    local origSrv = _G.GetServerTime
+    local fakeSrv = T
+    _G.GetServerTime = function() return fakeSrv end
+    Top20.Invalidate()
+    local tSnap1 = Top20.BuildTop20Snapshot({ econKey = "Normal-Horde" })
+    fakeSrv = fakeSrv + 310
+    local tSnap2 = Top20.BuildTop20Snapshot({ econKey = "Normal-Horde" })
+    check(tSnap1 ~= tSnap2 and tSnap2.now == fakeSrv,
+        "UI-017: Live Top20 cache invalidates across 5-minute clock rollover")
+    _G.GetServerTime = origSrv
+
+    -- UI-018: Live Show/Render refreshes on Inventory.version change without explicit SetData;
+    --         Invalidate clears _snapshotOpts & invalidates model; Hide preserves other owners' tooltips
+    local t20Parent = CreateFrame("Frame", nil, UIParent)
+    t20Parent:SetSize(1200, 700)
+    local t20View = Top20UI.Create(t20Parent, {
+        getSnapshotOpts = function() return { econKey = "Normal-Horde", now = T } end,
+    })
+    t20View:Show()
+    local snapBeforeInv = t20View:GetSnapshot()
+    check(snapBeforeInv ~= nil and t20View._isDirectSnap == false,
+        "UI-018: Live Top20 Show builds live snapshot with _isDirectSnap=false")
+    if ns.Analytics and ns.Analytics.Inventory then
+        ns.Analytics.Inventory.version = (ns.Analytics.Inventory.version or 0) + 1
+    end
+    t20View:Render()
+    local snapAfterInv = t20View:GetSnapshot()
+    check(snapAfterInv ~= nil and snapAfterInv ~= snapBeforeInv,
+        "UI-018: Live Top20 Render refreshes stale snapshot when Inventory.version bumps")
+
+    -- Direct snapshot stays preserved across Render() until invalidated
+    local directSnap = { buyRows = {}, sellRows = {}, meta = { totalRealmItems = 10 } }
+    t20View:SetData(directSnap, { econKey = "Normal-Horde", now = T })
+    t20View:Render()
+    check(t20View:GetSnapshot() == directSnap and t20View._isDirectSnap == true,
+        "UI-018: Direct snapshot passed to SetData is preserved across Render()")
+    local origT20Inv = Top20.Invalidate
+    local t20InvCalls = 0
+    Top20.Invalidate = function(...) t20InvCalls = t20InvCalls + 1; return origT20Inv(...) end
+    t20View:Invalidate()
+    Top20.Invalidate = origT20Inv
+    check(t20InvCalls == 1 and t20View._snapshotOpts == nil and t20View._isDirectSnap == false,
+        "UI-018: Top20:Invalidate() clears _snapshotOpts/_isDirectSnap and calls Top20.Invalidate()")
+
+    -- Hide() does not dismiss another widget's GameTooltip when Top20 does not own it
+    local otherOwner = CreateFrame("Button", nil, UIParent)
+    _G.GameTooltip:SetOwner(otherOwner, "ANCHOR_RIGHT")
+    _G.GameTooltip:SetText("Other View Tooltip")
+    _G.GameTooltip:Show()
+    t20View:Hide()
+    check(_G.GameTooltip:IsShown(),
+        "UI-018: Top20:Hide() preserves GameTooltip owned by another view")
+    _G.GameTooltip:Hide()
+
+    -- UI-020: priceMode gating ("snapshot" vs "live_ah") + liveBank mixed numeric/string key dedup
+    local pmEcon = "PriceModeTest-Horde"
+    local origSrcFn = ns.GetEffectivePriceSource
+    _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+    _G.MerchantMasterDB.ahPrices = _G.MerchantMasterDB.ahPrices or {}
+    local prevPmBank = _G.MerchantMasterDB.ahPrices[pmEcon]
+
+    -- Case 1: priceMode == "snapshot" with nil parsedItems and non-empty liveBank -> anchored mode, effUpdatedAt == 0
+    hostEnv.clearSyntheticSnapshots()
+    _G.MerchantMasterDB.ahPrices[pmEcon] = {
+        _scannedAt = T + 500,
+        [13468] = { price = 100000, qty = 20, marketValue = 150000, at = T + 500 },
+    }
+    ns.GetEffectivePriceSource = function() return "snapshot" end
+    Top20.Invalidate()
+    local snapOnly = Top20.BuildTop20Snapshot({ econKey = pmEcon, now = T + 600, force = true })
+    check(snapOnly.dataMode == "anchored" and snapOnly.snapUpdatedAt == 0,
+        "UI-020: priceMode='snapshot' with nil parsedItems ignores liveBank (dataMode="
+        .. tostring(snapOnly.dataMode) .. ", updatedAt=" .. tostring(snapOnly.snapUpdatedAt) .. ")")
+
+    -- Case 2: priceMode == "live_ah" with 65-item parsedItems and 2-item liveBank (plus duplicate string key!) -> totalRealmItems==2, 0 dup buyRows
+    local pmItems = {}
+    for i = 1, 65 do
+        pmItems[i] = { id = 80000 + i, spotC = 10000, qty = 10, mktC = 10000, dailySold = 5 }
+    end
+    ingestCustomSnapshot(pmEcon, T, { items = pmItems })
+    _G.MerchantMasterDB.ahPrices[pmEcon] = {
+        _scannedAt = T + 700,
+        [13468] = { price = 80000, qty = 25, marketValue = 150000, at = T + 700 },
+        ["13468"] = { price = 80000, qty = 25, marketValue = 150000, at = T + 700 },
+        [13463] = { price = 7000, qty = 30, marketValue = 12000, at = T + 700 },
+    }
+    ns.GetEffectivePriceSource = function() return "live_ah" end
+    Top20.Invalidate()
+    local liveOnly = Top20.BuildTop20Snapshot({ econKey = pmEcon, now = T + 750, force = true })
+    check(liveOnly.dataMode == "live" and liveOnly.meta.totalRealmItems == 2 and liveOnly.snapUpdatedAt == (T + 700),
+        "UI-020: priceMode='live_ah' counts only deduplicated liveBank items (totalRealmItems="
+        .. tostring(liveOnly.meta.totalRealmItems) .. ", updatedAt=" .. tostring(liveOnly.snapUpdatedAt) .. ")")
+    local seenBuy = {}
+    local dupBuy = 0
+    for i = 1, #(liveOnly.buyRows or {}) do
+        local bid = liveOnly.buyRows[i].itemID
+        if seenBuy[bid] then dupBuy = dupBuy + 1 end
+        seenBuy[bid] = true
+    end
+    check(dupBuy == 0,
+        "UI-020: Mixed numeric/string liveBank keys emit 0 duplicate buyRows (dups=" .. tostring(dupBuy) .. ")")
+
+    ns.GetEffectivePriceSource = origSrcFn
+    _G.MerchantMasterDB.ahPrices[pmEcon] = prevPmBank
+    hostEnv.clearSyntheticSnapshots()
+
+    -- UI-021: NaN score rows sort cleanly in Buy "edge" and Sell "window" columns without strict-weak-ordering error
+    local nanVal = 0 / 0
+    local nanSnap = {
+        buyRows = {
+            { itemID = 101, name = "Alpha", score = nanVal, edgeKind = "UNDERVALUED", spotG = 10, vs7dPct = -10 },
+            { itemID = 102, name = "Beta",  score = 80,     edgeKind = "UNDERVALUED", spotG = 10, vs7dPct = -12 },
+            { itemID = 103, name = "Gamma", score = nanVal, edgeKind = "UNDERVALUED", spotG = 10, vs7dPct = -15 },
+            { itemID = 104, name = "Delta", score = 60,     edgeKind = "UNDERVALUED", spotG = 10, vs7dPct = -8  },
+        },
+        sellRows = {
+            { itemID = 201, name = "SellA", score = nanVal, winTone = "prime", spotG = 20, qty = 5, netStackG = 95 },
+            { itemID = 202, name = "SellB", score = 85,     winTone = "prime", spotG = 20, qty = 5, netStackG = 95 },
+            { itemID = 203, name = "SellC", score = nanVal, winTone = "prime", spotG = 20, qty = 5, netStackG = 95 },
+            { itemID = 204, name = "SellD", score = 55,     winTone = "prime", spotG = 20, qty = 5, netStackG = 95 },
+        },
+        meta = { totalRealmItems = 100 },
+    }
+    t20View:SetData(nanSnap)
+    t20View:Show()
+    local okSort, errSort = pcall(function()
+        -- Column 6 is BUY EDGE / SELL WINDOW; click twice to test both desc and asc
+        t20View.buyColBtns[6]:GetScript("OnClick")(t20View.buyColBtns[6], "LeftButton")
+        t20View.buyColBtns[6]:GetScript("OnClick")(t20View.buyColBtns[6], "LeftButton")
+        t20View.sellColBtns[6]:GetScript("OnClick")(t20View.sellColBtns[6], "LeftButton")
+        t20View.sellColBtns[6]:GetScript("OnClick")(t20View.sellColBtns[6], "LeftButton")
+    end)
+    check(okSort, "UI-021: NaN scores sort safely in Buy 'edge' and Sell 'window' modes (err=" .. tostring(errSort) .. ")")
+    t20View:Hide()
+end
+
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

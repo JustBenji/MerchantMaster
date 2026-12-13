@@ -2047,6 +2047,68 @@ do
 		"R3 #15: Showing app.panel re-registers Watchlist events and syncs state")
 end
 
+-- 20. Phase-1 P0 regressions (LIST-008, LIST-015c)
+do
+	-- LIST-015(c): parseKeyString rejects unknown prefixes
+	local badKey, badMeta = W.NormalizeKey("bogus:12345")
+	check(badKey == nil and badMeta == nil, "LIST-015: W.NormalizeKey rejects unknown 'bogus:12345' prefix")
+	local okKey, okMeta = W.NormalizeKey("item:4304")
+	check(okKey == "item:4304" and okMeta and okMeta.kind == "item", "LIST-015: W.NormalizeKey still accepts valid 'item:4304'")
+
+	-- LIST-008(a): EvaluateRows shallow-copies host statsContext and overrides economy without mutating shared host table
+	W.Clear()
+	W.Add({ kind = "recipe", spellID = profRecipe.spellID })
+	local sharedHostCtx = { economy = "Normal-Horde", applyAHCut = true, now = 111111 }
+	local origGetSC = app.getRecipeStatsContext
+	local seenStatsCtx = nil
+	local origRSGet = ns.RecipeStats and ns.RecipeStats.Get
+	app.getRecipeStatsContext = function() return sharedHostCtx end
+	if ns.RecipeStats and origRSGet then
+		ns.RecipeStats.Get = function(rec, sc)
+			seenStatsCtx = sc
+			return origRSGet(rec, sc)
+		end
+	end
+	W.EvaluateRows({ db = MerchantMasterDB, econInfo = { effectiveKey = "Hardcore-Alliance" }, applyAHCut = true, now = 222222 })
+	app.getRecipeStatsContext = origGetSC
+	if ns.RecipeStats and origRSGet then ns.RecipeStats.Get = origRSGet end
+	check(seenStatsCtx ~= nil and seenStatsCtx ~= sharedHostCtx
+		and seenStatsCtx.economy == "Hardcore-Alliance" and seenStatsCtx.now == 222222,
+		"LIST-008: Watchlist buildStatsContext passes shallow copy with overridden economy and now")
+	check(sharedHostCtx.economy == "Normal-Horde" and sharedHostCtx.now == 111111,
+		"LIST-008: Watchlist buildStatsContext does not mutate host's shared getRecipeStatsContext table")
+
+	-- LIST-008(b): W.Refresh re-evaluates when Analytics.Inventory.version or GetDynamicAHCut() changes
+	local evalCount = 0
+	local origEval = W.EvaluateRows
+	W.EvaluateRows = function(...)
+		evalCount = evalCount + 1
+		return origEval(...)
+	end
+	local inv = ns.Analytics and ns.Analytics.Inventory
+	local origInvVer = inv and inv.version
+	local origDynCut = ns.GetDynamicAHCut
+	local dynCutVal = 0.05
+	ns.GetDynamicAHCut = function() return dynCutVal end
+	W.Invalidate()
+	W.Refresh(wlCtx)
+	W.Refresh(wlCtx)
+	check(evalCount == 1, "LIST-008: Watchlist Refresh hits evalSig cache when unchanged (evals=" .. tostring(evalCount) .. ")")
+	if inv then
+		inv.version = (origInvVer or 0) + 1
+		W.Refresh(wlCtx)
+		check(evalCount == 2, "LIST-008: Watchlist evalSig invalidates on Analytics.Inventory.version change")
+		inv.version = origInvVer
+	end
+	local beforeCutEvals = evalCount
+	dynCutVal = 0.15
+	W.Refresh(wlCtx)
+	check(evalCount == beforeCutEvals + 1, "LIST-008: Watchlist evalSig invalidates on GetDynamicAHCut() change")
+	ns.GetDynamicAHCut = origDynCut
+	W.EvaluateRows = origEval
+	W.Clear()
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

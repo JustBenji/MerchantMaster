@@ -59,6 +59,13 @@ function H.safeNum(v, fallback)
     return n
 end
 
+function H.safeStr(v)
+    if not H.isSecret(v) and type(v) == "string" and v ~= "" then
+        return v
+    end
+    return nil
+end
+
 function H.posInt(v)
     local n = H.safeNum(v, nil)
     if not n or n <= 0 then return nil end
@@ -147,31 +154,77 @@ function H.formatCopper(copper, signed)
 end
 Model.FormatCopper = H.formatCopper
 
+function H.isPlaceholderEconKey(s)
+    if H.isSecret(s) or type(s) ~= "string" or s == "" then return true end
+    local lo = s:lower()
+    return lo == "auto" or lo == "tsm_alt" or lo == "region"
+end
+
+function H.canonicalizeEconKey(ek)
+    if H.isPlaceholderEconKey(ek) then return nil end
+    local parsed = not H.isSecret(ns.snapshotParsed) and type(ns.snapshotParsed) == "table" and ns.snapshotParsed or nil
+    if parsed and parsed[ek] ~= nil then return ek end
+    local db = not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
+    local ahPrices = db and not H.isSecret(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices or nil
+    if ahPrices and ahPrices[ek] ~= nil then return ek end
+    local want = ek:lower()
+    if parsed then
+        for k in pairs(parsed) do
+            if not H.isSecret(k) and type(k) == "string" and k:lower() == want then
+                return k
+            end
+        end
+    end
+    local raw = not H.isSecret(ns.snapshotRaw) and type(ns.snapshotRaw) == "table" and ns.snapshotRaw or nil
+    if raw then
+        for k in pairs(raw) do
+            if not H.isSecret(k) and type(k) == "string" and k:lower() == want then
+                return k
+            end
+        end
+    end
+    if ahPrices then
+        for k in pairs(ahPrices) do
+            if not H.isSecret(k) and type(k) == "string" and k:lower() == want then
+                return k
+            end
+        end
+    end
+    return ek
+end
+
 function H.resolveEconKey(override)
-    if type(override) == "string" and override ~= "" and not H.isSecret(override) then
-        return override
+    local req = override
+    if H.isSecret(req) then
+        req = nil
+    elseif type(req) == "string" and H.isPlaceholderEconKey(req) then
+        req = nil
     end
     if type(ns.ResolveEconKey) == "function" then
-        local ok, ek = pcall(ns.ResolveEconKey, override)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
-            return ek
+        local ok, ek = pcall(ns.ResolveEconKey, req)
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
         end
+    end
+    if type(req) == "string" and not H.isPlaceholderEconKey(req) then
+        return H.canonicalizeEconKey(req)
     end
     if type(ns.DetectActiveEconomy) == "function" then
         local ok, ek = pcall(ns.DetectActiveEconomy)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
-            return ek
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
         end
     end
     local Store = ns.Analytics and ns.Analytics.Store
     if Store and type(Store.CurrentCharAndEcon) == "function" then
         local ok, _, ek = pcall(Store.CurrentCharAndEcon)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
-            return ek
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
         end
     end
-    return "Normal-Horde"
+    return H.canonicalizeEconKey("Normal-Horde") or "Normal-Horde"
 end
+Model.ResolveEconKey = H.resolveEconKey
 
 function H.normalizeRange(rangeKey)
     if type(rangeKey) == "string" and C.RANGE_DAYS[rangeKey] then
@@ -218,29 +271,50 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Item, Recipe, Icon & Pricing Resolution Helpers
 ---------------------------------------------------------------------------------------------------
+local QUESTION_ICON_ID = 134400
+
+function H.isPlaceholderIcon(ic)
+    if H.isSecret(ic) or ic == nil then return true end
+    if ic == QUESTION_ICON_ID or (ns.QUESTION_ICON ~= nil and ic == ns.QUESTION_ICON) then return true end
+    if type(ic) == "string" then
+        if ic == "" then return true end
+        if ic:lower():find("inv_misc_questionmark", 1, true) then return true end
+    end
+    return false
+end
+
 function H.resolveItemName(itemID, fallback)
-    if type(fallback) == "string" and fallback ~= "" and not H.isSecret(fallback) then
-        return fallback
+    local fb = H.safeStr(fallback)
+    if fb and not fb:match("^Item #%d+$") then
+        return fb
     end
     local id = H.posInt(itemID)
     if not id then return "Unknown Item" end
-    if type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" and type(ns.ITEMS[id].name) == "string" and ns.ITEMS[id].name ~= "" then
-        return ns.ITEMS[id].name
+    if type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" then
+        local nm = H.safeStr(ns.ITEMS[id].name)
+        if nm and not nm:match("^Item #%d+$") then return nm end
     end
-    if type(ns.ITEM_NAMES_BY_ID) == "table" and type(ns.ITEM_NAMES_BY_ID[id]) == "string" and ns.ITEM_NAMES_BY_ID[id] ~= "" then
-        return ns.ITEM_NAMES_BY_ID[id]
+    if type(ns.ITEM_NAMES_BY_ID) == "table" then
+        local nm = H.safeStr(ns.ITEM_NAMES_BY_ID[id])
+        if nm and not nm:match("^Item #%d+$") then return nm end
     end
     if _G.C_Item and type(_G.C_Item.GetItemInfo) == "function" then
         local ok, nm = pcall(_G.C_Item.GetItemInfo, id)
-        if ok and type(nm) == "string" and nm ~= "" and not H.isSecret(nm) then return nm end
+        local snm = ok and H.safeStr(nm) or nil
+        if snm and not snm:match("^Item #%d+$") then return snm end
     end
     if type(_G.GetItemInfo) == "function" then
         local ok, nm = pcall(_G.GetItemInfo, id)
-        if ok and type(nm) == "string" and nm ~= "" and not H.isSecret(nm) then return nm end
+        local snm = ok and H.safeStr(nm) or nil
+        if snm and not snm:match("^Item #%d+$") then return snm end
     end
     if _G.C_Item and type(_G.C_Item.GetItemNameByID) == "function" then
         local ok, nm = pcall(_G.C_Item.GetItemNameByID, id)
-        if ok and type(nm) == "string" and nm ~= "" and not H.isSecret(nm) then return nm end
+        local snm = ok and H.safeStr(nm) or nil
+        if snm and not snm:match("^Item #%d+$") then return snm end
+    end
+    if type(ns.RequestItemDataLoad) == "function" then
+        pcall(ns.RequestItemDataLoad, id)
     end
     return "Item #" .. tostring(id)
 end
@@ -248,15 +322,25 @@ end
 function H.resolveItemIcon(itemID)
     local id = H.posInt(itemID)
     if not id then return ns.QUESTION_ICON end
+    local fallbackIcon = nil
     if _G.C_Item and type(_G.C_Item.GetItemIconByID) == "function" then
         local ok, ic = pcall(_G.C_Item.GetItemIconByID, id)
-        if ok and ic and not H.isSecret(ic) then return ic end
+        if ok and not H.isSecret(ic) and ic ~= nil then
+            if not H.isPlaceholderIcon(ic) then return ic end
+            fallbackIcon = fallbackIcon or ic
+        end
     end
     if type(_G.GetItemIcon) == "function" then
         local ok, ic = pcall(_G.GetItemIcon, id)
-        if ok and ic and not H.isSecret(ic) then return ic end
+        if ok and not H.isSecret(ic) and ic ~= nil then
+            if not H.isPlaceholderIcon(ic) then return ic end
+            fallbackIcon = fallbackIcon or ic
+        end
     end
-    return ns.QUESTION_ICON
+    if type(ns.RequestItemDataLoad) == "function" then
+        pcall(ns.RequestItemDataLoad, id)
+    end
+    return fallbackIcon or ns.QUESTION_ICON
 end
 
 function H.lookupRecipeBySpell(spellID)
@@ -1303,25 +1387,26 @@ function H.gatherCandidates(ledger, econKey)
     local seenRecipeOutput = {}
 
     local function addCandidate(key, kind, spellID, itemID, nameHint, isWatched, sourceRank)
-        if not key or seenKey[key] then return end
-        seenKey[key] = true
+        local safeKey = H.safeStr(key)
+        if not safeKey or seenKey[safeKey] then return end
+        seenKey[safeKey] = true
         if itemID then
             if kind == "recipe" then
                 if not seenRecipeOutput[itemID] then
-                    seenRecipeOutput[itemID] = key
+                    seenRecipeOutput[itemID] = safeKey
                 end
             else
                 if not seenItem[itemID] then
-                    seenItem[itemID] = key
+                    seenItem[itemID] = safeKey
                 end
             end
         end
         candidates[#candidates + 1] = {
-            key = key,
+            key = safeKey,
             kind = kind,
             spellID = spellID,
             itemID = itemID,
-            nameHint = nameHint,
+            nameHint = H.safeStr(nameHint),
             isWatched = isWatched == true,
             sourceRank = sourceRank or 10,
         }
@@ -1342,11 +1427,12 @@ function H.gatherCandidates(ledger, econKey)
                     local rec = sp and H.lookupRecipeBySpell(sp) or nil
                     if not id and rec then id = H.posInt(rec.outputItemID) end
                     local kind = (ent.kind == "recipe" or sp ~= nil) and "recipe" or "item"
-                    local key = (type(ent.key) == "string" and ent.key ~= "") and ent.key
+                    local key = H.safeStr(ent.key)
                         or (kind == "recipe" and sp and ("recipe:" .. tostring(sp)))
                         or (id and ("item:" .. tostring(id)))
                     if key then
-                        addCandidate(key, kind, sp, id, rec and rec.name or ent.name, true, 1)
+                        local hint = (rec and H.safeStr(rec.name)) or H.safeStr(ent.name)
+                        addCandidate(key, kind, sp, id, hint, true, 1)
                     end
                 end
             end
@@ -1459,9 +1545,9 @@ function H.gatherCandidates(ledger, econKey)
                     local sp = H.posInt(row.spellID) or (rec and H.posInt(rec.spellID))
                     local oid = H.posInt(row.outputItemID or row.itemID) or (rec and H.posInt(rec.outputItemID))
                     if sp then
-                        addCandidate("recipe:" .. tostring(sp), "recipe", sp, oid, (rec and rec.name) or row.name, false, 4)
+                        addCandidate("recipe:" .. tostring(sp), "recipe", sp, oid, (rec and H.safeStr(rec.name)) or H.safeStr(row.name), false, 4)
                     elseif oid then
-                        addCandidate("item:" .. tostring(oid), "item", nil, oid, row.name, false, 4)
+                        addCandidate("item:" .. tostring(oid), "item", nil, oid, H.safeStr(row.name), false, 4)
                     end
                 end
             end
@@ -1476,7 +1562,8 @@ function H.gatherCandidates(ledger, econKey)
             local scanned = {}
             for rawID, rec in pairs(pool) do
                 local id = H.posInt(rawID)
-                local p = type(rec) == "table" and H.safeNum(rec.price, nil) or nil
+                local validRec = type(rec) == "table" and not H.isSecret(rec) and rec.absent ~= true
+                local p = validRec and H.safeNum(rec.price, nil) or nil
                 if id and p and p > 0 then
                     scanned[#scanned + 1] = { itemID = id, price = p, qty = H.safeNum(rec.qty, 0) or 0 }
                 end
@@ -1526,10 +1613,13 @@ function H.canQueryDEWithoutLoad(itemID)
 end
 
 function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, memo, useArcaneSalvager)
-    local key = cand.key
     local isExplicitItem = (cand.kind == "item")
     local spellID = (not isExplicitItem) and cand.spellID or nil
     local itemID = cand.itemID
+    local key = H.safeStr(cand.key)
+        or (spellID and ("recipe:" .. tostring(spellID)))
+        or (itemID and ("item:" .. tostring(itemID)))
+        or "unknown"
     local recipe = (not isExplicitItem) and spellID and H.lookupRecipeBySpell(spellID) or nil
     if not isExplicitItem and not recipe and itemID and cand.kind == "recipe" then
         recipe = H.lookupRecipeByOutput(itemID)
@@ -1564,9 +1654,10 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
     local ledgerAvgCraftCost = (cr and cr.ledgerAvgCraftCost) or (sr and sr.ledgerAvgSellCogs) or nil
     local ledgerAvgBuyPrice = br and br.ledgerAvgBuyPrice or nil
 
-    local name = (recipe and type(recipe.name) == "string" and recipe.name ~= "" and recipe.name)
-        or (itemID and H.resolveItemName(itemID, cand.nameHint))
-        or cand.nameHint
+    local safeHint = H.safeStr(cand.nameHint)
+    local name = (recipe and H.safeStr(recipe.name))
+        or (itemID and H.safeStr(H.resolveItemName(itemID, safeHint)))
+        or safeHint
         or (spellID and ("Recipe #" .. tostring(spellID)))
         or "Unknown"
     local shortName = H.makeShortName(name)
@@ -1878,8 +1969,10 @@ function H.buildStocks(ledger, econKey, rangeKey, filterKey, now, priceBank, mem
         local da = abs(a.deltaPct or 0)
         local db = abs(b.deltaPct or 0)
         if da ~= db then return da > db end
-        if a.name ~= b.name then return a.name < b.name end
-        return a.key < b.key
+        local na, nb = H.safeStr(a.name) or "", H.safeStr(b.name) or ""
+        if na ~= nb then return na < nb end
+        local ka, kb = H.safeStr(a.key) or "", H.safeStr(b.key) or ""
+        return ka < kb
     end)
 
     local filtered = Model.FilterStocks(allStocks, filterKey)
@@ -1892,7 +1985,10 @@ function H.buildStocks(ledger, econKey, rangeKey, filterKey, now, priceBank, mem
         local db = abs(b.deltaPct or 0)
         if da ~= db then return da > db end
         if a.isWatched ~= b.isWatched then return a.isWatched end
-        return a.name < b.name
+        local na, nb = H.safeStr(a.name) or "", H.safeStr(b.name) or ""
+        if na ~= nb then return na < nb end
+        local ka, kb = H.safeStr(a.key) or "", H.safeStr(b.key) or ""
+        return ka < kb
     end)
     local mostActive = {}
     for i = 1, min(#activePool, C.MAX_MOST_ACTIVE) do
@@ -2725,3 +2821,10 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
         wealthSeries = wealthSeries,
     }
 end
+
+Model.ResolveItemName = H.resolveItemName
+Model.ResolveItemIcon = H.resolveItemIcon
+Model.IsPlaceholderIcon = H.isPlaceholderIcon
+Model.MakeShortName = H.makeShortName
+Model.BuildHeadlines = H.buildHeadlines
+Model.SafeStr = H.safeStr

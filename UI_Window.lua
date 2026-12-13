@@ -94,8 +94,40 @@ function Window.Attach(panel, grip, heightGrip, opts)
     function c:GetPreferredDefaultSize()
         return Window.GetPreferredDefaultSize(math.max(minWidth, defaultW), defaultH)
     end
+    local function computeZoomBounds(comfortable, scale)
+        local sw, sh = screen()
+        local useLargeCap = (comfortable == true or opts.comfortableZoom == true)
+            and sw >= LARGE_SCREEN_W and sh >= LARGE_SCREEN_H
+        local rawW = useLargeCap and math.min((sw - 40) / scale, LARGE_MAX_W) or ((sw - 24) / scale)
+        local rawH = useLargeCap and math.min((sh - 40) / scale, LARGE_MAX_H) or ((sh - 24) / scale)
+        local zw = math.floor(clamp(rawW, minWidth, math.max(MAX_W, minWidth), minWidth) + 0.5)
+        local zh = math.floor(clamp(rawH, MIN_H, MAX_H, MIN_H) + 0.5)
+        return zw, zh, useLargeCap, sw, sh
+    end
     function c:ApplyFull()
         local saved = db()
+        if self._zoomed then
+            local preferred = clamp(saved.scale, 0.65, 1.35, 1)
+            local zw, zh, useLargeCap, sw, sh = computeZoomBounds(self._zoomedComfortable, preferred)
+            local scale = math.max(0.1, math.min(preferred, (sw - 24) / zw, (sh - 24) / zh))
+            if scale ~= preferred then
+                zw, zh, useLargeCap, sw, sh = computeZoomBounds(self._zoomedComfortable, scale)
+            end
+            self.applying = true
+            panel:SetScale(scale)
+            panel:ClearAllPoints()
+            if useLargeCap then
+                panel:SetPoint('CENTER')
+            else
+                panel:SetPoint('TOPLEFT', UIParent, 'BOTTOMLEFT', 12 / scale, (sh - 12) / scale)
+            end
+            panel:SetSize(zw, zh)
+            self.applying = false
+            if opts.restoreOpacity ~= false and Window.ApplyOpacity and Window.GetSavedOpacity then
+                Window.ApplyOpacity(panel, Window.GetSavedOpacity({ getWindowDB = opts.getWindowDB }), false, { getWindowDB = opts.getWindowDB })
+            end
+            return
+        end
         local defW, defH = math.max(minWidth, defaultW + minWidthAdj), defaultH
         if opts.adaptiveLargeDefault == true and saved.width == nil and saved.height == nil then
             defW, defH = self:GetPreferredDefaultSize()
@@ -168,6 +200,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
             local w = math.floor(clamp(pre.width, minWidth, math.max(MAX_W, minWidth), defW) + 0.5)
             local h = math.floor(clamp(pre.height, MIN_H, MAX_H, defaultH) + 0.5)
             self._zoomed = false
+            self._zoomedComfortable = nil
             self._preZoom = nil
             db().width, db().height = w, h
             self.applying = true
@@ -190,14 +223,9 @@ function Window.Attach(panel, grip, heightGrip, opts)
             left = number(panel:GetLeft(), nil),
             top = number(panel:GetTop(), nil),
         }
-        local useLargeCap = (comfortable == true or opts.comfortableZoom == true)
-            and sw >= LARGE_SCREEN_W and sh >= LARGE_SCREEN_H
-        local rawW = useLargeCap and math.min((sw - 40) / scale, LARGE_MAX_W) or ((sw - 24) / scale)
-        local rawH = useLargeCap and math.min((sh - 40) / scale, LARGE_MAX_H) or ((sh - 24) / scale)
-        local zw = math.floor(clamp(rawW, minWidth, math.max(MAX_W, minWidth), minWidth) + 0.5)
-        local zh = math.floor(clamp(rawH, MIN_H, MAX_H, MIN_H) + 0.5)
+        local zw, zh, useLargeCap = computeZoomBounds(comfortable, scale)
         self._zoomed = true
-        db().width, db().height = zw, zh
+        self._zoomedComfortable = (comfortable == true)
         self.applying = true
         panel:ClearAllPoints()
         if useLargeCap then
@@ -224,6 +252,9 @@ function Window.Attach(panel, grip, heightGrip, opts)
     end
     function c:SetSize(w, h)
         if self.compact then return end
+        self._zoomed = false
+        self._zoomedComfortable = nil
+        self._preZoom = nil
         w, h = clampSize(w, h)
         local curW = math.floor(number(panel:GetWidth(), 0) + 0.5)
         local curH = math.floor(number(panel:GetHeight(), 0) + 0.5)
@@ -235,7 +266,7 @@ function Window.Attach(panel, grip, heightGrip, opts)
         self:Schedule()
     end
     panel:HookScript('OnSizeChanged', function(_, w, h)
-        if c.applying or c.compact then return end
+        if c.applying or c.compact or panel._mmMinimized or panel._mmSuppressResizeLayout then return end
         local defW = math.max(minWidth, defaultW)
         db().width = math.floor(clamp(w, minWidth, math.max(MAX_W, minWidth), defW) + 0.5)
         db().height = math.floor(clamp(h, MIN_H, MAX_H, defaultH) + 0.5)

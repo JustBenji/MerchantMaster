@@ -501,6 +501,7 @@ end
 -- Border configuration
 function lib:RemoveButtonBorder(name)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.border then
 		button.border:Hide()
 	end
@@ -508,6 +509,7 @@ end
 
 function lib:SetButtonBorder(name, borderTexture, size, framePoint, offsetX, offsetY)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.border then
 		lib:ResetButtonBorder(name)
 		if type(borderTexture) == "number" or type(borderTexture) == "string" then
@@ -525,6 +527,7 @@ end
 
 function lib:ResetButtonBorder(name)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.border then
 		button.border:Show()
 		button.border:ClearAllPoints()
@@ -541,6 +544,7 @@ end
 -- Background configuration
 function lib:RemoveButtonBackground(name)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.background then
 		button.background:Hide()
 	end
@@ -548,6 +552,7 @@ end
 
 function lib:SetButtonBackground(name, backgroundTexture, size, framePoint, offsetX, offsetY)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.background then
 		lib:ResetButtonBackground(name)
 		if type(backgroundTexture) == "number" or type(backgroundTexture) == "string" then
@@ -565,6 +570,7 @@ end
 
 function lib:ResetButtonBackground(name)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.background then
 		button.background:Show()
 		button.background:ClearAllPoints()
@@ -582,6 +588,7 @@ end
 -- Icon Configuration
 function lib:SetButtonIcon(name, iconTexture, size, framePoint, offsetX, offsetY)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.icon then
 		lib:ResetButtonIcon(name)
 		if type(iconTexture) == "number" or type(iconTexture) == "string" then
@@ -599,6 +606,7 @@ end
 
 function lib:ResetButtonIcon(name)
 	local button = lib:GetMinimapButton(name)
+	if not button then return end
 	if button.icon then
 		button.icon:SetTexture(button.dataObject.icon)
 		button.icon:UpdateCoord()

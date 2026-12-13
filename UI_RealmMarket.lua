@@ -122,8 +122,16 @@ function H.addColorRow(tip, col, label, valText, valCol, tpalOpt)
 	tip:AddDoubleLine(H.swatch(c) .. tostring(label), tostring(valText), c[1], c[2], c[3], vc[1], vc[2], vc[3])
 end
 
+local function finiteNum(v, default)
+	local n = tonumber(v)
+	if n == nil or n ~= n or n == math.huge or n == -math.huge then
+		return default
+	end
+	return n
+end
+
 function H.formatInt(v)
-	local n = math.floor((tonumber(v) or 0) + 0.5)
+	local n = math.floor(finiteNum(v, 0) + 0.5)
 	local neg = n < 0
 	if neg then n = -n end
 	local s = tostring(n)
@@ -132,7 +140,7 @@ function H.formatInt(v)
 end
 
 function H.formatRate(v)
-	local n = tonumber(v) or 0
+	local n = finiteNum(v, 0)
 	if n >= 100 then return H.formatInt(n) end
 	if n >= 10 then return string.format("%.1f", n) end
 	if n > 0 then return string.format("%.2f", n) end
@@ -140,13 +148,13 @@ function H.formatRate(v)
 end
 
 function H.formatSignedNum(v, fmt)
-	return string.format(fmt or "%+.2f", tonumber(v) or 0)
+	return string.format(fmt or "%+.2f", finiteNum(v, 0))
 end
 
 function H.formatAge(ts)
-	local t = tonumber(ts) or 0
+	local t = finiteNum(ts, 0)
 	if t <= 0 then return "Unknown" end
-	local now = (_G.time and _G.time()) or (os and os.time and os.time()) or t
+	local now = (_G.time and finiteNum(_G.time(), nil)) or (os and os.time and finiteNum(os.time(), nil)) or t
 	local diff = math.max(0, math.floor(now - t))
 	if diff < 120 then return "Just now" end
 	if diff < 3600 then return tostring(math.floor(diff / 60)) .. "m ago" end
@@ -166,7 +174,7 @@ function H.safeFont(fs, size, weight)
 end
 
 function H.plainMoodText(moodNum, rawLabel)
-	local n = tonumber(moodNum)
+	local n = finiteNum(moodNum, nil)
 	if n ~= nil then
 		if n <= -0.15 then return "Good to Buy" end
 		if n >= 0.15 then return "Good to Sell" end
@@ -646,20 +654,51 @@ function RM.Create(parent, ctx)
 	studioCanvasBg:Hide()
 	root._studioCanvasBg = studioCanvasBg
 
+	local function validViewKey(k)
+		if type(k) == "string" then
+			for _, v in ipairs(mod.VIEWS) do
+				if v.key == k then return k end
+			end
+		end
+		return "studio"
+	end
+	local function validSegKey(k, fallback)
+		if type(k) == "string" and mod.SEG_LABELS[k] then return k end
+		return fallback
+	end
+	local function validZoomKey(k)
+		if type(k) == "string" then
+			for _, z in ipairs(mod.ZOOMS) do
+				if z.key == k then return k end
+			end
+		end
+		return "7d"
+	end
+
 	local d = db()
+	local initView = validViewKey(d.realmMarketView)
+	local initSeg = validSegKey(d.realmMarketSeg, "all")
+	local initZoom = validZoomKey(d.realmMarketZoom)
+	local initCmpSeg = validSegKey(d.realmMarketCompareSeg, "consumables")
+	if initCmpSeg == initSeg then
+		initCmpSeg = (initSeg == "all") and "consumables" or "all"
+	end
 	local state = {
-		viewKey = d.realmMarketView or "studio",
-		segKey = d.realmMarketSeg or "all",
-		zoomKey = d.realmMarketZoom or "7d",
-		cmpSegKey = d.realmMarketCompareSeg or "consumables",
+		viewKey = initView,
+		segKey = initSeg,
+		zoomKey = initZoom,
+		cmpSegKey = initCmpSeg,
 		lastW = 0,
 		lastH = 0,
 		syncing = false,
 		dirtyTheme = false,
 		dirtyLayout = false,
 		dirtyDeck = false,
+		dirtySelection = false,
 		deckRenderGen = 0,
 		deckInFlight = false,
+		deckPendingSig = nil,
+		deckPendingSliceRef = nil,
 		layoutDirty = { studio = true, cycle = true, cmp = true, deck = true, inversion = true },
 		layoutBarsW = 0,
 		layoutBarsCompare = nil,
@@ -669,9 +708,6 @@ function RM.Create(parent, ctx)
 		kpiSliceRef = nil,
 		controlsSig = nil,
 	}
-	if state.cmpSegKey == state.segKey then
-		state.cmpSegKey = (state.segKey == "all") and "consumables" or "all"
-	end
 
 	-- Row 1: 5 Views + "? How it works" + Zoom + Source Freshness
 	local viewBar = H.makeStudioCard(root, "toolbarBg", "gold")
@@ -1849,13 +1885,20 @@ function RM.Create(parent, ctx)
 		local timerMod = _G.C_Timer
 		if type(timerMod) == "table" and type(timerMod.After) == "function" then
 			state.deckInFlight = true
+			state.deckPendingSig = wantSig
+			state.deckPendingSliceRef = sl
 			state.dirtyDeck = false
 			state.renderSig.deck = nil
 			local steps = { drawLots, drawVel, drawAct }
 			local function runStep(stepIdx)
-				if myGen ~= state.deckRenderGen or state.viewKey ~= "deck" or not isFrameVisible(root) then
+				if myGen ~= state.deckRenderGen then
+					return
+				end
+				if state.viewKey ~= "deck" or not isFrameVisible(root) then
 					state.deckInFlight = false
-					if state.viewKey == "deck" and myGen == state.deckRenderGen then
+					state.deckPendingSig = nil
+					state.deckPendingSliceRef = nil
+					if state.viewKey == "deck" then
 						state.dirtyDeck = true
 					end
 					return
@@ -1865,6 +1908,8 @@ function RM.Create(parent, ctx)
 					timerMod.After(0, function() runStep(stepIdx + 1) end)
 				else
 					state.deckInFlight = false
+					state.deckPendingSig = nil
+					state.deckPendingSliceRef = nil
 					state.dirtyDeck = false
 					state.renderSig.deck = wantSig
 					state.renderSliceRef.deck = sl
@@ -1877,6 +1922,8 @@ function RM.Create(parent, ctx)
 			drawVel()
 			drawAct()
 			state.deckInFlight = false
+			state.deckPendingSig = nil
+			state.deckPendingSliceRef = nil
 			state.dirtyDeck = false
 			return true
 		end
@@ -2025,6 +2072,7 @@ function RM.Create(parent, ctx)
 				freshFs:SetText(string.format("%s | %d pts", H.formatAge(sl.latestTs or sl.updatedAt), shownCount))
 			end
 		end
+		state.dirtySelection = false
 		local bucket = resolveBucket(state.viewKey)
 		local wantSig
 		if bucket == "cmp" then
@@ -2032,7 +2080,12 @@ function RM.Create(parent, ctx)
 		else
 			wantSig = state.segKey .. "|" .. state.zoomKey .. "|" .. themeSig
 		end
-		local needRender = force or (state.renderSig[bucket] ~= wantSig) or (state.renderSliceRef[bucket] ~= sl)
+		local deckAlreadyInFlight = (bucket == "deck")
+			and state.deckInFlight == true
+			and state.deckPendingSig == wantSig
+			and state.deckPendingSliceRef == sl
+		local needRender = force
+			or ((not deckAlreadyInFlight) and ((state.renderSig[bucket] ~= wantSig) or (state.renderSliceRef[bucket] ~= sl)))
 		studioBox:SetShown(bucket == "studio")
 		cycleBox:SetShown(bucket == "cycle")
 		invBox:SetShown(bucket == "inversion")
@@ -2051,6 +2104,8 @@ function RM.Create(parent, ctx)
 		if bucket ~= "deck" then
 			state.deckRenderGen = (state.deckRenderGen or 0) + 1
 			state.deckInFlight = false
+			state.deckPendingSig = nil
+			state.deckPendingSliceRef = nil
 		end
 		if needRender then
 			if bucket == "cycle" then
@@ -2080,35 +2135,43 @@ function RM.Create(parent, ctx)
 	end
 
 	function root:SelectView(viewKey)
-		local valid = false
-		for _, v in ipairs(mod.VIEWS) do if v.key == viewKey then valid = true; break end end
-		if not valid then viewKey = "studio" end
-		if state.viewKey == viewKey and state.lastSlice ~= nil and not state.dirtyTheme then return end
+		viewKey = validViewKey(viewKey)
+		if state.viewKey == viewKey and state.lastSlice ~= nil and not state.dirtyTheme and not state.dirtySelection then return end
 		state.viewKey = viewKey
 		db().realmMarketView = viewKey
-		self:Refresh(false)
+		if isFrameVisible(self) then
+			self:Refresh(false)
+		else
+			state.dirtySelection = true
+		end
 	end
 
 	function root:SelectSegment(segKey)
-		if not mod.SEG_LABELS[segKey] then segKey = "all" end
-		if state.segKey == segKey and state.lastSlice ~= nil and not state.dirtyTheme then return end
+		segKey = validSegKey(segKey, "all")
+		if state.segKey == segKey and state.lastSlice ~= nil and not state.dirtyTheme and not state.dirtySelection then return end
 		state.segKey = segKey
 		db().realmMarketSeg = segKey
 		if state.cmpSegKey == segKey then
 			state.cmpSegKey = (segKey == "all") and "consumables" or "all"
 			db().realmMarketCompareSeg = state.cmpSegKey
 		end
-		self:Refresh(false)
+		if isFrameVisible(self) then
+			self:Refresh(false)
+		else
+			state.dirtySelection = true
+		end
 	end
 
 	function root:SelectZoom(zoomKey)
-		local valid = false
-		for _, z in ipairs(mod.ZOOMS) do if z.key == zoomKey then valid = true; break end end
-		if not valid then zoomKey = "7d" end
-		if state.zoomKey == zoomKey and state.lastSlice ~= nil and not state.dirtyTheme then return end
+		zoomKey = validZoomKey(zoomKey)
+		if state.zoomKey == zoomKey and state.lastSlice ~= nil and not state.dirtyTheme and not state.dirtySelection then return end
 		state.zoomKey = zoomKey
 		db().realmMarketZoom = zoomKey
-		self:Refresh(false)
+		if isFrameVisible(self) then
+			self:Refresh(false)
+		else
+			state.dirtySelection = true
+		end
 	end
 
 	function root:GetState()
@@ -2127,6 +2190,8 @@ function RM.Create(parent, ctx)
 			state.dirtyTheme = true
 			state.deckRenderGen = (state.deckRenderGen or 0) + 1
 			state.deckInFlight = false
+			state.deckPendingSig = nil
+			state.deckPendingSliceRef = nil
 			state.renderSig.studio = nil
 			state.renderSig.cycle = nil
 			state.renderSig.cmp = nil
@@ -2142,10 +2207,12 @@ function RM.Create(parent, ctx)
 			if state.dirtyTheme then
 				state.dirtyDeck = false
 				state.dirtyLayout = false
+				state.dirtySelection = false
 				root:Refresh(true)
-			elseif state.dirtyDeck or state.dirtyLayout then
+			elseif state.dirtyDeck or state.dirtyLayout or state.dirtySelection then
 				state.dirtyDeck = false
 				state.dirtyLayout = false
+				state.dirtySelection = false
 				root:Refresh(false)
 			end
 		end)
@@ -2153,6 +2220,8 @@ function RM.Create(parent, ctx)
 			state.deckRenderGen = (state.deckRenderGen or 0) + 1
 			if state.deckInFlight then
 				state.deckInFlight = false
+				state.deckPendingSig = nil
+				state.deckPendingSliceRef = nil
 				state.dirtyDeck = true
 				state.renderSig.deck = nil
 			end

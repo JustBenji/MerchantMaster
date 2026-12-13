@@ -654,7 +654,7 @@ local function parseKeyString(str)
 				local k = "item:" .. tostring(id)
 				return k, { key = k, kind = "item", itemID = id, spellID = nil }
 			else
-				return s, { key = s, kind = prefix, itemID = id, spellID = nil }
+				return nil, nil
 			end
 		end
 	end
@@ -1488,26 +1488,24 @@ function H.buildStatsContext(context, econKey, db, now)
 	if ns.app and type(ns.app.getRecipeStatsContext) == "function" then
 		local ok, sc = pcall(ns.app.getRecipeStatsContext)
 		if ok and type(sc) == "table" then
+			local copy = {}
+			for k, v in pairs(sc) do copy[k] = v end
 			if type(context) == "table" and context.applyAHCut ~= nil then
-				local wantedCut = (context.applyAHCut == true)
-				if sc.applyAHCut ~= wantedCut then
-					local copy = {}
-					for k, v in pairs(sc) do copy[k] = v end
-					copy.applyAHCut = wantedCut
-					sc = copy
-				end
+				copy.applyAHCut = (context.applyAHCut == true)
 			end
-			if econKey and not sc.economy then sc.economy = econKey end
-			if number(now) then sc.now = now end
+			if type(econKey) == "string" and econKey ~= "" then
+				copy.economy = econKey
+			end
+			if number(now) then copy.now = now end
 			if type(context) == "table" then
 				if type(context.ownedCountsByID) == "table" then
-					sc.ownedCountsByID = context.ownedCountsByID
+					copy.ownedCountsByID = context.ownedCountsByID
 				end
 				if type(context.counts) == "table" or type(context.ownedCounts) == "table" then
-					sc.ownedCounts = context.counts or context.ownedCounts
+					copy.ownedCounts = context.counts or context.ownedCounts
 				end
 			end
-			return sc
+			return copy
 		end
 	end
 	db = db or H.getDB(context) or {}
@@ -1885,8 +1883,8 @@ function W.EvaluateRows(context)
 	local breakdownCache = {}
 	local batchStarted = false
 	if ns.RecipeStats and type(ns.RecipeStats.BeginBatch) == "function" then
-		pcall(ns.RecipeStats.BeginBatch, statsCtx)
-		batchStarted = true
+		local okBatch = pcall(ns.RecipeStats.BeginBatch, statsCtx)
+		batchStarted = (okBatch == true)
 	end
 	local ok, err = pcall(function()
 		for i = 1, #entries do
@@ -4195,6 +4193,8 @@ function H.buildEvalSig(ctx, db, curPriceRev)
 	local nowPart = (type(ctx) == "table" and number(ctx.now)) or ""
 	local hourBucket = math.floor((tonumber(type(ctx) == "table" and ctx.now) or H.now()) / 3600)
 	local storeVer = (ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.version) or 0
+	local invVer = (ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.version) or 0
+	local dynCut = (ns.GetDynamicAHCut and ns.GetDynamicAHCut()) or 0.05
 	local explicitOwn = (type(ctx) == "table" and type(ctx.ownedCountsByID) == "table") and tostring(ctx.ownedCountsByID) or ""
 	local explicitPort = (type(ctx) == "table" and type(ctx.portfolioCountsByID) == "table") and tostring(ctx.portfolioCountsByID) or ""
 	local explicitTotal = (type(ctx) == "table" and number(ctx.totalPortfolioValue)) or ""
@@ -4210,6 +4210,8 @@ function H.buildEvalSig(ctx, db, curPriceRev)
 		tostring(nowPart),
 		tostring(hourBucket),
 		tostring(storeVer),
+		tostring(invVer),
+		tostring(dynCut),
 		explicitOwn,
 		explicitPort,
 		tostring(explicitTotal),

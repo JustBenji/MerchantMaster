@@ -103,7 +103,7 @@ local function getPalette()
         accentOrange = pal.accentOrange or fb.accentOrange,
         accentRed = pal.accentRed or fb.accentRed,
         accentPurple = pal.accentPurple or fb.accentPurple,
-        gold = pal.gold or { 1.0, 0.82, 0.20, 1.0 },
+        gold = pal.gold or fb.gold,
     }
     return cachedPalNorm, mode
 end

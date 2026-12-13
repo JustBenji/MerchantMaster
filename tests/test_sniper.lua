@@ -2993,6 +2993,189 @@ do
 	mockThrottledReady = true
 end
 
+-------------------------------------------------------------------------------
+-- 18. Phase-1 P0 Regression Contracts (AH-002, AH-007, AH-012)
+-------------------------------------------------------------------------------
+do
+	SE.OnEvent("AUCTION_HOUSE_SHOW")
+	local origMS18 = ns.MarketScan
+	local origCap18 = ns.Analytics and ns.Analytics.Capture
+	local origIsSecret18 = _G.issecretvalue
+	local origAHCh18 = ns.AHChannel
+	local mockChOwner = nil
+	ns.AHChannel = {
+		GetOwner = function() return mockChOwner end,
+		IsBusy = function(exceptOwner)
+			if mockChOwner == nil then return false end
+			if exceptOwner ~= nil and mockChOwner == exceptOwner then return false end
+			return true
+		end,
+		TryAcquire = function(owner, opts)
+			if mockChOwner ~= nil and mockChOwner ~= owner then
+				if mockChOwner == "market_scan" and type(opts) == "table" and opts.preemptScan then
+					mockChOwner = nil
+				else
+					return false, "busy:" .. tostring(mockChOwner)
+				end
+			end
+			mockChOwner = owner
+			return true, nil
+		end,
+		Release = function(owner)
+			if owner == nil or mockChOwner == owner then
+				mockChOwner = nil
+				return true
+			end
+			return false
+		end,
+	}
+	ns.MarketScan = nil
+
+	-- AH-002a: Bucketed non-commodity BoE (quantity=5, totalNumberOfOwners=5, buyout=50000, vendorSell=20000)
+	-- MUST resolve lotQty=1 so unitPrice=50000 (NOT 10000!), rejecting fake 1/5 vendor & gap snipes!
+	local boeBucketID = 940001
+	mockItemInfo[boeBucketID] = { "Bucketed BoE Blade", "|cff0070dd|Hitem:940001::::::::60:::::|h[Bucketed BoE Blade]|h|r", 3, 20000, 1 }
+	mockItemInstant[boeBucketID] = { "INVTYPE_WEAPON", 2 }
+	local fakeGap = SE.EvaluateItemGap(boeBucketID, {
+		{ auctionID = 94101, buyoutAmount = 50000, quantity = 5, totalNumberOfOwners = 5, containsOwnerItem = false, itemLink = mockItemInfo[boeBucketID][2] },
+		{ auctionID = 94102, buyoutAmount = 55000, quantity = 1, totalNumberOfOwners = 1, containsOwnerItem = false, itemLink = mockItemInfo[boeBucketID][2] },
+	}, { econ = "Forever-EU", refPrice = 55000, dailySold = 5, minGapPct = 30, minRoiPct = 20, minProfitCopper = 1000 })
+	check(fakeGap == nil, "AH-002: EvaluateItemGap resolves lotQty=1 on 5-unit BoE bucket (no fake 1/5 gap snipe)")
+
+	-- Vendor live check with 5-unit BoE bucket at 50000c vs vendorSell=20000c MUST reject (unavailable)
+	mockItemSearchResults[boeBucketID] = {
+		{ auctionID = 94101, buyoutAmount = 50000, quantity = 5, totalNumberOfOwners = 5, containsOwnerItem = false, itemLink = mockItemInfo[boeBucketID][2] },
+	}
+	local vBucketDeal = { idKey = "v:940001", mode = "vendor", kind = "item", itemID = boeBucketID, isCommodity = false, vendorSell = 20000, status = "unverified" }
+	check(SE.StartVendorCheck(vBucketDeal) == true, "AH-002: StartVendorCheck on bucketed BoE starts fallback query")
+	check(ns.AHChannel.GetOwner() == "sniper", "AH-007: Fallback StartVendorCheck acquired AHChannel('sniper')")
+	SE.OnEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = boeBucketID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+	check(vBucketDeal.status == "unavailable" and ns.AHChannel.GetOwner() == nil,
+		"AH-002/007: Vendor live check rejects 5-unit 50000c BoE bucket (lotQty=1 < vendorSell=20000) and releases AHChannel")
+
+	-- AH-002b: executeSingleItemBuy safety guard rejects inflated buyQty=5 on 1-stack BoE + seeds Capture.CacheAuctionInfo before PlaceBid
+	local badBuyDeal = {
+		idKey = "v:940001b", mode = "vendor", kind = "item", itemID = boeBucketID, isCommodity = false,
+		auctionID = 94101, buyoutAmount = 50000, buyQty = 5, quantity = 5, vendorSell = 20000,
+		status = "ready_to_buy", verifiedAt = mockNow,
+	}
+	local okLossBuy, errLossBuy = SE.ExecuteVendorBuy(badBuyDeal)
+	check(okLossBuy == false and errLossBuy == "unprofitable",
+		"AH-002: executeSingleItemBuy blocks guaranteed-loss PlaceBid when buyQty=5 exceeds resolved lotQty=1")
+
+	-- Profitable item buy seeds Capture.CacheAuctionInfo BEFORE PlaceBid with resolved lotQty=1
+	local seedOrder = {}
+	ns.Analytics = ns.Analytics or {}
+	ns.Analytics.Capture = {
+		CacheAuctionInfo = function(info)
+			seedOrder[#seedOrder + 1] = "seed:" .. tostring(info and info.auctionID) .. ":" .. tostring(info and info.quantity)
+			return true
+		end,
+	}
+	local origPB18 = _G.C_AuctionHouse.PlaceBid
+	_G.C_AuctionHouse.PlaceBid = function(aid, amt)
+		seedOrder[#seedOrder + 1] = "bid:" .. tostring(aid) .. ":" .. tostring(amt)
+		return origPB18(aid, amt)
+	end
+	local goodBuyDeal = {
+		idKey = "v:940001c", mode = "vendor", kind = "item", itemID = boeBucketID, isCommodity = false,
+		auctionID = 94109, buyoutAmount = 10000, buyQty = 1, quantity = 1, vendorSell = 20000,
+		status = "ready_to_buy", verifiedAt = mockNow,
+	}
+	check(SE.ExecuteVendorBuy(goodBuyDeal) == true, "AH-002: Profitable vendor buyout dispatches PlaceBid")
+	check(seedOrder[1] == "seed:94109:1" and seedOrder[2] == "bid:94109:10000",
+		"AH-002: Capture.CacheAuctionInfo seeded with resolved lotQty=1 strictly BEFORE PlaceBid (got " .. tostring(seedOrder[1]) .. ", " .. tostring(seedOrder[2]) .. ")")
+	SE.OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 94109)
+	_G.C_AuctionHouse.PlaceBid = origPB18
+	ns.Analytics.Capture = origCap18
+
+	-- AH-007: AHChannel owner == "ah_buy" blocks Sniper StartCommodityBuy / StartVendorCheck / StartGapScan
+	ns.AHChannel.TryAcquire("ah_buy", { kind = "ah_buy", preemptScan = true })
+	local okBusyBuy, errBusyBuy = SE.StartCommodityBuy({ idKey = "g:2770", mode = "gap", itemID = 2770, buyQty = 5, totalCost = 500 })
+	check(okBusyBuy == false and errBusyBuy == "cart_buyer_busy",
+		"AH-007: AHChannel owner 'ah_buy' blocks Sniper StartCommodityBuy")
+	local okBusyScan, errBusyScan = SE.StartGapScan({ econ = "Forever-EU" })
+	check(okBusyScan == false and errBusyScan == "cart_buyer_busy",
+		"AH-007: AHChannel owner 'ah_buy' blocks Sniper StartGapScan")
+	ns.AHChannel.Release("ah_buy")
+
+	-- AH-007: Failed StartGapScan browse starter preserves existing SE.gapDeals
+	SE.gapDeals = { { idKey = "gap:keep1", itemID = 2770, status = "ready" } }
+	SE.gapDealsByKey = { ["gap:keep1"] = SE.gapDeals[1] }
+	ns.MarketScan = {
+		GetState = function() return { active = false } end,
+		EnsureBrowseRunning = function() return false, "busy" end,
+	}
+	local okFailBrowse, errFailBrowse = SE.StartGapScan({ econ = "Forever-EU", forceBrowse = true })
+	check(okFailBrowse == false and errFailBrowse == "browse_failed" and #SE.gapDeals == 1 and SE.gapDeals[1].idKey == "gap:keep1",
+		"AH-007: Failed StartGapScan browse starter does NOT wipe existing SE.gapDeals")
+	ns.MarketScan = nil
+
+	-- AH-012b: SE.SetOption clears SE.drillCache; drillCache misses when econ/isNeutral/filters change
+	SE.drillCache[56007] = { minPrice = 50000, totalQuantity = 20, drilledAt = mockNow, econ = "Forever-EU", isNeutral = false, filterSig = "old" }
+	SE.SetOption("minGapPct", 25)
+	check(SE.drillCache[56007] == nil, "AH-012: SE.SetOption clears SE.drillCache")
+
+	-- AH-012c: applyVendorItemRows fails CLOSED on secret containsOwnerItem
+	local secretToken = {}
+	_G.issecretvalue = function(v) return v == secretToken end
+	mockItemSearchResults[boeBucketID] = {
+		{ auctionID = 94115, buyoutAmount = 5000, quantity = 1, containsOwnerItem = secretToken, itemLink = mockItemInfo[boeBucketID][2] },
+	}
+	local vSecretDeal = { idKey = "v:940001s", mode = "vendor", kind = "item", itemID = boeBucketID, isCommodity = false, vendorSell = 20000, status = "unverified" }
+	SE.StartVendorCheck(vSecretDeal)
+	SE.OnEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = boeBucketID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+	check(vSecretDeal.status == "unavailable", "AH-012: applyVendorItemRows fails CLOSED on secret containsOwnerItem")
+	_G.issecretvalue = origIsSecret18
+
+	-- AH-012d: Late (>0.75s) throttle-drop during 'buying' or 'confirming' does NOT abort SE.purchase or call CancelCommoditiesPurchase
+	local lateBuyDeal = {
+		idKey = "v:940001late", mode = "vendor", kind = "item", itemID = boeBucketID, isCommodity = false,
+		auctionID = 94120, buyoutAmount = 10000, buyQty = 1, quantity = 1, vendorSell = 20000,
+		status = "ready_to_buy", verifiedAt = mockNow,
+	}
+	check(SE.ExecuteVendorBuy(lateBuyDeal) == true and SE.GetPurchaseState() ~= nil, "AH-012: Buy in flight for late throttle-drop check")
+	mockNow = mockNow + 1.2 -- > 0.75s post-dispatch
+	SE.OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+	check(SE.GetPurchaseState() ~= nil and SE.GetPurchaseState().state == "buying",
+		"AH-012: Late (>0.75s) THROTTLED_MESSAGE_DROPPED does NOT abort in-flight 'buying' purchase")
+	SE.OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 94120)
+
+	-- AH-012e: Fallback pendingCheck with isCommodity==nil handles COMMODITY_SEARCH_RESULTS_RECEIVED; timeout clears verifiedAt
+	local unkCommID = 940002
+	mockItemInfo[unkCommID] = { "Unknown Comm Herb", "|cffffffff|Hitem:940002|h[Unknown Comm Herb]|h|r", 1, 5000, 20 }
+	mockCommoditySearchResults[unkCommID] = { { unitPrice = 2000, quantity = 10, numOwnerItems = 0, containsOwnerItem = false } }
+	local unkDeal = { idKey = "v:940002", mode = "vendor", itemID = unkCommID, isCommodity = nil, vendorSell = 5000, status = "unverified" }
+	check(SE.StartVendorCheck(unkDeal) == true and SE.pendingCheck ~= nil and SE.pendingCheck.kind == nil,
+		"AH-012: Fallback pendingCheck keeps kind=nil when isCommodity==nil")
+	SE.OnEvent("COMMODITY_SEARCH_RESULTS_RECEIVED", unkCommID)
+	check(SE.pendingCheck == nil and unkDeal.status == "ready_to_buy" and unkDeal.kind == "commodity",
+		"AH-012: Fallback pendingCheck with kind=nil resolved cleanly on COMMODITY_SEARCH_RESULTS_RECEIVED")
+	-- Timeout clears deal.verifiedAt = nil
+	local tOutDeal = { idKey = "v:940002t", mode = "vendor", itemID = unkCommID, isCommodity = nil, vendorSell = 5000, status = "ready_to_buy", verifiedAt = mockNow }
+	check(SE.StartVendorCheck(tOutDeal) == true, "AH-012: Start check for timeout verifiedAt clear test")
+	flushTimers(SE.SEARCH_TIMEOUT + 0.5)
+	check(SE.pendingCheck == nil and tOutDeal.verifiedAt == nil and tOutDeal.status == "unverified" and ns.AHChannel.GetOwner() == nil,
+		"AH-012: pendingCheck timeout clears deal.verifiedAt=nil and releases AHChannel")
+
+	-- Non-MarketScan pendingCheck resets immediately on AUCTION_HOUSE_BROWSE_FAILURE
+	local bfDeal = { idKey = "v:940002bf", mode = "vendor", itemID = unkCommID, isCommodity = nil, vendorSell = 5000, status = "unverified" }
+	check(SE.StartVendorCheck(bfDeal) == true and SE.pendingCheck ~= nil, "AH-012: Start check for BROWSE_FAILURE test")
+	SE.OnEvent("AUCTION_HOUSE_BROWSE_FAILURE")
+	check(SE.pendingCheck == nil and bfDeal.status == "unverified" and ns.AHChannel.GetOwner() == nil,
+		"AH-012: AUCTION_HOUSE_BROWSE_FAILURE immediately clears non-MarketScan SE.pendingCheck and releases AHChannel")
+
+	mockItemInfo[boeBucketID] = nil
+	mockItemInstant[boeBucketID] = nil
+	mockItemSearchResults[boeBucketID] = nil
+	mockItemInfo[unkCommID] = nil
+	mockCommoditySearchResults[unkCommID] = nil
+	SE.ClearGapDeals()
+	SE.ClearVendorDeals()
+	ns.AHChannel = origAHCh18
+	ns.MarketScan = origMS18
+end
+
 check(ledgerAppendCalls == 0, "Analytics.Store.Append still called 0 times across all regression & All-Items paths")
 
 print("PASS: test_sniper (" .. assertions .. " assertions)")

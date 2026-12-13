@@ -397,11 +397,11 @@ ns.AHChrome = AHChrome
 		local enChanged = (btn._mmCachedEnabled ~= b)
 		local styleChanged = (btn._mmLastPaintSig ~= sig)
 		if (not enChanged) and (not styleChanged) then return end
-		if enChanged and styleChanged and btn._pulseRestore and btn.plate then
+		if enChanged and styleChanged and btn._usePulse and btn.plate and type(opt4) ~= "table" and type(opt4) ~= "number" then
 			btn._fill = (type(fill) == "table") and fill or nil
 			btn._stroke = (type(stroke) == "table") and stroke or nil
 			btn._textCol = (type(textCol) == "table") and textCol or nil
-			btn._skinTexPath = (type(opt4) == "string" or type(opt4) == "number") and opt4 or nil
+			btn._skinTexPath = (type(opt4) == "string") and opt4 or nil
 			btn._skinTint = (type(opt5) == "table") and opt5 or nil
 			btn._mmLastPaintSig = sig
 			btn._mmCachedEnabled = b
@@ -576,20 +576,30 @@ ns.AHChrome = AHChrome
 
 	function AHChrome.EnsureLibAHTab()
 		local ls = _G.LibStub
+		local lib = nil
 		if ls then
-			local existing = ls("LibAHTab-1-0", true)
-			if existing and existing.CreateTab then
-				return existing
+			if type(ls.NewLibrary) == "function" then
+				lib = ls:NewLibrary("LibAHTab-1-0", 5)
+				if not lib then
+					local existing = ls("LibAHTab-1-0", true)
+					if existing and existing.CreateTab then
+						return existing
+					end
+				end
+			else
+				local existing = ls("LibAHTab-1-0", true)
+				if existing and existing.CreateTab then
+					return existing
+				end
 			end
 		end
 
-		local lib = ls and ls:NewLibrary("LibAHTab-1-0", 5) or AHChrome._fallbackLib
 		if not lib then
-			lib = {}
+			if AHChrome._fallbackLib and AHChrome._fallbackLib.CreateTab then
+				return AHChrome._fallbackLib
+			end
+			lib = AHChrome._fallbackLib or {}
 			AHChrome._fallbackLib = lib
-		end
-		if lib.internalState and lib.CreateTab then
-			return lib
 		end
 
 		local function computeTabMetrics(ahf, customCount)
@@ -819,7 +829,13 @@ ns.AHChrome = AHChrome
 				rec.buttonName = targetButtonName
 				if type(isActiveFn) == "function" then
 					rec.isActiveFn = isActiveFn
-				elseif rec.isActiveFn == nil and type(isActiveFn) == "boolean" then
+				elseif type(isActiveFn) == "boolean" and type(rec.isActiveFn) ~= "function" then
+					rec.isActiveFn = isActiveFn
+				end
+			elseif rec then
+				if type(isActiveFn) == "function" then
+					rec.isActiveFn = isActiveFn
+				elseif type(isActiveFn) == "boolean" and type(rec.isActiveFn) ~= "function" then
 					rec.isActiveFn = isActiveFn
 				end
 			end
@@ -1266,6 +1282,7 @@ ns.AHChrome = AHChrome
 
 		local hubFrame = nil
 		local hubTabBtn = nil
+		local hubFallbackBtn = nil
 		local hubAttachedHost = nil
 		local hubAttachedLib = nil
 		local hubBuilt = false
@@ -1787,6 +1804,7 @@ ns.AHChrome = AHChrome
 							lib:CreateTab(HUB_TAB_ID, hubFrame, HUB_TAB_LABEL, HUB_TAB_HEADER)
 						end
 						hubTabBtn = (lib.GetButton and lib:GetButton(HUB_TAB_ID)) or _G["LibAHFrame-1.0-" .. HUB_TAB_ID]
+						if hubFallbackBtn and hubFallbackBtn.Hide then hubFallbackBtn:Hide() end
 						AHChrome.hubTabButton = hubTabBtn
 						if hubFrame.HookScript and not hubFrame._mmHubHooksInstalled then
 							hubFrame._mmHubHooksInstalled = true
@@ -1809,6 +1827,7 @@ ns.AHChrome = AHChrome
 							end)
 						end
 					end
+					if hubFallbackBtn and hubFallbackBtn.Hide then hubFallbackBtn:Hide() end
 					if hubTabBtn and hubTabBtn.Show then hubTabBtn:Show() end
 					AHChrome.RelayoutLibAHTabs(lib)
 					return true
@@ -1820,17 +1839,46 @@ ns.AHChrome = AHChrome
 					hubFrame:SetFrameLevel((ahf:GetFrameLevel() or 1) + 5)
 				end
 			end
-			if not hubTabBtn then
-				local parentForBtn = ahIsFrame and ahf or _G.UIParent
-				hubTabBtn = _G.CreateFrame("Button", "LibAHFrame-1.0-" .. HUB_TAB_ID, parentForBtn)
-				hubTabBtn:SetSize(48, 28)
-				hubTabBtn:SetText(HUB_TAB_LABEL)
-				hubTabBtn:SetScript("OnClick", function()
+			local parentForBtn = ahIsFrame and ahf or _G.UIParent
+			if not hubFallbackBtn then
+				if ns.Theme and type(ns.Theme.CreateFramedButton) == "function" then
+					hubFallbackBtn = ns.Theme.CreateFramedButton(parentForBtn, 48, 28, HUB_TAB_LABEL, 10, {
+						name = "MerchantMaster_HubFallbackBtn",
+						pulse = true,
+					})
+				else
+					hubFallbackBtn = _G.CreateFrame("Button", "MerchantMaster_HubFallbackBtn", parentForBtn)
+					hubFallbackBtn:SetSize(48, 28)
+					local bg = hubFallbackBtn:CreateTexture(nil, "BACKGROUND")
+					bg:SetAllPoints()
+					bg:SetColorTexture(0.14, 0.16, 0.20, 0.94)
+					local fs = hubFallbackBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+					fs:SetAllPoints()
+					fs:SetJustifyH("CENTER")
+					fs:SetText(HUB_TAB_LABEL)
+					if hubFallbackBtn.SetFontString then hubFallbackBtn:SetFontString(fs) end
+					hubFallbackBtn.fs = fs
+					hubFallbackBtn:SetText(HUB_TAB_LABEL)
+				end
+				hubFallbackBtn:SetScript("OnClick", function()
 					AHChrome.SelectHubTab()
 				end)
-				AHChrome.hubTabButton = hubTabBtn
+			elseif hubFallbackBtn.SetParent and parentForBtn then
+				hubFallbackBtn:SetParent(parentForBtn)
 			end
-			if hubTabBtn and hubTabBtn.Show then hubTabBtn:Show() end
+			if hubFallbackBtn.ClearAllPoints and hubFallbackBtn.SetPoint then
+				hubFallbackBtn:ClearAllPoints()
+				if ahIsFrame and type(ahf.Tabs) == "table" and #ahf.Tabs > 0 and ahf.Tabs[#ahf.Tabs] then
+					hubFallbackBtn:SetPoint("TOPLEFT", ahf.Tabs[#ahf.Tabs], "TOPRIGHT", 3, 0)
+				elseif ahIsFrame then
+					hubFallbackBtn:SetPoint("BOTTOMLEFT", ahf, "BOTTOMLEFT", 12, -28)
+				else
+					hubFallbackBtn:SetPoint("BOTTOMLEFT", _G.UIParent, "BOTTOMLEFT", 12, 12)
+				end
+			end
+			if hubTabBtn and hubTabBtn.Hide then hubTabBtn:Hide() end
+			AHChrome.hubTabButton = hubFallbackBtn
+			if hubFallbackBtn and hubFallbackBtn.Show then hubFallbackBtn:Show() end
 			return true
 		end
 
@@ -1971,6 +2019,7 @@ ns.AHChrome = AHChrome
 				AHChrome.HideHub()
 				local hBtn = hubTabBtn or _G["LibAHFrame-1.0-" .. HUB_TAB_ID]
 				if hBtn and hBtn.Hide then hBtn:Hide() end
+				if hubFallbackBtn and hubFallbackBtn.Hide then hubFallbackBtn:Hide() end
 				for _, mod in ipairs({ sellMod, buyMod, cancelMod }) do
 					if mod and mod.HideTab then mod.HideTab() end
 				end
@@ -1998,6 +2047,7 @@ ns.AHChrome = AHChrome
 				AHChrome.HideHub()
 				local hBtn = hubTabBtn or _G["LibAHFrame-1.0-" .. HUB_TAB_ID]
 				if hBtn and hBtn.Hide then hBtn:Hide() end
+				if hubFallbackBtn and hubFallbackBtn.Hide then hubFallbackBtn:Hide() end
 				for _, mod in ipairs({ sellMod, buyMod, cancelMod }) do
 					if mod and mod.EnsureAttached then mod.EnsureAttached() end
 				end

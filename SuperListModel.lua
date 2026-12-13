@@ -237,8 +237,8 @@ local function yieldableMergeSort(arr, n, cmp, yieldBudget, scratch)
 end
 local function text(v) return readable(v) and type(v)=="string" and v or "" end
 local function clockMS()
-    if debugprofilestop then return debugprofilestop() end
     if GetTimePreciseSec then return GetTimePreciseSec()*1000 end
+    if debugprofilestop then return debugprofilestop() end
     if os and os.clock then return os.clock()*1000 end
     if GetTime then return GetTime()*1000 end
     return 0
@@ -395,7 +395,11 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
     if not state.background and state.onTierReady and not prevOnTierReady and state.tier1Authoritative and state.index>state.tier1Target then
         state.tier1Notified=false
     end
-    if state.running or state.completed then return state.cancel or function() end,state end
+    if state.completed then
+        if onComplete then onComplete(state.rows) end
+        return function() end, state
+    end
+    if state.running then return state.cancel or function() end, state end
     state.generation=state.generation+1
     local token=state.generation
     state.running=true
@@ -768,29 +772,36 @@ do
                 local kn = tonumber(k)
                 if kn ~= nil then v = tbl[kn] end
             end
-            parts[i] = k .. "=" .. tostring(readable(v) and v or "")
+            local valStr = ""
+            if v ~= nil and readable(v) then
+                valStr = tostring(v)
+            end
+            parts[i] = k .. "=" .. valStr
         end
         return table.concat(parts, ",")
     end
 
-    function H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap)
+    function H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars)
         local bart = legacy and legacy.bartering or 0
         local hon = (legacy and legacy.honored) and true or false
         local mc = legacy and legacy.masterChef or 0
         local mode = subCraftMode or "smart"
+        local allChars = (craftableAllChars == true)
         if evalScratch._lastSubBucket
             and evalScratch._lastSubBart == bart
             and evalScratch._lastSubHon == hon
             and evalScratch._lastSubMC == mc
             and evalScratch._lastSubMode == mode
             and evalScratch._lastSubOv == overrides
-            and evalScratch._lastSubProf == profMap then
+            and evalScratch._lastSubProf == profMap
+            and evalScratch._lastSubAllChars == allChars then
             return evalScratch._lastSubBucket
         end
         local subKey = tostring(bart)
             .. "|" .. (hon and "1" or "0")
             .. "|" .. tostring(mc)
             .. "|" .. tostring(mode)
+            .. "|" .. (allChars and "1" or "0")
             .. "|" .. H.serializeMap(overrides)
             .. "|" .. H.serializeMap(profMap)
         local subRoot = evalScratch.subCache
@@ -810,6 +821,7 @@ do
         evalScratch._lastSubMode = mode
         evalScratch._lastSubOv = overrides
         evalScratch._lastSubProf = profMap
+        evalScratch._lastSubAllChars = allChars
         return subBucket
     end
 
@@ -933,7 +945,7 @@ do
         return out
     end
 
-    function H.evalSubRecipe(rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch)
+    function H.evalSubRecipe(rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars)
         if depth >= C.MAX_SUB_DEPTH then return nil, false, 0, nil, true end
         if visited[rid] then return nil, true, 0, nil, false end
 
@@ -975,7 +987,7 @@ do
 
         local sameProf, playerCanCraft = false, false
         if ns.GetRecipeCraftEligibility then
-            sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(subRec, profMap, parentProf, nil)
+            sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(subRec, profMap, parentProf, nil, craftableAllChars == true)
         else
             sameProf = (subRec.anyChar == true) or (subRec.prof == parentProf)
             local sk = profMap and profMap[subRec.prof]
@@ -1000,7 +1012,7 @@ do
 
         visited[rid] = true
         local totalCost, _, subLeaves, hitCycle, childMaxDepth, childDeps, hitDepthLimit =
-            H.evalReagentList(subReagents, subRec.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth + 1, evalScratch)
+            H.evalReagentList(subReagents, subRec.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth + 1, evalScratch, craftableAllChars)
         visited[rid] = nil
 
         if not totalCost then
@@ -1031,7 +1043,7 @@ do
         return optStub, hitCycle, maxSubDepth, childDeps, hitDepthLimit
     end
 
-    function H.evalReagentList(reagents, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch)
+    function H.evalReagentList(reagents, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars)
         local totalCost = 0
         local breakdown = {}
         local leafReagents = {}
@@ -1059,7 +1071,7 @@ do
             if allowSub and ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[rid] then
                 local rCycle, rMaxDepth, rDeps, rDepthLimit
                 craftOpt, rCycle, rMaxDepth, rDeps, rDepthLimit = H.evalSubRecipe(
-                    rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch
+                    rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars
                 )
                 if rCycle then hitCycle = true end
                 if rDepthLimit then hitDepthLimit = true end
@@ -2056,11 +2068,12 @@ do
         local overrides = context.subCraftOverrides
         local profMap = context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
 
-        local subBucket = H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap)
+        local craftableAllChars = (context.craftableAllChars == true)
+        local subBucket = H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars)
 
         local visited = { [outID] = true }
         local craftCost, craftBreakdown, leafReagents = H.evalReagentList(
-            reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch
+            reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch, craftableAllChars
         )
         if not numeric(craftCost) then return nil end
 
@@ -2167,13 +2180,26 @@ do
     end
 
     function H.buildSignature(context, legacy)
-        local priceVer = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
-            or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
-            or ns.priceCacheEpoch or 0
+        local priceVer
+        if context.incrementalRepairs == true then
+            priceVer = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
+                or (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
+                or ns.priceCacheEpoch or 0
+        else
+            priceVer = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
+                or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
+                or ns.priceCacheEpoch or 0
+        end
         local econ = H.resolveEconKey(context) or ""
         local profMap = context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
         local store = ns.Analytics and ns.Analytics.Store
-        local yieldVer = H.effectiveCraftYieldVersion(store)
+        local yieldVer
+        if context.incrementalRepairs == true and type(store) == "table" and type(store.craftYieldResetVersion) == "number" then
+            yieldVer = store.craftYieldResetVersion
+        else
+            yieldVer = H.effectiveCraftYieldVersion(store)
+        end
+        local recStateVer = ns.recipeStateEpoch or 0
         return table.concat({
             tostring(priceVer),
             econ,
@@ -2185,7 +2211,8 @@ do
             tostring(context.subCraftMode or "smart"),
             H.serializeMap(context.subCraftOverrides),
             (context.craftableAllChars == true) and "1" or "0",
-            H.serializeProfKeys(profMap),
+            H.serializeMap(profMap),
+            tostring(recStateVer),
         }, "|")
     end
 
@@ -3448,27 +3475,63 @@ do
         return idx
     end
 
+    local function removeRowFromNameBucket(idx, name, targetRow, targetItemID)
+        if type(name) ~= "string" or name == "" then return end
+        local bucket = idx.byName[name]
+        if not bucket then return end
+        if type(bucket) == "table" and bucket.itemID ~= nil then
+            if bucket == targetRow or (targetItemID ~= nil and bucket.itemID == targetItemID) then
+                idx.byName[name] = nil
+            end
+        elseif type(bucket) == "table" then
+            local write = 0
+            for j = 1, #bucket do
+                local item = bucket[j]
+                if item ~= targetRow and (targetItemID == nil or item.itemID ~= targetItemID) then
+                    write = write + 1
+                    bucket[write] = item
+                end
+            end
+            for j = write + 1, #bucket do bucket[j] = nil end
+            if write == 0 then
+                idx.byName[name] = nil
+            elseif write == 1 then
+                idx.byName[name] = bucket[1]
+            end
+        end
+    end
+
     local function indexEvaluatedRow(rows, row, pos)
         if type(row) ~= "table" then return end
         local idx = ensureRowIndex(rows)
+        local prev = row.itemID and idx.byID[row.itemID] or nil
         if row.itemID then
             idx.byID[row.itemID] = row
             if pos then idx.posByID[row.itemID] = pos end
+        end
+        if prev ~= nil and prev ~= row and type(prev.name) == "string" and prev.name ~= "" then
+            removeRowFromNameBucket(idx, prev.name, prev, prev.itemID)
         end
         if type(row.name) == "string" and row.name ~= "" then
             local bucket = idx.byName[row.name]
             if not bucket then
                 idx.byName[row.name] = row
             elseif type(bucket) == "table" and bucket.itemID ~= nil then
-                if bucket ~= row then
+                if bucket == row or (row.itemID ~= nil and bucket.itemID == row.itemID) then
+                    idx.byName[row.name] = row
+                else
                     idx.byName[row.name] = { bucket, row }
                 end
             elseif type(bucket) == "table" then
-                local exists = false
+                local replaced = false
                 for j = 1, #bucket do
-                    if bucket[j] == row then exists = true; break end
+                    if bucket[j] == row or (row.itemID ~= nil and bucket[j].itemID == row.itemID) then
+                        bucket[j] = row
+                        replaced = true
+                        break
+                    end
                 end
-                if not exists then bucket[#bucket + 1] = row end
+                if not replaced then bucket[#bucket + 1] = row end
             end
         end
         if pos and type(row.recipe) == "table" and row.itemID then
@@ -3980,7 +4043,8 @@ do
     function AI.GetCatalogSig(opts)
         local includeEquip = AI.IsEquipmentIncluded() or (type(opts) == "table" and opts.includeEquipment == true)
         local includeArmory = shouldIncludeArmory(opts)
-        return computeCatalogRawSig(includeArmory, includeEquip) .. "|V" .. tostring(catalogVersion)
+        return computeCatalogRawSig(includeArmory, includeEquip)
+            .. "|V" .. tostring(catalogVersion)
     end
 
     local function scanSnapshotChunkIDs(chunks, seen, addFn, probeOnly)
@@ -4108,7 +4172,8 @@ do
                 end
                 local recDispName = rec.name or (oid and ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[oid])
                 local dedupKey = rec.spellID or recDispName or rec.idx
-                for _, rg in ipairs(rec.reagents or {}) do
+                local recReagents = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+                for _, rg in ipairs(recReagents or {}) do
                     local rgID = tonumber(rg[1] or rg.itemID or rg.id)
                     if rgID and rgID > 0 then
                         local uSeen = usedInSeen[rgID]
@@ -4432,6 +4497,7 @@ do
             entriesByID[id] = entry
         end
 
+        local sameMode = (catalogCache ~= nil) and (includeArmory == catalogHasArmory) and (includeEquip == catalogIncludedEquip)
         catalogCache = entries
         catalogProbedIDs = probed
         catalogByID = entriesByID
@@ -4440,6 +4506,9 @@ do
         catalogAhSig = ahSig
         catalogHasArmory = (armoryItems ~= nil)
         catalogIncludedEquip = includeEquip
+        if sameMode then
+            catalogVersion = catalogVersion + 1
+        end
         return catalogCache
     end
 
@@ -4657,6 +4726,35 @@ do
         return state
     end
 
+    local function aiContextSignature(context)
+        local econ = H.resolveEconKey(context) or ""
+        local priceVer
+        if context.incrementalRepairs == true then
+            priceVer = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
+                or (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
+                or ns.priceCacheEpoch or 0
+        else
+            priceVer = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
+                or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
+                or ns.priceCacheEpoch or 0
+        end
+        local db = context.db or _G.MerchantMasterDB
+        local subMode = context.subCraftMode or (type(db) == "table" and db.subCraftMode) or "smart"
+        local cut
+        if context.applyAHCut ~= nil then
+            cut = (context.applyAHCut == true)
+        else
+            cut = not (type(db) == "table" and db.applyAHCut == false)
+        end
+        local includeEquip = AI.IsEquipmentIncluded() or (context.includeEquipment == true)
+        return tostring(econ)
+            .. "|" .. tostring(priceVer)
+            .. "|" .. tostring(subMode)
+            .. "|" .. (cut and "1" or "0")
+            .. "|" .. ((context.craftableAllChars == true) and "1" or "0")
+            .. "|" .. (includeEquip and "1" or "0")
+    end
+
     function AI.Start(context, onProgress, onComplete, resumeState, onTierReady)
         context = context or {}
         local hasAsyncDefer = (context.defer ~= false)
@@ -4667,11 +4765,15 @@ do
             catalog = AI.GetCatalog(context)
         end
         local identity = context.dataset or context
+        local sig = aiContextSignature(context)
         local state = resumeState or states[context]
-        if not state or state.dataset ~= identity or (not asyncArmory and not state.armoryPending and state.catalog ~= catalog) then
+        if not state or state.dataset ~= identity or state.signature ~= sig
+            or (asyncArmory and not state.armoryPending)
+            or (not asyncArmory and not state.armoryPending and state.catalog ~= catalog) then
             if state and state.cancel then state.cancel() end
             state = {
                 dataset = identity,
+                signature = sig,
                 catalog = catalog,
                 armoryPending = asyncArmory,
                 rows = {},
@@ -4696,7 +4798,11 @@ do
         if not state.background and state.onTierReady and not prevOnTierReady and state.tier1Authoritative and state.index > state.tier1Target then
             state.tier1Notified = false
         end
-        if state.running or state.completed then return state.cancel or function() end, state end
+        if state.completed then
+            if onComplete then onComplete(state.rows) end
+            return function() end, state
+        end
+        if state.running then return state.cancel or function() end, state end
         state.generation = state.generation + 1
         local token = state.generation
         state.running = true
@@ -4924,7 +5030,7 @@ do
         if #queue == 0 then return false end
 
         context = context or {}
-        local catalog = AI.GetCatalog()
+        local catalog = AI.GetCatalog(context)
         local byID = catalogByID
         if not byID then
             byID = {}
@@ -4954,7 +5060,13 @@ do
             expandAffectedRecipeOutputs(queue, enqueue, nil, rows)
         end
 
-        local state = states[context] or { econ = H.resolveEconKey(context), now = numeric(context.now) and context.now or (time and time()) or 0 }
+        local state = states[context]
+        if not state then
+            state = { econ = H.resolveEconKey(context) }
+        end
+        state.econ = state.econ or H.resolveEconKey(context)
+        state.now = numeric(context.now) and context.now or (time and time()) or 0
+        H.loadPersonalSales(state, context)
         local changed = false
         if ns.BeginEval then state.bank = ns.BeginEval(state.bank) end
         if state.bank then
@@ -5289,13 +5401,14 @@ do
         local overrides = context.subCraftOverrides
         local profMap = context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
 
+        local craftableAllChars = (context.craftableAllChars == true)
         local craftCost, craftBreakdown, leafReagents = nil, nil, nil
         if type(reagents) == "table" and #reagents > 0 then
-            local subBucket = S.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap)
+            local subBucket = S.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars)
 
             local visited = (numeric(outID) and outID > 0) and { [outID] = true } or {}
             local cCost, cBreak, cLeaves = S.evalReagentList(
-                reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch
+                reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch, craftableAllChars
             )
             if numeric(cCost) then
                 craftCost = cCost

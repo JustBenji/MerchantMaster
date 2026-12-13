@@ -935,7 +935,7 @@ do
 	}
 	mockKeyInfo[30202] = nil
 	if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[30202] = nil end
-	eng.SearchBrowse("30202")
+	eng.SearchBrowse("Enchanted")
 	eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 	local coldRow = st.browseResults[1]
 	eng.EnsureRowMeta(coldRow)
@@ -1261,6 +1261,313 @@ do
 	_G.MerchantMasterDB.ahTabsMode = savedMode
 	ch.ApplyAHTabsMode()
 	tab.SelectTab()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Round 5: Phase-1 P0 Regression Contracts (AH-001, AH-004, AH-005, AH-006, AH-007, AH-008, AH-009, AH-010)
+---------------------------------------------------------------------------------------------------
+do
+	-- AH-001: 1/N non-commodity bucket division, unit-price sort, shallow-copy Capture seed, bucket decrement on purchase
+	tab.SelectTab()
+	local origMaxStack = _G.C_Item and _G.C_Item.GetItemMaxStackSizeByID
+	if _G.C_Item then
+		_G.C_Item.GetItemMaxStackSizeByID = function(id)
+			if id == 19019 then return 1 end
+			if id == 19020 then return 5 end
+			if id == 88881 then return nil end
+			return origMaxStack and origMaxStack(id) or 1
+		end
+	end
+	mockKeyInfo[19019] = { itemName = "Thunderfury Blade", quality = 4, iconFileID = 135340, isCommodity = false }
+	local bucketKey = { itemID = 19019, itemLevel = 60, itemSuffix = 0 }
+	eng.SelectItem({ itemID = 19019, itemKey = bucketKey, name = "Thunderfury Blade", isCommodity = false })
+	local rawBucketInfo = {
+		auctionID = 81001, itemKey = bucketKey,
+		itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade]|h|r",
+		buyoutAmount = 50000, bidAmount = 40000, quantity = 5,
+		containsOwnerItem = false, owners = { "SellerA", "SellerB" }, totalNumberOfOwners = 5,
+	}
+	local rawSingleInfo = {
+		auctionID = 81002, itemKey = bucketKey,
+		itemLink = "|cffa335ee|Hitem:19019::::::::60:::::|h[Thunderfury Blade]|h|r",
+		buyoutAmount = 45000, bidAmount = 40000, quantity = 1,
+		containsOwnerItem = false, owners = { "SellerC" }, totalNumberOfOwners = 1,
+	}
+	mockItemResults[19019] = { rawBucketInfo, rawSingleInfo }
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", bucketKey)
+	local st5 = eng.GetState()
+	check(#st5.itemListings == 2, "AH-001: 2 non-commodity listings ingested")
+	check(st5.itemListings[1].auctionID == 81002 and st5.itemListings[1].unitPrice == 45000,
+		"AH-001: sortItemEntries orders 45000c single before 50000c 5-unit bucket (got aid=" .. tostring(st5.itemListings[1].auctionID) .. " u=" .. tostring(st5.itemListings[1].unitPrice) .. ")")
+	check(st5.itemListings[2].auctionID == 81001 and st5.itemListings[2].unitPrice == 50000
+		and st5.itemListings[2].quantity == 1 and st5.itemListings[2].lotQty == 1 and st5.itemListings[2].bucketCount == 5,
+		"AH-001: 5-owner BoE bucket resolves lotQty=1, bucketCount=5, unitPrice=50000 (not 1/5 = 10000)")
+
+	-- Buy from the 5-unit bucket -> Capture.CacheAuctionInfo receives shallow copy with quantity=1 without mutating rawInfo!
+	local capturedSeedQty = nil
+	local origCapWrap = ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.CacheAuctionInfo
+	if ns.Analytics and ns.Analytics.Capture then
+		ns.Analytics.Capture.CacheAuctionInfo = function(info, fallbackKey)
+			capturedSeedQty = info and info.quantity
+			return origCapWrap and origCapWrap(info, fallbackKey)
+		end
+	end
+	eng.SelectItemAuction(81001)
+	local sqBeforeBucketBuy = #searchQueries
+	check(eng.BuyItemAuction(81001) == true, "AH-001: BuyItemAuction on 5-unit bucket succeeds")
+	check(capturedSeedQty == 1 and rawBucketInfo.quantity == 5,
+		"AH-001: Capture.CacheAuctionInfo received shallow copy quantity=1 while rawBucketInfo.quantity remained 5")
+	if ns.Analytics and ns.Analytics.Capture then
+		ns.Analytics.Capture.CacheAuctionInfo = origCapWrap
+	end
+	eng.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 81001)
+	local bucketAfter = nil
+	for _, r in ipairs(st5.itemListings) do
+		if r.auctionID == 81001 then bucketAfter = r end
+	end
+	check(bucketAfter ~= nil and bucketAfter.bucketCount == 4,
+		"AH-001: Purchase from 5-unit bucket decrements bucketCount to 4 instead of wiping remaining 4 listings")
+	check(#searchQueries == sqBeforeBucketBuy + 1,
+		"AH-001: Purchase from multi-unit bucket triggers fresh SendSearchQuery for next auctionID")
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", bucketKey)
+
+	-- AH-004: Synchronous PlaceBid / StartCommoditiesPurchase / ConfirmCommoditiesPurchase re-entrancy guards
+	local origPlaceBid = _G.C_AuctionHouse.PlaceBid
+	_G.C_AuctionHouse.PlaceBid = function(aid, amt)
+		origPlaceBid(aid, amt)
+		eng.HandleEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", aid)
+	end
+	eng.SelectItemAuction(81002)
+	local okSyncBid = eng.BuyItemAuction(81002)
+	check(okSyncBid == true and st5.pendingItemBuy == nil and tostring(st5.notice or ""):find("Purchased", 1, true) ~= nil,
+		"AH-004: Synchronous PlaceBid completion does not crash and preserves Purchased notice")
+	_G.C_AuctionHouse.PlaceBid = origPlaceBid
+
+	local origStartComm = _G.C_AuctionHouse.StartCommoditiesPurchase
+	local origConfComm = _G.C_AuctionHouse.ConfirmCommoditiesPurchase
+	eng.SelectItem(cartSrc[1])
+	mockCommResults[2447] = { { unitPrice = 100, quantity = 10, numOwnerItems = 0, containsOwnerItem = false } }
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	eng.SetQuantity(2)
+	_G.C_AuctionHouse.StartCommoditiesPurchase = function(id, q)
+		origStartComm(id, q)
+		eng.HandleEvent("COMMODITY_PRICE_UPDATED", 100, 200)
+	end
+	check(eng.StartCommodityBuy() == true and st5.quote ~= nil and st5.quote.state == "awaiting_confirm"
+		and tostring(st5.notice or ""):find("Quote locked", 1, true) ~= nil,
+		"AH-004: Synchronous StartCommoditiesPurchase preserves Quote locked notice")
+	_G.C_AuctionHouse.StartCommoditiesPurchase = origStartComm
+	_G.C_AuctionHouse.ConfirmCommoditiesPurchase = function(id, q)
+		origConfComm(id, q)
+		eng.HandleEvent("COMMODITY_PURCHASE_SUCCEEDED")
+	end
+	check(eng.ConfirmCommodityBuy() == true and st5.quote == nil
+		and tostring(st5.notice or ""):find("Bought", 1, true) ~= nil or st5.pendingSearch ~= nil,
+		"AH-004: Synchronous ConfirmCommoditiesPurchase completes cleanly without clobbering state")
+	_G.C_AuctionHouse.ConfirmCommoditiesPurchase = origConfComm
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+
+	-- AH-005: Watchdogs + UI_ERROR_MESSAGE clearing pendingSearch/browsePending + cancelBtn TTL expiry guard
+	local origAfter5 = _G.C_Timer.After
+	local qTimers5 = {}
+	_G.C_Timer.After = function(delay, cb)
+		if (delay or 0) <= 0 then
+			return origAfter5(delay, cb)
+		end
+		qTimers5[#qTimers5 + 1] = { delay = delay, due = mockNow + delay, cb = cb }
+	end
+	local function drainTimers5(delta)
+		mockNow = mockNow + delta
+		local i = 1
+		while i <= #qTimers5 do
+			local t = qTimers5[i]
+			if t.due <= mockNow then
+				table.remove(qTimers5, i)
+				t.cb()
+			else
+				i = i + 1
+			end
+		end
+	end
+	-- Watchdog on browsePending (15s)
+	eng.SearchBrowse("Peacebloom")
+	check(st5.browsePending == true and ns.AHChannel.GetOwner() == "ah_buy", "AH-005: SearchBrowse arms browsePending + ah_buy")
+	drainTimers5(15.1)
+	check(st5.browsePending == false and ns.AHChannel.GetOwner() == nil, "AH-005: 15s watchdog clears stuck browsePending and releases ah_buy")
+	-- UI_ERROR_MESSAGE clears stuck pendingSearch
+	eng.SelectItem(cartSrc[1])
+	check(st5.pendingSearch ~= nil, "AH-005: pendingSearch active before UI error")
+	check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "Auction house is throttled.") == true, "AH-005: AH UI_ERROR_MESSAGE clears pendingSearch")
+	check(st5.pendingSearch == nil and ns.AHChannel.GetOwner() == nil, "AH-005: pendingSearch cleared and channel released on UI_ERROR_MESSAGE")
+	-- Confirm TTL timer expires ownAltConfirm & hides cancelBtn
+	eng.SelectItem({ itemID = 19019, itemKey = bucketKey, name = "Thunderfury Blade", isCommodity = false })
+	mockItemResults[19019] = {
+		{ auctionID = 81009, itemKey = bucketKey, buyoutAmount = 22000, bidAmount = 20000, quantity = 1, containsOwnerItem = false, owners = { "BankAlt" }, totalNumberOfOwners = 1 },
+	}
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", bucketKey)
+	eng.SelectItemAuction(81009)
+	eng.BuyItemAuction(81009)
+	tab.Render()
+	check(st5.ownAltConfirm ~= nil and tab.cancelBtn:IsShown() == true, "AH-005: ownAltConfirm shows cancelBtn while active")
+	drainTimers5(4.2)
+	tab.Render()
+	check(st5.ownAltConfirm == nil and tab.cancelBtn:IsShown() == false, "AH-005: TTL timer clears expired ownAltConfirm and hides cancelBtn")
+	_G.C_Timer.After = origAfter5
+
+	-- AH-006: Pre-throttle SearchBrowse/sendSelectedItemQuery does not acquire channel; SelectItem clears stale browse/search/queued closures
+	local origThrottleReady5 = _G.C_AuctionHouse.IsThrottledMessageSystemReady
+	_G.C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end
+	local okThrB, errThrB = eng.SearchBrowse("Peacebloom")
+	check(okThrB == false and errThrB == "throttled" and st5.browsePending == false and ns.AHChannel.GetOwner() == nil,
+		"AH-006: Pre-throttle SearchBrowse does not set browsePending or leak AHChannel(ah_buy)")
+	-- Selecting another item clears queuedThrottledAction & bumps queryGen so Item A closure never fires
+	local bqBeforeStale = #browseQueries
+	eng.SelectItem(2447, { noQuery = true })
+	_G.C_AuctionHouse.IsThrottledMessageSystemReady = origThrottleReady5
+	eng.HandleEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	check(#browseQueries == bqBeforeStale, "AH-006: SelectItem(noQuery) cleared stale queued browse closure")
+
+	-- AH-007: Foreign AHChannel owner guards + browsePending required + hardened isBuyAHUIError
+	eng.SelectItem(cartSrc[1])
+	mockCommResults[2447] = { { unitPrice = 100, quantity = 10, numOwnerItems = 0, containsOwnerItem = false } }
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	eng.SetQuantity(2)
+	eng.StartCommodityBuy()
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 100, 200)
+	local lockedNotice = st5.notice
+	check(eng.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") == false and st5.notice == lockedNotice,
+		"AH-007: BROWSE_RESULTS_UPDATED ignored when browsePending==false so locked quote notice is not clobbered")
+	-- Unrelated UI errors with "bid"/"already"/"no longer" substrings must NOT abort quote!
+	check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "That spell is forbidden.") == false and st5.quote ~= nil,
+		"AH-007: 'forbidden' does not falsely match 'bid' in isBuyAHUIError")
+	check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "Already known.") == false and st5.quote ~= nil,
+		"AH-007: 'Already known.' does not falsely match in isBuyAHUIError")
+	check(eng.HandleEvent("UI_ERROR_MESSAGE", 1, "You are no longer rested.") == false and st5.quote ~= nil,
+		"AH-007: 'no longer rested' does not falsely match in isBuyAHUIError")
+	eng.CancelPending("user_cancel")
+	-- Foreign owner ("sniper") causes HandleEvent to bail cleanly
+	ns.AHChannel.TryAcquire("sniper", { kind = "test", preemptScan = true })
+	check(eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447) == false,
+		"AH-007: Foreign AHChannel owner 'sniper' causes AHBuyEngine.HandleEvent to bail")
+	ns.AHChannel.Release("sniper")
+
+	-- AH-008 & AH-009: UI_AHSellTab anyPriceBoxFocused, SPACE & Enter warning gate, HideTab channel release
+	local sellTab5 = ns.AHSellTab
+	if sellTab5 then
+		local origNumS5 = _G.C_Container.GetContainerNumSlots
+		local origItemS5 = _G.C_Container.GetContainerItemInfo
+		local origSellValid5 = _G.C_AuctionHouse.IsSellItemValid
+		_G.C_Container.GetContainerNumSlots = function(b) return b == 0 and 2 or 0 end
+		_G.C_Container.GetContainerItemInfo = function(b, s)
+			if b == 0 and s == 1 then
+				return { itemID = 2447, stackCount = 10, quality = 1, iconFileID = 134187, hyperlink = "|cffffffff|Hitem:2447::::::::60:::::|h[Peacebloom]|h|r", isBound = false }
+			end
+			return nil
+		end
+		_G.C_AuctionHouse.IsSellItemValid = function() return true end
+		sellTab5.SelectTab()
+		sellTab5.HandleBagDrop(0, 1)
+		local sl5 = of.GetState().stages.sell
+		-- AH-008a: Focusing G box prevents live Render from overwriting S/C boxes
+		local gF = true
+		local origGF = sellTab5.sellPriceGBox.HasFocus
+		sellTab5.sellPriceGBox.HasFocus = function() return gF end
+		sellTab5.sellPriceGBox:SetText("12")
+		sellTab5.sellPriceSBox:SetText("34")
+		sellTab5.sellPriceCBox:SetText("56")
+		sellTab5.Render()
+		check(sellTab5.sellPriceSBox:GetText() == "34" and sellTab5.sellPriceCBox:GetText() == "56",
+			"AH-008: Focusing Gold box preserves sibling Silver/Copper EditBox text during Render")
+		gF = false
+		sellTab5.sellPriceGBox.HasFocus = origGF
+		-- AH-008b: warningConfirm unbinds SPACE even when cur.channel == 'ah' and blocks Enter confirmation
+		sellTab5.Render() -- resync EditBoxes to current item price after releasing G-box focus
+		sl5.warningConfirm = { kind = "low_price", expiresAt = mockNow + 10 }
+		mockInCombat = false
+		mockKeyFocus = nil
+		ch.ClearAllSpaceBindings()
+		activeOverrideBtn = nil
+		sellTab5.SyncSpaceBinding()
+		check(activeOverrideBtn == nil, "AH-008: SPACE explicitly unbound when sl.warningConfirm ~= nil even with active AH item")
+		local warnConfirmCalls = 0
+		local origConfirmWarn = of.ConfirmLowPriceSellPost
+		of.ConfirmLowPriceSellPost = function(...)
+			warnConfirmCalls = warnConfirmCalls + 1
+			return origConfirmWarn and origConfirmWarn(...)
+		end
+		local onEnterG = sellTab5.sellPriceGBox:GetScript("OnEnterPressed")
+		if onEnterG then onEnterG(sellTab5.sellPriceGBox) end
+		of.ConfirmLowPriceSellPost = origConfirmWarn
+		check(warnConfirmCalls == 0 and sl5.warningConfirm ~= nil,
+			"AH-008: Pressing Enter does not confirm/bypass sl.warningConfirm")
+		sl5.warningConfirm = nil
+		-- AH-009: HideTab clears pendingSearch/pendingKeyPrime/pendingRetryScan and releases AHChannel('orderflow_sell')
+		ns.AHChannel.TryAcquire("orderflow_sell", { kind = "sell_scan", preemptScan = true })
+		sl5.pendingSearch = { serial = 99 }
+		sl5.pendingKeyPrime = { serial = 99 }
+		sl5.pendingRetryScan = { retrySerial = 99 }
+		sl5.pendingPost = nil
+		sellTab5.HideTab()
+		check(sl5.pendingSearch == nil and sl5.pendingKeyPrime == nil and sl5.pendingRetryScan == nil
+			and ns.AHChannel.GetOwner() == nil,
+			"AH-009: HideTab cancels pending sell search/prime/retry and releases AHChannel('orderflow_sell')")
+		_G.C_Container.GetContainerNumSlots = origNumS5
+		_G.C_Container.GetContainerItemInfo = origItemS5
+		_G.C_AuctionHouse.IsSellItemValid = origSellValid5
+		if of.ClearSellStage then of.ClearSellStage() end
+		tab.SelectTab()
+	end
+
+	-- AH-010: Uncached numeric itemID routes to SelectItem; cold isCommodity==nil defers query until ITEM_KEY_ITEM_INFO_RECEIVED;
+	-- empty-first-response retries once without wedging >50-lot items; vendorAlert updates on SelectItemAuction/prune; getOwnAltSet reacts to in-place db.chars mutation
+	local origCommStatus5 = _G.C_AuctionHouse.GetItemCommodityStatus
+	mockKeyInfo[88881] = nil
+	_G.C_AuctionHouse.GetItemCommodityStatus = function(id)
+		if id == 88881 then
+			return mockKeyInfo[88881] and (mockKeyInfo[88881].isCommodity and 2 or 1) or 0
+		end
+		return origCommStatus5(id)
+	end
+	local bqBeforeNum = #browseQueries
+	local sqBeforeNum = #searchQueries
+	check(eng.SearchBrowse("88881") == true, "AH-010: Uncached numeric itemID in SearchBrowse routes cleanly to SelectItem(88881)")
+	check(#browseQueries == bqBeforeNum and st5.selectedItem and st5.selectedItem.itemID == 88881,
+		"AH-010: Uncached numeric itemID skipped literal SendBrowseQuery and selected item 88881")
+	check(#searchQueries == sqBeforeNum and st5.pendingKeyPrime ~= nil,
+		"AH-010: Cold item with unknown isCommodity deferred SendSearchQuery via pendingKeyPrime")
+	mockKeyInfo[88881] = { itemName = "Cold Herb", quality = 1, iconFileID = 134187, isCommodity = true }
+	eng.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 88881)
+	check(st5.pendingKeyPrime == nil and st5.selectedItem.isCommodity == true and #searchQueries == sqBeforeNum + 1,
+		"AH-010: ITEM_KEY_ITEM_INFO_RECEIVED resolved isCommodity=true and dispatched SendSearchQuery")
+	-- Empty-first-response retry once vs >50-lot non-wedging
+	local origHasFullComm5 = _G.C_AuctionHouse.HasFullCommoditySearchResults
+	_G.C_AuctionHouse.HasFullCommoditySearchResults = function() return false end
+	mockCommResults[88881] = {}
+	local sqBeforeEmpty = #searchQueries
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 88881)
+	check(#searchQueries == sqBeforeEmpty + 1 and st5.pendingSearch ~= nil and st5.pendingSearch.retriedEmpty == true,
+		"AH-010: Empty-first-response (count=0, HasFull=false) retried once")
+	-- Page 1 arrives with rows while HasFull=false (>50-lot item) -> MUST release pendingSearch immediately without wedging!
+	mockCommResults[88881] = { { unitPrice = 200, quantity = 60, numOwnerItems = 0, containsOwnerItem = false } }
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 88881)
+	check(st5.pendingSearch == nil and ns.AHChannel.GetOwner() == nil and #st5.commodityListings == 1,
+		"AH-010: >50-lot page 1 (count>0, HasFull=false) released pendingSearch & ah_buy without wedging")
+	_G.C_AuctionHouse.HasFullCommoditySearchResults = origHasFullComm5
+	_G.C_AuctionHouse.GetItemCommodityStatus = origCommStatus5
+	mockKeyInfo[88881] = nil
+
+	-- AH-010: In-place db.chars mutation invalidates getOwnAltSet() cache
+	_G.MerchantMasterDB.chars["Normal-Horde-FreshAlt5"] = { name = "FreshAlt5" }
+	eng.SelectItem({ itemID = 19019, itemKey = bucketKey, name = "Thunderfury Blade", isCommodity = false })
+	mockItemResults[19019] = {
+		{ auctionID = 81050, itemKey = bucketKey, buyoutAmount = 30000, bidAmount = 25000, quantity = 1, containsOwnerItem = false, owners = { "FreshAlt5" }, totalNumberOfOwners = 1 },
+	}
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", bucketKey)
+	check(st5.itemListings[1] and st5.itemListings[1].ownAltName == "FreshAlt5",
+		"AH-010: getOwnAltSet() detects in-place MerchantMasterDB.chars mutation")
+	_G.MerchantMasterDB.chars["Normal-Horde-FreshAlt5"] = nil
+
+	if _G.C_Item then _G.C_Item.GetItemMaxStackSizeByID = origMaxStack end
 end
 
 -- Final teardown

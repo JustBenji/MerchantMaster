@@ -435,6 +435,9 @@ function H.effectiveTfKey(view, snap)
         if type(meta.effTfKey) == "string" and meta.effTfKey ~= "" then
             return H.normTfKey(meta.effTfKey)
         end
+        if type(meta.tfFallbackKey) == "string" and meta.tfFallbackKey ~= "" then
+            return H.normTfKey(meta.tfFallbackKey)
+        end
         if meta.tfFallbackFrom then
             if type(meta.tfKey) == "string" and meta.tfKey ~= meta.tfFallbackFrom then
                 return H.normTfKey(meta.tfKey)
@@ -525,6 +528,7 @@ end
 function H.showTip(owner, title, body)
     local gt = _G.GameTooltip
     if not gt or not gt.SetOwner then return end
+    H._tipOwner = owner
     gt:SetOwner(owner, "ANCHOR_RIGHT")
     if gt.ClearLines then gt:ClearLines() end
     if gt.AddLine then
@@ -537,8 +541,42 @@ function H.showTip(owner, title, body)
 end
 
 function H.hideTip()
+    H._tipOwner = nil
     local gt = _G.GameTooltip
     if gt and gt.Hide then gt:Hide() end
+end
+
+function H.hideOwnedTip()
+    local owned = H._tipOwner
+    if not owned then return end
+    H._tipOwner = nil
+    local gt = _G.GameTooltip
+    if not (gt and gt.Hide) then return end
+    if type(gt.GetOwner) == "function" then
+        local ok, cur = pcall(gt.GetOwner, gt)
+        if ok and cur ~= nil and cur ~= owned then
+            return
+        end
+    end
+    gt:Hide()
+end
+
+function H.cleanupOnHide(view)
+    if not view then return end
+    H.hideOwnedTip()
+    view._hoverIdx = nil
+    local pp = view._pPrice
+    if pp then
+        if pp._crossV then pp._crossV:Hide() end
+        if pp._crossH then pp._crossH:Hide() end
+        if pp._crossYPill then pp._crossYPill:Hide() end
+        if pp._crossXPill then pp._crossXPill:Hide() end
+    end
+    H.renderCrosshairSync(view, view._snap, nil)
+end
+
+function H.onRootHide(frame)
+    H.cleanupOnHide(frame and frame._gfDeepDive)
 end
 
 function H.resolveSnapOpts(view)
@@ -2418,7 +2456,8 @@ function H.renderChartHeader(view, snap, barIdx)
         -- Unified color semantics: >= 0 green (above 7D Avg), < 0 red (below 7D Avg)
         local vsHex = (vsPct or 0) >= 0 and C.HEX.bull or C.HEX.bear
         local listedQty = tonumber(sec.listedQty) or (ob and (ob.totalListed or ob.totalAskQty)) or 0
-        local salesInfo = (sec.itemID and ns.GetSalesDisplayInfo) and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey) or nil
+        local salesInfo = (sec.itemID and ns.GetSalesDisplayInfo)
+            and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey or (snap.meta and snap.meta.econKey)) or nil
         local estDaily = (salesInfo and type(salesInfo.salesPerDay) == "number") and salesInfo.salesPerDay or nil
         local estDailyStr = (estDaily ~= nil) and H.fmtInt(estDaily) or "--"
         local estVelNote = (salesInfo and estDaily ~= nil)
@@ -3915,7 +3954,7 @@ function V:Show()
 end
 
 function V:Hide()
-    H.hideTip()
+    H.cleanupOnHide(self)
     if self.frame and self.frame.Hide then self.frame:Hide() end
 end
 
@@ -4084,6 +4123,9 @@ function M.Create(parent, opts)
         _macdOpts = { axisW = C.AXIS_W, rightCushion = C.RIGHT_CUSHION, isWarmed = true },
         _gaugeOpts = { label = "NEUTRAL", color = C.COL.bullBright },
     }, V)
+    root._gfDeepDive = view
+    root:SetScript("OnHide", H.onRootHide)
+    view._cleanupOnHide = H.cleanupOnHide
 
     H.buildTopBar(view)
     H.buildChartHeader(view)

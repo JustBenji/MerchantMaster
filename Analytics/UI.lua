@@ -44,6 +44,8 @@ local FALLBACK_PALETTES = {
         accentOrange = { 1.000, 0.573, 0.188, 1.0 },
         accentRed = { 1.000, 0.271, 0.227, 1.0 },
         accentPurple = { 0.749, 0.353, 0.949, 1.0 },
+        textBlue = { 0.361, 0.722, 1.000, 1.0 },
+        gold = { 1.000, 0.820, 0.200, 1.0 },
         hexText = "ffffff",
         hexMuted = "98989d",
         hexGreen = "30d158",
@@ -72,6 +74,8 @@ local FALLBACK_PALETTES = {
         accentOrange = { 0.702, 0.290, 0.000, 1.0 },
         accentRed = { 0.839, 0.141, 0.161, 1.0 },
         accentPurple = { 0.686, 0.322, 0.871, 1.0 },
+        textBlue = { 0.000, 0.384, 0.800, 1.0 },
+        gold = { 0.740, 0.520, 0.040, 1.0 },
         hexText = "000000",
         hexMuted = "6e6e73",
         hexGreen = "007a2b",
@@ -1132,12 +1136,20 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
                 elseif r and r.itemID and button == "RightButton" then
                     local a = app()
                     if a and type(a.openDeepAnalysis) == "function" then
+                        local subTabMap = {
+                            an_wealth = "an_portfolio",
+                            an_inventory_matrix = "an_portfolio",
+                            an_recipes = "an_invest",
+                            an_pushes = "an_invest",
+                        }
+                        local rawTab = (a and a.activeTab) or tableUI.tabKey
+                        local returnTab = subTabMap[rawTab] or rawTab
                         a.openDeepAnalysis({
                             kind = "item",
                             itemID = r.itemID,
                             name = r.itemName or r.name or r.recipeName,
                             icon = r.icon,
-                        }, { tab = UI.activeTab or tableUI.tabKey, wasQuickLookOpen = false })
+                        }, { tab = returnTab, wasQuickLookOpen = false })
                     elseif tableUI.tabKey == "an_items" or tableUI.tabKey == "an_ledger" then
                         UI.OpenItemRow(r, tableUI.tabKey, button)
                     end
@@ -1553,6 +1565,7 @@ local function editModal(title, value, hint)
         UI.modal = box
         if box.EnableMouse then box:EnableMouse(true) end
         if box.SetClampedToScreen then box:SetClampedToScreen(true) end
+        attachModalEscape(box)
     end
     box._actionUsed = 0
     for _, b in ipairs(box._actionPool or {}) do b:Hide() end
@@ -1624,10 +1637,33 @@ local function copyCsv(kind)
         cols = UI.tables.an_items and UI.tables.an_items.columns or ITEM_COLS
         local mode = db().anItemMode or "profit"
         local result = ns.Model.Compute("items", filters)
+        local optional = db().anItemOptional or {}
+        local hostApi = H()
+        local hasCol = {}
+        for _, col in ipairs(cols) do if col and col.key then hasCol[col.key] = true end end
         rows = {}
         for _, row in ipairs(result.rows or {}) do
             if (mode ~= "slowing" or row.isSlowing) and (mode ~= "relists" or (row.expired or 0) + (row.cancelled or 0) > 0)
-                and (mode ~= "sales" or (row.sold or 0) > 0) and (mode ~= "purchases" or (row.bought or 0) > 0) then rows[#rows + 1] = row end
+                and (mode ~= "sales" or (row.sold or 0) > 0) and (mode ~= "purchases" or (row.bought or 0) > 0) then
+                local copy = {}
+                for k, v in pairs(row) do copy[k] = v end
+                if copy.avgCost == nil and (copy.sold or 0) > 0 then
+                    copy.avgCost = (copy.cogs or 0) / copy.sold
+                end
+                if (optional.market or hasCol.market) and copy.market == nil and hostApi and hostApi.GetItemMarketPrice then
+                    local ok, value = pcall(hostApi.GetItemMarketPrice, copy.itemID)
+                    if ok then copy.market = value end
+                end
+                if (optional.craftCost or hasCol.craftCost) and copy.craftCost == nil and hostApi and hostApi.RECIPES_BY_OUTPUT and hostApi.ComputeCraftCost then
+                    local list = hostApi.RECIPES_BY_OUTPUT[copy.itemID]
+                    local recipe = list and (list.reagents and list or list[1])
+                    if recipe then
+                        local ok, value = pcall(hostApi.ComputeCraftCost, recipe.reagents, recipe.numMade, copy.itemID)
+                        if ok then copy.craftCost = value end
+                    end
+                end
+                rows[#rows + 1] = copy
+            end
         end
     end
     local lines = {}
@@ -1639,7 +1675,7 @@ local function copyCsv(kind)
             local val = row[col.key]
             if col.key == "counterparty" then val = row.counterparty or (row.extra and (row.extra.buyer or row.extra.seller or row.extra.counterparty)) end
             local sVal = tostring(val or "")
-            if type(val) == "string" and sVal:match("^[=+%-%@\t\r]") then sVal = "'" .. sVal end
+            if type(val) == "string" and sVal:match("^%s*[=+%-%@\t\r\n]") then sVal = "'" .. sVal end
             cells[i] = '"' .. sVal:gsub('"', '""') .. '"'
         end
         out[#out + 1] = table.concat(cells, ",")
@@ -3294,10 +3330,11 @@ function UI.Refresh(tab, container, status)
     styleSubBar(pal)
     local warning = notice()
     if UI.portfolioAuditBtn then UI.portfolioAuditBtn:SetShown(tab == "an_portfolio") end
-    if tab ~= "an_ledger" then
+    if UI._lastRefreshTab ~= tab then
         if UI.modal and UI.modal.Hide then UI.modal:Hide() end
         if UI.pendingServiceModal and UI.pendingServiceModal.Hide then UI.pendingServiceModal:Hide() end
         if UI.manualServiceModal and UI.manualServiceModal.Hide then UI.manualServiceModal:Hide() end
+        UI._lastRefreshTab = tab
     end
     for key, view in pairs(UI.views) do view:SetShown(key == tab) end
     if not ({ an_overview = true, an_ledger = true, an_items = true, an_portfolio = true, an_invest = true, an_writs = true })[tab] then return end
@@ -3721,7 +3758,13 @@ end
 
 function UI.ScheduleRefresh()
     local a = app()
-    if a and a._minimized and a.activeTab ~= "bags" then return end
+    if a and a._minimized and a.activeTab ~= "bags" then
+        local h = H()
+        if h and h.MinimizedBar and type(h.MinimizedBar.MarkDirty) == "function" then
+            pcall(h.MinimizedBar.MarkDirty)
+        end
+        return
+    end
     local p = a and a.panel
     local pVis = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
     if not (pVis and type(a.activeTab) == "string" and a.activeTab:sub(1, 3) == "an_") then return end
@@ -3756,23 +3799,31 @@ function UI.Register()
     ensureThemeHook()
     styleSubBar(getPalette())
     UI.provider = { controls = UI.controls, sidebarControls = UI.GetSidebarControls, refresh = UI.Refresh, resetFilters = UI.ResetFilters,
+        Invalidate = function(kind) if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate(kind) end end,
+        Layout = UI.Layout,
         getAverages = function() return ns.Model.Compute("averages", { char = "all", period = "all" }) end,
         GetPriceSource = function(source, itemID, filters) return ns.Model.GetPriceSource(source, itemID, filters) end,
         GetItemStats = function(itemID, filters) return ns.Model.GetItemStats(itemID, filters) end }
     UI.registered = _G.MerchantMasterAPI.RegisterAnalytics(UI.provider)
     ns.Store.onChange = function(row,kind)
         ns.Model.Invalidate(kind)
+        local h = H()
+        local a = h and h.app
+        if a and a._minimized and h.MinimizedBar and type(h.MinimizedBar.MarkDirty) == "function" then
+            pcall(h.MinimizedBar.MarkDirty)
+        end
         UI.ScheduleRefresh()
         if kind ~= "snapshot" then
             if ns.Inventory and type(ns.Inventory.NotifyOwnershipChange) == "function" then
                 pcall(ns.Inventory.NotifyOwnershipChange, "ownership")
             else
-                local h = H()
                 if h then
                     if h.StockBookModel and type(h.StockBookModel.Invalidate) == "function" then
                         pcall(h.StockBookModel.Invalidate)
                     end
-                    local a = h.app
+                    if h.StockPortfolioModel and type(h.StockPortfolioModel.Invalidate) == "function" then
+                        pcall(h.StockPortfolioModel.Invalidate)
+                    end
                     if a then
                         if a.stockBookProvider and type(a.stockBookProvider.Invalidate) == "function" then
                             pcall(a.stockBookProvider.Invalidate, "ownership")
@@ -3780,9 +3831,15 @@ function UI.Register()
                         if a.stockPortfolioProvider and type(a.stockPortfolioProvider.Invalidate) == "function" then
                             pcall(a.stockPortfolioProvider.Invalidate, "ownership")
                         end
+                        if a.watchlistProvider and type(a.watchlistProvider.Invalidate) == "function" then
+                            pcall(a.watchlistProvider.Invalidate, "ownership")
+                        end
+                        if a.armoryProvider and type(a.armoryProvider.OnWearContextChanged) == "function" then
+                            pcall(a.armoryProvider.OnWearContextChanged, "ownership")
+                        end
                         local p = a.panel
                         local pVis = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
-                        if pVis and not a._minimized and (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio") and type(a.scheduleRefresh) == "function" then
+                        if pVis and not a._minimized and (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio" or a.activeTab == "watchlist") and type(a.scheduleRefresh) == "function" then
                             pcall(a.scheduleRefresh, "ownership")
                         end
                     end
@@ -8216,7 +8273,7 @@ end
             if userInput and _G.C_Timer and _G.C_Timer.After then
                 local seq = self._searchSeq
                 _G.C_Timer.After(0.08, function()
-                    if self._searchSeq == seq then
+                    if self._searchSeq == seq and isRootVisible() then
                         updateItemSearchDropdown(self:GetText() or "")
                     end
                 end)
@@ -8247,6 +8304,17 @@ end
         hdr.itemSearchPlaceholder = ph
         hdr.itemSearchClearBtn = clr
         hdr.itemSearchDrop = drop
+        if not DeepAnalysis._closeDropSeqWrapped then
+            DeepAnalysis._closeDropSeqWrapped = true
+            local origCloseDrop = DeepAnalysis.CloseItemSearchDrop
+            DeepAnalysis.CloseItemSearchDrop = function()
+                local sb = state.header and state.header.itemSearchBox
+                if sb then
+                    sb._searchSeq = (sb._searchSeq or 0) + 1
+                end
+                if origCloseDrop then return origCloseDrop() end
+            end
+        end
     end
 
     local function buildEmptyPickerCard(root, pal)
@@ -8313,6 +8381,9 @@ end
 
     function DeepAnalysis.ShowEmptyPicker()
         if not ensureBuilt() then return false end
+        local h = H() or host
+        state.dirtyThemeRender = false
+        state.lastCurrencyRev = (h and h.Theme and h.Theme.GetCurrencyRevision and h.Theme.GetCurrencyRevision()) or 0
         state.target = nil
         state.data = nil
         state.titleText = "Deep Analysis"
@@ -8320,7 +8391,6 @@ end
         local hdr = state.header
         if hdr then
             paintReturnButton()
-            local h = H() or host
             hdr.icon:SetTexture((h and h.ADDON_ICON_SMALL) or (h and h.QUESTION_ICON) or 134400)
             hdr.titleFs:SetText("Deep Analysis")
             hdr.subtitleFs:SetText("Search any item or ID to inspect prices, 7x24 heatmaps, and crafting.")
@@ -9437,7 +9507,14 @@ end
             state._currencyHooked = true
             T.OnCurrencyChanged(function()
                 state.dirtyThemeRender = true
-                if isRootVisible() and state.target then DeepAnalysis.Refresh() end
+                if isRootVisible() then
+                    if state.target then
+                        DeepAnalysis.Refresh()
+                    elseif state.emptyCard and state.emptyCard:IsShown() then
+                        state.dirtyThemeRender = false
+                        DeepAnalysis.ShowEmptyPicker()
+                    end
+                end
             end)
         end
         local function flushDirtyTheme()
@@ -9455,12 +9532,19 @@ end
                 end
             end
             local curRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
-            if (state.dirtyThemeRender or state.lastCurrencyRev ~= curRev) and state.target then
-                state.dirtyThemeRender = false
-                DeepAnalysis.Render(state.target, true)
-                return
+            if state.dirtyThemeRender or state.lastCurrencyRev ~= curRev then
+                if state.target then
+                    state.dirtyThemeRender = false
+                    DeepAnalysis.Render(state.target, true)
+                    return
+                elseif state.emptyCard and state.emptyCard:IsShown() then
+                    state.dirtyThemeRender = false
+                    state.lastCurrencyRev = curRev
+                    DeepAnalysis.ShowEmptyPicker()
+                    return
+                end
             end
-            if state.built and state.target then
+            if state.built and (state.target or (state.emptyCard and state.emptyCard:IsShown())) then
                 local liveW, liveH = resolveViewportSize(nil, nil)
                 if math.abs(liveW - (state.viewportW or 0)) >= 2 or math.abs(liveH - (state.viewportH or 0)) >= 2 then
                     DeepAnalysis.Layout(liveW, liveH, false)
@@ -9487,7 +9571,7 @@ end
                 end
             elseif ev == "GET_ITEM_INFO_RECEIVED" then
                 if not isRootVisible() then return end
-                if arg2 == true and type(arg1) == "number" and arg1 > 0 and state.target then
+                if readable(arg1) and readable(arg2) and arg2 == true and type(arg1) == "number" and arg1 > 0 and state.target then
                     local tid = getTargetItemID(state.target)
                     if tid and tid == arg1 then
                         local h = H() or host
@@ -10870,7 +10954,7 @@ end
         local castSec = DE_FALLBACK_CAST_SEC
         if _G.C_Spell and type(_G.C_Spell.GetSpellInfo) == "function" then
             local ok, info = pcall(_G.C_Spell.GetSpellInfo, DE_SPELL_ID)
-            if ok and type(info) == "table" and not (issecretvalue and issecretvalue(info.castTime)) then
+            if ok and type(info) == "table" and readable(info) and readable(info.castTime) then
                 local ms = tonumber(info.castTime)
                 if ms and ms > 0 and ms < math.huge then
                     castSec = ms / 1000
@@ -10878,7 +10962,7 @@ end
             end
         elseif type(_G.GetSpellInfo) == "function" then
             local ok, _, _, _, castTime = pcall(_G.GetSpellInfo, DE_SPELL_ID)
-            if ok and not (issecretvalue and issecretvalue(castTime)) then
+            if ok and readable(castTime) then
                 local ms = tonumber(castTime)
                 if ms and ms > 0 and ms < math.huge then
                     castSec = ms / 1000
@@ -11948,19 +12032,30 @@ end
             if type(ys) == "table" and tonumber(ys.maxSeen) and ys.maxSeen > 0 and rec.prof ~= "cooking" then
                 hiMade = math.max(hiMade, math.floor(ys.maxSeen + 0.5))
             end
-            local vcRow = (r and r.avgVendor ~= nil and r.avgDE == nil and (r.moat ~= nil or r.reagentBuyCaps ~= nil or r.yieldSource ~= nil)) and r or nil
-            if not vcRow and h and h.VendorCrafterModel and h.VendorCrafterModel.EvaluateRecipe then
+            local vcSig = tostring(priceVer) .. "|" .. tostring(econKey or "") .. "|" .. routeSig .. "|"
+                .. tostring(dRef.vendorCrafterYieldMode or "auto") .. "|"
+                .. tostring(dRef.vendorCrafterMasterChef) .. "|"
+                .. tostring(dRef.vendorCrafterBartering) .. "|"
+                .. tostring(dRef.vendorCrafterHonored)
+            local canReuseVc = (cr == r) and r and r.avgVendor ~= nil and r.avgDE == nil
+                and (r.moat ~= nil or r.reagentBuyCaps ~= nil or r.yieldSource ~= nil)
+                and (r._daVcSig == nil or r._daVcSig == vcSig)
+            local vcRow = canReuseVc and r or nil
+            if vcRow then
+                vcRow._daVcSig = vcSig
+            elseif h and h.VendorCrafterModel and h.VendorCrafterModel.EvaluateRecipe then
                 vcRow = h.VendorCrafterModel.EvaluateRecipe(rec, {
                     economy = econKey,
-                    subCraftMode = db().subCraftMode or "smart",
-                    subCraftOverrides = db().subCraftOverrides,
-                    yieldMode = db().vendorCrafterYieldMode or "auto",
-                    masterChefMode = db().vendorCrafterMasterChef,
-                    barteringMode = db().vendorCrafterBartering,
-                    honoredDiscount = db().vendorCrafterHonored,
+                    subCraftMode = dRef.subCraftMode or "smart",
+                    subCraftOverrides = dRef.subCraftOverrides,
+                    yieldMode = dRef.vendorCrafterYieldMode or "auto",
+                    masterChefMode = dRef.vendorCrafterMasterChef,
+                    barteringMode = dRef.vendorCrafterBartering,
+                    honoredDiscount = dRef.vendorCrafterHonored,
                     profMap = target.context and target.context.profMap,
                     ownedCounts = target.context and target.context.ownedCounts,
                 }, nil, {})
+                if vcRow then vcRow._daVcSig = vcSig end
             end
             local hasHist = (type(ys) == "table" and (tonumber(ys.casts) or 0) > 0)
             local isVar = (hiMade > loMade) or (vcRow and vcRow.isVariableYield == true)
@@ -12148,20 +12243,29 @@ end
             local deRow = nil
             local hasNet = (deBD.netCopper ~= nil and deBD.netCopper > 0)
             if kind == "recipe" and hasNet then
-                if r.avgDE ~= nil and type(r.deOutcomes) == "table" then
+                local deSig = tostring(priceVer) .. "|" .. tostring(econKey or "") .. "|" .. routeSig .. "|"
+                    .. (applyAHCut and "1" or "0") .. "|"
+                    .. ((dRef.disenchantCrafterArcaneSalvager == true) and "1" or "0") .. "|"
+                    .. tostring(dRef.disenchantCrafterBartering) .. "|"
+                    .. tostring(dRef.disenchantCrafterHonored) .. "|"
+                    .. tostring((h and h.GetDEObservationVersion and h.GetDEObservationVersion()) or 0)
+                if cr == r and r.avgDE ~= nil and type(r.deOutcomes) == "table"
+                    and (r._daDeSig == nil or r._daDeSig == deSig) then
                     deRow = r
+                    deRow._daDeSig = deSig
                 elseif rec and h and h.DisenchantCrafterModel and h.DisenchantCrafterModel.EvaluateRecipe then
                     deRow = h.DisenchantCrafterModel.EvaluateRecipe(rec, {
                         economy = econKey,
                         applyAHCut = applyAHCut,
-                        arcaneSalvager = (db().disenchantCrafterArcaneSalvager == true),
-                        subCraftMode = db().subCraftMode or "smart",
-                        subCraftOverrides = db().subCraftOverrides,
-                        barteringMode = db().disenchantCrafterBartering,
-                        honoredDiscount = db().disenchantCrafterHonored,
+                        arcaneSalvager = (dRef.disenchantCrafterArcaneSalvager == true),
+                        subCraftMode = dRef.subCraftMode or "smart",
+                        subCraftOverrides = dRef.subCraftOverrides,
+                        barteringMode = dRef.disenchantCrafterBartering,
+                        honoredDiscount = dRef.disenchantCrafterHonored,
                         profMap = target.context and target.context.profMap,
                         ownedCounts = target.context and target.context.ownedCounts,
                     }, nil, {})
+                    if deRow then deRow._daDeSig = deSig end
                 end
             end
             state.deRow = deRow
@@ -12224,9 +12328,9 @@ end
                     asSuffix, DA.daMoney(minDE, false), DA.daMoney(maxDE, false), learnedSuffix))
             end
 
-            local isBoP = (rec and rec.bop) or (deRow and deRow.isBoP)
-                or (h and h.IsItemSoulbound and h.IsItemSoulbound(itemID))
-                or (h and h.RECIPE_BOP and h.RECIPE_BOP[itemID])
+            local isBoP = (crec and crec.bop) or (crec and crec.sellable == false) or (deRow and deRow.isBoP)
+                or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID])
+                or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, crec and crec.isEnchant) == false)
                 or false
             local rawAH = (not isBoP) and (liveSpot or ((kind == "recipe" and tonumber(r.unitAH or r.ahPrice or r.targetPrice)) or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last)))) or nil
             local ahNet = (rawAH and rawAH > 0) and (applyAHCut and math.floor(rawAH * 0.95 + 0.5) or rawAH) or nil
@@ -12333,7 +12437,6 @@ end
                 or nil,
             isBoP = (crec and crec.bop) or (crec and crec.sellable == false) or (state.deRow and state.deRow.isBoP)
                 or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID])
-                or (itemID and itemID > 0 and h and h.IsItemSoulbound and h.IsItemSoulbound(itemID))
                 or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, crec and crec.isEnchant) == false)
                 or false,
             vendorFloor = vendorFloor,

@@ -1461,6 +1461,80 @@ do
 		SE.scan.total = savedTotal
 		SE.scan.awaitingItemID = savedAwaitID
 	end
+
+	-- Phase-1 P0 DE Regression Contracts (AH-002, AH-007, AH-012)
+	do
+		-- AH-002: Bucketed non-commodity BoE (buyout=100000, quantity=5, totalNumberOfOwners=5, liveDE=45000)
+		-- MUST resolve lotQty=1 -> rejected (never creates fake 1/5 = 20000 ready_to_buy snipe!)
+		local origMaxStackDE = _G.C_Item and _G.C_Item.GetItemMaxStackSizeByID
+		if _G.C_Item then
+			_G.C_Item.GetItemMaxStackSizeByID = function(id)
+				if id == 57102 then return 1 end
+				return origMaxStackDE and origMaxStackDE(id) or 1
+			end
+		end
+		local savedSearch57102 = mockItemSearch[57102]
+		mockItemSearch[57102] = {
+			{ auctionID = 79901, itemKey = { itemID = 57102, itemLevel = 58, itemSuffix = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::60:::::|h[Bucketed DE Blade]|h|r", buyoutAmount = 100000, quantity = 5, totalNumberOfOwners = 5, containsOwnerItem = false },
+		}
+		local bktDeDeal = { idKey = "de:57102:p0", mode = "de", kind = "item", itemID = 57102, isCommodity = false, deNet = 45000, deValue = 45000, status = "unverified", itemKey = { itemID = 57102, itemLevel = 58, itemSuffix = 0 } }
+		SE.deDeals = { bktDeDeal }
+		SE.deDealsByKey = { [bktDeDeal.idKey] = bktDeDeal }
+		SE.OnEvent("AUCTION_HOUSE_SHOW")
+		SE.StartDECheck(bktDeDeal)
+		fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57102, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 })
+		check(bktDeDeal.status == "unavailable",
+			"AH-002: applyDEItemRows resolves lotQty=1 on 5-unit BoE bucket (rejects fake 1/5 DE snipe)")
+
+		-- AH-012a: Non-destructive DE _rawBuyQueue across setting toggles + status="not_profitable" when 0 qualify
+		mockItemSearch[57102] = {
+			{ auctionID = 79911, itemKey = { itemID = 57102, itemLevel = 58, itemSuffix = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::60:::::|h[Bucketed DE Blade]|h|r", buyoutAmount = 35000, quantity = 1, totalNumberOfOwners = 1, containsOwnerItem = false },
+			{ auctionID = 79912, itemKey = { itemID = 57102, itemLevel = 58, itemSuffix = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::60:::::|h[Bucketed DE Blade]|h|r", buyoutAmount = 38000, quantity = 1, totalNumberOfOwners = 1, containsOwnerItem = false },
+		}
+		SE.SetOption("deMinProfitCopper", 1000)
+		SE.SetOption("deUseArcaneSalvager", false)
+		SE.SetOption("deApplyAHCut", true)
+		SE.StartDECheck(bktDeDeal)
+		fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57102, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 })
+		check(bktDeDeal.status == "ready_to_buy" and #bktDeDeal.buyQueue == 2 and #bktDeDeal._rawBuyQueue == 2,
+			"AH-012: applyDEItemRows populates immutable _rawBuyQueue (2) alongside buyQueue (2)")
+		-- Raise minProfit above all lots (net=45000, profits=10000 & 7000) -> 0 qualify, status="not_profitable", auctionID=nil, _rawBuyQueue preserved!
+		SE.SetOption("deMinProfitCopper", 20000)
+		SE.RefreshDEDealsFromCache()
+		check(bktDeDeal.status == "not_profitable" and bktDeDeal.auctionID == nil and #bktDeDeal.buyQueue == 0 and #bktDeDeal._rawBuyQueue == 2,
+			"AH-012: High deMinProfit sets status='not_profitable', clears auctionID, preserves _rawBuyQueue (2)")
+		-- Lower minProfit back -> all 2 lots restored non-destructively!
+		SE.SetOption("deMinProfitCopper", 1000)
+		SE.RefreshDEDealsFromCache()
+		check(bktDeDeal.status == "ready_to_buy" and #bktDeDeal.buyQueue == 2 and bktDeDeal.auctionID == 79911,
+			"AH-012: Lowering deMinProfit restores all 2 lots from _rawBuyQueue and status='ready_to_buy'")
+
+		-- AH-012c: Secret containsOwnerItem fails CLOSED in applyDEItemRows
+		local deSecret = {}
+		local savedSecFn = _G.issecretvalue
+		_G.issecretvalue = function(v) return v == deSecret end
+		mockItemSearch[57102] = {
+			{ auctionID = 79921, itemKey = { itemID = 57102, itemLevel = 58, itemSuffix = 0 }, itemLink = "|cff0070dd|Hitem:57102::::::::60:::::|h[Bucketed DE Blade]|h|r", buyoutAmount = 10000, quantity = 1, containsOwnerItem = deSecret },
+		}
+		SE.StartDECheck(bktDeDeal)
+		fireEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 57102, itemLevel = 58, itemSuffix = 0, battlePetSpeciesID = 0 })
+		check(bktDeDeal.status == "unavailable", "AH-012: applyDEItemRows fails CLOSED on secret containsOwnerItem")
+		_G.issecretvalue = savedSecFn
+
+		-- AH-007: Failed StartDEEquipmentBrowseScan preserves existing SE.deDeals
+		local keepDe = { idKey = "de:keep57102", mode = "de", itemID = 57102, status = "unverified" }
+		SE.deDeals = { keepDe }
+		SE.deDealsByKey = { [keepDe.idKey] = keepDe }
+		local origStartEquip = MS.StartEquipmentBrowseScan
+		MS.StartEquipmentBrowseScan = function() return false, "channel_busy" end
+		local okFailDE, errFailDE = SE.StartDEEquipmentBrowseScan()
+		check(okFailDE == false and errFailDE == "channel_busy" and #SE.deDeals == 1 and SE.deDeals[1].idKey == "de:keep57102",
+			"AH-007: Failed StartDEEquipmentBrowseScan starter does NOT wipe existing SE.deDeals")
+		MS.StartEquipmentBrowseScan = origStartEquip
+
+		mockItemSearch[57102] = savedSearch57102
+		if _G.C_Item then _G.C_Item.GetItemMaxStackSizeByID = origMaxStackDE end
+	end
 end
 
 SE.ClearDEDeals()

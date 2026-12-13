@@ -78,25 +78,33 @@ if ($SkipCopy) {
 
 $runtimeItems = New-Object System.Collections.Generic.List[string]
 
+$runtimeSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
 $rootAllow = @("MerchantMaster.toc", "LICENSE", "THIRD_PARTY_LICENSES.md")
 foreach ($name in $rootAllow) {
     $src = Join-Path $repoRoot $name
     if (-not (Test-Path -LiteralPath $src)) {
         throw "Missing required runtime file: $src"
     }
-    $runtimeItems.Add($name)
+    if ($runtimeSeen.Add($name)) {
+        $runtimeItems.Add($name)
+    }
 }
 
-foreach ($luaFile in (Get-ChildItem -LiteralPath $repoRoot -Filter "*.lua" -File | Sort-Object Name)) {
-    $runtimeItems.Add($luaFile.Name)
-}
-
-foreach ($sub in @("Analytics", "Libs")) {
-    $subPath = Join-Path $repoRoot $sub
-    if (Test-Path -LiteralPath $subPath) {
-        foreach ($f in (Get-ChildItem -LiteralPath $subPath -Filter "*.lua" -File | Sort-Object Name)) {
-            $runtimeItems.Add((Join-Path $sub $f.Name))
-        }
+$tocPath = Join-Path $repoRoot "MerchantMaster.toc"
+foreach ($rawLine in (Get-Content -LiteralPath $tocPath -Encoding UTF8)) {
+    $line = $rawLine.Trim()
+    if (-not $line -or $line.StartsWith("#")) { continue }
+    $rel = $line -replace '/', '\'
+    if ($rel.StartsWith('\') -or $rel -match '^[A-Za-z]:' -or $rel -match '(^|\\)\.\.(\\|$)') {
+        throw "Unsafe path entry in MerchantMaster.toc: $line"
+    }
+    $src = Join-Path $repoRoot $rel
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "Missing file declared in MerchantMaster.toc: $rel"
+    }
+    if ($runtimeSeen.Add($rel)) {
+        $runtimeItems.Add($rel)
     }
 }
 

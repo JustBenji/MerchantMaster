@@ -4167,4 +4167,168 @@ do
     _G.StaticPopup_Hide = savedPopupHide
 end
 
+-- 20. Phase-1 AH-022 Regressions: WritDump autoSend=false ternary, CanSend order, MAIL_FAILED/missing-API false-success, hybrid double-count, PauseMailCollect, Crate guardrail
+do
+    -- Guardrail: Sealed Waylaid Crates (248765..248772) must NEVER match IsWritItem or ns.WRIT_BY_ITEM_ID
+    for _, crateID in ipairs({ 248765, 248766, 248767, 248770, 248771, 248772 }) do
+        check(not (host.WRIT_BY_ITEM_ID and host.WRIT_BY_ITEM_ID[crateID]),
+            "AH-022 Guardrail: Sealed Waylaid Crate " .. tostring(crateID) .. " is NOT in WRIT_BY_ITEM_ID")
+        eq(MH.IsWritItem(crateID, "Sealed Waylaid Crate"), false,
+            "AH-022 Guardrail: IsWritItem rejects Sealed Waylaid Crate " .. tostring(crateID))
+    end
+
+    -- (a)+(b) WritDump({ autoSend = false }) overrides writDumpAutoSend=true; SendMailFrame_CanSend runs AFTER subject set; MAIL_FAILED & missing send API fail cleanly
+    local savedMF, savedSF, savedTab2 = _G.MailFrame, _G.SendMailFrame, _G.MailFrameTab2
+    local savedNameBox, savedSubjBox, savedBodyBox, savedSendBtn = _G.SendMailNameEditBox, _G.SendMailSubjectEditBox, _G.SendMailBodyEditBox, _G.SendMailMailButton
+    local savedCanSend, savedGetSendItem, savedGetSendLink, savedGetSendPrice = _G.SendMailFrame_CanSend, _G.GetSendMailItem, _G.GetSendMailItemLink, _G.GetSendMailPrice
+    local savedSendMail, savedClickSend, savedCursorHas, savedClearCursor = _G.SendMail, _G.ClickSendMailItemButton, _G.CursorHasItem, _G.ClearCursor
+    local savedGetMoney, savedInCombat, savedCont, savedNumBags, savedMaxSend = _G.GetMoney, _G.InCombatLockdown, _G.C_Container, _G.NUM_BAG_SLOTS, _G.ATTACHMENTS_MAX_SEND
+    local savedGetPlayer, savedGetRealm, savedWritMap, savedPresets = host.GetPlayerFullName, _G.GetRealmName, host.WRIT_BY_ITEM_ID, _G.MerchantMasterDB.mailPresets
+
+    _G.MerchantMasterDB.mailPresets = nil
+    _G.GetRealmName = function() return "Forever" end
+    host.GetPlayerFullName = function() return "TestSender22" end
+    host.WRIT_BY_ITEM_ID = { [264011] = { itemID = 264011, name = "Craftsman's Writ: Elixir" } }
+    MH.SetPresetCharacter("writDump", "WritAlt")
+    MH.SetWritDumpAutoSend(true)
+
+    local mf22 = makeFrame("Frame", "MailFrame22", nil); mf22:Show()
+    local sf22 = makeFrame("Frame", "SendMailFrame22", mf22); sf22:Show()
+    local nb22 = makeFrame("EditBox", "SendMailName22", sf22)
+    local sb22 = makeFrame("EditBox", "SendMailSubj22", sf22)
+    local bb22 = makeFrame("EditBox", "SendMailBody22", sf22)
+    local btn22 = makeFrame("Button", "SendMailBtn22", sf22)
+    local sendSlots22, cursor22, sentCount22 = {}, nil, 0
+    local bags22 = {
+        [0] = {
+            [1] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false },
+            [2] = { itemID = 264011, stackCount = 1, isBound = false, isLocked = false },
+        },
+    }
+    local canSendSawSubject = false
+    _G.SendMailFrame_CanSend = function()
+        if sb22:GetText() == "Writ Dump" then canSendSawSubject = true end
+    end
+    _G.GetSendMailItem = function(s)
+        local it = sendSlots22[s]
+        if not it then return nil end
+        return it.itemName or "Craftsman's Writ", it.itemID, 134939, it.stackCount or 1
+    end
+    _G.GetSendMailItemLink = function(s) return sendSlots22[s] and "|Hitem:264011::::::::|h[Writ]|h" or nil end
+    _G.GetSendMailPrice = function() return 30 end
+    _G.GetMoney = function() return 50000 end
+    _G.InCombatLockdown = function() return false end
+    _G.CursorHasItem = function() return cursor22 ~= nil end
+    _G.ClearCursor = function() cursor22 = nil end
+    _G.NUM_BAG_SLOTS = 0
+    _G.ATTACHMENTS_MAX_SEND = 12
+    _G.C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 2 or 0 end,
+        GetContainerItemInfo = function(b, s) return bags22[b] and bags22[b][s] or nil end,
+        PickupContainerItem = function(b, s)
+            if bags22[b] and bags22[b][s] then cursor22 = { b = b, s = s, info = bags22[b][s] } end
+        end,
+    }
+    _G.ClickSendMailItemButton = function(s)
+        if cursor22 and not sendSlots22[s] then
+            sendSlots22[s] = cursor22.info
+            bags22[cursor22.b][cursor22.s] = nil
+            cursor22 = nil
+        end
+    end
+    local sendBehavior = "normal"
+    _G.SendMail = function()
+        if sendBehavior == "fail" then
+            MH.OnEvent(nil, "MAIL_FAILED")
+            return
+        end
+        sentCount22 = sentCount22 + 1
+    end
+    btn22:SetScript("OnClick", function()
+        if _G.SendMail then _G.SendMail() end
+    end)
+    _G.MailFrame = mf22
+    _G.SendMailFrame = sf22
+    _G.MailFrameTab2 = makeFrame("Button", "Tab2_22", mf22)
+    _G.SendMailNameEditBox = nb22
+    _G.SendMailSubjectEditBox = sb22
+    _G.SendMailBodyEditBox = bb22
+    _G.SendMailMailButton = btn22
+
+    -- Explicit autoSend = false must NOT send even when writDumpAutoSend == true!
+    local okStg, resStg = MH.WritDump({ autoSend = false })
+    eq(okStg, true, "AH-022a: WritDump({ autoSend = false }) succeeds in staging mode")
+    eq(sentCount22, 0, "AH-022a: Explicit autoSend=false overrides writDumpAutoSend=true and sends 0 mails")
+    eq(type(resStg) == "table" and resStg.autoSent, false, "AH-022a: Result marks autoSent=false")
+    eq(canSendSawSubject, true, "AH-022b: SendMailFrame_CanSend() runs AFTER subjBox:SetText('Writ Dump')")
+
+    -- Synchronous MAIL_FAILED inside SendMail must return false, "mail_failed" (never green false success)
+    sendBehavior = "fail"
+    local okFail, errFail = MH.WritDump({ autoSend = true })
+    eq(okFail, false, "AH-022b: Synchronous MAIL_FAILED returns false")
+    eq(errFail, "mail_failed", "AH-022b: Synchronous MAIL_FAILED returns 'mail_failed'")
+
+    -- Missing SendMail & disabled/absent SendMailMailButton must return false, "send_api_missing"
+    _G.SendMail = nil
+    _G.SendMailMailButton = nil
+    local okNoApi, errNoApi = MH.WritDump({ autoSend = true })
+    eq(okNoApi, false, "AH-022b: Missing send API returns false")
+    eq(errNoApi, "send_api_missing", "AH-022b: Missing send API returns 'send_api_missing'")
+
+    -- (c) Hybrid mail (money + 2 items with 1 free bag slot): AutoLootMailItem then TakeInboxMoney counts lootedCount == 1 (not 2)
+    local savedGetNum, savedGetHdr, savedGetInv, savedAutoLoot, savedTakeMoney, savedFree =
+        _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxInvoiceInfo, _G.AutoLootMailItem, _G.TakeInboxMoney, MH.GetFreeBagSlots
+    local savedOF = host.app and host.app.orderFlow
+    local pauseCalls, stopCollectCalls = 0, 0
+    host.app = host.app or {}
+    host.app.orderFlow = {
+        PauseMailCollect = function() pauseCalls = pauseCalls + 1 end,
+    }
+    local hybridMail = { sender = "Friend", subject = "Hybrid Pack", money = 5000, itemCount = 2, daysLeft = 29 }
+    local hybridFree = 1
+    MH.GetFreeBagSlots = function() return hybridFree end
+    _G.GetInboxNumItems = function() return 1, 1 end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxHeaderInfo = function(idx)
+        if idx ~= 1 then return nil end
+        return nil, nil, hybridMail.sender, hybridMail.subject, hybridMail.money, 0, hybridMail.daysLeft, hybridMail.itemCount, false, false, false, true, false
+    end
+    _G.AutoLootMailItem = function()
+        -- Partial bag loot: takes 1 stack, leaves 1 stack + 5000c money, fills last free bag slot
+        hybridMail.itemCount = 1
+        hybridFree = 0
+    end
+    _G.TakeInboxMoney = function()
+        hybridMail.money = 0
+    end
+    MH.Start("all")
+    eq(pauseCalls, 1, "AH-022d: MH.Start invokes OrderFlow.PauseMailCollect()")
+    -- Step 1 took 1 item (waiting server), now fire MAIL_INBOX_UPDATE -> Step 2 takes money -> fire MAIL_INBOX_UPDATE -> done
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    MH.OnEvent(nil, "MAIL_INBOX_UPDATE")
+    local st22 = MH.GetState()
+    eq(st22.active, false, "AH-022c: Hybrid mail sequence finishes cleanly when bags full and gold taken")
+    eq(st22.lootedCount, 1, "AH-022c: Hybrid mail counted once across AutoLootMailItem + TakeInboxMoney (got " .. tostring(st22.lootedCount) .. ")")
+    eq(st22.lootedCopper, 5000, "AH-022c: Hybrid mail copper equals 5000c without double-counting")
+
+    -- Fallback: OrderFlow without PauseMailCollect invokes StopCollectAll('mail_helper_active')
+    host.app.orderFlow = {
+        StopCollectAll = function(reason) if reason == "mail_helper_active" then stopCollectCalls = stopCollectCalls + 1 end end,
+    }
+    hybridMail.money = 100
+    MH.Start("all")
+    eq(stopCollectCalls, 1, "AH-022d: Fallback pauseOrderFlowMail invokes OrderFlow.StopCollectAll('mail_helper_active')")
+    MH.Stop("user_stop")
+
+    host.app.orderFlow = savedOF
+    _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxInvoiceInfo, _G.AutoLootMailItem, _G.TakeInboxMoney, MH.GetFreeBagSlots =
+        savedGetNum, savedGetHdr, savedGetInv, savedAutoLoot, savedTakeMoney, savedFree
+    _G.MailFrame, _G.SendMailFrame, _G.MailFrameTab2 = savedMF, savedSF, savedTab2
+    _G.SendMailNameEditBox, _G.SendMailSubjectEditBox, _G.SendMailBodyEditBox, _G.SendMailMailButton = savedNameBox, savedSubjBox, savedBodyBox, savedSendBtn
+    _G.SendMailFrame_CanSend, _G.GetSendMailItem, _G.GetSendMailItemLink, _G.GetSendMailPrice = savedCanSend, savedGetSendItem, savedGetSendLink, savedGetSendPrice
+    _G.SendMail, _G.ClickSendMailItemButton, _G.CursorHasItem, _G.ClearCursor = savedSendMail, savedClickSend, savedCursorHas, savedClearCursor
+    _G.GetMoney, _G.InCombatLockdown, _G.C_Container, _G.NUM_BAG_SLOTS, _G.ATTACHMENTS_MAX_SEND = savedGetMoney, savedInCombat, savedCont, savedNumBags, savedMaxSend
+    host.GetPlayerFullName, _G.GetRealmName, host.WRIT_BY_ITEM_ID, _G.MerchantMasterDB.mailPresets = savedGetPlayer, savedGetRealm, savedWritMap, savedPresets
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

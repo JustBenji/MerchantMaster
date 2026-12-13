@@ -1829,9 +1829,11 @@ do
 	fbSell:SetEnabled(false)
 	check(fbSell:IsEnabled() == false, "CreateFramedButton SetEnabled(false) disables button cleanly")
 	fbSell:SetEnabled(nil)
-	check(fbSell:IsEnabled() == false, "CreateFramedButton pulse mode treats SetEnabled(nil) as disabled (UI_AHSellTab compat)")
+	check(fbSell:IsEnabled() == false, "CreateFramedButton pulse mode treats SetEnabled(nil) as disabled")
 	fbMM:SetEnabled(nil)
-	check(fbMM:IsEnabled() == true, "CreateFramedButton standard mode treats SetEnabled(nil) as enabled (MerchantMaster compat)")
+	check(fbMM:IsEnabled() == false, "CreateFramedButton standard mode unifies SetEnabled(nil) as disabled (UI-006)")
+	check(fbMM._usePulse == false and fbMM._pulseRestore == nil and fbSell._usePulse == true and type(fbSell._pulseRestore) == "function",
+		"UI-006: CreateFramedButton sets _usePulse and attaches _pulseRestore only in pulse mode")
 	-- TRIAGE-SEAM-14: disabled non-pulse button still repaints fill/stroke/text/skinArt/dot and unpacks nil specAlpha cleanly
 	fbMM:SetEnabled(false)
 	fbMM:PaintStyle({ 0.22, 0.33, 0.44, 0.90 }, { 0.55, 0.66, 0.77, 0.85 }, { 0.88, 0.77, 0.66, 1.0 }, nil, Theme.ASSETS.glass_r8_fill, { 0.9, 0.2, 0.3, 1.0 })

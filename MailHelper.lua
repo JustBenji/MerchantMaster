@@ -745,6 +745,9 @@ local function pauseOrderFlowMail()
         pcall(of.PauseMailCollect)
         return
     end
+    if type(of.StopCollectAll) == "function" then
+        pcall(of.StopCollectAll, "mail_helper_active")
+    end
     if type(of.GetState) == "function" then
         local ok, st = pcall(of.GetState)
         if ok and type(st) == "table" and st.stages and st.stages.collect and st.stages.collect.pendingTake then
@@ -1609,6 +1612,7 @@ function MH.Start(mode)
     state.slotRetries = {}
     state.seenCOD = {}
     state.seenBlocked = {}
+    state.seenLootedMails = {}
     state.lootedCount = 0
     state.lootedCopper = 0
     state.observedMoneyDelta = false
@@ -1984,7 +1988,12 @@ function MH.Step()
             if sameNumItems then
                 state.slotRetries[prev.instKey] = (state.slotRetries[prev.instKey] or 0) + 1
             end
-            state.lootedCount = math.max(0, state.lootedCount - 1)
+            if prev.countedThisStep ~= false then
+                state.lootedCount = math.max(0, state.lootedCount - 1)
+                if prev.countedMailKey and state.seenLootedMails then
+                    state.seenLootedMails[prev.countedMailKey] = nil
+                end
+            end
             state.lootedCopper = math.max(0, state.lootedCopper - (prev.copper or 0))
         else
             state.slotRetries[prev.instKey] = nil
@@ -1999,12 +2008,16 @@ function MH.Step()
                 local stillOnMail = math.min(prev.copper, curInfo.money)
                 state.lootedCopper = math.max(0, state.lootedCopper - stillOnMail)
             end
+            local prevStillPartial = curInfo ~= nil
+                and (curInfo.sender or "") == (prev.sender or "")
+                and (curInfo.subject or "") == (prev.subject or "")
+                and ((curInfo.money or 0) > 0 or (curInfo.itemCount or 0) > 0)
             local removedDelta = (prev.numItems or 0) - numItems
             if removedDelta > 0 then
                 -- Shift tracked retry/blocked indices above the removed slot so shifted blocked mails are not retried or double-counted.
-                local function shiftIndexedMap(tbl)
+                local function shiftIndexedMap(tbl, keepPrevIndex)
                     local updated = {}
-                    for k, v in pairs(tbl) do
+                    for k, v in pairs(tbl or {}) do
                         local uIdx = k:match("^unloaded:(%d+)$")
                         if uIdx then
                             local j = tonumber(uIdx)
@@ -2019,7 +2032,7 @@ function MH.Step()
                             if j and rest then
                                 if j > prev.index then
                                     updated[tostring(math.max(1, j - removedDelta)) .. "|" .. rest] = v
-                                elseif j < prev.index then
+                                elseif j < prev.index or (keepPrevIndex and j == prev.index) then
                                     updated[k] = v
                                 end
                             else
@@ -2029,8 +2042,9 @@ function MH.Step()
                     end
                     return updated
                 end
-                state.slotRetries = shiftIndexedMap(state.slotRetries)
-                state.seenBlocked = shiftIndexedMap(state.seenBlocked)
+                state.slotRetries = shiftIndexedMap(state.slotRetries, false)
+                state.seenBlocked = shiftIndexedMap(state.seenBlocked, false)
+                state.seenLootedMails = shiftIndexedMap(state.seenLootedMails, prevStillPartial)
             end
         end
     end
@@ -2171,6 +2185,15 @@ function MH.Step()
                 end
 
                 if action then
+                    state.seenLootedMails = state.seenLootedMails or {}
+                    local mailKey = table.concat({
+                        tostring(i),
+                        tostring(info.sender or ""),
+                        tostring(info.subject or ""),
+                        tostring(info.daysLeft or ""),
+                    }, "|")
+                    local isNewMail = (not state.seenLootedMails[mailKey])
+                    state.seenLootedMails[mailKey] = true
                     state.scanCursor = i
                     state.waitingServer = true
                     state.lastSlot = {
@@ -2178,6 +2201,8 @@ function MH.Step()
                         numItems = numItems,
                         sig = sig,
                         instKey = instKey,
+                        countedMailKey = mailKey,
+                        countedThisStep = isNewMail,
                         sender = info.sender or "",
                         subject = info.subject or "",
                         money = info.money or 0,
@@ -2189,7 +2214,9 @@ function MH.Step()
                         aboveSig = prevAboveSig,
                         playerMoney = readPlayerMoney(),
                     }
-                    state.lootedCount = state.lootedCount + 1
+                    if isNewMail then
+                        state.lootedCount = state.lootedCount + 1
+                    end
                     state.lootedCopper = state.lootedCopper + (expectedCopper or 0)
                     state.serial = state.serial + 1
                     local stepSerial = state.serial
@@ -3314,9 +3341,10 @@ do
     end
 
     function MH.WritDump(opts)
-        local autoSend = (type(opts) == "table" and opts.autoSend ~= nil)
-            and (opts.autoSend == true)
-            or MH.IsWritDumpAutoSend()
+        local autoSend = MH.IsWritDumpAutoSend()
+        if type(opts) == "table" and opts.autoSend ~= nil then
+            autoSend = (opts.autoSend == true)
+        end
         if _G.InCombatLockdown and _G.InCombatLockdown() then
             setWritDumpFeedback("Cannot send writs in combat.", "orange")
             return false, "combat", "Cannot send writs in combat."
@@ -3411,10 +3439,6 @@ do
             end
         end
 
-        if type(_G.SendMailFrame_CanSend) == "function" then
-            pcall(_G.SendMailFrame_CanSend)
-        end
-
         local _, verifiedTotal = inspectSendMailAttachments()
         local sentCount = (verifiedTotal > 0) and verifiedTotal or (existingCount + attachedNow)
         if sentCount <= 0 then
@@ -3429,6 +3453,10 @@ do
             if subjBox and type(subjBox.SetText) == "function" then
                 subjBox:SetText(subjText)
             end
+        end
+
+        if type(_G.SendMailFrame_CanSend) == "function" then
+            pcall(_G.SendMailFrame_CanSend)
         end
 
         local remaining = math.max(0, #bagWrits - attachedNow)
@@ -3464,6 +3492,7 @@ do
         end
 
         clearUnsavedConfirm()
+        state.writDumpFailed = false
         state.writDumpInFlight = true
         state.writDumpInFlightAt = nowSec()
         state.bypassConfirmRecipient = canonicalKey(recipient)
@@ -3472,20 +3501,31 @@ do
         end
         local sendBtn = _G.SendMailMailButton
         local usedBtn = false
+        local sent = false
         if sendBtn and type(sendBtn.Click) == "function" then
             local canClick = (not sendBtn.IsEnabled) or (sendBtn:IsEnabled() == true)
             if canClick then
                 usedBtn = true
-                pcall(sendBtn.Click, sendBtn, "LeftButton")
+                local okClick = pcall(sendBtn.Click, sendBtn, "LeftButton")
+                if okClick then sent = true end
             end
         end
         if not usedBtn and type(_G.SendMail) == "function" then
             local bodyBox = _G.SendMailBodyEditBox
             local bodyText = (bodyBox and bodyBox.GetText and bodyBox:GetText()) or ""
             if hasSecret(bodyText) or type(bodyText) ~= "string" then bodyText = "" end
-            pcall(_G.SendMail, recipient, subjText, bodyText)
+            local okSend = pcall(_G.SendMail, recipient, subjText, bodyText)
+            if okSend then sent = true end
         end
         state.bypassConfirmRecipient = nil
+
+        if state.writDumpFailed or not sent then
+            state.writDumpInFlight = false
+            local errReason = state.writDumpFailed and "mail_failed" or "send_api_missing"
+            local errMsg = state.writDumpFailed and "Writ Dump send failed." or "Send Mail unavailable."
+            setWritDumpFeedback(errMsg, "orange")
+            return false, errReason, errMsg
+        end
 
         local doneMsg = (remaining > 0)
             and string.format("Sent %d to %s (%d left)", sentCount, recipient, remaining)
@@ -5198,6 +5238,7 @@ function MH.OnEvent(self, event, arg1, arg2)
         state.settleSerial = (state.settleSerial or 0) + 1
         state.openSerial = (state.openSerial or 0) + 1
         state.writDumpInFlight = false
+        state.writDumpFailed = false
         state.writDumpStatus = nil
         state.writDumpStatusKind = nil
         clearUnsavedConfirm()
@@ -5211,8 +5252,10 @@ function MH.OnEvent(self, event, arg1, arg2)
         clearUnsavedConfirm()
         if event == "MAIL_SEND_SUCCESS" then
             state.writDumpInFlight = false
+            state.writDumpFailed = false
         elseif event == "MAIL_FAILED" then
             if state.writDumpInFlight then
+                state.writDumpFailed = true
                 state.writDumpStatus = "Writ Dump send failed."
                 state.writDumpStatusKind = "orange"
             end

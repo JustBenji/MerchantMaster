@@ -239,6 +239,7 @@ end
 
 local updateUI
 local isDisenchantBusy
+local scheduleBagScanRefresh
 
 local DEF_TEXT_COL = { 1, 1, 1, 1 }
 local DEF_SEC_COL = { 0.78, 0.78, 0.82, 1 }
@@ -280,16 +281,32 @@ local function scrollListToOffset(newOff)
 	return false
 end
 
+local function slotHasResolvedName(itemID, link, getInfo)
+	if type(link) == "string" and link:find("%[.-%]") ~= nil then
+		return true
+	end
+	if type(getInfo) == "function" then
+		local ok, name = pcall(getInfo, link or itemID)
+		if ok and not hasSecret(name) and type(name) == "string" and name ~= "" then
+			return true
+		end
+	end
+	return false
+end
+
 local function computeBagScanSig()
 	local maxBags = (_G.NUM_BAG_SLOTS ~= nil) and tonumber(_G.NUM_BAG_SLOTS) or 4
+	local getInfo = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
 	local sigParts = {}
 	for bag = 0, maxBags do
 		local slots = getBagNumSlots(bag)
 		for slot = 1, slots do
-			local itemID, _, _, stackCount, isBound = getBagSlotInfo(bag, slot)
+			local itemID, link, _, stackCount, isBound = getBagSlotInfo(bag, slot)
 			if itemID and itemID > 0 then
+				local hasName = slotHasResolvedName(itemID, link, getInfo)
 				sigParts[#sigParts + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(itemID)
 					.. ":" .. tostring(stackCount or 1) .. ":" .. (isBound and "1" or "0")
+					.. ":" .. (hasName and "1" or "0")
 			end
 		end
 	end
@@ -333,6 +350,7 @@ function DisenchantHelper.ScanBags(opts)
 	state._lastInvalidateApplyCut = state.applyAHCut
 	local items = {}
 	local validKeys = {}
+	local bagItemIDs = {}
 	local sigParts = {}
 	local maxBags = (_G.NUM_BAG_SLOTS ~= nil) and tonumber(_G.NUM_BAG_SLOTS) or 4
 	local getInfo = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
@@ -342,8 +360,11 @@ function DisenchantHelper.ScanBags(opts)
 		for slot = 1, slots do
 			local itemID, link, slotIcon, stackCount, isBound = getBagSlotInfo(bag, slot)
 			if itemID and itemID > 0 then
+				bagItemIDs[itemID] = true
+				local hasName = slotHasResolvedName(itemID, link, getInfo)
 				sigParts[#sigParts + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(itemID)
 					.. ":" .. tostring(stackCount or 1) .. ":" .. (isBound and "1" or "0")
+					.. ":" .. (hasName and "1" or "0")
 				if ns.GetItemDEBreakdown then
 					local bd = ns.GetItemDEBreakdown(itemID, link, state.applyAHCut)
 					if bd and bd.outcomes and #bd.outcomes > 0 then
@@ -379,6 +400,7 @@ function DisenchantHelper.ScanBags(opts)
 			end
 		end
 	end
+	state._bagItemIDs = bagItemIDs
 	state._lastBagScanSig = table.concat(sigParts, "|")
 
 	-- Prune selections for items no longer in that slot
@@ -411,7 +433,9 @@ end
 
 function DisenchantHelper.SelectAll()
 	for _, it in ipairs(state.items) do
-		state.selected[it.key] = true
+		if not (it.isBound and (it.quality or 0) >= 4) then
+			state.selected[it.key] = true
+		end
 	end
 	local _, _, _, firstIdx = countSelected()
 	state.activeIndex = firstIdx
@@ -938,7 +962,7 @@ local function ensureBuilt()
 
 		row.metaFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		row.metaFs:SetPoint("RIGHT", row.evFs, "LEFT", -8, 0)
-		row.metaFs:SetWidth(64)
+		row.metaFs:SetWidth(78)
 		row.metaFs:SetJustifyH("RIGHT")
 		row.metaFs:SetWordWrap(false)
 		T.ApplyFont(row.metaFs, 10, "regular")
@@ -1055,6 +1079,8 @@ local function ensureBuilt()
 		"LOOT_CLOSED",
 		"ITEM_LOCK_CHANGED",
 		"CVAR_UPDATE",
+		"PLAYER_REGEN_DISABLED",
+		"GET_ITEM_INFO_RECEIVED",
 	}
 	local function setOpenEventsRegistered(active)
 		if active then
@@ -1092,6 +1118,31 @@ local function ensureBuilt()
 	end
 	ev:SetScript("OnEvent", function(_, event, arg1, arg2, spellID)
 		if not isFrameVisible(f) then return end
+		if event == "PLAYER_REGEN_DISABLED" then
+			if updateUI then updateUI(true) end
+			return
+		end
+		if event == "GET_ITEM_INFO_RECEIVED" then
+			if not hasSecret(arg1, arg2) and arg2 == true and type(arg1) == "number" then
+				local id = math.floor(arg1)
+				local relevant = (state._bagItemIDs and state._bagItemIDs[id] == true)
+					or (type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[id] ~= nil)
+				if relevant then
+					state._lastBagScanSig = nil
+					if ns.InvalidateDEItem then
+						ns.InvalidateDEItem(id)
+					elseif ns.ClearDECache then
+						ns.ClearDECache()
+					end
+					if scheduleBagScanRefresh then
+						scheduleBagScanRefresh()
+					else
+						DisenchantHelper.ScanBags({ skipIfUnchanged = true })
+					end
+				end
+			end
+			return
+		end
 		if event == "CVAR_UPDATE" then
 			if not hasSecret(arg1) and arg1 == "ActionButtonUseKeyDown" then
 				syncButtonClickEdge(f.deBtn)
@@ -1215,7 +1266,21 @@ local function ensureBuilt()
 	return f
 end
 
-updateUI = function()
+local function qualityColorFor(q, p, fallbackCol)
+	if p and p.mode == "light" then
+		if q == 2 then
+			return p.accentGreen or LIGHT_Q2_COL
+		elseif q == 3 then
+			return p.textBlue or p.accentBlue or LIGHT_Q3_COL
+		elseif q == 4 then
+			return p.accentPurple or LIGHT_Q4_COL
+		end
+		return fallbackCol
+	end
+	return QUALITY_RGB[q] or fallbackCol
+end
+
+updateUI = function(forceInCombat)
 	local f = state.frame
 	if not f then return end
 	syncDockModeButton(f)
@@ -1404,20 +1469,7 @@ updateUI = function()
 			end
 			if row._lastNameQ ~= it.quality or palChanged or not row._colorsInit then
 				row._lastNameQ = it.quality
-				local qCol
-				if p.mode == "light" then
-					if it.quality == 2 then
-						qCol = p.accentGreen or LIGHT_Q2_COL
-					elseif it.quality == 3 then
-						qCol = p.textBlue or p.accentBlue or LIGHT_Q3_COL
-					elseif it.quality == 4 then
-						qCol = p.accentPurple or LIGHT_Q4_COL
-					else
-						qCol = textCol
-					end
-				else
-					qCol = QUALITY_RGB[it.quality] or textCol
-				end
+				local qCol = qualityColorFor(it.quality, p, textCol)
 				row.nameFs:SetTextColor(qCol[1], qCol[2], qCol[3], 1)
 			end
 			row.nameFs:SetText(it.name)
@@ -1426,7 +1478,7 @@ updateUI = function()
 				row.metaFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 				row.evFs:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
 			end
-			row.metaFs:SetText("iLvl " .. tostring(it.ilvl or 0))
+			row.metaFs:SetText("iLvl " .. tostring(it.ilvl or 0) .. (it.isBound and " · BoP" or ""))
 			local ev = effectiveEV(it)
 			row.evFs:SetText(ev and moneyTxt(ev) or "Unpriced")
 			row:Show()
@@ -1466,8 +1518,12 @@ updateUI = function()
 			f._lastSpotIcon = cur.icon
 			f.spotIcon:SetTexture(cur.icon)
 		end
+		if spotModeChanged or palChanged or f._lastSpotQ ~= cur.quality then
+			f._lastSpotQ = cur.quality
+			local spotCol = qualityColorFor(cur.quality, p, textCol)
+			f.spotName:SetTextColor(spotCol[1], spotCol[2], spotCol[3], 1)
+		end
 		if spotModeChanged or palChanged then
-			f.spotName:SetTextColor(textCol[1], textCol[2], textCol[3], 1)
 			f.spotSub:SetTextColor(secCol[1], secCol[2], secCol[3], 1)
 			if f.statusFs then f.statusFs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
 		end
@@ -1526,6 +1582,7 @@ updateUI = function()
 				f.statusFs:SetText("Tip: Enable AS +20% when near your Arcane Salvager.")
 			end
 		end
+		f._lastSpotQ = nil
 		if spotModeChanged or palChanged then
 			f.spotName:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
 			f.spotSub:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1)
@@ -1538,7 +1595,7 @@ updateUI = function()
 	end
 	applyButtonAction(f.deBtn, (not busy) and cur or nil)
 	syncButtonClickEdge(f.deBtn)
-	local inCombat = isInCombat()
+	local inCombat = (forceInCombat == true) or isInCombat()
 	state._lastUiBusy = (busy == true)
 	state._lastUiBusyLbl = busyBtnLabel
 	state._lastUiBusySt = busyStatus
@@ -1603,7 +1660,10 @@ function DisenchantHelper.Invalidate(reason, itemIDs, skipDEClear)
 	local curPriceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 	local curObsVer = (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0
 	local db = _G.MerchantMasterDB
-	local curApplyCut = (type(db) == "table") and (db.applyAHCut ~= false) or true
+	local curApplyCut = true
+	if type(db) == "table" and db.applyAHCut == false then
+		curApplyCut = false
+	end
 	local isCurrencyOnly = (reason == "currency")
 		or (reason == nil
 			and curRev ~= state._lastInvalidateCurRev
@@ -1622,15 +1682,17 @@ function DisenchantHelper.Invalidate(reason, itemIDs, skipDEClear)
 		end
 		return
 	end
-	if reason == "items" and type(itemIDs) == "table" and next(itemIDs) ~= nil and type(ns.DE_MAT_INFO) == "table" then
-		local hasDEMat = false
+	if reason == "items" and type(itemIDs) == "table" and next(itemIDs) ~= nil then
+		local relevant = false
 		for id in pairs(itemIDs) do
-			if ns.DE_MAT_INFO[id] then
-				hasDEMat = true
+			if (type(ns.DE_MAT_INFO) == "table" and ns.DE_MAT_INFO[id])
+				or (type(state._bagItemIDs) == "table" and state._bagItemIDs[id]) then
+				relevant = true
 				break
 			end
 		end
-		if not hasDEMat then return end
+		if not relevant then return end
+		state._lastBagScanSig = nil
 	end
 	state.lastPriceRev = nil
 	if not skipDEClear and ns.ClearDECache then ns.ClearDECache() end
@@ -2397,7 +2459,7 @@ do
 		if raw ~= cachedRawTemplate then
 			cachedRawTemplate = raw
 			local esc = raw:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
-			esc = esc:gsub("%%%%%d+%%%%%$s", ".-"):gsub("%%%%s", ".-")
+			esc = esc:gsub("%%%%%d+%%%$s", ".-"):gsub("%%%%s", ".-")
 			cachedReplacePattern = "^" .. esc .. "$"
 		end
 		return cachedReplacePattern
@@ -2653,10 +2715,10 @@ do
 		end
 	end
 
-	local function paintEnchantHelperButton(btn)
+	local function paintEnchantHelperButton(btn, forceInCombat)
 		if not btn then return end
 		local p = pal()
-		local inCombat = isInCombat()
+		local inCombat = (forceInCombat == true) or isInCombat()
 		local tradeOpen = isTradeWindowOpen()
 		local forbidden = (findForbiddenEnchantPopup() ~= nil)
 		local hasPopup = (not tradeOpen) and (not forbidden) and (findReplaceEnchantPopup() ~= nil)
@@ -2873,10 +2935,10 @@ do
 		return btn
 	end
 
-	paintActiveEnchantHelperButton = function()
+	paintActiveEnchantHelperButton = function(forceInCombat)
 		local btn = state.activeEnchantHelperBtn
 		if btn and isFrameVisible(btn) then
-			paintEnchantHelperButton(btn)
+			paintEnchantHelperButton(btn, forceInCombat)
 		end
 	end
 
@@ -3006,7 +3068,7 @@ local function hookEventRegistryOnce(eventName, callback)
 	end
 end
 
-local function scheduleBagScanRefresh()
+scheduleBagScanRefresh = function()
 	state._bagScanDirty = true
 	if state._bagScanTimerPending then return end
 	if _G.C_Timer and type(_G.C_Timer.After) == "function" then
@@ -3164,6 +3226,14 @@ local function handleIntegrationEvent(_, event, arg1)
 		onReplaceEnchantPopupEvent()
 		return
 	end
+	if event == "PLAYER_REGEN_DISABLED" then
+		state.enchantAutoAcceptUntil = 0
+		if isFrameVisible(state.frame) and updateUI then
+			updateUI(true)
+		end
+		paintActiveEnchantHelperButton(true)
+		return
+	end
 	if event == "PLAYER_REGEN_ENABLED" then
 		if state.pendingHideAfterCombat and not isInCombat() then
 			state.pendingHideAfterCombat = false
@@ -3217,6 +3287,7 @@ do
 		"SPELLS_CHANGED",
 		"SKILL_LINES_CHANGED",
 		"LEARNED_SPELL_IN_TAB",
+		"PLAYER_REGEN_DISABLED",
 		"PLAYER_REGEN_ENABLED",
 		"CRAFT_SHOW",
 		"CRAFT_UPDATE",

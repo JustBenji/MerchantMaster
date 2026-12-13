@@ -3015,6 +3015,101 @@ local function inspectLua51Bytecode(path)
 	return maxLocals, maxUpvalues, maxStack, protoCount
 end
 
+---------------------------------------------------------------------------------------------------
+-- Test 6L: Phase-1 P0 Regression Contracts (AH-011, AH-013)
+---------------------------------------------------------------------------------------------------
+do
+	resetMocks()
+	simMono = 13000.0
+	local st = Engine.GetState()
+	mockItemKeyInfo[8501] = { itemName = "P0 Cancel Herb", isCommodity = true, quality = 1 }
+	mockOwned = {
+		{ auctionID = 85001, itemKey = { itemID = 8501 }, quantity = 5, buyoutAmount = 4000, status = 0 },
+		{ auctionID = 85002, itemKey = { itemID = 8501 }, quantity = 5, buyoutAmount = 4200, status = 0 },
+	}
+	mockCanCancel[85001] = true
+	mockCanCancel[85002] = true
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+
+	-- AH-011b: eventFrame registers AUCTION_HOUSE_CLOSED & AUCTION_HOUSE_AUCTION_CREATED while active
+	check(Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == true
+		and Engine.eventFrame._events["AUCTION_HOUSE_AUCTION_CREATED"] == true,
+		"AH-011: eventFrame registers AUCTION_HOUSE_CLOSED and AUCTION_HOUSE_AUCTION_CREATED while active")
+
+	-- AH-011a: Broad non-cancel UI errors and >1.5s late errors do NOT roll back pendingCancel
+	check(Engine.RequestCancel(85001) == true and st.pendingCancel[85001] ~= nil, "AH-011: 85001 pendingCancel armed")
+	check(Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "You don't have enough gold for repairs.") == false
+		and st.pendingCancel[85001] ~= nil,
+		"AH-011: Broad 'gold' non-cancel error does NOT roll back pendingCancel")
+	check(Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Cannot cancel buff while mounted.") == false
+		and st.pendingCancel[85001] ~= nil,
+		"AH-011: Broad 'cancel' non-auction error does NOT roll back pendingCancel")
+	simMono = simMono + 2.0 -- past 1.5s cancel error window
+	check(Engine.HandleEvent("UI_ERROR_MESSAGE", 1, "Failed to cancel auction 85001") == false
+		and st.pendingCancel[85001] ~= nil,
+		"AH-011: Cancel error arriving >1.5s after lastCancelAttemptAt does NOT roll back pendingCancel")
+
+	-- AH-011c: 1.5s POST_CANCEL_REFRESH_SEC resolves stillLiveRow in ONE roundtrip (>= 1.4s threshold)
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.pendingCancel[85001] == nil and st.rowsByAuctionID[85001].pendingCancel == false,
+		"AH-011: Still-live auction clears pendingCancel at >=1.4s on first 1.5s post-cancel refresh")
+
+	-- AH-011d: Immediate THROTTLED_MESSAGE_DROPPED (<=0.75s) outside scans rolls back pendingCancel; late (>0.75s) preserves it
+	check(Engine.RequestCancel(85001) == true and st.pendingCancel[85001] ~= nil, "AH-011: Re-cancel 85001 for throttle-drop test")
+	simMono = simMono + 0.25
+	check(Engine.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") == true
+		and st.pendingCancel[85001] == nil,
+		"AH-011: Immediate THROTTLED_MESSAGE_DROPPED (<=0.75s) outside scans rolls back pendingCancel")
+	check(Engine.RequestCancel(85001) == true and st.pendingCancel[85001] ~= nil, "AH-011: Cancel 85001 for late throttle-drop test")
+	simMono = simMono + 1.0
+	check(Engine.HandleEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") == false
+		and st.pendingCancel[85001] ~= nil,
+		"AH-011: Late THROTTLED_MESSAGE_DROPPED (>0.75s) preserves pendingCancel")
+	Engine.HandleEvent("AUCTION_CANCELED", 85001)
+
+	-- AH-011e: Throttled RequestCancel does not bump lastCancelAttemptAt
+	local prevAttemptAt = st.lastCancelAttemptAt
+	simMono = simMono + 5.0
+	mockThrottleReady = false
+	local okThrP0, errThrP0 = Engine.RequestCancel(85002)
+	check(okThrP0 == false and errThrP0 == "throttled" and st.lastCancelAttemptAt == prevAttemptAt,
+		"AH-011: Throttled RequestCancel does not falsely bump lastCancelAttemptAt")
+	mockThrottleReady = true
+
+	-- AH-013: Editing searchBox / filter chip clears hoverFreezeActive in 1-Click mode
+	Engine.SetOption("oneClickRowCancel", true)
+	Tab.SelectTab()
+	Tab.SetSubTab("auctions")
+	Tab.Render()
+	local r1 = Tab.auctionsRows[1]
+	check(r1 and r1:IsShown(), "AH-013 setup: overview row 1 shown")
+	local origMO = Tab.auctionsArea.IsMouseOver
+	Tab.auctionsArea.IsMouseOver = function() return true end
+	r1:GetScript("OnEnter")(r1)
+	Tab.searchBox:SetText("P0")
+	local onTxt = Tab.searchBox:GetScript("OnTextChanged")
+	if onTxt then onTxt(Tab.searchBox) end
+	check(Tab.auctionsRows[1] ~= nil, "AH-013: searchBox OnTextChanged clears hoverFreezeActive cleanly")
+	-- Re-arm freeze and click filter chip -> must clear hoverFreezeActive so filtered empty/non-empty list paints live
+	r1:GetScript("OnEnter")(r1)
+	local soldChip = nil
+	for _, fc in ipairs(Tab.filterChips or {}) do
+		if fc._filterKey == "sold" then soldChip = fc break end
+	end
+	if soldChip then soldChip:Click("LeftButton") end
+	Tab.Render()
+	check(not Tab.auctionsRows[1]:IsShown(), "AH-013: Clicking Sold filter chip while hovered clears hoverFreezeActive and updates rows")
+	Tab.auctionsArea.IsMouseOver = origMO
+	Tab.searchBox:SetText("")
+	if onTxt then onTxt(Tab.searchBox) end
+	Engine.SetFilter("all")
+
+	Engine.OnAuctionHouseClosed()
+	check(Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == nil
+		and Engine.eventFrame._events["AUCTION_HOUSE_AUCTION_CREATED"] == nil,
+		"AH-011: OnAuctionHouseClosed unregisters AUCTION_HOUSE_CLOSED and AUCTION_HOUSE_AUCTION_CREATED")
+end
+
 local engLoc, engUps, engStack, engProtos = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")
 local uiLoc, uiUps, uiStack, uiProtos = inspectLua51Bytecode(addonDir .. "UI_AHCancelTab.lua")
 

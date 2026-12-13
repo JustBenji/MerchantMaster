@@ -2231,9 +2231,11 @@ local function present(sourceRows, warmTotal)
         uiCache.sortWorkspace=sortWorkspace
     end
     local deadline
+    local repairRan=false
     local function yieldBudget() if clockMS()>=deadline then coroutine.yield() end end
     local job=coroutine.create(function()
         while repairPatch do
+            repairRan=true
             yieldBudget()
             local done,_,needFull=ns.RecipeStats.RepairSlice(repairPatch,evaluation,8,math.max(0.1,deadline-clockMS()))
             cellCacheEpoch=cellCacheEpoch+1
@@ -2359,6 +2361,10 @@ local function present(sourceRows, warmTotal)
             end
             host.statusText:SetText(c.scanBanner or string.format('%d recipes - %s',#result,c.econInfo and c.econInfo.label or 'selected economy'))
             local top=result[1]; provider.bestProfit=top and top.profit
+            if repairRan and not (sourceRows and warmTotal) and provider.RefreshQuickLook then
+                local ql=provider.GetQuickLookFrame and provider.GetQuickLookFrame()
+                if ql and shown(ql) then provider.RefreshQuickLook() end
+            end
         end
         laterGuarded(commit)
     end
@@ -2480,6 +2486,7 @@ function provider.CancelPresentation()
 end
 function uiCache.applyPendingChanges()
     local itemsOnly=changes.items==true
+    local hadSnapshot=changes.snapshot==true
     for chReason in pairs(changes) do
         if chReason~='items' then itemsOnly=false end
         if chReason~='ownership' and chReason~='snapshot' and chReason~='trainer' and chReason~='items' and
@@ -2488,6 +2495,10 @@ function uiCache.applyPendingChanges()
         end
     end
     changes={}
+    if hadSnapshot then
+        cellCacheEpoch=cellCacheEpoch+1
+        if active() and provider.RepaintVisible then provider.RepaintVisible() end
+    end
     return itemsOnly
 end
 function provider.Cancel()
@@ -2546,10 +2557,12 @@ function provider.Invalidate(reason, itemIDs)
             metaDirty=true
         end
         if reason=='items' then
+            local added=0
             for key,value in pairs(itemIDs or {}) do
                 local id=type(value)=='number' and value or key
-                if number(id) then itemChanges[id]=true end
+                if number(id) then itemChanges[id]=true; added=added+1 end
             end
+            if added==0 then changes.items_full=true end
         end
     end
     if reconcilePending then return end
@@ -5950,13 +5963,15 @@ local function initQuickLook()
                 local shiftHeld=shiftValue or shiftActive
                 if event=='GLOBAL_MOUSE_DOWN' and readable(button) and button=='LeftButton' and not shiftHeld then
                     local overRecipe=false
-                    tbl.scrollBox:ForEachFrame(function(frame)
-                        if not overRecipe and frame.data~=nil and isMouseOverFrame(frame) then
-                            local cells=frame.cellGroup and frame.cellGroup.cellsByKey
-                            local whCell=cells and cells.wowheadURL
-                            if not (shown(whCell) and isMouseOverFrame(whCell)) then overRecipe=true end
-                        end
-                    end)
+                    if uiCache.isVisible(view) and tbl and tbl.scrollBox then
+                        tbl.scrollBox:ForEachFrame(function(frame)
+                            if not overRecipe and frame.data~=nil and uiCache.isVisible(frame) and isMouseOverFrame(frame) then
+                                local cells=frame.cellGroup and frame.cellGroup.cellsByKey
+                                local whCell=cells and cells.wowheadURL
+                                if not (shown(whCell) and isMouseOverFrame(whCell)) then overRecipe=true end
+                            end
+                        end)
+                    end
                     if overRecipe then return end
                     if host.isQuickLookRowHovered and host.isQuickLookRowHovered() then return end
                 end
@@ -6016,6 +6031,7 @@ local function initQuickLook()
             self.owner,self.row,self.data,self.pinned,self.context,self.openedTab=nil,nil,nil,nil,nil,nil
             self.window,self.wowheadCA,self._anchorLeftOff,self._anchorTopOff=nil,nil,nil,nil
             self._qrCachedIDs,self._qrCacheRow,self._qrCacheData,self._qrCacheVendor=nil,nil,nil,nil
+            self._evalForgedMode,self._evalHumanDip,self._evalWritMode,self._evalCrateMode,self._evalSubCraftMode=nil,nil,nil,nil,nil
         end)
         hud.SyncFavButton=qr.syncFavButton
         hud.SyncRefreshButton=qr.syncButton
@@ -6088,7 +6104,10 @@ local function initQuickLook()
         local openedTab=host.getActiveTab and host.getActiveTab() or 'recipes'
         if shown(hud) and hud.pinned==(keepPinned==true) and hud.row==row and hud.kind==kind
             and hud.window==context.window and hud.openedTab==openedTab
-            and hud._evalPriceVer==priceVer and hud._evalCurRev==curRev and hud._evalCtx==evaluation then
+            and hud._evalPriceVer==priceVer and hud._evalCurRev==curRev and hud._evalCtx==evaluation
+            and hud._evalForgedMode==context.forgedMode and hud._evalHumanDip==context.humanDiplomacy
+            and hud._evalWritMode==context.writMode and hud._evalCrateMode==context.crateMode
+            and hud._evalSubCraftMode==context.subCraftMode then
             hud.owner=owner
             if owner then hideRowTooltip(owner) end
             reposition(true)
@@ -6108,6 +6127,8 @@ local function initQuickLook()
         hud.context=context
         hud.openedTab=openedTab
         hud._evalPriceVer,hud._evalCurRev,hud._evalCtx=priceVer,curRev,evaluation
+        hud._evalForgedMode,hud._evalHumanDip,hud._evalWritMode,hud._evalCrateMode,hud._evalSubCraftMode=
+            context.forgedMode,context.humanDiplomacy,context.writMode,context.crateMode,context.subCraftMode
         if owner then
             hideRowTooltip(owner)
             if hud.pinned and not acquisition and not simpleRecipe and not catalogItem then
@@ -6142,14 +6163,33 @@ local function initQuickLook()
     function provider.RefreshQuickLook()
         if not shown(hud) or not hud.data then return false end
         local kind,row=hud.kind,hud.row
-        if kind~='recipe' and host.resolveQuickLookRow then
-            row=host.resolveQuickLookRow(kind,row) or row
-        end
         local context=hud.context
         if host.getQuickLookContext then
             context=host.getQuickLookContext()
         end
         context=quickLookContext(context,kind)
+        if kind~='recipe' and host.resolveQuickLookRow then
+            row=host.resolveQuickLookRow(kind,row) or row
+        elseif kind=='recipe' then
+            if hud.openedTab=='recipes' then
+                local resolved=row and resolveQuickLook(row.key or row.outputItemID,context,row.recipe) or nil
+                if resolved and resolved~=hud.row then
+                    row=resolved
+                elseif row and row.recipe and uiCache.curPriceRev()~=hud._evalPriceVer then
+                    row=ns.RecipeStats.Get(row.recipe,context) or row
+                elseif resolved then
+                    row=resolved
+                end
+            elseif host.resolveQuickLookRow then
+                local resolved=host.resolveQuickLookRow(kind,row)
+                if resolved then
+                    if row and row.reagentBuyCaps and resolved.reagentBuyCaps==nil then
+                        resolved.reagentBuyCaps=row.reagentBuyCaps
+                    end
+                    row=resolved
+                end
+            end
+        end
         local data=ns.RecipeStats.BuildQuickLook(row,context)
         if not data then
             provider.CloseQuickLook()
@@ -6163,6 +6203,8 @@ local function initQuickLook()
         hud._evalPriceVer=uiCache.curPriceRev()
         hud._evalCurRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         hud._evalCtx=evaluation
+        hud._evalForgedMode,hud._evalHumanDip,hud._evalWritMode,hud._evalCrateMode,hud._evalSubCraftMode=
+            context.forgedMode,context.humanDiplomacy,context.writMode,context.crateMode,context.subCraftMode
         paintData()
         reposition(true)
         return true
@@ -8335,16 +8377,28 @@ do
         return store.accountingVersion or store.version or 0
     end
 
-    function H.serializeProfKeys(profMap)
+    function H.serializeProfSkills(profMap)
         if type(profMap) ~= 'table' or not readable(profMap) then return '' end
         local keys = {}
-        for k, v in pairs(profMap) do
-            if readable(k) and readable(v) and v ~= false and v ~= nil then
-                keys[#keys + 1] = tostring(k)
-            end
+        for k in pairs(profMap) do
+            if readable(k) then keys[#keys + 1] = tostring(k) end
         end
         table.sort(keys)
-        return table.concat(keys, ',')
+        local parts = {}
+        for i = 1, #keys do
+            local k = keys[i]
+            local v = profMap[k]
+            if v == nil then
+                local kn = tonumber(k)
+                if kn ~= nil then v = profMap[kn] end
+            end
+            local valStr = ''
+            if v ~= nil and readable(v) then
+                valStr = tostring(v)
+            end
+            parts[i] = k .. '=' .. valStr
+        end
+        return table.concat(parts, ',')
     end
 
     function H.buildVCPriority(context)
@@ -8423,7 +8477,8 @@ do
             favor = statsContext and statsContext.favorCopper,
             char = context and context.charKey,
             allChars = context and context.craftableAllChars == true,
-            profKeys = H.serializeProfKeys(context and context.profMap),
+            profSkills = H.serializeProfSkills(context and context.profMap),
+            recipeState = ns.recipeStateEpoch or 0,
             catalog = tostring(ns.RecipeStats and ns.RecipeStats.GetCatalog and ns.RecipeStats.GetCatalog() or ''),
         })
     end
@@ -8472,6 +8527,7 @@ do
         base.revision = nil
         base.hostRevision = nil
         base.dataset = sig
+        base.incrementalRepairs = true
         base.defer = C_Timer and C_Timer.After and H.laterGuarded or nil
         base._timerDefer = base.defer ~= nil or nil
         base.priceBank = nil
@@ -8871,7 +8927,7 @@ do
         local lruKey = uiCache.makeLRUKey(preSig, preMetaEpoch, fKey)
         local function prewarmWidgets(result)
             if not preCurrent() then return end
-            local inCombat = _G.InCombatLockdown and _G.InCombatLockdown()
+            local inCombat = combatLocked()
             if not inCombat and S.tbl and S.tbl.scrollBox then
                 local rowH = (S.host and S.host.rowHeight) or 22
                 local boxH = (S.tbl.scrollBox.GetHeight and S.tbl.scrollBox:GetHeight()) or 520
@@ -8994,7 +9050,7 @@ do
             S.boundResult = nil
             S.boundFilterKey = nil
             S.filterLRU:clear()
-            if not S.metaDirty and earlyKey and earlyAuth and earlyResult and not next(S.itemChanges) then
+            if not S.metaDirty and not S.metaTargets and earlyKey and earlyAuth and earlyResult and not next(S.itemChanges) then
                 S.retainedResult = earlyResult
                 S.retainedPlan = S.activePlan
                 S.retainedDatasetSig = S.signature
@@ -9122,6 +9178,7 @@ do
 
     function H.applyPendingChanges()
         local itemsOnly = (S.changes.items == true)
+        local hadSnapshot = (S.changes.snapshot == true)
         local needFull = false
         for chReason in pairs(S.changes) do
             if chReason ~= 'items' then itemsOnly = false end
@@ -9145,6 +9202,9 @@ do
             S.earlyBoundResult = nil
             S.earlyCountShown = nil
             S.filterLRU:clear()
+        elseif hadSnapshot then
+            S.cellCacheEpoch = S.cellCacheEpoch + 1
+            if H.active() and vcProvider.RepaintVisible then vcProvider.RepaintVisible() end
         end
         S.changes = {}
         return itemsOnly
@@ -9234,10 +9294,12 @@ do
                 S.metaDirty = true
             end
             if reason == 'items' then
+                local added = 0
                 for key, value in pairs(itemIDs or {}) do
                     local id = type(value) == 'number' and value or key
-                    if number(id) then S.itemChanges[id] = true end
+                    if number(id) then S.itemChanges[id] = true; added = added + 1 end
                 end
+                if added == 0 then S.changes.items_full = true end
             end
         end
         if S.reconcilePending then return end
@@ -9336,7 +9398,9 @@ do
                 vcProvider.Refresh(S.latest)
                 if provider and provider.RefreshQuickLook then provider.RefreshQuickLook() end
             elseif not H.active() then
-                H.prewarmPresentation(S.warmContext or context)
+                if not S.metaDirty and not S.metaTargets and not next(S.itemChanges) then
+                    H.prewarmPresentation(S.warmContext or context)
+                end
             end
             if ns.app and type(ns.app[spec.hostWarmCompleteFn]) == 'function' then
                 ns.app[spec.hostWarmCompleteFn]()
@@ -12364,14 +12428,21 @@ do
 
     function H.applyPendingChanges()
         local itemsOnly = (S.changes.items == true)
+        local hadSnapshot = (S.changes.snapshot == true)
+        local needFull = false
         for chReason in pairs(S.changes) do
             if chReason ~= 'items' then itemsOnly = false end
             if chReason ~= 'ownership' and chReason ~= 'snapshot' and chReason ~= 'items' then
+                needFull = true
                 S.forceVersion = S.forceVersion + 1
                 break
             end
         end
         S.changes = {}
+        if not needFull and hadSnapshot then
+            S.cellCacheEpoch = S.cellCacheEpoch + 1
+            if H.active() and aiProvider.RepaintVisible then aiProvider.RepaintVisible() end
+        end
         return itemsOnly
     end
 
@@ -12478,6 +12549,7 @@ do
             H.clearRetained()
             S.evaluation = {
                 dataset = sig,
+                incrementalRepairs = true,
                 db = db,
                 econInfo = c.econInfo,
                 ownedCounts = c.counts,
@@ -12745,18 +12817,27 @@ do
             S.inFlightPresent = nil
             S.cancelBuild = nil
             S.rows = rows
+            S.metaEpoch = S.metaEpoch + 1
             S.cellCacheEpoch = S.cellCacheEpoch + 1
+            local earlyKey = S.earlyPresentedFilterKey
+            local earlyResult = S.earlyBoundResult
+            local earlyAuth = S.earlyAuthoritative
+            H.clearRetained()
             if not H.active() then
+                return
+            end
+            if not S.latest then return end
+            if next(S.itemChanges) or S.metaDirty or S.metaTargets then
+                H.laterGuarded(function()
+                    if token == S.generation and H.active() and S.latest then
+                        aiProvider.Refresh(S.latest)
+                    end
+                end)
                 return
             end
             local curCol, curAsc = H.resolveSort()
             local curFKey = H.buildFilterKey(S.latest, curCol, curAsc)
-            if not S.metaDirty and not S.metaTargets and not next(S.itemChanges)
-                and S.earlyPresentedFilterKey == curFKey and S.earlyAuthoritative and S.earlyBoundResult then
-                local earlyResult = S.earlyBoundResult
-                S.earlyPresentedFilterKey = nil
-                S.earlyBoundResult = nil
-                S.earlyCountShown = nil
+            if earlyKey == curFKey and earlyAuth and earlyResult then
                 S.retainedResult = earlyResult
                 S.retainedDatasetSig = S.signature
                 S.retainedFilterKey = curFKey
@@ -12773,9 +12854,6 @@ do
                 H.styleHeaders()
                 return
             end
-            S.earlyPresentedFilterKey = nil
-            S.earlyBoundResult = nil
-            S.earlyCountShown = nil
             H.present(rows, #rows, S.signature, curFKey, curCol)
         end
         return onProgress, onComplete, onTierReady
@@ -13202,7 +13280,13 @@ do
     end
 
     function aiProvider.GetColumnConfig()
-        return H.normalizeColumnConfig(H.getDB())
+        local cfg = H.normalizeColumnConfig(H.getDB())
+        local orderCopy, hiddenCopy = {}, {}
+        if type(cfg) == 'table' then
+            for i, k in ipairs(cfg.order or {}) do orderCopy[i] = k end
+            for k, v in pairs(cfg.hidden or {}) do hiddenCopy[k] = v end
+        end
+        return { order = orderCopy, hidden = hiddenCopy }
     end
 
     function aiProvider.SetColumnVisible(key, visible)
@@ -13316,9 +13400,12 @@ do
         S.presentSeq = S.presentSeq + 1
         S.prewarmSeq = S.prewarmSeq + 1
         S.pending = false
-        S.reconcilePending = false
-        S.reconcileSeq = (S.reconcileSeq or 0) + 1
         S.inFlightPresent = nil
+        if S.reconcilePending then
+            S.reconcilePending = false
+            S.reconcileSeq = (S.reconcileSeq or 0) + 1
+            H.applyPendingChanges()
+        end
         if S.cancelBuild then S.cancelBuild(); S.cancelBuild = nil end
     end
 
@@ -13339,6 +13426,7 @@ do
             S.filteredRows = nil
             S.metaDirty = false
             S.metaTargets = nil
+            S.changes = {}
             S.itemChanges = {}
             H.clearRetained()
             S.metaEpoch = S.metaEpoch + 1
@@ -13374,11 +13462,15 @@ do
             else
                 S.metaDirty = true
             end
-        elseif reason == 'items' and type(itemIDs) == 'table' then
-            for k, v in pairs(itemIDs) do
-                local id = type(v) == 'number' and v or (type(k) == 'number' and k)
-                if id and v ~= false then S.itemChanges[id] = true end
+        elseif reason == 'items' then
+            local added = 0
+            if type(itemIDs) == 'table' then
+                for k, v in pairs(itemIDs) do
+                    local id = type(v) == 'number' and v or (type(k) == 'number' and k)
+                    if id and v ~= false then S.itemChanges[id] = true; added = added + 1 end
+                end
             end
+            if added == 0 then S.changes.items_full = true end
         end
         if S.reconcilePending then return end
         S.reconcilePending = true
@@ -13434,9 +13526,12 @@ do
 
     function aiProvider.WarmInBackground(context)
         if not (ns.AllItemsModel and ns.AllItemsModel.Start) then return false end
-        if context then S.warmContext = context; S.latest = context end
-        local ctx = context or S.warmContext or S.latest
-        if not ctx then return false end
+        if context then S.warmContext = context end
+        local rawCtx = context or S.warmContext or S.latest
+        if not rawCtx then return false end
+        local ctx = {}
+        for k, v in pairs(rawCtx) do ctx[k] = v end
+        ctx.background = true
         local sig = H.computeDatasetSig(ctx)
         H.syncEvaluationState(ctx, sig)
         local priority = H.buildPriority(ctx)
@@ -13461,9 +13556,14 @@ do
         local finished = false
         local function onBgComplete(rows)
             if token ~= S.generation then return end
+            S.presentSeq = S.presentSeq + 1
+            S.inFlightPresent = nil
             finished = true
             S.cancelBuild = nil
             S.rows = rows
+            S.metaEpoch = S.metaEpoch + 1
+            S.cellCacheEpoch = S.cellCacheEpoch + 1
+            H.clearRetained()
             if H.active() and S.latest and not S.pending then
                 aiProvider.Refresh(S.latest)
             end
@@ -13629,10 +13729,15 @@ do
                         #(S.buildState.rows or {}),
                         #(S.buildState.order or {})))
                 end
-            elseif S.buildState.tier1Authoritative and S.buildState.index > S.buildState.tier1Target then
-                S.buildState.tier1Notified = true
-                if S.buildState.onTierReady then
-                    S.buildState.onTierReady(S.buildState.rows, #S.buildState.rows, #(S.buildState.order or {}))
+            elseif S.buildState.tier1Authoritative and S.buildState.index and S.buildState.tier1Target
+                and S.buildState.index > S.buildState.tier1Target then
+                local inflight = S.inFlightPresent
+                if not (inflight and inflight.warmTotal ~= nil and inflight.sig == sig
+                    and inflight.metaEpoch == S.metaEpoch and inflight.fKey == fKey) then
+                    S.buildState.tier1Notified = true
+                    if S.buildState.onTierReady then
+                        S.buildState.onTierReady(S.buildState.rows, #S.buildState.rows, #(S.buildState.order or {}))
+                    end
                 end
             elseif wasBackground or prioChanged or earlyStale or S.viewWasHidden then
                 S.viewWasHidden = false
@@ -13649,10 +13754,16 @@ do
             S.evaluation.background = false
             S.evaluation.priority = priority
         end
-        local onProgress, onComplete, onTierReady = H.makeForegroundHandlers(S.generation, sig)
-        local cancel, state = ns.AllItemsModel.Start(S.evaluation, onProgress, onComplete, S.buildState, onTierReady)
-        S.cancelBuild, S.buildState = cancel, state
-        if state and state.completed and state.rows then
+        local rawOnProgress, rawOnComplete, rawOnTierReady = H.makeForegroundHandlers(S.generation, sig)
+        local finished = false
+        local function onComplete(doneRows)
+            finished = true
+            rawOnComplete(doneRows)
+        end
+        local cancel, state = ns.AllItemsModel.Start(S.evaluation, rawOnProgress, onComplete, S.buildState, rawOnTierReady)
+        S.buildState = state
+        if not finished then S.cancelBuild = cancel end
+        if not finished and state and state.completed and state.rows then
             S.rows = state.rows
             H.present(state.rows, #state.rows, sig, fKey, col)
             H.styleHeaders()
@@ -13670,7 +13781,6 @@ do
     function aiProvider.Create(parent, context)
         if S.view then return S.view end
         S.host = context
-        S.latest = context
         local T = context and context.theme or ns.Theme
         local v = CreateFrame('Frame', nil, parent)
         v:SetAllPoints()

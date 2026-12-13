@@ -811,11 +811,12 @@ local function isSellSpaceEligible()
 	local cur = sl and sl.items and sl.items[sl.activeIndex]
 	local isLegacy = (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient() == true)
 	local hasAHContext = (cur ~= nil and cur.channel ~= "vendor")
-		or (sl ~= nil and (sl.pendingPost ~= nil or sl.warningConfirm ~= nil))
+		or (sl ~= nil and sl.pendingPost ~= nil)
 	return (not isLegacy)
 		and isAHOpensafe()
 		and AHSellTab.IsShown()
 		and hasAHContext
+		and not (sl and sl.warningConfirm ~= nil)
 end
 
 function AHSellTab.SyncSpaceBinding(forceClear)
@@ -1423,6 +1424,9 @@ local function buildUI()
 		hookFn(tabFrame, "OnHide", function()
 			syncTabBagEvent(false)
 			bagCacheDirty = true
+			if AHSellTab._cancelPendingSellSearch then
+				AHSellTab._cancelPendingSellSearch()
+			end
 		end)
 	end
 	if AHSellTab.IsShown() then
@@ -1851,8 +1855,12 @@ local function buildUI()
 	local function triggerSellPostFromEnter()
 		local of = getOrderFlow()
 		if not of then return end
+		local st = of.GetState and of.GetState() or nil
+		local sl = st and st.stages and st.stages.sell or nil
+		if sl and sl.warningConfirm ~= nil then return end
 		local pa = of.GetSellPrimaryAction and of.GetSellPrimaryAction() or nil
 		if not (pa and pa.enabled) then return end
+		if pa.action == "confirm_warning" then return end
 		executePrimaryPostAction()
 	end
 
@@ -4565,6 +4573,31 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	end
 end
 
+function AHSellTab._cancelPendingSellSearch()
+	if AHSellTab.clearSellInputFocus then
+		AHSellTab.clearSellInputFocus()
+	end
+	local of = getOrderFlow()
+	local st = of and of.GetState and of.GetState() or nil
+	local sl = st and st.stages and st.stages.sell or nil
+	if sl then
+		if sl.pendingSearch or sl.pendingKeyPrime then
+			sl.pendingSearch = nil
+			sl.pendingKeyPrime = nil
+			sl.searchSerial = (sl.searchSerial or 0) + 1
+		end
+		if sl.pendingRetryScan then
+			sl.pendingRetryScan = nil
+			sl.scanRetrySerial = (sl.scanRetrySerial or 0) + 1
+		end
+		if sl.pendingPost == nil and ns.AHChannel and ns.AHChannel.Release then
+			ns.AHChannel.Release("orderflow_sell")
+		end
+	elseif ns.AHChannel and ns.AHChannel.Release then
+		ns.AHChannel.Release("orderflow_sell")
+	end
+end
+
 local function installSellLifecycleHooks()
 	if not (tabFrame and tabFrame.HookScript) or tabFrame._mmHooksInstalled then return end
 	tabFrame._mmHooksInstalled = true
@@ -4581,6 +4614,7 @@ local function installSellLifecycleHooks()
 		lastAutoScanItemKey = nil
 		lastAutoScanAt = 0
 		hideBelowVendorPopup()
+		AHSellTab._cancelPendingSellSearch()
 		AHSellTab.SyncSpaceBinding(true)
 	end)
 end
@@ -4593,6 +4627,9 @@ function AHSellTab.AttachEmbedded(containerFrame)
 	if prevParent ~= containerFrame then
 		if tabFrame.SetParent then tabFrame:SetParent(containerFrame) end
 		lastTopBarLayoutW = -1
+		lastPricesLayoutKey = nil
+		lastQueueLayoutKey = nil
+		lastHistoryLayoutKey = nil
 	end
 	if tabFrame.SetFrameLevel and containerFrame.GetFrameLevel then
 		tabFrame:SetFrameLevel((containerFrame:GetFrameLevel() or 1) + 2)
@@ -4642,6 +4679,9 @@ function AHSellTab.EnsureAttached()
 				tabFrame:SetPoint("TOPLEFT", ahf, "TOPLEFT", 6, -24)
 				tabFrame:SetPoint("BOTTOMRIGHT", ahf, "BOTTOMRIGHT", -6, 28)
 				lastTopBarLayoutW = -1
+				lastPricesLayoutKey = nil
+				lastQueueLayoutKey = nil
+				lastHistoryLayoutKey = nil
 				if not lib:DoesIDExist(SELL_TAB_ID) then
 					lib:CreateTab(SELL_TAB_ID, tabFrame, SELL_TAB_LABEL, SELL_TAB_HEADER)
 				end
@@ -4665,6 +4705,9 @@ function AHSellTab.EnsureAttached()
 	tabFrame:SetPoint("TOPLEFT", ahIsFrame and ahf or UIParent, "TOPLEFT", 6, -24)
 	tabFrame:SetPoint("BOTTOMRIGHT", ahIsFrame and ahf or UIParent, "BOTTOMRIGHT", -6, 28)
 	lastTopBarLayoutW = -1
+	lastPricesLayoutKey = nil
+	lastQueueLayoutKey = nil
+	lastHistoryLayoutKey = nil
 	if not tabBtn then
 		local parentForBtn = ahIsFrame and ahf or UIParent
 		tabBtn = CreateFrame("Button", "LibAHFrame-1.0-" .. SELL_TAB_ID, parentForBtn)
@@ -4714,6 +4757,7 @@ function AHSellTab.HideTab()
 	lastAutoScanItemKey = nil
 	lastAutoScanAt = 0
 	hideBelowVendorPopup()
+	AHSellTab._cancelPendingSellSearch()
 	if tabFrame and tabFrame._syncBagEvent then
 		tabFrame._syncBagEvent(false)
 	end
@@ -5064,15 +5108,25 @@ function AHSellTab.Render()
 	if forcePriceSync or not (AHSellTab.sellQtyBox.HasFocus and AHSellTab.sellQtyBox:HasFocus()) then
 		AHSellTab.sellQtyBox:SetText(tostring(postQty))
 	end
-	local pg, ps, pc = math.floor(buyoutP / 10000), math.floor((buyoutP % 10000) / 100), math.floor(buyoutP % 100)
-	if forcePriceSync or not (AHSellTab.sellPriceGBox.HasFocus and AHSellTab.sellPriceGBox:HasFocus()) then AHSellTab.sellPriceGBox:SetText(tostring(pg)) end
-	if forcePriceSync or not (AHSellTab.sellPriceSBox.HasFocus and AHSellTab.sellPriceSBox:HasFocus()) then AHSellTab.sellPriceSBox:SetText(tostring(ps)) end
-	if forcePriceSync or not (AHSellTab.sellPriceCBox.HasFocus and AHSellTab.sellPriceCBox:HasFocus()) then AHSellTab.sellPriceCBox:SetText(tostring(pc)) end
+	local anyPriceBoxFocused = (AHSellTab.sellPriceGBox.HasFocus and AHSellTab.sellPriceGBox:HasFocus())
+		or (AHSellTab.sellPriceSBox.HasFocus and AHSellTab.sellPriceSBox:HasFocus())
+		or (AHSellTab.sellPriceCBox.HasFocus and AHSellTab.sellPriceCBox:HasFocus())
+	if forcePriceSync or not anyPriceBoxFocused then
+		local pg, ps, pc = math.floor(buyoutP / 10000), math.floor((buyoutP % 10000) / 100), math.floor(buyoutP % 100)
+		AHSellTab.sellPriceGBox:SetText(tostring(pg))
+		AHSellTab.sellPriceSBox:SetText(tostring(ps))
+		AHSellTab.sellPriceCBox:SetText(tostring(pc))
+	end
 	if not isCommItem and cur ~= nil then
-		local bg, bs, bc = math.floor(bidP / 10000), math.floor((bidP % 10000) / 100), math.floor(bidP % 100)
-		if forcePriceSync or not (AHSellTab.sellBidGBox.HasFocus and AHSellTab.sellBidGBox:HasFocus()) then AHSellTab.sellBidGBox:SetText(tostring(bg)) end
-		if forcePriceSync or not (AHSellTab.sellBidSBox.HasFocus and AHSellTab.sellBidSBox:HasFocus()) then AHSellTab.sellBidSBox:SetText(tostring(bs)) end
-		if forcePriceSync or not (AHSellTab.sellBidCBox.HasFocus and AHSellTab.sellBidCBox:HasFocus()) then AHSellTab.sellBidCBox:SetText(tostring(bc)) end
+		local anyBidBoxFocused = (AHSellTab.sellBidGBox.HasFocus and AHSellTab.sellBidGBox:HasFocus())
+			or (AHSellTab.sellBidSBox.HasFocus and AHSellTab.sellBidSBox:HasFocus())
+			or (AHSellTab.sellBidCBox.HasFocus and AHSellTab.sellBidCBox:HasFocus())
+		if forcePriceSync or not anyBidBoxFocused then
+			local bg, bs, bc = math.floor(bidP / 10000), math.floor((bidP % 10000) / 100), math.floor(bidP % 100)
+			AHSellTab.sellBidGBox:SetText(tostring(bg))
+			AHSellTab.sellBidSBox:SetText(tostring(bs))
+			AHSellTab.sellBidCBox:SetText(tostring(bc))
+		end
 	end
 
 	-- Action row: Post | Refresh | context-only Cancel

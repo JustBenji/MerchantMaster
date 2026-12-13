@@ -607,26 +607,87 @@ local function discoverItem(tooltip, itemID, stackCount)
             if ok and not secret(result) and not secretTable(result) then owner = result end
         end
         if owner then
-            local bag, slot
-            if owner.GetBagID then local ok, value = pcall(owner.GetBagID, owner); if ok then bag = number(value) end end
-            if owner.GetSlotID then local ok, value = pcall(owner.GetSlotID, owner); if ok then slot = number(value) end end
+            local bag, slot, parent
+            local verifiedContainer = false
+            local verifiedPaperDoll = false
+            if owner.GetBagID then
+                local ok, value = pcall(owner.GetBagID, owner)
+                if ok then
+                    bag = number(value)
+                    if bag ~= nil then verifiedContainer = true end
+                end
+            elseif type(owner.bagID) == "number" and not secret(owner.bagID) then
+                bag = number(owner.bagID)
+                if bag ~= nil then verifiedContainer = true end
+            end
+            if owner.GetSlotID then
+                local ok, value = pcall(owner.GetSlotID, owner)
+                if ok then
+                    slot = number(value)
+                    if slot ~= nil then verifiedContainer = true end
+                end
+            end
             if not slot and owner.GetID then local ok, value = pcall(owner.GetID, owner); if ok then slot = number(value) end end
-            if not bag and owner.GetParent then
-                local ok, parent = pcall(owner.GetParent, owner)
-                if ok and parent and not secret(parent) and not secretTable(parent) and parent.GetID then
-                    local got, value = pcall(parent.GetID, parent); if got then bag = number(value) end
+            if owner.GetParent then
+                local ok, p = pcall(owner.GetParent, owner)
+                if ok and p and not secret(p) and not secretTable(p) then parent = p end
+            end
+            local ownerName
+            if owner.GetName then
+                local ok, nm = pcall(owner.GetName, owner)
+                if ok and type(nm) == "string" and not secret(nm) then ownerName = nm end
+            end
+            local parentName
+            if parent and parent.GetName then
+                local ok, nm = pcall(parent.GetName, parent)
+                if ok and type(nm) == "string" and not secret(nm) then parentName = nm end
+            end
+            if not verifiedContainer and ownerName then
+                if ownerName:match("^ContainerFrame%d+Item%d+") or ownerName:match("^BankFrameItem%d+") or ownerName:match("^ReagentBankFrameItem%d+")
+                    or ownerName:find("Bagnon", 1, true) or ownerName:find("Baganator", 1, true) or ownerName:find("ElvUI_Container", 1, true)
+                    or ownerName:find("AdiBags", 1, true) or ownerName:find("BetterBags", 1, true) or ownerName:find("ArkInventory", 1, true)
+                    or ownerName:find("Combuctor", 1, true) or ownerName:find("OneBag", 1, true) then
+                    verifiedContainer = true
+                end
+            end
+            if not verifiedContainer and parent then
+                if parent.GetBagID then
+                    local ok, value = pcall(parent.GetBagID, parent)
+                    if ok and number(value) ~= nil then bag = bag or number(value); verifiedContainer = true end
+                elseif parentName and (parentName:match("^ContainerFrame%d+") or parentName:match("^BankFrame") or parentName:match("^ReagentBankFrame")
+                    or parentName:find("Bagnon", 1, true) or parentName:find("Baganator", 1, true) or parentName:find("ElvUI_Container", 1, true)
+                    or parentName:find("AdiBags", 1, true) or parentName:find("BetterBags", 1, true) or parentName:find("ArkInventory", 1, true)
+                    or parentName:find("Combuctor", 1, true) or parentName:find("OneBag", 1, true)) then
+                    verifiedContainer = true
+                end
+            end
+            if verifiedContainer and not bag and parent and parent.GetID then
+                local got, value = pcall(parent.GetID, parent); if got then bag = number(value) end
+            end
+            if not verifiedContainer then
+                if (ownerName and ownerName:match("^Character.+Slot$"))
+                    or (parent and parent == _G.PaperDollItemsFrame)
+                    or (parentName and parentName:match("^PaperDoll")) then
+                    verifiedPaperDoll = true
                 end
             end
             local container = _G.C_Container
-            if bag and slot and container and container.GetContainerItemInfo then
+            if verifiedContainer and bag and slot and container and container.GetContainerItemInfo then
                 local ok, info = pcall(container.GetContainerItemInfo, bag, slot)
                 if ok and type(info) == "table" and not secretTable(info) and not secret(info) then
-                    count = count or number(field(info, "stackCount")) or number(field(info, "quantity")) or 1
-                    itemID = itemID or number(field(info, "itemID"))
+                    local infoID = number(field(info, "itemID"))
+                    if itemID then
+                        if infoID and infoID == itemID then
+                            count = count or number(field(info, "stackCount")) or number(field(info, "quantity")) or 1
+                        end
+                    elseif infoID then
+                        itemID = infoID
+                        count = count or number(field(info, "stackCount")) or number(field(info, "quantity")) or 1
+                    end
                 end
-            elseif slot and _G.GetInventoryItemID then
+            elseif verifiedPaperDoll and not itemID and slot and slot >= 1 and slot <= 19 and _G.GetInventoryItemID then
                 local ok, equipped = pcall(_G.GetInventoryItemID, "player", slot)
-                if ok and not secret(equipped) then itemID = itemID or number(equipped); count = itemID and 1 end
+                if ok and not secret(equipped) then itemID = number(equipped); count = itemID and 1 end
             end
         end
     end
@@ -663,7 +724,7 @@ end
 
 local prepared, pending, waiters, preparedOrder = {}, {}, {}, {}
 local generation, entryCount, breakdownCtx = nil, 0, nil
-local formatJobs, formatQueued = {}, false
+local formatJobs, formatQueued, formatDrainToken = {}, false, 0
 local sigParts = {}
 
 local function sigPref(options, key)
@@ -711,7 +772,7 @@ local function signature()
     sigParts[25] = sigPref(options, "ttInvByChar")
     sigParts[26] = sigPref(options, "ttInvHideZero")
     sigParts[27] = sigPref(options, "ttInvCompact")
-    sigParts[28] = tostring(math.floor((number(_G.time and _G.time()) or 0) / 86400))
+    sigParts[28] = tostring((type(store.DayKey) == "function" and store.DayKey()) or math.floor((number(_G.time and _G.time()) or 0) / 86400))
     sigParts[29] = sigPref(options, "ttAccBreakEven")
     sigParts[30] = tostring((host.StockPortfolioModel and host.StockPortfolioModel._mutationRev) or 0)
     sigParts[31] = tostring(host.recipeStateEpoch or 0)
@@ -729,6 +790,8 @@ function Tooltips.Invalidate()
     waiters = {}
     preparedOrder = {}
     formatJobs = {}
+    formatQueued = false
+    formatDrainToken = formatDrainToken + 1
     entryCount = 0
     seen = setmetatable({}, { __mode = "k" })
 end
@@ -745,6 +808,9 @@ function Tooltips.InvalidateAll()
         end
         if type(host.InvalidateCrateTooltipCache) == "function" then
             pcall(host.InvalidateCrateTooltipCache)
+        end
+        if type(host.InvalidateWritTooltipCache) == "function" then
+            pcall(host.InvalidateWritTooltipCache)
         end
     end
 end
@@ -1039,7 +1105,7 @@ local function liftAndRevealTooltip(tooltip, isAsync)
         end
         if not disabled and theme and type(theme.Animate) == "function" then
             pcall(theme.Animate, tooltip, 0.09, function() return 0.88, 1.0 end, function(v)
-                if tooltip.SetAlpha then tooltip:SetAlpha(v) end
+                if tooltip.SetAlpha then pcall(tooltip.SetAlpha, tooltip, v) end
             end)
         else
             pcall(tooltip.SetAlpha, tooltip, 1)
@@ -1067,14 +1133,21 @@ local function enqueueFormatting(job)
     formatJobs[#formatJobs + 1] = job
     if formatQueued then return end
     formatQueued = true
+    local token = formatDrainToken
     local function drain()
+        if token ~= formatDrainToken then return end
         local jobs = {}
         for i = 1, math.min(4, #formatJobs) do
             jobs[i] = table.remove(formatJobs, 1)
         end
-        for _, run in ipairs(jobs) do run() end
+        for _, run in ipairs(jobs) do
+            pcall(run)
+            if token ~= formatDrainToken then return end
+        end
         if #formatJobs > 0 and _G.C_Timer and _G.C_Timer.After then
             _G.C_Timer.After(0.01, drain)
+        elseif #formatJobs > 0 then
+            drain()
         else
             formatQueued = false
         end
@@ -1110,7 +1183,12 @@ local function queue(id, qty, shift, gen)
         -- Bound formatting/inventory work as well as the aggregate scan.
         local function build()
             if currentGeneration() ~= gen then return end
-            local lines = prepare(id, qty, shift)
+            local okPrep, lines = pcall(prepare, id, qty, shift)
+            if not okPrep then
+                pending[key] = nil
+                waiters[key] = nil
+                return
+            end
             if entryCount >= 512 then
                 prepared[table.remove(preparedOrder, 1)] = nil
                 entryCount = entryCount - 1
@@ -1129,7 +1207,7 @@ local function queue(id, qty, shift, gen)
                         if actual == id and presentation(id, quantity, isShift) == key then
                             local added = appendPrepared(tooltip, key, prepared[key])
                             if added then
-                                if tooltip.Show then tooltip:Show() end
+                                if tooltip.Show then pcall(tooltip.Show, tooltip) end
                                 liftAndRevealTooltip(tooltip, true)
                             end
                         end

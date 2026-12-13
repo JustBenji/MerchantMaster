@@ -14,6 +14,10 @@ ns.AHBuyEngine = AHBuyEngine
 	local SPIKE_THRESHOLD_RATIO = 1.5 -- >= 50% spread (Auctionator parity)
 	local SPIKE_CONFIRM_TTL = 8.0
 	local OWN_ALT_CONFIRM_TTL = 4.0
+	local WATCHDOG_SEARCH_SEC = 15.0
+	local WATCHDOG_BUY_SEC = 15.0
+	local WATCHDOG_QUOTE_DEFAULT_SEC = 30.0
+	local KEY_PRIME_TIMEOUT_SEC = 1.5
 	local MAX_BROWSE_ITEMS = 500
 
 	local function isSecretVal(v)
@@ -335,6 +339,10 @@ ns.AHBuyEngine = AHBuyEngine
 		selectedItemKey = nil,
 		selectedItemKeySig = "",
 		pendingSearch = nil,
+		pendingKeyPrime = nil,
+		browseWatchdogSerial = 0,
+		quoteSerial = 0,
+		itemBuySerial = 0,
 		commodityListings = {},
 		itemListings = {},
 		listingsScanned = false,
@@ -390,19 +398,91 @@ ns.AHBuyEngine = AHBuyEngine
 		"PLAYER_MONEY",
 	}
 
+	local function countTableKeys(tbl)
+		if not readable(tbl) or type(tbl) ~= "table" then return 0 end
+		local n = 0
+		for _ in pairs(tbl) do n = n + 1 end
+		return n
+	end
+
+	local function buildOwnAltCacheSig(db, chars, ledgerDb, econ, charKey)
+		local store = ns.Analytics and ns.Analytics.Store
+		local inv = ns.Analytics and ns.Analytics.Inventory
+		local mh = ns.MailHelper
+		local storeVer = (store and tonumber(store.version)) or 0
+		local invVer = (inv and tonumber(inv.version)) or 0
+		local presetRev = (mh and type(mh.GetPresetsRevision) == "function" and tonumber(mh.GetPresetsRevision()))
+			or (mh and tonumber(mh._presetsRev)) or 0
+		local charNamesSig = ""
+		if readable(chars) and type(chars) == "table" then
+			local parts = {}
+			for ck, rec in pairs(chars) do
+				if type(ck) == "string" then
+					local nm = (type(rec) == "table" and readable(rec.name) and type(rec.name) == "string") and rec.name or ""
+					parts[#parts + 1] = ck .. "=" .. nm
+				end
+			end
+			table.sort(parts)
+			charNamesSig = table.concat(parts, "|")
+		end
+		local mpSig = ""
+		local mp = (readable(db) and type(db) == "table" and readable(db.mailPresets) and type(db.mailPresets) == "table") and db.mailPresets or nil
+		if mp then
+			local mpParts = {}
+			for k, v in pairs(mp) do
+				if k == "byEcon" and readable(v) and type(v) == "table" then
+					for ek, et in pairs(v) do
+						if readable(et) and type(et) == "table" then
+							for pk, pv in pairs(et) do
+								if pk == "professions" and readable(pv) and type(pv) == "table" then
+									for prk, prv in pairs(pv) do
+										mpParts[#mpParts + 1] = tostring(ek) .. ":p:" .. tostring(prk) .. "=" .. tostring(prv)
+									end
+								elseif type(pv) == "string" then
+									mpParts[#mpParts + 1] = tostring(ek) .. ":" .. tostring(pk) .. "=" .. pv
+								end
+							end
+						end
+					end
+				elseif readable(v) and type(v) == "table" then
+					mpParts[#mpParts + 1] = tostring(k) .. "=" .. tostring(v.recipient or v.char or v.target or v.to or v.name or "")
+				end
+			end
+			table.sort(mpParts)
+			mpSig = table.concat(mpParts, "|")
+		end
+		local wCnt = (readable(ledgerDb) and type(ledgerDb) == "table") and countTableKeys(ledgerDb.wealth) or 0
+		local iCnt = (readable(ledgerDb) and type(ledgerDb) == "table") and countTableKeys(ledgerDb.inventory) or 0
+		return tostring(econ) .. "#" .. tostring(charKey)
+			.. "#" .. tostring(storeVer) .. ":" .. tostring(invVer) .. ":" .. tostring(presetRev)
+			.. "#" .. tostring(wCnt) .. ":" .. tostring(iCnt)
+			.. "#" .. charNamesSig .. "#" .. mpSig
+	end
+
 	local function getOwnAltSet()
 		local db = _G.MerchantMasterDB
 		local chars = (type(db) == "table" and not isSecretTbl(db)) and db.chars or nil
 		local ledgerDb = _G.MerchantMasterLedgerDB
 		local econ = (type(ns.DetectActiveEconomy) == "function" and ns.DetectActiveEconomy()) or ""
-		local charKey = (type(ns.GetCurrentCharacterKey) == "function" and ns.GetCurrentCharacterKey())
-			or (tostring((_G.UnitName and _G.UnitName("player")) or "") .. "@" .. tostring((_G.GetRealmName and _G.GetRealmName()) or ""))
+		local charKey = (ns.app and readable(ns.app.charKey) and type(ns.app.charKey) == "string" and ns.app.charKey ~= "") and ns.app.charKey or nil
+		if not charKey then
+			local store = ns.Analytics and ns.Analytics.Store
+			if store and type(store.CurrentCharAndEcon) == "function" then
+				local okK, ck = pcall(store.CurrentCharAndEcon)
+				if okK and readable(ck) and type(ck) == "string" and ck ~= "" then
+					charKey = ck
+				end
+			end
+		end
+		if not charKey then
+			charKey = tostring((_G.UnitName and _G.UnitName("player")) or "") .. "@" .. tostring((_G.GetRealmName and _G.GetRealmName()) or "")
+		end
+		local sig = buildOwnAltCacheSig(db, chars, ledgerDb, econ, charKey)
 		if S.ownAltSet ~= nil
 			and S.ownAltDbRef == db
 			and S.ownAltCharsRef == chars
 			and S.ownAltLedgerRef == ledgerDb
-			and S.ownAltEcon == econ
-			and S.ownAltCharKey == charKey then
+			and S.ownAltSig == sig then
 			return S.ownAltSet
 		end
 		if ns.AHChrome and type(ns.AHChrome.BuildOwnAltSet) == "function" then
@@ -415,6 +495,7 @@ ns.AHBuyEngine = AHBuyEngine
 		S.ownAltLedgerRef = ledgerDb
 		S.ownAltEcon = econ
 		S.ownAltCharKey = charKey
+		S.ownAltSig = sig
 		return S.ownAltSet
 	end
 
@@ -464,6 +545,30 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 	end
 
+	local function isForeignChannelOwner()
+		if not (ns.AHChannel and type(ns.AHChannel.GetOwner) == "function") then return false end
+		local owner = ns.AHChannel.GetOwner()
+		return owner ~= nil and owner ~= "ah_buy"
+	end
+
+	local function isAHThrottledReady(ah)
+		if type(ah) == "table" and type(ah.IsThrottledMessageSystemReady) == "function" then
+			local okR, r = pcall(ah.IsThrottledMessageSystemReady)
+			if okR and r == false then return false end
+		end
+		return true
+	end
+
+	local function armDelayedTimer(delay, fn)
+		if not (_G.C_Timer and type(_G.C_Timer.After) == "function" and type(fn) == "function") then return end
+		local arming = true
+		_G.C_Timer.After(delay, function()
+			if arming then return end
+			fn()
+		end)
+		arming = false
+	end
+
 	local function acquireChannel()
 		if ns.AHChannel and type(ns.AHChannel.TryAcquire) == "function" then
 			return ns.AHChannel.TryAcquire("ah_buy", { kind = "ah_buy", preemptScan = true })
@@ -485,6 +590,33 @@ ns.AHBuyEngine = AHBuyEngine
 				ns.AHChannel.Release("ah_buy")
 			end
 		end
+	end
+
+	local function armQuoteWatchdog(q, timeoutSec, isExpiry)
+		if not q then return end
+		q.watchdogSerial = (q.watchdogSerial or 0) + 1
+		local wdSerial = q.watchdogSerial
+		local waitSec = math.max(0.25, tonumber(timeoutSec) or WATCHDOG_QUOTE_DEFAULT_SEC)
+		armDelayedTimer(waitSec, function()
+			if S.quote ~= q or q.watchdogSerial ~= wdSerial then return end
+			local expiredState = isExpiry or (q.state == "awaiting_confirm" or q.state == "price_jump")
+			local cancelServer = expiredState or (q.state == "quoting")
+			S.quote = nil
+			if cancelServer then
+				local ah = _G.C_AuctionHouse
+				if type(ah) == "table" and type(ah.CancelCommoditiesPurchase) == "function" then
+					pcall(ah.CancelCommoditiesPurchase)
+				end
+			end
+			releaseChannelIfIdle(false)
+			if expiredState then
+				setNotice("Commodity quote expired - click Buy to request a new quote.", "warning")
+				notify("quote_expired")
+			else
+				setNotice("Commodity purchase timed out - please retry.", "warning")
+				notify("quote_timeout")
+			end
+		end)
 	end
 
 	local function cancelCommodityQuote(callApi)
@@ -621,12 +753,21 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 	end
 
-	local function updateVendorNoticeIfApplicable(liveUnit)
-		if not (S.selectedItem and S.selectedItem.itemID) then return false end
+	local function updateVendorNoticeIfApplicable(liveUnit, suppressNotice)
+		if not (S.selectedItem and S.selectedItem.itemID) then
+			S.vendorAlert = nil
+			return false
+		end
 		local evalPrice = safeNum(liveUnit, false)
-		if not evalPrice or evalPrice <= 0 then return false end
+		if not evalPrice or evalPrice <= 0 then
+			S.vendorAlert = nil
+			return false
+		end
 		local of = ns.MarketScan and ns.MarketScan.OrderFlow
-		if not (of and type(of.EvaluateVendorCheaperAlert) == "function") then return false end
+		if not (of and type(of.EvaluateVendorCheaperAlert) == "function") then
+			S.vendorAlert = nil
+			return false
+		end
 		local probe = S.vendorProbe
 		if not probe then
 			probe = {}
@@ -651,13 +792,15 @@ ns.AHBuyEngine = AHBuyEngine
 			va.overpayCopper = probe.vendorOverpayCopper or math.max(0, evalPrice - probe.vendorUnitPrice)
 			va.discountLabel = probe.vendorDiscountLabel or (choice and choice.discountLabel) or "Base"
 			S.vendorAlert = va
-			setNotice(string.format(
-				"VENDOR CHEAPER! Live AH %s ea vs Vendor %s ea (%s) - save %s/ea at NPC!",
-				formatMoneyPlain(evalPrice),
-				formatMoneyPlain(S.vendorAlert.vendorUnit),
-				tostring(S.vendorAlert.discountLabel),
-				formatMoneyPlain(S.vendorAlert.overpayCopper)
-			), "danger")
+			if not suppressNotice then
+				setNotice(string.format(
+					"VENDOR CHEAPER! Live AH %s ea vs Vendor %s ea (%s) - save %s/ea at NPC!",
+					formatMoneyPlain(evalPrice),
+					formatMoneyPlain(S.vendorAlert.vendorUnit),
+					tostring(S.vendorAlert.discountLabel),
+					formatMoneyPlain(S.vendorAlert.overpayCopper)
+				), "danger")
+			end
 			return true
 		end
 		S.vendorAlert = nil
@@ -676,8 +819,15 @@ ns.AHBuyEngine = AHBuyEngine
 		local aHas = a.buyoutAmount > 0
 		local bHas = b.buyoutAmount > 0
 		if aHas ~= bHas then return aHas end
-		if aHas and a.buyoutAmount ~= b.buyoutAmount then
-			return a.buyoutAmount < b.buyoutAmount
+		if aHas then
+			local au = (a.unitPrice and a.unitPrice > 0) and a.unitPrice or a.buyoutAmount
+			local bu = (b.unitPrice and b.unitPrice > 0) and b.unitPrice or b.buyoutAmount
+			if au ~= bu then
+				return au < bu
+			end
+			if a.buyoutAmount ~= b.buyoutAmount then
+				return a.buyoutAmount < b.buyoutAmount
+			end
 		end
 		if a.bidAmount ~= b.bidAmount then
 			return a.bidAmount < b.bidAmount
@@ -938,6 +1088,37 @@ ns.AHBuyEngine = AHBuyEngine
 		return "-"
 	end
 
+	local function resolveItemLotQty(itemID, info, auctionID)
+		local ms = ns.MarketScan
+		local fn = (ms and ms.CartBuyer and type(ms.CartBuyer._ResolveItemAuctionLotQty) == "function" and ms.CartBuyer._ResolveItemAuctionLotQty)
+			or (ms and type(ms._ResolveItemAuctionLotQty) == "function" and ms._ResolveItemAuctionLotQty)
+			or (ns.CartBuyer and type(ns.CartBuyer._ResolveItemAuctionLotQty) == "function" and ns.CartBuyer._ResolveItemAuctionLotQty)
+			or nil
+		if fn then
+			local ok, lotQty, bucketQty = pcall(fn, itemID, info, auctionID)
+			if ok and safeInt(lotQty) and safeInt(lotQty) >= 1 then
+				local lq = safeInt(lotQty)
+				local bq = math.max(lq, safeInt(bucketQty) or safeInt(info and info.quantity) or lq)
+				return lq, bq
+			end
+		end
+		local rawQty = math.max(1, safeInt(info and info.quantity) or 1)
+		local maxStack = nil
+		local id = safeInt(itemID)
+		if rawQty > 1 and id and id > 0 and _G.C_Item and type(_G.C_Item.GetItemMaxStackSizeByID) == "function" then
+			local okMS, msVal = pcall(_G.C_Item.GetItemMaxStackSizeByID, id)
+			local msNum = okMS and safeInt(msVal) or nil
+			if msNum and msNum >= 1 then maxStack = msNum end
+		end
+		local lotQty = maxStack and math.min(rawQty, maxStack) or rawQty
+		local owners = (type(info) == "table" and readable(info.owners) and type(info.owners) == "table") and info.owners or nil
+		local ownerCount = math.max(safeInt(info and info.totalNumberOfOwners) or 0, owners and #owners or 0)
+		if lotQty > 1 and ownerCount > 1 then
+			lotQty = maxStack and math.max(1, math.min(lotQty, math.floor(rawQty / ownerCount))) or 1
+		end
+		return math.max(1, lotQty), rawQty
+	end
+
 	local function processItemResults(itemKey)
 		local ah = _G.C_AuctionHouse
 		local entries = {}
@@ -959,7 +1140,9 @@ ns.AHBuyEngine = AHBuyEngine
 				if aid and aid > 0 then
 					local buyout = safeInt(info.buyoutAmount) or 0
 					local bid = safeInt(info.bidAmount) or safeInt(info.minBid) or 0
-					local qty = math.max(1, safeInt(info.quantity) or 1)
+					local rKey = (readable(info.itemKey) and type(info.itemKey) == "table") and info.itemKey or itemKey
+					local itemIDForLot = (rKey and safeInt(rKey.itemID)) or (S.selectedItem and S.selectedItem.itemID)
+					local lotQty, bucketCount = resolveItemLotQty(itemIDForLot, info, aid)
 					local isOwn = readable(info.containsOwnerItem) and (info.containsOwnerItem == true)
 					local isAcct = readable(info.containsAccountItem) and (info.containsAccountItem == true)
 					local ownAltName = nil
@@ -974,7 +1157,6 @@ ns.AHBuyEngine = AHBuyEngine
 					if (not isOwn) and (not ownAltName) and isAcct then
 						ownAltName = "Own Alt"
 					end
-					local rKey = (readable(info.itemKey) and type(info.itemKey) == "table") and info.itemKey or itemKey
 					local ilvl = (rKey and safeInt(rKey.itemLevel)) or 0
 					if ilvl <= 0 and readable(info.itemLink) and type(info.itemLink) == "string" then
 						if _G.C_Item and type(_G.C_Item.GetDetailedItemLevelInfo) == "function" then
@@ -986,7 +1168,7 @@ ns.AHBuyEngine = AHBuyEngine
 						ilvl = safeInt(S.selectedItem.itemLevel) or 0
 					end
 					local suffix = extractSuffixText(info.itemLink, rKey and rKey.itemSuffix, keyInfo)
-					local unitBuyout = (buyout > 0) and math.ceil(buyout / qty) or nil
+					local unitBuyout = (buyout > 0) and math.ceil(buyout / lotQty) or nil
 					local pct = (unitBuyout and mktRef and mktRef > 0)
 						and math.floor((unitBuyout / mktRef) * 100 + 0.5) or nil
 					if (not isOwn) and unitBuyout and unitBuyout > 0 then
@@ -1004,7 +1186,9 @@ ns.AHBuyEngine = AHBuyEngine
 						buyoutAmount = buyout,
 						bidAmount = bid,
 						unitPrice = unitBuyout or 0,
-						quantity = qty,
+						quantity = lotQty,
+						lotQty = lotQty,
+						bucketCount = bucketCount,
 						itemLevel = ilvl,
 						suffix = suffix,
 						owners = readable(info.owners) and info.owners or nil,
@@ -1192,14 +1376,35 @@ ns.AHBuyEngine = AHBuyEngine
 			return false, "no_api"
 		end
 
-		-- If numeric itemID passed, resolve display name for search string and optionally select directly
+		-- If numeric itemID passed, resolve display name for browse or select directly when uncached
 		local numID = tonumber(raw)
 		local searchStr = raw
 		if numID and numID > 0 and math.floor(numID) == numID then
 			local meta = resolveItemMeta(numID, makeItemKey(numID))
 			if meta.name and not meta.name:match("^Item #%d+$") then
 				searchStr = meta.name
+			else
+				return AHBuyEngine.SelectItem(numID, opts)
 			end
+		end
+
+		S.queryGen = S.queryGen + 1
+		S.pendingSearch = nil
+		S.pendingKeyPrime = nil
+		S.browsePending = false
+		S.browseLoadingMore = false
+		S.queuedThrottledAction = nil
+
+		if not isAHThrottledReady(ah) then
+			releaseChannelIfIdle(false)
+			local expectedGen = S.queryGen
+			S.queuedThrottledAction = function()
+				if S.queryGen ~= expectedGen then return end
+				AHBuyEngine.SearchBrowse(raw, opts)
+			end
+			setNotice("AH throttled - waiting to send search...", "warning")
+			notify("browse_throttled", imm)
+			return false, "throttled"
 		end
 
 		local okCh, chErr = acquireChannel()
@@ -1210,6 +1415,8 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 
 		S.browseGen = S.browseGen + 1
+		S.browseWatchdogSerial = (S.browseWatchdogSerial or 0) + 1
+		local wdSerial = S.browseWatchdogSerial
 		S.browsePending = true
 		S.browseLoadingMore = false
 		S.browseHasMore = false
@@ -1227,20 +1434,6 @@ ns.AHBuyEngine = AHBuyEngine
 			itemClassFilters = opts.itemClassFilters,
 		}
 
-		local ready = true
-		if type(ah.IsThrottledMessageSystemReady) == "function" then
-			local okR, r = pcall(ah.IsThrottledMessageSystemReady)
-			if okR and r == false then ready = false end
-		end
-		if not ready then
-			S.queuedThrottledAction = function()
-				AHBuyEngine.SearchBrowse(raw, opts)
-			end
-			setNotice("AH throttled - waiting to send search...", "warning")
-			notify("browse_throttled")
-			return false, "throttled"
-		end
-
 		local okSend, sendErr = pcall(ah.SendBrowseQuery, query)
 		if not okSend then
 			S.browsePending = false
@@ -1249,6 +1442,15 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("browse_error")
 			return false, "send_failed"
 		end
+
+		armDelayedTimer(WATCHDOG_SEARCH_SEC, function()
+			if S.browseWatchdogSerial == wdSerial and S.browsePending then
+				S.browsePending = false
+				releaseChannelIfIdle(false)
+				setNotice("Browse search timed out - please retry.", "warning")
+				notify("browse_timeout")
+			end
+		end)
 
 		setNotice(searchStr ~= "" and ("Searching AH for \"" .. searchStr .. "\"...") or "Browsing Auction House...", "info")
 		notify("browse_started", opts.immediate == true)
@@ -1263,8 +1465,21 @@ ns.AHBuyEngine = AHBuyEngine
 		if not isAHOpen() or type(ah) ~= "table" or type(ah.RequestMoreBrowseResults) ~= "function" then
 			return false, "no_api"
 		end
+		if not isAHThrottledReady(ah) then
+			releaseChannelIfIdle(false)
+			local expectedGen = S.queryGen
+			S.queuedThrottledAction = function()
+				if S.queryGen ~= expectedGen then return end
+				AHBuyEngine.LoadMoreBrowseResults()
+			end
+			setNotice("AH throttled - waiting to load more results...", "warning")
+			notify("browse_throttled")
+			return false, "throttled"
+		end
 		local okCh, chErr = acquireChannel()
 		if not okCh then return false, chErr or "channel_busy" end
+		S.browseWatchdogSerial = (S.browseWatchdogSerial or 0) + 1
+		local wdSerial = S.browseWatchdogSerial
 		S.browseLoadingMore = true
 		local okReq = pcall(ah.RequestMoreBrowseResults)
 		if not okReq then
@@ -1272,6 +1487,14 @@ ns.AHBuyEngine = AHBuyEngine
 			releaseChannelIfIdle(false)
 			return false, "request_failed"
 		end
+		armDelayedTimer(WATCHDOG_SEARCH_SEC, function()
+			if S.browseWatchdogSerial == wdSerial and S.browseLoadingMore then
+				S.browseLoadingMore = false
+				releaseChannelIfIdle(false)
+				setNotice("Loading more browse results timed out - please retry.", "warning")
+				notify("browse_timeout")
+			end
+		end)
 		setNotice("Loading more browse results...", "info")
 		notify("browse_more")
 		return true
@@ -1470,7 +1693,7 @@ ns.AHBuyEngine = AHBuyEngine
 	-----------------------------------------------------------------------------------------------
 	-- Selecting an Item & Running Live Search Query
 	-----------------------------------------------------------------------------------------------
-	local function sendSelectedItemQuery(immediate)
+	local function sendSelectedItemQuery(immediate, reuseQueryGen)
 		if not (S.selectedItem and S.selectedItemKey) then return false, "no_item" end
 		if not isAHOpen() then
 			setNotice("Open the Auction House to scan listings.", "warning")
@@ -1488,6 +1711,69 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("search_blocked", immediate == true)
 			return false, "no_api"
 		end
+
+		-- Defer SendSearchQuery for cold items whose commodity status is unknown until ITEM_KEY_ITEM_INFO_RECEIVED (or 1.5s fallback)
+		if S.selectedItem.isCommodityUnknown == true then
+			local refreshed = resolveItemMeta(S.selectedItem.itemID, S.selectedItemKey, S.selectedItem.name)
+			if refreshed.isCommodity ~= nil then
+				S.selectedItem.isCommodity = (refreshed.isCommodity == true)
+				S.selectedItem.isCommodityUnknown = false
+				S.selectedItem.name = refreshed.name
+				S.selectedItem.quality = refreshed.quality
+				S.selectedItem.icon = refreshed.icon
+				if refreshed.itemLevel > 0 then S.selectedItem.itemLevel = refreshed.itemLevel end
+				S.selectedItem.maxStack = refreshed.maxStack
+			else
+				if not reuseQueryGen then
+					S.queryGen = S.queryGen + 1
+				end
+				local primeRec = {
+					gen = S.queryGen,
+					itemID = S.selectedItem.itemID,
+					sig = S.selectedItemKeySig,
+					startedAt = nowMono(),
+				}
+				S.pendingKeyPrime = primeRec
+				if type(ah.GetItemKeyInfo) == "function" then
+					pcall(ah.GetItemKeyInfo, S.selectedItemKey)
+				end
+				if _G.C_Item and type(_G.C_Item.RequestLoadItemDataByID) == "function" then
+					pcall(_G.C_Item.RequestLoadItemDataByID, S.selectedItem.itemID)
+				end
+				armDelayedTimer(KEY_PRIME_TIMEOUT_SEC, function()
+					if S.pendingKeyPrime ~= primeRec or S.queryGen ~= primeRec.gen then return end
+					S.pendingKeyPrime = nil
+					if not (S.selectedItem and S.selectedItem.itemID == primeRec.itemID) then return end
+					local afterMeta = resolveItemMeta(S.selectedItem.itemID, S.selectedItemKey, S.selectedItem.name)
+					S.selectedItem.isCommodityUnknown = false
+					if afterMeta.isCommodity ~= nil then
+						S.selectedItem.isCommodity = (afterMeta.isCommodity == true)
+					end
+					S.selectedItem.name = afterMeta.name
+					if S.active and isAHOpen() then
+						sendSelectedItemQuery(false, true)
+					end
+				end)
+				setNotice("Loading item info for " .. tostring(S.selectedItem.name) .. "...", "info")
+				notify("search_priming", immediate == true)
+				return true
+			end
+		end
+
+		if not isAHThrottledReady(ah) then
+			S.pendingSearch = nil
+			releaseChannelIfIdle(false)
+			local expectedGen = S.queryGen
+			local expectedSig = S.selectedItemKeySig
+			S.queuedThrottledAction = function()
+				if S.queryGen ~= expectedGen or S.selectedItemKeySig ~= expectedSig then return end
+				sendSelectedItemQuery(false, true)
+			end
+			setNotice("AH throttled - waiting to scan listings...", "warning")
+			notify("search_throttled", immediate == true)
+			return false, "throttled"
+		end
+
 		local okCh, chErr = acquireChannel()
 		if not okCh then
 			setNotice("Auction House busy (" .. tostring(chErr or "busy") .. "). Wait a moment.", "warning")
@@ -1495,21 +1781,9 @@ ns.AHBuyEngine = AHBuyEngine
 			return false, chErr or "channel_busy"
 		end
 
-		local ready = true
-		if type(ah.IsThrottledMessageSystemReady) == "function" then
-			local okR, r = pcall(ah.IsThrottledMessageSystemReady)
-			if okR and r == false then ready = false end
+		if not reuseQueryGen then
+			S.queryGen = S.queryGen + 1
 		end
-		if not ready then
-			S.queuedThrottledAction = function()
-				sendSelectedItemQuery()
-			end
-			setNotice("AH throttled - waiting to scan listings...", "warning")
-			notify("search_throttled", immediate == true)
-			return false, "throttled"
-		end
-
-		S.queryGen = S.queryGen + 1
 		local isComm = (S.selectedItem.isCommodity == true)
 		local sorts
 		if isComm then
@@ -1520,26 +1794,38 @@ ns.AHBuyEngine = AHBuyEngine
 			sorts = SORT_ITEM_SPEC
 		end
 
-		S.pendingSearch = {
+		local ps = {
 			gen = S.queryGen,
 			itemID = S.selectedItem.itemID,
 			itemKey = S.selectedItemKey,
 			sig = S.selectedItemKeySig,
 			isCommodity = isComm,
+			retriedEmpty = false,
 			startedAt = nowMono(),
 		}
+		S.pendingSearch = ps
 
 		local okSend, sendErr = pcall(ah.SendSearchQuery, S.selectedItemKey, sorts, true)
 		if not okSend then
-			S.pendingSearch = nil
+			if S.pendingSearch == ps then S.pendingSearch = nil end
 			releaseChannelIfIdle(false)
 			setNotice("Item query failed: " .. tostring(sendErr or "unknown"), "danger")
 			notify("search_error", immediate == true)
 			return false, "send_failed"
 		end
 
-		setNotice("Scanning live AH for " .. tostring(S.selectedItem.name) .. "...", "info")
-		notify("search_started", immediate == true)
+		if S.pendingSearch == ps then
+			armDelayedTimer(WATCHDOG_SEARCH_SEC, function()
+				if S.pendingSearch == ps then
+					S.pendingSearch = nil
+					releaseChannelIfIdle(false)
+					setNotice("Item search timed out - please retry.", "warning")
+					notify("search_timeout")
+				end
+			end)
+			setNotice("Scanning live AH for " .. tostring(S.selectedItem.name) .. "...", "info")
+			notify("search_started", immediate == true)
+		end
 		return true
 	end
 
@@ -1548,6 +1834,13 @@ ns.AHBuyEngine = AHBuyEngine
 		cancelCommodityQuote(true)
 		clearConfirmations()
 		S.pendingItemBuy = nil
+		S.queryGen = S.queryGen + 1
+		S.pendingSearch = nil
+		S.pendingKeyPrime = nil
+		S.browsePending = false
+		S.browseLoadingMore = false
+		S.queuedThrottledAction = nil
+		releaseChannelIfIdle(false)
 
 		local id, key, fallbackName, explicitComm, preferredQty = nil, nil, nil, nil, nil
 		if type(itemOrKey) == "number" then
@@ -1573,6 +1866,7 @@ ns.AHBuyEngine = AHBuyEngine
 		local meta = resolveItemMeta(id, key, fallbackName)
 		local isComm = explicitComm
 		if isComm == nil then isComm = meta.isCommodity end
+		local isCommUnknown = (isComm == nil)
 		if isComm == nil then isComm = false end
 
 		-- Strictly copy into isolated state; never hold reference to Cart items
@@ -1587,6 +1881,7 @@ ns.AHBuyEngine = AHBuyEngine
 			itemSuffix = safeInt(key.itemSuffix) or 0,
 			maxStack = meta.maxStack or (isComm and 20 or 1),
 			isCommodity = isComm,
+			isCommodityUnknown = isCommUnknown,
 			itemLink = meta.itemLink,
 			cartRemaining = preferredQty,
 		}
@@ -1607,7 +1902,7 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("item_selected", opts.immediate == true)
 			return true
 		end
-		return sendSelectedItemQuery(opts.immediate == true)
+		return sendSelectedItemQuery(opts.immediate == true, true)
 	end
 
 	function AHBuyEngine.RefreshSelected()
@@ -1713,9 +2008,15 @@ ns.AHBuyEngine = AHBuyEngine
 		local aid = safeInt(auctionID)
 		if not aid then return false end
 		for i = 1, #S.itemListings do
-			if S.itemListings[i].auctionID == aid then
+			local rec = S.itemListings[i]
+			if rec.auctionID == aid then
 				S.selectedAuctionID = aid
 				S.ownAltConfirm = nil
+				if (not rec.containsOwnerItem) and (rec.unitPrice or 0) > 0 then
+					updateVendorNoticeIfApplicable(rec.unitPrice, true)
+				else
+					S.vendorAlert = nil
+				end
 				notify("auction_selected")
 				return true
 			end
@@ -1767,7 +2068,7 @@ ns.AHBuyEngine = AHBuyEngine
 			local sc = S.spikeConfirm
 			local confirmed = (sc ~= nil and sc.itemID == S.selectedItem.itemID and sc.qty == qty and now <= (sc.expiresAt or 0))
 			if not confirmed then
-				S.spikeConfirm = {
+				local newSc = {
 					itemID = S.selectedItem.itemID,
 					qty = qty,
 					minUnit = cost.minUnitPrice,
@@ -1775,6 +2076,13 @@ ns.AHBuyEngine = AHBuyEngine
 					spreadPct = cost.spreadPct,
 					expiresAt = now + SPIKE_CONFIRM_TTL,
 				}
+				S.spikeConfirm = newSc
+				armDelayedTimer(SPIKE_CONFIRM_TTL + 0.05, function()
+					if S.spikeConfirm == newSc then
+						S.spikeConfirm = nil
+						notify("confirm_expired")
+					end
+				end)
 				setNotice(string.format(
 					"Wide price spread (+%d%%: %s to %s ea)! Click Buy again to confirm.",
 					math.floor(cost.spreadPct + 0.5),
@@ -1798,7 +2106,10 @@ ns.AHBuyEngine = AHBuyEngine
 			return false, chErr or "channel_busy"
 		end
 
-		S.quote = {
+		S.quoteSerial = (S.quoteSerial or 0) + 1
+		local q = {
+			serial = S.quoteSerial,
+			watchdogSerial = 0,
 			state = "quoting",
 			itemID = S.selectedItem.itemID,
 			qty = qty,
@@ -1809,17 +2120,23 @@ ns.AHBuyEngine = AHBuyEngine
 			priceJumped = false,
 			startedAt = nowMono(),
 		}
+		S.quote = q
+		armQuoteWatchdog(q, WATCHDOG_BUY_SEC, false)
 
-		local okStart, errStart = pcall(ah.StartCommoditiesPurchase, S.selectedItem.itemID, qty)
+		local okStart, errStart = pcall(ah.StartCommoditiesPurchase, q.itemID, qty)
 		if not okStart then
-			S.quote = nil
+			if S.quote == q then S.quote = nil end
 			releaseChannelIfIdle(false)
 			setNotice("Start purchase failed: " .. tostring(errStart or "unknown"), "danger")
 			notify("buy_error")
 			return false, "start_failed"
 		end
 
-		setNotice(string.format("Requesting quote for %dx %s...", qty, tostring(S.selectedItem.name)), "info")
+		if S.quote ~= q or q.state ~= "quoting" then
+			return true
+		end
+
+		setNotice(string.format("Requesting quote for %dx %s...", qty, tostring(S.selectedItem and S.selectedItem.name or "Item")), "info")
 		notify("quote_started")
 		return true
 	end
@@ -1868,13 +2185,18 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 
 		q.state = "confirming"
+		armQuoteWatchdog(q, WATCHDOG_BUY_SEC, false)
 		local okConf, errConf = pcall(ah.ConfirmCommoditiesPurchase, q.itemID, q.qty)
 		if not okConf then
-			S.quote = nil
+			if S.quote == q then S.quote = nil end
 			releaseChannelIfIdle(false)
 			setNotice("Confirm purchase failed: " .. tostring(errConf or "unknown"), "danger")
 			notify("confirm_error")
 			return false, "confirm_failed"
+		end
+
+		if S.quote ~= q or q.state ~= "confirming" then
+			return true
 		end
 
 		setNotice(string.format("Confirming purchase of %dx %s...", q.qty, tostring(S.selectedItem and S.selectedItem.name or "Item")), "info")
@@ -1934,11 +2256,18 @@ ns.AHBuyEngine = AHBuyEngine
 			local confirmed = (ac ~= nil and ac.auctionID == target.auctionID and now <= (ac.expiresAt or 0))
 			if not confirmed then
 				local altLabel = tostring(target.ownAltName or "Own Alt")
-				S.ownAltConfirm = {
+				local newAc = {
 					auctionID = target.auctionID,
 					altName = altLabel,
 					expiresAt = now + OWN_ALT_CONFIRM_TTL,
 				}
+				S.ownAltConfirm = newAc
+				armDelayedTimer(OWN_ALT_CONFIRM_TTL + 0.05, function()
+					if S.ownAltConfirm == newAc then
+						S.ownAltConfirm = nil
+						notify("confirm_expired")
+					end
+				end)
 				setNotice(string.format("Own alt listing (%s)! Click Buyout again within 4s to confirm.", altLabel), "warning")
 				notify("own_alt_confirm_armed")
 				return false, "confirm_own_alt"
@@ -1954,15 +2283,23 @@ ns.AHBuyEngine = AHBuyEngine
 		-- Seed Analytics.Capture cache BEFORE hardware-click PlaceBid so AH_BUY ledger never loses rows
 		local cap = ns.Analytics and ns.Analytics.Capture
 		if cap and type(cap.CacheAuctionInfo) == "function" then
-			local seedInfo = target.rawInfo or {
-				auctionID = target.auctionID,
-				itemKey = target.itemKey or S.selectedItemKey,
-				itemLink = target.itemLink,
-				buyoutAmount = buyout,
-				bidAmount = target.bidAmount,
-				quantity = target.quantity,
-				owners = target.owners,
-			}
+			local lotQty = math.max(1, safeInt(target.lotQty) or safeInt(target.quantity) or 1)
+			local seedInfo = {}
+			if readable(target.rawInfo) and type(target.rawInfo) == "table" then
+				for k, v in pairs(target.rawInfo) do
+					seedInfo[k] = v
+				end
+			else
+				seedInfo.auctionID = target.auctionID
+				seedInfo.itemKey = target.itemKey or S.selectedItemKey
+				seedInfo.itemLink = target.itemLink
+				seedInfo.buyoutAmount = buyout
+				seedInfo.bidAmount = target.bidAmount
+				seedInfo.owners = target.owners
+			end
+			seedInfo.auctionID = seedInfo.auctionID or target.auctionID
+			seedInfo.itemKey = seedInfo.itemKey or target.itemKey or S.selectedItemKey
+			seedInfo.quantity = lotQty
 			pcall(cap.CacheAuctionInfo, seedInfo, S.selectedItemKey)
 		end
 
@@ -1974,24 +2311,40 @@ ns.AHBuyEngine = AHBuyEngine
 			return false, chErr or "channel_busy"
 		end
 
-		S.pendingItemBuy = {
+		S.itemBuySerial = (S.itemBuySerial or 0) + 1
+		local pb = {
+			serial = S.itemBuySerial,
 			auctionID = target.auctionID,
 			buyoutAmount = buyout,
 			itemID = S.selectedItem and S.selectedItem.itemID or (target.itemKey and target.itemKey.itemID),
 			name = S.selectedItem and S.selectedItem.name or "Item",
 			startedAt = nowMono(),
 		}
+		S.pendingItemBuy = pb
+		armDelayedTimer(WATCHDOG_BUY_SEC, function()
+			if S.pendingItemBuy == pb then
+				S.pendingItemBuy = nil
+				S.ownAltConfirm = nil
+				releaseChannelIfIdle(false)
+				setNotice("Auction buyout timed out - please check listings.", "warning")
+				notify("item_buy_timeout")
+			end
+		end)
 
 		local okBid, errBid = pcall(ah.PlaceBid, target.auctionID, buyout)
 		if not okBid then
-			S.pendingItemBuy = nil
+			if S.pendingItemBuy == pb then S.pendingItemBuy = nil end
 			releaseChannelIfIdle(false)
 			setNotice("Buyout failed: " .. tostring(errBid or "unknown"), "danger")
 			notify("buyout_error")
 			return false, "place_bid_failed"
 		end
 
-		setNotice(string.format("Buying %s for %s...", tostring(S.pendingItemBuy.name), formatMoneyPlain(buyout)), "info")
+		if S.pendingItemBuy ~= pb then
+			return true
+		end
+
+		setNotice(string.format("Buying %s for %s...", tostring(pb.name), formatMoneyPlain(buyout)), "info")
 		notify("item_buying")
 		return true
 	end
@@ -2014,12 +2367,19 @@ ns.AHBuyEngine = AHBuyEngine
 	function AHBuyEngine.CancelPending(reason)
 		local hadQuote = cancelCommodityQuote(true)
 		local hadConf = (S.spikeConfirm ~= nil or S.ownAltConfirm ~= nil)
+		local hadSearch = (S.pendingSearch ~= nil or S.pendingKeyPrime ~= nil or S.browsePending or S.browseLoadingMore or S.queuedThrottledAction ~= nil)
 		clearConfirmations()
+		S.queryGen = S.queryGen + 1
+		S.pendingSearch = nil
+		S.pendingKeyPrime = nil
+		S.browsePending = false
+		S.browseLoadingMore = false
+		S.queuedThrottledAction = nil
 		if S.pendingItemBuy ~= nil and reason == "force" then
 			S.pendingItemBuy = nil
 		end
 		releaseChannelIfIdle(false)
-		if hadQuote or hadConf then
+		if hadQuote or hadConf or hadSearch then
 			setNotice("Purchase cancelled.", "info")
 			notify("cancelled")
 			return true
@@ -2051,7 +2411,7 @@ ns.AHBuyEngine = AHBuyEngine
 		if not S.selectedItem then
 			return setPrimaryAction("none", "Buy", false, "disabled", "no_item")
 		end
-		if S.pendingSearch ~= nil and not S.listingsScanned then
+		if (S.pendingSearch ~= nil or S.pendingKeyPrime ~= nil) and not S.listingsScanned then
 			return setPrimaryAction("none", "Scanning...", false, "disabled", "scanning")
 		end
 
@@ -2129,8 +2489,10 @@ ns.AHBuyEngine = AHBuyEngine
 		"ERR_AUCTION_MIN_BID",
 		"ERR_AUCTION_BID_OWN",
 		"ERR_AUCTION_OUTBID",
+		"ERR_AUCTION_EXPIRED",
 		"ERR_AUCTION_COMMODITY_PURCHASE_FAILED",
 		"ERR_AUCTION_ITEM_NOT_FOUND",
+		"ERR_AUCTION_BID_INCREMENT",
 		"ERR_NOT_ENOUGH_MONEY",
 		"ERR_ITEM_NOT_FOUND",
 		"ERR_INV_FULL",
@@ -2145,31 +2507,41 @@ ns.AHBuyEngine = AHBuyEngine
 			end
 		end
 		local lower = msg:lower()
-		return lower:find("auction", 1, true) ~= nil
-			or lower:find("commodity", 1, true) ~= nil
-			or lower:find("commodities", 1, true) ~= nil
-			or lower:find("buyout", 1, true) ~= nil
-			or lower:find("bid", 1, true) ~= nil
+		return lower:find("%f[%a]auction%f[%A]") ~= nil
+			or lower:find("%f[%a]commodity%f[%A]") ~= nil
+			or lower:find("%f[%a]commodities%f[%A]") ~= nil
+			or lower:find("%f[%a]buyout%f[%A]") ~= nil
+			or lower:find("%f[%a]outbid%f[%A]") ~= nil
+			or lower:find("higher bid", 1, true) ~= nil
+			or lower:find("minimum bid", 1, true) ~= nil
+			or lower:find("bid on your own", 1, true) ~= nil
 			or lower:find("not enough money", 1, true) ~= nil
 			or lower:find("item not found", 1, true) ~= nil
-			or lower:find("no longer", 1, true) ~= nil
-			or lower:find("already", 1, true) ~= nil
-			or lower:find("throttl", 1, true) ~= nil
 			or lower:find("inventory is full", 1, true) ~= nil
-			or lower:find("quote", 1, true) ~= nil
+			or lower:find("auction house is throttled", 1, true) ~= nil
+			or lower:find("auction house is busy", 1, true) ~= nil
 	end
 
-	local function pruneItemListingByID(auctionID)
+	local function pruneItemListingByID(auctionID, isPurchase)
 		local removed = false
+		local bucketNeedsRefresh = false
 		for i = #S.itemListings, 1, -1 do
-			if S.itemListings[i].auctionID == auctionID then
-				table.remove(S.itemListings, i)
-				removed = true
+			local rec = S.itemListings[i]
+			if rec.auctionID == auctionID then
+				local lotQty = math.max(1, safeInt(rec.lotQty) or safeInt(rec.quantity) or 1)
+				local bCount = math.max(lotQty, safeInt(rec.bucketCount) or lotQty)
+				if isPurchase and bCount > lotQty then
+					rec.bucketCount = math.max(0, bCount - lotQty)
+					bucketNeedsRefresh = true
+				else
+					table.remove(S.itemListings, i)
+					removed = true
+				end
 				break
 			end
 		end
 		S.totalBuyableQty = #S.itemListings
-		if S.selectedAuctionID == auctionID then
+		if removed and S.selectedAuctionID == auctionID then
 			S.selectedAuctionID = nil
 			for i = 1, #S.itemListings do
 				if (not S.itemListings[i].containsOwnerItem) and S.itemListings[i].buyoutAmount > 0 then
@@ -2181,7 +2553,27 @@ ns.AHBuyEngine = AHBuyEngine
 				S.selectedAuctionID = S.itemListings[1].auctionID
 			end
 		end
-		return removed
+		-- Re-evaluate or clear S.vendorAlert against remaining selected/cheapest buyable listing
+		local evalUnit = nil
+		local sel = getSelectedItemAuction()
+		if sel and (not sel.containsOwnerItem) and (sel.unitPrice or 0) > 0 then
+			evalUnit = sel.unitPrice
+		else
+			for i = 1, #S.itemListings do
+				local r = S.itemListings[i]
+				if (not r.containsOwnerItem) and (r.unitPrice or 0) > 0 then
+					if evalUnit == nil or r.unitPrice < evalUnit then
+						evalUnit = r.unitPrice
+					end
+				end
+			end
+		end
+		if evalUnit and evalUnit > 0 then
+			updateVendorNoticeIfApplicable(evalUnit, true)
+		else
+			S.vendorAlert = nil
+		end
+		return removed, bucketNeedsRefresh
 	end
 
 	-----------------------------------------------------------------------------------------------
@@ -2194,10 +2586,8 @@ ns.AHBuyEngine = AHBuyEngine
 			AHBuyEngine.OnAuctionHouseClosed()
 			return true
 		elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
-			if not S.browsePending and not S.active then return false end
-			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() ~= "ah_buy" and not S.browsePending then
-				return false
-			end
+			if not S.browsePending then return false end
+			if isForeignChannelOwner() then return false end
 			S.browsePending = false
 			S.browseLoadingMore = false
 			local ah = _G.C_AuctionHouse
@@ -2209,10 +2599,8 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("browse_updated")
 			return true
 		elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
-			if not S.browseLoadingMore and not S.browsePending and not S.active then return false end
-			if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() ~= "ah_buy" and not S.browseLoadingMore then
-				return false
-			end
+			if not S.browseLoadingMore and not S.browsePending then return false end
+			if isForeignChannelOwner() then return false end
 			S.browsePending = false
 			S.browseLoadingMore = false
 			ingestBrowseRows(arg1, true)
@@ -2222,6 +2610,7 @@ ns.AHBuyEngine = AHBuyEngine
 			return true
 		elseif event == "AUCTION_HOUSE_BROWSE_FAILURE" then
 			if not S.browsePending and not S.browseLoadingMore then return false end
+			if isForeignChannelOwner() then return false end
 			S.browsePending = false
 			S.browseLoadingMore = false
 			releaseChannelIfIdle(false)
@@ -2257,21 +2646,44 @@ ns.AHBuyEngine = AHBuyEngine
 					updated = true
 				end
 			end
+			local shouldDispatchPrimed = false
+			local shouldRequeryFlip = false
 			if S.selectedItem and S.selectedItem.itemID == id then
+				local prevIsComm = S.selectedItem.isCommodity
 				local meta = resolveItemMeta(id, S.selectedItemKey, S.selectedItem.name)
 				S.selectedItem.name = meta.name
 				S.selectedItem.quality = meta.quality
 				S.selectedItem.icon = meta.icon
 				if meta.itemLevel > 0 then S.selectedItem.itemLevel = meta.itemLevel end
-				if meta.isCommodity ~= nil then S.selectedItem.isCommodity = meta.isCommodity end
+				if meta.isCommodity ~= nil then
+					S.selectedItem.isCommodity = meta.isCommodity
+					S.selectedItem.isCommodityUnknown = false
+				end
 				S.selectedItem.maxStack = meta.maxStack
 				updated = true
+				if S.pendingKeyPrime and S.pendingKeyPrime.itemID == id and S.pendingKeyPrime.gen == S.queryGen then
+					S.pendingKeyPrime = nil
+					S.selectedItem.isCommodityUnknown = false
+					shouldDispatchPrimed = true
+				elseif meta.isCommodity ~= nil and prevIsComm ~= meta.isCommodity
+					and S.active and isAHOpen() and S.quote == nil and S.pendingItemBuy == nil
+					and (not S.listingsScanned or (#S.itemListings == 0 and #S.commodityListings == 0)) then
+					shouldRequeryFlip = true
+				end
 			end
 			if updated then
 				notify("item_key_info")
 			end
+			if shouldDispatchPrimed and isAHOpen() then
+				sendSelectedItemQuery(false, true)
+			elseif shouldRequeryFlip then
+				S.pendingSearch = nil
+				releaseChannelIfIdle(false)
+				sendSelectedItemQuery(false, false)
+			end
 			return updated
 		elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED" or event == "COMMODITY_SEARCH_RESULTS_RECEIVED" then
+			if isForeignChannelOwner() then return false end
 			local id = safeInt(arg1)
 			if not id or id <= 0 then return false end
 			local ps = S.pendingSearch
@@ -2279,12 +2691,30 @@ ns.AHBuyEngine = AHBuyEngine
 				if ps.itemID ~= id or ps.gen ~= S.queryGen then
 					return false
 				end
+				local ah = _G.C_AuctionHouse
+				if not ps.retriedEmpty and type(ah) == "table" and type(ah.HasFullCommoditySearchResults) == "function" then
+					local cnt = (type(ah.GetNumCommoditySearchResults) == "function")
+						and (safeInt(ah.GetNumCommoditySearchResults(id)) or 0) or 0
+					local okF, full = pcall(ah.HasFullCommoditySearchResults, id)
+					if cnt == 0 and okF and readable(full) and full == false then
+						ps.retriedEmpty = true
+						if type(ah.SendSearchQuery) == "function" then
+							SORT_COMM_SPEC[1].sortOrder = (_G.Enum and _G.Enum.AuctionHouseSortOrder and _G.Enum.AuctionHouseSortOrder.Price) or 0
+							local okRetry = pcall(ah.SendSearchQuery, ps.itemKey, SORT_COMM_SPEC, true)
+							if okRetry then
+								return true
+							end
+						end
+					end
+				end
 				S.pendingSearch = nil
 				if S.selectedItem and S.selectedItem.itemID == id then
 					S.selectedItem.isCommodity = true
+					S.selectedItem.isCommodityUnknown = false
 				end
 			else
-				if not (S.active and S.selectedItem and S.selectedItem.itemID == id and S.selectedItem.isCommodity) then
+				if not (S.active and S.selectedItem and S.selectedItem.itemID == id and S.selectedItem.isCommodity
+					and S.quote == nil and S.pendingItemBuy == nil) then
 					return false
 				end
 			end
@@ -2293,6 +2723,7 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("commodity_results")
 			return true
 		elseif event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED" then
+			if isForeignChannelOwner() then return false end
 			if not readable(arg1) or type(arg1) ~= "table" then return false end
 			local key = arg1
 			local id = safeInt(key.itemID)
@@ -2308,12 +2739,37 @@ ns.AHBuyEngine = AHBuyEngine
 				if ps.gen ~= S.queryGen or ps.itemID ~= id or lvlMismatch or sufMismatch then
 					return false
 				end
+				local ah = _G.C_AuctionHouse
+				if not ps.retriedEmpty and type(ah) == "table" and type(ah.HasFullItemSearchResults) == "function" then
+					local cnt = (type(ah.GetNumItemSearchResults) == "function")
+						and (safeInt(ah.GetNumItemSearchResults(key)) or 0) or 0
+					local okF, full = pcall(ah.HasFullItemSearchResults, key)
+					if cnt == 0 and okF and readable(full) and full == false then
+						ps.retriedEmpty = true
+						if type(ah.SendSearchQuery) == "function" then
+							SORT_ITEM_SPEC[1].sortOrder = (_G.Enum and _G.Enum.AuctionHouseSortOrder and _G.Enum.AuctionHouseSortOrder.Buyout) or 1
+							local okRetry = pcall(ah.SendSearchQuery, ps.itemKey, SORT_ITEM_SPEC, true)
+							if okRetry then
+								return true
+							end
+						end
+					end
+				end
 				S.pendingSearch = nil
 				if S.selectedItem and S.selectedItem.itemID == id then
 					S.selectedItem.isCommodity = false
+					S.selectedItem.isCommodityUnknown = false
 				end
 			else
-				if not (S.active and S.selectedItem and S.selectedItem.itemID == id and not S.selectedItem.isCommodity) then
+				if not (S.active and S.selectedItem and S.selectedItem.itemID == id and not S.selectedItem.isCommodity
+					and S.quote == nil and S.pendingItemBuy == nil) then
+					return false
+				end
+				local selLvl = safeInt(S.selectedItemKey and S.selectedItemKey.itemLevel) or 0
+				local selSuf = safeInt(S.selectedItemKey and S.selectedItemKey.itemSuffix) or 0
+				local retLvl = safeInt(key.itemLevel) or 0
+				local retSuf = safeInt(key.itemSuffix) or 0
+				if (selLvl > 0 and retLvl > 0 and selLvl ~= retLvl) or (selSuf ~= retSuf) then
 					return false
 				end
 			end
@@ -2322,6 +2778,7 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("item_results")
 			return true
 		elseif event == "COMMODITY_PRICE_UPDATED" then
+			if isForeignChannelOwner() then return false end
 			local q = S.quote
 			if not (q and (q.state == "quoting" or q.state == "awaiting_confirm" or q.state == "price_jump")) then
 				return false
@@ -2344,9 +2801,10 @@ ns.AHBuyEngine = AHBuyEngine
 				return true
 			end
 			local ah = _G.C_AuctionHouse
+			local remNum = nil
 			if type(ah) == "table" and type(ah.GetQuoteDurationRemaining) == "function" then
 				local okR, rem = pcall(ah.GetQuoteDurationRemaining)
-				local remNum = okR and safeNum(rem, true) or nil
+				remNum = okR and safeNum(rem, true) or nil
 				if remNum ~= nil and remNum <= 0 then
 					cancelCommodityQuote(true)
 					releaseChannelIfIdle(false)
@@ -2384,9 +2842,12 @@ ns.AHBuyEngine = AHBuyEngine
 					), "positive")
 				end
 			end
+			local quoteTtl = (remNum and remNum > 0) and (remNum + 0.1) or WATCHDOG_QUOTE_DEFAULT_SEC
+			armQuoteWatchdog(q, quoteTtl, true)
 			notify("quote_updated")
 			return true
 		elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
+			if isForeignChannelOwner() then return false end
 			if S.quote == nil then return false end
 			cancelCommodityQuote(true)
 			releaseChannelIfIdle(false)
@@ -2394,6 +2855,7 @@ ns.AHBuyEngine = AHBuyEngine
 			notify("quote_unavailable")
 			return true
 		elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
+			if isForeignChannelOwner() then return false end
 			local q = S.quote
 			if not q then return false end
 			local boughtQty = q.qty
@@ -2412,6 +2874,7 @@ ns.AHBuyEngine = AHBuyEngine
 			end
 			return true
 		elseif event == "COMMODITY_PURCHASE_FAILED" then
+			if isForeignChannelOwner() then return false end
 			if S.quote == nil then return false end
 			S.quote = nil
 			S.spikeConfirm = nil
@@ -2423,6 +2886,7 @@ ns.AHBuyEngine = AHBuyEngine
 			end
 			return true
 		elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+			if isForeignChannelOwner() then return false end
 			local pb = S.pendingItemBuy
 			if not pb then return false end
 			local aid = safeInt(arg1)
@@ -2431,16 +2895,20 @@ ns.AHBuyEngine = AHBuyEngine
 			end
 			S.pendingItemBuy = nil
 			S.ownAltConfirm = nil
-			-- Remove purchased auction from live list immediately, recompute count, advance selection
-			pruneItemListingByID(pb.auctionID)
+			-- Remove purchased auction (or decrement remaining bucketCount), recompute count/vendorAlert, advance selection
+			local _, bucketNeedsRefresh = pruneItemListingByID(pb.auctionID, true)
 			if S.selectedItem then
 				S.stock = resolveCrossAltStock(S.selectedItem.itemID, S.selectedItem.name, S.stock)
 			end
 			setNotice(string.format("Purchased %s for %s.", tostring(pb.name), formatMoneyPlain(pb.buyoutAmount)), "positive")
 			releaseChannelIfIdle(false)
 			notify("item_purchased")
+			if bucketNeedsRefresh and S.active and S.selectedItem and isAHOpen() then
+				sendSelectedItemQuery()
+			end
 			return true
 		elseif event == "UI_ERROR_MESSAGE" then
+			if isForeignChannelOwner() then return false end
 			local msg = readable(arg2) and type(arg2) == "string" and arg2 or (readable(arg1) and type(arg1) == "string" and arg1 or nil)
 			if not isBuyAHUIError(msg) then
 				return false
@@ -2452,7 +2920,7 @@ ns.AHBuyEngine = AHBuyEngine
 				-- Remove stale listing if auction is gone and advance selection + totalBuyableQty
 				local low = msg:lower()
 				if low:find("no longer", 1, true) or low:find("not found", 1, true) or low:find("already", 1, true) then
-					pruneItemListingByID(failedID)
+					pruneItemListingByID(failedID, false)
 				end
 				releaseChannelIfIdle(false)
 				setNotice(msg or "Auction buyout failed.", "danger")
@@ -2463,6 +2931,15 @@ ns.AHBuyEngine = AHBuyEngine
 				releaseChannelIfIdle(false)
 				setNotice(msg or "Commodity purchase error.", "danger")
 				notify("commodity_error")
+				return true
+			elseif S.pendingSearch ~= nil or S.browsePending or S.browseLoadingMore then
+				S.pendingSearch = nil
+				S.pendingKeyPrime = nil
+				S.browsePending = false
+				S.browseLoadingMore = false
+				releaseChannelIfIdle(false)
+				setNotice(msg or "Auction House search error.", "danger")
+				notify("search_error")
 				return true
 			end
 			return false
@@ -2475,6 +2952,7 @@ ns.AHBuyEngine = AHBuyEngine
 			end
 			return false
 		elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+			if isForeignChannelOwner() then return false end
 			local changed = false
 			if S.browsePending or S.browseLoadingMore or S.pendingSearch then
 				S.browsePending = false
@@ -2552,12 +3030,15 @@ ns.AHBuyEngine = AHBuyEngine
 
 	function AHBuyEngine.Deactivate()
 		S.active = false
+		S.queryGen = S.queryGen + 1
 		S.browsePending = false
 		S.browseLoadingMore = false
 		S.pendingSearch = nil
+		S.pendingKeyPrime = nil
 		S.pendingItemBuy = nil
 		S.queuedThrottledAction = nil
 		S.ownAltSet = nil
+		S.ownAltSig = nil
 		S.costCacheVer = -1
 		cancelCommodityQuote(true)
 		clearConfirmations()
@@ -2569,12 +3050,15 @@ ns.AHBuyEngine = AHBuyEngine
 
 	function AHBuyEngine.OnAuctionHouseClosed()
 		S.active = false
+		S.queryGen = S.queryGen + 1
 		S.browsePending = false
 		S.browseLoadingMore = false
 		S.pendingSearch = nil
+		S.pendingKeyPrime = nil
 		S.pendingItemBuy = nil
 		S.queuedThrottledAction = nil
 		S.ownAltSet = nil
+		S.ownAltSig = nil
 		S.costCacheVer = -1
 		S.recentCacheDirty = true
 		cancelCommodityQuote(true)
@@ -2647,6 +3131,8 @@ ns.AHBuyEngine = AHBuyEngine
 		S.ownAltLedgerRef = nil
 		S.ownAltEcon = nil
 		S.ownAltCharKey = nil
+		S.ownAltSig = nil
+		S.pendingKeyPrime = nil
 		S.costCacheVer = -1
 		S.recentCache = nil
 		S.recentCacheDirty = true

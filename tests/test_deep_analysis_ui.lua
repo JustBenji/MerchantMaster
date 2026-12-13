@@ -2730,6 +2730,94 @@ do
     MerchantMasterDB.liveRecipeReagents = origLiveReag
 end
 
+-- 21. Phase-1 P0 regressions (LIST-011, LIST-015a, LIST-015b)
+do
+    -- LIST-011(b): BoP item opened as kind=="item" (via ITEM_BOP) never shows "Best Exit: AH"
+    local bopId = 252533
+    local prevBopFlag = ns.ITEM_BOP and ns.ITEM_BOP[bopId]
+    local prevDePrices = db.ahPrices[econ][11177]
+    local prevBopAh = db.ahPrices[econ][bopId]
+    if ns.ITEM_BOP then ns.ITEM_BOP[bopId] = true end
+    db.ahPrices[econ][11177] = { price = 15000, qty = 10, at = nowTs - 60 }
+    db.ahPrices[econ][bopId] = { price = 9999999, qty = 1, at = nowTs - 60 }
+    ns.InvalidatePriceCache()
+    app.openDeepAnalysis({ kind = "item", itemID = bopId }, { tab = "all_items" })
+    drain()
+    local exitTxt = plain(DA.deCard and DA.deCard.exitFs and DA.deCard.exitFs:GetText() or "")
+    check(exitTxt:find("Best Exit: AH", 1, true) == nil and exitTxt:find("BoP", 1, true) ~= nil,
+        "LIST-011: BoP item opened as kind=='item' never displays 'Best Exit: AH' (got: " .. exitTxt .. ")")
+    if ns.ITEM_BOP then ns.ITEM_BOP[bopId] = prevBopFlag end
+    db.ahPrices[econ][11177] = prevDePrices
+    db.ahPrices[econ][bopId] = prevBopAh
+
+    -- LIST-011(a): deCard re-evaluates when disenchantCrafterArcaneSalvager toggles instead of freezing on stale target.row
+    local shoesRec
+    for _, rec in ipairs(ns.RECIPES or {}) do
+        if rec.outputItemID == 252533 then shoesRec = rec; break end
+    end
+    if shoesRec and ns.DisenchantCrafterModel and ns.DisenchantCrafterModel.EvaluateRecipe then
+        db.ahPrices[econ][11177] = { price = 85000, qty = 20, at = nowTs - 60 }
+        db.ahPrices[econ][11138] = { price = 45000, qty = 20, at = nowTs - 60 }
+        db.ahPrices[econ][4234] = { price = 1500, qty = 80, at = nowTs - 60 }
+        local prevAS = db.disenchantCrafterArcaneSalvager
+        db.disenchantCrafterArcaneSalvager = false
+        ns.InvalidatePriceCache()
+        local initialDeRow = ns.DisenchantCrafterModel.EvaluateRecipe(shoesRec, {
+            economy = econ, applyAHCut = true, arcaneSalvager = false, subCraftMode = "buy",
+        }, nil, {})
+        if initialDeRow then
+            local origDeEval = ns.DisenchantCrafterModel.EvaluateRecipe
+            local deEvalCalls = 0
+            ns.DisenchantCrafterModel.EvaluateRecipe = function(...)
+                deEvalCalls = deEvalCalls + 1
+                return origDeEval(...)
+            end
+            app.openDeepAnalysis({ kind = "recipe", recipe = shoesRec, row = initialDeRow }, { tab = "disenchant_crafter" })
+            drain()
+            check(deEvalCalls == 0, "LIST-011: First render reuses matching initial deRow without re-evaluating")
+            DA.Refresh()
+            drain()
+            check(deEvalCalls == 0, "LIST-011: Refresh with unchanged priceVer/settings reuses stamped deRow")
+            db.disenchantCrafterArcaneSalvager = true
+            DA.Refresh()
+            drain()
+            ns.DisenchantCrafterModel.EvaluateRecipe = origDeEval
+            check(deEvalCalls == 1,
+                "LIST-011: Toggling disenchantCrafterArcaneSalvager re-evaluates deRow instead of freezing on stale target.row (calls=" .. tostring(deEvalCalls) .. ")")
+        end
+        db.disenchantCrafterArcaneSalvager = prevAS
+    end
+
+    -- LIST-015(a): CloseItemSearchDrop increments _searchSeq so pending debounce timer cannot reopen closed dropdown
+    DA.ShowEmptyPicker()
+    drain()
+    local sb = DA.header and DA.header.itemSearchBox
+    if sb then
+        local seqBefore = sb._searchSeq or 0
+        DA.CloseItemSearchDrop()
+        check((sb._searchSeq or 0) == seqBefore + 1,
+            "LIST-015: CloseItemSearchDrop increments itemSearchBox._searchSeq to cancel stale debounce timer")
+    end
+
+    -- LIST-015(b): getDisenchantPerItemSec safely handles secret spell info table without error (tested via BuildCraftSpeedModel)
+    local origCSpell = _G.C_Spell
+    local origIsSecretTbl = _G.issecrettable
+    local fakeSecretInfo = { castTime = 1500 }
+    _G.issecrettable = function(v) return v == fakeSecretInfo end
+    _G.C_Spell = { GetSpellInfo = function() return fakeSecretInfo end }
+    local okSec, speedMod = pcall(DA.BuildCraftSpeedModel, {
+        crec = shoesRec,
+        cr = { craftCost = 50000 },
+        deBD = { netCopper = 70000, outcomes = { { matID = 11177 } } },
+        isBoP = true,
+    })
+    _G.C_Spell = origCSpell
+    _G.issecrettable = origIsSecretTbl
+    check(okSec and type(speedMod) == "table" and speedMod.dePerItemSec == 4.0,
+        "LIST-015: getDisenchantPerItemSec safely falls back to 4.0s when C_Spell.GetSpellInfo returns a secret table (got "
+            .. tostring(okSec and speedMod and speedMod.dePerItemSec or speedMod) .. ")")
+end
+
 -- Restore globals
 C_Timer.After = origAfter
 _G.time = origTime

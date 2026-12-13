@@ -38,6 +38,8 @@ local function clearUnpackedCache(day)
         unpackedCacheClock = 0
     end
 end
+Store.ClearUnpackedCache = clearUnpackedCache
+local function finite(n) return type(n)=="number" and n==n and n~=math.huge and n~=-math.huge end
 local suffixedNameIndex = {}
 Store.suffixedNameIndex = suffixedNameIndex
 function Store.IndexItemName(name, id)
@@ -78,8 +80,16 @@ local function changed(row,kind,salesChanged)
             pcall(ns.Inventory.NotifyOwnershipChange, "ownership")
         else
             local h = H()
-            if h and h.StockBookModel and type(h.StockBookModel.Invalidate) == "function" then
-                pcall(h.StockBookModel.Invalidate)
+            if h then
+                if h.StockBookModel and type(h.StockBookModel.Invalidate) == "function" then
+                    pcall(h.StockBookModel.Invalidate)
+                end
+                if h.StockPortfolioModel and type(h.StockPortfolioModel.Invalidate) == "function" then
+                    pcall(h.StockPortfolioModel.Invalidate)
+                end
+                if h.app and h.app._minimized and h.MinimizedBar and type(h.MinimizedBar.MarkDirty) == "function" then
+                    pcall(h.MinimizedBar.MarkDirty)
+                end
             end
         end
     end
@@ -458,7 +468,7 @@ function Store.AddBasis(econ, itemID, addQty, paid, deMeta, src)
         end
     end
     addOriginPool(econ, itemID, addQty, paid, deMeta)
-    if not Store._appending and not Store._replaying then changed(nil,"basis") end
+    if not Store._appending and not Store._replaying and not Store._suppressBasisChanged then changed(nil,"basis") end
 end
 function Store.ConsumeBasis(econ, itemID, takeQty)
     takeQty = tonumber(takeQty)
@@ -1144,15 +1154,25 @@ function Store.AddLoot(itemID, source, zone, qty, opts)
     if not writable() then return end
     opts=opts or {}; local curChar,curEcon=Store.CurrentCharAndEcon()
     local t=opts.time or Store.Now(); local day=Store.DayKey(t); local char=opts.char or curChar; local econ=opts.econ or Store.DeriveEcon(char,curEcon)
-    itemID=tonumber(itemID) or 0; qty=tonumber(qty) or 0
-    if qty<=0 then return end
+    local rawID=(itemID==nil) and 0 or tonumber(itemID)
+    local numQty=tonumber(qty)
+    if not finite(rawID) or rawID<0 or rawID~=floor(rawID) then return end
+    if not finite(numQty) or numQty<=0 then return end
+    itemID, qty = rawID, numQty
     zone=(zone and zone~="") and tostring(zone):gsub("|","/") or "Unknown"; source=(source and source~="") and tostring(source):gsub("|","/") or "Mob"
     DB.stats.chars[char]=true; DB.stats.zones[zone]=true; DB.stats.zones[zone.." ("..source..")"]=true
     local counters=ensure(ensure(DB.loot,day),char); local key
     if itemID==0 or source=="Money" then
         key="0|Money|"..zone; local recon=ensure(DB.stats.recon,char); recon.recorded=(recon.recorded or 0)+qty
         DB.basisEvents[#DB.basisEvents+1]={time=t,char=char,cash=qty,order=replayOrder()}
-    else key=tostring(itemID).."|"..source.."|"..zone; Store._basisTime=t; Store.AddBasis(econ,itemID,qty,0,nil,"loot"); Store._basisTime=nil; local r=roll(day,char,itemID); r.looted=r.looted+qty end
+    else
+        key=tostring(itemID).."|"..source.."|"..zone
+        Store._basisTime=t; Store._suppressBasisChanged=true
+        local okB,errB=pcall(Store.AddBasis,econ,itemID,qty,0,nil,"loot")
+        Store._suppressBasisChanged=nil; Store._basisTime=nil
+        if not okB then error(errB) end
+        local r=roll(day,char,itemID); r.looted=r.looted+qty
+    end
     counters[key]=(counters[key] or 0)+qty
     local prevFirst=DB.stats.firstLive[char]
     DB.stats.firstLive[char]=min(prevFirst or t,t)
@@ -1933,7 +1953,7 @@ end
 local function csvField(v)
     if v==nil then return "" end
     local s=tostring(v)
-    if type(v)=="string" and s:match("^[=+%-%@\t\r]") then s="'"..s end
+    if type(v)=="string" and s:match("^%s*[=+%-%@\t\r\n]") then s="'"..s end
     if s:find('[,"\r\n]') then return '"'..s:gsub('"','""')..'"' end; return s
 end
 function Store.Export(filters)
@@ -2269,7 +2289,6 @@ local function replay(source,rows,events,base)
     if not ok then return nil,tostring(err) end
     return work
 end
-local function finite(n) return type(n)=="number" and n==n and n~=math.huge and n~=-math.huge end
 local function publishReplay(work)
     for day,d in pairs(DB.days) do if d.s and work.days[day] then work.days[day]={s=Store.PackRows(work.days[day].r)} end end
     for _,k in ipairs({"days","roll","dayStats","basis","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
@@ -2409,6 +2428,11 @@ function Store.Correct(eventID,correction)
     else
         local row=rows[target]
         row.extra=row.extra or {}
+        local effItemID=correction.itemID~=nil and correction.itemID or (tonumber(row.itemID) or 0)
+        local effQty=correction.qty~=nil and correction.qty or (tonumber(row.qty) or 0)
+        if positiveQtyTypes[row.type] and effQty<=0 then return {ok=false,err="invalid qty"} end
+        local hasServiceSpell=(correction.extra and correction.extra.serviceSpell~=nil) or (row.extra.serviceSpell~=nil)
+        if row.type=="CRAFT" and effQty<=0 and effItemID>0 and not hasServiceSpell then return {ok=false,err="invalid qty"} end
         local itemChanged=(correction.itemID~=nil and correction.itemID~=row.itemID)
         for _,k in ipairs({"itemID","qty","unit","total"}) do if correction[k]~=nil then row[k]=correction[k] end end
         for k,v in pairs(correction.extra or {}) do row.extra[k]=v end
@@ -2421,7 +2445,21 @@ function Store.Correct(eventID,correction)
                 row.extra.recomputeCost=true
             end
         end
-        if sellTypes[row.type] and (correction.total~=nil or correction.unit~=nil or correction.qty~=nil) and not (correction.extra and correction.extra.gross) then row.extra.gross=nil end
+        if sellTypes[row.type] and (correction.total~=nil or correction.unit~=nil or correction.qty~=nil) then
+            if not (correction.extra and correction.extra.gross~=nil) then row.extra.gross=nil end
+            if not (correction.extra and correction.extra.fee~=nil) then
+                if row.extra.gross~=nil and row.type=="AH_SELL" then
+                    row.extra.fee=max(0,(tonumber(row.extra.gross) or 0)-max(0,tonumber(row.total) or 0))
+                else
+                    row.extra.fee=nil
+                end
+            end
+            if not (correction.extra and correction.extra.manualCost~=nil) and not row.extra.manualCost then
+                row.cogs=nil; row.extra.est=nil; row.extra.estUnits=nil
+                row.extra.deOrigin=nil; row.extra.deOrigins=nil; row.extra.deOriginPack=nil
+                row.extra.recomputeCost=true
+            end
+        end
     end
     local work,err=replay(DB,rows,DB.basisEvents,DB.replayBase)
     if not work then return {ok=false,err=err} end

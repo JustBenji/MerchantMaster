@@ -363,20 +363,22 @@ end
 		check(app.ui.calcBanner:GetHeight() == 58 and app.ui.calcCrateModeBtn:GetWidth() == 164, "UIUX-47: calc banner restores wide widths at 1100px")
 	end
 
-	-- UIUX-48: sidebarOptionsHost click-outside catcher & secret-safe ESCAPE dismissal
+	-- UIUX-48 / CORE-006: sidebarOptionsHost uses GLOBAL_MOUSE_DOWN click-outside dismissal (no blocking catcher) & secret-safe ESCAPE dismissal
 	local pop = app.ui.sidebarOptionsHost
-	check(pop and pop._catcher ~= nil and pop.closeIcon ~= nil, "UIUX-48: sidebarOptionsHost has catcher and closeIcon")
+	check(pop and pop._catcher == nil and pop.closeIcon ~= nil, "UIUX-48/CORE-006: sidebarOptionsHost has no blocking catcher and keeps closeIcon")
 	pop:Show()
-	check(pop:IsShown() and pop._catcher:IsShown(), "UIUX-48: showing sidebarOptionsHost shows catcher")
+	check(pop:IsShown(), "UIUX-48/CORE-006: showing sidebarOptionsHost opens popover")
 	local onKey = pop:GetScript("OnKeyDown")
-	check(type(onKey) == "function", "UIUX-48: sidebarOptionsHost has OnKeyDown")
+	check(type(onKey) == "function", "UIUX-48/CORE-006: sidebarOptionsHost has OnKeyDown")
 	local okSecKey = pcall(onKey, pop, secVal)
-	check(okSecKey and pop:IsShown(), "UIUX-48: secret key does not crash or close popover")
+	check(okSecKey and pop:IsShown(), "UIUX-48/CORE-006: secret key does not crash or close popover")
 	onKey(pop, "ESCAPE")
-	check(not pop:IsShown() and not pop._catcher:IsShown(), "UIUX-48: ESCAPE closes sidebarOptionsHost and hides catcher")
+	check(not pop:IsShown(), "UIUX-48/CORE-006: ESCAPE closes sidebarOptionsHost")
 	pop:Show()
-	pop._catcher:Click("LeftButton")
-	check(not pop:IsShown(), "UIUX-48: clicking outside catcher closes sidebarOptionsHost")
+	local onEv = pop:GetScript("OnEvent")
+	check(type(onEv) == "function", "UIUX-48/CORE-006: sidebarOptionsHost has OnEvent for GLOBAL_MOUSE_DOWN")
+	onEv(pop, "GLOBAL_MOUSE_DOWN")
+	check(not pop:IsShown(), "UIUX-48/CORE-006: GLOBAL_MOUSE_DOWN outside closes sidebarOptionsHost")
 
 	-- UIUX-49: outlierSelectedIcon cropped to 0.08..0.92
 	local tc = app.ui.outlierSelectedIcon and app.ui.outlierSelectedIcon._texCoord

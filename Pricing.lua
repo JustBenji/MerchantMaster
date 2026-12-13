@@ -399,15 +399,34 @@ function ns.InvalidateVendorDiscountCache()
 	cachedBarteringRank = nil
 	cachedHonoredDiscount = nil
 	tooltipCraftMemo = {}
+	crateTooltipMemo = {}
 	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
-	if ns._evalCache then
-		ns._evalCache.vendorDiscount = nil
-		ns._evalCache.vendorBuy = {}
+	local ec = ns._evalCache
+	if ec then
+		ec.vendorDiscount = nil
+		ec.vendorBuy = {}
+		ec.reagentCost = {}
+		ec.craftOpt = {}
+		ec.smartCraft = {}
+		ec.candidates = {}
+	end
+	local uiBank = ns.app and ns.app.uiPriceBank
+	if type(uiBank) == "table" and uiBank ~= ec then
+		uiBank.vendorDiscount = nil
+		uiBank.vendorBuy = {}
+		uiBank.reagentCost = {}
+		uiBank.craftOpt = {}
+		uiBank.smartCraft = {}
+		uiBank.candidates = {}
 	end
 	ns.InvalidateReputationOverviewCache()
 	if type(ns.InvalidateProfitSpreadCache) == "function" then
 		ns.InvalidateProfitSpreadCache()
 	end
+	if ns.MP and ns.MP.InvalidateSolveCache then
+		ns.MP.InvalidateSolveCache()
+	end
+	notifyPriceChange("vendor_discount", nil)
 end
 
 local function clearSnapshotOverlayCaches(itemIDs)
@@ -608,6 +627,7 @@ function ns.InvalidateRecipeStateCache()
 end
 
 function ns.InvalidateReputationCache()
+	cachedHonoredDiscount = nil
 	ns.repStateEpoch = (ns.repStateEpoch or 1) + 1
 	ns.InvalidateReputationOverviewCache()
 	if type(ns.InvalidateProfitSpreadCache) == "function" then
@@ -665,10 +685,19 @@ function ns.InvalidateCraftDecisionCache(bank)
 	if type(bank) == "table" then
 		bank.craftOpt = {}
 		bank.smartCraft = {}
+		bank.candidates = {}
 	end
-	if ns._evalCache then
-		ns._evalCache.craftOpt = (type(bank) == "table" and bank.craftOpt) or {}
-		ns._evalCache.smartCraft = (type(bank) == "table" and bank.smartCraft) or {}
+	local ec = ns._evalCache
+	if ec then
+		ec.craftOpt = (type(bank) == "table" and bank.craftOpt) or {}
+		ec.smartCraft = (type(bank) == "table" and bank.smartCraft) or {}
+		ec.candidates = (type(bank) == "table" and bank.candidates) or {}
+	end
+	local uiBank = ns.app and ns.app.uiPriceBank
+	if type(uiBank) == "table" and uiBank ~= bank and uiBank ~= ec then
+		uiBank.craftOpt = {}
+		uiBank.smartCraft = {}
+		uiBank.candidates = {}
 	end
 	ns.InvalidateCrateTooltipCache()
 	tooltipCraftMemo = {}
@@ -726,7 +755,7 @@ function ns.InvalidateItemPrices(itemIDs)
 		ns.InvalidateProfitSpreadCache()
 	end
 	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
-	notifyPriceChange("items", ids)
+	notifyPriceChange("item_prices", ids)
 	return true
 end
 
@@ -737,7 +766,7 @@ end
 local evalOptStack = {}
 
 function ns.PushEvalOpts(opts)
-	if readable(opts) and type(opts) == "table" and (opts.craftableAllChars ~= nil or opts.knownRecipesOnly ~= nil or opts.unlockFilter ~= nil) then
+	if readable(opts) and type(opts) == "table" and (opts.craftableAllChars ~= nil or opts.knownRecipesOnly ~= nil or opts.unlockFilter ~= nil or opts.currentCharOnly ~= nil) then
 		evalOptStack[#evalOptStack + 1] = opts
 		return #evalOptStack
 	end
@@ -760,8 +789,11 @@ function ns.IsAllCharsCraftableActive(opts)
 		end
 	end
 	local top = evalOptStack[#evalOptStack]
-	if readable(top) and type(top) == "table" and top.craftableAllChars ~= nil then
-		return top.craftableAllChars == true
+	if readable(top) and type(top) == "table" then
+		if top.currentCharOnly == true then return false end
+		if top.craftableAllChars ~= nil then
+			return top.craftableAllChars == true
+		end
 	end
 	local db = ns.GetDB()
 	if not db or db.craftableAllChars ~= true then return false end
@@ -5919,9 +5951,11 @@ function ns.InvalidateEvalCrafts(bank)
 	if bank then bank.craftOpt, bank.smartCraft, bank.candidates = {}, {}, {} end
 end
 local function localScanStamp(itemID, econKey)
-	local db = MerchantMasterDB
-	local history = db and db.ahHistory and db.ahHistory[econKey]
-	local lots = db and db.ahLotPrev and db.ahLotPrev[econKey]
+	local db = ns.GetDB()
+	local ahHist = (readable(db) and type(db) == "table" and readable(db.ahHistory) and type(db.ahHistory) == "table") and db.ahHistory or nil
+	local ahLotPrev = (readable(db) and type(db) == "table" and readable(db.ahLotPrev) and type(db.ahLotPrev) == "table") and db.ahLotPrev or nil
+	local history = (ahHist and readable(ahHist[econKey]) and type(ahHist[econKey]) == "table") and ahHist[econKey] or nil
+	local lots = (ahLotPrev and readable(ahLotPrev[econKey]) and type(ahLotPrev[econKey]) == "table") and ahLotPrev[econKey] or nil
 	local ringRaw = history and history[itemID]
 	local ring = (ns.MarketScan and ns.MarketScan.ReadHistory and ns.MarketScan.ReadHistory(ringRaw))
 		or (type(ringRaw) == "table" and ringRaw or nil)
@@ -6732,6 +6766,9 @@ function ns.RecordRecipeYieldRange(spellID, minMade, maxMade)
 			updated = true
 		end
 	end
+	if updated and ns.InvalidateCraftDecisionCache then
+		ns.InvalidateCraftDecisionCache(ns.app and ns.app.uiPriceBank or nil)
+	end
 	return updated
 end
 
@@ -7244,11 +7281,61 @@ end
 local function charOwnsToolItem(toolID, ch, isActive)
 	if not toolID or toolID <= 0 then return false end
 	local tName = ns.ItemName and ns.ItemName(toolID) or nil
-	if type(ch) == "table" and type(tName) == "string" and tName ~= "" then
-		for _, k in ipairs({ "bags", "boundBags", "bank", "mail" }) do
-			local tbl = ch[k]
-			if type(tbl) == "table" and (tonumber(tbl[tName]) or 0) > 0 then
+	if type(tName) ~= "string" or tName == "" then tName = nil end
+	local toolIDStr = tostring(toolID)
+	local function bagMapHasTool(tbl)
+		if not readable(tbl) or type(tbl) ~= "table" then return false end
+		local vNum = tbl[toolID]
+		if vNum ~= nil and readableTradeVal(vNum) and (vNum == true or (tonumber(vNum) or 0) > 0) then
+			return true
+		end
+		local vStr = tbl[toolIDStr]
+		if vStr ~= nil and readableTradeVal(vStr) and (vStr == true or (tonumber(vStr) or 0) > 0) then
+			return true
+		end
+		if tName then
+			local vName = tbl[tName]
+			if vName ~= nil and readableTradeVal(vName) and (vName == true or (tonumber(vName) or 0) > 0) then
 				return true
+			end
+		end
+		return false
+	end
+	local containers = { "bags", "boundBags", "bank", "boundBank", "mail", "gear" }
+	if type(ch) == "table" then
+		for _, k in ipairs(containers) do
+			if bagMapHasTool(ch[k]) then
+				return true
+			end
+		end
+	end
+	local ldb = _G.MerchantMasterLedgerDB
+	local inv = (readable(ldb) and type(ldb) == "table" and readable(ldb.inventory) and type(ldb.inventory) == "table") and ldb.inventory or nil
+	if inv then
+		local snap = nil
+		if isActive and ns.app and readable(ns.app.charKey) and type(ns.app.charKey) == "string" and ns.app.charKey ~= "" then
+			snap = inv[ns.app.charKey]
+		end
+		if not snap and type(ch) == "table" and type(ch.name) == "string" and ch.name ~= "" and type(ch.realm) == "string" and ch.realm ~= "" then
+			snap = inv[ch.name .. "-" .. ch.realm]
+		end
+		if not snap and type(ch) == "table" then
+			local db = ns.GetDB()
+			local chars = db and type(db.chars) == "table" and db.chars or nil
+			if chars then
+				for ck, rec in pairs(chars) do
+					if rec == ch and type(ck) == "string" and inv[ck] then
+						snap = inv[ck]
+						break
+					end
+				end
+			end
+		end
+		if readable(snap) and type(snap) == "table" then
+			for _, k in ipairs(containers) do
+				if bagMapHasTool(snap[k]) then
+					return true
+				end
 			end
 		end
 	end
@@ -7259,6 +7346,12 @@ local function charOwnsToolItem(toolID, ch, isActive)
 		if fn then
 			local ok, cnt = pcall(fn, toolID, true)
 			if ok and readableTradeVal(cnt) and (tonumber(cnt) or 0) > 0 then
+				return true
+			end
+		end
+		if type(_G.IsEquippedItem) == "function" then
+			local okE, eq = pcall(_G.IsEquippedItem, toolID)
+			if okE and readableTradeVal(eq) and eq == true then
 				return true
 			end
 		end
@@ -7273,6 +7366,8 @@ local function checkRecipeKnownOnChar(recipe, ch, pm, isActive)
 	if hasAnyProf and recipe.prof and ns.PROF_BY_KEY[recipe.prof] and not pm[recipe.prof] then
 		return false
 	end
+	local rawSpellID = (readableTradeVal(recipe.spellID) and recipe.spellID) or (readableTradeVal(recipe.s) and recipe.s) or nil
+	local spellID = rawSpellID and tonumber(rawSpellID) or nil
 	local toolID = readableTradeVal(recipe.toolItemID) and tonumber(recipe.toolItemID) or nil
 	if toolID and toolID > 0 then
 		if recipe.prof and ns.PROF_BY_KEY[recipe.prof] then
@@ -7281,7 +7376,6 @@ local function checkRecipeKnownOnChar(recipe, ch, pm, isActive)
 				return false
 			end
 		end
-		local spellID = recipe.spellID
 		if ch and type(ch.knownSpells) == "table" and spellID and ch.knownSpells[spellID] then
 			return true
 		end
@@ -7290,13 +7384,18 @@ local function checkRecipeKnownOnChar(recipe, ch, pm, isActive)
 	if recipe.acqType == "start" and recipe.prof and pm and pm[recipe.prof] then
 		return true
 	end
-	local spellID = recipe.spellID
 	local ec = ns._evalCache
 	local mpDB = ns.GetProfessorDB and ns.GetProfessorDB() or _G.MerchantProfessorDB
 	if isActive then
 		if spellID and spellID > 0 then
-			if IsPlayerSpell and IsPlayerSpell(spellID) then return true end
-			if IsSpellKnown and IsSpellKnown(spellID) then return true end
+			if IsPlayerSpell then
+				local okS, knownS = pcall(IsPlayerSpell, spellID)
+				if okS and readableTradeVal(knownS) and knownS == true then return true end
+			end
+			if IsSpellKnown then
+				local okS, knownS = pcall(IsSpellKnown, spellID)
+				if okS and readableTradeVal(knownS) and knownS == true then return true end
+			end
 			local openTS = getOpenOwnTradeSkillState(pm)
 			if openTS and (not openTS.prof or recipe.prof == openTS.prof) then
 				local live
@@ -7429,6 +7528,7 @@ function ns.IsRecipeKnown(recipe, opts)
 	end
 	return ns.GetRecipeKnownInfo(recipe, opts).known
 end
+ns._baseIsRecipeKnown = ns.IsRecipeKnown
 
 local COOLDOWN_WINDOW_MAP = {
 	[82800]  = { 86400,  "24h" },
@@ -7620,6 +7720,15 @@ local function probeLiveItemCooldown(itemID)
 end
 
 local function isSiblingTransmuteKnown(sibID)
+	if not sibID or sibID <= 0 then return false end
+	if IsPlayerSpell then
+		local okS, knownS = pcall(IsPlayerSpell, sibID)
+		if okS and readableTradeVal(knownS) and knownS == true then return true end
+	end
+	if IsSpellKnown then
+		local okS, knownS = pcall(IsSpellKnown, sibID)
+		if okS and readableTradeVal(knownS) and knownS == true then return true end
+	end
 	local ch = ns.activeChar
 	if ch and type(ch.knownSpells) == "table" and ch.knownSpells[sibID] then
 		return true
@@ -7987,8 +8096,17 @@ function ns.EvaluateCraftAbility(obj, profMap, repState)
 	local hasProf = (playerSkill ~= nil)
 	local anyProfLearned = profMap and (next(profMap) ~= nil) or false
 	local meetsSkill = hasProf and (playerSkill >= reqSkill) or false
-	local knownInfo = ns.GetRecipeKnownInfo and ns.GetRecipeKnownInfo(obj) or nil
-	local known = knownInfo and knownInfo.known or ns.IsRecipeKnown(obj)
+	local knownInfo = (obj.source ~= "gather" and ns.GetRecipeKnownInfo) and ns.GetRecipeKnownInfo(obj) or nil
+	local known
+	if obj.source == "gather" then
+		known = false
+	elseif ns.IsRecipeKnown and ns.IsRecipeKnown ~= ns._baseIsRecipeKnown then
+		known = (ns.IsRecipeKnown(obj) == true)
+	elseif knownInfo ~= nil then
+		known = (knownInfo.known == true)
+	else
+		known = (ns.IsRecipeKnown and ns.IsRecipeKnown(obj) == true) or false
+	end
 	local altTag = formatAltKnownTag(knownInfo)
 
 	local acqType = obj.acqType or (obj.source == "camp" and "camp" or (obj.source == "gather" and "gather" or "trainer"))
@@ -8107,22 +8225,24 @@ function ns.EvaluateCraftAbility(obj, profMap, repState)
 				local list = (type(toolRecs.reagents) == "table" or toolRecs.spellID ~= nil) and { toolRecs } or toolRecs
 				local bestCraftCost = nil
 				evaluatingToolCraftCost = true
-				for i = 1, #list do
-					local toolRec = list[i]
-					if type(toolRec) == "table" and toolRec ~= obj then
-						local toolReags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(toolRec)) or toolRec.reagents
-						if type(toolReags) == "table" and #toolReags > 0 then
-							local ok, craftCost = pcall(ns.ComputeCraftCost, toolReags, toolRec.numMade or 1, toolID)
-							if ok and finiteNumber(craftCost) and craftCost > 0 then
-								if not bestCraftCost or craftCost < bestCraftCost then
-									bestCraftCost = craftCost
+				local okToolLoop = pcall(function()
+					for i = 1, #list do
+						local toolRec = list[i]
+						if type(toolRec) == "table" and toolRec ~= obj then
+							local toolReags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(toolRec)) or toolRec.reagents
+							if type(toolReags) == "table" and #toolReags > 0 then
+								local ok, craftCost = pcall(ns.ComputeCraftCost, toolReags, toolRec.numMade or 1, toolID)
+								if ok and finiteNumber(craftCost) and craftCost > 0 then
+									if not bestCraftCost or craftCost < bestCraftCost then
+										bestCraftCost = craftCost
+									end
 								end
 							end
 						end
 					end
-				end
+				end)
 				evaluatingToolCraftCost = false
-				if bestCraftCost then
+				if okToolLoop and bestCraftCost then
 					recipeAHPrice = bestCraftCost
 					recipeAHSource = "Craft"
 				end
@@ -8876,10 +8996,16 @@ function ns.EvaluateUnlock(profKey, reqSkill, reqRep, favorCost, recipe, profMap
 	end
 	local knownInfo = (recipe and recipe.source ~= "gather" and ns.GetRecipeKnownInfo)
 		and ns.GetRecipeKnownInfo(recipe) or nil
-	local known = (recipe and recipe.source == "gather" and hasProf and meetsSkill)
-		or (knownInfo and knownInfo.known)
-		or (recipe and ns.IsRecipeKnown(recipe))
-		or false
+	local known
+	if recipe and recipe.source == "gather" then
+		known = (hasProf and meetsSkill) and true or false
+	elseif recipe and ns.IsRecipeKnown and ns.IsRecipeKnown ~= ns._baseIsRecipeKnown then
+		known = (ns.IsRecipeKnown(recipe) == true)
+	elseif knownInfo ~= nil then
+		known = (knownInfo.known == true)
+	else
+		known = (recipe and ns.IsRecipeKnown and ns.IsRecipeKnown(recipe) == true) or false
+	end
 	local altTag = formatAltKnownTag(knownInfo)
 	local unlockedNow = known or ((not anyProfLearned or meetsSkill) and meetsRep)
 	local bracket, minCharLevel = ns.SkillRankBracket(reqSkill)
@@ -9397,15 +9523,19 @@ function ns.GetWritPouchInfo(writ)
 end
 
 function ns.GetWritPouchRefund(writ, opts)
-	if opts and opts.includeWritPouch == false then
+	local safeOpts = (readable(opts) and type(opts) == "table") and opts or nil
+	if safeOpts and safeOpts.includeWritPouch == false then
 		return 0
 	end
-	if (not opts or opts.includeWritPouch == nil) and MerchantMasterDB and MerchantMasterDB.includeWritPouch == false then
+	local db = ns.GetDB()
+	local safeDB = (readable(db) and type(db) == "table") and db or nil
+	if (not safeOpts or safeOpts.includeWritPouch == nil) and safeDB and safeDB.includeWritPouch == false then
 		return 0
 	end
-	local custom = (opts and tonumber(opts.writPouchCopper))
-		or (MerchantMasterDB and tonumber(MerchantMasterDB.customWritPouchCopper))
-	if custom and custom >= 0 then
+	local rawOptPouch = safeOpts and readable(safeOpts.writPouchCopper) and safeOpts.writPouchCopper or nil
+	local rawDBPouch = safeDB and readable(safeDB.customWritPouchCopper) and safeDB.customWritPouchCopper or nil
+	local custom = tonumber(rawOptPouch) or tonumber(rawDBPouch)
+	if custom and custom == custom and custom >= 0 and custom < math.huge then
 		return math.floor(custom + 0.5)
 	end
 	local copper = ns.GetWritPouchInfo(writ)
@@ -9796,17 +9926,23 @@ function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
 end
 
 local function buildWritRowsImpl(opts)
-	opts = opts or {}
+	opts = (readable(opts) and type(opts) == "table") and opts or {}
+	local db = ns.GetDB()
+	local safeDB = (readable(db) and type(db) == "table") and db or nil
 	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
 	local needle = rawSearch:lower():match("^%s*(.-)%s*$")
 	local writMode = opts.writMode or "cheapest" -- "cheapest" | "craft" | "buy"
 	local profFilter = opts.profFilter or "all"
 	local unlockFilter = opts.unlockFilter or "all"
-	local zoneFilter = opts.zoneFilter or (MerchantMasterDB and MerchantMasterDB.writZoneFilter) or "all"
-	local statusFilter = opts.statusFilter or (MerchantMasterDB and MerchantMasterDB.writStatusFilter) or "all" -- "all" | "open" | "done"
-	local ownedOnly = (opts.ownedOnly ~= nil) and (opts.ownedOnly == true)
-		or (MerchantMasterDB and MerchantMasterDB.writOwnedOnly == true) or false
-	local writTurnInQueue = opts.writTurnInQueue or (MerchantMasterDB and MerchantMasterDB.writTurnInQueue) or nil
+	local zoneFilter = opts.zoneFilter or (safeDB and readable(safeDB.writZoneFilter) and safeDB.writZoneFilter) or "all"
+	local statusFilter = opts.statusFilter or (safeDB and readable(safeDB.writStatusFilter) and safeDB.writStatusFilter) or "all" -- "all" | "open" | "done"
+	local ownedOnly
+	if opts.ownedOnly ~= nil then
+		ownedOnly = (opts.ownedOnly == true)
+	else
+		ownedOnly = (safeDB and readable(safeDB.writOwnedOnly) and safeDB.writOwnedOnly == true) or false
+	end
+	local writTurnInQueue = opts.writTurnInQueue or (safeDB and readable(safeDB.writTurnInQueue) and safeDB.writTurnInQueue) or nil
 	local counts = opts.ownedCounts or {}
 	local profMap = opts.profMap or ns.GetPlayerProfessions()
 	local repState = opts.repState or ns.GetMerchantReputation()
@@ -9827,8 +9963,14 @@ local function buildWritRowsImpl(opts)
 			writOwned = tonumber(writBreakdown.total) or 0
 		elseif opts.writOwnedCounts and tonumber(opts.writOwnedCounts[writ.itemID]) then
 			writOwned = tonumber(opts.writOwnedCounts[writ.itemID]) or 0
-		elseif ns.BagCount then
-			writOwned = tonumber(ns.BagCount(writ.itemID)) or 0
+		elseif ns.app and type(ns.app.getBagCountByID) == "function" then
+			writOwned = tonumber(ns.app.getBagCountByID(writ.itemID)) or 0
+		elseif _G.C_Item and type(_G.C_Item.GetItemCount) == "function" then
+			local okCnt, cnt = pcall(_G.C_Item.GetItemCount, writ.itemID, true)
+			writOwned = (okCnt and readable(cnt) and tonumber(cnt)) or 0
+		elseif type(_G.GetItemCount) == "function" then
+			local okCnt, cnt = pcall(_G.GetItemCount, writ.itemID, true)
+			writOwned = (okCnt and readable(cnt) and tonumber(cnt)) or 0
 		end
 		if writOwned > 0 then
 			ownedWritTypes = ownedWritTypes + 1
@@ -10636,7 +10778,8 @@ local function buildForgedDeliveryRowsImpl(opts)
 	local rows = {}
 	local bestSelfFunded, bestBanked
 	local selfFundedAvailableCount, bankedAvailableCount = 0, 0
-	local needle = (opts.search or ""):lower():match("^%s*(.-)%s*$")
+	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+	local needle = rawSearch:lower():match("^%s*(.-)%s*$") or ""
 	local tierFilter = opts.tierFilter or "all"
 	local qualityFilter = opts.qualityFilter or "all"
 	local quality = tonumber(qualityFilter)
@@ -10652,9 +10795,10 @@ local function buildForgedDeliveryRowsImpl(opts)
 		if (tierFilter == "all" or row.tier == tierFilter)
 			and (qualityFilter == "all" or row.quality == quality)
 			and (not opts.availableOnly or row.available)
-			and (needle == "" or row.crateFullName:lower():find(needle, 1, true)
-				or row.crateName:lower():find(needle, 1, true)
-				or (row.tier and row.tier:lower():find(needle, 1, true))) then
+			and (needle == ""
+				or (type(row.crateFullName) == "string" and row.crateFullName:lower():find(needle, 1, true))
+				or (type(row.crateName) == "string" and row.crateName:lower():find(needle, 1, true))
+				or (type(row.tier) == "string" and row.tier:lower():find(needle, 1, true))) then
 			rows[#rows + 1] = row
 			if row.selfFundedNetCost ~= nil then selfFundedAvailableCount = selfFundedAvailableCount + 1 end
 			if row.bankedNetCost ~= nil then bankedAvailableCount = bankedAvailableCount + 1 end
@@ -10892,7 +11036,10 @@ local function buildReputationOverviewImpl(opts)
 					or (unlockFilter == "locked" and not unlockedNow)
 				if ufPass then
 					local disp = ns.ItemName(sp.itemID, sp.name)
-					if needle == "" or disp:lower():find(needle, 1, true) or sp.category:lower():find(needle, 1, true) or sp.note:lower():find(needle, 1, true) then
+					if needle == ""
+						or (type(disp) == "string" and disp:lower():find(needle, 1, true))
+						or (type(sp.category) == "string" and sp.category:lower():find(needle, 1, true))
+						or (type(sp.note) == "string" and sp.note:lower():find(needle, 1, true)) then
 						rankCounts[0] = (rankCounts[0] or 0) + 1
 						rankCounts[sp.rep] = (rankCounts[sp.rep] or 0) + 1
 						if rankFilter == 0 or sp.rep == rankFilter then
@@ -10941,7 +11088,10 @@ local function buildReputationOverviewImpl(opts)
 			-- 1. Crafted output / recipe unlock row
 			if ns.MatchesGlobalFilters(recipe.prof, unlock, profFilter, unlockFilter) then
 				local disp = recipe.outputItemID and ns.ItemName(recipe.outputItemID, recipe.name) or recipe.name
-				if needle == "" or disp:lower():find(needle, 1, true) or recipe.recipeName:lower():find(needle, 1, true) or recipe.prof:lower():find(needle, 1, true) then
+				if needle == ""
+					or (type(disp) == "string" and disp:lower():find(needle, 1, true))
+					or (type(recipe.recipeName) == "string" and recipe.recipeName:lower():find(needle, 1, true))
+					or (type(recipe.prof) == "string" and recipe.prof:lower():find(needle, 1, true)) then
 					rankCounts[0] = (rankCounts[0] or 0) + 1
 					rankCounts[effRep] = (rankCounts[effRep] or 0) + 1
 					if rankFilter == 0 or effRep == rankFilter then
@@ -11011,7 +11161,11 @@ local function buildReputationOverviewImpl(opts)
 					or (unlockFilter == "known" and unlock.known)
 				if profMatch and ufPass then
 					local rDisp = ns.ItemName(recipe.recipeItemID, recipe.recipeName or recipe.name)
-					if needle == "" or rDisp:lower():find(needle, 1, true) or recipe.name:lower():find(needle, 1, true) or recipe.prof:lower():find(needle, 1, true) or ("recipe"):find(needle, 1, true) then
+					if needle == ""
+						or (type(rDisp) == "string" and rDisp:lower():find(needle, 1, true))
+						or (type(recipe.name) == "string" and recipe.name:lower():find(needle, 1, true))
+						or (type(recipe.prof) == "string" and recipe.prof:lower():find(needle, 1, true))
+						or ("recipe"):find(needle, 1, true) then
 						rankCounts[0] = (rankCounts[0] or 0) + 1
 						rankCounts[effRep] = (rankCounts[effRep] or 0) + 1
 						if rankFilter == 0 or effRep == rankFilter then
@@ -11379,7 +11533,8 @@ function ns.BuildCrateTooltipData(target, opts)
 	local subCraftOverrides = opts.subCraftOverrides
 	local forgedMode = (opts.forgedMode == "banked") and "banked" or "self_funded"
 	local humanDiplomacy = opts.humanDiplomacy
-	local priceVersion = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 1
+	local priceVersion = (ns.GetPriceDataRevision and ns.GetPriceDataRevision())
+		or ((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 1)
 	local priceSource = (ns.GetEffectivePriceSource and ns.GetEffectivePriceSource()) or (db and db.priceSource) or "auto"
 	local rawEconOpt = opts.economy
 	local econInfo = ns.CurrentEconomyInfo()
@@ -11418,6 +11573,9 @@ function ns.BuildCrateTooltipData(target, opts)
 	local sigRest = table.concat({
 		dynamicSig,
 		tostring(priceVersion),
+		tostring(ns.priceItemRevision or 1),
+		tostring(ns.recipeStateEpoch or 1),
+		tostring(ns.repStateEpoch or 1),
 		tostring(priceSource),
 		ownershipSig,
 		tostring(crateMode),
@@ -11430,6 +11588,10 @@ function ns.BuildCrateTooltipData(target, opts)
 		tostring(opts.favorCrateID or ""),
 		tostring(opts.craftableAllChars or ""),
 		tostring(opts.knownRecipesOnly or ""),
+		tostring(opts.unlockFilter or "all"),
+		tostring(opts.profFilter or "all"),
+		tostring(opts.currentCharOnly or ""),
+		serializeMemoMap(db and db.rewards),
 	}, "\031")
 
 	local cached = crateTooltipMemo[targetKey]
@@ -11450,15 +11612,11 @@ function ns.BuildCrateTooltipData(target, opts)
 		end
 		ns.BeginEval()
 
-		local profMap = opts.profMap or ns.GetPlayerProfessions()
-		local repState = opts.repState or ns.GetMerchantReputation()
 		local evalOpts = {
 			crateMode = crateMode,
 			subCraftMode = subCraftMode,
 			subCraftOverrides = subCraftOverrides,
 			ownedCounts = opts.ownedCounts,
-			profMap = profMap,
-			repState = repState,
 			forgedMode = forgedMode,
 			humanDiplomacy = humanDiplomacy,
 			favorCrateKey = opts.favorCrateKey,
@@ -11470,6 +11628,10 @@ function ns.BuildCrateTooltipData(target, opts)
 			currentCharOnly = opts.currentCharOnly,
 		}
 		evalTok = ns.PushEvalOpts(evalOpts)
+		local profMap = opts.profMap or ns.GetPlayerProfessions()
+		local repState = opts.repState or ns.GetMerchantReputation()
+		evalOpts.profMap = profMap
+		evalOpts.repState = repState
 
 		local activeEcon = ns.CurrentEconomyInfo()
 		local economyLabel = activeEcon and (activeEcon.label or activeEcon.effectiveKey) or ""

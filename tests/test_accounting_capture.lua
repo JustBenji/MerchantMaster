@@ -3268,5 +3268,290 @@ do
     ns.Capture.InstallHooks()
 end
 
+-- P0 Regressions: AN-008, AN-009, AN-010, AN-015, AN-016
+do
+    local origLedger = _G.MerchantMasterLedgerDB
+    local origHostDB = _G.MerchantMasterDB
+    local origApp = host.app
+    local origTimer = _G.C_Timer
+    local origMoney = _G.GetMoney
+    local origCAH = _G.C_AuctionHouse
+    local origCContainer = _G.C_Container
+    local origPickup = _G.PickupContainerItem
+    local origSellCursor = _G.SellCursorItem
+    local origCursorInfo = _G.GetCursorInfo
+    local origMerchant = _G.MerchantFrame
+    local origRepairCost = _G.GetRepairAllCost
+    local origRepairAll = _G.RepairAllItems
+    local origDurability = _G.GetInventoryItemDurability
+    local origCItem = _G.C_Item
+    local origGetItemInfo = _G.GetItemInfo
+    local origGetItemInfoInst = _G.GetItemInfoInstant
+    local origUnitName = _G.UnitName
+    local origGetPlayerTradeMoney = _G.GetPlayerTradeMoney
+    local origGetTargetTradeMoney = _G.GetTargetTradeMoney
+    local origGetNumTradeSlots = _G.GetNumTradeSlots
+    local origGetTradePlayerItemInfo = _G.GetTradePlayerItemInfo
+    local origGetTradePlayerItemLink = _G.GetTradePlayerItemLink
+    local origGetTradeTargetItemInfo = _G.GetTradeTargetItemInfo
+    local origGetTradeTargetItemLink = _G.GetTradeTargetItemLink
+    local origGetItemCount = _G.GetItemCount
+    local origValWealth = ns.Capture.ValueWealthItem
+    local origValListed = ns.Capture.ValueListedLots
+
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    _G.MerchantMasterDB = {
+        chars = {
+            ["Normal-Horde-Forever-Main"] = { name = "Main", economy = "Normal-Horde", bags = {} },
+            ["Normal-Horde-Forever-OwnAlt"] = { name = "OwnAlt", economy = "Normal-Horde", bags = {} },
+        },
+        itemIDs = {},
+    }
+    host.app = { charKey = "Normal-Horde-Forever-Main", char = _G.MerchantMasterDB.chars["Normal-Horde-Forever-Main"] }
+    ns.Store.Init()
+
+    -- AN-008: QueueWealthSnapshot records at most 1 error across multiple failing chunks, wraps done in safeCall, clears _snapshotRunning only in done
+    local snapBagMap = {}
+    for idx = 1, 60 do
+        local nm = "Item" .. idx
+        snapBagMap[nm] = 1
+        _G.MerchantMasterDB.itemIDs[nm] = 50000 + idx
+    end
+    host.app.char.bags = snapBagMap
+    local timerQueue = {}
+    _G.C_Timer = { After = function(_, fn) timerQueue[#timerQueue + 1] = fn end }
+    _G.GetMoney = function() return 10000 end
+    ns.Capture.ValueWealthItem = function() error("synthetic chunk fault") end
+    ns.Capture._snapshotSignature = nil
+    ns.Capture._snapshotRunning = nil
+    local okQ = pcall(ns.Capture.QueueWealthSnapshot, { force = true })
+    check(okQ, "AN-008: async QueueWealthSnapshot catches slice fault")
+    eq(ns.Capture._snapshotRunning, true, "AN-008: _snapshotRunning stays true until done finishes remaining chunks")
+    while #timerQueue > 0 do
+        local fn = table.remove(timerQueue, 1)
+        fn()
+    end
+    eq(ns.Capture._snapshotRunning, nil, "AN-008: _snapshotRunning cleared in done after failed async run")
+    eq(ns.Store.db.stats.errors.SNAPSHOT or 0, 1,
+        "AN-008: multi-chunk snapshot failure records at most 1 SNAPSHOT error")
+    check(not ns.Store.IsDisabled("SNAPSHOT"), "AN-008: single failed snapshot does not trip 5-error circuit breaker")
+
+    -- AN-008: done() ValueListedLots error caught cleanly by safeCall without throwing on timer
+    ns.Store.db.stats.errors.SNAPSHOT = nil
+    ns.Capture.ValueWealthItem = function() return 100, "Test" end
+    ns.Capture.ValueListedLots = function() error("synthetic listed fault") end
+    ns.Capture._snapshotSignature = nil
+    ns.Capture.QueueWealthSnapshot({ force = true })
+    local doneOk = true
+    while #timerQueue > 0 do
+        local fn = table.remove(timerQueue, 1)
+        local okStep = pcall(fn)
+        if not okStep then doneOk = false end
+    end
+    check(doneOk, "AN-008: async done() error is caught by safeCall (no uncaught timer error)")
+    eq(ns.Capture._snapshotRunning, nil, "AN-008: _snapshotRunning cleared on done() error")
+    eq(ns.Store.db.stats.errors.SNAPSHOT or 0, 1,
+        "AN-008: done() fault records 1 SNAPSHOT error")
+    ns.Capture.ValueWealthItem = origValWealth
+    ns.Capture.ValueListedLots = origValListed
+    host.app.char.bags = {}
+    ns.Store.db.stats.errors.SNAPSHOT = nil
+
+    -- AN-009: Wealth backfill error inside immediate AND async stepJob resets bf.running so future non-forced schedules succeed
+    _G.C_Timer = nil
+    local savedSaveHist = ns.Store.SaveHistoricalIntradayPoint
+    ns.Store.SaveHistoricalIntradayPoint = function() error("synthetic backfill fault") end
+    ns.Store.db.snaps["Normal-Horde-Forever-Main"] = {
+        [ns.Store.DayKey()] = { gold = 10000, items = 0, listed = 0, econ = "Normal-Horde" },
+    }
+    ns.Store.db.wealth["Normal-Horde-Forever-Main"] = {
+        at = ns.Store.Now(), econ = "Normal-Horde",
+        cats = { bags = {}, bank = {}, mail = {}, gear = {}, listed = {} },
+    }
+    local okBF1 = pcall(ns.Capture.ScheduleWealthHistoryBackfill, { immediate = true, force = true })
+    eq(okBF1, false, "AN-009: immediate backfill re-raises synthetic fault")
+    -- Test async stepJob error path too
+    local bfTimers = {}
+    _G.C_Timer = { After = function(_, fn) bfTimers[#bfTimers + 1] = fn end }
+    local okSchedAsync, reasonAsync = ns.Capture.ScheduleWealthHistoryBackfill({ delay = 0 })
+    check(okSchedAsync == true and reasonAsync ~= "already_scheduled",
+        "AN-009: bf.running reset after immediate error so next non-forced schedule succeeds (got " .. tostring(reasonAsync) .. ")")
+    while #bfTimers > 0 do
+        local fn = table.remove(bfTimers, 1)
+        fn()
+    end
+    ns.Store.SaveHistoricalIntradayPoint = savedSaveHist
+    ns.Store.db.stats.errors.SNAPSHOT = nil
+    local okSchedAfterAsync, reasonAfterAsync = ns.Capture.ScheduleWealthHistoryBackfill({ delay = 0 })
+    check(okSchedAfterAsync == true and reasonAfterAsync ~= "already_scheduled",
+        "AN-009: bf.running reset after async stepJob error so subsequent non-forced schedule is not stuck on already_scheduled (got " .. tostring(reasonAfterAsync) .. ")")
+    while #bfTimers > 0 do
+        local fn = table.remove(bfTimers, 1)
+        fn()
+    end
+    _G.C_Timer = nil
+
+    -- AN-010: PLAYER_MONEY repair & buyback advance ws3.lastMoney so playerMoney() does not double-book
+    local curCash = 10000
+    _G.GetMoney = function() return curCash end
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY") -- baseline ws3.lastMoney = 10000
+    local durVal = 50
+    _G.GetInventoryItemDurability = function() return durVal, 100 end
+    _G.GetRepairAllCost = function() return 500 end
+    _G.RepairAllItems = function() durVal = 100; curCash = curCash - 500 end
+    _G.MerchantFrame = { IsShown = function() return true end }
+    ns.Capture.InstallHooks()
+    -- Seed a pending vendor buy that would wrongly consume a stale -500 delta if confirmRepair didn't advance ws3.lastMoney
+    local buyMerch = function() end
+    _G.BuyMerchantItem = buyMerch
+    _G.GetMerchantItemLink = function() return "|Hitem:2447|h[Peacebloom]|h" end
+    _G.GetMerchantItemInfo = function() return "Peacebloom", nil, 500, 1, 1, true end
+    ns.Capture.InstallHooks()
+    _G.BuyMerchantItem(1, 1)
+    _G.RepairAllItems(false)
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local todayRows = (ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}
+    local repairCnt, vbuyCnt = 0, 0
+    for _, r in ipairs(todayRows) do
+        if r.type == "REPAIR" then repairCnt = repairCnt + 1 end
+        if r.type == "VENDOR_BUY" then vbuyCnt = vbuyCnt + 1 end
+    end
+    eq(repairCnt, 1, "AN-010: confirmRepair records 1 REPAIR transaction")
+    eq(vbuyCnt, 0, "AN-010: confirmRepair advances ws3.lastMoney so playerMoney() does NOT double-book VENDOR_BUY")
+
+    -- AN-015: queuePost nil-safe when C_AuctionHouse == nil, legacy _G.PickupContainerItem fallback, deterministic destroyItems
+    _G.C_Container = nil
+    _G.GetContainerItemID = function(bag, slot) if bag == 0 and slot == 3 then return 2447 end end
+    _G.GetContainerItemInfo = function(bag, slot) if bag == 0 and slot == 3 then return nil, 4, nil, nil, nil, nil, "|Hitem:2447|h[Peacebloom]|h" end end
+    _G.PickupContainerItem = function() end
+    _G.SellCursorItem = function() end
+    _G.GetCursorInfo = function() return nil end
+    ns.Capture.InstallHooks()
+    _G.PickupContainerItem(0, 3)
+    _G.SellCursorItem()
+    curCash = curCash + 40
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local vsellFound = false
+    for _, r in ipairs((ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}) do
+        if r.type == "VENDOR_SELL" and r.itemID == 2447 and r.qty == 4 then vsellFound = true end
+    end
+    check(vsellFound, "AN-015: legacy _G.PickupContainerItem fallback populates cursorItem for SellCursorItem")
+
+    -- AN-015: destroyItems deterministically chooses valid DE armor/weapon over consumable and sorts gained by itemID
+    local bagStep = 1
+    _G.C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 0 and 4 or 0 end,
+        GetContainerItemInfo = function(bag, slot)
+            if bag ~= 0 then return nil end
+            if bagStep == 1 then
+                if slot == 1 then return { itemID = 1001, stackCount = 1 } end -- consumable (lower ID)
+                if slot == 2 then return { itemID = 2002, stackCount = 1 } end -- green weapon (valid DE source!)
+            else
+                if slot == 1 then return { itemID = 11178, stackCount = 1 } end -- shard
+                if slot == 2 then return { itemID = 10940, stackCount = 2 } end -- dust (lower ID)
+            end
+            return nil
+        end,
+    }
+    _G.C_Item = {
+        GetItemInfoInstant = function(id)
+            if id == 1001 then return id, "Consumable", "Potion", "", 0, 0, 0 end -- classID 0
+            if id == 2002 then return id, "Weapon", "Daggers", "", 0, 2, 15 end -- classID 2 (Weapon)
+            return id
+        end,
+        GetItemInfo = function(id)
+            if id == 1001 then return "Potion", nil, 1, 1, 1, "Consumable", "Potion", 20, "", 0, 0, 0, 0 end
+            if id == 2002 then return "Green Dagger", nil, 2, 20, 1, "Weapon", "Daggers", 1, "", 0, 0, 2, 15 end
+        end,
+    }
+    ns.Store.AddBasis("Normal-Horde", 2002, 1, 1000)
+    ns.Capture.OnEvent(nil, "UNIT_SPELLCAST_SUCCEEDED", "player", "cast1", 13262)
+    bagStep = 2
+    ns.Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    local deBroken, deRecvOrder = nil, {}
+    for _, r in ipairs((ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}) do
+        if r.type == "DISENCHANT_BROKEN" then deBroken = r end
+        if r.type == "DISENCHANT_RECEIVE" then deRecvOrder[#deRecvOrder + 1] = r.itemID end
+    end
+    check(deBroken ~= nil and deBroken.itemID == 2002, "AN-015: destroyItems prefers valid DE Weapon (2002) over lower-ID Consumable (1001)")
+    check(#deRecvOrder == 2 and deRecvOrder[1] == 10940 and deRecvOrder[2] == 11178,
+        "AN-015: destroyItems processes gained DE outputs in deterministic sorted itemID order")
+
+    -- AN-016: Own-alt trade sets boolean internal = true on MONEY_TRANSFER, TRADE_BUY, and TRADE_SELL
+    local invCount = 10
+    _G.C_Item = { GetItemCount = function() return invCount end }
+    _G.GetItemCount = function() return invCount end
+    _G.UnitName = function(u) return u == "NPC" and "OwnAlt" or "Main" end
+    _G.GetPlayerTradeMoney = function() return 1000 end
+    _G.GetTargetTradeMoney = function() return 0 end
+    _G.GetNumTradeSlots = function() return 0 end
+    _G.GetTradePlayerItemInfo = function() return nil end
+    _G.GetTradePlayerItemLink = function() return nil end
+    _G.GetTradeTargetItemInfo = function() return nil end
+    _G.GetTradeTargetItemLink = function() return nil end
+    ns.Capture.OnEvent(nil, "TRADE_SHOW")
+    ns.Capture.OnEvent(nil, "TRADE_MONEY_CHANGED")
+    ns.Capture.OnEvent(nil, "TRADE_ACCEPT_UPDATE", 1, 1)
+    curCash = curCash - 1000
+    ns.Capture.OnEvent(nil, "UI_INFO_MESSAGE", 0, "Trade complete.")
+    local mtRow
+    for _, r in ipairs((ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}) do
+        if r.type == "MONEY_TRANSFER" and r.where == "Trade" then mtRow = r end
+    end
+    check(mtRow ~= nil and mtRow.extra.internal == true, "AN-016: own-alt MONEY_TRANSFER stamps boolean internal == true (not charKey string)")
+
+    -- Own-alt item trade (TRADE_BUY + TRADE_SELL)
+    _G.GetPlayerTradeMoney = function() return 0 end
+    _G.GetTargetTradeMoney = function() return 0 end
+    _G.GetNumTradeSlots = function() return 1 end
+    _G.GetTradePlayerItemInfo = function(i) if i == 1 then return "Silk Cloth", nil, 2 end end
+    _G.GetTradePlayerItemLink = function(i) if i == 1 then return "|Hitem:4306|h[Silk Cloth]|h" end end
+    _G.GetTradeTargetItemInfo = function(i) if i == 1 then return "Peacebloom", nil, 3 end end
+    _G.GetTradeTargetItemLink = function(i) if i == 1 then return "|Hitem:2447|h[Peacebloom]|h" end end
+    ns.Capture.OnEvent(nil, "TRADE_SHOW")
+    ns.Capture.OnEvent(nil, "TRADE_PLAYER_ITEM_CHANGED", 1)
+    ns.Capture.OnEvent(nil, "TRADE_TARGET_ITEM_CHANGED", 1)
+    ns.Capture.OnEvent(nil, "TRADE_ACCEPT_UPDATE", 1, 1)
+    ns.Capture.OnEvent(nil, "UI_INFO_MESSAGE", 0, "Trade complete.")
+    local tbRow, tsRow
+    for _, r in ipairs((ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}) do
+        if r.type == "TRADE_BUY" and r.itemID == 2447 then tbRow = r end
+        if r.type == "TRADE_SELL" and r.itemID == 4306 then tsRow = r end
+    end
+    check(tbRow ~= nil and tbRow.extra.internal == true, "AN-016: own-alt TRADE_BUY stamps boolean internal == true")
+    check(tsRow ~= nil and tsRow.extra.internal == true, "AN-016: own-alt TRADE_SELL stamps boolean internal == true")
+
+    _G.MerchantMasterLedgerDB = origLedger
+    _G.MerchantMasterDB = origHostDB
+    host.app = origApp
+    _G.C_Timer = origTimer
+    _G.GetMoney = origMoney
+    _G.C_AuctionHouse = origCAH
+    _G.C_Container = origCContainer
+    _G.PickupContainerItem = origPickup
+    _G.SellCursorItem = origSellCursor
+    _G.GetCursorInfo = origCursorInfo
+    _G.MerchantFrame = origMerchant
+    _G.GetRepairAllCost = origRepairCost
+    _G.RepairAllItems = origRepairAll
+    _G.GetInventoryItemDurability = origDurability
+    _G.C_Item = origCItem
+    _G.GetItemInfo = origGetItemInfo
+    _G.GetItemInfoInstant = origGetItemInfoInst
+    _G.UnitName = origUnitName
+    _G.GetPlayerTradeMoney = origGetPlayerTradeMoney
+    _G.GetTargetTradeMoney = origGetTargetTradeMoney
+    _G.GetNumTradeSlots = origGetNumTradeSlots
+    _G.GetTradePlayerItemInfo = origGetTradePlayerItemInfo
+    _G.GetTradePlayerItemLink = origGetTradePlayerItemLink
+    _G.GetTradeTargetItemInfo = origGetTradeTargetItemInfo
+    _G.GetTradeTargetItemLink = origGetTradeTargetItemLink
+    _G.GetItemCount = origGetItemCount
+    ns.Capture.ValueWealthItem = origValWealth
+    ns.Capture.ValueListedLots = origValListed
+    ns.Store.Init()
+    ns.Capture.InstallHooks()
+end
+
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

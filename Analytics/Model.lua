@@ -58,7 +58,11 @@ local function sortRows(rows,less)
         width=width*2
     end
 end
-local function isSecret(v) return _G.issecretvalue and _G.issecretvalue(v) == true end
+local function isSecret(v)
+    if _G.issecretvalue and _G.issecretvalue(v) == true then return true end
+    if type(v) == "table" and _G.issecrettable and _G.issecrettable(v) == true then return true end
+    return false
+end
 local function finiteNum(v)
     if isSecret(v) then return nil end
     local n = tonumber(v)
@@ -725,7 +729,22 @@ local function buildCharWealthDetail(char,snap)
             appendLiveListed(char,liveCats,charEcon)
         end)
         if h and h.EndEval then h.EndEval() end
-        if not okStored then error(errStored,0) end
+        if not okStored then
+            local fallbackCats={bags={},bank={},mail={},gear={},listed={}}
+            for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+                local deduped=dedupeWealthList(stored.cats[catKey],catKey)
+                local dst=fallbackCats[catKey]
+                for _,it in ipairs(deduped) do
+                    if type(it)=="table" then
+                        local copy={}; for k,v in pairs(it) do copy[k]=v end
+                        dst[#dst+1]=copy
+                    end
+                end
+                tsort(dst,function(a,b) if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end; return tostring(a.name or "")<tostring(b.name or "") end)
+            end
+            pcall(appendLiveListed,char,fallbackCats,charEcon)
+            return {at=stored.at,econ=stored.econ or charEcon,cats=fallbackCats,revalued=false}
+        end
         return {at=stored.at,econ=stored.econ or charEcon,cats=liveCats,revalued=canValue}
     end
     local charTbl=type(hostDB.chars)=="table" and hostDB.chars[char] or nil
@@ -1093,7 +1112,16 @@ local function revalueStoredWealthTotal(char,snap)
         end
     end)
     if h and h.EndEval then h.EndEval() end
-    if not okRev then error(errRev,0) end
+    if not okRev then
+        local storedSum=0
+        for _,catKey in ipairs({"bags","bank","mail","gear"}) do
+            local deduped=dedupeWealthList(stored.cats[catKey],catKey)
+            for _,it in ipairs(deduped) do
+                if type(it)=="table" then storedSum=storedSum+(tonumber(it.total) or 0) end
+            end
+        end
+        return storedSum,false
+    end
     return sum,canValue
 end
 local function hasInventoryData(inv)
@@ -1293,7 +1321,13 @@ local function portfolio(f,from,to,seriesOnly)
             end
         end)
         if h and h.EndEval then h.EndEval() end
-        if not okSer then error(errSer,0) end
+        if not okSer then
+            local fallbackLatest=series[#series] or {}
+            headGold=fallbackLatest.gold or 0
+            headItems=fallbackLatest.items or 0
+            headListed=fallbackLatest.listed or 0
+            headListedAsk=0
+        end
         local headTotal=headGold+headItems+headListed
         if #series>0 and series[#series].day==todayKey then
             series[#series].gold=headGold; series[#series].items=headItems; series[#series].listed=headListed; series[#series].total=headTotal
@@ -1437,7 +1471,9 @@ local function portfolio(f,from,to,seriesOnly)
     end
     end)
     if hFull and hFull.EndEval then hFull.EndEval() end
-    if not okFull then error(errFull,0) end
+    if not okFull then
+        reconciledSynthetic=false
+    end
     for _,cat in ipairs(categories) do
         tsort(cat.items,function(a,b)
             if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end
@@ -2212,7 +2248,7 @@ end
 local function ledgerCacheKey(filters)
     local h=H()
     local priceRev=tostring((h and h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h and h.priceCacheEpoch) or 0)
-    return tconcat({tostring(Store.version),priceRev,tostring(filters.char),tostring(filters.econ),tostring(filters.faction),filterSetKey(filters.chars),tostring(filters.period),tostring(filters.type),tostring(filters.ledgerPreset),tostring(filters.zone),tostring(filters.search),filterSetKey(filters.sources or filters.source),filterSetKey(filters.types),tostring(filters.minRarity),filterSetKey(filters.rarities),tostring(filters.prof or filters.group),tostring(filters.coalesce)},"|")
+    return tconcat({tostring(Store.accountingVersion or Store.version),tostring(Store.DayKey()),priceRev,tostring(filters.char),tostring(filters.econ),tostring(filters.faction),filterSetKey(filters.chars),tostring(filters.period),tostring(filters.type),tostring(filters.ledgerPreset),tostring(filters.zone),tostring(filters.search),filterSetKey(filters.sources or filters.source),filterSetKey(filters.types),tostring(filters.minRarity),filterSetKey(filters.rarities),tostring(filters.prof or filters.group),tostring(filters.coalesce)},"|")
 end
 local function hydrateLedgerRow(r)
     local extra=r.extra or {}; local cp=extra.buyer or extra.seller or extra.counterparty or ""
@@ -2380,7 +2416,11 @@ function Model.PrepareTooltipIndexes(done)
     local key,econ=tooltipIndexKey()
     if tooltipIndexes and tooltipIndexes.key==key then done(true); return end
     if prepareCallbacks and prepareKey==key then prepareCallbacks[#prepareCallbacks+1]=done; return end
+    local staleCallbacks=prepareCallbacks
     prepareKey=key; prepareCallbacks={done}
+    if staleCallbacks then
+        for _,callback in ipairs(staleCallbacks) do if callback then callback(false) end end
+    end
     local callbacks=prepareCallbacks
     local indexes={key=key}
     local worker=coroutine.create(function()
@@ -2389,7 +2429,11 @@ function Model.PrepareTooltipIndexes(done)
     end)
     local function step()
         if prepareCallbacks~=callbacks then return end
-        if tooltipIndexKey()~=key then prepareCallbacks=nil; return end
+        if tooltipIndexKey()~=key then
+            prepareCallbacks=nil
+            for _,callback in ipairs(callbacks) do if callback then callback(false) end end
+            return
+        end
         preparer=worker; workCount=0; Store._prepareCheckpoint=function() coroutine.yield() end
         local ok,err=coroutine.resume(worker)
         preparer=nil; Store._prepareCheckpoint=nil
@@ -2427,10 +2471,30 @@ local function getCachedItemRow(id,f,itemLevel,variant)
     return (cached.byItemID and cached.byItemID[id]) or false
 end
 function Model.GetItemDetail(itemKey,filters)
-    filters=filters or {}; local keyText=tostring(type(itemKey)=="table" and itemKey.itemID or itemKey or "")
-    local id=tonumber(type(itemKey)=="table" and itemKey.itemID) or tonumber(keyText:match("item:(%d+)")) or tonumber(keyText:match("^(%d+)[|:]")) or tonumber(keyText)
-    local itemLevel=tonumber(type(itemKey)=="table" and itemKey.itemLevel) or tonumber(filters.itemLevel)
-    local variant=(type(itemKey)=="table" and (itemKey.variant or itemKey.itemString)) or keyText:match("^%d+[|:](.+)$") or filters.variant
+    if isSecret(itemKey) then return nil end
+    filters=(type(filters)=="table" and not isSecret(filters)) and filters or {}
+    local rawItemID, rawLevel, rawVar
+    if type(itemKey)=="table" then
+        local fid=itemKey.itemID
+        if isSecret(fid) then return nil end
+        rawItemID=fid
+        local flvl=itemKey.itemLevel
+        if not isSecret(flvl) then rawLevel=flvl end
+        local fv=itemKey.variant
+        if isSecret(fv) then fv=nil end
+        if fv==nil then
+            local fs=itemKey.itemString
+            if not isSecret(fs) then fv=fs end
+        end
+        rawVar=fv
+    end
+    local keyText=tostring(rawItemID~=nil and rawItemID or (type(itemKey)~="table" and itemKey) or "")
+    local id=tonumber(rawItemID) or tonumber(keyText:match("item:(%d+)")) or tonumber(keyText:match("^(%d+)[|:]")) or tonumber(keyText)
+    local itemLevel=tonumber(rawLevel) or finiteNum(filters.itemLevel)
+    local filterVar
+    local rawFilterVar=filters.variant
+    if not isSecret(rawFilterVar) then filterVar=rawFilterVar end
+    local variant=rawVar or keyText:match("^%d+[|:](.+)$") or filterVar
     if not id then return nil end
 
     local statsFilters={}; for k,v in pairs(filters) do statsFilters[k]=v end
@@ -2842,13 +2906,16 @@ function Model.GetInventoryMatrix(filters)
         local id=src.itemID; local unit=0; local h=hInv; local mmdb=mmdbInv; local source=filters.valSource or (mmdb and mmdb.anInvPriceSource) or "market"
         local ahQty=tonumber(src.ah) or 0
         local ahUnit=nil
-        if source=="vendor" then unit=h and h.GetVendorSellPrice and tonumber(h.GetVendorSellPrice(id)) or 0
+        if source=="vendor" then
+            if h and h.GetVendorSellPrice then local okV,v=pcall(h.GetVendorSellPrice,id); if okV then unit=tonumber(v) or 0 end end
         elseif source=="basis" then local basisEcon=filters.econ or (filters.char and filters.char~="all" and Store.DeriveEcon(filters.char)) or activeEconomy; local _,v=Store.Basis(basisEcon,id); unit=v or 0
         elseif source=="avgSell" then unit=tonumber(Model.GetPriceSource("AvgSell",id,filters)) or 0
         elseif ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
-            unit=tonumber((ns.Capture.ValueWealthItem(h,mmdb,matrixEcon,matrixActive,id,false,"bags"))) or 0
+            local okU,vU=pcall(ns.Capture.ValueWealthItem,h,mmdb,matrixEcon,matrixActive,id,false,"bags")
+            unit=(okU and tonumber(vU)) or 0
             if ahQty>0 then
-                ahUnit=tonumber((ns.Capture.ValueWealthItem(h,mmdb,matrixEcon,matrixActive,id,false,"listed"))) or 0
+                local okA,vA=pcall(ns.Capture.ValueWealthItem,h,mmdb,matrixEcon,matrixActive,id,false,"listed")
+                ahUnit=(okA and tonumber(vA)) or 0
             end
         else unit=Model.MarketOrVendorPrice(id) end
         local gear=tonumber(src.gear) or 0; local bound=gear
@@ -2877,7 +2944,7 @@ function Model.GetInventoryMatrix(filters)
     end
     end)
     if hInv and hInv.EndEval then hInv.EndEval() end
-    if not okMat then error(errMat,0) end
+    if not okMat then return {rows=rows,totals=totals} end
     return {rows=rows,totals=totals}
 end
 function Model.GetPriceSource(sourceKey,itemID,filters)

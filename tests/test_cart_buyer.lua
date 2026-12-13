@@ -4497,6 +4497,7 @@ local function runAuditFix46_47_48Regressions()
 	bagState[6][1] = { itemID = 92101, stackCount = 2, isLocked = false,
 		hyperlink = "|cffffffff|Hitem:92101::::::::60:::::::|h[Bank Herb]|h|r" }
 	fireEvent("PLAYERBANKSLOTS_CHANGED")
+	advanceTimers(0.2)
 	bagState[6][1] = nil
 	bfFrame:Hide()
 	fireEvent("BANKFRAME_CLOSED")
@@ -4635,6 +4636,7 @@ local function runAuditFix46_47_48Regressions()
 	check(tab.sellForm:IsShown() and tab.sellVendorBar == nil,
 		"Vendor-flagged item keeps AH pricing form visible cleanly in MM Sell (no sellVendorBar)")
 	of.SetSellItemQty(2, 2)
+	sl.items[2].vendorSell = 500
 	usedVendorSlots = {}
 	local okVendOver, errVendOver = of.SellToVendor(2)
 	check(okVendOver == false and errVendOver == "split_needed" and #usedVendorSlots == 0,
@@ -10806,6 +10808,345 @@ end)()
 		if ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.Init then
 			ns.Analytics.Store.Init()
 		end
+	end
+
+	-- =========================================================================
+	-- Section 35: Phase-1 P0 Audit Regressions (CORE-002,003,011,012,013,014,015,016)
+	-- =========================================================================
+	do
+		local ms = ns.MarketScan
+		local of = ms.OrderFlow
+		local cb = ms.CartBuyer
+		local origCAH35 = _G.C_AuctionHouse
+		local origCItem35 = _G.C_Item
+		local origCCont35 = _G.C_Container
+		local origAHF35 = _G.AuctionHouseFrame
+		local origMF35 = _G.MerchantFrame
+		local origCombat35 = _G.InCombatLockdown
+		local origVH35 = ns.VendorHelper
+		local origGetMerchNum = _G.GetMerchantNumItems
+		local origGetMerchID = _G.GetMerchantItemID
+		local origGetMerchInfo = _G.GetMerchantItemInfo
+		local origGetMerchCostInfo = _G.GetMerchantItemCostInfo
+		local origBuyMerch = _G.BuyMerchantItem
+		local origGetMoney35 = _G.GetMoney
+		local origMailF35 = _G.MailFrame
+		local origNumInbox35 = _G.GetInboxNumItems
+		local origHdrInbox35 = _G.GetInboxHeaderInfo
+		local origItemInbox35 = _G.GetInboxItem
+		local origLinkInbox35 = _G.GetInboxItemLink
+		local origLegacy35 = _G.IsUsingLegacyAuctionClient
+		local origCTimer35 = _G.C_Timer
+		_G.IsUsingLegacyAuctionClient = function() return false end
+		_G.C_Timer = { After = function() end, NewTimer = function() return { Cancel = function() end } end }
+
+		-- 35a (CORE-011): AHChannel.TryAcquire requires explicit preemptScan=true to preempt market_scan
+		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+		local okM1 = ns.AHChannel.TryAcquire("market_scan", "browse")
+		local okNoPre, errNoPre = ns.AHChannel.TryAcquire("ah_buy", { kind = "ah_buy", preemptScan = false })
+		local okPre = ns.AHChannel.TryAcquire("ah_buy", { kind = "ah_buy", preemptScan = true })
+		check(okM1 == true and okNoPre == false and errNoPre == "busy:market_scan" and okPre == true and ns.AHChannel.GetOwner() == "ah_buy",
+			"35a (CORE-011): AHChannel.TryAcquire requires explicit preemptScan=true to preempt market_scan")
+		ns.AHChannel.Reset()
+
+		-- 35b (CORE-011): app.searchAH respects InCombatLockdown and busy AHChannel before touching AuctionHouseFrame
+		local touchedAHMode = false
+		_G.AuctionHouseFrame = {
+			IsShown = function() return true end,
+			SetDisplayMode = function() touchedAHMode = true end,
+			SearchBar = { SetSearchText = function() touchedAHMode = true end, StartSearch = function() end },
+		}
+		_G.InCombatLockdown = function() return true end
+		local okCbt, errCbt = app.searchAH("Linen Cloth", 1, 2589)
+		check(okCbt == false and errCbt == "combat" and not touchedAHMode,
+			"35b (CORE-011): app.searchAH blocks in combat before touching AuctionHouseFrame")
+		_G.InCombatLockdown = function() return false end
+		ns.AHChannel.TryAcquire("ah_buy", { kind = "ah_buy" })
+		local okBusy, errBusy = app.searchAH("Linen Cloth", 1, 2589)
+		check(okBusy == false and errBusy == "busy" and not touchedAHMode,
+			"35b (CORE-011): app.searchAH blocks when AHChannel is busy before touching AuctionHouseFrame")
+		ns.AHChannel.Reset()
+
+		-- 35c (CORE-012 & CORE-015): HasAnyItems excludes Stage 5 Sell while HasSellItems returns true; AddBagItemToSell honors opts.requireInBags
+		of.ClearSavedState()
+		_G.C_Container = {
+			GetContainerNumSlots = function(b) return b == 0 and 4 or 0 end,
+			GetContainerItemInfo = function() return nil end,
+		}
+		local okPhantom, errPhantom = of.AddBagItemToSell(2589, nil, { requireInBags = true })
+		check(okPhantom == false and errPhantom == "not_in_bags" and not of.HasSellItems(),
+			"35c (CORE-015): AddBagItemToSell({ requireInBags = true }) rejects unowned item with 'not_in_bags'")
+		local okAddFree = of.AddBagItemToSell(2589, 1)
+		check(okAddFree == true and of.HasAnyItems() == false and of.HasSellItems() == true,
+			"35c (CORE-012): Standalone Stage 5 Sell item keeps HasAnyItems()==false and HasSellItems()==true")
+
+		-- 35d (CORE-013): SellToVendor rejects unvendorable item, soulbound slot, and mismatched itemLink
+		local used35 = {}
+		local slots35 = {
+			[1] = { itemID = 93501, stackCount = 1, isLocked = false, isBound = true, hyperlink = "|cff1eff00|Hitem:93501::::::::60:::::::|h[Bound Sword]|h|r" },
+			[2] = { itemID = 93501, stackCount = 1, isLocked = false, isBound = false, hyperlink = "|cff1eff00|Hitem:93501::::::500::60:::::::|h[Other Variant]|h|r" },
+		}
+		_G.C_Container = {
+			GetContainerNumSlots = function(b) return b == 0 and 4 or 0 end,
+			GetContainerItemInfo = function(b, s) return b == 0 and slots35[s] or nil end,
+			UseContainerItem = function(b, s) used35[#used35 + 1] = s end,
+		}
+		_G.C_Item = {
+			DoesItemExist = function(loc) return loc and loc.bagID == 0 and slots35[loc.slotIndex] ~= nil end,
+			IsBound = function(loc) local r = loc and loc.bagID == 0 and slots35[loc.slotIndex]; return r and r.isBound == true or false end,
+			GetItemInfo = function() return nil end,
+			GetItemInfoInstant = function() return nil end,
+		}
+		_G.MerchantFrame = { IsShown = function() return true end }
+		of.OnMerchantShow()
+		of.ClearSellQueue()
+		of.AddBagItemToSell(93501, 1, { channel = "vendor", itemLink = "|cff1eff00|Hitem:93501::::::::60:::::::|h[Bound Sword]|h|r" })
+		local sl35 = of.GetState().stages.sell
+		sl35.items[1].vendorSell = 0
+		local okUnvend, errUnvend = of.SellToVendor(1)
+		check(okUnvend == false and errUnvend == "not_vendorable" and #used35 == 0,
+			"35d (CORE-013): SellToVendor blocks non-vendorable item up front")
+		sl35.items[1].vendorSell = 500
+		local okBound, errBound = of.SellToVendor(1)
+		check(okBound == false and errBound == "sell_failed" and #used35 == 0,
+			"35d (CORE-013): SellToVendor skips soulbound slot and mismatched variant link")
+
+		-- 35e (CORE-014): PauseMailCollect exists, VendorHelper.IsActive blocks vendor ops, ScanOpenVendor flags GetMerchantItemCostInfo
+		check(type(of.PauseMailCollect) == "function", "35e (CORE-014): OrderFlow.PauseMailCollect is exposed")
+		ns.VendorHelper = { IsActive = function() return true end }
+		local okVH, errVH = of.SellToVendor(1)
+		check(okVH == false and errVH == "vendor_helper_active",
+			"35e (CORE-014): SellToVendor blocks when VendorHelper.IsActive() is true")
+		ns.VendorHelper = { IsActive = function() return false end }
+		of.LoadFromShoppingRows({
+			{ name = "Token Vendor Item", itemID = 93510, qty = 2, isVendor = true, unitPrice = 100 },
+		}, { title = "Vendor Cost Test" })
+		_G.GetMerchantNumItems = function() return 1 end
+		_G.GetMerchantItemID = function() return 93510 end
+		_G.GetMerchantItemInfo = function() return "Token Vendor Item", nil, 0, 1, -1, true, false, false end
+		_G.GetMerchantItemCostInfo = function() return 1, 0 end
+		of.ScanOpenVendor()
+		local vItem35 = of.GetState().stages.vendor.items[1]
+		check(vItem35 and vItem35.hasExtendedCost == true,
+			"35e (CORE-014): ScanOpenVendor flags token/currency vendor items via GetMerchantItemCostInfo")
+		local okExtBuy, errExtBuy = of.BuyVendorItem(1)
+		check(okExtBuy == false and errExtBuy == "extended_cost",
+			"35e (CORE-014): BuyVendorItem refuses extended-cost currency item")
+
+		-- 35f (CORE-016): OnSpellcastStop ignores mismatched castGUID; MarkCraftDone clears craftingBatch/pendingCraft; AH skipped guard
+		of.LoadFromShoppingRows({
+			{ isMainRow = true, mainGroupKey = "c35", name = "Test Craft", itemID = 93520, spellID = 935200, prof = "alchemy", qty = 2,
+				reagents = { { itemID = 93521, name = "Test Herb", qty = 1 } } },
+			{ indent = 1, mainGroupKey = "c35", name = "Test Herb", itemID = 93521, qty = 2, ahUnitPrice = 100 },
+		}, { title = "CORE-016 Test" })
+		local st35 = of.GetState()
+		st35.stages.ah.items[1].status = "skipped"
+		local ahStats35 = of.GetStageStats("ah")
+		check(ahStats35.remaining == 0 and ahStats35.remainingUnits == 0 and ahStats35.complete == true,
+			"35f (CORE-016): GetStageStats('ah') treats skipped items as non-remaining with remainingUnits=0")
+		local cr35 = st35.stages.craft
+		local tKey35 = cr35.tasks[1].taskKey
+		cr35.activeCast = { taskKey = tKey35, spellID = 935200, castGUID = "cast-active-1" }
+		cr35.craftingBatch = { taskKey = tKey35, spellID = 935200, lastFrac = 0.5 }
+		cr35.pendingCraft = { taskKey = tKey35, spellID = 935200 }
+		local stoppedWrong = of.OnSpellcastStop("player", 935200, true, "cast-spam-2")
+		check(stoppedWrong == false and cr35.activeCast ~= nil and cr35.craftingBatch ~= nil,
+			"35f (CORE-016): OnSpellcastStop ignores mismatched castGUID from spam-click")
+		of.MarkCraftDone(1)
+		check(cr35.activeCast == nil and cr35.craftingBatch == nil and cr35.pendingCraft == nil,
+			"35f (CORE-016): MarkCraftDone clears matching activeCast, craftingBatch, and pendingCraft")
+
+		-- 35g (CORE-003 & CORE-002): Equipment variant search records unfiltered allObservedQty/allBuyoutMin & containsAccountItem on sell listing
+		of.ClearSellQueue()
+		slots35[3] = { itemID = 93530, stackCount = 1, isLocked = false, isBound = false, itemLevel = 58,
+			hyperlink = "|cff1eff00|Hitem:93530::::::::60:::::::|h[Variant Blade]|h|r" }
+		_G.C_Item.GetItemMaxStackSizeByID = function() return 1 end
+		local baseKey35 = { itemID = 93530, itemLevel = 0, itemSuffix = 0 }
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return true end,
+			GetItemKeyFromItem = function() return { itemID = 93530, itemLevel = 58, itemSuffix = 0 } end,
+			GetItemKeyInfo = function() return { itemName = "Variant Blade", isCommodity = false } end,
+			SendSellSearchQuery = function() return true end,
+			SendSearchQuery = function() return true end,
+			HasFullItemSearchResults = function() return true end,
+			GetNumItemSearchResults = function() return 2 end,
+			GetItemSearchResultInfo = function(_, idx)
+				if idx == 1 then
+					return { itemKey = { itemID = 93530, itemLevel = 40, itemSuffix = 0 }, buyoutAmount = 15000, quantity = 1, containsOwnerItem = false, containsAccountItem = false }
+				end
+				return { itemKey = { itemID = 93530, itemLevel = 58, itemSuffix = 0 }, buyoutAmount = 80000, quantity = 2, containsOwnerItem = false, containsAccountItem = true, totalNumberOfOwners = 2 }
+			end,
+		}
+		local econ35 = ns.DetectActiveEconomy()
+		MerchantMasterDB.ahPrices = MerchantMasterDB.ahPrices or {}
+		MerchantMasterDB.ahPrices[econ35] = MerchantMasterDB.ahPrices[econ35] or {}
+		of.AddBagItemToSell(93530, 1, { itemLink = slots35[3].hyperlink, classID = 2, itemLevel = 58 })
+		local scanOk35, scanErr35 = of.ScanSellItemMarket(1, "select")
+		ms.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", baseKey35)
+		local sellIt35 = of.GetState().stages.sell.items[1]
+		local ahRec35 = MerchantMasterDB.ahPrices[econ35][93530]
+		local l35 = sellIt35 and sellIt35.currentListings and sellIt35.currentListings[1]
+		check(sellIt35 and #(sellIt35.currentListings or {}) == 1
+			and l35 and l35.price == 80000
+			and l35.quantity == 2
+			and l35.containsAccountItem == true,
+			string.format("35g (CORE-001/002): Equipment sell listing divides by lotQty=1 (80000c, qty=2) and attaches containsAccountItem=true (scan=%s/%s n=%s p=%s q=%s acct=%s pend=%s)",
+				tostring(scanOk35), tostring(scanErr35),
+				tostring(sellIt35 and sellIt35.currentListings and #sellIt35.currentListings),
+				tostring(l35 and l35.price), tostring(l35 and l35.quantity), tostring(l35 and l35.containsAccountItem),
+				tostring(of.GetState().stages.sell.pendingSearch ~= nil)))
+		check(ahRec35 and ahRec35.price == 15000 and ahRec35.qty == 3 and ahRec35.itemWide == false,
+			"35g (CORE-003): Equipment sell search records unfiltered allBuyoutMin=15000, allObservedQty=3, itemWide=false on known variants")
+
+		-- 35h (CORE-015 Rework): Multi-page sell pagination checks RequestMore* false return, populates page 1 immediately, and defers while throttled
+		local queuedTimers35h = {}
+		_G.C_Timer = {
+			After = function(delay, fn)
+				queuedTimers35h[#queuedTimers35h + 1] = { delay = delay, fn = fn }
+			end,
+			NewTimer = function() return { Cancel = function() end } end,
+		}
+		-- Case A: HasFullItemSearchResults() == false, RequestMoreItemSearchResults returns false -> page 1 populated & pendingSearch/channel released immediately
+		of.ClearSellQueue()
+		slots35[4] = { itemID = 93531, stackCount = 1, isLocked = false, isBound = false, itemLevel = 58,
+			hyperlink = "|cff1eff00|Hitem:93531::::::::60:::::::|h[Paged Blade A]|h|r" }
+		local key35hA = { itemID = 93531, itemLevel = 0, itemSuffix = 0 }
+		local reqMoreCallsA = 0
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return true end,
+			GetItemKeyFromItem = function() return { itemID = 93531, itemLevel = 58, itemSuffix = 0 } end,
+			GetItemKeyInfo = function() return { itemName = "Paged Blade A", isCommodity = false } end,
+			SendSellSearchQuery = function() return true end,
+			SendSearchQuery = function() return true end,
+			HasFullItemSearchResults = function() return false end,
+			GetNumItemSearchResults = function() return 1 end,
+			GetItemSearchResultInfo = function()
+				return { itemKey = { itemID = 93531, itemLevel = 58, itemSuffix = 0 }, buyoutAmount = 45000, quantity = 1, containsOwnerItem = false }
+			end,
+			RequestMoreItemSearchResults = function()
+				reqMoreCallsA = reqMoreCallsA + 1
+				return false
+			end,
+		}
+		of.AddBagItemToSell(93531, 1, { itemLink = slots35[4].hyperlink, classID = 2, itemLevel = 58 })
+		of.ScanSellItemMarket(1, "select")
+		ms.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", key35hA)
+		local sellA = of.GetState().stages.sell
+		local itA = sellA.items[1]
+		local recA = MerchantMasterDB.ahPrices[econ35][93531]
+		check(reqMoreCallsA == 1 and itA and #(itA.currentListings or {}) == 1 and itA.liveUnit == 45000
+			and sellA.pendingSearch == nil and (ns.AHChannel.GetOwner() == nil)
+			and recA and recA.price == 45000 and recA.itemWide == false,
+			"35h-A (CORE-015): RequestMoreItemSearchResults returning false populates page 1 and clears pendingSearch/AHChannel without 15s wedge")
+
+		-- Case B: Page 1 returns hasMore=true -> page 1 immediately visible while pendingSearch active; Page 2 merges & cleans up
+		of.ClearSellQueue()
+		slots35[5] = { itemID = 93532, stackCount = 1, isLocked = false, isBound = false, itemLevel = 58,
+			hyperlink = "|cff1eff00|Hitem:93532::::::::60:::::::|h[Paged Blade B]|h|r" }
+		local key35hB = { itemID = 93532, itemLevel = 0, itemSuffix = 0 }
+		local pageB = 1
+		local reqMoreCallsB = 0
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return true end,
+			GetItemKeyFromItem = function() return { itemID = 93532, itemLevel = 58, itemSuffix = 0 } end,
+			GetItemKeyInfo = function() return { itemName = "Paged Blade B", isCommodity = false } end,
+			SendSellSearchQuery = function() return true end,
+			SendSearchQuery = function() return true end,
+			HasFullItemSearchResults = function() return pageB >= 2 end,
+			GetNumItemSearchResults = function() return pageB == 1 and 1 or 2 end,
+			GetItemSearchResultInfo = function(_, idx)
+				if idx == 1 then
+					return { itemKey = { itemID = 93532, itemLevel = 58, itemSuffix = 0 }, buyoutAmount = 50000, quantity = 1, containsOwnerItem = false }
+				end
+				return { itemKey = { itemID = 93532, itemLevel = 58, itemSuffix = 0 }, buyoutAmount = 60000, quantity = 1, containsOwnerItem = false }
+			end,
+			RequestMoreItemSearchResults = function()
+				reqMoreCallsB = reqMoreCallsB + 1
+				return true
+			end,
+		}
+		of.AddBagItemToSell(93532, 1, { itemLink = slots35[5].hyperlink, classID = 2, itemLevel = 58 })
+		of.ScanSellItemMarket(1, "select")
+		ms.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", key35hB)
+		local sellB = of.GetState().stages.sell
+		local itB = sellB.items[1]
+		check(reqMoreCallsB == 1 and itB and #(itB.currentListings or {}) == 1 and itB.liveUnit == 50000
+			and sellB.pendingSearch ~= nil and sellB.pendingSearch.morePending == true
+			and ns.AHChannel.GetOwner() == "orderflow_sell",
+			"35h-B1 (CORE-015): Multi-page page 1 populates listings immediately while keeping pendingSearch and AHChannel for page 2")
+		pageB = 2
+		ms.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", key35hB)
+		local recB = MerchantMasterDB.ahPrices[econ35][93532]
+		check(itB and #(itB.currentListings or {}) == 2 and sellB.pendingSearch == nil
+			and (ns.AHChannel.GetOwner() == nil) and recB and recB.price == 50000 and recB.qty == 2,
+			"35h-B2 (CORE-015): Multi-page page 2 merges full listings, clears pendingSearch, and releases AHChannel")
+
+		-- Case C: Throttled when page 1 arrives -> populates page 1, defers RequestMore via 0.25s timer, then cleans up when deferred call returns false
+		of.ClearSellQueue()
+		queuedTimers35h = {}
+		slots35[6] = { itemID = 93533, stackCount = 1, isLocked = false, isBound = false, itemLevel = 58,
+			hyperlink = "|cff1eff00|Hitem:93533::::::::60:::::::|h[Paged Blade C]|h|r" }
+		local key35hC = { itemID = 93533, itemLevel = 0, itemSuffix = 0 }
+		local throttledReadyC = true
+		local reqMoreCallsC = 0
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return throttledReadyC end,
+			GetItemKeyFromItem = function() return { itemID = 93533, itemLevel = 58, itemSuffix = 0 } end,
+			GetItemKeyInfo = function() return { itemName = "Paged Blade C", isCommodity = false } end,
+			SendSellSearchQuery = function() return true end,
+			SendSearchQuery = function() return true end,
+			HasFullItemSearchResults = function() return false end,
+			GetNumItemSearchResults = function() return 1 end,
+			GetItemSearchResultInfo = function()
+				return { itemKey = { itemID = 93533, itemLevel = 58, itemSuffix = 0 }, buyoutAmount = 70000, quantity = 1, containsOwnerItem = false }
+			end,
+			RequestMoreItemSearchResults = function()
+				reqMoreCallsC = reqMoreCallsC + 1
+				return false
+			end,
+		}
+		of.AddBagItemToSell(93533, 1, { itemLink = slots35[6].hyperlink, classID = 2, itemLevel = 58 })
+		of.ScanSellItemMarket(1, "select")
+		queuedTimers35h = {}
+		throttledReadyC = false
+		ms.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", key35hC)
+		local sellC = of.GetState().stages.sell
+		local itC = sellC.items[1]
+		check(reqMoreCallsC == 0 and #queuedTimers35h == 1 and queuedTimers35h[1].delay == 0.25
+			and itC and #(itC.currentListings or {}) == 1 and itC.liveUnit == 70000
+			and sellC.pendingSearch ~= nil and ns.AHChannel.GetOwner() == "orderflow_sell",
+			"35h-C1 (CORE-015): Throttled page 1 populates listings immediately and defers RequestMore via 0.25s timer")
+		throttledReadyC = true
+		queuedTimers35h[1].fn()
+		local recC = MerchantMasterDB.ahPrices[econ35][93533]
+		check(reqMoreCallsC == 1 and sellC.pendingSearch == nil and (ns.AHChannel.GetOwner() == nil)
+			and recC and recC.price == 70000 and recC.itemWide == false,
+			"35h-C2 (CORE-015): Deferred RequestMore fires when throttle clears and finalizes cleanly on false return")
+
+		-- Restore Section 35 environment
+		of.OnMerchantClosed()
+		of.ClearSavedState()
+		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+		_G.IsUsingLegacyAuctionClient = origLegacy35
+		_G.C_Timer = origCTimer35
+		_G.C_AuctionHouse = origCAH35
+		_G.C_Item = origCItem35
+		_G.C_Container = origCCont35
+		_G.AuctionHouseFrame = origAHF35
+		_G.MerchantFrame = origMF35
+		_G.InCombatLockdown = origCombat35
+		ns.VendorHelper = origVH35
+		_G.GetMerchantNumItems = origGetMerchNum
+		_G.GetMerchantItemID = origGetMerchID
+		_G.GetMerchantItemInfo = origGetMerchInfo
+		_G.GetMerchantItemCostInfo = origGetMerchCostInfo
+		_G.BuyMerchantItem = origBuyMerch
+		_G.GetMoney = origGetMoney35
+		_G.MailFrame = origMailF35
+		_G.GetInboxNumItems = origNumInbox35
+		_G.GetInboxHeaderInfo = origHdrInbox35
+		_G.GetInboxItem = origItemInbox35
+		_G.GetInboxItemLink = origLinkInbox35
 	end
 end)()
 

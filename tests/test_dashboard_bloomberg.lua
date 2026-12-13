@@ -1698,9 +1698,14 @@ do
 			ns.app._minimized = prevMin
 		end
 		local origResolve = ns.ResolveEconKey
-		ns.ResolveEconKey = function() return "Hardcore-Alliance" end
-		check(BUI._H.resolveEconKey(nil) == "Hardcore-Alliance" and BUI._H.resolveEconKey("Normal-Horde") == "Normal-Horde",
-			"R3 #20 Bloomberg: H.resolveEconKey delegates to ns.ResolveEconKey with override precedence")
+		ns.ResolveEconKey = function(ov)
+			if type(ov) == "string" and ov ~= "" and ov ~= "auto" then return ov end
+			return "Hardcore-Alliance"
+		end
+		check(BUI._H.resolveEconKey(nil) == "Hardcore-Alliance"
+			and BUI._H.resolveEconKey("auto") == "Hardcore-Alliance"
+			and BUI._H.resolveEconKey("Normal-Horde") == "Normal-Horde",
+			"R3 #20 / UI-015 Bloomberg: H.resolveEconKey delegates to ns.ResolveEconKey first (resolving nil/auto and preserving explicit override)")
 		ns.ResolveEconKey = origResolve
 
 		if Theme then
@@ -4810,6 +4815,293 @@ do
 	restoreMarketHooks()
 	viewC2:Hide()
 	hostC2:Hide()
+end
+
+-- UI-011, UI-012, UI-013, UI-014 & Wave 1A OnItemInfoLoaded regression checks
+do
+	local hostP0 = CreateFrame("Frame", nil, UIParent)
+	hostP0:SetSize(1600, 680)
+	hostP0:Show()
+
+	-- UI-012: Timer non-starvation on repeated Refresh/OnShow + manual reset + C_Timer.After generation guard
+	local origCTimer = _G.C_Timer
+	local newTimers, cancelledTimers = 0, 0
+	local createdHandles = {}
+	_G.C_Timer = {
+		NewTimer = function(sec, fn)
+			newTimers = newTimers + 1
+			local h = { sec = sec, fn = fn, cancelled = false }
+			function h:Cancel()
+				if not self.cancelled then
+					self.cancelled = true
+					cancelledTimers = cancelledTimers + 1
+				end
+			end
+			createdHandles[#createdHandles + 1] = h
+			return h
+		end,
+	}
+	local viewP0 = BUI.Create(hostP0, { getEconKey = function() return "Normal-Horde" end })
+	viewP0:Show()
+	viewP0:Refresh(true)
+	local timersAfterFirst = newTimers
+	local cancelsAfterFirst = cancelledTimers
+	check(timersAfterFirst == 2 and cancelsAfterFirst == 0,
+		string.format("UI-012: First Refresh arms 1 auto + 1 rail timer with 0 cancels (new=%d, cancel=%d)",
+			timersAfterFirst, cancelsAfterFirst))
+	viewP0:Refresh(false)
+	viewP0:Refresh(false)
+	viewP0:GetScript("OnShow")(viewP0)
+	check(newTimers == timersAfterFirst and cancelledTimers == cancelsAfterFirst,
+		string.format("UI-012: Repeated Refresh/OnShow do not cancel or reallocate active timers (new=%d, cancel=%d)",
+			newTimers, cancelledTimers))
+	viewP0:NextSlide(true)
+	check(newTimers == timersAfterFirst + 1 and cancelledTimers == cancelsAfterFirst + 1,
+		"UI-012: Explicit manual NextSlide(true) resets auto timer once")
+
+	-- C_Timer.After fallback generation guard
+	viewP0:Hide()
+	local afterCallbacks = {}
+	_G.C_Timer = {
+		After = function(sec, fn)
+			afterCallbacks[#afterCallbacks + 1] = { sec = sec, fn = fn }
+		end,
+	}
+	viewP0:Show()
+	local cbCount = #afterCallbacks
+	check(cbCount >= 2, "UI-012: C_Timer.After fallback arms both timers when NewTimer is absent")
+	viewP0:Hide()
+	viewP0:Show()
+	local beforeSlide = viewP0:GetState().slideIndex
+	-- Firing stale pre-hide After callback must be ignored by generation guard
+	afterCallbacks[1].fn()
+	check(viewP0:GetState().slideIndex == beforeSlide,
+		"UI-012: Stale C_Timer.After callback ignored after cancel generation bump")
+	_G.C_Timer = origCTimer
+
+	-- UI-013: OnAutoTick stays paused while pinned; Refresh clears stale pinnedKey when stock leaves allStocks
+	local stP0 = viewP0:GetState()
+	local firstKey = stP0.snap and stP0.snap.allStocks and stP0.snap.allStocks[1] and stP0.snap.allStocks[1].key
+	check(firstKey ~= nil, "UI-013: Snapshot has at least 1 stock to pin")
+	viewP0:SelectStock(firstKey, true)
+	check(stP0.pinnedKey == firstKey and stP0.slideIndex == 1, "UI-013: SelectStock(key, true) pins stock on slide 1")
+	check(viewP0:OnAutoTick() == false and stP0.slideIndex == 1,
+		"UI-013: OnAutoTick returns false and does not rotate away while pinnedKey is set")
+	stP0.pinnedKey = "item:999999999"
+	viewP0:Refresh(true)
+	check(stP0.pinnedKey == nil,
+		"UI-013: Refresh syncs state.pinnedKey = state.snap.pinnedKey, clearing stale pin when stock leaves allStocks")
+
+	-- UI-011: Repeated Bloomberg.Create registers module-level Currency/Watchlist listeners once; Watchlist never wipes Brief ahCache
+	local origOnCurB = Theme and Theme.OnCurrencyChanged
+	local origWLRegB = WL and WL.RegisterListener
+	local curRegB, wlRegB = 0, 0
+	if Theme and origOnCurB then
+		Theme.OnCurrencyChanged = function(fn) curRegB = curRegB + 1; return origOnCurB(fn) end
+	end
+	if WL and origWLRegB then
+		WL.RegisterListener = function(fn) wlRegB = wlRegB + 1; return origWLRegB(fn) end
+	end
+	local vDup1 = BUI.Create(hostP0, { getEconKey = function() return "Normal-Horde" end })
+	local vDup2 = BUI.Create(hostP0, { getEconKey = function() return "Normal-Horde" end })
+	check(curRegB <= 1 and wlRegB <= 1,
+		string.format("UI-011: Multiple Bloomberg.Create calls register at most 1 module-level listener (cur=%d, wl=%d)",
+			curRegB, wlRegB))
+	vDup1:Hide(); vDup2:Hide()
+	if Theme and origOnCurB then Theme.OnCurrencyChanged = origOnCurB end
+	if WL and origWLRegB then WL.RegisterListener = origWLRegB end
+
+	local briefInvCalls = 0
+	local origBriefInv = ns.DashboardBrief and ns.DashboardBrief.InvalidateCache
+	if ns.DashboardBrief and origBriefInv then
+		ns.DashboardBrief.InvalidateCache = function(...) briefInvCalls = briefInvCalls + 1; return origBriefInv(...) end
+	end
+	if WL and WL.Add then WL.Add({ kind = "item", itemID = 4304 }) end
+	if ns.DashboardBrief and origBriefInv then ns.DashboardBrief.InvalidateCache = origBriefInv end
+	check(briefInvCalls == 0,
+		"UI-011: Bloomberg Watchlist event does not wipe Brief raw-copper ahCache (calls=" .. tostring(briefInvCalls) .. ")")
+
+	-- UI-014: Secret values in Watchlist / CurrentCharAndEcon / time() never throw in Model or UI,
+	-- and issecretvalue is evaluated strictly BEFORE any == "" / ~= "" comparison or table comparison
+	local origSV14 = _G.issecretvalue
+	local origST14 = _G.issecrettable
+	local origTime14 = _G.time
+	local origWLGet = WL and WL.GetEntries
+	local origStoreCE = ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.CurrentCharAndEcon
+	local secProxy14 = setmetatable({}, {
+		__eq = function() error("secret proxy compared before issecretvalue") end,
+		__lt = function() error("secret proxy ordered before issecretvalue") end,
+		__index = function() error("secret proxy indexed before issecretvalue") end,
+		__tostring = function() error("secret proxy tostringed before issecretvalue") end,
+	})
+	local secCallsOnEmpty = 0
+	_G.issecretvalue = function(v)
+		if v == "" then secCallsOnEmpty = secCallsOnEmpty + 1 end
+		return v == secProxy14
+	end
+	_G.issecrettable = function(v) return v == secProxy14 end
+	-- Passing "" must invoke issecretvalue BEFORE "" == "" / "" ~= "" can short-circuit
+	secCallsOnEmpty = 0
+	check(BModel.SafeStr("") == nil and secCallsOnEmpty >= 1,
+		"UI-014: BModel.SafeStr checks issecretvalue strictly BEFORE v ~= '' (calls=" .. tostring(secCallsOnEmpty) .. ")")
+	secCallsOnEmpty = 0
+	local _ = BModel.ResolveEconKey("")
+	check(secCallsOnEmpty >= 1,
+		"UI-014: BModel.ResolveEconKey checks issecretvalue strictly BEFORE s == '' (calls=" .. tostring(secCallsOnEmpty) .. ")")
+	secCallsOnEmpty = 0
+	local _ = BUI._H.getGreeting("")
+	check(secCallsOnEmpty >= 1,
+		"UI-014: BUI._H.getGreeting checks issecretvalue strictly BEFORE playerOverride ~= '' (calls=" .. tostring(secCallsOnEmpty) .. ")")
+
+	_G.time = function() return secProxy14 end
+	if ns.Analytics and ns.Analytics.Store then
+		ns.Analytics.Store.CurrentCharAndEcon = function() return secProxy14, secProxy14 end
+	end
+	if WL then
+		WL.GetEntries = function()
+			return {
+				{ key = secProxy14, kind = "item", itemID = 2589, name = secProxy14 },
+				{ key = "item:4304", kind = "item", itemID = 4304, name = secProxy14 },
+			}
+		end
+	end
+	local okSec14 = pcall(function()
+		viewP0:Refresh(true)
+	end)
+	check(okSec14 == true, "UI-014: Strict throwing secret proxy in Watchlist/CurrentCharAndEcon/time() never crashes Bloomberg")
+	_G.issecretvalue = origSV14
+	_G.issecrettable = origST14
+	_G.time = origTime14
+	if WL and origWLGet then WL.GetEntries = origWLGet end
+	if ns.Analytics and ns.Analytics.Store and origStoreCE then
+		ns.Analytics.Store.CurrentCharAndEcon = origStoreCE
+	end
+
+	-- Wave 1A #2239 / UI-010 alignment: Bloomberg requests cold loads and syncs Stage, Top Mover, reagentBreakdown, bestSingleSale, Headlines & Most Active in-place
+	do
+		local coldBId = 997766
+		local reqBCount = 0
+		local origReqB = ns.RequestItemDataLoad
+		local origCItemB = _G.C_Item
+		local origGetInfoB = _G.GetItemInfo
+		local origGetIconB = _G.GetItemIcon
+		ns.RequestItemDataLoad = function(id)
+			if id == coldBId then reqBCount = reqBCount + 1 end
+			return true
+		end
+		_G.C_Item = {
+			GetItemInfo = function(id) if id == coldBId then return nil end return origCItemB and origCItemB.GetItemInfo and origCItemB.GetItemInfo(id) end,
+			GetItemNameByID = function(id) if id == coldBId then return nil end return origCItemB and origCItemB.GetItemNameByID and origCItemB.GetItemNameByID(id) end,
+			GetItemIconByID = function(id) if id == coldBId then return 134400 end return origCItemB and origCItemB.GetItemIconByID and origCItemB.GetItemIconByID(id) end,
+		}
+		_G.GetItemInfo = function(id) if id == coldBId then return nil end return origGetInfoB and origGetInfoB(id) end
+		_G.GetItemIcon = function(id) if id == coldBId then return "Interface\\Icons\\INV_Misc_QuestionMark" end return origGetIconB and origGetIconB(id) end
+		local coldNm = BModel.ResolveItemName(coldBId)
+		local coldIc = BModel.ResolveItemIcon(coldBId)
+		check(coldNm == "Item #" .. tostring(coldBId) and BModel.IsPlaceholderIcon(coldIc) and reqBCount >= 2,
+			"UI-010 Bloomberg: ResolveItemName/ResolveItemIcon reject 134400/QuestionMark placeholders and call ns.RequestItemDataLoad (reqs=" .. tostring(reqBCount) .. ")")
+		ns.RequestItemDataLoad = origReqB
+		_G.C_Item = origCItemB
+		_G.GetItemInfo = origGetInfoB
+		_G.GetItemIcon = origGetIconB
+	end
+
+	viewP0:Refresh(true)
+	local snapP0 = viewP0:GetState().snap
+	local testStock = snapP0 and snapP0.allStocks and snapP0.allStocks[1]
+	if testStock and testStock.itemID then
+		local origBuildSnap = BModel.BuildSnapshot
+		local origRenderActive = BUI._Render and BUI._Render.renderActive
+		local buildCalls, activeRenderCalls = 0, 0
+		BModel.BuildSnapshot = function(...) buildCalls = buildCalls + 1; return origBuildSnap(...) end
+		if BUI._Render and origRenderActive then
+			BUI._Render.renderActive = function(...) activeRenderCalls = activeRenderCalls + 1; return origRenderActive(...) end
+		end
+		local rgIdTest = 997761
+		local bsIdTest = 997762
+		testStock.name = "Item #" .. tostring(testStock.itemID)
+		testStock.shortName = "ITEM #" .. tostring(testStock.itemID)
+		testStock.reagentBreakdown = { { itemID = rgIdTest, name = "Item #" .. tostring(rgIdTest), qty = 2 } }
+		if snapP0.slides and snapP0.slides[1] then
+			snapP0.slides[1].stockKey = testStock.key
+			snapP0.slides[1].title = testStock.name
+		end
+		snapP0.kpis = snapP0.kpis or {}
+		snapP0.kpis.topMover = { key = testStock.key, name = testStock.name, shortName = testStock.shortName, deltaPct = 15, deltaCopper = 5000 }
+		snapP0.summary = snapP0.summary or {}
+		snapP0.summary.bestSingleSale = { itemID = bsIdTest, name = "Item #" .. tostring(bsIdTest), profit = 12345, qty = 1 }
+		viewP0:GetState().pendingItemIDs = { [testStock.itemID] = true, [rgIdTest] = true, [bsIdTest] = true }
+		check(viewP0:OnItemInfoLoaded({ [888777] = true }) == false and buildCalls == 0,
+			"Wave 1A OnItemInfoLoaded: unrelated Bloomberg item batch returns false with 0 BuildSnapshot calls")
+		local origResName = BModel.ResolveItemName
+		local origBuildHL = BModel.BuildHeadlines
+		local hlRebuilt = 0
+		BModel.ResolveItemName = function(id)
+			if id == testStock.itemID then return "Patched Bloomberg Item" end
+			if id == rgIdTest then return "Patched Reagent Name" end
+			if id == bsIdTest then return "Patched Best Sale" end
+			return origResName(id)
+		end
+		BModel.BuildHeadlines = function(...) hlRebuilt = hlRebuilt + 1; return origBuildHL(...) end
+		local patchedB = viewP0:OnItemInfoLoaded({ [testStock.itemID] = true, [rgIdTest] = true, [bsIdTest] = true })
+		BModel.ResolveItemName = origResName
+		BModel.BuildHeadlines = origBuildHL
+		BModel.BuildSnapshot = origBuildSnap
+		if BUI._Render and origRenderActive then BUI._Render.renderActive = origRenderActive end
+		check(patchedB == true and buildCalls == 0 and testStock.name == "Patched Bloomberg Item",
+			"Wave 1A OnItemInfoLoaded: matching Bloomberg item patches stock in-place with 0 BuildSnapshot rebuilds")
+		check(testStock.reagentBreakdown[1].name == "Patched Reagent Name"
+			and snapP0.summary.bestSingleSale.name == "Patched Best Sale"
+			and (not snapP0.slides or not snapP0.slides[1] or snapP0.slides[1].title == "Patched Bloomberg Item")
+			and snapP0.kpis.topMover.name == "Patched Bloomberg Item"
+			and hlRebuilt == 1 and activeRenderCalls == 1,
+			"UI-010 Bloomberg: OnItemInfoLoaded syncs reagentBreakdown, bestSingleSale, Stage slide title, Top Mover KPI, Headlines, and Most Active")
+	end
+
+	-- UI-015 (Bloomberg half): ResolveEconKey rejects "auto"/"tsm_alt"/"region" & canonicalizes case; fallback skips rec.absent == true
+	do
+		for _, badSent in ipairs({ "auto", "AUTO", "tsm_alt", "region" }) do
+			local rM = BModel.ResolveEconKey(badSent)
+			local rU = BUI._H.resolveEconKey(badSent)
+			check(rM ~= badSent and rM:lower() ~= badSent:lower() and rU == rM,
+				"UI-015: Bloomberg resolveEconKey rejects sentinel '" .. badSent .. "' (got " .. tostring(rM) .. ")")
+		end
+		local origResEk = ns.ResolveEconKey
+		ns.ResolveEconKey = nil
+		_G.MerchantMasterDB = _G.MerchantMasterDB or {}
+		_G.MerchantMasterDB.ahPrices = _G.MerchantMasterDB.ahPrices or {}
+		_G.MerchantMasterDB.ahPrices["Normal-Horde"] = _G.MerchantMasterDB.ahPrices["Normal-Horde"] or {}
+		check(BModel.ResolveEconKey("normal-horde") == "Normal-Horde" and BUI._H.resolveEconKey("normal-horde") == "Normal-Horde",
+			"UI-015: Bloomberg resolveEconKey canonicalizes lowercase 'normal-horde' -> 'Normal-Horde'")
+		ns.ResolveEconKey = origResEk
+
+		-- Empty-candidate fallback skips rec.absent == true entries in db.ahPrices[econKey]
+		local origWLGet15 = WL and WL.GetEntries
+		local origDashIns15 = ns.app and ns.app.lastDashInsights
+		local origAhPool15 = _G.MerchantMasterDB.ahPrices["TestAbsent-Horde"]
+		if WL then WL.GetEntries = function() return {} end end
+		if ns.app then ns.app.lastDashInsights = nil end
+		_G.MerchantMasterDB.ahPrices["TestAbsent-Horde"] = {
+			[991001] = { price = 50000, qty = 99, absent = true },
+			[991002] = { price = 12000, qty = 5 },
+		}
+		BModel.InvalidateCache()
+		local snapAbs = BModel.BuildSnapshot("TestAbsent-Horde", "7d", "all", nil, BASE_NOW)
+		local sawAbsent, sawPresent = false, false
+		for _, st in ipairs((snapAbs and snapAbs.allStocks) or {}) do
+			if st.itemID == 991001 then sawAbsent = true end
+			if st.itemID == 991002 then sawPresent = true end
+		end
+		check(sawAbsent == false and sawPresent == true,
+			"UI-015: Empty-candidate ahPrices fallback skips rec.absent == true (absent=" .. tostring(sawAbsent) .. ", present=" .. tostring(sawPresent) .. ")")
+		_G.MerchantMasterDB.ahPrices["TestAbsent-Horde"] = origAhPool15
+		if WL and origWLGet15 then WL.GetEntries = origWLGet15 end
+		if ns.app then ns.app.lastDashInsights = origDashIns15 end
+		BModel.InvalidateCache()
+	end
+
+	viewP0:Hide()
+	hostP0:Hide()
 end
 
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

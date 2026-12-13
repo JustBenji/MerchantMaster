@@ -385,14 +385,31 @@ function H.measureTextWidth(fs, fallbackPx)
 end
 
 function H.hideTooltip()
+    H._tipOwner = nil
     if _G.GameTooltip and _G.GameTooltip.Hide then
         _G.GameTooltip:Hide()
     end
 end
 
+function H.hideOwnedTooltip()
+    local owned = H._tipOwner
+    if not owned then return end
+    H._tipOwner = nil
+    local tip = _G.GameTooltip
+    if not (tip and tip.Hide) then return end
+    if type(tip.GetOwner) == "function" then
+        local ok, cur = pcall(tip.GetOwner, tip)
+        if ok and cur ~= nil and cur ~= owned then
+            return
+        end
+    end
+    tip:Hide()
+end
+
 function H.showTooltip(owner, title, lines)
     local tip = _G.GameTooltip
     if not tip or not tip.SetOwner then return end
+    H._tipOwner = owner
     tip:SetOwner(owner, "ANCHOR_TOP")
     if tip.ClearLines then tip:ClearLines() end
     if title then
@@ -643,7 +660,7 @@ function H.formatCalendarDay(ev, snap)
         return raw
     end
     local reg = tostring(ev.region or (snap and snap.meta and snap.meta.region) or "EU"):upper()
-    local off = tonumber(ev.utcOffset) or C.REGION_OFFSETS[reg] or 3600
+    local off = tonumber(ev.utcOffset) or tonumber(snap and snap.meta and snap.meta.utcOffset) or C.REGION_OFFSETS[reg] or 3600
     local hhStr, mmStr = raw:match("(%d%d):(%d%d)")
     local targetHr = hhStr and tonumber(hhStr) or nil
     local dt = dateFn("!*t", ts + off)
@@ -1739,7 +1756,8 @@ function H.onStatRowEnter(btn)
             r2[3], r2[4], r2[5] = 0.96, 0.27, 0.36
         end
         lines[#lines + 1] = r2
-        local info = (sec.itemID and ns.GetSalesDisplayInfo) and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey) or nil
+        local info = (sec.itemID and ns.GetSalesDisplayInfo)
+            and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey or (snap.meta and snap.meta.econKey)) or nil
         if info then
             local r3 = rows[3]
             r3[1] = "Source / Window"
@@ -4781,8 +4799,29 @@ function H.viewShow(self)
     end
 end
 
+function H.cleanupOnHide(view)
+    if not view then return end
+    H.hideOwnedTooltip()
+    view.hoveredSector = nil
+    local cc = view._chartCard
+    if cc then
+        local cp = cc._candlePane
+        if cp then
+            if cp._crossV then cp._crossV:Hide() end
+            if cp._crossH then cp._crossH:Hide() end
+            if cp._crossYPill then cp._crossYPill:Hide() end
+            if cp._crossXPill then cp._crossXPill:Hide() end
+        end
+        H.clearLowerCrosshair(view)
+    end
+end
+
+function H.onRootHide(frame)
+    H.cleanupOnHide(frame and frame._gfView1)
+end
+
 function H.viewHide(self)
-    H.hideTooltip()
+    H.cleanupOnHide(self)
     if self.frame then self.frame:Hide() end
 end
 
@@ -4935,7 +4974,9 @@ function M.Create(parent, opts)
     H.buildCalendarCard(view)
 
     frame:SetScript("OnSizeChanged", H.onRootSizeChanged)
+    frame:SetScript("OnHide", H.onRootHide)
 
+    view._cleanupOnHide = H.cleanupOnHide
     view.GetFrame = H.viewGetFrame
     view.Show = H.viewShow
     view.Hide = H.viewHide

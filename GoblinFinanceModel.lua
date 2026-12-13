@@ -388,6 +388,8 @@ end
 local CACHE = {
     sig = nil,
     universe = nil,
+    realmStats = nil,
+    realmStatsSig = nil,
     customSec = {},
     view1 = {},
     view2 = {},
@@ -581,29 +583,94 @@ function H.realmUtcOffsetSec(now, region, hasNowOverride)
     return H.regionFallbackOffset(reg, reqNow), "region_fallback"
 end
 
+function H.isPlaceholderEconKey(s)
+    if type(s) ~= "string" or s == "" or H.isSecret(s) then return true end
+    local lo = s:lower()
+    return lo == "auto" or lo == "tsm_alt" or lo == "region"
+end
+
+function H.extractEconOpt(opts)
+    if type(opts) ~= "table" or H.isSecret(opts) then return nil end
+    return opts.econKey or opts.econ or opts.economy
+end
+
+function H.canonicalizeEconKey(ek)
+    if H.isPlaceholderEconKey(ek) then return nil end
+    local parsed = type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and ns.snapshotParsed or nil
+    if parsed and parsed[ek] ~= nil then return ek end
+    local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+    local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
+    if ahPrices and ahPrices[ek] ~= nil then return ek end
+    local want = ek:lower()
+    if parsed then
+        for k in pairs(parsed) do
+            if type(k) == "string" and not H.isSecret(k) and k:lower() == want then
+                return k
+            end
+        end
+    end
+    local raw = type(ns.snapshotRaw) == "table" and not H.isSecret(ns.snapshotRaw) and ns.snapshotRaw or nil
+    if raw then
+        for k in pairs(raw) do
+            if type(k) == "string" and not H.isSecret(k) and k:lower() == want then
+                return k
+            end
+        end
+    end
+    if ahPrices then
+        for k in pairs(ahPrices) do
+            if type(k) == "string" and not H.isSecret(k) and k:lower() == want then
+                return k
+            end
+        end
+    end
+    return ek
+end
+
+function H.resolveAhNet(econKey)
+    local ek = (type(econKey) == "string" and not H.isSecret(econKey)) and econKey:lower() or ""
+    if ek:find(":neutral", 1, true) or ek:find("-neutral", 1, true) or ek == "neutral" then
+        return 0.85
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, cut = pcall(ns.GetDynamicAHCut)
+        local nCut = ok and H.safeNum(cut, nil) or nil
+        if nCut and nCut >= 0 and nCut < 1 then
+            return 1.0 - nCut
+        end
+    end
+    return C.AH_NET or 0.95
+end
+
 function H.resolveEconKey(override)
-    if type(override) == "string" and override ~= "" and not H.isSecret(override) then
-        return override
+    local req = override
+    if H.isSecret(req) then
+        req = nil
+    elseif type(req) == "string" and H.isPlaceholderEconKey(req) then
+        req = nil
     end
     if type(ns.ResolveEconKey) == "function" then
-        local ok, ek = pcall(ns.ResolveEconKey, override)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
-            return ek
+        local ok, ek = pcall(ns.ResolveEconKey, req)
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
         end
+    end
+    if type(req) == "string" and not H.isPlaceholderEconKey(req) then
+        return H.canonicalizeEconKey(req)
     end
     if type(ns.CurrentEconomyInfo) == "function" then
         local ok, info = pcall(ns.CurrentEconomyInfo)
-        if ok and type(info) == "table" and type(info.effectiveKey) == "string" and info.effectiveKey ~= "" then
-            return info.effectiveKey
+        if ok and type(info) == "table" and not H.isSecret(info) and not H.isPlaceholderEconKey(info.effectiveKey) then
+            return H.canonicalizeEconKey(info.effectiveKey)
         end
     end
     if type(ns.DetectActiveEconomy) == "function" then
         local ok, ek = pcall(ns.DetectActiveEconomy)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
-            return ek
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
         end
     end
-    return "Normal-Horde"
+    return H.canonicalizeEconKey("Normal-Horde") or "Normal-Horde"
 end
 
 function H.resolveRealmName()
@@ -1415,27 +1482,48 @@ function H.scanRealmSnapshotSectors(econKey, now)
         stats.sectors[C.SECTOR_ORDER[i]] = { count = 0, turnover = 0, prevTurnover = 0, listed = 0, wChgSum = 0, wChg1d = 0 }
     end
 
-    if ns.QueryLocalSnapshot and econKey then
+    local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
+    if (not suppressed) and ns.QueryLocalSnapshot and econKey then
         pcall(ns.QueryLocalSnapshot, 13468, econKey)
     end
-    local parsed = type(ns.snapshotParsed) == "table" and econKey and ns.snapshotParsed[econKey] or nil
+    local parsed = (not suppressed and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and econKey)
+        and ns.snapshotParsed[econKey] or nil
     local items = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items or nil
-    local liveBank = (type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey)
-        and _G.MerchantMasterDB.ahPrices[econKey] or nil
-    if not items and not liveBank then return stats end
-
+    local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+    local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
+    local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table" and not H.isSecret(ahPrices[econKey]))
+        and ahPrices[econKey] or nil
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+    local snapMeta = nil
+    if (not suppressed) and econKey and ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" then
+        local okM, sm = pcall(ns.Pricing.GetSnapshotMeta, econKey)
+        if okM and type(sm) == "table" then snapMeta = sm end
+    end
+    local snapUpd = (snapMeta and H.safeNum(snapMeta.updatedAt, 0))
+        or (type(parsed) == "table" and type(parsed.meta) == "table" and H.safeNum(parsed.meta.updatedAt, 0))
+        or 0
+    local liveAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
     local curDay = floor((H.safeNum(now, nil) or H.nowSec(nil)) / 86400)
+    local rsSig = format("%s|%s|%s|%s|%s|%s|%d|%d",
+        tostring(econKey or ""), tostring(snapUpd), tostring(liveAt), tostring(priceMode),
+        tostring(items or ""), tostring(liveBank or ""), suppressed and 1 or 0, curDay)
+    if CACHE.realmStatsSig == rsSig and CACHE.realmStats ~= nil then
+        return CACHE.realmStats
+    end
+    if not items and not liveBank then
+        CACHE.realmStatsSig = rsSig
+        CACHE.realmStats = stats
+        return stats
+    end
+
     local velFn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function") and ns.Pricing.GetItemSnapshotVelocity or nil
     local h7Fn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function") and ns.Pricing.GetItemSnapshotHist7d or nil
     local segFn = (ns.Pricing and type(ns.Pricing.GetItemSegmentKey) == "function") and ns.Pricing.GetItemSegmentKey or nil
     local hasRealmVel = false
-    if econKey and ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" then
-        local okM, sm = pcall(ns.Pricing.GetSnapshotMeta, econKey)
-        if okM and type(sm) == "table"
-            and (tonumber(sm.velocityCount) or 0) > 0
-            and (tonumber(sm.velocityObsHours) or 0) >= 3 then
-            hasRealmVel = true
-        end
+    if snapMeta
+        and (tonumber(snapMeta.velocityCount) or 0) > 0
+        and (tonumber(snapMeta.velocityObsHours) or 0) >= 3 then
+        hasRealmVel = true
     end
 
     local function accumItem(id, minBuyC, mktValC, histC, qty)
@@ -1632,6 +1720,8 @@ function H.scanRealmSnapshotSectors(econKey, now)
             sb.wChg1d = sb.wChgSum / sb.prevTurnover
         end
     end
+    CACHE.realmStatsSig = rsSig
+    CACHE.realmStats = stats
     return stats
 end
 
@@ -4648,24 +4738,35 @@ function H.enrichSecurityCraftAndVerdict(sec, bySym, econKey, calendar, now)
     sec.verdictCtx = H.buildVerdictContext(sec, calendar, defTech, altTech, nil)
 end
 
-function H.cacheSignature(econKey, now, region, hasNowOverride)
+function H.clearUniverseCaches()
+    CACHE.sig = nil
+    CACHE.universe = nil
+    CACHE.customSec = {}
+    CACHE.view1 = {}
+    CACHE.view2 = {}
+    CACHE.deepDive = {}
+end
+
+function H.cacheSignature(econKey, now, region, hasNowOverride, ahNet)
     local pRev = (type(ns.GetPriceDataRevision) == "function" and H.safeNum(ns.GetPriceDataRevision(), 0))
         or (type(ns.GetEffectivePriceVersion) == "function" and H.safeNum(ns.GetEffectivePriceVersion(), 0))
         or (ns.priceCacheEpoch or 0)
-    local timePart = hasNowOverride and now or floor(now / 86400)
-    return format("%s|%s|%s|%d", tostring(econKey), tostring(region or "EU"), tostring(pRev), timePart)
+    local timePart = hasNowOverride and floor(now) or floor(now / 60)
+    local netPart = floor(((ahNet or C.AH_NET or 0.95) * 1000) + 0.5)
+    return format("%s|%s|%s|%d|%d", tostring(econKey), tostring(region or "EU"), tostring(pRev), timePart, netPart)
 end
 
 function H.getUniverse(econOverride, nowOverride)
     local econKey = H.resolveEconKey(econOverride)
     local now = H.nowSec(nowOverride)
     local region = H.detectRegion()
-    local sig = H.cacheSignature(econKey, now, region, nowOverride ~= nil)
+    local ahNet = H.resolveAhNet(econKey)
+    local sig = H.cacheSignature(econKey, now, region, nowOverride ~= nil, ahNet)
     if CACHE.sig == sig and CACHE.universe then
         return CACHE.universe
     end
 
-    M.Invalidate()
+    H.clearUniverseCaches()
     local hasNowOverride = (nowOverride ~= nil)
     local total = C.WARMUP_BARS + C.VISIBLE_BARS
     local factors = H.buildFactors(total)
@@ -4767,6 +4868,7 @@ function H.getUniverse(econOverride, nowOverride)
 
     local universe = {
         econKey = econKey,
+        ahNet = ahNet,
         realm = H.resolveRealmName(),
         region = calRegion,
         calendar = calendar,
@@ -5180,6 +5282,7 @@ function H.buildRaidCalendar(now, hasNowOverride)
     end)
     for i = 1, #events do
         events[i].isNext = false
+        events[i].utcOffset = utcOffset
     end
     for i = 1, #events do
         if not events[i].isLive then
@@ -5422,7 +5525,7 @@ end
 
 function M.BuildView1Snapshot(tickerOrItemID, tfKey, opts)
     opts = type(opts) == "table" and opts or {}
-    local u = H.getUniverse(opts.econKey, opts.now)
+    local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     local sec = H.resolveSecurity(u, tickerOrItemID or "LOTUS")
 
     -- Default View 1 tfKey: "24H" when < 14 real daily bars & >= 12 real hourly bars exist
@@ -5586,10 +5689,13 @@ function M.BuildView1Snapshot(tickerOrItemID, tfKey, opts)
         },
     }
     local snap = {
+        econKey = u.econKey,
         meta = {
             realm = u.realm,
             econKey = u.econKey,
             region = u.region,
+            utcOffset = u.utcOffset,
+            ahNet = u.ahNet,
             calendarSubtitle = u.calendarSubtitle,
             dataMode = sec.dataMode,
             updatedAt = u.now,
@@ -6183,7 +6289,7 @@ end
 
 function M.BuildView2Snapshot(corrWinKey, showTickersInRRG, opts)
     opts = type(opts) == "table" and opts or {}
-    local u = H.getUniverse(opts.econKey, opts.now)
+    local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     local winDays, winLabel = H.parseCorrWindow(corrWinKey)
     local showTickers = showTickersInRRG == true
     local corrMode = (tostring(opts.corrMode or "sectors"):lower() == "items") and "items" or "sectors"
@@ -6389,10 +6495,13 @@ function M.BuildView2Snapshot(corrWinKey, showTickersInRRG, opts)
     local listedUnitsVal = useRealm and rs.totalListed or totalLots
 
     local snap = {
+        econKey = u.econKey,
         meta = {
             realm = u.realm,
             econKey = u.econKey,
             region = u.region,
+            utcOffset = u.utcOffset,
+            ahNet = u.ahNet,
             serverTimeStr = u.serverTimeStr,
             sessionTag = u.sessionTag,
             statusBadge = u.statusBadge,
@@ -6483,7 +6592,7 @@ end
 ---------------------------------------------------------------------------------------------------
 function M.BuildDeepDiveSnapshot(tickerOrItemID, tfKey, opts)
     opts = type(opts) == "table" and opts or {}
-    local u = H.getUniverse(opts.econKey, opts.now)
+    local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     local sec = H.resolveSecurity(u, tickerOrItemID or "TITAN")
 
     local effTf = tfKey
@@ -6628,16 +6737,20 @@ function M.BuildDeepDiveSnapshot(tickerOrItemID, tfKey, opts)
         levels = pivotRows,
     }
     local snap = {
+        econKey = u.econKey,
         meta = {
             realm = u.realm,
             econKey = u.econKey,
             region = u.region,
+            utcOffset = u.utcOffset,
+            ahNet = u.ahNet,
             calendarSubtitle = u.calendarSubtitle,
             serverTimeStr = u.serverTimeStr,
             sessionTag = u.sessionTag,
             statusBadge = u.statusBadge,
             dataMode = sec.dataMode,
             tfKey = tf.key,
+            effTfKey = effKey,
             tfFallbackFrom = tfFallbackFrom,
             tfFallbackKey = fbKey,
             tfLabel = tfLabel,
@@ -6716,7 +6829,7 @@ end
 ---------------------------------------------------------------------------------------------------
 function M.SearchSecurities(query, limit, opts)
     opts = type(opts) == "table" and opts or {}
-    local u = H.getUniverse(opts.econKey, opts.now)
+    local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     local maxRes = max(1, min(30, floor(H.safeNum(limit, 12) or 12)))
     local q = type(query) == "string" and query:lower():gsub("^%s+", ""):gsub("%s+$", "") or ""
     local qNum = H.posInt(q)
@@ -6788,7 +6901,7 @@ end
 
 function M.GetSnapshotFreshnessMeta(opts)
     opts = type(opts) == "table" and opts or {}
-    local econKey = H.resolveEconKey(opts.econKey)
+    local econKey = H.resolveEconKey(H.extractEconOpt(opts))
     local now = H.nowSec(opts.now)
     local updatedAt = nil
     local itemCount = 0
@@ -6804,7 +6917,8 @@ function M.GetSnapshotFreshnessMeta(opts)
     end
 
     if type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB)
-        and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey then
+        and type(_G.MerchantMasterDB.ahPrices) == "table" and not H.isSecret(_G.MerchantMasterDB.ahPrices)
+        and econKey then
         local bank = _G.MerchantMasterDB.ahPrices[econKey]
         if type(bank) == "table" and not H.isSecret(bank) then
             local ts = H.safeNum(bank._scannedAt, nil)
@@ -6860,23 +6974,20 @@ end
 
 function M.GetFlagships(opts)
     opts = type(opts) == "table" and opts or {}
-    local u = H.getUniverse(opts.econKey, opts.now)
+    local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     return u.list
 end
 
 function M.GetSecurityQuote(tickerOrItemID, opts)
     opts = type(opts) == "table" and opts or {}
-    local u = H.getUniverse(opts.econKey, opts.now)
+    local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     return H.resolveSecurity(u, tickerOrItemID)
 end
 
 function M.Invalidate()
-    CACHE.sig = nil
-    CACHE.universe = nil
-    CACHE.customSec = {}
-    CACHE.view1 = {}
-    CACHE.view2 = {}
-    CACHE.deepDive = {}
+    H.clearUniverseCaches()
+    CACHE.realmStats = nil
+    CACHE.realmStatsSig = nil
     CACHE.searchCatalog = nil
     CACHE.searchSig = nil
     if CACHE.recipesByOut ~= nil and (CACHE.recipesRef ~= ns.RECIPES or CACHE.recipesLen ~= (type(ns.RECIPES) == "table" and #ns.RECIPES or 0)) then

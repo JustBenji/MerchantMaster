@@ -1302,6 +1302,7 @@ local function solveWidgetRect(w)
 
 	local cL, cR, cCX
 	local cT, cB, cCY
+	local cCY_sum, cCY_cnt, cCY_min, cCY_max = 0, 0, nil, nil
 
 	if pts and #pts > 0 then
 		for _, p in ipairs(pts) do
@@ -1316,9 +1317,24 @@ local function solveWidgetRect(w)
 			elseif pt == "TOPRIGHT" or pt == "RIGHT" or pt == "BOTTOMRIGHT" then cR = tx
 			end
 			if pt == "TOPLEFT" or pt == "TOP" or pt == "TOPRIGHT" then cT = ty
-			elseif pt == "LEFT" or pt == "CENTER" or pt == "RIGHT" then if not cCY then cCY = ty end
+			elseif pt == "LEFT" or pt == "CENTER" or pt == "RIGHT" then
+				cCY_sum = cCY_sum + ty
+				cCY_cnt = cCY_cnt + 1
+				if cCY_min == nil or ty < cCY_min then cCY_min = ty end
+				if cCY_max == nil or ty > cCY_max then cCY_max = ty end
 			elseif pt == "BOTTOMLEFT" or pt == "BOTTOM" or pt == "BOTTOMRIGHT" then cB = ty
 			end
+		end
+	end
+	if cCY_cnt > 0 then
+		cCY = cCY_sum / cCY_cnt
+		if cCY_cnt > 1 and (cCY_max - cCY_min) > 1.0 then
+			w._anchorConflictY = { min = cCY_min, max = cCY_max, diff = cCY_max - cCY_min }
+			if _G.MM_WARN_ANCHOR_CONFLICTS and io and io.stderr then
+				io.stderr:write(string.format("[lua_frame_dump] conflicting Y anchors on %s (diff=%.1f)\n", tostring(w._name or w._type or "?"), cCY_max - cCY_min))
+			end
+		else
+			w._anchorConflictY = nil
 		end
 	end
 
@@ -5398,6 +5414,7 @@ if not cartAhOnly then
 	if not onlyScenes or onlyScenes["console-snapshots-goblin"] then
 	do
 		local priorSnapRaw, priorSnapParsed, priorSnapHeat = ns.snapshotRaw, ns.snapshotParsed, ns.snapshotHeatmapCache
+		local priorExt = app.snapshotExtension
 		ns.snapshotRaw, ns.snapshotParsed, ns.snapshotHeatmapCache = {}, {}, {}
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 
@@ -5411,13 +5428,15 @@ if not cartAhOnly then
 		if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
 		dumpScene("console-snapshots-goblin")
 
+		app.snapshotExtension = priorExt
 		ns.snapshotRaw, ns.snapshotParsed, ns.snapshotHeatmapCache = priorSnapRaw, priorSnapParsed, priorSnapHeat
+		if ns.UIConsole and ns.UIConsole.SyncExtensions then ns.UIConsole.SyncExtensions() end
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 	end
 	end
 
 	-- console-snapshots2-goblin: Console -> MerchantMasterSync (Install state)
-	if not onlyScenes or onlyScenes["console-snapshots2-goblin"] then
+	if onlyScenes and onlyScenes["console-snapshots2-goblin"] then
 	do
 		local priorSnapRaw, priorSnapParsed, priorSnapHeat = ns.snapshotRaw, ns.snapshotParsed, ns.snapshotHeatmapCache
 		ns.snapshotRaw, ns.snapshotParsed, ns.snapshotHeatmapCache = {}, {}, {}
@@ -5437,15 +5456,17 @@ if not cartAhOnly then
 
 		app.snapshotExtension = priorExt
 		ns.snapshotRaw, ns.snapshotParsed, ns.snapshotHeatmapCache = priorSnapRaw, priorSnapParsed, priorSnapHeat
+		if ns.UIConsole and ns.UIConsole.SyncExtensions then ns.UIConsole.SyncExtensions() end
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 	end
 	end
 
 	-- console-snapshots2-insync-goblin: Console -> MerchantMasterSync (In Sync glowing green orb state)
-	if not onlyScenes or onlyScenes["console-snapshots2-insync-goblin"] then
+	if onlyScenes and onlyScenes["console-snapshots2-insync-goblin"] then
 	do
 		local priorExt = app.snapshotExtension
 		local priorBgMode = _G.MerchantMasterDB and _G.MerchantMasterDB.backgroundPriceMode
+		local priorUseTSM = _G.MerchantMasterDB and _G.MerchantMasterDB.useTSMPrices
 		local priorGetMeta = ns.Pricing and ns.Pricing.GetSnapshotSystemMeta
 		if type(_G.MerchantMasterDB) == "table" then
 			_G.MerchantMasterDB.backgroundPriceMode = "local"
@@ -5483,13 +5504,15 @@ if not cartAhOnly then
 		app.snapshotExtension = priorExt
 		if type(_G.MerchantMasterDB) == "table" then
 			_G.MerchantMasterDB.backgroundPriceMode = priorBgMode
+			_G.MerchantMasterDB.useTSMPrices = priorUseTSM
 		end
+		if ns.UIConsole and ns.UIConsole.SyncExtensions then ns.UIConsole.SyncExtensions() end
 		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 	end
 	end
 
 	-- console-settings-goblin: Console -> Settings with Database Price Information category
-	if not onlyScenes or onlyScenes["console-settings-goblin"] then
+	if onlyScenes and onlyScenes["console-settings-goblin"] then
 	do
 		sizeSkinViewport("goblin")
 		applySkin("goblin")
@@ -5504,7 +5527,7 @@ if not cartAhOnly then
 	end
 
 	-- console-sounds-goblin: Console -> Sounds & WoW Race Voices
-	if not onlyScenes or onlyScenes["console-sounds-goblin"] then
+	if onlyScenes and onlyScenes["console-sounds-goblin"] then
 	do
 		sizeSkinViewport("goblin")
 		applySkin("goblin")
@@ -5519,14 +5542,14 @@ if not cartAhOnly then
 	end
 
 	-- console-tooltips-goblin: Console -> Tooltip Setup with Green Lens live Example Tooltip preview
-	if not onlyScenes or onlyScenes["console-tooltips-goblin"] then
+	if onlyScenes and onlyScenes["console-tooltips-goblin"] then
 	do
 		local db = _G.MerchantMasterDB or {}
 		local savedKeys = {
 			"ttEnabled", "ttPriceFormat", "ttModifier",
 			"ttMarketEnabled", "ttMinBuyout", "ttMarketValue", "ttListedCount", "ttVendorSell",
 			"tooltipCraftCost", "ttCraftProfit", "tooltipDEValue", "ttDEArcaneSalvager", "tooltipDEBreakdown", "crateTooltips",
-			"anTooltips", "ttAccSell", "ttAccBasis", "ttAccProfit", "ttAccLastSold", "ttAccSaleRate", "ttAccSlowing", "ttHideEmpty",
+			"anTooltips", "ttAccSell", "ttAccBasis", "ttAccBreakEven", "ttAccProfit", "ttAccLastSold", "ttAccSaleRate", "ttAccSlowing", "ttHideEmpty",
 			"anTooltipInventory", "ttInvByChar", "ttInvHideZero", "ttInvCompact",
 		}
 		local priorTT = {}

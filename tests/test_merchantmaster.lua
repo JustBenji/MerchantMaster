@@ -3923,7 +3923,7 @@ do
 		{ "writs", "writs", { writMode = "craft", writZoneFilter = "mapped", includeWritPouch = false },
 			{ writMode = "cheapest", writZoneFilter = "all", includeWritPouch = true }, "writModeBtn", "Mode: Best (Craft/Buy)" },
 		{ "rep", "rep", { repRankFilter = 7, includeShippingLabel = true, includeWritPouch = false },
-			{ repRankFilter = "all", includeShippingLabel = false, includeWritPouch = true }, "repHintFs" },
+			{ repRankFilter = 0, includeShippingLabel = false, includeWritPouch = true }, "repHintFs" },
 		{ "calc_favor", "favor", { calcFavorTarget = 500, calcDeductFavor = true, calcUseOwned = true, crateMode = "buy", calcRespectStock = false },
 			{ calcFavorTarget = 150, calcDeductFavor = false, calcUseOwned = false, crateMode = "cheapest", calcRespectStock = true }, "favorInput", "150" },
 		{ "calc_rep", "repCalc", { calcRepTarget = 5, writZoneFilter = "mapped", writMode = "craft", calcUseOwned = true, calcRespectStock = false },
@@ -5357,6 +5357,120 @@ do
 	app.setTab(savedTab)
 	app.panel:SetShown(savedShown)
 	if not ok then error(err, 0) end
+end
+
+-- Phase-1 P0 Host Regressions (CORE-004, CORE-009, CORE-017, CORE-018, CORE-021, CORE-022, CORE-031)
+do
+	local app = ns.app
+	-- CORE-004 & CORE-009: PLAYER_LOGIN seeds legacy trait digest; unchanged TRAIT_CONFIG_UPDATED causes 0 price invalidations; 1st post-login legacy edit fires "skills"
+	local savedDetect = ns.MP and ns.MP.DetectLegacyPerks
+	local savedInvSolve = ns.MP and ns.MP.InvalidateSolveCache
+	local savedInvVendor = ns.InvalidateVendorDiscountCache
+	local savedInvPrice = ns.InvalidatePriceCache
+	local savedInvStats = app.invalidateRecipeStats
+	if ns.MP and savedDetect then
+		check(type(app._lastLegacyTraitDigest) == "string" and app._lastLegacyBarterRank ~= nil,
+			"CORE-004: PLAYER_LOGIN seeds _lastLegacyTraitDigest and _lastLegacyBarterRank")
+		local solveCalls, vendorInvCalls, priceInvCalls, statsInvCalls, lastStatsReason = 0, 0, 0, 0, nil
+		local perkState = { detected = true, overtime = 0, bartering = 0 }
+		local savedDigest, savedBarter = app._lastLegacyTraitDigest, app._lastLegacyBarterRank
+		ns.MP.DetectLegacyPerks = function() return perkState end
+		app._lastLegacyTraitDigest, app._lastLegacyBarterRank = app._getLegacyTraitDigest()
+		ns.MP.InvalidateSolveCache = function() solveCalls = solveCalls + 1; if savedInvSolve then return savedInvSolve() end end
+		ns.InvalidateVendorDiscountCache = function(...) vendorInvCalls = vendorInvCalls + 1; if savedInvVendor then return savedInvVendor(...) end end
+		ns.InvalidatePriceCache = function(...) priceInvCalls = priceInvCalls + 1; if savedInvPrice then return savedInvPrice(...) end end
+		app.invalidateRecipeStats = function(r, ids)
+			statsInvCalls = statsInvCalls + 1
+			lastStatsReason = r
+			return savedInvStats(r, ids)
+		end
+
+		-- Unchanged combat talent click -> 0 vendor/price/solve/recipeStats invalidations
+		local profRev0 = app.profSolveRev or 0
+		local stateEpoch0 = ns.recipeStateEpoch or 0
+		eventFrame._scripts.OnEvent(eventFrame, "TRAIT_CONFIG_UPDATED")
+		check(vendorInvCalls == 0 and priceInvCalls == 0 and solveCalls == 0 and statsInvCalls == 0
+			and (app.profSolveRev or 0) == profRev0 and (ns.recipeStateEpoch or 0) == stateEpoch0,
+			"CORE-004/009: unchanged TRAIT_CONFIG_UPDATED triggers 0 price/vendor/solve/recipeStats invalidations")
+
+		-- First post-login Legacy trait edit (overtime 0 -> 1, bartering unchanged) -> fires "skills" + solve, 0 vendor/price wipes
+		perkState = { detected = true, overtime = 1, bartering = 0 }
+		eventFrame._scripts.OnEvent(eventFrame, "TRAIT_CONFIG_UPDATED")
+		check(statsInvCalls == 1 and lastStatsReason == "skills"
+			and (app.profSolveRev or 0) > profRev0 and (ns.recipeStateEpoch or 0) > stateEpoch0
+			and solveCalls >= 1 and vendorInvCalls == 0 and priceInvCalls == 0,
+			"CORE-004: first post-login Legacy trait edit invalidates solve cache & recipe stats ('skills') without wiping vendor/price caches")
+
+		ns.MP.DetectLegacyPerks = savedDetect
+		ns.MP.InvalidateSolveCache = savedInvSolve
+		ns.InvalidateVendorDiscountCache = savedInvVendor
+		ns.InvalidatePriceCache = savedInvPrice
+		app.invalidateRecipeStats = savedInvStats
+		app._lastLegacyTraitDigest, app._lastLegacyBarterRank = savedDigest, savedBarter
+	end
+
+	-- CORE-009: invalidateRecipeStats("rep") clears uiPriceBank.vendorDiscount & vendorBuy; tooltip invalidators chained
+	local bankRep = app.getUIPriceBank()
+	bankRep.vendorDiscount = 0.10
+	bankRep.vendorBuy = { [2589] = 100 }
+	app.invalidateRecipeStats("rep")
+	check(bankRep.vendorDiscount == nil and next(bankRep.vendorBuy) == nil,
+		"CORE-009: invalidateRecipeStats('rep') clears uiPriceBank.vendorDiscount and vendorBuy")
+	check(type(ns.InvalidateWritTooltipCache) == "function", "CORE-009: ns.InvalidateWritTooltipCache is exported")
+	check(type(ns.InvalidateEconTooltipCache) == "function" and type(ns.InvalidateTooltipEconCache) == "function",
+		"CORE-009: both econ tooltip invalidators exist")
+	ns.InvalidateEconTooltipCache()
+	ns.InvalidateWritTooltipCache()
+
+	-- CORE-017 & CORE-018: setMinimized(false) preserves saved window height when _savedPreMinHeight is nil; TSM unavailable label
+	local savedWinH = MerchantMasterDB.window and MerchantMasterDB.window.height
+	local savedPreMinH = app._savedPreMinHeight
+	MerchantMasterDB.window = MerchantMasterDB.window or {}
+	MerchantMasterDB.window.height = 777
+	app._savedPreMinHeight = nil
+	app._minimized = true
+	app.setMinimized(false)
+	check(MerchantMasterDB.window.height == 777,
+		"CORE-017: setMinimized(false) does not overwrite window.height when _savedPreMinHeight is nil")
+	app._savedPreMinHeight = savedPreMinH
+	MerchantMasterDB.window.height = savedWinH
+
+	app._minimized = true
+	app.setTab("bags")
+	check(app._minimized == false, "CORE-017: setTab('bags') clears app._minimized")
+	app.setTab("dashboard")
+
+	local savedPS = MerchantMasterDB.priceSource
+	local savedTSM = ns.IsTSMAvailable
+	MerchantMasterDB.priceSource = "tsm"
+	ns.IsTSMAvailable = function() return false end
+	app.syncStatusFreshnessState(nil, nil, { key = "tsm", label = "TSM" }, true)
+	check(app.ui._statusSyncStr == "TSM Unavailable",
+		"CORE-018: explicit priceSource='tsm' with TSM unavailable displays 'TSM Unavailable' (got " .. tostring(app.ui._statusSyncStr) .. ")")
+	ns.IsTSMAvailable = savedTSM
+	MerchantMasterDB.priceSource = savedPS
+	app.syncStatusFreshnessState(nil, nil, nil, true)
+
+	-- CORE-022: app.bagsDirty clears after bag scan
+	app.bagsDirty = true
+	app.bagCountsDirty = true
+	local _ = _G.MerchantMasterAPI.GetOwnedCounts()
+	check(app.bagsDirty == false, "CORE-022: bagCounts clears app.bagsDirty after bag scan")
+
+	-- CORE-031: LibDBIcon-1.0 nil-button guards across all 8 setter methods
+	local LDBI = _G.LibStub and _G.LibStub("LibDBIcon-1.0", true)
+	if LDBI then
+		for _, fnName in ipairs({
+			"RemoveButtonBorder", "SetButtonBorder", "ResetButtonBorder",
+			"RemoveButtonBackground", "SetButtonBackground", "ResetButtonBackground",
+			"SetButtonIcon", "ResetButtonIcon",
+		}) do
+			if type(LDBI[fnName]) == "function" then
+				local okL = pcall(LDBI[fnName], LDBI, "__nonexistent_mm_test_icon__", "Interface\\Icons\\INV_Misc_QuestionMark")
+				check(okL, "CORE-031: LibDBIcon:" .. fnName .. " guards nil button safely")
+			end
+		end
+	end
 end
 
 local allowedUTF8 = {

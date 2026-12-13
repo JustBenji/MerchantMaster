@@ -332,7 +332,10 @@ S.displayedRows = {}
 S.prepared = {}
 S.colConfigRev = 0
 S.appliedColRev = nil
+S.appliedColDB = nil
 S.appliedSchool = nil
+S.schoolLoadedKey = nil
+S.schoolUserSet = false
 S.dataEpoch = 0
 S.lastRightW = 748
 S.lastViewH = 620
@@ -612,41 +615,68 @@ function H.getPlayerClass()
 	return "WARLOCK"
 end
 
-function H.getCharKey()
-	local c = S.latest or S.host
-	if type(c) == "table" and H.readable(c.charKey) and type(c.charKey) == "string" and c.charKey ~= "" then
-		S.cachedCharKey = c.charKey
-		return c.charKey
-	end
-	if ns.ArmoryDB and type(ns.ArmoryDB.ResolveCharKey) == "function" then
-		local ok, ck = pcall(ns.ArmoryDB.ResolveCharKey, c)
-		if ok and H.readable(ck) and type(ck) == "string" and ck ~= "" then
-			S.cachedCharKey = ck
-			return ck
+local function extractAuthoritativeCharKey(ctx)
+	if type(ctx) ~= "table" then return nil end
+	local getCk = H.readable(ctx.getCharKey) and ctx.getCharKey or nil
+	if type(getCk) == "function" then
+		local ok, gk = pcall(getCk)
+		if ok and H.readable(gk) and type(gk) == "string" and gk ~= "" then
+			return gk
 		end
+	end
+	if H.readable(ctx.charKey) and type(ctx.charKey) == "string" and ctx.charKey ~= "" then
+		return ctx.charKey
+	end
+	return nil
+end
+
+function H.getCharKey()
+	local authKey = extractAuthoritativeCharKey(S.latest) or extractAuthoritativeCharKey(S.host)
+	if not authKey and type(ns.app) == "table" and H.readable(ns.app.charKey) and type(ns.app.charKey) == "string" and ns.app.charKey ~= "" then
+		authKey = ns.app.charKey
+	end
+	if authKey then
+		S.cachedCharKey = authKey
+		return authKey
 	end
 	if S.cachedCharKey and S.cachedCharKey ~= "" then
 		return S.cachedCharKey
 	end
+	-- Pre-login fallback: route through ArmoryDB.ResolveCharKey and NEVER cache in S.cachedCharKey.
+	if ns.ArmoryDB and type(ns.ArmoryDB.ResolveCharKey) == "function" then
+		local ok, ck = pcall(ns.ArmoryDB.ResolveCharKey, S.latest or S.host)
+		if ok and H.readable(ck) and type(ck) == "string" and ck ~= "" then
+			return ck
+		end
+	end
+	if type(ns.Analytics) == "table" and type(ns.Analytics.Store) == "table" and type(ns.Analytics.Store.CurrentCharAndEcon) == "function" then
+		local ok, ck = pcall(ns.Analytics.Store.CurrentCharAndEcon)
+		if ok and H.readable(ck) and type(ck) == "string" and ck ~= "" and ck ~= "Normal-Horde-Forever-Player" then
+			return ck
+		end
+	end
+	local fullName = nil
 	if type(ns.GetPlayerFullName) == "function" then
 		local ok, full = pcall(ns.GetPlayerFullName)
 		if ok and H.readable(full) and type(full) == "string" and full ~= "" then
-			S.cachedCharKey = full
-			return full
+			fullName = full
 		end
 	end
-	local name = H.getPlayerName()
-	local realm = nil
-	if type(_G.GetRealmName) == "function" then
-		local ok, r = pcall(_G.GetRealmName)
-		if ok and H.readable(r) and type(r) == "string" and r ~= "" then
-			realm = r
-		end
+	if not fullName then
+		fullName = H.getPlayerName()
 	end
-	if name and name ~= "" then
-		local res = (realm and realm ~= "") and (name .. "-" .. realm) or name
-		S.cachedCharKey = res
-		return res
+	if fullName and fullName ~= "" then
+		local realm = nil
+		if type(_G.GetRealmName) == "function" then
+			local ok, r = pcall(_G.GetRealmName)
+			if ok and H.readable(r) and type(r) == "string" and r ~= "" then
+				realm = r
+			end
+		end
+		realm = realm or "Forever"
+		local econ = H.getEconKey()
+		if not econ or econ == "" or econ == "default" then econ = "Normal-Horde" end
+		return econ .. "-" .. realm .. "-" .. fullName
 	end
 	return "default"
 end
@@ -719,14 +749,23 @@ function H.getSchools()
 	return C.FALLBACK_SCHOOLS
 end
 
-function H.resolveDefaultSchool()
-	if S.school then return S.school end
-	local db = H.getDB()
+function H.resolveDefaultSchool(dbArg)
+	local db = (type(dbArg) == "table") and dbArg or H.getDB()
 	local charKey = H.getCharKey()
-	if type(db) == "table" and type(db.armorySchool) == "table" and type(db.armorySchool[charKey]) == "string" then
-		S.school = db.armorySchool[charKey]
-		return S.school
+	if not S.schoolUserSet and type(db) == "table" and charKey and charKey ~= "" then
+		if S.schoolLoadedKey ~= charKey then
+			local saved = (type(db.armorySchool) == "table") and db.armorySchool[charKey] or nil
+			if H.readable(saved) and type(saved) == "string" and saved ~= "" then
+				S.school = saved
+				S.schoolLoadedKey = charKey
+				return S.school
+			end
+			if S.cachedCharKey ~= nil then
+				S.schoolLoadedKey = charKey
+			end
+		end
 	end
+	if S.school then return S.school end
 	if ns.ArmoryEngine and type(ns.ArmoryEngine.GetDefaultSchool) == "function" then
 		local ok, def = pcall(ns.ArmoryEngine.GetDefaultSchool, H.getPlayerClass())
 		if ok and type(def) == "string" and def ~= "" then
@@ -1565,11 +1604,13 @@ end
 
 -- CRITICAL: Never calls ArmoryEngine.BuildCatalog! Only reflows existing pooled rows in place.
 function H.applyColumnConfig(db)
-	local activeCols = H.getActiveColumnDefs(db or H.getDB())
+	local effDB = db or H.getDB()
+	local activeCols = H.getActiveColumnDefs(effDB)
 	S.appliedColRev = S.colConfigRev
-	S.appliedSchool = H.resolveDefaultSchool()
+	S.appliedSchool = H.resolveDefaultSchool(effDB)
 	local t = S.tbl
 	if not t then return end
+	S.appliedColDB = effDB
 	t.columns = t.columns or {}
 	for k in pairs(t.columns) do t.columns[k] = nil end
 	t.baseWidths = t.baseWidths or {}
@@ -3780,14 +3821,16 @@ end
 function H.computeBaseCatalogSig()
 	local school = H.resolveDefaultSchool()
 	local econ = H.getEconKey()
-	local priceEpoch = H.safeNum(ns.priceCacheEpoch, 0) or 0
-	local scanSeq, scanAt = 0, 0
+	local rawPriceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch
+	local priceEpoch = H.safeNum(rawPriceRev, 0) or 0
+	local scanSeq, scanAt, pricesEpoch = 0, 0, 0
 	local st = H.getScanMeta(econ)
 	if type(st) == "table" then
 		scanSeq = H.safeNum(st.completeSeq, 0) or 0
 		scanAt = H.safeNum(st.lastScanAt, 0) or 0
+		pricesEpoch = H.safeNum(st.pricesEpoch, 0) or 0
 	end
-	return format("%s|%s|%d|%d|%d|%d", tostring(school), tostring(econ), priceEpoch, scanSeq, scanAt, S.dataEpoch)
+	return format("%s|%s|%d|%d|%d|%d|%d", tostring(school), tostring(econ), priceEpoch, scanSeq, scanAt, pricesEpoch, S.dataEpoch)
 end
 
 function H.computeCatalogSig()
@@ -4008,7 +4051,7 @@ end
 function H.getCachedSetRows(sig, engineCtx)
 	local slotID = S.selectedSlotID
 	local slotKey = slotID or "all"
-	local setSig = tostring(sig) .. "|" .. tostring(S.wearScope)
+	local setSig = tostring(sig) .. "|" .. tostring(S.wearScope) .. "|" .. tostring(S.includeEnchants ~= false)
 	if S.setRowsCache and S.setRowsCache.sig == setSig and S.setRowsCache.bySlot[slotKey] then
 		return S.setRowsCache.bySlot[slotKey]
 	end
@@ -6666,6 +6709,7 @@ function A.SetIncludeEnchants(enabled)
 	end
 	S._lastLoadedDbIncludeEnchants = nextOn
 	S.includeEnchantsLoaded = true
+	S.setRowsCache = nil
 	S.paperDollDirty = true
 	H.recomputeEnchantDeltasInPlace()
 	H.applyFiltersAndRender()
@@ -6732,10 +6776,15 @@ end
 function A.SetSchool(schoolKey)
 	if type(schoolKey) ~= "string" or schoolKey == "" then return end
 	S.school = schoolKey
+	S.schoolUserSet = true
+	local ck = H.getCharKey()
+	if ck and ck ~= "" then
+		S.schoolLoadedKey = ck
+	end
 	local db = H.getDB()
 	if type(db) == "table" then
 		if type(db.armorySchool) ~= "table" then db.armorySchool = {} end
-		db.armorySchool[H.getCharKey()] = schoolKey
+		db.armorySchool[ck] = schoolKey
 	end
 	A.Invalidate()
 	H.applyColumnConfig(db)
@@ -6907,36 +6956,57 @@ function A.Layout(w, h, deferScrollRefresh)
 	H.layoutTable(rightW, deferScrollRefresh)
 end
 
+local function syncSavedPrefsFromDB(db)
+	if type(db) ~= "table" then return end
+	if not S.wearScopeLoaded or db.armoryWearScope == nil or db.armoryWearScope ~= S._lastLoadedDbWearScope then
+		H.loadPersistedWearScope(db)
+	end
+	local wantInc = (db.armoryIncludeEnchants ~= false)
+	if not S.includeEnchantsLoaded or wantInc ~= S._lastLoadedDbIncludeEnchants then
+		local prevInc = S.includeEnchants
+		H.loadPersistedIncludeEnchants(db)
+		if prevInc ~= S.includeEnchants then
+			S.setRowsCache = nil
+			if S.catalogResult then
+				H.recomputeEnchantDeltasInPlace()
+			end
+		end
+	end
+	if H.safeNum(db.armoryCheapMax, nil) ~= nil then
+		S.cheapMaxValue = H.safeNum(db.armoryCheapMax, C.DEFAULT_CHEAP_MAX_VALUE)
+		if S.view and S.view.cheapMaxBox and S.view.cheapMaxBox.SetText then
+			local cStr = tostring(S.cheapMaxValue)
+			S.view.cheapMaxBox._lastCommitted = cStr
+			S.view.cheapMaxBox:SetText(cStr)
+		end
+	end
+	if db.armoryCheapUnit == "silver" or db.armoryCheapUnit == "gold" then
+		S.cheapUnit = db.armoryCheapUnit
+	end
+	if S.appliedColDB ~= db then
+		S.colConfigRev = S.colConfigRev + 1
+	end
+end
+
+function A.ReloadSavedPrefs(dbArg, charKeyArg)
+	if H.readable(charKeyArg) and type(charKeyArg) == "string" and charKeyArg ~= "" then
+		S.cachedCharKey = charKeyArg
+	end
+	local db = (type(dbArg) == "table") and dbArg or H.getDB()
+	syncSavedPrefsFromDB(db)
+	local effSchool = H.resolveDefaultSchool(db)
+	if S.view and (S.appliedColRev ~= S.colConfigRev or S.appliedSchool ~= effSchool) then
+		H.applyColumnConfig(db)
+	end
+end
+
 function A.Refresh(ctx)
 	if not S.view then return end
 	if type(ctx) == "table" then S.latest = ctx end
 	S.wishSet = nil
 	local db = H.getDB(ctx)
-	if type(db) == "table" then
-		if not S.wearScopeLoaded or db.armoryWearScope == nil or db.armoryWearScope ~= S._lastLoadedDbWearScope then
-			H.loadPersistedWearScope(db)
-		end
-		local wantInc = (db.armoryIncludeEnchants ~= false)
-		if not S.includeEnchantsLoaded or wantInc ~= S._lastLoadedDbIncludeEnchants then
-			local prevInc = S.includeEnchants
-			H.loadPersistedIncludeEnchants(db)
-			if prevInc ~= S.includeEnchants and S.catalogResult then
-				H.recomputeEnchantDeltasInPlace()
-			end
-		end
-		if H.safeNum(db.armoryCheapMax, nil) ~= nil then
-			S.cheapMaxValue = H.safeNum(db.armoryCheapMax, C.DEFAULT_CHEAP_MAX_VALUE)
-			if S.view.cheapMaxBox and S.view.cheapMaxBox.SetText then
-				local cStr = tostring(S.cheapMaxValue)
-				S.view.cheapMaxBox._lastCommitted = cStr
-				S.view.cheapMaxBox:SetText(cStr)
-			end
-		end
-		if db.armoryCheapUnit == "silver" or db.armoryCheapUnit == "gold" then
-			S.cheapUnit = db.armoryCheapUnit
-		end
-	end
-	if S.appliedColRev ~= S.colConfigRev or S.appliedSchool ~= H.resolveDefaultSchool() then
+	syncSavedPrefsFromDB(db)
+	if S.appliedColRev ~= S.colConfigRev or S.appliedSchool ~= H.resolveDefaultSchool(db) then
 		H.applyColumnConfig(db)
 	end
 	H.applyFiltersAndRender()
@@ -7089,32 +7159,41 @@ function A.Create(parent, ctx)
 			return
 		end
 		if event ~= "GET_ITEM_INFO_RECEIVED" then return end
-		if not H.isActive() then return end
 		local itemID, success = arg1, arg2
 		if not H.readable(itemID) or not H.readable(success) then return end
-		if success ~= true or type(itemID) ~= "number" then return end
+		if type(itemID) ~= "number" then return end
 		local id = floor(itemID)
+		if success ~= true then
+			S.requestedItemIDs[id] = nil
+			S.requestedLiveStatIDs[id] = nil
+			return
+		end
 		if not S.requestedItemIDs[id] then return end
 		S.requestedItemIDs[id] = nil
 		S.pendingItemInfoIDs[id] = true
+		if not H.isActive() then return end
 		if S.itemInfoPending then return end
 		S.itemInfoPending = true
 		local afterFn = _G.C_Timer and _G.C_Timer.After
 		if type(afterFn) == "function" then
 			afterFn(0.2, function()
 				S.itemInfoPending = false
-				local batch = S.pendingItemInfoIDs
-				S.pendingItemInfoIDs = {}
-				if H.isActive() and S.view then
-					H.refreshMatchingItemsInPlace(batch)
+				if H.isActive() and S.view and H.shown(S.view) then
+					local batch = S.pendingItemInfoIDs
+					S.pendingItemInfoIDs = {}
+					if next(batch) ~= nil then
+						H.refreshMatchingItemsInPlace(batch)
+					end
 				end
 			end)
 		else
 			S.itemInfoPending = false
-			local batch = S.pendingItemInfoIDs
-			S.pendingItemInfoIDs = {}
-			if H.isActive() and S.view then
-				H.refreshMatchingItemsInPlace(batch)
+			if H.isActive() and S.view and H.shown(S.view) then
+				local batch = S.pendingItemInfoIDs
+				S.pendingItemInfoIDs = {}
+				if next(batch) ~= nil then
+					H.refreshMatchingItemsInPlace(batch)
+				end
 			end
 		end
 	end)
@@ -7130,12 +7209,23 @@ function A.Create(parent, ctx)
 		H.refreshModelUnit()
 		H.updatePaperDoll()
 		H.syncScanStatus()
+		if S.pendingItemInfoIDs and next(S.pendingItemInfoIDs) ~= nil then
+			local pendingBatch = S.pendingItemInfoIDs
+			S.pendingItemInfoIDs = {}
+			H.refreshMatchingItemsInPlace(pendingBatch)
+		end
 		if (hadEquipDirty or hadWearDirty) and S.catalogResult then
 			H.applyFiltersAndRender()
 		end
 	end)
 	v:SetScript("OnHide", function()
 		unregisterLiveEvents()
+		-- Any still-in-flight requested IDs would miss GET_ITEM_INFO_RECEIVED while hidden;
+		-- clear their live-stat request latch so re-showing can re-hydrate instead of freezing.
+		for id in pairs(S.requestedItemIDs) do
+			S.requestedItemIDs[id] = nil
+			S.requestedLiveStatIDs[id] = nil
+		end
 		A.CloseModals()
 	end)
 

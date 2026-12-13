@@ -609,11 +609,15 @@ function H.buyTieBreak(a, b)
     end
     local ta = H.buyTurnover(a)
     local tb = H.buyTurnover(b)
+    if ta ~= ta then ta = 0 end
+    if tb ~= tb then tb = 0 end
     if ta ~= tb then
         return ta > tb
     end
     local ida = tonumber(a.itemID) or 0
     local idb = tonumber(b.itemID) or 0
+    if ida ~= ida then ida = 0 end
+    if idb ~= idb then idb = 0 end
     if ida ~= idb then
         return ida < idb
     end
@@ -630,11 +634,15 @@ function H.sellTieBreak(a, b)
     end
     local na = H.sellNetPay(a)
     local nb = H.sellNetPay(b)
+    if na ~= na then na = 0 end
+    if nb ~= nb then nb = 0 end
     if na ~= nb then
         return na > nb
     end
     local ida = tonumber(a.itemID) or 0
     local idb = tonumber(b.itemID) or 0
+    if ida ~= ida then ida = 0 end
+    if idb ~= idb then idb = 0 end
     if ida ~= idb then
         return ida < idb
     end
@@ -693,20 +701,9 @@ function H.buySortCmp(a, b)
                 return ra > rb
             end
         end
-        local sa = tonumber(a.score) or 0
-        local sb = tonumber(b.score) or 0
-        if sa ~= sb then
-            if sd == 1 then
-                return sa < sb
-            else
-                return sa > sb
-            end
-        end
-        return H.buyTieBreak(a, b)
+        return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.buyTieBreak)
     end
-    local sa = tonumber(a.score) or 0
-    local sb = tonumber(b.score) or 0
-    return H.cmpNullableNum(sa, sb, sd, a, b, H.buyTieBreak)
+    return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.buyTieBreak)
 end
 
 function H.sellSortCmp(a, b)
@@ -741,30 +738,43 @@ function H.sellSortCmp(a, b)
                 return ra > rb
             end
         end
-        local sa = tonumber(a.score) or 0
-        local sb = tonumber(b.score) or 0
-        if sa ~= sb then
-            if sd == 1 then
-                return sa < sb
-            else
-                return sa > sb
-            end
-        end
-        return H.sellTieBreak(a, b)
+        return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.sellTieBreak)
     end
-    local sa = tonumber(a.score) or 0
-    local sb = tonumber(b.score) or 0
-    return H.cmpNullableNum(sa, sb, sd, a, b, H.sellTieBreak)
+    return H.cmpNullableNum(tonumber(a.score), tonumber(b.score), sd, a, b, H.sellTieBreak)
 end
 
 ---------------------------------------------------------------------------------------------------
 -- 3. Tooltips, Hover, Click & Interaction Handlers (Zero Allocations, Zero Jargon)
 ---------------------------------------------------------------------------------------------------
-function H.hideTooltip()
+function H.hideTooltip(ownerOrView)
     local tt = _G.GameTooltip
-    if tt and type(tt.Hide) == "function" then
-        pcall(tt.Hide, tt)
+    if not tt or type(tt.Hide) ~= "function" then return end
+    if type(ownerOrView) == "table" then
+        local view = ownerOrView._view or (ownerOrView.frame and ownerOrView) or nil
+        if view then
+            local owned = view._tipOwner
+            if owned == nil then
+                if type(tt.GetOwner) == "function" then
+                    local ok, curOwner = pcall(tt.GetOwner, tt)
+                    if not ok or curOwner ~= ownerOrView then
+                        return
+                    end
+                else
+                    return
+                end
+            else
+                if type(tt.GetOwner) == "function" then
+                    local ok, curOwner = pcall(tt.GetOwner, tt)
+                    if ok and curOwner ~= nil and curOwner ~= owned and curOwner ~= ownerOrView then
+                        view._tipOwner = nil
+                        return
+                    end
+                end
+                view._tipOwner = nil
+            end
+        end
     end
+    pcall(tt.Hide, tt)
 end
 
 function H.tipSet(buf, idx, k, v, col)
@@ -778,6 +788,9 @@ end
 function H.showDoubleTooltip(owner, title, rightText, rightCol, rows, nRows, footer)
     local tt = _G.GameTooltip
     if not tt or type(tt.SetOwner) ~= "function" then return end
+    if type(owner) == "table" and owner._view then
+        owner._view._tipOwner = owner
+    end
     pcall(tt.SetOwner, tt, owner, "ANCHOR_RIGHT")
     if type(tt.ClearLines) == "function" then pcall(tt.ClearLines, tt) end
     local rc = rightCol or C.COLORS.textPrimary
@@ -808,6 +821,9 @@ end
 function H.showLinesTooltip(owner, title, rightText, rightCol, lines, footer)
     local tt = _G.GameTooltip
     if not tt or type(tt.SetOwner) ~= "function" then return end
+    if type(owner) == "table" and owner._view then
+        owner._view._tipOwner = owner
+    end
     pcall(tt.SetOwner, tt, owner, "ANCHOR_RIGHT")
     if type(tt.ClearLines) == "function" then pcall(tt.ClearLines, tt) end
     local rc = rightCol or C.COLORS.textPrimary
@@ -1010,7 +1026,7 @@ end
 
 function H.rowLeave(btn)
     if btn._hover then btn._hover:Hide() end
-    H.hideTooltip()
+    H.hideTooltip(btn)
 end
 
 function H.colHdrEnter(btn)
@@ -1111,7 +1127,7 @@ end
 function H.narrowTabLeave(btn)
     btn._hovered = false
     H.syncNarrowVisuals(btn._view)
-    H.hideTooltip()
+    H.hideTooltip(btn)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1820,6 +1836,31 @@ function Proto:GetFrame()
     return self.frame
 end
 
+function H.cleanupOnHide(view)
+    if not view then return end
+    H.hideTooltip(view)
+    if view._buyCard and type(view._buyCard._rows) == "table" then
+        local rows = view._buyCard._rows
+        for i = 1, #rows do
+            local r = rows[i]
+            if r and r._hover then r._hover:Hide() end
+        end
+    end
+    if view._sellCard and type(view._sellCard._rows) == "table" then
+        local rows = view._sellCard._rows
+        for i = 1, #rows do
+            local r = rows[i]
+            if r and r._hover then r._hover:Hide() end
+        end
+    end
+    if view._narrowBuyBtn then view._narrowBuyBtn._hovered = false end
+    if view._narrowSellBtn then view._narrowSellBtn._hovered = false end
+end
+
+function H.onRootHide(frame)
+    H.cleanupOnHide(frame and frame._view)
+end
+
 function Proto:Show()
     if self.frame then self.frame:Show() end
     if not self._laidOut then
@@ -1827,13 +1868,13 @@ function Proto:Show()
         local h = (self.frame and self.frame.GetHeight and tonumber(self.frame:GetHeight())) or self._h or C.DEFAULT_H
         self:Layout(w >= 200 and w or C.DEFAULT_W, h >= 200 and h or C.DEFAULT_H)
     end
-    if self._dirty or not self._snapshot then
+    if self._dirty or not self._snapshot or not self._isDirectSnap then
         self:Render()
     end
 end
 
 function Proto:Hide()
-    H.hideTooltip()
+    H.cleanupOnHide(self)
     if self.frame then self.frame:Hide() end
 end
 
@@ -1909,6 +1950,7 @@ function Proto:SetData(snapOrOpts, snapshotOpts)
     local isDirectSnap = type(snapOrOpts) == "table"
         and (type(snapOrOpts.buyRows) == "table" or type(snapOrOpts.sellRows) == "table")
     if isDirectSnap then
+        self._isDirectSnap = true
         self._snapshot = snapOrOpts
         self._snap = snapOrOpts
         if type(snapshotOpts) == "table" then
@@ -1916,6 +1958,7 @@ function Proto:SetData(snapOrOpts, snapshotOpts)
         end
         self._dirty = false
     else
+        self._isDirectSnap = false
         if type(snapshotOpts) == "table" then
             self._snapshotOpts = snapshotOpts
         elseif type(snapOrOpts) == "table" then
@@ -1937,7 +1980,7 @@ function Proto:Render()
         self:Layout(w >= 200 and w or C.DEFAULT_W, h >= 200 and h or C.DEFAULT_H)
     end
 
-    if self._dirty or not self._snapshot then
+    if (not self._isDirectSnap) or self._dirty or not self._snapshot then
         local mdl = H.top20Model()
         if mdl and type(mdl.BuildTop20Snapshot) == "function" then
             local opts = H.resolveSnapOpts(self)
@@ -1961,7 +2004,13 @@ end
 function Proto:Invalidate()
     self._snapshot = nil
     self._snap = nil
+    self._snapshotOpts = nil
+    self._isDirectSnap = false
     self._dirty = true
+    local mdl = H.top20Model()
+    if mdl and type(mdl.Invalidate) == "function" then
+        mdl.Invalidate()
+    end
 end
 
 function Proto:GetSnapshot()
@@ -1989,6 +2038,8 @@ function M.Create(parent, opts)
         _snapshot = nil,
         _snap = nil,
         _snapshotOpts = nil,
+        _isDirectSnap = false,
+        _tipOwner = nil,
         _dirty = true,
         _laidOut = false,
         _inLayout = false,
@@ -2033,6 +2084,8 @@ function M.Create(parent, opts)
     view.narrowSellBtn = view._narrowSellBtn
 
     f:SetScript("OnSizeChanged", H.onRootSizeChanged)
+    f:SetScript("OnHide", H.onRootHide)
+    view._cleanupOnHide = H.cleanupOnHide
 
     local pw = parent and parent.GetWidth and tonumber(parent:GetWidth()) or 0
     local ph = parent and parent.GetHeight and tonumber(parent:GetHeight()) or 0

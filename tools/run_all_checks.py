@@ -95,6 +95,7 @@ SUMMARY_TAGS = (
     "Darkmoon Tickets suite:",
     "Legacy Merge Modal suite:",
     "Collapsible Sidebar suite:",
+    "Startup optimizations suite:",
 )
 
 
@@ -109,9 +110,16 @@ def run_one(name: str, cmd: list[str], cwd: Path, creationflags: int):
             encoding="utf-8",
             errors="replace",
             creationflags=creationflags,
+            timeout=180,
         )
         rc = proc.returncode
         combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        partial = (out + ("\n" + err if err else "")).strip()
+        combined = (partial + "\n" if partial else "") + f"TIMEOUT after 180s in suite {name}"
     except FileNotFoundError as exc:
         rc = 127
         combined = f"Executable not found for suite {name}: {cmd[0]} ({exc})"
@@ -131,7 +139,6 @@ def print_result(name: str, rc: int, dt_ms: float, combined: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--skip-migrate-unit", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--only", default="", help="Comma-separated subset of suite names to run")
     parser.add_argument("-j", "--jobs", type=int, default=8, help="Max parallel worker threads for non-timing suites")
     args = parser.parse_args()
@@ -159,7 +166,9 @@ def main() -> int:
         ("legacy_merge_modal", [LUA, str(TESTS / "test_legacy_merge_modal.lua")], TESTS),
         ("wp11_accounting_model", [LUA, str(TESTS / "test_accounting_model.lua")], TESTS),
         ("wp12_accounting_ui", [LUA, str(TESTS / "test_accounting_ui.lua")], TESTS),
+        ("analytics", [LUA, str(TESTS / "test_analytics.lua")], TESTS),
         ("test_analytics_services", [LUA, str(TESTS / "test_analytics_services.lua")], TESTS),
+        ("startup_optimizations", [LUA, str(TESTS / "test_startup_optimizations.lua")], TESTS),
         ("perf_bench", [LUA, str(TESTS / "bench_mm_perf.lua")], TESTS),
         ("perf_slice_b", [LUA, str(TESTS / "test_perf_slice_b.lua")], TESTS),
         ("perf_invariants", [LUA, str(TESTS / "test_perf_invariants.lua")], TESTS),

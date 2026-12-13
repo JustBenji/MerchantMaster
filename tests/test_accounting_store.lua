@@ -1153,4 +1153,107 @@ test('Basis source tracking (src): 6th arg preserves deMeta, rebuilds from basis
     MerchantMasterDB = oldHostDB
     host.app.charKey = oldHostChar
 end)
+test('P0 regressions AN-007, AN-013, AN-018: Transfer export/sanitize/rollback, AddLoot guards, Correct qty/fee/recompute, CSV whitespace, headless fallback',function()
+    assert(loadfile(root..'Analytics/Transfer.lua'))('MerchantMaster',host); local T=host.Analytics.Transfer
+    -- AN-007: ExportBundle does not mutate importedOrigins and deleted local backup can be re-imported
+    fresh()
+    local b1 = add('AH_BUY', 11178, 2, -200, now - 10)
+    local s1 = add('AH_SELL', 11178, 1, 300, now - 5, { gross = 315, fee = 15 })
+    local bundle = T.ExportBundle({})
+    check(next(S.db.stats.importedOrigins) == nil, 'AN-007: ExportBundle does not populate importedOrigins')
+    check(S.Correct(s1.extra.eid, { action = 'delete' }).ok, 'AN-007: local row deleted')
+    local reimp = T.Import(bundle)
+    check(reimp and reimp.ok and reimp.imported == 1 and reimp.skipped == 1, 'AN-007: deleted exported row can be re-imported cleanly')
+
+    -- AN-007: deOriginPack sanitized (non-sell stripped, sell capped <=4096 & control chars removed) + origins sanitized
+    fresh()
+    local bigPack = '252567|1|100|Item\n\r\tName' .. string.rep('A', 5000)
+    add('AH_BUY', 11178, 1, -100, now - 20, { deOriginPack = '252567|1|100|BadOnBuy' })
+    add('AH_SELL', 11178, 1, 200, now - 10, { gross = 200, fee = 0, deOriginPack = bigPack, tsm = true })
+    local secBundle = T.ExportBundle({})
+    fresh()
+    local capturedPacks = {}
+    local spyOrigAppend = S.Append
+    S.Append = function(r)
+        capturedPacks[r.type] = r.extra and r.extra.deOriginPack
+        return spyOrigAppend(r)
+    end
+    local impSec = T.Import(secBundle)
+    S.Append = spyOrigAppend
+    check(impSec and impSec.ok and impSec.imported == 2, 'AN-007: sanitized bundle imports cleanly')
+    local secRows = rows()
+    check(capturedPacks.AH_BUY == nil and secRows[1].extra.deOriginPack == nil, 'AN-007: deOriginPack stripped on non-sell row')
+    check(type(capturedPacks.AH_SELL) == 'string' and #capturedPacks.AH_SELL == 4096 and not capturedPacks.AH_SELL:find('[%z\1-\31]')
+        and type(secRows[2].extra.deOriginPack) == 'string' and #secRows[2].extra.deOriginPack <= 4096 and not secRows[2].extra.deOriginPack:find('[%z\1-\31]'),
+        'AN-007: deOriginPack capped <=4096 bytes and stripped of control chars on sell row')
+
+    -- AN-007 rollback restores craftYieldResetVersion and skips cloning untouched snaps/wealth
+    fresh()
+    local untouchedSnaps = S.db.snaps
+    local untouchedWealth = S.db.wealth
+    local prevResetVer = S.craftYieldResetVersion
+    local origRebuild = S.Rebuild
+    S.Rebuild = function() S.craftYieldResetVersion = prevResetVer + 9; return false end
+    local rbFail = T.Import(secBundle)
+    S.Rebuild = origRebuild
+    check(rbFail and rbFail.ok == false and S.craftYieldResetVersion == prevResetVer
+        and S.db.snaps == untouchedSnaps and S.db.wealth == untouchedWealth,
+        'AN-007: rollback restores craftYieldResetVersion and leaves untouched snaps/wealth intact')
+
+    -- AN-018: Store.AddLoot finite/non-negative guards & single notification
+    fresh()
+    local changeKinds = {}
+    S.onChange = function(_, kind) changeKinds[#changeKinds + 1] = kind end
+    S.AddLoot(0/0, 'Mob', 'Zone', 1)
+    S.AddLoot(-5, 'Mob', 'Zone', 1)
+    S.AddLoot(1.5, 'Mob', 'Zone', 1)
+    S.AddLoot(11178, 'Mob', 'Zone', 0/0)
+    S.AddLoot(11178, 'Mob', 'Zone', math.huge)
+    S.AddLoot(11178, 'Mob', 'Zone', -2)
+    check(#changeKinds == 0 and next(S.db.loot) == nil and next(S.db.basis) == nil, 'AN-018: AddLoot rejects NaN/inf/negative/fractional inputs')
+    S.AddLoot(11178, 'Mob', 'Zone', 3)
+    check(#changeKinds == 1 and changeKinds[1] == 'loot' and S.Basis(econ, 11178) == 3,
+        'AN-018: AddLoot fires exactly 1 loot notification (no redundant basis changed)')
+    S.onChange = nil
+    check(S.Rebuild().ok and S.Basis(econ, 11178) == 3, 'AN-018: AddLoot still records basisEvents for Rebuild')
+
+    -- AN-018: Store.Correct rejects qty=0 on positiveQtyTypes up front & clears stale fee + recomputes COGS on sale edit
+    fresh()
+    add('AH_BUY', 11178, 5, -500, now - 30)
+    local saleC = add('AH_SELL', 11178, 2, 380, now - 20, { gross = 400, fee = 20 })
+    check(saleC.cogs == 200, 'AN-018 setup: initial 2-unit sale cogs=200')
+    local badZero = S.Correct(saleC.extra.eid, { action = 'edit', qty = 0 })
+    check(badZero and badZero.ok == false and badZero.err == 'invalid qty', 'AN-018: Store.Correct rejects qty=0 on positiveQtyTypes up front')
+    local editedSale = S.Correct(saleC.extra.eid, { action = 'edit', qty = 4, total = 760, unit = 190 })
+    check(editedSale and editedSale.ok == true, 'AN-018: Store.Correct edits sale qty/total cleanly')
+    local editedRow = rows()[2]
+    check(editedRow.cogs == 400 and editedRow.extra.fee == nil and editedRow.extra.gross == nil,
+        'AN-018: Store.Correct clears stale fee/gross and recomputes COGS for edited qty (400)')
+
+    -- AN-018: CSV formula neutralization with leading whitespace or newline
+    fresh()
+    add('AH_BUY', 11178, 1, -100, now - 3, { counterparty = '  =1+1' })
+    add('AH_BUY', 11178, 1, -100, now - 2, { counterparty = '\n+cmd' })
+    add('AH_BUY', 11178, 1, -100, now - 1, { seller = '\t-2+3' })
+    local csvWS = S.Export({ econ = econ })
+    check(csvWS:find("'  =1+1", 1, true) ~= nil and csvWS:find("'\n+cmd", 1, true) ~= nil and csvWS:find("'\t-2+3", 1, true) ~= nil,
+        'AN-018: Store.Export neutralizes leading-whitespace and newline CSV formula prefixes')
+
+    -- AN-013: Store headless changed() fallback invalidates StockPortfolioModel and marks MinimizedBar dirty
+    fresh()
+    local spmCalls, minCalls = 0, 0
+    local savedInv = host.Analytics.Inventory
+    local savedSPM, savedMB, savedMin = host.StockPortfolioModel, host.MinimizedBar, host.app._minimized
+    host.Analytics.Inventory = nil
+    host.StockPortfolioModel = { Invalidate = function() spmCalls = spmCalls + 1 end }
+    host.MinimizedBar = { MarkDirty = function() minCalls = minCalls + 1 end }
+    host.app._minimized = true
+    S.onChange = nil
+    add('AH_BUY', 11178, 1, -100, now)
+    check(spmCalls >= 1 and minCalls >= 1, 'AN-013: Store headless changed() invalidates StockPortfolioModel and marks MinimizedBar dirty')
+    host.Analytics.Inventory = savedInv
+    host.StockPortfolioModel = savedSPM
+    host.MinimizedBar = savedMB
+    host.app._minimized = savedMin
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

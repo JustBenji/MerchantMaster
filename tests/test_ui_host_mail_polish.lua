@@ -908,8 +908,9 @@ do
 		eq(badPriceInv, 0, "C3 #13: app.refreshCurrencyUI() never calls SuperList.Invalidate('prices')")
 		if ns.SuperList then ns.SuperList.Invalidate = origSLInv end
 
-		local sentinelBank = { mktPrice = {}, craftOpt = {}, smartCraft = {}, candidates = {} }
-		app.uiPriceBank = sentinelBank
+		local sentinelBank = app.getUIPriceBank()
+		sentinelBank.mktPrice[999999] = 12345
+		sentinelBank.mktPrice[2589] = 500
 		local bloomWipes = 0
 		local origBloom = ns.DashboardBloombergModel and ns.DashboardBloombergModel.InvalidateCache
 		if ns.DashboardBloombergModel then
@@ -919,7 +920,8 @@ do
 			end
 		end
 		ns.InvalidateItemPrices({ [2589] = true })
-		check(app.uiPriceBank == sentinelBank, "C3 #13: single-item InvalidateItemPrices does NOT wipe app.uiPriceBank")
+		check(app.uiPriceBank == sentinelBank and sentinelBank.mktPrice[999999] == 12345,
+			"C3 #13: single-item InvalidateItemPrices does NOT wipe app.uiPriceBank")
 		eq(bloomWipes, 0, "C3 #13: single-item InvalidateItemPrices does NOT broadcast-clear unrelated DashboardBloombergModel")
 		if ns.DashboardBloombergModel then ns.DashboardBloombergModel.InvalidateCache = origBloom end
 
@@ -998,6 +1000,93 @@ do
 		_G.UnitCastingInfo = origUnitCast
 		app.invalidateRecipeStats = origInvStatsAH
 		app.refresh = origRefreshAH
+
+		-- 14h: Phase-1 P0 Host Polish Regressions (CORE-006, CORE-008, CORE-019, CORE-024, CORE-030)
+		-- CORE-006: sidebarOptionsHost drops full-screen popCatcher and clears keyboard on PLAYER_REGEN_DISABLED
+		check(ui.popCatcher == nil, "CORE-006: full-screen popCatcher frame removed")
+		if ui.sidebarOptionsHost then
+			local soh = ui.sidebarOptionsHost
+			local function hasEv(f, ev)
+				if f.IsEventRegistered then return f:IsEventRegistered(ev) == true end
+				return type(f._events) == "table" and f._events[ev] == true
+			end
+			soh:Show()
+			check(hasEv(soh, "GLOBAL_MOUSE_DOWN") and hasEv(soh, "PLAYER_REGEN_DISABLED"),
+				"CORE-006: sidebarOptionsHost uses GLOBAL_MOUSE_DOWN + PLAYER_REGEN_DISABLED")
+			local origICL = _G.InCombatLockdown
+			local kbState = nil
+			local origEK = soh.EnableKeyboard
+			soh.EnableKeyboard = function(self, v) kbState = v; if origEK then origEK(self, v) end end
+			soh:GetScript("OnEvent")(soh, "PLAYER_REGEN_DISABLED")
+			check(kbState == false, "CORE-006: PLAYER_REGEN_DISABLED disables keyboard capture before combat lockdown")
+			_G.InCombatLockdown = function() return true end
+			soh:Hide()
+			check(soh._pendingKeyDisable == true and hasEv(soh, "PLAYER_REGEN_ENABLED"),
+				"CORE-006: OnHide during combat sets _pendingKeyDisable and keeps PLAYER_REGEN_ENABLED registered")
+			_G.InCombatLockdown = function() return false end
+			soh:GetScript("OnEvent")(soh, "PLAYER_REGEN_ENABLED")
+			check(not soh._pendingKeyDisable and not hasEv(soh, "PLAYER_REGEN_ENABLED"),
+				"CORE-006: PLAYER_REGEN_ENABLED flushes _pendingKeyDisable and unregisters cleanly")
+			soh.EnableKeyboard = origEK
+			_G.InCombatLockdown = origICL
+		end
+
+		-- CORE-008: Centralized app.setApplyAHCut & app.setIncludeMail invalidate caches & sync checkboxes
+		local deInvCalls, bloomInvCalls = 0, 0
+		local origDEInv = ns.DisenchantHelper and ns.DisenchantHelper.Invalidate
+		local origBMInv = ns.DashboardBloombergModel and ns.DashboardBloombergModel.InvalidateCache
+		if ns.DisenchantHelper then
+			ns.DisenchantHelper.Invalidate = function(...) deInvCalls = deInvCalls + 1; if origDEInv then return origDEInv(...) end end
+		end
+		if ns.DashboardBloombergModel then
+			ns.DashboardBloombergModel.InvalidateCache = function(...) bloomInvCalls = bloomInvCalls + 1; if origBMInv then return origBMInv(...) end end
+		end
+		local prevCut = MerchantMasterDB.applyAHCut
+		app.setApplyAHCut(not prevCut)
+		check(MerchantMasterDB.applyAHCut == (not prevCut), "CORE-008: app.setApplyAHCut toggles DB flag")
+		if ns.DisenchantHelper then check(deInvCalls >= 1, "CORE-008: app.setApplyAHCut invalidates DisenchantHelper") end
+		if ns.DashboardBloombergModel then check(bloomInvCalls >= 1, "CORE-008: app.setApplyAHCut invalidates DashboardBloombergModel") end
+		app.setApplyAHCut(prevCut)
+		if ns.DisenchantHelper then ns.DisenchantHelper.Invalidate = origDEInv end
+		if ns.DashboardBloombergModel then ns.DashboardBloombergModel.InvalidateCache = origBMInv end
+
+		-- CORE-019: Detached shopModal refreshes via scheduleRefresh when panel is hidden without applyPanelLayout
+		if ui.shopModal then
+			local shopSyncCalls = 0
+			local origEnsureSync = app.ensureShoppingListSynced
+			app.ensureShoppingListSynced = function(...) shopSyncCalls = shopSyncCalls + 1; if origEnsureSync then return origEnsureSync(...) end end
+			app.panel:Hide()
+			ui.shopModal:Show()
+			app.scheduleRefresh("bags")
+			check(shopSyncCalls >= 1, "CORE-019: scheduleRefresh('bags') updates detached shopModal while panel is hidden")
+			ui.shopModal:Hide()
+			app.ensureShoppingListSynced = origEnsureSync
+		end
+
+		-- CORE-024: returnFromDeepAnalysis maps legacy analytics sub-tab keys to consolidated portfolio/invest tabs
+		local savedTab24 = app.activeTab
+		app._deepAnalysisReturn = { tab = "an_wealth", mode = "brief" }
+		app.returnFromDeepAnalysis()
+		eq(app.activeTab, "an_portfolio", "CORE-024: returnFromDeepAnalysis normalizes an_wealth -> an_portfolio")
+		app._deepAnalysisReturn = { tab = "an_recipes" }
+		app.returnFromDeepAnalysis()
+		eq(app.activeTab, "an_invest", "CORE-024: returnFromDeepAnalysis normalizes an_recipes -> an_invest")
+		app.setTab(savedTab24 or "dashboard")
+
+		-- CORE-030: syncDashboardMode falls back to classic when brief provider is absent
+		local origEnsureBrief = app.ensureDashboardBrief
+		local savedBriefView = app.ui.dashBriefView
+		local savedDashMode = MerchantMasterDB.dashboardMode
+		app.ui.dashBriefView = nil
+		app.ensureDashboardBrief = function() return nil end
+		MerchantMasterDB.dashboardMode = "brief"
+		local effMode = app.syncDashboardMode()
+		eq(effMode, "classic", "CORE-030: syncDashboardMode falls back to classic when Brief is unavailable")
+		app.ensureDashboardBrief = origEnsureBrief
+		app.ui.dashBriefView = savedBriefView
+		MerchantMasterDB.dashboardMode = savedDashMode
+		app.syncDashboardMode()
+		app.panel:Hide()
 	end
 end
 

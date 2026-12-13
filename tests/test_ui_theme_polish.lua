@@ -737,6 +737,164 @@ do
 	local shrunk2, finalW2 = Theme.FitColumnBudgets(fitCols, 400, { resetToBase = true })
 	check(shrunk2 == true and finalW2 <= 400 and fitCols[1].minWidth >= 18 and fitCols[3].minWidth >= 18,
 		"#20: FitColumnBudgets Pass 2 fits extra-tight viewport while respecting 18px floor")
+
+	-- UI-001: OpenDropDown combat keyboard cleanup (PLAYER_REGEN_DISABLED/ENABLED) + owner OnHide dismissal
+	do
+		local origInCombat = _G.InCombatLockdown
+		local inCombatFlag = false
+		_G.InCombatLockdown = function() return inCombatFlag end
+		local ddOwn1 = CreateFrame("Button", nil, app.panel)
+		ddOwn1:SetSize(120, 24)
+		ddOwn1:Show()
+		Theme.CloseDropDown()
+		Theme.OpenDropDown(ddOwn1, { { key = "a", label = "Alpha" }, { key = "b", label = "Beta" } }, "a", function() end)
+		local dd1 = Theme.GetDropDownMenu()
+		check(dd1 and dd1:IsShown() and dd1.keyboard == true, "UI-001: OpenDropDown opens with keyboard enabled")
+		check((dd1._events and dd1._events.PLAYER_REGEN_DISABLED and dd1._events.PLAYER_REGEN_ENABLED)
+			or (dd1.IsEventRegistered and dd1:IsEventRegistered("PLAYER_REGEN_DISABLED") and dd1:IsEventRegistered("PLAYER_REGEN_ENABLED")),
+			"UI-001: ddMenu registers PLAYER_REGEN_DISABLED and PLAYER_REGEN_ENABLED")
+		local onEv = dd1:GetScript("OnEvent")
+		check(type(onEv) == "function", "UI-001: ddMenu binds OnEvent handler")
+		-- Combat entry disables keyboard immediately before lockdown
+		onEv(dd1, "PLAYER_REGEN_DISABLED")
+		check(dd1.keyboard == false and dd1.propagate == true, "UI-001: PLAYER_REGEN_DISABLED disables keyboard capture cleanly")
+		-- Leaving combat while open re-enables ESC
+		onEv(dd1, "PLAYER_REGEN_ENABLED")
+		check(dd1.keyboard == true and dd1.propagate == true, "UI-001: PLAYER_REGEN_ENABLED restores ESC while menu stays shown")
+		-- Closing in combat defers keyboard disable and flushes on PLAYER_REGEN_ENABLED
+		inCombatFlag = true
+		dd1:Hide()
+		check(dd1._pendingEscDisable == true and dd1.keyboard == true,
+			"UI-001: Closing ddMenu in combat records _pendingEscDisable without calling protected EnableKeyboard")
+		inCombatFlag = false
+		onEv(dd1, "PLAYER_REGEN_ENABLED")
+		check(dd1._pendingEscDisable == false and dd1.keyboard == false and dd1.propagate == true,
+			"UI-001: PLAYER_REGEN_ENABLED flushes deferred keyboard disable after combat")
+		-- Hiding owner dismisses orphaned ddMenu cleanly
+		Theme.OpenDropDown(ddOwn1, { { key = "a", label = "Alpha" } }, "a", function() end)
+		check(dd1:IsShown(), "UI-001: Re-opened ddMenu for owner OnHide check")
+		ddOwn1:Hide()
+		check(not dd1:IsShown(), "UI-001: Hiding owner frame dismisses orphaned ddMenu")
+		_G.InCombatLockdown = origInCombat
+	end
+
+	-- UI-002: CreateFloatingWindow resizeGrip combatSafeDrag + secret/NaN cursor guards
+	do
+		local origInCombat = _G.InCombatLockdown
+		local origCursor = _G.GetCursorPosition
+		local origSecret = _G.issecretvalue
+		local inCombatFlag = true
+		_G.InCombatLockdown = function() return inCombatFlag end
+		local fw = Theme.CreateFloatingWindow("MMTestCombatResizeWin", "Resize Test", 500, 340, {
+			resizable = true,
+			combatSafeDrag = true,
+			minW = 400,
+			minH = 260,
+		})
+		fw:Show()
+		local rg = fw.resizeGrip
+		check(rg ~= nil, "UI-002: CreateFloatingWindow created resizeGrip")
+		_G.GetCursorPosition = function() return 100, 100 end
+		rg:GetScript("OnMouseDown")(rg, "LeftButton")
+		check(rg._resizing == false and rg:GetScript("OnUpdate") == nil,
+			"UI-002: Combat-safe resizeGrip blocks LeftButton drag start during combat")
+		rg:GetScript("OnMouseDown")(rg, "RightButton")
+		check(fw:GetWidth() == 500 and fw:GetHeight() == 340,
+			"UI-002: Combat-safe resizeGrip blocks RightButton reset during combat")
+		-- Out of combat with secret/NaN cursor must not throw or start invalid resize
+		inCombatFlag = false
+		local secCoord = {}
+		_G.issecretvalue = function(v) return v == secCoord end
+		_G.GetCursorPosition = function() return secCoord, 0 / 0 end
+		local okSec = pcall(function() rg:GetScript("OnMouseDown")(rg, "LeftButton") end)
+		check(okSec == true and rg._resizing == false,
+			"UI-002: resizeGrip ignores secret/NaN GetCursorPosition cleanly")
+		fw:Hide()
+		_G.InCombatLockdown = origInCombat
+		_G.GetCursorPosition = origCursor
+		_G.issecretvalue = origSecret
+	end
+
+	-- UI-005, UI-006, UI-007: AHChrome SyncSpaceBinding, SyncButtonStateAndPaint, EnsureLibAHTab upgrade & fallback Hub
+	if ns.AHChrome then
+		local ch = ns.AHChrome
+		-- UI-005: Boolean owner true -> false clears stored rec.isActiveFn so fallback never hijacks SPACE
+		local origSetBind = _G.SetOverrideBindingClick
+		local origClearBind = _G.ClearOverrideBindings
+		local boundTarget = nil
+		_G.SetOverrideBindingClick = function(_, _, _, btnName) boundTarget = btnName end
+		_G.ClearOverrideBindings = function() boundTarget = nil end
+		ch.ClearAllSpaceBindings(false)
+		ch.SyncSpaceBinding("ui005_bool", "MM_UI005_BtnA", true)
+		check(boundTarget == "MM_UI005_BtnA", "UI-005: Boolean true owner binds SPACE")
+		ch.SyncSpaceBinding("ui005_bool", "MM_UI005_BtnA", false)
+		ch.SyncSpaceBinding("ui005_other", "MM_UI005_BtnB", true)
+		check(boundTarget == "MM_UI005_BtnB", "UI-005: Second owner takes SPACE")
+		ch.SyncSpaceBinding("ui005_other", "MM_UI005_BtnB", false)
+		check(boundTarget == nil, "UI-005: Deactivated boolean owner never hijacks SPACE via fallback")
+		ch.ClearAllSpaceBindings(false)
+		_G.SetOverrideBindingClick = origSetBind
+		_G.ClearOverrideBindings = origClearBind
+
+		-- UI-006: SyncButtonStateAndPaint never drops paints on non-pulse buttons or table-form opt4 on pulse buttons
+		local npBtn = Theme.CreateFramedButton(app.panel, 96, 26, "NonPulse", 10, { pulse = false })
+		npBtn:SetEnabled(false)
+		npBtn._mmCachedEnabled = false
+		npBtn._mmLastPaintSig = "old"
+		ch.SyncButtonStateAndPaint(npBtn, true, "new_sig", { 0.12, 0.34, 0.56, 0.9 }, { 0.7, 0.8, 0.9, 1 }, { 0.91, 0.82, 0.73, 1 })
+		local npR = select(1, npBtn.fs:GetTextColor())
+		check(npBtn:IsEnabled() == true and npR and math.abs(npR - 0.91) < 0.01,
+			"UI-006: Non-pulse SyncButtonStateAndPaint applies PaintStyle when both enabled & style change")
+		local pBtn = Theme.CreateFramedButton(app.panel, 96, 26, "PulseTbl", 10, { pulse = true, useSkinArt = true })
+		pBtn:SetEnabled(false)
+		pBtn._mmCachedEnabled = false
+		pBtn._mmLastPaintSig = "old_p"
+		ch.SyncButtonStateAndPaint(pBtn, true, "new_p", { 0.1, 0.2, 0.3, 0.9 }, { 0.4, 0.5, 0.6, 1 }, { 1, 1, 1, 1 }, {
+			specAlpha = 0.31,
+			skinTexPath = Theme.ASSETS.glass_r8_fill,
+			skinTint = { 0.9, 0.8, 0.7, 0.88 },
+		})
+		check(pBtn._specAlpha and math.abs(pBtn._specAlpha - 0.31) < 0.001 and pBtn._skinTexPath == Theme.ASSETS.glass_r8_fill,
+			"UI-006: Pulse SyncButtonStateAndPaint preserves table-form opt4 instead of dropping it")
+
+		-- UI-007: EnsureLibAHTab upgrades rev < 5 while preserving lib.internalState, and fallback Hub uses distinct name
+		local origLibStub = _G.LibStub
+		local oldTabState = { Tabs = {}, usedIDs = { preexisting = true } }
+		local oldLib = { internalState = oldTabState, CreateTab = function() return "old" end }
+		local storedRev = 3
+		local upgradedRev = nil
+		_G.LibStub = setmetatable({
+			NewLibrary = function(_, name, rev)
+				if name == "LibAHTab-1-0" and rev > storedRev then
+					storedRev = rev
+					upgradedRev = rev
+					return oldLib
+				end
+				return nil
+			end,
+		}, {
+			__call = function(_, name)
+				if name == "LibAHTab-1-0" then return oldLib end
+				return nil
+			end,
+		})
+		local upgraded = ch.EnsureLibAHTab()
+		check(upgraded == oldLib and upgradedRev == 5 and type(upgraded.RelayoutTabs) == "function"
+			and upgraded.internalState == oldTabState and upgraded.internalState.usedIDs.preexisting == true,
+			"UI-007: EnsureLibAHTab upgrades older rev to rev 5 with RelayoutTabs while preserving internalState")
+		_G.LibStub = origLibStub
+
+		local origAHF = _G.AuctionHouseFrame
+		local minimalAH = CreateFrame("Frame", "MMTestMinimalAH", UIParent)
+		minimalAH:SetSize(700, 480)
+		_G.AuctionHouseFrame = minimalAH
+		ch.EnsureHubAttached()
+		check(ch.hubTabButton ~= nil and ch.hubTabButton:GetName() == "MerchantMaster_HubFallbackBtn",
+			"UI-007: Fallback Hub button uses distinct MerchantMaster_HubFallbackBtn name (no LibAHTab collision)")
+		check(ch.hubTabButton.GetPoint and ch.hubTabButton:GetPoint(1) ~= nil,
+			"UI-007: Fallback Hub button is anchored cleanly")
+		_G.AuctionHouseFrame = origAHF
+	end
 end
 
 -- Final zero-idle invariant check

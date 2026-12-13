@@ -102,18 +102,71 @@ function H.nowSec(override, gfm)
     return 1796572800
 end
 
+function H.isPlaceholderEconKey(s)
+    if type(s) ~= "string" or s == "" or H.isSecret(s) then return true end
+    local lo = s:lower()
+    return lo == "auto" or lo == "tsm_alt" or lo == "region"
+end
+
+function H.canonicalizeEconKey(ek)
+    if H.isPlaceholderEconKey(ek) then return nil end
+    local parsed = type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and ns.snapshotParsed or nil
+    if parsed and parsed[ek] ~= nil then return ek end
+    local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+    local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
+    if ahPrices and ahPrices[ek] ~= nil then return ek end
+    local want = ek:lower()
+    if parsed then
+        for k in pairs(parsed) do
+            if type(k) == "string" and not H.isSecret(k) and k:lower() == want then return k end
+        end
+    end
+    local raw = type(ns.snapshotRaw) == "table" and not H.isSecret(ns.snapshotRaw) and ns.snapshotRaw or nil
+    if raw then
+        for k in pairs(raw) do
+            if type(k) == "string" and not H.isSecret(k) and k:lower() == want then return k end
+        end
+    end
+    if ahPrices then
+        for k in pairs(ahPrices) do
+            if type(k) == "string" and not H.isSecret(k) and k:lower() == want then return k end
+        end
+    end
+    return ek
+end
+
 function H.resolveEconKey(override, gfm)
     if gfm and type(gfm.resolveEconKey) == "function" then
         return gfm.resolveEconKey(override)
     end
-    if type(override) == "string" and override ~= "" and not H.isSecret(override) then
-        return override
+    local req = override
+    if H.isSecret(req) then
+        req = nil
+    elseif type(req) == "string" and H.isPlaceholderEconKey(req) then
+        req = nil
+    end
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, req)
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
+        end
+    end
+    if type(req) == "string" and not H.isPlaceholderEconKey(req) then
+        return H.canonicalizeEconKey(req)
+    end
+    if type(ns.CurrentEconomyInfo) == "function" then
+        local ok, info = pcall(ns.CurrentEconomyInfo)
+        if ok and type(info) == "table" and not H.isSecret(info) and not H.isPlaceholderEconKey(info.effectiveKey) then
+            return H.canonicalizeEconKey(info.effectiveKey)
+        end
     end
     if type(ns.DetectActiveEconomy) == "function" then
         local ok, ek = pcall(ns.DetectActiveEconomy)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then return ek end
+        if ok and not H.isPlaceholderEconKey(ek) then
+            return H.canonicalizeEconKey(ek)
+        end
     end
-    return "Normal-Horde"
+    return H.canonicalizeEconKey("Normal-Horde") or "Normal-Horde"
 end
 
 function H.resolveRealmName(gfm)
@@ -298,13 +351,22 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
             or H.safeNum(ns.Analytics.Store.version, 0) or 0
     end
     local stockMutRev = (ns.StockPortfolioModel and H.safeNum(ns.StockPortfolioModel._mutationRev, 0)) or 0
+    local ahCut = 0.05
+    local ekLow = type(econKey) == "string" and econKey:lower() or ""
+    if ekLow:find(":neutral", 1, true) or ekLow:find("-neutral", 1, true) or ekLow == "neutral" then
+        ahCut = 0.15
+    elseif type(ns.GetDynamicAHCut) == "function" then
+        local okC, cutV = pcall(ns.GetDynamicAHCut)
+        local nCut = okC and H.safeNum(cutV, nil) or nil
+        if nCut and nCut >= 0 and nCut < 1 then ahCut = nCut end
+    end
     local timeBucket
     if hasNowOverride then
         timeBucket = floor(now)
     else
-        timeBucket = floor(now / 86400)
+        timeBucket = floor(now / 300)
     end
-    return format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+    return format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d",
         tostring(econKey),
         tostring(snapUpdatedAt or 0),
         tostring(liveScannedAt),
@@ -317,7 +379,8 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
         tostring(stockMutRev),
         tostring(timeBucket),
         tostring(suppressed and 1 or 0),
-        bankRef)
+        bankRef,
+        floor(ahCut * 1000 + 0.5))
 end
 
 function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, snapUpdatedAt)
@@ -1032,19 +1095,21 @@ function H.runBuyPipeline(ctx)
         local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
         local hasLiveBank = (type(liveBank) == "table" and next(liveBank) ~= nil)
         local allowLiveOverride = hasLiveBank and (priceMode ~= "snapshot")
+        local useParsed = (priceMode ~= "live_ah") and (type(parsedItems) == "table") and (next(parsedItems) ~= nil)
         local snapUpdatedAt = ctx.snapUpdatedAt
-        if type(parsedItems) == "table" and next(parsedItems) ~= nil then
+        local seenIds = {}
+        if useParsed then
             for rawId, rawRec in pairs(parsedItems) do
-                local hasLiveHit = allowLiveOverride and (liveBank[rawId] ~= nil or (type(rawId) == "number" and liveBank[tostring(rawId)] ~= nil))
-                if (not hasLiveHit) and priceMode ~= "live_ah"
-                    and type(rawId) == "number" and rawId > 0 and rawId == floor(rawId)
-                    and type(rawRec) == "table"
-                    and type(rawRec.minBuyout) == "number" and rawRec.minBuyout > 0
-                    and type(rawRec.qty) == "number" and rawRec.qty > 0 then
-                    considerStage1(rawId, rawRec.minBuyout, floor(rawRec.qty + 0.5), rawRec.numAuctions, rawRec, nil, nil, nil, "snapshot")
-                else
-                    local id = H.posInt(rawId)
-                    if id then
+                local id = (type(rawId) == "number" and rawId > 0 and rawId == floor(rawId)) and rawId or H.posInt(rawId)
+                if id and not seenIds[id] then
+                    seenIds[id] = true
+                    local hasLiveHit = allowLiveOverride and (liveBank[id] ~= nil or liveBank[tostring(id)] ~= nil)
+                    if (not hasLiveHit)
+                        and type(rawRec) == "table"
+                        and type(rawRec.minBuyout) == "number" and rawRec.minBuyout > 0
+                        and type(rawRec.qty) == "number" and rawRec.qty > 0 then
+                        considerStage1(id, rawRec.minBuyout, floor(rawRec.qty + 0.5), rawRec.numAuctions, rawRec, nil, nil, nil, "snapshot")
+                    else
                         local spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, snapUpdatedAt)
                         if spotC then
                             considerStage1(id, spotC, listed, numA, rec, nil, nil, nil, spotSrc)
@@ -1057,7 +1122,8 @@ function H.runBuyPipeline(ctx)
             if allowLiveOverride then
                 for rawId in pairs(liveBank) do
                     local id = H.posInt(rawId)
-                    if id and parsedItems[id] == nil and parsedItems[tostring(id)] == nil then
+                    if id and not seenIds[id] then
+                        seenIds[id] = true
                         local spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, nil, liveBank, suppressed, snapUpdatedAt)
                         if spotC then
                             considerStage1(id, spotC, listed, numA, rec, nil, nil, nil, spotSrc)
@@ -1067,10 +1133,11 @@ function H.runBuyPipeline(ctx)
                     end
                 end
             end
-        elseif type(liveBank) == "table" and priceMode ~= "snapshot" then
+        elseif allowLiveOverride then
             for rawId in pairs(liveBank) do
                 local id = H.posInt(rawId)
-                if id then
+                if id and not seenIds[id] then
+                    seenIds[id] = true
                     local spotC, listed, numA, rec, spotSrc = H.readStrictLiveSpot(id, econKey, nil, liveBank, suppressed, snapUpdatedAt)
                     if spotC then
                         considerStage1(id, spotC, listed, numA, rec, nil, nil, nil, spotSrc)
@@ -2108,27 +2175,36 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
     local velocityCount = (snapMeta and H.safeNum(snapMeta.velocityCount, 0)) or 0
     local hasRealmVelocity = (velocityCount > 0)
 
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+    local useParsed = (priceMode ~= "live_ah") and (type(parsedItems) == "table") and (next(parsedItems) ~= nil)
+    local useLiveBank = (priceMode ~= "snapshot") and (type(liveBank) == "table") and (next(liveBank) ~= nil)
+
     local totalRealmItems = 0
     local dataMode = "anchored"
     local anchoredFlagships = nil
-    if parsedItems and next(parsedItems) ~= nil then
-        dataMode = "live"
+    local seenCount = {}
+    if useParsed then
         for k in pairs(parsedItems) do
-            if (type(k) == "number" and k > 0) or H.posInt(k) then
+            local id = (type(k) == "number" and k > 0 and k == floor(k)) and k or H.posInt(k)
+            if id and not seenCount[id] then
+                seenCount[id] = true
                 totalRealmItems = totalRealmItems + 1
             end
         end
-    elseif liveBank and next(liveBank) ~= nil then
-        local liveCount = 0
-        for k in pairs(liveBank) do
-            if (type(k) == "number" and k > 0) or H.posInt(k) then
-                liveCount = liveCount + 1
+    end
+    if useLiveBank then
+        for k, v in pairs(liveBank) do
+            local id = (type(k) == "number" and k > 0 and k == floor(k)) and k or H.posInt(k)
+            if id and not seenCount[id] then
+                if not (type(v) == "table" and not H.isSecret(v) and v.absent == true) then
+                    seenCount[id] = true
+                    totalRealmItems = totalRealmItems + 1
+                end
             end
         end
-        if liveCount > 0 then
-            dataMode = "live"
-            totalRealmItems = liveCount
-        end
+    end
+    if totalRealmItems > 0 then
+        dataMode = "live"
     end
     if dataMode == "anchored" then
         if ns.GoblinFinanceModel and type(ns.GoblinFinanceModel.GetFlagships) == "function" then
@@ -2167,8 +2243,9 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
     local buyRows, buyMeta = H.runBuyPipeline(ctx)
     local sellRows, sellMeta = H.runSellPipeline(ctx)
     local realm = H.resolveRealmName(gfm)
-    local liveScanAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
-    local effUpdatedAt = max(snapUpdatedAt or 0, liveScanAt)
+    local effSnapAt = (priceMode ~= "live_ah") and (snapUpdatedAt or 0) or 0
+    local liveScanAt = (priceMode ~= "snapshot" and type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
+    local effUpdatedAt = max(effSnapAt, liveScanAt)
 
     local snapshot = {
         viewKey = "top20",
@@ -2213,24 +2290,29 @@ end
 function M.BuildTop20Snapshot(opts)
     opts = type(opts) == "table" and opts or {}
     local gfm = H.gfm()
-    local econKey = H.resolveEconKey(opts.econKey, gfm)
+    local econKey = H.resolveEconKey(opts.econKey or opts.econ or opts.economy, gfm)
     local hasNowOverride = (opts.now ~= nil)
     local now = H.nowSec(opts.now, gfm)
     local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
 
     -- Hydrate parsed snapshot lazily once if available and not suppressed
     if (not suppressed) and type(ns.QueryLocalSnapshot) == "function" and econKey then
-        local existingParsed = type(ns.snapshotParsed) == "table" and ns.snapshotParsed[econKey] or nil
+        local existingParsed = type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and ns.snapshotParsed[econKey] or nil
         if not existingParsed then
             pcall(ns.QueryLocalSnapshot, 13468, econKey)
+            if type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and ns.snapshotParsed[econKey] == nil then
+                econKey = H.canonicalizeEconKey(econKey) or econKey
+            end
         end
     end
 
-    local parsed = (not suppressed and type(ns.snapshotParsed) == "table" and econKey) and ns.snapshotParsed[econKey] or nil
+    local parsed = (not suppressed and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and econKey)
+        and ns.snapshotParsed[econKey] or nil
     local parsedItems = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items or nil
     local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
-    local liveBank = (db and type(db.ahPrices) == "table" and econKey and type(db.ahPrices[econKey]) == "table")
-        and db.ahPrices[econKey] or nil
+    local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
+    local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table" and not H.isSecret(ahPrices[econKey]))
+        and ahPrices[econKey] or nil
 
     local snapMeta = nil
     if (not suppressed) and ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" then

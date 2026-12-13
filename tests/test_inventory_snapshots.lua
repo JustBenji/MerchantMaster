@@ -395,6 +395,32 @@ do
 	app.atBank = true
 	_G.BankFrame:Hide()
 	eq(Inventory.IsBankOpen(), false, "2a: Inventory.IsBankOpen() is false when BankFrame:IsShown()==false even if flags are true")
+
+	-- AN-004: Bag-replacement addon cases where BankFrame is suppressed
+	-- (1) BankFrame:UnregisterEvent("BANKFRAME_OPENED") -> IsEventRegistered("BANKFRAME_OPENED") == false
+	_G.BankFrame.IsEventRegistered = function(_, ev) return ev ~= "BANKFRAME_OPENED" end
+	eq(Inventory.IsBankOpen(), true, "2a-an004: IsBankOpen() falls back to flags when BankFrame unregistered BANKFRAME_OPENED")
+	Capture._bankOpen = false
+	app.atBank = false
+	eq(Inventory.IsBankOpen(), false, "2a-an004: IsBankOpen() stays false when BankFrame suppressed and flags are false")
+	_G.BankFrame.IsEventRegistered = nil
+
+	-- (2) BankFrame hidden-parented (e.g. UIHider / Bagnon HiddenFrame)
+	local hiderFrame = hostEnv.makeWidget("Frame", "HiddenBankParent", _G.UIParent)
+	hiderFrame:Hide()
+	_G.BankFrame._parent = hiderFrame
+	Capture._bankOpen = true
+	eq(Inventory.IsBankOpen(), true, "2a-an004: IsBankOpen() falls back to flags when BankFrame is hidden-parented")
+	_G.BankFrame._parent = _G.UIParent
+	Capture._bankOpen = false
+
+	-- (3) C_PlayerInteractionManager reports Banker interaction active while BankFrame is hidden
+	local oldPIM = _G.C_PlayerInteractionManager
+	_G.C_PlayerInteractionManager = {
+		IsInteractingNpcOfType = function(t) return t == _G.Enum.PlayerInteractionType.Banker end,
+	}
+	eq(Inventory.IsBankOpen(), true, "2a-an004: IsBankOpen() returns true when C_PlayerInteractionManager reports Banker")
+	_G.C_PlayerInteractionManager = oldPIM
 	Capture._bankOpen = false
 	app.atBank = false
 
@@ -1012,6 +1038,7 @@ do
 	makeBagsMock(mainBagData)
 	fireHostEvent("BAG_UPDATE_DELAYED")
 	Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+	app.char.bank = app.char.bank or {}
 	app.char.bank["Peacebloom"] = 1
 	MerchantMasterLedgerDB.inventory[mainKey].bank[2447] = 1
 	app.ownershipRev = (app.ownershipRev or 0) + 1
@@ -1425,6 +1452,7 @@ do
 	ns.ITEM_IDS_BY_NAME["Green Lens"] = lensID
 
 	-- Active char has "Green Lens of Shadow Wrath" in bank (unregistered suffix string in char.bank, ID in DB.inventory!)
+	app.char.bank = app.char.bank or {}
 	app.char.bank["Green Lens of Shadow Wrath"] = 2
 	MerchantMasterLedgerDB.inventory[mainKey].bank[lensID] = 2
 	MerchantMasterLedgerDB.inventory[mainKey].bankAt = Store.Now()
@@ -1742,6 +1770,186 @@ do
 	local portAnchor = Model.Compute("portfolio", { char = app.charKey, econ = econA, period = "30d" })
 	eq(portAnchor.latestListed, 3 * 22000, "5e: end-to-end Portfolio caps 500g fake listing to 2.2g updated prior-day ahDaily anchor (66000c)")
 	eq(portAnchor.latestListedAsk, 3 * 5000000, "5e: end-to-end Portfolio preserves raw latestListedAsk (1500g)")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 6. P0 Analytics Regressions (AN-001, AN-002, AN-003, AN-013, AN-017)
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "Hero", surname = "Prime", guid = "Player-16001-1111", faction = "Horde", money = 50000 })
+	local curChar = app.charKey
+	local econ = "Normal-Horde"
+	local nowTs = Store.Now()
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_NAMES_BY_ID[7067] = "Elemental Earth"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	ns.ITEM_IDS_BY_NAME["Elemental Earth"] = 7067
+
+	-- Live bags/gear on active player
+	makeBagsMock({
+		[0] = { slots = 16, [1] = { itemID = 2447, stackCount = 9, hyperlink = "|Hitem:2447|h[Peacebloom]|h", isBound = false } },
+	})
+	_G.GetInventoryItemID = function(unit, slot)
+		if unit == "player" and slot == 1 then return 4306 end
+		return nil
+	end
+
+	-- AN-001: Distinct-GUID and declined alias chars must NEVER be purged by SyncPortfolio
+	local distinctAlias = "Normal-Horde-RealmB-Hero Prime"
+	local declinedAlias = "Normal-Horde-RealmC-Hero Prime"
+	MerchantMasterDB.chars[distinctAlias] = { name = "Hero Prime", guid = "Player-16001-2222", faction = "Horde", economy = econ, bags = { ["Silk Cloth"] = 4 } }
+	MerchantMasterDB.chars[declinedAlias] = { name = "Hero Prime", faction = "Horde", economy = econ, bags = { ["Elemental Earth"] = 2 } }
+	Store.db.inventory[distinctAlias] = { econ = econ, faction = "Horde", bags = { [4306] = 4 }, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {}, updatedAt = nowTs - 60 }
+	Store.db.inventory[declinedAlias] = { econ = econ, faction = "Horde", bags = { [7067] = 2 }, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {}, updatedAt = nowTs - 60 }
+	Store.db.snaps[distinctAlias] = { [Store.DayKey(nowTs)] = { gold = 12345, items = 0, listed = 0, econ = econ } }
+	Store.db.snaps[declinedAlias] = { [Store.DayKey(nowTs)] = { gold = 23456, items = 0, listed = 0, econ = econ } }
+	Store.db.lots[distinctAlias] = { [4306] = { { qty = 2, unit = 100, postedAt = nowTs - 100 } } }
+	Store.SetCharMergeDeclined(declinedAlias, true)
+
+	local syncRes1 = Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs })
+	check(syncRes1 and syncRes1.ok == true, "6a-an001: SyncPortfolio completes cleanly with distinct-GUID & declined aliases")
+	check(Store.db.inventory[distinctAlias] ~= nil and Store.db.snaps[distinctAlias] ~= nil and Store.db.lots[distinctAlias] ~= nil and MerchantMasterDB.chars[distinctAlias] ~= nil,
+		"6a-an001: distinct-GUID alias data is NOT purged")
+	check(Store.db.inventory[declinedAlias] ~= nil and Store.db.snaps[declinedAlias] ~= nil and MerchantMasterDB.chars[declinedAlias] ~= nil,
+		"6a-an001: declined alias data is NOT purged")
+
+	-- AN-001 fallback guard: if Store.MergeCharKey returns false for any reason, SyncPortfolio must NOT call purgeKey
+	local rejectAlias = "Normal-Horde-RealmD-Hero Prime"
+	MerchantMasterDB.chars[rejectAlias] = { name = "Hero Prime", faction = "Horde", economy = econ }
+	Store.db.inventory[rejectAlias] = { econ = econ, faction = "Horde", bags = { [7067] = 7 }, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {}, updatedAt = nowTs - 60 }
+	local origMerge = Store.MergeCharKey
+	Store.MergeCharKey = function() return false, "synthetic reject" end
+	Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs })
+	Store.MergeCharKey = origMerge
+	check(Store.db.inventory[rejectAlias] ~= nil and Store.db.inventory[rejectAlias].bags[7067] == 7,
+		"6a-an001: MergeCharKey returning false never falls through to purgeKey")
+
+	-- AN-002: Offline alt char must NOT have stored bags/gear/faction overwritten by live 'player'
+	local offlineAlt = "Normal-Alliance-Forever-BankAlt"
+	MerchantMasterDB.chars[offlineAlt] = { name = "BankAlt", faction = "Alliance", economy = "Normal-Alliance", bags = { ["Silk Cloth"] = 12 }, gear = { ["Elemental Earth"] = 1 } }
+	Store.db.inventory[offlineAlt] = {
+		econ = "Normal-Alliance", faction = "Alliance",
+		bags = { [4306] = 12 }, bank = { [7067] = 3 }, mail = {}, gear = { [7067] = 1 },
+		boundBags = {}, boundBank = {}, updatedAt = nowTs - 120,
+	}
+	local scanOff = Inventory.ScanCurrentChar({ char = offlineAlt })
+	check(scanOff ~= nil and scanOff.bags[4306] == 12 and scanOff.bags[2447] == nil and scanOff.gear[7067] == 1 and scanOff.gear[4306] == nil and scanOff.faction == "Alliance",
+		"6b-an002: ScanCurrentChar(offlineAlt) preserves stored bags, gear, and faction without reading live player")
+	local anaOff = Inventory.AnalyzePortfolio({ char = offlineAlt, econ = "Normal-Alliance", now = nowTs })
+	local offDrift = 0
+	for _, f in ipairs(anaOff.findings or {}) do
+		if f.code == "BAG_DRIFT" or f.code == "GEAR_DRIFT" then offDrift = offDrift + 1 end
+	end
+	eq(offDrift, 0, "6b-an002: AnalyzePortfolio(offlineAlt) skips live player bag/gear drift comparison")
+	Inventory.SyncPortfolio({ char = offlineAlt, econ = "Normal-Alliance", now = nowTs })
+	eq(Store.db.inventory[offlineAlt].bags[4306], 12, "6b-an002: SyncPortfolio(offlineAlt) preserves offline bags")
+	eq(Store.db.inventory[offlineAlt].bags[2447], nil, "6b-an002: SyncPortfolio(offlineAlt) does not inject live player bags")
+	eq(Store.db.inventory[offlineAlt].gear[7067], 1, "6b-an002: SyncPortfolio(offlineAlt) preserves offline gear")
+	eq(Store.db.inventory[offlineAlt].faction, "Alliance", "6b-an002: SyncPortfolio(offlineAlt) preserves offline faction")
+
+	-- AN-003: AH 1-hour mail delay + partial taken item cleanup on stuck multi-item transit mail
+	Store.db.inventory[curChar].mailAt = nowTs
+	Store.db.inventory[curChar].mail = { [7067] = 2 }
+	Store.db.inTransitMail = {
+		-- AH mail sent 30 min ago -> still in 1h delivery delay, NOT stale!
+		{ id = "ah_fresh", fromChar = "Auction House", toChar = curChar, econ = econ, sentAt = nowTs - 1800, expiresAt = nowTs + 86400, items = { [2447] = 5 }, money = 0 },
+		-- AH mail sent 2h ago -> past 1h delay & not in mail -> stale!
+		{ id = "ah_old", fromChar = "Auction House", toChar = curChar, econ = econ, sentAt = nowTs - 7200, expiresAt = nowTs + 86400, items = { [4306] = 3 }, money = 0 },
+		-- Player mail partially looted: 2447 taken, 7067 still in mail + gold > 0
+		{ id = "partial_tr", fromChar = "Alt", toChar = curChar, econ = econ, sentAt = nowTs - 600, expiresAt = nowTs + 86400, items = { [2447] = 4, [7067] = 2 }, money = 500 },
+	}
+	local anaTr = Inventory.AnalyzePortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs })
+	local flaggedAHFresh, flaggedAHOld, flaggedPartialTaken = false, false, false
+	for _, f in ipairs(anaTr.findings or {}) do
+		if f.code == "STALE_TRANSIT" and f.itemID == 2447 and f.storedQty == 5 then flaggedAHFresh = true end
+		if f.code == "STALE_TRANSIT" and f.itemID == 4306 then flaggedAHOld = true end
+		if f.code == "STALE_TRANSIT" and f.itemID == 2447 and f.storedQty == 4 then flaggedPartialTaken = true end
+	end
+	eq(flaggedAHFresh, false, "6c-an003: AnalyzePortfolio respects 1h AH mail delay (<3600s not STALE_TRANSIT)")
+	eq(flaggedAHOld, true, "6c-an003: AnalyzePortfolio flags AH mail >=3600s old after mailbox check")
+	eq(flaggedPartialTaken, true, "6c-an003: AnalyzePortfolio flags taken item inside partially looted transit mail")
+
+	local syncTr = Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs })
+	check(syncTr and syncTr.ok == true, "6c-an003: SyncPortfolio completes transit cleanup")
+	local foundFresh, foundOld, partialEntry = false, false, nil
+	for _, tr in ipairs(Store.db.inTransitMail or {}) do
+		if tr.id == "ah_fresh" then foundFresh = true end
+		if tr.id == "ah_old" then foundOld = true end
+		if tr.id == "partial_tr" then partialEntry = tr end
+	end
+	eq(foundFresh, true, "6c-an003: SyncPortfolio keeps <1h AH transit mail alive")
+	eq(foundOld, false, "6c-an003: SyncPortfolio prunes >=1h stale AH transit mail")
+	check(partialEntry ~= nil and partialEntry.items[2447] == nil and partialEntry.items[7067] == 2 and partialEntry.money == 500,
+		"6c-an003: SyncPortfolio prunes taken item key (2447) from stuck multi-item/gold transit mail while keeping remaining item & gold")
+
+	-- AN-017: STALE_LOT aligned to 52h TTL and scans ALL chars in econ
+	local altSameEcon = "Normal-Horde-Forever-AltCrafter"
+	Store.db.lots[curChar] = {
+		[2447] = { { qty = 2, unit = 100, postedAt = nowTs - 50 * 3600 } }, -- 50h: between 48h and 52h -> NOT stale!
+	}
+	Store.db.lots[altSameEcon] = {
+		[7067] = { { qty = 4, unit = 300, postedAt = nowTs - 55 * 3600 } }, -- 55h on alt -> STALE!
+	}
+	local anaLots = Inventory.AnalyzePortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs })
+	local flagged50h, flaggedAlt55h = false, false
+	for _, f in ipairs(anaLots.findings or {}) do
+		if f.code == "STALE_LOT" and f.itemID == 2447 then flagged50h = true end
+		if f.code == "STALE_LOT" and f.itemID == 7067 and f.char == altSameEcon then flaggedAlt55h = true end
+	end
+	eq(flagged50h, false, "6d-an017: 50h open AH lot is NOT flagged STALE_LOT (aligned to 52h TTL)")
+	eq(flaggedAlt55h, true, "6d-an017: >52h open AH lot on alt in same econ IS flagged STALE_LOT")
+	Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs })
+	eq(#(Store.Lots(curChar, 2447)), 1, "6d-an017: SyncPortfolio keeps 50h lot on active char")
+	eq(#(Store.Lots(altSameEcon, 7067)), 0, "6d-an017: SyncPortfolio prunes >52h stale lot on alt char in same econ")
+
+	-- AN-013: NotifyOwnershipChange propagates to StockPortfolioModel, Watchlist, Armory, and MinimizedBar
+	local spmInv, wlInv, armoryCalls, minDirty, schedCount = 0, 0, 0, 0, 0
+	local savedSPM = ns.StockPortfolioModel
+	local savedMinBar = ns.MinimizedBar
+	local savedWL = app.watchlistProvider
+	local savedArm = app.armoryProvider
+	local savedSched = app.scheduleRefresh
+	local savedTab = app.activeTab
+	local savedMin = app._minimized
+	local savedPanel = app.panel
+	ns.StockPortfolioModel = { Invalidate = function() spmInv = spmInv + 1 end }
+	ns.MinimizedBar = { MarkDirty = function() minDirty = minDirty + 1 end }
+	app.watchlistProvider = { Invalidate = function() wlInv = wlInv + 1 end }
+	app.armoryProvider = { OnWearContextChanged = function(kind) if kind == "ownership" then armoryCalls = armoryCalls + 1 end end }
+	app.scheduleRefresh = function() schedCount = schedCount + 1 end
+	app.panel = { IsVisible = function() return true end }
+	app.activeTab = "watchlist"
+	app._minimized = false
+	Inventory.NotifyOwnershipChange("ownership")
+	check(spmInv >= 1, "6e-an013: NotifyOwnershipChange invalidates StockPortfolioModel")
+	eq(wlInv, 1, "6e-an013: NotifyOwnershipChange invalidates watchlistProvider")
+	eq(armoryCalls, 1, "6e-an013: NotifyOwnershipChange calls armoryProvider.OnWearContextChanged('ownership')")
+	eq(schedCount, 1, "6e-an013: NotifyOwnershipChange schedules refresh when watchlist tab is active")
+	eq(minDirty, 0, "6e-an013: MinimizedBar.MarkDirty not called when not minimized")
+
+	-- Verify headless StockPortfolioModel invalidation even when stockPortfolioProvider is absent
+	local savedSPProv = app.stockPortfolioProvider
+	app.stockPortfolioProvider = nil
+	local prevSpmInv = spmInv
+	Inventory.NotifyOwnershipChange("ownership")
+	eq(spmInv, prevSpmInv + 1, "6e-an013: NotifyOwnershipChange invalidates StockPortfolioModel headlessly without stockPortfolioProvider")
+	app.stockPortfolioProvider = savedSPProv
+
+	app._minimized = true
+	Inventory.NotifyOwnershipChange("ownership")
+	eq(minDirty, 1, "6e-an013: NotifyOwnershipChange calls MinimizedBar.MarkDirty when minimized")
+	eq(schedCount, 2, "6e-an013: NotifyOwnershipChange skips scheduleRefresh while minimized")
+
+	ns.StockPortfolioModel = savedSPM
+	ns.MinimizedBar = savedMinBar
+	app.watchlistProvider = savedWL
+	app.armoryProvider = savedArm
+	app.scheduleRefresh = savedSched
+	app.activeTab = savedTab
+	app._minimized = savedMin
+	app.panel = savedPanel
 end
 
 print(string.format("Inventory snapshots suite: %d assertions, 0 failures", assertions))

@@ -5266,15 +5266,32 @@ local function serializeRewards(tbl)
 	return table.concat(parts, ",")
 end
 
+local function serializeProfRanks(tbl)
+	if type(tbl) ~= "table" or next(tbl) == nil then return "" end
+	local keys = {}
+	for k in pairs(tbl) do keys[#keys + 1] = k end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	local parts = {}
+	for i = 1, #keys do
+		local k = keys[i]
+		local v = tbl[k]
+		if type(v) == "table" then
+			parts[i] = tostring(k) .. "=" .. tostring(v.rank or 0) .. "/" .. tostring(v.maxRank or 0)
+		else
+			parts[i] = tostring(k) .. "=" .. tostring(v)
+		end
+	end
+	return table.concat(parts, ",")
+end
+
 local function resolveSolveCacheInfo(profKey, profInfo, opts)
 	local mns = ns
 	local canCache = (not opts.forceRecompute)
 		and opts.ownedCounts == nil and opts.ownedCountsByID == nil
 		and opts.subCraftOverrides == nil
 		and opts.legacyOverride == nil
-		and opts.overtimeOverride == nil and opts.goalMode == nil
+		and opts.goalMode == nil
 		and opts.recipeFilter == nil and opts.charLevel == nil
-		and opts.activeSpec == nil
 		and opts.sellDays == nil and opts.subCraftMode == nil
 		and opts.knownRecipesOnly == nil and opts.applyAHCut == nil
 		and opts.smartFilterColdItems == nil
@@ -5311,12 +5328,33 @@ local function resolveSolveCacheInfo(profKey, profInfo, opts)
 	if effRecipeFilter ~= "known_only" then
 		campRewardsKey = tostring(mmdb and mmdb.crateMode or "cheapest") .. "#" .. serializeRewards(mmdb and mmdb.rewards)
 	end
-	local slotKey = tostring(effOvertime) .. ":" .. tostring(opts.useFullRange == true) .. ":" .. tostring(opts.ignoreLearnedSpells == true)
+	local dynAHCut = 0.05
+	if type(mns.GetDynamicAHCut) == "function" then
+		local okC, cutVal = pcall(mns.GetDynamicAHCut)
+		if okC and type(cutVal) == "number" then dynAHCut = cutVal end
+	end
+	local profsForKey = nil
+	if mmdb and type(mns.GetPlayerProfessions) == "function" then
+		local okP, pm = pcall(mns.GetPlayerProfessions)
+		if okP and type(pm) == "table" then profsForKey = pm end
+	end
+	if profsForKey == nil and type(mns.GetLivePlayerProfessions) == "function" then
+		local okLP, lpm = pcall(mns.GetLivePlayerProfessions)
+		if okLP and type(lpm) == "table" then profsForKey = lpm end
+	end
+	local playerProfsKey = serializeProfRanks(profsForKey)
+	local hasCapHonored = false
+	if type(mns.HasCapitalHonoredDiscount) == "function" then
+		local okH, hVal = pcall(mns.HasCapitalHonoredDiscount)
+		if okH and hVal == true then hasCapHonored = true end
+	end
+	local slotKey = tostring(effOvertime) .. ":" .. tostring(opts.useFullRange == true) .. ":" .. tostring(opts.ignoreLearnedSpells == true) .. ":" .. tostring(opts.ignoreCharLevel == true)
 	local cacheKey = table.concat({
 		tostring(profKey), tostring(sSkill), tostring(tSkill),
 		tostring(cp and cp.rank or 0), tostring(cp and cp.maxRank or 0),
 		tostring(cp and cp.learned == true),
 		tostring(opts.useFullRange == true), tostring(opts.ignoreLearnedSpells == true),
+		tostring(opts.ignoreCharLevel == true),
 		tostring(db.charLevelMode or ""), tostring(effCharLv),
 		tostring(db.overtimeMode or ""),
 		tostring(effOvertime), tostring(effLegacy.bartering),
@@ -5326,14 +5364,19 @@ local function resolveSolveCacheInfo(profKey, profInfo, opts)
 		tostring(db.useDisenchantRecovery == true),
 		tostring(liveProfs and liveProfs.enchanting ~= nil),
 		tostring(db.useOwned ~= false),
-		tostring(db.subCraftMode or ""), tostring(db.activeSpec or ""),
+		tostring(db.subCraftMode or ""),
 		tostring(getPlayerActiveSpec(profKey, ignoreLearned) or ""),
 		tostring(getPlayerFactionCode()),
 		tostring(repState and (repState.standing or repState.standingID) or 4),
+		tostring(mmdb and mmdb.vendorHonoredDiscount),
+		tostring(hasCapHonored),
+		tostring(mmdb ~= nil and mmdb.craftableAllChars == true),
+		playerProfsKey,
 		campRewardsKey,
 		serializeOverrides(sharedSubOv),
 		tostring(sharedKnownOnly),
 		tostring(resolveBool(mmdb and mmdb.applyAHCut, db.applyAHCut ~= false)),
+		tostring(dynAHCut),
 		tostring(resolveBool(mmdb and mmdb.smartFilterColdItems, db.smartFilterColdItems ~= false)),
 		tostring(mmdb and mmdb.economy or "auto"),
 		tostring(mmdb and mmdb.priceSource or "auto"),

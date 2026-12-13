@@ -2656,14 +2656,34 @@ local function resolveActiveEconKey(ctx)
 end
 
 local function resolveCharKey(ctx)
-	if ctx and readable(ctx.charKey) and type(ctx.charKey) == "string" and ctx.charKey ~= "" then
-		return ctx.charKey
-	end
 	local dbMod = ns.ArmoryDB
 	if dbMod and type(dbMod.ResolveCharKey) == "function" then
-		local ok, ck = pcall(dbMod.ResolveCharKey, ctx and ctx.charKey or nil)
+		local ok, ck = pcall(dbMod.ResolveCharKey, ctx)
 		if ok and readable(ck) and type(ck) == "string" and ck ~= "" then
 			return ck
+		end
+	end
+	if type(ctx) == "table" then
+		local getCk = readable(ctx.getCharKey) and ctx.getCharKey or nil
+		if type(getCk) == "function" then
+			local ok, gk = pcall(getCk)
+			if ok and readable(gk) and type(gk) == "string" and gk ~= "" then
+				return gk
+			end
+		end
+		if readable(ctx.charKey) and type(ctx.charKey) == "string" and ctx.charKey ~= "" then
+			return ctx.charKey
+		end
+	end
+	if type(ns.app) == "table" and readable(ns.app.charKey) and type(ns.app.charKey) == "string" and ns.app.charKey ~= "" then
+		return ns.app.charKey
+	end
+	local storeChar = nil
+	if type(ns.Analytics) == "table" and type(ns.Analytics.Store) == "table" and type(ns.Analytics.Store.CurrentCharAndEcon) == "function" then
+		local ok, ck = pcall(ns.Analytics.Store.CurrentCharAndEcon)
+		if ok and readable(ck) and type(ck) == "string" and ck ~= "" then
+			if ck ~= "Normal-Horde-Forever-Player" then return ck end
+			storeChar = ck
 		end
 	end
 	local name = nil
@@ -2677,14 +2697,17 @@ local function resolveCharKey(ctx)
 		local ok, n = pcall(_G.UnitName, "player")
 		if ok and readable(n) and type(n) == "string" and n ~= "" then name = n end
 	end
-	local realm = nil
-	if type(_G.GetRealmName) == "function" then
-		local ok, r = pcall(_G.GetRealmName)
-		if ok and readable(r) and type(r) == "string" and r ~= "" then realm = r end
-	end
 	if name and name ~= "" then
-		return (realm and realm ~= "") and (name .. "-" .. realm) or name
+		local realm = nil
+		if type(_G.GetRealmName) == "function" then
+			local ok, r = pcall(_G.GetRealmName)
+			if ok and readable(r) and type(r) == "string" and r ~= "" then realm = r end
+		end
+		realm = realm or "Forever"
+		local econ = resolveEconKey(ctx) or "Normal-Horde"
+		return econ .. "-" .. realm .. "-" .. name
 	end
+	if storeChar and storeChar ~= "" then return storeChar end
 	return "default"
 end
 

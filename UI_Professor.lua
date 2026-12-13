@@ -669,32 +669,35 @@ do local _ = (function()
 
 	local function tryCraftOrSearchStep(step)
 		if not step then return end
+		local notInCombat = (not InCombatLockdown or not InCombatLockdown())
 		if step.spellID and C_TradeSkillUI and C_TradeSkillUI.IsTradeSkillReady and C_TradeSkillUI.IsTradeSkillReady()
-			and C_TradeSkillUI.OpenRecipe and (not InCombatLockdown or not InCombatLockdown())
+			and C_TradeSkillUI.OpenRecipe and notInCombat
 			and ((ProfessionsFrame and ProfessionsFrame:IsShown()) or (TradeSkillFrame and TradeSkillFrame:IsShown())) then
 			local ok = pcall(C_TradeSkillUI.OpenRecipe, step.spellID)
 			if ok then return end
 		end
 		local targetName = step.rawRecipeName or step.name
-		if GetNumTradeSkills and GetTradeSkillInfo and DoTradeSkill and TradeSkillFrame and TradeSkillFrame:IsShown() then
-			local numRaw = GetNumTradeSkills()
-			local num = (readable(numRaw) and tonumber(numRaw)) or 0
-			for i = 1, num do
-				local sName, sType = GetTradeSkillInfo(i)
-				if readable(sName) and readable(sType) and sType ~= "header" and sName == targetName then
-					DoTradeSkill(i, math.max(1, step.crafts or 1))
-					return
+		if notInCombat then
+			if GetNumTradeSkills and GetTradeSkillInfo and DoTradeSkill and TradeSkillFrame and TradeSkillFrame:IsShown() then
+				local numRaw = GetNumTradeSkills()
+				local num = (readable(numRaw) and tonumber(numRaw)) or 0
+				for i = 1, num do
+					local sName, sType = GetTradeSkillInfo(i)
+					if readable(sName) and readable(sType) and sType ~= "header" and sName == targetName then
+						pcall(DoTradeSkill, i, math.max(1, step.crafts or 1))
+						return
+					end
 				end
 			end
-		end
-		if GetNumCrafts and GetCraftInfo and DoCraft and CraftFrame and CraftFrame:IsShown() then
-			local numRaw = GetNumCrafts()
-			local num = (readable(numRaw) and tonumber(numRaw)) or 0
-			for i = 1, num do
-				local cName = GetCraftInfo(i)
-				if readable(cName) and cName == targetName then
-					DoCraft(i)
-					return
+			if GetNumCrafts and GetCraftInfo and DoCraft and CraftFrame and CraftFrame:IsShown() then
+				local numRaw = GetNumCrafts()
+				local num = (readable(numRaw) and tonumber(numRaw)) or 0
+				for i = 1, num do
+					local cName = GetCraftInfo(i)
+					if readable(cName) and cName == targetName then
+						pcall(DoCraft, i)
+						return
+					end
 				end
 			end
 		end
@@ -859,8 +862,10 @@ do local _ = (function()
 		end
 	end
 
-	function papp.addOverviewToCart()
-		local steps = papp.lastVisiblePathSteps or (papp.lastPathResult and papp.lastPathResult.steps) or {}
+	function papp.addOverviewToCart(opts)
+		local ignoreBracket = (type(opts) == "table" and opts.ignoreBracket == true) or (opts == true)
+		local steps = (not ignoreBracket and papp.lastVisiblePathSteps)
+			or (papp.lastPathResult and papp.lastPathResult.steps) or {}
 		if #steps == 0 then return 0 end
 		local ordered = {}
 		for i, st in ipairs(steps) do ordered[i] = st end
@@ -980,6 +985,9 @@ do local _ = (function()
 			local c = shallowCopyTbl(st) or {}
 			if type(st.scrollNeed) == "table" then c.scrollNeed = shallowCopyTbl(st.scrollNeed) end
 			if type(st.trainerInfo) == "table" then c.trainerInfo = shallowCopyTbl(st.trainerInfo) end
+			if type(st.consumedFromSteps) == "table" then c.consumedFromSteps = shallowCopyTbl(st.consumedFromSteps) end
+			if type(st.consumedFromOwnedInterm) == "table" then c.consumedFromOwnedInterm = shallowCopyTbl(st.consumedFromOwnedInterm) end
+			if type(st.boughtDirectOnAH) == "table" then c.boughtDirectOnAH = shallowCopyTbl(st.boughtDirectOnAH) end
 			if type(st.keptForSteps) == "table" then
 				c.keptForSteps = {}
 				for ki, ks in ipairs(st.keptForSteps) do
@@ -1020,6 +1028,11 @@ do local _ = (function()
 					ahCutUnit = st.ev.ahCutUnit,
 					relistLossUnit = st.ev.relistLossUnit,
 					ahNetUnit = st.ev.ahNetUnit,
+					afterCutUnit = st.ev.afterCutUnit,
+					deNetUnit = st.ev.deNetUnit,
+					conservativeCapped = st.ev.conservativeCapped,
+					spotAHGrossUnit = st.ev.spotAHGrossUnit,
+					conservativeAnchorSrc = st.ev.conservativeAnchorSrc,
 					ahPriceSource = st.ev.ahPriceSource,
 					lastKnownAHUnit = st.ev.lastKnownAHUnit,
 					lastKnownAHSource = st.ev.lastKnownAHSource,
@@ -1617,12 +1630,13 @@ do local _ = (function()
 		}
 	end
 
-	function papp.sendShoppingToBuyer()
+	function papp.sendShoppingToBuyer(opts)
 		local res = papp.lastPathResult
 		if not res then return false end
+		local ignoreBracket = (type(opts) == "table" and opts.ignoreBracket == true) or (opts == true)
 		local profTitle = (res.profInfo and res.profInfo.name) and (res.profInfo.name .. " Leveling") or "Leveling"
 		local activeBrk = nil
-		if papp.activeBracket and papp.activeBracket ~= "all" and type(res.shoppingListByLevel) == "table" then
+		if not ignoreBracket and papp.activeBracket and papp.activeBracket ~= "all" and type(res.shoppingListByLevel) == "table" then
 			for _, bp in ipairs(papp.ui.bracketPills or {}) do
 				if bp.bracket and bp.bracket.key == papp.activeBracket then
 					activeBrk = bp.bracket
@@ -3351,7 +3365,7 @@ do local _ = (function()
 	local shopAddCartBtn = Theme.CreatePlateButton(shopHead, "+ Add All to Cart", 142, 28, { primary = true })
 	shopAddCartBtn:SetPoint("RIGHT", shopHead, "RIGHT", -12, 0)
 	shopAddCartBtn:SetScript("OnClick", function()
-		local changed = papp.addOverviewToCart()
+		local changed = papp.addOverviewToCart({ ignoreBracket = true })
 		local pk = getProfDB().selectedProf or "alchemy"
 		if (changed or 0) > 0 and not papp.isViewLocked(pk) then
 			papp.promptLockGuide(pk)
@@ -3362,7 +3376,7 @@ do local _ = (function()
 	local shopAllAucBtn = Theme.CreatePlateButton(shopHead, "Buy All AH Items", 214, 28, { variant = "secondary" })
 	shopAllAucBtn:SetPoint("RIGHT", shopAddCartBtn, "LEFT", -8, 0)
 	shopAllAucBtn:SetScript("OnClick", function()
-		papp.sendShoppingToBuyer()
+		papp.sendShoppingToBuyer({ ignoreBracket = true })
 	end)
 	papp.ui.shopAllAucBtn = shopAllAucBtn
 
@@ -3904,8 +3918,9 @@ do local _ = (function()
 						statusFs:SetText("")
 					end
 				else
+					local effStart = (pathRes and pathRes.startSkill) or fromSkill
 					statusFs:SetText(scanBanner or string.format("%s %d -> %d  ·  OT %d/5 (+%d%%)  ·  %s%s",
-						MP.PROFESSIONS[profKey].name, fromSkill, effTarget, legacy.overtime, legacy.overtime * 4, econLabel, capNote))
+						MP.PROFESSIONS[profKey].name, effStart, effTarget, legacy.overtime, legacy.overtime * 4, econLabel, capNote))
 				end
 			end
 		end
@@ -3913,7 +3928,9 @@ do local _ = (function()
 		local function applySolvedPath(pathRes)
 			if not pathRes then return end
 			papp.lastPathResult = pathRes
+			papp.lastVisiblePathSteps = nil
 			papp.syncLockUI(profKey)
+			local effStart = (pathRes and pathRes.startSkill) or fromSkill
 			local effTarget = (pathRes and pathRes.targetSkill) or targetSkill
 			updateStatusLine(pathRes, effTarget)
 
@@ -3925,7 +3942,7 @@ do local _ = (function()
 			if papp.ui.shopConsolidatedBtn then papp.ui.shopConsolidatedBtn:SetActive(not isByLevel) end
 			if papp.ui.shopByLevelBtn then papp.ui.shopByLevelBtn:SetActive(isByLevel) end
 
-			local _, totalBuyCopper, totalFavor = syncProfessorActiveShoppingList(pathRes, profKey, fromSkill, effTarget, isByLevel)
+			local _, totalBuyCopper, totalFavor = syncProfessorActiveShoppingList(pathRes, profKey, effStart, effTarget, isByLevel)
 
 			if subKey == "path" then
 				local pal = getProfPalette()
@@ -4025,11 +4042,11 @@ do local _ = (function()
 					if cards[1].unit then cards[1].unit:SetText("") end
 					cards[1].sub:SetText(string.format("Lv %d too low for %s", effCharLv, pathRes.levelCapInfo.nextRankName or MP.PROFESSIONS[profKey].name))
 				elseif pathRes.alreadyAtLevelCap and pathRes.levelCapInfo then
-					cards[1].val:SetText(string.format("|cff%s%d / %d|r", orangeHex, fromSkill, pathRes.levelCapInfo.cappedTarget))
+					cards[1].val:SetText(string.format("|cff%s%d / %d|r", orangeHex, effStart, pathRes.levelCapInfo.cappedTarget))
 					if cards[1].unit then cards[1].unit:SetText("|cff" .. mutedHex .. "Cap|r") end
 					cards[1].sub:SetText(string.format("%s unlocks at Lv %d", pathRes.levelCapInfo.nextRankName or "Next Rank", pathRes.levelCapInfo.nextReqLv or 60))
 				else
-					cards[1].val:SetText(string.format("|cff%s%d -> %d|r", textHex, fromSkill, effTarget))
+					cards[1].val:SetText(string.format("|cff%s%d -> %d|r", textHex, effStart, effTarget))
 					if cards[1].unit then cards[1].unit:SetText("|cff" .. mutedHex .. "/ 300|r") end
 					if pathRes.levelCapInfo then
 						cards[1].sub:SetText(string.format("Lv %d cap %d · %s at Lv %d", effCharLv, pathRes.levelCapInfo.cappedTarget, pathRes.levelCapInfo.nextRankName or "Next", pathRes.levelCapInfo.nextReqLv or 60))
@@ -4049,7 +4066,7 @@ do local _ = (function()
 						cards[1].sub:SetText(subText)
 					end
 				end
-				updateSkillMeter(cards[1], fromSkill, pal)
+				updateSkillMeter(cards[1], effStart, pal)
 
 				-- Card 2: Est. Leveling Cost (updates dynamically with active bracket filter)
 				cards[2].lbl:SetText(activeBrk and string.format("Est. Leveling Cost (%d-%d)", activeBrk.lo, activeBrk.hi) or "Est. Leveling Cost")
@@ -4155,7 +4172,7 @@ do local _ = (function()
 				local sGreenHex = Theme.ColorHex(sPal and sPal.accentGreen, "30d158")
 				papp.ui.shopHdrFs:SetText(string.format(
 					"|cff%s%s (%d -> %d) %s:|r  %d AH + %d Vendor%s  ·  Total Spend: %s  ·  Est. Resale: |cff%s+%s|r",
-					sTextHex, MP.PROFESSIONS[profKey].name, fromSkill, effTarget, modeTag, ahLines, vendorLines, stopSuffix,
+					sTextHex, MP.PROFESSIONS[profKey].name, effStart, effTarget, modeTag, ahLines, vendorLines, stopSuffix,
 					formatMoney(totalBuyCopper, true) .. (totalFavor > 0 and (" + " .. tostring(totalFavor) .. " Favor") or ""), sGreenHex, formatMoney(pathRes.totalResale or 0, true)
 				))
 			end
@@ -4264,6 +4281,45 @@ do local _ = (function()
 				end
 				rewardsKey = table.concat(rParts, ",")
 			end
+			local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+			local playerProfsKey = ""
+			local allProfsTbl = nil
+			if mmdb and type(ns.GetPlayerProfessions) == "function" then
+				local okP, pm = pcall(ns.GetPlayerProfessions)
+				if okP and type(pm) == "table" then allProfsTbl = pm end
+			end
+			if allProfsTbl == nil and type(ns.GetLivePlayerProfessions) == "function" then
+				local okLP, lpm = pcall(ns.GetLivePlayerProfessions)
+				if okLP and type(lpm) == "table" then allProfsTbl = lpm end
+			end
+			if type(allProfsTbl) == "table" and next(allProfsTbl) ~= nil then
+				local pKeys = {}
+				for k in pairs(allProfsTbl) do pKeys[#pKeys + 1] = k end
+				table.sort(pKeys, function(a, b) return tostring(a) < tostring(b) end)
+				local pParts = {}
+				for i = 1, #pKeys do
+					local k = pKeys[i]
+					local v = allProfsTbl[k]
+					if type(v) == "table" then
+						pParts[i] = tostring(k) .. "=" .. tostring(v.rank or 0) .. "/" .. tostring(v.maxRank or 0)
+					else
+						pParts[i] = tostring(k) .. "=" .. tostring(v)
+					end
+				end
+				playerProfsKey = table.concat(pParts, ",")
+			end
+			local craftableAllChars = (mmdb and mmdb.craftableAllChars == true) or false
+			local vendorHonoredOv = mmdb and mmdb.vendorHonoredDiscount
+			local hasCapHonored = false
+			if type(ns.HasCapitalHonoredDiscount) == "function" then
+				local okH, hVal = pcall(ns.HasCapitalHonoredDiscount)
+				if okH and hVal == true then hasCapHonored = true end
+			end
+			local dynAHCut = 0.05
+			if type(ns.GetDynamicAHCut) == "function" then
+				local okC, cutVal = pcall(ns.GetDynamicAHCut)
+				if okC and type(cutVal) == "number" then dynAHCut = cutVal end
+			end
 			local browseCacheKey = table.concat({
 				tostring(profKey),
 				tostring(fromSkill),
@@ -4287,12 +4343,18 @@ do local _ = (function()
 				tostring(db.includeVendorSell ~= false),
 				tostring(db.useDisenchantRecovery == true),
 				tostring(applyAHCut),
+				tostring(dynAHCut),
 				tostring(smartFilterColdItems),
 				tostring(subCraftMode),
+				tostring(craftableAllChars),
+				playerProfsKey,
+				tostring(vendorHonoredOv),
+				tostring(hasCapHonored),
 				tostring(playerFaction),
 				tostring(playerKnowsEnchanting),
 				tostring(legacy.overtime),
 				tostring(legacy.bartering),
+				tostring(legacy.masterChef),
 				tostring(legacy.vendorMult),
 				tostring(legacy.favorYieldMult),
 				brTextHex, brSecHex, brMutedHex, brGreenHex, brBlueHex, brOrangeHex, brRedHex,
@@ -4661,6 +4723,10 @@ do local _ = (function()
 			if papp.ui.toBox then papp.ui.toBox:SetText(tostring(t)) end
 		end,
 		refresh = refreshProfessor,
+		markDirty = function()
+			papp._dirtyWhileHidden = true
+			papp._browseCache = nil
+		end,
 		repaintShoppingQty = papp.RepaintShoppingQty,
 		setShiftMode = papp.SetShiftMode,
 	})
@@ -4822,11 +4888,37 @@ do local _ = (function()
 		end
 	end
 
+	local function snapshotLiveProfRanks()
+		local liveProfs = (type(ns.GetLivePlayerProfessions) == "function") and ns.GetLivePlayerProfessions()
+			or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or {}
+		local out = {}
+		if type(liveProfs) == "table" then
+			for k, v in pairs(liveProfs) do
+				if type(v) == "number" then out[k] = v end
+			end
+		end
+		return out
+	end
+
+	local function getLegacyPerkDigest()
+		if not (MP and type(MP.DetectLegacyPerks) == "function") then return nil end
+		local okL, perks = pcall(MP.DetectLegacyPerks)
+		if not (okL and type(perks) == "table") then return nil end
+		return string.format("%s:%d:%d:%d:%d:%d",
+			perks.detected and "1" or "0",
+			tonumber(perks.overtime) or 0,
+			tonumber(perks.bartering) or 0,
+			tonumber(perks.masterChef) or 0,
+			tonumber(perks.perfBonus) or 0,
+			tonumber(perks.fieldGuide) or 0)
+	end
+
 	profEvents:SetScript("OnEvent", function(_, event)
 		if event == "PLAYER_LOGIN" then
 			getProfDB()
 			MP.InitPricingBridge()
-			app._lastSkillEventProfs = ns.GetPlayerProfessions and ns.GetPlayerProfessions() or {}
+			papp._lastLiveProfRanks = snapshotLiveProfRanks()
+			papp._lastLegacyTraitDigest = getLegacyPerkDigest()
 		elseif event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
 			papp._tsSessionScanned = false
 		elseif event == "TRADE_SKILL_UPDATE" then
@@ -4860,34 +4952,25 @@ do local _ = (function()
 			app.invalidateRecipeStats("trainer")
 			scheduleProfRefresh("professor")
 		elseif event == "SKILL_LINES_CHANGED" then
-			local profMap = ns.GetPlayerProfessions and ns.GetPlayerProfessions() or {}
-			local prev = app._lastSkillEventProfs or app._lastPlayerProfMap
+			local profMap = snapshotLiveProfRanks()
+			local prev = papp._lastLiveProfRanks
 			local keysChanged = (prev == nil and next(profMap) ~= nil)
 				or (prev ~= nil and not sameProfKeys(prev, profMap))
 			local ranksChanged = keysChanged or (prev ~= nil and not sameCounts(prev, profMap))
-			app._lastSkillEventProfs = profMap
-			app._lastPlayerProfMap = profMap
+			papp._lastLiveProfRanks = profMap
 			if ranksChanged then
-				local invReason = keysChanged and "professions" or "skills"
-				app.invalidateRecipeStats(invReason)
-				if not app.recipeInvalidationBound then
-					if app.superListProvider and app.superListProvider.Invalidate then
-						app.superListProvider.Invalidate(invReason)
-					end
-					if app.vendorCrafterProvider and app.vendorCrafterProvider.Invalidate then
-						app.vendorCrafterProvider.Invalidate(invReason)
-					end
-				end
-				if keysChanged and app.warmSuperListCache and mmApp.panel and mmApp.panel:IsShown() and not mmApp._minimized
-					and mmApp.activeTab ~= "recipes" and mmApp.tabWants and mmApp.tabWants(mmApp.activeTab, "needsWarmers") then
-					app.warmSuperListCache(0.05)
-				end
 				scheduleProfRefresh("skills")
 			end
 		elseif event == "TRAIT_CONFIG_UPDATED" then
-			if mmApp.panel and mmApp.panel:IsShown() and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
+			local digest = getLegacyPerkDigest()
+			local legacyChanged = (digest ~= nil and digest ~= papp._lastLegacyTraitDigest)
+			if digest ~= nil then papp._lastLegacyTraitDigest = digest end
+			if mmApp.panel and isProfVisible(mmApp.panel) and isProfVisible(profBody) and type(mmApp.activeTab) == "string" and mmApp.activeTab:sub(1, 5) == "prof_" then
 				app.invalidateRecipeStats("skills")
 				scheduleProfRefresh("professor")
+			elseif legacyChanged then
+				papp._dirtyWhileHidden = true
+				papp._browseCache = nil
 			end
 		else
 			app.invalidateRecipeStats("skills")

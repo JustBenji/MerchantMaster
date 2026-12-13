@@ -2200,6 +2200,58 @@ do
         M.SetManualGAK(4289, nil, "Normal-Horde")
         M.GetStore("Normal-Horde").overviewPeriod = "24h"
         SP.Refresh(view._ctx)
+
+        -- Phase-1 P0 regressions (LIST-009, LIST-015d)
+        -- LIST-009(b): M.ToggleTracked guards invalid itemID and bumps _mutationRev only once on valid ID
+        local revBeforeInv = M._mutationRev or 0
+        local invRes = M.ToggleTracked(nil, "Normal-Horde")
+        check(invRes == false and (M._mutationRev or 0) == revBeforeInv,
+            "LIST-009: M.ToggleTracked(nil) returns false without bumping _mutationRev")
+        local revBeforeValid = M._mutationRev or 0
+        local tog1 = M.ToggleTracked(2589, "Normal-Horde")
+        check(tog1 == true and (M._mutationRev or 0) == revBeforeValid + 1,
+            "LIST-009: M.ToggleTracked bumps _mutationRev exactly once on enable")
+        local revBeforeOff = M._mutationRev or 0
+        local tog2 = M.ToggleTracked(2589, "Normal-Horde")
+        check(tog2 == false and (M._mutationRev or 0) == revBeforeOff + 1,
+            "LIST-009: M.ToggleTracked bumps _mutationRev exactly once on disable")
+
+        -- LIST-009(a): M.GetItemStatsCache invalidates on Analytics.Inventory.version and Store.DayKey() changes
+        if Store and Inv and Model then
+            local prevDayKey = Store.DayKey
+            local prevInvVer = Inv.version
+            local prevComp = Model.Compute
+            local scCalls = 0
+            Model.Compute = function(vn, opts)
+                if vn == "items" then scCalls = scCalls + 1 end
+                return prevComp(vn, opts)
+            end
+            local fakeDay = "2026-12-13"
+            Store.DayKey = function() return fakeDay end
+            M.Invalidate("Normal-Horde")
+            M.GetItemStatsCache("Normal-Horde")
+            M.GetItemStatsCache("Normal-Horde")
+            check(scCalls == 1, "LIST-009: GetItemStatsCache hits cache when version/invVer/dayKey unchanged")
+            Inv.version = (prevInvVer or 1) + 1
+            M.GetItemStatsCache("Normal-Horde")
+            check(scCalls == 2, "LIST-009: GetItemStatsCache invalidates on Analytics.Inventory.version bump")
+            fakeDay = "2026-12-14"
+            M.GetItemStatsCache("Normal-Horde")
+            check(scCalls == 3, "LIST-009: GetItemStatsCache invalidates on Store.DayKey() midnight rollover")
+            Store.DayKey = prevDayKey
+            Inv.version = prevInvVer
+            Model.Compute = prevComp
+        end
+
+        -- LIST-015(d): OnHide clears modal._row as well as modal._itemID
+        if view.gakModal then
+            view.gakModal:Show()
+            view.gakModal._itemID = 13444
+            view.gakModal._row = { itemID = 13444 }
+            view.gakModal:Hide()
+            check(view.gakModal._itemID == nil and view.gakModal._row == nil,
+                "LIST-015: StockPortfolio modal OnHide clears both _itemID and _row")
+        end
     end
 end
 

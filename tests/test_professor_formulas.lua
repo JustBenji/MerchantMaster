@@ -1377,12 +1377,13 @@ do
 			return origEvalRec(...)
 		end
 		MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 300, overtimeRank = 0, forceRecompute = true })
+		MP.EvaluateRecipeForSolver = origEvalRec
+		resetCaches()
 		local evalCallsCompare = 0
 		MP.EvaluateRecipeForSolver = function(...)
 			evalCallsCompare = evalCallsCompare + 1
 			return origEvalRec(...)
 		end
-		resetCaches()
 		local cmpShared = MP.CompareOvertimeForProfession("alchemy", { startSkill = 1, targetSkill = 300 })
 		MP.EvaluateRecipeForSolver = origEvalRec
 		check(cmpShared and cmpShared.r0 and cmpShared.r5 and evalCallsCompare == evalCallsSingle,
@@ -1486,6 +1487,69 @@ do
 			check(facA == "A", "C3 #20: GetPlayerFactionCode delegates to ns.ResolveEconKey when UnitFactionGroup unavailable (got " .. tostring(facA) .. ")")
 		end
 		resetCaches()
+
+		-- 9t. Phase-1 AH-016: solvePathCache hashes craftableAllChars, GetPlayerProfessions, vendorHonoredDiscount, GetDynamicAHCut, opts.ignoreCharLevel
+		do
+			local origMM = _G.MerchantMasterDB
+			local origGetProfs = ns.GetPlayerProfessions
+			local origDynCut = ns.GetDynamicAHCut
+			local origUnitLevel = _G.UnitLevel
+			local db = MP.GetDB()
+			local prevCharLvMode = db.charLevelMode
+			db.charLevelMode = "auto"
+			_G.UnitLevel = function() return 60 end
+
+			resetCaches()
+			local rBase = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			local rHit = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			check(rBase ~= nil and rHit == rBase, "AH-016: Identical solve hits solvePathCache")
+
+			-- opts.ignoreCharLevel == true at live Lv 60 must not collide with auto-level cached result
+			local rIgnLv = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75, ignoreCharLevel = true })
+			check(rIgnLv ~= nil and rIgnLv ~= rBase and rBase.isAutoCharLv == true and rIgnLv.isAutoCharLv == false,
+				"AH-016: opts.ignoreCharLevel=true at live Lv 60 gets distinct cache entry with isAutoCharLv=false")
+
+			-- craftableAllChars toggle misses cache
+			local prevAllChars = origMM.craftableAllChars
+			origMM.craftableAllChars = not (prevAllChars == true)
+			local rAllChars = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			check(rAllChars ~= nil and rAllChars ~= rBase, "AH-016: MerchantMasterDB.craftableAllChars change misses solvePathCache")
+			origMM.craftableAllChars = prevAllChars
+
+			-- cross-profession ranks (GetPlayerProfessions) change misses cache
+			local profRank = 100
+			ns.GetPlayerProfessions = function() return { alchemy = 1, engineering = profRank } end
+			local rProf1 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			profRank = 250
+			local rProf2 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			check(rProf1 ~= nil and rProf2 ~= nil and rProf1 ~= rProf2,
+				"AH-016: Cross-profession GetPlayerProfessions() rank change misses solvePathCache")
+			ns.GetPlayerProfessions = origGetProfs
+
+			-- vendorHonoredDiscount tri-state change misses cache
+			local prevHon = origMM.vendorHonoredDiscount
+			origMM.vendorHonoredDiscount = false
+			local rHonF = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			origMM.vendorHonoredDiscount = true
+			local rHonT = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			check(rHonF ~= nil and rHonT ~= nil and rHonF ~= rHonT,
+				"AH-016: MerchantMasterDB.vendorHonoredDiscount change misses solvePathCache")
+			origMM.vendorHonoredDiscount = prevHon
+
+			-- GetDynamicAHCut() change misses cache
+			local cutVal = 0.05
+			ns.GetDynamicAHCut = function() return cutVal end
+			local rCut5 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			cutVal = 0.15
+			local rCut15 = MP.SolveProfessionPath("alchemy", { startSkill = 1, targetSkill = 75 })
+			check(rCut5 ~= nil and rCut15 ~= nil and rCut5 ~= rCut15,
+				"AH-016: GetDynamicAHCut() change (5% -> 15%) misses solvePathCache")
+
+			ns.GetDynamicAHCut = origDynCut
+			_G.UnitLevel = origUnitLevel
+			db.charLevelMode = prevCharLvMode
+			resetCaches()
+		end
 	end
 end
 

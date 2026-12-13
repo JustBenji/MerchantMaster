@@ -921,6 +921,108 @@ do
 
 	eq(soundCalls, 0, "VendorHelper produces zero PlaySound calls")
 
+	-- Phase-1 AH-021 Regressions: re-entrancy guard, OrderFlow mutual exclusion, slot-exclusive cache sync, unmatched string key, tight UI error matching, SHOW/CLOSE coalescing
+	do
+		-- (d) resolveEntryByArg returns nil on unmatched non-empty string key instead of falling back to state.selectedKey
+		VH.SelectEntry(1)
+		local okUnm, errUnm = VH.BuyStack("id:999999:99")
+		eq(okUnm, false, "AH-021d: Unmatched string key fails instead of buying state.selectedKey")
+		eq(errUnm, "no_item", "AH-021d: Unmatched string key returns 'no_item'")
+
+		-- (b) OrderFlow mutual exclusion blocks VendorHelper buys while OrderFlow has active pendingBuy
+		local savedOF = ns.app and ns.app.orderFlow
+		local mockOFBusy = true
+		ns.app = ns.app or {}
+		ns.app.orderFlow = {
+			GetState = function()
+				return { stages = { vendor = { pendingBuy = mockOFBusy and { itemID = 3372, ts = 0 } or nil }, sell = {} } }
+			end,
+		}
+		local okOF, errOF = VH.BuyStack(1)
+		eq(okOF, false, "AH-021b: VendorHelper blocks BuyStack while OrderFlow vendor pendingBuy is active")
+		eq(errOF, "orderflow_busy", "AH-021b: Returns 'orderflow_busy'")
+		mockOFBusy = false
+		ns.app.orderFlow = savedOF
+
+		-- (c) syncLiveSlotInCache matches slot exclusively when two merchant slots share the same itemID
+		mockMerchant[13] = { itemID = 3372, name = "Leaded Vial", price = 40, stackCount = 5, maxStack = 20, numAvailable = 3, isPurchasable = true, hasExtendedCost = false }
+		mockMerchant[14] = { itemID = 3372, name = "Leaded Vial", price = 40, stackCount = 5, maxStack = 20, numAvailable = 4, isPurchasable = true, hasExtendedCost = false }
+		VH.ScanMerchantItems()
+		local okDup = VH.BuyCustom(14, 5)
+		eq(okDup, true, "AH-021c: Bought 1 pack from duplicate-itemID slot 14")
+		while #timers > 0 and VH.IsActive() do runNextTimer() end
+		local s13Avail, s14Avail = nil, nil
+		for _, it in ipairs(VH.ScanMerchantItems()) do
+			if it.slot == 13 then s13Avail = it.numAvailable end
+			if it.slot == 14 then s14Avail = it.numAvailable end
+		end
+		-- Verify before rescan too by checking cached decrement directly on a fresh limited-stock buy
+		mockMerchant[13].numAvailable = 3
+		mockMerchant[14].numAvailable = 4
+		local itemsDup = VH.ScanMerchantItems()
+		local origBuyM21 = _G.BuyMerchantItem
+		_G.BuyMerchantItem = function() end -- keep mockMerchant unchanged so we observe cache update directly
+		VH.BuyCustom(14, 10) -- 2 packs from slot 14 (numAvailable 4 -> 2), slot 13 must remain 3!
+		local c13, c14 = nil, nil
+		for _, it in ipairs(itemsDup) do
+			if it.slot == 13 then c13 = it.numAvailable end
+			if it.slot == 14 then c14 = it.numAvailable end
+		end
+		VH.Stop("user_stop")
+		_G.BuyMerchantItem = origBuyM21
+		mockMerchant[13] = nil
+		mockMerchant[14] = nil
+		VH.ScanMerchantItems()
+		eq(c13, 3, "AH-021c: Slot 13 cache numAvailable untouched when buying duplicate-itemID slot 14")
+		eq(c14, 2, "AH-021c: Slot 14 cache numAvailable decremented from 4 to 2")
+
+		-- (a) Synchronous UI_ERROR_MESSAGE inside BuyMerchantItem calling VH.Stop() returns false, "stopped" and preserves danger status
+		local origBuySync = _G.BuyMerchantItem
+		_G.BuyMerchantItem = function()
+			fireEvent("UI_ERROR_MESSAGE", 1, _G.ERR_NOT_ENOUGH_MONEY)
+		end
+		local okRe, errRe = VH.BuyCustom(1, 40)
+		_G.BuyMerchantItem = origBuySync
+		eq(okRe, false, "AH-021a: Synchronous UI_ERROR_MESSAGE stop inside BuyMerchantItem returns false")
+		eq(errRe, "stopped", "AH-021a: Returns 'stopped' without corrupting batch or overwriting danger status")
+		eq(VH.IsActive(), false, "AH-021a: VH remains inactive after synchronous stop")
+		eq(VH.GetState().statusKind, "danger", "AH-021a: Danger error status preserved (not overwritten with blue)")
+
+		-- (e) isVendorUIError ignores unrelated broad substrings ('far', 'require', 'sold') while honoring errorType / ERR_*
+		VH.BuyCustom(1, 40)
+		check(VH.IsActive(), "AH-021e: Batch started for UI error filter check")
+		fireEvent("UI_ERROR_MESSAGE", 99991, "You are too far away.")
+		fireEvent("UI_ERROR_MESSAGE", 99992, "That spell requires a target.")
+		fireEvent("UI_ERROR_MESSAGE", 99993, "Auction sold for 50 gold.")
+		eq(VH.IsActive(), true, "AH-021e: Broad non-vendor UI_ERROR_MESSAGE strings do NOT abort active vendor batch")
+		local prevLE = _G.LE_GAME_ERR_VENDOR_SOLD_OUT
+		_G.LE_GAME_ERR_VENDOR_SOLD_OUT = 77771
+		fireEvent("UI_ERROR_MESSAGE", 77771, "Localized unknown text")
+		_G.LE_GAME_ERR_VENDOR_SOLD_OUT = prevLE
+		eq(VH.IsActive(), false, "AH-021e: Numeric LE_GAME_ERR_VENDOR_SOLD_OUT errorType stops active batch cleanly")
+
+		-- (f) Coalesced MERCHANT_SHOW + PLAYER_INTERACTION_MANAGER_FRAME_SHOW(5) scans once; close resets search/custom silently without extra renders
+		fireEvent("MERCHANT_CLOSED")
+		local scanCnt21, renderCnt21 = 0, 0
+		local origScan21 = VH.ScanMerchantItems
+		local origRend21 = VH.RenderCachedUI
+		VH.ScanMerchantItems = function(...) scanCnt21 = scanCnt21 + 1; return origScan21(...) end
+		VH.RenderCachedUI = function(...) renderCnt21 = renderCnt21 + 1; return origRend21(...) end
+		fireEvent("MERCHANT_SHOW")
+		fireEvent("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 5)
+		eq(scanCnt21, 1, "AH-021f: Back-to-back MERCHANT_SHOW + PIM_FRAME_SHOW(5) scans merchant only once")
+		VH.SetCustomQtyText("50")
+		VH.SetSearchText("vial")
+		renderCnt21 = 0
+		fireEvent("MERCHANT_CLOSED")
+		fireEvent("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", 5)
+		VH.ScanMerchantItems = origScan21
+		VH.RenderCachedUI = origRend21
+		eq(renderCnt21, 0, "AH-021f: Closing vendor resets inputs silently with 0 pre-hide renders and coalesces duplicate HIDE")
+		eq(VH.GetState().customInputText, "", "AH-021f: customInputText cleared on close")
+		eq(VH.GetState().searchText, "", "AH-021f: searchText cleared on close")
+	end
+
 	-- Restore all globals cleanly
 	fireEvent("MERCHANT_CLOSED")
 	mf:Hide()

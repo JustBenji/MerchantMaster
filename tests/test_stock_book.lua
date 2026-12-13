@@ -940,25 +940,32 @@ do
 	check((view._pickerSearch or "") == "" and not view.addModal.searchClear:IsShown(),
 		"Modal searchClear resets query cleanly")
 
-	-- Combat-guarded ESCAPE on addModal (never calls protected SetPropagateKeyboardInput/EnableKeyboard in combat!)
+	-- Combat-guarded ESCAPE on addModal (SetPropagateKeyboardInput is combat-protected; EnableKeyboard(false) is safe & required in combat per LIST-014)
 	local escFn = view.addModal:GetScript("OnKeyDown")
 	check(type(escFn) == "function", "Add Recipe modal binds OnKeyDown ESCAPE handler")
 	local prevCombat = _G.InCombatLockdown
 	local prevSetProp = view.addModal.SetPropagateKeyboardInput
 	local prevEnKey = view.addModal.EnableKeyboard
 	local combatProtectedCalls = 0
+	local combatEnableFalseCalls = 0
 	view.addModal.SetPropagateKeyboardInput = function(self, v)
 		if _G.InCombatLockdown and _G.InCombatLockdown() then combatProtectedCalls = combatProtectedCalls + 1 end
 		if prevSetProp then return prevSetProp(self, v) end
 	end
 	view.addModal.EnableKeyboard = function(self, v)
-		if _G.InCombatLockdown and _G.InCombatLockdown() then combatProtectedCalls = combatProtectedCalls + 1 end
+		if _G.InCombatLockdown and _G.InCombatLockdown() then
+			if v == false then
+				combatEnableFalseCalls = combatEnableFalseCalls + 1
+			else
+				combatProtectedCalls = combatProtectedCalls + 1
+			end
+		end
 		if prevEnKey then return prevEnKey(self, v) end
 	end
 	_G.InCombatLockdown = function() return true end
 	escFn(view.addModal, "ESCAPE")
-	check(combatProtectedCalls == 0 and not view.addModal:IsShown() and view.addModal._pendingKeyDisable == true,
-		"ESCAPE during combat lockdown hides modal with 0 protected keyboard API calls and queues pendingKeyDisable")
+	check(combatProtectedCalls == 0 and combatEnableFalseCalls >= 1 and not view.addModal:IsShown() and view.addModal._pendingKeyDisable == true,
+		"ESCAPE during combat lockdown hides modal, calls EnableKeyboard(false) with 0 protected SetPropagateKeyboardInput calls, and queues pendingKeyDisable")
 	_G.InCombatLockdown = function() return false end
 	local onEv = view.addModal:GetScript("OnEvent")
 	if onEv then onEv(view.addModal, "PLAYER_REGEN_ENABLED") end
@@ -3040,6 +3047,88 @@ do
 	hostEnv.setFixtureNow(FIXED_NOW)
 	resetState(econ)
 	check(ok12, "Section 12 Stock Book Round 3 P2-2 regression check failed: " .. tostring(err12))
+end
+
+-- Section 13: Phase-1 P0 regressions (LIST-001, LIST-010, LIST-014)
+do
+	local econ = "Normal-Horde"
+	local otherEcon = "Hardcore-Alliance"
+	resetState(econ)
+	seedPrices(econ, {
+		[10561] = 29500, [3860] = 4500,
+		[3829]  = 21000, [3358] = 2500, [3819] = 3500,
+	})
+
+	-- LIST-001: legacy string-key migration outside pairs(), numeric priority over string duplicate, CollectQuickRefreshItems & getItemEntry cleanup
+	local st = M.GetStore(econ)
+	st.items[10561] = { itemID = 10561, targetQty = 12, addedAt = FIXED_NOW }
+	st.items["10561"] = { itemID = 10561, targetQty = 99, addedAt = FIXED_NOW - 500 }
+	st.items["3829"] = { itemID = 3829, targetQty = 7, addedAt = FIXED_NOW }
+	local qrBefore = M.CollectQuickRefreshItems(econ)
+	check(type(qrBefore) == "table" and #qrBefore >= 2, "LIST-001: CollectQuickRefreshItems handles mixed numeric/string keys safely")
+	local snap001 = M.BuildSnapshot(econ, { now = FIXED_NOW, force = true })
+	check(st.items["10561"] == nil and st.items[10561] ~= nil and st.items[10561].targetQty == 12,
+		"LIST-001: BuildSnapshot prefers canonical numeric entry and removes duplicate string key")
+	check(st.items["3829"] == nil and st.items[3829] ~= nil and st.items[3829].targetQty == 7,
+		"LIST-001: BuildSnapshot migrates legacy string-only key to numeric key cleanly")
+	check(snap001.byItemID[10561] and snap001.byItemID[10561].targetQty == 12,
+		"LIST-001: Snapshot row reflects canonical numeric targetQty=12 (not shadowed by stale string duplicate)")
+	st.items["10561"] = { itemID = 10561, targetQty = 88 }
+	M.SetTargetQty(10561, 14, econ)
+	check(st.items["10561"] == nil and st.items[10561].targetQty == 14,
+		"LIST-001: getItemEntry removes duplicate string key when numeric entry exists")
+
+	-- LIST-010: Cross-economy queue scoping (GetQueuedQty, QueueRestocks, syncQueueLookup) + hidden early return
+	_G.MerchantMasterDB.craftOrderQueue = {
+		{ spellID = 12615, outputItemID = 10561, qty = 5, source = "stock_book", econ = otherEcon },
+	}
+	check(M.GetQueuedQty(10561, nil, econ) == 0 and M.GetQueuedQty(10561, nil, otherEcon) == 5,
+		"LIST-010: M.GetQueuedQty scopes entries strictly by economy")
+	local snapEcon = M.BuildSnapshot(econ, { now = FIXED_NOW, force = true })
+	check(snapEcon.byItemID[10561] and snapEcon.byItemID[10561].queuedQty == 0,
+		"LIST-010: BuildSnapshot ignores another economy's craftOrderQueue entry")
+	local resQ = M.QueueRestocks(econ, { itemID = 10561, skipSync = true })
+	check(resQ.added == 1 and M.GetQueuedQty(10561, nil, econ) > 0 and M.GetQueuedQty(10561, nil, otherEcon) == 5,
+		"LIST-010: QueueRestocks adds separate entry for active economy without clobbering other economy")
+	-- LIST-014(b): 0-change no-op QueueRestocks skips _mutationRev bump and onQueueChanged
+	local revBeforeNoop = M._mutationRev
+	local cbCount = 0
+	local resNoop = M.QueueRestocks(econ, { itemID = 10561, onQueueChanged = function() cbCount = cbCount + 1 end })
+	check(resNoop.added == 0 and resNoop.updated == 0 and resNoop.pruned == 0
+		and M._mutationRev == revBeforeNoop and cbCount == 0,
+		"LIST-014: 0-change no-op QueueRestocks skips _mutationRev bump and onQueueChanged sync")
+
+	-- LIST-014(b): AddRecipe merges caller opts instead of clobbering them when itemOrRecipe.targetQty is set
+	M.RemoveItem(10561, econ)
+	local addedRec = M.AddRecipe({ itemID = 10561, targetQty = 10, minRestock = 9 }, econ, { minRestock = 3, allowUnprofitable = true })
+	check(addedRec ~= nil and st.items[10561].targetQty == 10 and st.items[10561].minRestock == 3 and st.items[10561].allowUnprofitable == true,
+		"LIST-014: M.AddRecipe preserves caller opts fields when falling back to itemOrRecipe.targetQty")
+
+	-- LIST-014(a): snapshotCacheKey responds to priceSource / barteringOverride / applyAHCut changes
+	local snapK1 = M.BuildSnapshot(econ, { now = FIXED_NOW })
+	local prevBarter = _G.MerchantMasterDB.barteringOverride
+	_G.MerchantMasterDB.barteringOverride = 3
+	local snapK2 = M.BuildSnapshot(econ, { now = FIXED_NOW })
+	check(snapK2 ~= snapK1, "LIST-014: snapshotCacheKey invalidates on db.barteringOverride change")
+	_G.MerchantMasterDB.barteringOverride = prevBarter
+
+	-- LIST-010 & LIST-014(d): hidden RepaintShoppingQty / SyncQuickRefresh early-return + resolveEcon rejects "auto" + double-buffered _qlData
+	local view = SB._view
+	if view then
+		local wasShown = view:IsShown()
+		view:Hide()
+		view._dirty = false
+		SB.RepaintShoppingQty()
+		check(view._dirty == true, "LIST-010: SB.RepaintShoppingQty early-returns with _dirty=true while hidden")
+		view._dirty = false
+		local qrSt = SB.SyncQuickRefresh()
+		check(qrSt == nil and view._dirty == true, "LIST-010: SB.SyncQuickRefresh early-returns with _dirty=true while hidden")
+		local resolvedAuto = SB._H.resolveEcon({ econInfo = { effectiveKey = "auto" } })
+		check(resolvedAuto ~= "auto" and type(resolvedAuto) == "string" and resolvedAuto ~= "",
+			"LIST-014: UI_StockBook H.resolveEcon rejects 'auto' sentinel")
+		if wasShown then view:Show() end
+	end
+	resetState(econ)
 end
 
 print(string.format("Stock Book suite: PASSED (%d assertions)", assertions))

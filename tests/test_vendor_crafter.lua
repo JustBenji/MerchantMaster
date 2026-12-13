@@ -1358,18 +1358,14 @@ do
 			check(#evalOrder >= midCount, "Mid-scan non-economic invalidations do not reset scan progress")
 			check(repairCalls >= 1, "Deferred items invalidation ran VC.RepairItems in-place after scan completed (calls=" .. tostring(repairCalls) .. ")")
 
-			-- 2. Bug 3: knownRecipesOnly toggle, profMap rank bump, and non-yield Ledger writes do NOT restart VC.Start
+			-- 2. Bug 3 & LIST-006: knownRecipesOnly toggle and non-yield Ledger writes do NOT restart VC.Start;
+			-- skill rank bump DOES trigger 1 clean rebuild so sub-craft eligibility stays accurate.
 			local startsSteady = vcStarts
 			MerchantMasterDB.knownRecipesOnly = true
 			app.refresh(); drainVC()
 			MerchantMasterDB.knownRecipesOnly = false
 			app.refresh(); drainVC()
 			check(vcStarts == startsSteady, "knownRecipesOnly toggle does not restart Vendor Crafter scan")
-
-			mockProfs.alchemy = 300
-			vcProv.Invalidate("skills")
-			app.refresh(); drainVC()
-			check(vcStarts == startsSteady, "Profession rank bump 280->300 does not restart Vendor Crafter scan")
 
 			local Store = ns.Analytics and ns.Analytics.Store
 			if Store then
@@ -1388,6 +1384,13 @@ do
 			drainVC()
 			check(vcStarts == startsSteady and repairCalls == repairsBefore + 1,
 				"Post-scan Invalidate('items') repairs Vendor Crafter in-place with 0 full scan restarts")
+
+			-- Profession rank bump 280->300 triggers 1 clean Vendor Crafter rebuild so sub-craft skill thresholds stay accurate
+			mockProfs.alchemy = 300
+			vcProv.Invalidate("skills")
+			app.refresh(); drainVC()
+			check(vcStarts == startsSteady + 1, "Profession rank bump 280->300 triggers 1 clean Vendor Crafter rebuild")
+			startsSteady = vcStarts
 
 			-- Learning a new profession key DOES trigger 1 clean rebuild
 			mockProfs.tailoring = 300

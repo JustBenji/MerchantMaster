@@ -101,7 +101,8 @@ local C = {
 		{ key = "queued",           label = "+ Shop",       w = 62,  minW = 48,  grow = 0,  align = "CENTER", defaultAsc = false,
 		  tip = "Left-click: add 1 turn-in to Shopping List | Right-click: remove 1 | Shift-click: open AH Buyer | Click header to sort." },
 	},
-	CALC_META_CRAFT_SRC = "Darkmoon Tickets",
+	CALC_SOURCE_LABEL = "Darkmoon Tickets",
+	CALC_META_CRAFT_SRC = { sourceLabel = "Darkmoon Tickets" },
 }
 
 local H = {}
@@ -449,7 +450,7 @@ function H.adjustRowShopping(view, r, turnInDelta)
 			newQty = hc.adjustRecipeShoppingQty(r.recipe, itemDelta, C.CALC_META_CRAFT_SRC) or 0
 		end
 	elseif type(hc.adjustItemShoppingQty) == "function" then
-		r.sourceLabel = C.CALC_META_CRAFT_SRC
+		r.sourceLabel = C.CALC_SOURCE_LABEL
 		newQty = hc.adjustItemShoppingQty(r, itemDelta) or 0
 	end
 	R.paintShoppingOnly(view)
@@ -502,7 +503,7 @@ function H.toggleRowMode(view, r, mouseBtn)
 			local curCraft = max(0, floor(H.safeNum(hc.getRecipeShoppingQty(r.recipe), 0) or 0))
 			if curCraft > 0 then
 				hc.adjustRecipeShoppingQty(r.recipe, -curCraft)
-				r.sourceLabel = C.CALC_META_CRAFT_SRC
+				r.sourceLabel = C.CALC_SOURCE_LABEL
 				hc.adjustItemShoppingQty(r, curCraft)
 			end
 		elseif targetMode == "Craft" then
@@ -1549,14 +1550,23 @@ function R.sortRowsByQueued(view)
 	local rows = view._rows
 	if type(rows) ~= "table" or #rows <= 1 then return end
 	local asc = (view._sortAsc == true)
+	local qMap = {}
+	for i = 1, #rows do
+		local r = rows[i]
+		qMap[r] = H.getRowQueuedCounts(view, r)
+	end
 	tsort(rows, function(a, b)
-		local qa = H.getRowQueuedCounts(view, a)
-		local qb = H.getRowQueuedCounts(view, b)
+		local qa = qMap[a] or 0
+		local qb = qMap[b] or 0
 		if qa ~= qb then
 			if asc then return qa < qb else return qa > qb end
 		end
 		local pa, pb = a.pricePerTicket, b.pricePerTicket
-		if pa ~= nil and pb ~= nil and pa ~= pb then return pa < pb end
+		if pa ~= nil and pb ~= nil and pa ~= pb then
+			return pa < pb
+		elseif (pa ~= nil) ~= (pb ~= nil) then
+			return pa ~= nil
+		end
 		return (a.itemID or 0) < (b.itemID or 0)
 	end)
 end

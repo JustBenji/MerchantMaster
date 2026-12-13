@@ -403,6 +403,44 @@ do
 	-- Reset state cleanly
 	view.sumBar.resetBtn:GetScript("OnClick")(view.sumBar.resetBtn)
 	app.setTab(origTab or "dashboard")
+
+	-- CORE-025 & CORE-032: Secret guards, CALC_META_CRAFT_SRC table vs string label, strict weak ordering in sortRowsByQueued
+	check(type(UI._C.CALC_META_CRAFT_SRC) == "table" and UI._C.CALC_META_CRAFT_SRC.sourceLabel == "Darkmoon Tickets",
+		"CORE-032: CALC_META_CRAFT_SRC is a table carrying sourceLabel='Darkmoon Tickets'")
+	check(UI._C.CALC_SOURCE_LABEL == "Darkmoon Tickets",
+		"CORE-025/032: CALC_SOURCE_LABEL stays a plain string for adjustItemShoppingQty")
+
+	local origIsSecVal, origIsSecTbl = _G.issecretvalue, _G.issecrettable
+	local secretTag = {}
+	_G.issecretvalue = function(v) return v == secretTag end
+	_G.issecrettable = function(v) return v == secretTag end
+	local okS1, sRows = pcall(DM.BuildRows, { tierFilter = secretTag, npcFilter = secretTag, mode = secretTag, targetTickets = secretTag })
+	check(okS1 and type(sRows) == "table", "CORE-025: DM.BuildRows survives secret filter/target values")
+	local okS2, sPlan = pcall(DM.CalculatePlan, sRows, { targetTickets = secretTag, currentTickets = secretTag, mode = secretTag })
+	check(okS2 and type(sPlan) == "table", "CORE-025: DM.CalculatePlan survives secret inputs")
+	local okS3, sBuy = pcall(DM.BuildBuyerRows, sPlan, { targetTickets = secretTag })
+	check(okS3 and type(sBuy) == "table", "CORE-025: DM.BuildBuyerRows survives secret inputs")
+	_G.issecretvalue, _G.issecrettable = origIsSecVal, origIsSecTbl
+
+	local sortTestRows = {
+		{ id = 1, name = "Alpha", itemID = 1001, qty = 1, pricePerTicket = nil },
+		{ id = 2, name = "Beta", itemID = 1002, qty = 1, pricePerTicket = 200 },
+		{ id = 3, name = "Gamma", itemID = 1003, qty = 1, pricePerTicket = 50 },
+		{ id = 4, name = "Delta", itemID = 1004, qty = 1, pricePerTicket = nil },
+	}
+	local origOrder = MerchantMasterDB.shoppingList
+	local origVRows, origVAsc = view._rows, view._sortAsc
+	MerchantMasterDB.shoppingList = {}
+	app.adjustItemShoppingQty(1002, 5)
+	app.adjustItemShoppingQty(1004, 2)
+	view._rows = sortTestRows
+	view._sortAsc = false
+	local okSort = pcall(UI._R.sortRowsByQueued, view)
+	check(okSort and sortTestRows[1].itemID == 1002 and sortTestRows[2].itemID == 1004
+		and sortTestRows[3].itemID == 1003 and sortTestRows[4].itemID == 1001,
+		"CORE-025: sortRowsByQueued preserves strict weak ordering with mixed nil pricePerTicket and groups queued rows first")
+	view._rows, view._sortAsc = origVRows, origVAsc
+	MerchantMasterDB.shoppingList = origOrder
 end
 
 ---------------------------------------------------------------------------------------------------

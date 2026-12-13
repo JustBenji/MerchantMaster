@@ -29,21 +29,21 @@ check(state.rows[1]==firstRow and progress>paused,'resume preserves row objects 
 for i=1,#catalog do check(calls[i]==1,'recipe evaluated once after resume: '..i) end
 check(completed==1,'completion publishes once')
 ns.SuperListModel.Start(ctx,onProgress,onComplete,state)
-check(completed==1 and #queue==0,'completed version never republishes')
+check(completed==2 and #queue==0 and calls[1]==1,'completed version delivers cached rows via onComplete without re-queuing or re-evaluating')
 local oldState=state
 ctx={dataset='two',defer=ctx.defer}
 cancel,state=ns.SuperListModel.Start(ctx,nil,onComplete,state)
 check(state~=oldState,'different dataset cannot reuse economics')
 while #queue>0 do table.remove(queue,1)() end
-check(completed==2,'new dataset publishes once')
+check(completed==3,'new dataset publishes once')
 catalog={}
 ns.SuperListModel.Start({defer=ctx.defer},nil,onComplete)
 while #queue>0 do table.remove(queue,1)() end
-check(completed==3,'empty dataset completes once')
+check(completed==4,'empty dataset completes once')
 catalog={{recipe={id=1}},{recipe={id=2}}}
 cancel=ns.SuperListModel.Start({defer=ctx.defer},function() cancel() end,onComplete)
 while #queue>0 do table.remove(queue,1)() end
-check(completed==3,'cancelling inside progress prevents completion')
+check(completed==4,'cancelling inside progress prevents completion')
 print('PASS: Slice B resumable model '..checks..' assertions')
 
 -- Real recipe-cache domains and cleanup, without the host invalidation wrapper.

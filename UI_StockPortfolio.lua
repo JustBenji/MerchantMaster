@@ -433,6 +433,7 @@ function H.makeBtn(parent, text, w, h, variant, onClick, opts)
         local fs = H.makeFS(btn, opts.fontSize or 11, opts.weight or "semibold", "CENTER")
         fs:SetPoint("CENTER", 0, 0)
         fs:SetText(text or "")
+        if btn.SetFontString then btn:SetFontString(fs) end
         btn.fs = fs
     end
     if onClick and btn.SetScript then
@@ -626,6 +627,7 @@ function H.bindEscapeClose(modal)
         if modal.searchBox and modal.searchBox.ClearFocus then pcall(modal.searchBox.ClearFocus, modal.searchBox) end
         if modal.scrollbar and modal.scrollbar.StopDrag then modal.scrollbar:StopDrag() end
         modal._itemID = nil
+        modal._row = nil
     end)
     modal:SetScript("OnEvent", function(self, ev)
         if ev == "PLAYER_REGEN_DISABLED" then

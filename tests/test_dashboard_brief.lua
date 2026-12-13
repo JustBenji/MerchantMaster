@@ -1629,4 +1629,153 @@ do
     hostR2:Hide()
 end
 
+-- UI-010 & UI-011: Cold uncached item placeholder recovery + OnItemInfoLoaded + module-level weak listeners
+do
+    local Store = ns.Analytics and ns.Analytics.Store
+    local Theme = ns.Theme
+    local WL = ns.Watchlist
+    local coldID = 998877
+    local coldLoaded = false
+    local reqLoads = {}
+
+    local origReqLoad = ns.RequestItemDataLoad
+    local origItemName = ns.ItemName
+    local origGetItemInfo = _G.GetItemInfo
+    local origGetItemIcon = _G.GetItemIcon
+    local origCItem = _G.C_Item
+    local origModelName = ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.ItemName
+    local origModelIcon = ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.ItemIcon
+
+    ns.RequestItemDataLoad = function(id) reqLoads[id] = (reqLoads[id] or 0) + 1; return true end
+    ns.ItemName = function(id)
+        if id == coldID then
+            if coldLoaded then return "Arcanite Cold Test" end
+            ns.RequestItemDataLoad(id)
+            return "Item #" .. tostring(id)
+        end
+        return origItemName and origItemName(id) or ("Item #" .. tostring(id))
+    end
+    _G.GetItemInfo = function(id)
+        if id == coldID then return coldLoaded and "Arcanite Cold Test" or nil end
+        return origGetItemInfo and origGetItemInfo(id) or nil
+    end
+    _G.GetItemIcon = function(id)
+        if id == coldID then return coldLoaded and 134455 or 134400 end
+        return origGetItemIcon and origGetItemIcon(id) or nil
+    end
+    _G.C_Item = {
+        GetItemNameByID = function(id)
+            if id == coldID then return coldLoaded and "Arcanite Cold Test" or nil end
+            return origCItem and origCItem.GetItemNameByID and origCItem.GetItemNameByID(id) or nil
+        end,
+        GetItemIconByID = function(id)
+            if id == coldID then return coldLoaded and 134455 or 134400 end
+            return origCItem and origCItem.GetItemIconByID and origCItem.GetItemIconByID(id) or nil
+        end,
+    }
+    if ns.Analytics and ns.Analytics.Model then
+        ns.Analytics.Model.ItemName = function(id)
+            if id == coldID then return "Item #" .. tostring(id) end
+            return origModelName and origModelName(id) or ("Item #" .. tostring(id))
+        end
+        ns.Analytics.Model.ItemIcon = function(id)
+            if id == coldID then return 134400 end
+            return origModelIcon and origModelIcon(id) or 134400
+        end
+    end
+
+    local tCold = 1775600000
+    Store.Append({
+        char = CHAR_MAIN,
+        econ = ECON,
+        type = "AH_SELL",
+        itemID = coldID,
+        qty = 2,
+        total = 45000,
+        cogs = 20000,
+        time = tCold - 120,
+        extra = { gross = 47368, fee = 2368, name = "Item #" .. tostring(coldID) },
+    })
+    Brief.InvalidateCache()
+
+    local hostU10 = CreateFrame("Frame", nil, UIParent)
+    hostU10:SetSize(1120, 680)
+    hostU10:Show()
+    local viewU10 = Brief.Create(hostU10, { getEconKey = function() return "Normal-Horde" end })
+    viewU10:Show()
+    viewU10:Refresh(true, tCold)
+
+    local stU10 = viewU10:GetState()
+    check((reqLoads[coldID] or 0) >= 1, "UI-010: Cold placeholder item requests ns.RequestItemDataLoad")
+    check(stU10.pendingItemIDs and stU10.pendingItemIDs[coldID] ~= nil,
+        "UI-010: Cold placeholder item tracked in state.pendingItemIDs")
+
+    -- Unrelated GET_ITEM_INFO_RECEIVED batch does 0 work
+    local sumCalls = 0
+    local origCompSum = Brief.ComputeAHSalesSummary
+    Brief.ComputeAHSalesSummary = function(...) sumCalls = sumCalls + 1; return origCompSum(...) end
+    check(viewU10:OnItemInfoLoaded({ [111111] = true }) == false and sumCalls == 0,
+        "UI-010: Unrelated OnItemInfoLoaded batch returns false with 0 summary rebuilds")
+
+    -- Pending item loads -> OnItemInfoLoaded patches name & icon in-place without full rebuild
+    coldLoaded = true
+    local hit = viewU10:OnItemInfoLoaded({ [coldID] = true })
+    Brief.ComputeAHSalesSummary = origCompSum
+    check(hit == true and sumCalls == 0,
+        "UI-010: Matching OnItemInfoLoaded patches pending item in-place with 0 full ComputeAHSalesSummary rebuilds")
+    local patchedRow = nil
+    for _, r in ipairs((stU10.summary and stU10.summary.recentSales) or {}) do
+        if r.itemID == coldID then patchedRow = r; break end
+    end
+    check(patchedRow and patchedRow.name == "Arcanite Cold Test" and patchedRow.icon == 134455,
+        "UI-010: Patched sale row displays real name and icon (not Item #N / 134400)")
+    check(not (stU10.pendingItemIDs and stU10.pendingItemIDs[coldID]),
+        "UI-010: Resolved item cleared from state.pendingItemIDs")
+
+    -- UI-011: Repeated Brief.Create registers module-level listeners once & Watchlist does not wipe ahCache
+    local origOnCur = Theme and Theme.OnCurrencyChanged
+    local origWLReg = WL and WL.RegisterListener
+    local curRegCalls, wlRegCalls = 0, 0
+    if Theme and origOnCur then
+        Theme.OnCurrencyChanged = function(fn)
+            local src = (debug and debug.getinfo and type(fn) == "function" and debug.getinfo(fn, "S").source) or ""
+            if src:find("UI_DashboardBrief", 1, true) then
+                curRegCalls = curRegCalls + 1
+            end
+            return origOnCur(fn)
+        end
+    end
+    if WL and origWLReg then
+        WL.RegisterListener = function(fn) wlRegCalls = wlRegCalls + 1; return origWLReg(fn) end
+    end
+    local vExtra1 = Brief.Create(hostU10, { getEconKey = function() return "Normal-Horde" end })
+    local vExtra2 = Brief.Create(hostU10, { getEconKey = function() return "Normal-Horde" end })
+    check(curRegCalls <= 1 and wlRegCalls <= 1,
+        string.format("UI-011: Multiple Brief.Create calls register at most 1 Brief module-level listener (cur=%d, wl=%d)",
+            curRegCalls, wlRegCalls))
+    if Theme and origOnCur then Theme.OnCurrencyChanged = origOnCur end
+    if WL and origWLReg then WL.RegisterListener = origWLReg end
+
+    -- Watchlist event keeps raw-copper ahCache warm (0 Store.IterDays ledger rescans)
+    vExtra1:Hide(); vExtra2:Hide()
+    viewU10:Refresh(false)
+    local iterCalls = 0
+    local origIterDays = Store.IterDays
+    Store.IterDays = function(...) iterCalls = iterCalls + 1; return origIterDays(...) end
+    if WL and WL.Add then WL.Add({ kind = "item", itemID = 4304 }) end
+    Store.IterDays = origIterDays
+    check(iterCalls == 0, "UI-011: Watchlist event does not wipe raw-copper ahCache (IterDays=" .. tostring(iterCalls) .. ")")
+
+    viewU10:Hide(); hostU10:Hide()
+    ns.RequestItemDataLoad = origReqLoad
+    ns.ItemName = origItemName
+    _G.GetItemInfo = origGetItemInfo
+    _G.GetItemIcon = origGetItemIcon
+    _G.C_Item = origCItem
+    if ns.Analytics and ns.Analytics.Model then
+        ns.Analytics.Model.ItemName = origModelName
+        ns.Analytics.Model.ItemIcon = origModelIcon
+    end
+end
+
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

@@ -271,10 +271,9 @@ function M.SetTracked(itemID, enabled, econKey, opts)
 end
 
 function M.ToggleTracked(itemID, econKey)
+    if not H.posInt(itemID) then return false end
     local nextOn = not M.IsTracked(itemID, econKey)
-    M.SetTracked(itemID, nextOn, econKey)
-    M._mutationRev = (M._mutationRev or 0) + 1
-    return nextOn
+    return M.SetTracked(itemID, nextOn, econKey)
 end
 
 function M.SetManualGAK(itemID, copperOrNil, econKey)
@@ -1695,10 +1694,12 @@ function M.GetItemStatsCache(econKey, forceRefresh)
     local Store = ns.Analytics and ns.Analytics.Store
     local curVer = nil
     if Store then
+        local invVer = (ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.version) or 0
+        local dayKey = (type(Store.DayKey) == "function" and Store.DayKey()) or ""
         if Store.version ~= nil then
-            curVer = Store.accountingVersion or Store.version
+            curVer = tostring(Store.accountingVersion or Store.version) .. ":" .. tostring(invVer) .. ":" .. tostring(dayKey)
         elseif Store.accountingVersion ~= nil then
-            curVer = "nil:" .. tostring(Store.accountingVersion)
+            curVer = "nil:" .. tostring(Store.accountingVersion) .. ":" .. tostring(invVer) .. ":" .. tostring(dayKey)
         end
     end
     local cached = M._statsCache[econ]

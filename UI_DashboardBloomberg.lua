@@ -7,6 +7,25 @@ local UI = {}
 UI._instances = setmetatable({}, { __mode = "k" })
 ns.DashboardBloomberg = UI
 
+local registeredCurrencyReg = nil
+local registeredWatchlistReg = nil
+
+local function onBloombergCurrencyChanged()
+    for v in pairs(UI._instances) do
+        if v and type(v._OnCurrencyChanged) == "function" then
+            v:_OnCurrencyChanged()
+        end
+    end
+end
+
+local function onBloombergWatchlistChanged()
+    for v in pairs(UI._instances) do
+        if v and type(v._OnWatchlistChanged) == "function" then
+            v:_OnWatchlistChanged()
+        end
+    end
+end
+
 function UI.Invalidate()
     if ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
         ns.DashboardBloombergModel.InvalidateCache()
@@ -1071,29 +1090,45 @@ function H.deltaColor(val, pal, neutralKey)
 end
 
 function H.resolveEconKey(override)
-    if type(override) == "string" and override ~= "" and not H.isSecret(override) then return override end
-    if type(ns.ResolveEconKey) == "function" then
-        local ok, ek = pcall(ns.ResolveEconKey, override)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then return ek end
+    local Model = ns.DashboardBloombergModel
+    if Model and type(Model.ResolveEconKey) == "function" then
+        local ok, ek = pcall(Model.ResolveEconKey, override)
+        if ok and not H.isSecret(ek) and type(ek) == "string" and ek ~= "" then return ek end
     end
+    local function isPlaceholder(s)
+        if H.isSecret(s) or type(s) ~= "string" or s == "" then return true end
+        local lo = s:lower()
+        return lo == "auto" or lo == "tsm_alt" or lo == "region"
+    end
+    local req = (not isPlaceholder(override)) and override or nil
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, req)
+        if ok and not isPlaceholder(ek) then return ek end
+    end
+    if req then return req end
     if ns.DetectActiveEconomy then
         local ok, ek = pcall(ns.DetectActiveEconomy)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then return ek end
+        if ok and not isPlaceholder(ek) then return ek end
     end
     local Store = ns.Analytics and ns.Analytics.Store
-    if Store and Store.CurrentCharAndEcon then
-        local _, ek = Store.CurrentCharAndEcon()
-        if type(ek) == "string" and ek ~= "" then return ek end
+    if Store and type(Store.CurrentCharAndEcon) == "function" then
+        local ok, _, ek = pcall(Store.CurrentCharAndEcon)
+        if ok and not isPlaceholder(ek) then return ek end
     end
     return "Normal-Horde"
 end
 
 function H.getGreeting(playerOverride)
+    local safeOverride = (not H.isSecret(playerOverride) and type(playerOverride) == "string" and playerOverride ~= "")
+        and playerOverride or nil
     local Brief = ns.DashboardBrief
     if Brief and type(Brief.GetGreeting) == "function" then
-        return Brief.GetGreeting(nil, playerOverride)
+        local ok, g = pcall(Brief.GetGreeting, nil, safeOverride)
+        if ok and not H.isSecret(g) and type(g) == "string" and g ~= "" then
+            return g
+        end
     end
-    local nm = (type(playerOverride) == "string" and playerOverride ~= "" and playerOverride) or "Merchant"
+    local nm = safeOverride or "Merchant"
     return "Market Desk, " .. nm
 end
 
@@ -1469,9 +1504,15 @@ end
 function H.formatBroadcastClock(nowOverride)
     local Store = ns.Analytics and ns.Analytics.Store
     local nowTs = H.safeNum(nowOverride, nil)
-        or (Store and type(Store.Now) == "function" and H.safeNum(Store.Now(), nil))
-        or (_G.time and H.safeNum(_G.time(), nil))
-        or 0
+    if not nowTs and Store and type(Store.Now) == "function" then
+        local ok, t = pcall(Store.Now)
+        if ok then nowTs = H.safeNum(t, nil) end
+    end
+    if not nowTs and type(_G.time) == "function" then
+        local ok, t = pcall(_G.time)
+        if ok then nowTs = H.safeNum(t, nil) end
+    end
+    nowTs = nowTs or 0
     local dateFn = (type(_G.date) == "function" and _G.date)
         or (os and type(os.date) == "function" and os.date)
         or nil
@@ -6095,83 +6136,122 @@ function UI.Create(parent, opts)
     end
 
     -- Auto-rotation timer management (ZERO OnUpdate, NEVER calls app.refresh!)
+    ctx.autoTimerGen = 0
+    ctx.autoTimerAfterPending = false
+    ctx.railTimerGen = 0
+    ctx.railTimerAfterPending = false
+
     local function cancelAutoTimer()
+        ctx.autoTimerGen = (ctx.autoTimerGen or 0) + 1
+        ctx.autoTimerAfterPending = false
         if ctx.autoTimer and type(ctx.autoTimer.Cancel) == "function" then
             ctx.autoTimer:Cancel()
         end
         ctx.autoTimer = nil
     end
 
-    local function armAutoTimer()
+    local function armAutoTimer(forceReset)
+        if not state.autoRotate or not H.isViewVisible(view) or not _G.C_Timer then
+            cancelAutoTimer()
+            return
+        end
+        if not forceReset and (ctx.autoTimer ~= nil or ctx.autoTimerAfterPending) then
+            return
+        end
         cancelAutoTimer()
-        if not state.autoRotate then return end
-        if not H.isViewVisible(view) then return end
-        if not _G.C_Timer then return end
         if type(_G.C_Timer.NewTimer) == "function" then
             ctx.autoTimer = _G.C_Timer.NewTimer(C.AUTO_ROTATE_SEC, function()
                 ctx.autoTimer = nil
                 if not H.isViewVisible(view) then return end
                 view:OnAutoTick()
                 if state.autoRotate and H.isViewVisible(view) then
-                    armAutoTimer()
+                    armAutoTimer(false)
                 end
             end)
         elseif type(_G.C_Timer.After) == "function" and not ctx.inTimerSchedule then
             -- Guard against synchronous C_Timer.After mocks in headless unit harnesses
+            local myGen = ctx.autoTimerGen
             ctx.inTimerSchedule = true
+            ctx.autoTimerAfterPending = true
             local ranSync = false
             _G.C_Timer.After(C.AUTO_ROTATE_SEC, function()
                 ranSync = true
-                if ctx.inTimerSchedule then return end
+                if ctx.inTimerSchedule then
+                    ctx.autoTimerAfterPending = false
+                    return
+                end
+                if myGen ~= ctx.autoTimerGen then return end
+                ctx.autoTimerAfterPending = false
                 if not H.isViewVisible(view) then return end
                 view:OnAutoTick()
                 if state.autoRotate and H.isViewVisible(view) then
-                    armAutoTimer()
+                    armAutoTimer(false)
                 end
             end)
             ctx.inTimerSchedule = false
-            if ranSync then return end
+            if ranSync then
+                ctx.autoTimerAfterPending = false
+                return
+            end
         end
     end
 
     local function cancelRailTimer()
+        ctx.railTimerGen = (ctx.railTimerGen or 0) + 1
+        ctx.railTimerAfterPending = false
         if ctx.railTimer and type(ctx.railTimer.Cancel) == "function" then
             ctx.railTimer:Cancel()
         end
         ctx.railTimer = nil
     end
 
-    local function armRailTimer()
+    local function armRailTimer(forceReset)
+        if not state.autoRotate or not H.isViewVisible(view) or not _G.C_Timer then
+            cancelRailTimer()
+            return
+        end
+        if not forceReset and (ctx.railTimer ~= nil or ctx.railTimerAfterPending) then
+            return
+        end
         cancelRailTimer()
-        if not state.autoRotate then return end
-        if not H.isViewVisible(view) then return end
-        if not _G.C_Timer then return end
         if type(_G.C_Timer.NewTimer) == "function" then
             ctx.railTimer = _G.C_Timer.NewTimer(C.RAIL_ROTATE_SEC, function()
                 ctx.railTimer = nil
                 if not H.isViewVisible(view) then return end
                 view:OnRailAutoTick()
                 if state.autoRotate and H.isViewVisible(view) then
-                    armRailTimer()
+                    armRailTimer(false)
                 end
             end)
         elseif type(_G.C_Timer.After) == "function" and not ctx.inRailTimerSchedule then
+            local myGen = ctx.railTimerGen
             ctx.inRailTimerSchedule = true
+            ctx.railTimerAfterPending = true
             local ranSync = false
             _G.C_Timer.After(C.RAIL_ROTATE_SEC, function()
                 ranSync = true
-                if ctx.inRailTimerSchedule then return end
+                if ctx.inRailTimerSchedule then
+                    ctx.railTimerAfterPending = false
+                    return
+                end
+                if myGen ~= ctx.railTimerGen then return end
+                ctx.railTimerAfterPending = false
                 if not H.isViewVisible(view) then return end
                 view:OnRailAutoTick()
                 if state.autoRotate and H.isViewVisible(view) then
-                    armRailTimer()
+                    armRailTimer(false)
                 end
             end)
             ctx.inRailTimerSchedule = false
-            if ranSync then return end
+            if ranSync then
+                ctx.railTimerAfterPending = false
+                return
+            end
         end
     end
-    ctx.armRailTimer = armRailTimer
+    ctx.armRailTimer = function(forceReset)
+        armRailTimer(forceReset ~= false)
+    end
 
     -- Build all UI panels once
     Builders.buildStudioBackdrop(ctx)
@@ -6236,21 +6316,61 @@ function UI.Create(parent, opts)
             end
         end
 
-        local econKey = H.resolveEconKey(opts.getEconKey and opts.getEconKey())
-        local freshness = (type(opts.getFreshnessText) == "function" and opts.getFreshnessText())
-            or ((ns.Pricing and ns.Pricing.GetSnapshotFreshnessLabel and ns.Pricing.GetSnapshotFreshnessLabel(econKey)) or "Live")
-        local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+        local rawEcon = nil
+        if type(opts.getEconKey) == "function" then
+            local okE, ek = pcall(opts.getEconKey)
+            if okE and not H.isSecret(ek) then rawEcon = ek end
+        end
+        local econKey = H.resolveEconKey(rawEcon)
+        local freshness = nil
+        if type(opts.getFreshnessText) == "function" then
+            local okF, fr = pcall(opts.getFreshnessText)
+            if okF and not H.isSecret(fr) and type(fr) == "string" and fr ~= "" then freshness = fr end
+        end
+        if not freshness and ns.Pricing and type(ns.Pricing.GetSnapshotFreshnessLabel) == "function" then
+            local okF, fr = pcall(ns.Pricing.GetSnapshotFreshnessLabel, econKey)
+            if okF and not H.isSecret(fr) and type(fr) == "string" and fr ~= "" then freshness = fr end
+        end
+        freshness = freshness or "Live"
+        local priceRev = nil
+        if type(ns.GetPriceDataRevision) == "function" then
+            local okP, pr = pcall(ns.GetPriceDataRevision)
+            if okP then priceRev = H.safeNum(pr, nil) end
+        end
+        priceRev = priceRev or H.safeNum(ns.priceCacheEpoch, 0) or 0
         local Store = ns.Analytics and ns.Analytics.Store
-        local storeVer = (Store and Store.version) or 0
-        local ahVer = (Store and Store.ahSalesVersion) or 0
-        local accVer = (Store and Store.accountingVersion) or 0
-        local gold = (_G.GetMoney and H.safeNum(_G.GetMoney(), 0)) or 0
+        local storeVer = (Store and H.safeNum(Store.version, 0)) or 0
+        local ahVer = (Store and H.safeNum(Store.ahSalesVersion, 0)) or 0
+        local accVer = (Store and H.safeNum(Store.accountingVersion, 0)) or 0
+        local gold = 0
+        if type(_G.GetMoney) == "function" then
+            local okM, mv = pcall(_G.GetMoney)
+            if okM then gold = H.safeNum(mv, 0) or 0 end
+        end
         local wlSig = getWatchlistSig()
         local T = ns.Theme
-        local currencyRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
-        local nowSecVal = (Store and type(Store.Now) == "function" and H.safeNum(Store.Now(), nil)) or (_G.time and _G.time()) or 0
+        local currencyRev = 0
+        if T and type(T.GetCurrencyRevision) == "function" then
+            local okC, cr = pcall(T.GetCurrencyRevision)
+            if okC then currencyRev = H.safeNum(cr, 0) or 0 end
+        end
+        local nowSecVal = nil
+        if Store and type(Store.Now) == "function" then
+            local okN, nv = pcall(Store.Now)
+            if okN then nowSecVal = H.safeNum(nv, nil) end
+        end
+        if nowSecVal == nil and type(_G.time) == "function" then
+            local okT, tv = pcall(_G.time)
+            if okT then nowSecVal = H.safeNum(tv, nil) end
+        end
+        nowSecVal = nowSecVal or 0
         local hourBucket = tostring(floor(nowSecVal / 3600))
-        local salvageFlag = tostring(type(ns.IsArcaneSalvagerActive) == "function" and ns.IsArcaneSalvagerActive() == true or false)
+        local salvageVal = false
+        if type(ns.IsArcaneSalvagerActive) == "function" then
+            local okS, sv = pcall(ns.IsArcaneSalvagerActive)
+            if okS and not H.isSecret(sv) and sv == true then salvageVal = true end
+        end
+        local salvageFlag = tostring(salvageVal)
         local function buildRenderSig(selKey)
             return table.concat({
                 tostring(econKey),
@@ -6295,13 +6415,18 @@ function UI.Create(parent, opts)
             end
             Render.renderRailFooter(ctx)
             if state.autoRotate and H.isViewVisible(self) then
-                armAutoTimer()
-                armRailTimer()
+                armAutoTimer(false)
+                armRailTimer(false)
             end
             return
         end
 
-        ctx.greetingFs:SetText(H.getGreeting(opts.getPlayerName and opts.getPlayerName()))
+        local playerNm = nil
+        if type(opts.getPlayerName) == "function" then
+            local okPN, pn = pcall(opts.getPlayerName)
+            if okPN and not H.isSecret(pn) then playerNm = pn end
+        end
+        ctx.greetingFs:SetText(H.getGreeting(playerNm))
         ctx.metaPill:SetVariant("neutral", econKey .. " | " .. tostring(freshness))
         Render.layoutBanner(ctx, state.width, 32)
 
@@ -6319,6 +6444,63 @@ function UI.Create(parent, opts)
         local sel = H.findStock(state.snap, state.selectedKey)
         state.selectedStock = sel
         state.selectedKey = sel and sel.key or nil
+        state.pinnedKey = state.snap.pinnedKey
+
+        local function isPlaceholderName(nm)
+            if H.isSecret(nm) or type(nm) ~= "string" or nm == "" then return true end
+            return nm:match("^Item #%d+$") ~= nil
+        end
+        local function isPlaceholderIcon(ic)
+            if H.isSecret(ic) or ic == nil then return true end
+            if ic == 134400 or (ns.QUESTION_ICON ~= nil and ic == ns.QUESTION_ICON) then return true end
+            if type(ic) == "string" then
+                if ic == "" then return true end
+                if ic:lower():find("inv_misc_questionmark", 1, true) then return true end
+            end
+            return false
+        end
+        local pendingIds = nil
+        for _, st in ipairs(state.snap.allStocks or {}) do
+            local stId = H.safeNum(st.itemID, 0) or 0
+            if stId > 0 then
+                if isPlaceholderName(st.name) or isPlaceholderIcon(st.icon) then
+                    pendingIds = pendingIds or {}
+                    pendingIds[stId] = true
+                end
+            end
+            local drId = H.safeNum(st.topDriverID, 0) or 0
+            if drId > 0 and isPlaceholderName(st.topDriverName) then
+                pendingIds = pendingIds or {}
+                pendingIds[drId] = true
+            end
+            for _, rg in ipairs(st.reagentBreakdown or {}) do
+                local rgId = H.safeNum(rg.itemID, 0) or 0
+                if rgId > 0 and isPlaceholderName(rg.name) then
+                    pendingIds = pendingIds or {}
+                    pendingIds[rgId] = true
+                end
+            end
+        end
+        local sumRef = state.snap.summary
+        if type(sumRef) == "table" then
+            local bs = sumRef.bestSingleSale
+            if type(bs) == "table" then
+                local bsId = H.safeNum(bs.itemID, 0) or 0
+                if bsId > 0 and (isPlaceholderName(bs.name) or isPlaceholderIcon(bs.icon)) then
+                    pendingIds = pendingIds or {}
+                    pendingIds[bsId] = true
+                end
+            end
+            local bi = sumRef.bestItem
+            if type(bi) == "table" then
+                local biId = H.safeNum(bi.itemID, 0) or 0
+                if biId > 0 and (isPlaceholderName(bi.name) or isPlaceholderIcon(bi.icon)) then
+                    pendingIds = pendingIds or {}
+                    pendingIds[biId] = true
+                end
+            end
+        end
+        state.pendingItemIDs = pendingIds
 
         state.dirty = false
         state.lastPriceRev = priceRev
@@ -6340,8 +6522,8 @@ function UI.Create(parent, opts)
         end
 
         if state.autoRotate and H.isViewVisible(self) then
-            armAutoTimer()
-            armRailTimer()
+            armAutoTimer(false)
+            armRailTimer(false)
         end
     end
 
@@ -6410,7 +6592,7 @@ function UI.Create(parent, opts)
         local count = max(1, #slides)
         state.slideIndex = (state.slideIndex % count) + 1
         Render.renderStage(ctx)
-        if manual and state.autoRotate then armAutoTimer() end
+        if manual and state.autoRotate then armAutoTimer(true) end
         return state.slideIndex
     end
 
@@ -6419,15 +6601,15 @@ function UI.Create(parent, opts)
         local count = max(1, #slides)
         state.slideIndex = ((state.slideIndex - 2) % count) + 1
         Render.renderStage(ctx)
-        if manual and state.autoRotate then armAutoTimer() end
+        if manual and state.autoRotate then armAutoTimer(true) end
         return state.slideIndex
     end
 
     function view:ToggleAutoRotate()
         state.autoRotate = not state.autoRotate
         if state.autoRotate then
-            armAutoTimer()
-            armRailTimer()
+            armAutoTimer(true)
+            armRailTimer(true)
         else
             cancelAutoTimer()
             cancelRailTimer()
@@ -6483,13 +6665,217 @@ function UI.Create(parent, opts)
     end
 
     function view:OnAutoTick()
-        if not state.autoRotate or state.stageHovered then return false end
+        if not state.autoRotate or state.stageHovered or state.pinnedKey ~= nil then return false end
         if not H.isViewVisible(self) then return false end
         if not (state.snap and type(state.snap.slides) == "table" and #state.snap.slides > 1) then
             return false
         end
         self:NextSlide(false)
         return true
+    end
+
+    function view:OnItemInfoLoaded(items)
+        if type(items) ~= "table" or next(items) == nil then return false end
+        if type(state.pendingItemIDs) ~= "table" or next(state.pendingItemIDs) == nil then return false end
+        local matched = false
+        for id in pairs(items) do
+            if state.pendingItemIDs[id] then
+                matched = true
+                break
+            end
+        end
+        if not matched or type(state.snap) ~= "table" then return false end
+
+        local function isPlaceholderName(nm)
+            if H.isSecret(nm) or type(nm) ~= "string" or nm == "" then return true end
+            return nm:match("^Item #%d+$") ~= nil
+        end
+        local function isPlaceholderIcon(ic)
+            if H.isSecret(ic) or ic == nil then return true end
+            if ic == 134400 or (ns.QUESTION_ICON ~= nil and ic == ns.QUESTION_ICON) then return true end
+            if type(ic) == "string" then
+                if ic == "" then return true end
+                if ic:lower():find("inv_misc_questionmark", 1, true) then return true end
+            end
+            return false
+        end
+
+        local Model = ns.DashboardBloombergModel
+        local resolveNameFn = Model and Model.ResolveItemName
+        local resolveIconFn = Model and Model.ResolveItemIcon
+        local shortNameFn = Model and Model.MakeShortName
+        local changed = false
+        local nextPending = nil
+
+        for _, st in ipairs(state.snap.allStocks or {}) do
+            local stId = H.safeNum(st.itemID, 0) or 0
+            if stId > 0 then
+                local isPlaceholderNm = isPlaceholderName(st.name)
+                local isPlaceholderIc = isPlaceholderIcon(st.icon)
+                if items[stId] then
+                    if isPlaceholderNm and type(resolveNameFn) == "function" then
+                        local okN, nm = pcall(resolveNameFn, stId, nil)
+                        if okN and not H.isSecret(nm) and type(nm) == "string" and nm ~= "" and nm ~= st.name then
+                            st.name = nm
+                            if type(shortNameFn) == "function" then
+                                st.shortName = shortNameFn(nm)
+                            end
+                            changed = true
+                            isPlaceholderNm = isPlaceholderName(nm)
+                        end
+                    end
+                    if isPlaceholderIc and type(resolveIconFn) == "function" then
+                        local okI, ic = pcall(resolveIconFn, stId)
+                        if okI and not H.isSecret(ic) and ic ~= nil and ic ~= st.icon then
+                            st.icon = ic
+                            changed = true
+                            isPlaceholderIc = isPlaceholderIcon(ic)
+                        end
+                    end
+                end
+                if isPlaceholderNm or isPlaceholderIc then
+                    nextPending = nextPending or {}
+                    nextPending[stId] = true
+                end
+            end
+            local drId = H.safeNum(st.topDriverID, 0) or 0
+            if drId > 0 then
+                local drPlaceholder = isPlaceholderName(st.topDriverName)
+                if drPlaceholder and items[drId] and type(resolveNameFn) == "function" then
+                    local okD, dnm = pcall(resolveNameFn, drId, nil)
+                    if okD and not H.isSecret(dnm) and type(dnm) == "string" and dnm ~= "" and dnm ~= st.topDriverName then
+                        st.topDriverName = dnm
+                        changed = true
+                        drPlaceholder = isPlaceholderName(dnm)
+                    end
+                end
+                if drPlaceholder then
+                    nextPending = nextPending or {}
+                    nextPending[drId] = true
+                end
+            end
+            for _, rg in ipairs(st.reagentBreakdown or {}) do
+                local rgId = H.safeNum(rg.itemID, 0) or 0
+                if rgId > 0 then
+                    local rgPlaceholder = isPlaceholderName(rg.name)
+                    if rgPlaceholder and items[rgId] and type(resolveNameFn) == "function" then
+                        local okR, rnm = pcall(resolveNameFn, rgId, nil)
+                        if okR and not H.isSecret(rnm) and type(rnm) == "string" and rnm ~= "" and rnm ~= rg.name then
+                            rg.name = rnm
+                            changed = true
+                            rgPlaceholder = isPlaceholderName(rnm)
+                        end
+                    end
+                    if rgPlaceholder then
+                        nextPending = nextPending or {}
+                        nextPending[rgId] = true
+                    end
+                end
+            end
+        end
+
+        local sumRef = state.snap.summary
+        if type(sumRef) == "table" then
+            for _, entry in ipairs({ sumRef.bestSingleSale, sumRef.bestItem }) do
+                if type(entry) == "table" then
+                    local eid = H.safeNum(entry.itemID, 0) or 0
+                    if eid > 0 then
+                        local eNmPh = isPlaceholderName(entry.name)
+                        local eIcPh = isPlaceholderIcon(entry.icon)
+                        if items[eid] then
+                            if eNmPh and type(resolveNameFn) == "function" then
+                                local okE, enm = pcall(resolveNameFn, eid, nil)
+                                if okE and not H.isSecret(enm) and type(enm) == "string" and enm ~= "" and enm ~= entry.name then
+                                    entry.name = enm
+                                    changed = true
+                                    eNmPh = isPlaceholderName(enm)
+                                end
+                            end
+                            if eIcPh and type(resolveIconFn) == "function" then
+                                local okI, eic = pcall(resolveIconFn, eid)
+                                if okI and not H.isSecret(eic) and eic ~= nil and eic ~= entry.icon then
+                                    entry.icon = eic
+                                    changed = true
+                                    eIcPh = isPlaceholderIcon(eic)
+                                end
+                            end
+                        end
+                        if eNmPh or eIcPh then
+                            nextPending = nextPending or {}
+                            nextPending[eid] = true
+                        end
+                    end
+                end
+            end
+        end
+
+        state.pendingItemIDs = nextPending
+        if not changed then return false end
+
+        local byKey = type(state.snap.stocksByKey) == "table" and state.snap.stocksByKey or nil
+        if byKey then
+            for _, sl in ipairs(state.snap.slides or {}) do
+                local sk = sl and sl.stockKey
+                local st = sk and byKey[sk] or nil
+                if st and type(st.name) == "string" and st.name ~= "" then
+                    sl.title = st.name
+                end
+            end
+            local tm = state.snap.kpis and state.snap.kpis.topMover
+            if type(tm) == "table" and tm.key and byKey[tm.key] then
+                local st = byKey[tm.key]
+                tm.name = st.name
+                tm.shortName = st.shortName
+            end
+        end
+
+        if Model and type(Model.BuildHeadlines) == "function" then
+            local tmg = state.snap.timing or {}
+            local okH, hl = pcall(Model.BuildHeadlines,
+                state.snap.allStocks or {},
+                state.snap.summary,
+                state.snap.rangeKey,
+                tmg.watchlistCount or 0,
+                tmg.trackedCraftsCount or 0,
+                tmg.snapshotActive == true)
+            if okH and type(hl) == "table" then
+                state.snap.headlines = hl
+            end
+        end
+
+        if H.isViewVisible(self) then
+            Render.renderStage(ctx)
+            Render.renderTickerStrip(ctx)
+            Render.renderNews(ctx)
+            Render.renderSpotlight(ctx)
+            Render.renderActive(ctx)
+            Render.renderTiming(ctx)
+            Render.renderRail(ctx)
+        else
+            state.dirty = true
+            state.lastRenderSig = nil
+        end
+        return true
+    end
+
+    function view:_OnCurrencyChanged()
+        state.lastRenderSig = nil
+        if H.isViewVisible(self) then
+            state.dirty = false
+            self:Refresh(false, state.lastNowOverride)
+        else
+            state.dirty = true
+        end
+    end
+
+    function view:_OnWatchlistChanged()
+        state.lastRenderSig = nil
+        if H.isViewVisible(self) then
+            state.dirty = false
+            self:Refresh(false)
+        else
+            state.dirty = true
+        end
     end
 
     function view:Invalidate()
@@ -6528,8 +6914,17 @@ function UI.Create(parent, opts)
         if state.themeDirty then
             view:ApplyTheme()
         end
-        local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
-        local curCurRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
+        local curRev = nil
+        if type(ns.GetPriceDataRevision) == "function" then
+            local okP, pr = pcall(ns.GetPriceDataRevision)
+            if okP then curRev = H.safeNum(pr, nil) end
+        end
+        curRev = curRev or H.safeNum(ns.priceCacheEpoch, 0) or 0
+        local curCurRev = 0
+        if ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" then
+            local okC, cr = pcall(ns.Theme.GetCurrencyRevision)
+            if okC then curCurRev = H.safeNum(cr, 0) or 0 end
+        end
         if state.dirty or state.lastRenderSig == nil
             or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
             or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
@@ -6538,8 +6933,8 @@ function UI.Create(parent, opts)
             view:Refresh(false, state.lastNowOverride)
         end
         if state.autoRotate and H.isViewVisible(view) then
-            armAutoTimer()
-            armRailTimer()
+            armAutoTimer(false)
+            armRailTimer(false)
         end
     end)
     view:HookScript("OnHide", function()
@@ -6575,28 +6970,14 @@ function UI.Create(parent, opts)
         end
     end)
 
-    if T and type(T.OnCurrencyChanged) == "function" then
-        T.OnCurrencyChanged(function()
-            state.lastRenderSig = nil
-            if H.isViewVisible(view) then
-                state.dirty = false
-                view:Refresh(false, state.lastNowOverride)
-            else
-                state.dirty = true
-            end
-        end)
+    if T and type(T.OnCurrencyChanged) == "function" and registeredCurrencyReg ~= T.OnCurrencyChanged then
+        registeredCurrencyReg = T.OnCurrencyChanged
+        T.OnCurrencyChanged(onBloombergCurrencyChanged)
     end
 
-    if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
-        ns.Watchlist.RegisterListener(function()
-            view:Invalidate()
-            if H.isViewVisible(view) then
-                state.dirty = false
-                view:Refresh(false)
-            else
-                state.dirty = true
-            end
-        end)
+    if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" and registeredWatchlistReg ~= ns.Watchlist.RegisterListener then
+        registeredWatchlistReg = ns.Watchlist.RegisterListener
+        ns.Watchlist.RegisterListener(onBloombergWatchlistChanged)
     end
 
     UI._instances[view] = true

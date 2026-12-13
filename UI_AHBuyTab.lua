@@ -2518,7 +2518,8 @@ ns.AHBuyTab = AHBuyTab
 			else
 				local a = eng and eng.GetSelectedItemAuction and eng.GetSelectedItemAuction()
 				if a and a.buyoutAmount and a.buyoutAmount > 0 then
-					unitCost = a.unitPrice
+					local lotQty = math.max(1, math.floor(tonumber(a.lotQty) or tonumber(a.quantity) or 1))
+					unitCost = (a.unitPrice and a.unitPrice > 0) and a.unitPrice or math.ceil(a.buyoutAmount / lotQty)
 					totalCost = a.buyoutAmount
 				end
 			end
@@ -2682,7 +2683,10 @@ ns.AHBuyTab = AHBuyTab
 		syncBtnStateAndPaint(AHBuyTab.refreshBtn, isAHOpenSafe() and sel ~= nil and st.quote == nil and st.pendingItemBuy == nil,
 			"inact:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 
-		local showCancel = (st.quote ~= nil or st.spikeConfirm ~= nil or st.ownAltConfirm ~= nil)
+		local nowT = (type(_G.GetTime) == "function" and _G.GetTime()) or 0
+		local hasActiveSpike = (st.spikeConfirm ~= nil and nowT <= (st.spikeConfirm.expiresAt or 0))
+		local hasActiveAlt = (st.ownAltConfirm ~= nil and nowT <= (st.ownAltConfirm.expiresAt or 0))
+		local showCancel = (st.quote ~= nil or hasActiveSpike or hasActiveAlt)
 		if showCancel then
 			syncBtnStateAndPaint(AHBuyTab.cancelBtn, true, "inact:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 			setShownCached(AHBuyTab.cancelBtn, true)

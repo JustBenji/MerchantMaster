@@ -2762,7 +2762,7 @@ function ns.BuildCraftOrderGroups(queueEntries)
 			reusedQty = reusedQty,
 			buyCaps = (type(qe.buyCaps) == "table") and qe.buyCaps or nil,
 			sourceKind = "craft_order",
-			sourceLabel = "Crafting Order",
+			sourceLabel = (type(qe.sourceLabel) == "string" and qe.sourceLabel ~= "") and qe.sourceLabel or "Crafting Order",
 			removeRef = {
 				sourceKind = "craft_order",
 				queueIndex = qe.queueIndex or idx,
@@ -3031,15 +3031,32 @@ end
 
 local function sortedPositiveQueueKeys(tbl)
 	local keys = {}
-	if type(tbl) ~= "table" then return keys end
+	if not isSafeTable(tbl) then return keys end
 	for k, v in pairs(tbl) do
-		if (tonumber(v) or 0) > 0 then
-			keys[#keys + 1] = k
+		if not (issecretvalue and (issecretvalue(k) or issecretvalue(v))) then
+			if not (type(k) == "number" and (k ~= k or k == math.huge or k == -math.huge)) then
+				local nv = tonumber(v)
+				if nv and nv == nv and nv > 0 then
+					keys[#keys + 1] = k
+				end
+			end
 		end
 	end
 	table.sort(keys, function(a, b)
+		local ta, tb = type(a), type(b)
+		if ta ~= tb then return ta < tb end
+		if ta == "number" then
+			return a < b
+		end
 		local na, nb = tonumber(a), tonumber(b)
-		if na and nb then return na < nb end
+		if na ~= nil and (na ~= na or na == math.huge or na == -math.huge) then na = nil end
+		if nb ~= nil and (nb ~= nb or nb == math.huge or nb == -math.huge) then nb = nil end
+		if (na ~= nil) ~= (nb ~= nil) then
+			return na ~= nil
+		end
+		if na and nb and na ~= nb then
+			return na < nb
+		end
 		return tostring(a) < tostring(b)
 	end)
 	return keys
@@ -3529,6 +3546,7 @@ local function buildUnifiedShoppingListImpl(db, opts)
 					reagentOverride = (type(q.reagentOverride) == "table" and #q.reagentOverride > 0) and q.reagentOverride or nil,
 					reusedQty = (qReused > 0) and math.min(qOut, math.floor(qReused + 0.5)) or nil,
 					buyCaps = (type(q.buyCaps) == "table") and q.buyCaps or nil,
+					sourceLabel = (type(q.sourceLabel) == "string" and q.sourceLabel ~= "") and q.sourceLabel or nil,
 				}
 			end
 		end
@@ -6620,6 +6638,7 @@ local function buildProfitSpreadMemoKeys(opts)
 	local ahScanAt = (isSafeTable(ahTbl) and (tonumber(ahTbl._scannedAt) or tonumber(ahTbl.scannedAt))) or 0
 	local nowSec = (type(time) == "function" and time()) or 0
 	local timeBucket = (type(nowSec) == "number" and nowSec > 0) and math.floor(nowSec / 30) or 0
+	local dynCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
 	local epochStamp = table.concat({
 		tostring(ns.priceCacheEpoch or 1),
 		tostring(ns.priceItemRevision or 1),
@@ -6631,6 +6650,7 @@ local function buildProfitSpreadMemoKeys(opts)
 		tostring(ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode() or ""),
 		(ns.IsTSMAvailable and ns.IsTSMAvailable()) and "1" or "0",
 		(ns.HasSnapshots and ns.HasSnapshots()) and "1" or "0",
+		tostring(dynCut),
 		tostring(db),
 		tostring(ns.RECIPES),
 		tostring(ns.RECIPES and #ns.RECIPES or 0),
@@ -6655,8 +6675,29 @@ local function buildProfitSpreadMemoKeys(opts)
 	local repFacSig = (repState and type(repState.factionsDigest) == "string" and repState.factionsDigest ~= "")
 		and repState.factionsDigest
 		or (repState and serializeMapSig(repState.factions) or "")
+	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(opts)) and true or false
 	local ch = ns.activeChar
 	local cdSig = isSafeTable(ch) and (serializeMapSig(ch.cooldowns) .. ";" .. serializeMapSig(ch.cooldownGroups)) or ""
+	if allChars and type(ns.GetEconomyCharacters) == "function" then
+		local okC, chars = pcall(ns.GetEconomyCharacters)
+		if okC and isSafeTable(chars) and #chars > 0 then
+			local altParts = {}
+			for i = 1, #chars do
+				local c = chars[i]
+				if isSafeTable(c) and c ~= ch then
+					local cSig = serializeMapSig(c.cooldowns) .. ";" .. serializeMapSig(c.cooldownGroups)
+					if cSig ~= ";" then
+						altParts[#altParts + 1] = tostring(c.key or c.name or c) .. ":" .. cSig
+					end
+				end
+			end
+			if #altParts > 0 then
+				table.sort(altParts)
+				cdSig = cdSig .. "|" .. table.concat(altParts, "|")
+			end
+		end
+	end
+	local priceBankSig = isSafeTable(opts.priceBank) and tostring(opts.priceBank) or ""
 	local sig = table.concat({
 		needle,
 		tostring(profFilter),
@@ -6679,8 +6720,9 @@ local function buildProfitSpreadMemoKeys(opts)
 		tostring(repState and repState.totalFromNeutral or 0),
 		tostring(repState and repState.playerFaction or ""),
 		repFacSig,
-		(ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(opts)) and "1" or "0",
+		allChars and "1" or "0",
 		cdSig,
+		priceBankSig,
 	}, "\31")
 	return epochStamp, sig
 end
@@ -6703,7 +6745,8 @@ function ns.BuildProfitSpreadRows(opts)
 		end
 	end
 
-	ns.BeginEval()
+	local startVendorEpoch = ns.liveVendorSellEpoch or 1
+	ns.BeginEval(isSafeTable(opts.priceBank) and opts.priceBank or nil)
 	local ok, rows, summary = pcall(buildProfitSpreadRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
 	ns.EndEval()
@@ -6711,13 +6754,11 @@ function ns.BuildProfitSpreadRows(opts)
 
 	if okKey and epochStamp and sig then
 		profitSpreadMemo.misses = (profitSpreadMemo.misses or 0) + 1
-		local postEpochStamp = epochStamp
-		if (ns.liveVendorSellEpoch or 1) ~= nil then
-			local okPost, pStamp = pcall(buildProfitSpreadMemoKeys, opts)
-			if okPost and pStamp then postEpochStamp = pStamp end
+		if (ns.liveVendorSellEpoch or 1) ~= startVendorEpoch then
+			return rows, summary
 		end
-		if profitSpreadMemo.epochStamp ~= postEpochStamp then
-			profitSpreadMemo.epochStamp = postEpochStamp
+		if profitSpreadMemo.epochStamp ~= epochStamp then
+			profitSpreadMemo.epochStamp = epochStamp
 			profitSpreadMemo.entries = {}
 			profitSpreadMemo.order = {}
 		end
@@ -7490,22 +7531,31 @@ local function isSecTbl(v)
 end
 
 function ns.GetItemCostBasis(itemID, econOverride, opts)
+	local function isSecVal(v)
+		if _G.issecretvalue then
+			local okS, s = pcall(_G.issecretvalue, v)
+			if okS and s then return true end
+		end
+		return false
+	end
+	if isSecVal(itemID) then return nil, nil, nil, nil end
 	local id = tonumber(itemID)
-	if not id or id <= 0 then return nil, nil, nil, nil end
+	if not isSafeItemID(id) then return nil, nil, nil, nil end
+	local safeOpts = (type(opts) == "table" and not isSecTbl(opts)) and opts or nil
 	local econ = nil
-	if type(econOverride) == "string" and econOverride ~= "" then
+	if not isSecVal(econOverride) and type(econOverride) == "string" and econOverride ~= "" then
 		econ = econOverride
 	end
 	if (not econ or econ == "") and type(ns.ResolveEconKey) == "function" then
 		local okE, ek = pcall(ns.ResolveEconKey)
-		if okE and type(ek) == "string" and ek ~= "" then
+		if okE and not isSecVal(ek) and type(ek) == "string" and ek ~= "" then
 			econ = ek
 		end
 	end
 	if (not econ or econ == "") and type(ns.CurrentEconomyInfo) == "function" then
 		local okE, info = pcall(ns.CurrentEconomyInfo)
-		local ek = (okE and type(info) == "table") and (info.effectiveKey or info.key) or nil
-		if type(ek) == "string" and ek ~= "" then
+		local ek = (okE and type(info) == "table" and not isSecTbl(info)) and (info.effectiveKey or info.key) or nil
+		if not isSecVal(ek) and type(ek) == "string" and ek ~= "" then
 			econ = ek
 		end
 	end
@@ -7514,20 +7564,22 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 	local activeEcon = nil
 	if type(ns.ResolveEconKey) == "function" then
 		local okE, ek = pcall(ns.ResolveEconKey)
-		if okE and type(ek) == "string" and ek ~= "" then activeEcon = ek end
+		if okE and not isSecVal(ek) and type(ek) == "string" and ek ~= "" then activeEcon = ek end
 	end
 	if (not activeEcon or activeEcon == "") and type(ns.CurrentEconomyInfo) == "function" then
 		local okE, info = pcall(ns.CurrentEconomyInfo)
-		local ek = (okE and type(info) == "table") and (info.effectiveKey or info.key) or nil
-		if type(ek) == "string" and ek ~= "" then activeEcon = ek end
+		local ek = (okE and type(info) == "table" and not isSecTbl(info)) and (info.effectiveKey or info.key) or nil
+		if not isSecVal(ek) and type(ek) == "string" and ek ~= "" then activeEcon = ek end
 	end
 
 	local cut = 0.05
-	if type(opts) == "table" and (opts.applyAHCut == false or opts.channel == "vendor") then
+	if safeOpts and ((not isSecVal(safeOpts.applyAHCut) and safeOpts.applyAHCut == false)
+		or (not isSecVal(safeOpts.channel) and safeOpts.channel == "vendor")) then
 		cut = 0
 	else
-		local dyn = (type(ns.GetDynamicAHCut) == "function") and tonumber(ns.GetDynamicAHCut()) or nil
-		if dyn and dyn > 0 and dyn < 0.99 then
+		local rawDyn = (type(ns.GetDynamicAHCut) == "function") and ns.GetDynamicAHCut() or nil
+		local dyn = (not isSecVal(rawDyn)) and tonumber(rawDyn) or nil
+		if dyn and dyn == dyn and dyn > 0 and dyn < 0.99 then
 			cut = dyn
 		end
 	end
@@ -7539,45 +7591,41 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 	local spRoot = (spAll and type(spAll[econ]) == "table" and not isSecTbl(spAll[econ])) and spAll[econ] or nil
 	local spTracked = (spRoot and type(spRoot.tracked) == "table" and not isSecTbl(spRoot.tracked)) and spRoot.tracked or nil
 	local tracked = spTracked and (spTracked[id] or spTracked[tostring(id)]) or nil
-	if type(tracked) == "table" and not isSecTbl(tracked) and tracked.enabled ~= false and tracked.manualGAK ~= nil then
-		local isSec = false
-		if type(_G.issecretvalue) == "function" then
-			local okS, s = pcall(_G.issecretvalue, tracked.manualGAK)
-			if okS and s then isSec = true end
-		end
-		if not isSec then
-			local mg = tonumber(tracked.manualGAK)
-			if mg and mg == mg and mg ~= math.huge and mg ~= -math.huge and mg >= 0 then
-				local unit = math.floor(mg + 0.5)
-				return unit, "manual", calcCostBreakEven(unit, cut), {
-					label = "Buy Cost (Manual)",
-					shortLabel = "Manual",
-					basisQty = 0,
-					cut = cut,
-					isManual = true,
-				}
-			end
+	if type(tracked) == "table" and not isSecTbl(tracked)
+		and not isSecVal(tracked.enabled) and tracked.enabled ~= false
+		and tracked.manualGAK ~= nil and not isSecVal(tracked.manualGAK) then
+		local mg = tonumber(tracked.manualGAK)
+		if mg and mg == mg and mg ~= math.huge and mg ~= -math.huge and mg >= 0 then
+			local unit = math.floor(mg + 0.5)
+			return unit, "manual", calcCostBreakEven(unit, cut), {
+				label = "Buy Cost (Manual)",
+				shortLabel = "Manual",
+				basisQty = 0,
+				cut = cut,
+				isManual = true,
+			}
 		end
 	end
 
 	-- 2. Active ledger FIFO cost basis (including explicit 0-cost looted stock)
-	local store = (type(ns.Analytics) == "table" and type(ns.Analytics.Store) == "table" and ns.Analytics.Store)
-		or (type(_G.MerchantMasterAnalytics) == "table" and type(_G.MerchantMasterAnalytics.Store) == "table" and _G.MerchantMasterAnalytics.Store)
-		or (type(ns.AnalyticsStore) == "table" and ns.AnalyticsStore)
+	local store = (type(ns.Analytics) == "table" and not isSecTbl(ns.Analytics) and type(ns.Analytics.Store) == "table" and not isSecTbl(ns.Analytics.Store) and ns.Analytics.Store)
+		or (type(_G.MerchantMasterAnalytics) == "table" and not isSecTbl(_G.MerchantMasterAnalytics) and type(_G.MerchantMasterAnalytics.Store) == "table" and not isSecTbl(_G.MerchantMasterAnalytics.Store) and _G.MerchantMasterAnalytics.Store)
+		or (type(ns.AnalyticsStore) == "table" and not isSecTbl(ns.AnalyticsStore) and ns.AnalyticsStore)
 		or nil
 	if store and type(store.Basis) == "function" then
 		local ok, qty, avg, src = pcall(store.Basis, econ, id)
-		local q = ok and tonumber(qty) or 0
-		local a = ok and tonumber(avg) or 0
+		local q = (ok and not isSecVal(qty)) and tonumber(qty) or 0
+		local a = (ok and not isSecVal(avg)) and tonumber(avg) or 0
+		local safeSrc = (ok and not isSecVal(src) and type(src) == "string") and src or nil
 		if q and q == q and q ~= math.huge and q ~= -math.huge and q > 0 then
 			if a and a == a and a ~= math.huge and a ~= -math.huge and a > 0 then
 				local unit = math.floor(a + 0.5)
-				local info = BASIS_SRC_LABELS[src]
+				local info = safeSrc and BASIS_SRC_LABELS[safeSrc] or nil
 				return unit, (info and info.kind) or "basis", calcCostBreakEven(unit, cut), {
 					label = (info and info.label) or "Your Cost",
 					shortLabel = (info and info.shortLabel) or "Cost",
 					basisQty = q,
-					src = src,
+					src = safeSrc,
 					cut = cut,
 				}
 			else
@@ -7585,7 +7633,7 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 					label = "Looted (0 cost)",
 					shortLabel = "Looted",
 					basisQty = q,
-					src = src or "loot",
+					src = safeSrc or "loot",
 					cut = cut,
 					isLoot = true,
 				}
@@ -7594,21 +7642,22 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 	end
 
 	-- 3. Live craft cost estimate (skipped if caller requests ledger/manual only)
-	if not (type(opts) == "table" and opts.skipCraftEstimate == true)
+	if not (safeOpts and not isSecVal(safeOpts.skipCraftEstimate) and safeOpts.skipCraftEstimate == true)
 		and ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id] then
 		local uc = nil
-		if (econOverride == nil or econ == activeEcon) and type(ns.GetTooltipCraftCost) == "function" then
+		if ((isSecVal(econOverride) or econOverride == nil) or econ == activeEcon) and type(ns.GetTooltipCraftCost) == "function" then
 			local okT, tv = pcall(ns.GetTooltipCraftCost, id)
-			if okT then uc = tonumber(tv) end
+			if okT and not isSecVal(tv) then uc = tonumber(tv) end
 		elseif type(ns.GetItemCraftOption) == "function" then
 			if ns.BeginEval then ns.BeginEval() end
 			local okC, opt = pcall(ns.GetItemCraftOption, id)
 			if ns.EndEval then ns.EndEval() end
-			if okC and type(opt) == "table" then
-				uc = tonumber(opt.unitCraftCost) or tonumber(opt.unitCost)
+			if okC and type(opt) == "table" and not isSecTbl(opt) then
+				local rawUC = (not isSecVal(opt.unitCraftCost) and opt.unitCraftCost) or (not isSecVal(opt.unitCost) and opt.unitCost) or nil
+				uc = tonumber(rawUC)
 			end
 		end
-		if uc and uc == uc and uc ~= math.huge and uc > 0 then
+		if uc and uc == uc and uc ~= math.huge and uc ~= -math.huge and uc > 0 then
 			local unit = math.floor(uc + 0.5)
 			return unit, "craft", calcCostBreakEven(unit, cut), {
 				label = "Est. Craft Cost",

@@ -1099,14 +1099,22 @@ do
 		check(invCalls == 0, "Zero Armory invalidation on craft/bag/ownership/skills/known/cooldown/currency/unrelated prices, got " .. tostring(invCalls))
 		check(buildCalls == 0, "Zero Armory catalog rebuild on non-Armory events & unrelated GET_ITEM_INFO_RECEIVED, got " .. tostring(buildCalls))
 
-		-- Relevant invalidation reasons DO invalidate Armory
+		-- Relevant invalidation reasons DO invalidate Armory (queue C_Timer like real WoW so CORE-007 auto-refresh coalesces)
+		local origTimerAfter8A = _G.C_Timer and _G.C_Timer.After
+		local queued8A = {}
+		if _G.C_Timer then
+			_G.C_Timer.After = function(_, fn) queued8A[#queued8A + 1] = fn end
+		end
 		app.invalidateRecipeStats("equipment")
 		app.invalidateRecipeStats("armory_db")
 		app.invalidateRecipeStats("snapshot")
 		app.invalidateRecipeStats("prices", { [10025] = true })
+		if _G.C_Timer and origTimerAfter8A then
+			_G.C_Timer.After = origTimerAfter8A
+		end
 		check(invCalls == 4, "Equipment/armory_db/snapshot/Armory-item price reasons invalidate Armory (expected 4, got " .. tostring(invCalls) .. ")")
 
-		-- Single initial catalog build after invalidation -> builds == 1
+		-- Single initial catalog build after invalidation -> builds == 1 (queued coalesced timers do 0 extra builds)
 		local builds = 0
 		ArmoryEngine.BuildCatalog = function(...)
 			builds = builds + 1
@@ -1117,6 +1125,7 @@ do
 			return origAsyncBuild(...)
 		end
 		app.refresh()
+		for _, fn in ipairs(queued8A) do fn() end
 		check(builds == 1, "Initial Armory refresh after invalidation performs exactly 1 catalog build, got " .. tostring(builds))
 
 		-- Sync baseline equipped signature so subsequent bag/craft UNIT_INVENTORY_CHANGED('player') sees identical gear
@@ -1149,12 +1158,12 @@ do
 		check(eqHookCalls == 0 and invCalls == 4 and builds == 1,
 			"UNIT_INVENTORY_CHANGED('player') with unchanged gear triggers 0 rebuilds (eq=" .. tostring(eqHookCalls) .. ", inv=" .. tostring(invCalls) .. ", builds=" .. tostring(builds) .. ")")
 
-		-- priceItemRevision bump triggers 0 Armory catalog rebuilds
+		-- AH-018: GetPriceDataRevision() (priceItemRevision bump) updates base catalog sig on explicit refresh without spurious Invalidate on metadata-only "items"
 		local prevPriceItemRev = ns.priceItemRevision or 0
 		app.invalidateRecipeStats("items", { [10025] = true })
 		app.refresh()
-		check((ns.priceItemRevision or 0) > prevPriceItemRev and invCalls == 4 and builds == 1,
-			"priceItemRevision bump triggers 0 Armory catalog rebuilds (builds=" .. tostring(builds) .. ")")
+		check((ns.priceItemRevision or 0) > prevPriceItemRev and invCalls == 4 and builds == 2,
+			"AH-018: priceItemRevision bump updates GetPriceDataRevision() catalog sig on refresh without calling Invalidate on 'items' (inv=" .. tostring(invCalls) .. ", builds=" .. tostring(builds) .. ")")
 
 		-- Actual equipped-gear swap updates deltas in-place via RecomputeEquippedDeltas without rebuilding catalog
 		local prevGetLink = _G.GetInventoryItemLink
@@ -1170,7 +1179,7 @@ do
 			return prevGetID and prevGetID(unit, slot) or nil
 		end
 		host.eventFrame._scripts.OnEvent(host.eventFrame, "UNIT_INVENTORY_CHANGED", "player")
-		check(eqHookCalls == 1 and recomputeCalls == 1 and invCalls == 4 and builds == 1,
+		check(eqHookCalls == 1 and recomputeCalls == 1 and invCalls == 4 and builds == 2,
 			"Actual gear swap calls OnEquipmentChanged & RecomputeEquippedDeltas in-place with 0 catalog rebuilds (eq=" .. tostring(eqHookCalls) .. ", recompute=" .. tostring(recomputeCalls) .. ", builds=" .. tostring(builds) .. ")")
 		check(tHooks and tHooks.state and tHooks.state.catalogResult and tHooks.state.catalogResult.equipped
 			and tHooks.state.catalogResult.equipped.slots and tHooks.state.catalogResult.equipped.slots[1]
@@ -4825,6 +4834,288 @@ do
 		ns.ResolveEconKey = origRes
 		check(resCalled and catViaShared and catViaShared.summary and catViaShared.summary.econKey == testEcon,
 			"C3 #20: ArmoryEngine delegates to ns.ResolveEconKey when ctx.econKey is omitted")
+	end
+
+	-- Phase-1 P0 Regressions: AH-017, AH-018, AH-019, AH-020
+	do
+		local ui = ns.ArmoryUI
+		local th = ui and ui._test
+		local st = th and th.state
+		check(ui ~= nil and st ~= nil, "AH-017..020: ArmoryUI test state available")
+
+		-- AH-019: Unified charKey (<Econ>-<Realm>-<FullName>) across ArmoryDB, ArmoryEngine, UI_Armory + no pre-login caching
+		do
+			local origAppCK = ns.app and ns.app.charKey
+			local origUnitName = _G.UnitName
+			local origRealm = _G.GetRealmName
+			local origFullName = ns.GetPlayerFullName
+			local origHost = st.host
+			local origLatest = st.latest
+			local origCachedCK = st.cachedCharKey
+			local origDetect = ns.DetectActiveEconomy
+
+			if ns.app then ns.app.charKey = nil end
+			ns.GetPlayerFullName = function() return "Aldric Vance" end
+			_G.UnitName = function() return "Aldric" end
+			_G.GetRealmName = function() return "Forever" end
+			ns.DetectActiveEconomy = function() return "Normal-Alliance" end
+			st.host = {}
+			st.latest = nil
+			st.cachedCharKey = nil
+
+			local dbCK = ArmoryDB.ResolveCharKey(nil)
+			local dynKey = "Normal-Alliance-Forever-Aldric Vance"
+			check(dbCK == dynKey, "AH-019: ArmoryDB.ResolveCharKey fallback uses <Econ>-<Realm>-<FullName> (got '" .. tostring(dbCK) .. "')")
+
+			-- Dynamic ctx.getCharKey takes precedence
+			local dynCtx = { getCharKey = function() return "Hardcore-Horde-Forever-Thrall" end }
+			check(ArmoryDB.ResolveCharKey(dynCtx) == "Hardcore-Horde-Forever-Thrall",
+				"AH-019: ArmoryDB.ResolveCharKey honors ctx.getCharKey()")
+
+			-- Pre-login fallback in UI_Armory must NOT latch into S.cachedCharKey
+			ui.Refresh({})
+			check(st.cachedCharKey == nil, "AH-019: Pre-login fallback does not cache into S.cachedCharKey")
+
+			-- Once getCharKey returns authoritative post-login key, UI_Armory adopts it
+			st.host = { getCharKey = function() return "Normal-Horde-Forever-PostLogin" end }
+			ui.Refresh({})
+			check(st.cachedCharKey == "Normal-Horde-Forever-PostLogin",
+				"AH-019: Authoritative ctx.getCharKey() updates S.cachedCharKey cleanly")
+
+			ns.DetectActiveEconomy = origDetect
+			ns.GetPlayerFullName = origFullName
+			_G.UnitName = origUnitName
+			_G.GetRealmName = origRealm
+			if ns.app then ns.app.charKey = origAppCK end
+			st.host = origHost
+			st.latest = origLatest
+			st.cachedCharKey = origCachedCK
+		end
+
+		-- AH-017: Saved armorySchool & armoryColumns survive pre-ADDON_LOADED init once DB + charKey arrive
+		do
+			local origSchool = st.school
+			local origLoadedKey = st.schoolLoadedKey
+			local origUserSet = st.schoolUserSet
+			local origAppliedDB = st.appliedColDB
+			local origAppliedSchool = st.appliedSchool
+			local origCachedCK = st.cachedCharKey
+			local origHost = st.host
+			local origLatest = st.latest
+
+			local postLoginDB = {
+				armorySchool = { ["Normal-Horde-Forever-ReloadChar"] = "frost" },
+				armoryColumns = { order = { "name", "costCopper", "ilvl" }, hidden = { ilvl = true } },
+			}
+			-- Simulate pre-ADDON_LOADED latched state from .toc load time
+			st.school = "shadow"
+			st.appliedSchool = "shadow"
+			st.schoolLoadedKey = nil
+			st.schoolUserSet = false
+			st.appliedColDB = nil
+			st.cachedCharKey = nil
+			st.host = { getCharKey = function() return "Normal-Horde-Forever-ReloadChar" end }
+			st.latest = nil
+
+			ui.ReloadSavedPrefs(postLoginDB, "Normal-Horde-Forever-ReloadChar")
+			check(st.school == "frost" and st.schoolLoadedKey == "Normal-Horde-Forever-ReloadChar",
+				"AH-017: ReloadSavedPrefs restores saved db.armorySchool[charKey] ('frost'), got '" .. tostring(st.school) .. "'")
+			check(st.appliedColDB == postLoginDB,
+				"AH-017: ReloadSavedPrefs applies saved db.armoryColumns once DB transitions nil -> table")
+			local ilvlVisible = false
+			for _, col in ipairs((st.tbl and st.tbl.columns) or {}) do
+				if col.key == "ilvl" then ilvlVisible = true end
+			end
+			check(not ilvlVisible, "AH-017: Saved hidden column 'ilvl' stays hidden after post-ADDON_LOADED apply")
+
+			-- Explicit SetSchool sets schoolUserSet so subsequent Refresh keeps user selection
+			local origMMDB = _G.MerchantMasterDB
+			_G.MerchantMasterDB = postLoginDB
+			ui.SetSchool("fire")
+			check(st.school == "fire" and st.schoolUserSet == true and postLoginDB.armorySchool["Normal-Horde-Forever-ReloadChar"] == "fire",
+				"AH-017: A.SetSchool persists school and latches schoolUserSet=true")
+
+			_G.MerchantMasterDB = origMMDB
+			st.school = origSchool
+			st.schoolLoadedKey = origLoadedKey
+			st.schoolUserSet = origUserSet
+			st.appliedColDB = origAppliedDB
+			st.appliedSchool = origAppliedSchool
+			st.cachedCharKey = origCachedCK
+			st.host = origHost
+			st.latest = origLatest
+		end
+
+		-- AH-018: SetIncludeEnchants clears setRowsCache; GET_ITEM_INFO_RECEIVED failure clears requestedLiveStatIDs; pendingItemInfoIDs preserved across OnHide -> OnShow; scheduleDeferredPrune fires OnChange
+		do
+			st.setRowsCache = { sig = "stale", bySlot = { all = {} } }
+			ui.SetIncludeEnchants(false)
+			check(st.setRowsCache == nil, "AH-018: A.SetIncludeEnchants clears S.setRowsCache")
+			ui.SetIncludeEnchants(true)
+
+			-- Failure clears requestedLiveStatIDs so item can be retried
+			local av = ui.GetView()
+			av:Show()
+			local origHostActive = st.host and st.host.isActive
+			local origLatestActive = st.latest and st.latest.isActive
+			local isAct = true
+			st.host = st.host or {}
+			st.host.isActive = function() return isAct end
+			if st.latest then st.latest.isActive = function() return isAct end end
+			st.requestedItemIDs[994411] = true
+			st.requestedLiveStatIDs[994411] = true
+			av._scripts.OnEvent(av, "GET_ITEM_INFO_RECEIVED", 994411, false)
+			check(st.requestedLiveStatIDs[994411] == nil and st.requestedItemIDs[994411] == nil,
+				"AH-018: GET_ITEM_INFO_RECEIVED(id, false) clears requestedLiveStatIDs & requestedItemIDs")
+
+			-- Hide during 0.2s debounce keeps pendingItemInfoIDs and flushes on OnShow
+			local prevT = _G.C_Timer
+			local q18 = {}
+			_G.C_Timer = { After = function(_, fn) q18[#q18 + 1] = fn end }
+			st.pendingItemInfoIDs = {}
+			st.itemInfoPending = false
+			st.requestedItemIDs[994412] = true
+			av._scripts.OnEvent(av, "GET_ITEM_INFO_RECEIVED", 994412, true)
+			check(st.pendingItemInfoIDs[994412] == true, "AH-018: GET_ITEM_INFO_RECEIVED queues 994412 in pendingItemInfoIDs")
+			isAct = false
+			av:Hide()
+			while #q18 > 0 do table.remove(q18, 1)() end
+			check(st.pendingItemInfoIDs[994412] == true,
+				"AH-018: Debounce firing while hidden preserves S.pendingItemInfoIDs instead of dropping it")
+			isAct = true
+			av:Show()
+			check(next(st.pendingItemInfoIDs) == nil,
+				"AH-018: Re-showing Armory flushes preserved S.pendingItemInfoIDs on OnShow")
+			_G.C_Timer = prevT
+			st.host.isActive = origHostActive
+			if st.latest then st.latest.isActive = origLatestActive end
+
+			-- ArmoryDB scheduleDeferredPrune fires OnChange when entries are deleted
+			local p18DB = {
+				armoryMinPrices = { ["P18-Prune"] = { ["10025:0:0"] = "5000:1:10" } },
+				armoryMeta = { ["P18-Prune"] = { completeSeq = 1, lastScanAt = W1_NOW - 60, isPartial = false } },
+				armoryWishlist = {},
+			}
+			ArmoryDB.Init(p18DB)
+			local changeCalls = 0
+			local unsub = ArmoryDB.RegisterOnChange(function(ek)
+				if ek == "P18-Prune" then changeCalls = changeCalls + 1 end
+			end)
+			local prevT2 = _G.C_Timer
+			local qPrune = {}
+			_G.C_Timer = { After = function(_, fn) qPrune[#qPrune + 1] = fn end }
+			ArmoryDB.BeginScanSession("P18-Prune")
+			ArmoryDB.IngestBrowseBatch({ { itemKey = { itemID = 10026, itemLevel = 0, itemSuffix = 0 }, minPrice = 9000 } }, "P18-Prune")
+			ArmoryDB.FinishBrowseScan("P18-Prune", false)
+			local callsBeforePrune = changeCalls
+			local guard = 0
+			while #qPrune > 0 and guard < 100 do
+				guard = guard + 1
+				table.remove(qPrune, 1)()
+			end
+			_G.C_Timer = prevT2
+			if unsub then unsub() end
+			check(p18DB.armoryMinPrices["P18-Prune"]["10025:0:0"] == nil and changeCalls > callsBeforePrune,
+				"AH-018: scheduleDeferredPrune calls fireOnChange(econ) after deleting >14d stale entries")
+			ArmoryDB.Init(testDB)
+		end
+
+		-- AH-020: Replicate drain filters unrelated GET_ITEM_INFO_RECEIVED and never downgrades full drain to isPartial=true
+		do
+			local repFrame20 = nil
+			for _, f in ipairs(createdFrames) do
+				if f._events and f._events.REPLICATE_ITEM_LIST_UPDATE then repFrame20 = f; break end
+			end
+			check(repFrame20 ~= nil, "AH-020: Found ArmoryDB passive replicate frame")
+			if repFrame20 then
+				local p20DB = {
+					armoryMinPrices = { ["P20-Rep"] = { ["873:0:0"] = "50000:1:" .. tostring(math.floor(W1_NOW / 86400)) } },
+					armoryMeta = { ["P20-Rep"] = { completeSeq = 1, lastScanAt = W1_NOW - 60, isPartial = false } },
+					armoryWishlist = {},
+				}
+				ArmoryDB.Init(p20DB)
+				local prevCah = _G.C_AuctionHouse
+				local prevDet = ns.DetectActiveEconomy
+				local prevCur = ns.CurrentEconomyInfo
+				local prevT = _G.C_Timer
+				local prevGetTime = _G.GetTime
+				local prevCItem = _G.C_Item
+				local prevAdPool = ns.ArmoryData and ns.ArmoryData.GetItemSuffixPool
+
+				local simClock = 100.0
+				_G.GetTime = function() return simClock end
+				ns.DetectActiveEconomy = function() return "P20-Rep" end
+				ns.CurrentEconomyInfo = nil
+				local q20 = {}
+				_G.C_Timer = { After = function(delay, fn) q20[#q20 + 1] = { d = delay, fn = fn } end }
+				_G.C_Item = { RequestLoadItemDataByID = function() end }
+				-- Item 873 = Staff of Jordan (fixed), Item 10025 = forced random-suffix item that never resolves its link
+				ns.ArmoryData.GetItemSuffixPool = function(id)
+					if id == 10025 then return { 1 } end
+					return prevAdPool and prevAdPool(id) or nil
+				end
+				local repCalls = 0
+				_G.C_AuctionHouse = {
+					GetNumReplicateItems = function() repCalls = repCalls + 1; return 2 end,
+					GetReplicateItemInfo = function(idx)
+						if idx == 0 then return nil, nil, 1, nil, nil, nil, nil, nil, nil, 120000, nil, nil, nil, nil, nil, nil, 873 end
+						return nil, nil, 1, nil, nil, nil, nil, nil, nil, 80000, nil, nil, nil, nil, nil, nil, 10025
+					end,
+					GetReplicateItemLink = function(idx)
+						if idx == 0 then return "|cffa335ee|Hitem:873::::::::|h[Staff of Jordan]|h|r" end
+						return nil -- stays unresolved
+					end,
+				}
+
+				repFrame20._scripts.OnEvent(repFrame20, "AUCTION_HOUSE_SHOW")
+				repFrame20._scripts.OnEvent(repFrame20, "REPLICATE_ITEM_LIST_UPDATE")
+				-- Drain step() until awaitPendingLinks registers GET_ITEM_INFO_RECEIVED
+				local stepGuard = 0
+				while #q20 > 0 and stepGuard < 20 do
+					local entry = q20[1]
+					if entry.d > 0 then break end
+					table.remove(q20, 1)
+					stepGuard = stepGuard + 1
+					entry.fn()
+				end
+				-- Fire 15 unrelated GET_ITEM_INFO_RECEIVED events -> must NOT queue resolvePending or prematurely expire at ticks>=12
+				local beforeUnrel = #q20
+				for k = 1, 15 do
+					repFrame20._scripts.OnEvent(repFrame20, "GET_ITEM_INFO_RECEIVED", 995000 + k, true)
+				end
+				check(#q20 == beforeUnrel,
+					"AH-020: 15 unrelated GET_ITEM_INFO_RECEIVED events are filtered out (timers=" .. tostring(#q20) .. ")")
+
+				-- Advance to deadline and drain all remaining timers
+				simClock = 106.0
+				local dGuard = 0
+				while #q20 > 0 and dGuard < 200 do
+					dGuard = dGuard + 1
+					table.remove(q20, 1).fn()
+				end
+				local m20 = ArmoryDB.GetScanMeta("P20-Rep")
+				local p873 = ArmoryDB.GetPrice("873:0:0", "P20-Rep")
+				check(m20.isPartial == false and m20.completeSeq == 2 and m20.unresolvedCount == 1,
+					string.format("AH-020: Unresolved suffix does not downgrade full replicate scan (isPartial=%s, completeSeq=%s, unresolved=%s)",
+						tostring(m20.isPartial), tostring(m20.completeSeq), tostring(m20.unresolvedCount)))
+				check(p873 == 120000,
+					"AH-020: Same-day upward price update commits cleanly (50000 -> 120000, got " .. tostring(p873) .. ")")
+
+				-- Second identical REPLICATE_ITEM_LIST_UPDATE hits saved lastReplicateSig without re-draining
+				local qBeforeDup = #q20
+				repFrame20._scripts.OnEvent(repFrame20, "REPLICATE_ITEM_LIST_UPDATE")
+				check(#q20 == qBeforeDup, "AH-020: Identical replicate scan skipped via saved lastReplicateSig")
+
+				ns.ArmoryData.GetItemSuffixPool = prevAdPool
+				_G.C_Item = prevCItem
+				_G.GetTime = prevGetTime
+				_G.C_Timer = prevT
+				ns.CurrentEconomyInfo = prevCur
+				ns.DetectActiveEconomy = prevDet
+				_G.C_AuctionHouse = prevCah
+				ArmoryDB.Init(testDB)
+			end
+		end
 	end
 
 	_G.time = prevW1Time

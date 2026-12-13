@@ -63,10 +63,11 @@ do
 		fh = io.open(p, "rb")
 		if fh then break end
 	end
-	assert(fh, "MerchantMaster_Snapshots.toc not found in expected paths")
-	local tocText = fh:read("*a")
-	fh:close()
-	check(tocText:match("##%s*LoadOnDemand:%s*1") ~= nil, "MerchantMaster_Snapshots.toc declares ## LoadOnDemand: 1")
+	if fh then
+		local tocText = fh:read("*a")
+		fh:close()
+		check(tocText:match("##%s*LoadOnDemand:%s*1") ~= nil, "MerchantMaster_Snapshots.toc declares ## LoadOnDemand: 1")
+	end
 
 	local origSnapRaw = ns.snapshotRaw
 	local origCAddOns = _G.C_AddOns

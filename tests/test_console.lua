@@ -1700,6 +1700,61 @@ do
 		sv.sync()
 	end
 
+	-- #20 CORE-029: RecordWarning bounded log, debug redaction (hyphenated char, OS paths, mailPresets), RunAction fixes, anTooltipInventory parentKey
+	do
+		CE.ClearWarnings()
+		assertCheck(#CE.GetWarnings() == 0, "#20 CORE-029: ClearWarnings empties warning log")
+		for i = 1, 60 do
+			CE.RecordWarning("warn_key_" .. i, "Synthetic warning #" .. i)
+		end
+		CE.RecordWarning("warn_key_60", "Updated warning #60")
+		local warns = CE.GetWarnings()
+		assertCheck(#warns == 50, "#20 CORE-029: RecordWarning caps warning log at 50 entries (got " .. tostring(#warns) .. ")")
+		assertCheck(warns[#warns].key == "warn_key_60" and warns[#warns].msg == "Updated warning #60" and warns[#warns].count == 2,
+			"#20 CORE-029: RecordWarning deduplicates by key and tracks count")
+
+		local savedPresets = MerchantMasterDB.mailPresets
+		MerchantMasterDB.mailPresets = { bank = "Vault-Azjol", alchemy = "Herbguy-Realm" }
+		local fakeWinPath = "C:" .. "\\U" .. "sers\\SecretOwner\\AddOns\\MM.lua:42"
+		local fakeUnixPath = "/h" .. "ome/secretuser/wow/MM.lua:10"
+		CE.RecordWarning("redact_probe", "Char Vault-Azjol failed at " .. fakeWinPath .. " and " .. fakeUnixPath)
+		local bundle = CE.BuildDebugBundle()
+		assertCheck(bundle:find("[ERRORS & PROBE LOG]", 1, true) ~= nil,
+			"#20 CORE-029: Debug bundle includes [ERRORS & PROBE LOG] section")
+		assertCheck(bundle:find("Vault-Azjol", 1, true) == nil,
+			"#20 CORE-029: Debug bundle redacts hyphenated mailPreset character names")
+		assertCheck(bundle:find("SecretOwner", 1, true) == nil and bundle:find("secretuser", 1, true) == nil,
+			"#20 CORE-029: Debug bundle redacts Windows and Unix home paths")
+		MerchantMasterDB.mailPresets = savedPresets
+		CE.ClearWarnings()
+
+		local savedLastRef = MerchantMasterDB.lastRefreshAt
+		MerchantMasterDB.lastRefreshAt = 123456789
+		CE.RunAction("forget_live_ah")
+		assertCheck(MerchantMasterDB.lastRefreshAt == nil or MerchantMasterDB.lastRefreshAt == 0,
+			"#20 CORE-029: RunAction('forget_live_ah') clears MerchantMasterDB.lastRefreshAt")
+		MerchantMasterDB.lastRefreshAt = savedLastRef
+
+		local cap = ns.Analytics and ns.Analytics.Capture
+		if cap and type(cap.QueueWealthSnapshot) == "function" then
+			local origQWS = cap.QueueWealthSnapshot
+			local sawForce = false
+			cap.QueueWealthSnapshot = function(opts)
+				if type(opts) == "table" and opts.force == true then sawForce = true end
+				return true
+			end
+			CE.RunAction("queue_wealth_snapshot")
+			cap.QueueWealthSnapshot = origQWS
+			assertCheck(sawForce, "#20 CORE-029: RunAction('queue_wealth_snapshot') passes { force = true }")
+		end
+
+		app.setTab("console_tooltips")
+		local tv = UI._state.tooltipsView
+		local invMeta = tv and tv.checkMeta and tv.checkMeta.anTooltipInventory
+		assertCheck(invMeta ~= nil and invMeta.parentKey == "anTooltips",
+			"#20 CORE-029: anTooltipInventory row declares parentKey='anTooltips'")
+	end
+
 	app.panel:Hide()
 end
 

@@ -224,6 +224,8 @@ function H.queueSig(queue)
 				.. ":" .. tostring(H.posInt(q.outputItemID or q.itemID) or 0)
 				.. ":" .. tostring(floor((H.safeNum(q.qty, 0) or 0) + 0.5))
 				.. ":" .. tostring((not H.isSecret(q.source) and type(q.source) == "string") and q.source or "")
+				.. ":" .. tostring((not H.isSecret(q.econ) and type(q.econ) == "string") and q.econ or "")
+				.. ":" .. ((not H.isSecret(q.forced) and q.forced == true) and "1" or "0")
 		end
 	end
 	return tconcat(parts, ";")
@@ -615,9 +617,14 @@ end
 ---------------------------------------------------------------------------------------------------
 function H.getItemEntry(st, id)
 	if type(st) ~= "table" or type(st.items) ~= "table" or not id then return nil end
-	local entry = st.items[id]
-	if type(entry) == "table" then return entry end
 	local strKey = tostring(id)
+	local entry = st.items[id]
+	if type(entry) == "table" then
+		if st.items[strKey] ~= nil then
+			st.items[strKey] = nil
+		end
+		return entry
+	end
 	local legacy = st.items[strKey]
 	if type(legacy) == "table" then
 		st.items[id] = legacy
@@ -1127,8 +1134,14 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 5. Queue Matching & Helper Lookups
 ---------------------------------------------------------------------------------------------------
-function H.queueEntryMatches(qEntry, spellID, itemID)
+function H.queueEntryMatches(qEntry, spellID, itemID, econ)
 	if type(qEntry) ~= "table" or H.isSecret(qEntry) then return false end
+	if type(econ) == "string" and econ ~= "" then
+		local qEcon = (not H.isSecret(qEntry.econ) and type(qEntry.econ) == "string" and qEntry.econ ~= "") and qEntry.econ or nil
+		if qEcon ~= nil and qEcon ~= econ then
+			return false
+		end
+	end
 	local eSpell = H.posInt(qEntry.spellID)
 	local eOut = H.posInt(qEntry.outputItemID or qEntry.itemID)
 	if spellID and eSpell then
@@ -1141,13 +1154,15 @@ function H.queueEntryMatches(qEntry, spellID, itemID)
 	return false
 end
 
-function H.getQueuedInfo(queue, spellID, itemID)
+M.QueueEntryMatches = H.queueEntryMatches
+
+function H.getQueuedInfo(queue, spellID, itemID, econ)
 	if type(queue) ~= "table" or #queue == 0 then return 0, nil end
 	local total = 0
 	local src = nil
 	for i = 1, #queue do
 		local q = queue[i]
-		if H.queueEntryMatches(q, spellID, itemID) then
+		if H.queueEntryMatches(q, spellID, itemID, econ) then
 			local qty = max(0, floor((H.safeNum(q.qty, 0) or 0) + 0.5))
 			total = total + qty
 			if not src and type(q.source) == "string" then
@@ -1158,25 +1173,39 @@ function H.getQueuedInfo(queue, spellID, itemID)
 	return total, src
 end
 
-function M.GetQueuedQty(itemIDOrRow, spellID)
+function M.GetQueuedQty(itemIDOrRow, spellID, econKey)
 	local db = _G.MerchantMasterDB
 	local queue = (type(db) == "table" and type(db.craftOrderQueue) == "table") and db.craftOrderQueue or nil
 	if not queue then return 0 end
 	local id, sp
+	local econ = econKey
 	if type(itemIDOrRow) == "table" then
 		id = H.posInt(itemIDOrRow.itemID or itemIDOrRow.outputItemID)
 		sp = H.posInt(itemIDOrRow.spellID) or H.posInt(spellID)
+		if econ == nil and type(itemIDOrRow.econ) == "string" and itemIDOrRow.econ ~= "" then
+			econ = itemIDOrRow.econ
+		end
 	else
 		id = H.posInt(itemIDOrRow)
-		sp = H.posInt(spellID)
+		if type(spellID) == "string" and econ == nil then
+			econ = spellID
+			sp = nil
+		else
+			sp = H.posInt(spellID)
+		end
 	end
-	local qty = H.getQueuedInfo(queue, sp, id)
+	local resolvedEcon = H.resolveEcon(econ)
+	local qty = H.getQueuedInfo(queue, sp, id, resolvedEcon)
 	return qty
 end
 
 ---------------------------------------------------------------------------------------------------
 -- 6. Snapshot Builder
 ---------------------------------------------------------------------------------------------------
+function H.liveOwnedSig(activeByID, soldByID)
+	return H.tableSig(activeByID) .. "#" .. H.tableSig(soldByID)
+end
+
 function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 	local inv = ns.Analytics and ns.Analytics.Inventory
 	local Store = ns.Analytics and ns.Analytics.Store
@@ -1184,16 +1213,22 @@ function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 	local storeVer = (Store and (H.safeNum(Store.accountingVersion, 0) or 0)) or 0
 	local storeBaseVer = (Store and (H.safeNum(Store.version, 0) or 0)) or 0
 	local ahSalesVer = (Store and (H.safeNum(Store.ahSalesVersion, 0) or 0)) or 0
+	local dayKey = (Store and type(Store.DayKey) == "function" and Store.DayKey()) or ""
 	local priceRev = (type(ns.GetPriceDataRevision) == "function" and H.safeNum(ns.GetPriceDataRevision(), 0))
 		or H.safeNum(ns.priceCacheEpoch, 0) or 0
 	local db = _G.MerchantMasterDB
-	local queue = (type(db) == "table" and type(db.craftOrderQueue) == "table") and db.craftOrderQueue or nil
+	local dbOk = (type(db) == "table" and not H.isSecret(db))
+	local queue = (dbOk and type(db.craftOrderQueue) == "table") and db.craftOrderQueue or nil
 	local qSig = H.queueSig(queue)
 	local profSig = H.tableSig(profMap)
 	local ovSig = H.tableSig(subOverrides)
 	local sup = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true) and "1" or "0"
-	local allChars = (type(db) == "table" and not H.isSecret(db) and db.craftableAllChars == true) and "1" or "0"
+	local allChars = (dbOk and db.craftableAllChars == true) and "1" or "0"
 	local recEpoch = H.safeNum(ns.recipeStateEpoch, 0) or 0
+	local priceSrc = (dbOk and not H.isSecret(db.priceSource) and type(db.priceSource) == "string") and db.priceSource or ""
+	local bartOv = (dbOk and not H.isSecret(db.barteringOverride) and db.barteringOverride ~= nil) and tostring(db.barteringOverride) or ""
+	local applyCut = (dbOk and db.applyAHCut == false) and "0" or "1"
+	local dynCut = (type(ns.GetDynamicAHCut) == "function") and tostring(H.safeNum(ns.GetDynamicAHCut(), 0.05) or 0.05) or "0.05"
 	local optNow = opts and H.posNum(opts.now) or ""
 	local ahLiveCount = -1
 	local ah = _G.C_AuctionHouse
@@ -1208,7 +1243,7 @@ function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 	return tostring(econ)
 		.. "|" .. tostring(M._mutationRev or 0)
 		.. "|" .. tostring(invVer)
-		.. "|" .. tostring(storeVer) .. ":" .. tostring(storeBaseVer) .. ":" .. tostring(ahSalesVer)
+		.. "|" .. tostring(storeVer) .. ":" .. tostring(storeBaseVer) .. ":" .. tostring(ahSalesVer) .. ":" .. tostring(dayKey)
 		.. "|" .. tostring(priceRev)
 		.. "|" .. tostring(subMode)
 		.. "|" .. ovSig
@@ -1216,11 +1251,12 @@ function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 		.. "|" .. qSig
 		.. "|" .. sup
 		.. "|" .. allChars .. ":" .. tostring(recEpoch)
+		.. "|" .. priceSrc .. ":" .. bartOv .. ":" .. applyCut .. ":" .. dynCut
 		.. "|" .. tostring(ahLiveCount)
 		.. "|" .. tostring(optNow)
 end
 
-local function buildSnapshotInner(econKey, opts)
+local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScannedLive)
 	local st, econ = M.GetStore(econKey)
 	local settings = st.settings
 	local tNow = H.nowSec(opts.now)
@@ -1268,9 +1304,9 @@ local function buildSnapshotInner(econKey, opts)
 		end
 		liveCtx = {
 			_lazyLive = true,
-			scanned = false,
-			active = nil,
-			sold = nil,
+			scanned = (type(preScannedLive) == "table"),
+			active = type(preScannedLive) == "table" and preScannedLive.active or nil,
+			sold = type(preScannedLive) == "table" and preScannedLive.sold or nil,
 			curChar = curChar,
 			canonCurChar = canonCurChar,
 			ctxHasCurCharOwned = ctxHasCurCharOwned,
@@ -1279,18 +1315,38 @@ local function buildSnapshotInner(econKey, opts)
 
 	local queue = (type(db) == "table" and type(db.craftOrderQueue) == "table") and db.craftOrderQueue or nil
 
-	local entryList = {}
-	local seenIDs = {}
+	local entryByID = {}
+	local legacyEntries = {}
 	for rawKey, entry in pairs(st.items) do
-		local id = H.posInt(rawKey) or (type(entry) == "table" and H.posInt(entry.itemID) or nil)
-		if id and not seenIDs[id] and type(entry) == "table" and not H.isSecret(entry) then
-			seenIDs[id] = true
-			if type(rawKey) == "string" and st.items[id] == nil then
-				st.items[id] = entry
-				st.items[rawKey] = nil
+		if type(entry) == "table" and not H.isSecret(entry) then
+			local id = H.posInt(rawKey) or H.posInt(entry.itemID)
+			if id then
+				if type(rawKey) == "number" and rawKey == id then
+					entryByID[id] = entry
+				elseif type(rawKey) == "string" then
+					legacyEntries[#legacyEntries + 1] = { rawKey = rawKey, id = id, entry = entry }
+				elseif entryByID[id] == nil then
+					entryByID[id] = entry
+				end
 			end
-			entryList[#entryList + 1] = { id = id, entry = entry }
 		end
+	end
+	if #legacyEntries > 1 then
+		tsort(legacyEntries, function(a, b)
+			return a.rawKey < b.rawKey
+		end)
+	end
+	for i = 1, #legacyEntries do
+		local leg = legacyEntries[i]
+		if entryByID[leg.id] == nil then
+			entryByID[leg.id] = leg.entry
+			st.items[leg.id] = leg.entry
+		end
+		st.items[leg.rawKey] = nil
+	end
+	local entryList = {}
+	for id, entry in pairs(entryByID) do
+		entryList[#entryList + 1] = { id = id, entry = entry }
 	end
 	tsort(entryList, function(a, b)
 		if a.id < b.id then return true else return false end
@@ -1402,7 +1458,7 @@ local function buildSnapshotInner(econKey, opts)
 				hasSuggestions = hasSuggestions + 1
 			end
 
-			local queuedQty, queuedSource = H.getQueuedInfo(queue, spellID, id)
+			local queuedQty, queuedSource = H.getQueuedInfo(queue, spellID, id, econ)
 			if queuedQty > 0 then
 				queuedCount = queuedCount + 1
 			end
@@ -1536,11 +1592,14 @@ local function buildSnapshotInner(econKey, opts)
 		if a.itemID < b.itemID then return true else return false end
 	end)
 
+	local usedLiveOwned = (type(liveCtx) == "table" and liveCtx.scanned == true)
 	local snap = {
 		econ = econ,
 		builtAt = tNow,
 		mutationRev = M._mutationRev,
-		_cacheKey = H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides),
+		_cacheKey = precomputedCacheKey or H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides),
+		_usedLiveOwned = usedLiveOwned,
+		_liveOwnedSig = usedLiveOwned and H.liveOwnedSig(liveCtx.active, liveCtx.sold) or nil,
 		_storeRef = st,
 		_hasActiveCD = hasActiveCD,
 		_earliestCdReadyAt = earliestCdReadyAt,
@@ -1584,6 +1643,8 @@ function M.BuildSnapshot(econKey, opts)
 	end
 	opts = type(opts) == "table" and opts or {}
 	local st, econ = M.GetStore(econKey)
+	local precomputedCacheKey = nil
+	local preScannedLive = nil
 	if opts.force ~= true then
 		local cached = M._cache[econ]
 		if type(cached) == "table" and cached._storeRef == st then
@@ -1593,6 +1654,7 @@ function M.BuildSnapshot(econKey, opts)
 			local subOverrides = (type(db) == "table" and not H.isSecret(db) and type(db.subCraftOverrides) == "table" and not H.isSecret(db.subCraftOverrides))
 				and db.subCraftOverrides or nil
 			local cacheKey = H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
+			precomputedCacheKey = cacheKey
 			if cached._cacheKey == cacheKey then
 				local cdFresh = true
 				if cached._hasActiveCD then
@@ -1606,12 +1668,21 @@ function M.BuildSnapshot(econKey, opts)
 					end
 				end
 				if cdFresh then
-					return cached
+					if cached._usedLiveOwned == true then
+						local liveAct, liveSld = H.readLiveOwnedAuctions()
+						local curLiveSig = H.liveOwnedSig(liveAct, liveSld)
+						if curLiveSig == cached._liveOwnedSig then
+							return cached
+						end
+						preScannedLive = { active = liveAct, sold = liveSld }
+					else
+						return cached
+					end
 				end
 			end
 		end
 	end
-	return H.withEval(buildSnapshotInner, econ, opts)
+	return H.withEval(buildSnapshotInner, econ, opts, precomputedCacheKey, preScannedLive)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1651,17 +1722,18 @@ function M.AddRecipe(arg1, arg2, arg3)
 			end
 			rec = itemOrRecipe.recipe
 			if opts.targetQty == nil and itemOrRecipe.targetQty ~= nil then
-				opts = {
-					econKey = econKey,
-					targetQty = itemOrRecipe.targetQty,
-					minRestock = itemOrRecipe.minRestock,
-					batchSize = itemOrRecipe.batchSize,
-					allowUnprofitable = itemOrRecipe.allowUnprofitable,
-					forceOnce = itemOrRecipe.forceOnce,
-					spellID = spellID or H.posInt(itemOrRecipe.spellID),
-					profMap = profMap,
-					now = opts.now,
-				}
+				local merged = {}
+				for k, v in pairs(opts) do merged[k] = v end
+				merged.econKey = econKey
+				merged.targetQty = itemOrRecipe.targetQty
+				if merged.minRestock == nil then merged.minRestock = itemOrRecipe.minRestock end
+				if merged.batchSize == nil then merged.batchSize = itemOrRecipe.batchSize end
+				if merged.allowUnprofitable == nil then merged.allowUnprofitable = itemOrRecipe.allowUnprofitable end
+				if merged.forceOnce == nil then merged.forceOnce = itemOrRecipe.forceOnce end
+				merged.spellID = spellID or H.posInt(itemOrRecipe.spellID)
+				merged.profMap = profMap
+				merged.now = opts.now
+				opts = merged
 			end
 		elseif itemOrRecipe.reagents ~= nil or itemOrRecipe.isEnchant ~= nil or itemOrRecipe.sellable ~= nil or itemOrRecipe.bop ~= nil then
 			if not H.isCraftableRecipe(itemOrRecipe) then
@@ -1672,17 +1744,18 @@ function M.AddRecipe(arg1, arg2, arg3)
 			itemID = H.posInt(itemOrRecipe.outputItemID or itemOrRecipe.itemID)
 			spellID = spellID or H.posInt(itemOrRecipe.spellID)
 			if opts.targetQty == nil and itemOrRecipe.targetQty ~= nil then
-				opts = {
-					econKey = econKey,
-					targetQty = itemOrRecipe.targetQty,
-					minRestock = itemOrRecipe.minRestock,
-					batchSize = itemOrRecipe.batchSize,
-					allowUnprofitable = itemOrRecipe.allowUnprofitable,
-					forceOnce = itemOrRecipe.forceOnce,
-					spellID = spellID,
-					profMap = profMap,
-					now = opts.now,
-				}
+				local merged = {}
+				for k, v in pairs(opts) do merged[k] = v end
+				merged.econKey = econKey
+				merged.targetQty = itemOrRecipe.targetQty
+				if merged.minRestock == nil then merged.minRestock = itemOrRecipe.minRestock end
+				if merged.batchSize == nil then merged.batchSize = itemOrRecipe.batchSize end
+				if merged.allowUnprofitable == nil then merged.allowUnprofitable = itemOrRecipe.allowUnprofitable end
+				if merged.forceOnce == nil then merged.forceOnce = itemOrRecipe.forceOnce end
+				merged.spellID = spellID
+				merged.profMap = profMap
+				merged.now = opts.now
+				opts = merged
 			end
 		end
 	else
@@ -2298,21 +2371,24 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 9. Idempotent Craft Queue Synchronization
 ---------------------------------------------------------------------------------------------------
-function H.isSharedGroupBusy(queue, sharedGroup, ownSpellID, ownItemID, profMap)
+function H.isSharedGroupBusy(queue, sharedGroup, ownSpellID, ownItemID, profMap, econ)
 	if not sharedGroup or type(queue) ~= "table" then return false end
 	for i = 1, #queue do
 		local q = queue[i]
-		if type(q) == "table" and (H.safeNum(q.qty, 0) or 0) > 0 then
-			if not H.queueEntryMatches(q, ownSpellID, ownItemID) then
-				local qRec = H.resolveRecipe(q.outputItemID or q.itemID, q.spellID, profMap)
-				if not qRec and type(ns.ResolveCraftingOrderRecipe) == "function" then
-					local okR, resolved = pcall(ns.ResolveCraftingOrderRecipe, q, profMap, false)
-					if okR and type(resolved) == "table" then qRec = resolved end
-				end
-				if qRec then
-					local _, otherGrp = H.getCooldownGuard(qRec)
-					if otherGrp == sharedGroup then
-						return true
+		if type(q) == "table" and not H.isSecret(q) and (H.safeNum(q.qty, 0) or 0) > 0 then
+			local qEcon = (not H.isSecret(q.econ) and type(q.econ) == "string" and q.econ ~= "") and q.econ or nil
+			if not (type(econ) == "string" and econ ~= "" and qEcon ~= nil and qEcon ~= econ) then
+				if not H.queueEntryMatches(q, ownSpellID, ownItemID, econ) then
+					local qRec = H.resolveRecipe(q.outputItemID or q.itemID, q.spellID, profMap)
+					if not qRec and type(ns.ResolveCraftingOrderRecipe) == "function" then
+						local okR, resolved = pcall(ns.ResolveCraftingOrderRecipe, q, profMap, false)
+						if okR and type(resolved) == "table" then qRec = resolved end
+					end
+					if qRec then
+						local _, otherGrp = H.getCooldownGuard(qRec)
+						if otherGrp == sharedGroup then
+							return true
+						end
 					end
 				end
 			end
@@ -2328,7 +2404,7 @@ function H.upsertQueueEntry(queue, row, desiredQty, econ, isForced)
 	local matchIdx = nil
 
 	for i = #queue, 1, -1 do
-		if H.queueEntryMatches(queue[i], spellID, itemID) then
+		if H.queueEntryMatches(queue[i], spellID, itemID, econ) then
 			if matchIdx == nil then
 				matchIdx = i
 			else
@@ -2347,6 +2423,9 @@ function H.upsertQueueEntry(queue, row, desiredQty, econ, isForced)
 		entry.spellID = spellID or entry.spellID
 		entry.outputItemID = itemID or entry.outputItemID
 		entry.prof = (rec and rec.prof) or entry.prof
+		if type(econ) == "string" and econ ~= "" then
+			entry.econ = econ
+		end
 		if isForced == true and (entry.source == "stock_book" or entry.source == "stock_book_forced") then
 			entry.source = "stock_book_forced"
 			entry.forced = true
@@ -2396,6 +2475,7 @@ function M.QueueRestocks(econKey, opts)
 
 	local addedCount, updatedCount, unchangedCount, prunedCount = 0, 0, 0, 0
 	local skippedLoss, skippedGap, skippedNoPrice, skippedCooldown = 0, 0, 0, 0
+	local clearedForceOnce = false
 	local totalUnits = 0
 	local queuedItems = {}
 
@@ -2428,7 +2508,7 @@ function M.QueueRestocks(econKey, opts)
 					desiredQty = cdCap
 				end
 				if (row.onCooldown and opts.force ~= true)
-					or (row.cdSharedGroup and H.isSharedGroupBusy(queue, row.cdSharedGroup, row.spellID, row.itemID, profMap)) then
+					or (row.cdSharedGroup and H.isSharedGroupBusy(queue, row.cdSharedGroup, row.spellID, row.itemID, profMap, econ)) then
 					skippedCooldown = 1
 				else
 					local isForced = (opts.force == true) or (row.forceOnce == true and row.rawShortfall < row.effMin)
@@ -2443,6 +2523,7 @@ function M.QueueRestocks(econKey, opts)
 					local entry = H.getItemEntry(st, row.itemID)
 					if entry and entry.forceOnce == true then
 						entry.forceOnce = false
+						clearedForceOnce = true
 					end
 					totalUnits = desiredQty
 					queuedItems[1] = {
@@ -2464,6 +2545,7 @@ function M.QueueRestocks(econKey, opts)
 				local entry = H.getItemEntry(st, row.itemID)
 				if entry and entry.forceOnce == true then
 					entry.forceOnce = false
+					clearedForceOnce = true
 				end
 			end
 			if row.status == M.STATUS.RESTOCK and row.queueQty > 0 then
@@ -2492,7 +2574,7 @@ function M.QueueRestocks(econKey, opts)
 				if isForcedQ then
 					for j = 1, #snap.rows do
 						local sr = snap.rows[j]
-						if H.queueEntryMatches(q, sr.spellID, sr.itemID) then
+						if H.queueEntryMatches(q, sr.spellID, sr.itemID, econ) then
 							if (sr.rawShortfall or 0) > 0 then
 								keep = true
 							end
@@ -2502,7 +2584,7 @@ function M.QueueRestocks(econKey, opts)
 				else
 					for j = 1, #activeRows do
 						local ar = activeRows[j]
-						if H.queueEntryMatches(q, ar.spellID, ar.itemID) then
+						if H.queueEntryMatches(q, ar.spellID, ar.itemID, econ) then
 							keep = true
 							break
 						end
@@ -2523,7 +2605,7 @@ function M.QueueRestocks(econKey, opts)
 			if row.isLongCD and desiredQty > cdCap then
 				desiredQty = cdCap
 			end
-			if row.onCooldown or (row.cdSharedGroup and H.isSharedGroupBusy(queue, row.cdSharedGroup, row.spellID, row.itemID, profMap)) then
+			if row.onCooldown or (row.cdSharedGroup and H.isSharedGroupBusy(queue, row.cdSharedGroup, row.spellID, row.itemID, profMap, econ)) then
 				skippedCooldown = skippedCooldown + 1
 			else
 				local rowForced = (row.forceOnce == true and row.rawShortfall < row.effMin)
@@ -2538,6 +2620,7 @@ function M.QueueRestocks(econKey, opts)
 				local entry = H.getItemEntry(st, row.itemID)
 				if entry and entry.forceOnce == true then
 					entry.forceOnce = false
+					clearedForceOnce = true
 				end
 				totalUnits = totalUnits + desiredQty
 				queuedItems[#queuedItems + 1] = {
@@ -2551,8 +2634,11 @@ function M.QueueRestocks(econKey, opts)
 		end
 	end
 
-	M._mutationRev = (M._mutationRev or 0) + 1
-	M.Invalidate(econ)
+	local queueMutated = (addedCount + updatedCount + prunedCount > 0) or clearedForceOnce
+	if queueMutated then
+		M._mutationRev = (M._mutationRev or 0) + 1
+		M.Invalidate(econ)
+	end
 
 	local result = {
 		econ = econ,
@@ -2569,10 +2655,12 @@ function M.QueueRestocks(econKey, opts)
 		items = queuedItems,
 	}
 
-	if type(opts.onQueueChanged) == "function" then
-		pcall(opts.onQueueChanged, result)
-	elseif opts.skipSync ~= true and ns.app and type(ns.app.syncUnifiedShoppingList) == "function" then
-		pcall(ns.app.syncUnifiedShoppingList)
+	if queueMutated then
+		if type(opts.onQueueChanged) == "function" then
+			pcall(opts.onQueueChanged, result)
+		elseif opts.skipSync ~= true and ns.app and type(ns.app.syncUnifiedShoppingList) == "function" then
+			pcall(ns.app.syncUnifiedShoppingList)
+		end
 	end
 
 	return result
@@ -2602,11 +2690,21 @@ function M.CollectQuickRefreshItems(econKey, opts)
 	local ids, seen = {}, {}
 	local entryIDs = {}
 	local entryByID = {}
+	local entryIsNumeric = {}
 	for rawKey, entry in pairs(st.items) do
-		local id = H.posInt(rawKey) or (type(entry) == "table" and H.posInt(entry.itemID) or nil)
-		if id and not entryByID[id] and type(entry) == "table" and not H.isSecret(entry) then
-			entryByID[id] = entry
-			entryIDs[#entryIDs + 1] = id
+		if type(entry) == "table" and not H.isSecret(entry) then
+			local id = H.posInt(rawKey) or H.posInt(entry.itemID)
+			if id then
+				local isNum = (type(rawKey) == "number" and rawKey == id)
+				if not entryByID[id] then
+					entryByID[id] = entry
+					entryIsNumeric[id] = isNum
+					entryIDs[#entryIDs + 1] = id
+				elseif isNum and not entryIsNumeric[id] then
+					entryByID[id] = entry
+					entryIsNumeric[id] = true
+				end
+			end
 		end
 	end
 	if #entryIDs == 0 then

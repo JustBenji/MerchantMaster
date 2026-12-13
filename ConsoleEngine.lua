@@ -159,6 +159,56 @@ function CE.ResetPerfMetrics()
 	perfState.bootPhases = {}
 end
 
+local MAX_RUNTIME_WARNINGS = 50
+local runtimeWarnings = {}
+
+function CE.RecordWarning(key, msg)
+	local k = asciiSafe(safeStr(key, "warning"))
+	local m = asciiSafe(safeStr(msg, ""))
+	if m == "" then m = k end
+	local at = (_G.time and _G.time()) or 0
+	for i = 1, #runtimeWarnings do
+		local w = runtimeWarnings[i]
+		if w.key == k then
+			w.msg = m
+			w.at = at
+			w.count = (w.count or 1) + 1
+			return w
+		end
+	end
+	if #runtimeWarnings >= MAX_RUNTIME_WARNINGS then
+		table.remove(runtimeWarnings, 1)
+	end
+	local entry = {
+		key = k,
+		msg = m,
+		at = at,
+		count = 1,
+	}
+	runtimeWarnings[#runtimeWarnings + 1] = entry
+	return entry
+end
+
+function CE.GetWarnings()
+	local out = {}
+	for i = 1, #runtimeWarnings do
+		local w = runtimeWarnings[i]
+		out[i] = {
+			key = w.key,
+			msg = w.msg,
+			at = w.at,
+			count = w.count or 1,
+		}
+	end
+	return out
+end
+
+function CE.ClearWarnings()
+	for i = #runtimeWarnings, 1, -1 do
+		runtimeWarnings[i] = nil
+	end
+end
+
 function CE.RecordTxTiming(kind, ms)
 	if ns._consolePerfOn ~= true then return end
 	local k = safeStr(kind, "UNKNOWN")
@@ -1194,6 +1244,9 @@ end
 local function redactIdentityText(text, redactCtx)
 	local out = tostring(text or "")
 	if not redactCtx or not redactCtx.enabled then return out end
+	out = out:gsub("%a:[/\\]+[Uu]sers[/\\]+[^%s\"'`|;,>]+", "[REDACTED_PATH]")
+	out = out:gsub("/[Uu]sers/[^%s\"'`|;,>]+", "[REDACTED_PATH]")
+	out = out:gsub("/[Hh]ome/[^%s\"'`|;,>]+", "[REDACTED_PATH]")
 	for _, needle in ipairs(redactCtx.needles or {}) do
 		if needle ~= "" then
 			out = out:gsub(needle:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"), "[REDACTED]")
@@ -1265,28 +1318,81 @@ function CE.BuildDebugBundle(opts)
 	local rawFirstName = asciiSafe(safeStr(charObj.firstName, ""))
 	local rawUnitName = asciiSafe(safeStr(_G.UnitName and _G.UnitName("player") or "", ""))
 	local rawRealmName = asciiSafe(safeStr(charObj.realm, (_G.GetRealmName and _G.GetRealmName()) or ""))
+	local REDACT_SKIP = {
+		["?"] = true, all = true, mine = true, none = true, unknown = true, default = true,
+		normal = true, hardcore = true, horde = true, alliance = true, neutral = true,
+		forever = true, era = true, season = true, classic = true, global = true,
+	}
 	local needleSeen, redactNeedles = {}, {}
 	local function addRedactNeedle(s)
-		if type(s) ~= "string" then return end
-		local clean = asciiSafe(s)
-		if #clean >= 3 and clean ~= "?" and clean ~= "all" and clean ~= "mine" and not needleSeen[clean] then
+		if not readable(s) or type(s) ~= "string" then return end
+		local clean = asciiSafe(s):gsub("^%s+", ""):gsub("%s+$", "")
+		local low = clean:lower()
+		if #clean >= 3 and not REDACT_SKIP[low] and not needleSeen[clean] then
 			needleSeen[clean] = true
 			redactNeedles[#redactNeedles + 1] = clean
 		end
 	end
-	addRedactNeedle(app and app.charKey or "")
+	local function addRedactCompositeKey(ck)
+		if not readable(ck) or type(ck) ~= "string" then return end
+		addRedactNeedle(ck)
+		for seg in ck:gmatch("[^%-]+") do
+			addRedactNeedle(seg)
+		end
+	end
+	addRedactCompositeKey(app and app.charKey or "")
 	addRedactNeedle(rawPlayerName)
 	addRedactNeedle(rawFirstName)
 	addRedactNeedle(rawUnitName)
 	addRedactNeedle(rawRealmName)
-	local charsTbl = type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.chars) == "table" and _G.MerchantMasterDB.chars or nil
+	local mmRoot = type(_G.MerchantMasterDB) == "table" and readable(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+	local charsTbl = mmRoot and type(mmRoot.chars) == "table" and mmRoot.chars or nil
 	if charsTbl and readable(charsTbl) then
 		for ck, cdata in pairs(charsTbl) do
-			if type(ck) == "string" then addRedactNeedle(ck) end
+			if type(ck) == "string" then addRedactCompositeKey(ck) end
 			if type(cdata) == "table" and readable(cdata) then
 				addRedactNeedle(cdata.name)
 				addRedactNeedle(cdata.firstName)
 				addRedactNeedle(cdata.realm)
+			end
+		end
+	end
+	local mailPresets = mmRoot and type(mmRoot.mailPresets) == "table" and mmRoot.mailPresets or nil
+	if mailPresets and readable(mailPresets) then
+		local function harvestPresetStrings(t, depth)
+			if depth > 4 or type(t) ~= "table" or not readable(t) then return end
+			for k, v in pairs(t) do
+				if readable(v) then
+					if type(v) == "string" then
+						addRedactCompositeKey(v)
+					elseif type(v) == "table" then
+						harvestPresetStrings(v, depth + 1)
+					end
+				end
+			end
+		end
+		harvestPresetStrings(mailPresets, 1)
+	end
+	local ldbRoot = type(_G.MerchantMasterLedgerDB) == "table" and readable(_G.MerchantMasterLedgerDB) and _G.MerchantMasterLedgerDB or nil
+	if ldbRoot then
+		for _, mapKey in ipairs({ "inventory", "snaps", "lots" }) do
+			local sub = type(ldbRoot[mapKey]) == "table" and ldbRoot[mapKey] or nil
+			if sub and readable(sub) then
+				for ck in pairs(sub) do
+					if type(ck) == "string" then addRedactCompositeKey(ck) end
+				end
+			end
+		end
+		local lStatsChars = type(ldbRoot.stats) == "table" and readable(ldbRoot.stats)
+			and type(ldbRoot.stats.chars) == "table" and ldbRoot.stats.chars or nil
+		if lStatsChars and readable(lStatsChars) then
+			for ck, cdata in pairs(lStatsChars) do
+				if type(ck) == "string" then addRedactCompositeKey(ck) end
+				if type(cdata) == "table" and readable(cdata) then
+					addRedactNeedle(cdata.name)
+					addRedactNeedle(cdata.firstName)
+					addRedactNeedle(cdata.realm)
+				end
 			end
 		end
 	end
@@ -1446,6 +1552,13 @@ function CE.BuildDebugBundle(opts)
 		if errCnt == 0 then
 			lines[#lines + 1] = "  LedgerErrors: 0"
 		end
+		lines[#lines + 1] = format("  RuntimeWarnings=%d", #runtimeWarnings)
+		for i = 1, #runtimeWarnings do
+			local w = runtimeWarnings[i]
+			lines[#lines + 1] = format("    [%s] %s (x%d): %s",
+				CE.FormatTimestamp(w.at), asciiSafe(w.key), w.count or 1,
+				redactIdentityText(asciiSafe(w.msg), redactCtx))
+		end
 		local plog = ldb and type(ldb.probe) == "table" and type(ldb.probe.log) == "table" and ldb.probe.log or {}
 		lines[#lines + 1] = format("  ProbeLogEntries=%d", #plog)
 		local startIdx = max(1, #plog - 49)
@@ -1505,24 +1618,41 @@ function CE.RunAction(actionKey, arg)
 		end
 		return { ok = false, message = "MarketScan.PackHistoryForSave unavailable." }
 	elseif actionKey == "forget_live_ah" then
-		if app then
-			if type(app.costs) == "table" then wipeTable(app.costs) end
-			if type(app.ahPrices) == "table" then wipeTable(app.ahPrices) end
-		end
-		if mmDB and type(mmDB.ahLots) == "table" and ns.MarketScan and ns.MarketScan.ActiveEconomyPrices then
-			local _, activeEcon = ns.MarketScan.ActiveEconomyPrices()
-			if activeEcon and type(mmDB.ahLots[activeEcon]) == "table" then
-				wipeTable(mmDB.ahLots[activeEcon])
+		if app and type(app.clearSavedAHPrices) == "function" then
+			app.clearSavedAHPrices()
+		else
+			if app then
+				if type(app.costs) == "table" then wipeTable(app.costs) end
+				if type(app.ahPrices) == "table" then wipeTable(app.ahPrices) end
 			end
+			if mmDB then
+				mmDB.lastRefreshAt = nil
+				if type(mmDB.ahLots) == "table" and ns.MarketScan and ns.MarketScan.ActiveEconomyPrices then
+					local _, activeEcon = ns.MarketScan.ActiveEconomyPrices()
+					if activeEcon and type(mmDB.ahLots[activeEcon]) == "table" then
+						wipeTable(mmDB.ahLots[activeEcon])
+					end
+				end
+			end
+			if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+			if app and app.refresh then app.refresh() end
 		end
-		if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-		if app and app.refresh then app.refresh() end
 		return { ok = true, message = "Cleared saved Live AH prices for active economy." }
 	elseif actionKey == "clear_seller_stats" then
 		if mmDB and type(mmDB.sellerStats) == "table" then
 			wipeTable(mmDB.sellerStats)
 		end
 		if app and app.invalidateRecipeStats then app.invalidateRecipeStats("sellers") end
+		if ns.DeepAnalysis and type(ns.DeepAnalysis.Invalidate) == "function" then
+			pcall(ns.DeepAnalysis.Invalidate)
+		end
+		if app and app.superListProvider and type(app.superListProvider.RepaintVisible) == "function" then
+			pcall(app.superListProvider.RepaintVisible)
+		end
+		if app and app.allItemsProvider and type(app.allItemsProvider.RepaintVisible) == "function" then
+			pcall(app.allItemsProvider.RepaintVisible)
+		end
+		if app and app.refresh then app.refresh() end
 		return { ok = true, message = "Cleared SellerStats cache." }
 	elseif actionKey == "clear_sniper_cache" then
 		local se = ns.SniperEngine
@@ -1537,6 +1667,10 @@ function CE.RunAction(actionKey, arg)
 		if mmDB and type(mmDB.sniper) == "table" then
 			mmDB.sniper.history = nil
 		end
+		if app and app.sniperProvider and type(app.sniperProvider.Refresh) == "function" then
+			pcall(app.sniperProvider.Refresh)
+		end
+		if app and app.refresh then app.refresh() end
 		return { ok = true, message = "Cleared Sniper session cache." }
 	elseif actionKey == "prune_ledger" then
 		if not storeMod or type(storeMod.PruneBefore) ~= "function" then
@@ -1562,7 +1696,7 @@ function CE.RunAction(actionKey, arg)
 	elseif actionKey == "queue_wealth_snapshot" then
 		local cap = ns.Analytics and ns.Analytics.Capture
 		if cap and type(cap.QueueWealthSnapshot) == "function" then
-			cap.QueueWealthSnapshot()
+			cap.QueueWealthSnapshot({ force = true })
 			return { ok = true, message = "Queued immediate wealth snapshot." }
 		end
 		return { ok = false, message = "Analytics Capture unavailable." }

@@ -544,6 +544,184 @@ do
 	check(capDB.ahPrices[ECON][990001] == nil and capDB.ahPrices[ECON][990006] == nil, "Oldest 6 items evicted by maxItems cap")
 	check(capDB.ahPrices[ECON][990007] ~= nil and capDB.ahPrices[ECON][990010] ~= nil, "Newest 4 items retained under maxItems cap")
 	check(capDB.ahLots[ECON][990001] == nil and capDB.ahLots[ECON][990010] ~= nil, "ahLots cascaded eviction matches ahPrices")
+
+	-- CORE-001, CORE-002, CORE-010, CORE-028 Phase-1 Regressions
+	-- 1) CORE-001: hoisted _ResolveItemAuctionLotQty & bucketed non-commodity item search uses lotQty (never 1/N unit price)
+	check(type(MS._ResolveItemAuctionLotQty) == "function" and MS._ResolveItemAuctionLotQty == MS.CartBuyer._ResolveItemAuctionLotQty,
+		"CORE-001: MarketScan._ResolveItemAuctionLotQty is hoisted and aliased on CartBuyer")
+	local origCAH10 = _G.C_AuctionHouse
+	local origCItem10 = _G.C_Item
+	local origAHF10 = _G.AuctionHouseFrame
+	local origSec10 = _G.issecretvalue
+	local testItem001 = 985001
+	_G.C_Item = {
+		GetItemMaxStackSizeByID = function(id) return id == testItem001 and 1 or nil end,
+		GetItemInfo = function() return nil end,
+	}
+	local bucketedItemKey = { itemID = testItem001, itemLevel = 0, itemSuffix = 0 }
+	_G.C_AuctionHouse = {
+		HasFullItemSearchResults = function() return true end,
+		GetNumItemSearchResults = function() return 1 end,
+		GetItemSearchResultInfo = function()
+			return { auctionID = 77001, itemKey = bucketedItemKey, buyoutAmount = 50000, quantity = 5, containsOwnerItem = false, totalNumberOfOwners = 5 }
+		end,
+		GetAuctionInfoByID = function(aid) return aid == 77001 and { auctionID = 77001, quantity = 1 } or nil end,
+	}
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	MS.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", bucketedItemKey)
+	local rec001 = db.ahPrices[ECON] and db.ahPrices[ECON][testItem001]
+	check(rec001 and rec001.price == 50000 and rec001.qty == 5 and rec001.absent == false,
+		"CORE-001: Bucketed 5x non-commodity item at 50000c/lot records unit price 50000 (not 10000) and supply qty=5")
+
+	-- 2) CORE-010: RecordLiveItemPrice explicit itemWide=false preserved, bid-only q>0 absent=false, non-itemWide 0-qty refuses to wipe positive quote or write false absent on unseen item
+	local testItem010 = 985010
+	MS.RecordLiveItemPrice(testItem010, 40000, 3, { itemWide = true, deferInvalidate = true })
+	check(db.ahPrices[ECON][testItem010].itemWide == true, "CORE-010: itemWide=true recorded")
+	MS.RecordLiveItemPrice(testItem010, 38000, 2, { itemWide = false, deferInvalidate = true })
+	check(db.ahPrices[ECON][testItem010].itemWide == false and db.ahPrices[ECON][testItem010].price == 38000,
+		"CORE-010: explicit itemWide=false overrides previous itemWide=true")
+	local wiped010 = MS.RecordLiveItemPrice(testItem010, nil, 0, { itemWide = false, deferInvalidate = true })
+	check(wiped010 == false and db.ahPrices[ECON][testItem010].absent == false and db.ahPrices[ECON][testItem010].price == 38000,
+		"CORE-010: non-itemWide 0-qty scan refuses to overwrite positive quote with absent=true")
+	MS.RecordLiveItemPrice(testItem010, nil, 4, { itemWide = true, deferInvalidate = true })
+	check(db.ahPrices[ECON][testItem010].absent == false and db.ahPrices[ECON][testItem010].qty == 4 and db.ahPrices[ECON][testItem010].price == nil,
+		"CORE-010: bid-only q=4 price=nil sets absent=false while preserving lastPrice")
+
+	-- CORE-010 Rework #2: unseen non-itemWide 0-qty never writes false absent; itemWide false->true upgrade marks changed=true;
+	-- recordOrderBookLots blocks non-itemWide 0-result prev==nil AND allows non-itemWide sole-seller/bid-only (totalQty==0, mQty>0)
+	local unseenItem010 = 985110
+	db.ahPrices[ECON][unseenItem010] = nil
+	local wroteUnseen010 = MS.RecordLiveItemPrice(unseenItem010, nil, 0, { itemWide = false, deferInvalidate = true })
+	check(wroteUnseen010 == false and db.ahPrices[ECON][unseenItem010] == nil,
+		"CORE-010 rework: RecordLiveItemPrice refuses to create absent=true on unseen item when itemWide=false")
+	local upgradeItem010 = 985111
+	MS.RecordLiveItemPrice(upgradeItem010, 5000, 2, { itemWide = false, deferInvalidate = true })
+	local upgraded010 = MS.RecordLiveItemPrice(upgradeItem010, 5000, 2, { itemWide = true, deferInvalidate = true })
+	check(upgraded010 == true and db.ahPrices[ECON][upgradeItem010].itemWide == true,
+		"CORE-010 rework: RecordLiveItemPrice treats itemWide false->true transition at same stamp as changed=true")
+
+	local origAhVariants10 = db.ahVariants
+	db.ahVariants = { [ECON] = { [985112] = true, [985113] = true } }
+	db.ahPrices[ECON][985112] = nil
+	local zeroVarKey = { itemID = 985112, itemLevel = 0, itemSuffix = 0 }
+	_G.C_AuctionHouse = {
+		HasFullItemSearchResults = function() return true end,
+		GetNumItemSearchResults = function() return 0 end,
+		GetItemSearchResultInfo = function() return nil end,
+	}
+	MS.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", zeroVarKey)
+	check(db.ahPrices[ECON][985112] == nil,
+		"CORE-010 rework: recordOrderBookLots ignores non-itemWide 0-result scan when prev==nil")
+
+	db.ahPrices[ECON][985113] = { price = 10000, lastPrice = 10000, lastAt = freshTs - 60, qty = 5, absent = false, at = freshTs - 60, itemWide = false }
+	db.ahLots[ECON][985113] = { at = freshTs - 60, lots = { { price = 10000, qty = 5 } } }
+	local soleSellerKey = { itemID = 985113, itemLevel = 0, itemSuffix = 0 }
+	_G.C_Item = {
+		GetItemMaxStackSizeByID = function(id) return id == 985113 and 1 or nil end,
+		GetItemInfo = function() return nil end,
+	}
+	_G.C_AuctionHouse = {
+		HasFullItemSearchResults = function() return true end,
+		GetNumItemSearchResults = function() return 1 end,
+		GetItemSearchResultInfo = function()
+			return { auctionID = 77113, itemKey = soleSellerKey, buyoutAmount = 25000, quantity = 2, containsOwnerItem = true, totalNumberOfOwners = 1 }
+		end,
+		GetAuctionInfoByID = function(aid) return aid == 77113 and { auctionID = 77113, quantity = 1 } or nil end,
+	}
+	MS.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", soleSellerKey)
+	local recSole = db.ahPrices[ECON][985113]
+	local lotsSole = db.ahLots[ECON][985113]
+	check(recSole and recSole.absent == false and recSole.price == 25000 and recSole.qty == 2 and recSole.itemWide == false
+		and lotsSole and type(lotsSole.lots) == "table" and #lotsSole.lots == 0,
+		"CORE-010 rework: recordOrderBookLots updates sole-seller (totalQty==0, mQty>0) and clears stale competitor lots even when itemWide=false")
+
+	-- CORE-010 Rework #1: finishMarketScan protects incomplete non-catalog entries, preserves bid-only non-catalog tracked entries, and marks truly missing tracked items absent
+	local origCTimer10 = _G.C_Timer
+	local origAhDaily10 = db.ahDaily
+	local origAhHistory10 = db.ahHistory
+	local origAhSnaps10 = db.ahSnapshots
+	db.ahDaily = { [ECON] = {} }
+	db.ahHistory = { [ECON] = {} }
+	db.ahSnapshots = { [ECON] = {} }
+	local incNonCatID = 985101
+	local bidNonCatID = 985102
+	local missNonCatID = 985103
+	local posNonCatID = 985104
+	db.ahPrices[ECON][incNonCatID] = { price = 12345, lastPrice = 12345, lastAt = freshTs - 300, qty = 6, absent = false, at = freshTs - 300, itemWide = true }
+	db.ahPrices[ECON][bidNonCatID] = { price = 22222, lastPrice = 22222, lastAt = freshTs - 300, qty = 2, absent = false, at = freshTs - 300, itemWide = true }
+	db.ahPrices[ECON][missNonCatID] = { price = 33333, lastPrice = 33333, lastAt = freshTs - 300, qty = 3, absent = false, at = freshTs - 300, itemWide = true }
+	db.ahPrices[ECON][posNonCatID] = { price = 9999, lastPrice = 9999, lastAt = freshTs - 300, qty = 1, absent = false, at = freshTs - 300, itemWide = true }
+	local secretPriceSentinel = {}
+	_G.issecretvalue = function(v) return v == secretPriceSentinel end
+	_G.C_Timer = {
+		NewTimer = function() return { Cancel = function() end } end,
+	}
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	local browseRows10 = {
+		{ itemKey = { itemID = incNonCatID, itemLevel = 0, itemSuffix = 0 }, totalQuantity = 5, minPrice = secretPriceSentinel },
+		{ itemKey = { itemID = bidNonCatID, itemLevel = 0, itemSuffix = 0 }, totalQuantity = 4, minPrice = 0 },
+		{ itemKey = { itemID = posNonCatID, itemLevel = 0, itemSuffix = 0 }, totalQuantity = 3, minPrice = 7700 },
+	}
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		SendBrowseQuery = function() end,
+		GetBrowseResults = function() return browseRows10 end,
+		HasFullBrowseResults = function() return true end,
+	}
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	local startedScan10 = app.refreshAllMarketValues()
+	check(startedScan10 == true, "CORE-010 rework: full browse scan starts for non-catalog finishMarketScan verification")
+	MS.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	local recInc10 = db.ahPrices[ECON][incNonCatID]
+	local recBid10 = db.ahPrices[ECON][bidNonCatID]
+	local recMiss10 = db.ahPrices[ECON][missNonCatID]
+	local recPos10 = db.ahPrices[ECON][posNonCatID]
+	local bidDaily10 = MS.ReadDaily(db.ahDaily[ECON][bidNonCatID])
+	check(recInc10 and recInc10.price == 12345 and recInc10.qty == 6 and recInc10.absent == false,
+		"CORE-010 rework: finishMarketScan leaves incomplete non-catalog entry untouched instead of wiping to absent")
+	check(recBid10 and recBid10.price == nil and recBid10.lastPrice == 22222 and recBid10.qty == 4 and recBid10.absent == false and recBid10.itemWide == true,
+		"CORE-010 rework: finishMarketScan records bid-only tracked non-catalog entry with price=nil, qty=4, absent=false, preserving lastPrice")
+	check(bidDaily10 and #bidDaily10 >= 1 and bidDaily10[#bidDaily10].lastQ == 4 and bidDaily10[#bidDaily10].maxQ == 4,
+		"CORE-010 rework: finishMarketScan records (0, 4) history/daily for bid-only tracked non-catalog entry")
+	check(recMiss10 and recMiss10.absent == true and recMiss10.qty == 0 and recMiss10.itemWide == true and recMiss10.lastPrice == 33333,
+		"CORE-010 rework: finishMarketScan marks truly absent non-catalog tracked item absent=true, qty=0, itemWide=true")
+	check(recPos10 and recPos10.price == 7700 and recPos10.qty == 3 and recPos10.absent == false and recPos10.itemWide == true,
+		"CORE-010 rework: finishMarketScan updates positive non-catalog tracked entry")
+	_G.C_Timer = origCTimer10
+	db.ahDaily = origAhDaily10
+	db.ahHistory = origAhHistory10
+	db.ahSnapshots = origAhSnaps10
+	db.ahVariants = origAhVariants10
+
+	-- 3) CORE-028: BuildLiveMacroFallback("auto") resolves sentinel, respects IsLocalSnapshotSuppressed, PruneStaleData prunes root numeric keys
+	local rootPruneDB = {
+		ahPrices = {
+			[991234] = { price = 100, lastPrice = 100, lastAt = oldTs, qty = 1, absent = false, at = oldTs },
+			[ECON] = { [freshID] = { price = 900, lastPrice = 900, lastAt = freshTs, qty = 5, absent = false, at = freshTs } },
+		},
+	}
+	local rootRemoved, rootStats = MS.PruneStaleData({ db = rootPruneDB, now = nowTs, maxAgeDays = 30, deferInvalidate = true })
+	check(rootRemoved == 1 and rootStats.prices == 1 and rootPruneDB.ahPrices[991234] == nil and rootPruneDB.ahPrices[ECON][freshID] ~= nil,
+		"CORE-028: PruneStaleData prunes root-level numeric legacy keys without disturbing economy tables")
+	local macroAuto = MS.BuildLiveMacroFallback("auto")
+	check(type(macroAuto) == "table" and macroAuto.d and macroAuto.d.all and (macroAuto.d.all.cur.itemCount or 0) > 0,
+		"CORE-028: BuildLiveMacroFallback('auto') resolves sentinel to active economy instead of indexing ahPrices['auto']")
+	local origSuppressFn = ns.IsLocalSnapshotSuppressed
+	local origSnapParsed28 = ns.snapshotParsed
+	local origAhPrices28 = db.ahPrices
+	db.ahPrices = { [ECON] = {} }
+	ns.snapshotParsed = { [ECON] = { [995555] = { minBuyout = 1234, qty = 5, updatedAt = freshTs } } }
+	ns.IsLocalSnapshotSuppressed = function() return true end
+	local macroSuppressed = MS.BuildLiveMacroFallback(ECON)
+	check(macroSuppressed and macroSuppressed.d and macroSuppressed.d.all and macroSuppressed.d.all.cur.itemCount == 0,
+		"CORE-028: BuildLiveMacroFallback respects IsLocalSnapshotSuppressed() and skips snapshotParsed")
+	ns.IsLocalSnapshotSuppressed = origSuppressFn
+	ns.snapshotParsed = origSnapParsed28
+	db.ahPrices = origAhPrices28
+	_G.C_AuctionHouse = origCAH10
+	_G.C_Item = origCItem10
+	_G.AuctionHouseFrame = origAHF10
+	_G.issecretvalue = origSec10
 end
 
 -- Cleanup restored state

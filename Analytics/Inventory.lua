@@ -76,6 +76,9 @@ local function notifyOwnershipChange(reason)
     if h.StockBookModel and type(h.StockBookModel.Invalidate) == "function" then
         pcall(h.StockBookModel.Invalidate)
     end
+    if h.StockPortfolioModel and type(h.StockPortfolioModel.Invalidate) == "function" then
+        pcall(h.StockPortfolioModel.Invalidate)
+    end
     local a = h.app
     if not a then return end
     local r = reason or "ownership"
@@ -85,10 +88,19 @@ local function notifyOwnershipChange(reason)
     if a.stockPortfolioProvider and type(a.stockPortfolioProvider.Invalidate) == "function" then
         pcall(a.stockPortfolioProvider.Invalidate, r)
     end
+    if a.watchlistProvider and type(a.watchlistProvider.Invalidate) == "function" then
+        pcall(a.watchlistProvider.Invalidate, r)
+    end
+    if a.armoryProvider and type(a.armoryProvider.OnWearContextChanged) == "function" then
+        pcall(a.armoryProvider.OnWearContextChanged, "ownership")
+    end
+    if a._minimized and h.MinimizedBar and type(h.MinimizedBar.MarkDirty) == "function" then
+        pcall(h.MinimizedBar.MarkDirty)
+    end
     local p = a.panel
     local shown = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p.IsShown and p:IsShown()))
     local effReason = (a.isAuctionCancelBusy and a.isAuctionCancelBusy()) and "auction_cancel" or r
-    local wants = (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio")
+    local wants = (a.activeTab == "stock_book" or a.activeTab == "stock_portfolio" or a.activeTab == "watchlist")
         and (type(a.tabAllowsRefresh) ~= "function" or a.tabAllowsRefresh(a.activeTab, effReason))
     if shown and not a._minimized and wants and type(a.scheduleRefresh) == "function" then
         pcall(a.scheduleRefresh, effReason)
@@ -542,14 +554,40 @@ end
 function Inventory.IsBankOpen()
     local cap = ns.Capture
     local h = host
-    local hasBankFrame = (_G.BankFrame ~= nil and type(_G.BankFrame.IsShown) == "function")
-    local bankFrameShown = false
-    if hasBankFrame then
-        local ok, shown = pcall(_G.BankFrame.IsShown, _G.BankFrame)
-        if ok and safe(shown) and shown == true then bankFrameShown = true end
-        if not bankFrameShown then return false end
+    local pim = _G.C_PlayerInteractionManager
+    local pimBankOpen = false
+    if type(pim) == "table" and type(pim.IsInteractingNpcOfType) == "function" then
+        local pit = _G.Enum and _G.Enum.PlayerInteractionType
+        local bankerTypes = { (pit and pit.Banker) or 8 }
+        if pit and pit.CharacterBanker then bankerTypes[#bankerTypes + 1] = pit.CharacterBanker end
+        for _, bt in ipairs(bankerTypes) do
+            local okP, resP = pcall(pim.IsInteractingNpcOfType, bt)
+            if okP and safe(resP) and resP == true then pimBankOpen = true; break end
+        end
     end
-    local flagged = (cap and cap._bankOpen == true) or (h and h.app and h.app.atBank == true) or bankFrameShown
+    local bf = _G.BankFrame
+    local hasBankFrame = (bf ~= nil and type(bf.IsShown) == "function")
+    local bankFrameShown = false
+    local bankFrameSuppressed = false
+    if hasBankFrame then
+        local ok, shown = pcall(bf.IsShown, bf)
+        if ok and safe(shown) and shown == true then bankFrameShown = true end
+        if not bankFrameShown then
+            if type(bf.IsEventRegistered) == "function" then
+                local okReg, reg = pcall(bf.IsEventRegistered, bf, "BANKFRAME_OPENED")
+                if okReg and safe(reg) and reg == false then bankFrameSuppressed = true end
+            end
+            if not bankFrameSuppressed and type(bf.GetParent) == "function" then
+                local okPar, parent = pcall(bf.GetParent, bf)
+                if okPar and parent and safe(parent) and parent ~= _G.UIParent and type(parent.IsShown) == "function" then
+                    local okPS, pShown = pcall(parent.IsShown, parent)
+                    if okPS and safe(pShown) and pShown == false then bankFrameSuppressed = true end
+                end
+            end
+            if not bankFrameSuppressed and not pimBankOpen then return false end
+        end
+    end
+    local flagged = (cap and cap._bankOpen == true) or (h and h.app and h.app.atBank == true) or bankFrameShown or pimBankOpen
     if not flagged then return false end
     local c = _G.C_Container
     local slotFn = (c and c.GetContainerNumSlots) or _G.GetContainerNumSlots
@@ -1055,7 +1093,8 @@ function Inventory.ScanCurrentChar(opts)
     if store and store.CurrentCharAndEcon then currentChar, currentEcon = store.CurrentCharAndEcon() end
     local char = opts.char or currentChar
     if type(char) ~= "string" or char == "" then return nil end
-    local econ = opts.econ or currentEcon or charEconomy(char)
+    local isCurrentChar = (currentChar == nil) or (char == currentChar)
+    local econ = opts.econ or (isCurrentChar and currentEcon) or charEconomy(char) or currentEcon
     local root = db(); local inv = ensure(root, "inventory")
     if type(root.inTransitMail)=="table" then for i=#root.inTransitMail,1,-1 do local e=root.inTransitMail[i]; if type(e)~="table" or (tonumber(e.expiresAt) or 0)<=now() then table.remove(root.inTransitMail,i) end end end
     local existing = inv[char]
@@ -1067,13 +1106,21 @@ function Inventory.ScanCurrentChar(opts)
         bags, boundBags = counts(opts.bags), counts(opts.boundBags)
     elseif opts.bags then
         bags = counts(opts.bags)
-        local _, bOut, _, inc = scanContainerIndices(bagIDs, true)
-        boundBags = inc and counts(prior.boundBags) or bOut
+        if isCurrentChar then
+            local _, bOut, _, inc = scanContainerIndices(bagIDs, true)
+            boundBags = inc and counts(prior.boundBags) or bOut
+        else
+            boundBags = counts(prior.boundBags)
+        end
     elseif opts.boundBags then
-        local bItems, _, _, inc = scanContainerIndices(bagIDs, false)
-        bags = inc and counts(prior.bags) or bItems
+        if isCurrentChar then
+            local bItems, _, _, inc = scanContainerIndices(bagIDs, false)
+            bags = inc and counts(prior.bags) or bItems
+        else
+            bags = counts(prior.bags)
+        end
         boundBags = counts(opts.boundBags)
-    else
+    elseif isCurrentChar then
         local bItems, bOut, _, inc = scanContainerIndices(bagIDs, true)
         if inc then
             if not existing and not legacy then return nil end
@@ -1081,10 +1128,16 @@ function Inventory.ScanCurrentChar(opts)
         else
             bags, boundBags = bItems, bOut
         end
+    else
+        if not existing and not legacy and not opts.bank and not opts.mail and not opts.gear and not opts.boundBank and not opts.faction then
+            return nil
+        end
+        bags, boundBags = counts(prior.bags), counts(prior.boundBags)
     end
-    local gear=opts.gear and counts(opts.gear) or (opts.skipGear and prior.gear and counts(prior.gear)) or {}
-    if not opts.gear and not opts.skipGear and _G.GetInventoryItemID then for slot=1,19 do local id=_G.GetInventoryItemID("player",slot); if safe(id) and tonumber(id) and id>0 then gear[tonumber(id)]=(gear[tonumber(id)] or 0)+1 end end end
-    local faction; if _G.UnitFactionGroup then local token,value=_G.UnitFactionGroup("player"); if safe(token) and type(token)=="string" then faction=token elseif safe(value) and type(value)=="string" then faction=value end end
+    local gear=opts.gear and counts(opts.gear) or ((opts.skipGear or not isCurrentChar) and prior.gear and counts(prior.gear)) or {}
+    if isCurrentChar and not opts.gear and not opts.skipGear and _G.GetInventoryItemID then for slot=1,19 do local id=_G.GetInventoryItemID("player",slot); if safe(id) and tonumber(id) and id>0 then gear[tonumber(id)]=(gear[tonumber(id)] or 0)+1 end end end
+    local faction
+    if isCurrentChar and _G.UnitFactionGroup then local token,value=_G.UnitFactionGroup("player"); if safe(token) and type(token)=="string" then faction=token elseif safe(value) and type(value)=="string" then faction=value end end
     local result = { updatedAt=now(), econ=econ, faction=opts.faction or faction or prior.faction, bags=bags, bank=counts(prior.bank), bankAt=prior.bankAt, mail=counts(prior.mail), mailAt=prior.mailAt, mailGold=prior.mailGold, gear=gear, boundBags=boundBags, boundBank=counts(opts.boundBank or prior.boundBank) }
     if opts.bank then result.bank=counts(opts.bank); result.bankAt=now() end
     if opts.mail then result.mail=counts(opts.mail); result.mailAt=now() end
@@ -2007,6 +2060,16 @@ do
         return table.concat(lines, "\n")
     end
 
+    local function isTransitStuckAfterMail(tr, invSnap, matchesTransitChar)
+        if type(tr) ~= "table" or not invSnap or not matchesTransitChar(tr.toChar) then return false end
+        local mailAt = tonumber(invSnap.mailAt) or 0
+        local sentAt = tonumber(tr.sentAt) or 0
+        if tr.fromChar == "Auction House" then
+            return mailAt > 0 and (mailAt - sentAt) >= 3600
+        end
+        return mailAt > sentAt
+    end
+
     function Inventory.AnalyzePortfolio(opts)
         opts = opts or {}
         local store = ns.Store
@@ -2016,15 +2079,16 @@ do
         local curChar, curEcon = "Normal-Horde-Forever-Player", "Normal-Horde"
         if store and store.CurrentCharAndEcon then curChar, curEcon = store.CurrentCharAndEcon() end
         local char = opts.char or curChar
-        local econ = opts.econ or curEcon or charEconomy(char)
+        local isCurrentChar = (char == curChar)
+        local econ = opts.econ or (isCurrentChar and curEcon) or charEconomy(char) or curEcon
         local ts = tonumber(opts.now) or now()
         local bankOpen
-        if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) else bankOpen = Inventory.IsBankOpen() end
+        if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) elseif isCurrentChar then bankOpen = Inventory.IsBankOpen() else bankOpen = false end
 
-        local liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete
+        local liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete = {}, {}, 0, false
         if type(opts.liveBags) == "table" then
             liveBags, liveBoundBags, liveBagSlots = counts(opts.liveBags), counts(opts.liveBoundBags), 1
-        else
+        elseif isCurrentChar then
             liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete = scanContainerIndices(getBagContainerIDs(), true)
             if liveBagsIncomplete then liveBagSlots = 0 end
         end
@@ -2032,12 +2096,17 @@ do
         if bankOpen then
             if type(opts.liveBank) == "table" then
                 liveBank, liveBoundBank, liveBankSlots = counts(opts.liveBank), counts(opts.liveBoundBank), 1
-            else
+            elseif isCurrentChar then
                 liveBank, liveBoundBank, liveBankSlots, liveBankIncomplete = scanContainerIndices(getBankContainerIDs(), true)
                 if liveBankSlots == 0 or liveBankIncomplete then bankOpen = false end
+            else
+                bankOpen = false
             end
         end
-        local liveGear, liveGearSlots = scanLiveGearByID(opts)
+        local liveGear, liveGearSlots = nil, 0
+        if type(opts.liveGear) == "table" or isCurrentChar then
+            liveGear, liveGearSlots = scanLiveGearByID(opts)
+        end
 
         local findings = {}
         local summary = { totalIssues = 0, error = 0, warn = 0, info = 0, duplicates = 0, drift = 0, stale = 0, ledger = 0 }
@@ -2362,28 +2431,40 @@ do
         end
 
         -- 5. [STALE_LOT] & [STALE_TRANSIT]
-        local lotsByItem = (type(root.lots) == "table" and type(root.lots[char]) == "table") and root.lots[char] or {}
-        for id, lots in pairs(lotsByItem) do
-            local staleQty, oldestAge = 0, 0
-            if type(lots) == "table" then
-                for _, lot in ipairs(lots) do
-                    if type(lot) == "table" then
-                        local postedAt = tonumber(lot.postedAt) or 0
-                        local age = postedAt > 0 and (ts - postedAt) or 0
-                        if age > 48 * 3600 then
-                            staleQty = staleQty + (tonumber(lot.qty) or 0)
-                            if age > oldestAge then oldestAge = age end
+        do
+            local lotsRoot = type(root.lots) == "table" and root.lots or nil
+            if lotsRoot then
+                local lotCharKeys = {}
+                for cKey in pairs(lotsRoot) do lotCharKeys[#lotCharKeys + 1] = cKey end
+                table.sort(lotCharKeys)
+                for _, cKey in ipairs(lotCharKeys) do
+                    local lotsByItem = lotsRoot[cKey]
+                    if type(lotsByItem) == "table" and charEconomy(cKey) == econ then
+                        for id, lots in pairs(lotsByItem) do
+                            local staleQty, oldestAge = 0, 0
+                            if type(lots) == "table" then
+                                for _, lot in ipairs(lots) do
+                                    if type(lot) == "table" then
+                                        local postedAt = tonumber(lot.postedAt) or 0
+                                        local age = postedAt > 0 and (ts - postedAt) or 0
+                                        if age > OWNED_AUCTION_TTL_SEC then
+                                            staleQty = staleQty + (tonumber(lot.qty) or 0)
+                                            if age > oldestAge then oldestAge = age end
+                                        end
+                                    end
+                                end
+                            end
+                            if staleQty > 0 then
+                                push({
+                                    severity = "warn", code = "STALE_LOT", char = cKey, itemID = tonumber(id), name = itemNameOf(id), category = "listed",
+                                    storedQty = staleQty,
+                                    reason = string.format("Open AH lot on %s (%dx) posted %dh ago exceeds 52h max auction TTL - likely expired/sold offline and double-counted",
+                                        shortPlayerName(cKey, hostChars), staleQty, math.floor(oldestAge / 3600)),
+                                })
+                            end
                         end
                     end
                 end
-            end
-            if staleQty > 0 then
-                push({
-                    severity = "warn", code = "STALE_LOT", char = char, itemID = tonumber(id), name = itemNameOf(id), category = "listed",
-                    storedQty = staleQty,
-                    reason = string.format("Open AH lot (%dx) posted %dh ago exceeds 48h max auction duration - likely expired/sold offline and double-counted",
-                        staleQty, math.floor(oldestAge / 3600)),
-                })
             end
         end
         do
@@ -2418,7 +2499,7 @@ do
         for _, tr in ipairs(type(root.inTransitMail) == "table" and root.inTransitMail or {}) do
             if type(tr) == "table" and (not tr.econ or tr.econ == econ) then
                 local expired = (tonumber(tr.expiresAt) or 0) <= ts
-                local stuckAfterMail = matchesTransitChar(tr.toChar) and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
+                local stuckAfterMail = isTransitStuckAfterMail(tr, invSnap, matchesTransitChar)
                 if expired or stuckAfterMail then
                     for id, qty in pairs(type(tr.items) == "table" and tr.items or {}) do
                         if (tonumber(qty) or 0) > 0 then
@@ -2608,20 +2689,28 @@ do
         end
 
         local store = ns.Store
+        local targetHost = type(hostChars[char]) == "table" and hostChars[char] or nil
+        local targetGuid = targetHost and safe(targetHost.guid) and type(targetHost.guid) == "string" and targetHost.guid ~= "" and targetHost.guid or nil
         local aliases = {}
         for k in pairs(allKeys) do
             if k ~= char and charEconomy(k) == econ and shortPlayerName(k, hostChars):lower() == targetShort then
-                aliases[#aliases + 1] = k
+                local declined = store and type(store.IsCharMergeDeclined) == "function" and store.IsCharMergeDeclined(k)
+                local otherHost = type(hostChars[k]) == "table" and hostChars[k] or nil
+                local otherGuid = otherHost and safe(otherHost.guid) and type(otherHost.guid) == "string" and otherHost.guid ~= "" and otherHost.guid or nil
+                local distinctGuid = (targetGuid ~= nil and otherGuid ~= nil and targetGuid ~= otherGuid)
+                if not declined and not distinctGuid then
+                    aliases[#aliases + 1] = k
+                end
             end
         end
         table.sort(aliases)
         for _, otherKey in ipairs(aliases) do
-            local merged = false
-            if store and store.MergeCharKey then
+            if store and type(store.MergeCharKey) == "function" then
                 local okM = store.MergeCharKey(otherKey, char, hostChars)
-                if okM == true then merged = true end
-            end
-            if not merged then
+                if okM == true then
+                    removed[#removed + 1] = otherKey
+                end
+            else
                 if type(root.snaps) == "table" and type(root.snaps[otherKey]) == "table" then
                     local dstSnaps = ensure(ensure(root, "snaps"), char)
                     for day, snap in pairs(root.snaps[otherKey]) do
@@ -2664,8 +2753,8 @@ do
                     end
                 end
                 purgeKey(otherKey)
+                removed[#removed + 1] = otherKey
             end
-            removed[#removed + 1] = otherKey
         end
         return removed
     end
@@ -2679,10 +2768,11 @@ do
         local curChar, curEcon = "Normal-Horde-Forever-Player", "Normal-Horde"
         if store and store.CurrentCharAndEcon then curChar, curEcon = store.CurrentCharAndEcon() end
         local char = opts.char or curChar
-        local econ = opts.econ or curEcon or charEconomy(char)
+        local isCurrentChar = (char == curChar)
+        local econ = opts.econ or (isCurrentChar and curEcon) or charEconomy(char) or curEcon
         local ts = tonumber(opts.now) or now()
         local bankOpen
-        if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) else bankOpen = Inventory.IsBankOpen() end
+        if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) elseif isCurrentChar then bankOpen = Inventory.IsBankOpen() else bankOpen = false end
 
         local before = Inventory.AnalyzePortfolio({ char = char, econ = econ, bankOpen = bankOpen, now = ts, liveBags = opts.liveBags, liveBoundBags = opts.liveBoundBags, liveBank = opts.liveBank, liveBoundBank = opts.liveBoundBank, liveGear = opts.liveGear })
         local actions = {}
@@ -2730,7 +2820,10 @@ do
         local h = host
         local hostChar = (h and h.app and h.app.charKey == char and type(h.app.char) == "table" and h.app.char)
             or (type(hostDB.chars) == "table" and type(hostDB.chars[char]) == "table" and hostDB.chars[char]) or nil
-        local liveGear, liveGearSlots = scanLiveGearByID(opts)
+        local liveGear, liveGearSlots = nil, 0
+        if type(opts.liveGear) == "table" or isCurrentChar then
+            liveGear, liveGearSlots = scanLiveGearByID(opts)
+        end
         local function syncHostGear()
             if type(hostChar) ~= "table" or liveGearSlots <= 0 then return end
             if type(opts.liveGear) == "table" then
@@ -2739,7 +2832,7 @@ do
                     if q > 0 then local nm = itemNameOf(id); g[nm] = (g[nm] or 0) + q end
                 end
                 hostChar.gear = g
-            elseif h and h.app and h.app.scanGear then
+            elseif isCurrentChar and h and h.app and h.app.scanGear then
                 pcall(h.app.scanGear)
             end
         end
@@ -2747,7 +2840,7 @@ do
             Inventory.ScanCurrentChar({ char = char, econ = econ, bags = opts.liveBags, boundBags = opts.liveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0) })
             syncHostGear()
             actions[#actions + 1] = liveGearSlots > 0 and "Rescanned live bags and gear into DB.inventory" or "Rescanned live bags into DB.inventory"
-        else
+        elseif isCurrentChar then
             local bagNames, boundBagNames, bagIDs, boundBagIDs, bagSlots, bagInc = scanLiveBagsByName()
             if bagSlots > 0 and not bagInc then
                 Inventory.ScanCurrentChar({ char = char, econ = econ, bags = bagIDs, boundBags = boundBagIDs, gear = liveGear, skipGear = (liveGearSlots == 0) })
@@ -2768,6 +2861,12 @@ do
                 syncHostGear()
                 actions[#actions + 1] = "Rescanned live equipped gear"
             end
+        elseif liveGearSlots > 0 and liveGear then
+            local inv = ensure(root, "inventory")
+            local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+            snap.gear = counts(liveGear); snap.updatedAt = ts; inv[char] = snap
+            syncHostGear()
+            actions[#actions + 1] = "Updated equipped gear snapshot"
         end
 
         -- 2. Live bank rescan ONLY when bank is verified open (NEVER wipe when closed!)
@@ -2780,7 +2879,7 @@ do
                 snap.bankAt = ts; snap.updatedAt = ts; snap.econ = econ
                 inv[char] = snap
                 actions[#actions + 1] = "Rescanned live bank (Bank Open)"
-            else
+            elseif isCurrentChar then
                 local bankNames, boundBankNames, bankIDs, boundBankIDs, bankSlots, bankInc = scanLiveBankByName()
                 if bankSlots > 0 and not bankInc then
                     local inv = ensure(root, "inventory")
@@ -2799,6 +2898,9 @@ do
                     bankOpen = false
                     actions[#actions + 1] = "Preserved stored bank snapshot (bank slots unreadable)"
                 end
+            else
+                bankOpen = false
+                actions[#actions + 1] = "Preserved stored bank snapshot (offline character)"
             end
         else
             -- Backfill empty DB.inventory.bank from hostChar.bank without ever wiping
@@ -2840,19 +2942,34 @@ do
             for i = #root.inTransitMail, 1, -1 do
                 local tr = root.inTransitMail[i]
                 local expired = type(tr) == "table" and (tonumber(tr.expiresAt) or 0) <= ts
-                local stuck = type(tr) == "table" and matchesTransitChar(tr.toChar) and invSnap and (tonumber(invSnap.mailAt) or 0) > (tonumber(tr.sentAt) or 0)
+                local stuck = isTransitStuckAfterMail(tr, invSnap, matchesTransitChar)
                 if expired then
                     table.remove(root.inTransitMail, i)
                     prunedTransit = prunedTransit + 1
                 elseif stuck then
                     local anyStillInMail = false
-                    for id, qty in pairs(type(tr.items) == "table" and tr.items or {}) do
-                        if (tonumber(qty) or 0) > 0 and invSnap and type(invSnap.mail) == "table" and (tonumber(invSnap.mail[tonumber(id)]) or 0) > 0 then
-                            anyStillInMail = true; break
+                    local clearedTakenItems = false
+                    if type(tr.items) == "table" then
+                        local toClear = {}
+                        for id, qty in pairs(tr.items) do
+                            local numQty = tonumber(qty) or 0
+                            local numID = tonumber(id)
+                            local stillInMail = numQty > 0 and numID and invSnap and type(invSnap.mail) == "table" and (tonumber(invSnap.mail[numID]) or 0) > 0
+                            if stillInMail then
+                                anyStillInMail = true
+                            else
+                                toClear[#toClear + 1] = id
+                            end
+                        end
+                        for _, k in ipairs(toClear) do
+                            tr.items[k] = nil
+                            clearedTakenItems = true
                         end
                     end
                     if not anyStillInMail and (tonumber(tr.money) or 0) <= 0 then
                         table.remove(root.inTransitMail, i)
+                        prunedTransit = prunedTransit + 1
+                    elseif clearedTakenItems then
                         prunedTransit = prunedTransit + 1
                     end
                 end
@@ -2862,24 +2979,32 @@ do
             end
         end
 
-        if opts.pruneStaleLots ~= false and type(root.lots) == "table" and type(root.lots[char]) == "table" then
+        if opts.pruneStaleLots ~= false and type(root.lots) == "table" then
             local prunedLotUnits = 0
-            for _, lots in pairs(root.lots[char]) do
-                if type(lots) == "table" then
-                    for i = #lots, 1, -1 do
-                        local lot = lots[i]
-                        if type(lot) == "table" then
-                            local postedAt = tonumber(lot.postedAt) or 0
-                            if postedAt > 0 and (ts - postedAt) > 52 * 3600 then
-                                prunedLotUnits = prunedLotUnits + (tonumber(lot.qty) or 0)
-                                table.remove(lots, i)
+            for cKey, charLots in pairs(root.lots) do
+                if type(charLots) == "table" and charEconomy(cKey) == econ then
+                    local charPruned = 0
+                    for _, lots in pairs(charLots) do
+                        if type(lots) == "table" then
+                            for i = #lots, 1, -1 do
+                                local lot = lots[i]
+                                if type(lot) == "table" then
+                                    local postedAt = tonumber(lot.postedAt) or 0
+                                    if postedAt > 0 and (ts - postedAt) > OWNED_AUCTION_TTL_SEC then
+                                        charPruned = charPruned + (tonumber(lot.qty) or 0)
+                                        table.remove(lots, i)
+                                    end
+                                end
                             end
                         end
+                    end
+                    if charPruned > 0 then
+                        prunedLotUnits = prunedLotUnits + charPruned
+                        if store and store.UpdateTodayListedSnap then store.UpdateTodayListedSnap(cKey) end
                     end
                 end
             end
             if prunedLotUnits > 0 then
-                if store and store.UpdateTodayListedSnap then store.UpdateTodayListedSnap(char) end
                 actions[#actions + 1] = string.format("Pruned %d stale open AH lot unit(s) older than 52h", prunedLotUnits)
             end
         end

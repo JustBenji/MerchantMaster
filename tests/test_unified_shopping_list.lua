@@ -1348,6 +1348,48 @@ do
 	app.clearUnifiedShoppingList()
 	if ns.Theme.SetSkin then ns.Theme.SetSkin(prevSkin) end
 	if ns.Theme.SetMode then ns.Theme.SetMode(prevMode) end
+
+	-- 19. CORE-020 & CORE-032: Empty-cart sync sig reset, Forged live mode/diplomacy, clearCraftingOrderQueue hidden sync, duplicate recipe unqueue + string meta
+	app.clearUnifiedShoppingList()
+	app.adjustItemShoppingQty(2589, 5, { sourceLabel = "Test" })
+	app.syncUnifiedShoppingList()
+	check(#(app.rawUnifiedShoppingRows or {}) > 0, "CORE-020: initial item sync populates shopping rows")
+	app.clearUnifiedShoppingList()
+	check(app._shoppingSyncSig == nil, "CORE-020: clearing cart resets app._shoppingSyncSig")
+	app.adjustItemShoppingQty(2589, 5, { sourceLabel = "Test" })
+	app.ensureShoppingListSynced()
+	check(#(app.rawUnifiedShoppingRows or {}) > 0, "CORE-020: re-adding identical item+qty after empty cart re-syncs rows")
+	app.clearUnifiedShoppingList()
+
+	local savedFMode, savedFHum = MerchantMasterDB.forgedMode, MerchantMasterDB.forgedHumanDiplomacy
+	MerchantMasterDB.forgedMode = "banked"
+	MerchantMasterDB.forgedHumanDiplomacy = false
+	app.adjustForgedTurnInQueue({ crateID = 211365 }, 1)
+	local fq = MerchantMasterDB.forgedTurnInQueue and MerchantMasterDB.forgedTurnInQueue[1]
+	check(type(fq) == "table" and fq.crateID == 211365 and fq.forgedMode == "banked" and fq.humanDiplomacy == false,
+		"CORE-020: adjustForgedTurnInQueue honors live forgedMode and explicit false humanDiplomacy")
+	app.adjustForgedTurnInQueue({ crateID = 211365 }, -1)
+	check(MerchantMasterDB.forgedTurnInQueue == nil or #MerchantMasterDB.forgedTurnInQueue == 0,
+		"CORE-020: adjustForgedTurnInQueue removes entry at 0")
+	MerchantMasterDB.forgedMode, MerchantMasterDB.forgedHumanDiplomacy = savedFMode, savedFHum
+
+	app.panel:Hide()
+	modal:Hide()
+	MerchantMasterDB.craftOrderQueue = {
+		{ spellID = 7257, outputItemID = 6049, prof = "alchemy", qty = 1, econ = "Normal-Horde" },
+		{ spellID = 7257, outputItemID = 6049, prof = "alchemy", qty = 2, econ = "Normal-Horde" },
+	}
+	app.syncUnifiedShoppingList()
+	check(#(app.activeShoppingRows or {}) > 0, "CORE-020/032: duplicate craftOrderQueue entries synced")
+	local leftQty = app.adjustRecipeShoppingQty({ spellID = 7257, outputItemID = 6049, prof = "alchemy", numMade = 1 }, -2, "Darkmoon Tickets")
+	check(leftQty == 1, "CORE-032: adjustRecipeShoppingQty(d<0) deducts across duplicate craftOrderQueue entries (got " .. tostring(leftQty) .. ")")
+	app.adjustRecipeShoppingQty({ spellID = 7257, outputItemID = 6049, prof = "alchemy", numMade = 1 }, 1, "Darkmoon Tickets")
+	local q0 = MerchantMasterDB.craftOrderQueue and MerchantMasterDB.craftOrderQueue[1]
+	check(q0 and q0.sourceLabel == "Darkmoon Tickets", "CORE-032: string meta sets entry.sourceLabel")
+	app.clearCraftingOrderQueue()
+	check(#(app.activeShoppingRows or {}) == 0 and app.ui._basketSummary and app.ui._basketSummary.count == 0,
+		"CORE-020: clearCraftingOrderQueue clears activeShoppingRows and _basketSummary while panel & shopModal are hidden")
+	app.clearUnifiedShoppingList()
 end
 
 -- Restore hooks

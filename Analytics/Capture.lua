@@ -8,6 +8,7 @@ end
 
 local Capture = {}; ns.Capture = Capture
 local Store,Model=ns.Store,ns.Model
+local unpackFn=unpack or table.unpack
 local hasSecret
 local function ensureTable(t,k) t[k]=type(t[k])=="table" and t[k] or {}; return t[k] end
 local function nowSec() local v=_G.time and _G.time(); if not hasSecret(v) and tonumber(v) then return tonumber(v) end; return (os and os.time and os.time()) or 0 end
@@ -188,7 +189,7 @@ local function hook(target,key,kind,fn)
         local original=target[key]
         local function pack(...) return {n=select("#",...),...} end
         target[key]=function(...)
-            local result=pack(original(...)); callback(...); return unpack(result,1,result.n)
+            local result=pack(original(...)); callback(...); return unpackFn(result,1,result.n)
         end
     end
     registry[key]=target[key]
@@ -203,7 +204,7 @@ local function installBeforeHook(target,key,fn)
     local token=tostring(target)..":"..key
     local entry=ws3.offlineBeforeHooks[token]
     if type(entry)=="table" and target[key]==entry.wrapper then entry.callback=fn; return end
-    local original=target[key]; local unpackFn=unpack or table.unpack
+    local original=target[key]
     entry={callback=fn}
     local function pack(...) return {n=select("#",...),...} end
     entry.wrapper=function(...)
@@ -248,7 +249,7 @@ local function installMailPreHook(key,dispatchField)
         local res=pack(original(...))
         if cur and cur._confirmMail then safeCall("MAIL",cur._confirmMail,attempt,before) end
         ws3.lastMoney=money()
-        return unpack(res,1,res.n)
+        return unpackFn(res,1,res.n)
     end
     _G[key]=wrapper
     ws3.offlineMailHooks[key]=wrapper
@@ -359,7 +360,7 @@ local function queuePost(commodity,needsConfirmation,loc,duration,qty,bid,buyout
         end
     end
     local deposit
-    local calc=commodity and ah.CalculateCommodityDeposit or ah.CalculateItemDeposit
+    local calc=ah and (commodity and ah.CalculateCommodityDeposit or ah.CalculateItemDeposit) or nil
     if calc then local ok,d=pcall(calc,commodity and id or loc,duration,qty); if ok and not hasSecret(d) then deposit=tonumber(d) end end
     local baseName=Model.ItemName(id)
     local hasRealBase=type(baseName)=="string" and baseName~="" and not baseName:match("^Item%s+#?%d+$")
@@ -371,7 +372,7 @@ local function queuePost(commodity,needsConfirmation,loc,duration,qty,bid,buyout
         if postName and postName~="" then Store.IndexItemName(postName,id) end
         if hasRealBase then Store.IndexItemName(baseName,id) end
     end
-    local ownedNow=ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions()
+    local ownedNow=ah and ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions()
     if hasSecret(ownedNow) then ownedNow=nil else ownedNow=tonumber(ownedNow) end
     local p={
         itemID=id,qty=qty,unit=unit,deposit=deposit or 0,
@@ -945,6 +946,8 @@ local function confirmSellerMail(direct,beforeCall)
             end
             local row=append("AH_SELL",p.id,p.qty,p.unit,p.cash,"Auction House",p.extra)
             if row then
+                ws3.lastMoney=current
+                if ws3.lootSession then ws3.lootSession.suppressMoney=true end
                 local m=p.m; m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder
                 m.fingerprint=p.fp
                 db().seenMail[p.fp]={exp=nowSec()+31*86400,base=p.base,ord=p.ord,batchCount=p.batchCount}
@@ -2456,10 +2459,17 @@ end
 local function confirmRepair(current)
     local p=ws3.pendingRepair
     if not p or nowSec()-p.at>15 then ws3.pendingRepair=nil; return end
-    local spent=p.before-(tonumber(current) or money())
+    local curMoney=tonumber(current) or money()
+    local spent=p.before-curMoney
     local afterDurability=durabilitySnapshot()
     local changedDurability=not p.beforeDurability or not afterDurability or p.beforeDurability~=afterDurability
-    if spent>0 and changedDurability and (p.expected<=0 or spent>=p.expected) then append("REPAIR",0,0,0,-(p.expected>0 and p.expected or spent),"Repair",{}) end
+    if spent>0 and changedDurability and (p.expected<=0 or spent>=p.expected) then
+        local row=append("REPAIR",0,0,0,-(p.expected>0 and p.expected or spent),"Repair",{})
+        if row then
+            ws3.lastMoney=curMoney
+            if ws3.lootSession then ws3.lootSession.suppressMoney=true end
+        end
+    end
     ws3.pendingRepair=nil
     if afterDurability then ws3.lastDurability=afterDurability end
 end
@@ -2679,7 +2689,8 @@ do
             if not p.enchantSlot and snap.enchantSlot then p.enchantSlot=copyEnchantSlot(snap.enchantSlot) end
         end
         local partner=p.partner or ""
-        local internal=ownAlt(partner); local curMoney=money(); local delta=curMoney-p.beforeMoney
+        local ownChar=ownAlt(partner); local internal=(ownChar~=nil); local curMoney=money(); local delta=curMoney-p.beforeMoney
+        local internalFlag=internal or nil
         local netSpend=math.max(0,p.playerGold-p.targetGold)
         local netReceive=math.max(0,p.targetGold-p.playerGold)
         local function changedItems(items,gain)
@@ -2703,44 +2714,44 @@ do
             else okSwap=p.confirmed or changedItems(p.take,true) or changedItems(p.give,false) end
             if not okSwap then return end
             ws3.pendingTrade=nil
-            emitTradeItems("TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner})
-            emitTradeItems("TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner})
+            emitTradeItems("TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner,internal=internalFlag})
+            emitTradeItems("TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner,internal=internalFlag})
             finishCashSync(netSpend>0 or netReceive>0)
             return
         end
         local kind,items,total,negative,party,transferDelta
         if #p.take>0 and netSpend>0 then
             if p.confirmed or delta<=-netSpend or changedItems(p.take,true) then
-                kind,items,total,negative,party="TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner}
+                kind,items,total,negative,party="TRADE_BUY",p.take,netSpend,true,{seller=partner,counterparty=partner,internal=internalFlag}
             end
         elseif #p.give>0 and netReceive>0 then
             if p.confirmed or delta>=netReceive or changedItems(p.give,false) then
-                kind,items,total,negative,party="TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner}
+                kind,items,total,negative,party="TRADE_SELL",p.give,netReceive,false,{buyer=partner,counterparty=partner,internal=internalFlag}
             end
         elseif #p.take>0 and #p.give==0 and netReceive>0 then
             if p.confirmed or delta>=netReceive or changedItems(p.take,true) then
-                kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner}
+                kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner,internal=internalFlag}
                 transferDelta=netReceive
             end
         elseif #p.give>0 and #p.take==0 and netSpend>0 then
             if p.confirmed or delta<=-netSpend or changedItems(p.give,false) then
-                kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner}
+                kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner,internal=internalFlag}
                 transferDelta=-netSpend
             end
         elseif #p.take>0 and p.playerGold==p.targetGold and (p.confirmed or changedItems(p.take,true)) then
-            kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner}
+            kind,items,total,negative,party="TRADE_BUY",p.take,0,true,{seller=partner,counterparty=partner,internal=internalFlag}
         elseif #p.give>0 and (p.confirmed or changedItems(p.give,false)) then
-            kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner}
+            kind,items,total,negative,party="TRADE_SELL",p.give,0,false,{buyer=partner,counterparty=partner,internal=internalFlag}
         elseif #p.give==0 and #p.take==0 then
             local expected=p.targetGold-p.playerGold
             if p.confirmed and expected~=0 then
                 ws3.pendingTrade=nil
-                append("MONEY_TRANSFER",0,0,0,expected,"Trade",{counterparty=partner,direction=expected<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
+                append("MONEY_TRANSFER",0,0,0,expected,"Trade",{counterparty=partner,direction=expected<0 and "out" or "in",internal=internalFlag,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
                 finishCashSync(true)
                 return
             elseif delta~=0 and ((p.playerGold>p.targetGold and delta<0) or (p.targetGold>p.playerGold and delta>0)) then
                 ws3.pendingTrade=nil
-                append("MONEY_TRANSFER",0,0,0,delta,"Trade",{counterparty=partner,direction=delta<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
+                append("MONEY_TRANSFER",0,0,0,delta,"Trade",{counterparty=partner,direction=delta<0 and "out" or "in",internal=internalFlag,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
                 finishCashSync(true)
                 return
             end
@@ -2749,7 +2760,7 @@ do
         ws3.pendingTrade=nil
         emitTradeItems(kind,items,total,negative,party)
         if transferDelta and transferDelta~=0 then
-            append("MONEY_TRANSFER",0,0,0,transferDelta,"Trade",{counterparty=partner,direction=transferDelta<0 and "out" or "in",internal=internal,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
+            append("MONEY_TRANSFER",0,0,0,transferDelta,"Trade",{counterparty=partner,direction=transferDelta<0 and "out" or "in",internal=internalFlag,pairKey=internal and (tostring(Store.CurrentCharAndEcon())..":"..partner..":"..tostring(p.at)) or nil})
         end
         finishCashSync(total>0 or (transferDelta~=nil and transferDelta~=0))
     end
@@ -2927,7 +2938,7 @@ function Capture.InstallHooks()
                     Store.ProbeLog("AH_POST","hook "..key.." args="..select("#",...))
                     safeCall("AH_POST",queuePost,isCommodity,nc,...)
                 end
-                return unpack(result,1,result.n)
+                return unpackFn(result,1,result.n)
             end
             registry[key]=ah[key]
         end
@@ -2994,9 +3005,11 @@ function Capture.InstallHooks()
     local function usedContainer(bag,slot,...) if repairMode() then stageRepair() end; ws3.recentContainer={at=nowSec()}; useBag(bag,slot,...) end
     hook(_G.C_Container,"UseContainerItem","CONTAINER",usedContainer)
     hook(_G,"UseContainerItem","CONTAINER",usedContainer)
-    hook(_G.C_Container,"PickupContainerItem","CONTAINER",function(bag,slot)
+    local function pickedContainer(bag,slot)
         local id,qty=bagInfo(bag,slot); if id then ws3.cursorItem={itemID=id,qty=qty} end
-    end)
+    end
+    hook(_G.C_Container,"PickupContainerItem","CONTAINER",pickedContainer)
+    hook(_G,"PickupContainerItem","CONTAINER",pickedContainer)
     hook(_G,"SellCursorItem","VENDOR_SELL",function()
         if not merchantOpen() then return end
         if _G.GetCursorInfo then
@@ -3200,14 +3213,55 @@ local function resolveDEOutputUnitPrice(id)
     end
     return 0
 end
+local function isPreferredDestroySource(spellID, id, qty)
+    if not id or id <= 0 then return false end
+    local instFn = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+    local classID, subClassID
+    if type(instFn) == "function" then
+        local ok, _, _, _, _, _, cid, scid = pcall(instFn, id)
+        if ok and not hasSecret(cid, scid) then
+            classID = tonumber(cid)
+            subClassID = tonumber(scid)
+        end
+    end
+    if spellID == 13262 then
+        local infoFn = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
+        local quality
+        if type(infoFn) == "function" then
+            local ok, _, _, q, _, _, _, _, _, _, _, _, cid = pcall(infoFn, id)
+            if ok and not hasSecret(q, cid) then
+                quality = tonumber(q)
+                if not classID then classID = tonumber(cid) end
+            end
+        end
+        if classID == 2 or classID == 4 then
+            return quality == nil or (quality >= 2 and quality <= 4)
+        end
+        return false
+    elseif spellID == 51005 then
+        if classID == 7 and subClassID == 9 then return true end
+        return (qty or 0) >= 5
+    elseif spellID == 31252 then
+        if classID == 7 and subClassID == 7 then return true end
+        return (qty or 0) >= 5
+    end
+    return false
+end
 local function destroyItems()
     local p=ws3.pendingDestroy; if not p then return false end
     if nowSec()-p.at>10 then ws3.pendingDestroy=nil; return false end
     local snap=ns.Inventory and ns.Inventory.ScanCurrentChar({ skipGear = true }) or nil; if not snap then return false end
     local lost, gained={},{}
-    for id,qty in pairs(p.before or {}) do local n=math.max(0,qty-((snap.bags or {})[id] or 0)); if n>0 then lost[#lost+1]={itemID=tonumber(id),qty=n} end end
-    for id,qty in pairs(snap.bags or {}) do local n=math.max(0,qty-((p.before or {})[id] or 0)); if n>0 then gained[#gained+1]={itemID=tonumber(id),qty=n} end end
+    for id,qty in pairs(p.before or {}) do local nid=tonumber(id); local n=math.max(0,qty-((snap.bags or {})[id] or 0)); if nid and nid>0 and n>0 then lost[#lost+1]={itemID=nid,qty=n} end end
+    for id,qty in pairs(snap.bags or {}) do local nid=tonumber(id); local n=math.max(0,qty-((p.before or {})[id] or 0)); if nid and nid>0 and n>0 then gained[#gained+1]={itemID=nid,qty=n} end end
     if #lost==0 or #gained==0 then return true end
+    table.sort(lost, function(a, b)
+        local pa = isPreferredDestroySource(p.spellID, a.itemID, a.qty)
+        local pb = isPreferredDestroySource(p.spellID, b.itemID, b.qty)
+        if pa ~= pb then return pa end
+        return a.itemID < b.itemID
+    end)
+    table.sort(gained, function(a, b) return a.itemID < b.itemID end)
     ws3.pendingDestroy=nil
     local source=lost[1]; local outputs={}; local totalWeight=0
     db().destroyHistory=type(db().destroyHistory)=="table" and db().destroyHistory or {}
@@ -3725,8 +3779,9 @@ function Capture.QueueWealthSnapshot(opts)
     if not opts.force and not opts.sync and Capture._snapshotSignature==inputSignature then Capture._snapshotRunning=nil; Capture._snapshotAgain=nil; return end
     local catTotals={bags=0,bank=0,mail=0,gear=0}
     local detailCats={bags={},bank={},mail={},gear={},listed={}}
-    local itemsVal,failed=0,false
+    local itemsVal,failed,reportedErr=0,false,false
     local function slice(entries)
+        if failed then return end
         local resolveFn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
         local active
         if type(resolveFn) == "function" then
@@ -3748,9 +3803,18 @@ function Capture.QueueWealthSnapshot(opts)
                 list[#list+1]={id=entry.id,name=entry.name,qty=entry.qty,unit=math.floor(unit+0.5),total=total,basis=basis,bound=entry.bound or nil}
             end
         end,wealthEvalBank)
-        if not ok then failed=true; Capture._snapshotRunning=nil; error(err) end
+        if not ok then
+            failed=true
+            if not reportedErr then reportedErr=true; error(err) end
+            return
+        end
     end
     local function done()
+        if failed then
+            Capture._snapshotRunning=nil
+            if Capture._snapshotAgain then Capture._snapshotAgain=nil; after(0,function() safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end) end
+            return
+        end
         local listed=0
         local resolveFn = (h and h.ResolveEconKey) or (ns and ns.ResolveEconKey)
         local active
@@ -3766,7 +3830,13 @@ function Capture.QueueWealthSnapshot(opts)
             listed=totalVal
             detailCats.listed=rows
         end,wealthEvalBank)
-        if not okL then failed=true; Capture._snapshotRunning=nil; error(errL) end
+        if not okL then
+            failed=true
+            Capture._snapshotRunning=nil
+            if Capture._snapshotAgain then Capture._snapshotAgain=nil; after(0,function() safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end) end
+            if not reportedErr then reportedErr=true; error(errL) end
+            return
+        end
         for _,list in pairs(detailCats) do
             table.sort(list,function(a,b) if a.total~=b.total then return a.total>b.total end; return tostring(a.name or "")<tostring(b.name or "") end)
         end
@@ -3782,8 +3852,23 @@ function Capture.QueueWealthSnapshot(opts)
         Capture._snapshotRunning=nil
         if Capture._snapshotAgain then Capture._snapshotAgain=nil; after(0,function() safeCall("SNAPSHOT",Capture.QueueWealthSnapshot) end) end
     end
-    if opts.sync then for _,entries in ipairs(batches) do slice(entries) end; done()
-    else Store.Chunk(batches,1,function(entries) safeCall("SNAPSHOT",slice,entries) end,done) end
+    if opts.sync then
+        local okSync,errSync=pcall(function()
+            for _,entries in ipairs(batches) do
+                if failed then break end
+                slice(entries)
+            end
+            done()
+        end)
+        if not okSync then
+            Capture._snapshotRunning=nil
+            error(errSync)
+        end
+    else
+        Store.Chunk(batches,1,
+            function(entries) if not failed then safeCall("SNAPSHOT",slice,entries) end end,
+            function() safeCall("SNAPSHOT",done) end)
+    end
 end
 dirtySnapshot=function(throttle)
     if Capture._snapshotQueued then return end; Capture._snapshotQueued=true
@@ -4664,20 +4749,32 @@ do
             bf.running = false
             return
         end
-        local processedHourly, processedDaily = 0, 0
-        while job.idx <= #job.tasks do
-            local task = job.tasks[job.idx]
-            if task.kind == "daily" then
-                if processedHourly > 0 or processedDaily >= 1 then break end
-                processTask(job, task)
-                processedDaily = processedDaily + 1
-                job.idx = job.idx + 1
-            else
-                if processedDaily > 0 or processedHourly >= 2 then break end
-                processTask(job, task)
-                processedHourly = processedHourly + 1
-                job.idx = job.idx + 1
+        local okStep, errStep = pcall(function()
+            local processedHourly, processedDaily = 0, 0
+            while job.idx <= #job.tasks do
+                local task = job.tasks[job.idx]
+                if task.kind == "daily" then
+                    if processedHourly > 0 or processedDaily >= 1 then break end
+                    processTask(job, task)
+                    processedDaily = processedDaily + 1
+                    job.idx = job.idx + 1
+                else
+                    if processedDaily > 0 or processedHourly >= 2 then break end
+                    processTask(job, task)
+                    processedHourly = processedHourly + 1
+                    job.idx = job.idx + 1
+                end
             end
+            if job.idx > #job.tasks then
+                finishJob(job)
+            end
+        end)
+        if not okStep then
+            if bf.activeJob == job or bf.activeJob == nil then
+                bf.running = false
+                bf.activeJob = nil
+            end
+            error(errStep)
         end
         if job.idx <= #job.tasks then
             if _G.C_Timer and _G.C_Timer.After then
@@ -4687,8 +4784,6 @@ do
             else
                 stepJob(job)
             end
-        else
-            finishJob(job)
         end
     end
 
@@ -4813,7 +4908,6 @@ do
         end)
 
         bf.runToken = bf.runToken + 1
-        bf.running = true
         bf.pausedJob = nil
         local job = {
             token = bf.runToken,
@@ -4841,14 +4935,24 @@ do
             hist24Cache = {},
             hist7dCache = {},
         }
+        bf.running = true
         bf.activeJob = job
 
         if type(opts) == "table" and opts.immediate == true then
-            while job.idx <= #job.tasks do
-                processTask(job, job.tasks[job.idx])
-                job.idx = job.idx + 1
+            local okImm, errImm = pcall(function()
+                while job.idx <= #job.tasks do
+                    processTask(job, job.tasks[job.idx])
+                    job.idx = job.idx + 1
+                end
+                finishJob(job)
+            end)
+            if not okImm then
+                if bf.activeJob == job or bf.activeJob == nil then
+                    bf.running = false
+                    bf.activeJob = nil
+                end
+                error(errImm)
             end
-            finishJob(job)
             return true, "done", { hourlyWritten = job.hourlyWritten, dailyWritten = job.dailyWritten }
         end
 
@@ -5677,7 +5781,15 @@ handlers.PLAYER_MONEY=function()
     if ws3.pendingTrade and (ws3.pendingTrade.confirmed or ws3.pendingTrade.closed) then completeTrade(false) end
     confirmIncomingMail()
     if ws3.pendingRepair then confirmRepair(current) else ws3.lastDurability=durabilitySnapshot() or ws3.lastDurability end
-    local b=ws3.pendingBuyback; if b and nowSec()-b.at<=10 and b.before-current>=b.cost and itemCount(b.itemID)>b.beforeCount then ws3.pendingBuyback=nil; append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{}) end
+    local b=ws3.pendingBuyback
+    if b and nowSec()-b.at<=10 and b.before-current>=b.cost and itemCount(b.itemID)>b.beforeCount then
+        ws3.pendingBuyback=nil
+        local row=append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{})
+        if row then
+            ws3.lastMoney=current
+            if ws3.lootSession then ws3.lootSession.suppressMoney=true end
+        end
+    end
     playerMoney(); dirtySnapshot(true)
 end
 function Capture.FlushDeferredBagScan()
@@ -5693,7 +5805,18 @@ end
 handlers.BAG_UPDATE_DELAYED=function()
     if ws3.pendingTrade and (ws3.pendingTrade.confirmed or ws3.pendingTrade.closed) then completeTrade(false) end
     craftItems(); local scannedBagsInDestroy = destroyItems(); lootItems(); confirmBuyerInvoices(); confirmIncomingMail()
-    if ws3.pendingBuyback and nowSec()-ws3.pendingBuyback.at<=10 and itemCount(ws3.pendingBuyback.itemID)>ws3.pendingBuyback.beforeCount then local b=ws3.pendingBuyback; if b.before-money()>=b.cost then ws3.pendingBuyback=nil; append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{}) end end
+    if ws3.pendingBuyback and nowSec()-ws3.pendingBuyback.at<=10 and itemCount(ws3.pendingBuyback.itemID)>ws3.pendingBuyback.beforeCount then
+        local b=ws3.pendingBuyback
+        local curM=money()
+        if b.before-curM>=b.cost then
+            ws3.pendingBuyback=nil
+            local row=append("VENDOR_BUYBACK",b.itemID,b.qty,math.floor(b.cost/math.max(1,b.qty)+0.5),-b.cost,"Buyback",{})
+            if row then
+                ws3.lastMoney=curM
+                if ws3.lootSession then ws3.lootSession.suppressMoney=true end
+            end
+        end
+    end
     local h=H()
     local mailBusy=(h and h.MailHelper and h.MailHelper.IsActive and h.MailHelper.IsActive())
         or (h and h.app and h.app.orderFlow and h.app.orderFlow.IsCollectAllActive and h.app.orderFlow.IsCollectAllActive())

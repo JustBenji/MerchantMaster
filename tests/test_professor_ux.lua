@@ -1173,13 +1173,13 @@ do
 	app.panel:Show()
 	app.setTab("prof_path")
 	local pop = app.ui.sidebarOptionsHost
-	check(pop:GetParent() == UIParent and pop._catcher:GetParent() == UIParent,
-		"Filters popover and catcher are direct siblings on UIParent")
+	check(pop:GetParent() == UIParent and pop._catcher == nil,
+		"Filters popover parents directly to UIParent with no blocking catcher (CORE-006)")
 
 	papp.ui.pathFiltersBtn:Click("LeftButton")
-	check(pop:IsShown() and pop._catcher:IsShown(), "1-300 Filters opens popover and catcher")
-	check(pop:GetFrameLevel() >= 60 and pop._catcher:GetFrameLevel() == 1,
-		"Filters popover sits strictly above click-outside catcher")
+	check(pop:IsShown(), "1-300 Filters opens popover")
+	check(pop:GetFrameLevel() >= 60,
+		"Filters popover sits on elevated DIALOG frame level")
 
 	local shownControls = {
 		papp.ui.scanRow, papp.ui.boundsRow, papp.ui.charLvBtn, papp.ui.overtimeBtn,
@@ -1221,10 +1221,10 @@ do
 	check(papp.ui.fromBox:GetText() == tostring(expectedStart) and papp.ui.toBox:GetText() == "300",
 		"1-300 button resets skill bounds cleanly inside Filters popover")
 
-	-- Hiding MerchantMaster panel hides Filters popover and catcher too
+	-- Hiding MerchantMaster panel hides Filters popover too
 	app.panel:Hide()
-	check(not pop:IsShown() and not pop._catcher:IsShown(),
-		"Hiding main MerchantMaster panel also closes Filters popover and catcher")
+	check(not pop:IsShown(),
+		"Hiding main MerchantMaster panel also closes Filters popover")
 
 	db.useOwned = prevOwned
 	db.useDisenchantRecovery = prevDE
@@ -1424,6 +1424,401 @@ do
 			sliceTicks, extraRefresh))
 	check(papp.lastPathResult and papp.lastPathResult.profKey == "tailoring" and #(papp.lastPathResult.steps or {}) > 0,
 		"C3 #16: prof_path async UI solve populates lastPathResult and steps for tailoring")
+end
+
+-- Phase-1 P0 Regressions: AH-003, AH-014, AH-015, AH-016 (UI), AH-023 (UI_DisenchantHelper)
+do
+	local function findProfEventFrame()
+		for _, f in ipairs(frames) do
+			if f._events and f._events["SKILL_LINES_CHANGED"] and f._events["TRAIT_CONFIG_UPDATED"] and f._events["TRAINER_SHOW"] then
+				return f
+			end
+		end
+		return nil
+	end
+
+	-- AH-003: SKILL_LINES_CHANGED uses Professor-private papp._lastLiveProfRanks without ping-ponging host invalidations
+	do
+		local profEv = findProfEventFrame()
+		check(profEv ~= nil and profEv._scripts and type(profEv._scripts.OnEvent) == "function",
+			"AH-003: Found UI_Professor event frame")
+		local origGetLive = ns.GetLivePlayerProfessions
+		local origGetAll = ns.GetPlayerProfessions
+		local origInvRS = app.invalidateRecipeStats
+		local origCraftAll = MerchantMasterDB.craftableAllChars
+		local liveRank = 150
+		ns.GetLivePlayerProfessions = function() return { alchemy = liveRank } end
+		ns.GetPlayerProfessions = function() return { alchemy = liveRank, engineering = 300 } end
+		MerchantMasterDB.craftableAllChars = true
+
+		profEv._scripts.OnEvent(profEv, "PLAYER_LOGIN")
+		check(type(papp._lastLiveProfRanks) == "table" and papp._lastLiveProfRanks.alchemy == 150 and papp._lastLiveProfRanks.engineering == nil,
+			"AH-003: PLAYER_LOGIN seeds private papp._lastLiveProfRanks from GetLivePlayerProfessions only")
+
+		local invCount = 0
+		app.invalidateRecipeStats = function(...) invCount = invCount + 1; return origInvRS(...) end
+		app._lastSkillEventProfs = { sentinel = true }
+		profEv._scripts.OnEvent(profEv, "SKILL_LINES_CHANGED")
+		check(invCount == 0 and app._lastSkillEventProfs and app._lastSkillEventProfs.sentinel == true,
+			"AH-003: Unchanged live rank triggers 0 duplicate host invalidations and never mutates app._lastSkillEventProfs")
+
+		-- Hidden rank-up sets papp._dirtyWhileHidden even when host already updated its own snapshot
+		app.panel:Hide()
+		papp._dirtyWhileHidden = false
+		liveRank = 151
+		profEv._scripts.OnEvent(profEv, "SKILL_LINES_CHANGED")
+		check(papp._dirtyWhileHidden == true and papp._lastLiveProfRanks.alchemy == 151 and invCount == 0,
+			"AH-003: Hidden live rank-up marks papp._dirtyWhileHidden=true without duplicate host invalidation")
+
+		app.invalidateRecipeStats = origInvRS
+		ns.GetLivePlayerProfessions = origGetLive
+		ns.GetPlayerProfessions = origGetAll
+		MerchantMasterDB.craftableAllChars = origCraftAll
+		app._lastSkillEventProfs = nil
+		app.panel:Show()
+		app.setTab("prof_path")
+		drainTimers()
+	end
+
+	-- AH-014: Classic DoTradeSkill / DoCraft guarded by InCombatLockdown() and wrapped in pcall
+	do
+		local origInCombat = _G.InCombatLockdown
+		local origTSFrame = _G.TradeSkillFrame
+		local origNumTS = _G.GetNumTradeSkills
+		local origTSInfo = _G.GetTradeSkillInfo
+		local origDoTS = _G.DoTradeSkill
+		local origCraftFrame = _G.CraftFrame
+		local origNumCrafts = _G.GetNumCrafts
+		local origCraftInfo = _G.GetCraftInfo
+		local origDoCraft = _G.DoCraft
+		local origSearchAH = app.searchAH
+
+		local doTSCalls, doCraftCalls = 0, 0
+		local inCombat = true
+		_G.InCombatLockdown = function() return inCombat end
+		_G.TradeSkillFrame = { IsShown = function() return true end }
+		_G.GetNumTradeSkills = function() return 1 end
+		_G.GetTradeSkillInfo = function() return "AH-014 Combat Recipe", "optimal" end
+		_G.DoTradeSkill = function() doTSCalls = doTSCalls + 1; error("ts_protected_boom") end
+		_G.CraftFrame = { IsShown = function() return true end }
+		_G.GetNumCrafts = function() return 1 end
+		_G.GetCraftInfo = function() return "AH-014 Combat Craft" end
+		_G.DoCraft = function() doCraftCalls = doCraftCalls + 1; error("craft_protected_boom") end
+		app.searchAH = function() end
+
+		-- Right-click on a pathTable row name button invokes tryCraftOrSearchStep
+		local nameColIdx = nil
+		for ci, col in ipairs((papp.ui.pathTable and papp.ui.pathTable.columns) or {}) do
+			if col.key == "name" then nameColIdx = ci; break end
+		end
+		local firstRow = nil
+		papp.ui.pathTable.forEachRow(function(rf)
+			if not firstRow and rf.data and rf.cells and nameColIdx and rf.cells[nameColIdx] then firstRow = rf end
+		end)
+		check(firstRow ~= nil and nameColIdx ~= nil and firstRow.cells[nameColIdx], "AH-014: Found pathTable name cell button")
+		local nameBtn = firstRow.cells[nameColIdx]
+		local savedRowData = firstRow.data
+		firstRow.data = { name = "AH-014 Combat Recipe", rawRecipeName = "AH-014 Combat Recipe", crafts = 2, srcType = "gather" }
+		local okC1, errC1 = pcall(function() nameBtn:GetScript("OnClick")(nameBtn, "RightButton") end)
+		firstRow.data = { name = "AH-014 Combat Craft", rawRecipeName = "AH-014 Combat Craft", crafts = 1, srcType = "gather" }
+		local okC2, errC2 = pcall(function() nameBtn:GetScript("OnClick")(nameBtn, "RightButton") end)
+		check(okC1 and okC2 and doTSCalls == 0 and doCraftCalls == 0,
+			"AH-014: InCombatLockdown blocks DoTradeSkill and DoCraft completely (ok=" .. tostring(okC1) .. "/" .. tostring(okC2) .. " err=" .. tostring(errC1 or errC2) .. " ts=" .. tostring(doTSCalls) .. " cr=" .. tostring(doCraftCalls) .. ")")
+
+		-- Out of combat: pcall catches errors from DoTradeSkill / DoCraft cleanly
+		inCombat = false
+		firstRow.data = { name = "AH-014 Combat Recipe", rawRecipeName = "AH-014 Combat Recipe", crafts = 2, srcType = "gather" }
+		local okO1, errO1 = pcall(function() nameBtn:GetScript("OnClick")(nameBtn, "RightButton") end)
+		firstRow.data = { name = "AH-014 Combat Craft", rawRecipeName = "AH-014 Combat Craft", crafts = 1, srcType = "gather" }
+		local okO2, errO2 = pcall(function() nameBtn:GetScript("OnClick")(nameBtn, "RightButton") end)
+		check(okO1 and okO2 and doTSCalls == 1 and doCraftCalls == 1,
+			"AH-014: Out-of-combat DoTradeSkill/DoCraft wrapped in pcall survive errors cleanly (ok=" .. tostring(okO1) .. "/" .. tostring(okO2) .. " err=" .. tostring(errO1 or errO2) .. " ts=" .. tostring(doTSCalls) .. " cr=" .. tostring(doCraftCalls) .. ")")
+
+		firstRow.data = savedRowData
+		_G.InCombatLockdown = origInCombat
+		_G.TradeSkillFrame = origTSFrame
+		_G.GetNumTradeSkills = origNumTS
+		_G.GetTradeSkillInfo = origTSInfo
+		_G.DoTradeSkill = origDoTS
+		_G.CraftFrame = origCraftFrame
+		_G.GetNumCrafts = origNumCrafts
+		_G.GetCraftInfo = origCraftInfo
+		_G.DoCraft = origDoCraft
+		app.searchAH = origSearchAH
+	end
+
+	-- AH-015: prof_shop clears stale lastVisiblePathSteps + ignoreBracket on shop CTAs + locked snapshot serialization & effStart
+	do
+		profDB.selectedProf = "alchemy"
+		profDB.profTargets.alchemy = { from = 1, to = 300 }
+		MerchantMasterDB.profFilter = "alchemy"
+		papp.activeBracket = "apprentice"
+		app.setTab("prof_path")
+		drainTimers()
+		check(papp.lastVisiblePathSteps ~= nil and #papp.lastVisiblePathSteps > 0,
+			"AH-015: prof_path populates lastVisiblePathSteps for active bracket")
+		local appStepCount = #papp.lastVisiblePathSteps
+		local fullStepCount = #(papp.lastPathResult and papp.lastPathResult.steps or {})
+		check(fullStepCount > appStepCount, "AH-015: Full alchemy 1-300 route has more steps than apprentice bracket")
+
+		-- Switching to prof_shop clears lastVisiblePathSteps and shopAllAucBtn ignores hidden bracket filter
+		app.setTab("prof_shop")
+		drainTimers()
+		check(papp.lastVisiblePathSteps == nil, "AH-015: applySolvedPath resets lastVisiblePathSteps=nil on prof_shop")
+
+		local sentBuyItems = nil
+		local origOFSet = app.orderFlow and app.orderFlow.SetItems
+		local origStartShop = app.openShoppingBuyer or app.startShoppingBuyer
+		local sentViaSend = nil
+		local origSendShop = papp.sendShoppingToBuyer
+		papp.sendShoppingToBuyer = function(opts)
+			sentViaSend = opts
+			return origSendShop(opts)
+		end
+		papp.ui.shopAllAucBtn:Click("LeftButton")
+		papp.sendShoppingToBuyer = origSendShop
+		check(type(sentViaSend) == "table" and sentViaSend.ignoreBracket == true,
+			"AH-015: shopAllAucBtn passes { ignoreBracket = true } to sendShoppingToBuyer")
+
+		local addCartOpts = nil
+		local origAddCart = papp.addOverviewToCart
+		papp.addOverviewToCart = function(opts)
+			addCartOpts = opts
+			return 0
+		end
+		papp.ui.shopAddCartBtn:Click("LeftButton")
+		papp.addOverviewToCart = origAddCart
+		check(type(addCartOpts) == "table" and addCartOpts.ignoreBracket == true,
+			"AH-015: shopAddCartBtn passes { ignoreBracket = true } to addOverviewToCart")
+
+		-- Locked snapshot serialization preserves tooltip tables/fields + locked startSkill renders in Card 1 & shopHdrFs
+		app.panel:Show()
+		papp.activeBracket = "all"
+		app.setTab("prof_path")
+		drainTimers()
+		local origRes = papp.lastPathResult
+		local step1 = origRes and origRes.steps and origRes.steps[1]
+		check(step1 ~= nil, "AH-015: Found step1 for locked snapshot serialization test")
+		step1.consumedFromSteps = { [2447] = 4 }
+		step1.consumedFromOwnedInterm = { [765] = 2 }
+		step1.boughtDirectOnAH = { [2449] = true }
+		step1.ev = step1.ev or {}
+		step1.ev.afterCutUnit = 1234
+		step1.ev.deNetUnit = 987
+		step1.ev.conservativeCapped = true
+		step1.ev.spotAHGrossUnit = 2500
+		step1.ev.conservativeAnchorSrc = "7dMedian"
+		origRes.startSkill = 42
+
+		papp.setViewLocked("alchemy", true, true)
+		local ck15 = MP.GetCharKey()
+		local savedSnap = profDB.lockedRoutesByChar and profDB.lockedRoutesByChar[ck15] and profDB.lockedRoutesByChar[ck15].alchemy
+		local savedSt1 = savedSnap and savedSnap.pathRes and savedSnap.pathRes.steps and savedSnap.pathRes.steps[1]
+		check(savedSt1 ~= nil
+			and savedSt1.consumedFromSteps and savedSt1.consumedFromSteps[2447] == 4
+			and savedSt1.consumedFromOwnedInterm and savedSt1.consumedFromOwnedInterm[765] == 2
+			and savedSt1.boughtDirectOnAH and savedSt1.boughtDirectOnAH[2449] == true,
+			"AH-015: serializeLockedSnapshot preserves consumedFromSteps, consumedFromOwnedInterm, boughtDirectOnAH")
+		check(savedSt1 and savedSt1.ev
+			and savedSt1.ev.afterCutUnit == 1234
+			and savedSt1.ev.deNetUnit == 987
+			and savedSt1.ev.conservativeCapped == true
+			and savedSt1.ev.spotAHGrossUnit == 2500
+			and savedSt1.ev.conservativeAnchorSrc == "7dMedian",
+			"AH-015: serializeLockedSnapshot preserves ev.afterCutUnit/deNetUnit/conservativeCapped/spotAHGrossUnit/conservativeAnchorSrc")
+
+		-- Simulate /reload rehydration from SavedVariables and live fromSkill diverging from locked startSkill (42)
+		papp.lockedRoutes.alchemy = nil
+		profDB.profTargets.alchemy = { from = 120, to = 300 }
+		app.setTab("prof_path")
+		app.refresh()
+		drainTimers()
+		local card1Val = papp.ui.kpiCards and papp.ui.kpiCards[1] and papp.ui.kpiCards[1].val:GetText() or ""
+		check(card1Val:find("42 ->", 1, true) ~= nil,
+			string.format("AH-015: Locked route KPI Card 1 renders locked startSkill 42 instead of live 120 (got '%s', savedStart=%s, lastStart=%s, tab=%s, shown=%s, locked=%s)",
+				card1Val, tostring(savedSnap and savedSnap.pathRes and savedSnap.pathRes.startSkill),
+				tostring(papp.lastPathResult and papp.lastPathResult.startSkill),
+				tostring(app.activeTab), tostring(app.panel:IsShown()), tostring(papp.isViewLocked("alchemy"))))
+		app.setTab("prof_shop")
+		drainTimers()
+		local shopHdr = papp.ui.shopHdrFs and papp.ui.shopHdrFs:GetText() or ""
+		check(shopHdr:find("(42 ->", 1, true) ~= nil,
+			"AH-015: Locked route shopHdrFs renders locked startSkill 42 instead of live 120 (got '" .. shopHdr .. "')")
+
+		papp.setViewLocked("alchemy", false, true)
+		profDB.profTargets.alchemy = { from = 1, to = 300 }
+		app.setTab("prof_path")
+		drainTimers()
+	end
+
+	-- AH-016 (UI): hidden TRAIT_CONFIG_UPDATED marks dirty on Legacy perk change + browseCacheKey hashes masterChef/AHCut/craftableAllChars
+	do
+		local profEv = findProfEventFrame()
+		local origDetect = MP.DetectLegacyPerks
+		local curMC = 0
+		MP.DetectLegacyPerks = function()
+			return { detected = true, overtime = 1, bartering = 0, masterChef = curMC, perfBonus = 0, fieldGuide = 0 }
+		end
+		profEv._scripts.OnEvent(profEv, "PLAYER_LOGIN")
+		app.setTab("prof_browse")
+		drainTimers()
+		local prevKey1 = papp._browseCache and papp._browseCache.key
+
+		app.panel:Hide()
+		papp._dirtyWhileHidden = false
+		-- Unchanged trait event while hidden stays clean
+		profEv._scripts.OnEvent(profEv, "TRAIT_CONFIG_UPDATED")
+		check(papp._dirtyWhileHidden == false,
+			"AH-016: Hidden TRAIT_CONFIG_UPDATED with unchanged legacy perks does not dirty Professor")
+
+		-- Changing Master Chef while hidden sets _dirtyWhileHidden and clears _browseCache
+		curMC = 3
+		profEv._scripts.OnEvent(profEv, "TRAIT_CONFIG_UPDATED")
+		check(papp._dirtyWhileHidden == true and papp._browseCache == nil,
+			"AH-016: Hidden TRAIT_CONFIG_UPDATED with changed Master Chef marks _dirtyWhileHidden=true and clears _browseCache")
+
+		app.panel:Show()
+		app.setTab("prof_browse")
+		drainTimers()
+		local prevKey2 = papp._browseCache and papp._browseCache.key
+		check(prevKey1 ~= nil and prevKey2 ~= nil and prevKey1 ~= prevKey2,
+			"AH-016: browseCacheKey changes when legacy.masterChef changes")
+
+		local origDynCut = ns.GetDynamicAHCut
+		ns.GetDynamicAHCut = function() return 0.15 end
+		app.refresh()
+		local prevKey3 = papp._browseCache and papp._browseCache.key
+		check(prevKey3 ~= nil and prevKey3 ~= prevKey2,
+			"AH-016: browseCacheKey changes when GetDynamicAHCut() changes")
+
+		ns.GetDynamicAHCut = origDynCut
+		MP.DetectLegacyPerks = origDetect
+		app.setTab("prof_path")
+		drainTimers()
+	end
+
+	-- AH-023: UI_DisenchantHelper Soulbound Epic SelectAll, BoP tag, spotName quality color, combat repaint, uncached gear, applyAHCut ternary, locale REPLACE_ENCHANT
+	do
+		local DH = ns.DisenchantHelper
+		check(DH ~= nil, "AH-023: DisenchantHelper loaded")
+		local origNumBags = _G.NUM_BAG_SLOTS
+		local origCont = _G.C_Container
+		local origGetInfo = _G.GetItemInfo
+		local origCItem = _G.C_Item
+		local origInCombat = _G.InCombatLockdown
+		local origBD = ns.GetItemDEBreakdown
+		local origClearDE = ns.ClearDECache
+		local origReplace = _G.REPLACE_ENCHANT
+		local origStaticPopup1 = _G.StaticPopup1
+		local origApplyCut = MerchantMasterDB.applyAHCut
+
+		local inCbt = false
+		_G.InCombatLockdown = function() return inCbt end
+		local itemResolved = false
+		local bagItems = {
+			[1] = { itemID = 980001, stackCount = 1, iconFileID = 132641, isBound = true, hyperlink = "|cffa335ee|Hitem:980001|h[Soulbound Raid Blade]|h|r" },
+			[2] = { itemID = 980002, stackCount = 1, iconFileID = 132641, isBound = false, hyperlink = "|cff1eff00|Hitem:980002|h[BoE Green Bracers]|h|r" },
+			[3] = { itemID = 980003, stackCount = 1, iconFileID = 132641, isBound = true, hyperlink = nil }, -- uncached placeholder initially
+		}
+		_G.NUM_BAG_SLOTS = 0
+		_G.C_Container = {
+			GetContainerNumSlots = function(b) return b == 0 and 3 or 0 end,
+			GetContainerItemInfo = function(b, s) return b == 0 and bagItems[s] or nil end,
+			GetContainerItemLink = function(b, s) return (b == 0 and bagItems[s]) and bagItems[s].hyperlink or nil end,
+		}
+		_G.GetItemInfo = function(q)
+			if q == 980003 and itemResolved then
+				return "Hydrated Blue Helm", "|cff0070dd|Hitem:980003|h[Hydrated Blue Helm]|h|r", 3, 55, 50, "Armor", "Cloth", 1, "INVTYPE_HEAD", 132641, 100
+			end
+			return origGetInfo and origGetInfo(q) or nil
+		end
+		_G.C_Item = nil
+		ns.GetItemDEBreakdown = function(id)
+			if id == 980001 then
+				return { name = "Soulbound Raid Blade", quality = 4, qualityName = "Epic", ilvl = 66, className = "Weapon", netCopper = 50000, outcomes = { { matRate = 1, minAmount = 1, maxAmount = 1, name = "Nexus Crystal", evNetRounded = 50000 } } }
+			elseif id == 980002 then
+				return { name = "BoE Green Bracers", quality = 2, qualityName = "Uncommon", ilvl = 45, className = "Armor", netCopper = 3000, outcomes = { { matRate = 1, minAmount = 1, maxAmount = 1, name = "Vision Dust", evNetRounded = 3000 } } }
+			elseif id == 980003 then
+				return { name = itemResolved and "Hydrated Blue Helm" or nil, quality = 3, qualityName = "Rare", ilvl = 55, className = "Armor", netCopper = 12000, outcomes = { { matRate = 1, minAmount = 1, maxAmount = 1, name = "Large Brilliant Shard", evNetRounded = 12000 } } }
+			end
+			return origBD(id)
+		end
+
+		DH.Show()
+		DH.SelectAll()
+		local st = DH.GetState()
+		check(st.itemCount == 3 and st.selectedCount == 2,
+			"AH-023: SelectAll excludes soulbound Epic (quality=4, isBound=true) while selecting BoE green + soulbound blue (selected=" .. tostring(st.selectedCount) .. ")")
+		local f = st.frame
+		local foundBoPTag = false
+		for i = 1, 3 do
+			local mTxt = f.rows[i] and f.rows[i].metaFs and f.rows[i].metaFs:GetText() or ""
+			if mTxt:find("BoP", 1, true) then foundBoPTag = true end
+		end
+		check(foundBoPTag, "AH-023: Bound checklist rows show 'BoP' tag in metaFs")
+		check(f._lastSpotQ == 2, "AH-023: spotName tracks quality color (f._lastSpotQ=" .. tostring(f._lastSpotQ) .. ")")
+
+		-- PLAYER_REGEN_DISABLED registered on both window ev and state.eventFrame repaints deBtn to IN COMBAT
+		check(f._eventFrame and f._eventFrame._events and f._eventFrame._events["PLAYER_REGEN_DISABLED"] == true,
+			"AH-023: Window event frame registers PLAYER_REGEN_DISABLED while shown")
+		check(st.eventFrame and st.eventFrame._events and st.eventFrame._events["PLAYER_REGEN_DISABLED"] == true,
+			"AH-023: Persistent integration eventFrame registers PLAYER_REGEN_DISABLED")
+		inCbt = true
+		f._eventFrame:GetScript("OnEvent")(f._eventFrame, "PLAYER_REGEN_DISABLED")
+		check(f.deBtn.label:GetText() == "IN COMBAT",
+			"AH-023: PLAYER_REGEN_DISABLED immediately repaints deBtn to 'IN COMBAT'")
+		inCbt = false
+		st.eventFrame:GetScript("OnEvent")(st.eventFrame, "PLAYER_REGEN_ENABLED")
+
+		-- Uncached bag gear resolves 'Item #980003' -> 'Hydrated Blue Helm' on Invalidate("items", { [980003] = true })
+		local preName = nil
+		for _, it in ipairs(st.items) do if it.itemID == 980003 then preName = it.name end end
+		check(preName == "Item #980003", "AH-023: Uncached bag item starts as placeholder 'Item #980003'")
+		itemResolved = true
+		DH.Invalidate("items", { [980003] = true }, true)
+		local postName = nil
+		for _, it in ipairs(DH.GetState().items) do if it.itemID == 980003 then postName = it.name end end
+		check(postName == "Hydrated Blue Helm",
+			"AH-023: Invalidate('items', { [bagItemID] = true }) resolves placeholder to 'Hydrated Blue Helm' (got '" .. tostring(postName) .. "')")
+
+		-- applyAHCut == false ternary fix: coinciding currency bump + applyAHCut flip still clears DE cache
+		local clearCalls = 0
+		ns.ClearDECache = function(...) clearCalls = clearCalls + 1; return origClearDE(...) end
+		MerchantMasterDB.applyAHCut = true
+		DH.Invalidate()
+		clearCalls = 0
+		MerchantMasterDB.applyAHCut = false
+		if ns.Theme and ns.Theme.BumpCurrencyRevision then ns.Theme.BumpCurrencyRevision() end
+		DH.Invalidate()
+		check(clearCalls >= 1, "AH-023: Flipping db.applyAHCut to false alongside currency rev bump still runs ClearDECache (calls=" .. tostring(clearCalls) .. ")")
+
+		-- Non-English numbered %1$s / %2$s REPLACE_ENCHANT matches via getReplaceEnchantTextPattern
+		_G.REPLACE_ENCHANT = 'Möchtet Ihr "%1$s" durch "%2$s" ersetzen?'
+		local clickedConfirm = false
+		_G.StaticPopup1 = {
+			which = "GENERIC_LOCALE_POPUP",
+			IsShown = function() return true end,
+			text = { GetText = function() return 'Möchtet Ihr "Kreuzfahrer" durch "Feurige Waffe" ersetzen?' end },
+			button1 = { IsShown = function() return true end, IsEnabled = function() return true end, Click = function() clickedConfirm = true end },
+		}
+		if DH.AcceptReplaceEnchantPopup then
+			local okAcc = DH.AcceptReplaceEnchantPopup()
+			check(okAcc == true and clickedConfirm == true,
+				"AH-023: Localized %1$s/%2$s REPLACE_ENCHANT pattern matches and accepts popup")
+		end
+
+		DH.Hide()
+		MerchantMasterDB.applyAHCut = origApplyCut
+		_G.StaticPopup1 = origStaticPopup1
+		_G.REPLACE_ENCHANT = origReplace
+		ns.ClearDECache = origClearDE
+		ns.GetItemDEBreakdown = origBD
+		_G.InCombatLockdown = origInCombat
+		_G.C_Item = origCItem
+		_G.GetItemInfo = origGetInfo
+		_G.C_Container = origCont
+		_G.NUM_BAG_SLOTS = origNumBags
+	end
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

@@ -787,6 +787,7 @@ ns.AHCancelTab = AHCancelTab
 		clearFs:SetText("x")
 		clearBtn.fs = clearFs
 		clearBtn:SetScript("OnClick", function()
+			H.clearHoverFreeze()
 			searchBox:SetText("")
 			if searchBox.ClearFocus then searchBox:ClearFocus() end
 			UI.searchFocused = false
@@ -809,6 +810,7 @@ ns.AHCancelTab = AHCancelTab
 			H.syncSearchChrome()
 		end)
 		searchBox:SetScript("OnTextChanged", function(self)
+			H.clearHoverFreeze()
 			UI.auctionsScrollOffset = 0
 			H.syncSearchChrome()
 			local eng = ns.AHCancelEngine
@@ -870,6 +872,7 @@ ns.AHCancelTab = AHCancelTab
 				chip:SetPoint("LEFT", W.filterChips[idx - 1], "RIGHT", 4, 0)
 			end
 			chip:SetScript("OnClick", function()
+				H.clearHoverFreeze()
 				if searchBox.ClearFocus then searchBox:ClearFocus() end
 				UI.auctionsScrollOffset = 0
 				local eng = ns.AHCancelEngine
@@ -1049,6 +1052,7 @@ ns.AHCancelTab = AHCancelTab
 
 			-- Left rail strictly filters the overview table (Left-Click) or inspects Market Depth (Right-Click)
 			r:SetScript("OnClick", function(self, btn)
+				H.clearHoverFreeze()
 				if W.searchBox and W.searchBox.ClearFocus then W.searchBox:ClearFocus() end
 				UI.auctionsScrollOffset = 0
 				local eng = ns.AHCancelEngine
@@ -2908,7 +2912,8 @@ ns.AHCancelTab = AHCancelTab
 						rows[slot] = rec
 					elseif (not rec.isCanceled) and st and st.rowsByAuctionID and st.rowsByAuctionID[rec.auctionID] then
 						local liveRec = st.rowsByAuctionID[rec.auctionID]
-						if (liveRec.pendingCancel == true) ~= (rec.pendingCancel == true) then
+						if liveRec ~= rec or (liveRec.pendingCancel == true) ~= (rec.pendingCancel == true)
+							or liveRec.status ~= rec.status or liveRec.isSold ~= rec.isSold or liveRec.hasBid ~= rec.hasBid then
 							rec = liveRec
 							rows[slot] = rec
 						end
@@ -3553,6 +3558,7 @@ ns.AHCancelTab = AHCancelTab
 			AHCancelTab.tabButton = b
 		end
 		if UI.tabBtn and UI.tabBtn.Show then UI.tabBtn:Show() end
+		installCancelLifecycleHooks(tabFrame)
 		if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 		return true
 	end

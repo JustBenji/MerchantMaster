@@ -688,6 +688,7 @@ end
 function H.showTooltip(owner, title, rightText, rightCol, rows, footer, nRows)
     local tt = _G.GameTooltip
     if not tt or type(tt.SetOwner) ~= "function" then return end
+    H._tipOwner = owner
     pcall(tt.SetOwner, tt, owner, "ANCHOR_RIGHT")
     pcall(tt.ClearLines, tt)
     local rc = rightCol or C.COLORS.textPrimary
@@ -712,10 +713,42 @@ function H.showTooltip(owner, title, rightText, rightCol, rows, footer, nRows)
 end
 
 function H.hideTooltip()
+    H._tipOwner = nil
     local tt = _G.GameTooltip
     if tt and type(tt.Hide) == "function" then
         pcall(tt.Hide, tt)
     end
+end
+
+function H.hideOwnedTooltip()
+    local owned = H._tipOwner
+    if not owned then return end
+    H._tipOwner = nil
+    local tt = _G.GameTooltip
+    if not tt or type(tt.Hide) ~= "function" then return end
+    if type(tt.GetOwner) == "function" then
+        local ok, cur = pcall(tt.GetOwner, tt)
+        if ok and cur ~= nil and cur ~= owned then
+            return
+        end
+    end
+    pcall(tt.Hide, tt)
+end
+
+function H.cleanupOnHide(view)
+    if not view then return end
+    H.hideOwnedTooltip()
+    view._hoveredTicker = nil
+    if type(view.scrRows) == "table" then
+        for i = 1, #view.scrRows do
+            local r = view.scrRows[i]
+            if r and r._hover then r._hover:Hide() end
+        end
+    end
+end
+
+function H.onRootHide(frame)
+    H.cleanupOnHide(frame and frame._view)
 end
 
 function H.openDeepDive(view, symOrID, tfKey)
@@ -3576,7 +3609,7 @@ function Proto:Show()
 end
 
 function Proto:Hide()
-    H.hideTooltip()
+    H.cleanupOnHide(self)
     if self.frame then self.frame:Hide() end
 end
 
@@ -3657,7 +3690,7 @@ function Proto:Render()
         if ok and type(res) == "table" then baseOpts = res end
     end
     local snapOpts = self._callOpts
-    snapOpts.econKey = baseOpts and baseOpts.econKey or nil
+    snapOpts.econKey = baseOpts and (baseOpts.econKey or baseOpts.econ or baseOpts.economy) or nil
     snapOpts.now = baseOpts and baseOpts.now or nil
     snapOpts.corrMode = self.corrMode or "sectors"
     snapOpts.corrWindow = winKey
@@ -3675,7 +3708,12 @@ end
 
 function Proto:Invalidate()
     self._snap = nil
+    self.snapshotOpts = nil
     self._dirty = true
+    local mdl = H.model()
+    if mdl and type(mdl.Invalidate) == "function" then
+        mdl.Invalidate()
+    end
 end
 
 function Proto:GetSnapshot()
@@ -3746,6 +3784,8 @@ function M.Create(parent, opts)
     H.buildCorrPanel(view)
 
     f:SetScript("OnSizeChanged", H.onRootSizeChanged)
+    f:SetScript("OnHide", H.onRootHide)
+    view._cleanupOnHide = H.cleanupOnHide
 
     local pw = parent and parent.GetWidth and tonumber(parent:GetWidth()) or 0
     local ph = parent and parent.GetHeight and tonumber(parent:GetHeight()) or 0

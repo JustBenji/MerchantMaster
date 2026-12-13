@@ -1239,4 +1239,179 @@ do
 	check(rmView._cmpHdrCells[3]:GetText() == "30d Chg", "10c8: Compare header col 3 updates to '30d Chg'")
 end
 
+-- 11. Phase 1 Audit Regressions: UI-015, UI-022, UI-023
+do
+	-- UI-015: Model.GetData resolves "auto"/"tsm_alt"/"region" via ns.ResolveEconKey and passes resolved econ to BuildLiveMacroFallback
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	Model.InvalidateCache()
+	local origBuildFb = ns.BuildLiveMacroFallback
+	local origResEcon = ns.ResolveEconKey
+	local seenFbEcon = nil
+	ns.ResolveEconKey = function(req)
+		if type(req) == "string" and req ~= "" then return req end
+		return "Normal-Horde"
+	end
+	ns.BuildLiveMacroFallback = function(ek)
+		seenFbEcon = ek
+		return { isFallback = true, v = 4, updatedAt = baseTs, latestTs = baseTs, ts = { baseTs }, segs = { "all" }, d = { all = { cur = { idx10 = 1000, lots = 5 }, idx10 = { 1000 } } } }
+	end
+	local fbData, fbEcon = Model.GetData("auto")
+	check(fbData ~= nil and fbEcon == "Normal-Horde" and seenFbEcon == "Normal-Horde",
+		"UI-015: RealmMarketModel.GetData('auto') resolves econ and passes resolved econ to BuildLiveMacroFallback (got " .. tostring(seenFbEcon) .. ")")
+	Model.InvalidateCache()
+	seenFbEcon = nil
+	local _, fbEcon2 = Model.GetData("tsm_alt")
+	check(fbEcon2 == "Normal-Horde" and seenFbEcon == "Normal-Horde",
+		"UI-015: RealmMarketModel.GetData('tsm_alt') resolves econ instead of passing raw 'tsm_alt'")
+	ns.BuildLiveMacroFallback = origBuildFb
+	ns.ResolveEconKey = origResEcon
+
+	-- Restore standard 48h multi-segment macro for UI-022 / UI-023 UI checks
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=4,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+
+	-- UI-022: Stale Deck timer does not clobber active deckInFlight; in-flight Refresh(false) skips double-start
+	app.setTab("realm_market")
+	rmView:SelectSegment("all")
+	rmView:SelectZoom("7d")
+	rmView:SelectView("studio")
+	local origAfter = _G.C_Timer.After
+	local qDeck = {}
+	_G.C_Timer.After = function(_, cb) qDeck[#qDeck + 1] = cb end
+	local deckQ1Calls = 0
+	local deckQ4Calls = 0
+	local origQ1 = rmView._deckCharts[1].SetData
+	local origQ4 = rmView._deckCharts[4].SetData
+	rmView._deckCharts[1].SetData = function(...) deckQ1Calls = deckQ1Calls + 1; return origQ1(...) end
+	rmView._deckCharts[4].SetData = function(...) deckQ4Calls = deckQ4Calls + 1; return origQ4(...) end
+
+	rmView:SelectView("deck")
+	check(deckQ1Calls == 1 and #qDeck == 1, "UI-022: Deck starts gen 1 on quadrant 1")
+	rmView:Refresh(false)
+	check(deckQ1Calls == 1 and #qDeck == 1,
+		"UI-022: Refresh(false) while identical Deck render is in-flight skips double-starting quadrant 1 (q1=" .. tostring(deckQ1Calls) .. ")")
+
+	-- Force gen 2, run stale gen 1 callback, then Hide -> Show and verify gen 3 completes Q4
+	local staleGen1Cb = table.remove(qDeck, 1)
+	rmView:Refresh(true) -- gen 2
+	check(deckQ1Calls == 2 and #qDeck == 1, "UI-022: Refresh(true) starts gen 2")
+	staleGen1Cb() -- stale gen 1 fires; must NOT clear gen 2's deckInFlight!
+	rmView:Hide() -- must see deckInFlight==true and mark dirtyDeck=true!
+	qDeck = {}
+	rmView:Show() -- must restart Deck because dirtyDeck==true!
+	local safety = 0
+	while #qDeck > 0 and safety < 10 do
+		safety = safety + 1
+		table.remove(qDeck, 1)()
+	end
+	check(deckQ4Calls == 1,
+		"UI-022: Stale Deck timer does not clobber active deckInFlight; Hide->Show completes quadrant 4 (q4=" .. tostring(deckQ4Calls) .. ")")
+
+	rmView._deckCharts[1].SetData = origQ1
+	rmView._deckCharts[4].SetData = origQ4
+	_G.C_Timer.After = origAfter
+
+	-- UI-023(a): NaN/Inf and negative lots produce finite outputs and never format "nan"/"inf"
+	local nanMacro = "return {v=3,updatedAt=" .. tostring(baseTs + 3600) .. ",latestTs=" .. tostring(baseTs + 3600)
+		.. ",windowDays=30,ts={" .. tostring(baseTs) .. "," .. tostring(baseTs + 3600) .. "},segs={\"all\"},"
+		.. "d={all={cur={idx10=0/0,pZH100=1/0,pZ7100=-1/0,lots=-50,vel=0/0,act=1/0,mood1000=0/0,mov=0/0},"
+		.. "idx10={1000,0/0},bLo10={950,950},bHi10={1050,1050},lots={-50,1/0},lLo={-10,200},lHi={500,0/0},"
+		.. "vel={0/0,10},newQ={-5,0/0},sold={10,1/0},canc={0,0},exp={0,0},act={0/0,10},mood1000={0/0,1/0},mov={0,0}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=3,updatedAt=" .. tostring(baseTs + 3600) .. ",itemCount=10,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, nanMacro)
+	Model.InvalidateCache()
+	local slNan = Model.GetSlice("all", "7d", econ)
+	local function isFin(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+	check(slNan.hasData and isFin(slNan.cur.idx) and isFin(slNan.cur.mood) and isFin(slNan.cur.lots) and slNan.cur.lots >= 0,
+		"UI-023a: NaN/Inf/negative lots produce finite cur fields with lots >= 0")
+	check(isFin(slNan.points[1].mood) and isFin(slNan.points[1].invSup) and isFin(slNan.points[1].invPctVsNorm) and slNan.points[1].lots >= 0,
+		"UI-023a: computeCompatMood & computeScarcity stay finite on negative lots and NaN/Inf inputs")
+	local fmtNan = rmView._H.formatRate(0 / 0) .. "|" .. rmView._H.formatSignedNum(1 / 0) .. "|" .. rmView._H.formatInt(-1 / 0)
+	check(fmtNan:lower():find("nan", 1, true) == nil and fmtNan:lower():find("inf", 1, true) == nil,
+		"UI-023a: UI_RealmMarket formatters never emit 'nan' or 'inf' (got '" .. fmtNan .. "')")
+
+	-- UI-023(b): When setfenv is nil in Lua 5.1, evalMacroChunk refuses unsandboxed execution
+	local origSetfenv = _G.setfenv
+	_G.__MM_NO_SETFENV_CANARY = nil
+	_G.setfenv = nil
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=4,updatedAt=" .. tostring(baseTs) .. ",itemCount=10,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, "__MM_NO_SETFENV_CANARY = true; return {v=4,ts={" .. tostring(baseTs) .. "},d={all={idx10={1000}}}}")
+	Model.InvalidateCache()
+	local _ = Model.GetData(econ)
+	_G.setfenv = origSetfenv
+	check(_G.__MM_NO_SETFENV_CANARY == nil,
+		"UI-023b: evalMacroChunk refuses unsandboxed execution when setfenv is nil")
+
+	-- UI-023(c): mergeMacroTables unions segs, takes max v, and rejects mismatched #ts chunk
+	local chunk1 = "return {v=3,updatedAt=" .. tostring(baseTs + 3600) .. ",latestTs=" .. tostring(baseTs + 3600)
+		.. ",ts={" .. tostring(baseTs) .. "," .. tostring(baseTs + 3600) .. "},segs={\"all\"},d={all={cur={idx10=1000,lots=100},idx10={1000,1010}}}}"
+	local chunk2Good = "return {v=4,updatedAt=" .. tostring(baseTs + 3600) .. ",latestTs=" .. tostring(baseTs + 3600)
+		.. ",ts={" .. tostring(baseTs) .. "," .. tostring(baseTs + 3600) .. "},segs={\"herbs\"},d={herbs={cur={idx10=1050,lots=200},idx10={1040,1050}}}}"
+	local chunk3Mismatch = "return {v=5,updatedAt=" .. tostring(baseTs + 7200) .. ",latestTs=" .. tostring(baseTs + 7200)
+		.. ",ts={" .. tostring(baseTs) .. "," .. tostring(baseTs + 3600) .. "," .. tostring(baseTs + 7200) .. "},segs={\"ores\"},d={ores={cur={idx10=999,lots=50},idx10={999,999,999}}}}"
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=4,updatedAt=" .. tostring(baseTs + 3600) .. ",itemCount=20,heatmapCount=0,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, chunk1)
+	ns.IngestSnapshotData("MACRO", econ, chunk2Good)
+	ns.IngestSnapshotData("MACRO", econ, chunk3Mismatch)
+	Model.InvalidateCache()
+	local mergedData = Model.GetData(econ)
+	check(mergedData ~= nil and mergedData.v == 4 and mergedData.d.all ~= nil and mergedData.d.herbs ~= nil and mergedData.d.ores == nil,
+		"UI-023c: mergeMacroTables takes max v=4 across matching chunks and rejects mismatched #ts chunk 'ores'")
+	local hasAllSeg, hasHerbSeg, hasOreSeg = false, false, false
+	for _, s in ipairs(mergedData and mergedData.segs or {}) do
+		if s == "all" then hasAllSeg = true
+		elseif s == "herbs" then hasHerbSeg = true
+		elseif s == "ores" then hasOreSeg = true end
+	end
+	check(hasAllSeg and hasHerbSeg and not hasOreSeg,
+		"UI-023c: mergeMacroTables unions segs from matching chunks and excludes mismatched chunk segs")
+
+	-- UI-023(d) & (e): RM.Create validates persisted SavedVariables keys; hidden Select* defers renders until OnShow
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=4,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+	local dbPrev = {
+		v = MerchantMasterDB.realmMarketView,
+		s = MerchantMasterDB.realmMarketSeg,
+		z = MerchantMasterDB.realmMarketZoom,
+		c = MerchantMasterDB.realmMarketCompareSeg,
+	}
+	MerchantMasterDB.realmMarketView = "bogus_view"
+	MerchantMasterDB.realmMarketSeg = "bogus_seg"
+	MerchantMasterDB.realmMarketZoom = "999d"
+	MerchantMasterDB.realmMarketCompareSeg = "bogus_cmp"
+	local hiddenParent = CreateFrame("Frame", nil, UIParent)
+	hiddenParent:SetSize(880, 580)
+	local valView = RMUI.Create(hiddenParent, { app = app })
+	local stVal = valView:GetState()
+	check(stVal.viewKey == "studio" and stVal.segKey == "all" and stVal.zoomKey == "7d" and stVal.cmpSegKey == "consumables",
+		"UI-023d: RM.Create validates persisted SavedVariables keys against VIEWS/SEG_LABELS/ZOOMS")
+
+	-- Hidden Select* must NOT render charts offscreen until Show()/OnShow
+	local offscreenCalls = 0
+	local origTopSet = valView._studioTop.SetData
+	valView._studioTop.SetData = function(...) offscreenCalls = offscreenCalls + 1; return origTopSet(...) end
+	valView:SelectSegment("herbs")
+	valView:SelectZoom("24h")
+	valView:SelectView("studio")
+	check(offscreenCalls == 0,
+		"UI-023e: SelectSegment/SelectZoom/SelectView while hidden perform 0 offscreen chart renders (got " .. tostring(offscreenCalls) .. ")")
+	valView:Show()
+	check(offscreenCalls == 1,
+		"UI-023e: OnShow flushes deferred hidden Select* once (got " .. tostring(offscreenCalls) .. ")")
+	valView._studioTop.SetData = origTopSet
+	valView:Hide()
+
+	MerchantMasterDB.realmMarketView = dbPrev.v
+	MerchantMasterDB.realmMarketSeg = dbPrev.s
+	MerchantMasterDB.realmMarketZoom = dbPrev.z
+	MerchantMasterDB.realmMarketCompareSeg = dbPrev.c
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

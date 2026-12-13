@@ -187,7 +187,7 @@ end
 
 function H.readSavedView()
     local db = _G.MerchantMasterDB
-    if type(db) == "table" and db.goblinFinanceView ~= nil then
+    if type(db) == "table" and not H.isSecret(db) and not H.isSecret(db.goblinFinanceView) and db.goblinFinanceView ~= nil then
         return H.normViewKey(db.goblinFinanceView)
     end
     return "view1"
@@ -196,14 +196,50 @@ end
 function H.saveActiveView(key)
     local norm = H.normViewKey(key)
     local db = _G.MerchantMasterDB
-    if type(db) == "table" then
+    if type(db) == "table" and not H.isSecret(db) then
         db.goblinFinanceView = norm
     end
     return norm
 end
 
 function H.isSecret(v)
-    return _G.issecretvalue and _G.issecretvalue(v) and true or false
+    return (_G.issecretvalue and _G.issecretvalue(v) and true)
+        or (type(v) == "table" and _G.issecrettable and _G.issecrettable(v) and true)
+        or false
+end
+
+function H.nowSec(opts)
+    if type(opts) == "table" and not H.isSecret(opts) and not H.isSecret(opts.now) then
+        local o = tonumber(opts.now)
+        if o and o == o and o ~= math.huge and o ~= -math.huge and o > 0 then
+            return floor(o)
+        end
+    end
+    if type(_G.GetServerTime) == "function" then
+        local ok, t = pcall(_G.GetServerTime)
+        if ok and not H.isSecret(t) then
+            local n = tonumber(t)
+            if n and n == n and n ~= math.huge and n ~= -math.huge and n > 0 then
+                return floor(n)
+            end
+        end
+    end
+    if type(_G.time) == "function" then
+        local ok, t = pcall(_G.time)
+        if ok and not H.isSecret(t) then
+            local n = tonumber(t)
+            if n and n == n and n ~= math.huge and n ~= -math.huge and n > 0 then
+                return floor(n)
+            end
+        end
+    end
+    if os and os.time then
+        local n = tonumber(os.time())
+        if n and n == n and n ~= math.huge and n ~= -math.huge and n > 0 then
+            return floor(n)
+        end
+    end
+    return 0
 end
 
 function H.resolveRealmTag(meta)
@@ -267,10 +303,7 @@ function H.getFreshnessMeta(self)
         end
     end
 
-    local now = (type(opts) == "table" and tonumber(opts.now))
-        or (type(_G.time) == "function" and tonumber(_G.time()))
-        or (os and os.time and tonumber(os.time()))
-        or 0
+    local now = H.nowSec(opts)
 
     local econKey = nil
     if fm and type(fm.econKey) == "string" and not H.isSecret(fm.econKey) and fm.econKey ~= "" then
@@ -311,9 +344,11 @@ function H.getFreshnessMeta(self)
                 end
             end
         end
-        if type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.ahPrices) == "table" and econKey then
+        if type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB)
+            and type(_G.MerchantMasterDB.ahPrices) == "table" and not H.isSecret(_G.MerchantMasterDB.ahPrices)
+            and econKey then
             local bank = _G.MerchantMasterDB.ahPrices[econKey]
-            if type(bank) == "table" and not H.isSecret(bank._scannedAt) then
+            if type(bank) == "table" and not H.isSecret(bank) and not H.isSecret(bank._scannedAt) then
                 local t = tonumber(bank._scannedAt)
                 if t and t > 0 and (not updatedAt or t > updatedAt) then updatedAt = t end
             end
@@ -462,6 +497,7 @@ end
 function H.showTooltip(owner, title, line1, line2)
     local tip = _G.GameTooltip
     if not (tip and tip.SetOwner and tip.SetText) then return end
+    H._tipOwner = owner
     tip:SetOwner(owner, "ANCHOR_BOTTOM")
     tip:SetText(tostring(title or ""), 0.945, 0.961, 0.976, 1)
     if line1 then
@@ -474,9 +510,44 @@ function H.showTooltip(owner, title, line1, line2)
 end
 
 function H.hideTooltip()
+    H._tipOwner = nil
     if _G.GameTooltip and _G.GameTooltip.Hide then
         _G.GameTooltip:Hide()
     end
+end
+
+function H.hideOwnedTooltip()
+    local owned = H._tipOwner
+    if not owned then return end
+    H._tipOwner = nil
+    local tip = _G.GameTooltip
+    if not (tip and tip.Hide) then return end
+    if type(tip.GetOwner) == "function" then
+        local ok, cur = pcall(tip.GetOwner, tip)
+        if ok and cur ~= nil and cur ~= owned then
+            return
+        end
+    end
+    tip:Hide()
+end
+
+function H.cleanupShellHoverAndChrome(self)
+    if not self then return end
+    H.hideSearchDropdown(self)
+    if self._searchBox and self._searchBox.ClearFocus then
+        pcall(self._searchBox.ClearFocus, self._searchBox)
+    end
+    if type(self._segBtns) == "table" then
+        for _, b in pairs(self._segBtns) do
+            if type(b) == "table" then b._hovered = false end
+        end
+    end
+    if type(self._chips) == "table" then
+        for i = 1, #self._chips do
+            if type(self._chips[i]) == "table" then self._chips[i]._hovered = false end
+        end
+    end
+    H.hideOwnedTooltip()
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -967,7 +1038,7 @@ function Methods:Render(force)
     local actKey = H.activeChildKey(self)
     local child = H.ensureChildView(self, actKey)
     for k, v in pairs(self._views) do
-        if k ~= actKey and v and v.Hide then
+        if k ~= actKey and v and v.Hide and (type(v.IsShown) ~= "function" or v:IsShown()) then
             v:Hide()
         end
     end
@@ -988,11 +1059,27 @@ function Methods:Render(force)
     local econKey = snapOpts and (snapOpts.econ or snapOpts.economy or snapOpts.econKey) or ""
     local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision())
         or (ns.priceCacheEpoch or 0)
+    local nowSec = H.nowSec(snapOpts)
+    local timeBucket = (type(snapOpts) == "table" and tonumber(snapOpts.now)) and floor(tonumber(snapOpts.now)) or floor(nowSec / 60)
+    local top20Sig = ""
+    if actKey == "top20" then
+        local invVer = (ns.Analytics and ns.Analytics.Inventory and tonumber(ns.Analytics.Inventory.version)) or 0
+        local ownRev = (ns.app and tonumber(ns.app.ownershipRev)) or 0
+        local accVer = 0
+        if ns.Analytics and ns.Analytics.Store then
+            accVer = tonumber(ns.Analytics.Store.accountingVersion) or tonumber(ns.Analytics.Store.version) or 0
+        end
+        local stockMutRev = (ns.StockPortfolioModel and tonumber(ns.StockPortfolioModel._mutationRev)) or 0
+        local ahCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
+        if ahCut ~= ahCut then ahCut = 0.05 end
+        top20Sig = "|" .. tostring(invVer) .. "|" .. tostring(ownRev) .. "|" .. tostring(accVer)
+            .. "|" .. tostring(stockMutRev) .. "|" .. tostring(floor(ahCut * 1000 + 0.5))
+    end
     local renderSig = tostring(self._invalEpoch or 0) .. "|" .. tostring(actKey) .. "|"
         .. tostring(self._selectedTicker or "") .. "|" .. tostring(self._deepTarget or "") .. "|"
         .. tostring(self._view1Tf or "") .. "|" .. tostring(self._deepTf or "") .. "|"
         .. tostring(self._view2CorrWin or "") .. "|" .. tostring(self._view2ShowTickers == true) .. "|"
-        .. tostring(econKey) .. "|" .. tostring(priceRev) .. "|"
+        .. tostring(econKey) .. "|" .. tostring(priceRev) .. "|" .. tostring(timeBucket) .. top20Sig .. "|"
         .. tostring(floor(bodyW)) .. "x" .. tostring(floor(bodyH))
     local alreadyShown = (type(child.IsShown) == "function") and child:IsShown()
     if (not force) and alreadyShown and (not child._dirty) and (not self._pendingDeepTf) and self._lastRenderSig == renderSig then
@@ -1066,6 +1153,9 @@ function Methods:Invalidate()
         if v then
             v._snapshot = nil
             v._snap = nil
+            v._snapshotOpts = nil
+            v.snapshotOpts = nil
+            v._isDirectSnap = false
             v._dirty = true
         end
     end
@@ -1079,10 +1169,9 @@ function Methods:Show()
 end
 
 function Methods:Hide()
-    H.hideSearchDropdown(self)
-    H.hideTooltip()
+    H.cleanupShellHoverAndChrome(self)
     for _, v in pairs(self._views) do
-        if v and type(v.Hide) == "function" then
+        if v and type(v.Hide) == "function" and (type(v.IsShown) ~= "function" or v:IsShown()) then
             v:Hide()
         end
     end
@@ -1604,6 +1693,15 @@ function UI.Create(parent, opts)
             end)
         else
             self:Layout(w, h)
+        end
+    end)
+
+    root:SetScript("OnHide", function()
+        H.cleanupShellHoverAndChrome(self)
+        for _, v in pairs(self._views) do
+            if v and type(v._cleanupOnHide) == "function" then
+                v:_cleanupOnHide()
+            end
         end
     end)
 

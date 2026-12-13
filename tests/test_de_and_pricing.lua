@@ -1578,6 +1578,102 @@ do
 	ns.InvalidatePriceCache()
 end
 
+-- 17. Phase-1 Regressions: CORE-007, CORE-009, CORE-025, CORE-026, CORE-027
+do
+	-- 17a (CORE-007): InvalidateItemPrices emits "item_prices" (not metadata-only "items")
+	local seenReason = nil
+	local unreg = ns.RegisterPriceChangeListener and ns.RegisterPriceChangeListener(function(r)
+		seenReason = r
+	end)
+	ns.InvalidateItemPrices(10940)
+	if type(unreg) == "function" then unreg() end
+	check(seenReason == "item_prices",
+		"17a (CORE-007): InvalidateItemPrices emits 'item_prices', got: " .. tostring(seenReason))
+
+	-- 17b (CORE-009): InvalidateVendorDiscountCache clears reagentCost/craftOpt/smartCraft/candidates on uiPriceBank & _evalCache + emits vendor_discount
+	local origApp009 = ns.app
+	local origUiBank = ns.app and ns.app.uiPriceBank
+	local testBank009 = { vendorDiscount = 0.9, vendorBuy = { [2320] = 10 }, reagentCost = { [2320] = 10 }, craftOpt = { [1] = {} }, smartCraft = { [1] = {} }, candidates = { [1] = {} } }
+	ns.app = ns.app or {}
+	ns.app.uiPriceBank = testBank009
+	local seenVD = nil
+	local unregVD = ns.RegisterPriceChangeListener and ns.RegisterPriceChangeListener(function(r)
+		if r == "vendor_discount" then seenVD = true end
+	end)
+	ns.InvalidateVendorDiscountCache()
+	if type(unregVD) == "function" then unregVD() end
+	check(testBank009.vendorDiscount == nil and next(testBank009.reagentCost) == nil and next(testBank009.craftOpt) == nil
+		and next(testBank009.smartCraft) == nil and next(testBank009.candidates) == nil and seenVD == true,
+		"17b (CORE-009): InvalidateVendorDiscountCache clears derived uiPriceBank tables and notifies vendor_discount")
+	testBank009.craftOpt[2], testBank009.smartCraft[2], testBank009.candidates[2] = {}, {}, {}
+	ns.app.uiPriceBank = testBank009
+	ns.InvalidateCraftDecisionCache(nil)
+	check(next(testBank009.craftOpt) == nil and next(testBank009.smartCraft) == nil and next(testBank009.candidates) == nil,
+		"17b (CORE-009): InvalidateCraftDecisionCache(nil) clears craftOpt/smartCraft/candidates on app.uiPriceBank")
+	if origApp009 then origApp009.uiPriceBank = origUiBank end
+	ns.app = origApp009
+
+	-- 17c (CORE-026): PushEvalOpts / IsAllCharsCraftableActive honors opts.currentCharOnly = true
+	local db = ns.GetDB()
+	local origAllChars = db.craftableAllChars
+	local origKnownOnly = db.knownRecipesOnly
+	db.craftableAllChars = true
+	db.knownRecipesOnly = true
+	local tok = ns.PushEvalOpts({ currentCharOnly = true })
+	check(tok ~= nil and ns.IsAllCharsCraftableActive() == false,
+		"17c (CORE-026): PushEvalOpts({ currentCharOnly = true }) pushes token and disables IsAllCharsCraftableActive()")
+	ns.PopEvalOpts(tok)
+	check(ns.IsAllCharsCraftableActive() == true,
+		"17c (CORE-026): PopEvalOpts restores IsAllCharsCraftableActive() == true")
+	db.craftableAllChars = origAllChars
+	db.knownRecipesOnly = origKnownOnly
+
+	-- 17d (CORE-026): BuildCrateTooltipData memo invalidates when priceItemRevision or db.rewards changes
+	local crate1 = ns.CRATES and ns.CRATES[1]
+	if crate1 and ns.BuildCrateTooltipData then
+		local t1 = ns.BuildCrateTooltipData(crate1)
+		ns.priceItemRevision = (ns.priceItemRevision or 1) + 1
+		local t2 = ns.BuildCrateTooltipData(crate1)
+		check(t1 ~= nil and t2 ~= nil and t1 ~= t2,
+			"17d (CORE-026): BuildCrateTooltipData invalidates memo when priceItemRevision bumps")
+	end
+
+	-- 17e (CORE-027): BuildProfitSpreadRows passes opts.priceBank to BeginEval, hashes priceBank/GetDynamicAHCut, skips caching on mid-run liveVendorSellEpoch bump
+	ns.InvalidateProfitSpreadCache()
+	local origDynCut = ns.GetDynamicAHCut
+	local dynCutVal = 0.05
+	ns.GetDynamicAHCut = function() return dynCutVal end
+	local bankA, bankB = {}, {}
+	local _, _ = ns.BuildProfitSpreadRows({ priceBank = bankA, profMap = {}, repState = {} })
+	local h1, m1 = ns.GetProfitSpreadMemoStats()
+	local _, _ = ns.BuildProfitSpreadRows({ priceBank = bankA, profMap = {}, repState = {} })
+	local h2, m2 = ns.GetProfitSpreadMemoStats()
+	check(h2 == h1 + 1 and m2 == m1,
+		"17e (CORE-027): BuildProfitSpreadRows hits memo on identical priceBank")
+	local _, _ = ns.BuildProfitSpreadRows({ priceBank = bankB, profMap = {}, repState = {} })
+	local h3, m3 = ns.GetProfitSpreadMemoStats()
+	check(m3 == m2 + 1,
+		"17e (CORE-027): BuildProfitSpreadRows misses memo when opts.priceBank identity changes")
+	dynCutVal = 0.15
+	local _, _ = ns.BuildProfitSpreadRows({ priceBank = bankB, profMap = {}, repState = {} })
+	local h4, m4 = ns.GetProfitSpreadMemoStats()
+	check(m4 == m3 + 1,
+		"17e (CORE-027): BuildProfitSpreadRows invalidates memo when GetDynamicAHCut() changes")
+	ns.GetDynamicAHCut = origDynCut
+	ns.InvalidateProfitSpreadCache()
+
+	-- 17f (CORE-025): GetItemCostBasis rejects NaN, inf, and secret values cleanly
+	local origSec25 = _G.issecretvalue
+	local secretTok = {}
+	_G.issecretvalue = function(v) return v == secretTok end
+	local uSec = ns.GetItemCostBasis(secretTok)
+	local uNaN = ns.GetItemCostBasis(0 / 0)
+	local uInf = ns.GetItemCostBasis(math.huge)
+	check(uSec == nil and uNaN == nil and uInf == nil,
+		"17f (CORE-025): GetItemCostBasis safely rejects secret, NaN, and Inf itemIDs")
+	_G.issecretvalue = origSec25
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

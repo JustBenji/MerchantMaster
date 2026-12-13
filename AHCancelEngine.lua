@@ -297,12 +297,16 @@ ns.AHCancelEngine = AHCancelEngine
 			if eventFrame.RegisterEvent then
 				pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_CANCELED")
 				pcall(eventFrame.RegisterEvent, eventFrame, "OWNED_AUCTIONS_UPDATED")
+				pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_HOUSE_CLOSED")
+				pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_HOUSE_AUCTION_CREATED")
 			end
 		elseif (not needOwnedEvents) and S.ownedEventsRegistered then
 			S.ownedEventsRegistered = false
 			if eventFrame.UnregisterEvent then
 				pcall(eventFrame.UnregisterEvent, eventFrame, "AUCTION_CANCELED")
 				pcall(eventFrame.UnregisterEvent, eventFrame, "OWNED_AUCTIONS_UPDATED")
+				pcall(eventFrame.UnregisterEvent, eventFrame, "AUCTION_HOUSE_CLOSED")
+				pcall(eventFrame.UnregisterEvent, eventFrame, "AUCTION_HOUSE_AUCTION_CREATED")
 			end
 		end
 		local needItemInfo = need or (S.ownedLoaded and (#S.ownedRows > 0 or #S.canceledRows > 0))
@@ -421,17 +425,26 @@ ns.AHCancelEngine = AHCancelEngine
 			or (_G.ERR_AUCTION_HIGHER_BID and msg == _G.ERR_AUCTION_HIGHER_BID)
 			or (_G.ERR_AUCTION_REMOVED and msg == _G.ERR_AUCTION_REMOVED)
 			or (_G.ERR_AUCTION_DATABASE_ERROR and msg == _G.ERR_AUCTION_DATABASE_ERROR)
-			or (_G.ERR_AUCTION_EXPIRED_S and msg == _G.ERR_AUCTION_EXPIRED_S)
-			or (_G.ERR_AUCTION_OUTBID_S and msg == _G.ERR_AUCTION_OUTBID_S) then
+			or (_G.ERR_AUCTION_HOUSE_UNAVAILABLE and msg == _G.ERR_AUCTION_HOUSE_UNAVAILABLE)
+			or (_G.ERR_AUCTION_HOUSE_BUSY and msg == _G.ERR_AUCTION_HOUSE_BUSY)
+			or (_G.ERR_AUCTION_HOUSE_THROTTLED and msg == _G.ERR_AUCTION_HOUSE_THROTTLED)
+			or (_G.ERR_AUCTION_ITEM_NOT_FOUND and msg == _G.ERR_AUCTION_ITEM_NOT_FOUND)
+			or (_G.ERR_AUCTION_EXPIRED and msg == _G.ERR_AUCTION_EXPIRED)
+			or (_G.ERR_AUCTION_OUTBID and msg == _G.ERR_AUCTION_OUTBID) then
 			return true
 		end
 		local low = msg:lower()
-		return (low:find("auction", 1, true) ~= nil)
-			or (low:find("cancel", 1, true) ~= nil)
-			or (low:find("throttl", 1, true) ~= nil)
-			or (low:find("money", 1, true) ~= nil)
-			or (low:find("gold", 1, true) ~= nil)
-			or (low:find("bid", 1, true) ~= nil)
+		return (low:find("cancel auction", 1, true) ~= nil)
+			or (low:find("cancel fee", 1, true) ~= nil)
+			or (low:find("auction is no longer", 1, true) ~= nil)
+			or (low:find("auction not found", 1, true) ~= nil)
+			or (low:find("auction has expired", 1, true) ~= nil)
+			or (low:find("auction was removed", 1, true) ~= nil)
+			or (low:find("auction house is busy", 1, true) ~= nil)
+			or (low:find("auction house is throttled", 1, true) ~= nil)
+			or (low:find("auction house unavailable", 1, true) ~= nil)
+			or (low:find("not enough money", 1, true) ~= nil)
+			or (low:find("throttled", 1, true) ~= nil)
 	end
 
 	local function cancelPostCancelRefreshTimer(keepFirstAt)
@@ -2007,7 +2020,7 @@ ns.AHCancelEngine = AHCancelEngine
 						clearCancelConfirm()
 					end
 					soldBeforeCancelRow = liveRow
-				elseif (now - (pend.at or 0)) >= 2.0 then
+				elseif (now - (pend.at or 0)) >= 1.4 then
 					cancelTimerObj(pend.timer)
 					S.pendingCancel[aid] = nil
 					S.externalCancelIntent[aid] = nil
@@ -3303,11 +3316,10 @@ ns.AHCancelEngine = AHCancelEngine
 			end
 		end
 
-		S.lastCancelAttemptAt = nowMono()
-		noteHostCancelActivity()
 		if S.pendingOwnedRefresh and S.pendingPreserveScan and not S.startScanAfterOwned then
 			S.pendingOwnedRefresh = false
 			S.pendingPreserveScan = false
+			S.ownedStale = true
 		end
 		if S.postCancelRefreshTimer ~= nil then
 			schedulePostCancelRefresh(POST_CANCEL_REFRESH_SEC)
@@ -3318,6 +3330,9 @@ ns.AHCancelEngine = AHCancelEngine
 			markDirty()
 			return false, "throttled"
 		end
+
+		S.lastCancelAttemptAt = nowMono()
+		noteHostCancelActivity()
 
 		if S.cancelConfirm then
 			clearCancelConfirm()
@@ -3650,6 +3665,21 @@ ns.AHCancelEngine = AHCancelEngine
 			end
 			return false
 		elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+			local now = nowMono()
+			if next(S.pendingCancel) ~= nil then
+				local latestID, latestAt = nil, -1
+				for aid, rec in pairs(S.pendingCancel) do
+					if (rec.at or 0) >= latestAt then
+						latestAt = rec.at or 0
+						latestID = aid
+					end
+				end
+				if latestID ~= nil and (now - latestAt) <= 0.75
+					and ((not S.scanning) or (not S.activeQuery) or latestAt >= (S.activeQuery.sentAt or S.activeQuery.startedAt or 0)) then
+					rollbackPendingCancel(latestID, "Auction House throttled - cancel dropped. Please retry.", true)
+					return true
+				end
+			end
 			if S.scanning and S.activeQuery then
 				local q = S.activeQuery
 				clearActiveQueryTimer()
@@ -3682,8 +3712,11 @@ ns.AHCancelEngine = AHCancelEngine
 		elseif event == "UI_ERROR_MESSAGE" then
 			local msg = (readable(arg2) and type(arg2) == "string") and arg2
 				or ((readable(arg1) and type(arg1) == "string") and arg1 or nil)
-			if next(S.pendingCancel) ~= nil and isAuctionCancelErrorMessage(msg) then
-				-- Roll back most recent pending cancel on AH/cancel/money/throttle UI error
+			local now = nowMono()
+			if next(S.pendingCancel) ~= nil
+				and (now - (S.lastCancelAttemptAt or 0)) <= 1.5
+				and isAuctionCancelErrorMessage(msg) then
+				-- Roll back most recent pending cancel within 1.5s window on narrow cancel-failure UI error
 				local latestID, latestAt = nil, -1
 				for aid, rec in pairs(S.pendingCancel) do
 					if (rec.at or 0) >= latestAt then
@@ -3691,7 +3724,7 @@ ns.AHCancelEngine = AHCancelEngine
 						latestID = aid
 					end
 				end
-				if latestID ~= nil then
+				if latestID ~= nil and (now - latestAt) <= 1.5 then
 					rollbackPendingCancel(latestID, msg or "Auction cancel failed.", true)
 					return true
 				end

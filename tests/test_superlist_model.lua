@@ -58,7 +58,8 @@ for _, row in ipairs(complete) do
 end
 check(duplicate, "duplicate outputs retained")
 local called = false
-local stop = ns.SuperListModel.Start(context, function() called=true end, function() called=true end)
+local cancelContext = {profMap={}, repState={standing=4}, defer=context.defer}
+local stop = ns.SuperListModel.Start(cancelContext, function() called=true end, function() called=true end)
 stop(); while #timers > 0 do table.remove(timers, 1)() end
 check(not called, "cancelled build cannot publish rows")
 local ciScale=(os and os.getenv and (os.getenv("CI")=="true" or os.getenv("GITHUB_ACTIONS")=="true")) and 2.5 or 1.0
@@ -122,14 +123,20 @@ eq(ns.RecipeStats.Get(rec,ctx).buyCostCopper,120,"existing crate Favor valuation
 ns.BuildCrateRows=oldCrate
 rec = {idx=90002, spellID=90002, name="WP3 trainer", prof="alchemy", skill=30, outputItemID=80002,
     acqType="trainer", sellable=true, numMade=1, reagents={}}
-ctx.trainerCosts[rec.name]=0
+ctx.trainerCosts[rec.name]=999
+ctx.trainerCosts[rec.spellID]=0
 stats=ns.RecipeStats.Get(rec,ctx)
-eq(stats.buyCostCopper,0,"known free trainer fee")
+eq(stats.buyCostCopper,0,"known free trainer fee keyed by spellID")
 eq(stats.unitAH,0,"zero price is not unknown")
 eq(stats.salesPerDay,0,"zero regional velocity preserved")
 eq(stats.turnoverPerDay,0,"zero revenue known")
-ctx.trainerCosts[rec.name]=123; ns.RecipeStats.Invalidate("trainer")
-eq(ns.RecipeStats.Get(rec,ctx).buyCostCopper,123,"cached live trainer fee")
+ctx.trainerCosts[rec.spellID]=123; ns.RecipeStats.Invalidate("trainer")
+eq(ns.RecipeStats.Get(rec,ctx).buyCostCopper,123,"cached live trainer fee keyed by spellID")
+ctx.trainerCosts[rec.spellID]=nil; ns.RecipeStats.Invalidate("trainer")
+eq(ns.RecipeStats.Get(rec,ctx).buyCostCopper,nil,"name-keyed trainerCosts does not poison recipe with valid spellID")
+local noSpellRec = {idx=90099, name="WP3 trainer", prof="alchemy", skill=30, outputItemID=80002,
+    acqType="trainer", sellable=true, numMade=1, reagents={}}
+eq(ns.RecipeStats.Get(noSpellRec,ctx).buyCostCopper,999,"name-keyed trainerCosts still works when spellID is missing")
 rec.outputItemID=80003; ns.RecipeStats.Invalidate("item")
 stats=ns.RecipeStats.Get(rec,ctx)
 eq(stats.unitAH,nil,"missing price unknown"); eq(stats.salesPerDay,nil,"missing sales unknown")
@@ -383,7 +390,8 @@ do
             eq(vcSeen[entry.recipe], 1, "VC evaluated every recipe exactly once after mid-scan reprioritization")
         end
 
-        -- Signature stability: rank bump & knownRecipesOnly & non-yield accountingVersion do NOT reset buildState
+        -- Signature stability: knownRecipesOnly & non-yield accountingVersion do NOT reset buildState;
+        -- skill rank bump & new profession & craftYieldVersion DO invalidate cleanly (LIST-006)
         local origStore = ns.Analytics and ns.Analytics.Store
         local mockStore = { accountingVersion = 10, _trackedAccountingVersion = 10, craftYieldVersion = 1 }
         if ns.Analytics then ns.Analytics.Store = mockStore end
@@ -392,12 +400,17 @@ do
         local _, st1 = VC.Start(baseCtx)
         table.remove(vcQ, 1)()
         local scanned1 = st1.scanned
-        -- Rank bump + knownRecipesOnly flip + non-yield accountingVersion (craftYieldVersion unchanged, _trackedAccountingVersion updated)
+        -- knownRecipesOnly flip + non-yield accountingVersion (craftYieldVersion unchanged, _trackedAccountingVersion updated)
         mockStore.accountingVersion = 15
         mockStore._trackedAccountingVersion = 15
-        local sameCtx = { dataset = "vc_sig", profMap = { alchemy = 310 }, knownRecipesOnly = true, defer = function(fn) vcQ[#vcQ + 1] = fn end }
+        local sameCtx = { dataset = "vc_sig", profMap = { alchemy = 280 }, knownRecipesOnly = true, defer = function(fn) vcQ[#vcQ + 1] = fn end }
         local _, st2 = VC.Start(sameCtx, nil, nil, st1)
-        check(st2 == st1 and st2.scanned == scanned1, "VC signature ignores rank bump, knownRecipesOnly, and non-yield accountingVersion")
+        check(st2 == st1 and st2.scanned == scanned1, "VC signature ignores knownRecipesOnly and non-yield accountingVersion")
+        -- Skill rank bump DOES invalidate so newly eligible sub-crafts recompute cleanly
+        local rankUpCtx = { dataset = "vc_sig", profMap = { alchemy = 310 }, knownRecipesOnly = true, defer = function(fn) vcQ[#vcQ + 1] = fn end }
+        local _, stRank = VC.Start(rankUpCtx, nil, nil, st1)
+        check(stRank ~= st1, "VC signature invalidates when profession skill rank bumps 280->310")
+        if stRank.cancel then stRank.cancel() end
         -- Adding a new profession key DOES create a new state
         local newProfCtx = { dataset = "vc_sig", profMap = { alchemy = 310, tailoring = 1 }, defer = function(fn) vcQ[#vcQ + 1] = fn end }
         local _, st3 = VC.Start(newProfCtx, nil, nil, st1)
@@ -631,6 +644,87 @@ do
         local rowFallback = ns.AllItemsModel.EvaluateItem({ itemID = 7912, name = "Solid Stone", bop = false, usedInCount = 0 }, {}, {})
         check(rowFallback ~= nil, "Audit #20 SuperListModel falls back cleanly when ns.ResolveEconKey is nil")
         ns.ResolveEconKey = origResolve
+    end
+
+    -- LIST-006 / LIST-012 / LIST-013 regressions
+    do
+        -- LIST-006: incrementalRepairs=true keeps VC buildState across single-item price revisions & incremental craftYieldVersion
+        local VC = ns.VendorCrafterModel
+        local origStore = ns.Analytics and ns.Analytics.Store
+        local mockStore = { accountingVersion = 10, _trackedAccountingVersion = 10, craftYieldVersion = 1, craftYieldResetVersion = 1 }
+        if ns.Analytics then ns.Analytics.Store = mockStore end
+        local origPriceRevFn, origEffPriceFn = ns.GetPriceDataRevision, ns.GetEffectivePriceVersion
+        local fakePriceRev, fakeEffVer = 100, 10
+        ns.GetPriceDataRevision = function() return fakePriceRev end
+        ns.GetEffectivePriceVersion = function() return fakeEffVer end
+        VC.ClearCache()
+        local incQ = {}
+        local incCtx = { dataset = "vc_inc_repairs", incrementalRepairs = true, profMap = { alchemy = 280 }, defer = function(fn) incQ[#incQ + 1] = fn end }
+        local _, stInc1 = VC.Start(incCtx)
+        table.remove(incQ, 1)()
+        fakePriceRev = 105
+        mockStore.craftYieldVersion = 2
+        local _, stInc2 = VC.Start(incCtx, nil, nil, stInc1)
+        check(stInc2 == stInc1, "LIST-006: incrementalRepairs=true preserves VC buildState across single-item priceRev and incremental craftYieldVersion")
+        if stInc2.cancel then stInc2.cancel() end
+        -- Standalone (incrementalRepairs~=true) still invalidates on priceRev/craftYieldVersion
+        local stdCtx = { dataset = "vc_std_repairs", profMap = { alchemy = 280 }, defer = function(fn) incQ[#incQ + 1] = fn end }
+        local _, stStd1 = VC.Start(stdCtx)
+        table.remove(incQ, 1)()
+        fakePriceRev = 106
+        local _, stStd2 = VC.Start(stdCtx, nil, nil, stStd1)
+        check(stStd2 ~= stStd1, "LIST-006: standalone VC.Start still invalidates on GetPriceDataRevision change")
+        if stStd2.cancel then stStd2.cancel() end
+        ns.GetPriceDataRevision, ns.GetEffectivePriceVersion = origPriceRevFn, origEffPriceFn
+        if ns.Analytics then ns.Analytics.Store = origStore end
+
+        -- LIST-006: subCraftOverrides false serializes distinctly from nil/missing and craftableAllChars passes as arg 5
+        local origElig = ns.GetRecipeCraftEligibility
+        local seenAllChars = {}
+        ns.GetRecipeCraftEligibility = function(r, pm, pp, pps, ac)
+            seenAllChars[#seenAllChars + 1] = ac
+            if origElig then return origElig(r, pm, pp, pps, ac) end
+            return false, false
+        end
+        local subRec = nil
+        for _, entry in ipairs(ns.RecipeStats.GetCatalog()) do
+            local r = entry.recipe
+            if r and not r.isEnchant and r.outputItemID and type(r.reagents) == "table" then
+                for _, rg in ipairs(r.reagents) do
+                    local rid = rg[1] or rg.itemID
+                    if rid and ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[rid] then
+                        subRec = r; break
+                    end
+                end
+            end
+            if subRec then break end
+        end
+        if subRec then
+            local scratch = {}
+            VC.EvaluateRecipe(subRec, { profMap = {}, subCraftMode = "smart", craftableAllChars = false }, nil, scratch)
+            local firstArg = seenAllChars[1]
+            seenAllChars = {}
+            VC.EvaluateRecipe(subRec, { profMap = {}, subCraftMode = "smart", craftableAllChars = true }, nil, scratch)
+            local secondArg = seenAllChars[1]
+            check(firstArg == false and secondArg == true,
+                "LIST-006: craftableAllChars keys resolveSubBucket and forwards as 5th arg to GetRecipeCraftEligibility")
+        end
+        ns.GetRecipeCraftEligibility = origElig
+
+        -- LIST-012: BuildItemQuickLook resolves dynamic reagents via ResolveRecipeReagents even when static recipe.reagents is nil
+        local origRes = ns.ResolveRecipeReagents
+        local dynRec = { spellID = 991234, outputItemID = 7912, name = "Dynamic Reagent Test", reagents = nil }
+        ns.ResolveRecipeReagents = function(r)
+            if r == dynRec then return { { 2589, 2 } } end
+            return origRes and origRes(r) or r.reagents
+        end
+        local itemQL = ns.RecipeStats.BuildItemQuickLook({ itemID = 7912, name = "Solid Stone", recipe = dynRec }, { economy = "Normal-Horde", window = "7d" })
+        ns.ResolveRecipeReagents = origRes
+        local foundDynMover = false
+        for _, m in ipairs((itemQL and itemQL.movers) or {}) do
+            if m.itemID == 2589 then foundDynMover = true; break end
+        end
+        check(foundDynMover, "LIST-012: BuildItemQuickLook resolves dynamic ResolveRecipeReagents even when static recipe.reagents is nil")
     end
 end
 print("WP3 model: " .. checks .. " assertions, 0 failures")

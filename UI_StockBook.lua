@@ -717,8 +717,20 @@ function H.bindEscapeClose(modal, onClose)
         if modal.UnregisterEvent then pcall(modal.UnregisterEvent, modal, ev) end
     end
     local function setKeyCapture(on, resetPropagate)
+        if not on then
+            if modal.EnableKeyboard then pcall(modal.EnableKeyboard, modal, false) end
+            if inCombat() then
+                modal._pendingKeyDisable = true
+                return false
+            end
+            modal._pendingKeyDisable = false
+            if resetPropagate ~= false and modal.SetPropagateKeyboardInput then
+                pcall(modal.SetPropagateKeyboardInput, modal, true)
+            end
+            return true
+        end
         if inCombat() then return false end
-        if modal.EnableKeyboard then pcall(modal.EnableKeyboard, modal, on) end
+        if modal.EnableKeyboard then pcall(modal.EnableKeyboard, modal, true) end
         if resetPropagate ~= false and modal.SetPropagateKeyboardInput then
             pcall(modal.SetPropagateKeyboardInput, modal, true)
         end
@@ -738,12 +750,9 @@ function H.bindEscapeClose(modal, onClose)
         unregEv("PLAYER_REGEN_DISABLED")
         local escConsumed = (modal._escConsumed == true)
         modal._escConsumed = false
-        if inCombat() then
-            modal._pendingKeyDisable = true
+        if not setKeyCapture(false, not escConsumed) then
             regEv("PLAYER_REGEN_ENABLED")
         else
-            modal._pendingKeyDisable = false
-            setKeyCapture(false, not escConsumed)
             unregEv("PLAYER_REGEN_ENABLED")
         end
         if modal.searchBox and modal.searchBox.ClearFocus then pcall(modal.searchBox.ClearFocus, modal.searchBox) end
@@ -755,11 +764,12 @@ function H.bindEscapeClose(modal, onClose)
             regEv("PLAYER_REGEN_ENABLED")
         elseif ev == "PLAYER_REGEN_ENABLED" then
             if inCombat() then return end
-            if self._pendingKeyDisable or not H.shown(self) then
+            if H.shown(self) then
+                self._pendingKeyDisable = false
+                setKeyCapture(true, true)
+            else
                 self._pendingKeyDisable = false
                 setKeyCapture(false, true)
-            else
-                setKeyCapture(true, true)
             end
             unregEv("PLAYER_REGEN_ENABLED")
         end
@@ -895,17 +905,45 @@ function H.getModel()
 end
 
 function H.resolveEcon(ctx)
-    local econ = (type(ctx) == "table" and type(ctx.econInfo) == "table" and (ctx.econInfo.effectiveKey or ctx.econInfo.key)) or nil
-    if (type(econ) ~= "string" or econ == "") and type(ns.ResolveEconKey) == "function" then
+    local raw = nil
+    if type(ctx) == "table" and not H.isSecret(ctx) then
+        local info = (type(ctx.econInfo) == "table" and not H.isSecret(ctx.econInfo)) and ctx.econInfo or nil
+        local cand = (info and (info.effectiveKey or info.key)) or ctx.econKey or ctx.economy
+        if not H.isSecret(cand) and type(cand) == "string" and cand ~= "" and cand ~= "auto" then
+            raw = cand
+        end
+    end
+    local M = H.getModel()
+    if M and type(M.GetStore) == "function" then
+        local okM, _, resolved = pcall(M.GetStore, raw)
+        if okM and not H.isSecret(resolved) and type(resolved) == "string" and resolved ~= "" and resolved ~= "auto" then
+            return resolved
+        end
+    end
+    local econ = raw
+    if (type(econ) ~= "string" or econ == "" or econ == "auto") and type(ns.ResolveEconKey) == "function" then
         local ok, ek = pcall(ns.ResolveEconKey, ctx)
-        if ok and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then econ = ek end
+        if ok and not H.isSecret(ek) and type(ek) == "string" and ek ~= "" and ek ~= "auto" then econ = ek end
     end
-    if type(econ) ~= "string" or econ == "" then
-        local curInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
-        econ = (type(curInfo) == "table" and (curInfo.effectiveKey or curInfo.key)) or nil
+    if type(econ) ~= "string" or econ == "" or econ == "auto" then
+        if type(ns.CurrentEconomyInfo) == "function" then
+            local okI, curInfo = pcall(ns.CurrentEconomyInfo)
+            if okI and type(curInfo) == "table" and not H.isSecret(curInfo) then
+                local ck = curInfo.effectiveKey or curInfo.key
+                if not H.isSecret(ck) and type(ck) == "string" and ck ~= "" and ck ~= "auto" then
+                    econ = ck
+                end
+            end
+        end
     end
-    if type(econ) ~= "string" or econ == "" then
-        econ = (_G.MerchantMasterDB and _G.MerchantMasterDB.activeEconomy) or "Normal-Horde"
+    if type(econ) ~= "string" or econ == "" or econ == "auto" then
+        local db = _G.MerchantMasterDB
+        local dbEcon = (type(db) == "table" and not H.isSecret(db)) and db.activeEconomy or nil
+        if not H.isSecret(dbEcon) and type(dbEcon) == "string" and dbEcon ~= "" and dbEcon ~= "auto" then
+            econ = dbEcon
+        else
+            econ = "Normal-Horde"
+        end
     end
     return econ
 end
@@ -923,22 +961,26 @@ function H.syncQueueLookup(view)
     view._queueSynced = (type(db) == "table")
     local q = type(db) == "table" and db.craftOrderQueue or nil
     if type(q) ~= "table" then return end
+    local econ = view._econ or H.resolveEcon(view._ctx or view._hostCtx)
     for i = 1, #q do
         local e = q[i]
-        if type(e) == "table" then
-            local qty = floor(H.safeNum(e.qty, 0) or 0)
-            if qty > 0 then
-                local sp = H.safeNum(e.spellID, nil)
-                if sp and sp > 0 then sp = floor(sp + 0.5) else sp = nil end
-                local oid = H.safeNum(e.outputItemID or e.itemID, nil)
-                if oid and oid > 0 then oid = floor(oid + 0.5) else oid = nil end
-                if sp then
-                    bySpell[sp] = (bySpell[sp] or 0) + qty
-                elseif oid then
-                    byItem[oid] = (byItem[oid] or 0) + qty
-                end
-                if oid and byItemAll then
-                    byItemAll[oid] = (byItemAll[oid] or 0) + qty
+        if type(e) == "table" and not H.isSecret(e) then
+            local qEcon = (not H.isSecret(e.econ) and type(e.econ) == "string" and e.econ ~= "") and e.econ or nil
+            if not (type(econ) == "string" and econ ~= "" and qEcon ~= nil and qEcon ~= econ) then
+                local qty = floor(H.safeNum(e.qty, 0) or 0)
+                if qty > 0 then
+                    local sp = H.safeNum(e.spellID, nil)
+                    if sp and sp > 0 then sp = floor(sp + 0.5) else sp = nil end
+                    local oid = H.safeNum(e.outputItemID or e.itemID, nil)
+                    if oid and oid > 0 then oid = floor(oid + 0.5) else oid = nil end
+                    if sp then
+                        bySpell[sp] = (bySpell[sp] or 0) + qty
+                    elseif oid then
+                        byItem[oid] = (byItem[oid] or 0) + qty
+                    end
+                    if oid and byItemAll then
+                        byItemAll[oid] = (byItemAll[oid] or 0) + qty
+                    end
                 end
             end
         end
@@ -1137,7 +1179,30 @@ function H.openRowQuickLook(view, owner, r)
             rec = M.ResolveRecipe(r.itemID, r.spellID, ctx and ctx.profMap or nil)
         end
     end
-    local qd = (owner and owner._qlData) or view._sharedQlData
+    local qd
+    if owner then
+        local slot = (owner._qlDataSlot == 1) and 2 or 1
+        owner._qlDataSlot = slot
+        if slot == 1 then
+            owner._qlDataA = owner._qlDataA or owner._qlData or {}
+            qd = owner._qlDataA
+        else
+            owner._qlDataB = owner._qlDataB or {}
+            qd = owner._qlDataB
+        end
+        owner._qlData = qd
+    else
+        local slot = (view._sharedQlDataSlot == 1) and 2 or 1
+        view._sharedQlDataSlot = slot
+        if slot == 1 then
+            view._sharedQlDataA = view._sharedQlDataA or view._sharedQlData or {}
+            qd = view._sharedQlDataA
+        else
+            view._sharedQlDataB = view._sharedQlDataB or {}
+            qd = view._sharedQlDataB
+        end
+        view._sharedQlData = qd
+    end
     qd.recipe = rec
     qd.itemID = r.itemID
     qd.outputItemID = r.itemID
@@ -2468,14 +2533,57 @@ function B.tableCard(view)
                     local adjFn = (view._ctx and view._ctx.adjustRecipeShoppingQty)
                         or (view._hostCtx and view._hostCtx.adjustRecipeShoppingQty)
                         or (ns.app and ns.app.adjustRecipeShoppingQty)
+                    local removed = false
                     if type(adjFn) == "function" and q > 0 then
-                        pcall(adjFn, { spellID = r.spellID, outputItemID = r.itemID }, -q)
+                        local prevSup = view._suppressRepaintShoppingQty
+                        view._suppressRepaintShoppingQty = true
+                        local okA = pcall(adjFn, { spellID = r.spellID, outputItemID = r.itemID, econ = view._econ }, -q, { econ = view._econ })
+                        view._suppressRepaintShoppingQty = prevSup
+                        local db = _G.MerchantMasterDB
+                        local queue = (type(db) == "table" and type(db.craftOrderQueue) == "table") and db.craftOrderQueue or nil
+                        local hadExtra = false
+                        if queue then
+                            local matchFn = (M and type(M.QueueEntryMatches) == "function") and M.QueueEntryMatches or nil
+                            for i = #queue, 1, -1 do
+                                local entry = queue[i]
+                                local isMatch = false
+                                if matchFn then
+                                    isMatch = matchFn(entry, r.spellID, r.itemID, view._econ)
+                                elseif type(entry) == "table" and not H.isSecret(entry) then
+                                    local qEcon = (not H.isSecret(entry.econ) and type(entry.econ) == "string" and entry.econ ~= "") and entry.econ or nil
+                                    if not (view._econ and qEcon and qEcon ~= view._econ) then
+                                        local eSpell = H.safeNum(entry.spellID, nil)
+                                        local eOut = H.safeNum(entry.outputItemID or entry.itemID, nil)
+                                        if r.spellID and eSpell then
+                                            isMatch = (floor(eSpell + 0.5) == floor(r.spellID + 0.5))
+                                        elseif r.itemID and eOut then
+                                            isMatch = (floor(eOut + 0.5) == floor(r.itemID + 0.5))
+                                        end
+                                    end
+                                end
+                                if isMatch then
+                                    table.remove(queue, i)
+                                    hadExtra = true
+                                end
+                            end
+                        end
+                        H.syncQueueLookup(view)
+                        local afterQ = H.getQueuedQty(view, r)
+                        removed = (okA and afterQ < q) or hadExtra
+                        if hadExtra then
+                            H.notifyQueueChanged(view)
+                        end
+                        if removed then
+                            if M and type(M.Invalidate) == "function" then
+                                M.Invalidate(view._econ)
+                            end
+                            SB.Refresh(view._ctx, { skipPickerRepaint = true })
+                            H.setFeedback(view, "Removed " .. tostring(r.name or "item") .. " from Shopping List.", "info", false)
+                        end
                     end
-                    H.syncQueueLookup(view)
-                    H.filterAndSort(view)
-                    R.paintRowsOnly(view)
-                    R.paintControlBar(view)
-                    H.setFeedback(view, "Removed " .. tostring(r.name or "item") .. " from Shopping List.", "info", false)
+                    if not removed then
+                        H.setFeedback(view, "Unable to remove " .. tostring(r.name or "item") .. " from Shopping List.", "warn", false)
+                    end
                 else
                     H.openShoppingList(view)
                 end
@@ -3675,11 +3783,17 @@ end
 
 function SB.RepaintShoppingQty()
     local view = SB._view
-    if not view then return end
+    if not view or view._suppressRepaintShoppingQty then return end
+    if not H.shown(view) then
+        view._dirty = true
+        return
+    end
     H.syncQueueLookup(view)
     local tc = view.tableCard
     if not tc then return end
-    if view._filterMode == "restock" then
+    local sortCol = view._sortCol or "default"
+    local hasSearch = (type(view._searchQuery) == "string" and view._searchQuery:match("%S") ~= nil)
+    if view._filterMode == "restock" or sortCol == "default" or sortCol == "status" or hasSearch then
         H.filterAndSort(view)
         R.paintRowsOnly(view)
     else
@@ -3697,6 +3811,10 @@ end
 function SB.SyncQuickRefresh()
     local view = SB._view
     if not view then return nil, false, 0, false, false end
+    if not H.shown(view) then
+        view._dirty = true
+        return nil, false, 0, false, false
+    end
     local st, ahOpen, count, rawOpen, hasModern = H.syncQuickRefreshBtn(view)
     local btn = view.quickRefreshBtn
     if btn and _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(btn) then

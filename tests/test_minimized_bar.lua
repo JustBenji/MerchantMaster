@@ -1642,6 +1642,44 @@ do
 	app.panel:Hide()
 end
 
+-- UI-004 & UI-008: Direct MinimizedBar.Sync preserves saved window dimensions; ahBox Button OnClick guards drag
+do
+	local winCtrl = app.ui and app.ui.winChrome and app.ui.winChrome.window
+	MerchantMasterDB.window = MerchantMasterDB.window or {}
+	MerchantMasterDB.window.width, MerchantMasterDB.window.height = 1640, 880
+	if winCtrl and winCtrl.SetCompact then winCtrl:SetCompact(false) end
+	panel._mmMinimized = false
+	MB.SetStyle("strip")
+	MB.Sync(panel, app)
+	check(panel._mmMinimized == true and (not winCtrl or winCtrl.compact == true),
+		"UI-004: Direct MinimizedBar.Sync enforces panel._mmMinimized and winChrome.window:SetCompact(true)")
+	check(MerchantMasterDB.window.width == 1640 and MerchantMasterDB.window.height == 880,
+		"UI-004: Direct MinimizedBar.Sync does not clobber saved window dimensions to 1320x730")
+	if winCtrl and winCtrl.SetCompact then winCtrl:SetCompact(false) end
+	panel._mmMinimized = false
+	MB.Hide()
+
+	local st8 = MB.Ensure(panel, app)
+	check(st8.strip.ahBox:GetScript("OnClick") ~= nil and st8.strip.ahBox:GetScript("OnMouseUp") == nil,
+		"UI-008: Strip ahBox is a Button using OnClick (no raw OnMouseUp)")
+	check(st8.pill.ahBox:GetScript("OnClick") ~= nil and st8.pill.ahBox:GetScript("OnMouseUp") == nil,
+		"UI-008: Pill ahBox is a Button using OnClick (no raw OnMouseUp)")
+	local reloadHits8 = 0
+	local origTryReload8 = ns.TrySafeReload
+	local origShift8 = _G.IsShiftKeyDown
+	ns.TrySafeReload = function() reloadHits8 = reloadHits8 + 1 end
+	_G.IsShiftKeyDown = function() return true end
+	panel._mmDragging = true
+	st8.strip.ahBox:GetScript("OnClick")(st8.strip.ahBox, "LeftButton")
+	st8.pill.ahBox:GetScript("OnClick")(st8.pill.ahBox, "LeftButton")
+	check(reloadHits8 == 0, "UI-008: ahBox OnClick suppresses TrySafeReload while panel is being dragged")
+	panel._mmDragging = false
+	st8.strip.ahBox:GetScript("OnClick")(st8.strip.ahBox, "LeftButton")
+	check(reloadHits8 == 1, "UI-008: ahBox OnClick triggers TrySafeReload on genuine Shift-click when not dragging")
+	ns.TrySafeReload = origTryReload8
+	_G.IsShiftKeyDown = origShift8
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

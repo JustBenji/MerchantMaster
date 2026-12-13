@@ -820,3 +820,104 @@ do
     M.Invalidate()
     print("PASS: Intraday wealth alias deduplication")
 end
+
+-- P0 Regressions: AN-006 (PrepareTooltipIndexes rollover), AN-011 (issecrettable + valuation fault degradation), AN-019 (ledgerCacheKey DayKey + accountingVersion)
+do
+    -- AN-011: isSecret catches issecrettable and GetItemDetail returns nil safely (including plain table with secret field)
+    local savedST = _G.issecrettable
+    local savedSV = _G.issecretvalue
+    local secTbl = setmetatable({}, { __index = function() error("secret table indexed") end })
+    _G.issecrettable = function(v) return v == secTbl end
+    local okDet, resDet = pcall(M.GetItemDetail, secTbl)
+    check(okDet and resDet == nil, "AN-011: Model.GetItemDetail guards secret table without indexing")
+    local secField = {}
+    _G.issecretvalue = function(v) return v == secField end
+    local okDetField, resDetField = pcall(M.GetItemDetail, { itemID = secField })
+    check(okDetField and resDetField == nil, "AN-011: Model.GetItemDetail guards secret itemID field before truthiness check")
+    local okDetVar, resDetVar = pcall(M.GetItemDetail, { itemID = 2447, variant = secField, itemString = "v1" })
+    check(okDetVar and type(resDetVar) == "table", "AN-011: Model.GetItemDetail guards secret variant field before fallback")
+    _G.issecrettable = savedST
+    _G.issecretvalue = savedSV
+
+    -- AN-011: Valuation faults degrade gracefully to stored snapshot totals instead of throwing
+    local savedCap = host.Analytics.Capture
+    local savedInv = host.Analytics.Inventory
+    local savedWealth = S.db.wealth
+    local savedSnaps = S.db.snaps
+    local faultChar = "Normal-Horde-Forever-FaultTester"
+    local todayK = S.DayKey()
+    S.db.snaps = { [faultChar] = { [todayK] = { gold = 1000, items = 5000, listed = 2000, econ = "Normal-Horde" } } }
+    S.db.wealth = {
+        [faultChar] = {
+            at = S.Now(), econ = "Normal-Horde",
+            cats = {
+                bags = { { id = 2447, name = "Peacebloom", qty = 5, unit = 1000, total = 5000, basis = "Stored" } },
+                bank = {}, mail = {}, gear = {}, listed = {},
+            },
+        },
+    }
+    host.Analytics.Capture = {
+        ValueWealthItem = function() error("synthetic valuation fault") end,
+        ValueListedLots = function() error("synthetic listed fault") end,
+    }
+    host.Analytics.Inventory = {
+        GetAllItems = function()
+            return { { itemID = 2447, name = "Peacebloom", bags = 5, bank = 0, mail = 0, inTransit = 0, ah = 0, gear = 0, guild = 0, byChar = { { char = faultChar, bags = 5 } }, updatedAt = S.Now() } }
+        end,
+    }
+    M.Invalidate()
+    local okPortSer, pSerFault = pcall(M.PortfolioSeries, { char = faultChar, econ = "Normal-Horde", period = "7d" })
+    check(okPortSer and pSerFault and pSerFault.latestGold == 1000 and pSerFault.latestItems == 5000,
+        "AN-011: PortfolioSeries degrades gracefully to stored snapshot totals on valuation fault")
+    local okPortFull, pFullFault = pcall(M.Compute, "portfolio", { char = faultChar, econ = "Normal-Horde", period = "7d" })
+    check(okPortFull and pFullFault and pFullFault.latestGold == 1000 and pFullFault.latestItems == 5000,
+        "AN-011: Compute('portfolio') degrades gracefully on valuation fault")
+    local okMat, matFault = pcall(M.GetInventoryMatrix, { char = faultChar, econ = "Normal-Horde" })
+    check(okMat and type(matFault) == "table" and type(matFault.rows) == "table" and #matFault.rows == 1,
+        "AN-011: GetInventoryMatrix degrades gracefully on valuation fault")
+    host.Analytics.Capture = savedCap
+    host.Analytics.Inventory = savedInv
+    S.db.wealth = savedWealth
+    S.db.snaps = savedSnaps
+    M.Invalidate()
+
+    -- AN-019: ledgerCacheKey invalidates on DayKey rollover & survives snapshot-only Store.version bump
+    local savedDayKey = S.DayKey
+    local savedPeriodBounds = M.PeriodBounds
+    local fakeDay = "2026-10-10"
+    S.DayKey = function() return fakeDay end
+    local iterCalls = 0
+    local origIter = S.IterDays
+    S.IterDays = function(...) iterCalls = iterCalls + 1; return origIter(...) end
+    M.Invalidate()
+    M.QueryLedger({ period = "today" }, 0, 50)
+    local afterFirst = iterCalls
+    -- Bump Store.version (like a wealth snapshot) without bumping Store.accountingVersion
+    S.version = S.version + 1
+    M.QueryLedger({ period = "today" }, 0, 50)
+    check(iterCalls == afterFirst, "AN-019: ledgerCacheKey ignores snapshot-only Store.version bumps")
+    -- Advance DayKey across midnight -> cache must miss and requery
+    fakeDay = "2026-10-11"
+    M.QueryLedger({ period = "today" }, 0, 50)
+    check(iterCalls > afterFirst, "AN-019: ledgerCacheKey invalidates when Store.DayKey rolls over midnight")
+    S.IterDays = origIter
+    S.DayKey = savedDayKey
+    M.PeriodBounds = savedPeriodBounds
+
+    -- AN-006: PrepareTooltipIndexes invokes ready(false) when tooltipIndexKey rolls over mid-prepare
+    local queuedTimers = {}
+    local savedTimer = _G.C_Timer
+    _G.C_Timer = { After = function(_, fn) queuedTimers[#queuedTimers + 1] = fn end }
+    M.Invalidate()
+    local gotResult = nil
+    M.PrepareTooltipIndexes(function(ok) gotResult = ok end)
+    -- Mutate accountingVersion before deferred step runs -> tooltipIndexKey mismatches
+    S.accountingVersion = (S.accountingVersion or 1) + 1
+    while #queuedTimers > 0 do
+        local fn = table.remove(queuedTimers, 1)
+        fn()
+    end
+    _G.C_Timer = savedTimer
+    check(gotResult == false, "AN-006: PrepareTooltipIndexes invokes callback(false) on key rollover instead of stranding waiters")
+    print("PASS: P0 Model regressions (AN-006, AN-011, AN-019)")
+end

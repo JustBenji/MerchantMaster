@@ -302,54 +302,164 @@ local function setFallbackLabelPressed(btn, down)
     end
 end
 
-local function resolveItemName(itemID, fallback)
+local QUESTION_ICON_ID = 134400
+
+local function isPlaceholderItemName(nm)
+    if isSecret(nm) or type(nm) ~= "string" or nm == "" then return true end
+    return nm:match("^Item #%d+$") ~= nil
+end
+
+local function isPlaceholderItemIcon(ic)
+    if isSecret(ic) or ic == nil then return true end
+    if ic == QUESTION_ICON_ID or (ns.QUESTION_ICON ~= nil and ic == ns.QUESTION_ICON) then return true end
+    if type(ic) == "string" then
+        if ic == "" then return true end
+        if ic:lower():find("inv_misc_questionmark", 1, true) then return true end
+    end
+    return false
+end
+
+local function addPendingItem(pendingSet, id, isIcon)
+    if type(pendingSet) ~= "table" or not id or id <= 0 then return end
+    local cur = pendingSet[id] or 0
+    if isIcon then
+        if cur == 0 then cur = 2 elseif cur == 1 then cur = 3 end
+    else
+        if cur == 0 then cur = 1 elseif cur == 2 then cur = 3 end
+    end
+    pendingSet[id] = cur
+end
+
+local function mergePendingSets(a, b)
+    local out = nil
+    if type(a) == "table" then
+        for id, mask in pairs(a) do
+            if mask and mask > 0 then
+                out = out or {}
+                out[id] = mask
+            end
+        end
+    end
+    if type(b) == "table" then
+        for id, mask in pairs(b) do
+            if mask and mask > 0 then
+                out = out or {}
+                local cur = out[id] or 0
+                if cur == 0 then
+                    out[id] = mask
+                elseif cur ~= mask then
+                    out[id] = 3
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function hasAnyPendingItemResolved(pendingSet)
+    if type(pendingSet) ~= "table" or next(pendingSet) == nil then return false end
+    for id, mask in pairs(pendingSet) do
+        local needName = (mask == 1 or mask == 3)
+        local needIcon = (mask == 2 or mask == 3)
+        if needName then
+            if type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" and not isPlaceholderItemName(ns.ITEMS[id].name) then
+                return true
+            end
+            if type(ns.ITEM_NAMES_BY_ID) == "table" and not isPlaceholderItemName(ns.ITEM_NAMES_BY_ID[id]) then
+                return true
+            end
+            if _G.C_Item and type(_G.C_Item.GetItemNameByID) == "function" then
+                local ok, nm = pcall(_G.C_Item.GetItemNameByID, id)
+                if ok and not isPlaceholderItemName(nm) then return true end
+            end
+            if type(_G.GetItemInfo) == "function" then
+                local ok, nm = pcall(_G.GetItemInfo, id)
+                if ok and not isPlaceholderItemName(nm) then return true end
+            end
+        end
+        if needIcon then
+            if _G.C_Item and type(_G.C_Item.GetItemIconByID) == "function" then
+                local ok, ic = pcall(_G.C_Item.GetItemIconByID, id)
+                if ok and not isPlaceholderItemIcon(ic) then return true end
+            end
+            if type(_G.GetItemIcon) == "function" then
+                local ok, ic = pcall(_G.GetItemIcon, id)
+                if ok and not isPlaceholderItemIcon(ic) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function resolveItemName(itemID, fallback, pendingSet)
     local id = safeNum(itemID, 0) or 0
-    if type(fallback) == "string" and fallback ~= "" and not isSecret(fallback) then
+    if not isPlaceholderItemName(fallback) then
         return fallback
     end
     if id > 0 then
-        if ns.GetItemName then
-            local nm = ns.GetItemName(id)
-            if type(nm) == "string" and nm ~= "" and not isSecret(nm) then return nm end
+        if type(ns.ItemName) == "function" then
+            local ok, nm = pcall(ns.ItemName, id)
+            if ok and not isPlaceholderItemName(nm) then return nm end
         end
-        if ns.ITEMS and ns.ITEMS[id] and type(ns.ITEMS[id].name) == "string" then
+        if ns.ITEMS and ns.ITEMS[id] and not isPlaceholderItemName(ns.ITEMS[id].name) then
             return ns.ITEMS[id].name
         end
-        local Model = ns.Analytics and ns.Analytics.Model
-        if Model and Model.ItemName then
-            local nm = Model.ItemName(id)
-            if type(nm) == "string" and nm ~= "" and not isSecret(nm) then return nm end
+        if type(ns.ITEM_NAMES_BY_ID) == "table" and not isPlaceholderItemName(ns.ITEM_NAMES_BY_ID[id]) then
+            return ns.ITEM_NAMES_BY_ID[id]
         end
         if _G.C_Item and _G.C_Item.GetItemNameByID then
             local ok, nm = pcall(_G.C_Item.GetItemNameByID, id)
-            if ok and type(nm) == "string" and nm ~= "" and not isSecret(nm) then return nm end
+            if ok and not isPlaceholderItemName(nm) then return nm end
         end
         if _G.GetItemInfo then
             local ok, nm = pcall(_G.GetItemInfo, id)
-            if ok and type(nm) == "string" and nm ~= "" and not isSecret(nm) then return nm end
+            if ok and not isPlaceholderItemName(nm) then return nm end
         end
+        local Model = ns.Analytics and ns.Analytics.Model
+        if Model and Model.ItemName then
+            local ok, nm = pcall(Model.ItemName, id)
+            if ok and not isPlaceholderItemName(nm) then return nm end
+        end
+        if type(ns.RequestItemDataLoad) == "function" then
+            pcall(ns.RequestItemDataLoad, id)
+        end
+        addPendingItem(pendingSet, id, false)
         return "Item #" .. tostring(id)
     end
     return "Unknown Item"
 end
 
-local function resolveItemIcon(itemID)
+local function resolveItemIcon(itemID, pendingSet)
     local id = safeNum(itemID, 0) or 0
     if id <= 0 then return nil end
-    local Model = ns.Analytics and ns.Analytics.Model
-    if Model and Model.ItemIcon then
-        local ic = Model.ItemIcon(id)
-        if ic and not isSecret(ic) then return ic end
-    end
+    local fallbackIcon = nil
     if _G.C_Item and _G.C_Item.GetItemIconByID then
         local ok, ic = pcall(_G.C_Item.GetItemIconByID, id)
-        if ok and ic and not isSecret(ic) then return ic end
+        if ok and not isSecret(ic) and ic ~= nil then
+            if not isPlaceholderItemIcon(ic) then return ic end
+            fallbackIcon = fallbackIcon or ic
+        end
     end
     if _G.GetItemIcon then
         local ok, ic = pcall(_G.GetItemIcon, id)
-        if ok and ic and not isSecret(ic) then return ic end
+        if ok and not isSecret(ic) and ic ~= nil then
+            if not isPlaceholderItemIcon(ic) then return ic end
+            fallbackIcon = fallbackIcon or ic
+        end
     end
-    return nil
+    local Model = ns.Analytics and ns.Analytics.Model
+    if Model and Model.ItemIcon then
+        local ok, ic = pcall(Model.ItemIcon, id)
+        if ok and not isSecret(ic) and ic ~= nil then
+            if not isPlaceholderItemIcon(ic) then return ic end
+            fallbackIcon = fallbackIcon or ic
+        end
+    end
+    if type(ns.RequestItemDataLoad) == "function" then
+        pcall(ns.RequestItemDataLoad, id)
+    end
+    addPendingItem(pendingSet, id, true)
+    return fallbackIcon
 end
 
 local function resolveEconKey(override)
@@ -424,9 +534,61 @@ end
 ---------------------------------------------------------------------------------------------------
 local ahCache = { sig = nil, base = nil }
 local activeBriefViews = setmetatable({}, { __mode = "k" })
+local registeredCurrencyReg = nil
+local registeredWatchlistReg = nil
 local fallbackByOutputRef = nil
 local fallbackByOutputCount = -1
 local fallbackByOutputMap = nil
+
+local function onBriefCurrencyChanged()
+    for v in pairs(activeBriefViews) do
+        if v and type(v._OnCurrencyChanged) == "function" then
+            v:_OnCurrencyChanged()
+        end
+    end
+end
+
+local function onBriefWatchlistChanged()
+    for v in pairs(activeBriefViews) do
+        if v and type(v._OnWatchlistChanged) == "function" then
+            v:_OnWatchlistChanged()
+        end
+    end
+end
+
+local function refreshBasePendingItems(base, filterItems)
+    if not (base and type(base.pendingItemIDs) == "table" and next(base.pendingItemIDs) ~= nil) then
+        return false
+    end
+    local nextPending = {}
+    local changed = false
+    for _, row in ipairs(base.allAHRows or {}) do
+        local id = row.itemID or 0
+        if id > 0 and base.pendingItemIDs[id] then
+            if filterItems == nil or filterItems[id] then
+                if isPlaceholderItemName(row.name) then
+                    local nm = resolveItemName(id, nil, nextPending)
+                    if nm ~= row.name then
+                        row.name = nm
+                        changed = true
+                    end
+                end
+                if isPlaceholderItemIcon(row.icon) then
+                    local ic = resolveItemIcon(id, nextPending)
+                    if ic ~= row.icon then
+                        row.icon = ic
+                        changed = true
+                    end
+                end
+            else
+                if isPlaceholderItemName(row.name) then addPendingItem(nextPending, id, false) end
+                if isPlaceholderItemIcon(row.icon) then addPendingItem(nextPending, id, true) end
+            end
+        end
+    end
+    base.pendingItemIDs = (next(nextPending) ~= nil) and nextPending or nil
+    return changed
+end
 
 function Brief.InvalidateCache()
     ahCache.sig = nil
@@ -458,6 +620,9 @@ local function computeAHBase(econKey, now)
     local ahVer = Store and (Store.ahSalesVersion or 0) or 0
     local sig = format("%s|%s|%s|%s|%d", tostring(ver), tostring(ahVer), todayKey, tostring(econKey or "all"), floor(now / 3600))
     if ahCache.sig == sig and ahCache.base then
+        if hasAnyPendingItemResolved(ahCache.base.pendingItemIDs) then
+            refreshBasePendingItems(ahCache.base, nil)
+        end
         return ahCache.base
     end
 
@@ -472,6 +637,7 @@ local function computeAHBase(econKey, now)
     for i = 1, 24 do hourlyProfit[i] = 0 end
 
     local allAHRows = {}
+    local pendingItemIDs = {}
     local craftFreq = {}
     local ahItemFreq = {}
 
@@ -526,8 +692,8 @@ local function computeAHBase(econKey, now)
 
                         allAHRows[#allAHRows + 1] = {
                             itemID = itemID,
-                            name = resolveItemName(itemID, e and e.name),
-                            icon = resolveItemIcon(itemID),
+                            name = resolveItemName(itemID, e and e.name, pendingItemIDs),
+                            icon = resolveItemIcon(itemID, pendingItemIDs),
                             qty = qty,
                             profit = profit,
                             net = net,
@@ -606,6 +772,7 @@ local function computeAHBase(econKey, now)
         yesterdaySalesCount = yesterdaySalesCount,
         avg7dCompleted = avg7dCompleted,
         yesterdayDeltaPct = yesterdayDeltaPct,
+        pendingItemIDs = (next(pendingItemIDs) ~= nil) and pendingItemIDs or nil,
     }
     ahCache.sig = sig
     ahCache.base = base
@@ -713,6 +880,7 @@ function Brief.ComputeAHSalesSummary(econKey, rangeKey, nowOverride)
         bestSingleSale = bestSingleSale,
         craftFreq = base.craftFreq,
         ahItemFreq = base.ahItemFreq,
+        pendingItemIDs = base.pendingItemIDs,
     }
 end
 
@@ -1503,6 +1671,7 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
     end
 
     local alerts = {}
+    local alertPending = {}
     local okRun = pcall(function()
         local reagentEval = {}
         local function evalReagent(rgID)
@@ -1547,8 +1716,8 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
             end
             local rec = {
                 reagentID = rgID,
-                reagentName = resolveItemName(rgID),
-                reagentIcon = resolveItemIcon(rgID),
+                reagentName = resolveItemName(rgID, nil, alertPending),
+                reagentIcon = resolveItemIcon(rgID, alertPending),
                 curUnit = floor(curUnit + 0.5),
                 baselineUnit = floor(baselineUnit + 0.5),
                 unitSaved = baselineUnit - curUnit,
@@ -1567,7 +1736,7 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                 or rec.reagents
             if type(reagents) == "table" then
                 local numMade = max(1, safeNum(rec.numMade, 1) or 1)
-                local recName = rec.name or resolveItemName(rec.outputItemID)
+                local recName = resolveItemName(rec.outputItemID, rec.name, alertPending)
                 for _, rg in ipairs(reagents) do
                     local rgID = type(rg) == "table" and safeNum(rg.itemID or rg[1], 0) or 0
                     local rgQty = type(rg) == "table" and safeNum(rg.qty or rg[2], 0) or 0
@@ -1623,8 +1792,10 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
     if #alerts > MAX_ALERTS then
         local capped = {}
         for i = 1, MAX_ALERTS do capped[i] = alerts[i] end
+        capped._pendingItemIDs = (next(alertPending) ~= nil) and alertPending or nil
         return capped
     end
+    alerts._pendingItemIDs = (next(alertPending) ~= nil) and alertPending or nil
     return alerts
 end
 
@@ -3332,7 +3503,8 @@ function Brief.Create(parent, opts)
             themeKey,
             tostring(currencyRev),
         }, "|")
-        if not force and nowOverride == nil and state.summary ~= nil and state.lastRenderSig == renderSig then
+        if not force and nowOverride == nil and state.summary ~= nil and state.lastRenderSig == renderSig
+            and not hasAnyPendingItemResolved(state.pendingItemIDs) then
             return
         end
         local pal = getPalette()
@@ -3351,6 +3523,7 @@ function Brief.Create(parent, opts)
         state.wealthSeries = wealthSeries
         state.effectiveWealthMode = wealthSeries.mode
         state.alerts = alerts
+        state.pendingItemIDs = mergePendingSets(summary.pendingItemIDs, alerts and alerts._pendingItemIDs)
         state.dirty = false
         state.lastPriceRev = priceRev
         state.lastCurrencyRev = currencyRev
@@ -3559,6 +3732,147 @@ function Brief.Create(parent, opts)
         return state
     end
 
+    function view:OnItemInfoLoaded(items)
+        if type(items) ~= "table" or next(items) == nil then return false end
+        local matched = false
+        if type(state.pendingItemIDs) == "table" then
+            for id in pairs(items) do
+                if state.pendingItemIDs[id] then
+                    matched = true
+                    break
+                end
+            end
+        end
+        if not matched and ahCache.base and type(ahCache.base.pendingItemIDs) == "table" then
+            for id in pairs(items) do
+                if ahCache.base.pendingItemIDs[id] then
+                    matched = true
+                    break
+                end
+            end
+        end
+        if not matched then return false end
+
+        local salesChanged = false
+        local alertsChanged = false
+        local nextAlertPending = {}
+
+        if ahCache.base and type(ahCache.base.pendingItemIDs) == "table" then
+            if refreshBasePendingItems(ahCache.base, items) then
+                salesChanged = true
+            end
+        end
+
+        if state.summary then
+            state.summary.pendingItemIDs = ahCache.base and ahCache.base.pendingItemIDs or nil
+            for _, it in ipairs(state.summary.topItems or {}) do
+                local id = it.itemID or 0
+                if id > 0 and items[id] then
+                    if isPlaceholderItemName(it.name) then
+                        local nm = resolveItemName(id, nil, nil)
+                        if nm ~= it.name then
+                            it.name = nm
+                            salesChanged = true
+                        end
+                    end
+                    if isPlaceholderItemIcon(it.icon) then
+                        local ic = resolveItemIcon(id, nil)
+                        if ic ~= it.icon then
+                            it.icon = ic
+                            salesChanged = true
+                        end
+                    end
+                end
+            end
+        end
+
+        if type(state.alerts) == "table" then
+            for _, al in ipairs(state.alerts) do
+                local rgID = al.reagentID or 0
+                local outID = al.outputItemID or 0
+                if rgID > 0 then
+                    if items[rgID] then
+                        if isPlaceholderItemName(al.reagentName) then
+                            local nm = resolveItemName(rgID, nil, nextAlertPending)
+                            if nm ~= al.reagentName then
+                                al.reagentName = nm
+                                alertsChanged = true
+                            end
+                        end
+                        if isPlaceholderItemIcon(al.reagentIcon) then
+                            local ic = resolveItemIcon(rgID, nextAlertPending)
+                            if ic ~= al.reagentIcon then
+                                al.reagentIcon = ic
+                                alertsChanged = true
+                            end
+                        end
+                    else
+                        if isPlaceholderItemName(al.reagentName) then addPendingItem(nextAlertPending, rgID, false) end
+                        if isPlaceholderItemIcon(al.reagentIcon) then addPendingItem(nextAlertPending, rgID, true) end
+                    end
+                end
+                if outID > 0 and isPlaceholderItemName(al.recipeName) then
+                    if items[outID] then
+                        local nm = resolveItemName(outID, nil, nextAlertPending)
+                        if nm ~= al.recipeName then
+                            al.recipeName = nm
+                            alertsChanged = true
+                        end
+                    else
+                        addPendingItem(nextAlertPending, outID, false)
+                    end
+                end
+            end
+            state.alerts._pendingItemIDs = (next(nextAlertPending) ~= nil) and nextAlertPending or nil
+        end
+
+        state.pendingItemIDs = mergePendingSets(
+            ahCache.base and ahCache.base.pendingItemIDs or nil,
+            state.alerts and state.alerts._pendingItemIDs or nil
+        )
+
+        if not (salesChanged or alertsChanged) then
+            return false
+        end
+
+        if isViewVisible(self) then
+            if salesChanged then
+                if state.summary and state.summary.bestItem and kpiBest and kpiBest.valueFs then
+                    kpiBest.valueFs:SetText(tostring(state.summary.bestItem.name))
+                end
+                paintSalesRows()
+                paintBestRows()
+            end
+            if alertsChanged then
+                paintAlertsRows()
+            end
+        else
+            state.lastRenderSig = nil
+            state.dirty = true
+        end
+        return true
+    end
+
+    function view:_OnCurrencyChanged()
+        state.lastRenderSig = nil
+        if isViewVisible(self) then
+            state.dirty = false
+            self:Refresh(false, state.lastNowOverride)
+        else
+            state.dirty = true
+        end
+    end
+
+    function view:_OnWatchlistChanged()
+        state.lastRenderSig = nil
+        if isViewVisible(self) then
+            state.dirty = false
+            self:Refresh(false)
+        else
+            state.dirty = true
+        end
+    end
+
     if T and type(T.RegisterWidget) == "function" then
         T.RegisterWidget(view, function()
             if not isViewVisible(view) then
@@ -3571,29 +3885,14 @@ function Brief.Create(parent, opts)
         end)
     end
 
-    if T and type(T.OnCurrencyChanged) == "function" then
-        T.OnCurrencyChanged(function()
-            state.lastRenderSig = nil
-            if isViewVisible(view) then
-                state.dirty = false
-                view:Refresh(false, state.lastNowOverride)
-            else
-                state.dirty = true
-            end
-        end)
+    if T and type(T.OnCurrencyChanged) == "function" and registeredCurrencyReg ~= T.OnCurrencyChanged then
+        registeredCurrencyReg = T.OnCurrencyChanged
+        T.OnCurrencyChanged(onBriefCurrencyChanged)
     end
 
-    if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" then
-        ns.Watchlist.RegisterListener(function()
-            state.lastRenderSig = nil
-            Brief.InvalidateCache()
-            if isViewVisible(view) then
-                state.dirty = false
-                view:Refresh(false)
-            else
-                state.dirty = true
-            end
-        end)
+    if ns.Watchlist and type(ns.Watchlist.RegisterListener) == "function" and registeredWatchlistReg ~= ns.Watchlist.RegisterListener then
+        registeredWatchlistReg = ns.Watchlist.RegisterListener
+        ns.Watchlist.RegisterListener(onBriefWatchlistChanged)
     end
 
     activeBriefViews[view] = true

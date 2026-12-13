@@ -215,12 +215,35 @@ local PROF_SHORT = {
 	special = "Pet",
 }
 
+local function isSecret(v)
+	if _G.issecretvalue then
+		local ok, res = pcall(_G.issecretvalue, v)
+		if ok and res then return true end
+	end
+	if type(v) == "table" and _G.issecrettable then
+		local ok, res = pcall(_G.issecrettable, v)
+		if ok and res then return true end
+	end
+	return false
+end
+
 local function safeNum(v)
+	if isSecret(v) then return nil end
 	local n = tonumber(v)
 	if n == nil or n ~= n or n == math.huge or n == -math.huge then
 		return nil
 	end
 	return n
+end
+
+local function safeStr(v, fallback)
+	if isSecret(v) or v == nil then return fallback end
+	return tostring(v)
+end
+
+local function safeTable(v)
+	if isSecret(v) or type(v) ~= "table" then return nil end
+	return v
 end
 
 local function matchesTierFilter(entry, tierFilter)
@@ -280,18 +303,18 @@ local function chooseMode(buyTurnInTotal, craftTurnInTotal, modeOpt, override)
 end
 
 local function buildRowsImpl(opts)
-	opts = opts or {}
-	local search = opts.search and tostring(opts.search) or ""
+	opts = safeTable(opts) or {}
+	local search = safeStr(opts.search, "")
 	local needle = lower(search:gsub("^%s+", ""):gsub("%s+$", ""))
-	local tierFilter = opts.tierFilter or "all"
-	local npcFilter = opts.npcFilter or "all"
-	local modeOpt = opts.mode or "cheapest"
-	local rowOverrides = type(opts.rowOverrides) == "table" and opts.rowOverrides or {}
-	local subCraftMode = opts.subCraftMode or "smart"
-	local subCraftOverrides = opts.subCraftOverrides
-	local profMap = opts.profMap or (type(ns.GetPlayerProfessions) == "function" and ns.GetPlayerProfessions() or {})
-	local ownedCounts = type(opts.ownedCounts) == "table" and opts.ownedCounts or {}
-	local targetTickets = floor(max(0, tonumber(opts.targetTickets) or 1200) + 0.5)
+	local tierFilter = safeStr(opts.tierFilter, "all")
+	local npcFilter = safeStr(opts.npcFilter, "all")
+	local modeOpt = safeStr(opts.mode, "cheapest")
+	local rowOverrides = safeTable(opts.rowOverrides) or {}
+	local subCraftMode = safeStr(opts.subCraftMode, "smart")
+	local subCraftOverrides = safeTable(opts.subCraftOverrides)
+	local profMap = safeTable(opts.profMap) or (type(ns.GetPlayerProfessions) == "function" and safeTable(ns.GetPlayerProfessions()) or {})
+	local ownedCounts = safeTable(opts.ownedCounts) or {}
+	local targetTickets = floor(max(0, safeNum(opts.targetTickets) or 1200) + 0.5)
 
 	local rows = {}
 	local allTicketRows = {}
@@ -300,8 +323,10 @@ local function buildRowsImpl(opts)
 
 	for _, entry in ipairs(ns.DARKMOON_TURNINS) do
 		local id = entry.itemID
-		local itemName = (type(ns.ItemName) == "function" and ns.ItemName(id, entry.name)) or entry.name
-		local itemIcon = (type(ns.ItemIcon) == "function" and ns.ItemIcon(id, ns.QUESTION_ICON)) or ns.QUESTION_ICON
+		local rawName = (type(ns.ItemName) == "function" and ns.ItemName(id, entry.name)) or entry.name
+		local itemName = safeStr(rawName, entry.name)
+		local rawIcon = (type(ns.ItemIcon) == "function" and ns.ItemIcon(id, ns.QUESTION_ICON)) or ns.QUESTION_ICON
+		local itemIcon = (not isSecret(rawIcon) and rawIcon) or ns.QUESTION_ICON
 
 		local buyRaw, buySource
 		if type(ns.GetReagentUnitCost) == "function" then
@@ -378,9 +403,9 @@ local function buildRowsImpl(opts)
 			end
 		end
 
-		local listed = type(ns.GetNumListed) == "function" and ns.GetNumListed(id) or nil
-		local dailySold = type(ns.GetDailySold) == "function" and ns.GetDailySold(id) or nil
-		local rawOwned = tonumber(ownedCounts[id]) or tonumber(ownedCounts[entry.name]) or tonumber(ownedCounts[itemName]) or 0
+		local listed = type(ns.GetNumListed) == "function" and safeNum(ns.GetNumListed(id)) or nil
+		local dailySold = type(ns.GetDailySold) == "function" and safeNum(ns.GetDailySold(id)) or nil
+		local rawOwned = safeNum(ownedCounts[id]) or safeNum(ownedCounts[entry.name]) or safeNum(ownedCounts[itemName]) or 0
 		local owned = max(0, floor(rawOwned))
 		local ownedTurnIns = floor(owned / qty)
 
@@ -489,8 +514,8 @@ local function buildRowsImpl(opts)
 		r.isBestUnlimited = (bestUnlimID ~= nil and r.itemID == bestUnlimID)
 	end
 
-	local rawTicketsOwned = tonumber(ownedCounts[ns.DARKMOON_TICKET_ITEM_ID])
-		or tonumber(ownedCounts["Darkmoon Faire Prize Ticket"]) or 0
+	local rawTicketsOwned = safeNum(ownedCounts[ns.DARKMOON_TICKET_ITEM_ID])
+		or safeNum(ownedCounts["Darkmoon Faire Prize Ticket"]) or 0
 	local summary = {
 		bestOverall = bestOverall,
 		bestUnlimited = bestUnlimited,
@@ -507,7 +532,7 @@ end
 
 function DM.BuildRows(opts)
 	if type(ns.BeginEval) == "function" then ns.BeginEval() end
-	opts = opts or {}
+	opts = safeTable(opts) or {}
 	local evalTok = ns.PushEvalOpts and ns.PushEvalOpts(opts)
 	local ok, rows, summary = pcall(buildRowsImpl, opts)
 	if evalTok and ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
@@ -533,22 +558,23 @@ local SORT_NUMERIC = {
 }
 
 function DM.CalculatePlan(row, targetTickets)
-	if type(row) ~= "table" then return nil end
-	local qty = max(1, floor(tonumber(row.qty) or 1))
-	local tickets = max(0, floor(tonumber(row.tickets) or 0))
+	row = safeTable(row)
+	if not row then return nil end
+	local qty = max(1, floor(safeNum(row.qty) or 1))
+	local tickets = max(0, floor(safeNum(row.tickets) or 0))
 	if row.isSpecialPet then
 		return {
 			turnIns = 1,
 			itemQty = qty,
 			ticketsGained = 0,
-			totalCost = row.turnInTotal,
+			totalCost = safeNum(row.turnInTotal),
 			pricePerTicket = nil,
-			mode = row.mode or "Buy",
+			mode = safeStr(row.mode, "Buy"),
 			isSpecialPet = true,
 			craftBatches = 0,
 		}
 	end
-	local goal = floor(max(0, tonumber(targetTickets) or 0) + 0.5)
+	local goal = floor(max(0, safeNum(targetTickets) or 0) + 0.5)
 	local turnIns = (goal > 0 and tickets > 0) and ceil(goal / tickets) or 0
 	local itemQty = turnIns * qty
 	local ticketsGained = turnIns * tickets
@@ -621,34 +647,41 @@ end
 
 -- Build AH Buyer shopping rows for N turn-ins of a Darkmoon Faire entry (expands craft leaf reagents).
 function DM.BuildBuyerRows(row, turnInCount)
-	if type(row) ~= "table" then return {} end
-	local mult = max(1, floor(tonumber(turnInCount) or 1))
-	local totalNeed = max(1, (tonumber(row.qty) or 1) * mult)
+	row = safeTable(row)
+	if not row then return {} end
+	local mult = max(1, floor(safeNum(turnInCount) or 1))
+	local totalNeed = max(1, (safeNum(row.qty) or 1) * mult)
 
-	if row.mode == "Craft" and row.craftOpt and type(row.craftOpt.breakdown) == "table" and #row.craftOpt.breakdown > 0 then
-		local batches = ceil(totalNeed / max(1, tonumber(row.craftOpt.numMade) or 1))
+	local rowCraftOpt = safeTable(row.craftOpt)
+	local rowBreakdown = rowCraftOpt and safeTable(rowCraftOpt.breakdown) or nil
+	if row.mode == "Craft" and rowBreakdown and #rowBreakdown > 0 then
+		local batches = ceil(totalNeed / max(1, safeNum(rowCraftOpt.numMade) or 1))
 		if type(ns.CollectLeafReagents) == "function" then
-			local leafMap = ns.CollectLeafReagents(row.craftOpt.breakdown, batches, {})
+			local leafMap = ns.CollectLeafReagents(rowBreakdown, batches, {})
 			local metaByID = {}
 			local function collectMeta(list)
 				for _, rg in ipairs(list or {}) do
-					if rg.makeMyself and rg.craftOpt and type(rg.craftOpt.breakdown) == "table" then
-						collectMeta(rg.craftOpt.breakdown)
-					elseif rg.itemID then
-						local m = metaByID[rg.itemID]
-						if not m then
-							metaByID[rg.itemID] = {
-								name = rg.name or (ns.ItemName and ns.ItemName(rg.itemID)) or ("Item #" .. tostring(rg.itemID)),
-								isVendor = rg.isVendor == true,
-								ahUnitPrice = rg.ahUnitCost or rg.unitCost,
-							}
-						elseif rg.isVendor then
-							m.isVendor = true
+					if not isSecret(rg) and type(rg) == "table" then
+						local subOpt = safeTable(rg.craftOpt)
+						local subBd = subOpt and safeTable(subOpt.breakdown) or nil
+						if rg.makeMyself and subBd and #subBd > 0 then
+							collectMeta(subBd)
+						elseif safeNum(rg.itemID) then
+							local m = metaByID[rg.itemID]
+							if not m then
+								metaByID[rg.itemID] = {
+									name = safeStr(rg.name, nil) or (ns.ItemName and ns.ItemName(rg.itemID)) or ("Item #" .. tostring(rg.itemID)),
+									isVendor = rg.isVendor == true,
+									ahUnitPrice = safeNum(rg.ahUnitCost) or safeNum(rg.unitCost),
+								}
+							elseif rg.isVendor then
+								m.isVendor = true
+							end
 						end
 					end
 				end
 			end
-			collectMeta(row.craftOpt.breakdown)
+			collectMeta(rowBreakdown)
 
 			local ids = {}
 			for id in pairs(leafMap) do ids[#ids + 1] = id end

@@ -49,11 +49,6 @@ local function clone(value, seen)
     return out
 end
 
-local function restoreTable(target, source)
-    for key in pairs(target) do target[key] = nil end
-    for key, value in pairs(source) do target[key] = value end
-end
-
 local function readField(payload, pos, maxLength)
     local colon = payload:find(":", pos, true)
     if not colon then return nil end
@@ -136,15 +131,11 @@ function Transfer.ExportBundle(filters)
     local ok, packed = pcall(store.PackRows, rows)
     if not ok or type(packed) ~= "string" or packed:sub(1, 4) ~= "MM1:" then return nil, "row packing failed" end
     local origin = accountID(database)
-    local statsTbl = type(database.stats) == "table" and database.stats or {}
-    database.stats = statsTbl
-    if type(statsTbl.importedOrigins) ~= "table" then statsTbl.importedOrigins = {} end
     local origins = {}
     for i, row in ipairs(rows) do
         local ex = type(row.extra) == "table" and row.extra or nil
         local eid = row.eid or (ex and ex.eid) or (store.EventID and store.EventID(row)) or (tostring(store.DayKey(row.time)) .. ":" .. tostring(i))
         origins[i] = (ex and ex.originID) or (origin .. "/" .. tostring(row.char or "") .. "/" .. tostring(eid))
-        statsTbl.importedOrigins[origins[i]] = true
     end
     local parts = { field(origin), tostring(#rows), ":" }
     for _, id in ipairs(origins) do
@@ -237,6 +228,15 @@ local POSITIVE_QTY_IMPORT_TYPES = {
     MAIL_ITEM = true, LOOT = true, GATHER = true,
 }
 
+local SELL_IMPORT_TYPES = {
+    AH_SELL = true, VENDOR_SELL = true, COD_SELL = true, TRADE_SELL = true,
+}
+
+local ROLLBACK_DB_KEYS = {
+    "days", "stats", "roll", "dayStats", "basis", "deOriginPool",
+    "lots", "ret", "pouches", "itemStats",
+}
+
 function Transfer.Import(payload)
     local store, database = ns.Store, db()
     if not store or not database then return { ok = false, err = "store unavailable" } end
@@ -261,8 +261,12 @@ function Transfer.Import(payload)
     pos = countEnd + 1
     local origins = {}
     for i = 1, count do
-        origins[i], pos = readField(body, pos, 1024)
-        if not origins[i] or origins[i] == "" then return { ok = false, err = "invalid event identity" } end
+        local rawOrigin
+        rawOrigin, pos = readField(body, pos, 1024)
+        if not rawOrigin or rawOrigin == "" then return { ok = false, err = "invalid event identity" } end
+        local cleanOrigin = sanitizeWowText(rawOrigin, 1024)
+        if cleanOrigin == "" then return { ok = false, err = "invalid event identity" } end
+        origins[i] = cleanOrigin
     end
     local packed; packed, pos = readField(body, pos, 16777216)
     if not packed or pos ~= #body + 1 or packed:sub(1, 4) ~= "MM1:" then return { ok = false, err = "invalid row data" } end
@@ -323,7 +327,15 @@ function Transfer.Import(payload)
             elseif (type(value) ~= "string" and type(value) ~= "number" and type(value) ~= "boolean")
                 or (type(value) == "number" and not finite(value)) then
                 return { ok = false, err = "unsupported event metadata" }
-            elseif type(value) == "string" and key ~= "deOriginPack" then
+            elseif key == "deOriginPack" and type(value) == "string" then
+                if not SELL_IMPORT_TYPES[row.type] then
+                    row.extra.deOriginPack = nil
+                else
+                    local cleanPack = value:gsub("[%z\1-\31]", "")
+                    if #cleanPack > 4096 then cleanPack = cleanPack:sub(1, 4096) end
+                    row.extra.deOriginPack = cleanPack
+                end
+            elseif type(value) == "string" then
                 row.extra[key] = sanitizeWowText(value, 512)
             end
         end
@@ -365,9 +377,25 @@ function Transfer.Import(payload)
     if #pending == 0 then
         return { ok = true, imported = 0, skipped = skipped }
     end
-    local dbSnapshot = clone(database)
-    local versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot =
-        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store._trackedAccountingVersion, store._appending, store.onChange
+    local archiveDay = store.ARCHIVE_DAY or "1970-01-01"
+    local archivedRollRef = database.archivedRoll
+    local hadRollArchiveAlias = (type(database.roll) == "table" and database.roll[archiveDay] ~= nil and database.roll[archiveDay] == archivedRollRef)
+    local hadItemMeta = (database.itemMeta ~= nil)
+    local partialSnapshot = {}
+    for _, key in ipairs(ROLLBACK_DB_KEYS) do
+        if key == "roll" and type(database.roll) == "table" and hadRollArchiveAlias then
+            local rollCopy = {}
+            for dayKey, val in pairs(database.roll) do
+                if dayKey ~= archiveDay then rollCopy[dayKey] = clone(val) end
+            end
+            partialSnapshot.roll = rollCopy
+        elseif database[key] ~= nil then
+            partialSnapshot[key] = clone(database[key])
+        end
+    end
+    local versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, yieldResetVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot =
+        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store.craftYieldResetVersion, store._trackedAccountingVersion, store._appending, store.onChange
+    local craftYieldLogSnapshot = store.craftYieldLog
     database.stats.importedOrigins = importedOrigins
     table.sort(pending, function(a, b)
         if a.row.time ~= b.row.time then return a.row.time < b.row.time end
@@ -376,11 +404,23 @@ function Transfer.Import(payload)
     local imported = 0
     local inserted = {}
     local function rollback(err)
-        restoreTable(database, dbSnapshot)
+        for _, key in ipairs(ROLLBACK_DB_KEYS) do
+            database[key] = partialSnapshot[key]
+        end
+        if hadRollArchiveAlias and type(database.roll) == "table" then
+            database.roll[archiveDay] = archivedRollRef
+        end
+        if hadItemMeta then
+            database.itemMeta = database.itemStats
+        end
         _G.MerchantMasterLedgerDB = database
         store.db = database
-        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store._trackedAccountingVersion, store._appending, store.onChange =
-            versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot
+        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store.craftYieldResetVersion, store._trackedAccountingVersion, store._appending, store.onChange =
+            versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, yieldResetVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot
+        store.craftYieldLog = craftYieldLogSnapshot
+        if type(store.ClearUnpackedCache) == "function" then
+            store.ClearUnpackedCache()
+        end
         return { ok = false, err = err, imported = 0, skipped = skipped }
     end
     store.onChange=nil

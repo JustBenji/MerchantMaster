@@ -1282,6 +1282,267 @@ do
         hostNS.GetDynamicAHCut = savedCutFn
         ns.Tooltips.Invalidate()
     end
+
+    -- P0 Regressions: AN-005, AN-006, AN-012, AN-013, AN-014, AN-018, AN-020, AN-021
+    do
+        -- AN-005: Non-container list button with GetID()==1 and default parent GetID()==0 must NOT steal Backpack stackCount or itemID
+        local savedContainer, savedEquip, savedShift, savedTimer, savedDB = _G.C_Container, _G.GetInventoryItemID, _G.IsShiftKeyDown, _G.C_Timer, _G.MerchantMasterDB
+        local savedModel, savedInv = ns.Model, ns.Inventory
+        _G.C_Timer = nil
+        _G.IsShiftKeyDown = function() return true end
+        _G.MerchantMasterDB = { anTooltips = true, ttEnabled = true, ttAccSell = true, ttAccBasis = true, ttAccProfit = true }
+        ns.Model = {
+            generation = 901,
+            GetPreparedTooltipStats = function(id)
+                return { itemID = id, sold = 2, avgSell = 500, profit = 200, avgProfit = 100, curBasis = 300, curBasisQty = 5 }, nil, true
+            end,
+            PrepareTooltipIndexes = function(done) done(true) end,
+        }
+        ns.Inventory = { version = 1, GetItemBreakdown = function() return { total = 5, byChar = {} } end }
+        _G.C_Container = {
+            GetContainerItemInfo = function(bag, slot)
+                if bag == 0 and slot == 1 then return { itemID = 99999, stackCount = 20 } end
+            end,
+        }
+        _G.GetInventoryItemID = function(unit, slot)
+            if unit == "player" and slot == 1 then return 88888 end
+        end
+        local tipLines = {}
+        local tt5 = {
+            GetItem = function() return "Test", "|Hitem:12345|h[Test]|h" end,
+            GetOwner = function()
+                return {
+                    GetID = function() return 1 end,
+                    GetName = function() return "MMListRowButton1" end,
+                    GetParent = function() return { GetID = function() return 0 end, GetName = function() return "MMListScrollFrame" end } end,
+                }
+            end,
+            AddLine = function(_, l) tipLines[#tipLines + 1] = tostring(l) end,
+            AddDoubleLine = function(_, l, r) tipLines[#tipLines + 1] = tostring(l) .. " " .. tostring(r) end,
+            Show = function() end,
+        }
+        ns.Tooltips.Invalidate()
+        ns.Tooltips.OnTooltipItem(tt5)
+        local joined5 = table.concat(tipLines, "\n")
+        check(not joined5:find("x20", 1, true), "AN-005: non-container list button does NOT steal Backpack(0,1) stackCount x20")
+
+        -- AN-005: Even verified container slot ignores stackCount if info.itemID ~= itemID
+        tipLines = {}
+        tt5.GetOwner = function() return { GetBagID = function() return 0 end, GetID = function() return 1 end } end
+        ns.Tooltips.Invalidate()
+        ns.Tooltips.OnTooltipItem(tt5)
+        joined5 = table.concat(tipLines, "\n")
+        check(not joined5:find("x20", 1, true), "AN-005: container slot with mismatched itemID (99999 ~= 12345) does NOT steal stackCount x20")
+
+        -- AN-005: Unverified owner without itemID does NOT hijack equipped gear via GetInventoryItemID
+        tipLines = {}
+        tt5.GetItem = function() return nil, nil end
+        tt5.GetOwner = function() return { GetID = function() return 1 end, GetName = function() return "GenericButton1" end } end
+        ns.Tooltips.Invalidate()
+        check(not ns.Tooltips.OnTooltipItem(tt5) and #tipLines == 0,
+            "AN-005: generic frame with GetID()==1 does NOT hijack equipped slot 1 itemID")
+
+        -- AN-005: Verified CharacterHeadSlot resolves equipped itemID
+        tipLines = {}
+        tt5.GetOwner = function() return { GetID = function() return 1 end, GetName = function() return "CharacterHeadSlot" end } end
+        ns.Tooltips.Invalidate()
+        check(ns.Tooltips.OnTooltipItem(tt5) == true and #tipLines > 0,
+            "AN-005: verified CharacterHeadSlot resolves equipped itemID safely")
+
+        -- AN-006: Async enqueueFormatting recovers from error inside tooltip:Show() without wedging formatQueued
+        local fmtTimers = {}
+        _G.C_Timer = { After = function(_, fn) fmtTimers[#fmtTimers + 1] = fn end }
+        local preparedReady = false
+        ns.Model = {
+            generation = 902,
+            GetPreparedTooltipStats = function(id)
+                if not preparedReady then return nil, nil, false end
+                return { itemID = id, sold = 2, avgSell = 500, profit = 200, avgProfit = 100, curBasis = 300, curBasisQty = 5 }, nil, true
+            end,
+            PrepareTooltipIndexes = function(done)
+                preparedReady = true
+                done(true)
+            end,
+        }
+        local crashTip = {
+            GetOwner = function() return nil end,
+            AddLine = function() end,
+            AddDoubleLine = function() end,
+            Show = function() error("synthetic tooltip Show failure") end,
+        }
+        local goodAdded = 0
+        local goodTip = {
+            GetOwner = function() return nil end,
+            AddLine = function() goodAdded = goodAdded + 1 end,
+            AddDoubleLine = function() goodAdded = goodAdded + 1 end,
+            Show = function() end,
+        }
+        ns.Tooltips.Invalidate()
+        ns.Tooltips.OnTooltipItem(crashTip, 12345, 1)
+        ns.Tooltips.OnTooltipItem(goodTip, 12346, 1)
+        while #fmtTimers > 0 do
+            local fn = table.remove(fmtTimers, 1)
+            fn()
+        end
+        check(goodAdded > 0, "AN-006: enqueueFormatting recovers from tooltip:Show() error and formats subsequent tooltips")
+
+        -- AN-014: Tooltips.InvalidateAll calls BOTH InvalidateEconTooltipCache AND InvalidateWritTooltipCache
+        local econInv, writInv = 0, 0
+        local savedEconInv, savedWritInv = hostNS.InvalidateEconTooltipCache, hostNS.InvalidateWritTooltipCache
+        hostNS.InvalidateEconTooltipCache = function() econInv = econInv + 1 end
+        hostNS.InvalidateWritTooltipCache = function() writInv = writInv + 1 end
+        ns.Tooltips.InvalidateAll()
+        check(econInv == 1 and writInv == 1, "AN-014: Tooltips.InvalidateAll calls both InvalidateEconTooltipCache and InvalidateWritTooltipCache")
+        hostNS.InvalidateEconTooltipCache = savedEconInv
+        hostNS.InvalidateWritTooltipCache = savedWritInv
+
+        _G.C_Container, _G.GetInventoryItemID, _G.IsShiftKeyDown, _G.C_Timer, _G.MerchantMasterDB = savedContainer, savedEquip, savedShift, savedTimer, savedDB
+        ns.Model, ns.Inventory = savedModel, savedInv
+        ns.Tooltips.Invalidate()
+
+        -- AN-014: UI.provider exposes Invalidate and Layout
+        check(ns.UI.provider and type(ns.UI.provider.Invalidate) == "function" and type(ns.UI.provider.Layout) == "function",
+            "AN-014: UI.provider exposes Invalidate and Layout hooks")
+
+        -- AN-013: Store.onChange marks MinimizedBar dirty even on snapshot kind when minimized
+        local minMarks = 0
+        local savedMB, savedMinFlag = hostNS.MinimizedBar, hostNS.app._minimized
+        hostNS.MinimizedBar = { MarkDirty = function() minMarks = minMarks + 1 end }
+        hostNS.app._minimized = true
+        if type(ns.Store.onChange) == "function" then
+            ns.Store.onChange(nil, "snapshot")
+        end
+        check(minMarks >= 1, "AN-013: Store.onChange calls MinimizedBar.MarkDirty on snapshot when minimized")
+        hostNS.MinimizedBar = savedMB
+        hostNS.app._minimized = savedMinFlag
+
+        -- AN-012: Right-clicking an_wealth / an_inventory_matrix / an_recipes maps sub-tab back to an_portfolio / an_invest
+        local openedTabs = {}
+        local savedOpenDA, savedActiveTab = hostNS.app.openDeepAnalysis, hostNS.app.activeTab
+        hostNS.app.openDeepAnalysis = function(_, back) openedTabs[#openedTabs + 1] = back and back.tab end
+        hostNS.app.activeTab = nil
+        ns.UI.Refresh("an_portfolio", ns.UI.content)
+        ns.UI.Refresh("an_invest", ns.UI.content)
+        local subChecks = {
+            { tbl = ns.UI.views.an_portfolio and ns.UI.views.an_portfolio.breakdownTable, expect = "an_portfolio" },
+            { tbl = ns.UI.views.an_portfolio and ns.UI.views.an_portfolio.inventoryTable, expect = "an_portfolio" },
+            { tbl = ns.UI.views.an_invest and ns.UI.views.an_invest.recipes, expect = "an_invest" },
+        }
+        for _, sc in ipairs(subChecks) do
+            if sc.tbl and sc.tbl.rows and sc.tbl.rows[1] then
+                local rBtn = sc.tbl.rows[1]
+                local prevData = rBtn.data
+                rBtn.data = { itemID = 2447, name = "Peacebloom" }
+                openedTabs = {}
+                local onClick = rBtn.GetScript and rBtn:GetScript("OnClick")
+                if onClick then onClick(rBtn, "RightButton") end
+                rBtn.data = prevData
+                check(openedTabs[1] == sc.expect, "AN-012: right-click on " .. tostring(sc.tbl.tabKey) .. " opens Deep Analysis with return tab=" .. sc.expect .. " (got " .. tostring(openedTabs[1]) .. ")")
+            end
+        end
+        hostNS.app.openDeepAnalysis = savedOpenDA
+        hostNS.app.activeTab = savedActiveTab
+
+        -- AN-020: Chart.lua light-mode gold fallback uses light fb.gold & UI.lua FALLBACK_PALETTES exposes gold/textBlue in both modes
+        local savedTheme = hostNS.Theme
+        local partialLightTheme = {
+            GetMode = function() return "light" end,
+            GetActivePalette = function() return { mode = "light" } end,
+            GetSkin = savedTheme and savedTheme.GetSkin,
+            GetTableStyle = savedTheme and savedTheme.GetTableStyle,
+            ApplyFont = savedTheme and savedTheme.ApplyFont,
+            FormatMoney = savedTheme and savedTheme.FormatMoney,
+            RegisterWidget = savedTheme and savedTheme.RegisterWidget,
+            PALETTES = nil,
+            ASSETS = savedTheme and savedTheme.ASSETS,
+            FONTS = savedTheme and savedTheme.FONTS,
+        }
+        hostNS.Theme = partialLightTheme
+        ns.UI._palCacheSrc = nil
+        local lightChart = ns.Chart.CreateLineChart(UIParent, 400, 160, { formatY = tostring })
+        check(lightChart ~= nil, "AN-020: Chart creates cleanly in light mode with partial palette")
+        ns.UI.Refresh("an_overview", ns.UI.content)
+        check(type(ns.UI._palCacheOut) == "table" and type(ns.UI._palCacheOut.gold) == "table" and type(ns.UI._palCacheOut.textBlue) == "table" and ns.UI._palCacheOut.gold[1] < 0.8,
+            "AN-020: UI.lua light FALLBACK_PALETTES supplies light gold and textBlue")
+        partialLightTheme.GetMode = function() return "dark" end
+        partialLightTheme.GetActivePalette = function() return { mode = "dark" } end
+        ns.UI._palCacheSrc = nil
+        ns.UI.Refresh("an_overview", ns.UI.content)
+        check(type(ns.UI._palCacheOut) == "table" and type(ns.UI._palCacheOut.gold) == "table" and type(ns.UI._palCacheOut.textBlue) == "table" and ns.UI._palCacheOut.gold[1] == 1.0,
+            "AN-020: UI.lua dark FALLBACK_PALETTES supplies dark gold and textBlue")
+        hostNS.Theme = savedTheme
+        ns.UI._palCacheSrc = nil
+
+        -- AN-021: UI.Refresh on same tab does NOT close open UI.modal, while tab switch DOES close it, and UI.modal has Escape handler
+        ns.UI.Refresh("an_items", ns.UI.content)
+        if ns.UI.views.an_items and ns.UI.views.an_items.csv then
+            local csvClick = ns.UI.views.an_items.csv:GetScript("OnClick")
+            if csvClick then csvClick(ns.UI.views.an_items.csv) end
+        end
+        check(ns.UI.modal ~= nil and ns.UI.modal:IsShown(), "AN-021: Copy CSV opens UI.modal on an_items")
+        check(ns.UI.modal:GetScript("OnKeyDown") ~= nil, "AN-021: UI.modal has Escape key handler attached via attachModalEscape")
+        ns.UI.Refresh("an_items", ns.UI.content)
+        check(ns.UI.modal:IsShown(), "AN-021: background UI.Refresh on same tab (an_items) keeps UI.modal open")
+        ns.UI.Refresh("an_ledger", ns.UI.content)
+        check(not ns.UI.modal:IsShown(), "AN-021: switching from an_items to an_ledger closes stale UI.modal cleanly")
+        -- Also verify an_items -> an_overview closes UI.modal cleanly
+        ns.UI.Refresh("an_items", ns.UI.content)
+        if ns.UI.views.an_items and ns.UI.views.an_items.csv then
+            local csvClick = ns.UI.views.an_items.csv:GetScript("OnClick")
+            if csvClick then csvClick(ns.UI.views.an_items.csv) end
+        end
+        check(ns.UI.modal:IsShown(), "AN-021: reopened UI.modal on an_items")
+        ns.UI.Refresh("an_overview", ns.UI.content)
+        check(not ns.UI.modal:IsShown(), "AN-021: switching from an_items to an_overview closes UI.modal cleanly")
+
+        -- AN-020 & AN-018: copyCsv('items') exports hydrated avgCost/market/craftCost and neutralizes leading-whitespace formula strings
+        local savedDB2 = _G.MerchantMasterDB
+        local savedMarketFn = hostNS.GetItemMarketPrice
+        local savedRecipesOut = hostNS.RECIPES_BY_OUTPUT
+        local savedCraftFn = hostNS.ComputeCraftCost
+        local savedModel2 = ns.Model
+        _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+        _G.MerchantMasterDB.anItemOptional = { market = true, craftCost = true }
+        hostNS.GetItemMarketPrice = function(id) return id == 77777 and 9999 or nil end
+        hostNS.RECIPES_BY_OUTPUT = { [77777] = { reagents = { { 1, 1 } }, numMade = 1 } }
+        hostNS.ComputeCraftCost = function() return 4444 end
+        ns.Model = {
+            Compute = function()
+                return {
+                    rows = {
+                        { itemID = 77777, name = " =EVIL()", sold = 2, bought = 0, cogs = 6000, gross = 12000, profit = 6000 },
+                    },
+                }
+            end,
+            QueryLedger = savedModel2.QueryLedger,
+            GetItemDetail = savedModel2.GetItemDetail,
+            Invalidate = savedModel2.Invalidate,
+        }
+        ns.UI.Refresh("an_items", ns.UI.content)
+        if ns.UI.views.an_items and ns.UI.views.an_items.table then
+            ns.UI.views.an_items.table.columns = {
+                { key = "name", label = "Item" },
+                { key = "avgCost", label = "Avg Cost" },
+                { key = "market", label = "Market" },
+                { key = "craftCost", label = "Craft Cost" },
+            }
+        end
+        if ns.UI.views.an_items and ns.UI.views.an_items.csv then
+            local csvClick = ns.UI.views.an_items.csv:GetScript("OnClick")
+            if csvClick then csvClick(ns.UI.views.an_items.csv) end
+        end
+        local csvText = ns.UI.lastModalEdit and ns.UI.lastModalEdit:GetText() or ""
+        check(csvText:find("3000", 1, true) ~= nil and csvText:find("9999", 1, true) ~= nil and csvText:find("4444", 1, true) ~= nil,
+            "AN-020: copyCsv('items') exports hydrated avgCost (3000), market (9999), and craftCost (4444)")
+        check(csvText:find("' =EVIL()", 1, true) ~= nil,
+            "AN-018: copyCsv neutralizes leading-whitespace formula string")
+        if ns.UI.modal and ns.UI.modal.Hide then ns.UI.modal:Hide() end
+        _G.MerchantMasterDB = savedDB2
+        hostNS.GetItemMarketPrice = savedMarketFn
+        hostNS.RECIPES_BY_OUTPUT = savedRecipesOut
+        hostNS.ComputeCraftCost = savedCraftFn
+        ns.Model = savedModel2
+    end
 end
 
 print("Accounting UI suite: " .. assertions .. " chart, tooltip, and UI assertions")

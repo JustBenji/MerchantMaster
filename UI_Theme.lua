@@ -5575,21 +5575,54 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 
 		ddCatcher:SetScript("OnClick", function() ddMenu:Hide() end)
 		local function ddInCombat()
-			return type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() == true
+			if type(_G.InCombatLockdown) ~= "function" then return false end
+			local ok, val = pcall(_G.InCombatLockdown)
+			return (not ok) or (not isReadableVal(val)) or val == true
 		end
 		local function ddEnableEsc()
 			if ddInCombat() then return end
+			ddMenu._pendingEscDisable = false
+			ddMenu._pendingEscPreserve = false
 			ddMenu._escConsumed = false
 			if ddMenu.SetPropagateKeyboardInput then pcall(ddMenu.SetPropagateKeyboardInput, ddMenu, true) end
 			if ddMenu.EnableKeyboard then pcall(ddMenu.EnableKeyboard, ddMenu, true) end
 		end
 		local function ddDisableEsc(preserveConsume)
-			if ddInCombat() then return end
+			if ddInCombat() then
+				ddMenu._pendingEscDisable = true
+				ddMenu._pendingEscPreserve = (preserveConsume == true)
+				return
+			end
+			ddMenu._pendingEscDisable = false
+			ddMenu._pendingEscPreserve = false
 			if ddMenu.EnableKeyboard then pcall(ddMenu.EnableKeyboard, ddMenu, false) end
 			if not preserveConsume and ddMenu.SetPropagateKeyboardInput then
 				pcall(ddMenu.SetPropagateKeyboardInput, ddMenu, true)
 			end
 		end
+		if ddMenu.RegisterEvent then
+			pcall(ddMenu.RegisterEvent, ddMenu, "PLAYER_REGEN_DISABLED")
+			pcall(ddMenu.RegisterEvent, ddMenu, "PLAYER_REGEN_ENABLED")
+		end
+		ddMenu:SetScript("OnEvent", function(self, ev)
+			if ev == "PLAYER_REGEN_DISABLED" then
+				if ddInCombat() then
+					self._pendingEscDisable = true
+					self._pendingEscPreserve = false
+				else
+					if self.EnableKeyboard then pcall(self.EnableKeyboard, self, false) end
+					if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+					self._pendingEscDisable = false
+					self._pendingEscPreserve = false
+				end
+			elseif ev == "PLAYER_REGEN_ENABLED" then
+				if self._pendingEscDisable then
+					ddDisableEsc(self._pendingEscPreserve)
+				elseif self:IsShown() then
+					ddEnableEsc()
+				end
+			end
+		end)
 		ddMenu:SetScript("OnKeyDown", function(self, key)
 			if not isReadableVal(key) or type(key) ~= "string" then return end
 			local isEsc = (key == "ESCAPE")
@@ -5607,6 +5640,7 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu:SetScript("OnHide", function()
 			local consumed = (ddMenu._escConsumed == true)
 			ddMenu._escConsumed = false
+			ddMenu.owner = nil
 			ddDisableEsc(consumed)
 			Theme.StopAnimation(ddMenu)
 			if ddMenu.SetAlpha then ddMenu:SetAlpha(1) end
@@ -5722,6 +5756,28 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
 	end
 	ddMenu.owner = owner
+	if isReadableVal(owner) and type(owner) == "table" and not owner._mmDdHideHooked then
+		local function onOwnerHide()
+			if ddMenu and ddMenu:IsShown() and ddMenu.owner == owner then
+				ddMenu:Hide()
+			end
+		end
+		if type(owner.HookScript) == "function" then
+			owner._mmDdHideHooked = true
+			pcall(owner.HookScript, owner, "OnHide", onOwnerHide)
+		elseif type(owner.SetScript) == "function" then
+			owner._mmDdHideHooked = true
+			local prevHide = owner.GetScript and owner:GetScript("OnHide") or nil
+			if type(prevHide) == "function" then
+				pcall(owner.SetScript, owner, "OnHide", function(...)
+					prevHide(...)
+					onOwnerHide(...)
+				end)
+			else
+				pcall(owner.SetScript, owner, "OnHide", onOwnerHide)
+			end
+		end
+	end
 	if ddMenu._appleBg then
 		local pal = Theme.GetActivePalette()
 		if Theme.IsCustomSkin() then
@@ -6797,24 +6853,48 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 		resizeSizePill:Hide()
 		f.resizeSizePill = resizeSizePill
 
+		local function isResizeReadable(v)
+			if type(_G.issecretvalue) == "function" then
+				local ok, sec = pcall(_G.issecretvalue, v)
+				if not ok or sec then return false end
+			end
+			return true
+		end
+		local function safeResizeFinite(v, fallback)
+			if not isResizeReadable(v) then return fallback end
+			local n = tonumber(v)
+			if n == nil or n ~= n or n == math.huge or n == -math.huge then return fallback end
+			return n
+		end
+		local function isResizeCombatBlocked()
+			if not f._mmCombatSafeDrag then return false end
+			if type(_G.InCombatLockdown) ~= "function" then return false end
+			local ok, val = pcall(_G.InCombatLockdown)
+			return (not ok) or (not isResizeReadable(val)) or val == true
+		end
+
 		local function updateSizePill(nw, nh)
 			if not resizeSizePill then return end
-			resizeSizePill.fs:SetText(string.format("%d x %d", math.floor((nw or 0) + 0.5), math.floor((nh or 0) + 0.5)))
+			local fw = safeResizeFinite(nw, 0) or 0
+			local fh = safeResizeFinite(nh, 0) or 0
+			resizeSizePill.fs:SetText(string.format("%d x %d", math.floor(fw + 0.5), math.floor(fh + 0.5)))
 		end
 
 		local function clampDragSize(nw, nh)
+			nw = safeResizeFinite(nw, defaultW) or defaultW
+			nh = safeResizeFinite(nh, defaultH) or defaultH
 			local effMaxW, effMaxH = maxW, maxH
-			local sw = _G.UIParent and _G.UIParent.GetWidth and tonumber(_G.UIParent:GetWidth()) or nil
-			local sh = _G.UIParent and _G.UIParent.GetHeight and tonumber(_G.UIParent:GetHeight()) or nil
-			local fScale = (f.GetScale and tonumber(f:GetScale())) or 1
+			local sw = _G.UIParent and _G.UIParent.GetWidth and safeResizeFinite(_G.UIParent:GetWidth(), nil) or nil
+			local sh = _G.UIParent and _G.UIParent.GetHeight and safeResizeFinite(_G.UIParent:GetHeight(), nil) or nil
+			local fScale = (f.GetScale and safeResizeFinite(f:GetScale(), 1)) or 1
 			if not fScale or fScale <= 0 then fScale = 1 end
 			if sw and sw > 0 then
-				local left = f.GetLeft and tonumber(f:GetLeft()) or nil
+				local left = f.GetLeft and safeResizeFinite(f:GetLeft(), nil) or nil
 				local edgeW = (left and left >= 0) and ((sw - 12) / fScale - left) or ((sw - 24) / fScale)
 				effMaxW = math.max(minW, math.min(maxW, (sw - 24) / fScale, edgeW))
 			end
 			if sh and sh > 0 then
-				local top = f.GetTop and tonumber(f:GetTop()) or nil
+				local top = f.GetTop and safeResizeFinite(f:GetTop(), nil) or nil
 				local edgeH = (top and top > 0) and (top - 12 / fScale) or ((sh - 24) / fScale)
 				effMaxH = math.max(minH, math.min(maxH, (sh - 24) / fScale, edgeH))
 			end
@@ -6824,6 +6904,11 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 		end
 
 		local function applyDragSize(nw, nh, isUser)
+			if isResizeCombatBlocked() then
+				local cw = (f.GetWidth and safeResizeFinite(f:GetWidth(), defaultW)) or defaultW
+				local ch = (f.GetHeight and safeResizeFinite(f:GetHeight(), defaultH)) or defaultH
+				return cw, ch
+			end
 			nw, nh = clampDragSize(nw, nh)
 			f._mmApplyingSize = true
 			f:SetSize(nw, nh)
@@ -6838,19 +6923,24 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			self._resizing = false
 			self:SetScript("OnUpdate", nil)
 			if resizeSizePill then resizeSizePill:Hide() end
-			if f.SetUserPlaced then f:SetUserPlaced(false) end
+			local blocked = isResizeCombatBlocked()
+			if not blocked and f.SetUserPlaced then f:SetUserPlaced(false) end
 			paintResizeGrip(Theme.GetActivePalette(), wantWarcraft and Theme.IsCustomSkin())
-			local cw = (f.GetWidth and f:GetWidth()) or defaultW
-			local ch = (f.GetHeight and f:GetHeight()) or defaultH
-			if warcraftChrome and Theme.IsCustomSkin() then warcraftChrome:Layout() end
+			local cw = (f.GetWidth and safeResizeFinite(f:GetWidth(), defaultW)) or defaultW
+			local ch = (f.GetHeight and safeResizeFinite(f:GetHeight(), defaultH)) or defaultH
+			if not blocked and warcraftChrome and Theme.IsCustomSkin() then warcraftChrome:Layout() end
 			if opts.onResize then opts.onResize(cw, ch, true) end
-			if opts.positionKey and ns.Window and ns.Window.SavePosition and ns.Window.HasSavedPosition
+			if not blocked and opts.positionKey and ns.Window and ns.Window.SavePosition and ns.Window.HasSavedPosition
 				and ns.Window.HasSavedPosition(opts.positionKey) then
 				ns.Window.SavePosition(f, opts.positionKey)
 			end
 		end
 
 		resizeGrip:SetScript("OnMouseDown", function(self, btn)
+			if isResizeCombatBlocked() then
+				stopResize(self)
+				return
+			end
 			if btn == "RightButton" then
 				stopResize(self)
 				local rw, rh = applyDragSize(defaultW, defaultH, true)
@@ -6858,14 +6948,18 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 				return
 			end
 			if btn ~= "LeftButton" or not GetCursorPosition then return end
-			local startX, startY = GetCursorPosition()
-			if type(startX) ~= "number" or type(startY) ~= "number" then return end
-			local startW = (f.GetWidth and f:GetWidth()) or defaultW
-			local startH = (f.GetHeight and f:GetHeight()) or defaultH
-			local effScale = (f.GetEffectiveScale and f:GetEffectiveScale()) or (f.GetScale and f:GetScale()) or 1
+			local okCur, rawStartX, rawStartY = pcall(GetCursorPosition)
+			if not okCur then return end
+			local startX = safeResizeFinite(rawStartX, nil)
+			local startY = safeResizeFinite(rawStartY, nil)
+			if not startX or not startY then return end
+			local startW = (f.GetWidth and safeResizeFinite(f:GetWidth(), defaultW)) or defaultW
+			local startH = (f.GetHeight and safeResizeFinite(f:GetHeight(), defaultH)) or defaultH
+			local effScale = (f.GetEffectiveScale and safeResizeFinite(f:GetEffectiveScale(), nil))
+				or (f.GetScale and safeResizeFinite(f:GetScale(), 1)) or 1
 			if not effScale or effScale <= 0 then effScale = 1 end
-			local left = f.GetLeft and f:GetLeft()
-			local top = f.GetTop and f:GetTop()
+			local left = f.GetLeft and safeResizeFinite(f:GetLeft(), nil) or nil
+			local top = f.GetTop and safeResizeFinite(f:GetTop(), nil) or nil
 			if left and top then
 				f:ClearAllPoints()
 				f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
@@ -6876,12 +6970,19 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			if resizeSizePill then resizeSizePill:Show() end
 			local lastW, lastH = clampDragSize(startW, startH)
 			self:SetScript("OnUpdate", function(frame)
+				if isResizeCombatBlocked() then
+					stopResize(frame)
+					return
+				end
 				if type(_G.IsMouseButtonDown) == "function" then
 					local ok, down = pcall(_G.IsMouseButtonDown, "LeftButton")
-					if ok and down == false then stopResize(frame); return end
+					if ok and isResizeReadable(down) and down == false then stopResize(frame); return end
 				end
-				local cx, cy = GetCursorPosition()
-				if type(cx) ~= "number" or type(cy) ~= "number" then return end
+				local okC, rawCx, rawCy = pcall(GetCursorPosition)
+				if not okC then return end
+				local cx = safeResizeFinite(rawCx, nil)
+				local cy = safeResizeFinite(rawCy, nil)
+				if not cx or not cy then return end
 				local nw, nh = clampDragSize(startW + (cx - startX) / effScale, startH + (startY - cy) / effScale)
 				if nw == lastW and nh == lastH then return end
 				lastW, lastH = nw, nh
@@ -7983,22 +8084,26 @@ end
 			end
 		end
 
-		b._pulseRestore = function()
-			b._pulsePending = math.max(0, (b._pulsePending or 1) - 1)
-			if b._pulsePending > 0 then return end
-			b._pulsing = false
-			if b._pressed and b._enabled ~= false then
-				pressTex:SetColorTexture(0.0, 0.0, 0.0, 0.16)
-				pressTex:Show()
-				setLabelPressed(true)
-			else
-				pressTex:Hide()
-				setLabelPressed(false)
+		b._usePulse = usePulse
+		if usePulse then
+			b._pulseRestore = function()
+				b._pulsePending = math.max(0, (b._pulsePending or 1) - 1)
+				if b._pulsePending > 0 then return end
+				b._pulsing = false
+				if b._pressed and b._enabled ~= false then
+					pressTex:SetColorTexture(0.0, 0.0, 0.0, 0.16)
+					pressTex:Show()
+					setLabelPressed(true)
+				else
+					pressTex:Hide()
+					setLabelPressed(false)
+				end
+				applyStyle(b)
 			end
-			applyStyle(b)
 		end
 
 		function b:PlayPressPulse()
+			if not self._pulseRestore then return end
 			self._pulseGen = (self._pulseGen or 0) + 1
 			self._pulsePending = (self._pulsePending or 0) + 1
 			self._pulsing = true
@@ -8035,22 +8140,19 @@ end
 
 		local origEnable, origDisable, origSetEnabled = b.Enable, b.Disable, b.SetEnabled
 		function b:SetEnabled(en)
+			local isEn = (readable(en) and en and true) or false
+			self._enabled = isEn
 			if usePulse then
-				self._enabled = (en == true)
-			else
-				self._enabled = (en ~= false)
-			end
-			if usePulse then
-				if self._enabled then
+				if isEn then
 					if origEnable then pcall(origEnable, self) end
 				else
 					if origDisable then pcall(origDisable, self) end
 				end
 				applyStyle(self)
 			else
-				if origSetEnabled then pcall(origSetEnabled, self, self._enabled) end
-				if self.SetAlpha then self:SetAlpha(self._enabled and 1.0 or 0.55) end
-				if not self._enabled then
+				if origSetEnabled then pcall(origSetEnabled, self, isEn) end
+				if self.SetAlpha then self:SetAlpha(isEn and 1.0 or 0.55) end
+				if not isEn then
 					if self._mmResetPressFeedback then self._mmResetPressFeedback(self) end
 				end
 			end

@@ -679,5 +679,38 @@ do
     c4:SetMinimumWidth(1320)
     check(c4:GetMinimumWidth() == 1140 and p4.width == 1660 and setSize4 == 0 and sched4 == 0,
         'Wave2: lowering SetMinimumWidth(1320) while wide (1660) updates minWidth without redundant ApplyFull/Schedule')
+
+    -- UI-003: ToggleZoom preserves saved pre-zoom db.width/db.height across ApplyFull and /reload
+    local db5 = { width = 1540, height = 820, scale = 1 }
+    local p5 = F.widget(UIParent)
+    local c5 = ns.Window.Attach(p5, nil, nil, { getWindowDB = function() return db5 end })
+    c5:ApplyFull()
+    check(p5.width == 1540 and p5.height == 820 and db5.width == 1540 and db5.height == 820, 'UI-003: initial size saved')
+    c5:ToggleZoom()
+    check(c5:IsZoomed() and p5.width > 1540 and db5.width == 1540 and db5.height == 820,
+        'UI-003: ToggleZoom expands panel without overwriting saved db.width/db.height')
+    c5:ApplyFull()
+    check(c5:IsZoomed() and p5.width > 1540 and db5.width == 1540 and db5.height == 820,
+        'UI-003: ApplyFull while zoomed preserves zoomed geometry and pre-zoom db dimensions')
+    local p5Reload = F.widget(UIParent)
+    local c5Reload = ns.Window.Attach(p5Reload, nil, nil, { getWindowDB = function() return db5 end })
+    c5Reload:ApplyFull()
+    check(p5Reload.width == 1540 and p5Reload.height == 820,
+        'UI-003: simulated /reload while zoomed restores saved pre-zoom dimensions cleanly')
+    c5:ToggleZoom()
+    check(not c5:IsZoomed() and p5.width == 1540 and p5.height == 820 and db5.width == 1540 and db5.height == 820,
+        'UI-003: unzoom restores pre-zoom dimensions')
+
+    -- UI-004: OnSizeChanged ignores resize when panel._mmMinimized or panel._mmSuppressResizeLayout is set
+    p5._mmMinimized = true
+    p5:SetSize(792, 46)
+    check(db5.width == 1540 and db5.height == 820,
+        'UI-004: OnSizeChanged does not clobber db.width/db.height when panel._mmMinimized is true')
+    p5._mmMinimized = false
+    p5._mmSuppressResizeLayout = true
+    p5:SetSize(412, 46)
+    p5._mmSuppressResizeLayout = false
+    check(db5.width == 1540 and db5.height == 820,
+        'UI-004: OnSizeChanged does not clobber db.width/db.height when panel._mmSuppressResizeLayout is true')
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

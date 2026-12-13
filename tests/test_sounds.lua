@@ -1621,6 +1621,52 @@ do
 	app.exitAHBuyingMode(false)
 end
 
+-- UI-009: OnCartCleared pissed cooldown (CRAFT_PISSED_COOLDOWN) & failure label return contracts
+do
+	resetDefaults(true)
+	local gobPissed9 = unionSet(Sounds.VOICES.goblin.male.pissed, Sounds.VOICES.goblin.female.pissed)
+	Sounds.SetVoiceMode("fixed")
+	Sounds.SetFixedRace("goblin")
+	setFixedRoll(1)
+	setClock(6000)
+	clearAudioLog()
+	local ok1, id1, k1 = Sounds.OnCartCleared()
+	assertCheck(ok1 == true and k1 == "pissed" and gobPissed9[id1] == true,
+		"UI-009: First OnCartCleared with roll==1 plays Goblin pissed")
+	setClock(6005)
+	clearAudioLog()
+	local ok2, id2, k2 = Sounds.OnCartCleared()
+	assertCheck(ok2 == true and k2 == "ui" and id2 == 567501,
+		"UI-009: Second OnCartCleared inside 15s cooldown skips pissed and plays normal clear_cart UI sound")
+	setClock(6015)
+	clearAudioLog()
+	local ok3, id3, k3 = Sounds.OnCartCleared()
+	assertCheck(ok3 == true and k3 == "pissed" and gobPissed9[id3] == true,
+		"UI-009: OnCartCleared after 15s cooldown allows Goblin pissed again")
+
+	-- Playback failure returns nil label on Open/Close and "playback_failed" on Preview*
+	local origPSF9 = _G.PlaySoundFile
+	_G.PlaySoundFile = function() return false, nil end
+	setFixedRoll(50)
+	setClock(7000)
+	local okO9, idO9, kO9 = Sounds.OnMainWindowOpen()
+	assertCheck(okO9 == false and idO9 == nil and kO9 == nil,
+		"UI-009: OnMainWindowOpen returns nil 3rd value when PlaySoundFile fails")
+	local okC9, idC9, kC9 = Sounds.OnMainWindowClose()
+	assertCheck(okC9 == false and idC9 == nil and kC9 == nil,
+		"UI-009: OnMainWindowClose returns nil 3rd value when PlaySoundFile fails")
+	local okPG9, idPG9, kPG9 = Sounds.PreviewGreeting()
+	local okPF9, idPF9, kPF9 = Sounds.PreviewFarewell()
+	local okPU9, idPU9, kPU9 = Sounds.PreviewUiClick()
+	assertCheck(okPG9 == false and idPG9 == nil and kPG9 == "playback_failed",
+		"UI-009: PreviewGreeting returns 'playback_failed' when PlaySoundFile fails")
+	assertCheck(okPF9 == false and idPF9 == nil and kPF9 == "playback_failed",
+		"UI-009: PreviewFarewell returns 'playback_failed' when PlaySoundFile fails")
+	assertCheck(okPU9 == false and idPU9 == nil and kPU9 == "playback_failed",
+		"UI-009: PreviewUiClick returns 'playback_failed' when PlaySoundFile fails")
+	_G.PlaySoundFile = origPSF9
+end
+
 -- Restore original hooks
 Sounds._getTime = origGetTime
 Sounds._random = origRandom

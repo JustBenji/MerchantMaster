@@ -137,29 +137,59 @@ end
 function ArmoryDB.ResolveCharKey(ctx)
 	local tbl = tableValue(ctx)
 	if tbl then
+		local getCk = readable(tbl.getCharKey) and tbl.getCharKey or nil
+		if type(getCk) == "function" then
+			local ok, gk = pcall(getCk)
+			local gs = ok and safeString(gk) or nil
+			if gs and gs ~= "" then return gs end
+		end
 		local k = safeString(tbl.charKey)
 		if k and k ~= "" then return k end
 	else
 		local s = safeString(ctx)
 		if s and s ~= "" then return s end
 	end
+	local appTbl = tableValue(ns.app)
+	if appTbl then
+		local ak = safeString(appTbl.charKey)
+		if ak and ak ~= "" then return ak end
+	end
+	local storeChar = nil
+	local an = tableValue(ns.Analytics)
+	local store = an and tableValue(an.Store) or nil
+	if store and type(store.CurrentCharAndEcon) == "function" then
+		local ok, ck = pcall(store.CurrentCharAndEcon)
+		local cs = ok and safeString(ck) or nil
+		if cs and cs ~= "" then
+			if cs ~= "Normal-Horde-Forever-Player" then
+				return cs
+			end
+			storeChar = cs
+		end
+	end
+	local fullName = nil
 	if ns.GetPlayerFullName and type(ns.GetPlayerFullName) == "function" then
 		local ok, full = pcall(ns.GetPlayerFullName)
 		local fs = ok and safeString(full) or nil
-		if fs and fs ~= "" then return fs end
+		if fs and fs ~= "" then fullName = fs end
 	end
-	local name, realm
-	if type(_G.UnitName) == "function" then
+	if not fullName and type(_G.UnitName) == "function" then
 		local ok, n = pcall(_G.UnitName, "player")
-		if ok then name = safeString(n) end
+		local nsName = ok and safeString(n) or nil
+		if nsName and nsName ~= "" then fullName = nsName end
 	end
-	if type(_G.GetRealmName) == "function" then
-		local ok, r = pcall(_G.GetRealmName)
-		if ok then realm = safeString(r) end
+	if fullName and fullName ~= "" then
+		local realm = nil
+		if type(_G.GetRealmName) == "function" then
+			local ok, r = pcall(_G.GetRealmName)
+			local rs = ok and safeString(r) or nil
+			if rs and rs ~= "" then realm = rs end
+		end
+		realm = realm or "Forever"
+		local econ = resolveEconKey(tbl and tbl.econKey or nil) or "Normal-Horde"
+		return econ .. "-" .. realm .. "-" .. fullName
 	end
-	if name and name ~= "" then
-		return (realm and realm ~= "") and (name .. "-" .. realm) or name
-	end
+	if storeChar and storeChar ~= "" then return storeChar end
 	return "default"
 end
 
@@ -575,6 +605,7 @@ local function scheduleDeferredPrune(econ)
 					end
 					if pruned > 0 then
 						invalidateEconCache(econ)
+						fireOnChange(econ)
 					end
 					return
 				end
@@ -627,17 +658,22 @@ local function writeCommitEntry(prices, vKey, copper, partial, nextSeq, dayNum)
 	return true
 end
 
-local function finalizeCommit(econ, meta, nowTs, partial, nextSeq)
+local function finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 	meta.lastScanAt = nowTs
 	meta.isPartial = partial
 	meta.completeSeq = nextSeq
+	if unresolvedCount ~= nil then
+		meta.unresolvedCount = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
+	elseif not partial then
+		meta.unresolvedCount = 0
+	end
 	bumpPricesEpoch(econ)
 	invalidateEconCache(econ)
 	scheduleDeferredPrune(econ)
 	fireOnChange(econ)
 end
 
-local function commitMinMap(econ, minByKey, isPartial)
+local function commitMinMap(econ, minByKey, isPartial, unresolvedCount)
 	commitToken = commitToken + 1
 	rollbackActiveCommit()
 	local prices, meta = ensureEconTables(econ)
@@ -660,14 +696,14 @@ local function commitMinMap(econ, minByKey, isPartial)
 		end
 	end
 
-	finalizeCommit(econ, meta, nowTs, partial, nextSeq)
+	finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 	return written
 end
 
-local function commitMinMapAsync(econ, minByKey, isPartial, sig)
+local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount)
 	local timer = tableValue(_G.C_Timer)
 	if not (timer and type(timer.After) == "function") then
-		local w = commitMinMap(econ, minByKey, isPartial)
+		local w = commitMinMap(econ, minByKey, isPartial, unresolvedCount)
 		if not isPartial then lastReplicateSig = sig end
 		return w
 	end
@@ -720,7 +756,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 				if not partial and sig then
 					lastReplicateSig = sig
 				end
-				finalizeCommit(econ, meta, nowTs, partial, nextSeq)
+				finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 				return
 			end
 			if commitRec and commitRec.prevEntries[vKey] == nil then
@@ -748,7 +784,7 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig)
 			if not partial and sig then
 				lastReplicateSig = sig
 			end
-			finalizeCommit(econ, meta, nowTs, partial, nextSeq)
+			finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 			return
 		end
 
@@ -921,9 +957,13 @@ local function startReplicateDrain()
 		pendingFinished = true
 		local collected = activeReplicateMap
 		cancelReplicateDrain()
-		local isPartial = (collected == nil) or (next(collected) == nil) or ((unresolvedCount or 0) > 0)
+		local unres = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
 		if collected and next(collected) ~= nil then
-			commitMinMapAsync(econ, collected, isPartial, sig)
+			-- Replicate drain scanned the full AH (idx >= numItems); advance completeSeq &
+			-- save lastReplicateSig without downgrading to partial-browse merge mode.
+			commitMinMapAsync(econ, collected, false, sig, unres)
+		elseif unres == 0 and sig then
+			lastReplicateSig = sig
 		end
 	end
 
@@ -934,17 +974,15 @@ local function startReplicateDrain()
 			return
 		end
 		local getTimeFn = readable(_G.GetTime) and _G.GetTime or nil
-		local startWait = (type(getTimeFn) == "function") and safeNumber(select(2, pcall(getTimeFn))) or 0
-		local ticks = 0
+		local startWait = (type(getTimeFn) == "function") and safeNumber(select(2, pcall(getTimeFn))) or nil
 		local resolveQueued = false
 
-		local function resolvePending()
+		local function resolvePending(fromDeadline)
 			if pendingFinished or myToken ~= drainToken or not drainActive then return end
 			if inCombat() or resolveEconKey(nil) ~= econ then
 				cancelReplicateDrain()
 				return
 			end
-			ticks = ticks + 1
 			local left = {}
 			for i = 1, #pendingLinks do
 				local entry = pendingLinks[i]
@@ -958,7 +996,8 @@ local function startReplicateDrain()
 			end
 			pendingLinks = left
 			local nowT = (type(getTimeFn) == "function") and safeNumber(select(2, pcall(getTimeFn))) or nil
-			local expired = (nowT and startWait and (nowT - startWait) >= LOAD_DEADLINE_SEC) or (ticks >= 12)
+			local expired = (fromDeadline == true)
+				or (nowT ~= nil and startWait ~= nil and (nowT - startWait) >= LOAD_DEADLINE_SEC)
 			if #pendingLinks == 0 or expired then
 				finalizeDrain(#pendingLinks)
 			end
@@ -966,17 +1005,20 @@ local function startReplicateDrain()
 
 		if replicateFrame and type(replicateFrame.RegisterEvent) == "function" then
 			pcall(replicateFrame.RegisterEvent, replicateFrame, "GET_ITEM_INFO_RECEIVED")
-			pendingItemLoadCb = function()
-				if pendingFinished or resolveQueued or myToken ~= drainToken or not drainActive then return end
+			pendingItemLoadCb = function(itemID)
+				if pendingFinished or myToken ~= drainToken or not drainActive then return end
+				local id = safeNumber(itemID)
+				if not id or not requestedIDs[math.floor(id)] then return end
+				if resolveQueued then return end
 				resolveQueued = true
 				timer.After(0.2, function()
 					resolveQueued = false
-					resolvePending()
+					resolvePending(false)
 				end)
 			end
 		end
-		timer.After(0.5, resolvePending)
-		timer.After(LOAD_DEADLINE_SEC + 0.05, resolvePending)
+		timer.After(0.5, function() resolvePending(false) end)
+		timer.After(LOAD_DEADLINE_SEC + 0.05, function() resolvePending(true) end)
 	end
 
 	local function step()
@@ -1064,7 +1106,7 @@ function ArmoryDB.InstallPassiveReplicateListener()
 	pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_SHOW")
 	pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_DISABLED")
 
-	frame:SetScript("OnEvent", function(_, event)
+	frame:SetScript("OnEvent", function(_, event, arg1, arg2)
 		if event == "AUCTION_HOUSE_SHOW" then
 			ahSessionCounter = ahSessionCounter + 1
 			lastReplicateSig = nil
@@ -1078,7 +1120,7 @@ function ArmoryDB.InstallPassiveReplicateListener()
 			startReplicateDrain()
 		elseif event == "GET_ITEM_INFO_RECEIVED" then
 			local cb = pendingItemLoadCb
-			if cb then cb() end
+			if cb then cb(arg1, arg2) end
 		end
 	end)
 	return true
@@ -1252,6 +1294,7 @@ function ArmoryDB.GetScanMeta(econKey)
 		completeSeq = 0,
 		lastScanAt = 0,
 		isPartial = false,
+		unresolvedCount = 0,
 		uniqueItems = 0,
 		totalVariants = 0,
 		pricesEpoch = pricesInitEpoch,
@@ -1265,6 +1308,7 @@ function ArmoryDB.GetScanMeta(econKey)
 		out.completeSeq = safeNumber(meta.completeSeq) or 0
 		out.lastScanAt = safeNumber(meta.lastScanAt) or 0
 		out.isPartial = (meta.isPartial == true)
+		out.unresolvedCount = safeNumber(meta.unresolvedCount) or 0
 		out.uniqueItems = safeNumber(meta.uniqueItems) or 0
 		out.totalVariants = safeNumber(meta.totalVariants) or 0
 	end

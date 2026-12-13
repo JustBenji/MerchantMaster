@@ -1034,9 +1034,14 @@ local function resolveEntryByArg(entryOrSlot)
         return nil
     end
     if type(entryOrSlot) == "string" then
-        for _, it in ipairs(items) do
-            if it.key == entryOrSlot then return it end
+        if entryOrSlot ~= "" then
+            for _, it in ipairs(items) do
+                if it.key == entryOrSlot then return it end
+            end
+            return nil
         end
+    elseif entryOrSlot ~= nil then
+        return nil
     end
     if state.selectedKey then
         for _, it in ipairs(items) do
@@ -1167,7 +1172,11 @@ function VH.Stop(reason, statusKindOverride)
         state.statusKind = "warning"
     end
 
-    if VH.RefreshUI then VH.RefreshUI() end
+    if reason == "merchant_closed" then
+        if state.merchantOpen and VH.RefreshUI then VH.RefreshUI() end
+    elseif VH.RefreshUI then
+        VH.RefreshUI()
+    end
     return true
 end
 
@@ -1206,12 +1215,48 @@ local function scheduleSettledNextStep()
     return true
 end
 
+local function isOrderFlowVendorBusy()
+    local of = (ns.app and ns.app.orderFlow) or ns.OrderFlow
+    if type(of) ~= "table" then return false end
+    if type(of.IsVendorBusy) == "function" then
+        local okB, busy = pcall(of.IsVendorBusy)
+        if okB and busy == true then return true end
+    end
+    if type(of.GetState) == "function" then
+        local okS, st = pcall(of.GetState)
+        if okS and type(st) == "table" and type(st.stages) == "table" then
+            local now = (type(_G.GetTime) == "function") and (safeNumber(_G.GetTime()) or 0) or 0
+            local vSt = st.stages.vendor
+            if type(vSt) == "table" and vSt.pendingBuy ~= nil then
+                local pb = vSt.pendingBuy
+                local ts = (type(pb) == "table") and safeNumber(pb.ts) or nil
+                if not (ts and ts > 0 and now > 0 and (now - ts) > 5.0) then
+                    return true
+                end
+            end
+            local sSt = st.stages.sell
+            if type(sSt) == "table" and sSt.pendingVendorSell ~= nil then
+                local pv = sSt.pendingVendorSell
+                local ts = (type(pv) == "table") and safeNumber(pv.ts) or nil
+                if not (ts and ts > 0 and now > 0 and (now - ts) > 5.0) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function syncLiveSlotInCache(liveSlot, packsBought)
     if not liveSlot or not state.items then return end
+    local hasSlot = (liveSlot.slot ~= nil)
     for i = 1, #state.items do
         local it = state.items[i]
-        if it and ((liveSlot.slot and it.slot == liveSlot.slot)
-            or (liveSlot.itemID and it.itemID == liveSlot.itemID)) then
+        local matched = it and (
+            (hasSlot and it.slot == liveSlot.slot)
+            or ((not hasSlot) and liveSlot.itemID and it.itemID == liveSlot.itemID)
+        )
+        if matched then
             local avail = liveSlot.numAvailable
             if avail and avail > 0 and packsBought and packsBought > 0 then
                 avail = math.max(0, avail - packsBought)
@@ -1228,6 +1273,11 @@ function VH.Step()
     if not isMerchantAvailable() then
         VH.Stop("merchant_closed")
         return false, "merchant_closed"
+    end
+    if isOrderFlowVendorBusy() then
+        state.statusText = "Order Flow vendor action in progress"
+        VH.Stop("ui_error", "warning")
+        return false, "orderflow_busy"
     end
     local b = state.batch
     local chunks = b.remainingChunks or {}
@@ -1301,6 +1351,9 @@ function VH.Step()
     local okBuy = pcall(_G.BuyMerchantItem, liveSlot.slot, nextUnits)
     if state.stepBlockedThisCall then
         state.stepBlockedThisCall = false
+        if not state.active or state.batch ~= b then
+            return false, "stopped"
+        end
         state.clickStepper = true
         state.waitingStep = false
         state.statusText = string.format("Click Next to continue (%d/%d)",
@@ -1309,6 +1362,9 @@ function VH.Step()
         syncLiveSlotInCache(liveSlot, 0)
         if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
         return true, "click_stepper"
+    end
+    if not state.active or state.serial ~= stepSerial or state.batch ~= b then
+        return false, "stopped"
     end
     if not okBuy then
         state.statusText = "Purchase failed"
@@ -1362,6 +1418,12 @@ end
 
 local function startBatch(entry, plan)
     if state.active then return false, "batch_active" end
+    if isOrderFlowVendorBusy() then
+        state.statusText = "Order Flow vendor action in progress - wait a moment"
+        state.statusKind = "warning"
+        if VH.RenderCachedUI then VH.RenderCachedUI() elseif VH.RefreshUI then VH.RefreshUI() end
+        return false, "orderflow_busy"
+    end
     if not entry then return false, "no_item" end
     if not isMerchantAvailable() then
         state.statusText = "Open a vendor first"
@@ -1501,7 +1563,7 @@ function VH.SelectEntry(entryOrKey)
     return entry
 end
 
-function VH.SetCustomQtyText(txt)
+function VH.SetCustomQtyText(txt, silent)
     if hasSecret(txt) then return end
     state.customInputText = tostring(txt or "")
     local panel = VH.panel
@@ -1513,6 +1575,7 @@ function VH.SetCustomQtyText(txt)
             state.suppressEditChanged = false
         end
     end
+    if silent then return end
     if VH.RefreshCustomPreview then
         VH.RefreshCustomPreview()
     elseif VH.RefreshUI then
@@ -1520,7 +1583,7 @@ function VH.SetCustomQtyText(txt)
     end
 end
 
-function VH.SetSearchText(txt)
+function VH.SetSearchText(txt, silent)
     if hasSecret(txt) then return end
     state.searchText = tostring(txt or "")
     state.page = 1
@@ -1533,6 +1596,7 @@ function VH.SetSearchText(txt)
             state.suppressSearchChanged = false
         end
     end
+    if silent then return end
     if VH.RenderCachedUI then
         VH.RenderCachedUI()
     elseif VH.RefreshUI then
@@ -2794,9 +2858,46 @@ local VENDOR_UI_ERROR_GLOBALS = {
     "ERR_VENDOR_TOO_FAR",
     "ERR_VENDOR_MISSING_TURNINS",
     "ERR_VENDOR_NOT_INTERESTED",
+    "ERR_ITEM_UNIQUE_EQUIPABLE",
+    "ERR_CANT_CARRY_MORE_OF_THIS",
+    "ERR_NOT_ENOUGH_REPUTATION",
 }
 
-local function isVendorUIError(msg)
+local VENDOR_UI_ERROR_TYPES = {
+    "LE_GAME_ERR_NOT_ENOUGH_MONEY",
+    "LE_GAME_ERR_INV_FULL",
+    "LE_GAME_ERR_ITEM_MAX_COUNT",
+    "LE_GAME_ERR_VENDOR_SOLD_OUT",
+    "LE_GAME_ERR_MERCHANT_UNAVAILABLE",
+    "LE_GAME_ERR_TOO_FAR_TO_INTERACT",
+    "LE_GAME_ERR_VENDOR_TOO_FAR",
+    "LE_GAME_ERR_VENDOR_MISSING_TURNINS",
+    "LE_GAME_ERR_VENDOR_NOT_INTERESTED",
+    "LE_GAME_ERR_CANT_CARRY_MORE_OF_THIS",
+    "LE_GAME_ERR_NOT_ENOUGH_REPUTATION",
+}
+
+local VENDOR_UI_ERROR_GLOBAL_SET = {}
+for _, gName in ipairs(VENDOR_UI_ERROR_GLOBALS) do
+    VENDOR_UI_ERROR_GLOBAL_SET[gName] = true
+end
+
+local function isVendorUIError(errorType, msg)
+    local errNum = (type(errorType) == "number") and errorType or nil
+    if errNum ~= nil then
+        for _, tName in ipairs(VENDOR_UI_ERROR_TYPES) do
+            local tVal = _G[tName]
+            if not hasSecret(tVal) and type(tVal) == "number" and errNum == tVal then
+                return true
+            end
+        end
+        if type(_G.GetGameMessageInfo) == "function" then
+            local okM, gKey = pcall(_G.GetGameMessageInfo, errNum)
+            if okM and not hasSecret(gKey) and type(gKey) == "string" and VENDOR_UI_ERROR_GLOBAL_SET[gKey] then
+                return true
+            end
+        end
+    end
     if type(msg) ~= "string" or msg == "" then return false end
     for _, gName in ipairs(VENDOR_UI_ERROR_GLOBALS) do
         local gVal = _G[gName]
@@ -2805,17 +2906,21 @@ local function isVendorUIError(msg)
         end
     end
     local low = string.lower(msg)
-    return low:find("money", 1, true) ~= nil
-        or low:find("gold", 1, true) ~= nil
-        or low:find("afford", 1, true) ~= nil
-        or low:find("carry", 1, true) ~= nil
-        or low:find("inventory", 1, true) ~= nil
-        or low:find("bag", 1, true) ~= nil
+    return low:find("not enough money", 1, true) ~= nil
+        or low:find("don't have enough money", 1, true) ~= nil
+        or low:find("cannot afford", 1, true) ~= nil
+        or low:find("can't afford", 1, true) ~= nil
+        or low:find("inventory is full", 1, true) ~= nil
+        or low:find("bags are full", 1, true) ~= nil
+        or low:find("bag is full", 1, true) ~= nil
+        or low:find("can't carry any more", 1, true) ~= nil
+        or low:find("cannot carry any more", 1, true) ~= nil
+        or low:find("sold out", 1, true) ~= nil
+        or low:find("out of stock", 1, true) ~= nil
         or low:find("merchant", 1, true) ~= nil
-        or low:find("sold", 1, true) ~= nil
-        or low:find("far", 1, true) ~= nil
+        or low:find("vendor", 1, true) ~= nil
+        or low:find("too far to interact", 1, true) ~= nil
         or low:find("reputation", 1, true) ~= nil
-        or low:find("require", 1, true) ~= nil
 end
 
 local function isPendingOrListedItem(itemID)
@@ -2840,9 +2945,14 @@ function VH.OnEvent(_, event, arg1, arg2)
     if event == "MERCHANT_SHOW"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and tonumber(arg1) == merchantType) then
         local sig = currentNpcSignature()
+        local sameNpc = (sig == state.merchantNpcSig)
+        if state.merchantOpen and state.itemsScanned and not state.pendingMount and sameNpc
+            and VH.panel and VH.panel.IsShown and VH.panel:IsShown() then
+            return
+        end
         if sig and state.merchantNpcSig and sig ~= state.merchantNpcSig then
-            VH.SetCustomQtyText("")
-            VH.SetSearchText("")
+            VH.SetCustomQtyText("", true)
+            VH.SetSearchText("", true)
         end
         state.merchantNpcSig = sig
         state.merchantOpen = true
@@ -2861,14 +2971,19 @@ function VH.OnEvent(_, event, arg1, arg2)
     elseif event == "MERCHANT_CLOSED"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
             and (tonumber(arg1) == merchantType or (arg1 == nil and not isMerchantFrameShown()))) then
+        local panelShown = (VH.panel and VH.panel.IsShown and VH.panel:IsShown()) == true
+        if not state.merchantOpen and not state.active and not state.pendingMount and not panelShown
+            and (state.customInputText or "") == "" and (state.searchText or "") == "" then
+            return
+        end
         state.merchantOpen = false
         state.itemsScanned = false
         state.pendingMount = false
         if state.active then
             VH.Stop("merchant_closed")
         end
-        VH.SetCustomQtyText("")
-        VH.SetSearchText("")
+        VH.SetCustomQtyText("", true)
+        VH.SetSearchText("", true)
         if VH.panel then safeHide(VH.panel) end
     elseif event == "PLAYER_MONEY" then
         if state.active and state.waitingStep and state.batch and state.batch.awaitingMoney then
@@ -2892,9 +3007,10 @@ function VH.OnEvent(_, event, arg1, arg2)
         end
     elseif event == "UI_ERROR_MESSAGE" then
         if state.active then
+            local errType = (type(arg1) == "number") and arg1 or nil
             local msg = (type(arg2) == "string" and arg2 ~= "") and arg2 or (type(arg1) == "string" and arg1 or "")
-            if isVendorUIError(msg) then
-                state.statusText = msg
+            if isVendorUIError(errType, msg) then
+                state.statusText = (msg ~= "") and msg or "Purchase stopped by error"
                 VH.Stop("ui_error", "danger")
             end
         end

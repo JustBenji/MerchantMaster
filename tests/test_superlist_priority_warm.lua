@@ -87,6 +87,7 @@ ns.GetPlayerProfessions = function()
 	return copy
 end
 app._lastSkillEventProfs = ns.GetPlayerProfessions()
+app._lastLiveCharProfMap = (ns.GetLivePlayerProfessions and ns.GetLivePlayerProfessions()) or ns.GetPlayerProfessions()
 
 local evalCount, sortCalls, starts = 0, 0, 0
 local function stepUntilPartialEval()
@@ -391,6 +392,7 @@ MerchantMasterDB.profFilter = "alchemy"
 MerchantMasterDB.unlockFilter = "unlocked"
 mockProfs.alchemy = 280
 app._lastSkillEventProfs = ns.GetPlayerProfessions()
+app._lastLiveCharProfMap = (ns.GetLivePlayerProfessions and ns.GetLivePlayerProfessions()) or ns.GetPlayerProfessions()
 app.invalidateRecipeStats("skills")
 app.refresh(); drain()
 local thresholdKey = nil

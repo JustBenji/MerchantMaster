@@ -2978,6 +2978,159 @@ do
     if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
 end
 
+-- =================================================================================================
+-- Phase 1 Audit Regressions: UI-015, UI-016, UI-017, UI-018, UI-019
+-- =================================================================================================
+do
+    -- UI-015: Economy-key resolution rejects "auto"/"tsm_alt"/"region", accepts econ/economy aliases,
+    --         and canonicalizes casing against snapshotParsed / ahPrices
+    local origResEcon = ns.ResolveEconKey
+    local resCalledNil = false
+    local resSawPlaceholder = false
+    ns.ResolveEconKey = function(req)
+        if req == nil then
+            resCalledNil = true
+        elseif req == "auto" or req == "tsm_alt" or req == "region" then
+            resSawPlaceholder = true
+        end
+        if type(req) == "string" and req ~= "" then return req end
+        return "Normal-Horde"
+    end
+    Model.Invalidate()
+    local sAuto = Model.BuildView1Snapshot("LOTUS", "3M", { econKey = "auto", now = 1796572800 })
+    check(sAuto.econKey == "Normal-Horde" and resCalledNil and not resSawPlaceholder,
+        "UI-015: BuildView1Snapshot rejects raw 'auto' and delegates to ns.ResolveEconKey")
+    resCalledNil = false
+    local sAlias = Model.BuildView2Snapshot("7D", false, { econ = "tsm_alt", now = 1796572800 })
+    check(sAlias.econKey == "Normal-Horde" and resCalledNil and not resSawPlaceholder,
+        "UI-015: BuildView2Snapshot accepts opts.econ and rejects 'tsm_alt'")
+    resCalledNil = false
+    local sEcon2 = Model.BuildDeepDiveSnapshot("TITAN", "1H", { economy = "region", now = 1796572800 })
+    check(sEcon2.econKey == "Normal-Horde" and resCalledNil and not resSawPlaceholder,
+        "UI-015: BuildDeepDiveSnapshot accepts opts.economy and rejects 'region'")
+
+    _G.MerchantMasterDB = _G.MerchantMasterDB or {}
+    _G.MerchantMasterDB.ahPrices = _G.MerchantMasterDB.ahPrices or {}
+    local prevCaseBank = _G.MerchantMasterDB.ahPrices["CaseTest-Horde"]
+    _G.MerchantMasterDB.ahPrices["CaseTest-Horde"] = { _scannedAt = 1796572700, [13468] = { price = 420000, qty = 10, at = 1796572700 } }
+    Model.Invalidate()
+    local sCase = Model.BuildView1Snapshot("LOTUS", "3M", { econ = "casetest-horde", now = 1796572800 })
+    check(sCase.econKey == "CaseTest-Horde",
+        "UI-015: Case-insensitive canonicalization maps 'casetest-horde' -> 'CaseTest-Horde' (got " .. tostring(sCase.econKey) .. ")")
+    local fmCase = Model.GetSnapshotFreshnessMeta({ economy = "casetest-horde", now = 1796572800 })
+    check(fmCase.econKey == "CaseTest-Horde",
+        "UI-015: GetSnapshotFreshnessMeta accepts opts.economy and canonicalizes casing")
+    _G.MerchantMasterDB.ahPrices["CaseTest-Horde"] = prevCaseBank
+    ns.ResolveEconKey = origResEcon
+
+    -- UI-016: Snapshot contract fields (top-level econKey, meta.utcOffset, calendar[i].utcOffset,
+    --         meta.effTfKey, meta.ahNet including Neutral AH 0.85)
+    Model.Invalidate()
+    local v1c = Model.BuildView1Snapshot("LOTUS", "3M", { econKey = "Normal-Horde", now = 1796572800 })
+    local v2c = Model.BuildView2Snapshot("7D", false, { econKey = "Normal-Horde", now = 1796572800 })
+    local ddc = Model.BuildDeepDiveSnapshot("TITAN", "1H", { econKey = "Normal-Horde", now = 1796572800 })
+    check(v1c.econKey == v1c.meta.econKey and type(v1c.meta.utcOffset) == "number" and approxEq(v1c.meta.ahNet, 0.95, 0.001),
+        "UI-016: View1 exports top-level econKey, meta.utcOffset, and meta.ahNet=0.95")
+    check(v2c.econKey == v2c.meta.econKey and type(v2c.meta.utcOffset) == "number" and approxEq(v2c.meta.ahNet, 0.95, 0.001),
+        "UI-016: View2 exports top-level econKey, meta.utcOffset, and meta.ahNet=0.95")
+    check(ddc.econKey == ddc.meta.econKey and type(ddc.meta.utcOffset) == "number"
+        and type(ddc.meta.effTfKey) == "string" and ddc.meta.effTfKey ~= "" and approxEq(ddc.meta.ahNet, 0.95, 0.001),
+        "UI-016: DeepDive exports top-level econKey, meta.utcOffset, meta.effTfKey, and meta.ahNet=0.95")
+    local allCalUtc = (type(v1c.calendar) == "table" and #v1c.calendar == 4)
+    for i = 1, #(v1c.calendar or {}) do
+        if type(v1c.calendar[i].utcOffset) ~= "number" then allCalUtc = false end
+    end
+    check(allCalUtc, "UI-016: Every calendar[i] event exports numeric utcOffset")
+    local neutSnap = Model.BuildView1Snapshot("LOTUS", "3M", { econKey = "Normal-Horde:neutral", now = 1796572800 })
+    check(approxEq(neutSnap.meta.ahNet, 0.85, 0.001),
+        "UI-016: Neutral economy key exports meta.ahNet=0.85 (got " .. tostring(neutSnap.meta.ahNet) .. ")")
+
+    -- UI-017: 60-second live clock bucketing in Model & Shell while realmStats stays memoized independently
+    local origServerTime = _G.GetServerTime
+    local mockSrvT = 1796572800
+    _G.GetServerTime = function() return mockSrvT end
+    Model.Invalidate()
+    local u1 = Model.BuildView1Snapshot("LOTUS", "3M", { econKey = "Normal-Horde" })
+    local rs1 = Model._top20Helpers.getUniverse("Normal-Horde", nil).realmStats
+    mockSrvT = mockSrvT + 65
+    local u2 = Model.BuildView1Snapshot("LOTUS", "3M", { econKey = "Normal-Horde" })
+    local rs2 = Model._top20Helpers.getUniverse("Normal-Horde", nil).realmStats
+    check(u1 ~= u2 and u2.meta.updatedAt == mockSrvT and u1.meta.serverTimeStr ~= u2.meta.serverTimeStr,
+        "UI-017: Live Model cache advances across 60s minute rollover without nowOverride")
+    check(rs1 == rs2,
+        "UI-017: Heavy realmStats stays independently memoized across 60s minute rollover")
+    _G.GetServerTime = origServerTime
+
+    -- UI-018: Shell avoids hiding already-hidden views, View2:Invalidate calls Model.Invalidate & clears opts,
+    --         and Shell/View1/View2/DeepDive OnHide clears _searchDD, hover state, crosshairs, and owned tooltips
+    app.panel:Show()
+    app.setTab("goblin_finance")
+    gfView:SetView("view2")
+    gfView:Render(true)
+    local v2Inst = gfView._views.view2
+    v2Inst.snapshotOpts = { econKey = "Normal-Horde", now = 1796572800 }
+    local origModelInv = Model.Invalidate
+    local modelInvCalls = 0
+    Model.Invalidate = function(...) modelInvCalls = modelInvCalls + 1; return origModelInv(...) end
+    v2Inst:Invalidate()
+    Model.Invalidate = origModelInv
+    check(modelInvCalls == 1 and v2Inst.snapshotOpts == nil and v2Inst._snap == nil,
+        "UI-018: View2:Invalidate() clears _snap & snapshotOpts and calls Model.Invalidate()")
+
+    -- Shell does NOT dismiss View1's tooltip when Top20 is already hidden
+    gfView:SetView("top20")
+    gfView:Render(true)
+    gfView:SetView("view1")
+    gfView:Render(true)
+    local v1Inst = gfView._views.view1
+    local externalOwner = CreateFrame("Button", nil, UIParent)
+    _G.GameTooltip:SetOwner(externalOwner, "ANCHOR_TOP")
+    _G.GameTooltip:SetText("View1 Active Tooltip")
+    _G.GameTooltip:Show()
+    gfView:Render(true)
+    check(_G.GameTooltip:IsShown(),
+        "UI-018: Shell Render on View1 skips already-hidden Top20:Hide() and preserves active GameTooltip")
+
+    -- Root OnHide (ESC/X close) dismisses _searchDD and clears View1 crosshair/hover state
+    if gfView._searchDD then gfView._searchDD:Show() end
+    v1Inst.hoveredSector = "Herbs"
+    if v1Inst._chartCard and v1Inst._chartCard._candlePane then
+        v1Inst._chartCard._candlePane._crossV:Show()
+        v1Inst._chartCard._candlePane._crossH:Show()
+    end
+    gfView.frame:Hide()
+    check((not gfView._searchDD) or (not gfView._searchDD:IsShown()),
+        "UI-018: Shell root OnHide dismisses open _searchDD")
+    check(v1Inst.hoveredSector == nil,
+        "UI-018: View1 OnHide resets hoveredSector")
+    if v1Inst._chartCard and v1Inst._chartCard._candlePane then
+        check(not v1Inst._chartCard._candlePane._crossV:IsShown() and not v1Inst._chartCard._candlePane._crossH:IsShown(),
+            "UI-018: View1 OnHide hides candle crosshair lines")
+    end
+    _G.GameTooltip:Hide()
+
+    -- UI-019: UI_GoblinFinance handles issecrettable and prefers GetServerTime() over time() in freshness fallback
+    local origIsSecTbl = _G.issecrettable
+    local origTimeFn = _G.time
+    local origSrvFn = _G.GetServerTime
+    local origFreshFn = Model.GetSnapshotFreshnessMeta
+    _G.issecrettable = function(t) return t == _G.MerchantMasterDB end
+    _G.GetServerTime = function() return 1796572800 end
+    _G.time = function() return 1796572800 + 7200 end
+    Model.GetSnapshotFreshnessMeta = nil
+    local okSec, errSec = pcall(function()
+        gfView:Show()
+        gfView:Render(true)
+    end)
+    Model.GetSnapshotFreshnessMeta = origFreshFn
+    _G.issecrettable = origIsSecTbl
+    _G.GetServerTime = origSrvFn
+    _G.time = origTimeFn
+    check(okSec, "UI-019: UI_GoblinFinance guards MerchantMasterDB with issecrettable (err=" .. tostring(errSec) .. ")")
+
+    gfView:Hide()
+end
+
 -- Clean up snapshots and leave host in clean default View 1 state
 hostEnv.clearSyntheticSnapshots()
 Model.Invalidate()

@@ -451,7 +451,7 @@ do
 				"MinimizedBar strip ahBox shows blue reload gradient when staleForReload")
 			_G.IsShiftKeyDown = function() return false end
 			_G.InCombatLockdown = function() return false end
-			mbSt.strip.ahBox:GetScript("OnMouseUp")(mbSt.strip.ahBox, "LeftButton")
+			mbSt.strip.ahBox:GetScript("OnClick")(mbSt.strip.ahBox, "LeftButton")
 			check(reloadHits == 2, "MinimizedBar ahBox plain Left-click reloads UI when staleForReload out of combat")
 		end
 		if mbSt and mbSt.strip and mbSt.strip.refreshBtn then

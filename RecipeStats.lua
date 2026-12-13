@@ -8,7 +8,11 @@ local defaultContext = {}
 local activeBatchContext, activeBatchState
 
 local function clockMS()
-    return debugprofilestop and debugprofilestop() or (os and os.clock and os.clock()*1000 or 0)
+    if GetTimePreciseSec then return GetTimePreciseSec()*1000 end
+    if debugprofilestop then return debugprofilestop() end
+    if os and os.clock then return os.clock()*1000 end
+    if GetTime then return GetTime()*1000 end
+    return 0
 end
 
 local function readable(v) return not (issecretvalue and issecretvalue(v)) and not (type(v)=="table" and issecrettable and issecrettable(v)) end
@@ -23,8 +27,18 @@ local function baseKey(r)
     return table.concat({r.prof or "", r.spellID or 0, r.recipeItemID or 0, r.outputItemID or 0, r.idx or 0}, ":")
 end
 
+local function lookupTrainerFee(fees, recipe)
+    if not fees or not recipe then return nil end
+    local sid = recipe.spellID
+    if type(sid) == "number" and sid > 0 then
+        return nonnegative(fees[sid])
+    end
+    return nonnegative(fees[recipe.name])
+end
+
 local function indexReagents(recipe)
-    local reagents,output=recipe.reagents,recipe.outputItemID
+    local reagents=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recipe)) or recipe.reagents
+    local output=recipe.outputItemID
     if not output or not reagents or indexedReagents[recipe]==reagents then return end
     indexedReagents[recipe]=reagents
     for _,rg in ipairs(reagents) do
@@ -283,7 +297,7 @@ local function acquisition(row, recipe, context, state)
     if row.sourceBucket=="trainer" then
         local professor=(ns.GetProfessorDB and ns.GetProfessorDB()) or _G.MerchantProfessorDB
         local fees=tableValue(context.trainerCosts) or (professor and tableValue(professor.trainerCosts))
-        copper=fees and (nonnegative(fees[recipe.spellID]) or nonnegative(fees[recipe.name]))
+        copper=lookupTrainerFee(fees, recipe)
         if copper==nil then copper=nonnegative(recipe.trainerCost) end
     elseif ability.howCategory=="ah" then copper=nonnegative(ability.recipeAHPrice) end
     local favor=nonnegative(ability.vendorFavorCost)
@@ -454,7 +468,7 @@ function Stats.Get(recipe, context)
         if row.sourceBucket~="trainer" then return row end
         local professor=(ns.GetProfessorDB and ns.GetProfessorDB()) or _G.MerchantProfessorDB
         local fees=tableValue(context.trainerCosts) or (professor and tableValue(professor.trainerCosts))
-        local fee=fees and (nonnegative(fees[recipe.spellID]) or nonnegative(fees[recipe.name]))
+        local fee=lookupTrainerFee(fees, recipe)
         if fee==nil then fee=nonnegative(recipe.trainerCost) end
         if fee==row.buyCostCopper then return row end
     end
@@ -1345,28 +1359,30 @@ function Stats.BuildItemQuickLook(row, context, nowOverride)
         or (ns.GetVendorSellPrice and nonnegative(ns.GetVendorSellPrice(itemID)))
 
     local movers = {}
-    if type(row.recipe) == "table" and type(row.recipe.reagents) == "table" then
+    if type(row.recipe) == "table" then
         local recReagents = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(row.recipe)) or row.recipe.reagents
-        for _, reagent in ipairs(recReagents or {}) do
-            local rid, rqty = reagent.itemID or reagent.id or reagent[1], reagent.qty or reagent[2]
-            if rid and rqty and rqty > 0 then
-                local quote = acquisitionQuote(rid, state)
-                local series = quote.ah
-                local trend = quote.observedSeries or series
-                movers[#movers + 1] = {
-                    itemID = rid,
-                    name = (ns.ItemName and ns.ItemName(rid)) or tostring(rid),
-                    qty = rqty,
-                    tag = "Reagent",
-                    series = series,
-                    observedSeries = quote.observedSeries,
-                    fixed = quote.fixed,
-                    pureVendor = quote.pureVendor,
-                    unitPrice = quote.unitPrice,
-                    days = trend.days,
-                    deltaPct = trend.pct,
-                    impact = trend.change and trend.change * rqty,
-                }
+        if type(recReagents) == "table" then
+            for _, reagent in ipairs(recReagents) do
+                local rid, rqty = reagent.itemID or reagent.id or reagent[1], reagent.qty or reagent[2]
+                if rid and rqty and rqty > 0 then
+                    local quote = acquisitionQuote(rid, state)
+                    local series = quote.ah
+                    local trend = quote.observedSeries or series
+                    movers[#movers + 1] = {
+                        itemID = rid,
+                        name = (ns.ItemName and ns.ItemName(rid)) or tostring(rid),
+                        qty = rqty,
+                        tag = "Reagent",
+                        series = series,
+                        observedSeries = quote.observedSeries,
+                        fixed = quote.fixed,
+                        pureVendor = quote.pureVendor,
+                        unitPrice = quote.unitPrice,
+                        days = trend.days,
+                        deltaPct = trend.pct,
+                        impact = trend.change and trend.change * rqty,
+                    }
+                end
             end
         end
     end
@@ -1632,7 +1648,7 @@ local function patchRowMeta(row,context,fees)
     applyRepFields(row,r,context)
     applyCooldownFields(row,r,number(context and context.now))
     if row.sourceBucket=="trainer" then
-        local fee=fees and (nonnegative(fees[r.spellID]) or nonnegative(fees[r.name]))
+        local fee=lookupTrainerFee(fees, r)
         if fee==nil then fee=nonnegative(r.trainerCost) end
         row.buyCostCopper=fee; row.buyCostEstimated=false
         row.sourceCost={currencies={},copper=fee,known=fee~=nil}
@@ -1715,18 +1731,21 @@ function Stats.PatchMetaTargeted(rows, context, targets)
                 hit=true
             elseif hasNames and ((row.name and names[row.name]) or (r.name and names[r.name]) or (r.recipeName and names[r.recipeName])) then
                 hit=true
-            elseif (hasIDs or hasNames) and type(r.reagents)=="table" then
-                for j=1,#r.reagents do
-                    local rg=r.reagents[j]
-                    if type(rg)=="table" then
-                        local rid=rg.itemID or rg.id or rg[1]
-                        if hasIDs and rid and ids[rid] then
-                            hit=true; break
-                        end
-                        if hasNames then
-                            local rName=rg.name or (rid and itemNameFn and itemNameFn(rid))
-                            if rName and names[rName] then
+            elseif hasIDs or hasNames then
+                local reags=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(r)) or r.reagents
+                if type(reags)=="table" then
+                    for j=1,#reags do
+                        local rg=reags[j]
+                        if type(rg)=="table" then
+                            local rid=rg.itemID or rg.id or rg[1]
+                            if hasIDs and rid and ids[rid] then
                                 hit=true; break
+                            end
+                            if hasNames then
+                                local rName=rg.name or (rid and itemNameFn and itemNameFn(rid))
+                                if rName and names[rName] then
+                                    hit=true; break
+                                end
                             end
                         end
                     end
@@ -1762,7 +1781,8 @@ function Stats.RepairItems(rows, context, itemIDs)
             row.ownedScrollQty=owned(context,r.recipeItemID,ns.ItemName(r.recipeItemID,r.recipeName))
             if repairDependency(row,r.recipeItemID,r) then economic=true end
         end
-        for _,rg in ipairs(r.reagents or {}) do
+        local reags=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(r)) or r.reagents
+        for _,rg in ipairs(reags or {}) do
             local id=rg.itemID or rg.id or rg[1]
             if id and itemIDs[id] and repairDependency(row,id) then economic=true end
         end
@@ -1822,7 +1842,8 @@ end
 
 local function matchesRepair(recipe,ids)
     if ids[recipe.outputItemID] or ids[recipe.recipeItemID] then return true end
-    for _,rg in ipairs(recipe.reagents or {}) do
+    local reags=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recipe)) or recipe.reagents
+    for _,rg in ipairs(reags or {}) do
         if ids[rg.itemID or rg.id or rg[1]] then return true end
     end
     return false

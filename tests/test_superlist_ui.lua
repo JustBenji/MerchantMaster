@@ -2187,8 +2187,8 @@ local function checkRecipeQuickLook()
     }, { __index = oldAHAPI })
     ns.MarketScan.HandleEvent('ITEM_SEARCH_RESULTS_UPDATED', { itemID = 13512 })
     _G.C_AuctionHouse, _G.time = oldAHAPI, oldTime
-    check(livePrices[13512].qty == 0 and livePrices[13512].absent and livePrices[13512].lastAt == quotedAt,
-        'Complete ItemSearch leaves zero purchasable units and preserves the last positive quote timestamp')
+    check(livePrices[13512].price == nil and livePrices[13512].qty == 3 and not livePrices[13512].absent and livePrices[13512].lastAt == quotedAt,
+        'Complete bid-only ItemSearch leaves no buyout price, records listed qty=3 (not absent), and preserves the last positive quote timestamp')
     checkBidOnlyBanner('ItemSearch')
     daily[13512], MerchantMasterDB.ahLots = oldOutputDaily, oldLots
     ns.Theme.SetMode('dark')
@@ -4348,6 +4348,47 @@ do
                 end
             end
             _G.IsShiftKeyDown = origIsShift
+        end
+    end
+
+    -- LIST-004 & LIST-005 regressions: QuickLook hidden-tab click-outside dismissal + context mode invalidation + RefreshQuickLook
+    do
+        app.panel:Show()
+        app.setTab('recipes')
+        drain()
+        local qlRow = box._dp and box._dp:GetCollection() and box._dp:GetCollection()[1]
+        if qlRow then
+            -- LIST-005: Hidden recipesView rows with retained frame.data & IsMouseOver()==true must NOT block click-outside QuickLook dismissal
+            local ql = provider.OpenQuickLook(qlRow, true)
+            check(ql ~= nil and ql:IsShown(), 'LIST-005: QuickLook opened on recipes tab')
+            local recView = app.ui.recipesView
+            local origViewVis = recView.IsVisible
+            recView.IsVisible = function() return false end
+            local touchedFrame
+            box:ForEachFrame(function(fr)
+                if not touchedFrame and fr.data then
+                    touchedFrame = fr
+                    fr._savedMouseOver = fr.mouseOver
+                    fr.mouseOver = true
+                end
+            end)
+            ql.mouseOver = false
+            local qlOnEv = ql:GetScript('OnEvent')
+            if qlOnEv then qlOnEv(ql, 'GLOBAL_MOUSE_DOWN', 'LeftButton') end
+            check(not ql:IsShown(), 'LIST-005: Hidden recipesView row with mouseOver=true does not block click-outside QuickLook dismissal')
+            recView.IsVisible = origViewVis
+            if touchedFrame then touchedFrame.mouseOver = touchedFrame._savedMouseOver; touchedFrame._savedMouseOver = nil end
+
+            -- LIST-004(b): OpenQuickLook does not early-return stale hud when subCraftMode changes
+            local savedSubMode = MerchantMasterDB.subCraftMode
+            MerchantMasterDB.subCraftMode = 'smart'
+            local ql1 = provider.OpenQuickLook(qlRow, true, nil, { kind = 'recipe' })
+            check(ql1 and ql1._evalSubCraftMode == 'smart', 'LIST-004: OpenQuickLook stamps context subCraftMode')
+            MerchantMasterDB.subCraftMode = 'buy_only'
+            local ql2 = provider.OpenQuickLook(qlRow, true, nil, { kind = 'recipe' })
+            check(ql2 and ql2._evalSubCraftMode == 'buy_only', 'LIST-004: OpenQuickLook refreshes when subCraftMode changes instead of returning stale hud')
+            provider.CloseQuickLook()
+            MerchantMasterDB.subCraftMode = savedSubMode
         end
     end
 
