@@ -1550,26 +1550,38 @@ do
 		drainDeferred()
 		check(primeQueryCalls == 1, "Prime never double-queries within the same AH session")
 
-		-- AUCTION_HOUSE_CLOSED resets session; if OWNED_AUCTIONS_UPDATED fires before 0.25s timer, prime skips query
+		-- AUCTION_HOUSE_CLOSED resets session; an unqueried empty (n==0) OWNED_AUCTIONS_UPDATED must NOT block the 0.25s prime,
+		-- whereas a real non-empty OWNED_AUCTIONS_UPDATED skips the duplicate QueryOwnedAuctions prime.
 		Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
+		Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
+		Capture.OnEvent(nil, "OWNED_AUCTIONS_UPDATED") -- n==0 unqueried -> rejected (allowEmpty==false)
+		drainDeferred()
+		check(primeQueryCalls == 2, "Rejected unqueried n==0 OWNED_AUCTIONS_UPDATED does not block 0.25s prime (got " .. tostring(primeQueryCalls) .. ")")
+
+		Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
+		local oneOwnedRow = { auctionID = 98765, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 1, status = 0, buyoutAmount = 10000 }
+		primeCAH.GetNumOwnedAuctions = function() return 1 end
+		primeCAH.GetOwnedAuctionInfo = function(idx) return idx == 1 and oneOwnedRow or nil end
 		Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
 		Capture.OnEvent(nil, "OWNED_AUCTIONS_UPDATED")
 		drainDeferred()
-		check(primeQueryCalls == 1, "Prime skips QueryOwnedAuctions if OWNED_AUCTIONS_UPDATED already arrived")
+		primeCAH.GetNumOwnedAuctions = function() return 0 end
+		primeCAH.GetOwnedAuctionInfo = function() return nil end
+		check(primeQueryCalls == 2, "Prime skips QueryOwnedAuctions if valid non-empty OWNED_AUCTIONS_UPDATED already arrived")
 
 		-- Guards: throttle not ready OR buying mode blocks prime
 		Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
 		throttleReady = false
 		Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
 		drainDeferred()
-		check(primeQueryCalls == 1, "Prime skips QueryOwnedAuctions when throttled message system is not ready")
+		check(primeQueryCalls == 2, "Prime skips QueryOwnedAuctions when throttled message system is not ready")
 		throttleReady = true
 
 		Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
 		app._ahBuyingMode = true
 		Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
 		drainDeferred()
-		check(primeQueryCalls == 1, "Prime skips QueryOwnedAuctions while app._ahBuyingMode is active")
+		check(primeQueryCalls == 2, "Prime skips QueryOwnedAuctions while app._ahBuyingMode is active")
 		app._ahBuyingMode = false
 
 		-- Guard: AHCancelEngine already loaded/pending skips duplicate Capture prime
@@ -1580,7 +1592,7 @@ do
 			Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
 			drainDeferred()
 			ns.AHCancelEngine.GetState = prevGetCancelState
-			check(primeQueryCalls == 1, "Prime skips QueryOwnedAuctions when AHCancelEngine already has ownedLoaded==true")
+			check(primeQueryCalls == 2, "Prime skips QueryOwnedAuctions when AHCancelEngine already has ownedLoaded==true")
 		end
 
 		-- AHCancelTab.SelectTab still refreshes owned auctions cleanly after Capture priming
@@ -1588,7 +1600,7 @@ do
 			Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
 			Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
 			drainDeferred()
-			check(primeQueryCalls == 2, "Fresh AH session primes QueryOwnedAuctions once (total=2)")
+			check(primeQueryCalls == 3, "Fresh AH session primes QueryOwnedAuctions once (total=3)")
 			local callsBeforeCancelTab = primeQueryCalls
 			local okSel, selRes = pcall(ns.AHCancelTab.SelectTab)
 			check(okSel and selRes == true, "AHCancelTab.SelectTab succeeds cleanly after Capture prime: " .. tostring(selRes))

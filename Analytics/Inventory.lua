@@ -41,9 +41,28 @@ end
 local function equalSnapshotContent(a,b)
     if a==b then return true end
     if type(a)~="table" or type(b)~="table" then return false end
+    local function eqOptMap(x,y)
+        local xEmpty=(type(x)~="table" or next(x)==nil)
+        local yEmpty=(type(y)~="table" or next(y)==nil)
+        if xEmpty and yEmpty then return true end
+        if xEmpty or yEmpty then return false end
+        return equal(x,y)
+    end
     return a.econ==b.econ
         and a.faction==b.faction
         and a.mailGold==b.mailGold
+        and (a.mailPaginated==true)==(b.mailPaginated==true)
+        and (tonumber(a.mailVisible) or 0)==(tonumber(b.mailVisible) or 0)
+        and (tonumber(a.mailTotal) or 0)==(tonumber(b.mailTotal) or 0)
+        and (tonumber(a.ahMailGold) or 0)==(tonumber(b.ahMailGold) or 0)
+        and (tonumber(a.ahSellerUnresolvedGold) or 0)==(tonumber(b.ahSellerUnresolvedGold) or 0)
+        and eqOptMap(a.ahSellerQty,b.ahSellerQty)
+        and eqOptMap(a.ahSellerGoldByItem,b.ahSellerGoldByItem)
+        and eqOptMap(a.ahSellerMailEntries,b.ahSellerMailEntries)
+        and eqOptMap(a.ahReturnMail,b.ahReturnMail)
+        and eqOptMap(a.ahExpiredMail,b.ahExpiredMail)
+        and eqOptMap(a.ahCanceledMail,b.ahCanceledMail)
+        and eqOptMap(a.closedCancelMailQty,b.closedCancelMailQty)
         and equal(a.bags,b.bags)
         and equal(a.bank,b.bank)
         and equal(a.mail,b.mail)
@@ -677,6 +696,8 @@ function Inventory.AcceptOwnedAuctionsSnapshot(char, econ, activeMap, soldPendin
     local cleanActive = counts(activeMap)
     local cleanSold = counts(soldPendingMap)
     local cleanByID = {}
+    local byIDPayoutSum = 0
+    local byIDPayoutByItem = {}
     if type(byAuctionID) == "table" and safe(byAuctionID) then
         for rawAid, entry in pairs(byAuctionID) do
             if safe(rawAid) and safe(entry) and type(entry) == "table" then
@@ -684,12 +705,57 @@ function Inventory.AcceptOwnedAuctionsSnapshot(char, econ, activeMap, soldPendin
                 local iid = safe(entry.itemID) and tonumber(entry.itemID) or nil
                 local qty = safe(entry.qty) and tonumber(entry.qty) or nil
                 local st = safe(entry.status) and tonumber(entry.status) or 0
+                local pay = safe(entry.payout) and tonumber(entry.payout) or nil
+                if pay and pay > 0 and pay == pay and pay ~= math.huge then
+                    pay = math.floor(pay + 0.5)
+                else
+                    pay = nil
+                end
                 if naid and naid > 0 and iid and iid > 0 and qty and qty > 0 then
-                    cleanByID[naid] = { itemID = iid, qty = qty, status = st }
+                    cleanByID[naid] = { itemID = iid, qty = qty, status = st, payout = (st == 1 and pay) or nil }
+                    if st == 1 and pay then
+                        byIDPayoutSum = byIDPayoutSum + pay
+                        byIDPayoutByItem[iid] = (byIDPayoutByItem[iid] or 0) + pay
+                    end
                 end
             end
         end
     end
+    local cleanSoldPendingGold = byIDPayoutSum
+    if type(opts) == "table" and safe(opts.soldPendingGold) and tonumber(opts.soldPendingGold) ~= nil then
+        local optGold = tonumber(opts.soldPendingGold)
+        if optGold == optGold and optGold ~= math.huge and optGold ~= -math.huge then
+            cleanSoldPendingGold = math.max(0, math.floor(optGold + 0.5))
+        end
+    end
+    local cleanSoldGoldByItem = (type(opts) == "table" and type(opts.soldPendingGoldByItem) == "table")
+        and counts(opts.soldPendingGoldByItem) or byIDPayoutByItem
+    if next(cleanSold) == nil then
+        cleanSoldPendingGold = 0
+        cleanSoldGoldByItem = {}
+    elseif cleanSoldPendingGold > 0 and next(cleanSoldGoldByItem) == nil then
+        -- Proportional fallback when synthetic caller provides soldPendingGold without byAuctionID/soldPendingGoldByItem
+        local totQ = 0
+        for _, sq in pairs(cleanSold) do totQ = totQ + (tonumber(sq) or 0) end
+        if totQ > 0 then
+            for sid, sq in pairs(cleanSold) do
+                local share = math.floor(cleanSoldPendingGold * (tonumber(sq) or 0) / totQ + 0.5)
+                if share > 0 then cleanSoldGoldByItem[sid] = share end
+            end
+        end
+    end
+    if next(cleanSoldGoldByItem) == nil then cleanSoldGoldByItem = nil end
+    local invForBase = type(root.inventory) == "table" and type(root.inventory[char]) == "table" and root.inventory[char] or nil
+    local baselineByItem, baselineUnresolved = nil, 0
+    if invForBase and (tonumber(invForBase.mailAt) or 0) > 0 and (tonumber(invForBase.mailAt) or 0) <= stamp then
+        local rawBase = counts(invForBase.ahSellerGoldByItem)
+        if next(rawBase) ~= nil then baselineByItem = rawBase end
+        baselineUnresolved = math.max(0, math.floor(tonumber(invForBase.ahSellerUnresolvedGold) or 0))
+        if baselineByItem == nil and baselineUnresolved == 0 and (tonumber(invForBase.ahMailGold) or 0) > 0 then
+            baselineUnresolved = math.max(0, math.floor(tonumber(invForBase.ahMailGold) or 0))
+        end
+    end
+    local cleanHadNewMail = (type(opts) == "table" and opts.hadNewMail == true) and true or nil
     local isEmptySnap = (next(cleanActive) == nil and next(cleanSold) == nil and next(cleanByID) == nil)
     local allowEmpty = (type(opts) == "table" and opts.allowEmpty == true)
     if isEmptySnap and not allowEmpty then
@@ -737,6 +803,8 @@ function Inventory.AcceptOwnedAuctionsSnapshot(char, econ, activeMap, soldPendin
         or not isOwnedAuctionValid(existing, stamp)
         or existing.econ ~= econ
         or hadPendingMeta
+        or (tonumber(existing.soldPendingGold) or 0) ~= cleanSoldPendingGold
+        or (existing.hadNewMail == true) ~= (cleanHadNewMail == true)
         or not equal(existing.active, cleanActive)
         or not equal(existing.soldPending, cleanSold)
         or not equal(existing.byAuctionID, cleanByID)
@@ -745,6 +813,11 @@ function Inventory.AcceptOwnedAuctionsSnapshot(char, econ, activeMap, soldPendin
         econ = econ,
         active = cleanActive,
         soldPending = cleanSold,
+        soldPendingGold = cleanSoldPendingGold,
+        soldPendingGoldByItem = cleanSoldGoldByItem,
+        baselineSellerGoldByItem = baselineByItem,
+        baselineUnresolvedSellerGold = baselineUnresolved > 0 and baselineUnresolved or nil,
+        hadNewMail = cleanHadNewMail,
         byAuctionID = cleanByID,
         canceledQty = preservedCancelQty,
         canceledAt = preservedCancelAt,
@@ -789,6 +862,21 @@ function Inventory.OnAuctionCanceled(char, auctionID)
             local take = math.min(cur, qty)
             local rem = cur - take
             map[iid] = rem > 0 and rem or nil
+            if st == 1 then
+                local pay = tonumber(entry.payout) or 0
+                if pay > 0 and (tonumber(oa.soldPendingGold) or 0) > 0 then
+                    oa.soldPendingGold = math.max(0, (tonumber(oa.soldPendingGold) or 0) - pay)
+                end
+                if pay > 0 and type(oa.soldPendingGoldByItem) == "table" and (tonumber(oa.soldPendingGoldByItem[iid]) or 0) > 0 then
+                    local nxtItemG = math.max(0, (tonumber(oa.soldPendingGoldByItem[iid]) or 0) - pay)
+                    oa.soldPendingGoldByItem[iid] = nxtItemG > 0 and nxtItemG or nil
+                    if next(oa.soldPendingGoldByItem) == nil then oa.soldPendingGoldByItem = nil end
+                end
+                if type(oa.soldPending) ~= "table" or next(oa.soldPending) == nil then
+                    oa.soldPendingGold = 0
+                    oa.soldPendingGoldByItem = nil
+                end
+            end
             if st ~= 1 and take > 0 then
                 local cancelTs = now()
                 local updTs = tonumber(oa.updatedAt) or 0
@@ -878,7 +966,77 @@ function Inventory.OnAuctionSettled(char, itemID, qty, kind, settledAt)
             local cur = tonumber(oa.soldPending[iid]) or 0
             local take = math.min(rem, cur)
             local nxt = cur - take
+            local totalSoldBefore = 0
+            for _, sq in pairs(oa.soldPending) do totalSoldBefore = totalSoldBefore + (tonumber(sq) or 0) end
+            local leftForGold = take
+            local goldDeducted = 0
+            if type(oa.byAuctionID) == "table" and leftForGold > 0 then
+                local matchAids = {}
+                for rawAid, entry in pairs(oa.byAuctionID) do
+                    if type(entry) == "table" and tonumber(entry.status) == 1 and tonumber(entry.itemID) == iid and (tonumber(entry.qty) or 0) > 0 then
+                        matchAids[#matchAids + 1] = rawAid
+                    end
+                end
+                table.sort(matchAids, function(a, b) return (tonumber(a) or 0) < (tonumber(b) or 0) end)
+                for _, rawAid in ipairs(matchAids) do
+                    if leftForGold <= 0 then break end
+                    local entry = oa.byAuctionID[rawAid]
+                    local eq = tonumber(entry.qty) or 0
+                    local ep = tonumber(entry.payout) or 0
+                    if eq > 0 then
+                        if eq <= leftForGold then
+                            if ep > 0 then goldDeducted = goldDeducted + ep end
+                            oa.byAuctionID[rawAid] = nil
+                            leftForGold = leftForGold - eq
+                        else
+                            if ep > 0 then
+                                local part = math.floor(ep * leftForGold / eq + 0.5)
+                                goldDeducted = goldDeducted + part
+                                entry.payout = math.max(0, ep - part)
+                            end
+                            entry.qty = eq - leftForGold
+                            leftForGold = 0
+                        end
+                    end
+                end
+            end
+            local curGold = tonumber(oa.soldPendingGold) or 0
+            local totalDeduct = goldDeducted
+            if curGold > 0 then
+                local remGold = math.max(0, curGold - goldDeducted)
+                if leftForGold > 0 and remGold > 0 then
+                    local curItemG = type(oa.soldPendingGoldByItem) == "table" and (tonumber(oa.soldPendingGoldByItem[iid]) or 0) or 0
+                    local prop = 0
+                    if curItemG > goldDeducted and cur > (take - leftForGold) then
+                        local itemRemG = math.max(0, curItemG - goldDeducted)
+                        local itemRemQ = math.max(leftForGold, cur - (take - leftForGold))
+                        prop = math.floor(itemRemG * leftForGold / itemRemQ + 0.5)
+                    else
+                        local denom = math.max(leftForGold, totalSoldBefore - (take - leftForGold))
+                        if denom > 0 then
+                            prop = math.floor(remGold * leftForGold / denom + 0.5)
+                        end
+                    end
+                    prop = math.min(remGold, math.max(0, prop))
+                    remGold = math.max(0, remGold - prop)
+                    totalDeduct = totalDeduct + prop
+                end
+                oa.soldPendingGold = remGold
+            end
+            if type(oa.soldPendingGoldByItem) == "table" and oa.soldPendingGoldByItem[iid] ~= nil then
+                if nxt <= 0 then
+                    oa.soldPendingGoldByItem[iid] = nil
+                elseif totalDeduct > 0 then
+                    local nxtIG = math.max(0, (tonumber(oa.soldPendingGoldByItem[iid]) or 0) - totalDeduct)
+                    oa.soldPendingGoldByItem[iid] = nxtIG > 0 and nxtIG or nil
+                end
+                if next(oa.soldPendingGoldByItem) == nil then oa.soldPendingGoldByItem = nil end
+            end
             oa.soldPending[iid] = nxt > 0 and nxt or nil
+            if next(oa.soldPending) == nil then
+                oa.soldPendingGold = 0
+                oa.soldPendingGoldByItem = nil
+            end
             rem = rem - take
             changed = true
             handled = true
@@ -970,13 +1128,100 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     for id,qty in pairs(snapshot.items) do local n=qty-((snap.mail and snap.mail[id]) or 0); if n>0 then arrived[id]=n end end
     local stamp=now()
     local nextMailGold = snap.mailGold
-    if snapshot.paginated ~= true then
+    local isPaginated = (snapshot.paginated == true or snapshot.mailPaginated == true)
+    if not isPaginated then
         nextMailGold = math.max(0, tonumber(snapshot.inboxPlayerMoney) or 0)
     end
     local nextMail=counts(snapshot.items)
-    local changed=not existing or not equal(snap.mail,nextMail) or snap.econ~=econ or snap.mailGold~=nextMailGold
+    local nextPaginated = isPaginated and true or nil
+    local rawVis = snapshot.visibleInbox ~= nil and snapshot.visibleInbox or snapshot.mailVisible
+    local rawTot = snapshot.totalInbox ~= nil and snapshot.totalInbox or snapshot.mailTotal
+    local nextVisible = rawVis ~= nil and math.max(0, math.floor(tonumber(rawVis) or 0)) or snap.mailVisible
+    local nextTotal = rawTot ~= nil and math.max(0, math.floor(tonumber(rawTot) or 0)) or snap.mailTotal
+    local rawAHGold = snapshot.inboxAHSellerMoney ~= nil and snapshot.inboxAHSellerMoney or snapshot.ahMailGold
+    local nextAHMailGold = (rawAHGold ~= nil) and math.max(0, math.floor(tonumber(rawAHGold) or 0)) or 0
+    local rawAHSeller = counts(snapshot.ahSellerQty)
+    local nextAHSellerQty = (next(rawAHSeller) ~= nil) and rawAHSeller or nil
+    local rawAHSellerGoldByItem = counts(snapshot.ahSellerGoldByItem)
+    local nextAHSellerGoldByItem = (next(rawAHSellerGoldByItem) ~= nil) and rawAHSellerGoldByItem or nil
+    local nextAHSellerUnresolvedGold = math.max(0, math.floor(tonumber(snapshot.ahSellerUnresolvedGold) or 0))
+    local nextAHSellerEntries = nil
+    if type(snapshot.ahSellerMailEntries) == "table" then
+        for _, ent in ipairs(snapshot.ahSellerMailEntries) do
+            if type(ent) == "table" and (tonumber(ent.money) or 0) > 0 then
+                nextAHSellerEntries = nextAHSellerEntries or {}
+                nextAHSellerEntries[#nextAHSellerEntries + 1] = {
+                    itemID = tonumber(ent.itemID) or 0,
+                    money = math.floor((tonumber(ent.money) or 0) + 0.5),
+                    arrivedAt = tonumber(ent.arrivedAt) or stamp,
+                }
+            end
+        end
+    end
+    local rawAHReturn = counts(snapshot.ahReturnMail)
+    local nextAHReturnMail = (next(rawAHReturn) ~= nil) and rawAHReturn or nil
+    local rawAHExpired = counts(snapshot.ahExpiredMail)
+    local nextAHExpiredMail = (next(rawAHExpired) ~= nil) and rawAHExpired or nil
+    local rawAHCanceled = counts(snapshot.ahCanceledMail)
+    local nextAHCanceledMail = (next(rawAHCanceled) ~= nil) and rawAHCanceled or nil
+    local nextClosedCancel = nil
+    if type(snap.closedCancelMailQty) == "table" then
+        for cid, cq in pairs(snap.closedCancelMailQty) do
+            local ncid, ncq = tonumber(cid), tonumber(cq) or 0
+            if ncid and ncid > 0 and ncq > 0 then
+                if not isPaginated then
+                    local visCan = (nextAHCanceledMail and tonumber(nextAHCanceledMail[ncid])) or 0
+                    ncq = math.min(ncq, visCan)
+                end
+                if ncq > 0 then
+                    nextClosedCancel = nextClosedCancel or {}
+                    nextClosedCancel[ncid] = ncq
+                end
+            end
+        end
+    end
+    local function optMapDiff(prevM, nextM)
+        local pEmpty = (type(prevM) ~= "table" or next(prevM) == nil)
+        local nEmpty = (type(nextM) ~= "table" or next(nextM) == nil)
+        if pEmpty and nEmpty then return false end
+        if pEmpty ~= nEmpty then return true end
+        return not equal(prevM, nextM)
+    end
+    local oaChar = type(root.ownedAuctions) == "table" and root.ownedAuctions[char] or nil
+    local oaAt = type(oaChar) == "table" and (tonumber(oaChar.updatedAt) or 0) or 0
+    local prevMailAt = tonumber(snap.mailAt) or 0
+    local crossedOwnedCutoff = (oaAt > 0 and prevMailAt < oaAt and stamp >= oaAt)
+    local changed=not existing
+        or crossedOwnedCutoff
+        or not equal(snap.mail,nextMail)
+        or snap.econ~=econ
+        or snap.mailGold~=nextMailGold
+        or (snap.mailPaginated==true)~=(nextPaginated==true)
+        or (tonumber(snap.mailVisible) or 0)~=(tonumber(nextVisible) or 0)
+        or (tonumber(snap.mailTotal) or 0)~=(tonumber(nextTotal) or 0)
+        or (tonumber(snap.ahMailGold) or 0)~=nextAHMailGold
+        or (tonumber(snap.ahSellerUnresolvedGold) or 0)~=nextAHSellerUnresolvedGold
+        or optMapDiff(snap.ahSellerQty, nextAHSellerQty)
+        or optMapDiff(snap.ahSellerGoldByItem, nextAHSellerGoldByItem)
+        or optMapDiff(snap.ahSellerMailEntries, nextAHSellerEntries)
+        or optMapDiff(snap.ahReturnMail, nextAHReturnMail)
+        or optMapDiff(snap.ahExpiredMail, nextAHExpiredMail)
+        or optMapDiff(snap.ahCanceledMail, nextAHCanceledMail)
+        or optMapDiff(snap.closedCancelMailQty, nextClosedCancel)
     snap.mail=nextMail; snap.mailAt=stamp; snap.updatedAt=stamp; snap.econ=econ
-    if snapshot.paginated ~= true then snap.mailGold = nextMailGold end
+    if not isPaginated then snap.mailGold = nextMailGold end
+    snap.mailPaginated = nextPaginated
+    snap.mailVisible = nextVisible
+    snap.mailTotal = nextTotal
+    snap.ahMailGold = nextAHMailGold
+    snap.ahSellerQty = nextAHSellerQty
+    snap.ahSellerGoldByItem = nextAHSellerGoldByItem
+    snap.ahSellerUnresolvedGold = nextAHSellerUnresolvedGold > 0 and nextAHSellerUnresolvedGold or nil
+    snap.ahSellerMailEntries = nextAHSellerEntries
+    snap.ahReturnMail = nextAHReturnMail
+    snap.ahExpiredMail = nextAHExpiredMail
+    snap.ahCanceledMail = nextAHCanceledMail
+    snap.closedCancelMailQty = nextClosedCancel
     inv[char]=snap
     if changed then Inventory.version=Inventory.version+1; notifyOwnershipChange("ownership") end
     return snap,arrived
@@ -1009,7 +1254,7 @@ function Inventory.ScanMailbox()
                 if id and id > 0 then mail[id] = (mail[id] or 0) + (tonumber(qty) or 1) end
             end
         end
-        snapshot = { items = mail, visibleInbox = visibleInbox, totalInbox = totalInbox, paginated = (totalInbox > visibleInbox), inboxPlayerMoney = 0 }
+        snapshot = { items = mail, visibleInbox = visibleInbox, totalInbox = totalInbox, paginated = (totalInbox > visibleInbox), inboxPlayerMoney = 0, inboxAHSellerMoney = 0, ahSellerQty = {}, ahReturnMail = {} }
     elseif host and type(host.ReadMailboxSnapshot) == "function" then
         snapshot = host.ReadMailboxSnapshot(true, false)
     end
@@ -1032,6 +1277,411 @@ function Inventory.DeductMailGold(char, amount)
         notifyOwnershipChange("ownership")
     end
     return cur - nextVal
+end
+function Inventory.DeductAHMailGold(char, amount, itemID, qty, opts)
+    if not writable() or type(char) ~= "string" or char == "" then return 0 end
+    local root = db()
+    local inv = type(root.inventory) == "table" and root.inventory[char] or nil
+    if type(inv) ~= "table" then return 0 end
+    local changed = false
+    local deducted = 0
+    local deduct = tonumber(amount) or 0
+    local iid = tonumber(itemID) or 0
+    if deduct > 0 then
+        local cur = tonumber(inv.ahMailGold) or 0
+        if cur > 0 then
+            local nextVal = math.max(0, cur - deduct)
+            if nextVal ~= cur then
+                inv.ahMailGold = nextVal
+                deducted = cur - nextVal
+                changed = true
+            end
+        end
+        if iid > 0 and type(inv.ahSellerGoldByItem) == "table" and (tonumber(inv.ahSellerGoldByItem[iid]) or 0) > 0 then
+            local remIG = math.max(0, (tonumber(inv.ahSellerGoldByItem[iid]) or 0) - deduct)
+            inv.ahSellerGoldByItem[iid] = remIG > 0 and remIG or nil
+            if next(inv.ahSellerGoldByItem) == nil then inv.ahSellerGoldByItem = nil end
+            changed = true
+        elseif iid <= 0 and (tonumber(inv.ahSellerUnresolvedGold) or 0) > 0 then
+            local remUG = math.max(0, (tonumber(inv.ahSellerUnresolvedGold) or 0) - deduct)
+            inv.ahSellerUnresolvedGold = remUG > 0 and remUG or nil
+            changed = true
+        end
+        if type(inv.ahSellerMailEntries) == "table" and #inv.ahSellerMailEntries > 0 then
+            local wantArrived = type(opts) == "table" and tonumber(opts.arrivedAt) or nil
+            local bestIdx, bestScore = nil, nil
+            for idx, ent in ipairs(inv.ahSellerMailEntries) do
+                if type(ent) == "table" and (tonumber(ent.money) or 0) > 0 then
+                    local entID = tonumber(ent.itemID) or 0
+                    if entID == iid or (iid > 0 and entID == 0) then
+                        local exactMoney = (tonumber(ent.money) == deduct) and 0 or 1
+                        local exactID = (entID == iid) and 0 or 2
+                        local ageDiff = wantArrived and math.abs((tonumber(ent.arrivedAt) or 0) - wantArrived) or 0
+                        local score = exactID * 1000000 + exactMoney * 100000 + math.min(99999, ageDiff)
+                        if bestScore == nil or score < bestScore then
+                            bestScore = score; bestIdx = idx
+                        end
+                    end
+                end
+            end
+            if bestIdx then
+                local ent = inv.ahSellerMailEntries[bestIdx]
+                local remE = math.max(0, (tonumber(ent.money) or 0) - deduct)
+                if remE <= 0 then
+                    table.remove(inv.ahSellerMailEntries, bestIdx)
+                else
+                    ent.money = remE
+                end
+                if #inv.ahSellerMailEntries == 0 then inv.ahSellerMailEntries = nil end
+                changed = true
+            end
+        end
+        if type(opts) == "table" and opts.preSnapshot == true then
+            local oa = type(root.ownedAuctions) == "table" and root.ownedAuctions[char] or nil
+            if type(oa) == "table" then
+                if iid > 0 and type(oa.baselineSellerGoldByItem) == "table" and (tonumber(oa.baselineSellerGoldByItem[iid]) or 0) > 0 then
+                    local remB = math.max(0, (tonumber(oa.baselineSellerGoldByItem[iid]) or 0) - deduct)
+                    oa.baselineSellerGoldByItem[iid] = remB > 0 and remB or nil
+                    if next(oa.baselineSellerGoldByItem) == nil then oa.baselineSellerGoldByItem = nil end
+                    changed = true
+                elseif (tonumber(oa.baselineUnresolvedSellerGold) or 0) > 0 then
+                    local remUB = math.max(0, (tonumber(oa.baselineUnresolvedSellerGold) or 0) - deduct)
+                    oa.baselineUnresolvedSellerGold = remUB > 0 and remUB or nil
+                    changed = true
+                end
+            end
+        end
+    end
+    local q = tonumber(qty) or 0
+    if iid > 0 and q > 0 and type(inv.ahSellerQty) == "table" then
+        local curQ = tonumber(inv.ahSellerQty[iid]) or 0
+        if curQ > 0 then
+            local remQ = curQ - q
+            inv.ahSellerQty[iid] = remQ > 0 and remQ or nil
+            if next(inv.ahSellerQty) == nil then inv.ahSellerQty = nil end
+            changed = true
+        end
+    end
+    if changed then
+        Inventory.version = Inventory.version + 1
+        notifyOwnershipChange("ownership")
+    end
+    return deducted
+end
+function Inventory.RecordClosedCancelMail(char, itemID, qty)
+    if not writable() or type(char) ~= "string" or char == "" then return 0 end
+    local iid = tonumber(itemID)
+    local q = tonumber(qty) or 0
+    if not iid or iid <= 0 or q <= 0 then return 0 end
+    local root = db()
+    local invRoot = ensure(root, "inventory")
+    local inv = type(invRoot[char]) == "table" and invRoot[char] or nil
+    if not inv then
+        inv = { econ = charEconomy(char), bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {}, updatedAt = now() }
+        invRoot[char] = inv
+    end
+    inv.closedCancelMailQty = type(inv.closedCancelMailQty) == "table" and inv.closedCancelMailQty or {}
+    inv.closedCancelMailQty[iid] = (tonumber(inv.closedCancelMailQty[iid]) or 0) + q
+    Inventory.version = Inventory.version + 1
+    notifyOwnershipChange("ownership")
+    return inv.closedCancelMailQty[iid]
+end
+function Inventory.DeductAHReturnMail(char, itemID, qty, kind, opts)
+    if not writable() or type(char) ~= "string" or char == "" then return 0 end
+    local iid = tonumber(itemID)
+    local q = tonumber(qty) or 0
+    if not iid or iid <= 0 or q <= 0 then return 0 end
+    local root = db()
+    local inv = type(root.inventory) == "table" and root.inventory[char] or nil
+    if type(inv) ~= "table" then return 0 end
+    local changed = false
+    local take = 0
+    local function decMap(field)
+        local m = inv[field]
+        if type(m) ~= "table" then return 0 end
+        local curQ = tonumber(m[iid]) or 0
+        if curQ <= 0 then return 0 end
+        local tk = math.min(curQ, q)
+        local remQ = curQ - tk
+        m[iid] = remQ > 0 and remQ or nil
+        if next(m) == nil then inv[field] = nil end
+        changed = true
+        return tk
+    end
+    take = decMap("ahReturnMail")
+    if kind == "AH_CANCEL" then
+        local tkC = decMap("ahCanceledMail")
+        if tkC > take then take = tkC end
+        if type(opts) == "table" and opts.closedAtAH == true then
+            decMap("closedCancelMailQty")
+        end
+    elseif kind == "AH_EXPIRE" then
+        local tkE = decMap("ahExpiredMail")
+        if tkE > take then take = tkE end
+    else
+        local tkE = decMap("ahExpiredMail")
+        local tkC = decMap("ahCanceledMail")
+        if tkE > take then take = tkE end
+        if tkC > take then take = tkC end
+    end
+    if changed then
+        Inventory.version = Inventory.version + 1
+        notifyOwnershipChange("ownership")
+    end
+    return take
+end
+function Inventory.GetEffectiveListedLots(char, ts)
+    if type(char) ~= "string" or char == "" then return {}, false end
+    local refTs = tonumber(ts) or now()
+    local store = ns.Store
+    local rawLotsByItem = (store and type(store.Lots) == "function" and store.Lots(char)) or {}
+    local root = db()
+    local oa = type(root.ownedAuctions) == "table" and root.ownedAuctions[char] or nil
+    if not isOwnedAuctionValid(oa, refTs) then
+        return rawLotsByItem, false
+    end
+    local snapAt = tonumber(oa.updatedAt) or 0
+    local byID = type(oa.byAuctionID) == "table" and oa.byAuctionID or nil
+    local canceledIDs = type(oa.canceledIDs) == "table" and oa.canceledIDs or nil
+    local itemSet = {}
+    if type(oa.active) == "table" then
+        for id, q in pairs(oa.active) do
+            local nid = tonumber(id)
+            if nid and nid > 0 and (tonumber(q) or 0) > 0 then itemSet[nid] = true end
+        end
+    end
+    for id, lots in pairs(rawLotsByItem) do
+        local nid = tonumber(id)
+        if nid and nid > 0 and type(lots) == "table" and #lots > 0 then itemSet[nid] = true end
+    end
+    local out = {}
+    for iid in pairs(itemSet) do
+        local ahActive = (type(oa.active) == "table" and tonumber(oa.active[iid])) or 0
+        local unkeyedDelta = 0
+        local rawLots = rawLotsByItem[iid]
+        local unexpiredLots = {}
+        local rawQtySum, rawAskSum, rawBuyoutQty = 0, 0, 0
+        if type(rawLots) == "table" then
+            for _, lot in ipairs(rawLots) do
+                if type(lot) == "table" and not isLotExpired(lot, refTs) then
+                    local lq = tonumber(lot.qty) or 0
+                    if lq > 0 then
+                        unexpiredLots[#unexpiredLots + 1] = lot
+                        rawQtySum = rawQtySum + lq
+                        local lu = tonumber(lot.unit) or 0
+                        if lu > 0 then
+                            rawAskSum = rawAskSum + lq * lu
+                            rawBuyoutQty = rawBuyoutQty + lq
+                        end
+                        if (tonumber(lot.postedAt) or 0) > snapAt then
+                            local aid = lot.auctionID
+                            local naid = aid and tonumber(aid) or nil
+                            local tracked = naid and ((byID and byID[naid] ~= nil) or (canceledIDs and canceledIDs[naid]))
+                            if not tracked then
+                                if naid then
+                                    ahActive = ahActive + lq
+                                else
+                                    unkeyedDelta = unkeyedDelta + lq
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if unkeyedDelta > 0 then
+            local alreadyUnkeyed = (type(oa.unkeyed) == "table" and tonumber(oa.unkeyed[iid])) or 0
+            if unkeyedDelta > alreadyUnkeyed then
+                ahActive = ahActive + (unkeyedDelta - alreadyUnkeyed)
+            end
+        end
+        if ahActive > 0 then
+            if rawQtySum == ahActive and #unexpiredLots > 0 then
+                out[iid] = unexpiredLots
+            else
+                local avgAsk = (rawBuyoutQty > 0) and math.floor(rawAskSum / rawBuyoutQty + 0.5) or 0
+                local synth = {}
+                local rem = ahActive
+                for i = #unexpiredLots, 1, -1 do
+                    if rem <= 0 then break end
+                    local lot = unexpiredLots[i]
+                    local lq = tonumber(lot.qty) or 0
+                    if lq > 0 then
+                        local take = math.min(rem, lq)
+                        synth[#synth + 1] = { qty = take, unit = tonumber(lot.unit) or 0, postedAt = tonumber(lot.postedAt) or snapAt }
+                        rem = rem - take
+                    end
+                end
+                if rem > 0 then
+                    synth[#synth + 1] = { qty = rem, unit = avgAsk, postedAt = snapAt }
+                end
+                out[iid] = synth
+            end
+        end
+    end
+    return out, true
+end
+function Inventory.HasUnseenAHMail(char, ts)
+    if type(char) ~= "string" or char == "" then return false end
+    local refTs = tonumber(ts) or now()
+    local root = db()
+    local inv = type(root.inventory) == "table" and type(root.inventory[char]) == "table" and root.inventory[char] or nil
+    if inv and inv.mailPaginated == true then return true end
+    local store = ns.Store
+    local curChar = store and type(store.CurrentCharAndEcon) == "function" and store.CurrentCharAndEcon() or nil
+    local isCurChar = (curChar ~= nil and char == curChar)
+    local oa = type(root.ownedAuctions) == "table" and type(root.ownedAuctions[char]) == "table" and root.ownedAuctions[char] or nil
+    if isOwnedAuctionValid(oa, refTs) and (tonumber(oa.updatedAt) or 0) > (tonumber(inv and inv.mailAt) or 0) then
+        if oa.hadNewMail == true then return true end
+        if isCurChar and _G.HasNewMail then
+            local okH, hnm = pcall(_G.HasNewMail)
+            if okH and safe(hnm) and hnm ~= false then return true end
+        end
+    end
+    if isCurChar and ns.Capture and type(ns.Capture.HasRecentUnsettledSaleNotice) == "function" then
+        if ns.Capture.HasRecentUnsettledSaleNotice(char, 3900, refTs) then return true end
+    end
+    return false
+end
+function Inventory.GetUnseenAHMailLots(char, ts)
+    local out = {}
+    if not Inventory.HasUnseenAHMail(char, ts) then return out end
+    local refTs = tonumber(ts) or now()
+    local store = ns.Store
+    local rawLotsByItem = (store and type(store.Lots) == "function" and store.Lots(char)) or {}
+    if type(rawLotsByItem) ~= "table" or next(rawLotsByItem) == nil then return out end
+    local effLots, usedOwned = Inventory.GetEffectiveListedLots(char, refTs)
+    if not usedOwned then return out end
+    local root = db()
+    local oa = type(root.ownedAuctions) == "table" and type(root.ownedAuctions[char]) == "table" and root.ownedAuctions[char] or nil
+    local oaValid = isOwnedAuctionValid(oa, refTs)
+    local inv = type(root.inventory) == "table" and type(root.inventory[char]) == "table" and root.inventory[char] or nil
+    for rawID, lotList in pairs(rawLotsByItem) do
+        local iid = tonumber(rawID)
+        if iid and iid > 0 and type(lotList) == "table" then
+            local totalOpen = 0
+            for _, lot in ipairs(lotList) do
+                if type(lot) == "table" and not isLotExpired(lot, refTs) then
+                    totalOpen = totalOpen + (tonumber(lot.qty) or 0)
+                end
+            end
+            if totalOpen > 0 then
+                local effQty = 0
+                if type(effLots[iid]) == "table" then
+                    for _, el in ipairs(effLots[iid]) do effQty = effQty + (tonumber(el.qty) or 0) end
+                end
+                local soldQty = (oaValid and type(oa.soldPending) == "table" and (tonumber(oa.soldPending[iid]) or 0)) or 0
+                local retQty = 0
+                if inv then
+                    if inv.ahExpiredMail ~= nil or inv.ahCanceledMail ~= nil then
+                        local expQ = (type(inv.ahExpiredMail) == "table" and (tonumber(inv.ahExpiredMail[iid]) or 0)) or 0
+                        local canQ = (type(inv.ahCanceledMail) == "table" and (tonumber(inv.ahCanceledMail[iid]) or 0)) or 0
+                        local closedCanQ = (type(inv.closedCancelMailQty) == "table" and (tonumber(inv.closedCancelMailQty[iid]) or 0)) or 0
+                        retQty = expQ + math.max(0, canQ - closedCanQ)
+                    elseif type(inv.ahReturnMail) == "table" then
+                        retQty = tonumber(inv.ahReturnMail[iid]) or 0
+                    end
+                end
+                local selQty = (inv and type(inv.ahSellerQty) == "table" and (tonumber(inv.ahSellerQty[iid]) or 0)) or 0
+                local unseen = math.max(0, totalOpen - effQty - soldQty - retQty - selQty)
+                if unseen > 0 then out[iid] = unseen end
+            end
+        end
+    end
+    return out
+end
+function Inventory.GetCharMailSummary(char, ts)
+    if type(char) ~= "string" or char == "" then return nil end
+    local refTs = tonumber(ts) or now()
+    local root = db()
+    local inv = type(root.inventory) == "table" and type(root.inventory[char]) == "table" and root.inventory[char] or nil
+    local oa = type(root.ownedAuctions) == "table" and type(root.ownedAuctions[char]) == "table" and root.ownedAuctions[char] or nil
+    local oaValid = isOwnedAuctionValid(oa, refTs)
+    local ahMailGold = (inv and math.max(0, tonumber(inv.ahMailGold) or 0)) or 0
+    local rawSoldGold = (oaValid and math.max(0, tonumber(oa.soldPendingGold) or 0)) or 0
+    local soldPendingGold = rawSoldGold
+    if rawSoldGold > 0 and ahMailGold > 0 and inv and (tonumber(inv.mailAt) or 0) >= (tonumber(oa.updatedAt) or 0) then
+        local cutoff = (tonumber(oa.updatedAt) or 0) - 60
+        local hasStructuredMail = (type(inv.ahSellerMailEntries) == "table" and #inv.ahSellerMailEntries > 0)
+            or (type(inv.ahSellerGoldByItem) == "table" and next(inv.ahSellerGoldByItem) ~= nil)
+            or ((tonumber(inv.ahSellerUnresolvedGold) or 0) > 0)
+        if hasStructuredMail and type(oa.soldPendingGoldByItem) == "table" and next(oa.soldPendingGoldByItem) ~= nil then
+            local postByItem, totByItem = {}, {}
+            local postUnres, totUnres = 0, 0
+            if type(inv.ahSellerMailEntries) == "table" and #inv.ahSellerMailEntries > 0 then
+                for _, ent in ipairs(inv.ahSellerMailEntries) do
+                    if type(ent) == "table" then
+                        local em = math.max(0, tonumber(ent.money) or 0)
+                        local eid = tonumber(ent.itemID) or 0
+                        local earr = tonumber(ent.arrivedAt)
+                        local isPost = (earr == nil or earr >= cutoff)
+                        if em > 0 then
+                            if eid > 0 then
+                                totByItem[eid] = (totByItem[eid] or 0) + em
+                                if isPost then postByItem[eid] = (postByItem[eid] or 0) + em end
+                            else
+                                totUnres = totUnres + em
+                                if isPost then postUnres = postUnres + em end
+                            end
+                        end
+                    end
+                end
+            else
+                for rawId, mg in pairs(type(inv.ahSellerGoldByItem) == "table" and inv.ahSellerGoldByItem or {}) do
+                    local nid, nmg = tonumber(rawId), math.max(0, tonumber(mg) or 0)
+                    if nid and nid > 0 and nmg > 0 then
+                        totByItem[nid] = nmg; postByItem[nid] = nmg
+                    end
+                end
+                totUnres = math.max(0, tonumber(inv.ahSellerUnresolvedGold) or 0)
+                postUnres = totUnres
+            end
+            local baseByItem = type(oa.baselineSellerGoldByItem) == "table" and oa.baselineSellerGoldByItem or nil
+            local baseUnres = math.max(0, tonumber(oa.baselineUnresolvedSellerGold) or 0)
+            local overlapSum = 0
+            local unmatchedPending = 0
+            for rawId, pg in pairs(oa.soldPendingGoldByItem) do
+                local nid, npg = tonumber(rawId), math.max(0, tonumber(pg) or 0)
+                if nid and nid > 0 and npg > 0 then
+                    local baseG = (baseByItem and math.max(0, tonumber(baseByItem[nid]) or 0)) or 0
+                    local netNew = math.min(postByItem[nid] or 0, math.max(0, (totByItem[nid] or 0) - baseG))
+                    local ov = math.min(npg, netNew)
+                    overlapSum = overlapSum + ov
+                    unmatchedPending = unmatchedPending + (npg - ov)
+                end
+            end
+            local unresNew = math.min(postUnres, math.max(0, totUnres - baseUnres))
+            if unresNew > 0 and unmatchedPending > 0 then
+                overlapSum = overlapSum + math.min(unmatchedPending, unresNew)
+            end
+            soldPendingGold = math.max(0, rawSoldGold - overlapSum)
+        else
+            local baseUnres = math.max(0, tonumber(oa.baselineUnresolvedSellerGold) or 0)
+            local netNew = math.max(0, ahMailGold - baseUnres)
+            soldPendingGold = math.max(0, rawSoldGold - netNew)
+        end
+    end
+    local store = ns.Store
+    local curChar = store and type(store.CurrentCharAndEcon) == "function" and store.CurrentCharAndEcon() or nil
+    local isCurChar = (curChar ~= nil and char == curChar)
+    local curHasNewMail = false
+    if isCurChar and _G.HasNewMail then
+        local okH, hnm = pcall(_G.HasNewMail)
+        if okH and safe(hnm) and hnm ~= false then curHasNewMail = true end
+    end
+    local hasUnreadHint = oaValid
+        and (tonumber(oa.updatedAt) or 0) > (tonumber(inv and inv.mailAt) or 0)
+        and (oa.hadNewMail == true or curHasNewMail)
+    return {
+        oaValid = oaValid,
+        soldPendingGold = soldPendingGold,
+        ahMailGold = ahMailGold,
+        mailPaginated = (inv and inv.mailPaginated == true) or false,
+        mailVisible = (inv and tonumber(inv.mailVisible)) or 0,
+        mailTotal = (inv and tonumber(inv.mailTotal)) or 0,
+        unseenAHMail = Inventory.GetUnseenAHMailLots(char, refTs),
+        hasUnreadHint = hasUnreadHint and true or false,
+    }
 end
 function Inventory.ScanCurrentChar(opts)
     if not writable() then return nil end
@@ -1086,7 +1736,44 @@ function Inventory.ScanCurrentChar(opts)
     if isCurrentChar and not opts.gear and not opts.skipGear and _G.GetInventoryItemID then for slot=1,19 do local id=_G.GetInventoryItemID("player",slot); if safe(id) and tonumber(id) and id>0 then gear[tonumber(id)]=(gear[tonumber(id)] or 0)+1 end end end
     local faction
     if isCurrentChar and _G.UnitFactionGroup then local token,value=_G.UnitFactionGroup("player"); if safe(token) and type(token)=="string" then faction=token elseif safe(value) and type(value)=="string" then faction=value end end
-    local result = { updatedAt=now(), econ=econ, faction=opts.faction or faction or prior.faction, bags=bags, bank=counts(prior.bank), bankAt=prior.bankAt, mail=counts(prior.mail), mailAt=prior.mailAt, mailGold=prior.mailGold, gear=gear, boundBags=boundBags, boundBank=counts(opts.boundBank or prior.boundBank) }
+    local priorAHSeller = type(prior.ahSellerQty) == "table" and counts(prior.ahSellerQty) or nil
+    local priorAHSellerGold = type(prior.ahSellerGoldByItem) == "table" and counts(prior.ahSellerGoldByItem) or nil
+    local priorAHReturn = type(prior.ahReturnMail) == "table" and counts(prior.ahReturnMail) or nil
+    local priorAHExpired = type(prior.ahExpiredMail) == "table" and counts(prior.ahExpiredMail) or nil
+    local priorAHCanceled = type(prior.ahCanceledMail) == "table" and counts(prior.ahCanceledMail) or nil
+    local priorClosedCancel = type(prior.closedCancelMailQty) == "table" and counts(prior.closedCancelMailQty) or nil
+    local priorSellerEntries = nil
+    if type(prior.ahSellerMailEntries) == "table" and #prior.ahSellerMailEntries > 0 then
+        priorSellerEntries = {}
+        for _, ent in ipairs(prior.ahSellerMailEntries) do
+            if type(ent) == "table" and (tonumber(ent.money) or 0) > 0 then
+                priorSellerEntries[#priorSellerEntries + 1] = {
+                    itemID = tonumber(ent.itemID) or 0,
+                    money = tonumber(ent.money) or 0,
+                    arrivedAt = tonumber(ent.arrivedAt) or prior.mailAt,
+                }
+            end
+        end
+        if #priorSellerEntries == 0 then priorSellerEntries = nil end
+    end
+    local result = {
+        updatedAt=now(), econ=econ, faction=opts.faction or faction or prior.faction,
+        bags=bags, bank=counts(prior.bank), bankAt=prior.bankAt,
+        mail=counts(prior.mail), mailAt=prior.mailAt, mailGold=prior.mailGold,
+        mailPaginated=(prior.mailPaginated == true) and true or nil,
+        mailVisible=prior.mailVisible,
+        mailTotal=prior.mailTotal,
+        ahMailGold=prior.ahMailGold,
+        ahSellerQty=(priorAHSeller and next(priorAHSeller) ~= nil) and priorAHSeller or nil,
+        ahSellerGoldByItem=(priorAHSellerGold and next(priorAHSellerGold) ~= nil) and priorAHSellerGold or nil,
+        ahSellerUnresolvedGold=(tonumber(prior.ahSellerUnresolvedGold) or 0) > 0 and prior.ahSellerUnresolvedGold or nil,
+        ahSellerMailEntries=priorSellerEntries,
+        ahReturnMail=(priorAHReturn and next(priorAHReturn) ~= nil) and priorAHReturn or nil,
+        ahExpiredMail=(priorAHExpired and next(priorAHExpired) ~= nil) and priorAHExpired or nil,
+        ahCanceledMail=(priorAHCanceled and next(priorAHCanceled) ~= nil) and priorAHCanceled or nil,
+        closedCancelMailQty=(priorClosedCancel and next(priorClosedCancel) ~= nil) and priorClosedCancel or nil,
+        gear=gear, boundBags=boundBags, boundBank=counts(opts.boundBank or prior.boundBank),
+    }
     if opts.bank then result.bank=counts(opts.bank); result.bankAt=now() end
     if opts.mail then result.mail=counts(opts.mail); result.mailAt=now() end
     inv[char] = result
@@ -1892,6 +2579,15 @@ do
         table.sort(basisSorted)
         local basisDiffs = {}
         local breakdownCtx = Inventory.PrepareBreakdownContext(econ, ts)
+        local unseenByChar = {}
+        for _, ce in ipairs(breakdownCtx.charEntries or {}) do
+            if ce.char then
+                local uMap = Inventory.GetUnseenAHMailLots(ce.char, ts)
+                if type(uMap) == "table" and next(uMap) ~= nil then
+                    unseenByChar[ce.char] = uMap
+                end
+            end
+        end
         for _, id in ipairs(basisSorted) do
             local b = type(econBasis[id]) == "table" and econBasis[id] or nil
             local basisQty = b and (tonumber(b.qty) or 0) or 0
@@ -1916,6 +2612,10 @@ do
                     end
                 end
                 phys = phys + (tonumber(bd.guild) or 0)
+            end
+            for _, uMap in pairs(unseenByChar) do
+                local uq = tonumber(uMap[id]) or 0
+                if uq > 0 then phys = phys + uq end
             end
             if not seenChar then
                 boundCur = boundCur + (liveBoundBags and liveBoundBags[id] or 0) + (liveBoundBank and liveBoundBank[id] or 0)
@@ -2394,6 +3094,32 @@ do
                         end
                     end
                 end
+            end
+        end
+
+        -- 5b. [MAILBOX_OVERFLOW] check across characters in this economy
+        do
+            local ovSeen = {}
+            local function checkOverflowChar(cKey)
+                if type(cKey) ~= "string" or cKey == "" or ovSeen[cKey] then return end
+                ovSeen[cKey] = true
+                local invC = (type(root.inventory) == "table" and type(root.inventory[cKey]) == "table") and root.inventory[cKey] or nil
+                if invC and invC.mailPaginated == true then
+                    local vis = tonumber(invC.mailVisible) or 0
+                    local tot = tonumber(invC.mailTotal) or vis
+                    push({
+                        severity = "warn", code = "MAILBOX_OVERFLOW", char = cKey, itemID = 0,
+                        name = "Mailbox Overflow", category = "mail",
+                        liveQty = vis, storedQty = tot,
+                        reason = string.format("Mailbox overflow (%d/%d shown) on %s - collect mail to reveal hidden items; basis auto-reconciliation paused",
+                            vis, tot, shortPlayerName(cKey, hostChars)),
+                    })
+                end
+            end
+            checkOverflowChar(char)
+            local ovCtx = Inventory.PrepareBreakdownContext(econ, ts)
+            for _, ce in ipairs(ovCtx.charEntries or {}) do
+                checkOverflowChar(ce.char)
             end
         end
 
@@ -2900,17 +3626,31 @@ do
             end
             local hasBankKnowledge = charHasBankKnowledge(char)
             local missingBankChar = not hasBankKnowledge and char or nil
-            if hasBankKnowledge then
-                local econCtx = Inventory.PrepareBreakdownContext(econ, ts)
-                for _, ce in ipairs(econCtx.charEntries or {}) do
-                    if ce.char and ce.char ~= char and not charHasBankKnowledge(ce.char) then
+            local paginatedChar, paginatedVis, paginatedTot = nil, 0, 0
+            local function checkPaginated(cKey)
+                if paginatedChar or type(cKey) ~= "string" or cKey == "" then return end
+                local invC = (type(root.inventory) == "table" and type(root.inventory[cKey]) == "table") and root.inventory[cKey] or nil
+                if invC and invC.mailPaginated == true then
+                    paginatedChar = cKey
+                    paginatedVis = tonumber(invC.mailVisible) or 0
+                    paginatedTot = tonumber(invC.mailTotal) or paginatedVis
+                end
+            end
+            checkPaginated(char)
+            local econCtx = Inventory.PrepareBreakdownContext(econ, ts)
+            for _, ce in ipairs(econCtx.charEntries or {}) do
+                if ce.char then
+                    checkPaginated(ce.char)
+                    if hasBankKnowledge and ce.char ~= char and not charHasBankKnowledge(ce.char) then
                         hasBankKnowledge = false
                         missingBankChar = ce.char
-                        break
                     end
                 end
             end
-            if not hasBankKnowledge then
+            if paginatedChar then
+                actions[#actions + 1] = string.format("Skipped basis qty alignment (mailbox overflow %d/%d shown on %s - collect mail first so hidden mail stock is not written off)",
+                    paginatedVis, paginatedTot, tostring(paginatedChar))
+            elseif not hasBankKnowledge then
                 if missingBankChar and missingBankChar ~= char then
                     actions[#actions + 1] = string.format("Skipped basis qty alignment (open Bank once on %s first so economy bank stock is known)", tostring(missingBankChar))
                 else

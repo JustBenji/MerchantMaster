@@ -3069,8 +3069,8 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 		end
 
 		local mailSnap = host.app.readMailboxOwnership(true, false)
-		check(mailSnap ~= nil and mailSnap.inboxPlayerMoney == 30000,
-			"readMailboxOwnership computes inboxPlayerMoney=30000 excluding 5000c AH seller invoice")
+		check(mailSnap ~= nil and mailSnap.inboxPlayerMoney == 30000 and mailSnap.inboxAHSellerMoney == 5000,
+			"readMailboxOwnership computes inboxPlayerMoney=30000 excluding 5000c AH seller invoice (captured separately in inboxAHSellerMoney=5000)")
 		host.app.CommitMailboxSnapshot(mailSnap)
 		Capture._snapshotSignature = nil
 		Capture.QueueWealthSnapshot({ sync = true, force = true })
@@ -3080,9 +3080,10 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 		local byChar3 = {}
 		for _, bc in ipairs(p3.byChar) do byChar3[bc.char] = bc end
 		check(byChar3[charB].mail == 2000, "Aldric Stone opening mailbox has zero item double-count (mail==2000), got " .. tostring(byChar3[charB].mail))
-		check(byChar3[charB].gold == 50000, "Aldric Stone retains 30000c unlooted alt gold until TakeInboxMoney (gold==50000), got " .. tostring(byChar3[charB].gold))
-		check(p3.latestTotal == 125940 and o3.kpis.wealthChange == -60,
-			"Total wealth conserved when Aldric Stone opens mailbox before looting gold")
+		check(byChar3[charB].gold == 55000 and byChar3[charB].ahMailGold == 5000,
+			"Aldric Stone retains 30000c unlooted alt gold + 5000c AH Sales in Mail until looted (gold==55000), got " .. tostring(byChar3[charB].gold))
+		check(p3.latestTotal == 130940 and o3.kpis.wealthChange == 4940,
+			"Total wealth conserved including 5000c unlooted AH sale when Aldric Stone opens mailbox before looting gold")
 
 		-- Step 4: Aldric Stone loots the 30000c gold from Orin Vale -> inTransitMail settles cleanly
 		advanceTime(2)
@@ -3109,10 +3110,10 @@ test("v3.4.1 Mail Transit End-to-End Portfolio & Wealth Conservation (existing a
 			if r.char == charB and r.basis == "In-Transit Mail" then bHasInMailGold = true end
 		end
 		check(not bHasInMailGold, "Aldric Stone (In Mail) gold row disappears once gold is looted")
-		check(byChar4[charB].gold == 50000 and byChar4[charB].mail == 2000 and byChar4[charB].total == 53000,
-			"Aldric Stone post-loot totals stay exact (gold=50000, mail=2000, total=53000)")
-		check(p4.latestTotal == 125940 and o4.kpis.wealthChange == -60,
-			"Final total wealth and Overview wealthChange remain strictly conserved (-60c postage)")
+		check(byChar4[charB].gold == 55000 and byChar4[charB].mail == 2000 and byChar4[charB].total == 58000,
+			"Aldric Stone post-loot totals stay exact (gold=55000 incl 5000c AH Sales in Mail, mail=2000, total=58000)")
+		check(p4.latestTotal == 130940 and o4.kpis.wealthChange == 4940,
+			"Final total wealth and Overview wealthChange remain strictly conserved (-60c postage + 5000c AH sale)")
 
 		-- Step 5 (Review #387 P1 #1 & P2 #3): ReturnInboxItem + MAIL_SUCCESS with extra cash mail + AH_OUTBID/invType==''
 		advanceTime(5)
@@ -3260,10 +3261,13 @@ test("Round 1 DB.ownedAuctions Live AH Snapshot, Status 0/1 Split, Alias Merge &
 	local oldAHFrame = _G.AuctionHouseFrame
 	local oldGetNumOwned = _G.C_AuctionHouse.GetNumOwnedAuctions
 	local oldGetOwnedInfo = _G.C_AuctionHouse.GetOwnedAuctionInfo
+	local oldQueryOwned = _G.C_AuctionHouse.QueryOwnedAuctions
+	local oldThrottleReady = _G.C_AuctionHouse.IsThrottledMessageSystemReady
 	local oldHasNewMail = _G.HasNewMail
 	local oldBagInfo = _G.C_Container.GetContainerItemInfo
 	local oldBagSlots = _G.C_Container.GetContainerNumSlots
 	local oldVisited = Capture.visitedMailboxThisSession
+	local oldBestMap = _G.C_Map and _G.C_Map.GetBestMapForUnit
 
 	local charMain = "Normal-Horde-Forever-Tinker Spark"
 	local charAlias = "Normal-Horde-Forever-Tinker"
@@ -3271,6 +3275,8 @@ test("Round 1 DB.ownedAuctions Live AH Snapshot, Status 0/1 Split, Alias Merge &
 	local today = Store.DayKey(mockNow)
 
 	local ok, err = pcall(function()
+		if _G.C_Map then _G.C_Map.GetBestMapForUnit = function() return 1454 end end -- Orgrimmar (5% faction AH cut)
+		if host.SniperEngine and host.SniperEngine.ResetNeutralCache then host.SniperEngine.ResetNeutralCache() end
 		_G.GetMoney = function() return 500000 end
 		_G.HasNewMail = function() return true end
 		_G.C_Container.GetContainerNumSlots = function() return 0 end
@@ -3376,15 +3382,33 @@ test("Round 1 DB.ownedAuctions Live AH Snapshot, Status 0/1 Split, Alias Merge &
 		end
 		check(not sawBasisExcess, "AnalyzePortfolio counts ahSoldPending in phys so 20 active + 3 soldPending == 23 basis emits 0 false BASIS_EXCESS")
 
-		-- Wealth conservation: QueueWealthSnapshot + Portfolio stays strictly anchored to DB.lots (500000 gold + 40000 listed = 540000, wealthChange == 0)
+		-- Unified Portfolio valuation: oa.active (20 * 10000 = 200000) + oa.soldPendingGold (3 * 9500 = 28500) + gold (500000) = 728500
 		Capture._snapshotSignature = nil
 		Capture.QueueWealthSnapshot({ sync = true, force = true })
 		Model.Invalidate()
 		local port = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
 		local over = Model.Compute("overview", { char = "all", econ = "Normal-Horde", period = "7d" })
-		check(port.latestTotal == 540000 and over.kpis.wealthChange == 0,
-			string.format("Wealth conservation intact with DB.ownedAuctions alongside DB.lots (total=%s delta=%s)",
-				tostring(port.latestTotal), tostring(over.kpis.wealthChange)))
+		check(port.latestTotal == 728500 and port.latestListed == 200000 and port.latestGold == 528500 and over.kpis.wealthChange == 188500,
+			string.format("Unified Portfolio reflects oa.active (200000) + oa.soldPendingGold (28500) + gold (500000) = 728500 (total=%s listed=%s gold=%s delta=%s)",
+				tostring(port.latestTotal), tostring(port.latestListed), tostring(port.latestGold), tostring(over.kpis.wealthChange)))
+
+		-- Empty-AH truth with unread mail: clearing AH to 0 sets Listed on AH = 0 immediately while preserving open DB.lots (4x) in Mail ("Pending / Overflow AH Mail")
+		_G.C_AuctionHouse.IsThrottledMessageSystemReady = function() return true end
+		_G.C_AuctionHouse.QueryOwnedAuctions = function() end
+		_G.C_AuctionHouse.GetNumOwnedAuctions = function() return 0 end
+		_G.C_AuctionHouse.GetOwnedAuctionInfo = function() return nil end
+		Capture.ResetOwnedAuctionsSession()
+		Capture.PrimeOwnedAuctionsQuery()
+		advanceTime(0.30)
+		fire("OWNED_AUCTIONS_UPDATED")
+		Model.Invalidate()
+		local portEmpty = Model.Compute("portfolio", { char = "all", econ = "Normal-Horde", period = "7d" })
+		check(portEmpty.latestListed == 0 and portEmpty.latestMail == 40000 and portEmpty.latestTotal == 540000,
+			string.format("Empty AH with unread mail sets Listed=0 and bridges 4x open DB.lots into Mail=40000 (total=540000), got listed=%s mail=%s total=%s",
+				tostring(portEmpty.latestListed), tostring(portEmpty.latestMail), tostring(portEmpty.latestTotal)))
+		local bdEmpty = analytics.Inventory.GetItemBreakdown(7506, "Normal-Horde")
+		check(bdEmpty.ah == 0 and bdEmpty.inTransit == 0,
+			"Unseen AH mail stays strictly excluded from GetItemBreakdown.ah and .inTransit")
 
 		-- Store.MergeCharKey migrates DB.ownedAuctions from Forever single-word alias cleanly
 		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
@@ -3413,10 +3437,14 @@ test("Round 1 DB.ownedAuctions Live AH Snapshot, Status 0/1 Split, Alias Merge &
 	_G.AuctionHouseFrame = oldAHFrame
 	_G.C_AuctionHouse.GetNumOwnedAuctions = oldGetNumOwned
 	_G.C_AuctionHouse.GetOwnedAuctionInfo = oldGetOwnedInfo
+	_G.C_AuctionHouse.QueryOwnedAuctions = oldQueryOwned
+	_G.C_AuctionHouse.IsThrottledMessageSystemReady = oldThrottleReady
 	_G.HasNewMail = oldHasNewMail
 	_G.C_Container.GetContainerItemInfo = oldBagInfo
 	_G.C_Container.GetContainerNumSlots = oldBagSlots
 	Capture.visitedMailboxThisSession = oldVisited
+	if _G.C_Map then _G.C_Map.GetBestMapForUnit = oldBestMap end
+	if host.SniperEngine and host.SniperEngine.ResetNeutralCache then host.SniperEngine.ResetNeutralCache() end
 	Store.Init()
 	Model.Invalidate()
 	check(ok, tostring(err))
@@ -3441,6 +3469,8 @@ test("Round 2 Owned Auctions Settlement, 52h TTL, Snapshot Guards, Multisell Pos
 	local oldHasNewMail = _G.HasNewMail
 	local oldGetNumOwned = _G.C_AuctionHouse.GetNumOwnedAuctions
 	local oldGetOwnedInfo = _G.C_AuctionHouse.GetOwnedAuctionInfo
+	local oldQueryOwned = _G.C_AuctionHouse.QueryOwnedAuctions
+	local oldThrottleReady = _G.C_AuctionHouse.IsThrottledMessageSystemReady
 	local oldQueryOwned = _G.C_AuctionHouse.QueryOwnedAuctions
 	local oldIsThrottledReady = _G.C_AuctionHouse.IsThrottledMessageSystemReady
 	local oldGetInboxItem = _G.GetInboxItem
@@ -4161,12 +4191,16 @@ test("Round 2 Owned Auctions Settlement, 52h TTL, Snapshot Guards, Multisell Pos
 	_G.C_AuctionHouse.GetNumOwnedAuctions = oldGetNumOwned
 	_G.C_AuctionHouse.GetOwnedAuctionInfo = oldGetOwnedInfo
 	_G.C_AuctionHouse.QueryOwnedAuctions = oldQueryOwned
+	_G.C_AuctionHouse.IsThrottledMessageSystemReady = oldThrottleReady
+	_G.C_AuctionHouse.QueryOwnedAuctions = oldQueryOwned
 	if oldQueryOwned == nil and hookTargets[_G.C_AuctionHouse] then
 		hookTargets[_G.C_AuctionHouse].QueryOwnedAuctions = nil
 	end
 	_G.C_AuctionHouse.IsThrottledMessageSystemReady = oldIsThrottledReady
 	_G.GetInboxItem = oldGetInboxItem
 	Capture.visitedMailboxThisSession = oldVisited
+	if _G.C_Map then _G.C_Map.GetBestMapForUnit = oldBestMap end
+	if host.SniperEngine and host.SniperEngine.ResetNeutralCache then host.SniperEngine.ResetNeutralCache() end
 	mockNow, mockGetTime = oldNow, oldGetTime
 	Capture.ResetOwnedAuctionsSession()
 	Store.Init()
@@ -4365,6 +4399,619 @@ test("R8 anti-fake conservative AH wealth valuation, self-echo block, tooltip fi
 	host.GetItemMarketPrice, host.GetVendorSellPrice, host.GetCanonicalItemPrice, host.GetWealthMarketAnchor, host.IsItemSellable =
 		oldMarket, oldVendor, oldCan, oldAnchor, oldSellable
 	if host.app and host.app.panel then host.app.panel:Hide() end
+	Model.Invalidate()
+	check(ok, tostring(err))
+end)
+
+test("Empty-AH Truth + Paginated Mailbox + 1h-Delivery Wealth & Inventory Conservation", function()
+	local oldLedger = _G.MerchantMasterLedgerDB
+	local oldHostDB = _G.MerchantMasterDB
+	local oldCharKey = host.app.charKey
+	local oldAppChar = host.app.char
+	local oldMoney = _G.GetMoney
+	local oldHasNewMail = _G.HasNewMail
+	local oldAHFrame = _G.AuctionHouseFrame
+	local oldCAH = _G.C_AuctionHouse
+	local oldCTimer = _G.C_Timer
+	local oldCTimerAfter = _G.C_Timer and _G.C_Timer.After
+	local oldGetTime = _G.GetTime
+	local oldBestMap = _G.C_Map and _G.C_Map.GetBestMapForUnit
+	local oldMarket = host.GetItemMarketPrice
+	local oldVendor = host.GetVendorSellPrice
+	local oldIsSellable = host.IsItemSellable
+	local oldMarketScan = host.MarketScan
+	local oldAHChannel = host.AHChannel
+	local oldAHCancelEngine = host.AHCancelEngine
+	local oldInboxNum = _G.GetInboxNumItems
+	local oldInboxHeader = _G.GetInboxHeaderInfo
+	local oldInboxInvoice = _G.GetInboxInvoiceInfo
+	local oldInboxItem = _G.GetInboxItem
+	local oldInboxLink = _G.GetInboxItemLink
+	local oldBagSlots = _G.C_Container and _G.C_Container.GetContainerNumSlots
+	local oldBagInfo = _G.C_Container and _G.C_Container.GetContainerItemInfo
+	local oldVisited = Capture.visitedMailboxThisSession
+
+	local charMain = "Normal-Horde-Forever-Valen Gold"
+	local econ = "Normal-Horde"
+	local ok, err = pcall(function()
+		if _G.C_Map then _G.C_Map.GetBestMapForUnit = function() return 1454 end end -- Orgrimmar 5% cut
+		if host.SniperEngine and host.SniperEngine.ResetNeutralCache then host.SniperEngine.ResetNeutralCache() end
+		local curGold = 100000
+		_G.GetMoney = function() return curGold end
+		_G.HasNewMail = function() return false end
+		if _G.C_Container then
+			_G.C_Container.GetContainerNumSlots = function() return 0 end
+			_G.C_Container.GetContainerItemInfo = function() return nil end
+		end
+		host.GetItemMarketPrice = function(id)
+			if id == 7506 then return 10000, "Saved AH" end
+			if id == 2447 then return 2000, "Saved AH" end
+			return nil, nil
+		end
+		host.GetVendorSellPrice = function(id)
+			if id == 7506 then return 500 end
+			if id == 2447 then return 100 end
+			return 0
+		end
+		host.IsItemSellable = function() return true end
+
+		_G.MerchantMasterLedgerDB = { schema = 1 }
+		_G.MerchantMasterDB = {
+			economy = econ,
+			itemIDs = { ["Gnomish Universal Remote"] = 7506, ["Peacebloom"] = 2447 },
+			chars = {
+				[charMain] = { name = "Valen Gold", economy = econ, faction = "Horde", bags = {}, bank = {}, mail = {}, gear = {} },
+			},
+		}
+		Store.Init()
+		host.app.charKey = charMain
+		host.app.char = _G.MerchantMasterDB.chars[charMain]
+		host.app.cachedBagCounts = {}
+		host.app.cachedBagCountsByID = {}
+		Capture.visitedMailboxThisSession = false
+		for k in pairs(Capture.liveSoldNoticeTime) do Capture.liveSoldNoticeTime[k] = nil end
+
+		-- 1) Throttle/busy retry + AUCTION_HOUSE_THROTTLED_SYSTEM_READY wakeup + failed pcall rollback + sync-timer safety
+		local ahFrame = makeWidget("Frame", "AuctionHouseFrame", _G.UIParent)
+		ahFrame:Show()
+		_G.AuctionHouseFrame = ahFrame
+		local throttleReady = false
+		local failNextQuery = false
+		local queryCalls = 0
+		local ownedRows = {}
+		_G.C_AuctionHouse = {
+			IsThrottledMessageSystemReady = function() return throttleReady end,
+			QueryOwnedAuctions = function()
+				queryCalls = queryCalls + 1
+				if failNextQuery then failNextQuery = false; error("simulated_query_fail") end
+			end,
+			GetNumOwnedAuctions = function() return #ownedRows end,
+			GetOwnedAuctionInfo = function(idx) return ownedRows[idx] end,
+		}
+		local msActive = false
+		host.MarketScan = setmetatable({ GetState = function() return { active = msActive, matchedCount = 0, page = 0 } end, HasActiveBagScan = function() return false end }, { __index = oldMarketScan })
+		host.AHChannel = setmetatable({ IsBusy = function() return false end }, { __index = oldAHChannel })
+		local cancelResetCalls = 0
+		local cancelLoaded = true
+		host.AHCancelEngine = setmetatable({
+			GetState = function() return { ownedLoaded = cancelLoaded, lastOwnedQueryAt = cancelLoaded and 100 or 0, scanning = false, pendingOwnedRefresh = false } end,
+			OnAuctionHouseClosed = function() cancelResetCalls = cancelResetCalls + 1; cancelLoaded = false end,
+			HandleEvent = function() end,
+		}, { __index = oldAHCancelEngine })
+		-- AUCTION_HOUSE_CLOSED idempotently resets AHCancelEngine when ownedLoaded==true
+		fire("AUCTION_HOUSE_CLOSED")
+		check(cancelResetCalls == 1 and cancelLoaded == false,
+			"Capture AUCTION_HOUSE_CLOSED idempotently resets AHCancelEngine when ownedLoaded/lastOwnedQueryAt > 0")
+
+		-- Throttle not ready -> AUCTION_HOUSE_THROTTLED_SYSTEM_READY wakes with 0.15s debounce
+		throttleReady = false
+		queryCalls = 0
+		fire("AUCTION_HOUSE_SHOW")
+		advanceTime(0.30)
+		check(queryCalls == 0, "Prime defers while IsThrottledMessageSystemReady()==false")
+		throttleReady = true
+		fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+		advanceTime(0.20)
+		check(queryCalls == 1, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY wakes prime after 0.15s debounce (got " .. tostring(queryCalls) .. ")")
+
+		-- Busy backoff retry (1.5s) succeeds once MarketScan finishes
+		fire("AUCTION_HOUSE_CLOSED")
+		queryCalls = 0
+		msActive = true
+		fire("AUCTION_HOUSE_SHOW")
+		advanceTime(0.30)
+		check(queryCalls == 0, "Prime defers while MarketScan.GetState().active==true")
+		msActive = false
+		advanceTime(1.60)
+		check(queryCalls == 1, "Prime retries after 1.5s busy backoff and queries once busy clears (got " .. tostring(queryCalls) .. ")")
+
+		-- Failed pcall(QueryOwnedAuctions) rolls back ownedQueriedInSession so retry/re-prime can succeed
+		fire("AUCTION_HOUSE_CLOSED")
+		queryCalls = 0
+		failNextQuery = true
+		fire("AUCTION_HOUSE_SHOW")
+		advanceTime(0.30)
+		check(queryCalls == 1, "Failed QueryOwnedAuctions attempt counted once")
+		local canReprime = Capture.PrimeOwnedAuctionsQuery()
+		advanceTime(0.30)
+		check(canReprime == true and queryCalls == 2,
+			"Failed pcall rolls back ownedQueriedInSession so subsequent prime succeeds (got " .. tostring(queryCalls) .. ")")
+
+		-- Synchronous C_Timer.After mock with throttleReady==false must NEVER infinite-loop on same tick
+		Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
+		local savedAfter = _G.C_Timer.After
+		local syncTicks = 0
+		_G.C_Timer.After = function(_, fn)
+			syncTicks = syncTicks + 1
+			if syncTicks > 20 then error("infinite_sync_timer_loop") end
+			fn()
+		end
+		throttleReady = false
+		queryCalls = 0
+		Capture.OnEvent(nil, "AUCTION_HOUSE_SHOW")
+		check(syncTicks <= 3 and queryCalls == 0,
+			"Synchronous C_Timer.After mock never infinite-loops when throttled (ticks=" .. tostring(syncTicks) .. ")")
+		-- Explicit throttle-ready event still wakes even without GetTime advance
+		throttleReady = true
+		Capture.OnEvent(nil, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+		check(queryCalls == 1, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY fires query cleanly under sync timer mock")
+		_G.C_Timer.After = savedAfter
+
+		-- 2) Forever 1.60.1 <65m liveSoldNoticeTime guard & mailPaginated guard in SyncOwnedAuctions
+		_G.HasNewMail = function() return false end
+		Capture.visitedMailboxThisSession = true
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = { { qty = 3, unit = 10000, auctionID = 88001, postedAt = mockNow - 300, name = "Gnomish Universal Remote" } },
+		}
+		fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Gnomish Universal Remote.")
+		ownedRows = {}
+		local prunedDuringNotice = Capture.SyncOwnedAuctions(ownedRows, 0)
+		check(prunedDuringNotice == 0 and #Store.Lots(charMain, 7506) == 1,
+			"SyncOwnedAuctions refuses pruning open DB.lots while <65m liveSoldNoticeTime matches")
+
+		-- Paginated mailbox also blocks SyncOwnedAuctions pruning even after 65m elapses
+		advanceTime(4000) -- >3900s (65m)
+		analytics.Inventory.AcceptMailboxSnapshot({
+			items = {}, visibleInbox = 50, totalInbox = 60, paginated = true, inboxPlayerMoney = 0, inboxAHSellerMoney = 0,
+		})
+		local prunedWhilePaginated = Capture.SyncOwnedAuctions(ownedRows, 0)
+		check(prunedWhilePaginated == 0 and #Store.Lots(charMain, 7506) == 1,
+			"SyncOwnedAuctions refuses pruning open DB.lots while inv[char].mailPaginated==true")
+
+		-- 3) AH -> Mail reverse-order phantom-lot prune on clean non-paginated mailbox commit
+		_G.HasNewMail = function() return true end
+		fire("AUCTION_HOUSE_CLOSED")
+		fire("AUCTION_HOUSE_SHOW")
+		advanceTime(0.30) -- primes QueryOwnedAuctions
+		ownedRows = {}
+		fire("OWNED_AUCTIONS_UPDATED") -- captures empty AH with hadNewMail==true
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].hadNewMail == true and #Store.Lots(charMain, 7506) == 1,
+			"AH visit with HasNewMail()==true preserves DB.lots and persists oa.hadNewMail=true")
+		fire("AUCTION_HOUSE_CLOSED") -- walks from AH to Mailbox
+		advanceTime(10)
+		_G.GetInboxNumItems = function() return 0, 0 end
+		_G.GetInboxHeaderInfo = function() return nil end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function() return nil end
+		_G.GetInboxItemLink = function() return nil end
+		local cleanEmptySnap = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(cleanEmptySnap)
+		check(_G.MerchantMasterLedgerDB.ownedAuctions[charMain].hadNewMail == nil and #Store.Lots(charMain, 7506) == 0,
+			"Clean non-paginated mailbox commit clears oa.hadNewMail and reverse-prunes phantom DB.lots without a second AH visit")
+
+		-- 4a) Zero-double-count sale transition: active -> status==1 soldPendingGold -> Page-1 ahMailGold -> GetMoney()
+		for k in pairs(Capture.liveSoldNoticeTime) do Capture.liveSoldNoticeTime[k] = nil end
+		_G.HasNewMail = function() return false end
+		curGold = 100000
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = { { qty = 3, unit = 10000, auctionID = 92001, postedAt = mockNow - 120, name = "Gnomish Universal Remote" } },
+		}
+		-- Step A: Active on AH (3x @ 10000 = 30000 listed, 100000 gold -> 130000 total)
+		ownedRows = {
+			{ auctionID = 92001, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 3, status = 0, buyoutAmount = 30000 },
+		}
+		fire("AUCTION_HOUSE_SHOW")
+		fire("OWNED_AUCTIONS_UPDATED")
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		Model.Invalidate()
+		local pA = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pA.latestGold == 100000 and pA.latestListed == 30000 and pA.latestTotal == 130000,
+			string.format("Sale transition A (active): gold=100000 listed=30000 total=130000 (got %s/%s/%s)",
+				tostring(pA.latestGold), tostring(pA.latestListed), tostring(pA.latestTotal)))
+
+		-- Step B: Sold status==1 awaiting 1h mail (28500 net in soldPendingGold, Listed=0 -> 128500 total)
+		advanceTime(60)
+		ownedRows = {
+			{ auctionID = 92001, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 3, status = 1, buyoutAmount = 30000 },
+		}
+		fire("OWNED_AUCTIONS_UPDATED")
+		Model.Invalidate()
+		local pB = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pB.latestGold == 128500 and pB.latestListed == 0 and pB.latestMail == 0 and pB.latestTotal == 128500,
+			string.format("Sale transition B (status==1): gold=128500 listed=0 mail=0 total=128500 (got %s/%s/%s/%s)",
+				tostring(pB.latestGold), tostring(pB.latestListed), tostring(pB.latestMail), tostring(pB.latestTotal)))
+
+		-- Step C: 1h later, seller invoice arrives on Page 1 WITHOUT revisiting AH -> ahMailGold=28500, zero overlap with soldPendingGold -> still 128500!
+		fire("AUCTION_HOUSE_CLOSED")
+		advanceTime(3600)
+		local sellInbox = {
+			[1] = { sender = "Auction House", subject = "Auction successful: Gnomish Universal Remote (3)", money = 28500, cod = 0, hasItem = 0, invoice = "seller", itemName = "Gnomish Universal Remote", bid = 30000, buyout = 30000, deposit = 0, fee = 1500, count = 3 },
+		}
+		_G.GetInboxNumItems = function() return #sellInbox, #sellInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = sellInbox[idx]; if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function(idx)
+			local m = sellInbox[idx]; if not m or not m.invoice then return nil end
+			return m.invoice, m.itemName, "BuyerBob", m.bid, m.buyout, m.deposit, m.fee, 0, 0, 0, m.count
+		end
+		local snapC = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapC)
+		Model.Invalidate()
+		local pC = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pC.latestGold == 128500 and pC.latestMail == 0 and pC.latestTotal == 128500,
+			string.format("Sale transition C (Page-1 ahMailGold without AH revisit): zero double-count gold=128500 total=128500 (got %s/%s)",
+				tostring(pC.latestGold), tostring(pC.latestTotal)))
+
+		-- Step D: Loot seller invoice -> GetMoney() rises to 128500, DeductAHMailGold + OnAuctionSettled zero pending gold -> still 128500!
+		Capture.InspectAndRecordMail(1)
+		sellInbox[1].money = 0
+		curGold = 128500
+		fire("PLAYER_MONEY")
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		Model.Invalidate()
+		local pD = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		local oaAfterD = _G.MerchantMasterLedgerDB.ownedAuctions[charMain]
+		local invAfterD = _G.MerchantMasterLedgerDB.inventory[charMain]
+		check(pD.latestGold == 128500 and pD.latestTotal == 128500
+			and (oaAfterD.soldPendingGold or 0) == 0 and (invAfterD.ahMailGold or 0) == 0,
+			string.format("Sale transition D (looted to GetMoney): total=128500 soldPendingGold=%s ahMailGold=%s",
+				tostring(oaAfterD.soldPendingGold), tostring(invAfterD.ahMailGold)))
+
+		-- 4b) Zero-double-count return transition: active -> Page-2 overflow unseenAHMailQty -> Page-1 inv.mail -> bags + chart cliff guard + UI warnings
+		advanceTime(120)
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[2447] = { { qty = 10, unit = 2000, auctionID = 93001, postedAt = mockNow - 60, name = "Peacebloom" } },
+		}
+		_G.MerchantMasterLedgerDB.basis[econ] = { [2447] = { qty = 10, avg = 1500 } }
+		ownedRows = {
+			{ auctionID = 93001, itemKey = { itemID = 2447 }, itemID = 2447, quantity = 10, status = 0, buyoutAmount = 20000 },
+		}
+		fire("AUCTION_HOUSE_SHOW")
+		fire("OWNED_AUCTIONS_UPDATED")
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local snapBeforeCliff = _G.MerchantMasterLedgerDB.snaps[charMain][Store.DayKey()]
+		check(snapBeforeCliff.listed == 20000 and (snapBeforeCliff.gold + snapBeforeCliff.items + snapBeforeCliff.listed) == 148500,
+			"Return transition baseline snapshot = 148500 (128500 gold + 20000 listed)")
+
+		-- Expire all 10x: mailbox is already paginated (1/65 shown, 4x Peacebloom on Page 1, 6x hidden on Page 2) and AH clears to 0
+		advanceTime(10)
+		local pagInbox = {
+			[1] = { sender = "Auction House", subject = "Auction expired: Peacebloom (4)", money = 0, cod = 0, hasItem = 1, itemID = 2447, itemName = "Peacebloom", qty = 4 },
+		}
+		_G.GetInboxNumItems = function() return 1, 65 end -- paginated: 1 shown of 65 total (simulates overflow)
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = pagInbox[idx]; if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money, m.cod, 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(idx, slot)
+			local m = pagInbox[idx]; if not m or slot ~= 1 then return nil end
+			return m.itemName, m.itemID, 134400, m.qty, 1, true
+		end
+		_G.GetInboxItemLink = function(idx, slot)
+			local m = pagInbox[idx]; if not m or slot ~= 1 then return nil end
+			return "|Hitem:" .. tostring(m.itemID) .. "|h[" .. m.itemName .. "]|h"
+		end
+		local snapPag = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapPag)
+		host.app.char.mail = snapPag.names
+		ownedRows = {}
+		fire("AUCTION_HOUSE_CLOSED")
+		fire("AUCTION_HOUSE_SHOW")
+		advanceTime(0.30)
+		fire("OWNED_AUCTIONS_UPDATED")
+		-- SaveSnapshot downward cliff guard under mailPaginated: raw snap (128500 gold + 8000 Page-1 mail + 0 listed = 136500 < 148500) must NOT overwrite DB.snaps or DB.intradaySnaps downward!
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local snapDuringPag = _G.MerchantMasterLedgerDB.snaps[charMain][Store.DayKey()]
+		check((snapDuringPag.gold + snapDuringPag.items + snapDuringPag.listed) == 148500,
+			"Store.SaveSnapshot guards DB.snaps[char][today] against downward cliff while mailPaginated==true")
+		local intraDay = _G.MerchantMasterLedgerDB.intradaySnaps and _G.MerchantMasterLedgerDB.intradaySnaps[Store.DayKey()]
+		local intraPt = intraDay and Store.FindIntradayPoint(intraDay, mockNow)
+		local intraChar = intraPt and intraPt.chars and intraPt.chars[charMain]
+		check(intraChar ~= nil and ((intraChar.gold or 0) + (intraChar.items or 0) + (intraChar.listed or 0)) == 148500,
+			"Store.SaveSnapshot guards DB.intradaySnaps against downward cliff while mailPaginated==true")
+
+		-- Live Portfolio shows Listed=0, Mail=20000 (4x Page-1 inv.mail + 6x Pending/Overflow AH Mail), Total=148500!
+		Model.Invalidate()
+		local pPag = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pPag.latestListed == 0 and pPag.latestMail == 20000 and pPag.latestTotal == 148500,
+			string.format("Paginated overflow Portfolio conserves 148500: listed=0 mail=20000 (4x visible + 6x unseen) got %s/%s/%s",
+				tostring(pPag.latestListed), tostring(pPag.latestMail), tostring(pPag.latestTotal)))
+		local bdPag = analytics.Inventory.GetItemBreakdown(2447, econ)
+		check(bdPag.ah == 0 and bdPag.inTransit == 0 and bdPag.mail == 4,
+			"Paginated unseenQty stays strictly excluded from GetItemBreakdown.ah (0) and .inTransit (0)")
+		-- AnalyzePortfolio includes unseenQty (4 + 6 == 10 basis) -> 0 false BASIS_EXCESS + emits [MAILBOX_OVERFLOW]
+		local auditPag = analytics.Inventory.AnalyzePortfolio({ char = charMain, econ = econ })
+		local sawExcessPag, sawOvPag = false, false
+		for _, f in ipairs(auditPag.findings or {}) do
+			if f.code == "BASIS_EXCESS" and f.itemID == 2447 then sawExcessPag = true end
+			if f.code == "MAILBOX_OVERFLOW" then sawOvPag = true end
+		end
+		check(not sawExcessPag and sawOvPag,
+			"AnalyzePortfolio includes unseenQty in phys (0 false BASIS_EXCESS) and emits [MAILBOX_OVERFLOW]")
+
+		-- UI.Refresh("an_portfolio") surfaces "Mailbox overflow (1/65 shown)" in banner, status, Mail category tooltip, and char tooltip
+		if host.app and host.app.panel then host.app.panel:Show() end
+		local statusFs = makeWidget("FontString", nil, host.app.panel)
+		local container = makeWidget("Frame", nil, host.app.panel)
+		container:SetSize(1100, 620)
+		_G.MerchantMasterDB.anChar = charMain
+		_G.MerchantMasterDB.anPeriod = "7d"
+		_G.MerchantMasterDB.anPortfolioView = "breakdown"
+		analytics.UI.Refresh("an_portfolio", container, statusFs)
+		local bannerTxt = tostring(analytics.UI.banner and analytics.UI.banner.label and analytics.UI.banner.label:GetText() or "")
+		local statusTxt = tostring(statusFs:GetText() or "")
+		check(bannerTxt:find("Mailbox overflow (1/65 shown)", 1, true) ~= nil and statusTxt:find("Mailbox overflow (1/65 shown)", 1, true) ~= nil,
+			"UI.Refresh(an_portfolio) surfaces 'Mailbox overflow (1/65 shown)' in banner and status (got '" .. bannerTxt .. "')")
+
+		-- Collect remaining mail -> non-paginated empty inbox, 10x Peacebloom in bags -> Total stays 148500 with 0 unseenQty!
+		_G.GetInboxNumItems = function() return 0, 0 end
+		_G.MerchantMasterLedgerDB.lots[charMain] = {}
+		host.app.char.mail = {}
+		host.app.char.bags = { ["Peacebloom"] = 10 }
+		analytics.Inventory.AcceptMailboxSnapshot({ items = {}, visibleInbox = 0, totalInbox = 0, paginated = false, inboxPlayerMoney = 0, inboxAHSellerMoney = 0 })
+		analytics.Inventory.ScanCurrentChar({ char = charMain, econ = econ, bags = { [2447] = 10 }, boundBags = {}, skipGear = true })
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		Model.Invalidate()
+		local pBags = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pBags.latestListed == 0 and pBags.latestMail == 0 and pBags.latestBags == 20000 and pBags.latestTotal == 148500,
+			string.format("Post-loot to bags: listed=0 mail=0 bags=20000 total=148500 (got %s/%s/%s/%s)",
+				tostring(pBags.latestListed), tostring(pBags.latestMail), tostring(pBags.latestBags), tostring(pBags.latestTotal)))
+
+		-- 5) Review Finding #1: Mixed old unlooted AH mail + new 1h-pending sales (zero under-count & zero double-count)
+		advanceTime(120)
+		curGold = 100000
+		host.app.char.bags = {}
+		host.app.char.mail = {}
+		_G.MerchantMasterLedgerDB.lots[charMain] = {}
+		_G.MerchantMasterLedgerDB.basis[econ] = {}
+		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
+		_G.MerchantMasterLedgerDB.wealth[charMain] = nil
+		_G.MerchantMasterLedgerDB.snaps[charMain] = nil
+		analytics.Inventory.ScanCurrentChar({ char = charMain, econ = econ, bags = {}, boundBags = {}, skipGear = true })
+		-- 5a) Old 50,000c seller invoice (#2447) scanned at t0 -> AH scanned at t0+100 with new status==1 3x #7506 (28,500c) -> mailbox reopened at t0+110
+		local mixInbox = {
+			[1] = { sender = "Auction House", subject = "Auction successful: Peacebloom (10)", money = 50000, cod = 0, daysLeft = 30, hasItem = 0, invoice = "seller", itemName = "Peacebloom", bid = 52632, buyout = 52632, deposit = 0, fee = 2632, count = 10 },
+		}
+		_G.GetInboxNumItems = function() return #mixInbox, #mixInbox end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = mixInbox[idx]; if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money, m.cod, m.daysLeft or 30, m.hasItem, false, false
+		end
+		_G.GetInboxInvoiceInfo = function(idx)
+			local m = mixInbox[idx]; if not m or not m.invoice then return nil end
+			return m.invoice, m.itemName, "BuyerOld", m.bid, m.buyout, m.deposit, m.fee, 0, 0, 0, m.count
+		end
+		local snapMix1 = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapMix1)
+		advanceTime(100)
+		ownedRows = {
+			{ auctionID = 94001, itemKey = { itemID = 7506 }, itemID = 7506, quantity = 3, status = 1, buyoutAmount = 30000 },
+		}
+		fire("AUCTION_HOUSE_CLOSED")
+		fire("AUCTION_HOUSE_SHOW")
+		fire("OWNED_AUCTIONS_UPDATED")
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local pMixBeforeReopen = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pMixBeforeReopen.latestGold == 178500,
+			"Finding 1a setup: 100000 cash + 50000 old mail + 28500 new 1h pending = 178500 (got " .. tostring(pMixBeforeReopen.latestGold) .. ")")
+		advanceTime(10)
+		local snapMix2 = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapMix2)
+		local pMixAfterReopen = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pMixAfterReopen.latestGold == 178500,
+			"Finding 1a: Reopening mailbox (inv.mailAt >= oa.updatedAt) with old #2447 mail + new #7506 1h pending keeps 178500 (got " .. tostring(pMixAfterReopen.latestGold) .. ")")
+
+		-- 5b) Same-item older invoice (daysLeft=29.5 -> arrivedAt < oa.updatedAt - 60) + AH visited first with new #7506 1h pending -> mailbox opened
+		_G.MerchantMasterLedgerDB.inventory[charMain].mailAt = nil
+		_G.MerchantMasterLedgerDB.inventory[charMain].ahMailGold = 0
+		_G.MerchantMasterLedgerDB.inventory[charMain].ahSellerGoldByItem = nil
+		_G.MerchantMasterLedgerDB.inventory[charMain].ahSellerMailEntries = nil
+		advanceTime(60)
+		fire("OWNED_AUCTIONS_UPDATED")
+		advanceTime(10)
+		mixInbox = {
+			[1] = { sender = "Auction House", subject = "Auction successful: Gnomish Universal Remote (5)", money = 50000, cod = 0, daysLeft = 29.5, hasItem = 0, invoice = "seller", itemName = "Gnomish Universal Remote", bid = 52632, buyout = 52632, deposit = 0, fee = 2632, count = 5 },
+		}
+		local snapMixOldSame = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapMixOldSame)
+		local pMixOldSame = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pMixOldSame.latestGold == 178500,
+			"Finding 1b: Older daysLeft=29.5 same-item invoice does not cancel new 1h pending gold (expected 178500, got " .. tostring(pMixOldSame.latestGold) .. ")")
+		-- Now new 28,500c invoice arrives alongside old 50,000c invoice -> zero double-count (still 178,500)
+		advanceTime(3600)
+		mixInbox[2] = { sender = "Auction House", subject = "Auction successful: Gnomish Universal Remote (3)", money = 28500, cod = 0, daysLeft = 30, hasItem = 0, invoice = "seller", itemName = "Gnomish Universal Remote", bid = 30000, buyout = 30000, deposit = 0, fee = 1500, count = 3 }
+		local snapMixBoth = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapMixBoth)
+		local pMixBoth = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pMixBoth.latestGold == 178500,
+			"Finding 1c: New 28500c invoice arriving alongside old 50000c same-item invoice overlaps cleanly (expected 178500, got " .. tostring(pMixBoth.latestGold) .. ")")
+
+		-- 6) Review Finding #2: AH-closed cancel + paginated expire (2A) & friend mail / >53h old mail exclusion (2B)
+		advanceTime(120)
+		curGold = 100000
+		host.app.char.bags = {}
+		host.app.char.mail = {}
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[2447] = {
+				{ qty = 4, unit = 2000, auctionID = 95001, postedAt = mockNow - 120, name = "Peacebloom" },
+				{ qty = 6, unit = 2000, auctionID = 95002, postedAt = mockNow - 120, name = "Peacebloom" },
+			},
+		}
+		_G.MerchantMasterLedgerDB.basis[econ] = { [2447] = { qty = 10, avg = 1500 } }
+		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
+		_G.MerchantMasterLedgerDB.wealth[charMain] = nil
+		_G.MerchantMasterLedgerDB.snaps[charMain] = nil
+		analytics.Inventory.ScanCurrentChar({ char = charMain, econ = econ, bags = {}, boundBags = {}, skipGear = true })
+		ownedRows = {
+			{ auctionID = 95001, itemKey = { itemID = 2447 }, itemID = 2447, quantity = 4, status = 0, buyoutAmount = 8000 },
+			{ auctionID = 95002, itemKey = { itemID = 2447 }, itemID = 2447, quantity = 6, status = 0, buyoutAmount = 12000 },
+		}
+		fire("AUCTION_HOUSE_CLOSED")
+		fire("AUCTION_HOUSE_SHOW")
+		fire("OWNED_AUCTIONS_UPDATED")
+		-- Cancel 4x (95001) at AH -> closes 4x lot (leaving totalOpen=6) & records closedCancelMailQty[2447]=4
+		Capture.pendingCancels[95001] = { auctionID = 95001, itemID = 2447, qty = 4, unitPrice = 2000, cost = 0, at = mockNow }
+		fire("AUCTION_CANCELED", 95001)
+		check(_G.MerchantMasterLedgerDB.inventory[charMain].closedCancelMailQty
+			and _G.MerchantMasterLedgerDB.inventory[charMain].closedCancelMailQty[2447] == 4,
+			"Finding 2A: Live AH_CANCEL increments inv.closedCancelMailQty[2447]=4")
+		-- Now 6x expires onto Page 2 (1/65 paginated), while 4x 'Auction cancelled: Peacebloom' sits on Page 1
+		-- PLUS a non-AH friend mail ('Had to cancel raid, take herbs') and a >53h old AH expired mail (daysLeft=27.0)
+		_G.HasNewMail = function() return true end
+		ownedRows = {}
+		fire("OWNED_AUCTIONS_UPDATED")
+		local f2Inbox = {
+			[1] = { sender = "Auction House", subject = "Auction cancelled: Peacebloom (4)", money = 0, cod = 0, daysLeft = 30, hasItem = 1, itemID = 2447, itemName = "Peacebloom", qty = 4 },
+			[2] = { sender = "FriendBob", subject = "Had to cancel raid, take herbs", money = 0, cod = 0, daysLeft = 30, hasItem = 1, itemID = 2447, itemName = "Peacebloom", qty = 4 },
+			[3] = { sender = "Auction House", subject = "Auction expired: Peacebloom (4)", money = 0, cod = 0, daysLeft = 27.0, hasItem = 1, itemID = 2447, itemName = "Peacebloom", qty = 4 },
+		}
+		_G.GetInboxNumItems = function() return #f2Inbox, 65 end
+		_G.GetInboxHeaderInfo = function(idx)
+			local m = f2Inbox[idx]; if not m then return nil end
+			return nil, nil, m.sender, m.subject, m.money, m.cod, m.daysLeft, m.hasItem, false, false, false, (m.sender ~= "Auction House")
+		end
+		_G.GetInboxInvoiceInfo = function() return nil end
+		_G.GetInboxItem = function(idx, slot)
+			local m = f2Inbox[idx]; if not m or slot ~= 1 then return nil end
+			return m.itemName, m.itemID, 134400, m.qty, 1, true
+		end
+		_G.GetInboxItemLink = function(idx, slot)
+			local m = f2Inbox[idx]; if not m or slot ~= 1 then return nil end
+			return "|Hitem:" .. tostring(m.itemID) .. "|h[" .. m.itemName .. "]|h"
+		end
+		local snapF2 = host.app.readMailboxOwnership(true, false)
+		check((snapF2.ahCanceledMail and snapF2.ahCanceledMail[2447]) == 4
+			and (snapF2.ahExpiredMail and snapF2.ahExpiredMail[2447]) == nil,
+			"Finding 2B: FriendBob 'cancel' mail and >53h old expired mail excluded from ahCanceledMail/ahExpiredMail")
+		host.app.CommitMailboxSnapshot(snapF2)
+		local unseenF2 = analytics.Inventory.GetUnseenAHMailLots(charMain)
+		check(unseenF2[2447] == 6,
+			"Finding 2A+2B: GetUnseenAHMailLots returns full 6x unseen (got " .. tostring(unseenF2[2447]) .. ")")
+
+		-- 7) Review Finding #3: DB.wealth[char] cliff guard under mailPaginated == true (pre-ledger mail behind slot 50)
+		advanceTime(120)
+		curGold = 100000
+		_G.MerchantMasterLedgerDB.lots[charMain] = {}
+		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
+		_G.MerchantMasterLedgerDB.wealth[charMain] = nil
+		_G.MerchantMasterLedgerDB.snaps[charMain] = nil
+		host.app.char.bags = {}
+		host.app.char.mail = { ["Peacebloom"] = 10 }
+		analytics.Inventory.AcceptMailboxSnapshot({ items = { [2447] = 10 }, visibleInbox = 10, totalInbox = 10, paginated = false, inboxPlayerMoney = 0, inboxAHSellerMoney = 0 })
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local pF3Base = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pF3Base.latestTotal == 120000, "Finding 3 baseline: 100000 gold + 20000 pre-ledger mail = 120000 (got " .. tostring(pF3Base.latestTotal) .. ")")
+		-- Pagination pushes 6x behind slot 50 (Page 1 now shows only 4x = 8,000c)
+		host.app.char.mail = { ["Peacebloom"] = 4 }
+		analytics.Inventory.AcceptMailboxSnapshot({ items = { [2447] = 4 }, visibleInbox = 50, totalInbox = 65, paginated = true, inboxPlayerMoney = 0, inboxAHSellerMoney = 0 })
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		local pF3After = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		local serF3 = Model.PortfolioSeries({ char = charMain, econ = econ, period = "7d" })
+		check(pF3After.latestTotal == 120000 and serF3.latestTotal == 120000,
+			string.format("Finding 3: Store.SaveSnapshot preserves DB.wealth[char] under mailPaginated downward cliff (port=%s series=%s)",
+				tostring(pF3After.latestTotal), tostring(serF3.latestTotal)))
+
+		-- 8) Review Finding #4: Model.Compute cache invalidation without manual Model.Invalidate() across mailAt crossing, hadNewMail clear, and liveSoldNoticeTime
+		advanceTime(120)
+		curGold = 100000
+		host.app.char.bags = {}
+		host.app.char.mail = {}
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = { { qty = 4, unit = 10000, auctionID = 96001, postedAt = mockNow - 30, name = "Gnomish Universal Remote" } },
+		}
+		_G.MerchantMasterLedgerDB.ownedAuctions[charMain] = nil
+		_G.MerchantMasterLedgerDB.wealth[charMain] = nil
+		_G.MerchantMasterLedgerDB.snaps[charMain] = nil
+		analytics.Inventory.AcceptMailboxSnapshot({ items = {}, visibleInbox = 0, totalInbox = 0, paginated = false, inboxPlayerMoney = 0, inboxAHSellerMoney = 0 })
+		Capture._snapshotSignature = nil
+		Capture.QueueWealthSnapshot({ sync = true, force = true })
+		-- t0+50: empty AH with HasNewMail()==true -> caches latestMail=40000 & mailUnreadHints=1
+		advanceTime(50)
+		_G.HasNewMail = function() return true end
+		ownedRows = {}
+		fire("AUCTION_HOUSE_CLOSED")
+		fire("AUCTION_HOUSE_SHOW")
+		advanceTime(0.30)
+		fire("OWNED_AUCTIONS_UPDATED")
+		local pF4Cached = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pF4Cached.latestMail == 40000 and type(pF4Cached.mailUnreadHints) == "table" and #pF4Cached.mailUnreadHints == 1,
+			"Finding 4 setup: cached portfolio shows 40000 unseen mail + 1 unread hint")
+		-- t0+60: clean 0/0 mailbox commit (NO manual Model.Invalidate()!) -> must invalidate cache immediately!
+		advanceTime(10)
+		_G.HasNewMail = function() return false end
+		_G.GetInboxNumItems = function() return 0, 0 end
+		_G.GetInboxHeaderInfo = function() return nil end
+		local snapF4Clean = host.app.readMailboxOwnership(true, false)
+		host.app.CommitMailboxSnapshot(snapF4Clean)
+		local pF4AfterClean = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pF4AfterClean.latestMail == 0 and pF4AfterClean.mailUnreadHints == nil,
+			string.format("Finding 4a: clean 0/0 mailbox commit invalidates Model.Compute cache without manual Invalidate (mail=%s hints=%s)",
+				tostring(pF4AfterClean.latestMail), tostring(pF4AfterClean.mailUnreadHints)))
+		-- Re-seed open lot after empty AH + clean mailbox, then fire CHAT_MSG_SYSTEM sale notice -> must invalidate Model.Compute cache immediately!
+		_G.MerchantMasterLedgerDB.lots[charMain] = {
+			[7506] = { { qty = 2, unit = 10000, auctionID = 96002, postedAt = mockNow - 10, name = "Gnomish Universal Remote" } },
+		}
+		for k in pairs(Capture.liveSoldNoticeTime) do Capture.liveSoldNoticeTime[k] = nil end
+		local pF4PreNotice = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pF4PreNotice.latestMail == 0, "Finding 4b setup: cached portfolio shows 0 mail before CHAT_MSG_SYSTEM")
+		fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Gnomish Universal Remote.")
+		local pF4PostNotice = Model.Compute("portfolio", { char = charMain, econ = econ, period = "7d" })
+		check(pF4PostNotice.latestMail == 20000,
+			"Finding 4b: CHAT_MSG_SYSTEM liveSoldNoticeTime invalidates Model.Compute cache immediately (expected 20000, got " .. tostring(pF4PostNotice.latestMail) .. ")")
+	end)
+
+	_G.MerchantMasterLedgerDB = oldLedger
+	_G.MerchantMasterDB = oldHostDB
+	host.app.charKey = oldCharKey
+	host.app.char = oldAppChar
+	_G.GetMoney = oldMoney
+	_G.HasNewMail = oldHasNewMail
+	_G.AuctionHouseFrame = oldAHFrame
+	_G.C_AuctionHouse = oldCAH
+	_G.C_Timer = oldCTimer
+	if _G.C_Timer and oldCTimerAfter then _G.C_Timer.After = oldCTimerAfter end
+	_G.GetTime = oldGetTime
+	if _G.C_Map then _G.C_Map.GetBestMapForUnit = oldBestMap end
+	if host.SniperEngine and host.SniperEngine.ResetNeutralCache then host.SniperEngine.ResetNeutralCache() end
+	host.GetItemMarketPrice = oldMarket
+	host.GetVendorSellPrice = oldVendor
+	host.IsItemSellable = oldIsSellable
+	host.MarketScan = oldMarketScan
+	host.AHChannel = oldAHChannel
+	host.AHCancelEngine = oldAHCancelEngine
+	_G.GetInboxNumItems = oldInboxNum
+	_G.GetInboxHeaderInfo = oldInboxHeader
+	_G.GetInboxInvoiceInfo = oldInboxInvoice
+	_G.GetInboxItem = oldInboxItem
+	_G.GetInboxItemLink = oldInboxLink
+	if _G.C_Container then
+		_G.C_Container.GetContainerNumSlots = oldBagSlots
+		_G.C_Container.GetContainerItemInfo = oldBagInfo
+	end
+	Capture.visitedMailboxThisSession = oldVisited
+	if host.app and host.app.panel then host.app.panel:Hide() end
+	Store.Init()
 	Model.Invalidate()
 	check(ok, tostring(err))
 end)

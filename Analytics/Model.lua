@@ -743,7 +743,8 @@ local function appendLiveListed(char,cats,charEcon)
     cats.listed={}
     local cap=ns and ns.Capture
     local h=H()
-    local lotsByItem=Store.Lots(char)
+    local lotsByItem=(ns.Inventory and type(ns.Inventory.GetEffectiveListedLots)=="function")
+        and ns.Inventory.GetEffectiveListedLots(char) or Store.Lots(char)
     if cap and type(cap.ValueListedLots)=="function" and h~=nil then
         local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
         local econ=Store.DeriveEcon(char,charEcon)
@@ -1164,8 +1165,11 @@ local function collectInternalTransit(f,aliasToCanon)
     end
     return byCanon
 end
-local function valueTransitItems(charEcon,transitItems)
+local function valueTransitItems(charEcon,transitItems,opts)
     if type(transitItems)~="table" or next(transitItems)==nil then return {},0 end
+    local catMode=(type(opts)=="table" and opts.catMode) or "mail"
+    local rowBasis=(type(opts)=="table" and opts.basis) or "In-Transit Mail"
+    local isUnseen=(type(opts)=="table" and opts.unseenAHMail==true) or nil
     local h=H()
     local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
     local active=resolveActiveEcon(h,charEcon)
@@ -1177,7 +1181,7 @@ local function valueTransitItems(charEcon,transitItems)
             if id and id>0 and qty>0 then
                 local unit
                 if canValue then
-                    local v=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,false,"mail")
+                    local v=ns.Capture.ValueWealthItem(h,hostDB,charEcon,active,id,false,catMode)
                     unit=tonumber(v) or 0
                 else
                     unit=tonumber(Model.MarketOrVendorPrice(id)) or 0
@@ -1187,7 +1191,7 @@ local function valueTransitItems(charEcon,transitItems)
                 totalVal=totalVal+total
                 rows[#rows+1]={
                     id=id,name=Model.ItemName(id),qty=qty,unit=unit,total=total,
-                    basis="In-Transit Mail",inTransit=true,
+                    basis=rowBasis,inTransit=true,unseenAHMail=isUnseen,
                 }
             end
         end
@@ -1252,6 +1256,7 @@ end
 local function hasInventoryData(inv)
     if type(inv)~="table" then return false end
     if (tonumber(inv.mailGold) or 0)>0 then return true end
+    if (tonumber(inv.ahMailGold) or 0)>0 then return true end
     for _,catKey in ipairs({"bags","bank","mail","gear"}) do
         local m=inv[catKey]
         if type(m)=="table" then
@@ -1293,6 +1298,11 @@ local function portfolio(f,from,to,seriesOnly)
     end
     for char,inv in pairs(invTbl) do
         if hasInventoryData(inv) and charMatches(char,f) then rawCharSet[char]=true end
+    end
+    for char,oa in pairs(tbl(root.ownedAuctions)) do
+        if type(oa)=="table" and charMatches(char,f) and ((type(oa.active)=="table" and next(oa.active)~=nil) or (tonumber(oa.soldPendingGold) or 0)>0) then
+            rawCharSet[char]=true
+        end
     end
     local activeHostKey=H() and H().app and H().app.charKey or nil
     local hasLedgerSnaps=next(tbl(root.snaps))~=nil
@@ -1358,12 +1368,26 @@ local function portfolio(f,from,to,seriesOnly)
         end
         return mg>0 and mg or 0
     end
+    local mailSummaryByChar={}
+    local function getMailSummary(canon)
+        if not includeTransit then return nil end
+        local cached=mailSummaryByChar[canon]
+        if cached~=nil then return cached or nil end
+        local fn=ns.Inventory and ns.Inventory.GetCharMailSummary
+        local res=type(fn)=="function" and fn(canon) or nil
+        mailSummaryByChar[canon]=res or false
+        return res
+    end
     for _,canon in ipairs(chars) do
         for day in pairs(charSnaps[canon] or {}) do if day<=to then days[day]=true end end
         if todayKey<=to and type(lotsTbl[canon])=="table" and next(lotsTbl[canon])~=nil then days[todayKey]=true end
         if todayKey<=to and (hasStoredWealth(wealthTbl[canon]) or hasInventoryData(invTbl[canon]) or hasHostCharData(hostCharsTbl[canon])) then days[todayKey]=true end
         local tr=transitByChar[canon]
-        if includeTransit and ((tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil)) or charRawMailGold(canon)>0) then days[todayKey]=true end
+        local ms=getMailSummary(canon)
+        if includeTransit and ((tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil)) or charRawMailGold(canon)>0
+            or (ms and (ms.oaValid or (ms.soldPendingGold or 0)>0 or (ms.ahMailGold or 0)>0 or (ms.unseenAHMail and next(ms.unseenAHMail)~=nil)))) then
+            days[todayKey]=true
+        end
     end
     local last,series,lastDay={},{},{}; local baseline
     for _,day in ipairs(sortedKeys(days)) do
@@ -1400,30 +1424,38 @@ local function portfolio(f,from,to,seriesOnly)
         local okSer,errSer=pcall(function()
             for _,char in ipairs(chars) do
                 local tr=transitByChar[char]
+                local ms=getMailSummary(char)
                 local transitGold=(tr and tonumber(tr.gold)) or 0
                 local rawMailGold=includeTransit and charRawMailGold(char) or 0
                 local unlootedMailGold=includeTransit and max(0,rawMailGold-transitGold) or 0
-                local hasTransit=transitGold>0 or unlootedMailGold>0 or (tr and next(tr.items or {})~=nil)
+                local soldPendingGold=(ms and ms.soldPendingGold) or 0
+                local ahMailGold=(ms and ms.ahMailGold) or 0
+                local unseenMap=(ms and ms.unseenAHMail) or nil
+                local hasUnseen=(type(unseenMap)=="table" and next(unseenMap)~=nil)
+                local hasOwnedSnap=(ms and ms.oaValid==true) or false
+                local hasTransit=transitGold>0 or unlootedMailGold>0 or soldPendingGold>0 or ahMailGold>0 or hasUnseen or (tr and next(tr.items or {})~=nil)
                 local hasWealth=hasStoredWealth(wealthTbl[char])
                 local hasInv=hasInventoryData(invTbl[char])
                 local hc=hostCharsTbl[char]
                 local hasHost=hasHostCharData(hc)
                 local s=last[char]
-                    or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+                    or ((type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil or hasOwnedSnap) and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
                     or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
                     or (hasInv and {gold=(type(hc)=="table" and tonumber(hc.money)) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,invTbl[char] and (invTbl[char].economyKey or invTbl[char].econ))})
                     or (hasHost and {gold=tonumber(hc.money) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,hc.economy or hc.econ)})
                     or (hasTransit and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
                 if s then
                     local lVal,lAsk=s.listed or 0,0
-                    if type(lotsTbl[char])=="table" then
+                    if type(lotsTbl[char])=="table" or hasOwnedSnap then
                         local charEcon=Store.DeriveEcon(char,s.econ)
                         local active=resolveActiveEcon(h,charEcon)
-                        if ns.Capture and type(ns.Capture.ValueListedLots)=="function" and h~=nil then
-                            lVal,lAsk=ns.Capture.ValueListedLots(h,hostDB,charEcon,active,Store.Lots(char),{skipRows=true})
+                        if ns.Capture and type(ns.Capture.ValueCharListed)=="function" and h~=nil then
+                            lVal,lAsk=ns.Capture.ValueCharListed(h,hostDB,charEcon,active,char,{skipRows=true})
                         else
+                            local effLots=(ns.Inventory and type(ns.Inventory.GetEffectiveListedLots)=="function")
+                                and ns.Inventory.GetEffectiveListedLots(char) or Store.Lots(char)
                             lVal=0
-                            for _,lots in pairs(Store.Lots(char)) do
+                            for _,lots in pairs(effLots) do
                                 if type(lots)=="table" then
                                     for _,lot in ipairs(lots) do if type(lot)=="table" then lVal=lVal+floor((tonumber(lot.qty) or 0)*(tonumber(lot.unit) or 0)+0.5) end end
                                 end
@@ -1435,6 +1467,10 @@ local function portfolio(f,from,to,seriesOnly)
                     if tr and next(tr.items or {})~=nil then
                         local _,tv=valueTransitItems(Store.DeriveEcon(char,s.econ),tr.items)
                         tItemsVal=tv
+                    end
+                    if hasUnseen then
+                        local _,uv=valueTransitItems(Store.DeriveEcon(char,s.econ),unseenMap,{catMode="listed",basis="Pending / Overflow AH Mail",unseenAHMail=true})
+                        tItemsVal=tItemsVal+uv
                     end
                     local itemsVal=s.items or 0
                     if type(wealthTbl[char])=="table" and type(wealthTbl[char].cats)=="table" then
@@ -1451,7 +1487,7 @@ local function portfolio(f,from,to,seriesOnly)
                         end
                         itemsVal=synthSum
                     end
-                    headGold=headGold+(s.gold or 0)+transitGold+unlootedMailGold
+                    headGold=headGold+(s.gold or 0)+transitGold+unlootedMailGold+soldPendingGold+ahMailGold
                     headItems=headItems+itemsVal+tItemsVal
                     headListed=headListed+lVal
                     headListedAsk=headListedAsk+(lAsk or 0)
@@ -1528,22 +1564,29 @@ local function portfolio(f,from,to,seriesOnly)
             firstTotal=first.total or 0,
         }
     end
+    local mailOverflow,mailUnreadHints={},{}
     local hFull=H()
     if hFull and hFull.BeginEval then hFull.BeginEval(hFull.app and hFull.app.getUIPriceBank and hFull.app.getUIPriceBank()) end
     local okFull,errFull=pcall(function()
     for _,char in ipairs(chars) do
         local tr=transitByChar[char]
+        local ms=getMailSummary(char)
         local transitGold=(tr and tonumber(tr.gold)) or 0
         local rawMailGold=includeTransit and charRawMailGold(char) or 0
         local unlootedMailGold=includeTransit and max(0,rawMailGold-transitGold) or 0
+        local soldPendingGold=(ms and ms.soldPendingGold) or 0
+        local ahMailGold=(ms and ms.ahMailGold) or 0
+        local unseenMap=(ms and ms.unseenAHMail) or nil
+        local hasUnseen=(type(unseenMap)=="table" and next(unseenMap)~=nil)
+        local hasOwnedSnap=(ms and ms.oaValid==true) or false
         local transitItemsMap=tr and tr.items or nil
-        local hasTransit=transitGold>0 or unlootedMailGold>0 or (transitItemsMap~=nil and next(transitItemsMap)~=nil)
+        local hasTransit=transitGold>0 or unlootedMailGold>0 or soldPendingGold>0 or ahMailGold>0 or hasUnseen or (transitItemsMap~=nil and next(transitItemsMap)~=nil)
         local hasWealth=hasStoredWealth(wealthTbl[char])
         local hasInv=hasInventoryData(invTbl[char])
         local hc=hostCharsTbl[char]
         local hasHost=hasHostCharData(hc)
         local s=last[char]
-            or (type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
+            or ((type(lotsTbl[char])=="table" and next(lotsTbl[char])~=nil or hasOwnedSnap) and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             or (hasWealth and {gold=0,items=0,listed=0,econ=Store.DeriveEcon(char)})
             or (hasInv and {gold=(type(hc)=="table" and tonumber(hc.money)) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,invTbl[char] and (invTbl[char].economyKey or invTbl[char].econ))})
             or (hasHost and {gold=tonumber(hc.money) or 0,items=0,listed=0,econ=Store.DeriveEcon(char,hc.economy or hc.econ)})
@@ -1554,17 +1597,20 @@ local function portfolio(f,from,to,seriesOnly)
             local cats=detail and detail.cats or {}
             local detailEcon=Store.DeriveEcon(char,(detail and detail.econ) or s.econ)
             local transitRows,transitMailVal=valueTransitItems(detailEcon,transitItemsMap)
-            if #transitRows>0 then
+            local unseenRows,unseenMailVal=valueTransitItems(detailEcon,unseenMap,{catMode="listed",basis="Pending / Overflow AH Mail",unseenAHMail=true})
+            local extraMailVal=transitMailVal+unseenMailVal
+            if #transitRows>0 or #unseenRows>0 then
                 cats.mail=cats.mail or {}
                 for _,row in ipairs(transitRows) do cats.mail[#cats.mail+1]=row end
+                for _,row in ipairs(unseenRows) do cats.mail[#cats.mail+1]=row end
                 tsort(cats.mail,function(a,b)
                     if (a.total or 0)~=(b.total or 0) then return (a.total or 0)>(b.total or 0) end
                     return tostring(a.name or "")<tostring(b.name or "")
                 end)
             end
             local baseGold=s.gold or 0
-            local cGold=baseGold+transitGold+unlootedMailGold
-            if baseGold>0 or (#chars==1 and transitGold<=0 and unlootedMailGold<=0) then
+            local cGold=baseGold+transitGold+unlootedMailGold+soldPendingGold+ahMailGold
+            if baseGold>0 or (#chars==1 and transitGold<=0 and unlootedMailGold<=0 and soldPendingGold<=0 and ahMailGold<=0) then
                 if needle=="" or contains(cShort,needle) or contains("liquid gold",needle) or contains("character cash",needle) then
                     local gCat=catMap.gold
                     gCat.total=gCat.total+baseGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
@@ -1585,6 +1631,22 @@ local function portfolio(f,from,to,seriesOnly)
                     local gCat=catMap.gold
                     gCat.total=gCat.total+unlootedMailGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
                     gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=mName,label=mName,basis="Unlooted Mail",qty=nil,unit=nil,total=unlootedMailGold,isGoldRow=true,inMail=true}
+                end
+            end
+            if soldPendingGold>0 then
+                local spName=cShort.." (AH Sold - 1h Mail)"
+                if needle=="" or contains(spName,needle) or contains(cShort,needle) or contains("liquid gold",needle) or contains("ah sold",needle) or contains("1h mail",needle) then
+                    local gCat=catMap.gold
+                    gCat.total=gCat.total+soldPendingGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
+                    gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=spName,label=spName,basis="AH Sold - 1h Mail",qty=nil,unit=nil,total=soldPendingGold,isGoldRow=true,inTransit=true}
+                end
+            end
+            if ahMailGold>0 then
+                local amName=cShort.." (AH Sales in Mail)"
+                if needle=="" or contains(amName,needle) or contains(cShort,needle) or contains("liquid gold",needle) or contains("ah sales",needle) or contains("in mail",needle) then
+                    local gCat=catMap.gold
+                    gCat.total=gCat.total+ahMailGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
+                    gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=amName,label=amName,basis="AH Sales in Mail",qty=nil,unit=nil,total=ahMailGold,isGoldRow=true,inMail=true}
                 end
             end
             local charItemSum={bags=0,bank=0,mail=0,gear=0,listed=0}
@@ -1615,30 +1677,30 @@ local function portfolio(f,from,to,seriesOnly)
                 end
             end
             local isRevalued=(detail and (detail.synthetic or detail.revalued)) and true or false
-            local baseMailSum=charItemSum.mail-transitMailVal
+            local baseMailSum=charItemSum.mail-extraMailVal
             local accountedBaseInv=charItemSum.bags+charItemSum.bank+baseMailSum+charItemSum.gear
             local useRevaluedBase=(isRevalued and (accountedBaseInv>0 or (detail and detail.revalued))) or (last[char]==nil and accountedBaseInv>0)
             local cBags=useRevaluedBase and charItemSum.bags or (s.bags~=nil and s.bags or charItemSum.bags)
             local cBank=useRevaluedBase and charItemSum.bank or (s.bank~=nil and s.bank or charItemSum.bank)
-            local cMail=useRevaluedBase and charItemSum.mail or ((s.mail~=nil and s.mail or baseMailSum)+transitMailVal)
+            local cMail=useRevaluedBase and charItemSum.mail or ((s.mail~=nil and s.mail or baseMailSum)+extraMailVal)
             local cGear=useRevaluedBase and charItemSum.gear or (s.gear~=nil and s.gear or charItemSum.gear)
             latestBags=latestBags+cBags; latestBank=latestBank+cBank; latestMail=latestMail+cMail; latestGear=latestGear+cGear
             local baseInvItems=s.items or 0
             local invItems=baseInvItems
             if useRevaluedBase then
-                invItems=accountedBaseInv+transitMailVal
+                invItems=accountedBaseInv+extraMailVal
                 if invItems~=baseInvItems then reconciledSynthetic=true end
             else
-                invItems=baseInvItems+transitMailVal
+                invItems=baseInvItems+extraMailVal
             end
-            if transitMailVal>0 or transitGold>0 or unlootedMailGold>0 or (last[char]==nil and baseGold>0) then reconciledSynthetic=true end
+            if extraMailVal>0 or transitGold>0 or unlootedMailGold>0 or soldPendingGold>0 or ahMailGold>0 or (last[char]==nil and baseGold>0) then reconciledSynthetic=true end
             if accountedBaseInv==0 and baseInvItems>0 and needle=="" then
                 local bCat=catMap.bags
                 bCat.total=bCat.total+baseInvItems; bCat.itemCount=bCat.itemCount+1
                 bCat.items[#bCat.items+1]={char=char,charShort=cShort,owner=cShort,name="Legacy Snapshot Inventory ("..cShort..")",label="Legacy Snapshot Inventory ("..cShort..")",basis="Snapshot Aggregate",qty=nil,unit=nil,total=baseInvItems}
             end
             local cListed=s.listed or 0
-            local hasLotTable=db().lots and db().lots[char]~=nil
+            local hasLotTable=(db().lots and db().lots[char]~=nil) or hasOwnedSnap
             if (hasLotTable or (isRevalued and charItemSum.listed>0)) and charItemSum.listed~=cListed then
                 cListed=charItemSum.listed; reconciledSynthetic=true
             end
@@ -1647,10 +1709,21 @@ local function portfolio(f,from,to,seriesOnly)
                 lCat.total=lCat.total+cListed; lCat.itemCount=lCat.itemCount+1
                 lCat.items[#lCat.items+1]={char=char,charShort=cShort,owner=cShort,name="Open AH Lots ("..cShort..")",label="Open AH Lots ("..cShort..")",basis="Snapshot Aggregate",qty=nil,unit=nil,total=cListed}
             end
+            if ms and ms.mailPaginated then
+                mailOverflow[#mailOverflow+1]={char=char,charShort=cShort,visible=ms.mailVisible or 0,total=ms.mailTotal or 0}
+            elseif ms and ms.hasUnreadHint and (charItemSum.listed==0 or unseenMailVal>0) then
+                mailUnreadHints[#mailUnreadHints+1]={char=char,charShort=cShort}
+            end
             byChar[#byChar+1]={
                 char=char,charShort=cShort,name=char,gold=cGold,items=invItems,
                 bags=cBags,bank=cBank,mail=cMail,gear=cGear,
                 listed=cListed,total=cGold+invItems+cListed,econ=s.econ,goldOnly=s.goldOnly,lastDay=lastDay[char],
+                mailPaginated=(ms and ms.mailPaginated) and true or nil,
+                mailVisible=(ms and ms.mailPaginated) and (ms.mailVisible or 0) or nil,
+                mailTotal=(ms and ms.mailPaginated) and (ms.mailTotal or 0) or nil,
+                hasUnreadHint=(ms and ms.hasUnreadHint) and true or nil,
+                soldPendingGold=soldPendingGold>0 and soldPendingGold or nil,
+                ahMailGold=ahMailGold>0 and ahMailGold or nil,
             }
         end
     end
@@ -1682,6 +1755,8 @@ local function portfolio(f,from,to,seriesOnly)
         latestListedAsk=latestListedAsk,
         latestBags=latestBags,latestBank=latestBank,latestMail=latestMail,latestGear=latestGear,
         firstTotal=first.total or 0,
+        mailOverflow=#mailOverflow>0 and mailOverflow or nil,
+        mailUnreadHints=#mailUnreadHints>0 and mailUnreadHints or nil,
     }
 end
 local OVERVIEW_DENSE_MAX=32768

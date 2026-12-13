@@ -270,6 +270,9 @@ ns.AHCancelEngine = AHCancelEngine
 			AHCancelEngine.HandleEvent(ev, a1, a2)
 		end)
 	end
+	if eventFrame and eventFrame.RegisterEvent then
+		pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_HOUSE_CLOSED")
+	end
 	AHCancelEngine.eventFrame = eventFrame
 
 	local function syncEventRegistration()
@@ -290,6 +293,9 @@ ns.AHCancelEngine = AHCancelEngine
 				end
 			elseif eventFrame.UnregisterAllEvents then
 				pcall(eventFrame.UnregisterAllEvents, eventFrame)
+				if eventFrame.RegisterEvent then
+					pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_HOUSE_CLOSED")
+				end
 				S.ownedEventsRegistered = false
 				S.itemInfoRegistered = false
 				S.bidderInfoRegistered = false
@@ -301,7 +307,6 @@ ns.AHCancelEngine = AHCancelEngine
 			if eventFrame.RegisterEvent then
 				pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_CANCELED")
 				pcall(eventFrame.RegisterEvent, eventFrame, "OWNED_AUCTIONS_UPDATED")
-				pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_HOUSE_CLOSED")
 				pcall(eventFrame.RegisterEvent, eventFrame, "AUCTION_HOUSE_AUCTION_CREATED")
 			end
 		elseif (not needOwnedEvents) and S.ownedEventsRegistered then
@@ -309,7 +314,6 @@ ns.AHCancelEngine = AHCancelEngine
 			if eventFrame.UnregisterEvent then
 				pcall(eventFrame.UnregisterEvent, eventFrame, "AUCTION_CANCELED")
 				pcall(eventFrame.UnregisterEvent, eventFrame, "OWNED_AUCTIONS_UPDATED")
-				pcall(eventFrame.UnregisterEvent, eventFrame, "AUCTION_HOUSE_CLOSED")
 				pcall(eventFrame.UnregisterEvent, eventFrame, "AUCTION_HOUSE_AUCTION_CREATED")
 			end
 		end
@@ -3298,6 +3302,7 @@ ns.AHCancelEngine = AHCancelEngine
 		end
 
 		local wasStale = S.ownedStale
+		local prevLastQueryAt = S.lastOwnedQueryAt
 		S.pendingOwnedRefresh = false
 		S.pendingPreserveScan = false
 		S.lastOwnedQueryAt = nowMono()
@@ -3308,6 +3313,8 @@ ns.AHCancelEngine = AHCancelEngine
 		local ok = pcall(ah.QueryOwnedAuctions, sorts)
 		if not ok then
 			S.ownedStale = wasStale
+			S.lastOwnedQueryAt = prevLastQueryAt
+			syncEventRegistration()
 			setNotice("Failed to query owned auctions.", "danger")
 			markDirty()
 			return false, "query_failed"

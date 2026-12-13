@@ -1811,6 +1811,10 @@ function app.CommitMailboxSnapshot(snapshot)
                 app.orderFlow.OnAHTransitSettled(sid, sq)
             end
         end
+        if analytics.Capture and type(analytics.Capture.ReconcileCleanMailboxCommit) == "function" then
+            local prunedReverse = tonumber(analytics.Capture.ReconcileCleanMailboxCommit(app.charKey, snapshot)) or 0
+            if prunedReverse > 0 then mailMetaChanged = true end
+        end
     end
     if changed or mailMetaChanged then
         local changedNames, changedIDs = {}, {}
@@ -1890,13 +1894,16 @@ function ns.ReadMailboxSnapshot(allowEmpty, allowPartial)
     count=tonumber(count)
     local totalNum = tonumber(total) or count
     if not count or count<0 or count%1~=0 or (count==0 and (not allowEmpty or totalNum>0)) then return end
-    local snapshot={names={},items={},itemIDs={},totalInbox=totalNum,visibleInbox=count,paginated=(totalNum>count)}
+    local isPaginated=(totalNum>count)
+    local nowTs=nowEpochSafe()
+    local snapshot={names={},items={},itemIDs={},totalInbox=totalNum,visibleInbox=count,paginated=isPaginated,mailPaginated=isPaginated,mailVisible=count,mailTotal=totalNum,inboxAHSellerMoney=0,ahMailGold=0,ahSellerQty={},ahSellerGoldByItem={},ahSellerUnresolvedGold=0,ahSellerMailEntries={},ahReturnMail={},ahExpiredMail={},ahCanceledMail={}}
     local inboxPlayerMoney=0
+    local inboxAHSellerMoney=0
     local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
     if maxAtt<=0 then maxAtt=16 end
     for index=1,count do
-        local _,_,sender,subject,money,codAmount,_,hasItem=_G.GetInboxHeaderInfo(index)
-        if secret(sender) or secret(subject) or secret(money) or secret(codAmount) or secret(hasItem) or subject==nil or tonumber(codAmount)==nil then
+        local _,_,sender,subject,money,codAmount,daysLeft,hasItem,_,wasReturned,_,canReply=_G.GetInboxHeaderInfo(index)
+        if secret(sender) or secret(subject) or secret(money) or secret(codAmount) or secret(daysLeft) or secret(hasItem) or secret(wasReturned) or secret(canReply) or subject==nil or tonumber(codAmount)==nil then
             return nil
         end
         local subjectPending=isInboxRetrievingText(subject)
@@ -1907,11 +1914,73 @@ function ns.ReadMailboxSnapshot(allowEmpty, allowPartial)
             end
         end
         local moneyNum=tonumber(money) or 0
-        if moneyNum>0 and (tonumber(codAmount) or 0)==0 and sender~="Auction House" then
-            local invType=_G.GetInboxInvoiceInfo and _G.GetInboxInvoiceInfo(index)
-            if secret(invType) then return nil end
+        local codNum=tonumber(codAmount) or 0
+        local daysNum=tonumber(daysLeft)
+        local mailAgeSec=(daysNum~=nil and daysNum==daysNum and daysNum<30) and math.max(0,(30-daysNum)*86400) or 0
+        local withinLotWindow=(daysNum==nil or mailAgeSec<=53*3600)
+        local mailArrivedAt=(daysNum~=nil and daysNum==daysNum and daysNum<30) and math.floor(nowTs-mailAgeSec) or nowTs
+        local invType,invItemName,invCount
+        if _G.GetInboxInvoiceInfo and ((moneyNum>0 and codNum==0) or sender=="Auction House") then
+            local t1,t2,_,_,_,_,_,_,_,_,t11=_G.GetInboxInvoiceInfo(index)
+            if secret(t1) or secret(t2) or secret(t11) then return nil end
+            invType,invItemName,invCount=t1,t2,t11
+        end
+        local subLow=type(subject)=="string" and string.lower(subject) or ""
+        local isSellerInv=(invType=="seller" or invType=="seller_temp_invoice")
+        if isSellerInv and moneyNum>0 and codNum==0 then
+            inboxAHSellerMoney=inboxAHSellerMoney+moneyNum
+            local sName=(type(invItemName)=="string" and not isInboxRetrievingText(invItemName)) and (invItemName:match("^%s*(.-)%s*$") or "") or ""
+            if sName=="" and type(subject)=="string" then
+                sName=subject:match("^Auction successful:%s*(.+)$") or ""
+                if sName=="" and type(_G.AUCTION_SOLD_MAIL_SUBJECT)=="string" then
+                    local soldPfx=_G.AUCTION_SOLD_MAIL_SUBJECT:match("^(.-)%%s")
+                    if soldPfx and soldPfx~="" and subject:sub(1,#soldPfx)==soldPfx then
+                        sName=subject:sub(#soldPfx+1):match("^%s*(.-)%s*$") or ""
+                    end
+                end
+            end
+            local sID=0
+            local storeMod=ns.Analytics and ns.Analytics.Store
+            if sName~="" then
+                sID=(app.itemIDs and tonumber(app.itemIDs[sName])) or 0
+                if sID<=0 and storeMod and storeMod.ResolveItemIDByName then
+                    sID=storeMod.ResolveItemIDByName(app.charKey,sName) or 0
+                end
+                if sID<=0 then
+                    local stripped=sName:match("^(.-)%s*%((%d+)%)%s*$") or sName:match("^(.-)%s+[xX](%d+)%s*$")
+                    if stripped then
+                        stripped=stripped:gsub("%s+$","")
+                        if stripped~="" and stripped~=sName then
+                            sID=(app.itemIDs and tonumber(app.itemIDs[stripped])) or 0
+                            if sID<=0 and storeMod and storeMod.ResolveItemIDByName then
+                                sID=storeMod.ResolveItemIDByName(app.charKey,stripped) or 0
+                            end
+                        end
+                    end
+                end
+                if sID<=0 then
+                    local instFn=(_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+                    if type(instFn)=="function" then
+                        local okI,instID=pcall(instFn,sName)
+                        if okI and not secret(instID) and tonumber(instID) and tonumber(instID)>0 then
+                            sID=math.floor(tonumber(instID))
+                        end
+                    end
+                end
+            end
+            local resolvedID=(sID and sID>0) and sID or 0
+            if resolvedID>0 then
+                snapshot.ahSellerGoldByItem[resolvedID]=(snapshot.ahSellerGoldByItem[resolvedID] or 0)+moneyNum
+                if withinLotWindow then
+                    local sq=math.max(1,tonumber(invCount) or 1)
+                    snapshot.ahSellerQty[resolvedID]=(snapshot.ahSellerQty[resolvedID] or 0)+sq
+                end
+            else
+                snapshot.ahSellerUnresolvedGold=snapshot.ahSellerUnresolvedGold+moneyNum
+            end
+            snapshot.ahSellerMailEntries[#snapshot.ahSellerMailEntries+1]={itemID=resolvedID,money=moneyNum,arrivedAt=mailArrivedAt}
+        elseif moneyNum>0 and codNum==0 and sender~="Auction House" then
             if invType==nil or invType=="" then
-                local subLow=type(subject)=="string" and string.lower(subject) or ""
                 local isAhSubject=(subLow:find("auction successful:",1,true)~=nil) or (subLow:find("outbid",1,true)~=nil)
                 if not isAhSubject and type(_G.AUCTION_SOLD_MAIL_SUBJECT)=="string" then
                     local soldPfx=_G.AUCTION_SOLD_MAIL_SUBJECT:match("^(.-)%%s")
@@ -1929,7 +1998,24 @@ function ns.ReadMailboxSnapshot(allowEmpty, allowPartial)
                 end
             end
         end
-        if tonumber(codAmount)<=0 then
+        local isAHExpired,isAHCanceled=false,false
+        if withinLotWindow and not isSellerInv and not subjectPending then
+            local isAHSender=(sender=="Auction House") or (type(_G.AUCTION_HOUSE_MAIL_SENDER)=="string" and sender==_G.AUCTION_HOUSE_MAIL_SENDER)
+            local nonPlayerReturn=(wasReturned~=true and wasReturned~=1) and (sender==nil or sender=="" or canReply==false or canReply==0)
+            if isAHSender then
+                if subLow:find("expir",1,true)~=nil then isAHExpired=true end
+                if subLow:find("cancel",1,true)~=nil then isAHCanceled=true end
+            end
+            if not isAHExpired and (isAHSender or nonPlayerReturn) and type(_G.AUCTION_EXPIRED_MAIL_SUBJECT)=="string" then
+                local expPfx=string.lower(_G.AUCTION_EXPIRED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_EXPIRED_MAIL_SUBJECT)
+                if expPfx~="" and subLow:sub(1,#expPfx)==expPfx then isAHExpired=true end
+            end
+            if not isAHCanceled and (isAHSender or nonPlayerReturn) and type(_G.AUCTION_REMOVED_MAIL_SUBJECT)=="string" then
+                local remPfx=string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT)
+                if remPfx~="" and subLow:sub(1,#remPfx)==remPfx then isAHCanceled=true end
+            end
+        end
+        if codNum<=0 then
             local loaded=0
             local mailItems={}
             for slot=1,maxAtt do
@@ -1981,11 +2067,21 @@ function ns.ReadMailboxSnapshot(allowEmpty, allowPartial)
                     snapshot.items[att.id]=(snapshot.items[att.id] or 0)+att.qty
                     snapshot.names[att.name]=(snapshot.names[att.name] or 0)+att.qty
                     snapshot.itemIDs[att.name]=att.id
+                    if isAHExpired or isAHCanceled then
+                        snapshot.ahReturnMail[att.id]=(snapshot.ahReturnMail[att.id] or 0)+att.qty
+                        if isAHCanceled then
+                            snapshot.ahCanceledMail[att.id]=(snapshot.ahCanceledMail[att.id] or 0)+att.qty
+                        else
+                            snapshot.ahExpiredMail[att.id]=(snapshot.ahExpiredMail[att.id] or 0)+att.qty
+                        end
+                    end
                 end
             end
         end
     end
     snapshot.inboxPlayerMoney=inboxPlayerMoney
+    snapshot.inboxAHSellerMoney=inboxAHSellerMoney
+    snapshot.ahMailGold=inboxAHSellerMoney
     return snapshot
 end
 readMailboxOwnership = ns.ReadMailboxSnapshot

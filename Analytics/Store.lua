@@ -787,19 +787,21 @@ function Store.UpdateTodayListedSnap(char)
     local total = 0
     local cap = ns and ns.Capture
     local h = H()
+    local effLots = (ns and ns.Inventory and type(ns.Inventory.GetEffectiveListedLots) == "function")
+        and ns.Inventory.GetEffectiveListedLots(char, nowTs) or Store.Lots(char)
     if cap and type(cap.ValueListedLots) == "function" and h ~= nil then
         local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
         local charEcon = Store.DeriveEcon(char, snap.econ)
         local active = (h.ResolveEconKey and h.ResolveEconKey()) or (h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
         if h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
         local ok, val = pcall(function()
-            return cap.ValueListedLots(h, hostDB, charEcon, active, Store.Lots(char), { skipRows = true })
+            return cap.ValueListedLots(h, hostDB, charEcon, active, effLots, { skipRows = true, now = nowTs })
         end)
         if h.EndEval then h.EndEval() end
         if not ok or type(val) ~= "number" then return end
         total = val
     else
-        for _, lots in pairs(Store.Lots(char)) do
+        for _, lots in pairs(effLots) do
             if type(lots) == "table" then
                 for _, lot in ipairs(lots) do
                     if type(lot) == "table" and not isLotExpired(lot, nowTs) then
@@ -808,6 +810,10 @@ function Store.UpdateTodayListedSnap(char)
                 end
             end
         end
+    end
+    local invC = type(DB) == "table" and type(DB.inventory) == "table" and DB.inventory[char] or nil
+    if type(invC) == "table" and invC.mailPaginated == true and total < fin(snap.listed) then
+        return
     end
     snap.listed = total
     local intraday = type(DB.intradaySnaps) == "table" and DB.intradaySnaps[today] or nil
@@ -1924,13 +1930,30 @@ end
 
 function Store.SaveSnapshot(char,day,snap,detail)
     if not writable() or type(char)~="string" or char=="" or type(day)~="string" or type(snap)~="table" then return end
-    local sGold,sItems,sListed=fin(snap.gold),fin(snap.items),fin(snap.listed)
+    local rawItems,rawMail=fin(snap.items),snap.mail
+    local sGold,sItems,sListed=fin(snap.gold),rawItems,fin(snap.listed)
+    local sBags,sBank,sMail,sGear,sGoldOnly=snap.bags,snap.bank,rawMail,snap.gear,snap.goldOnly
+    local preserveWealthDetail=false
+    local invC = type(DB.inventory) == "table" and type(DB.inventory[char]) == "table" and DB.inventory[char] or nil
+    if invC and invC.mailPaginated == true then
+        local cSnaps = type(DB.snaps) == "table" and DB.snaps[char] or nil
+        local prevSnap = type(cSnaps) == "table" and (cSnaps[day] or latestSnapUpTo(cSnaps, day)) or nil
+        if type(prevSnap) == "table" and (sGold + sItems + sListed) < (fin(prevSnap.gold) + fin(prevSnap.items) + fin(prevSnap.listed)) then
+            if rawItems < fin(prevSnap.items) or (rawMail ~= nil and prevSnap.mail ~= nil and fin(rawMail) < fin(prevSnap.mail)) then
+                preserveWealthDetail = true
+            end
+            sGold, sItems, sListed = fin(prevSnap.gold), fin(prevSnap.items), fin(prevSnap.listed)
+            sBags, sBank, sMail, sGear, sGoldOnly = prevSnap.bags, prevSnap.bank, prevSnap.mail, prevSnap.gear, prevSnap.goldOnly
+        end
+    end
     ensure(DB.snaps,char)[day]={
         gold=sGold,items=sItems,listed=sListed,
-        bags=snap.bags,bank=snap.bank,mail=snap.mail,gear=snap.gear,
-        econ=snap.econ,goldOnly=snap.goldOnly or nil,
+        bags=sBags,bank=sBank,mail=sMail,gear=sGear,
+        econ=snap.econ,goldOnly=sGoldOnly or nil,
     }
-    if detail then ensure(DB,"wealth")[char]=detail end
+    if detail and not (preserveWealthDetail and type(DB.wealth) == "table" and type(DB.wealth[char]) == "table") then
+        ensure(DB,"wealth")[char]=detail
+    end
     local snapTime = tonumber(snap.time or snap.at)
     if not snapTime or snapTime ~= snapTime or snapTime == math.huge or snapTime == -math.huge then snapTime = Store.Now() end
     local hr = tonumber(fmtDate("%H", snapTime)) or 0
@@ -3559,14 +3582,46 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
                 if oldInv.bankAt ~= nil then prevNewInv.bankAt = oldInv.bankAt end
                 changedAny = true
             end
-            if not dstHadMailScan and next(prevNewInv.mail or {}) == nil and type(oldInv.mail) == "table" and next(oldInv.mail) ~= nil then
-                prevNewInv.mail = copy(oldInv.mail)
-                if oldInv.mailAt ~= nil then prevNewInv.mailAt = oldInv.mailAt end
-                changedAny = true
-            end
-            if not dstHadMailScan and (tonumber(prevNewInv.mailGold) or 0) <= 0 and (tonumber(oldInv.mailGold) or 0) > 0 then
-                prevNewInv.mailGold = tonumber(oldInv.mailGold) or 0
-                changedAny = true
+            if not dstHadMailScan then
+                if next(prevNewInv.mail or {}) == nil and type(oldInv.mail) == "table" and next(oldInv.mail) ~= nil then
+                    prevNewInv.mail = copy(oldInv.mail)
+                    changedAny = true
+                end
+                if (tonumber(prevNewInv.mailGold) or 0) <= 0 and (tonumber(oldInv.mailGold) or 0) > 0 then
+                    prevNewInv.mailGold = tonumber(oldInv.mailGold) or 0
+                    changedAny = true
+                end
+                if oldInv.mailAt ~= nil and (tonumber(oldInv.mailAt) or 0) > 0 then
+                    prevNewInv.mailAt = oldInv.mailAt
+                    changedAny = true
+                end
+                if oldInv.mailPaginated == true and prevNewInv.mailPaginated ~= true then
+                    prevNewInv.mailPaginated = true
+                    changedAny = true
+                end
+                if oldInv.mailVisible ~= nil and prevNewInv.mailVisible == nil then
+                    prevNewInv.mailVisible = oldInv.mailVisible
+                    changedAny = true
+                end
+                if oldInv.mailTotal ~= nil and prevNewInv.mailTotal == nil then
+                    prevNewInv.mailTotal = oldInv.mailTotal
+                    changedAny = true
+                end
+                if (tonumber(prevNewInv.ahMailGold) or 0) <= 0 and (tonumber(oldInv.ahMailGold) or 0) > 0 then
+                    prevNewInv.ahMailGold = tonumber(oldInv.ahMailGold) or 0
+                    changedAny = true
+                end
+                if (tonumber(prevNewInv.ahSellerUnresolvedGold) or 0) <= 0 and (tonumber(oldInv.ahSellerUnresolvedGold) or 0) > 0 then
+                    prevNewInv.ahSellerUnresolvedGold = tonumber(oldInv.ahSellerUnresolvedGold) or 0
+                    changedAny = true
+                end
+                for _, mField in ipairs({ "ahSellerQty", "ahSellerGoldByItem", "ahSellerMailEntries", "ahReturnMail", "ahExpiredMail", "ahCanceledMail", "closedCancelMailQty" }) do
+                    if (type(prevNewInv[mField]) ~= "table" or next(prevNewInv[mField]) == nil)
+                        and type(oldInv[mField]) == "table" and next(oldInv[mField]) ~= nil then
+                        prevNewInv[mField] = copy(oldInv[mField])
+                        changedAny = true
+                    end
+                end
             end
         end
         if copyLiveStateKey(DB.wealth, oldKey, newKey, false) then changedAny = true end
@@ -4324,7 +4379,8 @@ end
 local function charHasStoredInventory(charKey, hostChars)
     local inv = type(DB.inventory) == "table" and DB.inventory[charKey] or nil
     if type(inv) == "table" then
-        if next(inv.bags or {}) ~= nil or next(inv.bank or {}) ~= nil or next(inv.mail or {}) ~= nil or next(inv.gear or {}) ~= nil or (tonumber(inv.mailGold) or 0) > 0 then
+        if next(inv.bags or {}) ~= nil or next(inv.bank or {}) ~= nil or next(inv.mail or {}) ~= nil or next(inv.gear or {}) ~= nil
+            or (tonumber(inv.mailGold) or 0) > 0 or (tonumber(inv.ahMailGold) or 0) > 0 or inv.mailPaginated == true then
             return true
         end
     end

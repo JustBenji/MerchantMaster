@@ -2296,4 +2296,132 @@ do
 	eq(byIDOnline[4306], 5, "8c-an052: GetAllItems(includeOffline=false) retains scanned DB.inventory items")
 end
 
+-- ============================================================================
+-- 9. Paginated Mailbox Persistence, [MAILBOX_OVERFLOW] Finding & SyncPortfolio Basis Guard
+-- ============================================================================
+do
+	local pChar, pEcon = Store.CurrentCharAndEcon()
+	local t9 = 1700300000
+	_G.time = function() return t9 end
+	_G.MerchantMasterLedgerDB.inventory = _G.MerchantMasterLedgerDB.inventory or {}
+	_G.MerchantMasterLedgerDB.inventory[pChar] = nil
+	_G.MerchantMasterLedgerDB.ownedAuctions = _G.MerchantMasterLedgerDB.ownedAuctions or {}
+	_G.MerchantMasterLedgerDB.ownedAuctions[pChar] = nil
+	_G.MerchantMasterLedgerDB.lots = _G.MerchantMasterLedgerDB.lots or {}
+	_G.MerchantMasterLedgerDB.lots[pChar] = {}
+	_G.MerchantMasterLedgerDB.basis = _G.MerchantMasterLedgerDB.basis or {}
+	_G.MerchantMasterLedgerDB.basis[pEcon] = {}
+
+	-- 9a) AcceptMailboxSnapshot persists mailPaginated, mailVisible, mailTotal, ahMailGold, ahSellerQty, ahReturnMail
+	local ver0 = Inventory.version
+	local snap9 = Inventory.AcceptMailboxSnapshot({
+		items = { [2447] = 4 },
+		visibleInbox = 50,
+		totalInbox = 75,
+		paginated = true,
+		inboxPlayerMoney = 1234,
+		inboxAHSellerMoney = 9500,
+		ahSellerQty = { [4306] = 2 },
+		ahReturnMail = { [2447] = 4 },
+	})
+	check(snap9 ~= nil and snap9.mailPaginated == true and snap9.mailVisible == 50 and snap9.mailTotal == 75,
+		"9a: AcceptMailboxSnapshot persists mailPaginated=true, mailVisible=50, mailTotal=75")
+	eq(snap9.ahMailGold, 9500, "9a: AcceptMailboxSnapshot persists ahMailGold=9500")
+	eq(snap9.ahSellerQty and snap9.ahSellerQty[4306], 2, "9a: AcceptMailboxSnapshot persists ahSellerQty[4306]=2")
+	eq(snap9.ahReturnMail and snap9.ahReturnMail[2447], 4, "9a: AcceptMailboxSnapshot persists ahReturnMail[2447]=4")
+	check(Inventory.version > ver0, "9a: AcceptMailboxSnapshot bumps Inventory.version")
+
+	-- 9b) ScanCurrentChar preserves all paginated/AH-mail metadata intact without spurious version bump
+	local afterScan = Inventory.ScanCurrentChar({ char = pChar, econ = pEcon, bags = {}, boundBags = {}, bank = {}, boundBank = {}, skipGear = true })
+	eq(afterScan.mailPaginated, true, "9b: ScanCurrentChar preserves mailPaginated=true")
+	eq(afterScan.mailVisible, 50, "9b: ScanCurrentChar preserves mailVisible=50")
+	eq(afterScan.mailTotal, 75, "9b: ScanCurrentChar preserves mailTotal=75")
+	eq(afterScan.ahMailGold, 9500, "9b: ScanCurrentChar preserves ahMailGold=9500")
+	eq(afterScan.ahSellerQty and afterScan.ahSellerQty[4306], 2, "9b: ScanCurrentChar preserves ahSellerQty[4306]=2")
+	eq(afterScan.ahReturnMail and afterScan.ahReturnMail[2447], 4, "9b: ScanCurrentChar preserves ahReturnMail[2447]=4")
+	local verBeforeScan2 = Inventory.version
+	Inventory.ScanCurrentChar({ char = pChar, econ = pEcon, bags = {}, boundBags = {}, bank = {}, boundBank = {}, skipGear = true })
+	eq(Inventory.version, verBeforeScan2, "9b: identical ScanCurrentChar with preserved mail metadata does not bump version")
+
+	-- 9c) DeductAHMailGold and DeductAHReturnMail decrement cleanly
+	local deducted = Inventory.DeductAHMailGold(pChar, 4500, 4306, 1)
+	eq(deducted, 4500, "9c: DeductAHMailGold returns deducted 4500c")
+	eq(_G.MerchantMasterLedgerDB.inventory[pChar].ahMailGold, 5000, "9c: ahMailGold decremented 9500 -> 5000")
+	eq(_G.MerchantMasterLedgerDB.inventory[pChar].ahSellerQty[4306], 1, "9c: ahSellerQty[4306] decremented 2 -> 1")
+	local retTaken = Inventory.DeductAHReturnMail(pChar, 2447, 4)
+	eq(retTaken, 4, "9c: DeductAHReturnMail returns deducted 4 units")
+	eq(_G.MerchantMasterLedgerDB.inventory[pChar].ahReturnMail, nil, "9c: depleted ahReturnMail table clears to nil")
+
+	-- 9d) AnalyzePortfolio emits [MAILBOX_OVERFLOW] warning finding when mailPaginated == true
+	_G.MerchantMasterLedgerDB.inventory[pChar].bankAt = t9
+	_G.MerchantMasterLedgerDB.basis[pEcon] = { [765] = { qty = 10, avg = 500 } } -- 10 units in basis, 0 visible (hidden behind slot 50)
+	local auditOv = Inventory.AnalyzePortfolio({ char = pChar, econ = pEcon, now = t9, bankOpen = true })
+	local sawOverflow, overflowReason = false, ""
+	for _, f in ipairs(auditOv.findings or {}) do
+		if f.code == "MAILBOX_OVERFLOW" and f.char == pChar then
+			sawOverflow = true
+			overflowReason = tostring(f.reason or "")
+		end
+	end
+	check(sawOverflow and overflowReason:find("50/75", 1, true) ~= nil,
+		"9d: AnalyzePortfolio emits [MAILBOX_OVERFLOW] finding with 50/75 counts (got '" .. overflowReason .. "')")
+
+	-- 9e) SyncPortfolio({ reconcileBasis = true }) hard-skips basis write-offs under mailPaginated == true (even with bankOpen == true!)
+	local syncRes = Inventory.SyncPortfolio({ char = pChar, econ = pEcon, now = t9, bankOpen = true, reconcileBasis = true })
+	eq(_G.MerchantMasterLedgerDB.basis[pEcon][765].qty, 10,
+		"9e: SyncPortfolio({ reconcileBasis = true }) preserves basis qty=10 under mailPaginated == true")
+	local sawSkipMsg = false
+	for _, act in ipairs(syncRes.actions or {}) do
+		if tostring(act):find("mailbox overflow", 1, true) then sawSkipMsg = true end
+	end
+	check(sawSkipMsg, "9e: SyncPortfolio reports mailbox overflow skip reason in actions")
+
+	-- 9f) Review Finding #5: Store.MergeCharKey copies pagination & AH-mail metadata even when oldInv.mail == {} and dstHadMailScan == false,
+	--     and Store.ListPendingCharMerges (charHasStoredInventory) recognizes alias holding only ahMailGold / mailPaginated
+	local oldAlias = "Normal-Horde-Forever-Bram"
+	local newCanon = "Normal-Horde-Forever-Bram Iron"
+	_G.MerchantMasterDB.chars = _G.MerchantMasterDB.chars or {}
+	_G.MerchantMasterDB.chars[oldAlias] = { name = "Bram", economy = pEcon, faction = "Horde", bags = {}, bank = {}, mail = {}, gear = {} }
+	_G.MerchantMasterDB.chars[newCanon] = { name = "Bram Iron", economy = pEcon, faction = "Horde", bags = {}, bank = {}, mail = {}, gear = {} }
+	_G.MerchantMasterLedgerDB.inventory[oldAlias] = {
+		econ = pEcon,
+		bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {},
+		mailAt = t9 - 30,
+		mailPaginated = true,
+		mailVisible = 50,
+		mailTotal = 75,
+		ahMailGold = 28500,
+		ahSellerQty = { [7506] = 3 },
+		ahSellerGoldByItem = { [7506] = 28500 },
+		ahReturnMail = { [2447] = 4 },
+		ahExpiredMail = { [2447] = 4 },
+		closedCancelMailQty = { [4306] = 2 },
+	}
+	_G.MerchantMasterLedgerDB.inventory[newCanon] = {
+		econ = pEcon,
+		bags = { [2447] = 1 }, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {},
+		mailAt = nil,
+	}
+	local pendingMerges = Store.ListPendingCharMerges(_G.MerchantMasterDB.chars, { includeDismissed = true })
+	local sawBramMerge = false
+	for _, pm in ipairs(pendingMerges or {}) do
+		if pm.oldKey == oldAlias and pm.suggestedKey == newCanon and pm.hasInventory == true then sawBramMerge = true end
+	end
+	check(sawBramMerge, "9f: ListPendingCharMerges (charHasStoredInventory) detects alias holding only ahMailGold/mailPaginated")
+	local okMerge5 = Store.MergeCharKey(oldAlias, newCanon, _G.MerchantMasterDB.chars)
+	local mergedInv = _G.MerchantMasterLedgerDB.inventory[newCanon]
+	check(okMerge5 == true and mergedInv ~= nil
+		and mergedInv.ahMailGold == 28500
+		and mergedInv.mailPaginated == true
+		and mergedInv.mailVisible == 50
+		and mergedInv.mailTotal == 75
+		and mergedInv.mailAt == (t9 - 30)
+		and mergedInv.ahSellerQty and mergedInv.ahSellerQty[7506] == 3
+		and mergedInv.ahSellerGoldByItem and mergedInv.ahSellerGoldByItem[7506] == 28500
+		and mergedInv.ahReturnMail and mergedInv.ahReturnMail[2447] == 4
+		and mergedInv.ahExpiredMail and mergedInv.ahExpiredMail[2447] == 4
+		and mergedInv.closedCancelMailQty and mergedInv.closedCancelMailQty[4306] == 2,
+		"9f: Store.MergeCharKey copies mailAt, mailPaginated, mailVisible, mailTotal, ahMailGold, and AH mail maps onto newKey")
+end
+
 print(string.format("Inventory snapshots suite: %d assertions, 0 failures", assertions))

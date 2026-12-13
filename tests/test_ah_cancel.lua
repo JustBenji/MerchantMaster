@@ -3109,9 +3109,9 @@ do
 	Engine.SetFilter("all")
 
 	Engine.OnAuctionHouseClosed()
-	check(Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == nil
+	check(Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == true
 		and Engine.eventFrame._events["AUCTION_HOUSE_AUCTION_CREATED"] == nil,
-		"AH-011: OnAuctionHouseClosed unregisters AUCTION_HOUSE_CLOSED and AUCTION_HOUSE_AUCTION_CREATED")
+		"AH-011: OnAuctionHouseClosed keeps AUCTION_HOUSE_CLOSED permanently registered and unregisters AUCTION_HOUSE_AUCTION_CREATED")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3531,6 +3531,40 @@ do
 	ah.GetCancelCost = nil
 	Tab.OnAuctionHouseClosed()
 	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 10: Permanent AUCTION_HOUSE_CLOSED reset & RefreshOwned failed-pcall lastOwnedQueryAt rollback
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	simMono = 15000.0
+	local st = Engine.GetState()
+	check(Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == true,
+		"Empty-AH: AUCTION_HOUSE_CLOSED is permanently registered on AHCancelEngine.eventFrame")
+
+	-- Failed pcall(ah.QueryOwnedAuctions, sorts) must roll back S.lastOwnedQueryAt to prevLastQueryAt
+	local origQueryOwned = ah.QueryOwnedAuctions
+	st.lastOwnedQueryAt = 0
+	ah.QueryOwnedAuctions = function() error("simulated_ah_query_failure") end
+	local okFail, errFail = Engine.RefreshOwned(false)
+	ah.QueryOwnedAuctions = origQueryOwned
+	check(okFail == false and errFail == "query_failed" and st.lastOwnedQueryAt == 0,
+		"Empty-AH: RefreshOwned rolls back lastOwnedQueryAt to 0 on failed pcall (got " .. tostring(st.lastOwnedQueryAt) .. ")")
+
+	-- Successful RefreshOwned + OWNED_AUCTIONS_UPDATED followed by AUCTION_HOUSE_CLOSED event via eventFrame resets both flags
+	mockOwned = {
+		{ auctionID = 91001, itemKey = { itemID = 86001 }, quantity = 1, buyoutAmount = 5000, status = 0 },
+	}
+	local okRef = Engine.RefreshOwned(false)
+	check(okRef == true and (st.lastOwnedQueryAt or 0) > 0, "Empty-AH: RefreshOwned sets lastOwnedQueryAt on success")
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	check(st.ownedLoaded == true, "Empty-AH: OWNED_AUCTIONS_UPDATED marks ownedLoaded=true")
+	local onEv = Engine.eventFrame:GetScript("OnEvent")
+	check(type(onEv) == "function", "Empty-AH: eventFrame OnEvent script present")
+	onEv(Engine.eventFrame, "AUCTION_HOUSE_CLOSED")
+	check(st.ownedLoaded == false and st.lastOwnedQueryAt == 0 and Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == true,
+		"Empty-AH: AUCTION_HOUSE_CLOSED event resets ownedLoaded=false, lastOwnedQueryAt=0 and remains permanently registered")
 end
 
 local engLoc, engUps, engStack, engProtos = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")

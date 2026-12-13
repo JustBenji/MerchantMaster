@@ -741,7 +741,8 @@ end
 
 local function tooltip(owner, row)
     if not GameTooltip or not row then return end
-    local title = row.title or row.itemName or row.name or row.recipeName or row.label
+    local isCharRow = (row.charShort ~= nil and row.gold ~= nil and not row.catKey and not row.isCategory and not row.time)
+    local title = (isCharRow and row.charShort) or row.title or row.itemName or row.name or row.recipeName or row.label
     if not title or title == "" or title == "-" then return end
     title = UI._sanitizeWowText(title, 200)
     if title == "" then return end
@@ -751,11 +752,45 @@ local function tooltip(owner, row)
     local liftTip = h and h.Theme and h.Theme.LiftTooltip
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:AddLine(title, pal.accentBlue[1], pal.accentBlue[2], pal.accentBlue[3])
+    if isCharRow then
+        GameTooltip:AddDoubleLine("Total Wealth", money(row.total or 0))
+        GameTooltip:AddDoubleLine("Liquid Gold", money(row.gold or 0))
+        if (tonumber(row.soldPendingGold) or 0) > 0 then
+            GameTooltip:AddDoubleLine("AH Sold (1h Mail)", money(row.soldPendingGold))
+        end
+        if (tonumber(row.ahMailGold) or 0) > 0 then
+            GameTooltip:AddDoubleLine("AH Sales in Mail", money(row.ahMailGold))
+        end
+        GameTooltip:AddDoubleLine("Mail Value", money(row.mail or 0))
+        GameTooltip:AddDoubleLine("Listed on AH", money(row.listed or 0))
+        if row.mailPaginated then
+            GameTooltip:AddLine(string.format("Mailbox overflow (%d/%d shown). Collect mail to reveal hidden items.",
+                tonumber(row.mailVisible) or 0, tonumber(row.mailTotal) or 0), 0.96, 0.80, 0.33, true)
+        elseif row.hasUnreadHint then
+            GameTooltip:AddLine("Unread mail pending: open mailbox to settle cleared AH listings.", 0.72, 0.86, 1, true)
+        end
+        if liftTip then liftTip(GameTooltip) end
+        GameTooltip:Show()
+        return
+    end
     if row.isCategory then
         GameTooltip:AddDoubleLine("Category Total", money(row.total or 0))
         if row.catKey == "listed" and (row.rawAskTotal or 0) > 0 and row.rawAskTotal ~= (row.total or 0) then
             GameTooltip:AddDoubleLine("Your Listed Ask", money(row.rawAskTotal))
             GameTooltip:AddLine("Valued at conservative market price so inflated listings do not skew wealth.", 0.96, 0.80, 0.33, true)
+        elseif row.catKey == "mail" then
+            if type(row.mailOverflow) == "table" and #row.mailOverflow > 0 then
+                for _, ov in ipairs(row.mailOverflow) do
+                    GameTooltip:AddLine(string.format("Mailbox overflow (%d/%d shown) on %s. Collect mail to reveal hidden items.",
+                        tonumber(ov.visible) or 0, tonumber(ov.total) or 0, UI._sanitizeWowText(ov.charShort or ov.char or "", 80)), 0.96, 0.80, 0.33, true)
+                end
+            end
+            if type(row.mailUnreadHints) == "table" and #row.mailUnreadHints > 0 then
+                for _, uh in ipairs(row.mailUnreadHints) do
+                    GameTooltip:AddLine(string.format("Unread mail on %s: open mailbox to settle cleared AH listings.",
+                        UI._sanitizeWowText(uh.charShort or uh.char or "", 80)), 0.72, 0.86, 1, true)
+                end
+            end
         end
         GameTooltip:AddDoubleLine("Entries", num(row.itemCount or 0))
         if row.sharePct ~= nil then GameTooltip:AddDoubleLine("Portfolio Share", percent(row.sharePct)) end
@@ -1045,6 +1080,7 @@ local TOOLTIP_COLUMNS = {
     an_ledger = "itemName",
     an_items = "name",
     an_wealth = { label = true, basis = true, unit = true, total = true },
+    an_portfolio = { char = true, mail = true, total = true },
     an_inventory_matrix = "name",
     an_recipes = "recipeName",
 }
@@ -3412,13 +3448,26 @@ local function registerContentWidget()
     end
 end
 
-local function notice()
+local function notice(tab, data)
     local disabled = {}
     for kind, paused in pairs(ledger().stats and ledger().stats.disabled or {}) do if paused then disabled[#disabled + 1] = kind end end
     table.sort(disabled)
     local warning
     if #disabled > 0 then warning = "Capture paused: " .. table.concat(disabled, ", ") .. " (click to reset)"
-    elseif ns.Store.EstimateBytes() >= 3 * 1024 * 1024 then warning = "Ledger size > 3 MB" end
+    elseif ns.Store.EstimateBytes() >= 3 * 1024 * 1024 then warning = "Ledger size > 3 MB"
+    elseif tab == "an_portfolio" and type(data) == "table" then
+        if type(data.mailOverflow) == "table" and #data.mailOverflow > 0 then
+            local ov = data.mailOverflow[1]
+            local more = (#data.mailOverflow > 1) and (" (+" .. tostring(#data.mailOverflow - 1) .. " more)") or ""
+            warning = string.format("Mailbox overflow (%d/%d shown) on %s%s - collect mail to restore full visibility",
+                tonumber(ov.visible) or 0, tonumber(ov.total) or 0, tostring(ov.charShort or ov.char or ""), more)
+        elseif type(data.mailUnreadHints) == "table" and #data.mailUnreadHints > 0 then
+            local uh = data.mailUnreadHints[1]
+            local more = (#data.mailUnreadHints > 1) and (" (+" .. tostring(#data.mailUnreadHints - 1) .. " more)") or ""
+            warning = string.format("Unread mail pending on %s%s - open mailbox to settle cleared AH listings",
+                tostring(uh.charShort or uh.char or ""), more)
+        end
+    end
     UI.banner:SetShown(warning ~= nil); UI.banner.label:SetText(warning or "")
     UI.resetBar:ClearAllPoints()
     UI.resetBar:SetPoint("TOPLEFT", 0, warning and -26 or 0)
@@ -3866,6 +3915,7 @@ function UI.Refresh(tab, container, status)
         view.faction:SetText("Faction: " .. tostring(db().anFaction or "All"))
         if UI.detailKey and view.detail and view.detail:IsShown() then UI.ShowItemDetail(UI.detailKey) end
     elseif tab == "an_portfolio" then
+        warning = notice("an_portfolio", data)
         local pMode = db().anPortfolioView or "breakdown"
         local showSummaryTop = (pMode ~= "inventory")
         for _, card in ipairs(view.kpis or {}) do card:SetShown(showSummaryTop) end
@@ -3876,8 +3926,13 @@ function UI.Refresh(tab, container, status)
                 view.kpis[i].value:SetText(money(data[key]))
                 if view.kpis[i].sub then view.kpis[i].sub:SetText(selectedLabel(PORTFOLIO_VIEWS, pMode)) end
             end
-            view.kpis[3].tip = string.format("Bags: %s | Bank: %s | Mail: %s | Gear: %s\nSoulbound and equipped items are valued at vendor sell price.",
+            local invTip = string.format("Bags: %s | Bank: %s | Mail: %s | Gear: %s\nSoulbound and equipped items are valued at vendor sell price.",
                 money(data.latestBags or 0), money(data.latestBank or 0), money(data.latestMail or 0), money(data.latestGear or 0))
+            if type(data.mailOverflow) == "table" and #data.mailOverflow > 0 then
+                local ov = data.mailOverflow[1]
+                invTip = invTip .. string.format("\nMailbox overflow (%d/%d shown) on %s.", tonumber(ov.visible) or 0, tonumber(ov.total) or 0, tostring(ov.charShort or ov.char or ""))
+            end
+            view.kpis[3].tip = invTip
             if (data.latestListedAsk or 0) > 0 then
                 view.kpis[4].tip = string.format("Est. Market Value: %s | Your Listed Ask: %s\nAuctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth.",
                     money(data.latestListed or 0), money(data.latestListedAsk or 0))
@@ -3903,6 +3958,8 @@ function UI.Refresh(tab, container, status)
                     qty = cat.catKey ~= "gold" and (cat.unitCount or 0) or nil,
                     basis = basisSummary, total = cat.total or 0,
                     rawAskTotal = cat.rawAskTotal,
+                    mailOverflow = (cat.catKey == "mail") and data.mailOverflow or nil,
+                    mailUnreadHints = (cat.catKey == "mail") and data.mailUnreadHints or nil,
                     sharePct = (data.latestTotal or 0) > 0 and ((cat.total or 0) / grand) or nil,
                     rowIndex = #flat + 1,
                 }

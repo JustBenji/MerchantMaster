@@ -141,6 +141,8 @@ local ws3={
     pendingMailTakeQueue={}, maxPendingMailTake=16,
     pendingPostQueue={}, maxPendingPosts=64,
     ahSessionID=0, ownedPrimeScheduled=false, ownedQueriedInSession=false, ownedUpdatedInSession=false, canceledInSession=false,
+    ownedPrimeWanted=false, ownedPrimeWaitingThrottle=false, ownedPrimeAttempts=0, lastPrimeAttemptMono=nil, ownedPrimeTimerGen=0,
+    ownedCapturedAtByChar={},
     trainerCache={}, recentAHBids={},
     pendingCancels={}, liveSoldNoticeTime={}, mailCache={},
     pendingBuyerInvoices={}, pendingSellerMail={},
@@ -158,6 +160,14 @@ Capture._pendingPostQueue=ws3.pendingPostQueue
 Capture.auctionCache=ws3.auctionCache
 Capture.pendingCancels=ws3.pendingCancels
 Capture.liveSoldNoticeTime=ws3.liveSoldNoticeTime
+function ws3.nowMono()
+    local fn=_G.GetTime
+    if type(fn)=="function" then
+        local ok,v=pcall(fn)
+        if ok and not hasSecret(v) and tonumber(v) then return tonumber(v) end
+    end
+    return nowSec()
+end
 function ws3.prunePendingCancels(now,cap)
     now=now or nowSec()
     local count,oldestKey,oldestAt=0,nil,nil
@@ -924,7 +934,12 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
                 ns.Inventory.OnAuctionSettled(char,id,qty,"AH_EXPIRE",m.mailArrivedAt or row.time or now)
             end
         end
-        if row or settled or handled then m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder; m.slotSig=m.slotSig or mailSlotSig(char,m); seen[fp]={exp=now+31*86400,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache}; m.fingerprint=fp; ws3.mailCache[index]=m end
+        if row or settled or handled then
+            if id and id>0 and ns.Inventory and ns.Inventory.DeductAHReturnMail then
+                ns.Inventory.DeductAHReturnMail(char,id,qty,cancel and "AH_CANCEL" or "AH_EXPIRE",{closedAtAH=(cancel and not matched)})
+            end
+            m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder; m.slotSig=m.slotSig or mailSlotSig(char,m); seen[fp]={exp=now+31*86400,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache}; m.fingerprint=fp; ws3.mailCache[index]=m
+        end
     end
 end
 local function sellerMailCleared(p)
@@ -963,9 +978,15 @@ local function confirmSellerMail(direct,beforeCall)
                 local m=p.m; m.consumed=true; m.consumedOrder=(Capture._mailConsumedSeq or 0)+1; Capture._mailConsumedSeq=m.consumedOrder
                 m.fingerprint=p.fp
                 db().seenMail[p.fp]={exp=nowSec()+31*86400,base=p.base,ord=p.ord,batchCount=p.batchCount}
+                local sellChar=Store.CurrentCharAndEcon()
+                local settledSold=false
+                local arrivedTs=p.mailArrivedAt or (p.m and p.m.mailArrivedAt) or row.time or nowSec()
                 if p.id and p.id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
-                    local sellChar=Store.CurrentCharAndEcon()
-                    ns.Inventory.OnAuctionSettled(sellChar,p.id,p.qty,"AH_SELL",p.mailArrivedAt or (p.m and p.m.mailArrivedAt) or row.time or nowSec())
+                    local chg=ns.Inventory.OnAuctionSettled(sellChar,p.id,p.qty,"AH_SELL",arrivedTs)
+                    settledSold=(chg==true)
+                end
+                if ns.Inventory and ns.Inventory.DeductAHMailGold then
+                    ns.Inventory.DeductAHMailGold(sellChar,p.cash,p.id,p.qty,{preSnapshot=(not settledSold),arrivedAt=arrivedTs})
                 end
             end
         end
@@ -1495,7 +1516,7 @@ cacheMail=function(identityOnly,rejectEmpty)
     local hasUnreadable=false
     local hasSubjectPending=false
     local totalNum=tonumber(total) or count
-    local ownership={names={},items={},itemIDs={},inboxPlayerMoney=0,visibleInbox=count,totalInbox=totalNum,paginated=(totalNum>count)}; local ownershipComplete=true; local ownershipRecords={}
+    local ownership={names={},items={},itemIDs={},inboxPlayerMoney=0,inboxAHSellerMoney=0,ahSellerQty={},ahSellerGoldByItem={},ahSellerUnresolvedGold=0,ahSellerMailEntries={},ahReturnMail={},ahExpiredMail={},ahCanceledMail={},visibleInbox=count,totalInbox=totalNum,paginated=(totalNum>count)}; local ownershipComplete=true; local ownershipRecords={}
     for i=1,count do
         local m=readMail(i,nil,identityOnly)
         if not m then
@@ -1512,8 +1533,48 @@ cacheMail=function(identityOnly,rejectEmpty)
         else
             local codNum=tonumber(m.cod)
             local moneyNum=tonumber(m.money) or 0
+            local daysNum=tonumber(m.daysLeft)
+            local mailAgeSec=(daysNum~=nil and daysNum==daysNum and daysNum<30) and math.max(0,(30-daysNum)*86400) or 0
+            local withinLotWindow=(daysNum==nil or mailAgeSec<=53*3600)
+            local mArrived=tonumber(m.mailArrivedAt) or ((daysNum~=nil and daysNum==daysNum and daysNum<30) and math.floor(now-mailAgeSec) or now)
             if (m.hasItem==true or (tonumber(m.hasItem) or 0)>0) and (not next(m.items or {}) or codNum==nil) then ownershipComplete=false end
-            if moneyNum>0 and codNum~=nil and codNum==0
+            if (m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice") and moneyNum>0 and (codNum==nil or codNum==0) then
+                ownership.inboxAHSellerMoney=ownership.inboxAHSellerMoney+moneyNum
+                local sName=(type(m.itemName)=="string" and not isRetrievingText(m.itemName)) and (m.itemName:match("^%s*(.-)%s*$") or "") or ""
+                if sName=="" then
+                    local parsed=parseSoldSubject(m.subject)
+                    if parsed and parsed~="" then sName=parsed end
+                end
+                local sID=(sName~="" and Store.ResolveItemIDByName) and Store.ResolveItemIDByName(char,sName) or 0
+                if (not sID or sID<=0) and sName~="" then
+                    local stripped=sName:match("^(.-)%s*%((%d+)%)%s*$") or sName:match("^(.-)%s+[xX](%d+)%s*$")
+                    if stripped then
+                        stripped=stripped:gsub("%s+$","")
+                        if stripped~="" and stripped~=sName and Store.ResolveItemIDByName then
+                            local rid=Store.ResolveItemIDByName(char,stripped)
+                            if rid and rid>0 then sID=rid end
+                        end
+                    end
+                end
+                if (not sID or sID<=0) and Store.ResolveItemIDByName then
+                    local subjNm=parseSoldSubject(m.subject)
+                    if subjNm and subjNm~="" and subjNm~=sName then
+                        local sid=Store.ResolveItemIDByName(char,subjNm)
+                        if sid and sid>0 then sID=sid end
+                    end
+                end
+                local resolvedID=(sID and sID>0) and sID or 0
+                if resolvedID>0 then
+                    ownership.ahSellerGoldByItem[resolvedID]=(ownership.ahSellerGoldByItem[resolvedID] or 0)+moneyNum
+                    if withinLotWindow then
+                        local sq=math.max(1,posNum(m.count,m.attachedCount) or 1)
+                        ownership.ahSellerQty[resolvedID]=(ownership.ahSellerQty[resolvedID] or 0)+sq
+                    end
+                else
+                    ownership.ahSellerUnresolvedGold=ownership.ahSellerUnresolvedGold+moneyNum
+                end
+                ownership.ahSellerMailEntries[#ownership.ahSellerMailEntries+1]={itemID=resolvedID,money=moneyNum,arrivedAt=mArrived}
+            elseif moneyNum>0 and codNum~=nil and codNum==0
                 and (m.invoiceType==nil or m.invoiceType=="")
                 and m.sender~="Auction House"
                 and not parseOutbidSubject(m.subject) then
@@ -1523,6 +1584,39 @@ cacheMail=function(identityOnly,rejectEmpty)
                 for id,qty in pairs(m.items or {}) do ownership.items[id]=(ownership.items[id] or 0)+qty end
                 for name,qty in pairs(m.names or {}) do ownership.names[name]=(ownership.names[name] or 0)+qty end
                 for name,id in pairs(m.itemIDs or {}) do ownership.itemIDs[name]=id end
+                if withinLotWindow and not m.subjectPending and m.invoiceType~="seller" and m.invoiceType~="seller_temp_invoice" then
+                    local subjRaw=type(m.subject)=="string" and m.subject or ""
+                    local subjLow=string.lower(subjRaw)
+                    local isAHSender=(m.sender=="Auction House") or (type(_G.AUCTION_HOUSE_MAIL_SENDER)=="string" and m.sender==_G.AUCTION_HOUSE_MAIL_SENDER)
+                    local nonPlayerReturn=(m.wasReturned~=true and m.wasReturned~=1) and (m.sender==nil or m.sender=="" or m.canReply==false or m.canReply==0)
+                    local isAHExp,isAHCan=false,false
+                    if isAHSender then
+                        if subjLow:find("expir",1,true)~=nil then isAHExp=true end
+                        if subjLow:find("cancel",1,true)~=nil then isAHCan=true end
+                    end
+                    if not isAHExp and (isAHSender or nonPlayerReturn) and type(_G.AUCTION_EXPIRED_MAIL_SUBJECT)=="string" then
+                        local ep=string.lower(_G.AUCTION_EXPIRED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_EXPIRED_MAIL_SUBJECT)
+                        if ep~="" and subjLow:sub(1,#ep)==ep then isAHExp=true end
+                    end
+                    if not isAHCan and (isAHSender or nonPlayerReturn) and type(_G.AUCTION_REMOVED_MAIL_SUBJECT)=="string" then
+                        local rp=string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT)
+                        if rp~="" and subjLow:sub(1,#rp)==rp then isAHCan=true end
+                    end
+                    if isAHExp or isAHCan then
+                        local dstMap=isAHCan and ownership.ahCanceledMail or ownership.ahExpiredMail
+                        if next(m.items or {})~=nil then
+                            for id,qty in pairs(m.items) do
+                                ownership.ahReturnMail[id]=(ownership.ahReturnMail[id] or 0)+qty
+                                dstMap[id]=(dstMap[id] or 0)+qty
+                            end
+                        elseif tonumber(m.attachedID) and tonumber(m.attachedID)>0 then
+                            local aid=tonumber(m.attachedID)
+                            local rq=math.max(1,posNum(m.attachedCount,m.count) or 1)
+                            ownership.ahReturnMail[aid]=(ownership.ahReturnMail[aid] or 0)+rq
+                            dstMap[aid]=(dstMap[aid] or 0)+rq
+                        end
+                    end
+                end
             end
             ownershipRecords[i]=m
             if m.subjectPending then
@@ -3858,6 +3952,16 @@ function Capture.ValueListedLots(h,hostDB,charEcon,activeEcon,lotsByItem,opts)
     end
     return totalVal,totalAsk,rows
 end
+function Capture.ValueCharListed(h,hostDB,charEcon,activeEcon,char,opts)
+    local nowTs=(type(opts)=="table" and tonumber(opts.now)) or nowSec()
+    local lotsByItem
+    if ns.Inventory and type(ns.Inventory.GetEffectiveListedLots)=="function" then
+        lotsByItem=ns.Inventory.GetEffectiveListedLots(char,nowTs)
+    else
+        lotsByItem=Store.Lots(char)
+    end
+    return Capture.ValueListedLots(h,hostDB,charEcon,activeEcon,lotsByItem,opts)
+end
 function Capture.CollectCharEntries(h,hostDB,charTbl)
     local entries={}
     local function push(catKey,srcTbl,boundTbl)
@@ -3959,7 +4063,7 @@ function Capture.QueueWealthSnapshot(opts)
     end
     if #batch>0 then batches[#batches+1]=batch end
     local todayKey=Store.DayKey()
-    local parts={char,charEcon,tostring(money()),todayKey,tostring(Store.accountingVersion or 0),tostring(priceVersion),tostring(hostDB.priceSource),tostring(hostDB.lastRefreshAt)}
+    local parts={char,charEcon,tostring(money()),todayKey,tostring(Store.accountingVersion or 0),tostring(ns.Inventory and ns.Inventory.version or 0),tostring(priceVersion),tostring(hostDB.priceSource),tostring(hostDB.lastRefreshAt)}
     for _,e in ipairs(allEntries) do parts[#parts+1]=table.concat({tostring(e.cat),tostring(e.id),tostring(e.qty),tostring(e.bound)},":") end
     table.sort(parts)
     local inputSignature=table.concat(parts,"|")
@@ -4015,7 +4119,7 @@ function Capture.QueueWealthSnapshot(opts)
             active = (h.DetectActiveEconomy and h.DetectActiveEconomy()) or charEcon
         end
         local okL,errL=Capture.WithCharEconomy(h,hostDB,charEcon,function()
-            local totalVal,_,rows=Capture.ValueListedLots(h,hostDB,charEcon,active,Store.Lots(char))
+            local totalVal,_,rows=Capture.ValueCharListed(h,hostDB,charEcon,active,char)
             listed=totalVal
             detailCats.listed=rows
         end,wealthEvalBank)
@@ -4339,7 +4443,8 @@ do
                 st.staticItems = math.floor(finNum(ls.items) + 0.5)
             end
 
-            for itemID, lots in pairs(Store.Lots(c)) do
+            local effListedLots=(ns.Inventory and type(ns.Inventory.GetEffectiveListedLots)=="function" and ns.Inventory.GetEffectiveListedLots(c,now)) or Store.Lots(c)
+            for itemID, lots in pairs(effListedLots) do
                 if type(lots) == "table" then
                     for _, lot in ipairs(lots) do
                         if type(lot) == "table" then
@@ -5306,48 +5411,139 @@ function Capture.ResetOwnedAuctionsSession()
     ws3.ownedQueriedInSession=false
     ws3.ownedUpdatedInSession=false
     ws3.canceledInSession=false
+    ws3.ownedPrimeWanted=false
+    ws3.ownedPrimeWaitingThrottle=false
+    ws3.ownedPrimeAttempts=0
+    ws3.lastPrimeAttemptMono=nil
+    ws3.ownedPrimeTimerGen=(ws3.ownedPrimeTimerGen or 0)+1
+end
+function ws3.scheduleOwnedPrimeTimer(session,delay,isRetry,fromThrottleEvent)
+    ws3.ownedPrimeScheduled=true
+    ws3.ownedPrimeTimerGen=(ws3.ownedPrimeTimerGen or 0)+1
+    local gen=ws3.ownedPrimeTimerGen
+    after(delay,function()
+        if (ws3.ownedPrimeTimerGen or 0)~=gen then return end
+        ws3.ownedPrimeScheduled=false
+        ws3.runOwnedPrimeAttempt(session,isRetry,fromThrottleEvent)
+    end)
+end
+function ws3.runOwnedPrimeAttempt(session,isRetry,fromThrottleEvent)
+    if not ready() or (ws3.ahSessionID or 0)~=session or ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+        return
+    end
+    local ahFrame=_G.AuctionHouseFrame
+    local ahShown=ahFrame and ahFrame.IsShown and ahFrame:IsShown()
+    if hasSecret(ahShown) or ahShown~=true then
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+        return
+    end
+    local curAH=_G.C_AuctionHouse
+    if not curAH or type(curAH.QueryOwnedAuctions)~="function" then
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+        return
+    end
+    local h=H()
+    local cancelEng=h and h.AHCancelEngine
+    local cSt=cancelEng and type(cancelEng.GetState)=="function" and cancelEng.GetState() or nil
+    if type(cSt)=="table" and (cSt.ownedLoaded==true or (tonumber(cSt.lastOwnedQueryAt) or 0)>0) then
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+        return
+    end
+    local nowM=ws3.nowMono()
+    if isRetry and not fromThrottleEvent and ws3.lastPrimeAttemptMono~=nil and nowM<=ws3.lastPrimeAttemptMono then
+        return
+    end
+    if (ws3.ownedPrimeAttempts or 0)>=6 then
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+        return
+    end
+    ws3.lastPrimeAttemptMono=nowM
+    ws3.ownedPrimeAttempts=(ws3.ownedPrimeAttempts or 0)+1
+    if type(curAH.IsThrottledMessageSystemReady)=="function" then
+        local okR,isReady=pcall(curAH.IsThrottledMessageSystemReady)
+        if not okR or hasSecret(isReady) or isReady~=true then
+            ws3.ownedPrimeWaitingThrottle=true
+            if ws3.ownedPrimeAttempts<6 then
+                ws3.scheduleOwnedPrimeTimer(session,2.0,true,false)
+            end
+            return
+        end
+    end
+    ws3.ownedPrimeWaitingThrottle=false
+    local busy=(h and h.app and h.app._ahBuyingMode==true) or false
+    if not busy then
+        local ms=h and h.MarketScan
+        if ms then
+            local msSt=type(ms.GetState)=="function" and ms.GetState() or nil
+            if type(msSt)=="table" and msSt.active then busy=true end
+            if not busy and type(ms.HasActiveBagScan)=="function" and ms.HasActiveBagScan() then busy=true end
+        end
+    end
+    if not busy and h and h.AHChannel and type(h.AHChannel.IsBusy)=="function" and h.AHChannel.IsBusy() then
+        busy=true
+    end
+    if not busy and type(cSt)=="table" and (cSt.scanning or cSt.pendingOwnedRefresh) then
+        busy=true
+    end
+    if busy then
+        if ws3.ownedPrimeAttempts<6 then
+            local delays={1.5,3.0,5.0}
+            local delay=delays[math.min(ws3.ownedPrimeAttempts,#delays)] or 5.0
+            ws3.scheduleOwnedPrimeTimer(session,delay,true,false)
+        else
+            ws3.ownedPrimeWanted=false
+        end
+        return
+    end
+    if ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then
+        ws3.ownedPrimeWanted=false
+        return
+    end
+    ws3.ownedQueriedInSession=true
+    ws3.ownedPrimeWanted=false
+    local okQ=pcall(curAH.QueryOwnedAuctions,{})
+    if not okQ then
+        ws3.ownedQueriedInSession=false
+    end
 end
 function Capture.PrimeOwnedAuctionsQuery()
     if ws3.ownedPrimeScheduled or ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then return false end
     local ah=_G.C_AuctionHouse
     if not ah or type(ah.QueryOwnedAuctions)~="function" then return false end
-    ws3.ownedPrimeScheduled=true
+    ws3.ownedPrimeWanted=true
     local session=ws3.ahSessionID or 0
-    after(0.25,function()
-        ws3.ownedPrimeScheduled=false
-        if not ready() or (ws3.ahSessionID or 0)~=session or ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then return end
-        local ahFrame=_G.AuctionHouseFrame
-        local ahShown=ahFrame and ahFrame.IsShown and ahFrame:IsShown()
-        if hasSecret(ahShown) or ahShown~=true then return end
-        local curAH=_G.C_AuctionHouse
-        if not curAH or type(curAH.QueryOwnedAuctions)~="function" then return end
-        if type(curAH.IsThrottledMessageSystemReady)=="function" then
-            local okR,isReady=pcall(curAH.IsThrottledMessageSystemReady)
-            if not okR or hasSecret(isReady) or isReady~=true then return end
-        end
-        local h=H()
-        if h and h.app and h.app._ahBuyingMode then return end
-        local ms=h and h.MarketScan
-        if ms then
-            local msSt=type(ms.GetState)=="function" and ms.GetState() or nil
-            if type(msSt)=="table" and msSt.active then return end
-            if type(ms.HasActiveBagScan)=="function" and ms.HasActiveBagScan() then return end
-        end
-        if h and h.AHChannel and type(h.AHChannel.IsBusy)=="function" and h.AHChannel.IsBusy() then return end
-        local cancelEng=h and h.AHCancelEngine
-        local cSt=cancelEng and type(cancelEng.GetState)=="function" and cancelEng.GetState() or nil
-        if type(cSt)=="table" and (cSt.pendingOwnedRefresh or cSt.ownedLoaded or cSt.scanning or (tonumber(cSt.lastOwnedQueryAt) or 0)>0) then return end
-        if ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then return end
-        ws3.ownedQueriedInSession=true
-        pcall(curAH.QueryOwnedAuctions,{})
-    end)
+    ws3.scheduleOwnedPrimeTimer(session,0.25,false,false)
     return true
 end
 handlers.AUCTION_HOUSE_SHOW=function()
     Capture.PrimeOwnedAuctionsQuery()
 end
+handlers.AUCTION_HOUSE_THROTTLED_SYSTEM_READY=function()
+    if not ws3.ownedPrimeWanted or not ws3.ownedPrimeWaitingThrottle then return end
+    if ws3.ownedQueriedInSession or ws3.ownedUpdatedInSession then
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+        return
+    end
+    ws3.ownedPrimeWaitingThrottle=false
+    local session=ws3.ahSessionID or 0
+    ws3.scheduleOwnedPrimeTimer(session,0.15,true,true)
+end
 handlers.AUCTION_HOUSE_CLOSED=function()
     Capture.ResetOwnedAuctionsSession()
+    local hClosed=H()
+    local cancelEng=hClosed and hClosed.AHCancelEngine
+    local cSt=cancelEng and type(cancelEng.GetState)=="function" and cancelEng.GetState() or nil
+    if cancelEng and type(cancelEng.OnAuctionHouseClosed)=="function"
+        and type(cSt)=="table" and (cSt.ownedLoaded or (tonumber(cSt.lastOwnedQueryAt) or 0)>0) then
+        pcall(cancelEng.OnAuctionHouseClosed)
+    end
     ws3.pendingCommodity=nil; ws3.pendingBid=nil
     for i=#ws3.pendingPostQueue,1,-1 do
         if isPendingPostAwaitingConfirm(ws3.pendingPostQueue[i]) then
@@ -5380,6 +5576,87 @@ local function hasCollectableAHMail()
     end
     return false
 end
+function ws3.hasRecentUnsettledSaleNotice(char,windowSec,refNow)
+    if type(char)~="string" or char=="" then return false end
+    local notices=ws3.liveSoldNoticeTime
+    if type(notices)~="table" or next(notices)==nil then return false end
+    local nowTs=tonumber(refNow) or nowSec()
+    local win=tonumber(windowSec) or 3900
+    local openLots=Store.Lots and Store.Lots(char) or nil
+    if type(openLots)~="table" or next(openLots)==nil then return false end
+    local openByID,openNames={},{}
+    for rawID,lotList in pairs(openLots) do
+        local nid=tonumber(rawID)
+        if nid and nid>0 and type(lotList)=="table" then
+            for _,lot in ipairs(lotList) do
+                if type(lot)=="table" and (tonumber(lot.qty) or 0)>0 then
+                    local pAt=tonumber(lot.postedAt) or 0
+                    if pAt<=0 or nowTs<=0 or (nowTs-pAt)<=52*3600 then
+                        openByID[nid]=true
+                        if type(lot.name)=="string" and lot.name~="" then openNames[lot.name]=true end
+                        if type(lot.baseName)=="string" and lot.baseName~="" then openNames[lot.baseName]=true end
+                        local mName=Model and Model.ItemName and Model.ItemName(nid) or nil
+                        if type(mName)=="string" and mName~="" then openNames[mName]=true end
+                    end
+                end
+            end
+        end
+    end
+    if next(openByID)==nil then return false end
+    for soldName,at in pairs(notices) do
+        local ts=tonumber(at) or 0
+        if ts>0 and (nowTs-ts)>=0 and (nowTs-ts)<win then
+            if openNames[soldName] then return true end
+            local rid=Store.ResolveItemIDByName and Store.ResolveItemIDByName(char,soldName) or 0
+            if rid and rid>0 and openByID[rid] then return true end
+        end
+    end
+    return false
+end
+Capture.HasRecentUnsettledSaleNotice=ws3.hasRecentUnsettledSaleNotice
+function Capture.ReconcileCleanMailboxCommit(char,snapshot)
+    if type(char)~="string" or char=="" or type(snapshot)~="table" then return 0 end
+    if snapshot.partial==true or snapshot.paginated==true or snapshot.mailPaginated==true then return 0 end
+    if (tonumber(snapshot.inboxAHSellerMoney) or 0)>0 then return 0 end
+    if type(snapshot.ahSellerQty)=="table" and next(snapshot.ahSellerQty)~=nil then return 0 end
+    if type(snapshot.ahReturnMail)=="table" and next(snapshot.ahReturnMail)~=nil then return 0 end
+    if hasCollectableAHMail() then return 0 end
+    if ws3.hasRecentUnsettledSaleNotice(char,3900) then return 0 end
+    local root=db()
+    local oa=type(root)=="table" and type(root.ownedAuctions)=="table" and root.ownedAuctions[char] or nil
+    if type(oa)~="table" then return 0 end
+    local hadNewMailBefore=(oa.hadNewMail==true)
+    oa.hadNewMail=nil
+    if hadNewMailBefore and ns.Inventory then
+        ns.Inventory.version=(ns.Inventory.version or 1)+1
+        if ns.Inventory.NotifyOwnershipChange then ns.Inventory.NotifyOwnershipChange("ownership") end
+    end
+    local capturedAt=ws3.ownedCapturedAtByChar and ws3.ownedCapturedAtByChar[char] or nil
+    local oaAt=tonumber(oa.updatedAt) or 0
+    if not capturedAt or oaAt<=0 or capturedAt~=oaAt then return 0 end
+    if #ws3.pendingPostQueue>0 or (ws3.lastConfirmedPost and nowSec()-ws3.lastConfirmedPost.at<=30) then return 0 end
+    local activeIDs,counts={},{}
+    if type(oa.byAuctionID)=="table" then
+        for aid,entry in pairs(oa.byAuctionID) do
+            if type(entry)=="table" and (entry.status==nil or entry.status==0 or entry.status==1) then
+                activeIDs[tonumber(aid) or aid]=true
+            end
+        end
+    end
+    if type(oa.active)=="table" then
+        for id,q in pairs(oa.active) do
+            local nid=tonumber(id)
+            if nid and nid>0 and (tonumber(q) or 0)>0 then counts[nid]=(counts[nid] or 0)+tonumber(q) end
+        end
+    end
+    if type(oa.soldPending)=="table" then
+        for id,q in pairs(oa.soldPending) do
+            local nid=tonumber(id)
+            if nid and nid>0 and (tonumber(q) or 0)>0 then counts[nid]=(counts[nid] or 0)+tonumber(q) end
+        end
+    end
+    return Store.PruneMissingLots and Store.PruneMissingLots(char,activeIDs,counts,oaAt-60) or 0
+end
 function Capture.SyncOwnedAuctions(preList,preCount)
     local ah=_G.C_AuctionHouse
     if not preList and (not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo) then return 0 end
@@ -5388,6 +5665,11 @@ function Capture.SyncOwnedAuctions(preList,preCount)
     local hasNewMail=_G.HasNewMail and _G.HasNewMail()
     if hasSecret(hasNewMail) then return 0 end
     if (not Capture.visitedMailboxThisSession and hasNewMail~=false) or hasNewMail==true or hasCollectableAHMail() then return 0 end
+    local char=Store.CurrentCharAndEcon()
+    local root=db()
+    local invChar=type(root)=="table" and type(root.inventory)=="table" and root.inventory[char] or nil
+    if type(invChar)=="table" and invChar.mailPaginated==true then return 0 end
+    if ws3.hasRecentUnsettledSaleNotice(char,3900) then return 0 end
     local n=preCount
     if n==nil then n=ah and ah.GetNumOwnedAuctions and ah.GetNumOwnedAuctions() end
     if n==nil or hasSecret(n) then return 0 end
@@ -5405,7 +5687,6 @@ function Capture.SyncOwnedAuctions(preList,preCount)
             end
         end
     end
-    local char=Store.CurrentCharAndEcon()
     return Store.PruneMissingLots and Store.PruneMissingLots(char,activeIDs,counts,nowSec()-60) or 0
 end
 local function ownedAuctionName(info)
@@ -5468,6 +5749,12 @@ function ws3.captureOwnedAuctionsSnapshot(fromOwnedEvent,preList,preCount)
     if n==0 and not fromOwnedEvent then return false end
     local activeMap,soldPendingMap,byAuctionID={},{},{}
     local resolvedRows=0
+    local soldPendingGold=0
+    local soldPendingGoldByItem={}
+    local h=H()
+    local char,econ=Store.CurrentCharAndEcon()
+    local cut=(h and type(h.GetDynamicAHCut)=="function" and posNum(h.GetDynamicAHCut(econ))) or 0.05
+    if cut>=0.99 then cut=0.05 end
     for i=1,n do
         local info=preList and preList[i] or ah.GetOwnedAuctionInfo(i)
         if hasSecret(info) then return false end
@@ -5479,15 +5766,25 @@ function ws3.captureOwnedAuctionsSnapshot(fromOwnedEvent,preList,preCount)
                 local qty=tonumber(info.quantity) or 1
                 local st=tonumber(info.status) or 0
                 if qty>0 then
+                    local payout=nil
                     if st==1 then
                         soldPendingMap[id]=(soldPendingMap[id] or 0)+qty
+                        local buyoutAmt=(not hasSecret(info.buyoutAmount)) and posNum(info.buyoutAmount) or nil
+                        local bidAmt=(not hasSecret(info.bidAmount)) and posNum(info.bidAmount) or nil
+                        local unitAmt=(not hasSecret(info.unitPrice)) and posNum(info.unitPrice) or nil
+                        local rawGross=buyoutAmt or bidAmt or ((unitAmt or 0)*qty)
+                        if rawGross and rawGross>0 then
+                            payout=math.floor(rawGross*(1-cut)+0.5)
+                            soldPendingGold=soldPendingGold+payout
+                            soldPendingGoldByItem[id]=(soldPendingGoldByItem[id] or 0)+payout
+                        end
                     elseif st==0 or info.status==nil then
                         activeMap[id]=(activeMap[id] or 0)+qty
                     end
                     if info.auctionID~=nil then
                         local naid=tonumber(info.auctionID)
                         if naid and naid>0 then
-                            byAuctionID[naid]={itemID=id,qty=qty,status=st}
+                            byAuctionID[naid]={itemID=id,qty=qty,status=st,payout=(st==1 and payout and payout>0) and payout or nil}
                         end
                     end
                 end
@@ -5496,16 +5793,31 @@ function ws3.captureOwnedAuctionsSnapshot(fromOwnedEvent,preList,preCount)
     end
     if n>0 and resolvedRows~=n then return false end
     if ns.Inventory and ns.Inventory.AcceptOwnedAuctionsSnapshot then
-        local char,econ=Store.CurrentCharAndEcon()
         local allowEmpty=(n==0 and (ws3.ownedQueriedInSession==true or ws3.canceledInSession==true))
-        ns.Inventory.AcceptOwnedAuctionsSnapshot(char,econ,activeMap,soldPendingMap,byAuctionID,nowSec(),{allowEmpty=allowEmpty})
+        local hasNewMail=_G.HasNewMail and _G.HasNewMail()
+        if hasSecret(hasNewMail) then hasNewMail=nil end
+        local hadNewMail=(hasNewMail~=false or hasCollectableAHMail()) or nil
+        local stamp=nowSec()
+        local snap,snapChanged=ns.Inventory.AcceptOwnedAuctionsSnapshot(char,econ,activeMap,soldPendingMap,byAuctionID,stamp,{
+            allowEmpty=allowEmpty,
+            soldPendingGold=soldPendingGold,
+            soldPendingGoldByItem=soldPendingGoldByItem,
+            hadNewMail=hadNewMail,
+        })
         if n==0 and not allowEmpty then return false end
+        if snap and snap.updatedAt then
+            ws3.ownedCapturedAtByChar=ws3.ownedCapturedAtByChar or {}
+            ws3.ownedCapturedAtByChar[char]=snap.updatedAt
+        end
+        if snapChanged==true then
+            if Store.UpdateTodayListedSnap then Store.UpdateTodayListedSnap(char) end
+            dirtySnapshot()
+        end
         return true
     end
     return false
 end
 handlers.OWNED_AUCTIONS_UPDATED=function()
-    ws3.ownedUpdatedInSession=true
     local ah=_G.C_AuctionHouse
     local rawList,rawCount=nil,nil
     if ah and ah.GetNumOwnedAuctions and ah.GetOwnedAuctionInfo then
@@ -5622,7 +5934,11 @@ handlers.OWNED_AUCTIONS_UPDATED=function()
         local aid=latestOwnedID(ws3.lastConfirmedPost.itemID,usedIDs)
         if aid then bindPostAuctionID(ws3.lastConfirmedPost,aid) end
     end
-    ws3.captureOwnedAuctionsSnapshot(true,rawList,rawCount)
+    if ws3.captureOwnedAuctionsSnapshot(true,rawList,rawCount) then
+        ws3.ownedUpdatedInSession=true
+        ws3.ownedPrimeWanted=false
+        ws3.ownedPrimeWaitingThrottle=false
+    end
     Capture.SyncOwnedAuctions(rawList,rawCount)
 end
 handlers.AUCTION_CANCELED=function(id)
@@ -5634,8 +5950,11 @@ handlers.AUCTION_CANCELED=function(id)
     if p and nowSec()-p.at<=30 then appended=append("AH_CANCEL",p.itemID,p.qty,p.unitPrice or 0,-p.cost,"Auction House",{auctionID=p.auctionID or id,unitPrice=p.unitPrice}) end
     local invNotified=false
     if ns.Inventory then
+        local char=Store.CurrentCharAndEcon()
+        if appended and p and p.itemID and (tonumber(p.qty) or 0)>0 and ns.Inventory.RecordClosedCancelMail then
+            ns.Inventory.RecordClosedCancelMail(char,p.itemID,p.qty)
+        end
         if ns.Inventory.OnAuctionCanceled and id~=nil then
-            local char=Store.CurrentCharAndEcon()
             invNotified=ns.Inventory.OnAuctionCanceled(char,id)
         end
         if not appended and not invNotified and ns.Inventory.NotifyOwnershipChange then
@@ -5667,6 +5986,10 @@ handlers.CHAT_MSG_SYSTEM=function(msg)
             if count>=256 and oldestKey~=nil then ws3.liveSoldNoticeTime[oldestKey]=nil end
         end
         ws3.liveSoldNoticeTime[soldName]=now
+        if ns.Inventory then
+            ns.Inventory.version=(ns.Inventory.version or 1)+1
+        end
+        if Model and Model.Invalidate then Model.Invalidate() end
     end
 end
 handlers.CLOSE_INBOX_ITEM=function(index,subIndex)
@@ -5718,6 +6041,7 @@ handlers.MAIL_SHOW=function()
                     h.app.orderFlow.OnAHTransitSettled(sid,sq)
                 end
             end
+            Capture.ReconcileCleanMailboxCommit(char,snapshot)
         end
     end
 end
@@ -6030,9 +6354,17 @@ handlers.MAIL_CLOSED=function()
     local observedEmpty=(Capture._mailObservedEmpty==true)
     Capture._mailObservedEmpty=nil
     if ns.Inventory then
+        local curChar=Store.CurrentCharAndEcon()
+        if observedEmpty then
+            local emptySnap={items={},visibleInbox=0,totalInbox=0,paginated=false,inboxPlayerMoney=0,inboxAHSellerMoney=0,ahSellerQty={},ahReturnMail={}}
+            if ns.Inventory.AcceptMailboxSnapshot then
+                ns.Inventory.AcceptMailboxSnapshot(emptySnap)
+            end
+            Capture.ReconcileCleanMailboxCommit(curChar,emptySnap)
+        end
         ns.Inventory.ScanCurrentChar({ skipGear = true })
         if observedEmpty and ns.Inventory.ReceiveTransitMail then
-            ns.Inventory.ReceiveTransitMail(Store.CurrentCharAndEcon(), {}, { fullScan = true, inboxPlayerMoney = 0, snapshotAt = nowSec() })
+            ns.Inventory.ReceiveTransitMail(curChar, {}, { fullScan = true, inboxPlayerMoney = 0, snapshotAt = nowSec() })
         end
         if ns.Inventory.NotifyOwnershipChange then ns.Inventory.NotifyOwnershipChange("ownership") end
     end
