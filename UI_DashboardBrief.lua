@@ -3842,141 +3842,179 @@ function Brief.Create(parent, opts)
         metaPill:SetVariant("neutral", metaText)
         fitBannerHeader()
 
-        local summary = Brief.ComputeAHSalesSummary(econKey, state.rangeKey, now)
-        local portfolio = readPortfolio(econKey, state.rangeKey)
-        local wealthSeries = Brief.BuildWealthChartSeries(state.wealthMode, state.rangeKey, econKey, portfolio, now)
-        local alerts = Brief.ComputeReagentPriceDrops(econKey, now, summary, opts.getPriceBank and opts.getPriceBank())
+        local function hydrateBriefNow()
+            local curPal = getPalette()
+            local summary = Brief.ComputeAHSalesSummary(econKey, state.rangeKey, now)
+            local portfolio = readPortfolio(econKey, state.rangeKey)
+            local wealthSeries = Brief.BuildWealthChartSeries(state.wealthMode, state.rangeKey, econKey, portfolio, now)
+            local alerts = Brief.ComputeReagentPriceDrops(econKey, now, summary, opts.getPriceBank and opts.getPriceBank())
 
-        state.summary = summary
-        state.portfolio = portfolio
-        state.wealthSeries = wealthSeries
-        state.effectiveWealthMode = wealthSeries.mode
-        state.alerts = alerts
-        state.pendingItemIDs = mergePendingSets(summary.pendingItemIDs, alerts and alerts._pendingItemIDs)
-        state.dirty = false
-        state.lastPriceRev = priceRev
-        state.lastCurrencyRev = currencyRev
-        state.lastRenderSig = (nowOverride == nil) and renderSig or nil
+            state.summary = summary
+            state.portfolio = portfolio
+            state.wealthSeries = wealthSeries
+            state.effectiveWealthMode = wealthSeries.mode
+            state.alerts = alerts
+            state.pendingItemIDs = mergePendingSets(summary.pendingItemIDs, alerts and alerts._pendingItemIDs)
+            state.dirty = false
+            state.lastPriceRev = priceRev
+            state.lastCurrencyRev = currencyRev
+            state.lastRenderSig = (nowOverride == nil) and renderSig or nil
 
-        -- Sync wealth toggle silently & dim Daily when < 2 daily snapshots exist
-        if state.wealthMode == "daily" and ((wealthSeries.dailyCount or 0) < 2) then
-            state.wealthMode = "hourly"
-        end
-        if wealthToggle and wealthToggle.SetActive then
-            wealthToggle:SetActive(wealthSeries.mode, true)
-        end
-        syncWealthToggleDailyState()
-
-        -- KPI 1: Today's Profit (Running, AH_SELL only)
-        kpiToday.valueFs:SetText(formatCopper(summary.todayProfit, true))
-        kpiToday._valueColorKey = summary.todayProfit > 0 and "accentGreen"
-            or (summary.todayProfit < 0 and "accentRed" or "text")
-        kpiToday.subFs:SetText(summary.todaySalesCount > 0
-            and format("%d AH %s today", summary.todaySalesCount, summary.todaySalesCount == 1 and "sale" or "sales")
-            or "No AH sales yet today")
-
-        -- KPI 2: Yesterday's Profit (AH_SELL only + % vs 7d completed-day avg)
-        kpiYesterday.valueFs:SetText(formatCopper(summary.yesterdayProfit, true))
-        kpiYesterday._valueColorKey = summary.yesterdayProfit > 0 and "accentGreen"
-            or (summary.yesterdayProfit < 0 and "accentRed" or "text")
-        if summary.yesterdayDeltaPct ~= nil then
-            kpiYesterday.subFs:SetText(format("%s vs 7d avg (%s)",
-                formatSignedPct(summary.yesterdayDeltaPct), formatCopper(summary.avg7dCompleted, false)))
-            kpiYesterday._subColorKey = (abs(summary.yesterdayDeltaPct) < 0.05) and "textSecondary"
-                or (summary.yesterdayDeltaPct > 0 and "accentGreen" or "accentRed")
-        else
-            kpiYesterday.subFs:SetText("No 7d avg")
-            kpiYesterday._subColorKey = "textMuted"
-        end
-
-        -- KPI 3: Total Wealth + 3-segment breakdown bar + 24h delta
-        local latestTotal = wealthSeries.latestTotal or portfolio.latestTotal or 0
-        local latestGold = safeNum(portfolio.latestGold, 0) or 0
-        local latestItems = safeNum(portfolio.latestItems, 0) or 0
-        local latestListed = safeNum(portfolio.latestListed, 0) or 0
-        if latestGold == 0 and latestItems == 0 and latestListed == 0 and latestTotal > 0 then
-            latestGold = latestTotal
-        end
-        kpiWealth.valueFs:SetText(formatCopper(latestTotal, false))
-        kpiWealth._valueColorKey = "text"
-        kpiWealth:SetWealthRatios(latestGold, latestItems, latestListed)
-        local gPct, iPct, lPct = computeWealthSplitPcts(latestGold, latestItems, latestListed)
-        state._wealthSplit = { g = gPct, i = iPct, l = lPct }
-        kpiWealth._subColorKey = (wealthSeries.change24h or 0) > 0 and "accentGreen"
-            or ((wealthSeries.change24h or 0) < 0 and "accentRed" or "textSecondary")
-
-        -- KPI 4: Best Item / Best Sale
-        kpiBest.titleFs:SetText("BEST AH ITEM (" .. tostring(state.rangeKey):upper() .. ")")
-        if summary.bestItem then
-            kpiBest.valueFs:SetText(tostring(summary.bestItem.name))
-            kpiBest._valueColorKey = "text"
-            kpiBest._subColorKey = (summary.bestItem.profit or 0) >= 0 and "accentGreen" or "accentRed"
-        else
-            kpiBest.valueFs:SetText("No AH sales")
-            kpiBest._valueColorKey = "textMuted"
-            kpiBest.subFs:SetText("Post & sell on AH to track")
-            kpiBest._subColorKey = "textMuted"
-        end
-        updateCompactKpiLabels()
-
-        for _, card in ipairs(view.kpis) do
-            card:PaintKpi(pal)
-        end
-
-        -- Left Chart: Profit Bar Chart
-        local profitTitle = (state.rangeKey == "24h")
-            and "AH Profit (Hourly)"
-            or ("Daily AH Profit (" .. tostring(state.rangeKey) .. ")")
-        local profitBarsInput = ((summary.rangeSalesCount or 0) > 0) and summary.profitBars or {}
-        profitChart:SetData(profitBarsInput, {
-            title = profitTitle,
-            preserveOrder = true,
-            summary = formatCopper(summary.rangeTotalProfit, true),
-        })
-
-        -- Right Chart: Wealth Line Chart (Hourly or Daily)
-        local wealthTitle
-        local isBackfillHourly = false
-        if wealthSeries.mode == "hourly" then
-            if wealthSeries.usedFallback then
-                wealthTitle = "Total Wealth (Hourly Est.)"
-            elseif wealthSeries.isBackfilled and not wealthSeries.hasLiveSnaps then
-                isBackfillHourly = true
-                local cwNow = safeNum(wealthChart and wealthChart.GetWidth and wealthChart:GetWidth(), 500) or 500
-                wealthTitle = (cwNow < 480) and "Total Wealth (Backfill)" or "Total Wealth (Hourly Backfill)"
-            else
-                wealthTitle = "Total Wealth (Hourly)"
+            -- Sync wealth toggle silently & dim Daily when < 2 daily snapshots exist
+            if state.wealthMode == "daily" and ((wealthSeries.dailyCount or 0) < 2) then
+                state.wealthMode = "hourly"
             end
-        else
-            wealthTitle = "Total Wealth (" .. tostring(state.rangeKey) .. ")"
-        end
-        wealthChart._backfillHourlyTitle = isBackfillHourly
-        local wealthChartChange = (wealthSeries.mode == "daily")
-            and (wealthSeries.rangeChange or 0)
-            or (wealthSeries.change24h or 0)
-        local wealthSumCol = resolveWealthSummaryColor(wealthSeries, pal)
-        wealthChart:SetData({
-            {
-                name = "Total Wealth",
-                points = wealthSeries.points,
-            },
-        }, {
-            title = wealthTitle,
-            preserveOrder = true,
-            summary = formatCopper(wealthChartChange, true),
-            summaryColor = wealthSumCol,
-            formatTooltip = formatWealthChartTooltip,
-        })
-        wealthChart._summaryColor = wealthSumCol
-        if wealthChart.summary then
-            setTextColor(wealthChart.summary, wealthSumCol)
-        end
-        decorateWealthChartHover(wealthChart)
-        anchorWealthChartHeader()
+            if wealthToggle and wealthToggle.SetActive then
+                wealthToggle:SetActive(wealthSeries.mode, true)
+            end
+            syncWealthToggleDailyState()
 
-        paintAlertsRows()
-        paintSalesRows()
-        paintBestRows()
+            -- KPI 1: Today's Profit (Running, AH_SELL only)
+            kpiToday.valueFs:SetText(formatCopper(summary.todayProfit, true))
+            kpiToday._valueColorKey = summary.todayProfit > 0 and "accentGreen"
+                or (summary.todayProfit < 0 and "accentRed" or "text")
+            kpiToday.subFs:SetText(summary.todaySalesCount > 0
+                and format("%d AH %s today", summary.todaySalesCount, summary.todaySalesCount == 1 and "sale" or "sales")
+                or "No AH sales yet today")
+
+            -- KPI 2: Yesterday's Profit (AH_SELL only + % vs 7d completed-day avg)
+            kpiYesterday.valueFs:SetText(formatCopper(summary.yesterdayProfit, true))
+            kpiYesterday._valueColorKey = summary.yesterdayProfit > 0 and "accentGreen"
+                or (summary.yesterdayProfit < 0 and "accentRed" or "text")
+            if summary.yesterdayDeltaPct ~= nil then
+                kpiYesterday.subFs:SetText(format("%s vs 7d avg (%s)",
+                    formatSignedPct(summary.yesterdayDeltaPct), formatCopper(summary.avg7dCompleted, false)))
+                kpiYesterday._subColorKey = (abs(summary.yesterdayDeltaPct) < 0.05) and "textSecondary"
+                    or (summary.yesterdayDeltaPct > 0 and "accentGreen" or "accentRed")
+            else
+                kpiYesterday.subFs:SetText("No 7d avg")
+                kpiYesterday._subColorKey = "textMuted"
+            end
+
+            -- KPI 3: Total Wealth + 3-segment breakdown bar + 24h delta
+            local latestTotal = wealthSeries.latestTotal or portfolio.latestTotal or 0
+            local latestGold = safeNum(portfolio.latestGold, 0) or 0
+            local latestItems = safeNum(portfolio.latestItems, 0) or 0
+            local latestListed = safeNum(portfolio.latestListed, 0) or 0
+            if latestGold == 0 and latestItems == 0 and latestListed == 0 and latestTotal > 0 then
+                latestGold = latestTotal
+            end
+            kpiWealth.valueFs:SetText(formatCopper(latestTotal, false))
+            kpiWealth._valueColorKey = "text"
+            kpiWealth:SetWealthRatios(latestGold, latestItems, latestListed)
+            local gPct, iPct, lPct = computeWealthSplitPcts(latestGold, latestItems, latestListed)
+            state._wealthSplit = { g = gPct, i = iPct, l = lPct }
+            kpiWealth._subColorKey = (wealthSeries.change24h or 0) > 0 and "accentGreen"
+                or ((wealthSeries.change24h or 0) < 0 and "accentRed" or "textSecondary")
+
+            -- KPI 4: Best Item / Best Sale
+            kpiBest.titleFs:SetText("BEST AH ITEM (" .. tostring(state.rangeKey):upper() .. ")")
+            if summary.bestItem then
+                kpiBest.valueFs:SetText(tostring(summary.bestItem.name))
+                kpiBest._valueColorKey = "text"
+                kpiBest._subColorKey = (summary.bestItem.profit or 0) >= 0 and "accentGreen" or "accentRed"
+            else
+                kpiBest.valueFs:SetText("No AH sales")
+                kpiBest._valueColorKey = "textMuted"
+                kpiBest.subFs:SetText("Post & sell on AH to track")
+                kpiBest._subColorKey = "textMuted"
+            end
+            updateCompactKpiLabels()
+
+            for _, card in ipairs(view.kpis) do
+                card:PaintKpi(curPal)
+            end
+
+            -- Left Chart: Profit Bar Chart
+            local profitTitle = (state.rangeKey == "24h")
+                and "AH Profit (Hourly)"
+                or ("Daily AH Profit (" .. tostring(state.rangeKey) .. ")")
+            local profitBarsInput = ((summary.rangeSalesCount or 0) > 0) and summary.profitBars or {}
+            profitChart:SetData(profitBarsInput, {
+                title = profitTitle,
+                preserveOrder = true,
+                summary = formatCopper(summary.rangeTotalProfit, true),
+            })
+
+            -- Right Chart: Wealth Line Chart (Hourly or Daily)
+            local wealthTitle
+            local isBackfillHourly = false
+            if wealthSeries.mode == "hourly" then
+                if wealthSeries.usedFallback then
+                    wealthTitle = "Total Wealth (Hourly Est.)"
+                elseif wealthSeries.isBackfilled and not wealthSeries.hasLiveSnaps then
+                    isBackfillHourly = true
+                    local cwNow = safeNum(wealthChart and wealthChart.GetWidth and wealthChart:GetWidth(), 500) or 500
+                    wealthTitle = (cwNow < 480) and "Total Wealth (Backfill)" or "Total Wealth (Hourly Backfill)"
+                else
+                    wealthTitle = "Total Wealth (Hourly)"
+                end
+            else
+                wealthTitle = "Total Wealth (" .. tostring(state.rangeKey) .. ")"
+            end
+            wealthChart._backfillHourlyTitle = isBackfillHourly
+            local wealthChartChange = (wealthSeries.mode == "daily")
+                and (wealthSeries.rangeChange or 0)
+                or (wealthSeries.change24h or 0)
+            local wealthSumCol = resolveWealthSummaryColor(wealthSeries, curPal)
+            wealthChart:SetData({
+                {
+                    name = "Total Wealth",
+                    points = wealthSeries.points,
+                },
+            }, {
+                title = wealthTitle,
+                preserveOrder = true,
+                summary = formatCopper(wealthChartChange, true),
+                summaryColor = wealthSumCol,
+                formatTooltip = formatWealthChartTooltip,
+            })
+            wealthChart._summaryColor = wealthSumCol
+            if wealthChart.summary then
+                setTextColor(wealthChart.summary, wealthSumCol)
+            end
+            decorateWealthChartHover(wealthChart)
+            anchorWealthChartHeader()
+
+            paintAlertsRows()
+            paintSalesRows()
+            paintBestRows()
+        end
+
+        local deferHydrate = (not force) and (nowOverride == nil)
+            and (ns.app and ns.app._deferOpenHydration == true)
+            and (_G.C_Timer and type(_G.C_Timer.After) == "function")
+            and isViewVisible(view)
+        if deferHydrate then
+            if state._hydratePending and state._hydratePendingSig == renderSig then
+                return
+            end
+            if state.summary == nil and kpiToday and kpiToday.subFs then
+                kpiToday.subFs:SetText("Updating market data...")
+            end
+            state._hydrateGen = (state._hydrateGen or 0) + 1
+            local myGen = state._hydrateGen
+            state._hydratePending = true
+            state._hydratePendingSig = renderSig
+            _G.C_Timer.After(0, function()
+                if state._hydrateGen ~= myGen or not isViewVisible(view) or (ns.app and ns.app._minimized) then
+                    return
+                end
+                state._hydratePending = false
+                state._hydratePendingSig = nil
+                hydrateBriefNow()
+                if ns.app and ns.app.activeTab == "dashboard" and ns.app._computeViewStamp then
+                    ns.app._renderedViewStamp = ns.app._computeViewStamp("dashboard")
+                    ns.app._renderedViewTab = "dashboard"
+                end
+            end)
+            return
+        end
+
+        state._hydrateGen = (state._hydrateGen or 0) + 1
+        state._hydratePending = false
+        state._hydratePendingSig = nil
+        hydrateBriefNow()
     end
 
     function view:SetMode(mode, silent)
@@ -4051,7 +4089,18 @@ function Brief.Create(parent, opts)
         end
     end)
 
+    function view:CancelPendingHydration()
+        if state._hydratePending then
+            state._hydrateGen = (state._hydrateGen or 0) + 1
+            state._hydratePending = false
+            state._hydratePendingSig = nil
+            state.dirty = true
+            state.lastRenderSig = nil
+        end
+    end
+
     local function cleanupHoverAndDrag()
+        view:CancelPendingHydration()
         if _G.GameTooltip then _G.GameTooltip:Hide() end
         if bestClickBtn then
             if bestClickBtn._hlEase then bestClickBtn._hlEase:Stop() end

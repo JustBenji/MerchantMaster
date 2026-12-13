@@ -2754,6 +2754,11 @@ function RM.Create(parent, _ctx)
 		}
 	end
 
+	function root:IsDirty()
+		return (state.dirtyTheme or state.dirtyDeck or state.dirtyLayout or state.dirtySelection or state.deckInFlight
+			or (state.renderSig.studio == nil and state.renderSig.deck == nil)) and true or false
+	end
+
 	function root:ApplyTheme()
 		if isFrameVisible(self) then
 			self:Refresh(true)
@@ -2776,6 +2781,7 @@ function RM.Create(parent, _ctx)
 
 	if root.HookScript then
 		root:HookScript("OnShow", function()
+			if root._mmSkipOnShowRefresh then return end
 			if state.dirtyTheme then
 				state.dirtyDeck = false
 				state.dirtyLayout = false

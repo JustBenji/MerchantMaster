@@ -4347,12 +4347,25 @@ function ns.Pricing.TrimMemory(opts)
 
 	crateTooltipMemo = {}
 	tooltipCraftMemo = {}
-	resetMultiDemandCache(-1)
-	resetMacroItemSegCache()
-	clearAllAuctionHousesCache()
-	ns.InvalidateReputationOverviewCache()
-	if type(ns.InvalidateProfitSpreadCache) == "function" then
-		ns.InvalidateProfitSpreadCache()
+	if includeActive or aggressive or not activeKey then
+		resetMultiDemandCache(-1)
+		resetMacroItemSegCache()
+		clearAllAuctionHousesCache()
+		ns.InvalidateReputationOverviewCache()
+		if type(ns.InvalidateProfitSpreadCache) == "function" then
+			ns.InvalidateProfitSpreadCache()
+		end
+	else
+		for ek, byItem in pairs(multiDemandCache.byEcon) do
+			if ek ~= activeKey then
+				if type(byItem) == "table" then
+					for _, node in pairs(byItem) do
+						unlinkMultiDemandNode(node)
+					end
+				end
+				multiDemandCache.byEcon[ek] = nil
+			end
+		end
 	end
 	if type(ns.EnforceLiveVendorSellCap) == "function" then
 		ns.EnforceLiveVendorSellCap()

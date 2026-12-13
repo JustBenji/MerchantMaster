@@ -5876,6 +5876,19 @@ function Render.layoutView(ctx, w, h)
     local bodyH = max(360, Hgt - bodyTop)
 
     local bannerRects = Render.layoutBanner(ctx, W, bannerH)
+    if not st._subWidgetsBuilt then
+        ctx.view._geometry = {
+            W = W, H = Hgt, gap = gap,
+            bannerH = bannerH, bodyTop = bodyTop, bodyH = bodyH,
+            banner = bannerRects.banner,
+            bloomBadge = bannerRects.bloomBadge,
+            greeting = bannerRects.greeting,
+            metaPill = bannerRects.metaPill,
+            rangeSeg = bannerRects.rangeSeg,
+            modeSeg = bannerRects.modeSeg,
+        }
+        return
+    end
 
     local availW = W - 2 * gap
     local col1W = floor(availW * 0.535)
@@ -6131,6 +6144,12 @@ function Render.applyThemeView(ctx, chromeOnly)
     if ctx.modeSeg and ctx.modeSeg.UpdateTheme then ctx.modeSeg:UpdateTheme() end
     if ctx.rangeSeg and ctx.rangeSeg.UpdateTheme then ctx.rangeSeg:UpdateTheme() end
 
+    if ctx.loadingFs then
+        H.applyFont(ctx.loadingFs, 12, "semibold")
+        H.setTextColor(ctx.loadingFs, pal.textSecondary or pal.textMuted)
+    end
+    if not ctx.state._subWidgetsBuilt then return end
+
     -- Panels
     ctx.stage.panel:PaintCard(pal)
     ctx.news.panel:PaintCard(pal)
@@ -6305,6 +6324,10 @@ function UI.Create(parent, opts)
         lastNowOverride = nil,
         lastFreshnessText = nil,
         themeDirty = false,
+        _subWidgetsBuilt = false,
+        _hydrateGen = 0,
+        _hydratePending = false,
+        _hydratePendingSig = nil,
     }
     view._state = state
 
@@ -6467,14 +6490,46 @@ function UI.Create(parent, opts)
         armRailTimer(forceReset ~= false)
     end
 
-    -- Build all UI panels once
+    -- Build shell chrome (backdrop + header banner) synchronously on Frame 0;
+    -- defer heavy 5-panel sub-widgets to Slice 1 during open/restore hydration.
     Builders.buildStudioBackdrop(ctx)
     Builders.buildBanner(ctx)
-    Builders.buildStagePanel(ctx)
-    Builders.buildNewsPanel(ctx)
-    Builders.buildSpotlightPanel(ctx)
-    Builders.buildTimingPanel(ctx)
-    Builders.buildRailPanel(ctx)
+    local loadingFs = view:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    loadingFs:SetPoint("CENTER", view, "CENTER", 0, -16)
+    H.applyFont(loadingFs, 12, "semibold")
+    loadingFs:SetText("Updating market data...")
+    loadingFs:Hide()
+    ctx.loadingFs = loadingFs
+
+    local function ensureSubWidgets()
+        if state._subWidgetsBuilt then return end
+        Builders.buildStagePanel(ctx)
+        Builders.buildNewsPanel(ctx)
+        Builders.buildSpotlightPanel(ctx)
+        Builders.buildTimingPanel(ctx)
+        Builders.buildRailPanel(ctx)
+        state._subWidgetsBuilt = true
+        if ctx.loadingFs then ctx.loadingFs:Hide() end
+        Render.layoutView(ctx, state.width, state.height)
+        Render.applyThemeView(ctx, true)
+    end
+    ctx.ensureSubWidgets = ensureSubWidgets
+
+    local deferShellInit = (ns.app and ns.app._deferOpenHydration == true)
+        and (_G.C_Timer and type(_G.C_Timer.After) == "function")
+    if not deferShellInit then
+        ensureSubWidgets()
+    end
+
+    function view:CancelPendingHydration()
+        if state._hydratePending then
+            state._hydrateGen = (state._hydrateGen or 0) + 1
+            state._hydratePending = false
+            state._hydratePendingSig = nil
+            state.dirty = true
+            state.lastRenderSig = nil
+        end
+    end
 
     -- Public View API
     function view:Layout(w, h)
@@ -6606,7 +6661,7 @@ function UI.Create(parent, opts)
             }, "|")
         end
         local renderSig = buildRenderSig()
-        if not force and nowOverride == nil and state.snap ~= nil
+        if state._subWidgetsBuilt and not force and nowOverride == nil and state.snap ~= nil
             and state.lastRenderSig == renderSig
             and (state.lastCurrencyRev == nil or state.lastCurrencyRev == currencyRev) then
             local freshStr = tostring(freshness or "Live")
@@ -6644,100 +6699,151 @@ function UI.Create(parent, opts)
         ctx.metaPill:SetVariant("neutral", econKey .. " | " .. tostring(freshness))
         Render.layoutBanner(ctx, state.width, 32)
 
-        local snap
-        if Model and type(Model.BuildSnapshot) == "function" then
-            local ok, res = pcall(Model.BuildSnapshot, econKey, state.rangeKey, state.filterKey,
-                state.selectedKey, nowOverride, {
-                    priceBank = (type(opts.getPriceBank) == "function") and opts.getPriceBank() or nil,
-                    pinnedKey = state.pinnedKey,
-                    freshnessText = freshness,
-                })
-            if ok and type(res) == "table" then snap = res end
-        end
-        state.snap = snap or H.emptySnapshot(econKey, state.rangeKey, state.filterKey, freshness)
-        local sel = H.findStock(state.snap, state.selectedKey)
-        state.selectedStock = sel
-        state.selectedKey = sel and sel.key or nil
-        state.pinnedKey = state.snap.pinnedKey
-
-        local function isPlaceholderName(nm)
-            if H.isSecret(nm) or type(nm) ~= "string" or nm == "" then return true end
-            return nm:match("^Item #%d+$") ~= nil
-        end
-        local function isPlaceholderIcon(ic)
-            if H.isSecret(ic) or ic == nil then return true end
-            if ic == 134400 or (ns.QUESTION_ICON ~= nil and ic == ns.QUESTION_ICON) then return true end
-            if type(ic) == "string" then
-                if ic == "" then return true end
-                if ic:lower():find("inv_misc_questionmark", 1, true) then return true end
+        local function hydrateSnapshotAndPaint()
+            ensureSubWidgets()
+            if ctx.loadingFs then ctx.loadingFs:Hide() end
+            local snap
+            if Model and type(Model.BuildSnapshot) == "function" then
+                local ok, res = pcall(Model.BuildSnapshot, econKey, state.rangeKey, state.filterKey,
+                    state.selectedKey, nowOverride, {
+                        priceBank = (type(opts.getPriceBank) == "function") and opts.getPriceBank() or nil,
+                        pinnedKey = state.pinnedKey,
+                        freshnessText = freshness,
+                    })
+                if ok and type(res) == "table" then snap = res end
             end
-            return false
-        end
-        local pendingIds = nil
-        for _, st in ipairs(state.snap.allStocks or {}) do
-            local stId = H.safeNum(st.itemID, 0) or 0
-            if stId > 0 then
-                if isPlaceholderName(st.name) or isPlaceholderIcon(st.icon) then
+            state.snap = snap or H.emptySnapshot(econKey, state.rangeKey, state.filterKey, freshness)
+            local sel = H.findStock(state.snap, state.selectedKey)
+            state.selectedStock = sel
+            state.selectedKey = sel and sel.key or nil
+            state.pinnedKey = state.snap.pinnedKey
+
+            local function isPlaceholderName(nm)
+                if H.isSecret(nm) or type(nm) ~= "string" or nm == "" then return true end
+                return nm:match("^Item #%d+$") ~= nil
+            end
+            local function isPlaceholderIcon(ic)
+                if H.isSecret(ic) or ic == nil then return true end
+                if ic == 134400 or (ns.QUESTION_ICON ~= nil and ic == ns.QUESTION_ICON) then return true end
+                if type(ic) == "string" then
+                    if ic == "" then return true end
+                    if ic:lower():find("inv_misc_questionmark", 1, true) then return true end
+                end
+                return false
+            end
+            local pendingIds = nil
+            for _, st in ipairs(state.snap.allStocks or {}) do
+                local stId = H.safeNum(st.itemID, 0) or 0
+                if stId > 0 then
+                    if isPlaceholderName(st.name) or isPlaceholderIcon(st.icon) then
+                        pendingIds = pendingIds or {}
+                        pendingIds[stId] = true
+                    end
+                end
+                local drId = H.safeNum(st.topDriverID, 0) or 0
+                if drId > 0 and isPlaceholderName(st.topDriverName) then
                     pendingIds = pendingIds or {}
-                    pendingIds[stId] = true
+                    pendingIds[drId] = true
+                end
+                for _, rg in ipairs(st.reagentBreakdown or {}) do
+                    local rgId = H.safeNum(rg.itemID, 0) or 0
+                    if rgId > 0 and isPlaceholderName(rg.name) then
+                        pendingIds = pendingIds or {}
+                        pendingIds[rgId] = true
+                    end
                 end
             end
-            local drId = H.safeNum(st.topDriverID, 0) or 0
-            if drId > 0 and isPlaceholderName(st.topDriverName) then
-                pendingIds = pendingIds or {}
-                pendingIds[drId] = true
-            end
-            for _, rg in ipairs(st.reagentBreakdown or {}) do
-                local rgId = H.safeNum(rg.itemID, 0) or 0
-                if rgId > 0 and isPlaceholderName(rg.name) then
-                    pendingIds = pendingIds or {}
-                    pendingIds[rgId] = true
+            local sumRef = state.snap.summary
+            if type(sumRef) == "table" then
+                local bs = sumRef.bestSingleSale
+                if type(bs) == "table" then
+                    local bsId = H.safeNum(bs.itemID, 0) or 0
+                    if bsId > 0 and (isPlaceholderName(bs.name) or isPlaceholderIcon(bs.icon)) then
+                        pendingIds = pendingIds or {}
+                        pendingIds[bsId] = true
+                    end
+                end
+                local bi = sumRef.bestItem
+                if type(bi) == "table" then
+                    local biId = H.safeNum(bi.itemID, 0) or 0
+                    if biId > 0 and (isPlaceholderName(bi.name) or isPlaceholderIcon(bi.icon)) then
+                        pendingIds = pendingIds or {}
+                        pendingIds[biId] = true
+                    end
                 end
             end
+            state.pendingItemIDs = pendingIds
+
+            state.dirty = false
+            state.lastPriceRev = priceRev
+            state.lastCurrencyRev = currencyRev
+            state.lastFreshnessText = tostring(freshness or "Live")
+            state.lastRenderSig = (nowOverride == nil) and buildRenderSig() or nil
+
+            Render.renderStage(ctx)
+            Render.renderTickerStrip(ctx)
+            Render.renderNews(ctx)
+            Render.renderSpotlight(ctx)
+            Render.renderTiming(ctx)
+            if refreshOpts and refreshOpts.animateRail == true then
+                Render.animateRailTransition(ctx, state.railOffset)
+                Render.renderRailFooter(ctx)
+            else
+                Render.renderRail(ctx)
+            end
+
+            if state.autoRotate and H.isViewVisible(self) then
+                armAutoTimer(false)
+                armRailTimer(false)
+            end
         end
-        local sumRef = state.snap.summary
-        if type(sumRef) == "table" then
-            local bs = sumRef.bestSingleSale
-            if type(bs) == "table" then
-                local bsId = H.safeNum(bs.itemID, 0) or 0
-                if bsId > 0 and (isPlaceholderName(bs.name) or isPlaceholderIcon(bs.icon)) then
-                    pendingIds = pendingIds or {}
-                    pendingIds[bsId] = true
+
+        local deferHydrate = (not force) and (nowOverride == nil)
+            and (ns.app and ns.app._deferOpenHydration == true)
+            and (_G.C_Timer and type(_G.C_Timer.After) == "function")
+            and H.isViewVisible(self)
+        if deferHydrate then
+            if state._hydratePending and state._hydratePendingSig == renderSig then
+                return
+            end
+            if not state._subWidgetsBuilt and ctx.loadingFs then
+                ctx.loadingFs:SetText("Updating market data...")
+                ctx.loadingFs:Show()
+            end
+            state._hydrateGen = (state._hydrateGen or 0) + 1
+            local myGen = state._hydrateGen
+            state._hydratePending = true
+            state._hydratePendingSig = renderSig
+            local function runSlice2()
+                if state._hydrateGen ~= myGen or not H.isViewVisible(self) or (ns.app and ns.app._minimized) then
+                    return
+                end
+                state._hydratePending = false
+                state._hydratePendingSig = nil
+                hydrateSnapshotAndPaint()
+                if ns.app and ns.app.activeTab == "dashboard" and ns.app._computeViewStamp then
+                    ns.app._renderedViewStamp = ns.app._computeViewStamp("dashboard")
+                    ns.app._renderedViewTab = "dashboard"
                 end
             end
-            local bi = sumRef.bestItem
-            if type(bi) == "table" then
-                local biId = H.safeNum(bi.itemID, 0) or 0
-                if biId > 0 and (isPlaceholderName(bi.name) or isPlaceholderIcon(bi.icon)) then
-                    pendingIds = pendingIds or {}
-                    pendingIds[biId] = true
+            _G.C_Timer.After(0, function()
+                if state._hydrateGen ~= myGen or not H.isViewVisible(self) or (ns.app and ns.app._minimized) then
+                    return
                 end
-            end
-        end
-        state.pendingItemIDs = pendingIds
-
-        state.dirty = false
-        state.lastPriceRev = priceRev
-        state.lastCurrencyRev = currencyRev
-        state.lastFreshnessText = tostring(freshness or "Live")
-        state.lastRenderSig = (nowOverride == nil) and buildRenderSig() or nil
-
-        Render.renderStage(ctx)
-        Render.renderTickerStrip(ctx)
-        Render.renderNews(ctx)
-        Render.renderSpotlight(ctx)
-        Render.renderTiming(ctx)
-        if refreshOpts and refreshOpts.animateRail == true then
-            Render.animateRailTransition(ctx, state.railOffset)
-            Render.renderRailFooter(ctx)
-        else
-            Render.renderRail(ctx)
+                if not state._subWidgetsBuilt then
+                    ensureSubWidgets()
+                    _G.C_Timer.After(0, runSlice2)
+                else
+                    runSlice2()
+                end
+            end)
+            return
         end
 
-        if state.autoRotate and H.isViewVisible(self) then
-            armAutoTimer(false)
-            armRailTimer(false)
-        end
+        state._hydrateGen = (state._hydrateGen or 0) + 1
+        state._hydratePending = false
+        state._hydratePendingSig = nil
+        hydrateSnapshotAndPaint()
     end
 
     function view:GetState()
@@ -6777,6 +6883,7 @@ function UI.Create(parent, opts)
 
     function view:SelectStock(key, pinToStage)
         if not key then return end
+        ensureSubWidgets()
         state.selectedKey = key
         if pinToStage == true then
             state.pinnedKey = key
@@ -6805,6 +6912,7 @@ function UI.Create(parent, opts)
     end
 
     function view:NextSlide(manual)
+        if not state._subWidgetsBuilt then return state.slideIndex end
         local slides = (state.snap and state.snap.slides) or {}
         local count = max(1, #slides)
         state.slideIndex = (state.slideIndex % count) + 1
@@ -6814,6 +6922,7 @@ function UI.Create(parent, opts)
     end
 
     function view:PrevSlide(manual)
+        if not state._subWidgetsBuilt then return state.slideIndex end
         local slides = (state.snap and state.snap.slides) or {}
         local count = max(1, #slides)
         state.slideIndex = ((state.slideIndex - 2) % count) + 1
@@ -6831,12 +6940,15 @@ function UI.Create(parent, opts)
             cancelAutoTimer()
             cancelRailTimer()
         end
-        Render.renderStage(ctx)
-        Render.paintNewsStatusPill(ctx)
+        if state._subWidgetsBuilt then
+            Render.renderStage(ctx)
+            Render.paintNewsStatusPill(ctx)
+        end
         return state.autoRotate
     end
 
     function view:NextRailPage(animate)
+        if not state._subWidgetsBuilt then return false end
         local list = (state.snap and state.snap.stocks) or {}
         local vis = H.clamp(state.visibleRailTiles or C.RAIL_VISIBLE_TILES, 1, C.MAX_RAIL_TILES)
         local maxOff = max(0, #list - vis)
@@ -6853,7 +6965,7 @@ function UI.Create(parent, opts)
     end
 
     function view:OnRailAutoTick()
-        if not H.isViewVisible(self) then return false end
+        if not state._subWidgetsBuilt or not H.isViewVisible(self) then return false end
         Render.renderRailFooter(ctx)
         if not state.autoRotate or H.isRailHovered(ctx) then return false end
         local list = (state.snap and state.snap.stocks) or {}
@@ -6869,7 +6981,7 @@ function UI.Create(parent, opts)
         if type(_G.MerchantMasterDB) == "table" then
             _G.MerchantMasterDB.dashboardChartStyle = st
         end
-        if state.snap then
+        if state._subWidgetsBuilt and state.snap then
             Render.renderStage(ctx)
             Render.renderSpotlight(ctx)
         end
@@ -7060,7 +7172,7 @@ function UI.Create(parent, opts)
             end
         end
 
-        if H.isViewVisible(self) then
+        if state._subWidgetsBuilt and H.isViewVisible(self) then
             Render.renderStage(ctx)
             Render.renderTickerStrip(ctx)
             Render.renderNews(ctx)
@@ -7168,6 +7280,7 @@ function UI.Create(parent, opts)
         end
     end)
     view:HookScript("OnHide", function()
+        view:CancelPendingHydration()
         cancelAutoTimer()
         cancelRailTimer()
         H.cancelRailAnim(ctx)

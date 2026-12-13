@@ -1086,6 +1086,19 @@ function Methods:Layout(w, h)
     end
 end
 
+function Methods:CancelPendingHydration()
+    if self._hydratePending then
+        self._hydrateGen = (self._hydrateGen or 0) + 1
+        self._hydratePending = false
+        self._hydratePendingSig = nil
+        self._lastRenderSig = nil
+        if self._fallbackFs and self._fallbackFs._mmLoadingPlaceholder then
+            self._fallbackFs._mmLoadingPlaceholder = nil
+            self._fallbackFs:Hide()
+        end
+    end
+end
+
 function Methods:Render(force)
     if force then
         self:Invalidate()
@@ -1102,23 +1115,6 @@ function Methods:Render(force)
     H.layoutHeader(self, rw)
 
     local actKey = H.activeChildKey(self)
-    local child = H.ensureChildView(self, actKey)
-    for k, v in pairs(self._views) do
-        if k ~= actKey and v and v.Hide and (type(v.IsShown) ~= "function" or v:IsShown()) then
-            v:Hide()
-        end
-    end
-
-    if not child then
-        if self._fallbackFs then
-            self._fallbackFs:SetText("Goblin Finance view module '" .. tostring(actKey) .. "' is not loaded.")
-            self._fallbackFs:Show()
-        end
-        return
-    end
-
-    if self._fallbackFs then self._fallbackFs:Hide() end
-
     local snapOpts = H.getSnapshotOpts(self)
     local bodyW = max(320, rw)
     local bodyH = max(240, rh - C.HEADER_H)
@@ -1150,48 +1146,124 @@ function Methods:Render(force)
         .. tostring((v2 and (v2.corrWindow or v2.corrWinKey)) or "") .. "|" .. tostring((v2 and v2.showTickersInRRG) == true) .. "|"
         .. tostring(econKey) .. "|" .. tostring(priceRev) .. "|" .. tostring(timeBucket) .. top20Sig .. "|"
         .. tostring(floor(bodyW)) .. "x" .. tostring(floor(bodyH))
-    local alreadyShown = (type(child.IsShown) == "function") and child:IsShown()
-    if (not force) and alreadyShown and (not child._dirty) and (not self._pendingDeepTf) and self._lastRenderSig == renderSig then
+
+    local existingChild = self._views and self._views[actKey]
+    local alreadyShown = existingChild and (type(existingChild.IsShown) == "function") and existingChild:IsShown() or false
+    if (not force) and existingChild and alreadyShown and (not existingChild._dirty) and (not self._pendingDeepTf) and self._lastRenderSig == renderSig then
         return
     end
 
-    local willSetData = (type(child.SetData) == "function")
-    if type(child.Layout) == "function" and (child._lastShellW ~= bodyW or child._lastShellH ~= bodyH) then
-        child._lastShellW = bodyW
-        child._lastShellH = bodyH
-        local prevSnap = child._snapshot or child._snap
-        child:Layout(bodyW, bodyH, willSetData)
-        if prevSnap then child._renderedOnce = true end
-    end
-    local wasShown = alreadyShown
-    if type(child.SetData) == "function" then
-        if actKey == "view1" then
-            child:SetData(self._selectedTicker, nil, snapOpts)
-        elseif actKey == "view2" then
-            child:SetData(nil, nil, snapOpts)
-        elseif actKey == "top20" then
-            child:SetData(nil, snapOpts)
-        elseif actKey == "deepdive" then
-            local retLbl
-            if self._deepReturnView == "view2" then
-                retLbl = "View 2"
-            elseif self._deepReturnView == "top20" then
-                retLbl = "Top 20"
-            else
-                retLbl = "View 1"
+    local function renderBodyNow()
+        local child = H.ensureChildView(self, actKey)
+        for k, v in pairs(self._views) do
+            if k ~= actKey and v and v.Hide and (type(v.IsShown) ~= "function" or v:IsShown()) then
+                v:Hide()
             end
-            local ddTf = self._pendingDeepTf
-            self._pendingDeepTf = nil
-            child:SetData(self._deepTarget or self._selectedTicker or "TITAN", ddTf, retLbl, snapOpts)
         end
+
+        if not child then
+            if self._fallbackFs then
+                self._fallbackFs._mmLoadingPlaceholder = nil
+                self._fallbackFs:SetText("Goblin Finance view module '" .. tostring(actKey) .. "' is not loaded.")
+                self._fallbackFs:Show()
+            end
+            return
+        end
+
+        if self._fallbackFs then
+            self._fallbackFs._mmLoadingPlaceholder = nil
+            self._fallbackFs:Hide()
+        end
+
+        local childShown = (type(child.IsShown) == "function") and child:IsShown() or false
+        local willSetData = (type(child.SetData) == "function")
+        if type(child.Layout) == "function" and (child._lastShellW ~= bodyW or child._lastShellH ~= bodyH) then
+            child._lastShellW = bodyW
+            child._lastShellH = bodyH
+            local prevSnap = child._snapshot or child._snap
+            child:Layout(bodyW, bodyH, willSetData)
+            if prevSnap then child._renderedOnce = true end
+        end
+        if type(child.SetData) == "function" then
+            if actKey == "view1" then
+                child:SetData(self._selectedTicker, nil, snapOpts)
+            elseif actKey == "view2" then
+                child:SetData(nil, nil, snapOpts)
+            elseif actKey == "top20" then
+                child:SetData(nil, snapOpts)
+            elseif actKey == "deepdive" then
+                local retLbl
+                if self._deepReturnView == "view2" then
+                    retLbl = "View 2"
+                elseif self._deepReturnView == "top20" then
+                    retLbl = "Top 20"
+                else
+                    retLbl = "View 1"
+                end
+                local ddTf = self._pendingDeepTf
+                self._pendingDeepTf = nil
+                child:SetData(self._deepTarget or self._selectedTicker or "TITAN", ddTf, retLbl, snapOpts)
+            end
+        end
+        if not childShown and type(child.Show) == "function" then
+            child:Show()
+        elseif type(child.SetData) ~= "function" and type(child.Render) == "function" then
+            child:Render()
+        end
+        self._lastRenderSig = renderSig
+        self._renderSeq = (self._renderSeq or 0) + 1
     end
-    if not wasShown and type(child.Show) == "function" then
-        child:Show()
-    elseif type(child.SetData) ~= "function" and type(child.Render) == "function" then
-        child:Render()
+
+    local deferHydrate = (not force)
+        and (ns.app and ns.app._deferOpenHydration == true)
+        and (_G.C_Timer and type(_G.C_Timer.After) == "function")
+        and self:IsShown()
+    if deferHydrate then
+        for k, v in pairs(self._views) do
+            if k ~= actKey and v and v.Hide and (type(v.IsShown) ~= "function" or v:IsShown()) then
+                v:Hide()
+            end
+        end
+        if existingChild and (existingChild._renderedOnce or existingChild._snapshot or existingChild._snap) then
+            if not alreadyShown and type(existingChild.Show) == "function" then
+                existingChild:Show()
+            end
+            if self._fallbackFs then
+                self._fallbackFs._mmLoadingPlaceholder = nil
+                self._fallbackFs:Hide()
+            end
+        elseif self._fallbackFs then
+            self._fallbackFs._mmLoadingPlaceholder = true
+            self._fallbackFs:SetText("Updating market data...")
+            self._fallbackFs:Show()
+        end
+        if self._hydratePending and self._hydratePendingSig == renderSig then
+            return
+        end
+        self._hydrateGen = (self._hydrateGen or 0) + 1
+        local myGen = self._hydrateGen
+        self._hydratePending = true
+        self._hydratePendingSig = renderSig
+        _G.C_Timer.After(0, function()
+            if self._hydrateGen ~= myGen or not self:IsShown() then return end
+            if ns.app and (ns.app._minimized or (ns.app.panel and ns.app.panel.IsShown and not ns.app.panel:IsShown())) then
+                return
+            end
+            self._hydratePending = false
+            self._hydratePendingSig = nil
+            renderBodyNow()
+            if ns.app and ns.app.activeTab == "goblin_finance" and ns.app._computeViewStamp then
+                ns.app._renderedViewStamp = ns.app._computeViewStamp("goblin_finance")
+                ns.app._renderedViewTab = "goblin_finance"
+            end
+        end)
+        return
     end
-    self._lastRenderSig = renderSig
-    self._renderSeq = (self._renderSeq or 0) + 1
+
+    self._hydrateGen = (self._hydrateGen or 0) + 1
+    self._hydratePending = false
+    self._hydratePendingSig = nil
+    renderBodyNow()
 end
 
 function Methods:Refresh(force)
@@ -1217,6 +1289,7 @@ function H.invalidateShellViews(self)
 end
 
 function Methods:Invalidate()
+    self:CancelPendingHydration()
     H.invalidateShellViews(self)
     local m = H.model()
     if m and type(m.Invalidate) == "function" then
@@ -1227,14 +1300,17 @@ function Methods:Invalidate()
     end
 end
 
-function Methods:Show()
+function Methods:Show(skipRender)
     if self.frame and self.frame.Show then
         self.frame:Show()
     end
-    self:Render(false)
+    if not skipRender then
+        self:Render(false)
+    end
 end
 
 function Methods:Hide()
+    self:CancelPendingHydration()
     H.cleanupShellHoverAndChrome(self)
     for _, v in pairs(self._views) do
         if v and type(v.Hide) == "function" and (type(v.IsShown) ~= "function" or v:IsShown()) then
@@ -1247,6 +1323,7 @@ function Methods:Hide()
 end
 
 function Methods:SetView(key)
+    self:CancelPendingHydration()
     local norm = H.saveActiveView(key)
     self._activeView = norm
     self._mode = "main"
@@ -1262,6 +1339,7 @@ function Methods:SetView(key)
 end
 
 function Methods:OpenDeepDive(itemIDOrTicker, fromViewKey, tfKey)
+    self:CancelPendingHydration()
     local retView = (fromViewKey ~= nil) and H.normViewKey(fromViewKey) or self._activeView
     self._deepReturnView = retView
     self._mode = "deepdive"
@@ -1289,6 +1367,7 @@ function Methods:OpenDeepDive(itemIDOrTicker, fromViewKey, tfKey)
 end
 
 function Methods:BackFromDeepDive()
+    self:CancelPendingHydration()
     local targetView = self._deepReturnView or self._activeView or "view1"
     self._mode = "main"
     self._pendingDeepTf = nil
@@ -1802,6 +1881,7 @@ function UI.Create(parent, opts)
     end)
 
     root:SetScript("OnHide", function()
+        self:CancelPendingHydration()
         H.cleanupShellHoverAndChrome(self)
         for _, v in pairs(self._views) do
             if v and type(v._cleanupOnHide) == "function" then

@@ -17625,6 +17625,7 @@ do
 			}
 			list[#list + 1] = copy
 		end
+		app._shoppingListRev = (app._shoppingListRev or 0) + 1
 		if not suppressRefresh then
 			if app.syncUnifiedShoppingList then app.syncUnifiedShoppingList() end
 			if app.refresh then app.refresh() end
@@ -17635,6 +17636,9 @@ do
 	function app.setActiveShoppingList(rows, summaryStr, _, sourceTabOverride, meta)
 		rows = rows or {}
 		if #rows == 0 then
+			if app._shoppingSyncSig ~= nil then
+				app._shoppingListRev = (app._shoppingListRev or 0) + 1
+			end
 			app._shoppingSyncSig = nil
 		end
 		app.singleCraftShoppingPreview = nil
@@ -26081,7 +26085,7 @@ local VIEW_TITLES = {
 
 app._minimized = false
 
-local function applyPanelLayout()
+local function applyPanelLayout(force)
 	local t = app.activeTab
 	local db = MerchantMasterDB or {}
 	local calcMode = db.calcMode or "favor"
@@ -26090,7 +26094,68 @@ local function applyPanelLayout()
 		app._lastLayoutTab = t
 	end
 
-	if app._minimized and t ~= "bags" then
+	local function buildApplyLayoutSig(isMin)
+		local sbCol = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and true or false
+		local sbFly = ((app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) or (app._sidebarFlyoutClosing == true)) and true or false
+		local dashMode = (t == "dashboard" and app.getDashboardMode) and app.getDashboardMode() or ""
+		local pw = math.floor((tonumber(panel.GetWidth and panel:GetWidth()) or 0) + 0.5)
+		local ph = math.floor((tonumber(panel.GetHeight and panel:GetHeight()) or 0) + 0.5)
+		local zoomed = (winChrome and winChrome.window and winChrome.window.IsZoomed and winChrome.window:IsZoomed()) and true or false
+		local skinKey = (ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin()) or "standard"
+		local modeKey = (ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode()) or "dark"
+		local wdb = type(db.window) == "table" and db.window or nil
+		local sw = (wdb and tonumber(wdb.width)) or 0
+		local sh = (wdb and tonumber(wdb.height)) or 0
+		local ss = (wdb and tonumber(wdb.scale)) or 1
+		local provRef = (t == "watchlist" and app.watchlistProvider)
+			or (t == "stock_portfolio" and app.stockPortfolioProvider)
+			or (t == "armory" and app.armoryProvider)
+			or (t == "stock_book" and app.stockBookProvider)
+			or (t == "recipes" and app.superListProvider)
+			or (t == "all_items" and app.allItemsProvider)
+			or (t == "vendor_crafter" and app.vendorCrafterProvider)
+			or (t == "disenchant_crafter" and app.disenchantCrafterProvider)
+			or (type(t) == "string" and t:sub(1, 3) == "an_" and app.analyticsProvider)
+			or (type(t) == "string" and t:sub(1, 5) == "prof_" and app.professorProvider)
+			or ""
+		return tostring(t) .. "|" .. tostring(isMin) .. "|" .. tostring(calcMode) .. "|" .. tostring(sbCol) .. "|" .. tostring(sbFly)
+			.. "|" .. tostring(dashMode) .. "|" .. tostring(pw) .. "x" .. tostring(ph) .. "|" .. tostring(zoomed)
+			.. "|" .. tostring(skinKey) .. "|" .. tostring(modeKey) .. "|" .. tostring(sw) .. "x" .. tostring(sh) .. ":" .. tostring(ss)
+			.. "|" .. tostring(provRef)
+	end
+
+	local isMinNow = (app._minimized == true and t ~= "bags")
+	local curApplySig = (t ~= "bags") and buildApplyLayoutSig(isMinNow) or nil
+	if not force and t ~= "bags" and curApplySig ~= nil and app._lastApplyPanelLayoutSig == curApplySig then
+		local intact = false
+		if isMinNow then
+			local minBarF = ns.MinimizedBar and ns.MinimizedBar.GetFrame and ns.MinimizedBar.GetFrame()
+			intact = (minBarF ~= nil and minBarF.IsShown and minBarF:IsShown()) and true or false
+		else
+			intact = (app.ui.mainArea and app.ui.mainArea:IsShown()) and true or false
+		end
+		if intact and not isMinNow then
+			if t == "goblin_finance" then
+				intact = (app.ui.goblinFinanceView ~= nil and app.ui.goblinFinanceView:IsShown())
+			elseif t == "realm_market" then
+				intact = (app.ui.realmMarketView ~= nil and app.ui.realmMarketView:IsShown())
+			elseif t == "dashboard" then
+				local dm = app.getDashboardMode and app.getDashboardMode() or "bloomberg"
+				if dm == "bloomberg" then
+					intact = (app.ui.dashBloombergView ~= nil and app.ui.dashBloombergView:IsShown())
+				elseif dm == "brief" then
+					intact = (app.ui.dashBriefView ~= nil and app.ui.dashBriefView:IsShown())
+				else
+					intact = (app.ui.dashClassicWrap ~= nil and app.ui.dashClassicWrap:IsShown() and not app._dashClassicSkinDirty)
+				end
+			end
+		end
+		if intact then
+			return
+		end
+	end
+
+	if isMinNow then
 		if winChrome and winChrome.window and winChrome.window.SetCompact then
 			winChrome.window:SetCompact(true)
 		end
@@ -26146,6 +26211,7 @@ local function applyPanelLayout()
 			ns.MinimizedBar.Show(panel, app)
 		end
 		if app.refreshSkinLayout then app.refreshSkinLayout() end
+		app._lastApplyPanelLayoutSig = buildApplyLayoutSig(true)
 		return
 	end
 
@@ -26157,12 +26223,15 @@ local function applyPanelLayout()
 
 	if t ~= "bags" then
 		winChrome.window:SetCompact(false)
+		local prevSuppress = panel._mmSuppressResizeLayout
+		panel._mmSuppressResizeLayout = true
 		if winChrome.window.SetMinWidthAdjustment and app.isSidebarCollapsed then
 			local adj = app.isSidebarCollapsed() and -(app.getSidebarDeltaWidth and app.getSidebarDeltaWidth() or 180) or 0
 			winChrome.window:SetMinWidthAdjustment(adj, true)
 		end
 		if t ~= "recipes" and t ~= "all_items" and t ~= "watchlist" and t ~= "vendor_crafter" and t ~= "disenchant_crafter" and winChrome.window.SetMinimumWidth then winChrome.window:SetMinimumWidth(1320) end
 		winChrome.window:ApplyFull()
+		panel._mmSuppressResizeLayout = prevSuppress
 		app.ui.bagHeaderTab:Hide()
 		app.ui.backFullBtn:Hide()
 		if winChrome.kpiPill then winChrome.kpiPill:Hide() end
@@ -26297,28 +26366,34 @@ local function applyPanelLayout()
 	app.ui._activeNavKey = activeNav
 	local pal = getPal()
 	local isCustom = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() or false
-	for _, nb in ipairs(app.ui.navOrder or {}) do
-		local isAct = (nb.key == activeNav)
-		if nb.activeBg and nb.activeBg.SetShown then nb.activeBg:SetShown((not isCustom) and isAct) end
-		if nb.labelFs and pal then
-			applySafeFont(nb.labelFs, isCustom and 12 or 13, isAct and "semibold" or "regular")
-			if isCustom then
-				if isAct then
-					nb.labelFs:SetTextColor(1, 1, 1, 1)
+	local navStyleSig = tostring(activeNav) .. "|" .. tostring(isCustom) .. "|" .. tostring(pal) .. "|"
+		.. tostring(ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "") .. "|"
+		.. tostring(ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "")
+	if app._lastNavStyleSig ~= navStyleSig then
+		app._lastNavStyleSig = navStyleSig
+		for _, nb in ipairs(app.ui.navOrder or {}) do
+			local isAct = (nb.key == activeNav)
+			if nb.activeBg and nb.activeBg.SetShown then nb.activeBg:SetShown((not isCustom) and isAct) end
+			if nb.labelFs and pal then
+				applySafeFont(nb.labelFs, isCustom and 12 or 13, isAct and "semibold" or "regular")
+				if isCustom then
+					if isAct then
+						nb.labelFs:SetTextColor(1, 1, 1, 1)
+					else
+						nb.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+					end
+					if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(1, -1) end
+					if nb.labelFs.SetShadowColor then nb.labelFs:SetShadowColor(0, 0, 0, 0.85) end
 				else
-					nb.labelFs:SetTextColor(0.969, 0.953, 0.925, 1.0)
+					local tc = isAct and pal.text or pal.textSecondary
+					if tc then nb.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
+					if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
 				end
-				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(1, -1) end
-				if nb.labelFs.SetShadowColor then nb.labelFs:SetShadowColor(0, 0, 0, 0.85) end
-			else
-				local tc = isAct and pal.text or pal.textSecondary
-				if tc then nb.labelFs:SetTextColor(tc[1], tc[2], tc[3], 1) end
-				if nb.labelFs.SetShadowOffset then nb.labelFs:SetShadowOffset(0, 0) end
 			end
-		end
-		if nb.iconTex and pal then
-			local ic = isAct and pal.text or pal.textSecondary
-			if ic then nb.iconTex:SetVertexColor(ic[1], ic[2], ic[3], 1) end
+			if nb.iconTex and pal then
+				local ic = isAct and pal.text or pal.textSecondary
+				if ic then nb.iconTex:SetVertexColor(ic[1], ic[2], ic[3], 1) end
+			end
 		end
 	end
 
@@ -26393,10 +26468,18 @@ local function applyPanelLayout()
 		if showRM and app.ensureRealmMarketView then
 			local rmv = app.ensureRealmMarketView()
 			if rmv and rmv.Show and not (rmv.IsShown and rmv:IsShown()) then
-				local beforeSeq = rmv._mmRefreshSeq or 0
-				rmv:Show()
-				if (rmv._mmRefreshSeq or 0) > beforeSeq then
-					app._rmRefreshedInLayout = true
+				if (not panel:IsShown()) or app._deferOpenHydration == true then
+					local prevSkipRm = rmv._mmSkipOnShowRefresh
+					rmv._mmSkipOnShowRefresh = true
+					rmv:Show()
+					rmv._mmSkipOnShowRefresh = prevSkipRm
+					app._rmRefreshedInLayout = false
+				else
+					local beforeSeq = rmv._mmRefreshSeq or 0
+					rmv:Show()
+					if (rmv._mmRefreshSeq or 0) > beforeSeq then
+						app._rmRefreshedInLayout = true
+					end
 				end
 			end
 		else
@@ -26412,10 +26495,15 @@ local function applyPanelLayout()
 		if showGF and app.ensureGoblinFinanceView then
 			local gfv = app.ensureGoblinFinanceView()
 			if gfv and gfv.Show and not (gfv.IsShown and gfv:IsShown()) then
-				local beforeSeq = gfv._mmRenderSeq or 0
-				gfv:Show()
-				if (gfv._mmRenderSeq or 0) > beforeSeq then
-					app._gfRenderedInLayout = true
+				if (not panel:IsShown()) or app._deferOpenHydration == true then
+					gfv:Show(true)
+					app._gfRenderedInLayout = false
+				else
+					local beforeSeq = gfv._renderSeq or gfv._mmRenderSeq or 0
+					gfv:Show()
+					if (gfv._renderSeq or gfv._mmRenderSeq or 0) > beforeSeq then
+						app._gfRenderedInLayout = true
+					end
 				end
 			end
 		else
@@ -26445,7 +26533,7 @@ local function applyPanelLayout()
 	elseif app.ui.consoleView then
 		app.ui.consoleView:SetShown(showConsole)
 	end
-	if (app._inRefresh or 0) == 0 and panel:IsShown() and app.layoutWindow then app.layoutWindow() end
+	if (app._inRefresh or 0) == 0 and panel:IsShown() and app.layoutWindow then app.layoutWindow(false) end
 
 	-- Contextual Left Sidebar Panel Options
 	if activeMenu == "professor" then
@@ -26526,6 +26614,7 @@ local function applyPanelLayout()
 		ns.Theme.CloseDropDown()
 	end
 	if (app._inRefresh or 0) == 0 and app.refreshSkinLayout then app.refreshSkinLayout() end
+	app._lastApplyPanelLayoutSig = buildApplyLayoutSig(false)
 end
 app.applyPanelLayout = applyPanelLayout
 
@@ -26926,6 +27015,20 @@ function app._closeSubViewModals(exceptTab)
 	end
 end
 
+function app._cancelPendingViewHydration()
+	if app.ui then
+		if app.ui.dashBloombergView and app.ui.dashBloombergView.CancelPendingHydration then
+			app.ui.dashBloombergView:CancelPendingHydration()
+		end
+		if app.ui.dashBriefView and app.ui.dashBriefView.CancelPendingHydration then
+			app.ui.dashBriefView:CancelPendingHydration()
+		end
+		if app.ui.goblinFinanceView and app.ui.goblinFinanceView.CancelPendingHydration then
+			app.ui.goblinFinanceView:CancelPendingHydration()
+		end
+	end
+end
+
 function app.setMinimized(minState, skipRefresh)
 	local want = (minState == true)
 	panel._mmMinimized = want and app.activeTab ~= "bags"
@@ -26935,10 +27038,21 @@ function app.setMinimized(minState, skipRefresh)
 			return
 		end
 		if not app._minimized then
-			app._savedPreMinWidth = (MerchantMasterDB and MerchantMasterDB.window and tonumber(MerchantMasterDB.window.width))
+			app._savedPreMinWidth = (MerchantMasterDB and type(MerchantMasterDB.window) == "table" and tonumber(MerchantMasterDB.window.width))
 				or math.max(1320, math.floor((panel:GetWidth() or PANEL_W) + 0.5))
-			app._savedPreMinHeight = (MerchantMasterDB and MerchantMasterDB.window and tonumber(MerchantMasterDB.window.height))
+			app._savedPreMinHeight = (MerchantMasterDB and type(MerchantMasterDB.window) == "table" and tonumber(MerchantMasterDB.window.height))
 				or math.max(730, math.floor((panel:GetHeight() or PANEL_H) + 0.5))
+			local preL = (panel.GetLeft and tonumber(panel:GetLeft())) or nil
+			local preT = (panel.GetTop and tonumber(panel:GetTop())) or nil
+			if (preL == nil or preT == nil) and panel.GetPoint then
+				local pt, rel, relPt, px, py = panel:GetPoint(1)
+				if pt == "TOPLEFT" and relPt == "BOTTOMLEFT" and (rel == nil or rel == UIParent)
+					and tonumber(px) ~= nil and tonumber(py) ~= nil then
+					preL, preT = tonumber(px), tonumber(py)
+				end
+			end
+			app._savedPreMinLeft = preL
+			app._savedPreMinTop = preT
 			if ns.Window and ns.Window.HasSavedPosition and ns.Window.SavePosition
 				and not ns.Window.HasSavedPosition("main") then
 				ns.Window.SavePosition(panel, "main")
@@ -26946,6 +27060,7 @@ function app.setMinimized(minState, skipRefresh)
 		end
 		app._minimized = true
 		panel._mmHideCrest = true
+		app._cancelPendingViewHydration()
 		app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
 		app._cancelRefreshSeq = (app._cancelRefreshSeq or 0) + 1
 		app._profRefreshSeq = (app._profRefreshSeq or 0) + 1
@@ -26993,6 +27108,7 @@ function app.setMinimized(minState, skipRefresh)
 		applyPanelLayout()
 		if app.ensureSnapshotFreshnessWatcher then app.ensureSnapshotFreshnessWatcher() end
 	else
+		local wasMinDirty = (app._minimizedDirty == true)
 		app._minimized = false
 		app._minimizedDirty = nil
 		app._busyDeferredSeq = (app._busyDeferredSeq or 0) + 1
@@ -27001,19 +27117,21 @@ function app.setMinimized(minState, skipRefresh)
 		if ns.MinimizedBar and ns.MinimizedBar.Hide then
 			ns.MinimizedBar.Hide()
 		end
-		if app.ui.trafficLights and app.ui.trafficLights.frame then
-			app.ui.trafficLights.frame:ClearAllPoints()
-			app.ui.trafficLights.frame:SetPoint("TOPLEFT", 16, -14)
-		end
 		local customSkin = ns.Theme and ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin() or false
-		if app.ui.brandLogoTex then app.ui.brandLogoTex:SetShown(not customSkin) end
-		if app.ui.brandTitleFs then
-			app.ui.brandTitleFs:ClearAllPoints()
-			app.ui.brandTitleFs:SetPoint("TOPLEFT", 50, -36)
-			app.ui.brandTitleFs:SetPoint("TOPRIGHT", -12, -36)
-			applySafeFont(app.ui.brandTitleFs, 16, "semibold")
+		if not customSkin then
+			if app.ui.trafficLights and app.ui.trafficLights.frame then
+				app.ui.trafficLights.frame:ClearAllPoints()
+				app.ui.trafficLights.frame:SetPoint("TOPLEFT", 16, -14)
+			end
+			if app.ui.brandTitleFs then
+				app.ui.brandTitleFs:ClearAllPoints()
+				app.ui.brandTitleFs:SetPoint("TOPLEFT", 50, -36)
+				app.ui.brandTitleFs:SetPoint("TOPRIGHT", -12, -36)
+				applySafeFont(app.ui.brandTitleFs, 16, "semibold")
+			end
 		end
-		if app.ui.brandSubFs then app.ui.brandSubFs:Show() end
+		if app.ui.brandLogoTex then app.ui.brandLogoTex:SetShown(not customSkin) end
+		if app.ui.brandSubFs then app.ui.brandSubFs:SetShown((not customSkin) or (not app._lastSkinNarrowHdr)) end
 		if app.ui.searchWrap then app.ui.searchWrap:Show() end
 		for _, sec in ipairs(app.ui.sidebarSections or {}) do sec:Show() end
 		for _, nb in ipairs(app.ui.navOrder or {}) do nb:Show() end
@@ -27034,21 +27152,37 @@ function app.setMinimized(minState, skipRefresh)
 		if app.ui.opacityControl and app.ui.opacityControl.SetAnchor and app.ui.topOpacityBtn then
 			app.ui.opacityControl:SetAnchor(app.ui.topOpacityBtn)
 		end
-		applyPanelLayout()
-		if ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("main") then
-			ns.Window.RestorePosition(panel, "main")
-		elseif ns.Window and ns.Window.ClampToScreen then
-			ns.Window.ClampToScreen(panel)
-		end
-		if panel:IsShown() and app._cooldownsDirty and app.tabWants(app.activeTab, "needsCooldownScan") and app.scanPlayerCooldowns then
-			app._cooldownsDirty = nil
-			local tNow = (type(GetTime) == "function") and GetTime() or nil
-			app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
-			app.scanPlayerCooldowns(true)
-		end
-		if not skipRefresh and panel:IsShown() and app.refresh then
-			app.refresh()
-		end
+		local prevDefer = app._deferOpenHydration
+		local prevOpenRestore = app._openOrRestoreRefresh
+		local prevRestoreDirty = app._restoreWasDirty
+		app._deferOpenHydration = true
+		app._openOrRestoreRefresh = true
+		app._restoreWasDirty = wasMinDirty
+		local okRes, errRes = pcall(function()
+			applyPanelLayout()
+			local isZoomedNow = (winChrome and winChrome.window and winChrome.window.IsZoomed and winChrome.window:IsZoomed()) and true or false
+			if not isZoomedNow then
+				if ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("main") then
+					ns.Window.RestorePosition(panel, "main")
+				elseif ns.Window and ns.Window.ClampToScreen then
+					ns.Window.ClampToScreen(panel)
+				end
+			end
+			if panel:IsShown() and app._cooldownsDirty and app.tabWants(app.activeTab, "needsCooldownScan") and app.scanPlayerCooldowns then
+				app._cooldownsDirty = nil
+				app._restoreWasDirty = true
+				local tNow = (type(GetTime) == "function") and GetTime() or nil
+				app._lastCooldownScanAt = (type(tNow) == "number" and tNow > 0) and tNow or nil
+				app.scanPlayerCooldowns(true)
+			end
+			if not skipRefresh and panel:IsShown() and app.refresh then
+				app.refresh()
+			end
+		end)
+		app._deferOpenHydration = prevDefer
+		app._openOrRestoreRefresh = prevOpenRestore
+		app._restoreWasDirty = prevRestoreDirty
+		if not okRes then error(errRes) end
 	end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 end
@@ -27371,8 +27505,51 @@ end
 		end },
 		{ key = "minimize", click = function() app.setMinimized(not app._minimized) end },
 		{ key = "maximize", click = function()
-			if app._minimized then app.setMinimized(false, true) end
-			if winChrome.window and winChrome.window.ToggleZoom then winChrome.window:ToggleZoom() end
+			if app._minimized then
+				if winChrome.window then
+					if winChrome.window._zoomed then
+						winChrome.window._zoomed = false
+						winChrome.window._zoomedComfortable = nil
+						winChrome.window._preZoom = nil
+					else
+						local preL, preT = app._savedPreMinLeft, app._savedPreMinTop
+						if (preL == nil or preT == nil) and type(MerchantMasterDB) == "table"
+							and type(MerchantMasterDB.windowPositions) == "table"
+							and type(MerchantMasterDB.windowPositions.main) == "table" then
+							local mpos = MerchantMasterDB.windowPositions.main
+							local mx, my = tonumber(mpos.x), tonumber(mpos.y)
+							if mx and my and (mpos.space == "uiparent" or (mpos.point == "TOPLEFT" and mpos.relPoint == "BOTTOMLEFT")) then
+								local wScale = (type(MerchantMasterDB.window) == "table" and tonumber(MerchantMasterDB.window.scale)) or 1
+								if wScale <= 0 then wScale = 1 end
+								preL = (mpos.space == "uiparent") and (mx / wScale) or mx
+								preT = (mpos.space == "uiparent") and (my / wScale) or my
+							end
+						end
+						winChrome.window._preZoom = {
+							width = app._savedPreMinWidth or (MerchantMasterDB and type(MerchantMasterDB.window) == "table" and tonumber(MerchantMasterDB.window.width)) or PANEL_W,
+							height = app._savedPreMinHeight or (MerchantMasterDB and type(MerchantMasterDB.window) == "table" and tonumber(MerchantMasterDB.window.height)) or PANEL_H,
+							left = preL,
+							top = preT,
+						}
+						winChrome.window._zoomed = true
+						winChrome.window._zoomedComfortable = false
+					end
+				end
+				app.setMinimized(false)
+				return
+			end
+			if winChrome.window and winChrome.window.ToggleZoom then
+				local wasZoomed = (winChrome.window.IsZoomed and winChrome.window:IsZoomed()) and true or false
+				local hadPrePos = wasZoomed and type(winChrome.window._preZoom) == "table"
+					and winChrome.window._preZoom.left ~= nil and winChrome.window._preZoom.top ~= nil
+				local prevSuppress = panel._mmSuppressResizeLayout
+				panel._mmSuppressResizeLayout = true
+				winChrome.window:ToggleZoom()
+				if wasZoomed and not hadPrePos and ns.Window and ns.Window.HasSavedPosition and ns.Window.HasSavedPosition("main") then
+					ns.Window.RestorePosition(panel, "main")
+				end
+				panel._mmSuppressResizeLayout = prevSuppress
+			end
 			if app.applyPanelLayout then app.applyPanelLayout() end
 			if app.refresh then app.refresh() end
 		end },
@@ -27501,33 +27678,108 @@ end
 		local isBags = (app.activeTab == "bags")
 		local collapsed = (app.isSidebarCollapsed and app.isSidebarCollapsed()) and true or false
 		local flyout = (app.isSidebarFlyoutOpen and app.isSidebarFlyoutOpen()) and true or false
-		local l, top, r, bottom = T.GetSkinInset()
-		local curPanelW = (panel.GetWidth and tonumber(panel:GetWidth())) or PANEL_W
-		local narrowHdr = on and (curPanelW - l - r) < 1260
 		local skinKey = (T.GetSkin and T.GetSkin()) or "goblin"
 		local modeKey = (T.GetMode and T.GetMode()) or "dark"
 		local tableStyleKey = (T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
 		local minStyleKey = (app.getMinimizedStyle and app.getMinimizedStyle()) or "strip"
-		local sig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on) .. "|" .. tostring(compact) .. "|" .. tostring(isBags) .. "|" .. tostring(collapsed) .. "|" .. tostring(narrowHdr)
 		local forced = (force ~= nil and force ~= false)
-		if not forced and app._lastSkinLayoutSig == sig then
-			syncSkinNavHighlight(on)
-			if compact then
-				sidebar:Hide(); if app.ui.collapsedSidebarRail then app.ui.collapsedSidebarRail:Hide() end; if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end; rightPane:Hide(); headerFrame:Hide(); controls:Hide()
-				if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then ns.MinimizedBar.ApplyTheme() end
+		local rail = app.ui.collapsedSidebarRail
+
+		-- O(1) compact-mode chrome separation: MinimizedBar owns the entire visible HUD.
+		-- Never run narrowHdr SetParent reparenting or full-window header re-anchoring while minimized.
+		if compact then
+			app._lastSkinLayoutMode = "compact"
+			app._lastCompactSkinSig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. minStyleKey .. "|" .. tostring(on)
+			sidebar:Hide()
+			if rail then rail:Hide() end
+			if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end
+			rightPane:Hide()
+			headerFrame:Hide()
+			controls:Hide()
+			if sidebar.skinNavScrim then sidebar.skinNavScrim:Hide() end
+			if rail and rail.skinNavScrim then rail.skinNavScrim:Hide() end
+			for _, sec in ipairs(app.ui.sidebarSections or {}) do
+				if sec._mmOpt4Divider then sec._mmOpt4Divider:Hide() end
+			end
+			if app.ui.opacityControl then
+				local opTarget = (ns.MinimizedBar and ns.MinimizedBar.GetActiveOpacityButton and ns.MinimizedBar.GetActiveOpacityButton()) or controls.opacity
+				if app.ui.opacityControl.SetAnchor then app.ui.opacityControl:SetAnchor(opTarget) end
+				if app.ui.opacityControl.SyncTheme then app.ui.opacityControl:SyncTheme() end
+			end
+			layoutWarcraftChrome(true, on)
+			if ns.MinimizedBar and ns.MinimizedBar.ApplyTheme then
+				ns.MinimizedBar.ApplyTheme()
+			end
+			if panel._mmWindowFrameRing and panel._mmWindowFrameRing.SyncShown then
+				panel._mmWindowFrameRing:SyncShown()
 			end
 			return
 		end
-		app._lastSkinLayoutSig = sig
+
+		local l, top, r, bottom = T.GetSkinInset()
+		local curPanelW = (panel.GetWidth and tonumber(panel:GetWidth())) or PANEL_W
+		local curPanelH = (panel.GetHeight and tonumber(panel:GetHeight())) or PANEL_H
+		local narrowHdr = on and (curPanelW - l - r) < 1260
+		local fullSig = skinKey .. "|" .. modeKey .. "|" .. tableStyleKey .. "|" .. tostring(on) .. "|" .. tostring(isBags) .. "|" .. tostring(collapsed) .. "|" .. tostring(narrowHdr)
+		if not forced and app._lastFullSkinSig == fullSig then
+			local returningFromCompact = (app._lastSkinLayoutMode == "compact")
+			local sizeChanged = (app._lastFullSkinW ~= curPanelW) or (app._lastFullSkinH ~= curPanelH)
+			app._lastSkinLayoutMode = "full"
+			app._lastFullSkinW = curPanelW
+			app._lastFullSkinH = curPanelH
+			syncSkinNavHighlight(on)
+			if returningFromCompact then
+				headerFrame:SetShown(on and not isBags)
+				controls:SetShown(on and not isBags)
+				if on and not isBags then
+					if sidebar.skinNavScrim then sidebar.skinNavScrim:Show() end
+					if rail and rail.skinNavScrim then rail.skinNavScrim:Show() end
+					for _, sec in ipairs(app.ui.sidebarSections or {}) do
+						if sec._mmOpt4Divider then sec._mmOpt4Divider:Show() end
+					end
+				end
+				if not isBags then
+					local flyVis = flyout or (app._sidebarFlyoutClosing == true)
+					sidebar:SetShown((not collapsed) or flyVis)
+					if rail then rail:SetShown(collapsed) end
+				else
+					if rail then rail:Hide() end
+					if app.ui.sidebarFlyoutClip then app.ui.sidebarFlyoutClip:Hide() end
+				end
+				if app.ui.opacityControl then
+					if app.ui.opacityControl.SetAnchor then app.ui.opacityControl:SetAnchor(controls.opacity) end
+					if isBags and app.ui.opacityControl.Hide then app.ui.opacityControl:Hide() end
+				end
+				layoutWarcraftChrome(false, on)
+				if panel._mmWindowFrameRing and panel._mmWindowFrameRing.SyncShown then
+					panel._mmWindowFrameRing:SyncShown()
+				end
+				if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
+				if app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
+			elseif sizeChanged then
+				layoutWarcraftChrome(false, on)
+				if app.syncSkinTiledCoords then app.syncSkinTiledCoords() end
+				if not isBags and app.layoutSidebarNavScroll then app.layoutSidebarNavScroll(0) end
+				if not isBags and collapsed and (flyout or app._sidebarFlyoutClosing == true)
+					and app._applySidebarFlyoutElevation then
+					app._applySidebarFlyoutElevation(true)
+				end
+			end
+			return
+		end
+		app._lastFullSkinSig = fullSig
+		app._lastSkinLayoutSig = fullSig
+		app._lastSkinLayoutMode = "full"
+		app._lastFullSkinW = curPanelW
+		app._lastFullSkinH = curPanelH
 		app._lastSkinNarrowHdr = narrowHdr
 		app._lastSkinNavActive = app.ui._activeNavKey
 		app._lastSkinNavOn = on
+		app._lastNavStyleSig = nil
 		local pal = getPal()
 		if winChrome and winChrome.window and winChrome.window.SetMinWidthAdjustment then
 			winChrome.window:SetMinWidthAdjustment(collapsed and -(on and 184 or 180) or 0, true)
 		end
-		-- Minimized chrome needs a usable title strip inside its short shell.
-		if compact and on then top, bottom = 8, 8 end
 		local flyActive = flyout or (app._sidebarFlyoutClosing == true)
 		if not flyActive then
 			if sidebar:GetParent() ~= panel then
@@ -27540,7 +27792,6 @@ end
 			sidebar:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", l, bottom)
 		end
 		sidebar:SetWidth(on and 220 or 216)
-		local rail = app.ui.collapsedSidebarRail
 		if rail then
 			rail:ClearAllPoints()
 			rail:SetPoint("TOPLEFT", panel, "TOPLEFT", l, -top - (on and 54 or 0))
@@ -28027,6 +28278,10 @@ end
 		if panel._mmSuppressResizeLayout then return end
 		local on = T.IsCustomSkin and T.IsCustomSkin() or false
 		local compact = app._minimized and app.activeTab ~= "bags"
+		if compact then
+			layoutWarcraftChrome(true, on)
+			return
+		end
 		local l, _, r = T.GetSkinInset()
 		local curPanelW = (panel.GetWidth and tonumber(panel:GetWidth())) or PANEL_W
 		local narrowHdr = on and (curPanelW - l - r) < 1260
@@ -28496,6 +28751,142 @@ local function getAnalyticsAverages()
 	return nil
 end
 
+function app._computeViewStamp(tab)
+	local t = tab or app.activeTab
+	local db = MerchantMasterDB or {}
+	local dashMode = (t == "dashboard" and app.getDashboardMode) and app.getDashboardMode() or ""
+	local econKey = (ns.DetectActiveEconomy and ns.DetectActiveEconomy()) or ""
+	local priceDataRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+	local priceItemRev = ns.priceItemRevision or 0
+	local ownershipRev = app.ownershipRev or 0
+	local Store = ns.Analytics and ns.Analytics.Store
+	local storeVer = (Store and Store.version) or 0
+	local ahSalesVer = (Store and Store.ahSalesVersion) or 0
+	local accountingVer = (Store and Store.accountingVersion) or 0
+	local invVer = (ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.version) or 0
+	local recipeStatsRev = app.recipeStatsRevision or 0
+	local profSolveRev = app.profSolveRev or 0
+	local repEpoch = ns.repStateEpoch or 0
+	local favorRev = app._favorRev or 0
+	local favorBal = app._lastFavorBalance or 0
+	local shopListRev = app._shoppingListRev or 0
+	local taskBadgeCount = (app.orderFlow and app.orderFlow.GetTaskListBadgeCount and app.orderFlow.GetTaskListBadgeCount()) or 0
+	local cooldownRev = app._cooldownRev or 0
+	local T = ns.Theme
+	local themeRev = tostring(T and T.GetSkin and T.GetSkin() or "")
+		.. ":" .. tostring(T and T.GetMode and T.GetMode() or "")
+		.. ":" .. tostring(T and T.GetTableStyle and T.GetTableStyle() or "")
+	local currencyRev = (T and T.GetCurrencyRevision and T.GetCurrencyRevision()) or 0
+	local wlVer = (ns.Watchlist and ns.Watchlist.GetVersion and ns.Watchlist.GetVersion()) or 0
+	local stockMutRev = (ns.StockPortfolioModel and ns.StockPortfolioModel._mutationRev) or 0
+	local armoryVer = (ns.ArmoryDB and ns.ArmoryDB.GetVersion and ns.ArmoryDB.GetVersion()) or 0
+	local search = (app.ui and app.ui.searchBox and app.ui.searchBox.GetText and app.ui.searchBox:GetText()) or ""
+	local profFilter = db.profFilter or "all"
+	local knownRecipesOnly = (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
+	local unlockFilter = knownRecipesOnly and "known" or (db.unlockFilter or "all")
+	local subCraftMode = db.subCraftMode or "smart"
+	local applyAHCut = (db.applyAHCut ~= false)
+	local dashboardScope = db.dashboardScope or "smart"
+	local calcMode = db.calcMode or "favor"
+	local panelW = math.floor((tonumber(panel and panel.GetWidth and panel:GetWidth()) or 0) + 0.5)
+	local panelH = math.floor((tonumber(panel and panel.GetHeight and panel:GetHeight()) or 0) + 0.5)
+	local isMinimized = (app._minimized == true) and (t ~= "bags")
+	local shopShown = (app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()) and true or false
+	local gold = (type(_G.GetMoney) == "function") and (tonumber(_G.GetMoney()) or 0) or 0
+	return table.concat({
+		tostring(t),
+		tostring(dashMode),
+		tostring(econKey),
+		tostring(db.priceSource or "auto"),
+		tostring(priceDataRev),
+		tostring(priceItemRev),
+		tostring(ownershipRev),
+		tostring(storeVer),
+		tostring(ahSalesVer),
+		tostring(accountingVer),
+		tostring(invVer),
+		tostring(recipeStatsRev),
+		tostring(profSolveRev),
+		tostring(repEpoch),
+		tostring(favorRev),
+		tostring(favorBal),
+		tostring(shopListRev),
+		tostring(taskBadgeCount),
+		tostring(cooldownRev),
+		themeRev,
+		tostring(currencyRev),
+		tostring(wlVer),
+		tostring(stockMutRev),
+		tostring(armoryVer),
+		tostring(search),
+		tostring(profFilter),
+		tostring(unlockFilter),
+		tostring(knownRecipesOnly),
+		tostring(db.craftableAllChars == true),
+		tostring(subCraftMode),
+		tostring(app._subCraftOverrideEpoch or 0),
+		tostring(applyAHCut),
+		tostring(dashboardScope),
+		tostring(db.dashboardBriefRange or "7d"),
+		tostring(calcMode),
+		tostring(panelW) .. "x" .. tostring(panelH),
+		tostring(isMinimized),
+		tostring(shopShown),
+		tostring(gold),
+	}, "|")
+end
+
+function app._isActiveTabDirty(tab)
+	local t = tab or app.activeTab
+	if type(t) == "string" and t:sub(1, 8) == "console_" then return true end
+	if app._restoreWasDirty == true or (app._cooldownsDirty == true and app.tabWants(t, "needsCooldownScan")) then return true end
+	if ns.Theme and ns.Theme.HasPendingRepaint and ns.Theme.HasPendingRepaint() then return true end
+	local marketState = ns.MarketScan and ns.MarketScan.GetState and ns.MarketScan.GetState()
+	if (marketState and marketState.active) or (app.lotScanTotal or 0) > 0 then return true end
+	if t == "dashboard" then
+		local dashMode = app.getDashboardMode and app.getDashboardMode() or "bloomberg"
+		if dashMode == "bloomberg" then
+			local v = app.ui and app.ui.dashBloombergView
+			local st = v and v._state
+			if not st or not st._subWidgetsBuilt or st.snap == nil or st.dirty or st.themeDirty or st.lastRenderSig == nil or st._hydratePending then
+				return true
+			end
+		elseif dashMode == "brief" then
+			local v = app.ui and app.ui.dashBriefView
+			local st = v and v.GetState and v:GetState()
+			if not st or st.summary == nil or st.dirty or st.themeDirty or st.lastRenderSig == nil or st._hydratePending then
+				return true
+			end
+		elseif app._dashClassicSkinDirty then
+			return true
+		end
+	elseif t == "goblin_finance" then
+		local gfv = app.ui and app.ui.goblinFinanceView
+		if not gfv or gfv._lastRenderSig == nil or gfv._hydratePending then
+			return true
+		end
+		local actKey = (gfv._mode == "deepdive") and "deepdive" or (gfv._activeView or "view1")
+		local child = gfv._views and gfv._views[actKey]
+		if not child or child._dirty then return true end
+	elseif t == "realm_market" then
+		local rmv = app.ui and app.ui.realmMarketView
+		if not rmv or (rmv.IsDirty and rmv:IsDirty()) or rmv._dirty then return true end
+	elseif t == "recipes" then
+		local p = app.superListProvider
+		if p and ((p.NeedsRefresh and p.NeedsRefresh()) or (p.HasWarmData and not p.HasWarmData())) then return true end
+	elseif t == "all_items" then
+		local p = app.allItemsProvider
+		if p and ((p.NeedsRefresh and p.NeedsRefresh()) or (p.HasWarmData and not p.HasWarmData())) then return true end
+	elseif t == "vendor_crafter" then
+		local p = app.vendorCrafterProvider
+		if p and ((p.NeedsRefresh and p.NeedsRefresh()) or (p.HasWarmData and not p.HasWarmData())) then return true end
+	elseif t == "disenchant_crafter" then
+		local p = app.disenchantCrafterProvider
+		if p and ((p.NeedsRefresh and p.NeedsRefresh()) or (p.HasWarmData and not p.HasWarmData())) then return true end
+	end
+	return false
+end
+
 local function refreshPanelImpl()
 	local db = MerchantMasterDB or {}
 	local isMinimized = (app._minimized == true) and (app.activeTab ~= "bags")
@@ -28510,6 +28901,24 @@ local function refreshPanelImpl()
 	end
 
 	applyPanelLayout()
+
+	if app._openOrRestoreRefresh == true and not app._forceFullRefresh and not isMinimized and app.activeTab ~= "bags" then
+		local curStamp = app._computeViewStamp(app.activeTab)
+		if app._renderedViewStamp == curStamp and app._renderedViewTab == app.activeTab and not app._isActiveTabDirty(app.activeTab) then
+			if app.syncStatusFreshnessState then
+				app.syncStatusFreshnessState(nil, nil, nil, true)
+			end
+			if app.ui.walletGoldFs then
+				local copper = (type(_G.GetMoney) == "function") and _G.GetMoney() or 0
+				app.ui.walletGoldFs:SetText(moneyText(copper, false, { section = "mm_merchant" }))
+			end
+			if winChrome and winChrome.ahRefresh then
+				winChrome.ahRefresh:Update()
+			end
+			app._viewStampCacheHit = true
+			return
+		end
+	end
 
 	local isAnTab = (type(app.activeTab) == "string" and app.activeTab:sub(1, 3) == "an_")
 	local isAnSubSwitch = (app._anSubTabSwitch == true) and (app._sharedChromeSynced == true) and isAnTab
@@ -28609,6 +29018,7 @@ local function refreshPanelImpl()
 	local profMap = ns.GetPlayerProfessions()
 	local repState = ns.GetMerchantReputation()
 	local favorBal, favorIconID = ns.GetFavorBalance()
+	if favorBal ~= nil then app._lastFavorBalance = favorBal end
 	local srcInfo = ns.CurrentSourceInfo()
 	local econInfo = ns.CurrentEconomyInfo()
 	local marketState = ns.MarketScan.GetState() -- read once per refresh: status capsule, Refresh button, scan banner
@@ -29848,14 +30258,35 @@ local function refreshPanelImpl()
 	local hasShopItems = (app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems()) and true or false
 	if not (type(t) == "string" and t:sub(1, 5) == "prof_")
 		and (shopModalShown or hasShopItems or app.tabWants(t, "needsShoppingSync")) then
-		if hasShopItems and app.ensureShoppingListSynced then
-			unifiedSyncOpts.profMap = unifiedSyncOpts.profMap or ns.GetPlayerProfessions()
-			unifiedSyncOpts.repState = unifiedSyncOpts.repState or ns.GetMerchantReputation()
-			unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
-			unifiedSyncOpts.ownedCountsByID = unifiedSyncOpts.ownedCountsByID or app.getShoppingOwnedCountsByID(MerchantMasterDB)
-			app.ensureShoppingListSynced(unifiedSyncOpts)
-		else
-			app.syncUnifiedShoppingList(unifiedSyncOpts)
+		local closedShopGateKey = nil
+		if not shopModalShown then
+			closedShopGateKey = tostring(app.ownershipRev or 0)
+				.. "|" .. tostring((ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0)
+				.. "|" .. tostring(app._shoppingListRev or 0)
+				.. "|" .. tostring(app._subCraftOverrideEpoch or 0)
+				.. "|" .. tostring(app._ownedCountsEpoch or 0)
+				.. "|" .. tostring(hasShopItems)
+				.. "|" .. tostring(app._shoppingSyncSig ~= nil)
+		end
+		if shopModalShown or app._lastClosedShopSyncKey ~= closedShopGateKey then
+			if hasShopItems and app.ensureShoppingListSynced then
+				unifiedSyncOpts.profMap = unifiedSyncOpts.profMap or ns.GetPlayerProfessions()
+				unifiedSyncOpts.repState = unifiedSyncOpts.repState or ns.GetMerchantReputation()
+				unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
+				unifiedSyncOpts.ownedCountsByID = unifiedSyncOpts.ownedCountsByID or app.getShoppingOwnedCountsByID(MerchantMasterDB)
+				app.ensureShoppingListSynced(unifiedSyncOpts)
+			else
+				app.syncUnifiedShoppingList(unifiedSyncOpts)
+			end
+			if not shopModalShown then
+				app._lastClosedShopSyncKey = tostring(app.ownershipRev or 0)
+					.. "|" .. tostring((ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0)
+					.. "|" .. tostring(app._shoppingListRev or 0)
+					.. "|" .. tostring(app._subCraftOverrideEpoch or 0)
+					.. "|" .. tostring(app._ownedCountsEpoch or 0)
+					.. "|" .. tostring(hasShopItems)
+					.. "|" .. tostring(app._shoppingSyncSig ~= nil)
+			end
 		end
 	end
 end
@@ -30192,6 +30623,7 @@ function app.refresh()
 		app.activeTab = shopSource
 	end
 	local perfT0 = (ns._consolePerfOn == true and _G.debugprofilestop) and _G.debugprofilestop() or nil
+	app._viewStampCacheHit = false
 	app._inRefresh = (app._inRefresh or 0) + 1
 	local ok, err = pcall(function()
 		refreshPanelImpl()
@@ -30206,7 +30638,13 @@ function app.refresh()
 	if ok then
 		ns.EndEval()
 		if panelShown then
-			app.layoutWindow(false)
+			if not app._viewStampCacheHit then
+				app.layoutWindow(false)
+				if not app._minimized and app.activeTab ~= "bags" and app._computeViewStamp and not app._isActiveTabDirty(app.activeTab) then
+					app._renderedViewStamp = app._computeViewStamp(app.activeTab)
+					app._renderedViewTab = app.activeTab
+				end
+			end
 			local rReason = app._lastRefreshReason
 			local skipWarm = (rReason == "bags" or rReason == "ownership" or rReason == "provider_reconcile"
 				or rReason == "ah_buy" or rReason == "ah_closed" or rReason == "items"
@@ -30321,9 +30759,17 @@ function app.togglePanel(forceTab)
 		local wasShown = panel:IsShown()
 		app.openedByAH = false
 		app.setTab(forceTab)
-		anchorPanel()
 		if not wasShown then
-			panel:Show()
+			local prevDefer = app._deferOpenHydration
+			app._deferOpenHydration = true
+			local okOpen, errOpen = pcall(function()
+				anchorPanel()
+				panel:Show()
+			end)
+			app._deferOpenHydration = prevDefer
+			if not okOpen then error(errOpen) end
+		else
+			anchorPanel()
 		end
 		return
 	end
@@ -30332,8 +30778,14 @@ function app.togglePanel(forceTab)
 		return
 	end
 	app.openedByAH = false
-	anchorPanel()
-	panel:Show()
+	local prevDefer = app._deferOpenHydration
+	app._deferOpenHydration = true
+	local okOpen, errOpen = pcall(function()
+		anchorPanel()
+		panel:Show()
+	end)
+	app._deferOpenHydration = prevDefer
+	if not okOpen then error(errOpen) end
 end
 
 local getCooldownCatalog, addAHSearchBarButton, toggleMinimap, registerMinimap
@@ -30394,6 +30846,7 @@ function app.scanPlayerCooldowns(skipRefresh)
 		end
 	end
 	if changed then
+		app._cooldownRev = (app._cooldownRev or 0) + 1
 		if ns.ResetEval then ns.ResetEval() end
 		if app.invalidateRecipeStats then app.invalidateRecipeStats("cooldown", changedSpells) end
 		if not app.recipeInvalidationBound then
@@ -30437,7 +30890,14 @@ panel:HookScript("OnShow", function()
 			app.scanPlayerCooldowns(true)
 		end
 	end
-	app.refresh()
+	local prevDefer = app._deferOpenHydration
+	local prevOpenRestore = app._openOrRestoreRefresh
+	app._deferOpenHydration = true
+	app._openOrRestoreRefresh = true
+	local okShow, errShow = pcall(app.refresh)
+	app._deferOpenHydration = prevDefer
+	app._openOrRestoreRefresh = prevOpenRestore
+	if not okShow then error(errShow) end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 	if ns.Sounds and ns.Sounds.OnMainWindowOpen then ns.Sounds.OnMainWindowOpen() end
 end)
@@ -30459,6 +30919,7 @@ if ns.Theme and ns.Theme.OnModeChanged then
 end
 
 panel:HookScript("OnHide", function()
+	if app._cancelPendingViewHydration then app._cancelPendingViewHydration() end
 	if app.cancelWarmSuperListCache then app.cancelWarmSuperListCache() end
 	if app.cancelWarmVendorCrafterCache then app.cancelWarmVendorCrafterCache() end
 	if app.cancelWarmDisenchantCrafterCache then app.cancelWarmDisenchantCrafterCache() end
@@ -30507,7 +30968,6 @@ panel:HookScript("OnHide", function()
 		say("Auto-open with the Auction House disabled. Use /mm or the MerchantMaster button in the AH search bar anytime.")
 	end
 	app.tellHowToUndo = false
-	app._sharedChromeSynced = nil
 	app._trimMemorySeq = (app._trimMemorySeq or 0) + 1
 	local trimSeq = app._trimMemorySeq
 	if C_Timer and type(C_Timer.After) == "function" then
@@ -32965,6 +33425,17 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
 		if ns.EnsureSnapshotsLoaded and type(MerchantMasterDB) == "table" and MerchantMasterDB.minimizedAlwaysOnTop == true then
 			ns.EnsureSnapshotsLoaded()
+		elseif ns.EnsureSnapshotsLoaded and C_Timer and type(C_Timer.After) == "function" then
+			app._idleSnapPreloadSeq = (app._idleSnapPreloadSeq or 0) + 1
+			local preloadSeq = app._idleSnapPreloadSeq
+			C_Timer.After(2.5, function()
+				if app._idleSnapPreloadSeq ~= preloadSeq then return end
+				if InCombatLockdown and InCombatLockdown() then return end
+				if type(ns.snapshotRaw) == "table" and next(ns.snapshotRaw) ~= nil then return end
+				if ns.EnsureSnapshotsLoaded then
+					ns.EnsureSnapshotsLoaded()
+				end
+			end)
 		end
 		if app.mapPinsProvider and type(app.mapPinsProvider.Init) == "function" then
 			app.mapPinsProvider.Init(_G.MerchantMasterAPI.GetMapPinsHostContext())
@@ -33320,6 +33791,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		local favor = ns.GetFavorBalance and ns.GetFavorBalance() or nil
 		if favor ~= nil and app._lastFavorBalance ~= nil and favor == app._lastFavorBalance then return end
 		app._lastFavorBalance = favor
+		app._favorRev = (app._favorRev or 0) + 1
 		scheduleRefresh("currency")
 		if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshUnifiedShoppingDisplay then
 			app.refreshUnifiedShoppingDisplay()

@@ -2189,6 +2189,136 @@ do
 	app.setMinimized(false)
 end
 
+---------------------------------------------------------------------------------------------------
+-- 22. O(1) Minimize/Restore Chrome Separation, Single-Pass Restore-to-Max & View Stamp Cache Hit
+---------------------------------------------------------------------------------------------------
+do
+	local origSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+	if ns.Theme and ns.Theme.SetSkin then
+		ns.Theme.SetSkin("goblin", true)
+	end
+	app.setTab("dashboard")
+	panel:Show()
+	app.setMinimized(false)
+	if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+	app.refresh()
+
+	-- Spy SetParent on full-window header controls, SetFont on nav buttons, and forced layoutWindow calls
+	local setParentCalls, navFontCalls, forcedLayoutCalls = 0, 0, 0
+	local watchedFrames = { ui.toolbar, ui.topCartBtn, ui.topTaskListBtn, ui.topSendAuctionatorBtn, ui.skinControls, ui.brandTitleFs }
+	local origSetParents = {}
+	for i, wf in ipairs(watchedFrames) do
+		if wf and wf.SetParent then
+			origSetParents[i] = wf.SetParent
+			wf.SetParent = function(self, ...)
+				setParentCalls = setParentCalls + 1
+				return origSetParents[i](self, ...)
+			end
+		end
+	end
+	local origNavFonts = {}
+	for i, nb in ipairs(ui.navOrder or {}) do
+		if nb and nb.labelFs and nb.labelFs.SetFont then
+			origNavFonts[i] = nb.labelFs.SetFont
+			nb.labelFs.SetFont = function(self, ...)
+				navFontCalls = navFontCalls + 1
+				return origNavFonts[i](self, ...)
+			end
+		end
+	end
+	local origLayoutWin = app.layoutWindow
+	app.layoutWindow = function(force)
+		if force ~= false then forcedLayoutCalls = forcedLayoutCalls + 1 end
+		return origLayoutWin(force)
+	end
+
+	-- Minimize + Restore back to same geometry on Goblin skin
+	app.setMinimized(true)
+	app.setMinimized(false)
+
+	check(setParentCalls == 0,
+		"O(1) minimize/restore chrome separation performs 0 SetParent reparenting calls (got " .. tostring(setParentCalls) .. ")")
+	check(navFontCalls == 0,
+		"O(1) minimize/restore performs 0 redundant nav SetFont calls (got " .. tostring(navFontCalls) .. ")")
+	check(forcedLayoutCalls == 0,
+		"O(1) minimize/restore performs 0 forced layoutWindow(true) calls (got " .. tostring(forcedLayoutCalls) .. ")")
+	check(app._viewStampCacheHit == true,
+		"Unchanged un-minimize hits version-stamped view cache")
+
+	-- Restore spies
+	for i, wf in ipairs(watchedFrames) do
+		if origSetParents[i] then wf.SetParent = origSetParents[i] end
+	end
+	for i, nb in ipairs(ui.navOrder or {}) do
+		if origNavFonts[i] then nb.labelFs.SetFont = origNavFonts[i] end
+	end
+	app.layoutWindow = origLayoutWin
+
+	-- Single-pass Restore-to-Max via controls.maximize while minimized + Review #2707 Finding 4a/4b
+	local maxBtn = ui.skinControls and ui.skinControls.maximize
+	if maxBtn and maxBtn:GetScript("OnClick") then
+		if ui.winChrome and ui.winChrome.window and ui.winChrome.window:IsZoomed() then
+			ui.winChrome.window:ToggleZoom()
+		end
+		-- Finding 4a: full-window zoom toggle within same narrowHdr band still runs layoutSidebarNavScroll
+		panel:SetSize(1680, 820)
+		if app.refreshSkinLayout then app.refreshSkinLayout(true) end
+		local navScrollCalls = 0
+		local origNavScroll = app.layoutSidebarNavScroll
+		if origNavScroll then
+			app.layoutSidebarNavScroll = function(...)
+				navScrollCalls = navScrollCalls + 1
+				return origNavScroll(...)
+			end
+		end
+		maxBtn:GetScript("OnClick")(maxBtn, "LeftButton")
+		if origNavScroll then app.layoutSidebarNavScroll = origNavScroll end
+		check(not origNavScroll or navScrollCalls >= 1,
+			"Finding 4a: controls.maximize zoom toggle runs layoutSidebarNavScroll even within same narrowHdr band (calls=" .. tostring(navScrollCalls) .. ")")
+		if ui.winChrome and ui.winChrome.window and ui.winChrome.window:IsZoomed() then
+			maxBtn:GetScript("OnClick")(maxBtn, "LeftButton")
+		end
+
+		-- Finding 4b: saved 'main' position (333, 888) survives minimize -> maximize -> un-maximize
+		panel:SetSize(1680, 820)
+		panel:ClearAllPoints()
+		panel:SetPoint("TOPLEFT", _G.UIParent, "BOTTOMLEFT", 333, 888)
+		local origGetLeft, origGetTop = panel.GetLeft, panel.GetTop
+		panel.GetLeft = function() return 333 end
+		panel.GetTop = function() return 888 end
+		if ns.Window and ns.Window.SavePosition then
+			ns.Window.SavePosition(panel, "main")
+		end
+		app.setMinimized(true)
+		panel.GetLeft, panel.GetTop = origGetLeft, origGetTop
+
+		local restoreRefreshCount = 0
+		local origRef = app.refresh
+		app.refresh = function(...)
+			restoreRefreshCount = restoreRefreshCount + 1
+			return origRef(...)
+		end
+		maxBtn:GetScript("OnClick")(maxBtn, "LeftButton")
+		app.refresh = origRef
+		check(not app._minimized and ui.winChrome and ui.winChrome.window and ui.winChrome.window:IsZoomed(),
+			"controls.maximize while minimized restores directly into zoomed full window")
+		check(restoreRefreshCount == 1,
+			"controls.maximize while minimized runs exactly 1 app.refresh() pass (got " .. tostring(restoreRefreshCount) .. ")")
+
+		-- Click maximize again to un-zoom: must restore saved (333, 888) instead of CENTER (0, 0)
+		maxBtn:GetScript("OnClick")(maxBtn, "LeftButton")
+		local ptAfter, _, relAfter, xAfter, yAfter = panel:GetPoint(1)
+		check(ptAfter == "TOPLEFT" and relAfter == "BOTTOMLEFT" and math.floor((tonumber(xAfter) or 0) + 0.5) == 333
+			and math.floor((tonumber(yAfter) or 0) + 0.5) == 888,
+			string.format("Finding 4b: minimize -> maximize -> un-maximize restores saved main pos (333, 888) (got %s/%s %s,%s)",
+				tostring(ptAfter), tostring(relAfter), tostring(xAfter), tostring(yAfter)))
+	end
+
+	if ns.Theme and ns.Theme.SetSkin then
+		ns.Theme.SetSkin(origSkin, true)
+	end
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

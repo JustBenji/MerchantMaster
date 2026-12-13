@@ -4013,6 +4013,19 @@ end
 function provider.HasWarmData()
     return buildState~=nil and (buildState.running==true or buildState.completed==true)
 end
+function provider.NeedsRefresh()
+    if not (buildState~=nil and buildState.completed==true) then return true end
+    if uiCache.inFlightPresent~=nil or uiCache.boundResult==nil or reconcilePending==true then return true end
+    if next(changes)~=nil or next(itemChanges)~=nil or metaDirty or metaPatch then return true end
+    if uiCache.boundMetaEpoch~=uiCache.metaEpoch then return true end
+    if uiCache.viewWasHidden==true then return true end
+    if latest then
+        local col,asc=resolveSort(latest.db or _G.MerchantMasterDB or {})
+        local fKey=buildFilterKey(latest,col,asc)
+        if uiCache.boundFilterKey~=fKey then return true end
+    end
+    return false
+end
 function provider.IsWarming()
     return buildState~=nil and buildState.running==true
 end
@@ -9410,6 +9423,20 @@ do
         return S.buildState ~= nil and (S.buildState.running == true or S.buildState.completed == true)
     end
 
+    function vcProvider.NeedsRefresh()
+        if not (S.buildState ~= nil and S.buildState.completed == true) then return true end
+        if S.inFlightPresent ~= nil or S.boundResult == nil or S.reconcilePending == true then return true end
+        if (type(S.changes) == 'table' and next(S.changes) ~= nil) or (type(S.itemChanges) == 'table' and next(S.itemChanges) ~= nil) or S.metaDirty then return true end
+        if S.boundMetaEpoch ~= S.metaEpoch then return true end
+        if S.viewWasHidden == true then return true end
+        if S.latest then
+            local col, asc = H.resolveSort()
+            local fKey = H.buildFilterKey(S.latest, col, asc)
+            if S.boundFilterKey ~= fKey then return true end
+        end
+        return false
+    end
+
     function vcProvider.IsWarming()
         return S.buildState ~= nil and S.buildState.running == true
     end
@@ -13568,6 +13595,20 @@ do
 
     function aiProvider.HasWarmData()
         return S.buildState ~= nil and type(S.rows) == 'table' and S.buildState.completed == true
+    end
+
+    function aiProvider.NeedsRefresh()
+        if not (S.buildState ~= nil and type(S.rows) == 'table' and S.buildState.completed == true) then return true end
+        if S.inFlightPresent ~= nil or S.boundResult == nil or S.reconcilePending == true then return true end
+        if (type(S.changes) == 'table' and next(S.changes) ~= nil) or (type(S.itemChanges) == 'table' and next(S.itemChanges) ~= nil) or S.metaDirty then return true end
+        if S.boundMetaEpoch ~= S.metaEpoch then return true end
+        if S.viewWasHidden == true then return true end
+        if S.latest then
+            local col, asc = H.resolveSort()
+            local fKey = H.buildFilterKey(S.latest, col, asc)
+            if S.boundFilterKey ~= fKey then return true end
+        end
+        return false
     end
 
     function aiProvider.IsWarming()

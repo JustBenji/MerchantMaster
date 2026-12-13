@@ -2755,13 +2755,13 @@ do
 		check(tostring(ft.timeFs:GetText() or ""):find("^14:55 ST") ~= nil,
 			"Round 4 P2-1 Footer Cache: timeFs updated to 14:55 ST")
 
-		-- Mode switch: 1 theme repaint, 0 redundant timeFs:SetText
+		-- Mode switch: 1 theme repaint, 0 redundant SetFont (idempotent Theme.ApplyFont) & 0 timeFs:SetText
 		fontCalls, gradCalls, brandTextCalls, timeTextCalls = 0, 0, 0, 0
 		if Theme and Theme.SetMode then
 			Theme.SetMode("light", false)
 			viewR4:ApplyTheme()
-			check(brandTextCalls == 1 and gradCalls >= 1 and fontCalls >= 2 and timeTextCalls == 0,
-				string.format("Round 4 P2-1 Footer Cache: mode switch repaints theme once with 0 clock churn (brand=%d grad=%d font=%d time=%d)",
+			check(brandTextCalls == 1 and gradCalls >= 1 and fontCalls == 0 and timeTextCalls == 0,
+				string.format("Round 4 P2-1 Footer Cache: mode switch repaints theme once with 0 redundant SetFont & 0 clock churn (brand=%d grad=%d font=%d time=%d)",
 					brandTextCalls, gradCalls, fontCalls, timeTextCalls))
 			Theme.SetMode("dark", false)
 			viewR4:ApplyTheme()
@@ -3534,8 +3534,8 @@ do
 		if Theme and Theme.SetMode then
 			Theme.SetMode("light", false)
 			BUI._Render.renderTiming(ctxR5)
-			check(capCalls == 3 and fontCalls == 2 and txtCalls == 0,
-				string.format("Round 5 P2-3 Timing _layoutSig Cache: theme switch repaints layout once with 0 line1 text churn (cap=%d font=%d txt=%d)",
+			check(capCalls == 3 and fontCalls == 0 and txtCalls == 0,
+				string.format("Round 5 P2-3 Timing _layoutSig Cache: theme switch repaints layout once with 0 redundant SetFont & 0 line1 text churn (cap=%d font=%d txt=%d)",
 					capCalls, fontCalls, txtCalls))
 			Theme.SetMode("dark", false)
 			BUI._Render.renderTiming(ctxR5)

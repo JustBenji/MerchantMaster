@@ -302,4 +302,145 @@ do
 	db.ahPrices, ns.snapshotRaw = origPrices, origSnapRaw
 end
 
+---------------------------------------------------------------------------------------------------
+-- 6. Theme.ApplyFont idempotency (0 redundant SetFont/shadow calls when unchanged)
+---------------------------------------------------------------------------------------------------
+do
+	local setFontCalls, setShOffCalls, setShColCalls = 0, 0, 0
+	local fPath, fSize, fFlags = nil, nil, nil
+	local shX, shY = nil, nil
+	local shR, shG, shB, shA = nil, nil, nil, nil
+	local mockFs = {
+		SetFont = function(_, p, s, fl)
+			setFontCalls = setFontCalls + 1
+			fPath, fSize, fFlags = p, s, fl
+			return true
+		end,
+		GetFont = function() return fPath, fSize, fFlags end,
+		SetShadowOffset = function(_, x, y)
+			setShOffCalls = setShOffCalls + 1
+			shX, shY = x, y
+		end,
+		GetShadowOffset = function() return shX, shY end,
+		SetShadowColor = function(_, r, g, b, a)
+			setShColCalls = setShColCalls + 1
+			shR, shG, shB, shA = r, g, b, a
+		end,
+		GetShadowColor = function() return shR, shG, shB, shA end,
+	}
+
+	Theme.ApplyFont(mockFs, 13, "regular", "")
+	check(setFontCalls == 1 and setShOffCalls == 1 and setShColCalls == 1,
+		"Theme.ApplyFont applies font and zero shadow once on initial call")
+
+	-- Identical repeat call (including float-rounded size 13.0001) triggers 0 redundant calls
+	fSize = 13.0001
+	Theme.ApplyFont(mockFs, 13, "regular", "")
+	check(setFontCalls == 1 and setShOffCalls == 1 and setShColCalls == 1,
+		"Theme.ApplyFont skips redundant SetFont/SetShadow calls when unchanged")
+
+	-- Direct caller mutating shadow offset is NOT desynced by stale cache
+	mockFs:SetShadowOffset(1, -1)
+	setShOffCalls = 0
+	Theme.ApplyFont(mockFs, 13, "regular", "")
+	check(setFontCalls == 1 and setShOffCalls == 1 and shX == 0 and shY == 0,
+		"Theme.ApplyFont detects direct SetShadowOffset(1, -1) mutation via live GetShadowOffset")
+
+	-- Changing size, weight, or flags updates SetFont cleanly
+	Theme.ApplyFont(mockFs, 14, "regular", "")
+	check(setFontCalls == 2 and fSize == 14, "Theme.ApplyFont updates SetFont when size changes")
+	Theme.ApplyFont(mockFs, 14, "semibold", "")
+	check(setFontCalls == 3, "Theme.ApplyFont updates SetFont when weight changes")
+	Theme.ApplyFont(mockFs, 14, "semibold", "OUTLINE")
+	check(setFontCalls == 4 and fFlags == "OUTLINE", "Theme.ApplyFont updates SetFont when flags change")
+end
+
+---------------------------------------------------------------------------------------------------
+-- 7. Pricing.TrimMemory() idle active-economy hot-cache retention vs includeActive full eviction
+---------------------------------------------------------------------------------------------------
+do
+	local origSnapRaw = ns.snapshotRaw
+	local activeEcon = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or "Normal-Horde"
+	local otherEcon = (activeEcon == "Normal-Horde") and "PvP-Horde" or "Normal-Horde"
+	if ns.Pricing and ns.Pricing.GetItemDemandMulti and ns.Pricing.GetPricingCacheStats then
+		ns.Pricing.TrimMemory({ includeActive = true })
+		ns.Pricing.GetItemDemandMulti(2447, activeEcon)
+		ns.Pricing.GetItemDemandMulti(2447, otherEcon)
+		if ns.Pricing.GetMacroItemSegment then
+			ns.Pricing.GetMacroItemSegment(2447)
+		end
+		local beforeStats = ns.Pricing.GetPricingCacheStats()
+		check(beforeStats.multiDemandCount >= 2,
+			"multiDemandCache populated for both active and inactive economies (got " .. tostring(beforeStats.multiDemandCount) .. ")")
+
+		-- Default idle TrimMemory keeps active economy multiDemandCache & macroItemSegCache warm while evicting inactive economy
+		ns.Pricing.TrimMemory()
+		local idleStats = ns.Pricing.GetPricingCacheStats()
+		check(idleStats.multiDemandCount == 1,
+			"Default idle TrimMemory retains active-economy multiDemandCache and evicts inactive economy (got " .. tostring(idleStats.multiDemandCount) .. ")")
+		if beforeStats.macroItemSegCount > 0 then
+			check(idleStats.macroItemSegCount == beforeStats.macroItemSegCount,
+				"Default idle TrimMemory retains macroItemSegCache warm")
+		end
+
+		-- includeActive=true performs full eviction
+		ns.Pricing.TrimMemory({ includeActive = true })
+		local fullStats = ns.Pricing.GetPricingCacheStats()
+		check(fullStats.multiDemandCount == 0 and fullStats.macroItemSegCount == 0,
+			"TrimMemory({ includeActive = true }) evicts active multiDemandCache and macroItemSegCache completely")
+	end
+	ns.snapshotRaw = origSnapRaw
+end
+
+---------------------------------------------------------------------------------------------------
+-- 8. Post-login idle snapshot pre-load timer (2.5s out-of-combat, skipped in combat)
+---------------------------------------------------------------------------------------------------
+do
+	local origSnapRaw = ns.snapshotRaw
+	local origEnsure = ns.EnsureSnapshotsLoaded
+	local origCTimer = _G.C_Timer
+	local origCombat = _G.InCombatLockdown
+	local savedAlways = MerchantMasterDB.minimizedAlwaysOnTop
+	MerchantMasterDB.minimizedAlwaysOnTop = false
+
+	local queued = {}
+	_G.C_Timer = {
+		After = function(delay, fn) queued[#queued + 1] = { delay = delay, fn = fn } end,
+	}
+	local preloadCalls = 0
+	ns.EnsureSnapshotsLoaded = function()
+		preloadCalls = preloadCalls + 1
+		return true
+	end
+
+	-- In combat: timer skips EnsureSnapshotsLoaded
+	ns.snapshotRaw = {}
+	_G.InCombatLockdown = function() return true end
+	hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "PLAYER_LOGIN")
+	local foundPreloadTimer = false
+	for _, q in ipairs(queued) do
+		if q.delay == 2.5 then
+			foundPreloadTimer = true
+			q.fn()
+		end
+	end
+	check(foundPreloadTimer and preloadCalls == 0,
+		"PLAYER_LOGIN schedules 2.5s idle snapshot preload and skips while in combat")
+
+	-- Out of combat with empty snapshotRaw: timer calls EnsureSnapshotsLoaded once
+	queued = {}
+	_G.InCombatLockdown = function() return false end
+	hostEnv.eventFrame._scripts.OnEvent(hostEnv.eventFrame, "PLAYER_LOGIN")
+	for _, q in ipairs(queued) do
+		if q.delay == 2.5 then q.fn() end
+	end
+	check(preloadCalls == 1, "PLAYER_LOGIN 2.5s idle snapshot preload calls EnsureSnapshotsLoaded once out of combat")
+
+	MerchantMasterDB.minimizedAlwaysOnTop = savedAlways
+	_G.InCombatLockdown = origCombat
+	_G.C_Timer = origCTimer
+	ns.EnsureSnapshotsLoaded = origEnsure
+	ns.snapshotRaw = origSnapRaw
+end
+
 print("Startup optimizations suite: " .. count .. " assertions passed")

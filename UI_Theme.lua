@@ -1070,6 +1070,10 @@ end
 
 function Theme.ApplyFont(fs, size, weight, flags)
 	if not fs or not fs.SetFont then return end
+	local curPath, curSize, curFlags
+	if fs.GetFont then
+		curPath, curSize, curFlags = fs:GetFont()
+	end
 	local rawSize = size
 	if type(rawSize) == "string" and Theme.TYPE_SCALE[rawSize] then
 		rawSize = Theme.TYPE_SCALE[rawSize]
@@ -1078,7 +1082,6 @@ function Theme.ApplyFont(fs, size, weight, flags)
 	if rawSize ~= nil then
 		if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then return end
 	elseif fs.GetFont then
-		local _, curSize = fs:GetFont()
 		n = tonumber(curSize)
 		if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
 			n = Theme.TYPE_SCALE.title
@@ -1090,25 +1093,52 @@ function Theme.ApplyFont(fs, size, weight, flags)
 
 	local fontPath = Theme.ResolveFontPath(weight)
 
-	local curFlags = ""
-	if fs.GetFont then
-		local _, _, cf = fs:GetFont()
-		curFlags = cf or ""
-	end
-	local f = (flags ~= nil) and tostring(flags) or curFlags
+	local curFlagsStr = curFlags or ""
+	local f = (flags ~= nil) and tostring(flags) or curFlagsStr
 	if not VALID_FONT_FLAGS[f] then f = "" end
 
-	local ok = fs:SetFont(fontPath, n, f)
-	local curAfter = fs.GetFont and fs:GetFont()
-	if ok == false or (ok == nil and curAfter ~= fontPath) then
-		local fb = STANDARD_TEXT_FONT or FONT_FALLBACK
-		local okFb = fs:SetFont(fb, n, f)
-		if okFb == false and fb ~= FONT_FALLBACK then
-			fs:SetFont(FONT_FALLBACK, n, f)
+	local curSizeInt = tonumber(curSize)
+	local fontUnchanged = (fs.GetFont ~= nil)
+		and (curPath == fontPath)
+		and (curSizeInt ~= nil and math.floor(curSizeInt + 0.5) == n)
+		and (curFlagsStr == f)
+
+	if not fontUnchanged then
+		local ok = fs:SetFont(fontPath, n, f)
+		local curAfter = fs.GetFont and fs:GetFont()
+		if ok == false or (ok == nil and curAfter ~= fontPath) then
+			local fb = STANDARD_TEXT_FONT or FONT_FALLBACK
+			local okFb = fs:SetFont(fb, n, f)
+			if okFb == false and fb ~= FONT_FALLBACK then
+				fs:SetFont(FONT_FALLBACK, n, f)
+			end
 		end
 	end
-	if fs.SetShadowOffset then fs:SetShadowOffset(0, 0) end
-	if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 0) end
+	if fs.SetShadowOffset then
+		local skipOff = false
+		if fs.GetShadowOffset then
+			local sx, sy = fs:GetShadowOffset()
+			if sx == 0 and sy == 0 then skipOff = true end
+		elseif fontUnchanged and fs._mmShadowZero == true then
+			skipOff = true
+		end
+		if not skipOff then
+			fs:SetShadowOffset(0, 0)
+		end
+	end
+	if fs.SetShadowColor then
+		local skipCol = false
+		if fs.GetShadowColor then
+			local sr, sg, sb, sa = fs:GetShadowColor()
+			if sr == 0 and sg == 0 and sb == 0 and sa == 0 then skipCol = true end
+		elseif fontUnchanged and fs._mmShadowZero == true then
+			skipCol = true
+		end
+		if not skipCol then
+			fs:SetShadowColor(0, 0, 0, 0)
+		end
+	end
+	fs._mmShadowZero = true
 end
 
 function Theme.SetFont(fs, size, flags)

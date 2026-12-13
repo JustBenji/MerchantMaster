@@ -1041,3 +1041,253 @@ do
 	stepTimersTo(simNow + 0.5)
 	print("PASS: Crafting batch & MM Sell dirty-on-busy deferral contracts")
 end
+
+-- Shell-first Frame-0 open/restore hydration & unchanged reopen view-stamp cache contracts
+do
+	-- 1. Bloomberg: Frame-0 shell returns immediately with 0 sync BuildSnapshot, Frame 1..2 hydrate with 0 app.refresh()
+	app.setTab("dashboard")
+	if app.setDashboardMode then app.setDashboardMode("bloomberg") end
+	app.panel:Hide()
+	stepTimersTo(simNow + 0.5)
+
+	local bloomView = app.ui and app.ui.dashBloombergView
+	local origBuildSnap = ns.DashboardBloombergModel and ns.DashboardBloombergModel.BuildSnapshot
+	local buildSnapCalls = 0
+	if ns.DashboardBloombergModel and origBuildSnap then
+		ns.DashboardBloombergModel.BuildSnapshot = function(...)
+			buildSnapCalls = buildSnapCalls + 1
+			return origBuildSnap(...)
+		end
+	end
+
+	-- Force dirty reopen to exercise Frame-0 shell -> Frame-1 hydration
+	if bloomView and bloomView.Invalidate then bloomView:Invalidate(false) end
+	local origRefreshHyd = app.refresh
+	local hydRefreshes = 0
+	app.refresh = function(...)
+		hydRefreshes = hydRefreshes + 1
+		return origRefreshHyd(...)
+	end
+
+	_G.MerchantMasterAPI.TogglePanel()
+	assert(hydRefreshes == 1, "Bloomberg dirty reopen runs exactly 1 synchronous app.refresh() on Frame 0 (got " .. tostring(hydRefreshes) .. ")")
+	assert(bloomView and bloomView.banner and bloomView.modeSeg and bloomView.bloomBadge,
+		"Bloomberg shell chrome (banner, modeSeg, bloomBadge) exists synchronously on Frame 0")
+	assert(buildSnapCalls == 0,
+		"Bloomberg dirty reopen defers BuildSnapshot off Frame 0 (got " .. tostring(buildSnapCalls) .. ")")
+
+	stepTimersTo(simNow + 0.2)
+	assert(buildSnapCalls == 1,
+		"Bloomberg queued C_Timer.After(0) hydrates BuildSnapshot once on Frame 1 (got " .. tostring(buildSnapCalls) .. ")")
+	assert(hydRefreshes == 1,
+		"Bloomberg deferred hydration triggers 0 extra app.refresh() calls (got " .. tostring(hydRefreshes - 1) .. ")")
+
+	-- 2. Unchanged reopen hits version-stamped view cache with 0 BuildSnapshot calls
+	buildSnapCalls = 0
+	hydRefreshes = 0
+	app.panel:Hide()
+	_G.MerchantMasterAPI.TogglePanel()
+	stepTimersTo(simNow + 0.2)
+	assert(hydRefreshes == 1 and app._viewStampCacheHit == true and buildSnapCalls == 0,
+		string.format("Unchanged Bloomberg reopen hits view-stamp cache with 0 BuildSnapshot calls (ref=%d hit=%s snap=%d)",
+			hydRefreshes, tostring(app._viewStampCacheHit), buildSnapCalls))
+
+	-- 3. Immediate Hide() before Frame 1 cancels pending Bloomberg hydration cleanly
+	buildSnapCalls = 0
+	app.panel:Hide()
+	if bloomView and bloomView.Invalidate then bloomView:Invalidate(false) end
+	_G.MerchantMasterAPI.TogglePanel()
+	app.panel:Hide()
+	stepTimersTo(simNow + 0.5)
+	assert(buildSnapCalls == 0,
+		"Immediate Hide() before Frame 1 cancels pending Bloomberg hydration cleanly (got " .. tostring(buildSnapCalls) .. ")")
+
+	-- 4. Immediate setMinimized(true) after dirty un-minimize cancels pending Bloomberg hydration cleanly
+	_G.MerchantMasterAPI.TogglePanel()
+	stepTimersTo(simNow + 0.2)
+	app.setMinimized(true)
+	if bloomView and bloomView.Invalidate then bloomView:Invalidate(false) end
+	buildSnapCalls = 0
+	app.setMinimized(false)
+	app.setMinimized(true)
+	stepTimersTo(simNow + 0.5)
+	assert(buildSnapCalls == 0,
+		"Immediate setMinimized(true) cancels pending Bloomberg restore hydration cleanly (got " .. tostring(buildSnapCalls) .. ")")
+	app.setMinimized(false)
+	stepTimersTo(simNow + 0.2)
+
+	if ns.DashboardBloombergModel and origBuildSnap then
+		ns.DashboardBloombergModel.BuildSnapshot = origBuildSnap
+	end
+
+	-- 5. Brief: Frame-0 shell -> Frame-1 hydration with 0 extra app.refresh() + cancel on Hide()
+	if app.setDashboardMode and ns.DashboardBrief then
+		app.setDashboardMode("brief")
+		stepTimersTo(simNow + 0.2)
+		local briefView = app.ui and app.ui.dashBriefView
+		local origBriefCompute = ns.DashboardBrief.ComputeAHSalesSummary
+		local briefCalls = 0
+		ns.DashboardBrief.ComputeAHSalesSummary = function(...)
+			briefCalls = briefCalls + 1
+			return origBriefCompute(...)
+		end
+		app.panel:Hide()
+		if briefView and briefView.Invalidate then briefView:Invalidate("test") end
+		hydRefreshes = 0
+		_G.MerchantMasterAPI.TogglePanel()
+		assert(hydRefreshes == 1 and briefCalls == 0,
+			string.format("Brief dirty reopen pops shell on Frame 0 with 0 sync compute (ref=%d calls=%d)", hydRefreshes, briefCalls))
+		stepTimersTo(simNow + 0.2)
+		assert(briefCalls == 1 and hydRefreshes == 1,
+			string.format("Brief Frame-1 hydration computes once with 0 extra app.refresh() (calls=%d ref=%d)", briefCalls, hydRefreshes))
+
+		-- Immediate Hide cancels Brief hydration
+		briefCalls = 0
+		app.panel:Hide()
+		if briefView and briefView.Invalidate then briefView:Invalidate("test") end
+		_G.MerchantMasterAPI.TogglePanel()
+		app.panel:Hide()
+		stepTimersTo(simNow + 0.5)
+		assert(briefCalls == 0, "Immediate Hide() cancels pending Brief hydration cleanly (got " .. tostring(briefCalls) .. ")")
+
+		ns.DashboardBrief.ComputeAHSalesSummary = origBriefCompute
+		app.setDashboardMode("bloomberg")
+	end
+
+	-- 6. Goblin Finance: Frame-0 shell -> Frame-1 hydration with 0 extra app.refresh() + cancel on Hide()
+	_G.MerchantMasterAPI.TogglePanel()
+	app.setTab("goblin_finance")
+	stepTimersTo(simNow + 0.2)
+	local gfView = app.ui and app.ui.goblinFinanceView
+	local gfChild = gfView and gfView._views and gfView._views[gfView._activeView or "view1"]
+	if gfView and gfChild and type(gfChild.SetData) == "function" then
+		local origSetData = gfChild.SetData
+		local gfSetDataCalls = 0
+		gfChild.SetData = function(...)
+			gfSetDataCalls = gfSetDataCalls + 1
+			return origSetData(...)
+		end
+		app.panel:Hide()
+		gfView:Invalidate()
+		hydRefreshes = 0
+		_G.MerchantMasterAPI.TogglePanel()
+		assert(hydRefreshes == 1 and gfView._brandBadge and gfView._brandBadge:IsShown() and gfSetDataCalls == 0,
+			string.format("GoblinFinance dirty reopen shows header shell on Frame 0 with 0 sync SetData (ref=%d calls=%d)", hydRefreshes, gfSetDataCalls))
+		stepTimersTo(simNow + 0.2)
+		assert(gfSetDataCalls == 1 and hydRefreshes == 1,
+			string.format("GoblinFinance Frame-1 hydration runs SetData once with 0 extra app.refresh() (calls=%d ref=%d)", gfSetDataCalls, hydRefreshes))
+
+		-- Immediate Hide cancels GoblinFinance hydration
+		gfSetDataCalls = 0
+		app.panel:Hide()
+		gfView:Invalidate()
+		_G.MerchantMasterAPI.TogglePanel()
+		app.panel:Hide()
+		stepTimersTo(simNow + 0.5)
+		assert(gfSetDataCalls == 0, "Immediate Hide() cancels pending GoblinFinance hydration cleanly (got " .. tostring(gfSetDataCalls) .. ")")
+
+		gfChild.SetData = origSetData
+	end
+
+	app.refresh = origRefreshHyd
+	app.panel:Hide()
+	stepTimersTo(simNow + 0.5)
+	print("PASS: Shell-first Frame-0 hydration & version-stamped reopen cache contracts")
+end
+
+-- Review #2707 regression contracts (Findings 1, 2, 3):
+--   1. _computeViewStamp busts on profSolveRev, Favor currency, _shoppingListRev, orderFlow badge; console_* always refreshes
+--   2. Mid-flight filter/sort cancellation on SuperList/recipes triggers NeedsRefresh() and re-filters on reopen
+--   3. Realm Market IsDirty() catches hidden dirtySelection/dirtyDeck and refreshes on reopen
+do
+	-- Finding 1a: Favor / profSolveRev / _shoppingListRev bust _computeViewStamp on reopen
+	_G.MerchantMasterAPI.TogglePanel()
+	app.setTab("crates")
+	stepTimersTo(simNow + 0.5)
+	local s0 = app._computeViewStamp("crates")
+	app.panel:Hide()
+	app.invalidateRecipeStats("skills")
+	local sSkill = app._computeViewStamp("crates")
+	assert(sSkill ~= s0, "Finding 1: invalidateRecipeStats('skills') / profSolveRev must bust _computeViewStamp")
+	_G.MerchantMasterAPI.TogglePanel()
+	assert(app._viewStampCacheHit == false, "Finding 1: crates reopen after profSolveRev bump must not stale-hit view cache")
+
+	local origFavorFn = ns.GetFavorBalance
+	local fakeFavor = 185
+	ns.GetFavorBalance = function() return fakeFavor, 133784 end
+	app.refresh()
+	app.panel:Hide()
+	fakeFavor = 250
+	eventFrame._scripts.OnEvent(eventFrame, "CURRENCY_DISPLAY_UPDATE", ns.FAVOR_CURRENCY_ID)
+	_G.MerchantMasterAPI.TogglePanel()
+	assert(app._viewStampCacheHit == false, "Finding 1: crates reopen after Favor balance change (185 -> 250) must not stale-hit view cache")
+	ns.GetFavorBalance = origFavorFn
+
+	app.panel:Hide()
+	app._shoppingListRev = (app._shoppingListRev or 0) + 1
+	_G.MerchantMasterAPI.TogglePanel()
+	assert(app._viewStampCacheHit == false, "Finding 1: reopen after _shoppingListRev bump must not stale-hit view cache")
+
+	-- Finding 1b: console_* diagnostic tabs always stay dirty on reopen
+	app.setTab("console_overview")
+	stepTimersTo(simNow + 0.2)
+	app.panel:Hide()
+	assert(app._isActiveTabDirty("console_overview") == true, "Finding 1: console_overview must report dirty for live diagnostics")
+	_G.MerchantMasterAPI.TogglePanel()
+	assert(app._viewStampCacheHit == false, "Finding 1: console_overview reopen must refresh live diagnostics")
+
+	-- Finding 2: Closing mid-filter on warm recipes must re-filter cleanly on reopen
+	app.setTab("recipes")
+	stepTimersTo(simNow + 2.0)
+	local slp = app.superListProvider
+	if slp and slp.HasWarmData and slp.HasWarmData() and slp.GetFilteredRows then
+		local fullCount = #(slp.GetFilteredRows() or {})
+		assert(fullCount > 20, "Finding 2 precondition: warm recipes catalog populated (" .. tostring(fullCount) .. ")")
+		app.ui.searchBox:SetText("elixir")
+		app.refresh()
+		-- Close immediately BEFORE Frame-1 async present settles
+		app.panel:Hide()
+		assert(slp.NeedsRefresh and slp.NeedsRefresh() == true,
+			"Finding 2: SuperList.NeedsRefresh() must return true after mid-flight filter cancel")
+		_G.MerchantMasterAPI.TogglePanel()
+		assert(app._viewStampCacheHit == false,
+			"Finding 2: Reopening recipes after mid-flight filter cancel must not hit stale view-stamp cache")
+		stepTimersTo(simNow + 1.0)
+		local filteredCount = #(slp.GetFilteredRows() or {})
+		assert(filteredCount < fullCount,
+			string.format("Finding 2: Reopened recipes must apply 'elixir' filter (%d < %d)", filteredCount, fullCount))
+		app.ui.searchBox:SetText("")
+		app.refresh()
+		stepTimersTo(simNow + 1.0)
+	end
+
+	-- Finding 3: Realm Market IsDirty() triggers refresh on reopen when mutated while hidden
+	app.setTab("realm_market")
+	stepTimersTo(simNow + 0.5)
+	local rmv = app.ui and app.ui.realmMarketView
+	if rmv and rmv.IsDirty and rmv.SelectSegment then
+		app.panel:Hide()
+		rmv:Hide()
+		local stRM = rmv.GetState and rmv:GetState() or {}
+		local nextSeg = (stRM.segKey == "consumables") and "herbs" or "consumables"
+		rmv:SelectSegment(nextSeg)
+		assert(rmv:IsDirty() == true and app._isActiveTabDirty("realm_market") == true,
+			"Finding 3: hidden RealmMarket SelectSegment must mark rmv:IsDirty() == true")
+		local rmRefreshes = 0
+		local origRmRef = rmv.Refresh
+		rmv.Refresh = function(self, ...)
+			rmRefreshes = rmRefreshes + 1
+			return origRmRef(self, ...)
+		end
+		_G.MerchantMasterAPI.TogglePanel()
+		rmv.Refresh = origRmRef
+		assert(app._viewStampCacheHit == false and rmRefreshes >= 1 and rmv:IsDirty() == false,
+			string.format("Finding 3: RealmMarket reopen with dirtySelection must refresh cleanly (hit=%s ref=%d dirty=%s)",
+				tostring(app._viewStampCacheHit), rmRefreshes, tostring(rmv:IsDirty())))
+	end
+
+	app.setTab("dashboard")
+	app.panel:Hide()
+	stepTimersTo(simNow + 0.5)
+	print("PASS: Review #2707 regression contracts (view-stamp revs, SuperList mid-flight cancel, RealmMarket IsDirty)")
+end
