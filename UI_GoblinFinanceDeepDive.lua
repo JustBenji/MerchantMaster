@@ -130,6 +130,7 @@ local C = {
         obBelowQty  = { 0.149, 0.651, 0.604, 0.28 },
         obBelowEdge = { 0.149, 0.651, 0.604, 0.88 },
         crossSync   = { 0.886, 0.910, 0.941, 0.34 },
+        gridV       = { 0.580, 0.639, 0.722, 0.10 },
     },
     HEX = {
         primary = "e4e8f0",
@@ -284,83 +285,120 @@ end
 
 function H.fmtPx(v)
     local n = tonumber(v)
-    if not n or n ~= n then return "--" end
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
     local an = abs(n)
     if an > 0 and an < 0.05 then
+        if an < 0.00005 then n = 0 end
         return format("%.4f", n)
     elseif an > 0 and an < 0.25 then
+        if an < 0.0005 then n = 0 end
         return format("%.3f", n)
     end
+    if an < 0.005 then n = 0 end
     return format("%.2f", n)
 end
 
 function H.fmtGold(v)
     local n = tonumber(v)
-    if not n or n ~= n then return "--" end
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local an = abs(n)
+    if an > 0 and an < 0.05 then
+        if an < 0.00005 then n = 0 end
+        return format("%.4fg", n)
+    elseif an > 0 and an < 0.25 then
+        if an < 0.0005 then n = 0 end
+        return format("%.3fg", n)
+    end
+    if an < 0.005 then n = 0 end
     return format("%.2fg", n)
 end
 
 function H.fmtTickerGold(v)
     local n = tonumber(v)
-    if not n or n ~= n then return "--" end
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
     local an = abs(n)
     if an > 0 and an < 0.05 then
+        if an < 0.00005 then n = 0 end
         return format("%.4fg", n)
     elseif an > 0 and an < 0.25 then
+        if an < 0.0005 then n = 0 end
         return format("%.3fg", n)
     end
+    if an < 0.005 then n = 0 end
     return format("%.2fg", n)
 end
 
 function H.fmtSign(v, dec)
     local n = tonumber(v)
-    if not n or n ~= n then return "--" end
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
     local d = dec or 2
     if abs(n) < (0.5 * (10 ^ (-d))) then n = 0 end
-    local p = n >= 0 and "+" or ""
+    local p = n > 0 and "+" or ""
     return p .. format("%." .. tostring(d) .. "f", n)
 end
 
 function H.fmtInt(v)
-    local n = floor((tonumber(v) or 0) + 0.5)
-    local neg = n < 0
-    local s = tostring(abs(n))
+    local raw = tonumber(v)
+    if raw == nil then return "0" end
+    if raw ~= raw or raw == math.huge or raw == -math.huge then return "--" end
+    local n = floor(abs(raw) + 0.5)
+    if n == 0 then return "0" end
+    local s = format("%.0f", n)
     local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-    return neg and ("-" .. out) or out
+    return (raw < 0) and ("-" .. out) or out
 end
 
 function H.fmtK(v)
-    local n = tonumber(v) or 0
-    if abs(n) >= 1000000 then
+    local n = tonumber(v)
+    if n == nil then return "0" end
+    if n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local an = abs(n)
+    if an < 0.5 then return "0" end
+    if an >= 1000000 then
         return format("%.1fm", n / 1000000)
-    elseif abs(n) >= 1000 then
+    elseif an >= 1000 then
         return format("%.1fk", n / 1000)
     end
-    return tostring(floor(n + 0.5))
+    return format("%.0f", (n >= 0) and floor(n + 0.5) or -floor(-n + 0.5))
 end
 
 function H.fmtKGold(v)
-    local n = tonumber(v) or 0
-    if abs(n) >= 1000 then
+    local n = tonumber(v)
+    if n == nil then return "0 g" end
+    if n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local an = abs(n)
+    if an < 0.5 then return "0 g" end
+    if an >= 1000 then
         return format("%.1fk g", n / 1000)
     end
-    return format("%d g", floor(n + 0.5))
+    return format("%.0f g", (n >= 0) and floor(n + 0.5) or -floor(-n + 0.5))
 end
 
 function H.fmtResetGold(v)
     local n = tonumber(v)
-    if not n or n ~= n then return "--" end
-    if abs(n) >= 1000000 then
+    if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local an = abs(n)
+    if an >= 1000000 then
         return format("%.1fmg", n / 1000000)
-    elseif abs(n) >= 1000 then
+    elseif an >= 1000 then
         return format("%.1fkg", n / 1000)
+    elseif an > 0 and an < 0.05 then
+        if an < 0.00005 then n = 0 end
+        return format("%.4fg", n)
+    elseif an > 0 and an < 0.25 then
+        if an < 0.0005 then n = 0 end
+        return format("%.3fg", n)
+    elseif an > 0 and an < 1.0 then
+        if an < 0.005 then n = 0 end
+        return format("%.2fg", n)
     end
+    if an < 0.05 then n = 0 end
     return format("%.1fg", n)
 end
 
 function H.fmtRefGold(v)
     local n = tonumber(v)
-    if not n or n ~= n or n <= 0 then return "--" end
+    if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then return "--" end
     if n < 0.01 then
         return format("%dc", max(1, floor(n * 10000 + 0.5)))
     elseif n < 0.05 then
@@ -371,6 +409,136 @@ function H.fmtRefGold(v)
         return format("%.1fkg", n / 1000)
     end
     return format("%.2fg", n)
+end
+
+function H.resolveAhNet(snap)
+    local meta = snap and snap.meta
+    local net = meta and tonumber(meta.ahNet)
+    if net and net == net and net ~= math.huge and net > 0 and net <= 1.0 then
+        return net
+    end
+    local ob = snap and snap.orderBook
+    local obNet = ob and tonumber(ob.ahNet)
+    if obNet and obNet == obNet and obNet ~= math.huge and obNet > 0 and obNet <= 1.0 then
+        return obNet
+    end
+    local sec = snap and snap.security
+    local sNet = sec and tonumber(sec.ahNet)
+    if sNet and sNet == sNet and sNet ~= math.huge and sNet > 0 and sNet <= 1.0 then
+        return sNet
+    end
+    local ek = (snap and snap.econKey) or (meta and meta.econKey)
+    if type(ek) == "string" then
+        local lo = ek:lower()
+        if lo:find(":neutral", 1, true) or lo:find("-neutral", 1, true) or lo == "neutral" then
+            return 0.85
+        end
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, cut = pcall(ns.GetDynamicAHCut, ek)
+        local nCut = ok and tonumber(cut) or nil
+        if nCut and nCut == nCut and nCut ~= math.huge and nCut >= 0 and nCut < 1 then
+            return 1.0 - nCut
+        end
+    end
+    return 0.95
+end
+
+function H.ahCutInfo(snap)
+    local ahNet = H.resolveAhNet(snap)
+    local cutPct = floor((1.0 - ahNet) * 100.0 + 0.5)
+    local netPct = floor(ahNet * 100.0 + 0.5)
+    local beMarkupPct = (ahNet > 0) and ((1.0 / ahNet - 1.0) * 100.0) or 0
+    return ahNet, cutPct, netPct, beMarkupPct
+end
+
+function H.layoutStacked3(wrap, s1, s2, s3, bw, bh, anchor, gap, v1, v2, v3)
+    local wTot = floor(tonumber(bw) or 0)
+    local n1, n2, n3 = tonumber(v1), tonumber(v2), tonumber(v3)
+    local a1 = (s1 ~= nil and n1 and n1 == n1 and n1 ~= math.huge and n1 > 0.001) and n1 or 0
+    local a2 = (s2 ~= nil and n2 and n2 == n2 and n2 ~= math.huge and n2 > 0.001) and n2 or 0
+    local a3 = (s3 ~= nil and n3 and n3 == n3 and n3 ~= math.huge and n3 > 0.001) and n3 or 0
+    local visCnt = (a1 > 0 and 1 or 0) + (a2 > 0 and 1 or 0) + (a3 > 0 and 1 or 0)
+    if visCnt == 0 or wTot <= 0 then
+        if s1 then s1:Hide() end
+        if s2 then s2:Hide() end
+        if s3 then s3:Hide() end
+        return
+    end
+    local effGap = (visCnt > 1 and wTot > (gap * (visCnt - 1) + visCnt)) and gap or 0
+    local usable = max(visCnt, wTot - effGap * (visCnt - 1))
+    local sumV = a1 + a2 + a3
+    local curX, usedW, remVis = 0, 0, visCnt
+
+    if a1 > 0 then
+        remVis = remVis - 1
+        local w = (remVis == 0) and max(1, usable - usedW) or H.clamp(floor(usable * (a1 / sumV) + 0.5), 1, max(1, usable - usedW - remVis))
+        s1:ClearAllPoints(); s1:SetPoint(anchor, wrap, anchor, curX, 0); s1:SetSize(w, bh); s1:Show()
+        usedW = usedW + w; curX = curX + w + effGap
+    elseif s1 then
+        s1:Hide()
+    end
+
+    if a2 > 0 then
+        remVis = remVis - 1
+        local w = (remVis == 0) and max(1, usable - usedW) or H.clamp(floor(usable * (a2 / sumV) + 0.5), 1, max(1, usable - usedW - remVis))
+        s2:ClearAllPoints(); s2:SetPoint(anchor, wrap, anchor, curX, 0); s2:SetSize(w, bh); s2:Show()
+        usedW = usedW + w; curX = curX + w + effGap
+    elseif s2 then
+        s2:Hide()
+    end
+
+    if a3 > 0 then
+        local w = max(1, usable - usedW)
+        s3:ClearAllPoints(); s3:SetPoint(anchor, wrap, anchor, curX, 0); s3:SetSize(w, bh); s3:Show()
+    elseif s3 then
+        s3:Hide()
+    end
+end
+
+function H.computeXTickIndices(view, snap)
+    local out = view._xTickIndices
+    if not out then out = {}; view._xTickIndices = out end
+    local bars = snap and snap.bars
+    local n = bars and #bars or 0
+    if n < 2 then
+        for i = #out, 1, -1 do out[i] = nil end
+        return out, 0
+    end
+    local cw = view._centerW or 900
+    local plotL = 8
+    local plotR = max(plotL + 40, cw - C.AXIS_W)
+    local startX, stepX = H.charts().ComputeBarGeometry(plotL, plotR, C.RIGHT_CUSHION, n)
+    local maxSlots = #C.TIME_TICKS
+    local wantTicks = min(maxSlots, n, max(2, floor((n * stepX) / 76)))
+    local startIdx = (n >= 20) and max(1, floor(n * 0.06)) or 1
+    local prevIdx = 0
+    local prevX = -9999
+    local lastBarX = startX + (n - 0.5) * stepX
+    local cnt = 0
+    for i = 1, wantTicks do
+        local isLast = (i == wantTicks)
+        local bIdx
+        if isLast then
+            bIdx = n
+        elseif wantTicks <= 2 then
+            bIdx = startIdx
+        else
+            bIdx = floor(startIdx + ((i - 1) * (n - startIdx)) / (wantTicks - 1) + 0.5)
+        end
+        bIdx = H.clamp(bIdx, 1, n)
+        local cx = startX + (bIdx - 0.5) * stepX
+        local tooClosePrev = (bIdx == prevIdx) or ((not isLast) and (cx - prevX) < 56)
+        local tooCloseLast = (not isLast) and (lastBarX - cx) < 62
+        if bars[bIdx] and (isLast or (not tooClosePrev and not tooCloseLast)) then
+            prevIdx = bIdx
+            prevX = cx
+            cnt = cnt + 1
+            out[cnt] = bIdx
+        end
+    end
+    for i = cnt + 1, #out do out[i] = nil end
+    return out, cnt
 end
 
 function H.normTfKey(tfKey)
@@ -668,6 +836,13 @@ function H.onTfLeave(btn)
     H.hideTip()
 end
 
+function H.isPaneWarmed(paneData, barsHave, barsNeed)
+    if paneData and paneData.isWarmed ~= nil then
+        return paneData.isWarmed == true
+    end
+    return barsHave >= barsNeed
+end
+
 function H.isSubPaneShown(view, snap, key)
     if not view or not view._vis then return false end
     if view._vis[key] == false then return false end
@@ -683,13 +858,11 @@ function H.isSubPaneShown(view, snap, key)
             local pMacd = snap.panes and snap.panes.macd
             local macdNeed = (pMacd and tonumber(pMacd.barsNeed)) or 34
             local macdHave = (pMacd and tonumber(pMacd.barsHave)) or nBars
-            local warmed = (pMacd and pMacd.isWarmed ~= nil) and (pMacd.isWarmed == true) or (macdHave >= macdNeed)
-            if not warmed then return false end
+            if not H.isPaneWarmed(pMacd, macdHave, macdNeed) then return false end
         elseif key == "rsi" then
             local pRsi = snap.panes and snap.panes.rsi
             local rsiHave = (pRsi and tonumber(pRsi.barsHave)) or nBars
-            local warmed = (pRsi and pRsi.isWarmed ~= nil) and (pRsi.isWarmed == true) or (rsiHave >= 15)
-            if not warmed then return false end
+            if not H.isPaneWarmed(pRsi, rsiHave, 15) then return false end
         end
     end
     return view._vis[key] ~= false
@@ -771,6 +944,7 @@ function H.onCandleHover(view, barIdx)
     view._hoverIdx = barIdx
     H.renderChartHeader(view, snap, barIdx)
     H.renderCrosshairSync(view, snap, barIdx)
+    H.renderSubPaneLegends(view, snap, barIdx)
 end
 
 function H.onCandleLeave(view)
@@ -779,6 +953,7 @@ function H.onCandleLeave(view)
     H.renderCrosshairSync(view, snap, nil)
     if snap and snap.bars then
         H.renderChartHeader(view, snap, #snap.bars)
+        H.renderSubPaneLegends(view, snap, #snap.bars)
     end
 end
 
@@ -1104,13 +1279,22 @@ function H.buildChartStack(view)
         view._paneDivs[i] = d
     end
 
-    -- Synchronized vertical crosshair lines for Panes 2..5
+    -- Synchronized vertical crosshair lines + vertical gridlines for Panes 2..5
     local subPanes = { view._pVol, view._pRsi, view._pStoch, view._pMacd }
     view._paneList = { view._pPrice, view._pVol, view._pRsi, view._pStoch, view._pMacd }
     view._subPaneList = subPanes
     view._syncCross = {}
+    view._subVGrids = {}
     for i = 1, #subPanes do
         view._syncCross[i] = H.createLine(subPanes[i], "OVERLAY", 5)
+        local vg = {}
+        for g = 1, #C.TIME_TICKS do
+            local tx = subPanes[i]:CreateTexture(nil, "BACKGROUND", nil, 2)
+            H.setSolid(tx, C.COL.gridV)
+            tx:Hide()
+            vg[g] = tx
+        end
+        view._subVGrids[i] = vg
     end
 
     -- Bottom Shared Time Axis Strip
@@ -2195,11 +2379,12 @@ function H.renderTopBar(view, snap)
             btn._sym = sym
             btn._active = isAct
             btn._tipName = w and w.name or sym
-            local px = w and w.lastPrice or 0
-            local hasPct = (w == nil) or (w.dayPct ~= nil)
-            local pct = (w and w.dayPct) or 0
+            local hasPx = (w ~= nil) and (tonumber(w.lastPrice) ~= nil)
+            local px = hasPx and w.lastPrice or nil
+            local hasPct = (w ~= nil) and (w.dayPct ~= nil) and (w.dataMode ~= "spot_only")
+            local pct = hasPct and w.dayPct or 0
             local up = pct >= 0
-            local pxStr = H.fmtTickerGold(px)
+            local pxStr = hasPx and H.fmtTickerGold(px) or "--"
             local pctStr = hasPct and (H.fmtSign(pct, 2) .. "%") or "--"
             btn._symFs:SetText(sym)
             btn._pxFs:SetText(pxStr)
@@ -2225,14 +2410,16 @@ function H.renderTopBar(view, snap)
         btn._sym = sym
         btn._active = isAct
         btn._tipName = w and w.name or sym
-        local px = w and w.lastPrice or 0
-        local hasPct = (w == nil) or (w.dayPct ~= nil)
-        local pct = (w and w.dayPct) or 0
+        local hasPx = (w ~= nil) and (tonumber(w.lastPrice) ~= nil)
+        local px = hasPx and w.lastPrice or nil
+        local hasPct = (w ~= nil) and (w.dayPct ~= nil) and (w.dataMode ~= "spot_only")
+        local pct = hasPct and w.dayPct or 0
         local up = pct >= 0
+        local pxStr = hasPx and H.fmtTickerGold(px) or "--"
         local pctStr = hasPct and (H.fmtSign(pct, 1) .. "%") or "--"
         btn._symFs:SetText(sym)
         btn._chgFs:SetText(pctStr)
-        btn._tipBody = format("Spot %s | 1D: %s. Click to switch technical chart.", H.fmtTickerGold(px), pctStr)
+        btn._tipBody = format("Spot %s | 1D: %s. Click to switch technical chart.", pxStr, pctStr)
         H.stylePill(btn, isAct and C.COL.bgActive or C.COL.bgPillMini, isAct and C.COL.cobalt or C.COL.borderChipMini)
         H.setTextCol(btn._symFs, isAct and C.COL.textWhite or C.COL.textName)
         H.setTextCol(btn._chgFs, hasPct and (up and C.COL.bull or C.COL.bear) or C.COL.textMuted)
@@ -2345,12 +2532,14 @@ function H.renderChartHeader(view, snap, barIdx)
     if not sec or not bars or #bars == 0 then return end
     local idx = H.clamp(barIdx or #bars, 1, #bars)
     local b = bars[idx]
+    local pb = (idx > 1) and bars[idx - 1] or b
     local isSpotOnly = H.isSpotOnlySnap(snap)
     local hasVarVol = H.hasVariableVol(snap)
     local hasDayPct = (not isSpotOnly) and (sec.dayPct ~= nil)
     local isUp24 = (sec.dayChg or 0) >= 0
     local isBarUp = (b.close or 0) >= (b.open or 0)
-    local barPct = (b.open and b.open > 0) and (((b.close - b.open) / b.open) * 100.0) or 0
+    local barChg = (b.close or 0) - (pb.close or 0)
+    local barPct = (pb.close and pb.close > 0) and ((barChg / pb.close) * 100.0) or 0
     local effTf = H.effectiveTfKey(view, snap)
     local cw = view._centerW or 900
 
@@ -2396,6 +2585,7 @@ function H.renderChartHeader(view, snap, barIdx)
     view._qTf24Pill:SetPoint("LEFT", view._qDeltaFs, "RIGHT", 5, 0)
 
     local cHex = isBarUp and C.HEX.bull or C.HEX.bear
+    local barChgHex = (barChg >= 0) and C.HEX.bull or C.HEX.bear
     local ohlcvStr
     if isSpotOnly then
         ohlcvStr = format("|cff%sSpot|r %s  |cff%sNo 24H/7D history|r", C.HEX.muted, lastStr, C.HEX.muted)
@@ -2407,7 +2597,7 @@ function H.renderChartHeader(view, snap, barIdx)
             C.HEX.muted, H.fmtPx(b.low),
             C.HEX.muted, cHex, H.fmtPx(b.close),
             C.HEX.muted, H.fmtInt(b.volume),
-            C.HEX.muted, cHex, H.fmtSign(barPct, 2)
+            C.HEX.muted, barChgHex, H.fmtSign(barPct, 2)
         )
     else
         ohlcvStr = format(
@@ -2416,7 +2606,7 @@ function H.renderChartHeader(view, snap, barIdx)
             C.HEX.muted, H.fmtPx(b.high),
             C.HEX.muted, H.fmtPx(b.low),
             C.HEX.muted, cHex, H.fmtPx(b.close),
-            C.HEX.muted, cHex, H.fmtSign(barPct, 2)
+            C.HEX.muted, barChgHex, H.fmtSign(barPct, 2)
         )
     end
     view._ohlcvPill._txt:SetText(ohlcvStr)
@@ -2434,12 +2624,16 @@ function H.renderChartHeader(view, snap, barIdx)
 
     -- Row 2: Honest real AH quote subtitle (Ask #1 | 7D Avg | Listed | Est/d)
     if view._qSubFs then
+        local _, cutPct, _, beMarkupPct = H.ahCutInfo(snap)
         local ob = snap.orderBook
         local ask1 = ob and ob.asks and ob.asks[1]
         local minAskPx = (sec.minAskPx and sec.minAskPx > 0 and sec.minAskPx)
             or (ob and ob.minAsk and ob.minAsk > 0 and ob.minAsk)
             or (ask1 and tonumber(ask1.px) and tonumber(ask1.px) > 0 and tonumber(ask1.px))
             or sec.lastPrice or 0
+        local rawAskPx = (sec.rawMinAskPx and sec.rawMinAskPx > 0 and sec.rawMinAskPx)
+            or (ob and ob.rawMinAsk and ob.rawMinAsk > 0 and ob.rawMinAsk)
+            or minAskPx
         local minAskQty
         if ask1 and tonumber(ask1.px) and abs(tonumber(ask1.px) - minAskPx) <= 0.005 then
             minAskQty = floor((tonumber(ask1.qty) or 0) + 0.5)
@@ -2453,20 +2647,43 @@ function H.renderChartHeader(view, snap, barIdx)
         local mkt7d = hasMkt7d and rawMkt7d or (isSpotOnly and 0 or (sec.lastPrice or 0))
         local vsPct = tonumber(sec.vsMarketPct)
         if vsPct == nil and mkt7d > 0 then
-            vsPct = ((minAskPx - mkt7d) / mkt7d) * 100.0
+            vsPct = ((rawAskPx - mkt7d) / mkt7d) * 100.0
         end
         -- Unified color semantics: >= 0 green (above 7D Avg), < 0 red (below 7D Avg)
         local vsHex = (vsPct or 0) >= 0 and C.HEX.bull or C.HEX.bear
         local listedQty = tonumber(sec.listedQty) or (ob and (ob.totalListed or ob.totalAskQty)) or 0
         local salesInfo = (sec.itemID and ns.GetSalesDisplayInfo)
             and ns.GetSalesDisplayInfo(sec.itemID, snap.econKey or (snap.meta and snap.meta.econKey)) or nil
-        local estDaily = (salesInfo and type(salesInfo.salesPerDay) == "number") and salesInfo.salesPerDay or nil
-        local estDailyStr = (estDaily ~= nil) and H.fmtInt(estDaily) or "--"
-        local estVelNote = (salesInfo and estDaily ~= nil)
-            and format(" (%s, %s; hourly snapshot est.)",
+        local sRate = salesInfo and tonumber(salesInfo.salesPerDay) or nil
+        local estDaily = (sRate and sRate == sRate and sRate ~= math.huge and sRate ~= -math.huge) and sRate or nil
+        local fromSecFallback = false
+        if estDaily == nil then
+            local secEst = tonumber(sec.estDailySold)
+            if secEst and secEst == secEst and secEst ~= math.huge and secEst ~= -math.huge and secEst > 0 then
+                estDaily = secEst
+                fromSecFallback = true
+            end
+        end
+        local estDailyStr
+        if estDaily == nil then
+            estDailyStr = "--"
+        elseif estDaily > 0 and estDaily < 0.05 then
+            estDailyStr = "<0.1"
+        elseif estDaily > 0 and estDaily < 10 then
+            estDailyStr = format("%.1f", estDaily)
+        else
+            estDailyStr = H.fmtInt(estDaily)
+        end
+        local estVelNote
+        if salesInfo and estDaily ~= nil and not fromSecFallback then
+            estVelNote = format(" (%s, %s; hourly snapshot est.)",
                 tostring(salesInfo.shortScopeLabel or salesInfo.scopeLabel or "AH Snap Est."),
                 tostring(salesInfo.windowTag or "7d avg"))
-            or " (unmeasured; no hourly sales feed)"
+        elseif fromSecFallback then
+            estVelNote = " (snapshot velocity est.)"
+        else
+            estVelNote = " (unmeasured; no hourly sales feed)"
+        end
         local askQtyTxt = minAskQty > 0 and format(" x%s", H.fmtInt(minAskQty)) or ""
         local mkt7dStr = mkt7d > 0 and H.fmtTickerGold(mkt7d) or "--"
         local askStr = H.fmtTickerGold(minAskPx)
@@ -2494,8 +2711,9 @@ function H.renderChartHeader(view, snap, barIdx)
             view._qSubHit._tipTitle = "Real AH Quote Context (vs 7D Avg)"
             if hasMkt7d then
                 view._qSubHit._tipBody = format(
-                    "Ask #1 (%s) is %s%% vs 7D Market Avg (%s). Green = above 7D avg; Red = below 7D avg (flipping back to 7D avg needs <= -5.00%% vs 7D Avg, i.e. +5.26%% markup, to clear the 5%% AH cut). Listed: %s | Est/d sold: %s%s.",
+                    "Ask #1 (%s) is %s%% vs 7D Market Avg (%s). Green = above 7D avg; Red = below 7D avg (flipping back to 7D avg needs <= -%.2f%% vs 7D Avg, i.e. +%.2f%% markup, to clear the %d%% AH cut). Listed: %s | Est/d sold: %s%s.",
                     askStr, H.cleanNegZeroStr(H.fmtSign(vsPct or 0, 1)), mkt7dStr,
+                    cutPct, beMarkupPct, cutPct,
                     H.fmtInt(listedQty), estDailyStr, estVelNote
                 )
             else
@@ -2663,6 +2881,129 @@ function H.renderChartHeader(view, snap, barIdx)
     end
 end
 
+function H.renderSubPaneLegends(view, snap, barIdx)
+    if not snap or not snap.bars or #snap.bars < 2 then return end
+    local bars = snap.bars
+    local nBars = #bars
+    local idx = H.clamp(barIdx or nBars, 1, nBars)
+    local isLast = (idx == nBars)
+    local b = bars[idx]
+    local prevB = (idx > 1) and bars[idx - 1] or nil
+    local barUp = (b.close or 0) >= (b.open or 0)
+    local ind = snap.ind or EMPTY_TBL
+    local pVol   = snap.panes and snap.panes.volume
+    local pRsi   = snap.panes and snap.panes.rsi
+    local pStoch = snap.panes and snap.panes.stoch
+    local pMacd  = snap.panes and snap.panes.macd
+    local hasVarVol = H.hasVariableVol(snap)
+    local showRsi = H.isSubPaneShown(view, snap, "rsi")
+    local showStoch = H.isSubPaneShown(view, snap, "stoch")
+    local showMacd = H.isSubPaneShown(view, snap, "macd")
+
+    if pVol and hasVarVol and (view._paneHeights[2] or 0) > 0 and view._pVol._legend then
+        local vHex = barUp and C.HEX.bull or C.HEX.bear
+        local volVal, volMa, rvol, pctVs
+        if isLast then
+            volVal = pVol.lastVol
+            volMa = pVol.lastVolMa
+            rvol = pVol.rvol or 1.0
+            pctVs = pVol.volPctVsMa or 0
+        else
+            volVal = tonumber(b.volume) or 0
+            volMa = (pVol.volMa20 and tonumber(pVol.volMa20[idx])) or (ind.volMa20 and tonumber(ind.volMa20[idx])) or max(1, volVal)
+            rvol = volMa > 0 and (volVal / volMa) or 1.0
+            pctVs = volMa > 0 and (((volVal - volMa) / volMa) * 100.0) or 0
+        end
+        local rvHex = rvol >= 1.5 and C.HEX.cyan or C.HEX.sec
+        local vpHex = pctVs >= 0 and C.HEX.bull or C.HEX.bear
+        view._pVol._legend:SetText(format(
+            "|cff%sVOL|r |cff%s%s|r  |cff%sVol MA(20) %s|r  |cff%sRVOL %.2fx|r |cff%s(%s%%)|r",
+            C.HEX.sec, vHex, H.fmtInt(volVal),
+            C.HEX.orange, H.fmtInt(volMa),
+            rvHex, rvol, vpHex, H.fmtSign(pctVs, 1)
+        ))
+    end
+
+    if pRsi and showRsi and (view._paneHeights[3] or 0) > 0 and view._pRsi._legend then
+        local rsiHave = tonumber(pRsi.barsHave) or nBars
+        local rsiWarmed = H.isPaneWarmed(pRsi, rsiHave, 15)
+        local curRsi = (pRsi.rsi14 and tonumber(pRsi.rsi14[idx])) or (ind.rsi14 and tonumber(ind.rsi14[idx])) or (isLast and tonumber(pRsi.lastRsi)) or 50
+        local curRsiSma = (pRsi.rsiSma14 and tonumber(pRsi.rsiSma14[idx])) or (ind.rsiSma14 and tonumber(ind.rsiSma14[idx])) or (isLast and tonumber(pRsi.lastRsiSma)) or 50
+        local priceTurnUp = prevB and ((b.close or 0) > (prevB.close or 0))
+        if not rsiWarmed then
+            view._pRsi._legend:SetText(format(
+                "|cff%sRSI(14)|r |cff%s%.2f|r  |cff%s(Warmup %d/15b - not voting)|r",
+                C.HEX.sec, C.HEX.muted, curRsi, C.HEX.muted, rsiHave
+            ))
+        elseif curRsi <= 30 and not priceTurnUp then
+            view._pRsi._legend:SetText(format(
+                "|cff%sRSI(14)|r |cff%s%.2f Oversold (wait turn)|r  |cff%sSMA(14) %.2f|r  |cff%sZone 30 / 70|r",
+                C.HEX.sec, C.HEX.gold, curRsi,
+                C.HEX.gold, curRsiSma, C.HEX.muted
+            ))
+        else
+            local rsiValHex = (curRsi <= 30 and priceTurnUp) and C.HEX.bull
+                or (curRsi >= 70 and C.HEX.bear or C.HEX.violet)
+            view._pRsi._legend:SetText(format(
+                "|cff%sRSI(14)|r |cff%s%.2f|r  |cff%sSMA(14) %.2f|r  |cff%sZone 30 / 70|r",
+                C.HEX.sec, rsiValHex, curRsi,
+                C.HEX.gold, curRsiSma, C.HEX.muted
+            ))
+        end
+    end
+
+    if pStoch and showStoch and (view._paneHeights[4] or 0) > 0 and view._pStoch._legend then
+        local stochHave = tonumber(pStoch.barsHave) or nBars
+        local stochWarmed = H.isPaneWarmed(pStoch, stochHave, 18)
+        if not stochWarmed then
+            view._pStoch._legend:SetText(format(
+                "|cff%sSTOCH(14,3,3)|r |cff%s(Warmup %d/18b - not voting)|r",
+                C.HEX.sec, C.HEX.muted, stochHave
+            ))
+        else
+            local kVal = (pStoch.stochK and tonumber(pStoch.stochK[idx])) or (ind.stochK and tonumber(ind.stochK[idx])) or (isLast and tonumber(pStoch.lastK)) or 50
+            local dVal = (pStoch.stochD and tonumber(pStoch.stochD[idx])) or (ind.stochD and tonumber(ind.stochD[idx])) or (isLast and tonumber(pStoch.lastD)) or 50
+            view._pStoch._legend:SetText(format(
+                "|cff%sSTOCH(14,3,3)|r |cff%s%%K %.1f|r  |cff%s%%D %.1f|r  |cff%sZone 20 / 80|r",
+                C.HEX.sec, C.HEX.sky, kVal,
+                C.HEX.orange, dVal, C.HEX.muted
+            ))
+        end
+    end
+
+    if pMacd and showMacd and (view._paneHeights[5] or 0) > 0 and view._pMacd._legend then
+        local macdNeed = tonumber(pMacd.barsNeed) or 34
+        local macdHave = tonumber(pMacd.barsHave) or nBars
+        local macdWarmed = H.isPaneWarmed(pMacd, macdHave, macdNeed)
+        if not macdWarmed then
+            view._pMacd._legend:SetText(format(
+                "|cff%sMACD(12,26,9)|r |cff%s(Warmup %d/%db - not voting)|r",
+                C.HEX.sec, C.HEX.muted, macdHave, macdNeed
+            ))
+        else
+            local mVal = (pMacd.macd and tonumber(pMacd.macd[idx])) or (ind.macd and tonumber(ind.macd[idx])) or (isLast and tonumber(pMacd.lastMacd)) or 0
+            local sVal = (pMacd.signal and tonumber(pMacd.signal[idx])) or (ind.macdSig and tonumber(ind.macdSig[idx])) or (isLast and tonumber(pMacd.lastSignal)) or 0
+            local hVal = (pMacd.hist and tonumber(pMacd.hist[idx])) or (ind.macdHist and tonumber(ind.macdHist[idx])) or (isLast and tonumber(pMacd.lastHist)) or 0
+            local mAbs = max(abs(mVal), abs(sVal), abs(hVal))
+            local mDec = (mAbs > 0 and mAbs < 0.01) and 4 or ((mAbs > 0 and mAbs < 0.10) and 3 or 2)
+            local hHex = hVal >= 0 and C.HEX.bull or C.HEX.bear
+            local crossTxt = ""
+            if isLast and pMacd.lastCross then
+                local lc = pMacd.lastCross
+                local cHex = lc.isBull and C.HEX.bullHi or C.HEX.bearHi
+                local ago = lc.barsAgo == 0 and "NOW" or (tostring(lc.barsAgo) .. "b ago")
+                crossTxt = format("  |cff%s* %s Cross %s|r", cHex, lc.isBull and "Bull" or "Bear", ago)
+            end
+            view._pMacd._legend:SetText(format(
+                "|cff%sMACD(12,26,9)|r |cff%sMACD %s|r  |cff%sSig %s|r  |cff%sHist %s|r%s",
+                C.HEX.sec, C.HEX.cobalt, H.fmtSign(mVal, mDec),
+                C.HEX.orange, H.fmtSign(sVal, mDec),
+                hHex, H.fmtSign(hVal, mDec), crossTxt
+            ))
+        end
+    end
+end
+
 function H.renderChartStack(view, snap)
     if H.isSpotOnlySnap(snap) then
         local sec = snap and snap.security
@@ -2732,6 +3073,7 @@ function H.renderChartStack(view, snap)
     pd.showS2 = (not tightSpread) and (pPrice.showS2 == true)
     pd.countdown = nil
 
+    local xTicks = H.computeXTickIndices(view, snap)
     local pVis = view._priceVis
     pVis.ema9 = v.ema9; pVis.ema21 = v.ema21; pVis.sma50 = v.sma50 and sma50Warmed
     pVis.bb = v.bb; pVis.pivots = v.pivots; pVis.vwap = false
@@ -2740,11 +3082,12 @@ function H.renderChartStack(view, snap)
     pOpts.countdown = nil
     pOpts.title = nil
     pOpts.visible = pVis
+    pOpts.priceSuffix = "g"
+    pOpts.xTickIndices = xTicks
     view._pPrice:Render(pd, pOpts)
 
     -- Ensure Last price pill uses dark-green/dark-red backing for crisp >= 4.8:1 contrast w/ white text
     local lastB = snap.bars[nBars]
-    local prevB = (nBars >= 2) and snap.bars[nBars - 1] or nil
     local lastUp = (lastB.close or 0) >= (lastB.open or 0)
     if view._pPrice._lastPill and view._pPrice._lastPill._bg then
         local lc = lastUp and C.COL.bullDark or C.COL.bearDark
@@ -2759,19 +3102,6 @@ function H.renderChartStack(view, snap)
     -- Pane 2: Volume (collapsed when not hasVarVol)
     if pVol and hasVarVol and (view._paneHeights[2] or 0) > 0 then
         view._pVol:Render(pVol, view._volOpts)
-        local vHex = lastUp and C.HEX.bull or C.HEX.bear
-        local rvol = pVol.rvol or 1.0
-        local rvHex = rvol >= 1.5 and C.HEX.cyan or C.HEX.sec
-        local pctVs = pVol.volPctVsMa or 0
-        local vpHex = pctVs >= 0 and C.HEX.bull or C.HEX.bear
-        if view._pVol._legend then
-            view._pVol._legend:SetText(format(
-                "|cff%sVOL|r |cff%s%s|r  |cff%sVol MA(20) %s|r  |cff%sRVOL %.2fx|r |cff%s(%s%%)|r",
-                C.HEX.sec, vHex, H.fmtInt(pVol.lastVol),
-                C.HEX.orange, H.fmtInt(pVol.lastVolMa),
-                rvHex, rvol, vpHex, H.fmtSign(pctVs, 1)
-            ))
-        end
     end
 
     local showRsi = H.isSubPaneShown(view, snap, "rsi")
@@ -2782,77 +3112,23 @@ function H.renderChartStack(view, snap)
     if pRsi and showRsi and (view._paneHeights[3] or 0) > 0 then
         view._pRsi:Render(pRsi, view._rsiOpts)
         local rsiHave = tonumber(pRsi.barsHave) or nBars
-        local rsiWarmed
-        if pRsi.isWarmed ~= nil then
-            rsiWarmed = (pRsi.isWarmed == true)
-        else
-            rsiWarmed = (rsiHave >= 15)
-        end
+        local rsiWarmed = H.isPaneWarmed(pRsi, rsiHave, 15)
         if view._pRsi.SetAlpha then view._pRsi:SetAlpha(rsiWarmed and 1.0 or 0.45) end
-        local lastRsi = tonumber(pRsi.lastRsi) or 50
-        local lastRsiSma = tonumber(pRsi.lastRsiSma) or 50
-        local priceTurnUp = prevB and ((lastB.close or 0) > (prevB.close or 0))
-        if view._pRsi._legend then
-            if not rsiWarmed then
-                view._pRsi._legend:SetText(format(
-                    "|cff%sRSI(14)|r |cff%s%.2f|r  |cff%s(Warmup %d/15b - not voting)|r",
-                    C.HEX.sec, C.HEX.muted, lastRsi, C.HEX.muted, rsiHave
-                ))
-            elseif lastRsi <= 30 and not priceTurnUp then
-                view._pRsi._legend:SetText(format(
-                    "|cff%sRSI(14)|r |cff%s%.2f Oversold (wait turn)|r  |cff%sSMA(14) %.2f|r  |cff%sZone 30 / 70|r",
-                    C.HEX.sec, C.HEX.gold, lastRsi,
-                    C.HEX.gold, lastRsiSma, C.HEX.muted
-                ))
-            else
-                local rsiValHex = (lastRsi <= 30 and priceTurnUp) and C.HEX.bull
-                    or (lastRsi >= 70 and C.HEX.bear or C.HEX.violet)
-                view._pRsi._legend:SetText(format(
-                    "|cff%sRSI(14)|r |cff%s%.2f|r  |cff%sSMA(14) %.2f|r  |cff%sZone 30 / 70|r",
-                    C.HEX.sec, rsiValHex, lastRsi,
-                    C.HEX.gold, lastRsiSma, C.HEX.muted
-                ))
-            end
-        end
     end
 
     -- Pane 4: STOCH(14,3,3) (collapsed by default; toggleable via chip)
     if pStoch and showStoch and (view._paneHeights[4] or 0) > 0 then
         view._pStoch:Render(pStoch, view._stochOpts)
         local stochHave = tonumber(pStoch.barsHave) or nBars
-        local stochWarmed
-        if pStoch.isWarmed ~= nil then
-            stochWarmed = (pStoch.isWarmed == true)
-        else
-            stochWarmed = (stochHave >= 18)
-        end
+        local stochWarmed = H.isPaneWarmed(pStoch, stochHave, 18)
         if view._pStoch.SetAlpha then view._pStoch:SetAlpha(stochWarmed and 1.0 or 0.45) end
-        if view._pStoch._legend then
-            if not stochWarmed then
-                view._pStoch._legend:SetText(format(
-                    "|cff%sSTOCH(14,3,3)|r |cff%s(Warmup %d/18b - not voting)|r",
-                    C.HEX.sec, C.HEX.muted, stochHave
-                ))
-            else
-                view._pStoch._legend:SetText(format(
-                    "|cff%sSTOCH(14,3,3)|r |cff%s%%K %.1f|r  |cff%s%%D %.1f|r  |cff%sZone 20 / 80|r",
-                    C.HEX.sec, C.HEX.sky, pStoch.lastK or 50,
-                    C.HEX.orange, pStoch.lastD or 50, C.HEX.muted
-                ))
-            end
-        end
     end
 
     -- Pane 5: MACD(12,26,9) (suppress unwarmed <34b cross banner & rings)
     if pMacd and showMacd and (view._paneHeights[5] or 0) > 0 then
         local macdNeed = tonumber(pMacd.barsNeed) or 34
         local macdHave = tonumber(pMacd.barsHave) or nBars
-        local macdWarmed
-        if pMacd.isWarmed ~= nil then
-            macdWarmed = (pMacd.isWarmed == true)
-        else
-            macdWarmed = (macdHave >= macdNeed)
-        end
+        local macdWarmed = H.isPaneWarmed(pMacd, macdHave, macdNeed)
         view._macdOpts.isWarmed = macdWarmed
         view._pMacd:Render(pMacd, view._macdOpts)
         if not macdWarmed and view._pMacd._crossRings then
@@ -2861,31 +3137,9 @@ function H.renderChartStack(view, snap)
             end
         end
         if view._pMacd.SetAlpha then view._pMacd:SetAlpha(macdWarmed and 1.0 or 0.70) end
-        if view._pMacd._legend then
-            if not macdWarmed then
-                view._pMacd._legend:SetText(format(
-                    "|cff%sMACD(12,26,9)|r |cff%s(Warmup %d/%db - not voting)|r",
-                    C.HEX.sec, C.HEX.muted, macdHave, macdNeed
-                ))
-            else
-                local hHex = (pMacd.lastHist or 0) >= 0 and C.HEX.bull or C.HEX.bear
-                local crossTxt = ""
-                if pMacd.lastCross then
-                    local lc = pMacd.lastCross
-                    local cHex = lc.isBull and C.HEX.bullHi or C.HEX.bearHi
-                    local ago = lc.barsAgo == 0 and "NOW" or (tostring(lc.barsAgo) .. "b ago")
-                    crossTxt = format("  |cff%s* %s Cross %s|r", cHex, lc.isBull and "Bull" or "Bear", ago)
-                end
-                view._pMacd._legend:SetText(format(
-                    "|cff%sMACD(12,26,9)|r |cff%sMACD %s|r  |cff%sSig %s|r  |cff%sHist %s|r%s",
-                    C.HEX.sec, C.HEX.cobalt, H.fmtSign(pMacd.lastMacd or 0, 2),
-                    C.HEX.orange, H.fmtSign(pMacd.lastSignal or 0, 2),
-                    hHex, H.fmtSign(pMacd.lastHist or 0, 2), crossTxt
-                ))
-            end
-        end
     end
 
+    H.renderSubPaneLegends(view, snap, view._hoverIdx or nBars)
     H.renderBottomXAxis(view, snap)
 end
 
@@ -2893,10 +3147,17 @@ function H.renderBottomXAxis(view, snap)
     local xa = view._xAxis
     local bars = snap and snap.bars
     local n = bars and #bars or 0
+    local subPanes = view._subPaneList
+    local subVGrids = view._subVGrids
     if n < 2 then
         for i = 1, #xa._ticks do
             xa._ticks[i]:Hide()
             xa._labels[i]:Hide()
+            if subVGrids then
+                for p = 1, #subVGrids do
+                    if subVGrids[p][i] then subVGrids[p][i]:Hide() end
+                end
+            end
         end
         return
     end
@@ -2904,57 +3165,57 @@ function H.renderBottomXAxis(view, snap)
     local plotL = 8
     local plotR = max(plotL + 40, cw - C.AXIS_W)
     local startX, stepX = H.charts().ComputeBarGeometry(plotL, plotR, C.RIGHT_CUSHION, n)
-
+    local xTicks, nTicks = H.computeXTickIndices(view, snap)
     local maxSlots = #xa._ticks
-    local wantTicks = min(maxSlots, n, max(2, floor((n * stepX) / 76)))
-    local startIdx = (n >= 20) and max(1, floor(n * 0.06)) or 1
-    local prevIdx = 0
-    local prevX = -9999
-    local lastBarX = startX + (n - 0.5) * stepX
 
     for i = 1, maxSlots do
         local tk = xa._ticks[i]
         local lb = xa._labels[i]
-        if i <= wantTicks then
-            local isLast = (i == wantTicks)
-            local bIdx
-            if isLast then
-                bIdx = n
-            elseif wantTicks <= 2 then
-                bIdx = startIdx
-            else
-                bIdx = floor(startIdx + ((i - 1) * (n - startIdx)) / (wantTicks - 1) + 0.5)
-            end
-            bIdx = H.clamp(bIdx, 1, n)
-            local bar = bars[bIdx]
+        local bIdx = (i <= nTicks) and xTicks[i] or nil
+        local bar = bIdx and bars[bIdx] or nil
+        if bar then
+            local isLast = (i == nTicks)
             local cx = startX + (bIdx - 0.5) * stepX
-            local tooClosePrev = (bIdx == prevIdx) or ((not isLast) and (cx - prevX) < 56)
-            local tooCloseLast = (not isLast) and (lastBarX - cx) < 62
-            if bar and (isLast or (not tooClosePrev and not tooCloseLast)) then
-                prevIdx = bIdx
-                prevX = cx
-                tk:ClearAllPoints()
-                tk:SetPoint("TOP", xa, "TOPLEFT", cx, 0)
-                tk:Show()
-                lb:ClearAllPoints()
-                if isLast then
-                    lb:SetPoint("RIGHT", xa, "LEFT", plotR - 4, -1)
-                    if lb.SetJustifyH then lb:SetJustifyH("RIGHT") end
-                    H.setTextCol(lb, C.COL.textName)
-                else
-                    lb:SetPoint("CENTER", xa, "LEFT", H.clamp(cx, plotL + 22, plotR - 58), -1)
-                    if lb.SetJustifyH then lb:SetJustifyH("CENTER") end
-                    H.setTextCol(lb, C.COL.textMuted)
-                end
-                lb:SetText(bar.axisLabel or bar.date or "")
-                lb:Show()
+            tk:ClearAllPoints()
+            tk:SetPoint("TOP", xa, "TOPLEFT", cx, 0)
+            tk:Show()
+            lb:ClearAllPoints()
+            if isLast then
+                lb:SetPoint("RIGHT", xa, "LEFT", plotR - 4, -1)
+                if lb.SetJustifyH then lb:SetJustifyH("RIGHT") end
+                H.setTextCol(lb, C.COL.textName)
             else
-                tk:Hide()
-                lb:Hide()
+                lb:SetPoint("CENTER", xa, "LEFT", H.clamp(cx, plotL + 22, plotR - 58), -1)
+                if lb.SetJustifyH then lb:SetJustifyH("CENTER") end
+                H.setTextCol(lb, C.COL.textMuted)
+            end
+            lb:SetText(bar.axisLabel or bar.date or "")
+            lb:Show()
+            if subVGrids and subPanes then
+                for p = 1, #subPanes do
+                    local vg = subVGrids[p] and subVGrids[p][i]
+                    if vg then
+                        local pane = subPanes[p]
+                        local ph = (view._paneHeights and view._paneHeights[p + 1]) or 0
+                        if pane and pane:IsShown() and ph > 18 then
+                            vg:ClearAllPoints()
+                            vg:SetPoint("BOTTOMLEFT", pane, "BOTTOMLEFT", cx, 2)
+                            vg:SetSize(1, max(4, ph - 16))
+                            vg:Show()
+                        else
+                            vg:Hide()
+                        end
+                    end
+                end
             end
         else
             tk:Hide()
             lb:Hide()
+            if subVGrids then
+                for p = 1, #subVGrids do
+                    if subVGrids[p][i] then subVGrids[p][i]:Hide() end
+                end
+            end
         end
     end
 end
@@ -2986,9 +3247,13 @@ function H.renderCrosshairSync(view, snap, barIdx)
 
     local bar = snap.bars[barIdx]
     local hp = xa._hoverPill
-    hp._txt:SetText(bar.date or bar.axisLabel or "")
+    local hTxt = bar.date or bar.axisLabel or ""
+    hp._txt:SetText(hTxt)
+    local pillW = max(74, floor(H.estTextW(hp._txt, hTxt, 8.5) + 12))
+    local halfW = floor(pillW * 0.5) + 2
+    hp:SetSize(pillW, 15)
     hp:ClearAllPoints()
-    hp:SetPoint("CENTER", xa, "LEFT", H.clamp(cx, plotL + 38, plotR - 38), 0)
+    hp:SetPoint("CENTER", xa, "LEFT", H.clamp(cx, plotL + halfW, max(plotL + halfW, plotR - halfW)), 0)
     hp:Show()
 end
 
@@ -3075,12 +3340,15 @@ function H.renderRatingContext(view, snap, r, tfKey)
     end
 
     if econPill then
+        local ahNet, cutPct = H.ahCutInfo(snap)
+        local nearMult = max(0.5, ahNet - 0.10)
         local eg = vc and (vc.econGuard or vc.economicGuard) or nil
         local minAsk = (sec and tonumber(sec.minAskPx)) or (ob and tonumber(ob.minAsk)) or (sec and tonumber(sec.lastPrice)) or 0
+        local rawAsk = (sec and tonumber(sec.rawMinAskPx)) or (ob and tonumber(ob.rawMinAsk)) or minAsk
         local isCraftCd = (sec and sec.craftIsCooldown == true) or (ob and ob.craftIsCooldown == true) or false
         local craftG = (not isCraftCd) and ((ob and tonumber(ob.craftCostG)) or (sec and tonumber(sec.craftCostG)) or 0) or 0
         local capG = (eg and tonumber(eg.vendorCapG)) or (sec and tonumber(sec.vendorCapG)) or (ob and tonumber(ob.vendorCapG)) or 0
-        local beG = (vc and tonumber(vc.breakEvenSellG)) or (minAsk > 0 and (minAsk / 0.95) or 0)
+        local beG = (vc and tonumber(vc.breakEvenSellG)) or (rawAsk > 0 and (rawAsk / ahNet) or 0)
 
         local eText, eBg, eBrd, eCol
         local prim = eg and type(eg.primary) == "string" and eg.primary ~= "" and eg.primary or nil
@@ -3096,20 +3364,20 @@ function H.renderRatingContext(view, snap, r, tfKey)
             else
                 eBg, eBrd, eCol = C.COL.bgRecess, C.COL.borderPill, C.COL.textSec
             end
-        elseif capG > 0 and minAsk >= capG * 0.95 then
+        elseif capG > 0 and rawAsk >= capG * ahNet then
             eText = format("ABOVE %dg CAP", floor(capG + 0.5))
             eBg, eBrd, eCol = C.COL.bearBg, C.COL.bear, C.COL.bearText
-        elseif capG > 0 and minAsk >= capG * 0.85 then
+        elseif capG > 0 and rawAsk >= capG * nearMult then
             eText = format("NEAR %dg CAP", floor(capG + 0.5))
             eBg, eBrd, eCol = C.COL.goldBg, C.COL.goldBorder, C.COL.gold
-        elseif craftG > 0 and minAsk > 0 and minAsk < craftG then
+        elseif craftG > 0 and rawAsk > 0 and rawAsk < craftG then
             eText = "< CRAFT"
             eBg, eBrd, eCol = C.COL.bullBg, C.COL.bull, C.COL.bullText
         elseif beG > 0 then
             eText = format("BE %s", H.fmtTickerGold(beG))
             eBg, eBrd, eCol = C.COL.bgRecess, C.COL.borderPill, C.COL.textSec
         else
-            eText = "5% AH CUT"
+            eText = format("%d%% AH CUT", cutPct)
             eBg, eBrd, eCol = C.COL.bgRecess, C.COL.borderPill, C.COL.textMuted
         end
 
@@ -3118,13 +3386,13 @@ function H.renderRatingContext(view, snap, r, tfKey)
         H.stylePill(econPill, eBg, eBrd)
         H.setTextCol(econPill._txt, eCol)
         econPill._txt:SetText(eText)
-        econPill._tipTitle = "Economic Guardrail (5% AH Cut & Bounds)"
+        econPill._tipTitle = format("Economic Guardrail (%d%% AH Cut & Bounds)", cutPct)
         econPill._tipBody = (vc and type(vc.tooltipSummary) == "string" and vc.tooltipSummary ~= "")
             and vc.tooltipSummary
             or format(
-                "Break-even resale after 5%% AH cut: %s (from %s ask).%s%s",
-                H.fmtTickerGold(beG), H.fmtTickerGold(minAsk),
-                capG > 0 and format(" Mister Graphed NPC cap: %s (%s net).", H.fmtGold(capG), H.fmtGold(capG * 0.95)) or "",
+                "Break-even resale after %d%% AH cut: %s (from %s ask).%s%s",
+                cutPct, H.fmtTickerGold(beG), H.fmtTickerGold(minAsk),
+                capG > 0 and format(" Mister Graphed NPC cap: %s (%s net).", H.fmtGold(capG), H.fmtGold(capG * ahNet)) or "",
                 craftG > 0 and format(" Craft cost floor: %s.", H.fmtTickerGold(craftG)) or ""
             )
     end
@@ -3256,10 +3524,9 @@ function H.renderRatingCard(view, snap)
     end
 
     -- 3-Segment Vote Bar
-    local tot = max(1, sigCnt > 0 and sigCnt or 1)
-    local sCnt = r.totalSell or 0
-    local nCnt = r.totalNeut or 0
-    local bCnt = r.totalBuy or 0
+    local sCnt = max(0, tonumber(r.totalSell) or 0)
+    local nCnt = max(0, tonumber(r.totalNeut) or 0)
+    local bCnt = max(0, tonumber(r.totalBuy) or 0)
     view._voteSellFs:SetText("Sell: " .. tostring(sCnt))
     view._voteNeutFs:SetText("Neutral: " .. tostring(nCnt))
     view._voteBuyFs:SetText("Buy: " .. tostring(bCnt))
@@ -3268,36 +3535,12 @@ function H.renderRatingCard(view, snap)
     H.setTextCol(view._voteBuyFs,  isNoData and C.COL.textMuted or C.COL.bull)
 
     local tw = max(60, rw - 20)
-    local sW = floor(tw * (sCnt / tot))
-    local nW = floor(tw * (nCnt / tot))
-    local bW = max(0, tw - sW - nW)
-    if sigCnt == 0 then sW, nW, bW = 0, 0, 0 end
-    local xPos = 0
-    if sW > 0 then
-        view._vSegSell:ClearAllPoints()
-        view._vSegSell:SetPoint("TOPLEFT", view._vTrack, "TOPLEFT", xPos, 0)
-        view._vSegSell:SetSize(max(1, sW - 1), 6)
-        view._vSegSell:Show()
-        xPos = xPos + sW
-    else
+    if sigCnt <= 0 then
         view._vSegSell:Hide()
-    end
-    if nW > 0 then
-        view._vSegNeut:ClearAllPoints()
-        view._vSegNeut:SetPoint("TOPLEFT", view._vTrack, "TOPLEFT", xPos, 0)
-        view._vSegNeut:SetSize(max(1, nW - 1), 6)
-        view._vSegNeut:Show()
-        xPos = xPos + nW
-    else
         view._vSegNeut:Hide()
-    end
-    if bW > 0 then
-        view._vSegBuy:ClearAllPoints()
-        view._vSegBuy:SetPoint("TOPLEFT", view._vTrack, "TOPLEFT", xPos, 0)
-        view._vSegBuy:SetSize(bW, 6)
-        view._vSegBuy:Show()
-    else
         view._vSegBuy:Hide()
+    else
+        H.layoutStacked3(view._vTrack, view._vSegSell, view._vSegNeut, view._vSegBuy, tw, 6, "TOPLEFT", 1, sCnt, nCnt, bCnt)
     end
 
     -- Sub-Rating Cards (Oscillators & Moving Avgs) with plain-English tooltips
@@ -3419,11 +3662,12 @@ function H.renderPivotsCard(view, snap)
             row._fib:ClearAllPoints();     row._fib:SetPoint("RIGHT", row, "LEFT", pX[3], 0)
             row._dist:ClearAllPoints();    row._dist:SetPoint("RIGHT", row, "LEFT", pX[4], 0)
 
+            local ahNet, cutPct = H.ahCutInfo(snap)
             local dp = spec.distPct or 0
             local dpStr = H.cleanNegZeroStr(H.fmtSign(dp, 2) .. "%")
             local netFlip = tonumber(spec.netFlipPct)
             if netFlip == nil and (not isClamped) and lastPx > 0 and spec.classic and spec.classic > 0 then
-                netFlip = (((spec.classic * 0.95) - lastPx) / lastPx) * 100.0
+                netFlip = (((spec.classic * ahNet) - lastPx) / lastPx) * 100.0
             end
             local nfStr = (netFlip ~= nil and not isClamped) and H.cleanNegZeroStr(H.fmtSign(netFlip, 1) .. "%") or "--"
 
@@ -3450,16 +3694,16 @@ function H.renderPivotsCard(view, snap)
             local plotSuffix = isPlotted and " Plotted on chart." or (isSuppressedRay and " Chart ray hidden (tight <0.5% spread)." or "")
             if spec.kind == "R" then
                 row._tipTitle = format("%s Resistance Ceiling (%s)", lblStr, H.fmtTickerGold(spec.classic))
-                row._tipBody = format("Prior-session resistance ceiling (%s vs Last). Net flip after 5%% AH cut: %s. Rallies often meet seller walls near R1-R3.%s", dpStr, nfStr, plotSuffix)
+                row._tipBody = format("Prior-session resistance ceiling (%s vs Last). Net flip after %d%% AH cut: %s. Rallies often meet seller walls near R1-R3.%s", dpStr, cutPct, nfStr, plotSuffix)
             elseif spec.kind == "P" then
                 row._tipTitle = format("Session Pivot Balance (%s)", H.fmtTickerGold(spec.classic))
-                row._tipBody = format("Midpoint balance line from %s (%s vs Last | Net flip after 5%% AH cut: %s). Price above Pivot favors buyers; below favors sellers.%s", tostring(refStr), dpStr, nfStr, plotSuffix)
+                row._tipBody = format("Midpoint balance line from %s (%s vs Last | Net flip after %d%% AH cut: %s). Price above Pivot favors buyers; below favors sellers.%s", tostring(refStr), dpStr, cutPct, nfStr, plotSuffix)
             elseif isClamped then
                 row._tipTitle = format("%s Support Floor [Floor Clamped]", lblStr)
                 row._tipBody = format("Raw classic support dropped below the item's minimum/vendor floor and was clamped to %s.", H.fmtRefGold(spec.classic))
             else
                 row._tipTitle = format("%s Support Floor (%s)", lblStr, H.fmtTickerGold(spec.classic))
-                row._tipBody = format("Prior-session support floor (%s vs Last). Net flip after 5%% AH cut: %s. Pullbacks often attract dip buyers near S1-S3.%s", dpStr, nfStr, plotSuffix)
+                row._tipBody = format("Prior-session support floor (%s vs Last). Net flip after %d%% AH cut: %s. Pullbacks often attract dip buyers near S1-S3.%s", dpStr, cutPct, nfStr, plotSuffix)
             end
             row:Show()
             y = y + rowH
@@ -3515,7 +3759,17 @@ function H.renderOrderBookCard(view, snap)
         view._obHdr._title:SetText(needW > rw and "AH ASK LADDER" or fullHdr)
     end
 
-    -- Supply distribution bar: Below 7D Avg (teal) / 5% Fee Zone (amber) vs Ask Wall or Unseen Higher Supply
+    local ahNet, cutPct, netPct = H.ahCutInfo(snap)
+    if view._obThHits then
+        if view._obThHits[1] then
+            view._obThHits[1]._tipBody = format("Live AH buyout tiers sorted cheapest Ask #1 at top to Ask Wall #10. Teal = clears %d%% AH cut vs 7D Avg; Amber = 0-%d%% AH fee dead-zone; Coral = above 7D Avg.", cutPct, cutPct)
+        end
+        if view._obThHits[4] then
+            view._obThHits[4]._tipBody = format("Total gold required to buy out every listing from Ask #1 through this tier. Reselling costs a %d%% AH cut.", cutPct)
+        end
+    end
+
+    -- Supply distribution bar: Below 7D Avg (teal) / AH Fee Zone (amber) vs Ask Wall or Unseen Higher Supply
     local rawMkt7d = tonumber(ob.marketAvg7d) or (sec and tonumber(sec.marketAvg7d)) or 0
     local hasMkt7d = (rawMkt7d > 0) and (not isSpotOnly)
     local mkt7d = hasMkt7d and rawMkt7d or (isSpotOnly and 0 or (sec and tonumber(sec.lastPrice) or 0))
@@ -3560,14 +3814,14 @@ function H.renderOrderBookCard(view, snap)
             for i = 1, nAsks do
                 local lv = asks[i]
                 if lv then
-                    local px = tonumber(lv.px) or 0
+                    local px = tonumber(lv.rawPx) or tonumber(lv.px) or 0
                     local isFP
                     if lv.isFlipProfitable ~= nil then
                         isFP = (lv.isFlipProfitable == true)
                     elseif lv.isFlipBelowMkt ~= nil then
                         isFP = (lv.isFlipBelowMkt == true)
                     else
-                        isFP = (px <= mkt7d * 0.95 + 1e-6)
+                        isFP = (px <= mkt7d * ahNet + 1e-6)
                     end
                     if isFP then
                         belowNetProfQty = belowNetProfQty + (tonumber(lv.qty) or 0)
@@ -3580,7 +3834,7 @@ function H.renderOrderBookCard(view, snap)
     if allFeeDeadZone then
         H.setSolid(view._obBidFill, C.COL.gold)
         H.setTextCol(view._obBidLbl, C.COL.gold)
-        view._obBidLbl:SetText(format("5%% FEE ZONE %.0f%% - %s", belowPct, H.fmtResetGold(belowNot)))
+        view._obBidLbl:SetText(format("%d%% FEE ZONE %.0f%% - %s", cutPct, belowPct, H.fmtResetGold(belowNot)))
     else
         H.setSolid(view._obBidFill, C.COL.bull)
         H.setTextCol(view._obBidLbl, C.COL.bull)
@@ -3605,13 +3859,13 @@ function H.renderOrderBookCard(view, snap)
             )
         elseif allFeeDeadZone then
             view._obImb._tipBody = format(
-                "Amber 5%% Fee Zone: %s below 7D Avg (%s) is discounted by <5%%, so reselling at 7D Avg loses gold after the 5%% AH cut. Ask wall above 7D Avg: %s.",
-                H.fmtResetGold(belowNot), hasMkt7d and H.fmtTickerGold(mkt7d) or "--", H.fmtResetGold(aboveNot)
+                "Amber %d%% Fee Zone: %s below 7D Avg (%s) is discounted by <%d%%, so reselling at 7D Avg loses gold after the %d%% AH cut. Ask wall above 7D Avg: %s.",
+                cutPct, H.fmtResetGold(belowNot), hasMkt7d and H.fmtTickerGold(mkt7d) or "--", cutPct, cutPct, H.fmtResetGold(aboveNot)
             )
         else
             view._obImb._tipBody = format(
-                "Left: %s listed below 7D Avg (%s; teal clears 5%% AH cut). Right: %s listed above 7D Avg (ask wall).",
-                H.fmtResetGold(belowNot), hasMkt7d and H.fmtTickerGold(mkt7d) or "--", H.fmtResetGold(aboveNot)
+                "Left: %s listed below 7D Avg (%s; teal clears %d%% AH cut). Right: %s listed above 7D Avg (ask wall).",
+                H.fmtResetGold(belowNot), hasMkt7d and H.fmtTickerGold(mkt7d) or "--", cutPct, H.fmtResetGold(aboveNot)
             )
         end
     end
@@ -3650,7 +3904,7 @@ function H.renderOrderBookCard(view, snap)
     local flipRst = hasMkt7d and (tonumber(ob.flipResetCostG) or 0) or 0
     local netProf = tonumber(ob.resetNetProfitG)
     if netProf == nil and hasMkt7d and belowQty > 0 and belowNot > 0 then
-        netProf = (belowQty * mkt7d * 0.95) - belowNot
+        netProf = (belowQty * mkt7d * ahNet) - belowNot
     end
     local resetUnprof = hasMkt7d and (belowQty > 0) and (netProf ~= nil) and (netProf <= 0)
 
@@ -3693,20 +3947,20 @@ function H.renderOrderBookCard(view, snap)
                 "Partial snapshot: clearing the visible top %d tiers (%s units up to %s) costs %s. +%s unseen units sit above %s (full clear floor >%sg+).%s",
                 nAsks, H.fmtInt(totalAskQty), H.fmtTickerGold(maxAskPx), H.fmtResetGold(rst),
                 H.fmtInt(unseenQty), H.fmtTickerGold(maxAskPx), H.fmtInt(floor((minFullEstG or rst) + 0.5)),
-                resetUnprof and " Amber warning: clearing visible tiers does NOT profit at 7D Avg after the 5% AH cut!" or ""
+                resetUnprof and format(" Amber warning: clearing visible tiers does NOT profit at 7D Avg after the %d%% AH cut!", cutPct) or ""
             )
         else
             view._obDepthBox._tipBody = format(
                 "Cumulative ask units from cheapest Ask #1 across price tiers. Reset to 7D Avg: %s (%s units).%s%s",
                 H.fmtResetGold(rst), H.fmtInt(belowQty),
-                resetUnprof and " Amber warning: sweeping to 7D Avg does NOT profit after the 5% AH cut!" or "",
-                flipRst > 0 and format(" Net-profitable flip reset (<=95%% 7D Avg): %s.", H.fmtResetGold(flipRst)) or ""
+                resetUnprof and format(" Amber warning: sweeping to 7D Avg does NOT profit after the %d%% AH cut!", cutPct) or "",
+                flipRst > 0 and format(" Net-profitable flip reset (<=%d%% 7D Avg): %s.", netPct, H.fmtResetGold(flipRst)) or ""
             )
         end
     end
 
     -- Up to 10 REAL ascending Ask Tier rows (cheapest Ask #1 at top -> Ask Wall #10)
-    -- 3 honest zones: Teal (<= 7D Avg * 0.95 flip-profitable), Amber (0-5% AH fee dead-zone), Coral (> 7D Avg)
+    -- 3 honest zones: Teal (<= 7D Avg * ahNet flip-profitable), Amber (AH fee dead-zone), Coral (> 7D Avg)
     local maxCum = max(1, tonumber(ob.maxCum) or tonumber(ob.totalAskQty) or 1)
     local maxQty = max(1, tonumber(ob.maxQty) or 1)
     if nAsks > 0 then
@@ -3719,10 +3973,13 @@ function H.renderOrderBookCard(view, snap)
         end
     end
 
-    local showTruncFoot = isPartial and nAsks > 0
-    local effMaxVis = (showTruncFoot and nAsks >= maxVis and maxVis > 1) and (maxVis - 1) or maxVis
+    local capRows = min(10, maxVis)
+    local hasClippedRows = (nAsks > capRows)
+    local showTruncFoot = nAsks > 0 and (isPartial or hasClippedRows)
+    local effMaxVis = (showTruncFoot and nAsks >= capRows and capRows > 1) and (capRows - 1) or capRows
     local shownRows = 0
     local rowFont = rowH <= 14 and 8.5 or 9.5
+    local runCumQty = 0
     local runCumNot = 0
     for i = 1, 10 do
         local r = view._obAskRows[i]
@@ -3730,8 +3987,10 @@ function H.renderOrderBookCard(view, snap)
         if lv then
             shownRows = shownRows + 1
             local px = tonumber(lv.px) or 0
+            local rawLvPx = tonumber(lv.rawPx) or px
             local qty = tonumber(lv.qty) or 0
-            local cum = tonumber(lv.cum) or qty
+            runCumQty = runCumQty + qty
+            local cum = tonumber(lv.cum) or runCumQty
             local notVal = tonumber(lv.notional) or (px * qty)
             runCumNot = runCumNot + notVal
             local cumNot = tonumber(lv.cumNotional) or runCumNot
@@ -3741,14 +4000,14 @@ function H.renderOrderBookCard(view, snap)
                 if lv.isBelowMkt ~= nil then
                     isBelowMkt = (lv.isBelowMkt == true)
                 else
-                    isBelowMkt = (px <= mkt7d + 1e-6)
+                    isBelowMkt = (rawLvPx <= mkt7d + 1e-6)
                 end
                 if lv.isFlipProfitable ~= nil then
                     isFlipProf = (lv.isFlipProfitable == true)
                 elseif lv.isFlipBelowMkt ~= nil then
                     isFlipProf = (lv.isFlipBelowMkt == true)
                 else
-                    isFlipProf = (px <= mkt7d * 0.95 + 1e-6)
+                    isFlipProf = (rawLvPx <= mkt7d * ahNet + 1e-6)
                 end
             end
             local isFeeDead = isBelowMkt and (not isFlipProf)
@@ -3800,18 +4059,42 @@ function H.renderOrderBookCard(view, snap)
     end
 
     if view._obTruncFooter then
-        if showTruncFoot then
+        local lastShown = (shownRows > 0) and asks[shownRows] or nil
+        local shownCum = (lastShown and tonumber(lastShown.cum)) or runCumQty
+        local totalAll = max(totalListed, totalAskQty)
+        local overflowQty = max(0, floor(totalAll - shownCum + 0.5))
+        local cutoffPx = (lastShown and tonumber(lastShown.px)) or maxAskPx
+        local clippedTiers = max(0, nAsks - shownRows)
+        if showTruncFoot and (overflowQty > 0 or clippedTiers > 0) then
             local footY = rowStartY + shownRows * (rowH + 1) + 2
-            local footStr = format("+%s more listed above %s", H.fmtInt(unseenQty), H.fmtTickerGold(maxAskPx))
+            local footStr = (overflowQty > 0)
+                and format("+%s more listed above %s", H.fmtInt(overflowQty), H.fmtTickerGold(cutoffPx))
+                or format("+%d more tiers above %s", clippedTiers, H.fmtTickerGold(cutoffPx))
             view._obTruncFooter:ClearAllPoints()
             view._obTruncFooter:SetPoint("TOPLEFT", view._obBody, "TOPLEFT", 0, -footY)
             view._obTruncFooter:SetSize(innerW, max(12, rowH))
             view._obTruncFooter._txt:SetText(footStr)
-            view._obTruncFooter._tipTitle = "Truncated Snapshot Depth"
-            view._obTruncFooter._tipBody = format(
-                "Only the cheapest %d tiers (%s units) are stored in the realm snapshot. %s more units are listed on the AH above %s.",
-                nAsks, H.fmtInt(totalAskQty), H.fmtInt(unseenQty), H.fmtTickerGold(maxAskPx)
-            )
+            if isPartial and clippedTiers > 0 then
+                view._obTruncFooter._tipTitle = "Truncated Depth & Viewport"
+                view._obTruncFooter._tipBody = format(
+                    "Showing %d cheapest tiers (%s units up to %s). %d more snapshot tiers plus %s unseen units (%s total) sit above %s.",
+                    shownRows, H.fmtInt(shownCum), H.fmtTickerGold(cutoffPx),
+                    clippedTiers, H.fmtInt(unseenQty), H.fmtInt(overflowQty), H.fmtTickerGold(cutoffPx)
+                )
+            elseif clippedTiers > 0 then
+                view._obTruncFooter._tipTitle = "Additional Ask Tiers"
+                view._obTruncFooter._tipBody = format(
+                    "Showing %d of %d ask tiers (%s units up to %s) at current panel height. %s additional units in %d higher tiers sit above %s.",
+                    shownRows, nAsks, H.fmtInt(shownCum), H.fmtTickerGold(cutoffPx),
+                    H.fmtInt(overflowQty), clippedTiers, H.fmtTickerGold(cutoffPx)
+                )
+            else
+                view._obTruncFooter._tipTitle = "Truncated Snapshot Depth"
+                view._obTruncFooter._tipBody = format(
+                    "Only the cheapest %d tiers (%s units) are stored in the realm snapshot. %s more units are listed on the AH above %s.",
+                    nAsks, H.fmtInt(totalAskQty), H.fmtInt(overflowQty), H.fmtTickerGold(cutoffPx)
+                )
+            end
             view._obTruncFooter:Show()
         else
             view._obTruncFooter:Hide()
@@ -3829,6 +4112,8 @@ end
 
 function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
     -- Bottom Honest Buying Reference Strip: 7D MKT AVG | 30D HIST | 6-Tier Box 3
+    local ahNet, cutPct, netPct = H.ahCutInfo(snap)
+    local nearMult = max(0.5, ahNet - 0.10)
     local b1, b2, b3 = view._obRefBoxes[1], view._obRefBoxes[2], view._obRefBoxes[3]
     local vc = snap.verdictCtx or (sec and sec.verdictCtx)
     local eg = vc and (vc.econGuard or vc.economicGuard) or nil
@@ -3848,14 +4133,15 @@ function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
         or (eg and tonumber(eg.vendorCapG))
         or 0
     local minAsk = tonumber(ob.minAsk) or (asks[1] and tonumber(asks[1].px)) or (sec and tonumber(sec.lastPrice)) or 0
-    local beResaleG = (minAsk > 0) and (minAsk / 0.95) or 0
+    local rawAsk = tonumber(ob.rawMinAsk) or (sec and tonumber(sec.rawMinAskPx)) or minAsk
+    local beResaleG = (rawAsk > 0) and (rawAsk / ahNet) or 0
 
     b1._lbl:SetText("7D MKT AVG")
     b1._val:SetText(hasMkt7d and H.fmtRefGold(mkt7d) or "--")
     H.setTextCol(b1._val, hasMkt7d and C.COL.gold or C.COL.textMuted)
     b1._tipTitle = "7-Day Market Average"
     b1._tipBody = hasMkt7d
-        and "Real 7D AH market average. Tiers <=95% highlight teal (beats 5% AH cut); 95-100% highlight amber (fee dead-zone)."
+        and format("Real 7D AH market average. Tiers <=%d%% highlight teal (beats %d%% AH cut); %d-100%% highlight amber (fee dead-zone).", netPct, cutPct, netPct)
         or "No 7-day market average available in this live spot-only snapshot."
 
     b2._lbl:SetText("30D HIST")
@@ -3866,13 +4152,13 @@ function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
         and "Longer-term 30-day historical AH reference price from realm history."
         or "No 30-day historical AH average available in this snapshot."
 
-    -- Box 3: 6-tier priority (Near Cap >=70% > Craft non-CD > CD Mats > Vendor Cap > Vendor Floor >=5% > 5% BE Resale)
+    -- Box 3: 6-tier priority (Near Cap >=70% > Craft non-CD > CD Mats > Vendor Cap > Vendor Floor >=5% > BE Resale)
     local b3Mode = (type(ob.box3Mode) == "string" and ob.box3Mode ~= "") and ob.box3Mode or nil
     local b3Label = (type(ob.box3Label) == "string" and ob.box3Label ~= "") and ob.box3Label or nil
     local b3ValG = tonumber(ob.box3ValueG) or 0
     local b3Sub = (type(ob.box3Sub) == "string" and ob.box3Sub ~= "") and ob.box3Sub or nil
     if not b3Mode then
-        if vendorCapG > 0 and minAsk > 0 and minAsk >= vendorCapG * 0.70 then
+        if vendorCapG > 0 and rawAsk > 0 and rawAsk >= vendorCapG * 0.70 then
             b3Mode, b3Label, b3ValG = "VENDOR_CAP", "VENDOR CAP", vendorCapG
         elseif (not isCraftCd) and rawCraftG > 0 then
             b3Mode, b3Label, b3ValG = "CRAFT_COST", "CRAFT COST", rawCraftG
@@ -3880,17 +4166,17 @@ function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
             b3Mode, b3Label, b3ValG = "CD_MATS", "MATS (CD)", rawCraftG
         elseif vendorCapG > 0 then
             b3Mode, b3Label, b3ValG = "VENDOR_CAP", "VENDOR CAP", vendorCapG
-        elseif vendorG > 0 and (minAsk <= 0 or vendorG >= minAsk * 0.05) then
+        elseif vendorG > 0 and (rawAsk <= 0 or vendorG >= rawAsk * 0.05) then
             b3Mode, b3Label, b3ValG = "VENDOR_FLOOR", "VENDOR FLOOR", vendorG
         else
-            b3Mode, b3Label, b3ValG = "BE_RESALE", "5% BE RESALE", beResaleG
+            b3Mode, b3Label, b3ValG = "BE_RESALE", format("%d%% BE RESALE", cutPct), beResaleG
         end
     end
 
     local effCraftG = rawCraftG > 0 and rawCraftG or ((b3Mode == "CRAFT_COST" or b3Mode == "CD_MATS") and b3ValG or 0)
     local craftNetProfG = (sec and tonumber(sec.craftNetProfitG))
         or (ob and tonumber(ob.craftNetProfitG))
-        or ((effCraftG > 0 and minAsk > 0) and (minAsk * 0.95 - effCraftG) or nil)
+        or ((effCraftG > 0 and rawAsk > 0) and (rawAsk * ahNet - effCraftG) or nil)
     local craftNetPct = (effCraftG > 0 and craftNetProfG ~= nil) and ((craftNetProfG / effCraftG) * 100.0) or nil
     local craftRecipe = (sec and (sec.craftDisplayLabel or sec.craftFormula)) or ob.craftDisplayLabel or nil
     local subSuffix = b3Sub and (" " .. b3Sub) or ""
@@ -3903,12 +4189,12 @@ function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
         if craftNetProfG ~= nil then
             craftProfit = (craftNetProfG > 0)
         else
-            craftProfit = (minAsk > 0 and cVal < minAsk * 0.95)
+            craftProfit = (rawAsk > 0 and cVal < rawAsk * ahNet)
         end
         H.setTextCol(b3._val, craftProfit and C.COL.bullPx or C.COL.textPrimary)
         b3._tipTitle = "Real Craft Cost Floor"
         local profTxt = (craftNetProfG ~= nil and craftNetPct ~= nil)
-            and format(" Net craft profit after 5%% AH cut: %sg (%s%%).", H.fmtSign(craftNetProfG, 2), H.fmtSign(craftNetPct, 1))
+            and format(" Net craft profit after %d%% AH cut: %sg (%s%%).", cutPct, H.fmtSign(craftNetProfG, 2), H.fmtSign(craftNetPct, 1))
             or ""
         local recTxt = (craftRecipe and craftRecipe ~= "") and (" Recipe: " .. tostring(craftRecipe) .. ".") or ""
         b3._tipBody = format("Live AH reagent cost: %s vs %s Ask #1.%s%s%s", H.fmtTickerGold(cVal), H.fmtTickerGold(minAsk), profTxt, recTxt, subSuffix)
@@ -3921,17 +4207,17 @@ function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
         local cdHrs = (sec and tonumber(sec.craftCooldownHrs)) or 0
         local cdTxt = cdHrs > 0 and format(" (%dh cooldown)", floor(cdHrs + 0.5)) or " (cooldown gated)"
         local profTxt = (craftNetProfG ~= nil and craftNetPct ~= nil)
-            and format(" Net CD craft profit after 5%% AH cut: %sg (%s%%).", H.fmtSign(craftNetProfG, 2), H.fmtSign(craftNetPct, 1))
+            and format(" Net CD craft profit after %d%% AH cut: %sg (%s%%).", cutPct, H.fmtSign(craftNetProfG, 2), H.fmtSign(craftNetPct, 1))
             or ""
         b3._tipBody = format("Reagent cost %s%s -- NOT a free repeatable craft floor.%s%s", H.fmtTickerGold(cVal), cdTxt, profTxt, subSuffix)
     elseif b3Mode == "VENDOR_CAP" then
         local capVal = b3ValG > 0 and b3ValG or vendorCapG
         b3._lbl:SetText(b3Label or "VENDOR CAP")
         b3._val:SetText(H.fmtRefGold(capVal))
-        local nearCap = (minAsk > 0) and (minAsk >= capVal * 0.85)
+        local nearCap = (rawAsk > 0) and (rawAsk >= capVal * nearMult)
         H.setTextCol(b3._val, nearCap and C.COL.bearText or C.COL.gold)
         b3._tipTitle = format("NPC Vendor Cap (%s)", H.fmtGold(capVal))
-        b3._tipBody = format("WoW: Forever Mister Graphed hard vendor ceiling (%s gross / %s net after 5%% AH cut).%s", H.fmtGold(capVal), H.fmtGold(capVal * 0.95), subSuffix)
+        b3._tipBody = format("WoW: Forever Mister Graphed hard vendor ceiling (%s gross / %s net after %d%% AH cut).%s", H.fmtGold(capVal), H.fmtGold(capVal * ahNet), cutPct, subSuffix)
     elseif b3Mode == "VENDOR_FLOOR" then
         local vVal = b3ValG > 0 and b3ValG or vendorG
         b3._lbl:SetText(b3Label or "VENDOR FLOOR")
@@ -3941,11 +4227,11 @@ function H.renderOrderBookRefStrip(view, snap, ob, sec, asks, hasMkt7d, mkt7d)
         b3._tipBody = format("Guaranteed NPC vendor sell price floor (%s).%s", H.fmtRefGold(vVal), subSuffix)
     else
         local beVal = b3ValG > 0 and b3ValG or beResaleG
-        b3._lbl:SetText(b3Label or "5% BE RESALE")
+        b3._lbl:SetText(b3Label or format("%d%% BE RESALE", cutPct))
         b3._val:SetText(H.fmtRefGold(beVal))
         H.setTextCol(b3._val, beVal > 0 and C.COL.cobaltText or C.COL.textMuted)
-        b3._tipTitle = "5% AH Break-Even Resale"
-        b3._tipBody = format("Minimum AH resale price (%s) required to clear the 5%% AH cut when buying at Ask #1 (%s).%s", H.fmtTickerGold(beVal), H.fmtTickerGold(minAsk), subSuffix)
+        b3._tipTitle = format("%d%% AH Break-Even Resale", cutPct)
+        b3._tipBody = format("Minimum AH resale price (%s) required to clear the %d%% AH cut when buying at Ask #1 (%s).%s", H.fmtTickerGold(beVal), cutPct, H.fmtTickerGold(minAsk), subSuffix)
     end
 end
 
@@ -4121,12 +4407,14 @@ function M.Create(parent, opts)
         _obColX = { 5, 146, 217, 334 },
         _legTexts = { "", "", "", "", "", "", "", "" },
         _priceData = {},
+        _xTickIndices = {},
         _priceVis = {
             ema9 = true, ema21 = true, sma50 = true, bb = true, pivots = true, vwap = false,
         },
         _priceOpts = {
             axisW = C.AXIS_W, rightCushion = C.RIGHT_CUSHION,
             showXAxis = false, showS1 = true, countdown = nil, title = nil, visible = nil,
+            priceSuffix = "g",
         },
         _volOpts = { axisW = C.AXIS_W, rightCushion = C.RIGHT_CUSHION },
         _rsiOpts = {

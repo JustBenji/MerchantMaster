@@ -34,16 +34,16 @@ local C = {
     POOL_ROWS = 20,
     PICKER_ROWS = 10,
     PICKER_ROW_H = 34,
-    MAX_CURVE_PTS = 40,
+    MAX_CURVE_PTS = 90,
     MAX_CURVE_SEGS = 220,
     MAX_AREA_STRIPS = 240,
     MAX_BARS = 90,
-    MAX_HITS = 32,
+    MAX_HITS = 90,
     MAX_X_LABELS = 6,
     MAX_GRID_TICKS = 4,
-    FOCUS_MAX_SEGS = 120,
+    FOCUS_MAX_SEGS = 220,
     FOCUS_MAX_STRIPS = 160,
-    FOCUS_MAX_HITS = 24,
+    FOCUS_MAX_HITS = 90,
     QUALITY_DARK = {
         [0] = { 0.62, 0.62, 0.62 },
         [1] = { 1.00, 1.00, 1.00 },
@@ -248,6 +248,40 @@ function H.commaInt(n)
     local s = tostring(rounded)
     if #s <= 3 then return s end
     return (s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+end
+
+function H.fmtMoneyEditable(copper)
+    local n = H.safeNum(copper, nil)
+    if n == nil then return "" end
+    local a = floor(abs(n) + 0.5)
+    if a == 0 then return "0g" end
+    local g = floor(a / 10000)
+    local s = floor((a % 10000) / 100)
+    local c = a % 100
+    if g > 0 then
+        return format("%dg %02ds %02dc", g, s, c)
+    elseif s > 0 then
+        return format("%ds %02dc", s, c)
+    end
+    return format("%dc", c)
+end
+
+function H.activeCutRate(view, rowOrIns)
+    local rCut = type(rowOrIns) == "table" and H.safeNum(rowOrIns.ahCutRate, nil) or nil
+    if rCut and rCut > 0 and rCut < 0.99 then return rCut end
+    local snapCut = (view and view._snapshot) and H.safeNum(view._snapshot.ahCutRate, nil) or nil
+    if snapCut and snapCut > 0 and snapCut < 0.99 then return snapCut end
+    local M = ns.StockPortfolioModel
+    if M and type(M.GetAHCutRate) == "function" then
+        local ok, c = pcall(M.GetAHCutRate, view and view._econ or nil)
+        local nc = ok and H.safeNum(c, nil) or nil
+        if nc and nc > 0 and nc < 0.99 then return nc end
+    end
+    return 0.05
+end
+
+function H.cutPctInt(cutRate)
+    return floor((H.safeNum(cutRate, 0.05) or 0.05) * 100 + 0.5)
 end
 
 function H.fmtMoneyPlain(copper, signed)
@@ -925,7 +959,7 @@ function H.applyCachedGradient(tex, gPair)
     return false
 end
 
-function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, baseY, posCol, negCol, topAlpha, splitAtBase, splitX, futureCol)
+function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, baseY, posCol, negCol, topAlpha, splitAtBase, splitX, futureCol, colorSplitY)
     if type(strips) ~= "table" or not parent or type(curvePts) ~= "table" or #curvePts < 2 or pw < 4 or ph < 4 then
         for i = 1, maxStrips or 0 do
             if strips and strips[i] then
@@ -940,6 +974,8 @@ function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, base
     local ptCount = #curvePts
     local used = 0
     local clampedBase = H.clamp(baseY or 0, 0, ph)
+    local hasColorSplit = (splitAtBase ~= true and colorSplitY ~= nil)
+    local clampedColorSplit = hasColorSplit and H.clamp(colorSplitY, 0, ph) or nil
 
     local grads = parent._areaGrads
     if not grads then
@@ -951,6 +987,10 @@ function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, base
         grads.splitPos = H.buildGradientPair(posCol, topAlpha, false, grads.splitPos)
         grads.splitNeg = H.buildGradientPair(negCol or posCol, topAlpha, true, grads.splitNeg)
         posGrad, negGrad = grads.splitPos, grads.splitNeg
+    elseif hasColorSplit then
+        grads.floorPos = H.buildGradientPair(posCol, topAlpha, false, grads.floorPos)
+        grads.floorNeg = H.buildGradientPair(negCol or posCol, topAlpha, false, grads.floorNeg)
+        posGrad, negGrad = grads.floorPos, grads.floorNeg
     else
         grads.flatPos = H.buildGradientPair(posCol, topAlpha, false, grads.flatPos)
         posGrad, negGrad = grads.flatPos, grads.flatPos
@@ -997,7 +1037,14 @@ function H.paintSmoothAreaFill(strips, maxStrips, parent, curvePts, pw, ph, base
                 local strip = strips[used + 1]
                 if strip then
                     used = used + 1
-                    local isPos = (not splitAtBase) or (y >= clampedBase)
+                    local isPos
+                    if splitAtBase == true then
+                        isPos = (y >= clampedBase)
+                    elseif hasColorSplit then
+                        isPos = (y >= clampedColorSplit)
+                    else
+                        isPos = true
+                    end
                     local baseGrad = isPos and posGrad or negGrad
                     local isFut = (splitX ~= nil and xMid > splitX and futureCol ~= nil)
                     local activeGrad = isFut and (isPos and futPosGrad or futNegGrad) or baseGrad
@@ -1385,7 +1432,8 @@ function Builders.heroCard(view)
     end)
     card.selectBtn = selectBtn
 
-    local feePill = H.makeBtn(card, "5% Fee: ON", 84, 20, "secondary", function()
+    local initCutPct = H.cutPctInt(H.activeCutRate(view))
+    local feePill = H.makeBtn(card, format("%d%% Fee: ON", initCutPct), 84, 20, "secondary", function()
         local M = ns.StockPortfolioModel
         if not M then return end
         local st = M.GetStore(view._econ)
@@ -1394,8 +1442,11 @@ function Builders.heroCard(view)
     end, { fontSize = 9.5, pill = true })
     feePill:SetPoint("RIGHT", selectBtn, "LEFT", -6, 0)
     H.hookTooltip(feePill, function(self)
-        H.openItemTooltip(self, nil, "5% Auction House Cut", {
-            "When ON, Stock Value, 24H delta, and P/L deduct the 5% AH sell fee on sale (x 0.95).",
+        local cutRate = H.activeCutRate(view)
+        local cutPct = H.cutPctInt(cutRate)
+        local netMult = 1.0 - cutRate
+        H.openItemTooltip(self, nil, format("%d%% Auction House Cut", cutPct), {
+            format("When ON, Stock Value, 24H delta, and P/L deduct the %d%% AH sell fee on sale (x %.2f).", cutPct, netMult),
             "Avg Cost stays your exact average buy price per unit (no fee on buying).",
         })
     end)
@@ -2312,11 +2363,12 @@ function Builders.holdingsSection(view)
             local gakTxt = (r.gak ~= nil)
                 and ((r.gak == 0) and "0g (Farmed / Looted)" or H.fmtMoney(r.gak))
                 or "Unset"
+            local cutPct = H.cutPctInt(H.activeCutRate(view, r))
             H.openItemTooltip(self, nil, "Avg Cost (Average Buy Price)", {
                 "Avg Cost: " .. gakTxt,
                 "Source: " .. tostring(r.gakSource or "none"),
                 (r.applyAHCut ~= false)
-                    and "5% AH sell fee applies when selling (not added to Avg Cost)."
+                    and format("%d%% AH sell fee applies when selling (not added to Avg Cost).", cutPct)
                     or "AH fee deduction is OFF (gross sell comparison).",
                 "Click pill or Shift-click row to edit manual Avg Cost.",
             })
@@ -2364,7 +2416,8 @@ function Builders.holdingsSection(view)
                 format("Current AH Unit: %s  |  Gross Value: %s", H.fmtMoney(r.ahUnit), H.fmtMoney(r.grossValue)),
             }
             if r.applyAHCut ~= false then
-                lines[#lines + 1] = format("Net After 5%% AH Fee: %s (-%s fee)", H.fmtMoney(r.netValue), H.fmtMoney(r.ahFeeTotal))
+                local cutPct = H.cutPctInt(H.activeCutRate(view, r))
+                lines[#lines + 1] = format("Net After %d%% AH Fee: %s (-%s fee)", cutPct, H.fmtMoney(r.netValue), H.fmtMoney(r.ahFeeTotal))
             end
             if r.dayDelta ~= nil then
                 lines[#lines + 1] = format("24H Profit: %s (%s)", H.fmtMoney(r.dayDelta, true), H.fmtPct(r.dayDeltaPct, true))
@@ -2746,7 +2799,8 @@ function Builders.gakModal(view)
             local row = modal._row
             local ahUnit = row and row.ahUnit
             if ahUnit and ahUnit > 0 then
-                local mult = cut and M.NET_MULTIPLIER or 1.0
+                local cutRate = H.activeCutRate(view, row)
+                local mult = cut and (1.0 - cutRate) or 1.0
                 local netUnit = floor(ahUnit * mult + 0.5)
                 local diff = netUnit - copper
                 if copper > 0 then
@@ -3120,7 +3174,8 @@ function Render.paintHero(view)
     H.setTextColor(hero.totalValFs, H.goldInk(pal))
 
     if hero.feePill then
-        if hero.feePill.SetText then hero.feePill:SetText(cut and "5% Fee: ON" or "5% Fee: OFF") end
+        local cutPct = H.cutPctInt(H.activeCutRate(view, sum))
+        if hero.feePill.SetText then hero.feePill:SetText(format("%d%% Fee: %s", cutPct, cut and "ON" or "OFF")) end
         if hero.feePill.SetActive then hero.feePill:SetActive(cut) end
     end
 
@@ -3387,7 +3442,6 @@ function Render.paintChart(view)
             if yl then
                 yl:ClearAllPoints()
                 yl:SetPoint("LEFT", plot, "BOTTOMRIGHT", 4, H.clamp(yPos, 6, ph - 6))
-                yl:SetPoint("RIGHT", card, "RIGHT", -6, 0)
                 yl:SetText(txt)
                 H.setTextColor(yl, pal.textMuted)
                 yl:Show()
@@ -3475,7 +3529,7 @@ function Render.paintChart(view)
     if #screenPts >= 2 then
         if plot.singleHalo then plot.singleHalo:Hide() end
         if plot.singleDot then plot.singleDot:Hide() end
-        local stepsPerSeg = (#screenPts <= 24) and 4 or 3
+        local stepsPerSeg = (#screenPts > 45) and 1 or ((#screenPts <= 24) and 4 or 3)
         if not plot._smoothOut then plot._smoothOut = {} end
         smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2, plot._smoothOut)
         if isRet then
@@ -3619,11 +3673,15 @@ function Render.paintInsightOverview(view)
         card.barTrack.bg:SetColorTexture(altCol[1], altCol[2], altCol[3], isLight and 0.85 or 0.72)
     end
 
+    local insCutPct = H.cutPctInt(H.activeCutRate(view, ins))
+    if card.feeBox and card.feeBox.lbl then
+        card.feeBox.lbl:SetText(format("%d%% AH FEE DRAG", insCutPct))
+    end
     if ins.applyAHCut then
-        card.badgeFs:SetText("5% AH Drag: " .. H.fmtMoneyShort(ins.ahFeeDrag or 0))
+        card.badgeFs:SetText(format("%d%% AH Drag: %s", insCutPct, H.fmtMoneyShort(ins.ahFeeDrag or 0)))
         H.setTextColor(card.badgeFs, warnCol)
     else
-        card.badgeFs:SetText("5% AH Fee: OFF")
+        card.badgeFs:SetText(format("%d%% AH Fee: OFF", insCutPct))
         H.setTextColor(card.badgeFs, pal.textMuted)
     end
 
@@ -3747,7 +3805,7 @@ function Render.paintInsightOverview(view)
     if ins.applyAHCut then
         card.feeBox.line1:SetText("-" .. H.fmtMoneyShort(ins.ahFeeDrag or 0))
         H.setTextColor(card.feeBox.line1, warnCol)
-        card.feeBox.line2:SetText("5% net cut active")
+        card.feeBox.line2:SetText(format("%d%% net cut active", insCutPct))
         H.setTextColor(card.feeBox.line2, pal.textMuted)
     else
         card.feeBox.line1:SetText("Gross Mode")
@@ -3783,13 +3841,14 @@ function Render.paintInsightFocus(view, row)
         .. "|" .. tostring(view._econ or "")
         .. "|" .. tostring(tf)
         .. "|" .. (cut and "1" or "0")
+        .. "|" .. tostring(snap and snap.ahCutRate or "")
         .. "|" .. tostring(row.gak or "")
         .. "|" .. tostring(row.ahUnit or "")
     local series
     if view._focusSeries and view._focusSeriesSnap == snap and view._focusSeriesKey == focusCacheKey then
         series = view._focusSeries
     else
-        series = M.BuildItemFocusSeries(row, view._econ, tf, cut)
+        series = M.BuildItemFocusSeries(row, view._econ, tf, cut, snap and snap.now)
         view._focusSeries = series
         view._focusSeriesSnap = snap
         view._focusSeriesKey = focusCacheKey
@@ -3900,11 +3959,17 @@ function Render.paintInsightFocus(view, row)
 
     local pw = max(120, (fPlot.GetWidth and fPlot:GetWidth()) or 280)
     local ph = max(54, (fPlot.GetHeight and fPlot:GetHeight()) or 84)
+    local splitTarget = (cut and series.breakEvenAH and series.breakEvenAH > 0) and series.breakEvenAH
+        or ((series.gak and series.gak > 0) and series.gak or nil)
     local loVal = series.minPrice or 0
     local hiVal = series.maxPrice or 0
     if series.gak and series.gak > 0 then
         loVal = min(loVal, series.gak)
         hiVal = max(hiVal, series.gak)
+    end
+    if splitTarget and splitTarget > 0 then
+        loVal = min(loVal, splitTarget)
+        hiVal = max(hiVal, splitTarget)
     end
     local span = hiVal - loVal
     if span <= 0.0001 then
@@ -3915,7 +3980,14 @@ function Render.paintInsightFocus(view, row)
         loVal, hiVal = max(0, loVal - pad), hiVal + pad
     end
     local fullSpan = max(1, hiVal - loVal)
-    local refVal = (series.gak and series.gak > 0) and series.gak or (pts[1].price or 0)
+    local refVal
+    if splitTarget and splitTarget > 0 then
+        refVal = splitTarget
+    elseif series.gak == 0 then
+        refVal = 0
+    else
+        refVal = pts[1].price or 0
+    end
     local refY = H.clamp(((refVal - loVal) / fullSpan) * ph, 2, ph - 2)
 
     for i = 1, 3 do
@@ -3999,7 +4071,7 @@ function Render.paintInsightFocus(view, row)
     if #screenPts >= 2 then
         if fPlot.singleHalo then fPlot.singleHalo:Hide() end
         if fPlot.singleDot then fPlot.singleDot:Hide() end
-        local stepsPerSeg = (#screenPts <= 20) and 4 or ((#screenPts <= 30) and 3 or 2)
+        local stepsPerSeg = (#screenPts > 45) and 1 or ((#screenPts <= 24) and 4 or 3)
         if not fPlot._smoothOut then fPlot._smoothOut = {} end
         local smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2, fPlot._smoothOut)
         for i = 1, #smooth - 1 do
@@ -4010,7 +4082,7 @@ function Render.paintInsightFocus(view, row)
             if segIdx >= C.FOCUS_MAX_SEGS then break end
         end
         H.paintSmoothAreaFill(fPlot.fillStrips, C.FOCUS_MAX_STRIPS, fPlot, smooth, pw, ph,
-            0, gainCol, lossCol, areaTopAlpha, false)
+            0, gainCol, lossCol, areaTopAlpha, false, nil, nil, refY)
     else
         for i = 1, C.FOCUS_MAX_STRIPS do
             if fPlot.fillStrips[i] then fPlot.fillStrips[i]:Hide() end
@@ -4581,7 +4653,7 @@ function SP.Create(parent, ctx)
         H.setTextColor(modal.itemFs, H.qualityRGB(modal._quality, pal))
         modal._suppress = true
         local curGak = (row.manualGAK ~= nil) and row.manualGAK or row.gak
-        modal.input:SetText((curGak ~= nil) and ((curGak == 0) and "0g" or H.fmtMoneyPlain(curGak)) or "")
+        modal.input:SetText((curGak ~= nil) and H.fmtMoneyEditable(curGak) or "")
         modal._suppress = false
         local sig = H.themeSig()
         if modal._lastThemeSig ~= sig then

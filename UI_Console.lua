@@ -25,6 +25,10 @@ ns.UIConsole = UI
 local floor, max, min = math.floor, math.max, math.min
 local format, tostring, tonumber, type, pairs, ipairs = string.format, tostring, tonumber, type, pairs, ipairs
 
+local function fmtEstBytes(CE, bytes, truncated)
+	return (truncated and "~" or "") .. CE.FormatBytes(bytes or 0)
+end
+
 local SUB_TABS = {
 	console_overview = true,
 	console_database = true,
@@ -761,7 +765,7 @@ local function buildOverviewView(parent)
 			tipTitle = "Snapshot Storage (Disk) vs Export Cap",
 			tipLines = function()
 				return {
-					"Top number: total storage used on disk by the local snapshot SQLite database, WAL/SHM journal, and sync log.",
+					"Top number: total storage used on disk by the local snapshot SQLite database, WAL/SHM journal, sync log, and AddOn Lua export.",
 					"Bottom Lua Export: size of the companion snapshot export loaded into WoW RAM vs its safety cap.",
 				}
 			end,
@@ -776,11 +780,11 @@ local function buildOverviewView(parent)
 				if hasSnapshotExt() then
 					return {
 						"API Runs: background polls by the snapshot companion (304 = Blizzard AH unchanged since last poll).",
-						"Manual: full, partial, single-item, and deep-lot AH scans run in-game on this account.",
+						"Manual: full, partial, quick-refresh, single-item, and deep-lot AH scans run in-game on this account.",
 					}
 				end
 				return {
-					"Tracks full, partial, single-item, and deep-lot Auction House scans run in-game on this account.",
+					"Tracks full, partial, quick-refresh, single-item, and deep-lot Auction House scans run in-game on this account.",
 					"Run two full AH scans spaced 15+ minutes apart to build local velocity estimates.",
 				}
 			end,
@@ -992,21 +996,20 @@ local function buildOverviewView(parent)
 
 		-- KPI 2: Disk & Snapshots (only visible when snapshot companion registered)
 		if showSnap then
+			local ds = storage.diskSummary or {}
 			if sys then
-				local sqliteFiles = (sys.dbBytes or 0) + (sys.walBytes or 0) + (sys.shmBytes or 0)
-				local diskTotal = max(sqliteFiles, sys.localDataDirBytes or 0)
 				ov.kpis[2]:SetData({
 					title = "Snapshot Storage (Disk)",
-					value = CE.FormatBytes(diskTotal),
+					value = CE.FormatBytes(ds.snapshotDiskTotalBytes or 0),
 					sub = format("Lua Export: %s / %s%s",
-						CE.FormatBytes(sys.exportBytes or 0),
-						CE.FormatBytes(sys.exportCapBytes or 0),
-						sys.truncated and " (TRUNC)" or ""),
+						CE.FormatBytes(ds.exportBytes or 0),
+						CE.FormatBytes(ds.exportCapBytes or 0),
+						ds.truncated and " (TRUNC)" or ""),
 				})
 			else
 				ov.kpis[2]:SetData({
 					title = "Snapshot Storage (Disk)",
-					value = CE.FormatBytes(storage.totalSavedBytes or 0),
+					value = "--",
 					sub = "SYSTEM export pending (run Setup/Export)",
 				})
 			end
@@ -1014,23 +1017,24 @@ local function buildOverviewView(parent)
 
 		-- KPI 3: AH Refreshes
 		local totalManual = (ref.manualFullScans or 0) + (ref.manualPartialScans or 0)
-			+ (ref.manualSingleRefreshes or 0) + (ref.manualDeepLotScans or 0)
+			+ (ref.manualQuickRefreshes or 0) + (ref.manualSingleRefreshes or 0) + (ref.manualDeepLotScans or 0)
 		if showSnap then
 			local apiRuns = sys and (sys.totalRuns or 0) or 0
 			local api304 = sys and (sys.log304 or 0) or 0
 			ov.kpis[3]:SetData({
 				title = "AH Refreshes (API / Manual)",
 				value = format("%s / %s", CE.FormatInt(apiRuns), CE.FormatInt(totalManual)),
-				sub = format("API 304: %d | Full: %d | Single: %d | Deep: %d",
-					api304, ref.manualFullScans or 0, ref.manualSingleRefreshes or 0, ref.manualDeepLotScans or 0),
+				sub = format("304: %d | Full: %d | Partial: %d | Quick: %d | Single: %d | Deep: %d",
+					api304, ref.manualFullScans or 0, ref.manualPartialScans or 0,
+					ref.manualQuickRefreshes or 0, ref.manualSingleRefreshes or 0, ref.manualDeepLotScans or 0),
 			})
 		else
 			ov.kpis[3]:SetData({
 				title = "Live AH Scans",
 				value = CE.FormatInt(totalManual),
-				sub = format("Full: %d | Partial: %d | Single: %d | Deep: %d",
+				sub = format("Full: %d | Partial: %d | Quick: %d | Single: %d | Deep: %d",
 					ref.manualFullScans or 0, ref.manualPartialScans or 0,
-					ref.manualSingleRefreshes or 0, ref.manualDeepLotScans or 0),
+					ref.manualQuickRefreshes or 0, ref.manualSingleRefreshes or 0, ref.manualDeepLotScans or 0),
 			})
 		end
 
@@ -1059,7 +1063,7 @@ local function buildOverviewView(parent)
 		})
 
 		-- SavedVariables breakdown rows
-		ov.leftTotalFs:SetText("Est Total: " .. CE.FormatBytes(storage.totalSavedBytes or 0))
+		ov.leftTotalFs:SetText("Est Total: " .. fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
 		for i = 1, #ov.svRows do
 			local row = ov.svRows[i]
 			local item = storage.savedTables[i]
@@ -1067,7 +1071,7 @@ local function buildOverviewView(parent)
 				row.frame:Show()
 				row.nameFs:SetText(format("%s (%s)", item.label, item.store .. "." .. item.key))
 				row.countFs:SetText(CE.FormatInt(item.rows or 0) .. " rows")
-				row.sizeFs:SetText(CE.FormatBytes(item.estBytes or 0))
+				row.sizeFs:SetText(fmtEstBytes(CE, item.estBytes, item.truncated))
 			else
 				row.frame:Hide()
 			end
@@ -1098,17 +1102,17 @@ local function buildOverviewView(parent)
 				tostring(ref.activeEcon or "Normal-Horde"), tostring(srcLabel))
 			mLines[#mLines + 1] = ""
 		end
-		mLines[#mLines + 1] = format("Full AH Scans: %d   |   Partial / Cancelled Scans: %d",
-			ref.manualFullScans or 0, ref.manualPartialScans or 0)
+		mLines[#mLines + 1] = format("Full AH Scans: %d   |   Partial / Cancelled Scans: %d   |   Quick Refreshes: %d",
+			ref.manualFullScans or 0, ref.manualPartialScans or 0, ref.manualQuickRefreshes or 0)
 		mLines[#mLines + 1] = format("Single-Item Refreshes: %d   |   Deep Order-Book Lot Scans: %d",
 			ref.manualSingleRefreshes or 0, ref.manualDeepLotScans or 0)
 		mLines[#mLines + 1] = format("Last Full AH Scan: %s (%s) -- %s items in %.1fs",
 			CE.FormatTimestamp(ref.lastFullScanAt), CE.FormatAge(ref.lastFullScanAt),
 			CE.FormatInt(ref.lastFullScanItems or 0), ref.lastFullScanSec or 0)
-		mLines[#mLines + 1] = format("Last Partial Scan: %s   |   Last Single Refresh: %s",
-			CE.FormatAge(ref.lastPartialAt), CE.FormatAge(ref.lastSingleAt))
+		mLines[#mLines + 1] = format("Last Partial Scan: %s   |   Last Quick Refresh: %s   |   Last Single Refresh: %s",
+			CE.FormatAge(ref.lastPartialAt), CE.FormatAge(ref.lastQuickRefreshAt), CE.FormatAge(ref.lastSingleAt))
 		mLines[#mLines + 1] = format("Last Deep Lot Scan: %s   |   SavedVariables Root Total: %s",
-			CE.FormatAge(ref.lastDeepLotAt), CE.FormatBytes(storage.totalSavedBytes or 0))
+			CE.FormatAge(ref.lastDeepLotAt), fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
 		ov.manDetailFs:SetText(table.concat(mLines, "\n"))
 	end
 
@@ -1488,10 +1492,10 @@ local function buildDatabaseView(parent)
 					ds.retentionDays or 30,
 					ds.errRuns or 0,
 					(ds.dbPath and ds.dbPath ~= "") and ds.dbPath or "(default data folder)"))
-				dv.svHeadline:SetText("Combined Total (Disk + WoW): " .. CE.FormatBytes(ds.combinedTotalBytes or 0))
+				dv.svHeadline:SetText("Combined Total (Disk + WoW): " .. fmtEstBytes(CE, ds.combinedTotalBytes, storage.savedBytesTruncated))
 				dv.sumBody:SetText(format(
 					"SavedVariables Est: %s across %d tables (MerchantMasterDB + MerchantMasterLedgerDB)\nSQLite Tables: %d  |  Pages: %s (%d free)  |  Journal: %s\nIn-Game Live AH Scans: %d full, %d partial  |  Last Sync: %s",
-					CE.FormatBytes(storage.totalSavedBytes or 0),
+					fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated),
 					#(storage.savedTables or {}),
 					#(storage.sqliteTables or {}),
 					CE.FormatInt(sys.pageCount or 0),
@@ -1503,10 +1507,10 @@ local function buildDatabaseView(parent)
 			else
 				dv.snapHeadline:SetText("Snapshot Helper Active  |  Disk Telemetry Pending")
 				dv.snapBody:SetText("MerchantMaster_Snapshots is loaded, waiting for SYSTEM metrics from SnapshotData.lua.\nRun Sync Now in your Snapshot Maker tool and type /reload to view SQLite file sizes & snapshot counts.")
-				dv.svHeadline:SetText("WoW SavedVariables Est: " .. CE.FormatBytes(storage.totalSavedBytes or 0))
+				dv.svHeadline:SetText("WoW SavedVariables Est: " .. fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
 				dv.sumBody:SetText(format(
 					"SavedVariables Est: %s across %d tracked tables (MerchantMasterDB + MerchantMasterLedgerDB)\nIn-Game Live AH Scans: %d full, %d partial  |  Local AH Snapshots: %s items",
-					CE.FormatBytes(storage.totalSavedBytes or 0),
+					fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated),
 					#(storage.savedTables or {}),
 					ref.manualFullScans or 0,
 					ref.manualPartialScans or 0,
@@ -1519,10 +1523,10 @@ local function buildDatabaseView(parent)
 			end
 			dv.snapHeadline:SetText("Restart WoW to Load Data Pack")
 			dv.snapBody:SetText("MerchantMaster_Snapshots is enabled on disk, but WoW needs a full game restart (not just /reload) when a new or removed pack folder appears.")
-			dv.svHeadline:SetText("WoW SavedVariables Est: " .. CE.FormatBytes(storage.totalSavedBytes or 0))
+			dv.svHeadline:SetText("WoW SavedVariables Est: " .. fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
 			dv.sumBody:SetText(format(
 				"SavedVariables Est: %s across %d tracked tables (MerchantMasterDB + MerchantMasterLedgerDB).\nIn-Game Live AH Scans: %d full, %d partial  |  Local AH Snapshots: %s items\nExternal Disk Pack: waiting for full WoW restart.",
-				CE.FormatBytes(storage.totalSavedBytes or 0),
+				fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated),
 				#(storage.savedTables or {}),
 				ref.manualFullScans or 0,
 				ref.manualPartialScans or 0,
@@ -1534,10 +1538,10 @@ local function buildDatabaseView(parent)
 			end
 			dv.snapHeadline:SetText("Data Pack Unchecked in Esc -> AddOns")
 			dv.snapBody:SetText("The background Python sync already wrote snapshot data to disk, but WoW has MerchantMaster_Snapshots unchecked.\nOpen Esc -> AddOns, check MerchantMaster Snapshots, and click Reload UI to see your full disk size & snapshot count.")
-			dv.svHeadline:SetText("WoW SavedVariables Est: " .. CE.FormatBytes(storage.totalSavedBytes or 0))
+			dv.svHeadline:SetText("WoW SavedVariables Est: " .. fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
 			dv.sumBody:SetText(format(
 				"SavedVariables Est: %s across %d tracked tables (MerchantMasterDB + MerchantMasterLedgerDB).\nIn-Game Live AH Scans: %d full, %d partial  |  Local AH Snapshots: %s items\nExternal SQLite Disk DB: hidden while MerchantMaster_Snapshots is disabled.",
-				CE.FormatBytes(storage.totalSavedBytes or 0),
+				fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated),
 				#(storage.savedTables or {}),
 				ref.manualFullScans or 0,
 				ref.manualPartialScans or 0,
@@ -1549,10 +1553,10 @@ local function buildDatabaseView(parent)
 			end
 			dv.snapHeadline:SetText("External Disk DB: Not Installed (0 B)")
 			dv.snapBody:SetText("MerchantMaster is running standalone from live in-game AH scans.\nOpen the Snapshot Settings tab to set up the optional background Python sync (30-day disk DB; split Windows Task Scheduler & Linux systemd setup).")
-			dv.svHeadline:SetText("WoW SavedVariables Est: " .. CE.FormatBytes(storage.totalSavedBytes or 0))
+			dv.svHeadline:SetText("WoW SavedVariables Est: " .. fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated))
 			dv.sumBody:SetText(format(
 				"SavedVariables Est: %s across %d tracked tables (MerchantMasterDB + MerchantMasterLedgerDB).\nIn-Game Live AH Scans: %d full, %d partial  |  Local AH Snapshots: %s items\nExternal SQLite Disk DB: 0 B (not loaded).",
-				CE.FormatBytes(storage.totalSavedBytes or 0),
+				fmtEstBytes(CE, storage.totalSavedBytes, storage.savedBytesTruncated),
 				#(storage.savedTables or {}),
 				ref.manualFullScans or 0,
 				ref.manualPartialScans or 0,
@@ -1576,6 +1580,7 @@ local function buildDatabaseView(parent)
 			end
 		end
 		for _, sv in ipairs(storage.savedTables or {}) do
+			local svSizeTxt = fmtEstBytes(CE, sv.estBytes, sv.truncated)
 			items[#items + 1] = {
 				id = sv.id,
 				kindTag = sv.store == "MerchantMasterLedgerDB" and "Ledger"
@@ -1584,8 +1589,8 @@ local function buildDatabaseView(parent)
 				key = sv.key,
 				displayName = sv.label,
 				rows = sv.rows,
-				statText = format("%s r | %s", CE.FormatInt(sv.rows or 0), CE.FormatBytes(sv.estBytes or 0)),
-				detailStat = "Est. " .. CE.FormatBytes(sv.estBytes or 0),
+				statText = format("%s r | %s", CE.FormatInt(sv.rows or 0), svSizeTxt),
+				detailStat = "Est. " .. svSizeTxt,
 				fields = sv.fields,
 			}
 		end
@@ -2369,12 +2374,17 @@ local function buildSetupV2View(parent)
 			tintOrb("accentGreen", pal)
 			v2.stTitle:SetText(ns.Theme.WrapPalColor("hexGreen", "In-Sync", pal))
 			local sys = v2._lastSys
+			local ds = v2._lastDiskSummary
+			if sys and not ds and type(CE.CollectStorageSnapshot) == "function" then
+				local st = CE.CollectStorageSnapshot({ useCache = true })
+				ds = st and st.diskSummary or nil
+				v2._lastDiskSummary = ds
+			end
 			local pollMin = (sys and tonumber(sys.intervalMin)) or 15
-			local diskTotal = 0
+			local diskTotal = (ds and tonumber(ds.snapshotDiskTotalBytes)) or 0
 			if sys then
-				diskTotal = max(((tonumber(sys.dbBytes) or 0) + (tonumber(sys.walBytes) or 0) + (tonumber(sys.shmBytes) or 0) + (tonumber(sys.logBytes) or 0)), tonumber(sys.localDataDirBytes) or 0) + (tonumber(sys.exportBytes) or 0)
 				v2.stBody:SetText(format("Snapshots: %s  |  Disk: %s  |  Checks every %dm (hourly feed)  |  Last Sync: %s",
-					CE.FormatInt(sys.totalRuns or 0), CE.FormatBytes(diskTotal), pollMin, CE.FormatTimestamp(sys.exportedAt)))
+					CE.FormatInt(ds and ds.snapshotRuns or sys.totalRuns or 0), CE.FormatBytes(diskTotal), pollMin, CE.FormatTimestamp(ds and ds.exportedAt or sys.exportedAt)))
 			else
 				v2.stBody:SetText("Hourly Auction House snapshots via GitHub are in-sync (desktop app checks every 15m).")
 			end
@@ -2409,10 +2419,10 @@ local function buildSetupV2View(parent)
 				c2.valueFs:SetText(CE.FormatInt(itemCount) .. " items")
 				c2.subFs:SetText(format("7x24 Heatmaps: %s | Snapshots: %s\nEconomy: %s",
 					CE.FormatInt(heatCount), CE.FormatInt(snapRuns), tostring(econ)))
-				c3.valueFs:SetText(diskTotal > 0 and CE.FormatBytes(diskTotal) or "In Memory")
+				c3.valueFs:SetText(sys and CE.FormatBytes(diskTotal) or "--")
 				c3.subFs:SetText(sys and format("SQLite: %s | Export: %s\nRegion: %s",
-					CE.FormatBytes((tonumber(sys.dbBytes) or 0) + (tonumber(sys.walBytes) or 0) + (tonumber(sys.shmBytes) or 0)),
-					CE.FormatBytes(tonumber(sys.exportBytes) or 0),
+					CE.FormatBytes(ds and ds.sqliteBytes or 0),
+					CE.FormatBytes(ds and ds.exportBytes or 0),
 					tostring(sys.region or "eu"):upper()) or "Snapshot pack loaded into WoW.")
 			end
 		end
@@ -2443,8 +2453,12 @@ local function buildSetupV2View(parent)
 		local CE = getCE()
 		if not CE then return end
 		local installed = isSyncInSync()
-		v2._lastSys = installed and ns.Pricing and type(ns.Pricing.GetSnapshotSystemMeta) == "function"
-			and ns.Pricing.GetSnapshotSystemMeta() or nil
+		local storage = installed and type(CE.CollectStorageSnapshot) == "function"
+			and CE.CollectStorageSnapshot({ useCache = true }) or nil
+		v2._lastDiskSummary = storage and storage.diskSummary or nil
+		v2._lastSys = (storage and storage.sysMeta)
+			or (installed and ns.Pricing and type(ns.Pricing.GetSnapshotSystemMeta) == "function"
+				and ns.Pricing.GetSnapshotSystemMeta() or nil)
 
 		local cmds = CE.INSTALL_COMMANDS_V2 or {}
 		if v2.downloadUrlBox and v2.downloadUrlBox.SetText then
@@ -4680,41 +4694,6 @@ end
 -- Sub-View 8: Addon UI & Live Theme Preview (console_ui)
 ---------------------------------------------------------------------------------------------------
 
-local function formatPreviewMoney(copper, signed, priceMode, pPal)
-	local a = floor(math.abs(tonumber(copper) or 0) + 0.5)
-	local neg = (tonumber(copper) or 0) < 0
-	local g = floor(a / 10000)
-	local s = floor((a % 10000) / 100)
-	local c = a % 100
-	local prefix = neg and "-" or (signed and a > 0 and "+" or "")
-	local hg = pPal.hexGold or "ffd60a"
-	local hs = pPal.hexSilver or "c7c7cc"
-	local hc = pPal.hexCopper or "e08a5e"
-	local gTag = "|cff" .. hg .. "g|r"
-	local sTag = "|cff" .. hs .. "s|r"
-	local cTag = "|cff" .. hc .. "c|r"
-	if priceMode == "no_copper" then
-		local roundS = c >= 50 and (s + 1) or s
-		local adjG = g + floor(roundS / 100)
-		local adjS = roundS % 100
-		if adjG > 0 then
-			return format("%s%d%s %02d%s", prefix, adjG, gTag, adjS, sTag)
-		elseif adjS > 0 then
-			return format("%s%d%s", prefix, adjS, sTag)
-		end
-		return format("%s%d%s", prefix, c, cTag)
-	elseif priceMode == "full_fixed" then
-		return format("%s%02d%s %02d%s %02d%s", prefix, g, gTag, s, sTag, c, cTag)
-	end
-	if g > 0 then
-		if s > 0 then return format("%s%d%s %02d%s", prefix, g, gTag, s, sTag) end
-		return format("%s%d%s", prefix, g, gTag)
-	elseif s > 0 then
-		return format("%s%d%s %02d%s", prefix, s, sTag, c, cTag)
-	end
-	return format("%s%d%s", prefix, c, cTag)
-end
-
 -- UIUX-54: vertical overflow scroll for fixed-position left control cards (mouse wheel + light scrollbar).
 -- Shifts every child/region anchored to the card's TOP* edge; BOTTOMLEFT flow item is re-anchored while scrolling.
 function state.newCardVScroll(card, flow, extraFn)
@@ -5394,7 +5373,11 @@ local function buildAddonUIView(parent)
 		local curSkin = (T and T.GetSkin and T.GetSkin()) or "goblin"
 		local curMode = (T and T.GetMode and T.GetMode()) or "dark"
 		local curTbl = (T and T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
-		local curPrice = (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode()) or "compact"
+		local globalSt = T and type(T.GetCurrencySectionState) == "function"
+			and T.GetCurrencySectionState("global") or nil
+		local curPrice = (globalSt and (globalSt.formatMode or (globalSt.style and globalSt.style.formatMode)))
+			or (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode())
+			or "compact"
 		local curMinStyle = (ns.app and ns.app.getMinimizedStyle and ns.app.getMinimizedStyle())
 			or ((_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedStyle == "pill") and "pill" or "strip")
 
@@ -5409,19 +5392,17 @@ local function buildAddonUIView(parent)
 		local pMinStyle = state.uiPreview.minimizedStyle or curMinStyle
 
 		local pPal = resolvePreviewPalette(pSkin, pMode)
-		local globalSt = (not isHoveringPrice) and T and type(T.GetCurrencySectionState) == "function"
-			and T.GetCurrencySectionState("global") or nil
-		local globalFmt = (globalSt and (globalSt.formatMode or (globalSt.style and globalSt.style.formatMode))) or nil
-		local pPriceLabel = (not isHoveringPrice and globalFmt) or pPrice
+		local pPriceLabel = pPrice
 		local function fmtPreviewAmt(copper, signed)
-			if (not isHoveringPrice) and T and type(T.FormatCurrency) == "function" then
+			if T and type(T.FormatCurrency) == "function" then
 				return T.FormatCurrency(copper, {
 					signed = signed,
 					section = "global",
+					modeOverride = isHoveringPrice and pPrice or nil,
 					paletteOverride = pPal,
 				})
 			end
-			return formatPreviewMoney(copper, signed, pPrice, pPal)
+			return "--"
 		end
 
 		pHeaderFs:SetText(isHovering and "Live Preview (Hovering)" or "Live Preview (Active)")
@@ -5569,7 +5550,11 @@ local function buildAddonUIView(parent)
 		local curSkin = (T and T.GetSkin and T.GetSkin()) or "goblin"
 		local curMode = (T and T.GetMode and T.GetMode()) or "dark"
 		local curTbl = (T and T.GetTableStyle and T.GetTableStyle()) or "t5_ruled"
-		local curPrice = (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode()) or "compact"
+		local globalSt = T and type(T.GetCurrencySectionState) == "function"
+			and T.GetCurrencySectionState("global") or nil
+		local curPrice = (globalSt and (globalSt.formatMode or (globalSt.style and globalSt.style.formatMode)))
+			or (T and T.GetPriceDisplayMode and T.GetPriceDisplayMode())
+			or "compact"
 		local curMinStyle = (ns.app and ns.app.getMinimizedStyle and ns.app.getMinimizedStyle())
 			or ((_G.MerchantMasterDB and _G.MerchantMasterDB.minimizedStyle == "pill") and "pill" or "strip")
 		local sbCollapsed = (ns.app and ns.app.isSidebarCollapsed and ns.app.isSidebarCollapsed())
@@ -6366,7 +6351,7 @@ local function buildCurrencyView(parent)
 					styleOverride = pStyle,
 				})
 			else
-				formatted = formatPreviewMoney(row.sample.copper, row.sample.signed, pStyle.formatMode, pal)
+				formatted = "--"
 			end
 			row.valueFs:SetText(formatted)
 			local stripeA = ((row.stripe and 1) and ((pal.mode == "light") and 0.04 or 0.03)) or 0.03

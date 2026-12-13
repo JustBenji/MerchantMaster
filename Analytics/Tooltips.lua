@@ -379,13 +379,17 @@ local function makePreviewRow(left, right, colL, colR, enabled, isHeader)
     }
 end
 
-local function formatInvCounts(bags, bank, mail, inTransit, ah, compact)
-    local charTotal = bags + bank + mail + inTransit + ah
+local function formatInvCounts(bags, bank, mail, inTransit, ah, compact, gear)
+    gear = gear or 0
+    local charTotal = bags + bank + mail + inTransit + ah + gear
     if compact then
-        local extra = inTransit > 0 and (", " .. tostring(inTransit) .. " transit") or ""
+        local extra = ""
+        if inTransit > 0 then extra = extra .. ", " .. tostring(inTransit) .. " transit" end
+        if gear > 0 then extra = extra .. ", " .. tostring(gear) .. " gear" end
         return string.format("%d (%d bags, %d bank, %d mail, %d AH%s)", charTotal, bags, bank, mail, ah, extra)
     end
-    return string.format("Bags %d, Bank %d, Mail %d, In-Transit %d, AH %d", bags, bank, mail, inTransit, ah)
+    local extra = gear > 0 and (", Gear " .. tostring(gear)) or ""
+    return string.format("Bags %d, Bank %d, Mail %d, In-Transit %d, AH %d%s", bags, bank, mail, inTransit, ah, extra)
 end
 
 function TooltipPrefs.BuildPreviewLines(sampleKey)
@@ -736,14 +740,8 @@ local function sigPref(options, key)
     return DEFAULTS[key]
 end
 
-local function updateGenerationState()
+local function resolveActiveEcon()
     local store = ns.Store or {}
-    local inv = ns.Inventory or {}
-    local rawDB = _G.MerchantMasterDB
-    local options = (type(rawDB) == "table" and not secretTable(rawDB)) and rawDB or nil
-    if options and options.ttDefaultsVersion == nil then
-        TooltipPrefs.EnsureNewInstallDefaults(options)
-    end
     local app = host.app
     local econ
     if app and app.charKey ~= nil and type(store.CurrentCharAndEcon) == "function" then
@@ -755,13 +753,30 @@ local function updateGenerationState()
         if okE and not secret(resolved) and type(resolved) == "string" and resolved ~= "" then econ = resolved end
     end
     if not econ and app and app.char and not secretTable(app.char) and not secret(app.char.economy) then
-        econ = app.char.economy
+        if type(app.char.economy) == "string" and app.char.economy ~= "" then
+            econ = app.char.economy
+        end
     end
-    if not econ and app and app.charKey and store.DeriveEcon then econ = store.DeriveEcon(app.charKey) end
+    if not econ and app and app.charKey and store.DeriveEcon then
+        local derived = store.DeriveEcon(app.charKey)
+        if not secret(derived) and type(derived) == "string" and derived ~= "" then econ = derived end
+    end
     if not econ and type(store.CurrentCharAndEcon) == "function" then
         local _, resolved = store.CurrentCharAndEcon()
         if not secret(resolved) and type(resolved) == "string" and resolved ~= "" then econ = resolved end
     end
+    return econ
+end
+
+local function updateGenerationState()
+    local store = ns.Store or {}
+    local inv = ns.Inventory or {}
+    local rawDB = _G.MerchantMasterDB
+    local options = (type(rawDB) == "table" and not secretTable(rawDB)) and rawDB or nil
+    if options and options.ttDefaultsVersion == nil then
+        TooltipPrefs.EnsureNewInstallDefaults(options)
+    end
+    local econ = resolveActiveEcon()
     local rawOptEcon = options and options.economy
     if secret(rawOptEcon) then rawOptEcon = nil end
     sigParts[1] = ns.Model or SIG_NIL
@@ -977,7 +992,7 @@ local function prepare(id, qty, shift)
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
         local minSell, maxSell = number(field(stats, "minSell")), number(field(stats, "maxSell"))
-        if minSell and maxSell then
+        if minSell and maxSell and math.floor(minSell * multiplier + 0.5) ~= math.floor(maxSell * multiplier + 0.5) then
             pushTo(accLines, "  Min / Max Sell", money(minSell * multiplier) .. " / " .. money(maxSell * multiplier),
                 cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         end
@@ -992,12 +1007,17 @@ local function prepare(id, qty, shift)
         if curBasis and (not hideEmpty or curBasis ~= 0) then
             local basisRight = money(curBasis * multiplier)
             if showBreakEven and curBasis > 0 and costKind ~= "manual" then
-                local beUnit = (costKind and costKind ~= "craft" and costBE and costBE > 0) and costBE or calcBreakEvenForCost(curBasis)
-                if beUnit and beUnit > 0 then
+                local beVal
+                if multiplier > 1 then
+                    beVal = calcBreakEvenForCost(curBasis * multiplier)
+                else
+                    beVal = (costKind and costKind ~= "craft" and costBE and costBE > 0) and costBE or calcBreakEvenForCost(curBasis)
+                end
+                if beVal and beVal > 0 then
                     local allowShort = (costKind ~= "craft" and costKind ~= "loot" and costKind ~= "manual" and not (costMeta and costMeta.isEstimate))
                     local srcShort = (allowShort and costMeta and type(costMeta.shortLabel) == "string" and costMeta.shortLabel ~= "" and costMeta.shortLabel ~= "Cost")
                         and (costMeta.shortLabel .. ", ") or ""
-                    basisRight = basisRight .. " |cff9ea8b8(" .. srcShort .. "BE " .. money(beUnit * multiplier) .. ")|r"
+                    basisRight = basisRight .. " |cff9ea8b8(" .. srcShort .. "BE " .. money(beVal) .. ")|r"
                     beHandled = true
                 end
             end
@@ -1007,8 +1027,9 @@ local function prepare(id, qty, shift)
     end
     if showBreakEven and not beHandled and costUnit and costUnit > 0 and costBE and costBE > 0 then
         local costLabel = (costMeta and type(costMeta.label) == "string" and costMeta.label ~= "") and costMeta.label or "Your Cost"
+        local beStack = multiplier > 1 and calcBreakEvenForCost(costUnit * multiplier) or costBE
         pushTo(accLines, "  " .. costLabel,
-            money(costUnit * multiplier) .. " |cff9ea8b8(BE " .. money(costBE * multiplier) .. ")|r",
+            money(costUnit * multiplier) .. " |cff9ea8b8(BE " .. money(beStack) .. ")|r",
             cL[1], cL[2], cL[3], cV[1], cV[2], cV[3])
         beHandled = true
     end
@@ -1052,20 +1073,23 @@ local function prepare(id, qty, shift)
 
     if TooltipPrefs.Get("anTooltipInventory") ~= false and ns.Inventory and ns.Inventory.GetItemBreakdown then
         local liveNow = number(_G.time and _G.time()) or (os and os.time and number(os.time())) or 0
-        if breakdownCtx and breakdownCtx.nextTransitExpiry and liveNow > 0 and liveNow >= breakdownCtx.nextTransitExpiry then
+        local activeEcon = resolveActiveEcon()
+        if breakdownCtx and (breakdownCtx.econFilter ~= activeEcon or (breakdownCtx.nextTransitExpiry and liveNow > 0 and liveNow >= breakdownCtx.nextTransitExpiry)) then
             breakdownCtx = nil
         end
         if not breakdownCtx and ns.Inventory.PrepareBreakdownContext then
-            local okCtx, ctx = pcall(ns.Inventory.PrepareBreakdownContext, nil, liveNow > 0 and liveNow or nil)
+            local okCtx, ctx = pcall(ns.Inventory.PrepareBreakdownContext, activeEcon, liveNow > 0 and liveNow or nil)
             if okCtx and type(ctx) == "table" then breakdownCtx = ctx end
         end
         if breakdownCtx and liveNow > 0 then
             breakdownCtx.ts = liveNow
         end
-        local ok, breakdown = pcall(ns.Inventory.GetItemBreakdown, id, nil, breakdownCtx, liveNow > 0 and liveNow or nil)
+        local ok, breakdown = pcall(ns.Inventory.GetItemBreakdown, id, activeEcon, breakdownCtx, liveNow > 0 and liveNow or nil)
         local byChar = field(breakdown, "byChar")
         if ok and type(byChar) == "table" and not secretTable(byChar) then
             local total = number(field(breakdown, "total")) or 0
+            local guild = number(field(breakdown, "guild")) or 0
+            local guildUpdatedAt = number(field(breakdown, "guildUpdatedAt"))
             local showByChar = (TooltipPrefs.Get("ttInvByChar") ~= false) or expandDetails
             local invHideZero = TooltipPrefs.Get("ttInvHideZero") ~= false
             local invCompact = TooltipPrefs.Get("ttInvCompact") ~= false
@@ -1082,11 +1106,12 @@ local function prepare(id, qty, shift)
                         local mail = number(field(entry, "mail")) or 0
                         local inTransit = number(field(entry, "inTransit")) or 0
                         local ah = number(field(entry, "ah")) or 0
-                        local charTotal = bags + bank + mail + inTransit + ah
+                        local gear = number(field(entry, "gear")) or 0
+                        local charTotal = bags + bank + mail + inTransit + ah + gear
                         if not invHideZero or charTotal > 0 then
                             hasCharDetails = true
                             if showByChar then
-                                local counts = formatInvCounts(bags, bank, mail, inTransit, ah, invCompact)
+                                local counts = formatInvCounts(bags, bank, mail, inTransit, ah, invCompact, gear)
                                 local stamp = number(field(entry, "updatedAt"))
                                 local staleFlag = field(entry, "stale") == true
                                 local stale = staleFlag or (stamp and (now - stamp) > 7 * 86400)
@@ -1095,6 +1120,14 @@ local function prepare(id, qty, shift)
                             end
                         end
                     end
+                end
+            end
+            if guild > 0 then
+                hasCharDetails = true
+                if showByChar then
+                    local gStale = guildUpdatedAt and guildUpdatedAt > 0 and now > 0 and (now - guildUpdatedAt) > 7 * 86400
+                    pushTo(charLines, "    Guild Bank" .. (gStale and " (stale)" or ""), tostring(guild) .. " guild",
+                        cAlt[1], cAlt[2], cAlt[3], cHR[1], cHR[2], cHR[3])
                 end
             end
             if not showByChar and shiftDetailsMode and hasCharDetails then

@@ -85,4 +85,23 @@ local row=ns.RecipeStats.Get(mixed,{favorCopper=10})
 assert(row.sourceCost.copper==125 and row.buyCostCopper==155,'explicit non-camp mixed source retained')
 local ah={name='AH scroll',source='ah',ahPrice=450,spellID=999004}
 assert(ns.RecipeStats.Get(ah,{}).buyCostCopper==450,'AH acquisition retained')
+
+-- CORE-059 / LIST-032 lockstep verification: writ hydration & CRATE_MAT_PROF skills & Guardrail 1
+local grfWrit=ns.WRIT_BY_ITEM_ID[264065]
+assert(grfWrit and grfWrit.numMade==2 and type(grfWrit.reagents)=='table' and #grfWrit.reagents>0,'CORE-059: Goblin Rocket Fuel writ hydrates numMade=2 and reagents')
+local soWrit=ns.WRIT_BY_ITEM_ID[264064]
+assert(soWrit and soWrit.numMade==2 and type(soWrit.reagents)=='table' and #soWrit.reagents>0,'CORE-059: Shadow Oil writ hydrates numMade=2 and reagents')
+local dfWrit=ns.WRIT_BY_ITEM_ID[264124]
+assert(dfWrit and dfWrit.spellID==1244421 and type(dfWrit.reagents)=='table' and #dfWrit.reagents>0,'CORE-059: Distilled Firewater writ uses spellID=1244421 and hydrates reagents')
+local seenBoltSkill,seenGizmoSkill=nil,nil
+for _,c in ipairs(ns.CRATES or {}) do
+    for _,b in ipairs(c.bundles or {}) do
+        if b.itemID==4359 then seenBoltSkill=b.skill end
+        if b.itemID==4375 then seenGizmoSkill=b.skill end
+    end
+end
+assert(seenBoltSkill==30 and seenGizmoSkill==125,'CORE-059: CRATE_MAT_PROF skills updated (4359=30, 4375=125)')
+for _,sealedID in ipairs({248765,248766,248767,248770,248771,248772}) do
+    assert(ns.WRIT_BY_ITEM_ID[sealedID]==nil and ns.ALL_CATALOG_IDS[sealedID]==nil,'Guardrail 1: Sealed Waylaid Crate '..sealedID..' excluded from WRIT_BY_ITEM_ID and ALL_CATALOG_IDS')
+end
 print(string.format('PASS: R3 B Favor audit camp=%d metadata_overlap=%d rep_bucket=%d special=%d raw=%d; cost, Profit and conversion boundaries',counts.camp,counts.overlap,counts.buckets,counts.special,counts.raw))

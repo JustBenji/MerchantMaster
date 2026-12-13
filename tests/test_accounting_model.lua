@@ -1161,3 +1161,364 @@ do
     end
     testAN037()
 end
+
+-- Phase 3 P2/P3 Model regressions: AN-039, AN-040-Mod, AN-043-Mod, AN-045-Mod, AN-046, AN-047, AN-048, AN-049, AN-050, AN-056, AN-058
+do
+    local function testAN039_040()
+        local savedDays, savedRoll, savedDayStats = S.db.days, S.db.roll, S.db.dayStats
+        local d0 = S.DayKey(now)
+        local c39 = "Normal-Horde-Forever-P3Ledger"
+        S.db.days = {
+            [d0] = {
+                r = {
+                    -- AH_SELL with depositReturned=+100 included in r.total (gross=1000, fee=50, depRet=100 -> total=1050, cogs=400)
+                    { time = now - 10, char = c39, econ = "Normal-Horde", type = "AH_SELL", itemID = 39001, qty = 1, unit = 1000, total = 1050, cogs = 400, extra = { eid = "e39_s1", gross = 1000, fee = 50, depositReturned = 100, buyer = "B1" } },
+                    -- Second compatible AH_SELL for coalescing test
+                    { time = now - 8, char = c39, econ = "Normal-Horde", type = "AH_SELL", itemID = 39001, qty = 1, unit = 1000, total = 1050, cogs = 400, extra = { eid = "e39_s2", gross = 1000, fee = 50, depositReturned = 100, buyer = "B1" } },
+                    -- AH_EXPIRE and AH_CANCEL with depLost
+                    { time = now - 6, char = c39, econ = "Normal-Horde", type = "AH_EXPIRE", itemID = 39001, qty = 1, unit = 0, total = 0, extra = { eid = "e39_e1", depLost = 25 } },
+                    { time = now - 5, char = c39, econ = "Normal-Horde", type = "AH_CANCEL", itemID = 39001, qty = 1, unit = 0, total = 0, depLost = 15, extra = { eid = "e39_c1", depLost = 15 } },
+                    -- Bid-won AH_BUY (fromBid=true)
+                    { time = now - 4, char = c39, econ = "Normal-Horde", type = "AH_BUY", itemID = 39002, qty = 2, unit = 500, total = -1000, extra = { eid = "e39_b1", fromBid = true, seller = "S1" } },
+                    -- Craft + DE + Destroy rows
+                    { time = now - 3, char = c39, econ = "Normal-Horde", type = "CRAFT", itemID = 39003, qty = 3, unit = 0, total = 0, cogs = 600, extra = { eid = "e39_cr1" } },
+                    { time = now - 2, char = c39, econ = "Normal-Horde", type = "DISENCHANT_BROKEN", itemID = 39004, qty = 2, unit = 0, total = 0, cogs = 300, extra = { eid = "e39_db1" } },
+                    { time = now - 2, char = c39, econ = "Normal-Horde", type = "DISENCHANT_RECEIVE", itemID = 39005, qty = 4, unit = 0, total = 0, extra = { eid = "e39_dr1" } },
+                    { time = now - 1, char = c39, econ = "Normal-Horde", type = "DESTROY", itemID = 39006, qty = 1, unit = 0, total = 0, extra = { eid = "e39_ds1" } },
+                    -- Services rows: non-expensed craft (cogs=500) + expensed output_out (cogs=500) + fee (+1500)
+                    { time = now - 1, char = c39, econ = "Normal-Horde", type = "CRAFT", itemID = 39007, qty = 1, unit = 0, total = 0, cogs = 500, extra = { eid = "e39_sc", serviceGroup = "sg39", serviceRole = "craft", serviceExpensed = false } },
+                    { time = now - 1, char = c39, econ = "Normal-Horde", type = "MAIL_ITEM", itemID = 39007, qty = 1, unit = 0, total = 0, cogs = 500, extra = { eid = "e39_so", serviceGroup = "sg39", serviceRole = "output_out" } },
+                    { time = now - 1, char = c39, econ = "Normal-Horde", type = "MONEY_TRANSFER", itemID = 0, qty = 0, unit = 0, total = 1500, extra = { eid = "e39_sf", serviceGroup = "sg39", serviceRole = "fee" } },
+                },
+            },
+        }
+        M.Invalidate()
+        local qAll = M.QueryLedger({ char = c39, period = "all" }, 0, 50)
+        -- AH_SELL profit per row: (1000 - 50) - 400 = 550 (NOT 650!). Two sales = 1100; expire -25, cancel -15; service +1500 - 500 = +1000 -> total profit = 2060
+        check(qAll.totals.salesGross == 2000 and qAll.totals.salesNet == 1900 and qAll.totals.salesCogs == 800,
+            string.format("AN-039: salesGross=%s salesNet=%s salesCogs=%s", tostring(qAll.totals.salesGross), tostring(qAll.totals.salesNet), tostring(qAll.totals.salesCogs)))
+        check(qAll.totals.bidWonSpend == 1000 and qAll.totals.outflow == 0,
+            "AN-039: bidWonSpend captures fromBid AH_BUY spend without double-counting outflow")
+        check(qAll.totals.profit == 2060, "AN-039: QueryLedger totals.profit excludes depositReturned (expected 2060, got " .. tostring(qAll.totals.profit) .. ")")
+        local byEid = {}
+        for _, row in ipairs(qAll.rows) do byEid[row.eid] = row end
+        check(byEid.e39_s1 and byEid.e39_s1.profit == 550, "AN-039: hydrated AH_SELL profit excludes depositReturned (got " .. tostring(byEid.e39_s1 and byEid.e39_s1.profit) .. ")")
+        check(byEid.e39_e1 and byEid.e39_e1.profit == -25, "AN-039: hydrated AH_EXPIRE sets c.profit = -depLost")
+        check(byEid.e39_c1 and byEid.e39_c1.profit == -15, "AN-039: hydrated AH_CANCEL sets c.profit = -depLost")
+        -- Craft breakdown totals
+        local qCraft = M.QueryLedger({ char = c39, period = "all", types = { CRAFT = true, DESTROY = true, DISENCHANT_BROKEN = true, DISENCHANT_RECEIVE = true } }, 0, 50)
+        check(qCraft.totals.craftQty == 4 and qCraft.totals.craftCogs == 1100 and qCraft.totals.deBrokenQty == 2
+            and qCraft.totals.deReceiveQty == 4 and qCraft.totals.destroyQty == 1,
+            "AN-039: QueryLedger exposes craftQty/craftCogs/deBrokenQty/deReceiveQty/destroyQty")
+        -- Services preset scopes totals.cogs strictly to expensed COGS (500, not 1000)
+        local qSvc = M.QueryLedger({ char = c39, period = "all", ledgerPreset = "services" }, 0, 50)
+        check(qSvc.totals.cogs == 500 and qSvc.totals.profit == 1000,
+            "AN-039: services preset scopes totals.cogs to expensed COGS only (got cogs=" .. tostring(qSvc.totals.cogs) .. " profit=" .. tostring(qSvc.totals.profit) .. ")")
+        -- AN-040: coalescing sums profit and additive extra without mutating raw DB.days rows
+        local origExtraGross = S.db.days[d0].r[1].extra.gross
+        local qCoal = M.QueryLedger({ char = c39, period = "all", types = { AH_SELL = true }, coalesce = true }, 0, 50)
+        check(#qCoal.rows == 1 and qCoal.rows[1].profit == 1100 and qCoal.rows[1].qty == 2,
+            "AN-040: coalesced AH_SELL sums profit cleanly (got rows=" .. tostring(#qCoal.rows) .. " profit=" .. tostring(qCoal.rows[1] and qCoal.rows[1].profit) .. ")")
+        check(S.db.days[d0].r[1].extra.gross == origExtraGross, "AN-040: coalescing does not mutate cached raw DB.days extra table")
+        S.db.days, S.db.roll, S.db.dayStats = savedDays, savedRoll, savedDayStats
+        M.Invalidate()
+    end
+    testAN039_040()
+end
+
+do
+    local function testAN043_045()
+        -- AN-043-Mod: getDayTopSingles recovers total/qty when r.unit == 0
+        local savedDays, savedRoll, savedDayStats = S.db.days, S.db.roll, S.db.dayStats
+        local d0 = S.DayKey(now)
+        local c43 = "Normal-Horde-Forever-P3Zero"
+        S.db.days = {
+            [d0] = {
+                r = {
+                    { time = now - 5, char = c43, econ = "Normal-Horde", type = "AH_BUY", itemID = 43001, qty = 2, unit = 0, total = -6000, extra = { seller = "ZeroUnitSeller" } },
+                },
+            },
+        }
+        S.db.roll = {}
+        S.db.dayStats = {}
+        M.Invalidate()
+        local ov43 = M.Compute("overview", { char = c43, period = "7d", knownCostOnly = false })
+        check(ov43.topSingleBuy and ov43.topSingleBuy.itemID == 43001 and ov43.topSingleBuy.unit == 3000,
+            "AN-043: topSingleBuy falls back to total/qty when r.unit==0 (got " .. tostring(ov43.topSingleBuy and ov43.topSingleBuy.unit) .. ")")
+        S.db.days, S.db.roll, S.db.dayStats = savedDays, savedRoll, savedDayStats
+        M.Invalidate()
+
+        -- AN-045-Mod: MarketOrVendorPrice 0-market fallback, isSecret guard, cross-econ lookup, GetInventoryMatrix per-char economy
+        local origMkt, origVend, origCan = host.GetItemMarketPrice, host.GetVendorSellPrice, host.GetCanonicalItemPrice
+        local savedInv, savedDB = S.db.inventory, _G.MerchantMasterDB
+        local savedSV = _G.issecretvalue
+        host.GetItemMarketPrice = function(id) if id == 45001 then return 0 elseif id == 45002 then return 100 end return 100 end
+        host.GetVendorSellPrice = function(id) return id == 45001 and 77 or 5 end
+        host.GetCanonicalItemPrice = function(id, ek)
+            if id == 45002 and ek == "Normal-Alliance" then return { price = 500 } end
+            return nil
+        end
+        check(M.MarketOrVendorPrice(45001, "Normal-Horde") == 77,
+            "AN-045: MarketOrVendorPrice falls back to vendor sell when market returns 0")
+        check(M.MarketOrVendorPrice(45002, "Normal-Alliance") == 500,
+            "AN-045: MarketOrVendorPrice uses non-active econ price instead of active econ GetItemMarketPrice")
+        local secID = {}
+        _G.issecretvalue = function(v) return v == secID end
+        check(M.MarketOrVendorPrice(secID, "Normal-Horde") == 0,
+            "AN-045: MarketOrVendorPrice returns 0 safely for secret itemID")
+        _G.issecretvalue = savedSV
+        local hordeC = "Normal-Horde-Forever-MtxH"
+        local alliC = "Normal-Alliance-Forever-MtxA"
+        S.db.inventory = {
+            [hordeC] = { econ = "Normal-Horde", updatedAt = now, bags = { [45002] = 2 }, bank = {}, mail = {}, gear = {} },
+            [alliC] = { econ = "Normal-Alliance", updatedAt = now, bags = { [45002] = 3 }, bank = {}, mail = {}, gear = {} },
+        }
+        local mtx = M.GetInventoryMatrix({ valSource = "market" })
+        local row45
+        for _, r in ipairs(mtx.rows) do if r.itemID == 45002 then row45 = r end end
+        -- 2 * 100 (Horde) + 3 * 500 (Alliance) = 1700
+        check(row45 and row45.totalQty == 5 and row45.totalValue == 1700,
+            "AN-045: GetInventoryMatrix values each character stack in its own economy (expected 1700, got " .. tostring(row45 and row45.totalValue) .. ")")
+        host.GetItemMarketPrice, host.GetVendorSellPrice, host.GetCanonicalItemPrice = origMkt, origVend, origCan
+        S.db.inventory, _G.MerchantMasterDB = savedInv, savedDB
+        M.Invalidate()
+    end
+    testAN043_045()
+end
+
+do
+    local function testAN046_047_049()
+        local savedDays, savedRoll, savedMeta, savedBasis = S.db.days, S.db.roll, S.db.itemStats, S.db.basis
+        local c46 = "Normal-Horde-Forever-P3Items"
+        local dOld30 = S.DayKey(now - 30 * 86400)
+        local dOld20 = S.DayKey(now - 20 * 86400)
+        local dOld10 = S.DayKey(now - 10 * 86400)
+        local dNow = S.DayKey(now)
+        local tOld30, tOld20, tOld10 = now - 30 * 86400, now - 20 * 86400, now - 10 * 86400
+        S.db.days = {
+            [dOld30] = {
+                r = {
+                    -- 4 pre-sale expires + variant traded outside 7d window
+                    { time = tOld30, char = c46, econ = "Normal-Horde", type = "AH_EXPIRE", itemID = 46001, qty = 4, unit = 0, total = 0, extra = { itemLevel = 15, variant = "old_var" } },
+                },
+            },
+            [dOld20] = {
+                r = {
+                    -- Sale inside 180d but BEFORE 7d window: must reset expSinceSale!
+                    { time = tOld20, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = 46001, qty = 1, unit = 1000, total = 950, cogs = 400, extra = { gross = 1000, fee = 50, buyer = "EarlyBuyer" } },
+                },
+            },
+            [dOld10] = {
+                r = {
+                    -- 1 post-sale expire
+                    { time = tOld10, char = c46, econ = "Normal-Horde", type = "AH_EXPIRE", itemID = 46001, qty = 1, unit = 0, total = 0, extra = {} },
+                },
+            },
+            [dNow] = {
+                r = {
+                    -- Active 7d buy (with stray r.cogs=999 that must NOT be added to d.cogs!) + sale with depositReturned and counterparty fallback
+                    { time = now - 60, char = c46, econ = "Normal-Horde", type = "AH_BUY", itemID = 46001, qty = 1, unit = 500, total = -500, cogs = 999, extra = { itemLevel = 25, variant = "new_var", counterparty = "CP_Seller" } },
+                    { time = now - 30, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = 46001, qty = 1, unit = 1200, total = 1240, cogs = 500, extra = { gross = 1200, fee = 60, depositReturned = 100, itemLevel = 25, variant = "new_var", counterparty = "CP_Buyer" } },
+                    -- Second item with higher profit to test sorting in richItemRows
+                    { time = now - 20, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = 46002, qty = 1, unit = 5000, total = 4750, cogs = 1000, extra = { gross = 5000, fee = 250, buyer = "HighBuyer" } },
+                },
+            },
+        }
+        S.db.roll = {
+            [dNow] = {
+                [c46] = {
+                    [46001] = { sold = 1, bought = 1, gross = 1200, spent = 500, fee = 60, cogs = 500, depLost = 0, posted = 1, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 },
+                    [46002] = { sold = 1, bought = 0, gross = 5000, spent = 0, fee = 250, cogs = 1000, depLost = 0, posted = 1, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 },
+                },
+            },
+        }
+        S.db.itemStats = {}
+        S.db.basis = { ["Normal-Horde"] = { [46001] = { qty = 5, avg = 500 } } }
+        M.Invalidate()
+
+        -- AN-046: expSinceSale is reset by sale in [d180, from-1] AND by sale today -> 0 (not 5!)
+        local it7 = M.Compute("items", { char = c46, period = "7d", knownCostOnly = false })
+        check(#it7.rows == 2 and it7.rows[1].itemID == 46002 and it7.rows[2].itemID == 46001,
+            "AN-047: richItemRows returns rows sorted descending by profit")
+        local r46 = it7.byItemID[46001]
+        check(r46 and r46.expSinceSale == 0, "AN-046: richItemRows resets expSinceSale on sales in d180..to (got " .. tostring(r46 and r46.expSinceSale) .. ")")
+        -- Check scenario where there is NO sale in 7d (only pre-7d sale at dOld20 and post-sale expire at dOld10) -> expSinceSale == 1 (NOT 5!)
+        S.db.days[dNow].r[2] = { time = now - 30, char = c46, econ = "Normal-Horde", type = "AH_BUY", itemID = 46001, qty = 1, unit = 500, total = -500, cogs = 999, extra = { itemLevel = 25, variant = "new_var", counterparty = "CP_Seller" } }
+        M.Invalidate()
+        local r46NoNowSale = M.GetItemStats(46001, { char = c46, period = "7d", knownCostOnly = false })
+        check(r46NoNowSale and r46NoNowSale.expSinceSale == 1,
+            "AN-046: richItemRows resets expSinceSale on [d180, from-1] sale -> expSinceSale=1 (not 5, got " .. tostring(r46NoNowSale and r46NoNowSale.expSinceSale) .. ")")
+        local det46 = M.GetItemDetail(46001, { char = c46, period = "7d" })
+        check(det46 and det46.expSinceSale == 1,
+            "AN-046: GetItemDetail resets expSinceSale on [d180, from-1] sale -> expSinceSale=1 (got " .. tostring(det46 and det46.expSinceSale) .. ")")
+
+        -- Restore dNow sale to test AN-047 variants, buy cogs, and GetItemDetail counterparty/gross
+        S.db.days[dNow].r[2] = { time = now - 30, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = 46001, qty = 1, unit = 1200, total = 1240, cogs = 500, extra = { gross = 1200, fee = 60, depositReturned = 100, itemLevel = 25, variant = "new_var", counterparty = "CP_Buyer" } }
+        M.Invalidate()
+        local lvl7 = M.Compute("items", { char = c46, period = "7d", groupBy = "level", knownCostOnly = false })
+        local foundOldLvl, foundNewLvl = false, nil
+        for _, row in ipairs(lvl7.rows) do
+            if row.itemID == 46001 then
+                if row.itemLevel == 15 then foundOldLvl = true
+                elseif row.itemLevel == 25 then foundNewLvl = row end
+            end
+        end
+        check(not foundOldLvl and foundNewLvl ~= nil, "AN-047: groupBy=level scopes variants strictly to [from, to]")
+        check(foundNewLvl.name:find("(iLvl 25)", 1, true) ~= nil, "AN-047: groupBy=level appends (iLvl 25) to row name")
+        check(foundNewLvl.netAvgSell == 1140, "AN-047: variant split recomputes netAvgSell=(gross-fee)/sold")
+        check(foundNewLvl.cogs == 500, "AN-047: buy row r.cogs is not added to item cogs (got " .. tostring(foundNewLvl.cogs) .. ")")
+        local det47 = M.GetItemDetail(46001, { char = c46, period = "7d" })
+        check(det47.topBuyers[1] and det47.topBuyers[1].name == "CP_Buyer" and det47.topBuyers[1].total == 1200,
+            "AN-047: GetItemDetail topBuyers uses gross (1200) and falls back to sale-gated counterparty")
+        check(det47.topSellers[1] and det47.topSellers[1].name == "CP_Seller" and det47.topSellers[1].total == 500,
+            "AN-047: GetItemDetail topSellers falls back to buy-gated counterparty")
+
+        -- AN-049: curBasis intersects f.char, f.chars, and f.econ
+        S.db.basis["Normal-Alliance"] = { [46001] = { qty = 10, avg = 9000 } }
+        local alliOther = "Normal-Alliance-Forever-Alli49"
+        local detMismatch = M.GetItemDetail(46001, { char = c46, chars = { [alliOther] = true }, period = "7d" })
+        check(detMismatch and (detMismatch.basisQty or 0) == 0 and (detMismatch.curBasis or 0) == 0,
+            "AN-049: GetItemDetail curBasis with disjoint char+chars never leaks c46 basis (got qty=" .. tostring(detMismatch and detMismatch.basisQty) .. ")")
+        local detIntersect = M.GetItemDetail(46001, { char = "all", chars = { [c46] = true, [alliOther] = true }, econ = "Normal-Horde", period = "7d" })
+        check(detIntersect and detIntersect.basisQty == 5 and detIntersect.curBasis == 500,
+            "AN-049: GetItemDetail curBasis intersects f.chars with f.econ (expected 5/500, got " .. tostring(detIntersect and detIntersect.basisQty) .. "/" .. tostring(detIntersect and detIntersect.curBasis) .. ")")
+        local itemIntersect = M.Compute("items", { char = "all", chars = { [c46] = true, [alliOther] = true }, econ = "Normal-Horde", period = "7d", knownCostOnly = false })
+        local r49 = itemIntersect.byItemID[46001]
+        check(r49 and r49.curBasisQty == 5 and r49.curBasis == 500,
+            "AN-049: richItemRows curBasis intersects f.chars with f.econ (expected 5/500, got " .. tostring(r49 and r49.curBasisQty) .. "/" .. tostring(r49 and r49.curBasis) .. ")")
+
+        -- AN-047(d): investments() excludes flipped scrolls, excludes pre-purchase same-day output sales, and attributes output roll once
+        local scID, outID = 94701, 94702
+        M.GetIndexes().RECIPE_BY_SCROLL[scID] = { recipeItemID = scID, outputItemID = outID, name = "Scroll 94701" }
+        S.db.days = {
+            [dNow] = {
+                r = {
+                    -- Output sold BEFORE recipe purchase (must be subtracted from pDay roll!)
+                    { time = now - 500, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = outID, qty = 1, unit = 2000, total = 1900, cogs = 900, extra = { gross = 2000, fee = 100 } },
+                    -- Scroll purchase #1 FLIPPED (sold back) -> excluded!
+                    { time = now - 400, char = c46, econ = "Normal-Horde", type = "AH_BUY", itemID = scID, qty = 1, unit = 1000, total = -1000, extra = {} },
+                    { time = now - 350, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = scID, qty = 1, unit = 1500, total = 1425, extra = { gross = 1500, fee = 75 } },
+                    -- Scroll purchase #2 KEPT + Scroll purchase #3 duplicate KEPT
+                    { time = now - 300, char = c46, econ = "Normal-Horde", type = "AH_BUY", itemID = scID, qty = 1, unit = 1000, total = -1000, extra = {} },
+                    { time = now - 200, char = c46, econ = "Normal-Horde", type = "AH_BUY", itemID = scID, qty = 1, unit = 1000, total = -1000, extra = {} },
+                    -- Output sold AFTER recipe purchase -> +3000 profit (qty 2)
+                    { time = now - 100, char = c46, econ = "Normal-Horde", type = "AH_SELL", itemID = outID, qty = 2, unit = 2000, total = 3800, cogs = 800, extra = { gross = 4000, fee = 200 } },
+                },
+            },
+        }
+        S.db.roll = {
+            [dNow] = {
+                [c46] = {
+                    [outID] = { sold = 3, bought = 0, gross = 6000, spent = 0, fee = 300, cogs = 1700, depLost = 0, posted = 3, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 },
+                },
+            },
+        }
+        M.Invalidate()
+        local inv47 = M.Compute("invest", { char = c46, period = "7d" })
+        check(#inv47.recipes == 2, "AN-047: investments() excludes flipped recipe scroll (expected 2 kept, got " .. tostring(#inv47.recipes) .. ")")
+        local sumRecProf = (inv47.recipes[1].realizedProfit or 0) + (inv47.recipes[2].realizedProfit or 0)
+        local sumRecUnits = (inv47.recipes[1].unitsSold or 0) + (inv47.recipes[2].unitsSold or 0)
+        check(sumRecProf == 3000 and sumRecUnits == 2,
+            string.format("AN-047: investments() attributes post-purchase output profit once (got prof=%s units=%s)", tostring(sumRecProf), tostring(sumRecUnits)))
+        M.GetIndexes().RECIPE_BY_SCROLL[scID] = nil
+
+        S.db.days, S.db.roll, S.db.itemStats, S.db.basis = savedDays, savedRoll, savedMeta, savedBasis
+        M.Invalidate()
+    end
+    testAN046_047_049()
+end
+
+do
+    local function testAN048_050_056_058()
+        local savedDays, savedRoll, savedDayStats, savedArchDays, savedStats = S.db.days, S.db.roll, S.db.dayStats, S.db.archivedDays, S.db.stats
+        local savedSnaps, savedWealth, savedLots, savedIntraday = S.db.snaps, S.db.wealth, S.db.lots, S.db.intradaySnaps
+        local oldAlt = "Normal-Horde-Forever-OldAlt48"
+        local newAlt = "Normal-Horde-Forever-NewAlt48"
+        local d200 = S.DayKey(now - 199 * 86400)
+        local d2 = S.DayKey(now - 2 * 86400)
+        local d0 = S.DayKey(now)
+        S.db.days = {}
+        S.db.dayStats = {
+            [d200] = { [oldAlt] = { profitDelta = 1000, salesGross = 1000, buySpent = 0, depLost = 0, adjustTotal = 0 } },
+            [d2] = { [newAlt] = { profitDelta = 3000, salesGross = 3000, buySpent = 0, depLost = 0, adjustTotal = 0 } },
+        }
+        S.db.roll = {
+            [d200] = { [oldAlt] = { [48001] = { sold = 1, gross = 1000, fee = 0, cogs = 0, depLost = 0 } } },
+            [d2] = { [newAlt] = { [48001] = { sold = 1, gross = 3000, fee = 0, cogs = 0, depLost = 0 } } },
+        }
+        S.db.archivedDays = {}
+        S.db.stats = { firstLive = {} }
+        M.Invalidate()
+        local ovNew = M.Compute("overview", { char = newAlt, period = "all", knownCostOnly = false })
+        check(ovNew.kpis.daysInPeriod == 3 and ovNew.kpis.avgDailyProfit == 1000,
+            string.format("AN-048: newer alt period=all daysInPeriod ignores other alt's 200d history (days=%s avg=%s)", tostring(ovNew.kpis.daysInPeriod), tostring(ovNew.kpis.avgDailyProfit)))
+
+        -- AN-048 ARCHIVE_DAY bounding under period=all
+        local d60 = S.DayKey(now - 59 * 86400)
+        S.db.roll[S.ARCHIVE_DAY] = { [newAlt] = { [48001] = { sold = 10, gross = 57000, fee = 0, cogs = 0, depLost = 0 } } }
+        S.db.archivedDays = { [d60] = true }
+        M.Invalidate()
+        local ovArch = M.Compute("overview", { char = newAlt, period = "all", knownCostOnly = false })
+        check(ovArch.kpis.daysInPeriod == 60,
+            "AN-048: period=all with ARCHIVE_DAY bounds daysInPeriod by earliest archivedDays (expected 60, got " .. tostring(ovArch.kpis.daysInPeriod) .. ")")
+
+        -- AN-056 profitByDay zero-fills bounded <=90d periods
+        local ov7 = M.Compute("overview", { char = newAlt, period = "7d", knownCostOnly = false })
+        check(#ov7.profitByDay == 7, "AN-056: bounded 7d overview zero-fills profitByDay to 7 bars (got " .. tostring(#ov7.profitByDay) .. ")")
+
+        -- AN-056 rolling 24h intraday across yesterday + today with epoch-hour keys
+        local yestKey = S.DayKey(now - 86400)
+        local yestPtTs = now - 6 * 3600
+        local todayPtTs = now - 3600
+        local yestEpochKey = tostring(math.floor(yestPtTs / 3600) * 3600)
+        local todayEpochKey = tostring(math.floor(todayPtTs / 3600) * 3600)
+        S.db.intradaySnaps = {
+            [yestKey] = { points = { [yestEpochKey] = { chars = { [newAlt] = { gold = 1000, items = 500, listed = 0 } } } } },
+            [d0] = { points = { [todayEpochKey] = { chars = { [newAlt] = { gold = 1200, items = 500, listed = 0 } } } } },
+        }
+        M.Invalidate()
+        local ovIntra = M.Compute("overview", { char = newAlt, period = "today", knownCostOnly = false })
+        check(ovIntra.intradayWealth and #ovIntra.intradayWealth == 2 and ovIntra.intradayWealth[1].total == 1500 and ovIntra.intradayWealth[2].total == 1700,
+            "AN-056: overview intradayWealth reads rolling 24h epoch-hour keys across yesterday+today (got " .. tostring(ovIntra.intradayWealth and #ovIntra.intradayWealth) .. ")")
+
+        -- AN-050 historical to < todayKey skips live wealthTbl/lots revaluation & AN-056 adds todayKey when older snap + wealthTbl exist
+        local d5 = S.DayKey(now - 5 * 86400)
+        S.db.snaps = { [newAlt] = { [d5] = { gold = 1000, items = 2000, listed = 500, econ = "Normal-Horde" } } }
+        S.db.wealth = {
+            [newAlt] = {
+                at = now, econ = "Normal-Horde",
+                cats = { bags = { { id = 2447, name = "Peacebloom", qty = 50, unit = 100, total = 5000, basis = "Live AH" } }, bank = {}, mail = {}, gear = {}, listed = {} },
+            },
+        }
+        S.db.lots = { [newAlt] = { [2447] = { { qty = 10, unit = 100, deposit = 10, postedAt = now - 60 } } } }
+        M.Invalidate()
+        local histSer = M.PortfolioSeries({ char = newAlt, from = d5, to = d2, skipIntraday = true })
+        check(histSer.latestTotal == 3500 and histSer.latestItems == 2000 and histSer.latestListed == 500,
+            "AN-050: historical PortfolioSeries (to < today) derives latest* strictly from snapshots (got total=" .. tostring(histSer.latestTotal) .. ")")
+        local livePf = M.Compute("portfolio", { char = newAlt, period = "30d" })
+        check(#livePf.series >= 2 and livePf.series[#livePf.series].day == d0 and livePf.series[#livePf.series].total == livePf.latestTotal,
+            "AN-056: portfolio adds todayKey when older snap + stored wealth exist, syncing rightmost chart point with latestTotal")
+
+        -- AN-058 dense 30d date spine in averages().trend
+        S.db.dayStats = {
+            [d2] = { [newAlt] = { writCost = 2000, writQuestCash = 0, pouchCash = 0, writRep = 100, writsDone = 1, crateCost = 0, crateCash = 0, favorGained = 0, cratesDone = 0 } },
+            [d0] = { [newAlt] = { writCost = 0, writQuestCash = 0, pouchCash = 0, writRep = 0, writsDone = 0, crateCost = 40000, crateCash = 0, favorGained = 2, cratesDone = 1 } },
+        }
+        M.Invalidate()
+        local av58 = M.Compute("writs", { char = newAlt, period = "30d" })
+        check(type(av58.trend) == "table" and #av58.trend == 30,
+            "AN-058: averages().trend emits dense 30d date spine (got " .. tostring(av58.trend and #av58.trend) .. ")")
+        check(av58.trend[28].day == d2 and av58.trend[28].perRep == 20 and av58.trend[28].favorPrice == nil,
+            "AN-058: averages().trend day -2 has perRep=20 and favorPrice=nil")
+        check(av58.trend[30].day == d0 and av58.trend[30].perRep == nil and av58.trend[30].favorPrice == 20000,
+            "AN-058: averages().trend today has perRep=nil and favorPrice=20000")
+        check(av58.trend[1].perRep == nil and av58.trend[1].favorPrice == nil,
+            "AN-058: averages().trend empty days carry nil gaps")
+
+        S.db.days, S.db.roll, S.db.dayStats, S.db.archivedDays, S.db.stats = savedDays, savedRoll, savedDayStats, savedArchDays, savedStats
+        S.db.snaps, S.db.wealth, S.db.lots, S.db.intradaySnaps = savedSnaps, savedWealth, savedLots, savedIntraday
+        M.Invalidate()
+    end
+    testAN048_050_056_058()
+    print("PASS: Phase 3 Model regressions (AN-039, AN-040, AN-043, AN-045, AN-046, AN-047, AN-048, AN-049, AN-050, AN-056, AN-058)")
+end

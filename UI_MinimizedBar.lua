@@ -26,6 +26,8 @@ local floor = math.floor
 local abs = math.abs
 local max = math.max
 local min = math.min
+local sqrt = math.sqrt
+local atan2 = math.atan2
 local format = string.format
 
 local state = {
@@ -218,12 +220,14 @@ local function formatMoney(copper, signed, section)
 			return txt
 		end
 	end
-	local neg = n < 0
 	local mag = floor(abs(n) + 0.5)
+	if mag == 0 then
+		return "0c"
+	end
 	local g = floor(mag / 10000)
 	local s = floor((mag % 10000) / 100)
 	local c = mag % 100
-	local prefix = neg and "-" or (signed and mag > 0 and "+" or "")
+	local prefix = (n < 0) and "-" or (signed and "+" or "")
 	local mode = (type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB.priceDisplayMode) or "compact"
 	if mode == "full_fixed" then
 		return format("%s%dg %02ds %02dc", prefix, g, s, c)
@@ -238,6 +242,13 @@ local function formatMoney(copper, signed, section)
 		return format("%s%ds", prefix, s)
 	end
 	return format("%s%dc", prefix, c)
+end
+
+local function formatPct24h(pct)
+	local v = safeNum(pct, nil)
+	if v == nil then return nil end
+	if abs(v) < 0.05 then return "0.0%" end
+	return format("%+.1f%%", v)
 end
 
 local function isAHOpen()
@@ -647,14 +658,21 @@ function MinimizedBar.CollectTelemetry(appRef)
 				end
 			end
 		end
+		local seriesWealthTotal = wealthTotal
+		local hasSeriesBaseline = (seriesWealthTotal > 0 or change24h ~= 0)
+		local origBase24h = seriesWealthTotal - change24h
 		if wealthTotal == 0 and type(pf) == "table" then
 			wealthTotal = safeNum(pf.latestTotal, 0) or 0
 		end
-		if wealthTotal == 0 and #wealthPoints == 0 then
-			wealthTotal = gold
-		end
 		if latestGold == 0 and latestItems == 0 and latestListed == 0 then
 			latestGold = gold
+		end
+		local componentTotal = latestGold + latestItems + latestListed
+		if componentTotal > wealthTotal then
+			wealthTotal = componentTotal
+		end
+		if hasSeriesBaseline and wealthTotal ~= seriesWealthTotal then
+			change24h = wealthTotal - origBase24h
 		end
 
 		if salesFn then
@@ -666,11 +684,10 @@ function MinimizedBar.CollectTelemetry(appRef)
 		end
 
 		local base24h = wealthTotal - change24h
-		pct24h = 0
 		if base24h > 0 then
 			pct24h = (change24h / base24h) * 100
-		elseif change24h > 0 then
-			pct24h = 100
+		else
+			pct24h = nil
 		end
 
 		state.telemetryCache = {
@@ -939,15 +956,21 @@ local function showWealthTooltip(owner)
 	_G.GameTooltip:SetOwner(owner, smartTooltipAnchor(owner))
 	_G.GameTooltip:AddLine("MerchantMaster \194\183 24h Wealth", 1, 0.88, 0.45)
 	_G.GameTooltip:AddDoubleLine("Total Wealth:", formatMoney(data.wealthTotal, false), 0.82, 0.86, 0.90, 1, 1, 1)
-	local signCol = (data.change24h >= 0) and { 0.30, 0.92, 0.56 } or { 1.0, 0.42, 0.45 }
+	local chg24 = data.change24h or 0
+	local signCol = (chg24 > 0) and { 0.30, 0.92, 0.56 }
+		or ((chg24 < 0) and { 1.0, 0.42, 0.45 } or { 0.85, 0.88, 0.92 })
+	local tipPctStr = formatPct24h(data.pct24h)
+	local gainTipStr = tipPctStr and format("%s (%s)", formatMoney(chg24, true), tipPctStr) or formatMoney(chg24, true)
 	_G.GameTooltip:AddDoubleLine(
 		"24h Gain:",
-		format("%s (%+.1f%%)", formatMoney(data.change24h, true), data.pct24h or 0),
+		gainTipStr,
 		0.82, 0.86, 0.90,
 		signCol[1], signCol[2], signCol[3]
 	)
-	local pnlCol = (data.sessionPnL >= 0) and { 0.30, 0.92, 0.56 } or { 1.0, 0.42, 0.45 }
-	_G.GameTooltip:AddDoubleLine("Today's Profit:", formatMoney(data.sessionPnL, true), 0.82, 0.86, 0.90, pnlCol[1], pnlCol[2], pnlCol[3])
+	local pnlVal = data.sessionPnL or 0
+	local pnlCol = (pnlVal > 0) and { 0.30, 0.92, 0.56 }
+		or ((pnlVal < 0) and { 1.0, 0.42, 0.45 } or { 0.85, 0.88, 0.92 })
+	_G.GameTooltip:AddDoubleLine("Today's Profit:", formatMoney(pnlVal, true), 0.82, 0.86, 0.90, pnlCol[1], pnlCol[2], pnlCol[3])
 	_G.GameTooltip:AddDoubleLine("Liquid Gold:", formatMoney(data.latestGold, false), 0.72, 0.76, 0.82, 1, 0.92, 0.65)
 	_G.GameTooltip:AddDoubleLine("Inventory + Listed:", formatMoney((data.latestItems or 0) + (data.latestListed or 0), false), 0.72, 0.76, 0.82, 0.88, 0.92, 0.98)
 	_G.GameTooltip:AddLine("Right-click to switch UI style", 0.60, 0.78, 0.95, true)
@@ -1128,7 +1151,7 @@ local function createCountBadge(parent, size)
 	return badge
 end
 
-local function updateSparkline(sparkHost, points, col)
+local function updateSparkline(sparkHost, points, col, neutralCol)
 	if not sparkHost then return end
 	local w = (sparkHost.GetWidth and sparkHost:GetWidth()) or 78
 	local h = (sparkHost.GetHeight and sparkHost:GetHeight()) or 22
@@ -1142,9 +1165,43 @@ local function updateSparkline(sparkHost, points, col)
 			vals[#vals + 1] = v
 		end
 	end
-	if #vals < 2 then
+	local rawCount = #vals
+	if rawCount < 2 then
 		local base = vals[1] or 0
 		vals = { base, base }
+	end
+	local maxPts = SPARK_SEGMENTS + 1
+	if #vals > maxPts then
+		local sampled = { vals[1] }
+		local nRaw = #vals
+		local interior = nRaw - 2
+		local buckets = floor((maxPts - 2) / 2)
+		for b = 1, buckets do
+			local bStart = 2 + floor(((b - 1) * interior) / buckets)
+			local bEnd = 1 + floor((b * interior) / buckets)
+			if bEnd < bStart then bEnd = bStart end
+			if bEnd > nRaw - 1 then bEnd = nRaw - 1 end
+			if bStart <= nRaw - 1 then
+				local minIdx, maxIdx = bStart, bStart
+				local minV, maxV = vals[bStart], vals[bStart]
+				for j = bStart + 1, bEnd do
+					local vj = vals[j]
+					if vj < minV then minV, minIdx = vj, j end
+					if vj > maxV then maxV, maxIdx = vj, j end
+				end
+				if minIdx == maxIdx then
+					sampled[#sampled + 1] = vals[minIdx]
+				elseif minIdx < maxIdx then
+					sampled[#sampled + 1] = minV
+					sampled[#sampled + 1] = maxV
+				else
+					sampled[#sampled + 1] = maxV
+					sampled[#sampled + 1] = minV
+				end
+			end
+		end
+		sampled[#sampled + 1] = vals[nRaw]
+		vals = sampled
 	end
 	local lo, hi = vals[1], vals[1]
 	for i = 2, #vals do
@@ -1152,6 +1209,7 @@ local function updateSparkline(sparkHost, points, col)
 		if vals[i] > hi then hi = vals[i] end
 	end
 	local span = hi - lo
+	local drawCol = (rawCount < 2 or span == 0) and (neutralCol or col) or col
 	local padX, padY = 2, 3
 	local plotW = max(4, w - padX * 2)
 	local plotH = max(4, h - padY * 2)
@@ -1162,12 +1220,10 @@ local function updateSparkline(sparkHost, points, col)
 	for i = 1, #segs do
 		local seg = segs[i]
 		if i <= segCount then
-			local idx1 = floor(((i - 1) / segCount) * (n - 1) + 0.5) + 1
-			local idx2 = floor((i / segCount) * (n - 1) + 0.5) + 1
 			local x1 = padX + ((i - 1) / segCount) * plotW
 			local x2 = padX + (i / segCount) * plotW
-			local f1 = (span > 0) and ((vals[idx1] - lo) / span) or 0.5
-			local f2 = (span > 0) and ((vals[idx2] - lo) / span) or 0.5
+			local f1 = (span > 0) and ((vals[i] - lo) / span) or 0.5
+			local f2 = (span > 0) and ((vals[i + 1] - lo) / span) or 0.5
 			local y1 = padY + f1 * plotH
 			local y2 = padY + f2 * plotH
 			lastX, lastY = x2, y2
@@ -1175,15 +1231,23 @@ local function updateSparkline(sparkHost, points, col)
 				seg:SetStartPoint("BOTTOMLEFT", sparkHost, x1, y1)
 				seg:SetEndPoint("BOTTOMLEFT", sparkHost, x2, y2)
 				if seg.SetColorTexture then
-					seg:SetColorTexture(col[1], col[2], col[3], col[4] or 0.95)
+					seg:SetColorTexture(drawCol[1], drawCol[2], drawCol[3], drawCol[4] or 0.95)
 				elseif seg.SetVertexColor then
-					seg:SetVertexColor(col[1], col[2], col[3], col[4] or 0.95)
+					seg:SetVertexColor(drawCol[1], drawCol[2], drawCol[3], drawCol[4] or 0.95)
 				end
 			else
+				local dx, dy = x2 - x1, y2 - y1
+				local len = sqrt(dx * dx + dy * dy)
 				seg:ClearAllPoints()
-				seg:SetPoint("BOTTOMLEFT", sparkHost, "BOTTOMLEFT", x1, min(y1, y2))
-				seg:SetSize(max(2, x2 - x1), max(1.6, abs(y2 - y1)))
-				setTexCol(seg, col, 0.95)
+				if seg.SetRotation then
+					seg:SetPoint("CENTER", sparkHost, "BOTTOMLEFT", (x1 + x2) * 0.5, (y1 + y2) * 0.5)
+					seg:SetSize(max(1.6, len), 1.6)
+					seg:SetRotation(atan2(dy, dx))
+				else
+					seg:SetPoint("BOTTOMLEFT", sparkHost, "BOTTOMLEFT", x1, min(y1, y2))
+					seg:SetSize(max(2, abs(dx)), max(1.6, abs(dy)))
+				end
+				setTexCol(seg, drawCol, 0.95)
 			end
 			seg:Show()
 		else
@@ -1193,7 +1257,7 @@ local function updateSparkline(sparkHost, points, col)
 	if sparkHost.endDot then
 		sparkHost.endDot:ClearAllPoints()
 		sparkHost.endDot:SetPoint("CENTER", sparkHost, "BOTTOMLEFT", lastX, lastY)
-		setVertCol(sparkHost.endDot, col, 1)
+		setVertCol(sparkHost.endDot, drawCol, 1)
 		sparkHost.endDot:Show()
 	end
 end
@@ -2746,11 +2810,18 @@ function MinimizedBar.Refresh()
 	end
 
 	local wealthStr = formatMoney(d.wealthTotal, false, "overview_today")
-	local gainStr = formatMoney(d.change24h, true, "overview_today")
-	local pnlStr = formatMoney(d.sessionPnL, true, "overview_today")
-	local pctStr = format("%+.1f%%", d.pct24h or 0)
-	local gainCol = (d.change24h >= 0) and (pal.accentGreen or { 0.19, 0.82, 0.35, 1 }) or (pal.accentRed or { 1, 0.38, 0.4, 1 })
-	local pnlCol = (d.sessionPnL >= 0) and (pal.accentGreen or { 0.19, 0.82, 0.35, 1 }) or (pal.accentRed or { 1, 0.38, 0.4, 1 })
+	local chg24 = d.change24h or 0
+	local pnlVal = d.sessionPnL or 0
+	local gainStr = formatMoney(chg24, true, "overview_today")
+	local pnlStr = formatMoney(pnlVal, true, "overview_today")
+	local pctStr = formatPct24h(d.pct24h)
+	local neutralSubCol = pal.textMuted or pal.textSecondary or pal.text or { 0.72, 0.74, 0.78, 1 }
+	local neutralValCol = pal.text or { 1, 1, 1, 1 }
+	local posCol = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+	local negCol = pal.accentRed or { 1, 0.38, 0.4, 1 }
+	local gainCol = (chg24 > 0) and posCol or ((chg24 < 0) and negCol or neutralSubCol)
+	local gainValCol = (chg24 > 0) and posCol or ((chg24 < 0) and negCol or neutralValCol)
+	local pnlCol = (pnlVal > 0) and posCol or ((pnlVal < 0) and negCol or neutralValCol)
 	local taskCount = d.taskCount or 0
 	local taskBadgeText = (taskCount > 99) and "99+" or tostring(taskCount)
 	local cartCount = d.cartCount or 0
@@ -2760,13 +2831,13 @@ function MinimizedBar.Refresh()
 	-- Strip updates
 	local s = state.strip
 	if s and style == "strip" then
-		local deltaStr = format("%s (%s)", gainStr, pctStr)
+		local deltaStr = pctStr and format("%s (%s)", gainStr, pctStr) or gainStr
 		applyAdaptiveFont(s.wealthFs, 12, "semibold", wealthStr)
 		applyAdaptiveFont(s.deltaFs, 10, "semibold", deltaStr)
 		s.wealthFs:SetText(wealthStr)
 		s.deltaFs:SetText(deltaStr)
 		setColor(s.deltaFs, gainCol)
-		updateSparkline(s.sparkHost, d.wealthPoints, gainCol)
+		updateSparkline(s.sparkHost, d.wealthPoints, gainCol, neutralSubCol)
 
 		if taskCount > 0 then
 			s.taskBadge.fs:SetText(taskBadgeText)
@@ -2785,7 +2856,7 @@ function MinimizedBar.Refresh()
 	if p and style == "pill" then
 		applyAdaptiveFont(p.wealthFs, 11, "semibold", wealthStr, "pill_wealth")
 		p.wealthFs:SetText(wealthStr)
-		p.pctFs:SetText(format("%s 24h", pctStr))
+		p.pctFs:SetText(pctStr and format("%s 24h", pctStr) or "-- 24h")
 		setColor(p.pctFs, gainCol)
 		p.cartBtn.cntPill.fs:SetText(cartCountText)
 		p.cartBtn.cntPill:SetWidth((cartCount >= 100) and 22 or ((cartCount >= 10) and 20 or 18))
@@ -2806,7 +2877,7 @@ function MinimizedBar.Refresh()
 		dr.metrics.gain24h.labelFs:SetText("24H GAIN")
 		applyAdaptiveFont(dr.metrics.gain24h.valueFs, 12, "semibold", gainStr, "drawer_metric")
 		dr.metrics.gain24h.valueFs:SetText(gainStr)
-		setColor(dr.metrics.gain24h.valueFs, gainCol)
+		setColor(dr.metrics.gain24h.valueFs, gainValCol)
 		dr.metrics.sessionPnL.labelFs:SetText("TODAY'S PROFIT")
 		applyAdaptiveFont(dr.metrics.sessionPnL.valueFs, 12, "semibold", pnlStr, "drawer_metric")
 		dr.metrics.sessionPnL.valueFs:SetText(pnlStr)

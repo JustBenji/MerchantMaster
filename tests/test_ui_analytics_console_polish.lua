@@ -43,6 +43,7 @@ do
 
 	local consoleSrc = readSource("UI_Console.lua")
 	assertCheck(consoleSrc:find('"textGold"', 1, true) == nil, "UI_Console.lua no longer references nonexistent 'textGold'")
+	assertCheck(consoleSrc:find("formatPreviewMoney", 1, true) == nil, "UI_Console.lua removes divergent formatPreviewMoney helper (CORE-061)")
 	assertCheck(consoleSrc:find("Don't open automatically", 1, true) == nil, "UI_Console.lua removes double-negative AH auto-open label")
 	assertCheck(consoleSrc:find("not to use cold items", 1, true) == nil, "UI_Console.lua removes double-negative cold filter label")
 	-- Pure ASCII check for UI_Console.lua

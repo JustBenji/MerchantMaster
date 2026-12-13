@@ -1289,17 +1289,38 @@ local function useIDMapOverNameMap(idMap, scannedAt, nameMap)
 	return false
 end
 
-function mailCount(name)
-	return (app.char.mail and app.char.mail[name]) or 0
+function mailCount(name, itemID)
+	local id = (tonumber(itemID) and tonumber(itemID) > 0 and math.floor(tonumber(itemID)))
+		or (type(name) == "string" and lookupID(name) or nil)
+	if id and id > 0 then
+		if type(app.mailboxItems) == "table"
+			and (next(app.mailboxItems) ~= nil or next((app.char and rawget(app.char, "mail")) or {}) == nil) then
+			return tonumber(app.mailboxItems[id]) or 0
+		end
+		local curInv = getLedgerInvChar(app.charKey)
+		if curInv and useIDMapOverNameMap(curInv.mail, curInv.mailAt, app.char and rawget(app.char, "mail")) then
+			return tonumber(curInv.mail[id]) or 0
+		end
+	end
+	return (app.char and app.char.mail and name and app.char.mail[name]) or 0
 end
 
-function bankCount(name)
-	return (app.char.bank and app.char.bank[name]) or 0
+function bankCount(name, itemID)
+	local id = (tonumber(itemID) and tonumber(itemID) > 0 and math.floor(tonumber(itemID)))
+		or (type(name) == "string" and lookupID(name) or nil)
+	if id and id > 0 then
+		local curInv = getLedgerInvChar(app.charKey)
+		if curInv and useIDMapOverNameMap(curInv.bank, curInv.bankAt, app.char and rawget(app.char, "bank")) then
+			return tonumber(curInv.bank[id]) or 0
+		end
+	end
+	return (app.char and app.char.bank and name and app.char.bank[name]) or 0
 end
 
-function altCount(name)
+function altCount(name, itemID)
 	local n = 0
-	local id = lookupID(name)
+	local id = (tonumber(itemID) and tonumber(itemID) > 0 and math.floor(tonumber(itemID)))
+		or (type(name) == "string" and lookupID(name) or nil)
 	local wantMail = (not MerchantMasterDB or MerchantMasterDB.includeMail ~= false)
 	local wantBank = (not MerchantMasterDB or MerchantMasterDB.includeBank ~= false)
 	local altList = alts()
@@ -1380,14 +1401,48 @@ function ownedCounts(opts)
 			end
 		end
 	end
+	local function addIDMapAsNames(from)
+		if type(from) ~= "table" or isSecretTbl(from) then return end
+		for id, n in pairs(from) do
+			if not isSecretVal(id) and not isSecretVal(n) then
+				local nid = tonumber(id)
+				local qty = tonumber(n) or 0
+				if nid and nid > 0 and qty > 0 then
+					nid = math.floor(nid)
+					local nm = (ns.ItemName and ns.ItemName(nid)) or (ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[nid]) or nil
+					if type(nm) == "string" and nm ~= "" then
+						counts[nm] = (counts[nm] or 0) + qty
+					end
+				end
+			end
+		end
+	end
 	local function addChar(c, cKey, withBags)
-		if withBags then add(c.bags) end
+		if not c then return end
+		local inv = getLedgerInvChar(cKey)
+		if withBags then
+			if inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, rawget(c, "bags")) then
+				addIDMapAsNames(inv.bags)
+			else
+				add(c.bags)
+			end
+		end
 		if wantMail then
-			add(c.mail)
+			if c == app.char and type(app.mailboxItems) == "table" and (next(app.mailboxItems) ~= nil or next(rawget(c, "mail") or {}) == nil) then
+				addIDMapAsNames(app.mailboxItems)
+			elseif inv and useIDMapOverNameMap(inv.mail, inv.mailAt, rawget(c, "mail")) then
+				addIDMapAsNames(inv.mail)
+			else
+				add(c.mail)
+			end
 			inTransitItemsForTarget(cKey, c, nil, counts, c == app.char)
 		end
 		if wantBank then
-			add(c.bank)
+			if inv and useIDMapOverNameMap(inv.bank, inv.bankAt, rawget(c, "bank")) then
+				addIDMapAsNames(inv.bank)
+			else
+				add(c.bank)
+			end
 		end
 	end
 	addChar(app.char, app.charKey, false)
@@ -1514,12 +1569,26 @@ end
 
 function app.getShoppingOwnedCounts(db)
 	local mode = app.getShoppingOwnedMode(db)
-	if mode == "all" then
+	if mode == "none" then
+		return {}
+	elseif mode == "all" then
 		return ownedCounts({ includeAlts = true })
 	elseif mode == "char" then
 		return ownedCounts({ includeAlts = false })
 	end
-	return ownedCounts()
+	return {}
+end
+
+function app.getShoppingOwnedCountsByID(db)
+	local mode = app.getShoppingOwnedMode(db)
+	if mode == "none" then
+		return {}
+	elseif mode == "all" then
+		return ownedCountsByID({ includeAlts = true })
+	elseif mode == "char" then
+		return ownedCountsByID({ includeAlts = false })
+	end
+	return {}
 end
 
 function app.getBagCountByID(itemID)
@@ -2680,7 +2749,10 @@ local function parseBundles(text, out)
 	for line in (text .. "\n"):gmatch("(.-)\r?\n") do
 		line = line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		local n, name = line:match(BUNDLE_LINE)
-		if n then out[#out + 1] = { count = tonumber(n), name = name } end
+		local cnt = n and tonumber(n) or nil
+		if cnt and cnt > 0 and name and name ~= "" then
+			out[#out + 1] = { count = cnt, name = name }
+		end
 	end
 	return out
 end
@@ -2724,8 +2796,52 @@ function bagCrates()
 				bagScanner:SetBagItem(bag, slot)
 				local bundles = tooltipBundles(bagScanner)
 				if #bundles > 0 then
+					local crateMeta = itemID and ns.CRATE_BY_ID and ns.CRATE_BY_ID[itemID] or nil
+					if crateMeta and type(crateMeta.bundles) == "table" then
+						local used = {}
+						for bi, b in ipairs(bundles) do
+							local bLower = type(b.name) == "string" and b.name:lower() or ""
+							local matchedID = nil
+							for mi, mb in ipairs(crateMeta.bundles) do
+								if not used[mi] and mb.itemID then
+									local locName = (ns.ItemName and ns.ItemName(mb.itemID, mb.name)) or mb.name
+									if (type(locName) == "string" and locName:lower() == bLower)
+										or (type(mb.name) == "string" and mb.name:lower() == bLower) then
+										matchedID = mb.itemID
+										used[mi] = true
+										break
+									end
+								end
+							end
+							if not matchedID and #bundles == #crateMeta.bundles then
+								local mb = crateMeta.bundles[bi]
+								if mb and not used[bi] and mb.itemID and tonumber(mb.qty) == b.count then
+									matchedID = mb.itemID
+									used[bi] = true
+								end
+							end
+							if not matchedID then
+								local candIdx, candCount = nil, 0
+								for mi, mb in ipairs(crateMeta.bundles) do
+									if not used[mi] and mb.itemID and tonumber(mb.qty) == b.count then
+										candIdx = mi
+										candCount = candCount + 1
+									end
+								end
+								if candCount == 1 and candIdx then
+									matchedID = crateMeta.bundles[candIdx].itemID
+									used[candIdx] = true
+								end
+							end
+							b.itemID = matchedID or lookupID(b.name)
+						end
+					else
+						for _, b in ipairs(bundles) do
+							if not b.itemID then b.itemID = lookupID(b.name) end
+						end
+					end
 					seen[name] = true
-					crates[#crates + 1] = { name = name, link = hasLink and link or ("[" .. name .. "]"), icon = icon, bundles = bundles }
+					crates[#crates + 1] = { itemID = itemID, name = name, link = hasLink and link or ("[" .. name .. "]"), icon = icon, bundles = bundles }
 					learnCrateIcon(icon)
 				end
 			end
@@ -2768,12 +2884,19 @@ local function lotsFor(lots, qty)
 	return kept
 end
 
-function rankBundles(bundles, counts, crateName)
+function rankBundles(bundles, counts, crateName, countsByID)
 	local ranked = {}
 	local scanned = crateName and app.costs[crateName]
 	for _, b in ipairs(bundles) do
-		local have = counts[b.name] or 0
-		local missing = math.max(0, b.count - have)
+		local bID = (tonumber(b.itemID) and tonumber(b.itemID) > 0 and math.floor(tonumber(b.itemID))) or lookupID(b.name)
+		local have
+		if type(countsByID) == "table" and bID and bID > 0 then
+			have = countsByID[bID] or 0
+		else
+			have = (counts and counts[b.name]) or 0
+		end
+		local bCount = math.max(0, tonumber(b.count) or 0)
+		local missing = math.max(0, bCount - have)
 		local price = scanned and scanned[b.name]
 		if price and price.qty ~= missing then
 			if price.lots and missing > 0 and (missing < price.qty or price.short) then
@@ -2783,7 +2906,7 @@ function rankBundles(bundles, counts, crateName)
 				price = nil
 			end
 		end
-		ranked[#ranked + 1] = { name = b.name, count = b.count, have = have, missing = missing, price = price }
+		ranked[#ranked + 1] = { itemID = bID, name = b.name, count = bCount, have = have, missing = missing, price = price }
 	end
 	local function tier(b)
 		if b.missing == 0 then return 0 end
@@ -2796,7 +2919,7 @@ function rankBundles(bundles, counts, crateName)
 			if ta ~= tb then return ta < tb end
 			if ta == 1 and a.price.cost ~= b.price.cost then return a.price.cost < b.price.cost end
 		end
-		local ra, rb = a.missing / a.count, b.missing / b.count
+		local ra, rb = a.missing / math.max(1, tonumber(a.count) or 0), b.missing / math.max(1, tonumber(b.count) or 0)
 		if ra ~= rb then return ra < rb end
 		return a.name < b.name
 	end)
@@ -2804,9 +2927,9 @@ function rankBundles(bundles, counts, crateName)
 end
 
 local function missingFor(name)
-	local counts, total = ownedCounts(), 0
+	local counts, countsByID, total = ownedCounts(), ownedCountsByID(), 0
 	for _, crate in ipairs(bagCrates()) do
-		local best = rankBundles(crate.bundles, counts, crate.name)[1]
+		local best = rankBundles(crate.bundles, counts, crate.name, countsByID)[1]
 		if best and best.name == name then total = total + best.missing end
 	end
 	return total
@@ -2815,11 +2938,11 @@ end
 function bundleText(b)
 	local text = string.format("%d/%d %s", math.min(b.have, b.count), b.count, b.name)
 	local where = {}
-	local mail = (not MerchantMasterDB or MerchantMasterDB.includeMail ~= false) and mailCount(b.name) or 0
-	local bank = (not MerchantMasterDB or MerchantMasterDB.includeBank ~= false) and bankCount(b.name) or 0
+	local mail = (not MerchantMasterDB or MerchantMasterDB.includeMail ~= false) and mailCount(b.name, b.itemID) or 0
+	local bank = (not MerchantMasterDB or MerchantMasterDB.includeBank ~= false) and bankCount(b.name, b.itemID) or 0
 	if mail > 0 then where[#where + 1] = string.format("%d in mail", mail) end
 	if bank > 0 then where[#where + 1] = string.format("%d in bank", bank) end
-	local onAlts = MerchantMasterDB and MerchantMasterDB.includeAlts and altCount(b.name) or 0
+	local onAlts = MerchantMasterDB and MerchantMasterDB.includeAlts and altCount(b.name, b.itemID) or 0
 	if onAlts > 0 then where[#where + 1] = string.format("%d on alts", onAlts) end
 	if #where > 0 then
 		text = text .. " |cff9d9d9d(" .. table.concat(where, ", ") .. ")|r"
@@ -3113,6 +3236,7 @@ function buildCrateTooltipInfo(target, opts)
 		forgedMode = (opts and opts.forgedMode) or (db and db.forgedMode) or "self_funded",
 		humanDiplomacy = (opts and opts.humanDiplomacy ~= nil) and opts.humanDiplomacy or (db and db.forgedHumanDiplomacy),
 		ownedCounts = (opts and opts.ownedCounts) or ownedCounts(),
+		ownedCountsByID = (opts and opts.ownedCountsByID) or ownedCountsByID(),
 		ownershipRev = (opts and opts.ownershipRev) or app.ownershipRev or 0,
 		profMap = opts and opts.profMap,
 		repState = opts and opts.repState,
@@ -3515,11 +3639,19 @@ do
 		local obsVer = (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0
 		local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 		local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
+		local applyCut = not MerchantMasterDB or MerchantMasterDB.applyAHCut ~= false
+		local econInfo = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or nil
+		local econKey = econInfo and (econInfo.effectiveKey or econInfo.selectedKey) or nil
+		local cutRate = (applyCut and ((ns.GetDynamicAHCut and ns.GetDynamicAHCut(econKey)) or 0.05)) or 0
+		local recEpoch = ns.recipeStateEpoch or 0
 		local dedupKey = tostring(link or ("item:" .. tostring(itemID)))
 			.. ":" .. tostring(priceRev)
 			.. ":" .. tostring(curRev)
 			.. ":" .. tostring(obsVer)
+			.. ":" .. tostring(recEpoch)
 			.. ":" .. tostring(priceFmt)
+			.. ":" .. (applyCut and "1" or "0")
+			.. ":" .. tostring(cutRate)
 			.. ":" .. (showCraft and "1" or "0")
 			.. ":" .. (showCraftProfit and "1" or "0")
 			.. ":" .. (showDE and "1" or "0")
@@ -3531,13 +3663,12 @@ do
 			return false
 		end
 		local craftUnit = showCraft and ns.GetTooltipCraftCost and ns.GetTooltipCraftCost(itemID) or nil
-		local applyCut = not MerchantMasterDB or MerchantMasterDB.applyAHCut ~= false
 		local craftProfit
 		if craftUnit and showCraftProfit and type(ns.GetItemMarketPrice) == "function" then
 			local okM, mkt = pcall(ns.GetItemMarketPrice, itemID)
 			mkt = okM and safeTipNum(mkt) or nil
 			if mkt and mkt > 0 then
-				local netSale = applyCut and math.floor(mkt * 0.95 + 0.5) or mkt
+				local netSale = applyCut and math.floor(mkt * (1 - cutRate) + 0.5) or mkt
 				craftProfit = netSale - craftUnit
 			end
 		end
@@ -5903,9 +6034,21 @@ do
 		if self.indeterminate then
 			local animOff = ns.Theme and ((type(ns.Theme.AnimationsDisabled) == "function" and ns.Theme.AnimationsDisabled()) or ns.Theme._animationsDisabled == true)
 			fillW = math.max(8, math.floor(trackW * SHUTTLE_RATIO))
-			offset = (trackW - fillW) * (animOff and 0.5 or (self.shuttlePos or 0))
+			local pos = tonumber(self.shuttlePos)
+			if not pos or pos ~= pos or pos < 0 then
+				pos = 0
+			elseif pos > 1 then
+				pos = 1
+			end
+			offset = (trackW - fillW) * (animOff and 0.5 or pos)
 		else
-			fillW = math.max(2, math.floor(trackW * (self.fraction or 0) + 0.5))
+			local frac = tonumber(self.fraction)
+			if not frac or frac ~= frac or frac < 0 then
+				frac = 0
+			elseif frac > 1 then
+				frac = 1
+			end
+			fillW = math.max(2, math.min(trackW, math.floor(trackW * frac + 0.5)))
 			offset = 0
 		end
 		fill:ClearAllPoints()
@@ -5925,7 +6068,11 @@ do
 			end
 			return
 		end
-		local phase = ((scanBar.shuttlePhase or 0) + (tonumber(dt) or 0) / SHUTTLE_SWEEP) % 2
+		local step = tonumber(dt)
+		if not step or step ~= step or step < 0 or step >= math.huge then return end
+		local curPhase = tonumber(scanBar.shuttlePhase)
+		if not curPhase or curPhase ~= curPhase or curPhase < 0 or curPhase >= math.huge then curPhase = 0 end
+		local phase = (curPhase + step / SHUTTLE_SWEEP) % 2
 		scanBar.shuttlePhase = phase
 		local t = (phase <= 1) and phase or (2 - phase)
 		scanBar.shuttlePos = t * t * (3 - 2 * t)
@@ -13079,7 +13226,7 @@ do
 			GameTooltip:AddDoubleLine("Live AH:", ns.FormatMoneyCompact(it.liveUnit, false, "mm_merchant"), 0.85, 0.85, 0.85, isOver and 1.0 or 1.0, isOver and 0.35 or 1.0, isOver and 0.35 or 1.0)
 			local remQty = math.max(1, it.remaining or 1)
 			if isOver then
-				local overEA = -margin
+				local overEA = math.max(0, -margin)
 				GameTooltip:AddDoubleLine("Headroom:", "STOP: +" .. ns.FormatMoneyCompact(overEA, false, "mm_merchant") .. " ea OVER CAP", 0.85, 0.85, 0.85, 1.0, 0.32, 0.30)
 				GameTooltip:AddDoubleLine("Remaining Cost Impact:", "+" .. ns.FormatMoneyCompact(overEA * remQty, false, "mm_merchant") .. " over for " .. tostring(remQty) .. "x", 0.85, 0.85, 0.85, 1.0, 0.45, 0.42)
 			else
@@ -13104,10 +13251,10 @@ do
 		capLeftFs:SetWidth(leftW)
 		capRightFs:SetWidth(math.max(40, tw - leftW - 4))
 		local innerW = math.max(10, tw - 2)
-		-- Align green + amber zones flush against the exact 80% MAX BUY tick (zero 82% vs 80% seam!)
-		local capPx = math.floor(tw * 0.80)
+		-- Align green (0..90% cap) + amber (90..100% cap) flush against the exact 80% MAX BUY tick
+		local capPx = math.floor(tw * 0.80 + 0.5)
 		local capInner = math.max(6, math.min(innerW - 2, capPx - 1))
-		local wSafe = math.max(2, math.floor(innerW * 0.66))
+		local wSafe = math.max(2, math.floor(capInner * 0.90))
 		if wSafe > capInner - 2 then wSafe = math.max(2, capInner - 2) end
 		local wTight = math.max(2, capInner - wSafe)
 		local wOver = math.max(2, innerW - wSafe - wTight)
@@ -13127,9 +13274,12 @@ do
 		ui.capTick:SetPoint("CENTER", cbCapTrack, "LEFT", capPx, 0)
 		cbCapGauge._capPx = capPx
 		cbCapGauge._zoneEndPx = 1 + wSafe + wTight
+		cbCapGauge._wSafe = wSafe
+		cbCapGauge._capInner = capInner
 		if cur and cur.maxBuyUnit and cur.maxBuyUnit > 0 and cur.liveUnit and cur.liveUnit > 0 then
 			local frac = math.max(0.03, math.min(0.97, (cur.liveUnit / cur.maxBuyUnit) * 0.80))
-			local px = math.max(3, math.min(tw - 3, math.floor(tw * frac + 0.5)))
+			local px = (cur.liveUnit == cur.maxBuyUnit) and capPx
+				or math.max(3, math.min(tw - 3, math.floor(tw * frac + 0.5)))
 			ui.capLiveHalo:ClearAllPoints()
 			ui.capLiveHalo:SetPoint("CENTER", cbCapTrack, "LEFT", px, 0)
 			ui.capLiveHalo:Show()
@@ -13137,10 +13287,12 @@ do
 			ui.capLivePin:SetPoint("CENTER", cbCapTrack, "LEFT", px, 0)
 			ui.capLivePin:Show()
 			cbCapGauge._liveFrac = frac
+			cbCapGauge._livePx = px
 		else
 			ui.capLiveHalo:Hide()
 			ui.capLivePin:Hide()
 			cbCapGauge._liveFrac = nil
+			cbCapGauge._livePx = nil
 		end
 	end
 	layoutMetricsCols()
@@ -15398,7 +15550,7 @@ do
 					local margin = (cur.buyCapMarginCopper ~= nil) and cur.buyCapMarginCopper or (cur.maxBuyUnit - cur.liveUnit)
 					local isOver = (cur.overBuyCap == true) or (margin < 0)
 					if isOver then
-						capRightFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. "STOP +" .. ns.FormatMoneyCompact(-margin, false, "mm_merchant") .. " over|r")
+						capRightFs:SetText(ns.Theme.PalHex("hexDanger", "ff453a") .. "STOP +" .. ns.FormatMoneyCompact(math.max(0, -margin), false, "mm_merchant") .. " over|r")
 						spotStroke = isLight and { 0.78, 0.11, 0.15, 0.88 } or { 1.00, 0.34, 0.30, 0.95 }
 						spotStrokeA = spotStroke[4]
 					elseif margin == 0 or margin < math.max(1, math.floor(cur.maxBuyUnit * 0.10)) then
@@ -17158,15 +17310,22 @@ do
 				if nextQty <= 0 then
 					table.remove(db.shoppingList, idx)
 				else
+					local prevMade = math.max(1, math.floor((tonumber(e.numMade) or 1) + 0.5))
+					local prevScale = (prevMade > 1) and math.max(1, tonumber(e.batches) or math.ceil(prevQty / prevMade)) or prevQty
+					local nextScale = (prevMade > 1) and math.ceil(nextQty / prevMade) or nextQty
 					e.qty = nextQty
 					if e.numMade and e.numMade > 0 then
 						e.batches = math.ceil(nextQty / math.max(1, e.numMade))
 					end
 					if type(e.demandList) == "table" then
-						local ratio = nextQty / prevQty
 						for _, item in ipairs(e.demandList) do
 							if type(item) == "table" and tonumber(item.qty) then
-								item.qty = math.max(1, math.floor((tonumber(item.qty) * ratio) + 0.5))
+								local bq = tonumber(item.baseQty)
+								if not bq or bq ~= bq or bq <= 0 then
+									bq = tonumber(item.qty) / prevScale
+									item.baseQty = bq
+								end
+								item.qty = math.max(1, math.floor((bq * nextScale) + 0.5))
 							end
 						end
 					end
@@ -17249,15 +17408,22 @@ do
 			local e = idx and db.shoppingList[idx]
 			if e then
 				local prevQty = math.max(1, math.floor((tonumber(e.qty) or 1) + 0.5))
+				local prevMade = math.max(1, math.floor((tonumber(e.numMade) or 1) + 0.5))
+				local prevScale = (prevMade > 1) and math.max(1, tonumber(e.batches) or math.ceil(prevQty / prevMade)) or prevQty
+				local nextScale = (prevMade > 1) and math.ceil(qty / prevMade) or qty
 				e.qty = qty
 				if e.numMade and e.numMade > 0 then
 					e.batches = math.ceil(qty / math.max(1, e.numMade))
 				end
 				if type(e.demandList) == "table" then
-					local ratio = qty / prevQty
 					for _, item in ipairs(e.demandList) do
 						if type(item) == "table" and tonumber(item.qty) then
-							item.qty = math.max(1, math.floor((tonumber(item.qty) * ratio) + 0.5))
+							local bq = tonumber(item.baseQty)
+							if not bq or bq ~= bq or bq <= 0 then
+								bq = tonumber(item.qty) / prevScale
+								item.baseQty = bq
+							end
+							item.qty = math.max(1, math.floor((bq * nextScale) + 0.5))
 						end
 					end
 				end
@@ -17290,8 +17456,9 @@ do
 		if n and n > 0 and n == math.floor(n) then return n end
 		return nil
 	end
-	local function cloneDemandList(src)
+	local function cloneDemandList(src, scaleDenom)
 		if isSecretVal(src) or isSecretTbl(src) or type(src) ~= "table" then return nil end
+		local denom = (type(scaleDenom) == "number" and scaleDenom > 0) and scaleDenom or 1
 		local out = {}
 		for _, d in ipairs(src) do
 			if not isSecretVal(d) and not isSecretTbl(d) then
@@ -17302,6 +17469,8 @@ do
 						local cp = cloneEntryShallow(d)
 						cp.itemID = did
 						cp.qty = dqty
+						local explicitBase = safeFiniteShopNum(d.baseQty, false)
+						cp.baseQty = (explicitBase and explicitBase > 0) and explicitBase or (dqty / denom)
 						out[#out + 1] = cp
 					end
 				else
@@ -17330,7 +17499,12 @@ do
 		end
 		if matched then
 			local curQty = safeFiniteShopNum(matched.qty, false) or 0
+			local mMade = math.max(1, math.floor((safeFiniteShopNum(matched.numMade, false) or 1) + 0.5))
 			matched.qty = curQty + qty
+			if matched.numMade and matched.numMade > 0 then
+				matched.batches = math.ceil(matched.qty / mMade)
+			end
+			local newScale = (mMade > 1) and math.max(1, math.ceil(matched.qty / mMade)) or math.max(1, matched.qty)
 			if not isSecretVal(entry.demandList) and not isSecretTbl(entry.demandList) and type(entry.demandList) == "table" and #entry.demandList > 0 then
 				if type(matched.demandList) ~= "table" then matched.demandList = {} end
 				for _, d in ipairs(entry.demandList) do
@@ -17348,10 +17522,13 @@ do
 							end
 							if existing then
 								existing.qty = (safeFiniteShopNum(existing.qty, false) or 0) + dqty
+								existing.baseQty = existing.qty / newScale
 							else
 								local cp = cloneEntryShallow(d)
 								cp.itemID = did
 								cp.qty = dqty
+								local explicitBase = safeFiniteShopNum(d.baseQty, false)
+								cp.baseQty = (explicitBase and explicitBase > 0) and explicitBase or (dqty / newScale)
 								matched.demandList[#matched.demandList + 1] = cp
 							end
 						end
@@ -17360,15 +17537,13 @@ do
 			elseif not isSecretVal(entry.reagents) and not isSecretTbl(entry.reagents) and entry.reagents then
 				matched.reagents = entry.reagents
 			end
-			local mMade = safeFiniteShopNum(matched.numMade, false)
-			if mMade and mMade > 0 then
-				matched.batches = math.ceil(matched.qty / math.max(1, mMade))
-			end
 		else
 			local made = math.max(1, safeFiniteShopNum(entry.numMade, false) or 1)
 			local rawBatches = safeFiniteShopNum(entry.batches, false)
 			local cleanID = safeShopIntID(entry.itemID)
 			local cleanSpellID = safeShopIntID(entry.spellID)
+			local initBatches = (rawBatches and rawBatches > 0) and math.ceil(rawBatches) or math.ceil(qty / made)
+			local initScale = (made > 1) and math.max(1, initBatches) or math.max(1, qty)
 			local copy = {
 				key = entryKey,
 				name = (not isSecretVal(entry.name) and type(entry.name) == "string") and entry.name or nil,
@@ -17377,12 +17552,12 @@ do
 				prof = (not isSecretVal(entry.prof) and type(entry.prof) == "string") and entry.prof or nil,
 				qty = qty,
 				numMade = made,
-				batches = (rawBatches and rawBatches > 0) and math.ceil(rawBatches) or math.ceil(qty / made),
+				batches = initBatches,
 				isBundle = not isSecretVal(entry.isBundle) and entry.isBundle == true,
 				asCraft = not isSecretVal(entry.asCraft) and entry.asCraft == true,
 				sourceLabel = (not isSecretVal(entry.sourceLabel) and type(entry.sourceLabel) == "string") and entry.sourceLabel or "Shopping",
 				reagents = (not isSecretVal(entry.reagents) and not isSecretTbl(entry.reagents)) and entry.reagents or nil,
-				demandList = cloneDemandList(entry.demandList),
+				demandList = cloneDemandList(entry.demandList, initScale),
 			}
 			list[#list + 1] = copy
 		end
@@ -17576,9 +17751,12 @@ do
 								end
 							end
 						else
-							if t.spellID then bySpell[t.spellID] = (bySpell[t.spellID] or 0) + cc end
-							local tid = t.itemID or t.outputItemID
-							if tid then byOut[tid] = (byOut[tid] or 0) + cc end
+							if t.spellID then
+								bySpell[t.spellID] = (bySpell[t.spellID] or 0) + cc
+							else
+								local tid = t.itemID or t.outputItemID
+								if tid then byOut[tid] = (byOut[tid] or 0) + cc end
+							end
 						end
 					end
 				end
@@ -17591,12 +17769,18 @@ do
 							local rec = ns.ResolveCraftingOrderRecipe and ns.ResolveCraftingOrderRecipe(q, profMapArg, false) or nil
 							local sp = (rec and rec.spellID) or q.spellID
 							local oid = (rec and rec.outputItemID) or q.outputItemID
-							local cc = (sp and bySpell[sp]) or (oid and byOut[oid]) or 0
-							if cc > 0 and rec then
-								if sp and bySpell[sp] then bySpell[sp] = 0 end
-								if oid and byOut[oid] then byOut[oid] = 0 end
+							local fromSpell = (sp and bySpell[sp] and bySpell[sp] > 0) and true or false
+							local avail = fromSpell and bySpell[sp] or ((oid and byOut[oid] and byOut[oid] > 0) and byOut[oid] or 0)
+							if avail > 0 and rec then
 								local made = math.max(1, tonumber(rec.numMade) or 1)
-								local adjQty = math.max(0, origQty - (cc * made))
+								local neededCrafts = math.ceil(origQty / made)
+								local usedCrafts = math.min(avail, neededCrafts)
+								if fromSpell then
+									bySpell[sp] = math.max(0, bySpell[sp] - usedCrafts)
+								elseif oid and byOut[oid] then
+									byOut[oid] = math.max(0, byOut[oid] - usedCrafts)
+								end
+								local adjQty = math.max(0, origQty - (usedCrafts * made))
 								local dedMats = {}
 								local rList = (type(q.reagentOverride) == "table" and #q.reagentOverride > 0) and q.reagentOverride or (rec.reagents or {})
 								for _, r in ipairs(rList) do
@@ -17604,7 +17788,7 @@ do
 										local rk = r.itemID or r[1] or (type(r.name) == "string" and r.name:lower())
 										local rq = tonumber(r.qty or r[2]) or 0
 										if rk and rq > 0 then
-											dedMats[rk] = (dedMats[rk] or 0) + rq * cc
+											dedMats[rk] = (dedMats[rk] or 0) + rq * usedCrafts
 										end
 									end
 								end
@@ -17618,7 +17802,7 @@ do
 								deductedMainList[#deductedMainList + 1] = {
 									spellID = sp,
 									outputItemID = oid,
-									completedCrafts = cc,
+									completedCrafts = usedCrafts,
 									origQty = origQty,
 									deductedReagents = dedMats,
 								}
@@ -17642,6 +17826,7 @@ do
 			subCraftMode = db.subCraftMode or "smart",
 			subCraftOverrides = db.subCraftOverrides,
 			ownedCounts = opts.ownedCounts or app.getShoppingOwnedCounts(db),
+			ownedCountsByID = opts.ownedCountsByID or app.getShoppingOwnedCountsByID(db),
 			deductOwned = (ownedMode ~= "none"),
 			ownedMode = ownedMode,
 			writRowsByID = opts.writRowsByID,
@@ -17657,8 +17842,11 @@ do
 				dedTotal[rk] = (dedTotal[rk] or 0) + rq
 			end
 			for _, dm in ipairs(deductedMainList) do
-				if dm.spellID then bySp[dm.spellID] = dm end
-				if dm.outputItemID then byOut[dm.outputItemID] = dm end
+				if dm.spellID then
+					bySp[dm.spellID] = dm
+				elseif dm.outputItemID then
+					byOut[dm.outputItemID] = dm
+				end
 				for rk, rq in pairs(dm.deductedReagents or {}) do
 					dedTotal[rk] = (dedTotal[rk] or 0) + rq
 				end
@@ -18086,8 +18274,16 @@ do
 		else
 			local preview = app.singleCraftShoppingPreview
 			if preview then
-				app.showSingleCraftShoppingPreview(preview.row, preview.units, preview.counts, preview.profMap,
-					preview.subCraftMode, preview.subCraftOverrides, preview.sourceTab)
+				local db = MerchantMasterDB or {}
+				app.showSingleCraftShoppingPreview(
+					preview.row,
+					preview.units,
+					nil,
+					(ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or preview.profMap,
+					db.subCraftMode or "smart",
+					db.subCraftOverrides,
+					preview.sourceTab
+				)
 			elseif app.activeShoppingRows then
 				app.setActiveShoppingList(app.rawUnifiedShoppingRows or app.activeShoppingRows, app.activeShoppingSummary, "Shopping List", app.activeShoppingSourceTab)
 			end
@@ -18128,6 +18324,22 @@ do
 
 	function app.buildSingleCraftShoppingRows(row, targetUnits, counts, profMap, subCraftMode, subCraftOverrides)
 		if not row or not row.craftBreakdown or #row.craftBreakdown == 0 then return {}, 0 end
+		local db = MerchantMasterDB or {}
+		local ownedMode = app.getShoppingOwnedMode(db)
+		local deductOwned = (ownedMode ~= "none")
+		local effSubCraftMode = subCraftMode or db.subCraftMode or "smart"
+		local effSubCraftOverrides = (subCraftOverrides ~= nil) and subCraftOverrides or db.subCraftOverrides
+		local effProfMap = profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
+		local effOwnedCounts, effOwnedCountsByID
+		if not deductOwned then
+			effOwnedCounts, effOwnedCountsByID = {}, {}
+		elseif counts == nil or counts == app._cachedOwnedCounts then
+			effOwnedCounts = app.getShoppingOwnedCounts(db)
+			effOwnedCountsByID = app.getShoppingOwnedCountsByID(db)
+		else
+			effOwnedCounts = counts
+			effOwnedCountsByID = nil
+		end
 		local qty = math.max(1, tonumber(targetUnits) or 1)
 		local batches = math.ceil(qty / math.max(1, row.numMade or 1))
 		local demand = {}
@@ -18142,10 +18354,13 @@ do
 		local ok, rows, spend, missing = pcall(function()
 			ns.BeginEval(app.getUIPriceBank and app.getUIPriceBank() or nil)
 			local preview, total, unpriced = ns.BuildShoppingListRows(demand, {
-				profMap = profMap,
-				subCraftMode = subCraftMode,
-				subCraftOverrides = subCraftOverrides,
-				ownedCounts = counts,
+				profMap = effProfMap,
+				subCraftMode = effSubCraftMode,
+				subCraftOverrides = effSubCraftOverrides,
+				ownedCounts = effOwnedCounts,
+				ownedCountsByID = effOwnedCountsByID,
+				deductOwned = deductOwned,
+				ownedMode = ownedMode,
 			})
 			ns.EndEval()
 			return preview, total, unpriced
@@ -22947,6 +23162,35 @@ local function isSameQuickLookTarget(kind, prevRow, nextRow)
 	return false
 end
 
+function ns.IsPerCraftCostRow(row)
+	if type(row) ~= "table" then return false end
+	if row.craftCostIsPerCraft ~= nil then return row.craftCostIsPerCraft == true end
+	if row._craftCostBasis == "per_unit" then return false end
+	return row.avgVendor ~= nil or row.avgDE ~= nil or row.moat ~= nil
+end
+
+function ns.ResolveRecipeBatchCraftCost(row, made)
+	if type(row) ~= "table" then return nil end
+	local m = math.max(1, tonumber(made or row.numMade or (row.recipe and row.recipe.numMade)) or 1)
+	if type(row.batchCraftCost) == "number" and row.batchCraftCost == row.batchCraftCost and row.batchCraftCost >= 0 then
+		return row.batchCraftCost
+	end
+	if type(row.craftBreakdown) == "table" and #row.craftBreakdown > 0 then
+		local sum, ok = 0, true
+		for i = 1, #row.craftBreakdown do
+			local line = row.craftBreakdown[i]
+			local lc = type(line) == "table" and tonumber(line.lineCost) or nil
+			if not lc or lc ~= lc or lc < 0 then ok = false; break end
+			sum = sum + lc
+		end
+		if ok then return sum end
+	end
+	local c = tonumber(row.craftCost)
+	if not c or c ~= c or c < 0 then return nil end
+	if ns.IsPerCraftCostRow(row) then return c end
+	return c * m
+end
+
 function app.buildRecipeQuickLookRow(d)
 	if not d then return end
 	d = d._orig or d
@@ -22995,7 +23239,7 @@ function app.buildRecipeQuickLookRow(d)
 	ql.icon = d.icon or (statsRow and statsRow.icon) or (ql.outputItemID and ns.ItemIcon(ql.outputItemID)) or (profInfo and profInfo.icon)
 	ql.prof = ql.prof or recipe.prof or profHint
 	ql.requiredSkill = d.requiredSkill or d.reqSkill or d.req or (statsRow and statsRow.requiredSkill) or recipe.skill
-	local made = math.max(1, tonumber(d.numMade or (statsRow and statsRow.numMade) or recipe.numMade) or 1)
+	local made = math.max(1, tonumber(d.numMade or d.recipeYield or (statsRow and statsRow.numMade) or recipe.numMade) or 1)
 	ql.numMade = made
 	ql.craftAbility = d.craftAbility or (statsRow and statsRow.craftAbility)
 	ql.sourceLabel = d.sourceLabel or (statsRow and statsRow.sourceLabel)
@@ -23011,16 +23255,41 @@ function app.buildRecipeQuickLookRow(d)
 	elseif statsRow and statsRow.listed ~= nil then
 		ql.listed = statsRow.listed
 	end
-	ql.unitAH = d.unitAH or d.ahPrice or d.targetPrice or (d.ev and d.ev.ahGrossUnit) or (statsRow and statsRow.unitAH)
+	local isPerCraftSource = (d.avgVendor ~= nil or d.avgDE ~= nil or d.moat ~= nil)
+		and d.craftCostIsPerCraft ~= false and d._craftCostBasis ~= "per_unit"
+	local isStockBookSource = (d._stockBook == true) or (d.profitPerUnitG ~= nil)
+		or (d.sellPriceC ~= nil) or (d.craftCostC ~= nil) or (app.activeTab == "stock_book")
+	if isStockBookSource then ql._stockBook = true end
+	local sbUnitAH = d.sellPriceC or (type(d.sellPriceG) == "number" and math.floor(d.sellPriceG * 10000 + 0.5) or nil)
+	ql.unitAH = d.unitAH or d.ahPrice or d.targetPrice or sbUnitAH or (d.ev and d.ev.ahGrossUnit) or (statsRow and statsRow.unitAH)
 	if d.ev then
 		-- RecipeStats.BuildQuickLook expects per-unit craftCost & profit (then multiplies by `made`).
 		local evUnitCraft = (type(d.ev.grossPerCraft) == "number") and (d.ev.grossPerCraft / made) or nil
 		local evUnitProfit = (type(d.profitCraft) == "number") and (d.profitCraft / made) or nil
 		ql.craftCost = (statsRow and statsRow.craftCost) or evUnitCraft
 		ql.profit = (statsRow and statsRow.profit ~= nil and statsRow.profit) or evUnitProfit
-	else
-		ql.craftCost = d.craftCost or (statsRow and statsRow.craftCost)
+		ql._craftCostBasis = "per_unit"
+		ql.craftCostIsPerCraft = false
+	elseif isPerCraftSource then
+		-- Vendor Crafter / Disenchant Crafter rows store per-craft (numMade*x) craftCost;
+		-- normalize craftCost to per-unit while preserving exact batchCraftCost & VC/DC metadata.
+		local rawBatchCost = (type(d.craftCost) == "number" and d.craftCost == d.craftCost) and d.craftCost or nil
+		ql.batchCraftCost = rawBatchCost
+		ql.craftCost = (rawBatchCost ~= nil) and (rawBatchCost / made) or (statsRow and statsRow.craftCost)
+		ql._craftCostBasis = "per_unit"
+		ql.craftCostIsPerCraft = false
 		ql.profit = (d.profit ~= nil and d.profit) or d.realizedProfit or (statsRow and statsRow.profit)
+	else
+		local sbCraft = d.craftCost or d.craftCostC or (type(d.craftCostG) == "number" and math.floor(d.craftCostG * 10000 + 0.5) or nil)
+		local sbProfit = (d.profit ~= nil and d.profit) or d.realizedProfit
+			or ((type(d.profitPerUnitG) == "number") and math.floor(d.profitPerUnitG * 10000 + (d.profitPerUnitG >= 0 and 0.5 or -0.5)) or nil)
+		ql.craftCost = sbCraft or (statsRow and statsRow.craftCost)
+		ql.profit = (sbProfit ~= nil and sbProfit) or (statsRow and statsRow.profit)
+		ql._craftCostBasis = "per_unit"
+		ql.craftCostIsPerCraft = false
+		if sbCraft ~= nil and d.craftBreakdown == nil and (not statsRow or sbCraft ~= statsRow.craftCost) then
+			ql.batchCraftCost = sbCraft * made
+		end
 	end
 	ql.salesPerDay = d.salesPerDay or d.dailySold or (statsRow and statsRow.salesPerDay)
 	if not ql.wowheadURL then
@@ -23068,6 +23337,18 @@ local function resolveQuickLookRow(kind, previous)
 		row = findQuickLookRow(kind, previous, app.lastSpreadRows)
 	elseif tab == "outliers" then
 		row = findQuickLookRow(kind, previous, app.lastOutlierRows)
+	elseif tab == "vendor_crafter" then
+		local vcRows = (app.vendorCrafterProvider and app.vendorCrafterProvider.GetRows and app.vendorCrafterProvider.GetRows())
+			or (app.ui and app.ui.vendorCrafterTable and app.ui.vendorCrafterTable._cachedRows)
+		row = findQuickLookRow(kind, previous, vcRows)
+	elseif tab == "disenchant_crafter" then
+		local dcRows = (app.disenchantCrafterProvider and app.disenchantCrafterProvider.GetRows and app.disenchantCrafterProvider.GetRows())
+			or (app.ui and app.ui.disenchantCrafterTable and app.ui.disenchantCrafterTable._cachedRows)
+		row = findQuickLookRow(kind, previous, dcRows)
+	elseif tab == "stock_book" then
+		local sbRows = (app.stockBookProvider and app.stockBookProvider.GetRows and app.stockBookProvider.GetRows())
+			or (app.ui and app.ui.stockBookView and app.ui.stockBookView._snapshot and app.ui.stockBookView._snapshot.rows)
+		row = findQuickLookRow(kind, previous, sbRows)
 	elseif tab == "prof_path" and ns.MP and ns.MP.app then
 		row = findQuickLookRow(kind, previous, ns.MP.app.lastVisiblePathSteps)
 	elseif tab == "prof_browse" and ns.MP and ns.MP.app then
@@ -23078,8 +23359,37 @@ local function resolveQuickLookRow(kind, previous)
 	end
 	local quickLookRow = app.buildRecipeQuickLookRow(row)
 	if quickLookRow then return quickLookRow end
-	if previous.recipe then return ns.RecipeStats.Get(previous.recipe, app.getRecipeStatsContext()) end
+	if previous.recipe then
+		local fresh = ns.RecipeStats and ns.RecipeStats.Get and ns.RecipeStats.Get(previous.recipe, app.getRecipeStatsContext())
+		if not fresh then return nil end
+		local needsPreserve = (previous.reagentBuyCaps ~= nil) or (previous.avgVendor ~= nil) or (previous.avgDE ~= nil)
+			or (previous.deEligible ~= nil) or (previous.moat ~= nil) or (previous._stockBook == true) or (tab == "stock_book")
+		if not needsPreserve then return fresh end
+		local copy = {}
+		for k, v in pairs(fresh) do copy[k] = v end
+		for _, field in ipairs({
+			"reagentBuyCaps", "moat", "moatScore", "moatTier",
+			"avgVendor", "minVendor", "maxVendor",
+			"deEligible", "deReason", "deLearnedCasts", "dePartialPrice",
+			"minDE", "avgDE", "avgDEBase", "avgDEAS", "maxDE",
+			"deBreakdown", "deOutcomes", "deSummary", "deIlvl", "deQuality",
+			"arcaneSalvager", "hasSalvagerBonus",
+			"avgProfit", "minProfit", "maxProfit", "marginPct",
+			"yieldMin", "yieldAvg", "yieldMax", "yieldSource", "isVariableYield", "effYield",
+		}) do
+			if previous[field] ~= nil then copy[field] = previous[field] end
+		end
+		if previous._stockBook == true or tab == "stock_book" then
+			copy._stockBook = true
+			if previous.profit ~= nil then copy.profit = previous.profit end
+		end
+		copy._craftCostBasis = "per_unit"
+		copy.craftCostIsPerCraft = false
+		copy._orig = previous._orig or previous
+		return copy
+	end
 end
+app.resolveQuickLookRow = resolveQuickLookRow
 
 function app.openQuickLook(kind, row, opts)
 	local anchor
@@ -23206,7 +23516,11 @@ local function normalizeDeepAnalysisSpec(targetSpec)
 	if not validKinds[spec.kind] then return nil end
 	if spec.kind == "recipe" then
 		local ctx = spec.context or (app.getRecipeStatsContext and app.getRecipeStatsContext()) or {}
-		if spec.row and not spec.row.recipe and app.buildRecipeQuickLookRow then
+		if spec.row and (spec.row.craftCostIsPerCraft == false or spec.row._craftCostBasis == "per_unit")
+			and type(spec.row._orig) == "table"
+			and (spec.row._orig.avgVendor ~= nil or spec.row._orig.avgDE ~= nil or spec.row._orig.moat ~= nil) then
+			spec.row = spec.row._orig
+		elseif spec.row and not spec.row.recipe and app.buildRecipeQuickLookRow then
 			local built = app.buildRecipeQuickLookRow(spec.row)
 			if built then spec.row = built end
 		end
@@ -23591,6 +23905,7 @@ do
 		end,
 		addQuickLookItem = function(...) return app.addQuickLookItem(...) end,
 		openDeepAnalysis = function(spec, ret) return app.openDeepAnalysis(spec, ret) end,
+		buildRecipeQuickLookRow = function(d) return app.buildRecipeQuickLookRow(d) end,
 		resolveQuickLookRow = resolveQuickLookRow,
 		isQuickLookRowHovered = isQuickLookRowHovered,
 		tryQuickLookChatLink = function(...) return app.tryQuickLookChatLink(...) end,
@@ -25165,14 +25480,28 @@ end)()
 		end
 		-- Then add top 12 cheapest candidate Crates/Writs + Reagents so runner-up combos also have exact multi-price ladders!
 		if (db.calcMode or "favor") == "favor" then
-			local rows = ns.BuildCrateRows({ crateMode = db.crateMode or "cheapest", profFilter = db.profFilter, unlockFilter = db.unlockFilter })
+			local rows = ns.BuildCrateRows({
+				crateMode = db.crateMode or "cheapest",
+				profFilter = db.profFilter,
+				unlockFilter = db.unlockFilter,
+				subCraftMode = db.subCraftMode or "smart",
+				subCraftOverrides = db.subCraftOverrides,
+			})
 			ns.SortRows(rows, "pricePerToken", true, "pricePerToken")
 			for i = 1, math.min(12, #rows) do
 				addID(rows[i].crateID)
 				addID(rows[i].reagentID)
 			end
 		elseif db.repSourceMode ~= "forged_only" then
-			local rows = ns.BuildWritRows({ writMode = db.writMode or "cheapest", profFilter = db.profFilter, unlockFilter = db.unlockFilter })
+			local rows = ns.BuildWritRows({
+				writMode = db.writMode or "cheapest",
+				profFilter = db.profFilter,
+				unlockFilter = db.unlockFilter,
+				subCraftMode = db.subCraftMode or "smart",
+				subCraftOverrides = db.subCraftOverrides,
+				zoneFilter = db.writZoneFilter or "all",
+				includeWritPouch = (db.includeWritPouch ~= false),
+			})
 			ns.SortRows(rows, "pricePerRep", true, "pricePerRep")
 			for i = 1, math.min(12, #rows) do
 				addID(rows[i].writID)
@@ -25305,7 +25634,7 @@ end)()
 				local d = self.data
 				if not d then return end
 				if d.search then
-					app.searchAH(d.search, d.qty, lookupID(d.search))
+					app.searchAH(d.search, d.qty, d.itemID or lookupID(d.search))
 				elseif d.toggle then
 					app.folded[d.toggle] = not app.folded[d.toggle] or nil
 					app.refresh()
@@ -25380,7 +25709,8 @@ end)()
 		r.linkHit:SetShown(data.link ~= nil)
 		local hlTex = r.GetHighlightTexture and r:GetHighlightTexture()
 		if hlTex then hlTex:SetShown(data.search ~= nil or data.toggle ~= nil) end
-		r.selected:SetShown(data.search ~= nil and app.wanted ~= nil and data.search == app.wanted.name)
+		r.selected:SetShown(data.search ~= nil and app.wanted ~= nil
+			and ((data.itemID and app.wanted.id and data.itemID == app.wanted.id) or data.search == app.wanted.name))
 	end
 
 	local bagLinearView = CreateScrollBoxListLinearView()
@@ -25451,11 +25781,17 @@ end)()
 	nextBtn:SetScript("OnClick", function()
 		if #app.queue == 0 then say("Nothing is missing."); return end
 		local current = 0
-		for i, name in ipairs(app.queue) do
-			if app.wanted and app.wanted.name == name then current = i end
+		for i, entry in ipairs(app.queue) do
+			local nm = type(entry) == "table" and entry.name or entry
+			local eid = type(entry) == "table" and entry.itemID or (app.queueItemIDs and app.queueItemIDs[nm])
+			if app.wanted and ((eid and app.wanted.id and eid == app.wanted.id) or app.wanted.name == nm) then
+				current = i
+			end
 		end
-		local targetName = app.queue[current % #app.queue + 1]
-		app.searchAH(targetName, nil, lookupID(targetName))
+		local nextEntry = app.queue[current % #app.queue + 1]
+		local targetName = type(nextEntry) == "table" and nextEntry.name or nextEntry
+		local targetID = type(nextEntry) == "table" and nextEntry.itemID or (app.queueItemIDs and app.queueItemIDs[targetName]) or lookupID(targetName)
+		app.searchAH(targetName, nil, targetID)
 	end)
 	app.ui.nextBtn = nextBtn
 	local bagsResetBtn = app.createResetFiltersButton(bagView, "bagsResetBtn", "resetBagsFilters")
@@ -25468,7 +25804,7 @@ end)()
 local function bagPriceText(b)
 	local p = b.price
 	if not p then
-		local id = lookupID(b.name)
+		local id = (b and tonumber(b.itemID) and tonumber(b.itemID) > 0 and math.floor(tonumber(b.itemID))) or lookupID(b.name)
 		local mkt = id and ns.GetItemMarketPrice(id)
 		if mkt then return moneyText(mkt * b.missing) end
 		return "|cffff5555" .. string.format("Missing %d", b.missing) .. "|r"
@@ -28182,12 +28518,14 @@ local function refreshPanelImpl()
 	local unifiedSyncOpts = {}
 
 	if app.activeTab == "bags" then
-		local counts = ownedCounts()
+		local counts, countsByID = ownedCounts(), ownedCountsByID()
 		local rows, ready = {}, 0
 		wipe(app.queue)
+		app.queueItemIDs = app.queueItemIDs or {}
+		wipe(app.queueItemIDs)
 		if #crates == 0 then rows[1] = { text = "No Waylaid Crate in your bags." } end
 		for c, crate in ipairs(crates) do
-			local ranked = rankBundles(crate.bundles, counts, crate.name)
+			local ranked = rankBundles(crate.bundles, counts, crate.name, countsByID)
 			local others = #ranked - 1
 			local open = not app.folded[crate.name]
 			rows[#rows + 1] = {
@@ -28204,8 +28542,11 @@ local function refreshPanelImpl()
 					if b.missing == 0 then
 						rows[#rows + 1] = { text = "|cff33ff33" .. bundleText(b) .. "|r", right = "|cff33ff33Ready to fill|r", indent = 20 }
 					else
-						rows[#rows + 1] = { text = text, indent = 20, search = b.name, right = bagPriceText(b), qty = i > 1 and b.missing or nil }
-						if i == 1 and not tContains(app.queue, b.name) then app.queue[#app.queue + 1] = b.name end
+						rows[#rows + 1] = { text = text, indent = 20, search = b.name, itemID = b.itemID, right = bagPriceText(b), qty = i > 1 and b.missing or nil }
+						if i == 1 and not tContains(app.queue, b.name) then
+							app.queue[#app.queue + 1] = b.name
+							if b.itemID then app.queueItemIDs[b.name] = b.itemID end
+						end
 					end
 				end
 			end
@@ -28294,8 +28635,16 @@ local function refreshPanelImpl()
 		if app.ui.walletProgressBar and app.ui.walletProgressBar.SetValue then
 			app.ui.walletProgressBar:SetValue(curTier / maxTier)
 		elseif app.ui.walletMeterFill and app.ui.walletMeterTrack then
-			local tw = math.max(120, tonumber(app.ui.walletMeterTrack.GetWidth and app.ui.walletMeterTrack:GetWidth()) or 172)
-			app.ui.walletMeterFill:SetWidth(math.max(4, math.floor(tw * (curTier / maxTier))))
+			if curTier <= 0 then
+				app.ui.walletMeterFill:SetWidth(0)
+				if app.ui.walletMeterFill.Hide then app.ui.walletMeterFill:Hide() end
+			else
+				local rawW = tonumber(app.ui.walletMeterTrack.GetWidth and app.ui.walletMeterTrack:GetWidth()) or 0
+				local tw = (rawW > 0) and rawW or 172
+				local fillW = math.max(1, math.min(tw, math.floor(tw * (curTier / maxTier) + 0.5)))
+				app.ui.walletMeterFill:SetWidth(fillW)
+				if app.ui.walletMeterFill.Show then app.ui.walletMeterFill:Show() end
+			end
 		end
 		if app.ui.walletRepSubFs then
 			app.ui.walletRepSubFs:SetText(string.format("%s / %s", formatComma(curTier), formatComma(maxTier)))
@@ -28311,6 +28660,7 @@ local function refreshPanelImpl()
 				unifiedSyncOpts.profMap = profMap
 				unifiedSyncOpts.repState = repState
 				unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
+				unifiedSyncOpts.ownedCountsByID = unifiedSyncOpts.ownedCountsByID or app.getShoppingOwnedCountsByID(MerchantMasterDB)
 				app.ensureShoppingListSynced(unifiedSyncOpts)
 			else
 				app.syncUnifiedShoppingList(unifiedSyncOpts)
@@ -29209,6 +29559,10 @@ local function refreshPanelImpl()
 			includeShippingLabel = db.includeShippingLabel,
 			includeWritPouch = (db.includeWritPouch ~= false),
 			zoneFilter = db.writZoneFilter or "all",
+			crateMode = db.crateMode or "cheapest",
+			writMode = db.writMode or "cheapest",
+			subCraftMode = subCraftMode,
+			subCraftOverrides = subCraftOverrides,
 		})
 
 		if app.ui.repStandingPill and app.ui.repStandingPill.SetVariant then
@@ -29350,7 +29704,8 @@ local function refreshPanelImpl()
 				crateMode = db.crateMode or "cheapest",
 				respectStock = (db.calcRespectStock ~= false),
 				useOwned = db.calcUseOwned,
-				ownedCounts = counts,
+				ownedCounts = db.calcUseOwned and counts or {},
+				ownedCountsByID = db.calcUseOwned and ownedCountsByID() or {},
 				profFilter = profFilter,
 				unlockFilter = unlockFilter,
 				subCraftMode = subCraftMode,
@@ -29417,7 +29772,8 @@ local function refreshPanelImpl()
 				unlockFilter = unlockFilter,
 				respectStock = (db.calcRespectStock ~= false),
 				useOwned = db.calcUseOwned,
-				ownedCounts = counts,
+				ownedCounts = db.calcUseOwned and counts or {},
+				ownedCountsByID = db.calcUseOwned and ownedCountsByID() or {},
 				subCraftMode = subCraftMode,
 				subCraftOverrides = subCraftOverrides,
 			})
@@ -29461,6 +29817,7 @@ local function refreshPanelImpl()
 			unifiedSyncOpts.profMap = unifiedSyncOpts.profMap or ns.GetPlayerProfessions()
 			unifiedSyncOpts.repState = unifiedSyncOpts.repState or ns.GetMerchantReputation()
 			unifiedSyncOpts.ownedCounts = unifiedSyncOpts.ownedCounts or app.getShoppingOwnedCounts(MerchantMasterDB)
+			unifiedSyncOpts.ownedCountsByID = unifiedSyncOpts.ownedCountsByID or app.getShoppingOwnedCountsByID(MerchantMasterDB)
 			app.ensureShoppingListSynced(unifiedSyncOpts)
 		else
 			app.syncUnifiedShoppingList(unifiedSyncOpts)
@@ -33902,8 +34259,9 @@ local function registerCrafterProvider(provider, cfg)
 	ctx[cfg.queueFn] = function(entries, opts) return app[cfg.queueFn](entries, opts) end
 	ctx.selectRecipe = function(itemID) app[cfg.selectedKey] = itemID end
 	ctx.openQuickLook = function(row, keepPinned, owner)
+		local qlRow = (row and app.buildRecipeQuickLookRow and app.buildRecipeQuickLookRow(row)) or row
 		return app.superListProvider and app.superListProvider.OpenQuickLook
-			and app.superListProvider.OpenQuickLook(row, keepPinned, row and row.recipe, { kind = "recipe", owner = owner })
+			and app.superListProvider.OpenQuickLook(qlRow, keepPinned, qlRow and qlRow.recipe, { kind = "recipe", owner = owner })
 	end
 	local view = provider.Create(mainArea, ctx)
 	app.ui[cfg.viewKey] = view

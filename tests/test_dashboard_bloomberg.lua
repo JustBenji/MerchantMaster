@@ -2441,24 +2441,32 @@ do
 		viewR3:ApplyTheme()
 	end
 
-	-- (3) Two-Phase Split Sparkline (White -> Green/Red) + Vertical Dashed Session Divider + 0 runtime allocs
+	-- (3) Two-Phase Split Sparkline (24h midnight divider: White -> Green/Red; multi-day: full directional, no fake divider) + 0 runtime allocs
 	do
-		-- Inject a multi-point series crossing baseline on the right half so both emerald and crimson right-half strokes render
+		-- Inject a 24h intraday series spanning local midnight so prior-day left renders white and today right renders emerald & crimson
 		local origPts = tile1._stock and tile1._stock.points
 		local origBase = tile1._stock and tile1._stock.baseline
+		local origRng = tile1._stock and tile1._stock._rangeKey
+		local dtCur = os.date("*t", BASE_NOW)
+		local midnightTs = os.time({ year = dtCur.year, month = dtCur.month, day = dtCur.day, hour = 0, min = 0, sec = 0 })
+		local vals12 = { 42000, 45000, 48000, 51000, 49000, 53000, 56000, 62000, 58000, 44000, 39000, 55000 }
+		local pts24Mid = {}
+		for i = 1, 12 do
+			local tsI = midnightTs + (i - 7) * 3600
+			pts24Mid[i] = { value = vals12[i], h = math.floor(tsI / 3600), ts = tsI }
+		end
 		if tile1._stock then
 			tile1._stock.baseline = 50000
-			tile1._stock.points = {
-				{ value = 42000 }, { value = 45000 }, { value = 48000 }, { value = 51000 },
-				{ value = 49000 }, { value = 53000 }, { value = 56000 }, { value = 62000 },
-				{ value = 58000 }, { value = 44000 }, { value = 39000 }, { value = 55000 },
-			}
+			tile1._stock._rangeKey = "24h"
+			tile1._stock.points = pts24Mid
 			BUI._Render.renderRail(ctxR3)
 		end
 
 		local bw = math.max(140, ctxR3.rail.body:GetWidth() or 200)
 		local sw = math.max(60, bw - 23)
-		local splitX = math.floor(sw * 0.52)
+		local splitX = BUI._H.findIntradayMidnightSplitX(pts24Mid, tile1._stock, sw)
+		check(splitX ~= nil and splitX > 10 and splitX < sw - 10,
+			"Round 3 Sparkline (UI-074): 24h intraday series crossing midnight computes real splitX (" .. tostring(splitX) .. ")")
 
 		check(type(tile1.vDivDots) == "table" and #tile1.vDivDots == 6,
 			"Round 3 Sparkline: tile.vDivDots pre-allocates 6 vertical divider dots")
@@ -2471,7 +2479,7 @@ do
 				check(dx == splitX, "Round 3 Sparkline: vDivDot #" .. d .. " x==" .. tostring(splitX) .. " (got " .. tostring(dx) .. ")")
 			end
 		end
-		check(shownVDiv == 6, "Round 3 Sparkline: all 6 vDivDots shown (got " .. tostring(shownVDiv) .. ")")
+		check(shownVDiv == 6, "Round 3 Sparkline: all 6 vDivDots shown on 24h midnight crossing (got " .. tostring(shownVDiv) .. ")")
 
 		local shownBase = 0
 		for d = 1, #tile1.baseDots do
@@ -2509,14 +2517,30 @@ do
 		check(totalShownSegs > 0 and totalShownSegs <= 64 and #tile1.linePool == 64,
 			"Round 3 Sparkline: rendered segments bounded <= 64 (shown=" .. tostring(totalShownSegs) .. ", pool=" .. tostring(#tile1.linePool) .. ")")
 		check(whiteLeftCount >= 4,
-			"Round 3 Sparkline Dark: prior-session left half renders crisp white segments (got " .. tostring(whiteLeftCount) .. ")")
+			"Round 3 Sparkline Dark: prior-day left half on 24h renders crisp white segments (got " .. tostring(whiteLeftCount) .. ")")
 		check(dirRightGreen >= 1 and dirRightRed >= 1,
-			"Round 3 Sparkline Dark: right half renders directional emerald & crimson segments (green="
+			"Round 3 Sparkline Dark: today right half on 24h renders directional emerald & crimson segments (green="
 			.. tostring(dirRightGreen) .. ", red=" .. tostring(dirRightRed) .. ")")
 
+		-- Multi-day (7d) hides vDivDots and draws full-width directional strokes (UI-074)
 		if tile1._stock then
+			local pts7d = {}
+			local d0 = math.floor(BASE_NOW / 86400) - 6
+			for i = 1, 7 do
+				pts7d[i] = { value = vals12[i + 5], d = d0 + i - 1 }
+			end
+			tile1._stock._rangeKey = "7d"
+			tile1._stock.points = pts7d
+			BUI._Render.renderRail(ctxR3)
+			local shownVDiv7d = 0
+			for d = 1, #tile1.vDivDots do
+				if tile1.vDivDots[d]:IsShown() then shownVDiv7d = shownVDiv7d + 1 end
+			end
+			check(shownVDiv7d == 0,
+				"Round 3 Sparkline (UI-074): 7d multi-day hides fake 52% vDivDots (got " .. tostring(shownVDiv7d) .. ")")
 			tile1._stock.points = origPts
 			tile1._stock.baseline = origBase
+			tile1._stock._rangeKey = origRng
 		end
 
 		-- Strict 0 runtime frame & region allocations across all 7 themes/skins
@@ -4040,11 +4064,16 @@ do
 			stC1.slideIndex = sIdx
 			BUI._Render.renderStage(ctxC1)
 			local sKind = origSlides[sIdx].kind or origSlides[sIdx].id
-			-- 0 volPool bars shown in "line" mode
+			-- UI-076 #3: PRICE & VOL renders bottom volume bars in Line mode too; other 3 slides keep 0 volPool clutter
 			local volShown = 0
 			for _, vb in ipairs(stg.volPool) do if vb:IsShown() then volShown = volShown + 1 end end
-			check(volShown == 0,
-				"Cycle 1 Stage Line (" .. tostring(sKind) .. "): 0 volPool bar clutter in line mode (got " .. tostring(volShown) .. ")")
+			if sKind == "vol_price" then
+				check(volShown >= 1,
+					"Cycle 1 Stage Line (vol_price / UI-076): renders bottom volPool volume bars in line mode (got " .. tostring(volShown) .. ")")
+			else
+				check(volShown == 0,
+					"Cycle 1 Stage Line (" .. tostring(sKind) .. "): 0 volPool bar clutter in line mode (got " .. tostring(volShown) .. ")")
+			end
 			if sKind == "craft_spread" then
 				local wickShown = 0
 				for _, wk in ipairs(stg.wickPool) do if wk:IsShown() then wickShown = wickShown + 1 end end
@@ -4568,7 +4597,7 @@ do
 			end
 			for _, vp in ipairs(c2Viewports) do
 				viewC2:Layout(vp.w, vp.h)
-				BUI._Render.renderSpotlightGraphSlot(sp.topGraph, pts, 105000, 180000, 100000, 110000, "1 Month", "line", pal, ct, true, false)
+				BUI._Render.renderSpotlightGraphSlot(sp.topGraph, pts, 105000, 110000, "1 Month", "line", pal, ct, true, false)
 				local slot = sp.topGraph
 				local cw = slot.frame:GetWidth()
 				local _, _, _, xEndOff = slot.xLabels[2]:GetPoint(1)
@@ -5594,6 +5623,663 @@ do
 	restoreMarketHooks()
 	viewP2:Hide()
 	hostP2:Hide()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Phase-3 Regression Checks: UI-047-Bloom, UI-050-Bloom, UI-054..058, UI-074..076
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBankP3, priceMapP3 = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMapP3)
+	local BH = BUI._H
+
+	-- UI-047-Bloom: post-rounding sign suppression, nearest-gold/silver carry promotion, no -0.0%/+0.0%
+	do
+		if Theme and Theme.ResetAllCurrencyConfig then Theme.ResetAllCurrencyConfig() end
+		check(BModel.FormatCopper(-0.3, true) == "0c", "UI-047-Bloom Model: -0.3 signed -> '0c' (got " .. tostring(BModel.FormatCopper(-0.3, true)) .. ")")
+		check(BModel.FormatCopper(0.3, true) == "0c", "UI-047-Bloom Model: +0.3 signed -> '0c' (got " .. tostring(BModel.FormatCopper(0.3, true)) .. ")")
+		check(BModel.FormatCopper(10006000) == "1,001g", "UI-047-Bloom Model: 1000g 60s -> '1,001g' (got " .. tostring(BModel.FormatCopper(10006000)) .. ")")
+		check(BModel.FormatCopper(9999950) == "1,000g", "UI-047-Bloom Model: 999g 99s 50c -> '1,000g' (got " .. tostring(BModel.FormatCopper(9999950)) .. ")")
+		check(BModel.FormatCopper(1050) == "11s", "UI-047-Bloom Model: 10s 50c -> '11s' (got " .. tostring(BModel.FormatCopper(1050)) .. ")")
+		check(BModel.FormatCopper(9950) == "1g", "UI-047-Bloom Model: 99s 50c -> '1g' (got " .. tostring(BModel.FormatCopper(9950)) .. ")")
+		check(BModel.FormatPct(-0.04) == "0.0%" and BModel.FormatPct(0.04) == "0.0%",
+			"UI-047-Bloom Model: FormatPct suppresses -0.0%/+0.0%")
+		check(BModel.FormatPct(-0.06) == "-0.1%" and BModel.FormatPct(0.06) == "+0.1%",
+			"UI-047-Bloom Model: FormatPct rounds tenths cleanly")
+
+		check(BH.formatCopper(-0.3, true) == "0c" and BH.formatCopper(0.3, true) == "0c",
+			"UI-047-Bloom UI: formatCopper suppresses -0c/+0c")
+		check(BH.formatCopper(9999950) == "1,000g" and BH.formatCopper(9950) == "1g" and BH.formatCopper(1050) == "11s",
+			"UI-047-Bloom UI: formatCopper rounds & carries cleanly")
+		check(BH.formatAxisCopper(-0.3) == "0c" and BH.formatAxisCopper(9999950) == "1,000g" and BH.formatAxisCopper(9950) == "1g",
+			"UI-047-Bloom UI: formatAxisCopper suppresses -0c and carries cleanly")
+		check(BH.formatPct(-0.04) == "0.0%" and BH.formatPct(0.04) == "0.0%",
+			"UI-047-Bloom UI: formatPct suppresses -0.0%/+0.0%")
+	end
+
+	-- UI-050-Bloom: Civil-day arithmetic (DST-safe shiftDayKey) + DST fall-back repeated hour disambiguation
+	do
+		check(BModel.ShiftDayKey("2026-10-25", -1) == "2026-10-24", "UI-050-Bloom: ShiftDayKey crosses fall-back day cleanly")
+		check(BModel.ShiftDayKey("2026-03-29", -1) == "2026-03-28", "UI-050-Bloom: ShiftDayKey crosses spring-forward day cleanly")
+		check(BModel.ShiftDayKey("2024-03-01", -1) == "2024-02-29", "UI-050-Bloom: ShiftDayKey handles leap year")
+
+		-- Simulate DST fall-back repeated hour "02" in fallback getAHSalesSummary (when DashboardBrief is nil)
+		local origBrief = ns.DashboardBrief
+		local origDate = _G.date
+		ns.DashboardBrief = nil
+		local dstNow = math.floor(BASE_NOW / 3600) * 3600
+		local hour2SlotA = dstNow - 3600
+		local hour2SlotB = dstNow
+		_G.date = function(fmt, t)
+			if fmt == "%H" and (t == hour2SlotA or t == hour2SlotB) then return "02" end
+			return origDate(fmt, t)
+		end
+		BModel.InvalidateCache()
+		local snapDst = BModel.BuildSnapshot(ECON, "24h", "all", nil, dstNow, { priceBank = priceBankP3 })
+		ns.DashboardBrief = origBrief
+		_G.date = origDate
+		local hBars = snapDst and snapDst.summary and snapDst.summary.hourlyBars or {}
+		local sawDup2 = false
+		local seenKeys = {}
+		local allUnique = true
+		for _, b in ipairs(hBars) do
+			local k = b.day
+			if not k or seenKeys[k] then allUnique = false end
+			if k then seenKeys[k] = true end
+			if type(k) == "string" and k:find("#2", 1, true)
+				and type(b.label) == "string" and b.label:find("#2", 1, true) then
+				sawDup2 = true
+			end
+		end
+		check(#hBars == 24 and allUnique and sawDup2,
+			"UI-050-Bloom: fallback 24h summary disambiguates DST repeated hour with '#2' (count=" .. tostring(#hBars) .. ", dup2=" .. tostring(sawDup2) .. ")")
+	end
+
+	-- UI-054: Series backfill bounds, spot append (not overwrite), curVol=0 clear, ResolveDowHour, openP==0 fallback, tr7 per-point source, hi/lo extremes, ahHistory 24h bucketing
+	do
+		local id54 = 770054
+		local curDay = math.floor(BASE_NOW / 86400)
+		local curHour = math.floor(BASE_NOW / 3600)
+		local origGetHm = ns.Pricing and ns.Pricing.GetItemHeatmap
+		local origGetHs = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+		local origGetTr7 = MS and MS.GetItemTrend7d
+		local origGetTr24 = MS and MS.GetItemTrend24h
+		local origResDow = ns.Pricing and ns.Pricing.ResolveDowHour
+		local origIsSnapSup = ns.Pricing and ns.Pricing.IsSnapshotSuppressed
+		local origCanon = ns.GetCanonicalItemPrice
+
+		-- (a) 14d/30d must NOT backfill from hm.daily[dow]; openP==0 falls back to openByDay; spot appends today without overwriting yesterday
+		_G.MerchantMasterDB.ahDaily[ECON][id54] = {
+			{ d = curDay - 1, minP = 48000, maxP = 55000, openP = 0, lastP = 50000, lastQ = 9, at = (curDay - 1) * 86400 + 64800 },
+		}
+		_G.MerchantMasterDB.ahSnapshots[ECON][id54] = {
+			(curDay - 1) * 86400 + 43200, 49000, 3,
+		}
+		ns.Pricing.GetItemHeatmap = function(id)
+			if id == id54 then
+				return {
+					daily = {
+						[1] = { avgPrice = 40000 }, [2] = { avgPrice = 41000 }, [3] = { avgPrice = 42000 },
+						[4] = { avgPrice = 43000 }, [5] = { avgPrice = 44000 }, [6] = { avgPrice = 45000 }, [7] = { avgPrice = 46000 },
+					},
+					hourly = { [0] = { avgPrice = 51000 }, [1] = { avgPrice = 52000 }, [15] = { avgPrice = 53000 } },
+					overall = { avgPrice = 45000 },
+				}
+			end
+			return origGetHm and origGetHm(id, ECON)
+		end
+		ns.Pricing.GetItemHeatStrip24h = function(id)
+			if id == id54 then return nil end
+			return origGetHs and origGetHs(id, ECON)
+		end
+		MS.GetItemTrend7d = function(id, ek, nTs)
+			if id == id54 then return nil end
+			return origGetTr7 and origGetTr7(id, ek, nTs)
+		end
+		MS.GetItemTrend24h = function(id, ek, nTs)
+			if id == id54 then return nil end
+			return origGetTr24 and origGetTr24(id, ek, nTs)
+		end
+		ns.GetCanonicalItemPrice = function(id, ek)
+			if id == id54 then return { price = 75000, listed = 0, source = "AH Scan" } end
+			return origCanon and origCanon(id, ek)
+		end
+		WL.Add({ kind = "item", itemID = id54, name = "UI054 Test Item" })
+		BModel.InvalidateCache()
+		local snap14 = BModel.BuildSnapshot(ECON, "14d", "all", "item:" .. id54, BASE_NOW, { priceBank = priceBankP3 })
+		local st54_14 = snap14.stocksByKey["item:" .. id54]
+		check(st54_14 ~= nil and #st54_14.points == 2
+			and st54_14.points[1].d == curDay - 1 and st54_14.points[1].value == 50000
+			and st54_14.points[1].open == 49000
+			and st54_14.points[2].d == curDay and st54_14.points[2].value == 75000
+			and st54_14.deltaPct ~= nil and st54_14.deltaPct > 40,
+			string.format("UI-054: 14d skips hm.daily backfill, openP==0 falls back to openByDay (49000), spot appends today without overwriting yesterday (n=%d, open=%s, deltaPct=%s)",
+				st54_14 and #st54_14.points or -1,
+				tostring(st54_14 and st54_14.points[1] and st54_14.points[1].open),
+				tostring(st54_14 and st54_14.deltaPct)))
+
+		-- (b) curVol == 0 clears stale current-day volume; hi/lo uses intra-day pt.high/pt.low (88000/42000)
+		_G.MerchantMasterDB.ahDaily[ECON][id54][2] = {
+			d = curDay, minP = 42000, maxP = 88000, openP = 60000, lastP = 70000, lastQ = 19, at = BASE_NOW - 120,
+		}
+		BModel.InvalidateCache()
+		local snapCur = BModel.BuildSnapshot(ECON, "14d", "all", "item:" .. id54, BASE_NOW, { priceBank = priceBankP3 })
+		local st54_cur = snapCur.stocksByKey["item:" .. id54]
+		check(st54_cur and st54_cur.points[#st54_cur.points].volume == 0
+			and st54_cur.hi == 88000 and st54_cur.lo == 42000,
+			string.format("UI-054: curVol==0 clears stale today volume & hi/lo capture intra-day extremes (vol=%s, hi=%s, lo=%s)",
+				tostring(st54_cur and st54_cur.points[#st54_cur.points] and st54_cur.points[#st54_cur.points].volume),
+				tostring(st54_cur and st54_cur.hi), tostring(st54_cur and st54_cur.lo)))
+
+		-- (c) tr7 "merged" respects pt.source == "snapshot" (and 7d skips hm.daily backfill when is24hFallback == true)
+		_G.MerchantMasterDB.ahDaily[ECON][id54] = nil
+		_G.MerchantMasterDB.ahSnapshots[ECON][id54] = nil
+		ns.Pricing.GetItemHeatmap = function(id)
+			if id == id54 then
+				return { is24hFallback = true, daily = { [1] = { avgPrice = 40000 }, [2] = { avgPrice = 41000 }, [3] = { avgPrice = 42000 }, [4] = { avgPrice = 43000 }, [5] = { avgPrice = 44000 }, [6] = { avgPrice = 45000 }, [7] = { avgPrice = 46000 } } }
+			end
+			return origGetHm and origGetHm(id, ECON)
+		end
+		MS.GetItemTrend7d = function(id, ek, nTs)
+			if id == id54 then
+				return {
+					source = "merged",
+					points = {
+						{ d = curDay - 2, price = 45000, qty = 5, source = "snapshot" },
+						{ d = curDay - 1, price = 52000, qty = 8, source = "live" },
+					},
+				}
+			end
+			return origGetTr7 and origGetTr7(id, ek, nTs)
+		end
+		BModel.InvalidateCache()
+		local snapMrg = BModel.BuildSnapshot(ECON, "7d", "all", "item:" .. id54, BASE_NOW, { priceBank = priceBankP3 })
+		local st54_mrg = snapMrg.stocksByKey["item:" .. id54]
+		check(st54_mrg and #st54_mrg.points == 3
+			and st54_mrg.points[1].d == curDay - 2 and st54_mrg.points[1].fromSnapshot == true
+			and st54_mrg.points[2].d == curDay - 1 and st54_mrg.points[2].fromSnapshot == false
+			and st54_mrg.points[3].d == curDay and st54_mrg.points[3].value == 75000,
+			"UI-054: 7d skips is24hFallback hm.daily backfill and tr7 merged tags per-point fromSnapshot from pt.source=='snapshot'")
+
+		-- (d) 24h fallback uses ResolveDowHour and skips hm.hourly when fallbackKind == "live_snapshots"
+		local resDowCalls = 0
+		ns.Pricing.ResolveDowHour = function(ts, spec)
+			resDowCalls = resDowCalls + 1
+			return 2, 15
+		end
+		ns.Pricing.GetItemHeatmap = function(id)
+			if id == id54 then
+				return { fallbackKind = "live_snapshots", hourly = { [15] = { avgPrice = 99999 } }, daily = { [2] = { avgPrice = 99999 } } }
+			end
+			return origGetHm and origGetHm(id, ECON)
+		end
+		_G.MerchantMasterDB.ahSnapshots[ECON][id54] = nil
+		_G.MerchantMasterDB.ahHistory = _G.MerchantMasterDB.ahHistory or {}
+		_G.MerchantMasterDB.ahHistory[ECON] = _G.MerchantMasterDB.ahHistory[ECON] or {}
+		local hBase = (curHour - 2) * 3600
+		_G.MerchantMasterDB.ahHistory[ECON][id54] = {
+			{ t = hBase + 100, p = 41000, q = 2 },
+			{ t = hBase + 900, p = 59000, q = 7 },
+			{ t = hBase + 1800, p = 47000, q = 4 },
+		}
+		BModel.InvalidateCache()
+		local snap24H = BModel.BuildSnapshot(ECON, "24h", "all", "item:" .. id54, BASE_NOW, { priceBank = priceBankP3 })
+		local st54_24 = snap24H.stocksByKey["item:" .. id54]
+		check(st54_24 and st54_24.trendSource == "ahHistory" and #st54_24.points == 2
+			and st54_24.points[1].open == 41000 and st54_24.points[1].high == 59000
+			and st54_24.points[1].low == 41000 and st54_24.points[1].close == 47000,
+			"UI-054: 24h skips live_snapshots hm.hourly and buckets same-hour ahHistory into 1 OHLC point")
+
+		-- Now without ahHistory and with real heatmap hourly -> verifies ResolveDowHour is called
+		_G.MerchantMasterDB.ahHistory[ECON][id54] = nil
+		ns.Pricing.GetItemHeatmap = function(id)
+			if id == id54 then
+				return { fallbackKind = "snapshot", hourly = { [15] = { avgPrice = 53000 } } }
+			end
+			return origGetHm and origGetHm(id, ECON)
+		end
+		resDowCalls = 0
+		BModel.InvalidateCache()
+		local snap24Hm = BModel.BuildSnapshot(ECON, "24h", "all", "item:" .. id54, BASE_NOW, { priceBank = priceBankP3 })
+		local st54_24hm = snap24Hm.stocksByKey["item:" .. id54]
+		check(resDowCalls > 0 and st54_24hm and #st54_24hm.points > 0 and st54_24hm.points[1].value == 53000,
+			"UI-054: 24h heatmap fallback resolves snapshot hour via Pricing.ResolveDowHour (calls=" .. tostring(resDowCalls) .. ")")
+
+		ns.Pricing.GetItemHeatmap = origGetHm
+		ns.Pricing.GetItemHeatStrip24h = origGetHs
+		MS.GetItemTrend7d = origGetTr7
+		MS.GetItemTrend24h = origGetTr24
+		ns.Pricing.ResolveDowHour = origResDow
+		ns.Pricing.IsSnapshotSuppressed = origIsSnapSup
+		ns.GetCanonicalItemPrice = origCanon
+		WL.Remove("item:" .. id54)
+		_G.MerchantMasterDB.ahDaily[ECON][id54] = nil
+		_G.MerchantMasterDB.ahSnapshots[ECON][id54] = nil
+	end
+
+	-- UI-055: Cross-economy isolation (0 active-only fallback calls; vendor vs econ price; DE econKey forwarding)
+	do
+		local otherEcon = "OtherRealm-Alliance"
+		local activeMktCalls, activeListCalls, activeRgCalls, activeSmartCalls = 0, 0, 0, 0
+		local deGotEcon, deGotCut = nil, nil
+		local origDetect = ns.DetectActiveEconomy
+		local origGetMkt = ns.GetItemMarketPrice
+		local origGetList = ns.GetNumListed
+		local origGetRg = ns.GetReagentUnitCost
+		local origSmart = ns.ComputeSmartCraftCost
+		local origDE = ns.GetItemDEBreakdown
+		local origVendorBuy = ns.GetVendorBuyPrice
+		local origCanon = ns.GetCanonicalItemPrice
+
+		ns.DetectActiveEconomy = function() return ECON end
+		ns.GetItemMarketPrice = function(...) activeMktCalls = activeMktCalls + 1; return 999999, "ActiveLeak" end
+		ns.GetNumListed = function(...) activeListCalls = activeListCalls + 1; return 999 end
+		ns.GetReagentUnitCost = function(...) activeRgCalls = activeRgCalls + 1; return 888888, "ActiveRgLeak", false end
+		ns.ComputeSmartCraftCost = function(...) activeSmartCalls = activeSmartCalls + 1; return 777777 end
+		ns.GetVendorBuyPrice = function(id) if id == 4304 then return 450 end return nil end
+		ns.GetCanonicalItemPrice = function(id, ek)
+			if ek == otherEcon then
+				if id == 10504 then return { price = 180000, listed = 4, source = "OtherSnap" } end
+				if id == 4304 then return { price = 900, listed = 20, source = "OtherSnap" } end
+			end
+			return nil
+		end
+		ns.GetItemDEBreakdown = function(id, link, applyCut, hintMeta, econOverride, cutOverride)
+			if id == 10504 then deGotEcon = econOverride; deGotCut = cutOverride end
+			return { netCopper = 12000, grossCopper = 13000 }
+		end
+		local origMeta = ns.DE_ITEM_META
+		ns.DE_ITEM_META = ns.DE_ITEM_META or {}
+		ns.DE_ITEM_META[10504] = { ilvl = 45, quality = 3, classID = 4 }
+		WL.Add({ kind = "recipe", spellID = 12622, itemID = 10504, name = "Green Lens" })
+		activeMktCalls, activeListCalls, activeRgCalls, activeSmartCalls = 0, 0, 0, 0
+		deGotEcon, deGotCut = nil, nil
+		BModel.InvalidateCache()
+		local snapOther = BModel.BuildSnapshot(otherEcon, "7d", "all", nil, BASE_NOW, { priceBank = priceBankP3 })
+		local stLensOther = snapOther.stocksByKey["recipe:12622"]
+		check(activeMktCalls == 0 and activeListCalls == 0 and activeRgCalls == 0 and activeSmartCalls == 0,
+			string.format("UI-055: cross-economy BuildSnapshot never touches active-econ fallbacks (mkt=%d list=%d rg=%d smart=%d)",
+				activeMktCalls, activeListCalls, activeRgCalls, activeSmartCalls))
+		check(deGotEcon == otherEcon and type(deGotCut) == "number",
+			"UI-055: GetItemDEBreakdown receives econKey='" .. tostring(deGotEcon) .. "' and cutRate=" .. tostring(deGotCut))
+		local sawVendor4304 = false
+		if stLensOther and type(stLensOther.reagentBreakdown) == "table" then
+			for _, b in ipairs(stLensOther.reagentBreakdown) do
+				if b.itemID == 4304 and b.unitCost == 450 and b.isVendor == true then sawVendor4304 = true end
+			end
+		end
+		check(sawVendor4304, "UI-055: cross-economy reagent cost picks cheaper vendor price (450 < 900) without active-econ leak")
+
+		ns.DetectActiveEconomy = origDetect
+		ns.GetItemMarketPrice = origGetMkt
+		ns.GetNumListed = origGetList
+		ns.GetReagentUnitCost = origGetRg
+		ns.ComputeSmartCraftCost = origSmart
+		ns.GetItemDEBreakdown = origDE
+		ns.GetVendorBuyPrice = origVendorBuy
+		ns.GetCanonicalItemPrice = origCanon
+		ns.DE_ITEM_META = origMeta
+		WL.Remove("recipe:12622")
+	end
+
+	-- UI-056: Ledger CRAFT nonCash/service filtering, AH_BUY nonCash kept, AH_SELL depositReturned, disjoint spell + no-spell craft sum
+	do
+		resetState(BASE_NOW)
+		seedCommonMarket(BASE_NOW)
+		installMarketHooks(priceMapP3)
+		local id56 = 10504
+		-- Real spell-tagged craft: 2x @ 1000c = 2000c
+		Store.Append({
+			time = BASE_NOW - 7200, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+			itemID = id56, qty = 2, unit = 1000, total = 0, cogs = 2000,
+			extra = { spellID = 12622, name = "Green Lens" },
+		})
+		-- Real spell-less craft: 3x @ 2000c = 6000c (should combine disjointly -> 5x @ 1600c)
+		Store.Append({
+			time = BASE_NOW - 7000, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+			itemID = id56, qty = 3, unit = 2000, total = 0, cogs = 6000,
+			extra = { name = "Green Lens" },
+		})
+		-- Excluded CRAFT rows: nonCash=true, serviceGroup non-empty, serviceSpell with nil itemID
+		Store.Append({
+			time = BASE_NOW - 6800, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+			itemID = id56, qty = 50, unit = 99999, total = 0, cogs = 4999950,
+			extra = { spellID = 12622, name = "Green Lens", nonCash = true },
+		})
+		Store.Append({
+			time = BASE_NOW - 6600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+			itemID = id56, qty = 40, unit = 99999, total = 0, cogs = 3999960,
+			extra = { spellID = 12622, name = "Green Lens", serviceGroup = "svc-grp-1" },
+		})
+		Store.Append({
+			time = BASE_NOW - 6400, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+			qty = 1, unit = 5000, total = 0, cogs = 5000,
+			extra = { name = "Enchant Service", serviceSpell = 7411 },
+		})
+		-- AH_BUY with nonCash=true MUST STILL COUNT (UI-056: never filter nonCash on AH_BUY)
+		Store.Append({
+			time = BASE_NOW - 6000, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+			itemID = 4304, qty = 10, unit = 700, total = -7000,
+			extra = { name = "Thick Leather", nonCash = true },
+		})
+		-- AH_SELL with gross==nil and depositReturned=500 -> reconstructed gross = (9500 - 500) + 500 = 9500; profit = (9500 - 500) - 1600 = 7400
+		Store.Append({
+			time = BASE_NOW - 5000, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+			itemID = id56, qty = 1, unit = 9500, total = 9500, cogs = 1600,
+			extra = { name = "Green Lens", fee = 500, depositReturned = 500 },
+		})
+		BModel.InvalidateCache()
+		local snap56 = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBankP3 })
+		local st56Lens = snap56.stocksByKey["recipe:12622"] or snap56.stocksByKey["item:10504"]
+		local st56Lth = snap56.stocksByKey["item:4304"]
+		check(st56Lens ~= nil and st56Lens.craftCount == 5 and st56Lens.ledgerAvgCraftCost == 1600,
+			string.format("UI-056: disjoint spell+nospell CRAFT sums cleanly and skips nonCash/service CRAFT (count=%s, avg=%s)",
+				tostring(st56Lens and st56Lens.craftCount), tostring(st56Lens and st56Lens.ledgerAvgCraftCost)))
+		check(st56Lth ~= nil and st56Lth.buyCount == 10,
+			"UI-056: AH_BUY with nonCash=true is retained (buyCount=" .. tostring(st56Lth and st56Lth.buyCount) .. ")")
+		check(snap56.stocksByKey["recipe:7411"] == nil, "UI-056: serviceSpell CRAFT without itemID is excluded")
+		check(st56Lens ~= nil and st56Lens.sellProfitSum == 7400,
+			"UI-056: AH_SELL gross fallback subtracts depositReturned -> sellProfitSum==7400 (got "
+			.. tostring(st56Lens and st56Lens.sellProfitSum) .. ")")
+	end
+
+	-- UI-057: ComputeSmartCraftCost, dynamic AH cut (15% neutral / 5% faction / 0% applyAHCut=false), vendor floor, headlines & Craft Spread tooltip
+	do
+		local origSmart = ns.ComputeSmartCraftCost
+		local origDynCut = ns.GetDynamicAHCut
+		local origVendorSell = ns.GetVendorSellPrice
+		local origApply = _G.MerchantMasterDB.applyAHCut
+		local origDetect = ns.DetectActiveEconomy
+		local smartCalls = 0
+		ns.DetectActiveEconomy = function() return "Normal-Neutral" end
+		ns.ComputeSmartCraftCost = function(rgs, nm, outId, opts)
+			smartCalls = smartCalls + 1
+			return 100000
+		end
+		ns.GetDynamicAHCut = function(ek)
+			if type(ek) == "string" and ek:lower():find("neutral", 1, true) then return 0.15 end
+			return 0.05
+		end
+		ns.GetVendorSellPrice = function(id)
+			if id == 10504 then return 120000 end -- Vendor sell (12g) > 130000 * 0.85 (110500)
+			return nil
+		end
+		local origCanon = ns.GetCanonicalItemPrice
+		ns.GetCanonicalItemPrice = function(id)
+			if id == 10504 then return { price = 130000, listed = 5, source = "AH Scan" } end
+			return origCanon and origCanon(id, "Normal-Neutral")
+		end
+		WL.Add({ kind = "recipe", spellID = 12622, itemID = 10504, name = "Green Lens" })
+		_G.MerchantMasterDB.applyAHCut = true
+		BModel.InvalidateCache()
+		local snapNeut = BModel.BuildSnapshot("Normal-Neutral", "7d", "all", nil, BASE_NOW, { priceBank = priceBankP3 })
+		local stNeut = snapNeut.stocksByKey["recipe:12622"]
+		check(smartCalls >= 1 and stNeut and stNeut.craftCost == 100000 and stNeut.netProfit == 20000,
+			string.format("UI-057: active-econ ComputeSmartCraftCost + 15%% neutral cut + vendorSell floor (calls=%d, craft=%s, profit=%s)",
+				smartCalls, tostring(stNeut and stNeut.craftCost), tostring(stNeut and stNeut.netProfit)))
+		-- Raise AH price so AH net beats vendor floor -> 200000 * 0.85 - 100000 = 70000
+		ns.GetCanonicalItemPrice = function(id)
+			if id == 10504 then return { price = 200000, listed = 5, source = "AH Scan" } end
+			return origCanon and origCanon(id, "Normal-Neutral")
+		end
+		BModel.InvalidateCache()
+		local snapNeut2 = BModel.BuildSnapshot("Normal-Neutral", "7d", "all", nil, BASE_NOW, { priceBank = priceBankP3 })
+		local stNeut2 = snapNeut2.stocksByKey["recipe:12622"]
+		check(stNeut2 and stNeut2.netProfit == 70000,
+			"UI-057: Neutral 15% AH cut yields 200000*0.85 - 100000 = 70000 (got " .. tostring(stNeut2 and stNeut2.netProfit) .. ")")
+		local hlNeut = BModel.BuildHeadlines(
+			snapNeut2.allStocks,
+			{ todaySalesCount = 2, todayProfit = 70000, rangeTotalProfit = 70000 },
+			"7d", 1, 1, false, "Normal-Neutral"
+		)
+		local saw15Pct = false
+		for _, h in ipairs(hlNeut) do
+			if type(h.detail) == "string" and h.detail:find("after 15%% cut") then saw15Pct = true end
+		end
+		check(saw15Pct, "UI-057: BuildHeadlines formats dynamic 'after 15% cut' on Neutral econ")
+		check(BH.getPricingSigSuffix("Normal-Neutral"):find("|0.1500", 1, true) ~= nil
+			and BH.getPricingSigSuffix("Normal-Horde"):find("|0.0500", 1, true) ~= nil,
+			"UI-057: getPricingSigSuffix forwards econKey to GetDynamicAHCut")
+
+		-- applyAHCut == false -> 0% cut (200000 - 100000 = 100000)
+		_G.MerchantMasterDB.applyAHCut = false
+		BModel.InvalidateCache()
+		local snapNoCut = BModel.BuildSnapshot("Normal-Neutral", "7d", "all", nil, BASE_NOW, { priceBank = priceBankP3 })
+		local stNoCut = snapNoCut.stocksByKey["recipe:12622"]
+		check(stNoCut and stNoCut.netProfit == 100000,
+			"UI-057: applyAHCut=false uses 0% cut -> 100000 profit (got " .. tostring(stNoCut and stNoCut.netProfit) .. ")")
+
+		-- Stage CRAFT SPREAD tooltip deducts AH cut & compares v2 vs Your Avg Craft Cost
+		_G.MerchantMasterDB.applyAHCut = true
+		local tipLines = {}
+		local origGT = _G.GameTooltip
+		_G.GameTooltip = {
+			SetOwner = function() tipLines = {} end,
+			ClearLines = function() tipLines = {} end,
+			AddLine = function(_, t) tipLines[#tipLines + 1] = tostring(t) end,
+			AddDoubleLine = function(_, l, r) tipLines[#tipLines + 1] = tostring(l) .. " :: " .. tostring(r) end,
+			Show = function() end,
+			Hide = function() end,
+		}
+		local fakeSlide = {
+			kind = "craft_spread", title = "Green Lens", rangeKey = "7d",
+			applyAHCut = true, ahCutRate = 0.15, netMult = 0.85, vendorSell = 0,
+			refValue = 90000, refLabel = "Your Avg Craft Cost",
+		}
+		BUI._Render.showStageTooltip(
+			{ state = { activeSlide = fakeSlide }, stage = {} },
+			{ _pt = { label = "10-05", value = 200000, value2 = 100000 } }
+		)
+		_G.GameTooltip = origGT
+		local sawNetSpread, sawVsCraft = false, false
+		for _, ln in ipairs(tipLines) do
+			if ln:find("Net Spread", 1, true) and ln:find("+7g", 1, true) then sawNetSpread = true end
+			if ln:find("Your Avg Craft Cost", 1, true) and ln:find("+11.1%", 1, true) then sawVsCraft = true end
+		end
+		check(sawNetSpread and sawVsCraft,
+			"UI-057: Stage CRAFT SPREAD tooltip shows AH-cut Net Spread (+7g) and compares Craft Cost (v2=10g) vs Avg Craft Cost (9g -> +11.1%)")
+
+		ns.ComputeSmartCraftCost = origSmart
+		ns.GetDynamicAHCut = origDynCut
+		ns.GetVendorSellPrice = origVendorSell
+		ns.GetCanonicalItemPrice = origCanon
+		ns.DetectActiveEconomy = origDetect
+		_G.MerchantMasterDB.applyAHCut = origApply
+		WL.Remove("recipe:12622")
+	end
+
+	-- UI-058: Weekday-less heatmap fallback ("Daily HH:00"), Reagents filter, Deals news filter, shared Wealth summary
+	do
+		local dailyTxt = BModel.FormatHeatmapSlot({ dow = 1, hour = 14, avgPrice = 20000, isSyntheticDow = true, hasDow = false })
+		local realDowTxt = BModel.FormatHeatmapSlot({ dow = 5, hour = 19, avgPrice = 50000, isSyntheticDow = false, hasDow = true })
+		check(dailyTxt:find("^Daily 14:00") ~= nil,
+			"UI-058: weekday-less fallback heatmap slot formats as 'Daily 14:00 (...)' (got " .. tostring(dailyTxt) .. ")")
+		check(realDowTxt:find("^Fri 19:00") ~= nil,
+			"UI-058: genuine HEAT24 header weekday preserved as 'Fri 19:00 (...)' (got " .. tostring(realDowTxt) .. ")")
+
+		-- Reagents filter excludes non-reagent consumable (buyCount=0, craftCount=0, not reagent)
+		local origItems = ns.ITEMS
+		ns.ITEMS = ns.ITEMS or {}
+		ns.ITEMS[888111] = { classID = 0 } -- Consumable, not reagent
+		ns.ITEMS[888222] = { classID = 7 } -- Trade Good
+		local flt = BModel.FilterStocks({
+			{ key = "item:888111", kind = "item", itemID = 888111, buyCount = 0, craftCount = 0, isReagent = false },
+			{ key = "item:888222", kind = "item", itemID = 888222, buyCount = 0, craftCount = 0, isReagent = true },
+			{ key = "item:888333", kind = "item", itemID = 888333, buyCount = 5, craftCount = 2, isReagent = false },
+		}, "reagents")
+		ns.ITEMS = origItems
+		check(#flt == 2 and flt[1].itemID == 888222 and flt[2].itemID == 888333,
+			"UI-058: Reagents filter excludes non-reagent consumable and keeps Trade Goods + bought mats (got " .. tostring(#flt) .. ")")
+
+		-- Shared Wealth summary & subtitle omits "(0.0%)" when wPct == nil and wDelta ~= 0
+		local wTot, wDel, wPct = BModel.ComputeWealthSummary(
+			{ latestTotal = 50000, points = { { value = 0 }, { value = 50000 } } },
+			{ { value = 0 }, { value = 50000 } }
+		)
+		check(wTot == 50000 and wDel == 50000 and wPct == nil,
+			"UI-058: ComputeWealthSummary yields nil pct when start=0, end=50000")
+		local origBriefW = ns.DashboardBrief
+		ns.DashboardBrief = {
+			BuildWealthChartSeries = function()
+				return { mode = "daily", latestTotal = 50000, points = { { day = "2026-10-01", value = 0 }, { day = "2026-10-02", value = 50000 } } }
+			end,
+			ComputeAHSalesSummary = function() return { rangeKey = "7d", dailyBars = {}, hourlyBars = {}, profitBars = {} } end,
+		}
+		BModel.InvalidateCache()
+		local snapW = BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBankP3 })
+		ns.DashboardBrief = origBriefW
+		local slW = snapW.slides and snapW.slides[2]
+		check(slW and snapW.kpis.netWorth == 50000 and snapW.kpis.netWorthDeltaCopper == 50000 and snapW.kpis.netWorthDeltaPct == nil
+			and type(slW.subtitle) == "string" and not slW.subtitle:find("(0.0%)", 1, true),
+			"UI-058: slideWealth & KPI share identical wealth math and omit bogus '(0.0%)' when start==0 (sub=" .. tostring(slW and slW.subtitle) .. ")")
+
+		-- News "deals" filter admits severity=="down" movers, excludes severity=="up" rallies & tip:watchlist
+		local hostNews = CreateFrame("Frame", "MMTestBloombergP3Host", UIParent)
+		hostNews:SetSize(1440, 820)
+		hostNews:Show()
+		local viewNews = BUI.Create(hostNews, { getEconKey = function() return ECON end, getPriceBank = function() return priceBankP3 end })
+		viewNews:Show()
+		viewNews:Layout(1440, 820)
+		viewNews:Refresh(true)
+		local ctxP3 = viewNews._ctx
+		ctxP3.state.newsFilter = "deals"
+		ctxP3.state.snap.headlines = {
+			{ id = "mover:down1", category = "movers", severity = "down", title = "Cheap Lotus", detail = "-20%" },
+			{ id = "mover:up1", category = "movers", severity = "up", title = "Spiked Ore", detail = "+35%" },
+			{ id = "tip:watchlist", category = "tips", severity = "info", title = "Add items", detail = "Tip" },
+			{ id = "deal_buy:ok1", category = "deals", severity = "down", title = "Deal Dip", detail = "-15%" },
+		}
+		BUI._Render.renderNews(ctxP3)
+		local shownIds = {}
+		for _, r in ipairs(ctxP3.news.rows) do
+			if r:IsShown() and r._story then shownIds[r._story.id] = true end
+		end
+		check(shownIds["mover:down1"] == true and shownIds["deal_buy:ok1"] == true
+			and shownIds["mover:up1"] == nil and shownIds["tip:watchlist"] == nil,
+			"UI-058: Deals news filter keeps dip movers & deals, excludes rallies & tip:watchlist")
+
+		-- UI-074 + UI-075 + UI-076 UI chart fixes on viewNews/ctxP3
+		-- (UI-074) Proportional X mapping for sparse days d = {100, 101, 106}
+		local sparsePts = {
+			{ d = 100, label = "10-01", value = 10000, high = 10500, low = 9500 },
+			{ d = 101, label = "10-02", value = 12000, high = 12500, low = 11500 },
+			{ d = 106, label = "10-07", value = 15000, high = 15500, low = 14500 },
+		}
+		local xsSparse = BH.computeTimeCoords(sparsePts, 10, 600, false)
+		check(xsSparse[1] == 10 and math.abs((xsSparse[2] - xsSparse[1]) - 100) < 0.01
+			and math.abs((xsSparse[3] - xsSparse[2]) - 500) < 0.01,
+			string.format("UI-074: computeTimeCoords maps sparse d={100,101,106} proportionally (dx1=%.1f, dx2=%.1f)",
+				xsSparse[2] - xsSparse[1], xsSparse[3] - xsSparse[2]))
+
+		-- (UI-075) AH PROFIT with non-zero refValue expands padT to 34 & negative profit pads minV downward
+		ctxP3.state.chartStyle = "candles"
+		ctxP3.state.slideIndex = 3
+		ctxP3.state.snap.slides[3] = {
+			id = "profit", kind = "profit", title = "AH PROFIT", subtitle = "7d",
+			refValue = 25000, refLabel = "7d Daily Avg",
+			points = {
+				{ d = 100, label = "10-01", value = -40000 },
+				{ d = 101, label = "10-02", value = 20000 },
+				{ d = 102, label = "10-03", value = -60000 },
+				{ d = 103, label = "10-04", value = 80000 },
+			},
+		}
+		BUI._Render.renderStage(ctxP3)
+		local yBotTxt = ctxP3.stage.yLabels[1]:GetText() or ""
+		check(ctxP3.stage._lastPadT == 34,
+			"UI-075: AH PROFIT with non-zero refValue expands padT to 34 (got " .. tostring(ctxP3.stage._lastPadT) .. ")")
+		check(yBotTxt ~= "-6g" and yBotTxt:sub(1, 1) == "-",
+			"UI-075: Negative AH PROFIT pads minV below -6g (bottom axis='" .. tostring(yBotTxt) .. "')")
+
+		-- (UI-076 #1) samplePoints bucket-aggregates OHLC + max volume
+		local manyPts = {}
+		for k = 1, 120 do
+			local spike = (k == 2) and 99000 or 10000
+			local dip = (k == 3) and 2000 or 10000
+			local volK = (k == 2) and 77 or 1
+			manyPts[k] = { d = k, label = "D" .. k, value = 10000, open = 10000, high = spike, low = dip, close = 10000, volume = volK }
+		end
+		local sampled = BH.samplePoints(manyPts, 20)
+		check(#sampled == 20 and sampled[1].high == 99000 and sampled[1].low == 2000 and sampled[1].volume == 77,
+			string.format("UI-076 #1: samplePoints preserves bucket OHLC extremes & max volume (n=%d, hi=%s, lo=%s, vol=%s)",
+				#sampled, tostring(sampled[1] and sampled[1].high), tostring(sampled[1] and sampled[1].low), tostring(sampled[1] and sampled[1].volume)))
+
+		-- (UI-076 #2 & #5) Flat Spotlight padding >= max(100, 5%) & duplicate mid label suppressed; narrow long X-labels zero overlap
+		local palP3 = BH.getPalette()
+		local ctP3 = BH.getChartTheme(palP3)
+		local flatBig = {
+			{ d = 100, label = "2026-10-01", value = 50000 },
+			{ d = 101, label = "2026-10-02", value = 50000 },
+			{ d = 102, label = "2026-10-03", value = 50000 },
+			{ d = 103, label = "2026-10-04", value = 50000 },
+		}
+		BUI._Render.renderSpotlightGraphSlot(ctxP3.spot.topGraph, flatBig, 50000, 50000, "1 Month", "line", palP3, ctP3, true, false)
+		local spHiTxt = ctxP3.spot.topGraph.hiFs:GetText()
+		local spLoTxt = ctxP3.spot.topGraph.loFs:GetText()
+		check(spHiTxt ~= spLoTxt and spHiTxt ~= "5g" and spLoTxt ~= "5g",
+			"UI-076 #2: flat Spotlight pads by >= max(100, 5%) instead of 10c (hi=" .. tostring(spHiTxt) .. ", lo=" .. tostring(spLoTxt) .. ")")
+		-- Trigger duplicate mid label on tiny range where hi/mid/lo round to same string if formatted identically
+		local flatTiny = {
+			{ d = 100, label = "2026-10-01", value = 50000000 },
+			{ d = 101, label = "2026-10-02", value = 50000001 },
+		}
+		BUI._Render.renderSpotlightGraphSlot(ctxP3.spot.topGraph, flatTiny, 50000000, 50000000, "1 Month", "line", palP3, ctP3, true, false)
+		local dupMidHidden = (not ctxP3.spot.topGraph.midFs:IsShown())
+			or (ctxP3.spot.topGraph.midFs:GetText() ~= ctxP3.spot.topGraph.hiFs:GetText()
+				and ctxP3.spot.topGraph.midFs:GetText() ~= ctxP3.spot.topGraph.loFs:GetText())
+		check(dupMidHidden, "UI-076 #2: Spotlight suppresses midFs/midPillBg when equal to hiText or loText")
+
+		-- (UI-076 #4 & #6) Stage Line mode ignores hidden candle wicks; hover hitboxes partition with 0 overlap; 24h tooltip uses "Hour Range (Lo - Hi)"
+		ctxP3.state.chartStyle = "line"
+		ctxP3.state.slideIndex = 1
+		ctxP3.state.snap.slides[1] = {
+			id = "vol_price", kind = "vol_price", title = "PRICE & VOL", subtitle = "24h", rangeKey = "24h",
+			points = {
+				{ h = 1000, label = "01:00", value = 100000, open = 100000, high = 9999999, low = 1000, close = 100000, volume = 5 },
+				{ h = 1001, label = "02:00", value = 105000, open = 100000, high = 105000, low = 100000, close = 105000, volume = 10 },
+				{ h = 1006, label = "07:00", value = 110000, open = 105000, high = 110000, low = 105000, close = 110000, volume = 8 },
+			},
+		}
+		BUI._Render.renderStage(ctxP3)
+		local lineTopY = ctxP3.stage.yLabels[3]:GetText() or ""
+		check(not lineTopY:find("999", 1, true),
+			"UI-076 #6: Stage Line mode Y-bounds ignore hidden candle wicks (topY='" .. tostring(lineTopY) .. "')")
+		-- Verify zero-overlap hover hitboxes across sparse timestamps h={1000,1001,1006}
+		local hbSpans = {}
+		for i = 1, 3 do
+			local hb = ctxP3.stage.hoverPool[i]
+			if hb and hb:IsShown() then
+				local _, _, _, lx = hb:GetPoint(1)
+				hbSpans[#hbSpans + 1] = { l = lx, r = lx + hb:GetWidth() }
+			end
+		end
+		check(#hbSpans == 3 and hbSpans[1].r <= hbSpans[2].l + 0.5 and hbSpans[2].r <= hbSpans[3].l + 0.5,
+			"UI-076 #6: Stage hover hitboxes partition sparse points at adjacent midpoints with 0 overlap")
+		-- 24h tooltip shows "Hour Range (Lo - Hi)"
+		local tip24 = {}
+		local origGT24 = _G.GameTooltip
+		_G.GameTooltip = {
+			SetOwner = function() tip24 = {} end,
+			ClearLines = function() tip24 = {} end,
+			AddLine = function(_, t) tip24[#tip24 + 1] = tostring(t) end,
+			AddDoubleLine = function(_, l, r) tip24[#tip24 + 1] = tostring(l) .. " :: " .. tostring(r) end,
+			Show = function() end,
+			Hide = function() end,
+		}
+		BUI._Render.showStageTooltip(ctxP3, ctxP3.stage.hoverPool[1])
+		_G.GameTooltip = origGT24
+		local sawHourRange = false
+		for _, ln in ipairs(tip24) do
+			if ln:find("Hour Range (Lo - Hi)", 1, true) then sawHourRange = true end
+		end
+		check(sawHourRange, "UI-076 #4: 24h Stage tooltip labels 'Hour Range (Lo - Hi)'")
+
+		viewNews:Hide()
+		hostNews:Hide()
+	end
+
+	restoreMarketHooks()
 end
 
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

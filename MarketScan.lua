@@ -116,6 +116,13 @@ local function dailyVelocity(point)
 	end
 end
 
+local function hourlyVelocity(point)
+	local seconds = safeNumber(point.scanSeconds) or 0
+	if seconds >= 900 and (safeNumber(point.scanPairs) or 0) >= 1 then
+		return (safeNumber(point.scanUnits) or 0) / math.max(seconds / 86400, 900 / 86400)
+	end
+end
+
 local function pruneDaily(buckets, day)
 	for i = #buckets, 1, -1 do
 		local bucket = tableValue(buckets[i])
@@ -1165,8 +1172,7 @@ local function trendResult(points, source, curDay, rawDayOffset)
 			currentPrice = point.price
 		end
 	end
-	local pct
-	if (#inRange == 7 or source == "snapshot" or source == "merged") and priceCount >= 2 then pct = (currentPrice - startPrice) / startPrice * 100 end
+	local pct = priceCount >= 2 and (currentPrice - startPrice) / startPrice * 100 or nil
 	local direction = "insufficient"
 	if pct then direction = pct > 0 and "up" or (pct < 0 and "down" or "flat") end
 	return { daysCollected = #inRange, hasFullWeek = #inRange >= 7, currentPrice = currentPrice,
@@ -1232,10 +1238,7 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 		end
 	end
 	if liveCount >= 7 then
-		local localResult = trendResult(points, source, curDay)
-		if localResult.trendPct ~= nil then
-			return localResult
-		end
+		return trendResult(points, source, curDay)
 	end
 	local snapAdded = 0
 	local snapSuppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
@@ -1288,10 +1291,20 @@ function MarketScan.GetItemTrend7d(itemID, econKey, nowOverride)
 		elseif not hasEconHist7d and type(ns.Pricing.GetItemHeatmap) == "function" then
 			local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
 			if ok and tableValue(hm) and tableValue(hm.daily) and hm.fallbackKind ~= "live_snapshots" then
+				local resolveDowHour = (type(ns.Pricing.ResolveDowHour) == "function") and ns.Pricing.ResolveDowHour or nil
 				for d = curDay - 6, curDay do
 					if not liveDays[d] then
 						-- Unix day 0 (1970-01-01) was Thursday (ISO dow=4 in Mon=1..Sun=7).
-						local dow = ((d + 3) % 7) + 1
+						local dow
+						if resolveDowHour then
+							local okTz, resolvedDow = pcall(resolveDowHour, d * 86400 + 43200, hm)
+							if okTz and safeNumber(resolvedDow) and resolvedDow >= 1 and resolvedDow <= 7 then
+								dow = resolvedDow
+							end
+						end
+						if not dow then
+							dow = ((d + 3) % 7) + 1
+						end
 						local dayRec = tableValue(hm.daily[dow])
 						local avgP = dayRec and safeNumber(dayRec.avgPrice)
 						if avgP and avgP > 0 then
@@ -1431,23 +1444,34 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 				end
 			end
 		elseif not hasEconHist24 then
-			local hourlyPrices, fallbackQty = nil, nil
+			local hourlyPrices, fallbackQty, stripSpec = nil, nil, nil
 			if type(ns.Pricing.GetItemHeatStrip24h) == "function" then
 				local ok, strip = pcall(ns.Pricing.GetItemHeatStrip24h, itemID, econKey)
 				if ok and tableValue(strip) and tableValue(strip.hourly) then
+					stripSpec = strip
 					hourlyPrices = strip.hourly
 					local sQ = safeNumber(strip.avgQty)
 					fallbackQty = (sQ and sQ > 0) and sQ or nil
 				end
 			end
-			local hmHourly = nil
+			local resolveDowHour = (type(ns.Pricing.ResolveDowHour) == "function") and ns.Pricing.ResolveDowHour or nil
+			local function resolveClockHour(ts, spec)
+				if resolveDowHour then
+					local okTz, _, hr = pcall(resolveDowHour, ts, spec)
+					if okTz and safeNumber(hr) and hr >= 0 and hr <= 23 then
+						return hr
+					end
+				end
+				return localClockHour(ts)
+			end
+			local hmHourly, hmSpec = nil, nil
 			local needHeatmap = false
 			if not hourlyPrices then
 				needHeatmap = true
 			else
 				for h = startHour, curHour do
 					if not hourSource[h] then
-						local p = safeNumber(hourlyPrices[localClockHour(h * 3600)])
+						local p = safeNumber(hourlyPrices[resolveClockHour(h * 3600, stripSpec)])
 						if not p or p <= 0 then needHeatmap = true; break end
 					end
 				end
@@ -1455,17 +1479,20 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 			if needHeatmap and type(ns.Pricing.GetItemHeatmap) == "function" then
 				local ok, hm = pcall(ns.Pricing.GetItemHeatmap, itemID, econKey)
 				if ok and tableValue(hm) and tableValue(hm.hourly) and hm.fallbackKind ~= "live_snapshots" then
+					hmSpec = hm
 					hmHourly = hm.hourly
 				end
 			end
 			if hourlyPrices or hmHourly then
+				local fallbackSpec = stripSpec or hmSpec
 				for h = startHour, curHour do
 					if not hourSource[h] then
-						local clockHour = localClockHour(h * 3600)
-						local p = hourlyPrices and safeNumber(hourlyPrices[clockHour])
+						local stripHour = resolveClockHour(h * 3600, stripSpec or fallbackSpec)
+						local p = hourlyPrices and safeNumber(hourlyPrices[stripHour])
 						local q = fallbackQty
 						if (not p or p <= 0) and hmHourly then
-							local hRec = tableValue(hmHourly[clockHour])
+							local hmHour = hmSpec and resolveClockHour(h * 3600, hmSpec) or stripHour
+							local hRec = tableValue(hmHourly[hmHour])
 							if hRec then
 								p = safeNumber(hRec.avgPrice)
 								local hQ = safeNumber(hRec.avgQty)
@@ -1487,27 +1514,54 @@ function MarketScan.GetItemTrend24h(itemID, econKey, nowOverride)
 	local raw = {}
 	for _, observation in pairs(byStamp) do raw[#raw + 1] = observation end
 	table.sort(raw, function(a, b) return a.stamp < b.stamp end)
-	local inRange, point, previous = {}, nil, nil
+	local inRange, point = {}, nil
+	local lastLiveObs, lastLivePoint = nil, nil
 	for _, observation in ipairs(raw) do
 		local hour = math.floor(observation.stamp / 3600)
 		if not point or point.h ~= hour then
 			point = { h = hour }
 			inRange[#inRange + 1] = point
 		end
-		if previous and not previous.fromSnapshot and not observation.fromSnapshot then
-			recordVelocity(point, observation.stamp - previous.stamp,
-				previous.price, observation.price, previous.qty, observation.qty)
+		if not observation.fromSnapshot then
+			if lastLiveObs then
+				local dt = observation.stamp - lastLiveObs.stamp
+				if dt >= 60 and dt <= 43200 then
+					local weight = observation.price > lastLiveObs.price and 1
+						or (observation.price == lastLiveObs.price and 0.55 or 0.20)
+					local dropUnits = math.max(0, lastLiveObs.qty - observation.qty) * weight
+					local prevHour = math.floor(lastLiveObs.stamp / 3600)
+					if prevHour == hour then
+						point.scanUnits = (safeNumber(point.scanUnits) or 0) + dropUnits
+						point.scanSeconds = (safeNumber(point.scanSeconds) or 0) + dt
+						point.scanPairs = (safeNumber(point.scanPairs) or 0) + 1
+					else
+						local dtPrev = ((prevHour + 1) * 3600) - lastLiveObs.stamp
+						if dtPrev > 0 and lastLivePoint then
+							lastLivePoint.scanUnits = (safeNumber(lastLivePoint.scanUnits) or 0) + dropUnits * (dtPrev / dt)
+							lastLivePoint.scanSeconds = (safeNumber(lastLivePoint.scanSeconds) or 0) + dtPrev
+							lastLivePoint.scanPairs = (safeNumber(lastLivePoint.scanPairs) or 0) + 1
+						end
+						local dtCur = observation.stamp - (hour * 3600)
+						if dtCur > 0 then
+							point.scanUnits = (safeNumber(point.scanUnits) or 0) + dropUnits * (dtCur / dt)
+							point.scanSeconds = (safeNumber(point.scanSeconds) or 0) + dtCur
+							point.scanPairs = (safeNumber(point.scanPairs) or 0) + 1
+						end
+					end
+				end
+			end
+			lastLiveObs = observation
+			lastLivePoint = point
 		end
 		point.at, point.qty, point.observedPrice = observation.stamp, observation.qty, observation.price
 		if observation.price > 0 then point.price = observation.price end
 		point.source = observation.fromSnapshot and "snapshot" or hourSource[hour]
-		previous = observation
 	end
 
 	local startPrice, currentPrice
 	local priceCount = 0
 	for _, hourly in ipairs(inRange) do
-		hourly.salesPerDay = dailyVelocity(hourly)
+		hourly.salesPerDay = hourlyVelocity(hourly)
 		hourly.scanUnits, hourly.scanSeconds, hourly.scanPairs = nil, nil, nil
 		if hourly.price then
 			priceCount = priceCount + 1
@@ -1558,7 +1612,7 @@ end
 
 local EMPTY_LOCAL_VELOCITY = { scanPairs = 0, confidence = "None" }
 
-function MarketScan.GetLocalVelocity(itemID, econKey)
+function MarketScan.GetLocalVelocity(itemID, econKey, nowOverride)
 	itemID = safeNumber(itemID)
 	if not itemID or itemID <= 0 or not readable(econKey) then return EMPTY_LOCAL_VELOCITY end
 	econKey = resolveQueryEconKey(econKey)
@@ -1571,7 +1625,7 @@ function MarketScan.GetLocalVelocity(itemID, econKey)
 	local result = { scanPairs = 0, confidence = "None" }
 	local last = ring[#ring]
 	result.latestQty = readable(last) and type(last) == "table" and safeNumber(last.q) or nil
-	local now, previous, totalDt, units, spanStart, spanEnd = safeNumber(time and time()), nil, 0, 0
+	local now, previous, totalDt, units, spanStart, spanEnd = safeNumber(nowOverride) or safeNumber(time and time()), nil, 0, 0
 	if not now then return result end
 	for _, r in ipairs(ring) do
 		if readable(r) and type(r) == "table" and safeNumber(r.t) and safeNumber(r.p) and safeNumber(r.q)
@@ -1980,7 +2034,7 @@ local function openWanted(updated, addedBatch)
 		local itemID = copy and copy.itemID or key and safeNumber(key.itemID)
 		local matches = itemID and itemID == w.itemID
 		if matches and w.suffixID and w.suffixID ~= 0 then
-			local rSuf = (copy and copy.itemSuffix) or (key and safeNumber(key.itemSuffix)) or 0
+			local rSuf = (copy and safeNumber(copy.itemSuffix, true)) or (key and safeNumber(key.itemSuffix, true)) or 0
 			matches = (rSuf == w.suffixID)
 		end
 		if wantedName and signature then
@@ -2008,7 +2062,7 @@ local function openWanted(updated, addedBatch)
 	end
 	local selected = bestResult or firstResult
 	local targetID = w.itemID or (selected and selected.itemKey.itemID)
-	local unrestricted = w.unrestricted and targetID
+	local unrestricted = w.unrestricted and targetID and not w.suffixID
 		and normalizedSearchName(w.name) == normalizedSearchName(itemSearchName(targetID))
 	local completeKeys = full == true and allKeysReadable
 	local absent = totalQty == 0
@@ -2629,7 +2683,8 @@ function app.searchAH(name, qty, itemID, opts)
 	invalidatePendingSearch()
 	opts = readable(opts) and type(opts) == "table" and opts or nil
 	local fromArmory = (opts and opts.fromArmory == true) and true or false
-	local suffixID = (opts and safeNumber(opts.suffixID)) and math.floor(opts.suffixID) or 0
+	local rawSuffix = opts and safeNumber(opts.suffixID, true)
+	local suffixID = rawSuffix and math.floor(rawSuffix) or 0
 	local fallbackName = (opts and readable(opts.fallbackName) and type(opts.fallbackName) == "string") and opts.fallbackName or nil
 	local origName = (readable(name) and type(name) == "string") and name or nil
 	if fromArmory then
@@ -5369,6 +5424,7 @@ local orderFlow = {
 			lastItemListings = nil,
 			postAllActive = false,
 			totalEarnedCopper = 0,
+			totalListedCopper = 0,
 			throttleBlockedAt = nil,
 			postSerial = 0,
 			searchSerial = 0,
@@ -5644,6 +5700,7 @@ do
 					items = clonePersistArray(sl.items),
 					activeIndex = tonumber(sl.activeIndex) or 1,
 					totalEarnedCopper = tonumber(sl.totalEarnedCopper) or 0,
+					totalListedCopper = tonumber(sl.totalListedCopper) or 0,
 				},
 			},
 		}
@@ -6335,11 +6392,11 @@ do
 				end
 			end
 			local db = tableValue(MerchantMasterDB)
-			local liveEntry = db and tableValue(db.liveVendorBuy) and db.liveVendorBuy[itemID]
-			if tableValue(liveEntry) then
-				local vn = liveEntry.vendorName or liveEntry.npcName
-				if type(vn) == "string" and vn ~= "" then
-					return vn, safeNumber(liveEntry.npcID)
+			local liveGlob = db and tableValue(db.liveVendorBuyGlobal) and tableValue(db.liveVendorBuyGlobal[itemID])
+			if liveGlob then
+				local vn = liveGlob.vendorName or liveGlob.npcName
+				if readable(vn) and type(vn) == "string" and vn ~= "" then
+					return vn, safeNumber(liveGlob.npcID)
 				end
 			end
 			if ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID] ~= nil then
@@ -6921,6 +6978,7 @@ do
 			lastItemListings = nil,
 			postAllActive = false,
 			totalEarnedCopper = 0,
+			totalListedCopper = 0,
 			throttleBlockedAt = nil,
 			postSerial = prevPostSer + 1,
 			searchSerial = prevSrchSer + 1,
@@ -7238,6 +7296,7 @@ do
 		sl.undercutMode = (sSl.undercutMode == "match" or sSl.undercutMode == "1c" or sSl.undercutMode == "1s" or sSl.undercutMode == "pct") and sSl.undercutMode or "match"
 		sl.undercutPct = math.max(0, math.min(50, tonumber(sSl.undercutPct) or 1))
 		sl.totalEarnedCopper = math.max(0, tonumber(sSl.totalEarnedCopper) or 0)
+		sl.totalListedCopper = math.max(0, tonumber(sSl.totalListedCopper) or 0)
 		sl.items = clonePersistArray(sSl.items, function(it)
 			it.totalQty = math.max(1, math.floor((tonumber(it.totalQty or it.needed) or 1) + 0.5))
 			it.needed = it.totalQty
@@ -7523,6 +7582,7 @@ do
 				remainingUnits = remainingUnits,
 				spentCopper = 0,
 				earnedCopper = tonumber(sl.totalEarnedCopper) or 0,
+				listedCopper = tonumber(sl.totalListedCopper) or 0,
 				remainingEstCopper = 0,
 				totalEstCopper = 0,
 				ahCount = ahCount,
@@ -7719,6 +7779,7 @@ do
 					undercutMode = st.sell.undercutMode,
 					undercutPct = st.sell.undercutPct,
 					totalEarnedCopper = st.sell.totalEarnedCopper,
+					totalListedCopper = st.sell.totalListedCopper,
 					notice = st.sell.notice,
 					noticeKind = st.sell.noticeKind,
 				} or nil,
@@ -8293,12 +8354,11 @@ do
 			end
 			local rem = oRec.totalNeeded
 			local idStr = tostring(oRec.itemID or oRec.name)
-			local bagsEntry = nil
 
 			local useBags = math.min(rem, bagsHave)
 			if useBags > 0 then
 				collectSeq = collectSeq + 1
-				bagsEntry = {
+				cItems[#cItems + 1] = {
 					_order = collectSeq,
 					key = idStr .. ":bags",
 					itemID = oRec.itemID,
@@ -8313,7 +8373,6 @@ do
 					status = "done",
 					provenance = cloneProvenanceList(oRec.provenance, useBags, oRec.totalNeeded),
 				}
-				cItems[#cItems + 1] = bagsEntry
 				rem = rem - useBags
 			end
 
@@ -8404,33 +8463,85 @@ do
 					if oKey and newOwnedUsedByKey[oKey] then
 						newOwnedUsedByKey[oKey] = math.max(0, newOwnedUsedByKey[oKey] - rem)
 					end
-					local existingAH = nil
-					for _, ahIt in ipairs(ahItems) do
-						if (oRec.itemID and ahIt.itemID == oRec.itemID) or (oRec.name and ahIt.name == oRec.name) then
-							existingAH = ahIt
-							break
+					local oNameLow = (type(oRec.name) == "string" and oRec.name ~= "") and oRec.name:lower() or nil
+					local defProv = cloneProvenanceList(oRec.provenance, rem, oRec.totalNeeded)
+					local isVendorDeficit = (oRec.itemID and ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[oRec.itemID] ~= nil) and true or false
+					if isVendorDeficit then
+						local existingV = nil
+						for _, vIt in ipairs(vItems) do
+							if (oRec.itemID and vIt.itemID == oRec.itemID)
+								or (oNameLow and type(vIt.name) == "string" and vIt.name:lower() == oNameLow) then
+								existingV = vIt
+								break
+							end
 						end
-					end
-					if existingAH then
-						existingAH.needed = (existingAH.needed or 0) + rem
-						existingAH.remaining = math.max(0, existingAH.needed - (existingAH.bought or 0))
-						existingAH.totalPrice = (existingAH.unitPrice or 0) * existingAH.remaining
+						if existingV then
+							existingV.needed = (existingV.needed or 0) + rem
+							existingV.remaining = math.max(0, existingV.needed - (existingV.bought or 0))
+							existingV.totalPrice = (existingV.unitPrice or 0) * existingV.remaining
+							existingV.provenance = existingV.provenance or {}
+							for _, p in ipairs(defProv) do
+								mergeProvenanceEntry(existingV.provenance, p.qty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
+							end
+						else
+							local vStatic = ns.VENDOR_REAGENTS[oRec.itemID]
+							local vUnit = (ns.GetVendorBuyPrice and safeNumber(ns.GetVendorBuyPrice(oRec.itemID, vStatic, true)))
+								or safeNumber(vStatic) or 0
+							local hint, npcID = OrderFlow.LookupVendorHint(oRec.itemID)
+							vItems[#vItems + 1] = {
+								itemID = oRec.itemID,
+								name = oRec.name,
+								needed = rem,
+								bought = 0,
+								remaining = rem,
+								unitPrice = vUnit,
+								liveUnit = nil,
+								totalPrice = vUnit * rem,
+								inStockHere = false,
+								merchantSlot = nil,
+								maxStack = nil,
+								stackCount = 1,
+								numAvailable = -1,
+								hasExtendedCost = false,
+								vendorHint = hint,
+								vendorNpcID = npcID,
+								status = "pending",
+								provenance = defProv,
+							}
+							if oRec.itemID and oRec.itemID > 0 and vBase[oRec.itemID] == nil then
+								vBase[oRec.itemID] = getLiveBagCount(oRec.itemID)
+							end
+						end
 					else
-						local deficitEntry = buildAHEntryFromTerm({
-							searchString = oRec.name,
-							isExact = true,
-							quantity = rem,
-							itemID = oRec.itemID,
-							provenance = cloneProvenanceList(oRec.provenance, rem, oRec.totalNeeded),
-						}, title)
-						if deficitEntry then
-							ahItems[#ahItems + 1] = deficitEntry
+						local existingAH = nil
+						for _, ahIt in ipairs(ahItems) do
+							if (oRec.itemID and ahIt.itemID == oRec.itemID)
+								or (oNameLow and type(ahIt.name) == "string" and ahIt.name:lower() == oNameLow) then
+								existingAH = ahIt
+								break
+							end
+						end
+						if existingAH then
+							existingAH.needed = (existingAH.needed or 0) + rem
+							existingAH.remaining = math.max(0, existingAH.needed - (existingAH.bought or 0))
+							existingAH.totalPrice = (existingAH.unitPrice or 0) * existingAH.remaining
+							existingAH.provenance = existingAH.provenance or {}
+							for _, p in ipairs(defProv) do
+								mergeProvenanceEntry(existingAH.provenance, p.qty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
+							end
+						else
+							local deficitEntry = buildAHEntryFromTerm({
+								searchString = oRec.name,
+								isExact = true,
+								quantity = rem,
+								itemID = oRec.itemID,
+								provenance = defProv,
+							}, title)
+							if deficitEntry then
+								ahItems[#ahItems + 1] = deficitEntry
+							end
 						end
 					end
-				elseif bagsEntry then
-					bagsEntry.needed = bagsEntry.needed + rem
-					bagsEntry.collected = bagsEntry.collected + rem
-					bagsEntry.availableHere = bagsEntry.needed
 				else
 					collectSeq = collectSeq + 1
 					cItems[#cItems + 1] = {
@@ -8718,9 +8829,11 @@ do
 						collectAllocatedByKey[k] = (collectAllocatedByKey[k] or 0) + keepRem
 						local keepSettled = math.min(keepRem, math.max(0, tonumber(oldMail.ahTransitSettled) or 0))
 						local mergedAH = nil
+						local oldMailNameLow = (type(oldMail.name) == "string" and oldMail.name ~= "") and oldMail.name:lower() or nil
 						for _, it in ipairs(cItems) do
 							if it.source == "mail" and it.mailFromAlt ~= true
-								and ((oldMail.itemID and it.itemID == oldMail.itemID) or (oldMail.name and it.name == oldMail.name)) then
+								and ((oldMail.itemID and it.itemID == oldMail.itemID)
+									or (oldMailNameLow and type(it.name) == "string" and it.name:lower() == oldMailNameLow)) then
 								mergedAH = it
 								break
 							end
@@ -8823,6 +8936,7 @@ do
 				sl.undercutMode = (prevSnap.sellMeta.undercutMode == "match" or prevSnap.sellMeta.undercutMode == "1c" or prevSnap.sellMeta.undercutMode == "1s" or prevSnap.sellMeta.undercutMode == "pct") and prevSnap.sellMeta.undercutMode or "match"
 				sl.undercutPct = tonumber(prevSnap.sellMeta.undercutPct) or 1
 				sl.totalEarnedCopper = tonumber(prevSnap.sellMeta.totalEarnedCopper) or 0
+				sl.totalListedCopper = tonumber(prevSnap.sellMeta.totalListedCopper) or 0
 				sl.notice = prevSnap.sellMeta.notice
 				sl.noticeKind = prevSnap.sellMeta.noticeKind or "info"
 			end
@@ -8936,25 +9050,30 @@ do
 				end
 				local skipCollectAH = (stageKey == "collect") and (it._createdByAH == true or (ownedMailCap ~= nil and ownedMailCap <= 0))
 				if not skipCollectAH and type(provList) == "table" and #provList > 0 then
+					local isSkipped = (it.status == "skipped")
 					local isDone, uPrice, neededTotal, doneCount
 					if stageKey == "craft" then
-						isDone = (it.status == "done" or it.status == "skipped" or (it.remainingCrafts or 0) <= 0)
+						local outPer = math.max(1, math.floor((tonumber(it.outputsPerCraft) or 1) + 0.5))
+						isDone = (it.status == "done" or isSkipped or (it.remainingCrafts or 0) <= 0)
 						uPrice = 0
-						neededTotal = it.neededCrafts or 1
-						doneCount = it.completedCrafts or 0
+						neededTotal = (tonumber(it.neededOutputs) and tonumber(it.neededOutputs) > 0)
+							and math.floor(tonumber(it.neededOutputs) + 0.5)
+							or ((it.neededCrafts or 1) * outPer)
+						doneCount = math.min(neededTotal, (it.completedCrafts or 0) * outPer)
 					elseif stageKey == "collect" then
 						uPrice = 0
 						neededTotal = ownedMailCap or (it.needed or 1)
 						doneCount = math.min(it.collected or 0, neededTotal)
-						isDone = (doneCount >= neededTotal) or (it.status == "done" or it.status == "skipped" or (it.remaining or 0) <= 0)
+						isDone = (doneCount >= neededTotal) or (it.status == "done" or isSkipped or (it.remaining or 0) <= 0)
 					else
-						isDone = (it.status == "done" or it.status == "skipped" or (it.remaining or 0) <= 0)
+						isDone = (it.status == "done" or isSkipped or (it.remaining or 0) <= 0)
 						uPrice = (it.liveUnit and it.liveUnit > 0) and it.liveUnit or (it.targetUnit or it.unitPrice or 0)
 						neededTotal = it.needed or 1
-						doneCount = it.bought or 0
+						doneCount = math.min(neededTotal, it.bought or 0)
 					end
 					local seenForItem = {}
 					local ownedRemCap = ownedMailCap
+					local remDoneCount = math.max(0, doneCount or 0)
 					for _, p in ipairs(provList) do
 						local tName = p.targetName or orderFlow.title or "Shopping List"
 						local sKind = p.sourceKind or "shopping"
@@ -8998,10 +9117,12 @@ do
 								priceDeltaPct = it.priceDeltaPct,
 							}
 							dest.totalUnits = dest.totalUnits + pQty
-							if isDone then
+							if isDone and not isSkipped then
 								dest.boughtUnits = dest.boughtUnits + pQty
-							elseif neededTotal > 0 and doneCount > 0 then
-								dest.boughtUnits = dest.boughtUnits + math.min(pQty, doneCount)
+							elseif neededTotal > 0 and remDoneCount > 0 then
+								local takeDone = math.min(pQty, remDoneCount)
+								dest.boughtUnits = dest.boughtUnits + takeDone
+								remDoneCount = math.max(0, remDoneCount - takeDone)
 							end
 							dest.estCopper = dest.estCopper + (uPrice * pQty)
 							local itemKey = stageKey .. ":" .. tostring(idx) .. ":" .. dKey
@@ -9712,6 +9833,7 @@ do
 			return bagMaxS, spare
 		end
 
+		local purchasedIDs = {}
 		for _, entry in ipairs(vis) do
 			if totalChunks >= 32 then break end
 			local item = entry.item
@@ -9787,6 +9909,7 @@ do
 						end
 						if boughtAny then
 							itemsPurchased = itemsPurchased + 1
+							if item.itemID then purchasedIDs[item.itemID] = true end
 						end
 					end
 				end
@@ -9794,7 +9917,7 @@ do
 		end
 
 		if itemsPurchased > 0 then
-			vSt.pendingBuy = { bulk = true, ts = (GetTime and GetTime()) or 0 }
+			vSt.pendingBuy = { bulk = true, itemIDs = purchasedIDs, ts = (GetTime and GetTime()) or 0 }
 			local suffix = ""
 			if skippedNoGold > 0 then suffix = " (stopped: not enough gold)"
 			elseif skippedBagsFull > 0 then suffix = " (stopped: bags full)" end
@@ -11654,11 +11777,13 @@ do
 					end
 					if it.purchasedFromAH then
 						g.purchasedFromAH = true
-						if it.source == "mail" then
+						if it.source == "mail" or it.source == "bags" then
 							local ahAdd = tonumber(it._ahAddedQty) or (it._createdByAH and tonumber(it.needed)) or tonumber(it.needed) or 0
 							g.ahAddedQty = g.ahAddedQty + math.max(0, math.min(tonumber(it.needed) or 0, ahAdd))
-							local rowSet = math.max(0, math.min(tonumber(it.remaining) or 0, tonumber(it._ahTransitSettled) or 0))
-							g.ahTransitSettled = g.ahTransitSettled + rowSet
+							if it.source == "mail" then
+								local rowSet = math.max(0, math.min(tonumber(it.remaining) or 0, tonumber(it._ahTransitSettled) or 0))
+								g.ahTransitSettled = g.ahTransitSettled + rowSet
+							end
 						end
 					end
 					if (it.remaining or 0) > 0 and not g.fallbackSource and it.source ~= "bags" then
@@ -11707,9 +11832,11 @@ do
 				inBagsDone = math.min(g.totalNeeded, math.max(g.alreadyCollected, bagsHave))
 			end
 			local rem = math.max(0, g.totalNeeded - inBagsDone)
-			local remAhAdded = math.min(rem, g.ahAddedQty or 0)
-			local remAhSettled = math.min(rem, g.ahTransitSettled or 0)
 			local pureCreatedByAH = (g.hasCreatedByAH and not g.hasBaseOwned) and true or nil
+			local baseOwnedQty = math.max(0, g.totalNeeded - (g.ahAddedQty or 0))
+			local bagsAhQty = math.min(g.ahAddedQty or 0, math.max(0, inBagsDone - baseOwnedQty))
+			local remAhAdded = math.min(rem, math.max(0, (g.ahAddedQty or 0) - bagsAhQty))
+			local remAhSettled = math.min(rem, g.ahTransitSettled or 0)
 
 			if inBagsDone > 0 then
 				seq = seq + 1
@@ -11727,6 +11854,9 @@ do
 					altLabel = nil,
 					availableHere = inBagsDone,
 					status = "done",
+					purchasedFromAH = (bagsAhQty > 0 or pureCreatedByAH) and true or nil,
+					_createdByAH = pureCreatedByAH,
+					_ahAddedQty = (bagsAhQty > 0) and bagsAhQty or nil,
 					provenance = cloneProvenanceList(g.provenance, inBagsDone, g.totalNeeded),
 				}
 			end
@@ -11929,6 +12059,31 @@ do
 		return true, sum
 	end
 
+	local function removeAHItemAdjustIndices(ah, removedIdx)
+		table.remove(ah.items, removedIdx)
+		if ah.directBuy and type(ah.directBuy.index) == "number" then
+			if ah.directBuy.index > removedIdx then
+				ah.directBuy.index = ah.directBuy.index - 1
+			elseif ah.directBuy.index == removedIdx then
+				ah.directBuy = nil
+			end
+		end
+		if ah.pendingExternalBid and type(ah.pendingExternalBid.index) == "number" then
+			if ah.pendingExternalBid.index > removedIdx then
+				ah.pendingExternalBid.index = ah.pendingExternalBid.index - 1
+			elseif ah.pendingExternalBid.index == removedIdx then
+				ah.pendingExternalBid = nil
+			end
+		end
+		if ah.pendingExternal and type(ah.pendingExternal.index) == "number" then
+			if ah.pendingExternal.index > removedIdx then
+				ah.pendingExternal.index = ah.pendingExternal.index - 1
+			elseif ah.pendingExternal.index == removedIdx then
+				ah.pendingExternal.index = nil
+			end
+		end
+	end
+
 	function OrderFlow.MoveAHItemToVendor(index)
 		local ah = orderFlow.stages and orderFlow.stages.ah
 		local vSt = orderFlow.stages and orderFlow.stages.vendor
@@ -11942,6 +12097,8 @@ do
 			CartBuyer.CancelDirectBuy(nil, { silent = true, cancelServer = true })
 		end
 		local moveQty = math.max(1, math.floor(tonumber(item.remaining) or 1))
+		local prevNeeded = math.max(moveQty, math.floor(tonumber(item.needed) or moveQty))
+		local movedProv = cloneProvenanceList(item.provenance, moveQty, prevNeeded)
 		local choice = (type(ns.GetVendorVsAHChoice) == "function") and ns.GetVendorVsAHChoice(item.itemID) or nil
 		local vPrice = (choice and choice.vendorUnit) or item.vendorUnitPrice or 0
 		local existingV = nil
@@ -11957,15 +12114,13 @@ do
 			if vPrice > 0 then
 				existingV.unitPrice = vPrice
 			end
-			existingV.totalPrice = (existingV.unitPrice or 0) * (existingV.needed or 0)
+			existingV.totalPrice = (existingV.unitPrice or 0) * (existingV.remaining or 0)
 			if existingV.remaining > 0 and existingV.status == "done" then
 				existingV.status = "pending"
 			end
-			for _, p in ipairs(item.provenance or {}) do
-				if type(p) == "table" then
-					existingV.provenance = existingV.provenance or {}
-					mergeProvenanceEntry(existingV.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
-				end
+			for _, p in ipairs(movedProv) do
+				existingV.provenance = existingV.provenance or {}
+				mergeProvenanceEntry(existingV.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
 			end
 		else
 			local hint, npcID = OrderFlow.LookupVendorHint(item.itemID)
@@ -11987,7 +12142,7 @@ do
 				vendorHint = hint,
 				vendorNpcID = npcID,
 				status = "pending",
-				provenance = cloneProvenanceList(item.provenance),
+				provenance = movedProv,
 			}
 			if item.itemID and item.itemID > 0 and vSt.baselineBagQty and vSt.baselineBagQty[item.itemID] == nil then
 				vSt.baselineBagQty[item.itemID] = getLiveBagCount(item.itemID)
@@ -11996,11 +12151,13 @@ do
 		if (item.bought or 0) > 0 then
 			item.needed = item.bought
 			item.remaining = 0
+			item.totalPrice = 0
 			item.status = "done"
+			item.provenance = cloneProvenanceList(item.provenance, item.bought, prevNeeded)
 			item.vendorCheaperAlert = nil
 			item.vendorOverpayCopper = nil
 		else
-			table.remove(ah.items, idx)
+			removeAHItemAdjustIndices(ah, idx)
 		end
 		local nextIdx = selectNextPendingAH(1)
 		if nextIdx then
@@ -12038,11 +12195,13 @@ do
 				local choice = ns.GetVendorVsAHChoice(vit.itemID, { liveAHUnit = liveOverride })
 				if choice.vendorUnit and choice.vendorUnit > 0 then
 					vit.unitPrice = choice.vendorUnit
-					vit.totalPrice = choice.vendorUnit * (vit.needed or 0)
+					vit.totalPrice = choice.vendorUnit * (vit.remaining or 0)
 				end
 				if choice.route == "ah" and choice.ahUnit and choice.ahUnit > 0
 					and choice.vendorUnit and choice.ahUnit < choice.vendorUnit then
 					local moveQty = math.max(1, math.floor(tonumber(vit.remaining) or 1))
+					local prevNeeded = math.max(moveQty, math.floor(tonumber(vit.needed) or moveQty))
+					local movedProv = cloneProvenanceList(vit.provenance, moveQty, prevNeeded)
 					local existingAH = nil
 					for _, ait in ipairs(ah.items) do
 						if ait.status ~= "skipped" and ((vit.itemID and ait.itemID == vit.itemID) or (vit.name and ait.name == vit.name)) then
@@ -12055,7 +12214,7 @@ do
 						existingAH.remaining = (existingAH.remaining or 0) + moveQty
 						existingAH.targetUnit = existingAH.targetUnit or choice.ahUnit
 						existingAH.unitPrice = choice.ahUnit
-						existingAH.totalPrice = choice.ahUnit * (existingAH.needed or 0)
+						existingAH.totalPrice = choice.ahUnit * (existingAH.remaining or 0)
 						if existingAH._baseMaxBuyUnit == nil and existingAH.maxBuyUnit and existingAH.maxBuyUnit > 0 then
 							existingAH._baseMaxBuyUnit = existingAH.maxBuyUnit
 						end
@@ -12064,11 +12223,9 @@ do
 						if existingAH.remaining > 0 and existingAH.status == "done" then
 							existingAH.status = "pending"
 						end
-						for _, p in ipairs(vit.provenance or {}) do
-							if type(p) == "table" then
-								existingAH.provenance = existingAH.provenance or {}
-								mergeProvenanceEntry(existingAH.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
-							end
+						for _, p in ipairs(movedProv) do
+							existingAH.provenance = existingAH.provenance or {}
+							mergeProvenanceEntry(existingAH.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
 						end
 					else
 						local entry = buildAHEntryFromTerm({
@@ -12078,7 +12235,7 @@ do
 							itemID = vit.itemID,
 							unitPrice = choice.ahUnit,
 							maxBuyUnit = choice.vendorUnit,
-							provenance = vit.provenance,
+							provenance = movedProv,
 						}, orderFlow.title)
 						if entry then
 							ah.items[#ah.items + 1] = entry
@@ -12087,7 +12244,9 @@ do
 					if (vit.bought or 0) > 0 then
 						vit.needed = vit.bought
 						vit.remaining = 0
+						vit.totalPrice = 0
 						vit.status = "done"
+						vit.provenance = cloneProvenanceList(vit.provenance, vit.bought, prevNeeded)
 					else
 						table.remove(vSt.items, iV)
 					end
@@ -12111,6 +12270,8 @@ do
 						CartBuyer.CancelDirectBuy(nil, { silent = true, cancelServer = true })
 					end
 					local moveQty = math.max(1, math.floor(tonumber(ait.remaining) or 1))
+					local prevNeeded = math.max(moveQty, math.floor(tonumber(ait.needed) or moveQty))
+					local movedProv = cloneProvenanceList(ait.provenance, moveQty, prevNeeded)
 					local vPrice = choice.vendorUnit or 0
 					local existingV = nil
 					for _, vit in ipairs(vSt.items) do
@@ -12123,15 +12284,13 @@ do
 						existingV.needed = (existingV.needed or 0) + moveQty
 						existingV.remaining = (existingV.remaining or 0) + moveQty
 						if vPrice > 0 then existingV.unitPrice = vPrice end
-						existingV.totalPrice = (existingV.unitPrice or 0) * (existingV.needed or 0)
+						existingV.totalPrice = (existingV.unitPrice or 0) * (existingV.remaining or 0)
 						if existingV.remaining > 0 and existingV.status == "done" then
 							existingV.status = "pending"
 						end
-						for _, p in ipairs(ait.provenance or {}) do
-							if type(p) == "table" then
-								existingV.provenance = existingV.provenance or {}
-								mergeProvenanceEntry(existingV.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
-							end
+						for _, p in ipairs(movedProv) do
+							existingV.provenance = existingV.provenance or {}
+							mergeProvenanceEntry(existingV.provenance, p.qty or moveQty, p.subCraftName, p.targetName, p.sourceKind, p.sourceLabel, p.subCraftItemID, p.targetItemID, p.subCraftProf)
 						end
 					else
 						local hint, npcID = OrderFlow.LookupVendorHint(ait.itemID)
@@ -12153,7 +12312,7 @@ do
 							vendorHint = hint,
 							vendorNpcID = npcID,
 							status = "pending",
-							provenance = cloneProvenanceList(ait.provenance),
+							provenance = movedProv,
 						}
 						if ait.itemID and ait.itemID > 0 and vSt.baselineBagQty and vSt.baselineBagQty[ait.itemID] == nil then
 							vSt.baselineBagQty[ait.itemID] = getLiveBagCount(ait.itemID)
@@ -12162,11 +12321,13 @@ do
 					if (ait.bought or 0) > 0 then
 						ait.needed = ait.bought
 						ait.remaining = 0
+						ait.totalPrice = 0
 						ait.status = "done"
+						ait.provenance = cloneProvenanceList(ait.provenance, ait.bought, prevNeeded)
 						ait.vendorCheaperAlert = nil
 						ait.vendorOverpayCopper = nil
 					else
-						table.remove(ah.items, iA)
+						removeAHItemAdjustIndices(ah, iA)
 					end
 					movedToVendor = movedToVendor + 1
 				else
@@ -12175,7 +12336,7 @@ do
 							ait.targetUnit = choice.ahUnit
 						end
 						ait.unitPrice = choice.ahUnit
-						ait.totalPrice = choice.ahUnit * (ait.needed or 0)
+						ait.totalPrice = choice.ahUnit * (ait.remaining or 0)
 						ait.liveUnit = choice.ahUnit
 					end
 					if choice and choice.isVendorItem and choice.vendorUnit and choice.vendorUnit > 0 then
@@ -12251,7 +12412,7 @@ do
 					local vp = ns.GetVendorBuyPrice(vit.itemID, ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[vit.itemID], true)
 					if vp and vp > 0 then
 						vit.unitPrice = vp
-						vit.totalPrice = vp * (vit.needed or 0)
+						vit.totalPrice = vp * (vit.remaining or 0)
 					end
 				end
 			end
@@ -13374,6 +13535,7 @@ do
 		if orderFlow.env.atVendor or vSt.pendingBuy ~= nil then
 			local vendorCompletedAny = false
 			local reconciledAny = false
+			local pb = vSt.pendingBuy
 			for _, it in ipairs(vSt.items or {}) do
 				if it.itemID and (it.remaining or 0) > 0 and it.status ~= "done" and it.status ~= "skipped" then
 					local liveQty = getLiveBagCount(it.itemID)
@@ -13384,15 +13546,19 @@ do
 						local delta = liveQty - base
 						vSt.baselineBagQty[it.itemID] = liveQty
 						local applied = math.min(it.remaining, delta)
-						local sc = math.max(1, math.floor(tonumber(it.stackCount) or 1))
-						local addSpent
-						if sc > 1 and (tonumber(it.packPrice) or 0) > 0 then
-							addSpent = math.ceil(delta / sc) * math.floor(tonumber(it.packPrice))
-						else
-							local unitC = (it.liveUnit and it.liveUnit > 0) and it.liveUnit or (it.unitPrice or 0)
-							addSpent = applied * unitC
+						local pbMatch = (type(pb) == "table") and (pb.itemID == it.itemID
+							or (pb.bulk == true and (type(pb.itemIDs) ~= "table" or pb.itemIDs[it.itemID] == true)))
+						if it.inStockHere == true or pbMatch then
+							local sc = math.max(1, math.floor(tonumber(it.stackCount) or 1))
+							local addSpent
+							if sc > 1 and (tonumber(it.packPrice) or 0) > 0 then
+								addSpent = math.ceil(delta / sc) * math.floor(tonumber(it.packPrice))
+							else
+								local unitC = (it.liveUnit and it.liveUnit > 0) and it.liveUnit or (it.unitPrice or 0)
+								addSpent = applied * unitC
+							end
+							vSt.spentCopper = (tonumber(vSt.spentCopper) or 0) + addSpent
 						end
-						vSt.spentCopper = (tonumber(vSt.spentCopper) or 0) + addSpent
 						it.bought = (it.bought or 0) + applied
 						it.remaining = math.max(0, (it.needed or 0) - it.bought)
 						it.totalPrice = (it.unitPrice or 0) * it.remaining
@@ -13772,19 +13938,23 @@ do
 		if origSpecies then
 			local tgtSpecies, tgtPetLvl = extractBattlePetInfo(targetLink)
 			if tgtSpecies and tgtSpecies ~= origSpecies then return false end
-			if tgtPetLvl and origPetLvl and origPetLvl > 0 and tgtPetLvl > 0 then
-				return origPetLvl == tgtPetLvl
+			local tKeyTbl = tableValue(targetKey)
+			local tKeySpecies = tKeyTbl and safeNumber(tKeyTbl.battlePetSpeciesID) or 0
+			if not tgtSpecies and tKeySpecies > 0 and tKeySpecies ~= origSpecies then
+				return false
 			end
-			if targetKey and safeNumber(targetKey.battlePetSpeciesID) and targetKey.battlePetSpeciesID > 0 then
-				return targetKey.battlePetSpeciesID == origSpecies
+			local effTgtLvl = (tgtPetLvl and tgtPetLvl > 0) and tgtPetLvl
+				or (tKeyTbl and safeNumber(tKeyTbl.itemLevel) or 0)
+			if origPetLvl and origPetLvl > 0 and effTgtLvl > 0 then
+				return origPetLvl == effTgtLvl
 			end
 			return true
 		end
 		if not tableValue(origKey) or not tableValue(targetKey) then return true end
 		local oLvl = safeNumber(origKey.itemLevel) or 0
 		local tLvl = safeNumber(targetKey.itemLevel) or 0
-		local oSuf = safeNumber(origKey.itemSuffix) or 0
-		local tSuf = safeNumber(targetKey.itemSuffix) or 0
+		local oSuf = safeNumber(origKey.itemSuffix, true) or 0
+		local tSuf = safeNumber(targetKey.itemSuffix, true) or 0
 		if oLvl > 0 and tLvl > 0 and oLvl ~= tLvl then return false end
 		if (oSuf ~= 0 or tSuf ~= 0) and oSuf ~= tSuf then return false end
 		return true
@@ -14645,11 +14815,16 @@ do
 		if qty <= 0 or effectiveUnitPrice <= 0 then return nil, nil end
 
 		local isVend, vendorPrice = OrderFlow.IsSellItemVendorable(it)
-		local netUnit = math.floor(effectiveUnitPrice * 0.95)
+		local cutRate = (type(ns.GetDynamicAHCut) == "function" and safeNumber(ns.GetDynamicAHCut(opts.econKey))) or 0.05
+		if cutRate < 0 or cutRate >= 1 then cutRate = 0.05 end
+		local netMult = 1 - cutRate
+		local cutPct = math.floor(cutRate * 100 + 0.5)
+		local netUnit = math.floor(effectiveUnitPrice * netMult + 1e-9)
 		if isVend and vendorPrice > 0
-			and ((vendorPrice * qty) > math.floor(effectiveUnitPrice * qty * 0.95) or vendorPrice > netUnit) then
+			and ((vendorPrice * qty) > math.floor(effectiveUnitPrice * qty * netMult + 1e-9) or vendorPrice > netUnit) then
 			return "below_vendor", string.format(
-				"Below vendor value! After 5%% AH cut you receive %s/ea, while a vendor pays %s/ea. Confirm to post anyway.",
+				"Below vendor value! After %d%% AH cut you receive %s/ea, while a vendor pays %s/ea. Confirm to post anyway.",
+				cutPct,
 				ns.FormatMoneyCompact(netUnit),
 				ns.FormatMoneyCompact(vendorPrice)
 			)
@@ -16591,7 +16766,7 @@ do
 			local isCommPost = (p.isCommodity == true) or (it.isCommodity == true)
 			local liveBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, isCommPost) or 0
 			if isCommPost then it.bidPrice = 0 end
-			sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (postedQty * (p.unitPrice or 0))
+			sl.totalListedCopper = (sl.totalListedCopper or 0) + (postedQty * (p.unitPrice or 0))
 			if p.beforeBags ~= nil then
 				it.soldQty = (it.soldQty or 0) + postedQty
 				local rawTotalBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, true, isCommPost) or 0
@@ -17126,7 +17301,7 @@ do
 				return false, "insufficient_gold"
 			end
 
-			local tolMax = math.floor(expectedTotal * 1.05)
+			local tolMax = math.max(expectedTotal + buyQty, math.ceil(expectedTotal * 1.05))
 			local capOrTolMax = maxCap and math.min(tolMax, math.floor(maxCap * buyQty)) or tolMax
 
 			if ns.AHChannel and ns.AHChannel.TryAcquire then
@@ -18135,7 +18310,7 @@ do
 						it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + applied), (it.soldQty or 0) + applied)
 						it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
 						it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true) or 0
-						sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (applied * (p.unitPrice or 0))
+						sl.totalListedCopper = (sl.totalListedCopper or 0) + (applied * (p.unitPrice or 0))
 						if it.remaining <= 0 then
 							it.status = "done"
 							it.postQty = 0
@@ -18199,7 +18374,7 @@ do
 							it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + applied), (it.soldQty or 0) + applied)
 							it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
 							it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true) or 0
-							sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (applied * (p.unitPrice or 0))
+							sl.totalListedCopper = (sl.totalListedCopper or 0) + (applied * (p.unitPrice or 0))
 							if it.remaining <= 0 then it.status = "done"; it.postQty = 0 end
 						end
 					end
@@ -18238,7 +18413,7 @@ do
 							it.soldQty = math.min(it.totalQty or ((it.soldQty or 0) + applied), (it.soldQty or 0) + applied)
 							it.remaining = math.max(0, (it.totalQty or 0) - it.soldQty)
 							it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true) or 0
-							sl.totalEarnedCopper = (sl.totalEarnedCopper or 0) + (applied * (p.unitPrice or 0))
+							sl.totalListedCopper = (sl.totalListedCopper or 0) + (applied * (p.unitPrice or 0))
 							if it.remaining <= 0 then it.status = "done"; it.postQty = 0 end
 						end
 					end
@@ -18479,33 +18654,90 @@ local function buildLiveMacroFallback(econOverride)
 	local isSentinel = (readable(econOverride) and type(econOverride) == "string"
 		and (econOverride:lower() == "auto" or econOverride:lower() == "tsm_alt" or econOverride:lower() == "region"))
 	local resolvedOverride = resolveQueryEconKey(econOverride)
+	local db = tableValue(MerchantMasterDB)
+	local pricesRoot = db and tableValue(db.ahPrices)
 	if (not isSentinel) and readable(econOverride) and type(econOverride) == "string" and econOverride ~= "" and resolvedOverride then
 		econKey = resolvedOverride
-		prices = MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" and MerchantMasterDB.ahPrices[econKey] or nil
-	elseif resolvedOverride and MerchantMasterDB and type(MerchantMasterDB.ahPrices) == "table" and MerchantMasterDB.ahPrices[resolvedOverride] then
+		prices = pricesRoot and tableValue(pricesRoot[econKey]) or nil
+	elseif resolvedOverride and pricesRoot and tableValue(pricesRoot[resolvedOverride]) then
 		econKey = resolvedOverride
-		prices = MerchantMasterDB.ahPrices[resolvedOverride]
+		prices = tableValue(pricesRoot[resolvedOverride])
 	else
 		prices, econKey = activeEconomyPrices()
 	end
 	local snapSuppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
-	local parsedSnap = (not snapSuppressed and ns.snapshotParsed and econKey) and ns.snapshotParsed[econKey] or nil
+	local parsedSnap = (not snapSuppressed and tableValue(ns.snapshotParsed) and econKey) and tableValue(ns.snapshotParsed[econKey]) or nil
+	local econDaily = (db and tableValue(db.ahDaily) and econKey) and tableValue(db.ahDaily[econKey]) or nil
+	local econLots = (db and tableValue(db.ahLots) and econKey) and tableValue(db.ahLots[econKey]) or nil
+	local querySnap = (not snapSuppressed and type(ns.QueryLocalSnapshot) == "function") and ns.QueryLocalSnapshot or nil
 	local segOrder = { "all", "equipment", "consumables", "bags", "herbs", "ores", "enchanting" }
 	local buckets = {}
 	for i = 1, #segOrder do
 		buckets[segOrder[i]] = { ratioSum = 0, ratioCount = 0, lots = 0, items = 0, latestAt = 0 }
 	end
 	local getSeg = ns.Pricing and ns.Pricing.GetItemSegmentKey
-	local getHist = ns.GetItemHistoricalPrice or (ns.Pricing and ns.Pricing.GetItemHistoricalPrice)
+	local fallbackNow = (time and safeNumber(time())) or 0
+	local function resolveDailyPriorMean(id, refTs)
+		if not econDaily then return nil end
+		local bucketsD = MarketScan.ReadDaily(econDaily[id])
+		if type(bucketsD) ~= "table" or #bucketsD == 0 then return nil end
+		local curD = math.floor((((refTs and refTs > 0) and refTs or fallbackNow)) / 86400)
+		local priorSum, priorCnt = 0, 0
+		local anySum, anyCnt = 0, 0
+		for j = 1, #bucketsD do
+			local dbk = tableValue(bucketsD[j])
+			local bp = dbk and (safeNumber(dbk.lastP) or safeNumber(dbk.minP))
+			local bd = dbk and safeNumber(dbk.d)
+			if bp and bp > 0 then
+				anySum, anyCnt = anySum + bp, anyCnt + 1
+				if bd and curD > 0 and bd < curD then
+					priorSum, priorCnt = priorSum + bp, priorCnt + 1
+				end
+			end
+		end
+		if priorCnt > 0 then return priorSum / priorCnt end
+		if anyCnt > 0 then return anySum / anyCnt end
+		return nil
+	end
 	local function addItem(id, p, qty, ts, baseRef, numAuctions)
 		if not p or p <= 0 or not qty or qty <= 0 then return end
 		local seg = getSeg and getSeg(id) or "all"
 		local bAll = buckets.all
 		local bSeg = (seg ~= "all") and buckets[seg] or nil
-		local ref = (baseRef and baseRef > 0) and baseRef or (getHist and getHist(id, econKey)) or p
+		local ref = (baseRef and baseRef > 0) and baseRef or nil
+		local snapNumAuc = nil
+		if querySnap then
+			local okS, snapVal, snapRec = pcall(querySnap, id, econKey)
+			if okS then
+				local sRec = tableValue(snapRec)
+				if not ref then
+					ref = (sRec and (safeNumber(sRec.historical) or safeNumber(sRec.marketValue))) or safeNumber(snapVal)
+				end
+				if sRec then
+					snapNumAuc = safeNumber(sRec.numAuctions)
+				end
+			end
+		end
+		if not ref or ref <= 0 then
+			ref = resolveDailyPriorMean(id, ts) or p
+		end
 		local ratio = (ref and ref > 0) and (p / ref) or 1.0
 		if ratio < 0.25 then ratio = 0.25 elseif ratio > 4.0 then ratio = 4.0 end
-		local lotCnt = (tonumber(numAuctions) and tonumber(numAuctions) > 0) and tonumber(numAuctions) or 1
+		local lotCnt = safeNumber(numAuctions)
+		if lotCnt and lotCnt > 0 then
+			lotCnt = math.floor(lotCnt)
+		else
+			lotCnt = nil
+			local lRec = econLots and tableValue(econLots[id])
+			local lTbl = lRec and tableValue(lRec.lots)
+			if lTbl and #lTbl > 0 then
+				lotCnt = #lTbl
+			elseif snapNumAuc and snapNumAuc > 0 then
+				lotCnt = math.floor(snapNumAuc)
+			else
+				lotCnt = math.max(1, math.floor(qty))
+			end
+		end
 		bAll.ratioSum = bAll.ratioSum + ratio
 		bAll.ratioCount = bAll.ratioCount + 1
 		bAll.lots = bAll.lots + lotCnt
@@ -18519,67 +18751,100 @@ local function buildLiveMacroFallback(econOverride)
 			if ts and ts > bSeg.latestAt then bSeg.latestAt = ts end
 		end
 	end
-	if type(prices) == "table" then
+	if tableValue(prices) then
 		for id, rec in pairs(prices) do
-			if type(id) == "number" and type(rec) == "table" then
-				local p = tonumber(rec.price) or tonumber(rec.minBuyout) or tonumber(rec.lastPrice) or tonumber(rec.lastPositive)
-				local q = tonumber(rec.qty) or (p and 1 or 0)
-				local ts = tonumber(rec.updatedAt) or tonumber(rec.at) or 0
-				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue), rec.numAuctions)
+			if safeNumber(id) and tableValue(rec) and not (readable(rec.absent) and rec.absent == true) then
+				local p = safeNumber(rec.price) or safeNumber(rec.minBuyout) or safeNumber(rec.lastPrice) or safeNumber(rec.lastPositive)
+				local q = safeNumber(rec.qty)
+				if q == nil and p and p > 0 then q = 1 end
+				local ts = safeNumber(rec.updatedAt) or safeNumber(rec.at) or 0
+				local baseRef = safeNumber(rec.historical) or safeNumber(rec.marketValue)
+				addItem(id, p, q, ts, baseRef, safeNumber(rec.numAuctions))
 			end
 		end
 	end
-	if buckets.all.items == 0 and not snapSuppressed and type(parsedSnap) == "table" then
-		local snapItems = (type(parsedSnap.items) == "table") and parsedSnap.items or parsedSnap
+	if buckets.all.items == 0 and not snapSuppressed and tableValue(parsedSnap) then
+		local snapItems = tableValue(parsedSnap.items) or parsedSnap
 		for id, rec in pairs(snapItems) do
-			if type(id) == "number" and type(rec) == "table" then
-				local p = tonumber(rec.minBuyout) or tonumber(rec.marketValue)
-				local q = tonumber(rec.qty) or 0
-				local ts = tonumber(rec.updatedAt) or 0
-				addItem(id, p, q, ts, tonumber(rec.historical) or tonumber(rec.marketValue), rec.numAuctions)
+			if safeNumber(id) and tableValue(rec) and not (readable(rec.absent) and rec.absent == true) then
+				local p = safeNumber(rec.minBuyout) or safeNumber(rec.marketValue)
+				local q = safeNumber(rec.qty) or 0
+				local ts = safeNumber(rec.updatedAt) or 0
+				local baseRef = safeNumber(rec.historical) or safeNumber(rec.marketValue)
+				addItem(id, p, q, ts, baseRef, safeNumber(rec.numAuctions))
 			end
 		end
 	end
-	local nowTs = buckets.all.latestAt > 0 and buckets.all.latestAt or (time and time() or 0)
+	local nowTs = buckets.all.latestAt > 0 and buckets.all.latestAt or fallbackNow
+	local hasAnyItems = (buckets.all.items > 0)
 	local out = {
 		v = 3,
 		isFallback = true,
 		updatedAt = nowTs,
 		latestTs = nowTs,
 		windowDays = 1,
-		ts = { nowTs },
+		ts = hasAnyItems and { nowTs } or {},
 		segs = segOrder,
 		d = {},
 	}
 	for i = 1, #segOrder do
 		local k = segOrder[i]
 		local b = buckets[k]
-		local idx = (b.ratioCount > 0) and (100.0 * (b.ratioSum / b.ratioCount)) or 100.0
-		local idx10 = math.floor(idx * 10 + 0.5)
-		out.d[k] = {
-			cur = {
-				idx10 = idx10, pZH100 = 0, pZ7100 = 0, pReg = "Normal",
-				lots = b.lots, sZH100 = 0, sZ7100 = 0, sReg = "Normal",
-				vel = 0, vZH100 = 0, vReg = "Normal",
-				act = 0, aZH100 = 0, aReg = "Normal",
-				mood1000 = 0, mLbl = "Balanced", mov = b.items > 0 and 0 or 0,
-				itemCount = b.items,
-			},
-			idx10 = { idx10 },
-			bLo10 = { idx10 },
-			bHi10 = { idx10 },
-			lots = { b.lots },
-			lLo = { b.lots },
-			lHi = { b.lots },
-			vel = { 0 },
-			newQ = { 0 },
-			sold = { 0 },
-			canc = { 0 },
-			exp = { 0 },
-			act = { 0 },
-			mood1000 = { 0 },
-			mov = { 0 },
-		}
+		if b.items > 0 then
+			local idx = (b.ratioCount > 0) and (100.0 * (b.ratioSum / b.ratioCount)) or 100.0
+			local idx10 = math.floor(idx * 10 + 0.5)
+			out.d[k] = {
+				isEmpty = false,
+				cur = {
+					idx10 = idx10, pZH100 = 0, pZ7100 = 0, pReg = "Normal",
+					lots = b.lots, sZH100 = 0, sZ7100 = 0, sReg = "Normal",
+					vel = 0, vZH100 = 0, vReg = "Normal",
+					act = 0, aZH100 = 0, aReg = "Normal",
+					mood1000 = 0, mLbl = "Balanced", mov = 0,
+					itemCount = b.items,
+				},
+				idx10 = { idx10 },
+				bLo10 = { idx10 },
+				bHi10 = { idx10 },
+				lots = { b.lots },
+				lLo = { b.lots },
+				lHi = { b.lots },
+				vel = { 0 },
+				newQ = { 0 },
+				sold = { 0 },
+				canc = { 0 },
+				exp = { 0 },
+				act = { 0 },
+				mood1000 = { 0 },
+				mov = { 0 },
+			}
+		else
+			out.d[k] = {
+				isEmpty = true,
+				cur = {
+					idx10 = nil, pZH100 = 0, pZ7100 = 0, pReg = "Normal",
+					lots = 0, sZH100 = 0, sZ7100 = 0, sReg = "Normal",
+					vel = 0, vZH100 = 0, vReg = "Normal",
+					act = 0, aZH100 = 0, aReg = "Normal",
+					mood1000 = 0, mLbl = "Balanced", mov = 0,
+					itemCount = 0,
+				},
+				idx10 = {},
+				bLo10 = {},
+				bHi10 = {},
+				lots = {},
+				lLo = {},
+				lHi = {},
+				vel = {},
+				newQ = {},
+				sold = {},
+				canc = {},
+				exp = {},
+				act = {},
+				mood1000 = {},
+				mov = {},
+			}
+		end
 	end
 	return out
 end

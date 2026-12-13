@@ -509,14 +509,50 @@ function H.sellVs7d(r)
     return H.buyVs7d(r)
 end
 
-function H.sellNetPay(r)
+function H.snapAhNet(snap, row)
+    if type(row) == "table" then
+        local rn = tonumber(row.ahNet)
+        if rn and rn > 0 and rn <= 1 then return rn end
+    end
+    if type(snap) == "table" and type(snap.meta) == "table" then
+        local mn = tonumber(snap.meta.ahNet)
+        if mn and mn > 0 and mn <= 1 then return mn end
+    end
+    local ek = (type(snap) == "table" and (snap.econKey or (type(snap.meta) == "table" and snap.meta.econKey))) or nil
+    if type(ek) == "string" then
+        local lo = ek:lower()
+        if lo:find(":neutral", 1, true) or lo:find("-neutral", 1, true) or lo == "neutral" then
+            return 0.85
+        end
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local okC, cutV = pcall(ns.GetDynamicAHCut, ek)
+        local nCut = okC and tonumber(cutV) or nil
+        if nCut and nCut >= 0 and nCut < 1 then return 1.0 - nCut end
+    end
+    return 0.95
+end
+
+function H.snapCutPct(snap, row)
+    if type(row) == "table" then
+        local rc = tonumber(row.ahCutPct)
+        if rc and rc >= 0 and rc < 100 then return floor(rc + 0.5) end
+    end
+    if type(snap) == "table" and type(snap.meta) == "table" then
+        local mc = tonumber(snap.meta.ahCutPct)
+        if mc and mc >= 0 and mc < 100 then return floor(mc + 0.5) end
+    end
+    return floor((1.0 - H.snapAhNet(snap, row)) * 100.0 + 0.5)
+end
+
+function H.sellNetPay(r, snap)
     if type(r) ~= "table" then return 0 end
     local v = r.netStackG
     if v == nil then v = r.netPayG end
     if v == nil then v = r.netValG end
     if v == nil then
         local q = H.sellQty(r)
-        local u = tonumber(r.netUnitG) or (H.sellSpot(r) * 0.95)
+        local u = tonumber(r.netUnitG) or (H.sellSpot(r) * H.snapAhNet(snap, r))
         v = q * u
     end
     v = tonumber(v)
@@ -913,8 +949,11 @@ function H.buyRowEnter(btn)
         n = H.tipSet(buf, n + 1, "1H Signal / 7D Trend", format("%s | %s", techV, trTxt), techCol)
     end
     local vs = row.velSource
-    if vs == "live" or vs == "observed_zero" or vs == "local_scan" then
-        local srcTag = (vs == "live" and "AH Snap Est.") or (vs == "observed_zero" and "AH Snap 0") or "Local Scan"
+    if vs == "live" or vs == "observed_zero" or vs == "local_scan" or vs == "tsm_region" then
+        local srcTag = (vs == "live" and "AH Snap Est.")
+            or (vs == "observed_zero" and "AH Snap 0")
+            or (vs == "tsm_region" and "TSM Region")
+            or "Local Scan"
         n = H.tipSet(buf, n + 1, "Daily Sell-Through",
             format("%s (%s listed | %s sold/day, %s)", H.fmtFlow(flow), H.fmtComma(listed), H.fmtDailySold(daily), srcTag),
             (flow and flow >= 1.40) and C.COLORS.infoBright or C.COLORS.textPrimary)
@@ -931,10 +970,11 @@ function H.buyRowEnter(btn)
     n = H.tipSet(buf, n + 1, "Est. 24h Gold Volume", H.fmtVolGold(turnG), C.COLORS.textBright)
     n = H.tipSet(buf, n + 1, "Primary Buy Edge", edgeText, edgeCol)
 
+    local cutPct = H.snapCutPct(view._snapshot, row)
     local flipNet = tonumber(row.flipNetG or row.effFlipNetG or row.flipNetProfitG)
     if flipNet and flipNet > 0 then
         local q = floor((tonumber(row.flipQty or row.absQty or row.belowNetProfitQty) or 0) + 0.5)
-        n = H.tipSet(buf, n + 1, "Flip Net Profit (After 5% Fee)",
+        n = H.tipSet(buf, n + 1, format("Flip Net Profit (After %d%% Fee)", cutPct),
             format("%s (%d units)", H.fmtSignedGold(flipNet), q), C.COLORS.posBright)
     end
     local craftCost = tonumber(row.craftCostG)
@@ -969,8 +1009,10 @@ function H.sellRowEnter(btn)
     local buf = view._tipRows
     local qty = H.sellQty(row)
     local spotG = H.sellSpot(row)
-    local netUnitG = tonumber(row.netUnitG) or (spotG * 0.95)
-    local netStackG = H.sellNetPay(row)
+    local ahNet = H.snapAhNet(view._snapshot, row)
+    local cutPct = H.snapCutPct(view._snapshot, row)
+    local netUnitG = tonumber(row.netUnitG) or (spotG * ahNet)
+    local netStackG = H.sellNetPay(row, view._snapshot)
     local mkt7dG = tonumber(row.mkt7dG or row.marketAvg7d)
     local vs7d = H.sellVs7d(row)
     local vsCol = C.COLORS.textSecondary
@@ -980,7 +1022,7 @@ function H.sellRowEnter(btn)
     end
 
     local n = H.tipSet(buf, 1, "Tradable Stock / Est. Net",
-        format("%s units (%s after 5%% AH fee)", H.fmtQty(qty), H.fmtNetPay(netStackG)), C.COLORS.posBright)
+        format("%s units (%s after %d%% AH fee)", H.fmtQty(qty), H.fmtNetPay(netStackG), cutPct), C.COLORS.posBright)
     n = H.tipSet(buf, n + 1, "Lowest Buyout / Net Each",
         format("%s (%s net)", H.fmtGold(spotG), H.fmtGold(netUnitG)), C.COLORS.textBright)
     n = H.tipSet(buf, n + 1, "7-Day Average",
@@ -988,8 +1030,11 @@ function H.sellRowEnter(btn)
     local vs = row.velSource
     local listed = tonumber(row.listed) or 0
     local daily = tonumber(row.estDailySold) or 0
-    if vs == "live" or vs == "observed_zero" or vs == "local_scan" then
-        local srcTag = (vs == "live" and "AH Snap Est.") or (vs == "observed_zero" and "AH Snap 0") or "Local Scan"
+    if vs == "live" or vs == "observed_zero" or vs == "local_scan" or vs == "tsm_region" then
+        local srcTag = (vs == "live" and "AH Snap Est.")
+            or (vs == "observed_zero" and "AH Snap 0")
+            or (vs == "tsm_region" and "TSM Region")
+            or "Local Scan"
         n = H.tipSet(buf, n + 1, "Est. Realm Sales",
             format("%s/day (%s | %s listed)", H.fmtDailySold(daily), srcTag, H.fmtComma(listed)),
             C.COLORS.infoBright)
@@ -1034,7 +1079,15 @@ function H.colHdrEnter(btn)
     if not col then return end
     local lbl = tostring(col.label or ""):gsub("^#%s+", "")
     if lbl == "" then lbl = "ITEM" end
-    H.showDoubleTooltip(btn, lbl, "Click to sort", C.COLORS.infoBright, nil, 0, col.tip)
+    local tip = col.tip
+    local view = btn._view
+    local cutPct = H.snapCutPct(view and view._snapshot or nil, nil)
+    if col.key == "edge" then
+        tip = format("Verified buying reason after the %d%% AH cut, 1H technical trend, and NPC price caps (Flip, Below Mats, Event Buy, Tech Trend, Vendor Floor, or Dip).", cutPct)
+    elseif col.key == "netVal" then
+        tip = format("Estimated total gold you receive after the %d%% AH cut if you sell your tradable stack at the current lowest price.", cutPct)
+    end
+    H.showDoubleTooltip(btn, lbl, "Click to sort", C.COLORS.infoBright, nil, 0, tip)
 end
 
 function H.colHdrClick(btn, mouseBtn)
@@ -1657,7 +1710,8 @@ function H.renderBuyCard(view, snap)
         end
     end
 
-    card._ftLeft:SetText("5% AH cut & NPC caps applied | Click row for Deep Dive")
+    local buyCutPct = H.snapCutPct(snap, nil)
+    card._ftLeft:SetText(format("%d%% AH cut & NPC caps applied | Click row for Deep Dive", buyCutPct))
     if sk ~= "score" or sd ~= -1 then
         card._ftRight:Hide()
         card._resetBtn:Show()
@@ -1686,7 +1740,7 @@ function H.renderSellCard(view, snap)
         if type(src[i]) == "table" then
             n = n + 1
             buf[n] = src[i]
-            totalNetG = totalNetG + H.sellNetPay(src[i])
+            totalNetG = totalNetG + H.sellNetPay(src[i], snap)
             if n >= C.MAX_ROWS then break end
         end
     end
@@ -1765,7 +1819,7 @@ function H.renderSellCard(view, snap)
                     H.setTextColor(r._c4Fs, C.COLORS.negBright)
                 end
 
-                local netPayG = H.sellNetPay(d)
+                local netPayG = H.sellNetPay(d, snap)
                 r._c5Fs:SetText(H.fmtNetPay(netPayG))
                 local profPct = tonumber(d.netProfitPct)
                 if d.isAtCap == true then
@@ -1792,8 +1846,9 @@ function H.renderSellCard(view, snap)
         end
     end
 
+    local sellCutPct = H.snapCutPct(snap, nil)
     if n > 0 then
-        card._ftLeft:SetText(format("Top %d Est. Net Payout: %s (after 5%% AH fee)", n, H.fmtNetPay(totalNetG)))
+        card._ftLeft:SetText(format("Top %d Est. Net Payout: %s (after %d%% AH fee)", n, H.fmtNetPay(totalNetG), sellCutPct))
     else
         card._ftLeft:SetText("Counts bags, bank, mail, in-transit & AH only")
     end

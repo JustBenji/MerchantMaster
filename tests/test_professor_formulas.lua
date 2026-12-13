@@ -1606,6 +1606,421 @@ do
 			check(MP.SerializeProfRanks({ engineering = 225, alchemy = { rank = 150, maxRank = 225 } }) == "alchemy=150/225,engineering=225",
 				"AH-029: MP.SerializeProfRanks formats flat and structured profession maps")
 		end
+
+		-- 9v. Phase-3 AH-038-Prof & AH-042: Dynamic AH cut, cross-prof sub-craft owned/batch/fallback, owned scrolls/books, DP owned scroll opp cost, DE reuse protection, rank book Honored discount, unlearned high-skill rank skip
+		do
+			-- (1) AH-038-Prof: EvaluateRecipeForSolver & getOwnedOpportunityCost respect ns.GetDynamicAHCut (5% vs 15% Neutral AH) & pass econ/cut to GetItemDEValue
+			do
+				local origDynCut = ns.GetDynamicAHCut
+				local origMkt = ns.GetItemMarketPrice
+				local origCons = ns.GetConservativeSaleUnitPrice
+				local origReal = ns.GetRealisticSaleUnitPrice
+				local origListed = ns.GetNumListed
+				local origDE = ns.GetItemDEValue
+				local sampleRec = nil
+				for _, r in ipairs(MP.RECIPES.alchemy or {}) do
+					if (r.i or 0) > 0 and not r.ench and not r.bop and r.src ~= "gather" then
+						sampleRec = r
+						break
+					end
+				end
+				check(sampleRec ~= nil, "AH-038-Prof: Found tradeable Alchemy recipe")
+				local deArgs = nil
+				ns.GetItemMarketPrice = function(id)
+					if id == sampleRec.i then return 10000, "Live AH" end
+					return origMkt(id)
+				end
+				ns.GetConservativeSaleUnitPrice = function(_, p) return p, false, nil end
+				ns.GetRealisticSaleUnitPrice = function(_, p) return p, false end
+				ns.GetNumListed = function(id) if id == sampleRec.i then return 5 end; return origListed(id) end
+				ns.GetItemDEValue = function(itemID, itemLink, applyAHCut, hintMeta, econOv, cutOv)
+					deArgs = { itemID = itemID, applyAHCut = applyAHCut, econOv = econOv, cutOv = cutOv }
+					return math.floor(10000 * (1 - (cutOv or 0.05)) + 0.5)
+				end
+				local baseCtx = {
+					db = MP.GetDB(), profKey = "alchemy", mns = ns, econKey = "Normal-Neutral",
+					legacy = { overtime = 0, bartering = 0, masterChef = 0, vendorMult = 1.0, cookingYieldMult = 1.0 },
+					charLevel = 60, allowedSources = { start = true, trainer = true, vendor = true, ah = true, camp = true, quest = true },
+					goalMode = "ah_max", sellDays = 3, applyAHCut = true, smartFilterColdItems = false,
+					includeVendorSell = true, useDisenchantRecovery = true, playerKnowsEnchanting = true,
+					useOwned = false, ownedCounts = {}, subCraftMode = "buy_only", subCraftOverrides = {},
+					trainerCosts = {}, playerFaction = "H", standingID = 4,
+				}
+				ns.GetDynamicAHCut = function() return 0.05 end
+				local ev5 = MP.EvaluateRecipeForSolver(sampleRec, baseCtx)
+				check(ev5 ~= nil and ev5.ahCutUnit == 500 and ev5.afterCutUnit == 9500 and deArgs and deArgs.cutOv == 0.05,
+					string.format("AH-038-Prof: 5%% Faction AH cut computes ahCutUnit=500, afterCutUnit=9500, DE cutOv=0.05 (got cut=%s after=%s deCut=%s)",
+						tostring(ev5 and ev5.ahCutUnit), tostring(ev5 and ev5.afterCutUnit), tostring(deArgs and deArgs.cutOv)))
+
+				ns.GetDynamicAHCut = function() return 0.15 end
+				local ev15 = MP.EvaluateRecipeForSolver(sampleRec, baseCtx)
+				check(ev15 ~= nil and ev15.ahCutUnit == 1500 and ev15.afterCutUnit == 8500 and deArgs and deArgs.cutOv == 0.15 and deArgs.econOv == "Normal-Neutral",
+					string.format("AH-038-Prof: 15%% Neutral AH cut computes ahCutUnit=1500, afterCutUnit=8500, DE cutOv=0.15 (got cut=%s after=%s deCut=%s)",
+						tostring(ev15 and ev15.ahCutUnit), tostring(ev15 and ev15.afterCutUnit), tostring(deArgs and deArgs.cutOv)))
+
+				-- Verify getOwnedOpportunityCost uses ctx.ahCutRate on an owned AH scroll
+				local scrollRec = nil
+				for _, r in ipairs(MP.RECIPES.alchemy or {}) do
+					if r.src == "ah" and (r.ri or 0) > 0 then
+						scrollRec = r
+						break
+					end
+				end
+				check(scrollRec ~= nil, "AH-038-Prof: Found AH-scroll Alchemy recipe")
+				ns.GetItemMarketPrice = function(id)
+					if id == scrollRec.ri then return 10000, "Live AH" end
+					return origMkt(id)
+				end
+				local ownCtx = {}
+				for k, v in pairs(baseCtx) do ownCtx[k] = v end
+				ownCtx.useOwned = true
+				ownCtx.ownedByID = { [scrollRec.ri] = 1 }
+				ownCtx._ownedIDsExclusive = true
+				ownCtx.ownedOppCache = {}
+				ownCtx.ownedQtyCache = {}
+				ownCtx.ignoreLearnedSpells = true
+				ownCtx.ahCutRate = 0.05
+				local evScr5 = MP.EvaluateRecipeForSolver(scrollRec, ownCtx)
+				ownCtx.ownedOppCache = {}
+				ownCtx.ahCutRate = 0.15
+				local evScr15 = MP.EvaluateRecipeForSolver(scrollRec, ownCtx)
+				check(evScr5 and evScr5.dpUnlockCost == 9500 and evScr15 and evScr15.dpUnlockCost == 8500,
+					string.format("AH-038-Prof + AH-042(c): Owned AH scroll oppCost respects 5%% (9500) vs 15%% (8500) dynamic cut (got %s vs %s)",
+						tostring(evScr5 and evScr5.dpUnlockCost), tostring(evScr15 and evScr15.dpUnlockCost)))
+
+				ns.GetDynamicAHCut = origDynCut
+				ns.GetItemMarketPrice = origMkt
+				ns.GetConservativeSaleUnitPrice = origCons
+				ns.GetRealisticSaleUnitPrice = origReal
+				ns.GetNumListed = origListed
+				ns.GetItemDEValue = origDE
+				resetCaches()
+			end
+
+			-- (2) AH-042(a): Cross-prof sub-craft intermediates deduct owned stock, reconcile subBatches cost, and use GetFallbackMarketPrice(leafID)
+			do
+				local origCraftOpt = ns.GetItemCraftOption
+				local origCollectLeaf = ns.CollectLeafReagents
+				local origReagCost = ns.GetReagentUnitCost
+				local origFallback = ns.GetFallbackMarketPrice
+				local origMkt = ns.GetItemMarketPrice
+				local origVendBuy = ns.GetVendorBuyPrice
+				local origRecs = MP.RECIPES.blacksmithing
+
+				-- Synthetic BS recipe needing 3x Bronze Bar (2841) crafted cross-prof (numMade=2 -> 2 batches = 2x Copper Ore 2770 + 2x Tin Ore 2771)
+				local synthRec = {
+					s = 999421, n = "Synth Cross-Prof Item", i = 999422, c = 1,
+					req = 1, y = 10, g = 20, gr = 30, src = "start",
+					r = { { 2841, 3 } },
+				}
+				MP.RECIPES.blacksmithing = { synthRec }
+				ns.GetItemCraftOption = function(id)
+					if id == 2841 then
+						return {
+							playerCanCraft = true,
+							unitCraftCost = 250, -- 500c batch / 2 bars
+							numMade = 2,
+							recipe = { cd = 0 },
+							breakdown = { fake = true },
+						}
+					end
+					return nil
+				end
+				ns.CollectLeafReagents = function(_, batches, out)
+					out = out or {}
+					out[2770] = (out[2770] or 0) + batches * 1 -- AH priced: 200c
+					out[2771] = (out[2771] or 0) + batches * 1 -- AH absent, fallback: 300c
+					return out
+				end
+				ns.GetVendorBuyPrice = function() return nil end
+				ns.GetReagentUnitCost = function(id)
+					if id == 2841 then return 1000, "AH" end
+					if id == 2770 then return 200, "AH" end
+					if id == 2771 then return nil, nil end -- absent from AH -> must hit GetFallbackMarketPrice!
+					return origReagCost(id)
+				end
+				ns.GetFallbackMarketPrice = function(id)
+					if id == 2771 then return 300, "Historical" end
+					return origFallback and origFallback(id) or nil
+				end
+				ns.GetItemMarketPrice = function(id)
+					if id == 999422 then return nil, nil end
+					return origMkt(id)
+				end
+
+				-- Case A: 0 owned bars -> 1 craft needs 3 bars -> subBatches = ceil(3/2) = 2 -> 2*(200+300) = 1000c (NOT 3*250 = 750c, NOT 400c missing fallback!)
+				resetCaches()
+				local rNoOwn = MP.SolveProfessionPath("blacksmithing", {
+					startSkill = 1, targetSkill = 2, overtimeRank = 0,
+					goalMode = "cheapest", subCraftMode = "smart",
+					useOwned = false, forceRecompute = true,
+				})
+				local stA = nil
+				for _, st in ipairs(rNoOwn and rNoOwn.steps or {}) do
+					if st.spellID == 999421 then stA = st break end
+				end
+				local shopSumA = 0
+				for _, row in ipairs(rNoOwn and rNoOwn.shoppingListByLevel or {}) do
+					if not row.isScroll then shopSumA = shopSumA + (row.lineCost or 0) end
+				end
+				check(stA ~= nil and stA.grossMats == 1000 and shopSumA == 1000 and rNoOwn.totalGrossMats == 1000,
+					string.format("AH-042(a): subBatches=2 cross-prof cost (1000c) + fallback leaf price (300c) matches step & shopping list (step=%s shop=%d total=%s)",
+						tostring(stA and stA.grossMats), shopSumA, tostring(rNoOwn and rNoOwn.totalGrossMats)))
+
+				-- Case B: 3 owned Bronze Bars (2841) with useOwned=true -> 0 raw ore on shopping list & 0c grossMats!
+				resetCaches()
+				local rOwnBars = MP.SolveProfessionPath("blacksmithing", {
+					startSkill = 1, targetSkill = 2, overtimeRank = 0,
+					goalMode = "cheapest", subCraftMode = "smart",
+					useOwned = true, ownedCountsByID = { [2841] = 3 }, forceRecompute = true,
+				})
+				local stB = nil
+				for _, st in ipairs(rOwnBars and rOwnBars.steps or {}) do
+					if st.spellID == 999421 then stB = st break end
+				end
+				local oreInShop = 0
+				for _, row in ipairs(rOwnBars and rOwnBars.shoppingList or {}) do
+					if row.itemID == 2770 or row.itemID == 2771 then oreInShop = oreInShop + (row.buyQty or 0) end
+				end
+				check(stB ~= nil and stB.consumedFromOwnedInterm and stB.consumedFromOwnedInterm[2841] == 3
+					and stB.grossMats == 0 and oreInShop == 0 and rOwnBars.totalGrossMats == 0 and (rOwnBars.ownedSavings or 0) == 750,
+					string.format("AH-042(a): Owned cross-prof Bronze Bars deducted via consumedFromOwnedInterm (ownInt=%s gross=%s oreBuy=%d savings=%s)",
+						tostring(stB and stB.consumedFromOwnedInterm and stB.consumedFromOwnedInterm[2841]),
+						tostring(stB and stB.grossMats), oreInShop, tostring(rOwnBars and rOwnBars.ownedSavings)))
+
+				MP.RECIPES.blacksmithing = origRecs
+				ns.GetItemCraftOption = origCraftOpt
+				ns.CollectLeafReagents = origCollectLeaf
+				ns.GetReagentUnitCost = origReagCost
+				ns.GetFallbackMarketPrice = origFallback
+				ns.GetItemMarketPrice = origMkt
+				ns.GetVendorBuyPrice = origVendBuy
+				resetCaches()
+			end
+
+			-- (3) AH-042(b): Owned scrolls deduct from unlockCost/totalTrainUnlocks (NOT grossMats), isScroll preserved, per-step grossMats/allocatedNetCost & ComputeGoldRunway synced
+			do
+				local origRecs = MP.RECIPES.alchemy
+				local origMkt = ns.GetItemMarketPrice
+				local origReag = ns.GetReagentUnitCost
+				local origVendBuy = ns.GetVendorBuyPrice
+
+				local scrollID = 999425
+				local reagID = 999426
+				local synthRec = {
+					s = 999427, n = "Synth Expensive Scroll Brew", i = 999428, c = 1,
+					req = 1, y = 10, g = 20, gr = 30, src = "ah", ri = scrollID,
+					r = { { reagID, 2 } },
+				}
+				MP.RECIPES.alchemy = { synthRec }
+				ns.GetVendorBuyPrice = function() return nil end
+				ns.GetItemMarketPrice = function(id)
+					if id == scrollID then return 50000, "Live AH" end
+					if id == 999428 then return nil, nil end
+					return origMkt(id)
+				end
+				ns.GetReagentUnitCost = function(id)
+					if id == reagID then return 100, "AH" end
+					return origReag(id)
+				end
+
+				-- Own the 50,000c scroll AND 1 of the 2 reagents (100c). Scroll cost (50,000c) >> grossMats (200c)!
+				resetCaches()
+				local rOwnScr = MP.SolveProfessionPath("alchemy", {
+					startSkill = 1, targetSkill = 2, overtimeRank = 0,
+					goalMode = "cheapest", recipeFilter = "with_ah",
+					liveProfs = { alchemy = { rank = 1, maxRank = 75, learned = true } },
+					useOwned = true, ownedCountsByID = { [scrollID] = 1, [reagID] = 1 },
+					ignoreLearnedSpells = true, forceRecompute = true,
+				})
+				local stScr = nil
+				for _, st in ipairs(rOwnScr and rOwnScr.steps or {}) do
+					if st.spellID == 999427 then stScr = st break end
+				end
+				local foundScrollRow, foundReagRow = nil, nil
+				for _, row in ipairs(rOwnScr and rOwnScr.shoppingListByLevel or {}) do
+					if row.itemID == scrollID then foundScrollRow = row end
+					if row.itemID == reagID then foundReagRow = row end
+				end
+				local rw = MP.ComputeGoldRunway(rOwnScr, 100) -- only 100c in wallet!
+				check(rOwnScr and rOwnScr._ownedAppliedToSteps == true, "AH-042(b): Plan marks _ownedAppliedToSteps = true")
+				check(foundScrollRow and foundScrollRow.isScroll == true and foundScrollRow.ownedUsed == 1 and foundScrollRow.buyQty == 0,
+					"AH-042(b): shoppingListByLevel preserves isScroll=true on scroll row")
+				check(foundReagRow and foundReagRow.isScroll == false and foundReagRow.ownedUsed == 1 and foundReagRow.buyQty == 1,
+					"AH-042(b): shoppingListByLevel preserves isScroll=false on reagent row")
+				check(stScr and stScr.unlockCost == 0 and stScr.grossMats == 100 and stScr.netCost == 100 and stScr.allocatedNetCost == 100,
+					string.format("AH-042(b): Owned scroll & reagent deduct from owning step unlockCost/grossMats/allocatedNetCost (unlock=%s gross=%s net=%s alloc=%s)",
+						tostring(stScr and stScr.unlockCost), tostring(stScr and stScr.grossMats),
+						tostring(stScr and stScr.netCost), tostring(stScr and stScr.allocatedNetCost)))
+				check(rOwnScr.totalTrainUnlocks == 0 and rOwnScr.totalGrossMats == 100 and rOwnScr.netCost == 100 and rOwnScr.ownedSavings == 50100,
+					string.format("AH-042(b): Owned scroll reduces totalTrainUnlocks (0) without clamping grossMats (100) and records full 50100c savings (unlocks=%d gross=%d net=%d sav=%d)",
+						rOwnScr.totalTrainUnlocks, rOwnScr.totalGrossMats, rOwnScr.netCost, rOwnScr.ownedSavings))
+				check(rw and rw.isFunded == true and rw.shortfallCopper == 0 and rw.minBalance == 0,
+					string.format("AH-042(b): ComputeGoldRunway requires only 100c cash (funded=%s shortfall=%s minBal=%s)",
+						tostring(rw and rw.isFunded), tostring(rw and rw.shortfallCopper), tostring(rw and rw.minBalance)))
+
+				MP.RECIPES.alchemy = origRecs
+				ns.GetItemMarketPrice = origMkt
+				ns.GetReagentUnitCost = origReag
+				ns.GetVendorBuyPrice = origVendBuy
+				resetCaches()
+			end
+
+			-- (4) AH-042(c): DP allows unlisted owned src=="ah" scrolls and sets dpUnlockCost=0 / dpFavorUnlockCopper=0 for owned BoP/Favor scrolls
+			do
+				local origMkt = ns.GetItemMarketPrice
+				local origReag = ns.GetReagentUnitCost
+				local unlistedScrollID = 999430
+				local campScrollID = 999431
+				local ahRec = { s = 999432, n = "Unlisted AH Scroll Recipe", i = 999433, c = 1, req = 1, y = 10, g = 20, gr = 30, src = "ah", ri = unlistedScrollID, r = { { 2447, 1 } } }
+				local campRec = { s = 999434, n = "Owned Favor Scroll Recipe", i = 999435, c = 1, req = 1, y = 10, g = 20, gr = 30, src = "camp", ri = campScrollID, fav = 40, r = { { 2447, 1 } } }
+				ns.GetItemMarketPrice = function(id)
+					if id == unlistedScrollID then return nil, nil end
+					return origMkt(id)
+				end
+				ns.GetReagentUnitCost = function(id)
+					if id == 2447 then return 100, "AH" end
+					return origReag(id)
+				end
+				local ctxNoOwn = {
+					db = MP.GetDB(), profKey = "alchemy", mns = ns,
+					legacy = { overtime = 0, bartering = 0, masterChef = 0, vendorMult = 1.0, cookingYieldMult = 1.0 },
+					charLevel = 60, allowedSources = { start = true, trainer = true, vendor = true, ah = true, camp = true },
+					goalMode = "cheapest", sellDays = 3, applyAHCut = true, includeVendorSell = true,
+					useOwned = false, ownedCounts = {}, ownedByID = {}, _ownedIDsExclusive = true,
+					subCraftMode = "buy_only", subCraftOverrides = {}, trainerCosts = {}, playerFaction = "H",
+					favorUnitPrice = 500, standingID = 8, ignoreLearnedSpells = true,
+				}
+				check(MP.EvaluateRecipeForSolver(ahRec, ctxNoOwn) == nil,
+					"AH-042(c): Unlisted src=='ah' scroll still excluded when not owned")
+				local evCampNoOwn = MP.EvaluateRecipeForSolver(campRec, ctxNoOwn)
+				check(evCampNoOwn and evCampNoOwn.dpFavorUnlockCopper == 20000,
+					"AH-042(c): Unowned Favor scroll charges full dpFavorUnlockCopper (40 * 500 = 20000)")
+
+				local ctxWithOwn = {}
+				for k, v in pairs(ctxNoOwn) do ctxWithOwn[k] = v end
+				ctxWithOwn.useOwned = true
+				ctxWithOwn.ownedByID = { [unlistedScrollID] = 1, [campScrollID] = 1 }
+				ctxWithOwn.ownedOppCache = {}
+				ctxWithOwn.ownedQtyCache = {}
+				local evAhOwn = MP.EvaluateRecipeForSolver(ahRec, ctxWithOwn)
+				local evCampOwn = MP.EvaluateRecipeForSolver(campRec, ctxWithOwn)
+				check(evAhOwn ~= nil and evAhOwn.ownedScroll == true and evAhOwn.baseUnlockCost == 0,
+					"AH-042(c): Owned unlisted src=='ah' scroll is allowed into DP with ownedScroll=true")
+				check(evCampOwn ~= nil and evCampOwn.ownedScroll == true and evCampOwn.dpUnlockCost == 0 and evCampOwn.dpFavorUnlockCopper == 0,
+					"AH-042(c): Owned Favor scroll gets dpUnlockCost=0 and dpFavorUnlockCopper=0 in DP")
+
+				ns.GetItemMarketPrice = origMkt
+				ns.GetReagentUnitCost = origReag
+				resetCaches()
+			end
+
+			-- (5) AH-042(f): takeFromCraftedPool respects deNetUnit and refuses to steal higher-value DE outputs
+			do
+				local origRecs = MP.RECIPES.blacksmithing
+				local origMkt = ns.GetItemMarketPrice
+				local origReag = ns.GetReagentUnitCost
+				local origDE = ns.GetItemDEValue
+				local origVendBuy = ns.GetVendorBuyPrice
+				local origCraftOpt = ns.GetItemCraftOption
+				local origByOut = MP.RECIPES_BY_OUTPUT.blacksmithing
+
+				-- Step 1 (1->2) crafts item 999441 whose DE value is 5000c, vendor 50c.
+				-- Step 2 (2->3) needs item 999441 as a reagent (AH price 500c). Since DE (5000c) > reagent value (500c), Step 2 must NOT steal Step 1's output!
+				local rec1 = { s = 999442, n = "High-DE Piece", i = 999441, c = 1, req = 1, y = 1, g = 1, gr = 2, src = "start", r = { { 999440, 1 } } }
+				local rec2 = { s = 999443, n = "Consumer Step", i = 999444, c = 1, req = 2, y = 3, g = 4, gr = 5, src = "start", r = { { 999441, 1 } } }
+				MP.RECIPES.blacksmithing = { rec1, rec2 }
+				MP.RECIPES_BY_OUTPUT.blacksmithing = { [999441] = { rec1 }, [999444] = { rec2 } }
+				ns.GetVendorBuyPrice = function() return nil end
+				ns.GetItemCraftOption = function() return nil end
+				ns.GetReagentUnitCost = function(id)
+					if id == 999440 then return 100, "AH" end
+					if id == 999441 then return 500, "AH" end
+					return origReag(id)
+				end
+				ns.GetItemMarketPrice = function() return nil, nil end
+				ns.GetItemDEValue = function(id)
+					if id == 999441 then return 5000 end
+					return 0
+				end
+				resetCaches()
+				local rDE = MP.SolveProfessionPath("blacksmithing", {
+					startSkill = 1, targetSkill = 3, overtimeRank = 0,
+					goalMode = "cheapest", subCraftMode = "buy_only",
+					useDisenchantRecovery = true, playerKnowsEnchanting = true,
+					useOwned = false, forceRecompute = true,
+				})
+				local s1 = nil
+				for _, st in ipairs(rDE and rDE.steps or {}) do
+					if st.spellID == 999442 then s1 = st break end
+				end
+				check(s1 ~= nil and (s1.unitsKeptForLater or 0) == 0 and s1.resale == 5000 and s1.sellChannel == "DE",
+					string.format("AH-042(f): takeFromCraftedPool preserves 5000c DE output instead of stealing for 500c reagent (kept=%s resale=%s chan=%s)",
+						tostring(s1 and s1.unitsKeptForLater), tostring(s1 and s1.resale), tostring(s1 and s1.sellChannel)))
+
+				MP.RECIPES.blacksmithing = origRecs
+				MP.RECIPES_BY_OUTPUT.blacksmithing = origByOut
+				ns.GetItemMarketPrice = origMkt
+				ns.GetReagentUnitCost = origReag
+				ns.GetItemDEValue = origDE
+				ns.GetVendorBuyPrice = origVendBuy
+				ns.GetItemCraftOption = origCraftOpt
+				resetCaches()
+			end
+
+			-- (6) AH-042(g) & AH-042(h): Rank books call GetRecipeVendorBuyPrice (Honored 10% discount) & unlearned high-skill bracket skips passed ranks
+			do
+				local origGetRecVend = ns.GetRecipeVendorBuyPrice
+				local bookCalls = 0
+				ns.GetRecipeVendorBuyPrice = function(itemID, baseCost, bart)
+					if itemID == 16072 then
+						bookCalls = bookCalls + 1
+						return 9000 -- 10% Honored discount on 10,000c Expert Cookbook
+					end
+					return origGetRecVend and origGetRecVend(itemID, baseCost, bart) or baseCost
+				end
+				resetCaches()
+				-- Cooking 150 -> 225 unlearned: skips Apprentice (75) and Journeyman (150), inserts Expert Cookbook (225, bookID=16072) at Honored 9000c
+				local rCook150 = MP.SolveProfessionPath("cooking", {
+					startSkill = 150, targetSkill = 225, overtimeRank = 0,
+					liveProfs = {}, useOwned = false, forceRecompute = true,
+				})
+				local sawJM, sawExp, expBookCost = false, false, nil
+				for _, st in ipairs(rCook150 and rCook150.steps or {}) do
+					if st.isMilestone then
+						if st.rankCap == 150 then sawJM = true end
+						if st.rankCap == 225 and st.itemID == 16072 then sawExp = true; expBookCost = st.unlockCost end
+					end
+				end
+				check(bookCalls >= 1 and sawExp and expBookCost == 9000,
+					string.format("AH-042(g): Expert Cookbook (16072) uses GetRecipeVendorBuyPrice (9000c Honored discount; calls=%d cost=%s)",
+						bookCalls, tostring(expBookCost)))
+				check(not sawJM, "AH-042(h): Simulating unlearned Cooking 150->225 skips already-passed Journeyman (maxNeed=75)")
+
+				-- Cooking 225 -> 300 unlearned: skips Apprentice, Journeyman, AND Expert Cookbook (16072), keeping only Artisan (300)
+				resetCaches()
+				local rCook225 = MP.SolveProfessionPath("cooking", {
+					startSkill = 225, targetSkill = 300, overtimeRank = 0,
+					liveProfs = {}, useOwned = false, forceRecompute = true,
+				})
+				local badPassedRank, sawArtisan, bookInShop = false, false, false
+				for _, st in ipairs(rCook225 and rCook225.steps or {}) do
+					if st.isMilestone then
+						if (st.rankCap or 0) < 300 then badPassedRank = true end
+						if st.rankCap == 300 then sawArtisan = true end
+					end
+				end
+				for _, row in ipairs(rCook225 and rCook225.shoppingList or {}) do
+					if row.itemID == 16072 then bookInShop = true end
+				end
+				check(not badPassedRank and sawArtisan and not bookInShop,
+					string.format("AH-042(h): Simulating unlearned Cooking 225->300 skips passed ranks & Expert Cookbook (badPassed=%s artisan=%s bookShop=%s)",
+						tostring(badPassedRank), tostring(sawArtisan), tostring(bookInShop)))
+
+				ns.GetRecipeVendorBuyPrice = origGetRecVend
+				resetCaches()
+			end
+		end
 	end
 end
 

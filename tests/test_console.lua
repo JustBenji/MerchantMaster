@@ -660,8 +660,8 @@ do
 			assertCheck((fsSize or 99) <= 20, "Overview KPI card " .. i .. " value font <= 20pt")
 		end
 	end
-	assertCheck(ov.kpis[2].valueFs:GetText() == CE.FormatBytes(4400000),
-		"KPI 2 uses max(sqliteFiles, localDataDirBytes) instead of double-counting: got " .. tostring(ov.kpis[2].valueFs:GetText()))
+	assertCheck(ov.kpis[2].valueFs:GetText() == CE.FormatBytes(5448576),
+		"KPI 2 uses storage.diskSummary.snapshotDiskTotalBytes (dataDir + export): got " .. tostring(ov.kpis[2].valueFs:GetText()))
 
 	-- Static refresh guarantee: app.refresh() (crafts/bag events) does NOT recompute Console;
 	-- only Refresh button or opening/re-entering Console refreshes it.
@@ -1995,6 +1995,158 @@ do
 			"#21 CORE-046: Opening console_tooltips after deferred SyncSettings syncs tooltipsView on demand")
 
 		for _, fn in ipairs(restores) do fn() end
+	end
+
+	-- #22 CORE-061: quick_refresh tracking, KPI 2/3 consistency, per-key EstimateTable sub-budgets,
+	-- "Other" depth 5, mapPins exclusion gating, truncated ~ prefix, and FormatCurrency preview unification
+	do
+		-- A. quick_refresh tracking in RecordAHScan / GetRefreshSummary / cacheSig / BuildDebugBundle / KPI 3
+		local beforeRef = CE.GetRefreshSummary()
+		local prevQuick = beforeRef.manualQuickRefreshes or 0
+		local snapBeforeQ = CE.CollectStorageSnapshot({ useCache = true })
+		CE.RecordAHScan("quick_refresh", { scope = "shopping", items = 18, total = 20, economy = "Normal-Horde" })
+		local afterRef = CE.GetRefreshSummary()
+		assertCheck(afterRef.manualQuickRefreshes == prevQuick + 1
+			and afterRef.lastQuickRefreshItems == 18
+			and afterRef.lastQuickRefreshScope == "shopping"
+			and (afterRef.lastQuickRefreshAt or 0) > 0,
+			"#22 CORE-061: RecordAHScan('quick_refresh') updates GetRefreshSummary counters and metadata")
+		local snapAfterQ = CE.CollectStorageSnapshot({ useCache = true })
+		assertCheck(snapAfterQ ~= snapBeforeQ,
+			"#22 CORE-061: quick_refresh invalidates CollectStorageSnapshot cacheSig")
+		local qBundle = CE.BuildDebugBundle({ includeDatabase = true, includeSettings = false, includePerf = false, includeLogs = false })
+		assertCheck(qBundle:find("quick=" .. tostring(afterRef.manualQuickRefreshes), 1, true) ~= nil,
+			"#22 CORE-061: BuildDebugBundle includes quick=<N> on ManualAH line")
+
+		app.panel:Show()
+		app.setTab("console_overview")
+		local ov = UI._state.overviewView
+		local kpi3Sub = ov and ov.kpis[3] and ov.kpis[3].subFs and ov.kpis[3].subFs:GetText() or ""
+		assertCheck(kpi3Sub:find("Partial:", 1, true) ~= nil and kpi3Sub:find("Quick:", 1, true) ~= nil,
+			"#22 CORE-061: Overview KPI 3 subtitle lists both Partial and Quick counts (got: " .. kpi3Sub .. ")")
+
+		-- B. Overview KPI 2 and console_setup2 show "--" when sys == nil
+		local origGetSys = ns.Pricing and ns.Pricing.GetSnapshotSystemMeta
+		if ns.Pricing and origGetSys then
+			ns.Pricing.GetSnapshotSystemMeta = function() return nil end
+			CE.InvalidateStorageCache()
+			UI.Refresh("test_sys_nil")
+			assertCheck(ov.kpis[2].valueFs:GetText() == "--",
+				"#22 CORE-061: Overview KPI 2 displays '--' when sys == nil (got: " .. tostring(ov.kpis[2].valueFs:GetText()) .. ")")
+			app.setTab("console_setup2")
+			local su2 = UI._state.setupV2View
+			if su2 and su2.healthCards and su2.healthCards[3] and su2.healthCards[3].valueFs then
+				assertCheck(su2.healthCards[3].valueFs:GetText() == "--",
+					"#22 CORE-061: console_setup2 disk health card displays '--' when sys == nil (got: " .. tostring(su2.healthCards[3].valueFs:GetText()) .. ")")
+			end
+			ns.Pricing.GetSnapshotSystemMeta = origGetSys
+			CE.InvalidateStorageCache()
+		end
+
+		-- C. Per-key sub-budgets in estimateTableInner prevent sibling economies 2..4 from collapsing to 48 B
+		local singleEcon = { ["Normal-Horde"] = {} }
+		local multiEcon = { ["Normal-Horde"] = {}, ["Normal-Alliance"] = {}, ["PvP-Horde"] = {}, ["PvP-Alliance"] = {} }
+		for i = 1, 1500 do
+			local rec = { price = 10000 + i, lastPrice = 9800 + i, qty = 20, at = 1794360000, itemWide = true, tag = "item_" .. i }
+			singleEcon["Normal-Horde"][i] = rec
+			for _, ek in ipairs({ "Normal-Horde", "Normal-Alliance", "PvP-Horde", "PvP-Alliance" }) do
+				multiEcon[ek][i] = { price = 10000 + i, lastPrice = 9800 + i, qty = 20, at = 1794360000, itemWide = true, tag = "item_" .. i }
+			end
+		end
+		local stSingle = { visited = 0, limit = 6000, truncated = false }
+		local _, bytesSingle = CE.EstimateTable(singleEcon, 4, nil, stSingle)
+		local stMulti = { visited = 0, limit = 6000, truncated = false }
+		local _, bytesMulti, truncMulti = CE.EstimateTable(multiEcon, 4, nil, stMulti)
+		assertCheck(stMulti.visited <= 6000 and stMulti.truncated == true and truncMulti == true,
+			"#22 CORE-061: 4-economy EstimateTable respects 6000-node cap and reports truncated=true")
+		assertCheck(bytesMulti > bytesSingle * 3.0 and bytesMulti < bytesSingle * 5.0,
+			string.format("#22 CORE-061: 4-economy EstimateTable samples all 4 siblings (~4x single, got multi=%d vs single=%d)", bytesMulti, bytesSingle))
+
+		-- D. "Other" depth 5 reaches depth-4 mmDB.costs, mapPins gated on hasMapPins, and truncated displays '~'
+		local prevCosts = MerchantMasterDB.costs
+		local prevMapPins = MerchantMasterDB.mapPins
+		local prevAhPrices = MerchantMasterDB.ahPrices
+		local prevMapExt = app.mapPinsProvider
+		app.mapPinsProvider = nil
+		MerchantMasterDB.costs = nil
+		MerchantMasterDB.mapPins = nil
+		CE.InvalidateStorageCache()
+		local baseSt = CE.CollectStorageSnapshot({ forceFresh = true })
+		local function findRow(st, id)
+			for _, r in ipairs(st.savedTables or {}) do
+				if r.id == id then return r end
+			end
+			return nil
+		end
+		local baseOther = findRow(baseSt, "MerchantMasterDB.settings").estBytes
+
+		MerchantMasterDB.costs = {
+			["Normal-Horde"] = {
+				overrides = {
+					[13512] = { note = string.rep("A", 300), unit = 50000 },
+					[13468] = { note = string.rep("B", 300), unit = 45000 },
+				},
+			},
+		}
+		CE.InvalidateStorageCache()
+		local costsSt = CE.CollectStorageSnapshot({ forceFresh = true })
+		local costsOther = findRow(costsSt, "MerchantMasterDB.settings").estBytes
+		assertCheck(costsOther >= baseOther + 500,
+			string.format("#22 CORE-061: 'Other' depth 5 walks depth-4 mmDB.costs (base=%d, withCosts=%d)", baseOther, costsOther))
+
+		MerchantMasterDB.mapPins = { enabled = true, payload = string.rep("M", 500) }
+		CE.InvalidateStorageCache()
+		local pinsOffSt = CE.CollectStorageSnapshot({ forceFresh = true })
+		local pinsOffOther = findRow(pinsOffSt, "MerchantMasterDB.settings").estBytes
+		assertCheck(pinsOffOther >= costsOther + 400,
+			string.format("#22 CORE-061: mapPins included in 'Other' when MapPins companion absent (before=%d, after=%d)", costsOther, pinsOffOther))
+
+		MerchantMasterDB.ahPrices = multiEcon
+		CE.InvalidateStorageCache()
+		app.setTab("console_overview")
+		UI.Refresh("test_trunc")
+		assertCheck((ov.leftTotalFs:GetText() or ""):find("~", 1, true) ~= nil,
+			"#22 CORE-061: Overview displays '~' prefix when SavedVariables estimate is truncated (got: " .. tostring(ov.leftTotalFs:GetText()) .. ")")
+		assertCheck((ov.svRows[1].sizeFs:GetText() or ""):find("~", 1, true) ~= nil,
+			"#22 CORE-061: Overview row displays '~' prefix on truncated table (got: " .. tostring(ov.svRows[1].sizeFs:GetText()) .. ")")
+		app.setTab("console_database")
+		UI.Refresh("test_trunc_db")
+		local foundTruncDbRow = false
+		for _, it in ipairs(UI._state.dbItems or {}) do
+			if it.id == "MerchantMasterDB.ahPrices" and (it.statText or ""):find("~", 1, true) ~= nil then
+				foundTruncDbRow = true
+			end
+		end
+		assertCheck(foundTruncDbRow, "#22 CORE-061: Database inspector prefixes truncated table estimate with '~'")
+
+		MerchantMasterDB.costs = prevCosts
+		MerchantMasterDB.mapPins = prevMapPins
+		MerchantMasterDB.ahPrices = prevAhPrices
+		app.mapPinsProvider = prevMapExt
+		CE.InvalidateStorageCache()
+
+		-- E. console_ui drives priceBtns from GetCurrencySectionState("global").formatMode and routes hover preview via Theme.FormatCurrency
+		app.setTab("console_ui")
+		local uv = UI._state.uiView
+		local function isBtnActive(b)
+			return (b and b._mmPlate and b._mmPlate.active == true) or (b and b.plate and b.plate.active == true) or (b and b._active == true)
+		end
+		Theme.SetCurrencySectionConfig("global", { unitStyle = "icons", formatMode = "no_copper" })
+		uv.sync()
+		assertCheck(isBtnActive(uv.priceBtns.no_copper) and not isBtnActive(uv.priceBtns.compact),
+			"#22 CORE-061: uv.sync() drives priceBtns from GetCurrencySectionState('global').formatMode")
+		uv.priceBtns.full_fixed:GetScript("OnEnter")(uv.priceBtns.full_fixed)
+		local hoverKpiTxt = uv.kpis[1].valFs:GetText() or ""
+		assertCheck(hoverKpiTxt:find("UI-GoldIcon", 1, true) ~= nil,
+			"#22 CORE-061: console_ui hover preview routes through Theme.FormatCurrency preserving global unitStyle=icons (got: " .. hoverKpiTxt .. ")")
+		uv.priceBtns.full_fixed:GetScript("OnLeave")(uv.priceBtns.full_fixed)
+		Theme.SetCurrencySectionConfig("global", { formatMode = "zero_padded" })
+		MerchantMasterDB.priceDisplayMode = "compact"
+		uv.sync()
+		assertCheck(not isBtnActive(uv.priceBtns.compact),
+			"#22 CORE-061: uv.sync() does not highlight legacy compact when global currency formatMode is zero_padded")
+		Theme.ResetAllCurrencyConfig()
+		uv.sync()
 	end
 
 	app.panel:Hide()

@@ -165,6 +165,62 @@ function H.detectActiveEcon()
 	return nil
 end
 
+function H.getSelectedPriceEcon()
+	if type(ns.CurrentEconomyInfo) == "function" then
+		local ok, info = pcall(ns.CurrentEconomyInfo)
+		if ok and type(info) == "table" and not H.isSecret(info) then
+			local eff = info.effectiveKey
+			if not H.isSecret(eff) and type(eff) == "string" and eff ~= "" and eff ~= "auto" then
+				return eff
+			end
+		end
+	end
+	return H.detectActiveEcon()
+end
+
+function H.isNeutralEcon(econKey)
+	if H.isSecret(econKey) or type(econKey) ~= "string" or econKey == "" then
+		return false
+	end
+	local low = strlower(econKey)
+	return low == "neutral" or low:sub(-8) == ":neutral" or low:sub(-8) == "-neutral"
+end
+
+function H.getAHCut(econKey)
+	local econ = (not H.isSecret(econKey) and type(econKey) == "string" and econKey ~= "" and econKey ~= "auto")
+		and econKey or nil
+	if econ and H.isNeutralEcon(econ) then
+		return 0.15
+	end
+	if type(ns.GetDynamicAHCut) == "function" then
+		local ok, cut = pcall(ns.GetDynamicAHCut, econ)
+		local n = ok and H.safeNum(cut, nil) or nil
+		if n and n > 0 and n < 0.99 then
+			return n
+		end
+	end
+	local resolved = econ or H.resolveEcon(nil)
+	if H.isNeutralEcon(resolved) then
+		return 0.15
+	end
+	return M.AH_FEE_RATE
+end
+
+function H.resolveReagents(rec)
+	if type(rec) ~= "table" or H.isSecret(rec) then return nil end
+	if type(ns.ResolveRecipeReagents) == "function" then
+		local ok, res = pcall(ns.ResolveRecipeReagents, rec)
+		if ok and type(res) == "table" and not H.isSecret(res) and #res > 0 then
+			return res
+		end
+	end
+	local raw = rec.reagents
+	if type(raw) == "table" and not H.isSecret(raw) and #raw > 0 then
+		return raw
+	end
+	return nil
+end
+
 function H.resolveEcon(econOverride)
 	if not H.isSecret(econOverride) and type(econOverride) == "string" and econOverride ~= "" and econOverride ~= "auto" then
 		return econOverride
@@ -422,7 +478,8 @@ function H.isCraftableRecipe(rec)
 		local nm = H.safeNum(rec.numMade, nil)
 		if not nm or nm < 1 then return false end
 	end
-	if type(rec.reagents) ~= "table" or #rec.reagents == 0 then return false end
+	local reagents = H.resolveReagents(rec)
+	if type(reagents) ~= "table" or #reagents == 0 then return false end
 	return true
 end
 
@@ -804,17 +861,16 @@ end
 ---------------------------------------------------------------------------------------------------
 function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverrides)
 	local recipeYield = max(1, floor(H.safeNum(rec and rec.numMade, 1) or 1))
-	if activeEcon == nil then
-		activeEcon = H.detectActiveEcon()
-	end
+	local selectedEcon = H.getSelectedPriceEcon() or activeEcon
+	local db = _G.MerchantMasterDB
+	local dbOk = (type(db) == "table" and not H.isSecret(db))
 	if subOverrides == nil then
-		local db = _G.MerchantMasterDB
-		if type(db) == "table" and not H.isSecret(db) and type(db.subCraftOverrides) == "table" and not H.isSecret(db.subCraftOverrides) then
+		if dbOk and type(db.subCraftOverrides) == "table" and not H.isSecret(db.subCraftOverrides) then
 			subOverrides = db.subCraftOverrides
 		end
 	end
 
-	-- Sell price: canonical price first (respecting isAbsent), else active-economy market price fallback
+	-- Sell price: canonical price first (respecting isAbsent), else selected-economy market price fallback
 	local sellPriceC, sellSource = nil, nil
 	local markedAbsent = false
 	if type(ns.GetCanonicalItemPrice) == "function" then
@@ -833,8 +889,8 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 			end
 		end
 	end
-	if not sellPriceC and not markedAbsent and (activeEcon == nil or econ == activeEcon) and type(ns.GetItemMarketPrice) == "function" then
-		local okM, p, src = pcall(ns.GetItemMarketPrice, id)
+	if not sellPriceC and not markedAbsent and (selectedEcon == nil or econ == selectedEcon) and type(ns.GetItemMarketPrice) == "function" then
+		local okM, p, src = pcall(ns.GetItemMarketPrice, id, econ)
 		local np = okM and H.posNum(p) or nil
 		if np then
 			sellPriceC = np
@@ -849,7 +905,7 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 	local craftCostUnitC = nil
 	local craftSource = nil
 	local usedSubCraft = false
-	local reagents = rec and rec.reagents
+	local reagents = H.resolveReagents(rec)
 	if type(reagents) == "table" and #reagents > 0 then
 		if type(ns.ComputeSmartCraftCost) == "function" then
 			local okS, smartUnit, _, srcTag, _, usedSub = pcall(
@@ -862,6 +918,8 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 					parentProf = rec.prof,
 					subCraftMode = subMode,
 					subCraftOverrides = subOverrides,
+					economy = econ,
+					econOverride = econ,
 				}
 			)
 			if okS then
@@ -887,7 +945,7 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 					complete = false
 					break
 				end
-				local okR, uCost = pcall(ns.GetReagentUnitCost, rid)
+				local okR, uCost = pcall(ns.GetReagentUnitCost, rid, econ)
 				local nu = okR and H.nonnegNum(uCost) or nil
 				if nu == nil then
 					complete = false
@@ -904,7 +962,7 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 	local craftCostG = craftCostUnitC and H.cleanZero(craftCostUnitC / 10000.0) or nil
 	local craftBatchCostG = craftCostG and H.cleanZero(craftCostG * recipeYield) or nil
 
-	-- 8h AH deposit (durationIdx=2 => 20% vendor sell, respecting 1s/100c floor via ns.GetAHUnitDeposit)
+	-- 8h AH deposit (durationIdx=2 => 20% faction / 100% neutral vendor sell, prorating 100c floor by max(yield, 20))
 	local vendorSellC = 0
 	if type(ns.ITEM_VENDOR_SELL) == "table" then
 		local vs = H.nonnegNum(ns.ITEM_VENDOR_SELL[id])
@@ -915,21 +973,34 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 		local nv = okV and H.nonnegNum(v) or nil
 		if nv ~= nil then vendorSellC = nv end
 	end
+	local isNeutral = H.isNeutralEcon(econ)
+	if not isNeutral and type(ns.IsNeutralAHActive) == "function" then
+		local okN, neutralFlag = pcall(ns.IsNeutralAHActive, econ)
+		if okN and not H.isSecret(neutralFlag) and neutralFlag == true then
+			isNeutral = true
+		end
+	end
+	local depRate = isNeutral and 1.00 or M.DEPOSIT_RATE_8H
 	local depositC = nil
 	if type(ns.GetAHUnitDeposit) == "function" then
-		local okD, ud = pcall(ns.GetAHUnitDeposit, id, 2, recipeYield)
+		local okD, ud = pcall(ns.GetAHUnitDeposit, id, 2, recipeYield, econ)
 		local nud = okD and H.nonnegNum(ud) or nil
 		if nud ~= nil then
 			depositC = nud
 		end
 	end
 	if depositC == nil then
-		depositC = max(100, floor(vendorSellC * M.DEPOSIT_RATE_8H + 0.5))
+		local batch = max(recipeYield, 20)
+		local batchDep = max(100, floor(vendorSellC * batch * depRate + 0.5))
+		depositC = batchDep / batch
 	end
 	local depositG = H.cleanZero(max(0.0, depositC / 10000.0))
 
-	local ahFeeUnitG = sellPriceG and H.cleanZero(sellPriceG * M.AH_FEE_RATE) or nil
-	local netSellUnitG = sellPriceG and H.cleanZero(sellPriceG * M.NET_MULTIPLIER - depositG) or nil
+	local applyAHCut = not (dbOk and db.applyAHCut == false)
+	local ahCutRate = applyAHCut and H.getAHCut(econ) or 0.0
+	local netMult = 1.0 - ahCutRate
+	local ahFeeUnitG = sellPriceG and H.cleanZero(sellPriceG * ahCutRate) or nil
+	local netSellUnitG = sellPriceG and H.cleanZero(sellPriceG * netMult - depositG) or nil
 	local profitPerUnitG = nil
 	local marginPct = nil
 	if sellPriceG ~= nil and craftCostG ~= nil then
@@ -950,6 +1021,9 @@ function H.evaluatePricing(id, rec, econ, profMap, subMode, activeEcon, subOverr
 		usedSubCraft = usedSubCraft,
 		vendorSellC = vendorSellC,
 		depositG = depositG,
+		depositRate = depRate,
+		applyAHCut = applyAHCut,
+		ahCutRate = ahCutRate,
 		ahFeeUnitG = ahFeeUnitG,
 		netSellUnitG = netSellUnitG,
 		profitPerUnitG = profitPerUnitG,
@@ -1334,7 +1408,7 @@ function H.snapshotCacheKey(st, econ, opts, profMap, subMode, subOverrides)
 	local priceSrc = (dbOk and not H.isSecret(db.priceSource) and type(db.priceSource) == "string") and db.priceSource or ""
 	local bartOv = (dbOk and not H.isSecret(db.barteringOverride) and db.barteringOverride ~= nil) and tostring(db.barteringOverride) or ""
 	local applyCut = (dbOk and db.applyAHCut == false) and "0" or "1"
-	local dynCut = (type(ns.GetDynamicAHCut) == "function") and tostring(H.safeNum(ns.GetDynamicAHCut(), 0.05) or 0.05) or "0.05"
+	local dynCut = tostring(H.getAHCut(econ))
 	local optNow = opts and H.posNum(opts.now) or ""
 	local ahLiveCount = -1
 	local ah = _G.C_AuctionHouse
@@ -1651,6 +1725,9 @@ local function buildSnapshotInner(econKey, opts, precomputedCacheKey, preScanned
 				usedSubCraft = pricing.usedSubCraft,
 				vendorSellC = pricing.vendorSellC,
 				depositG = pricing.depositG,
+				depositRate = pricing.depositRate,
+				applyAHCut = pricing.applyAHCut,
+				ahCutRate = pricing.ahCutRate,
 				ahFeeUnitG = pricing.ahFeeUnitG,
 				netSellUnitG = pricing.netSellUnitG,
 				profitPerUnitG = pricing.profitPerUnitG,
@@ -2295,8 +2372,10 @@ local function searchCraftablesInner(query, opts)
 		local priceRev = (type(ns.GetPriceDataRevision) == "function" and H.safeNum(ns.GetPriceDataRevision(), 0))
 			or H.safeNum(ns.priceCacheEpoch, 0) or 0
 		local allChars = (type(db) == "table" and not H.isSecret(db) and db.craftableAllChars == true) and "1" or "0"
+		local applyCut = (type(db) == "table" and not H.isSecret(db) and db.applyAHCut == false) and "0" or "1"
+		local dynCut = tostring(H.getAHCut(econ))
 		local recEpoch = H.safeNum(ns.recipeStateEpoch, 0) or 0
-		local pKey = tostring(priceRev) .. "|" .. tostring(subMode) .. "|" .. H.tableSig(subOverrides) .. "|" .. H.tableSig(profMap) .. "|" .. allChars .. "|" .. tostring(recEpoch)
+		local pKey = tostring(priceRev) .. "|" .. tostring(subMode) .. "|" .. H.tableSig(subOverrides) .. "|" .. H.tableSig(profMap) .. "|" .. allChars .. "|" .. tostring(recEpoch) .. "|" .. applyCut .. "|" .. dynCut
 		local bucket = M._pickerPriceCache[econ]
 		if type(bucket) ~= "table" or bucket.key ~= pKey then
 			bucket = { key = pKey, byID = {} }
@@ -2355,6 +2434,10 @@ local function searchCraftablesInner(query, opts)
 							sellPriceG = pricing and pricing.sellPriceG or nil,
 							craftCostG = pricing and pricing.craftCostG or nil,
 							depositG = pricing and pricing.depositG or 0,
+							depositRate = pricing and pricing.depositRate or nil,
+							applyAHCut = pricing and pricing.applyAHCut,
+							ahCutRate = pricing and pricing.ahCutRate or nil,
+							ahFeeUnitG = pricing and pricing.ahFeeUnitG or nil,
 							profitPerUnitG = pricing and pricing.profitPerUnitG or nil,
 							marginPct = pricing and pricing.marginPct or nil,
 							_prefixMatch = prefixMatch,
@@ -2422,7 +2505,7 @@ function M.SeedStarterRecipes(econKey, opts)
 		econKey = econ,
 		excludeInBook = true,
 		includePricing = true,
-		limit = 300,
+		limit = H.posInt(opts.searchLimit) or 2500,
 		profMap = opts.profMap,
 	})
 
@@ -2449,10 +2532,10 @@ function M.SeedStarterRecipes(econKey, opts)
 			return not c.isLongCD and c.profitPerUnitG ~= nil and c.profitPerUnitG > 0
 		end)
 	end
-	-- Tier 3: known non-long-CD even if unpriced (unless requireProfit)
+	-- Tier 3: known non-long-CD unpriced or break-even, excluding negative-profit losses (unless requireProfit)
 	if not opts.requireProfit then
 		addFromFilter(function(c)
-			return c.isKnown == true and not c.isLongCD
+			return c.isKnown == true and not c.isLongCD and (c.profitPerUnitG == nil or c.profitPerUnitG >= 0)
 		end)
 	end
 
@@ -2470,7 +2553,7 @@ function M.SeedStarterRecipes(econKey, opts)
 				local obsH = H.safeNum(vel.obsHours, nil)
 				local conf = H.safeNum(vel.confidence, nil)
 				local estD = H.posNum(vel.estDailySold)
-				if estD and (obsH == nil or obsH >= 3) and (conf == nil or conf > 0) then
+				if estD and (obsH == nil or obsH >= 1) and (conf == nil or conf > 0) then
 					local rawR = ((estD * 0.15 / 24.0) * (st.settings.upkeepHours or 8)) / y
 					initTarget = H.clamp(H.ceilClean(rawR) * y, y, 20 * y)
 				end

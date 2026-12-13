@@ -142,6 +142,8 @@ ns.AHCancelTab = AHCancelTab
 		isWide = true,
 		isWideTop = true,
 		lastAuctionsColKey = nil,
+		lastMarketColKey = nil,
+		lastHistoryColKey = nil,
 		lastAHdrGrp = nil,
 		lastAHdrGrpLabel = nil,
 		leftScrollOffset = 0,
@@ -642,6 +644,8 @@ ns.AHCancelTab = AHCancelTab
 			return "~Safe", isLight and "|cff2e7d52" or "|cff6bbf84"
 		elseif st == "no_results" then
 			return "N/A", H.palHex("hexMuted", "98989d")
+		elseif st == "ambiguous" then
+			return "Ambiguous", H.palHex("hexWarning", "ff9230")
 		elseif st == "timeout" or st == "error" then
 			return "Error", H.palHex("hexWarning", "ff9230")
 		end
@@ -1432,10 +1436,48 @@ ns.AHCancelTab = AHCancelTab
 		W.mHdrFs = mHdrFs
 		AHCancelTab.mHdrFs = mHdrFs
 
+		local mColBar = _G.CreateFrame("Frame", nil, mView)
+		mColBar:SetPoint("TOPLEFT", mView, "TOPLEFT", 1, -26)
+		mColBar:SetPoint("TOPRIGHT", mView, "TOPRIGHT", -1, -26)
+		mColBar:SetHeight(20)
+		mColBar.bg = mColBar:CreateTexture(nil, "BACKGROUND", nil, 2)
+		mColBar.bg:SetAllPoints()
+		W.mColBar = mColBar
+
+		local mColSep = mView:CreateTexture(nil, "ARTWORK", nil, 1)
+		mColSep:SetPoint("TOPLEFT", mColBar, "BOTTOMLEFT", 0, 0)
+		mColSep:SetPoint("TOPRIGHT", mColBar, "BOTTOMRIGHT", 0, 0)
+		mColSep:SetHeight(1)
+		W.mColSep = mColSep
+
+		local function mkMColHdr(align, label)
+			local fs = mColBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fs:SetHeight(20)
+			fs:SetJustifyH(align or "LEFT")
+			if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
+			fs:SetWordWrap(false)
+			H.applyFont(fs, 8.5, "semibold")
+			fs:SetText(label)
+			return fs
+		end
+		W.mColPrice = mkMColHdr("RIGHT", "Price")
+		W.mColQty = mkMColHdr("RIGHT", "Qty")
+		W.mColOwner = mkMColHdr("LEFT", "Seller")
+		W.mColTag = mkMColHdr("RIGHT", "Status")
+
 		local mArea = _G.CreateFrame("Frame", nil, mView)
-		mArea:SetPoint("TOPLEFT", mView, "TOPLEFT", 6, -29)
+		mArea:SetPoint("TOPLEFT", mView, "TOPLEFT", 6, -48)
 		mArea:SetPoint("BOTTOMRIGHT", mView, "BOTTOMRIGHT", -6, 4)
 		W.marketArea = mArea
+		AHCancelTab.marketArea = mArea
+		mArea:SetScript("OnSizeChanged", function()
+			if UI.activeSubTab == "market" and AHCancelTab.IsShown() then
+				local eng = ns.AHCancelEngine
+				if eng and eng.GetState then
+					H.renderMarketOverview(eng.GetState(), H.isLightTheme())
+				end
+			end
+		end)
 
 		local mEmptyFs = mArea:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		mEmptyFs:SetPoint("CENTER", mArea, "CENTER", 0, 0)
@@ -1486,6 +1528,7 @@ ns.AHCancelTab = AHCancelTab
 			mr:SetHeight(MARKET_ROW_H)
 			mr:SetPoint("TOPLEFT", mArea, "TOPLEFT", 0, -((i - 1) * MARKET_ROW_H))
 			mr:SetPoint("TOPRIGHT", mArea, "TOPRIGHT", 0, -((i - 1) * MARKET_ROW_H))
+			if mr.EnableMouse then mr:EnableMouse(true) end
 			mr.bg = mr:CreateTexture(nil, "BACKGROUND", nil, 0)
 			mr.bg:SetAllPoints()
 			mr.depthBar = mr:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -1494,24 +1537,52 @@ ns.AHCancelTab = AHCancelTab
 			mr.depthBar:SetWidth(1)
 			mr.depthBar:Hide()
 
-			local function mkCell(x, w, align)
+			local function mkCell(align)
 				local fs = mr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-				fs:SetPoint("LEFT", mr, "LEFT", x, 0)
-				fs:SetWidth(w)
+				fs:SetHeight(MARKET_ROW_H)
 				fs:SetJustifyH(align or "LEFT")
+				if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
 				fs:SetWordWrap(false)
 				H.applyFont(fs, 9.5, "regular")
 				return fs
 			end
-			mr.cPrice = mkCell(6, 126, "RIGHT")
-			mr.cQty = mkCell(142, 66, "RIGHT")
-			mr.cOwner = mkCell(220, 140, "LEFT")
-			mr.cTag = mkCell(366, 86, "RIGHT")
+			mr.cPrice = mkCell("RIGHT")
+			mr.cQty = mkCell("RIGHT")
+			mr.cOwner = mkCell("LEFT")
+			mr.cTag = mkCell("RIGHT")
+			mr:SetScript("OnEnter", function(self)
+				local tt = _G.GameTooltip
+				if not (tt and self._mPrice) then return end
+				tt:SetOwner(self, "ANCHOR_RIGHT")
+				tt:ClearLines()
+				tt:AddDoubleLine("Order Book Tier", H.fmtCoin(self._mPrice), 1, 0.85, 0.35, 1, 1, 1)
+				tt:AddDoubleLine("Tier Quantity", tostring(self._mQty or 0), 0.78, 0.78, 0.82, 1, 1, 1)
+				local cumQ = tonumber(self._mCumQty) or 0
+				local totQ = tonumber(self._mTotalQty) or 0
+				local pct = (totQ > 0) and ((cumQ / totQ) * 100) or 0
+				tt:AddDoubleLine("Cumulative Depth", string.format("%d / %d (%.1f%%)", cumQ, totQ, pct), 0.78, 0.78, 0.82, 0.96, 0.82, 0.42)
+				tt:AddDoubleLine("Seller", tostring(self._mOwnerLabel or "Competitor"), 0.78, 0.78, 0.82, 0.85, 0.90, 0.98)
+				if self._mMyPrice and self._mMyPrice > 0 then
+					local diff = self._mPrice - self._mMyPrice
+					if diff < 0 then
+						tt:AddDoubleLine("vs Your Price", "-" .. H.fmtCoin(-diff) .. " (cheaper)", 0.78, 0.78, 0.82, 1, 0.35, 0.32)
+					elseif diff == 0 then
+						tt:AddDoubleLine("vs Your Price", "Tied", 0.78, 0.78, 0.82, 1, 0.72, 0.25)
+					else
+						tt:AddDoubleLine("vs Your Price", "+" .. H.fmtCoin(diff) .. " (higher)", 0.78, 0.78, 0.82, 0.35, 0.88, 0.48)
+					end
+				end
+				tt:Show()
+			end)
+			mr:SetScript("OnLeave", function()
+				if _G.GameTooltip then _G.GameTooltip:Hide() end
+			end)
 			mr:Hide()
 			mRows[i] = mr
 		end
 		W.marketRows = mRows
 		AHCancelTab.marketRows = mRows
+		H.layoutMarketColumns(500, false)
 	end
 
 	function H.buildAuxViews(box)
@@ -1651,20 +1722,56 @@ ns.AHCancelTab = AHCancelTab
 		local hSpark = _G.CreateFrame("Frame", nil, hView)
 		hSpark:SetSize(112, 18)
 		hSpark:SetPoint("RIGHT", hHdrBg, "RIGHT", -8, 0)
+		if hSpark.EnableMouse then hSpark:EnableMouse(true) end
 		hSpark.baseline = hSpark:CreateTexture(nil, "BACKGROUND", nil, 0)
 		hSpark.baseline:SetPoint("BOTTOMLEFT", hSpark, "BOTTOMLEFT", 0, 0)
 		hSpark.baseline:SetPoint("BOTTOMRIGHT", hSpark, "BOTTOMRIGHT", 0, 0)
 		hSpark.baseline:SetHeight(1)
 		hSpark.baseline:SetColorTexture(1, 1, 1, 0.22)
 		hSpark.bars = {}
+		hSpark.barHits = {}
+		local function showSparkPointTooltip(owner, pt, minP, maxP)
+			local tt = _G.GameTooltip
+			if not (tt and type(pt) == "table") then return end
+			tt:SetOwner(owner, "ANCHOR_TOP")
+			tt:ClearLines()
+			tt:AddDoubleLine("7d Price Point", tostring(pt.when or ""), 1, 0.85, 0.35, 0.85, 0.90, 0.98)
+			tt:AddDoubleLine("Price", H.fmtCoin(pt.price), 0.78, 0.78, 0.82, 1, 1, 1)
+			tt:AddDoubleLine("Listed", tostring(pt.qty or 0), 0.78, 0.78, 0.82, 1, 1, 1)
+			tt:AddDoubleLine("Sold/d", pt.vel and string.format("%.1f/d", pt.vel) or "-", 0.78, 0.78, 0.82, 0.85, 0.90, 0.98)
+			if minP and maxP and minP > 0 and maxP > 0 then
+				tt:AddDoubleLine("7d Range", H.fmtCoin(minP) .. " - " .. H.fmtCoin(maxP), 0.78, 0.78, 0.82, 0.96, 0.82, 0.42)
+			end
+			tt:Show()
+		end
 		for bi = 1, 16 do
 			local bar = hSpark:CreateTexture(nil, "ARTWORK", nil, 1)
 			bar:SetSize(5, 4)
 			bar:Hide()
 			hSpark.bars[bi] = bar
+			local hit = _G.CreateFrame("Frame", nil, hSpark)
+			if hit.EnableMouse then hit:EnableMouse(true) end
+			hit:SetSize(7, 18)
+			hit:SetScript("OnEnter", function(self)
+				showSparkPointTooltip(self, self._pt, hSpark._minP, hSpark._maxP)
+			end)
+			hit:SetScript("OnLeave", function()
+				if _G.GameTooltip then _G.GameTooltip:Hide() end
+			end)
+			hit:Hide()
+			hSpark.barHits[bi] = hit
 		end
+		hSpark:SetScript("OnEnter", function(self)
+			if self._latestPt then
+				showSparkPointTooltip(self, self._latestPt, self._minP, self._maxP)
+			end
+		end)
+		hSpark:SetScript("OnLeave", function()
+			if _G.GameTooltip then _G.GameTooltip:Hide() end
+		end)
 		hSpark:Hide()
 		W.historySpark = hSpark
+		AHCancelTab.historySpark = hSpark
 
 		local hSumFs = hView:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		hSumFs:SetPoint("LEFT", hBack, "RIGHT", 10, 0)
@@ -1674,10 +1781,41 @@ ns.AHCancelTab = AHCancelTab
 		H.applyFont(hSumFs, 9.5, "semibold")
 		W.historySumFs = hSumFs
 
+		local hColBar = _G.CreateFrame("Frame", nil, hView)
+		hColBar:SetPoint("TOPLEFT", hView, "TOPLEFT", 1, -26)
+		hColBar:SetPoint("TOPRIGHT", hView, "TOPRIGHT", -1, -26)
+		hColBar:SetHeight(20)
+		hColBar.bg = hColBar:CreateTexture(nil, "BACKGROUND", nil, 2)
+		hColBar.bg:SetAllPoints()
+		W.hColBar = hColBar
+
+		local hColSep = hView:CreateTexture(nil, "ARTWORK", nil, 1)
+		hColSep:SetPoint("TOPLEFT", hColBar, "BOTTOMLEFT", 0, 0)
+		hColSep:SetPoint("TOPRIGHT", hColBar, "BOTTOMRIGHT", 0, 0)
+		hColSep:SetHeight(1)
+		W.hColSep = hColSep
+
+		local function mkHColHdr(align, label)
+			local fs = hColBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fs:SetHeight(20)
+			fs:SetJustifyH(align or "LEFT")
+			if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
+			fs:SetWordWrap(false)
+			H.applyFont(fs, 8.5, "semibold")
+			fs:SetText(label)
+			return fs
+		end
+		W.hColWhen = mkHColHdr("LEFT", "Day")
+		W.hColPrice = mkHColHdr("RIGHT", "Price")
+		W.hColQty = mkHColHdr("RIGHT", "Listed")
+		W.hColVel = mkHColHdr("RIGHT", "Sold/d")
+		W.hColRange = mkHColHdr("RIGHT", "")
+
 		local hArea = _G.CreateFrame("Frame", nil, hView)
-		hArea:SetPoint("TOPLEFT", hView, "TOPLEFT", 6, -29)
+		hArea:SetPoint("TOPLEFT", hView, "TOPLEFT", 6, -48)
 		hArea:SetPoint("BOTTOMRIGHT", hView, "BOTTOMRIGHT", -6, 4)
 		W.historyArea = hArea
+		AHCancelTab.historyArea = hArea
 
 		local hEmptyFs = hArea:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		hEmptyFs:SetPoint("CENTER", hArea, "CENTER", 0, 0)
@@ -1685,6 +1823,29 @@ ns.AHCancelTab = AHCancelTab
 		H.applyFont(hEmptyFs, 10, "regular")
 		hEmptyFs:Hide()
 		W.historyEmptyFs = hEmptyFs
+
+		local function setHistoryScroll(newOff)
+			local eng = ns.AHCancelEngine
+			local st = eng and eng.GetState() or ST.emptyTbl
+			local rows = UI.historyCacheRows or ST.emptyTbl
+			local vis = H.getVisibleRowCount(hArea, HISTORY_ROW_H, HISTORY_VISIBLE_ROWS, 3)
+			local maxOff = math.max(0, #rows - vis)
+			local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
+			if clamped == UI.historyScrollOffset then return end
+			UI.historyScrollOffset = clamped
+			H.renderHistoryView(st, H.isLightTheme())
+		end
+		if hArea.EnableMouseWheel then hArea:EnableMouseWheel(true) end
+		hArea:SetScript("OnMouseWheel", function(_, d) setHistoryScroll(UI.historyScrollOffset - (d > 0 and 1 or -1)) end)
+		hArea:SetScript("OnSizeChanged", function()
+			if UI.activeSubTab == "history" and AHCancelTab.IsShown() then
+				local eng = ns.AHCancelEngine
+				if eng and eng.GetState then
+					H.renderHistoryView(eng.GetState(), H.isLightTheme())
+				end
+			end
+		end)
+		W.historyScroll = H.makeLightScrollbar(hArea, function(d) setHistoryScroll(UI.historyScrollOffset - (d > 0 and 1 or -1)) end, setHistoryScroll)
 
 		local hRows = {}
 		for i = 1, HISTORY_VISIBLE_ROWS do
@@ -1694,24 +1855,25 @@ ns.AHCancelTab = AHCancelTab
 			hr:SetPoint("TOPRIGHT", hArea, "TOPRIGHT", 0, -((i - 1) * HISTORY_ROW_H))
 			hr.bg = hr:CreateTexture(nil, "BACKGROUND")
 			hr.bg:SetAllPoints()
-			local function mk(x, w, align)
+			local function mk(align)
 				local fs = hr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-				fs:SetPoint("LEFT", hr, "LEFT", x, 0)
-				fs:SetWidth(w)
+				fs:SetHeight(HISTORY_ROW_H)
 				fs:SetJustifyH(align or "LEFT")
+				if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
 				fs:SetWordWrap(false)
 				H.applyFont(fs, 9.5, "regular")
 				return fs
 			end
-			hr.c1 = mk(6, 70, "LEFT")
-			hr.c2 = mk(82, 130, "RIGHT")
-			hr.c3 = mk(220, 70, "RIGHT")
-			hr.c4 = mk(298, 92, "RIGHT")
+			hr.c1 = mk("LEFT")
+			hr.c2 = mk("RIGHT")
+			hr.c3 = mk("RIGHT")
+			hr.c4 = mk("RIGHT")
 			hr:Hide()
 			hRows[i] = hr
 		end
 		W.historyRows = hRows
 		AHCancelTab.historyRows = hRows
+		H.layoutHistoryColumns(500, false)
 	end
 
 	function H.buildRightPane(tabFrame)
@@ -2031,8 +2193,10 @@ ns.AHCancelTab = AHCancelTab
 		paintHdr(W.leftHdrBg, W.leftHdrSep)
 		paintHdr(W.aColBar and W.aColBar.bg, W.aHdrSep)
 		paintHdr(W.mHdrBg, W.mHdrSep)
+		paintHdr(W.mColBar and W.mColBar.bg, W.mColSep)
 		paintHdr(W.qHdrBg, W.qHdrSep)
 		paintHdr(W.hHdrBg, W.hHdrSep)
+		paintHdr(W.hColBar and W.hColBar.bg, W.hColSep)
 
 		local dv = isLight and ST.colDivL or ST.colDivD
 		if W.aColDivs then
@@ -2049,6 +2213,18 @@ ns.AHCancelTab = AHCancelTab
 			W.aColUc:SetText(hdrHex .. "Status|r")
 			W.aColInfo:SetText(hdrHex .. "Ahead / Info|r")
 			W.aColAct:SetText(hdrHex .. "Cancel|r")
+		end
+		if W.mColPrice then
+			W.mColPrice:SetText(hdrHex .. "Price|r")
+			W.mColQty:SetText(hdrHex .. "Qty|r")
+			W.mColOwner:SetText(hdrHex .. "Seller|r")
+			W.mColTag:SetText(hdrHex .. "Status|r")
+		end
+		if W.hColWhen then
+			W.hColWhen:SetText(hdrHex .. "Day|r")
+			W.hColPrice:SetText(hdrHex .. "Price|r")
+			W.hColQty:SetText(hdrHex .. "Listed|r")
+			W.hColVel:SetText(hdrHex .. "Sold/d|r")
 		end
 		if W.aSortAccent then
 			if isLight then W.aSortAccent:SetColorTexture(0.14, 0.42, 0.78, 0.85)
@@ -2936,6 +3112,126 @@ ns.AHCancelTab = AHCancelTab
 		end
 	end
 
+	function H.layoutMarketColumns(availW, hasScroll)
+		local W = UI.w
+		if not (W.mColBar and W.marketRows) then return end
+		local scrollFlag = hasScroll and 1 or 0
+		if UI.lastMarketColW == availW and UI.lastMarketColScroll == scrollFlag then return end
+		UI.lastMarketColW = availW
+		UI.lastMarketColScroll = scrollFlag
+
+		local wide = (availW >= 460)
+		local priceW = wide and 126 or 104
+		local qtyW = wide and 64 or 48
+		local tagW = wide and 84 or 68
+		local gap1 = wide and 10 or 6
+		local gap2 = wide and 12 or 8
+		local gap3 = wide and 8 or 6
+		local hdrPadL = 11
+		local hdrPadR = hasScroll and -17 or -8
+		local rowPadL = 6
+		local rowPadR = -6
+
+		W.mColPrice:ClearAllPoints()
+		W.mColPrice:SetPoint("LEFT", W.mColBar, "LEFT", hdrPadL, 0)
+		W.mColPrice:SetWidth(priceW)
+
+		W.mColQty:ClearAllPoints()
+		W.mColQty:SetPoint("LEFT", W.mColPrice, "RIGHT", gap1, 0)
+		W.mColQty:SetWidth(qtyW)
+
+		W.mColTag:ClearAllPoints()
+		W.mColTag:SetPoint("RIGHT", W.mColBar, "RIGHT", hdrPadR, 0)
+		W.mColTag:SetWidth(tagW)
+
+		W.mColOwner:ClearAllPoints()
+		W.mColOwner:SetPoint("LEFT", W.mColQty, "RIGHT", gap2, 0)
+		W.mColOwner:SetPoint("RIGHT", W.mColTag, "LEFT", -gap3, 0)
+
+		for i = 1, MARKET_VISIBLE_ROWS do
+			local mr = W.marketRows[i]
+			if mr then
+				mr.cPrice:ClearAllPoints()
+				mr.cPrice:SetPoint("LEFT", mr, "LEFT", rowPadL, 0)
+				mr.cPrice:SetWidth(priceW)
+
+				mr.cQty:ClearAllPoints()
+				mr.cQty:SetPoint("LEFT", mr.cPrice, "RIGHT", gap1, 0)
+				mr.cQty:SetWidth(qtyW)
+
+				mr.cTag:ClearAllPoints()
+				mr.cTag:SetPoint("RIGHT", mr, "RIGHT", rowPadR, 0)
+				mr.cTag:SetWidth(tagW)
+
+				mr.cOwner:ClearAllPoints()
+				mr.cOwner:SetPoint("LEFT", mr.cQty, "RIGHT", gap2, 0)
+				mr.cOwner:SetPoint("RIGHT", mr.cTag, "LEFT", -gap3, 0)
+			end
+		end
+	end
+
+	function H.layoutHistoryColumns(availW, hasScroll)
+		local W = UI.w
+		if not (W.hColBar and W.historyRows) then return end
+		local scrollFlag = hasScroll and 1 or 0
+		if UI.lastHistoryColW == availW and UI.lastHistoryColScroll == scrollFlag then return end
+		UI.lastHistoryColW = availW
+		UI.lastHistoryColScroll = scrollFlag
+
+		local wide = (availW >= 460)
+		local whenW = wide and 70 or 54
+		local priceW = wide and 130 or 106
+		local qtyW = wide and 68 or 52
+		local velW = wide and 82 or 66
+		local gap = wide and 10 or 6
+		local hdrPadL = 11
+		local hdrPadR = hasScroll and -17 or -8
+		local rowPadL = 6
+
+		W.hColWhen:ClearAllPoints()
+		W.hColWhen:SetPoint("LEFT", W.hColBar, "LEFT", hdrPadL, 0)
+		W.hColWhen:SetWidth(whenW)
+
+		W.hColPrice:ClearAllPoints()
+		W.hColPrice:SetPoint("LEFT", W.hColWhen, "RIGHT", gap, 0)
+		W.hColPrice:SetWidth(priceW)
+
+		W.hColQty:ClearAllPoints()
+		W.hColQty:SetPoint("LEFT", W.hColPrice, "RIGHT", gap, 0)
+		W.hColQty:SetWidth(qtyW)
+
+		W.hColVel:ClearAllPoints()
+		W.hColVel:SetPoint("LEFT", W.hColQty, "RIGHT", gap, 0)
+		W.hColVel:SetWidth(velW)
+
+		if W.hColRange then
+			W.hColRange:ClearAllPoints()
+			W.hColRange:SetPoint("LEFT", W.hColVel, "RIGHT", gap, 0)
+			W.hColRange:SetPoint("RIGHT", W.hColBar, "RIGHT", hdrPadR, 0)
+		end
+
+		for i = 1, HISTORY_VISIBLE_ROWS do
+			local hr = W.historyRows[i]
+			if hr then
+				hr.c1:ClearAllPoints()
+				hr.c1:SetPoint("LEFT", hr, "LEFT", rowPadL, 0)
+				hr.c1:SetWidth(whenW)
+
+				hr.c2:ClearAllPoints()
+				hr.c2:SetPoint("LEFT", hr.c1, "RIGHT", gap, 0)
+				hr.c2:SetWidth(priceW)
+
+				hr.c3:ClearAllPoints()
+				hr.c3:SetPoint("LEFT", hr.c2, "RIGHT", gap, 0)
+				hr.c3:SetWidth(qtyW)
+
+				hr.c4:ClearAllPoints()
+				hr.c4:SetPoint("LEFT", hr.c3, "RIGHT", gap, 0)
+				hr.c4:SetWidth(velW)
+			end
+		end
+	end
+
 	function H.renderMarketOverview(st, isLight)
 		local W = UI.w
 		local mArea = W.marketArea
@@ -2943,24 +3239,46 @@ ns.AHCancelTab = AHCancelTab
 
 		local sel = st.selectedRow
 		local skinKey = H.getSkinKey()
-		local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
 		if W.mCancelBtn then
 			local canM = sel ~= nil and (not sel.isSold) and (not sel.isCanceled)
 			local isConf = canM and st.cancelConfirm ~= nil and st.cancelConfirm.auctionID == sel.auctionID
 			local isPend = canM and (sel.pendingCancel == true)
-			local mBtnSig = tostring(canM) .. ":" .. tostring(isConf) .. ":" .. tostring(isPend) .. ":" .. themeSig
-			if UI.lastMCancelSig ~= mBtnSig then
-				UI.lastMCancelSig = mBtnSig
+			local hasBid = canM and (sel.hasBid == true)
+			local selSt = canM and (sel.status or "") or ""
+			if UI._mBtnCan ~= canM or UI._mBtnConf ~= isConf or UI._mBtnPend ~= isPend
+				or UI._mBtnBid ~= hasBid or UI._mBtnSt ~= selSt
+				or UI._mBtnLight ~= isLight or UI._mBtnSkin ~= skinKey then
+				UI._mBtnCan = canM
+				UI._mBtnConf = isConf
+				UI._mBtnPend = isPend
+				UI._mBtnBid = hasBid
+				UI._mBtnSt = selSt
+				UI._mBtnLight = isLight
+				UI._mBtnSkin = skinKey
+				local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
+				local isUc = canM and (selSt == "undercut" or selSt == "cached_undercut")
 				if canM then
 					if isConf then
 						H.setBtnTextCached(W.mCancelBtn, "Confirm")
 						H.syncBtnStateAndPaint(W.mCancelBtn, true, "mconf:" .. themeSig, ST.confirmFill, ST.confirmStroke, ST.confirmText)
-					else
+					elseif hasBid then
 						H.setBtnTextCached(W.mCancelBtn, isPend and "..." or "Cancel")
-						H.syncBtnStateAndPaint(W.mCancelBtn, not isPend, "mpill:" .. themeSig,
+						H.syncBtnStateAndPaint(W.mCancelBtn, not isPend, "mbid:" .. themeSig,
+							isLight and ST.rowBidFillL or ST.rowBidFillD,
+							isLight and ST.rowBidStrokeL or ST.rowBidStrokeD,
+							isLight and ST.rowBidTextL or ST.rowBidTextD)
+					elseif isUc then
+						H.setBtnTextCached(W.mCancelBtn, isPend and "..." or "Cancel")
+						H.syncBtnStateAndPaint(W.mCancelBtn, not isPend, "muc:" .. themeSig,
 							isLight and ST.rowUcFillL or ST.rowUcFillD,
 							isLight and ST.rowUcStrokeL or ST.rowUcStrokeD,
 							isLight and ST.rowUcTextL or ST.rowUcTextD)
+					else
+						H.setBtnTextCached(W.mCancelBtn, isPend and "..." or "Cancel")
+						H.syncBtnStateAndPaint(W.mCancelBtn, not isPend, "mpill:" .. themeSig,
+							isLight and ST.rowPillFillL or ST.rowPillFillD,
+							isLight and ST.rowPillStrokeL or ST.rowPillStrokeD,
+							isLight and ST.rowPillTextL or ST.rowPillTextD)
 					end
 					H.setShownCached(W.mCancelBtn, true)
 				else
@@ -3029,6 +3347,7 @@ ns.AHCancelTab = AHCancelTab
 		local hasScroll = W.marketScroll:Update(UI.marketScrollOffset, vis, #rungs, isLight)
 		local rightPad = hasScroll and -9 or 0
 		local availW = math.max(300, math.floor(rawW + 0.5) - (hasScroll and 9 or 0))
+		H.layoutMarketColumns(availW, hasScroll)
 
 		if sel then
 			H.setTextCached(W.mHdrFs, H.palHex("hexGold", isLight and "8a5a00" or "f5cc5c") .. "Market Depth:|r "
@@ -3076,6 +3395,9 @@ ns.AHCancelTab = AHCancelTab
 				local isUndercutter = (myPrice ~= nil and rg.price ~= nil and rg.price < myPrice and not isOwn and not isAlt)
 				local firstOwner = (type(rg.owners) == "table" and rg.owners[1]) or ""
 				local numOwn = rg.numOwnerItems or 0
+				mr._mCumQty = cumQty
+				mr._mTotalQty = totalQty
+				mr._mMyPrice = myPrice
 
 				local dirty = mr._mPrice ~= rg.price
 					or mr._mQty ~= qn
@@ -3129,7 +3451,8 @@ ns.AHCancelTab = AHCancelTab
 						mr._dcOwn = isOwn
 						mr._dcLight = isLight
 						local dc = isOwn and dOwn or dBase
-						mr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.10)
+						local dAlpha = isOwn and (isLight and 0.24 or 0.26) or (isLight and 0.20 or 0.22)
+						mr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], dAlpha)
 					end
 					H.setShownCached(mr.depthBar, true)
 
@@ -3137,26 +3460,34 @@ ns.AHCancelTab = AHCancelTab
 					H.setTextCached(mr.cQty, H.palHex("hexText", isLight and "1c1c1e" or "ffffff") .. tostring(qn) .. "|r")
 
 					if rg.ownerKind == "self" then
+						mr._mOwnerLabel = "You (Exclusive)"
 						H.setTextCached(mr.cOwner, H.palHex("hexPositive", "30d158") .. "You (Exclusive)|r")
 						H.setTextCached(mr.cTag, H.palHex("hexPositive", "30d158") .. "Top|r")
 					elseif rg.ownerKind == "own_alt" then
-						H.setTextCached(mr.cOwner, H.palHex("hexInfo", "56d4e8") .. "Own Alt (" .. tostring(rg.altName or "Alt") .. ")|r")
+						mr._mOwnerLabel = "Own Alt (" .. tostring(rg.altName or "Alt") .. ")"
+						H.setTextCached(mr.cOwner, H.palHex("hexInfo", "56d4e8") .. mr._mOwnerLabel .. "|r")
 						H.setTextCached(mr.cTag, H.palHex("hexInfo", "56d4e8") .. "Own Alt|r")
 					elseif rg.ownerKind == "own_alt_est" then
+						mr._mOwnerLabel = "Own Alt (Est.)"
 						H.setTextCached(mr.cOwner, H.palHex("hexInfo", "56d4e8") .. "Own Alt (Est.)|r")
 						H.setTextCached(mr.cTag, H.palHex("hexInfo", "56d4e8") .. "Alt Est|r")
 					elseif rg.containsOwnerItem then
-						H.setTextCached(mr.cOwner, H.palHex("hexWarning", "ff9230") .. string.format("Mixed (%d/%d yours)|r", tonumber(rg.numOwnerItems) or 0, qn))
+						mr._mOwnerLabel = string.format("Mixed (%d/%d yours)", tonumber(rg.numOwnerItems) or 0, qn)
+						H.setTextCached(mr.cOwner, H.palHex("hexWarning", "ff9230") .. mr._mOwnerLabel .. "|r")
 						H.setTextCached(mr.cTag, H.palHex("hexDanger", "ff453a") .. "Tied|r")
 					else
 						local ownerLbl = (firstOwner ~= "" and firstOwner) or "Competitor"
-						H.setTextCached(mr.cOwner, H.palHex("hexMuted", "98989d") .. tostring(ownerLbl) .. "|r")
+						mr._mOwnerLabel = tostring(ownerLbl)
+						H.setTextCached(mr.cOwner, H.palHex("hexMuted", "98989d") .. mr._mOwnerLabel .. "|r")
 						H.setTextCached(mr.cTag, isUndercutter and (H.palHex("hexDanger", "ff453a") .. "Undercut|r") or (H.palHex("hexMuted", "98989d") .. "-|r"))
 					end
 				end
 				H.setShownCached(mr, true)
 			else
 				mr._mPrice = nil
+				mr._mCumQty = nil
+				mr._mTotalQty = nil
+				mr._mOwnerLabel = nil
 				H.setShownCached(mr.depthBar, false)
 				H.setShownCached(mr, false)
 			end
@@ -3288,13 +3619,14 @@ ns.AHCancelTab = AHCancelTab
 		local epoch = (ns.GetPriceDataRevision and tonumber(ns.GetPriceDataRevision())) or tonumber(ns.priceCacheEpoch) or 0
 		local curRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
 		local skinKey = H.getSkinKey()
+		local vis = H.getVisibleRowCount(hArea, HISTORY_ROW_H, HISTORY_VISIBLE_ROWS, 3)
+		local rawW = (hArea.GetWidth and hArea:GetWidth()) or 500
+		if rawW < 240 then rawW = 500 end
 		local cacheKey = tostring(iid) .. ":" .. tostring(epoch)
-		local histViewSig = cacheKey .. ":" .. (isLight and "L:" or "D:") .. tostring(skinKey) .. ":" .. tostring(curRev)
-		if UI.lastHistViewSig == histViewSig then return end
-		UI.lastHistViewSig = histViewSig
 
 		if cacheKey ~= UI.historyCacheKey then
 			UI.historyCacheKey = cacheKey
+			UI.historyScrollOffset = 0
 			local rows = {}
 			local t7 = (iid > 0 and ns.MarketScan and ns.MarketScan.GetItemTrend7d) and ns.MarketScan.GetItemTrend7d(iid) or nil
 			local pts = (type(t7) == "table" and type(t7.points) == "table") and t7.points or ST.emptyTbl
@@ -3316,6 +3648,21 @@ ns.AHCancelTab = AHCancelTab
 			UI.historyCacheRows = rows
 		end
 
+		local rows = UI.historyCacheRows or ST.emptyTbl
+		local maxOff = math.max(0, #rows - vis)
+		if UI.historyScrollOffset > maxOff then UI.historyScrollOffset = maxOff end
+		if UI.historyScrollOffset < 0 then UI.historyScrollOffset = 0 end
+
+		local histViewSig = cacheKey .. ":" .. (isLight and "L:" or "D:") .. tostring(skinKey) .. ":" .. tostring(curRev)
+			.. ":" .. tostring(UI.historyScrollOffset) .. ":" .. tostring(vis) .. ":" .. tostring(math.floor(rawW + 0.5))
+		if UI.lastHistViewSig == histViewSig then return end
+		UI.lastHistViewSig = histViewSig
+
+		local hasScroll = W.historyScroll and W.historyScroll:Update(UI.historyScrollOffset, vis, #rows, isLight) or false
+		local rightPad = hasScroll and -9 or 0
+		local availW = math.max(300, math.floor(rawW + 0.5) - (hasScroll and 9 or 0))
+		H.layoutHistoryColumns(availW, hasScroll)
+
 		local dailySold = (iid > 0 and ns.GetDailySold) and ns.GetDailySold(iid) or nil
 		local numListed = (iid > 0 and ns.GetNumListed) and ns.GetNumListed(iid) or nil
 		local canon = (iid > 0 and ns.GetCanonicalItemPrice) and ns.GetCanonicalItemPrice(iid) or nil
@@ -3329,7 +3676,6 @@ ns.AHCancelTab = AHCancelTab
 			.. mutedHex .. "  |  Sold/d: |r" .. txtHex .. soldTxt .. "|r"
 			.. mutedHex .. "  |  Listed: |r" .. txtHex .. listTxt .. "|r")
 
-		local rows = UI.historyCacheRows or ST.emptyTbl
 		local spark = W.historySpark
 		if spark and #rows >= 2 then
 			local minP, maxP = math.huge, 0
@@ -3339,26 +3685,71 @@ ns.AHCancelTab = AHCancelTab
 				if p < minP then minP = p end
 				if p > maxP then maxP = p end
 			end
+			local isFlat = (maxP <= minP)
 			local span = math.max(1, maxP - minP)
 			local firstP, lastP = rows[nBars].price, rows[1].price
 			local col = (lastP > firstP) and ST.sparkUp or ((lastP < firstP) and ST.sparkDn or ST.sparkFl)
+			local sparkW = (spark.GetWidth and spark:GetWidth()) or 112
+			if sparkW < 32 then sparkW = 112 end
+			local barW = math.min(10, math.max(4, math.floor((sparkW - math.max(0, nBars - 1) * 2) / nBars)))
+			local stepW = (nBars > 1) and ((sparkW - barW) / (nBars - 1)) or 0
+			spark._minP = minP
+			spark._maxP = maxP
+			spark._latestPt = rows[1]
 			for bi = 1, 16 do
 				local bar = spark.bars[bi]
+				local hit = spark.barHits and spark.barHits[bi]
 				if bi <= nBars then
-					local p = rows[nBars - bi + 1].price
-					local bh = math.max(3, math.floor(3 + ((p - minP) / span) * 14 + 0.5))
+					local ptRec = rows[nBars - bi + 1]
+					local p = ptRec.price
+					local bh = isFlat and 9 or math.max(3, math.floor(3 + ((p - minP) / span) * 14 + 0.5))
+					local x = (nBars > 1) and math.floor((bi - 1) * stepW + 0.5) or math.floor((sparkW - barW) * 0.5)
 					bar:ClearAllPoints()
-					bar:SetPoint("BOTTOMLEFT", spark, "BOTTOMLEFT", (bi - 1) * 7, 1)
-					bar:SetSize(5, bh)
+					bar:SetPoint("BOTTOMLEFT", spark, "BOTTOMLEFT", x, 1)
+					bar:SetSize(barW, bh)
 					bar:SetColorTexture(col[1], col[2], col[3], 0.85)
 					bar:Show()
+					if hit then
+						hit._pt = ptRec
+						hit:ClearAllPoints()
+						hit:SetPoint("BOTTOMLEFT", spark, "BOTTOMLEFT", x, 0)
+						hit:SetSize(math.max(barW, math.floor(stepW + 0.5)), 18)
+						hit:Show()
+					end
 				else
 					bar:Hide()
+					if hit then
+						hit._pt = nil
+						hit:Hide()
+					end
 				end
 			end
 			spark:Show()
+			if W.hColRange then
+				if availW >= 460 then
+					W.hColRange:SetText(mutedHex .. H.fmtCoin(minP) .. " - " .. H.fmtCoin(maxP) .. "|r")
+					W.hColRange:Show()
+				else
+					W.hColRange:SetText("")
+					W.hColRange:Hide()
+				end
+			end
 		elseif spark then
+			spark._minP = nil
+			spark._maxP = nil
+			spark._latestPt = nil
+			for bi = 1, 16 do
+				if spark.bars[bi] then spark.bars[bi]:Hide() end
+				if spark.barHits and spark.barHits[bi] then
+					spark.barHits[bi]._pt = nil
+					spark.barHits[bi]:Hide()
+				end
+			end
 			spark:Hide()
+			if W.hColRange then
+				W.hColRange:SetText("")
+				W.hColRange:Hide()
+			end
 		end
 
 		if #rows == 0 then
@@ -3370,8 +3761,14 @@ ns.AHCancelTab = AHCancelTab
 
 		for i = 1, HISTORY_VISIBLE_ROWS do
 			local hr = W.historyRows[i]
-			local rec = rows[i]
+			local rec = (i <= vis) and rows[UI.historyScrollOffset + i] or nil
 			if rec then
+				if hr._lastRightPad ~= rightPad then
+					hr._lastRightPad = rightPad
+					hr:ClearAllPoints()
+					hr:SetPoint("TOPLEFT", hArea, "TOPLEFT", 0, -((i - 1) * HISTORY_ROW_H))
+					hr:SetPoint("TOPRIGHT", hArea, "TOPRIGHT", rightPad, -((i - 1) * HISTORY_ROW_H))
+				end
 				if (i % 2) == 0 then
 					local sc = isLight and 0 or 1
 					hr.bg:SetColorTexture(sc, sc, sc, isLight and 0.03 or 0.025)
@@ -3612,6 +4009,7 @@ ns.AHCancelTab = AHCancelTab
 		UI._sumSale = nil
 		UI._statRaw = nil
 		UI.lastMCancelSig = nil
+		UI._mBtnCan = nil
 		UI.lastAHdrGrp = nil
 		UI.lastAHdrGrpLabel = nil
 		UI.lastAHdrN = nil
@@ -3620,6 +4018,7 @@ ns.AHCancelTab = AHCancelTab
 		UI.auctionsScrollOffset = 0
 		UI.marketScrollOffset = 0
 		UI.queueScrollOffset = 0
+		UI.historyScrollOffset = 0
 		local eng = ns.AHCancelEngine
 		if eng and eng.SetOption then
 			eng.SetOption("oneClickRowCancel", false)

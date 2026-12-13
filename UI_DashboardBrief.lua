@@ -71,6 +71,52 @@ local function dayKeyFromSec(t)
     return (type(s) == "string" and #s == 10) and s or "1970-01-01"
 end
 
+local function dayKeyToDayNum(dayKey)
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.DayKeyToDayNum) == "function" then
+        local n = Store.DayKeyToDayNum(dayKey)
+        if n ~= nil then return n end
+    end
+    if type(dayKey) ~= "string" then return nil end
+    local y, m, d = dayKey:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    if not y or not m or not d or m < 1 or m > 12 or d < 1 or d > 31 then return nil end
+    if m <= 2 then y = y - 1 end
+    local era = floor(y / 400)
+    local yoe = y - era * 400
+    local mp = m + (m > 2 and -3 or 9)
+    local doy = floor((153 * mp + 2) / 5) + d - 1
+    local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+end
+
+local function dayNumToDayKey(z)
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.DayNumToDayKey) == "function" then
+        local k = Store.DayNumToDayKey(z)
+        if type(k) == "string" and #k == 10 then return k end
+    end
+    local zz = floor(z) + 719468
+    local era = floor(zz / 146097)
+    local doe = zz - era * 146097
+    local yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365)
+    local y = yoe + era * 400
+    local doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100))
+    local mp = floor((5 * doy + 2) / 153)
+    local d = doy - floor((153 * mp + 2) / 5) + 1
+    local m = mp + (mp < 10 and 3 or -9)
+    if m <= 2 then y = y + 1 end
+    return format("%04d-%02d-%02d", y, m, d)
+end
+
+local function shiftDayKey(baseDayKey, deltaDays, fallbackNow)
+    local num = dayKeyToDayNum(baseDayKey)
+    if num ~= nil then
+        return dayNumToDayKey(num + deltaDays)
+    end
+    return dayKeyFromSec((fallbackNow or 0) + deltaDays * 86400)
+end
+
 local function hourFromSec(t)
     local h = safeNum(fmtDate("%H", t), nil)
     if not h then
@@ -139,10 +185,18 @@ local function currencyColW(sectionKey, signed, minW, extraW, maxW)
 end
 
 local function formatThousandsInt(n)
-    local rounded = floor((safeNum(n, 0) or 0) + 0.5)
+    local v = safeNum(n, 0) or 0
+    local rounded = (v >= 0) and floor(v + 0.5) or -floor(-v + 0.5)
+    if rounded == 0 then rounded = 0 end
     local s = tostring(abs(rounded))
     local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
     return (rounded < 0) and ("-" .. out) or out
+end
+
+local function formatSignedPct(pct)
+    local v = safeNum(pct, 0) or 0
+    if abs(v) < 0.05 then return "0.0%" end
+    return format("%+.1f%%", v)
 end
 
 local function formatCopper(copper, signed, sectionKey, marketDir)
@@ -153,28 +207,71 @@ local function formatCopper(copper, signed, sectionKey, marketDir)
         return T.FormatCurrency(copper, { section = sec, signed = signed, marketDir = marketDir })
     end
     local v = safeNum(copper, 0) or 0
-    local neg = v < 0
     local av = floor(abs(v) + 0.5)
-    local g = floor(av / 10000)
-    local s = floor((av % 10000) / 100)
-    local c = av % 100
-    local prefix = neg and "-" or ((signed and av > 0) and "+" or "")
-    if g >= 1000 then
+    if av == 0 then
+        return "0c"
+    end
+    local prefix = (v < 0) and "-" or (signed and "+" or "")
+    if av >= 10000000 then
+        local g = floor((av + 5000) / 10000)
         return format("%s%sg", prefix, formatThousandsInt(g))
-    elseif g > 0 then
-        if s > 0 then
-            return format("%s%dg %ds", prefix, g, s)
+    elseif av >= 1000 then
+        local totalS = floor((av + 50) / 100)
+        local g = floor(totalS / 100)
+        local s = totalS % 100
+        if g >= 1000 then
+            return format("%s%sg", prefix, formatThousandsInt(g))
+        elseif g > 0 then
+            if s > 0 then
+                return format("%s%dg %ds", prefix, g, s)
+            end
+            return format("%s%dg", prefix, g)
         end
-        return format("%s%dg", prefix, g)
-    elseif s > 0 then
-        if c > 0 and s < 10 then
+        return format("%s%ds", prefix, s)
+    elseif av >= 100 then
+        local s = floor(av / 100)
+        local c = av % 100
+        if c > 0 then
             return format("%s%ds %dc", prefix, s, c)
         end
         return format("%s%ds", prefix, s)
     end
-    return format("%s%dc", prefix, c)
+    return format("%s%dc", prefix, av)
 end
 Brief.FormatCopper = formatCopper
+
+local function computeWealthSplitPcts(gVal, iVal, lVal)
+    local g = max(0, safeNum(gVal, 0) or 0)
+    local it = max(0, safeNum(iVal, 0) or 0)
+    local li = max(0, safeNum(lVal, 0) or 0)
+    local tot = g + it + li
+    if tot <= 0 then
+        return 0, 0, 0
+    end
+    local exactG = (g / tot) * 100
+    local exactI = (it / tot) * 100
+    local exactL = (li / tot) * 100
+    local fg, fi, fl = floor(exactG), floor(exactI), floor(exactL)
+    local rem = 100 - (fg + fi + fl)
+    if rem > 0 then
+        local parts = {
+            { idx = 1, frac = exactG - fg, val = g },
+            { idx = 2, frac = exactI - fi, val = it },
+            { idx = 3, frac = exactL - fl, val = li },
+        }
+        tsort(parts, function(a, b)
+            if a.frac ~= b.frac then return a.frac > b.frac end
+            if a.val ~= b.val then return a.val > b.val end
+            return a.idx < b.idx
+        end)
+        local out = { fg, fi, fl }
+        for k = 1, min(rem, 3) do
+            out[parts[k].idx] = out[parts[k].idx] + 1
+        end
+        return out[1], out[2], out[3]
+    end
+    return fg, fi, fl
+end
 
 local gradColA, gradColB, gradColorFactory
 local checkedThemeGradFn, themeGradCached
@@ -537,6 +634,8 @@ local reagentDropsCache = {
     sig = nil,
     alerts = nil,
     priceBank = nil,
+    getCanonFn = nil,
+    getVendorFn = nil,
     getCostFn = nil,
     getListedFn = nil,
     trendFn = nil,
@@ -648,8 +747,8 @@ local function computeAHBase(econKey, now)
         return ahCache.base
     end
 
-    local fromDay30 = dayKeyFromSec(now - 29 * 86400)
-    local yesterdayKey = dayKeyFromSec(now - 86400)
+    local fromDay30 = shiftDayKey(todayKey, -29, now)
+    local yesterdayKey = shiftDayKey(todayKey, -1, now)
     local curHourFloor = floor(now / 3600) * 3600
     local start24h = curHourFloor - 23 * 3600
 
@@ -685,10 +784,12 @@ local function computeAHBase(econKey, now)
                         local e = type(r.extra) == "table" and r.extra or nil
                         local qty = max(1, safeNum(r.qty, 1) or 1)
                         local fee = (e and safeNum(e.fee, 0)) or 0
+                        local depRet = (e and safeNum(e.depositReturned, 0)) or 0
                         local net = safeNum(r.total, 0) or 0
-                        local gross = (e and safeNum(e.gross, nil)) or max(0, net + fee)
+                        local gross = (e and safeNum(e.gross, nil)) or max(0, net - depRet + fee)
                         local cogs = safeNum(r.cogs, 0) or 0
-                        local profit = (gross - fee) - cogs
+                        local depLost = max(0, safeNum(r.depLost, 0) or 0)
+                        local profit = (gross - fee) - cogs - depLost
                         local ts = safeNum(r.time, 0) or 0
                         local itemID = safeNum(r.itemID, 0) or 0
                         local replayOrder = (e and safeNum(e.replayOrder, 0)) or 0
@@ -706,7 +807,7 @@ local function computeAHBase(econKey, now)
                         end
 
                         if itemID > 0 then
-                            ahItemFreq[itemID] = (ahItemFreq[itemID] or 0) + max(1, profit > 0 and floor(profit / 100) or qty)
+                            ahItemFreq[itemID] = (ahItemFreq[itemID] or 0) + (profit > 0 and max(1, floor(profit / 100)) or 1)
                         end
 
                         local deOrigin = (e and type(e.deOrigin) == "table") and e.deOrigin or nil
@@ -749,7 +850,7 @@ local function computeAHBase(econKey, now)
     -- 7 completed calendar days [today - 7d .. yesterday] excluding partial today
     local sum7Completed = 0
     for dOff = 1, 7 do
-        local dk = dayKeyFromSec(now - dOff * 86400)
+        local dk = shiftDayKey(todayKey, -dOff, now)
         sum7Completed = sum7Completed + (dailyProfit[dk] or 0)
     end
     local avg7dCompleted = floor(sum7Completed / 7 + 0.5)
@@ -763,13 +864,19 @@ local function computeAHBase(econKey, now)
     end
 
     local hourlyBars = {}
+    local seenHourlyDay = {}
     for i = 1, 24 do
         local slotTs = start24h + (i - 1) * 3600
         local hrStr = format("%02d:00", hourFromSec(slotTs))
         local dk = dayKeyFromSec(slotTs)
+        local dayBase = dk .. " " .. hrStr
+        local occ = (seenHourlyDay[dayBase] or 0) + 1
+        seenHourlyDay[dayBase] = occ
+        local dayVal = (occ > 1) and (dayBase .. " #" .. tostring(occ)) or dayBase
+        local labelVal = (occ > 1) and (hrStr .. " #" .. tostring(occ)) or hrStr
         hourlyBars[i] = {
-            day = dk .. " " .. hrStr,
-            label = hrStr,
+            day = dayVal,
+            label = labelVal,
             value = hourlyProfit[i] or 0,
             sortKey = slotTs,
         }
@@ -806,11 +913,11 @@ function Brief.ComputeAHSalesSummary(econKey, rangeKey, nowOverride)
     local rKey = RANGE_DAYS[rangeKey] and rangeKey or "7d"
     local base = computeAHBase(econKey, now)
     local numDays = RANGE_DAYS[rKey] or 7
-    local fromDay = dayKeyFromSec(now - (numDays - 1) * 86400)
+    local fromDay = shiftDayKey(base.todayKey, -(numDays - 1), now)
 
     local dailyBars = {}
     for dOff = numDays - 1, 0, -1 do
-        local dk = dayKeyFromSec(now - dOff * 86400)
+        local dk = shiftDayKey(base.todayKey, -dOff, now)
         dailyBars[#dailyBars + 1] = {
             day = dk,
             label = dk:sub(6),
@@ -826,7 +933,8 @@ function Brief.ComputeAHSalesSummary(econKey, rangeKey, nowOverride)
     for _, row in ipairs(base.allAHRows) do
         local inRange
         if rKey == "24h" then
-            inRange = (row.time >= base.start24h) or (row.day == base.todayKey and row.time == 0)
+            inRange = (row.time >= base.start24h and row.time < base.curHourFloor + 3600)
+                or (row.day == base.todayKey and row.time == 0)
         else
             inRange = (row.day >= fromDay and row.day <= base.todayKey)
         end
@@ -868,7 +976,9 @@ function Brief.ComputeAHSalesSummary(econKey, rangeKey, nowOverride)
     tsort(topItems, function(a, b)
         if a.profit ~= b.profit then return a.profit > b.profit end
         if a.net ~= b.net then return a.net > b.net end
-        return tostring(a.name or "") < tostring(b.name or "")
+        local an, bn = tostring(a.name or ""), tostring(b.name or "")
+        if an ~= bn then return an < bn end
+        return (a.itemID or 0) < (b.itemID or 0)
     end)
 
     local maxProfit = (topItems[1] and topItems[1].profit) or 0
@@ -927,7 +1037,6 @@ local TURNIN_WEALTH_TYPES = {
 }
 
 local CASH_WEALTH_TYPES = {
-    LOOT = true,
     MONEY_LOOT = true,
     QUEST_MONEY = true,
     POUCH_MONEY = true,
@@ -947,10 +1056,12 @@ local function rowWealthDelta(r)
     local e = type(r.extra) == "table" and r.extra or nil
     if SELL_WEALTH_TYPES[rType] then
         local fee = (e and safeNum(e.fee, 0)) or 0
+        local depRet = (e and safeNum(e.depositReturned, 0)) or 0
         local net = safeNum(r.total, 0) or 0
-        local gross = (e and safeNum(e.gross, nil)) or max(0, net + fee)
+        local gross = (e and safeNum(e.gross, nil)) or max(0, net - depRet + fee)
         local cogs = safeNum(r.cogs, 0) or 0
-        return (gross - fee) - cogs
+        local depLost = max(0, safeNum(r.depLost, 0) or 0)
+        return (gross - fee) - cogs - depLost
     elseif DEPOSIT_LOSS_TYPES[rType] then
         local depLost = e and safeNum(e.depLost, nil) or nil
         if (depLost == nil or depLost == 0) and safeNum(r.depLost, nil) then
@@ -959,12 +1070,29 @@ local function rowWealthDelta(r)
         return -max(0, depLost or 0)
     elseif TURNIN_WEALTH_TYPES[rType] then
         return (safeNum(r.total, 0) or 0) - (safeNum(r.cogs, 0) or 0)
+    elseif rType == "MONEY_TRANSFER" then
+        if not (e and e.internal == true) then
+            return safeNum(r.total, 0) or 0
+        end
+        return 0
+    elseif rType == "CRAFT" then
+        if e and e.serviceExpensed == true then
+            local cogs = safeNum(r.cogs, 0) or 0
+            if cogs > 0 then return -cogs end
+        end
+        return 0
+    elseif rType == "MAIL_ITEM" then
+        if e and e.serviceRole == "output_out" then
+            local cogs = safeNum(r.cogs, 0) or 0
+            if cogs > 0 then return -cogs end
+        end
+        return 0
     elseif CASH_WEALTH_TYPES[rType] then
         return safeNum(r.total, 0) or 0
     end
     -- Balance-sheet asset swaps (AH_BUY, VENDOR_BUY, COD_BUY, TRADE_BUY, VENDOR_BUYBACK,
-    -- CRAFT, DESTROY, DISENCHANT_BROKEN, DISENCHANT_RECEIVE, MONEY_TRANSFER, AH_POST,
-    -- AH_BID, AH_OUTBID) do not change total net wealth.
+    -- personal CRAFT, DESTROY, DISENCHANT_BROKEN, DISENCHANT_RECEIVE, internal MONEY_TRANSFER,
+    -- AH_POST, AH_BID, AH_OUTBID) do not change total net wealth.
     return 0
 end
 
@@ -996,7 +1124,7 @@ local function readPortfolio(econKey, rangeKey)
     return p
 end
 
-local function sumIntradayPointTotal(pt, econKey, Store)
+local function sumIntradayPointTotal(pt, econKey, Store, allowed, aliasToCanon)
     if type(pt) ~= "table" then return nil end
     local charsTbl = type(pt.chars) == "table" and pt.chars or nil
     if not charsTbl then
@@ -1016,143 +1144,40 @@ local function sumIntradayPointTotal(pt, econKey, Store)
         return max(0, floor((g or 0) + (it or 0) + (l or 0) + 0.5)), ptBf, ptFr
     end
 
-    local matched = {}
-    local matchedKeys = {}
-    local hasRealNH = false
+    local byCanon = {}
     for charKey, snap in pairs(charsTbl) do
         if type(charKey) == "string" and type(snap) == "table" and matchesEcon(snap.econ, charKey, econKey, Store) then
-            matched[charKey] = snap
-            matchedKeys[#matchedKeys + 1] = charKey
-            local effEcon = snap.econ or (Store and Store.DeriveEcon and Store.DeriveEcon(charKey)) or nil
-            if charKey ~= "Normal-Horde-Forever-Player" and effEcon == "Normal-Horde" then
-                hasRealNH = true
-            end
-        end
-    end
-    if #matchedKeys == 0 then return nil end
-
-    tsort(matchedKeys)
-    local hostChars = (_G.MerchantMasterDB and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or {}
-    local activeKey = ns.app and ns.app.charKey or nil
-    local function resolveShort(c)
-        local hc = hostChars[c]
-        if type(hc) == "table" and type(hc.name) == "string" and hc.name ~= "" then
-            return hc.name
-        end
-        return c:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or c:match("%-([^%-]+)$") or c
-    end
-
-    local groups, groupMeta, twoWordByFirst = {}, {}, {}
-    for i = 1, #matchedKeys do
-        local c = matchedKeys[i]
-        if c == "Normal-Horde-Forever-Player" and hasRealNH then
-            -- Skip ghost placeholder alongside real Normal-Horde characters.
-        else
-            local snap = matched[c]
-            local short = resolveShort(c)
-            local effEcon = snap.econ or (Store and Store.DeriveEcon and Store.DeriveEcon(c)) or "unknown"
-            local econLow = string.lower(tostring(effEcon))
-            local shortLow = string.lower(tostring(short))
-            local gk = econLow .. "|" .. shortLow
-            if not groups[gk] then
-                groups[gk] = {}
-                local firstW, restW = shortLow:match("^([^%s]+)%s+(.+)$")
-                local isTwo = (firstW ~= nil and restW ~= nil and restW ~= "")
-                groupMeta[gk] = {
-                    econLow = econLow,
-                    shortLow = shortLow,
-                    firstLow = isTwo and firstW or shortLow,
-                    isTwoWord = isTwo,
-                }
-                if isTwo then
-                    local fk = econLow .. "|" .. firstW
-                    twoWordByFirst[fk] = twoWordByFirst[fk] or {}
-                    twoWordByFirst[fk][#twoWordByFirst[fk] + 1] = gk
-                end
-            end
-            groups[gk][#groups[gk] + 1] = c
-        end
-    end
-
-    -- Fold unambiguous single-word Forever legacy keys (<First>) into matching two-word (<First> <Last>) group.
-    local isDeclined = Store and type(Store.IsCharMergeDeclined) == "function" and Store.IsCharMergeDeclined or nil
-    for gk, meta in pairs(groupMeta) do
-        if not meta.isTwoWord and groups[gk] then
-            local cands = twoWordByFirst[meta.econLow .. "|" .. meta.shortLow]
-            if cands and #cands == 1 and groups[cands[1]] then
-                local dstList = groups[cands[1]]
-                local conflict = false
-                local dstGuid = nil
-                for j = 1, #dstList do
-                    local dh = hostChars[dstList[j]]
-                    if type(dh) == "table" and dh.guid then dstGuid = dh.guid; break end
-                end
-                local kept, toFold = {}, {}
-                for j = 1, #groups[gk] do
-                    local sc = groups[gk][j]
-                    if isDeclined and isDeclined(sc) then
-                        kept[#kept + 1] = sc
-                    else
-                        local sh = hostChars[sc]
-                        if dstGuid and type(sh) == "table" and sh.guid and sh.guid ~= dstGuid then
-                            conflict = true
-                            break
-                        end
-                        toFold[#toFold + 1] = sc
-                    end
-                end
-                if not conflict and #toFold > 0 then
-                    for j = 1, #toFold do
-                        dstList[#dstList + 1] = toFold[j]
-                    end
-                    if #kept > 0 then groups[gk] = kept else groups[gk] = nil end
+            local canon = (aliasToCanon and aliasToCanon[charKey]) or charKey
+            if not allowed or allowed[canon] then
+                local isExact = (charKey == canon)
+                local isFull = (charKey:find("--", 1, true) == nil)
+                local cur = byCanon[canon]
+                local take = (cur == nil)
+                    or (isExact and not cur.isExact)
+                    or (isExact == cur.isExact and isFull and not cur.isFull)
+                    or (isExact == cur.isExact and isFull == cur.isFull and charKey < cur.char)
+                if take then
+                    byCanon[canon] = { char = charKey, snap = snap, isExact = isExact, isFull = isFull }
                 end
             end
         end
-    end
-
-    local function snapTotal(c)
-        local s = matched[c]
-        if type(s) ~= "table" then return 0 end
-        local explicit = safeNum(s.total, nil) or safeNum(s.wealth, nil)
-        if explicit ~= nil then return max(0, floor(explicit + 0.5)) end
-        return max(0, floor((safeNum(s.gold, 0) or 0) + (safeNum(s.items, 0) or 0) + (safeNum(s.listed, 0) or 0) + 0.5))
-    end
-
-    local function rankChar(c)
-        local isActive = (activeKey and c == activeKey) and 1 or 0
-        local short = resolveShort(c)
-        local hasSpace = (type(short) == "string" and short:find("%s") ~= nil) and 1 or 0
-        local inHost = (type(hostChars[c]) == "table") and 1 or 0
-        return isActive, hasSpace, inHost, snapTotal(c)
-    end
-
-    local function betterChar(a, b)
-        local a1, a2, a3, a4 = rankChar(a)
-        local b1, b2, b3, b4 = rankChar(b)
-        if a1 ~= b1 then return a1 > b1 end
-        if a2 ~= b2 then return a2 > b2 end
-        if a3 ~= b3 then return a3 > b3 end
-        if a4 ~= b4 then return a4 > b4 end
-        return a < b
     end
 
     local total = 0
     local countedGroups = 0
     local anyBackfilled = false
     local anyFrozen = (pt.frozen == true)
-    for _, list in pairs(groups) do
-        if #list > 1 then tsort(list, betterChar) end
-        local winner = list[1]
-        local ws = matched[winner]
-        total = total + snapTotal(winner)
-        if type(ws) == "table" then
-            if ws.backfilled == true or (ws.backfilled == nil and pt.backfilled == true) then
-                anyBackfilled = true
-            end
-            if ws.frozen == true then
-                anyFrozen = true
-            end
+    for _, pick in pairs(byCanon) do
+        local ws = pick.snap
+        local explicit = safeNum(ws.total, nil) or safeNum(ws.wealth, nil)
+        local val = explicit and max(0, floor(explicit + 0.5))
+            or max(0, floor((safeNum(ws.gold, 0) or 0) + (safeNum(ws.items, 0) or 0) + (safeNum(ws.listed, 0) or 0) + 0.5))
+        total = total + val
+        if ws.backfilled == true or (ws.backfilled == nil and pt.backfilled == true) then
+            anyBackfilled = true
+        end
+        if ws.frozen == true then
+            anyFrozen = true
         end
         countedGroups = countedGroups + 1
     end
@@ -1163,6 +1188,7 @@ end
 function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioData, nowOverride)
     local now = nowSec(nowOverride)
     local Store = ns.Analytics and ns.Analytics.Store
+    local Model = ns.Analytics and ns.Analytics.Model
     local p = portfolioData or readPortfolio(econKey, rangeKey)
     local dailySeries = type(p.series) == "table" and p.series or {}
     local latestTotal = safeNum(p.latestTotal, 0) or 0
@@ -1181,20 +1207,53 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
 
     if effectiveMode == "daily" and #dailySeries >= 2 then
         local todayKey = dayKeyFromSec(now)
+        local yesterdayKey = shiftDayKey(todayKey, -1, now)
         local snapsRoot = Store and Store.db and type(Store.db.snaps) == "table" and Store.db.snaps or nil
+        local canonChars, canonSnaps = nil, nil
+        if snapsRoot and Model and type(Model.ResolveCanonicalPortfolioChars) == "function" then
+            local charSet = {}
+            for ck, byDay in pairs(snapsRoot) do
+                if type(ck) == "string" and type(byDay) == "table" then
+                    for _, s in pairs(byDay) do
+                        if type(s) == "table" and matchesEcon(s.econ, ck, econKey, Store) then
+                            charSet[ck] = true
+                            break
+                        end
+                    end
+                end
+            end
+            if next(charSet) ~= nil then
+                local okC, cList, cSnaps = pcall(Model.ResolveCanonicalPortfolioChars, charSet, { char = "all", econ = econKey })
+                if okC and type(cList) == "table" and type(cSnaps) == "table" then
+                    canonChars, canonSnaps = cList, cSnaps
+                end
+            end
+        end
         local anyDailyBackfilled = false
+        local yesterdayVal = nil
         local pts = {}
         for i, pt in ipairs(dailySeries) do
             local dayStr = pt.day or tostring(i)
             local isToday = (dayStr == todayKey)
             local dayBackfilled, dayFrozen, dayHasLive = false, false, false
             if snapsRoot and not isToday then
-                for ck, byDay in pairs(snapsRoot) do
-                    if type(byDay) == "table" then
-                        local s = byDay[dayStr]
-                        if type(s) == "table" and matchesEcon(s.econ, ck, econKey, Store) then
+                if canonChars and canonSnaps then
+                    for _, canon in ipairs(canonChars) do
+                        local byDay = canonSnaps[canon]
+                        local s = type(byDay) == "table" and byDay[dayStr] or nil
+                        if type(s) == "table" and matchesEcon(s.econ, canon, econKey, Store) then
                             if s.backfilled == true then dayBackfilled = true else dayHasLive = true end
                             if s.frozen == true then dayFrozen = true end
+                        end
+                    end
+                else
+                    for ck, byDay in pairs(snapsRoot) do
+                        if type(byDay) == "table" then
+                            local s = byDay[dayStr]
+                            if type(s) == "table" and matchesEcon(s.econ, ck, econKey, Store) then
+                                if s.backfilled == true then dayBackfilled = true else dayHasLive = true end
+                                if s.frozen == true then dayFrozen = true end
+                            end
                         end
                     end
                 end
@@ -1207,10 +1266,14 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             local tag = (kind == "live" and "Live")
                 or (kind == "backfilled" and "Backfill")
                 or "Snapshot"
+            local ptVal = safeNum(pt.total, 0) or 0
+            if dayStr == yesterdayKey then
+                yesterdayVal = ptVal
+            end
             pts[#pts + 1] = {
                 day = dayStr,
                 label = (type(pt.day) == "string" and #pt.day >= 10) and pt.day:sub(6) or (pt.label or tostring(i)),
-                value = safeNum(pt.total, 0) or 0,
+                value = ptVal,
                 gold = safeNum(pt.gold, 0) or 0,
                 items = safeNum(pt.items, 0) or 0,
                 listed = safeNum(pt.listed, 0) or 0,
@@ -1224,8 +1287,17 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                 hoverTag = tag,
             }
         end
+        local firstVal = pts[1] and pts[1].value or latestTotal
         local lastVal = pts[#pts] and pts[#pts].value or latestTotal
-        local prevVal = pts[#pts - 1] and pts[#pts - 1].value or lastVal
+        local rangeChange = lastVal - firstVal
+        local change24h
+        if yesterdayVal ~= nil then
+            local currentVal = (pts[#pts] and pts[#pts].day == todayKey) and lastVal or latestTotal
+            change24h = currentVal - yesterdayVal
+        else
+            local hourly24 = Brief.BuildWealthChartSeries("hourly", "24h", econKey, p, now)
+            change24h = (type(hourly24) == "table" and safeNum(hourly24.change24h, 0)) or 0
+        end
         return {
             mode = "daily",
             points = pts,
@@ -1234,7 +1306,8 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             usedIntradaySnaps = false,
             isBackfilled = anyDailyBackfilled,
             latestTotal = latestTotal,
-            change24h = lastVal - prevVal,
+            change24h = change24h,
+            rangeChange = rangeChange,
             dailyCount = #dailySeries,
         }
     end
@@ -1242,9 +1315,11 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     -- Hourly Wealth mode: lock recorded past hours to frozen DB.intradaySnaps when >= 2 points exist,
     -- otherwise fall back to 24-slot ledger net-wealth delta reconstruction.
     local todayKey = dayKeyFromSec(now)
-    local yesterdayKey = dayKeyFromSec(now - 86400)
+    local yesterdayKey = shiftDayKey(todayKey, -1, now)
     local curHourFloor = floor(now / 3600) * 3600
     local start24h = curHourFloor - 23 * 3600
+    local startDayKey = dayKeyFromSec(start24h)
+    local iterFromDay = (startDayKey < yesterdayKey) and startDayKey or yesterdayKey
 
     local deltaBySlot = {}
     for slot = 1, 24 do
@@ -1253,7 +1328,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     local hasDeltas = false
 
     if Store and Store.IterDays then
-        Store.IterDays(yesterdayKey, todayKey, function(day, rows)
+        Store.IterDays(iterFromDay, todayKey, function(day, rows)
             for i = 1, #(rows or {}) do
                 local r = rows[i]
                 if type(r) == "table" and matchesEcon(r.econ, r.char, econKey, Store) then
@@ -1292,7 +1367,13 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             local slotTs = start24h + (slot - 1) * 3600
             local dk = dayKeyFromSec(slotTs)
             local hk = format("%02d", hourFromSec(slotTs))
-            slotLookup[dk .. "|" .. hk] = slot
+            local lk = dk .. "|" .. hk
+            local list = slotLookup[lk]
+            if not list then
+                list = {}
+                slotLookup[lk] = list
+            end
+            list[#list + 1] = slot
             if not scanDaySeen[dk] then
                 scanDaySeen[dk] = true
                 scanDays[#scanDays + 1] = dk
@@ -1306,6 +1387,9 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             scanDaySeen[todayKey] = true
             scanDays[#scanDays + 1] = todayKey
         end
+        local matchedPoints = {}
+        local unionSet = {}
+        local legacySlotUsed = {}
         for dIdx = 1, #scanDays do
             local dk = scanDays[dIdx]
             local dayRec = intraday[dk]
@@ -1315,44 +1399,91 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
                     if type(pt) == "table" then
                         local slot = nil
                         local ptTime = safeNum(pt.time, nil) or safeNum(pt.at, nil)
+                        local kNum = safeNum(k, nil)
+                        if (not ptTime or ptTime <= 0) and kNum and kNum >= 86400 then
+                            ptTime = kNum
+                        end
                         if ptTime and ptTime > 0 then
                             if ptTime >= start24h and ptTime < curHourFloor + 3600 then
                                 local s = floor((ptTime - start24h) / 3600) + 1
                                 if s >= 1 and s <= 24 then slot = s end
                             end
                         else
-                            local hrNum = safeNum(pt.hour, nil) or safeNum(k, nil)
+                            local hrNum = safeNum(pt.hour, nil)
+                            if hrNum == nil then
+                                if kNum and kNum >= 0 and kNum <= 23 then
+                                    hrNum = kNum
+                                elseif type(k) == "string" then
+                                    hrNum = safeNum(k:match("^h(%d+)$"), nil)
+                                end
+                            end
                             if hrNum ~= nil and hrNum >= 0 and hrNum <= 23 then
-                                slot = slotLookup[dk .. "|" .. format("%02d", floor(hrNum))]
+                                local lk = dk .. "|" .. format("%02d", floor(hrNum))
+                                local cands = slotLookup[lk]
+                                if cands then
+                                    for cIdx = 1, #cands do
+                                        local cs = cands[cIdx]
+                                        if not legacySlotUsed[cs] then
+                                            slot = cs
+                                            legacySlotUsed[cs] = true
+                                            break
+                                        end
+                                    end
+                                    if not slot then slot = cands[#cands] end
+                                end
                             end
                         end
                         if slot then
-                            local val, ptBackfilled, ptFrozen = sumIntradayPointTotal(pt, econKey, Store)
-                            if val ~= nil then
-                                local prevTime = recordedTime[slot]
-                                local curTime = ptTime or 0
-                                local isFrozenPt = (pt.frozen == true or ptFrozen == true)
-                                local isBfPt = (ptBackfilled == true)
-                                if recordedSlot[slot] == nil then
-                                    recordedCount = recordedCount + 1
-                                    recordedSlot[slot] = val
-                                    recordedTime[slot] = curTime
-                                    recordedFrozen[slot] = isFrozenPt
-                                    recordedBackfilled[slot] = isBfPt
-                                    if isFrozenPt and slot < 24 then hasFrozenPast = true end
-                                    if not earliestSlot or slot < earliestSlot then
-                                        earliestSlot = slot
+                            matchedPoints[#matchedPoints + 1] = { slot = slot, pt = pt, curTime = ptTime or 0 }
+                            if type(pt.chars) == "table" then
+                                for ck, snap in pairs(pt.chars) do
+                                    if type(ck) == "string" and type(snap) == "table" and matchesEcon(snap.econ, ck, econKey, Store) then
+                                        unionSet[ck] = true
                                     end
-                                elseif prevTime == nil or curTime >= prevTime then
-                                    recordedSlot[slot] = val
-                                    recordedTime[slot] = curTime
-                                    recordedFrozen[slot] = isFrozenPt
-                                    recordedBackfilled[slot] = isBfPt
-                                    if isFrozenPt and slot < 24 then hasFrozenPast = true end
                                 end
                             end
                         end
                     end
+                end
+            end
+        end
+
+        local allowed, aliasToCanon = nil, nil
+        if next(unionSet) ~= nil and Model and type(Model.ResolveCanonicalPortfolioChars) == "function" then
+            local okR, canons, _, aMap = pcall(Model.ResolveCanonicalPortfolioChars, unionSet, { char = "all", econ = econKey })
+            if okR and type(canons) == "table" then
+                allowed = {}
+                for cIdx = 1, #canons do allowed[canons[cIdx]] = true end
+                aliasToCanon = type(aMap) == "table" and aMap or nil
+            end
+        end
+
+        for mIdx = 1, #matchedPoints do
+            local mp = matchedPoints[mIdx]
+            local slot = mp.slot
+            local pt = mp.pt
+            local curTime = mp.curTime
+            local val, ptBackfilled, ptFrozen = sumIntradayPointTotal(pt, econKey, Store, allowed, aliasToCanon)
+            if val ~= nil then
+                local prevTime = recordedTime[slot]
+                local isFrozenPt = (pt.frozen == true or ptFrozen == true)
+                local isBfPt = (ptBackfilled == true)
+                if recordedSlot[slot] == nil then
+                    recordedCount = recordedCount + 1
+                    recordedSlot[slot] = val
+                    recordedTime[slot] = curTime
+                    recordedFrozen[slot] = isFrozenPt
+                    recordedBackfilled[slot] = isBfPt
+                    if isFrozenPt and slot < 24 then hasFrozenPast = true end
+                    if not earliestSlot or slot < earliestSlot then
+                        earliestSlot = slot
+                    end
+                elseif prevTime == nil or curTime >= prevTime then
+                    recordedSlot[slot] = val
+                    recordedTime[slot] = curTime
+                    recordedFrozen[slot] = isFrozenPt
+                    recordedBackfilled[slot] = isBfPt
+                    if isFrozenPt and slot < 24 then hasFrozenPast = true end
                 end
             end
         end
@@ -1383,11 +1514,17 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     end
 
     local pts = {}
+    local seenHourlyDay = {}
     local anyBackfilled = false
     local hasLiveSnaps = false
     for slot = 1, 24 do
         local slotTs = start24h + (slot - 1) * 3600
-        local label = format("%02d:00", hourFromSec(slotTs))
+        local hrStr = format("%02d:00", hourFromSec(slotTs))
+        local dayBase = dayKeyFromSec(slotTs) .. " " .. hrStr
+        local occ = (seenHourlyDay[dayBase] or 0) + 1
+        seenHourlyDay[dayBase] = occ
+        local label = (occ > 1) and (hrStr .. " #" .. tostring(occ)) or hrStr
+        local dayVal = (occ > 1) and (dayBase .. " #" .. tostring(occ)) or dayBase
         local isSnap = (usedIntradaySnaps and slot < 24 and recordedSlot[slot] ~= nil) and true or false
         local isPtBackfilled = (isSnap and recordedBackfilled[slot] == true) and true or false
         local isPtFrozen = (isSnap and recordedFrozen[slot] == true) and true or false
@@ -1407,7 +1544,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
             or (kind == "snapshot" and "Snapshot")
             or "Est."
         pts[slot] = {
-            day = dayKeyFromSec(slotTs) .. " " .. label,
+            day = dayVal,
             label = label,
             value = wealth[slot],
             delta = deltaBySlot[slot],
@@ -1424,6 +1561,7 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
     end
 
     local usedFallback = (not usedIntradaySnaps and hasDeltas)
+    local delta24 = wealth[24] - wealth[1]
     return {
         mode = "hourly",
         points = pts,
@@ -1433,7 +1571,8 @@ function Brief.BuildWealthChartSeries(wealthMode, rangeKey, econKey, portfolioDa
         isBackfilled = anyBackfilled,
         hasLiveSnaps = hasLiveSnaps,
         latestTotal = latestTotal,
-        change24h = wealth[24] - wealth[1],
+        change24h = delta24,
+        rangeChange = delta24,
         dailyCount = #dailySeries,
     }
 end
@@ -1478,23 +1617,34 @@ local function computeReagentBaseline(rgID, econKey, now)
         end
     end
 
-    -- (b) Pricing.GetItemHeatStrip24h.avgPrice/medianPrice or GetItemHeatmap.overall.avgPrice
+    -- (b) Pricing.GetItemHeatStrip24h.medianPrice/avgPrice or GetItemHeatmap.overall.medianPrice/avgPrice
     if ns.Pricing then
         if type(ns.Pricing.GetItemHeatStrip24h) == "function" then
             local ok, hs = pcall(ns.Pricing.GetItemHeatStrip24h, rgID, econKey)
             if ok and type(hs) == "table" then
-                local avgP = safeNum(hs.avgPrice, nil) or safeNum(hs.medianPrice, nil)
-                if avgP and avgP > 0 then
-                    return avgP, safeNum(hs.sampleCount, 2) or 2, "heat24h"
+                local medP = safeNum(hs.medianPrice, nil)
+                local avgP = safeNum(hs.avgPrice, nil)
+                local baseP = (medP and medP > 0) and medP or ((avgP and avgP > 0) and avgP or nil)
+                if baseP then
+                    local sc = safeNum(hs.totalSamples, nil)
+                    if sc == nil then sc = safeNum(hs.sampleCount, nil) end
+                    if sc == nil then sc = 1 end
+                    return baseP, sc, "heat24h"
                 end
             end
         end
         if type(ns.Pricing.GetItemHeatmap) == "function" then
             local ok, hm = pcall(ns.Pricing.GetItemHeatmap, rgID, econKey)
             if ok and type(hm) == "table" and type(hm.overall) == "table" then
+                local medP = safeNum(hm.overall.medianPrice, nil)
                 local avgP = safeNum(hm.overall.avgPrice, nil)
-                if avgP and avgP > 0 then
-                    return avgP, safeNum(hm.overall.sampleCount, 2) or 2, "heatmap"
+                local baseP = (medP and medP > 0) and medP or ((avgP and avgP > 0) and avgP or nil)
+                if baseP then
+                    local sc = safeNum(hm.overall.totalSamples, nil)
+                    if sc == nil then sc = safeNum(hm.totalSamples, nil) end
+                    if sc == nil then sc = safeNum(hm.overall.sampleCount, nil) end
+                    if sc == nil then sc = 1 end
+                    return baseP, sc, "heatmap"
                 end
             end
         end
@@ -1625,7 +1775,10 @@ local function gatherCandidateRecipes(summary)
     for k, w in pairs((summary and summary.craftFreq) or {}) do
         craftRanked[#craftRanked + 1] = { key = k, weight = w }
     end
-    tsort(craftRanked, function(a, b) return a.weight > b.weight end)
+    tsort(craftRanked, function(a, b)
+        if a.weight ~= b.weight then return a.weight > b.weight end
+        return tostring(a.key or "") < tostring(b.key or "")
+    end)
     for _, entry in ipairs(craftRanked) do
         if #candidates >= 25 then break end
         local sp = entry.key:match("^spell:(%d+)$")
@@ -1639,7 +1792,10 @@ local function gatherCandidateRecipes(summary)
     for id, w in pairs((summary and summary.ahItemFreq) or {}) do
         ahRanked[#ahRanked + 1] = { itemID = id, weight = w }
     end
-    tsort(ahRanked, function(a, b) return a.weight > b.weight end)
+    tsort(ahRanked, function(a, b)
+        if a.weight ~= b.weight then return a.weight > b.weight end
+        return (a.itemID or 0) < (b.itemID or 0)
+    end)
     for _, entry in ipairs(ahRanked) do
         if #candidates >= 28 then break end
         local rec = lookupRecipeByOutput(entry.itemID)
@@ -1702,6 +1858,8 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
     local hourBucket = floor(now / 3600)
     local dropsSig = format("%s|%s|%s|%s|%s|%d", tostring(ek), tostring(priceRev), tostring(accVer), tostring(ahVer), tostring(wlVer), hourBucket)
 
+    local getCanonFn = ns.GetCanonicalItemPrice
+    local getVendorFn = ns.GetVendorBuyPrice
     local getCostFn = ns.GetReagentUnitCost
     local getListedFn = ns.GetNumListed
     local trendFn = ns.MarketScan and ns.MarketScan.GetItemTrend7d or nil
@@ -1713,6 +1871,8 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
 
     if canCache and reagentDropsCache.sig == dropsSig and reagentDropsCache.alerts ~= nil
         and reagentDropsCache.priceBank == bank
+        and reagentDropsCache.getCanonFn == getCanonFn
+        and reagentDropsCache.getVendorFn == getVendorFn
         and reagentDropsCache.getCostFn == getCostFn
         and reagentDropsCache.getListedFn == getListedFn
         and reagentDropsCache.trendFn == trendFn
@@ -1730,6 +1890,8 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
             reagentDropsCache.sig = dropsSig
             reagentDropsCache.alerts = res
             reagentDropsCache.priceBank = bank
+            reagentDropsCache.getCanonFn = getCanonFn
+            reagentDropsCache.getVendorFn = getVendorFn
             reagentDropsCache.getCostFn = getCostFn
             reagentDropsCache.getListedFn = getListedFn
             reagentDropsCache.trendFn = trendFn
@@ -1755,34 +1917,77 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
     local alerts = {}
     local alertPending = {}
     local okRun = pcall(function()
+        local activeEconInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
+        local isActiveEcon = (type(activeEconInfo) == "table" and activeEconInfo.effectiveKey == ek)
         local reagentEval = {}
         local function evalReagent(rgID)
             local cached = reagentEval[rgID]
             if cached ~= nil then
                 return cached ~= false and cached or nil
             end
-            local curUnit, curSrc, isVendor
-            if type(ns.GetReagentUnitCost) == "function" then
-                curUnit, curSrc, isVendor = ns.GetReagentUnitCost(rgID)
-            elseif type(ns.GetItemMarketPrice) == "function" then
-                curUnit, curSrc = ns.GetItemMarketPrice(rgID)
-                isVendor = false
+            local vendorPrice = nil
+            if type(getVendorFn) == "function" then
+                local okV, vp = pcall(getVendorFn, rgID, ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[rgID], false)
+                if okV then
+                    vendorPrice = safeNum(vp, nil)
+                    if vendorPrice and vendorPrice <= 0 then vendorPrice = nil end
+                end
+            elseif type(ns.VENDOR_REAGENTS) == "table" then
+                vendorPrice = safeNum(ns.VENDOR_REAGENTS[rgID], nil)
+                if vendorPrice and vendorPrice <= 0 then vendorPrice = nil end
             end
-            curUnit = safeNum(curUnit, nil)
-            if isVendor == true or not curUnit or curUnit <= 0 then
-                reagentEval[rgID] = false
-                return nil
-            end
-            if type(ns.GetNumListed) == "function" then
-                local listedQty = safeNum(ns.GetNumListed(rgID), nil)
-                if listedQty ~= nil and listedQty <= 0 then
+
+            local curUnit, curSrc, listedQty
+            if type(getCanonFn) == "function" then
+                local okC, can = pcall(getCanonFn, rgID, ek)
+                if okC and type(can) == "table" then
+                    if can.isAbsent == true then
+                        reagentEval[rgID] = false
+                        return nil
+                    end
+                    curUnit = safeNum(can.price, nil)
+                    curSrc = can.source
+                    listedQty = safeNum(can.listed, nil)
+                end
+            elseif isActiveEcon then
+                local isVendor = false
+                if type(getCostFn) == "function" then
+                    curUnit, curSrc, isVendor = getCostFn(rgID)
+                elseif type(ns.GetItemMarketPrice) == "function" then
+                    curUnit, curSrc = ns.GetItemMarketPrice(rgID)
+                end
+                if isVendor == true then
                     reagentEval[rgID] = false
                     return nil
                 end
+                curUnit = safeNum(curUnit, nil)
+                if type(getListedFn) == "function" then
+                    listedQty = safeNum(getListedFn(rgID), nil)
+                end
+            end
+
+            if not curUnit or curUnit <= 0 then
+                reagentEval[rgID] = false
+                return nil
+            end
+            if vendorPrice and vendorPrice <= curUnit then
+                reagentEval[rgID] = false
+                return nil
+            end
+            if listedQty ~= nil and listedQty <= 0 then
+                reagentEval[rgID] = false
+                return nil
             end
             local baselineUnit, sampleCount, baseSrc = computeReagentBaseline(rgID, ek, now)
             baselineUnit = safeNum(baselineUnit, nil)
-            if not baselineUnit or baselineUnit <= 0 or curUnit >= baselineUnit then
+            if not baselineUnit or baselineUnit <= 0 then
+                reagentEval[rgID] = false
+                return nil
+            end
+            if vendorPrice and baselineUnit > vendorPrice then
+                baselineUnit = vendorPrice
+            end
+            if curUnit >= baselineUnit then
                 reagentEval[rgID] = false
                 return nil
             end
@@ -1791,7 +1996,14 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                 reagentEval[rgID] = false
                 return nil
             end
-            local dropPct = ((curUnit - baselineUnit) / baselineUnit) * 100
+            local roundedCur = floor(curUnit + 0.5)
+            local roundedBase = floor(baselineUnit + 0.5)
+            if roundedCur <= 0 or roundedBase <= roundedCur then
+                reagentEval[rgID] = false
+                return nil
+            end
+            local unitSaved = roundedBase - roundedCur
+            local dropPct = ((roundedCur - roundedBase) / roundedBase) * 100
             if dropPct > REAGENT_DROP_THRESHOLD then
                 reagentEval[rgID] = false
                 return nil
@@ -1800,9 +2012,9 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                 reagentID = rgID,
                 reagentName = resolveItemName(rgID, nil, alertPending),
                 reagentIcon = resolveItemIcon(rgID, alertPending),
-                curUnit = floor(curUnit + 0.5),
-                baselineUnit = floor(baselineUnit + 0.5),
-                unitSaved = baselineUnit - curUnit,
+                curUnit = roundedCur,
+                baselineUnit = roundedBase,
+                unitSaved = unitSaved,
                 dropPct = dropPct,
                 curSrc = curSrc,
                 baseSrc = baseSrc,
@@ -1843,7 +2055,7 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
                                     reagentQty = rgQty,
                                     curUnit = ev.curUnit,
                                     baselineUnit = ev.baselineUnit,
-                                    unitSaved = floor(ev.unitSaved + 0.5),
+                                    unitSaved = ev.unitSaved,
                                     craftSaved = craftSaved,
                                     perItemSaved = perItemSaved,
                                     dropPct = ev.dropPct,
@@ -1868,7 +2080,9 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
         if a.isSuggested ~= b.isSuggested then return not a.isSuggested end
         if a.craftSaved ~= b.craftSaved then return a.craftSaved > b.craftSaved end
         if a.dropPct ~= b.dropPct then return a.dropPct < b.dropPct end
-        return tostring(a.recipeName or "") < tostring(b.recipeName or "")
+        local an, bn = tostring(a.recipeName or ""), tostring(b.recipeName or "")
+        if an ~= bn then return an < bn end
+        return (a.reagentID or 0) < (b.reagentID or 0)
     end)
 
     if #alerts > MAX_ALERTS then
@@ -2599,7 +2813,7 @@ function Brief.Create(parent, opts)
         }
         if sum.yesterdayDeltaPct ~= nil then
             lines[#lines + 1] = { "7d Completed Avg", formatCopper(sum.avg7dCompleted or 0, false) }
-            lines[#lines + 1] = { "Delta vs 7d Avg", format("%+.1f%%", sum.yesterdayDeltaPct) }
+            lines[#lines + 1] = { "Delta vs 7d Avg", formatSignedPct(sum.yesterdayDeltaPct) }
         else
             lines[#lines + 1] = "No 7-day completed baseline yet."
         end
@@ -2672,6 +2886,49 @@ function Brief.Create(parent, opts)
     -----------------------------------------------------------------------------------------------
     -- Row 2: Side-by-Side Financial Charts (50/50)
     -----------------------------------------------------------------------------------------------
+    local TIP_COL_HDR = { 0.35, 0.72, 1.0 }
+    local TIP_COL_BACKFILL = { 1.0, 0.62, 0.24 }
+    local TIP_COL_LIVE = { 0.30, 0.92, 0.56 }
+    local TIP_COL_EST = { 0.72, 0.75, 0.80 }
+    local TIP_COL_SNAP = { 0.86, 0.88, 0.92 }
+
+    local function formatWealthChartTooltip(tip, pk, _idx, tipMaps, lastSeries, pt)
+        if not tip then return end
+        local curPal = getPalette()
+        local isLight = (curPal and curPal.mode == "light")
+        local hdrCol = isLight and TIP_COL_HDR or (curPal.accentBlue or TIP_COL_HDR)
+        if tip.AddLine then
+            tip:AddLine(tostring((pt and (pt.day or pt.label)) or ""), hdrCol[1], hdrCol[2], hdrCol[3])
+        end
+        if tip.AddDoubleLine and type(lastSeries) == "table" then
+            for sIdx = 1, #lastSeries do
+                local series = lastSeries[sIdx]
+                local found = tipMaps and tipMaps[sIdx] and pk ~= nil and tipMaps[sIdx][pk]
+                if found then
+                    local sc = (not isLight and type(series.color) == "table" and series.color) or hdrCol
+                    tip:AddDoubleLine(tostring(series.name or "Total Wealth"), formatCopper(found.value, false), sc[1], sc[2], sc[3], 1, 1, 1)
+                end
+            end
+        end
+        local notePt = (tipMaps and tipMaps[1] and pk ~= nil and tipMaps[1][pk]) or pt
+        if type(notePt) == "table" and type(notePt.hoverNote) == "string" and notePt.hoverNote ~= "" and tip.AddLine then
+            local kind = notePt.pointKind
+            local col
+            if isLight then
+                col = (kind == "backfilled" and TIP_COL_BACKFILL)
+                    or (kind == "live" and TIP_COL_LIVE)
+                    or (kind == "estimated" and TIP_COL_EST)
+                    or TIP_COL_SNAP
+            else
+                col = (kind == "backfilled" and (curPal.accentOrange or TIP_COL_BACKFILL))
+                    or (kind == "live" and (curPal.accentGreen or TIP_COL_LIVE))
+                    or (kind == "estimated" and (curPal.textMuted or TIP_COL_EST))
+                    or (curPal.textSecondary or TIP_COL_SNAP)
+            end
+            tip:AddLine(notePt.hoverNote, col[1], col[2], col[3])
+        end
+    end
+
     local profitChart, wealthChart
     if Chart and type(Chart.CreateBarChart) == "function" then
         profitChart = Chart.CreateBarChart(view, 500, 176, {
@@ -2679,6 +2936,7 @@ function Brief.Create(parent, opts)
             compact = true,
             emptyText = "No AH sales recorded in this period",
             preserveOrder = true,
+            deferThemeRedraw = true,
         })
     else
         profitChart = createCardFrame(view, false)
@@ -2696,39 +2954,13 @@ function Brief.Create(parent, opts)
         for i = 1, #renderedPts do
             local pt = renderedPts[i]
             local hit = chart._hits[i]
-            if type(pt) == "table" and type(hit) == "table" and type(pt.hoverNote) == "string" and pt.hoverNote ~= "" then
-                if type(hit.hoverMeta) == "table" and type(pt.hoverTag) == "string" and pt.hoverTag ~= "" then
-                    local baseLbl = tostring(hit.hoverMeta.label or "")
-                    local suffix = "  [" .. pt.hoverTag .. "]"
-                    if baseLbl ~= "" and baseLbl:sub(-#suffix) ~= suffix then
-                        hit.hoverMeta.label = baseLbl .. suffix
-                    end
-                end
-                if type(hit.tooltip) == "function" and hit._wealthTipFn ~= hit.tooltip then
-                    local origTip = hit.tooltip
-                    local noteText = pt.hoverNote
-                    local kind = pt.pointKind
-                    local wrapped = function(tip)
-                        origTip(tip)
-                        if tip and tip.AddLine then
-                            local curPal = getPalette()
-                            local col
-                            if curPal and curPal.mode == "light" then
-                                col = (kind == "backfilled" and { 1.0, 0.62, 0.24 })
-                                    or (kind == "live" and { 0.30, 0.92, 0.56 })
-                                    or (kind == "estimated" and { 0.72, 0.75, 0.80 })
-                                    or { 0.86, 0.88, 0.92 }
-                            else
-                                col = (kind == "backfilled" and (curPal.accentOrange or { 1.0, 0.62, 0.24 }))
-                                    or (kind == "live" and (curPal.accentGreen or { 0.30, 0.92, 0.56 }))
-                                    or (kind == "estimated" and (curPal.textMuted or { 0.72, 0.75, 0.80 }))
-                                    or (curPal.textSecondary or { 0.86, 0.88, 0.92 })
-                            end
-                            tip:AddLine(noteText, col[1], col[2], col[3])
-                        end
-                    end
-                    hit.tooltip = wrapped
-                    hit._wealthTipFn = wrapped
+            if type(pt) == "table" and type(hit) == "table"
+                and type(hit.hoverMeta) == "table"
+                and type(pt.hoverTag) == "string" and pt.hoverTag ~= "" then
+                local baseLbl = tostring(hit.hoverMeta.label or "")
+                local suffix = "  [" .. pt.hoverTag .. "]"
+                if baseLbl ~= "" and baseLbl:sub(-#suffix) ~= suffix then
+                    hit.hoverMeta.label = baseLbl .. suffix
                 end
             end
         end
@@ -2740,11 +2972,15 @@ function Brief.Create(parent, opts)
             compact = true,
             emptyText = "No wealth snapshots yet",
             preserveOrder = true,
+            deferThemeRedraw = true,
         })
         if type(wealthChart._redraw) == "function" then
             local origRedraw = wealthChart._redraw
             wealthChart._redraw = function(...)
                 origRedraw(...)
+                if type(wealthChart._summaryColor) == "table" and wealthChart.summary then
+                    setTextColor(wealthChart.summary, wealthChart._summaryColor)
+                end
                 decorateWealthChartHover(wealthChart)
             end
         end
@@ -2812,6 +3048,7 @@ function Brief.Create(parent, opts)
             wealthChart.title:SetPoint("TOPRIGHT", wealthChart.summary, "TOPLEFT", -8, 1)
         end
     end
+    wealthChart._afterLayout = anchorWealthChartHeader
 
     -----------------------------------------------------------------------------------------------
     -- Row 3: 3-Column Bottom Actionable Bento (36% / 34% / 30%)
@@ -3532,7 +3769,17 @@ function Brief.Create(parent, opts)
     -----------------------------------------------------------------------------------------------
     -- Theme & Skin Repaint (Dark, Light, and all 5 Warcraft Skins)
     -----------------------------------------------------------------------------------------------
-    function view:ApplyTheme()
+    local function resolveWealthSummaryColor(ws, pal)
+        pal = pal or getPalette()
+        local chg = (type(ws) == "table")
+            and ((ws.mode == "daily") and (ws.rangeChange or 0) or (ws.change24h or 0))
+            or 0
+        if chg > 0 then return pal.accentGreen end
+        if chg < 0 then return pal.accentRed end
+        return pal.textSecondary
+    end
+
+    function view:ApplyTheme(skipChartRedraw)
         state.themeDirty = false
         state.lastRenderSig = nil
         local pal = getPalette()
@@ -3545,8 +3792,22 @@ function Brief.Create(parent, opts)
         for _, card in ipairs(view.kpis) do
             card:PaintKpi(pal)
         end
+        local wSumCol = resolveWealthSummaryColor(state.wealthSeries, pal)
+        if wealthChart then
+            wealthChart._summaryColor = wSumCol
+            if type(wealthChart._inputOpts) == "table" then
+                wealthChart._inputOpts.summaryColor = wSumCol
+            end
+        end
         if profitChart and profitChart.ApplyTheme then profitChart:ApplyTheme() end
         if wealthChart and wealthChart.ApplyTheme then wealthChart:ApplyTheme() end
+        if not skipChartRedraw and isViewVisible(view) and state.summary ~= nil then
+            if profitChart and type(profitChart._redraw) == "function" then profitChart:_redraw() end
+            if wealthChart and type(wealthChart._redraw) == "function" then wealthChart:_redraw() end
+        end
+        if wealthChart and wealthChart.summary then
+            setTextColor(wealthChart.summary, wSumCol)
+        end
         anchorWealthChartHeader()
         alertsPanel:PaintPanel(pal)
         salesPanel:PaintPanel(pal)
@@ -3663,9 +3924,10 @@ function Brief.Create(parent, opts)
         kpiYesterday._valueColorKey = summary.yesterdayProfit > 0 and "accentGreen"
             or (summary.yesterdayProfit < 0 and "accentRed" or "text")
         if summary.yesterdayDeltaPct ~= nil then
-            kpiYesterday.subFs:SetText(format("%+.1f%% vs 7d avg (%s)",
-                summary.yesterdayDeltaPct, formatCopper(summary.avg7dCompleted, false)))
-            kpiYesterday._subColorKey = summary.yesterdayDeltaPct >= 0 and "accentGreen" or "accentRed"
+            kpiYesterday.subFs:SetText(format("%s vs 7d avg (%s)",
+                formatSignedPct(summary.yesterdayDeltaPct), formatCopper(summary.avg7dCompleted, false)))
+            kpiYesterday._subColorKey = (abs(summary.yesterdayDeltaPct) < 0.05) and "textSecondary"
+                or (summary.yesterdayDeltaPct > 0 and "accentGreen" or "accentRed")
         else
             kpiYesterday.subFs:SetText("No 7d avg")
             kpiYesterday._subColorKey = "textMuted"
@@ -3682,10 +3944,7 @@ function Brief.Create(parent, opts)
         kpiWealth.valueFs:SetText(formatCopper(latestTotal, false))
         kpiWealth._valueColorKey = "text"
         kpiWealth:SetWealthRatios(latestGold, latestItems, latestListed)
-        local totForPct = max(1, latestGold + latestItems + latestListed)
-        local gPct = floor((latestGold / totForPct) * 100 + 0.5)
-        local iPct = floor((latestItems / totForPct) * 100 + 0.5)
-        local lPct = max(0, 100 - gPct - iPct)
+        local gPct, iPct, lPct = computeWealthSplitPcts(latestGold, latestItems, latestListed)
         state._wealthSplit = { g = gPct, i = iPct, l = lPct }
         kpiWealth._subColorKey = (wealthSeries.change24h or 0) > 0 and "accentGreen"
             or ((wealthSeries.change24h or 0) < 0 and "accentRed" or "textSecondary")
@@ -3712,7 +3971,8 @@ function Brief.Create(parent, opts)
         local profitTitle = (state.rangeKey == "24h")
             and "AH Profit (Hourly)"
             or ("Daily AH Profit (" .. tostring(state.rangeKey) .. ")")
-        profitChart:SetData(summary.profitBars, {
+        local profitBarsInput = ((summary.rangeSalesCount or 0) > 0) and summary.profitBars or {}
+        profitChart:SetData(profitBarsInput, {
             title = profitTitle,
             preserveOrder = true,
             summary = formatCopper(summary.rangeTotalProfit, true),
@@ -3735,17 +3995,26 @@ function Brief.Create(parent, opts)
             wealthTitle = "Total Wealth (" .. tostring(state.rangeKey) .. ")"
         end
         wealthChart._backfillHourlyTitle = isBackfillHourly
+        local wealthChartChange = (wealthSeries.mode == "daily")
+            and (wealthSeries.rangeChange or 0)
+            or (wealthSeries.change24h or 0)
+        local wealthSumCol = resolveWealthSummaryColor(wealthSeries, pal)
         wealthChart:SetData({
             {
                 name = "Total Wealth",
-                colorKey = "blue",
                 points = wealthSeries.points,
             },
         }, {
             title = wealthTitle,
             preserveOrder = true,
-            summary = formatCopper(wealthSeries.change24h or 0, true),
+            summary = formatCopper(wealthChartChange, true),
+            summaryColor = wealthSumCol,
+            formatTooltip = formatWealthChartTooltip,
         })
+        wealthChart._summaryColor = wealthSumCol
+        if wealthChart.summary then
+            setTextColor(wealthChart.summary, wealthSumCol)
+        end
         decorateWealthChartHover(wealthChart)
         anchorWealthChartHeader()
 
@@ -3806,14 +4075,15 @@ function Brief.Create(parent, opts)
             state.dirty = true
             return
         end
-        if state.themeDirty then
-            view:ApplyTheme()
-        end
         local curRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
         local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
-        if state.dirty or state.lastRenderSig == nil
+        local willRefresh = state.themeDirty or state.dirty or state.lastRenderSig == nil
             or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
-            or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
+            or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev)
+        if state.themeDirty then
+            view:ApplyTheme(willRefresh)
+        end
+        if willRefresh then
             state.dirty = false
             state.lastRenderSig = nil
             view:Refresh(false, state.lastNowOverride)

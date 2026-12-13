@@ -565,7 +565,10 @@ ns.AHCancelEngine = AHCancelEngine
 				econ = ec
 			end
 		end
-		return (econ and type(ahp[econ]) == "table") and ahp[econ] or ahp
+		if econ then
+			return (type(ahp[econ]) == "table" and not isSecretTbl(ahp[econ])) and ahp[econ] or nil
+		end
+		return ahp
 	end
 
 	local function lookupCachedMinPrice(itemID, bucket)
@@ -764,7 +767,7 @@ ns.AHCancelEngine = AHCancelEngine
 		if st == "cached_undercut" then return 2 end
 		if st == "own_alt" or st == "own_alt_est" then return 3 end
 		if row.hasBid then return 4 end
-		if st == "unknown" then return 5 end
+		if st == "unknown" or st == "ambiguous" then return 5 end
 		return 7
 	end
 
@@ -818,6 +821,9 @@ ns.AHCancelEngine = AHCancelEngine
 			elseif raw == "no_results" then
 				row.status = "no_results"
 				row.statusLabel = "No Results"
+			elseif raw == "ambiguous" then
+				row.status = "ambiguous"
+				row.statusLabel = "Ambiguous"
 			elseif raw == "timeout" then
 				row.status = "timeout"
 				row.statusLabel = "Timed Out"
@@ -2285,10 +2291,17 @@ ns.AHCancelEngine = AHCancelEngine
 
 		-- Truncated or empty commodity owner list -> try Estimated Own Alt via ledger lots
 		local nonSelfQty = containsOwnerItem and math.max(0, quantity - ownCnt) or quantity
+		local nonSelfOwners = (totalOwners > 0 and containsOwnerItem) and math.max(0, totalOwners - 1) or totalOwners
 		if nonSelfQty > 0 and type(findEstAltFn) == "function" then
-			local estAlt = findEstAltFn(itemID, unitPrice, nonSelfQty, ownAltSet, wallNow or nowWall())
+			local estAlt, matchedQty, matchedCount = findEstAltFn(itemID, unitPrice, nonSelfQty, ownAltSet, wallNow or nowWall(), nonSelfOwners)
 			if estAlt then
-				return "own_alt_est", estAlt
+				if nonSelfOwners > 1 then
+					if (tonumber(matchedCount) or 0) >= nonSelfOwners and (tonumber(matchedQty) or 0) >= nonSelfQty then
+						return "own_alt_est", estAlt
+					end
+				else
+					return "own_alt_est", estAlt
+				end
 			end
 		end
 
@@ -2314,6 +2327,7 @@ ns.AHCancelEngine = AHCancelEngine
 		local externalAhead = 0
 		local altAhead = 0
 		local totalAhead = 0
+		local notFoundAhead = 0
 		local foundOwn = false
 		local hasLotIDs = (rungs._hasAuctionIDs == true)
 		local myAid = row.auctionID
@@ -2334,35 +2348,40 @@ ns.AHCancelEngine = AHCancelEngine
 				break
 			end
 			if rg.price < myPrice then
+				local q = rg.quantity or 0
+				totalAhead = totalAhead + q
+				notFoundAhead = notFoundAhead + q
 				if rg.ownerKind == "self" then
-					totalAhead = totalAhead + (rg.quantity or 0)
+					-- Own cheaper tier sits ahead in price priority
 				elseif rg.ownerKind == "own_alt" then
-					local nonSelf = rg.containsOwnerItem and math.max(0, rg.quantity - (rg.numOwnerItems or 0)) or rg.quantity
+					local nonSelf = rg.containsOwnerItem and math.max(0, q - (rg.numOwnerItems or 0)) or q
 					altAhead = altAhead + nonSelf
-					totalAhead = totalAhead + (rg.quantity or 0)
 					altName = altName or rg.altName
 					altKind = altKind or "own_alt"
 					minAltPrice = minAltPrice or rg.price
 				elseif rg.ownerKind == "own_alt_est" then
-					local nonSelf = rg.containsOwnerItem and math.max(0, rg.quantity - (rg.numOwnerItems or 0)) or rg.quantity
+					local nonSelf = rg.containsOwnerItem and math.max(0, q - (rg.numOwnerItems or 0)) or q
 					altAhead = altAhead + nonSelf
-					totalAhead = totalAhead + (rg.quantity or 0)
 					altName = altName or rg.altName
 					if altKind ~= "own_alt" then altKind = "own_alt_est" end
 					minAltPrice = minAltPrice or rg.price
 				else
-					local extQty = rg.containsOwnerItem and math.max(0, rg.quantity - (rg.numOwnerItems or 0)) or rg.quantity
+					local extQty = rg.containsOwnerItem and math.max(0, q - (rg.numOwnerItems or 0)) or q
 					if extQty > 0 then
 						externalAhead = externalAhead + extQty
 						minExternalPrice = minExternalPrice or rg.price
 					end
-					totalAhead = totalAhead + (rg.quantity or 0)
 				end
 			elseif rg.price == myPrice then
+				local q = rg.quantity or 0
+				local nonSelf = rg.containsOwnerItem and math.max(0, q - (rg.numOwnerItems or 0)) or q
+				totalAhead = totalAhead + q
+				if rg.ownerKind ~= "self" then
+					notFoundAhead = notFoundAhead + nonSelf
+				end
 				if rg.ownerKind == "self" then
-					totalAhead = totalAhead + (rg.quantity or 0)
+					-- Own tied-price lot: included in exact queue-order totalAhead when foundOwn==true, excluded when not foundOwn
 				elseif rg.ownerKind == "own_alt" or rg.ownerKind == "own_alt_est" then
-					local nonSelf = rg.containsOwnerItem and math.max(0, rg.quantity - (rg.numOwnerItems or 0)) or rg.quantity
 					if nonSelf > 0 then
 						altAhead = altAhead + nonSelf
 						altName = altName or rg.altName
@@ -2373,32 +2392,29 @@ ns.AHCancelEngine = AHCancelEngine
 						end
 						minAltPrice = minAltPrice or rg.price
 					end
-					totalAhead = totalAhead + (rg.quantity or 0)
 				else
 					-- Partial tier: adds quantity - numOwnerItems to externalAhead
-					local extQty = rg.containsOwnerItem and math.max(0, rg.quantity - (rg.numOwnerItems or 0)) or rg.quantity
-					if extQty > 0 then
-						externalAhead = externalAhead + extQty
+					if nonSelf > 0 then
+						externalAhead = externalAhead + nonSelf
 						minExternalPrice = minExternalPrice or rg.price
 					end
-					totalAhead = totalAhead + (rg.quantity or 0)
 				end
 			else
 				break
 			end
 		end
 
-		local useQueueDepth = foundOwn or hasLotIDs
+		local aheadCount = foundOwn and totalAhead or notFoundAhead
 		row.liveScanned = true
 		row.truncatedFallback = (hasLotIDs and not foundOwn) and true or false
 		if externalAhead > 0 then
 			row.rawLiveStatus = "undercut"
-			row.itemsAhead = useQueueDepth and totalAhead or externalAhead
+			row.itemsAhead = aheadCount
 			row.minPrice = minExternalPrice or minPrice
 			row.altName = nil
 		elseif altAhead > 0 then
 			row.rawLiveStatus = altKind or "own_alt"
-			row.itemsAhead = useQueueDepth and totalAhead or altAhead
+			row.itemsAhead = aheadCount
 			row.minPrice = minAltPrice or minPrice
 			row.altName = altName
 		else
@@ -2437,6 +2453,7 @@ ns.AHCancelEngine = AHCancelEngine
 		local minExternalPrice = nil
 		local minAltPrice = nil
 		local foundOwn = false
+		local matchedCount = 0
 		local myBuyout = row.buyoutAmount or 0
 
 		for i = 1, #rungs do
@@ -2444,6 +2461,7 @@ ns.AHCancelEngine = AHCancelEngine
 			if doesItemVariantMatch(row, rg) then
 				local p = rg.price
 				if p and p > 0 then
+					matchedCount = matchedCount + 1
 					if minPrice == nil or p < minPrice then
 						minPrice = p
 					end
@@ -2479,17 +2497,23 @@ ns.AHCancelEngine = AHCancelEngine
 
 		if not foundOwn then
 			-- Base-key truncation fallback when own auctionID is absent on page 1
-			if minExternalPrice and myBuyout > 0 and minExternalPrice < myBuyout then
+			if minExternalPrice and myBuyout > 0 and minExternalPrice <= myBuyout then
 				row.rawLiveStatus = "undercut"
 				row.itemsAhead = math.max(1, externalAhead)
 				row.minPrice = minExternalPrice
 				row.altName = nil
 				row.truncatedFallback = true
-			elseif minAltPrice and myBuyout > 0 and minAltPrice < myBuyout then
+			elseif minAltPrice and myBuyout > 0 and minAltPrice <= myBuyout then
 				row.rawLiveStatus = altKind or "own_alt"
 				row.itemsAhead = math.max(1, altAhead)
 				row.minPrice = minAltPrice
 				row.altName = altName
+				row.truncatedFallback = true
+			elseif matchedCount == 0 and (rungs._truncated == true or (rungs._skippedNonMatching or 0) >= MAX_MARKET_RUNGS) then
+				row.rawLiveStatus = "ambiguous"
+				row.itemsAhead = 0
+				row.minPrice = nil
+				row.altName = nil
 				row.truncatedFallback = true
 			else
 				row.rawLiveStatus = "safe"
@@ -2794,44 +2818,88 @@ ns.AHCancelEngine = AHCancelEngine
 				end
 			end
 		else
-			local itemCap = math.min(resultCount, MAX_MARKET_RUNGS)
-			for idx = 1, resultCount do
-				if #rungs >= itemCap then break end
+			local maxOwnBuyout = 0
+			for i = 1, #group do
+				local r = group[i]
+				if not r.isSold and not r.hasBid then
+					local p = r.buyoutAmount or 0
+					if p > maxOwnBuyout then maxOwnBuyout = p end
+				end
+			end
+			local scanLimit = math.min(resultCount, MAX_SCAN_RUNGS)
+			local hitScanCap = (resultCount > MAX_SCAN_RUNGS)
+			if not hitScanCap and type(ah.HasFullItemSearchResults) == "function" then
+				local okF, isFull = pcall(ah.HasFullItemSearchResults, q.queryKey)
+				if okF and readable(isFull) and isFull == false then
+					hitScanCap = true
+				end
+			end
+			local skippedNonMatching = 0
+			local probe = { itemKey = nil, itemLink = nil }
+			for idx = 1, scanLimit do
+				if #rungs >= MAX_SCAN_RUNGS then
+					hitScanCap = true
+					break
+				end
 				local okR, r = pcall(ah.GetItemSearchResultInfo, q.queryKey, idx)
 				if okR and type(r) == "table" and not isSecretTbl(r) then
 					local bPrice = safeNum(r.buyoutAmount)
 					if bPrice and bPrice > 0 then
-						local bidPrice = safeNum(r.bidAmount)
-						local qty = math.max(1, safeInt(r.quantity) or 1)
-						local aid = safeInt(r.auctionID)
+						if maxOwnBuyout > 0 and bPrice > maxOwnBuyout and #rungs >= MAX_MARKET_RUNGS then
+							break
+						end
 						local rk = (type(r.itemKey) == "table" and not isSecretTbl(r.itemKey)) and r.itemKey or q.queryKey
 						local rLink = (readable(r.itemLink) and type(r.itemLink) == "string") and r.itemLink or nil
-						local containsOwn = (readable(r.containsOwnerItem) and r.containsOwnerItem == true)
-						local owners = (type(r.owners) == "table" and not isSecretTbl(r.owners)) and r.owners or EMPTY_TBL
-						local totalOwners = safeInt(r.totalNumberOfOwners) or #owners
-						if (not containsOwn) and #owners == 1 and isPlayerOwnerName(owners[1], S.ownAltSet) then
-							containsOwn = true
+						local matched = (#group == 0)
+						if not matched then
+							probe.itemKey = rk
+							probe.itemLink = rLink
+							for gi = 1, #group do
+								if doesItemVariantMatch(group[gi], probe) then
+									matched = true
+									break
+								end
+							end
 						end
-						local numOwn = containsOwn and qty or 0
-						local ownerKind, altName = classifyTierOwnership(q.itemID, bPrice, qty, containsOwn, numOwn, owners, totalOwners, wallNow, isOwnAltFn, findEstAltFn)
-						rungs[#rungs + 1] = {
-							auctionID = aid,
-							itemKey = rk,
-							itemLink = rLink,
-							itemLevel = safeInt(rk and rk.itemLevel) or 0,
-							price = bPrice,
-							bidPrice = bidPrice,
-							quantity = qty,
-							containsOwnerItem = containsOwn,
-							numOwnerItems = numOwn,
-							owners = owners,
-							totalNumberOfOwners = totalOwners,
-							ownerKind = ownerKind,
-							altName = altName,
-							isCommodity = false,
-						}
+						if matched then
+							local bidPrice = safeNum(r.bidAmount)
+							local qty = math.max(1, safeInt(r.quantity) or 1)
+							local aid = safeInt(r.auctionID)
+							local containsOwn = (readable(r.containsOwnerItem) and r.containsOwnerItem == true)
+							local owners = (type(r.owners) == "table" and not isSecretTbl(r.owners)) and r.owners or EMPTY_TBL
+							local totalOwners = safeInt(r.totalNumberOfOwners) or #owners
+							if (not containsOwn) and #owners == 1 and isPlayerOwnerName(owners[1], S.ownAltSet) then
+								containsOwn = true
+							end
+							local numOwn = containsOwn and qty or 0
+							local ownerKind, altName = classifyTierOwnership(q.itemID, bPrice, qty, containsOwn, numOwn, owners, totalOwners, wallNow, isOwnAltFn, findEstAltFn)
+							rungs[#rungs + 1] = {
+								auctionID = aid,
+								itemKey = rk,
+								itemLink = rLink,
+								itemLevel = safeInt(rk and rk.itemLevel) or 0,
+								price = bPrice,
+								bidPrice = bidPrice,
+								quantity = qty,
+								containsOwnerItem = containsOwn,
+								numOwnerItems = numOwn,
+								owners = owners,
+								totalNumberOfOwners = totalOwners,
+								ownerKind = ownerKind,
+								altName = altName,
+								isCommodity = false,
+							}
+						else
+							skippedNonMatching = skippedNonMatching + 1
+						end
 					end
 				end
+			end
+			if hitScanCap then
+				rungs._truncated = true
+			end
+			if skippedNonMatching > 0 then
+				rungs._skippedNonMatching = skippedNonMatching
 			end
 			S.marketByQuerySig[q.querySig] = rungs
 			for i = 1, #group do

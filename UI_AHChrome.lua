@@ -194,9 +194,10 @@ ns.AHChrome = AHChrome
 	local COIN_OV_CACHE_MAX = 64
 
 	function AHChrome.FormatCoinMoney(copper, overrideHex, signed)
-		if copper == nil then return AHChrome.PalHex("hexMuted", "98989d") .. "-|r" end
+		if not readable(copper) or copper == nil then return AHChrome.PalHex("hexMuted", "98989d") .. "-|r" end
+		local hasOv = readable(overrideHex) and type(overrideHex) == "string" and overrideHex ~= ""
 		if ns.Theme and ns.Theme.FormatCurrency then
-			if type(overrideHex) == "string" and overrideHex ~= "" then
+			if hasOv then
 				local p = AHChrome.GetPal()
 				local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("mm_sell")
 				local isCurCol = (st and st.colorMode == "currency") and true or false
@@ -219,7 +220,7 @@ ns.AHChrome = AHChrome
 						for k in pairs(coinOvSigned) do coinOvSigned[k] = nil end
 						coinOvCount = 0
 					end
-					local cleanHex = overrideHex:gsub("^|cff", ""):gsub("^|c%x%x", "")
+					local cleanHex = overrideHex:gsub("^|[cC]%x%x", "")
 					local ovPal = {
 						hexText     = cleanHex,
 						hexPositive = cleanHex,
@@ -237,9 +238,12 @@ ns.AHChrome = AHChrome
 			end
 			return ns.Theme.FormatCurrency(copper, signed and STATIC.fmtOptsSigned or STATIC.fmtOptsUnsigned)
 		end
-		local num = tonumber(copper) or 0
-		local sign = num < 0 and "-" or (signed and num > 0 and "+" or "")
+		local num = tonumber(copper)
+		if not num or num ~= num or num == math.huge or num == -math.huge then
+			return AHChrome.PalHex("hexMuted", "98989d") .. "-|r"
+		end
 		local v = math.floor(math.abs(num) + 0.5)
+		local sign = (v > 0 and num < 0) and "-" or ((v > 0 and signed and num > 0) and "+" or "")
 		local g = math.floor(v / 10000)
 		local s = math.floor((v % 10000) / 100)
 		local c = v % 100
@@ -247,8 +251,8 @@ ns.AHChrome = AHChrome
 		local cSilver = ns.COIN_SILVER or "|TInterface\\MoneyFrame\\UI-SilverIcon:11:11:1:0|t"
 		local cCopper = ns.COIN_COPPER or "|TInterface\\MoneyFrame\\UI-CopperIcon:11:11:1:0|t"
 		local ov = nil
-		if type(overrideHex) == "string" and overrideHex ~= "" then
-			ov = (overrideHex:sub(1, 2) == "|c") and overrideHex or ("|cff" .. overrideHex)
+		if hasOv then
+			ov = "|cff" .. overrideHex:gsub("^|[cC]%x%x", "")
 		end
 		local gHex = ov or AHChrome.PalHex("hexGold", "ffd60a")
 		local sHex = ov or AHChrome.PalHex("hexSilver", "c7c7cc")
@@ -1209,12 +1213,25 @@ ns.AHChrome = AHChrome
 		return nil
 	end
 
-	function AHChrome.FindEstimatedAltLot(itemID, unitPrice, tierQty, ownAltSet, nowSec)
+	function AHChrome.FindEstimatedAltLot(itemID, unitPrice, tierQty, ownAltSet, nowSec, expectedOwners)
+		if not readable(itemID) or not readable(unitPrice) or not readable(tierQty) then
+			return nil
+		end
 		local iid = tonumber(itemID)
 		local uPrice = tonumber(unitPrice)
 		local tQty = tonumber(tierQty)
-		if not iid or iid <= 0 or not uPrice or uPrice <= 0 or not tQty or tQty <= 0 then
+		if not iid or iid ~= iid or iid == math.huge or iid <= 0
+			or not uPrice or uPrice ~= uPrice or uPrice == math.huge or uPrice <= 0
+			or not tQty or tQty ~= tQty or tQty == math.huge or tQty <= 0 then
 			return nil
+		end
+
+		local expOwners = nil
+		if expectedOwners ~= nil and readable(expectedOwners) then
+			local n = tonumber(expectedOwners)
+			if n and n == n and n ~= math.huge and n ~= -math.huge then
+				expOwners = math.floor(n)
+			end
 		end
 
 		local ledger = _G.MerchantMasterLedgerDB
@@ -1223,13 +1240,19 @@ ns.AHChrome = AHChrome
 		if not lotsByChar then return nil end
 
 		local set = (type(ownAltSet) == "table" and not isSecretTbl(ownAltSet)) and ownAltSet or AHChrome.BuildOwnAltSet()
-		local now = tonumber(nowSec)
+		local now = (readable(nowSec) and tonumber(nowSec))
 			or (type(_G.time) == "function" and _G.time())
 			or (os and os.time and os.time())
 			or 0
 		local currentChar = set.currentCharKey
 		local currentEcon = set.currentEcon
 		local dbChars = (_G.MerchantMasterDB and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or nil
+
+		local firstDisplay = nil
+		local matchedAltQty = 0
+		local matchedAltCount = 0
+		local firstDisplayLow = nil
+		local seenDisplayLow = nil
 
 		for charKey, itemMap in pairs(lotsByChar) do
 			if type(charKey) == "string" and charKey ~= currentChar and type(itemMap) == "table" and not isSecretTbl(itemMap) then
@@ -1247,20 +1270,39 @@ ns.AHChrome = AHChrome
 					if not isSelf then
 						local charEcon = deriveCharEconomy(charKey, charRec)
 						if not currentEcon or not charEcon or charEcon == currentEcon then
+							local charMatchedQty = 0
 							for i = 1, #itemLots do
 								local lot = itemLots[i]
 								if type(lot) == "table" and not isSecretTbl(lot) then
 									local lotItem = lot.itemID
-									if lotItem == nil or tonumber(lotItem) == iid then
-										local postedAt = tonumber(lot.postedAt) or 0
-										local lotQty = tonumber(lot.qty) or 0
-										local lotUnit = tonumber(lot.unit) or 0
+									if lotItem == nil or (readable(lotItem) and tonumber(lotItem) == iid) then
+										local postedAt = (readable(lot.postedAt) and tonumber(lot.postedAt)) or 0
+										local lotQty = (readable(lot.qty) and tonumber(lot.qty)) or 0
+										local lotUnit = (readable(lot.unit) and tonumber(lot.unit)) or 0
 										if (now - postedAt) <= 172800
 											and lotQty > 0
 											and lotQty <= tQty
 											and math.abs(lotUnit - uPrice) <= 1 then
-											return display
+											charMatchedQty = charMatchedQty + lotQty
 										end
+									end
+								end
+							end
+							if charMatchedQty > 0 then
+								matchedAltQty = matchedAltQty + charMatchedQty
+								if not firstDisplay or display < firstDisplay then
+									firstDisplay = display
+								end
+								if matchedAltCount == 0 then
+									firstDisplayLow = displayLow
+									matchedAltCount = 1
+								elseif displayLow ~= firstDisplayLow then
+									if not seenDisplayLow then
+										seenDisplayLow = { [firstDisplayLow] = true }
+									end
+									if not seenDisplayLow[displayLow] then
+										seenDisplayLow[displayLow] = true
+										matchedAltCount = matchedAltCount + 1
 									end
 								end
 							end
@@ -1269,7 +1311,16 @@ ns.AHChrome = AHChrome
 				end
 			end
 		end
-		return nil
+
+		if matchedAltCount == 0 then
+			return nil
+		end
+		if expOwners ~= nil and expOwners > 1 then
+			if matchedAltCount < expOwners or matchedAltQty < tQty then
+				return nil
+			end
+		end
+		return firstDisplay, matchedAltQty, matchedAltCount
 	end
 
 	-----------------------------------------------------------------------------------------------

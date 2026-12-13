@@ -228,6 +228,7 @@ function Inventory.ReceiveTransitMail(toChar, items, opts)
         return false
     end
     local ts = now()
+    local partialCands = {}
     for i = #list, 1, -1 do
         local e = list[i]
         if e.expiresAt ~= nil and (tonumber(e.expiresAt) or 0) <= ts then
@@ -258,17 +259,40 @@ function Inventory.ReceiveTransitMail(toChar, items, opts)
                 if not items or retireFull then
                     table.remove(list, i); removed = removed + 1
                 else
-                    for id, qty in pairs(want) do
-                        local n = math.min(qty, (e.items and e.items[id]) or 0)
+                    partialCands[#partialCands + 1] = { idx = i, entry = e, sentAt = sentAt, isAH = isAH }
+                end
+            end
+        end
+    end
+    if #partialCands > 0 then
+        table.sort(partialCands, function(a, b)
+            if a.sentAt ~= b.sentAt then return a.sentAt < b.sentAt end
+            return a.idx < b.idx
+        end)
+        local touchedEntries = {}
+        for _, cand in ipairs(partialCands) do
+            local e = cand.entry
+            if type(e.items) == "table" then
+                for id, qty in pairs(want) do
+                    if qty > 0 then
+                        local avail = tonumber(e.items[id]) or 0
+                        local n = math.min(qty, avail)
                         if n > 0 then
-                            e.items[id] = e.items[id] - n; want[id] = qty - n; removed = removed + n
-                            if isAH and ahSettledOut then ahSettledOut[id] = (ahSettledOut[id] or 0) + n end
+                            local rem = avail - n
+                            e.items[id] = rem > 0 and rem or nil
+                            want[id] = qty - n
+                            removed = removed + n
+                            touchedEntries[e] = true
+                            if cand.isAH and ahSettledOut then ahSettledOut[id] = (ahSettledOut[id] or 0) + n end
                         end
                     end
-                    if not hasPositiveItems(e.items) and (tonumber(e.money) or 0) <= 0 then
-                        table.remove(list, i)
-                    end
                 end
+            end
+        end
+        for i = #list, 1, -1 do
+            local e = list[i]
+            if touchedEntries[e] and not hasPositiveItems(e.items) and (tonumber(e.money) or 0) <= 0 then
+                table.remove(list, i)
             end
         end
     end
@@ -320,6 +344,11 @@ local function charEconomy(char)
     local store = ns.Store
     return store and store.DeriveEcon and store.DeriveEcon(char) or tostring(char):match("^[^-]+%-[^-]+") or ""
 end
+local function econSame(a, b)
+    if a == b then return true end
+    if type(a) == "string" and type(b) == "string" then return a:lower() == b:lower() end
+    return false
+end
 local legacyCache = { invVer = -1, hostRev = -1, idsRef = nil, idsCount = -1, reverse = nil, byChar = {} }
 local function legacySnapshot(char, econ)
     local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
@@ -327,11 +356,14 @@ local function legacySnapshot(char, econ)
     local c = hostChars and hostChars[char]
     if type(c) ~= "table" then return nil end
     local ids = type(hostDB.itemIDs) == "table" and hostDB.itemIDs or {}
+    local idsCount = 0
+    for _ in pairs(ids) do idsCount = idsCount + 1 end
     local hostRev = (host and host.app and host.app.ownershipRev) or 0
-    if legacyCache.invVer ~= Inventory.version or legacyCache.hostRev ~= hostRev or legacyCache.idsRef ~= ids then
+    if legacyCache.invVer ~= Inventory.version or legacyCache.hostRev ~= hostRev or legacyCache.idsRef ~= ids or legacyCache.idsCount ~= idsCount then
         legacyCache.invVer = Inventory.version
         legacyCache.hostRev = hostRev
         legacyCache.idsRef = ids
+        legacyCache.idsCount = idsCount
         legacyCache.reverse = nil
         legacyCache.byChar = {}
     end
@@ -354,6 +386,7 @@ local function legacySnapshot(char, econ)
         end
         legacyCache.reverse = reverse
     end
+    local hasUnresolved = false
     local function mapped(src)
         local out = {}
         for name, value in pairs(type(src) == "table" and src or {}) do
@@ -363,12 +396,20 @@ local function legacySnapshot(char, econ)
                 if r and r > 0 then id = r end
             end
             local qty = tonumber(type(value) == "table" and (value.count or value.qty) or value)
-            if id and id > 0 and qty and qty > 0 then out[id] = (out[id] or 0) + qty end
+            if qty and qty > 0 then
+                if id and id > 0 then
+                    out[id] = (out[id] or 0) + qty
+                else
+                    hasUnresolved = true
+                end
+            end
         end
         return out
     end
     local snap = { _charRef = c, updatedAt=0, econ=econ, faction=c.faction, bags=mapped(c.bags), bank=mapped(c.bank), mail=mapped(c.mail), gear=mapped(c.gear), boundBags=mapped(c.boundBags), boundBank=mapped(c.boundBank) }
-    legacyCache.byChar[char] = snap
+    if not hasUnresolved then
+        legacyCache.byChar[char] = snap
+    end
     return snap
 end
 local function getContainerSlotsQuick(bag)
@@ -1256,7 +1297,8 @@ canonicalInventoryChars = function(rawChars, explicitChar)
     Inventory._canonCache = { sig = canonSig, out = out, alias = resolvedAlias }
     return out, resolvedAlias
 end
-function Inventory.PrepareBreakdownContext(econFilter, nowTs)
+function Inventory.PrepareBreakdownContext(econFilter, nowTs, opts)
+    local includeOffline = not (type(opts) == "table" and opts.includeOffline == false)
     local root = db()
     local inventories = type(root.inventory) == "table" and root.inventory or {}
     local hostChars = (type(_G.MerchantMasterDB) == "table" and type(_G.MerchantMasterDB.chars) == "table") and _G.MerchantMasterDB.chars or {}
@@ -1265,7 +1307,9 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     local transitList = type(root.inTransitMail) == "table" and root.inTransitMail or {}
     local rawChars = {}
     for char in pairs(inventories) do rawChars[char] = true end
-    for char in pairs(hostChars) do rawChars[char] = true end
+    if includeOffline then
+        for char in pairs(hostChars) do rawChars[char] = true end
+    end
     for char in pairs(lotsRoot) do rawChars[char] = true end
     for char in pairs(ownedRoot) do rawChars[char] = true end
     for _, pending in ipairs(transitList) do
@@ -1280,7 +1324,7 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     local nextTransitExpiry = nil
     for _, e in ipairs(transitList) do
         local exp = type(e) == "table" and (tonumber(e.expiresAt) or 0) or 0
-        if type(e) == "table" and exp > ts and (not econFilter or (e.econ or charEconomy(e.toChar)) == econFilter) then
+        if type(e) == "table" and exp > ts and (not econFilter or econSame(e.econ or charEconomy(e.toChar), econFilter)) then
             if not nextTransitExpiry or exp < nextTransitExpiry then
                 nextTransitExpiry = exp
             end
@@ -1304,17 +1348,20 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     for _, char in ipairs(sortedChars) do
         local inv = type(inventories[char]) == "table" and inventories[char] or nil
         local oa = type(ownedRoot[char]) == "table" and ownedRoot[char] or nil
-        local econ = (inv and inv.econ) or (oa and oa.econ) or charEconomy(char)
-        if not econFilter or econ == econFilter then
+        local legacy = includeOffline and hostChars[char] or nil
+        local legEcon = (type(legacy) == "table" and type(legacy.economy) == "string" and legacy.economy ~= "") and legacy.economy or nil
+        local econ = (inv and inv.econ) or (oa and oa.econ) or legEcon or charEconomy(char)
+        if not econFilter or econSame(econ, econFilter) then
             local hasSnap = inv ~= nil
             local legSnap = nil
             local function getLegSnap()
+                if not includeOffline then return nil end
                 if legSnap == nil then legSnap = legacySnapshot(char, econ) or false end
                 return legSnap or nil
             end
             inv = inv or getLegSnap() or {}
-            local legacy = hostChars[char]
-            local short = (type(legacy) == "table" and safe(legacy.name) and legacy.name) or char:match("%-([^%-]+)$") or char
+            local hcMeta = hostChars[char]
+            local short = (type(hcMeta) == "table" and safe(hcMeta.name) and hcMeta.name) or char:match("%-([^%-]+)$") or char
             local updatedAt = tonumber(inv.updatedAt) or 0
             local bankAt = tonumber(inv.bankAt) or 0
             local mailAt = tonumber(inv.mailAt) or 0
@@ -1326,7 +1373,7 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
                 boundBagsFromLegacy = false
             else
                 boundBagsTbl = (type(inv.boundBags) == "table" and next(inv.boundBags) ~= nil) and inv.boundBags or nil
-                boundBagsFromLegacy = true
+                boundBagsFromLegacy = includeOffline
             end
             local boundBankTbl, boundBankFromLegacy
             if hasSnap then
@@ -1334,9 +1381,9 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
                 boundBankFromLegacy = false
             else
                 boundBankTbl = (type(inv.boundBank) == "table" and next(inv.boundBank) ~= nil) and inv.boundBank or nil
-                boundBankFromLegacy = true
+                boundBankFromLegacy = includeOffline
             end
-            if hasSnap and inv.bankAt == nil and (not bankTbl or next(bankTbl) == nil) then
+            if includeOffline and hasSnap and inv.bankAt == nil and (not bankTbl or next(bankTbl) == nil) then
                 local ls = getLegSnap()
                 if ls and type(ls.bank) == "table" and next(ls.bank) ~= nil then
                     bankTbl = ls.bank
@@ -1345,13 +1392,13 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
                         boundBankFromLegacy = true
                     end
                 end
-            elseif hasSnap and inv.bankAt == nil and boundBankTbl and next(boundBankTbl) == nil
+            elseif includeOffline and hasSnap and inv.bankAt == nil and boundBankTbl and next(boundBankTbl) == nil
                 and type(legacy) == "table" and type(legacy.boundBank) == "table" and next(legacy.boundBank) ~= nil then
                 local ls = getLegSnap()
                 boundBankTbl = (ls and type(ls.boundBank) == "table" and next(ls.boundBank) ~= nil) and ls.boundBank or nil
                 boundBankFromLegacy = true
             end
-            if hasSnap and inv.mailAt == nil and (not mailTbl or next(mailTbl) == nil) then
+            if includeOffline and hasSnap and inv.mailAt == nil and (not mailTbl or next(mailTbl) == nil) then
                 local ls = getLegSnap()
                 if ls and type(ls.mail) == "table" and next(ls.mail) ~= nil then
                     mailTbl = ls.mail
@@ -1375,8 +1422,8 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
                 boundBankTbl = boundBankTbl,
                 boundBagsFromLegacy = boundBagsFromLegacy,
                 boundBankFromLegacy = boundBankFromLegacy,
-                legacyBoundBags = (type(legacy) == "table" and type(legacy.boundBags) == "table") and legacy.boundBags or nil,
-                legacyBoundBank = (type(legacy) == "table" and type(legacy.boundBank) == "table") and legacy.boundBank or nil,
+                legacyBoundBags = (includeOffline and type(legacy) == "table" and type(legacy.boundBags) == "table") and legacy.boundBags or nil,
+                legacyBoundBank = (includeOffline and type(legacy) == "table" and type(legacy.boundBank) == "table") and legacy.boundBank or nil,
                 updatedAt = updatedAt,
                 bankAt = bankAt,
                 mailAt = mailAt,
@@ -1393,7 +1440,7 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     end
     local guildList = {}
     for _, g in pairs(type(root.guildInventory) == "table" and root.guildInventory or {}) do
-        if type(g) == "table" and (not econFilter or g.econ == econFilter) then
+        if type(g) == "table" and (not econFilter or econSame(g.econ, econFilter)) then
             guildList[#guildList + 1] = {
                 tabItems = type(g.tabItems) == "table" and g.tabItems or nil,
                 updatedAt = tonumber(g.updatedAt) or 0,
@@ -1402,6 +1449,7 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     end
     return {
         econFilter = econFilter,
+        includeOffline = includeOffline,
         ts = ts,
         _builtAt = ts,
         nextTransitExpiry = nextTransitExpiry,
@@ -1417,7 +1465,7 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
 end
 function Inventory.GetItemBreakdown(itemID, econFilter, ctx, nowTs)
     itemID = tonumber(itemID); if not itemID or itemID <= 0 then return nil end
-    local c = (type(ctx) == "table" and ctx.charEntries and ctx.econFilter == econFilter) and ctx or nil
+    local c = (type(ctx) == "table" and ctx.charEntries and econSame(ctx.econFilter, econFilter)) and ctx or nil
     local ts = tonumber(nowTs) or (c and tonumber(c.ts)) or now()
     if c and c.nextTransitExpiry and ts >= c.nextTransitExpiry then
         c = nil
@@ -1603,15 +1651,18 @@ function Inventory.GetAllItems(filters)
     filters=filters or {}; local ids={}; local root=db(); local invs=type(root.inventory)=="table" and root.inventory or {}; local hostChars=(type(_G.MerchantMasterDB)=="table" and type(_G.MerchantMasterDB.chars)=="table") and _G.MerchantMasterDB.chars or {}
     local transitList=type(root.inTransitMail)=="table" and root.inTransitMail or {}
     local ts = now()
+    local includeOffline = (filters.includeOffline ~= false)
     local allowedChars, aliasMap = nil, nil
     do
         local rawChars={}
         for c in pairs(invs) do rawChars[c]=true end
-        for c in pairs(hostChars) do rawChars[c]=true end
+        if includeOffline then
+            for c in pairs(hostChars) do rawChars[c]=true end
+        end
         for c in pairs(type(root.lots)=="table" and root.lots or {}) do rawChars[c]=true end
         for c in pairs(type(root.ownedAuctions)=="table" and root.ownedAuctions or {}) do rawChars[c]=true end
         for _, pending in ipairs(transitList) do
-            if type(pending)=="table" and pending.toChar then rawChars[pending.toChar]=true end
+            if type(pending)=="table" and pending.toChar and (tonumber(pending.expiresAt) or 0) > ts then rawChars[pending.toChar]=true end
         end
         if filters.char then rawChars[filters.char]=true end
         local canonSet, resolved = canonicalInventoryChars(rawChars, filters.char)
@@ -1625,10 +1676,22 @@ function Inventory.GetAllItems(filters)
         return aliasMap and (aliasMap[c] == filters.char or aliasMap[c] == filterCanon) or false
     end
     local function gather(t) for id, qty in pairs(type(t)=="table" and t or {}) do if tonumber(id) and (tonumber(qty) or 0)>0 then ids[tonumber(id)]=true end end end
-    for char, inv in pairs(invs) do if type(inv)=="table" and (not allowedChars or allowedChars[char]) and (not filters.econ or inv.econ==filters.econ) and matchesFilterChar(char) then for _, k in ipairs({"bags","bank","mail","gear"}) do gather(inv[k]) end end end
-    if filters.includeOffline ~= false then for char in pairs(hostChars) do if (not allowedChars or allowedChars[char]) and matchesFilterChar(char) then local old=legacySnapshot(char,charEconomy(char)); if old then for _,k in ipairs({"bags","bank","mail","gear"}) do gather(old[k]) end end end end end
+    for char, inv in pairs(invs) do if type(inv)=="table" and (not allowedChars or allowedChars[char]) and (not filters.econ or econSame(inv.econ or charEconomy(char), filters.econ)) and matchesFilterChar(char) then for _, k in ipairs({"bags","bank","mail","gear"}) do gather(inv[k]) end end end
+    if includeOffline then
+        for char, hc in pairs(hostChars) do
+            local hcEcon = (type(hc)=="table" and type(hc.economy)=="string" and hc.economy~="" and hc.economy) or charEconomy(char)
+            if (not allowedChars or allowedChars[char]) and (not filters.econ or econSame(hcEcon, filters.econ)) and matchesFilterChar(char) then
+                local old=legacySnapshot(char,hcEcon)
+                if old then for _,k in ipairs({"bags","bank","mail","gear"}) do gather(old[k]) end end
+            end
+        end
+    end
+    local ownedRoot = type(root.ownedAuctions)=="table" and root.ownedAuctions or {}
     for char, lotItems in pairs(type(root.lots)=="table" and root.lots or {}) do
-        if type(lotItems)=="table" and matchesFilterChar(char) then
+        local invC = type(invs[char])=="table" and invs[char] or nil
+        local oaC = type(ownedRoot[char])=="table" and ownedRoot[char] or nil
+        local lotEcon = (invC and invC.econ) or (oaC and oaC.econ) or charEconomy(char)
+        if type(lotItems)=="table" and (not allowedChars or allowedChars[char]) and (not filters.econ or econSame(lotEcon, filters.econ)) and matchesFilterChar(char) then
             for id, lots in pairs(lotItems) do
                 if type(lots)=="table" then
                     for _, lot in ipairs(lots) do
@@ -1640,14 +1703,22 @@ function Inventory.GetAllItems(filters)
             end
         end
     end
-    for char, oa in pairs(type(root.ownedAuctions)=="table" and root.ownedAuctions or {}) do
-        if isOwnedAuctionValid(oa, ts) and (not allowedChars or allowedChars[char]) and (not filters.econ or (oa.econ or charEconomy(char))==filters.econ) and matchesFilterChar(char) then
+    for char, oa in pairs(ownedRoot) do
+        if isOwnedAuctionValid(oa, ts) and (not allowedChars or allowedChars[char]) and (not filters.econ or econSame(oa.econ or charEconomy(char), filters.econ)) and matchesFilterChar(char) then
             gather(oa.active); gather(oa.soldPending)
         end
     end
-    for _, pending in ipairs(transitList) do if type(pending)=="table" and matchesFilterChar(pending.toChar) and (not filters.econ or (pending.econ or charEconomy(pending.toChar))==filters.econ) then for id in pairs(type(pending.items)=="table" and pending.items or {}) do ids[tonumber(id)]=true end end end
-    for _, guild in pairs(type(root.guildInventory)=="table" and root.guildInventory or {}) do if type(guild)=="table" and (not filters.econ or guild.econ==filters.econ) then for id in pairs(type(guild.tabItems)=="table" and guild.tabItems or {}) do ids[tonumber(id)]=true end end end
-    local breakdownCtx = Inventory.PrepareBreakdownContext(filters.econ, ts)
+    for _, pending in ipairs(transitList) do
+        if type(pending)=="table" and (tonumber(pending.expiresAt) or 0) > ts and matchesFilterChar(pending.toChar) and (not filters.econ or econSame(pending.econ or charEconomy(pending.toChar), filters.econ)) then
+            gather(pending.items)
+        end
+    end
+    for _, guild in pairs(type(root.guildInventory)=="table" and root.guildInventory or {}) do
+        if type(guild)=="table" and (not filters.econ or econSame(guild.econ, filters.econ)) then
+            gather(guild.tabItems)
+        end
+    end
+    local breakdownCtx = Inventory.PrepareBreakdownContext(filters.econ, ts, { includeOffline = includeOffline })
     local searchLow = filters.search and tostring(filters.search):lower() or nil
     local out={}; for id in pairs(ids) do local d=Inventory.GetItemBreakdown(id,filters.econ,breakdownCtx); if filters.char and d then local kept={}; for _,b in ipairs(d.byChar) do if matchesFilterChar(b.char) then kept[#kept+1]=b end end; d.byChar=kept; d.bags=0; d.bank=0; d.mail=0; d.inTransit=0; d.ah=0; d.ahActive=0; d.ahSoldPending=0; d.gear=0; d.boundBags=0; d.boundBank=0; d.readyBags=0; d.readyBank=0; d.readyQty=0; d.sellable=0; for _,b in ipairs(kept) do d.bags=d.bags+b.bags; d.bank=d.bank+b.bank; d.mail=d.mail+b.mail; d.inTransit=d.inTransit+b.inTransit; d.ah=d.ah+b.ah; d.ahActive=d.ahActive+(b.ahActive or b.ah or 0); d.ahSoldPending=d.ahSoldPending+(b.ahSoldPending or 0); d.gear=d.gear+b.gear; d.boundBags=d.boundBags+(b.boundBags or 0); d.boundBank=d.boundBank+(b.boundBank or 0); d.readyBags=d.readyBags+(b.readyBags or 0); d.readyBank=d.readyBank+(b.readyBank or 0); d.readyQty=d.readyQty+(b.readyQty or 0); d.sellable=d.sellable+(b.sellable or 0) end; d.total=d.bags+d.bank+d.mail+d.inTransit+d.ah+d.gear end; if filters.char and d then d.guild=0 end; if d and d.total>0 then
         local name; local h=host
@@ -2116,16 +2187,27 @@ do
             local basisAvg = b and (tonumber(b.avg) or 0) or 0
             local bd = Inventory.GetItemBreakdown(id, econ, breakdownCtx)
             local phys = 0
+            local boundCur = 0
+            local seenChar = false
             if bd then
                 for _, entry in ipairs(bd.byChar or {}) do
                     if entry.char == char then
+                        seenChar = true
                         local bq = liveBagSlots > 0 and (liveBags[id] or 0) or (entry.bags or 0)
                         local bkq = (bankOpen and liveBank) and (liveBank[id] or 0) or (entry.bank or 0)
                         phys = phys + bq + bkq + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
+                        local bb = (liveBagSlots > 0 and liveBoundBags) and (liveBoundBags[id] or 0) or (entry.boundBags or 0)
+                        local bbk = (bankOpen and liveBoundBank) and (liveBoundBank[id] or 0) or (entry.boundBank or 0)
+                        boundCur = boundCur + bb + bbk
                     else
                         phys = phys + (entry.bags or 0) + (entry.bank or 0) + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
+                        boundCur = boundCur + (entry.boundBags or 0) + (entry.boundBank or 0)
                     end
                 end
+                phys = phys + (tonumber(bd.guild) or 0)
+            end
+            if not seenChar then
+                boundCur = boundCur + (liveBoundBags and liveBoundBags[id] or 0) + (liveBoundBank and liveBoundBank[id] or 0)
             end
             if basisQty > phys then
                 local excess = basisQty - phys
@@ -2140,7 +2222,6 @@ do
                 end
             elseif pushFn and phys > basisQty and (basisQty > 0 or econStats[id] ~= nil) then
                 local deficit = phys - basisQty
-                local boundCur = (liveBoundBags and liveBoundBags[id] or 0) + (liveBoundBank and liveBoundBank[id] or 0)
                 if deficit > boundCur then
                     pushFn({
                         severity = "info", code = "BASIS_DEFICIT", char = char, itemID = id, name = itemNameOf(id), category = "basis",
@@ -3097,10 +3178,33 @@ do
         -- 5. Optional basis qty alignment (preserves avg unit cost, never deletes trade history)
         local basisAdjusted = 0
         if opts.reconcileBasis == true then
-            local invSnap = (type(root.inventory) == "table" and type(root.inventory[char]) == "table") and root.inventory[char] or nil
-            local hasBankKnowledge = bankOpen or (invSnap and (tonumber(invSnap.bankAt) or 0) > 0) or (type(hostChar) == "table" and type(hostChar.bank) == "table")
+            local hostCharsMap = type(hostDB.chars) == "table" and hostDB.chars or {}
+            local function charHasBankKnowledge(cKey)
+                if cKey == char and bankOpen then return true end
+                local invC = (type(root.inventory) == "table" and type(root.inventory[cKey]) == "table") and root.inventory[cKey] or nil
+                if invC and (tonumber(invC.bankAt) or 0) > 0 then return true end
+                local hc = type(hostCharsMap[cKey]) == "table" and hostCharsMap[cKey] or nil
+                if hc and type(hc.bank) == "table" and next(hc.bank) ~= nil then return true end
+                return false
+            end
+            local hasBankKnowledge = charHasBankKnowledge(char)
+            local missingBankChar = not hasBankKnowledge and char or nil
+            if hasBankKnowledge then
+                local econCtx = Inventory.PrepareBreakdownContext(econ, ts)
+                for _, ce in ipairs(econCtx.charEntries or {}) do
+                    if ce.char and ce.char ~= char and not charHasBankKnowledge(ce.char) then
+                        hasBankKnowledge = false
+                        missingBankChar = ce.char
+                        break
+                    end
+                end
+            end
             if not hasBankKnowledge then
-                actions[#actions + 1] = "Skipped basis qty alignment (open Bank once first so bank stock is known)"
+                if missingBankChar and missingBankChar ~= char then
+                    actions[#actions + 1] = string.format("Skipped basis qty alignment (open Bank once on %s first so economy bank stock is known)", tostring(missingBankChar))
+                else
+                    actions[#actions + 1] = "Skipped basis qty alignment (open Bank once first so bank stock is known)"
+                end
             else
                 local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
                 local postBasisDiffs = computeBasisDiffs(root, char, econ, ts, effLiveBags or {}, effLiveBagSlots, bankOpen, effLiveBank, effLiveBoundBags, effLiveBoundBank, nil)
@@ -3108,24 +3212,33 @@ do
                     local b = type(econBasis[id]) == "table" and econBasis[id] or nil
                     if b and (tonumber(b.qty) or 0) > diff.physQty then
                         local drop = (tonumber(b.qty) or 0) - diff.physQty
-                        local savedAvg = tonumber(b.avg) or 0
                         if drop > 0 then
-                            local costRemoved = math.floor(drop * savedAvg + 0.5)
-                            b.qty = diff.physQty
-                            b.avg = b.qty > 0 and savedAvg or 0
-                            root.basisEvents = type(root.basisEvents) == "table" and root.basisEvents or {}
-                            root.stats = type(root.stats) == "table" and root.stats or {}
-                            root.stats.nextReplayOrder = (tonumber(root.stats.nextReplayOrder) or 0) + 1
-                            root.basisEvents[#root.basisEvents + 1] = {
-                                time = ts,
-                                econ = econ,
-                                itemID = id,
-                                qty = -drop,
-                                paid = -costRemoved,
-                                known = drop,
-                                order = root.stats.nextReplayOrder,
-                                portfolioSync = true,
-                            }
+                            if store and type(store.ConsumeBasis) == "function" then
+                                store.ConsumeBasis(econ, id, drop, { time = ts, portfolioSync = true, suppressChanged = true })
+                            else
+                                local savedAvg = tonumber(b.avg) or 0
+                                local costRemoved = math.floor(drop * savedAvg + 0.5)
+                                b.qty = diff.physQty
+                                b.avg = b.qty > 0 and savedAvg or 0
+                                if b.qty <= 0 then b.src = nil end
+                                local dePool = type(root.deOriginPool) == "table" and type(root.deOriginPool[econ]) == "table" and root.deOriginPool[econ][id] or nil
+                                if type(dePool) == "table" and b.qty <= 0 then
+                                    root.deOriginPool[econ][id] = nil
+                                end
+                                root.basisEvents = type(root.basisEvents) == "table" and root.basisEvents or {}
+                                root.stats = type(root.stats) == "table" and root.stats or {}
+                                root.stats.nextReplayOrder = (tonumber(root.stats.nextReplayOrder) or 0) + 1
+                                root.basisEvents[#root.basisEvents + 1] = {
+                                    time = ts,
+                                    econ = econ,
+                                    itemID = id,
+                                    qty = -drop,
+                                    paid = -costRemoved,
+                                    known = drop,
+                                    order = root.stats.nextReplayOrder,
+                                    portfolioSync = true,
+                                }
+                            end
                             basisAdjusted = basisAdjusted + 1
                         end
                     end

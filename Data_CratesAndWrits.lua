@@ -285,9 +285,9 @@ local CRATE_MAT_PROF = {
 	[6037] = { prof = "mining", skill = 230 }, [11371] = { prof = "mining", skill = 230 },
 	[12359] = { prof = "mining", skill = 250 },
 	-- Parts (Engineering)
-	[4359] = { prof = "engineering", skill = 1 },   [4361] = { prof = "engineering", skill = 50 },
+	[4359] = { prof = "engineering", skill = 30 },  [4361] = { prof = "engineering", skill = 50 },
 	[4363] = { prof = "engineering", skill = 65 },  [4371] = { prof = "engineering", skill = 105 },
-	[4375] = { prof = "engineering", skill = 120 }, [4382] = { prof = "engineering", skill = 145 },
+	[4375] = { prof = "engineering", skill = 125 }, [4382] = { prof = "engineering", skill = 145 },
 	[10558] = { prof = "engineering", skill = 150 },[4387] = { prof = "engineering", skill = 160 },
 	[10559] = { prof = "engineering", skill = 195 },[10560] = { prof = "engineering", skill = 200 },
 	[10561] = { prof = "engineering", skill = 215 },[15994] = { prof = "engineering", skill = 260 },
@@ -507,7 +507,7 @@ addWrit(264063, 94263, "Fire Protection Potion", 6049, "Fire Protection Potion",
 addWrit(264086, 94286, "Flash Bomb", 4852, "Flash Bomb", 1, 225, "engineering", 185, 8243, nil, nil, "Spek", "Riverglades", 76.89, 54.15, "ah", 6672, "Schematic: Flash Bomb", "", "", "", 0)
 addWrit(264056, 94256, "Frost Protection Potion", 6050, "Frost Protection Potion", 1, 225, "alchemy", 190, 7258, nil, nil, "Lotwil Veriatus", "Badlands", 25.9, 44.9, "vendor", 6056, "Recipe: Frost Protection Potion", "Drovnar Strongbrew, Glyx Brewright", "Glyx Brewright", "Drovnar Strongbrew [A], Glyx Brewright", 2000)
 addWrit(264083, 94283, "Goblin Land Mine", 4395, "Goblin Land Mine", 1, 225, "engineering", 195, 3968, nil, nil, "Jessir Moonbow", "Felwood", 51.35, 82.01, "ah", 4416, "Schematic: Goblin Land Mine", "", "", "", 0)
-addWrit(264065, 94265, "Goblin Rocket Fuel", 9061, "Goblin Rocket Fuel", 1, 225, "alchemy", 210, 11456, 1, {{9260,1},{4625,1},{3372,1}}, "Alchemist Pestlezugg", "Tanaris", 50.9, 27, "ah", 10644, "Recipe: Goblin Rocket Fuel", "", "", "", 0)
+addWrit(264065, 94265, "Goblin Rocket Fuel", 9061, "Goblin Rocket Fuel", 1, 225, "alchemy", 210, 11456, nil, nil, "Alchemist Pestlezugg", "Tanaris", 50.9, 27, "ah", 10644, "Recipe: Goblin Rocket Fuel", "", "", "", 0)
 addWrit(264074, 94274, "Golden Scale Coif", 3837, "Golden Scale Coif", 1, 225, "blacksmithing", 190, 3503, nil, nil, "Spek", "Riverglades", 76.89, 54.15, "vendor", 6047, "Plans: Golden Scale Coif", "Krinkle Goodsteel", "Krinkle Goodsteel", "Krinkle Goodsteel", 4400)
 addWrit(264078, 94278, "Golden Scale Gauntlets", 9366, "Golden Scale Gauntlets", 1, 225, "blacksmithing", 205, 11643, nil, nil, "Gilveradin Sunchaser", "The Hinterlands", 26.71, 48.59, "ah", 9367, "Plans: Golden Scale Gauntlets", "", "", "", 0)
 addWrit(264061, 94261, "Great Rage Potion", 5633, "Great Rage Potion", 1, 225, "alchemy", 175, 6618, nil, nil, "Dendrite Starblaze", "Moonglade", 56.21, 30.64, "vendor_ah", 5643, "Recipe: Great Rage Potion", "Ulthir", "Hagrus", "Hagrus [H], Ulthir [A]", 2000)
@@ -529,7 +529,7 @@ addWrit(264112, 94312, "Orange Martial Shirt", 10052, "Orange Martial Shirt", 1,
 addWrit(264071, 94271, "Ornate Mithril Shoulders", 7928, "Ornate Mithril Shoulders", 1, 225, "blacksmithing", 225, 9952, nil, nil, "Taronn Redfeather", "Felwood", 50.89, 81.62, "trainer", 0, "", "", "", "", 0)
 addWrit(264097, 94297, "Quickdraw Quiver", 8217, "Quickdraw Quiver", 1, 225, "leatherworking", 225, 14930, nil, nil, "Narianna", "Moonglade", 53.34, 42.7, "trainer", 0, "", "", "", "", 0)
 addWrit(264111, 94311, "Red Mageweave Pants", 10009, "Red Mageweave Pants", 1, 225, "tailoring", 215, 12060, nil, nil, "Lookout Captain Lolo Longstriker", "Searing Gorge", 37.74, 26.56, "ah", 10302, "Pattern: Red Mageweave Pants", "", "", "", 0)
-addWrit(264064, 94264, "Shadow Oil", 3824, "Shadow Oil", 1, 225, "alchemy", 165, 3449, 1, {{3818,4},{3369,4},{3372,1}}, "Mukomonji", "Swamp of Sorrows", 62.39, 52.85, "vendor", 6068, "Recipe: Shadow Oil", "Bliztik", "Montarr, Bliztik", "Bliztik, Montarr [H]", 1500)
+addWrit(264064, 94264, "Shadow Oil", 3824, "Shadow Oil", 1, 225, "alchemy", 165, 3449, nil, nil, "Mukomonji", "Swamp of Sorrows", 62.39, 52.85, "vendor", 6068, "Recipe: Shadow Oil", "Bliztik", "Montarr, Bliztik", "Bliztik, Montarr [H]", 1500)
 addWrit(264105, 94305, "Shadoweave Gloves", 10023, "Shadoweave Gloves", 1, 225, "tailoring", 225, 12071, nil, nil, "Willow", "Desolace", 62.2, 39.63, "trainer", 0, "", "", "", "", 0)
 addWrit(264107, 94307, "Shadoweave Robe", 10004, "Shadoweave Robe", 1, 225, "tailoring", 215, 12055, nil, nil, "Eridan Bluewind", "Felwood", 51.35, 81.51, "trainer", 0, "", "", "", "", 0)
 addWrit(264075, 94275, "Solid Sharpening Stone", 7964, "Solid Sharpening Stone", 1, 225, "blacksmithing", 200, 9918, nil, nil, "Master Smith Burninate", "Searing Gorge", 38.8, 28.51, "trainer", 0, "", "", "", "", 0)
@@ -550,7 +550,7 @@ addWrit(264132, 94332, "Arcanite Skeleton Key", 15872, "Arcanite Skeleton Key", 
 addWrit(264157, 94357, "Cenarion Herb Bag", 22251, "Cenarion Herb Bag", 1, 300, "tailoring", 275, 27724, nil, nil, "", "", 0, 0, "vendor", 22310, "Pattern: Cenarion Herb Bag", "Mishta", "Mishta", "Mishta", 20000)
 addWrit(264148, 94348, "Chimeric Vest", 15075, "Chimeric Vest", 1, 300, "leatherworking", 290, 19081, nil, nil, "Earthcaller Franzahl", "Winterspring", 53.98, 90.39, "ah", 15755, "Pattern: Chimeric Vest", "", "", "", 0)
 addWrit(264130, 94330, "Darkrune Gauntlets", 20549, "Darkrune Gauntlets", 1, 300, "blacksmithing", 300, 24912, nil, nil, "", "", 0, 0, "ah", 20553, "Plans: Darkrune Gauntlets", "", "", "", 0)
-addWrit(264124, 94324, "Distilled Firewater", 246948, "Distilled Firewater", 1, 300, "alchemy", 250, 236754, nil, nil, "Bor'dorc", "Winterspring", 64.84, 33.22, "ah", 236754, "Recipe: Distilled Firewater", "", "", "", 0)
+addWrit(264124, 94324, "Distilled Firewater", 246948, "Distilled Firewater", 1, 300, "alchemy", 250, 1244421, nil, nil, "Bor'dorc", "Winterspring", 64.84, 33.22, "ah", 236754, "Recipe: Distilled Firewater", "", "", "", 0)
 addWrit(264119, 94319, "Draught of Detect Demon", 9233, "Elixir of Detect Demon", 1, 300, "alchemy", 250, 11478, nil, nil, "Hastings", "Deadwind Pass", 46.99, 75.32, "trainer", 0, "", "", "", "", 0)
 addWrit(264117, 94317, "Dreamless Sleep Potion", 12190, "Dreamless Sleep Potion", 1, 300, "alchemy", 230, 15833, nil, nil, "Kum'isha the Collector", "Blasted Lands", 51.98, 35.65, "trainer", 0, "", "", "", "", 0)
 addWrit(264133, 94333, "Ebon Shiv", 7947, "Ebon Shiv", 1, 300, "blacksmithing", 255, 10013, nil, nil, "Xizzer Fizzbolt", "Winterspring", 60.8, 38.6, "vendor", 8030, "Plans: Ebon Shiv", "Magnus Frostwake", "Magnus Frostwake", "Magnus Frostwake", 10000)

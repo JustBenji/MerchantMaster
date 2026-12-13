@@ -437,28 +437,44 @@ function H.mkLegendRamp(parent, rampCols, leftText, rightText, leftCol, rightCol
 end
 
 function H.fmtSigned(v, dec, suffix)
-    local n = tonumber(v) or 0
+    local n = tonumber(v)
+    if n == nil or n ~= n or n == math.huge or n == -math.huge then return "--" end
     local d = dec ~= nil and dec or 2
     local sfx = suffix ~= nil and suffix or "%"
-    local sign = n > 0.0005 and "+" or ""
+    local eps = 0.5 * (10 ^ (-d))
+    if abs(n) < eps then n = 0 end
+    local sign = n > 0 and "+" or ""
     return sign .. format("%." .. tostring(d) .. "f", n) .. sfx
 end
 
 function H.fmtGold(v)
-    local n = tonumber(v) or 0
+    local n = tonumber(v)
+    if n == nil or n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local an = abs(n)
+    if an > 0 and an < 0.05 then
+        if an < 0.00005 then n = 0 end
+        return format("%.4fg", n)
+    elseif an > 0 and an < 0.25 then
+        if an < 0.0005 then n = 0 end
+        return format("%.3fg", n)
+    end
+    if an < 0.005 then n = 0 end
     return format("%.2fg", n)
 end
 
 function H.fmtComma(v)
-    local n = floor(abs(tonumber(v) or 0) + 0.5)
-    local s = tostring(n)
-    local out = s
+    local raw = tonumber(v)
+    if raw == nil then return "0" end
+    if raw ~= raw or raw == math.huge or raw == -math.huge then return "--" end
+    local n = floor(abs(raw) + 0.5)
+    if n == 0 then return "0" end
+    local out = format("%.0f", n)
     while true do
         local nextOut, k = out:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
         out = nextOut
         if k == 0 then break end
     end
-    return ((tonumber(v) or 0) < 0 and "-" or "") .. out
+    return (raw < 0 and "-" or "") .. out
 end
 
 function H.normCorrWin(k)
@@ -470,10 +486,44 @@ function H.normCorrWin(k)
 end
 
 function H.fmtTurnover(v)
-    local n = tonumber(v) or 0
-    if n >= 1000000 then return format("%.2fM", n / 1000000.0) end
-    if n >= 1000 then return format("%.1fk", n / 1000.0) end
-    return format("%.0f", n)
+    local n = tonumber(v)
+    if n == nil then return "0" end
+    if n ~= n or n == math.huge or n == -math.huge then return "--" end
+    local av = abs(n)
+    if av < 0.5 then return "0" end
+    local sign = n < 0 and "-" or ""
+    if av >= 1000000 then return format("%s%.2fM", sign, av / 1000000.0) end
+    if av >= 1000 then return format("%s%.1fk", sign, av / 1000.0) end
+    return format("%s%.0f", sign, av)
+end
+
+function H.resolveAhNet(snap)
+    local meta = snap and snap.meta
+    local net = meta and tonumber(meta.ahNet)
+    if net and net == net and net ~= math.huge and net > 0 and net <= 1.0 then
+        return net
+    end
+    local ek = (snap and snap.econKey) or (meta and meta.econKey)
+    if type(ek) == "string" then
+        local lo = ek:lower()
+        if lo:find(":neutral", 1, true) or lo:find("-neutral", 1, true) or lo == "neutral" then
+            return 0.85
+        end
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, cut = pcall(ns.GetDynamicAHCut, ek)
+        local nCut = ok and tonumber(cut) or nil
+        if nCut and nCut == nCut and nCut ~= math.huge and nCut >= 0 and nCut < 1 then
+            return 1.0 - nCut
+        end
+    end
+    return 0.95
+end
+
+function H.ahCutInfo(snap)
+    local ahNet = H.resolveAhNet(snap)
+    local cutPct = floor((1.0 - ahNet) * 100.0 + 0.5)
+    return ahNet, cutPct
 end
 
 function H.fmtTickerList(arr, narrow)
@@ -585,13 +635,14 @@ end
 function H.rowTechLabel(d, tfKey)
     local t = H.rowTechObj(d, tfKey)
     if t then
+        if t.isWarmingUp == true then return "NO DATA" end
         local v = t.verdict or t.label or t.rating
         if type(v) == "string" and v ~= "" then return v:upper() end
     elseif type(d) == "table" then
         local raw = (tfKey == "1H") and d.tech1H or d.tech1D
         if type(raw) == "string" and raw ~= "" then return raw:upper() end
         local sig = tostring(d.signal or "NEUTRAL"):upper()
-        if sig == "STRONG BUY" or sig == "BUY" or sig == "NEUTRAL" or sig == "SELL" or sig == "STRONG SELL" then
+        if sig == "STRONG BUY" or sig == "BUY" or sig == "NEUTRAL" or sig == "SELL" or sig == "STRONG SELL" or sig == "NO DATA" then
             return sig
         elseif sig == "MOMENTUM BUY" then return "BUY"
         elseif sig == "EXTENDED" then return "SELL"
@@ -603,13 +654,19 @@ end
 function H.rowTechBucket(verdict)
     if verdict == "STRONG BUY" or verdict == "BUY" then return "BUY" end
     if verdict == "STRONG SELL" or verdict == "SELL" then return "SELL" end
+    if verdict == "NO DATA" or verdict == "N/A" then return "NODATA" end
     return "NEUT"
 end
 
 function H.rowTechRank(d, tfKey)
-    local t = H.rowTechObj(d, tfKey)
-    if t and tonumber(t.score) then return tonumber(t.score) end
     local v = H.rowTechLabel(d, tfKey)
+    if v == "NO DATA" or v == "N/A" then return nil end
+    local t = H.rowTechObj(d, tfKey)
+    if t and t.isWarmingUp == true then return nil end
+    if t and tonumber(t.score) then
+        local sc = tonumber(t.score)
+        if sc == sc and sc ~= math.huge and sc ~= -math.huge then return sc end
+    end
     if v == "STRONG BUY" then return 1.0
     elseif v == "BUY" then return 0.5
     elseif v == "SELL" then return -0.5
@@ -643,8 +700,11 @@ function H.scrSortCmp(a, b)
     if sk == "signal" then
         local va = H.rowTechRank(a, H._sortTf or "1H")
         local vb = H.rowTechRank(b, H._sortTf or "1H")
-        if va ~= va then va = 0 end
-        if vb ~= vb then vb = 0 end
+        if va ~= va then va = nil end
+        if vb ~= vb then vb = nil end
+        if va == nil and vb == nil then return (a.sym or "") < (b.sym or "") end
+        if va == nil then return false end
+        if vb == nil then return true end
         if va == vb then return (a.sym or "") < (b.sym or "") end
         if sd == 1 then return va < vb else return va > vb end
     elseif sk == "craftArbPct" then
@@ -1176,7 +1236,8 @@ function H.buildTreemapPanel(view)
             H.tipSet(buf, 1, "Sector", td.sector or "", nil)
             H.tipSet(buf, 2, "Last / 24h Vol", format("%s | %s units", H.fmtGold(td.last), H.fmtComma(td.lots24h)), nil)
             H.tipSet(buf, 3, "24h Turnover", format("%s g (%.2fx)", H.fmtComma(td.turnover24h), td.relVol or 1), nil)
-            H.tipSet(buf, 4, "Craft ROI (Net 5%)", arbTxt, arbCol)
+            local _, cutPct = H.ahCutInfo(view._snap)
+            H.tipSet(buf, 4, format("Craft ROI (Net %d%%)", cutPct), arbTxt, arbCol)
             H.showTooltip(btn, format("%s | %s", td.sym or "", td.name or ""), H.fmtSigned(td.chg1d, 2, "%"), chgCol, buf, "Hdr=All Realm | Tiles=Leaders | Click: filter | Shift/Dbl: Deep Dive", 4)
         end,
         onLeave = function()
@@ -1550,6 +1611,9 @@ function H.sortColEnter(btn)
         tip = "Daily Demand / Listed Supply (Est. Daily Sold / Listed Qty). Higher = faster AH sell-through; cyan >= 1.40x, capped at >10x, -- when 0."
     elseif col.key == "rsi14" and view then
         tip = format("14-period Wilder RSI on active %s timeframe (0-100): <=30 oversold dip (cyan), >=70 overheated (amber). Syncs with Correlation 24H/7D/ALL toggle (24H->1H, 7D/ALL->1D).", H.activeTechTf(view))
+    elseif col.key == "craftArbPct" and view then
+        local _, cutPct = H.ahCutInfo(view._snap)
+        tip = format("Live crafting/transmute profit after %d%% AH cut (-- = no recipe). Green >=5%%, amber 0-5%% thin buffer, red negative. Cooldowns show net gold per CD (+Xg CD).", cutPct)
     elseif col.key == "signal" and view then
         tip = format("Pure Technical Rating synced to Deep Dive (currently %s via Correlation %s toggle: 24H->1H, 7D/ALL->1D). Right badges: * Event, ^ Conflict, ! Guard.", H.activeTechTf(view), view.corrWinKey or "24H")
     end
@@ -1648,7 +1712,8 @@ function H.scrRowEnter(btn)
     H.tipSet(buf, 1, format("Chart Trend (%s active)", tfKey), format("1H: %s | 1D: %s", t1h, t1d), actCol)
     H.tipSet(buf, 2, "7D Avg / 30D Hist", format("%s / %s (%s)", H.fmtGold(mkt7), hist30 and H.fmtGold(hist30) or "--", H.fmtSigned(vs7, 1, "%")), vsCol)
     H.tipSet(buf, 3, format("%dD Range / Zone", winDays), format("%s - %s (%d%% | %s)", H.fmtGold(row.lowW), H.fmtGold(row.highW), floor((row.rangePct or 0) + 0.5), zone), nil)
-    local nR = H.tipSet(buf, 4, "Craft ROI (Net 5%)", craftTxt, craftCol)
+    local _, cutPct = H.ahCutInfo(view._snap)
+    local nR = H.tipSet(buf, 4, format("Craft ROI (Net %d%%)", cutPct), craftTxt, craftCol)
     local vc = type(row.verdictCtx) == "table" and row.verdictCtx or nil
     if vc then
         local evTxt = vc.catalystTag or (vc.eventTitle and (vc.eventTitle .. (vc.countdown and (" (" .. vc.countdown .. ")") or ""))) or "None"
@@ -1664,7 +1729,7 @@ function H.scrRowEnter(btn)
             local gTxt = (vc.caveat and vc.caveat ~= "") and vc.caveat or tostring(egPrimary)
             nR = H.tipSet(buf, nR + 1, "Econ Guard (!)", gTxt, C.COLORS.warnGold)
         elseif vc.breakEvenSellG and vc.breakEvenSellG > 0 then
-            nR = H.tipSet(buf, nR + 1, "Flip Break-Even (5% AH)", H.fmtGold(vc.breakEvenSellG), C.COLORS.textSecondary)
+            nR = H.tipSet(buf, nR + 1, format("Flip Break-Even (%d%% AH)", cutPct), H.fmtGold(vc.breakEvenSellG), C.COLORS.textSecondary)
         end
     end
     local foot = (vc and vc.tooltipSummary and vc.tooltipSummary ~= "") and vc.tooltipSummary or (row.craftFormula and row.craftFormula ~= "" and row.craftFormula) or "Pure Technical Rating (SELL = weak chart, wait/trim)."
@@ -2187,28 +2252,46 @@ end
 -- 6. Render Subsystems (Strictly Zero Allocations)
 ---------------------------------------------------------------------------------------------------
 function H.layoutTriBar(wrap, bL, bC, bR, bw, bh, anchor, pL, pC, pR, hasC)
-    local tot = (pL or 0) + (pC or 0) + (pR or 0)
-    if tot <= 0.001 then
-        bL:Hide(); bC:Hide(); bR:Hide()
+    local wTot = floor(tonumber(bw) or 0)
+    local nL, nC, nR = tonumber(pL), tonumber(pC), tonumber(pR)
+    local vL = (bL ~= nil and nL and nL == nL and nL ~= math.huge and nL > 0.001) and nL or 0
+    local vC = (hasC and bC ~= nil and nC and nC == nC and nC ~= math.huge and nC > 0.001) and nC or 0
+    local vR = (bR ~= nil and nR and nR == nR and nR ~= math.huge and nR > 0.001) and nR or 0
+    local visCnt = (vL > 0 and 1 or 0) + (vC > 0 and 1 or 0) + (vR > 0 and 1 or 0)
+    if visCnt == 0 or wTot <= 0 then
+        if bL then bL:Hide() end
+        if bC then bC:Hide() end
+        if bR then bR:Hide() end
         return
     end
-    if hasC then
-        local wL = max(1, floor(bw * H.clamp((pL or 0) / 100.0, 0, 1) + 0.5))
-        local wC = max(2, floor(bw * H.clamp((pC or 0) / 100.0, 0, 1) + 0.5))
-        if wL + wC + 3 > bw then
-            wL = max(1, bw - wC - 3)
-        end
-        local wR = max(1, bw - wL - wC - 2)
-        bL:ClearAllPoints(); bL:SetPoint(anchor, wrap, anchor, 0, 0); bL:SetSize(wL, bh); bL:Show()
-        bC:ClearAllPoints(); bC:SetPoint(anchor, wrap, anchor, wL + 1, 0); bC:SetSize(wC, bh); bC:Show()
-        bR:ClearAllPoints(); bR:SetPoint(anchor, wrap, anchor, wL + wC + 2, 0); bR:SetSize(wR, bh); bR:Show()
-    else
-        local wL = max(1, floor(bw * H.clamp((pL or 0) / 100.0, 0, 1) + 0.5))
-        if wL + 2 > bw then wL = max(1, bw - 2) end
-        local wR = max(1, bw - wL - 1)
-        bL:ClearAllPoints(); bL:SetPoint(anchor, wrap, anchor, 0, 0); bL:SetSize(wL, bh); bL:Show()
+    local gap = (visCnt > 1 and wTot > (visCnt * 2 - 1)) and 1 or 0
+    local usable = max(visCnt, wTot - gap * (visCnt - 1))
+    local tot = vL + vC + vR
+    local curX, usedW, remVis = 0, 0, visCnt
+
+    if vL > 0 then
+        remVis = remVis - 1
+        local w = (remVis == 0) and max(1, usable - usedW) or H.clamp(floor(usable * (vL / tot) + 0.5), 1, max(1, usable - usedW - remVis))
+        bL:ClearAllPoints(); bL:SetPoint(anchor, wrap, anchor, curX, 0); bL:SetSize(w, bh); bL:Show()
+        usedW = usedW + w; curX = curX + w + gap
+    elseif bL then
+        bL:Hide()
+    end
+
+    if vC > 0 then
+        remVis = remVis - 1
+        local w = (remVis == 0) and max(1, usable - usedW) or H.clamp(floor(usable * (vC / tot) + 0.5), 1, max(1, usable - usedW - remVis))
+        bC:ClearAllPoints(); bC:SetPoint(anchor, wrap, anchor, curX, 0); bC:SetSize(w, bh); bC:Show()
+        usedW = usedW + w; curX = curX + w + gap
+    elseif bC then
         bC:Hide()
-        bR:ClearAllPoints(); bR:SetPoint(anchor, wrap, anchor, wL + 1, 0); bR:SetSize(wR, bh); bR:Show()
+    end
+
+    if vR > 0 then
+        local w = max(1, usable - usedW)
+        bR:ClearAllPoints(); bR:SetPoint(anchor, wrap, anchor, curX, 0); bR:SetSize(w, bh); bR:Show()
+    elseif bR then
+        bR:Hide()
     end
 end
 
@@ -2333,21 +2416,7 @@ function H.renderBreadth(view, snap)
     H.setTextColor(c2._subRight, hiTot > 0 and (hiCnt >= loCnt and C.COLORS.posBright or C.COLORS.negBright) or C.COLORS.textMuted)
     local bw2 = max(20, c2._barWrap:GetWidth() or 160)
     local bh2 = max(5, c2._barWrap:GetHeight() or 6)
-    if hiTot <= 0 then
-        c2._barHi:Hide()
-        c2._barLo:Hide()
-    elseif loCnt <= 0 then
-        c2._barHi:ClearAllPoints(); c2._barHi:SetPoint("TOPLEFT", c2._barWrap, "TOPLEFT", 0, 0); c2._barHi:SetSize(bw2, bh2); c2._barHi:Show()
-        c2._barLo:Hide()
-    elseif hiCnt <= 0 then
-        c2._barHi:Hide()
-        c2._barLo:ClearAllPoints(); c2._barLo:SetPoint("TOPLEFT", c2._barWrap, "TOPLEFT", 0, 0); c2._barLo:SetSize(bw2, bh2); c2._barLo:Show()
-    else
-        local hiW = max(1, floor(bw2 * (hiCnt / hiTot) + 0.5))
-        local loW = max(1, bw2 - hiW - 1)
-        c2._barHi:ClearAllPoints(); c2._barHi:SetPoint("TOPLEFT", c2._barWrap, "TOPLEFT", 0, 0); c2._barHi:SetSize(hiW, bh2); c2._barHi:Show()
-        c2._barLo:ClearAllPoints(); c2._barLo:SetPoint("TOPLEFT", c2._barWrap, "TOPLEFT", hiW + 1, 0); c2._barLo:SetSize(loW, bh2); c2._barLo:Show()
-    end
+    H.layoutTriBar(c2._barWrap, c2._barHi, nil, c2._barLo, bw2, bh2, "TOPLEFT", hiCnt, 0, loCnt, false)
     local narrow2 = cw2 < 235
     c2._subL:SetText(H.fmtTickerList(b.newHighs, narrow2))
     c2._subR:SetText(H.fmtTickerList(b.newLows, narrow2))
@@ -2710,7 +2779,7 @@ function H.renderScreener(view, snap)
         local bkt = H.rowTechBucket(H.rowTechLabel(d, tfKey))
         if bkt == "BUY" then counts.BUY = counts.BUY + 1
         elseif bkt == "SELL" then counts.SELL = counts.SELL + 1
-        else counts.NEUT = counts.NEUT + 1 end
+        elseif bkt == "NEUT" then counts.NEUT = counts.NEUT + 1 end
         if H.rowHasEvent(d) then counts.EVENT = counts.EVENT + 1 end
     end
     view._isTurnStkMode = turnStk
@@ -2763,7 +2832,8 @@ function H.renderScreener(view, snap)
     if trackedN > 40 then
         view.scrPanel._subFs:SetText(format("8 Markets | %d Leaders (%s AH Items)", #src, H.fmtComma(trackedN)))
     else
-        view.scrPanel._subFs:SetText(format("%d WoW AH Leaders | 8 Markets | Net-5%% Craft ROI", #src))
+        local _, cutPct = H.ahCutInfo(snap)
+        view.scrPanel._subFs:SetText(format("%d WoW AH Leaders | 8 Markets | Net-%d%% Craft ROI", #src, cutPct))
     end
 
     -- Shallow copy filtered rows & sort cleanly without mutating cached snapshot (zero allocs)

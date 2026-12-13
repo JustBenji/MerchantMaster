@@ -2,12 +2,64 @@
 local _, ns = ...
 local Model={}; ns.SuperListModel=Model
 local states=setmetatable({}, {__mode='kv'})
+local loadedGetItemMarketPrice = ns.GetItemMarketPrice
+local loadedGetNumListed = ns.GetNumListed
 local function readable(v)
     return not (issecretvalue and issecretvalue(v))
         and not (type(v) == "table" and issecrettable and issecrettable(v))
 end
 local function numeric(v)
     return readable(v) and type(v)=="number" and v==v and v~=math.huge and v~=-math.huge
+end
+local function getCanonicalMarketPrice(itemID, econKey)
+    if type(ns.GetItemMarketPrice) == "function" and ns.GetItemMarketPrice ~= loadedGetItemMarketPrice then
+        local p, src, stk = ns.GetItemMarketPrice(itemID, econKey)
+        return p, src, stk, false
+    end
+    if type(ns.GetCanonicalItemPrice) == "function" then
+        local can = ns.GetCanonicalItemPrice(itemID, econKey)
+        if type(can) == "table" and readable(can) then
+            if can.isAbsent == true then
+                return nil, can.source, 0, true
+            end
+            return can.price, can.source, can.listed, false
+        end
+        return nil, nil, nil, false
+    end
+    if type(ns.GetItemMarketPrice) == "function" then
+        local p, src, stk = ns.GetItemMarketPrice(itemID, econKey)
+        return p, src, stk, false
+    end
+    return nil, nil, nil, false
+end
+local function getCanonicalListed(itemID, econKey, preListed, preAbsent)
+    if preAbsent == true then return 0 end
+    if type(ns.GetNumListed) == "function" and ns.GetNumListed ~= loadedGetNumListed then
+        return ns.GetNumListed(itemID, econKey)
+    end
+    if preListed ~= nil then return preListed end
+    if type(ns.GetCanonicalItemPrice) == "function" then
+        local can = ns.GetCanonicalItemPrice(itemID, econKey)
+        if type(can) == "table" and readable(can) then
+            if can.isAbsent == true then return 0 end
+            if can.listed ~= nil then return can.listed end
+        end
+    end
+    if type(ns.GetNumListed) == "function" then
+        return ns.GetNumListed(itemID, econKey)
+    end
+    return nil
+end
+local function resolveSourceCostSort(row)
+    if type(row) ~= "table" then return nil end
+    if numeric(row.sourceCostSort) then return row.sourceCostSort end
+    if numeric(row.buyCostCopper) then return row.buyCostCopper end
+    local sc = row.sourceCost
+    if type(sc) == "table" and readable(sc) and type(sc.currencies) == "table" and readable(sc.currencies) then
+        local fav = sc.currencies[ns.FAVOR_CURRENCY_ID or 3402]
+        if numeric(fav) and fav >= 0 then return 1e12 + fav end
+    end
+    return nil
 end
 local function makeBgAwareDefer(context, state)
     if context.defer == false then return nil end
@@ -502,7 +554,7 @@ function Model.Start(context, onProgress, onComplete, resumeState, onTierReady)
     return cancel,state
 end
 
-local numericKeys={ownedOutputQty=true,ownedScrollQty=true,buyCostCopper=true,craftCost=true,unitAH=true,
+local numericKeys={ownedOutputQty=true,ownedScrollQty=true,buyCostCopper=true,sourceCostSort=true,craftCost=true,unitAH=true,
     salesPerDay=true,turnoverPerDay=true,profit=true,requiredSkill=true,skillupSort=true,bisSort=true,numMade=true,
     demandSort=true,canCraftSort=true,listed=true,marginPct=true,
     knownSort=true,goodScore=true,repSort=true,cdSort=true}
@@ -609,6 +661,9 @@ function Model.FilterSort(rows, filters, sort, workspace, yieldBudget)
             rCount=rCount+1
             result[rCount]=row
             local value=row[key]
+            if value==nil and key=="sourceCostSort" then
+                value=resolveSourceCostSort(row)
+            end
             if isNumeric then
                 if not numeric(value) then value=false end
             else value=text(value) end
@@ -699,7 +754,7 @@ do
         COPY_FIELDS = {
             "key", "recipe", "spellID", "outputItemID", "name", "icon", "prof",
             "requiredSkill", "known", "knownSort", "cdInfo", "cdSort", "sellable",
-            "sourceBucket", "sourceLabel", "sourceCost", "buyCostCopper", "buyCostEstimated",
+            "sourceBucket", "sourceLabel", "sourceCost", "buyCostCopper", "sourceCostSort", "buyCostEstimated",
             "craftAbility", "unlock", "repSort", "repLabel", "repFactionName", "repMet", "reqRep",
             "wowheadURL", "ownedOutputQty", "ownedScrollQty", "isWrit",
             "skillYellow", "skillGreen", "skillGray",
@@ -726,6 +781,7 @@ do
             knownSort = true,
             cdSort = true,
             buyCostCopper = true,
+            sourceCostSort = true,
             numMade = true,
             repSort = true,
             ownedOutputQty = true,
@@ -781,12 +837,13 @@ do
         return table.concat(parts, ",")
     end
 
-    function H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars)
+    function H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars, econKey)
         local bart = legacy and legacy.bartering or 0
         local hon = (legacy and legacy.honored) and true or false
         local mc = legacy and legacy.masterChef or 0
         local mode = subCraftMode or "smart"
         local allChars = (craftableAllChars == true)
+        local eKey = (readable(econKey) and type(econKey) == "string") and econKey or ""
         if evalScratch._lastSubBucket
             and evalScratch._lastSubBart == bart
             and evalScratch._lastSubHon == hon
@@ -794,10 +851,12 @@ do
             and evalScratch._lastSubMode == mode
             and evalScratch._lastSubOv == overrides
             and evalScratch._lastSubProf == profMap
-            and evalScratch._lastSubAllChars == allChars then
+            and evalScratch._lastSubAllChars == allChars
+            and evalScratch._lastSubEcon == eKey then
             return evalScratch._lastSubBucket
         end
-        local subKey = tostring(bart)
+        local subKey = eKey
+            .. "|" .. tostring(bart)
             .. "|" .. (hon and "1" or "0")
             .. "|" .. tostring(mc)
             .. "|" .. tostring(mode)
@@ -822,6 +881,7 @@ do
         evalScratch._lastSubOv = overrides
         evalScratch._lastSubProf = profMap
         evalScratch._lastSubAllChars = allChars
+        evalScratch._lastSubEcon = eKey
         return subBucket
     end
 
@@ -869,8 +929,9 @@ do
         return (vals[mid] + vals[mid + 1]) / 2
     end
 
-    function H.getDirectCost(rid, legacy, evalScratch)
-        local dKey = tostring(legacy.bartering) .. "|" .. (legacy.honored and "1" or "0")
+    function H.getDirectCost(rid, legacy, evalScratch, econKey)
+        local eKey = (readable(econKey) and type(econKey) == "string") and econKey or ""
+        local dKey = eKey .. "|" .. tostring(legacy.bartering) .. "|" .. (legacy.honored and "1" or "0")
         local dMap = evalScratch.directCache
         if not dMap then
             dMap = {}
@@ -889,8 +950,9 @@ do
         if not numeric(vBuy) or vBuy <= 0 then vBuy = nil end
 
         local ahUnit, ahSrc = nil, nil
-        if ns.GetItemMarketPrice then
-            ahUnit, ahSrc = ns.GetItemMarketPrice(rid)
+        local rawP, rawSrc, _, isAbs = getCanonicalMarketPrice(rid, eKey ~= "" and eKey or nil)
+        if not isAbs then
+            ahUnit, ahSrc = rawP, rawSrc
         end
         if not numeric(ahUnit) or ahUnit <= 0 then ahUnit = nil end
 
@@ -945,7 +1007,7 @@ do
         return out
     end
 
-    function H.evalSubRecipe(rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars)
+    function H.evalSubRecipe(rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars, econKey)
         if depth >= C.MAX_SUB_DEPTH then return nil, false, 0, nil, true end
         if visited[rid] then return nil, true, 0, nil, false end
 
@@ -1012,7 +1074,7 @@ do
 
         visited[rid] = true
         local totalCost, _, subLeaves, hitCycle, childMaxDepth, childDeps, hitDepthLimit =
-            H.evalReagentList(subReagents, subRec.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth + 1, evalScratch, craftableAllChars)
+            H.evalReagentList(subReagents, subRec.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth + 1, evalScratch, craftableAllChars, econKey)
         visited[rid] = nil
 
         if not totalCost then
@@ -1043,7 +1105,7 @@ do
         return optStub, hitCycle, maxSubDepth, childDeps, hitDepthLimit
     end
 
-    function H.evalReagentList(reagents, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars)
+    function H.evalReagentList(reagents, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars, econKey)
         local totalCost = 0
         local breakdown = {}
         local leafReagents = {}
@@ -1061,7 +1123,7 @@ do
                 return nil, nil, nil, hitCycle, maxSubDepth, deps, hitDepthLimit
             end
 
-            local direct = H.getDirectCost(rid, legacy, evalScratch)
+            local direct = H.getDirectCost(rid, legacy, evalScratch, econKey)
             local override = overrides and overrides[rid]
             local allowSub = (not direct.isVendor)
                 and ((subCraftMode ~= "buy" and subCraftMode ~= "buy_only") or override == "craft")
@@ -1071,7 +1133,7 @@ do
             if allowSub and ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[rid] then
                 local rCycle, rMaxDepth, rDeps, rDepthLimit
                 craftOpt, rCycle, rMaxDepth, rDeps, rDepthLimit = H.evalSubRecipe(
-                    rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars
+                    rid, parentProf, profMap, legacy, subCraftMode, overrides, subBucket, visited, depth, evalScratch, craftableAllChars, econKey
                 )
                 if rCycle then hitCycle = true end
                 if rDepthLimit then hitDepthLimit = true end
@@ -1195,8 +1257,9 @@ do
         local listed = nil
         if absentNewer then
             listed = 0
-        elseif not lots and ns.GetNumListed then
-            local nListed = ns.GetNumListed(itemID)
+        elseif not lots then
+            local canListed = (can and can.isAbsent ~= true and numeric(can.listed)) and can.listed or nil
+            local nListed = getCanonicalListed(itemID, econKey, canListed, can and can.isAbsent == true)
             if numeric(nListed) and nListed > 0 then
                 listed = nListed
             end
@@ -1492,13 +1555,31 @@ do
 
         if #ahLeaves == 0 or (allVendorBacked and pureVendorCost < avgVendor) then
             local effVendorCost = (#ahLeaves == 0) and craftCost or pureVendorCost
+            if #ahLeaves > 0 then
+                table.sort(ahLeaves, function(a, b) return a.itemID < b.itemID end)
+            end
             local safeCrafts = math.huge
             if numeric(minVendor) and minVendor < avgVendor then
-                safeCrafts = (minVendor > effVendorCost) and math.huge or 0
+                if minVendor > effVendorCost then
+                    safeCrafts = math.huge
+                elseif #ahLeaves > 0 and minVendor > fixedVendorCost then
+                    local safeLots = {}
+                    for i = 1, #ahLeaves do
+                        local r = ahLeaves[i]
+                        local mkt = H.getMoatItemMarket(r.itemID, econKey, evalScratch)
+                        local lots = mkt.lots
+                        if (not lots or #lots == 0) and mkt.listed and mkt.listed > 0 and r.unitCost > 0 then
+                            lots = { { price = r.unitCost, qty = mkt.listed } }
+                        end
+                        safeLots[i] = H.applyVendorBackstop(lots, r.vendorUnit)
+                    end
+                    safeCrafts = H.countProfitableCrafts(ahLeaves, safeLots, fixedVendorCost, minVendor, C.MAX_SIM_CRAFTS)
+                else
+                    safeCrafts = 0
+                end
             end
             local infReagents = {}
             if #ahLeaves > 0 then
-                table.sort(ahLeaves, function(a, b) return a.itemID < b.itemID end)
                 for i = 1, #ahLeaves do
                     local r = ahLeaves[i]
                     infReagents[i] = {
@@ -1550,6 +1631,7 @@ do
         local leafHeats = {}
         local allHaveDepth = true
         local allHaveHourly = true
+        local anyHaveHourly = false
         local hasBaseline = true
         local baselineCraftCost = fixedVendorCost
         local minAtCurrent = math.huge
@@ -1617,6 +1699,9 @@ do
 
             if mkt.heat and type(mkt.heat.hourly) == "table" then
                 leafHeats[i] = mkt.heat.hourly
+                anyHaveHourly = true
+            elseif r.vendorUnit then
+                leafHeats[i] = nil
             else
                 allHaveHourly = false
             end
@@ -1646,15 +1731,20 @@ do
         local isFlashDip = (hasBaseline and baselineCraftCost >= avgVendor and craftCost < baselineCraftCost * 0.88) and true or false
 
         local observedHours24h, profitableHours24h = nil, nil
-        if allHaveHourly then
+        if allHaveHourly and anyHaveHourly then
             observedHours24h, profitableHours24h = 0, 0
             for hr = 0, 23 do
                 local okHour = true
                 local hrCost = fixedVendorCost
                 for i = 1, #ahLeaves do
-                    local p = leafHeats[i][hr]
+                    local hrTbl = leafHeats[i]
+                    local p = hrTbl and hrTbl[hr] or nil
+                    local vUnit = ahLeaves[i].vendorUnit
                     if numeric(p) and p > 0 then
+                        if vUnit and p > vUnit then p = vUnit end
                         hrCost = hrCost + p * ahLeaves[i].qty
+                    elseif vUnit then
+                        hrCost = hrCost + vUnit * ahLeaves[i].qty
                     else
                         okHour = false
                         break
@@ -1877,7 +1967,13 @@ do
         local countTag = tostring(profitableCrafts) .. cappedSuffix .. "x"
 
         local tier, short, badgeKind, score, label
-        if profitableCrafts < 5 or (isFlashDip and profitableCrafts < 25) then
+        if profitableCrafts == 0 then
+            tier = "none"
+            short = "0x"
+            label = (bottleneckReason == "supply") and "0x (Low Supply)" or "0x (Unprofitable)"
+            badgeKind = "neutral"
+            score = 0
+        elseif profitableCrafts < 5 or (isFlashDip and profitableCrafts < 25) then
             tier = "moment"
             short = "Moment (" .. countTag .. ")"
             label = isFlashDip and ("Moment (Flash Dip, " .. countTag .. ")") or short
@@ -1915,7 +2011,15 @@ do
         end
 
         local reason
-        if isFlashDip then
+        if profitableCrafts == 0 then
+            if bottleneckReason == "supply" and bottleneck then
+                reason = "Insufficient AH supply of " .. bottleneck.name .. " for 1 craft"
+            elseif bottleneckReason == "price_wall" and bottleneck then
+                reason = bottleneck.name .. " lot price exceeds break-even"
+            else
+                reason = "No profitable crafts at current AH lot prices"
+            end
+        elseif isFlashDip then
             reason = "Flash dip below baseline cost; " .. countTag .. " profitable crafts"
         elseif bottleneckReason == "price_wall" and bottleneck then
             reason = "Up to " .. countTag .. " crafts before " .. bottleneck.name .. " hits break-even price wall"
@@ -2069,11 +2173,12 @@ do
         local profMap = context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
 
         local craftableAllChars = (context.craftableAllChars == true)
-        local subBucket = H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars)
+        local econKey = H.resolveEconKey(context)
+        local subBucket = H.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars, econKey)
 
         local visited = { [outID] = true }
         local craftCost, craftBreakdown, leafReagents = H.evalReagentList(
-            reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch, craftableAllChars
+            reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch, craftableAllChars, econKey
         )
         if not numeric(craftCost) then return nil end
 
@@ -2098,7 +2203,6 @@ do
         if row.requiredSkill == nil then row.requiredSkill = recipe.skill end
         if row.name == nil or row.name == "" then row.name = recipe.name or H.itemName(outID) end
 
-        local econKey = H.resolveEconKey(context)
         local moat = VC.EvaluateBuyMoat(leafReagents, craftCost, avgVendor, econKey, evalScratch, minVendor)
 
         row.numMade = numMade
@@ -2141,12 +2245,21 @@ do
         row.isAllVendor = moat.isAllVendor == true
 
         local buyCaps = {}
+        local hasProfitableCrafts = (moat and numeric(moat.profitableCrafts) and moat.profitableCrafts > 0)
+            or (moat and moat.profitableCrafts == math.huge)
         for i = 1, #(moat.reagents or {}) do
             local rd = moat.reagents[i]
             if type(rd) == "table" and numeric(rd.itemID) and rd.itemID > 0 then
+                local bePrice = (numeric(rd.breakEvenPrice) and rd.breakEvenPrice > 0) and rd.breakEvenPrice or nil
+                local maxBuyU
+                if hasProfitableCrafts then
+                    maxBuyU = numeric(rd.maxProfitableUnitPrice) and rd.maxProfitableUnitPrice or rd.unitCost
+                else
+                    maxBuyU = bePrice
+                end
                 buyCaps[rd.itemID] = {
-                    maxBuyUnit = numeric(rd.maxProfitableUnitPrice) and rd.maxProfitableUnitPrice or rd.unitCost,
-                    breakEvenUnit = numeric(rd.breakEvenPrice) and rd.breakEvenPrice or nil,
+                    maxBuyUnit = maxBuyU,
+                    breakEvenUnit = bePrice,
                     wallUnit = numeric(rd.wallUnitPrice) and rd.wallUnitPrice or nil,
                     avgBuyUnit = numeric(rd.avgBuyUnitPrice) and rd.avgBuyUnitPrice or nil,
                     minLotUnit = numeric(rd.minLotPrice) and rd.minLotPrice or nil,
@@ -2767,6 +2880,9 @@ do
                 rCount = rCount + 1
                 result[rCount] = row
                 local value = row[key]
+                if value == nil and key == "sourceCostSort" then
+                    value = resolveSourceCostSort(row)
+                end
                 if isNumeric then
                     if not H.sortableNum(value, allowHuge) then value = false end
                 else
@@ -2843,23 +2959,44 @@ do
     end
 
     function H.recordBought(map, itemID, name, qty, spend, minUnit, maxUnit, isVendor)
+        local isV = (isVendor == true)
         local rec = map[itemID]
         if not rec then
-            map[itemID] = {
+            rec = {
                 itemID = itemID,
                 name = name,
-                qty = qty,
-                spend = spend,
-                minUnit = minUnit,
-                maxUnit = maxUnit,
-                isVendor = isVendor == true,
+                qty = 0,
+                spend = 0,
+                minUnit = nil,
+                maxUnit = nil,
+                ahQty = 0,
+                ahSpend = 0,
+                ahMinUnit = nil,
+                ahMaxUnit = nil,
+                vendorQty = 0,
+                vendorSpend = 0,
+                vendorMinUnit = nil,
+                vendorMaxUnit = nil,
+                isVendor = isV,
             }
-        else
-            rec.qty = rec.qty + qty
-            rec.spend = rec.spend + spend
-            if minUnit and (rec.minUnit == nil or minUnit < rec.minUnit) then rec.minUnit = minUnit end
-            if maxUnit and (rec.maxUnit == nil or maxUnit > rec.maxUnit) then rec.maxUnit = maxUnit end
+            map[itemID] = rec
         end
+        rec.qty = rec.qty + qty
+        rec.spend = rec.spend + spend
+        if minUnit and (rec.minUnit == nil or minUnit < rec.minUnit) then rec.minUnit = minUnit end
+        if maxUnit and (rec.maxUnit == nil or maxUnit > rec.maxUnit) then rec.maxUnit = maxUnit end
+        if isV then
+            rec.vendorQty = rec.vendorQty + qty
+            rec.vendorSpend = rec.vendorSpend + spend
+            if minUnit and (rec.vendorMinUnit == nil or minUnit < rec.vendorMinUnit) then rec.vendorMinUnit = minUnit end
+            if maxUnit and (rec.vendorMaxUnit == nil or maxUnit > rec.vendorMaxUnit) then rec.vendorMaxUnit = maxUnit end
+        else
+            rec.ahQty = rec.ahQty + qty
+            rec.ahSpend = rec.ahSpend + spend
+            if minUnit and (rec.ahMinUnit == nil or minUnit < rec.ahMinUnit) then rec.ahMinUnit = minUnit end
+            if maxUnit and (rec.ahMaxUnit == nil or maxUnit > rec.ahMaxUnit) then rec.ahMaxUnit = maxUnit end
+        end
+        rec.isVendor = (rec.ahQty <= 0 and rec.vendorQty > 0)
     end
 
     local function quoteBetter(a, b)
@@ -2957,7 +3094,11 @@ do
             c.qCost = marginalCost
             c.qProfit = marginalProfit
             c.qAhSpend = ahSpend
-            c.qEff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
+            if remBudget ~= nil then
+                c.qEff = marginalProfit / math.max(1, marginalCost)
+            else
+                c.qEff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
+            end
             return true
         end
 
@@ -3014,7 +3155,11 @@ do
         c.qCost = marginalCost
         c.qProfit = marginalProfit
         c.qAhSpend = ahSpend
-        c.qEff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
+        if remBudget ~= nil then
+            c.qEff = marginalProfit / math.max(1, marginalCost)
+        else
+            c.qEff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
+        end
         return true
     end
 
@@ -3343,19 +3488,23 @@ do
                         local need = leaf.qty
                         local lIdx = p.idx
                         local avail = p.rem
-                        local qTaken = 0
-                        local spTaken = 0
-                        local minP, maxP = nil, nil
-                        local anyAH = false
+                        local ahQ, ahSp, ahMinP, ahMaxP = 0, 0, nil, nil
+                        local vQ, vSp, vMinP, vMaxP = 0, 0, nil, nil
                         while need > C.EPS and lIdx <= #lots do
                             local lot = lots[lIdx]
                             local unitP = lot.price
                             local take = (avail == math.huge or need < avail) and need or avail
-                            qTaken = qTaken + take
-                            spTaken = spTaken + (take * unitP)
-                            if not lot.isVendor then anyAH = true end
-                            if minP == nil or unitP < minP then minP = unitP end
-                            if maxP == nil or unitP > maxP then maxP = unitP end
+                            if lot.isVendor then
+                                vQ = vQ + take
+                                vSp = vSp + (take * unitP)
+                                if vMinP == nil or unitP < vMinP then vMinP = unitP end
+                                if vMaxP == nil or unitP > vMaxP then vMaxP = unitP end
+                            else
+                                ahQ = ahQ + take
+                                ahSp = ahSp + (take * unitP)
+                                if ahMinP == nil or unitP < ahMinP then ahMinP = unitP end
+                                if ahMaxP == nil or unitP > ahMaxP then ahMaxP = unitP end
+                            end
                             need = need - take
                             if avail ~= math.huge then
                                 avail = avail - take
@@ -3367,8 +3516,14 @@ do
                         end
                         p.idx = lIdx
                         p.rem = avail
-                        H.recordBought(bc.reagentBought, leaf.itemID, leaf.name, qTaken, spTaken, minP, maxP, not anyAH)
-                        H.recordBought(buyList, leaf.itemID, leaf.name, qTaken, spTaken, minP, maxP, not anyAH)
+                        if ahQ > 0 then
+                            H.recordBought(bc.reagentBought, leaf.itemID, leaf.name, ahQ, ahSp, ahMinP, ahMaxP, false)
+                            H.recordBought(buyList, leaf.itemID, leaf.name, ahQ, ahSp, ahMinP, ahMaxP, false)
+                        end
+                        if vQ > 0 then
+                            H.recordBought(bc.reagentBought, leaf.itemID, leaf.name, vQ, vSp, vMinP, vMaxP, true)
+                            H.recordBought(buyList, leaf.itemID, leaf.name, vQ, vSp, vMinP, vMaxP, true)
+                        end
                     end
                     if p.idx ~= prevIdx or p.rem ~= prevRem then
                         changedCount = changedCount + 1
@@ -3431,6 +3586,8 @@ do
 
         for _, rec in pairs(buyList) do
             rec.avgUnit = (rec.qty > 0) and (rec.spend / rec.qty) or 0
+            rec.ahAvgUnit = (rec.ahQty and rec.ahQty > 0) and (rec.ahSpend / rec.ahQty) or nil
+            rec.vendorAvgUnit = (rec.vendorQty and rec.vendorQty > 0) and (rec.vendorSpend / rec.vendorQty) or nil
         end
 
         local entries = {}
@@ -3444,6 +3601,8 @@ do
             if c.crafts > 0 then
                 for _, rb in pairs(c.reagentBought) do
                     rb.avgUnit = (rb.qty > 0) and (rb.spend / rb.qty) or 0
+                    rb.ahAvgUnit = (rb.ahQty and rb.ahQty > 0) and (rb.ahSpend / rb.ahQty) or nil
+                    rb.vendorAvgUnit = (rb.vendorQty and rb.vendorQty > 0) and (rb.vendorSpend / rb.vendorQty) or nil
                 end
                 local roiPct = (c.spend > 0) and ((c.profit / c.spend) * 100) or 999
                 entries[#entries + 1] = {
@@ -3548,18 +3707,26 @@ do
             local rCaps = e.row and e.row.reagentBuyCaps or nil
             local eCaps = {}
             for itemID, rb in pairs(e.reagentBought or {}) do
-                if type(rb) == "table" and numeric(itemID) and itemID > 0 and not rb.isVendor then
+                local ahQty = (type(rb) == "table" and numeric(rb.ahQty)) and rb.ahQty
+                    or ((type(rb) == "table" and not rb.isVendor and numeric(rb.qty)) and rb.qty or 0)
+                if type(rb) == "table" and numeric(itemID) and itemID > 0 and ahQty > 0 then
                     local baseCap = rCaps and rCaps[itemID] or nil
-                    local maxU = numeric(rb.maxUnit) and rb.maxUnit or (baseCap and baseCap.maxBuyUnit)
+                    local maxU = (numeric(rb.ahMaxUnit) and rb.ahMaxUnit)
+                        or (numeric(rb.maxUnit) and rb.maxUnit)
+                        or (baseCap and baseCap.maxBuyUnit)
                     local beU = baseCap and baseCap.breakEvenUnit or nil
                     local wallU = baseCap and baseCap.wallUnit or nil
                     local capRec = {
                         maxBuyUnit = maxU,
                         breakEvenUnit = beU,
                         wallUnit = wallU,
-                        avgBuyUnit = numeric(rb.avgUnit) and rb.avgUnit or (baseCap and baseCap.avgBuyUnit or nil),
-                        minLotUnit = numeric(rb.minUnit) and rb.minUnit or (baseCap and baseCap.minLotUnit or nil),
-                        maxBuyQty = rb.qty,
+                        avgBuyUnit = (numeric(rb.ahAvgUnit) and rb.ahAvgUnit)
+                            or (numeric(rb.avgUnit) and rb.avgUnit)
+                            or (baseCap and baseCap.avgBuyUnit or nil),
+                        minLotUnit = (numeric(rb.ahMinUnit) and rb.ahMinUnit)
+                            or (numeric(rb.minUnit) and rb.minUnit)
+                            or (baseCap and baseCap.minLotUnit or nil),
+                        maxBuyQty = ahQty,
                         source = sourceTag,
                     }
                     eCaps[itemID] = capRec
@@ -3570,7 +3737,7 @@ do
                             breakEvenUnit = beU,
                             maxBreakEvenUnit = beU,
                             wallUnit = wallU,
-                            totalQty = rb.qty or 0,
+                            totalQty = ahQty,
                             recipes = {},
                         }
                         buyCapsByItemID[itemID] = agg
@@ -3579,7 +3746,7 @@ do
                         if beU and (not agg.breakEvenUnit or beU < agg.breakEvenUnit) then agg.breakEvenUnit = beU end
                         if beU and (not agg.maxBreakEvenUnit or beU > agg.maxBreakEvenUnit) then agg.maxBreakEvenUnit = beU end
                         if wallU and (not agg.wallUnit or wallU > agg.wallUnit) then agg.wallUnit = wallU end
-                        agg.totalQty = agg.totalQty + (rb.qty or 0)
+                        agg.totalQty = agg.totalQty + ahQty
                     end
                     agg.recipes[#agg.recipes + 1] = {
                         key = e.key,
@@ -4746,7 +4913,13 @@ do
             sellable = not entry.bop
         end
         local vendorSell = (ns.GetVendorSellPrice and H.nonnegative(ns.GetVendorSellPrice(id))) or H.nonnegative(entry.sell)
-        local vendorBuy = (ns.VENDOR_REAGENTS and H.nonnegative(ns.VENDOR_REAGENTS[id])) or nil
+        local rawVBuy = ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[id] or nil
+        local vendorBuy
+        if type(ns.GetVendorBuyPrice) == "function" then
+            vendorBuy = H.nonnegative(ns.GetVendorBuyPrice(id, rawVBuy, false))
+        else
+            vendorBuy = H.nonnegative(rawVBuy)
+        end
         local ownedQty = H.ownedQty(context, id, name)
         local econ = state.econ or H.resolveEconKey(context)
 
@@ -4756,14 +4929,12 @@ do
         local fallbackDailySold, marketSalesPerDay, snapDailySold, demandSource
 
         if sellable then
-            if ns.GetItemMarketPrice then
-                local rawAH, rawSrc = ns.GetItemMarketPrice(id)
+            local rawAH, rawSrc, rawListed, isAbsent = getCanonicalMarketPrice(id, econ)
+            if not isAbsent then
                 unitAH = H.nonnegative(rawAH)
                 if unitAH then ahSource = rawSrc end
             end
-            if ns.GetNumListed then
-                listed = H.nonnegative(ns.GetNumListed(id))
-            end
+            listed = H.nonnegative(getCanonicalListed(id, econ, rawListed, isAbsent))
             if ns.Pricing and ns.Pricing.GetItemSnapshotLatest then
                 local snap = ns.Pricing.GetItemSnapshotLatest(id, econ)
                 marketValue = snap and (H.nonnegative(snap.marketValue) or H.nonnegative(snap.historical)) or nil
@@ -4820,12 +4991,31 @@ do
                     profMap = context.profMap,
                     subCraftMode = context.subCraftMode or "smart",
                     subCraftOverrides = context.subCraftOverrides,
+                    craftableAllChars = context.craftableAllChars == true,
+                    economy = econ,
                 })
                 craftCost = H.nonnegative(cc)
                 if craftCost and unitAH and sellable then
-                    local cut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
-                    if cut < 0 or cut >= 1 then cut = 0.05 end
-                    local netSale = (context.applyAHCut ~= false) and math.floor(unitAH * (1 - cut) + 0.5) or unitAH
+                    local applyCut
+                    if context.applyAHCut ~= nil then
+                        applyCut = (context.applyAHCut ~= false)
+                    else
+                        applyCut = not _G.MerchantMasterDB or _G.MerchantMasterDB.applyAHCut ~= false
+                    end
+                    local cut = 0.05
+                    if type(ns.GetDynamicAHCut) == "function" then
+                        local okC, cVal = pcall(ns.GetDynamicAHCut, econ)
+                        local cNum = okC and tonumber(cVal) or nil
+                        if numeric(cNum) and cNum >= 0 and cNum < 1 then
+                            cut = cNum
+                        end
+                    elseif type(econ) == "string" then
+                        local lowE = econ:lower()
+                        if lowE == "neutral" or lowE:sub(-8) == ":neutral" or lowE:sub(-8) == "-neutral" then
+                            cut = 0.15
+                        end
+                    end
+                    local netSale = applyCut and math.floor(unitAH * (1 - cut) + 0.5) or unitAH
                     profit = netSale - craftCost
                 end
             end
@@ -5485,6 +5675,7 @@ do
         knownSort = true,
         cdSort = true,
         buyCostCopper = true,
+        sourceCostSort = true,
         numMade = true,
         repSort = true,
         ownedOutputQty = true,
@@ -5560,6 +5751,7 @@ do
         end
 
         local applyCut = resolveApplyCut(context)
+        local econKey = S.resolveEconKey(context)
         local bd, err = nil, nil
         local deEligible = false
         local deReason = nil
@@ -5573,7 +5765,7 @@ do
             deReason = "Not Disenchantable"
         else
             if not ns.GetItemDEBreakdown then return nil end
-            bd, err = ns.GetItemDEBreakdown(outID, nil, applyCut)
+            bd, err = ns.GetItemDEBreakdown(outID, nil, applyCut, nil, econKey)
             if err == "uncached" then
                 if type(evalScratch) == "table" then
                     evalScratch.uncachedIDs = evalScratch.uncachedIDs or {}
@@ -5604,7 +5796,12 @@ do
 
         local minDE, baseAvgDE, asAvgDE, avgDE, maxDE = nil, nil, nil, nil, nil
         if deEligible and bd and numeric(bd.netCopper) then
-            minDE = y.min * (bd.minNetCopper or bd.netCopper)
+            local hasMissingPrice = (tonumber(bd.missingPriceCount) or 0) > 0
+            local minUnitDE = hasMissingPrice and 0 or (bd.minNetCopper or bd.netCopper)
+            if numeric(minUnitDE) and minUnitDE > bd.netCopper then
+                minUnitDE = bd.netCopper
+            end
+            minDE = y.min * minUnitDE
             baseAvgDE = y.avg * bd.netCopper
             local fallbackAsNet = bd.netCopper
             if bd.hasSalvagerBonus ~= false then
@@ -5625,11 +5822,11 @@ do
         local craftableAllChars = (context.craftableAllChars == true)
         local craftCost, craftBreakdown, leafReagents = nil, nil, nil
         if type(reagents) == "table" and #reagents > 0 then
-            local subBucket = S.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars)
+            local subBucket = S.resolveSubBucket(evalScratch, legacy, subCraftMode, overrides, profMap, craftableAllChars, econKey)
 
             local visited = (numeric(outID) and outID > 0) and { [outID] = true } or {}
             local cCost, cBreak, cLeaves = S.evalReagentList(
-                reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch, craftableAllChars
+                reagents, recipe.prof, profMap, legacy, subCraftMode, overrides, subBucket, visited, 0, evalScratch, craftableAllChars, econKey
             )
             if numeric(cCost) then
                 craftCost = cCost
@@ -5671,16 +5868,24 @@ do
         local moat = nil
         local buyCaps = nil
         if deEligible and numeric(craftCost) and numeric(avgDE) and avgDE > 0 and type(leafReagents) == "table" then
-            local econKey = S.resolveEconKey(context)
             moat = VC.EvaluateBuyMoat(leafReagents, craftCost, avgDE, econKey, evalScratch, minDE)
             if type(moat) == "table" and type(moat.reagents) == "table" then
                 buyCaps = {}
+                local hasProfitableCrafts = (numeric(moat.profitableCrafts) and moat.profitableCrafts > 0)
+                    or (moat.profitableCrafts == math.huge)
                 for i = 1, #moat.reagents do
                     local rd = moat.reagents[i]
                     if type(rd) == "table" and numeric(rd.itemID) and rd.itemID > 0 then
+                        local bePrice = (numeric(rd.breakEvenPrice) and rd.breakEvenPrice > 0) and rd.breakEvenPrice or nil
+                        local maxBuyU
+                        if hasProfitableCrafts then
+                            maxBuyU = numeric(rd.maxProfitableUnitPrice) and rd.maxProfitableUnitPrice or rd.unitCost
+                        else
+                            maxBuyU = bePrice
+                        end
                         buyCaps[rd.itemID] = {
-                            maxBuyUnit = numeric(rd.maxProfitableUnitPrice) and rd.maxProfitableUnitPrice or rd.unitCost,
-                            breakEvenUnit = numeric(rd.breakEvenPrice) and rd.breakEvenPrice or nil,
+                            maxBuyUnit = maxBuyU,
+                            breakEvenUnit = bePrice,
                             wallUnit = numeric(rd.wallUnitPrice) and rd.wallUnitPrice or nil,
                             avgBuyUnit = numeric(rd.avgBuyUnitPrice) and rd.avgBuyUnitPrice or nil,
                             minLotUnit = numeric(rd.minLotPrice) and rd.minLotPrice or nil,
@@ -6277,7 +6482,14 @@ do
             if dcRowMatches(row, filters, needle, lo, hi, prof) then
                 rCount = rCount + 1
                 result[rCount] = row
-                local value = row[key]
+                local value
+                if key == "avgDE" then
+                    value = (row.avgDEBase ~= nil) and row.avgDEBase or row.avgDE
+                elseif key == "sourceCostSort" and row.sourceCostSort == nil then
+                    value = resolveSourceCostSort(row)
+                else
+                    value = row[key]
+                end
                 if isNumeric then
                     if not S.sortableNum(value, allowHuge) then value = false end
                 else

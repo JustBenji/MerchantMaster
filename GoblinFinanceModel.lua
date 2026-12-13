@@ -627,13 +627,28 @@ function H.canonicalizeEconKey(ek)
     return ek
 end
 
+function H.isNeutralEcon(econKey, ahNet)
+    if type(ahNet) == "number" and ahNet == ahNet and ahNet <= 0.851 then
+        return true
+    end
+    local ek = (type(econKey) == "string" and not H.isSecret(econKey)) and econKey:lower() or ""
+    if ek:find(":neutral", 1, true) or ek:find("-neutral", 1, true) or ek == "neutral" then
+        return true
+    end
+    if type(ns.IsNeutralAHActive) == "function" then
+        local ok, isN = pcall(ns.IsNeutralAHActive, econKey)
+        if ok and isN == true then return true end
+    end
+    return false
+end
+
 function H.resolveAhNet(econKey)
     local ek = (type(econKey) == "string" and not H.isSecret(econKey)) and econKey:lower() or ""
     if ek:find(":neutral", 1, true) or ek:find("-neutral", 1, true) or ek == "neutral" then
         return 0.85
     end
     if type(ns.GetDynamicAHCut) == "function" then
-        local ok, cut = pcall(ns.GetDynamicAHCut)
+        local ok, cut = pcall(ns.GetDynamicAHCut, econKey)
         local nCut = ok and H.safeNum(cut, nil) or nil
         if nCut and nCut >= 0 and nCut < 1 then
             return 1.0 - nCut
@@ -807,12 +822,19 @@ end
 function H.resolveVendorSellG(itemID)
     local id = H.posInt(itemID)
     if not id then return 0 end
-    local vSell = (type(ns.ITEM_VENDOR_SELL) == "table" and H.safeNum(ns.ITEM_VENDOR_SELL[id], nil))
-        or (type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" and H.safeNum(ns.ITEMS[id].sell, nil))
-        or nil
-    if (not vSell or vSell <= 0) and type(_G.GetItemInfo) == "function" then
-        local ok, _, _, _, _, _, _, _, _, _, _, sellPrice = pcall(_G.GetItemInfo, id)
-        if ok then vSell = H.safeNum(sellPrice, nil) end
+    local vSell = nil
+    if type(ns.GetVendorSellPrice) == "function" then
+        local ok, sp = pcall(ns.GetVendorSellPrice, id)
+        if ok then vSell = H.safeNum(sp, nil) end
+    end
+    if vSell == nil then
+        vSell = (type(ns.ITEM_VENDOR_SELL) == "table" and H.safeNum(ns.ITEM_VENDOR_SELL[id], nil))
+            or (type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" and H.safeNum(ns.ITEMS[id].sell, nil))
+            or nil
+        if (not vSell or vSell <= 0) and type(_G.GetItemInfo) == "function" then
+            local ok, _, _, _, _, _, _, _, _, _, _, sellPrice = pcall(_G.GetItemInfo, id)
+            if ok then vSell = H.safeNum(sellPrice, nil) end
+        end
     end
     return (vSell and vSell > 0) and H.round(vSell / 10000.0, 4) or 0
 end
@@ -917,21 +939,6 @@ function H.getLivePriceSnapshot(itemID, econKey)
         end
     end
 
-    if (not priceCopper) and (not liveMarkedAbsent) and type(ns.GetItemMarketPrice) == "function" then
-        local ok, p, src, stk = pcall(ns.GetItemMarketPrice, id)
-        local np = ok and H.safeNum(p, nil) or nil
-        if np and np > 0 then
-            priceCopper = floor(np + 0.5)
-            source = type(src) == "string" and src or "Market"
-            listed = H.safeNum(stk, nil)
-        end
-    end
-
-    if (not listed) and (not liveMarkedAbsent) and type(ns.GetNumListed) == "function" then
-        local ok, q = pcall(ns.GetNumListed, id)
-        if ok then listed = H.safeNum(q, nil) end
-    end
-
     local estDailyVol = nil
     if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
         local ok, vel = pcall(ns.Pricing.GetItemSnapshotVelocity, id, econKey)
@@ -980,8 +987,18 @@ function H.readRealHourlyHistory(itemID, econKey, now, liveSnap, skipDateFmt)
     if not id then return {}, 0 end
     local byHr = {}
     local minHr, maxHr = nil, nil
+    local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
 
-    if ns.Pricing and type(ns.Pricing.GetItemSnapshotHist24) == "function" then
+    local q24Map = nil
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotQty24) == "function" then
+        local okQ, q24 = pcall(ns.Pricing.GetItemSnapshotQty24, id, econKey)
+        if okQ and type(q24) == "table" then
+            local tbl = (type(q24.qtys) == "table" and q24.qtys) or (type(q24.prices) == "table" and q24.prices) or nil
+            if tbl then q24Map = tbl end
+        end
+    end
+
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotHist24) == "function" then
         local okH, h24 = pcall(ns.Pricing.GetItemSnapshotHist24, id, econKey)
         if okH and type(h24) == "table" and type(h24.prices) == "table" then
             for hr, p in pairs(h24.prices) do
@@ -990,10 +1007,13 @@ function H.readRealHourlyHistory(itemID, econKey, now, liveSnap, skipDateFmt)
                 if nh and nh > 0 and np and np > 0 then
                     nh = floor(nh)
                     local g = np / 10000.0
+                    local nq = q24Map and H.safeNum(q24Map[nh], nil) or nil
+                    local hasQ = (nq ~= nil and nq > 0)
                     byHr[nh] = {
                         hr = nh, open = g, high = g, low = g, close = g,
                         firstTs = nh * 3600, lastTs = nh * 3600 + 1800,
-                        qtySum = 0, qtyCnt = 0, ts = nh * 3600,
+                        qtySum = hasQ and nq or 0, qtyCnt = hasQ and 1 or 0,
+                        ts = nh * 3600,
                     }
                     if not minHr or nh < minHr then minHr = nh end
                     if not maxHr or nh > maxHr then maxHr = nh end
@@ -1044,36 +1064,56 @@ function H.readRealHourlyHistory(itemID, econKey, now, liveSnap, skipDateFmt)
     for hr in pairs(byHr) do hrs[#hrs + 1] = hr end
     tsort(hrs)
 
-    local estHrVol = 1
-    if liveSnap and liveSnap.estDailyVol and liveSnap.estDailyVol > 0 then
-        estHrVol = max(1, floor(liveSnap.estDailyVol / 24.0 + 0.5))
-    elseif liveSnap and liveSnap.listed and liveSnap.listed > 0 then
-        estHrVol = max(1, floor(liveSnap.listed / 24.0 + 0.5))
-    end
-
     -- Anchor latest hourly bucket to live spot if within same hour or next hour
     if liveSnap and liveSnap.priceGold and liveSnap.priceGold > 0 and #hrs > 0 then
         local spotG = liveSnap.priceGold
         local spotTs = (liveSnap.timestamp and liveSnap.timestamp > 0) and liveSnap.timestamp or now
         local spotHr = floor(spotTs / 3600)
         local lastHr = hrs[#hrs]
+        local liveListed = (liveSnap.listed and liveSnap.listed > 0) and liveSnap.listed or nil
         if spotHr == lastHr then
             local lb = byHr[lastHr]
             lb.close = spotG
             if spotG > lb.high then lb.high = spotG end
             if spotG < lb.low then lb.low = spotG end
+            if liveListed and (lb.qtyCnt or 0) == 0 then
+                lb.qtySum = liveListed
+                lb.qtyCnt = 1
+            end
         elseif spotHr > lastHr and (spotHr <= lastHr + 1 or (liveSnap.isLiveScanOverride and spotHr <= lastHr + 48)) then
             local prevC = byHr[lastHr].close
             byHr[spotHr] = {
                 hr = spotHr, open = prevC, high = max(prevC, spotG), low = min(prevC, spotG),
-                close = spotG, qtySum = 0, qtyCnt = 0, ts = spotHr * 3600,
+                close = spotG,
+                qtySum = liveListed or 0, qtyCnt = liveListed and 1 or 0,
+                ts = spotHr * 3600,
             }
             hrs[#hrs + 1] = spotHr
         end
     end
 
-    local ordered = {}
+    -- Enforce one uniform physical volume unit across all hourly bars:
+    -- when any bar has real listed stock (qty24 / ahSnapshots / liveSnap.listed), fill missing hours
+    -- from the series' own listed-stock mean (NEVER mix with estDailyVol sold velocity!).
     local n = #hrs
+    local realVolSum, realVolBars = 0, 0
+    for i = 1, n do
+        local b = byHr[hrs[i]]
+        if (b.qtyCnt or 0) > 0 then
+            realVolSum = realVolSum + (b.qtySum / b.qtyCnt)
+            realVolBars = realVolBars + 1
+        end
+    end
+    local estHrVol = 1
+    if realVolBars > 0 then
+        estHrVol = max(1, floor((realVolSum / realVolBars) + 0.5))
+    elseif liveSnap and liveSnap.estDailyVol and liveSnap.estDailyVol > 0 then
+        estHrVol = max(1, floor(liveSnap.estDailyVol / 24.0 + 0.5))
+    elseif liveSnap and liveSnap.listed and liveSnap.listed > 0 then
+        estHrVol = max(1, floor(liveSnap.listed / 24.0 + 0.5))
+    end
+
+    local ordered = {}
     local prevC = nil
     local barUtcOff = (not skipDateFmt) and H.realmUtcOffsetSec(now, nil, true) or nil
     for i = 1, n do
@@ -1095,6 +1135,7 @@ function H.readRealHourlyHistory(itemID, econKey, now, liveSnap, skipDateFmt)
             hr = b.hr, open = ro, high = bh, low = bl, close = rc,
             volume = vol, o = ro, h = bh, l = bl, c = rc, v = vol,
             ts = b.ts, date = ds, axisLabel = ds, isReal = true, hasRealVol = hasRealVol,
+            volUnit = (realVolBars > 0) and "listed" or "est",
         }
         prevC = c
     end
@@ -1109,6 +1150,7 @@ function H.readRealDailyHistory(itemID, econKey, now, liveSnap, hourlyBars, skip
     local MS = ns.MarketScan
     local curDay = floor(now / 86400)
     local fromDay = curDay - 180
+    local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
 
     if type(db) == "table" and not H.isSecret(db) and MS then
         if type(db.ahDaily) == "table" and type(db.ahDaily[econKey]) == "table" and type(MS.ReadDaily) == "function" then
@@ -1123,14 +1165,16 @@ function H.readRealDailyHistory(itemID, econKey, now, liveSnap, hourlyBars, skip
                         local openP = H.safeNum(b.openP, nil) or p
                         local loP = H.safeNum(b.minP, nil) or min(openP, p)
                         local hiP = H.safeNum(b.maxP, nil) or max(openP, p)
-                        local q = H.safeNum(b.scanUnits, nil) or H.safeNum(b.lastQ, nil) or H.safeNum(b.qty, nil)
+                        local listedQ = H.safeNum(b.lastQ, nil) or H.safeNum(b.qty, nil)
+                        local scanQ = H.safeNum(b.scanUnits, nil)
                         byDay[d] = {
                             d = d,
                             open = openP / 10000.0,
                             high = max(hiP, openP, p) / 10000.0,
                             low = min(loP, openP, p) / 10000.0,
                             close = p / 10000.0,
-                            volume = (q and q > 0) and floor(q + 0.5) or nil,
+                            listedVol = (listedQ and listedQ > 0) and floor(listedQ + 0.5) or nil,
+                            scanUnitsVol = (scanQ and scanQ > 0) and floor(scanQ + 0.5) or nil,
                             hasRealOpen = (H.safeNum(b.openP, nil) ~= nil),
                             ts = H.safeNum(b.at, nil) or (d * 86400 + 43200),
                         }
@@ -1140,7 +1184,16 @@ function H.readRealDailyHistory(itemID, econKey, now, liveSnap, hourlyBars, skip
         end
     end
 
-    if ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
+    local q7Map = nil
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotQty7d) == "function" then
+        local okQ, q7 = pcall(ns.Pricing.GetItemSnapshotQty7d, id, econKey)
+        if okQ and type(q7) == "table" then
+            local tbl = (type(q7.qtys) == "table" and q7.qtys) or (type(q7.prices) == "table" and q7.prices) or nil
+            if tbl then q7Map = tbl end
+        end
+    end
+
+    if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
         local okH, h7 = pcall(ns.Pricing.GetItemSnapshotHist7d, id, econKey)
         if okH and type(h7) == "table" and type(h7.prices) == "table" then
             for d, p in pairs(h7.prices) do
@@ -1148,77 +1201,130 @@ function H.readRealDailyHistory(itemID, econKey, now, liveSnap, hourlyBars, skip
                 local np = H.safeNum(p, nil)
                 if nd and nd > 0 and np and np > 0 then
                     nd = floor(nd)
+                    local nq = q7Map and H.safeNum(q7Map[nd], nil) or nil
+                    local lVol = (nq and nq > 0) and floor(nq + 0.5) or nil
                     if not byDay[nd] then
                         local g = np / 10000.0
                         byDay[nd] = {
                             d = nd, open = g, high = g, low = g, close = g,
-                            volume = nil, hasRealOpen = false,
+                            listedVol = lVol, scanUnitsVol = nil, hasRealOpen = false,
+                            fromHist7dPrior = (nd < floor(now / 86400)),
                             ts = min(now, nd * 86400 + 43200),
                         }
+                    elseif byDay[nd].listedVol == nil and lVol ~= nil then
+                        byDay[nd].listedVol = lVol
                     end
                 end
             end
         end
     end
 
-    -- Fold real intraday h24 high/low into matching daily bars
+    -- Fold real intraday hourlyBars into matching daily bars (update close/ts whenever hb.ts >= dbEntry.ts,
+    -- preserving completed prior-day HIST7D daily closes while aggregating listed-stock hourly volumes).
     if type(hourlyBars) == "table" and #hourlyBars > 0 then
         for i = 1, #hourlyBars do
             local hb = hourlyBars[i]
-            local hd = floor((hb.ts or now) / 86400)
+            local hbTs = H.safeNum(hb.ts, nil) or now
+            local hd = floor(hbTs / 86400)
             local dbEntry = byDay[hd]
+            local hasListedHrVol = (hb.hasRealVol == true) and (hb.volUnit == nil or hb.volUnit == "listed") and hb.volume and hb.volume > 0
             if dbEntry then
                 if hb.high > dbEntry.high then dbEntry.high = hb.high end
                 if hb.low < dbEntry.low then dbEntry.low = hb.low end
-                if i == #hourlyBars then
+                if (not dbEntry.fromHist7dPrior) and hbTs >= (dbEntry.ts or 0) then
                     dbEntry.close = hb.close
-                    if hb.ts > dbEntry.ts then dbEntry.ts = hb.ts end
+                    dbEntry.ts = hbTs
+                end
+                if hasListedHrVol then
+                    dbEntry.hrVolSum = (dbEntry.hrVolSum or 0) + hb.volume
+                    dbEntry.hrVolCnt = (dbEntry.hrVolCnt or 0) + 1
                 end
             else
                 byDay[hd] = {
                     d = hd, open = hb.open, high = hb.high, low = hb.low, close = hb.close,
-                    volume = nil, hasRealOpen = true, ts = hb.ts,
+                    listedVol = nil, scanUnitsVol = nil,
+                    hrVolSum = hasListedHrVol and hb.volume or 0,
+                    hrVolCnt = hasListedHrVol and 1 or 0,
+                    hasRealOpen = true, ts = hbTs,
                 }
+            end
+        end
+        for _, entry in pairs(byDay) do
+            if entry.listedVol == nil and (entry.hrVolCnt or 0) > 0 then
+                entry.listedVol = max(1, floor((entry.hrVolSum / entry.hrVolCnt) + 0.5))
             end
         end
     end
 
-    -- Merge live spot price onto latest day (or append today if liveSnap is newer)
+    -- Merge live spot price onto latest day only when spotDay == lastDay and spotTs >= lb.ts;
+    -- require dated liveSnap.timestamp > 0 before appending a new spotDay > lastDay bar.
     local days = {}
     for d in pairs(byDay) do days[#days + 1] = d end
     tsort(days)
 
-    if liveSnap and liveSnap.priceGold and liveSnap.priceGold > 0 then
+    if liveSnap and liveSnap.priceGold and liveSnap.priceGold > 0 and #days > 0 then
         local spotG = liveSnap.priceGold
-        local spotTs = (liveSnap.timestamp and liveSnap.timestamp > 0) and liveSnap.timestamp or now
+        local rawSpotTs = H.safeNum(liveSnap.timestamp, 0) or 0
+        local hasSpotTs = (rawSpotTs > 0)
+        local spotTs = hasSpotTs and rawSpotTs or now
         local spotDay = floor(spotTs / 86400)
-        if #days > 0 then
-            local lastDay = days[#days]
-            if spotDay <= lastDay then
-                local lb = byDay[lastDay]
+        local lastDay = days[#days]
+        local liveListed = (liveSnap.listed and liveSnap.listed > 0) and floor(liveSnap.listed + 0.5) or nil
+        if spotDay == lastDay then
+            local lb = byDay[lastDay]
+            if spotTs >= (lb.ts or 0) then
                 lb.close = spotG
+                lb.ts = spotTs
                 if spotG > lb.high then lb.high = spotG end
                 if spotG < lb.low then lb.low = spotG end
-            else
-                local prevC = byDay[lastDay].close
-                byDay[spotDay] = {
-                    d = spotDay, open = prevC, high = max(prevC, spotG), low = min(prevC, spotG),
-                    close = spotG, volume = nil, hasRealOpen = false, ts = spotTs,
-                }
-                days[#days + 1] = spotDay
+                if lb.listedVol == nil and liveListed then
+                    lb.listedVol = liveListed
+                end
             end
+        elseif spotDay > lastDay and hasSpotTs then
+            local prevC = byDay[lastDay].close
+            byDay[spotDay] = {
+                d = spotDay, open = prevC, high = max(prevC, spotG), low = min(prevC, spotG),
+                close = spotG, listedVol = liveListed, scanUnitsVol = nil,
+                hasRealOpen = false, ts = spotTs,
+            }
+            days[#days + 1] = spotDay
         end
     end
 
+    -- Enforce one uniform physical volume unit across all daily bars:
+    -- Prefer listed stock (lastQ/qty/qty7d/hourly listed/liveSnap.listed) if present anywhere;
+    -- else scanUnits if present anywhere; else flat estDayVol fallback. Never mix units!
+    local n = #days
+    local listedSum, listedCnt = 0, 0
+    local scanSum, scanCnt = 0, 0
+    for i = 1, n do
+        local b = byDay[days[i]]
+        if b.listedVol and b.listedVol > 0 then
+            listedSum = listedSum + b.listedVol
+            listedCnt = listedCnt + 1
+        end
+        if b.scanUnitsVol and b.scanUnitsVol > 0 then
+            scanSum = scanSum + b.scanUnitsVol
+            scanCnt = scanCnt + 1
+        end
+    end
+
+    local volUnit = "est"
     local estDayVol = 1
-    if liveSnap and liveSnap.estDailyVol and liveSnap.estDailyVol > 0 then
+    if listedCnt > 0 then
+        volUnit = "listed"
+        estDayVol = max(1, floor((listedSum / listedCnt) + 0.5))
+    elseif scanCnt > 0 then
+        volUnit = "scanUnits"
+        estDayVol = max(1, floor((scanSum / scanCnt) + 0.5))
+    elseif liveSnap and liveSnap.estDailyVol and liveSnap.estDailyVol > 0 then
         estDayVol = max(1, floor(liveSnap.estDailyVol + 0.5))
     elseif liveSnap and liveSnap.listed and liveSnap.listed > 0 then
         estDayVol = max(1, floor(liveSnap.listed + 0.5))
     end
 
     local ordered = {}
-    local n = #days
     local prevC = nil
     local barUtcOff = (not skipDateFmt) and H.realmUtcOffsetSec(now, nil, true) or nil
     for i = 1, n do
@@ -1227,14 +1333,21 @@ function H.readRealDailyHistory(itemID, econKey, now, liveSnap, hourlyBars, skip
         local c = b.close
         local hi = max(b.high, o, c)
         local lo = min(b.low, o, c)
-        local hasRealVol = (b.volume ~= nil and b.volume > 0)
-        local vol = hasRealVol and b.volume or estDayVol
+        local realV = nil
+        if volUnit == "listed" then
+            realV = b.listedVol
+        elseif volUnit == "scanUnits" then
+            realV = b.scanUnitsVol
+        end
+        local hasRealVol = (realV ~= nil and realV > 0)
+        local vol = hasRealVol and realV or estDayVol
         local ro, rh, rl, rc = H.roundPrice(o), H.roundPrice(hi), H.roundPrice(lo), H.roundPrice(c)
         local ds = (not skipDateFmt) and H.formatBarDate(b.ts, "3M", i == n, barUtcOff) or ""
         ordered[i] = {
             d = b.d, open = ro, high = max(rh, ro, rc), low = min(rl, ro, rc), close = rc,
             volume = vol, o = ro, h = max(rh, ro, rc), l = min(rl, ro, rc), c = rc, v = vol,
             ts = b.ts, date = ds, axisLabel = ds, isReal = true, hasRealVol = hasRealVol,
+            volUnit = volUnit,
         }
         prevC = c
     end
@@ -1302,7 +1415,15 @@ function H.evalRecipeUnitCostG(rec, econKey)
         local rgID = H.posInt(rg.itemID or rg.id or rg[1])
         local qty = H.safeNum(rg.qty or rg.count or rg[2], 1) or 1
         if not rgID then return nil end
-        local vendC = (type(ns.VENDOR_REAGENTS) == "table") and H.safeNum(ns.VENDOR_REAGENTS[rgID], nil) or nil
+        local staticVendC = (type(ns.VENDOR_REAGENTS) == "table") and H.safeNum(ns.VENDOR_REAGENTS[rgID], nil) or nil
+        local vendC = staticVendC
+        if type(ns.GetVendorBuyPrice) == "function" then
+            local okV, vb = pcall(ns.GetVendorBuyPrice, rgID, staticVendC, false)
+            if okV then
+                local nvb = H.safeNum(vb, nil)
+                if nvb and nvb > 0 then vendC = nvb end
+            end
+        end
         local lp = H.getLivePriceSnapshot(rgID, econKey)
         local ahC = (lp and lp.priceCopper and lp.priceCopper > 0) and lp.priceCopper or nil
         local unitC
@@ -1336,7 +1457,8 @@ function H.computeLiveRecipeCraft(itemID, sellGold, econKey)
         end
     end
     if not bestRec or not bestCostG then return nil end
-    local netRevG = sellGold * C.AH_NET
+    local ahNet = H.resolveAhNet(econKey)
+    local netRevG = sellGold * ahNet
     local profitG = netRevG - bestCostG
     local roiPct = (profitG / bestCostG) * 100.0
     local cdSec = H.safeNum(bestRec.cd, 0) or 0
@@ -1368,8 +1490,8 @@ function H.computeLiveRecipeCraft(itemID, sellGold, econKey)
         cdHours = cdHours,
         displayLabel = dispLabel,
         recipeName = recName,
-        formula = format("Live Recipe (%s%s) | 0.95x %.2fg vs %.2fg cost",
-            recName, cdTag, sellGold, bestCostG),
+        formula = format("Live Recipe (%s%s) | %.2fx %.2fg vs %.2fg cost",
+            recName, cdTag, ahNet, sellGold, bestCostG),
         isLiveRecipe = true,
     }
 end
@@ -1459,24 +1581,25 @@ end
 
 function H.scanRealmSnapshotSectors(econKey, now)
     local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
-    local snapParsedTbl = (not suppressed and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed)) and ns.snapshotParsed or nil
-    if (not suppressed) and econKey and (not snapParsedTbl or snapParsedTbl[econKey] == nil) and ns.QueryLocalSnapshot then
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+    local useSnapshot = (not suppressed) and (priceMode ~= "live_ah")
+    local snapParsedTbl = (useSnapshot and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed)) and ns.snapshotParsed or nil
+    if useSnapshot and econKey and (not snapParsedTbl or snapParsedTbl[econKey] == nil) and ns.QueryLocalSnapshot then
         pcall(ns.QueryLocalSnapshot, 13468, econKey)
         snapParsedTbl = (type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed)) and ns.snapshotParsed or nil
     end
-    local parsed = (snapParsedTbl and econKey) and snapParsedTbl[econKey] or nil
+    local parsed = (useSnapshot and snapParsedTbl and econKey) and snapParsedTbl[econKey] or nil
     local items = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items or nil
     local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
     local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
     local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table" and not H.isSecret(ahPrices[econKey]))
         and ahPrices[econKey] or nil
-    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
     local snapMeta = nil
     local metaFn = ns.Pricing and (
         (type(ns.Pricing.GetSnapshotMetaRaw) == "function" and ns.Pricing.GetSnapshotMetaRaw)
         or (type(ns.Pricing.GetSnapshotMeta) == "function" and ns.Pricing.GetSnapshotMeta)
         or nil)
-    if (not suppressed) and econKey and metaFn then
+    if useSnapshot and econKey and metaFn then
         local okM, sm = pcall(metaFn, econKey)
         if okM and type(sm) == "table" then snapMeta = sm end
     end
@@ -1523,14 +1646,14 @@ function H.scanRealmSnapshotSectors(econKey, now)
     end
 
     local velFn = nil
-    if ns.Pricing then
+    if (not suppressed) and ns.Pricing then
         if type(ns.Pricing.GetItemSnapshotVelocityRaw) == "function" then
             velFn = ns.Pricing.GetItemSnapshotVelocityRaw
         elseif type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
             velFn = ns.Pricing.GetItemSnapshotVelocity
         end
     end
-    local h7Fn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function") and ns.Pricing.GetItemSnapshotHist7d or nil
+    local h7Fn = ((not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function") and ns.Pricing.GetItemSnapshotHist7d or nil
     local segFn = (ns.Pricing and type(ns.Pricing.GetItemSegmentKey) == "function") and ns.Pricing.GetItemSegmentKey or nil
     local hasRealmVel = false
     if snapMeta
@@ -1668,23 +1791,23 @@ function H.scanRealmSnapshotSectors(econKey, now)
     end
 
     local allowLive = (priceMode ~= "snapshot") and type(liveBank) == "table"
-    local liveSeen = nil
+    local seen = {}
     if items then
-        if allowLive then liveSeen = {} end
         for id, rec in pairs(items) do
-            if type(id) == "number" and type(rec) == "table" then
+            local numId = H.posInt(id)
+            if numId and (not seen[numId]) and type(rec) == "table" then
+                seen[numId] = true
                 local minB = H.safeNum(rec.minBuyout, nil)
                 local mktV = H.safeNum(rec.marketValue, nil)
                 local histV = H.safeNum(rec.historical, nil)
                 local qtyV = H.safeNum(rec.qty, 0) or 0
                 local skipItem = false
                 if allowLive then
-                    local lrec = liveBank[id] or liveBank[tostring(id)]
+                    local lrec = liveBank[numId] or liveBank[tostring(numId)]
                     if type(lrec) == "table" and not H.isSecret(lrec) then
-                        local snapAt = H.safeNum(rec.updatedAt, 0) or 0
-                        local liveAt = H.safeNum(lrec.at or lrec.timestamp or lrec.updatedAt or liveBank._scannedAt, 0) or 0
-                        if priceMode == "live_ah" or liveAt > snapAt then
-                            liveSeen[id] = true
+                        local snapAt = H.safeNum(rec.updatedAt, nil) or snapUpd or 0
+                        local itemLiveAt = H.safeNum(lrec.at or lrec.timestamp or lrec.updatedAt or liveBank._scannedAt, 0) or 0
+                        if priceMode == "live_ah" or itemLiveAt > snapAt then
                             local lq = H.safeNum(lrec.listed or lrec.qty, 0) or 0
                             local lp = H.safeNum(lrec.price or lrec.minBuyout, nil)
                             if lrec.absent == true or lq <= 0 or not lp or lp <= 0 then
@@ -1697,31 +1820,23 @@ function H.scanRealmSnapshotSectors(econKey, now)
                     end
                 end
                 if not skipItem then
-                    accumItem(id, minB, mktV, histV, qtyV)
+                    accumItem(numId, minB, mktV, histV, qtyV)
                 end
             end
         end
-        if allowLive then
-            for k, rec in pairs(liveBank) do
-                local id = H.posInt(k)
-                if id and (not liveSeen[id]) and type(rec) == "table" and not H.isSecret(rec) and not rec.absent then
+    end
+    if allowLive then
+        for k, rec in pairs(liveBank) do
+            local id = H.posInt(k)
+            if id and (not seen[id]) and type(rec) == "table" and not H.isSecret(rec) then
+                seen[id] = true
+                if not rec.absent then
                     local lq = H.safeNum(rec.listed or rec.qty, 0) or 0
                     local lp = H.safeNum(rec.price or rec.minBuyout, nil)
                     if lp and lp > 0 and lq > 0 then
                         accumItem(id, lp, H.safeNum(rec.marketValue, nil), H.safeNum(rec.historical, nil), lq)
                     end
                 end
-            end
-        end
-    elseif allowLive then
-        for k, rec in pairs(liveBank) do
-            local id = H.posInt(k)
-            if id and type(rec) == "table" and not H.isSecret(rec) and not rec.absent then
-                accumItem(id,
-                    H.safeNum(rec.price or rec.minBuyout, nil),
-                    H.safeNum(rec.marketValue, nil),
-                    H.safeNum(rec.historical, nil),
-                    H.safeNum(rec.listed or rec.qty, 0) or 0)
             end
         end
     end
@@ -3716,7 +3831,10 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
     local cumA, cumANot, maxQty = 0, 0, 1
     local belowQty, aboveQty, belowNot, aboveNot = 0, 0, 0, 0
     local flipQty, flipNot = 0, 0
-    local netMktCeil = mktAvg7d * C.AH_NET
+    local ahNet = (sec and H.safeNum(sec.ahNet, nil)) or H.resolveAhNet(econKey)
+    local ahCut = 1.0 - ahNet
+    local ahCutPct = floor(ahCut * 100.0 + 0.5)
+    local netMktCeil = mktAvg7d * ahNet
     for i = 1, #rawAsks do
         local a = rawAsks[i]
         local rowNot = a._notRaw or (a.qty * a.rawPx)
@@ -3755,13 +3873,13 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
     local resetNetProfitG = belowQty > 0 and H.round((belowQty * netMktCeil) - belowNot, 2) or 0
     local flipNetProfitG = flipQty > 0 and H.round((flipQty * netMktCeil) - flipNot, 2) or 0
 
-    -- 6-Tier Dynamic Box 3 priority: Near Cap (>=70%) > Craft (non-CD) > CD Mats > Vendor Cap > Vendor Floor (>=5%) > 5% BE Resale
+    -- 6-Tier Dynamic Box 3 priority: Near Cap (>=70%) > Craft (non-CD) > CD Mats > Vendor Cap > Vendor Floor (>=5%) > Dynamic BE Resale
     local box3Mode, box3Label, box3ValueG, box3Sub
     if vendorCapG and vendorCapG > 0 and rawMinAsk >= 0.70 * vendorCapG then
         box3Mode = "VENDOR_CAP"
         box3Label = "NPC CAP (GRAPHED)"
         box3ValueG = H.roundPrice(vendorCapG)
-        box3Sub = format("%.2fg net ceil", vendorCapG * C.AH_NET)
+        box3Sub = format("%.2fg net ceil", vendorCapG * ahNet)
     elseif craftCostG > 0 then
         box3Mode = "CRAFT_COST"
         box3Label = "CRAFT COST"
@@ -3780,7 +3898,7 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
         box3Mode = "VENDOR_CAP"
         box3Label = "NPC CAP"
         box3ValueG = H.roundPrice(vendorCapG)
-        box3Sub = format("%.2fg net ceil", vendorCapG * C.AH_NET)
+        box3Sub = format("%.2fg net ceil", vendorCapG * ahNet)
     elseif vendorSellG > 0 and vendorSellG >= 0.05 * rawMinAsk then
         box3Mode = "VENDOR_FLOOR"
         box3Label = "VENDOR FLOOR"
@@ -3788,13 +3906,15 @@ function H.buildOrderBook(sec, econKey, preloadedDepth)
         box3Sub = format("%.0f%% of spot", (vendorSellG / max(0.0001, rawMinAsk)) * 100.0)
     else
         box3Mode = "BE_RESALE"
-        box3Label = "5% BE RESALE"
-        box3ValueG = H.roundPrice(rawMinAsk / C.AH_NET)
-        box3Sub = "Min resale vs 5% cut"
+        box3Label = format("%d%% BE RESALE", ahCutPct)
+        box3ValueG = H.roundPrice(rawMinAsk / ahNet)
+        box3Sub = format("Min resale vs %d%% cut", ahCutPct)
     end
 
     return {
         isAskOnly = true,
+        ahNet = ahNet,
+        ahCut = ahCut,
         asks = rawAsks,
         bids = {},
         minAsk = minAsk,
@@ -3985,9 +4105,10 @@ function H.finalizeSecurityObject(spec, dailyBars, dataMode, liveSnap, realDaily
     if listedQty == 0 and minAskQty > 0 then listedQty = minAskQty end
     -- Compute vsMarketPct strictly from raw copper rawMinAskPx (parity with isFlipProfitable)
     local vsMarketPct = marketAvg7d > 0 and (((rawMinAskPx - marketAvg7d) / marketAvg7d) * 100.0) or 0
+    local ahNet = H.resolveAhNet(econKey)
     local vendorSellG = H.resolveVendorSellG(spec.itemID)
     local vendorCapG = C.FOREVER_VENDOR_CAP_G[spec.itemID]
-    local flipBreakevenG = H.roundPrice(rawMinAskPx / C.AH_NET)
+    local flipBreakevenG = H.roundPrice(rawMinAskPx / ahNet)
     local rawSellThrough = (listedQty > 0 and estDailySold > 0) and (estDailySold / max(1, listedQty)) or 0
     local isThinStock = (estDailySold > 0) and (listedQty < max(5, 0.1 * estDailySold))
     local sellThroughCapped = (rawSellThrough > 10.0) or (isThinStock and rawSellThrough > 0)
@@ -4068,8 +4189,9 @@ function H.finalizeSecurityObject(spec, dailyBars, dataMode, liveSnap, realDaily
         setupRsi = H.round(rsi14Hourly, 1)
     end
     local rvolDisp = H.round(relVol, 2)
+    local cheapDipThresh = -((1.0 - ahNet) * 100.0)
     local setupTag = "NORMAL"
-    if vsMarketPct <= -5.00 then
+    if vsMarketPct <= cheapDipThresh then
         setupTag = "CHEAP DIP"
     elseif vsMarketPct >= 9.0 or (setupRsi ~= nil and setupRsi >= 70.0) then
         setupTag = "PRICY / HOT"
@@ -4117,6 +4239,7 @@ function H.finalizeSecurityObject(spec, dailyBars, dataMode, liveSnap, realDaily
         sellThroughRaw = H.round(rawSellThrough, 2),
         sellThroughCapped = sellThroughCapped,
         isThinStock = isThinStock,
+        ahNet = ahNet,
         flipBreakevenG = flipBreakevenG,
         dailySwingPct = dailySwingPct,
         range7dSpreadPct = range7dSpreadPct,
@@ -4292,6 +4415,7 @@ function H.buildFlagshipBasketSeries(list, sectorName, useHourly)
     end
     tsort(grid)
     if #grid >= 2 and #members > 0 then
+        local retCap = useHourly and 0.20 or 0.35
         local series = { 1000.0 }
         local byKey = { [grid[1]] = 1000.0 }
         for g = 2, #grid do
@@ -4303,7 +4427,8 @@ function H.buildFlagshipBasketSeries(list, sectorName, useHourly)
                 local p0, p1 = mp[k0], mp[k1]
                 if p0 and p0 > 0 and p1 and p1 > 0 then
                     local w = max(1, m.turnoverG or 1)
-                    wRet = wRet + w * ((p1 - p0) / p0)
+                    local r = H.clamp((p1 - p0) / p0, -retCap, retCap)
+                    wRet = wRet + w * r
                     wSum = wSum + w
                 end
             end
@@ -4325,7 +4450,8 @@ function H.buildFlagshipBasketSeries(list, sectorName, useHourly)
             local p0, p1 = m.prices65[d - 1], m.prices65[d]
             if p0 and p0 > 0 and p1 and p1 > 0 then
                 local w = max(1, (m.turnovers65[d - 1] or m.turnoverG or 1))
-                wRet = wRet + w * ((p1 - p0) / p0)
+                local r = H.clamp((p1 - p0) / p0, -0.35, 0.35)
+                wRet = wRet + w * r
                 wSum = wSum + w
             end
         end
@@ -4526,20 +4652,26 @@ function H.matchCalendarCatalyst(sec, calendar)
     }
 end
 
-function H.buildEconomicGuard(sec, ob)
+function H.buildEconomicGuard(sec, ob, econKey)
     local minAsk = max(0.0001, (sec and (sec.rawMinAskPx or sec.minAskPx or sec.lastPrice)) or 0.01)
     local mkt7d = (sec and sec.marketAvg7d and sec.marketAvg7d > 0) and sec.marketAvg7d or minAsk
     local vendorCapG = sec and (sec.vendorCapG or C.FOREVER_VENDOR_CAP_G[sec.itemID]) or nil
     local craftCostG = (sec and sec.craftIsLive and (not sec.craftIsCooldown) and sec.craftCostG and sec.craftCostG > 0) and sec.craftCostG or 0
     local vendorSellG = (sec and sec.vendorSellG) or 0
-    local breakEvenSellG = H.roundPrice(minAsk / C.AH_NET)
+    local ahNet = (ob and H.safeNum(ob.ahNet, nil))
+        or (sec and H.safeNum(sec.ahNet, nil))
+        or H.resolveAhNet(econKey)
+    local ahCut = 1.0 - ahNet
+    local ahCutPct = floor(ahCut * 100.0 + 0.5)
+    local feeTrapLo = -(ahCut * 100.0)
+    local breakEvenSellG = H.roundPrice(minAsk / ahNet)
 
     local primary, flags = nil, {}
     local capNetCeilG, capHeadroomNetPct, belowCraftPct = nil, nil, nil
     local atVendorFloor = false
 
     if vendorCapG and vendorCapG > 0 then
-        capNetCeilG = H.round(vendorCapG * C.AH_NET, 2)
+        capNetCeilG = H.round(vendorCapG * ahNet, 2)
         capHeadroomNetPct = H.round(((capNetCeilG - minAsk) / minAsk) * 100.0, 1)
         if minAsk >= capNetCeilG then
             local lbl = format("ABOVE %dg CAP", floor(vendorCapG + 0.5))
@@ -4564,21 +4696,26 @@ function H.buildEconomicGuard(sec, ob)
         primary = primary or "AT VENDOR FLOOR"
     end
 
-    -- Strict unified 5% FEE TRAP: vsMkt in (-5.00%, -0.5%) AND belowNetProfitQty == 0 when book present
+    -- Strict unified dynamic FEE TRAP: vsMkt in (-ahCut%, -0.5%) AND belowNetProfitQty == 0 when book present
     local vsMkt = (sec and sec.vsMarketPct) or (mkt7d > 0 and (((minAsk - mkt7d) / mkt7d) * 100.0) or 0)
-    local isFeeTrap = (vsMkt < -0.5 and vsMkt > -5.00)
+    local isFeeTrap = (vsMkt < -0.5 and vsMkt > feeTrapLo)
     if ob and (ob.belowNetProfitQty or 0) > 0 then
         isFeeTrap = false
     end
     local resetFeeTrap = (ob ~= nil and (ob.belowMktQty or 0) > 0 and (ob.belowNetProfitQty or 0) > 0 and (ob.resetNetProfitG or 0) <= 0)
     if isFeeTrap then
-        flags[#flags + 1] = "5% FEE TRAP"
-        primary = primary or "5% FEE TRAP"
+        local feeLbl = format("%d%% FEE TRAP", ahCutPct)
+        flags[#flags + 1] = feeLbl
+        primary = primary or feeLbl
     end
 
     return {
         primary = primary,
         flags = flags,
+        isFeeTrap = isFeeTrap,
+        ahNet = ahNet,
+        ahCut = ahCut,
+        ahCutPct = ahCutPct,
         vendorCapG = vendorCapG,
         capNetCeilG = capNetCeilG,
         capHeadroomNetPct = capHeadroomNetPct,
@@ -4603,14 +4740,15 @@ function H.buildVerdictContext(sec, calendar, activeTech, altTech, ob)
 
     local cat = H.matchCalendarCatalyst(sec, calendar)
     local eg = H.buildEconomicGuard(sec, ob)
+    local cutPct = eg.ahCutPct or floor((1.0 - (eg.ahNet or (sec and sec.ahNet) or C.AH_NET)) * 100.0 + 0.5)
     local conflictsWithTech = (cat.catalystBias ~= "NONE") and (aSigs >= 3) and (aScore <= -0.15)
 
     -- Hard bounds ranked FIRST; nil when empty (NEVER "")!
     local caveat = nil
     if eg.vendorCapG and eg.capHeadroomNetPct and eg.capHeadroomNetPct <= 0 then
-        caveat = format("Spot exceeds Mister Graphed's %.0fg NPC cap (%.2fg net after 5%% AH cut).", eg.vendorCapG, eg.capNetCeilG or 0)
+        caveat = format("Spot exceeds Mister Graphed's %.0fg NPC cap (%.2fg net after %d%% AH cut).", eg.vendorCapG, eg.capNetCeilG or 0, cutPct)
     elseif eg.vendorCapG and type(eg.primary) == "string" and eg.primary:find("NEAR", 1, true) then
-        caveat = format("Near Mister Graphed's %.0fg NPC cap (%.1f%% net headroom after 5%% AH cut).", eg.vendorCapG, eg.capHeadroomNetPct or 0)
+        caveat = format("Near Mister Graphed's %.0fg NPC cap (%.1f%% net headroom after %d%% AH cut).", eg.vendorCapG, eg.capHeadroomNetPct or 0, cutPct)
     elseif eg.atVendorFloor then
         caveat = format("Spot sits near NPC vendor floor (%.2fg) -- minimal downside risk.", sec.vendorSellG or 0)
     elseif conflictsWithTech then
@@ -4624,13 +4762,13 @@ function H.buildVerdictContext(sec, calendar, activeTech, altTech, ob)
         )
     elseif eg.belowCraftPct then
         caveat = format("Spot trades %.1f%% below live reagent craft cost (%.2fg) -- strong craft-floor support.", abs(eg.belowCraftPct), sec.craftCostG or 0)
-    elseif eg.primary == "5% FEE TRAP" then
-        caveat = format("Discount vs 7D Avg is smaller than the 5%% AH cut (needs >= %.2fg to break even).", eg.ahBreakevenPxG or 0)
+    elseif eg.isFeeTrap or (type(eg.primary) == "string" and eg.primary:find("FEE TRAP", 1, true) ~= nil) then
+        caveat = format("Discount vs 7D Avg is smaller than the %d%% AH cut (needs >= %.2fg to break even).", cutPct, eg.ahBreakevenPxG or 0)
     elseif tfDiverges then
         caveat = format("%s trend disagrees with %s (%s) -- confirm direction before sizing up.", aTf, altTf, altVerdict)
     end
 
-    local sumParts = { format("5%% AH cut breakeven: %.2fg.", eg.ahBreakevenPxG or 0) }
+    local sumParts = { format("%d%% AH cut breakeven: %.2fg.", cutPct, eg.ahBreakevenPxG or 0) }
     if eg.vendorCapG then
         sumParts[#sumParts + 1] = format("NPC cap %.0fg (%.2fg net, %+.1f%% headroom).", eg.vendorCapG, eg.capNetCeilG or 0, eg.capHeadroomNetPct or 0)
     elseif sec and sec.craftIsLive and (not sec.craftIsCooldown) and (sec.craftCostG or 0) > 0 then
@@ -4922,7 +5060,8 @@ function H.getUniverse(econOverride, nowOverride)
         ahVixSeries = ahVixSeries,
         ahVix = ahVixSeries[#ahVixSeries] or 0,
         ahVixPrev = ahVixSeries[max(1, #ahVixSeries - 1)] or 0,
-        dataMode = (liveCount >= #list or realmStats.totalTracked >= 40) and "live" or "anchored",
+        liveFlagshipCount = liveCount,
+        dataMode = (liveCount > 0 or realmStats.totalTracked > 0) and "live" or "anchored",
     }
     for i = 1, #list do
         local bVal, vVal = H.computeRealBetaAndVol(list[i], universe)
@@ -4949,9 +5088,9 @@ function H.resolveSecurity(u, tickerOrItemID)
         local liveSnap = H.getLivePriceSnapshot(id, u.econKey)
         local itemName = H.resolveItemName(id, nil)
         local sector = H.inferSectorForItem(id)
-        local vSell = (type(ns.ITEM_VENDOR_SELL) == "table" and H.safeNum(ns.ITEM_VENDOR_SELL[id], nil)) or nil
+        local vSellG = H.resolveVendorSellG(id)
         local fallbackG = (liveSnap and liveSnap.priceGold)
-            or (vSell and vSell > 0 and max(0.50, (vSell * 4.0) / 10000.0))
+            or (vSellG and vSellG > 0 and max(0.50, vSellG * 4.0))
             or 12.50
         local spec = {
             sym = H.makeSyntheticTicker(itemName, id),
@@ -5424,7 +5563,7 @@ function H.buildView1Sectors(u)
             cnt = rs.count
             curTurn = rs.turnover
             spct = rs.wChg1d or 0
-            prevTurn = curTurn / max(0.1, 1.0 + spct / 100.0)
+            prevTurn = (rs.prevTurnover and rs.prevTurnover > 0) and rs.prevTurnover or curTurn
         else
             local wChg, wSum = 0, 0
             for j = 1, #u.list do
@@ -5653,7 +5792,12 @@ function M.BuildView1Snapshot(tickerOrItemID, tfKey, opts)
             if hb.high > dayHi then dayHi = hb.high end
         end
     end
-    local avgVol30 = max(1, floor((sumV30 / max(1, cntV30)) + 0.5))
+    local isHourlyOnlyRange = (not hasDaily) and hasHourly
+    local rangeUnitVal = isHourlyOnlyRange and "H" or "D"
+    local rangeDaysVal = isHourlyOnlyRange and max(1, ceil(cntV30 / 24.0)) or cntV30
+    local rangeCountVal = cntV30
+    local rangeHoursVal = isHourlyOnlyRange and cntV30 or nil
+    local avgVol30 = max(1, floor(((sumV30 / max(1, cntV30)) * (isHourlyOnlyRange and 24.0 or 1.0)) + 0.5))
     local daySpan = max(1e-6, dayHi - dayLo)
     local dayRangePct = H.clamp(((dLast.close - dayLo) / daySpan) * 100.0, 0, 100)
     local dayOpenPosPct = H.clamp(((dayOp - dayLo) / daySpan) * 100.0, 2, 98)
@@ -5725,6 +5869,8 @@ function M.BuildView1Snapshot(tickerOrItemID, tfKey, opts)
             region = u.region,
             utcOffset = u.utcOffset,
             ahNet = u.ahNet,
+            ahCut = 1.0 - u.ahNet,
+            liveFlagshipCount = u.liveFlagshipCount,
             calendarSubtitle = u.calendarSubtitle,
             dataMode = sec.dataMode,
             updatedAt = u.now,
@@ -5737,7 +5883,10 @@ function M.BuildView1Snapshot(tickerOrItemID, tfKey, opts)
             vwapName = effVwapName,
             barCount = visCount,
             fullBarCount = #fullBars,
-            rangeDays = cntV30,
+            rangeDays = rangeDaysVal,
+            rangeUnit = rangeUnitVal,
+            rangeCount = rangeCountVal,
+            rangeHours = rangeHoursVal,
             moverSparkLabel = (movers.gainers[1] and movers.gainers[1].sparkSource) or sec.sparkSource or "24H",
         },
         indices = H.buildView1Indices(u),
@@ -5805,7 +5954,10 @@ function M.BuildView1Snapshot(tickerOrItemID, tfKey, opts)
             dayHigh = dayHi,
             dayRangePct = dayRangePct,
             dayOpenPosPct = dayOpenPosPct,
-            rangeDays = cntV30,
+            rangeDays = rangeDaysVal,
+            rangeUnit = rangeUnitVal,
+            rangeCount = rangeCountVal,
+            rangeHours = rangeHoursVal,
             range30Low = r30Lo,
             range30High = r30Hi,
             range30Pct = range30Pct,
@@ -5911,6 +6063,7 @@ function H.buildSectorSeriesOnGrid(u, sName, grid, useHourly)
     for i = 1, #u.list do
         if u.list[i].sector == sName then members[#members + 1] = u.list[i] end
     end
+    local retCap = useHourly and 0.20 or 0.35
     local series = { 100.0 }
     for g = 2, #grid do
         local k0, k1 = grid[g - 1], grid[g]
@@ -5921,7 +6074,8 @@ function H.buildSectorSeriesOnGrid(u, sName, grid, useHourly)
             local p0, p1 = mp and mp[k0], mp and mp[k1]
             if p0 and p0 > 0 and p1 and p1 > 0 then
                 local w = max(1, m.turnoverG or 1)
-                wRet = wRet + w * ((p1 - p0) / p0)
+                local r = H.clamp((p1 - p0) / p0, -retCap, retCap)
+                wRet = wRet + w * r
                 wSum = wSum + w
             end
         end
@@ -6011,51 +6165,34 @@ function H.buildView2RRG(u, showTickers)
         if #ss < minLen then minLen = #ss end
     end
 
-    -- Equal-weighted normalized 8-sector average benchmark (eliminates apples-vs-oranges macro.all skew)
+    -- Equal-log-return geometric 8-sector benchmark (keeps RS-Ratio & RS-Momentum mutually consistent around 100)
     local benchSeries = {}
     if minLen >= 4 and minLen < 1e8 then
-        for t = 1, minLen do
-            local sumNorm = 0
+        benchSeries[1] = 100.0
+        for t = 2, minLen do
+            local sumLogRet, cntRet = 0, 0
             for i = 1, nSectors do
                 local ss = secSeries[i]
-                local s0 = max(1e-6, ss[1] or 100.0)
-                sumNorm = sumNorm + 100.0 * ((ss[t] or s0) / s0)
+                local p0, p1 = ss[t - 1], ss[t]
+                if p0 and p0 > 0 and p1 and p1 > 0 then
+                    sumLogRet = sumLogRet + log(p1 / p0)
+                    cntRet = cntRet + 1
+                end
             end
-            benchSeries[t] = sumNorm / max(1, nSectors)
+            local avgLogRet = (cntRet > 0) and (sumLogRet / cntRet) or 0
+            benchSeries[t] = benchSeries[t - 1] * exp(avgLogRet)
         end
     else
         benchSeries = u.compSeries
     end
 
     local useRealm = (u.realmStats and u.realmStats.totalTracked >= 40)
-    local rawSecPts = {}
-    local maxTail = 0
-    for i = 1, nSectors do
-        local pts = H.computeRRGTrail(secSeries[i], benchSeries, 6, 2)
-        rawSecPts[i] = pts
-        if #pts > maxTail then maxTail = #pts end
-    end
-
-    -- Cross-sectional RS centering around the 8-sector mean at each trail point so sectors never all crowd LEADING
-    local shiftX = {}
-    for k = 1, maxTail do
-        local sx, cnt = 0, 0
-        for i = 1, nSectors do
-            local p = rawSecPts[i][k]
-            if p then sx = sx + p.x; cnt = cnt + 1 end
-        end
-        shiftX[k] = (cnt > 0) and ((sx / cnt) - 100.0) or 0
-    end
-
     local rrgSectors = {}
     local regimeMap = { LEADING = {}, IMPROVING = {}, WEAKENING = {}, LAGGING = {} }
     for i = 1, nSectors do
         local sName = C.SECTOR_ORDER[i]
         local sm = C.SECTOR_META[sName]
-        local pts = rawSecPts[i]
-        for k = 1, #pts do
-            pts[k].x = pts[k].x - (shiftX[k] or 0)
-        end
+        local pts = H.computeRRGTrail(secSeries[i], benchSeries, 6, 2)
         local dayChg = 0
         if useRealm and u.realmStats.sectors[sName] and u.realmStats.sectors[sName].count > 0 then
             dayChg = u.realmStats.sectors[sName].wChg1d or 0
@@ -6088,21 +6225,21 @@ function H.buildView2RRG(u, showTickers)
             local tSeries
             if useReal then
                 tSeries = H.sampleSeriesOnGrid(useHourly and m.realByHour or m.realByDay, grid)
+            else
+                tSeries = m.prices65
             end
-            tSeries = tSeries or m.prices65
-            local pts = H.computeRRGTrail(tSeries, benchSeries, 6, 2)
-            for k = 1, #pts do
-                pts[k].x = pts[k].x - (shiftX[k] or 0)
+            if type(tSeries) == "table" and #tSeries >= 4 then
+                local pts = H.computeRRGTrail(tSeries, benchSeries, 6, 2)
+                local head = pts[#pts] or { x = 100, y = 100 }
+                local startP = pts[1] or head
+                rrgTickers[#rrgTickers + 1] = {
+                    id = m.sym, label = m.sym, short = m.sym, kind = "ticker",
+                    sector = m.sector, color = kt.color, pts = pts, head = head,
+                    rsRatio = head.x, rsMom = head.y,
+                    dRS = head.x - startP.x, dMom = head.y - startP.y,
+                    quadrant = H.getQuadrant(head.x, head.y), dayChg = m.dayPct,
+                }
             end
-            local head = pts[#pts] or { x = 100, y = 100 }
-            local startP = pts[1] or head
-            rrgTickers[#rrgTickers + 1] = {
-                id = m.sym, label = m.sym, short = m.sym, kind = "ticker",
-                sector = m.sector, color = kt.color, pts = pts, head = head,
-                rsRatio = head.x, rsMom = head.y,
-                dRS = head.x - startP.x, dMom = head.y - startP.y,
-                quadrant = H.getQuadrant(head.x, head.y), dayChg = m.dayPct,
-            }
         end
     end
 
@@ -6188,6 +6325,7 @@ function H.buildView2Correlation(u, winDays, winLabel, corrMode)
         return H.round((av == av and av < 1e6) and av or 0, 1)
     end
 
+    local clusterSplits = nil
     if corrMode == "sectors" then
         for i = 1, min(corrN, #C.SECTOR_ORDER) do
             local sName = C.SECTOR_ORDER[i]
@@ -6206,15 +6344,21 @@ function H.buildView2Correlation(u, winDays, winLabel, corrMode)
             annVols[i] = calcAnnVol(rets)
             corrMeta[i] = { sym = sm.short, sector = sName, fullName = sm.fullName, color = sm.color }
         end
+        clusterSplits = { 2, 4, 6 }
     else
-        corrTkrs = C.CORR_TICKERS
-        corrN = #corrTkrs
-        for i = 1, corrN do
-            local m = u.bySym[corrTkrs[i]]
+        local baseTkrs = C.CORR_TICKERS
+        local keptIdxMap = {}
+        for i = 1, #baseTkrs do
+            local sym = baseTkrs[i]
+            local m = u.bySym[sym]
             local rets
-            if useReal and m then
-                local pSer = H.sampleSeriesOnGrid(useHourly and m.realByHour or m.realByDay, grid)
-                rets = pSer and H.seriesToLogRets(pSer, volCap) or {}
+            if useReal then
+                if m then
+                    local pSer = H.sampleSeriesOnGrid(useHourly and m.realByHour or m.realByDay, grid)
+                    rets = pSer and H.seriesToLogRets(pSer, volCap) or {}
+                else
+                    rets = {}
+                end
             else
                 local allR = (m and m.allLogRets) or {}
                 rets = {}
@@ -6222,17 +6366,42 @@ function H.buildView2Correlation(u, winDays, winLabel, corrMode)
                     rets[#rets + 1] = H.clamp(allR[k] or 0, -volCap, volCap)
                 end
             end
-            corrSeries[i] = rets
-            annVols[i] = calcAnnVol(rets)
-            corrMeta[i] = {
-                sym = (m and m.sym) or corrTkrs[i],
-                sector = (m and m.sector) or "Consumables",
-                color = (m and m.sectorColor) or { 0.5, 0.6, 0.7, 1.0 },
-            }
+            if #rets >= 2 then
+                local ni = #corrTkrs + 1
+                corrTkrs[ni] = sym
+                corrSeries[ni] = rets
+                annVols[ni] = calcAnnVol(rets)
+                corrMeta[ni] = {
+                    sym = (m and m.sym) or sym,
+                    sector = (m and m.sector) or "Consumables",
+                    color = (m and m.sectorColor) or { 0.5, 0.6, 0.7, 1.0 },
+                }
+                keptIdxMap[i] = ni
+            end
+        end
+        corrN = #corrTkrs
+        clusterSplits = {}
+        local lastSplit = 0
+        for si = 1, #C.CORR_CLUSTER_SPLITS do
+            local origSplit = C.CORR_CLUSTER_SPLITS[si]
+            local mapped = 0
+            for oi = 1, origSplit do
+                if keptIdxMap[oi] then mapped = keptIdxMap[oi] end
+            end
+            if mapped > lastSplit and mapped < corrN then
+                clusterSplits[#clusterSplits + 1] = mapped
+                lastSplit = mapped
+            end
         end
     end
 
-    local sampleT = (corrSeries[1] and #corrSeries[1]) or 0
+    local sampleT = 0
+    for i = 1, corrN do
+        local nR = (corrSeries[i] and #corrSeries[i]) or 0
+        if nR > 0 and (sampleT == 0 or nR < sampleT) then
+            sampleT = nR
+        end
+    end
     local shrinkFactor = (sampleT > 0 and sampleT < 2 * corrN) and (sampleT / (sampleT + 2.0)) or 1.0
     local corrMatrix, offDiag = {}, {}
     for i = 1, corrN do
@@ -6246,7 +6415,7 @@ function H.buildView2Correlation(u, winDays, winLabel, corrMode)
         end
     end
 
-    local eigs = H.jacobiEigenvalues(corrMatrix)
+    local eigs = (corrN >= 1) and H.jacobiEigenvalues(corrMatrix) or {}
     local eigSum = 0
     for i = 1, #eigs do eigSum = eigSum + eigs[i] end
     local pc1VarPct = eigSum > 0 and ((eigs[1] / eigSum) * 100.0) or 0
@@ -6255,7 +6424,7 @@ function H.buildView2Correlation(u, winDays, winLabel, corrMode)
         local p = eigs[i] / max(1e-9, eigSum)
         if p > 1e-9 then entropy = entropy - p * log(p) end
     end
-    local effBets = exp(entropy)
+    local effBets = (#eigs > 0) and exp(entropy) or 0
 
     local sumRho = 0
     for i = 1, #offDiag do sumRho = sumRho + offDiag[i].r end
@@ -6289,7 +6458,7 @@ function H.buildView2Correlation(u, winDays, winLabel, corrMode)
         shrinkageApplied = (sampleT > 0 and sampleT < 2 * corrN),
         tickers = corrTkrs,
         tickerMeta = corrMeta,
-        clusterSplits = corrMode == "sectors" and { 2, 4, 6 } or C.CORR_CLUSTER_SPLITS,
+        clusterSplits = clusterSplits,
         matrix = corrMatrix,
         annVols = annVols,
         eigenvalues = eigs,
@@ -6531,6 +6700,8 @@ function M.BuildView2Snapshot(corrWinKey, showTickersInRRG, opts)
             region = u.region,
             utcOffset = u.utcOffset,
             ahNet = u.ahNet,
+            ahCut = 1.0 - u.ahNet,
+            liveFlagshipCount = u.liveFlagshipCount,
             serverTimeStr = u.serverTimeStr,
             sessionTag = u.sessionTag,
             statusBadge = u.statusBadge,
@@ -6695,7 +6866,7 @@ function M.BuildDeepDiveSnapshot(tickerOrItemID, tfKey, opts)
             classic = cv, fib = fv,
             classicValid = cvValid, floorClamped = (not cvValid),
             distPct = lastC > 0 and (((cv - lastC) / lastC) * 100.0) or 0,
-            netFlipPct = lastC > 0 and H.round((((cv * C.AH_NET) - lastC) / lastC) * 100.0, 2) or 0,
+            netFlipPct = lastC > 0 and H.round((((cv * u.ahNet) - lastC) / lastC) * 100.0, 2) or 0,
             plotted = r.plotted and cvValid, color = r.color,
         }
     end
@@ -6773,6 +6944,7 @@ function M.BuildDeepDiveSnapshot(tickerOrItemID, tfKey, opts)
             region = u.region,
             utcOffset = u.utcOffset,
             ahNet = u.ahNet,
+            ahCut = 1.0 - u.ahNet,
             calendarSubtitle = u.calendarSubtitle,
             serverTimeStr = u.serverTimeStr,
             sessionTag = u.sessionTag,
@@ -7066,6 +7238,8 @@ M._top20Helpers = {
     SECTOR_ORDER = C.SECTOR_ORDER,
     SECTOR_META = C.SECTOR_META,
     resolveEconKey = H.resolveEconKey,
+    resolveAhNet = H.resolveAhNet,
+    isNeutralEcon = H.isNeutralEcon,
     realmUtcOffsetSec = H.realmUtcOffsetSec,
     nowSec = H.nowSec,
     getUniverse = H.getUniverse,

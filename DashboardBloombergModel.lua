@@ -106,11 +106,66 @@ function H.fmtDate(fmt, t)
     return val
 end
 
+function H.dayKeyToDayNum(dk)
+    if H.isSecret(dk) or type(dk) ~= "string" then return nil end
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.DayKeyToDayNum) == "function" then
+        local ok, dn = pcall(Store.DayKeyToDayNum, dk)
+        local ndn = ok and H.safeNum(dn, nil) or nil
+        if ndn ~= nil then return floor(ndn) end
+    end
+    local ys, ms, ds = dk:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    local y, m, d = tonumber(ys), tonumber(ms), tonumber(ds)
+    if not (y and m and d) or m < 1 or m > 12 or d < 1 then return nil end
+    local maxD = (m == 2) and ((y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0)) and 29 or 28)
+        or ((m == 4 or m == 6 or m == 9 or m == 11) and 30 or 31)
+    if d > maxD then return nil end
+    if m <= 2 then y = y - 1 end
+    local era = floor(y / 400)
+    local yoe = y - era * 400
+    local mp = m + (m > 2 and -3 or 9)
+    local doy = floor((153 * mp + 2) / 5) + d - 1
+    local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+end
+
+function H.dayNumToDayKey(z)
+    local n = H.safeNum(z, nil)
+    if n == nil then return nil end
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.DayNumToDayKey) == "function" then
+        local ok, dk = pcall(Store.DayNumToDayKey, floor(n))
+        if ok and not H.isSecret(dk) and type(dk) == "string" and #dk == 10 then
+            return dk
+        end
+    end
+    local zz = floor(n) + 719468
+    local era = floor(zz / 146097)
+    local doe = zz - era * 146097
+    local yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365)
+    local y = yoe + era * 400
+    local doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100))
+    local mp = floor((5 * doy + 2) / 153)
+    local d = doy - floor((153 * mp + 2) / 5) + 1
+    local m = mp + (mp < 10 and 3 or -9)
+    if m <= 2 then y = y + 1 end
+    return format("%04d-%02d-%02d", y, m, d)
+end
+
+function H.shiftDayKey(dayKey, deltaDays)
+    local dn = H.dayKeyToDayNum(dayKey)
+    local delta = H.safeNum(deltaDays, 0) or 0
+    if dn ~= nil then
+        return H.dayNumToDayKey(dn + floor(delta)) or dayKey
+    end
+    return dayKey
+end
+
 function H.dayKeyFromSec(t)
     local Store = ns.Analytics and ns.Analytics.Store
     if Store and type(Store.DayKey) == "function" then
         local ok, k = pcall(Store.DayKey, t)
-        if ok and type(k) == "string" and #k == 10 then return k end
+        if ok and not H.isSecret(k) and type(k) == "string" and #k == 10 then return k end
     end
     local s = H.fmtDate("%Y-%m-%d", t)
     return (type(s) == "string" and #s == 10) and s or "1970-01-01"
@@ -125,34 +180,67 @@ function H.hourFromSec(t)
     return H.clamp(floor(h or 0), 0, 23)
 end
 
-function H.formatCopper(copper, signed)
-    if ns.DashboardBrief and type(ns.DashboardBrief.FormatCopper) == "function" then
-        local ok, s = pcall(ns.DashboardBrief.FormatCopper, copper, signed, "overview_goblintv")
-        if ok and type(s) == "string" and s ~= "" then return s end
+function H.formatThousandsInt(n)
+    local v = H.safeNum(n, 0) or 0
+    local av = floor(abs(v) + 0.5)
+    local s = tostring(av)
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+    return (v < 0 and av > 0) and ("-" .. out) or out
+end
+
+function H.formatPct(pct)
+    local n = H.safeNum(pct, nil)
+    if n == nil then return "0.0%" end
+    local r = floor(abs(n) * 10 + 0.5)
+    if r == 0 then return "0.0%" end
+    if n > 0 then return format("+%.1f%%", r / 10) end
+    return format("-%.1f%%", r / 10)
+end
+
+function H.formatCopper(copper, signed, marketDir)
+    local T = ns.Theme
+    if T and type(T.HasEffectiveCurrencyOverride) == "function" and T.HasEffectiveCurrencyOverride("overview_goblintv")
+        and type(T.FormatCurrency) == "function" then
+        local ok, s = pcall(T.FormatCurrency, copper, { section = "overview_goblintv", signed = signed, marketDir = marketDir })
+        if ok and not H.isSecret(s) and type(s) == "string" and s ~= "" then return s end
     end
     local v = H.safeNum(copper, 0) or 0
-    local neg = v < 0
     local av = floor(abs(v) + 0.5)
-    local g = floor(av / 10000)
-    local s = floor((av % 10000) / 100)
-    local c = av % 100
+    local neg = (v < 0 and av > 0)
     local prefix = neg and "-" or ((signed and av > 0) and "+" or "")
-    if g >= 1000 then
-        return format("%s%dg", prefix, g)
-    elseif g > 0 then
-        if s > 0 then
-            return format("%s%dg %ds", prefix, g, s)
+    if av >= 10000000 then
+        local rg = floor(av / 10000 + 0.5)
+        return format("%s%sg", prefix, H.formatThousandsInt(rg))
+    elseif av >= 10000 then
+        local totS = floor(av / 100 + 0.5)
+        local rg = floor(totS / 100)
+        local rs = totS % 100
+        if rg >= 1000 then
+            local rg2 = floor(av / 10000 + 0.5)
+            return format("%s%sg", prefix, H.formatThousandsInt(rg2))
         end
-        return format("%s%dg", prefix, g)
-    elseif s > 0 then
-        if c > 0 and s < 10 then
+        if rs > 0 then
+            return format("%s%dg %ds", prefix, rg, rs)
+        end
+        return format("%s%dg", prefix, rg)
+    elseif av >= 1000 then
+        local totS = floor(av / 100 + 0.5)
+        if totS >= 100 then
+            return format("%s1g", prefix)
+        end
+        return format("%s%ds", prefix, totS)
+    elseif av >= 100 then
+        local s = floor(av / 100)
+        local c = av % 100
+        if c > 0 then
             return format("%s%ds %dc", prefix, s, c)
         end
         return format("%s%ds", prefix, s)
     end
-    return format("%s%dc", prefix, c)
+    return format("%s%dc", prefix, av)
 end
 Model.FormatCopper = H.formatCopper
+Model.FormatPct = H.formatPct
 
 function H.isPlaceholderEconKey(s)
     if H.isSecret(s) or type(s) ~= "string" or s == "" then return true end
@@ -225,6 +313,65 @@ function H.resolveEconKey(override)
     return H.canonicalizeEconKey("Normal-Horde") or "Normal-Horde"
 end
 Model.ResolveEconKey = H.resolveEconKey
+
+function H.isNeutralEconKey(econKey)
+    local s = H.safeStr(econKey)
+    if not s then return false end
+    local lo = s:lower()
+    return lo == "neutral" or lo:sub(-8) == ":neutral" or lo:sub(-8) == "-neutral"
+end
+
+function H.isActiveEconomy(econKey)
+    local target = H.safeStr(econKey)
+    if not target then return true end
+    local tLo = target:lower()
+    if type(ns.DetectActiveEconomy) == "function" then
+        local ok, ak = pcall(ns.DetectActiveEconomy)
+        if ok and not H.isPlaceholderEconKey(ak) then
+            return ak:lower() == tLo
+        end
+    end
+    if type(ns.CurrentEconomyInfo) == "function" then
+        local ok, info = pcall(ns.CurrentEconomyInfo)
+        if ok and type(info) == "table" and not H.isSecret(info) then
+            local ak = H.safeStr(info.effectiveKey) or H.safeStr(info.key)
+            if ak and ak:lower() == tLo then
+                return info.isActive ~= false
+            end
+            if ak then return false end
+        end
+    end
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.CurrentCharAndEcon) == "function" then
+        local ok, _, ak = pcall(Store.CurrentCharAndEcon)
+        if ok and not H.isPlaceholderEconKey(ak) then
+            return ak:lower() == tLo
+        end
+    end
+    return true
+end
+
+function H.getAHCutSettings(econKey)
+    local db = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+    local applyCut = not (db and not H.isSecret(db.applyAHCut) and db.applyAHCut == false)
+    local isNeutral = H.isNeutralEconKey(econKey)
+    local cutRate = isNeutral and 0.15 or 0.05
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, dc = pcall(ns.GetDynamicAHCut, econKey)
+        local ndc = ok and H.safeNum(dc, nil) or nil
+        if ndc ~= nil and ndc >= 0 and ndc < 0.99 then
+            if isNeutral and ndc < 0.149 then
+                cutRate = 0.15
+            else
+                cutRate = ndc
+            end
+        end
+    end
+    local effectiveCut = applyCut and cutRate or 0
+    local netMult = 1 - effectiveCut
+    return applyCut, cutRate, effectiveCut, netMult
+end
+Model.GetAHCutSettings = H.getAHCutSettings
 
 function H.normalizeRange(rangeKey)
     if type(rangeKey) == "string" and C.RANGE_DAYS[rangeKey] then
@@ -428,7 +575,8 @@ end
 function H.getMarketPrice(itemID, econKey, priceBank)
     local id = H.posInt(itemID)
     if not id then return nil, nil end
-    if type(ns.GetCanonicalItemPrice) == "function" then
+    local hasCanon = (type(ns.GetCanonicalItemPrice) == "function")
+    if hasCanon then
         local ok, can = pcall(ns.GetCanonicalItemPrice, id, econKey)
         if ok and type(can) == "table" then
             local np = H.safeNum(can.price, nil)
@@ -440,11 +588,24 @@ function H.getMarketPrice(itemID, econKey, priceBank)
             end
         end
     end
-    if type(ns.GetItemMarketPrice) == "function" then
-        local ok, p, src = pcall(ns.GetItemMarketPrice, id)
-        local np = ok and H.safeNum(p, nil) or nil
-        if np and np > 0 then
-            return floor(np + 0.5), type(src) == "string" and src or "Market"
+    if H.isActiveEconomy(econKey) then
+        if type(ns.GetItemMarketPrice) == "function" then
+            local ok, p, src = pcall(ns.GetItemMarketPrice, id, econKey)
+            local np = ok and H.safeNum(p, nil) or nil
+            if np and np > 0 then
+                return floor(np + 0.5), type(src) == "string" and src or "Market"
+            end
+        end
+    elseif not hasCanon and type(econKey) == "string" then
+        local db = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+        local ahp = db and not H.isSecret(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices or nil
+        local pool = ahp and not H.isSecret(ahp[econKey]) and type(ahp[econKey]) == "table" and ahp[econKey] or nil
+        local rec = pool and not H.isSecret(pool[id]) and type(pool[id]) == "table" and pool[id] or nil
+        if rec and rec.absent ~= true then
+            local np = H.safeNum(rec.price, nil)
+            if np and np > 0 then
+                return floor(np + 0.5), "AH Scan"
+            end
         end
     end
     return nil, nil
@@ -453,20 +614,39 @@ end
 function H.getListedQty(itemID, econKey)
     local id = H.posInt(itemID)
     if not id then return 0 end
-    if type(ns.GetCanonicalItemPrice) == "function" then
+    local hasCanon = (type(ns.GetCanonicalItemPrice) == "function")
+    if hasCanon then
         local ok, can = pcall(ns.GetCanonicalItemPrice, id, econKey)
-        if ok and type(can) == "table" and can.listed ~= nil then
-            local nq = H.safeNum(can.listed, nil)
+        if ok and type(can) == "table" then
+            if can.listed ~= nil then
+                local nq = H.safeNum(can.listed, nil)
+                if nq and nq >= 0 then
+                    return floor(nq + 0.5)
+                end
+            end
+            if can.isAbsent then
+                return 0
+            end
+        end
+    end
+    if H.isActiveEconomy(econKey) then
+        if type(ns.GetNumListed) == "function" then
+            local ok, q = pcall(ns.GetNumListed, id, econKey)
+            local nq = ok and H.safeNum(q, nil) or nil
             if nq and nq >= 0 then
                 return floor(nq + 0.5)
             end
         end
-    end
-    if type(ns.GetNumListed) == "function" then
-        local ok, q = pcall(ns.GetNumListed, id)
-        local nq = ok and H.safeNum(q, nil) or nil
-        if nq and nq >= 0 then
-            return floor(nq + 0.5)
+    elseif not hasCanon and type(econKey) == "string" then
+        local db = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+        local ahp = db and not H.isSecret(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices or nil
+        local pool = ahp and not H.isSecret(ahp[econKey]) and type(ahp[econKey]) == "table" and ahp[econKey] or nil
+        local rec = pool and not H.isSecret(pool[id]) and type(pool[id]) == "table" and pool[id] or nil
+        if rec and rec.absent ~= true then
+            local nq = H.safeNum(rec.qty, nil)
+            if nq and nq >= 0 then
+                return floor(nq + 0.5)
+            end
         end
     end
     return 0
@@ -475,15 +655,40 @@ end
 function H.getReagentUnitCost(rgID, econKey, priceBank)
     local id = H.posInt(rgID)
     if not id then return nil, nil, false end
-    if type(ns.GetReagentUnitCost) == "function" then
-        local ok, cost, src, isVendor = pcall(ns.GetReagentUnitCost, id)
-        local nc = ok and H.safeNum(cost, nil) or nil
-        if nc and nc > 0 then
-            return floor(nc + 0.5), src, isVendor == true
+    if H.isActiveEconomy(econKey) then
+        if type(ns.GetReagentUnitCost) == "function" then
+            local ok, cost, src, isVendor = pcall(ns.GetReagentUnitCost, id, econKey)
+            local nc = ok and H.safeNum(cost, nil) or nil
+            if nc and nc > 0 then
+                return floor(nc + 0.5), src, isVendor == true
+            end
         end
+        local p, src = H.getMarketPrice(id, econKey, priceBank)
+        return p, src, false
     end
-    local p, src = H.getMarketPrice(id, econKey, priceBank)
-    return p, src, false
+    -- Cross-economy safe path: compare vendor buy price vs econKey-scoped market price without touching active-econ eval cache
+    local vendorPrice = nil
+    local staticVendor = (type(ns.VENDOR_REAGENTS) == "table") and ns.VENDOR_REAGENTS[id] or nil
+    if type(ns.GetVendorBuyPrice) == "function" then
+        local okV, vp = pcall(ns.GetVendorBuyPrice, id, staticVendor, false)
+        local nvp = okV and H.safeNum(vp, nil) or nil
+        if nvp and nvp > 0 then
+            vendorPrice = floor(nvp + 0.5)
+        end
+    elseif staticVendor then
+        local nsv = H.safeNum(staticVendor, nil)
+        if nsv and nsv > 0 then vendorPrice = floor(nsv + 0.5) end
+    end
+    local ahPrice, ahSrc = H.getMarketPrice(id, econKey, priceBank)
+    if vendorPrice and ahPrice then
+        if vendorPrice <= ahPrice then
+            return vendorPrice, "Vendor", true
+        end
+        return ahPrice, ahSrc, false
+    elseif vendorPrice then
+        return vendorPrice, "Vendor", true
+    end
+    return ahPrice, ahSrc, false
 end
 
 function H.isWatchedStock(key, itemID, spellID)
@@ -515,14 +720,139 @@ end
 
 Model.IsWatchedStock = H.isWatchedStock
 
-function H.formatHeatmapSlot(slot)
+local reagentSetRef = nil
+local reagentSetCount = -1
+local reagentSetMap = nil
+
+local function addRecipeReagentsToSet(set, r)
+    local rgs = type(r) == "table" and r.reagents or nil
+    if type(rgs) == "table" then
+        for j = 1, #rgs do
+            local rg = rgs[j]
+            local rid = type(rg) == "table" and H.posInt(rg.itemID or rg[1]) or nil
+            if rid then set[rid] = true end
+        end
+    end
+end
+
+local function getRecipeReagentSet()
+    local byOut = ns.RECIPES_BY_OUTPUT
+    if type(byOut) == "table" and next(byOut) ~= nil then
+        if reagentSetMap and reagentSetRef == byOut then
+            return reagentSetMap
+        end
+        local set = {}
+        for _, entry in pairs(byOut) do
+            if type(entry) == "table" then
+                if entry.reagents or entry.spellID or entry.outputItemID then
+                    addRecipeReagentsToSet(set, entry)
+                else
+                    for i = 1, #entry do
+                        addRecipeReagentsToSet(set, entry[i])
+                    end
+                end
+            end
+        end
+        reagentSetRef = byOut
+        reagentSetCount = -1
+        reagentSetMap = set
+        return set
+    end
+    local recs = ns.RECIPES
+    if type(recs) ~= "table" then return nil end
+    local n = #recs
+    if reagentSetMap and reagentSetRef == recs and reagentSetCount == n then
+        return reagentSetMap
+    end
+    local set = {}
+    for i = 1, n do
+        addRecipeReagentsToSet(set, recs[i])
+    end
+    reagentSetRef = recs
+    reagentSetCount = n
+    reagentSetMap = set
+    return set
+end
+
+function H.isReagentOrTradeGood(itemID)
+    local id = H.posInt(itemID)
+    if not id then return false end
+    if type(ns.VENDOR_REAGENTS) == "table" and ns.VENDOR_REAGENTS[id] ~= nil then
+        return true
+    end
+    if type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" then
+        local cls = H.safeNum(ns.ITEMS[id].classID, nil)
+        if cls == 7 or cls == 5 then return true end
+    end
+    local rset = getRecipeReagentSet()
+    if rset and rset[id] then return true end
+    local instFn = (_G.C_Item and type(_G.C_Item.GetItemInfoInstant) == "function" and _G.C_Item.GetItemInfoInstant)
+        or (type(_G.GetItemInfoInstant) == "function" and _G.GetItemInfoInstant)
+        or nil
+    if instFn then
+        local ok, _, _, _, _, _, cls = pcall(instFn, id)
+        local nCls = ok and H.safeNum(cls, nil) or nil
+        if nCls == 7 or nCls == 5 then return true end
+    end
+    return false
+end
+
+function H.formatHeatmapSlot(slot, hm, stripSlot)
     if type(slot) ~= "table" then return "--" end
-    local dow = H.posInt(slot.dow)
     local hr = H.safeNum(slot.hour, nil)
     local price = H.safeNum(slot.avgPrice, nil) or H.safeNum(slot.minPrice, nil)
-    if not dow or not hr or not price or price <= 0 then return "--" end
-    local dayName = C.DOW_NAMES[dow] or "Day"
+    if not hr or not price or price <= 0 then return "--" end
+    local dow = H.posInt(slot.dow)
+    local isWeekdayLess = false
+    if slot.isSyntheticDow == true or slot.hasDow == false or slot.is24hFallback == true then
+        isWeekdayLess = true
+    elseif slot.hasDow == true or slot.isHeaderSlot == true or slot.isSyntheticDow == false then
+        isWeekdayLess = (dow == nil)
+    elseif dow == nil then
+        isWeekdayLess = true
+    elseif type(hm) == "table" and hm.is24hFallback == true then
+        local sDow = type(stripSlot) == "table" and H.posInt(stripSlot.dow) or nil
+        local sHr = type(stripSlot) == "table" and H.safeNum(stripSlot.hour, nil) or nil
+        local hasHeaderDow = (sDow ~= nil and sDow == dow and (sHr == nil or floor(sHr) == floor(hr)))
+        if not hasHeaderDow and dow == 1 then
+            isWeekdayLess = true
+        end
+    end
+    local dayName = isWeekdayLess and "Daily" or (dow and C.DOW_NAMES[dow]) or "Daily"
     return format("%s %02d:00 (%s)", dayName, H.clamp(floor(hr), 0, 23), H.formatCopper(price))
+end
+Model.FormatHeatmapSlot = H.formatHeatmapSlot
+
+function H.resolveSnapshotHour(ts, tzSpec)
+    if ns.Pricing and type(ns.Pricing.ResolveDowHour) == "function" then
+        local ok, _, hr = pcall(ns.Pricing.ResolveDowHour, ts, tzSpec)
+        local nh = ok and H.safeNum(hr, nil) or nil
+        if nh ~= nil then
+            return H.clamp(floor(nh), 0, 23)
+        end
+    end
+    return H.hourFromSec(ts)
+end
+
+function H.hasEconHist7dMemo(memo, econKey)
+    if type(memo) == "table" and memo.hasEconHist7d ~= nil then
+        return memo.hasEconHist7d == true
+    end
+    local has7d = false
+    if ns.Pricing then
+        if type(ns.Pricing.HasSnapshotHist7d) == "function" then
+            local ok, res = pcall(ns.Pricing.HasSnapshotHist7d, econKey)
+            if ok and res == true then has7d = true end
+        end
+        if not has7d and type(ns.Pricing.GetSnapshotMeta) == "function" then
+            local ok, meta = pcall(ns.Pricing.GetSnapshotMeta, econKey, true)
+            if ok and type(meta) == "table" and (H.safeNum(meta.hist7dCount, 0) or 0) > 0 then
+                has7d = true
+            end
+        end
+    end
+    if type(memo) == "table" then memo.hasEconHist7d = has7d end
+    return has7d
 end
 
 function H.getHeatmapMemo(memo, itemID, econKey)
@@ -598,6 +928,9 @@ function Model.InvalidateCache()
     fallbackByOutputRef = nil
     fallbackByOutputCount = -1
     fallbackByOutputMap = nil
+    reagentSetRef = nil
+    reagentSetCount = -1
+    reagentSetMap = nil
 end
 
 function H.computeLedgerActivity(econKey, now)
@@ -612,9 +945,10 @@ function H.computeLedgerActivity(econKey, now)
         return CACHE.ledger.data
     end
 
-    local fromDay30 = H.dayKeyFromSec(now - 29 * 86400)
+    local fromDay30 = H.shiftDayKey(todayKey, -29)
     local craftBySpell = {}
     local craftByItem = {}
+    local craftByItemNoSpell = {}
     local sellByItem = {}
     local buyByItem = {}
 
@@ -625,83 +959,115 @@ function H.computeLedgerActivity(econKey, now)
                 if type(r) == "table" and H.matchesEcon(r.econ, r.char, econKey, Store) then
                     local rType = r.type
                     local e = type(r.extra) == "table" and r.extra or nil
-                    local qty = max(1, H.safeNum(r.qty, 1) or 1)
+                    local rawQty = H.safeNum(r.qty, nil)
+                    local qty = max(1, rawQty or 1)
                     local ts = H.safeNum(r.time, 0) or 0
                     local oid = H.posInt(r.itemID)
                     local rName = (e and type(e.name) == "string" and e.name ~= "" and not H.isSecret(e.name)) and e.name or nil
 
                     if rType == "CRAFT" then
-                        local sp = e and H.posInt(e.spellID) or nil
-                        local cost = H.safeNum(r.cogs, nil)
-                        if not cost or cost <= 0 then
-                            cost = e and H.safeNum(e.reagentCost, nil) or nil
-                        end
-                        if not cost or cost <= 0 then
-                            local ec = e and H.safeNum(e.craftCost, nil) or nil
-                            if ec and ec > 0 then cost = ec * qty end
-                        end
-                        if not cost or cost <= 0 then
-                            local tot = H.safeNum(r.total, nil)
-                            if tot and tot ~= 0 then cost = abs(tot) end
-                        end
-                        if not cost or cost <= 0 then
-                            local u = H.safeNum(r.unit, nil)
-                            if u and u > 0 then cost = u * qty end
-                        end
-                        local hasCost = (cost ~= nil and cost > 0)
+                        local isNonCashCraft = (e and e.nonCash == true)
+                        local isNonItemService = (oid == nil and e and e.serviceSpell ~= nil)
+                        local isZeroNonItem = (oid == nil and rawQty ~= nil and rawQty <= 0)
+                        local rawSvcGrp = e and e.serviceGroup
+                        local hasServiceGroup = (rawSvcGrp ~= nil and not H.isSecret(rawSvcGrp))
+                            and ((type(rawSvcGrp) == "string" and rawSvcGrp ~= "") or (type(rawSvcGrp) == "number" and rawSvcGrp ~= 0))
+                        if not isNonCashCraft and not isNonItemService and not isZeroNonItem and not hasServiceGroup then
+                            local sp = e and H.posInt(e.spellID) or nil
+                            local cost = H.safeNum(r.cogs, nil)
+                            if not cost or cost <= 0 then
+                                cost = e and H.safeNum(e.reagentCost, nil) or nil
+                            end
+                            if not cost or cost <= 0 then
+                                local ec = e and H.safeNum(e.craftCost, nil) or nil
+                                if ec and ec > 0 then cost = ec * qty end
+                            end
+                            if not cost or cost <= 0 then
+                                local tot = H.safeNum(r.total, nil)
+                                if tot and tot ~= 0 then cost = abs(tot) end
+                            end
+                            if not cost or cost <= 0 then
+                                local u = H.safeNum(r.unit, nil)
+                                if u and u > 0 then cost = u * qty end
+                            end
+                            local hasCost = (cost ~= nil and cost > 0)
 
-                        if sp then
-                            local rec = craftBySpell[sp]
-                            if not rec then
-                                rec = {
-                                    spellID = sp,
-                                    itemID = oid,
-                                    name = rName,
-                                    craftCount = 0,
-                                    craftCostSum = 0,
-                                    craftCostQty = 0,
-                                    lastTime = 0,
-                                }
-                                craftBySpell[sp] = rec
+                            if sp then
+                                local rec = craftBySpell[sp]
+                                if not rec then
+                                    rec = {
+                                        spellID = sp,
+                                        itemID = oid,
+                                        name = rName,
+                                        craftCount = 0,
+                                        craftCostSum = 0,
+                                        craftCostQty = 0,
+                                        lastTime = 0,
+                                    }
+                                    craftBySpell[sp] = rec
+                                end
+                                rec.craftCount = rec.craftCount + qty
+                                if hasCost then
+                                    rec.craftCostSum = rec.craftCostSum + cost
+                                    rec.craftCostQty = rec.craftCostQty + qty
+                                end
+                                if oid and not rec.itemID then rec.itemID = oid end
+                                if rName and not rec.name then rec.name = rName end
+                                if ts > rec.lastTime then rec.lastTime = ts end
                             end
-                            rec.craftCount = rec.craftCount + qty
-                            if hasCost then
-                                rec.craftCostSum = rec.craftCostSum + cost
-                                rec.craftCostQty = rec.craftCostQty + qty
-                            end
-                            if oid and not rec.itemID then rec.itemID = oid end
-                            if rName and not rec.name then rec.name = rName end
-                            if ts > rec.lastTime then rec.lastTime = ts end
-                        end
 
-                        if oid then
-                            local rec = craftByItem[oid]
-                            if not rec then
-                                rec = {
-                                    itemID = oid,
-                                    spellID = sp,
-                                    name = rName,
-                                    craftCount = 0,
-                                    craftCostSum = 0,
-                                    craftCostQty = 0,
-                                    lastTime = 0,
-                                }
-                                craftByItem[oid] = rec
+                            if oid then
+                                local rec = craftByItem[oid]
+                                if not rec then
+                                    rec = {
+                                        itemID = oid,
+                                        spellID = sp,
+                                        name = rName,
+                                        craftCount = 0,
+                                        craftCostSum = 0,
+                                        craftCostQty = 0,
+                                        lastTime = 0,
+                                    }
+                                    craftByItem[oid] = rec
+                                end
+                                rec.craftCount = rec.craftCount + qty
+                                if hasCost then
+                                    rec.craftCostSum = rec.craftCostSum + cost
+                                    rec.craftCostQty = rec.craftCostQty + qty
+                                end
+                                if sp and not rec.spellID then rec.spellID = sp end
+                                if rName and not rec.name then rec.name = rName end
+                                if ts > rec.lastTime then rec.lastTime = ts end
+
+                                if not sp then
+                                    local nrec = craftByItemNoSpell[oid]
+                                    if not nrec then
+                                        nrec = {
+                                            itemID = oid,
+                                            name = rName,
+                                            craftCount = 0,
+                                            craftCostSum = 0,
+                                            craftCostQty = 0,
+                                            lastTime = 0,
+                                        }
+                                        craftByItemNoSpell[oid] = nrec
+                                    end
+                                    nrec.craftCount = nrec.craftCount + qty
+                                    if hasCost then
+                                        nrec.craftCostSum = nrec.craftCostSum + cost
+                                        nrec.craftCostQty = nrec.craftCostQty + qty
+                                    end
+                                    if rName and not nrec.name then nrec.name = rName end
+                                    if ts > nrec.lastTime then nrec.lastTime = ts end
+                                end
                             end
-                            rec.craftCount = rec.craftCount + qty
-                            if hasCost then
-                                rec.craftCostSum = rec.craftCostSum + cost
-                                rec.craftCostQty = rec.craftCostQty + qty
-                            end
-                            if sp and not rec.spellID then rec.spellID = sp end
-                            if rName and not rec.name then rec.name = rName end
-                            if ts > rec.lastTime then rec.lastTime = ts end
                         end
 
                     elseif rType == "AH_SELL" and oid then
                         local fee = (e and H.safeNum(e.fee, 0)) or 0
+                        local depRet = (e and H.safeNum(e.depositReturned, 0)) or 0
                         local net = H.safeNum(r.total, 0) or 0
-                        local gross = (e and H.safeNum(e.gross, nil)) or max(0, net + fee)
+                        local gross = (e and H.safeNum(e.gross, nil)) or max(0, (net - depRet) + fee)
                         local cogs = H.safeNum(r.cogs, 0) or 0
                         local profit = (gross - fee) - cogs
 
@@ -783,6 +1149,11 @@ function H.computeLedgerActivity(econKey, now)
             rec.ledgerAvgCraftCost = floor(rec.craftCostSum / rec.craftCostQty + 0.5)
         end
     end
+    for _, rec in pairs(craftByItemNoSpell) do
+        if rec.craftCostQty > 0 then
+            rec.ledgerAvgCraftCost = floor(rec.craftCostSum / rec.craftCostQty + 0.5)
+        end
+    end
     for _, rec in pairs(sellByItem) do
         if rec.sellCogsQty > 0 then
             rec.ledgerAvgSellCogs = floor(rec.sellCogsSum / rec.sellCogsQty + 0.5)
@@ -794,6 +1165,7 @@ function H.computeLedgerActivity(econKey, now)
         fromDay30 = fromDay30,
         craftBySpell = craftBySpell,
         craftByItem = craftByItem,
+        craftByItemNoSpell = craftByItemNoSpell,
         sellByItem = sellByItem,
         buyByItem = buyByItem,
     }
@@ -814,19 +1186,25 @@ function H.getAHSalesSummary(econKey, rangeKey, now)
         end
     end
     local todayKey = H.dayKeyFromSec(now)
-    local yesterdayKey = H.dayKeyFromSec(now - 86400)
+    local yesterdayKey = H.shiftDayKey(todayKey, -1)
     local curHourFloor = floor(now / 3600) * 3600
     local start24h = curHourFloor - 23 * 3600
     local numDays = C.RANGE_DAYS[rangeKey] or 7
     local hourlyBars, dailyBars = {}, {}
+    local seenHourly = {}
     for i = 1, 24 do
         local ts = start24h + (i - 1) * 3600
         local lbl = format("%02d:00", H.hourFromSec(ts))
-        hourlyBars[i] = { day = H.dayKeyFromSec(ts) .. " " .. lbl, label = lbl, value = 0, sortKey = ts }
+        local baseDay = H.dayKeyFromSec(ts) .. " " .. lbl
+        local seenN = (seenHourly[baseDay] or 0) + 1
+        seenHourly[baseDay] = seenN
+        local uniqDay = (seenN > 1) and format("%s #%d", baseDay, seenN) or baseDay
+        local dispLbl = (seenN > 1) and format("%s #%d", lbl, seenN) or lbl
+        hourlyBars[i] = { day = uniqDay, label = dispLbl, value = 0, sortKey = ts, h = floor(ts / 3600) }
     end
     for dOff = numDays - 1, 0, -1 do
-        local dk = H.dayKeyFromSec(now - dOff * 86400)
-        dailyBars[#dailyBars + 1] = { day = dk, label = dk:sub(6), value = 0 }
+        local dk = H.shiftDayKey(todayKey, -dOff)
+        dailyBars[#dailyBars + 1] = { day = dk, d = H.dayKeyToDayNum(dk), label = dk:sub(6), value = 0 }
     end
     return {
         rangeKey = rangeKey,
@@ -886,7 +1264,7 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
     local sKey = sCache and (tostring(id) .. "|" .. tostring(rangeKey)) or nil
     if sKey then
         local hit = sCache[sKey]
-        if hit and hit.ahPrice == ahPrice and (not curVol or curVol <= 0 or hit.curVol == curVol) then
+        if hit and hit.ahPrice == ahPrice and (curVol == nil or hit.curVol == curVol) then
             return hit.points, hit.baseline, hit.hi, hit.lo, hit.avgVol, hit.source
         end
     end
@@ -895,8 +1273,47 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
     local curDay = floor(now / 86400)
     local curHour = floor(now / 3600)
     local startHour = curHour - 23
+    local snapSuppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
 
     if rangeKey == "24h" then
+        local db = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+        local MS = ns.MarketScan
+        local openByHour, minByHour, maxByHour, earliestByHour = {}, {}, {}, {}
+        local function trackHourObs(ts, p)
+            if not ts or ts < startHour * 3600 or ts > now or not p or p <= 0 then return end
+            local hr = floor(ts / 3600)
+            local fp = floor(p + 0.5)
+            if not earliestByHour[hr] or ts < earliestByHour[hr] then
+                earliestByHour[hr] = ts
+                openByHour[hr] = fp
+            end
+            minByHour[hr] = minByHour[hr] and min(minByHour[hr], fp) or fp
+            maxByHour[hr] = maxByHour[hr] and max(maxByHour[hr], fp) or fp
+        end
+        if db and MS then
+            if type(db.ahSnapshots) == "table" and type(db.ahSnapshots[econKey]) == "table"
+                and type(MS.ReadSnapshots) == "function" then
+                local okS, flat = pcall(MS.ReadSnapshots, db.ahSnapshots[econKey][id])
+                if okS and type(flat) == "table" and #flat >= 3 then
+                    for k = 1, #flat - 2, 3 do
+                        trackHourObs(H.safeNum(flat[k], nil), H.safeNum(flat[k + 1], nil))
+                    end
+                end
+            end
+            if type(db.ahHistory) == "table" and type(db.ahHistory[econKey]) == "table"
+                and type(MS.ReadHistory) == "function" then
+                local okH, ring = pcall(MS.ReadHistory, db.ahHistory[econKey][id])
+                if okH and type(ring) == "table" then
+                    for k = 1, #ring do
+                        local r = ring[k]
+                        if type(r) == "table" then
+                            trackHourObs(H.safeNum(r.t, nil), H.safeNum(r.p, nil))
+                        end
+                    end
+                end
+            end
+        end
+
         local tr24 = H.getTrend24Memo(memo, id, econKey, now)
         if tr24 and type(tr24.points) == "table" and #tr24.points > 0 then
             source = tr24.source or "ahSnapshots"
@@ -906,21 +1323,28 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
                     local val = H.safeNum(pt.price, nil) or H.safeNum(pt.observedPrice, nil)
                     if val and val > 0 then
                         local ts = H.safeNum(pt.at, nil) or (H.safeNum(pt.h, nil) and pt.h * 3600) or now
+                        local hr = H.safeNum(pt.h, nil) or floor(ts / 3600)
                         local qty = H.safeNum(pt.qty, 0) or 0
+                        local pOpen = H.safeNum(pt.open, nil)
+                        local pMin = H.safeNum(pt.minP, nil)
+                        local pMax = H.safeNum(pt.maxP, nil)
                         points[#points + 1] = {
                             label = format("%02d:00", H.hourFromSec(ts)),
                             value = floor(val + 0.5),
                             volume = max(0, floor(qty + 0.5)),
+                            open = (pOpen and pOpen > 0) and floor(pOpen + 0.5) or openByHour[hr],
+                            minP = (pMin and pMin > 0) and floor(pMin + 0.5) or minByHour[hr],
+                            maxP = (pMax and pMax > 0) and floor(pMax + 0.5) or maxByHour[hr],
                             ts = ts,
-                            h = H.safeNum(pt.h, nil) or floor(ts / 3600),
-                            fromSnapshot = (tr24.source == "snapshot"),
+                            h = hr,
+                            fromSnapshot = (tr24.source == "snapshot") or (pt.source == "snapshot"),
                         }
                     end
                 end
             end
         end
 
-        if #points == 0 then
+        if #points == 0 and not snapSuppressed then
             local strip = H.getHeatStripMemo(memo, id, econKey)
             local hm = (not strip or type(strip.hourly) ~= "table") and H.getHeatmapMemo(memo, id, econKey) or nil
             if strip and type(strip.hourly) == "table" then
@@ -928,11 +1352,11 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
                 local defQty = max(0, floor((H.safeNum(strip.avgQty, 0) or 0) + 0.5))
                 for h = startHour, curHour do
                     local ts = min(now, h * 3600)
-                    local clk = H.hourFromSec(ts)
-                    local p = H.safeNum(strip.hourly[clk], nil)
+                    local lookupHr = H.resolveSnapshotHour(ts, strip)
+                    local p = H.safeNum(strip.hourly[lookupHr], nil)
                     if p and p > 0 then
                         points[#points + 1] = {
-                            label = format("%02d:00", clk),
+                            label = format("%02d:00", H.hourFromSec(ts)),
                             value = floor(p + 0.5),
                             volume = defQty,
                             ts = ts,
@@ -941,17 +1365,17 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
                         }
                     end
                 end
-            elseif hm and type(hm.hourly) == "table" then
+            elseif hm and type(hm.hourly) == "table" and hm.fallbackKind ~= "live_snapshots" then
                 source = "snapshot"
                 for h = startHour, curHour do
                     local ts = min(now, h * 3600)
-                    local clk = H.hourFromSec(ts)
-                    local hRec = hm.hourly[clk]
+                    local lookupHr = H.resolveSnapshotHour(ts, hm)
+                    local hRec = hm.hourly[lookupHr]
                     local p = type(hRec) == "table" and H.safeNum(hRec.avgPrice, nil) or nil
                     if p and p > 0 then
                         local q = max(0, floor((H.safeNum(hRec.avgQty, 0) or 0) + 0.5))
                         points[#points + 1] = {
-                            label = format("%02d:00", clk),
+                            label = format("%02d:00", H.hourFromSec(ts)),
                             value = floor(p + 0.5),
                             volume = q,
                             ts = ts,
@@ -964,31 +1388,67 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
         end
 
         if #points == 0 then
-            local db = _G.MerchantMasterDB
-            local MS = ns.MarketScan
-            if type(db) == "table" and type(db.ahHistory) == "table"
+            if db and type(db.ahHistory) == "table"
                 and type(db.ahHistory[econKey]) == "table"
                 and MS and type(MS.ReadHistory) == "function" then
                 local raw = db.ahHistory[econKey][id]
                 local ok, ring = pcall(MS.ReadHistory, raw)
                 if ok and type(ring) == "table" and #ring > 0 then
-                    source = "ahHistory"
+                    local byHour = {}
                     for i = 1, #ring do
                         local r = ring[i]
                         local ts = type(r) == "table" and H.safeNum(r.t, nil) or nil
                         local p = type(r) == "table" and H.safeNum(r.p, nil) or nil
                         local q = type(r) == "table" and H.safeNum(r.q, 0) or 0
                         if ts and ts >= startHour * 3600 and ts <= now and p and p > 0 then
+                            local hr = floor(ts / 3600)
+                            local fp = floor(p + 0.5)
+                            local fq = max(0, floor(q + 0.5))
+                            local b = byHour[hr]
+                            if not b then
+                                byHour[hr] = {
+                                    h = hr,
+                                    firstTs = ts,
+                                    lastTs = ts,
+                                    open = fp,
+                                    value = fp,
+                                    minP = fp,
+                                    maxP = fp,
+                                    volume = fq,
+                                }
+                            else
+                                if ts < b.firstTs then
+                                    b.firstTs = ts
+                                    b.open = fp
+                                end
+                                if ts >= b.lastTs then
+                                    b.lastTs = ts
+                                    b.value = fp
+                                    b.volume = fq
+                                end
+                                if fp < b.minP then b.minP = fp end
+                                if fp > b.maxP then b.maxP = fp end
+                            end
+                        end
+                    end
+                    for hr = startHour, curHour do
+                        local b = byHour[hr]
+                        if b then
                             points[#points + 1] = {
-                                label = format("%02d:00", H.hourFromSec(ts)),
-                                value = floor(p + 0.5),
-                                volume = max(0, floor(q + 0.5)),
-                                ts = ts,
-                                h = floor(ts / 3600),
+                                label = format("%02d:00", H.hourFromSec(b.lastTs)),
+                                value = b.value,
+                                volume = b.volume,
+                                open = b.open,
+                                minP = b.minP,
+                                maxP = b.maxP,
+                                ts = b.lastTs,
+                                h = hr,
                             }
                         end
                     end
-                    tsort(points, function(a, b) return (a.ts or 0) < (b.ts or 0) end)
+                    if #points > 0 then
+                        source = "ahHistory"
+                    end
                 end
             end
         end
@@ -1043,6 +1503,7 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
                             local q = H.safeNum(b.lastQ, nil) or H.safeNum(b.qty, 0) or 0
                             local loP = H.safeNum(b.minP, nil)
                             local hiP = H.safeNum(b.maxP, nil)
+                            local bOpen = H.safeNum(b.openP, nil)
                             local fLo = (loP and loP > 0) and floor(loP + 0.5) or snapMinByDay[d]
                             local fHi = (hiP and hiP > 0) and floor(hiP + 0.5) or snapMaxByDay[d]
                             if snapMinByDay[d] then fLo = fLo and min(fLo, snapMinByDay[d]) or snapMinByDay[d] end
@@ -1051,7 +1512,7 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
                                 d = d,
                                 value = floor(p + 0.5),
                                 volume = max(0, floor(q + 0.5)),
-                                open = H.safeNum(b.openP, nil) or openByDay[d],
+                                open = (bOpen and bOpen > 0) and floor(bOpen + 0.5) or openByDay[d],
                                 minP = fLo,
                                 maxP = fHi,
                                 ts = H.safeNum(b.at, nil) or (d * 86400 + 43200),
@@ -1072,7 +1533,7 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
                 local p = type(pt) == "table" and H.safeNum(pt.price, nil) or nil
                 if d and d % 1 == 0 and d >= fromDay and d <= curDay and p and p > 0 and not byDay[d] then
                     local q = H.safeNum(pt.qty, 0) or 0
-                    local isSnap = (tr7.source == "snapshot")
+                    local isSnap = (tr7.source == "snapshot") or (pt.source == "snapshot")
                     byDay[d] = {
                         d = d,
                         value = floor(p + 0.5),
@@ -1092,25 +1553,28 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
             end
         end
 
-        local hm = H.getHeatmapMemo(memo, id, econKey)
-        if hm and type(hm.daily) == "table" then
-            for d = fromDay, curDay do
-                if not byDay[d] then
-                    local dow = ((d + 3) % 7) + 1
-                    local dayRec = hm.daily[dow]
-                    local avgP = type(dayRec) == "table" and H.safeNum(dayRec.avgPrice, nil) or nil
-                    if avgP and avgP > 0 then
-                        local avgQ = H.safeNum(dayRec.avgQty, 0) or 0
-                        byDay[d] = {
-                            d = d,
-                            value = floor(avgP + 0.5),
-                            volume = max(0, floor(avgQ + 0.5)),
-                            minP = H.safeNum(dayRec.minPrice, nil),
-                            maxP = H.safeNum(dayRec.maxPrice, nil),
-                            ts = min(now, d * 86400 + 43200),
-                            fromSnapshot = true,
-                        }
-                        snapDays = snapDays + 1
+        -- Backfill missing 7d weekday averages ONLY on 7d range (never 14d/30d),
+        -- and only when snapshot HIST7D is absent and heatmap is genuine 7x24 (not live_snapshots or 24h fallback).
+        if rangeKey == "7d" and not snapSuppressed and not H.hasEconHist7dMemo(memo, econKey) then
+            local hm = H.getHeatmapMemo(memo, id, econKey)
+            if hm and type(hm.daily) == "table" and hm.fallbackKind ~= "live_snapshots" and hm.is24hFallback ~= true then
+                for d = fromDay, curDay do
+                    if not byDay[d] then
+                        local dow = ((d + 3) % 7) + 1
+                        local dayRec = hm.daily[dow]
+                        local avgP = type(dayRec) == "table" and H.safeNum(dayRec.avgPrice, nil) or nil
+                        if avgP and avgP > 0 then
+                            local avgQ = H.safeNum(dayRec.avgQty, 0) or 0
+                            byDay[d] = {
+                                d = d,
+                                value = floor(avgP + 0.5),
+                                volume = max(0, floor(avgQ + 0.5)),
+                                minP = H.safeNum(dayRec.minPrice, nil),
+                                ts = min(now, d * 86400 + 43200),
+                                fromSnapshot = true,
+                            }
+                            snapDays = snapDays + 1
+                        end
                     end
                 end
             end
@@ -1119,8 +1583,8 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
         for d = fromDay, curDay do
             local entry = byDay[d]
             if entry then
-                -- Anchor daily label at noon UTC of bucket day d so late-night timestamps never shift dates across local midnight
-                local dk = H.dayKeyFromSec(d * 86400 + 43200)
+                -- Exact civil day key for UTC epoch day d (immune to DST/TZ shifts)
+                local dk = H.dayNumToDayKey(d) or H.dayKeyFromSec(d * 86400 + 43200)
                 points[#points + 1] = {
                     d = d,
                     day = dk,
@@ -1145,11 +1609,39 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
         end
     end
 
-    -- Align final chart tip with current canonical AH price so chart headline matches spot price
+    -- Align final chart tip with current canonical AH price only if it matches current bucket;
+    -- otherwise append a new current-bucket point so historical closes are never overwritten.
     if #points > 0 and ahPrice and ahPrice > 0 then
-        points[#points].value = ahPrice
-        if curVol and curVol > 0 then
-            points[#points].volume = curVol
+        local lastPt = points[#points]
+        local matchesCur = (rangeKey == "24h" and lastPt.h == curHour)
+            or (rangeKey ~= "24h" and lastPt.d == curDay)
+        if matchesCur then
+            lastPt.value = ahPrice
+            if lastPt.minP and ahPrice < lastPt.minP then lastPt.minP = ahPrice end
+            if lastPt.maxP and ahPrice > lastPt.maxP then lastPt.maxP = ahPrice end
+            if curVol ~= nil and curVol >= 0 then
+                lastPt.volume = curVol
+            end
+        elseif rangeKey == "24h" then
+            points[#points + 1] = {
+                label = format("%02d:00", H.hourFromSec(now)),
+                value = ahPrice,
+                volume = (curVol ~= nil and curVol >= 0) and curVol or 0,
+                ts = now,
+                h = curHour,
+                fromSnapshot = false,
+            }
+        else
+            local dk = H.dayNumToDayKey(curDay) or H.dayKeyFromSec(curDay * 86400 + 43200)
+            points[#points + 1] = {
+                d = curDay,
+                day = dk,
+                label = dk:sub(6),
+                value = ahPrice,
+                volume = (curVol ~= nil and curVol >= 0) and curVol or 0,
+                ts = now,
+                fromSnapshot = false,
+            }
         end
     end
 
@@ -1171,7 +1663,7 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
         prevClose = closeV
     end
 
-    -- Compute hi, lo, avgVol, baseline (mean of prior points when >= 2, else fallback)
+    -- Compute hi, lo (including intra-day/intra-hour high/low), avgVol, baseline (mean of prior points when >= 2)
     local hi, lo = nil, nil
     local volSum, volCount = 0, 0
     local priorSum, priorCount = 0, 0
@@ -1181,8 +1673,10 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
         local pt = points[i]
         local v = pt.value
         if v and v > 0 then
-            if not hi or v > hi then hi = v end
-            if not lo or v < lo then lo = v end
+            local ptHi = (pt.high and pt.high > 0) and pt.high or v
+            local ptLo = (pt.low and pt.low > 0) and pt.low or v
+            if not hi or ptHi > hi then hi = ptHi end
+            if not lo or ptLo < lo then lo = ptLo end
             allSum = allSum + v
             allCount = allCount + 1
             if i < nPts then
@@ -1298,16 +1792,9 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
     end
 
     local numMade = max(1, H.safeNum(recipe.numMade, 1) or 1)
+    local outputID = H.posInt(recipe.outputItemID)
     local craftCost = nil
     local breakdown = {}
-
-    if type(ns.EvaluateRecipe) == "function" then
-        local ok, ev = pcall(ns.EvaluateRecipe, recipe, { econKey = econKey, priceBank = priceBank })
-        if ok and type(ev) == "table" then
-            local cc = H.safeNum(ev.craftCost, nil)
-            if cc and cc > 0 then craftCost = floor(cc + 0.5) end
-        end
-    end
 
     local reagents = nil
     if type(ns.ResolveRecipeReagents) == "function" then
@@ -1315,6 +1802,29 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
         if ok and type(res) == "table" then reagents = res end
     end
     if not reagents then reagents = recipe.reagents end
+
+    -- Use ns.ComputeSmartCraftCost when on active economy (replacing dead ns.EvaluateRecipe)
+    if H.isActiveEconomy(econKey) and type(ns.ComputeSmartCraftCost) == "function"
+        and type(reagents) == "table" and #reagents > 0
+        and type(reagents[1]) == "table" and reagents[1][1] ~= nil then
+        local db = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+        local rawSub = db and db.subCraftMode
+        local subMode = (not H.isSecret(rawSub) and type(rawSub) == "string" and rawSub ~= "") and rawSub or "smart"
+        local rawOv = db and db.subCraftOverrides
+        local scOpts = {
+            subCraftMode = subMode,
+            subCraftOverrides = (not H.isSecret(rawOv) and type(rawOv) == "table") and rawOv or nil,
+            parentProf = H.safeStr(recipe.prof),
+            econOverride = econKey,
+            economy = econKey,
+            econKey = econKey,
+        }
+        local ok, smartUnit = pcall(ns.ComputeSmartCraftCost, reagents, numMade, outputID, scOpts)
+        local nsu = ok and H.safeNum(smartUnit, nil) or nil
+        if nsu and nsu > 0 then
+            craftCost = floor(nsu + 0.5)
+        end
+    end
 
     local topDriverID, topDriverName, topDriverPct = nil, nil, nil
     local topDriverUnit, topDriverBase, topDriverQty = nil, nil, nil
@@ -1385,10 +1895,23 @@ function H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, mem
     end
 
     local netProfit, marginPct = nil, nil
-    if craftCost and craftCost > 0 and ahPrice and ahPrice > 0 then
-        local netSale = floor(ahPrice * 0.95 + 0.5)
-        netProfit = netSale - craftCost
-        marginPct = (netProfit / craftCost) * 100
+    if craftCost and craftCost > 0 then
+        local _, _, _, netMult = H.getAHCutSettings(econKey)
+        local ahNetSale = (ahPrice and ahPrice > 0) and floor(ahPrice * netMult + 0.5) or nil
+        local vendorSell = nil
+        if outputID and type(ns.GetVendorSellPrice) == "function" then
+            local okV, vs = pcall(ns.GetVendorSellPrice, outputID)
+            local nvs = okV and H.safeNum(vs, nil) or nil
+            if nvs and nvs > 0 then vendorSell = floor(nvs + 0.5) end
+        end
+        local netSale = ahNetSale
+        if vendorSell and (not netSale or vendorSell > netSale) then
+            netSale = vendorSell
+        end
+        if netSale and netSale > 0 then
+            netProfit = netSale - craftCost
+            marginPct = (netProfit / craftCost) * 100
+        end
     end
 
     return craftCost, netProfit, marginPct, topDriverID, topDriverName, topDriverPct,
@@ -1677,20 +2200,33 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         or ((cand.kind == "recipe" or (spellID ~= nil and (ledger.craftBySpell[spellID] ~= nil))) and "recipe" or "item")
     local isWatched = cand.isWatched or H.isWatchedStock(key, itemID, spellID)
 
-    -- Ledger stats (combine spell + output item craft activity without double-counting)
+    -- Ledger stats (combine spell + disjoint spell-less item craft activity without double-counting)
     local crSpell = spellID and ledger.craftBySpell[spellID] or nil
-    local crItem = ((not isExplicitItem) or cand.sourceRank == 2) and itemID and ledger.craftByItem[itemID] or nil
-    local cr = crSpell or crItem
+    local allowItemCraft = ((not isExplicitItem) or cand.sourceRank == 2) and itemID ~= nil
+    local crNoSpell = allowItemCraft and ledger.craftByItemNoSpell and ledger.craftByItemNoSpell[itemID] or nil
+    local crItem = allowItemCraft and ledger.craftByItem[itemID] or nil
     local sr = itemID and ledger.sellByItem[itemID] or nil
     local br = itemID and ledger.buyByItem[itemID] or nil
 
-    local craftCount = cr and cr.craftCount or 0
+    local craftCount = 0
+    local ledgerAvgCraftCost = nil
+    if crSpell then
+        craftCount = (crSpell.craftCount or 0) + (crNoSpell and crNoSpell.craftCount or 0)
+        local cSum = (crSpell.craftCostSum or 0) + (crNoSpell and crNoSpell.craftCostSum or 0)
+        local cQty = (crSpell.craftCostQty or 0) + (crNoSpell and crNoSpell.craftCostQty or 0)
+        if cQty > 0 then
+            ledgerAvgCraftCost = floor(cSum / cQty + 0.5)
+        end
+    elseif crItem then
+        craftCount = crItem.craftCount or 0
+        ledgerAvgCraftCost = crItem.ledgerAvgCraftCost
+    end
     local buyCount = br and br.buyCount or 0
     local sellCount = sr and sr.sellCount or 0
     local sellProfitSum = sr and sr.sellProfitSum or 0
     local activityScore = craftCount + buyCount + sellCount
 
-    local ledgerAvgCraftCost = (cr and cr.ledgerAvgCraftCost) or (sr and sr.ledgerAvgSellCogs) or nil
+    ledgerAvgCraftCost = ledgerAvgCraftCost or (sr and sr.ledgerAvgSellCogs) or nil
     local ledgerAvgBuyPrice = br and br.ledgerAvgBuyPrice or nil
 
     local safeHint = H.safeStr(cand.nameHint)
@@ -1704,6 +2240,7 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
 
     local ahPrice, priceSource = H.getMarketPrice(itemID, econKey, priceBank)
     local vol = H.getListedQty(itemID, econKey)
+    local applyCut, cutRate = H.getAHCutSettings(econKey)
 
     -- Recipe craft cost, net profit, and top driver reagent
     local craftCost, netProfit, marginPct = nil, nil, nil
@@ -1717,10 +2254,10 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         reagentBreakdown = H.evaluateRecipeEconomics(recipe, ahPrice, econKey, now, priceBank, memo)
     end
 
-    -- Disenchant breakdown (gear / craftable items, strictly non-requesting)
+    -- Disenchant breakdown (gear / craftable items, strictly non-requesting, econ & AH cut aware)
     local deValue, deGross = nil, nil
     if itemID and type(ns.GetItemDEBreakdown) == "function" and H.canQueryDEWithoutLoad(itemID) then
-        local ok, bd = pcall(ns.GetItemDEBreakdown, itemID, nil, true)
+        local ok, bd = pcall(ns.GetItemDEBreakdown, itemID, nil, applyCut, nil, econKey, cutRate)
         if ok and type(bd) == "table" then
             local useAS = useArcaneSalvager
             if useAS == nil then
@@ -1761,12 +2298,21 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         buyDeltaPct = ((ahPrice - ledgerAvgBuyPrice) / ledgerAvgBuyPrice) * 100
     end
 
-    -- Heatmap Best Buy / Best Sell windows
+    -- Heatmap Best Buy / Best Sell windows (preserve genuine HEAT24 header weekdays; weekday-less fallback -> Daily)
     local hm = H.getHeatmapMemo(memo, itemID, econKey)
     local bestBuyMeta = hm and type(hm.bestBuy) == "table" and hm.bestBuy or nil
     local bestSellMeta = hm and type(hm.bestSell) == "table" and hm.bestSell or nil
-    local bestBuyText = H.formatHeatmapSlot(bestBuyMeta)
-    local bestSellText = H.formatHeatmapSlot(bestSellMeta)
+    local stripForDow = (hm and hm.is24hFallback == true) and H.getHeatStripMemo(memo, itemID, econKey) or nil
+    local bestBuyText = H.formatHeatmapSlot(bestBuyMeta, hm, stripForDow and stripForDow.bestBuy)
+    local bestSellText = H.formatHeatmapSlot(bestSellMeta, hm, stripForDow and stripForDow.bestSell)
+
+    local vendorSell = nil
+    if itemID and type(ns.GetVendorSellPrice) == "function" then
+        local okV, vs = pcall(ns.GetVendorSellPrice, itemID)
+        local nvs = okV and H.safeNum(vs, nil) or nil
+        if nvs and nvs > 0 then vendorSell = floor(nvs + 0.5) end
+    end
+    local isReagent = (kind == "item") and H.isReagentOrTradeGood(itemID) or false
 
     local stock = {
         key = key,
@@ -1778,6 +2324,8 @@ function H.buildSingleStock(cand, ledger, econKey, rangeKey, now, priceBank, mem
         shortName = shortName,
         icon = icon,
         isWatched = isWatched,
+        isReagent = isReagent,
+        vendorSell = vendorSell,
         craftCount = craftCount,
         buyCount = buyCount,
         sellCount = sellCount,
@@ -1965,7 +2513,11 @@ function Model.FilterStocks(allStocks, filterKey)
         elseif fKey == "crafts" then
             keep = (st.kind == "recipe" or (st.craftCount or 0) > 0)
         elseif fKey == "reagents" then
-            keep = (st.kind == "item" and (st.buyCount or 0) >= (st.craftCount or 0))
+            local buyC = st.buyCount or 0
+            local craftC = st.craftCount or 0
+            keep = (st.kind == "item")
+                and ((buyC > 0 and buyC >= craftC)
+                    or (craftC == 0 and (st.isReagent == true or H.isReagentOrTradeGood(st.itemID))))
         end
         if keep then
             filtered[#filtered + 1] = st
@@ -2066,7 +2618,7 @@ function H.buildCraftSpreadPoints(stock, econKey, rangeKey, now, memo)
             local b = breakdown[i]
             local byKey = {}
             if not b.isVendor and b.itemID then
-                local rPts = H.buildItemSeries(b.itemID, rangeKey, econKey, now, b.unitCost, 0, memo)
+                local rPts = H.buildItemSeries(b.itemID, rangeKey, econKey, now, b.unitCost, nil, memo)
                 for j = 1, #rPts do
                     local rp = rPts[j]
                     local k = (rangeKey == "24h") and rp.h or rp.d
@@ -2109,6 +2661,8 @@ function H.buildCraftSpreadPoints(stock, econKey, rangeKey, now, memo)
         out[i] = {
             label = pt.label,
             day = pt.day,
+            d = pt.d,
+            h = pt.h,
             value = pt.value,
             value2 = estCost,
             volume = pt.volume or 0,
@@ -2116,6 +2670,37 @@ function H.buildCraftSpreadPoints(stock, econKey, rangeKey, now, memo)
         }
     end
     return out
+end
+
+function H.computeWealthSummary(wealthSeries, wPts)
+    local pts = type(wPts) == "table" and wPts
+        or ((type(wealthSeries) == "table" and type(wealthSeries.points) == "table") and wealthSeries.points or {})
+    local n = #pts
+    local latestTotal = (type(wealthSeries) == "table") and H.safeNum(wealthSeries.latestTotal, nil) or nil
+    local lastPtVal = (n >= 1) and H.safeNum(pts[n].value, nil) or nil
+    local total
+    if latestTotal ~= nil and (latestTotal > 0 or lastPtVal == nil or lastPtVal == 0) then
+        total = latestTotal
+    elseif lastPtVal ~= nil then
+        total = lastPtVal
+    else
+        total = 0
+    end
+    local firstVal = (n >= 2) and H.safeNum(pts[1].value, 0) or nil
+    local delta, pct = 0, nil
+    if firstVal ~= nil then
+        delta = total - firstVal
+        if firstVal > 0 then
+            pct = (delta / firstVal) * 100
+        end
+    elseif type(wealthSeries) == "table" and H.safeNum(wealthSeries.change24h, nil) ~= nil then
+        delta = H.safeNum(wealthSeries.change24h, 0) or 0
+        local baseV = total - delta
+        if baseV > 0 then
+            pct = (delta / baseV) * 100
+        end
+    end
+    return total, delta, pct, firstVal
 end
 
 function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, rangeKey, now, memo)
@@ -2157,6 +2742,8 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
             volPoints[i] = {
                 label = pt.label,
                 day = pt.day,
+                d = pt.d,
+                h = pt.h,
                 value = pt.value,
                 open = pt.open,
                 high = pt.high,
@@ -2197,46 +2784,62 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
         stockKey = volStock and volStock.key or nil,
         itemID = volStock and volStock.itemID or nil,
         spellID = volStock and volStock.spellID or nil,
+        rangeKey = rangeKey,
+        now = now,
         pinned = (pinnedStock ~= nil and volStock == pinnedStock),
         emptyText = "Run an AH scan or buy reagents to plot Price & Supply",
     }
 
     -- 2. Net Worth & Gold Trajectory (wealth)
     local wPts = {}
+    local isHourlyWealth = (type(wealthSeries) == "table" and wealthSeries.mode == "hourly")
     local srcWPts = (type(wealthSeries) == "table" and type(wealthSeries.points) == "table") and wealthSeries.points or {}
     for i = 1, #srcWPts do
         local pt = srcWPts[i]
+        local sk = H.safeNum(pt.sortKey, nil)
+        local rawTs = H.safeNum(pt.ts, nil) or ((sk and sk >= 100000) and sk or nil)
+        local ptDayNum = (not isHourlyWealth and type(pt.day) == "string") and H.dayKeyToDayNum(pt.day) or nil
+        if not rawTs and ptDayNum then
+            rawTs = ptDayNum * 86400 + 43200
+        end
+        local ptHr = (isHourlyWealth and rawTs) and floor(rawTs / 3600) or nil
         wPts[i] = {
             label = pt.label or tostring(i),
             day = pt.day,
+            d = ptDayNum,
+            h = ptHr,
             value = H.safeNum(pt.value, 0) or 0,
             gold = H.safeNum(pt.gold, nil),
             items = H.safeNum(pt.items, nil),
             listed = H.safeNum(pt.listed, nil),
             delta = H.safeNum(pt.delta, nil),
-            ts = H.safeNum(pt.sortKey, nil),
+            ts = rawTs,
         }
     end
-    local wFirst = (#wPts >= 2) and wPts[1].value or nil
-    local wLast = (#wPts >= 1) and wPts[#wPts].value or (wealthSeries and wealthSeries.latestTotal) or 0
-    local wDelta = (wFirst ~= nil) and (wLast - wFirst) or ((wealthSeries and wealthSeries.change24h) or 0)
-    local wPct = (wFirst and wFirst > 0) and ((wDelta / wFirst) * 100) or nil
-    local wModeLabel = (wealthSeries and wealthSeries.mode == "hourly") and "24h" or rangeKey
+    local wLast, wDelta, wPct, wFirst = H.computeWealthSummary(wealthSeries, wPts)
+    local wModeLabel = isHourlyWealth and "24h" or rangeKey
+    local wSub
+    if wPct ~= nil then
+        wSub = format("Total %s | %s (%s)", H.formatCopper(wLast), H.formatCopper(wDelta, true), H.formatPct(wPct))
+    elseif wDelta == 0 then
+        wSub = format("Total %s | %s (0.0%%)", H.formatCopper(wLast), H.formatCopper(0, true))
+    else
+        wSub = format("Total %s | %s", H.formatCopper(wLast), H.formatCopper(wDelta, true))
+    end
 
     local slideWealth = {
         id = "wealth",
         kind = "wealth",
         badge = "NET WORTH",
         title = format("Net Worth (%s)", wModeLabel),
-        subtitle = format("Total %s | %s (%s)",
-            H.formatCopper(wLast),
-            H.formatCopper(wDelta, true),
-            wPct and format("%+.1f%%", wPct) or "0.0%"),
+        subtitle = wSub,
         points = wPts,
         refValue = wFirst,
         refLabel = wFirst and "Period Start" or nil,
         series1Label = "Net Worth",
         hasVolume = false,
+        rangeKey = wModeLabel,
+        now = now,
         emptyText = "No wealth snapshots recorded yet",
     }
 
@@ -2247,11 +2850,18 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
     local pPts = {}
     for i = 1, #srcBars do
         local b = srcBars[i]
+        local bsk = H.safeNum(b.sortKey, nil)
+        local bTs = (bsk and bsk >= 100000) and bsk or nil
+        local bDayNum = (rangeKey ~= "24h" and type(b.day) == "string") and H.dayKeyToDayNum(b.day) or nil
+        if not bTs and bDayNum then bTs = bDayNum * 86400 + 43200 end
+        local bHr = (rangeKey == "24h" and bTs) and floor(bTs / 3600) or nil
         pPts[i] = {
             label = b.label or tostring(i),
             day = b.day,
+            d = bDayNum,
+            h = bHr,
             value = H.safeNum(b.value, 0) or 0,
-            ts = H.safeNum(b.sortKey, nil),
+            ts = bTs,
         }
     end
     local avg7d = summary and H.safeNum(summary.avg7dCompleted, nil) or nil
@@ -2273,6 +2883,8 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
         series1Label = "AH Profit",
         isBarChart = true,
         hasVolume = false,
+        rangeKey = rangeKey,
+        now = now,
         emptyText = "No realized AH sales in this range",
     }
 
@@ -2319,6 +2931,7 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
             cVal and H.formatCopper(cVal) or "--",
             craftStock.netProfit and H.formatCopper(craftStock.netProfit, true) or "--")
     end
+    local cApplyCut, cCutRate, _, cNetMult = H.getAHCutSettings(econKey)
 
     local slideCraft = {
         id = "craft_spread",
@@ -2335,6 +2948,12 @@ function H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, econKey, r
         stockKey = craftStock and craftStock.key or nil,
         itemID = craftStock and craftStock.itemID or nil,
         spellID = craftStock and craftStock.spellID or nil,
+        applyAHCut = cApplyCut,
+        ahCutRate = cCutRate,
+        netMult = cNetMult,
+        vendorSell = craftStock and craftStock.vendorSell or nil,
+        rangeKey = rangeKey,
+        now = now,
         pinned = (pinnedStock ~= nil and craftStock == pinnedStock),
         emptyText = "Craft recipes or star a recipe to plot Sale Price vs Craft Cost",
     }
@@ -2348,9 +2967,11 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Script-Generated Market News Headlines Engine
 ---------------------------------------------------------------------------------------------------
-function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedCraftsCount, snapshotActive)
+function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedCraftsCount, snapshotActive, econKey)
     local stories = {}
     local seenID = {}
+    local _, cutRate = H.getAHCutSettings(econKey)
+    local cutPctInt = floor(cutRate * 100 + 0.5)
 
     local function pushStory(story)
         if not story or not story.id or seenID[story.id] then return end
@@ -2370,16 +2991,16 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
             local driverStr = ""
             if st.topDriverName then
                 if st.topDriverPct then
-                    driverStr = format(" Top driver: %s (%+.1f%%).", st.topDriverName, st.topDriverPct)
+                    driverStr = format(" Top driver: %s (%s).", st.topDriverName, H.formatPct(st.topDriverPct))
                 else
                     driverStr = format(" Top reagent: %s.", st.topDriverName)
                 end
             end
             local profitNote = st.netProfit and format(" Est. net profit now %s.", H.formatCopper(st.netProfit, true)) or ""
-            local title = format("%s craft cost %s %+.1f%% (%s avg across %d crafts -> %s now)",
+            local title = format("%s craft cost %s %s (%s avg across %d crafts -> %s now)",
                 st.name,
                 isUp and "up" or "down",
-                pct,
+                H.formatPct(pct),
                 H.formatCopper(st.ledgerAvgCraftCost),
                 st.craftCount,
                 H.formatCopper(st.craftCost))
@@ -2499,10 +3120,10 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
         if st.isWatched then
             if st.deltaPct and abs(st.deltaPct) >= C.WATCH_MOVER_PCT_THRESHOLD and st.baseline then
                 local isUp = st.deltaPct > 0
-                local title = format("%s %s %+.1f%% vs avg (%s -> %s)",
+                local title = format("%s %s %s vs avg (%s -> %s)",
                     st.name,
                     isUp and "rallied" or "pulled back",
-                    st.deltaPct,
+                    H.formatPct(st.deltaPct),
                     H.formatCopper(st.baseline),
                     H.formatCopper(st.primaryPrice))
                 pushStory({
@@ -2560,8 +3181,8 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                 tone = (p >= 0) and "good" or "bad",
                 title = format("Today: %s across %d AH %s",
                     H.formatCopper(p, true), cnt, cnt == 1 and "sale" or "sales"),
-                detail = format("Realized net AH profit today after 5%% cut and COGS (%d sales). Range (%s) total: %s.",
-                    cnt, rangeKey, H.formatCopper(summary.rangeTotalProfit or 0, true)),
+                detail = format("Realized net AH profit today after %d%% cut and COGS (%d sales). Range (%s) total: %s.",
+                    cutPctInt, cnt, rangeKey, H.formatCopper(summary.rangeTotalProfit or 0, true)),
                 priority = 88,
             })
         end
@@ -2574,9 +3195,9 @@ function H.buildHeadlines(allStocks, summary, rangeKey, watchlistCount, trackedC
                 badge = "SALES",
                 severity = (pct >= 0) and "up" or "down",
                 tone = (pct >= 0) and "good" or "info",
-                title = format("Yesterday: %s (%+.1f%% vs 7d avg %s)",
+                title = format("Yesterday: %s (%s vs 7d avg %s)",
                     H.formatCopper(summary.yesterdayProfit or 0, true),
-                    pct,
+                    H.formatPct(pct),
                     H.formatCopper(summary.avg7dCompleted or 0, true)),
                 detail = format("Completed yesterday with %d AH sales compared to 7-day completed daily average.",
                     summary.yesterdaySalesCount or 0),
@@ -2678,24 +3299,7 @@ end
 ---------------------------------------------------------------------------------------------------
 function H.buildKpisAndTiming(allStocks, selectedStock, summary, wealthSeries, econKey, watchlistCount, opts)
     local wPts = (type(wealthSeries) == "table" and type(wealthSeries.points) == "table") and wealthSeries.points or {}
-    local netWorth = (type(wealthSeries) == "table" and H.safeNum(wealthSeries.latestTotal, nil))
-        or ((#wPts > 0) and wPts[#wPts].value) or 0
-    local netWorthDeltaCopper = 0
-    local netWorthDeltaPct = nil
-    if #wPts >= 2 then
-        local firstV = H.safeNum(wPts[1].value, 0) or 0
-        local lastV = H.safeNum(wPts[#wPts].value, 0) or 0
-        netWorthDeltaCopper = lastV - firstV
-        if firstV > 0 then
-            netWorthDeltaPct = (netWorthDeltaCopper / firstV) * 100
-        end
-    elseif type(wealthSeries) == "table" and H.safeNum(wealthSeries.change24h, nil) then
-        netWorthDeltaCopper = wealthSeries.change24h
-        local baseV = netWorth - netWorthDeltaCopper
-        if baseV > 0 then
-            netWorthDeltaPct = (netWorthDeltaCopper / baseV) * 100
-        end
-    end
+    local netWorth, netWorthDeltaCopper, netWorthDeltaPct = H.computeWealthSummary(wealthSeries, wPts)
 
     -- Top mover across all tracked stocks
     local topMover = nil
@@ -2848,7 +3452,7 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
     local slides = H.buildSlides(allStocks, pinnedStock, summary, wealthSeries, ek, rKey, now, memo)
     local kpis, timing = H.buildKpisAndTiming(allStocks, selectedStock, summary, wealthSeries, ek, watchlistCount, opts)
     local headlines = H.buildHeadlines(
-        allStocks, summary, rKey, watchlistCount, timing.trackedCraftsCount, timing.snapshotActive
+        allStocks, summary, rKey, watchlistCount, timing.trackedCraftsCount, timing.snapshotActive, ek
     )
 
     return {
@@ -2880,3 +3484,9 @@ Model.IsPlaceholderIcon = H.isPlaceholderIcon
 Model.MakeShortName = H.makeShortName
 Model.BuildHeadlines = H.buildHeadlines
 Model.SafeStr = H.safeStr
+Model.DayKeyToDayNum = H.dayKeyToDayNum
+Model.DayNumToDayKey = H.dayNumToDayKey
+Model.ShiftDayKey = H.shiftDayKey
+Model.ComputeWealthSummary = H.computeWealthSummary
+Model.IsReagentOrTradeGood = H.isReagentOrTradeGood
+Model.FormatHeatmapSlot = H.formatHeatmapSlot

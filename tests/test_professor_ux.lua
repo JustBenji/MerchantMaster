@@ -2029,6 +2029,293 @@ do
 		app.setTab("prof_path")
 		drainTimers()
 	end
+
+	-- Phase-3 AH-038-Prof, AH-042(b,d,e,f), & AH-049 UI regressions
+	do
+		-- (1) AH-038-Prof (Browse) + AH-042(d) (Master Chef fractional yieldPerCraft in prof_browse)
+		do
+			local origDynCut = ns.GetDynamicAHCut
+			local origDetect = MP.DetectLegacyPerks
+			local origMkt = ns.GetItemMarketPrice
+			local origReag = ns.GetReagentUnitCost
+			local origCons = ns.GetConservativeSaleUnitPrice
+			local origReal = ns.GetRealisticSaleUnitPrice
+			local origListed = ns.GetNumListed
+			local origVendSell = MP.GetVendorSell
+			local prevProf = profDB.selectedProf
+			local prevMMProf = MerchantMasterDB.profFilter
+			local prevGoal = profDB.goalMode
+			local prevMasterChefOv = profDB.masterChefOverride
+			local prevFilterKnown = MerchantMasterDB.knownRecipesOnly
+			local cookRec = nil
+			for _, r in ipairs(MP.RECIPES.cooking or {}) do
+				if (r.i or 0) > 0 and (r.c or 1) == 1 and not r.ench and not r.bop and r.src ~= "gather" and r.r and #r.r > 0 then
+					cookRec = r
+					break
+				end
+			end
+			check(cookRec ~= nil, "AH-042(d): Found c=1 tradeable Cooking recipe for prof_browse yield test")
+			local cookReagSet = {}
+			for _, rg in ipairs(cookRec.r or {}) do cookReagSet[rg[1]] = true end
+
+			local curMC = 0
+			MP.DetectLegacyPerks = function()
+				return { detected = true, overtime = 0, bartering = 0, masterChef = curMC, perfBonus = 0, fieldGuide = 0 }
+			end
+			ns.GetItemMarketPrice = function(id)
+				if id == cookRec.i then return 10000, "Live AH" end
+				return origMkt(id)
+			end
+			ns.GetReagentUnitCost = function(id)
+				if cookReagSet[id] then return 100, "AH" end
+				return origReag(id)
+			end
+			ns.GetConservativeSaleUnitPrice = function(_, p) return p, false, nil end
+			ns.GetRealisticSaleUnitPrice = function(_, p) return p, false end
+			ns.GetNumListed = function(id) if id == cookRec.i then return 5 end; return origListed(id) end
+			MP.GetVendorSell = function(id)
+				if id == cookRec.i then return 1000 end
+				return origVendSell(id)
+			end
+
+			profDB.selectedProf = "cooking"
+			MerchantMasterDB.profFilter = "cooking"
+			profDB.goalMode = "ah_max"
+			profDB.masterChefOverride = nil
+			MerchantMasterDB.knownRecipesOnly = false
+
+			local function findCookBrowseRow()
+				for _, row in ipairs(papp.lastBrowseRows or {}) do
+					if row.spellID == cookRec.s then return row end
+				end
+				return nil
+			end
+
+			-- 5% Faction AH cut, Master Chef 0/5 (yield = 1.0) -> ahUnit = 9500, vendorUnit = 1000
+			ns.GetDynamicAHCut = function() return 0.05 end
+			papp._browseCache = nil
+			app.setTab("prof_browse")
+			drainTimers()
+			local row0 = findCookBrowseRow()
+			check(row0 ~= nil and row0.ahUnit == 9500 and row0.vendorUnit == 1000,
+				string.format("AH-038-Prof + AH-042(d): Browse MC 0/5 @ 5%% cut gives ahUnit=9500, vendorUnit=1000 (got ah=%s vend=%s)",
+					tostring(row0 and row0.ahUnit), tostring(row0 and row0.vendorUnit)))
+
+			-- 15% Neutral AH cut, Master Chef 0/5 (yield = 1.0) -> ahUnit = 8500
+			ns.GetDynamicAHCut = function() return 0.15 end
+			papp._browseCache = nil
+			app.refresh()
+			drainTimers()
+			local row15 = findCookBrowseRow()
+			check(row15 ~= nil and row15.ahUnit == 8500,
+				string.format("AH-038-Prof: Browse respects 15%% Neutral AH cut -> ahUnit=8500 (got %s)", tostring(row15 and row15.ahUnit)))
+
+			-- 5% Faction AH cut, Master Chef 3/5 (yield = 1.3) -> ahUnit = floor(1.3*9500+0.5)=12350, vendorUnit = 1300
+			ns.GetDynamicAHCut = function() return 0.05 end
+			curMC = 3
+			papp._browseCache = nil
+			app.refresh()
+			drainTimers()
+			local rowMC3 = findCookBrowseRow()
+			check(rowMC3 ~= nil and rowMC3.ahUnit == 12350 and rowMC3.vendorUnit == 1300,
+				string.format("AH-042(d): Browse MC 3/5 (1.3x) preserves fractional yield -> ahUnit=12350, vendorUnit=1300 (got ah=%s vend=%s)",
+					tostring(rowMC3 and rowMC3.ahUnit), tostring(rowMC3 and rowMC3.vendorUnit)))
+
+			-- Master Chef 5/5 (yield = 1.5) -> ahUnit = 14250 (NOT 2x=19000!), vendorUnit = 1500 (NOT 2000!)
+			curMC = 5
+			papp._browseCache = nil
+			app.refresh()
+			drainTimers()
+			local rowMC5 = findCookBrowseRow()
+			check(rowMC5 ~= nil and rowMC5.ahUnit == 14250 and rowMC5.vendorUnit == 1500,
+				string.format("AH-042(d): Browse MC 5/5 (1.5x) avoids rounding to 2x -> ahUnit=14250, vendorUnit=1500 (got ah=%s vend=%s)",
+					tostring(rowMC5 and rowMC5.ahUnit), tostring(rowMC5 and rowMC5.vendorUnit)))
+
+			-- AH-042(f): showBrowseTooltip displays Disenchant Recovery (est.) when ev.deNetUnit > 0
+			check(rowMC5 ~= nil and rowMC5.ev ~= nil, "AH-042(f): rowMC5.ev available for showBrowseTooltip test")
+			local savedEvDE = rowMC5.ev.deNetUnit
+			rowMC5.ev.deNetUnit = 4200
+			papp.ui.browseTable.setRows({ rowMC5 })
+			local browseRowFrame = nil
+			papp.ui.browseTable.forEachRow(function(rf) if not browseRowFrame then browseRowFrame = rf end end)
+			check(browseRowFrame ~= nil, "AH-042(f): Found rendered browseTable row frame")
+			local onEnterB = browseRowFrame:GetScript("OnEnter")
+			if onEnterB then onEnterB(browseRowFrame) end
+			local tipTextB = table.concat(GameTooltip._lines or {}, "\n")
+			check(tipTextB:find("Disenchant Recovery (est.):", 1, true) ~= nil,
+				"AH-042(f): showBrowseTooltip renders Disenchant Recovery (est.) line when ev.deNetUnit > 0 (got:\n" .. tipTextB .. ")")
+			GameTooltip:Hide()
+			rowMC5.ev.deNetUnit = savedEvDE
+
+			ns.GetDynamicAHCut = origDynCut
+			MP.DetectLegacyPerks = origDetect
+			ns.GetItemMarketPrice = origMkt
+			ns.GetReagentUnitCost = origReag
+			ns.GetConservativeSaleUnitPrice = origCons
+			ns.GetRealisticSaleUnitPrice = origReal
+			ns.GetNumListed = origListed
+			MP.GetVendorSell = origVendSell
+			profDB.selectedProf = prevProf
+			MerchantMasterDB.profFilter = prevMMProf
+			profDB.goalMode = prevGoal
+			profDB.masterChefOverride = prevMasterChefOv
+			MerchantMasterDB.knownRecipesOnly = prevFilterKnown
+			papp._browseCache = nil
+		end
+
+		-- (2) AH-042(e) & AH-042(f): Zero-resale step renders '-' (no phantom resale); showStepTooltip uses afterCutUnit in ah_max & DE recovery label/value
+		do
+			app.setTab("prof_path")
+			drainTimers()
+			local pt = papp.ui.pathTable
+			check(pt ~= nil and type(pt.setRows) == "function" and type(pt.forEachRow) == "function", "AH-042(e): pathTable ready")
+			local prevPath = papp.lastPathResult
+
+			-- Zero-resale reused step with non-zero ahResaleTotal/vendorResaleTotal MUST render '-'
+			local zeroResaleStep = {
+				stepNum = 1, s1 = 1, s2 = 10, skillRange = "1 -> 10", name = "Reused Intermediate",
+				sourceLabel = "Trainer", crafts = 5, grossMats = 1000, unlockCost = 0,
+				resale = 0, ahResaleTotal = 2500, vendorResaleTotal = 500,
+				sellChannel = "-> #2", unitsMade = 5, unitsKeptForLater = 5, isPureInvestment = true,
+				allocatedNetCost = 0, netCost = 1000,
+			}
+			-- showStepTooltip in ah_max mode uses ev.afterCutUnit (9500) rather than ev.ahNetUnit (8000) & labels DE recovery as Leftover Disenchanted at ev.deNetUnit (4500)
+			local tooltipStep = {
+				stepNum = 2, s1 = 10, s2 = 20, skillRange = "10 -> 20", name = "AH+DE Test Step",
+				sourceLabel = "Trainer", crafts = 3, unitsMade = 3, itemID = 118,
+				grossMats = 1000, unlockCost = 0, resale = 23500, netCost = -22500, allocatedNetCost = -22500,
+				ahSold = 2, vendorSold = 1, sellChannel = "AH+DE", resaleTag = "AH 2 + DE 1",
+				ev = {
+					ahGrossUnit = 10000, ahCutUnit = 500, afterCutUnit = 9500, relistLossUnit = 1500, ahNetUnit = 8000,
+					vendorUnit = 200, deNetUnit = 4500, canAH = true, ahPriceSource = "Live AH",
+				},
+			}
+			papp.lastPathResult = { profKey = profDB.selectedProf or "alchemy", goalMode = "ah_max", startSkill = 1, targetSkill = 300 }
+			pt.setRows({ zeroResaleStep, tooltipStep })
+			local rZero, rTip = nil, nil
+			pt.forEachRow(function(rf)
+				if rf.data == zeroResaleStep then rZero = rf
+				elseif rf.data == tooltipStep then rTip = rf end
+			end)
+			check(rZero ~= nil and rTip ~= nil, "AH-042(e): Found rendered pathTable rows for zero-resale & AH+DE tooltip checks")
+			local resaleCellTxt = stripColors(rZero.cells[7]:GetText())
+			check(resaleCellTxt == "-",
+				"AH-042(e): Zero-resale reused step renders '-' instead of phantom ahResaleTotal/vendorResaleTotal (got '" .. resaleCellTxt .. "')")
+
+			local onEnter = rTip:GetScript("OnEnter")
+			if onEnter then onEnter(rTip) end
+			local tipText = stripColors(table.concat(GameTooltip._lines or {}, "\n"))
+			local expAH = stripColors(ns.FormatMoneyCompact(2 * 9500, false, "table_leveling"))
+			local expDE = stripColors(ns.FormatMoneyCompact(1 * 4500, false, "table_leveling"))
+			check(tipText:find("Leftover Sold on AH (2x): | +" .. expAH, 1, true) ~= nil,
+				"AH-042(f): showStepTooltip uses afterCutUnit in ah_max mode (expected +" .. expAH .. " in:\n" .. tipText .. ")")
+			check(tipText:find("Disenchant Recovery (est.):", 1, true) ~= nil
+				and tipText:find("Leftover Disenchanted (1x): | +" .. expDE, 1, true) ~= nil
+				and tipText:find("Leftover Sold to Vendor", 1, true) == nil,
+				"AH-042(f): showStepTooltip displays DE recovery unit & 'Leftover Disenchanted' at deNetUnit (expected +" .. expDE .. " in:\n" .. tipText .. ")")
+			GameTooltip:Hide()
+
+			papp.lastPathResult = prevPath
+			app.refresh()
+			drainTimers()
+		end
+
+		-- (3) AH-042(b): Filtered bracket KPIs do NOT double-subtract owned savings when _ownedAppliedToSteps == true
+		do
+			local prevUseOwned = profDB.useOwned
+			local prevProf = profDB.selectedProf
+			local prevMMProf = MerchantMasterDB.profFilter
+			local origGetOwnedByID = _G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCountsByID
+			local origGetOwned = _G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCounts
+			profDB.selectedProf = "alchemy"
+			MerchantMasterDB.profFilter = "alchemy"
+			profDB.profTargets.alchemy = { from = 1, to = 300 }
+			profDB.useOwned = true
+			if _G.MerchantMasterAPI then
+				_G.MerchantMasterAPI.GetOwnedCountsByID = function() return { [2447] = 30, [765] = 30, [3371] = 30 } end
+				_G.MerchantMasterAPI.GetOwnedCounts = function() return {} end
+			end
+			papp.activeBracket = "all"
+			app.setTab("prof_path")
+			drainTimers()
+			local fullOwned = {}
+			for k, v in pairs(papp.lastFilteredStats or {}) do fullOwned[k] = v end
+			local sumG, sumT = 0, 0
+			for _, bp in ipairs(papp.ui.bracketPills or {}) do
+				if bp.bracket.key ~= "all" then
+					bp:Click()
+					drainTimers()
+					local fst = papp.lastFilteredStats or {}
+					sumG = sumG + (fst.totalGrossMats or 0)
+					sumT = sumT + (fst.totalTrainUnlocks or 0)
+				end
+			end
+			check(sumG == fullOwned.totalGrossMats and sumT == fullOwned.totalTrainUnlocks,
+				string.format("AH-042(b): Bracket KPI sums with useOwned=true match full route without double-subtraction (gross %d==%d, unlocks %d==%d)",
+					sumG, fullOwned.totalGrossMats or -1, sumT, fullOwned.totalTrainUnlocks or -1))
+
+			if _G.MerchantMasterAPI then
+				_G.MerchantMasterAPI.GetOwnedCountsByID = origGetOwnedByID
+				_G.MerchantMasterAPI.GetOwnedCounts = origGetOwned
+			end
+			profDB.useOwned = prevUseOwned
+			profDB.selectedProf = prevProf
+			MerchantMasterDB.profFilter = prevMMProf
+			papp.activeBracket = "all"
+			app.setTab("prof_path")
+			drainTimers()
+		end
+
+		-- (4) AH-049: KPI Card 1 progress meter scales to effTarget / cappedTarget, returns 0 on levelLocked, and survives layoutKpis & theme switch
+		do
+			local card1 = papp.ui.kpiCards and papp.ui.kpiCards[1]
+			check(card1 ~= nil and card1.progressBar ~= nil and type(papp._updateSkillMeter) == "function",
+				"AH-049: KPI Card 1 progressBar and _updateSkillMeter exist")
+			local prevPath = papp.lastPathResult
+			local prevProf = profDB.selectedProf
+			profDB.selectedProf = "poisons"
+
+			-- Case 1: Unlearned Rogue Poisons at Lv 10 (levelLocked = true, defaultStart = 100) -> pct MUST be 0 (not 100/300 = 0.333 or 0.02!)
+			papp.lastPathResult = {
+				profKey = "poisons", startSkill = 100, targetSkill = 300,
+				levelLocked = true, levelCapInfo = { nextReqLv = 20, nextRankName = "Poisons" },
+			}
+			papp._updateSkillMeter(card1, 100, nil, papp.lastPathResult, 300)
+			check(card1.progressBar._frac == 0,
+				"AH-049: levelLocked Rogue Poisons sets progressBar._frac == 0 (got " .. tostring(card1.progressBar._frac) .. ")")
+			papp.layoutKpis()
+			check(card1.progressBar._frac == 0,
+				"AH-049: layoutKpis() preserves progressBar._frac == 0 on levelLocked profession (got " .. tostring(card1.progressBar._frac) .. ")")
+
+			-- Case 2: At level cap 150 / 150 Cap -> pct MUST be 1.0 (not 150/300 = 0.5!)
+			profDB.selectedProf = "alchemy"
+			papp.lastPathResult = {
+				profKey = "alchemy", startSkill = 150, targetSkill = 150,
+				alreadyAtLevelCap = true, levelCapInfo = { cappedTarget = 150, nextReqLv = 20, nextRankName = "Expert" },
+			}
+			papp._updateSkillMeter(card1, 150, nil, papp.lastPathResult, 150)
+			check(math.abs((card1.progressBar._frac or 0) - 1.0) < 1e-6,
+				"AH-049: alreadyAtLevelCap 150/150 sets progressBar._frac == 1.0 (got " .. tostring(card1.progressBar._frac) .. ")")
+			papp.layoutKpis()
+			check(math.abs((card1.progressBar._frac or 0) - 1.0) < 1e-6,
+				"AH-049: layoutKpis() preserves progressBar._frac == 1.0 at level cap (got " .. tostring(card1.progressBar._frac) .. ")")
+
+			-- Case 3: Custom target 30 -> 75 -> pct == 30 / 75 = 0.4 (not 30 / 300 = 0.1!)
+			papp.lastPathResult = { profKey = "alchemy", startSkill = 30, targetSkill = 75 }
+			papp._updateSkillMeter(card1, 30, nil, papp.lastPathResult, 75)
+			check(math.abs((card1.progressBar._frac or 0) - 0.4) < 1e-6,
+				"AH-049: Custom target 30->75 divides by effTarget (0.4, got " .. tostring(card1.progressBar._frac) .. ")")
+			papp.layoutKpis()
+			check(math.abs((card1.progressBar._frac or 0) - 0.4) < 1e-6,
+				"AH-049: layoutKpis() preserves effTarget scaling (0.4, got " .. tostring(card1.progressBar._frac) .. ")")
+
+			-- Restore
+			profDB.selectedProf = prevProf
+			papp.lastPathResult = prevPath
+			app.setTab("prof_path")
+			drainTimers()
+		end
+	end
 end
 
 print(string.format("PASS: Professor UX suite (%d assertions, 0 failures)", n))

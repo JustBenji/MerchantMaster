@@ -1421,6 +1421,172 @@ do
 				app.getForgedQueuedCount = origGetFQ
 				ns.BuildForgedDeliveryRows = origBuildForged
 			end
+
+			-- Phase 3 regressions: CORE-058, CORE-065, CORE-066
+			do
+				-- CORE-058: buildRecipeQuickLookRow normalizes VC/DC per-craft craftCost -> per-unit & resolveQuickLookRow preserves buyCaps/DE/StockBook profit
+				local multiRec
+				for _, r in ipairs(ns.RECIPES or {}) do
+					if (tonumber(r.numMade) or 1) >= 2 and r.outputItemID and r.outputItemID > 0 and r.bop ~= true and r.isEnchant ~= true then
+						multiRec = r
+						break
+					end
+				end
+				check(multiRec ~= nil, "CORE-058: found multi-yield recipe (numMade >= 2)")
+				if multiRec then
+					local made58 = tonumber(multiRec.numMade) or 2
+					local rawBatch58 = made58 * 125
+					local caps58 = { [2447] = { maxBuyUnit = 90, source = "vendor_crafter" } }
+					local rawVc = {
+						recipe = multiRec,
+						spellID = multiRec.spellID,
+						outputItemID = multiRec.outputItemID,
+						prof = multiRec.prof,
+						name = multiRec.name,
+						numMade = made58,
+						craftCost = rawBatch58,
+						avgVendor = rawBatch58 + 500,
+						avgProfit = 500,
+						moat = { score = 100, profitableCrafts = 10 },
+						reagentBuyCaps = caps58,
+					}
+					check(ns.IsPerCraftCostRow(rawVc) == true, "CORE-058: IsPerCraftCostRow detects raw VC row")
+					eq(ns.ResolveRecipeBatchCraftCost(rawVc, made58), rawBatch58, "CORE-058: ResolveRecipeBatchCraftCost keeps raw VC batch cost without re-multiplying")
+					local qlVc = app.buildRecipeQuickLookRow(rawVc)
+					check(qlVc ~= nil and qlVc ~= rawVc, "CORE-058: buildRecipeQuickLookRow normalizes VC row into fresh copy")
+					eq(qlVc.craftCost, 125, "CORE-058: buildRecipeQuickLookRow divides per-craft VC craftCost by numMade")
+					eq(qlVc.batchCraftCost, rawBatch58, "CORE-058: buildRecipeQuickLookRow records exact batchCraftCost")
+					check(qlVc._craftCostBasis == "per_unit" and qlVc.craftCostIsPerCraft == false,
+						"CORE-058: normalized VC row stamps _craftCostBasis='per_unit' and craftCostIsPerCraft=false")
+					check(ns.IsPerCraftCostRow(qlVc) == false, "CORE-058: IsPerCraftCostRow returns false on normalized VC QuickLook row")
+					eq(ns.ResolveRecipeBatchCraftCost(qlVc, made58), rawBatch58, "CORE-058: ResolveRecipeBatchCraftCost returns exact batch cost on normalized VC row (no double division)")
+					check(qlVc.reagentBuyCaps == caps58, "CORE-058: normalized VC row preserves reagentBuyCaps")
+					eq(rawVc.craftCost, rawBatch58, "CORE-058: raw VC row stays unmutated")
+
+					-- resolveQuickLookRow on vendor_crafter, disenchant_crafter, stock_book preserves buyCaps, DE fields, Stock Book profit without mutating RecipeStats cache
+					local origTab58 = app.activeTab
+					local statsCached = ns.RecipeStats and ns.RecipeStats.Get and ns.RecipeStats.Get(multiRec, app.getRecipeStatsContext())
+					app.activeTab = "disenchant_crafter"
+					local dcPrev = {
+						recipe = multiRec,
+						spellID = multiRec.spellID,
+						outputItemID = multiRec.outputItemID,
+						prof = multiRec.prof,
+						deEligible = true,
+						minDE = 400,
+						avgDE = 650,
+						deSummary = "Strange Dust",
+						reagentBuyCaps = caps58,
+					}
+					local dcRes = app.resolveQuickLookRow("recipe", dcPrev)
+					check(dcRes and dcRes.deEligible == true and dcRes.minDE == 400 and dcRes.avgDE == 650 and dcRes.reagentBuyCaps == caps58,
+						"CORE-058: resolveQuickLookRow preserves DE summary fields and reagentBuyCaps on disenchant_crafter fallback")
+					check(statsCached == nil or (statsCached.reagentBuyCaps == nil and statsCached.deEligible == nil),
+						"CORE-058: resolveQuickLookRow fallback does not mutate RecipeStats cached row")
+
+					app.activeTab = "stock_book"
+					local sbPrev = app.buildRecipeQuickLookRow({
+						recipe = multiRec,
+						itemID = multiRec.outputItemID,
+						outputItemID = multiRec.outputItemID,
+						spellID = multiRec.spellID,
+						prof = multiRec.prof,
+						numMade = made58,
+						craftCost = 110,
+						profit = 777,
+						unitAH = 950,
+					})
+					check(sbPrev and sbPrev._stockBook == true and sbPrev.profit == 777,
+						"CORE-058: Stock Book QuickLook row stamps _stockBook and preserves deposit-adjusted profit")
+					local sbRes = app.resolveQuickLookRow("recipe", sbPrev)
+					check(sbRes and sbRes.profit == 777,
+						"CORE-058: resolveQuickLookRow preserves Stock Book deposit-adjusted profit across refresh")
+					app.activeTab = origTab58
+				end
+
+				-- CORE-065: Buy-Cap Thermometer Gauge 90% safe/tight split, exact-cap pin == _capPx, clamped over-cap margin
+				local of65 = app.orderFlow
+				if of65 and cbModal and cbModal.Render then
+					if of65.Reset then of65.Reset() end
+					if of65.LoadFromShoppingRows then
+						of65.LoadFromShoppingRows({
+							{
+								itemID = 2447, name = "Peacebloom", qty = 5, unitPrice = 900, lineCost = 4500, mode = "Buy AH",
+								buyCap = { maxBuyUnit = 1000, breakEvenUnit = 1100, source = "vendor_crafter" },
+							},
+						}, { sourceTab = "vendor_crafter" })
+					end
+					local st65 = of65.GetState and of65.GetState()
+					local ahIt = st65 and st65.stages and st65.stages.ah and st65.stages.ah.items and st65.stages.ah.items[1]
+					if ahIt then
+						ahIt.maxBuyUnit = 1000
+						ahIt.liveUnit = 1000
+						ahIt.buyCapMarginCopper = 0
+						ahIt.overBuyCap = false
+						cbModal:Show()
+						cbModal.Render()
+						local cg = cbModal.capGauge
+						eq(cg._zoneEndPx, cg._capPx, "CORE-065: safe+tight terminate flush at _capPx")
+						eq(cg._livePx, cg._capPx, "CORE-065: exact-cap liveUnit==maxBuyUnit pins directly on _capPx (never 1px in red)")
+						check(cg._wSafe == math.floor(cg._capInner * 0.90),
+							"CORE-065: safe-to-tight split sits at 90% of capInner (" .. tostring(cg._wSafe) .. " vs " .. tostring(math.floor(cg._capInner * 0.90)) .. ")")
+						-- overBuyCap=true with positive margin clamps overage to 0 (no negative overage)
+						ahIt.overBuyCap = true
+						ahIt.buyCapMarginCopper = 50
+						cbModal.Render()
+						local rightTxt = (cbModal.capRightFs and cbModal.capRightFs:GetText() or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+						check(rightTxt:find("STOP +0c over", 1, true) ~= nil,
+							"CORE-065: overBuyCap=true with non-negative margin clamps overage to 0c, got " .. tostring(rightTxt))
+						if of65.Reset then of65.Reset() end
+						cbModal:Hide()
+					end
+				end
+
+				-- CORE-066: statusScanBar fraction clamp + stepScanShuttle dt guard + walletMeterFill 0-rep hide & real track width
+				local sbar66 = ui.statusScanBar
+				if sbar66 and sbar66.LayoutFill then
+					local prevIndet, prevFrac, prevPhase, prevPos = sbar66.indeterminate, sbar66.fraction, sbar66.shuttlePhase, sbar66.shuttlePos
+					sbar66.indeterminate = false
+					sbar66.fraction = 3.5
+					sbar66:LayoutFill()
+					check(sbar66.fillWidth == sbar66.trackWidth, "CORE-066: statusScanBar clamps fraction > 1 to trackWidth")
+					sbar66.fraction = 0 / 0
+					sbar66:LayoutFill()
+					check(sbar66.fillWidth == 2, "CORE-066: statusScanBar clamps NaN fraction safely to min 2px")
+					sbar66.indeterminate = true
+					sbar66.shuttlePhase = 0.25
+					sbar66.shuttlePos = 0.15625
+					app.stepScanShuttle(0 / 0)
+					app.stepScanShuttle(-0.5)
+					app.stepScanShuttle(math.huge)
+					check(sbar66.shuttlePhase == 0.25 and sbar66.shuttlePos == 0.15625,
+						"CORE-066: stepScanShuttle ignores NaN, negative, and infinite dt")
+					sbar66.indeterminate, sbar66.fraction, sbar66.shuttlePhase, sbar66.shuttlePos = prevIndet, prevFrac, prevPhase, prevPos
+				end
+				if ui.walletMeterFill and ui.walletMeterTrack then
+					local origPB = ui.walletProgressBar
+					local origRepFn = ns.GetMerchantReputation
+					local origTrackW = ui.walletMeterTrack.GetWidth
+					ui.walletProgressBar = nil
+					ui.walletMeterTrack.GetWidth = function() return 100 end
+					ns.GetMerchantReputation = function()
+						return { factionName = "Durotar Supply & Logistics", standing = 4, standingName = "Neutral", inTierCurrent = 0, inTierMax = 3000, totalFromNeutral = 0 }
+					end
+					app.panel:Show()
+					app.refresh()
+					eq(ui.walletMeterFill:GetWidth(), 0, "CORE-066: walletMeterFill width is 0 at 0/3,000 rep")
+					check(not ui.walletMeterFill:IsShown(), "CORE-066: walletMeterFill hides at 0/3,000 rep")
+					ns.GetMerchantReputation = function()
+						return { factionName = "Durotar Supply & Logistics", standing = 4, standingName = "Neutral", inTierCurrent = 1500, inTierMax = 3000, totalFromNeutral = 1500 }
+					end
+					app.refresh()
+					eq(ui.walletMeterFill:GetWidth(), 50, "CORE-066: walletMeterFill uses actual 100px track width (50px at 50%), not forced 120px min")
+					check(ui.walletMeterFill:IsShown(), "CORE-066: walletMeterFill shows when curTier > 0")
+					ui.walletProgressBar = origPB
+					ns.GetMerchantReputation = origRepFn
+					ui.walletMeterTrack.GetWidth = origTrackW
+				end
+			end
 		end
 		app.panel:Hide()
 	end

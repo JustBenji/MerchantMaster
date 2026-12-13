@@ -49,6 +49,7 @@ ns.AHBuyTab = AHBuyTab
 	local BUY_STATIC = {
 		emptyTbl = {},
 		sparkPts = {},
+		sparkMeta = {},
 		goldBorderL = { 0.45, 0.48, 0.54, 0.65 },
 		goldBorderD = { 0.725, 0.541, 0.180, 0.82 },
 		subtleBorderL = { 0.00, 0.00, 0.00, 0.14 },
@@ -82,8 +83,11 @@ ns.AHBuyTab = AHBuyTab
 		depthLightBase = { 0.85, 0.68, 0.26, 1 },
 		depthLightSel = { 0.12, 0.68, 0.36, 1 },
 		sparkUp = { 0.19, 0.82, 0.35, 1 },
-		sparkDn = { 1.00, 0.27, 0.23, 1 },
+		sparkDn = { 1.00, 0.38, 0.40, 1 },
 		sparkFl = { 0.35, 0.78, 0.98, 1 },
+		sparkUpL = { 0.000, 0.369, 0.125, 1 },
+		sparkDnL = { 0.640, 0.055, 0.080, 1 },
+		sparkFlL = { 0.000, 0.302, 0.660, 1 },
 		txtL = { 0.08, 0.10, 0.14 },
 		txtD = { 1.0, 1.0, 1.0 },
 		secL = { 0.28, 0.32, 0.38 },
@@ -863,6 +867,72 @@ ns.AHBuyTab = AHBuyTab
 			bar:Hide()
 			sparkHost.bars[bi] = bar
 		end
+		sparkHost._pointCount = 0
+		if sparkHost.EnableMouse then sparkHost:EnableMouse(true) end
+		if sparkHost.SetScript then
+			sparkHost:SetScript("OnEnter", function(self)
+				local tt = _G.GameTooltip
+				local cnt = tonumber(self._pointCount) or 0
+				local meta = self._pointMeta
+				if not (tt and cnt >= 2 and type(meta) == "table") then return end
+				tt:SetOwner(self, "ANCHOR_TOP")
+				tt:AddLine(tostring(self._tipTitle or "7d Price Trend"), 1.0, 0.85, 0.35)
+				if self._tipSummary and self._tipSummary ~= "" then
+					tt:AddLine(self._tipSummary, 0.90, 0.92, 0.95)
+				end
+				if self._minP and self._maxP then
+					tt:AddDoubleLine("Range", fmtMoney(self._minP) .. " - " .. fmtMoney(self._maxP), 0.72, 0.76, 0.82, 0.96, 0.97, 0.99)
+				end
+				local hoverIdx = nil
+				if type(_G.GetCursorPosition) == "function" and type(self.GetLeft) == "function" then
+					local okC, cx = pcall(_G.GetCursorPosition)
+					local okL, left = pcall(self.GetLeft, self)
+					local scale = (type(self.GetEffectiveScale) == "function" and self:GetEffectiveScale()) or 1
+					if okC and okL and type(cx) == "number" and type(left) == "number" and scale and scale > 0 then
+						local relX = (cx / scale) - left
+						local bestD = nil
+						for i = 1, cnt do
+							local m = meta[i]
+							if m and m.cx then
+								local d = math.abs(relX - m.cx)
+								if bestD == nil or d < bestD then
+									bestD = d
+									hoverIdx = i
+								end
+							end
+						end
+					end
+				end
+				local maxLines = 8
+				local startI = (cnt > maxLines) and (cnt - maxLines + 1) or 1
+				if hoverIdx and hoverIdx < startI then
+					local hm = meta[hoverIdx]
+					if hm then
+						local valTxt = fmtMoney(hm.price) .. ((hm.qty and hm.qty > 0) and (" (" .. tostring(hm.qty) .. ")") or "")
+						tt:AddDoubleLine("> " .. tostring(hm.label), valTxt, 1.0, 0.85, 0.35, 1.0, 0.95, 0.70)
+					end
+				end
+				for i = startI, cnt do
+					local m = meta[i]
+					if m then
+						local isHov = (hoverIdx == i)
+						local lbl = isHov and ("> " .. tostring(m.label)) or tostring(m.label)
+						local valTxt = fmtMoney(m.price) .. ((m.qty and m.qty > 0) and (" (" .. tostring(m.qty) .. ")") or "")
+						if isHov then
+							tt:AddDoubleLine(lbl, valTxt, 1.0, 0.85, 0.35, 1.0, 0.95, 0.70)
+						else
+							tt:AddDoubleLine(lbl, valTxt, 0.82, 0.85, 0.90, 0.96, 0.97, 0.99)
+						end
+					end
+				end
+				if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+				tt:Show()
+			end)
+			sparkHost:SetScript("OnLeave", function()
+				if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+			end)
+		end
+		sparkHost:Hide()
 		AHBuyTab.sparkline = sparkHost
 
 		local summaryCard = _G.CreateFrame("Frame", nil, zone3)
@@ -1609,8 +1679,12 @@ ns.AHBuyTab = AHBuyTab
 		local srcLen = srcPts and #srcPts or 0
 		local trendPct = (type(t7) == "table" and type(t7.trendPct) == "number") and t7.trendPct or nil
 		local skinKey = getSkinKey()
+		local sw = (spark.GetWidth and spark:GetWidth()) or 136
+		if sw <= 0 then sw = 136 end
+		local swRound = math.floor(sw + 0.5)
 		if U.lastSparkSelID == selID and U.lastSparkT7 == t7 and U.lastSparkLen == srcLen
-			and U.lastSparkPct == trendPct and U.lastSparkLight == isLight and U.lastSparkSkin == skinKey then
+			and U.lastSparkPct == trendPct and U.lastSparkLight == isLight
+			and U.lastSparkSkin == skinKey and U.lastSparkW == swRound then
 			return
 		end
 		U.lastSparkSelID = selID
@@ -1619,30 +1693,68 @@ ns.AHBuyTab = AHBuyTab
 		U.lastSparkPct = trendPct
 		U.lastSparkLight = isLight
 		U.lastSparkSkin = skinKey
+		U.lastSparkW = swRound
 
 		local pts = BUY_STATIC.sparkPts
+		local meta = BUY_STATIC.sparkMeta
 		local ptCount = 0
+		local curDay = (type(t7) == "table" and tonumber(t7.curDay)) or ((_G.time and tonumber(_G.time())) and math.floor(_G.time() / 86400)) or nil
 		if srcPts then
 			local maxBars = #spark.bars
 			local startIdx = math.max(1, srcLen - maxBars + 1)
 			for i = startIdx, srcLen do
-				local p = tonumber(srcPts[i] and srcPts[i].price)
-				if p and p > 0 then
+				local ptObj = srcPts[i]
+				local p = tonumber(ptObj and ptObj.price)
+				if p and p == p and p > 0 then
 					ptCount = ptCount + 1
 					pts[ptCount] = p
+					local m = meta[ptCount]
+					if not m then
+						m = {}
+						meta[ptCount] = m
+					end
+					local dVal = tonumber(ptObj and ptObj.d)
+					local dInt = (dVal and dVal == dVal and dVal % 1 == 0) and math.floor(dVal) or nil
+					m.day = dInt
+					m.price = p
+					m.qty = tonumber(ptObj and ptObj.qty) or 0
+					m.cx = nil
+					if dInt ~= nil then
+						local refDay = curDay or dInt
+						local diff = refDay - dInt
+						m.label = (diff == 0) and "Today" or (diff > 0 and string.format("-%dd", diff) or string.format("Day %d", dInt))
+					else
+						m.label = "#" .. tostring(ptCount)
+					end
 				end
 			end
 		end
 		spark._pointCount = ptCount
-		if trendPct ~= nil then
-			local arrow = (trendPct > 0 and "+") or ""
-			local hex = (trendPct > 0 and palHex("hexPositive", "30d158"))
-				or (trendPct < 0 and palHex("hexDanger", "ff453a"))
+
+		local effPct = trendPct
+		if effPct == nil and ptCount >= 2 and pts[1] and pts[1] > 0 then
+			effPct = ((pts[ptCount] - pts[1]) / pts[1]) * 100
+		end
+		local hasPartialSpan = (ptCount >= 2 and ptCount < 7 and (trendPct == nil or (type(t7) == "table" and t7.hasFullWeek == false)))
+		if effPct ~= nil then
+			local arrow = (effPct > 0 and "+") or ""
+			local hex = (effPct > 0 and palHex("hexPositive", "30d158"))
+				or (effPct < 0 and palHex("hexDanger", "ff453a"))
 				or palHex("hexInfo", "56d4e8")
-			setTextCached(AHBuyTab.sparkTrendFs, hex .. string.format("%s%.1f%%|r", arrow, trendPct))
+			local txt = hasPartialSpan
+				and string.format("%s%.1f%% (%d/7d)", arrow, effPct, ptCount)
+				or string.format("%s%.1f%%", arrow, effPct)
+			setTextCached(AHBuyTab.sparkTrendFs, hex .. txt .. "|r")
+			spark._tipSummary = txt
+		elseif ptCount >= 2 then
+			local txt = string.format("%d/7d", math.min(7, ptCount))
+			setTextCached(AHBuyTab.sparkTrendFs, palHex("hexMuted", "98989d") .. txt .. "|r")
+			spark._tipSummary = txt
 		else
 			setTextCached(AHBuyTab.sparkTrendFs, palHex("hexMuted", "98989d") .. "No 7d data|r")
+			spark._tipSummary = nil
 		end
+
 		if ptCount >= 2 then
 			local minP, maxP = pts[1], pts[1]
 			for i = 2, ptCount do
@@ -1650,24 +1762,66 @@ ns.AHBuyTab = AHBuyTab
 				if pts[i] > maxP then maxP = pts[i] end
 			end
 			local span = maxP - minP
-			local delta = pts[ptCount] - pts[1]
-			local col = (delta > 0 and BUY_STATIC.sparkUp) or (delta < 0 and BUY_STATIC.sparkDn) or BUY_STATIC.sparkFl
-			spark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.16 or 0.22)
-			local sw = (spark.GetWidth and spark:GetWidth()) or 136
-			if sw <= 0 then sw = 136 end
+			local effSpan = math.max(span, maxP * 0.02)
+			local midP = (minP + maxP) * 0.5
+			local trendSign = (effPct ~= nil) and effPct or (pts[ptCount] - pts[1])
+			local upCol = isLight and BUY_STATIC.sparkUpL or BUY_STATIC.sparkUp
+			local dnCol = isLight and BUY_STATIC.sparkDnL or BUY_STATIC.sparkDn
+			local flCol = isLight and BUY_STATIC.sparkFlL or BUY_STATIC.sparkFl
+			local col = (trendSign > 0 and upCol) or (trendSign < 0 and dnCol) or flCol
+			spark._trendDir = (trendSign > 0 and "up") or (trendSign < 0 and "down") or "flat"
+			spark._minP = minP
+			spark._maxP = maxP
+			spark._pointMeta = meta
+			spark._tipTitle = hasPartialSpan and string.format("Price Trend (%d/7d)", ptCount) or "7d Price Trend"
+			spark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.24 or 0.22)
+
+			local useDaySlots = false
+			local minSlotDay = nil
+			if ptCount <= 7 then
+				local maxDay = nil
+				local allDays = true
+				for i = 1, ptCount do
+					local d = meta[i].day
+					if d == nil then
+						allDays = false
+						break
+					end
+					if maxDay == nil or d > maxDay then maxDay = d end
+				end
+				if allDays and maxDay ~= nil then
+					local anchorDay = (curDay and curDay >= maxDay) and curDay or maxDay
+					minSlotDay = anchorDay - 6
+					local okSpan = true
+					for i = 1, ptCount do
+						local d = meta[i].day
+						if d < minSlotDay or d > anchorDay or (i > 1 and d <= meta[i - 1].day) then
+							okSpan = false
+							break
+						end
+					end
+					useDaySlots = okSpan
+				end
+			end
+
 			local gap = 2
-			local barW = math.max(3, math.floor((sw - gap * (ptCount - 1)) / ptCount))
-			local totalW = barW * ptCount + gap * (ptCount - 1)
+			local slotCount = useDaySlots and 7 or ptCount
+			local barW = math.min(10, math.max(3, math.floor((sw - gap * (slotCount - 1)) / slotCount)))
+			local totalW = barW * slotCount + gap * (slotCount - 1)
 			local startX = math.max(0, sw - totalW)
 			for bi = 1, #spark.bars do
 				local bar = spark.bars[bi]
 				if bi <= ptCount then
-					local norm = (span > 0) and ((pts[bi] - minP) / span) or 0.5
+					local norm = (effSpan > 0) and math.max(0, math.min(1, 0.5 + (pts[bi] - midP) / effSpan)) or 0.5
 					local bh = math.max(3, math.floor(3 + norm * 22 + 0.5))
+					local slotIdx = useDaySlots and (meta[bi].day - minSlotDay) or (bi - 1)
+					local bx = startX + slotIdx * (barW + gap)
+					meta[bi].cx = bx + barW * 0.5
+					local bAlpha = (bi == ptCount) and (isLight and 1.0 or 0.95) or (isLight and 0.85 or 0.70)
 					bar:ClearAllPoints()
-					bar:SetPoint("BOTTOMLEFT", spark, "BOTTOMLEFT", startX + (bi - 1) * (barW + gap), 2)
+					bar:SetPoint("BOTTOMLEFT", spark, "BOTTOMLEFT", bx, 2)
 					bar:SetSize(barW, bh)
-					bar:SetColorTexture(col[1], col[2], col[3], (bi == ptCount) and 0.95 or 0.62)
+					bar:SetColorTexture(col[1], col[2], col[3], bAlpha)
 					setShownCached(bar, true)
 				else
 					setShownCached(bar, false)
@@ -1675,9 +1829,13 @@ ns.AHBuyTab = AHBuyTab
 			end
 			setShownCached(spark, true)
 		else
+			spark._trendDir = nil
+			spark._minP = nil
+			spark._maxP = nil
 			for bi = 1, #spark.bars do
 				setShownCached(spark.bars[bi], false)
 			end
+			setShownCached(spark, false)
 		end
 	end
 
@@ -1877,7 +2035,7 @@ ns.AHBuyTab = AHBuyTab
 		local skinKey = getSkinKey()
 		local totalDepth = 0
 		if isComm and #arr > 0 then
-			totalDepth = arr[#arr].cumTotalQty or 1
+			totalDepth = arr[#arr].cumBuyableQty or 0
 		end
 		local depthBase = isLight and BUY_STATIC.depthLightBase or BUY_STATIC.depthDarkBase
 		local depthSel = isLight and BUY_STATIC.depthLightSel or BUY_STATIC.depthDarkSel
@@ -1908,7 +2066,7 @@ ns.AHBuyTab = AHBuyTab
 						or lr._rOwn ~= isOwn
 						or lr._rAlt ~= rec.ownAltName
 						or lr._rSel ~= isSel
-						or lr._rCum ~= rec.cumTotalQty
+						or lr._rCum ~= (rec.cumBuyableQty or 0)
 						or lr._rTotD ~= totalDepth
 						or lr._rAvailW ~= availW
 						or lr._rLight ~= isLight
@@ -1925,7 +2083,7 @@ ns.AHBuyTab = AHBuyTab
 						lr._rOwn = isOwn
 						lr._rAlt = rec.ownAltName
 						lr._rSel = isSel
-						lr._rCum = rec.cumTotalQty
+						lr._rCum = rec.cumBuyableQty or 0
 						lr._rTotD = totalDepth
 						lr._rAvailW = availW
 						lr._rLight = isLight
@@ -1984,19 +2142,26 @@ ns.AHBuyTab = AHBuyTab
 					end
 
 					if isComm then
-						local frac = (totalDepth > 0) and math.max(0.03, math.min(1.0, (rec.cumTotalQty or 0) / totalDepth)) or 0
-						local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
-						if lr._lastBarW ~= barW then
-							lr._lastBarW = barW
-							lr.depthBar:SetWidth(barW)
+						local cumBuy = rec.cumBuyableQty or 0
+						if totalDepth > 0 and cumBuy > 0 then
+							local frac = math.max(0.03, math.min(1.0, cumBuy / totalDepth))
+							local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
+							if lr._lastBarW ~= barW then
+								lr._lastBarW = barW
+								lr.depthBar:SetWidth(barW)
+							end
+							if lr._dcSel ~= isSel or lr._dcLight ~= isLight then
+								lr._dcSel = isSel
+								lr._dcLight = isLight
+								local dc = isSel and depthSel or depthBase
+								lr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
+							end
+							setShownCached(lr.depthBar, true)
+							lr._depthFrac = frac
+						else
+							setShownCached(lr.depthBar, false)
+							lr._depthFrac = nil
 						end
-						if lr._dcSel ~= isSel or lr._dcLight ~= isLight then
-							lr._dcSel = isSel
-							lr._dcLight = isLight
-							local dc = isSel and depthSel or depthBase
-							lr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
-						end
-						setShownCached(lr.depthBar, true)
 
 						if lr._pPrice ~= rec.unitPrice or lr._pLight ~= isLight or lr._pSkin ~= skinKey or lr._pCurRev ~= curRev then
 							lr._pPrice = rec.unitPrice
@@ -2027,6 +2192,7 @@ ns.AHBuyTab = AHBuyTab
 						end
 					else
 						setShownCached(lr.depthBar, false)
+						lr._depthFrac = nil
 						lr._pPrice = nil
 						setTextCached(lr.c1, (rec.buyoutAmount and rec.buyoutAmount > 0) and fmtMoney(rec.buyoutAmount) or mutedDash)
 						setTextCached(lr.c2, (rec.bidAmount and rec.bidAmount > 0) and fmtMoney(rec.bidAmount) or mutedDash)
@@ -2056,6 +2222,7 @@ ns.AHBuyTab = AHBuyTab
 				lr._tierIndex = nil
 				lr._auctionID = nil
 				lr._rIsComm = nil
+				lr._depthFrac = nil
 				setShownCached(lr.depthBar, false)
 				setShownCached(lr, false)
 			end
@@ -2509,7 +2676,15 @@ ns.AHBuyTab = AHBuyTab
 		local unitCost, totalCost, commCost = nil, nil, nil
 		if sel then
 			if isComm then
-				if st.quote and st.quote.quotedUnit and st.quote.quotedTotal then
+				if st.quote and st.quote.quotedTotal and st.quote.quotedTotal > 0 then
+					totalCost = st.quote.quotedTotal
+					local qQty = math.max(1, math.floor(tonumber(st.quote.qty) or 1))
+					if qQty > 1 then
+						unitCost = math.ceil(totalCost / qQty)
+					else
+						unitCost = st.quote.quotedAvgUnit or st.quote.quotedUnit or totalCost
+					end
+				elseif st.quote and st.quote.quotedUnit and st.quote.quotedTotal then
 					unitCost = st.quote.quotedUnit
 					totalCost = st.quote.quotedTotal
 				else

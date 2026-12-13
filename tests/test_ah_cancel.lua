@@ -1048,6 +1048,9 @@ do
 	for i = 1, 50 do
 		bigList[#bigList + 1] = { auctionID = 9700 + i, itemKey = kA, buyoutAmount = 40000 + i * 100, quantity = 1, containsOwnerItem = false, owners = { "VarA" }, totalNumberOfOwners = 1 }
 	end
+	for i = 1, 10 do
+		bigList[#bigList + 1] = { auctionID = 9800 + i, itemKey = kA, buyoutAmount = 90000 + i * 100, quantity = 1, containsOwnerItem = false, owners = { "VarAHigh" }, totalNumberOfOwners = 1 }
+	end
 	mockItemResults[makeKeySig(kBase)] = bigList
 	local getItemInfoCalls = 0
 	local origGetItemRes = ah.GetItemSearchResultInfo
@@ -1060,15 +1063,15 @@ do
 	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", kBase)
 	ah.GetItemSearchResultInfo = origGetItemRes
 	local cachedRungs = Engine.GetState().marketByQuerySig[Engine.GetState().rowsByAuctionID[951].queryKeySig]
-	check(#cachedRungs == 50, "P2#7: Item rungs capped cleanly at 50 buyout rows (bid-only rows skipped)")
+	check(#cachedRungs == 50, "P2#7/AH-040: Retains all 50 matching kA buyout rows <= maxOwnBuyout (bid-only & kB excluded)")
 	check(cachedRungs[1].price ~= nil and cachedRungs[1].price > 0, "P2#7: Bid-only rows excluded from cached buyout rungs")
-	check(getItemInfoCalls == 55, "P2#7: Loop stopped cleanly once 50 buyout rungs collected (got " .. getItemInfoCalls .. " calls)")
-	-- Market Overview filters coalesced equipment variants (10 kB + 40 kA in cached 50 -> only 40 kA shown!)
+	check(getItemInfoCalls == 66, "P2#7/AH-040: Scanned past 50 non-matching/cheaper rows and stopped on first buyout > maxOwnBuyout (got " .. getItemInfoCalls .. " calls)")
+	-- Market Overview shows all 50 matching kA rungs (zero kB pollution)
 	Tab.SelectTab()
 	Tab.InspectAuction(951)
 	local hdrTxt = Tab.mHdrFs and Tab.mHdrFs:GetText() or ""
-	check(hdrTxt:find("(40 rungs cached)", 1, true) ~= nil,
-		"P2#7: Market Overview filters out non-matching equipment variants (got " .. tostring(hdrTxt) .. ")")
+	check(hdrTxt:find("(50 rungs cached)", 1, true) ~= nil,
+		"P2#7/AH-040: Market Overview retains all 50 matching kA rungs without kB truncation (got " .. tostring(hdrTxt) .. ")")
 
 	-- Undercut chip count includes own-alt rows when skipOwnAlts == false
 	resetMocks()
@@ -3239,6 +3242,246 @@ do
 	end
 	check(st.scanning == false and st.scanQueueHead == 1 and st.scanQueueTail == 0,
 		"AH-027: Completed scan resets scanQueueHead=1 and scanQueueTail=0 cleanly")
+	Engine.OnAuctionHouseClosed()
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 15: Phase 3 AH-040 & AH-047 Regressions
+---------------------------------------------------------------------------------------------------
+do
+	-- AH-040a: >50 cheaper non-matching variants do NOT falsely mark equipment 'safe';
+	-- not-foundOwn <= myBuyout catches tied-price competitor; truncated 0-match marks 'ambiguous'.
+	resetMocks()
+	mockClassIDs[87001] = 2
+	mockItemKeyInfo[87001] = { itemName = "Phase3 Variant Blade", isCommodity = false, isEquipment = true }
+	local kVarA = { itemID = 87001, itemLevel = 55, itemSuffix = 10, battlePetSpeciesID = 0 }
+	local kVarB = { itemID = 87001, itemLevel = 45, itemSuffix = 20, battlePetSpeciesID = 0 }
+	local kVarC = { itemID = 87001, itemLevel = 60, itemSuffix = 30, battlePetSpeciesID = 0 }
+	local kBase87 = { itemID = 87001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockOwned = {
+		{ auctionID = 87101, itemKey = kVarA, quantity = 1, buyoutAmount = 70000, status = 0 }, -- undercut behind 60 kVarB rows
+		{ auctionID = 87102, itemKey = kVarC, quantity = 1, buyoutAmount = 80000, status = 0 }, -- not foundOwn, tied-price external at 80000
+	}
+	local list87 = {}
+	for i = 1, 60 do
+		list87[#list87 + 1] = { auctionID = 87500 + i, itemKey = kVarB, buyoutAmount = 10000 + i * 100, quantity = 1, containsOwnerItem = false, owners = { "OtherVar" }, totalNumberOfOwners = 1 }
+	end
+	list87[#list87 + 1] = { auctionID = 87601, itemKey = kVarA, buyoutAmount = 65000, quantity = 1, containsOwnerItem = false, owners = { "RivalA" }, totalNumberOfOwners = 1 }
+	list87[#list87 + 1] = { auctionID = 87101, itemKey = kVarA, buyoutAmount = 70000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 }
+	list87[#list87 + 1] = { auctionID = 87602, itemKey = kVarC, buyoutAmount = 80000, quantity = 1, containsOwnerItem = false, owners = { "RivalC" }, totalNumberOfOwners = 1 }
+	mockItemResults[makeKeySig(kBase87)] = list87
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", kBase87)
+	local st87 = Engine.GetState()
+	check(st87.rowsByAuctionID[87101].status == "undercut" and st87.rowsByAuctionID[87101].minPrice == 65000,
+		"AH-040a: Equipment undercut behind 60 cheaper non-matching variants is caught (not falsely safe)")
+	check(st87.rowsByAuctionID[87102].status == "undercut" and st87.rowsByAuctionID[87102].truncatedFallback == true and st87.rowsByAuctionID[87102].minPrice == 80000,
+		"AH-040a: not-foundOwn truncation with external minPrice == myBuyout marks undercut")
+
+	-- Truncated with 0 matching rungs -> 'ambiguous' (not 'safe')
+	resetMocks()
+	mockClassIDs[87002] = 2
+	mockItemKeyInfo[87002] = { itemName = "Truncated Blade", isCommodity = false, isEquipment = true }
+	local kNeed = { itemID = 87002, itemLevel = 60, itemSuffix = 77, battlePetSpeciesID = 0 }
+	local kJunk = { itemID = 87002, itemLevel = 40, itemSuffix = 11, battlePetSpeciesID = 0 }
+	local kBase872 = { itemID = 87002, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockOwned = { { auctionID = 87201, itemKey = kNeed, quantity = 1, buyoutAmount = 90000, status = 0 } }
+	local junkList = {}
+	for i = 1, 50 do
+		junkList[i] = { auctionID = 87700 + i, itemKey = kJunk, buyoutAmount = 10000 + i * 100, quantity = 1, containsOwnerItem = false, owners = { "Junk" }, totalNumberOfOwners = 1 }
+	end
+	mockItemResults[makeKeySig(kBase872)] = junkList
+	local origHasFullItem = ah.HasFullItemSearchResults
+	ah.HasFullItemSearchResults = function() return false end
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", kBase872)
+	ah.HasFullItemSearchResults = origHasFullItem
+	local rowAmb = Engine.GetState().rowsByAuctionID[87201]
+	check(rowAmb.status == "ambiguous" and rowAmb.statusLabel == "Ambiguous" and rowAmb.truncatedFallback == true,
+		"AH-040a: Truncated non-commodity query with 0 matching variant rungs marks 'ambiguous' (got " .. tostring(rowAmb.status) .. ")")
+
+	-- AH-040b: evaluateCommodityRungsForRow itemsAhead when not foundOwn (both hasLotIDs=false and truncated hasLotIDs=true)
+	resetMocks()
+	mockItemKeyInfo[87003] = { itemName = "Aggregated Herb", isCommodity = true }
+	mockItemKeyInfo[87004] = { itemName = "Truncated Lot Herb", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 87301, itemKey = { itemID = 87003 }, quantity = 10, buyoutAmount = 1000, status = 0 },
+		{ auctionID = 87302, itemKey = { itemID = 87004 }, quantity = 10, buyoutAmount = 1000, status = 0 },
+	}
+	-- Aggregated tiers (no auctionIDs): cheaper self (5) + cheaper own_alt (7) + tied partial external (25 total, 10 self -> 15 non-self) => 5+7+15 = 27
+	mockCommResults[87003] = {
+		{ unitPrice = 900, quantity = 5, containsOwnerItem = true, numOwnerItems = 5, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 950, quantity = 7, containsOwnerItem = false, numOwnerItems = 0, owners = { "AltBanker" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 1000, quantity = 25, containsOwnerItem = true, numOwnerItems = 10, owners = {}, totalNumberOfOwners = 2 },
+	}
+	-- Truncated lot-ID list (hasLotIDs=true, own auctionID 87302 NOT found): cheaper self (4) + tied self lot (10) + tied external lot (6) => 4+6 = 10 (NOT 20!)
+	mockCommResults[87004] = {
+		{ auctionID = 87901, unitPrice = 950, quantity = 4, containsOwnerItem = true, numOwnerItems = 4, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 87902, unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 87903, unitPrice = 1000, quantity = 6, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	for _ = 1, 2 do
+		local q = Engine.GetState().activeQuery
+		if q then Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", q.itemID) end
+	end
+	local stB = Engine.GetState()
+	check(stB.rowsByAuctionID[87301].status == "undercut" and stB.rowsByAuctionID[87301].itemsAhead == 27,
+		"AH-040b: hasLotIDs=false sums cheaper self/alt + tied non-self (expected 27, got " .. tostring(stB.rowsByAuctionID[87301].itemsAhead) .. ")")
+	check(stB.rowsByAuctionID[87302].status == "undercut" and stB.rowsByAuctionID[87302].itemsAhead == 10 and stB.rowsByAuctionID[87302].truncatedFallback == true,
+		"AH-040b: truncated hasLotIDs=true excludes tied self numOwnerItems (expected 10, got " .. tostring(stB.rowsByAuctionID[87302].itemsAhead) .. ")")
+
+	-- AH-040c + UI-048 lockstep: multi-seller truncated tier cannot hide competitor as own_alt_est unless alts cover totalOwners & nonSelfQty
+	resetMocks()
+	mockItemKeyInfo[87005] = { itemName = "MultiSeller Dust", isCommodity = true }
+	mockItemKeyInfo[87006] = { itemName = "CoveredAlts Dust", isCommodity = true }
+	_G.MerchantMasterLedgerDB.lots["Normal-Horde-Forever-AltBanker"] = {
+		[87005] = { { itemID = 87005, postedAt = simWall - 60, qty = 5, unit = 900 } },
+		[87006] = { { itemID = 87006, postedAt = simWall - 60, qty = 10, unit = 900 } },
+	}
+	_G.MerchantMasterLedgerDB.lots["Normal-Horde-Forever-AltCrafter"] = {
+		[87006] = { { itemID = 87006, postedAt = simWall - 60, qty = 20, unit = 900 } },
+	}
+	mockOwned = {
+		{ auctionID = 87401, itemKey = { itemID = 87005 }, quantity = 10, buyoutAmount = 1000, status = 0 },
+		{ auctionID = 87402, itemKey = { itemID = 87006 }, quantity = 10, buyoutAmount = 1000, status = 0 },
+	}
+	mockCommResults[87005] = {
+		{ unitPrice = 900, quantity = 500, containsOwnerItem = false, numOwnerItems = 0, owners = {}, totalNumberOfOwners = 5 },
+		{ unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	mockCommResults[87006] = {
+		{ unitPrice = 900, quantity = 30, containsOwnerItem = false, numOwnerItems = 0, owners = {}, totalNumberOfOwners = 2 },
+		{ unitPrice = 1000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	for _ = 1, 2 do
+		local q = Engine.GetState().activeQuery
+		if q then Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", q.itemID) end
+	end
+	local stC = Engine.GetState()
+	check(stC.rowsByAuctionID[87401].status == "undercut",
+		"AH-040c/UI-048: Truncated 5-seller tier (qty=500, 1 alt has 5) is external undercut, NOT own_alt_est")
+	check(stC.rowsByAuctionID[87402].status == "own_alt_est",
+		"AH-040c/UI-048: Truncated 2-seller tier covered by 2 alts (10+20=30) classifies as own_alt_est")
+
+	-- AH-040d: getCachedPricesBucket never falls back to root flat db.ahPrices when active economy bucket is missing
+	resetMocks()
+	local origDet87 = ns.DetectActiveEconomy
+	ns.DetectActiveEconomy = function() return "Missing-Econ" end
+	_G.MerchantMasterDB.ahPrices = { [87007] = 500 } -- flat root leak
+	mockItemKeyInfo[87007] = { itemName = "CrossEcon Herb", isCommodity = true }
+	mockOwned = { { auctionID = 87501, itemKey = { itemID = 87007 }, quantity = 5, buyoutAmount = 2000, status = 0 } }
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	ns.DetectActiveEconomy = origDet87
+	local rowEcon = Engine.GetState().rowsByAuctionID[87501]
+	check(rowEcon.cachedMinPrice == nil and rowEcon.triageStatus == "unknown",
+		"AH-040d: Missing economy bucket in db.ahPrices does NOT leak flat root prices")
+
+	-- AH-047: Market Depth headers, OnSizeChanged resize, raised depthBar alpha, tooltips, mCancelBtn caution styling,
+	-- and 7d History flat-bar mid-height (9px), distributed bar spacing, tooltips, headers, and historyScrollOffset
+	resetMocks()
+	mockItemKeyInfo[87008] = { itemName = "Chart Test Herb", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 87601, itemKey = { itemID = 87008 }, quantity = 10, buyoutAmount = 2000, status = 0 },
+		{ auctionID = 87602, itemKey = { itemID = 87008 }, quantity = 5, buyoutAmount = 2000, bidAmount = 1500, bidder = "BidderX", status = 0 },
+	}
+	mockCommResults[87008] = {
+		{ unitPrice = 1800, quantity = 10, containsOwnerItem = false, numOwnerItems = 0, owners = { "Rival" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 2000, quantity = 10, containsOwnerItem = true, numOwnerItems = 10, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.StartScan()
+	Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 87008)
+	Tab.SelectTab()
+	Tab.InspectAuction(87601)
+	check(Tab.w.mColBar ~= nil and Tab.w.mColPrice ~= nil and Tab.w.mColOwner ~= nil,
+		"AH-047: Market Depth column header bar created")
+	local mr1 = Tab.marketRows[1]
+	local mr2 = Tab.marketRows[2]
+	local dAlpha1 = mr1.depthBar._colorTexture and mr1.depthBar._colorTexture[4] or 0
+	local dAlpha2 = mr2.depthBar._colorTexture and mr2.depthBar._colorTexture[4] or 0
+	check(dAlpha1 >= 0.20 and dAlpha1 <= 0.26 and dAlpha2 >= 0.20 and dAlpha2 <= 0.26,
+		string.format("AH-047: Market depthBar alpha raised to 0.20-0.26 (got %.2f / %.2f)", dAlpha1, dAlpha2))
+	local wBefore = mr1.depthBar:GetWidth()
+	Tab.marketArea:SetWidth(760)
+	local mOnSize = Tab.marketArea:GetScript("OnSizeChanged")
+	check(type(mOnSize) == "function", "AH-047: mArea has OnSizeChanged handler")
+	mOnSize(Tab.marketArea, 760, 300)
+	check(mr1.depthBar:GetWidth() > wBefore, "AH-047: mArea OnSizeChanged recomputes depthBar width")
+	-- Market row tooltip
+	local ttLines = {}
+	local origTT = _G.GameTooltip
+	_G.GameTooltip = {
+		SetOwner = function() end,
+		ClearLines = function() ttLines = {} end,
+		AddDoubleLine = function(_, l, r) ttLines[#ttLines + 1] = tostring(l) .. "=" .. tostring(r) end,
+		AddLine = function(_, l) ttLines[#ttLines + 1] = tostring(l) end,
+		Show = function() end,
+		Hide = function() end,
+	}
+	mr1:GetScript("OnEnter")(mr1)
+	local hasCumLine = false
+	for _, ln in ipairs(ttLines) do
+		if ln:find("Cumulative Depth", 1, true) then hasCumLine = true end
+	end
+	check(hasCumLine, "AH-047: Market Depth row tooltip reports Cumulative Depth")
+	-- mCancelBtn switches styling for undercut vs hasBid
+	local ucPaintKey = tostring(Tab.mCancelBtn._mmLastPaintSig or "")
+	Tab.InspectAuction(87602) -- hasBid = true
+	local bidPaintKey = tostring(Tab.mCancelBtn._mmLastPaintSig or "")
+	check(ucPaintKey:find("^muc:") ~= nil and bidPaintKey:find("^mbid:") ~= nil,
+		"AH-047: mCancelBtn updates styling for hasBid caution vs undercut crimson (got " .. ucPaintKey .. " -> " .. bidPaintKey .. ")")
+
+	-- 7d History: flat-price series (9px bars), distributed spacing across 4 bars, point tooltip, headers, and scrolling >8 rows
+	local origTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+	ns.MarketScan = ns.MarketScan or {}
+	local flatPts = {}
+	local baseDay = math.floor(simWall / 86400)
+	for di = 1, 4 do
+		flatPts[di] = { d = baseDay - (4 - di), price = 5000, qty = 10 + di, salesPerDay = 2.5 }
+	end
+	ns.MarketScan.GetItemTrend7d = function() return { points = flatPts } end
+	ns.priceCacheEpoch = (ns.priceCacheEpoch or 0) + 1
+	Tab.SetSubTab("history")
+	check(Tab.w.hColBar ~= nil and Tab.w.hColWhen ~= nil and Tab.w.hColPrice ~= nil,
+		"AH-047: 7d History column headers created")
+	local sp = Tab.historySpark
+	check(sp ~= nil and sp:IsShown() == true and sp.bars[1]:GetHeight() == 9 and sp.bars[4]:GetHeight() == 9,
+		"AH-047: Flat-price history sparkline renders mid-height 9px bars (got " .. tostring(sp and sp.bars[1]:GetHeight()) .. ")")
+	local bar4Pt = sp.bars[4]._points and sp.bars[4]._points[1]
+	local bar4Right = (bar4Pt and bar4Pt[4] or 0) + (sp.bars[4]:GetWidth() or 0)
+	check(bar4Right >= 110, "AH-047: Sparse 4-bar history sparkline distributes across full 112px width (right=" .. tostring(bar4Right) .. ")")
+	ttLines = {}
+	sp.barHits[1]:GetScript("OnEnter")(sp.barHits[1])
+	local has7dRange = false
+	for _, ln in ipairs(ttLines) do
+		if ln:find("7d Range", 1, true) then has7dRange = true end
+	end
+	check(has7dRange, "AH-047: History sparkline bar hit frame shows point + 7d Range tooltip")
+
+	-- >8 history rows scroll via OnMouseWheel (historyScrollOffset wired)
+	local longPts = {}
+	for di = 1, 12 do
+		longPts[di] = { d = baseDay - (12 - di), price = 4000 + di * 100, qty = di, salesPerDay = 1.0 }
+	end
+	ns.MarketScan.GetItemTrend7d = function() return { points = longPts } end
+	ns.priceCacheEpoch = (ns.priceCacheEpoch or 0) + 1
+	Tab.Render()
+	local firstBefore = Tab.historyRows[1].c1:GetText()
+	Tab.historyArea:GetScript("OnMouseWheel")(Tab.historyArea, -1)
+	Tab.historyArea:GetScript("OnMouseWheel")(Tab.historyArea, -1)
+	local firstAfter = Tab.historyRows[1].c1:GetText()
+	check(firstAfter ~= firstBefore and firstAfter:find("-2d", 1, true) ~= nil,
+		"AH-047: 7d History OnMouseWheel scrolls past 8 rows using UI.historyScrollOffset (got " .. tostring(firstAfter) .. ")")
+
+	ns.MarketScan.GetItemTrend7d = origTrend7d
+	_G.GameTooltip = origTT
+	Tab.OnAuctionHouseClosed()
 	Engine.OnAuctionHouseClosed()
 end
 

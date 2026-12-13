@@ -2159,7 +2159,12 @@ function H.wishlistKeysForRow(data)
 	local keys = {}
 	local seen = {}
 	if type(data) ~= "table" then return keys end
-	for _, cand in ipairs({ data.key, data.variantKey, data.baseKey }) do
+	local sfx = H.safeNum(data.suffixID, 0) or 0
+	local vk = (H.readable(data.variantKey) and type(data.variantKey) == "string" and data.variantKey ~= "") and data.variantKey or nil
+	local cands = (sfx ~= 0)
+		and { data.key, vk, vk and (vk .. ":roll") or nil }
+		or { data.key, vk, data.baseKey }
+	for _, cand in ipairs(cands) do
 		if H.readable(cand) and type(cand) == "string" and cand ~= "" and not seen[cand] then
 			seen[cand] = true
 			keys[#keys + 1] = cand
@@ -2172,7 +2177,13 @@ function H.isWishlisted(data)
 	if type(data) ~= "table" then return false end
 	local ws = H.ensureWishSet()
 	if H.readable(data.key) and type(data.key) == "string" and ws[data.key] == true then return true end
-	if H.readable(data.variantKey) and type(data.variantKey) == "string" and ws[data.variantKey] == true then return true end
+	local vk = (H.readable(data.variantKey) and type(data.variantKey) == "string" and data.variantKey ~= "") and data.variantKey or nil
+	if vk and ws[vk] == true then return true end
+	local sfx = H.safeNum(data.suffixID, 0) or 0
+	if sfx ~= 0 then
+		if vk and ws[vk .. ":roll"] == true then return true end
+		return false
+	end
 	if H.readable(data.baseKey) and type(data.baseKey) == "string" and ws[data.baseKey] == true then return true end
 	return false
 end
@@ -2209,27 +2220,33 @@ function H.actionKindForRow(data)
 	local k = data.kind
 	local itemID = H.safeNum(data.itemID, 0) or 0
 	local recipeSpellID = H.safeNum(data.recipeSpellID, 0) or 0
+	local altRecipeSpellID = H.safeNum(data.altRecipeSpellID, 0) or 0
+	local hasRecipe = (recipeSpellID > 0 or type(data.recipe) == "table")
+	local hasAltRecipe = (altRecipeSpellID > 0 or type(data.altRecipe) == "table")
 	local isBoP = (data.isBoP == true)
 
 	if k == "set" then
 		return nil, nil
 	end
 	if isBoP then
-		if recipeSpellID > 0 or type(data.recipe) == "table" then
+		if hasRecipe or hasAltRecipe then
 			return "recipe", "View Recipe"
 		end
 		return nil, nil
 	end
 	if k == "ah" then
+		if data.costSource == "Craft / AH" and (hasRecipe or hasAltRecipe) then
+			return "recipe", "View Recipe"
+		end
 		if itemID > 0 then return "buy", "Buy AH" end
 		return nil, nil
 	end
 	if k == "enchant" or k == "kit" then
 		local hasAH = (H.safeNum(data.ahPrice, nil) ~= nil) or (data.costSource == "AH")
-		if itemID > 0 and (hasAH or (recipeSpellID <= 0 and type(data.recipe) ~= "table")) then
+		if itemID > 0 and (hasAH or not hasRecipe) then
 			return "buy", "Buy AH"
 		end
-		if recipeSpellID > 0 or type(data.recipe) == "table" then
+		if hasRecipe then
 			return "recipe", "View Recipe"
 		end
 		return nil, nil
@@ -2253,7 +2270,7 @@ function H.triggerRowAction(data)
 
 	if kind == "recipe" then
 		if type(openRec) == "function" then
-			pcall(openRec, data.recipe or data)
+			pcall(openRec, data.recipe or data.altRecipe or data)
 			return
 		end
 		if data.isBoP == true then return end
@@ -2284,10 +2301,11 @@ function H.openDeepAnalysis(data)
 	if data.kind == "set" and itemID <= 0 and type(data.pieces) == "table" and data.pieces[1] then
 		itemID = H.safeNum(data.pieces[1].itemID, 0) or 0
 	end
-	local hasRecipe = (data.recipe ~= nil)
+	local recObj = data.recipe or ((data.costSource == "Craft / AH") and data.altRecipe or nil)
+	local hasRecipe = (recObj ~= nil)
 	if not hasRecipe and itemID <= 0 then return false end
 	local spec = hasRecipe
-		and { kind = "recipe", recipe = data.recipe, itemID = (itemID > 0) and floor(itemID) or nil, name = data.name, icon = data.icon }
+		and { kind = "recipe", recipe = recObj, itemID = (itemID > 0) and floor(itemID) or nil, name = data.name, icon = data.icon }
 		or { kind = "item", itemID = floor(itemID), name = data.name, icon = data.icon }
 	local ok, res = pcall(openFn, spec, { tab = "armory", wasQuickLookOpen = false })
 	return ok and res ~= false
@@ -2492,6 +2510,18 @@ function H.showRowTooltip(owner, data)
 		gt:AddDoubleLine("Craft Cost (1x)", H.fmtMoney(data.craftCost), 0.72, 0.74, 0.78, 0.85, 0.94, 1.0)
 	elseif H.safeNum(data.altCraftCost, nil) ~= nil then
 		gt:AddDoubleLine("Alt Craft Cost", H.fmtMoney(data.altCraftCost), 0.72, 0.74, 0.78, 0.85, 0.94, 1.0)
+	end
+	local altSpell = H.safeNum(data.altRecipeSpellID, 0)
+		or (type(data.altRecipe) == "table" and H.safeNum(data.altRecipe.spellID, 0))
+		or 0
+	if type(data.altRecipe) == "table" or altSpell > 0 then
+		local altProf = (type(data.altRecipe) == "table" and type(data.altRecipe.prof) == "string" and data.altRecipe.prof ~= "" and H.profFullLabel(data.altRecipe.prof))
+			or H.profFullLabel(data.prof) or "Craftable"
+		local altLbl = altSpell > 0 and format("%s (Recipe #%d)", altProf, floor(altSpell)) or altProf
+		if data.costSource == "Craft / AH" then
+			altLbl = altLbl .. " - Cheaper to Craft"
+		end
+		gt:AddDoubleLine("Craft Alternative", altLbl, 0.72, 0.74, 0.78, 0.45, 0.92, 0.75)
 	end
 	if data.rollChanceText and data.rollChanceText ~= "" then
 		local expC = H.safeNum(data.expectedRollCost, nil) or H.safeNum(data.costCopper, nil)
@@ -4696,6 +4726,7 @@ function H.applyFiltersAndRender()
 			cheapMaxCopper = H.getCheapMaxCopper(),
 			upgradesOnly = S.upgradesOnly,
 			includeEnchants = (S.includeEnchants ~= false),
+			equipped = cat.equipped or S.equipped,
 			wearScope = S.wearScope,
 			equipDeltaEpoch = cat.equipDeltaEpoch,
 			search = search,
@@ -7115,6 +7146,10 @@ function A.Create(parent, ctx)
 		truncateHeaderFS = H.truncateHeaderFS,
 		updateSlotSelectionRings = H.updateSlotSelectionRings,
 		updatePaperDoll = H.updatePaperDoll,
+		actionKindForRow = H.actionKindForRow,
+		isWishlisted = H.isWishlisted,
+		wishlistKeysForRow = H.wishlistKeysForRow,
+		showRowTooltip = H.showRowTooltip,
 	}
 	v._test = testHandles
 	A._test = testHandles

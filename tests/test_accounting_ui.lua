@@ -1234,7 +1234,7 @@ do
         resetCostTip()
         ns.Tooltips.OnTooltipItem(tt, 98765, 3)
         local shiftCraftLine = findCostRow("  Your Craft Cost")
-        check(shiftCraftLine ~= nil and shiftCraftLine[2]:find("30000", 1, true) and shiftCraftLine[2]:find("BE 31581", 1, true),
+        check(shiftCraftLine ~= nil and shiftCraftLine[2]:find("30000", 1, true) and shiftCraftLine[2]:find("BE 31579", 1, true),
             "Shift scales both Your Craft Cost and BE by stack count (x3)")
         _G.IsShiftKeyDown = function() return false end
 
@@ -1634,6 +1634,252 @@ do
             ns.Model.Compute = savedComp36
             ns.Model.GetInventoryMatrix = savedMat36
             _G.MerchantMasterDB.anPortfolioView = savedView36
+        end
+
+        -- Phase 3 UI regressions: AN-039, AN-048, AN-049, AN-050, AN-056-UI, AN-058-UI, AN-062-UI
+        do
+            local function testPhase3UI()
+                local ui = ns.UI
+                local hostApp = hostNS.app
+                local savedQuery, savedCompute, savedMatrix = ns.Model.QueryLedger, ns.Model.Compute, ns.Model.GetInventoryMatrix
+                local savedPreset, savedKnown, savedChar, savedChars, savedInvSrc, savedPView =
+                    MerchantMasterDB.anLedgerPreset, MerchantMasterDB.anKnownCostOnly, MerchantMasterDB.anChar,
+                    MerchantMasterDB.anChars, MerchantMasterDB.anInvPriceSource, MerchantMasterDB.anPortfolioView
+                local savedActive, savedRefresh = hostApp.activeTab, hostApp.refresh
+                hostApp.refresh = function() end
+
+                -- AN-039: Ledger KPI #4 ROI vs MARGIN vs '-' + purchases bidWonSpend + split craft footer
+                local function stripUI(s) return tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "") end
+                local ledView = ui.views.an_ledger
+                ns.Model.QueryLedger = function()
+                    return {
+                        rows = {}, totalMatched = 3, cursor = 0, limit = 500, hasMore = false,
+                        totals = {
+                            qty = 7, inflow = 2000, outflow = 1000, net = 1000, fee = 100, cogs = 500, profit = 500,
+                            salesGross = 2000, salesNet = 1900, salesCogs = 500, bidWonSpend = 400,
+                            craftQty = 3, craftCogs = 300, deBrokenQty = 2, deReceiveQty = 4, destroyQty = 1,
+                        },
+                    }
+                end
+                MerchantMasterDB.anLedgerPreset = "sales"
+                hostApp.activeTab = "an_ledger"
+                ui.Refresh("an_ledger", ui.content)
+                check(stripUI(ledView.kpis[4].value:GetText()) == "+100.0%" and ledView.kpis[4]._badgeText == "+ROI",
+                    "AN-039: Ledger KPI #4 shows +100.0% +ROI using realized/salesCogs (got " .. stripUI(ledView.kpis[4].value:GetText()) .. " / " .. tostring(ledView.kpis[4]._badgeText) .. ")")
+
+                ns.Model.QueryLedger = function()
+                    return {
+                        rows = {}, totalMatched = 1, cursor = 0, limit = 500, hasMore = false,
+                        totals = {
+                            qty = 1, inflow = 2000, outflow = 0, net = 2000, fee = 100, cogs = 0, profit = 1900,
+                            salesGross = 2000, salesNet = 1900, salesCogs = 0, bidWonSpend = 0,
+                        },
+                    }
+                end
+                ui.Refresh("an_ledger", ui.content)
+                check(stripUI(ledView.kpis[4].value:GetText()) == "+95.0%" and ledView.kpis[4]._badgeText == "+MARGIN",
+                    "AN-039: Ledger KPI #4 falls back to +MARGIN on salesGross when salesCogs==0 (got " .. stripUI(ledView.kpis[4].value:GetText()) .. " / " .. tostring(ledView.kpis[4]._badgeText) .. ")")
+
+                ns.Model.QueryLedger = function()
+                    return {
+                        rows = {}, totalMatched = 2, cursor = 0, limit = 500, hasMore = false,
+                        totals = {
+                            qty = 2, inflow = 0, outflow = 1000, net = -1000, fee = 0, cogs = 0, profit = 0,
+                            salesGross = 0, salesNet = 0, salesCogs = 0, bidWonSpend = 400,
+                            craftQty = 3, craftCogs = 300, deBrokenQty = 2, deReceiveQty = 4, destroyQty = 1,
+                        },
+                    }
+                end
+                MerchantMasterDB.anLedgerPreset = "purchases"
+                ui.Refresh("an_ledger", ui.content)
+                check(stripUI(ledView.kpis[4].value:GetText()) == "-" and (not ledView.kpis[4].badge or not ledView.kpis[4].badge.frame:IsShown()),
+                    "AN-039: Ledger KPI #4 renders '-' with hidden badge on non-sale preset")
+                check(stripUI(ledView.footer:GetText()):find("14s", 1, true) ~= nil,
+                    "AN-039: purchases footer includes bidWonSpend (1000+400=14s, got: " .. stripUI(ledView.footer:GetText()) .. ")")
+
+                MerchantMasterDB.anLedgerPreset = "craft"
+                ui.Refresh("an_ledger", ui.content)
+                local craftFoot = stripUI(ledView.footer:GetText())
+                check(craftFoot:find("3 Crafted", 1, true) ~= nil and craftFoot:find("DE: 2 broken -> 4 mats", 1, true) ~= nil and craftFoot:find("Destroyed: 1", 1, true) ~= nil,
+                    "AN-039: craft footer splits Crafted vs DE vs Destroyed (got: " .. craftFoot .. ")")
+
+                -- AN-048: Known Cost Only badge scoped on Overview vs Items
+                MerchantMasterDB.anKnownCostOnly = true
+                ns.Model.Compute = function() return { kpis = {}, rows = {}, top = {}, wealth = {}, profitByDay = {}, activityFeed = {} } end
+                hostApp.activeTab = "an_overview"
+                ui.Refresh("an_overview", ui.content)
+                check((ui.filterSummaryFs:GetText() or ""):find("Top Items: Known Cost Only", 1, true) ~= nil,
+                    "AN-048: Overview scopes Known Cost Only filter summary badge to Top Items")
+                hostApp.activeTab = "an_items"
+                ui.Refresh("an_items", ui.content)
+                check((ui.filterSummaryFs:GetText() or ""):find("Known Cost Only", 1, true) ~= nil and (ui.filterSummaryFs:GetText() or ""):find("Top Items:", 1, true) == nil,
+                    "AN-048: Items keeps full Known Cost Only filter summary badge")
+
+                -- AN-049: ShowCharPicker mutually resets anChar, stays open on toggle, uses ScrollFrame capped at 360px
+                local savedCharsMap = MerchantMasterDB.chars
+                MerchantMasterDB.chars = {}
+                for i = 1, 15 do MerchantMasterDB.chars["Normal-Horde-Forever-Alt" .. string.format("%02d", i)] = { name = "Alt" .. string.format("%02d", i) } end
+                MerchantMasterDB.anChar = "Normal-Horde-Forever-Alt01"
+                MerchantMasterDB.anChars = nil
+                if ui._charPickerMenu then ui._charPickerMenu:Hide() end
+                ui.ShowCharPicker()
+                local cpBox = ui._charPickerMenu
+                check(cpBox ~= nil and cpBox:IsShown() and cpBox._scrollFrame ~= nil and cpBox:GetHeight() <= 360,
+                    "AN-049: ShowCharPicker hosts rows in ScrollFrame capped at 360px (h=" .. tostring(cpBox and cpBox:GetHeight()) .. ")")
+                local alt2Btn
+                for _, b in ipairs((cpBox._scrollChild and cpBox._scrollChild._actionPool) or {}) do
+                    if b:IsShown() and (b:GetText() or ""):find("Alt02", 1, true) then alt2Btn = b; break end
+                end
+                check(alt2Btn ~= nil, "AN-049: ShowCharPicker renders Alt02 toggle button inside scrollChild")
+                if alt2Btn then
+                    alt2Btn:GetScript("OnClick")(alt2Btn)
+                    check(MerchantMasterDB.anChar == "all" and MerchantMasterDB.anChars and MerchantMasterDB.anChars["Normal-Horde-Forever-Alt02"] == true,
+                        "AN-049: toggling character in ShowCharPicker resets anChar='all' and sets anChars")
+                    check(cpBox:IsShown() and (alt2Btn:GetText() or ""):sub(1, 4) == "[x] ",
+                        "AN-049: ShowCharPicker stays open on toggle and updates [x] label in-place")
+                end
+                if cpBox then cpBox:Hide() end
+                MerchantMasterDB.chars = savedCharsMap
+
+                -- AN-050: an_portfolio inventory passes wealthMode=(valSource=='market')
+                local seenWealthModes = {}
+                ns.Model.GetInventoryMatrix = function(f)
+                    seenWealthModes[#seenWealthModes + 1] = f and f.wealthMode
+                    return { rows = {}, totals = { items = 0, units = 0, value = 0 } }
+                end
+                MerchantMasterDB.anPortfolioView = "inventory"
+                MerchantMasterDB.anInvPriceSource = "market"
+                hostApp.activeTab = "an_portfolio"
+                ui.Refresh("an_portfolio", ui.content)
+                MerchantMasterDB.anInvPriceSource = "vendor"
+                ui.Refresh("an_portfolio", ui.content)
+                check(seenWealthModes[1] == true and seenWealthModes[2] == false,
+                    "AN-050: an_portfolio inventory passes wealthMode=true for market and false for vendor")
+
+                -- AN-056-UI & AN-062-UI: intradayRows preserves sortKey across midnight & wealthData sets preserveColor=true
+                local oldPer = MerchantMasterDB.anPeriod
+                MerchantMasterDB.anPeriod = "today"
+                hostApp.activeTab = "an_overview"
+                local tLate = 1794438000 -- 23:00
+                local tEarly = tLate + 5400 -- 00:30 next day
+                ns.Model.Compute = function()
+                    return {
+                        kpis = {}, top = {}, wealth = {}, profitByDay = {}, activityFeed = {},
+                        intradayWealth = {
+                            { label = "23:00", time = tLate, gold = 100, items = 0, listed = 0, total = 100 },
+                            { label = "00:30", time = tEarly, gold = 200, items = 0, listed = 0, total = 200 },
+                        },
+                    }
+                end
+                local wChart = ui.views.an_overview.wealth
+                local origSetData = wChart.SetData
+                local capSeries, capOpts
+                wChart.SetData = function(self, s, o)
+                    capSeries, capOpts = s, o
+                    return origSetData(self, s, o)
+                end
+                ui.Refresh("an_overview", ui.content)
+                wChart.SetData = origSetData
+                check(capOpts and capOpts.preserveColor == true, "AN-062: wealthData passes preserveColor=true")
+                check(capSeries and capSeries[1] and capSeries[1].points and #capSeries[1].points == 2
+                    and capSeries[1].points[1].label == "23:00" and capSeries[1].points[1].sortKey == tLate
+                    and capSeries[1].points[2].label == "00:30" and capSeries[1].points[2].sortKey == tEarly,
+                    "AN-056: intradayRows carries sortKey=stamp through series() so 23:00 precedes 00:30")
+                MerchantMasterDB.anPeriod = oldPer
+
+                -- AN-058-UI & AN-062-UI: an_writs calls Compute('writs') once (no redundant 2nd call) and passes preserveColor+dualAxis
+                local writCompCalls = 0
+                ns.Model.Compute = function(view)
+                    if view == "writs" then
+                        writCompCalls = writCompCalls + 1
+                        return {
+                            perRep = 20, favorPrice = 20000, totalWrits = 1, pendingPouches = 0, pendingRefundEst = 0,
+                            perRepByTier = {}, totalCrates = 1, totalFavor = 1, totalFavorNetCost = 20000,
+                            trend = {
+                                { day = "2026-11-01", label = "2026-11-01", perRep = 20, favorPrice = nil },
+                                { day = "2026-11-02", label = "2026-11-02", perRep = nil, favorPrice = 20000 },
+                            },
+                        }
+                    end
+                    return { kpis = {}, rows = {}, top = {}, wealth = {}, profitByDay = {}, activityFeed = {} }
+                end
+                hostApp.activeTab = "an_writs"
+                ui.Refresh("an_writs", ui.content)
+                local wView = ui.views.an_writs
+                local origTrendSet = wView.trend.SetData
+                local trendOpts
+                wView.trend.SetData = function(self, s, o)
+                    trendOpts = o
+                    return origTrendSet(self, s, o)
+                end
+                writCompCalls = 0
+                ui.Refresh("an_writs", ui.content)
+                wView.trend.SetData = origTrendSet
+                check(writCompCalls == 1, "AN-058: an_writs reuses data.trend without redundant 2nd Compute('writs') call (got " .. tostring(writCompCalls) .. ")")
+                check(trendOpts and trendOpts.preserveColor == true and trendOpts.dualAxis == true,
+                    "AN-058/AN-062: an_writs view.trend:SetData passes preserveColor=true and dualAxis=true")
+
+                -- AN-055: DeepAnalysis item helpers (24h deposit durationIdx=3, dense hm.hourly + seriesPct, TZ-aware rotated 24h chart)
+                local DAObj = ns.DeepAnalysis or (hostNS and hostNS.DeepAnalysis)
+                if DAObj and type(DAObj.Render) == "function" then
+                    local savedDepFn = hostNS.GetAHListingDeposit
+                    local savedPricing = hostNS.Pricing
+                    local savedMS = hostNS.MarketScan
+                    local savedWin = MerchantMasterDB.quickLookWindow
+                    local depArgs = nil
+                    hostNS.GetAHListingDeposit = function(itemID, durIdx, qty, loc, ek)
+                        depArgs = { itemID = itemID, durIdx = durIdx, qty = qty, ek = ek }
+                        return 600
+                    end
+                    local sparseHourly = {
+                        [2] = { avgPrice = 1000, samples = 3 },
+                        [14] = { avgPrice = 1500, samples = 3 },
+                        [20] = { avgPrice = 1200, samples = 3 },
+                    }
+                    local tzResolved = 0
+                    hostNS.Pricing = setmetatable({
+                        GetItemHeatmap = function() return { hourly = sparseHourly, overall = { avgPrice = 1200 }, tzOffsetMin = -300 } end,
+                        GetItemHeatStrip24h = function() return { hourly = sparseHourly, tzOffsetMin = -300 } end,
+                        ResolveDowHour = function(ts, spec)
+                            tzResolved = tzResolved + 1
+                            if ts == nil then return 1, 14 end
+                            local shifted = ts + ((type(spec) == "table" and tonumber(spec.tzOffsetMin) or 0) * 60)
+                            return 1, math.floor((shifted % 86400) / 3600)
+                        end,
+                    }, { __index = savedPricing or {} })
+                    hostNS.MarketScan = setmetatable({
+                        GetItemTrend24h = function() return nil end,
+                        GetItemTrend7d = function() return nil end,
+                        ReadHistory = function() return nil end,
+                        ReadDaily = function() return nil end,
+                    }, { __index = savedMS or {} })
+                    MerchantMasterDB.quickLookWindow = "24h"
+                    local okDA = pcall(DAObj.Render, { kind = "item", itemID = 55001, name = "Test Herb" }, false)
+                    check(okDA, "AN-055: DeepAnalysis.Render succeeds on sparse hm.hourly item target")
+                    check(depArgs and depArgs.itemID == 55001 and depArgs.durIdx == 3 and depArgs.qty == 1,
+                        "AN-055: buildItemDeepData requests 24h deposit with durationIdx=3 (got durIdx=" .. tostring(depArgs and depArgs.durIdx) .. ")")
+                    check(tzResolved >= 1, "AN-055: buildItemChartSeries resolves clock hours via Pricing.ResolveDowHour")
+                    local c24 = DAObj.chart24h
+                    local pts24 = c24 and c24._inputSeries and c24._inputSeries[1] and c24._inputSeries[1].points
+                    if pts24 and #pts24 == 3 then
+                        -- Rotated ending at nowHour=14: hour 20 comes first, then 02, then 14 last!
+                        check(pts24[1].label == "20:00" and pts24[2].label == "02:00" and pts24[3].label == "14:00",
+                            string.format("AN-055: hourly fallback rotates chronologically ending at nowHour=14 (got %s, %s, %s)",
+                                tostring(pts24[1].label), tostring(pts24[2].label), tostring(pts24[3].label)))
+                    end
+                    hostNS.GetAHListingDeposit = savedDepFn
+                    hostNS.Pricing = savedPricing
+                    hostNS.MarketScan = savedMS
+                    MerchantMasterDB.quickLookWindow = savedWin
+                end
+
+                ns.Model.QueryLedger, ns.Model.Compute, ns.Model.GetInventoryMatrix = savedQuery, savedCompute, savedMatrix
+                MerchantMasterDB.anLedgerPreset, MerchantMasterDB.anKnownCostOnly = savedPreset, savedKnown
+                MerchantMasterDB.anChar, MerchantMasterDB.anChars = savedChar, savedChars
+                MerchantMasterDB.anInvPriceSource, MerchantMasterDB.anPortfolioView = savedInvSrc, savedPView
+                hostApp.activeTab, hostApp.refresh = savedActive, savedRefresh
+            end
+            testPhase3UI()
         end
     end
 end

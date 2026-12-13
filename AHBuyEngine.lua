@@ -2352,8 +2352,10 @@ ns.AHBuyEngine = AHBuyEngine
 			itemID = S.selectedItem.itemID,
 			qty = qty,
 			expectedUnitPrice = cost.unitPrice,
+			expectedMaxUnit = cost.maxUnitPrice,
 			expectedTotal = cost.totalPrice,
 			quotedUnit = nil,
+			quotedAvgUnit = nil,
 			quotedTotal = nil,
 			priceJumped = false,
 			startedAt = nowMono(),
@@ -3063,19 +3065,26 @@ ns.AHBuyEngine = AHBuyEngine
 				end
 			end
 
+			local avgUnit = (q.qty and q.qty > 1) and math.ceil(total / q.qty) or unit
 			q.quotedUnit = unit
+			q.quotedAvgUnit = avgUnit
 			q.quotedTotal = total
-			local jumped = (q.expectedUnitPrice and q.expectedUnitPrice > 0 and unit > q.expectedUnitPrice)
-				or (q.expectedTotal and q.expectedTotal > 0 and total > q.expectedTotal)
+			local jumped
+			if q.expectedTotal and q.expectedTotal > 0 then
+				jumped = (total > q.expectedTotal)
+			else
+				local expectedCeiling = math.max(q.expectedUnitPrice or 0, q.expectedMaxUnit or 0)
+				jumped = (expectedCeiling > 0 and unit > expectedCeiling)
+			end
 			q.priceJumped = jumped == true
-			local vendCheaper = updateVendorNoticeIfApplicable(unit)
+			local vendCheaper = updateVendorNoticeIfApplicable(avgUnit)
 			if jumped then
 				q.state = "price_jump"
 				if not vendCheaper then
 					setNotice(string.format(
 						"PRICE JUMP! Expected %s ea, quoted %s ea (%s total). Click Confirm to buy.",
 						formatMoneyPlain(q.expectedUnitPrice),
-						formatMoneyPlain(unit),
+						formatMoneyPlain(avgUnit),
 						formatMoneyPlain(total)
 					), "warning")
 				end
@@ -3087,7 +3096,7 @@ ns.AHBuyEngine = AHBuyEngine
 						q.qty,
 						tostring(S.selectedItem and S.selectedItem.name or "Item"),
 						formatMoneyPlain(total),
-						formatMoneyPlain(unit)
+						formatMoneyPlain(avgUnit)
 					), "positive")
 				end
 			end

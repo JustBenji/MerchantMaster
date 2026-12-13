@@ -1817,6 +1817,7 @@ do
 	local prevKnownSpells = app.char.knownSpells
 	local prevAHPool = MerchantMasterDB.ahPrices["Normal-Horde"]
 	local prevPriceSource = MerchantMasterDB.priceSource
+	local origQuerySnapKnown = ns.QueryLocalSnapshot
 	local mockKnownSpells = {}
 	local mockPool = { _scannedAt = time() }
 	local seededKnown, seededOutIDs = 0, {}
@@ -1838,6 +1839,12 @@ do
 		end
 	end
 	check(seededKnown >= 12, "Seeded >=12 known Leatherworking recipes, got " .. tostring(seededKnown))
+	ns.QueryLocalSnapshot = function(id, ...)
+		if seededOutIDs[id] ~= nil and mockPool[id] then
+			return mockPool[id].price, { marketValue = mockPool[id].price, historical = mockPool[id].price, dailySold = 5 }
+		end
+		return origQuerySnapKnown(id, ...)
+	end
 	app.char.knownSpells = mockKnownSpells
 	MerchantMasterDB.ahPrices["Normal-Horde"] = mockPool
 	MerchantMasterDB.priceSource = "live"
@@ -1860,6 +1867,7 @@ do
 		and app.ui.dashOutlierRows[1].actionLabel == "Buy Mats",
 		"Right-hand Best Known Option row drops unused 1x1 NineApple buttons and sets actionLabel to Buy Mats")
 
+	ns.QueryLocalSnapshot = origQuerySnapKnown
 	MerchantMasterDB.knownRecipesOnly = false
 	MerchantMasterDB.dashboardMode = prevDashModeKnown
 	MerchantMasterDB.priceSource = prevPriceSource
@@ -1910,8 +1918,8 @@ do
 		merchant = 314,
 		vendor = 397,
 		trainer = 513,
-		ah = 650,
-		quest_drop = 338,
+		ah = 649,
+		quest_drop = 339,
 	}
 	for bk, expN in pairs(srcCounts) do
 		local singleRows = ns.BuildRecipeRows({ profFilter = "all", recipeSources = { [bk] = true } })
@@ -2242,12 +2250,19 @@ do
 	local mithrilID = 3860
 	local savedB, savedM, savedSold, savedRegAvg, savedNum = {}, {}, {}, {}, {}
 	local touchIDs = { truesilverID, mithrilID, 3577, 3575, 2776, 12360, 12359, 12363, 7080, 12808, 7068, 7077, 14342, 14256, 15407, 8171, 15409, 8150 }
+	local touchSet = {}
 	for _, id in ipairs(touchIDs) do
+		touchSet[id] = true
 		savedB[id] = mockTSMPrices.dbminbuyout[id]
 		savedM[id] = mockTSMPrices.dbmarket[id]
 		savedSold[id] = mockTSMPrices.dbregionsoldperday[id]
 		savedRegAvg[id] = mockTSMPrices.dbregionmarketavg[id]
 		savedNum[id] = mockTSMPrices.dbnumauctions[id]
+	end
+	local savedQuerySnapCD = ns.QueryLocalSnapshot
+	ns.QueryLocalSnapshot = function(id, ...)
+		if touchSet[id] then return nil, nil end
+		return savedQuerySnapCD(id, ...)
 	end
 	local savedPriceSource = MerchantMasterDB.priceSource
 	MerchantMasterDB.priceSource = "auto"
@@ -2601,6 +2616,7 @@ do
 		if C_Timer then C_Timer.After = oldAfter end
 	end
 
+	ns.QueryLocalSnapshot = savedQuerySnapCD
 	_G.GetSpellCooldown = oldGetSpellCD
 	MerchantMasterDB.priceSource = savedPriceSource
 	MerchantMasterDB.spreadCount = savedSpreadCount
@@ -2660,6 +2676,11 @@ do
 		local id = trollsBlood.outputItemID
 		local priceSource = MerchantMasterDB.priceSource
 		MerchantMasterDB.priceSource = "auto"
+		local savedQuerySnapTB = ns.QueryLocalSnapshot
+		ns.QueryLocalSnapshot = function(qid, ...)
+			if qid == id then return nil, nil end
+			return savedQuerySnapTB(qid, ...)
+		end
 		local original = {}
 		for key, value in pairs({ dbminbuyout = 1000000, dbmarket = 1000000,
 			dbregionmarketavg = 1000000, dbnumauctions = 1, dbregionsoldperday = 10 }) do
@@ -2708,6 +2729,7 @@ do
 				"Recipe tooltip shows when the faction requirement is met")
 		end
 		GameTooltip:Hide()
+		ns.QueryLocalSnapshot = savedQuerySnapTB
 		for _, entry in ipairs(original) do mockTSMPrices[entry[1]][id] = entry[2] end
 		MerchantMasterDB.priceSource = priceSource
 		ns.InvalidatePriceCache()
@@ -2812,8 +2834,9 @@ do
 	}
 	MerchantMasterDB.ahHistory[econ][partialID]=nil
 	local partial=ns.MarketScan.GetItemTrend7d(partialID,econ,now)
-	check(partial and partial.daysCollected==2 and partial.hasFullWeek==false and partial.direction=="insufficient",
-		"Partial trend reports 2 of 7 collected days without claiming a full week")
+	check(partial and partial.daysCollected==2 and partial.hasFullWeek==false and partial.direction=="down"
+		and partial.trendPct and math.abs(partial.trendPct + (100 / 3)) < 0.001,
+		"Partial trend reports 2 of 7 collected days with live trendPct without claiming a full week")
 	MerchantMasterDB.ahDaily[econ][partialID]="corrupt"
 	MerchantMasterDB.ahHistory[econ][partialID]={
 		{t=now-86400,p=300,q=2}, {t=now-86400+60,p=280,q=3}, {t=now,p=200,q=4},
@@ -5472,6 +5495,207 @@ do
 			end
 		end
 	end
+
+	-- Phase 3 regressions: CORE-049-MM, CORE-052-MM, CORE-055-MM
+	(function()
+		-- CORE-049-MM: AppendEconTooltip dynamic AH cut + dedupKey invalidation on applyCut/cutRate/recipeStateEpoch
+		local origGetCraft = ns.GetTooltipCraftCost
+		local origGetMkt = ns.GetItemMarketPrice
+		local origGetCut = ns.GetDynamicAHCut
+		local origApplyCut = MerchantMasterDB.applyAHCut
+		local origTTEnabled = MerchantMasterDB.ttEnabled
+		local origTTCraft = MerchantMasterDB.tooltipCraftCost
+		local origTTProfit = MerchantMasterDB.ttCraftProfit
+		local origTTDE = MerchantMasterDB.tooltipDEValue
+		local origRecEpoch = ns.recipeStateEpoch
+		local cutMock = 0.05
+		MerchantMasterDB.applyAHCut = true
+		MerchantMasterDB.ttEnabled = true
+		MerchantMasterDB.tooltipCraftCost = true
+		MerchantMasterDB.ttCraftProfit = true
+		MerchantMasterDB.tooltipDEValue = false
+		ns.GetTooltipCraftCost = function(id) return id == 991049 and 500 or nil end
+		ns.GetItemMarketPrice = function(id) return id == 991049 and 1000 or nil end
+		ns.GetDynamicAHCut = function() return cutMock end
+		local lines49 = {}
+		local fakeTip = {
+			NumLines = function() return #lines49 end,
+			AddDoubleLine = function(_, l, r) lines49[#lines49 + 1] = tostring(l) .. " | " .. tostring(r) end,
+			AddLine = function(_, l) lines49[#lines49 + 1] = tostring(l) end,
+			Show = function() end,
+		}
+		ns.InvalidateEconTooltipCache()
+		local function stripCol49(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+		local ok1 = ns.AppendEconTooltip(fakeTip, 991049)
+		local p1 = stripCol49(lines49[#lines49])
+		check(ok1 == true and p1:find("4s 50c", 1, true) ~= nil, "CORE-049-MM: faction 5% cut yields +4s 50c profit, got " .. p1)
+		-- Duplicate call with identical state dedups
+		local okDup = ns.AppendEconTooltip(fakeTip, 991049)
+		check(okDup == false, "CORE-049-MM: identical tooltip state dedups cleanly")
+		-- Changing cutRate to 15% (Neutral AH) busts dedupKey and recalculates +3s 50c
+		cutMock = 0.15
+		local okNeut = ns.AppendEconTooltip(fakeTip, 991049)
+		local p2 = stripCol49(lines49[#lines49])
+		check(okNeut == true and p2:find("3s 50c", 1, true) ~= nil, "CORE-049-MM: neutral 15% cut busts dedupKey and yields +3s 50c, got " .. p2)
+		-- Turning applyAHCut off busts dedupKey and yields +5s (500c)
+		MerchantMasterDB.applyAHCut = false
+		local okOff = ns.AppendEconTooltip(fakeTip, 991049)
+		local p3 = stripCol49(lines49[#lines49])
+		check(okOff == true and p3:find("+5s", 1, true) ~= nil, "CORE-049-MM: applyAHCut=false busts dedupKey and yields +5s, got " .. p3)
+		-- Bumping recipeStateEpoch busts dedupKey
+		ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
+		local okEpoch = ns.AppendEconTooltip(fakeTip, 991049)
+		check(okEpoch == true, "CORE-049-MM: recipeStateEpoch bump busts AppendEconTooltip dedupKey")
+		ns.GetTooltipCraftCost = origGetCraft
+		ns.GetItemMarketPrice = origGetMkt
+		ns.GetDynamicAHCut = origGetCut
+		MerchantMasterDB.applyAHCut = origApplyCut
+		MerchantMasterDB.ttEnabled = origTTEnabled
+		MerchantMasterDB.tooltipCraftCost = origTTCraft
+		MerchantMasterDB.ttCraftProfit = origTTProfit
+		MerchantMasterDB.tooltipDEValue = origTTDE
+		ns.recipeStateEpoch = origRecEpoch
+		ns.InvalidateEconTooltipCache()
+
+		-- CORE-052-MM: rep tab BuildReputationOverview & runCalculatorDeepScan pass subCraftMode/subCraftOverrides/crateMode/zoneFilter/includeWritPouch
+		local origBuildRepOv = ns.BuildReputationOverview
+		local origBuildCrate = ns.BuildCrateRows
+		local origBuildWrit = ns.BuildWritRows
+		local origScanOB = app.scanOrderBookItems
+		local capturedRepOpts, capturedCrateOpts, capturedWritOpts
+		ns.BuildReputationOverview = function(o)
+			capturedRepOpts = o
+			return origBuildRepOv(o)
+		end
+		local savedSub52 = MerchantMasterDB.subCraftMode
+		local savedOv52 = MerchantMasterDB.subCraftOverrides
+		local savedCrate52 = MerchantMasterDB.crateMode
+		local savedZone52 = MerchantMasterDB.writZoneFilter
+		local savedPouch52 = MerchantMasterDB.includeWritPouch
+		local savedCalc52 = MerchantMasterDB.calcMode
+		MerchantMasterDB.subCraftMode = "buy"
+		MerchantMasterDB.subCraftOverrides = { [2840] = "craft" }
+		MerchantMasterDB.crateMode = "craft"
+		MerchantMasterDB.writZoneFilter = "Plaguelands"
+		MerchantMasterDB.includeWritPouch = false
+		app.panel:Show()
+		app.setTab("rep")
+		check(capturedRepOpts and capturedRepOpts.subCraftMode == "buy"
+			and capturedRepOpts.subCraftOverrides == MerchantMasterDB.subCraftOverrides
+			and capturedRepOpts.crateMode == "craft"
+			and capturedRepOpts.zoneFilter == "Plaguelands"
+			and capturedRepOpts.includeWritPouch == false,
+			"CORE-052-MM: rep tab forwards subCraftMode, subCraftOverrides, crateMode, zoneFilter, includeWritPouch")
+		ns.BuildCrateRows = function(o) capturedCrateOpts = o; return {} end
+		ns.BuildWritRows = function(o) capturedWritOpts = o; return {} end
+		app.scanOrderBookItems = function() end
+		MerchantMasterDB.calcMode = "favor"
+		app.runCalculatorDeepScan()
+		check(capturedCrateOpts and capturedCrateOpts.subCraftMode == "buy"
+			and capturedCrateOpts.subCraftOverrides == MerchantMasterDB.subCraftOverrides
+			and capturedCrateOpts.crateMode == "craft",
+			"CORE-052-MM: runCalculatorDeepScan (favor) forwards subCraftMode, subCraftOverrides, crateMode")
+		MerchantMasterDB.calcMode = "rep"
+		app.runCalculatorDeepScan()
+		check(capturedWritOpts and capturedWritOpts.subCraftMode == "buy"
+			and capturedWritOpts.subCraftOverrides == MerchantMasterDB.subCraftOverrides
+			and capturedWritOpts.zoneFilter == "Plaguelands"
+			and capturedWritOpts.includeWritPouch == false,
+			"CORE-052-MM: runCalculatorDeepScan (rep) forwards subCraftMode, subCraftOverrides, zoneFilter, includeWritPouch")
+		ns.BuildReputationOverview = origBuildRepOv
+		ns.BuildCrateRows = origBuildCrate
+		ns.BuildWritRows = origBuildWrit
+		app.scanOrderBookItems = origScanOB
+		MerchantMasterDB.subCraftMode = savedSub52
+		MerchantMasterDB.subCraftOverrides = savedOv52
+		MerchantMasterDB.crateMode = savedCrate52
+		MerchantMasterDB.writZoneFilter = savedZone52
+		MerchantMasterDB.includeWritPouch = savedPouch52
+		MerchantMasterDB.calcMode = savedCalc52
+		app.setTab("dashboard")
+
+		-- CORE-055-MM: ownedCounts hydrates from LedgerDB.inventory & mailboxItems; getShoppingOwnedCounts[ByID] returns {} when mode=='none'
+		local origMode55 = MerchantMasterDB.shoppingOwnedMode
+		local origDed55 = MerchantMasterDB.craftOrderDeductOwned
+		MerchantMasterDB.shoppingOwnedMode = "none"
+		MerchantMasterDB.craftOrderDeductOwned = false
+		local emptyByName = app.getShoppingOwnedCounts(MerchantMasterDB)
+		local emptyByID = app.getShoppingOwnedCountsByID(MerchantMasterDB)
+		check(next(emptyByName) == nil and next(emptyByID) == nil,
+			"CORE-055-MM: getShoppingOwnedCounts and getShoppingOwnedCountsByID return {} when mode == 'none'")
+		MerchantMasterDB.shoppingOwnedMode = origMode55
+		MerchantMasterDB.craftOrderDeductOwned = origDed55
+
+		local origLedger55 = _G.MerchantMasterLedgerDB
+		local origMB55 = app.mailboxItems
+		local origCharBank55 = app.char.bank
+		local origCharMail55 = app.char.mail
+		_G.MerchantMasterLedgerDB = { inventory = { [app.charKey] = { bank = { [2447] = 17 }, bankAt = 1000 } } }
+		app.mailboxItems = { [2447] = 6 }
+		app.char.bank = nil
+		app.char.mail = {}
+		app.ownershipRev = (app.ownershipRev or 0) + 1
+		local oc55 = _G.MerchantMasterAPI.GetOwnedCounts({ includeAlts = false })
+		local ocID55 = _G.MerchantMasterAPI.GetOwnedCountsByID({ includeAlts = false })
+		check((oc55["Peacebloom"] or 0) >= 23 and (ocID55[2447] or 0) >= 23,
+			"CORE-055-MM: ownedCounts hydrates Peacebloom from LedgerDB.inventory bank (17) + app.mailboxItems (6), got " .. tostring(oc55["Peacebloom"]))
+		_G.MerchantMasterLedgerDB = origLedger55
+		app.mailboxItems = origMB55
+		app.char.bank = origCharBank55
+		app.char.mail = origCharMail55
+		app.ownershipRev = (app.ownershipRev or 0) + 1
+
+		-- CORE-055-MM + CORE-056: bagView carries b.itemID into app.queueItemIDs and Next button; 0-count bundle never divides by zero
+		local origBagCrates55 = app.cachedBagCrates
+		local origQueue55 = app.queue
+		local origQueueIDs55 = app.queueItemIDs
+		local origSearch55 = app.searchAH
+		local searchedID55
+		app.searchAH = function(_, _, id) searchedID55 = id end
+		app.cachedBagCrates = {
+			{
+				itemID = 248682,
+				name = "Waylaid Crate: Apprentice Herbs",
+				link = "|cffffffff|Hitem:248682|h[Waylaid Crate: Apprentice Herbs]|h|r",
+				icon = 134400,
+				bundles = {
+					{ count = 9999, name = "Localized Peacebloom", itemID = 2447 },
+				},
+			},
+		}
+		app.bagsDirty = false
+		app.bagCratesDirty = false
+		app.setTab("bags")
+		check(app.queueItemIDs and app.queueItemIDs["Localized Peacebloom"] == 2447,
+			"CORE-055-MM: bagView carries b.itemID into app.queueItemIDs for non-English/localized bundle names")
+		if app.ui.nextBtn then
+			app.ui.nextBtn:GetScript("OnClick")(app.ui.nextBtn)
+			check(searchedID55 == 2447, "CORE-055-MM: bagView Next button passes b.itemID (2447) to searchAH, got " .. tostring(searchedID55))
+		end
+		-- Verify rankBundles with a 0-count bundle alongside a normal bundle does not throw NaN comparator error (CORE-056)
+		app.cachedBagCrates = {
+			{
+				itemID = 248682,
+				name = "Waylaid Crate: Zero Guard",
+				link = "|cffffffff|Hitem:248682|h[Waylaid Crate: Zero Guard]|h|r",
+				icon = 134400,
+				bundles = {
+					{ count = 0, name = "Zero Guard A" },
+					{ count = 0, name = "Zero Guard B" },
+					{ count = 20, name = "Localized Peacebloom", itemID = 2447 },
+				},
+			},
+		}
+		app.bagsDirty = false
+		app.bagCratesDirty = false
+		local okZero56 = pcall(app.refresh)
+		check(okZero56 == true, "CORE-056: rankBundles handles 0-count bundles without comparator NaN error")
+		app.searchAH = origSearch55
+		app.cachedBagCrates = origBagCrates55
+		app.queue = origQueue55
+		app.queueItemIDs = origQueueIDs55
+		app.setTab("dashboard")
+	end)()
 end
 
 local allowedUTF8 = {

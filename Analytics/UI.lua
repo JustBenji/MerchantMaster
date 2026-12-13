@@ -672,10 +672,13 @@ local function createControls()
     local hostUI = app().ui
     local function drop(name, options, field, initial, tip, onSet)
         local button = hostUI.makeSidebarDrop(options, function() return db()[field] or initial end,
-            function(k) db()[field] = k; if onSet then onSet(k) end end, function() db()[field] = initial end, tip, "Right-click to reset.")
+            function(k) db()[field] = k; if onSet then onSet(k) end end,
+            function() db()[field] = initial; if onSet then onSet(initial) end end, tip, "Right-click to reset.")
         UI[name] = button; UI.controls[#UI.controls + 1] = button
     end
-    drop("charBtn", charOptions, "anChar", "all", "Character")
+    drop("charBtn", charOptions, "anChar", "all", "Character", function()
+        db().anChars = nil
+    end)
     drop("periodBtn", PERIODS, "anPeriod", "30d", "Period")
     drop("typeBtn", TYPES, "anType", "all", "Transaction Type", function(k)
         if k ~= "all" then db().anLedgerPreset = "all"; db().anLedgerOffset = 0 end
@@ -2083,7 +2086,7 @@ local function ensureView(tab)
         view.kpis[1].tip = "Gross positive inflow across matched transactions in the active period."
         view.kpis[2].tip = "Net realized profit (or net cashflow where COGS is unallocated)."
         view.kpis[3].tip = "Total purchases, deposits, repairs and fees across matched transactions."
-        view.kpis[4].tip = "Net return percentage relative to total expenses & materials."
+        view.kpis[4].tip = "Realized profit relative to sales COGS (ROI), or net margin on sales revenue when COGS is unavailable."
         view.toolbar = CreateFrame("Frame", nil, view)
         view.toolbar:SetPoint("TOPLEFT", 0, -90); view.toolbar:SetPoint("TOPRIGHT", 0, -90); view.toolbar:SetHeight(58)
         applySurface(view.toolbar, "glass_r8", pal.cardBg, false)
@@ -2916,7 +2919,26 @@ function UI.ShowCharPicker(anchor)
         box:SetFrameStrata("FULLSCREEN_DIALOG")
         box:SetFrameLevel(25)
         box._titleFs = text(box, "Characters (multi-select)", -10, 12)
-        box._actionPool = {}
+        local sf = CreateFrame("ScrollFrame", nil, box)
+        sf:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -28)
+        sf:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 8)
+        if sf.SetClipsChildren then sf:SetClipsChildren(true) end
+        local sc = CreateFrame("Frame", nil, sf)
+        sc:SetSize(226, 1)
+        if sf.SetScrollChild then sf:SetScrollChild(sc) end
+        sc._actionPool = {}
+        box._scrollFrame = sf
+        box._scrollChild = sc
+        box._scrollOffset = 0
+        if sf.EnableMouseWheel then sf:EnableMouseWheel(true) end
+        if sf.SetScript then
+            sf:SetScript("OnMouseWheel", function(_, delta)
+                local maxScroll = math.max(0, (box._contentHeight or 0) - (box._viewportHeight or 0))
+                local nextOff = math.max(0, math.min(maxScroll, (box._scrollOffset or 0) - (tonumber(delta) or 0) * 26))
+                box._scrollOffset = nextOff
+                if sf.SetVerticalScroll then sf:SetVerticalScroll(nextOff) end
+            end)
+        end
         catcher:SetScript("OnClick", function() box:Hide() end)
         attachModalEscape(box, function() catcher:Hide() end)
         UI._charPickerMenu = box
@@ -2927,9 +2949,19 @@ function UI.ShowCharPicker(anchor)
     end
     box._owner = owner
     UI.choiceMenu = box
-    box._actionUsed = 0
-    for _, oldBtn in ipairs(box._actionPool or {}) do oldBtn:Hide() end
-    box:SetSize(226, math.min(360, 40 + #opts * 26))
+    local sc = box._scrollChild or box
+    local sf = box._scrollFrame
+    sc._actionUsed = 0
+    for _, oldBtn in ipairs(sc._actionPool or {}) do oldBtn:Hide() end
+    local contentH = math.max(26, #opts * 26)
+    local boxH = math.min(360, 36 + contentH)
+    box._contentHeight = contentH
+    box._viewportHeight = math.max(26, boxH - 36)
+    box._scrollOffset = 0
+    box:SetSize(226, boxH)
+    sc:SetSize(226, contentH)
+    if sf and sf.SetVerticalScroll then sf:SetVerticalScroll(0) end
+    if sf and sf.UpdateScrollChildRect then sf:UpdateScrollChildRect() end
     box:ClearAllPoints()
     if owner and owner ~= parent then
         box:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -4)
@@ -2938,19 +2970,35 @@ function UI.ShowCharPicker(anchor)
     end
     applySurface(box, "glass_r12", pal.cardBg, pal.borderStrong)
     if box._titleFs then setTextColor(box._titleFs, pal.text) end
-    local selected = db().anChars or {}; if not next(selected) then selected = {} end
+    local selected = {}
+    for k, v in pairs(db().anChars or {}) do
+        if v == true then selected[k] = true end
+    end
+    local rowEntries = {}
+    local function syncPickerLabels()
+        local hasAny = next(selected) ~= nil
+        for _, entry in ipairs(rowEntries) do
+            local isChecked = (entry.opt.key == "all" and not hasAny) or (selected[entry.opt.key] == true)
+            entry.btn:SetText((isChecked and "[x] " or "[ ] ") .. entry.opt.label)
+        end
+    end
     for i, opt in ipairs(opts) do
         local choice = opt
         local checked = choice.key == "all" and not next(selected) or selected[choice.key] == true
-        action(box, (checked and "[x] " or "[ ] ") .. choice.label, 8, -24 - i * 26, function()
+        local btn = action(sc, (checked and "[x] " or "[ ] ") .. choice.label, 8, -(i - 1) * 26, function()
+            db().anChar = "all"
             if choice.key == "all" then
+                for k in pairs(selected) do selected[k] = nil end
                 db().anChars = nil
             else
                 selected[choice.key] = not selected[choice.key] or nil
                 if not next(selected) then db().anChars = nil else db().anChars = selected end
             end
-            box:Hide(); refresh()
+            syncPickerLabels()
+            if UI.charBtn then UI.GetSidebarControls(app() and app().activeTab) end
+            refresh()
         end, 210)
+        rowEntries[#rowEntries + 1] = { opt = choice, btn = btn }
     end
     if UI._charPickerCatcher then UI._charPickerCatcher:Show() end
     box:Show()
@@ -3054,10 +3102,22 @@ function UI.ShowSettings()
     end, 144)
 end
 
-local function series(rows, field, name, colorKey)
+local function series(rows, field, name, colorKey, keepGaps)
     local points = {}
-    for _, row in ipairs(rows or {}) do
-        if row[field] ~= nil then points[#points + 1] = { day = row.day, label = row.label, value = row[field] } end
+    if keepGaps then
+        local hasAny = false
+        for _, row in ipairs(rows or {}) do
+            if row[field] ~= nil then hasAny = true; break end
+        end
+        if hasAny then
+            for _, row in ipairs(rows or {}) do
+                points[#points + 1] = { day = row.day, label = row.label, value = row[field], sortKey = row.sortKey }
+            end
+        end
+    else
+        for _, row in ipairs(rows or {}) do
+            if row[field] ~= nil then points[#points + 1] = { day = row.day, label = row.label, value = row[field], sortKey = row.sortKey } end
+        end
     end
     local colors = ns.Chart and ns.Chart.SeriesColors and ns.Chart.SeriesColors() or {}
     return { name = name, colorKey = colorKey, color = colors[colorKey], points = points }
@@ -3078,7 +3138,7 @@ local function wealthData(chart, rows, title)
     end
     title = title or "Total Wealth"
     chart:SetTitle(title)
-    chart:SetData(data, { title = title })
+    chart:SetData(data, { title = title, preserveColor = true })
 end
 
 local function intradayRows(points)
@@ -3095,7 +3155,7 @@ local function intradayRows(points)
                 local inv=tonumber(point.items or point.inventory or point.itemValue) or 0
                 local gold=tonumber(point.gold or point.money) or 0
                 local listed=tonumber(point.listed or point.ah or point.listedValue) or 0
-                rows[#rows+1]={day=label,label=label,total=tonumber(point.total or point.wealth) or (gold+inv+listed),gold=gold,items=inv,listed=listed,_stamp=stamp}
+                rows[#rows+1]={day=label,label=label,sortKey=stamp,total=tonumber(point.total or point.wealth) or (gold+inv+listed),gold=gold,items=inv,listed=listed,_stamp=stamp}
             end
         end
     end
@@ -3370,16 +3430,23 @@ function UI.Refresh(tab, container, status)
     view:Show()
     if UI.filterSummaryFs then
         local parts = {}
-        local charSummary = (filters.char and filters.char ~= "all") and ("Char: " .. shortChar(filters.char)) or "Char: All"
+        local hasSingleChar = (filters.char and filters.char ~= "all")
+        local charSummary = hasSingleChar and ("Char: " .. shortChar(filters.char)) or "Char: All"
         if type(filters.chars) == "table" and next(filters.chars) then
             local n = 0
             for _, v in pairs(filters.chars) do if v == true then n = n + 1 end end
-            if n > 0 then charSummary = "Chars: " .. tostring(n) .. " selected" end
+            if n > 0 then
+                charSummary = hasSingleChar and (charSummary .. " (+" .. tostring(n) .. " multi)") or ("Chars: " .. tostring(n) .. " selected")
+            end
         end
         parts[#parts + 1] = charSummary
         parts[#parts + 1] = selectedLabel(PERIODS, filters.period)
-        if filters.knownCostOnly and (tab == "an_overview" or tab == "an_items") then
-            parts[#parts + 1] = "Known Cost Only"
+        if filters.knownCostOnly then
+            if tab == "an_items" then
+                parts[#parts + 1] = "Known Cost Only"
+            elseif tab == "an_overview" then
+                parts[#parts + 1] = "Top Items: Known Cost Only"
+            end
         end
         if tab == "an_items" and filters.source then
             parts[#parts + 1] = "Src: " .. tostring(filters.source)
@@ -3550,11 +3617,15 @@ function UI.Refresh(tab, container, status)
         setTableEmptyState(view.table, (#(data.rows or {}) == 0)
             and ("No ledger entries match the current filters for " .. selectedLabel(PERIODS, filters.period) .. ".") or nil, true)
         local totals = data.totals or {}
+        local presetKey = filters.ledgerPreset or "all"
         local inflow = tonumber(totals.inflow) or 0
         local outflow = tonumber(totals.outflow) or 0
+        local purchaseSpend = outflow + (tonumber(totals.bidWonSpend) or 0)
         local realized = totals.profit ~= nil and tonumber(totals.profit) or (tonumber(totals.net) or 0)
         local netFlow = tonumber(totals.net) or 0
         local fee = tonumber(totals.fee) or 0
+        local salesCogs = tonumber(totals.salesCogs) or 0
+        local salesGross = tonumber(totals.salesGross) or 0
         view.kpis[1].value:SetJustifyH("RIGHT")
         view.kpis[1].value:SetText(money(inflow))
         view.kpis[1].sub:SetText(num(data.totalMatched) .. " matched entries")
@@ -3563,24 +3634,34 @@ function UI.Refresh(tab, container, status)
         view.kpis[2].sub:SetJustifyH("RIGHT")
         view.kpis[2].sub:SetText("Net cashflow " .. money(netFlow, true))
         view.kpis[3].value:SetJustifyH("RIGHT")
-        view.kpis[3].value:SetText(money(outflow))
+        view.kpis[3].value:SetText(money(presetKey == "purchases" and purchaseSpend or outflow))
         view.kpis[3].sub:SetJustifyH("RIGHT")
         view.kpis[3].sub:SetText("AH fees " .. money(fee))
-        local base = outflow > 0 and outflow or (inflow > 0 and inflow or 0)
-        if base > 0 then
-            local roi = realized / base * 100
+        if salesCogs > 0 then
+            local roi = realized / salesCogs * 100
             local hex = roi >= 0 and pal.hexGreen or pal.hexRed
             view.kpis[4].value:SetText("|cff" .. hex .. string.format("%+.1f%%", roi) .. "|r")
-            view.kpis[4].sub:SetText(outflow > 0 and "Return on spend" or "Net margin")
+            view.kpis[4].sub:SetText("Return on COGS")
             if view.kpis[4].badge and view.kpis[4].badge.SetVariant then
                 view.kpis[4]._badgeVariant = roi >= 0 and "pos" or "hot"
                 view.kpis[4]._badgeText = roi >= 0 and "+ROI" or "-ROI"
                 view.kpis[4].badge.SetVariant(view.kpis[4]._badgeVariant, view.kpis[4]._badgeText)
                 view.kpis[4].badge.frame:Show()
             end
+        elseif salesGross > 0 then
+            local margin = realized / salesGross * 100
+            local hex = margin >= 0 and pal.hexGreen or pal.hexRed
+            view.kpis[4].value:SetText("|cff" .. hex .. string.format("%+.1f%%", margin) .. "|r")
+            view.kpis[4].sub:SetText("Net margin")
+            if view.kpis[4].badge and view.kpis[4].badge.SetVariant then
+                view.kpis[4]._badgeVariant = margin >= 0 and "pos" or "hot"
+                view.kpis[4]._badgeText = margin >= 0 and "+MARGIN" or "-MARGIN"
+                view.kpis[4].badge.SetVariant(view.kpis[4]._badgeVariant, view.kpis[4]._badgeText)
+                view.kpis[4].badge.frame:Show()
+            end
         else
             view.kpis[4].value:SetText("|cff" .. pal.hexMuted .. "-|r")
-            view.kpis[4].sub:SetText("No cashflow in period")
+            view.kpis[4].sub:SetText("No sales in period")
             if view.kpis[4].badge then view.kpis[4].badge.frame:Hide() end
         end
 
@@ -3591,7 +3672,6 @@ function UI.Refresh(tab, container, status)
         local pageTotal=math.max(1,math.ceil(totalCount/math.max(1,limit)))
         view.pageLabel:SetText("Page " .. tostring(pageNum) .. " of " .. tostring(pageTotal) .. " · Total " .. num(totalCount))
         view.prev:SetEnabled(offset > 0); view.next:SetEnabled(data.hasMore == true)
-        local presetKey = filters.ledgerPreset or "all"
         if view.presetBtns then
             for _, b in ipairs(view.presetBtns) do
                 stylePillToggle(b, b._presetKey == presetKey, pal)
@@ -3610,9 +3690,21 @@ function UI.Refresh(tab, container, status)
         if presetKey == "sales" then
             view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Sold:  " .. money(inflow))
         elseif presetKey == "purchases" then
-            view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Bought:  " .. money(outflow))
+            view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Bought:  " .. money(purchaseSpend))
         elseif presetKey == "craft" then
-            view.footer:SetText("|cff" .. goldHex .. num(totals.qty) .. "|r Items Crafted  ·  Craft Cost: " .. money(totals.cogs or 0))
+            local craftQty = totals.craftQty ~= nil and (tonumber(totals.craftQty) or 0) or (tonumber(totals.qty) or 0)
+            local craftCost = totals.craftCogs ~= nil and (tonumber(totals.craftCogs) or 0) or (tonumber(totals.cogs) or 0)
+            local deBroken = tonumber(totals.deBrokenQty) or 0
+            local deRecv = tonumber(totals.deReceiveQty) or 0
+            local destroyQty = tonumber(totals.destroyQty) or 0
+            local craftParts = { "|cff" .. goldHex .. num(craftQty) .. "|r Crafted  |  Craft Cost: " .. money(craftCost) }
+            if deBroken > 0 or deRecv > 0 then
+                craftParts[#craftParts + 1] = "DE: |cff" .. goldHex .. num(deBroken) .. "|r broken -> |cff" .. goldHex .. num(deRecv) .. "|r mats"
+            end
+            if destroyQty > 0 then
+                craftParts[#craftParts + 1] = "Destroyed: |cff" .. goldHex .. num(destroyQty) .. "|r"
+            end
+            view.footer:SetText(table.concat(craftParts, "  |  "))
         elseif presetKey == "trade" then
             view.footer:SetText("Trades: |cff" .. goldHex .. num(data.totalMatched) .. "|r  ·  Qty: " .. num(totals.qty) ..
                 "  ·  Inflow: " .. money(inflow, true) .. "  ·  Outflow: " .. money(-outflow, true) .. "  ·  Net: " .. money(netFlow, true))
@@ -3770,8 +3862,10 @@ function UI.Refresh(tab, container, status)
             setRows(view.table, data.byChar)
             setTableEmptyState(view.table, (#(data.byChar or {}) == 0) and "No characters captured for the active filters." or nil, true)
         else
+            local valSource = db().anInvPriceSource or "market"
             local matrix = ns.Model.GetInventoryMatrix and ns.Model.GetInventoryMatrix({ char = filters.char, chars = filters.chars,
-                faction = filters.faction, econ = filters.econ, valSource = db().anInvPriceSource or "market",
+                faction = filters.faction, econ = filters.econ, valSource = valSource,
+                wealthMode = (valSource == "market"),
                 includeGuild = db().anInvIncludeGuild == true, search = view.inventorySearch:GetText() }) or { rows = {}, totals = {} }
             setRows(view.inventoryTable, matrix.rows)
             setTableEmptyState(view.inventoryTable, (#(matrix.rows or {}) == 0) and "No inventory items match the current search or filters." or nil, true)
@@ -3795,9 +3889,11 @@ function UI.Refresh(tab, container, status)
         view.kpis[2].value:SetText((data.favorPrice and data.favorPrice > 0) and money(data.favorPrice) or "No crates logged")
         view.kpis[3].value:SetText(num(data.totalWrits)); view.kpis[4].value:SetText(num(data.pendingPouches))
         view.kpis[4].tip = "Estimated pending refunds: " .. money(data.pendingRefundEst)
-        local trendFilters = {}; for k, v in pairs(filters) do trendFilters[k] = v end; trendFilters.period = "30d"
-        local trend = ns.Model.Compute("writs", trendFilters).trend
-        view.trend:SetData({ series(trend, "perRep", "Cost / Rep", "blue"), series(trend, "favorPrice", "Cost / Favor", "green") })
+        local trend = data.trend or {}
+        view.trend:SetData(
+            { series(trend, "perRep", "Cost / Rep", "blue", true), series(trend, "favorPrice", "Cost / Favor", "green", true) },
+            { preserveColor = true, dualAxis = true }
+        )
         local tiers = {}; for _, row in ipairs(data.perRepByTier or {}) do tiers[#tiers + 1] = row end
         if (data.totalCrates or 0) > 0 then tiers[#tiers + 1] = { tier = "Waylaid Crates", tierOrder = 999,
             writs = data.totalCrates, rep = data.totalFavor, grossCost = data.totalFavorNetCost,
@@ -6083,7 +6179,7 @@ end
         end
         local val7d = (itemID and h and h.GetItemMarketValue7d and h.GetItemMarketValue7d(itemID, econKey)) or nil
         local vendorSell = (h and h.GetVendorSellPrice and h.GetVendorSellPrice(itemID)) or nil
-        local dep24 = (h and h.GetAHListingDeposit and h.GetAHListingDeposit(itemID, 2, 1)) or nil
+        local dep24 = (h and h.GetAHListingDeposit and h.GetAHListingDeposit(itemID, 3, 1, nil, econKey)) or nil
         local listed = (canon and canon.listed ~= nil and canon.listed)
             or (h and h.GetNumListed and h.GetNumListed(itemID))
             or (snapRec and (snapRec.numAuctions or snapRec.quantity or snapRec.qty)) or nil
@@ -6139,14 +6235,24 @@ end
                 end
             end
         end
+        local seriesPoints = nil
         if seriesCount < 2 and hm and hm.hourly then
             seriesVals, seriesCount, seriesUnit = {}, 0, "h"
+            seriesPoints = {}
             for hr = 0, 23 do
                 local hv = hm.hourly[hr]
                 if hv and hv.avgPrice and hv.avgPrice > 0 then
-                    seriesVals[hr + 1] = hv.avgPrice
                     seriesCount = seriesCount + 1
+                    seriesVals[seriesCount] = hv.avgPrice
+                    local lbl = string.format("%02d:00", hr)
+                    seriesPoints[seriesCount] = { day = lbl, label = lbl, value = hv.avgPrice, sortKey = hr }
                 end
+            end
+        end
+        if seriesPct == nil and seriesCount >= 2 then
+            local firstP, lastP = seriesVals[1], seriesVals[seriesCount]
+            if firstP and firstP > 0 and lastP then
+                seriesPct = ((lastP - firstP) / firstP) * 100
             end
         end
         if seriesCount == 0 and livePrice and livePrice > 0 then
@@ -6155,6 +6261,7 @@ end
         end
         local outputSeries = {
             values = seriesVals,
+            points = seriesPoints,
             count = seriesCount,
             last = livePrice or (overall and overall.avgPrice) or nil,
             pct = seriesPct,
@@ -6781,6 +6888,36 @@ end
         local pts7d, pct7d = {}, nil
 
         if itemID and itemID > 0 then
+            local strip24 = (h and h.Pricing and type(h.Pricing.GetItemHeatStrip24h) == "function")
+                and h.Pricing.GetItemHeatStrip24h(itemID, econKey) or nil
+            local tzSpec = (state and (state.hm or state.strip24h)) or strip24
+            local function formatChartHour(ts, fallbackIdx)
+                local hr = nil
+                local dayKey = nil
+                if h and h.Pricing and type(h.Pricing.ResolveDowHour) == "function" then
+                    local okR, _, resolvedHr = pcall(h.Pricing.ResolveDowHour, ts, tzSpec)
+                    if okR and type(resolvedHr) == "number" then hr = resolvedHr end
+                end
+                if type(tzSpec) == "table" and type(tzSpec.tzOffsetMin) == "number" then
+                    local shifted = ts + tzSpec.tzOffsetMin * 60
+                    if dateFn then
+                        dayKey = dateFn("!%Y-%m-%d %H:00", shifted)
+                        if hr == nil then hr = tonumber(dateFn("!%H", shifted)) end
+                    end
+                elseif type(tzSpec) == "table" and type(tzSpec.tz) == "string"
+                    and (tzSpec.tz:lower() == "utc" or tzSpec.tz:lower() == "gmt") then
+                    if dateFn then
+                        dayKey = dateFn("!%Y-%m-%d %H:00", ts)
+                        if hr == nil then hr = tonumber(dateFn("!%H", ts)) end
+                    end
+                elseif dateFn then
+                    dayKey = dateFn("%Y-%m-%d %H:00", ts)
+                    if hr == nil then hr = tonumber(dateFn("%H", ts)) end
+                end
+                local lbl = (hr ~= nil) and string.format("%02d:00", hr) or (dayKey or string.format("H%d", fallbackIdx))
+                return dayKey or lbl, lbl
+            end
+
             -- 24h series: prefer MarketScan.GetItemTrend24h, fallback to Pricing hourly / ReadHistory
             if ms and type(ms.GetItemTrend24h) == "function" then
                 local ok, t24 = pcall(ms.GetItemTrend24h, itemID, econKey)
@@ -6790,25 +6927,36 @@ end
                         local p = tonumber(pt.price)
                         if p and p > 0 then
                             local ts = tonumber(pt.at) or ((tonumber(pt.h) or 0) * 3600)
-                            local dayKey = dateFn and dateFn("!%Y-%m-%d %H:00", ts) or string.format("H%d", #pts24 + 1)
-                            local lbl = dateFn and dateFn("!%H:00", ts) or dayKey
+                            local dayKey, lbl = formatChartHour(ts, #pts24 + 1)
                             pts24[#pts24 + 1] = { day = dayKey, label = lbl, value = p, sortKey = ts }
                         end
                     end
                 end
             end
             if #pts24 < 2 and h and h.Pricing then
-                local strip = type(h.Pricing.GetItemHeatStrip24h) == "function" and h.Pricing.GetItemHeatStrip24h(itemID, econKey) or nil
+                local strip = strip24
                 local hm = (not strip or not strip.hourly) and type(h.Pricing.GetItemHeatmap) == "function" and h.Pricing.GetItemHeatmap(itemID, econKey) or nil
                 local hourly = (strip and strip.hourly) or (hm and hm.hourly)
                 if type(hourly) == "table" then
+                    local clockSpec = tzSpec or strip or hm
+                    local nowHour = 23
+                    if type(h.Pricing.ResolveDowHour) == "function" then
+                        local okH, _, resolvedNow = pcall(h.Pricing.ResolveDowHour, nil, clockSpec)
+                        if okH and type(resolvedNow) == "number" and resolvedNow >= 0 and resolvedNow <= 23 then
+                            nowHour = resolvedNow
+                        end
+                    elseif dateFn then
+                        local okT, t = pcall(dateFn, "*t")
+                        if okT and type(t) == "table" and type(t.hour) == "number" then nowHour = t.hour end
+                    end
                     pts24 = {}
-                    for hr = 0, 23 do
+                    for offset = 1, 24 do
+                        local hr = (nowHour + offset) % 24
                         local rec = hourly[hr]
                         local p = type(rec) == "table" and tonumber(rec.avgPrice) or tonumber(rec)
                         if p and p > 0 then
                             local lbl = string.format("%02d:00", hr)
-                            pts24[#pts24 + 1] = { day = lbl, label = lbl, value = p, sortKey = hr }
+                            pts24[#pts24 + 1] = { day = lbl, label = lbl, value = p, sortKey = offset }
                         end
                     end
                 end
@@ -6824,8 +6972,7 @@ end
                         local ts = type(e) == "table" and tonumber(e.t)
                         local p = type(e) == "table" and tonumber(e.p)
                         if ts and p and p > 0 and (now == 0 or ts >= cutoff) then
-                            local dayKey = dateFn and dateFn("!%Y-%m-%d %H:00", ts) or string.format("H%d", #pts24 + 1)
-                            local lbl = dateFn and dateFn("!%H:00", ts) or dayKey
+                            local dayKey, lbl = formatChartHour(ts, #pts24 + 1)
                             pts24[#pts24 + 1] = { day = dayKey, label = lbl, value = p, sortKey = ts }
                         end
                     end
@@ -10597,7 +10744,7 @@ end
                         hsf.strip24h:Layout(bodyW)
                     end
                     if hsf.stripTicks then
-                        local tickFracs = { 0, 6 / 23, 12 / 23, 18 / 23, 1 }
+                        local tickFracs = { 0.5 / 24, 6.5 / 24, 12.5 / 24, 18.5 / 24, 23.5 / 24 }
                         for i, tk in ipairs(hsf.stripTicks) do
                             if isSnap then
                                 tk:ClearAllPoints()
@@ -11280,6 +11427,163 @@ end
         setScrollOffset = setScrollOffset,
     }
 
+    function DA.resolveAHCut(applyAHCut, econKey)
+        if applyAHCut == false then return 0 end
+        local h = H() or host
+        if h and type(h.GetDynamicAHCut) == "function" then
+            local ok, val = pcall(h.GetDynamicAHCut, econKey)
+            if ok and type(val) == "number" and val == val and val >= 0 and val < 1 then
+                return val
+            end
+        end
+        return 0.05
+    end
+
+    function DA.formatCutPct(cutRate)
+        local pct = (tonumber(cutRate) or 0) * 100
+        if math.abs(pct - math.floor(pct + 0.5)) < 0.05 then
+            return string.format("%d%%", math.floor(pct + 0.5))
+        end
+        return string.format("%.1f%%", pct)
+    end
+
+    function DA.isPerCraftRow(row)
+        local h = H() or host
+        if h and type(h.IsPerCraftCostRow) == "function" then
+            return h.IsPerCraftCostRow(row) == true
+        end
+        if type(row) ~= "table" then return false end
+        if row.craftCostIsPerCraft ~= nil then return row.craftCostIsPerCraft == true end
+        if row._craftCostBasis == "per_unit" then return false end
+        return row.avgVendor ~= nil or row.avgDE ~= nil or row.moat ~= nil
+    end
+
+    function DA.resolveBatchCraftCost(row, made, qlData)
+        local m = math.max(1, tonumber(made) or 1)
+        local h = H() or host
+        if type(row) == "table" then
+            if h and type(h.ResolveRecipeBatchCraftCost) == "function" then
+                local c = h.ResolveRecipeBatchCraftCost(row, m)
+                if type(c) == "number" and c == c and c >= 0 then return c end
+            end
+            local raw = tonumber(row.craftCost)
+            if raw and raw == raw and raw >= 0 then
+                return DA.isPerCraftRow(row) and raw or (raw * m)
+            end
+        end
+        local qCost = qlData and qlData.cost and tonumber(qlData.cost.last)
+        if qCost and qCost == qCost and qCost >= 0 then return qCost end
+        return nil
+    end
+
+    function DA.computeEconRangeFracs(vFloor, vLive, vAvg)
+        local vals = { vFloor, vLive, vAvg }
+        local minV, maxV = nil, nil
+        for i = 1, 3 do
+            local v = vals[i]
+            if v then
+                minV = minV and math.min(minV, v) or v
+                maxV = maxV and math.max(maxV, v) or v
+            end
+        end
+        local span = (minV and maxV and maxV > minV) and (maxV - minV) or nil
+        local function norm(v, fallbackFrac)
+            if not v then return nil end
+            if not span then return fallbackFrac end
+            return (v - minV) / span
+        end
+        return { norm(vFloor, 0.1), norm(vLive, 0.5), norm(vAvg, 0.9) }
+    end
+
+    function DA.extractDualChartSeries(ql, kindHint)
+        local Chart = ns.Chart
+        if type(ql) ~= "table" or not (Chart and Chart.BuildQuickLookSeries) then return nil end
+        local all = Chart.BuildQuickLookSeries(ql)
+        if type(all) ~= "table" or #all == 0 then return nil end
+        local qlKind = ql.kind or kindHint or "recipe"
+        local isTurnIn = (qlKind == "writ" or qlKind == "crate" or qlKind == "forged")
+        local out = {}
+        local outSeries, costSeries = nil, nil
+        for _, s in ipairs(all) do
+            if type(s) == "table" and type(s.points) == "table" and #s.points > 0 then
+                local nm = tostring(s.name or "")
+                if not outSeries and (s.role == "output" or s.colorKey == "blue"
+                    or nm == "Sell Price" or nm == "Net Cost" or nm == "Market Price") then
+                    outSeries = s
+                elseif not costSeries and (s.role == "cost" or s.colorKey == "orange"
+                    or nm == "Craft Cost" or nm == "Turn-In Cost" or nm == "Bundle Cost" or nm == "Favor Cost") then
+                    costSeries = s
+                end
+            end
+        end
+        if outSeries then
+            if isTurnIn and outSeries.name == "Sell Price" then
+                local cp = {}
+                for k, v in pairs(outSeries) do cp[k] = v end
+                cp.name = "Net Cost"
+                outSeries = cp
+            end
+            out[#out + 1] = outSeries
+        end
+        if costSeries then
+            local made = (qlKind == "recipe") and math.max(1, tonumber(ql.made) or 1) or 1
+            local alreadyUnit = (costSeries.basis == "per_unit" or costSeries.perUnit == true)
+            if made > 1 and not alreadyUnit then
+                local needsDiv = true
+                local rawCost = type(ql.cost) == "table" and ql.cost or nil
+                local rawFirst = nil
+                if rawCost and type(rawCost.points) == "table" and rawCost.points[1] then
+                    rawFirst = tonumber(rawCost.points[1].value)
+                elseif rawCost and type(rawCost.values) == "table" then
+                    local maxI = #rawCost.values
+                    for k in pairs(rawCost.values) do
+                        if type(k) == "number" and k > maxI then maxI = k end
+                    end
+                    for i = 1, maxI do
+                        local rv = tonumber(rawCost.values[i])
+                        if rv and rv == rv and rv ~= math.huge and rv ~= -math.huge then
+                            rawFirst = rv
+                            break
+                        end
+                    end
+                end
+                local ptFirst = costSeries.points[1] and tonumber(costSeries.points[1].value) or nil
+                if rawFirst and rawFirst > 0 and ptFirst then
+                    if math.abs(ptFirst - (rawFirst / made)) < math.abs(ptFirst - rawFirst) then
+                        needsDiv = false
+                    end
+                end
+                if needsDiv then
+                    local normPts = {}
+                    for i, pt in ipairs(costSeries.points) do
+                        local pv = tonumber(pt.value)
+                        local np = {}
+                        for pk, pv2 in pairs(pt) do np[pk] = pv2 end
+                        if pv ~= nil then
+                            np.value = math.floor((pv / made) + 0.5)
+                        end
+                        normPts[i] = np
+                    end
+                    local cp = {}
+                    for k, v in pairs(costSeries) do cp[k] = v end
+                    cp.points = normPts
+                    cp.basis = "per_unit"
+                    costSeries = cp
+                end
+            elseif isTurnIn and costSeries.name == "Craft Cost" then
+                local cp = {}
+                for k, v in pairs(costSeries) do cp[k] = v end
+                cp.name = "Component Cost"
+                costSeries = cp
+            end
+            out[#out + 1] = costSeries
+        end
+        if #out == 0 then
+            out[#out + 1] = all[1]
+        end
+        return out
+    end
+
     local DE_SPELL_ID = 13262
     local DE_FALLBACK_CAST_SEC = 3.0
     local DE_BUFFER_SEC = 1.0
@@ -11353,7 +11657,11 @@ end
             if p.craftC ~= nil then
                 push("Craft Cost", DA.daMoney(p.craftC, false), "text")
             end
-            push("DE Expected Value", DA.daMoney(p.netDE, false) .. (p.applyAHCut and " (net 5% AH)" or " (gross)"), "text")
+            local cutRate = (p.applyAHCut ~= false)
+                and ((type(p.ahCutRate) == "number") and p.ahCutRate or DA.resolveAHCut(true, p.econKey))
+                or 0
+            push("DE Expected Value", DA.daMoney(p.netDE, false)
+                .. ((p.applyAHCut and cutRate > 0) and (" (net " .. DA.formatCutPct(cutRate) .. " AH)") or " (gross)"), "text")
             if p.craftC ~= nil and p.deProfit ~= nil then
                 local pctTxt = p.deMargin and (" (" .. DA.daPct(p.deMargin, false) .. ")") or ""
                 push("DE Profit / Craft", DA.daMoney(p.deProfit, true) .. pctTxt, (p.deProfit > 0) and "accentGreen" or "accentRed")
@@ -11436,9 +11744,7 @@ end
         local cr = params.cr or {}
         local qlData = params.qlData
         local made = math.max(1, tonumber(qlData and qlData.made or cr.numMade or crec.numMade) or 1)
-        local crIsPerCraft = (cr.avgVendor ~= nil or cr.avgDE ~= nil)
-        local craftCost = (tonumber(cr.craftCost) and (crIsPerCraft and tonumber(cr.craftCost) or (tonumber(cr.craftCost) * made)))
-            or (qlData and qlData.cost and tonumber(qlData.cost.last))
+        local craftCost = DA.resolveBatchCraftCost(cr, made, qlData)
 
         local validDeRow = (type(params.deRow) == "table" and tonumber(params.deRow.avgDE) ~= nil) and params.deRow or nil
         local validVcRow = (type(params.vcRow) == "table" and tonumber(params.vcRow.avgVendor) ~= nil and params.vcRow.avgDE == nil) and params.vcRow or nil
@@ -11470,10 +11776,22 @@ end
         local craftsPerWindow = isCampStation and math.max(1, math.floor(winSec / craftSec)) or nil
 
         local rows = {}
+        local function fmtStationMin(sec)
+            local m = (tonumber(sec) or 0) / 60
+            if math.abs(m - math.floor(m + 0.5)) < 0.05 then
+                return string.format("%dm", math.floor(m + 0.5))
+            end
+            return string.format("%.1fm", m)
+        end
         local function addStationWindowRow(key, label, isDE, effYield, profitPerCraft, stCdSec, cycleText, isPerkRow)
             local maxPerCycle = craftsPerWindow
             if cdSec and cdSec > 0 then
-                maxPerCycle = math.min(maxPerCycle, stCdSec / cdSec)
+                if cdSec > craftSec then
+                    local perWinByCd = 1 + math.floor(math.max(0, winSec - craftSec) / cdSec)
+                    maxPerCycle = math.min(maxPerCycle, perWinByCd, stCdSec / cdSec)
+                else
+                    maxPerCycle = math.min(maxPerCycle, stCdSec / cdSec)
+                end
             end
             if isDE then
                 maxPerCycle = math.min(maxPerCycle, math.floor(stCdSec / (craftSec + effYield * dePerItemSec)))
@@ -11503,18 +11821,15 @@ end
         local function addRoute(key, label, rawCycleSec, effYield, profitPerCraft)
             if isCampStation and key ~= "enchant" then
                 local isDE = (key == "de")
+                local winLbl = fmtStationMin(winSec)
                 if fgRank >= 1 and fgRank <= 3 then
                     local fgCdSec = FG_CD_SEC[fgRank]
-                    local cdMin = fgCdSec / 60
-                    local cdLbl = (math.floor(cdMin) == cdMin)
-                        and string.format("%dm", cdMin)
-                        or string.format("%.1fm", cdMin)
                     addStationWindowRow(
                         key,
                         label .. " (FG " .. tostring(fgRank) .. "/3)",
                         isDE, effYield, profitPerCraft,
                         fgCdSec,
-                        "15m/" .. cdLbl,
+                        winLbl .. "/" .. fmtStationMin(fgCdSec),
                         false
                     )
                 else
@@ -11523,7 +11838,7 @@ end
                         label,
                         isDE, effYield, profitPerCraft,
                         baseCdSec,
-                        "15m/60m",
+                        winLbl .. "/" .. fmtStationMin(baseCdSec),
                         false
                     )
                 end
@@ -11533,7 +11848,7 @@ end
                         "  + Field Guide 3/3",
                         isDE, effYield, profitPerCraft,
                         2700,
-                        "15m/45m",
+                        winLbl .. "/45m",
                         true
                     )
                 end
@@ -11586,11 +11901,18 @@ end
         if crec.isEnchant == true then
             addRoute("enchant", "Enchant Craft", craftSec, made, nil)
         else
+            local ahCutRate = (params.applyAHCut ~= false) and DA.resolveAHCut(true, params.econKey) or 0
+            local ahNetMult = 1 - ahCutRate
             local sellUnit = tonumber(params.sellUnit)
             if not params.isBoP and sellUnit and sellUnit > 0 and craftCost ~= nil then
-                local gross = sellUnit * made
-                local netSale = (params.applyAHCut ~= false) and math.floor(gross * 0.95 + 0.5) or gross
-                addRoute("ah", "AH Sell", craftSec, made, netSale - craftCost)
+                local ahYield = (validVcRow and tonumber(validVcRow.effYield or validVcRow.yieldAvg))
+                    or (validDeRow and tonumber(validDeRow.effYield or validDeRow.yieldAvg))
+                    or tonumber(cr.effYield or cr.yieldAvg)
+                    or made
+                if not ahYield or ahYield <= 0 then ahYield = made end
+                local gross = sellUnit * ahYield
+                local netSale = (ahCutRate > 0) and math.floor(gross * ahNetMult + 0.5) or math.floor(gross + 0.5)
+                addRoute("ah", "AH Sell", craftSec, ahYield, netSale - craftCost)
             end
 
             local deBD = params.deBD
@@ -11602,7 +11924,12 @@ end
                     local asActive = (params.asActive == true)
                     local asEligible = (deBD.hasSalvagerBonus ~= false)
                     local baseUnitDE = deBD.netCopper or deBD.grossCopper
-                    local asUnitDE = deBD.asNetCopper or (baseUnitDE and (asEligible and math.floor(baseUnitDE * 1.20 + 0.5) or baseUnitDE))
+                    local asUnitDE = deBD.asNetCopper
+                    if asUnitDE == nil and baseUnitDE ~= nil then
+                        asUnitDE = asEligible and math.floor(baseUnitDE * 1.20 + 0.5) or baseUnitDE
+                        local maxCap = tonumber(deBD.maxNetCopper or (params.applyAHCut == false and deBD.maxGrossCopper or nil))
+                        if maxCap and asUnitDE > maxCap then asUnitDE = maxCap end
+                    end
                     local unitDE = (asActive and asEligible and asUnitDE) or baseUnitDE
                     local deProfit = (unitDE and deCost ~= nil) and (math.floor(unitDE * deYield + 0.5) - deCost)
                         or (validDeRow and tonumber(validDeRow.avgProfit))
@@ -11677,11 +12004,28 @@ end
         end
         local metaParts
         if model.stationInfo then
+            local function fmtMinLbl(sec)
+                local m = (tonumber(sec) or 0) / 60
+                if math.abs(m - math.floor(m + 0.5)) < 0.05 then
+                    return string.format("%dm", math.floor(m + 0.5))
+                end
+                return string.format("%.1fm", m)
+            end
+            local stInfo = model.stationInfo
+            local stFgRank = tonumber(stInfo.fieldGuideRank) or 0
+            local winLbl = fmtMinLbl(stInfo.windowSec or 900)
+            local cdLbl = fmtMinLbl(stInfo.activeCdSec or stInfo.baseCdSec or 3600)
+            local maxLbl = fmtMinLbl(stInfo.maxPerkCdSec or 2700)
+            local fgSuffix = (stFgRank >= 3) and "; FG 3/3"
+                or ((stFgRank > 0) and string.format("; FG %d/3, 3/3: %s", stFgRank, maxLbl)
+                    or string.format("; FG 3/3: %s", maxLbl))
             metaParts = {
-                string.format("Cast %s | %s 15m/60m (%d/win; FG 3/3: 45m)",
+                string.format("Cast %s | %s %s/%s (%d/win%s)",
                     DA.formatCycleSec(model.craftSec, false),
-                    tostring(model.stationInfo.name or "Station"),
-                    tonumber(model.stationInfo.craftsPerWindow) or 0),
+                    tostring(stInfo.name or "Station"),
+                    winLbl, cdLbl,
+                    tonumber(stInfo.craftsPerWindow) or 0,
+                    fgSuffix),
             }
             if hasDE then
                 metaParts[#metaParts + 1] = string.format("DE +%.1fs", model.dePerItemSec)
@@ -11904,6 +12248,7 @@ end
         local r = target.row or {}
         local rec = target.recipe or r.recipe
         local applyAHCut = not _G.MerchantMasterDB or _G.MerchantMasterDB.applyAHCut ~= false
+        local ahCutRate = DA.resolveAHCut(applyAHCut, econKey)
         local priceVer = (h and h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h and h.priceCacheEpoch) or 0
         local dRef = db()
         local tCtx = target.context
@@ -11914,7 +12259,7 @@ end
             .. tostring((tCtx and tCtx.forgedMode) or dRef.forgedMode or "self_funded")
         local dualCacheKey = tostring(kind) .. "|" .. tostring(itemID or 0) .. "|"
             .. tostring(rec and rec.spellID or 0) .. "|" .. tostring(econKey or "") .. "|"
-            .. tostring(priceVer) .. "|" .. tostring(applyAHCut) .. "|" .. routeSig
+            .. tostring(priceVer) .. "|" .. tostring(applyAHCut) .. "|" .. tostring(ahCutRate) .. "|" .. routeSig
 
         local qlData, ql24, ql7d
         local craftRow, craftRec, hasCraftBreakdown = nil, nil, false
@@ -12062,7 +12407,7 @@ end
         end
 
         -- Gather shared market metrics for KPIs + right cards
-        local dep24 = (itemID and h and h.GetAHListingDeposit) and h.GetAHListingDeposit(itemID, 2, 1) or (qlData and qlData.dep24)
+        local dep24 = (itemID and h and h.GetAHListingDeposit) and h.GetAHListingDeposit(itemID, 3, 1, nil, econKey) or (qlData and qlData.dep24)
         local vendorFloor = (itemID and h and h.GetVendorSellPrice) and h.GetVendorSellPrice(itemID) or (qlData and qlData.vendorSell)
         local snapPrice, snapRec = nil, nil
         if itemID and h and h.QueryLocalSnapshot then
@@ -12104,23 +12449,34 @@ end
 
         -- Row 1: 5 KPI Cards
         local hasSnaps = DA.hasSnapshotUI()
+        local isTurnIn = (kind == "writ" or kind == "crate" or kind == "forged")
+        local craftMade, craftIsPerCraft, craftCostVal, craftProfitVal = 1, false, nil, nil
         local k1, k2, k3, k4, k5 = state.kpiCards[1], state.kpiCards[2], state.kpiCards[3], state.kpiCards[4], state.kpiCards[5]
         if hasCraftBreakdown then
             local made = math.max(1, tonumber(qlData and qlData.made or cr.numMade or (crec and crec.numMade)) or 1)
-            local crIsPerCraft = (cr.avgVendor ~= nil or cr.avgDE ~= nil)
+            local crIsPerCraft = DA.isPerCraftRow(cr)
             local profitVal = (tonumber(cr.profit) and (crIsPerCraft and tonumber(cr.profit) or (tonumber(cr.profit) * made))) or (qlData and qlData.net and qlData.net.last)
-            local costVal = (tonumber(cr.craftCost) and (crIsPerCraft and tonumber(cr.craftCost) or (tonumber(cr.craftCost) * made))) or (qlData and qlData.cost and qlData.cost.last)
+            local costVal = DA.resolveBatchCraftCost(cr, made, qlData)
+            craftMade, craftIsPerCraft, craftCostVal, craftProfitVal = made, crIsPerCraft, costVal, profitVal
             local rowSpot = tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice)
-            local sellVal = (cr.isCustomPrice or cr.usedVendorFloor) and rowSpot
-                or (liveSpot or rowSpot or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and qlData.output.last) or nil)
-            local marginPct = (profitVal and costVal and costVal > 0) and (profitVal / costVal * 100) or tonumber(cr.marginPct)
+            local sellVal
+            if cr.usedVendorFloor == true then
+                sellVal = tonumber(cr.ahValue) or (vendorFloor and vendorFloor > 0 and vendorFloor) or rowSpot
+            elseif cr.isCustomPrice == true then
+                sellVal = tonumber(cr.ahValue or cr.unitAH or cr.ahPrice or cr.targetPrice)
+            else
+                sellVal = liveSpot or rowSpot or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and qlData.output.last) or nil
+            end
+            local marginPct = (profitVal ~= nil)
+                and (((costVal and costVal > 0) and (profitVal / costVal * 100)) or tonumber(cr.marginPct))
+                or nil
             k1.titleFs:SetText("NET PROFIT / CRAFT")
             k1.valueFs:SetText(DA.daMoney(profitVal, true))
             k1._valColorKey = (profitVal and profitVal > 0) and "accentGreen" or ((profitVal and profitVal < 0) and "accentRed" or "text")
             k1._daAccentKey = (profitVal and profitVal > 0) and "green" or ((profitVal and profitVal < 0) and "red" or "gold")
             DA.setTextColor(k1.valueFs, pal[k1._valColorKey] or pal.text)
             k1.subFs:SetText("Margin " .. (marginPct and DA.daPct(marginPct, false) or "-")
-                .. " · AH " .. (applyAHCut and "5%" or "Off")
+                .. " · AH " .. (applyAHCut and DA.formatCutPct(ahCutRate) or "Off")
                 .. " · Dep " .. (dep24 and DA.daMoney(dep24) or "-"))
 
             k2.titleFs:SetText("SELL PRICE")
@@ -12239,10 +12595,12 @@ end
             title24 = "24h Market Price"
             title7d = "7d Market Price"
         else
-            series24 = DA.extractDualChartSeries(ql24 or qlData) or {}
-            series7d = DA.extractDualChartSeries(ql7d or qlData) or {}
-            pct24 = (ql24 and ((ql24.output and ql24.output.pct) or (ql24.cost and ql24.cost.pct))) or nil
-            pct7d = (ql7d and ((ql7d.output and ql7d.output.pct) or (ql7d.cost and ql7d.cost.pct))) or nil
+            local q24Src = ql24 or ((qlData and qlData.window == "24h") and qlData or nil)
+            local q7dSrc = ql7d or ((qlData and qlData.window == "7d") and qlData or nil)
+            series24 = DA.extractDualChartSeries(q24Src, kind) or {}
+            series7d = DA.extractDualChartSeries(q7dSrc, kind) or {}
+            pct24 = (q24Src and ((q24Src.output and q24Src.output.pct) or (q24Src.cost and q24Src.cost.pct))) or nil
+            pct7d = (q7dSrc and ((q7dSrc.output and q7dSrc.output.pct) or (q7dSrc.cost and q7dSrc.cost.pct))) or nil
             if kind == "item" and (DA.countMaxPoints(series24) < 2 or DA.countMaxPoints(series7d) < 2) then
                 local i24, ip24, i7d, ip7d = DA.buildItemChartSeries(itemID, econKey)
                 if DA.countMaxPoints(series24) < 2 and DA.countMaxPoints(i24) >= 2 then series24, pct24 = i24, ip24 end
@@ -12250,8 +12608,13 @@ end
             end
             local hasDual24 = (#series24 >= 2)
             local hasDual7d = (#series7d >= 2)
-            title24 = hasDual24 and "24h Price vs Cost" or (kind == "item" and "24h Market Price" or "24h Trend")
-            title7d = hasDual7d and "7d Price vs Cost" or (kind == "item" and "7d Market Price" or "7d Trend")
+            if isTurnIn then
+                title24 = hasDual24 and "24h Net vs Component Cost" or "24h Net Cost"
+                title7d = hasDual7d and "7d Net vs Component Cost" or "7d Net Cost"
+            else
+                title24 = hasDual24 and "24h Price vs Cost" or (kind == "item" and "24h Market Price" or "24h Trend")
+                title7d = hasDual7d and "7d Price vs Cost" or (kind == "item" and "7d Market Price" or "7d Trend")
+            end
         end
         local pts24 = DA.countMaxPoints(series24)
         local pts7d = DA.countMaxPoints(series7d)
@@ -12262,8 +12625,8 @@ end
             or (hasCraftBreakdown and tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice))
             or liveSpot
             or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last))
-            or (itemID and h and h.GetItemMarketPrice and h.GetItemMarketPrice(itemID))
             or (not (canonRec and canonRec.isAbsent) and snapPrice)
+        local dualSummaryPrefix = isTurnIn and "Net / Parts  " or "Sell / Cost  "
         if pts24 >= 2 or pts7d >= 2 then
             state.chartsCollapsed = false
             local mainW = DA.resolveViewportSize(nil, nil)
@@ -12279,7 +12642,7 @@ end
                 if state.chart24h.SetAlpha then state.chart24h:SetAlpha(win == "24h" and 1.0 or 0.72) end
                 if pts24 >= 2 then
                     local sum24 = (pct24 ~= nil and DA.daPct(pct24, true) or (tostring(pts24) .. " pts"))
-                    if #series24 >= 2 then sum24 = "Sell / Cost  " .. sum24 end
+                    if #series24 >= 2 then sum24 = dualSummaryPrefix .. sum24 end
                     state.chart24h:SetData(series24, {
                         title = (win == "24h") and (title24 .. " (Selected)") or title24,
                         summary = sum24,
@@ -12297,7 +12660,7 @@ end
                 if state.chart7d.SetAlpha then state.chart7d:SetAlpha(win == "7d" and 1.0 or 0.72) end
                 if pts7d >= 2 then
                     local sum7d = (pct7d ~= nil and DA.daPct(pct7d, true) or (tostring(pts7d) .. " pts"))
-                    if #series7d >= 2 then sum7d = "Sell / Cost  " .. sum7d end
+                    if #series7d >= 2 then sum7d = dualSummaryPrefix .. sum7d end
                     state.chart7d:SetData(series7d, {
                         title = (win == "7d") and (title7d .. " (Selected)") or title7d,
                         summary = sum7d,
@@ -12477,15 +12840,21 @@ end
                     local wallStr = (ce.wall and ce.wall > 0) and (" · Wall " .. DA.daMoney(ce.wall, false)) or ""
                     local beStr = (ce.breakEven and ce.breakEven > 0) and (" · BE " .. DA.daMoney(ce.breakEven, false)) or ""
                     crow.capFs:SetText("Max <= " .. DA.daMoney(ce.maxBuy, false) .. beStr .. wallStr)
-                    local liveP = mid and h and h.GetItemMarketPrice and h.GetItemMarketPrice(mid) or nil
-                    if liveP and ce.maxBuy and ce.maxBuy > 0 and liveP > ce.maxBuy then
+                    local rawLiveP = mid and h and h.GetItemMarketPrice and h.GetItemMarketPrice(mid) or nil
+                    local liveP = tonumber(rawLiveP)
+                    if liveP and liveP <= 0 then liveP = nil end
+                    local maxBuy = tonumber(ce.maxBuy)
+                    if liveP == nil or maxBuy == nil then
+                        crow._statusColKey = "textMuted"
+                        crow.statusFs:SetText("-")
+                    elseif maxBuy <= 0 or liveP > maxBuy then
                         crow._statusColKey = "accentRed"
                         crow.statusFs:SetText("OVER")
                     else
                         crow._statusColKey = "accentGreen"
                         crow.statusFs:SetText("OK")
                     end
-                    DA.setTextColor(crow.statusFs, pal[crow._statusColKey] or pal.accentGreen or pal.text)
+                    DA.setTextColor(crow.statusFs, pal[crow._statusColKey] or pal.textMuted or pal.text)
                     crow:Show()
                 end
                 state.vcCapUsed = capUsed
@@ -12516,20 +12885,30 @@ end
                     local buckets, maxCnt = {}, 0
                     if (bMax - bMin + 1) <= 12 then
                         for b = bMin, bMax do
-                            local c = tonumber(histTbl[b]) or 0
+                            local rawC = histTbl[b]
+                            if rawC == nil then rawC = histTbl[tostring(b)] end
+                            local c = tonumber(rawC) or 0
                             if c > maxCnt then maxCnt = c end
                             buckets[#buckets + 1] = { val = b, count = c }
                         end
                     else
-                        local keys = {}
+                        local keys, seenKey = {}, {}
                         for k, cnt in pairs(histTbl) do
                             local kn = tonumber(k)
-                            if kn and (tonumber(cnt) or 0) > 0 then keys[#keys + 1] = math.floor(kn + 0.5) end
+                            if kn and (tonumber(cnt) or 0) > 0 then
+                                local b = math.floor(kn + 0.5)
+                                if not seenKey[b] then
+                                    seenKey[b] = true
+                                    keys[#keys + 1] = b
+                                end
+                            end
                         end
                         table.sort(keys)
                         for idx = 1, math.min(12, #keys) do
                             local b = keys[idx]
-                            local c = tonumber(histTbl[b]) or 0
+                            local rawC = histTbl[b]
+                            if rawC == nil then rawC = histTbl[tostring(b)] end
+                            local c = tonumber(rawC) or 0
                             if c > maxCnt then maxCnt = c end
                             buckets[#buckets + 1] = { val = b, count = c }
                         end
@@ -12573,7 +12952,7 @@ end
         local de = state.deCard
         local deTargetLink = target.link or r.outputLink or (rec and rec.outputLink)
         local deChecked = (de ~= nil and itemID ~= nil and itemID > 0 and h ~= nil and type(h.GetItemDEBreakdown) == "function")
-        local deBD = deChecked and h.GetItemDEBreakdown(itemID, deTargetLink, applyAHCut) or nil
+        local deBD = deChecked and h.GetItemDEBreakdown(itemID, deTargetLink, applyAHCut, nil, econKey) or nil
         if deChecked then
             state._deBDCheckedTarget = target
             state._deBDCheckedItemID = itemID
@@ -12586,7 +12965,7 @@ end
             local hasNet = (deBD.netCopper ~= nil and deBD.netCopper > 0)
             if kind == "recipe" and hasNet then
                 local deSig = tostring(priceVer) .. "|" .. tostring(econKey or "") .. "|" .. routeSig .. "|"
-                    .. (applyAHCut and "1" or "0") .. "|"
+                    .. (applyAHCut and "1" or "0") .. "|" .. tostring(ahCutRate) .. "|"
                     .. ((dRef.disenchantCrafterArcaneSalvager == true) and "1" or "0") .. "|"
                     .. tostring(dRef.disenchantCrafterBartering) .. "|"
                     .. tostring(dRef.disenchantCrafterHonored) .. "|"
@@ -12614,15 +12993,38 @@ end
             state.deBD = deBD
 
             local asActive = (db().disenchantCrafterArcaneSalvager == true)
-            local baseNetDE = hasNet and (deBD.netCopper or deBD.grossCopper or (deRow and deRow.avgDE)) or nil
+            local deCutRate = (type(deBD.ahCutRate) == "number") and deBD.ahCutRate or ahCutRate
+            local deMade = math.max(1, tonumber(qlData and qlData.made or cr.numMade or (crec and crec.numMade)) or 1)
+            local craftC = (deRow and DA.resolveBatchCraftCost(deRow, deMade, nil))
+                or (kind == "recipe" and DA.resolveBatchCraftCost(cr, deMade, qlData))
+                or nil
+            local deYield = (craftC ~= nil)
+                and ((deRow and tonumber(deRow.effYield or deRow.yieldAvg)) or deMade)
+                or 1
+            if not deYield or deYield <= 0 then deYield = 1 end
+            local function scaleDE(v)
+                if v == nil then return nil end
+                if deYield == 1 then return v end
+                return math.floor(v * deYield + 0.5)
+            end
+            local unitBaseNetDE = hasNet and (deBD.netCopper or deBD.grossCopper) or nil
             local asEligibleDE = (deBD.hasSalvagerBonus ~= false)
-            local asDE = hasNet and (deBD.asNetCopper or (baseNetDE and (asEligibleDE and math.floor(baseNetDE * 1.20 + 0.5) or baseNetDE))) or nil
+            local unitAsDE = nil
+            if hasNet then
+                unitAsDE = deBD.asNetCopper
+                if unitAsDE == nil and unitBaseNetDE ~= nil then
+                    unitAsDE = asEligibleDE and math.floor(unitBaseNetDE * 1.20 + 0.5) or unitBaseNetDE
+                    local maxCap = tonumber(deBD.maxNetCopper or (not applyAHCut and deBD.maxGrossCopper or nil))
+                    if maxCap and unitAsDE > maxCap then unitAsDE = maxCap end
+                end
+            end
+            local unitMinDE = hasNet and (deBD.minNetCopper or deBD.minGrossCopper or unitBaseNetDE) or nil
+            local unitMaxDE = hasNet and (deBD.maxNetCopper or deBD.maxGrossCopper or unitBaseNetDE) or nil
+            local baseNetDE = hasNet and scaleDE(unitBaseNetDE) or nil
+            local asDE = hasNet and scaleDE(unitAsDE) or nil
             local netDE = (asActive and asDE) or baseNetDE
-            local minDE = hasNet and (deBD.minNetCopper or deBD.minGrossCopper or (deRow and deRow.minDE) or baseNetDE) or nil
-            local maxDE = hasNet and (deBD.maxNetCopper or deBD.maxGrossCopper or (deRow and deRow.maxDE) or baseNetDE) or nil
-            local craftC = (deRow and tonumber(deRow.craftCost))
-                or (kind == "recipe" and tonumber(r.craftCost) and ((r.avgVendor ~= nil or r.avgDE ~= nil) and tonumber(r.craftCost) or (tonumber(r.craftCost) * math.max(1, tonumber(r.numMade or (rec and rec.numMade)) or 1))))
-                or (kind == "recipe" and qlData and qlData.cost and tonumber(qlData.cost.last)) or nil
+            local minDE = hasNet and scaleDE(unitMinDE) or nil
+            local maxDE = hasNet and scaleDE(unitMaxDE) or nil
             local deProfit = (craftC and netDE) and (netDE - craftC) or (deRow and tonumber(deRow.avgProfit)) or nil
             local deMargin = (deProfit and craftC and craftC > 0) and (deProfit / craftC * 100) or (deRow and tonumber(deRow.marginPct)) or nil
 
@@ -12666,7 +13068,7 @@ end
                     asSuffix, DA.daMoney(minDE, false), DA.daMoney(maxDE, false), capSuffix, learnedSuffix))
             else
                 de.summaryFs:SetText(string.format("DE EV %s (%s)%s  ·  Min Roll %s  ·  Max Roll %s%s",
-                    DA.daMoney(netDE, false), applyAHCut and "net 5% AH" or "gross",
+                    DA.daMoney(netDE, false), (applyAHCut and deCutRate > 0) and ("net " .. DA.formatCutPct(deCutRate) .. " AH") or "gross",
                     asSuffix, DA.daMoney(minDE, false), DA.daMoney(maxDE, false), learnedSuffix))
             end
 
@@ -12675,8 +13077,9 @@ end
                 or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, crec and crec.isEnchant) == false)
                 or false
             local rawAH = (not isBoP) and (liveSpot or ((kind == "recipe" and tonumber(r.unitAH or r.ahPrice or r.targetPrice)) or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last)))) or nil
-            local ahNet = (rawAH and rawAH > 0) and (applyAHCut and math.floor(rawAH * 0.95 + 0.5) or rawAH) or nil
-            local vSell = (vendorFloor and vendorFloor > 0) and vendorFloor or nil
+            local ahGross = (rawAH and rawAH > 0) and (rawAH * deYield) or nil
+            local ahNet = ahGross and ((applyAHCut and ahCutRate > 0) and math.floor(ahGross * (1 - ahCutRate) + 0.5) or math.floor(ahGross + 0.5)) or nil
+            local vSell = (vendorFloor and vendorFloor > 0) and math.floor(vendorFloor * deYield + 0.5) or nil
             local bestLabel, bestVal = netDE and "DE" or "None", netDE or -1
             if ahNet and ahNet > bestVal then
                 bestLabel, bestVal = "AH", ahNet
@@ -12707,6 +13110,8 @@ end
                 minDE = minDE,
                 maxDE = maxDE,
                 applyAHCut = applyAHCut,
+                ahCutRate = deCutRate,
+                econKey = econKey,
                 deRow = deRow,
                 deBD = deBD,
                 bestLabel = bestLabel,
@@ -12772,6 +13177,7 @@ end
             qlData = qlData,
             hasCraftBreakdown = hasCraftBreakdown,
             itemID = itemID,
+            econKey = econKey,
             applyAHCut = applyAHCut,
             sellUnit = (not cr.isCustomPrice and not cr.usedVendorFloor and liveSpot)
                 or tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice)
@@ -12796,34 +13202,115 @@ end
 
         if left.econBarCard then
             local ec = left.econBarCard
+            local b1, b2, b3 = ec.craftBars[1], ec.craftBars[2], ec.craftBars[3]
             if hasCraftBreakdown then
-                local made = math.max(1, tonumber(qlData and qlData.made or cr.numMade or (crec and crec.numMade)) or 1)
-                local crIsPerCraft = (cr.avgVendor ~= nil or cr.avgDE ~= nil)
-                local costVal = (tonumber(cr.craftCost) and (crIsPerCraft and tonumber(cr.craftCost) or (tonumber(cr.craftCost) * made))) or (qlData and qlData.cost and qlData.cost.last) or 0
-                local sellUnit = (not cr.isCustomPrice and not cr.usedVendorFloor and liveSpot)
-                    or tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice)
-                    or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and qlData.output.last) or 0
-                local grossSale = sellUnit * made
-                local netSale = applyAHCut and math.floor(grossSale * 0.95 + 0.5) or grossSale
-                local profitVal = (tonumber(cr.profit) and (crIsPerCraft and tonumber(cr.profit) or (tonumber(cr.profit) * made))) or (qlData and qlData.net and qlData.net.last) or (netSale - costVal)
-                local marginPct = (costVal and costVal > 0 and profitVal) and (profitVal / costVal * 100) or tonumber(cr.marginPct)
-                local maxBar = math.max(1, costVal or 0, netSale or 0, math.abs(profitVal or 0))
+                local made = craftMade
+                local costVal = craftCostVal
+                local usedVendor = (cr.usedVendorFloor == true)
+                local isEnchantCraft = (crec and crec.isEnchant == true)
+                local isCraftUnsellable = isEnchantCraft
+                    or (crec and crec.bop == true)
+                    or (crec and crec.sellable == false)
+                    or (cr and cr.sellable == false)
+                    or (state.deRow and state.deRow.isBoP == true)
+                    or (itemID and itemID > 0 and h and h.ITEM_BOP and h.ITEM_BOP[itemID] == true)
+                    or (itemID and itemID > 0 and h and h.IsItemSellable and h.IsItemSellable(itemID, crec and crec.sellable, isEnchantCraft) == false)
+                    or false
+                local sellUnit = nil
+                if usedVendor then
+                    sellUnit = tonumber(cr.ahValue) or (vendorFloor and vendorFloor > 0 and vendorFloor) or nil
+                elseif not isCraftUnsellable then
+                    sellUnit = (cr.isCustomPrice and tonumber(cr.ahValue or cr.unitAH or cr.ahPrice or cr.targetPrice))
+                        or liveSpot
+                        or tonumber(cr.unitAH or cr.ahPrice or cr.targetPrice)
+                        or (not (canonRec and canonRec.isAbsent) and qlData and qlData.output and tonumber(qlData.output.last))
+                        or nil
+                end
+                if sellUnit and sellUnit <= 0 then sellUnit = nil end
+                local netSale = nil
+                if sellUnit ~= nil then
+                    local grossSale = sellUnit * made
+                    if usedVendor then
+                        netSale = math.floor(grossSale + 0.5)
+                    else
+                        netSale = (applyAHCut and ahCutRate > 0)
+                            and math.floor(grossSale * (1 - ahCutRate) + 0.5)
+                            or math.floor(grossSale + 0.5)
+                    end
+                end
+                local profitVal = nil
+                if not (isCraftUnsellable and not usedVendor) then
+                    if craftProfitVal ~= nil then
+                        profitVal = craftProfitVal
+                    elseif netSale ~= nil and costVal ~= nil then
+                        profitVal = netSale - costVal
+                    end
+                end
+                local marginPct = (profitVal ~= nil)
+                    and (((costVal and costVal > 0) and (profitVal / costVal * 100)) or tonumber(cr.marginPct))
+                    or nil
+                local showSaleProfit = (not (isCraftUnsellable and not usedVendor)) and (netSale ~= nil or profitVal ~= nil)
 
-                local b1, b2, b3 = ec.craftBars[1], ec.craftBars[2], ec.craftBars[3]
-                b1._ratio = (costVal and costVal > 0) and (costVal / maxBar) or 0
+                b1.lblFs:SetText("Craft Cost")
                 b1._colorKey = "accentOrange"
                 b1._valColorKey = "text"
                 b1.valFs:SetText(DA.daMoney(costVal, false))
+                b1:Show()
 
-                b2._ratio = (netSale and netSale > 0) and (netSale / maxBar) or 0
-                b2._colorKey = "accentBlue"
+                if showSaleProfit then
+                    local maxBar = math.max(1, costVal or 0, netSale or 0, math.abs(profitVal or 0))
+                    b1._ratio = (costVal and costVal > 0) and (costVal / maxBar) or 0
+
+                    b2.lblFs:SetText(usedVendor and "Vendor Sale" or (applyAHCut and "Net AH Sale" or "Gross AH Sale"))
+                    b2._ratio = (netSale and netSale > 0) and (netSale / maxBar) or 0
+                    b2._colorKey = "accentBlue"
+                    b2._valColorKey = "text"
+                    b2.valFs:SetText(DA.daMoney(netSale, false))
+                    b2:Show()
+
+                    b3.lblFs:SetText("Net Profit")
+                    b3._ratio = (profitVal and profitVal ~= 0) and (math.abs(profitVal) / maxBar) or 0
+                    b3._colorKey = (profitVal and profitVal < 0) and "accentRed" or "accentGreen"
+                    b3._valColorKey = b3._colorKey
+                    b3.valFs:SetText(DA.daMoney(profitVal, true) .. (marginPct and (" (" .. DA.daPct(marginPct, false) .. ")") or ""))
+                    b3:Show()
+                else
+                    b1._ratio = (costVal and costVal > 0) and 1 or 0
+                    b2._ratio = 0
+                    b2:Hide()
+                    b3._ratio = 0
+                    b3:Hide()
+                end
+
+                ec.craftFrame:Show()
+                ec.rangeFrame:Hide()
+            elseif isTurnIn then
+                local kpis = (qlData and qlData.kpis) or {}
+                local scrollVal = qlData and tonumber(qlData.scrollCost) or nil
+                local compVal = qlData and qlData.cost and tonumber(qlData.cost.last) or nil
+                local netVal = (kpis[1] and tonumber(kpis[1].value)) or (qlData and qlData.net and tonumber(qlData.net.last)) or nil
+                local maxBar = math.max(1, math.abs(scrollVal or 0), math.abs(compVal or 0), math.abs(netVal or 0))
+
+                b1.lblFs:SetText((kind == "writ") and "Writ Scroll" or "Empty Crate")
+                b1._ratio = (scrollVal and scrollVal > 0) and (scrollVal / maxBar) or 0
+                b1._colorKey = "accentBlue"
+                b1._valColorKey = "text"
+                b1.valFs:SetText(DA.daMoney(scrollVal, false))
+                b1:Show()
+
+                b2.lblFs:SetText((kind == "forged") and "Favor Cost" or "Components")
+                b2._ratio = (compVal and compVal > 0) and (compVal / maxBar) or 0
+                b2._colorKey = "accentOrange"
                 b2._valColorKey = "text"
-                b2.valFs:SetText(DA.daMoney(netSale, false))
+                b2.valFs:SetText(DA.daMoney(compVal, false))
+                b2:Show()
 
-                b3._ratio = (profitVal and profitVal ~= 0) and (math.abs(profitVal) / maxBar) or 0
-                b3._colorKey = (profitVal and profitVal < 0) and "accentRed" or "accentGreen"
-                b3._valColorKey = b3._colorKey
-                b3.valFs:SetText(DA.daMoney(profitVal, true) .. (marginPct and (" (" .. DA.daPct(marginPct, false) .. ")") or ""))
+                b3.lblFs:SetText("Net Turn-In")
+                b3._ratio = (netVal and netVal ~= 0) and (math.abs(netVal) / maxBar) or 0
+                b3._colorKey = (netVal and netVal < 0) and "accentGreen" or "accentOrange"
+                b3._valColorKey = (netVal and netVal < 0) and "accentGreen" or "text"
+                b3.valFs:SetText(DA.daMoney(netVal, false))
+                b3:Show()
 
                 ec.craftFrame:Show()
                 ec.rangeFrame:Hide()
@@ -12849,20 +13336,7 @@ end
                 ec.rangeLabels[2]:SetText("Live AH " .. (vLive and DA.daMoney(vLive, false) or "-"))
                 ec.rangeLabels[3]:SetText((win == "24h" and "24h Avg " or "7d Avg ") .. (vAvg and DA.daMoney(vAvg, false) or "-"))
 
-                local minV, maxV = nil, nil
-                for _, v in ipairs({ vFloor, vLive, vAvg }) do
-                    if v then
-                        minV = minV and math.min(minV, v) or v
-                        maxV = maxV and math.max(maxV, v) or v
-                    end
-                end
-                local span = (minV and maxV and maxV > minV) and (maxV - minV) or nil
-                local function norm(v, fallbackFrac)
-                    if not v then return nil end
-                    if not span then return fallbackFrac end
-                    return (v - minV) / span
-                end
-                ec._markerFracs = { norm(vFloor, 0.1), norm(vLive, 0.5), norm(vAvg, 0.9) }
+                ec._markerFracs = DA.computeEconRangeFracs(vFloor, vLive, vAvg)
                 ec._markerColorKeys = { "textMuted", "accentBlue", "accentOrange" }
 
                 ec.craftFrame:Hide()
@@ -12877,7 +13351,13 @@ end
             if spec then
                 rowFrame.labelFs:SetText(tostring(spec.label or "-"))
                 rowFrame.qtyFs:SetText(tostring(spec.qtyText or ""))
-                rowFrame.valueFs:SetText(DA.formatOverviewValue(spec))
+                if hasCraftBreakdown and craftIsPerCraft and spec.key == "craftCost" and craftCostVal ~= nil then
+                    rowFrame.valueFs:SetText(DA.daMoney(craftCostVal, false))
+                elseif hasCraftBreakdown and craftIsPerCraft and spec.key == "profit" and craftProfitVal ~= nil then
+                    rowFrame.valueFs:SetText(DA.daMoney(craftProfitVal, true))
+                else
+                    rowFrame.valueFs:SetText(DA.formatOverviewValue(spec))
+                end
                 local pct = spec.series and spec.series.pct
                 if spec.fixed then
                     rowFrame.deltaFs:SetText(spec.tag or "FIXED")
@@ -13023,7 +13503,9 @@ end
                 if type(hmObj) == "table" and type(hmObj.hourly) == "table" then
                     local ov = type(hmObj.overall) == "table" and hmObj.overall or nil
                     local cachedFb = state._fallbackHeatStrip
-                    if cachedFb and cachedFb._srcHm == hmObj and cachedFb.updatedAt == hmObj.updatedAt and cachedFb.hasLiveOverlay == hmObj.hasLiveOverlay then
+                    if cachedFb and cachedFb._srcHm == hmObj and cachedFb.updatedAt == hmObj.updatedAt
+                        and cachedFb.hasLiveOverlay == hmObj.hasLiveOverlay
+                        and cachedFb.tz == hmObj.tz and cachedFb.tzOffsetMin == hmObj.tzOffsetMin then
                         strip24h = cachedFb
                     else
                         strip24h = {
@@ -13033,6 +13515,8 @@ end
                             medianPrice = (ov and ov.medianPrice) or hmObj.medianPrice,
                             updatedAt = hmObj.updatedAt,
                             hasLiveOverlay = hmObj.hasLiveOverlay,
+                            tz = hmObj.tz,
+                            tzOffsetMin = hmObj.tzOffsetMin,
                         }
                         state._fallbackHeatStrip = strip24h
                     end
@@ -13063,7 +13547,16 @@ end
             local velCaption = "Sales Heat | " .. tierSpec.label .. " (" .. rateTxt .. ")"
 
             if hasHourlyData and hsf.strip24h then
-                local nowHr = tonumber(DA.dateFn and DA.dateFn("%H")) or 12
+                local nowHr = nil
+                if h and h.Pricing and type(h.Pricing.ResolveDowHour) == "function" then
+                    local okHr, _, resolvedHr = pcall(h.Pricing.ResolveDowHour, nil, strip24h)
+                    if okHr and type(resolvedHr) == "number" and resolvedHr >= 0 and resolvedHr <= 23 then
+                        nowHr = resolvedHr
+                    end
+                end
+                if nowHr == nil then
+                    nowHr = tonumber(DA.dateFn and DA.dateFn("%H")) or 12
+                end
                 hsf._mode = "snapshot"
                 hsf._stripData = strip24h
                 hsf._nowHour = nowHr
@@ -13188,20 +13681,41 @@ end
             lc.horizonFrame:Show()
             lc.emptyTradesFs:Hide()
 
-            local sr = tonumber(detail.saleRate) or 0
-            local srClamped = math.max(0, math.min(1, sr))
+            local rawSr = tonumber(detail.saleRate)
             local isSlowing = (detail.isSlowing == true)
-            local slowStr = isSlowing and ("Slowing (" .. DA.decimal(detail.slowRatio or 0) .. "x)") or "Healthy"
-            lc.saleRateRow._frac = srClamped
-            lc.saleRateRow._colorKey = isSlowing and "accentOrange" or "accentGreen"
-            lc.saleRateRow.lblFs:SetText("180d Sale Rate: " .. DA.percent(sr)
-                .. " | Exp " .. DA.daNum(detail.expSinceSale or 0)
-                .. " | Can " .. DA.daNum(detail.canSinceSale or 0)
-                .. " | " .. slowStr)
-            if lc.saleRateRow.bar then
-                lc.saleRateRow.bar:SetValue(srClamped, pal[lc.saleRateRow._colorKey] or pal.accentGreen)
+            local expSince = tonumber(detail.expSinceSale) or 0
+            local canSince = tonumber(detail.canSinceSale) or 0
+            if rawSr ~= nil then
+                local srClamped = math.max(0, math.min(1, rawSr))
+                local slowStr = isSlowing and ("Slowing (" .. DA.decimal(detail.slowRatio or 0) .. "x)") or "Healthy"
+                lc.saleRateRow._frac = srClamped
+                lc.saleRateRow._colorKey = isSlowing and "accentOrange" or "accentGreen"
+                lc.saleRateRow.lblFs:SetText("180d Sale Rate: " .. DA.percent(rawSr)
+                    .. " | Exp " .. DA.daNum(expSince)
+                    .. " | Can " .. DA.daNum(canSince)
+                    .. " | " .. slowStr)
+                if lc.saleRateRow.bar then
+                    lc.saleRateRow.bar:SetValue(srClamped, pal[lc.saleRateRow._colorKey] or pal.accentGreen)
+                end
+                lc.saleRateRow:Show()
+            elseif isSlowing or expSince > 0 or canSince > 0 then
+                local slowStr = isSlowing and ("Slowing (" .. DA.decimal(detail.slowRatio or 0) .. "x)") or "-"
+                lc.saleRateRow._frac = 0
+                lc.saleRateRow._colorKey = isSlowing and "accentOrange" or "textMuted"
+                lc.saleRateRow.lblFs:SetText("180d Sale Rate: -"
+                    .. " | Exp " .. DA.daNum(expSince)
+                    .. " | Can " .. DA.daNum(canSince)
+                    .. " | " .. slowStr)
+                if lc.saleRateRow.bar then
+                    lc.saleRateRow.bar:SetValue(0, pal[lc.saleRateRow._colorKey] or pal.textMuted)
+                end
+                lc.saleRateRow:Show()
+            else
+                lc.saleRateRow._frac = 0
+                lc.saleRateRow._colorKey = "textMuted"
+                lc.saleRateRow.lblFs:SetText("180d Sale Rate: -")
+                lc.saleRateRow:Hide()
             end
-            lc.saleRateRow:Show()
         else
             lc.horizonFrame:Hide()
             lc.saleRateRow:Hide()
@@ -13386,6 +13900,9 @@ end
             econKey = econKey,
             kind = kind,
             hasCraftBreakdown = hasCraftBreakdown,
+            craftIsPerCraft = craftIsPerCraft,
+            craftCostVal = craftCostVal,
+            craftProfitVal = craftProfitVal,
             ql24 = ql24,
             ql7d = ql7d,
             series24 = series24,
@@ -13507,7 +14024,7 @@ end
             end
         end
 
-        if left.econBarCard and not ctx.hasCraftBreakdown then
+        if left.econBarCard and not ctx.hasCraftBreakdown and ctx.kind == "item" then
             local ec = left.econBarCard
             local activeSeries = (win == "24h" and ctx.series24 and ctx.series24[1] and ctx.series24[1].points and #ctx.series24[1].points > 0)
                 and ctx.series24 or ctx.series7d
@@ -13529,20 +14046,7 @@ end
             if ec.rangeLabels and ec.rangeLabels[3] then
                 ec.rangeLabels[3]:SetText((win == "24h" and "24h Avg " or "7d Avg ") .. (vAvg and DA.daMoney(vAvg, false) or "-"))
             end
-            local minV, maxV = nil, nil
-            for _, v in ipairs({ vFloor, vLive, vAvg }) do
-                if v then
-                    minV = minV and math.min(minV, v) or v
-                    maxV = maxV and math.max(maxV, v) or v
-                end
-            end
-            local span = (minV and maxV and maxV > minV) and (maxV - minV) or nil
-            local function norm(v, fallbackFrac)
-                if not v then return nil end
-                if not span then return fallbackFrac end
-                return (v - minV) / span
-            end
-            ec._markerFracs = { norm(vFloor, 0.1), norm(vLive, 0.5), norm(vAvg, 0.9) }
+            ec._markerFracs = DA.computeEconRangeFracs(vFloor, vLive, vAvg)
             DeepAnalysis._layoutEconRangeMarkers(ec)
             DA.paintVisualCards(pal)
         end
@@ -13555,7 +14059,13 @@ end
                 if spec then
                     rowFrame.labelFs:SetText(tostring(spec.label or "-"))
                     rowFrame.qtyFs:SetText(tostring(spec.qtyText or ""))
-                    rowFrame.valueFs:SetText(DA.formatOverviewValue(spec))
+                    if ctx.hasCraftBreakdown and ctx.craftIsPerCraft and spec.key == "craftCost" and ctx.craftCostVal ~= nil then
+                        rowFrame.valueFs:SetText(DA.daMoney(ctx.craftCostVal, false))
+                    elseif ctx.hasCraftBreakdown and ctx.craftIsPerCraft and spec.key == "profit" and ctx.craftProfitVal ~= nil then
+                        rowFrame.valueFs:SetText(DA.daMoney(ctx.craftProfitVal, true))
+                    else
+                        rowFrame.valueFs:SetText(DA.formatOverviewValue(spec))
+                    end
                     local pct = spec.series and spec.series.pct
                     if spec.fixed then
                         rowFrame.deltaFs:SetText(spec.tag or "FIXED")

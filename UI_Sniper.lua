@@ -783,6 +783,30 @@ local function getVendorTotalProfit(d)
 	return max(0, getVendorProfitUnit(d)) * getVendorQty(d)
 end
 
+local function getDynamicDECut(deal)
+	local dCut = type(deal) == "table" and safeNum(deal.ahCutRate) or nil
+	if dCut ~= nil and dCut >= 0 and dCut < 0.99 then
+		return dCut
+	end
+	local econ = type(deal) == "table" and safeStr(deal.economy, "") or ""
+	if type(ns.GetDynamicAHCut) == "function" then
+		local ok, c = pcall(ns.GetDynamicAHCut, econ ~= "" and econ or nil)
+		local cn = ok and safeNum(c) or nil
+		if cn ~= nil and cn >= 0 and cn < 0.99 then
+			return cn
+		end
+	end
+	local SE = getSE()
+	if SE and type(SE.GetDynamicAuctionCut) == "function" then
+		local ok, c = pcall(SE.GetDynamicAuctionCut)
+		local cn = ok and safeNum(c) or nil
+		if cn ~= nil and cn >= 0 and cn < 0.99 then
+			return cn
+		end
+	end
+	return 0.05
+end
+
 local function getDEAhPrice(d)
 	return safeNum(d.ahPrice or d.minPrice or d.buyoutAmount or d.unitPrice, 0)
 end
@@ -793,10 +817,11 @@ local function getDEGrossValue(d, useAS)
 	local asGross = safeNum(d.deAsGross)
 	if asGross == nil and bd then asGross = safeNum(bd.asGrossCopper) end
 	local asMult = 1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)
+	local netMult = max(0.01, 1 - getDynamicDECut(d))
 	if gross == nil then
 		local net = safeNum(d.deNet)
 		if net ~= nil then
-			gross = floor((net / 0.95) + 0.5)
+			gross = floor((net / netMult) + 0.5)
 		end
 	end
 	if useAS then
@@ -805,7 +830,7 @@ local function getDEGrossValue(d, useAS)
 			return (bd and bd.hasSalvagerBonus == false) and gross or floor(gross * asMult + 0.5)
 		end
 		local asNet = safeNum(d.deAsNet)
-		if asNet ~= nil then return floor((asNet / 0.95) + 0.5) end
+		if asNet ~= nil then return floor((asNet / netMult) + 0.5) end
 	else
 		if gross ~= nil then return gross end
 	end
@@ -823,6 +848,7 @@ local function getDEEffectiveValue(d, useAS, applyAHCut)
 	local net = safeNum(d.deNet)
 	local asNet = safeNum(d.deAsNet)
 	local asMult = 1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)
+	local netMult = max(0.01, 1 - getDynamicDECut(d))
 	if useAS then
 		if asNet ~= nil then return asNet end
 		if net ~= nil then
@@ -833,7 +859,7 @@ local function getDEEffectiveValue(d, useAS, applyAHCut)
 	end
 	local gross = safeNum(d.deGross)
 	if gross ~= nil then
-		local n = floor(gross * 0.95 + 0.5)
+		local n = floor(gross * netMult + 0.5)
 		local eligible = not (bd and bd.hasSalvagerBonus == false)
 		return (useAS and eligible) and floor(n * asMult + 0.5) or n
 	end
@@ -2303,12 +2329,12 @@ local function collectGapDeals()
 				local gapPct = getGapPct(d)
 				local roiPct = getGapRoiPct(d)
 				local dailySold = getGapDailySold(d)
-				if not isItem and minQty > 0 and qty > 0 and qty < minQty then pass = false end
+				if not isItem and minQty > 0 and qty < minQty then pass = false end
 				if minGap > 0 and gapPct < minGap then pass = false end
-				if minRoi > 0 and roiPct > 0 and roiPct < minRoi then pass = false end
+				if minRoi > 0 and roiPct < minRoi then pass = false end
 				if minProfit > 0 and netProfit < minProfit then pass = false end
 				if maxSpend > 0 and totalCost > maxSpend then pass = false end
-				if minSales > 0 and dailySold > 0 and dailySold < minSales then pass = false end
+				if minSales > 0 and dailySold < minSales then pass = false end
 				if maxShare > 0 and dailySold > 0 then
 					local shareCap = isItem
 						and max(1, floor(dailySold * (maxShare / 100) + 0.5))
@@ -2545,6 +2571,22 @@ local function buildLadderPanel(parent, onClose)
 		tierRows[i] = r
 	end
 
+	local function computeTrackW(priceW)
+		local barW = tierRows[1] and tierRows[1].barTrack and tierRows[1].barTrack.GetWidth
+			and safeNum(tierRows[1].barTrack:GetWidth(), 0) or 0
+		if barW > 20 then
+			return barW
+		end
+		local fw = (frame.GetWidth and safeNum(frame:GetWidth(), 0)) or 0
+		if fw <= 0 then
+			fw = (parent and parent.GetWidth and safeNum(parent:GetWidth(), 0)) or 0
+		end
+		if fw <= 0 then
+			fw = 680
+		end
+		return max(60, fw - ((priceW or 94) + 298))
+	end
+
 	local ladder = {
 		frame = frame,
 		cardEntry = cardEntry,
@@ -2553,13 +2595,33 @@ local function buildLadderPanel(parent, onClose)
 		subtitleFs = subtitleFs,
 		econFs = econFs,
 		tierRows = tierRows,
+		_lastPriceW = 94,
 	}
+
+	function ladder:Layout()
+		if not shown(frame) then return end
+		local trackW = computeTrackW(ladder._lastPriceW or 94)
+		ladder._lastTrackW = trackW
+		for i = 1, LADDER_ROW_COUNT do
+			local r = tierRows[i]
+			if r and shown(r) and r.barFill and r._barFrac then
+				r.barFill:SetWidth(max(4, floor(trackW * r._barFrac + 0.5)))
+			end
+		end
+	end
+
+	frame:SetScript("OnSizeChanged", function()
+		if ladder.Layout then
+			ladder:Layout()
+		end
+	end)
 
 	function ladder:Render(deal)
 		if type(deal) ~= "table" then
 			frame:Hide()
 			return
 		end
+		frame:Show()
 		local pal = getPal()
 		local T = getTheme()
 		local name, _, quality, ic = getDealItemVisual(deal)
@@ -2627,10 +2689,92 @@ local function buildLadderPanel(parent, onClose)
 			}
 		end
 
+		-- Compute running cumulative quantity across raw tiers and collapse intermediate [BUY] tiers
+		-- whenever #tiers > LADDER_ROW_COUNT so [WALL] + 1 post-wall context tier are never dropped.
+		local rawCum = {}
+		local runCum = 0
+		local wallIdx = nil
+		for i = 1, #tiers do
+			local td = tiers[i]
+			local tQty = safeNum(td.quantity or td.qty, 0)
+			runCum = safeNum(td.cumulativeQty or td.cumQty) or (runCum + tQty)
+			rawCum[i] = runCum
+			if not wallIdx and ((td.isWall == true) or (td.wall == true) or (td.role == "wall")) then
+				wallIdx = i
+			end
+		end
+
+		local displayTiers = tiers
+		if #tiers > LADDER_ROW_COUNT and wallIdx then
+			local hasPostWall = (wallIdx < #tiers)
+			local postCount = hasPostWall and 1 or 0
+			local preSlots = LADDER_ROW_COUNT - 1 - postCount
+			if (wallIdx - 1) > preSlots and preSlots >= 3 then
+				local keepHead = preSlots - 2
+				local collapsed = {}
+				for i = 1, keepHead do
+					collapsed[#collapsed + 1] = tiers[i]
+				end
+				local cStart = keepHead + 1
+				local cEnd = wallIdx - 2
+				local sumQty, sumCost, sumLots = 0, 0, 0
+				for i = cStart, cEnd do
+					local td = tiers[i]
+					local uP = safeNum(td.unitPrice or td.price, 0)
+					local q = safeNum(td.quantity or td.qty, 0)
+					local l = safeNum(td.listingCount or td.listings or td.lots, 0)
+					sumQty = sumQty + q
+					sumCost = sumCost + (uP * q)
+					sumLots = sumLots + l
+				end
+				local avgP = (sumQty > 0) and floor((sumCost / sumQty) + 0.5) or 0
+				collapsed[#collapsed + 1] = {
+					unitPrice = avgP,
+					quantity = sumQty,
+					cumulativeQty = rawCum[cEnd] or sumQty,
+					listingCount = (sumLots > 0) and sumLots or nil,
+					isBuy = true,
+					isSummary = true,
+					summaryCount = (cEnd - cStart + 1),
+				}
+				local lastPre = tiers[wallIdx - 1]
+				collapsed[#collapsed + 1] = {
+					unitPrice = lastPre.unitPrice or lastPre.price,
+					quantity = lastPre.quantity or lastPre.qty,
+					cumulativeQty = rawCum[wallIdx - 1],
+					listingCount = lastPre.listingCount or lastPre.listings or lastPre.lots,
+					buyQty = lastPre.buyQty,
+					isBuy = lastPre.isBuy,
+					buy = lastPre.buy,
+					role = lastPre.role,
+				}
+				local wallTd = tiers[wallIdx]
+				collapsed[#collapsed + 1] = {
+					unitPrice = wallTd.unitPrice or wallTd.price,
+					quantity = wallTd.quantity or wallTd.qty,
+					cumulativeQty = rawCum[wallIdx],
+					listingCount = wallTd.listingCount or wallTd.listings or wallTd.lots,
+					isWall = true,
+					role = "wall",
+				}
+				if hasPostWall then
+					local postTd = tiers[wallIdx + 1]
+					collapsed[#collapsed + 1] = {
+						unitPrice = postTd.unitPrice or postTd.price,
+						quantity = postTd.quantity or postTd.qty,
+						cumulativeQty = rawCum[wallIdx + 1],
+						listingCount = postTd.listingCount or postTd.listings or postTd.lots,
+						role = postTd.role,
+					}
+				end
+				displayTiers = collapsed
+			end
+		end
+
 		local maxQty = 1
-		local count = min(#tiers, LADDER_ROW_COUNT)
+		local count = min(#displayTiers, LADDER_ROW_COUNT)
 		for i = 1, count do
-			local q = safeNum(tiers[i].quantity or tiers[i].qty, 0)
+			local q = safeNum(displayTiers[i].quantity or displayTiers[i].qty, 0)
 			if q > maxQty then maxQty = q end
 		end
 
@@ -2646,12 +2790,12 @@ local function buildLadderPanel(parent, onClose)
 				end
 			end
 		end
-		local barW = tierRows[1] and tierRows[1].barTrack and tierRows[1].barTrack.GetWidth and tierRows[1].barTrack:GetWidth() or 0
-		local trackW = (barW > 20) and barW or max(60, ((frame.GetWidth and frame:GetWidth()) or 680) - (priceW + 290))
+		local trackW = computeTrackW(priceW)
+		ladder._lastTrackW = trackW
 		local cum = 0
 		for i = 1, LADDER_ROW_COUNT do
 			local r = tierRows[i]
-			local td = tiers[i]
+			local td = displayTiers[i]
 			if td then
 				local unitP = safeNum(td.unitPrice or td.price, 0)
 				local tQty = safeNum(td.quantity or td.qty, 0)
@@ -2667,7 +2811,11 @@ local function buildLadderPanel(parent, onClose)
 					r.tagFs:SetText("[BUY]")
 					setFsColor(r.tagFs, pal.accentGreen)
 					r.barFill:SetColorTexture(gc[1], gc[2], gc[3], 0.85)
-					r.noteFs:SetText(buyPart and buyPart < tQty and format("Take %d/%d", buyPart, tQty) or (isItemDeal and "Buy Lot" or "Sweep"))
+					if td.isSummary == true and td.summaryCount then
+						r.noteFs:SetText(format("+%d tiers", td.summaryCount))
+					else
+						r.noteFs:SetText(buyPart and buyPart < tQty and format("Take %d/%d", buyPart, tQty) or (isItemDeal and "Buy Lot" or "Sweep"))
+					end
 					setFsColor(r.noteFs, pal.accentGreen)
 				elseif isWall then
 					local oc = pal.accentOrange
@@ -2690,7 +2838,7 @@ local function buildLadderPanel(parent, onClose)
 				setFsColor(r.priceFs, pal.text)
 				if isItemDeal and tLots and tLots > 0 then
 					local lotN = floor(tLots)
-					r.qtyFs:SetText(format("x%s · %d %s", formatInt(tQty), lotN, lotN == 1 and "lot" or "lots"))
+					r.qtyFs:SetText(format("x%s (%d %s)", formatInt(tQty), lotN, lotN == 1 and "lot" or "lots"))
 				else
 					r.qtyFs:SetText(format("x%s  (cum %s)", formatInt(tQty), formatInt(cum)))
 				end
@@ -2699,15 +2847,15 @@ local function buildLadderPanel(parent, onClose)
 				local mt = pal.mode == "light" and { 0, 0, 0, 0.08 } or { 1, 1, 1, 0.10 }
 				r.barTrack:SetColorTexture(mt[1], mt[2], mt[3], mt[4])
 				local frac = clamp(tQty / maxQty, 0.06, 1)
+				r._barFrac = frac
 				r.barFill:SetWidth(max(4, floor(trackW * frac + 0.5)))
 
 				r:Show()
 			else
+				r._barFrac = nil
 				r:Hide()
 			end
 		end
-
-		frame:Show()
 	end
 
 	return ladder
@@ -3990,7 +4138,9 @@ local function buildVendorView(parent)
 		local ps = getActivePurchaseState()
 		for _, d in ipairs(state.vendorRows) do
 			local step = H.resolveDealStep(d, ps)
-			if step ~= "bought" and step ~= "gone" and step ~= "price_up" then
+			if step ~= "bought" and step ~= "purchased" and step ~= "done"
+				and step ~= "gone" and step ~= "unavailable"
+				and step ~= "price_up" and step ~= "overpriced" and step ~= "not_profitable" then
 				totalGuaranteed = totalGuaranteed + max(0, H.getVendorTotalProfit(d))
 				activeCount = activeCount + 1
 			end
@@ -4055,7 +4205,7 @@ local DE_COLUMNS = {
 	{ key = "qty",           label = "Qty",           width = 58,  minWidth = 44, align = "RIGHT",  hint = "Profitable Buy Moat / total listed (4/9 means 4 profitable out of 9 listed; <=N means Check needed for tiers)." },
 	{ key = "ahPrice",       label = "AH Price",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Cheapest Auction House buyout price per unit." },
 	{ key = "deValue",       label = "DE Value",      width = 82,  align = "RIGHT",  money = true, currencySection = "disenchant", hint = "Expected gross Disenchant material value (+20% with AS)." },
-	{ key = "profitPerUnit", label = "Profit / Unit", width = 84,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "disenchant", hint = "Expected profit per unit (Effective DE Value - AH Price; applies 5% AH cut when toggled ON)." },
+	{ key = "profitPerUnit", label = "Profit / Unit", width = 84,  align = "RIGHT",  money = true, moneySigned = true, currencySection = "disenchant", hint = "Expected profit per unit (Effective DE Value - AH Price; applies dynamic 5%/15% AH cut when toggled ON)." },
 	{ key = "totalProfit",   label = "Max Profit",    width = 90,  align = "RIGHT",  bold = true, money = true, moneySigned = true, currencySection = "disenchant", hint = "Max potential Buy Moat profit across all profitable listings (Max DE Revenue - Total Buy Cost)." },
 	{ key = "yieldSummary",  label = "Expected Mat",  width = 104, minWidth = 74, align = "LEFT",   hint = "Primary expected Disenchant material and drop rate." },
 	{ key = "source",        label = "Source",        width = 62,  minWidth = 50, align = "CENTER", hint = "Where the deal was detected on the Auction House." },
@@ -4108,7 +4258,7 @@ local function buildDEView(parent)
 			_G.GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			_G.GameTooltip:ClearLines()
 			_G.GameTooltip:AddLine("Scan Snapshot", 1, 1, 1)
-			_G.GameTooltip:AddLine("Instant disenchant preview from the cached snapshot using current AS +20% and 5% AH Cut settings.", 0.85, 0.85, 0.90, true)
+			_G.GameTooltip:AddLine("Instant disenchant preview from the cached snapshot using current AS +20% and dynamic AH Cut settings.", 0.85, 0.85, 0.90, true)
 			UI._liftTooltip()
 			_G.GameTooltip:Show()
 		end)
@@ -4237,7 +4387,7 @@ local function buildDEView(parent)
 	end)
 	filters.useAS:SetPoint("LEFT", filters.minProfit.wrap, "RIGHT", 14, 0)
 
-	filters.applyAHCut = createToggleField(filterCard, "5% AH Cut", "Deduct the 5% Auction House fee from expected DE material value when calculating Profit / Unit and Max Profit. AH Price and DE Value stay raw.", function(on)
+	filters.applyAHCut = createToggleField(filterCard, format("%d%% AH Cut", floor(getDynamicDECut() * 100 + 0.5)), "Deduct the active Auction House fee (5% Faction / 15% Neutral) from expected DE material value when calculating Profit / Unit and Max Profit. AH Price and DE Value stay raw.", function(on)
 		updateConfig("deApplyAHCut", on)
 		local SE = getSE()
 		if SE and type(SE.RefreshDEDealsFromCache) == "function" then
@@ -4430,9 +4580,12 @@ local function buildDEView(parent)
 				formatMoney(deGrossVal, nil, "disenchant"),
 				0.78, 0.78, 0.82, 1, 0.82, 0.2
 			)
+			local cutRate = getDynamicDECut(deal)
+			local cutPct = floor(cutRate * 100 + 0.5)
+			local netMult = max(0.01, 1 - cutRate)
 			if applyAHCut then
 				_G.GameTooltip:AddDoubleLine(
-					useAS and "Expected DE Revenue (-5% AH, AS +20%):" or "Expected DE Revenue (-5% AH):",
+					useAS and format("Expected DE Revenue (-%d%% AH, AS +20%%):", cutPct) or format("Expected DE Revenue (-%d%% AH):", cutPct),
 					formatMoney(deEffVal, nil, "disenchant"),
 					0.78, 0.78, 0.82, 0.95, 0.76, 0.25
 				)
@@ -4495,11 +4648,11 @@ local function buildDEView(parent)
 						local amtTxt = (ns.FormatDEAmount and ns.FormatDEAmount(dispAmt)) or format("%.2f", dispAmt or 0)
 						local baseEv
 						if applyAHCut then
-							baseEv = o.evNetRounded or (o.evNet and floor(o.evNet + 0.5)) or (o.evGross and floor(o.evGross * 0.95 + 0.5)) or 0
+							baseEv = o.evNetRounded or (o.evNet and floor(o.evNet + 0.5)) or (o.evGross and floor(o.evGross * netMult + 0.5)) or 0
 						else
 							baseEv = (o.evGross and floor(o.evGross + 0.5))
-								or (o.evNetRounded and floor((o.evNetRounded / 0.95) + 0.5))
-								or (o.evNet and floor((o.evNet / 0.95) + 0.5))
+								or (o.evNetRounded and floor((o.evNetRounded / netMult) + 0.5))
+								or (o.evNet and floor((o.evNet / netMult) + 0.5))
 								or 0
 						end
 						local dispEv
@@ -4652,6 +4805,9 @@ local function buildDEView(parent)
 		if filters.applyAHCut and filters.applyAHCut.SetChecked then
 			filters.applyAHCut:SetChecked(cfg.deApplyAHCut ~= false)
 		end
+		if filters.applyAHCut and filters.applyAHCut.label then
+			state._h.setText(filters.applyAHCut.label, format("%d%% AH Cut", floor(getDynamicDECut() * 100 + 0.5)))
+		end
 		if filters.qualBtn then
 			local qKey = H.normalizeDEQuality(cfg.deQualityFilter)
 			filters.qualBtn:SetText(H.DE_QUALITY_LABELS[qKey] or H.DE_QUALITY_LABELS.all)
@@ -4695,7 +4851,9 @@ local function buildDEView(parent)
 		local ps = getActivePurchaseState()
 		for _, d in ipairs(state.deRows) do
 			local step = H.resolveDealStep(d, ps)
-			if step ~= "bought" and step ~= "gone" and step ~= "price_up" then
+			if step ~= "bought" and step ~= "purchased" and step ~= "done"
+				and step ~= "gone" and step ~= "unavailable"
+				and step ~= "price_up" and step ~= "overpriced" and step ~= "not_profitable" then
 				totalProfit = totalProfit + max(0, H.getDETotalProfit(d, useAS, applyAHCut))
 				totalUnits = totalUnits + H.getDEProfitableQty(d)
 				activeCount = activeCount + 1
@@ -4713,7 +4871,8 @@ local function buildDEView(parent)
 		if state._deMatWarnAt == nil or (nowT - state._deMatWarnAt) >= 2.0 then
 			local mw = ""
 			if type(ns.GetDEMaterialPriceCoverage) == "function" then
-				local okCov, cov = pcall(ns.GetDEMaterialPriceCoverage)
+				local activeEcon = (type(ns.DetectActiveEconomy) == "function") and ns.DetectActiveEconomy() or nil
+				local okCov, cov = pcall(ns.GetDEMaterialPriceCoverage, activeEcon)
 				if okCov and type(cov) == "table" and safeNum(cov.missing, 0) > 0 then
 					mw = format(" (%d/%d DE mats unpriced)", floor(safeNum(cov.missing, 0)), floor(safeNum(cov.total, 24)))
 				end
@@ -5260,6 +5419,9 @@ function UI.Layout()
 		state.gapView.anchorGapTable()
 		state.gapView.table:Layout()
 		state.gapView.repaintRows()
+		if state.gapView.ladder and state.gapView.ladder.Layout then
+			state.gapView.ladder:Layout()
+		end
 	end
 end
 

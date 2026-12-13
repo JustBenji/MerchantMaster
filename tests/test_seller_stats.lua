@@ -1072,9 +1072,10 @@ do
     local latest = byHour[curHour]
     check(latest.at == now and latest.price == 130 and latest.observedPrice == 130 and latest.qty == 3,
         "The current hour shows the latest observation instead of the highest price or stock")
-    -- The cross-hour drop counts 8 sales, followed by 4 * 0.55 and 5 * 0.20 within the hour.
-    check(latest.salesPerDay and math.abs(latest.salesPerDay - 44.8) < 1e-9,
-        "Sales per day includes the cross-hour pair and both intra-hour pairs")
+    -- The cross-hour drop prorates 4.0 units over 300s, followed by 2.2 (600s) and 1.0 (300s) within the hour:
+    -- 7.2 / (1200 / 86400) = 518.4 units/day (CORE-053 hourly velocity).
+    check(latest.salesPerDay and math.abs(latest.salesPerDay - 518.4) < 1e-9,
+        "Sales per day includes the cross-hour pair and both intra-hour pairs (got " .. tostring(latest.salesPerDay) .. ")")
     check(trend.startPrice24h == 100 and trend.currentPrice == 130 and trend.trendPct == 30 and trend.direction == "up",
         "Trend compares the first and last observed hourly prices")
 
@@ -1398,6 +1399,57 @@ end)()
     local compN = stats.CompactAll()
     check(compN >= 1 and savedA.keys["30001:0:0:0"] == nil and savedA.items[30001] == nil,
         "CORE-044: CompactAll purges legacy commodity unavailable stubs")
+end)()
+
+-- Phase-3 (CORE-060): Realm hyphen/apostrophe normalization & first-hyphen split preservation
+;(function()
+    local cases = {
+        { rawRealm = "Azjol-Nerub", normRealm = "AzjolNerub", altOwner = "Alice-Azjol-Nerub", altNorm = "Alice-AzjolNerub" },
+        { rawRealm = "Mal'Ganis",   normRealm = "MalGanis",   altOwner = "Bob-Mal'Ganis",     altNorm = "Bob-MalGanis" },
+        { rawRealm = "Kel'Thuzad",  normRealm = "KelThuzad",  altOwner = "Carol-Kel'Thuzad",  altNorm = "Carol-KelThuzad" },
+        { rawRealm = "Zul'jin",     normRealm = "Zuljin",     altOwner = "Dave-Zul'jin",      altNorm = "Dave-Zuljin" },
+    }
+    for _, tc in ipairs(cases) do
+        local env = boot()
+        local stats = env.ns.SellerStats
+        UnitFullName = function() return "Me", tc.rawRealm end
+        GetNormalizedRealmName = function() return tc.normRealm end
+        env.discover({ key(100) })
+        -- Bare player name "Me" + "player" + hyphen/apostrophe qualified owner + normalized owner all deduplicate cleanly
+        env.rows = {
+            row({ "Me", "player", tc.altOwner, tc.altNorm }, 2, true, 50),
+        }
+        env.start(); env.items()
+        local res = stats.Get(100, "A")
+        check(res.status == "complete" and res.count == 2 and res.display == "2",
+            "CORE-060: realm " .. tc.rawRealm .. " normalizes hyphens/apostrophes & deduplicates self (got status="
+                .. tostring(res.status) .. " count=" .. tostring(res.count) .. ")")
+    end
+
+    -- Verify first-hyphen split keeps "Alice-Azjol-Nerub" intact (name="alice", realm="azjolnerub"),
+    -- matching bare "Alice" on Azjol-Nerub and distinguishing "Alice-Nerub"
+    local env2 = boot()
+    local stats2 = env2.ns.SellerStats
+    UnitFullName = function() return "Me", "Azjol-Nerub" end
+    GetNormalizedRealmName = function() return "AzjolNerub" end
+    env2.discover({ key(100) })
+    env2.rows = {
+        row({ "Alice", "Alice-Azjol-Nerub", "Alice-Nerub" }, 2, false, 100),
+    }
+    env2.start(); env2.items()
+    local r2 = stats2.Get(100, "A")
+    check(r2.status == "complete" and r2.count == 2,
+        "CORE-060: first-hyphen split matches bare 'Alice' with 'Alice-Azjol-Nerub' while keeping 'Alice-Nerub' distinct")
+
+    -- Punctuation-only realm fails closed safely
+    local env3 = boot()
+    local stats3 = env3.ns.SellerStats
+    env3.discover({ key(100) })
+    env3.rows = { row({ "Alice---", "Bob-HomeRealm" }, 2, false, 100) }
+    env3.start(); env3.items()
+    local r3 = stats3.Get(100, "A")
+    check(r3.status == "partial" and r3.count == 1,
+        "CORE-060: punctuation-only realm is rejected as invalid owner identity")
 end)()
 
 print("WP4 sellers: "..checks.." assertions, 0 failures")

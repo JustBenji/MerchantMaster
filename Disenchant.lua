@@ -74,6 +74,7 @@ do
 	local asItemSpellCacheFn = nil
 	local asItemSpellCacheID = nil
 	local asItemSpellCacheName = nil
+	local asItemSpellCacheRawName = nil
 	local asItemSpellCacheSID = nil
 	local asItemSpellCacheResolved = false
 
@@ -81,6 +82,7 @@ do
 		asItemSpellCacheFn = nil
 		asItemSpellCacheID = nil
 		asItemSpellCacheName = nil
+		asItemSpellCacheRawName = nil
 		asItemSpellCacheSID = nil
 		asItemSpellCacheResolved = false
 	end
@@ -100,20 +102,22 @@ do
 		return false
 	end
 
-	function ns.IsArcaneSalvagerActive(explicitOverride)
+	function ns.IsArcaneSalvagerActive(explicitOverride, auraOnly)
 		if explicitOverride ~= nil then
 			return explicitOverride == true
 		end
-		local itemSpellName, itemSpellID
+		local itemSpellName, itemSpellRawName, itemSpellID
 		local asItemID = ns.DE_ARCANE_SALVAGER_ITEM_ID
 		local getItemSpell = (_G.C_Item and _G.C_Item.GetItemSpell) or _G.GetItemSpell
 		if type(getItemSpell) == "function" and asItemID then
 			if asItemSpellCacheResolved and asItemSpellCacheFn == getItemSpell and asItemSpellCacheID == asItemID then
 				itemSpellName = asItemSpellCacheName
+				itemSpellRawName = asItemSpellCacheRawName
 				itemSpellID = asItemSpellCacheSID
 			else
 				local okS, sName, sID = pcall(getItemSpell, asItemID)
 				if okS and readable(sName) and type(sName) == "string" and sName ~= "" then
+					itemSpellRawName = sName
 					itemSpellName = sName:lower()
 				end
 				if okS and readable(sID) and type(sID) == "number" and sID > 0 then
@@ -122,37 +126,60 @@ do
 				asItemSpellCacheFn = getItemSpell
 				asItemSpellCacheID = asItemID
 				asItemSpellCacheName = itemSpellName
+				asItemSpellCacheRawName = itemSpellRawName
 				asItemSpellCacheSID = itemSpellID
 				asItemSpellCacheResolved = true
 			end
 		end
 		local scannedAuras = false
+		local sawAuraAPI = false
 		local cua = _G.C_UnitAuras
 		if type(cua) == "table" then
 			if type(cua.GetAuraDataBySpellName) == "function" then
+				sawAuraAPI = true
 				for i = 1, #AS_AURA_QUERY_NAMES do
 					local okA, data = pcall(cua.GetAuraDataBySpellName, "player", AS_AURA_QUERY_NAMES[i], "HELPFUL")
-					if okA and type(data) == "table" and readable(data) then
+					if okA and readable(data) and type(data) == "table" then
+						return true
+					end
+				end
+				if itemSpellRawName and itemSpellName ~= "arcane salvager" and itemSpellName ~= "boosted disenchanting" then
+					local okA, data = pcall(cua.GetAuraDataBySpellName, "player", itemSpellRawName, "HELPFUL")
+					if okA and readable(data) and type(data) == "table" then
 						return true
 					end
 				end
 			end
 			if type(cua.GetBuffDataByIndex) == "function" then
 				scannedAuras = true
+				sawAuraAPI = true
 				for i = 1, 40 do
 					local okA, data = pcall(cua.GetBuffDataByIndex, "player", i)
-					if not okA or type(data) ~= "table" or not readable(data) then break end
-					if matchesAS(data.name, data.spellId or data.spellID, itemSpellName, itemSpellID) then
-						return true
+					if not okA then break end
+					if not readable(data) then
+						-- Secret aura slot; skip without aborting remaining slots
+					elseif data == nil then
+						break
+					elseif type(data) == "table" then
+						if matchesAS(data.name, data.spellId or data.spellID, itemSpellName, itemSpellID) then
+							return true
+						end
 					end
 				end
 			elseif type(cua.GetAuraDataByIndex) == "function" then
 				scannedAuras = true
+				sawAuraAPI = true
 				for i = 1, 40 do
 					local okA, data = pcall(cua.GetAuraDataByIndex, "player", i, "HELPFUL")
-					if not okA or type(data) ~= "table" or not readable(data) then break end
-					if matchesAS(data.name, data.spellId or data.spellID, itemSpellName, itemSpellID) then
-						return true
+					if not okA then break end
+					if not readable(data) then
+						-- Secret aura slot; skip without aborting remaining slots
+					elseif data == nil then
+						break
+					elseif type(data) == "table" then
+						if matchesAS(data.name, data.spellId or data.spellID, itemSpellName, itemSpellID) then
+							return true
+						end
 					end
 				end
 			end
@@ -160,22 +187,39 @@ do
 		if not scannedAuras then
 			local unitBuff = _G.UnitBuff
 			if type(unitBuff) == "function" then
+				sawAuraAPI = true
 				for i = 1, 40 do
 					local okA, name, _, _, _, _, _, _, _, _, spellID = pcall(unitBuff, "player", i)
-					if not okA or not readable(name) or name == nil then break end
-					if matchesAS(name, spellID, itemSpellName, itemSpellID) then
+					if not okA then break end
+					if not readable(name) then
+						if matchesAS(nil, spellID, itemSpellName, itemSpellID) then
+							return true
+						end
+					elseif name == nil then
+						break
+					elseif matchesAS(name, spellID, itemSpellName, itemSpellID) then
 						return true
 					end
 				end
 			elseif type(_G.UnitAura) == "function" then
+				sawAuraAPI = true
 				for i = 1, 40 do
 					local okA, name, _, _, _, _, _, _, _, _, spellID = pcall(_G.UnitAura, "player", i, "HELPFUL")
-					if not okA or not readable(name) or name == nil then break end
-					if matchesAS(name, spellID, itemSpellName, itemSpellID) then
+					if not okA then break end
+					if not readable(name) then
+						if matchesAS(nil, spellID, itemSpellName, itemSpellID) then
+							return true
+						end
+					elseif name == nil then
+						break
+					elseif matchesAS(name, spellID, itemSpellName, itemSpellID) then
 						return true
 					end
 				end
 			end
+		end
+		if auraOnly == true or sawAuraAPI then
+			return false
 		end
 		local db = _G.MerchantMasterDB
 		if type(db) == "table" and (db.disenchantHelperAS == true or db.disenchantCrafterArcaneSalvager == true) then
@@ -515,11 +559,25 @@ do
 	local DE_MEMO_MAX = 1024
 	local deBreakdownMemo = {}
 	local deBreakdownCount = 0
+	local deBreakdownRev = nil
 	local deProfileMemo = {}
 	local deProfileCount = 0
 	local deFastValMemo = {}
 	local deFastValCount = 0
+	local deFastValRev = nil
+	local deFastValLastEcon = nil
+	local deFastValLastCutBps = nil
+	local deFastValLastTable = nil
 	local deObsVersion = 0
+
+	local function resetFastValMemo(rev)
+		deFastValMemo = {}
+		deFastValCount = 0
+		deFastValRev = rev
+		deFastValLastEcon = nil
+		deFastValLastCutBps = nil
+		deFastValLastTable = nil
+	end
 
 	local function setBreakdownMemo(k, v)
 		if deBreakdownMemo[k] == nil then
@@ -543,22 +601,11 @@ do
 		deProfileMemo[k] = v
 	end
 
-	local function setFastValMemo(k, v)
-		if deFastValMemo[k] == nil then
-			if deFastValCount >= DE_MEMO_MAX then
-				deFastValMemo = {}
-				deFastValCount = 0
-			end
-			deFastValCount = deFastValCount + 1
-		end
-		deFastValMemo[k] = v
-	end
-
 	function ns.ClearDECache()
 		deBreakdownMemo = {}
 		deBreakdownCount = 0
-		deFastValMemo = {}
-		deFastValCount = 0
+		deBreakdownRev = nil
+		resetFastValMemo(nil)
 		clearASItemSpellCache()
 	end
 
@@ -606,6 +653,7 @@ do
 		if ns.DE_MAT_INFO[id] then
 			deBreakdownMemo = {}
 			deBreakdownCount = 0
+			resetFastValMemo(nil)
 			return true
 		end
 		invalidateDEBreakdownTarget(id, nil)
@@ -880,7 +928,10 @@ do
 		entry.lastAt = nowTs
 
 		for matID, qty in pairs(castQty) do
-			local knownEligible = (type(salvagerEligibleByMat) == "table") and salvagerEligibleByMat[matID] or nil
+			local knownEligible = nil
+			if type(salvagerEligibleByMat) == "table" then
+				knownEligible = salvagerEligibleByMat[matID]
+			end
 			local matEligible
 			if knownEligible ~= nil then
 				matEligible = knownEligible
@@ -1454,9 +1505,90 @@ do
 		return rows, nil, meta, isEstimated, estimateReason
 	end
 
-	-- Fast O(1) memoized baseline DE expected value per (classID, quality, ilvl, applyAHCut) bucket.
+	local function getPriceDataRev()
+		if type(ns.GetPriceDataRevision) == "function" then
+			local r = ns.GetPriceDataRevision()
+			if isFiniteNumber(r) then return r end
+		end
+		local ep = ns.priceCacheEpoch
+		return isFiniteNumber(ep) and ep or 0
+	end
+
+	local function resolveDEContext(applyAHCut, econOverride, ahCutOverride)
+		local applyCut = (applyAHCut ~= false)
+		local explicitEcon = (readable(econOverride) and type(econOverride) == "string" and econOverride ~= "")
+			and econOverride or nil
+		local activeEcon = explicitEcon
+		if not activeEcon and type(ns.CurrentEconomyInfo) == "function" then
+			local okE, info = pcall(ns.CurrentEconomyInfo)
+			if okE and readable(info) and type(info) == "table"
+				and readable(info.effectiveKey) and type(info.effectiveKey) == "string" then
+				activeEcon = info.effectiveKey
+			end
+		end
+		local econTag = activeEcon and activeEcon:lower() or ""
+		local cutRate = 0
+		if applyCut then
+			local ov = readable(ahCutOverride) and tonumber(ahCutOverride) or nil
+			if isFiniteNumber(ov) and ov >= 0 and ov < 0.99 then
+				cutRate = ov
+			elseif type(ns.GetDynamicAHCut) == "function" then
+				local okC, c = pcall(ns.GetDynamicAHCut, explicitEcon or activeEcon)
+				local n = okC and readable(c) and tonumber(c) or nil
+				if isFiniteNumber(n) and n >= 0 and n < 0.99 then
+					cutRate = n
+				else
+					cutRate = 0.05
+				end
+			elseif econTag == "neutral" or econTag:sub(-8) == ":neutral" or econTag:sub(-8) == "-neutral" then
+				cutRate = 0.15
+			else
+				cutRate = 0.05
+			end
+		end
+		local cutMult = applyCut and (1 - cutRate) or 1
+		local cutBps = applyCut and math.floor(cutRate * 10000 + 0.5) or 0
+		return applyCut, explicitEcon, activeEcon or "", econTag, cutRate, cutMult, cutBps, getPriceDataRev()
+	end
+
+	local function resolveDEMatPrice(matID, explicitEcon)
+		local price, srcLabel
+		if explicitEcon ~= nil then
+			if type(ns.GetCanonicalItemPrice) == "function" then
+				local can = ns.GetCanonicalItemPrice(matID, explicitEcon)
+				if readable(can) and type(can) == "table" and isFiniteNumber(can.price) and can.price > 0 then
+					price = can.price
+					srcLabel = readable(can.source) and can.source or nil
+				end
+			elseif type(ns.GetItemMarketPrice) == "function" then
+				price, srcLabel = ns.GetItemMarketPrice(matID, explicitEcon)
+			end
+			if (not isFiniteNumber(price) or price <= 0) and type(ns.GetFallbackMarketPrice) == "function" then
+				price, srcLabel = ns.GetFallbackMarketPrice(matID, explicitEcon)
+			end
+		else
+			if type(ns.GetItemMarketPrice) == "function" then
+				price, srcLabel = ns.GetItemMarketPrice(matID)
+			elseif type(ns.GetCanonicalItemPrice) == "function" then
+				local can = ns.GetCanonicalItemPrice(matID)
+				if readable(can) and type(can) == "table" and isFiniteNumber(can.price) and can.price > 0 then
+					price = can.price
+					srcLabel = readable(can.source) and can.source or nil
+				end
+			end
+			if (not isFiniteNumber(price) or price <= 0) and type(ns.GetFallbackMarketPrice) == "function" then
+				price, srcLabel = ns.GetFallbackMarketPrice(matID)
+			end
+		end
+		if isFiniteNumber(price) and price > 0 then
+			return price, srcLabel
+		end
+		return nil, nil
+	end
+
+	-- Fast O(1) memoized baseline DE expected value per (econKey, cutBps, priceRev, classID, quality, ilvl) bucket.
 	-- Returns netCopper (or nil), isEstimated with zero per-item allocations on memo hit.
-	function ns.GetFastDEExpectedValue(classID, quality, ilvl, useAS, applyAHCut)
+	function ns.GetFastDEExpectedValue(classID, quality, ilvl, useAS, applyAHCut, econOverride, ahCutOverride)
 		if (classID ~= ARMOR and classID ~= WEAPON)
 			or not isFiniteNumber(quality) or not isFiniteNumber(ilvl) then
 			return nil, false
@@ -1466,9 +1598,30 @@ do
 		if q < 2 or q > 4 or lv <= 0 then
 			return nil, false
 		end
-		local applyCut = (applyAHCut ~= false)
-		local key = lv * 32 + q * 4 + (classID == ARMOR and 2 or 0) + (applyCut and 1 or 0)
-		local entry = deFastValMemo[key]
+		local applyCut, explicitEcon, _, econTag, _, cutMult, cutBps, priceRev =
+			resolveDEContext(applyAHCut, econOverride, ahCutOverride)
+		if priceRev ~= deFastValRev then
+			resetFastValMemo(priceRev)
+		end
+		local subTbl
+		if deFastValLastTable ~= nil and deFastValLastEcon == econTag and deFastValLastCutBps == cutBps then
+			subTbl = deFastValLastTable
+		else
+			local bKey = econTag .. ":" .. tostring(cutBps)
+			subTbl = deFastValMemo[bKey]
+			if not subTbl then
+				if deFastValCount >= DE_MEMO_MAX then
+					resetFastValMemo(priceRev)
+				end
+				subTbl = {}
+				deFastValMemo[bKey] = subTbl
+			end
+			deFastValLastEcon = econTag
+			deFastValLastCutBps = cutBps
+			deFastValLastTable = subTbl
+		end
+		local key = lv * 16 + q * 2 + (classID == ARMOR and 1 or 0)
+		local entry = subTbl[key]
 		if not entry then
 			local rows, profErr, isEstimated = resolveDEBucketProfile(classID, q, lv)
 			if profErr or not rows then
@@ -1479,15 +1632,8 @@ do
 				local pricedCount = 0
 				for i = 1, #rows do
 					local row = rows[i]
-					local matID = row.matID
-					local price
-					if ns.GetItemMarketPrice then
-						price = ns.GetItemMarketPrice(matID)
-					end
-					if (not price or price <= 0) and ns.GetFallbackMarketPrice then
-						price = ns.GetFallbackMarketPrice(matID)
-					end
-					if type(price) == "number" and price > 0 then
+					local price = resolveDEMatPrice(row.matID, explicitEcon)
+					if price then
 						pricedCount = pricedCount + 1
 						local ev = row.amountOfMats * price
 						local asAmt = ns.GetDEOutcomeSalvagerAmount(row, asMult)
@@ -1499,32 +1645,38 @@ do
 				if pricedCount > 0 then
 					local grossCopper = math.floor(gross + 0.5)
 					local asGrossCopper = math.floor(asGross + 0.5)
-					netCopper = applyCut and math.floor(grossCopper * 0.95 + 0.5) or grossCopper
-					asNetCopper = applyCut and math.floor(asGrossCopper * 0.95 + 0.5) or asGrossCopper
+					netCopper = applyCut and math.floor(grossCopper * cutMult + 0.5) or grossCopper
+					asNetCopper = applyCut and math.floor(asGrossCopper * cutMult + 0.5) or asGrossCopper
 				end
 				entry = { net = netCopper, asNet = asNetCopper, isEst = isEstimated == true }
 			end
-			setFastValMemo(key, entry)
+			if deFastValCount >= DE_MEMO_MAX then
+				resetFastValMemo(priceRev)
+				local bKey = econTag .. ":" .. tostring(cutBps)
+				subTbl = {}
+				deFastValMemo[bKey] = subTbl
+				deFastValLastEcon = econTag
+				deFastValLastCutBps = cutBps
+				deFastValLastTable = subTbl
+			end
+			subTbl[key] = entry
+			deFastValCount = deFastValCount + 1
 		end
 		return (useAS and entry.asNet or entry.net), entry.isEst
 	end
 
 	-- Reports price coverage across all 24 enchanting materials in DE_MAT_ORDER.
-	function ns.GetDEMaterialPriceCoverage()
+	function ns.GetDEMaterialPriceCoverage(econOverride)
+		local explicitEcon = (readable(econOverride) and type(econOverride) == "string" and econOverride ~= "")
+			and econOverride or nil
 		local total = #DE_MAT_ORDER
 		local priced = 0
 		local missing = 0
 		local missingNames = {}
 		for i = 1, total do
 			local matID = DE_MAT_ORDER[i]
-			local price
-			if ns.GetItemMarketPrice then
-				price = ns.GetItemMarketPrice(matID)
-			end
-			if (not price or price <= 0) and ns.GetFallbackMarketPrice then
-				price = ns.GetFallbackMarketPrice(matID)
-			end
-			if type(price) == "number" and price > 0 then
+			local price = resolveDEMatPrice(matID, explicitEcon)
+			if price then
 				priced = priced + 1
 			else
 				missing = missing + 1
@@ -1543,13 +1695,18 @@ do
 	-- Computes full DE breakdown priced via MerchantMaster tracked prices,
 	-- with Bayesian shrinkage blending from live observed DE casts once casts >= 3.
 	-- Returns breakdownTable (or nil), errOrNil.
-	function ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta)
+	function ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride)
 		if not isFiniteNumber(itemID) or itemID <= 0 or itemID ~= math.floor(itemID) then
 			return nil, "invalid"
 		end
 		local safeLink = (readable(itemLink) and type(itemLink) == "string" and itemLink ~= "") and itemLink or nil
-		local applyCut = (applyAHCut ~= false)
-		local cutFlag = applyCut and "1" or "0"
+		local applyCut, explicitEcon, activeEcon, econTag, cutRate, cutMult, cutBps, priceRev =
+			resolveDEContext(applyAHCut, econOverride, ahCutOverride)
+		if priceRev ~= deBreakdownRev then
+			deBreakdownMemo = {}
+			deBreakdownCount = 0
+			deBreakdownRev = priceRev
+		end
 		local hintSuffix = ""
 		if readable(hintMeta) and type(hintMeta) == "table" then
 			local hi = isFiniteNumber(hintMeta.ilvl) and math.floor(hintMeta.ilvl) or 0
@@ -1561,7 +1718,7 @@ do
 				hintSuffix = ":h" .. tostring(hi) .. ":" .. tostring(hq) .. ":" .. tostring(hc) .. ":" .. tostring(hs) .. ":" .. hl
 			end
 		end
-		local cacheKey = tostring(safeLink or itemID) .. ":" .. cutFlag .. hintSuffix
+		local cacheKey = tostring(safeLink or itemID) .. ":" .. tostring(cutBps) .. ":" .. econTag .. ":" .. tostring(priceRev) .. hintSuffix
 		local hit = deBreakdownMemo[cacheKey]
 		if hit then
 			local staleHint = false
@@ -1672,24 +1829,18 @@ do
 				hasSalvagerBonus = true
 			end
 			local asAmt = ns.GetDEOutcomeSalvagerAmount(row, asMult)
-			local price, srcLabel
-			if ns.GetItemMarketPrice then
-				price, srcLabel = ns.GetItemMarketPrice(matID)
-			end
-			if (not price or price <= 0) and ns.GetFallbackMarketPrice then
-				price, srcLabel = ns.GetFallbackMarketPrice(matID)
-			end
-			local hasPrice = (type(price) == "number" and price > 0)
+			local price, srcLabel = resolveDEMatPrice(matID, explicitEcon)
+			local hasPrice = (price ~= nil)
 			local matName, matQuality, matColor, matKind = ns.GetDEMaterialMeta(matID)
 			local evGross, evNet, evNetRounded, minVal, maxVal
 			local evAsGross, evAsNet, evAsGrossRounded, evAsNetRounded
 			if hasPrice then
 				pricedCount = pricedCount + 1
 				evGross = row.amountOfMats * price
-				evNet = applyCut and (evGross * 0.95) or evGross
+				evNet = applyCut and (evGross * cutMult) or evGross
 				evNetRounded = math.floor(evNet + 0.5)
 				evAsGross = asAmt * price
-				evAsNet = applyCut and (evAsGross * 0.95) or evAsGross
+				evAsNet = applyCut and (evAsGross * cutMult) or evAsGross
 				evAsGrossRounded = math.floor(evAsGross + 0.5)
 				evAsNetRounded = math.floor(evAsNet + 0.5)
 				minVal = row.minAmount * price
@@ -1736,18 +1887,21 @@ do
 		local minGrossCopper, maxGrossCopper, minNetCopper, maxNetCopper
 		local asMaxGrossCopper, asMaxNetCopper
 		if pricedCount > 0 then
+			if missingPriceCount > 0 then
+				minRollGross = 0
+			end
 			grossCopper = math.floor(gross + 0.5)
-			netCopper = applyCut and math.floor(grossCopper * 0.95 + 0.5) or grossCopper
+			netCopper = applyCut and math.floor(grossCopper * cutMult + 0.5) or grossCopper
 			baselineGrossCopper = learnedBlended and math.floor(baselineGross + 0.5) or grossCopper
 			baselineNetCopper = learnedBlended
-				and (applyCut and math.floor(baselineGrossCopper * 0.95 + 0.5) or baselineGrossCopper)
+				and (applyCut and math.floor(baselineGrossCopper * cutMult + 0.5) or baselineGrossCopper)
 				or netCopper
 			asGrossCopper = math.floor(asGross + 0.5)
-			asNetCopper = applyCut and math.floor(asGrossCopper * 0.95 + 0.5) or asGrossCopper
+			asNetCopper = applyCut and math.floor(asGrossCopper * cutMult + 0.5) or asGrossCopper
 			minGrossCopper = math.floor((minRollGross or 0) + 0.5)
 			maxGrossCopper = math.floor((maxRollGross or 0) + 0.5)
-			minNetCopper = applyCut and math.floor(minGrossCopper * 0.95 + 0.5) or minGrossCopper
-			maxNetCopper = applyCut and math.floor(maxGrossCopper * 0.95 + 0.5) or maxGrossCopper
+			minNetCopper = applyCut and math.floor(minGrossCopper * cutMult + 0.5) or minGrossCopper
+			maxNetCopper = applyCut and math.floor(maxGrossCopper * cutMult + 0.5) or maxGrossCopper
 			asMaxGrossCopper = maxGrossCopper
 			asMaxNetCopper = maxNetCopper
 			for _, o in ipairs(pricedOutcomes) do
@@ -1770,7 +1924,10 @@ do
 			ilvl = meta and meta.ilvl or nil,
 			classID = meta and meta.classID or nil,
 			className = meta and meta.className or nil,
+			econKey = (activeEcon ~= "") and activeEcon or nil,
 			applyAHCut = applyCut,
+			ahCutRate = applyCut and cutRate or 0,
+			ahNetMult = cutMult,
 			grossCopper = grossCopper,
 			netCopper = netCopper,
 			baselineGrossCopper = baselineGrossCopper,
@@ -1802,8 +1959,8 @@ do
 	ns._defaultGetItemDEBreakdown = ns.GetItemDEBreakdown
 
 	-- Backward-compatible scalar EV helper: returns netCopper (or nil), grossCopper (or nil), errOrNil.
-	function ns.GetItemDEValue(itemID, itemLink, applyAHCut, hintMeta)
-		local bd, err = ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta)
+	function ns.GetItemDEValue(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride)
+		local bd, err = ns.GetItemDEBreakdown(itemID, itemLink, applyAHCut, hintMeta, econOverride, ahCutOverride)
 		if not bd then
 			return nil, nil, err
 		end

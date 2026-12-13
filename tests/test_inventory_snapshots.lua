@@ -2100,4 +2100,200 @@ do
 	check(tipHas(t520, "Avg Sell"), "7b-an038: newest ring entry (50520) served from prepared cache cleanly")
 end
 
+---------------------------------------------------------------------------------------------------
+-- 8. Phase 3 Regressions: AN-041 (Portfolio basis/bank/guild/bound/deOriginPool),
+--    AN-051 (Tooltips active econ, gear, guild bank, Shift stack BE, duplicate Min/Max Sell),
+--    AN-052 (ReceiveTransitMail FIFO + nil, legacyCache idsCount/unresolved, GetAllItems filters)
+---------------------------------------------------------------------------------------------------
+do
+	-- AN-041: Bank knowledge guard (empty hostChar.bank={} & unscanned alt), bd.guild in phys, boundCur alt/closed-bank, ConsumeBasis deOriginPool/b.src cleanup
+	resetAllState({ playerName = "P3Main", now = 1796500000 })
+	local nowTs = hostEnv.getFixtureNow()
+	local curChar = app.charKey
+	local econ = "Normal-Horde"
+	local altChar = "Normal-Horde-Forever-P3BankAlt"
+
+	-- Active char has empty hostChar.bank = {} (as initialized on login) and NO bankAt -> reconcileBasis MUST skip!
+	MerchantMasterDB.chars[curChar].bank = {}
+	Store.db.inventory[curChar] = { econ = econ, bags = { [4306] = 2 }, bank = {}, mail = {}, gear = {}, updatedAt = nowTs }
+	Store.AddBasis(econ, 4306, 10, 1000, nil, "buy")
+	local skipEmpty = Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs, reconcileBasis = true, liveBags = { [4306] = 2 }, liveBagSlots = 16 })
+	check(skipEmpty and skipEmpty.ok and skipEmpty.auditEntry.basisAdjusted == 0,
+		"8a-an041: reconcileBasis skips when active char only has empty hostChar.bank={} and bankAt==nil")
+	eq(Store.Basis(econ, 4306), 10, "8a-an041: basis untouched when active char bank unknown")
+
+	-- Active char HAS bankAt, but another alt on the same economy has NO bank knowledge -> reconcileBasis MUST skip!
+	Store.db.inventory[curChar].bankAt = nowTs - 10
+	Store.db.inventory[altChar] = { econ = econ, bags = {}, bank = {}, mail = {}, gear = {}, updatedAt = nowTs }
+	local skipAlt = Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs, reconcileBasis = true, liveBags = { [4306] = 2 }, liveBagSlots = 16 })
+	check(skipAlt and skipAlt.ok and skipAlt.auditEntry.basisAdjusted == 0,
+		"8a-an041: reconcileBasis skips when an economy alt has no bank knowledge")
+	eq(Store.Basis(econ, 4306), 10, "8a-an041: basis untouched when economy alt bank unknown")
+
+	-- Guild bank stock (bd.guild) counts in phys (no false BASIS_EXCESS); alt/closed-bank bound counts in boundCur (no false BASIS_DEFICIT)
+	Store.db.inventory[altChar].bankAt = nowTs - 10
+	Store.db.inventory[altChar].bank = { [2447] = 5 }
+	Store.db.inventory[altChar].boundBank = { [2447] = 5 }
+	Store.db.itemStats[econ] = Store.db.itemStats[econ] or {}
+	Store.db.itemStats[econ][2447] = { lastSoldTs = nowTs - 100 }
+	Inventory.CaptureGuildSnapshot("P3Guild", econ, { { [4306] = 8 } }, 0)
+	local repGuild = Inventory.AnalyzePortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs, liveBags = { [4306] = 2 }, liveBagSlots = 16 })
+	local sawExcess4306, sawDeficit2447 = false, false
+	for _, f in ipairs(repGuild.findings or {}) do
+		if f.code == "BASIS_EXCESS" and f.itemID == 4306 then sawExcess4306 = true end
+		if f.code == "BASIS_DEFICIT" and f.itemID == 2447 then sawDeficit2447 = true end
+	end
+	check(not sawExcess4306, "8a-an041: bd.guild (8) + bags (2) == basis (10) emits zero false BASIS_EXCESS")
+	check(not sawDeficit2447, "8a-an041: alt boundBank (5) included in boundCur emits zero false BASIS_DEFICIT")
+
+	-- reconcileBasis uses Store.ConsumeBasis so b.src clears at 0 and deOriginPool is trimmed/cleared
+	Store.AddBasis(econ, 10940, 4, 400, { srcItemID = 9001, srcName = "Green Axe" }, "de")
+	check(Store.db.deOriginPool[econ] and Store.db.deOriginPool[econ][10940] ~= nil, "8a-an041 setup: deOriginPool seeded for 10940")
+	local syncDe = Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs, reconcileBasis = true, liveBags = { [4306] = 2 }, liveBagSlots = 16 })
+	check(syncDe and syncDe.ok and syncDe.auditEntry.basisAdjusted == 1, "8a-an041: reconcileBasis aligns excess DE item when all econ banks known")
+	local deQ, _, deSrc = Store.Basis(econ, 10940)
+	eq(deQ, 0, "8a-an041: reconciled 10940 basis qty drops to 0")
+	eq(deSrc, nil, "8a-an041: reconciled 10940 clears b.src at 0")
+	eq(Store.db.deOriginPool[econ] and Store.db.deOriginPool[econ][10940], nil, "8a-an041: reconciled 10940 clears DB.deOriginPool entry")
+
+	-- AN-051: Tooltips active economy filter, entry.gear in charTotal/formatInvCounts, Guild Bank row, Shift stack BE, duplicate Min/Max Sell
+	resetAllState({ playerName = "TipP3", now = 1796600000 })
+	local tipT = hostEnv.getFixtureNow()
+	local tipChar = app.charKey
+	local tipEcon = "Normal-Horde"
+	MerchantMasterDB.ttEnabled = true
+	MerchantMasterDB.anTooltips = true
+	MerchantMasterDB.anTooltipInventory = true
+	MerchantMasterDB.ttInvByChar = true
+	MerchantMasterDB.ttInvHideZero = true
+	MerchantMasterDB.ttInvCompact = true
+	MerchantMasterDB.ttAccSell = true
+	MerchantMasterDB.ttAccBasis = true
+	MerchantMasterDB.ttAccBreakEven = true
+	MerchantMasterDB.applyAHCut = true
+	Store.db.inventory[tipChar] = { econ = tipEcon, bags = { [4306] = 2 }, bank = {}, mail = {}, gear = { [4306] = 1 }, updatedAt = tipT }
+	Store.db.inventory["Normal-Alliance-Forever-EnemyAlt"] = { econ = "Normal-Alliance", bags = { [4306] = 50 }, bank = {}, mail = {}, gear = {}, updatedAt = tipT }
+	local gTipSnap = Inventory.CaptureGuildSnapshot("HordeGuild", tipEcon, { { [4306] = 4 } }, 0)
+	if gTipSnap then gTipSnap.updatedAt = tipT - 10 * 86400 end -- stale >7d
+
+	local savedPrep = Model.GetPreparedTooltipStats
+	local savedCostBasis = ns.GetItemCostBasis
+	local savedDynCut = ns.GetDynamicAHCut
+	local savedShift = _G.IsShiftKeyDown
+	local savedFmt = ns.FormatMoneyCompact
+	ns.FormatMoneyCompact = function(v) return tostring(math.floor((tonumber(v) or 0) + 0.5)) .. "c" end
+	ns.GetDynamicAHCut = function() return 0.05 end
+	ns.GetItemCostBasis = function() return 1, "buy", 2, { label = "Your Cost", shortLabel = "Buy" } end
+	Model.GetPreparedTooltipStats = function()
+		return { avgSell = 500, minSell = 500, maxSell = 500, curBasis = 1 }, nil, true
+	end
+	Tooltips.Invalidate()
+
+	local function buildTip(id, qty, shiftDown)
+		_G.IsShiftKeyDown = function() return shiftDown == true end
+		local lines = {}
+		local tip = {
+			AddDoubleLine = function(_, l, r) lines[#lines + 1] = { l, r } end,
+			AddLine = function(_, l) lines[#lines + 1] = { l, "" } end,
+		}
+		Tooltips.OnTooltipItem(tip, id, qty)
+		return lines
+	end
+	local function findTipLine(lines, sub)
+		for _, ln in ipairs(lines) do
+			if tostring(ln[1]):find(sub, 1, true) or tostring(ln[2]):find(sub, 1, true) then return ln end
+		end
+		return nil
+	end
+
+	local lines1 = buildTip(4306, 1, false)
+	local totLn = findTipLine(lines1, "Total Inventory")
+	check(totLn and totLn[2] == "7 total", "8b-an051: Tooltips filters inventory to active econ (2 bags + 1 gear + 4 guild = 7, excluding 50 Alliance; got " .. tostring(totLn and totLn[2]) .. ")")
+	local charLn = findTipLine(lines1, "TipP3")
+	check(charLn and charLn[2] == "3 (2 bags, 0 bank, 0 mail, 0 AH, 1 gear)",
+		"8b-an051: compact formatInvCounts includes entry.gear in charTotal and appends ', 1 gear' (got " .. tostring(charLn and charLn[2]) .. ")")
+	local guildLn = findTipLine(lines1, "Guild Bank")
+	check(guildLn and guildLn[1]:find("(stale)", 1, true) and guildLn[2] == "4 guild",
+		"8b-an051: Guild Bank row rendered with stale marker and '4 guild'")
+	check(findTipLine(lines1, "Min / Max Sell") == nil,
+		"8b-an051: Min / Max Sell omitted when minSell == maxSell")
+
+	-- Shift stack x20 on 1c basis at 5% AH cut: stack BE = ceil(20/0.95) = 22c (NOT 2c*20 = 40c!)
+	local lines20 = buildTip(4306, 20, true)
+	local basisLn20 = findTipLine(lines20, "Current Basis")
+	check(basisLn20 and basisLn20[2]:find("BE 22c", 1, true) and not basisLn20[2]:find("BE 40c", 1, true),
+		"8b-an051: Shift x20 stack break-even computes calcBreakEvenForCost(1*20)=22c instead of 2*20=40c (got " .. tostring(basisLn20 and basisLn20[2]) .. ")")
+
+	-- Verbose format includes ', Gear 1'
+	MerchantMasterDB.ttInvCompact = false
+	Tooltips.Invalidate()
+	local linesVerbose = buildTip(4306, 1, false)
+	local charVerbose = findTipLine(linesVerbose, "TipP3")
+	check(charVerbose and charVerbose[2] == "Bags 2, Bank 0, Mail 0, In-Transit 0, AH 0, Gear 1",
+		"8b-an051: verbose formatInvCounts appends ', Gear 1' when gear > 0")
+
+	Model.GetPreparedTooltipStats = savedPrep
+	ns.GetItemCostBasis = savedCostBasis
+	ns.GetDynamicAHCut = savedDynCut
+	_G.IsShiftKeyDown = savedShift
+	ns.FormatMoneyCompact = savedFmt
+	Tooltips.Invalidate()
+
+	-- AN-052: ReceiveTransitMail FIFO + nil at 0, legacyCache idsCount & unresolved guard, GetAllItems filters
+	resetAllState({ playerName = "P3Inv", now = 1796700000 })
+	local t52 = hostEnv.getFixtureNow()
+	local c52 = app.charKey
+	local e52 = "Normal-Horde"
+	-- FIFO partial delivery + nil key cleanup
+	Store.db.inTransitMail = {
+		{ id = "older", fromChar = "AltA", toChar = c52, econ = e52, sentAt = t52 - 200, expiresAt = t52 + 3600, items = { [4306] = 2 }, money = 500 },
+		{ id = "newer", fromChar = "AltB", toChar = c52, econ = e52, sentAt = t52 - 50, expiresAt = t52 + 3600, items = { [4306] = 4 }, money = 0 },
+	}
+	local recvCount = Inventory.ReceiveTransitMail(c52, { [4306] = 3 })
+	eq(recvCount, 3, "8c-an052: ReceiveTransitMail deducts requested 3 units")
+	eq(Store.db.inTransitMail[1].id, "older", "8c-an052: older entry with money survives")
+	eq(Store.db.inTransitMail[1].items[4306], nil, "8c-an052: depleted item key is set to nil (never 0) and consumed FIFO first")
+	eq(Store.db.inTransitMail[2].items[4306], 3, "8c-an052: newer entry loses remaining 1 unit (4 -> 3) in FIFO order")
+
+	-- legacyCache invalidates when MerchantMasterDB.itemIDs mutates in place & never caches unresolved 0-ID entries
+	local legChar = "Normal-Horde-Forever-LegacyCacheAlt"
+	MerchantMasterDB.chars[legChar] = { name = "LegacyCacheAlt", economy = e52, bags = { ["Mystery Herb"] = 7 } }
+	MerchantMasterDB.itemIDs = MerchantMasterDB.itemIDs or {}
+	MerchantMasterDB.itemIDs["Mystery Herb"] = nil
+	local bdBeforeID = Inventory.GetItemBreakdown(77889, e52)
+	eq(bdBeforeID.bags, 0, "8c-an052: unresolved legacy item yields 0 before itemIDs learns it")
+	MerchantMasterDB.itemIDs["Mystery Herb"] = 77889 -- in-place mutation of same table reference!
+	local bdAfterID = Inventory.GetItemBreakdown(77889, e52)
+	eq(bdAfterID.bags, 7, "8c-an052: legacyCache invalidates on in-place itemIDs mutation & uncached unresolved item resolves to 7")
+
+	-- GetAllItems enforces case-insensitive econ, offline filter, lots econ, expired transit, and qty > 0
+	local allyLegChar = "Normal-Alliance-Forever-AllyLegAlt"
+	MerchantMasterDB.chars[allyLegChar] = { name = "AllyLegAlt", economy = "Normal-Alliance", bags = { ["Mystery Herb"] = 11 } }
+	Store.db.inventory[c52] = { econ = e52, bags = { [4306] = 5 }, bank = {}, mail = {}, gear = {}, updatedAt = t52 }
+	Store.db.lots[allyLegChar] = { [99001] = { { qty = 3, unit = 100, postedAt = t52 - 60 } } }
+	Store.db.inTransitMail = {
+		{ id = "exp", fromChar = "Alt", toChar = c52, econ = e52, sentAt = t52 - 5000, expiresAt = t52 - 10, items = { [99002] = 2 }, money = 0 },
+		{ id = "zero", fromChar = "Alt", toChar = c52, econ = e52, sentAt = t52 - 100, expiresAt = t52 + 3600, items = { [99003] = 0 }, money = 0 },
+	}
+	Store.db.guildInventory = {
+		["G1|" .. e52] = { econ = e52, tabItems = { [99004] = 0, [99005] = 6 }, updatedAt = t52 },
+	}
+	local allCaseInsens = Inventory.GetAllItems({ econ = "normal-horde", includeOffline = true })
+	local byIDAll = {}
+	for _, it in ipairs(allCaseInsens) do byIDAll[it.itemID] = it.total end
+	eq(byIDAll[4306], 5, "8c-an052: GetAllItems matches filters.econ case-insensitively ('normal-horde')")
+	eq(byIDAll[77889], 7, "8c-an052: GetAllItems includes Horde legacy offline alt (7) and excludes Alliance alt (11)")
+	eq(byIDAll[99001], nil, "8c-an052: GetAllItems enforces filters.econ on root.lots (excludes Alliance lot)")
+	eq(byIDAll[99002], nil, "8c-an052: GetAllItems excludes expired inTransitMail items")
+	eq(byIDAll[99003], nil, "8c-an052: GetAllItems excludes 0-qty inTransitMail items")
+	eq(byIDAll[99004], nil, "8c-an052: GetAllItems excludes 0-qty guild tabItems")
+	eq(byIDAll[99005], 6, "8c-an052: GetAllItems includes positive guild tabItems")
+
+	local allOnlineOnly = Inventory.GetAllItems({ econ = e52, includeOffline = false })
+	local byIDOnline = {}
+	for _, it in ipairs(allOnlineOnly) do byIDOnline[it.itemID] = it.total end
+	eq(byIDOnline[77889], nil, "8c-an052: GetAllItems(includeOffline=false) excludes offline hostChars through PrepareBreakdownContext")
+	eq(byIDOnline[4306], 5, "8c-an052: GetAllItems(includeOffline=false) retains scanned DB.inventory items")
+end
+
 print(string.format("Inventory snapshots suite: %d assertions, 0 failures", assertions))

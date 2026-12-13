@@ -100,6 +100,23 @@ def layer_at(item: dict, x: float, y: float, sampler: Sampler) -> Optional[Tuple
         return None
     alpha = float(item.get("alpha", 1.0))
     if kind == "color":
+        grad = item.get("gradient")
+        if isinstance(grad, dict) and grad.get("min") and grad.get("max"):
+            gmin = grad["min"]
+            gmax = grad["max"]
+            if str(grad.get("dir", "HORIZONTAL")).upper() == "VERTICAL":
+                fy = max(0.0, min(1.0, (y - item["y"]) / float(item["h"])))
+                # Top (fy=0) is max, bottom (fy=1) is min (WoW VERTICAL gradient / CSS 180deg).
+                t = 1.0 - fy
+            else:
+                t = max(0.0, min(1.0, (x - item["x"]) / float(item["w"])))
+            a_min = float(gmin[3]) if len(gmin) > 3 else 1.0
+            a_max = float(gmax[3]) if len(gmax) > 3 else 1.0
+            r = float(gmin[0]) + (float(gmax[0]) - float(gmin[0])) * t
+            g = float(gmin[1]) + (float(gmax[1]) - float(gmin[1])) * t
+            b = float(gmin[2]) + (float(gmax[2]) - float(gmin[2])) * t
+            a = a_min + (a_max - a_min) * t
+            return (r, g, b), alpha * a
         c = item.get("color", [1, 1, 1, 1])
         return (c[0], c[1], c[2]), alpha * (c[3] if len(c) > 3 else 1.0)
     if kind == "backdrop":
@@ -114,14 +131,18 @@ def layer_at(item: dict, x: float, y: float, sampler: Sampler) -> Optional[Tuple
 
 def text_runs(item: dict) -> List[Tuple[str, RGB, float]]:
     base = item.get("color") or [1, 1, 1, 1]
-    base_rgb, base_a = (base[0], base[1], base[2]), (base[3] if len(base) > 3 else 1.0)
+    item_alpha = max(0.0, min(1.0, float(item.get("alpha", 1.0))))
+    base_rgb = (float(base[0]), float(base[1]), float(base[2]))
+    base_a = max(0.0, min(1.0, float(base[3]) if len(base) > 3 else 1.0)) * item_alpha
     runs: List[Tuple[str, RGB, float]] = []
     stack: List[Tuple[RGB, float]] = []
     for tok in _TOKEN_RE.split(item.get("text", "") or ""):
         if not tok:
             continue
         if tok.startswith("|c") and len(tok) == 10:
-            stack.append(((int(tok[4:6], 16) / 255.0, int(tok[6:8], 16) / 255.0, int(tok[8:10], 16) / 255.0), 1.0))
+            inline_a = int(tok[2:4], 16) / 255.0
+            rgb = (int(tok[4:6], 16) / 255.0, int(tok[6:8], 16) / 255.0, int(tok[8:10], 16) / 255.0)
+            stack.append((rgb, base_a * inline_a))
         elif tok == "|r":
             if stack:
                 stack.pop()
@@ -135,7 +156,9 @@ def text_runs(item: dict) -> List[Tuple[str, RGB, float]]:
 
 def probe_point(item: dict) -> Tuple[float, float]:
     jh = str(item.get("justifyH", "CENTER")).upper()
+    jv = str(item.get("justifyV", "MIDDLE")).upper()
     w = float(item["w"])
+    h = float(item["h"])
     pad = min(6.0, w * 0.5)
     if jh == "LEFT":
         x = item["x"] + pad
@@ -143,7 +166,14 @@ def probe_point(item: dict) -> Tuple[float, float]:
         x = item["x"] + w - pad
     else:
         x = item["x"] + w * 0.5
-    return x, item["y"] + float(item["h"]) * 0.5
+    vpad = min(max(6.0, float(item.get("fontSize", 12)) * 0.5), h * 0.5)
+    if jv == "TOP":
+        y = item["y"] + vpad
+    elif jv == "BOTTOM":
+        y = item["y"] + h - vpad
+    else:
+        y = item["y"] + h * 0.5
+    return x, y
 
 
 def audit_scene(path: Path, sampler: Sampler, min_ratio: float) -> List[dict]:
@@ -172,15 +202,14 @@ def audit_scene(path: Path, sampler: Sampler, min_ratio: float) -> List[dict]:
             hit = layer_at(under, x, y, sampler)
             if hit and hit[1] > 0.002:
                 bg = over(bg, hit[0], hit[1])
-        item_alpha = float(item.get("alpha", 1.0))
         for text, rgb, a in text_runs(item):
-            ink = over(bg, rgb, a * item_alpha)
+            ink = over(bg, rgb, a)
             ratio = contrast(ink, bg)
             if ratio < min_ratio:
                 findings.append({
                     "scene": path.stem, "text": text[:48], "ratio": ratio,
                     "ink": "#%02x%02x%02x" % tuple(int(round(v * 255)) for v in rgb),
-                    "inkAlpha": round(a * item_alpha, 2),
+                    "inkAlpha": round(a, 2),
                     "bg": "#%02x%02x%02x" % tuple(int(round(v * 255)) for v in bg),
                     "x": round(x), "y": round(y),
                 })

@@ -2369,7 +2369,7 @@ local function runWS4ReviewRegressions()
 	check(st.active == true and st.items[2].itemID == 63002 and st.items[2].remaining == 5,
 		"WS4-R3: CartBuyer active on item 2 (63002)")
 	SE.atAH = true
-	local snDeal = { idKey = "c:63002", itemID = 63002, itemName = "Peacebloom", buyQty = 5, totalCost = 1000, mode = "gap", status = "ready" }
+	local snDeal = { idKey = "c:63002", itemID = 63002, itemName = "Peacebloom", buyQty = 5, totalCost = 1000, relistPrice = 10000, estProfit = 46500, mode = "gap", status = "ready" }
 	local sOk = SE.StartCommodityBuy(snDeal)
 	check(sOk == true and ch.GetOwner() == "sniper", "WS4-R3: Sniper acquired 'sniper' lease for commodity buy")
 	SE.OnEvent("COMMODITY_PRICE_UPDATED", 200, 1000)
@@ -11508,6 +11508,255 @@ end)()
 	_G.GetInboxInvoiceInfo = origInvInbox36
 	_G.issecretvalue = origIsSecret36
 	_G.print = origPrint36
+end)()
+
+-- 37. Phase 3 Regressions: AH-036 (UI_AHSellTab dynamic AH cut & stack profit tooltip) & AH-046 (MM Sell depth + sparkline)
+;(function()
+	local tab = ns.AHSellTab
+	local of = ns.MarketScan and ns.MarketScan.OrderFlow
+	if not (tab and of) then return end
+
+	local function stripC37(s)
+		return tostring(s or "")
+			:gsub("|c%x%x%x%x%x%x%x%x", "")
+			:gsub("|r", "")
+			:gsub("|T[^|]*UI%-GoldIcon[^|]*|t", "g")
+			:gsub("|T[^|]*UI%-SilverIcon[^|]*|t", "s")
+			:gsub("|T[^|]*UI%-CopperIcon[^|]*|t", "c")
+			:gsub("|T.-|t", "")
+	end
+	local function srgbLin37(c)
+		if c <= 0.03928 then return c / 12.92 end
+		return ((c + 0.055) / 1.055) ^ 2.4
+	end
+	local function relLum37(r, g, b)
+		return 0.2126 * srgbLin37(r) + 0.7152 * srgbLin37(g) + 0.0722 * srgbLin37(b)
+	end
+	local function contrastOverBg37(col, bg)
+		local a = col[4] or 1
+		local r = col[1] * a + bg[1] * (1 - a)
+		local g = col[2] * a + bg[2] * (1 - a)
+		local b = col[3] * a + bg[3] * (1 - a)
+		local l1 = relLum37(bg[1], bg[2], bg[3])
+		local l2 = relLum37(r, g, b)
+		if l1 < l2 then l1, l2 = l2, l1 end
+		return (l1 + 0.05) / (l2 + 0.05)
+	end
+
+	local origDynCut = ns.GetDynamicAHCut
+	local origCostBasis = ns.GetItemCostBasis
+	local origTrend7 = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+	local origTrend24 = ns.MarketScan and ns.MarketScan.GetItemTrend24h
+	local origPopupShow = _G.StaticPopup_Show
+	local origPopupHide = _G.StaticPopup_Hide
+	local origAHF = _G.AuctionHouseFrame
+	local origThemeMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+
+	_G.AuctionHouseFrame = _G.AuctionHouseFrame or { IsShown = function() return true end }
+	local origAHShown = _G.AuctionHouseFrame.IsShown
+	_G.AuctionHouseFrame.IsShown = function() return true end
+
+	tab.EnsureAttached()
+	tab.SelectTab()
+	local sl = of.GetState().stages.sell
+	local origItems, origIdx, origWarn = sl.items, sl.activeIndex, sl.warningConfirm
+
+	-- 37a. AH-036: Dynamic 15% Neutral AH cut across vendor readout, vendor tooltip, and below-vendor popup
+	local curCut = 0.05
+	ns.GetDynamicAHCut = function() return curCut end
+
+	sl.items = {
+		{
+			itemID = 98361, name = "Neutral Cut Ore", quality = 1,
+			inBags = 20, totalQty = 20, remaining = 20, postQty = 20,
+			channel = "ah", isCommodity = true, vendorSell = 200,
+			customPrice = 220, listingsScanned = true,
+			currentListings = {
+				{ price = 220, quantity = 10, containsOwnerItem = false },
+				{ price = 250, quantity = 20, containsOwnerItem = true, numOwnerItems = 20 },
+			},
+		},
+		{
+			itemID = 98362, name = "Neutral Cut Blade", quality = 3,
+			inBags = 1, totalQty = 1, remaining = 1, postQty = 1,
+			channel = "ah", isCommodity = false, itemLevel = 58, vendorSell = 500,
+			customPrice = 1000, listingsScanned = true,
+			currentListings = {
+				{ price = 1000, bidPrice = 900, quantity = 1, itemLevel = 58, containsOwnerItem = false },
+				{ price = 1200, bidPrice = 1100, quantity = 1, itemLevel = 60, containsOwnerItem = false },
+			},
+		},
+	}
+	sl.activeIndex = 1
+	sl.warningConfirm = nil
+	tab.SetSubTab("prices")
+
+	-- At 5% cut: floor(220 * 0.95) = 209 >= 200 -> NOT below vendor
+	curCut = 0.05
+	tab.Render()
+	check(tab.sellVendorRow._isBelowVendor == false,
+		"37a (AH-036): At 5% Faction AH cut, 220c buyout (209c net) >= 200c vendor is not flagged below-vendor")
+	if _G.GameTooltip and tab.sellVendorRow:GetScript("OnEnter") then
+		_G.GameTooltip:ClearLines()
+		tab.sellVendorRow:GetScript("OnEnter")(tab.sellVendorRow)
+		local vTip5 = stripC37(table.concat(_G.GameTooltip._lines or {}, "\n"))
+		check(vTip5:find("95% AH net", 1, true) ~= nil and vTip5:find("5% AH cut", 1, true) ~= nil,
+			"37a (AH-036): vendorRow tooltip dynamically reports 95% net / 5% cut at Faction AH")
+	end
+
+	-- At 15% Neutral AH cut: floor(220 * 0.85) = 187 < 200 -> flagged below vendor!
+	curCut = 0.15
+	tab.Render()
+	check(tab.sellVendorRow._isBelowVendor == true
+		and stripC37(tab.sellVendorValFs:GetText()):find("(> AH Net!)", 1, true) ~= nil,
+		"37a (AH-036): At 15% Neutral AH cut, 220c buyout (187c net) < 200c vendor highlights '(> AH Net!)'")
+	if _G.GameTooltip and tab.sellVendorRow:GetScript("OnEnter") then
+		_G.GameTooltip:ClearLines()
+		tab.sellVendorRow:GetScript("OnEnter")(tab.sellVendorRow)
+		local vTip15 = stripC37(table.concat(_G.GameTooltip._lines or {}, "\n"))
+		check(vTip15:find("85% AH net", 1, true) ~= nil and vTip15:find("15% AH cut", 1, true) ~= nil,
+			"37a (AH-036): vendorRow tooltip dynamically reports 85% net / 15% cut at Neutral AH")
+	end
+
+	-- Below-vendor popup uses dynamic 15% cut text and 187c net (13c diff), strictly 2-arg StaticPopup_Show
+	local popups37 = {}
+	_G.StaticPopup_Show = function(which, a1, a2, a3)
+		check(a3 == nil, "37a (AH-036): StaticPopup_Show passes strictly 2 format args")
+		local dlg = _G.StaticPopupDialogs and _G.StaticPopupDialogs[which]
+		popups37[#popups37 + 1] = { which = which, text = dlg and dlg.text or "", formatted = dlg and string.format(dlg.text, a1, a2) or "" }
+	end
+	_G.StaticPopup_Hide = function() end
+	sl.warningConfirm = { reason = "below_vendor", itemIndex = 1, unitPrice = 220, bidPrice = 0 }
+	tab._h.showBelowVendorPopup(of)
+	check(#popups37 == 1 and popups37[1].text:find("15%% AH cut", 1, true) ~= nil
+		and popups37[1].formatted:find("15% AH cut", 1, true) ~= nil
+		and stripC37(popups37[1].formatted):find("13c more at vendor", 1, true) ~= nil,
+		"37a (AH-036): Below-vendor StaticPopup uses dynamic 15% AH cut and 187c net / 13c vendor delta (got: " .. stripC37(popups37[1] and popups37[1].formatted or "") .. ")")
+	-- Restoring 5% cut updates popup dialog text back to 5%% AH cut
+	curCut = 0.05
+	sl.warningConfirm = { reason = "below_vendor", itemIndex = 1, unitPrice = 205, bidPrice = 0 }
+	tab._h.showBelowVendorPopup(of)
+	check(#popups37 == 2 and popups37[2].text:find("5%% AH cut", 1, true) ~= nil
+		and popups37[2].formatted:find("5% AH cut", 1, true) ~= nil,
+		"37a (AH-036): Below-vendor StaticPopup reverts to 5% AH cut at Faction AH")
+	sl.warningConfirm = nil
+
+	-- 37b. AH-036: appendSellCostTooltipLines computes Est. Total (xQ) from stack netTotal - stack cost (no 0.95c*q drift)
+	curCut = 0.05
+	sl.items[1].customPrice = 101
+	sl.items[1].postQty = 20
+	local origGetPostQty37 = of.GetSellPostQty
+	of.GetSellPostQty = function(it)
+		if it and it.itemID == 98361 then return 20, 20 end
+		return origGetPostQty37 and origGetPostQty37(it) or 1, 1
+	end
+	ns.GetItemCostBasis = function(id)
+		if id == 98361 then
+			return 95, "ledger_fifo", 100, { label = "Ledger FIFO", shortLabel = "FIFO", basisQty = 20, cut = 0.05 }
+		end
+		return origCostBasis and origCostBasis(id)
+	end
+	tab._costRefCache = nil
+	tab.Render()
+	-- Per-unit: floor(101 * 0.95) = 95 => plUnit = 0c; stack (x20): floor(20 * 101 * 0.95) - 20 * 95 = 1919 - 1900 = +19c
+	if _G.GameTooltip and tab.sellSummaryCard and tab.sellSummaryCard:GetScript("OnEnter") then
+		_G.GameTooltip:ClearLines()
+		tab.sellSummaryCard:GetScript("OnEnter")(tab.sellSummaryCard)
+		local sumTip = stripC37(table.concat(_G.GameTooltip._lines or {}, "\n"))
+		check(sumTip:find("Est. Total (x20)", 1, true) ~= nil and sumTip:find("+19c", 1, true) ~= nil,
+			"37b (AH-036): Est. Total (x20) matches stack netTotal - q*unitCost (+19c, not 20*0c=0c drift): " .. sumTip)
+	end
+	of.GetSellPostQty = origGetPostQty37
+
+	-- 37c. AH-046: MM Sell hides depth bars on non-commodities while preserving them on commodities
+	sl.activeIndex = 1
+	tab.SetSubTab("prices")
+	check(tab.sellPricesRows[1].depthBar:IsShown() == true and tab.sellPricesRows[2].depthBar:IsShown() == true,
+		"37c (AH-046): Commodity Current Prices still displays depth bars")
+	sl.activeIndex = 2
+	tab.Render()
+	check(tab.sellPricesRows[1].depthBar:IsShown() == false and tab.sellPricesRows[2].depthBar:IsShown() == false
+		and tab.sellPricesRows[1]._depthFrac == nil,
+		"37c (AH-046): Non-commodity gear hides Current Prices depth bars")
+
+	-- 37d. AH-046: MM Sell 24h fallback sparkline color aligns with t24.trendPct (even when 16-bar slice reverses)
+	local now37 = (time and time()) or 1700000000
+	local curHr37 = math.floor(now37 / 3600)
+	local pts24Rev = {}
+	for h = 19, 0, -1 do
+		local px = (h == 19) and 100 or ((h == 15) and 200 or 150)
+		pts24Rev[#pts24Rev + 1] = { h = curHr37 - h, price = px, qty = 5 }
+	end
+	ns.MarketScan.GetItemTrend7d = function() return { currentPrice = nil, points = {} } end
+	ns.MarketScan.GetItemTrend24h = function()
+		return { currentPrice = 150, trendPct = 50.0, curHour = curHr37, source = "24h", points = pts24Rev }
+	end
+	sl.activeIndex = 1
+	tab.InvalidateHistoryCache()
+	ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+	tab.SetSubTab("history")
+	local hSpark = tab.sellHistorySparkline
+	check(hSpark:IsShown() == true and hSpark._trendDir == "up"
+		and stripC37(tab.sellHistorySummaryFs:GetText()):find("24h Trend: +50.0%", 1, true) ~= nil,
+		"37d (AH-046): 24h fallback sparkline color ('up') aligns with t24.trendPct (+50.0%) despite 16-bar slice 200->150 dip")
+
+	-- 37e. AH-046: MM Sell sparkline span floor (1c/100g), barW <= 10 cap, Light contrast >= 4.5:1, and point tooltip
+	local day37 = math.floor(now37 / 86400)
+	ns.MarketScan.GetItemTrend7d = function()
+		return {
+			curDay = day37, currentPrice = 1000001, trendPct = nil, source = "7d",
+			points = {
+				{ d = day37 - 4, price = 1000000, qty = 8 },
+				{ d = day37,     price = 1000001, qty = 9 },
+			},
+		}
+	end
+	if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode("light") end
+	tab.InvalidateHistoryCache()
+	ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+	tab.Render()
+	local hb1, hb2 = hSpark.bars[1], hSpark.bars[2]
+	local _, _, _, hx1 = hb1:GetPoint(1)
+	local _, _, _, hx2 = hb2:GetPoint(1)
+	local bgLightSell = { 0.96, 0.97, 0.99 }
+	local hc1 = hb1._colorTexture
+	local hc2 = hb2._colorTexture
+	local hcr1 = hc1 and contrastOverBg37(hc1, bgLightSell) or 0
+	local hcr2 = hc2 and contrastOverBg37(hc2, bgLightSell) or 0
+	check(hb1:GetWidth() <= 10 and math.abs(hb2:GetHeight() - hb1:GetHeight()) <= 1 and (hx2 - hx1) >= 40,
+		string.format("37e (AH-046): MM Sell sparkline caps barW<=10, day-slots 2 sparse days, and applies span floor (w=%s, dx=%s, h1=%s, h2=%s)",
+			tostring(hb1:GetWidth()), tostring(hx2 - hx1), tostring(hb1:GetHeight()), tostring(hb2:GetHeight())))
+	check(hc1 and (hc1[4] or 0) >= 0.85 and hcr1 >= 4.5 and hc2 and (hc2[4] or 0) >= 0.85 and hcr2 >= 4.5,
+		string.format("37e (AH-046): MM Sell Light sparkline alpha>=0.85 & contrast>=4.5:1 (a1=%.2f cr1=%.2f, a2=%.2f cr2=%.2f)",
+			hc1 and (hc1[4] or 0) or 0, hcr1, hc2 and (hc2[4] or 0) or 0, hcr2))
+	if _G.GameTooltip and hSpark:GetScript("OnEnter") then
+		_G.GameTooltip:ClearLines()
+		hSpark:GetScript("OnEnter")(hSpark)
+		local hsTip = stripC37(table.concat(_G.GameTooltip._lines or {}, "\n"))
+		check(hsTip:find("7d Price History", 1, true) ~= nil
+			and hsTip:find("Range", 1, true) ~= nil
+			and hsTip:find("-4d", 1, true) ~= nil
+			and hsTip:find("Today", 1, true) ~= nil,
+			"37e (AH-046): MM Sell sparkline OnEnter renders point tooltip with Range and day labels")
+	end
+
+	-- Restore Section 37 environment
+	if ns.Theme and ns.Theme.SetMode then ns.Theme.SetMode(origThemeMode) end
+	ns.GetDynamicAHCut = origDynCut
+	ns.GetItemCostBasis = origCostBasis
+	if ns.MarketScan then
+		ns.MarketScan.GetItemTrend7d = origTrend7
+		ns.MarketScan.GetItemTrend24h = origTrend24
+	end
+	_G.StaticPopup_Show = origPopupShow
+	_G.StaticPopup_Hide = origPopupHide
+	if _G.AuctionHouseFrame then _G.AuctionHouseFrame.IsShown = origAHShown end
+	_G.AuctionHouseFrame = origAHF
+	sl.items, sl.activeIndex, sl.warningConfirm = origItems, origIdx, origWarn
+	tab._costRefCache = nil
+	tab.InvalidateHistoryCache()
+	tab.SetSubTab("prices")
+	tab.HideTab()
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

@@ -2180,7 +2180,8 @@ do
         local noPriceFocus = M.BuildItemFocusSeries({ itemID = 999999, name = "Unpriced Ore", gak = 0, gakSource = "manual", ahUnit = nil }, "Normal-Horde", "7d", true)
         check(noPriceFocus.gak == 0 and noPriceFocus.vsGak == nil, "Farmed-0g: Unpriced focus series retains gak=0 with vsGak=nil")
 
-        -- All-farmed 0g snapshot + ALL chart uses gak basis without div-by-0 and matches totalPL
+        -- All-farmed 0g snapshot: summary keeps totalPL == totalValue (totalPLPct == nil),
+        -- while ALL chart falls back to TWR (LIST-033b) so farmed price moves are not flattened to 0%
         local prevBasisFn = Store and Store.Basis
         if Store then Store.Basis = function() return 0, 0 end end
         local allFarmedSnap = M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "all" })
@@ -2191,9 +2192,10 @@ do
         check(pureFarmedSnap.summary.totalInvestedCost == 0
             and pureFarmedSnap.summary.totalPL == pureFarmedSnap.summary.totalValue
             and pureFarmedSnap.summary.totalPLPct == nil
-            and pureFarmedSnap.chart.returnBasisMode == "gak"
-            and pureFarmedSnap.chart.headlineProfitCopper == pureFarmedSnap.summary.totalPL,
-            "Farmed-0g: All-farmed ALL chart aligns headlineProfitCopper == summary.totalPL with 0 div-by-0")
+            and pureFarmedSnap.chart.returnBasisMode == "twr"
+            and type(pureFarmedSnap.chart.headlineReturnPct) == "number"
+            and pureFarmedSnap.chart.headlineReturnPct == pureFarmedSnap.chart.headlineReturnPct,
+            "Farmed-0g: All-farmed ALL chart uses TWR without flattening returns to 0% or div-by-0")
         M.SetManualGAK(13444, prev13444, "Normal-Horde")
         M.SetManualGAK(7077, nil, "Normal-Horde")
         if Store and prevBasisFn then Store.Basis = prevBasisFn end
@@ -2441,6 +2443,328 @@ do
             SP._Render.paintChart = origPaintChart
             app.setTab("stock_portfolio")
             SP.Layout(960, 640)
+        end
+
+        -- 18. Phase-3 P2/P3 Regressions (LIST-028, LIST-029, LIST-033, LIST-046)
+        -- 18a (LIST-028): ParseCopperInput strips thousands commas & _openGakModal pre-fills comma-free text
+        do
+            check(M.ParseCopperInput("1,500g 00s 00c") == 15000000,
+                "LIST-028: ParseCopperInput('1,500g 00s 00c') == 15000000c (no 1000x corruption, got " .. tostring(M.ParseCopperInput("1,500g 00s 00c")) .. ")")
+            check(M.ParseCopperInput("1,000,000g 00s 00c") == 10000000000,
+                "LIST-028: ParseCopperInput('1,000,000g 00s 00c') == 10000000000c")
+            check(M.ParseCopperInput("1,250,000") == 1250000,
+                "LIST-028: ParseCopperInput('1,250,000') == 1250000c")
+            check(M.ParseCopperInput("1,500.5g") == 15005000 and M.ParseCopperInput("12,5g") == 125000,
+                "LIST-028: ParseCopperInput supports thousands+dot AND single European decimal comma")
+            check(M.ParseCopperInput("1,2,3g") == nil,
+                "LIST-028: ParseCopperInput rejects malformed multi-comma '1,2,3g'")
+
+            local fakeHighRow = { itemID = 13444, name = "Major Healing Potion", quality = 1, gak = 15000000, manualGAK = 15000000, ahUnit = 20000000 }
+            view._openGakModal(fakeHighRow)
+            local prefill = view.gakModal.input:GetText()
+            check(prefill == "1500g 00s 00c" and prefill:find(",", 1, true) == nil,
+                "LIST-028: _openGakModal pre-fills 1500g without thousands comma (got " .. tostring(prefill) .. ")")
+            check(M.ParseCopperInput(prefill) == 15000000,
+                "LIST-028: Pre-filled modal text round-trips cleanly through ParseCopperInput")
+            view.gakModal:Hide()
+        end
+
+        -- 18b (LIST-029): Active 0c Store.Basis ('loot'), cross-econ ResolvePriceAndTrend24h, dynamic Neutral AH 15% cut & UI labels
+        do
+            local savedBasis = Store and Store.Basis
+            if Store then
+                Store.Basis = function(_, id)
+                    if id == 7077 then return 5, 0, "loot" end
+                    return 0, 0
+                end
+            end
+            local gLoot, srcLoot = M.ResolveGAK(7077, "Normal-Horde", {}, { [7077] = { smartAvgBuy = 99999 } })
+            check(gLoot == 0 and srcLoot == "loot",
+                string.format("LIST-029a: Active 0c Store.Basis returns 0/'loot' instead of stale smartAvgBuy (got %s/%s)", tostring(gLoot), tostring(srcLoot)))
+            if Store and savedBasis then Store.Basis = savedBasis end
+
+            -- 18b-ii: H.resolveEcon & ResolvePriceAndTrend24h check CurrentEconomyInfo().effectiveKey before DetectActiveEconomy
+            local savedDetect = ns.DetectActiveEconomy
+            local savedCurEcon = ns.CurrentEconomyInfo
+            local savedResEcon = ns.ResolveEconKey
+            local savedCanon = ns.GetCanonicalItemPrice
+            local savedMkt = ns.GetItemMarketPrice
+            local savedQueryLive = ns.QueryLiveAH
+            local savedEff = ns.GetEffectivePrice
+            local mktLeakCalls = 0
+            ns.DetectActiveEconomy = function() return "Normal-Horde" end
+            ns.CurrentEconomyInfo = function() return { effectiveKey = "Normal-Alliance" } end
+            ns.ResolveEconKey = function(ov) return (ov and ov ~= "" and ov ~= "auto") and ov or "Normal-Alliance" end
+            ns.GetCanonicalItemPrice = function() return { price = nil, isAbsent = false } end
+            ns.GetItemMarketPrice = function() mktLeakCalls = mktLeakCalls + 1; return 88888, "AllianceLeak" end
+            ns.QueryLiveAH = function() return nil end
+            ns.GetEffectivePrice = function() mktLeakCalls = mktLeakCalls + 1; return 88888 end
+            local leakedP = M.ResolvePriceAndTrend24h(13444, "Normal-Horde", FIXED_NOW, true)
+            check(leakedP == nil and mktLeakCalls == 0,
+                string.format("LIST-029b: ResolvePriceAndTrend24h does not leak selected Alliance price into physical Horde (p=%s calls=%d)", tostring(leakedP), mktLeakCalls))
+            local selectedP = M.ResolvePriceAndTrend24h(13444, "Normal-Alliance", FIXED_NOW, true)
+            check(selectedP == 88888 and mktLeakCalls == 1,
+                "LIST-029b: ResolvePriceAndTrend24h allows market fallback when econKey matches CurrentEconomyInfo().effectiveKey")
+            ns.DetectActiveEconomy = savedDetect
+            ns.CurrentEconomyInfo = savedCurEcon
+            ns.ResolveEconKey = savedResEcon
+            ns.GetCanonicalItemPrice = savedCanon
+            ns.GetItemMarketPrice = savedMkt
+            ns.QueryLiveAH = savedQueryLive
+            ns.GetEffectivePrice = savedEff
+
+            -- 18b-iii: Dynamic 15% Neutral AH cut in ComputeBreakEven, ComputePositionMetrics, BuildSnapshot, and UI feePill
+            check(M.ComputeBreakEven(10000, true, "Normal-Horde:neutral") == 11765,
+                "LIST-029c: ComputeBreakEven(10000, true, ':neutral') == 11765 (15% Neutral AH cut)")
+            local nMetrics = M.ComputePositionMetrics({
+                qty = 10, ahUnit = 10000, gak = 8000, applyAHCut = true, econKey = "Normal-Horde:neutral",
+            })
+            check(nMetrics.netValue == 85000 and nMetrics.ahFeeTotal == 15000 and nMetrics.breakEvenAH == 9412 and nMetrics.ahCutRate == 0.15,
+                string.format("LIST-029c: Neutral ComputePositionMetrics net=85000 fee=15000 be=9412 (got %s/%s/%s)",
+                    tostring(nMetrics.netValue), tostring(nMetrics.ahFeeTotal), tostring(nMetrics.breakEvenAH)))
+
+            local savedSnap = view._snapshot
+            local savedEcon = view._econ
+            view._econ = "Normal-Horde:neutral"
+            view._snapshot = {
+                econ = "Normal-Horde:neutral",
+                applyAHCut = true,
+                ahCutRate = 0.15,
+                summary = { totalValue = 85000, totalGrossValue = 100000, applyAHCut = true, ahCutRate = 0.15, openCount = 1, closedCount = 0, trackedCount = 1 },
+                insights = M.ComputePortfolioInsights({}, { totalValue = 85000, totalGrossValue = 100000, applyAHCut = true, ahCutRate = 0.15 }),
+            }
+            SP._Render.paintHero(view)
+            check(view.heroCard.feePill:GetText() == "15% Fee: ON",
+                "LIST-029c: UI hero feePill formats '15% Fee: ON' dynamically for Neutral AH (got " .. tostring(view.heroCard.feePill:GetText()) .. ")")
+            view._snapshot.summary.applyAHCut = false
+            SP._Render.paintHero(view)
+            check(view.heroCard.feePill:GetText() == "15% Fee: OFF",
+                "LIST-029c: UI hero feePill formats '15% Fee: OFF' dynamically when cut disabled")
+            view._snapshot = savedSnap
+            view._econ = savedEcon
+            SP._Render.paintHero(view)
+        end
+
+        -- 18c (LIST-033): Ledger stock-delta replay + un-clamped reverse qty, GAK-only stepProfitCopper, absent Focus currentPrice, local DayKey total series, h7<curDay & ResolveDowHour, snap.now forwarding
+        do
+            local savedIter = Store and Store.IterDays
+            local savedLoot = Store and Store.db and Store.db.loot
+            local curDay = math.floor(FIXED_NOW / 86400)
+            local d1 = (curDay - 2) * 86400 + 3600
+            local d2 = (curDay - 1) * 86400 + 3600
+            local d3 = curDay * 86400 + 3600
+            local d2Key = (Store and Store.DayKey and Store.DayKey(d2)) or os.date("%Y-%m-%d", d2)
+            local replayRows = {
+                -- Item 9001: curQty = 5; day3 bought 10 (+10), day2 sold 8 (-8) -> un-clamped day1 = 3 (clamped bug gave 8!)
+                { time = d3, type = "AH_BUY", itemID = 9001, qty = 10, econ = "Normal-Horde" },
+                { time = d2, type = "AH_SELL", itemID = 9001, qty = 8, econ = "Normal-Horde" },
+                -- Item 9002: CRAFT reagent consumption (-4) + DESTROY output (+3) + WRIT_TURNIN req (-2) + CRATE_TURNIN bundle (-1) + MAIL_ITEM external in (+6) + serviceExpensed CRAFT output skipped
+                { time = d3, type = "CRAFT", itemID = 9999, qty = 1, econ = "Normal-Horde", extra = { reagentInputs = "9002:4" } },
+                { time = d3, type = "CRAFT", itemID = 9002, qty = 5, econ = "Normal-Horde", extra = { serviceExpensed = true } },
+                { time = d3, type = "DESTROY", itemID = 8888, qty = 1, econ = "Normal-Horde", extra = { outputs = "9002:3:100" } },
+                { time = d3, type = "WRIT_TURNIN", itemID = 8887, qty = 1, econ = "Normal-Horde", extra = { reqItemID = 9002, reqQty = 2 } },
+                { time = d3, type = "CRATE_TURNIN", itemID = 8886, qty = 1, econ = "Normal-Horde", extra = { bundleInputs = "9002:1" } },
+                { time = d3, type = "MAIL_ITEM", itemID = 9002, qty = 6, econ = "Normal-Horde", extra = { direction = "in" } },
+            }
+            if Store then
+                Store.IterDays = function(_, _, cb) cb("d", replayRows) end
+                if Store.db then
+                    Store.db.loot = {
+                        [d2Key] = {
+                            ["Normal-Horde-Forever-Tester"] = { ["9002|0"] = 2 },
+                            ["Normal-Alliance-Forever-Other"] = { ["9002|0"] = 99 },
+                        },
+                    }
+                end
+            end
+            M.Invalidate("Normal-Horde")
+            local sv = M.BuildPortfolioValueSeries({
+                { itemID = 9001, qty = 5, ahUnit = 10000, netValue = 47500, grossValue = 50000 },
+                { itemID = 9002, qty = 10, ahUnit = 10000, netValue = 95000, grossValue = 100000 },
+            }, "7d", "Normal-Horde", "stocks", false, FIXED_NOW)
+            -- Day 7 (step 7, curDay): item 9001 qty=5 (d=+10 -> raw step6=-5 -> q=0; step6 d=-8 -> raw step5=3 -> q=3)
+            -- Item 9002: curQty=10, step7 d = -4 + 3 - 2 - 1 + 6 = +2 -> step6 qty=8; step6 DB.loot +2 -> step5 qty=6
+            -- Combined gross at step 5 (curDay-2): (3 + 6) * 10000 = 90000
+            local pStep5 = sv.points[5]
+            local pStep6 = sv.points[6]
+            check(pStep6 and pStep6.grossValue == 80000 and pStep5 and pStep5.grossValue == 90000,
+                string.format("LIST-033a: Un-clamped reverse qty + real ledger/DB.loot replay yields step6=80000 & step5=90000 (got %s / %s)",
+                    tostring(pStep6 and pStep6.grossValue), tostring(pStep5 and pStep5.grossValue)))
+            if Store then
+                Store.IterDays = savedIter
+                if Store.db then Store.db.loot = savedLoot end
+            end
+            M.Invalidate("Normal-Horde")
+
+            -- 18c-ii (LIST-033b): ALL GAK stepProfitCopper excludes uncosted holding; all-farmed uses TWR with non-zero price return
+            local savedHist7d = ns.Pricing and ns.Pricing.GetItemSnapshotHist7d
+            if ns.Pricing then
+                ns.Pricing.GetItemSnapshotHist7d = function(id)
+                    if id == 9101 then
+                        return { prices = { [curDay - 2] = 10000, [curDay - 1] = 10000 } } -- flat GAK holding
+                    elseif id == 9102 then
+                        return { prices = { [curDay - 2] = 10000, [curDay - 1] = 20000 } } -- volatile uncosted holding
+                    end
+                    return nil
+                end
+            end
+            M.Invalidate("Normal-Horde")
+            local mixRet = M.BuildReturnSeries({
+                { itemID = 9101, qty = 10, ahUnit = 10000, gak = 8000, investedCost = 80000, netValue = 95000, grossValue = 100000 },
+                { itemID = 9102, qty = 10, ahUnit = 20000, gak = nil, investedCost = nil, netValue = 190000, grossValue = 200000 },
+            }, "all", "Normal-Horde", true, FIXED_NOW)
+            check(mixRet.returnBasisMode == "gak" and mixRet.points[#mixRet.points - 1].stepProfitCopper == 0,
+                "LIST-033b: ALL GAK stepProfitCopper tracks GAK-covered holdings only (got " .. tostring(mixRet.points[#mixRet.points - 1].stepProfitCopper) .. ")")
+            local farmedOnlyRet = M.BuildReturnSeries({
+                { itemID = 9102, qty = 10, ahUnit = 20000, gak = 0, investedCost = 0, netValue = 190000, grossValue = 200000 },
+            }, "all", "Normal-Horde", true, FIXED_NOW)
+            check(farmedOnlyRet.returnBasisMode == "twr" and farmedOnlyRet.headlineReturnPct > 50,
+                string.format("LIST-033b: All-farmed (totalGakCost==0) falls back to TWR preserving +100%% price return (mode=%s pct=%.1f)",
+                    tostring(farmedOnlyRet.returnBasisMode), tonumber(farmedOnlyRet.headlineReturnPct) or 0))
+
+            -- 18c-iii (LIST-033c & 033e): Absent live AH Focus returns currentPrice=nil, skips re-query for resolved rows, ignores h7.prices[curDay], uses ResolveDowHour
+            local savedResolveDow = ns.Pricing and ns.Pricing.ResolveDowHour
+            local savedHeatStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+            local dowHourCalls = 0
+            if ns.Pricing then
+                ns.Pricing.GetItemSnapshotHist7d = function(id)
+                    if id == 9103 then
+                        return { prices = { [curDay - 1] = 15000, [curDay] = 99999 } }
+                    end
+                    return nil
+                end
+                ns.Pricing.GetItemHeatStrip24h = function(id)
+                    if id == 9103 then
+                        return { hourly = { [11] = 14000, [12] = 15000 }, tz = "America/New_York" }
+                    end
+                    return savedHeatStrip and savedHeatStrip(id) or nil
+                end
+                ns.Pricing.ResolveDowHour = function(ts, spec)
+                    dowHourCalls = dowHourCalls + 1
+                    if savedResolveDow then return savedResolveDow(ts, spec) end
+                    return 1, 12
+                end
+            end
+            M.Invalidate("Normal-Horde")
+            local absentFocus = M.BuildItemFocusSeries({
+                itemID = 9103, name = "Absent Item", ahUnit = nil, _priceResolved = true, gak = 10000, gakSource = "manual",
+            }, "Normal-Horde", "7d", true, FIXED_NOW)
+            check(#absentFocus.points == 7 and absentFocus.currentPrice == nil and absentFocus.netCurrentPrice == nil
+                and absentFocus.vsBreakEven == nil and absentFocus.vsGak == nil
+                and absentFocus.points[7].price == 15000,
+                string.format("LIST-033c/e: Absent Focus keeps currentPrice/vs* nil AND ignores h7.prices[curDay] (cur=%s p7=%s)",
+                    tostring(absentFocus.currentPrice), tostring(absentFocus.points[7] and absentFocus.points[7].price)))
+            check(dowHourCalls >= 1, "LIST-033e: collectItemPriceHistory resolves strip hour via Pricing.ResolveDowHour")
+            if ns.Pricing then
+                ns.Pricing.GetItemSnapshotHist7d = savedHist7d
+                ns.Pricing.GetItemHeatStrip24h = savedHeatStrip
+                ns.Pricing.ResolveDowHour = savedResolveDow
+            end
+
+            -- 18c-iv (LIST-033d): BuildPortfolioValueSeries('total') anchors bounds & rangeLabel to local Store.DayKey
+            local savedPortSeries = Model and Model.PortfolioSeries
+            local savedDayKey = Store and Store.DayKey
+            if Model and Store then
+                -- Simulate UTC-5 timezone where local date is 1 day behind UTC date of FIXED_NOW
+                local utcMinusOne = os.date("!%Y-%m-%d", FIXED_NOW - 86400)
+                local utcMinusTwo = os.date("!%Y-%m-%d", FIXED_NOW - 2 * 86400)
+                Store.DayKey = function(ts)
+                    return os.date("!%Y-%m-%d", (ts or FIXED_NOW) - 86400)
+                end
+                Model.PortfolioSeries = function()
+                    return {
+                        latestTotal = 500000, latestGold = 500000, latestItems = 0, latestListed = 0,
+                        series = {
+                            { day = utcMinusTwo, total = 300000, gold = 300000, items = 0, listed = 0 },
+                            { day = utcMinusOne, total = 500000, gold = 500000, items = 0, listed = 0 },
+                        },
+                        intraday = {},
+                    }
+                end
+                local totSeries = M.BuildPortfolioValueSeries({}, "7d", "Normal-Horde", "total", true, FIXED_NOW)
+                local lastPt = totSeries.points[#totSeries.points]
+                local prevPt = totSeries.points[#totSeries.points - 1]
+                check(lastPt and lastPt.rangeLabel == utcMinusOne and prevPt and prevPt.rangeLabel == utcMinusTwo and prevPt.value == 300000,
+                    string.format("LIST-033d: Total Value series anchors to local Store.DayKey (last=%s prev=%s val=%s)",
+                        tostring(lastPt and lastPt.rangeLabel), tostring(prevPt and prevPt.rangeLabel), tostring(prevPt and prevPt.value)))
+                Model.PortfolioSeries = savedPortSeries
+                Store.DayKey = savedDayKey
+            end
+
+            -- 18c-v (LIST-033f): paintInsightFocus forwards snap.now to BuildItemFocusSeries
+            local origFocusFn = M.BuildItemFocusSeries
+            local capturedNowArg = nil
+            M.BuildItemFocusSeries = function(r, e, tf, c, nowArg)
+                capturedNowArg = nowArg
+                return origFocusFn(r, e, tf, c, nowArg)
+            end
+            view._focusSeries = nil
+            SP._Render.paintInsightFocus(view, view._snapshot.rows[1])
+            check(capturedNowArg == view._snapshot.now and capturedNowArg ~= nil,
+                "LIST-033f: paintInsightFocus forwards snap.now into M.BuildItemFocusSeries (got " .. tostring(capturedNowArg) .. ")")
+            M.BuildItemFocusSeries = origFocusFn
+        end
+
+        -- 18d (LIST-046): Focus net breakEvenAH split & red below-BE area tint, 90-point curve/hits parity, clean right Y-axis anchor
+        do
+            -- 18d-i: Price 10200c is above gross GAK (10000c) but below 5% net breakEvenAH (10527c) -> RED curve, RED area fill, RED hover dot, preserving 'Cost 1g' tag
+            local savedFocus = M.BuildItemFocusSeries
+            local testPts = {}
+            for i = 1, 90 do
+                testPts[i] = { index = i, ts = FIXED_NOW - (90 - i) * 86400, label = "D" .. tostring(i), rangeLabel = "D" .. tostring(i), price = 10200, value = 10200 }
+            end
+            M.BuildItemFocusSeries = function()
+                return {
+                    itemID = 13444, name = "BreakEven Test", timeframe = "all", applyAHCut = true, ahCutRate = 0.05,
+                    points = testPts, hasHistory = true, currentPrice = 10200, netCurrentPrice = 9690,
+                    startPrice = 10200, priceDelta = 0, priceDeltaPct = 0,
+                    gak = 10000, gakSource = "manual", breakEvenAH = 10527, refThreshold = 10000,
+                    vsBreakEven = -327, vsBreakEvenPct = -3.1, vsGak = -310, vsGakPct = -3.1,
+                    minPrice = 10200, maxPrice = 10200,
+                }
+            end
+            view._focusTimeframe = "all"
+            view._focusSeries = nil
+            SP._Render.paintInsightFocus(view, { itemID = 13444, name = "BreakEven Test", quality = 1, gak = 10000, ahUnit = 10200 })
+            local fPlot = view.insightCard.focusPlot
+            local pal = SP._H.getPalette()
+            local lossCol = pal.accentRed or { 0.95, 0.35, 0.35, 1 }
+            check(fPlot.beTagFs:GetText() == "Cost 1g",
+                "LIST-046a: Focus beTagFs preserves 'Cost 1g' label (got " .. tostring(fPlot.beTagFs:GetText()) .. ")")
+            check(fPlot.fillStrips[1] and fPlot.fillStrips[1]:IsShown() and fPlot.fillStrips[1]._isPos == false,
+                "LIST-046a: Below-breakEvenAH Focus curve tints floor area fill negative (red) instead of green")
+            check(fPlot.hits[1] and fPlot.hits[1]._col == lossCol and fPlot.hits[90] and fPlot.hits[90]:IsShown() and fPlot.hits[90]._pt == testPts[90],
+                "LIST-046a/b: Focus hover hits color red below breakEvenAH and cover all 90 'all' points 1-to-1")
+            M.BuildItemFocusSeries = savedFocus
+            view._focusTimeframe = "7d"
+            view._focusSeries = nil
+
+            -- 18d-ii: Main chart 90-point 'all' curve/hits parity & right Y-axis single anchor (no card RIGHT y=0 conflict)
+            local savedSnap = view._snapshot
+            local pts90 = {}
+            for i = 1, 90 do
+                local v = (i % 2 == 0) and 5 or -5
+                pts90[i] = { index = i, ts = FIXED_NOW - (90 - i) * 86400, label = "D" .. tostring(i), rangeLabel = "D" .. tostring(i), returnPct = v, stepReturnDelta = v, profitCopper = v * 100, stepProfitCopper = v * 100, value = 100000 }
+            end
+            view._snapshot = {
+                econ = "Normal-Horde", applyAHCut = true, ahCutRate = 0.05, timeframe = "all", chartMode = "return", valueScope = "total",
+                rows = savedSnap.rows, openRows = savedSnap.openRows, summary = savedSnap.summary, insights = savedSnap.insights,
+                chart = {
+                    timeframe = "all", chartMode = "return",
+                    returnSeries = { mode = "return", timeframe = "all", points = pts90, hasHistory = true, returnBasisMode = "twr", headlineReturnPct = 5, headlineProfitCopper = 500, minRet = -5, maxRet = 5, maxAbsBarRet = 5 },
+                    points = pts90, hasHistory = true,
+                },
+            }
+            SP._Render.paintChart(view)
+            local mPlot = view.chartCard.plot
+            check(mPlot.hits[90] and mPlot.hits[90]:IsShown() and mPlot.hits[90]._pt == pts90[90],
+                "LIST-046b: Main chart covers all 90 daily 'all' points with 1-to-1 hover hits")
+            local yl1 = view.chartCard.yTickLabels[1]
+            local numPts = yl1 and yl1.GetNumPoints and yl1:GetNumPoints() or (yl1 and yl1._points and #yl1._points or 0)
+            check(numPts == 1,
+                "LIST-046c: Right Y-axis tick label uses single vertical anchor (no conflicting card RIGHT y=0, got " .. tostring(numPts) .. " points)")
+            view._snapshot = savedSnap
+            SP.Refresh(view._ctx)
         end
     end
 end

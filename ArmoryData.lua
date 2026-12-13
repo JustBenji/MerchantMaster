@@ -13593,7 +13593,8 @@ local STAT_ID_TO_KEY = {
 	[3] = "agi", [4] = "str", [5] = "int", [6] = "spi", [7] = "sta",
 	[12] = "def", [13] = "dodge", [14] = "parry", [15] = "block",
 	[31] = "hit", [32] = "crit", [36] = "haste", [37] = "expertise", [38] = "ap", [39] = "rap",
-	[43] = "mp5", [45] = "sp", [47] = "spPen",
+	[43] = "mp5", [45] = "sp", [46] = "hp5", [47] = "spPen",
+	[51] = "fireRes", [52] = "frostRes", [54] = "shadowRes", [55] = "natureRes", [56] = "arcaneRes",
 	[84] = "holy", [85] = "fire", [86] = "nature", [87] = "frost", [88] = "shadow", [89] = "arcane",
 	[127] = "undeadAp", [128] = "undeadAp", [135] = "undeadSp", [136] = "undeadSp",
 }
@@ -13603,7 +13604,8 @@ local ZERO_STATS = {
 	int = 0, sta = 0, spi = 0, str = 0, agi = 0,
 	hit = 0, crit = 0, haste = 0, expertise = 0, ap = 0, rap = 0,
 	def = 0, dodge = 0, parry = 0, block = 0,
-	mp5 = 0, spPen = 0, undeadSp = 0, undeadAp = 0, dps = 0, wandDps = 0,
+	mp5 = 0, hp5 = 0, spPen = 0, undeadSp = 0, undeadAp = 0, dps = 0, wandDps = 0,
+	fireRes = 0, frostRes = 0, shadowRes = 0, natureRes = 0, arcaneRes = 0,
 }
 local STATS_MT = { __index = ZERO_STATS }
 local EMPTY_STATS = setmetatable({}, {
@@ -13626,11 +13628,11 @@ local WEAPON_EQUIPLOCS = {
 local FALLBACK_SUBCLASSES = {
 	INVTYPE_SHIELD = { 6 },
 	INVTYPE_2HWEAPON = { 1, 5, 6, 8, 10 },
-	INVTYPE_WEAPON = { 0, 1, 4, 5, 6, 7, 8, 10, 13, 15 },
+	INVTYPE_WEAPON = { 0, 4, 7, 13, 15 },
 	INVTYPE_WEAPONMAINHAND = { 0, 4, 7, 13, 15 },
 	INVTYPE_WEAPONOFFHAND = { 0, 4, 7, 13, 15 },
 	INVTYPE_RANGED = { 2, 3, 18 },
-	INVTYPE_RANGEDRIGHT = { 2, 3, 18 },
+	INVTYPE_RANGEDRIGHT = { 3, 18, 19 },
 }
 
 local pairs = pairs
@@ -14561,11 +14563,18 @@ local function enchantMatchesSlot(e, inv, targetClass, subNum, fallbackSubs)
 			slotOK = hasBit(e.invTypeMask, inv)
 		end
 		if slotOK and subNum ~= nil and e.subClassMask > 0 then
-			slotOK = hasBit(e.subClassMask, subNum)
+			if inv == 16 and subNum == 5 then
+				slotOK = hasBit(e.subClassMask, 5) or hasBit(e.subClassMask, 1) or hasBit(e.subClassMask, 0)
+			else
+				slotOK = hasBit(e.subClassMask, subNum)
+			end
 		end
 		return slotOK
 	elseif e.subClassMask > 0 then
 		if subNum ~= nil then
+			if inv == 16 and subNum == 5 then
+				return hasBit(e.subClassMask, 1)
+			end
 			return hasBit(e.subClassMask, subNum)
 		elseif fallbackSubs then
 			for j = 1, #fallbackSubs do

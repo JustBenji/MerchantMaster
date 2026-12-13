@@ -193,6 +193,12 @@ do
 	local lv = ns.MarketScan.GetLocalVelocity(13511, econ)
 	check(lv ~= nil and lv.scanPairs == 2 and type(lv.spanHours) == "number" and lv.spanHours > 1.8,
 		"MarketScan.GetLocalVelocity exposes spanHours=" .. tostring(lv and lv.spanHours))
+	-- CORE-053: explicit nowOverride 3rd param evaluates 72h history window against historical timestamp
+	local lvFutureWall = ns.MarketScan.GetLocalVelocity(13511, econ, curNow + 5 * 86400)
+	local lvExplicitNow = ns.MarketScan.GetLocalVelocity(13511, econ, curNow)
+	check(lvFutureWall ~= nil and lvFutureWall.scanPairs == 0
+		and lvExplicitNow ~= nil and lvExplicitNow.scanPairs == 2 and lvExplicitNow.clearsPerDay == lv.clearsPerDay,
+		"CORE-053: MarketScan.GetLocalVelocity honors 3rd param nowOverride")
 
 	local mdFresh = ns.GetMultiSourceDemand(13511, econ)
 	check(mdFresh ~= nil and mdFresh.sourceKey == "snapshot" and mdFresh.displaySourceKey == "snapshot",
@@ -699,7 +705,7 @@ do
 	env.clearSyntheticSnapshots()
 	curNow = baseNow
 	local noVelEcon = "PvP-Alliance"
-	local flipDepth = "16203:" .. encB32(80000) .. "," .. encB32(10) .. "|" .. encB32(120000) .. "," .. encB32(30)
+	local flipDepth = "16203:" .. encB32(80000) .. "," .. encB32(8) .. "|" .. encB32(120000) .. "," .. encB32(32)
 	env.loadSyntheticSnapshots({
 		econ = noVelEcon,
 		updatedAt = curNow - 600,

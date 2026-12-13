@@ -326,10 +326,11 @@ function H.asset(key, fallbackFile)
 end
 
 function H.formatThousandsInt(n)
-    local rounded = floor((H.safeNum(n, 0) or 0) + 0.5)
-    local s = tostring(abs(rounded))
+    local v = H.safeNum(n, 0) or 0
+    local av = floor(abs(v) + 0.5)
+    local s = tostring(av)
     local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-    return (rounded < 0) and ("-" .. out) or out
+    return (v < 0 and av > 0) and ("-" .. out) or out
 end
 
 function H.formatCopper(copper, signed, marketDir)
@@ -338,51 +339,68 @@ function H.formatCopper(copper, signed, marketDir)
         and type(T.FormatCurrency) == "function" then
         return T.FormatCurrency(copper, { section = "overview_goblintv", signed = signed, marketDir = marketDir })
     end
-    local Brief = ns.DashboardBrief
-    if Brief and type(Brief.FormatCopper) == "function" then
-        return Brief.FormatCopper(copper, signed, "overview_goblintv", marketDir)
-    end
     local v = H.safeNum(copper, 0) or 0
-    local neg = v < 0
     local av = floor(abs(v) + 0.5)
-    local g = floor(av / 10000)
-    local s = floor((av % 10000) / 100)
-    local c = av % 100
+    local neg = (v < 0 and av > 0)
     local pfx = neg and "-" or ((signed and av > 0) and "+" or "")
-    if g >= 1000 then return format("%s%sg", pfx, H.formatThousandsInt(g)) end
-    if g > 0 then
-        return (s > 0) and format("%s%dg %ds", pfx, g, s) or format("%s%dg", pfx, g)
+    if av >= 10000000 then
+        local rg = floor(av / 10000 + 0.5)
+        return format("%s%sg", pfx, H.formatThousandsInt(rg))
+    elseif av >= 10000 then
+        local totS = floor(av / 100 + 0.5)
+        local rg = floor(totS / 100)
+        local rs = totS % 100
+        if rg >= 1000 then
+            local rg2 = floor(av / 10000 + 0.5)
+            return format("%s%sg", pfx, H.formatThousandsInt(rg2))
+        end
+        return (rs > 0) and format("%s%dg %ds", pfx, rg, rs) or format("%s%dg", pfx, rg)
+    elseif av >= 1000 then
+        local totS = floor(av / 100 + 0.5)
+        if totS >= 100 then
+            return format("%s1g", pfx)
+        end
+        return format("%s%ds", pfx, totS)
+    elseif av >= 100 then
+        local s = floor(av / 100)
+        local c = av % 100
+        return (c > 0) and format("%s%ds %dc", pfx, s, c) or format("%s%ds", pfx, s)
     end
-    if s > 0 then
-        return (c > 0 and s < 10) and format("%s%ds %dc", pfx, s, c) or format("%s%ds", pfx, s)
-    end
-    return format("%s%dc", pfx, c)
+    return format("%s%dc", pfx, av)
 end
 
 function H.formatAxisCopper(copper, signed)
     local v = H.safeNum(copper, 0) or 0
-    local neg = v < 0
     local av = floor(abs(v) + 0.5)
-    local g = av / 10000
+    local neg = (v < 0 and av > 0)
     local pfx = neg and "-" or ((signed and av > 0) and "+" or "")
-    if g >= 1000000 then
-        local mStr = (g < 10000000) and format("%.1f", g / 1000000):gsub("%.0$", "") or tostring(floor(g / 1000000 + 0.5))
+    local g = av / 10000
+    if g >= 999500 then
+        local mStr = (g < 9950000) and format("%.1f", g / 1000000):gsub("%.0$", "") or tostring(floor(g / 1000000 + 0.5))
         return pfx .. mStr .. "M g"
-    elseif g >= 10000 then
-        local kStr = (g < 100000) and format("%.1f", g / 1000):gsub("%.0$", "") or tostring(floor(g / 1000 + 0.5))
+    elseif g >= 9999.5 then
+        local kStr = (g < 99950) and format("%.1f", g / 1000):gsub("%.0$", "") or tostring(floor(g / 1000 + 0.5))
         return pfx .. kStr .. "k g"
-    elseif g >= 1000 then
+    elseif av >= 10000000 then
         return pfx .. H.formatThousandsInt(floor(g + 0.5)) .. "g"
-    end
-    local gi = floor(av / 10000)
-    local si = floor((av % 10000) / 100)
-    local ci = av % 100
-    if gi > 0 then
+    elseif av >= 10000 then
+        local totS = floor(av / 100 + 0.5)
+        local gi = floor(totS / 100)
+        local si = totS % 100
+        if gi >= 1000 then
+            return pfx .. H.formatThousandsInt(floor(g + 0.5)) .. "g"
+        end
         return (si > 0) and format("%s%dg %ds", pfx, gi, si) or format("%s%dg", pfx, gi)
-    elseif si > 0 then
-        return (ci > 0 and si < 10) and format("%s%ds %dc", pfx, si, ci) or format("%s%ds", pfx, si)
+    elseif av >= 1000 then
+        local totS = floor(av / 100 + 0.5)
+        if totS >= 100 then return format("%s1g", pfx) end
+        return format("%s%ds", pfx, totS)
+    elseif av >= 100 then
+        local si = floor(av / 100)
+        local ci = av % 100
+        return (ci > 0) and format("%s%ds %dc", pfx, si, ci) or format("%s%ds", pfx, si)
     end
-    return format("%s%dc", pfx, ci)
+    return format("%s%dc", pfx, av)
 end
 
 local gradColA, gradColB, gradColorFactory
@@ -480,6 +498,8 @@ H._rawPts = {}
 H._rawPtsPool = {}
 H._rawPts2 = {}
 H._rawPts2Pool = {}
+H._xCoords = {}
+H._tVals = {}
 H._chartThemeCache = {}
 
 function H.putScratchPt(buf, pool, idx, x, y, v)
@@ -1168,8 +1188,10 @@ end
 function H.formatPct(pct)
     local n = H.safeNum(pct, nil)
     if n == nil then return "0.0%" end
-    if n > 0 then return format("+%.1f%%", n) end
-    return format("%.1f%%", n)
+    local r = floor(abs(n) * 10 + 0.5)
+    if r == 0 then return "0.0%" end
+    if n > 0 then return format("+%.1f%%", r / 10) end
+    return format("-%.1f%%", r / 10)
 end
 
 function H.deltaColor(val, pal, neutralKey)
@@ -1441,18 +1463,152 @@ function H.getChartTheme(pal)
     return ct
 end
 
-function H.getPricingSigSuffix()
+function H.getPricingSigSuffix(econKey)
     local dbRef = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
     local cutFlag = (dbRef and not H.isSecret(dbRef.applyAHCut) and dbRef.applyAHCut == false) and "0" or "1"
     local rawSub = dbRef and dbRef.subCraftMode
     local subFlag = (not H.isSecret(rawSub) and type(rawSub) == "string" and rawSub ~= "") and rawSub or "smart"
+    local Model = ns.DashboardBloombergModel
     local dynCut = 0.05
-    if type(ns.GetDynamicAHCut) == "function" then
-        local okDC, dc = pcall(ns.GetDynamicAHCut)
+    if Model and type(Model.GetAHCutSettings) == "function" then
+        local _, cutRate = Model.GetAHCutSettings(econKey)
+        if cutRate ~= nil then dynCut = cutRate end
+    elseif type(ns.GetDynamicAHCut) == "function" then
+        local okDC, dc = pcall(ns.GetDynamicAHCut, econKey)
         local ndc = okDC and H.safeNum(dc, nil) or nil
         if ndc ~= nil then dynCut = ndc end
     end
     return format("%s|%s|%.4f", cutFlag, subFlag, dynCut)
+end
+
+function H.parseDayKeyNum(dk)
+    if H.isSecret(dk) or type(dk) ~= "string" then return nil end
+    local Store = ns.Analytics and ns.Analytics.Store
+    if Store and type(Store.DayKeyToDayNum) == "function" then
+        local ok, dn = pcall(Store.DayKeyToDayNum, dk)
+        local ndn = ok and H.safeNum(dn, nil) or nil
+        if ndn ~= nil then return floor(ndn) end
+    end
+    local ys, ms, ds = dk:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    local y, m, d = tonumber(ys), tonumber(ms), tonumber(ds)
+    if not (y and m and d) or m < 1 or m > 12 or d < 1 or d > 31 then return nil end
+    if m <= 2 then y = y - 1 end
+    local era = floor(y / 400)
+    local yoe = y - era * 400
+    local mp = m + (m > 2 and -3 or 9)
+    local doy = floor((153 * mp + 2) / 5) + d - 1
+    local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+end
+
+function H.computeTimeCoords(pts, x0, spanW, slotCentered, outBuf)
+    local out = type(outBuf) == "table" and outBuf or H._xCoords
+    local n = type(pts) == "table" and #pts or 0
+    if n <= 0 then
+        H.trimScratchBuf(out, 0)
+        return out, false, nil
+    end
+    if n == 1 then
+        out[1] = x0 + floor(spanW * 0.5 + 0.5)
+        H.trimScratchBuf(out, 1)
+        return out, false, spanW
+    end
+    local tVals = H._tVals
+    local mode = nil
+    local allD, allH, allTs, allDay = true, true, true, true
+    for i = 1, n do
+        local pt = pts[i]
+        if type(pt) ~= "table" then
+            allD, allH, allTs, allDay = false, false, false, false
+            break
+        end
+        if allD and H.safeNum(pt.d, nil) == nil then allD = false end
+        if allH and H.safeNum(pt.h, nil) == nil then allH = false end
+        local ts = allTs and H.safeNum(pt.ts, nil) or nil
+        if allTs and (not ts or ts <= 0) then allTs = false end
+        if allDay and H.parseDayKeyNum(pt.day) == nil then allDay = false end
+    end
+    if allD then mode = "d"
+    elseif allH then mode = "h"
+    elseif allTs then mode = "ts"
+    elseif allDay then mode = "day"
+    end
+
+    local useTime = false
+    local tMin, tMax = nil, nil
+    if mode then
+        for i = 1, n do
+            local pt = pts[i]
+            local tv
+            if mode == "d" then tv = H.safeNum(pt.d, 0)
+            elseif mode == "h" then tv = H.safeNum(pt.h, 0)
+            elseif mode == "ts" then tv = H.safeNum(pt.ts, 0)
+            else tv = H.parseDayKeyNum(pt.day) or 0
+            end
+            tVals[i] = tv
+            if tMin == nil or tv < tMin then tMin = tv end
+            if tMax == nil or tv > tMax then tMax = tv end
+        end
+        if tMin ~= nil and tMax ~= nil and tMax > tMin then
+            useTime = true
+        end
+    end
+
+    local slotW = spanW / n
+    local inset = slotCentered and (slotW * 0.5) or 0
+    local usable = slotCentered and max(0, spanW - 2 * inset) or spanW
+    local tSpan = useTime and (tMax - tMin) or 1
+    local minDx = nil
+    for i = 1, n do
+        local frac = useTime and ((tVals[i] - tMin) / tSpan) or ((i - 1) / (n - 1))
+        local cx
+        if slotCentered then
+            cx = x0 + floor(inset + frac * usable + 0.5)
+        else
+            cx = x0 + floor(frac * spanW + 0.5)
+        end
+        out[i] = cx
+        if i > 1 then
+            local dx = cx - out[i - 1]
+            if dx > 0 and (minDx == nil or dx < minDx) then
+                minDx = dx
+            end
+        end
+    end
+    H.trimScratchBuf(out, n)
+    return out, useTime, minDx
+end
+
+function H.findIntradayMidnightSplitX(pts, st, sw)
+    local pn = type(pts) == "table" and #pts or 0
+    if pn < 2 then return nil end
+    local isIntraday = (type(st) == "table" and st._rangeKey == "24h")
+        or (type(pts[1]) == "table" and pts[1].h ~= nil and pts[1].d == nil)
+    if not isIntraday then return nil end
+    local pFirst, pLast = pts[1], pts[pn]
+    local tFirst = H.safeNum(pFirst.ts, nil) or (H.safeNum(pFirst.h, nil) and pFirst.h * 3600) or nil
+    local tLast = H.safeNum(pLast.ts, nil) or (H.safeNum(pLast.h, nil) and pLast.h * 3600) or nil
+    if not (tFirst and tLast and tLast > tFirst) then return nil end
+    local dateFn = (type(_G.date) == "function" and _G.date) or (os and type(os.date) == "function" and os.date) or nil
+    local midTs = nil
+    if dateFn then
+        local ok, lt = pcall(dateFn, "*t", tLast)
+        if ok and type(lt) == "table" and not H.isSecret(lt) then
+            local hr = H.safeNum(lt.hour, nil)
+            local mn = H.safeNum(lt.min, nil)
+            local sc = H.safeNum(lt.sec, nil)
+            if hr and mn and sc then
+                midTs = tLast - (floor(hr) * 3600 + floor(mn) * 60 + floor(sc))
+            end
+        end
+    end
+    if not midTs then
+        midTs = floor(tLast / 86400) * 86400
+    end
+    if not (midTs > tFirst and midTs < tLast) then return nil end
+    local splitX = floor(((midTs - tFirst) / (tLast - tFirst)) * sw + 0.5)
+    if splitX < 6 or splitX > sw - 6 then return nil end
+    return splitX
 end
 
 function H.drawLuminousAreaSeries(opts)
@@ -1756,10 +1912,10 @@ function H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
     lo, hi = min(lo, baseV), max(hi, baseV)
     local span = max(1, hi - lo)
     local by = H.clamp(2 + floor(((baseV - lo) / span) * (sh - 4) + 0.5), 2, sh - 2)
-    local splitX = floor(sw * 0.52)
+    local splitX = H.findIntradayMidnightSplitX(pts, st, sw)
 
-    -- Vertical dashed session divider
-    if tile.vDivDots then
+    -- Vertical dashed session divider ONLY on 24h intraday series crossing midnight
+    if splitX ~= nil and tile.vDivDots then
         local vDivCol = isLight and STUDIO_PAL.sparkVDivLight or STUDIO_PAL.sparkVDivDark
         local stepY = (sh - 4) / C.MAX_RAIL_VDIV
         local dotH = max(2, floor(stepY * 0.52))
@@ -1775,25 +1931,27 @@ function H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
         end
     end
 
-    -- Horizontal dotted baseline on right session half [splitX + 2, sw]
-    local rightW = max(16, sw - splitX - 2)
-    local dStep = rightW / C.MAX_RAIL_BASE
+    -- Horizontal dotted baseline: right of session divider on 24h midnight-crossing series, full width otherwise
+    local baseStartX = (splitX ~= nil) and (splitX + 2) or 0
+    local baseSpanW = max(16, sw - baseStartX)
+    local dStep = baseSpanW / C.MAX_RAIL_BASE
     local dotW = max(1, floor(dStep * 0.45))
     local baseCol = isLight and STUDIO_PAL.sparkBaseLight or STUDIO_PAL.sparkBaseDark
     for d = 1, C.MAX_RAIL_BASE do
         local dot = tile.baseDots[d]
         dot:ClearAllPoints()
-        dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", splitX + 2 + floor((d - 1) * dStep), by)
+        dot:SetPoint("BOTTOMLEFT", tile.spark, "BOTTOMLEFT", baseStartX + floor((d - 1) * dStep), by)
         dot:SetSize(dotW, 1)
         dot:SetColorTexture(baseCol[1], baseCol[2], baseCol[3], baseCol[4])
         dot:Show()
     end
 
-    -- Two-phase curve split: prior session (left of splitX) -> directional emerald/crimson (right of splitX)
+    -- Time-proportional X coordinates
+    local xCoords = H.computeTimeCoords(pts, 0, sw, false)
     local rawPts, rawPool = H._rawPts, H._rawPtsPool
     for k = 1, pn do
         local v = H.safeNum(pts[k].value, 0) or 0
-        local cx = floor(((k - 1) / (pn - 1)) * sw + 0.5)
+        local cx = xCoords[k]
         local cy = H.clamp(2 + floor(((v - lo) / span) * (sh - 4) + 0.5), 2, sh - 2)
         H.putScratchPt(rawPts, rawPool, k, cx, cy)
     end
@@ -1825,13 +1983,13 @@ function H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
         local y1 = H.clamp(a.y, 2, sh - 2)
         local x2 = H.clamp(b.x, 0, sw)
         local y2 = H.clamp(b.y, 2, sh - 2)
-        if x2 <= splitX then
+        if splitX == nil or x1 >= splitX then
+            emitDirectional(x1, y1, x2, y2)
+        elseif x2 <= splitX then
             if segIdx < maxRailSegs then
                 segIdx = segIdx + 1
                 H.setSegmentLine(tile.linePool[segIdx], tile.spark, x1, y1, x2, y2, 1.6, priorCol, priorCol[4])
             end
-        elseif x1 >= splitX then
-            emitDirectional(x1, y1, x2, y2)
         else
             local ySplit = H.clamp(y1 + (y2 - y1) * ((splitX - x1) / (x2 - x1)), 2, sh - 2)
             if segIdx < maxRailSegs then
@@ -2415,12 +2573,66 @@ end
 
 function H.samplePoints(points, maxPts)
     local n = type(points) == "table" and #points or 0
-    if n <= maxPts then return points or {} end
+    if n <= maxPts or maxPts < 1 then return points or {} end
+    if maxPts == 1 then return { points[n] } end
     local out = {}
-    local step = (n - 1) / (maxPts - 1)
     for i = 1, maxPts do
-        local idx = H.clamp(floor((i - 1) * step + 1.5), 1, n)
-        out[i] = points[idx]
+        local bStart = floor(((i - 1) * n) / maxPts) + 1
+        local bEnd = floor((i * n) / maxPts)
+        if bStart < 1 then bStart = 1 end
+        if bEnd < bStart then bEnd = bStart end
+        if bEnd > n then bEnd = n end
+        if bStart == bEnd then
+            out[i] = points[bStart]
+        else
+            local firstPt = points[bStart]
+            local lastPt = points[bEnd]
+            local metaPt = (i == 1) and firstPt or lastPt
+            local openV = H.safeNum(firstPt.open, H.safeNum(firstPt.value, 0)) or 0
+            local closeV = H.safeNum(lastPt.close, H.safeNum(lastPt.value, 0)) or 0
+            local loV, hiV = min(openV, closeV), max(openV, closeV)
+            local maxVol = 0
+            local lastV2 = nil
+            local hasOhlc = (firstPt.open ~= nil or firstPt.high ~= nil or firstPt.low ~= nil or lastPt.close ~= nil)
+            for k = bStart, bEnd do
+                local pt = points[k]
+                if type(pt) == "table" then
+                    local pv = H.safeNum(pt.value, nil)
+                    local plo = H.safeNum(pt.low, pv)
+                    local phi = H.safeNum(pt.high, pv)
+                    if plo ~= nil and plo < loV then loV = plo end
+                    if phi ~= nil and phi > hiV then hiV = phi end
+                    if pv ~= nil then
+                        if pv < loV then loV = pv end
+                        if pv > hiV then hiV = pv end
+                    end
+                    local pvol = H.safeNum(pt.volume, 0) or 0
+                    if pvol > maxVol then maxVol = pvol end
+                    local pv2 = H.safeNum(pt.value2, nil)
+                    if pv2 ~= nil and pv2 > 0 then lastV2 = pv2 end
+                    if pt.open ~= nil or pt.high ~= nil or pt.low ~= nil or pt.close ~= nil then
+                        hasOhlc = true
+                    end
+                end
+            end
+            local agg = {
+                label = metaPt.label,
+                day = metaPt.day,
+                d = metaPt.d,
+                h = metaPt.h,
+                ts = metaPt.ts,
+                value = H.safeNum(lastPt.value, closeV) or closeV,
+                volume = maxVol,
+                value2 = lastV2,
+            }
+            if hasOhlc then
+                agg.open = openV
+                agg.high = hiV
+                agg.low = loV
+                agg.close = closeV
+            end
+            out[i] = agg
+        end
     end
     return out
 end
@@ -3579,7 +3791,10 @@ function Builders.buildRailPanel(ctx)
             elseif filterKey == "crafts" then
                 keep = (st.kind == "recipe" or (st.craftCount or 0) > 0)
             elseif filterKey == "reagents" then
-                keep = (st.kind == "item" and (st.buyCount or 0) >= (st.craftCount or 0))
+                local buyC = st.buyCount or 0
+                local craftC = st.craftCount or 0
+                keep = (st.kind == "item")
+                    and ((buyC > 0 and buyC >= craftC) or (craftC == 0 and st.isReagent == true))
             end
             if keep then out[#out + 1] = st end
         end
@@ -3837,9 +4052,13 @@ function Render.showStageTooltip(ctx, hitBtn)
     if slide.kind == "vol_price" and pt.open and pt.high and pt.low and pt.close then
         local isUp = (pt.close >= pt.open)
         local ur, ug, ub = isUp and 0.25 or 1.0, isUp and 0.90 or 0.36, isUp and 0.48 or 0.34
+        local isHourly = (pt.h ~= nil and pt.d == nil)
+            or (slide.rangeKey == "24h")
+            or (ctx.state.snap and ctx.state.snap.rangeKey == "24h")
         tt:AddDoubleLine("Open / Close", format("%s -> %s", H.formatCopper(pt.open, false), H.formatCopper(pt.close, false)),
             0.75, 0.78, 0.84, ur, ug, ub)
-        tt:AddDoubleLine("Day Range (Lo - Hi)", format("%s - %s", H.formatCopper(pt.low, false), H.formatCopper(pt.high, false)),
+        tt:AddDoubleLine(isHourly and "Hour Range (Lo - Hi)" or "Day Range (Lo - Hi)",
+            format("%s - %s", H.formatCopper(pt.low, false), H.formatCopper(pt.high, false)),
             0.75, 0.78, 0.84, 0.92, 0.94, 0.98)
     else
         tt:AddDoubleLine(primaryLbl, H.formatCopper(val, isProfit), 0.75, 0.78, 0.84, 0.3, 0.9, 0.45)
@@ -3848,8 +4067,33 @@ function Render.showStageTooltip(ctx, hitBtn)
     local v2 = H.safeNum(pt.value2, nil)
     if v2 ~= nil and v2 > 0 then
         tt:AddDoubleLine(slide.series2Label or "Craft Cost", H.formatCopper(v2, false), 0.75, 0.78, 0.84, 1.0, 0.65, 0.25)
-        local spread = val - v2
-        tt:AddDoubleLine("Spread", H.formatCopper(spread, true), 0.75, 0.78, 0.84, spread >= 0 and 0.3 or 1.0, spread >= 0 and 0.9 or 0.35, 0.35)
+        local netMult = H.safeNum(slide.netMult, nil)
+        if netMult == nil then
+            local Model = ns.DashboardBloombergModel
+            local ek = (ctx.state.snap and ctx.state.snap.econKey) or nil
+            if Model and type(Model.GetAHCutSettings) == "function" then
+                local _, _, _, nm = Model.GetAHCutSettings(ek)
+                netMult = nm
+            else
+                local dbRef = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+                local applyCut = not (dbRef and not H.isSecret(dbRef.applyAHCut) and dbRef.applyAHCut == false)
+                local cutRate = 0.05
+                if type(ns.GetDynamicAHCut) == "function" then
+                    local okDC, dc = pcall(ns.GetDynamicAHCut, ek)
+                    local ndc = okDC and H.safeNum(dc, nil) or nil
+                    if ndc ~= nil and ndc >= 0 and ndc < 0.99 then cutRate = ndc end
+                end
+                netMult = applyCut and (1 - cutRate) or 1.0
+            end
+        end
+        local netSale = floor(val * netMult + 0.5)
+        local vSell = H.safeNum(slide.vendorSell, nil)
+        if vSell and vSell > 0 and vSell > netSale then
+            netSale = floor(vSell + 0.5)
+        end
+        local spread = netSale - v2
+        local spreadLbl = (netMult < 0.9999) and "Net Spread" or "Spread"
+        tt:AddDoubleLine(spreadLbl, H.formatCopper(spread, true), 0.75, 0.78, 0.84, spread >= 0 and 0.3 or 1.0, spread >= 0 and 0.9 or 0.35, 0.35)
     end
 
     local vol = H.safeNum(pt.volume, 0) or 0
@@ -3859,7 +4103,8 @@ function Render.showStageTooltip(ctx, hitBtn)
 
     local rv = H.safeNum(slide.refValue, nil)
     if rv and (isProfit and rv ~= 0 or (not isProfit and rv > 0)) then
-        local diffPct = (rv ~= 0) and (((val - rv) / abs(rv)) * 100) or 0
+        local cmpVal = (slide.refLabel == "Your Avg Craft Cost" and v2 ~= nil and v2 > 0) and v2 or val
+        local diffPct = (rv ~= 0) and (((cmpVal - rv) / abs(rv)) * 100) or 0
         tt:AddDoubleLine(slide.refLabel or "Reference", format("%s (%s)", H.formatCopper(rv, isProfit), H.formatPct(diffPct)),
             0.75, 0.78, 0.84, 1, 0.82, 0.35)
     end
@@ -3929,6 +4174,17 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Rendering Routines (Zero Allocations)
 ---------------------------------------------------------------------------------------------------
+function H.placeHoverHitbox(hb, canvas, padL, padB, plotW, plotH, xCoords, i, n)
+    local leftX = (i <= 1) and padL or floor((xCoords[i - 1] + xCoords[i]) * 0.5 + 0.5)
+    local rightX = (i >= n) and (padL + plotW) or floor((xCoords[i] + xCoords[i + 1]) * 0.5 + 0.5)
+    leftX = H.clamp(leftX, padL, padL + plotW - 1)
+    rightX = H.clamp(rightX, leftX + 1, padL + plotW)
+    hb:ClearAllPoints()
+    hb:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", leftX, padB)
+    hb:SetSize(max(1, rightX - leftX), plotH)
+    hb:Show()
+end
+
 function Render.hideStagePools(s)
     if s.plotWell then s.plotWell:Hide() end
     if s.volSep then s.volSep:Hide() end
@@ -4034,7 +4290,7 @@ function Render.renderStage(ctx)
     local isVolPrice = (kind == "vol_price")
     local useCandles = isVolPrice and (chartStyle == "candles")
     local refVal = H.safeNum(slide.refValue, nil)
-    local hasRefBanner = (refVal and refVal > 0 and not isProfit) and true or false
+    local hasRefBanner = (refVal ~= nil and (isProfit and refVal ~= 0 or (not isProfit and refVal > 0))) and true or false
 
     local cw = max(160, H.safeNum(s.canvas:GetWidth(), 420) or 420)
     local ch = max(90, H.safeNum(s.canvas:GetHeight(), 160) or 160)
@@ -4052,8 +4308,8 @@ function Render.renderStage(ctx)
     for i = 1, n do
         local p = pts[i]
         local v = H.safeNum(p.value, 0) or 0
-        local loPt = isVolPrice and (H.safeNum(p.low, v) or v) or v
-        local hiPt = isVolPrice and (H.safeNum(p.high, v) or v) or v
+        local loPt = useCandles and (H.safeNum(p.low, v) or v) or v
+        local hiPt = useCandles and (H.safeNum(p.high, v) or v) or v
         minV = (minV == nil) and min(v, loPt) or min(minV, v, loPt)
         maxV = (maxV == nil) and max(v, hiPt) or max(maxV, v, hiPt)
         local v2 = H.safeNum(p.value2, nil)
@@ -4082,12 +4338,16 @@ function Render.renderStage(ctx)
         maxV = (maxV or 0) + pad
     else
         local span = maxV - minV
-        if not isProfit then minV = max(0, minV - span * 0.08) end
+        if not isProfit then
+            minV = max(0, minV - span * 0.08)
+        elseif minV < 0 then
+            minV = minV - span * 0.08
+        end
         maxV = maxV + span * 0.08
     end
     local spanV = max(1, maxV - minV)
 
-    local hasVolBand = useCandles and (maxVol > 0)
+    local hasVolBand = isVolPrice and (maxVol > 0)
     local volH = hasVolBand and max(14, floor(plotH * 0.22)) or 0
     local priceB = hasVolBand and (padB + volH + 5) or padB
     local priceH = max(24, plotH - (priceB - padB))
@@ -4150,12 +4410,10 @@ function Render.renderStage(ctx)
 
     local slotCentered = useCandles or (isProfit and chartStyle == "candles")
     local slotW = plotW / max(1, n)
+    local xCoords, _, minDx = H.computeTimeCoords(pts, padL, plotW, slotCentered)
+    local effSlotW = (minDx and minDx > 0) and min(slotW, minDx) or slotW
     local function mapX(i)
-        if n == 1 then return padL + floor(plotW * 0.5) end
-        if slotCentered then
-            return padL + floor((i - 0.5) * slotW + 0.5)
-        end
-        return padL + floor(((i - 1) / (n - 1)) * plotW + 0.5)
+        return xCoords[i] or (padL + floor(plotW * 0.5))
     end
 
     -- X-axis labels (10pt, 26px bottom pad, integer index strides so final date never skips)
@@ -4215,7 +4473,7 @@ function Render.renderStage(ctx)
         s.zeroLine:Show()
 
         if chartStyle == "candles" then
-            local barW = H.clamp(floor(slotW * 0.62), 3, 28)
+            local barW = H.clamp(floor(effSlotW * 0.62), 3, 28)
             for i = 1, n do
                 local v = H.safeNum(pts[i].value, 0) or 0
                 local cx = mapX(i)
@@ -4236,10 +4494,7 @@ function Render.renderStage(ctx)
                 local hb = s.hoverPool[i]
                 hb._pt = pts[i]
                 hb._cx = cx
-                hb:ClearAllPoints()
-                hb:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", padL + floor((i - 1) * slotW), padB)
-                hb:SetSize(max(4, ceil(slotW)), plotH)
-                hb:Show()
+                H.placeHoverHitbox(hb, s.canvas, padL, padB, plotW, plotH, xCoords, i, n)
             end
         else
             local profitPts, profitPool = H._rawPts, H._rawPtsPool
@@ -4253,13 +4508,7 @@ function Render.renderStage(ctx)
                 local hb = s.hoverPool[i]
                 hb._pt = p
                 hb._cx = cx
-                hb:ClearAllPoints()
-                local hx = (n == 1) and padL or max(padL, cx - floor(slotW * 0.5))
-                local hw = max(4, ceil(plotW / max(1, n - 1)))
-                local chx = H.clamp(hx, padL, padL + plotW - 4)
-                hb:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", chx, padB)
-                hb:SetSize(min(hw, padL + plotW - chx), plotH)
-                hb:Show()
+                H.placeHoverHitbox(hb, s.canvas, padL, padB, plotW, plotH, xCoords, i, n)
             end
             H.trimScratchBuf(profitPts, n)
             H.drawLuminousAreaSeries({
@@ -4305,7 +4554,7 @@ function Render.renderStage(ctx)
 
     -- Supply Volume Bars inside bottom dedicated 22% sub-zone (white-base vertical gradient)
     if hasVolBand then
-        local barW = H.clamp(floor(slotW * 0.48), 3, 22)
+        local barW = H.clamp(floor(effSlotW * 0.48), 3, 22)
         local maxBarH = max(6, volH - 3)
         for i = 1, n do
             local p = pts[i]
@@ -4352,7 +4601,7 @@ function Render.renderStage(ctx)
     end
 
     -- Candlesticks (vol_price + Candles) OR Luminous Area-Fill Curve (Bloomberg mountain fill + 4.5px glow + 2.0px core)
-    local bodyW = H.clamp(floor(slotW * 0.52), 5, 22)
+    local bodyW = H.clamp(floor(effSlotW * 0.52), 5, 22)
     local rawPts, rawPts2 = H._rawPts, H._rawPts2
     local rawN, rawN2 = 0, 0
 
@@ -4399,12 +4648,7 @@ function Render.renderStage(ctx)
         local hb = s.hoverPool[i]
         hb._pt = p
         hb._cx = cx
-        hb:ClearAllPoints()
-        local hx = (n == 1) and padL or (slotCentered and (padL + floor((i - 1) * slotW)) or max(padL, cx - floor(slotW * 0.5)))
-        local hw = slotCentered and max(4, ceil(slotW)) or max(4, ceil(plotW / max(1, n - 1)))
-        hb:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", H.clamp(hx, padL, padL + plotW - 4), padB)
-        hb:SetSize(min(hw, padL + plotW - H.clamp(hx, padL, padL + plotW - 4)), plotH)
-        hb:Show()
+        H.placeHoverHitbox(hb, s.canvas, padL, padB, plotW, plotH, xCoords, i, n)
     end
     H.trimScratchBuf(rawPts, rawN)
     H.trimScratchBuf(rawPts2, rawN2)
@@ -4559,7 +4803,7 @@ function Render.renderNews(ctx)
     local filtered = {}
     for _, story in ipairs(all) do
         local cat = story.category or "sales"
-        if fKey == "all" or cat == fKey or (fKey == "deals" and cat == "movers") then
+        if fKey == "all" or cat == fKey or (fKey == "deals" and cat == "movers" and story.severity == "down") then
             filtered[#filtered + 1] = story
         end
     end
@@ -4738,10 +4982,11 @@ function Render.hideSpotlightSlotPools(slot)
     if slot.emptyFs then slot.emptyFs:Hide() end
 end
 
-function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, priceFallback, titleText, chartStyle, pal, ct, showMidY, isIntraday)
+function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, priceFallback, titleText, chartStyle, pal, ct, showMidY, isIntraday)
     if not slot then return end
     Render.hideSpotlightSlotPools(slot)
     local isLight = (pal.mode == "light")
+    local isCandles = (chartStyle == "candles")
     local sf = slot.frame
     local cw = max(80, H.safeNum(sf:GetWidth(), 220) or 220)
     local ch = max(56, H.safeNum(sf:GetHeight(), 120) or 120)
@@ -4757,8 +5002,8 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
         for i = 1, n do
             local p = pts[i]
             local v = H.safeNum(p.value, 0) or 0
-            local pLo = H.safeNum(p.low, v) or v
-            local pHi = H.safeNum(p.high, v) or v
+            local pLo = isCandles and (H.safeNum(p.low, v) or v) or v
+            local pHi = isCandles and (H.safeNum(p.high, v) or v) or v
             lo = (lo == nil) and min(v, pLo) or min(lo, v, pLo)
             hi = (hi == nil) and max(v, pHi) or max(hi, v, pHi)
         end
@@ -4766,14 +5011,18 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
         lo = min(lo, baseV)
         hi = max(hi, baseV)
         if hi == lo then
-            lo = max(0, lo - 10)
-            hi = hi + 10
+            local pad = max(100, floor(hi * 0.05))
+            lo = max(0, lo - pad)
+            hi = hi + pad
         end
         span = max(1, hi - lo)
         hiText = H.formatAxisCopper(hi, false)
         loText = H.formatAxisCopper(lo, false)
         if showMidY and plotH >= 52 and slot.midFs then
-            midText = H.formatAxisCopper((hi + lo) * 0.5, false)
+            local candMid = H.formatAxisCopper((hi + lo) * 0.5, false)
+            if candMid ~= hiText and candMid ~= loText then
+                midText = candMid
+            end
         end
     elseif n == 1 then
         pVal = H.safeNum(pts[1].value, nil) or H.safeNum(priceFallback, 0) or 0
@@ -4952,13 +5201,22 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
         slot.midFs:Show()
     end
 
+    local xCoords, _, minDx = H.computeTimeCoords(pts, padL, plotW, isCandles)
+
+    local leftLblW, rightLblW = 0, 0
     if slot.xLabels[1] then
-        slot.xLabels[1]:SetText(tostring(pts[1].label or ""))
+        local lbl1 = tostring(pts[1].label or "")
+        slot.xLabels[1]:SetWidth(0)
+        slot.xLabels[1]:SetText(lbl1)
+        leftLblW = ceil(H.measureFsWidth(slot.xLabels[1], #lbl1 * 6))
         H.setTextColor(slot.xLabels[1], axisCol)
         slot.xLabels[1]:Show()
     end
     if slot.xLabels[2] then
-        slot.xLabels[2]:SetText(tostring(pts[n].label or ""))
+        local lbl2 = tostring(pts[n].label or "")
+        slot.xLabels[2]:SetWidth(0)
+        slot.xLabels[2]:SetText(lbl2)
+        rightLblW = ceil(H.measureFsWidth(slot.xLabels[2], #lbl2 * 6))
         H.setTextColor(slot.xLabels[2], axisCol)
         slot.xLabels[2]:Show()
     end
@@ -4966,6 +5224,8 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
         local maxSlots = max(0, #(slot.xLabels or {}) - 2)
         local numMid = min(3, maxSlots, max(0, n - 2), max(0, floor(plotW / 68) - 1))
         local lastCx = padL + plotW
+        local rightEdge = lastCx - rightLblW - 4
+        local prevRightEdge = padL + leftLblW + 4
         local prevIdx = 1
         local prevCx = padL
         local outSlot = 0
@@ -4973,18 +5233,27 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
             local idx = H.clamp(floor(1 + ((n - 1) * m) / (numMid + 1) + 0.5), 2, n - 1)
             local lbl = tostring(pts[idx].label or "")
             if idx > prevIdx and lbl ~= "" then
-                local cx = padL + floor(((idx - 1) / (n - 1)) * plotW + 0.5)
-                if (cx - prevCx) >= 50 and (lastCx - cx) >= 46 then
-                    outSlot = outSlot + 1
-                    local xl = slot.xLabels[2 + outSlot]
-                    if xl then
+                local cx = xCoords[idx]
+                local xl = slot.xLabels[2 + outSlot + 1]
+                if xl and cx then
+                    xl:SetWidth(0)
+                    xl:SetText(lbl)
+                    local midW = ceil(H.measureFsWidth(xl, #lbl * 6))
+                    local midHalf = ceil(midW * 0.5)
+                    if (cx - prevCx) >= 50 and (lastCx - cx) >= 46
+                        and (cx - midHalf) >= prevRightEdge and (cx + midHalf) <= rightEdge then
+                        outSlot = outSlot + 1
+                        xl:SetWidth(max(24, midW + 4))
                         xl:ClearAllPoints()
                         xl:SetPoint("BOTTOM", sf, "BOTTOMLEFT", cx, 2)
-                        xl:SetText(lbl)
                         H.setTextColor(xl, axisCol)
                         xl:Show()
                         prevIdx = idx
                         prevCx = cx
+                        prevRightEdge = cx + midHalf + 4
+                    else
+                        xl:SetText("")
+                        xl:Hide()
                     end
                 end
             end
@@ -5014,9 +5283,10 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
     local rCol = pal.accentRed or STUDIO_PAL.defRed
     local oCol = pal.accentOrange or STUDIO_PAL.defAmber
     local slotW = plotW / n
-    local bodyW = H.clamp(floor(slotW * 0.56), 4, 14)
+    local effSlotW = (minDx and minDx > 0) and min(slotW, minDx) or slotW
+    local bodyW = H.clamp(floor(effSlotW * 0.56), 4, 14)
 
-    if chartStyle == "candles" then
+    if isCandles then
         for i = 1, n do
             local p = pts[i]
             local v = H.safeNum(p.value, 0) or 0
@@ -5024,7 +5294,7 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
             local cV = H.safeNum(p.close, v) or v
             local loV = min(oV, cV, H.safeNum(p.low, v) or v)
             local hiV = max(oV, cV, H.safeNum(p.high, v) or v)
-            local cx = padL + floor((i - 0.5) * slotW + 0.5)
+            local cx = xCoords[i]
             local yOpen = mapY(oV)
             local yClose = mapY(cV)
             local yLo = H.clamp(mapY(loV), padB + 1, padB + plotH - 3)
@@ -5047,7 +5317,7 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
         local rawPts, rawPool = H._rawPts, H._rawPtsPool
         for i = 1, n do
             local v = H.safeNum(pts[i].value, 0) or 0
-            local cx = padL + floor(((i - 1) / (n - 1)) * plotW + 0.5)
+            local cx = xCoords[i]
             local cy = H.clamp(mapY(v), padB + 2, padB + plotH - 2)
             H.putScratchPt(rawPts, rawPool, i, cx, cy, v)
         end
@@ -5244,13 +5514,11 @@ function Render.renderSpotlight(ctx)
 
     Render.renderSpotlightGraphSlot(
         sp.topGraph, pts30, st.baseline30d or st.baseline,
-        st.hi30d or st.hi, st.lo30d or st.lo, price,
-        "1 Month", chartStyle, pal, ct, true, false
+        price, "1 Month", chartStyle, pal, ct, true, false
     )
     Render.renderSpotlightGraphSlot(
         sp.botGraph, pts24, st.baseline24h or st.baseline,
-        st.hi24h or st.hi, st.lo24h or st.lo, price,
-        "Intraday (24h)", chartStyle, pal, ct, false, true
+        price, "Intraday (24h)", chartStyle, pal, ct, false, true
     )
 end
 
@@ -6520,7 +6788,7 @@ function UI.Create(parent, opts)
                 tostring(state.pinnedKey),
                 hourBucket,
                 salvageFlag,
-                H.getPricingSigSuffix(),
+                H.getPricingSigSuffix(econKey),
             }, "|")
         end
         local renderSig = buildRenderSig()
@@ -6970,7 +7238,8 @@ function UI.Create(parent, opts)
                 state.snap.rangeKey,
                 tmg.watchlistCount or 0,
                 tmg.trackedCraftsCount or 0,
-                tmg.snapshotActive == true)
+                tmg.snapshotActive == true,
+                state.snap.econKey)
             if okH and type(hl) == "table" then
                 state.snap.headlines = hl
             end

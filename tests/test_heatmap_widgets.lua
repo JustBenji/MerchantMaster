@@ -369,8 +369,8 @@ do
     local tip24 = table.concat(GameTooltip._lines or {}, "\n")
     check(tip24:find("Wed 14:00 - 15:00", 1, true) ~= nil, "tooltip header shows Wed 14:00 - 15:00")
     check(tip24:find("Avg Price", 1, true) ~= nil and tip24:find("Min Price", 1, true) ~= nil, "tooltip shows Avg and Min Price")
-    check(tip24:find("vs Weekly Avg", 1, true) ~= nil and tip24:find("30d Avg Qty", 1, true) ~= nil and tip24:find("Samples", 1, true) ~= nil,
-        "tooltip shows vs Weekly Avg, 30d Avg Qty, Samples")
+    check(tip24:find("vs 30d Avg", 1, true) ~= nil and tip24:find("30d Avg Qty", 1, true) ~= nil and tip24:find("Samples", 1, true) ~= nil,
+        "tooltip shows vs 30d Avg, 30d Avg Qty, Samples")
 
     -- Verify LiftTooltip is called during SimulateHover
     local liftCount = 0
@@ -774,15 +774,15 @@ do
                     r0.data.outputItemID = 1728
                     dCell:Click("LeftButton")
                     local aiPop = ns.AllItems.GetHeatPopover and ns.AllItems.GetHeatPopover()
-                    check(aiPop ~= nil and aiPop:IsShown() and aiPop:GetWidth() == 580 and aiPop:GetHeight() == 280,
-                        "All Items heat popover opens at 580x280 without clipping")
+                    check(aiPop ~= nil and aiPop:IsShown() and aiPop:GetWidth() == 580 and aiPop:GetHeight() == 360,
+                        "All Items heat popover opens at 580x360 without clipping")
                     check(aiPop and aiPop.drawer and aiPop.drawer.deepAnalysisBtn and aiPop.drawer.deepAnalysisBtn:IsShown(),
                         "All Items heat popover displays 'Deep Analysis >' button")
                     local cf = aiPop and aiPop.drawer and aiPop.drawer.curveFrame
                     local cfTop2 = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
                     local cfBot2 = cfTop2 + (cf and cf:GetHeight() or 0)
-                    check(cfBot2 >= 266 and cfBot2 <= 280,
-                        "All Items heat popover curveBottom stays in [266, 280], got " .. tostring(cfBot2))
+                    check(cfBot2 >= 346 and cfBot2 <= 360,
+                        "All Items heat popover curveBottom stays in [346, 360], got " .. tostring(cfBot2))
                     ns.AllItems.CloseHeatPopover()
                 end
             end
@@ -797,15 +797,15 @@ do
                 if dCell and dCell:GetScript("OnClick") then
                     dCell:Click("LeftButton")
                     local wlPop = ns.Watchlist.GetHeatPopover and ns.Watchlist.GetHeatPopover()
-                    check(wlPop ~= nil and wlPop:IsShown() and wlPop:GetWidth() == 580 and wlPop:GetHeight() == 280,
-                        "Watchlist heat popover opens at 580x280 without clipping")
+                    check(wlPop ~= nil and wlPop:IsShown() and wlPop:GetWidth() == 580 and wlPop:GetHeight() == 360,
+                        "Watchlist heat popover opens at 580x360 without clipping")
                     check(wlPop and wlPop.drawer and wlPop.drawer.deepAnalysisBtn and wlPop.drawer.deepAnalysisBtn:IsShown(),
                         "Watchlist heat popover displays 'Deep Analysis >' button")
                     local wcf = wlPop and wlPop.drawer and wlPop.drawer.curveFrame
                     local wcfTop = wcf and wcf._points and wcf._points[1] and -(wcf._points[1][5] or 0) or 0
                     local wcfBot = wcfTop + (wcf and wcf:GetHeight() or 0)
-                    check(wcfBot >= 266 and wcfBot <= 280,
-                        "Watchlist heat popover curveBottom stays in [266, 280], got " .. tostring(wcfBot))
+                    check(wcfBot >= 346 and wcfBot <= 360,
+                        "Watchlist heat popover curveBottom stays in [346, 360], got " .. tostring(wcfBot))
                     ns.Watchlist.CloseHeatPopover()
                 end
             end
@@ -1204,6 +1204,279 @@ do
     Chart.SubdivideMonotoneCubic(ptsB, 4, 0, 100, extOut, extPool)
     check(#extOut == 13 and extOut[5] == ptRef5,
         "AN-034: Regrowing outBuf reuses exact pooled point table from outPool with zero allocations")
+end
+
+-- =========================================================================
+-- 12. Phase 3 Regressions: AN-060 (BuildQuickLookSeries), AN-061 (Heatmap/Strip Accuracy), OP_SETGLOBAL == 0
+-- =========================================================================
+do
+    -- 12a. AN-060: Recipe made > 1 normalization, kind-aware names, skip duplicate net==output, TZ & ISO/hourly labels
+    local multiRecipeQL = {
+        kind = "recipe",
+        made = 4,
+        window = "7d",
+        startDay = 20750,
+        output = { values = { 10000, 11000, 12000 } },
+        cost   = { values = { 24000, 28000, 32000 } }, -- 4x craft batch cost -> 6000, 7000, 8000 per unit
+        net    = { values = { 14000, 13800, 13600 } }, -- 4x craft net profit -> 3500, 3450, 3400 per unit
+    }
+    local recSeries = Chart.BuildQuickLookSeries(multiRecipeQL)
+    check(type(recSeries) == "table" and #recSeries == 3, "AN-060: recipe quicklook emits 3 series")
+    check(recSeries[1].name == "Sell Price" and recSeries[1].points[1].value == 10000 and recSeries[1].basis == "per_unit",
+        "AN-060: recipe output stays 1x per-unit Sell Price")
+    check(recSeries[2].name == "Craft Cost" and recSeries[2].points[1].value == 6000 and recSeries[2].points[3].value == 8000,
+        "AN-060: recipe cost normalized by made=4 to per-unit (got " .. tostring(recSeries[2].points[1].value) .. ")")
+    check(recSeries[3].name == "Net Profit" and recSeries[3].points[1].value == 3500,
+        "AN-060: recipe net normalized by made=4 to per-unit (got " .. tostring(recSeries[3].points[1].value) .. ")")
+
+    local sharedNet = { values = { 50000, 52000, 48000 } }
+    local writSeries = Chart.BuildQuickLookSeries({
+        kind = "writ", window = "7d", startDay = 20750,
+        output = sharedNet, cost = { values = { 30000, 31000, 29000 } }, net = sharedNet,
+    })
+    check(#writSeries == 2 and writSeries[1].name == "Net Cost" and writSeries[2].name == "Turn-In Cost",
+        "AN-060: writ quicklook labels Net Cost + Turn-In Cost and skips duplicate net==output")
+
+    local crateSeries = Chart.BuildQuickLookSeries({
+        kind = "crate", window = "7d", startDay = 20750,
+        output = sharedNet, cost = { values = { 20000, 21000, 19000 } }, net = sharedNet,
+    })
+    check(#crateSeries == 2 and crateSeries[1].name == "Net Cost" and crateSeries[2].name == "Bundle Cost",
+        "AN-060: crate quicklook labels Net Cost + Bundle Cost and skips duplicate net==output")
+
+    local forgedSeries = Chart.BuildQuickLookSeries({
+        kind = "forged", window = "7d", startDay = 20750,
+        output = sharedNet, cost = { values = { 15000, 16000, 14000 } }, net = sharedNet,
+    })
+    check(#forgedSeries == 2 and forgedSeries[1].name == "Net Cost" and forgedSeries[2].name == "Favor Cost",
+        "AN-060: forged quicklook labels Net Cost + Favor Cost and skips duplicate net==output")
+
+    local itemSeries = Chart.BuildQuickLookSeries({
+        kind = "item", window = "7d", startDay = 20750,
+        output = sharedNet, cost = { values = {} }, net = sharedNet,
+    })
+    check(#itemSeries == 1 and itemSeries[1].name == "Market Price",
+        "AN-060: item quicklook emits single Market Price series without duplicate net")
+
+    -- ISO Mon..Sun when maxIdx <= 7 without startDay, and 00:00..23:00 for unit=='h' or 24-slot enchant arrays
+    local dowSeries = Chart.BuildQuickLookSeries({
+        kind = "item", window = "7d",
+        output = { values = { 100, 110, 120, 130, 140, 150, 160 }, unit = "d" },
+    })
+    check(dowSeries and dowSeries[1].points[1].label == "Mon" and dowSeries[1].points[7].label == "Sun",
+        "AN-060: maxIdx <= 7 without startDay uses ISO Mon..Sun labels (got " .. tostring(dowSeries[1].points[1].label) .. ".." .. tostring(dowSeries[1].points[7].label) .. ")")
+
+    local hrVals = {}
+    for i = 1, 24 do hrVals[i] = 1000 + i * 10 end
+    local unitHSeries = Chart.BuildQuickLookSeries({
+        kind = "item", window = "7d",
+        output = { values = hrVals, unit = "h" },
+    })
+    check(unitHSeries and unitHSeries[1].points[1].label == "00:00" and unitHSeries[1].points[24].label == "23:00",
+        "AN-060: entry.unit=='h' emits 00:00..23:00 instead of D1..D24")
+
+    local enchSeries = Chart.BuildQuickLookSeries({
+        kind = "recipe",
+        cost = { values = hrVals },
+    })
+    check(enchSeries and enchSeries[1].points[1].label == "00:00" and enchSeries[1].points[24].label == "23:00",
+        "AN-060: window-less 24-slot enchant cost array emits 00:00..23:00 instead of D1..D24")
+
+    -- Snapshot tzOffsetMin shifts 24h slot labels instead of forced UTC
+    local tzSeries = Chart.BuildQuickLookSeries({
+        kind = "item", window = "24h", startSlot = 499040, tzOffsetMin = -300,
+        output = { values = { 10000, 11000 } },
+    })
+    local utcSeries = Chart.BuildQuickLookSeries({
+        kind = "item", window = "24h", startSlot = 499040, tzOffsetMin = 0,
+        output = { values = { 10000, 11000 } },
+    })
+    check(tzSeries[1].points[1].label ~= utcSeries[1].points[1].label,
+        "AN-060: BuildQuickLookSeries honors tzOffsetMin instead of hardcoding UTC ("
+        .. tostring(tzSeries[1].points[1].label) .. " vs " .. tostring(utcSeries[1].points[1].label) .. ")")
+
+    -- 12b. AN-061: Heatmap & HeatStrip24h accuracy fixes
+    local origLive12 = ns.Pricing.GetItemLiveSupply
+    local origQty12 = ns.Pricing.GetItemSnapshotQty24
+    local origHist12 = ns.Pricing.GetItemSnapshotHist24
+    local now12 = 1796562000
+    local eh12 = math.floor(now12 / 3600)
+
+    -- Small quantity ticks (1..2): zero duplicate integer labels on left or right Y-axis
+    local smallHm = buildSyntheticHeatmap({ itemID = 55001, baseAvg = 10000 })
+    smallHm.tzOffsetMin = 0
+    smallHm.overall.avgQty = 1
+    smallHm.overall.isStacked = false
+    for d = 1, 7 do
+        if smallHm.daily[d] then smallHm.daily[d].avgQty = 1 end
+        for h = 0, 23 do
+            if smallHm.cells[d][h] then smallHm.cells[d][h].avgQty = (h % 2 == 0) and 1 or 2 end
+        end
+    end
+    for h = 0, 23 do
+        if smallHm.hourly[h] then smallHm.hourly[h].avgQty = (h % 2 == 0) and 1 or 2 end
+    end
+    -- Dual-axis small quantity case: bars 0..6, line 1..2 (ratio >= 2.0 triggers dual-axis!)
+    local smallQtyMap = {}
+    for s = 0, 23 do smallQtyMap[eh12 - 23 + s] = (s % 4) + 3 end
+    ns.Pricing.GetItemLiveSupply = function() return { qty = 5, posts = 2, source = "Live AH", updatedAt = now12 - 30 } end
+    ns.Pricing.GetItemSnapshotQty24 = function() return { startHour = eh12 - 23, qtys = smallQtyMap, updatedAt = now12 } end
+    ns.Pricing.GetItemSnapshotHist24 = function() return nil end
+
+    local d12 = Chart.CreateHeatmapTimingDrawer(UIParent, 900, 440, { showCurve = true, nowOverride = now12 })
+    d12:SetItem(55001, smallHm, nil, "Normal-Horde")
+    d12:SetMetric("supply")
+    local seenLeftY, dupLeftY = {}, false
+    for _, yl in ipairs(d12.curveYLabels) do
+        if yl:IsShown() then
+            local t = yl:GetText()
+            if seenLeftY[t] then dupLeftY = true end
+            seenLeftY[t] = true
+        end
+    end
+    check(not dupLeftY, "AN-061a: Quantity curve left Y-axis emits zero duplicate integer ticks for small quantities")
+    local seenRightY, dupRightY = {}, false
+    for _, rl in ipairs(d12._curveRightYLabels) do
+        if rl:IsShown() then
+            local t = rl:GetText()
+            if seenRightY[t] then dupRightY = true end
+            seenRightY[t] = true
+        end
+    end
+    check(d12._curveDualAxis == true and not dupRightY,
+        "AN-061a: Dual-axis right Y-axis uses lineTicks with zero duplicate integer ticks")
+
+    -- AN-061b: Last 24h + Quantity with 0 samples renders empty (no silent 30d fallback); 1 sample uses qty24
+    ns.Pricing.GetItemSnapshotQty24 = function() return nil end
+    d12:SetWindow("last")
+    check(d12.curveTitle:GetText() == "Last 24h Quantity (no data)",
+        "AN-061b: Last 24h Quantity with 0 samples shows empty title, got " .. tostring(d12.curveTitle:GetText()))
+    local shownZeroBars = 0
+    for h = 0, 23 do if d12._curveBars[h]:IsShown() then shownZeroBars = shownZeroBars + 1 end end
+    check(shownZeroBars == 0, "AN-061b: Last 24h Quantity with 0 samples draws 0 bars (no 30d fallback)")
+
+    ns.Pricing.GetItemSnapshotQty24 = function() return { startHour = eh12, qtys = { [eh12] = 4 }, updatedAt = now12 } end
+    d12:_redraw()
+    check(d12._curveBarKind == "qty24", "AN-061b: 1-sample qty24 uses barKind='qty24' instead of falling back to avg30")
+    local shownOneBars = 0
+    for h = 0, 23 do if d12._curveBars[h]:IsShown() then shownOneBars = shownOneBars + 1 end end
+    check(shownOneBars == 1, "AN-061b: 1-sample qty24 draws 1 bar, got " .. tostring(shownOneBars))
+
+    -- AN-061d: avg30 mode includes liveCtx.qty surge in barHiRaw so curveLiveDot is not clipped
+    ns.Pricing.GetItemSnapshotQty24 = function() return nil end
+    ns.Pricing.GetItemLiveSupply = function() return { qty = 500, posts = 50, source = "Live AH", updatedAt = now12 - 10 } end
+    d12:SetWindow("30d")
+    check(d12._curveBarKind == "avg30" and d12._curveBarHi and d12._curveBarHi >= 500,
+        "AN-061d: avg30 mode expands barHiRaw to include liveCtx.qty surge (barHi=" .. tostring(d12._curveBarHi) .. ")")
+
+    -- AN-061c: SimulateCurveHover uses minPrice in Min Price mode + applies green/orange thresholds + labels 'vs 30d Avg'
+    smallHm.hourly[12].avgPrice = 10000 -- 0% vs avg
+    smallHm.hourly[12].minPrice = 8000  -- -20% vs avg -> green threshold!
+    local capturedTipRows = {}
+    local origAddDouble = GameTooltip.AddDoubleLine
+    GameTooltip.AddDoubleLine = function(self, l, r, lr, lg, lb, rr, rg, rb)
+        capturedTipRows[#capturedTipRows + 1] = { l = l, r = r, rr = rr, rg = rg, rb = rb }
+        return origAddDouble(self, l, r, lr, lg, lb, rr, rg, rb)
+    end
+    d12:SetMetric("min")
+    d12:SimulateCurveHover(12)
+    GameTooltip.AddDoubleLine = origAddDouble
+    local foundVs30 = nil
+    for _, row in ipairs(capturedTipRows) do
+        if row.l == "vs 30d Avg" then foundVs30 = row; break end
+    end
+    check(foundVs30 ~= nil and foundVs30.r == "-20.0%" and foundVs30.rg and foundVs30.rg > 0.7 and foundVs30.rr < 0.3,
+        "AN-061c: SimulateCurveHover Min Price mode uses slot30.minPrice (-20.0%), green threshold, and 'vs 30d Avg' label")
+    d12:SimulateCurveHover(nil)
+
+    -- AN-061e: 12x2h mode uses even HOUR_TICKS_12 {0,4,8,12,16,20} with uniform 2-bucket spacing
+    d12:SetResolution("12x2h")
+    check(d12._hourHeaderPool[1]:GetText() == "00" and d12._hourHeaderPool[2]:GetText() == "04"
+        and d12._hourHeaderPool[6]:GetText() == "20" and not d12._hourHeaderPool[7]:IsShown() and not d12._hourHeaderPool[8]:IsShown(),
+        "AN-061e: 12x2h mode uses even 00,04,08,12,16,20 ticks and hides extra pool labels")
+    local _, _, _, x0 = d12._hourHeaderPool[1]:GetPoint(1)
+    local _, _, _, x1 = d12._hourHeaderPool[2]:GetPoint(1)
+    local _, _, _, x2 = d12._hourHeaderPool[3]:GetPoint(1)
+    check(math.abs((x1 - x0) - (x2 - x1)) < 0.5,
+        string.format("AN-061e: 12x2h header ticks have uniform spacing (d1=%.2f vs d2=%.2f)", x1 - x0, x2 - x1))
+
+    -- AN-061f: CreateHeatStrip24h:Bind resolves nil nowHour via Pricing.ResolveDowHour(nil, strip24h)
+    local strip12 = Chart.CreateHeatStrip24h(UIParent, { height = 4, showNowTick = true })
+    strip12:Layout(96)
+    local origResolveDow = ns.Pricing.ResolveDowHour
+    local resolvedSpecs = {}
+    ns.Pricing.ResolveDowHour = function(ts, spec)
+        resolvedSpecs[#resolvedSpecs + 1] = spec
+        if spec and spec.tzOffsetMin == -300 then return 1, 5 end
+        return 1, 19
+    end
+    local sEst = { hourly = { [5] = 80000, [19] = 120000 }, avgPrice = 100000, tzOffsetMin = -300 }
+    local sCet = { hourly = { [5] = 80000, [19] = 120000 }, avgPrice = 100000, tzOffsetMin = 60 }
+    strip12:Bind(sEst, Theme.GetActivePalette(), nil)
+    check(#resolvedSpecs == 1 and resolvedSpecs[1] == sEst and strip12._nowHour == 5 and strip12.nowTick:IsShown(),
+        "AN-061f: CreateHeatStrip24h:Bind resolves omitted nowHour via Pricing.ResolveDowHour (EST -> 5)")
+    strip12:Bind(sCet, Theme.GetActivePalette(), nil)
+    check(#resolvedSpecs == 2 and strip12._nowHour == 19,
+        "AN-061f: CreateHeatStrip24h:Bind updates resolved nowHour when snapshot TZ changes (CET -> 19)")
+    ns.Pricing.ResolveDowHour = origResolveDow
+
+    ns.Pricing.GetItemLiveSupply = origLive12
+    ns.Pricing.GetItemSnapshotQty24 = origQty12
+    ns.Pricing.GetItemSnapshotHist24 = origHist12
+
+    -- 12c. Lua 5.1 Bytecode OP_SETGLOBAL == 0 verification on Analytics/Chart.lua
+    local function countSetGlobals(path)
+        local fn, err = loadfile(path)
+        check(fn ~= nil, "loadfile(" .. path .. ") succeeded: " .. tostring(err))
+        local dump = string.dump(fn)
+        local pos = 13 -- 12-byte Lua 5.1 header
+        local function readU32()
+            local b1, b2, b3, b4 = dump:byte(pos, pos + 3)
+            pos = pos + 4
+            return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+        end
+        local function readSizeT()
+            local lo = readU32()
+            local hi = readU32()
+            return lo + hi * 4294967296
+        end
+        local function readStr()
+            local len = readSizeT()
+            pos = pos + len
+        end
+        local setGlobals = 0
+        local function walkProto()
+            readStr()
+            pos = pos + 8 -- linedefined, lastlinedefined
+            pos = pos + 4 -- nups, numparams, is_vararg, maxstacksize
+            local nCode = readU32()
+            for _ = 1, nCode do
+                local ins = readU32()
+                if (ins % 64) == 7 then -- OP_SETGLOBAL == 7 in Lua 5.1
+                    setGlobals = setGlobals + 1
+                end
+            end
+            local nConst = readU32()
+            for _ = 1, nConst do
+                local t = dump:byte(pos)
+                pos = pos + 1
+                if t == 1 then pos = pos + 1
+                elseif t == 3 then pos = pos + 8
+                elseif t == 4 then readStr() end
+            end
+            local nProto = readU32()
+            for _ = 1, nProto do walkProto() end
+            local nLine = readU32(); pos = pos + nLine * 4
+            local nLoc = readU32()
+            for _ = 1, nLoc do readStr(); pos = pos + 8 end
+            local nUp = readU32()
+            for _ = 1, nUp do readStr() end
+        end
+        walkProto()
+        return setGlobals
+    end
+    check(countSetGlobals(testsDir .. "../Analytics/Chart.lua") == 0,
+        "OP_SETGLOBAL == 0 enforced on Analytics/Chart.lua")
 end
 
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

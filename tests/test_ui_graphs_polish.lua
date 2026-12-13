@@ -998,4 +998,280 @@ do
     end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 11. Phase 3 Chart Regressions: AN-057, AN-058-Chart, AN-059, AN-062-Chart
+---------------------------------------------------------------------------------------------------
+do
+    local p3Host = CreateFrame("Frame", "TestP3ChartHost", UIParent)
+    p3Host:SetSize(640, 260)
+
+    -- 11a. AN-057: Linear-X SetHoverFraction on unevenly sampled 168-pt LineChart + Paired Zoom Sync
+    local pts168, bars168 = {}, {}
+    for i = 1, 168 do
+        -- Left 84 points completely flat (1 pt/bucket); right 84 points spiky (2 pts/bucket) -> heavily uneven hit spacing
+        local v = (i <= 84) and 100 or (100 + ((i % 2 == 0) and 25 or -25))
+        local lbl = string.format("H%03d", i)
+        pts168[i] = { day = lbl, label = lbl, value = v, sortKey = 1790000000 + i * 3600 }
+        bars168[i] = { day = lbl, label = lbl, value = i }
+    end
+    local emittedFrac = nil
+    local zoomCallsA, zoomCallsB = 0, 0
+    local pairLine, pairBar
+    pairLine = Chart.CreateLineChart(p3Host, 560, 200, {
+        title = "Pair Line",
+        formatY = tostring,
+        onHoverFraction = function(f) emittedFrac = f; if pairBar then pairBar:SetHoverFraction(f) end end,
+        onZoomRange = function(r) zoomCallsA = zoomCallsA + 1; if pairBar then pairBar:SetZoomRange(r) end end,
+    })
+    pairBar = Chart.CreateBarChart(p3Host, 560, 160, {
+        title = "Pair Bar",
+        formatY = tostring,
+        onHoverFraction = function(f) if pairLine then pairLine:SetHoverFraction(f) end end,
+        onZoomRange = function(r) zoomCallsB = zoomCallsB + 1; if pairLine then pairLine:SetZoomRange(r) end end,
+    })
+    pairLine:SetData({ { name = "Idx", colorKey = "blue", points = pts168 } })
+    pairBar:SetData(bars168)
+
+    -- Hover an early flat hit (x ~ 25% of plotWidth): emitted frac must match hm.x / plotWidth, NOT (i-0.5)/_hitCount
+    local probeIdx = math.max(2, math.floor((pairLine._hitCount or 10) * 0.20))
+    local probeHit = pairLine._hits[probeIdx]
+    local expectedFrac = probeHit.hoverMeta.x / pairLine.plotWidth
+    probeHit:GetScript("OnEnter")(probeHit)
+    check(emittedFrac ~= nil and math.abs(emittedFrac - expectedFrac) < 0.001,
+        string.format("AN-057: _onHoverFraction emits linear hm.x/plotWidth (got %.4f vs %.4f)", emittedFrac or -1, expectedFrac))
+    probeHit:GetScript("OnLeave")(probeHit)
+
+    -- Reverse SetHoverFraction(0.75) selects hit whose [left, right] spans 0.75 * plotWidth
+    pairLine:SetHoverFraction(0.75)
+    local activeHit = pairLine._hits[pairLine._activeHoverIdx]
+    local targetX75 = 0.75 * pairLine.plotWidth
+    check(activeHit ~= nil and targetX75 >= activeHit._hitLeft - 0.5 and targetX75 <= activeHit._hitRight + 0.5,
+        "AN-057: SetHoverFraction(0.75) matches linear-X hit span")
+    pairLine:SetHoverFraction(nil)
+
+    -- Paired zoom sync (Line -> Bar, then Bar Reset Zoom -> Line, zero feedback loop)
+    local origCursor11 = _G.GetCursorPosition
+    local fakeCur = 0
+    _G.GetCursorPosition = function() return fakeCur, 0 end
+    local lLeft = pairLine.plot:GetLeft() or 0
+    fakeCur = lLeft + pairLine.plotWidth * 0.25
+    pairLine.plot:GetScript("OnMouseDown")(pairLine.plot, "LeftButton")
+    fakeCur = lLeft + pairLine.plotWidth * 0.75
+    pairLine.plot:GetScript("OnMouseUp")(pairLine.plot, "LeftButton")
+    _G.GetCursorPosition = origCursor11
+    check(pairLine._zoomRange ~= nil and pairBar._zoomRange ~= nil
+        and pairBar._zoomRange[1] == pairLine._zoomRange[1] and pairBar._zoomRange[2] == pairLine._zoomRange[2],
+        "AN-057: Drag-zoom syncs range to paired chart via onZoomRange/SetZoomRange")
+    check(zoomCallsA == 1 and zoomCallsB == 0,
+        "AN-057: SetZoomRange does not echo onZoomRange back in a loop")
+    pairBar.resetZoom:GetScript("OnClick")(pairBar.resetZoom)
+    check(pairLine._zoomRange == nil and pairBar._zoomRange == nil and zoomCallsB == 1,
+        "AN-057: Reset Zoom propagates nil zoom range to paired chart")
+
+    -- 11b. AN-058-Chart: empty Series 1 fallback to primarySeriesIdx=2, independent stepSeries spikes, dualAxis
+    local s1Empty = Chart.CreateLineChart(p3Host, 520, 200, { title = "Primary Fallback", formatY = tostring })
+    s1Empty:SetData({
+        { name = "Empty", colorKey = "blue", points = {} },
+        { name = "Active", colorKey = "green", points = {
+            { day = "2026-11-01", value = 10 },
+            { day = "2026-11-02", value = 20 },
+            { day = "2026-11-03", value = 30 },
+        } },
+    }, { preserveColor = true })
+    local shownAreaS2 = 0
+    for _, st in ipairs(s1Empty._areaStrips or {}) do if st:IsShown() then shownAreaS2 = shownAreaS2 + 1 end end
+    check(shownAreaS2 >= 40, "AN-058: Empty Series 1 resolves primarySeriesIdx=2 so area fill still renders")
+    check(s1Empty._hitCount == 3 and s1Empty._hits[2].hoverMeta.y ~= nil
+        and s1Empty._hits[2].hoverMeta.y >= 0 and s1Empty._hits[2].hoverMeta.y <= s1Empty.plotHeight,
+        "AN-058: _hits built from visibleCategories with clamped py when Series 1 is empty")
+
+    -- Independent stepSeries sampling keeps spike inside flat primary bucket
+    local flatPts, spikyStep = {}, {}
+    for i = 1, 168 do
+        flatPts[i] = { day = string.format("S%03d", i), value = 100, sortKey = i }
+        spikyStep[i] = (i == 80) and 999 or 10
+    end
+    local stepChart = Chart.CreateLineChart(p3Host, 520, 200, { title = "Step Spike", formatY = tostring })
+    stepChart:SetData({ { name = "Flat", colorKey = "blue", points = flatPts } }, {
+        stepSeries = { points = spikyStep, independentScale = true },
+    })
+    local stepSpikeY = nil
+    for _, ln in ipairs(stepChart._lines or {}) do
+        if ln:IsShown() and ln._endPoint and ln._endPoint[4] then
+            local ey = ln._endPoint[4]
+            if stepSpikeY == nil or ey > stepSpikeY then stepSpikeY = ey end
+        end
+    end
+    check(stepSpikeY ~= nil and stepSpikeY > stepChart.plotHeight * 0.70,
+        "AN-058: Independent stepSeries extrema sampling preserves spike inside flat primary bucket")
+
+    -- Dual-axis (an_writs Cost / Rep ~20c vs Cost / Favor ~20,000c)
+    local writChart = Chart.CreateLineChart(p3Host, 560, 180, { title = "Writs Dual Axis" })
+    writChart:SetData({
+        { name = "Cost / Rep", colorKey = "blue", points = {
+            { day = "2026-11-01", value = 15 },
+            { day = "2026-11-02", value = nil },
+            { day = "2026-11-03", value = 25 },
+        } },
+        { name = "Cost / Favor", colorKey = "green", points = {
+            { day = "2026-11-01", value = 18000 },
+            { day = "2026-11-02", value = 22000 },
+            { day = "2026-11-03", value = 20000 },
+        } },
+    }, { preserveColor = true, dualAxis = true })
+    local shownRightTicks = 0
+    for _, rl in ipairs(writChart._rightYAxisLabels or {}) do
+        if rl:IsShown() then shownRightTicks = shownRightTicks + 1 end
+    end
+    check(writChart._hasRightAxis == true and shownRightTicks >= 2,
+        "AN-058: dualAxis=true enables independent right Y-axis with pooled labels")
+    check(writChart._hitCount == 3 and writChart._hits[2].hoverMeta.y ~= nil,
+        "AN-058: Disjoint right-only day still resolves valid clamped hover py on right axis")
+
+    -- 11c. AN-059: nil-gap breaks, no band/step or-arr[k] leakage, zones Y-bounds & visTs X, unsorted no-sortKey, DST keys, summaryColor, OnCurrencyChanged defer
+    local gapChart = Chart.CreateLineChart(p3Host, 520, 200, { title = "Gap Test", formatY = tostring })
+    gapChart:SetData({ { name = "Cycle", colorKey = "blue", points = {
+        { day = "00:00", value = 100 },
+        { day = "01:00", value = 105 },
+        { day = "02:00", value = nil },
+        { day = "03:00", value = 110 },
+        { day = "04:00", value = 115 },
+    } } }, { preserveOrder = true, preserveColor = true })
+    check(gapChart._rawPointCount == 5 and gapChart._lastSeries[1] and #(gapChart._lastSeries[1].runs or {}) == 2,
+        "AN-059a: nil value preserves 5-slot X domain while splitting curve into 2 disconnected runs")
+    local gapMinTick = tonumber(gapChart.yLabels[1]:GetText())
+    check(gapMinTick ~= nil and gapMinTick >= 90,
+        "AN-059a: nil value is NOT coerced to 0 in Y-axis bounds (minTick=" .. tostring(gapMinTick) .. ")")
+
+    -- All-nil series stays empty instead of drawing flat 0.0
+    gapChart:SetData({ { name = "AllNil", points = { { day = "00:00", value = nil }, { day = "01:00", value = 0 / 0 } } } })
+    check(gapChart.empty:IsShown(), "AN-059a: All-nil/NaN series renders empty state instead of flat 0")
+
+    -- Zones included in Y-bounds (peak dot not clamped to top edge) and summaryColor honored
+    local customCol = { 0.12, 0.88, 0.34, 1.0 }
+    local zoneChart = Chart.CreateLineChart(p3Host, 520, 200, { title = "Zone & Summary", formatY = tostring })
+    zoneChart:SetData({ { name = "Idx", colorKey = "blue", points = {
+        { day = "T1", value = 100, ts = 1000 },
+        { day = "T2", value = 102, ts = 2000 },
+        { day = "T3", value = 101, ts = 10000 }, -- non-uniform 8000s jump
+    } } }, {
+        summary = "Custom Colored",
+        summaryColor = customCol,
+        zones = { { ts = 6000, value = 140, kind = "sell" } }, -- midpoint between T2 (2000) and T3 (10000) -> X = 75% of plotWidth!
+    })
+    local zoneMaxY = tonumber(zoneChart.yLabels[3]:GetText())
+    check(zoneMaxY ~= nil and zoneMaxY >= 140,
+        "AN-059c: Visible zone value=140 expands Y-axis max >= 140 (got " .. tostring(zoneMaxY) .. ")")
+    local sr, sg, sb = zoneChart.summary:GetTextColor()
+    check(math.abs(sr - 0.12) < 0.01 and math.abs(sg - 0.88) < 0.01 and math.abs(sb - 0.34) < 0.01,
+        "AN-059f: CreateLineChart honors settings.summaryColor on self.summary")
+    local zoneDotX = nil
+    for _, dot in ipairs(zoneChart._dots or {}) do
+        if dot:IsShown() then
+            local _, _, _, dx = dot:GetPoint(1)
+            zoneDotX = dx + (dot:GetWidth() or 7) * 0.5
+        end
+    end
+    check(zoneDotX ~= nil and math.abs(zoneDotX - zoneChart.plotWidth * 0.75) < 2.0,
+        string.format("AN-059c: Zone zTs=6000 interpolates against visibleCategories X (got %.1f vs %.1f)", zoneDotX or -1, zoneChart.plotWidth * 0.75))
+
+    -- AN-059d: Unsorted series points without sortKey sort to categoryIndex order
+    local unsortChart = Chart.CreateLineChart(p3Host, 480, 180, { title = "Unsorted", formatY = tostring })
+    unsortChart:SetData({ { name = "S", points = {
+        { day = "2026-11-03", value = 30 },
+        { day = "2026-11-01", value = 10 },
+        { day = "2026-11-02", value = 20 },
+    } } })
+    local sp = unsortChart._lastSeries[1].points
+    check(sp[1].day == "2026-11-01" and sp[2].day == "2026-11-02" and sp[3].day == "2026-11-03",
+        "AN-059d: Unsorted series without sortKey sorts into category order")
+
+    -- AN-059e: 25h DST fall-back repeated '01:00' with distinct sortKey preserves both points
+    local dstChart = Chart.CreateLineChart(p3Host, 480, 180, { title = "DST 25h", formatY = tostring })
+    dstChart:SetData({ { name = "Wealth", points = {
+        { day = "00:00", label = "00:00", value = 100, sortKey = 1730610000 },
+        { day = "01:00", label = "01:00", value = 110, sortKey = 1730613600 },
+        { day = "01:00", label = "01:00", value = 125, sortKey = 1730617200 },
+        { day = "02:00", label = "02:00", value = 130, sortKey = 1730620800 },
+    } } })
+    check(dstChart._rawPointCount == 4 and #dstChart._lastSeries[1].points == 4,
+        "AN-059e: Repeated DST fall-back '01:00' with distinct sortKey preserves all 4 points")
+    check(dstChart._rawCategories[1] == "00:00" and dstChart._rawCategories[4] == "02:00",
+        "AN-059e: Non-colliding keys retain plain 'HH:MM' strings in _rawCategories")
+
+    -- AN-059b: Zoomed band/stepSeries does not leak arr[k] when arr[srcIdx] is nil
+    local zoomBandChart = Chart.CreateLineChart(p3Host, 480, 180, { title = "Zoom Band Nil", formatY = tostring })
+    zoomBandChart:SetData({ { name = "P", points = {
+        { day = "D1", value = 100 }, { day = "D2", value = 100 },
+        { day = "D3", value = 100 }, { day = "D4", value = 100 },
+        { day = "D5", value = 100 }, { day = "D6", value = 100 },
+    } } }, {
+        band = { upper = { 9999, 9999, nil, nil, nil, nil }, lower = { 1, 1, nil, nil, nil, nil } },
+        stepSeries = { points = { 8888, 8888, nil, nil, nil, nil }, independentScale = false },
+    })
+    zoomBandChart:SetZoomRange({ 3, 6 })
+    local zbMax = tonumber(zoomBandChart.yLabels[3]:GetText())
+    check(zbMax ~= nil and zbMax < 500,
+        "AN-059b: Zoomed band/stepSeries ignores nil at srcIdx instead of leaking arr[k] (maxY=" .. tostring(zbMax) .. ")")
+
+    -- AN-059g: OnCurrencyChanged respects _deferThemeRedraw and hidden IsVisible() == false
+    if Theme.ResetAllCurrencyConfig and Theme.SetCurrencySectionConfig then
+        Theme.ResetAllCurrencyConfig()
+        local deferChart = Chart.CreateLineChart(p3Host, 460, 180, { title = "Defer Cur", deferThemeRedraw = true })
+        deferChart:SetData({ { name = "Gold", points = { { day = "D1", value = 100000 }, { day = "D2", value = 200000 } } } })
+        local deferLayoutCalls = 0
+        local origDeferLayout = deferChart.Layout
+        deferChart.Layout = function(self, ...) deferLayoutCalls = deferLayoutCalls + 1; return origDeferLayout(self, ...) end
+        local hiddenChart = Chart.CreateLineChart(p3Host, 460, 180, { title = "Hidden Cur" })
+        hiddenChart:SetData({ { name = "Gold", points = { { day = "D1", value = 100000 }, { day = "D2", value = 200000 } } } })
+        hiddenChart:Hide()
+        local hiddenLayoutCalls = 0
+        local origHiddenLayout = hiddenChart.Layout
+        hiddenChart.Layout = function(self, ...) hiddenLayoutCalls = hiddenLayoutCalls + 1; return origHiddenLayout(self, ...) end
+        Theme.SetCurrencySectionConfig("overview_portfolio", { colorMode = "currency", unitStyle = "icons", formatMode = "fixed_4g" })
+        check(deferLayoutCalls == 0 and deferChart._dirtyThemeRedraw == true,
+            "AN-059g: OnCurrencyChanged skips Layout/redraw when _deferThemeRedraw=true and marks _dirtyThemeRedraw")
+        check(hiddenLayoutCalls == 0 and hiddenChart._dirtyThemeRedraw == true,
+            "AN-059g: OnCurrencyChanged skips Layout/redraw while hidden and marks _dirtyThemeRedraw")
+        hiddenChart:Show()
+        check(hiddenLayoutCalls >= 1 and hiddenChart._dirtyThemeRedraw == nil,
+            "AN-059g: Showing hidden chart flushes deferred OnCurrencyChanged Layout")
+        deferChart.Layout = origDeferLayout
+        hiddenChart.Layout = origHiddenLayout
+        Theme.ResetAllCurrencyConfig()
+    end
+
+    -- 11d. AN-062-Chart: longSpan on >180 pre-sampled points, single-bar bucket label, formatAxisMoney -0 suppression
+    local days200 = {}
+    for i = 1, 200 do
+        local m = 1 + math.floor((i - 1) / 28)
+        local d = 1 + ((i - 1) % 28)
+        days200[i] = { day = string.format("2026-%02d-%02d", m, d), value = 100000 + i * 500 }
+    end
+    local longLine = Chart.CreateLineChart(p3Host, 520, 200, { title = "All Time Line" })
+    longLine:SetData({ { name = "Wealth", points = days200 } })
+    check(longLine.xLabels[1]:GetText() == "Jan '26",
+        "AN-062a: LineChart with 200 pre-sampled points switches X-axis to longSpan format (got " .. tostring(longLine.xLabels[1]:GetText()) .. ")")
+
+    local longBar = Chart.CreateBarChart(p3Host, 520, 200, { title = "All Time Bars" })
+    longBar:SetData(days200)
+    check(longBar.xLabels[1]:GetText() == "Jan '26",
+        "AN-062a: BarChart with 200 pre-sampled bars switches X-axis to longSpan format (got " .. tostring(longBar.xLabels[1]:GetText()) .. ")")
+
+    local bars46 = {}
+    for i = 1, 46 do bars46[i] = { day = string.format("12/03 %02d:00", i % 24), value = i * 1000 } end
+    longBar:SetData(bars46)
+    local singleBucket = longBar._lastBars[1]
+    check(singleBucket and singleBucket.count == 1 and not tostring(singleBucket.day):find(" - ", 1, true),
+        "AN-062b: Single-bar bucket omits redundant 'first - last' suffix (got '" .. tostring(singleBucket and singleBucket.day) .. "')")
+
+    local palDark = { mode = "dark" }
+    check(stripWoWColors(Chart.FormatAxisMoney(-4999, 10000, palDark)) == "0g",
+        "AN-062c: FormatAxisMoney suppresses '-0g' on small negative values rounded to 0g")
+    check(stripWoWColors(Chart.FormatAxisMoney(-49, 100, palDark)) == "0s",
+        "AN-062c: FormatAxisMoney suppresses '-0s' on small negative values rounded to 0s")
+    check(stripWoWColors(Chart.FormatAxisMoney(-0.4, 1, palDark)) == "0c",
+        "AN-062c: FormatAxisMoney suppresses '-0c' on sub-copper negative values rounded to 0c")
+end
+
 print("PASS ui_graphs_polish: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

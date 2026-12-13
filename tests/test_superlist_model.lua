@@ -882,5 +882,405 @@ do
             ns.RecipeStats.RepairItemsInPlace = origRepairInPlace
         end
     end
+
+    -- Phase 3 regressions: LIST-025-RS, LIST-026, LIST-027, LIST-030, LIST-031, LIST-032, LIST-036-SLM, LIST-037-SLM, LIST-042-RS, LIST-043
+    do
+        local VC = ns.VendorCrafterModel
+        local DC = ns.DisenchantCrafterModel
+        local AI = ns.AllItemsModel
+
+        -- LIST-032: Data_Recipes Distilled Firewater spellID=1244421 + drop_bop, writ backfill numMade=2, Smoking Heart BoP, Razor Arrow 2c parity
+        do
+            local fwRec
+            for _, r in pairs(ns.RECIPES or {}) do
+                if type(r) == "table" and r.idx == 315 then fwRec = r; break end
+            end
+            check(fwRec ~= nil and fwRec.spellID == 1244421 and fwRec.acqType == "drop_bop",
+                "LIST-032: Distilled Firewater uses crafting spellID=1244421 and acqType='drop_bop'")
+            check(ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[1244421] ~= nil
+                and ns.MP.RECIPES_BY_SPELL[1244421].src == "drop_bop",
+                "LIST-032: MP.RECIPES_BY_SPELL[1244421] aligned with Distilled Firewater")
+            local fwStats = ns.RecipeStats.Get(fwRec, { economy = "Normal-Horde", profMap = { alchemy = 300 }, repState = {} })
+            check(fwStats and fwStats.skillYellow == 260 and fwStats.skillGreen == 265 and fwStats.skillGray == 270,
+                "LIST-032: Distilled Firewater resolves Y/G/Gr thresholds (260/265/270)")
+            local wFW = ns.WRIT_BY_ITEM_ID and ns.WRIT_BY_ITEM_ID[264124]
+            if wFW then
+                eq(wFW.spellID, 1244421, "LIST-032: Distilled Firewater writ spellID synced to 1244421")
+                check(type(wFW.reagents) == "table" and #wFW.reagents == 3, "LIST-032: Distilled Firewater writ backfilled reagents")
+            end
+            local wGRF = ns.WRIT_BY_ITEM_ID and ns.WRIT_BY_ITEM_ID[264065]
+            local wSO = ns.WRIT_BY_ITEM_ID and ns.WRIT_BY_ITEM_ID[264064]
+            if wGRF then eq(wGRF.numMade, 2, "LIST-032: Goblin Rocket Fuel writ backfills numMade=2") end
+            if wSO then eq(wSO.numMade, 2, "LIST-032: Shadow Oil writ backfills numMade=2") end
+            check(ns.ITEM_BOP and ns.ITEM_BOP[11811] == true and ns.ITEMS and ns.ITEMS[11811] and ns.ITEMS[11811].bop == true,
+                "LIST-032: Smoking Heart of the Mountain (11811) marked BoP")
+            check(ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[15596] and ns.MP.RECIPES_BY_SPELL[15596].bop == true,
+                "LIST-032: Smoking Heart of the Mountain recipe (15596) marked BoP")
+            check(ns.ITEMS and ns.ITEMS[3030] and ns.ITEMS[3030].buy == 2 and ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[3030] == 2,
+                "LIST-032: Razor Arrow (3030) buy and vbuy aligned at half-up 2c")
+        end
+
+        -- LIST-025-RS: BuildQuickLook per-craft VC/DC rows, normalized per-unit rows, unrounded craftBreakdown sum, live canonical fallback
+        do
+            local ammoRec = { spellID = 993101, outputItemID = 993102, recipeItemID = 993103, name = "Test Ammo", prof = "engineering", numMade = 200, reagents = {} }
+            local origCan = ns.GetCanonicalItemPrice
+            local origSellable = ns.IsItemSellable
+            ns.IsItemSellable = function() return true end
+            ns.GetCanonicalItemPrice = function(id, econ)
+                if id == 993102 then return { price = 30, source = "AH", listed = 500, isAbsent = false } end
+                if id == 993103 then return { price = 10000, source = "AH", listed = 2, isAbsent = false } end
+                return origCan and origCan(id, econ)
+            end
+            local rawVC = {
+                recipe = ammoRec, outputItemID = 993102, numMade = 200, sellable = true,
+                avgVendor = 5000, avgProfit = 2000, craftCost = 3000,
+                craftAbility = { recipeAHPrice = 10000 },
+            }
+            local qlRaw = ns.RecipeStats.BuildQuickLook(rawVC, { economy = "Normal-Horde", applyAHCut = true })
+            local costRowRaw = qlRaw and qlRaw.overviewRows and qlRaw.overviewRows[3]
+            local sellRowRaw = qlRaw and qlRaw.overviewRows and qlRaw.overviewRows[2]
+            eq(costRowRaw and costRowRaw.liveValue, 3000, "LIST-025-RS: raw VC per-craft craftCost is not re-multiplied by numMade=200")
+            eq(sellRowRaw and sellRowRaw.liveValue, 30, "LIST-025-RS: raw VC resolves live unitAH via GetCanonicalItemPrice")
+
+            -- Normalized row with craftCostIsPerCraft=false + batchCraftCost does not double-divide
+            local normVC = {
+                recipe = ammoRec, outputItemID = 993102, numMade = 200, sellable = true,
+                avgVendor = 5000, avgProfit = 2000, craftCost = 15, batchCraftCost = 3000,
+                craftCostIsPerCraft = false, _craftCostBasis = "per_unit",
+                craftAbility = { recipeAHPrice = 10000 },
+            }
+            local qlNorm = ns.RecipeStats.BuildQuickLook(normVC, { economy = "Normal-Horde", applyAHCut = true })
+            eq(qlNorm and qlNorm.overviewRows and qlNorm.overviewRows[3].liveValue, 3000,
+                "LIST-025-RS: normalized VC row preserves exact 3000c batchCraftCost")
+
+            -- Unrounded craftBreakdown sum eliminates 0.5*made rounding drift (250c vs 1*200=200c)
+            local bdRow = {
+                recipe = ammoRec, outputItemID = 993102, numMade = 200, sellable = true,
+                craftCost = 1, craftBreakdown = { { itemID = 2840, qty = 2, lineCost = 125 }, { itemID = 2835, qty = 1, lineCost = 125 } },
+                unitAH = 30, profit = 27,
+            }
+            local qlBD = ns.RecipeStats.BuildQuickLook(bdRow, { economy = "Normal-Horde", applyAHCut = true })
+            eq(qlBD and qlBD.overviewRows and qlBD.overviewRows[3].liveValue, 250,
+                "LIST-025-RS: sums unrounded craftBreakdown[i].lineCost (250c) instead of rounded craftCost*made (200c)")
+
+            -- BoP VC/DC row with nil AH profit falls back to row.avgProfit for breakEvenCrafts
+            local bopDC = {
+                recipe = ammoRec, outputItemID = 993102, numMade = 1, sellable = false,
+                avgDE = 5000, avgProfit = 2000, craftCost = 3000,
+                craftAbility = { recipeAHPrice = 10000 },
+            }
+            local qlBop = ns.RecipeStats.BuildQuickLook(bopDC, { economy = "Normal-Horde", applyAHCut = true })
+            eq(qlBop and qlBop.breakEvenCrafts, 5, "LIST-025-RS: VC/DC row falls back to avgProfit for breakEvenCrafts (10000/2000=5)")
+
+            ns.GetCanonicalItemPrice = origCan
+            ns.IsItemSellable = origSellable
+        end
+
+        -- LIST-026 + LIST-036-SLM: Cross-economy isolation in VC, DC, AllItems + GetVendorBuyPrice + Neutral AH cut + db.applyAHCut
+        do
+            local origCan = ns.GetCanonicalItemPrice
+            local origDE = ns.GetItemDEBreakdown
+            local origSmart = ns.ComputeSmartCraftCost
+            local origVBuy = ns.GetVendorBuyPrice
+            local origVSell = ns.GetVendorSellPrice
+            local origDB = _G.MerchantMasterDB
+            local origCut = ns.GetDynamicAHCut
+
+            local seenDEEcon, seenSmartOpts = nil, nil
+            ns.GetCanonicalItemPrice = function(id, econ)
+                if id == 993201 then
+                    if econ == "EconB" then return { price = 50, source = "AH", listed = 7, isAbsent = false } end
+                    return { price = 500, source = "AH", listed = 2, isAbsent = false }
+                end
+                if id == 993202 then
+                    if econ == "Normal-Horde:neutral" then return { price = 10000, source = "AH", listed = 11, isAbsent = false } end
+                    return { price = 2000, source = "AH", listed = 3, isAbsent = false }
+                end
+                return origCan and origCan(id, econ)
+            end
+            ns.GetVendorSellPrice = function(id)
+                if id == 993203 then return 300 end
+                return origVSell and origVSell(id)
+            end
+            local vcCrossRec = { spellID = 993210, outputItemID = 993203, name = "Cross Econ VC", prof = "alchemy", skill = 1, reagents = { { 993201, 1 } } }
+            local sharedScratch = {}
+            local vcA = VC.EvaluateRecipe(vcCrossRec, { economy = "EconA", subCraftMode = "buy" }, nil, sharedScratch)
+            local vcB = VC.EvaluateRecipe(vcCrossRec, { economy = "EconB", subCraftMode = "buy" }, nil, sharedScratch)
+            check(vcA == nil and vcB ~= nil and vcB.craftCost == 50 and vcB.avgProfit == 250,
+                "LIST-026: VC.EvaluateRecipe isolates reagent prices and directCache by econKey (EconA loss vs EconB +250c)")
+
+            ns.GetItemDEBreakdown = function(id, link, cut, hint, econ)
+                seenDEEcon = econ
+                return { netCopper = 400, minNetCopper = 500, maxNetCopper = 600, missingPriceCount = 1, outcomes = { { id = 10940 } } }
+            end
+            local dcCrossRec = { spellID = 993211, outputItemID = 993204, name = "Cross Econ DC", prof = "tailoring", skill = 1, reagents = { { 993201, 1 } } }
+            local dcB = DC.EvaluateRecipe(dcCrossRec, { economy = "EconB", subCraftMode = "buy", arcaneSalvager = true }, nil, sharedScratch)
+            eq(seenDEEcon, "EconB", "LIST-026: DC.EvaluateRecipe forwards econKey as 5th arg to GetItemDEBreakdown")
+            eq(dcB and dcB.minDE, 0, "LIST-037-SLM: DC.EvaluateRecipe sets minDE=0 when missingPriceCount > 0")
+            check(dcB and dcB.avgDEAS <= 600 and dcB.avgDEBase == 400,
+                "LIST-037-SLM: DC.EvaluateRecipe keeps Arcane Salvager maxNetCopper clamp and distinct avgDEBase")
+
+            -- DC.FilterSort sorts avgDE by avgDEBase while preserving row.avgDE
+            local dcSortRows = {
+                { key = "dc1", name = "HighBase", prof = "tailoring", avgDEBase = 500, avgDE = 500, deEligible = true },
+                { key = "dc2", name = "LowBaseHighAS", prof = "tailoring", avgDEBase = 450, avgDE = 540, deEligible = true },
+            }
+            local dcSorted = DC.FilterSort(dcSortRows, {}, { key = "avgDE", ascending = false })
+            check(dcSorted[1].key == "dc1" and dcSortRows[2].avgDE == 540,
+                "LIST-037-SLM: DC.FilterSort sorts avgDE using avgDEBase while preserving row.avgDE")
+
+            -- AllItemsModel: cross-economy pricing, craftableAllChars + economy forwarded, Neutral 15% cut, db.applyAHCut fallback, GetVendorBuyPrice
+            ns.ComputeSmartCraftCost = function(reags, nm, oid, opts)
+                seenSmartOpts = opts
+                return 4000
+            end
+            ns.GetVendorBuyPrice = function(id, staticV, allowLim)
+                if id == 993202 then return 777 end
+                return origVBuy and origVBuy(id, staticV, allowLim)
+            end
+            local aiEntry = {
+                itemID = 993202, name = "Neutral Item", bop = false, usedInCount = 0,
+                bestRecipe = { spellID = 993212, outputItemID = 993202, prof = "alchemy", numMade = 1, reagents = { { 993201, 1 } } },
+            }
+            local aiNeu = AI.EvaluateItem(aiEntry, { craftableAllChars = true }, { econ = "Normal-Horde:neutral" })
+            check(aiNeu and aiNeu.unitAH == 10000 and aiNeu.listed == 11 and aiNeu.vendorBuy == 777,
+                "LIST-026 & LIST-036-SLM: AllItemsModel uses econ-scoped canonical price/listed and GetVendorBuyPrice")
+            check(seenSmartOpts and seenSmartOpts.economy == "Normal-Horde:neutral" and seenSmartOpts.craftableAllChars == true,
+                "LIST-026: AllItemsModel forwards economy and craftableAllChars to ComputeSmartCraftCost")
+            eq(aiNeu.profit, 4500, "LIST-026: AllItemsModel applies 15% Neutral AH cut (10000*0.85 - 4000 = 4500)")
+
+            _G.MerchantMasterDB = { applyAHCut = false }
+            local aiNoCut = AI.EvaluateItem(aiEntry, {}, { econ = "Normal-Horde:neutral" })
+            eq(aiNoCut and aiNoCut.profit, 6000, "LIST-026: AllItemsModel honors db.applyAHCut == false when context.applyAHCut is nil")
+
+            _G.MerchantMasterDB = origDB
+            ns.GetCanonicalItemPrice = origCan
+            ns.GetItemDEBreakdown = origDE
+            ns.ComputeSmartCraftCost = origSmart
+            ns.GetVendorBuyPrice = origVBuy
+            ns.GetVendorSellPrice = origVSell
+            ns.GetDynamicAHCut = origCut
+        end
+
+        -- LIST-030 & LIST-037-SLM: 0x moat tier, capital-constrained ROI, infinite vendor-backstop safeCrafts, hourly vendorUnit cap, recordBought AH/Vendor split
+        do
+            local origLots = ns.GetSavedItemLots
+            local origSnapDepth = ns.Pricing and ns.Pricing.GetItemSnapshotDepth
+            local origHeat = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+            local origCan = ns.GetCanonicalItemPrice
+
+            local mockLots = {
+                [993301] = { { price = 150, qty = 10 } },
+                [993302] = { { price = 80, qty = 5 } },
+                [993303] = { { price = 100, qty = 20 } },
+                [993304] = { { price = 10000, qty = 20 } },
+                [993305] = { { price = 100, qty = 20 } },
+            }
+            local mockHeats = {
+                [993301] = { hourly = { [0] = 500, [1] = 500, [2] = 500, [3] = 500 }, medianPrice = 500 },
+            }
+            ns.GetSavedItemLots = function(id) return mockLots[id], 1000 end
+            if ns.Pricing then
+                ns.Pricing.GetItemSnapshotDepth = function() return nil end
+                ns.Pricing.GetItemHeatStrip24h = function(id) return mockHeats[id] end
+            end
+            ns.GetCanonicalItemPrice = function(id)
+                local l = mockLots[id]
+                if l then return { price = l[1].price, listed = l[1].qty, kind = "live", timestamp = 900 } end
+                return origCan and origCan(id)
+            end
+
+            -- 0x unprofitable moat returns tier='none', score=0, short='0x'
+            local mZero = VC.EvaluateBuyMoat(
+                { [993301] = { itemID = 993301, name = "Expensive Mat", qty = 1, unitCost = 100, isVendor = false } },
+                100, 120, "TestEcon", {}, 120
+            )
+            check(mZero.tier == "none" and mZero.short == "0x" and mZero.score == 0 and mZero.badgeKind == "neutral"
+                and mZero.label == "0x (Unprofitable)",
+                "LIST-030: 0x AH moat returns tier='none', score=0, neutral '0x (Unprofitable)' instead of hot 'Moment (0x)'")
+
+            -- Infinite vendor-backstop fast path computes safeCrafts via AH lots when minVendor <= vendorUnit < avgVendor
+            local mBack = VC.EvaluateBuyMoat(
+                { [993302] = { itemID = 993302, name = "Backstop Mat", qty = 1, unitCost = 80, isVendor = false, vendorUnit = 100 } },
+                80, 120, "TestEcon", {}, 90
+            )
+            check(mBack.tier == "infinite" and mBack.safeProfitCrafts == 5,
+                "LIST-030: infinite vendor-backstop fast path counts 5 safeCrafts from cheaper 80c AH lots (< 90c minVendor)")
+
+            -- 24h stability caps hourly prices at vendorUnit
+            local mHr = VC.EvaluateBuyMoat(
+                {
+                    [993301] = { itemID = 993301, name = "Capped Mat", qty = 1, unitCost = 80, isVendor = false, vendorUnit = 90 },
+                    [993303] = { itemID = 993303, name = "Pure AH Mat", qty = 1, unitCost = 100, isVendor = false },
+                },
+                180, 250, "TestEcon", {}, 250
+            )
+            -- Give 993303 hourly prices of 100c so 90 (capped from 500) + 100 = 190 < 250 for all 4 observed hours
+            mockHeats[993303] = { hourly = { [0] = 100, [1] = 100, [2] = 100, [3] = 100 }, medianPrice = 100 }
+            mHr = VC.EvaluateBuyMoat(
+                {
+                    [993301] = { itemID = 993301, name = "Capped Mat", qty = 1, unitCost = 80, isVendor = false, vendorUnit = 90 },
+                    [993303] = { itemID = 993303, name = "Pure AH Mat", qty = 1, unitCost = 100, isVendor = false },
+                },
+                180, 250, "TestEcon", {}, 250
+            )
+            check(mHr.observedHours24h == 4 and mHr.profitableHours24h == 4,
+                "LIST-030: 24h stability caps hourly prices at vendorUnit (90+100 < 250 across all 4 hours)")
+
+            -- Capital-constrained portfolio ranks by marginalProfit / marginalCost (not / ahSpend)
+            local rowMixed = {
+                key = "mixed_low_roi", name = "Mixed Low ROI", avgVendor = 10500, minVendor = 10500, maxVendor = 10500,
+                avgProfit = 500, craftCost = 10000, moatTier = "steady",
+                leafReagents = {
+                    [993399] = { itemID = 993399, name = "Vendor Mat", qty = 1, unitCost = 9900, isVendor = true },
+                    [993305] = { itemID = 993305, name = "Cheap AH Mat", qty = 1, unitCost = 100, isVendor = false },
+                },
+            }
+            local rowHighROI = {
+                key = "pure_high_roi", name = "Pure High ROI", avgVendor = 20000, minVendor = 20000, maxVendor = 20000,
+                avgProfit = 10000, craftCost = 10000, moatTier = "steady",
+                leafReagents = {
+                    [993304] = { itemID = 993304, name = "AH Mat", qty = 1, unitCost = 10000, isVendor = false },
+                },
+            }
+            local planCap = VC.OptimizePortfolio({ rowMixed, rowHighROI }, { budgetCopper = 10000, econKey = "TestEcon" })
+            check(planCap.byKey["pure_high_roi"] ~= nil and planCap.byKey["mixed_low_roi"] == nil and planCap.totalProfit == 10000,
+                "LIST-030: budget-capped OptimizePortfolio picks 100% ROI pure AH (10g) over 5% ROI mixed (50s)")
+
+            -- LIST-037-SLM: H.recordBought splits AH lots (5 @ 80c) vs Vendor backstop lots (5 @ 100c)
+            local rowSplit = {
+                key = "split_ah_vendor", name = "Split AH+Vendor", avgVendor = 250, minVendor = 250, maxVendor = 250,
+                avgProfit = 90, craftCost = 160, moatTier = "steady",
+                leafReagents = {
+                    [993302] = { itemID = 993302, name = "Backstop Mat", qty = 2, unitCost = 80, isVendor = false, vendorUnit = 100 },
+                },
+            }
+            local planSplit = VC.OptimizePortfolio({ rowSplit }, { maxCraftsPerRecipe = 5, econKey = "TestEcon" })
+            local splitBuy = planSplit.buyList and planSplit.buyList[993302]
+            local splitCap = planSplit.buyCapsByItemID and planSplit.buyCapsByItemID[993302]
+            check(splitBuy and splitBuy.qty == 10 and splitBuy.ahQty == 5 and splitBuy.vendorQty == 5
+                and splitBuy.ahMaxUnit == 80 and splitBuy.vendorMaxUnit == 100 and splitBuy.isVendor == false,
+                "LIST-037-SLM: recordBought tracks ahQty=5@80c separately from vendorQty=5@100c across straddling lots")
+            check(splitCap and splitCap.totalQty == 5 and splitCap.maxBuyUnit == 80,
+                "LIST-037-SLM: buyCapsByItemID includes strictly ahQty=5 and ahMaxUnit=80 (excludes vendor-backstop units)")
+
+            ns.GetSavedItemLots = origLots
+            if ns.Pricing then
+                ns.Pricing.GetItemSnapshotDepth = origSnapDepth
+                ns.Pricing.GetItemHeatStrip24h = origHeat
+            end
+            ns.GetCanonicalItemPrice = origCan
+        end
+
+        -- LIST-027, LIST-031, LIST-042-RS, LIST-043: RecipeStats economy, dynamic AH cut, sourceCostSort, Buy-mode movers, personalSalesSpan, enchant window metadata, qty==0 demand
+        do
+            -- LIST-042-RS: sourceCostSort sorts Favor-only recipes cleanly ahead of nil
+            local favRow = { key = "fav10", name = "Fav10", prof = "alchemy", sourceBucket = "merchant", sourceCost = { currencies = { [ns.FAVOR_CURRENCY_ID or 3402] = 10 } } }
+            local favRow50 = { key = "fav50", name = "Fav50", prof = "alchemy", sourceBucket = "merchant", sourceCost = { currencies = { [ns.FAVOR_CURRENCY_ID or 3402] = 50 } } }
+            local copRow = { key = "cop500", name = "Cop500", prof = "alchemy", sourceBucket = "vendor", buyCostCopper = 500 }
+            local nilRow = { key = "nilcost", name = "NilCost", prof = "alchemy", sourceBucket = "ah" }
+            local scAsc = ns.SuperListModel.FilterSort({ nilRow, favRow50, copRow, favRow }, {}, { key = "sourceCostSort", ascending = true })
+            check(scAsc[1].key == "cop500" and scAsc[2].key == "fav10" and scAsc[3].key == "fav50" and scAsc[4].key == "nilcost",
+                "LIST-042-RS: sourceCostSort orders copper < Favor-only < nil/unknown")
+
+            -- LIST-043: Enchant QuickLook populates window/slotCount/startSlot/startDay even on skipOutputMarket
+            local enchRec = { spellID = 993401, outputItemID = nil, isEnchant = true, name = "Synth Ench", prof = "enchanting", reagents = {} }
+            local qlEnch = ns.RecipeStats.BuildQuickLook({ recipe = enchRec, name = "Synth Ench" }, { economy = "Normal-Horde", window = "24h", now = 2000000 }, 2000000)
+            check(qlEnch and qlEnch.window == "24h" and qlEnch.slotCount == 24 and qlEnch.startSlot ~= nil and qlEnch.startDay ~= nil,
+                "LIST-043: BuildQuickLook populates window/slotCount/startSlot/startDay on skipOutputMarket enchants")
+
+            -- LIST-027 + LIST-031: Neutral AH 15% cut in historical BuildQuickLook profits + econKey resolution + qty==0 demand * 2
+            local origTrend = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+            local origCan = ns.GetCanonicalItemPrice
+            local origVBuy = ns.GetVendorBuyPrice
+            local origRVBuy = ns.GetRecipeVendorBuyPrice
+            local nowT = 2000000
+            local curDay = math.floor(nowT / 86400)
+            local seenTrendEcon, seenCanEcon, usedUnlimitedVBuy = nil, nil, false
+            ns.GetVendorBuyPrice = function(id, sv, allowLim)
+                if id == 993411 then usedUnlimitedVBuy = (allowLim == false); return nil end
+                return origVBuy and origVBuy(id, sv, allowLim)
+            end
+            ns.GetRecipeVendorBuyPrice = function(id, sv)
+                if id == 993411 then return 5 end
+                return origRVBuy and origRVBuy(id, sv)
+            end
+            ns.GetCanonicalItemPrice = function(id, econ)
+                if id == 993410 or id == 993411 then seenCanEcon = econ; return { price = 1000, listed = 0, isAbsent = false } end
+                return origCan and origCan(id, econ)
+            end
+            if ns.MarketScan then
+                ns.MarketScan.GetItemTrend7d = function(id, econ)
+                    seenTrendEcon = econ
+                    if id == 993410 then
+                        return { points = { { d = curDay, price = 1000, qty = 0, salesPerDay = 10 } } }
+                    elseif id == 993411 then
+                        return { points = { { d = curDay, price = 200, qty = 5 } } }
+                    end
+                    return { points = {} }
+                end
+            end
+            local neuRec = { spellID = 993412, outputItemID = 993410, name = "Neutral Potion", prof = "alchemy", numMade = 2, reagents = { { 993411, 1 } } }
+            local qlNeu = ns.RecipeStats.BuildQuickLook(
+                { recipe = neuRec, outputItemID = 993410, numMade = 2 },
+                { economy = "auto", econKey = "Normal-Horde:neutral", now = nowT },
+                nowT
+            )
+            check(seenTrendEcon == "Normal-Horde:neutral" and seenCanEcon == "Normal-Horde:neutral",
+                "LIST-027: quickLookState ignores 'auto' and resolves econKey across trend + canonical lookups")
+            check(usedUnlimitedVBuy, "LIST-031: acquisitionQuote uses GetVendorBuyPrice(..., false) instead of GetRecipeVendorBuyPrice")
+            -- 1000 * 2 * 0.85 - 200 = 1500
+            eq(qlNeu and qlNeu.net and qlNeu.net.values[7], 1500,
+                "LIST-031: BuildQuickLook historical profits apply 15% Neutral AH cut with batch rounding (1000*2*0.85 - 200 = 1500)")
+            -- qty == 0 with rate = 10 -> min(999, 10 * 2) = 20 (strictly higher than qty == 1 -> 10)
+            eq(qlNeu and qlNeu.demand and qlNeu.demand.values[7], 20,
+                "LIST-043: setQuickLookMarket sets qty==0 demandValues to min(999, rate*2)")
+
+            -- LIST-042-RS: BuildWritQuickLook skips addCraftMovers when row.mode == 'Buy'
+            local writRec = { spellID = 993420, outputItemID = 993421, prof = "alchemy", numMade = 2, reagents = { { 993411, 3 } } }
+            local writObj = { itemID = 993422, requiredItemID = 993421, qty = 3, rep = 50, prof = "alchemy", spellID = 993420, numMade = 2, reagents = { { 993411, 3 } } }
+            local qlWritBuy = ns.RecipeStats.BuildWritQuickLook({ writ = writObj, writID = 993422, reqItemID = 993421, reqQty = 3, mode = "Buy" }, { economy = "Normal-Horde", now = nowT }, nowT)
+            local qlWritCraft = ns.RecipeStats.BuildWritQuickLook({ writ = writObj, writID = 993422, reqItemID = 993421, reqQty = 3, mode = "Craft" }, { economy = "Normal-Horde", now = nowT }, nowT)
+            eq(#(qlWritBuy and qlWritBuy.movers or {}), 2, "LIST-042-RS: BuildWritQuickLook in Buy mode omits sub-recipe craft movers")
+            eq(#(qlWritCraft and qlWritCraft.movers or {}), 3, "LIST-042-RS: BuildWritQuickLook in Craft mode includes sub-recipe craft movers")
+
+            -- LIST-043: personalSalesSpan honors readOnly/saleDisabled, charKey='all'/nil, and 0-fills covered empty slots when >=1 sale exists
+            local origAn = ns.Analytics
+            local mockStore = {
+                readOnly = false,
+                db = { stats = { firstLive = { ["Normal-Horde-Forever-Alt"] = nowT - 10 * 86400 }, disabled = {} } },
+                DayKey = function(t) return math.floor(t / 86400) end,
+                DeriveEcon = function(c) return c:match("^([^%-]+%-[^%-]+)") end,
+                IterDays = function(_, _, visit)
+                    visit(nil, {
+                        { type = "AH_SELL", itemID = 993430, econ = "Normal-Horde", char = "Normal-Horde-Forever-BankAlt", time = nowT - 86400, qty = 4 },
+                    })
+                end,
+            }
+            ns.Analytics = { Store = mockStore }
+            if ns.MarketScan then
+                ns.MarketScan.GetItemTrend7d = function() return { points = {} } end
+            end
+            local recPS = { spellID = 993431, outputItemID = 993430, name = "PS Test", prof = "alchemy", reagents = {} }
+            local qlPS = ns.RecipeStats.BuildQuickLook({ recipe = recPS, outputItemID = 993430 }, { economy = "Normal-Horde", charKey = "all", now = nowT }, nowT)
+            check(qlPS and qlPS.salesSource == "Personal sales" and qlPS.sales.values[6] == 4 and qlPS.sales.values[7] == 0,
+                "LIST-043: personalSalesSpan matches bank-alt sales for charKey='all' and 0-fills covered empty day 7")
+            mockStore.readOnly = true
+            local qlRO = ns.RecipeStats.BuildQuickLook({ recipe = recPS, outputItemID = 993430 }, { economy = "Normal-Horde", charKey = "all", now = nowT }, nowT)
+            check(qlRO and qlRO.sales and qlRO.sales.count == 0,
+                "LIST-043: personalSalesSpan skips ledger when store.readOnly == true")
+            mockStore.readOnly = false
+            mockStore.db.stats.disabled.AH_SELL = true
+            local qlDis = ns.RecipeStats.BuildQuickLook({ recipe = recPS, outputItemID = 993430 }, { economy = "Normal-Horde", charKey = "all", now = nowT }, nowT)
+            check(qlDis and qlDis.sales and qlDis.sales.count == 0,
+                "LIST-043: personalSalesSpan skips ledger when AH_SELL capture is disabled")
+
+            ns.Analytics = origAn
+            if ns.MarketScan then ns.MarketScan.GetItemTrend7d = origTrend end
+            ns.GetCanonicalItemPrice = origCan
+            ns.GetVendorBuyPrice = origVBuy
+            ns.GetRecipeVendorBuyPrice = origRVBuy
+        end
+    end
 end
 print("WP3 model: " .. checks .. " assertions, 0 failures")

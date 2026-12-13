@@ -68,13 +68,15 @@ do
 
     local h10Key = string.format("%02d", tonumber(os.date("%H", tDay0H10)) or 10)
     local h14Key = string.format("%02d", tonumber(os.date("%H", tDay0H14)) or 14)
+    local e10Key = (Store.IntradayPointKey and Store.IntradayPointKey(tDay0H10)) or tostring(math.floor(tDay0H10 / 3600) * 3600)
+    local e14Key = (Store.IntradayPointKey and Store.IntradayPointKey(tDay0H14)) or tostring(math.floor(tDay0H14 / 3600) * 3600)
     local intraday = Store.IntradaySnaps()
     check(type(intraday[d0]) == "table" and type(intraday[d0].points) == "table", "intradaySnaps day bucket created")
-    local pt10 = intraday[d0].points[h10Key]
+    local pt10 = intraday[d0].points[e10Key] or intraday[d0].points[h10Key]
     check(type(pt10) == "table" and type(pt10.chars) == "table", "hour 10 intraday point recorded")
     check(pt10.chars[CHAR_ALT] and pt10.chars[CHAR_ALT].gold == 300000, "alt snapshot saved in intraday point")
     check(pt10.chars[CHAR_MAIN] and pt10.chars[CHAR_MAIN].gold == 600000, "main carried forward when alt logs in")
-    local pt14 = intraday[d0].points[h14Key]
+    local pt14 = intraday[d0].points[e14Key] or intraday[d0].points[h14Key]
     check(pt14 and pt14.chars[CHAR_MAIN] and pt14.chars[CHAR_MAIN].gold == 800000, "main updated at hour 14")
     check(pt14 and pt14.chars[CHAR_ALT] and pt14.chars[CHAR_ALT].gold == 300000, "alt carried forward at hour 14")
 
@@ -115,14 +117,19 @@ do
     -- MigrateForeverSurnames migrates char keys inside DB.intradaySnaps
     local singleKey = "Normal-Horde-Forever-Thrall"
     local twoWordKey = "Normal-Horde-Forever-Thrall Ironfist"
-    local latestDay = Store.DayKey(dayOffset(9, 12))
-    local latestHr = string.format("%02d", tonumber(os.date("%H", dayOffset(9, 12))) or 12)
-    Store.db.intradaySnaps[latestDay].points[latestHr].chars[singleKey] = { gold = 50000, items = 0, listed = 0, econ = ECON }
-    Store.db.intradaySnaps[latestDay].points[latestHr].chars[twoWordKey] = nil
+    local latestTs = dayOffset(9, 12)
+    local latestDay = Store.DayKey(latestTs)
+    local latestHr = string.format("%02d", tonumber(os.date("%H", latestTs)) or 12)
+    local latestEpoch = (Store.IntradayPointKey and Store.IntradayPointKey(latestTs)) or tostring(math.floor(latestTs / 3600) * 3600)
+    local latestPts = Store.db.intradaySnaps[latestDay].points
+    local latestPt = latestPts[latestEpoch] or latestPts[latestHr]
+    check(type(latestPt) == "table" and type(latestPt.chars) == "table", "latest intraday point exists for MigrateForeverSurnames")
+    latestPt.chars[singleKey] = { gold = 50000, items = 0, listed = 0, econ = ECON }
+    latestPt.chars[twoWordKey] = nil
     Store.MigrateForeverSurnames({ [twoWordKey] = { name = "Thrall Ironfist" } }, twoWordKey)
-    check(Store.db.intradaySnaps[latestDay].points[latestHr].chars[singleKey] == nil, "old single-word key removed from intradaySnaps")
-    check(Store.db.intradaySnaps[latestDay].points[latestHr].chars[twoWordKey] ~= nil
-        and Store.db.intradaySnaps[latestDay].points[latestHr].chars[twoWordKey].gold == 50000,
+    check(latestPt.chars[singleKey] == nil, "old single-word key removed from intradaySnaps")
+    check(latestPt.chars[twoWordKey] ~= nil
+        and latestPt.chars[twoWordKey].gold == 50000,
         "intradaySnaps migrated to two-word Forever key")
 end
 
@@ -318,23 +325,24 @@ do
     }
     local origBySpell = ns.RECIPES_BY_SPELL
     local origByOutput = ns.RECIPES_BY_OUTPUT
-    local origGetReagentCost = ns.GetReagentUnitCost
-    local origGetNumListed = ns.GetNumListed
+    local origGetCanon = ns.GetCanonicalItemPrice
+    local origGetVendor = ns.GetVendorBuyPrice
     local origTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
     local origResolveReagents = ns.ResolveRecipeReagents
 
     ns.RECIPES_BY_SPELL = { [12717] = greenLensRec }
     ns.RECIPES_BY_OUTPUT = { [10504] = { greenLensRec } }
     ns.ResolveRecipeReagents = function(r) return r.reagents end
-    ns.GetReagentUnitCost = function(id)
-        if id == 4304 then return 600, "Live AH", false end       -- Thick Leather dropped to 6s
-        if id == 2320 then return 10, "Vendor", true end          -- Coarse Thread is vendor -> MUST skip!
-        if id == 99991 then return 100, "Live AH", false end      -- Outlier test
-        return nil, nil, false
+    ns.GetVendorBuyPrice = function(id)
+        if id == 2320 then return 10, true end -- Coarse Thread is vendor -> MUST skip!
+        return nil, false
     end
-    ns.GetNumListed = function(id)
-        if id == 4304 or id == 99991 then return 25 end
-        return 0
+    ns.GetCanonicalItemPrice = function(id, ek)
+        if ek ~= ECON then return { price = nil, listed = 0, isAbsent = true } end
+        if id == 4304 then return { price = 600, source = "Live AH", listed = 25, isAbsent = false } end
+        if id == 2320 then return { price = 15, source = "Live AH", listed = 10, isAbsent = false } end
+        if id == 99991 then return { price = 100, source = "Live AH", listed = 25, isAbsent = false } end
+        return { price = nil, listed = 0, isAbsent = true }
     end
     local curUnixDay = math.floor(tNow / 86400)
     ns.MarketScan = ns.MarketScan or {}
@@ -522,8 +530,8 @@ do
     -- Restore globals
     ns.RECIPES_BY_SPELL = origBySpell
     ns.RECIPES_BY_OUTPUT = origByOutput
-    ns.GetReagentUnitCost = origGetReagentCost
-    ns.GetNumListed = origGetNumListed
+    ns.GetCanonicalItemPrice = origGetCanon
+    ns.GetVendorBuyPrice = origGetVendor
     if ns.MarketScan then ns.MarketScan.GetItemTrend7d = origTrend7d end
     ns.ResolveRecipeReagents = origResolveReagents
 end
@@ -757,7 +765,9 @@ do
     if Model and Model.Invalidate then Model.Invalidate() end
 
     local histFull = Model.Compute("portfolio", { char = "all", econ = ECON, period = "30d" })
-    check(#histFull.series == 2, "portfolio without today snapshot returns only the 2 historical days (got " .. tostring(#histFull.series) .. ")")
+    check(#histFull.series == 3 and histFull.series[3].day == dkToday and histFull.series[3].total == 3200000,
+        "AN-056: portfolio with stored wealth appends live todayKey point synced to latestTotal 320g (got n="
+        .. tostring(#histFull.series) .. ", last=" .. tostring(histFull.series[#histFull.series] and histFull.series[#histFull.series].total) .. ")")
     check(histFull.series[1].day == dMinus2 and histFull.series[1].total == 1000000,
         "portfolio leaves historical day-2 snapshot at 100g")
     check(histFull.series[2].day == dMinus1 and histFull.series[2].total == 1200000 and histFull.series[2].items == 0,
@@ -1260,8 +1270,8 @@ do
         "Wave 1 Brief: OnShow refreshes when lastRenderSig == nil (refreshCalls=" .. tostring(refreshCalls) .. ")")
 
     -- (b) Visible Watchlist listener refreshes Reagent Price-Drop Alerts immediately
-    local origGetReagent = ns.GetReagentUnitCost
-    local origGetListed = ns.GetNumListed
+    local origGetCanonW1 = ns.GetCanonicalItemPrice
+    local origGetVendorW1 = ns.GetVendorBuyPrice
     local origMS = ns.MarketScan
     local testRec
     for _, r in ipairs(ns.RECIPES or {}) do
@@ -1285,11 +1295,11 @@ do
             { d = curDay - 2, lastP = 10000, lastQ = 20 },
             { d = curDay - 1, lastP = 10000, lastQ = 20 },
         }
-        ns.GetReagentUnitCost = function(id)
-            if id == rgID then return 6000, "AH Scan", false end
-            return nil, nil, false
+        ns.GetVendorBuyPrice = function() return nil, false end
+        ns.GetCanonicalItemPrice = function(id, ek)
+            if ek == ECON and id == rgID then return { price = 6000, source = "AH Scan", listed = 25, isAbsent = false } end
+            return { price = nil, listed = 0, isAbsent = true }
         end
-        ns.GetNumListed = function(id) return id == rgID and 25 or 0 end
         WL.Clear()
         origRefresh(viewW1, true)
         local sigBeforeWL = stW1.lastRenderSig
@@ -1319,8 +1329,8 @@ do
         check(foundFb, "Wave 1 Brief: lastDashInsights cold-start fallback feeds ComputeReagentPriceDrops")
         if ns.app then ns.app.lastDashInsights = savedIns end
 
-        ns.GetReagentUnitCost = origGetReagent
-        ns.GetNumListed = origGetListed
+        ns.GetCanonicalItemPrice = origGetCanonW1
+        ns.GetVendorBuyPrice = origGetVendorW1
         ns.MarketScan = origMS
     end
 
@@ -1808,8 +1818,8 @@ do
     local origBySpell = ns.RECIPES_BY_SPELL
     local origByOutput = ns.RECIPES_BY_OUTPUT
     local origResolveRg = ns.ResolveRecipeReagents
-    local origGetRgCost = ns.GetReagentUnitCost
-    local origGetNumListed = ns.GetNumListed
+    local origGetCanonP2 = ns.GetCanonicalItemPrice
+    local origGetVendorP2 = ns.GetVendorBuyPrice
     local origTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
     local origGetMoney = _G.GetMoney
     local origGetPriceRev = ns.GetPriceDataRevision
@@ -1832,12 +1842,12 @@ do
     ns.RECIPES_BY_SPELL = { [12717] = recP2 }
     ns.RECIPES_BY_OUTPUT = { [10504] = { recP2 } }
     ns.ResolveRecipeReagents = function(r) return r.reagents end
-    ns.GetReagentUnitCost = function(id)
+    ns.GetVendorBuyPrice = function() return nil, false end
+    ns.GetCanonicalItemPrice = function(id, ek)
         rgCostCalls = rgCostCalls + 1
-        if id == 4304 then return 600, "Live AH", false end
-        return nil, nil, false
+        if ek == ECON and id == 4304 then return { price = 600, source = "Live AH", listed = 20, isAbsent = false } end
+        return { price = nil, listed = 0, isAbsent = true }
     end
-    ns.GetNumListed = function(id) return (id == 4304) and 20 or 0 end
     local curDayP2 = math.floor(tP2 / 86400)
     ns.MarketScan = ns.MarketScan or {}
     ns.MarketScan.GetItemTrend7d = function(id)
@@ -2058,8 +2068,8 @@ do
     ns.RECIPES_BY_SPELL = origBySpell
     ns.RECIPES_BY_OUTPUT = origByOutput
     ns.ResolveRecipeReagents = origResolveRg
-    ns.GetReagentUnitCost = origGetRgCost
-    ns.GetNumListed = origGetNumListed
+    ns.GetCanonicalItemPrice = origGetCanonP2
+    ns.GetVendorBuyPrice = origGetVendorP2
     if ns.MarketScan then ns.MarketScan.GetItemTrend7d = origTrend7d end
     _G.GetMoney = origGetMoney
     ns.GetPriceDataRevision = origGetPriceRev
@@ -2070,6 +2080,393 @@ do
     end
     Brief.InvalidateCache = origBriefInvCache
     Brief.InvalidateCache()
+end
+
+---------------------------------------------------------------------------------------------------
+-- 18. Phase 3 Regression Tests: UI-047-Brief, UI-050-Brief, UI-051, UI-052, UI-053, UI-073
+---------------------------------------------------------------------------------------------------
+do
+    local function localTime(y, m, d, hr, mn)
+        return os.time({ year = y, month = m, day = d, hour = hr, min = mn or 0, sec = 0 })
+    end
+
+    -- (a) UI-047-Brief: sign suppression on rounded 0 + rounding at >=1000g & >=10s (clean carry)
+    if Theme and Theme.ResetAllCurrencyConfig then Theme.ResetAllCurrencyConfig() end
+    check(Brief.FormatCopper(0, true) == "0c" and Brief.FormatCopper(0, false) == "0c",
+        "UI-047: FormatCopper(0) never emits +0c or -0c")
+    check(Brief.FormatCopper(-0.3, false) == "0c" and Brief.FormatCopper(-0.4, true) == "0c"
+        and Brief.FormatCopper(0.4, true) == "0c",
+        "UI-047: FormatCopper suppresses sign when abs(v) rounds to 0c")
+    check(Brief.FormatCopper(-0.6, false) == "-1c" and Brief.FormatCopper(999, false) == "9s 99c",
+        "UI-047: FormatCopper preserves -1c and sub-10s copper (9s 99c)")
+    check(Brief.FormatCopper(1049, false) == "10s" and Brief.FormatCopper(1050, false) == "11s"
+        and Brief.FormatCopper(9949, false) == "99s" and Brief.FormatCopper(9950, false) == "1g",
+        "UI-047: FormatCopper rounds hidden copper at >=10s and promotes 99s 50c -> 1g")
+    check(Brief.FormatCopper(10249, false) == "1g 2s" and Brief.FormatCopper(10250, false) == "1g 3s"
+        and Brief.FormatCopper(19950, false) == "2g" and Brief.FormatCopper(9999949, false) == "999g 99s"
+        and Brief.FormatCopper(9999950, false) == "1,000g",
+        "UI-047: FormatCopper rounds hidden copper at 1g..999g and promotes 999g 99s 50c -> 1,000g")
+    check(Brief.FormatCopper(10004999, false) == "1,000g" and Brief.FormatCopper(10005000, false) == "1,001g"
+        and Brief.FormatCopper(-10005000, true) == "-1,001g" and Brief.FormatCopper(10005000, true) == "+1,001g",
+        "UI-047: FormatCopper rounds hidden silver at >=1000g (1000g 50s -> 1,001g)")
+
+    -- (b) UI-050-Brief: civil-day DST safety, repeated DST fall-back hour disambiguation, epoch-hour dual-read,
+    --     24h upper bound < curHourFloor + 3600, and deterministic recipe candidate tie-breaking
+    resetLedger()
+    do
+        local origDayKey = Store.DayKey
+        local origDate = _G.date
+        -- Simulate a 25h DST fall-back day ("2026-11-01") at 23:30 where (now - 86400) still falls on "2026-11-01"
+        -- and hour 01:00 repeats across two consecutive epoch hours!
+        local tDstEnd = 1793593800 -- deterministic epoch representing 2026-11-01 23:30 local
+        local curHrFloor = math.floor(tDstEnd / 3600) * 3600
+        local start24 = curHrFloor - 23 * 3600
+        local slotMap = {}
+        -- Map 24 slots: slot 1 = 00:00, slot 2 = 01:00 (DST), slot 3 = 01:00 (STD repeat!), slots 4..24 = 02:00..22:00
+        -- wait: at 23:30, 24 slots cover 01:00 (first) .. 23:00 (with 01:00 repeated at slot 1 & slot 2)
+        for s = 1, 24 do
+            local ts = start24 + (s - 1) * 3600
+            local hr = (s <= 2) and 1 or (s - 1)
+            slotMap[ts] = { day = "2026-11-01", hour = hr }
+        end
+        Store.DayKey = function(t)
+            local f = math.floor((t or 0) / 3600) * 3600
+            if slotMap[f] then return slotMap[f].day end
+            if (t or 0) < start24 then return "2026-10-31" end
+            return "2026-11-01"
+        end
+        _G.date = function(fmt, t)
+            local f = math.floor((t or 0) / 3600) * 3600
+            local m = slotMap[f]
+            if m then
+                if fmt == "%H" then return string.format("%02d", m.hour) end
+                if fmt == "%Y-%m-%d" then return m.day end
+                if fmt == "*t" then return { hour = m.hour, year = 2026, month = 11, day = 1 } end
+            end
+            return origDate and origDate(fmt, t) or os.date(fmt, t)
+        end
+
+        -- Seed epoch-hour intraday points for BOTH 01:00 DST (slot 1) and 01:00 STD (slot 2)
+        Store.db.intradaySnaps = {
+            ["2026-11-01"] = {
+                points = {
+                    [tostring(start24)] = { chars = { [CHAR_MAIN] = { gold = 100000, items = 0, listed = 0, econ = ECON } }, frozen = true },
+                    [tostring(start24 + 3600)] = { chars = { [CHAR_MAIN] = { gold = 150000, items = 0, listed = 0, econ = ECON } }, frozen = true },
+                },
+            },
+        }
+        -- Seed AH_SELL on 2026-10-31 (yesterday), 2026-11-01 (today), AND a future-clock row (> curHrFloor + 3600)
+        Store.db.days["2026-10-31"] = { r = {
+            { char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 4304, qty = 1, total = 30000, cogs = 10000, time = start24 - 7200, extra = { gross = 31579, fee = 1579, name = "Thick Leather" } },
+        } }
+        Store.db.days["2026-11-01"] = { r = {
+            { char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 4304, qty = 1, total = 50000, cogs = 10000, time = curHrFloor + 600, extra = { gross = 52632, fee = 2632, name = "Thick Leather" } },
+            { char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 4304, qty = 1, total = 900000, cogs = 0, time = curHrFloor + 7200, extra = { gross = 947368, fee = 47368, name = "Future Clock Sale" } },
+        } }
+        Brief.InvalidateCache()
+
+        local sumDst = Brief.ComputeAHSalesSummary(ECON, "24h", tDstEnd)
+        check(sumDst.todayKey == "2026-11-01" and sumDst.yesterdayKey == "2026-10-31",
+            "UI-050: Civil-day shiftDayKey keeps yesterdayKey=2026-10-31 on 25h DST fall-back day (got " .. tostring(sumDst.yesterdayKey) .. ")")
+        check(sumDst.yesterdayProfit == 20000,
+            "UI-050: DST fall-back day reads 2026-10-31 yesterdayProfit=20000 (got " .. tostring(sumDst.yesterdayProfit) .. ")")
+        check(sumDst.rangeSalesCount == 1 and sumDst.rangeTotalProfit == 40000,
+            "UI-050: 24h range excludes future-clock row >= curHourFloor+3600 (cnt=" .. tostring(sumDst.rangeSalesCount) .. ", prof=" .. tostring(sumDst.rangeTotalProfit) .. ")")
+        check(sumDst.hourlyBars[1].day == "2026-11-01 01:00" and sumDst.hourlyBars[2].day == "2026-11-01 01:00 #2",
+            "UI-050: hourlyBars disambiguates repeated DST fall-back 01:00 hour (" .. tostring(sumDst.hourlyBars[1].day) .. " vs " .. tostring(sumDst.hourlyBars[2].day) .. ")")
+
+        local wDst = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 200000 }, tDstEnd)
+        check(wDst.usedIntradaySnaps == true and wDst.points[1].value == 100000 and wDst.points[2].value == 150000,
+            "UI-050/AN-056: Dual-read epoch-hour keys map both repeated DST 01:00 slots independently (s1=" .. tostring(wDst.points[1].value) .. ", s2=" .. tostring(wDst.points[2].value) .. ")")
+        check(wDst.points[1].day == "2026-11-01 01:00" and wDst.points[2].day == "2026-11-01 01:00 #2",
+            "UI-050: Wealth hourly series disambiguates repeated DST fall-back point.day keys")
+
+        local sum7Dst = Brief.ComputeAHSalesSummary(ECON, "7d", tDstEnd)
+        check(#sum7Dst.dailyBars == 7 and sum7Dst.dailyBars[6].day == "2026-10-31" and sum7Dst.dailyBars[7].day == "2026-11-01",
+            "UI-050: 7d dailyBars has distinct sequential calendar days across DST fall-back")
+
+        Store.DayKey = origDayKey
+        _G.date = origDate
+        Brief.InvalidateCache()
+    end
+
+    -- (c) UI-051: Canonical character resolution via Model.ResolveCanonicalPortfolioChars (no legacy alias wealth cliff, filtered daily snaps)
+    resetLedger()
+    do
+        local t51 = localTime(2026, 11, 18, 14, 30)
+        local t51_12 = localTime(2026, 11, 18, 12, 0)
+        local t51_13 = localTime(2026, 11, 18, 13, 0)
+        local dk51 = Store.DayKey(t51)
+        local dk51Prev = Store.DayKey(t51 - DAY_SEC)
+        local canonChar = "Normal-Horde-Forever-Thrall Ironfist"
+        local staleNoRealmAlias = "Normal-Horde--Thrall Ironfist"
+        hostEnv.setFixtureNow(t51)
+
+        -- Canonical char has newer wealth.at and full realm key (100g); stale "--" alias has higher stale gold (500g)
+        Store.db.wealth = Store.db.wealth or {}
+        Store.db.wealth[canonChar] = { at = t51 - 60, econ = ECON }
+        Store.db.wealth[staleNoRealmAlias] = { at = t51 - 86400 * 10, econ = ECON }
+        Store.db.intradaySnaps = {
+            [dk51] = {
+                points = {
+                    [tostring(math.floor(t51_12 / 3600) * 3600)] = {
+                        time = t51_12,
+                        frozen = true,
+                        chars = {
+                            [canonChar] = { gold = 1000000, items = 0, listed = 0, econ = ECON },
+                            [staleNoRealmAlias] = { gold = 5000000, items = 0, listed = 0, econ = ECON },
+                        },
+                    },
+                    [tostring(math.floor(t51_13 / 3600) * 3600)] = {
+                        time = t51_13,
+                        frozen = true,
+                        chars = {
+                            [canonChar] = { gold = 1050000, items = 0, listed = 0, econ = ECON },
+                            [staleNoRealmAlias] = { gold = 5000000, items = 0, listed = 0, econ = ECON },
+                        },
+                    },
+                },
+            },
+        }
+        local w51 = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 1100000 }, t51)
+        check(w51.points[22].value == 1000000 and w51.points[23].value == 1050000 and w51.points[24].value == 1100000,
+            "UI-051: Intraday series picks canonical full-realm char (100g/105g) instead of higher-gold stale '--' alias (500g), got "
+            .. tostring(w51.points[22].value) .. "/" .. tostring(w51.points[23].value))
+
+        -- Daily mode ignores backfilled ghost placeholder "Normal-Horde-Forever-Player" when real NH char has live snap
+        Store.db.snaps = {
+            [canonChar] = { [dk51Prev] = { gold = 900000, items = 0, listed = 0, econ = ECON, backfilled = false }, [dk51] = { gold = 1100000, items = 0, listed = 0, econ = ECON } },
+            ["Normal-Horde-Forever-Player"] = { [dk51Prev] = { gold = 10000, items = 0, listed = 0, econ = ECON, backfilled = true } },
+        }
+        local d51 = Brief.BuildWealthChartSeries("daily", "7d", ECON, {
+            series = {
+                { day = dk51Prev, total = 900000, gold = 900000, items = 0, listed = 0 },
+                { day = dk51, total = 1100000, gold = 1100000, items = 0, listed = 0 },
+            },
+            latestTotal = 1100000,
+        }, t51)
+        check(d51.isBackfilled == false and d51.points[1].isBackfilled == false and d51.points[1].pointKind == "snapshot",
+            "UI-051: Daily mode ignores backfilled ghost placeholder when canonical char has live snapshot")
+    end
+
+    -- (d) UI-052: Cross-econ canonical pricing, hybrid vendor cap, medianPrice/totalSamples, ahItemFreq loss clamp, rounded unitSaved
+    resetLedger()
+    do
+        local t52 = localTime(2026, 11, 18, 15, 0)
+        hostEnv.setFixtureNow(t52)
+        local origBySpell = ns.RECIPES_BY_SPELL
+        local origByOut = ns.RECIPES_BY_OUTPUT
+        local origResolveRg = ns.ResolveRecipeReagents
+        local origGetCanon = ns.GetCanonicalItemPrice
+        local origGetVendor = ns.GetVendorBuyPrice
+        local origTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+        local origHeat24 = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+        local origHeatMap = ns.Pricing and ns.Pricing.GetItemHeatmap
+
+        local rec52 = {
+            spellID = 52001, outputItemID = 52101, name = "UI052 Test Craft", numMade = 1,
+            reagents = {
+                { itemID = 52010, qty = 10 }, -- Hybrid vendor cap: vendor=1000, cur=800, hist=2000 -> cap=1000 (-20%, save=200*10=2000)
+                { itemID = 52011, qty = 5 },  -- Hybrid vendor cap rejects small drop: vendor=1000, cur=950, hist=2000 -> -5% -> skip
+                { itemID = 52012, qty = 1 },  -- Heat24h medianPrice vs bait avgPrice + totalSamples=1 >10x spike guard
+                { itemID = 52013, qty = 1 },  -- Heat24h totalSamples=50 allows >10x drop, prefers medianPrice=1500 over avgPrice=9000
+                { itemID = 52014, qty = 10 }, -- Rounded integer unitSaved (no float drift: base=1000.4 -> 1000, cur=800.6 -> 801 -> unitSaved=199, craftSaved=1990)
+            },
+        }
+        ns.RECIPES_BY_SPELL = { [52001] = rec52 }
+        ns.RECIPES_BY_OUTPUT = { [52101] = { rec52 } }
+        ns.ResolveRecipeReagents = function(r) return r.reagents end
+        ns.GetVendorBuyPrice = function(id)
+            if id == 52010 or id == 52011 then return 1000, true end
+            return nil, false
+        end
+        local seenEconByItem = {}
+        ns.GetCanonicalItemPrice = function(id, ek)
+            seenEconByItem[id] = ek
+            if ek ~= "PvP-Alliance" then return { price = 1, listed = 99, isAbsent = false } end
+            if id == 52010 then return { price = 800, source = "Live AH", listed = 20, isAbsent = false } end
+            if id == 52011 then return { price = 950, source = "Live AH", listed = 20, isAbsent = false } end
+            if id == 52012 then return { price = 100, source = "Live AH", listed = 20, isAbsent = false } end
+            if id == 52013 then return { price = 100, source = "Live AH", listed = 20, isAbsent = false } end
+            if id == 52014 then return { price = 800.6, source = "Live AH", listed = 20, isAbsent = false } end
+            return { price = nil, listed = 0, isAbsent = true }
+        end
+        local curDay52 = math.floor(t52 / 86400)
+        ns.MarketScan.GetItemTrend7d = function(id)
+            if id == 52010 or id == 52011 then
+                return { points = { { d = curDay52 - 2, price = 2000 }, { d = curDay52 - 1, price = 2000 } } }
+            elseif id == 52014 then
+                return { points = { { d = curDay52 - 2, price = 1000.4 }, { d = curDay52 - 1, price = 1000.4 } } }
+            end
+            return { points = {} }
+        end
+        ns.Pricing.GetItemHeatStrip24h = function(id)
+            if id == 52012 then return { medianPrice = 5000, avgPrice = 9000, totalSamples = 1 } end
+            if id == 52013 then return { medianPrice = 1500, avgPrice = 9000, totalSamples = 50 } end
+            return nil
+        end
+        ns.Pricing.GetItemHeatmap = function() return nil end
+
+        Store.Append({ char = CHAR_OTHER_ECON, econ = "PvP-Alliance", type = "CRAFT", itemID = 52101, qty = 3, total = 0, cogs = 0, time = t52 - 600, extra = { spellID = 52001, name = "UI052 Test Craft" } })
+        -- Also record a loss AH_SELL with qty=200 -> ahItemFreq must weight by 1, NOT 200!
+        Store.Append({ char = CHAR_OTHER_ECON, econ = "PvP-Alliance", type = "AH_SELL", itemID = 52101, qty = 200, total = 1000, cogs = 50000, time = t52 - 300, extra = { gross = 1053, fee = 53, name = "Loss Sale" } })
+        Brief.InvalidateCache()
+
+        local sum52 = Brief.ComputeAHSalesSummary("PvP-Alliance", "30d", t52)
+        check(sum52.ahItemFreq[52101] == 1,
+            "UI-052: Loss AH_SELL (profit <= 0, qty=200) weights ahItemFreq by 1 instead of qty (got " .. tostring(sum52.ahItemFreq[52101]) .. ")")
+
+        local al52 = Brief.ComputeReagentPriceDrops("PvP-Alliance", t52)
+        local byRg = {}
+        for _, a in ipairs(al52) do byRg[a.reagentID] = a end
+        check(seenEconByItem[52010] == "PvP-Alliance",
+            "UI-052: ComputeReagentPriceDrops queries GetCanonicalItemPrice with target econKey (got " .. tostring(seenEconByItem[52010]) .. ")")
+        check(byRg[52010] ~= nil and byRg[52010].baselineUnit == 1000 and byRg[52010].unitSaved == 200 and byRg[52010].craftSaved == 2000,
+            "UI-052: Hybrid vendor reagent caps baselineUnit at vendorPrice=1000 (got base=" .. tostring(byRg[52010] and byRg[52010].baselineUnit) .. ")")
+        check(byRg[52011] == nil,
+            "UI-052: Hybrid vendor reagent rejects fake drop (-5% below vendor cap despite 2000c AH history)")
+        check(byRg[52012] == nil,
+            "UI-052: Heat24h totalSamples=1 enforces >10x single-sample spike guard")
+        check(byRg[52013] ~= nil and byRg[52013].baselineUnit == 1500,
+            "UI-052: Heat24h prefers medianPrice=1500 over bait avgPrice=9000 and honors totalSamples=50 (got " .. tostring(byRg[52013] and byRg[52013].baselineUnit) .. ")")
+        check(byRg[52014] ~= nil and byRg[52014].baselineUnit == 1000 and byRg[52014].curUnit == 801
+            and byRg[52014].unitSaved == 199 and byRg[52014].craftSaved == 1990,
+            "UI-052: unitSaved & craftSaved computed from rounded integer copper with zero float drift (got unit="
+            .. tostring(byRg[52014] and byRg[52014].unitSaved) .. ", craft=" .. tostring(byRg[52014] and byRg[52014].craftSaved) .. ")")
+
+        ns.RECIPES_BY_SPELL = origBySpell
+        ns.RECIPES_BY_OUTPUT = origByOut
+        ns.ResolveRecipeReagents = origResolveRg
+        ns.GetCanonicalItemPrice = origGetCanon
+        ns.GetVendorBuyPrice = origGetVendor
+        ns.MarketScan.GetItemTrend7d = origTrend7d
+        ns.Pricing.GetItemHeatStrip24h = origHeat24
+        ns.Pricing.GetItemHeatmap = origHeatMap
+    end
+
+    -- (e) UI-053: rowWealthDelta (external MONEY_TRANSFER, service CRAFT/MAIL_ITEM, no LOOT),
+    --     AH_SELL e.gross==nil depositReturned subtraction, and KPI 3 wealth split (0/0/0% + largest-remainder 100%)
+    resetLedger()
+    do
+        local t53 = localTime(2026, 11, 18, 16, 30)
+        hostEnv.setFixtureNow(t53)
+        -- External MONEY_TRANSFER (+5000c), internal MONEY_TRANSFER (+99999c -> ignored),
+        -- service CRAFT (serviceExpensed=true, cogs=3000 -> -3000c), service MAIL_ITEM (output_out, cogs=2000 -> -2000c),
+        -- LOOT (dropped from CASH_WEALTH_TYPES -> 0), AH_SELL without e.gross with depositReturned=200 & fee=500 & cogs=6000 & total=9700 -> gross=10000, profit=3500
+        local dk53 = Store.DayKey(t53)
+        Store.db.days[dk53] = Store.db.days[dk53] or { r = {} }
+        local r53 = Store.db.days[dk53].r
+        r53[#r53 + 1] = { char = CHAR_MAIN, econ = ECON, type = "MONEY_TRANSFER", itemID = 0, qty = 1, total = 5000, time = localTime(2026, 11, 18, 13, 10), extra = { internal = false } }
+        r53[#r53 + 1] = { char = CHAR_MAIN, econ = ECON, type = "MONEY_TRANSFER", itemID = 0, qty = 1, total = 99999, time = localTime(2026, 11, 18, 13, 20), extra = { internal = true } }
+        r53[#r53 + 1] = { char = CHAR_MAIN, econ = ECON, type = "CRAFT", itemID = 10504, qty = 1, total = 0, cogs = 3000, time = localTime(2026, 11, 18, 14, 10), extra = { serviceExpensed = true, serviceGroup = "svc1", serviceRole = "craft" } }
+        r53[#r53 + 1] = { char = CHAR_MAIN, econ = ECON, type = "MAIL_ITEM", itemID = 10505, qty = 1, total = 0, cogs = 2000, time = localTime(2026, 11, 18, 14, 20), extra = { serviceGroup = "svc2", serviceRole = "output_out" } }
+        r53[#r53 + 1] = { char = CHAR_MAIN, econ = ECON, type = "LOOT", itemID = 4304, qty = 1, total = 7777, time = localTime(2026, 11, 18, 14, 30), extra = {} }
+        r53[#r53 + 1] = {
+            char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 4304, qty = 1,
+            total = 9700, cogs = 6000, time = localTime(2026, 11, 18, 15, 10),
+            extra = { fee = 500, depositReturned = 200, name = "Thick Leather" },
+        }
+        Store.accountingVersion = (Store.accountingVersion or 0) + 1
+        Brief.InvalidateCache()
+
+        local sum53 = Brief.ComputeAHSalesSummary(ECON, "24h", t53)
+        check(sum53.todayProfit == 3500,
+            "UI-053: AH_SELL e.gross==nil fallback subtracts e.depositReturned (expected 3500, got " .. tostring(sum53.todayProfit) .. ")")
+        local w53 = Brief.BuildWealthChartSeries("hourly", "24h", ECON, { series = {}, latestTotal = 100000 }, t53)
+        -- Slots for 16:30: slot 21 = 13:00 (+5000), slot 22 = 14:00 (-3000 -2000 = -5000, LOOT ignored), slot 23 = 15:00 (+3500)
+        check(w53.points[21].delta == 5000,
+            "UI-053: External MONEY_TRANSFER adds +5000 and internal MONEY_TRANSFER adds 0 (got " .. tostring(w53.points[21].delta) .. ")")
+        check(w53.points[22].delta == -5000,
+            "UI-053: serviceExpensed CRAFT (-3000) + service output_out MAIL_ITEM (-2000) and LOOT ignored (got " .. tostring(w53.points[22].delta) .. ")")
+        check(w53.points[23].delta == 3500,
+            "UI-053: rowWealthDelta AH_SELL fallback subtracts depositReturned (+3500, got " .. tostring(w53.points[23].delta) .. ")")
+    end
+
+    -- (f) UI-053 KPI 3 splits + UI-073 Brief Chart fixes (rangeChange/summaryColor, exact 24h KPI on multi-day gap,
+    --     _afterLayout wiring, deferThemeRedraw=true, profitChart emptyText, allocation-free formatTooltip)
+    resetLedger()
+    do
+        local t73 = localTime(2026, 11, 20, 15, 0)
+        hostEnv.setFixtureNow(t73)
+        local origPf73 = Model and Model.PortfolioSeries
+        local origGM73 = _G.GetMoney
+        local mockPort73 = { series = {}, latestTotal = 0, latestGold = 0, latestItems = 0, latestListed = 0 }
+        _G.GetMoney = function() return 0 end
+        if Model then Model.PortfolioSeries = function() return mockPort73 end end
+
+        local host73 = CreateFrame("Frame", "MMTestBriefP3Host", UIParent)
+        host73:SetSize(1360, 760)
+        host73:Show()
+        local view73 = Brief.Create(host73, { getEconKey = function() return ECON end })
+        view73:Layout(1360, 760)
+        view73:Show()
+
+        -- UI-073 (3): deferThemeRedraw == true on both charts
+        check(view73.profitChart._deferThemeRedraw == true and view73.wealthChart._deferThemeRedraw == true,
+            "UI-073: profitChart and wealthChart enable deferThemeRedraw=true")
+        -- UI-073 (2): wealthChart._afterLayout wired so internal Chart:Layout keeps summary left of wealthToggle
+        check(type(view73.wealthChart._afterLayout) == "function",
+            "UI-073: wealthChart._afterLayout wired to anchorWealthChartHeader")
+        view73.wealthChart:Layout(540, 180)
+        local sumPt = view73.wealthChart.summary._points and view73.wealthChart.summary._points[1]
+        check(sumPt and sumPt[1] == "RIGHT" and sumPt[2] == view73.wealthToggle.frame and sumPt[3] == "LEFT",
+            "UI-073: internal wealthChart:Layout re-anchors summary to LEFT of wealthToggle")
+
+        -- Zero wealth -> KPI 3 split 0/0/0% AND 0 AH sales -> profitChart shows emptyText
+        view73:Refresh(true, t73)
+        local st73 = view73:GetState()
+        check(st73._wealthSplit and st73._wealthSplit.g == 0 and st73._wealthSplit.i == 0 and st73._wealthSplit.l == 0,
+            "UI-053: Zero wealth renders 0/0/0% split instead of 0/0/100%")
+        check(view73.profitChart.empty and view73.profitChart.empty:IsShown() and view73.profitChart._barCount == 0,
+            "UI-073: profitChart passes {} and displays emptyText when rangeSalesCount == 0")
+
+        -- 50.5% / 49.5% / 0% split -> largest-remainder sums to exact 100% (51/49/0%, NOT 51/50/0%)
+        -- Also multi-day gap (day-7 = 100g, day-0 = 150g, NO yesterdayKey!) -> rangeChange=+50g (green summaryColor), KPI 3 change24h=0 (NOT +50g!)
+        local dk73Today = Store.DayKey(t73)
+        local dk73Old = Store.DayKey(t73 - 7 * DAY_SEC)
+        mockPort73 = {
+            series = {
+                { day = dk73Old,   total = 1000000, gold = 1000000, items = 0, listed = 0 },
+                { day = dk73Today, total = 1500000, gold = 757500, items = 742500, listed = 0 },
+            },
+            latestTotal = 1500000, latestGold = 757500, latestItems = 742500, latestListed = 0,
+        }
+        st73.wealthMode = "daily"
+        view73:SetRange("7d", true)
+        view73:Refresh(true, t73)
+        check(st73._wealthSplit.g + st73._wealthSplit.i + st73._wealthSplit.l == 100
+            and st73._wealthSplit.g == 51 and st73._wealthSplit.i == 49 and st73._wealthSplit.l == 0,
+            string.format("UI-053: Largest-remainder wealth split sums to 100%% (got %d/%d/%d%%)",
+                st73._wealthSplit.g, st73._wealthSplit.i, st73._wealthSplit.l))
+        check(st73.wealthSeries.rangeChange == 500000 and st73.wealthSeries.change24h == 0,
+            string.format("UI-073: Multi-day gap separates rangeChange (+50g=%s) from exact 24h delta (0c=%s)",
+                tostring(st73.wealthSeries.rangeChange), tostring(st73.wealthSeries.change24h)))
+        check(view73.wealthChart.summary:GetText() == "+50g",
+            "UI-073: Daily wealthChart.summary displays full-window rangeChange '+50g', got " .. tostring(view73.wealthChart.summary:GetText()))
+        local sr, sg, sb = view73.wealthChart.summary:GetTextColor()
+        local pal73 = Theme.GetActivePalette()
+        check(math.abs((sg or 0) - (pal73.accentGreen[2] or 0.82)) < 0.05,
+            "UI-073: Daily wealthChart.summary adopts green summaryColor matching positive curve")
+        check(view73.wealthChart._lastSeries[1] and view73.wealthChart._lastSeries[1].colorKey == nil,
+            "UI-073: Dead colorKey='blue' removed from wealthChart series")
+
+        -- UI-073 (5): Allocation-free hover decoration: hit.tooltip stays hit._boundTooltip (0 per-redraw wrapper closures)
+        local hit1 = view73.wealthChart._hits and view73.wealthChart._hits[1]
+        check(hit1 and hit1.tooltip == hit1._boundTooltip and hit1._wealthTipFn == nil,
+            "UI-073: wealthChart uses shared formatTooltip with 0 per-point tooltip wrapper closures")
+        local tipLines73 = {}
+        hit1.tooltip({
+            AddLine = function(_, txt) tipLines73[#tipLines73 + 1] = tostring(txt) end,
+            AddDoubleLine = function(_, l, r) tipLines73[#tipLines73 + 1] = tostring(l) .. "=" .. tostring(r) end,
+        })
+        local joinedTip73 = table.concat(tipLines73, " | ")
+        check(joinedTip73:find("Total Wealth", 1, true) ~= nil and joinedTip73:find("Live recorded snapshot", 1, true) ~= nil,
+            "UI-073: formatTooltip renders Total Wealth value and point hoverNote cleanly (" .. joinedTip73 .. ")")
+
+        view73:Hide(); host73:Hide()
+        if Model then Model.PortfolioSeries = origPf73 end
+        _G.GetMoney = origGM73
+    end
 end
 
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

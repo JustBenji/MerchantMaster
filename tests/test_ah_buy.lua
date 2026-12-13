@@ -1879,6 +1879,216 @@ do
 	end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 10. Phase 3 Regressions: AH-037 (Multi-Tier Commodity Quote) & AH-046 (MM Buy Sparkline + Depth)
+---------------------------------------------------------------------------------------------------
+do
+	local function stripColorsP3(s)
+		return tostring(s or "")
+			:gsub("|c%x%x%x%x%x%x%x%x", "")
+			:gsub("|r", "")
+			:gsub("|T[^|]*UI%-GoldIcon[^|]*|t", "g")
+			:gsub("|T[^|]*UI%-SilverIcon[^|]*|t", "s")
+			:gsub("|T[^|]*UI%-CopperIcon[^|]*|t", "c")
+			:gsub("|T.-|t", "")
+	end
+	local function srgbLin(c)
+		if c <= 0.03928 then return c / 12.92 end
+		return ((c + 0.055) / 1.055) ^ 2.4
+	end
+	local function relLum(r, g, b)
+		return 0.2126 * srgbLin(r) + 0.7152 * srgbLin(g) + 0.0722 * srgbLin(b)
+	end
+	local function contrastOverBg(col, bg)
+		local a = col[4] or 1
+		local r = col[1] * a + bg[1] * (1 - a)
+		local g = col[2] * a + bg[2] * (1 - a)
+		local b = col[3] * a + bg[3] * (1 - a)
+		local l1 = relLum(bg[1], bg[2], bg[3])
+		local l2 = relLum(r, g, b)
+		if l1 < l2 then l1, l2 = l2, l1 end
+		return (l1 + 0.05) / (l2 + 0.05)
+	end
+
+	-- 10a. AH-037: Multi-tier commodity quote does not falsely trigger PRICE JUMP when marginal > blended avg
+	local savedComm2447 = mockCommResults[2447]
+	mockCommResults[2447] = {
+		{ unitPrice = 100, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "SellerA" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 120, quantity = 5, containsOwnerItem = false, numOwnerItems = 0, owners = { "SellerB" }, totalNumberOfOwners = 1 },
+	}
+	tab.SelectTab()
+	eng.SelectItem({ itemID = 2447, name = "Peacebloom", isCommodity = true, quality = 1 })
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	eng.SetQuantity(10)
+	local costP3 = eng.GetCommodityCost()
+	check(costP3 and costP3.totalPrice == 1100 and costP3.unitPrice == 110 and costP3.maxUnitPrice == 120,
+		"AH-037: Multi-tier cost expects total=1100, blended avg=110, maxUnit=120")
+
+	mockQuoteRem = 60
+	mockInCombat = false
+	mockKeyFocus = nil
+	local okQ1 = eng.ExecutePrimaryAction()
+	local stP3 = eng.GetState()
+	check(okQ1 == true and stP3.quote ~= nil
+		and stP3.quote.expectedUnitPrice == 110
+		and stP3.quote.expectedMaxUnit == 120
+		and stP3.quote.expectedTotal == 1100,
+		"AH-037: Quote stores expectedUnitPrice=110, expectedMaxUnit=120, expectedTotal=1100")
+
+	-- Blizzard COMMODITY_PRICE_UPDATED reports marginal top-tier unitPrice=120, total=1100
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 120, 1100)
+	local paLock = eng.GetPrimaryAction()
+	check(stP3.quote.state == "awaiting_confirm" and stP3.quote.priceJumped == false
+		and stP3.quote.quotedAvgUnit == 110
+		and paLock.style == "confirm" and paLock.label == "Confirm Buy [Space]",
+		"AH-037: Multi-tier exact quote (marginal 120c, total 1100c) stays awaiting_confirm without false PRICE JUMP")
+	check(stripColorsP3(stP3.notice):find("1s 10c ea", 1, true) ~= nil,
+		"AH-037: Quote locked notice shows blended 1s 10c ea rather than marginal 1s 20c ea (got: " .. stripColorsP3(stP3.notice) .. ")")
+	ch.ClearAllSpaceBindings()
+	activeOverrideBtn = nil
+	check(tab.SyncSpaceBinding() == true, "AH-037: [Space] binding stays enabled on multi-tier exact quote")
+
+	-- Summary Card displays blended unitCost=110c (1s 10c) and vs Market % computed from blended 110c (not marginal 120c)
+	stP3.marketRef = 100
+	tab.Render()
+	local unitTxt = stripColorsP3(tab.sumUnitVal:GetText())
+	local mktTxt = stripColorsP3(tab.sumMktVal:GetText())
+	check(unitTxt:find("1s", 1, true) ~= nil and unitTxt:find("10c", 1, true) ~= nil and unitTxt:find("20c", 1, true) == nil,
+		"AH-037: Summary Card Unit Price shows blended 1s 10c instead of marginal 1s 20c (got: " .. unitTxt .. ")")
+	check(mktTxt:find("110%", 1, true) ~= nil,
+		"AH-037: Summary Card vs Market % uses blended 110c/100c = 110% (got: " .. mktTxt .. ")")
+
+	-- Genuine total increase (1150 > 1100) DOES trigger price_jump and unbinds [Space]
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 120, 1150)
+	local paRealJump = eng.GetPrimaryAction()
+	check(stP3.quote.state == "price_jump" and stP3.quote.priceJumped == true and paRealJump.style == "warning",
+		"AH-037: Genuine total jump (1150 > 1100) still flags price_jump warning")
+	check(tab.SyncSpaceBinding() == false, "AH-037: Genuine price_jump unbinds [Space]")
+
+	-- Unset expectedTotal fallback uses math.max(expectedUnitPrice, expectedMaxUnit)
+	stP3.quote.expectedTotal = 0
+	stP3.quote.state = "quoting"
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 120, 1100)
+	check(stP3.quote.state == "awaiting_confirm" and stP3.quote.priceJumped == false,
+		"AH-037: Unset expectedTotal accepts unit <= expectedMaxUnit (120 <= 120)")
+	stP3.quote.state = "quoting"
+	eng.HandleEvent("COMMODITY_PRICE_UPDATED", 125, 1150)
+	check(stP3.quote.state == "price_jump" and stP3.quote.priceJumped == true,
+		"AH-037: Unset expectedTotal flags price_jump when unit > expectedMaxUnit (125 > 120)")
+	eng.CancelPending("test_done")
+
+	-- 10b. AH-046: MM Buy sparkline hiding, partial-span trend, day-slotting, span floor, tooltips & Light contrast
+	local origThemeMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+	local dayBase = math.floor(((time and time()) or 1700000000) / 86400)
+	local spark = tab.sparkline
+
+	-- < 2 points hides sparkline frame cleanly and prints "No 7d data"
+	stP3.trend7d = { curDay = dayBase, trendPct = nil, points = { { d = dayBase, price = 1000, qty = 5 } } }
+	tab.Render()
+	check(spark:IsShown() == false and stripColorsP3(tab.sparkTrendFs:GetText()) == "No 7d data",
+		"AH-046: < 2 points hides sparkline frame (and baseline) and shows 'No 7d data'")
+
+	-- 2..6 points with trendPct == nil never prints "No 7d data", slots by day with barW <= 10, and exposes point tooltip
+	stP3.trend7d = {
+		curDay = dayBase,
+		trendPct = nil,
+		hasFullWeek = false,
+		points = {
+			{ d = dayBase - 5, price = 1000, qty = 10 },
+			{ d = dayBase - 2, price = 1100, qty = 14 },
+			{ d = dayBase,     price = 1200, qty = 18 },
+		},
+	}
+	tab.Render()
+	local partialTxt = stripColorsP3(tab.sparkTrendFs:GetText())
+	check(spark:IsShown() == true and spark._pointCount == 3
+		and partialTxt:find("No 7d data", 1, true) == nil
+		and partialTxt:find("+20.0%", 1, true) ~= nil
+		and partialTxt:find("3/7d", 1, true) ~= nil,
+		"AH-046: Partial 3-day span shows '+20.0% (3/7d)' instead of 'No 7d data' (got: " .. partialTxt .. ")")
+	local b1W = spark.bars[1]:GetWidth()
+	local _, _, _, b1X = spark.bars[1]:GetPoint(1)
+	local _, _, _, b2X = spark.bars[2]:GetPoint(1)
+	local _, _, _, b3X = spark.bars[3]:GetPoint(1)
+	check(b1W <= 10 and b1X < b2X and b2X < b3X and (b2X - b1X) > (b3X - b2X),
+		string.format("AH-046: 7d bars day-slotted with barW<=10 (w=%s, x1=%s, x2=%s, x3=%s)", tostring(b1W), tostring(b1X), tostring(b2X), tostring(b3X)))
+
+	-- Point tooltip renders header, range, and dated points
+	if _G.GameTooltip and spark:GetScript("OnEnter") then
+		_G.GameTooltip:ClearLines()
+		spark:GetScript("OnEnter")(spark)
+		local joinedTip = stripColorsP3(table.concat(_G.GameTooltip._lines or {}, "\n"))
+		check(joinedTip:find("Price Trend (3/7d)", 1, true) ~= nil
+			and joinedTip:find("Range", 1, true) ~= nil
+			and joinedTip:find("-5d", 1, true) ~= nil
+			and joinedTip:find("Today", 1, true) ~= nil,
+			"AH-046: MM Buy sparkline OnEnter renders point tooltip with Range and day labels")
+	end
+
+	-- Span floor math.max(span, maxP * 0.02): 1c change on 100g item stays flat (no 8x spike) & barW <= 10
+	stP3.trend7d = {
+		curDay = dayBase,
+		trendPct = nil,
+		points = {
+			{ d = dayBase - 1, price = 1000000, qty = 5 },
+			{ d = dayBase,     price = 1000001, qty = 5 },
+		},
+	}
+	tab.Render()
+	local flatH1, flatH2 = spark.bars[1]:GetHeight(), spark.bars[2]:GetHeight()
+	check(spark.bars[1]:GetWidth() <= 10 and math.abs(flatH2 - flatH1) <= 1,
+		string.format("AH-046: Span floor prevents 1c/100g spike and caps sparse barW<=10 (w=%s, h1=%s, h2=%s)",
+			tostring(spark.bars[1]:GetWidth()), tostring(flatH1), tostring(flatH2)))
+
+	-- Light mode sparkline contrast >= 4.5:1 and alpha >= 0.85 across up/down/flat
+	if ns.Theme and ns.Theme.SetMode then
+		ns.Theme.SetMode("light")
+		local bgLightBuy = { 0.91, 0.93, 0.96 }
+		local cases = {
+			{ name = "up",   p1 = 1000, p2 = 1200 },
+			{ name = "down", p1 = 1200, p2 = 1000 },
+			{ name = "flat", p1 = 1000, p2 = 1000 },
+		}
+		for _, c in ipairs(cases) do
+			stP3.trend7d = {
+				curDay = dayBase,
+				trendPct = nil,
+				points = {
+					{ d = dayBase - 1, price = c.p1, qty = 4 },
+					{ d = dayBase,     price = c.p2, qty = 4 },
+				},
+			}
+			tab.Render()
+			local c1 = spark.bars[1]._colorTexture
+			local c2 = spark.bars[2]._colorTexture
+			local cr1 = c1 and contrastOverBg(c1, bgLightBuy) or 0
+			local cr2 = c2 and contrastOverBg(c2, bgLightBuy) or 0
+			check(c1 and (c1[4] or 0) >= 0.85 and cr1 >= 4.5 and c2 and (c2[4] or 0) >= 0.85 and cr2 >= 4.5,
+				string.format("AH-046: Light sparkline (%s) alpha>=0.85 & contrast>=4.5:1 (a1=%.2f cr1=%.2f, a2=%.2f cr2=%.2f)",
+					c.name, c1 and (c1[4] or 0) or 0, cr1, c2 and (c2[4] or 0) or 0, cr2))
+		end
+		ns.Theme.SetMode(origThemeMode)
+	end
+
+	-- 10c. AH-046: MM Buy depth bars scale by cumBuyableQty (not squashed by own wall)
+	mockCommResults[2447] = {
+		{ unitPrice = 90,  quantity = 1000, containsOwnerItem = true,  numOwnerItems = 1000, owners = { "Player" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 100, quantity = 50,   containsOwnerItem = false, numOwnerItems = 0,    owners = { "SellerA" }, totalNumberOfOwners = 1 },
+		{ unitPrice = 110, quantity = 50,   containsOwnerItem = false, numOwnerItems = 0,    owners = { "SellerB" }, totalNumberOfOwners = 1 },
+	}
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	tab.Render()
+	local lr1, lr2, lr3 = tab.listingRows[1], tab.listingRows[2], tab.listingRows[3]
+	check(lr1.depthBar:IsShown() == false and lr1._depthFrac == nil,
+		"AH-046: MM Buy hides depthBar on leading own-only wall (cumBuyableQty == 0)")
+	check(lr2.depthBar:IsShown() == true and lr2._depthFrac and math.abs(lr2._depthFrac - 0.5) < 1e-6,
+		"AH-046: MM Buy row 2 scales to 50% of buyable depth (not squashed by 1000-unit own wall, got " .. tostring(lr2._depthFrac) .. ")")
+	check(lr3.depthBar:IsShown() == true and lr3._depthFrac and math.abs(lr3._depthFrac - 1.0) < 1e-6,
+		"AH-046: MM Buy row 3 scales to 100% of buyable depth")
+
+	mockCommResults[2447] = savedComm2447
+end
+
 -- Final teardown
 tab.OnAuctionHouseClosed()
 check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown after Wave 4 regressions")

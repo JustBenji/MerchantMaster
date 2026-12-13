@@ -349,7 +349,7 @@ function H.commaInt(n)
 end
 
 function H.fmtGoldShort(goldVal, signed)
-    local n = H.cleanZero(goldVal, 0.005)
+    local n = H.cleanZero(goldVal, 0.00005)
     if n == nil then return "NO PRICE" end
     if n == 0 then return "0g" end
     local neg = n < 0
@@ -405,7 +405,7 @@ function H.fmtGoldDetail(goldVal, signed)
 end
 
 function H.fmtProfitCell(profitG)
-    local n = H.cleanZero(profitG, 0.005)
+    local n = H.cleanZero(profitG, 0.00005)
     if n == nil then return "NO PRICE" end
     if n < 0 then
         return H.fmtGoldShort(n, true) .. " LOSS"
@@ -1214,6 +1214,8 @@ function H.openRowQuickLook(view, owner, r)
     qd.unitAH = r.sellPriceC or (r.sellPriceG and floor(r.sellPriceG * 10000 + 0.5)) or nil
     qd.craftCost = r.craftCostC or (r.craftCostG and floor(r.craftCostG * 10000 + 0.5)) or nil
     qd.profit = (r.profitPerUnitG ~= nil) and floor(r.profitPerUnitG * 10000 + (r.profitPerUnitG >= 0 and 0.5 or -0.5)) or nil
+    qd._stockBook = true
+    qd.depositG = r.depositG
     local payload = qd
     local buildRow = ns.app and ns.app.buildRecipeQuickLookRow
     if type(buildRow) == "function" then
@@ -1658,16 +1660,35 @@ function H.showProfitTooltip(owner, r)
     local sellG = H.safeNum(r.sellPriceG, nil)
     local costG = H.safeNum(r.craftCostG, nil)
     local depG = H.safeNum(r.depositG, 0) or 0
+    local depPct = floor((H.safeNum(r.depositRate, 0.20) or 0.20) * 100 + 0.5)
     local profG = H.safeNum(r.profitPerUnitG, nil)
     local margin = H.cleanZero(r.marginPct, 0.05)
+    local cutRate = H.safeNum(r.ahCutRate, nil)
+    if cutRate == nil then
+        local db = _G.MerchantMasterDB
+        local applyCut = (r.applyAHCut ~= nil) and (r.applyAHCut == true)
+            or not (type(db) == "table" and not H.isSecret(db) and db.applyAHCut == false)
+        if not applyCut then
+            cutRate = 0
+        else
+            cutRate = (type(ns.GetDynamicAHCut) == "function" and H.safeNum(ns.GetDynamicAHCut(), 0.05)) or 0.05
+        end
+    end
+    local cutPct = floor(cutRate * 100 + 0.5)
+    local feeG = H.safeNum(r.ahFeeUnitG, nil)
+    if feeG == nil and sellG then feeG = sellG * cutRate end
 
     if sellG then
         gt:AddLine("AH Sell Price / Unit: " .. H.fmtGoldDetail(sellG, false), 0.94, 0.96, 1.00)
-        gt:AddLine("5% AH Cut: -" .. H.fmtGoldDetail(sellG * 0.05, false), 0.86, 0.76, 0.76)
+        if cutRate > 0 then
+            gt:AddLine(format("%d%% AH Cut: -%s", cutPct, H.fmtGoldDetail(feeG, false)), 0.86, 0.76, 0.76)
+        else
+            gt:AddLine("AH Cut: 0% (OFF)", 0.76, 0.80, 0.84)
+        end
     else
         gt:AddLine("AH Sell Price / Unit: Missing (scan AH or load snapshots)", 1.00, 0.72, 0.36)
     end
-    gt:AddLine("8h AH Deposit (20% vendor): -" .. H.fmtGoldDetail(depG, false), 0.86, 0.78, 0.72)
+    gt:AddLine(format("8h AH Deposit (%d%% vendor): -%s", depPct, H.fmtGoldDetail(depG, false)), 0.86, 0.78, 0.72)
     if costG then
         gt:AddLine("Live Craft Cost / Unit: -" .. H.fmtGoldDetail(costG, false), 0.90, 0.86, 0.82)
     else
@@ -3078,7 +3099,7 @@ function R.paintControlBar(view)
     local belowMinN = floor(H.safeNum(sum.belowMinCount, 0) or 0)
     local noPriceN = floor(H.safeNum(sum.noPriceCount, 0) or 0)
     local hasSug = floor(H.safeNum(sum.hasSuggestions, 0) or 0)
-    local estProfitG = H.cleanZero(sum.estProfitG or sum.estRestockProfitG, 0.005)
+    local estProfitG = H.cleanZero(sum.estProfitG or sum.estRestockProfitG, 0.00005)
 
     local unqueuedRestockN = 0
     local rows = (snap and snap.rows) or C.EMPTY_TBL
@@ -3301,7 +3322,7 @@ function R.paintSingleRow(view, row, r, dataIdx, pal)
     end
 
     -- Col 7: PROFIT / U
-    local profG = H.cleanZero(r.profitPerUnitG, 0.005)
+    local profG = H.cleanZero(r.profitPerUnitG, 0.00005)
     row.profitFs:SetText(H.fmtProfitCell(profG))
     if profG == nil then
         H.setTextColor(row.profitFs, pal.accentOrange or pal.textMuted)
@@ -3489,7 +3510,7 @@ function R.paintPickerRowsOnly(view)
                 H.setTextColor(r.knownFs, pal.textMuted)
             end
 
-            local pg = H.cleanZero(cand.profitPerUnitG, 0.005)
+            local pg = H.cleanZero(cand.profitPerUnitG, 0.00005)
             r.profitFs:SetText(H.fmtProfitCell(pg))
             if pg == nil then
                 H.setTextColor(r.profitFs, pal.textMuted)

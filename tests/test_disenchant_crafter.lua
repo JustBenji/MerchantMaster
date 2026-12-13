@@ -3187,6 +3187,33 @@ do
 			"8i: DisenchantHelper re-registers open-window events on OnShow")
 	end
 
+	-- 8j. Phase 3 AH-045: DisenchantHelper PreClick passes nil (not preview toggle state.arcaneSalvager) to NotifyDisenchantTarget
+	do
+		local origNotify = ns.NotifyDisenchantTarget
+		local capturedNotify = nil
+		ns.NotifyDisenchantTarget = function(bag, slot, id, link, src, asArg)
+			capturedNotify = { bag = bag, slot = slot, id = id, link = link, src = src, asArg = asArg }
+			return origNotify and origNotify(bag, slot, id, link, src, asArg)
+		end
+		bagContents[1] = { itemID = OUT_ARMOR_GREEN, stackCount = 1, iconFileID = 132641, hyperlink = "|cff1eff00|Hitem:" .. OUT_ARMOR_GREEN .. "|h[Synthetic Linen Robe]|h|r" }
+		DH.Show()
+		if DH.SetArcaneSalvager then DH.SetArcaneSalvager(true) end
+		DH.ScanBags()
+		DH.SelectAll()
+		local deBtn = _G.MerchantMasterDEActionBtn
+		local preClickFn = deBtn and deBtn.GetScript and deBtn:GetScript("PreClick")
+		check(type(preClickFn) == "function",
+			"8j (AH-045): DisenchantHelper exposes MerchantMasterDEActionBtn PreClick script")
+		if type(preClickFn) == "function" then
+			preClickFn(deBtn)
+		end
+		check(capturedNotify ~= nil and capturedNotify.id == OUT_ARMOR_GREEN and capturedNotify.src == "helper" and capturedNotify.asArg == nil,
+			string.format("8j (AH-045): DisenchantHelper PreClick passes nil as 6th arg to NotifyDisenchantTarget (id=%s, src=%s, asArg=%s)",
+				tostring(capturedNotify and capturedNotify.id), tostring(capturedNotify and capturedNotify.src), tostring(capturedNotify and capturedNotify.asArg)))
+		if DH.SetArcaneSalvager then DH.SetArcaneSalvager(false) end
+		ns.NotifyDisenchantTarget = origNotify
+	end
+
 	MerchantMasterDB.deObservations = origObs
 	ns.ClearDECache()
 	_G.NUM_BAG_SLOTS = origNumBags

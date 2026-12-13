@@ -2528,7 +2528,7 @@ do
     if ns.ITEM_NAMES_BY_ID then ns.ITEM_NAMES_BY_ID[phID] = origPhName end
     if app.returnFromDeepAnalysis then app.returnFromDeepAnalysis() end
 
-    -- 19g. All Items & Watchlist heatmap popovers (580x280, Deep Analysis > button, >=266px & <=280px)
+    -- 19g. All Items & Watchlist heatmap popovers (580x360, Deep Analysis > button, >=346px & <=360px)
     if ns.AllItems and app.ui.allItemsView then
         app.setTab("all_items")
         drain()
@@ -2549,14 +2549,14 @@ do
             if dc and dc:GetScript("OnClick") then
                 dc:Click("LeftButton")
                 local pop = ns.AllItems.GetHeatPopover and ns.AllItems.GetHeatPopover()
-                check(pop ~= nil and pop:IsShown() and pop:GetHeight() == 280 and pop.drawer and pop.drawer.deepAnalysisBtn
+                check(pop ~= nil and pop:IsShown() and pop:GetHeight() == 360 and pop.drawer and pop.drawer.deepAnalysisBtn
                     and pop.drawer.deepAnalysisBtn:IsShown(),
-                    "19g: All Items heatmap popover opens at 280px height with 'Deep Analysis >' button")
+                    "19g: All Items heatmap popover opens at 360px height with 'Deep Analysis >' button")
                 local cf = pop and pop.drawer and pop.drawer.curveFrame
                 local cfTop = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
                 local cfBot = cfTop + (cf and cf:GetHeight() or 0)
-                check(cfBot >= 266 and cfBot <= 280,
-                    "19g: All Items popover curveBottom stays in [266, 280], got " .. tostring(cfBot))
+                check(cfBot >= 346 and cfBot <= 360,
+                    "19g: All Items popover curveBottom stays in [346, 360], got " .. tostring(cfBot))
                 pop.drawer.deepAnalysisBtn:Click("LeftButton")
                 check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
                     "19g: Clicking 'Deep Analysis >' inside All Items popover opens Deep Analysis for 13512")
@@ -2576,14 +2576,14 @@ do
             if dc and dc:GetScript("OnClick") then
                 dc:Click("LeftButton")
                 local pop = ns.Watchlist.GetHeatPopover and ns.Watchlist.GetHeatPopover()
-                check(pop ~= nil and pop:IsShown() and pop:GetHeight() == 280 and pop.drawer and pop.drawer.deepAnalysisBtn
+                check(pop ~= nil and pop:IsShown() and pop:GetHeight() == 360 and pop.drawer and pop.drawer.deepAnalysisBtn
                     and pop.drawer.deepAnalysisBtn:IsShown(),
-                    "19g: Watchlist heatmap popover opens at 280px height with 'Deep Analysis >' button")
+                    "19g: Watchlist heatmap popover opens at 360px height with 'Deep Analysis >' button")
                 local cf = pop and pop.drawer and pop.drawer.curveFrame
                 local cfTop = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
                 local cfBot = cfTop + (cf and cf:GetHeight() or 0)
-                check(cfBot >= 266 and cfBot <= 280,
-                    "19g: Watchlist popover curveBottom stays in [266, 280], got " .. tostring(cfBot))
+                check(cfBot >= 346 and cfBot <= 360,
+                    "19g: Watchlist popover curveBottom stays in [346, 360], got " .. tostring(cfBot))
                 pop.drawer.deepAnalysisBtn:Click("LeftButton")
                 check(app.activeTab == "deep_analysis" and app._deepAnalysisTarget and app._deepAnalysisTarget.itemID == 13512,
                     "19g: Clicking 'Deep Analysis >' inside Watchlist popover opens Deep Analysis for 13512")
@@ -3056,6 +3056,513 @@ do
         ns.Analytics.Model.GetItemDetail = origDetailFn
         check(seenSkipTx == true,
             "LIST-021g: DeepAnalysis.Render passes filters.skipTransactions = true to Model.GetItemDetail (got " .. tostring(seenSkipTx) .. ")")
+    end
+
+    app.setTab("recipes")
+    app.panel:Hide()
+end
+
+-- 23. Phase-3 Deep Analysis regressions (LIST-038, LIST-039, LIST-040, LIST-041, LIST-044)
+do
+    app.panel:Show()
+    local left = assert(DA.leftCard, "23: leftCard must exist")
+
+    -- 23a. LIST-038: deCard multi-yield EV/Best Exit scaling, AS maxNetCopper clamp, AH Sell effYield, camp-station CD cap, dynamic gph.metaFs
+    do
+        -- Camp-station 10m CD inside 15m window -> 2 casts/cycle = 2/hr (NOT 6/hr = 60m/10m)
+        local campCdRec = { name = "Camp CD Craft", prof = "leatherworking", skill = 250, numMade = 1, castTimeMs = 10000, cd = 600, spellFocusID = 2249 }
+        local campCdMod = DA.BuildCraftSpeedModel({
+            crec = campCdRec, cr = { craftCost = 1000 }, sellUnit = 5000, applyAHCut = true, fieldGuideRank = 0,
+        })
+        local ahRow = campCdMod and campCdMod.rows and campCdMod.rows[1]
+        check(ahRow ~= nil and ahRow.key == "ah" and math.abs(ahRow.craftsPerHr - 2.0) < 0.01,
+            "LIST-038c: 10m CD inside 15m camp station window caps crafts/hr at 2.0 (got " .. tostring(ahRow and ahRow.craftsPerHr) .. ")")
+
+        -- Variable-yield AH Sell uses effYield (2.80x) matching Vendor route + preserves AH cut
+        local varRec = { name = "Variable Yield Craft", prof = "engineering", skill = 200, numMade = 1, castTimeMs = 2000 }
+        local varMod = DA.BuildCraftSpeedModel({
+            crec = varRec,
+            cr = { craftCost = 5000, numMade = 1 },
+            vcRow = { craftCost = 5000, avgVendor = 2800, effYield = 2.8, avgProfit = -2200 },
+            sellUnit = 10000,
+            vendorFloor = 1000,
+            applyAHCut = true,
+        })
+        local varAh = varMod and varMod.rows and varMod.rows[1]
+        check(varAh ~= nil and varAh.key == "ah" and math.abs((varAh.effYield or 0) - 2.8) < 0.001
+            and varAh.profitPerCraft == (math.floor(10000 * 2.8 * 0.95 + 0.5) - 5000),
+            "LIST-038b: BuildCraftSpeedModel AH Sell scales by effYield=2.8 and keeps 5% AH cut (got profit=" .. tostring(varAh and varAh.profitPerCraft) .. ")")
+
+        -- Fallback AS (+20%) clamps to deBD.maxNetCopper in BuildCraftSpeedModel
+        local clampMod = DA.BuildCraftSpeedModel({
+            crec = { name = "AS Clamp Gear", prof = "tailoring", skill = 200, numMade = 1, castTimeMs = 2000 },
+            cr = { craftCost = 50000 },
+            deBD = { outcomes = { { matID = 11177 } }, netCopper = 90000, maxNetCopper = 100000, hasSalvagerBonus = true },
+            asActive = true,
+            isBoP = true,
+        })
+        local clampDe = clampMod and clampMod.rows and clampMod.rows[1]
+        check(clampDe ~= nil and clampDe.key == "de" and clampDe.profitPerCraft == 50000,
+            "LIST-038a: BuildCraftSpeedModel fallback AS clamps 90000*1.2=108000 to maxNetCopper=100000 -> profit=50000 (got "
+                .. tostring(clampDe and clampDe.profitPerCraft) .. ")")
+
+        -- gph.metaFs dynamically formats station activeCdSec for FG rank 1/3 (55.2m) & 3/3 (45m)
+        local origLegacy = ns.MP and ns.MP.GetEffectiveLegacy
+        if ns.MP then
+            ns.MP.GetEffectiveLegacy = function() return { fieldGuide = 1, campCdSec = 3312 } end
+            local skirmRec
+            for _, rr in ipairs(ns.RECIPES or {}) do if rr.outputItemID == 252564 then skirmRec = rr; break end end
+            if skirmRec then
+                app.openDeepAnalysis({ kind = "recipe", recipe = skirmRec }, { tab = "disenchant_crafter" })
+                drain()
+                local meta1 = plain(DA.gphCard and DA.gphCard.metaFs and DA.gphCard.metaFs:GetText() or "")
+                check(meta1:find("15m/55.2m", 1, true) ~= nil,
+                    "LIST-038c: gph.metaFs reflects fieldGuideRank=1 activeCdSec (15m/55.2m), got: " .. meta1)
+            end
+            ns.MP.GetEffectiveLegacy = origLegacy
+        end
+
+        -- deCard yield-scales multi-yield DE EV/Best Exit & clamps fallback AS to maxNetCopper
+        local origDE = ns.GetItemDEBreakdown
+        local origVSell = ns.GetVendorSellPrice
+        local origPrevAS = db.disenchantCrafterArcaneSalvager
+        db.disenchantCrafterArcaneSalvager = true
+        local multiDeID = 987701
+        local multiDeRec = {
+            spellID = 987702, name = "Twin DE Bracers", prof = "tailoring", skill = 200,
+            outputItemID = multiDeID, numMade = 2, castTimeMs = 2000,
+            reagents = { { 13468, 1 } },
+        }
+        db.ahPrices[econ][multiDeID] = { price = 110000, qty = 5, at = nowTs - 60 }
+        ns.GetVendorSellPrice = function(id)
+            if id == multiDeID then return 40000 end
+            return origVSell and origVSell(id) or nil
+        end
+        ns.GetItemDEBreakdown = function(id)
+            if id == multiDeID then
+                return {
+                    qualityName = "Uncommon", ilvl = 45, className = "Armor",
+                    netCopper = 90000, minNetCopper = 70000, maxNetCopper = 100000,
+                    hasSalvagerBonus = true, ahCutRate = 0.05,
+                    outcomes = { { matID = 11177, name = "Small Radiant Shard", matRate = 1.0, minAmount = 1, maxAmount = 2, amountOfMats = 1.5, unitPrice = 60000, evNet = 90000 } },
+                }
+            end
+            return origDE and origDE(id) or nil
+        end
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({
+            kind = "recipe",
+            recipe = multiDeRec,
+            itemID = multiDeID,
+            row = {
+                recipe = multiDeRec, outputItemID = multiDeID, name = multiDeRec.name,
+                numMade = 2, craftCost = 150000, avgDE = 200000, effYield = 2, avgProfit = 50000,
+                deOutcomes = { { matID = 11177 } },
+            },
+        }, { tab = "disenchant_crafter" })
+        drain()
+        local deBadge = plain(DA.deCard and DA.deCard.badgeFs and DA.deCard.badgeFs:GetText() or "")
+        local deExit = plain(DA.deCard and DA.deCard.exitFs and DA.deCard.exitFs:GetText() or "")
+        -- 1x AS clamped to 100000 -> 2x yield = 200000 (20g) vs craftC = 150000 (15g) => Profitable DE (+5g)
+        -- 2x AH net = 110000 * 2 * 0.95 = 209000 (20g 90s) > 2x DE 200000 > 2x Vendor 80000 -> Best Exit: AH (20g 90s)
+        check(deBadge:find("Profitable DE", 1, true) ~= nil,
+            "LIST-038a: deCard scales DE EV by deYield=2 (20g vs 15g craft => Profitable DE), got: " .. deBadge)
+        check(deExit:find("Best Exit: AH", 1, true) ~= nil and deExit:find("20g 90s", 1, true) ~= nil and deExit:find("20g", 1, true) ~= nil,
+            "LIST-038a: deCard Best Exit evaluates 2x AH (20g 90s), 2x clamped AS DE (20g), and 2x Vendor (8g) consistently: " .. deExit)
+        ns.GetItemDEBreakdown = origDE
+        ns.GetVendorSellPrice = origVSell
+        db.disenchantCrafterArcaneSalvager = origPrevAS
+        db.ahPrices[econ][multiDeID] = nil
+    end
+
+    -- 23b. LIST-039: Enchant/BoP/unpriced econBarCard cost-only, usedVendorFloor KPI2+econBarCard, marginPct gate, writ/crate/forged turn-in summary, overviewRows per-craft norm, range nil-floor, liveRefPrice isAbsent
+    do
+        -- Enchant craft hides craftBars[2..3] (no bogus red -100% bar)
+        local enchRec
+        for _, rr in ipairs(ns.RECIPES or {}) do
+            if rr.isEnchant == true and rr.reagents and #rr.reagents > 0 then enchRec = rr; break end
+        end
+        if enchRec then
+            app.openDeepAnalysis({ kind = "recipe", recipe = enchRec }, { tab = "recipes" })
+            drain()
+            local ec = left.econBarCard
+            check(ec.craftFrame:IsShown() and ec.craftBars[1]:IsShown()
+                and not ec.craftBars[2]:IsShown() and not ec.craftBars[3]:IsShown(),
+                "LIST-039a: Enchant craft shows cost-only bar and hides Net Sale / Net Profit bars")
+        end
+
+        -- usedVendorFloor == true: KPI 2 reads cr.ahValue (vendor floor), econBarCard skips AH cut & labels "Vendor Sale"
+        local vfID = 987705
+        local vfRec = {
+            spellID = 987706, name = "Vendor Floor Test Craft", prof = "alchemy", skill = 100,
+            outputItemID = vfID, numMade = 1, reagents = { { 13468, 1 } },
+        }
+        local vfRow = {
+            recipe = vfRec, outputItemID = vfID, name = vfRec.name, numMade = 1,
+            craftCost = 6000, unitAH = 5000, ahValue = 10000, usedVendorFloor = true,
+            profit = 4000, marginPct = 66.67,
+        }
+        app.openDeepAnalysis({ kind = "recipe", recipe = vfRec, itemID = vfID, row = vfRow }, { tab = "recipes" })
+        drain()
+        local k2Val = plain(DA.kpiCards[2].valueFs:GetText())
+        local ec = left.econBarCard
+        check(k2Val:find("1g", 1, true) ~= nil and not k2Val:find("50s", 1, true),
+            "LIST-039a: usedVendorFloor KPI 2 reads cr.ahValue (1g) instead of cr.unitAH (50s), got: " .. k2Val)
+        check(ec.craftBars[2]:IsShown() and ec.craftBars[2].lblFs:GetText() == "Vendor Sale"
+            and plain(ec.craftBars[2].valFs:GetText()):find("1g", 1, true) ~= nil
+            and plain(ec.craftBars[3].valFs:GetText()):find("+40s", 1, true) ~= nil,
+            "LIST-039a: usedVendorFloor econBarCard shows 'Vendor Sale' with 0% AH cut (1g - 60s = +40s), got: "
+                .. tostring(ec.craftBars[2].lblFs:GetText()) .. " / " .. plain(ec.craftBars[2].valFs:GetText()) .. " / " .. plain(ec.craftBars[3].valFs:GetText()))
+
+        -- KPI 1 gates cr.marginPct on profitVal ~= nil (no VC marginPct leak onto '-' AH profit)
+        local vcLeakID = 987707
+        local vcLeakRec = {
+            spellID = 987708, name = "VC Margin Leak Test", prof = "engineering", skill = 100,
+            outputItemID = vcLeakID, numMade = 2, reagents = { { 13468, 1 } },
+        }
+        local vcLeakRow = {
+            recipe = vcLeakRec, outputItemID = vcLeakID, name = vcLeakRec.name, numMade = 2,
+            craftCost = 2000, avgVendor = 5000, avgProfit = 3000, profit = nil, marginPct = 150,
+        }
+        app.openDeepAnalysis({ kind = "recipe", recipe = vcLeakRec, itemID = vcLeakID, row = vcLeakRow }, { tab = "vendor_crafter" })
+        drain()
+        local k1Val = plain(DA.kpiCards[1].valueFs:GetText())
+        local k1Sub = plain(DA.kpiCards[1].subFs:GetText())
+        check(k1Val == "-" and k1Sub:find("Margin -", 1, true) ~= nil and k1Sub:find("150", 1, true) == nil,
+            "LIST-039a: KPI 1 gates cr.marginPct on profitVal~=nil (no 150% VC leak on '-' profit), got: " .. k1Val .. " | " .. k1Sub)
+        -- overviewRows normalizes per-craft VC row craftCost (20s, NOT 40s inflated 2x)
+        local ovCostTxt = ""
+        for oi = 1, 6 do
+            local orow = left.overviewRows[oi]
+            if orow and orow:IsShown() and (orow.labelFs:GetText() or "") == "Craft cost" then
+                ovCostTxt = plain(orow.valueFs:GetText())
+            end
+        end
+        check(ovCostTxt:find("20s", 1, true) ~= nil and ovCostTxt:find("40s", 1, true) == nil,
+            "LIST-039a: overviewRows shows normalized per-craft cost 20s (not 40s), got: " .. ovCostTxt)
+
+        -- Writ target renders Turn-In summary on econBarCard (NOT rangeFrame with "Live AH")
+        local writRow2 = (app.quickLookRows and app.quickLookRows.writ and app.quickLookRows.writ[1])
+            or (ns.WRITS and ns.WRITS[1] and { writ = ns.WRITS[1], writID = ns.WRITS[1].writID, totalPrice = 12000, writPrice = 5000 })
+        if writRow2 then
+            app.openDeepAnalysis({ kind = "writ", row = writRow2 }, { tab = "writs" })
+            drain()
+            check(left.econBarCard.craftFrame:IsShown() and not left.econBarCard.rangeFrame:IsShown()
+                and left.econBarCard.craftBars[1].lblFs:GetText() == "Writ Scroll",
+                "LIST-039a: Writ target hides Market Item rangeFrame and shows Turn-In cost summary")
+            left.win24Btn:Click("LeftButton")
+            check(not left.econBarCard.rangeFrame:IsShown(),
+                "LIST-039a: Toggling 24h on Writ target keeps rangeFrame hidden")
+            left.win7dBtn:Click("LeftButton")
+        end
+
+        -- econBarCard range normalizer with vFloor == nil (enchanting dust) computes true [0, 1] span instead of pinned 0.5/0.9
+        local origVSell2 = ns.GetVendorSellPrice
+        local origCanon2 = ns.GetCanonicalItemPrice
+        local origMkt2 = ns.GetItemMarketPrice
+        local dustID = 987709
+        ns.GetVendorSellPrice = function(id)
+            if id == dustID then return nil end
+            return origVSell2 and origVSell2(id) or nil
+        end
+        db.ahPrices[econ][dustID] = { price = 20000, qty = 10, at = nowTs - 60 }
+        db.ahDaily[econ][dustID] = {
+            { d = day - 2, lastP = 10000, lastQ = 10, at = nowTs - 172800 },
+            { d = day - 1, lastP = 10000, lastQ = 10, at = nowTs - 86400 },
+        }
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({ kind = "item", itemID = dustID, name = "No Vendor Dust" }, { tab = "all_items" })
+        drain()
+        local fracs = left.econBarCard._markerFracs
+        check(fracs ~= nil and fracs[1] == nil and fracs[2] ~= nil and fracs[3] ~= nil and fracs[2] > fracs[3],
+            string.format("LIST-039b: econBarCard range normalizer handles nil vFloor without ipairs stop (live=%.2f avg=%.2f)",
+                tonumber(fracs and fracs[2]) or -1, tonumber(fracs and fracs[3]) or -1))
+
+        -- liveRefPrice guards canonRec.isAbsent == true (no GetItemMarketPrice fallback leak onto baselineCard)
+        local absentID = 987710
+        ns.GetCanonicalItemPrice = function(id, ek)
+            if id == absentID then return { price = nil, listed = 0, isAbsent = true } end
+            return origCanon2 and origCanon2(id, ek) or nil
+        end
+        ns.GetItemMarketPrice = function(id, ek)
+            if id == absentID then return 77700 end
+            return origMkt2 and origMkt2(id, ek) or nil
+        end
+        app.openDeepAnalysis({ kind = "item", itemID = absentID, name = "Absent Relic" }, { tab = "all_items" })
+        drain()
+        local absStrip = plain(DA.baselineCard and DA.baselineCard.stripFs and DA.baselineCard.stripFs:GetText() or "")
+        check(absStrip:find("Live AH -", 1, true) ~= nil and absStrip:find("7g 77s", 1, true) == nil,
+            "LIST-039c: liveRefPrice respects canonRec.isAbsent without leaking GetItemMarketPrice (got: " .. absStrip .. ")")
+
+        ns.GetVendorSellPrice = origVSell2
+        ns.GetCanonicalItemPrice = origCanon2
+        ns.GetItemMarketPrice = origMkt2
+        db.ahPrices[econ][dustID] = nil
+        db.ahDaily[econ][dustID] = nil
+    end
+
+    -- 23c. LIST-040: Dynamic AH cut (15% Neutral AH) across all 6 sites + 24h deposit durationIdx == 3
+    do
+        local origDynCut = ns.GetDynamicAHCut
+        local origDepFn = ns.GetAHListingDeposit
+        local seenDepDur = nil
+        ns.GetDynamicAHCut = function() return 0.15 end
+        ns.GetAHListingDeposit = function(id, durIdx, qty, loc, ek)
+            if id == 13512 then seenDepDur = durIdx end
+            return origDepFn and origDepFn(id, durIdx, qty, loc, ek) or 600
+        end
+
+        -- BuildCraftSpeedModel AH Sell uses dynamic 15% cut (keeps AH cut active even on usedVendorFloor)
+        local neutMod = DA.BuildCraftSpeedModel({
+            crec = { name = "Neutral Cut Craft", prof = "alchemy", skill = 300, numMade = 1, castTimeMs = 2000 },
+            cr = { craftCost = 50000, numMade = 1, usedVendorFloor = true },
+            sellUnit = 100000,
+            applyAHCut = true,
+        })
+        check(neutMod and neutMod.rows[1] and neutMod.rows[1].key == "ah" and neutMod.rows[1].profitPerCraft == 35000,
+            "LIST-040: BuildCraftSpeedModel AH Sell applies dynamic 15% Neutral AH cut (100000*0.85-50000=35000), got "
+                .. tostring(neutMod and neutMod.rows[1] and neutMod.rows[1].profitPerCraft))
+
+        app.openDeepAnalysis({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power" }, { tab = "recipes" })
+        drain()
+        check(seenDepDur == 3, "LIST-040b: Deep Analysis calls GetAHListingDeposit with durationIdx=3 (24h), got " .. tostring(seenDepDur))
+        local k1NeutSub = plain(DA.kpiCards[1].subFs:GetText())
+        check(k1NeutSub:find("AH 15%", 1, true) ~= nil, "LIST-040a: KPI 1 subtitle renders dynamic 'AH 15%', got: " .. k1NeutSub)
+        -- econBarCard uses 15% cut on Net AH Sale: 685000 * 0.85 = 582250 (58g 22s 50c)
+        local ecSaleTxt = plain(left.econBarCard.craftBars[2].valFs:GetText())
+        check(ecSaleTxt:find("58g 22s", 1, true) ~= nil,
+            "LIST-040a: econBarCard Net AH Sale applies dynamic 15% Neutral AH cut (~58g 22s), got: " .. ecSaleTxt)
+
+        -- deCard dynamic 15% label + ahNet 85%
+        local origDE40 = ns.GetItemDEBreakdown
+        local de40ID = 987711
+        db.ahPrices[econ][de40ID] = { price = 100000, qty = 3, at = nowTs - 60 }
+        ns.GetItemDEBreakdown = function(id)
+            if id == de40ID then
+                return {
+                    qualityName = "Uncommon", ilvl = 40, className = "Armor",
+                    netCopper = 50000, minNetCopper = 40000, maxNetCopper = 60000,
+                    hasSalvagerBonus = false, ahCutRate = 0.15,
+                    outcomes = { { matID = 11177, name = "Small Radiant Shard", matRate = 1.0, minAmount = 1, maxAmount = 1, amountOfMats = 1, unitPrice = 58824, evNet = 50000 } },
+                }
+            end
+            return origDE40 and origDE40(id) or nil
+        end
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({ kind = "item", itemID = de40ID, name = "Neutral DE Gear" }, { tab = "all_items" })
+        drain()
+        local de40Sum = plain(DA.deCard.summaryFs:GetText())
+        local de40Exit = plain(DA.deCard.exitFs:GetText())
+        local de40StatTxt = ""
+        for si = 1, 8 do
+            local sr = DA.deCard.statRows and DA.deCard.statRows[si]
+            if sr and sr:IsShown() and sr._label == "DE Expected Value" then
+                de40StatTxt = plain(sr.valFs:GetText())
+            end
+        end
+        check(de40Sum:find("net 15% AH", 1, true) ~= nil and de40StatTxt:find("net 15% AH", 1, true) ~= nil,
+            "LIST-040a: deCard summaryFs & statRows show dynamic 'net 15% AH', got: " .. de40Sum .. " | " .. de40StatTxt)
+        check(de40Exit:find("AH Net 8g 50s", 1, true) ~= nil,
+            "LIST-040a: deCard Best Exit computes AH Net with 15% Neutral AH cut (8g 50s), got: " .. de40Exit)
+
+        ns.GetItemDEBreakdown = origDE40
+        ns.GetDynamicAHCut = origDynCut
+        ns.GetAHListingDeposit = origDepFn
+        db.ahPrices[econ][de40ID] = nil
+    end
+
+    -- 23d. LIST-041: ledgerCard isSlowing/slowRatio & nil saleRate; vcCard status ('-'/'OVER'/'OK') & string-keyed histTbl
+    do
+        local origDetail = ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.GetItemDetail
+        if ns.Analytics and ns.Analytics.Model then
+            -- Slowing item renders "Slowing (0.33x)"
+            ns.Analytics.Model.GetItemDetail = function()
+                return {
+                    windows = { d7 = { sold = 1, profit = 5000 }, d30 = { sold = 4, profit = 20000 }, all = { sold = 10, bought = 2, profit = 50000 } },
+                    saleRate = 0.50, isSlowing = true, slowRatio = 0.33, expSinceSale = 2, canSinceSale = 1,
+                    inventory = { bags = 1, bank = 0, mail = 0, ah = 2, total = 3 },
+                }
+            end
+            DA.Render({ kind = "item", itemID = 13468, name = "Black Lotus" }, false)
+            local slowLbl = plain(DA.ledgerCard.saleRateRow.lblFs:GetText())
+            check(DA.ledgerCard.saleRateRow:IsShown() and slowLbl:find("Slowing (0.33x)", 1, true) ~= nil,
+                "LIST-041a: ledgerCard displays Slowing (0.33x) when detail.isSlowing == true, got: " .. slowLbl)
+
+            -- Bought-only item with saleRate == nil hides saleRateRow and never renders "0.0% | ... | Healthy"
+            ns.Analytics.Model.GetItemDetail = function()
+                return {
+                    windows = { d7 = {}, d30 = {}, all = { sold = 0, bought = 10, profit = 0 } },
+                    saleRate = nil, isSlowing = false, expSinceSale = 0, canSinceSale = 0,
+                    inventory = { bags = 10, bank = 0, mail = 0, ah = 0, total = 10 },
+                }
+            end
+            DA.Render({ kind = "item", itemID = 13468, name = "Black Lotus" }, false)
+            local nilSrLbl = plain(DA.ledgerCard.saleRateRow.lblFs:GetText())
+            check(not DA.ledgerCard.saleRateRow:IsShown() and nilSrLbl:find("Healthy", 1, true) == nil and nilSrLbl:find("0.0%", 1, true) == nil,
+                "LIST-041a: Bought-only item with saleRate==nil hides saleRateRow and never prints '0.0% | Healthy', got: " .. nilSrLbl)
+            ns.Analytics.Model.GetItemDetail = origDetail
+        end
+
+        -- vcCard status ('-' on nil liveP, 'OVER' on maxBuy==0, 'OK' on liveP<=maxBuy) + string-keyed histTbl
+        local Store = ns.Analytics and ns.Analytics.Store
+        local origGetYield = Store and Store.GetCraftYieldStats
+        local origMktVC = ns.GetItemMarketPrice
+        local vcRec41 = {
+            spellID = 987720, name = "VC Status & Hist Test", prof = "engineering", skill = 150,
+            outputItemID = 987721, numMade = 1, reagents = { { 987722, 1 }, { 987723, 1 }, { 987724, 1 } },
+        }
+        if Store then
+            Store.GetCraftYieldStats = function(sid)
+                if sid == 987720 then
+                    return { casts = 12, total = 30, avg = 2.5, minSeen = 1, maxSeen = 4, hist = { ["1"] = 2, ["2"] = 4, ["3"] = 5, ["4"] = 1 } }
+                end
+                return origGetYield and origGetYield(sid) or nil
+            end
+        end
+        ns.GetItemMarketPrice = function(id, ek)
+            if id == 987722 then return nil end     -- nil liveP -> "-"
+            if id == 987723 then return 200 end     -- maxBuy == 0 -> "OVER"
+            if id == 987724 then return 300 end     -- liveP <= maxBuy (400) -> "OK"
+            return origMktVC and origMktVC(id, ek) or nil
+        end
+        local vcRow41 = {
+            recipe = vcRec41, outputItemID = 987721, name = vcRec41.name,
+            craftCost = 1000, avgVendor = 1500, minVendor = 500, maxVendor = 2000,
+            minProfit = -500, avgProfit = 500, maxProfit = 1000,
+            isVariableYield = true, yieldSource = "measured",
+            moat = {
+                reagents = {
+                    { itemID = 987722, name = "Unlisted Mat", qty = 1, maxProfitableUnitPrice = 500 },
+                    { itemID = 987723, name = "Zero Cap Mat", qty = 1, maxProfitableUnitPrice = 0 },
+                    { itemID = 987724, name = "Good Cap Mat", qty = 1, maxProfitableUnitPrice = 400 },
+                },
+            },
+        }
+        app.openDeepAnalysis({ kind = "recipe", recipe = vcRec41, itemID = 987721, row = vcRow41 }, { tab = "vendor_crafter" })
+        drain()
+        local st41 = DA.GetState()
+        local statusByID = {}
+        for _, f in ipairs(createdFrames) do
+            if f._parent == DA.vcCard and f:IsShown() and f.statusFs and f.itemID then
+                statusByID[f.itemID] = plain(f.statusFs:GetText())
+            end
+        end
+        check(statusByID[987722] == "-" and statusByID[987723] == "OVER" and statusByID[987724] == "OK",
+            string.format("LIST-041b: vcCard status shows '-' (nil liveP), 'OVER' (maxBuy==0), 'OK' (liveP<=maxBuy), got: %s / %s / %s",
+                tostring(statusByID[987722]), tostring(statusByID[987723]), tostring(statusByID[987724])))
+        check(type(st41.vcHistBuckets) == "table" and #st41.vcHistBuckets == 4
+            and st41.vcHistBuckets[3].val == 3 and st41.vcHistBuckets[3].count == 5,
+            "LIST-041b: vcCard roll histogram reads string-keyed hist['3']==5 cleanly (got "
+                .. tostring(st41.vcHistBuckets and st41.vcHistBuckets[3] and st41.vcHistBuckets[3].count) .. ")")
+        if Store then Store.GetCraftYieldStats = origGetYield end
+        ns.GetItemMarketPrice = origMktVC
+    end
+
+    -- 23e. LIST-044: Multi-yield dual chart 1x normalization (no double-divide), no 24h/7d cross-contamination, Writ labels, 24h heatStrip ticks + tz + ResolveDowHour
+    do
+        -- Multi-yield (made = 4) recipe: output=1000/ea, batch cost=2400 -> 1x unit cost=600 (below output 1000, NOT 2400 and NOT 150)
+        local myOutID, myReagID = 987730, 987731
+        local myRec = {
+            spellID = 987732, name = "Quad Yield Elixir", prof = "alchemy", skill = 200,
+            outputItemID = myOutID, numMade = 4, reagents = { { myReagID, 4 } },
+        }
+        db.ahPrices[econ][myOutID] = { price = 1000, qty = 20, at = nowTs - 60 }
+        db.ahPrices[econ][myReagID] = { price = 600, qty = 40, at = nowTs - 60 }
+        db.ahDaily[econ][myOutID] = {
+            { d = day - 3, lastP = 950, lastQ = 10, at = nowTs - 259200 },
+            { d = day - 2, lastP = 980, lastQ = 10, at = nowTs - 172800 },
+            { d = day - 1, lastP = 1000, lastQ = 10, at = nowTs - 86400 },
+        }
+        db.ahDaily[econ][myReagID] = {
+            { d = day - 3, lastP = 600, lastQ = 20, at = nowTs - 259200 },
+            { d = day - 2, lastP = 600, lastQ = 20, at = nowTs - 172800 },
+            { d = day - 1, lastP = 600, lastQ = 20, at = nowTs - 86400 },
+        }
+        ns.InvalidatePriceCache()
+        app.openDeepAnalysis({ kind = "recipe", recipe = myRec, itemID = myOutID }, { tab = "recipes" })
+        drain()
+        local ser7 = DA.chart7d and DA.chart7d._lastSeries
+        check(ser7 ~= nil and #ser7 >= 2, "LIST-044a: Multi-yield recipe plots both Sell Price and Craft Cost series on 7d chart")
+        local sellPt = ser7[1].points and ser7[1].points[#ser7[1].points] and ser7[1].points[#ser7[1].points].value
+        local costPt = ser7[2].points and ser7[2].points[#ser7[2].points] and ser7[2].points[#ser7[2].points].value
+        check(sellPt == 1000 and costPt == 600,
+            string.format("LIST-044a: Multi-yield (made=4) 7d chart aligns 1x Sell (1000) vs 1x Craft Cost (600, not 2400 or 150), got sell=%s cost=%s",
+                tostring(sellPt), tostring(costPt)))
+        -- 24h chart has <2 hourly points (only 1 live scan), must NOT borrow 7d data
+        check(DA.GetState().charts24Pts < 2 and DA.GetState().charts7dPts >= 2,
+            string.format("LIST-044a: 24h chart stays empty without borrowing 7d points (pts24=%d pts7d=%d)",
+                DA.GetState().charts24Pts, DA.GetState().charts7dPts))
+
+        -- Writ turn-in chart titles & summary use "Net vs Component Cost" / "Net / Parts"
+        local origBuildQL = ns.RecipeStats and ns.RecipeStats.BuildQuickLook
+        if ns.RecipeStats and origBuildQL then
+            local writMockRow = { writ = { writID = 987735, name = "Test Turn-In Writ" }, writID = 987735 }
+            ns.RecipeStats.BuildQuickLook = function(rowArg, ctxArg)
+                if rowArg == writMockRow then
+                    local w = (ctxArg and ctxArg.window) or "7d"
+                    if w == "24h" then return nil end -- verify nil ql24 does NOT cross-contaminate from ql7d
+                    local outS = { values = { 10000, 11000, 12000 }, last = 12000, pct = 20, count = 3, days = 3 }
+                    local costS = { values = { 7000, 7500, 8000 }, last = 8000, pct = 14.3, count = 3, days = 3 }
+                    return {
+                        kind = "writ", window = "7d", slotCount = 3, startDay = day - 2, now = nowTs,
+                        title = "Test Turn-In Writ", output = outS, cost = costS, net = outS,
+                        scrollCost = 4000, kpis = { { label = "Net Turn-In Cost", value = 12000, sub = "Test" } },
+                        overviewRows = {}, movers = {},
+                    }
+                end
+                return origBuildQL(rowArg, ctxArg)
+            end
+            app.openDeepAnalysis({ kind = "writ", row = writMockRow }, { tab = "writs" })
+            drain()
+            ns.RecipeStats.BuildQuickLook = origBuildQL
+            local t7 = DA.chart7d and DA.chart7d.title and DA.chart7d.title:GetText() or ""
+            local s7 = DA.chart7d and DA.chart7d.summary and DA.chart7d.summary:GetText() or ""
+            check(DA.GetState().charts24Pts == 0 and DA.GetState().charts7dPts == 3,
+                string.format("LIST-044a: nil ql24 never borrows ql7d on writ (pts24=%d pts7d=%d)",
+                    DA.GetState().charts24Pts, DA.GetState().charts7dPts))
+            check(t7:find("7d Net vs Component Cost", 1, true) ~= nil and s7:find("Net / Parts", 1, true) ~= nil,
+                "LIST-044a: Writ chart uses '7d Net vs Component Cost' title and 'Net / Parts' summary (got: " .. t7 .. " | " .. s7 .. ")")
+        end
+
+        -- compCard.heatStripFrame inner ticks at (h+0.5)/24 + _fallbackHeatStrip preserves tz/tzOffsetMin + nowHr uses ResolveDowHour
+        local origGetStrip44 = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+        local origGetHm44 = ns.Pricing and ns.Pricing.GetItemHeatmap
+        local origResolveDH = ns.Pricing and ns.Pricing.ResolveDowHour
+        if ns.Pricing then
+            local hourly44 = {}
+            for hr = 0, 23 do hourly44[hr] = { avgPrice = 10000 + hr * 100 } end
+            local seenTzSpec = nil
+            ns.Pricing.GetItemHeatStrip24h = function() return nil end
+            ns.Pricing.GetItemHeatmap = function()
+                return { hourly = hourly44, overall = { avgPrice = 11150 }, updatedAt = nowTs, tz = "Europe/Amsterdam", tzOffsetMin = 120 }
+            end
+            ns.Pricing.ResolveDowHour = function(ts, spec)
+                if ts == nil and type(spec) == "table" then seenTzSpec = spec; return 3, 19 end
+                return origResolveDH and origResolveDH(ts, spec) or 1, 12
+            end
+            DA.Render({ kind = "item", itemID = 13468, name = "Black Lotus" }, false)
+            DA.Layout(1320, 730)
+            local hsf = DA.compCard and DA.compCard.heatStripFrame
+            check(seenTzSpec ~= nil and seenTzSpec.tz == "Europe/Amsterdam" and seenTzSpec.tzOffsetMin == 120
+                and hsf and hsf._nowHour == 19,
+                string.format("LIST-044b: _fallbackHeatStrip preserves tz/tzOffsetMin and resolves nowHr via ResolveDowHour (tz=%s off=%s hr=%s)",
+                    tostring(seenTzSpec and seenTzSpec.tz), tostring(seenTzSpec and seenTzSpec.tzOffsetMin), tostring(hsf and hsf._nowHour)))
+            local bodyW = hsf and hsf:GetWidth() or 0
+            local tk18 = hsf and hsf.stripTicks and hsf.stripTicks[4]
+            local tk18X = tk18 and tk18._points and tk18._points[1] and tonumber(tk18._points[1][4]) or -1
+            local expected18X = math.floor(bodyW * (18.5 / 24) + 0.5)
+            check(bodyW > 0 and math.abs(tk18X - expected18X) <= 1,
+                string.format("LIST-044b: 24h heatStrip tick '18' sits at bar center (18.5/24)*W=%d (got %d)", expected18X, tk18X))
+            ns.Pricing.GetItemHeatStrip24h = origGetStrip44
+            ns.Pricing.GetItemHeatmap = origGetHm44
+            ns.Pricing.ResolveDowHour = origResolveDH
+        end
+
+        db.ahPrices[econ][myOutID] = nil
+        db.ahPrices[econ][myReagID] = nil
+        db.ahDaily[econ][myOutID] = nil
+        db.ahDaily[econ][myReagID] = nil
+        ns.InvalidatePriceCache()
     end
 
     app.setTab("recipes")

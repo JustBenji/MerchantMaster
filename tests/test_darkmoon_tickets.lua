@@ -444,6 +444,334 @@ do
 end
 
 ---------------------------------------------------------------------------------------------------
+-- 4b. Phase 3 Calculators Regression Tests (CORE-048, CORE-050-Calc, CORE-055-Calc, CORE-057)
+---------------------------------------------------------------------------------------------------
+do
+	-- CORE-048: Dynamic AH cut (econOverride :neutral + live Neutral AH) & Neutral 5x deposit rates & 0c live floor
+	local origSE = ns.SniperEngine
+	local origDynAuctionCut = ns.GetDynamicAuctionCut
+	local origForeverDep = ns.GetForeverAuctionDeposit
+	local origVendorSell = ns.GetVendorSellPrice
+	local origAHFrame = _G.AuctionHouseFrame
+	local origCAH = _G.C_AuctionHouse
+
+	ns.SniperEngine = { IsNeutralAH = function() return false end }
+	ns.GetDynamicAuctionCut = nil
+	ns.GetForeverAuctionDeposit = nil
+	approxEq(ns.GetDynamicAHCut(), 0.05, 1e-6, "CORE-048: default faction AH cut is 0.05")
+	approxEq(ns.GetDynamicAHCut("Normal-Horde"), 0.05, 1e-6, "CORE-048: faction econOverride returns 0.05")
+	approxEq(ns.GetDynamicAHCut("Normal-Horde:neutral"), 0.15, 1e-6, "CORE-048: :neutral econOverride returns 0.15")
+	approxEq(ns.GetDynamicAHCut("Normal-Alliance:NEUTRAL"), 0.15, 1e-6, "CORE-048: case-insensitive :NEUTRAL returns 0.15")
+	approxEq(ns.GetDynamicAHCut("neutral"), 0.15, 1e-6, "CORE-048: bare neutral returns 0.15")
+	ns.SniperEngine = { IsNeutralAH = function() return true end }
+	approxEq(ns.GetDynamicAHCut(), 0.15, 1e-6, "CORE-048: live Neutral AH returns 0.15")
+	approxEq(ns.GetDynamicAHCut("Normal-Horde"), 0.15, 1e-6, "CORE-048: live Neutral AH delegates to 0.15")
+
+	ns.SniperEngine = { IsNeutralAH = function() return false end }
+	ns.GetVendorSellPrice = function(id) return id == 990481 and 1000 or (origVendorSell and origVendorSell(id)) end
+	_G.AuctionHouseFrame = { IsShown = function() return false end }
+	check(ns.GetAHListingDeposit(990481, 1, 1) == 100, "CORE-048: faction 2h deposit enforces 100c floor")
+	check(ns.GetAHListingDeposit(990481, 2, 1) == 200, "CORE-048: faction 8h deposit is 20% (200c)")
+	check(ns.GetAHListingDeposit(990481, 3, 1) == 600, "CORE-048: faction 24h deposit is 60% (600c)")
+	check(ns.GetAHListingDeposit(990481, 1, 1, nil, "Normal-Horde:neutral") == 250, "CORE-048: neutral 2h deposit is 25% (250c)")
+	check(ns.GetAHListingDeposit(990481, 2, 1, nil, "Normal-Horde:neutral") == 1000, "CORE-048: neutral 8h deposit is 100% (1000c)")
+	check(ns.GetAHListingDeposit(990481, 3, 1, nil, "Normal-Horde:neutral") == 3000, "CORE-048: neutral 24h deposit is 300% (3000c)")
+	approxEq(ns.GetAHUnitDeposit(990481, 2, 1), 200, 1e-4, "CORE-048: faction unit deposit 8h is 200c")
+	approxEq(ns.GetAHUnitDeposit(990481, 2, 1, "Normal-Horde:neutral"), 1000, 1e-4, "CORE-048: neutral unit deposit 8h is 1000c (5x)")
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	_G.C_AuctionHouse = { CalculateCommodityDeposit = function() return 0 end }
+	check(ns.GetAHListingDeposit(990481, 2, 1) == 200,
+		"CORE-048: CalculateCommodityDeposit returning 0 falls through to vendorSell + 100c floor")
+	check(ns.GetAHListingDeposit(990481, 2, 1, nil, "Normal-Horde:neutral") == 1000,
+		"CORE-048: explicit :neutral econOverride bypasses faction live C_AuctionHouse deposit")
+
+	ns.SniperEngine = origSE
+	ns.GetDynamicAuctionCut = origDynAuctionCut
+	ns.GetForeverAuctionDeposit = origForeverDep
+	ns.GetVendorSellPrice = origVendorSell
+	_G.AuctionHouseFrame = origAHFrame
+	_G.C_AuctionHouse = origCAH
+
+	-- CORE-050-Calc: ComputeSmartCraftCost/GetItemCraftOption/GetItemCostBasis econOverride & normalized craftOpt.cd
+	local origReagCost = ns.GetReagentUnitCost
+	local origMktPrice = ns.GetItemMarketPrice
+	local origTooltipCraft = ns.GetTooltipCraftCost
+	local seenEcons = {}
+	ns.GetReagentUnitCost = function(rid, econOv)
+		if rid == 990501 then
+			seenEcons[#seenEcons + 1] = econOv or "ACTIVE"
+			if econOv == "PvP-Alliance" then return 500, "Live AH", false end
+			return 100, "Live AH", false
+		end
+		return origReagCost(rid, econOv)
+	end
+	ns.GetItemMarketPrice = function(rid, econOv)
+		if rid == 990501 then
+			if econOv == "PvP-Alliance" then return 500, "Live AH" end
+			return 100, "Live AH"
+		end
+		return origMktPrice(rid, econOv)
+	end
+	local testReags50 = { { 990501, 2 } }
+	ns.BeginEval()
+	local costH = ns.ComputeSmartCraftCost(testReags50, 1, 990502, { economy = "Normal-Horde" })
+	local costA = ns.ComputeSmartCraftCost(testReags50, 1, 990502, { economy = "PvP-Alliance" })
+	ns.EndEval()
+	check(costH == 200 and costA == 1000,
+		"CORE-050-Calc: ComputeSmartCraftCost threads and per-economy caches econOverride (H=" .. tostring(costH) .. ", A=" .. tostring(costA) .. ")")
+
+	ns.RECIPES_BY_OUTPUT[990502] = { { outputItemID = 990502, prof = "alchemy", skill = 1, numMade = 1, reagents = testReags50 } }
+	ns.GetTooltipCraftCost = function(id)
+		if id == 990502 then return 200 end
+		return origTooltipCraft and origTooltipCraft(id)
+	end
+	local basisAlt, basisKind = ns.GetItemCostBasis(990502, "PvP-Alliance")
+	check(basisAlt == 1000 and basisKind == "craft",
+		"CORE-050-Calc: GetItemCostBasis threads econOverride into cross-economy craft estimate instead of active tooltip cache (got " .. tostring(basisAlt) .. ")")
+	ns.RECIPES_BY_OUTPUT[990502] = nil
+	ns.GetReagentUnitCost = origReagCost
+	ns.GetItemMarketPrice = origMktPrice
+	ns.GetTooltipCraftCost = origTooltipCraft
+
+	check(ns.ShouldSubCraft({ sameProf = true, cd = 86400, recipe = {} }, "smart", nil, 5000, 1000) == false,
+		"CORE-050-Calc: canAutoSubCraft rejects normalized craftOpt.cd >= 60 even when recipe.cd is nil")
+	check(ns.ShouldSubCraft({ sameProf = true, cd = 0, recipe = {} }, "smart", nil, 5000, 1000) == true,
+		"CORE-050-Calc: canAutoSubCraft permits non-cooldown craftOpt.cd == 0")
+
+	-- CORE-055-Calc: ownedCountsByID avoids localized name collisions across distinct itemIDs
+	local origItemName = ns.ItemName
+	local origReag55 = ns.GetReagentUnitCost
+	ns.ItemName = function(id, fb)
+		if id == 990551 or id == 990552 then return "Shared Localized Name" end
+		return origItemName(id, fb)
+	end
+	ns.GetReagentUnitCost = function(id, econOv)
+		if id == 990551 or id == 990552 then return 100, "Live AH", false end
+		return origReag55(id, econOv)
+	end
+	local rows55, cost55 = ns.BuildShoppingListRows({
+		{ itemID = 990551, qty = 5, role = "Reagent" },
+		{ itemID = 990552, qty = 5, role = "Reagent" },
+	}, {
+		deductOwned = true,
+		ownedCounts = { ["Shared Localized Name"] = 5 },
+		ownedCountsByID = { [990551] = 5 },
+	})
+	check(#rows55 == 2 and rows55[1].itemID == 990551 and rows55[1].qty == 0 and rows55[1].ownedUsed == 5
+		and rows55[2].itemID == 990552 and rows55[2].qty == 5 and rows55[2].ownedUsed == 0 and cost55 == 500,
+		"CORE-055-Calc: BuildShoppingListRows ownedCountsByID deducts strictly by numeric itemID without name collision")
+	local pool55 = ns.BuildSupplyPool({
+		useOwned = true,
+		respectStock = false,
+		ownedCounts = { ["Shared Localized Name"] = 5 },
+		ownedCountsByID = { [990551] = 5 },
+	})
+	local lots55A = pool55:getLots(990551)
+	local lots55B = pool55:getLots(990552)
+	check(lots55A[1] and lots55A[1].source == "Owned" and lots55A[1].qty == 5
+		and (not lots55B[1] or lots55B[1].source ~= "Owned"),
+		"CORE-055-Calc: BuildSupplyPool ownedCountsByID avoids localized name collision")
+	ns.ItemName = origItemName
+	ns.GetReagentUnitCost = origReag55
+
+	-- CORE-057 (2): Direct-buy db.shoppingList entries stay Buy (forceBuy=true) even if crafting is cheaper
+	local origShop57 = MerchantMasterDB.shoppingList
+	local origReag57 = ns.GetReagentUnitCost
+	local origMkt57 = ns.GetItemMarketPrice
+	local origProfs57 = ns.GetPlayerProfessions
+	ns.RECIPES_BY_OUTPUT[990571] = { { outputItemID = 990571, prof = "alchemy", skill = 1, numMade = 1, reagents = { { 990572, 1 } } } }
+	ns.GetReagentUnitCost = function(id, econOv)
+		if id == 990571 then return 1000, "Live AH", false end
+		if id == 990572 then return 100, "Live AH", false end
+		return origReag57(id, econOv)
+	end
+	ns.GetItemMarketPrice = function(id, econOv)
+		if id == 990571 then return 1000, "Live AH" end
+		if id == 990572 then return 100, "Live AH" end
+		return origMkt57(id, econOv)
+	end
+	ns.GetPlayerProfessions = function() return { alchemy = 300 } end
+	MerchantMasterDB.shoppingList = { { itemID = 990571, qty = 3, sourceLabel = "Darkmoon Buy" } }
+	local uRows57 = ns.BuildUnifiedShoppingList(MerchantMasterDB, { subCraftMode = "smart", deductOwned = false, ownedCountsByID = {} })
+	local buyRow57
+	for _, r in ipairs(uRows57) do
+		if not r.isMainRow and r.itemID == 990571 then buyRow57 = r; break end
+	end
+	check(buyRow57 ~= nil and buyRow57.makeMyself == false and buyRow57.lineCost == 3000,
+		"CORE-057(2): direct-buy db.shoppingList entry keeps Buy AH (forceBuy=true) even when crafting is cheaper")
+
+	-- CORE-057 (3): BuildHierarchicalShoppingList does not leak Buy-mode writ_turnin/shopping profs into sharedGroupProfs
+	ns.GetPlayerProfessions = function() return {} end
+	local hierRows57 = ns.BuildHierarchicalShoppingList({
+		{
+			key = "wt:buy", mainName = "Buy Writ", mainItemID = 990579, prof = "alchemy", qty = 1,
+			sourceKind = "writ_turnin", sourceLabel = "Writ Turn-In",
+			demandList = { { itemID = 990579, qty = 1, role = "Turn-In", parentProf = "alchemy" } },
+		},
+		{
+			key = "co:eng", mainName = "Eng Craft", mainItemID = 990578, prof = "engineering", qty = 1,
+			sourceKind = "craft_order", sourceLabel = "Crafting Order",
+			demandList = { { itemID = 990571, qty = 1, role = "Reagent", parentProf = "engineering" } },
+		},
+	}, { subCraftMode = "smart", profMap = {}, deductOwned = false, ownedCountsByID = {} })
+	local engReagRow
+	for _, r in ipairs(hierRows57) do
+		if not r.isMainRow and r.itemID == 990571 then engReagRow = r; break end
+	end
+	check(engReagRow ~= nil and engReagRow.makeMyself == false,
+		"CORE-057(3): Buy-mode writ_turnin alchemy profession does not leak into engineering craft_order sharedGroupProfs")
+	ns.RECIPES_BY_OUTPUT[990571] = nil
+	MerchantMasterDB.shoppingList = origShop57
+	ns.GetReagentUnitCost = origReag57
+	ns.GetItemMarketPrice = origMkt57
+	ns.GetPlayerProfessions = origProfs57
+
+	-- CORE-057 (1): DP lookahead subtracts nxt._usedSurp so incoming surplus covering a later item isn't double-charged
+	do
+		local idA, idB, idLeaf = 990573, 990574, 990575
+		ns.RECIPES_BY_OUTPUT[idA] = { { outputItemID = idA, prof = "alchemy", skill = 1, numMade = 1, reagents = { { idLeaf, 2 } } } }
+		ns.RECIPES_BY_OUTPUT[idB] = { { outputItemID = idB, prof = "alchemy", skill = 1, numMade = 1, reagents = { { idLeaf, 2 } } } }
+		local oR, oM, oP = ns.GetReagentUnitCost, ns.GetItemMarketPrice, ns.GetPlayerProfessions
+		ns.GetReagentUnitCost = function(id, econOv)
+			if id == idA then return 150, "Live AH", false end -- Buy A = 150c; Craft A with 2 owned leaves = 0c, without owned = 200c
+			if id == idB then return 900, "Live AH", false end -- Buy B = 900c; Craft B with 2 owned leaves = 0c, without owned = 200c
+			if id == idLeaf then return 100, "Live AH", false end
+			return oR(id, econOv)
+		end
+		ns.GetItemMarketPrice = function(id, econOv)
+			if id == idA then return 150, "Live AH" end
+			if id == idB then return 900, "Live AH" end
+			if id == idLeaf then return 100, "Live AH" end
+			return oM(id, econOv)
+		end
+		ns.GetPlayerProfessions = function() return { alchemy = 300 } end
+		-- Item B is ALREADY satisfied by incoming sharedSurplusPool[idB] = 1 (Pass 1 sets _usedSurp = 1).
+		-- Therefore item A SHOULD consume the 2 owned idLeaf (0c total) instead of saving them for already-covered B (150c)!
+		local dpRows, dpCost = ns.BuildShoppingListRows({
+			{ itemID = idA, qty = 1, role = "Reagent", parentProf = "alchemy" },
+			{ itemID = idB, qty = 1, role = "Reagent", parentProf = "alchemy" },
+		}, {
+			subCraftMode = "smart",
+			profMap = { alchemy = 300 },
+			deductOwned = true,
+			ownedCountsByID = { [idLeaf] = 2 },
+			sharedSurplusPool = { [idB] = 1 },
+		})
+		check(dpCost == 0 and dpRows[1] and dpRows[1].itemID == idA and dpRows[1].makeMyself == true,
+			"CORE-057(1): DP lookahead subtracts nxt._usedSurp and crafts A for 0c when B is covered by surplus (got cost=" .. tostring(dpCost) .. ")")
+		ns.RECIPES_BY_OUTPUT[idA] = nil
+		ns.RECIPES_BY_OUTPUT[idB] = nil
+		ns.GetReagentUnitCost, ns.GetItemMarketPrice, ns.GetPlayerProfessions = oR, oM, oP
+	end
+
+	-- CORE-057 (4): appendTurnInQueueGroups prioritizes live db.forgedMode over stale entry.forgedMode
+	local fDb = {
+		forgedMode = "banked",
+		forgedHumanDiplomacy = false,
+		forgedTurnInQueue = { { crateID = 248682, count = 1, forgedMode = "self_funded", humanDiplomacy = true } },
+	}
+	local fRows, _, _, fMeta = ns.BuildUnifiedShoppingList(fDb, { deductOwned = false, ownedCountsByID = {} })
+	local fMain = fRows and fRows[1]
+	local fPlan = fMeta and fMeta.forgedTurnInQueue and fMeta.forgedTurnInQueue.plans and fMeta.forgedTurnInQueue.plans[1]
+	check(fMain and fMain.sourceLabel == "Forged (Banked)" and fMeta and fMeta.forgedTurnInQueue
+		and fMeta.forgedTurnInQueue.totalRep == 50 and fPlan and fPlan.favorNeeded == 0,
+		"CORE-057(4): live db.forgedMode/forgedHumanDiplomacy override stale entry.forgedMode/humanDiplomacy")
+
+	-- CORE-057 (5): SolveFavorShoppingList & SolveRepShoppingList gate ownedCounts on useOwned ~= false
+	do
+		local favNoOwn = ns.SolveFavorShoppingList(5, {
+			respectStock = false,
+			crateMode = "buy",
+			useOwned = false,
+			ownedCounts = { ["Waylaid Crate: Apprentice Herbs"] = 99, ["Peacebloom"] = 999 },
+			ownedCountsByID = { [248682] = 99, [2447] = 999 },
+		})
+		local allZeroOwned = true
+		for _, r in ipairs(favNoOwn.shoppingList or {}) do
+			if (r.owned or 0) ~= 0 then allZeroOwned = false end
+		end
+		check(allZeroOwned, "CORE-057(5): SolveFavorShoppingList gates ownedCounts when useOwned == false")
+		local repNoOwn = ns.SolveRepShoppingList({
+			targetStanding = 5,
+			simStartRep = 2900,
+			writMode = "buy",
+			respectStock = false,
+			useOwned = false,
+			ownedCountsByID = { [264011] = 5, [3391] = 5 },
+		})
+		local repZeroOwned = true
+		for _, r in ipairs(repNoOwn.shoppingList or {}) do
+			if (r.owned or 0) ~= 0 then repZeroOwned = false end
+		end
+		check(repZeroOwned, "CORE-057(5): SolveRepShoppingList gates ownedCounts when useOwned == false")
+	end
+
+	-- CORE-057 (6): ParseMoneyInput thousands commas, decimal commas, negative/NaN/Inf/secret guards
+	check(ns.ParseMoneyInput("1,500g") == 15000000, "CORE-057(6): ParseMoneyInput '1,500g' == 1500g (not 1.5g)")
+	check(ns.ParseMoneyInput("1,000,000g 25s 50c") == 10000002550, "CORE-057(6): ParseMoneyInput multi-comma '1,000,000g 25s 50c'")
+	check(ns.ParseMoneyInput("1,500.5g") == 15005000, "CORE-057(6): ParseMoneyInput '1,500.5g' keeps decimal after thousands")
+	check(ns.ParseMoneyInput("2,5g") == 25000, "CORE-057(6): ParseMoneyInput European decimal '2,5g' == 2g 50s")
+	check(ns.ParseMoneyInput("2,50") == 25000, "CORE-057(6): ParseMoneyInput bare European decimal '2,50' == 2g 50s")
+	check(ns.ParseMoneyInput("-5g") == nil, "CORE-057(6): ParseMoneyInput rejects negative '-5g'")
+	check(ns.ParseMoneyInput(0 / 0) == nil and ns.ParseMoneyInput(math.huge) == nil, "CORE-057(6): ParseMoneyInput rejects NaN/Inf")
+	local origIsSec57 = _G.issecretvalue
+	local secMoney = "10g"
+	_G.issecretvalue = function(v) return v == secMoney end
+	check(ns.ParseMoneyInput(secMoney) == nil, "CORE-057(6): ParseMoneyInput rejects secret value safely")
+	_G.issecretvalue = origIsSec57
+
+	-- CORE-057 (7): GetRealisticSaleUnitPrice saleRate & 3.0x cap, BuildOutlierRows saleAvg, BuildProfitSpreadRows batch-rounded dailyCraftSpend
+	local origQuerySnap57 = ns.QueryLocalSnapshot
+	local origSaleRate57 = ns.Pricing and ns.Pricing.SaleRate
+	local origAvgSell57 = ns.Pricing and ns.Pricing.AvgSell
+	ns.QueryLocalSnapshot = function(id)
+		if id == 990577 then return 1000, { marketValue = 1000 } end
+		return origQuerySnap57 and origQuerySnap57(id)
+	end
+	if ns.Pricing then
+		ns.Pricing.SaleRate = function(id)
+			if id == 990577 then return 64 end
+			return origSaleRate57 and origSaleRate57(id)
+		end
+	end
+	local capPx, isCapped57, sr57, anchor57 = ns.GetRealisticSaleUnitPrice(990577, 9999)
+	check(capPx == 3000 and isCapped57 == true and anchor57 == 1000,
+		"CORE-057(7): GetRealisticSaleUnitPrice caps spike at 3.0x anchor (3000c)")
+	approxEq(sr57, 0.64, 1e-6, "CORE-057(7): GetRealisticSaleUnitPrice populates real 0..1 saleRate from Pricing.SaleRate")
+	ns.QueryLocalSnapshot = origQuerySnap57
+	if ns.Pricing then
+		ns.Pricing.SaleRate = origSaleRate57
+		ns.Pricing.AvgSell = origAvgSell57
+	end
+
+	-- Verify BuildProfitSpreadRows batch-rounds dailyCraftSpend on numMade > 1 (Shadow Oil 3824, numMade = 2)
+	do
+		local oL, oD, oM, oR, oQS = ns.GetNumListed, ns.GetDailySold, ns.GetItemMarketPrice, ns.GetReagentUnitCost, ns.QueryLocalSnapshot
+		ns.QueryLocalSnapshot = function() return nil, nil end
+		ns.GetNumListed = function(id) return id == 3824 and 1 or nil end
+		ns.GetDailySold = function(id) return id == 3824 and 1 or nil end -- rawUnits=0.40 -> recDailyQty=1, numMade=2 -> 1 batch = 2 units!
+		ns.GetItemMarketPrice = function(id)
+			if id == 3824 then return 5000, "Live AH" end
+			return oM(id)
+		end
+		ns.GetReagentUnitCost = function(id)
+			if id == 3818 or id == 3369 or id == 3372 then return 100, "Live AH", false end -- 400+400+100=900 / 2 = 450c/unit
+			return oR(id)
+		end
+		ns.InvalidatePriceCache()
+		local spRows57 = ns.BuildProfitSpreadRows({ search = "Shadow Oil", profFilter = "alchemy", subCraftMode = "buy_only" })
+		local soRow
+		for _, r in ipairs(spRows57) do
+			if r.itemID == 3824 then soRow = r; break end
+		end
+		check(soRow ~= nil and soRow.numMade == 2 and soRow.recDailyQty == 1 and soRow.dailyCraftSpend == soRow.craftCost * 2,
+			"CORE-057(7): BuildProfitSpreadRows batch-rounds dailyCraftSpend on numMade=2 (got spend=" .. tostring(soRow and soRow.dailyCraftSpend) .. ", craftCost=" .. tostring(soRow and soRow.craftCost) .. ")")
+		ns.GetNumListed, ns.GetDailySold, ns.GetItemMarketPrice, ns.GetReagentUnitCost, ns.QueryLocalSnapshot = oL, oD, oM, oR, oQS
+		ns.InvalidatePriceCache()
+	end
+end
+
+---------------------------------------------------------------------------------------------------
 -- 5. Optional Live SnapshotData.lua Smoke Benchmark
 ---------------------------------------------------------------------------------------------------
 do

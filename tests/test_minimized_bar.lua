@@ -1912,6 +1912,189 @@ do
 	app.setMinimized(false)
 end
 
+---------------------------------------------------------------------------------------------------
+-- Phase 3 (UI-049 & UI-072): wealthTotal/component reconciliation, zero-baseline % suppression,
+-- neutral 0c/flat colors, rotated non-CreateLine sparkline fallback, extrema-preserving decimation
+---------------------------------------------------------------------------------------------------
+do
+	local Model = ns.Analytics and ns.Analytics.Model
+	local Brief = ns.DashboardBrief
+	local origPS49 = Model and Model.PortfolioSeries
+	local origW49 = Brief and Brief.BuildWealthChartSeries
+	local origS49 = Brief and Brief.ComputeAHSalesSummary
+	local origGM49 = _G.GetMoney
+	local stP3 = MB.Ensure(panel, app)
+
+	-- (a) UI-049: 24 zero-value hourly slots + GetMoney()=250g reconciles wealthTotal=250g (never 0c above 250g)
+	local zero24 = {}
+	for i = 1, 24 do zero24[i] = { label = string.format("%02d:00", i - 1), value = 0 } end
+	if Model then
+		Model.PortfolioSeries = function()
+			return { series = {}, intraday = {}, latestTotal = 0, latestGold = 0, latestItems = 0, latestListed = 0 }
+		end
+	end
+	if Brief then
+		Brief.BuildWealthChartSeries = function()
+			return { mode = "hourly", points = zero24, latestTotal = 0, change24h = 0 }
+		end
+		Brief.ComputeAHSalesSummary = function()
+			return { todayProfit = 0, todaySalesCount = 0 }
+		end
+	end
+	_G.GetMoney = function() return 2500000 end -- 250g
+	MB.InvalidateTelemetryCache()
+	local telZeroSlots = MB.CollectTelemetry(app)
+	check(telZeroSlots.wealthTotal == 2500000 and telZeroSlots.latestGold == 2500000
+		and telZeroSlots.change24h == 0 and telZeroSlots.pct24h == 0,
+		string.format("UI-049: 24 zero slots + 250g GetMoney reconciles wealthTotal=250g (got w=%s, g=%s, chg=%s, pct=%s)",
+			tostring(telZeroSlots.wealthTotal), tostring(telZeroSlots.latestGold), tostring(telZeroSlots.change24h), tostring(telZeroSlots.pct24h)))
+
+	-- Zero-change renders "0.0%" (NOT "+0.0%" or "-0.0%") and neutral colors (NOT bright accentGreen!)
+	app.setMinimizedStyle("strip")
+	panel:Show()
+	app.setMinimized(true)
+	MB.InvalidateTelemetryCache()
+	MB.Refresh()
+	local stripDeltaTxt = stripColors(stP3.strip.deltaFs:GetText())
+	check(stripDeltaTxt:find("(0.0%)", 1, true) ~= nil and not stripDeltaTxt:find("+0.0%", 1, true) and not stripDeltaTxt:find("-0.0%", 1, true),
+		"UI-049: Strip 0c delta formats '(0.0%)' without +/- sign, got: " .. stripDeltaTxt)
+	local palP3 = Theme.GetActivePalette()
+	local drG, dgG, dbG = stP3.strip.deltaFs:GetTextColor()
+	check(math.abs((dgG or 0) - (palP3.accentGreen[2] or 0.82)) > 0.05,
+		"UI-072: Strip 0c 24h delta uses neutral color instead of bright accentGreen")
+	-- Flat sparkline endpoint dot also uses neutral color (NOT accentGreen)
+	local endDotCol = stP3.strip.sparkHost.endDot and stP3.strip.sparkHost.endDot._vertexColor
+	if type(endDotCol) == "table" then
+		check(math.abs((endDotCol[2] or 0) - (palP3.accentGreen[2] or 0.82)) > 0.05,
+			"UI-072: Flat 24h sparkline uses neutral color instead of bright accentGreen")
+	end
+
+	-- Drawer 0c 24H GAIN & TODAY'S PROFIT use neutral color (NOT bright accentGreen)
+	app.setMinimizedStyle("pill")
+	app.setMinimized(true)
+	MB.OpenDrawer()
+	check(stripColors(stP3.pill.pctFs:GetText()) == "0.0% 24h",
+		"UI-049: Pill 0% formats '0.0% 24h' without +/- sign, got: " .. tostring(stP3.pill.pctFs:GetText()))
+	local _, drGainG = stP3.drawer.metrics.gain24h.valueFs:GetTextColor()
+	local _, drPnlG = stP3.drawer.metrics.sessionPnL.valueFs:GetTextColor()
+	check(math.abs((drGainG or 0) - (palP3.accentGreen[2] or 0.82)) > 0.05
+		and math.abs((drPnlG or 0) - (palP3.accentGreen[2] or 0.82)) > 0.05,
+		"UI-072: Drawer 0c 24H GAIN and TODAY'S PROFIT use neutral color instead of bright accentGreen")
+	MB.CloseDrawer()
+
+	-- (b) UI-049: Zero baseline (0 -> 100g, base24h == 0) never fabricates +100.0%: pct24h==nil, Pill shows "-- 24h", Strip omits %
+	if Model then
+		Model.PortfolioSeries = function()
+			return { series = {}, intraday = {}, latestTotal = 1000000, latestGold = 1000000, latestItems = 0, latestListed = 0 }
+		end
+	end
+	if Brief then
+		Brief.BuildWealthChartSeries = function()
+			return { mode = "hourly", points = { { value = 0 }, { value = 1000000 } }, latestTotal = 1000000, change24h = 1000000 }
+		end
+	end
+	_G.GetMoney = function() return 1000000 end
+	MB.InvalidateTelemetryCache()
+	local telZeroBase = MB.CollectTelemetry(app)
+	check(telZeroBase.pct24h == nil, "UI-049: Zero baseline (base24h <= 0) leaves pct24h == nil instead of fabricating +100.0%")
+	MB.Refresh()
+	check(stripColors(stP3.pill.pctFs:GetText()) == "-- 24h",
+		"UI-049: Pill displays '-- 24h' when base24h <= 0, got: " .. tostring(stP3.pill.pctFs:GetText()))
+	app.setMinimizedStyle("strip")
+	app.setMinimized(true)
+	MB.InvalidateTelemetryCache()
+	MB.Refresh()
+	local zBaseStripTxt = stripColors(stP3.strip.deltaFs:GetText())
+	check(zBaseStripTxt:find("%", 1, true) == nil,
+		"UI-049: Strip omits fabricated % when base24h <= 0, got: " .. zBaseStripTxt)
+	stP3.strip.wealthBox:GetScript("OnEnter")(stP3.strip.wealthBox)
+	check(not tooltipContains("+100.0%"), "UI-049: Wealth tooltip never prints fabricated +100.0% on 0 baseline")
+	stP3.strip.wealthBox:GetScript("OnLeave")(stP3.strip.wealthBox)
+
+	-- (c) UI-049: Reconciling componentTotal > seriesWealthTotal updates change24h consistently without skewing base24h
+	if Model then
+		Model.PortfolioSeries = function()
+			return { series = {}, intraday = {}, latestTotal = 2000000, latestGold = 1200000, latestItems = 500000, latestListed = 300000 }
+		end
+	end
+	if Brief then
+		Brief.BuildWealthChartSeries = function()
+			-- series says 150g with +30g gain (base24h = 120g); component sum is 200g -> change24h updates to +80g, base24h stays 120g
+			return { mode = "hourly", points = { { value = 1200000 }, { value = 1500000 } }, latestTotal = 1500000, change24h = 300000 }
+		end
+	end
+	MB.InvalidateTelemetryCache()
+	local telReconciled = MB.CollectTelemetry(app)
+	check(telReconciled.wealthTotal == 2000000 and telReconciled.change24h == 800000
+		and telReconciled.pct24h and math.abs(telReconciled.pct24h - (800000 / 1200000) * 100) < 0.01,
+		string.format("UI-049: Upward wealthTotal reconciliation preserves origBase24h=120g (w=%s, chg=%s, pct=%s)",
+			tostring(telReconciled.wealthTotal), tostring(telReconciled.change24h), tostring(telReconciled.pct24h)))
+
+	-- (d) UI-072: >24 point sparkline preserves intermediate spike & dip extrema + non-CreateLine fallback uses SetRotation
+	local pts60 = {}
+	for i = 1, 60 do pts60[i] = { value = 1000 } end
+	pts60[18] = { value = 5000 } -- sharp peak
+	pts60[41] = { value = 100 }  -- sharp trough
+	pts60[60] = { value = 1500 }
+	if Brief then
+		Brief.BuildWealthChartSeries = function()
+			return { mode = "hourly", points = pts60, latestTotal = 1500, change24h = 500 }
+		end
+	end
+	if Model then
+		Model.PortfolioSeries = function()
+			return { series = {}, intraday = {}, latestTotal = 1500, latestGold = 1500, latestItems = 0, latestListed = 0 }
+		end
+	end
+	_G.GetMoney = function() return 1500 end
+	local origSegs = stP3.strip.sparkHost.segments
+	local rotSegs = {}
+	local minYSeen, maxYSeen = 1e9, -1e9
+	local posRot, negRot = 0, 0
+	for i = 1, 23 do
+		local seg = {
+			_isLine = false,
+			_shown = false,
+			_rot = 0,
+			ClearAllPoints = function() end,
+			SetPoint = function(self, _, _, _, _, y)
+				if type(y) == "number" then
+					if y < minYSeen then minYSeen = y end
+					if y > maxYSeen then maxYSeen = y end
+				end
+			end,
+			SetSize = function() end,
+			SetRotation = function(self, rad)
+				self._rot = rad
+				if rad > 0.05 then posRot = posRot + 1 end
+				if rad < -0.05 then negRot = negRot + 1 end
+			end,
+			SetColorTexture = function() end,
+			Show = function(self) self._shown = true end,
+			Hide = function(self) self._shown = false end,
+			IsShown = function(self) return self._shown end,
+		}
+		rotSegs[i] = seg
+	end
+	stP3.strip.sparkHost.segments = rotSegs
+	MB.InvalidateTelemetryCache()
+	MB.Refresh()
+	check(posRot >= 1 and negRot >= 1,
+		string.format("UI-072: Non-CreateLine sparkline fallback rotates segments by slope angle (pos=%d, neg=%d)", posRot, negRot))
+	check(maxYSeen - minYSeen >= 8,
+		string.format("UI-072: >24pt sparkline preserves spike/dip extrema across buckets (ySpan=%.1f)", maxYSeen - minYSeen))
+	stP3.strip.sparkHost.segments = origSegs
+
+	if Model then Model.PortfolioSeries = origPS49 end
+	if Brief then
+		Brief.BuildWealthChartSeries = origW49
+		Brief.ComputeAHSalesSummary = origS49
+	end
+	_G.GetMoney = origGM49
+	MB.InvalidateTelemetryCache()
+	app.setMinimized(false)
+end
+
 ns.VENDOR_REAGENTS = origVendorReagents
 ns.RECIPES_BY_OUTPUT = origRecipesByOutput
 if ns.DashboardBrief then

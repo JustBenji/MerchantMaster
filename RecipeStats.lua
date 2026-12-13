@@ -15,6 +15,9 @@ local function clockMS()
     return 0
 end
 
+local loadedGetItemMarketPrice = ns.GetItemMarketPrice
+local loadedGetNumListed = ns.GetNumListed
+
 local function readable(v) return not (issecretvalue and issecretvalue(v)) and not (type(v)=="table" and issecrettable and issecrettable(v)) end
 local function number(v)
     if not readable(v) or type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then return nil end
@@ -23,6 +26,125 @@ end
 local function nonnegative(v) local n=number(v); if n and n>=0 then return n end end
 local function text(v) if readable(v) and type(v)=="string" then return v end end
 local function tableValue(v) if readable(v) and type(v)=="table" then return v end end
+local function validEcon(v)
+    local s = text(v)
+    if s and s ~= "" and s ~= "auto" then return s end
+    return nil
+end
+local function resolveEconomy(context)
+    local ctx = tableValue(context)
+    local econ = ctx and (validEcon(ctx.economy) or validEcon(ctx.econKey)
+        or (tableValue(ctx.econInfo) and validEcon(ctx.econInfo.effectiveKey))) or nil
+    if not econ and type(ns.ResolveEconKey) == "function" then
+        local ok, resolved = pcall(ns.ResolveEconKey, ctx)
+        if ok then econ = validEcon(resolved) end
+    end
+    if not econ and type(ns.CurrentEconomyInfo) == "function" then
+        local ok, info = pcall(ns.CurrentEconomyInfo)
+        if ok and tableValue(info) then econ = validEcon(info.effectiveKey) end
+    end
+    if not econ and type(ns.DetectActiveEconomy) == "function" then
+        local ok, detected = pcall(ns.DetectActiveEconomy)
+        if ok then econ = validEcon(detected) end
+    end
+    return econ
+end
+local function resolveApplyAHCut(context)
+    local ctx = tableValue(context)
+    if ctx and ctx.applyAHCut ~= nil then
+        return ctx.applyAHCut ~= false
+    end
+    local db = tableValue(_G.MerchantMasterDB)
+    if db and db.applyAHCut == false then return false end
+    return true
+end
+local function resolveAHCutRate(econKey)
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, cut = pcall(ns.GetDynamicAHCut, econKey)
+        local n = ok and number(cut) or nil
+        if n and n >= 0 and n < 1 then return n end
+    end
+    if type(econKey) == "string" then
+        local low = econKey:lower()
+        if low == "neutral" or low:sub(-8) == ":neutral" or low:sub(-8) == "-neutral" then
+            return 0.15
+        end
+    end
+    return 0.05
+end
+local function getCanonicalPrice(itemID, econKey)
+    if type(ns.GetItemMarketPrice) == "function" and ns.GetItemMarketPrice ~= loadedGetItemMarketPrice then
+        local p, src, stk = ns.GetItemMarketPrice(itemID, econKey)
+        return p, src, stk, false
+    end
+    if type(ns.GetCanonicalItemPrice) == "function" then
+        local can = ns.GetCanonicalItemPrice(itemID, econKey)
+        if tableValue(can) then
+            if can.isAbsent == true then
+                return nil, can.source, 0, true
+            end
+            return can.price, can.source, can.listed, false
+        end
+        return nil, nil, nil, false
+    end
+    if type(ns.GetItemMarketPrice) == "function" then
+        local p, src, stk = ns.GetItemMarketPrice(itemID, econKey)
+        return p, src, stk, false
+    end
+    return nil, nil, nil, false
+end
+local function getCanonicalListed(itemID, econKey, preListed, preAbsent)
+    if preAbsent == true then return 0 end
+    if type(ns.GetNumListed) == "function" and ns.GetNumListed ~= loadedGetNumListed then
+        return ns.GetNumListed(itemID, econKey)
+    end
+    if preListed ~= nil then return preListed end
+    if type(ns.GetCanonicalItemPrice) == "function" then
+        local can = ns.GetCanonicalItemPrice(itemID, econKey)
+        if tableValue(can) then
+            if can.isAbsent == true then return 0 end
+            if can.listed ~= nil then return can.listed end
+        end
+    end
+    if type(ns.GetNumListed) == "function" then
+        return ns.GetNumListed(itemID, econKey)
+    end
+    return nil
+end
+local function resolveBatchCraftCost(row, made)
+    if type(ns.ResolveRecipeBatchCraftCost) == "function" then
+        local resolved = nonnegative(ns.ResolveRecipeBatchCraftCost(row, made))
+        if resolved ~= nil then return resolved end
+    end
+    local explicitBatch = nonnegative(row.batchCraftCost)
+    if explicitBatch ~= nil then return explicitBatch end
+    local bd = tableValue(row.craftBreakdown)
+    if bd and #bd > 0 then
+        local sum = 0
+        local complete = true
+        for i = 1, #bd do
+            local entry = tableValue(bd[i])
+            local lc = entry and nonnegative(entry.lineCost)
+            if lc == nil then
+                complete = false
+                break
+            end
+            sum = sum + lc
+        end
+        if complete then return sum end
+    end
+    local rawCost = nonnegative(row.craftCost)
+    if rawCost == nil then return nil end
+    local isPerCraft
+    if row.craftCostIsPerCraft ~= nil then
+        isPerCraft = (row.craftCostIsPerCraft == true)
+    elseif row._craftCostBasis == "per_unit" then
+        isPerCraft = false
+    else
+        isPerCraft = (row.avgVendor ~= nil or row.avgDE ~= nil or row.moat ~= nil)
+    end
+    return isPerCraft and rawCost or (rawCost * made)
+end
 local function baseKey(r)
     return table.concat({r.prof or "", r.spellID or 0, r.recipeItemID or 0, r.outputItemID or 0, r.idx or 0}, ":")
 end
@@ -132,11 +254,7 @@ local function getState(context)
     local analytics=ns.Analytics
     local store=analytics and analytics.Store
     local char=text(context.charKey) or (ns.app and text(ns.app.charKey))
-    local econ=text(context.economy)
-    if not econ and ns.CurrentEconomyInfo then
-        local info=ns.CurrentEconomyInfo(); econ=tableValue(info) and text(info.effectiveKey)
-    end
-    if not econ and ns.DetectActiveEconomy then econ=text(ns.DetectActiveEconomy()) end
+    local econ=resolveEconomy(context)
     local now=number(context.now) or (time and number(time())) or 0
     local first=store and store.db and store.db.stats and store.db.stats.firstLive
     local coverage=coverageStart(first,char,econ,store)
@@ -334,6 +452,13 @@ local function acquisition(row, recipe, context, state)
     else row.buyCostCopper=copper end
     row.sourceCost=cost
     row.buyCostEstimated=row.buyCostEstimated or false
+    if row.buyCostCopper~=nil then
+        row.sourceCostSort=row.buyCostCopper
+    elseif favor~=nil then
+        row.sourceCostSort=1e12+favor
+    else
+        row.sourceCostSort=nil
+    end
 end
 
 local function cleanSourceLabel(recipe, ability, bucket)
@@ -709,8 +834,7 @@ end
 local function quickLookState(context, nowOverride)
     context = context or defaultContext
     local now = number(nowOverride) or number(context.now) or (time and time()) or 0
-    local economy = context.economy
-    if not economy and ns.CurrentEconomyInfo then economy = ns.CurrentEconomyInfo().effectiveKey end
+    local economy = resolveEconomy(context)
     local window = context.window == "24h" and "24h" or "7d"
     local slotCount = window == "24h" and 24 or 7
     local startDay = math.floor(now / 86400) - 6
@@ -760,7 +884,13 @@ end
 local function acquisitionQuote(itemID, state)
     local quote = state.quotes[itemID]
     if quote then return quote end
-    local vendor = ns.GetRecipeVendorBuyPrice(itemID, ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID])
+    local staticV = ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID] or nil
+    local vendor
+    if type(ns.GetVendorBuyPrice) == "function" then
+        vendor = nonnegative(ns.GetVendorBuyPrice(itemID, staticV, false))
+    elseif staticV ~= nil then
+        vendor = nonnegative(staticV)
+    end
     local slotCount = state.slotCount
     local market, sales, scan, firstQty, observedDays, listed, liveQty =
         itemSpan(itemID, state.economy, state.now, state.startSlot, slotCount, nil, true)
@@ -772,14 +902,12 @@ local function acquisitionQuote(itemID, state)
         if vendor and observed then observedPrices[slot] = prices[slot] end
     end
     local ah = spanSeries(prices, slotCount, true)
-    local can = ns.GetCanonicalItemPrice and ns.GetCanonicalItemPrice(itemID) or nil
+    local canPrice, _, _, canAbsent = getCanonicalPrice(itemID, state.economy)
     local currentAH
-    if can and can.isAbsent == true then
+    if canAbsent then
         currentAH = nil
     else
-        currentAH = (can and number(can.price))
-            or (ns.GetItemMarketPrice and number(ns.GetItemMarketPrice(itemID)))
-            or market.values[slotCount]
+        currentAH = number(canPrice) or market.last
     end
     local fixed = vendor ~= nil and (currentAH == nil or currentAH >= vendor)
     quote = { ah = ah, vendorSelected = vendorSelected, fixed = fixed, pureVendor = fixed and observedDays == 0,
@@ -817,7 +945,7 @@ local function acquisitionSpan(itemID, state, recipe, visited, depth, parentProf
 
     local values, selected = {}, {}
     local made = math.max(1, tonumber(recipe.numMade) or 1)
-    local sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(recipe, state.profMap, parentProf)
+    local sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(recipe, state.profMap, parentProf, nil, state.context.craftableAllChars == true)
     local craftOpt = { recipe = recipe, sameProf = sameProf, playerCanCraft = playerCanCraft }
     local overrides = state.context.subCraftOverrides
     local override = overrides and overrides[itemID]
@@ -854,9 +982,14 @@ local function addQuickLookMover(movers, item, qty, name, tag, state, series, in
     local trend = observedSeries or series
     local id = item.itemID
     name = name or (ns.ItemName and ns.ItemName(id)) or tostring(id)
-    local price = number(livePrice) or (series == item.ah and item.unitPrice) or series.values[state.slotCount]
-    if price == nil and ns.GetItemMarketPrice then price = number(ns.GetItemMarketPrice(id)) end
-    local listed = ns.GetNumListed and nonnegative(ns.GetNumListed(id)) or (item.scan and item.scan.qty)
+    local price = number(livePrice) or (series == item.ah and item.unitPrice) or series.last
+    local canPrice, _, canListed, canAbsent
+    if price == nil then
+        canPrice, _, canListed, canAbsent = getCanonicalPrice(id, state.economy)
+        if not canAbsent then price = number(canPrice) end
+    end
+    local listed = nonnegative(getCanonicalListed(id, state.economy, canListed, canAbsent))
+        or (item.scan and item.scan.qty)
     local mover = { itemID = id, name = name, qty = qty, tag = tag, indent = indent or 0,
         series = series, observedSeries = observedSeries, fixed = item.fixed, pureVendor = item.pureVendor,
         unitPrice = price, extPrice = price and price * qty, deltaPct = trend.pct, impact = trend.change and trend.change * qty,
@@ -866,6 +999,24 @@ local function addQuickLookMover(movers, item, qty, name, tag, state, series, in
     return mover
 end
 
+local function isItemCraftSourced(item, slotCount)
+    if not item or not item.recipe then return false end
+    local uc = item.useCraft
+    if type(uc) ~= "table" then return false end
+    local vals = item.selected and item.selected.values
+    if vals and vals[slotCount] ~= nil then
+        return uc[slotCount] == true
+    end
+    if vals then
+        for slot = slotCount, 1, -1 do
+            if vals[slot] ~= nil then
+                return uc[slot] == true
+            end
+        end
+    end
+    return uc[slotCount] == true
+end
+
 local function addCraftMovers(movers, item, qty, state, depth, visited)
     depth, visited = depth or 1, visited or {}
     if depth > 4 or visited[item.itemID] then return end
@@ -873,8 +1024,9 @@ local function addCraftMovers(movers, item, qty, state, depth, visited)
     for _, child in ipairs(item.children) do
         local amount = child.qty * qty
         addQuickLookMover(movers, child.item, amount, nil, "Reagent", state, nil, depth)
-        if child.item.useCraft[state.slotCount] then
-            addCraftMovers(movers, child.item, amount / math.max(1, tonumber(child.item.recipe.numMade) or 1), state, depth + 1, visited)
+        if isItemCraftSourced(child.item, state.slotCount) then
+            local childMade = math.max(1, tonumber(child.item.recipe and child.item.recipe.numMade) or 1)
+            addCraftMovers(movers, child.item, math.ceil(amount / childMade), state, depth + 1, visited)
         end
     end
     visited[item.itemID] = nil
@@ -889,25 +1041,49 @@ end
 local function personalSalesSpan(itemID, state)
     local analytics = ns.Analytics
     local store = analytics and analytics.Store
-    local char = state.context.charKey or (ns.app and ns.app.charKey)
     local economy, now = state.economy, state.now
     local sales = {}
-    if not (itemID and char and economy and store and store.IterDays) then return sales end
+    if not (itemID and economy and store and store.IterDays) then return sales end
+    if store.readOnly == true then return sales end
+    local stats = store.db and store.db.stats
+    local disabled = stats and stats.disabled
+    if disabled and (disabled.MAIL == true or disabled.AH_SELL == true or disabled.VENDOR_SELL == true) then
+        return sales
+    end
+    local char = text(state.context.charKey)
+    local charFilter = (char and char ~= "" and char ~= "all") and char or nil
     local hourly = state.window == "24h"
     local slotSeconds, rateScale = hourly and 3600 or 86400, hourly and 24 or 1
     local firstStamp = state.startSlot * slotSeconds
+    local hasSale = false
     store.IterDays(store.DayKey(firstStamp), store.DayKey(now + 86400), function(_, entries)
         for _, entry in ipairs(entries) do
-            if entry.type == "AH_SELL" and entry.itemID == itemID and entry.econ == economy and entry.char == char then
+            if entry.type == "AH_SELL" and entry.itemID == itemID and entry.econ == economy
+                and (charFilter == nil or entry.char == charFilter) then
                 local stamp = nonnegative(entry.extra and entry.extra.saleAt) or nonnegative(entry.time)
                 local qty = nonnegative(entry.qty)
                 if stamp and qty and stamp >= firstStamp and stamp <= now then
                     local slot = math.floor(stamp / slotSeconds) - state.startSlot + 1
-                    sales[slot] = (sales[slot] or 0) + qty * rateScale
+                    if slot >= 1 and slot <= state.slotCount then
+                        sales[slot] = (sales[slot] or 0) + qty * rateScale
+                        if qty > 0 then hasSale = true end
+                    end
                 end
             end
         end
     end)
+    if hasSale then
+        local covStart = coverageStart(stats and stats.firstLive, charFilter or "all", economy, store)
+        if covStart then
+            for slot = 1, state.slotCount do
+                local slotStart = (state.startSlot + slot - 1) * slotSeconds
+                local slotEnd = (state.startSlot + slot) * slotSeconds - 1
+                if sales[slot] == nil and slotEnd >= covStart and slotStart <= now then
+                    sales[slot] = 0
+                end
+            end
+        end
+    end
     return sales
 end
 
@@ -922,7 +1098,7 @@ local function setQuickLookMarket(data, row, state, itemID, slotSales, listed, l
     local liveListed
     if data.kind == "forged" then
         liveListed = nonnegative(row.emptyAhQty) or nonnegative(row.ahListed) or nonnegative(row.listed)
-            or (ns.GetNumListed and nonnegative(ns.GetNumListed(itemID)))
+            or nonnegative(getCanonicalListed(itemID, state.economy))
     else
         liveListed = number(row.listed)
     end
@@ -964,7 +1140,7 @@ local function setQuickLookMarket(data, row, state, itemID, slotSales, listed, l
             if qty > 0 then
                 demandValues[slot] = rate / qty
             else
-                demandValues[slot] = rate > 0 and math.min(999, rate) or 0
+                demandValues[slot] = rate > 0 and math.min(999, rate * 2) or 0
             end
         end
     end
@@ -1029,7 +1205,7 @@ local function acquisitionQuickLook(kind, row, state, primary, materials, refund
     local data = { kind = kind, now = state.now, days = days, chartSeries = { netCost = net },
         output = net, cost = materials, net = net, gross = spanSeries(grossValues, slotCount, true),
         scroll = primary.ah, scrollID = primary.itemID,
-        scrollCost = number(row.writPrice or row.cratePrice) or primary.ah.values[slotCount],
+        scrollCost = number(row.writPrice or row.cratePrice) or primary.ah.last,
         scrollFixed = primary.fixed, scan = primary.scan, firstQty = primary.firstQty, made = 1, movers = {} }
     local costKey = kind == "writ" and "turnInCost" or (kind == "forged" and "favorCost" or "bundleCost")
     data.chartSeries[costKey] = materials
@@ -1104,7 +1280,11 @@ function Stats.BuildWritQuickLook(row, context, nowOverride)
     local liveUnit = row.mode == "Craft" and number(row.craftCost) and row.craftCost / qty
         or (row.mode == "Buy" and row.buyUnit or nil)
     addQuickLookMover(data.movers, turnIn, qty, row.reqItemName or writ.requiredItemName, "Turn-In", state, chosen, 0, liveUnit)
-    addCraftMovers(data.movers, turnIn, batches, state)
+    local craftTurnIn = (row.mode == "Craft")
+        or (row.mode == nil and (writMode == "craft" or (writMode ~= "buy" and isItemCraftSourced(turnIn, state.slotCount))))
+    if craftTurnIn then
+        addCraftMovers(data.movers, turnIn, batches, state)
+    end
     data.meta = { writID = writID, reqItemID = reqID, questID = row.questID or writ.questID,
         zone = zone, npc = npc, cdText = cdText, pouchRefund = refund, rep = rep, totalPrice = row.totalPrice,
         pricePerRep = row.pricePerRep, buyCost = row.buyCost, craftCost = row.craftCost, mode = mode, canQueue = true }
@@ -1124,11 +1304,24 @@ local function crateBundle(row, state, itemID, bundle, selected)
     local overrides = state.context.crateOverrides or row.crateOverrides
     local subCraftOverrides = state.context.subCraftOverrides
     local override = (overrides and overrides[itemID]) or (subCraftOverrides and subCraftOverrides[itemID])
-    local series = chooseSpan(item.ah, item.craft, state.context.crateMode or "cheapest", override)
+    local crateMode = state.context.crateMode or "cheapest"
+    local series = chooseSpan(item.ah, item.craft, crateMode, override)
     local total = selected and selectedBundleTotal(row)
     local livePrice = (total and total / qty) or (selected and number(row.reagentEach)) or nil
+    local craftActive
+    if selected and row.mode ~= nil then
+        craftActive = (row.mode == "Craft")
+    elseif crateMode == "buy" then
+        craftActive = false
+    elseif crateMode == "craft" or override == "craft" then
+        craftActive = true
+    elseif override == "buy" then
+        craftActive = false
+    else
+        craftActive = isItemCraftSourced(item, state.slotCount)
+    end
     return { item = item, qty = qty, name = bundle.name or row.reagentName, series = series,
-        cost = selected and scaleSpan(series, qty), livePrice = livePrice }
+        cost = selected and scaleSpan(series, qty), livePrice = livePrice, craftActive = craftActive }
 end
 
 local function selectedCrateBundle(row, state, bundles)
@@ -1144,8 +1337,8 @@ end
 local function addBundleMovers(movers, bundle, state, indent)
     local item, qty = bundle.item, bundle.qty
     addQuickLookMover(movers, item, qty, bundle.name, "Bundle", state, bundle.series, indent, bundle.livePrice)
-    if item.recipe then
-        addCraftMovers(movers, item, qty / math.max(1, tonumber(item.recipe.numMade) or 1), state, indent + 1)
+    if item.recipe and bundle.craftActive then
+        addCraftMovers(movers, item, math.ceil(qty / math.max(1, tonumber(item.recipe.numMade) or 1)), state, indent + 1)
     end
 end
 
@@ -1438,13 +1631,12 @@ function Stats.BuildItemQuickLook(row, context, nowOverride)
     local output, localSales, scan, firstQty, _, listed, liveQty =
         itemSpan(itemID, state.economy, state.now, state.startSlot, slotCount, nil, true)
 
-    local can = ns.GetCanonicalItemPrice and ns.GetCanonicalItemPrice(itemID) or nil
+    local canPrice, _, _, canAbsent = getCanonicalPrice(itemID, state.economy)
     local liveAH
-    if can and can.isAbsent == true then
+    if canAbsent then
         liveAH = nil
     else
-        liveAH = nonnegative(can and can.price)
-            or (ns.GetItemMarketPrice and nonnegative(ns.GetItemMarketPrice(itemID)))
+        liveAH = nonnegative(canPrice)
             or nonnegative(row.unitAH)
             or output.last
     end
@@ -1638,7 +1830,9 @@ function Stats.BuildQuickLook(row, context, nowOverride)
     end)
 
     local costs, profits = {}, {}
-    local made = row.numMade or recipe.numMade or 1
+    local made = math.max(1, number(row.numMade or recipe.numMade) or 1)
+    local applyCut = resolveApplyAHCut(state.context)
+    local cutRate = applyCut and resolveAHCutRate(state.economy) or 0
     for slot = 1, slotCount do
         local total = #movers > 0 and 0 or nil
         for _, mover in ipairs(movers) do
@@ -1649,8 +1843,8 @@ function Stats.BuildQuickLook(row, context, nowOverride)
         costs[slot] = total
         if not skipOutputMarket and total and output.values[slot] then
             local sale = output.values[slot]
-            if state.context.applyAHCut ~= false then sale = math.floor(sale * 0.95 + 0.5) end
-            profits[slot] = sale * made - total
+            local netRevenue = applyCut and math.floor(sale * made * (1 - cutRate) + 0.5) or (sale * made)
+            profits[slot] = netRevenue - total
         end
     end
 
@@ -1665,16 +1859,39 @@ function Stats.BuildQuickLook(row, context, nowOverride)
         itemSpan(canTradeScroll and scrollID, state.economy, state.now, state.startSlot, slotCount, nil, true)
     local scroll = vendorPrice and itemSpan(scrollID, state.economy, state.now, state.startSlot, slotCount, vendorPrice, true)
         or scrollMarket
-    local scrollLiveListed = canTradeScroll and (nonnegative(ns.GetNumListed and ns.GetNumListed(scrollID))
+    local scrollLiveListed = canTradeScroll and (nonnegative(getCanonicalListed(scrollID, state.economy))
         or scrollLiveQty or (scrollScan and scrollScan.qty) or scrollListed.last) or nil
-    local scrollCost = vendorPrice or scroll.values[slotCount] or (canTradeScroll and nonnegative(ability.recipeAHPrice)) or nil
-    local profit, craftCost = number(row.profit), nonnegative(row.craftCost)
-    local data = { kind = "recipe", output = output, cost = spanSeries(costs, slotCount, true),
+    local scrollCost = vendorPrice or scroll.last or (canTradeScroll and nonnegative(ability.recipeAHPrice)) or nil
+    local batchCraftCost = resolveBatchCraftCost(row, made)
+    local liveSellPrice = nonnegative(row.unitAH) or nonnegative(row.ahPrice) or nonnegative(row.targetPrice)
+    if not skipOutputMarket and liveSellPrice == nil and outputID and outputID > 0 and row.sellable ~= false then
+        local outPrice, _, _, outAbsent = getCanonicalPrice(outputID, state.economy)
+        if not outAbsent then
+            liveSellPrice = nonnegative(outPrice)
+        end
+    end
+    local profit = number(row.profit)
+    local batchProfit
+    if profit ~= nil then
+        batchProfit = profit * made
+    elseif not skipOutputMarket and liveSellPrice ~= nil and batchCraftCost ~= nil and row.sellable ~= false then
+        local netSale = applyCut and math.floor(liveSellPrice * made * (1 - cutRate) + 0.5) or (liveSellPrice * made)
+        batchProfit = netSale - batchCraftCost
+    end
+    local breakEvenProfit = batchProfit
+    if (breakEvenProfit == nil or breakEvenProfit <= 0) and (row.avgVendor ~= nil or row.avgDE ~= nil) then
+        local altProfit = number(row.avgProfit)
+        if altProfit and altProfit > 0 then
+            breakEvenProfit = altProfit
+        end
+    end
+    local data = { kind = "recipe", window = state.window, slotCount = slotCount, startSlot = state.startSlot, startDay = state.startDay,
+        output = output, cost = spanSeries(costs, slotCount, true),
         net = skipOutputMarket and emptySeries or spanSeries(profits, slotCount, true), scroll = scroll, movers = movers, bottleneck = bottleneck,
         scrollID = scrollID, scrollCost = scrollCost, scrollFixed = vendorPrice ~= nil,
         scrollListed = scrollListed, scrollLiveListed = scrollLiveListed, canTradeScroll = canTradeScroll == true,
-        breakEvenCrafts = (not skipOutputMarket) and scrollCost and scrollCost > 0 and profit and profit > 0
-            and math.ceil(scrollCost / (profit * math.max(1, number(made) or 1))) or nil,
+        breakEvenCrafts = (not skipOutputMarket) and scrollCost and scrollCost > 0 and breakEvenProfit and breakEvenProfit > 0
+            and math.ceil(scrollCost / breakEvenProfit) or nil,
         firstQty = firstQty, scan = scan, now = state.now, made = made }
     if skipOutputMarket then
         data.sales, data.listed, data.demand = emptySeries, emptySeries, emptySeries
@@ -1689,7 +1906,7 @@ function Stats.BuildQuickLook(row, context, nowOverride)
                 valueKind = "signed_money", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
             { key = "sellPrice", label = "Sell price", qtyText = "1x", valueText = "N/A",
                 valueKind = "money", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
-            { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = craftCost and craftCost * made or data.cost.last,
+            { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = batchCraftCost or data.cost.last,
                 valueKind = "money", series = data.cost, lowerIsBetter = true },
             { key = "salesPerDay", label = "Sales per day", qtyText = "1d", valueText = "N/A",
                 valueKind = "rate", series = emptySeries, lowerIsBetter = false, fixed = true, tag = "ENCHANT" },
@@ -1700,12 +1917,12 @@ function Stats.BuildQuickLook(row, context, nowOverride)
         }
     else
         data.overviewRows = {
-            { key = "profit", label = "Profit", qtyText = craftQty, liveValue = profit and profit * made or data.net.last,
+            { key = "profit", label = "Profit", qtyText = craftQty, liveValue = batchProfit or data.net.last,
                 valueKind = "signed_money", series = data.net, lowerIsBetter = false },
             { key = "sellPrice", label = "Sell price", qtyText = "1x",
-                liveValue = nonnegative(row.unitAH) or nonnegative(row.ahPrice) or nonnegative(row.targetPrice) or data.output.last,
+                liveValue = liveSellPrice or data.output.last,
                 valueKind = "money", series = data.output, lowerIsBetter = false },
-            { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = craftCost and craftCost * made or data.cost.last,
+            { key = "craftCost", label = "Craft cost", qtyText = craftQty, liveValue = batchCraftCost or data.cost.last,
                 valueKind = "money", series = data.cost, lowerIsBetter = true },
             { key = "salesPerDay", label = "Sales per day", qtyText = "1d", liveValue = data.liveSalesPerDay,
                 valueKind = "rate", series = data.sales, lowerIsBetter = false, salesSource = data.salesSource },
@@ -1752,6 +1969,7 @@ local function patchRowMeta(row,context,fees)
         local fee=lookupTrainerFee(fees, r)
         if fee==nil then fee=nonnegative(r.trainerCost) end
         row.buyCostCopper=fee; row.buyCostEstimated=false
+        row.sourceCostSort=fee
         row.sourceCost={currencies={},copper=fee,known=fee~=nil}
     end
     local nextHowDetail=ability and ability.howDetail or nil

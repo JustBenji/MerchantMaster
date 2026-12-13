@@ -356,7 +356,7 @@ do local _ = (function()
 		end
 		columns = ns.Window.CopyColumns(columns)
 		local moneyColumns = { unlockCost = true, grossMats = true, resale = true, netCost = true,
-			ahResaleTotal = true, vendorResaleTotal = true, ahUnit = true, vendorUnit = true,
+			ahUnit = true, vendorUnit = true,
 			unitPrice = true, lineCost = true, craftCost = true, resaleUnit = true, profitCraft = true, salesValue = true }
 		for _, col in ipairs(columns) do
 			col.minWidth = col.minWidth or math.floor(col.width * 0.70)
@@ -971,6 +971,7 @@ do local _ = (function()
 			totalSpend = res.totalSpend,
 			totalResale = res.totalResale,
 			netCost = res.netCost,
+			_ownedAppliedToSteps = res._ownedAppliedToSteps,
 			levelLocked = res.levelLocked,
 			alreadyAtLevelCap = res.alreadyAtLevelCap,
 			unreachable = res.unreachable,
@@ -2238,7 +2239,9 @@ do local _ = (function()
 		local budget = math.max(300, availW - reserveStatus - (#cards - 1) * kpiGap)
 		local minCardW = (budget < 540) and 96 or 150
 		local x = 0
-		local fromSkill = getProfBounds(getProfDB().selectedProf or "alchemy")
+		local curProf = getProfDB().selectedProf or "alchemy"
+		local fromSkill, toSkill = getProfBounds(curProf)
+		local lr = (papp.lastPathResult and papp.lastPathResult.profKey == curProf) and papp.lastPathResult or nil
 		local pal = getProfPalette()
 		for _, card in ipairs(cards) do
 			local def = card._kpiDef or {}
@@ -2253,7 +2256,7 @@ do local _ = (function()
 			card:SetPoint("LEFT", kpiStrip, "LEFT", x, 0)
 			x = x + w + kpiGap
 			if papp._updateSkillMeter and def.meter then
-				papp._updateSkillMeter(card, fromSkill, pal)
+				papp._updateSkillMeter(card, fromSkill, pal, lr, toSkill)
 			end
 		end
 		papp._kpiHasRoomForStatus = (reserveStatus > 0)
@@ -2796,6 +2799,9 @@ do local _ = (function()
 			if (ev.vendorUnit or 0) > 0 then
 				GameTooltip:AddDoubleLine("  NPC Vendor Floor:", formatMoney(ev.vendorUnit, true) .. " / unit", 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
 			end
+			if (ev.deNetUnit or 0) > 0 then
+				GameTooltip:AddDoubleLine("  Disenchant Recovery (est.):", formatMoney(ev.deNetUnit, true) .. " / unit", 0.75, 0.75, 0.75, 0.75, 0.45, 0.98)
+			end
 			if (st.unitsKeptForLater or 0) > 0 then
 				local destParts = {}
 				for _, ks in ipairs(st.keptForSteps or {}) do
@@ -2810,10 +2816,18 @@ do local _ = (function()
 				end
 			end
 			if (st.ahSold or 0) > 0 then
-				GameTooltip:AddDoubleLine(string.format("  Leftover Sold on AH (%dx):", st.ahSold), "+" .. formatMoney(st.ahSold * (ev.ahNetUnit or 0), true), 0.85, 0.85, 0.85, 0.3, 1, 0.5)
+				local goalMode = (papp.lastPathResult and papp.lastPathResult.goalMode) or getProfDB().goalMode or "smart"
+				local ahUnitVal = (goalMode == "ah_max") and (ev.afterCutUnit or ev.ahNetUnit or 0) or (ev.ahNetUnit or 0)
+				GameTooltip:AddDoubleLine(string.format("  Leftover Sold on AH (%dx):", st.ahSold), "+" .. formatMoney(st.ahSold * ahUnitVal, true), 0.85, 0.85, 0.85, 0.3, 1, 0.5)
 			end
-			if (st.vendorSold or 0) > 0 and (ev.vendorUnit or 0) > 0 then
-				GameTooltip:AddDoubleLine(string.format("  Leftover Sold to Vendor (%dx):", st.vendorSold), "+" .. formatMoney(st.vendorSold * ev.vendorUnit, true), 0.85, 0.85, 0.85, 0.85, 0.85, 0.85)
+			if (st.vendorSold or 0) > 0 then
+				local usedDE = (st.sellChannel == "DE" or st.sellChannel == "AH+DE")
+					or (type(st.resaleTag) == "string" and st.resaleTag:find("DE", 1, true) ~= nil)
+				if usedDE and (ev.deNetUnit or 0) > 0 then
+					GameTooltip:AddDoubleLine(string.format("  Leftover Disenchanted (%dx):", st.vendorSold), "+" .. formatMoney(st.vendorSold * ev.deNetUnit, true), 0.85, 0.85, 0.85, 0.75, 0.45, 0.98)
+				elseif (ev.vendorUnit or 0) > 0 and (getProfDB().includeVendorSell ~= false) then
+					GameTooltip:AddDoubleLine(string.format("  Leftover Sold to Vendor (%dx):", st.vendorSold), "+" .. formatMoney(st.vendorSold * ev.vendorUnit, true), 0.85, 0.85, 0.85, 0.85, 0.85, 0.85)
+				end
 			end
 			if (st.unitsKeptForLater or 0) > 0 and (st.standaloneResale or 0) > (st.resale or 0) then
 				GameTooltip:AddDoubleLine(
@@ -3104,18 +3118,7 @@ do local _ = (function()
 			end
 		end
 
-		local ahTot = d.ahResaleTotal
-		if ahTot == nil and not d.isMilestone and (d.ahSold or 0) > 0 and (d.resale or 0) > 0 then
-			ahTot = d.resale
-		end
-		local vendTot = d.vendorResaleTotal
-		if vendTot == nil and not d.isMilestone and (d.ahSold or 0) == 0 and (d.resale or 0) > 0 then
-			vendTot = d.resale
-		end
-		local activeResale = (d.resale and d.resale > 0 and d.resale)
-			or ((sellChan == "AH" or sellChan == "AH+V" or sellChan == "AH+DE") and ahTot)
-			or (vendTot and vendTot > 0 and vendTot)
-			or ahTot
+		local activeResale = (d.resale and d.resale > 0) and d.resale or nil
 		if activeResale and activeResale > 0 then
 			local ownSuffix = (stepCustom and (sellChan == "AH" or sellChan == "AH+V" or sellChan == "AH+DE")) and (" |cff" .. blueHex .. "[Own]|r") or ""
 			r.cells[7]:SetText(formatMoney(activeResale, true) .. ownSuffix)
@@ -3554,6 +3557,9 @@ do local _ = (function()
 			if (ev.vendorUnit or 0) > 0 then
 				GameTooltip:AddDoubleLine("NPC Vendor Floor:", formatMoney(ev.vendorUnit, true), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
 			end
+			if (ev.deNetUnit or 0) > 0 then
+				GameTooltip:AddDoubleLine("Disenchant Recovery (est.):", formatMoney(ev.deNetUnit, true), 0.75, 0.75, 0.75, 0.75, 0.45, 0.98)
+			end
 		end
 		if Theme and Theme.LiftTooltip then Theme.LiftTooltip(GameTooltip) end
 		GameTooltip:Show()
@@ -3860,9 +3866,30 @@ do local _ = (function()
 			applyFont(pill.fs, 11, active and "semibold" or "regular")
 		end
 
-		local function updateSkillMeter(card, skillVal, pal)
+		local function updateSkillMeter(card, skillVal, pal, pathRes, targetFallback)
 			if not card then return end
-			local pct = math.max(0.02, math.min(1.0, (skillVal or 1) / 300))
+			local lr = pathRes
+			if lr == nil then
+				local curProf = getProfDB().selectedProf or "alchemy"
+				if papp.lastPathResult and papp.lastPathResult.profKey == curProf then
+					lr = papp.lastPathResult
+				end
+			end
+			local pct
+			if lr and lr.levelLocked then
+				pct = 0
+			elseif lr and lr.alreadyAtLevelCap then
+				local cur = tonumber(lr.startSkill) or tonumber(skillVal) or 0
+				local cap = (lr.levelCapInfo and tonumber(lr.levelCapInfo.cappedTarget))
+					or tonumber(lr.targetSkill) or tonumber(targetFallback) or 300
+				if cap <= 0 then cap = 300 end
+				pct = math.max(0, math.min(1.0, cur / cap))
+			else
+				local cur = (lr and tonumber(lr.startSkill)) or tonumber(skillVal) or 0
+				local denom = (lr and tonumber(lr.targetSkill)) or tonumber(targetFallback) or 300
+				if denom <= 0 then denom = 300 end
+				pct = math.max(0, math.min(1.0, cur / denom))
+			end
 			local isLight = Theme and Theme.GetMode and Theme.GetMode() == "light"
 			local fc = (pal and pal.meterFill) or (isLight and { 0, 0, 0, 0.78 } or { 1, 1, 1, 0.86 })
 			local tc = (pal and pal.meterTrack) or (isLight and { 0, 0, 0, 0.08 } or { 1, 1, 1, 0.10 })
@@ -3870,20 +3897,19 @@ do local _ = (function()
 				card.progressBar:SetValue(pct)
 				return
 			end
-			local trackW = (card.meterTrack and card.meterTrack.GetWidth and card.meterTrack:GetWidth()) or 280
-			if trackW < 20 then trackW = 280 end
-			local fillW = math.max(6, math.floor(trackW * pct + 0.5))
-			if card.meterFillFrame and card.meterFillPill then
-				card.meterFillFrame:SetWidth(fillW)
-				card.meterFillPill:SetColor(fc[1], fc[2], fc[3], fc[4] or 0.86)
-				if card.meterTrackPill then
-					card.meterTrackPill:SetColor(tc[1], tc[2], tc[3], tc[4] or 0.10)
-				end
-			elseif card.meterFillTex then
-				card.meterFillTex:SetWidth(fillW)
-				if card.meterFillTex.SetColorTexture then card.meterFillTex:SetColorTexture(fc[1], fc[2], fc[3], fc[4] or 0.86) end
+			if card.meterFillTex then
 				if card.meterTrackTex and card.meterTrackTex.SetColorTexture then
 					card.meterTrackTex:SetColorTexture(tc[1], tc[2], tc[3], tc[4] or 0.10)
+				end
+				if pct <= 0 then
+					if card.meterFillTex.Hide then card.meterFillTex:Hide() end
+				else
+					local trackW = (card.meterTrack and card.meterTrack.GetWidth and card.meterTrack:GetWidth()) or 280
+					if trackW < 20 then trackW = 280 end
+					local fillW = math.max(2, math.floor(trackW * pct + 0.5))
+					card.meterFillTex:SetWidth(fillW)
+					if card.meterFillTex.SetColorTexture then card.meterFillTex:SetColorTexture(fc[1], fc[2], fc[3], fc[4] or 0.86) end
+					if card.meterFillTex.Show then card.meterFillTex:Show() end
 				end
 			end
 		end
@@ -4016,25 +4042,43 @@ do local _ = (function()
 				else
 					local stepGrossSum, extraFavor = 0, 0
 					dispTrainUnlocks, dispResale, dispCrafts, dispCraftSteps = 0, 0, 0, 0
+					local ownedApplied = (pathRes._ownedAppliedToSteps == true)
+					local shopFavorByStep = {}
+					local reagentOwnedSaved, scrollOwnedSaved, favorFromShop = 0, 0, 0
+					for _, sn in ipairs(pathRes.shoppingListByLevel or {}) do
+						if sn.stepNum and stepNumSet[sn.stepNum] then
+							if not ownedApplied and not (sn.favorTokens and sn.favorTokens > 0) then
+								local sav = (sn.ownedUsed or 0) * (sn.unitPrice or 0)
+								if sn.isScroll then
+									scrollOwnedSaved = scrollOwnedSaved + sav
+								else
+									reagentOwnedSaved = reagentOwnedSaved + sav
+								end
+							end
+							local lf = sn.lineFavor or 0
+							favorFromShop = favorFromShop + lf
+							if lf > 0 then
+								shopFavorByStep[sn.stepNum] = (shopFavorByStep[sn.stepNum] or 0) + lf
+							end
+						end
+					end
 					for _, st in ipairs(stepRows) do
 						stepGrossSum = stepGrossSum + (st.grossMats or 0)
 						dispTrainUnlocks = dispTrainUnlocks + (st.unlockCost or 0)
 						dispResale = dispResale + (st.resale or 0)
 						dispCrafts = dispCrafts + (st.crafts or 0)
 						if not st.isMilestone then dispCraftSteps = dispCraftSteps + 1 end
-						local listedFavor = st.scrollNeed and (st.scrollNeed.favorTokens or 0) * (st.scrollNeed.qty or 1) or 0
+						local listedFavor = (st.stepNum and shopFavorByStep[st.stepNum])
+							or (not ownedApplied and st.scrollNeed and (st.scrollNeed.favorTokens or 0) * (st.scrollNeed.qty or 1))
+							or 0
 						extraFavor = extraFavor + math.max(0, (st.unlockFavor or 0) - listedFavor)
 					end
-					local leafOwnedSaved, favorFromShop = 0, 0
-					for _, sn in ipairs(pathRes.shoppingListByLevel or {}) do
-						if sn.stepNum and stepNumSet[sn.stepNum] then
-							if not (sn.favorTokens and sn.favorTokens > 0) then
-								leafOwnedSaved = leafOwnedSaved + ((sn.ownedUsed or 0) * (sn.unitPrice or 0))
-							end
-							favorFromShop = favorFromShop + (sn.lineFavor or 0)
-						end
+					if ownedApplied then
+						dispGrossMats = stepGrossSum
+					else
+						dispGrossMats = math.max(0, stepGrossSum - reagentOwnedSaved)
+						dispTrainUnlocks = math.max(0, dispTrainUnlocks - scrollOwnedSaved)
 					end
-					dispGrossMats = math.max(0, stepGrossSum - leafOwnedSaved)
 					dispFavorTokens = favorFromShop + extraFavor
 					dispStepCount = #stepRows
 					dispNetCost = (dispStepCount > 0 or not pathRes.unreachable) and (dispTrainUnlocks + dispGrossMats - dispResale) or nil
@@ -4081,7 +4125,7 @@ do local _ = (function()
 						cards[1].sub:SetText(subText)
 					end
 				end
-				updateSkillMeter(cards[1], effStart, pal)
+				updateSkillMeter(cards[1], effStart, pal, pathRes, effTarget)
 
 				-- Card 2: Est. Leveling Cost (updates dynamically with active bracket filter)
 				cards[2].lbl:SetText(activeBrk and string.format("Est. Leveling Cost (%d-%d)", activeBrk.lo, activeBrk.hi) or "Est. Leveling Cost")
@@ -4278,10 +4322,11 @@ do local _ = (function()
 				local okH, hVal = pcall(ns.HasCapitalHonoredDiscount)
 				if okH and hVal == true then hasCapHonored = true end
 			end
+			local curEconKey = (type(ns.ResolveEconKey) == "function") and ns.ResolveEconKey() or nil
 			local dynAHCut = 0.05
 			if type(ns.GetDynamicAHCut) == "function" then
-				local okC, cutVal = pcall(ns.GetDynamicAHCut)
-				if okC and type(cutVal) == "number" then dynAHCut = cutVal end
+				local okC, cutVal = pcall(ns.GetDynamicAHCut, curEconKey)
+				if okC and type(cutVal) == "number" and cutVal >= 0 and cutVal < 0.99 then dynAHCut = cutVal end
 			end
 			local browseCacheKey = table.concat({
 				tostring(profKey),
@@ -4333,6 +4378,8 @@ do local _ = (function()
 					db = db,
 					profKey = profKey,
 					mns = ns,
+					econKey = curEconKey,
+					ahCutRate = dynAHCut,
 					legacy = legacy,
 					charLevel = effCharLv,
 					includeLockedForBrowse = true,
@@ -4424,11 +4471,11 @@ do local _ = (function()
 						local hasOut = (not rec.ench) and ((rec.i or 0) > 0)
 						local rowUnlisted = (ev and hasOut and ev.isUnlisted) and true or false
 						if ev and hasOut then
-							local units1 = math.max(1, math.floor(ev.yieldPerCraft + 0.5))
-							local rawVend = (ev.vendorUnit and ev.vendorUnit > 0) and (units1 * ev.vendorUnit) or nil
+							local yield1 = (type(ev.yieldPerCraft) == "number" and ev.yieldPerCraft > 0) and ev.yieldPerCraft or 1
+							local rawVend = (ev.vendorUnit and ev.vendorUnit > 0) and math.floor(yield1 * ev.vendorUnit + 0.5) or nil
 							vendVal1 = rawVend
 							local vFloor = (db.includeVendorSell ~= false) and (rawVend or 0) or 0
-							local deVal1 = (db.useDisenchantRecovery == true and ev.deNetUnit and ev.deNetUnit > 0) and (units1 * ev.deNetUnit) or 0
+							local deVal1 = (db.useDisenchantRecovery == true and ev.deNetUnit and ev.deNetUnit > 0) and math.floor(yield1 * ev.deNetUnit + 0.5) or 0
 							local floorVal = vFloor
 							local floorChan = "V"
 							if deVal1 > floorVal then
@@ -4438,7 +4485,7 @@ do local _ = (function()
 							local hasAHPrice = ev.canAH and ev.ahGrossUnit and (not ev.isUnlisted or ev.isCustomPrice)
 							if hasAHPrice then
 								local ahPer = (db.goalMode == "ah_max") and (ev.afterCutUnit or ev.ahNetUnit or 0) or (ev.ahNetUnit or 0)
-								ahVal1 = units1 * ahPer
+								ahVal1 = math.floor(yield1 * ahPer + 0.5)
 								resaleIsCustom = (ev.isCustomPrice == true)
 							end
 							if db.goalMode == "cheapest" or not ev.canAH then
@@ -4663,7 +4710,8 @@ do local _ = (function()
 			end
 		end
 		local curProf = getProfDB().selectedProf or "alchemy"
-		local curFrom = getProfBounds(curProf)
+		local curFrom, curTo = getProfBounds(curProf)
+		local lr = (papp.lastPathResult and papp.lastPathResult.profKey == curProf) and papp.lastPathResult or nil
 		if papp._paintPillState then
 			for _, pp in ipairs(papp.ui.profPills or {}) do
 				papp._paintPillState(pp, pp.profKey == curProf, false)
@@ -4674,7 +4722,7 @@ do local _ = (function()
 			end
 		end
 		if papp._updateSkillMeter and papp.ui.kpiCards and papp.ui.kpiCards[1] then
-			papp._updateSkillMeter(papp.ui.kpiCards[1], curFrom, pal)
+			papp._updateSkillMeter(papp.ui.kpiCards[1], curFrom, pal, lr, curTo)
 		end
 		for _, t in ipairs({ papp.ui.pathTable, papp.ui.shopTable, papp.ui.browseTable }) do
 			if t and t.updateHeaders then t.updateHeaders() end

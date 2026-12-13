@@ -2982,7 +2982,8 @@ if audit then
 	local auditTabs = {
 		"vendor_crafter", "writs", "outliers", "crates", "forged", "rep", "calc_favor", "calc_rep",
 		"prof_shop", "prof_browse", "an_ledger", "an_items", "an_portfolio", "an_invest", "an_writs",
-		"console_overview", "console_database", "console_perf", "console_setup2", "console_settings", "console_ui", "console_data", "bags",
+		"console_overview", "console_database", "console_perf", "console_setup2", "console_settings",
+		"console_mail", "console_tooltips", "console_ui", "console_currency", "console_sounds", "console_data", "bags",
 	}
 	local activeChar = ns.activeChar
 	local priorWritCooldowns = activeChar and activeChar.writCooldowns

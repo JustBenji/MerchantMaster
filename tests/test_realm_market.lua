@@ -1564,4 +1564,400 @@ do
 	_G.C_Timer.After = origAfter
 end
 
+-- 13. Phase 3 Audit Regressions: UI-069, UI-070, UI-071, UI-082, UI-083
+-- 13a. UI-069 (empty/partial fallback) & UI-071(4) (Compare Chg '-' when windowChgPct == nil)
+do
+	local savedPrices = MerchantMasterDB.ahPrices[econ]
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	MerchantMasterDB.ahPrices[econ] = {}
+	Model.InvalidateCache()
+	local slEmptyDb = Model.GetSlice("all", "7d", econ)
+	local slEmptyHerbs = Model.GetSlice("herbs", "7d", econ)
+	local cmpEmptyDb = Model.GetCompareRows("7d", econ)
+	local daEmptyDb = Model.GetDeepAnalysisMacroSummary(22786, econ)
+	check(slEmptyDb.hasData == false and #(slEmptyDb.points or {}) == 0,
+		"UI-069: Empty DB live fallback returns hasData=false on all")
+	check(slEmptyHerbs.hasData == false and slEmptyHerbs.fallbackToAll == false,
+		"UI-069: Empty DB live fallback does not fall back to empty all segment")
+	local allCmpEmpty = true
+	for _, r in ipairs(cmpEmptyDb) do
+		if r.hasData ~= false then allCmpEmpty = false end
+	end
+	check(allCmpEmpty, "UI-069: Empty DB GetCompareRows marks all 7 segments hasData=false")
+	check(daEmptyDb.hasData == false, "UI-069: Empty DB GetDeepAnalysisMacroSummary returns hasData=false")
+
+	-- Legacy fallback table with fabricated idx10={1000} and itemCount=0 is still treated as empty
+	local origBuildFb69 = ns.BuildLiveMacroFallback
+	ns.BuildLiveMacroFallback = function()
+		return {
+			isFallback = true, v = 3, updatedAt = baseTs, latestTs = baseTs, ts = { baseTs },
+			segs = { "all", "herbs", "ores" },
+			d = {
+				all = { cur = { idx10 = 1040, lots = 8, itemCount = 1, pZ7100 = 185 }, idx10 = { 1040 }, lots = { 8 } },
+				herbs = { cur = { idx10 = 1040, lots = 8, itemCount = 1, pZ7100 = 185 }, idx10 = { 1040 }, lots = { 8 } },
+				ores = { cur = { idx10 = 1000, lots = 0, itemCount = 0 }, idx10 = { 1000 }, lots = { 0 } },
+			},
+		}
+	end
+	Model.InvalidateCache()
+	local slPartOres = Model.GetSlice("ores", "7d", econ)
+	local cmpPart = Model.GetCompareRows("7d", econ)
+	local daPartOres = Model.GetDeepAnalysisMacroSummary(23424, econ)
+	check(slPartOres.hasData == true and slPartOres.fallbackToAll == true and math.abs(slPartOres.cur.idx - 104.0) < 0.05,
+		"UI-069: Unscanned fallback segment (itemCount=0) falls back to non-empty all segment")
+	local cmpBySeg = {}
+	for _, r in ipairs(cmpPart) do cmpBySeg[r.segKey] = r end
+	check(cmpBySeg.all.hasData == true and cmpBySeg.herbs.hasData == true and cmpBySeg.ores.hasData == false,
+		"UI-069: GetCompareRows marks itemCount=0 fallback segment ores hasData=false while herbs/all have data")
+	check(daPartOres.hasData == true and daPartOres.fallbackToAll == true and math.abs(daPartOres.idx - 104.0) < 0.05,
+		"UI-069: GetDeepAnalysisMacroSummary falls back to non-empty all when segment itemCount=0")
+
+	-- UI-071(4): Compare Chg column & tooltip render "-" in textMuted (NOT cur.pZ7) when windowChgPct == nil
+	app.setTab("realm_market")
+	rmView:SelectSegment("all")
+	rmView:SelectZoom("7d")
+	rmView:SelectView("compare")
+	rmView:Refresh(true)
+	local rowAllUi = rmView._cmpRows[1]
+	check(rowAllUi and rowAllUi.cells[3]:GetText() == "-",
+		"UI-071(4): Compare table renders '-' instead of cur.pZ7 when windowChgPct == nil (got '" .. tostring(rowAllUi and rowAllUi.cells[3]:GetText()) .. "')")
+	local palCmp = rmView._H.getPal()
+	local cr3, cg3, cb3 = rowAllUi.cells[3]:GetTextColor()
+	local mutedPal = palCmp.textMuted or palCmp.textSecondary
+	check(math.abs(cr3 - mutedPal[1]) < 0.02 and math.abs(cg3 - mutedPal[2]) < 0.02 and math.abs(cb3 - mutedPal[3]) < 0.02,
+		"UI-071(4): Compare table '-' Chg cell uses pal.textMuted")
+	withTooltipSpy(function()
+		rowAllUi:GetScript("OnEnter")(rowAllUi)
+		rowAllUi:GetScript("OnLeave")(rowAllUi)
+	end)
+	local sawDashChgTip = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.l) == "string" and r.l:find("7d Chg:", 1, true) and r.r == "-" then sawDashChgTip = true end
+	end
+	check(sawDashChgTip, "UI-071(4): Compare row tooltip renders '-' instead of cur.pZ7 when windowChgPct == nil")
+
+	-- Empty DB UI KPI check (no fabricated 100.0)
+	ns.BuildLiveMacroFallback = origBuildFb69
+	MerchantMasterDB.ahPrices[econ] = {}
+	Model.InvalidateCache()
+	rmView:Refresh(true)
+	check(rmView._kpis[1].valFs:GetText() == "No Data", "UI-069: Empty DB KPI #1 shows 'No Data' instead of 100.0")
+	MerchantMasterDB.ahPrices[econ] = savedPrices
+end
+
+-- 13b. UI-070: TZ propagation from META (incl. :30 offset), sparse resolveZoomStartIndex, unique point.day vs label
+do
+	local utcHourBase = math.floor(baseTs / 3600) * 3600
+	local tSubA = utcHourBase + 15 * 60
+	local tSubB = utcHourBase + 45 * 60
+	local tzMacro = string.format(
+		"return {v=4,updatedAt=%d,latestTs=%d,windowDays=30,ts={%d,%d},segs={\"all\"},"
+		.. "d={all={cur={idx10=1020,lots=100,vel=10,act=20,mood1000=0,mLbl=\"Balanced\",mov=5},"
+		.. "idx10={1000,1020},bLo10={950,950},bHi10={1050,1050},lots={100,100},lLo={80,80},lHi={120,120},"
+		.. "vel={10,10},newQ={10,10},sold={10,10},canc={0,0},exp={0,0},act={20,20},mood1000={0,0},mov={5,5}}}}",
+		tSubB, tSubB, tSubA, tSubB
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "return {v=4,updatedAt=" .. tostring(tSubB) .. ",itemCount=10,heatmapCount=0,tz=\"UTC\",tzOffsetMin=330,source=\"Test\"}")
+	ns.IngestSnapshotData("MACRO", econ, tzMacro)
+	Model.InvalidateCache()
+	local tzData = Model.GetData(econ)
+	check(tzData and tzData.tzOffsetMin == 330, "UI-070: Model.GetData propagates rawBucket.meta.tzOffsetMin=330")
+	local _, expHrA = Pricing.ResolveDowHour(tSubA, { tzOffsetMin = 330 })
+	local _, expHrB = Pricing.ResolveDowHour(tSubB, { tzOffsetMin = 330 })
+	check(expHrA ~= expHrB, "UI-070 sanity: +05:30 shifts :15 and :45 into distinct hours")
+	local cycTz = Model.GetHourlyCycleProfile("all", econ, "7d")
+	check(cycTz[expHrA + 1].count == 1 and cycTz[expHrB + 1].count == 1,
+		"UI-070: GetHourlyCycleProfile uses Pricing.ResolveDowHour + tz-aware cache keys without mis-bucketing :30 offset")
+	local slSub = Model.GetSlice("all", "24h", econ)
+	check(#slSub.points == 2 and slSub.points[1].day == tostring(tSubA) and slSub.points[2].day == tostring(tSubB)
+		and slSub.points[1].day ~= slSub.points[2].day and slSub.points[1].label ~= slSub.points[2].label,
+		"UI-070: Sub-hour polls keep unique tostring(ts) point.day and TZ-aware point.label")
+
+	-- Sparse multi-week series in 24h zoom must NOT pull multi-week points into 24h
+	local tW1 = utcHourBase
+	local tW2 = utcHourBase + 7 * 86400
+	local tW3 = utcHourBase + 14 * 86400
+	local sparseWeekMacro = string.format(
+		"return {v=4,updatedAt=%d,latestTs=%d,windowDays=30,ts={%d,%d,%d},segs={\"all\"},"
+		.. "d={all={cur={idx10=1050,lots=100,vel=10,act=20,mood1000=0,mLbl=\"Balanced\",mov=5},"
+		.. "idx10={900,1000,1050},bLo10={950,950,950},bHi10={1050,1050,1050},lots={100,100,100},lLo={80,80,80},lHi={120,120,120},"
+		.. "vel={10,10,10},newQ={10,10,10},sold={10,10,10},canc={0,0,0},exp={0,0,0},act={20,20,20},mood1000={0,0,0},mov={5,5,5}}}}",
+		tW3, tW3, tW1, tW2, tW3
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "return {v=4,updatedAt=" .. tostring(tW3) .. ",itemCount=10,heatmapCount=0,tz=\"UTC\",source=\"Test\"}")
+	ns.IngestSnapshotData("MACRO", econ, sparseWeekMacro)
+	Model.InvalidateCache()
+	local slWeek24 = Model.GetSlice("all", "24h", econ)
+	local slWeek30 = Model.GetSlice("all", "30d", econ)
+	check(#slWeek24.points == 1 and slWeek24.points[1].ts == tW3,
+		"UI-070: resolveZoomStartIndex does not pull multi-week points into 24h (got " .. tostring(#slWeek24.points) .. ")")
+	check(#slWeek30.points == 3 and slWeek30.points[1].day ~= slWeek30.points[2].day and slWeek30.points[2].day ~= slWeek30.points[3].day,
+		"UI-070: Multi-week same-weekday points retain unique point.day keys")
+end
+
+-- 13c. UI-071(1): Shared v<=3 compat Market Mood matches across 24h/7d/30d, Compare, Deep Analysis, and HourlyCycleProfile
+do
+	local utcHourBase = math.floor(baseTs / 3600) * 3600
+	local tsV3, nV3 = {}, 240
+	local idxV3, bLoV3, bHiV3, lotsV3, lLoV3, lHiV3, velV3, newV3, soldV3, cancV3, expV3, actV3, moodV3, movV3 =
+		{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+	for i = 1, nV3 do
+		tsV3[i] = tostring(utcHourBase + (i - 1) * 3600)
+		local isLast = (i == nV3)
+		idxV3[i] = tostring(isLast and 810 or 1000)
+		bLoV3[i] = "950"; bHiV3[i] = "1050"
+		lotsV3[i] = tostring(isLast and 5200 or 2000)
+		lLoV3[i] = "1800"; lHiV3[i] = "2400"
+		velV3[i] = "100"; newV3[i] = "2400"; soldV3[i] = "1000"; cancV3[i] = "200"; expV3[i] = "200"; actV3[i] = "3800"
+		moodV3[i] = "480"
+		movV3[i] = "30"
+	end
+	local v3ConsistencyMacro = string.format(
+		"return {v=3,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1090,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=5200,sZH100=0,sZ7100=0,sReg=\"High\",vel=100,vZH100=0,vReg=\"Normal\",act=3800,mood1000=480,mLbl=\"Seller's Market\",mov=30},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		tsV3[nV3], tsV3[nV3], table.concat(tsV3, ","),
+		table.concat(idxV3, ","), table.concat(bLoV3, ","), table.concat(bHiV3, ","),
+		table.concat(lotsV3, ","), table.concat(lLoV3, ","), table.concat(lHiV3, ","),
+		table.concat(velV3, ","), table.concat(newV3, ","), table.concat(soldV3, ","),
+		table.concat(cancV3, ","), table.concat(expV3, ","), table.concat(actV3, ","),
+		table.concat(moodV3, ","), table.concat(movV3, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "return {v=3,updatedAt=" .. tsV3[nV3] .. ",itemCount=100,heatmapCount=0,tz=\"UTC\",source=\"Test\"}")
+	ns.IngestSnapshotData("MACRO", econ, v3ConsistencyMacro)
+	Model.InvalidateCache()
+	local m24 = Model.GetSlice("all", "24h", econ).cur.mood
+	local m7d = Model.GetSlice("all", "7d", econ).cur.mood
+	local m30 = Model.GetSlice("all", "30d", econ).cur.mood
+	local mCmp = Model.GetCompareRows("7d", econ)[1].cur.mood
+	local mDa = Model.GetDeepAnalysisMacroSummary(999999, econ).mood
+	check(m24 <= -0.15 and math.abs(m24 - m7d) < 1e-9 and math.abs(m24 - m30) < 1e-9
+		and math.abs(m24 - mCmp) < 1e-9 and math.abs(m24 - mDa) < 1e-9,
+		string.format("UI-071(1): v<=3 compat mood matches across 24h/7d/30d/Compare/DA (%.4f/%.4f/%.4f/%.4f/%.4f)", m24, m7d, m30, mCmp, mDa))
+	local cycV3 = Model.GetHourlyCycleProfile("all", econ, "7d")
+	local sawRecomputedCycleMood = false
+	for _, cp in ipairs(cycV3) do
+		if cp.count > 0 and cp.mood < 0 then sawRecomputedCycleMood = true; break end
+	end
+	check(sawRecomputedCycleMood, "UI-071(1): GetHourlyCycleProfile applies useCompatMood on v<=3 instead of raw bogus mood1000=+0.48")
+end
+
+-- 13d. UI-071(2) & UI-082: View 2 consistent bar metric, Buyer=Green/Seller=Red netCol, unified 24h domain + empty {} guard
+do
+	local utcHourBase = math.floor(baseTs / 3600) * 3600
+	local tH1 = utcHourBase
+	local tH2 = utcHourBase + 3600
+	local tH3 = utcHourBase + 2 * 3600
+	local cycleMetricMacro = string.format(
+		"return {v=4,updatedAt=%d,latestTs=%d,windowDays=30,ts={%d,%d,%d},segs={\"all\"},"
+		.. "d={all={cur={idx10=1020,lots=200,vel=50,act=501,mood1000=0,mLbl=\"Balanced\",mov=10},"
+		.. "idx10={980,1010,1050},bLo10={950,950,950},bHi10={1050,1050,1050},lots={200,200,200},lLo={150,150,150},lHi={250,250,250},"
+		.. "vel={0,1,80},newQ={500,500,10},sold={0,1,60},canc={0,0,20},exp={0,0,10},act={500,501,100},mood1000={-200,-100,250},mov={10,10,10}}}}",
+		tH3, tH3, tH1, tH2, tH3
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "return {v=4,updatedAt=" .. tostring(tH3) .. ",itemCount=50,heatmapCount=0,tz=\"UTC\",source=\"Test\"}")
+	ns.IngestSnapshotData("MACRO", econ, cycleMetricMacro)
+	Model.InvalidateCache()
+	rmView:SelectSegment("all")
+	rmView:SelectZoom("7d")
+	rmView:SelectView("cycle")
+	rmView:Refresh(true)
+	local _, hr1 = Pricing.ResolveDowHour(tH1, { tz = "UTC" })
+	local _, hr2 = Pricing.ResolveDowHour(tH2, { tz = "UTC" })
+	local _, hr3 = Pricing.ResolveDowHour(tH3, { tz = "UTC" })
+	local fbAll = rmView._cycleBot._lastBars or {}
+	check(fbAll[hr1 + 1].value == 500 and fbAll[hr2 + 1].value == 501,
+		string.format("UI-071(2): View 2 bar metric is continuous (500 -> 501, no 500x cliff; got %.1f -> %.1f)",
+			tonumber(fbAll[hr1 + 1] and fbAll[hr1 + 1].value) or -1, tonumber(fbAll[hr2 + 1] and fbAll[hr2 + 1].value) or -1))
+	withTooltipSpy(function()
+		local hBuy = rmView._cycleBot._hits[hr2 + 1]
+		hBuy:GetScript("OnEnter")(hBuy)
+		hBuy:GetScript("OnLeave")(hBuy)
+	end)
+	local buyNetGreen = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.l) == "string" and r.l:find("Net Stock Flow", 1, true) and r.lg > r.lr then buyNetGreen = true end
+	end
+	check(buyNetGreen, "UI-071(2): Positive Net Stock Flow (stock building) colored green (Buyer-favorable)")
+	withTooltipSpy(function()
+		local hSell = rmView._cycleBot._hits[hr3 + 1]
+		hSell:GetScript("OnEnter")(hSell)
+		hSell:GetScript("OnLeave")(hSell)
+	end)
+	local sellNetRed = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.l) == "string" and r.l:find("Net Stock Flow", 1, true) and r.lr > r.lg then sellNetRed = true end
+	end
+	check(sellNetRed, "UI-071(2): Negative Net Stock Flow (stock draining) colored red (Seller-favorable)")
+
+	check(rmView._cycleTop._rawPointCount == 24 and rmView._cycleBot._rawPointCount == 24,
+		"UI-082: Sparse Cycle chart preserves unified 24-hour domain on cycleTop & cycleBot (got "
+		.. tostring(rmView._cycleTop._rawPointCount) .. "/" .. tostring(rmView._cycleBot._rawPointCount) .. ")")
+	local emptyHrIdx = ((hr3 + 3) % 24) + 1
+	local topHitSync = rmView._cycleTop._hits[emptyHrIdx]
+	check(topHitSync ~= nil, "UI-082: cycleTop exposes 24 hourly hit zones matching cycleBot")
+	withTooltipSpy(function()
+		topHitSync:GetScript("OnEnter")(topHitSync)
+		check(rmView._cycleBot._activeHoverIdx == emptyHrIdx,
+			string.format("UI-082: Hovering cycleTop hour %d syncs cycleBot hour %d (got %s)", emptyHrIdx, emptyHrIdx, tostring(rmView._cycleBot._activeHoverIdx)))
+		topHitSync:GetScript("OnLeave")(topHitSync)
+	end)
+	local sawNoSamplesTip = false
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.r) == "string" and r.r:find("No samples", 1, true) then sawNoSamplesTip = true end
+	end
+	check(sawNoSamplesTip, "UI-082: Hovering empty hour on cycleTop shows 'No samples' instead of fabricated 100.0")
+
+	local origGetCycle = Model.GetHourlyCycleProfile
+	Model.GetHourlyCycleProfile = function()
+		local zeroProf = {}
+		for h = 0, 23 do
+			local lbl = string.format("%02d:00", h)
+			zeroProf[h + 1] = { hour = h, day = lbl, label = lbl, sortKey = h, count = 0, value = nil, idx = nil, lots = 0, vel = 0, newQ = 0, sold = 0, canc = 0, exp = 0, act = 0, mood = 0 }
+		end
+		return zeroProf, Model.GetSlice("all", "7d", econ)
+	end
+	rmView:Refresh(true)
+	Model.GetHourlyCycleProfile = origGetCycle
+	check(#(rmView._cycleTop._lastSeries or {}) == 0 and rmView._cycleTop.empty:IsShown(),
+		"UI-082: All-empty Cycle profile passes {} to cycleTop:SetData (empty state, no fake 0.0 curve)")
+end
+
+-- 13e. UI-071(3) & UI-083(2): View 5 dual-axis Scarcity + tooltip moving invPctVsNorm/normLots to stock line & preserving unclamped scarcity
+do
+	local utcHourBase = math.floor(baseTs / 3600) * 3600
+	local tH1, tH2, tH3 = utcHourBase, utcHourBase + 3600, utcHourBase + 2 * 3600
+	local scarcityMacro = string.format(
+		"return {v=4,updatedAt=%d,latestTs=%d,windowDays=30,ts={%d,%d,%d},segs={\"all\"},"
+		.. "d={all={cur={idx10=1020,lots=1,vel=50,act=150,mood1000=400,mLbl=\"Seller's Market\",mov=10},"
+		.. "idx10={980,1000,1020},bLo10={950,950,950},bHi10={1050,1050,1050},lots={2200,2000,1},lLo={2000,2000,2000},lHi={2500,2500,2500},"
+		.. "vel={40,45,50},newQ={50,50,50},sold={40,45,50},canc={10,10,10},exp={10,10,10},act={110,115,120},mood1000={-100,0,400},mov={10,10,10}}}}",
+		tH3, tH3, tH1, tH2, tH3
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "return {v=4,updatedAt=" .. tostring(tH3) .. ",itemCount=50,heatmapCount=0,tz=\"UTC\",source=\"Test\"}")
+	ns.IngestSnapshotData("MACRO", econ, scarcityMacro)
+	Model.InvalidateCache()
+	local slInv = Model.GetSlice("all", "7d", econ)
+	check(slInv.points[3].invSup == 250 and slInv.points[3].rawInvSup > 100000,
+		"UI-071(3): Model preserves unclamped rawInvSup alongside clamped invSup=250")
+	rmView:SelectView("inversion")
+	rmView:Refresh(true)
+	check(rmView._invTop._hasRightAxis == true, "UI-083(2): View 5 invTop enables right secondary Y-axis for Scarcity")
+	local visRightY = 0
+	for _, rl in ipairs(rmView._invTop._rightYAxisLabels or {}) do
+		if rl and rl.IsShown and rl:IsShown() then visRightY = visRightY + 1 end
+	end
+	check(visRightY >= 2, "UI-083(2): View 5 invTop renders secondary right Y-axis labels for Scarcity (got " .. tostring(visRightY) .. ")")
+	local leftTopTick = tonumber(rmView._invTop.yLabels[3]:GetText()) or 999
+	check(leftTopTick < 150, "UI-083(2): View 5 left Price Index Y-axis stays tightly scaled to Price Index (top tick=" .. tostring(leftTopTick) .. " < 150)")
+	local invHitLast = rmView._invTop._hits[3]
+	withTooltipSpy(function()
+		invHitLast:GetScript("OnEnter")(invHitLast)
+		invHitLast:GetScript("OnLeave")(invHitLast)
+	end)
+	local scarRowR, stockRowR = "", ""
+	for _, r in ipairs(tipSpy.rows) do
+		if type(r.l) == "string" and r.l:find("Scarcity Score:", 1, true) then scarRowR = tostring(r.r or "") end
+		if type(r.l) == "string" and r.l:find("Actual AH Stock:", 1, true) then stockRowR = tostring(r.r or "") end
+	end
+	check(scarRowR:find("-", 1, true) == nil and scarRowR:find("plotted 250", 1, true) ~= nil,
+		"UI-071(3): View 5 Scarcity tooltip omits negative stock-delta and shows unclamped scarcity (got '" .. scarRowR .. "')")
+	check(stockRowR:find("-100%", 1, true) ~= nil and stockRowR:find("norm", 1, true) ~= nil,
+		"UI-071(3): View 5 Actual AH Stock tooltip displays invPctVsNorm and normLots (got '" .. stockRowR .. "')")
+end
+
+-- 13f. UI-083(1) & (3): Paired drag-zoom sync (Studio, Inversion, 2x2 Deck) & 30d zone peak value/time in tooltip & Y-bounds
+do
+	local utcHourBase = math.floor(baseTs / 3600) * 3600
+	local ts720b, n720b = {}, 720
+	local idx720b, bLo720b, bHi720b, lots720b, lLo720b, lHi720b, vel720b, new720b, sold720b, canc720b, exp720b, act720b, mood720b, mov720b =
+		{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+	for i = 1, n720b do
+		ts720b[i] = tostring(utcHourBase + (i - 1) * 3600)
+		idx720b[i] = tostring((i == 200) and 780 or ((i == 500) and 1230 or 1000))
+		bLo720b[i] = "950"; bHi720b[i] = "1050"
+		lots720b[i] = tostring((i == 200) and 4200 or ((i == 500) and 1100 or 2200))
+		lLo720b[i] = "1800"; lHi720b[i] = "2600"
+		vel720b[i] = "60"; new720b[i] = "70"; sold720b[i] = "60"; canc720b[i] = "10"; exp720b[i] = "5"; act720b[i] = "145"
+		mood720b[i] = tostring((i % 2 == 0) and 200 or -200)
+		mov720b[i] = "25"
+	end
+	local payload720b = string.format(
+		"return {v=4,updatedAt=%s,latestTs=%s,windowDays=30,ts={%s},segs={\"all\"},d={all={cur={idx10=1000,pZH100=0,pZ7100=0,pReg=\"Normal\",lots=2200,sZH100=0,sZ7100=0,sReg=\"Normal\",vel=60,vZH100=0,vReg=\"Normal\",act=145,mood1000=0,mLbl=\"Balanced\",mov=25},idx10={%s},bLo10={%s},bHi10={%s},lots={%s},lLo={%s},lHi={%s},vel={%s},newQ={%s},sold={%s},canc={%s},exp={%s},act={%s},mood1000={%s},mov={%s}}}}",
+		ts720b[n720b], ts720b[n720b], table.concat(ts720b, ","),
+		table.concat(idx720b, ","), table.concat(bLo720b, ","), table.concat(bHi720b, ","),
+		table.concat(lots720b, ","), table.concat(lLo720b, ","), table.concat(lHi720b, ","),
+		table.concat(vel720b, ","), table.concat(new720b, ","), table.concat(sold720b, ","),
+		table.concat(canc720b, ","), table.concat(exp720b, ","), table.concat(act720b, ","),
+		table.concat(mood720b, ","), table.concat(mov720b, ",")
+	)
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "return {v=4,updatedAt=" .. ts720b[n720b] .. ",itemCount=500,heatmapCount=0,tz=\"UTC\",source=\"Test\"}")
+	ns.IngestSnapshotData("MACRO", econ, payload720b)
+	Model.InvalidateCache()
+	local sl30z = Model.GetSlice("all", "30d", econ)
+	local buyBucketPt = nil
+	for _, pt in ipairs(sl30z.points) do
+		if pt.zone == "buy" then buyBucketPt = pt; break end
+	end
+	check(buyBucketPt ~= nil and buyBucketPt.bucketCount > 1 and math.abs(buyBucketPt.zoneIdx - 78.0) < 0.05 and type(buyBucketPt.zoneLabel) == "string",
+		"UI-083(3): 30d downsampled zone bucket preserves peak zoneIdx=78.0, zoneLabel, and bucketCount > 1")
+
+	rmView:SelectSegment("all")
+	rmView:SelectZoom("30d")
+	rmView:SelectView("studio")
+	rmView:Refresh(true)
+	local stLoTick = tonumber(rmView._studioTop.yLabels[1]:GetText()) or 999
+	local stHiTick = tonumber(rmView._studioTop.yLabels[3]:GetText()) or 0
+	check(stLoTick <= 78.0 and stHiTick >= 123.0,
+		string.format("UI-083(3): 30d Studio Y-axis expands to cover zone peaks 78..123 (got %.1f..%.1f)", stLoTick, stHiTick))
+
+	local tipLines30 = {}
+	local fakeTip30 = {
+		AddLine = function(_, s) tipLines30[#tipLines30 + 1] = tostring(s or "") end,
+		AddDoubleLine = function(_, l, r) tipLines30[#tipLines30 + 1] = tostring(l or "") .. " " .. tostring(r or "") end,
+	}
+	rmView._studioTop._tipSettings.formatTooltip(fakeTip30, buyBucketPt.day, 1, nil, nil, buyBucketPt)
+	local sawPeakZoneTip = false
+	for _, ln in ipairs(tipLines30) do
+		if ln:find("78.0 at " .. buyBucketPt.zoneLabel, 1, true) then sawPeakZoneTip = true end
+	end
+	check(sawPeakZoneTip, "UI-083(3): 30d Studio tooltip displays peak zone value (78.0) and timestamp")
+
+	-- Paired drag-zoom sync: Studio top <-> bot
+	rmView._studioTop:SetZoomRange({ 20, 80, rawCount = 168 })
+	rmView._studioTop._onZoomRange({ 20, 80, rawCount = 168 })
+	check(rmView._studioBot._zoomRange and rmView._studioBot._zoomRange[1] == 20 and rmView._studioBot._zoomRange[2] == 80,
+		"UI-083(1): Studio top zoom syncs studioBot._zoomRange to {20, 80}")
+	rmView._studioTop.resetZoom:GetScript("OnClick")(rmView._studioTop.resetZoom)
+	check(rmView._studioTop._zoomRange == nil and rmView._studioBot._zoomRange == nil,
+		"UI-083(1): Resetting Studio top zoom resets studioBot zoom cleanly")
+
+	-- Paired drag-zoom sync: Inversion top <-> bot
+	rmView:SelectView("inversion")
+	rmView:Refresh(true)
+	rmView._invTop:SetZoomRange({ 10, 60, rawCount = 168 })
+	rmView._invTop._onZoomRange({ 10, 60, rawCount = 168 })
+	check(rmView._invBot._zoomRange and rmView._invBot._zoomRange[1] == 10 and rmView._invBot._zoomRange[2] == 60,
+		"UI-083(1): Inversion top zoom syncs invBot._zoomRange to {10, 60}")
+	rmView._invTop.resetZoom:GetScript("OnClick")(rmView._invTop.resetZoom)
+	check(rmView._invBot._zoomRange == nil, "UI-083(1): Resetting Inversion top zoom clears invBot zoom")
+
+	-- Paired drag-zoom sync: 2x2 Deck all 4 quadrants
+	rmView:SelectView("deck")
+	rmView:Refresh(true)
+	rmView._deckCharts[1]:SetZoomRange({ 30, 90, rawCount = 168 })
+	rmView._deckCharts[1]._onZoomRange({ 30, 90, rawCount = 168 })
+	check(rmView._deckCharts[2]._zoomRange and rmView._deckCharts[2]._zoomRange[1] == 30
+		and rmView._deckCharts[3]._zoomRange and rmView._deckCharts[3]._zoomRange[2] == 90
+		and rmView._deckCharts[4]._zoomRange and rmView._deckCharts[4]._zoomRange[1] == 30,
+		"UI-083(1): Zooming Deck Q1 syncs zoom range across Q2, Q3, and Q4")
+	rmView._deckCharts[1].resetZoom:GetScript("OnClick")(rmView._deckCharts[1].resetZoom)
+	check(rmView._deckCharts[2]._zoomRange == nil and rmView._deckCharts[3]._zoomRange == nil and rmView._deckCharts[4]._zoomRange == nil,
+		"UI-083(1): Resetting Deck Q1 zoom resets Q2, Q3, and Q4")
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

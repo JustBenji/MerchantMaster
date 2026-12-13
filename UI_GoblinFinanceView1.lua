@@ -66,7 +66,7 @@ local C = {
         JAN = true, FEB = true, MAR = true, APR = true, MAY = true, JUN = true,
         JUL = true, AUG = true, SEP = true, OCT = true, NOV = true, DEC = true,
     },
-    REGION_OFFSETS = { EU = 3600, US = -28800, KR = 32400, TW = 28800 },
+    REGION_OFFSETS = { EU = 3600, US = -28800, KR = 32400, TW = 28800, CN = 28800 },
     IND_TIPS = {
         sma20 = {
             title = "SMA(20) - Simple Moving Average",
@@ -265,7 +265,9 @@ end
 function H.fmtInt(val)
     local n = tonumber(val)
     if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
-    return H.addCommas(format("%d", floor(n + 0.5)))
+    local r = (n >= 0) and floor(n + 0.5) or -floor(-n + 0.5)
+    if r == 0 then return "0" end
+    return H.addCommas(format("%.0f", r))
 end
 
 function H.fmtSigned(val, decimals, suffix)
@@ -273,8 +275,8 @@ function H.fmtSigned(val, decimals, suffix)
     if not n or n ~= n or n == math.huge or n == -math.huge then return "--" end
     local d = decimals ~= nil and decimals or 2
     local eps = 0.5 * (10 ^ (-d))
-    if n < 0 and abs(n) < eps then n = 0 end
-    local prefix = n > 0.00005 and "+" or ""
+    if abs(n) < eps then n = 0 end
+    local prefix = n > 0 and "+" or ""
     return prefix .. H.fmtNum(n, d) .. (suffix or "")
 end
 
@@ -296,15 +298,134 @@ function H.fmtGold(val, decimals)
 end
 
 function H.fmtCompact(val)
-    local n = tonumber(val) or 0
+    local n = tonumber(val)
+    if n == nil then return "0" end
+    if n ~= n or n == math.huge or n == -math.huge then return "--" end
     local av = abs(n)
+    if av < 0.5 then return "0" end
     local sign = n < 0 and "-" or ""
     if av >= 1000000 then
         return format("%s%.2fM", sign, av / 1000000)
     elseif av >= 1000 then
         return format("%s%.1fK", sign, av / 1000)
     end
-    return format("%s%d", sign, floor(av + 0.5))
+    return format("%s%.0f", sign, floor(av + 0.5))
+end
+
+function H.resolveAhNet(snap)
+    local meta = snap and snap.meta
+    local net = meta and tonumber(meta.ahNet)
+    if net and net == net and net ~= math.huge and net > 0 and net <= 1.0 then
+        return net
+    end
+    local sec = snap and snap.security
+    local sNet = sec and tonumber(sec.ahNet)
+    if sNet and sNet == sNet and sNet ~= math.huge and sNet > 0 and sNet <= 1.0 then
+        return sNet
+    end
+    local ek = (snap and snap.econKey) or (meta and meta.econKey)
+    if type(ek) == "string" then
+        local lo = ek:lower()
+        if lo:find(":neutral", 1, true) or lo:find("-neutral", 1, true) or lo == "neutral" then
+            return 0.85
+        end
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, cut = pcall(ns.GetDynamicAHCut, ek)
+        local nCut = ok and tonumber(cut) or nil
+        if nCut and nCut == nCut and nCut ~= math.huge and nCut >= 0 and nCut < 1 then
+            return 1.0 - nCut
+        end
+    end
+    return 0.95
+end
+
+function H.ahCutInfo(snap)
+    local ahNet = H.resolveAhNet(snap)
+    local cutPct = floor((1.0 - ahNet) * 100.0 + 0.5)
+    local netPct = floor(ahNet * 100.0 + 0.5)
+    local beMarkupPct = (ahNet > 0) and ((1.0 / ahNet - 1.0) * 100.0) or 0
+    return ahNet, cutPct, netPct, beMarkupPct
+end
+
+function H.resolveRangeSpan(snap, defaultDays)
+    local s = snap and snap.summary
+    local meta = snap and snap.meta
+    local unit = (s and s.rangeUnit) or (meta and meta.rangeUnit) or "D"
+    if unit == "H" then
+        local raw = (s and (s.rangeCount or s.rangeHours))
+            or (meta and (meta.rangeCount or meta.rangeHours))
+            or (s and s.rangeDays)
+            or (meta and meta.rangeDays)
+            or 24
+        return max(1, floor((tonumber(raw) or 24) + 0.5)), "H", "hour"
+    end
+    local raw = (s and s.rangeDays) or (meta and (meta.rangeDays or meta.dailyBarCount)) or defaultDays or 30
+    return max(1, floor((tonumber(raw) or defaultDays or 30) + 0.5)), "D", "day"
+end
+
+function H.layoutStacked3(wrap, s1, s2, s3, bw, bh, anchor, gap, v1, v2, v3)
+    local wTot = floor(tonumber(bw) or 0)
+    local n1, n2, n3 = tonumber(v1), tonumber(v2), tonumber(v3)
+    local a1 = (s1 ~= nil and n1 and n1 == n1 and n1 ~= math.huge and n1 > 0.001) and n1 or 0
+    local a2 = (s2 ~= nil and n2 and n2 == n2 and n2 ~= math.huge and n2 > 0.001) and n2 or 0
+    local a3 = (s3 ~= nil and n3 and n3 == n3 and n3 ~= math.huge and n3 > 0.001) and n3 or 0
+    local visCnt = (a1 > 0 and 1 or 0) + (a2 > 0 and 1 or 0) + (a3 > 0 and 1 or 0)
+    if visCnt == 0 or wTot <= 0 then
+        if s1 then s1:Hide() end
+        if s2 then s2:Hide() end
+        if s3 then s3:Hide() end
+        return
+    end
+    local effGap = (visCnt > 1 and wTot > (gap * (visCnt - 1) + visCnt)) and gap or 0
+    local usable = max(visCnt, wTot - effGap * (visCnt - 1))
+    local sumV = a1 + a2 + a3
+    local curX, usedW, remVis = 0, 0, visCnt
+
+    if a1 > 0 then
+        remVis = remVis - 1
+        local w = (remVis == 0) and max(1, usable - usedW) or H.clamp(floor(usable * (a1 / sumV) + 0.5), 1, max(1, usable - usedW - remVis))
+        s1:ClearAllPoints(); s1:SetPoint(anchor, wrap, anchor, curX, 0); s1:SetSize(w, bh); s1:Show()
+        usedW = usedW + w; curX = curX + w + effGap
+    elseif s1 then
+        s1:Hide()
+    end
+
+    if a2 > 0 then
+        remVis = remVis - 1
+        local w = (remVis == 0) and max(1, usable - usedW) or H.clamp(floor(usable * (a2 / sumV) + 0.5), 1, max(1, usable - usedW - remVis))
+        s2:ClearAllPoints(); s2:SetPoint(anchor, wrap, anchor, curX, 0); s2:SetSize(w, bh); s2:Show()
+        usedW = usedW + w; curX = curX + w + effGap
+    elseif s2 then
+        s2:Hide()
+    end
+
+    if a3 > 0 then
+        local w = max(1, usable - usedW)
+        s3:ClearAllPoints(); s3:SetPoint(anchor, wrap, anchor, curX, 0); s3:SetSize(w, bh); s3:Show()
+    elseif s3 then
+        s3:Hide()
+    end
+end
+
+function H.fillXTickIndices(view, n, plotL, plotR)
+    local out = view._xTickIndices
+    if not out then out = {}; view._xTickIndices = out end
+    local maxSlots = #C.X_TICK_INDICES
+    local maxTicks = (plotR - plotL) < 620 and min(7, maxSlots) or maxSlots
+    local tickCount = min(maxTicks, n)
+    local cnt = 0
+    local prevBi = 0
+    for i = 1, tickCount do
+        local bi = (tickCount <= 1) and 1 or (1 + floor(((i - 1) * (n - 1)) / (tickCount - 1) + 0.5))
+        if bi ~= prevBi and bi >= 1 and bi <= n then
+            cnt = cnt + 1
+            out[cnt] = bi
+            prevBi = bi
+        end
+    end
+    for i = cnt + 1, #out do out[i] = nil end
+    return out, cnt
 end
 
 function H.createPill(parent, textSize, weight, isButton, cornerSize)
@@ -615,13 +736,20 @@ function H.tfExceedsHistory(sec, tfKey)
 end
 
 function H.resolveDailySwing(view, sec, s)
-    if sec and sec.dailySwingPct ~= nil then return tonumber(sec.dailySwingPct) or 0 end
-    if s and s.dailySwingPct ~= nil then return tonumber(s.dailySwingPct) or 0 end
+    if sec and sec.dailySwingPct ~= nil then
+        local v = tonumber(sec.dailySwingPct)
+        if v and v == v and v ~= math.huge and v ~= -math.huge then return v end
+    end
+    if s and s.dailySwingPct ~= nil then
+        local v = tonumber(s.dailySwingPct)
+        if v and v == v and v ~= math.huge and v ~= -math.huge then return v end
+    end
     local dBars = sec and sec.dailyReal
     if type(dBars) == "table" and #dBars >= 2 then
         local buf = view._swingBuf
         local cnt = 0
-        for i = 2, #dBars do
+        local startIdx = max(2, #dBars - 6)
+        for i = startIdx, #dBars do
             local p0 = tonumber(dBars[i - 1] and dBars[i - 1].close) or 0
             local p1 = tonumber(dBars[i] and dBars[i].close) or 0
             if p0 > 0 and p1 > 0 then
@@ -638,6 +766,7 @@ function H.resolveDailySwing(view, sec, s)
         end
     end
     local annVol = tonumber(s and s.vol30d) or 0
+    if annVol ~= annVol or annVol == math.huge or annVol == -math.huge then annVol = 0 end
     return annVol > 0 and (annVol / sqrt(365.0)) or 0
 end
 
@@ -660,7 +789,11 @@ function H.formatCalendarDay(ev, snap)
         return raw
     end
     local reg = tostring(ev.region or (snap and snap.meta and snap.meta.region) or "EU"):upper()
-    local off = tonumber(ev.utcOffset) or tonumber(snap and snap.meta and snap.meta.utcOffset) or C.REGION_OFFSETS[reg] or 3600
+    local evOff = tonumber(ev.utcOffset)
+    local metaOff = tonumber(snap and snap.meta and snap.meta.utcOffset)
+    local off = (evOff and evOff == evOff and evOff ~= math.huge and evOff ~= -math.huge) and evOff
+        or ((metaOff and metaOff == metaOff and metaOff ~= math.huge and metaOff ~= -math.huge) and metaOff)
+        or C.REGION_OFFSETS[reg] or 3600
     local hhStr, mmStr = raw:match("(%d%d):(%d%d)")
     local targetHr = hhStr and tonumber(hhStr) or nil
     local dt = dateFn("!*t", ts + off)
@@ -1076,9 +1209,11 @@ function H.onTrendPillEnter(btn)
     elseif isSell then
         lines[#lines + 1] = "Short-term chart is slipping below recent averages (no short-selling on WoW AH). If buying, wait for cheaper undercuts; check Event Outlook before selling raid stock."
     elseif isBuy then
+        local ahNet, cutPct, _, beMarkupPct = H.ahCutInfo(view._snapshot)
+        local rawAsk = sec.rawMinAskPx or sec.minAskPx or sec.lastPrice or 0
         local beG = (sec.flipBreakevenG and sec.flipBreakevenG > 0 and sec.flipBreakevenG)
-            or (vctx and vctx.breakEvenSellG) or ((sec.minAskPx or sec.lastPrice or 0) / 0.95)
-        lines[#lines + 1] = format("Price is climbing above recent averages. Flipping for resale needs >= %s (+5.26%%) to clear the 5%% AH cut.", H.fmtGold(beG, H.priceDecimals(beG)))
+            or (vctx and vctx.breakEvenSellG) or (rawAsk / ahNet)
+        lines[#lines + 1] = format("Price is climbing above recent averages. Flipping for resale needs >= %s (+%.2f%%) to clear the %d%% AH cut.", H.fmtGold(beG, H.priceDecimals(beG)), beMarkupPct, cutPct)
     else
         lines[#lines + 1] = "Chart indicators are balanced with no strong directional edge right now."
     end
@@ -1152,8 +1287,9 @@ function H.onCatalystPillEnter(btn)
     end
     local beG = (sec.flipBreakevenG and sec.flipBreakevenG > 0 and sec.flipBreakevenG) or vctx.breakEvenSellG
     if beG and beG > 0 then
+        local _, cutPct = H.ahCutInfo(view._snapshot)
         local r4 = rows[4]
-        r4[1] = "5% Cut Breakeven"
+        r4[1] = format("%d%% Cut Breakeven", cutPct)
         r4[2] = H.fmtGold(beG, H.priceDecimals(beG))
         r4[3], r4[4], r4[5] = 0.94, 0.96, 0.98
         lines[#lines + 1] = r4
@@ -1518,10 +1654,15 @@ function H.syncLowerCrosshair(view, idx, bar)
     end
     local xp = cc._xCrossPill
     if xp and bar then
-        xp:ClearAllPoints()
-        xp:SetPoint("CENTER", cc._xAxisStrip, "BOTTOMLEFT", H.clamp(cx, 32, max(40, st.plotR - 32)), 9)
-        xp:SetSize(56, 14)
         H.stylePill(xp, C.COL.bgCrossPill, C.COL.borderStrong, C.COL.textWhite, bar.date or "")
+        local textW = H.measureTextWidth(xp._txt, 58)
+        local pillW = max(70, textW + 12)
+        local halfW = floor(pillW * 0.5) + 2
+        local minX = (st.plotL or 8) + halfW
+        local maxX = max(minX, (st.plotR or 40) - halfW)
+        xp:ClearAllPoints()
+        xp:SetPoint("CENTER", cc._xAxisStrip, "BOTTOMLEFT", H.clamp(cx, minX, maxX), 9)
+        xp:SetSize(pillW, 14)
         xp:Show()
     end
     H.updateChartReadoutsForBar(view, idx)
@@ -1735,6 +1876,8 @@ function H.onStatRowEnter(btn)
     r1[3], r1[4], r1[5] = 0.94, 0.96, 0.98
     lines[#lines + 1] = r1
 
+    local ahNet, cutPct, _, beMarkupPct = H.ahCutInfo(snap)
+    local tipTitle = key
     if key == "Est. Daily Sold" and sec and s then
         local estSold = s.estDailySold or sec.estDailySold or s.volume or 0
         local listedQty = s.listedQty or sec.listedQty or 0
@@ -1773,8 +1916,10 @@ function H.onStatRowEnter(btn)
             end
         end
     elseif key == "5% Flip Breakeven" and sec and s then
-        local minAsk = s.minAskPx or sec.minAskPx or sec.lastPrice or 0
-        local beG = sec.flipBreakevenG or s.flipBreakevenG or (minAsk / 0.95)
+        tipTitle = format("%d%% Flip Breakeven", cutPct)
+        tipDesc = format("Minimum resale price (Ask #1 / %.2f) required to clear the %d%% Auction House cut without losing gold.", ahNet, cutPct)
+        local rawAsk = s.rawMinAskPx or sec.rawMinAskPx or s.minAskPx or sec.minAskPx or sec.lastPrice or 0
+        local beG = sec.flipBreakevenG or s.flipBreakevenG or (rawAsk / ahNet)
         local mkt7d = s.marketAvg7d or sec.marketAvg7d or 0
         if mkt7d > 0 and beG > 0 then
             local marginPct = ((mkt7d - beG) / beG) * 100.0
@@ -1797,6 +1942,8 @@ function H.onStatRowEnter(btn)
             r3[3], r3[4], r3[5] = 0.77, 0.71, 0.99
             lines[#lines + 1] = r3
         end
+    elseif key == "vs 7D Avg" then
+        tipDesc = format("Current Ask #1 vs 7-day market average. Green = above 7D avg; Red = below 7D avg (flips need <= -%.2f%% vs 7D Avg, +%.2f%% markup, to beat the %d%% AH cut).", cutPct, beMarkupPct, cutPct)
     elseif key == "7D Daily Swing" and sec and s then
         local swingPct = H.resolveDailySwing(view, sec, s)
         local pDec = H.priceDecimals(sec.lastPrice)
@@ -1807,14 +1954,16 @@ function H.onStatRowEnter(btn)
         r2[3], r2[4], r2[5] = 0.94, 0.96, 0.98
         lines[#lines + 1] = r2
 
-        local spread7d = sec.range7dSpreadPct or s.range7dSpreadPct
-        if spread7d == nil and s.range30Low and s.range30High and s.range30Low > 0 then
-            spread7d = ((s.range30High - s.range30Low) / s.range30Low) * 100.0
+        local spreadVal = sec.range7dSpreadPct or s.range7dSpreadPct
+        local spreadLbl = "7D H/L Spread"
+        if spreadVal == nil and s.range30Low and s.range30High and s.range30Low > 0 then
+            spreadVal = ((s.range30High - s.range30Low) / s.range30Low) * 100.0
+            spreadLbl = "30D H/L Spread"
         end
-        if spread7d ~= nil then
+        if spreadVal ~= nil then
             local r3 = rows[3]
-            r3[1] = "7D H/L Spread"
-            r3[2] = format("%.1f%%", tonumber(spread7d) or 0)
+            r3[1] = spreadLbl
+            r3[2] = format("%.1f%%", tonumber(spreadVal) or 0)
             r3[3], r3[4], r3[5] = 0.96, 0.62, 0.04
             lines[#lines + 1] = r3
         end
@@ -1828,7 +1977,7 @@ function H.onStatRowEnter(btn)
     end
 
     lines[#lines + 1] = tipDesc
-    H.showTooltip(btn, key, lines)
+    H.showTooltip(btn, tipTitle, lines)
 end
 
 function H.onStatRowLeave(btn)
@@ -1870,11 +2019,11 @@ function H.onRangeEnter(btn)
         lines[#lines + 1] = "Position of current Ask #1 inside the rolling 24-hour low/high band. White tick marks the 24H open price."
         H.showTooltip(btn, "24H Price Range", lines)
     else
-        local rangeDays = max(1, floor((s.rangeDays or (snap.meta and (snap.meta.rangeDays or snap.meta.dailyBarCount)) or 7) + 0.5))
+        local spanVal, spanUnit, spanWord = H.resolveRangeSpan(snap, 7)
         local mktAvg7d = s.marketAvg7d or sec.marketAvg7d or sec.lastPrice
         local r30Pct = s.range30Pct or 50
         local r1 = rows[1]
-        r1[1] = format("%dD Low - High", rangeDays)
+        r1[1] = format("%d%s Low - High", spanVal, spanUnit)
         r1[2] = format("%s - %s", H.fmtGold(s.range30Low, pDec), H.fmtGold(s.range30High, pDec))
         r1[3], r1[4], r1[5] = 1, 1, 1
         lines[#lines + 1] = r1
@@ -1887,31 +2036,33 @@ function H.onRangeEnter(btn)
 
         local r3 = rows[3]
         r3[1] = "Current Position"
-        r3[2] = format("%.1f%% of %dD span", r30Pct, rangeDays)
+        r3[2] = format("%.1f%% of %d%s span", r30Pct, spanVal, spanUnit)
         r3[3], r3[4], r3[5] = r30Pct >= 60 and 0.00 or (r30Pct >= 35 and 0.96 or 0.96), r30Pct >= 60 and 0.75 or (r30Pct >= 35 and 0.62 or 0.27), r30Pct >= 60 and 0.53 or (r30Pct >= 35 and 0.04 or 0.36)
         lines[#lines + 1] = r3
 
-        lines[#lines + 1] = format("Position of current Ask #1 inside the %d-day historical range. Amber tick marks the 7D Market Avg.", rangeDays)
-        H.showTooltip(btn, format("%dD Historical Range", rangeDays), lines)
+        lines[#lines + 1] = format("Position of current Ask #1 inside the %d-%s historical range. Amber tick marks the 7D Market Avg.", spanVal, spanWord)
+        H.showTooltip(btn, format("%d%s Historical Range", spanVal, spanUnit), lines)
     end
 end
 
 function H.onRoiEnter(btn)
     local view = btn._view
-    local sum = view and view._snapshot and view._snapshot.summary
-    local sec = view and view._snapshot and view._snapshot.security
+    local snap = view and view._snapshot
+    local sum = snap and snap.summary
+    local sec = snap and snap.security
     if not sum or not sec then return end
     local lines = view._pillTipLines
     local rows = view._pillTipRows
     for i = #lines, 1, -1 do lines[i] = nil end
     local mode = btn._mode or "CRAFT"
     local pDec = H.priceDecimals(sec.lastPrice)
-    local minAsk = sum.minAskPx or sec.minAskPx or sec.lastPrice or 0
+    local ahNet, cutPct, netPct = H.ahCutInfo(snap)
+    local rawAsk = sum.rawMinAskPx or sec.rawMinAskPx or sum.minAskPx or sec.minAskPx or sec.lastPrice or 0
 
     if mode == "NPC_CAP" then
         local capG = sum.vendorCapG or sec.vendorCapG or 50.0
-        local capNet = capG * 0.95
-        local headPct = minAsk > 0 and (((capNet - minAsk) / minAsk) * 100.0) or 0
+        local capNet = capG * ahNet
+        local headPct = rawAsk > 0 and (((capNet - rawAsk) / rawAsk) * 100.0) or 0
         local r1 = rows[1]
         r1[1] = "NPC Vendor Cap"
         r1[2] = H.fmtGold(capG, 2)
@@ -1919,19 +2070,19 @@ function H.onRoiEnter(btn)
         lines[#lines + 1] = r1
 
         local r2 = rows[2]
-        r2[1] = "Net AH Ceiling (95%)"
+        r2[1] = format("Net AH Ceiling (%d%%)", netPct)
         r2[2] = format("%s (%s room)", H.fmtGold(capNet, 2), H.fmtSigned(headPct, 1, "%"))
         r2[3] = headPct > 15 and 0.00 or (headPct > 0 and 0.96 or 0.96)
         r2[4] = headPct > 15 and 0.75 or (headPct > 0 and 0.62 or 0.27)
         r2[5] = headPct > 15 and 0.53 or (headPct > 0 and 0.04 or 0.36)
         lines[#lines + 1] = r2
 
-        lines[#lines + 1] = "WoW: Forever caps this reagent at Mister Graphed for a fixed vendor price. AH prices above the 95% net ceiling cannot sustainably clear."
+        lines[#lines + 1] = format("WoW: Forever caps this reagent at Mister Graphed for a fixed vendor price. AH prices above the %d%% net ceiling cannot sustainably clear.", netPct)
         H.showTooltip(btn, "NPC Price Cap (Mister Graphed)", lines)
         return
     elseif mode == "VENDOR_FLOOR" then
         local vSell = sum.vendorSellG or sec.vendorSellG or 0
-        local ratioPct = minAsk > 0 and ((vSell / minAsk) * 100.0) or 0
+        local ratioPct = rawAsk > 0 and ((vSell / rawAsk) * 100.0) or 0
         local r1 = rows[1]
         r1[1] = "NPC Vendor Sell"
         r1[2] = H.fmtGold(vSell, pDec)
@@ -1944,12 +2095,12 @@ function H.onRoiEnter(btn)
         r2[3], r2[4], r2[5] = 0.94, 0.96, 0.98
         lines[#lines + 1] = r2
 
-        lines[#lines + 1] = "Guaranteed vendor liquidation floor (no AH deposit or 5% cut risk). Closer to 100% means minimal downside risk."
+        lines[#lines + 1] = format("Guaranteed vendor liquidation floor (no AH deposit or %d%% cut risk). Closer to 100%% means minimal downside risk.", cutPct)
         H.showTooltip(btn, "NPC Vendor Floor", lines)
         return
     elseif mode == "ASK_WALL" then
-        local wallPx = sum.askWallPx or sec.askWallPx or minAsk
-        local gapPct = minAsk > 0 and (((wallPx - minAsk) / minAsk) * 100.0) or 0
+        local wallPx = sum.askWallPx or sec.askWallPx or rawAsk
+        local gapPct = rawAsk > 0 and (((wallPx - rawAsk) / rawAsk) * 100.0) or 0
         local r1 = rows[1]
         r1[1] = "Largest Ask Tier"
         r1[2] = H.fmtGold(wallPx, pDec)
@@ -1966,14 +2117,14 @@ function H.onRoiEnter(btn)
         H.showTooltip(btn, "AH Ask Wall Resistance", lines)
         return
     elseif mode == "BREAKEVEN" then
-        local beG = sec.flipBreakevenG or sum.flipBreakevenG or (minAsk / 0.95)
+        local beG = sec.flipBreakevenG or sum.flipBreakevenG or (rawAsk / ahNet)
         local r1 = rows[1]
-        r1[1] = "5% AH Cut Breakeven"
+        r1[1] = format("%d%% AH Cut Breakeven", cutPct)
         r1[2] = H.fmtGold(beG, pDec)
         r1[3], r1[4], r1[5] = 0.77, 0.71, 0.99
         lines[#lines + 1] = r1
-        lines[#lines + 1] = "Raw reagent without a live craft recipe or NPC cap. Shows minimum resale price needed to cover the 5% Auction House fee."
-        H.showTooltip(btn, "5% Cut Breakeven", lines)
+        lines[#lines + 1] = format("Raw reagent without a live craft recipe or NPC cap. Shows minimum resale price needed to cover the %d%% Auction House fee.", cutPct)
+        H.showTooltip(btn, format("%d%% Cut Breakeven", cutPct), lines)
         return
     end
 
@@ -1989,7 +2140,7 @@ function H.onRoiEnter(btn)
     lines[#lines + 1] = r1
 
     local r2 = rows[2]
-    r2[1] = "Net ROI (after 5% AH cut)"
+    r2[1] = format("Net ROI (after %d%% AH cut)", cutPct)
     r2[2] = H.fmtSigned(roiPct, 1, "%")
     r2[3] = roiPct >= 5.0 and 0.00 or 0.96
     r2[4] = roiPct >= 5.0 and 0.75 or (roiPct >= 0 and 0.62 or 0.27)
@@ -3897,13 +4048,15 @@ function H.renderHero(view)
     H.stylePill(card._pctPill, isUp and C.COL.upSoft or C.COL.downSoft, isUp and C.COL.upBorder or C.COL.downBorder, dirCol, pctTxt)
     card._pctPill:SetWidth(max(44, H.measureTextWidth(card._pctPill._txt, 38) + 8))
 
+    local ahNet, cutPct = H.ahCutInfo(snap)
     local minAskPx = sec.minAskPx or sec.lastPrice or 0
+    local rawAskPx = sec.rawMinAskPx or minAskPx
     local minAskQty = floor(sec.minAskQty or 0)
     local mktAvg7d = sec.marketAvg7d or sec.lastPrice or 0
     local vsMktPct = sec.vsMarketPct or 0
     local vctx = snap.verdictCtx or sec.verdictCtx
     local eg = type(vctx) == "table" and ((type(vctx.economicGuard) == "table" and vctx.economicGuard) or (type(vctx.econGuard) == "table" and vctx.econGuard)) or nil
-    local beG = (sec.flipBreakevenG and sec.flipBreakevenG > 0 and sec.flipBreakevenG) or (eg and eg.ahBreakevenPxG) or (minAskPx / 0.95)
+    local beG = (sec.flipBreakevenG and sec.flipBreakevenG > 0 and sec.flipBreakevenG) or (eg and eg.ahBreakevenPxG) or (rawAskPx / ahNet)
     local guardStr
     if eg and eg.primary and eg.primary ~= "" then
         local gHex = C.HEX.amber
@@ -3917,10 +4070,10 @@ function H.renderHero(view)
         guardStr = format("Craft Floor %s", H.fmtGold(sec.craftCostG, pDec))
     elseif sec.craftIsCooldown and sec.craftNetProfitG and sec.craftNetProfitG > 0 then
         guardStr = format("|cff%sCD %s|r", C.HEX.up, H.fmtSigned(sec.craftNetProfitG, 1, "g"))
-    elseif sec.askWallPx and sec.askWallPx > minAskPx * 1.005 then
+    elseif sec.askWallPx and sec.askWallPx > rawAskPx * 1.005 then
         guardStr = format("Ask Wall %s", H.fmtGold(sec.askWallPx, pDec))
     else
-        guardStr = format("5%% BE %s", H.fmtGold(beG, pDec))
+        guardStr = format("%d%% BE %s", cutPct, H.fmtGold(beG, pDec))
     end
 
     local askPart = (minAskQty > 0) and format("Ask #1 %s x%d", H.fmtGold(minAskPx, pDec), minAskQty)
@@ -3972,12 +4125,19 @@ function H.renderCandleOnly(view)
     local snap = view._snapshot
     if not snap or not snap.chart then return end
     local cc = view._chartCard
+    local bars = snap.chart.bars or C.EMPTY_TBL
+    local n = #bars
+    local innerW = cc._plotInnerW or cc._candlePane:GetWidth() or 700
+    local plotL = 8
+    local plotR = max(plotL + 40, innerW - C.AXIS_W)
+    local ticks = H.fillXTickIndices(view, n, plotL, plotR)
     local co = view._candleOpts
     co.axisW = C.AXIS_W
     co.rightCushion = C.RIGHT_CUSHION
     co.showXAxis = false
     co.priceSuffix = "g"
     co.visible = view.overlays
+    co.xTickIndices = ticks
     cc._candlePane:Render(snap.chart, co)
 end
 
@@ -3992,7 +4152,12 @@ function H.renderChart(view)
     local hasVarVol = (not isSpotOnly) and H.hasVariableVolume(snap)
     local wantCollapsed = not hasVarVol
     local nFull = H.chartFullBars(snap)
-    local rsiWarmed = (ch.rsiWarmed ~= nil) and (ch.rsiWarmed == true) or (nFull >= 15)
+    local rsiWarmed
+    if ch.rsiWarmed ~= nil then
+        rsiWarmed = (ch.rsiWarmed == true)
+    else
+        rsiWarmed = (nFull >= 15)
+    end
     local macdWarmed, macdHave, macdNeed = H.macdWarmupInfo(snap)
     local wantRsiCollapsed = (not isSpotOnly) and ((view._userRsiMode == "hide") or (view._userRsiMode == nil and not rsiWarmed))
     local wantMacdCollapsed = (not isSpotOnly) and ((view._userMacdMode == "hide") or (view._userMacdMode == nil and not macdWarmed))
@@ -4083,9 +4248,11 @@ function H.renderChart(view)
                         ))
                     else
                         local mV = (ch.macd and n > 0 and ch.macd[n]) or 0
+                        local mAbs = abs(tonumber(mV) or 0)
+                        local mDec = (mAbs > 0 and mAbs < 0.01) and 4 or ((mAbs > 0 and mAbs < 0.10) and 3 or 2)
                         cc._macdStrip._txt:SetText(format(
                             "|cff%sMACD(12,26,9)|r |cff%s%s|r |cff%s-- click to expand|r",
-                            C.HEX.muted, C.HEX.sky, H.fmtSigned(mV, 2), C.HEX.secondary
+                            C.HEX.muted, C.HEX.sky, H.fmtSigned(mV, mDec), C.HEX.secondary
                         ))
                     end
                 end
@@ -4188,47 +4355,41 @@ function H.renderChart(view)
     local xs = cc._xAxisStrip
 
     local maxSlots = #C.X_TICK_INDICES
-    local maxTicks = (plotR - plotL) < 620 and min(7, maxSlots) or maxSlots
-    local tickCount = min(maxTicks, n)
+    local ticks, tickCount = H.fillXTickIndices(view, n, plotL, plotR)
 
     for i = 1, maxSlots do
         local lbl = xs._labels[i]
-        if n > 0 and i <= tickCount then
-            local bi = (tickCount <= 1) and 1 or (1 + floor(((i - 1) * (n - 1)) / (tickCount - 1) + 0.5))
+        local bi = (n > 0 and i <= tickCount) and ticks[i] or nil
+        if bi and bars[bi] then
             local gx = startX + (bi - 0.5) * stepX
-            if bars[bi] then
-                lbl:ClearAllPoints()
-                if i == 1 and startX <= plotL + 8 then
-                    if lbl.SetJustifyH then lbl:SetJustifyH("LEFT") end
-                    lbl:SetPoint("LEFT", xs, "LEFT", plotL, 0)
-                elseif i == 1 then
-                    if lbl.SetJustifyH then lbl:SetJustifyH("CENTER") end
-                    lbl:SetPoint("CENTER", xs, "LEFT", H.clamp(gx, plotL + 16, plotR - 40), 0)
-                elseif i == tickCount then
-                    if lbl.SetJustifyH then lbl:SetJustifyH("RIGHT") end
-                    lbl:SetPoint("RIGHT", xs, "LEFT", plotR - 4, 0)
-                else
-                    if lbl.SetJustifyH then lbl:SetJustifyH("CENTER") end
-                    lbl:SetPoint("CENTER", xs, "LEFT", gx, 0)
-                end
-                lbl:SetText(bars[bi].date or "")
-                lbl:Show()
-                for p = 1, 3 do
-                    local vg = cc._lowerVGrids[p][i]
-                    local pCollapsed = (p == 1 and wantCollapsed) or (p == 2 and wantRsiCollapsed) or (p == 3 and wantMacdCollapsed)
-                    if pCollapsed then
-                        vg:Hide()
-                    else
-                        local ph = (cc._paneHeights and cc._paneHeights[p]) or cc._lowerPanes[p]:GetHeight()
-                        vg:ClearAllPoints()
-                        vg:SetPoint("BOTTOMLEFT", cc._lowerPanes[p], "BOTTOMLEFT", gx, 2)
-                        vg:SetSize(1, max(4, ph - 16))
-                        vg:Show()
-                    end
-                end
+            lbl:ClearAllPoints()
+            if i == 1 and startX <= plotL + 8 then
+                if lbl.SetJustifyH then lbl:SetJustifyH("LEFT") end
+                lbl:SetPoint("LEFT", xs, "LEFT", plotL, 0)
+            elseif i == 1 then
+                if lbl.SetJustifyH then lbl:SetJustifyH("CENTER") end
+                lbl:SetPoint("CENTER", xs, "LEFT", H.clamp(gx, plotL + 16, plotR - 40), 0)
+            elseif i == tickCount then
+                if lbl.SetJustifyH then lbl:SetJustifyH("RIGHT") end
+                lbl:SetPoint("RIGHT", xs, "LEFT", plotR - 4, 0)
             else
-                lbl:Hide()
-                for p = 1, 3 do cc._lowerVGrids[p][i]:Hide() end
+                if lbl.SetJustifyH then lbl:SetJustifyH("CENTER") end
+                lbl:SetPoint("CENTER", xs, "LEFT", gx, 0)
+            end
+            lbl:SetText(bars[bi].date or "")
+            lbl:Show()
+            for p = 1, 3 do
+                local vg = cc._lowerVGrids[p][i]
+                local pCollapsed = (p == 1 and wantCollapsed) or (p == 2 and wantRsiCollapsed) or (p == 3 and wantMacdCollapsed)
+                if pCollapsed then
+                    vg:Hide()
+                else
+                    local ph = (cc._paneHeights and cc._paneHeights[p]) or cc._lowerPanes[p]:GetHeight()
+                    vg:ClearAllPoints()
+                    vg:SetPoint("BOTTOMLEFT", cc._lowerPanes[p], "BOTTOMLEFT", gx, 2)
+                    vg:SetSize(1, max(4, ph - 16))
+                    vg:Show()
+                end
             end
         else
             lbl:Hide()
@@ -4247,19 +4408,21 @@ function H.renderSummary(view)
     local card = view._summaryCard
     local pDec = H.priceDecimals(sec.lastPrice, sec.dayChg)
 
+    local ahNet, cutPct = H.ahCutInfo(snap)
     local listedQty = s.listedQty or sec.listedQty or 0
     if card._isVertical then
         card:SetTitle(format("Quote Summary - %s", sec.sym), "")
     else
         card:SetTitle(
             format("Quote Summary & Key Statistics - %s (%s)", sec.sym, sec.name),
-            format("Real AH Snapshot (%s) | 5%% AH cut net | %s listed",
-                tostring(snap.meta and snap.meta.realm or "Realm"), H.fmtInt(listedQty))
+            format("Real AH Snapshot (%s) | %d%% AH cut net | %s listed",
+                tostring(snap.meta and snap.meta.realm or "Realm"), cutPct, H.fmtInt(listedQty))
         )
     end
 
     local mktAvg7d = s.marketAvg7d or sec.marketAvg7d or s.sma20 or sec.lastPrice
     local minAskPx = s.minAskPx or sec.minAskPx or sec.lastPrice or 0
+    local rawAskPx = s.rawMinAskPx or sec.rawMinAskPx or minAskPx
     local minAskQty = floor(s.minAskQty or sec.minAskQty or 0)
     local estSold = s.estDailySold or sec.estDailySold or s.volume or 0
     local turn24h = s.turnover24h or (estSold * (sec.lastPrice or 0))
@@ -4287,18 +4450,19 @@ function H.renderSummary(view)
     local vsMkt = s.vsMarketPct
     if vsMkt == nil then vsMkt = sec.vsMarketPct end
     if vsMkt == nil then
-        if mktAvg7d and mktAvg7d > 0 and sec.lastPrice then
-            vsMkt = ((sec.lastPrice - mktAvg7d) / mktAvg7d) * 100.0
+        if mktAvg7d and mktAvg7d > 0 and rawAskPx > 0 then
+            vsMkt = ((rawAskPx - mktAvg7d) / mktAvg7d) * 100.0
         else
             vsMkt = s.vsSma20Pct or 0
         end
     end
-    local flipBeG = sec.flipBreakevenG or s.flipBreakevenG or (minAskPx / 0.95)
+    local flipBeG = sec.flipBreakevenG or s.flipBreakevenG or (rawAskPx / ahNet)
     local swingPct = H.resolveDailySwing(view, sec, s)
 
     local r2 = card._col2Rows
     r2[1]._v:SetText((histAvg30d and histAvg30d > 0) and H.fmtGold(histAvg30d, pDec) or "--")
     r2[2]._v:SetText(H.fmtCompact(supplyValG) .. "g")
+    r2[3]._k:SetText(format("%d%% Flip Breakeven", cutPct))
     r2[3]._v:SetText(H.fmtGold(flipBeG, pDec))
     local beProfitable = (mktAvg7d and mktAvg7d > 0 and flipBeG <= mktAvg7d)
     H.setTextCol(r2[3]._v, beProfitable and C.COL.up or C.COL.accentLight)
@@ -4324,8 +4488,8 @@ function H.renderSummary(view)
     ro.trackHeight = 5
     card._dayRange._slider:Render(dayPct, ro)
 
-    local rangeDays = s.rangeDays or (snap.meta and (snap.meta.rangeDays or snap.meta.dailyBarCount)) or 30
-    card._r30Range._title:SetText(format("%dD Range", max(1, floor(rangeDays + 0.5))))
+    local spanVal, spanUnit = H.resolveRangeSpan(snap, 30)
+    card._r30Range._title:SetText(format("%d%s Range", spanVal, spanUnit))
     local r30Pct = s.range30Pct or 50
     local rFill, rDot, rHex = H.rangeTheme(r30Pct)
     card._r30Range._refFs:SetText((card._isVertical and "7D " or "7D Avg ") .. H.fmtGold(mktAvg7d, pDec))
@@ -4374,32 +4538,33 @@ function H.renderSummary(view)
         if vendorCapG and vendorCapG > 0 then
             roiRow._mode = "NPC_CAP"
             lblTxt = "NPC Cap (Graphed)"
-            local capNet = vendorCapG * 0.95
-            local headPct = minAskPx > 0 and (((capNet - minAskPx) / minAskPx) * 100.0) or 0
-            if minAskPx >= capNet then
+            local capNet = vendorCapG * ahNet
+            local nearMult = max(0.5, ahNet - 0.10)
+            local headPct = rawAskPx > 0 and (((capNet - rawAskPx) / rawAskPx) * 100.0) or 0
+            if rawAskPx >= capNet then
                 pillTxt = format("%dg | OVER CAP", floor(vendorCapG + 0.5))
                 pBg, pBrd, pFg = C.COL.downSoft, C.COL.downBorder, C.COL.down
-            elseif minAskPx >= vendorCapG * 0.85 then
-                pillTxt = format("%dg | %+.0f%% cap", floor(vendorCapG + 0.5), headPct)
+            elseif rawAskPx >= vendorCapG * nearMult then
+                pillTxt = format("%dg | %s cap", floor(vendorCapG + 0.5), H.fmtSigned(headPct, 0, "%"))
                 pBg, pBrd, pFg = C.COL.warnSoft, C.COL.warnBorder, C.COL.amber
             else
                 pillTxt = format("%dg | +%d%% room", floor(vendorCapG + 0.5), floor(headPct + 0.5))
                 pBg, pBrd, pFg = C.COL.nextSoft, C.COL.nextBorder, C.COL.sky
             end
-        elseif vendorSellG > 0 and minAskPx > 0 and (vendorSellG / minAskPx) >= 0.05 then
+        elseif vendorSellG > 0 and rawAskPx > 0 and (vendorSellG / rawAskPx) >= 0.05 then
             roiRow._mode = "VENDOR_FLOOR"
             lblTxt = "Vendor Floor"
-            if minAskPx <= vendorSellG * 1.08 then
+            if rawAskPx <= vendorSellG * 1.08 then
                 pillTxt = format("%s | AT FLOOR", H.fmtGold(vendorSellG, pDec))
                 pBg, pBrd, pFg = C.COL.upSoft, C.COL.upBorder, C.COL.up
             else
-                pillTxt = format("%s | %.0f%% floor", H.fmtGold(vendorSellG, pDec), (vendorSellG / minAskPx) * 100.0)
+                pillTxt = format("%s | %.0f%% floor", H.fmtGold(vendorSellG, pDec), (vendorSellG / rawAskPx) * 100.0)
                 pBg, pBrd, pFg = C.COL.nextSoft, C.COL.nextBorder, C.COL.sky
             end
         elseif askWallPx > 0 then
             roiRow._mode = "ASK_WALL"
             lblTxt = "Ask Wall"
-            local gapPct = minAskPx > 0 and (((askWallPx - minAskPx) / minAskPx) * 100.0) or 0
+            local gapPct = rawAskPx > 0 and (((askWallPx - rawAskPx) / rawAskPx) * 100.0) or 0
             pillTxt = format("%s (%s)", H.fmtGold(askWallPx, pDec), H.fmtSigned(gapPct, 1, "%"))
             pBg = gapPct < 1.0 and C.COL.warnSoft or C.COL.nextSoft
             pBrd = gapPct < 1.0 and C.COL.warnBorder or C.COL.nextBorder
@@ -4411,7 +4576,7 @@ function H.renderSummary(view)
             pBg, pBrd, pFg = C.COL.bgChip, C.COL.borderChip, C.COL.textPrimary
         else
             roiRow._mode = "BREAKEVEN"
-            lblTxt = "5% Cut Breakeven"
+            lblTxt = format("%d%% Cut Breakeven", cutPct)
             pillTxt = H.fmtGold(flipBeG, pDec)
             pBg, pBrd, pFg = C.COL.bgChip, C.COL.borderChip, C.COL.accentLight
         end
@@ -4646,21 +4811,13 @@ function H.renderBreadth(view)
     local bar = card._bar
     local bw = max(40, card._barW or bar:GetWidth() or 260)
     local barH = card._barH or 8
-    local gap = 2
-    local usable = max(10, bw - gap * 2)
-    local wAdv = max(2, floor(usable * (advPct / 100.0) + 0.5))
-    local wUnch = max(2, floor(usable * (unchPct / 100.0) + 0.5))
-    local wDec = max(2, usable - wAdv - wUnch)
-
-    bar._segAdv:ClearAllPoints()
-    bar._segAdv:SetPoint("LEFT", bar, "LEFT", 0, 0)
-    bar._segAdv:SetSize(wAdv, barH)
-    bar._segUnch:ClearAllPoints()
-    bar._segUnch:SetPoint("LEFT", bar, "LEFT", wAdv + gap, 0)
-    bar._segUnch:SetSize(wUnch, barH)
-    bar._segDec:ClearAllPoints()
-    bar._segDec:SetPoint("LEFT", bar, "LEFT", wAdv + gap + wUnch + gap, 0)
-    bar._segDec:SetSize(wDec, barH)
+    local useCnt = (adv + unch + dec) > 0
+    H.layoutStacked3(
+        bar, bar._segAdv, bar._segUnch, bar._segDec, bw, barH, "LEFT", 2,
+        useCnt and adv or advPct,
+        useCnt and unch or unchPct,
+        useCnt and dec or decPct
+    )
 
     local minis = card._minis
     if b.coreTotal and b.coreTotal > 0 then
@@ -4946,6 +5103,7 @@ function M.Create(parent, opts)
         _lastW = 0,
         _lastH = 0,
         _candleOpts = {},
+        _xTickIndices = {},
         _volOpts = {},
         _rsiArg = {},
         _rsiOpts = {},

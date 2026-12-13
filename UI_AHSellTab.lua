@@ -10,7 +10,8 @@ local SELL_TAB_ID = "MerchantMaster_Sell"
 local SELL_TAB_LABEL = "MM Sell"
 local SELL_TAB_HEADER = "MerchantMaster - Sell"
 local BELOW_VENDOR_POPUP = "MERCHANTMASTER_CONFIRM_BELOW_VENDOR"
-local BELOW_VENDOR_POPUP_TEXT = "Are you sure you want to sell %s on the Auction House?\n\nAfter the 5%% AH cut you receive %s"
+local BELOW_VENDOR_POPUP_TEXT_FMT = "Are you sure you want to sell %%s on the Auction House?\n\nAfter the %d%%%% AH cut you receive %%s"
+local BELOW_VENDOR_POPUP_TEXT = string.format(BELOW_VENDOR_POPUP_TEXT_FMT, 5)
 
 local SELL_UNDERCUT_LABELS = { match = "Match", ["1c"] = "-1c", ["1s"] = "-1s", pct = "-1%" }
 local SELL_UNDERCUT_SPECS = {
@@ -110,6 +111,7 @@ local SELL_STATIC = {
 	subTabKeys = { "prices", "queue", "history" },
 	bagSigParts = {},
 	sparkPts = {},
+	sparkMeta = {},
 	fmtOptsUnsigned = { section = "mm_sell", signed = false },
 	fmtOptsSigned = { section = "mm_sell", signed = true },
 	qualLightText = { 0.10, 0.12, 0.16 },
@@ -189,6 +191,9 @@ local SELL_STATIC = {
 	sparkUpFb = { 0.19, 0.82, 0.35, 1 },
 	sparkDnFb = { 1.00, 0.27, 0.23, 1 },
 	sparkFlFb = { 0.35, 0.78, 0.98, 1 },
+	sparkUpL = { 0.000, 0.369, 0.125, 1 },
+	sparkDnL = { 0.640, 0.055, 0.080, 1 },
+	sparkFlL = { 0.000, 0.302, 0.660, 1 },
 	hdrInkLFb = { 0.35, 0.38, 0.44, 1 },
 	hdrInkD = { 0.78, 0.80, 0.86, 1 },
 	srcTags = {
@@ -725,7 +730,10 @@ local function showBelowVendorPopup(of)
 	if not cur then return false end
 	local itemName = tostring(cur.name or "this item")
 	local effUnit = (wc.unitPrice and wc.unitPrice > 0) and wc.unitPrice or (wc.bidPrice or 0)
-	local netUnit = math.floor(effUnit * 0.95)
+	local cutRate = (AHSellTab._c and AHSellTab._c.getAHCutRate and AHSellTab._c.getAHCutRate(false)) or 0.05
+	local mult = math.max(0.01, 1 - cutRate)
+	local cutPct = math.floor(cutRate * 100 + 0.5)
+	local netUnit = (effUnit > 0) and math.floor(effUnit * mult + 1e-9) or 0
 	local vUnit = tonumber(cur.vendorSell) or 0
 	if of and of.IsSellItemVendorable then
 		local _, vs = of.IsSellItemVendorable(cur)
@@ -735,7 +743,11 @@ local function showBelowVendorPopup(of)
 	local netStr = formatSellCoinMoney(netUnit)
 	local vendStr = formatSellCoinMoney(vUnit)
 	local diffStr = formatSellCoinMoney(diff)
-	local key = tostring(wc.itemIndex or 0) .. ":" .. tostring(effUnit) .. ":" .. tostring(vUnit)
+	local dlg = _G.StaticPopupDialogs and _G.StaticPopupDialogs[BELOW_VENDOR_POPUP]
+	if dlg then
+		dlg.text = string.format(BELOW_VENDOR_POPUP_TEXT_FMT, cutPct)
+	end
+	local key = tostring(wc.itemIndex or 0) .. ":" .. tostring(effUnit) .. ":" .. tostring(vUnit) .. ":" .. tostring(cutPct)
 	popupShownKey = key
 	if type(_G.StaticPopup_Show) ~= "function" then return false end
 	local detailStr = string.format("%s per item, while a vendor pays %s per item (%s more at vendor).", netStr, vendStr, diffStr)
@@ -763,6 +775,17 @@ do
 	local C = AHSellTab._c
 	function C.getSkinKey()
 		return (ns.Theme and type(ns.Theme.GetSkin) == "function" and ns.Theme.GetSkin()) or "default"
+	end
+	function C.getAHCutRate(isVendor)
+		if isVendor then return 0 end
+		if type(ns.GetDynamicAHCut) == "function" then
+			local okCut, rawCut = pcall(ns.GetDynamicAHCut)
+			local nCut = okCut and tonumber(rawCut) or nil
+			if nCut and nCut == nCut and nCut > 0 and nCut < 0.99 then
+				return nCut
+			end
+		end
+		return 0.05
 	end
 	function C.setShown(w, show)
 		local ch = ns.AHChrome
@@ -1263,6 +1286,7 @@ local function getHistoryRowsData(target)
 					qty = qVal and math.max(0, math.floor(qVal)) or 0,
 					vel = (vVal and vVal >= 0) and vVal or nil,
 					source = tostring(t7.source or "7d"),
+					dayNum = dVal and math.floor(dVal) or nil,
 				}
 			end
 		end
@@ -1332,9 +1356,11 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 		C.setText(valFs, palHex("hexMuted", "98989d") .. "No vendor|r")
 		return
 	end
+	local cutRate = C.getAHCutRate(cur.channel == "vendor")
+	local mult = math.max(0.01, 1 - cutRate)
 	local eff = tonumber(effUnit) or 0
-	local netUnit = (eff > 0) and math.floor(eff * 0.95) or 0
-	local isBelowVendor = (eff > 0 and netUnit < vUnit)
+	local netUnit = (eff > 0) and math.floor(eff * mult + 1e-9) or 0
+	local isBelowVendor = (cur.channel ~= "vendor" and eff > 0 and netUnit < vUnit)
 	row._isBelowVendor = isBelowVendor
 	if isBelowVendor then
 		local dKey = isLight and "D:L" or "D:D"
@@ -1362,16 +1388,7 @@ end
 
 local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight, depOverride)
 	local C = AHSellTab._c
-	local cutRate = 0.05
-	if cur and cur.channel == "vendor" then
-		cutRate = 0
-	elseif type(ns.GetDynamicAHCut) == "function" then
-		local okCut, rawCut = pcall(ns.GetDynamicAHCut)
-		local nCut = okCut and tonumber(rawCut) or nil
-		if nCut and nCut > 0 and nCut < 0.99 then
-			cutRate = nCut
-		end
-	end
+	local cutRate = C.getAHCutRate(cur and cur.channel == "vendor")
 	local mult = math.max(0.01, 1 - cutRate)
 	local cutPct = math.floor(cutRate * 100 + 0.5)
 	local netPct = math.max(0, 100 - cutPct)
@@ -1494,7 +1511,7 @@ local function resolveSellCostRef(cur)
 	local priceRev = (ns.GetPriceDataRevision and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
 	local recRev = ns.recipeStateEpoch or 0
 	local spRev = (ns.StockPortfolioModel and ns.StockPortfolioModel._mutationRev) or 0
-	local cutRate = (cur.channel == "vendor") and 0 or ((type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05)
+	local cutRate = AHSellTab._c.getAHCutRate(cur.channel == "vendor")
 	local cacheKey = tostring(cur.itemID) .. "|" .. econ .. "|" .. tostring(accVer) .. "|" .. tostring(priceRev)
 		.. "|" .. tostring(recRev) .. "|" .. tostring(spRev) .. "|" .. tostring(cur.channel or "ah") .. "|" .. tostring(cutRate)
 	local cached = AHSellTab._costRefCache
@@ -1539,7 +1556,10 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 		return
 	end
 	local meta = ref.meta or {}
-	local cut = tonumber(meta.cut) or 0.05
+	local cut = tonumber(meta.cut)
+	if cut == nil then
+		cut = AHSellTab._c.getAHCutRate(cur.channel == "vendor")
+	end
 	local mult = math.max(0.01, 1 - cut)
 	local eff = math.max(0, tonumber(effUnit) or 0)
 	local netUnit = (eff > 0) and math.floor(eff * mult + 1e-9) or 0
@@ -1603,7 +1623,10 @@ local function appendSellCostTooltipLines(tt, row, includeHeader)
 		return formatSellCoinMoney(copper, "f2f2f7", signed)
 	end
 	local meta = ref.meta or {}
-	local cut = tonumber(meta.cut) or 0.05
+	local cut = tonumber(meta.cut)
+	if cut == nil then
+		cut = AHSellTab._c.getAHCutRate(row._liveChannel == "vendor")
+	end
 	local mult = math.max(0.01, 1 - cut)
 	local eff = math.max(0, tonumber(row._liveEffUnit) or 0)
 	local q = math.max(1, tonumber(row._liveQty) or 1)
@@ -1640,7 +1663,10 @@ local function appendSellCostTooltipLines(tt, row, includeHeader)
 			local totalLbl = (basisQty > 0 and basisQty < q)
 				and string.format("Est. Total (x%d, ledger %d/%d)", q, math.floor(basisQty + 0.5), q)
 				or string.format("Est. Total (x%d)", q)
-			tt:AddDoubleLine(totalLbl, formatSellCoinMoney(plUnit * q, plHex, true), 0.90, 0.92, 0.95, plCol[1], plCol[2], plCol[3])
+			local plTotal = math.floor(q * eff * mult + 1e-9) - math.floor(ref.unitCost * q + 0.5)
+			local plTotCol = plTotal >= 0 and { 0.28, 0.88, 0.45 } or { 1.00, 0.38, 0.36 }
+			local plTotHex = plTotal >= 0 and "47e073" or "ff615c"
+			tt:AddDoubleLine(totalLbl, formatSellCoinMoney(plTotal, plTotHex, true), 0.90, 0.92, 0.95, plTotCol[1], plTotCol[2], plTotCol[3])
 		end
 		if not row._liveIsComm and (row._liveBid or 0) > 0 and (ref.breakEven or 0) > 0
 			and row._liveBid < ref.breakEven and eff >= ref.breakEven then
@@ -1673,6 +1699,64 @@ AHSellTab._h = {
 	setTileIconInset = setTileIconInset,
 	bagTilePlayPressPulse = bagTilePlayPressPulse,
 	getQualityRGB = getQualityRGB,
+	onHistorySparkEnter = function(self)
+		local tt = _G.GameTooltip
+		local cnt = tonumber(self._pointCount) or 0
+		local meta = self._pointMeta
+		if not (tt and cnt >= 2 and type(meta) == "table") then return end
+		tt:SetOwner(self, "ANCHOR_TOP")
+		tt:AddLine(tostring(self._tipTitle or "Price History"), 1.0, 0.85, 0.35)
+		if self._tipSummary and self._tipSummary ~= "" then
+			tt:AddLine(self._tipSummary, 0.90, 0.92, 0.95)
+		end
+		if self._minP and self._maxP then
+			tt:AddDoubleLine("Range", formatSellCoinMoney(self._minP) .. " - " .. formatSellCoinMoney(self._maxP), 0.72, 0.76, 0.82, 0.96, 0.97, 0.99)
+		end
+		local hoverIdx = nil
+		if type(_G.GetCursorPosition) == "function" and type(self.GetLeft) == "function" then
+			local okC, cx = pcall(_G.GetCursorPosition)
+			local okL, left = pcall(self.GetLeft, self)
+			local scale = (type(self.GetEffectiveScale) == "function" and self:GetEffectiveScale()) or 1
+			if okC and okL and type(cx) == "number" and type(left) == "number" and scale and scale > 0 then
+				local relX = (cx / scale) - left
+				local bestD = nil
+				for i = 1, cnt do
+					local m = meta[i]
+					if m and m.cx then
+						local d = math.abs(relX - m.cx)
+						if bestD == nil or d < bestD then
+							bestD = d
+							hoverIdx = i
+						end
+					end
+				end
+			end
+		end
+		local maxLines = 8
+		local startI = (cnt > maxLines) and (cnt - maxLines + 1) or 1
+		if hoverIdx and hoverIdx < startI then
+			local hm = meta[hoverIdx]
+			if hm then
+				local valTxt = formatSellCoinMoney(hm.price) .. ((hm.qty and hm.qty > 0) and (" (" .. tostring(hm.qty) .. ")") or "")
+				tt:AddDoubleLine("> " .. tostring(hm.label), valTxt, 1.0, 0.85, 0.35, 1.0, 0.95, 0.70)
+			end
+		end
+		for i = startI, cnt do
+			local m = meta[i]
+			if m then
+				local isHov = (hoverIdx == i)
+				local lbl = isHov and ("> " .. tostring(m.label)) or tostring(m.label)
+				local valTxt = formatSellCoinMoney(m.price) .. ((m.qty and m.qty > 0) and (" (" .. tostring(m.qty) .. ")") or "")
+				if isHov then
+					tt:AddDoubleLine(lbl, valTxt, 1.0, 0.85, 0.35, 1.0, 0.95, 0.70)
+				else
+					tt:AddDoubleLine(lbl, valTxt, 0.82, 0.85, 0.90, 0.96, 0.97, 0.99)
+				end
+			end
+		end
+		if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+		tt:Show()
+	end,
 }
 
 local function buildUI()
@@ -2600,7 +2684,12 @@ local function buildUI()
 			{ 0.541, 0.451, 0.251, 0.74 },
 			{ layer = "BACKGROUND", sub = 0, cornerSize = 6, noSpecular = true })
 		H.decorateObsidianWell(vendorRow, "glass_r8", 6)
-		addTip(vendorRow, "Vendor Sell Value", "Per-item NPC vendor price. Highlights red/amber whenever selling to a vendor beats your 95% AH net after the 5% AH cut.")
+		addTip(vendorRow, "Vendor Sell Value", function()
+			local cutRate = (AHSellTab._c and AHSellTab._c.getAHCutRate and AHSellTab._c.getAHCutRate(false)) or 0.05
+			local cutPct = math.floor(cutRate * 100 + 0.5)
+			local netPct = math.max(0, 100 - cutPct)
+			return string.format("Per-item NPC vendor price. Highlights red/amber whenever selling to a vendor beats your %d%% AH net after the %d%% AH cut.", netPct, cutPct)
+		end)
 		AHSellTab.sellVendorRow = vendorRow
 
 		local vendorLbl = vendorRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2726,15 +2815,13 @@ local function buildUI()
 			summaryCard:SetScript("OnEnter", function(self)
 				if not GameTooltip then return end
 				local row = AHSellTab.sellCostRow
-				local cutRate = 0.05
+				local cutRate
 				if row and row._liveChannel == "vendor" then
 					cutRate = 0
 				elseif row and row._costRef and row._costRef.meta and tonumber(row._costRef.meta.cut) ~= nil then
-					cutRate = tonumber(row._costRef.meta.cut) or 0.05
-				elseif type(ns.GetDynamicAHCut) == "function" then
-					local okCut, rawCut = pcall(ns.GetDynamicAHCut)
-					local nCut = okCut and tonumber(rawCut) or nil
-					if nCut and nCut > 0 and nCut < 0.99 then cutRate = nCut end
+					cutRate = tonumber(row._costRef.meta.cut)
+				else
+					cutRate = (AHSellTab._c and AHSellTab._c.getAHCutRate and AHSellTab._c.getAHCutRate(false)) or 0.05
 				end
 				local cutPct = math.floor(cutRate * 100 + 0.5)
 				local netPct = math.max(0, 100 - cutPct)
@@ -3541,6 +3628,13 @@ local function buildUI()
 		hSpark.bars[bi] = bar
 	end
 	hSpark._pointCount = 0
+	if hSpark.EnableMouse then hSpark:EnableMouse(true) end
+	if hSpark.SetScript then
+		hSpark:SetScript("OnEnter", H.onHistorySparkEnter)
+		hSpark:SetScript("OnLeave", function()
+			if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+		end)
+	end
 	hSpark:Hide()
 	AHSellTab.sellHistorySparkline = hSpark
 
@@ -4132,8 +4226,7 @@ local function paintStaticChrome(isLight)
 	AHSellTab.sellDurLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Duration|r")
 	AHSellTab.sellUnitLbl:SetText(palHex("hexMuted", "98989d") .. "Price / Item|r")
 	AHSellTab.sellTotalLbl:SetText(palHex("hexMuted", "98989d") .. "Total Price|r")
-	local staticCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
-	if staticCut <= 0 or staticCut >= 0.99 then staticCut = 0.05 end
+	local staticCut = AHSellTab._c.getAHCutRate(false)
 	local staticCutPct = math.floor(staticCut * 100 + 0.5)
 	local staticNetPct = math.max(0, 100 - staticCutPct)
 	if AHSellTab.sellCutLbl then
@@ -4596,22 +4689,27 @@ renderPricesList = function(of, sl, cur, isLight)
 				end
 
 				if pr.depthBar then
-					local frac = (totalDepthQty > 0) and math.max(0.03, math.min(1.0, runningDepthQty / totalDepthQty)) or 0
-					local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
-					if pr._lastDepthBarW ~= barW then
-						pr._lastDepthBarW = barW
-						pr.depthBar:SetWidth(barW)
+					if listIsComm then
+						local frac = (totalDepthQty > 0) and math.max(0.03, math.min(1.0, runningDepthQty / totalDepthQty)) or 0
+						local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
+						if pr._lastDepthBarW ~= barW then
+							pr._lastDepthBarW = barW
+							pr.depthBar:SetWidth(barW)
+						end
+						if pr._dcOwn ~= isOwn or pr._dcLight ~= isLight or pr._dcSkin ~= skinKey then
+							pr._dcOwn = isOwn
+							pr._dcLight = isLight
+							pr._dcSkin = skinKey
+							local dc = isOwn and depthOwnCol or depthBaseCol
+							pr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
+						end
+						C.setShown(pr.depthBar, true)
+						pr._depthAlpha = 0.12
+						pr._depthFrac = frac
+					else
+						C.setShown(pr.depthBar, false)
+						pr._depthFrac = nil
 					end
-					if pr._dcOwn ~= isOwn or pr._dcLight ~= isLight or pr._dcSkin ~= skinKey then
-						pr._dcOwn = isOwn
-						pr._dcLight = isLight
-						pr._dcSkin = skinKey
-						local dc = isOwn and depthOwnCol or depthBaseCol
-						pr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
-					end
-					C.setShown(pr.depthBar, true)
-					pr._depthAlpha = 0.12
-					pr._depthFrac = frac
 				end
 
 				C.setText(pr.c1, (rec.price and rec.price > 0) and formatSellCoinMoney(rec.price) or mutedDash)
@@ -4805,14 +4903,27 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	local curTxt = (t7Cur and t7Cur > 0) and formatSellCoinMoney(t7Cur)
 		or ((t24Cur and t24Cur > 0) and formatSellCoinMoney(t24Cur) or "N/A")
 	local trendStr = "Trend: insufficient"
+	local displayedTrendPct = nil
 	local t7Trend = (type(t7) == "table") and finiteNum(t7.trendPct) or nil
 	local t24Trend = (type(t24) == "table") and finiteNum(t24.trendPct) or nil
 	if t7Trend ~= nil then
+		displayedTrendPct = t7Trend
 		local arrow = (t7Trend > 0 and "+") or ""
 		trendStr = string.format("7d Trend: %s%.1f%% (%s)", arrow, t7Trend, tostring(t7.direction or ""))
 	elseif t24Trend ~= nil then
+		displayedTrendPct = t24Trend
 		local arrow = (t24Trend > 0 and "+") or ""
 		trendStr = string.format("24h Trend: %s%.1f%%", arrow, t24Trend)
+	elseif #rows >= 2 then
+		local oldestP = finiteNum(rows[#rows] and rows[#rows].price)
+		local newestP = finiteNum(rows[1] and rows[1].price)
+		if oldestP and oldestP > 0 and newestP and newestP > 0 then
+			local pct = ((newestP - oldestP) / oldestP) * 100
+			displayedTrendPct = pct
+			local arrow = (pct > 0 and "+") or ""
+			local spanTag = (rows[1] and rows[1].dayNum ~= nil) and string.format("%d/7d", math.min(7, #rows)) or string.format("%d pts", #rows)
+			trendStr = string.format("Trend (%s): %s%.1f%%", spanTag, arrow, pct)
+		end
 	end
 	local hPal = getPal()
 	local hTxtCol = (hPal and hPal.text) or (isLight and SELL_STATIC.txtL or SELL_STATIC.txtD)
@@ -4830,18 +4941,30 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	if hSpark and hSpark.bars then
 		local sparkW = (hSpark.GetWidth and hSpark:GetWidth()) or 112
 		if sparkW <= 0 then sparkW = 112 end
-		local sparkSig = hKey .. ":" .. tostring(math.floor(sparkW + 0.5)) .. ":" .. themeSig
+		local sparkSig = hKey .. ":" .. tostring(math.floor(sparkW + 0.5)) .. ":" .. themeSig .. ":" .. tostring(displayedTrendPct or "nil")
 		if hSpark._lastSparkSig ~= sparkSig then
 			hSpark._lastSparkSig = sparkSig
 			local pts = SELL_STATIC.sparkPts
+			local meta = SELL_STATIC.sparkMeta
 			local ptCount = 0
 			local maxBars = #hSpark.bars
 			local startIdx = math.min(#rows, maxBars)
 			for ri = startIdx, 1, -1 do
-				local pVal = finiteNum(rows[ri] and rows[ri].price) or 0
+				local rObj = rows[ri]
+				local pVal = finiteNum(rObj and rObj.price) or 0
 				if pVal > 0 then
 					ptCount = ptCount + 1
 					pts[ptCount] = pVal
+					local m = meta[ptCount]
+					if not m then
+						m = {}
+						meta[ptCount] = m
+					end
+					m.label = tostring((rObj and rObj.when) or ("#" .. tostring(ptCount)))
+					m.price = pVal
+					m.qty = (rObj and tonumber(rObj.qty)) or 0
+					m.day = (rObj and finiteNum(rObj.dayNum)) or nil
+					m.cx = nil
 				end
 			end
 			hSpark._pointCount = ptCount
@@ -4852,31 +4975,70 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 					if pts[pi] > maxP then maxP = pts[pi] end
 				end
 				local span = maxP - minP
+				local effSpan = math.max(span, maxP * 0.02)
+				local midP = (minP + maxP) * 0.5
 				local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or SELL_STATIC.emptyTbl
-				local upCol = pal.accentGreen or SELL_STATIC.sparkUpFb
-				local dnCol = pal.accentRed or SELL_STATIC.sparkDnFb
-				local flCol = pal.accentBlue or pal.gold or SELL_STATIC.sparkFlFb
-				local delta = pts[ptCount] - pts[1]
-				local col = (delta > 0 and upCol) or (delta < 0 and dnCol) or flCol
-				hSpark._trendDir = (delta > 0 and "up") or (delta < 0 and "down") or "flat"
+				local upCol = isLight and SELL_STATIC.sparkUpL or (pal.accentGreen or SELL_STATIC.sparkUpFb)
+				local dnCol = isLight and SELL_STATIC.sparkDnL or (pal.accentRed or SELL_STATIC.sparkDnFb)
+				local flCol = isLight and SELL_STATIC.sparkFlL or (pal.accentBlue or pal.gold or SELL_STATIC.sparkFlFb)
+				local trendSign = (displayedTrendPct ~= nil) and displayedTrendPct or (pts[ptCount] - pts[1])
+				local col = (trendSign > 0 and upCol) or (trendSign < 0 and dnCol) or flCol
+				hSpark._trendDir = (trendSign > 0 and "up") or (trendSign < 0 and "down") or "flat"
+				hSpark._minP = minP
+				hSpark._maxP = maxP
+				hSpark._pointMeta = meta
+				hSpark._tipTitle = (meta[1] and meta[1].day ~= nil) and "7d Price History" or "24h Price History"
+				hSpark._tipSummary = trendStr
 				if hSpark.baseline then
-					hSpark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.16 or 0.22)
+					hSpark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.24 or 0.22)
+				end
+				local useDaySlots = false
+				local minSlotDay = nil
+				if ptCount <= 7 then
+					local maxDay = nil
+					local allDays = true
+					for pi = 1, ptCount do
+						local d = meta[pi].day
+						if d == nil then
+							allDays = false
+							break
+						end
+						if maxDay == nil or d > maxDay then maxDay = d end
+					end
+					if allDays and maxDay ~= nil then
+						local anchorDay = (type(t7) == "table" and finiteNum(t7.curDay)) and math.floor(t7.curDay) or maxDay
+						if anchorDay < maxDay then anchorDay = maxDay end
+						minSlotDay = anchorDay - 6
+						local okSpan = true
+						for pi = 1, ptCount do
+							local d = meta[pi].day
+							if d < minSlotDay or d > anchorDay or (pi > 1 and d <= meta[pi - 1].day) then
+								okSpan = false
+								break
+							end
+						end
+						useDaySlots = okSpan
+					end
 				end
 				local gap = 2
 				local count = ptCount
-				local barW = math.max(3, math.floor((sparkW - gap * (count - 1)) / count))
-				local totalW = barW * count + gap * (count - 1)
+				local slotCount = useDaySlots and 7 or count
+				local barW = math.min(10, math.max(3, math.floor((sparkW - gap * (slotCount - 1)) / slotCount)))
+				local totalW = barW * slotCount + gap * (slotCount - 1)
 				local startX = math.max(0, sparkW - totalW)
 				for bi = 1, maxBars do
 					local bar = hSpark.bars[bi]
 					if bi <= count then
-						local norm = (span > 0) and ((pts[bi] - minP) / span) or 0.5
+						local norm = (effSpan > 0) and math.max(0, math.min(1, 0.5 + (pts[bi] - midP) / effSpan)) or 0.5
 						local bh = math.max(3, math.floor(3 + norm * 13 + 0.5))
-						local bx = startX + (bi - 1) * (barW + gap)
+						local slotIdx = useDaySlots and (meta[bi].day - minSlotDay) or (bi - 1)
+						local bx = startX + slotIdx * (barW + gap)
+						meta[bi].cx = bx + barW * 0.5
+						local bAlpha = (bi == count) and (isLight and 1.0 or 0.95) or (isLight and 0.85 or 0.70)
 						bar:ClearAllPoints()
 						bar:SetPoint("BOTTOMLEFT", hSpark, "BOTTOMLEFT", bx, 2)
 						bar:SetSize(barW, bh)
-						bar:SetColorTexture(col[1], col[2], col[3], (bi == count) and 0.95 or 0.62)
+						bar:SetColorTexture(col[1], col[2], col[3], bAlpha)
 						C.setShown(bar, true)
 					else
 						C.setShown(bar, false)
@@ -4885,6 +5047,9 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 				C.setShown(hSpark, true)
 			else
 				hSpark._trendDir = nil
+				hSpark._minP = nil
+				hSpark._maxP = nil
+				hSpark._tipSummary = nil
 				for bi = 1, maxBars do
 					C.setShown(hSpark.bars[bi], false)
 				end

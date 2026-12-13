@@ -876,7 +876,7 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     -- SaveHistoricalIntradayPoint: <=7d accepted, >7d/future refused, live entries immutable, multi-economy merge & backfilled upgrade
     local tPast5h = math.floor(now / 3600) * 3600 - 5 * 3600
     local dk5h = S.DayKey(tPast5h)
-    local hk5h = string.format('%02d', tonumber(date('%H', tPast5h)) or 0)
+    local hk5h = S.IntradayPointKey(tPast5h)
     local okIntra = S.SaveHistoricalIntradayPoint(dk5h, tPast5h, {
         [char] = { gold = 250000, items = 150000, listed = 25000, econ = econ },
     })
@@ -898,7 +898,7 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     -- Live intraday point (SaveSnapshot): refuses overwriting live char, merges missing second-economy char, and only upgrades backfilled char
     local tPast6h = tPast5h - 3600
     local dk6h = S.DayKey(tPast6h)
-    local hk6h = string.format('%02d', tonumber(date('%H', tPast6h)) or 0)
+    local hk6h = S.IntradayPointKey(tPast6h)
     local allyChar = 'Normal-Alliance-Forever-Jaina Proudmoore'
     S.SaveSnapshot(char, dk6h, { gold = 420000, items = 80000, listed = 0, econ = econ, time = tPast6h })
     check(S.SaveHistoricalIntradayPoint(dk6h, tPast6h, {
@@ -921,17 +921,21 @@ test('immutable <=7d historical intraday/daily snaps and wealthBackfill watermar
     check(pt6h.chars[char].gold == 420000 and pt6h.chars[allyChar].items == 125000,
         'mixed live+backfilled point protects live char while upgrading backfilled char')
 
-    -- Allows filling an explicitly empty chars slot
+    -- Allows filling an explicitly empty legacy %02d chars slot and migrates it to epoch-hour key
     local tPast4h = tPast5h + 3600
     local dk4h = S.DayKey(tPast4h)
-    local hk4h = string.format('%02d', tonumber(date('%H', tPast4h)) or 0)
+    local leg4h = string.format('%02d', tonumber(date('%H', tPast4h)) or 0)
+    local hk4h = S.IntradayPointKey(tPast4h)
     S.db.intradaySnaps[dk4h] = S.db.intradaySnaps[dk4h] or { points = {} }
-    S.db.intradaySnaps[dk4h].points[hk4h] = { time = tPast4h, hour = tonumber(hk4h), chars = {} }
+    S.db.intradaySnaps[dk4h].points[leg4h] = { time = tPast4h, hour = tonumber(leg4h), chars = {} }
     check(S.SaveHistoricalIntradayPoint(dk4h, tPast4h, {
         [char] = { gold = 260000, items = 140000, listed = 0, econ = econ },
     }) == true, 'SaveHistoricalIntradayPoint fills explicitly missing empty chars slot')
-    check(S.db.intradaySnaps[dk4h].points[hk4h].frozen == true and S.db.intradaySnaps[dk4h].points[hk4h].chars[char].gold == 260000,
-        'empty chars slot backfilled with frozen=true')
+    check(S.db.intradaySnaps[dk4h].points[leg4h] == nil
+        and S.db.intradaySnaps[dk4h].points[hk4h] ~= nil
+        and S.db.intradaySnaps[dk4h].points[hk4h].frozen == true
+        and S.db.intradaySnaps[dk4h].points[hk4h].chars[char].gold == 260000,
+        'empty legacy chars slot migrated to epoch-hour key with frozen=true')
 
     -- Refuses timestamps older than 7d or in the future
     local tOld8d = now - 8 * 86400
@@ -1406,5 +1410,178 @@ test('P1 performance regressions AN-022, AN-024, AN-025 CorrectBatch, AN-032',fu
     check(unpackAfter1 == 3 and unpackAfter2 == 3,
         'AN-032: ListPendingCharMerges unpacks 3 packed days once across 3 candidates and 0 times on cached repeat (got ' .. tostring(unpackAfter1) .. ', ' .. tostring(unpackAfter2) .. ')')
     check(#pend2 == #pend1, 'AN-032: cached repeat returns identical candidate count')
+end)
+
+test('Phase 3 Store regressions: AN-040, AN-042, AN-053, AN-054, AN-056', function()
+    -- AN-040-Store: CoalesceRows direction bucket, nil cogs preservation, profit/extra summing, est promotion
+    fresh()
+    local coalSales = S.CoalesceRows({
+        { time = now - 60, char = char, econ = econ, type = 'AH_SELL', itemID = 4306, qty = 2, unit = 500, total = 980, cogs = 400, profit = 550, extra = { gross = 1000, fee = 50, depositReturned = 30, rep = 10, favor = 5, relisted = 1, repriced = 2, deSrcCost = 300, allocBasis = 120, depLost = 15, eid = 'cs1' } },
+        { time = now - 30, char = char, econ = econ, type = 'AH_SELL', itemID = 4306, qty = 3, unit = 500, total = 1470, cogs = 600, profit = 825, extra = { gross = 1500, fee = 75, depositReturned = 45, estUnits = 2, rep = 20, favor = 10, relisted = 3, repriced = 4, deSrcCost = 450, allocBasis = 180, depLost = 25, eid = 'cs2' } },
+    }, 300)
+    check(#coalSales == 1, 'AN-040: two matching AH_SELL rows coalesce into 1')
+    local cs = coalSales[1]
+    check(cs.qty == 5 and cs.total == 2450 and cs.cogs == 1000 and cs.profit == 1375 and cs.fee == 125,
+        'AN-040: coalesced row sums qty, total, cogs, profit, and fee')
+    check(cs.extra.gross == 2500 and cs.extra.depositReturned == 75 and cs.extra.estUnits == 2 and cs.extra.est == 1,
+        'AN-040: coalesced row sums gross/depositReturned/estUnits and sets est=1 when estUnits>0')
+    check(cs.extra.rep == 30 and cs.extra.favor == 15 and cs.extra.relisted == 4 and cs.extra.repriced == 6 and cs.extra.deSrcCost == 750 and cs.extra.allocBasis == 300 and cs.extra.depLost == 40,
+        'AN-040: coalesced row sums all additive extra fields')
+    local coalBuys = S.CoalesceRows({
+        { time = now - 60, char = char, econ = econ, type = 'AH_BUY', itemID = 4306, qty = 1, unit = 100, total = -100, extra = { eid = 'cb1' } },
+        { time = now - 50, char = char, econ = econ, type = 'AH_BUY', itemID = 4306, qty = 2, unit = 100, total = -200, extra = { eid = 'cb2' } },
+    }, 300)
+    check(#coalBuys == 1 and coalBuys[1].cogs == nil and coalBuys[1].profit == nil,
+        'AN-040: coalesced AH_BUY keeps nil cogs and nil profit (never coerces nil to 0)')
+    local coalDir = S.CoalesceRows({
+        { time = now - 60, char = char, econ = econ, type = 'MAIL_ITEM', itemID = 4306, qty = 5, unit = 0, total = 0, extra = { direction = 'in', counterparty = 'Alt', eid = 'cd1' } },
+        { time = now - 50, char = char, econ = econ, type = 'MAIL_ITEM', itemID = 4306, qty = 5, unit = 0, total = 0, extra = { direction = 'out', counterparty = 'Alt', eid = 'cd2' } },
+    }, 300)
+    check(#coalDir == 2, 'AN-040: opposing extra.direction (in vs out) never coalesces')
+
+    -- AN-042: Live serviceGroup custody in Store.Append + CRAFT qty==0 serviceSpell guard
+    fresh()
+    add('AH_BUY', 4306, 10, -1000, now - 500) -- own 10 Silk @ 100c
+    -- Customer sends 4 Silk (mat_in), crafter crafts Robe (item 7058) consuming 4 Silk, then mails Robe (output_out)
+    S.Append({ time = now - 400, char = char, econ = econ, type = 'MAIL_ITEM', itemID = 4306, qty = 4, total = 0, where = 'Mail', extra = { serviceGroup = 'svc:live:1', serviceRole = 'mat_in', direction = 'in' } })
+    S.Append({ time = now - 350, char = char, econ = econ, type = 'CRAFT', itemID = 7058, qty = 1, total = 0, where = 'Tailoring', extra = { serviceGroup = 'svc:live:1', serviceRole = 'craft', reagents = { { 4306, 4 } } } })
+    local liveQtyAfterCraft = S.Basis(econ, 4306)
+    check(liveQtyAfterCraft == 10, 'AN-042: live service craft draws customer reagents from live custody without consuming crafter basis (got ' .. tostring(liveQtyAfterCraft) .. ')')
+    local outRow = S.Append({ time = now - 300, char = char, econ = econ, type = 'MAIL_ITEM', itemID = 7058, qty = 1, total = 0, where = 'Mail', extra = { serviceGroup = 'svc:live:1', serviceRole = 'output_out', direction = 'out' } })
+    check(outRow and outRow.cogs == 0 and S.Basis(econ, 7058) == 0 and S.Basis(econ, 4306) == 10,
+        'AN-042: live output_out reconciles serviceExpensed and custody matching replay (own silk=10, robe basis=0)')
+    -- CRAFT with qty==0, itemID>0, extra.serviceSpell must NEVER add phantom 1-unit basis
+    local svcSpellRow = S.Append({ time = now - 200, char = char, econ = econ, type = 'CRAFT', itemID = 7058, qty = 0, total = 0, where = 'Enchanting', extra = { serviceSpell = 'Enchant Chest', reagents = { { 4306, 1 } } } })
+    check(svcSpellRow ~= nil and svcSpellRow.cogs == 100 and S.Basis(econ, 7058) == 0 and S.Basis(econ, 4306) == 9,
+        'AN-042: CRAFT with qty==0 and serviceSpell consumes reagent cost without creating phantom 1-unit output basis')
+
+    -- AN-053: EnsureReplayBase reverses CRAFT reagents, DESTROY, FAVOR_SPEND, CRATE_TURNIN/FAVOR_GAIN; replay orders DE; PruneBefore _day + cache
+    fresh()
+    -- Seed raw rows then wipe DB.replayBase to exercise EnsureReplayBase backward undo + Rebuild
+    S.AddBasis(econ, 2447, 10, 1000) -- opening reagent stock (10 @ 100c)
+    S.Append({ time = now - 900, char = char, econ = econ, type = 'CRAFT', itemID = 2448, qty = 2, total = 0, where = 'Alchemy', extra = { reagents = { { 2447, 4 } } } }) -- basis 2447:6, 2448:2@200c
+    S.Append({ time = now - 800, char = char, econ = econ, type = 'DESTROY', itemID = 2448, qty = 1, total = 0, where = 'Mill', extra = { outputs = '2449:2:200' } }) -- basis 2448:1@200, 2449:2@100
+    S.Append({ time = now - 700, char = char, econ = econ, type = 'CRATE_TURNIN', itemID = 2447, qty = 1, total = 50, where = 'Crate', extra = { favor = 100 } }) -- cogs=100, favorCostSum+=50, favorGainSum+=100
+    S.Append({ time = now - 650, char = char, econ = econ, type = 'FAVOR_GAIN', itemID = 0, qty = 50, total = 0, where = 'Quest', extra = { favor = 50 } }) -- favorGainSum+=50 -> 150
+    S.Append({ time = now - 600, char = char, econ = econ, type = 'FAVOR_SPEND', itemID = 2450, qty = 1, total = -200, where = 'Vendor', extra = { favor = 100, favorCopperValue = 300 } }) -- 2450:1@500c
+    local preFavCost, preFavGain = S.db.stats.favorCostSum, S.db.stats.favorGainSum
+    local preB2447, preB2448, preB2449, preB2450 = S.Basis(econ, 2447), S.Basis(econ, 2448), S.Basis(econ, 2449), S.Basis(econ, 2450)
+    -- Simulate pre-replayBase legacy DB (remove basisEvents for opening stock so opening stock lives in DB.basis only)
+    S.db.basisEvents = {}
+    S.db.replayBase = nil
+    S.EnsureReplayBase()
+    local rbRes = S.Rebuild()
+    check(rbRes and rbRes.ok, 'AN-053: Rebuild after EnsureReplayBase succeeds cleanly')
+    check(S.db.stats.favorCostSum == preFavCost and S.db.stats.favorGainSum == preFavGain,
+        'AN-053: EnsureReplayBase reverses CRATE_TURNIN/FAVOR_GAIN without doubling favor sums (cost ' .. tostring(S.db.stats.favorCostSum) .. '/' .. tostring(preFavCost) .. ', gain ' .. tostring(S.db.stats.favorGainSum) .. '/' .. tostring(preFavGain) .. ')')
+    check(S.Basis(econ, 2447) == preB2447 and S.Basis(econ, 2448) == preB2448 and S.Basis(econ, 2449) == preB2449 and S.Basis(econ, 2450) == preB2450,
+        'AN-053: EnsureReplayBase accurately reverses CRAFT reagents, DESTROY outputs, and FAVOR_SPEND basis')
+
+    -- AN-053(b): replay() orders DISENCHANT_BROKEN ahead of DISENCHANT_RECEIVE even if RECEIVE timestamp is earlier
+    fresh()
+    add('AH_BUY', 9001, 1, -1000, now - 500)
+    S.Append({ time = now - 300, char = char, econ = econ, type = 'DISENCHANT_RECEIVE', itemID = 10940, qty = 2, unit = 0, total = 0, where = 'DE', extra = { deGroup = 'dg_ooo', srcItemID = 9001, allocBasis = 0, marketValue = 500, costCarryover = true } })
+    S.Append({ time = now - 290, char = char, econ = econ, type = 'DISENCHANT_BROKEN', itemID = 9001, qty = 1, unit = 0, total = 0, where = 'DE', extra = { deGroup = 'dg_ooo' } })
+    local deRes = S.Rebuild()
+    check(deRes and deRes.ok, 'AN-053: out-of-order DE rebuild succeeds')
+    local dq, davg = S.Basis(econ, 10940)
+    check(dq == 2 and davg == 500, 'AN-053: DISENCHANT_BROKEN executes before DISENCHANT_RECEIVE in same deGroup (qty=2, avg=500, got ' .. tostring(dq) .. '@' .. tostring(davg) .. ')')
+
+    -- AN-053(c): PruneBefore respects stored _day bucket key (TZ/DST shift) and clears unpackedCache
+    fresh()
+    local dShiftOld = '2026-03-01'
+    local dShiftCut = '2026-03-02'
+    -- Store row under 2026-03-01 even though row.time maps to a later day in current TZ
+    S.db.days[dShiftOld] = { s = S.PackRows({
+        { time = now - 3600, char = char, econ = econ, type = 'AH_BUY', itemID = 9991, qty = 3, unit = 100, total = -300, where = 'AH', extra = { eid = 'tz1' } },
+    }) }
+    S.db.days[dShiftCut] = { r = {} }
+    S.SelectRows({ from = dShiftOld, to = dShiftCut }) -- warm unpackedCache for dShiftOld
+    local prRes = S.PruneBefore(dShiftCut)
+    check(prRes and prRes.ok and S.db.days[dShiftOld] == nil, 'AN-053: PruneBefore deletes stored bucket < cutoff')
+    local bShiftQty = S.Basis(econ, 9991)
+    local rbShift = S.Rebuild()
+    check(rbShift and rbShift.ok and S.Basis(econ, 9991) == 3,
+        'AN-053: PruneBefore checkpointed row by stored _day bucket so Rebuild preserves basis=3 (got ' .. tostring(S.Basis(econ, 9991)) .. ', pre=' .. tostring(bShiftQty) .. ')')
+
+    -- AN-054: DB.ret 14d TTL, CloseUnits validation & no-match guard, itemMeta 0c guard, EstimateBytes 16 tables + PackDay cache bust, SelectRows DST-safe
+    fresh()
+    S.db.ret[char] = { [4306] = { { qty = 5, at = now - 15 * 86400, reason = 'expire' } } }
+    local relOld, repOld = S.PostLot(char, econ, 4306, 5, 200, 10, now)
+    check(relOld == 0 and repOld == 0 and S.db.ret[char][4306] == nil,
+        'AN-054: DB.ret entries older than 14d are pruned on PostLot and empty item pool removed')
+    local verBeforeBadClose = S.version
+    local mBad1, mBad2, mBad3 = S.CloseUnits(char, 4306, nil, 'sell', now)
+    local mBadInf = S.CloseUnits(char, 4306, math.huge, 'cancel', now)
+    local mNoMatch = S.CloseUnits(char, 99999, 2, 'sell', now)
+    check(mBad1 == 0 and mBad2 == 0 and mBad3 == 0 and mBadInf == 0 and mNoMatch == 0 and S.version == verBeforeBadClose,
+        'AN-054: CloseUnits rejects nil/inf qty and does not bump version or UpdateTodayListedSnap on matched==0')
+    S.Append({ time = now - 100, char = char, econ = econ, type = 'TRADE_SELL', itemID = 4306, qty = 1, unit = 0, total = 0, where = 'Trade' })
+    S.Append({ time = now - 90, char = char, econ = econ, type = 'TRADE_SELL', itemID = 4306, qty = 1, unit = 500, total = 500, where = 'Trade', extra = { gross = 500 } })
+    local meta4306 = S.db.itemStats[econ] and S.db.itemStats[econ][4306]
+    check(meta4306 and meta4306.minSell == 500 and meta4306.maxSell == 500,
+        'AN-054: itemMeta skips 0c free trades for minSell/maxSell')
+    local bEmpty = S.EstimateBytes()
+    S.db.inventory = { [char] = { bags = { [4306] = 20, [2447] = 10 }, bank = { [4306] = 5 } } }
+    S.db.guildInventory = { ['GuildA'] = { econ = econ, tabItems = { [4306] = 10 } } }
+    S.db.ownedAuctions = { [char] = { active = { [4306] = 5 }, updatedAt = now } }
+    S.db.inTransitMail = { { toChar = char, items = { [4306] = 3 } } }
+    S.db.craftYieldStats = { [1234] = { rolls = { [1] = 2, [2] = 3 } } }
+    S.db.stats.importedOrigins['origin_a'] = 1
+    S.version = S.version + 1
+    local bWithExtra = S.EstimateBytes()
+    check(bWithExtra > bEmpty + 400, 'AN-054: EstimateBytes counts inventory/guild/ownedAuctions/inTransitMail/craftYieldStats/importedOrigins')
+    local todayKey = S.DayKey(now)
+    S.PackDay(todayKey)
+    check(S._bytesCacheVer == nil, 'AN-054: PackDay clears _bytesCacheVer')
+    local sel7d = S.SelectRows({ period = '7d' })
+    check(type(sel7d) == 'table' and #sel7d >= 2, 'AN-054: SelectRows civil-day 7d query returns rows cleanly')
+
+    -- AN-056-StoreCap: UpdateTodayListedSnap intraday sync, >52h lot filter, DST repeated hour non-collision, alt preservation, 7-day parity
+    fresh()
+    local tCur = math.floor(now / 3600) * 3600 + 600
+    local origNow = _G.time
+    _G.time = function() return tCur end
+    local dkCur = S.DayKey(tCur)
+    local ekCur = S.IntradayPointKey(tCur)
+    local otherChar = 'Normal-Alliance-Forever-Jaina'
+    S.SaveSnapshot(char, dkCur, { gold = 100000, items = 50000, listed = 0, econ = econ, time = tCur })
+    -- Add second-economy char into same intraday point, then re-save char -> must preserve otherChar!
+    S.SaveHistoricalIntradayPoint(dkCur, tCur, { [otherChar] = { gold = 75000, items = 25000, listed = 0, econ = 'Normal-Alliance' } }, { now = tCur })
+    S.SaveSnapshot(char, dkCur, { gold = 110000, items = 50000, listed = 0, econ = econ, time = tCur })
+    local ptCur = S.FindIntradayPoint(S.db.intradaySnaps[dkCur], tCur)
+    check(ptCur and ptCur.chars[otherChar] and ptCur.chars[otherChar].gold == 75000 and ptCur.chars[otherChar].backfilled == true,
+        'AN-056: SaveSnapshot preserves existing chars (incl. backfilled second-economy chars) in same intraday point')
+    -- Post fresh lot + expired >52h lot; UpdateTodayListedSnap must sync intraday listed and exclude >52h lot
+    S.PostLot(char, econ, 4306, 2, 1000, 10, tCur - 60 * 3600) -- >52h expired
+    S.PostLot(char, econ, 4306, 3, 2000, 10, tCur - 60) -- fresh: 6000c
+    local sumQty, sumMin = S.GetEconListedSummary(econ, 4306)
+    check(sumQty == 3 and sumMin == 2000, 'AN-056: GetEconListedSummary excludes >52h expired lots')
+    check(S.db.snaps[char][dkCur].listed == 6000 and ptCur.chars[char].listed == 6000,
+        'AN-056: UpdateTodayListedSnap filters >52h lots and syncs active intraday point listed (got snap=' .. tostring(S.db.snaps[char][dkCur].listed) .. ', intra=' .. tostring(ptCur.chars[char].listed) .. ')')
+    -- DST repeated hour simulation: two epoch hours producing same local %H both survive in intradaySnaps
+    local tDst1 = tCur - 3 * 3600
+    local tDst2 = tDst1 + 3600
+    local origDate = _G.date
+    _G.date = function(fmt, t)
+        if fmt == '%H' and (t == math.floor(tDst1 / 3600) * 3600 or t == math.floor(tDst2 / 3600) * 3600 or t == tDst1 or t == tDst2) then
+            return '01'
+        end
+        return origDate(fmt, t)
+    end
+    S.SaveHistoricalIntradayPoint(dkCur, tDst1, { [char] = { gold = 1000, items = 0, listed = 0, econ = econ } }, { now = tCur })
+    S.SaveHistoricalIntradayPoint(dkCur, tDst2, { [char] = { gold = 2000, items = 0, listed = 0, econ = econ } }, { now = tCur })
+    _G.date = origDate
+    local pDst1 = S.FindIntradayPoint(S.db.intradaySnaps[dkCur], tDst1)
+    local pDst2 = S.FindIntradayPoint(S.db.intradaySnaps[dkCur], tDst2)
+    check(pDst1 and pDst2 and pDst1 ~= pDst2 and pDst1.chars[char].gold == 1000 and pDst2.chars[char].gold == 2000,
+        'AN-056: DST fall-back repeated hour stores both epoch-hour points without overwriting')
+    -- 7-day calendar parity: today-7 (8th calendar day) rejected by SaveHistoricalIntradayPoint
+    local curDayNum = S.DayKeyToDayNum(dkCur)
+    local dk7Ago = S.DayNumToDayKey(curDayNum - 7)
+    local t7Ago = tCur - 7 * 86400 + 60
+    check(S.SaveHistoricalIntradayPoint(dk7Ago, t7Ago, { [char] = { gold = 500, items = 0, listed = 0, econ = econ } }, { now = tCur }) == false,
+        'AN-056: SaveHistoricalIntradayPoint rejects 8th calendar day (today-7) matching 7-day SaveSnapshot pruning')
+    _G.time = origNow
 end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

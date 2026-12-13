@@ -415,7 +415,9 @@ local function identity(value)
     if name then name = name:match("^%s*(.-)%s*$") end
     if not name or name == "" or unknown(name) or not realm or realm == "" then return nil end
     if name:find("[%p%d]") or name:find("%s%s") then return nil end
-    return name:lower() .. "-" .. realm:gsub("%s", ""):lower()
+    local normRealm = realm:gsub("[%s%-']", ""):lower()
+    if normRealm == "" then return nil end
+    return name:lower() .. "-" .. normRealm
 end
 
 function SellerStats.Begin(key, economy)

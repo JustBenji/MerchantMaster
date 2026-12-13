@@ -2143,22 +2143,22 @@ do
 			.. tostring(pTight.totalSpend) .. " stop=" .. tostring(pTight.byKey[r2.key] and pTight.byKey[r2.key].stopReason) .. ")")
 
 	-- Budget-vs-supply precedence (tests wasBudgetBlocked on dirty dependent below heap[1]):
-	-- MAT_X lots: 1@100c, 2@101c; MAT_Y lot: 1@150c; budget = 660c.
-	-- Step 1: C_MID (1*MAT_X + 200v = 300c, eff 2.50) crafts 1x -> remBudget=360, MAT_X=2@101.
-	--         C_MID eff drops to 2.4653 (cost 301c); C_LOW eff is 2.4703 (cost 202c).
-	-- Step 2: C_TOP (1*MAT_Y = 150c, eff 2.4933) crafts 1x -> remBudget=210 (C_MID is now budget-blocked at 301>210, still below C_LOW in heap).
-	-- Step 3: C_LOW (2*MAT_X@101 = 202c, eff 2.4703) crafts 1x -> drains MAT_X to 0, remBudget=8.
+	-- MAT_X lots: 3@100c, 3@105c; MAT_Y lot: 1@150c; MAT_Z lot: 1@5c; budget = 660c.
+	-- Step 1: C_MID (3*MAT_X = 300c, profit 750, eff 2.5000) crafts 1x -> remBudget=360, MAT_X=3@105.
+	--         C_MID eff drops to 735/315 = 2.3333 (cost 315c); C_LOW eff is 495/210 = 2.3571 (cost 210c).
+	-- Step 2: C_TOP (1*MAT_Y = 150c, eff 2.4933) crafts 1x -> remBudget=210 (C_MID is now budget-blocked at 315>210, still below C_LOW in heap).
+	-- Step 3: C_LOW (1*MAT_X@105 + 100v + 1*MAT_Z@5 = 210c, eff 2.3571) crafts 1x -> drains MAT_X to 2 (<3 for C_MID) and MAT_Z to 0, remBudget=0.
 	--         C_MID MUST retain stopReason=='budget' (not 'supply'), matching the linear scan!
-	local MAT_BPX, MAT_BPY, MAT_BPV = 998904, 998905, 998906
-	setAHItem(MAT_BPX, 100, 101, 3, { { price = 100, qty = 1 }, { price = 101, qty = 2 } })
+	local MAT_BPX, MAT_BPY, MAT_BPV, MAT_BPZ = 998904, 998905, 998906, 998907
+	setAHItem(MAT_BPX, 100, 105, 6, { { price = 100, qty = 3 }, { price = 105, qty = 3 } })
 	setAHItem(MAT_BPY, 150, 150, 1, { { price = 150, qty = 1 } })
+	setAHItem(MAT_BPZ, 5, 5, 1, { { price = 5, qty = 1 } })
 	ns.InvalidatePriceCache()
 	local rBPMid = {
 		key = "bp_mid", name = "BP Mid", prof = "blacksmithing",
-		avgVendor = 550, minVendor = 550, maxVendor = 550, craftCost = 300, avgProfit = 250,
+		avgVendor = 1050, minVendor = 1050, maxVendor = 1050, craftCost = 300, avgProfit = 750,
 		leafReagents = {
-			[MAT_BPX] = { itemID = MAT_BPX, name = "BPX", qty = 1, unitCost = 100, isVendor = false },
-			[MAT_BPV] = { itemID = MAT_BPV, name = "BPV", qty = 1, unitCost = 200, isVendor = true },
+			[MAT_BPX] = { itemID = MAT_BPX, name = "BPX", qty = 3, unitCost = 100, isVendor = false },
 		},
 	}
 	local rBPTop = {
@@ -2170,9 +2170,11 @@ do
 	}
 	local rBPLow = {
 		key = "bp_low", name = "BP Low", prof = "blacksmithing",
-		avgVendor = 701, minVendor = 701, maxVendor = 701, craftCost = 201, avgProfit = 500,
+		avgVendor = 705, minVendor = 705, maxVendor = 705, craftCost = 205, avgProfit = 500,
 		leafReagents = {
-			[MAT_BPX] = { itemID = MAT_BPX, name = "BPX", qty = 2, unitCost = 100, isVendor = false },
+			[MAT_BPX] = { itemID = MAT_BPX, name = "BPX", qty = 1, unitCost = 100, isVendor = false },
+			[MAT_BPV] = { itemID = MAT_BPV, name = "BPV", qty = 1, unitCost = 100, isVendor = true },
+			[MAT_BPZ] = { itemID = MAT_BPZ, name = "BPZ", qty = 1, unitCost = 5, isVendor = false },
 		},
 	}
 	local pBP = VC.OptimizePortfolio({ rBPMid, rBPTop, rBPLow }, { topN = "all", budgetCopper = 660, econKey = econKey })

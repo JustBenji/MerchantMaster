@@ -3381,6 +3381,238 @@ do
 	SE.ClearGapDeals()
 end
 
+-------------------------------------------------------------------------------
+-- 20. Phase 3 AH-038-Sniper & AH-039 Regressions
+-------------------------------------------------------------------------------
+do
+	-- AH-038: Neutral AH 15% cut & hasSalvagerBonus==false fallback guard in SniperEngine
+	local origDynCut = ns.GetDynamicAHCut
+	local origGetDE = ns.GetItemDEBreakdown
+	local origFastDE = ns.GetFastDEExpectedValue
+	local origDefaultDE = ns._defaultGetItemDEBreakdown
+	local origIsDE = ns.IsItemDisenchantable
+	local origHasObs = ns.HasDEObservations
+	local savedCutArgs = {}
+
+	ns.GetDynamicAHCut = function(econ)
+		if econ == "Forever-Neutral" then return 0.15 end
+		return 0.05
+	end
+	ns.IsItemDisenchantable = function(id)
+		return true, nil, { classID = 4, quality = 3, ilvl = 55 }
+	end
+	ns.HasDEObservations = function() return false end
+	ns.GetFastDEExpectedValue = function(cid, q, ilvl, useAS, applyCut, econ, cutRate)
+		savedCutArgs.fastEcon = econ
+		savedCutArgs.fastCut = cutRate
+		local gross = 10000
+		local c = cutRate or 0.05
+		return applyCut and math.floor(gross * (1 - c) + 0.5) or gross, false
+	end
+	local customDE = function(id, link, applyCut, hint, econ, cutRate)
+		savedCutArgs.bdEcon = econ
+		savedCutArgs.bdCut = cutRate
+		local gross = 10000
+		local c = cutRate or 0.05
+		return {
+			itemID = id, quality = 3, ilvl = 55, className = "Armor",
+			grossCopper = gross,
+			netCopper = math.floor(gross * (1 - c) + 0.5),
+			asGrossCopper = nil,
+			asNetCopper = nil,
+			hasSalvagerBonus = false,
+			ahCutRate = c,
+			primarySummary = "100% Large Brilliant Shard",
+			outcomes = {},
+		}
+	end
+	ns._defaultGetItemDEBreakdown = customDE
+	ns.GetItemDEBreakdown = customDE
+
+	mockItemInfo[58001] = { "Neutral DE Ring", "|cff0070dd|Hitem:58001|h[Neutral DE Ring]|h|r", 3, 5000, 1 }
+	mockItemInstant[58001] = { "INVTYPE_FINGER", 4 }
+	SE.ClearDEDeals()
+	SE.SetOption("deApplyAHCut", true)
+	SE.SetOption("deUseArcaneSalvager", true)
+	SE.SetOption("deMinProfitCopper", 100)
+	-- Price = 9000: profitable under 5% cut (net 9500), UNPROFITABLE under 15% Neutral cut (net 8500)!
+	SE.IngestBrowseBatch({
+		{ itemID = 58001, itemKey = { itemID = 58001, itemLevel = 55 }, minPrice = 9000, totalQuantity = 1, quality = 3, isCommodity = false },
+	}, "Forever-Neutral")
+	check(#SE.deDeals == 0 and savedCutArgs.fastEcon == "Forever-Neutral" and near(savedCutArgs.fastCut, 0.15),
+		"AH-038: Neutral AH 15% cut rejects DE item at 9000c (net 8500c) and forwards econ/cutRate to GetFastDEExpectedValue")
+
+	-- Price = 8000: profitable under 15% Neutral cut (net 8500c), and hasSalvagerBonus==false must NOT multiply by 1.20!
+	SE.IngestBrowseBatch({
+		{ itemID = 58001, itemKey = { itemID = 58001, itemLevel = 55 }, minPrice = 8000, totalQuantity = 1, quality = 3, isCommodity = false },
+	}, "Forever-Neutral")
+	check(#SE.deDeals == 1 and SE.deDeals[1].deValue == 8500 and SE.deDeals[1].deAsNet == 8500 and SE.deDeals[1].deAsGross == 10000
+		and near(SE.deDeals[1].ahCutRate, 0.15) and savedCutArgs.bdEcon == "Forever-Neutral" and near(savedCutArgs.bdCut, 0.15),
+		"AH-038: Neutral DE uses 15% cut (net=8500) and hasSalvagerBonus==false skips 1.20x fallback (got deValue=" .. tostring(SE.deDeals[1] and SE.deDeals[1].deValue) .. ", deAsNet=" .. tostring(SE.deDeals[1] and SE.deDeals[1].deAsNet) .. ")")
+
+	ns.GetDynamicAHCut = origDynCut
+	ns.GetItemDEBreakdown = origGetDE
+	ns._defaultGetItemDEBreakdown = origDefaultDE
+	ns.GetFastDEExpectedValue = origFastDE
+	ns.IsItemDisenchantable = origIsDE
+	ns.HasDEObservations = origHasObs
+	SE.ClearDEDeals()
+	SE.SetOption("deUseArcaneSalvager", false)
+
+	-- AH-039a1: applyVendorCommodityTiers stops at unitPrice > vendorSell - minProfit
+	SE.OnEvent("AUCTION_HOUSE_SHOW")
+	SE.SetOption("vendorMinProfitCopper", 500)
+	SE.SetOption("vendorMaxQty", 0)
+	SE.SetOption("vendorMaxSpendCopper", 0)
+	mockItemInfo[58002] = { "Vendor Herb 58002", "|cffffffff|Hitem:58002|h[Vendor Herb 58002]|h|r", 1, 2000, 20 }
+	local vCommDeal = { idKey = "vendor:58002", kind = "commodity", mode = "vendor", itemID = 58002, isCommodity = true, vendorSell = 2000, status = "unverified" }
+	mockCommoditySearchResults[58002] = {
+		{ unitPrice = 1000, quantity = 5, numOwnerItems = 0 },  -- profit 1000/u >= 500 -> TAKE
+		{ unitPrice = 1800, quantity = 10, numOwnerItems = 0 }, -- profit 200/u < 500 -> STOP!
+	}
+	SE.StartVendorCheck(vCommDeal)
+	SE.OnEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 58002)
+	check(vCommDeal.status == "ready_to_buy" and vCommDeal.buyQty == 5 and vCommDeal.totalCost == 5000 and vCommDeal.profitPerUnit == 1000,
+		"AH-039a1: applyVendorCommodityTiers stops before tiers with profitPerUnit < vendorMinProfitCopper (got qty=" .. tostring(vCommDeal.buyQty) .. ")")
+
+	-- AH-039a3: StartCommodityBuy & handleCommodityPriceUpdated enforce total <= (vSell - vMinP) * qty
+	ahCalls = {}
+	SE.SetOption("tolerancePct", 50)
+	local okVStart = SE.StartCommodityBuy(vCommDeal)
+	check(okVStart == true, "AH-039a3: Started vendor commodity buy")
+	-- vSell=2000, vMinP=500, qty=5 => ceiling = 1500 * 5 = 7500; quote at 7600 (still < 10000 vendor proceeds) must abort!
+	SE.OnEvent("COMMODITY_PRICE_UPDATED", 1520, 7600)
+	check(SE.GetPurchaseState() == nil and ahCalls[#ahCalls] and ahCalls[#ahCalls].fn == "CancelCommoditiesPurchase",
+		"AH-039a3: Vendor commodity quote above (vSell - vMinP) * qty ceiling aborts cleanly")
+	SE.SetOption("tolerancePct", 5)
+
+	-- AH-039a2: applyVendorItemRows checks profitPerUnit >= minProfit AND builds sorted multi-lot buyQueue
+	mockItemInfo[58003] = { "Vendor Stack 58003", "|cffffffff|Hitem:58003|h[Vendor Stack 58003]|h|r", 1, 2000, 5 }
+	mockItemInfo[mockItemInfo[58003][2]] = mockItemInfo[58003]
+	local vItemDeal = { idKey = "vendor:58003", kind = "item", mode = "vendor", itemID = 58003, isCommodity = false, vendorSell = 2000, status = "unverified" }
+	mockItemSearchResults[58003] = {
+		-- Lot 1: 5x @ 9000c (unit 1800c, profit 200c/u < minProfit 500c, even though totalProfit 1000c >= 500c!) -> REJECT!
+		{ auctionID = 88101, buyoutAmount = 9000, quantity = 5, itemLink = mockItemInfo[58003][2] },
+		-- Lot 2: 2x @ 2600c (unit 1300c, profit 700c/u >= 500c) -> KEEP (#2)
+		{ auctionID = 88102, buyoutAmount = 2600, quantity = 2, itemLink = mockItemInfo[58003][2] },
+		-- Lot 3: 1x @ 1000c (unit 1000c, profit 1000c/u >= 500c) -> KEEP (#1 best profitPerUnit)
+		{ auctionID = 88103, buyoutAmount = 1000, quantity = 1, itemLink = mockItemInfo[58003][2] },
+	}
+	SE.StartVendorCheck(vItemDeal)
+	SE.OnEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 58003 })
+	check(vItemDeal.status == "ready_to_buy" and type(vItemDeal.buyQueue) == "table" and #vItemDeal.buyQueue == 2
+		and vItemDeal.buyQueue[1].auctionID == 88103 and vItemDeal.buyQueue[2].auctionID == 88102
+		and vItemDeal.auctionID == 88103 and vItemDeal.buyQty == 3 and vItemDeal.totalProfit == 2400,
+		"AH-039a2: applyVendorItemRows enforces profitPerUnit >= minProfit and builds sorted multi-lot buyQueue")
+	-- Buying lot #1 advances vendor item buyQueue to lot #2!
+	ahCalls = {}
+	check(SE.ExecuteVendorBuy(vItemDeal) == true and ahCalls[1].auctionID == 88103, "AH-039a2: Buy vendor lot #1 (88103)")
+	SE.OnEvent("AUCTION_HOUSE_PURCHASE_COMPLETED", 88103)
+	check(vItemDeal.status == "ready_to_buy" and #vItemDeal.buyQueue == 1 and vItemDeal.auctionID == 88102,
+		"AH-039a2: Vendor item purchase #1 advances buyQueue to lot #2 (88102)")
+	-- Sniping lot #2 empties queue cleanly
+	check(SE.ExecuteVendorBuy(vItemDeal) == true and ahCalls[2].auctionID == 88102, "AH-039a2: Buy vendor lot #2 (88102)")
+	SE.OnEvent("UI_ERROR_MESSAGE", 1, "That auction is no longer available.")
+	check(vItemDeal.status == "unavailable" and SE.GetPurchaseState() == nil,
+		"AH-039a2: Sniping last vendor queue lot marks deal unavailable")
+	SE.SetOption("vendorMinProfitCopper", 0)
+
+	-- AH-039b1: Gap commodity quote slippage aborts when netProfit <= 0 or < minProfitCopper, and recomputes p.estProfit on accept
+	SE.SetOption("tolerancePct", 20)
+	SE.SetOption("minProfitCopper", 5000)
+	local slipDeal = {
+		idKey = "gap:58004", kind = "commodity", mode = "gap", itemID = 58004,
+		itemName = "Slippage Herb", buyQty = 10, totalCost = 80000, relistPrice = 10000,
+		ahCutRate = 0.05, netProfit = 15000, status = "ready",
+	}
+	-- Gross = 100000, after 5% cut = 95000. At quoted total = 92000 (within 20% tol 96000), netProfit = 3000 < minProfit 5000 -> ABORT!
+	ahCalls = {}
+	check(SE.StartCommodityBuy(slipDeal) == true, "AH-039b1: Started Gap commodity buy")
+	SE.OnEvent("COMMODITY_PRICE_UPDATED", 9200, 92000)
+	check(SE.GetPurchaseState() == nil and ahCalls[#ahCalls].fn == "CancelCommoditiesPurchase",
+		"AH-039b1: Gap commodity quote eroding netProfit below minProfitCopper aborts even within tolerancePct")
+	-- At quoted total = 86000, netProfit = 95000 - 86000 = 9000 (>= 5000) -> ACCEPTED with live p.estProfit = 9000 (not stale 15000)!
+	local prevEstProfit = SE.GetSessionStats().estProfit
+	slipDeal.status = "ready"
+	check(SE.StartCommodityBuy(slipDeal) == true, "AH-039b1: Started 2nd Gap commodity buy")
+	SE.OnEvent("COMMODITY_PRICE_UPDATED", 8600, 86000)
+	local psLive = SE.GetPurchaseState()
+	check(psLive ~= nil and psLive.state == "awaiting_confirm" and psLive.estProfit == 9000,
+		"AH-039b1: Gap commodity quote updates p.estProfit from verifiedTotalPrice (expected 9000, got " .. tostring(psLive and psLive.estProfit) .. ")")
+	SE.ConfirmCommodityBuy(slipDeal)
+	SE.OnEvent("COMMODITY_PURCHASE_SUCCEEDED")
+	check(SE.GetSessionStats().estProfit == prevEstProfit + 9000,
+		"AH-039b1: Session estProfit logs recomputed post-quote profit (9000), not stale pre-quote (15000)")
+	SE.SetOption("tolerancePct", 5)
+
+	-- AH-039b2: StartItemGapBuy & handleSniperUIError reject netProfit <= 0 Tier 2 lots AND enforce LIVE_CHECK_TTL on foundAt
+	local lossyTier2Deal = {
+		idKey = "gap:58005", kind = "item", mode = "gap", itemID = 58005,
+		itemName = "Lossy Tier2 Sword", relistPrice = 100000, ahCutRate = 0.05,
+		netProfit = 40000, status = "ready", foundAt = mockNow,
+		buyQueue = {
+			{ auctionID = 88201, buyoutAmount = 50000, quantity = 1 },  -- profit +45000
+			{ auctionID = 88202, buyoutAmount = 100000, quantity = 1 }, -- profit -5000 (LOSS!)
+		},
+	}
+	ahCalls = {}
+	check(SE.StartItemGapBuy(lossyTier2Deal) == true and ahCalls[1].auctionID == 88201, "AH-039b2: Started lot #1 (88201)")
+	SE.OnEvent("UI_ERROR_MESSAGE", 1, "That auction is no longer available.")
+	check(lossyTier2Deal.status == "unavailable" and lossyTier2Deal.needsLiveScan == true and lossyTier2Deal.buyQueue == nil,
+		"AH-039b2: handleSniperUIError rejects money-losing post-snipe Tier 2 lot instead of keeping ready")
+	-- Direct StartItemGapBuy on money-losing head lot -> rejected ("unprofitable")
+	local directLossDeal = {
+		idKey = "gap:58006", kind = "item", mode = "gap", itemID = 58006,
+		itemName = "Direct Loss Blade", relistPrice = 100000, ahCutRate = 0.05,
+		netProfit = -5000, status = "ready", foundAt = mockNow,
+		buyQueue = { { auctionID = 88203, buyoutAmount = 100000, quantity = 1 } },
+	}
+	local okLoss, errLoss = SE.StartItemGapBuy(directLossDeal)
+	check(okLoss == false and errLoss == "unprofitable" and directLossDeal.status == "not_profitable",
+		"AH-039b2: StartItemGapBuy refuses money-losing lot (netProfit <= 0 / estProfit <= 0)")
+	-- Stale foundAt past LIVE_CHECK_TTL (60s) -> rejected ("expired")
+	local staleGapDeal = {
+		idKey = "gap:58007", kind = "item", mode = "gap", itemID = 58007,
+		itemName = "Stale Gap Blade", relistPrice = 100000, ahCutRate = 0.05,
+		netProfit = 40000, status = "ready", foundAt = mockNow - (SE.LIVE_CHECK_TTL + 5),
+		buyQueue = { { auctionID = 88204, buyoutAmount = 50000, quantity = 1 } },
+	}
+	local okStale, errStale = SE.StartItemGapBuy(staleGapDeal)
+	check(okStale == false and errStale == "expired" and staleGapDeal.needsLiveScan == true and staleGapDeal.buyQueue == nil,
+		"AH-039b2: StartItemGapBuy enforces LIVE_CHECK_TTL on deal.foundAt")
+
+	-- AH-039b3: BuildGapShortlist floating-point effCeilingRatio does not prematurely prune at 1/(1+0.35)=74.074%
+	-- With minGapPct=35, old floor(100/1.35)=74% pruned minPrice=7405 vs refPrice=10000; float 0.74074*10000=7407 keeps it!
+	local origBrowseCache39 = SE.browseCache
+	local origDemand39 = SE.GetItemDemand
+	local origRef39 = SE.GetReferencePrice
+	SE.browseCache = {
+		[58008] = { itemID = 58008, economy = "Forever-EU", minPrice = 7405, totalQuantity = 50, isCommodity = true, updatedAt = mockNow },
+	}
+	SE.GetItemDemand = function(id)
+		if id == 58008 then return 100, 0.5, "mock" end
+		return origDemand39(id)
+	end
+	SE.GetReferencePrice = function(id)
+		if id == 58008 then return 10000, "mock" end
+		return origRef39(id)
+	end
+	local fpShort = SE.BuildGapShortlist({
+		econ = "Forever-EU", browseOnly = true, forceRedrill = true,
+		buyCeilingPct = 90, minGapPct = 35, minRoiPct = 10, minDailySales = 1, minQty = 1, minProfitCopper = 100,
+	})
+	local found58008 = false
+	for _, entry in ipairs(fpShort) do
+		if entry.itemID == 58008 then found58008 = true end
+	end
+	check(found58008 == true, "AH-039b3: BuildGapShortlist floating-point effCeilingRatio keeps valid 74.05% deal at minGapPct=35 (not pruned by 74% floor)")
+	SE.browseCache = origBrowseCache39
+	SE.GetItemDemand = origDemand39
+	SE.GetReferencePrice = origRef39
+	SE.ClearVendorDeals()
+	SE.ClearGapDeals()
+end
+
 check(ledgerAppendCalls == 0, "Analytics.Store.Append still called 0 times across all regression & All-Items paths")
 
 print("PASS: test_sniper (" .. assertions .. " assertions)")

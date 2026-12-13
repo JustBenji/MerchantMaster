@@ -392,7 +392,7 @@ do (function()
 	I(2996, "Bolt of Linen Cloth", 40, 160, nil, nil, true, 7)
 	I(2997, "Bolt of Woolen Cloth", 100, 400, nil, nil, true, 7)
 	I(3013, "Scroll of Protection", 25, 100, nil, nil, true, 0)
-	I(3030, "Razor Arrow", 0, 1, 2, nil, true, 6)
+	I(3030, "Razor Arrow", 0, 2, 2, nil, true, 6)
 	I(3172, "Boar Intestines", 18, 75, nil, nil, true, 7)
 	I(3173, "Bear Meat", 15, 60, nil, nil, true, 7)
 	I(3174, "Spider Ichor", 16, 65, nil, nil, true, 7)
@@ -1455,7 +1455,7 @@ do (function()
 	I(11614, "Plans: Dark Iron Mail", 3000, 12000, nil, true, true, 9)
 	I(11615, "Plans: Dark Iron Shoulders", 3000, 12000, nil, true, true, 9)
 	I(11754, "Black Diamond", 0, 0, nil, nil, true, 12)
-	I(11811, "Smoking Heart of the Mountain", nil, nil, nil, nil, nil, 4)
+	I(11811, "Smoking Heart of the Mountain", nil, nil, nil, true, nil, 4)
 	I(11813, "Formula: Smoking Heart of the Mountain", 3000, 12000, nil, nil, true, 9)
 	I(11825, "Pet Bombling", 2500, nil, nil, nil, nil, 0)
 	I(11826, "Lil' Smoky", 2500, nil, nil, nil, nil, 0)
@@ -5248,7 +5248,7 @@ do (function()
 	R({idx=312,pk="tailoring",mpIdx=270,bySp=true,s=1257479,i=254107,ri=254108,n="Gilded Sandals",rn="Pattern: Gilded Sandals",skill=235,rep=6,fav=90,source="camp",acq="camp",bop=true,r={{14048,6},{8343,4},{249430,6},{249409,4},{3577,6},{249427,4}},mpRbuy=5875,vA="Mivin Shadowweave",vH="Jim'bek",vAll="Mivin Shadowweave [A], Jim'bek [H]",vn=false,y=250,g=265,gr=280,elv=50,eff="Equip: Increases healing done by up to 31 and damage done by up to 11 for all magical spells and effects.",campOrd=97,ct=60000,sf=2250})
 	R({idx=313,pk="tailoring",mpIdx=274,bySp=true,s=1257483,i=254115,ri=254116,n="Golden Sandals",rn="Pattern: Golden Sandals",skill=235,rep=6,fav=90,source="camp",acq="camp",bop=true,r={{14048,6},{8343,4},{249430,6},{249409,4},{13926,2},{249427,4}},mpRbuy=5875,vA="Mivin Shadowweave",vH="Jim'bek",vAll="Mivin Shadowweave [A], Jim'bek [H]",vn=false,y=250,g=265,gr=280,elv=50,eff="Equip: Increases damage done by Arcane spells and effects by up to 20.",campOrd=98,ct=60000,sf=2250})
 	R({idx=314,pk="tailoring",mpIdx=275,bySp=true,s=1257484,i=254117,ri=254118,n="Radiant Sandals",rn="Pattern: Radiant Sandals",skill=235,rep=6,fav=90,source="camp",acq="camp",bop=true,r={{14048,6},{8343,4},{249430,6},{249409,4},{11178,2},{249427,4}},mpRbuy=5875,vA="Mivin Shadowweave",vH="Jim'bek",vAll="Mivin Shadowweave [A], Jim'bek [H]",vn=false,y=250,g=265,gr=280,elv=50,eff="Equip: Increases damage done by Holy spells and effects by up to 20.",campOrd=99,ct=60000,sf=2250})
-	R({idx=315,pk="alchemy",mpIdx=114,bySp=true,s=236754,mpS=1244421,i=246948,ri=236754,n="Distilled Firewater",rn="Recipe: Distilled Firewater",skill=250,source="world",acq="ah",mpSrc="drop_bop",r={{3819,4},{8846,2},{3372,1}},mpRbuy=10000,vA="",vH="",vAll="",vn=false,y=260,g=265,gr=270,elv=45,eff="Increases your melee attack power by 35 and size for 20 min. (1 Min Cooldown)",bis=true,bisC="Elixir: Attack Power",bisV="+35 Melee AP (20m)",bisR=1,bisT=1,bisBN="Distilled Firewater",bisBV="+35 Melee AP (20m)",ct=3000})
+	R({idx=315,pk="alchemy",mpIdx=114,bySp=true,s=1244421,i=246948,ri=236754,n="Distilled Firewater",rn="Recipe: Distilled Firewater",skill=250,source="world",acq="drop_bop",r={{3819,4},{8846,2},{3372,1}},mpRbuy=10000,vA="",vH="",vAll="",vn=false,y=260,g=265,gr=270,elv=45,eff="Increases your melee attack power by 35 and size for 20 min. (1 Min Cooldown)",bis=true,bisC="Elixir: Attack Power",bisV="+35 Melee AP (20m)",bisR=1,bisT=1,bisBN="Distilled Firewater",bisBV="+35 Melee AP (20m)",ct=3000})
 	R({idx=316,pk="firstaid",mpIdx=1,bySp=true,s=3275,i=1251,n="Linen Bandage",skill=1,source="world",acq="trainer",mpSrc="start",r={{2589,1}},vA="",vH="",vAll="",vn=false,y=30,g=45,gr=60,eff="Heals 66 damage over 6 sec.",bis=false,bisC="First Aid: Bandage",bisV="66 HP / 6s",bisR=10,bisT=10,bisBN="Heavy Runecloth Bandage",bisBV="2000 HP / 8s",ct=3000})
 	R({idx=317,pk="firstaid",mpIdx=3,bySp=true,s=3276,i=2581,n="Heavy Linen Bandage",skill=40,source="world",acq="trainer",r={{2589,2}},tc=250,vA="",vH="",vAll="",vn=false,y=50,g=75,gr=100,eff="Heals 114 damage over 6 sec.",bis=false,bisC="First Aid: Bandage",bisV="114 HP / 6s",bisR=9,bisT=10,bisBN="Heavy Runecloth Bandage",bisBV="2000 HP / 8s",ct=3000})
 	R({idx=318,pk="firstaid",mpIdx=4,bySp=true,s=3277,i=3530,n="Wool Bandage",skill=80,source="trainer",acq="trainer",r={{2592,1}},tc=1000,vA="",vH="",vAll="",vn=false,y=80,g=115,gr=150,eff="Heals 161 damage over 7 sec.",bis=false,bisC="First Aid: Bandage",bisV="161 HP / 7s",bisR=8,bisT=10,bisBN="Heavy Runecloth Bandage",bisBV="2000 HP / 8s",ct=3000})
@@ -5753,7 +5753,7 @@ do (function()
 	R({idx=811,pk="enchanting",mpIdx=16,bySp=true,s=14807,i=11288,n="Greater Magic Wand",skill=70,source="trainer",acq="trainer",r={{4470,1},{10938,2}},tc=500,vA="",vH="",vAll="",vn=false,y=110,g=130,gr=150,elv=13,rod=373,eff="Equip: Increases damage and healing done by magical spells and effects by up to 2.",bis=false,bisC="Enchanting: Wand",bisV="Skill 70 Wand",bisR=4,bisT=5,bisBN="Brilliant Wand",bisBV="Skill 275 Wand",ct=10000,tcat=373})
 	R({idx=812,pk="enchanting",mpIdx=67,bySp=true,s=14809,i=11289,n="Lesser Mystic Wand",skill=155,source="trainer",acq="trainer",r={{11291,1},{11134,1}},tc=4500,vA="",vH="",vAll="",vn=false,y=175,g=195,gr=215,elv=26,rod=375,bis=false,bisC="Enchanting: Wand",bisV="Skill 155 Wand",bisR=3,bisT=5,bisBN="Brilliant Wand",bisBV="Skill 275 Wand",ct=10000,tcat=375})
 	R({mmOnly=true,idx=813,s=14810,i=217287,n="Greater Mystic Wand",prof="enchanting",skill=175,source="trainer",acq="trainer",r={{11291,1},{11134,1},{11137,1}},vA="",vH="",vAll="",bis=false,bisC="Enchanting: Wand",bisV="Skill 175 Wand",bisR=2,bisT=5,bisBN="Brilliant Wand",bisBV="Skill 275 Wand",ct=10000,tcat=375})
-	R({idx=814,pk="enchanting",mpIdx=142,bySp=true,s=15596,i=11811,ri=11813,n="Smoking Heart of the Mountain",rn="Formula: Smoking Heart of the Mountain",skill=265,source="world",acq="ah",sell=false,r={{11382,1},{7078,1},{14343,3}},mpRbuy=12000,vA="",vH="",vAll="",vn=false,y=285,g=305,gr=325,eff="Use: Increases armor by 520 for 20 sec. (6 Min Cooldown)",bis=true,bisC="Enchanting: Tank Trinket",bisV="+520 Armor Active",bisR=1,bisT=1,bisBN="Smoking Heart of the Mountain",bisBV="+520 Armor Active",ct=30000,sf=543})
+	R({idx=814,pk="enchanting",mpIdx=142,bySp=true,s=15596,i=11811,ri=11813,n="Smoking Heart of the Mountain",rn="Formula: Smoking Heart of the Mountain",skill=265,source="world",acq="ah",sell=false,bop=true,r={{11382,1},{7078,1},{14343,3}},mpRbuy=12000,vA="",vH="",vAll="",vn=false,y=285,g=305,gr=325,eff="Use: Increases armor by 520 for 20 sec. (6 Min Cooldown)",bis=true,bisC="Enchanting: Tank Trinket",bisV="+520 Armor Active",bisR=1,bisT=1,bisBN="Smoking Heart of the Mountain",bisBV="+520 Armor Active",ct=30000,sf=543})
 	R({mmOnly=true,idx=815,s=17180,i=12655,n="Enchanted Thorium",prof="enchanting",skill=250,source="trainer",acq="trainer",r={{12359,1},{11176,3}},vA="",vH="",vAll="",bis=true,bisC="Enchanting: Reagent",bisV="Enchanted Thorium Reagent",bisR=1,bisT=2,bisBN="Enchanted Thorium / Enchanted Leather",bisBV="Enchanted Thorium Reagent",ct=12500,tcat=376})
 	R({idx=816,pk="enchanting",mpIdx=134,bySp=true,s=17181,i=12810,n="Enchanted Leather",skill=250,source="trainer",acq="trainer",r={{8170,1},{16202,1}},tc=18000,vA="",vH="",vAll="",vn=false,y=250,g=255,gr=260,rod=376,bis=true,bisC="Enchanting: Reagent",bisV="Enchanted Leather Reagent",bisR=1,bisT=2,bisBN="Enchanted Thorium / Enchanted Leather",bisBV="Enchanted Thorium Reagent",ct=12500,tcat=376})
 	R({idx=817,pk="enchanting",mpIdx=139,bySp=true,s=20008,mpI=0,ri=16214,n="Enchant Bracer - Greater Intellect",rn="Formula: Enchant Bracer - Greater Intellect",skill=255,source="world",acq="ah",ench=true,bop=true,r={{16202,2}},mpRbuy=12000,vA="",vH="",vAll="",vn=false,y=275,g=295,gr=315,rod=376,eff="Permanently enchant bracers to give +7 Intellect.",bis=false,bisC="Bracer: Intellect",bisV="+7 Intellect",bisR=2,bisT=4,bisBN="Enchant Bracer - Superior Intellect",bisBV="+9 Intellect",ct=5000,tcat=376})
@@ -7194,11 +7194,17 @@ do
 		if rec.spellID and not bySpell[rec.spellID] then bySpell[rec.spellID] = rec end
 	end
 	for _, w in ipairs(ns.WRITS or {}) do
-		if w.reagents == nil and w.spellID and bySpell[w.spellID] then
-			local rec = bySpell[w.spellID]
-			w.numMade = w.numMade or rec.numMade
-			w.reagents = cloneReagents(rec.reagents)
-			for _, rg in ipairs(w.reagents or {}) do ns.ALL_CATALOG_IDS[rg[1]] = true end
+		local rec = w.spellID and bySpell[w.spellID] or nil
+		if rec then
+			if w.numMade == nil or ((w.numMade <= 1) and ((rec.numMade or 1) > 1)) then
+				w.numMade = rec.numMade
+			end
+			if w.reagents == nil then
+				w.reagents = cloneReagents(rec.reagents)
+			end
+		end
+		for _, rg in ipairs(w.reagents or {}) do
+			if rg[1] then ns.ALL_CATALOG_IDS[rg[1]] = true end
 		end
 	end
 end

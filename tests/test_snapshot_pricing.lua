@@ -3945,6 +3945,614 @@ do
 	ns.InvalidatePriceCache()
 end
 
+-- 39. Phase-3 Pricing fixes: CORE-049, CORE-050, CORE-051, CORE-052, CORE-062, CORE-063
+do
+	local savedRaw39 = ns.snapshotRaw
+	local savedParsed39 = ns.snapshotParsed
+	local savedHeat39 = ns.snapshotHeatmapCache
+	local savedNow39 = nowTs
+	local savedAhPrices39 = db.ahPrices
+	local savedAhSnaps39 = db.ahSnapshots
+	local savedAhHist39 = db.ahHistory
+	local savedAhDaily39 = db.ahDaily
+	local savedNsAh39 = ns.ahPrices
+	local savedLiveVendor39 = db.liveVendorBuy
+	local savedLiveVendorGlob39 = db.liveVendorBuyGlobal
+	local savedLiveReag39 = db.liveRecipeReagents
+	local savedLearnedSch39 = db.learnedSchematics
+	local savedWritOwned39 = db.writOwnedOnly
+	local savedWritStatus39 = db.writStatusFilter
+	local savedApplyCut39 = db.applyAHCut
+	local savedHonored39 = db.vendorHonoredDiscount
+	local savedBarter39 = db.barteringOverride
+	local savedDynCut39 = ns.GetDynamicAuctionCut
+	local savedGetVendorSell39 = ns.GetVendorSellPrice
+	local savedAnalytics39 = ns.Analytics
+
+	local refTs39 = 1795500000
+	nowTs = refTs39
+	db.economy = "auto"
+	db.priceSource = "auto"
+	db.backgroundPriceMode = "local"
+	db.applyAHCut = true
+	db.ahPrices = {}
+	db.ahSnapshots = {}
+	db.ahHistory = {}
+	db.ahDaily = {}
+	ns.ahPrices = {}
+
+	-- 39a (CORE-049): Dynamic AH cut (15% Neutral vs 5% Faction) + vendorSell floor on unlisted customPrice
+	local origDynAHCut = ns.GetDynamicAHCut
+	ns.GetVendorSellPrice = function(id)
+		if id == 259001 then return 900 end
+		return savedGetVendorSell39 and savedGetVendorSell39(id) or 0
+	end
+	db.ahPrices["Normal-Horde"] = { [259001] = { price = 10000, qty = 5, at = refTs39 - 10, absent = false } }
+	db.ahPrices["Normal-Horde:neutral"] = { [259001] = { price = 10000, qty = 5, at = refTs39 - 10, absent = false } }
+	ns.InvalidatePriceCache()
+
+	local valFac = ns.ResolveOutputSaleValuation(259001, 5, true, 5000, true, nil, "Normal-Horde")
+	local valNeut = ns.ResolveOutputSaleValuation(259001, 5, true, 5000, true, nil, "Normal-Horde:neutral")
+	check(valFac and valFac.profit == 4500, "39a (CORE-049): Faction AH uses 5% cut (9500 - 5000 = 4500, got " .. tostring(valFac and valFac.profit) .. ")")
+	check(valNeut and valNeut.profit == 3500, "39a (CORE-049): Neutral AH override uses 15% cut (8500 - 5000 = 3500, got " .. tostring(valNeut and valNeut.profit) .. ")")
+
+	-- Unlisted customPrice with net below vendorSell (1000 * 0.85 = 850 < 900) falls back to Vendor floor
+	local valUnlFloor = ns.ResolveOutputSaleValuation(259001, 0, true, 500, true, { [259001] = 1000 }, "Normal-Horde:neutral")
+	check(valUnlFloor and valUnlFloor.usedVendorFloor == true and valUnlFloor.ahSource == "Vendor"
+		and valUnlFloor.ahValue == 900 and valUnlFloor.profit == 400 and valUnlFloor.isCustomPrice == false,
+		"39a (CORE-049): Unlisted customPrice below vendorSell after Neutral 15% cut uses Vendor floor")
+	-- Same 1000c customPrice on Faction (1000 * 0.95 = 950 >= 900) stays Custom Price
+	local valUnlCust = ns.ResolveOutputSaleValuation(259001, 0, true, 500, true, { [259001] = 1000 }, "Normal-Horde")
+	check(valUnlCust and valUnlCust.usedVendorFloor == false and valUnlCust.isCustomPrice == true
+		and valUnlCust.ahSource == "Custom Price" and valUnlCust.profit == 450,
+		"39a (CORE-049): Unlisted customPrice above vendorSell stays Custom Price with 5% cut")
+
+	-- BuildReputationOverview honors dynamic AH cut and invalidates memo when Neutral AH cut changes
+	local campRec = nil
+	for _, r in ipairs(ns.RECIPES or {}) do
+		if r.source == "camp" and r.outputItemID and r.reagents and #r.reagents > 0 and r.sellable ~= false then
+			campRec = r
+			break
+		end
+	end
+	if campRec then
+		db.ahPrices["Normal-Horde"][campRec.outputItemID] = { price = 10000, qty = 3, at = refTs39 - 5, absent = false }
+		for _, pair in ipairs(campRec.reagents) do
+			db.ahPrices["Normal-Horde"][pair[1]] = { price = 100, qty = 50, at = refTs39 - 5, absent = false }
+		end
+		ns.GetDynamicAuctionCut = function() return 0.05 end
+		ns.InvalidatePriceCache()
+		local repFac = ns.BuildReputationOverview({ search = campRec.name })
+		local facProfit = nil
+		for _, u in ipairs(repFac.unlocks or {}) do
+			if not u.isRecipeItem and u.recipe == campRec then facProfit = u.craftProfit; break end
+		end
+		-- Switch live Neutral AH cut WITHOUT bumping priceCacheEpoch -> memo key must include dynamic cut!
+		ns.GetDynamicAuctionCut = function() return 0.15 end
+		local repNeut = ns.BuildReputationOverview({ search = campRec.name })
+		local neutProfit = nil
+		for _, u in ipairs(repNeut.unlocks or {}) do
+			if not u.isRecipeItem and u.recipe == campRec then neutProfit = u.craftProfit; break end
+		end
+		check(facProfit ~= nil and neutProfit ~= nil and (facProfit - neutProfit) == 1000,
+			"39a (CORE-049): BuildReputationOverview uses dynamic AH cut & memo key tracks cut changes (diff="
+				.. tostring(facProfit and neutProfit and (facProfit - neutProfit)) .. ")")
+	end
+	ns.GetDynamicAuctionCut = savedDynCut39
+	ns.GetDynamicAHCut = origDynAHCut
+	ns.GetVendorSellPrice = savedGetVendorSell39
+
+	-- 39b (CORE-050): Cross-economy isolation, casing canonicalization, ns.ahPrices fallback, flat-pool guard, econOverride caching
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "Normal-Horde", "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "Normal-Alliance", "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde", string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,velocityCount=1,velocityObsHours=48}]],
+		refTs39 - 600
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Horde", table.concat({
+		"259010:" .. encB32(1000) .. "," .. encB32(900) .. "," .. encB32(900) .. "," .. encB32(10) .. "," .. encB32(5) .. ",0",
+		"259011:0," .. encB32(50000) .. "," .. encB32(45000) .. ",0,0,0",
+	}, ";"))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", "Normal-Horde",
+		"259010:" .. table.concat({ encB32(5000), encB32(48), encB32(3), encB32(100) }, ","))
+
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Alliance", string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,velocityCount=1,velocityObsHours=48}]],
+		refTs39 - 600
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Alliance", table.concat({
+		"259010:" .. encB32(4000) .. "," .. encB32(3500) .. "," .. encB32(3500) .. "," .. encB32(40) .. "," .. encB32(12) .. ",0",
+		"259011:" .. encB32(7500) .. "," .. encB32(7500) .. "," .. encB32(7500) .. "," .. encB32(8) .. "," .. encB32(4) .. ",0",
+	}, ";"))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", "Normal-Alliance",
+		"259010:" .. table.concat({ encB32(18000), encB32(48), encB32(3), encB32(360) }, ","))
+
+	db.ahPrices = {
+		["Normal-Horde"] = {
+			[259010] = { price = 1200, qty = 11, at = refTs39 - 20, absent = false },
+			[259012] = { price = 500, qty = 3, at = refTs39 - 20, absent = false },
+		},
+		["Normal-Alliance"] = {
+			[259010] = { price = 4200, qty = 44, at = refTs39 - 20, absent = false },
+		},
+		-- Flat legacy top-level record must NEVER leak into non-active economy or when pool exists
+		[259012] = { price = 99999, qty = 9, at = refTs39 - 10, absent = false },
+	}
+	ns.InvalidatePriceCache()
+
+	check(ns.ResolveEconKey("normal-horde") == "Normal-Horde", "39b (CORE-050): ResolveEconKey folds casing")
+	check(ns.ResolveEconKey("tsm_alt") == "Normal-Horde" and ns.ResolveEconKey("region") == "Normal-Horde",
+		"39b (CORE-050): ResolveEconKey rejects tsm_alt/region placeholder literals")
+	local qLow = ns.QueryLiveAH(259010, "normal-horde")
+	check(qLow == 1200, "39b (CORE-050): QueryLiveAH folds economy casing (got " .. tostring(qLow) .. ")")
+
+	-- ns.ahPrices active-economy fallback works even with explicit econOverride, and never leaks to Alliance
+	local savedPoolHorde = db.ahPrices["Normal-Horde"]
+	db.ahPrices["Normal-Horde"] = nil
+	ns.ahPrices = { [259013] = { price = 777, qty = 2, at = refTs39 - 5, absent = false } }
+	check(ns.QueryLiveAH(259013, "Normal-Horde") == 777,
+		"39b (CORE-050): QueryLiveAH falls back to ns.ahPrices when econOverride is active economy")
+	check(ns.QueryLiveAH(259013, "Normal-Alliance") == nil,
+		"39b (CORE-050): QueryLiveAH never leaks ns.ahPrices into non-active economy")
+	db.ahPrices["Normal-Horde"] = savedPoolHorde
+	ns.ahPrices = {}
+
+	-- Flat legacy db.ahPrices[259012] does NOT leak into Normal-Alliance GetLastKnownAHPrice
+	check(ns.GetLastKnownAHPrice(259012, "Normal-Alliance") == nil,
+		"39b (CORE-050): GetLastKnownAHPrice restricts flat legacy db.ahPrices fallback to active economy without pool")
+
+	ns.BeginEval()
+	local mpH = ns.GetItemMarketPrice(259010, "Normal-Horde")
+	local mpA = ns.GetItemMarketPrice(259010, "Normal-Alliance")
+	local mpALow = ns.GetItemMarketPrice(259010, "normal-alliance")
+	local rgH = ns.GetReagentUnitCost(259010, "Normal-Horde")
+	local rgA = ns.GetReagentUnitCost(259010, "Normal-Alliance")
+	local nlH = ns.GetNumListed(259010, "Normal-Horde")
+	local nlA = ns.GetNumListed(259010, "Normal-Alliance")
+	local dsH = ns.GetDailySold(259010, "Normal-Horde")
+	local dsA = ns.GetDailySold(259010, "Normal-Alliance")
+	local rdsA = ns.GetRealmAdjustedDailySold(259010, "Normal-Alliance")
+	local lkH = ns.GetLastKnownAHPrice(259010, "Normal-Horde")
+	local lkA = ns.GetLastKnownAHPrice(259010, "Normal-Alliance")
+	local csH, capH = ns.GetConservativeSaleUnitPrice(259010, 5000, "Normal-Horde")
+	local csA, capA = ns.GetConservativeSaleUnitPrice(259010, 5000, "Normal-Alliance")
+	local ccA = ns.ComputeCraftCost({ { 259010, 2 } }, 1, nil, "Normal-Alliance")
+	check(mpH == 1200 and mpA == 4200 and mpALow == 4200, "39b (CORE-050): GetItemMarketPrice isolates per-economy overrides")
+	check(rgH == 1200 and rgA == 4200, "39b (CORE-050): GetReagentUnitCost isolates per-economy overrides")
+	check(nlH == 11 and nlA == 44, "39b (CORE-050): GetNumListed isolates per-economy overrides")
+	check(dsH ~= nil and dsA ~= nil and math.abs(dsH - 5.0) < 1e-6 and math.abs(dsA - 18.0) < 1e-6 and math.abs(rdsA - 18.0) < 1e-6,
+		"39b (CORE-050): GetDailySold & GetRealmAdjustedDailySold isolate per-economy overrides")
+	check(lkH == 1200 and lkA == 4200, "39b (CORE-050): GetLastKnownAHPrice isolates per-economy overrides")
+	check(capH == true and csH == 900 and capA == true and csA == 3500,
+		"39b (CORE-050): GetConservativeSaleUnitPrice isolates per-economy snapshot anchors")
+	check(ccA == 8400, "39b (CORE-050): ComputeCraftCost threads econOverride")
+	-- InvalidateEvalItem clears per-economy caches too
+	db.ahPrices["Normal-Alliance"][259010].price = 4900
+	ns.InvalidateEvalItem(ns._evalCache, 259010)
+	check(ns.GetItemMarketPrice(259010, "Normal-Alliance") == 4900,
+		"39b (CORE-050): InvalidateEvalItem clears per-economy eval caches")
+	ns.EndEval()
+
+	-- Fallback market price honors econOverride when active is absent
+	db.ahPrices["Normal-Alliance"][259010] = { price = 0, qty = 0, at = refTs39 - 5, absent = true }
+	ns.InvalidatePriceCache()
+	local fbA = ns.GetFallbackMarketPrice(259010, "Normal-Alliance")
+	check(fbA == 4000, "39b (CORE-050): GetFallbackMarketPrice honors econOverride (got " .. tostring(fbA) .. ")")
+
+	-- 39c (CORE-051): GetAllAuctionHousesForItem, CaptureMerchantVendorPrices, ResolveRecipeReagents, GetNumListed,
+	--                 GetMultiSourceDemand, GetSalesDisplayInfo, EvaluateMarketDemand
+	-- (1) GetAllAuctionHousesForItem: unlisted home-AH item (qty=0, marketValue=50000) stays listed=false!
+	local allAH = ns.Pricing.GetAllAuctionHousesForItem(259011, "Normal-Horde")
+	local homeRow39 = nil
+	for _, r in ipairs(allAH and allAH.rows or {}) do
+		if r.isHome then homeRow39 = r; break end
+	end
+	check(homeRow39 ~= nil and homeRow39.listed == false and homeRow39.minBuyout == nil and homeRow39.qty == 0
+		and allAH.listedHouses == 1 and allAH.lowest and allAH.lowest.economy == "Normal-Alliance",
+		"39c.1 (CORE-051): GetAllAuctionHousesForItem keeps unlisted qty=0 home AH item unlisted")
+
+	-- (2) CaptureMerchantVendorPrices: Neutral NPC sets repEligible=false + vendorName + npcID; unrounded basePrice
+	local origGetMerchNum = _G.GetMerchantNumItems
+	local origGetMerchInfo = _G.GetMerchantItemInfo
+	local origGetMerchLink = _G.GetMerchantItemLink
+	local origCMerch = _G.C_MerchantFrame
+	local origUnitReact = _G.UnitReaction
+	local origUnitName39 = _G.UnitName
+	local origUnitGUID39 = _G.UnitGUID
+	local origGetBarter39 = ns.GetBarteringRank
+
+	db.liveVendorBuy = {}
+	db.liveVendorBuyGlobal = {}
+	db.vendorHonoredDiscount = true
+	db.barteringOverride = 0
+	ns.GetBarteringRank = function() return 0 end
+	_G.C_MerchantFrame = nil
+	_G.GetMerchantNumItems = function() return 2 end
+	_G.GetMerchantItemInfo = function(slot)
+		if slot == 1 then return "Goblin Part", 0, 1000, 1, -1, true, false, false end
+		return "Stacked Vial", 0, 38, 5, -1, true, false, false
+	end
+	_G.GetMerchantItemLink = function(slot)
+		return slot == 1 and "|Hitem:259020|h[Goblin Part]|h" or "|Hitem:259021|h[Stacked Vial]|h"
+	end
+	_G.UnitReaction = function() return 4 end -- Neutral NPC
+	_G.UnitName = function(u) return u == "npc" and "Krixx Neutral" or "TestChar" end
+	_G.UnitGUID = function(u) return u == "npc" and "Creature-0-1-1-1-12345-000001" or nil end
+	ns.InvalidateVendorDiscountCache()
+	ns.CaptureMerchantVendorPrices()
+
+	local globNeut = db.liveVendorBuyGlobal[259020]
+	check(globNeut and globNeut.basePrice == 1000 and globNeut.repEligible == false
+		and globNeut.vendorName == "Krixx Neutral" and globNeut.npcID == 12345,
+		"39c.2 (CORE-051): Neutral vendor capture stores repEligible=false, vendorName, npcID")
+	check(ns.GetVendorBuyPrice(259020, nil, false, 0, true) == 1000,
+		"39c.2 (CORE-051): Capital Honored does NOT falsely discount neutral vendor item by 10%")
+	check(ns.GetVendorBuyPrice(259020, nil, false, 2, true) == 900,
+		"39c.2 (CORE-051): Bartering 2 still discounts neutral vendor item by 10% (without stacking Honored)")
+
+	-- Unrounded (price/st)/combinedMult: 38/5 = 7.6; at repDisc=true (0.90), 7.6/0.9 = 8.444 -> 8 (not floor(7.6+0.5)=8 -> 8/0.9=8.89 -> 9!)
+	_G.UnitReaction = function() return 6 end -- Honored vendor
+	_G.GetMerchantNumItems = function() return 1 end
+	_G.GetMerchantItemInfo = function() return "Stacked Vial", 0, 38, 5, -1, true, false, false end
+	_G.GetMerchantItemLink = function() return "|Hitem:259021|h[Stacked Vial]|h" end
+	db.liveVendorBuy = {}
+	db.liveVendorBuyGlobal = {}
+	ns.CaptureMerchantVendorPrices()
+	check(db.liveVendorBuyGlobal[259021] and db.liveVendorBuyGlobal[259021].basePrice == 8
+		and db.liveVendorBuyGlobal[259021].repEligible == true,
+		"39c.2 (CORE-051): CaptureMerchantVendorPrices avoids double-rounding stacked price/combinedMult (got "
+			.. tostring(db.liveVendorBuyGlobal[259021] and db.liveVendorBuyGlobal[259021].basePrice) .. ")")
+
+	_G.GetMerchantNumItems = origGetMerchNum
+	_G.GetMerchantItemInfo = origGetMerchInfo
+	_G.GetMerchantItemLink = origGetMerchLink
+	_G.C_MerchantFrame = origCMerch
+	_G.UnitReaction = origUnitReact
+	_G.UnitName = origUnitName39
+	_G.UnitGUID = origUnitGUID39
+	ns.GetBarteringRank = origGetBarter39
+	db.vendorHonoredDiscount = savedHonored39
+	db.barteringOverride = savedBarter39
+	ns.InvalidateVendorDiscountCache()
+
+	-- (3) ResolveRecipeReagents: accepts trailing (N), localized SPELL_REAGENTS, rejects profession lines, no early latch / no partial persist
+	local origCTip39 = _G.C_TooltipInfo
+	local origSpellReag39 = _G.SPELL_REAGENTS
+	local origItemIDsByName1 = ns.ITEM_IDS_BY_NAME["Test Herb Alpha"]
+	local origItemIDsByName2 = ns.ITEM_IDS_BY_NAME["Test Herb Beta"]
+	ns.ITEM_IDS_BY_NAME["Test Herb Alpha"] = 259030
+	ns.ITEM_IDS_BY_NAME["Test Herb Beta"] = 259031
+	db.learnedSchematics = {}
+
+	local tipData39 = nil
+	_G.C_TooltipInfo = { GetItemByID = function() return tipData39 end }
+	local fakeRec = { recipeItemID = 259039, spellID = 259039, reagents = {} }
+	-- Uncached tooltip (nil) must NOT latch _reagentsChecked
+	local rUncached = ns.ResolveRecipeReagents(fakeRec)
+	check(#rUncached == 0 and not fakeRec._reagentsChecked,
+		"39c.3 (CORE-051): ResolveRecipeReagents does not latch _reagentsChecked when tooltip is nil")
+	-- Partial resolution must NOT persist or latch
+	tipData39 = { lines = { { leftText = "Requires Alchemy (150)" }, { leftText = "Requires Test Herb Alpha (2), Uncached Herb (3)" } } }
+	local rPartial = ns.ResolveRecipeReagents(fakeRec)
+	check(#rPartial == 0 and not fakeRec._reagentsChecked and db.learnedSchematics[259039] == nil,
+		"39c.3 (CORE-051): ResolveRecipeReagents rejects partial unresolved reagent lines without persisting")
+	-- Full resolution with trailing (N) + profession skill line skipped
+	tipData39 = { lines = { { leftText = "Requires Alchemy (150)" }, { leftText = "Requires Test Herb Alpha (2), Test Herb Beta (3)" } } }
+	local rFull = ns.ResolveRecipeReagents(fakeRec)
+	check(#rFull == 2 and rFull[1][1] == 259030 and rFull[1][2] == 2 and rFull[2][1] == 259031 and rFull[2][2] == 3
+		and fakeRec._reagentsChecked == true and db.learnedSchematics[259039] ~= nil,
+		"39c.3 (CORE-051): ResolveRecipeReagents parses trailing (N) reagents and skips profession skill lines")
+	-- Localized SPELL_REAGENTS prefix
+	_G.SPELL_REAGENTS = "Reagenzien: "
+	local fakeRecDe = { recipeItemID = 259040, spellID = 259040, reagents = {} }
+	tipData39 = { lines = { { leftText = "Reagenzien: Test Herb Alpha (4)" } } }
+	local rDe = ns.ResolveRecipeReagents(fakeRecDe)
+	check(#rDe == 1 and rDe[1][1] == 259030 and rDe[1][2] == 4,
+		"39c.3 (CORE-051): ResolveRecipeReagents honors localized SPELL_REAGENTS prefix")
+
+	_G.C_TooltipInfo = origCTip39
+	_G.SPELL_REAGENTS = origSpellReag39
+	ns.ITEM_IDS_BY_NAME["Test Herb Alpha"] = origItemIDsByName1
+	ns.ITEM_IDS_BY_NAME["Test Herb Beta"] = origItemIDsByName2
+
+	-- (4) GetNumListed: livePoolAt _scannedAt + TSM missing DBNumAuctions fallback
+	db.ahPrices["Normal-Horde"] = {
+		_scannedAt = refTs39 - 10,
+		[259045] = { price = 500, qty = 7, absent = false }, -- no rec.at, relies on pool _scannedAt
+	}
+	local origTSM39 = _G.TSM_API
+	local origBgMode39 = db.backgroundPriceMode
+	local origUseTsm39 = db.useTSMPrices
+	db.backgroundPriceMode = "tsm"
+	db.useTSMPrices = true
+	_G.TSM_API = {
+		GetAuctionDBLastUpdate = function() return refTs39 - 1 end,
+		GetCustomPriceValue = function(expr, itemStr)
+			if itemStr == "i:259045" and expr == "DBMinBuyout" then return 600 end
+			return nil -- DBNumAuctions absent
+		end,
+	}
+	ns.InvalidatePriceCache()
+	check(ns.GetNumListed(259045) == 7,
+		"39c.4 (CORE-051): GetNumListed falls back to computeNumListed (with livePoolAt) when TSM omits DBNumAuctions (got "
+			.. tostring(ns.GetNumListed(259045)) .. ")")
+	_G.TSM_API = origTSM39
+	db.backgroundPriceMode = origBgMode39
+	db.useTSMPrices = origUseTsm39
+	ns.InvalidatePriceCache()
+
+	-- (5) GetMultiSourceDemand: casing canonicalization, scanQty supply fallback, supply==0 turnover bonus, 0..100 scale
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde", string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=2,velocityCount=2,velocityObsHours=48}]],
+		refTs39 - 600
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Horde",
+		"259050:0," .. encB32(2000) .. "," .. encB32(2000) .. ",0,0,0")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", "Normal-Horde", table.concat({
+		"259050:" .. table.concat({ encB32(25000), encB32(48), encB32(3), encB32(500) }, ","),
+		"259051:" .. table.concat({ encB32(25000), encB32(48), encB32(3), encB32(500) }, ","),
+	}, ";"))
+	db.ahHistory = { ["Normal-Horde"] = { [259051] = { { t = refTs39 - 100, p = 1000, q = 10 } } } }
+	ns.InvalidatePriceCache()
+	local mdZeroSup = ns.GetMultiSourceDemand(259050, "normal-horde")
+	check(mdZeroSup ~= nil and mdZeroSup.liquidityScore == 100,
+		"39c.5 (CORE-051): GetMultiSourceDemand awards full turnover on supply=0 & rescales liquidityScore to 100 (got "
+			.. tostring(mdZeroSup and mdZeroSup.liquidityScore) .. ")")
+	local mdScanSup = ns.GetMultiSourceDemand(259051, "normal-horde")
+	check(mdScanSup ~= nil and mdScanSup.liquidityScore == 100,
+		"39c.5 (CORE-051): GetMultiSourceDemand falls back supply to scanQty and canonicalizes econKey (got "
+			.. tostring(mdScanSup and mdScanSup.liquidityScore) .. ")")
+
+	-- (6) GetSalesDisplayInfo: per-economy personal7dCache + isStale gated to snapshot-backed sources
+	ns.Analytics = {
+		Store = { accountingVersion = 1, ahSalesVersion = 1, db = {} },
+		Model = {
+			generation = 1,
+			GetItemStats = function() return nil end,
+			Compute = function(_, opts)
+				if opts and opts.econ == "Normal-Horde" then
+					return { byItemID = { [259055] = { itemID = 259055, ahSold = 14, expired = 3, ahSellThrough = 70, cancelChurn = 5 } } }
+				end
+				return { byItemID = { [259055] = { itemID = 259055, ahSold = 0, expired = 9, ahSellThrough = 0 } } }
+			end,
+		},
+	}
+	-- Make snapshot stale (> 48h old), so personal_floor wins on Normal-Horde
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde", string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,velocityCount=1,velocityObsHours=48}]],
+		refTs39 - 300000
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", "Normal-Horde",
+		"259055:" .. table.concat({ encB32(500), encB32(48), encB32(3), encB32(10) }, ","))
+	ns.InvalidatePriceCache()
+	local mdHorde55 = ns.GetMultiSourceDemand(259055, "Normal-Horde")
+	-- Query Alliance in between (previously clobbered single-economy personal7dCache!)
+	local _ = ns.GetMultiSourceDemand(259055, "Normal-Alliance")
+	local sdiHorde = ns.GetSalesDisplayInfo(259055, "Normal-Horde", mdHorde55)
+	check(sdiHorde and sdiHorde.sourceKey == "personal_floor" and sdiHorde.isStale == false
+		and sdiHorde.personalExpired7d == 3 and sdiHorde.personalSellThrough == 70,
+		"39c.6 (CORE-051): GetSalesDisplayInfo preserves per-economy personal7dCache & never flags fresh personal_floor stale")
+	local sdiAlli = ns.GetSalesDisplayInfo(259055, "Normal-Alliance")
+	check(sdiAlli and sdiAlli.personalExpired7d == 9,
+		"39c.6 (CORE-051): GetSalesDisplayInfo retains expired-only personal7d metrics per economy")
+	ns.Analytics = savedAnalytics39
+
+	-- (7) EvaluateMarketDemand: sanitizes NaN / inf / negative inputs cleanly
+	local nanVal = 0 / 0
+	local dNan = ns.EvaluateMarketDemand(5, nanVal, true)
+	check(dNan and dNan.salesRatio == nil and dNan.demandScore == dNan.demandScore
+		and not tostring(dNan.ratioText):find("nan"),
+		"39c.7 (CORE-051): EvaluateMarketDemand rejects NaN dailySold without NaN ratioText/demandScore")
+	local dInf = ns.EvaluateMarketDemand(math.huge, math.huge, true)
+	check(dInf and dInf.listedSort == nil and dInf.demandScore == -1,
+		"39c.7 (CORE-051): EvaluateMarketDemand rejects math.huge listed/dailySold cleanly")
+
+	-- 39d (CORE-052): BuildWritRows ResolveRecipeReagents + unrounded batch cost + ownedOnly=false;
+	--                 BuildReputationOverview filter isolation + smart craft + mine_profs gate
+	local sampleWrit = ns.WRITS and ns.WRITS[1]
+	if sampleWrit then
+		local origWReag = sampleWrit.reagents
+		local origWNumMade = sampleWrit.numMade
+		local origWQty = sampleWrit.qty
+		local origWSpell = sampleWrit.spellID
+		sampleWrit.spellID = sampleWrit.spellID or 259060
+		sampleWrit.numMade = 200
+		sampleWrit.qty = 200
+		sampleWrit.reagents = { { 259061, 1 } }
+		db.liveRecipeReagents = { [sampleWrit.spellID] = { { 259062, 1 } } }
+		db.ahPrices["Normal-Horde"] = {
+			[sampleWrit.itemID] = { price = 100, qty = 5, at = refTs39 - 5, absent = false },
+			[sampleWrit.requiredItemID] = { price = 500, qty = 5, at = refTs39 - 5, absent = false },
+			[259061] = { price = 9999, qty = 5, at = refTs39 - 5, absent = false },
+			[259062] = { price = 90, qty = 50, at = refTs39 - 5, absent = false },
+		}
+		db.writOwnedOnly = true
+		db.writStatusFilter = "done"
+		ns.InvalidatePriceCache()
+
+		local wRows = ns.BuildWritRows({ ownedOnly = false, statusFilter = "all", writOwnedCounts = {} })
+		local foundW = nil
+		for _, r in ipairs(wRows or {}) do
+			if r.writ == sampleWrit then foundW = r; break end
+		end
+		check(foundW ~= nil and foundW.craftCost == 90,
+			"39d (CORE-052): BuildWritRows honors ownedOnly=false, ResolveRecipeReagents, and unrounded batch cost (90c not 0c, got "
+				.. tostring(foundW and foundW.craftCost) .. ")")
+
+		-- BuildReputationOverview must NOT let db.writOwnedOnly / db.writStatusFilter blank bestWrit
+		local repOv = ns.BuildReputationOverview({ profMap = { alchemy = 300 }, profFilter = "mine_profs" })
+		check(repOv and repOv.bestWrit ~= nil,
+			"39d (CORE-052): BuildReputationOverview isolates BuildWritRows from db.writOwnedOnly/writStatusFilter")
+		-- Tradeable recipe scrolls under profFilter='mine_profs' must exclude non-alchemy scrolls
+		local leakedScroll = false
+		for _, u in ipairs(repOv.unlocks or {}) do
+			if u.isRecipeItem and u.prof ~= "alchemy" then
+				leakedScroll = true
+				break
+			end
+		end
+		check(not leakedScroll,
+			"39d (CORE-052): BuildReputationOverview gates tradeable recipe scrolls under mine_profs to learned professions")
+
+		sampleWrit.reagents = origWReag
+		sampleWrit.numMade = origWNumMade
+		sampleWrit.qty = origWQty
+		sampleWrit.spellID = origWSpell
+		db.liveRecipeReagents = savedLiveReag39
+		db.writOwnedOnly = savedWritOwned39
+		db.writStatusFilter = savedWritStatus39
+	end
+
+	-- 39e (CORE-062): GetItemLiveSupply uses extractTimestamps recency (Saved AH reachable; stale absent != live Not listed)
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "Normal-Horde", "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde", string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1}]],
+		refTs39 - 100000
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("LATEST", "Normal-Horde",
+		"259070:" .. encB32(5000) .. "," .. encB32(5000) .. "," .. encB32(5000) .. "," .. encB32(25) .. "," .. encB32(10) .. ",0")
+	db.ahPrices = {
+		["Normal-Horde"] = {
+			-- Stale (>1800s) non-absent scan without snapshot -> "Saved AH"
+			[259071] = { price = 1500, qty = 12, at = refTs39 - 5000, absent = false },
+			-- Stale (>1800s) absent scan newer than snapshot -> must fall back to Snapshot, NOT live "Not listed"!
+			[259070] = { price = 0, qty = 0, at = refTs39 - 5000, absent = true },
+			-- Stale (>1800s) absent scan without snapshot -> "Saved AH", NOT live "Not listed"
+			[259072] = { price = 0, qty = 0, at = refTs39 - 5000, absent = true },
+		},
+	}
+	ns.InvalidatePriceCache()
+	local lsSaved = ns.Pricing.GetItemLiveSupply(259071, "Normal-Horde")
+	check(lsSaved and lsSaved.source == "Saved AH" and lsSaved.qty == 12,
+		"39e (CORE-062): Stale live scan reports 'Saved AH' instead of 'Live AH' (got " .. tostring(lsSaved and lsSaved.source) .. ")")
+	local lsStaleAbsSnap = ns.Pricing.GetItemLiveSupply(259070, "Normal-Horde")
+	check(lsStaleAbsSnap and lsStaleAbsSnap.source == "Snapshot" and lsStaleAbsSnap.qty == 25 and lsStaleAbsSnap.isAbsent == false,
+		"39e (CORE-062): Stale absent scan falls back to Snapshot instead of false 'Not listed'")
+	local lsStaleAbsNoSnap = ns.Pricing.GetItemLiveSupply(259072, "Normal-Horde")
+	check(lsStaleAbsNoSnap and lsStaleAbsNoSnap.source == "Saved AH" and lsStaleAbsNoSnap.isAbsent == true,
+		"39e (CORE-062): Stale absent scan without snapshot reports 'Saved AH' instead of live 'Not listed'")
+
+	-- 39f (CORE-063): HeatStrip24h overlay (avgAuctions, cvPct, phantom bestBuy, nil init),
+	--                 Heatmap overlay (avgAuctions scaling, is24hFallback totalSamples & bestBuy flags, sample-weighted cvPct)
+	local baseHeatTs = refTs39 - 7200
+	local liveHeatTs = refTs39 - 60 -- UTC hour/dow resolved deterministically under tz="utc"
+	local liveDow, liveHr = ns.Pricing.ResolveDowHour(liveHeatTs, { tz = "utc" })
+	local otherHr = (liveHr + 2) % 24
+	local h24Arr1 = {}
+	local h24Arr2 = {}
+	for h = 0, 23 do
+		if h == liveHr then
+			h24Arr1[h + 1] = encB32(80000) -- former bestBuy hour -> will be overwritten to 140000!
+			h24Arr2[h + 1] = encB32(90000)
+		elseif h == otherHr then
+			h24Arr1[h + 1] = encB32(85000)
+			h24Arr2[h + 1] = encB32(90000)
+		else
+			h24Arr1[h + 1] = encB32(100000)
+			h24Arr2[h + 1] = encB32(90000)
+		end
+	end
+	local bbSlot1 = (liveDow - 1) * 24 + liveHr
+	local bsSlot1 = ((liveDow % 7)) * 24 + ((liveHr + 4) % 24)
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "Normal-Horde", "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", "Normal-Horde", string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=4,heatmapCount=4,tz="utc"}]],
+		baseHeatTs
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT24", "Normal-Horde", table.concat({
+		-- 259080: has header bestBuy at liveHr (80000), avgQty=100, avgAuctions=25, totalSamples=48
+		"259080:" .. table.concat({ encB32(100000), encB32(98000), encB32(100), "5", encB32(48), tostring(bbSlot1), encB32(80000), tostring(bsSlot1), encB32(100000), encB32(25) }, ",")
+			.. "|" .. table.concat(h24Arr1, ","),
+		-- 259081: nil bestBuy/bestSell (-1) + flat 90000
+		"259081:" .. table.concat({ encB32(90000), encB32(90000), encB32(50), "0", encB32(30), "-1", "0", "-1", "0", encB32(50) }, ",")
+			.. "|" .. table.concat(h24Arr2, ","),
+	}, ";"))
+	-- 259082: unstacked 7x24 cell (avgQty=50, avgAuctions=50) + stacked 7x24 item 259083 (avgQty=100, avgAuctions=20)
+	-- 259084: 30-sample cell at 100000 + 1-sample live overlay at 200000 (weighted cvPct == 17, not unweighted 66!)
+	local slotLive = (liveDow - 1) * 24 + liveHr
+	local slotOther = (liveDow - 1) * 24 + otherHr
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("HEAT7X24", "Normal-Horde", table.concat({
+		"259082:" .. tostring(slotLive) .. "=" .. table.concat({ encB32(10000), encB32(9500), encB32(50), "2", encB32(50) }, ","),
+		"259083:" .. tostring(slotLive) .. "=" .. table.concat({ encB32(10000), encB32(9500), encB32(100), "2", encB32(20) }, ","),
+		"259084:" .. tostring(slotOther) .. "=" .. table.concat({ encB32(100000), encB32(100000), encB32(40), encB32(30), encB32(40) }, ","),
+	}, ";"))
+	db.ahPrices = {
+		["Normal-Horde"] = {
+			[259080] = { price = 140000, qty = 80, at = liveHeatTs, absent = false },
+			[259081] = { price = 60000, qty = 30, at = liveHeatTs, absent = false },
+			[259082] = { price = 12000, qty = 80, at = liveHeatTs, absent = false },
+			[259083] = { price = 12000, qty = 250, at = liveHeatTs, absent = false },
+			[259084] = { price = 200000, qty = 10, at = liveHeatTs, absent = false },
+		},
+	}
+	ns.InvalidatePriceCache()
+
+	local st80 = ns.Pricing.GetItemHeatStrip24h(259080, "Normal-Horde")
+	check(st80 and st80.hasLiveOverlay == true and st80.avgAuctions == 25,
+		"39f (CORE-063): GetItemHeatStrip24h preserves avgAuctions on live overlay")
+	check(st80.bestBuy and st80.bestBuy.price == 85000 and st80.bestBuy.hour == otherHr,
+		"39f (CORE-063): GetItemHeatStrip24h drops phantom overwritten bestBuy (80000 -> 85000, got "
+			.. tostring(st80.bestBuy and st80.bestBuy.price) .. ")")
+	check(st80.bestSell and st80.bestSell.price == 140000 and st80.bestSell.hour == liveHr and st80.bestSell.dow == liveDow,
+		"39f (CORE-063): GetItemHeatStrip24h updates bestSell to live overlay hour")
+	check(st80.cvPct ~= 5 and st80.cvPct > 5,
+		"39f (CORE-063): GetItemHeatStrip24h recomputes cvPct from hourlyCopy (got " .. tostring(st80.cvPct) .. ")")
+
+	local st81 = ns.Pricing.GetItemHeatStrip24h(259081, "Normal-Horde")
+	check(st81 and st81.bestBuy ~= nil and st81.bestBuy.price == 60000 and st81.bestBuy.dow == liveDow
+		and st81.bestSell ~= nil and st81.bestSell.price == 90000 and st81.bestSell.isSyntheticDow == true,
+		"39f (CORE-063): GetItemHeatStrip24h initializes nil bestBuy/bestSell on live overlay")
+
+	local hm80 = ns.Pricing.GetItemHeatmap(259080, "Normal-Horde")
+	check(hm80 and hm80.is24hFallback == true and hm80.overall.totalSamples == 49,
+		"39f (CORE-063): is24hFallback live overlay preserves strip.totalSamples + liveCount (49, got "
+			.. tostring(hm80 and hm80.overall and hm80.overall.totalSamples) .. ")")
+	check(hm80.bestBuy and hm80.bestBuy.isSyntheticDow == true and hm80.bestBuy.hasDow == false,
+		"39f (CORE-063): is24hFallback synthetic bestBuy is flagged isSyntheticDow=true, hasDow=false")
+	check(hm80.bestSell and hm80.bestSell.dow == liveDow and hm80.bestSell.hour == liveHr
+		and hm80.bestSell.isSyntheticDow == false and hm80.bestSell.hasDow == true,
+		"39f (CORE-063): is24hFallback live-winning bestSell preserves real weekday with isSyntheticDow=false")
+
+	local hm82 = ns.Pricing.GetItemHeatmap(259082, "Normal-Horde")
+	check(hm82 and hm82.overall and hm82.overall.isStacked == false
+		and hm82.cells[liveDow][liveHr].avgQty == 60 and hm82.cells[liveDow][liveHr].avgAuctions == 60,
+		"39f (CORE-063): Unstacked cell live overlay updates avgAuctions == avgQty without flipping isStacked")
+	local hm83 = ns.Pricing.GetItemHeatmap(259083, "Normal-Horde")
+	check(hm83 and hm83.overall and hm83.overall.isStacked == true
+		and hm83.cells[liveDow][liveHr].avgQty == 150 and hm83.cells[liveDow][liveHr].avgAuctions == 30,
+		"39f (CORE-063): Stacked cell live overlay scales avgAuctions proportionally (20 -> 30, got "
+			.. tostring(hm83 and hm83.cells[liveDow][liveHr].avgAuctions) .. ")")
+
+	local hm84 = ns.Pricing.GetItemHeatmap(259084, "Normal-Horde")
+	check(hm84 and hm84.overall and hm84.overall.cvPct == 17,
+		"39f (CORE-063): finalizeHeatmapGrid computes sample-weighted variance (30@100k + 1@200k -> cvPct=17, got "
+			.. tostring(hm84 and hm84.overall and hm84.overall.cvPct) .. ")")
+
+	-- Restore section 39 state
+	ns.snapshotRaw = savedRaw39
+	ns.snapshotParsed = savedParsed39
+	ns.snapshotHeatmapCache = savedHeat39
+	nowTs = savedNow39
+	db.ahPrices = savedAhPrices39
+	db.ahSnapshots = savedAhSnaps39
+	db.ahHistory = savedAhHist39
+	db.ahDaily = savedAhDaily39
+	ns.ahPrices = savedNsAh39
+	db.liveVendorBuy = savedLiveVendor39
+	db.liveVendorBuyGlobal = savedLiveVendorGlob39
+	db.liveRecipeReagents = savedLiveReag39
+	db.learnedSchematics = savedLearnedSch39
+	db.writOwnedOnly = savedWritOwned39
+	db.writStatusFilter = savedWritStatus39
+	db.applyAHCut = savedApplyCut39
+	db.vendorHonoredDiscount = savedHonored39
+	db.barteringOverride = savedBarter39
+	ns.GetDynamicAuctionCut = savedDynCut39
+	ns.GetVendorSellPrice = savedGetVendorSell39
+	ns.Analytics = savedAnalytics39
+	ns.InvalidatePriceCache()
+end
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

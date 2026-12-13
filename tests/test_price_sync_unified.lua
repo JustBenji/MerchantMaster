@@ -988,6 +988,397 @@ do
 	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
 end
 
+-- Phase-3 P2/P3 Math & Chart regression tests: CORE-049-MS, CORE-051-MS, CORE-053, CORE-054, CORE-064
+do
+	local MS = assert(ns.MarketScan, "ns.MarketScan exists")
+	local OF = assert(MS.OrderFlow, "MarketScan.OrderFlow exists")
+	local CB = assert(MS.CartBuyer, "MarketScan.CartBuyer exists")
+	local origTimeP3 = _G.time
+	local origAhPricesP3 = db.ahPrices
+	local origAhDailyP3 = db.ahDaily
+	local origAhHistoryP3 = db.ahHistory
+	local origAhSnapsP3 = db.ahSnapshots
+	local origAhLotsP3 = db.ahLots
+	local origLiveGlobP3 = db.liveVendorBuyGlobal
+	local origLiveVendP3 = db.liveVendorBuy
+	local origSnapParsedP3 = ns.snapshotParsed
+	local origSnapSupP3 = ns.IsLocalSnapshotSuppressed
+	local origQuerySnapP3 = ns.QueryLocalSnapshot
+	local origGetHeatStripP3 = ns.Pricing.GetItemHeatStrip24h
+	local origGetHeatmapP3 = ns.Pricing.GetItemHeatmap
+	local origGetHist24P3 = ns.Pricing.GetItemSnapshotHist24
+	local origGetHist7dP3 = ns.Pricing.GetItemSnapshotHist7d
+	local origHasHist24P3 = ns.Pricing.HasSnapshotHist24
+	local origHasHist7dP3 = ns.Pricing.HasSnapshotHist7d
+	local origGetMetaP3 = ns.Pricing.GetSnapshotMeta
+	local origGetBagCountP3 = app.getBagCountByID
+	local origCAHP3 = _G.C_AuctionHouse
+	local origAHFP3 = _G.AuctionHouseFrame
+	local origMerchP3 = _G.MerchantFrame
+	local origGetMoneyP3 = _G.GetMoney
+	local origVendorChoiceP3 = ns.GetVendorVsAHChoice
+	local origSecP3 = _G.issecretvalue
+	local origVendorReagP3 = ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[989401]
+	local origMockVendSellP3 = hostEnv.mockVendorSell and hostEnv.mockVendorSell[989049]
+
+	local p3Now = 1797000000
+	_G.time = function() return p3Now end
+
+	-- 1) CORE-049-MS: Dynamic Neutral AH cut in GetSellConfirmationWarning + totalListedCopper vs totalEarnedCopper
+	if hostEnv.mockVendorSell then hostEnv.mockVendorSell[989049] = 200 end
+	local sellItem49 = { itemID = 989049, name = "Test Cut Item", channel = "ah", vendorSell = 200, qty = 1, totalQty = 2, remaining = 2, isCommodity = true }
+	local wrFaction, wmFaction = OF.GetSellConfirmationWarning(sellItem49, { qty = 1, unitPrice = 230, econKey = "Normal-Horde" })
+	check(wrFaction == nil, "CORE-049-MS: Faction 5% AH cut allows 230c vs 200c vendor (net=218c)")
+	local wrNeutral, wmNeutral = OF.GetSellConfirmationWarning(sellItem49, { qty = 1, unitPrice = 230, econKey = "Normal-Horde:neutral" })
+	check(wrNeutral == "below_vendor" and type(wmNeutral) == "string" and wmNeutral:find("15% AH cut", 1, true) ~= nil,
+		"CORE-049-MS: Neutral 15% AH cut warns below_vendor at 230c vs 200c vendor (got " .. tostring(wrNeutral) .. " / " .. tostring(wmNeutral) .. ")")
+	local wrNeutralExact = OF.GetSellConfirmationWarning(sellItem49, { qty = 1, unitPrice = 236, econKey = "Normal-Horde:neutral" })
+	check(wrNeutralExact == nil, "CORE-049-MS: Neutral 15% AH cut allows floor(236*0.85)=200 >= 200")
+	if hostEnv.mockVendorSell then hostEnv.mockVendorSell[989049] = 85 end
+	local wrNeutralFloat = OF.GetSellConfirmationWarning({ itemID = 989049, name = "Float Check", channel = "ah", vendorSell = 85, qty = 1, isCommodity = true }, { qty = 1, unitPrice = 100, econKey = "Normal-Horde:neutral" })
+	check(wrNeutralFloat == nil, "CORE-049-MS: Neutral 15% AH cut avoids float drift on 100c*0.85=85c == 85c vendor")
+
+	OF.ClearSavedState()
+	local sl49 = OF.GetState().stages.sell
+	sl49.items = { { itemID = 989049, name = "Test Cut Item", channel = "ah", totalQty = 5, soldQty = 0, remaining = 5, unitPrice = 500, isCommodity = true, status = "pending" } }
+	sl49.pendingPost = { itemIndex = 1, itemID = 989049, name = "Test Cut Item", qty = 2, unitPrice = 500, isCommodity = true, state = "posting", multisellCreated = 2, beforeBags = 5 }
+	MS.HandleEvent("AUCTION_MULTISELL_FAILURE")
+	local stSell49 = OF.GetStageStats("sell")
+	check(stSell49.earnedCopper == 0 and stSell49.listedCopper == 1000 and sl49.totalEarnedCopper == 0 and sl49.totalListedCopper == 1000,
+		"CORE-049-MS: AH multisell post tracks listedCopper=1000 separately from realized vendor earnedCopper=0")
+
+	-- 2) CORE-051-MS: OrderFlow.LookupVendorHint reads db.liveVendorBuyGlobal[itemID]
+	db.liveVendorBuy = { [989051] = { vendorName = "Wrong Dead Table", npcID = 111 } }
+	db.liveVendorBuyGlobal = { [989051] = { basePrice = 50, limited = false, repEligible = false, vendorName = "Global Vendor NPC", npcID = 4242 } }
+	local hint51, npc51 = OF.LookupVendorHint(989051)
+	check(hint51 == "Global Vendor NPC" and npc51 == 4242,
+		"CORE-051-MS: LookupVendorHint reads db.liveVendorBuyGlobal[itemID] (got " .. tostring(hint51) .. ", " .. tostring(npc51) .. ")")
+
+	-- 3) CORE-053(1): buildLiveMacroFallback uses real daily/snapshot ref, skips absent, derives lots from ahLots/qty, flags empty segments
+	local curDay53 = math.floor(p3Now / 86400)
+	local secretVal53 = {}
+	_G.issecretvalue = function(v) return v == secretVal53 end
+	ns.IsLocalSnapshotSuppressed = function() return true end
+	db.ahPrices = {
+		[ECON] = {
+			[22786] = { price = 15000, qty = 25, at = p3Now, absent = false },
+			[22787] = { price = 99999, lastPrice = 99999, qty = 0, at = p3Now, absent = true },
+			[22788] = { price = secretVal53, qty = 5, at = p3Now, absent = false },
+		},
+	}
+	db.ahDaily = {
+		[ECON] = {
+			[22786] = { { d = curDay53 - 2, lastP = 8000, lastQ = 10 }, { d = curDay53 - 1, lastP = 12000, lastQ = 12 } },
+		},
+	}
+	db.ahLots = {
+		[ECON] = {
+			[22786] = { at = p3Now, lots = { { price = 15000, qty = 10 }, { price = 16000, qty = 8 }, { price = 17000, qty = 7 } } },
+		},
+	}
+	local fb53 = MS.BuildLiveMacroFallback(ECON)
+	check(fb53 and fb53.d and fb53.d.all and fb53.d.all.cur.itemCount == 1
+		and fb53.d.all.cur.idx10 == 1500 and fb53.d.all.cur.lots == 3 and fb53.d.all.isEmpty == false,
+		"CORE-053(1): BuildLiveMacroFallback skips absent/secret, computes idx10=1500 from prior-day mean 10000, and derives lots=3 from ahLots (got idx10="
+			.. tostring(fb53 and fb53.d and fb53.d.all and fb53.d.all.cur.idx10) .. ", lots=" .. tostring(fb53 and fb53.d and fb53.d.all and fb53.d.all.cur.lots) .. ")")
+	check(fb53.d.ores and fb53.d.ores.isEmpty == true and fb53.d.ores.cur.itemCount == 0 and #fb53.d.ores.idx10 == 0,
+		"CORE-053(1): Empty fallback segment flags isEmpty=true and emits empty idx10={} instead of {1000}")
+	_G.issecretvalue = origSecP3
+
+	-- 4) CORE-053(2): GetItemTrend24h hourly velocity prorates cross-hour dt/drops & bridges snapshot hours
+	local hBase = math.floor(p3Now / 3600) - 5
+	local t0 = hBase * 3600 + 900          -- hBase + 15m (45m = 2700s in hBase)
+	local t2 = (hBase + 2) * 3600 + 1800   -- hBase+2 + 30m (30m = 1800s in hBase+2); dt = 8100s (2.25h)
+	db.ahSnapshots = { [ECON] = { [989053] = { t0, 1000, 50, t2, 1100, 32 } } } -- drop=18, w=1.0 -> 192/day
+	db.ahHistory = { [ECON] = {} }
+	db.ahDaily = { [ECON] = {} }
+	ns.IsLocalSnapshotSuppressed = function() return false end
+	ns.Pricing.GetItemSnapshotHist24 = function(id)
+		if id == 989053 then return { prices = { [hBase + 1] = 1050 } } end
+		return nil
+	end
+	local tr24Bridge = MS.GetItemTrend24h(989053, ECON, (hBase + 2) * 3600 + 2400)
+	local byH53 = {}
+	for _, pt in ipairs(tr24Bridge.points or {}) do byH53[pt.h] = pt end
+	check(byH53[hBase] and byH53[hBase].salesPerDay and math.abs(byH53[hBase].salesPerDay - 192.0) < 1e-6
+		and byH53[hBase + 1] and byH53[hBase + 1].source == "snapshot" and byH53[hBase + 1].salesPerDay == nil
+		and byH53[hBase + 2] and byH53[hBase + 2].salesPerDay and math.abs(byH53[hBase + 2].salesPerDay - 192.0) < 1e-6,
+		"CORE-053(2): GetItemTrend24h tracks lastLiveObs across snapshot hour and prorates cross-hour velocity to 192/day on both live hours")
+	ns.Pricing.GetItemSnapshotHist24 = origGetHist24P3
+
+	-- 5) CORE-053(3): trendResult computes trendPct on 2..6 live days while preserving hasFullWeek=false
+	ns.IsLocalSnapshotSuppressed = function() return true end
+	db.ahDaily[ECON][989054] = {
+		{ d = curDay53 - 1, minP = 300, maxP = 300, lastP = 300, maxQ = 4, lastQ = 4, at = p3Now - 86400 },
+		{ d = curDay53, minP = 200, maxP = 200, lastP = 200, maxQ = 5, lastQ = 5, at = p3Now },
+	}
+	local tr7Partial = MS.GetItemTrend7d(989054, ECON, p3Now)
+	check(tr7Partial.daysCollected == 2 and tr7Partial.hasFullWeek == false
+		and tr7Partial.direction == "down" and tr7Partial.trendPct and math.abs(tr7Partial.trendPct + (100 / 3)) < 1e-6,
+		"CORE-053(3): GetItemTrend7d computes trendPct=-33.33% and direction='down' on 2 live days while keeping hasFullWeek=false")
+
+	-- 6) CORE-053(4): GetLocalVelocity honors explicit nowOverride 3rd parameter
+	local oldBase53 = p3Now - 10 * 86400
+	db.ahHistory[ECON][989055] = {
+		{ t = oldBase53 - 7200, p = 1000, q = 30 },
+		{ t = oldBase53 - 3600, p = 1100, q = 20 },
+		{ t = oldBase53 - 600,  p = 1200, q = 10 },
+	}
+	local velWall = MS.GetLocalVelocity(989055, ECON)
+	local velOv = MS.GetLocalVelocity(989055, ECON, oldBase53)
+	check(velWall.scanPairs == 0 and velOv.scanPairs == 2 and velOv.clearsPerDay and velOv.clearsPerDay > 0,
+		"CORE-053(4): GetLocalVelocity honors 3rd param nowOverride when wall-clock time() is >72h ahead")
+
+	-- 7) CORE-053(5): app.searchAH & openWanted handle signed negative suffixID and block itemWide overwrite when suffixID~=0
+	db.ahPrices[ECON][989056] = { price = 50000, lastPrice = 50000, lastAt = p3Now - 60, qty = 4, absent = false, at = p3Now - 60, itemWide = true }
+	_G.AuctionHouseFrame = {
+		IsShown = function() return true end,
+		SearchBar = { SetSearchText = function() end, StartSearch = function() end },
+		SelectBrowseResult = function() end,
+	}
+	local browseRows53 = {
+		{ itemKey = { itemID = 989056, itemLevel = 70, itemSuffix = -18 }, totalQuantity = 0, minPrice = 0 },
+	}
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		GetBrowseResults = function() return browseRows53 end,
+		HasFullBrowseResults = function() return true end,
+	}
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	app.searchAH("Suffixed TBC Item", 1, 989056, { fromArmory = true, suffixID = -18 })
+	check(app.wanted and app.wanted.suffixID == -18,
+		"CORE-053(5): app.searchAH preserves signed negative TBC suffixID (-18)")
+	app.wanted.open = true
+	app.wanted.unrestricted = true
+	MS.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	check(db.ahPrices[ECON][989056].price == 50000 and db.ahPrices[ECON][989056].absent == false,
+		"CORE-053(5): openWanted with suffixID~=-0 sets unrestricted=false and never wipes item-wide ahPrices to absent")
+
+	-- 8) CORE-053(6): doesSellItemMatchFromKey checks targetKey.itemLevel for battle pets without battlepet: link & signed itemSuffix
+	local petOrigLink = "|cff0070dd|Hbattlepet:123:25:3:1500:300:250:0|h[Test Pet]|h|r"
+	check(OF.DoesSellItemMatchFromKey(nil, petOrigLink, { battlePetSpeciesID = 123, itemLevel = 1 }, nil) == false,
+		"CORE-053(6): battle pet level 25 rejects targetKey.itemLevel=1 when targetLink is nil")
+	check(OF.DoesSellItemMatchFromKey(nil, petOrigLink, { battlePetSpeciesID = 123, itemLevel = 25 }, nil) == true,
+		"CORE-053(6): battle pet level 25 matches targetKey.itemLevel=25 when targetLink is nil")
+	check(OF.DoesSellItemMatchFromKey({ itemLevel = 70, itemSuffix = -18 }, nil, { itemLevel = 70, itemSuffix = -5 }, nil) == false,
+		"CORE-053(6): non-pet equipment distinguishes signed negative itemSuffix (-18 vs -5)")
+
+	-- 9) CORE-054(1)+(2)+(3)+(4)+(5)+(6): OrderFlow/CartBuyer math & attribution fixes
+	local mockBags54 = {}
+	app.getBagCountByID = function(id) return mockBags54[id] or 0 end
+	-- 54(1): RefreshCollectForCurrentChar stamps bags rows for looted AH buys + stays idempotent across 2 refreshes
+	OF.ClearSavedState()
+	OF.LoadFromShoppingRows({
+		{ isMainRow = true, mainGroupKey = "g54", name = "Goal54", itemID = 989400, qty = 1, sourceKind = "craft_order", sourceLabel = "Craft Order" },
+		{ indent = 1, mainGroupKey = "g54", name = "Mat54", itemID = 989402, qty = 50, ownedUsed = 10, ahUnitPrice = 100, categoryName = "Goal54", sourceKind = "craft_order", sourceLabel = "Craft Order" },
+	}, {
+		title = "Test54",
+		ownershipProvider = function(id)
+			if id == 989402 then return { bags = 0, bank = 0, mail = 10, alts = {} } end
+			return { bags = 0, bank = 0, mail = 0, alts = {} }
+		end,
+	})
+	CB.MarkBought(1) -- 50 AH added onto 10 owned mail -> 60 mail (_ahAddedQty=50)
+	mockBags54[989402] = 25 -- player loots 25 into bags (10 owned + 15 AH), 35 AH left in mail
+	local prov54 = function(id)
+		if id == 989402 then return { bags = 25, bank = 0, mail = 35, alts = {} } end
+		return { bags = 0, bank = 0, mail = 0, alts = {} }
+	end
+	OF.RefreshCollectForCurrentChar({ silent = true, skipLiveScan = true, ownershipProvider = prov54 })
+	local dest54a = OF.GetAllDestinations()
+	OF.RefreshCollectForCurrentChar({ silent = true, skipLiveScan = true, ownershipProvider = prov54 })
+	local dest54b = OF.GetAllDestinations()
+	local bagsRow54, mailRow54
+	for _, it in ipairs(OF.GetState().stages.collect.items) do
+		if it.source == "bags" then bagsRow54 = it elseif it.source == "mail" then mailRow54 = it end
+	end
+	check(bagsRow54 and bagsRow54.purchasedFromAH == true and bagsRow54._ahAddedQty == 15
+		and mailRow54 and mailRow54._ahAddedQty == 35
+		and #dest54a == 1 and dest54a[1].totalUnits == 61
+		and #dest54b == 1 and dest54b[1].totalUnits == 61,
+		"CORE-054(1): RefreshCollectForCurrentChar stamps bags _ahAddedQty=15, prevents double-count (50+10+1=61 not 76), and is idempotent across 2 refreshes (got "
+			.. tostring(dest54b[1] and dest54b[1].totalUnits) .. ")")
+
+	-- 54(2): GetAllDestinations scales craft by outputsPerCraft, decrements doneCount across provList, excludes skipped from boughtUnits
+	OF.ClearSavedState()
+	local st54 = OF.GetState().stages
+	st54.craft.tasks = {
+		{
+			taskKey = "t54", itemID = 989410, name = "MultiPotion", outputsPerCraft = 2,
+			neededOutputs = 6, neededCrafts = 3, completedCrafts = 1, remainingCrafts = 2, status = "pending",
+			provenance = {
+				{ qty = 3, targetName = "DestA", sourceKind = "craft_order", sourceLabel = "Craft" },
+				{ qty = 3, targetName = "DestB", sourceKind = "craft_order", sourceLabel = "Craft" },
+			},
+		},
+	}
+	st54.ah.items = {
+		{
+			itemID = 989411, name = "SkippedMat", needed = 5, bought = 0, remaining = 5, unitPrice = 100, status = "skipped",
+			provenance = { { qty = 5, targetName = "DestA", sourceKind = "craft_order", sourceLabel = "Craft" } },
+		},
+	}
+	OF.GetState().destCache = nil
+	local d54_2 = OF.GetAllDestinations()
+	local byName54 = {}
+	for _, d in ipairs(d54_2) do byName54[d.targetName] = d end
+	check(byName54.DestA and byName54.DestB
+		and byName54.DestA.boughtUnits == 2 and byName54.DestB.boughtUnits == 0
+		and byName54.DestA.boughtItems == 1,
+		"CORE-054(2): GetAllDestinations scales craft doneCount*outputsPerCraft (2), decrements across provList (2+0), and excludes skipped units from boughtUnits while keeping boughtItems resolved")
+
+	-- 54(3): MoveAHItemToVendor scales moved & retained provenance, uses totalPrice=unitPrice*remaining, and shifts directBuy/pendingExternalBid indices
+	OF.ClearSavedState()
+	local ah54 = OF.GetState().stages.ah
+	local v54 = OF.GetState().stages.vendor
+	ns.GetVendorVsAHChoice = function() return { isVendorItem = true, route = "vendor", vendorUnit = 40, ahUnit = 100 } end
+	ah54.items = {
+		{ itemID = 989420, name = "RemoveMe", needed = 4, bought = 0, remaining = 4, unitPrice = 100, totalPrice = 400, status = "pending",
+			provenance = { { qty = 4, targetName = "MoveGoal", sourceKind = "shopping", sourceLabel = "Shopping" } } },
+		{ itemID = 989421, name = "PartialMove", needed = 10, bought = 4, remaining = 6, unitPrice = 100, totalPrice = 600, status = "pending",
+			provenance = { { qty = 10, targetName = "MoveGoal", sourceKind = "shopping", sourceLabel = "Shopping" } } },
+	}
+	ah54.directBuy = { index = 2, itemID = 989421, state = "quoting" }
+	ah54.pendingExternalBid = { index = 2, itemID = 989421 }
+	OF.MoveAHItemToVendor(1)
+	check(ah54.directBuy and ah54.directBuy.index == 1 and ah54.pendingExternalBid and ah54.pendingExternalBid.index == 1,
+		"CORE-054(3): MoveAHItemToVendor shifts directBuy.index and pendingExternalBid.index when removing earlier AH item")
+	ah54.directBuy = nil
+	ah54.pendingExternalBid = nil
+	OF.MoveAHItemToVendor(1) -- partial move: bought=4 stays in AH (totalPrice=0), remaining=6 moves to Vendor
+	local dest54_3 = OF.GetAllDestinations()
+	check(ah54.items[1].needed == 4 and ah54.items[1].remaining == 0 and ah54.items[1].totalPrice == 0
+		and ah54.items[1].provenance[1].qty == 4
+		and v54.items[#v54.items].needed == 6 and v54.items[#v54.items].totalPrice == 240
+		and v54.items[#v54.items].provenance[1].qty == 6
+		and #dest54_3 == 1 and dest54_3[1].totalUnits == 14,
+		"CORE-054(3): Partial MoveAHItemToVendor scales moved (6) & retained (4) provenance and sets totalPrice=unitPrice*remaining")
+	ns.GetVendorVsAHChoice = origVendorChoiceP3
+
+	-- 54(4): LoadFromShoppingRows routes VENDOR_REAGENTS owned-deficits to vItems and merges provenance case-insensitively
+	ns.VENDOR_REAGENTS = ns.VENDOR_REAGENTS or {}
+	ns.VENDOR_REAGENTS[989401] = 25
+	OF.ClearSavedState()
+	OF.LoadFromShoppingRows({
+		{ name = "AH Mat", itemID = 989403, qty = 2, ahUnitPrice = 50, categoryName = "GoalOne" },
+		{ name = "ah mat", itemID = 989403, qty = 0, ownedUsed = 5, categoryName = "GoalTwo" },
+		{ name = "Vendor Flux", itemID = 989401, qty = 0, ownedUsed = 5, categoryName = "GoalTwo" },
+	}, {
+		title = "Deficit Routing",
+		ownershipProvider = function(id)
+			if id == 989403 or id == 989401 then return { bags = 2, bank = 0, mail = 0, alts = {} } end
+			return { bags = 0, bank = 0, mail = 0, alts = {} }
+		end,
+	})
+	local stDef54 = OF.GetState().stages
+	check(#stDef54.vendor.items == 1 and stDef54.vendor.items[1].itemID == 989401 and stDef54.vendor.items[1].needed == 3
+		and #stDef54.ah.items == 1 and stDef54.ah.items[1].needed == 5 and #stDef54.ah.items[1].provenance == 2,
+		"CORE-054(4): LoadFromShoppingRows routes VENDOR_REAGENTS deficit (3) to vItems and merges AH deficit provenance case-insensitively")
+	ns.VENDOR_REAGENTS[989401] = origVendorReagP3
+
+	-- 54(5): OnBagUpdateDelayed does NOT charge vSt.spentCopper for unstocked item without matching pendingBuy
+	OF.ClearSavedState()
+	local v54_5 = OF.GetState().stages.vendor
+	_G.MerchantFrame = { IsShown = function() return true end }
+	OF.GetState().env.atVendor = true
+	mockBags54[989450] = 0
+	v54_5.baselineBagQty = { [989450] = 0 }
+	v54_5.items = { { itemID = 989450, name = "OtherVendorMat", needed = 5, bought = 0, remaining = 5, unitPrice = 100, inStockHere = false, status = "pending" } }
+	v54_5.pendingBuy = nil
+	v54_5.spentCopper = 0
+	mockBags54[989450] = 3
+	OF.OnBagUpdateDelayed()
+	check(v54_5.items[1].bought == 3 and v54_5.items[1].remaining == 2 and v54_5.spentCopper == 0,
+		"CORE-054(5): OnBagUpdateDelayed reconciles remaining without charging spentCopper for unstocked item with no pendingBuy (spent=" .. tostring(v54_5.spentCopper) .. ")")
+	_G.MerchantFrame = nil
+	OF.GetState().env.atVendor = false
+
+	-- 54(6): StartDirectBuy cheap commodity (<20c) gets >= buyQty copper tolerance (not 0c)
+	OF.ClearSavedState()
+	local ah54_6 = OF.GetState().stages.ah
+	ah54_6.items = { { itemID = 989460, name = "CheapDust", needed = 2, bought = 0, remaining = 2, liveKind = "commodity", liveUnit = 5, liveAvailQty = 10, liveTotal = 10, status = "pending" } }
+	ah54_6.activeIndex = 1
+	local origCTimer54 = _G.C_Timer
+	_G.C_Timer = { After = function() end, NewTimer = function() return { Cancel = function() end } end }
+	_G.GetMoney = function() return 100000 end
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		StartCommoditiesPurchase = function() end,
+	}
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	local okDB54, errDB54 = CB.StartDirectBuy(1)
+	check(okDB54 == true and ah54_6.directBuy and ah54_6.directBuy.maxTotal == 12,
+		"CORE-054(6): StartDirectBuy grants max(expected+buyQty, ceil(expected*1.05)) tolerance on cheap <20c items (ok="
+			.. tostring(okDB54) .. ", err=" .. tostring(errDB54) .. ", maxTotal=" .. tostring(ah54_6.directBuy and ah54_6.directBuy.maxTotal) .. ")")
+	_G.C_Timer = origCTimer54
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+
+	-- 10) CORE-064: GetItemTrend24h and GetItemTrend7d resolve fallback clockHour/dow via ns.Pricing.ResolveDowHour
+	ns.IsLocalSnapshotSuppressed = function() return false end
+	db.ahSnapshots = { [ECON] = {} }
+	db.ahHistory = { [ECON] = {} }
+	db.ahDaily = { [ECON] = {} }
+	ns.Pricing.GetItemSnapshotHist24 = function() return nil end
+	ns.Pricing.GetItemSnapshotHist7d = function() return nil end
+	ns.Pricing.HasSnapshotHist24 = function() return false end
+	ns.Pricing.HasSnapshotHist7d = function() return false end
+	ns.Pricing.GetSnapshotMeta = function() return { hist24Count = 0, hist7dCount = 0 } end
+	-- UTC 2026-12-13 00:00:00 (Sunday, ISO dow=7, UTC hour=0) with tzOffsetMin = +720 (+12h -> hour=12) and tzOffsetMin = -720 (-12h -> Sat dow=6 at UTC noon? No, use +720 at UTC 12:00 -> next day ISO dow=1!)
+	local sunNoonDay = math.floor(1797163200 / 86400) -- 2026-12-13 12:00:00 UTC (Sunday, dow=7); +720m -> Monday 00:00 (dow=1)!
+	local sunMidnightTs = sunNoonDay * 86400
+	local hourlyMap64 = {}
+	for hr = 0, 23 do hourlyMap64[hr] = 1000 + hr * 100 end
+	local dailyMap64 = {}
+	for dIdx = 1, 7 do dailyMap64[dIdx] = { avgPrice = dIdx * 1000, avgQty = 5 } end
+	ns.Pricing.GetItemHeatStrip24h = function(id)
+		if id == 989064 then return { hourly = hourlyMap64, avgQty = 4, tzOffsetMin = 720 } end
+		return nil
+	end
+	ns.Pricing.GetItemHeatmap = function(id)
+		if id == 989064 then return { daily = dailyMap64, hourly = {}, tzOffsetMin = 720 } end
+		return nil
+	end
+	local tr24Tz = MS.GetItemTrend24h(989064, ECON, sunMidnightTs) -- curHour = sunNoonDay * 24 (UTC 00:00 -> +12h = hour 12 -> price 2200)
+	local lastPt24Tz = tr24Tz.points and tr24Tz.points[#tr24Tz.points]
+	check(lastPt24Tz and lastPt24Tz.price == 2200,
+		"CORE-064: GetItemTrend24h resolves fallback clockHour via ResolveDowHour(tzOffsetMin=+720 -> hour 12 -> 2200, got " .. tostring(lastPt24Tz and lastPt24Tz.price) .. ")")
+	local tr7Tz = MS.GetItemTrend7d(989064, ECON, sunMidnightTs + 43200) -- last day is Sunday; +12h at noon -> Monday (dow=1 -> price 1000, not Sunday dow=7 -> 7000!)
+	local lastPt7Tz = tr7Tz.points and tr7Tz.points[#tr7Tz.points]
+	check(lastPt7Tz and lastPt7Tz.price == 1000,
+		"CORE-064: GetItemTrend7d resolves fallback dow via ResolveDowHour(tzOffsetMin=+720 -> dow 1 -> 1000, got " .. tostring(lastPt7Tz and lastPt7Tz.price) .. ")")
+
+	-- Restore Phase-3 test state
+	OF.ClearSavedState()
+	if hostEnv.mockVendorSell then hostEnv.mockVendorSell[989049] = origMockVendSellP3 end
+	ns.GetVendorVsAHChoice = origVendorChoiceP3
+	ns.IsLocalSnapshotSuppressed = origSnapSupP3
+	ns.QueryLocalSnapshot = origQuerySnapP3
+	ns.Pricing.GetItemHeatStrip24h = origGetHeatStripP3
+	ns.Pricing.GetItemHeatmap = origGetHeatmapP3
+	ns.Pricing.GetItemSnapshotHist24 = origGetHist24P3
+	ns.Pricing.GetItemSnapshotHist7d = origGetHist7dP3
+	ns.Pricing.HasSnapshotHist24 = origHasHist24P3
+	ns.Pricing.HasSnapshotHist7d = origHasHist7dP3
+	ns.Pricing.GetSnapshotMeta = origGetMetaP3
+	app.getBagCountByID = origGetBagCountP3
+	_G.C_AuctionHouse = origCAHP3
+	_G.AuctionHouseFrame = origAHFP3
+	_G.MerchantFrame = origMerchP3
+	_G.GetMoney = origGetMoneyP3
+	_G.issecretvalue = origSecP3
+	_G.time = origTimeP3
+	ns.snapshotParsed = origSnapParsedP3
+	db.ahPrices = origAhPricesP3
+	db.ahDaily = origAhDailyP3
+	db.ahHistory = origAhHistoryP3
+	db.ahSnapshots = origAhSnapsP3
+	db.ahLots = origAhLotsP3
+	db.liveVendorBuyGlobal = origLiveGlobP3
+	db.liveVendorBuy = origLiveVendP3
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+end
+
 -- Cleanup restored state
 app.panel:Hide()
 _G.time = origTime

@@ -567,11 +567,34 @@ do
         end
     end
     uiCache.ensureHeatStripBorder = ensureHeatStripBorder
+    function uiCache.currentLocalHour()
+        local now = (type(time) == 'function' and time()) or (os and os.time and os.time()) or nil
+        if uiCache.localHour ~= nil and now ~= nil and uiCache.localHourAt ~= nil
+            and now >= uiCache.localHourAt and (now - uiCache.localHourAt) < 60 then
+            return uiCache.localHour
+        end
+        local fn = date or (os and os.date)
+        if type(fn) ~= 'function' then return 12 end
+        local t = fn('*t')
+        local hour = (type(t) == 'table' and type(t.hour) == 'number') and t.hour or 12
+        uiCache.localHour, uiCache.localHourAt = hour, now
+        return hour
+    end
     function uiCache.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal, insetX, nowHour)
         insetX = insetX or 3
         if not cell then return end
         local frameObj = hs and (hs.frame or hs)
         if strip and hs then
+            local resolvedNowHour = nowHour
+            if type(strip) == 'table' and ns.Pricing and type(ns.Pricing.ResolveDowHour) == 'function' then
+                if strip.tz or type(strip.tzOffsetMin) == 'number' or not number(resolvedNowHour) then
+                    local _, resolvedHr = ns.Pricing.ResolveDowHour(nil, strip)
+                    if number(resolvedHr) then resolvedNowHour = resolvedHr end
+                end
+            end
+            if not number(resolvedNowHour) then
+                resolvedNowHour = uiCache.currentLocalHour()
+            end
             ensureHeatStripBorder(hs)
             paintHeatStripBorder(hs, pal)
             local targetH = hasBadge and 5 or 6
@@ -624,7 +647,7 @@ do
                 end
             end
             cell._fsOffsetY = hasBadge and 2 or 0
-            hs:Bind(strip, pal, nowHour)
+            hs:Bind(strip, pal, resolvedNowHour)
             hs:Layout(math.max(24, (colW or 80) - insetX * 2))
             cell._heatStripBound = true
         else
@@ -670,6 +693,26 @@ local function actualCost(row)
     table.sort(currencies,function(a,b) return a[1]<b[1] end)
     for _,c in ipairs(currencies) do parts[#parts+1]=tostring(c[2])..(c[1]==(ns.FAVOR_CURRENCY_ID or 3402) and ' Favor' or (' C'..c[1])) end
     return #parts>0 and table.concat(parts,' + ') or 'n/a'
+end
+local function resolveSkillupThresholds(row)
+    if type(row)~='table' then return nil,nil,nil end
+    local sy,sg,sgr=number(row.skillYellow),number(row.skillGreen),number(row.skillGray)
+    if not (sy and sg and sgr) then
+        local MP=ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
+        local bySpell=MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
+        local profRec=bySpell and row.spellID and bySpell[row.spellID]
+        if profRec and MP.GetEffectiveThresholds then
+            local _,ty,tg,tgr=MP.GetEffectiveThresholds(profRec)
+            sy,sg,sgr=number(ty),number(tg),number(tgr)
+            if sy and sg and sgr then
+                row.skillYellow,row.skillGreen,row.skillGray=sy,sg,sgr
+                row.skillupSort=sgr
+            end
+        end
+    elseif not number(row.skillupSort) then
+        row.skillupSort=sgr
+    end
+    return sy,sg,sgr
 end
 local tooltipOwner,tooltipRow
 local function clearTooltipCache() tooltipOwner,tooltipRow=nil,nil end
@@ -757,16 +800,7 @@ local function tooltip(owner,row)
     end
     local prof=(ns.PROF_BY_KEY or {})[row.prof]
     GameTooltip:AddDoubleLine('Profession / required skill',(prof and prof.full or text(row.prof))..' '..tostring(number(row.requiredSkill) or 'n/a'))
-    local sy,sg,sgr=number(row.skillYellow),number(row.skillGreen),number(row.skillGray)
-    if not (sy and sg and sgr) then
-        local MP=ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
-        local bySpell=MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
-        local profRec=bySpell and row.spellID and bySpell[row.spellID]
-        if profRec and MP.GetEffectiveThresholds then
-            local _,ty,tg,tgr=MP.GetEffectiveThresholds(profRec)
-            sy,sg,sgr=number(ty),number(tg),number(tgr)
-        end
-    end
+    local sy,sg,sgr=resolveSkillupThresholds(row)
     if sy and sg and sgr then
         GameTooltip:AddDoubleLine('Skill-Up (Y / G / Gr)',string.format('|cffffd100%d|r / |cff30d158%d|r / |cff98989d%d|r',sy,sg,sgr),0.85,0.85,0.85,1,1,1)
     end
@@ -1221,16 +1255,7 @@ end
 local HEAT_DOW_NAMES={'Mon','Tue','Wed','Thu','Fri','Sat','Sun'}
 local HEAT_POPOVER_W,HEAT_POPOVER_H=580,280
 local function currentLocalHour()
-    local now=(type(time)=='function' and time()) or (os and os.time and os.time()) or nil
-    if uiCache.localHour~=nil and now~=nil and uiCache.localHourAt~=nil and now>=uiCache.localHourAt and (now-uiCache.localHourAt)<60 then
-        return uiCache.localHour
-    end
-    local fn=date or (os and os.date)
-    if type(fn)~='function' then return 12 end
-    local t=fn('*t')
-    local hour=(type(t)=='table' and type(t.hour)=='number') and t.hour or 12
-    uiCache.localHour,uiCache.localHourAt=hour,now
-    return hour
+    return uiCache.currentLocalHour()
 end
 local function getSuperListScrollPct()
     if tbl and tbl.scrollBox and type(tbl.scrollBox.GetScrollPercentage)=='function' then
@@ -1247,22 +1272,24 @@ local function getHeatStripForRow(data)
     local econ=uiCache.resolveEconKey(latest)
     return P.GetItemHeatStrip24h(data.outputItemID,econ)
 end
-local function showHeatCellTooltip(owner,row)
+local function showHeatCellTooltip(owner,row,stripOverride,shiftOverride)
     if not uiCache.snapshotsAvailable() then return end
     if not row or not GameTooltip then return end
     local shiftValue=shiftKeyDown()
-    if shiftValue==nil or shiftValue or shiftActive then return end
-    local strip=getHeatStripForRow(row)
+    local shiftOn=(shiftOverride~=nil) and (shiftOverride==true) or shiftActive
+    if shiftValue==nil or shiftValue or shiftOn then return end
+    local strip=stripOverride or getHeatStripForRow(row)
     if not strip then return end
     GameTooltip:SetOwner(owner,'ANCHOR_RIGHT')
     if GameTooltip.ClearLines then GameTooltip:ClearLines() end
     local title=(text(row.name)~='' and row.name or 'Item')..' — 24h Price Heat'
     GameTooltip:AddLine(title,1,0.82,0)
-    local nowHour=currentLocalHour()
-    if ns.Pricing and type(ns.Pricing.ResolveDowHour)=='function' and (strip.tz or type(strip.tzOffsetMin)=='number') then
+    local nowHour
+    if ns.Pricing and type(ns.Pricing.ResolveDowHour)=='function' then
         local _,resolvedHr=ns.Pricing.ResolveDowHour(nil,strip)
         if number(resolvedHr) then nowHour=resolvedHr end
     end
+    if not number(nowHour) then nowHour=currentLocalHour() end
     local curPrice=strip.hourly and number(strip.hourly[nowHour])
     local avgPrice=(number(strip.avgPrice) and strip.avgPrice>0 and strip.avgPrice)
         or (number(strip.medianPrice) and strip.medianPrice>0 and strip.medianPrice) or nil
@@ -1646,16 +1673,7 @@ local function formatBisCell(bisInfo)
     return raw:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')
 end
 local function formatSkillupCell(data, pal)
-    local y, g, gr = number(data.skillYellow), number(data.skillGreen), number(data.skillGray)
-    if not (y and g and gr) then
-        local MP = ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
-        local bySpell = MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
-        local profRec = bySpell and data.spellID and bySpell[data.spellID]
-        if profRec and MP.GetEffectiveThresholds then
-            local _, sy, sg, sgr = MP.GetEffectiveThresholds(profRec)
-            y, g, gr = number(sy), number(sg), number(sgr)
-        end
-    end
+    local y, g, gr = resolveSkillupThresholds(data)
     if not (y and g and gr) then return 'n/a' end
     local isLight = pal and pal.mode == 'light'
     local yHex = isLight and '9a6700' or 'ffd100'
@@ -1688,8 +1706,17 @@ local function cellValues(data)
     local biFlag = bi and bi.isBiS
     local ca = type(data.craftAbility) == 'table' and data.craftAbility or nil
     local caActive = ca and ca.knownOnActive
+    local skY, skG, skGray = data.skillYellow, data.skillGreen, data.skillGray
     local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
     local entry = cellValueCache[data]
+    if not (number(skY) and number(skG) and number(skGray)) then
+        local MP = ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
+        local bySpell = MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
+        local profRec = bySpell and data.spellID and bySpell[data.spellID]
+        if profRec and (not entry or entry._mpRec ~= profRec) then
+            skY, skG, skGray = resolveSkillupThresholds(data)
+        end
+    end
     if entry
         and entry.pal == pal
         and entry.palMode == palMode
@@ -1725,7 +1752,10 @@ local function cellValues(data)
         and entry.scKnown == scKnown
         and entry.scCopper == scCopper
         and entry.reqRep == data.reqRep
-        and entry.repLabel == data.repLabel then
+        and entry.repLabel == data.repLabel
+        and entry.skillYellow == skY
+        and entry.skillGreen == skG
+        and entry.skillGray == skGray then
         if entry.shift ~= shiftActive or entry.qty ~= qty then
             local greenHex = (pal and pal.hexPositive) or cachedGreenHex or '30d158'
             local nameTxt = text(data.name)
@@ -1827,6 +1857,12 @@ local function cellValues(data)
     entry.scCopper = scCopper
     entry.reqRep = data.reqRep
     entry.repLabel = data.repLabel
+    entry.skillYellow = skY
+    entry.skillGreen = skG
+    entry.skillGray = skGray
+    local MP_cur = ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
+    local bySpell_cur = MP_cur and (MP_cur.RECIPE_BY_SPELL or MP_cur.RECIPES_BY_SPELL)
+    entry._mpRec = bySpell_cur and data.spellID and bySpell_cur[data.spellID] or nil
     entry.shift = shiftActive
     entry.qty = qty
     return v
@@ -2098,7 +2134,7 @@ local function paintRowCells(r,values,pal)
             if cell.heatStrip then
                 if heatStripData then
                     local colW=(tbl and tbl.columns and tbl.columns[i] and tbl.columns[i].width) or 48
-                    uiCache.applyDemandHeatLayout(cell,cell.heatStrip,heatStripData,hasBadge,colW,pal,3,currentLocalHour())
+                    uiCache.applyDemandHeatLayout(cell,cell.heatStrip,heatStripData,hasBadge,colW,pal,3)
                     if not hasBadge then kind=nil end
                     if not cell._heatTipBound then
                         cell:SetScript('OnEnter',heatCellOnEnter)
@@ -2290,7 +2326,7 @@ local function present(sourceRows, warmTotal)
         dataRows=dataRows, warmTotal=warmTotal,
         hasRepair=repairPatch~=nil, hasMeta=metaPatch~=nil,
     }
-    local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='buyCostCopper',wowheadURL='name'}
+    local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='sourceCostSort',wowheadURL='name'}
     local filters={sources=db.superListSources,search=c.search,profFilter=c.profFilter,
         profMap=c.profMap,unlockFilter=c.unlockFilter,knownRecipesOnly=c.knownRecipesOnly,sellableFilter=db.sellableFilter,
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
@@ -2504,7 +2540,7 @@ function uiCache.prewarmPresentation(context)
         laterGuarded(function() prewarmWidgets(cached) end, 0.05)
         return
     end
-    local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='buyCostCopper',wowheadURL='name'}
+    local aliases={ahValue='unitAH',dailySold='salesPerDay',profLabel='requiredSkill',listedSort='listed',canCraftSort='sourceLabel',sourceCost='sourceCostSort',wowheadURL='name'}
     local filters={sources=db.superListSources,search=context.search,profFilter=context.profFilter,
         profMap=context.profMap,unlockFilter=context.unlockFilter,knownRecipesOnly=context.knownRecipesOnly,sellableFilter=db.sellableFilter,
         craftableFilter=db.craftableFilter,demandFilter=db.demandFilter,itemCategory=db.superListItemCategory or 'all',bisOnly=db.bisOnly,
@@ -4176,7 +4212,7 @@ local function initQuickLook()
     local DAY_COUNT, MAX_SLOTS, CHART_HEIGHT = 7, 24, 118
     local PLOT_X, PLOT_WIDTH, PLOT_TOP, PLOT_HEIGHT = 106, 494, 30, 54
     local WEEKDAYS = {'Sun','Mon','Tue','Wed','Thu','Fri','Sat'}
-    local HOUR_TICKS = {{1,'-24h'},{7,'-18h'},{13,'-12h'},{19,'-6h'},{24,'Now'}}
+    local HOUR_TICKS = {{1,'-23h'},{6,'-18h'},{12,'-12h'},{18,'-6h'},{24,'Now'}}
     local EMPTY_SERIES = {values={},days=0}
 
     local function activeWindow()
@@ -4724,7 +4760,8 @@ local function initQuickLook()
         local stamp=pointStamp(slot)
         local timestamp=(date or os.date)(hud.window=='24h' and '!%a %d %b %H:%M UTC' or '!%a %d %b',stamp)
         local value=series.values and series.values[slot]
-        hud.dayReadout:SetText(quickLookText(timestamp..'  |  '..formatAxisValue(value,kind)))
+        local valText=number(value) and formatAxisValue(value,kind) or 'No sample'
+        hud.dayReadout:SetText(quickLookText(timestamp..'  |  '..valText))
         local coord=chart.trace and chart.trace._coords and chart.trace._coords[slot]
         local accent=hud.palette and hud.palette.accentOrange or {1,0.57,0.19,1}
         if chart.hoverLine then
@@ -4774,8 +4811,25 @@ local function initQuickLook()
 
         local values,slots=series.values or EMPTY_SERIES.values,hud.slotCount
         local low,high=extent(values,slots)
-        for i,axis in ipairs(chart.axis) do
-            axis:SetText(quickLookText(low and formatAxisValue(low+(high-low)*(3-i)/2,kind) or '-'))
+        if not low then
+            for _,axis in ipairs(chart.axis) do
+                axis:SetText(quickLookText('-'))
+            end
+        elseif low==high then
+            local flatTxt=quickLookText(formatAxisValue(low,kind))
+            chart.axis[1]:SetText('')
+            chart.axis[2]:SetText(flatTxt)
+            chart.axis[3]:SetText('')
+        else
+            local topTxt=quickLookText(formatAxisValue(high,kind))
+            local midTxt=quickLookText(formatAxisValue(low+(high-low)*0.5,kind))
+            local botTxt=quickLookText(formatAxisValue(low,kind))
+            if midTxt==topTxt or midTxt==botTxt or (kind=='int' and ((high-low)%2)~=0) then
+                midTxt=''
+            end
+            chart.axis[1]:SetText(topTxt)
+            chart.axis[2]:SetText(midTxt)
+            chart.axis[3]:SetText(botTxt)
         end
         chart.empty:SetShown(low==nil)
         paintTrace(chart,chart.trace,values,slots,PLOT_X,CHART_HEIGHT-PLOT_TOP-PLOT_HEIGHT,PLOT_WIDTH,
@@ -5690,6 +5744,58 @@ local function initQuickLook()
     qr.layoutSections,qr.reposition,qr.showChartPoint=layoutSections,reposition,showChartPoint
     qr.syncFavButton,qr.watchTarget,qr.applyTheme=syncFavButton,quickLookWatchTarget,applyQuickLookTheme
 
+    function qr.isCrafterRow(row)
+        return type(row)=='table' and row.recipe~=nil
+            and (row.avgVendor~=nil or row.avgDE~=nil or row.moat~=nil)
+    end
+
+    function qr.normalizeRecipeRow(row, context, fallbackBuyCaps)
+        if type(row)~='table' or not row.recipe then
+            return row,fallbackBuyCaps
+        end
+        local buyCaps=row.reagentBuyCaps or fallbackBuyCaps
+        if not qr.isCrafterRow(row) or row._craftCostBasis=='per_unit' or row.craftCostIsPerCraft==false then
+            if buyCaps and row.reagentBuyCaps==nil then
+                local copy={}
+                for k,v in pairs(row) do copy[k]=v end
+                copy.reagentBuyCaps=buyCaps
+                return copy,buyCaps
+            end
+            return row,buyCaps
+        end
+        local fullRow=ns.RecipeStats and ns.RecipeStats.Get and ns.RecipeStats.Get(row.recipe,context) or nil
+        if type(fullRow)~='table' then
+            return row,buyCaps
+        end
+        local qlRow={}
+        for k,v in pairs(fullRow) do qlRow[k]=v end
+        qlRow._orig=row._orig or row
+        local made=math.max(1,number(row.numMade or fullRow.numMade or (row.recipe and row.recipe.numMade)) or 1)
+        qlRow.numMade=made
+        local rawBatchCost=number(row.craftCost)
+        if rawBatchCost and rawBatchCost>=0 then
+            qlRow.batchCraftCost=rawBatchCost
+            qlRow.craftCost=rawBatchCost/made
+        end
+        qlRow.craftCostIsPerCraft=false
+        qlRow._craftCostBasis='per_unit'
+        if buyCaps then qlRow.reagentBuyCaps=buyCaps end
+        if row.craftBreakdown~=nil then qlRow.craftBreakdown=row.craftBreakdown end
+        if row.deOutcomes~=nil then qlRow.deOutcomes=row.deOutcomes end
+        if row.deEligible~=nil then qlRow.deEligible=row.deEligible end
+        if row.minDE~=nil then qlRow.minDE=row.minDE end
+        if row.avgDE~=nil then qlRow.avgDE=row.avgDE end
+        if row.avgDEBase~=nil then qlRow.avgDEBase=row.avgDEBase end
+        if row.avgDEAS~=nil then qlRow.avgDEAS=row.avgDEAS end
+        if row.maxDE~=nil then qlRow.maxDE=row.maxDE end
+        if row.outputLink~=nil then qlRow.outputLink=row.outputLink end
+        if row.avgVendor~=nil then qlRow.avgVendor=row.avgVendor end
+        if row.minVendor~=nil then qlRow.minVendor=row.minVendor end
+        if row.maxVendor~=nil then qlRow.maxVendor=row.maxVendor end
+        if row.moat~=nil then qlRow.moat=row.moat end
+        return qlRow,buyCaps
+    end
+
     local function createQuickLook()
         local T=ns.Theme
         local parent=host.parent or view
@@ -5766,7 +5872,11 @@ local function initQuickLook()
             if not row then return end
             local kind=hud.data and hud.data.kind or 'recipe'
             if kind=='recipe' then
-                tooltip(self,row)
+                local tipRow=row
+                if qr.isCrafterRow(row) and row._craftCostBasis~='per_unit' and row.craftCostIsPerCraft~=false then
+                    tipRow=qr.normalizeRecipeRow(row,hud.context,hud.buyCaps)
+                end
+                tooltip(self,tipRow)
                 return
             end
             local itemID=number(row.outputItemID or row.writID or row.crateID or row.itemID)
@@ -6005,7 +6115,8 @@ local function initQuickLook()
                 return
             end
             local before=host.getRecipeShoppingQty(row)
-            local addOpts=(type(row)=='table' and row.reagentBuyCaps) and { buyCaps = row.reagentBuyCaps } or nil
+            local buyCaps=(type(row)=='table' and row.reagentBuyCaps) or hud.buyCaps
+            local addOpts=buyCaps and { buyCaps = buyCaps } or nil
             if (host.adjustRecipeShoppingQty(row,1,addOpts) or 0)>before then
                 self:SetText('Added')
                 if self.fs then self.fs:SetText('Added') end
@@ -6160,6 +6271,7 @@ local function initQuickLook()
             self.banner:Hide()
             self.expandedKey,self.expandedSection,self.metrics=nil,nil,nil
             self.owner,self.row,self.data,self.pinned,self.context,self.openedTab=nil,nil,nil,nil,nil,nil
+            self._rawRow,self.buyCaps=nil,nil
             self.window,self.wowheadCA,self._anchorLeftOff,self._anchorTopOff=nil,nil,nil,nil
             self._qrCachedIDs,self._qrCacheRow,self._qrCacheData,self._qrCacheVendor=nil,nil,nil,nil
             self._evalForgedMode,self._evalHumanDip,self._evalWritMode,self._evalCrateMode,self._evalSubCraftMode=nil,nil,nil,nil,nil
@@ -6233,7 +6345,7 @@ local function initQuickLook()
         local priceVer=uiCache.curPriceRev()
         local curRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         local openedTab=host.getActiveTab and host.getActiveTab() or 'recipes'
-        if shown(hud) and hud.pinned==(keepPinned==true) and hud.row==row and hud.kind==kind
+        if shown(hud) and hud.pinned==(keepPinned==true) and (hud.row==row or (hud._rawRow~=nil and hud._rawRow==row)) and hud.kind==kind
             and hud.window==context.window and hud.openedTab==openedTab
             and hud._evalPriceVer==priceVer and hud._evalCurRev==curRev and hud._evalCtx==evaluation
             and hud._evalForgedMode==context.forgedMode and hud._evalHumanDip==context.humanDiplomacy
@@ -6243,6 +6355,11 @@ local function initQuickLook()
             if owner then hideRowTooltip(owner) end
             reposition(true)
             return hud
+        end
+        local rawRow=row
+        local buyCaps=nil
+        if kind=='recipe' then
+            row,buyCaps=qr.normalizeRecipeRow(row,context,nil)
         end
         local data=ns.RecipeStats.BuildQuickLook(row,context)
         if not data then return end
@@ -6255,6 +6372,7 @@ local function initQuickLook()
             hud._anchorLeftOff,hud._anchorTopOff=nil,nil
         end
         hud.row,hud.data,hud.owner,hud.pinned=row,data,owner,keepPinned==true
+        hud._rawRow,hud.buyCaps=rawRow,buyCaps
         hud.context=context
         hud.openedTab=openedTab
         hud._evalPriceVer,hud._evalCurRev,hud._evalCtx=priceVer,curRev,evaluation
@@ -6294,6 +6412,7 @@ local function initQuickLook()
     function provider.RefreshQuickLook()
         if not shown(hud) or not hud.data then return false end
         local kind,row=hud.kind,hud.row
+        local prevBuyCaps=(type(row)=='table' and row.reagentBuyCaps) or hud.buyCaps
         local context=hud.context
         if host.getQuickLookContext then
             context=host.getQuickLookContext()
@@ -6314,12 +6433,12 @@ local function initQuickLook()
             elseif host.resolveQuickLookRow then
                 local resolved=host.resolveQuickLookRow(kind,row)
                 if resolved then
-                    if row and row.reagentBuyCaps and resolved.reagentBuyCaps==nil then
-                        resolved.reagentBuyCaps=row.reagentBuyCaps
-                    end
                     row=resolved
                 end
+            elseif row and row.recipe and uiCache.curPriceRev()~=hud._evalPriceVer then
+                row=ns.RecipeStats.Get(row.recipe,context) or row
             end
+            row,prevBuyCaps=qr.normalizeRecipeRow(row,context,prevBuyCaps)
         end
         local data=ns.RecipeStats.BuildQuickLook(row,context)
         if not data then
@@ -6331,6 +6450,7 @@ local function initQuickLook()
             hud.expandedKey,hud.expandedSection=nil,nil
         end
         hud.row,hud.context,hud.data=row,context,data
+        hud.buyCaps=prevBuyCaps
         hud._evalPriceVer=uiCache.curPriceRev()
         hud._evalCurRev=(ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
         hud._evalCtx=evaluation
@@ -7494,7 +7614,7 @@ do
             sellNote = sellNote .. string.format(', Master Chef +%d%%', math.floor(row.procChance * 100 + 0.5))
         end
         local minRev = (spec.mode == 'disenchant') and row.minDE or row.minVendor
-        local avgRev = (spec.mode == 'disenchant') and row.avgDE or row.avgVendor
+        local avgRev = (spec.mode == 'disenchant') and (row.avgDEBase or row.avgDE) or row.avgVendor
         local maxRev = (spec.mode == 'disenchant') and row.maxDE or row.maxVendor
         local revLabel = (spec.mode == 'disenchant') and 'Disenchant EV (' .. sellNote .. ')' or 'Vendor Sell (' .. sellNote .. ')'
         GameTooltip:AddDoubleLine(revLabel,
@@ -7834,6 +7954,7 @@ do
             and entry.maxVendor == data.maxVendor
             and entry.minDE == data.minDE
             and entry.avgDE == data.avgDE
+            and entry.avgDEBase == data.avgDEBase
             and entry.avgDEAS == data.avgDEAS
             and entry.maxDE == data.maxDE
             and entry.deSummary == data.deSummary
@@ -7885,7 +8006,9 @@ do
         end
 
         local maxCraftsTxt = nilFallback
-        if data.profitableCrafts == math.huge then
+        if planEntry and number(planEntry.crafts) then
+            maxCraftsTxt = tostring(math.floor(planEntry.crafts)) .. 'x'
+        elseif data.profitableCrafts == math.huge then
             maxCraftsTxt = 'Inf'
         elseif number(data.profitableCrafts) then
             maxCraftsTxt = tostring(math.floor(data.profitableCrafts)) .. ((moat and moat.capped) and '+x' or 'x')
@@ -7909,7 +8032,7 @@ do
         v.maxVendor = H.formatRoundedMoney(data.maxVendor)
         v.deSummary = isNonDE and 'Non-DE' or ((type(data.deSummary) == 'string' and data.deSummary ~= '') and data.deSummary or nilFallback)
         v.minDE = isNonDE and '-' or H.formatRoundedMoney(data.minDE)
-        v.avgDE = isNonDE and '-' or H.formatRoundedMoney(data.avgDE)
+        v.avgDE = isNonDE and '-' or H.formatRoundedMoney(data.avgDEBase or data.avgDE)
         v.avgDEAS = isNonDE and '-' or H.formatRoundedMoney(data.avgDEAS)
         v.maxDE = isNonDE and '-' or H.formatRoundedMoney(data.maxDE)
         v.avgProfit = isNonDE and '-' or H.formatAvgProfitCell(data.avgProfit, pal)
@@ -7939,6 +8062,7 @@ do
         entry.maxVendor = data.maxVendor
         entry.minDE = data.minDE
         entry.avgDE = data.avgDE
+        entry.avgDEBase = data.avgDEBase
         entry.avgDEAS = data.avgDEAS
         entry.maxDE = data.maxDE
         entry.deSummary = data.deSummary
@@ -8030,10 +8154,11 @@ do
                 local pe = S.activePlan and S.activePlan.byKey and S.activePlan.byKey[data.key] or nil
                 if txt == 'n/a' or txt == '-' then
                     color = mutedCol
+                elseif pe and number(pe.crafts)
+                    and (data.profitableCrafts == math.huge or (number(data.profitableCrafts) and pe.crafts ~= data.profitableCrafts)) then
+                    color = blueCol
                 elseif data.profitableCrafts == math.huge then
                     color = greenCol
-                elseif pe and number(pe.crafts) and number(data.profitableCrafts) and pe.crafts ~= data.profitableCrafts then
-                    color = blueCol
                 else
                     color = textCol
                 end
@@ -8862,15 +8987,37 @@ do
                         result[#result + 1] = filtered[i]
                     end
                 end
-                if col == 'avgProfit' and not asc then
-                    table.sort(result, function(a, b)
-                        local ar = tonumber(a.planRank) or 999999
-                        local br = tonumber(b.planRank) or 999999
-                        if ar ~= br then return ar < br end
-                        return text(a.key) < text(b.key)
-                    end)
-                end
             end
+        end
+        if (col == 'totalProfitCap' or col == 'profitableCrafts') and #result > 1 then
+            local isDE = (spec.mode == 'disenchant')
+            local function effectivePlanMetric(r)
+                if isDE and r.deEligible == false then return nil end
+                if col == 'totalProfitCap' then
+                    local pv = number(r.planProfit)
+                    if pv then return pv end
+                    if r.totalProfitCap == math.huge then return math.huge end
+                    return number(r.totalProfitCap) or nil
+                end
+                local pc = number(r.planCrafts)
+                if pc then return pc end
+                if r.profitableCrafts == math.huge then return math.huge end
+                return number(r.profitableCrafts) or nil
+            end
+            table.sort(result, function(a, b)
+                local av = effectivePlanMetric(a)
+                local bv = effectivePlanMetric(b)
+                if av == nil and bv ~= nil then return false end
+                if av ~= nil and bv == nil then return true end
+                if av ~= nil and av ~= bv then
+                    if asc then return av < bv else return av > bv end
+                end
+                local ap, bp = text(a.prof), text(b.prof)
+                if ap ~= bp then return ap < bp end
+                local an, bn = text(a.name), text(b.name)
+                if an ~= bn then return an < bn end
+                return text(a.key) < text(b.key)
+            end)
         end
         return result, activePlan
     end
@@ -11437,6 +11584,8 @@ do
         pop.row = nil
     end
 
+    local AI_HEAT_POPOVER_H = 360
+
     function H.repositionHeatPopover(pop, ownerCell)
         if not pop or not ownerCell then return end
         local parent = pop:GetParent() or S.view
@@ -11450,7 +11599,7 @@ do
         end
         x = math.max(6, math.min(x, (pR - pL) - HEAT_POPOVER_W - 6))
         local yTop = pT - cT - 4
-        local maxTop = (pT - pB) - HEAT_POPOVER_H - 6
+        local maxTop = (pT - pB) - AI_HEAT_POPOVER_H - 6
         yTop = math.max(6, math.min(yTop, maxTop))
         pop:ClearAllPoints()
         pop:SetPoint('TOPLEFT', parent, 'TOPLEFT', x, -yTop)
@@ -11464,7 +11613,7 @@ do
         local T = ns.Theme
         local parent = S.view
         local pop = CreateFrame('Frame', nil, parent)
-        pop:SetSize(HEAT_POPOVER_W, HEAT_POPOVER_H)
+        pop:SetSize(HEAT_POPOVER_W, AI_HEAT_POPOVER_H)
         if pop.SetFrameStrata then pop:SetFrameStrata('DIALOG') end
         if parent and parent.GetFrameLevel and pop.SetFrameLevel then
             pop:SetFrameLevel((parent:GetFrameLevel() or 2) + 80)
@@ -11472,9 +11621,10 @@ do
         if pop.SetClampedToScreen then pop:SetClampedToScreen(true) end
         pop:EnableMouse(true)
         pop:Hide()
-        pop.drawer = Chart.CreateHeatmapTimingDrawer(pop, HEAT_POPOVER_W, HEAT_POPOVER_H, {
+        pop.drawer = Chart.CreateHeatmapTimingDrawer(pop, HEAT_POPOVER_W, AI_HEAT_POPOVER_H, {
             compact = true,
             showCurve = true,
+            skipInitialRedraw = true,
             onClose = function() H.closeHeatPopover() end,
             onDeepAnalysis = function()
                 local targetRow = pop.row
@@ -11576,7 +11726,7 @@ do
         pop.ownerCell = ownerCell
         pop.itemID = itemID
         pop.row = row
-        pop.drawer:Layout(HEAT_POPOVER_W, HEAT_POPOVER_H, true)
+        pop.drawer:Layout(HEAT_POPOVER_W, AI_HEAT_POPOVER_H, true)
         pop.drawer:SetItem(itemID, heatmap, fallbackQL, econ)
         H.repositionHeatPopover(pop, ownerCell)
         pop:Show()
@@ -12049,7 +12199,14 @@ do
     function H.cellOnEnter(self)
         local row = self._ownerRow
         if row and row.data then
-            if self._colKey == 'salesPerDay' and row.data.sellable ~= false and number(row.data.itemID)
+            if self._colKey == 'demandSort' and uiCache.snapshotsAvailable() then
+                local strip = H.getHeatStripForRow(row.data)
+                if strip then
+                    showHeatCellTooltip(self, row.data, strip, S.shiftActive)
+                else
+                    H.showRowTooltip(row, row.data)
+                end
+            elseif self._colKey == 'salesPerDay' and row.data.sellable ~= false and number(row.data.itemID)
                 and GameTooltip and ns.Theme and ns.Theme.AddSalesPerDayBlock then
                 ns.Theme.AddSalesPerDayBlock(GameTooltip, row.data.itemID, {
                     owner = self,
@@ -12067,6 +12224,7 @@ do
 
     function H.cellOnLeave(self)
         if GameTooltip then GameTooltip:Hide() end
+        if tooltipOwner == self then clearTooltipCache() end
         local row = self._ownerRow
         if row and row.data then H.paintRowShiftUI(row, getThemePalette()) end
     end
@@ -12274,7 +12432,7 @@ do
                         end
                     end
                     if cell.heatStrip then
-                        uiCache.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal, 3, currentLocalHour())
+                        uiCache.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal, 3)
                     end
                 end
             end
@@ -12633,7 +12791,7 @@ do
         local needFull = false
         for chReason in pairs(S.changes) do
             if chReason ~= 'items' then itemsOnly = false end
-            if chReason ~= 'ownership' and chReason ~= 'snapshot' and chReason ~= 'items' then
+            if chReason ~= 'ownership' and chReason ~= 'snapshot' and chReason ~= 'items' and chReason ~= 'skills' then
                 needFull = true
                 S.forceVersion = S.forceVersion + 1
                 break
@@ -12650,9 +12808,20 @@ do
     function H.computeDatasetSig(context)
         local db = (context and context.db) or _G.MerchantMasterDB or {}
         local statsContext = context and context.statsContext
+        local subCraftMode = (context and context.subCraftMode) or (statsContext and statsContext.subCraftMode) or db.subCraftMode or 'smart'
+        local subCraftOverrides = (context and context.subCraftOverrides) or (statsContext and statsContext.subCraftOverrides) or db.subCraftOverrides
+        local outlierPrices = (context and context.outlierPrices) or (statsContext and statsContext.outlierPrices) or db.outlierPrices
+        local profMap = (context and context.profMap) or (statsContext and statsContext.profMap)
+            or (ns.GetPlayerProfessions and ns.GetPlayerProfessions())
+        local craftAll = ((context and context.craftableAllChars == true) or (statsContext and statsContext.craftableAllChars == true)) and '1' or '0'
         return tostring(context and context.econInfo and context.econInfo.effectiveKey or '') .. '\31'
             .. tostring((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0) .. '\31'
             .. tostring(db.priceSource or '') .. '\31' .. (db.applyAHCut ~= false and '1' or '0') .. '\31'
+            .. tostring(subCraftMode) .. '\31'
+            .. uiCache.serializeFlatMap(subCraftOverrides) .. '\31'
+            .. uiCache.serializeFlatMap(outlierPrices) .. '\31'
+            .. uiCache.serializeFlatMap(profMap) .. '\31'
+            .. craftAll .. '\31'
             .. tostring(context and context.charKey or '') .. '\31'
             .. tostring(not statsContext and (context and context.revision) or '') .. '\31'
             .. tostring(S.forceVersion) .. '\31'
@@ -12752,11 +12921,15 @@ do
                 econInfo = c.econInfo,
                 ownedCounts = c.counts,
                 ownedCountsByID = sc and sc.ownedCountsByID,
-                profMap = c.profMap or (sc and sc.profMap),
+                profMap = c.profMap or (sc and sc.profMap) or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()),
                 repState = c.repState or (sc and sc.repState),
                 revision = c.revision or (sc and sc.revision),
                 charKey = c.charKey or (sc and sc.charKey),
                 applyAHCut = (sc and sc.applyAHCut ~= nil) and sc.applyAHCut or (db.applyAHCut ~= false),
+                subCraftMode = c.subCraftMode or (sc and sc.subCraftMode) or db.subCraftMode or 'smart',
+                subCraftOverrides = c.subCraftOverrides or (sc and sc.subCraftOverrides) or db.subCraftOverrides,
+                outlierPrices = c.outlierPrices or (sc and sc.outlierPrices) or db.outlierPrices,
+                craftableAllChars = (c.craftableAllChars == true) or (sc and sc.craftableAllChars == true),
                 defer = c.defer,
                 background = c.background == true,
                 priority = H.buildPriority(c),
@@ -13649,7 +13822,7 @@ do
             if ns.AllItemsModel and ns.AllItemsModel.ClearCache then ns.AllItemsModel.ClearCache() end
             return
         end
-        if reason == 'sellers' or reason == 'cooldown' or reason == 'skills' or reason == 'known' or reason == 'trainer' or reason == 'rep' then
+        if reason == 'sellers' or reason == 'cooldown' or reason == 'known' or reason == 'trainer' or reason == 'rep' then
             return
         end
         S.changes[reason] = true

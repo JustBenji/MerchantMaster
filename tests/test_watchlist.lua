@@ -2270,6 +2270,289 @@ do
 	W.Clear()
 end
 
+-- 16. Phase-3 P2/P3 Regressions (LIST-034, LIST-045-WL)
+do
+	W.Clear()
+
+	-- 16a (LIST-034a): Cross-economy GetCanonicalItemPrice (respecting isAbsent), econKey on GetItemMarketValue7d & GetDailySold, dynamic GetDynamicAHCut
+	do
+		local origCanon = ns.GetCanonicalItemPrice
+		local origMV7 = ns.GetItemMarketValue7d
+		local origDaily = ns.GetDailySold
+		local origSalesInfo = ns.GetSalesDisplayInfo
+		local origMultiDemand = ns.GetMultiSourceDemand
+		local origSnap = ns.QueryLocalSnapshot
+		local origRSGet = ns.RecipeStats and ns.RecipeStats.Get
+		local origDynCut = ns.GetDynamicAHCut
+
+		local seenCanonEcon, seenMV7Econ, seenDailyEcon = nil, nil, nil
+		ns.GetCanonicalItemPrice = function(id, ek)
+			seenCanonEcon = ek
+			if id == 4304 then
+				return { price = nil, listed = 0, isAbsent = true, source = "Live AH" }
+			elseif id == 2589 then
+				return { price = 10000, listed = 12, isAbsent = false, source = "CrossEconAH" }
+			end
+			return { price = 20000, listed = 5, isAbsent = false, source = "CrossEconAH" }
+		end
+		ns.GetItemMarketValue7d = function(id, ek)
+			seenMV7Econ = ek
+			return 12000
+		end
+		ns.GetDailySold = function(id, ek)
+			seenDailyEcon = ek
+			return 4.5
+		end
+		ns.GetSalesDisplayInfo = function() return nil end
+		ns.GetMultiSourceDemand = function() return nil end
+		ns.QueryLocalSnapshot = function() return 99999, { minBuyout = 99999, marketValue = 12000, qty = 9 } end
+
+		W.Add({ kind = "item", itemID = 4304 }) -- absent -> unitAH MUST remain nil
+		W.Add({ kind = "item", itemID = 2589 }) -- priced in cross-econ
+		local crossRows = W.EvaluateRows({
+			db = MerchantMasterDB,
+			econInfo = { effectiveKey = "OtherRealm-Alliance:neutral" },
+			totalPortfolioValue = 100000,
+		})
+		local byID = {}
+		for _, r in ipairs(crossRows) do byID[r.itemID] = r end
+		check(seenCanonEcon == "OtherRealm-Alliance:neutral" and seenMV7Econ == "OtherRealm-Alliance:neutral" and seenDailyEcon == "OtherRealm-Alliance:neutral",
+			string.format("LIST-034a: Cross-economy econKey forwarded to GetCanonicalItemPrice/GetItemMarketValue7d/GetDailySold (%s/%s/%s)",
+				tostring(seenCanonEcon), tostring(seenMV7Econ), tostring(seenDailyEcon)))
+		check(byID[4304] and byID[4304].unitAH == nil and byID[4304].listed == 0,
+			"LIST-034a: can.isAbsent == true keeps unitAH nil without snapshot fallback")
+		check(byID[2589] and byID[2589].unitAH == 10000 and byID[2589].listed == 12 and byID[2589].ahSource == "CrossEconAH",
+			"LIST-034a: Cross-economy item reads canonical price/listed/source")
+
+		-- Recipe fallback profit honors dynamic 15% Neutral AH cut (10000 * 0.85 - 5000 = 3500, NOT 4500)
+		W.Clear()
+		W.Add({ kind = "recipe", spellID = profRecipe.spellID })
+		if ns.RecipeStats then
+			ns.RecipeStats.Get = function()
+				return { craftCost = 5000, unitAH = 10000, profit = nil, sellable = true }
+			end
+		end
+		ns.GetDynamicAHCut = function() return 0.15 end
+		local recRows = W.EvaluateRows({
+			db = MerchantMasterDB,
+			econInfo = { effectiveKey = "OtherRealm-Alliance:neutral" },
+			applyAHCut = true,
+			totalPortfolioValue = 100000,
+		})
+		check(recRows[1] and recRows[1].profit == 3500,
+			"LIST-034a: Watchlist recipe fallback profit uses dynamic 15% AH cut (expected 3500, got " .. tostring(recRows[1] and recRows[1].profit) .. ")")
+
+		ns.GetCanonicalItemPrice = origCanon
+		ns.GetItemMarketValue7d = origMV7
+		ns.GetDailySold = origDaily
+		ns.GetSalesDisplayInfo = origSalesInfo
+		ns.GetMultiSourceDemand = origMultiDemand
+		ns.QueryLocalSnapshot = origSnap
+		if ns.RecipeStats then ns.RecipeStats.Get = origRSGet end
+		ns.GetDynamicAHCut = origDynCut
+		W.Clear()
+	end
+
+	-- 16b (LIST-034b): resolveTotalPortfolioValue prefers Model.PortfolioSeries & gates _G.GetMoney() on active economy; evalPortfolioMetrics stays 100% gross
+	do
+		local Model = ns.Analytics and ns.Analytics.Model
+		local origPS = Model and Model.PortfolioSeries
+		local origComp = Model and Model.Compute
+		local origGetMoney = _G.GetMoney
+		local origDetect = ns.DetectActiveEconomy
+		local origCanon = ns.GetCanonicalItemPrice
+		local origTrend24 = ns.MarketScan and ns.MarketScan.GetItemTrend24h
+		local psCalls, compCalls, moneyCalls = 0, 0, 0
+		if Model then
+			Model.PortfolioSeries = function(args)
+				psCalls = psCalls + 1
+				if args and args.econ == "Normal-Horde" then return { latestTotal = 750000 } end
+				return { latestTotal = 0 }
+			end
+			Model.Compute = function(...)
+				compCalls = compCalls + 1
+				return { latestTotal = 999999 }
+			end
+		end
+		_G.GetMoney = function()
+			moneyCalls = moneyCalls + 1
+			return 555555
+		end
+		ns.DetectActiveEconomy = function() return "Normal-Horde" end
+		ns.GetCanonicalItemPrice = function() return { price = 10000, listed = 5, isAbsent = false, source = "Live AH" } end
+		if ns.MarketScan then
+			ns.MarketScan.GetItemTrend24h = function()
+				return { startPrice24h = 9500, currentPrice = 10000, hoursCollected = 8, trendPct = 5.263 }
+			end
+		end
+
+		W.Clear()
+		W.Add({ kind = "item", itemID = 2589 })
+		local activeRows = W.EvaluateRows({
+			db = MerchantMasterDB,
+			econInfo = { effectiveKey = "Normal-Horde" },
+			ownedCountsByID = { [2589] = 10 },
+		})
+		-- 10 held @ 10000c = 100000c gross (Guardrail #6), delta24h = +5000c; portfolioBase24h = 750000 - 5000 = 745000
+		check(psCalls == 1 and compCalls == 0 and activeRows[1]
+			and activeRows[1].portfolioValue == 100000 and activeRows[1].portfolioDelta24h == 5000
+			and activeRows[1].portfolioBase24h == 745000,
+			string.format("LIST-034b/Guardrail-6: EvaluateRows uses Model.PortfolioSeries (ps=%d comp=%d) and keeps 100%% gross portfolioValue=100000 (got val=%s base=%s)",
+				psCalls, compCalls, tostring(activeRows[1] and activeRows[1].portfolioValue), tostring(activeRows[1] and activeRows[1].portfolioBase24h)))
+
+		-- Cross-economy with PortfolioSeries.latestTotal==0 MUST NOT fall back to logged-in _G.GetMoney()
+		local crossPortRows = W.EvaluateRows({
+			db = MerchantMasterDB,
+			econInfo = { effectiveKey = "OtherRealm-Alliance:neutral" },
+			ownedCountsByID = { [2589] = 10 },
+		})
+		check(moneyCalls == 0 and crossPortRows[1] and crossPortRows[1].portfolioValue == 100000,
+			string.format("LIST-034b: Cross-economy skips _G.GetMoney() fallback (moneyCalls=%d) and keeps 100%% gross on neutral", moneyCalls))
+
+		if Model then
+			Model.PortfolioSeries = origPS
+			Model.Compute = origComp
+		end
+		_G.GetMoney = origGetMoney
+		ns.DetectActiveEconomy = origDetect
+		ns.GetCanonicalItemPrice = origCanon
+		if ns.MarketScan then ns.MarketScan.GetItemTrend24h = origTrend24 end
+		W.Clear()
+	end
+
+	-- 16c (LIST-034c & 034d): ResolveDowHour in computeTrend24h, nil live unitAH skips trend24h, BoP skips trends
+	do
+		local origCanon = ns.GetCanonicalItemPrice
+		local origTrend24 = ns.MarketScan and ns.MarketScan.GetItemTrend24h
+		local origTrend7 = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+		local origStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+		local origResolveDow = ns.Pricing and ns.Pricing.ResolveDowHour
+
+		-- Live unitAH == nil (absent) MUST yield trend24hPct == nil even when t24.currentPrice > 0
+		ns.GetCanonicalItemPrice = function() return { price = nil, listed = 0, isAbsent = true, source = "Live AH" } end
+		if ns.MarketScan then
+			ns.MarketScan.GetItemTrend24h = function()
+				return { startPrice24h = 10000, currentPrice = 15000, hoursCollected = 6, trendPct = 50 }
+			end
+		end
+		W.Clear()
+		W.Add({ kind = "item", itemID = 2589 })
+		local absentRows = W.EvaluateRows({ db = MerchantMasterDB, now = 1700000000, totalPortfolioValue = 100000 })
+		check(absentRows[1] and absentRows[1].unitAH == nil and absentRows[1].trend24hPct == nil,
+			"LIST-034d: Absent live unitAH skips 24h trend instead of falling back to stale t24.currentPrice")
+
+		-- HeatStrip fallback resolves hour via Pricing.ResolveDowHour(tNow, strip) honoring context.now
+		local capturedNow, capturedStrip = nil, nil
+		ns.GetCanonicalItemPrice = function() return { price = 10000, listed = 4, isAbsent = false, source = "Live AH" } end
+		if ns.MarketScan then ns.MarketScan.GetItemTrend24h = function() return nil end end
+		local mockStrip = { hourly = { [4] = 8000, [5] = 9000 }, tz = "America/New_York" }
+		if ns.Pricing then
+			ns.Pricing.GetItemHeatStrip24h = function() return mockStrip end
+			ns.Pricing.ResolveDowHour = function(ts, spec)
+				capturedNow = ts
+				capturedStrip = spec
+				return 2, 3
+			end
+		end
+		local stripRows = W.EvaluateRows({ db = MerchantMasterDB, now = 1700012345, totalPortfolioValue = 100000 })
+		check(capturedNow == 1700012345 and capturedStrip == mockStrip
+			and stripRows[1] and stripRows[1].trend24hStart == 8000 and stripRows[1].trend24hSource == "heat24"
+			and approx(stripRows[1].trend24hPct, 25.0, 0.01),
+			string.format("LIST-034c: computeTrend24h uses Pricing.ResolveDowHour(tNow, strip) (ts=%s start=%s pct=%s)",
+				tostring(capturedNow), tostring(stripRows[1] and stripRows[1].trend24hStart), tostring(stripRows[1] and stripRows[1].trend24hPct)))
+
+		-- BoP item skips trends completely
+		local origSellable = ns.IsItemSellable
+		local t24Calls, t7Calls = 0, 0
+		ns.IsItemSellable = function(id) if id == 98765 then return false end; return origSellable and origSellable(id) end
+		if ns.MarketScan then
+			ns.MarketScan.GetItemTrend24h = function() t24Calls = t24Calls + 1; return { startPrice24h = 100, currentPrice = 200, trendPct = 100 } end
+			ns.MarketScan.GetItemTrend7d = function() t7Calls = t7Calls + 1; return { startPrice7d = 100, trendPct = 100 } end
+		end
+		W.Clear()
+		W.Add({ kind = "item", itemID = 98765 })
+		local bopRows = W.EvaluateRows({ db = MerchantMasterDB, totalPortfolioValue = 100000 })
+		check(bopRows[1] and bopRows[1].sellable == false and bopRows[1].trendPct == nil and bopRows[1].trend24hPct == nil and t24Calls == 0 and t7Calls == 0,
+			"LIST-034d: BoP/unsellable item skips 7d and 24h trend computation")
+
+		ns.GetCanonicalItemPrice = origCanon
+		ns.IsItemSellable = origSellable
+		if ns.MarketScan then
+			ns.MarketScan.GetItemTrend24h = origTrend24
+			ns.MarketScan.GetItemTrend7d = origTrend7
+		end
+		if ns.Pricing then
+			ns.Pricing.GetItemHeatStrip24h = origStrip
+			ns.Pricing.ResolveDowHour = origResolveDow
+		end
+		W.Clear()
+	end
+
+	-- 16d (LIST-045-WL): Watchlist heat popover uses 580x360 with showCurve=true & skipInitialRedraw=true
+	do
+		local origHasSnaps = ns.HasSnapshots
+		local origGetStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+		local origCreateDrawer = ns.Analytics and ns.Analytics.Chart and ns.Analytics.Chart.CreateHeatmapTimingDrawer
+		local capturedOpts = nil
+		ns.HasSnapshots = function() return true end
+		local mockStripPop = { hourly = {}, tz = "UTC", obsHours = 24 }
+		for hh = 0, 23 do mockStripPop.hourly[hh] = 10000 + hh * 100 end
+		if ns.Pricing then
+			ns.Pricing.GetItemHeatStrip24h = function() return mockStripPop end
+		end
+		if ns.Analytics and ns.Analytics.Chart and origCreateDrawer then
+			ns.Analytics.Chart.CreateHeatmapTimingDrawer = function(parent, w, h, opts)
+				capturedOpts = opts
+				return origCreateDrawer(parent, w, h, opts)
+			end
+		end
+		W.Clear()
+		W.Add({ kind = "item", itemID = 4304 })
+		W.Invalidate()
+		W.Refresh({
+			db = MerchantMasterDB,
+			econInfo = { effectiveKey = "Normal-Horde" },
+			totalPortfolioValue = 100000,
+		})
+		local targetCell = nil
+		for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+			if fr:IsShown() and fr.data and fr.data.itemID == 4304 then
+				targetCell = fr.cellGroup and fr.cellGroup.cellsByKey and fr.cellGroup.cellsByKey.demandSort
+				break
+			end
+		end
+		if targetCell and targetCell:GetScript("OnClick") then
+			targetCell:Click("LeftButton")
+		end
+		if ns.Analytics and ns.Analytics.Chart and origCreateDrawer then
+			ns.Analytics.Chart.CreateHeatmapTimingDrawer = origCreateDrawer
+		end
+		if ns.Pricing then ns.Pricing.GetItemHeatStrip24h = origGetStrip end
+		ns.HasSnapshots = origHasSnaps
+
+		local hPop = W.GetHeatPopover and W.GetHeatPopover()
+		check(hPop ~= nil and hPop:IsShown() and hPop:GetWidth() == 580 and hPop:GetHeight() == 360,
+			string.format("LIST-045-WL: Watchlist heat popover opens at 580x360 (got shown=%s %sx%s)",
+				tostring(hPop and hPop:IsShown()), tostring(hPop and hPop:GetWidth()), tostring(hPop and hPop:GetHeight())))
+		check(hPop and hPop.drawer and hPop.drawer._showCurve == true,
+			"LIST-045-WL: Watchlist heat popover keeps showCurve=true")
+		if capturedOpts then
+			check(capturedOpts.skipInitialRedraw == true,
+				"LIST-045-WL: Watchlist heat popover passes skipInitialRedraw=true to CreateHeatmapTimingDrawer")
+		end
+		if hPop and hPop.drawer then
+			local gridH = hPop.drawer._gridH or 0
+			local cf = hPop.drawer.curveFrame
+			local cfTop = cf and cf._points and cf._points[1] and -(cf._points[1][5] or 0) or 0
+			local cfBot = cfTop + (cf and cf:GetHeight() or 0)
+			check(gridH >= 126 and cfBot >= 346 and cfBot <= 360,
+				string.format("LIST-045-WL: 360px height gives gridH>=126 (%d) and curveBottom in [346,360] (%d)", gridH, cfBot))
+		end
+		if W.CloseHeatPopover then W.CloseHeatPopover() end
+		W.Clear()
+	end
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

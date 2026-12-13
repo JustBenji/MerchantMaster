@@ -842,7 +842,7 @@ local function ensureBuilt()
 		end
 		applyButtonAction(deBtn, cur)
 		if ns.NotifyDisenchantTarget then
-			ns.NotifyDisenchantTarget(cur.bag, cur.slot, cur.itemID, cur.link, "helper", state.arcaneSalvager == true)
+			ns.NotifyDisenchantTarget(cur.bag, cur.slot, cur.itemID, cur.link, "helper", nil)
 		end
 	end)
 	f.deBtn = deBtn

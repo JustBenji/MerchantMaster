@@ -69,6 +69,34 @@ local function finiteNum(v)
     if n and n == n and n ~= math.huge and n ~= -math.huge then return n end
     return nil
 end
+local function posNum(a, b, c)
+    local n = finiteNum(a)
+    if n and n > 0 then return n end
+    if b ~= nil then
+        n = finiteNum(b)
+        if n and n > 0 then return n end
+    end
+    if c ~= nil then
+        n = finiteNum(c)
+        if n and n > 0 then return n end
+    end
+    return nil
+end
+local function saleNetRevenue(r, extra)
+    if r.type == "AH_SELL" then
+        local g = extra and finiteNum(extra.gross)
+        if g ~= nil then
+            return g - (tonumber(extra.fee) or 0)
+        end
+        return (tonumber(r.total) or 0) - (tonumber(extra and extra.depositReturned) or 0)
+    end
+    return tonumber(r.total) or 0
+end
+local function saleGrossRevenue(r, extra, netRev)
+    local g = extra and finiteNum(extra.gross)
+    if g ~= nil then return g end
+    return (netRev ~= nil and netRev or saleNetRevenue(r, extra)) + (tonumber(extra and extra.fee) or 0)
+end
 local function nowSec()
     local t = _G.time and _G.time()
     local n = finiteNum(t)
@@ -276,21 +304,38 @@ local function resolveActiveEcon(h, fallback)
     return fallback
 end
 local function marketOrVendorInner(h, itemID, econKey)
-    if econKey and h.GetCanonicalItemPrice then
-        local active = resolveActiveEcon(h, econKey)
-        if active ~= econKey then
-            local can = h.GetCanonicalItemPrice(itemID, econKey)
-            if type(can) == "table" and tonumber(can.price) and tonumber(can.price) > 0 then
-                return tonumber(can.price)
-            end
-            if type(can) == "table" and can.isAbsent then
-                return (h.GetVendorSellPrice and h.GetVendorSellPrice(itemID)) or 0
+    local id = finiteNum(itemID)
+    if not id or id <= 0 or not h then return 0 end
+    if isSecret(econKey) or type(econKey) ~= "string" or econKey == "" then econKey = nil end
+    local active = resolveActiveEcon(h, econKey)
+    if econKey and active and active ~= econKey then
+        if type(h.GetCanonicalItemPrice) == "function" then
+            local okC, can = pcall(h.GetCanonicalItemPrice, id, econKey)
+            if okC and type(can) == "table" and not isSecret(can) then
+                local cp = finiteNum(can.price)
+                if cp and cp > 0 then return cp end
             end
         end
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
+        local econPrices = hostDB and type(hostDB.ahPrices) == "table" and hostDB.ahPrices[econKey]
+        if type(econPrices) == "table" and not isSecret(econPrices) then
+            local rec = econPrices[id]
+            local ep = (type(rec) == "table" and not isSecret(rec)) and finiteNum(rec.price or rec.marketValue or rec.minBuyout) or finiteNum(rec)
+            if ep and ep > 0 then return ep end
+        end
+    else
+        if type(h.GetItemMarketPrice) == "function" then
+            local okM, mp = pcall(h.GetItemMarketPrice, id)
+            local mv = okM and finiteNum(mp) or nil
+            if mv and mv > 0 then return mv end
+        end
     end
-    return (h.GetItemMarketPrice and h.GetItemMarketPrice(itemID))
-        or (h.GetVendorSellPrice and h.GetVendorSellPrice(itemID))
-        or 0
+    if type(h.GetVendorSellPrice) == "function" then
+        local okV, vp = pcall(h.GetVendorSellPrice, id)
+        local vv = okV and finiteNum(vp) or nil
+        if vv and vv > 0 then return vv end
+    end
+    return 0
 end
 local function makeLootPricer()
     local h = H()
@@ -306,7 +351,7 @@ local function makeLootPricer()
         local val = 0
         if h then
             local ok, v = pcall(marketOrVendorInner, h, id, econ)
-            if ok then val = tonumber(v) or 0 end
+            if ok then val = finiteNum(v) or 0 end
         end
         memo[k] = val
         return val
@@ -320,12 +365,13 @@ local function makeLootPricer()
     return get, finish
 end
 function Model.MarketOrVendorPrice(itemID, econKey)
+    if isSecret(itemID) then return 0 end
     local h=H(); if not h then return 0 end
     local began=false
     if h.BeginEval then began=pcall(h.BeginEval,h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
     local ok,value=pcall(marketOrVendorInner,h,itemID,econKey)
     if began and h.EndEval then pcall(h.EndEval) end
-    return ok and (tonumber(value) or 0) or 0
+    return ok and (finiteNum(value) or 0) or 0
 end
 local function itemRows(f,from,to)
     local totals={}; local now=nowSec(); local today=Store.DayKey(now); local last7=shiftDayKey(today,-6,now); local prev7=shiftDayKey(today,-13,now); local prevEnd=shiftDayKey(today,-7,now)
@@ -362,14 +408,6 @@ local function itemRows(f,from,to)
         row.relists=row.relisted; row.reprices=row.repriced
         if contains(row.name,needle) and (f.knownCostOnly==false or not row.est or f.rankSeparate) then rows[#rows+1]=row end
     end
-    sortRows(rows,function(a,b)
-        if f.knownCostOnly~=false and f.rankSeparate and a.knownRankTier~=b.knownRankTier then return a.knownRankTier<b.knownRankTier end
-        local mode=f.mode or f.itemMode
-        if mode=="turnaround" and a.daysToSell~=b.daysToSell then return (a.daysToSell or math.huge)<(b.daysToSell or math.huge)
-        elseif mode=="slowing" and a.slowRatio~=b.slowRatio then return (a.slowRatio or math.huge)<(b.slowRatio or math.huge)
-        elseif mode=="relists" and a.relists~=b.relists then return a.relists>b.relists end
-        if a.profit==b.profit then return a.itemID<b.itemID end; return a.profit>b.profit
-    end)
     return {rows=rows}
 end
 
@@ -411,6 +449,32 @@ local function rowMeta(id,f)
     end end end
     return result
 end
+local function resolveBasisForFilters(f, id)
+    if f.char and f.char ~= "all" then
+        if not charMatches(f.char, f) then return 0, 0 end
+        return Store.Basis(f.econ or Store.DeriveEcon(f.char), id)
+    elseif f.chars then
+        local seenEcon = {}
+        local basisQty, basisCost = 0, 0
+        for char, selected in pairs(f.chars) do
+            if selected == true and charMatches(char, f) then
+                local econ = f.econ or Store.DeriveEcon(char)
+                if not seenEcon[econ] then
+                    seenEcon[econ] = true
+                    local qty, unit = Store.Basis(econ, id)
+                    basisQty = basisQty + qty
+                    basisCost = basisCost + qty * unit
+                end
+            end
+        end
+        return basisQty, basisQty > 0 and basisCost / basisQty or 0
+    elseif f.econ then
+        return Store.Basis(f.econ, id)
+    else
+        local _, activeEcon = Store.CurrentCharAndEcon()
+        return Store.Basis(activeEcon or Store.DeriveEcon(""), id)
+    end
+end
 local baseItemRows=itemRows
 local function richItemRows(f,from,to)
     local baseFilters={}; for k,v in pairs(f) do baseFilters[k]=v end
@@ -450,7 +514,7 @@ local function richItemRows(f,from,to)
                     local id=tonumber(r.itemID); if id and id>0 then
                         local d=details[id]
                         if not d then
-                            d={sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0,sold180=0,expired180=0,buys={},buyers={},sellers={},variants=trackVariants and {} or nil,lastSoldTs=0,lastBuyTs=0}
+                            d={sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0,sold180=0,expired180=0,buys={},buyers={},sellers={},variants=trackVariants and {} or nil,lastSoldTs=0,lastSoldTs180=0,lastBuyTs=0}
                             details[id]=d
                         end
                         local typ=r.type; local qty=tonumber(r.qty) or 0
@@ -464,38 +528,37 @@ local function richItemRows(f,from,to)
                             end
                         end
                         local extra=r.extra or {}
-                        local v
-                        if trackVariants then
-                            local variant=tostring(extra.variant or extra.itemString or "base")
-                            if groupByLevel then
-                                local level=tonumber(extra.itemLevel)
-                                if not level and type(extra.itemString)=="string" and extra.itemString:find("item:",1,true) and _G.GetDetailedItemLevelInfo then
-                                    local ok,lvl=pcall(_G.GetDetailedItemLevelInfo,extra.itemString)
-                                    if ok then level=tonumber(lvl) end
-                                end
-                                if not level and _G.GetItemInfo then
-                                    local ok,_,_,_,itemLevel=pcall(_G.GetItemInfo,id)
-                                    if ok then level=tonumber(itemLevel) end
-                                end
-                                variant="level:"..tostring(level or 0)
-                            end
-                            v=d.variants[variant]
-                            if not v then v={sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0}; d.variants[variant]=v end
-                        end
                         if day>=from and day<=to then
+                            local v
+                            if trackVariants then
+                                local variant=tostring(extra.variant or extra.itemString or "base")
+                                if groupByLevel then
+                                    local level=tonumber(extra.itemLevel)
+                                    if not level and type(extra.itemString)=="string" and extra.itemString:find("item:",1,true) and _G.GetDetailedItemLevelInfo then
+                                        local ok,lvl=pcall(_G.GetDetailedItemLevelInfo,extra.itemString)
+                                        if ok then level=tonumber(lvl) end
+                                    end
+                                    if not level and _G.GetItemInfo then
+                                        local ok,_,_,_,itemLevel=pcall(_G.GetItemInfo,id)
+                                        if ok then level=tonumber(itemLevel) end
+                                    end
+                                    variant="level:"..tostring(level or 0)
+                                end
+                                v=d.variants[variant]
+                                if not v then v={sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0}; d.variants[variant]=v end
+                            end
                             if typ=="AH_SELL" then d.ahSold=(d.ahSold or 0)+qty
                             elseif typ=="AH_EXPIRE" then d.expiredPeriod=(d.expiredPeriod or 0)+qty
                             elseif typ=="AH_CANCEL" then d.cancelledPeriod=(d.cancelledPeriod or 0)+qty
                             elseif typ=="AH_POST" then d.postedPeriod=(d.postedPeriod or 0)+qty end
                             if typ=="AH_SELL" or typ=="VENDOR_SELL" or typ=="COD_SELL" or typ=="TRADE_SELL" then
                                 local feeVal=tonumber(r.extra and r.extra.fee) or 0
-                                local gross=tonumber(r.extra and r.extra.gross) or (tonumber(r.total) or 0)+feeVal
+                                local gross=posNum(r.extra and r.extra.gross, saleNetRevenue(r, extra)+feeVal) or 0
                                 d.sold=d.sold+qty; d.gross=d.gross+gross; d.fee=d.fee+feeVal
                                 d.cogs=d.cogs+(tonumber(r.cogs) or 0); d.depLost=d.depLost+(tonumber(r.depLost) or 0)
                                 if v then v.sold=v.sold+qty; v.gross=v.gross+gross; v.fee=v.fee+feeVal; v.cogs=v.cogs+(tonumber(r.cogs) or 0); v.depLost=v.depLost+(tonumber(r.depLost) or 0) end
-                                local unit=qty>0 and gross/qty or (tonumber(r.unit) or 0); d.minSell=min(d.minSell or unit,unit); d.maxSell=max(d.maxSell or unit,unit)
+                                local unit=qty>0 and gross/qty or (posNum(r.unit) or 0); d.minSell=min(d.minSell or unit,unit); d.maxSell=max(d.maxSell or unit,unit)
                                 if r.time>=d.lastSoldTs then d.lastSoldTs=r.time; d.lastSoldUnit=qty>0 and gross/qty or r.unit; d.lastSoldTo=r.extra and (r.extra.buyer or r.extra.counterparty) end
-                                if r.time>=(d.lastSoldTs or 0) then d.expSinceSale=0; d.canSinceSale=0 end
                                 local buyer=r.extra and (r.extra.buyer or r.extra.counterparty); if buyer then local b=d.buyers[buyer] or {name=buyer,qty=0,total=0}; d.buyers[buyer]=b; b.qty=b.qty+qty; b.total=b.total+gross end
                                 local origList=(type(extra.deOrigins)=="table" and #extra.deOrigins>0 and extra.deOrigins)
                                     or (type(extra.deOrigin)=="table" and (tonumber(extra.deOrigin.srcItemID) or 0)>0 and {extra.deOrigin} or nil)
@@ -531,9 +594,9 @@ local function richItemRows(f,from,to)
                                     end
                                 end
                             elseif typ=="AH_BUY" or typ=="VENDOR_BUY" or typ=="COD_BUY" or typ=="TRADE_BUY" or typ=="VENDOR_BUYBACK" then
-                                local spent=abs(tonumber(r.total) or 0); d.bought=d.bought+qty; d.spent=d.spent+spent; d.cogs=d.cogs+(tonumber(r.cogs) or 0)
+                                local spent=abs(tonumber(r.total) or 0); d.bought=d.bought+qty; d.spent=d.spent+spent
                                 if v then v.bought=v.bought+qty; v.spent=v.spent+spent end
-                                local unit=qty>0 and spent/qty or (tonumber(r.unit) or 0); d.minBuy=min(d.minBuy or unit,unit); d.maxBuy=max(d.maxBuy or unit,unit)
+                                local unit=qty>0 and spent/qty or (posNum(r.unit) or 0); d.minBuy=min(d.minBuy or unit,unit); d.maxBuy=max(d.maxBuy or unit,unit)
                                 d.buys[#d.buys+1]={time=r.time,replayOrder=tonumber(extra.replayOrder or r.replayOrder),sequence=#d.buys+1,qty=qty,total=spent,unit=qty>0 and spent/qty or r.unit,from=r.extra and (r.extra.seller or r.extra.counterparty)}
                                 local seller=r.extra and (r.extra.seller or r.extra.counterparty); if seller then local b=d.sellers[seller] or {name=seller,qty=0,total=0}; d.sellers[seller]=b; b.qty=b.qty+qty; b.total=b.total+spent end
                                 if r.time>=d.lastBuyTs then d.lastBuyTs=r.time; d.lastBuyUnit=qty>0 and spent/qty or r.unit; d.lastBuyFrom=r.extra and (r.extra.seller or r.extra.counterparty) end
@@ -550,8 +613,12 @@ local function richItemRows(f,from,to)
                             d.buys[#d.buys+1]={time=r.time,replayOrder=tonumber(extra.replayOrder or r.replayOrder),sequence=#d.buys+1,qty=qty,total=spent,unit=qty>0 and spent/qty or r.unit,from=extra.seller or extra.counterparty}
                         end
                         if day>=d180 then
+                            if sale and (r.time or 0)>=(d.lastSoldTs180 or 0) then
+                                d.lastSoldTs180=r.time or 0
+                                d.expSinceSale=0; d.canSinceSale=0
+                            end
                             if typ=="AH_SELL" then d.sold180=d.sold180+qty elseif typ=="AH_EXPIRE" then d.expired180=d.expired180+qty end
-                            if (typ=="AH_EXPIRE" or typ=="AH_CANCEL") and (r.time or 0)>=(d.lastSoldTs or 0) then
+                            if (typ=="AH_EXPIRE" or typ=="AH_CANCEL") and (r.time or 0)>=(d.lastSoldTs180 or 0) then
                                 if typ=="AH_EXPIRE" then d.expSinceSale=(d.expSinceSale or 0)+qty else d.canSinceSale=(d.canSinceSale or 0)+qty end
                             end
                         end
@@ -608,13 +675,7 @@ local function richItemRows(f,from,to)
         r.avgBuy=r.bought>0 and r.spent/r.bought or nil
         r.avgSell=r.sold>0 and r.gross/r.sold or nil
         r.netAvgSell=r.sold>0 and (r.gross-r.fee)/r.sold or nil
-        if f.char and f.char~="all" then r.curBasisQty,r.curBasis=Store.Basis(Store.DeriveEcon(f.char),id)
-        elseif f.econ then r.curBasisQty,r.curBasis=Store.Basis(f.econ,id)
-        elseif f.chars then
-            local seenEcon={}; local basisQty,basisCost=0,0
-            for char,selected in pairs(f.chars) do if selected then local econ=Store.DeriveEcon(char); if not seenEcon[econ] then seenEcon[econ]=true; local qty,unit=Store.Basis(econ,id); basisQty=basisQty+qty; basisCost=basisCost+qty*unit end end end
-            r.curBasisQty=basisQty; r.curBasis=basisQty>0 and basisCost/basisQty or 0
-        else local _,activeEcon=Store.CurrentCharAndEcon(); r.curBasisQty,r.curBasis=Store.Basis(activeEcon or Store.DeriveEcon(""),id) end
+        r.curBasisQty, r.curBasis = resolveBasisForFilters(f, id)
         r.smartAvgBuy=nil
         local needed=r.curBasisQty or 0
         if ns.Inventory and ns.Inventory.GetItemBreakdown then
@@ -649,8 +710,8 @@ local function richItemRows(f,from,to)
             if f.minRarity and (quality or -1)<tonumber(f.minRarity) then r._excluded=true end
             if f.rarities and not f.rarities[quality or 0] then r._excluded=true end
         end
-        if f.groupBy=="level" then r.groupKey=tostring(id)..":"..tostring(meta.itemLevel or 0)
-        elseif f.groupBy=="specific" then r.groupKey=meta.variant or tostring(id)
+        if f.groupBy=="level" then r.groupKey=tostring(id)..":0"
+        elseif f.groupBy=="specific" then r.groupKey=tostring(id)
         else r.groupKey=tostring(id) end
         if (f.source and f.source~="all" or f.sources) and not details[id] and not deIndirect[id] then r._excluded=true end
         local prof=tostring(f.prof or f.group or "")
@@ -672,9 +733,16 @@ local function richItemRows(f,from,to)
             local split={}
             for variant,v in pairs(d.variants) do
                 local copy={}; for k,value in pairs(r) do copy[k]=value end
-                if f.groupBy=="specific" then copy.variant=variant; copy.groupKey=variant else copy.itemLevel=tonumber(variant:match("^level:(%d+)")); copy.groupKey=tostring(id)..":"..tostring(copy.itemLevel or 0) end
+                if f.groupBy=="specific" then
+                    copy.variant=variant; copy.groupKey=variant
+                    if variant~="base" and variant~="" then copy.name=tostring(r.name or "").." ["..tostring(variant).."]" end
+                else
+                    copy.itemLevel=tonumber(variant:match("^level:(%d+)")); copy.groupKey=tostring(id)..":"..tostring(copy.itemLevel or 0)
+                    if (copy.itemLevel or 0)>0 then copy.name=tostring(r.name or "").." (iLvl "..tostring(copy.itemLevel)..")" end
+                end
                 copy.sold=v.sold; copy.gross=v.gross; copy.fee=v.fee; copy.cogs=v.cogs; copy.depLost=v.depLost; copy.bought=v.bought; copy.spent=v.spent
                 copy.profit=v.gross-v.fee-v.cogs-v.depLost; copy.avgBuy=v.bought>0 and v.spent/v.bought or nil; copy.avgSell=v.sold>0 and v.gross/v.sold or nil
+                copy.netAvgSell=v.sold>0 and (v.gross-v.fee)/v.sold or nil
                 copy.avgProfit=v.sold>0 and copy.profit/v.sold or nil; copy.profitPct=v.cogs>0 and copy.profit/v.cogs or nil
                 split[#split+1]=copy
             end
@@ -684,6 +752,16 @@ local function richItemRows(f,from,to)
             for _,k in ipairs({"gross","spent","fee","cogs","depLost","profit"}) do totals[k]=totals[k]+(r[k] or 0) end
         end
     end
+    sortRows(out,function(a,b)
+        if f.knownCostOnly~=false and f.rankSeparate and a.knownRankTier~=b.knownRankTier then return (a.knownRankTier or 0)<(b.knownRankTier or 0) end
+        local mode=f.mode or f.itemMode
+        if mode=="turnaround" and a.daysToSell~=b.daysToSell then return (a.daysToSell or math.huge)<(b.daysToSell or math.huge)
+        elseif mode=="slowing" and a.slowRatio~=b.slowRatio then return (a.slowRatio or math.huge)<(b.slowRatio or math.huge)
+        elseif mode=="relists" and (a.relists or 0)~=(b.relists or 0) then return (a.relists or 0)>(b.relists or 0) end
+        if (a.profit or 0)~=(b.profit or 0) then return (a.profit or 0)>(b.profit or 0) end
+        if (a.itemID or 0)~=(b.itemID or 0) then return (a.itemID or 0)<(b.itemID or 0) end
+        return tostring(a.groupKey or "")<tostring(b.groupKey or "")
+    end)
     old.rows=out; old.totals=totals; return old
 end
 itemRows=richItemRows
@@ -1004,13 +1082,19 @@ local function collectIntradayPoints(snapsTbl, dayKeys, minTs)
                             local ptTime = finiteNum(point.time) or finiteNum(point.at)
                             local derived = false
                             if not ptTime or ptTime <= 0 then
-                                local hr = finiteNum(point.hour) or finiteNum(k)
-                                if hr == nil and type(k) == "string" then
-                                    hr = finiteNum(k:match("^h(%d+)$"))
-                                end
-                                if hr ~= nil and hr >= 0 and hr <= 23 then
-                                    ptTime = parseDayHour(dayKey, hr)
-                                    derived = (ptTime ~= nil)
+                                local numK = finiteNum(k)
+                                if numK ~= nil and numK >= 100000 then
+                                    ptTime = numK
+                                    derived = true
+                                else
+                                    local hr = finiteNum(point.hour) or numK
+                                    if hr == nil and type(k) == "string" then
+                                        hr = finiteNum(k:match("^h(%d+)$"))
+                                    end
+                                    if hr ~= nil and hr >= 0 and hr <= 23 then
+                                        ptTime = parseDayHour(dayKey, hr)
+                                        derived = (ptTime ~= nil)
+                                    end
                                 end
                             end
                             if ptTime and (not minTs or ptTime >= minTs) then
@@ -1349,7 +1433,7 @@ local function portfolio(f,from,to,seriesOnly)
     for _,canon in ipairs(chars) do
         for day in pairs(charSnaps[canon] or {}) do if day<=to then days[day]=true end end
         if todayKey<=to and type(lotsTbl[canon])=="table" and next(lotsTbl[canon])~=nil then days[todayKey]=true end
-        if todayKey<=to and next(charSnaps[canon] or {})==nil and (hasStoredWealth(wealthTbl[canon]) or hasInventoryData(invTbl[canon]) or hasHostCharData(hostCharsTbl[canon])) then days[todayKey]=true end
+        if todayKey<=to and (hasStoredWealth(wealthTbl[canon]) or hasInventoryData(invTbl[canon]) or hasHostCharData(hostCharsTbl[canon])) then days[todayKey]=true end
         local tr=transitByChar[canon]
         if includeTransit and ((tr and ((tr.gold or 0)>0 or next(tr.items or {})~=nil)) or charRawMailGold(canon)>0) then days[todayKey]=true end
     end
@@ -1369,6 +1453,19 @@ local function portfolio(f,from,to,seriesOnly)
     end
     if #series==0 and baseline then baseline.day=from; baseline.label=from; series[1]=baseline end
     if seriesOnly then
+        if not includeTransit then
+            local latestHist = series[#series] or {}
+            local firstHist = series[1] or {}
+            return {
+                series=series,
+                latestTotal=latestHist.total or 0,
+                latestGold=latestHist.gold or 0,
+                latestItems=latestHist.items or 0,
+                latestListed=latestHist.listed or 0,
+                latestListedAsk=0,
+                firstTotal=firstHist.total or 0,
+            }
+        end
         local headGold,headItems,headListed,headListedAsk,first=0,0,0,0,series[1] or {}
         local h=H(); local hostDB=type(_G.MerchantMasterDB)=="table" and _G.MerchantMasterDB or {}
         if h and h.BeginEval then h.BeginEval(h.app and h.app.getUIPriceBank and h.app.getUIPriceBank()) end
@@ -1456,6 +1553,53 @@ local function portfolio(f,from,to,seriesOnly)
     local byChar={}
     local latestBags,latestBank,latestMail,latestGear,latestListedAsk=0,0,0,0,0
     local reconciledSynthetic=false
+    if not includeTransit then
+        for _,char in ipairs(chars) do
+            local s=last[char]
+            if s then
+                local cShort=Model.CharShort(char)
+                local cGold=tonumber(s.gold) or 0
+                local cItems=tonumber(s.items) or 0
+                local cListed=tonumber(s.listed) or 0
+                local cBags=tonumber(s.bags) or 0
+                local cBank=tonumber(s.bank) or 0
+                local cMail=tonumber(s.mail) or 0
+                local cGear=tonumber(s.gear) or 0
+                latestBags=latestBags+cBags; latestBank=latestBank+cBank; latestMail=latestMail+cMail; latestGear=latestGear+cGear
+                if cGold>0 or #chars==1 then
+                    if needle=="" or contains(cShort,needle) or contains("liquid gold",needle) or contains("character cash",needle) then
+                        local gCat=catMap.gold
+                        gCat.total=gCat.total+cGold; gCat.itemCount=gCat.itemCount+1; gCat.unitCount=gCat.unitCount+1
+                        gCat.items[#gCat.items+1]={char=char,charShort=cShort,owner=cShort,name=cShort,label=cShort,basis="Character Cash",qty=nil,unit=nil,total=cGold,isGoldRow=true}
+                    end
+                end
+                if cItems>0 and needle=="" then
+                    local bCat=catMap.bags
+                    bCat.total=bCat.total+cItems; bCat.itemCount=bCat.itemCount+1
+                    bCat.items[#bCat.items+1]={char=char,charShort=cShort,owner=cShort,name="Historical Snapshot Inventory ("..cShort..")",label="Historical Snapshot Inventory ("..cShort..")",basis="Snapshot Aggregate",qty=nil,unit=nil,total=cItems}
+                end
+                if cListed>0 and needle=="" then
+                    local lCat=catMap.listed
+                    lCat.total=lCat.total+cListed; lCat.itemCount=lCat.itemCount+1
+                    lCat.items[#lCat.items+1]={char=char,charShort=cShort,owner=cShort,name="Historical Listed AH ("..cShort..")",label="Historical Listed AH ("..cShort..")",basis="Snapshot Aggregate",qty=nil,unit=nil,total=cListed}
+                end
+                byChar[#byChar+1]={
+                    char=char,charShort=cShort,name=char,gold=cGold,items=cItems,
+                    bags=cBags,bank=cBank,mail=cMail,gear=cGear,
+                    listed=cListed,total=cGold+cItems+cListed,econ=s.econ,goldOnly=s.goldOnly,lastDay=lastDay[char],
+                }
+            end
+        end
+        local latest=series[#series] or {}; local first=series[1] or {}
+        local headGold,headItems,headListed=latest.gold or 0,latest.items or 0,latest.listed or 0
+        return {
+            series=series,byChar=byChar,categories=categories,
+            latestTotal=headGold+headItems+headListed,latestGold=headGold,latestItems=headItems,latestListed=headListed,
+            latestListedAsk=0,
+            latestBags=latestBags,latestBank=latestBank,latestMail=latestMail,latestGear=latestGear,
+            firstTotal=first.total or 0,
+        }
+    end
     local hFull=H()
     if hFull and hFull.BeginEval then hFull.BeginEval(hFull.app and hFull.app.getUIPriceBank and hFull.app.getUIPriceBank()) end
     local okFull,errFull=pcall(function()
@@ -1667,18 +1811,18 @@ local function getDayTopSingles(d,day,dayObj,dayStatsTbl,todayKey,accVer)
                 local char=r.char
                 local rec=byChar[char]
                 if not rec then rec={}; byChar[char]=rec end
-                local qty=max(1,tonumber(r.qty) or 1)
+                local qty=max(1,posNum(r.qty) or 1)
                 local total=abs(tonumber(r.total) or 0)
                 local extra=r.extra
                 if isSale then
-                    local gross=tonumber(extra and extra.gross) or (total+(tonumber(extra and extra.fee) or 0))
+                    local gross=posNum(extra and extra.gross, saleNetRevenue(r, extra)+(tonumber(extra and extra.fee) or 0)) or 0
                     local unit=gross/qty
                     local cur=rec.sale
                     if not cur or unit>(cur.unit or 0) or (unit==cur.unit and gross>(cur.total or 0)) then
                         rec.sale={itemID=r.itemID,unit=unit,total=gross,time=r.time,buyer=extra and (extra.buyer or extra.counterparty)}
                     end
                 else
-                    local unit=tonumber(r.unit) or (total/qty)
+                    local unit=posNum(r.unit, total/qty) or 0
                     local cur=rec.buy
                     if not cur or unit>(cur.unit or 0) or (unit==cur.unit and total>(cur.total or 0)) then
                         rec.buy={itemID=r.itemID,unit=unit,total=total,time=r.time,seller=extra and (extra.seller or extra.counterparty)}
@@ -1781,6 +1925,7 @@ local function overview(f,from,to)
     local sparseProfit,sparseEst,sparseSales,sparseBuys={},{},{},{}
     local totalSoldQty=0
     local minRollDay
+    local hasArchiveData=false
     local allChars=(not f.char or f.char=="all")
     local unrestricted=allChars and not f.chars and (not f.faction or f.faction=="all") and not f.econ
     local unrestrictedChars=unrestricted
@@ -1849,7 +1994,10 @@ local function overview(f,from,to)
                 while i>1 and day>activeCandidates[i-1] do activeCandidates[i]=activeCandidates[i-1]; i=i-1 end
                 activeCandidates[i]=day; nTop=min(nTop+1,7)
             end
-            if day~=archiveDay and not rollTbl[day] then
+            if day==archiveDay and selected then
+                hasArchiveData=true
+            end
+            if day~=archiveDay and selected then
                 if not minRollDay or day<minRollDay then minRollDay=day end
             end
             if inRange and sumChars then
@@ -1873,8 +2021,22 @@ local function overview(f,from,to)
     end
     -- Item KPIs stay complete even when estimated-cost rankings are hidden.
     for day,econs in next,rollTbl do
-        if day~=archiveDay and (not minRollDay or day<minRollDay) then minRollDay=day end
         if type(econs)=="table" then
+            if day==archiveDay then
+                if isAllRange and not hasArchiveData then
+                    for ck,items in next,econs do
+                        if type(items)=="table" and next(items)~=nil and (unrestricted or selectedChar(ck,f)) then
+                            hasArchiveData=true; break
+                        end
+                    end
+                end
+            elseif not minRollDay or day<minRollDay then
+                for ck,items in next,econs do
+                    if type(items)=="table" and next(items)~=nil and (unrestricted or selectedChar(ck,f)) then
+                        minRollDay=day; break
+                    end
+                end
+            end
             local acts=activityDaySet[day] and activityByDay[day] or nil
             local inRange=isAllRange or (day>=from and day<=to)
             if inRange then
@@ -2237,7 +2399,22 @@ local function overview(f,from,to)
     local fullSeries=pAll.series or {}
     local pSeries=slicePortfolioSeries(fullSeries,origFrom,origTo,pFrom,pTo)
     k.wealthChange=(pAll.latestTotal or 0)-((pSeries[1] and pSeries[1].total) or 0)
-    local profitByDay={}; for _,day in ipairs(sortedKeys(daily)) do profitByDay[#profitByDay+1]={day=day,label=day,value=daily[day]} end
+    local profitByDay={}
+    if not isAllRange and next(daily)~=nil then
+        local spanFromTs=parseDayNoon(origFrom,nowTs)
+        local spanToTs=parseDayNoon(origTo,nowTs)
+        local spanDays=floor((spanToTs-spanFromTs+43200)/86400)+1
+        if spanDays>=1 and spanDays<=90 then
+            for offset=0,spanDays-1 do
+                local dKey=shiftDayKey(origFrom,offset,spanFromTs)
+                profitByDay[#profitByDay+1]={day=dKey,label=dKey,value=daily[dKey] or 0}
+            end
+        else
+            for _,day in ipairs(sortedKeys(daily)) do profitByDay[#profitByDay+1]={day=day,label=day,value=daily[day]} end
+        end
+    else
+        for _,day in ipairs(sortedKeys(daily)) do profitByDay[#profitByDay+1]={day=day,label=day,value=daily[day]} end
+    end
     local top,nTopItems={},0; local needle=strlower(f.search or "")
     local function considerItem(id,profit,isEst)
         if id==0 or (trackEst and isEst) then return end
@@ -2290,7 +2467,29 @@ local function overview(f,from,to)
     local topSaleItem=topSaleItemID and {itemID=topSaleItemID,name=Model.ItemName(topSaleItemID),icon=Model.ItemIcon(topSaleItemID),total=topSaleItemTotal} or nil
     local topBuyItem=topBuyItemID and {itemID=topBuyItemID,name=Model.ItemName(topBuyItemID),icon=Model.ItemIcon(topBuyItemID),total=topBuyItemTotal} or nil
     if f.period=="all" then
-        from=minRollDay or todayKey
+        local effFrom=minRollDay
+        if hasArchiveData then
+            for aDay in pairs(tbl(d.archivedDays)) do
+                if type(aDay)=="string" and aDay:match("^%d%d%d%d%-%d%d%-%d%d$") and aDay~=archiveDay then
+                    if not effFrom or aDay<effFrom then effFrom=aDay end
+                end
+            end
+            local firstLive=type(d.stats)=="table" and type(d.stats.firstLive)=="table" and d.stats.firstLive or nil
+            if firstLive then
+                for cKey,ts in pairs(firstLive) do
+                    if unrestricted or selectedChar(cKey,f) then
+                        local nTs=finiteNum(ts)
+                        if nTs and nTs>0 then
+                            local flDay=Store.DayKey(nTs)
+                            if type(flDay)=="string" and flDay~=archiveDay then
+                                if not effFrom or flDay<effFrom then effFrom=flDay end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        from=effFrom or todayKey
         to=todayKey
     end
     local toTs=parseDayNoon(to,nowTs)
@@ -2337,7 +2536,8 @@ local function overview(f,from,to)
         acts[#acts+1]={day=day,char=char,charShort=Model.CharShort(char),soldQty=a.soldQty or 0,salesNet=a.salesNet or 0,boughtQty=a.boughtQty or 0,spent=a.spent or 0,expired=a.expired or 0,cancelled=a.cancelled or 0,netGold=a.netGold}
     end end end
     tsort(acts,function(a,b) if a.day==b.day then return a.char<b.char end return a.day>b.day end); k.activityFeed=acts
-    local rawIntradayPts=collectIntradayPoints(d.intradaySnaps,{todayKey},nil)
+    local yestKey=shiftDayKey(todayKey,-1,nowTs)
+    local rawIntradayPts=collectIntradayPoints(d.intradaySnaps,{yestKey,todayKey},nowTs-86400)
     local intradayWealth=buildIntradaySeries(rawIntradayPts,f)
     return {kpis=k,profitByDay=profitByDay,wealth=pSeries,top=top,activityFeed=acts,topSingleSale=topSingleSale,topSingleBuy=topSingleBuy,
         topSaleItem=topSaleItem,topBuyItem=topBuyItem,intradayWealth=#intradayWealth>0 and intradayWealth or nil}
@@ -2437,21 +2637,49 @@ local function averages(f,from,to)
         local t=tiers[tier]; perTier[tier]=t and t.rep>0 and t.cost/t.rep or nil
         perTier[#perTier+1]={tier=tier,tierOrder=order,writs=t and t.writs or 0,rep=t and t.rep or 0,grossCost=t and t.gross or 0,refunds=t and t.refunds or 0,netCost=t and t.cost or 0,perRep=perTier[tier]}
     end
-    local trend={}; for _,day in ipairs(sortedKeys(daily)) do local d=daily[day]; trend[#trend+1]={day=day,label=day,perRep=d.rep>0 and d.net/d.rep or nil,favorPrice=d.favor>0 and max(0,d.favorCost/d.favor) or nil} end
+    local trend={}
+    if next(daily)~=nil then
+        for offset=-29,0 do
+            local day=shiftDayKey(trendEnd,offset,nowTs)
+            local d=daily[day]
+            trend[#trend+1]={
+                day=day,label=day,
+                perRep=(d and d.rep>0) and (d.net/d.rep) or nil,
+                favorPrice=(d and d.favor>0) and max(0,d.favorCost/d.favor) or nil,
+            }
+        end
+    end
     local pc,pv=pending(f)
     return {perRep=rep>0 and (cost-cash-pouch)/rep or nil,perRepByTier=perTier,favorPrice=favor>0 and max(0,favorCost/favor) or 0,trend=trend,pendingPouches=pc,pendingRefundEst=pv,pendingRefund=pv,grossCost=cost,questCash=cash,pouchRefund=pouch,netCost=cost-cash-pouch,repGained=rep,totalFavor=favor,totalFavorNetCost=favorCost,totalWrits=totalWrits,totalCrates=totalCrates}
 end
 local INVEST_PUSH_TYPES={WRIT_TURNIN=true,POUCH_MONEY=true,STANDING=true}
 local INVEST_BUY_TYPES={AH_BUY=true,VENDOR_BUY=true,FAVOR_SPEND=true}
+local INVEST_SELL_TYPES={AH_SELL=true,VENDOR_SELL=true,COD_SELL=true,TRADE_SELL=true}
 local function investments(f,from,to)
     local idx=Model.GetIndexes(); local pushes,recipes,active={},{},{}; local allRows={}
+    local function isRecipeScroll(itemID)
+        if not itemID or itemID<=0 then return false,nil end
+        local rec=idx.RECIPE_BY_SCROLL[itemID]
+        if rec then return true,rec end
+        if _G.GetItemInfoInstant then
+            local okI,_,_,_,_,_,classID=pcall(_G.GetItemInfoInstant,itemID)
+            if okI and finiteNum(classID)==9 then return true,nil end
+        end
+        return false,nil
+    end
     -- Standing boundaries require history before the selected window as well.
     Store.IterDays("0000-00-00",to,function(day,rows)
         for _,r in ipairs(rows) do
             checkpoint()
             local typ=r.type
-            if (INVEST_PUSH_TYPES[typ] or (INVEST_BUY_TYPES[typ] and (day>=from or Store.DayKey(r.time)>=from))) and charMatches(r.char,f) then
-                allRows[#allRows+1]=r
+            if charMatches(r.char,f) then
+                if INVEST_PUSH_TYPES[typ] then
+                    allRows[#allRows+1]=r
+                elseif (INVEST_BUY_TYPES[typ] or INVEST_SELL_TYPES[typ]) and (day>=from or Store.DayKey(r.time)>=from) then
+                    if isRecipeScroll(r.itemID) then
+                        allRows[#allRows+1]=r
+                    end
+                end
             end
         end
     end)
@@ -2461,8 +2689,8 @@ local function investments(f,from,to)
         p.netCost=p.grossCost-p.questCash-p.pouchRefund; p.costPerRep=p.repGained>0 and p.netCost/p.repGained or nil
         if (p.writsDone>0 or p.pouchRefund>0) and Store.DayKey(p.endTime or nowSec())>=from then pushes[#pushes+1]=p end
     end
-    local neededOutputs={}
-    local minPurchaseDay
+    local rawRecipes={}
+    local pendingScrollBuys={}
     for _,r in ipairs(allRows) do
         checkpoint()
         local e=r.extra or {}; local p=active[r.char]
@@ -2476,25 +2704,54 @@ local function investments(f,from,to)
                 p.active=false; p.fromStanding=p.fromStanding or e.from; p.toStanding=e.name or e.to; finish(p)
                 active[r.char]=newPush(r.char,r.time,e.name or e.to)
             end
-        end
-        if INVEST_BUY_TYPES[r.type] and Store.DayKey(r.time)>=from then
-            local rec=idx.RECIPE_BY_SCROLL[r.itemID]; local isRecipe=rec~=nil
-            if not isRecipe and _G.GetItemInfoInstant then
-                local okI,_,_,_,_,_,classID=pcall(_G.GetItemInfoInstant,r.itemID)
-                isRecipe=okI and finiteNum(classID)==9
-            end
+        elseif INVEST_BUY_TYPES[r.type] and Store.DayKey(r.time)>=from then
+            local isRecipe,rec=isRecipeScroll(r.itemID)
             if isRecipe then
                 local output=rec and (rec.outputItemID or rec.itemID); local rEcon=r.econ or Store.DeriveEcon(r.char)
                 local pDay=Store.DayKey(r.time)
-                local investment={char=r.char,charShort=Model.CharShort(r.char),itemID=r.itemID,name=Model.ItemName(r.itemID),time=r.time,purchaseDay=pDay,investCost=max(0,-r.total)+(tonumber(e.favorCopperValue) or 0),outputItemID=output,realizedProfit=0,unitsSold=0,source=r.type,_rEcon=rEcon}
+                local qtyBought=max(1,tonumber(r.qty) or 1)
+                local investment={char=r.char,charShort=Model.CharShort(r.char),itemID=r.itemID,name=Model.ItemName(r.itemID),time=r.time,purchaseDay=pDay,investCost=max(0,-r.total)+(tonumber(e.favorCopperValue) or 0),outputItemID=output,realizedProfit=0,unitsSold=0,source=r.type,_rEcon=rEcon,_origQty=qtyBought,_remQty=qtyBought}
                 investment.favorSpent=r.type=="FAVOR_SPEND" and (tonumber(e.favor) or 0) or 0
                 investment.copperSpent=max(0,-r.total)
-                if output then
-                    neededOutputs[output]=true
-                    if not minPurchaseDay or pDay<minPurchaseDay then minPurchaseDay=pDay end
-                end
-                recipes[#recipes+1]=investment
+                rawRecipes[#rawRecipes+1]=investment
+                local sKey=rEcon..":"..tostring(r.itemID)
+                local bucket=pendingScrollBuys[sKey]
+                if not bucket then bucket={}; pendingScrollBuys[sKey]=bucket end
+                bucket[#bucket+1]=investment
             end
+        elseif INVEST_SELL_TYPES[r.type] then
+            local rEcon=r.econ or Store.DeriveEcon(r.char)
+            local bucket=pendingScrollBuys[rEcon..":"..tostring(r.itemID)]
+            if bucket then
+                local sellRem=max(1,tonumber(r.qty) or 1)
+                for _,buyInv in ipairs(bucket) do
+                    if sellRem<=0 then break end
+                    if buyInv._remQty>0 and (r.time or 0)>=(buyInv.time or 0) then
+                        local take=min(buyInv._remQty,sellRem)
+                        buyInv._remQty=buyInv._remQty-take
+                        sellRem=sellRem-take
+                    end
+                end
+            end
+        end
+    end
+    local neededOutputs={}
+    local minPurchaseDay
+    local purchaseDays={}
+    for _,inv in ipairs(rawRecipes) do
+        if (inv._remQty or 0)>0 then
+            if inv._remQty<inv._origQty then
+                local keepFrac=inv._remQty/inv._origQty
+                inv.investCost=floor(inv.investCost*keepFrac+0.5)
+                inv.copperSpent=floor(inv.copperSpent*keepFrac+0.5)
+                inv.favorSpent=floor(inv.favorSpent*keepFrac+0.5)
+            end
+            if inv.outputItemID then
+                neededOutputs[inv.outputItemID]=true
+                purchaseDays[inv.purchaseDay]=true
+                if not minPurchaseDay or inv.purchaseDay<minPurchaseDay then minPurchaseDay=inv.purchaseDay end
+            end
+            recipes[#recipes+1]=inv
         end
     end
     if minPurchaseDay and next(neededOutputs)~=nil then
@@ -2524,15 +2781,56 @@ local function investments(f,from,to)
                 end
             end
         end
+        local purchaseDaySales={}
+        for pDay in pairs(purchaseDays) do
+            Store.IterDays(pDay,pDay,function(_,rows)
+                for _,r in ipairs(rows) do
+                    if INVEST_SELL_TYPES[r.type] and neededOutputs[r.itemID] and charMatches(r.char,f) then
+                        local rEcon=r.econ or Store.DeriveEcon(r.char)
+                        local sKey=rEcon..":"..tostring(r.itemID)..":"..pDay
+                        local list=purchaseDaySales[sKey]
+                        if not list then list={}; purchaseDaySales[sKey]=list end
+                        local extra=r.extra or {}
+                        local saleNet=saleNetRevenue(r,extra)
+                        local rowProf=saleNet-(tonumber(r.cogs) or 0)-(tonumber(r.depLost) or 0)
+                        list[#list+1]={time=tonumber(r.time) or 0,profit=rowProf,sold=tonumber(r.qty) or 0}
+                    end
+                end
+            end)
+        end
+        local claimedDay={}
         for _,investment in ipairs(recipes) do
             local outID=investment.outputItemID
-            local byDay=outID and outRollIndex[outID] and outRollIndex[outID][investment._rEcon]
+            local rEcon=investment._rEcon
+            local byDay=outID and outRollIndex[outID] and outRollIndex[outID][rEcon]
             if byDay then
                 local pDay=investment.purchaseDay
+                local pTime=tonumber(investment.time) or 0
                 for day,rec in pairs(byDay) do
                     if day>=pDay then
-                        investment.realizedProfit=investment.realizedProfit+rec.profit
-                        investment.unitsSold=investment.unitsSold+rec.sold
+                        local cKey=rEcon..":"..tostring(outID)..":"..day
+                        if not claimedDay[cKey] then
+                            claimedDay[cKey]=true
+                            local addProf,addSold=rec.profit,rec.sold
+                            if day==pDay then
+                                local sList=purchaseDaySales[rEcon..":"..tostring(outID)..":"..pDay]
+                                if sList then
+                                    local preProf,preSold=0,0
+                                    for _,sr in ipairs(sList) do
+                                        if sr.time<pTime then
+                                            preProf=preProf+sr.profit
+                                            preSold=preSold+sr.sold
+                                        end
+                                    end
+                                    if preSold>0 then
+                                        addProf=addProf-preProf
+                                        addSold=max(0,addSold-preSold)
+                                    end
+                                end
+                            end
+                            investment.realizedProfit=investment.realizedProfit+addProf
+                            investment.unitsSold=investment.unitsSold+addSold
+                        end
                     end
                 end
             end
@@ -2540,7 +2838,7 @@ local function investments(f,from,to)
     end
     for _,investment in ipairs(recipes) do
         local output=investment.outputItemID
-        investment._rEcon=nil
+        investment._rEcon=nil; investment._origQty=nil; investment._remQty=nil
         investment.netPayback=investment.realizedProfit-investment.investCost; investment.isPaidBack=investment.netPayback>=0
         investment.recipeName=investment.name; investment.outputName=output and Model.ItemName(output) or "Unknown"
         investment.paidBackPct=investment.investCost>0 and investment.realizedProfit/investment.investCost or (investment.isPaidBack and 1 or 0)
@@ -2707,7 +3005,9 @@ local function ledgerCacheKey(filters)
     return tconcat({tostring(Store.accountingVersion or Store.version),tostring(Store.DayKey()),priceRev,tostring(filters.char),tostring(filters.econ),tostring(filters.faction),filterSetKey(filters.chars),tostring(filters.period),tostring(filters.type),tostring(filters.ledgerPreset),tostring(filters.zone),tostring(filters.search),filterSetKey(filters.sources or filters.source),filterSetKey(filters.types),tostring(filters.minRarity),filterSetKey(filters.rarities),tostring(filters.prof or filters.group),tostring(filters.coalesce)},"|")
 end
 local function hydrateLedgerRow(r)
-    local extra=r.extra or {}; local cp=extra.buyer or extra.seller or extra.counterparty or ""
+    local extra={}
+    if type(r.extra)=="table" then for ek,ev in pairs(r.extra) do extra[ek]=ev end end
+    local cp=extra.buyer or extra.seller or extra.counterparty or ""
     local c={}; for k,v in pairs(r) do c[k]=v end
     c.extra=extra; c.typeLabel=Model.TYPE_LABELS[r.type] or r.type; c.counterparty=cp; c.charShort=Model.CharShort(r.char)
     c.itemName=(tonumber(r.itemID) or 0)>0 and Model.ItemName(r.itemID) or ""; c.name=c.itemName
@@ -2725,7 +3025,9 @@ local function hydrateLedgerRow(r)
     elseif r.type=="CRAFT" and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="craft" then
         c.profit=(extra.serviceExpensed==true) and -(tonumber(r.cogs) or 0) or 0
     elseif c.profit==nil and (r.type=="AH_SELL" or r.type=="VENDOR_SELL" or r.type=="COD_SELL" or r.type=="TRADE_SELL") then
-        c.profit=(tonumber(r.total) or 0)-(tonumber(r.cogs) or 0)-(tonumber(r.depLost) or 0)
+        c.profit=saleNetRevenue(r,extra)-(tonumber(r.cogs) or 0)-(tonumber(r.depLost) or 0)
+    elseif c.profit==nil and (r.type=="AH_EXPIRE" or r.type=="AH_CANCEL") then
+        c.profit=-(tonumber(extra.depLost) or tonumber(r.depLost) or 0)
     end
     return c
 end
@@ -2814,32 +3116,65 @@ function Model.QueryLedger(filters,cursor,limit)
     end
     local totals=cached and cached.queryTotals
     if not totals then
-        totals={qty=0,inflow=0,outflow=0,net=0,fee=0,cogs=0,profit=0}
+        local isServicesPreset=(filters.ledgerPreset=="services" or filters.type=="services")
+        totals={
+            qty=0,inflow=0,outflow=0,net=0,fee=0,cogs=0,profit=0,
+            salesGross=0,salesNet=0,salesCogs=0,bidWonSpend=0,
+            craftQty=0,craftCogs=0,deBrokenQty=0,deReceiveQty=0,destroyQty=0,
+        }
         for _,r in ipairs(matchedRows) do
-            local isFromBid=(r.type=="AH_BUY" and r.extra and r.extra.fromBid==true)
-            local amount=isFromBid and 0 or (tonumber(r.total) or 0); local fee=tonumber(r.extra and r.extra.fee) or 0
-            totals.qty=totals.qty+(tonumber(r.qty) or 0); totals.net=totals.net+amount; totals.fee=totals.fee+fee
-            totals.cogs=totals.cogs+(tonumber(r.cogs) or 0)
-            if amount>0 then totals.inflow=totals.inflow+amount else totals.outflow=totals.outflow-min(0,amount) end
             local extra=r.extra
+            local isFromBid=(r.type=="AH_BUY" and extra and extra.fromBid==true)
+            local rawAmount=tonumber(r.total) or 0
+            local amount=isFromBid and 0 or rawAmount; local fee=tonumber(extra and extra.fee) or 0
+            local rQty=tonumber(r.qty) or 0; local rCogs=tonumber(r.cogs) or 0
+            totals.qty=totals.qty+rQty; totals.net=totals.net+amount; totals.fee=totals.fee+fee
+            if isFromBid then totals.bidWonSpend=totals.bidWonSpend+abs(rawAmount) end
+            if isServicesPreset then
+                if r.type=="MAIL_ITEM" and extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="output_out" and rCogs>0 then
+                    totals.cogs=totals.cogs+rCogs
+                elseif r.type=="CRAFT" and extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="craft" and extra.serviceExpensed==true and rCogs>0 then
+                    totals.cogs=totals.cogs+rCogs
+                end
+            else
+                totals.cogs=totals.cogs+rCogs
+            end
+            if r.type=="CRAFT" then
+                totals.craftQty=totals.craftQty+rQty; totals.craftCogs=totals.craftCogs+rCogs
+            elseif r.type=="DISENCHANT_BROKEN" then
+                totals.deBrokenQty=totals.deBrokenQty+rQty
+            elseif r.type=="DISENCHANT_RECEIVE" then
+                totals.deReceiveQty=totals.deReceiveQty+rQty
+            elseif r.type=="DESTROY" then
+                totals.destroyQty=totals.destroyQty+rQty
+            end
+            if amount>0 then totals.inflow=totals.inflow+amount else totals.outflow=totals.outflow-min(0,amount) end
             local sale=r.type=="AH_SELL" or r.type=="VENDOR_SELL" or r.type=="COD_SELL" or r.type=="TRADE_SELL"
+            local saleNet,saleGross
+            if sale then
+                saleNet=saleNetRevenue(r,extra)
+                saleGross=saleGrossRevenue(r,extra,saleNet)
+                totals.salesNet=totals.salesNet+saleNet
+                totals.salesGross=totals.salesGross+saleGross
+                totals.salesCogs=totals.salesCogs+rCogs
+            end
             local rowProfit
             if r.type=="DISENCHANT_BROKEN" or r.type=="DISENCHANT_RECEIVE" then
                 rowProfit=0
             elseif r.type=="MAIL_ITEM" then
-                if extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="output_out" and (tonumber(r.cogs) or 0)>0 then
-                    rowProfit=-(tonumber(r.cogs) or 0)
+                if extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="output_out" and rCogs>0 then
+                    rowProfit=-rCogs
                 else
                     rowProfit=0
                 end
             elseif r.type=="MONEY_TRANSFER" and extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="fee" then
-                rowProfit=tonumber(r.total) or 0
+                rowProfit=rawAmount
             elseif r.type=="CRAFT" and extra and type(extra.serviceGroup)=="string" and extra.serviceGroup~="" and extra.serviceRole=="craft" then
-                rowProfit=(extra.serviceExpensed==true) and -(tonumber(r.cogs) or 0) or 0
+                rowProfit=(extra.serviceExpensed==true) and -rCogs or 0
             else
                 rowProfit=tonumber(r.profit)
                 if rowProfit==nil then
-                    if sale then rowProfit=amount-(tonumber(r.cogs) or 0)-(tonumber(r.depLost) or 0)
+                    if sale then rowProfit=saleNet-rCogs-(tonumber(r.depLost) or 0)
                     elseif r.type=="AH_EXPIRE" or r.type=="AH_CANCEL" then rowProfit=-(tonumber(extra and extra.depLost) or tonumber(r.depLost) or 0)
                     else rowProfit=0 end
                 end
@@ -3031,7 +3366,7 @@ function Model.GetItemDetail(itemKey,filters)
                 key=key,f=fObj,from=from,to=to,scanFrom=scanFrom,fullStats=fullStats,excluded=itemExcluded,
                 meta=meta,sold=0,gross=0,fee=0,cogs=0,depLost=0,bought=0,spent=0,estUnits=0,
                 posted=0,expired=0,cancelled=0,ahSold=0,expiredPeriod=0,sold180=0,expired180=0,
-                recentSold=0,recentExpired=0,soldLast7=0,soldPrev7=0,buys={},lastSoldTs=0,lastBuyTs=0,
+                recentSold=0,recentExpired=0,soldLast7=0,soldPrev7=0,buys={},lastSoldTs=0,lastSoldTs180=0,lastBuyTs=0,
                 deBrokenQty=0,deBrokenCost=0,deSoldMatsQty=0,deIndirectGross=0,deIndirectFee=0,deIndirectCogs=0,deIndirectProfit=0,
                 byOutput={},hasDirect=false,hasDE=false,
             }
@@ -3141,9 +3476,20 @@ function Model.GetItemDetail(itemKey,filters)
             if not ok then return end
         end
         if (variant and rowVariant~=variant) or (itemLevel and rowLevel~=itemLevel) then return end
-        local buyer,seller=extra.buyer,extra.seller
-        if buyer then local b=buyers[buyer] or {name=buyer,qty=0,total=0}; buyers[buyer]=b; b.qty=b.qty+(r.qty or 0); b.total=b.total+(r.total or 0) end
-        if seller then local b=sellers[seller] or {name=seller,qty=0,total=0}; sellers[seller]=b; b.qty=b.qty+(r.qty or 0); b.total=b.total+abs(r.total or 0) end
+        local typ=r.type
+        local isSaleTx=(typ=="AH_SELL" or typ=="VENDOR_SELL" or typ=="COD_SELL" or typ=="TRADE_SELL")
+        local isBuyTx=(typ=="AH_BUY" or typ=="VENDOR_BUY" or typ=="VENDOR_BUYBACK" or typ=="COD_BUY" or typ=="TRADE_BUY")
+        local buyer=extra.buyer or (isSaleTx and extra.counterparty or nil)
+        local seller=extra.seller or (isBuyTx and extra.counterparty or nil)
+        if buyer and buyer~="" then
+            local saleGross=saleGrossRevenue(r,extra,saleNetRevenue(r,extra))
+            local b=buyers[buyer] or {name=buyer,qty=0,total=0}; buyers[buyer]=b
+            b.qty=b.qty+(tonumber(r.qty) or 0); b.total=b.total+saleGross
+        end
+        if seller and seller~="" then
+            local b=sellers[seller] or {name=seller,qty=0,total=0}; sellers[seller]=b
+            b.qty=b.qty+(tonumber(r.qty) or 0); b.total=b.total+abs(tonumber(r.total) or 0)
+        end
         local hRow=hydrateLedgerRow(r)
         transactions[#transactions+1]={eid=hRow.eid,time=hRow.time,type=hRow.type,charShort=hRow.charShort,counterparty=hRow.counterparty,qty=hRow.qty,unit=hRow.unit,total=hRow.total,cogs=hRow.cogs,profit=hRow.profit,where=hRow.where,extra=hRow.extra}
     end
@@ -3160,7 +3506,7 @@ function Model.GetItemDetail(itemKey,filters)
                 or (type(extra.deOrigin)=="table" and (tonumber(extra.deOrigin.srcItemID) or 0)>0 and {extra.deOrigin} or nil)
             if origList and qty>0 then
                 local feeVal=tonumber(extra.fee) or 0
-                local gross=tonumber(extra.gross) or (tonumber(r.total) or 0)+feeVal
+                local gross=posNum(extra.gross, saleNetRevenue(r,extra)+feeVal) or 0
                 local outName
                 for _,orig in ipairs(origList) do
                     if tonumber(orig.srcItemID)==id then
@@ -3205,24 +3551,23 @@ function Model.GetItemDetail(itemKey,filters)
                 elseif typ=="AH_POST" then sp.posted=sp.posted+qty end
                 if isSale then
                     local feeVal=tonumber(extra.fee) or 0
-                    local gross=tonumber(extra.gross) or (tonumber(r.total) or 0)+feeVal
+                    local gross=posNum(extra.gross, saleNetRevenue(r,extra)+feeVal) or 0
                     if sourceFiltered or itemLevel or variant then
                         sp.sold=sp.sold+qty; sp.gross=sp.gross+gross; sp.fee=sp.fee+feeVal
                         sp.cogs=sp.cogs+(tonumber(r.cogs) or 0); sp.depLost=sp.depLost+(tonumber(r.depLost) or 0)
                     end
                     if sp.fullStats then
-                        local unit=qty>0 and gross/qty or (tonumber(r.unit) or 0)
+                        local unit=qty>0 and gross/qty or (posNum(r.unit) or 0)
                         sp.minSell=min(sp.minSell or unit,unit); sp.maxSell=max(sp.maxSell or unit,unit)
                         if (r.time or 0)>=sp.lastSoldTs then sp.lastSoldTs=r.time; sp.lastSoldUnit=unit; sp.lastSoldTo=extra.buyer or extra.counterparty end
-                        if (r.time or 0)>=(sp.lastSoldTs or 0) then sp.expSinceSale=0; sp.canSinceSale=0 end
                     end
                 elseif isBuy then
                     local spent=abs(tonumber(r.total) or 0)
                     if sourceFiltered or itemLevel or variant then
-                        sp.bought=sp.bought+qty; sp.spent=sp.spent+spent; sp.cogs=sp.cogs+(tonumber(r.cogs) or 0)
+                        sp.bought=sp.bought+qty; sp.spent=sp.spent+spent
                     end
                     if sp.fullStats then
-                        local unit=qty>0 and spent/qty or (tonumber(r.unit) or 0)
+                        local unit=qty>0 and spent/qty or (posNum(r.unit) or 0)
                         sp.minBuy=min(sp.minBuy or unit,unit); sp.maxBuy=max(sp.maxBuy or unit,unit)
                         sp.buys[#sp.buys+1]={time=r.time,replayOrder=tonumber(extra.replayOrder or r.replayOrder),sequence=#sp.buys+1,qty=qty,total=spent,unit=qty>0 and spent/qty or r.unit,from=extra.seller or extra.counterparty}
                         if (r.time or 0)>=sp.lastBuyTs then sp.lastBuyTs=r.time; sp.lastBuyUnit=qty>0 and spent/qty or r.unit; sp.lastBuyFrom=extra.seller or extra.counterparty end
@@ -3243,12 +3588,16 @@ function Model.GetItemDetail(itemKey,filters)
             sp.buys[#sp.buys+1]={time=r.time,replayOrder=tonumber(extra.replayOrder or r.replayOrder),sequence=#sp.buys+1,qty=qty,total=spent,unit=qty>0 and spent/qty or r.unit,from=extra.seller or extra.counterparty}
         end
         if sp.fullStats and variantMatch and day>=d180 then
+            if isSale and (r.time or 0)>=(sp.lastSoldTs180 or 0) then
+                sp.lastSoldTs180=r.time or 0
+                sp.expSinceSale=0; sp.canSinceSale=0
+            end
             if isSale and (sourceFiltered or itemLevel or variant) and day>=prev7 and day<=today then
                 if day>=last7 then sp.soldLast7=sp.soldLast7+qty
                 elseif day<=prevEnd then sp.soldPrev7=sp.soldPrev7+qty end
             end
             if typ=="AH_SELL" then sp.sold180=sp.sold180+qty elseif typ=="AH_EXPIRE" then sp.expired180=sp.expired180+qty end
-            if (typ=="AH_EXPIRE" or typ=="AH_CANCEL") and (r.time or 0)>=(sp.lastSoldTs or 0) then
+            if (typ=="AH_EXPIRE" or typ=="AH_CANCEL") and (r.time or 0)>=(sp.lastSoldTs180 or 0) then
                 if typ=="AH_EXPIRE" then sp.expSinceSale=(sp.expSinceSale or 0)+qty else sp.canSinceSale=(sp.canSinceSale or 0)+qty end
             end
         end
@@ -3324,13 +3673,7 @@ function Model.GetItemDetail(itemKey,filters)
         end)
         r.deSoldOutputs=outs
         if sp.fullStats then
-            if sp.f.char and sp.f.char~="all" then r.curBasisQty,r.curBasis=Store.Basis(Store.DeriveEcon(sp.f.char),id)
-            elseif sp.f.econ then r.curBasisQty,r.curBasis=Store.Basis(sp.f.econ,id)
-            elseif sp.f.chars then
-                local seenEcon={}; local basisQty,basisCost=0,0
-                for char,selected in pairs(sp.f.chars) do if selected then local econ=Store.DeriveEcon(char); if not seenEcon[econ] then seenEcon[econ]=true; local qty,unit=Store.Basis(econ,id); basisQty=basisQty+qty; basisCost=basisCost+qty*unit end end end
-                r.curBasisQty=basisQty; r.curBasis=basisQty>0 and basisCost/basisQty or 0
-            else local _,activeEcon=Store.CurrentCharAndEcon(); r.curBasisQty,r.curBasis=Store.Basis(activeEcon or Store.DeriveEcon(""),id) end
+            r.curBasisQty, r.curBasis = resolveBasisForFilters(sp.f, id)
             local needed=r.curBasisQty or 0
             if ns.Inventory and ns.Inventory.GetItemBreakdown then
                 local economy=sp.f.econ or (sp.f.char and sp.f.char~="all" and Store.DeriveEcon(sp.f.char))
@@ -3432,40 +3775,90 @@ function Model.GetInventoryMatrix(filters)
                 for _,c in ipairs(filteredChars) do for _,key in ipairs({"bags","bank","mail","inTransit","ah","gear"}) do src[key]=src[key]+(tonumber(c[key]) or 0) end end
             end
         end
-        local id=src.itemID; local unit=0; local h=hInv; local mmdb=mmdbInv; local source=filters.valSource or (mmdb and mmdb.anInvPriceSource) or "market"
+        local id=src.itemID; local h=hInv; local mmdb=mmdbInv; local source=filters.valSource or (mmdb and mmdb.anInvPriceSource) or "market"
         local ahQty=tonumber(src.ah) or 0
-        local ahUnit=nil
-        if source=="vendor" then
-            if h and h.GetVendorSellPrice then local okV,v=pcall(h.GetVendorSellPrice,id); if okV then unit=tonumber(v) or 0 end end
-        elseif source=="basis" then local basisEcon=filters.econ or (filters.char and filters.char~="all" and Store.DeriveEcon(filters.char)) or activeEconomy; local _,v=Store.Basis(basisEcon,id); unit=v or 0
-        elseif source=="avgSell" then unit=tonumber(Model.GetPriceSource("AvgSell",id,filters)) or 0
-        elseif ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
-            local okU,vU=pcall(ns.Capture.ValueWealthItem,h,mmdb,matrixEcon,matrixActive,id,false,"bags")
-            unit=(okU and tonumber(vU)) or 0
-            if ahQty>0 then
-                local okA,vA=pcall(ns.Capture.ValueWealthItem,h,mmdb,matrixEcon,matrixActive,id,false,"listed")
-                ahUnit=(okA and tonumber(vA)) or 0
-            end
-        else unit=Model.MarketOrVendorPrice(id) end
-        local gear=tonumber(src.gear) or 0; local bound=gear
-        if filters.wealthMode then
-            local invRoot=tbl(db().inventory)
-            for _,c in ipairs(src.byChar or {}) do
-                local snapshot=tbl(invRoot[c.char])
-                local bb,bk=tbl(snapshot.boundBags),tbl(snapshot.boundBank)
-                bound=bound+(tonumber(bb[id]) or 0)+(tonumber(bk[id]) or 0)
-            end
-            bound=min(bound,(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+gear)
+        local gear=tonumber(src.gear) or 0
+        local vendorUnit=0
+        if h and h.GetVendorSellPrice then
+            local okV,v=pcall(h.GetVendorSellPrice,id)
+            if okV then vendorUnit=finiteNum(v) or 0 end
         end
+        local econUnitMemo,econAhMemo={},{}
+        local function priceForEcon(econKey, wantAh)
+            local ek=econKey or matrixEcon or activeEconomy or ""
+            local u=econUnitMemo[ek]
+            if u==nil then
+                if source=="vendor" then
+                    u=vendorUnit
+                elseif source=="basis" then
+                    local _,v=Store.Basis(ek,id); u=finiteNum(v) or 0
+                elseif source=="avgSell" then
+                    local fEcon={}; for fk,fv in pairs(filters) do fEcon[fk]=fv end; fEcon.econ=ek
+                    u=finiteNum(Model.GetPriceSource("AvgSell",id,fEcon)) or 0
+                elseif ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
+                    local okU,vU=pcall(ns.Capture.ValueWealthItem,h,mmdb,ek,matrixActive,id,false,"bags")
+                    u=(okU and finiteNum(vU)) or 0
+                else
+                    u=Model.MarketOrVendorPrice(id,ek)
+                end
+                econUnitMemo[ek]=u
+            end
+            local au=nil
+            if wantAh and source~="vendor" and source~="basis" and source~="avgSell"
+                and ns.Capture and type(ns.Capture.ValueWealthItem)=="function" and h~=nil then
+                au=econAhMemo[ek]
+                if au==nil then
+                    local okA,vA=pcall(ns.Capture.ValueWealthItem,h,mmdb,ek,matrixActive,id,false,"listed")
+                    au=(okA and finiteNum(vA)) or 0
+                    econAhMemo[ek]=au
+                end
+            end
+            return u,au
+        end
+        local invRoot=tbl(db().inventory)
         local totalQty=(tonumber(src.bags) or 0)+(tonumber(src.bank) or 0)+(tonumber(src.mail) or 0)+(tonumber(src.inTransit) or 0)+ahQty+gear+(filters.includeGuild and (tonumber(src.guild) or 0) or 0)
-        local totalValue
-        if filters.wealthMode and bound>0 and h and h.GetVendorSellPrice then
-            local tradeNonAh=max(0,totalQty-bound-ahQty)
-            totalValue=unit*tradeNonAh+(ahUnit or unit)*ahQty+(tonumber(h.GetVendorSellPrice(id)) or 0)*bound
-        elseif ahUnit~=nil and ahQty>0 then
-            totalValue=unit*max(0,totalQty-ahQty)+ahUnit*ahQty
-        else totalValue=unit*totalQty end
-        local weightedUnit=totalQty>0 and totalValue/totalQty or unit
+        local totalValue=0
+        local byCharValued=false
+        for _,c in ipairs(src.byChar or {}) do
+            local cBags=tonumber(c.bags) or 0; local cBank=tonumber(c.bank) or 0
+            local cMail=tonumber(c.mail) or 0; local cTr=tonumber(c.inTransit) or 0
+            local cAh=tonumber(c.ah) or 0; local cGear=tonumber(c.gear) or 0
+            local cQty=cBags+cBank+cMail+cTr+cAh+cGear
+            if cQty>0 then
+                byCharValued=true
+                local cEcon=filters.econ or Store.DeriveEcon(c.char) or matrixEcon
+                local u,au=priceForEcon(cEcon,cAh>0)
+                if filters.wealthMode then
+                    local snapshot=tbl(invRoot[c.char])
+                    local bb,bk=tbl(snapshot.boundBags),tbl(snapshot.boundBank)
+                    local cBound=min(cBags+cBank+cGear, cGear+(tonumber(bb[id]) or 0)+(tonumber(bk[id]) or 0))
+                    local cTradeNonAh=max(0,cQty-cBound-cAh)
+                    totalValue=totalValue+u*cTradeNonAh+(au or u)*cAh+vendorUnit*cBound
+                elseif au~=nil and cAh>0 then
+                    totalValue=totalValue+u*max(0,cQty-cAh)+au*cAh
+                else
+                    totalValue=totalValue+u*cQty
+                end
+            end
+        end
+        local guildQty=filters.includeGuild and (tonumber(src.guild) or 0) or 0
+        if guildQty>0 then
+            local gEcon=filters.econ or matrixEcon
+            local gu=priceForEcon(gEcon,false)
+            totalValue=totalValue+gu*guildQty
+        elseif not byCharValued and totalQty>0 then
+            local u,au=priceForEcon(matrixEcon,ahQty>0)
+            if filters.wealthMode and gear>0 then
+                local tradeNonAh=max(0,totalQty-gear-ahQty)
+                totalValue=u*tradeNonAh+(au or u)*ahQty+vendorUnit*gear
+            elseif au~=nil and ahQty>0 then
+                totalValue=u*max(0,totalQty-ahQty)+au*ahQty
+            else
+                totalValue=u*totalQty
+            end
+        end
+        local fallbackUnit=priceForEcon(matrixEcon,false)
+        local weightedUnit=totalQty>0 and totalValue/totalQty or fallbackUnit
         local stale=false; for _,c in ipairs(src.byChar or {}) do if c.stale and ((c.bags or 0)+(c.bank or 0)+(c.mail or 0)+(c.inTransit or 0)+(c.ah or 0)+(c.gear or 0)>0) then stale=true end end
         local row={itemID=id,name=src.name or Model.ItemName(id),icon=Model.ItemIcon(id),bags=src.bags,bank=src.bank,mail=src.mail,inTransit=src.inTransit,ah=src.ah,gear=gear,guild=filters.includeGuild and src.guild or 0,
             totalQty=totalQty,unitValue=weightedUnit,totalValue=totalValue,charsSummary=src.byChar,updatedAt=src.updatedAt,stale=stale or (nowSec()-(tonumber(src.updatedAt) or 0)>7*86400)}

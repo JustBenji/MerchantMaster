@@ -1828,13 +1828,15 @@ local function checkRecipeQuickLook()
         checkBelow(frame,chart,frame.overviewPanel,'the chart opens directly below the overview')
         checkBelow(frame,frame.moverPanel,chart,'the reagent panel moves below the expanded overview chart')
         checkTraceGap(chart.trace,frame.data.sales.values,2,7,'expanded Sales per day chart')
-        check(chart.hits[24]:IsShown() and chart.ticks[1]:GetText()=='-24h' and chart.ticks[5]:GetText()=='Now'
-            and not chart.ticks[6]:IsShown() and chart.axis[1]:GetText()=='16.0/d' and chart.axis[3]:GetText()=='8.0/d',
+        check(chart.hits[24]:IsShown() and chart.ticks[1]:GetText()=='-23h'
+            and chart.ticks[2]:GetText()=='-18h' and chart.ticks[3]:GetText()=='-12h'
+            and chart.ticks[4]:GetText()=='-6h' and chart.ticks[5]:GetText()=='Now'
+            and not chart.ticks[6]:IsShown() and chart.axis[1]:GetText()=='96.0/d' and chart.axis[3]:GetText()=='3.1/d',
             'the hourly Sales per day chart shows the hourly ticks and rate axis')
         local hit=chart.hits[7]
         hit:GetScript('OnEnter')(hit)
         local stamp=os.date('!%a %d %b %H:%M UTC',hour-17*3600)
-        check(frame.readout:IsShown() and frame.dayReadout:GetText()==stamp..'  |  16.0/d',
+        check(frame.readout:IsShown() and frame.dayReadout:GetText()==stamp..'  |  48.0/d',
             'hover displays the observed UTC hour and sales rate')
         hit:GetScript('OnLeave')(hit)
         check(not frame.readout:IsShown(),'leaving the chart point hides the readout')
@@ -2373,9 +2375,13 @@ do
         check(data.movers[1].itemID == rowID and data.movers[1].qty == 1 and data.movers[1].tag == tag
             and data.movers[2].itemID == targetID and data.movers[2].tag == targetTag,
             data.kind .. ' pins the two acquisition items in order')
+        local hasIndentedReagent = false
+        for _, m in ipairs(data.movers) do
+            if (m.indent or 0) > 0 and m.tag == 'Reagent' then hasIndentedReagent = true; break end
+        end
         check(data.movers[1].days == 7 and data.movers[1].impact == 60 and data.movers[1].deltaPct > 0
-            and #data.movers >= 4 and data.movers[3].indent > 0 and data.movers[3].tag == 'Reagent',
-            data.kind .. ' carries history trends and an indented recipe breakdown')
+            and not hasIndentedReagent,
+            data.kind .. ' carries history trends and omits craft reagent movers in Buy mode')
         local overview = data.overviewRows
         check(#overview == 6 and overview[4].fixed and overview[4].liveValue == last[refundKey]
             and overview[1].series == data.chartSeries.netCost and overview[1].series.pct > 0,
@@ -2383,10 +2389,18 @@ do
     end
     checkModel(writLook, 264066, 8949, 'Writ', 'Turn-In', 'turnInCost', 'pouchRefund')
     checkModel(crateLook, 248704, 4359, 'Crate', 'Bundle', 'bundleCost', 'reward')
+    local craftWrit={}
+    for key,value in pairs(writ) do craftWrit[key]=value end
+    craftWrit.mode='Craft'
+    local craftWritLook=stats.BuildWritQuickLook(craftWrit,{economy=economy,writMode='craft',ownedCounts={[264066]=2}},now)
+    check(#craftWritLook.movers >= 4 and craftWritLook.movers[3].indent > 0 and craftWritLook.movers[3].tag == 'Reagent',
+        'Writ Craft mode carries an indented recipe breakdown')
     local craftCrate={}
     for key,value in pairs(crate) do craftCrate[key]=value end
     craftCrate.mode='Craft'
-    local craftCrateLook=stats.BuildCrateQuickLook(craftCrate,options,now)
+    local craftCrateLook=stats.BuildCrateQuickLook(craftCrate,{economy=economy,crateMode='craft',ownedCounts={[264066]=2}},now)
+    check(#craftCrateLook.movers >= 4 and craftCrateLook.movers[3].indent > 0 and craftCrateLook.movers[3].tag == 'Reagent',
+        'Crate Craft mode carries an indented recipe breakdown')
     local selectedBundle
     for _,mover in ipairs(craftCrateLook.movers) do
         if mover.itemID==craftCrate.reagentID and mover.tag=='Bundle' then selectedBundle=mover; break end
@@ -2414,7 +2428,10 @@ do
     check(stats.BuildQuickLook(writ, options, now).kind == 'writ' and stats.BuildQuickLook(crate, options, now).kind == 'crate',
         'The shared Quick Look builder recognizes both turn-in row types')
     local ammo = find(ns.BuildWritRows({ search = 'Crafted Solid Shot' }), function(row) return row.writID == 264037 end)
-    local ammoLook = stats.BuildWritQuickLook(ammo, options, now)
+    local craftAmmo = {}
+    for k, v in pairs(ammo) do craftAmmo[k] = v end
+    craftAmmo.mode = 'Craft'
+    local ammoLook = stats.BuildWritQuickLook(craftAmmo, { economy = economy, writMode = 'craft' }, now)
     check(ammoLook.movers[2].qty == 200 and ammoLook.movers[3].qty == 1 and ammoLook.movers[4].qty == 1,
         'A Writ requiring 200 bullets shows the materials for one 200-bullet craft')
 
@@ -2527,8 +2544,9 @@ do
         check(dailyPct:match('^%+%d+%.%d%%$') and sameColor(overview[1].pct._lastColor, quickLookInk(frame, 'accentRed'))
             and sameColor(overview[1].price._lastColor, frame.palette.text),
             kind .. ' uses red ink for rising net cost and normal ink for its live value')
-        check(frame.movers[4]:IsShown() and frame.movers[1].pct:GetText() == expect.pricePct,
-            kind .. ' displays four material rows with its acquisition price trend')
+        local minMovers = (kind == 'writ' and (not frame.row or frame.row.mode ~= 'Craft') and db.writMode == 'buy') and 2 or 4
+        check(frame.movers[minMovers]:IsShown() and frame.movers[1].pct:GetText() == expect.pricePct,
+            kind .. ' displays its material rows with its acquisition price trend')
         check(frame.scrollPanel:GetHeight() == 36 and not frame.scrollRow:IsShown() and not frame.scrollListedRow:IsShown()
             and not frame.scrollHeaders[1]:IsShown() and not frame.breakEven:IsShown()
             and frame.whereToBuy:GetText() == expect.source, kind .. ' shows only the turn-in source in the compact source panel')
@@ -4657,6 +4675,472 @@ do
             if ns.Pricing then ns.Pricing.GetItemHeatStrip24h = origGetStrip end
             provider.Refresh(context); drain()
             if not ok24 then error(err24, 0) end
+        end
+
+        -- LIST-025-SLUI: VC/DC QuickLook per-craft normalization, buyCaps preservation, no double-division, titleHover tooltip
+        do
+            local multiEntry
+            for _, e in ipairs(ns.RecipeStats.GetCatalog()) do
+                if e.recipe and (e.recipe.numMade or 1) >= 2 and e.recipe.outputItemID and not e.recipe.isEnchant then
+                    multiEntry = e
+                    break
+                end
+            end
+            check(multiEntry ~= nil, 'LIST-025-SLUI: Catalog contains a multi-yield recipe')
+            local rec = multiEntry.recipe
+            local made = math.max(2, rec.numMade or 2)
+            local buyCaps = { [999001] = 1234 }
+            local rawVcRow = {
+                key = multiEntry.key,
+                name = rec.name,
+                prof = rec.prof,
+                spellID = rec.spellID,
+                outputItemID = rec.outputItemID,
+                recipe = rec,
+                numMade = made,
+                craftCost = 2000 * made, -- per-craft cost (batch total)
+                avgVendor = 2500 * made,
+                minVendor = 2500 * made,
+                maxVendor = 2500 * made,
+                reagentBuyCaps = buyCaps,
+                moat = { tier = 'deep', short = 'Deep' },
+            }
+            local capturedAddOpts = nil
+            local origAdj = app.adjustRecipeShoppingQty
+            local origGetQty = app.getRecipeShoppingQty
+            local ok25, err25 = pcall(function()
+                app.setTab('vendor_crafter')
+                provider.CloseQuickLook()
+                local ql = provider.OpenQuickLook(rawVcRow, true, rec, { kind = 'recipe' })
+                check(ql ~= nil and ql:IsShown(), 'LIST-025-SLUI: OpenQuickLook succeeds for raw VC/DC multi-yield row')
+                check(ql.row._craftCostBasis == 'per_unit' and ql.row.craftCostIsPerCraft == false,
+                    'LIST-025-SLUI: Normalized VC/DC QuickLook row stamps per-unit craftCost basis')
+                check(ql.row.batchCraftCost == rawVcRow.craftCost and math.abs((ql.row.craftCost or 0) - 2000) < 0.01,
+                    'LIST-025-SLUI: Normalized VC/DC row preserves batchCraftCost and per-unit craftCost without made^2 inflation')
+                check(ql.buyCaps == buyCaps and ql.row.reagentBuyCaps == buyCaps,
+                    'LIST-025-SLUI: OpenQuickLook preserves reagentBuyCaps on hud and normalized row')
+                check(ql.row._orig == rawVcRow, 'LIST-025-SLUI: Normalized row retains _orig reference')
+                -- Early-return guard hits when re-opening exact same raw VC/DC row
+                local qlSame = provider.OpenQuickLook(rawVcRow, true, rec, { kind = 'recipe' })
+                check(qlSame == ql and ql.row.batchCraftCost == rawVcRow.craftCost,
+                    'LIST-025-SLUI: Re-opening same raw VC/DC row hits cache without double-dividing')
+                -- Already-normalized row (as from app.buildRecipeQuickLookRow) must NOT double-divide
+                local preNorm = {}
+                for k, v in pairs(ql.row) do preNorm[k] = v end
+                provider.CloseQuickLook()
+                local qlPre = provider.OpenQuickLook(preNorm, true, rec, { kind = 'recipe' })
+                check(qlPre ~= nil and math.abs((qlPre.row.craftCost or 0) - 2000) < 0.01
+                    and qlPre.row.batchCraftCost == rawVcRow.craftCost,
+                    'LIST-025-SLUI: Already-normalized per_unit row is not double-divided')
+                -- RefreshQuickLook preserves buyCaps even when host resolves to a plain row
+                local refreshed = provider.RefreshQuickLook()
+                check(refreshed == true and qlPre.buyCaps == buyCaps and qlPre.row.reagentBuyCaps == buyCaps,
+                    'LIST-025-SLUI: RefreshQuickLook preserves reagentBuyCaps')
+                -- + Add to Cart forwards buyCaps from hud.buyCaps / row.reagentBuyCaps
+                local fakeQty = 0
+                app.getRecipeShoppingQty = function() return fakeQty end
+                app.adjustRecipeShoppingQty = function(_, delta, opts)
+                    capturedAddOpts = opts
+                    fakeQty = fakeQty + (delta or 1)
+                    return fakeQty
+                end
+                qlPre.addButton:Click('LeftButton')
+                check(capturedAddOpts and capturedAddOpts.buyCaps == buyCaps,
+                    'LIST-025-SLUI: QuickLook + Add to Cart forwards preserved reagentBuyCaps')
+                -- titleHover tooltip displays normalized per-unit craftCost cleanly
+                GameTooltip:Hide()
+                qlPre.titleHover:GetScript('OnEnter')(qlPre.titleHover)
+                local tipText = table.concat(GameTooltip._lines or {}, '\n')
+                check(GameTooltip:IsShown() and tipText:find('Craft / AH Price', 1, true) ~= nil,
+                    'LIST-025-SLUI: titleHover renders recipe tooltip on normalized VC/DC row')
+                qlPre.titleHover:GetScript('OnLeave')(qlPre.titleHover)
+                provider.CloseQuickLook()
+                check(qlPre.buyCaps == nil and qlPre._rawRow == nil,
+                    'LIST-025-SLUI: QuickLook OnHide clears buyCaps and _rawRow')
+            end)
+            app.adjustRecipeShoppingQty = origAdj
+            app.getRecipeShoppingQty = origGetQty
+            provider.CloseQuickLook()
+            app.setTab('recipes')
+            provider.Refresh(context); drain()
+            if not ok25 then error(err25, 0) end
+        end
+
+        -- LIST-036-SLUI: AllItems syncEvaluationState + computeDatasetSig hash subCraft/outlier/profMap + Invalidate('skills')
+        do
+            local aiProv = ns.AllItems
+            local aiModel = ns.AllItemsModel
+            if aiProv and aiModel then
+                local origStart = aiModel.Start
+                local origDBSub = MerchantMasterDB.subCraftMode
+                local origDBSubOv = MerchantMasterDB.subCraftOverrides
+                local origDBOut = MerchantMasterDB.outlierPrices
+                local startLog = {}
+                local ok36, err36 = pcall(function()
+                    aiProv.Invalidate()
+                    app.setTab('all_items')
+                    aiModel.Start = function(evalCtx, onProg, onDone, resumeState, onTier)
+                        startLog[#startLog + 1] = {
+                            subCraftMode = evalCtx and evalCtx.subCraftMode,
+                            subCraftOverrides = evalCtx and evalCtx.subCraftOverrides,
+                            outlierPrices = evalCtx and evalCtx.outlierPrices,
+                            profMap = evalCtx and evalCtx.profMap,
+                        }
+                        local st = { completed = true, running = false, rows = {}, order = {} }
+                        if onDone then onDone(st.rows) end
+                        return function() end, st
+                    end
+                    local aiCtx = {
+                        db = MerchantMasterDB,
+                        econInfo = ns.CurrentEconomyInfo(),
+                        profMap = { alchemy = 225 },
+                        subCraftMode = 'smart',
+                        subCraftOverrides = { [100] = 'buy' },
+                        outlierPrices = { [200] = 5000 },
+                        counts = {},
+                        charKey = app.charKey,
+                        defer = false,
+                    }
+                    aiProv.Refresh(aiCtx); drain()
+                    check(#startLog == 1, 'LIST-036-SLUI: Initial AllItems Refresh runs 1 Start (got ' .. tostring(#startLog) .. ')')
+                    check(startLog[1].subCraftMode == 'smart'
+                        and type(startLog[1].subCraftOverrides) == 'table' and startLog[1].subCraftOverrides[100] == 'buy'
+                        and type(startLog[1].outlierPrices) == 'table' and startLog[1].outlierPrices[200] == 5000
+                        and type(startLog[1].profMap) == 'table' and startLog[1].profMap.alchemy == 225,
+                        'LIST-036-SLUI: syncEvaluationState copies subCraftMode, subCraftOverrides, outlierPrices, profMap')
+                    -- Unchanged Invalidate('skills') must NOT force full rebuild
+                    aiProv.Invalidate('skills'); drain()
+                    aiProv.Refresh(aiCtx); drain()
+                    check(#startLog == 1, 'LIST-036-SLUI: Invalidate(skills) with unchanged profMap does not restart Start')
+                    -- Skill-up in profMap + Invalidate('skills') triggers rebuild with updated profMap
+                    aiCtx.profMap = { alchemy = 300 }
+                    aiProv.Invalidate('skills'); drain()
+                    aiProv.Refresh(aiCtx); drain()
+                    check(#startLog == 2 and startLog[2].profMap and startLog[2].profMap.alchemy == 300,
+                        'LIST-036-SLUI: Skill-up profMap change + Invalidate(skills) rebuilds AllItems with new skill level')
+                    -- Changing subCraftMode triggers rebuild
+                    aiCtx.subCraftMode = 'buy_all'
+                    aiProv.Refresh(aiCtx); drain()
+                    check(#startLog == 3 and startLog[3].subCraftMode == 'buy_all',
+                        'LIST-036-SLUI: Changing subCraftMode invalidates AllItems dataset signature')
+                    -- Changing subCraftOverrides triggers rebuild
+                    aiCtx.subCraftOverrides = { [100] = 'craft' }
+                    aiProv.Refresh(aiCtx); drain()
+                    check(#startLog == 4 and startLog[4].subCraftOverrides and startLog[4].subCraftOverrides[100] == 'craft',
+                        'LIST-036-SLUI: Changing subCraftOverrides invalidates AllItems dataset signature')
+                    -- Changing outlierPrices triggers rebuild
+                    aiCtx.outlierPrices = { [200] = 9000 }
+                    aiProv.Refresh(aiCtx); drain()
+                    check(#startLog == 5 and startLog[5].outlierPrices and startLog[5].outlierPrices[200] == 9000,
+                        'LIST-036-SLUI: Changing outlierPrices invalidates AllItems dataset signature')
+                end)
+                aiModel.Start = origStart
+                MerchantMasterDB.subCraftMode = origDBSub
+                MerchantMasterDB.subCraftOverrides = origDBSubOv
+                MerchantMasterDB.outlierPrices = origDBOut
+                aiProv.Invalidate()
+                app.setTab('recipes')
+                provider.Refresh(context); drain()
+                if not ok36 then error(err36, 0) end
+            end
+        end
+
+        -- LIST-037-SLUI: DC avgDE uses avgDEBase (cell + tooltip + cache), Crafter planCrafts + post-OptimizePortfolio re-sort + no silent topOnly avgProfit override
+        do
+            local dcProv = ns.DisenchantCrafter
+            local dcModel = ns.DisenchantCrafterModel
+            if dcProv and dcModel then
+                local origStart = dcModel.Start
+                local origOpt = dcModel.OptimizePortfolio
+                local origTopOnly = MerchantMasterDB.disenchantCrafterTopOnly
+                local origSort = app.sortState.disenchant_crafter and { col = app.sortState.disenchant_crafter.col, asc = app.sortState.disenchant_crafter.asc } or nil
+                local ok37, err37 = pcall(function()
+                    app.setTab('disenchant_crafter')
+                    local rowA = {
+                        key = 'dc37_a', name = 'Alpha Craft', prof = 'tailoring', requiredSkill = 100,
+                        craftCost = 1000, minDE = 1500, avgDEBase = 2000, avgDE = 2400, avgDEAS = 2400, maxDE = 3000,
+                        arcaneSalvager = true, hasSalvagerBonus = true, deEligible = true, deSummary = 'Dust',
+                        avgProfit = 1400, minProfit = 500, maxProfit = 2000, marginPct = 140,
+                        profitableCrafts = 100, totalProfitCap = 140000, moatScore = 50,
+                        moat = { tier = 'deep', short = 'Deep', badgeKind = 'pos' }, sourceLabel = 'Trainer', sourceBucket = 'trainer', craftAbility = {},
+                    }
+                    local rowB = {
+                        key = 'dc37_b', name = 'Beta Craft', prof = 'tailoring', requiredSkill = 100,
+                        craftCost = 1000, minDE = 1800, avgDEBase = 2500, avgDE = 3000, avgDEAS = 3000, maxDE = 3600,
+                        arcaneSalvager = true, hasSalvagerBonus = true, deEligible = true, deSummary = 'Shard',
+                        avgProfit = 2000, minProfit = 800, maxProfit = 2600, marginPct = 200,
+                        profitableCrafts = 10, totalProfitCap = 20000, moatScore = 50,
+                        moat = { tier = 'deep', short = 'Deep', badgeKind = 'pos' }, sourceLabel = 'Trainer', sourceBucket = 'trainer', craftAbility = {},
+                    }
+                    dcModel.Start = function(_, _, onDone)
+                        local st = { completed = true, running = false, rows = { rowA, rowB }, order = {} }
+                        if onDone then onDone(st.rows) end
+                        return function() end, st
+                    end
+                    -- Plan gives rowA (lower avgProfit) rank 1 with 20 crafts / 30000 profit,
+                    -- and rowB (higher avgProfit) rank 2 with 80 crafts / 90000 profit.
+                    dcModel.OptimizePortfolio = function()
+                        return {
+                            recipeCount = 2,
+                            totalCrafts = 100,
+                            totalProfit = 120000,
+                            totalSpend = 100000,
+                            entries = {
+                                { key = 'dc37_a', rank = 1, crafts = 20, profit = 30000, spend = 20000, row = rowA },
+                                { key = 'dc37_b', rank = 2, crafts = 80, profit = 90000, spend = 80000, row = rowB },
+                            },
+                            byKey = {
+                                dc37_a = { key = 'dc37_a', rank = 1, crafts = 20, profit = 30000, spend = 20000, row = rowA },
+                                dc37_b = { key = 'dc37_b', rank = 2, crafts = 80, profit = 90000, spend = 80000, row = rowB },
+                            },
+                        }
+                    end
+                    dcProv.Invalidate()
+
+                    -- 1. topOnly + avgProfit desc must keep avgProfit order (rowB 2000 > rowA 1400), NOT silent planRank order (rowA #1)
+                    MerchantMasterDB.disenchantCrafterTopOnly = true
+                    app.sortState.disenchant_crafter = { col = 'avgProfit', asc = false }
+                    app.refresh(); drain()
+                    local dcTbl = app.ui.disenchantCrafterTable
+                    local colRows = dcTbl and dcTbl.scrollBox and dcTbl.scrollBox._dp and dcTbl.scrollBox._dp:GetCollection() or {}
+                    check(#colRows == 2 and colRows[1].key == 'dc37_b' and colRows[2].key == 'dc37_a',
+                        'LIST-037-SLUI: topOnly preserves avgProfit descending order instead of silently sorting by planRank')
+
+                    -- 2. Bind rowA and verify Avg DE cell uses avgDEBase (20s) != Avg DE (AS) (24s), and Max Crafts shows planCrafts (20x)
+                    local f1 = CreateFrame('Button', nil, dcTbl.scrollBox)
+                    dcTbl.scrollBox._view._initFn(f1, rowA)
+                    local cells = f1.cellGroup and f1.cellGroup.cellsByKey
+                    local avgDETxt = plain(cells.avgDE.fs:GetText() or '')
+                    local avgDEASTxt = plain(cells.avgDEAS.fs:GetText() or '')
+                    local maxCraftsTxt = plain(cells.profitableCrafts.fs:GetText() or '')
+                    check(avgDETxt ~= avgDEASTxt and avgDETxt == plain(ns.Theme.FormatMoneyText(2000, false, false, nil, 'table_disenchant_crafter')),
+                        'LIST-037-SLUI: Avg DE cell renders avgDEBase (20s) distinct from Avg DE (AS) (24s), got ' .. avgDETxt .. ' vs ' .. avgDEASTxt)
+                    check(maxCraftsTxt == '20x',
+                        'LIST-037-SLUI: Max Crafts cell displays planCrafts (20x) alongside plan-overridden Profit Cap, got ' .. maxCraftsTxt)
+                    -- Mutating avgDEBase invalidates cellValueCache
+                    rowA.avgDEBase = 2100
+                    dcTbl.scrollBox._view._initFn(f1, rowA)
+                    local avgDETxt2 = plain(cells.avgDE.fs:GetText() or '')
+                    check(avgDETxt2 == plain(ns.Theme.FormatMoneyText(2100, false, false, nil, 'table_disenchant_crafter')),
+                        'LIST-037-SLUI: Mutating avgDEBase invalidates Crafter cellValueCache, got ' .. avgDETxt2)
+                    -- Tooltip Disenchant EV line uses avgDEBase while Arcane Salvager EV uses avgDEAS
+                    GameTooltip:Hide()
+                    cells.name:GetScript('OnEnter')(cells.name)
+                    local tipStr = plain(table.concat(GameTooltip._lines or {}, '\n'))
+                    cells.name:GetScript('OnLeave')(cells.name)
+                    check(tipStr:find('Disenchant EV', 1, true) ~= nil and tipStr:find('Arcane Salvager EV (+20%)', 1, true) ~= nil
+                        and tipStr:find(avgDETxt2, 1, true) ~= nil and tipStr:find(avgDEASTxt, 1, true) ~= nil,
+                        'LIST-037-SLUI: Disenchant Crafter tooltip shows distinct base DE EV and Arcane Salvager EV')
+
+                    -- 3. Sorting by totalProfitCap and profitableCrafts re-sorts after OptimizePortfolio on plan values (rowB 90k/80x > rowA 30k/20x)
+                    MerchantMasterDB.disenchantCrafterTopOnly = false
+                    app.sortState.disenchant_crafter = { col = 'totalProfitCap', asc = false }
+                    app.refresh(); drain()
+                    colRows = dcTbl.scrollBox._dp:GetCollection()
+                    check(#colRows == 2 and colRows[1].key == 'dc37_b' and colRows[2].key == 'dc37_a',
+                        'LIST-037-SLUI: totalProfitCap desc re-sorts after OptimizePortfolio (planProfit 90k > 30k)')
+                    app.sortState.disenchant_crafter = { col = 'profitableCrafts', asc = false }
+                    app.refresh(); drain()
+                    colRows = dcTbl.scrollBox._dp:GetCollection()
+                    check(#colRows == 2 and colRows[1].key == 'dc37_b' and colRows[2].key == 'dc37_a',
+                        'LIST-037-SLUI: profitableCrafts desc re-sorts after OptimizePortfolio (planCrafts 80x > 20x)')
+                end)
+                dcModel.Start = origStart
+                dcModel.OptimizePortfolio = origOpt
+                MerchantMasterDB.disenchantCrafterTopOnly = origTopOnly
+                if origSort then app.sortState.disenchant_crafter = origSort end
+                dcProv.Invalidate()
+                app.setTab('recipes')
+                provider.Refresh(context); drain()
+                if not ok37 then error(err37, 0) end
+            end
+        end
+
+        -- LIST-042-SLUI: sourceCost sorts via sourceCostSort & lazy Y/G/Gr writes back skillupSort and invalidates cellValues cache
+        do
+            local origFS = ns.SuperListModel.FilterSort
+            local origSortCol, origSortAsc = app.sortState.recipes.col, app.sortState.recipes.asc
+            local origMP = ns.MP
+            local seenSortKey = nil
+            local ok42, err42 = pcall(function()
+                ns.SuperListModel.FilterSort = function(rList, f, s, ws, yb)
+                    seenSortKey = s and s.key
+                    return origFS(rList, f, s, ws, yb)
+                end
+                app.sortState.recipes.col = 'sourceCost'
+                app.sortState.recipes.asc = true
+                provider.Refresh(context); drain()
+                check(seenSortKey == 'sourceCostSort',
+                    'LIST-042-SLUI: sourceCost column aliases sort key to sourceCostSort (got ' .. tostring(seenSortKey) .. ')')
+                -- Lazy Y/G/Gr threshold lookup writes back onto data and invalidates cached 'n/a'
+                local fakeSpellID = 9876543
+                local lazyRow = {
+                    key = 'lazy_skillup_42', name = 'Lazy Threshold Recipe', prof = 'alchemy', spellID = fakeSpellID,
+                    requiredSkill = 150, known = true, craftAbility = {}, sourceCost = {},
+                }
+                local savedBySpell = ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[fakeSpellID]
+                local savedBySpell2 = ns.MP and ns.MP.RECIPE_BY_SPELL and ns.MP.RECIPE_BY_SPELL[fakeSpellID]
+                if ns.MP and ns.MP.RECIPES_BY_SPELL then ns.MP.RECIPES_BY_SPELL[fakeSpellID] = nil end
+                if ns.MP and ns.MP.RECIPE_BY_SPELL then ns.MP.RECIPE_BY_SPELL[fakeSpellID] = nil end
+                box._view._initFn(pool[1], lazyRow)
+                local skCell = pool[1].cellGroup.cellsByKey.skillupSort
+                check(plain(skCell.fs:GetText() or '') == 'n/a' and lazyRow.skillupSort == nil,
+                    'LIST-042-SLUI: Before MerchantProfessor registers thresholds, Y/G/Gr caches as n/a')
+                -- Now register thresholds on ns.MP and rebind same row object (no epoch bump!)
+                local stubMP = {
+                    RECIPES_BY_SPELL = { [fakeSpellID] = { id = fakeSpellID } },
+                    GetEffectiveThresholds = function() return 150, 175, 195, 215 end,
+                }
+                ns.MP = stubMP
+                box._view._initFn(pool[1], lazyRow)
+                check(lazyRow.skillYellow == 175 and lazyRow.skillGreen == 195 and lazyRow.skillGray == 215 and lazyRow.skillupSort == 215,
+                    'LIST-042-SLUI: Lazy Y/G/Gr lookup writes skillYellow/Green/Gray and skillupSort back onto row')
+                check(plain(skCell.fs:GetText() or '') == '175/195/215',
+                    'LIST-042-SLUI: cellValues cache invalidates on newly resolved skillGray without epoch bump (got ' .. tostring(plain(skCell.fs:GetText() or '')) .. ')')
+                ns.MP = origMP
+                if ns.MP and ns.MP.RECIPES_BY_SPELL then ns.MP.RECIPES_BY_SPELL[fakeSpellID] = savedBySpell end
+                if ns.MP and ns.MP.RECIPE_BY_SPELL then ns.MP.RECIPE_BY_SPELL[fakeSpellID] = savedBySpell2 end
+            end)
+            ns.MP = origMP
+            ns.SuperListModel.FilterSort = origFS
+            app.sortState.recipes.col, app.sortState.recipes.asc = origSortCol, origSortAsc
+            provider.Refresh(context); drain()
+            if not ok42 then error(err42, 0) end
+        end
+
+        -- LIST-045-SLUI: ResolveDowHour nowTick parity, expandChart flat/odd-int Y-axis + No sample hover, AllItems 580x360 popover + demandSort heat tooltip
+        do
+            local origHasSnaps = ns.HasSnapshots
+            local origGetStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+            local origResolveDow = ns.Pricing and ns.Pricing.ResolveDowHour
+            local ok45, err45 = pcall(function()
+                -- 1. ResolveDowHour overrides OS-local hour in applyDemandHeatLayout & showHeatCellTooltip
+                local tzStrip = { hourly = {}, avgPrice = 1000, medianPrice = 1000, minPrice = 800, maxPrice = 1200, count = 24, tz = 'UTC', tzOffsetMin = 0 }
+                for h = 0, 23 do tzStrip.hourly[h] = 800 + h * 10 end
+                local stripID = 884501
+                ns.HasSnapshots = function() return true end
+                ns.Pricing.GetItemHeatStrip24h = function(id)
+                    if id == stripID then return tzStrip end
+                    return nil
+                end
+                ns.Pricing.ResolveDowHour = function(_, spec)
+                    if spec == tzStrip then return 3, 5 end
+                    return 3, 5
+                end
+                local rFrame = pool[1]
+                local dCell = rFrame.cellGroup.cellsByKey.demandSort
+                local origBind = dCell.heatStrip and dCell.heatStrip.Bind
+                local boundNowHour = nil
+                if dCell.heatStrip and origBind then
+                    dCell.heatStrip.Bind = function(self, st, p, hr)
+                        boundNowHour = hr
+                        return origBind(self, st, p, hr)
+                    end
+                end
+                local tzRow = {
+                    key = 'list045_tz', name = 'TZ Heat Recipe', prof = 'alchemy', outputItemID = stripID,
+                    known = true, listed = 5, demand = { heatBadge = '-' }, craftAbility = {}, sourceCost = {},
+                }
+                box._view._initFn(rFrame, tzRow)
+                if dCell.heatStrip and origBind then dCell.heatStrip.Bind = origBind end
+                check(boundNowHour == 5,
+                    'LIST-045-SLUI: applyDemandHeatLayout passes Pricing.ResolveDowHour hour (5) to heatStrip:Bind, got ' .. tostring(boundNowHour))
+                GameTooltip:Hide()
+                dCell:GetScript('OnEnter')(dCell)
+                local heatTip = table.concat(GameTooltip._lines or {}, '\n')
+                dCell:GetScript('OnLeave')(dCell)
+                check(heatTip:find('Now 05:00', 1, true) ~= nil,
+                    'LIST-045-SLUI: showHeatCellTooltip matches ResolveDowHour (Now 05:00)')
+
+                -- 2. QuickLook expandChart flat series, odd-span int series, and nil slot hover ('No sample')
+                local qlSampleRow
+                for _, cand in ipairs(all) do
+                    if cand.recipe and cand.outputItemID and not cand.recipe.isEnchant then qlSampleRow = cand; break end
+                end
+                check(qlSampleRow ~= nil, 'LIST-045-SLUI: Found sample recipe for QuickLook chart checks')
+                local origBuildQL = ns.RecipeStats.BuildQuickLook
+                local mockMode = 'flat'
+                ns.RecipeStats.BuildQuickLook = function()
+                    local vals
+                    if mockMode == 'flat' then
+                        vals = { [1] = 10000, [4] = 10000, [7] = 10000 }
+                    else
+                        vals = { [1] = 2, [4] = nil, [7] = 3 }
+                    end
+                    local s = { values = vals, days = 2, count = 2, first = vals[1], last = vals[7], change = vals[7] - vals[1], pct = 0 }
+                    return {
+                        kind = 'recipe', title = qlSampleRow.name, window = '7d', slotCount = 7,
+                        startDay = math.floor(time() / 86400) - 6, now = time(), made = 1,
+                        output = s, cost = s, net = s, sales = s, listed = s, scroll = s, scrollListed = s,
+                        movers = {},
+                        overviewRows = {
+                            { key = 'ahListed', label = 'AH listed', qtyText = 'AH', liveValue = vals[7],
+                                valueKind = mockMode == 'flat' and 'money' or 'int', series = s, lowerIsBetter = true },
+                        },
+                    }
+                end
+                local prevWin = MerchantMasterDB.quickLookWindow
+                MerchantMasterDB.quickLookWindow = '7d'
+                provider.CloseQuickLook()
+                local ql = provider.OpenQuickLook(qlSampleRow, true, qlSampleRow.recipe, { kind = 'recipe' })
+                ql.overviewRows[1].expandBtn:Click('LeftButton')
+                local ec = ql.expandChart
+                check(ec:IsShown() and ec.axis[1]:GetText() == '' and ec.axis[2]:GetText() ~= '' and ec.axis[3]:GetText() == '',
+                    'LIST-045-SLUI: Flat series blanks top and bottom Y-axis labels, keeping centered middle label')
+                -- Hover unobserved slot 2 -> 'No sample'
+                ec.hits[2]:GetScript('OnEnter')(ec.hits[2])
+                check(ql.readout:IsShown() and (ql.dayReadout:GetText() or ''):find('|  No sample', 1, true) ~= nil,
+                    'LIST-045-SLUI: Hovering nil slot displays No sample readout, got ' .. tostring(ql.dayReadout:GetText()))
+                ec.hits[2]:GetScript('OnLeave')(ec.hits[2])
+                -- Odd-span int series (low=2, high=3) -> top='3', mid='', bot='2' (no duplicate '3')
+                mockMode = 'odd_int'
+                provider.RefreshQuickLook()
+                check(ec.axis[1]:GetText() == '3' and ec.axis[2]:GetText() == '' and ec.axis[3]:GetText() == '2',
+                    string.format('LIST-045-SLUI: Odd-span int series blanks duplicate middle axis label (%s / %s / %s)',
+                        tostring(ec.axis[1]:GetText()), tostring(ec.axis[2]:GetText()), tostring(ec.axis[3]:GetText())))
+                ns.RecipeStats.BuildQuickLook = origBuildQL
+                MerchantMasterDB.quickLookWindow = prevWin
+                provider.CloseQuickLook()
+
+                -- 3. AllItems heat popover opens at 580x360 with showCurve=true + skipInitialRedraw=true, and demandSort hover shows 24h Price Heat tooltip
+                if ns.AllItems then
+                    app.setTab('all_items')
+                    local aiTbl = app.ui.allItemsTable
+                    if aiTbl and aiTbl.scrollBox then
+                        local aiRowFrame = (aiTbl.scrollBox._frames and aiTbl.scrollBox._frames[1]) or CreateFrame('Button', nil, aiTbl.scrollBox)
+                        local aiData = {
+                            key = 'ai45_item', itemID = stripID, outputItemID = stripID, name = 'TZ AllItem',
+                            categoryLabel = 'Material', sourceLabel = 'Gather', demand = { heatBadge = '-' },
+                        }
+                        if aiTbl.scrollBox._view and aiTbl.scrollBox._view._initFn then
+                            aiTbl.scrollBox._view._initFn(aiRowFrame, aiData)
+                        end
+                        local aiDCell = aiRowFrame.cellGroup and aiRowFrame.cellGroup.cellsByKey and aiRowFrame.cellGroup.cellsByKey.demandSort
+                        check(aiDCell ~= nil, 'LIST-045-SLUI: AllItems row exposes demandSort cell')
+                        GameTooltip:Hide()
+                        aiDCell:GetScript('OnEnter')(aiDCell)
+                        local aiHeatTip = table.concat(GameTooltip._lines or {}, '\n')
+                        aiDCell:GetScript('OnLeave')(aiDCell)
+                        check(aiHeatTip:find('24h Price Heat', 1, true) ~= nil and aiHeatTip:find('Now 05:00', 1, true) ~= nil,
+                            'LIST-045-SLUI: AllItems demandSort hover displays 24h Price Heat tooltip with ResolveDowHour')
+                        aiDCell:Click('LeftButton')
+                        local aiPop = ns.AllItems.GetHeatPopover and ns.AllItems.GetHeatPopover()
+                        check(aiPop ~= nil and aiPop:IsShown() and aiPop:GetWidth() == 580 and aiPop:GetHeight() == 360,
+                            'LIST-045-SLUI: AllItems heat popover opens at 580x360')
+                        check(aiPop.drawer and aiPop.drawer._showCurve == true,
+                            'LIST-045-SLUI: AllItems heat popover keeps showCurve=true')
+                        ns.AllItems.CloseHeatPopover()
+                    end
+                end
+            end)
+            ns.HasSnapshots = origHasSnaps
+            if ns.Pricing then
+                ns.Pricing.GetItemHeatStrip24h = origGetStrip
+                ns.Pricing.ResolveDowHour = origResolveDow
+            end
+            app.setTab('recipes')
+            provider.Refresh(context); drain()
+            if not ok45 then error(err45, 0) end
         end
     end
 

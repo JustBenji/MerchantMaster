@@ -12,7 +12,7 @@ ns.Watchlist = W
 local C, H, S = {}, {}, {}
 
 local HEAT_POPOVER_W = 580
-local HEAT_POPOVER_H = 280
+local HEAT_POPOVER_H = 360
 local APPLE_ROOT = "Interface\\AddOns\\" .. tostring(ADDON or "MerchantMaster") .. "\\Assets\\apple\\"
 
 C.PRICE_DROP_THRESHOLD = -10.0
@@ -561,7 +561,12 @@ function H.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal, nowHour)
 			cell.fs:SetText("")
 			cell._wlLastText = ""
 		end
-		hs:Bind(strip, pal, nowHour or currentLocalHour())
+		local resolvedNow = nowHour
+		if resolvedNow == nil and ns.Pricing and type(ns.Pricing.ResolveDowHour) == "function" then
+			local okH, _, hr = pcall(ns.Pricing.ResolveDowHour, nil, strip)
+			if okH and number(hr) then resolvedNow = math.floor(hr) % 24 end
+		end
+		hs:Bind(strip, pal, resolvedNow or currentLocalHour())
 		hs:Layout(math.max(24, (colW or 80) - 6))
 		cell._heatStripBound = true
 	else
@@ -1362,20 +1367,48 @@ function H.portfolioQtyForItem(context, id, name, ownedQty, econKey, breakdownCa
 	return math.max(invTotal, own or 0), bd
 end
 
+function H.resolveAHCut(econKey)
+	if type(econKey) == "string" and econKey ~= "" then
+		local low = econKey:lower()
+		if low == "neutral" or low:sub(-8) == ":neutral" or low:sub(-8) == "-neutral" then
+			return 0.15
+		end
+	end
+	if type(ns.GetDynamicAHCut) == "function" then
+		local ok, cut = pcall(ns.GetDynamicAHCut, econKey)
+		local n = ok and number(cut) or nil
+		if n and n > 0 and n < 0.99 then
+			return n
+		end
+	end
+	return 0.05
+end
+
 function H.resolveTotalPortfolioValue(context, econKey)
 	if type(context) == "table" then
 		local explicit = nonnegative(context.totalPortfolioValue)
 		if explicit ~= nil then return explicit end
 	end
 	local Model = ns.Analytics and ns.Analytics.Model
-	if Model and type(Model.Compute) == "function" then
+	if Model and type(Model.PortfolioSeries) == "function" then
+		local ok, res = pcall(Model.PortfolioSeries, { char = "all", econ = econKey, period = "7d" })
+		if ok and type(res) == "table" then
+			local lt = nonnegative(res.latestTotal)
+			if lt and lt > 0 then return lt end
+		end
+	elseif Model and type(Model.Compute) == "function" then
 		local ok, res = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
 		if ok and type(res) == "table" then
 			local lt = nonnegative(res.latestTotal)
 			if lt and lt > 0 then return lt end
 		end
 	end
-	if type(_G.GetMoney) == "function" then
+	local activeEcon = nil
+	if type(ns.DetectActiveEconomy) == "function" then
+		local okE, ae = pcall(ns.DetectActiveEconomy)
+		if okE and type(ae) == "string" and ae ~= "" then activeEcon = ae end
+	end
+	if (not econKey or econKey == "" or not activeEcon or econKey == activeEcon) and type(_G.GetMoney) == "function" then
 		local okG, g = pcall(_G.GetMoney)
 		local ng = okG and nonnegative(g) or nil
 		if ng and ng > 0 then return ng end
@@ -1495,6 +1528,7 @@ end
 function H.computeTrend24h(itemID, unitAH, econKey, now)
 	local id = posInt(itemID)
 	if not id then return nil, nil, nil, nil end
+	if not (number(unitAH) and unitAH > 0) then return nil, nil, nil, nil end
 	local tNow = number(now) or H.now()
 
 	-- 1. Primary 24h trend engine (identical source to Quick Look & Bloomberg)
@@ -1502,7 +1536,7 @@ function H.computeTrend24h(itemID, unitAH, econKey, now)
 		local ok, t24 = pcall(ns.MarketScan.GetItemTrend24h, id, econKey, tNow)
 		if ok and type(t24) == "table" then
 			local startP = nonnegative(t24.startPrice24h)
-			local curP = (number(unitAH) and unitAH > 0) and unitAH or nonnegative(t24.currentPrice)
+			local curP = unitAH
 			if startP and startP > 0 and curP and curP > 0 then
 				if number(t24.trendPct) ~= nil or (tonumber(t24.hoursCollected) or 0) >= 2 or curP ~= startP then
 					local delta = curP - startP
@@ -1516,10 +1550,15 @@ function H.computeTrend24h(itemID, unitAH, econKey, now)
 	end
 
 	-- 2. Fallback: Pricing.GetItemHeatStrip24h hourly curve when live 24h scans absent
-	if number(unitAH) and unitAH > 0 and ns.Pricing and type(ns.Pricing.GetItemHeatStrip24h) == "function" then
+	if ns.Pricing and type(ns.Pricing.GetItemHeatStrip24h) == "function" then
 		local ok, strip = pcall(ns.Pricing.GetItemHeatStrip24h, id, econKey)
 		if ok and type(strip) == "table" and type(strip.hourly) == "table" then
-			local curH = currentLocalHour()
+			local curH = nil
+			if type(ns.Pricing.ResolveDowHour) == "function" then
+				local okH, _, hr = pcall(ns.Pricing.ResolveDowHour, tNow, strip)
+				if okH and number(hr) then curH = math.floor(hr) % 24 end
+			end
+			if curH == nil then curH = currentLocalHour() end
 			local earliestP, posCount = nil, 0
 			for offset = 1, 24 do
 				local h = (curH + offset) % 24
@@ -1643,23 +1682,47 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		sellable = (recipe.sellable ~= false)
 	end
 	local unitAH = nonnegative(rRow.unitAH)
-	if unitAH == nil and sellable and outID and ns.GetItemMarketPrice then
-		unitAH = nonnegative(ns.GetItemMarketPrice(outID))
+	local ahSource = rRow.ahSource
+	local listed = nonnegative(rRow.listed)
+	if sellable and outID and (unitAH == nil or listed == nil) then
+		local usedCanonical = false
+		if type(ns.GetCanonicalItemPrice) == "function" then
+			local okC, can = pcall(ns.GetCanonicalItemPrice, outID, econKey)
+			if okC and type(can) == "table" then
+				usedCanonical = true
+				if can.isAbsent ~= true and unitAH == nil then
+					unitAH = nonnegative(can.price)
+					if unitAH and ahSource == nil and type(can.source) == "string" then
+						ahSource = can.source
+					end
+				end
+				if listed == nil then
+					listed = nonnegative(can.listed)
+				end
+			end
+		end
+		if not usedCanonical then
+			if unitAH == nil and ns.GetItemMarketPrice then
+				local p, src = ns.GetItemMarketPrice(outID, econKey)
+				unitAH = nonnegative(p)
+				if unitAH and ahSource == nil then ahSource = src end
+			end
+			if listed == nil and ns.GetNumListed then
+				listed = nonnegative(ns.GetNumListed(outID, econKey))
+			end
+		end
 	end
 	local craftCost = nonnegative(rRow.craftCost)
 	local profit = number(rRow.profit)
 	if profit == nil and craftCost ~= nil and unitAH ~= nil and sellable then
 		local applyCut = (statsCtx and statsCtx.applyAHCut ~= false)
-		local netSale = applyCut and math.floor(unitAH * 0.95 + 0.5) or unitAH
+		local cutRate = H.resolveAHCut(econKey)
+		local netSale = applyCut and math.floor(unitAH * (1.0 - cutRate) + 0.5) or unitAH
 		profit = netSale - craftCost
 	end
 	local marginPct = number(rRow.marginPct)
 	if marginPct == nil and craftCost and craftCost > 0 and profit ~= nil then
 		marginPct = (profit / craftCost) * 100
-	end
-	local listed = nonnegative(rRow.listed)
-	if listed == nil and sellable and outID and ns.GetNumListed then
-		listed = nonnegative(ns.GetNumListed(outID))
 	end
 	local ownedQty = nonnegative(rRow.ownedOutputQty)
 	local explicitOwnedByID = (type(context) == "table" and type(context.ownedCountsByID) == "table" and outID and nonnegative(context.ownedCountsByID[outID]))
@@ -1696,9 +1759,13 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		or nil
 	local known = (rRow.known == true) or (type(rRow.craftAbility) == "table" and rRow.craftAbility.known == true)
 	local knownSort = known and 1 or 0
-	local trendPct, trendBaseline, trendSource = H.computeTrend7d(outID, unitAH, econKey, now)
-	local trend7dDelta = (number(unitAH) and number(trendBaseline)) and (unitAH - trendBaseline) or nil
-	local trend24hPct, trend24hDelta, trend24hStart, trend24hSource = H.computeTrend24h(outID, unitAH, econKey, now)
+	local trendPct, trendBaseline, trendSource, trend7dDelta
+	local trend24hPct, trend24hDelta, trend24hStart, trend24hSource
+	if sellable then
+		trendPct, trendBaseline, trendSource = H.computeTrend7d(outID, unitAH, econKey, now)
+		trend7dDelta = (number(unitAH) and number(trendBaseline)) and (unitAH - trendBaseline) or nil
+		trend24hPct, trend24hDelta, trend24hStart, trend24hSource = H.computeTrend24h(outID, unitAH, econKey, now)
+	end
 	local portfolioQty, portfolioValue, portfolioDelta24h = H.evalPortfolioMetrics(
 		context, outID, outputItemName or name, ownedQty, unitAH, trend24hDelta, econKey, breakdownCache)
 	local kindLabel = H.profShort(recipe.prof)
@@ -1732,7 +1799,7 @@ function H.evaluateRecipeEntry(entry, recipe, context, statsCtx, econKey, now, c
 		portfolioChangePct = nil,
 		listed = listed,
 		unitAH = unitAH,
-		ahSource = rRow.ahSource,
+		ahSource = ahSource,
 		craftCost = craftCost,
 		profit = profit,
 		marginPct = marginPct,
@@ -1802,17 +1869,35 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 	local personalSold7d, personalExpired7d, personalSellThrough, personalCancelChurn
 
 	if sellable then
-		local rawAH, rawSrc
-		if ns.GetItemMarketPrice then
-			rawAH, rawSrc = ns.GetItemMarketPrice(id)
-			unitAH = nonnegative(rawAH)
-			if unitAH then ahSource = rawSrc end
+		local markedAbsent = false
+		local usedCanonical = false
+		if type(ns.GetCanonicalItemPrice) == "function" then
+			local okC, can = pcall(ns.GetCanonicalItemPrice, id, econKey)
+			if okC and type(can) == "table" then
+				usedCanonical = true
+				if can.isAbsent == true then
+					markedAbsent = true
+				else
+					unitAH = nonnegative(can.price)
+					if unitAH and type(can.source) == "string" then
+						ahSource = can.source
+					end
+				end
+				listed = nonnegative(can.listed)
+			end
 		end
-		if ns.GetNumListed then
-			listed = nonnegative(ns.GetNumListed(id))
+		if not usedCanonical then
+			if ns.GetItemMarketPrice then
+				local rawAH, rawSrc = ns.GetItemMarketPrice(id, econKey)
+				unitAH = nonnegative(rawAH)
+				if unitAH then ahSource = rawSrc end
+			end
+			if ns.GetNumListed then
+				listed = nonnegative(ns.GetNumListed(id, econKey))
+			end
 		end
 		if type(ns.GetItemMarketValue7d) == "function" then
-			marketValue = nonnegative(ns.GetItemMarketValue7d(id))
+			marketValue = nonnegative(ns.GetItemMarketValue7d(id, econKey))
 		end
 		if type(ns.QueryLocalSnapshot) == "function" then
 			local _, snapRec = ns.QueryLocalSnapshot(id, econKey)
@@ -1820,10 +1905,10 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 				if marketValue == nil then
 					marketValue = nonnegative(snapRec.marketValue) or nonnegative(snapRec.historical)
 				end
-				if not ns.GetNumListed and listed == nil and nonnegative(snapRec.qty) then
+				if not markedAbsent and listed == nil and nonnegative(snapRec.qty) then
 					listed = nonnegative(snapRec.qty)
 				end
-				if not ns.GetItemMarketPrice and unitAH == nil then
+				if not markedAbsent and not usedCanonical and not ns.GetItemMarketPrice and unitAH == nil then
 					unitAH = nonnegative(snapRec.minBuyout) or marketValue
 				end
 			end
@@ -1845,7 +1930,7 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 			personalCancelChurn = info.personalCancelChurn
 		else
 			local md = type(marketDemand) == "table" and marketDemand or nil
-			local fallbackDaily = (ns.GetDailySold and nonnegative(ns.GetDailySold(id))) or nil
+			local fallbackDaily = (ns.GetDailySold and nonnegative(ns.GetDailySold(id, econKey))) or nil
 			salesPerDay = (md and nonnegative(md.effectiveDailySold)) or fallbackDaily
 			salesScope = (md and text(md.displayScopeLabel or md.scopeLabel))
 				or (salesPerDay ~= nil and "AH Snapshots (Est.)" or nil)
@@ -1856,9 +1941,13 @@ function H.evaluateItemEntry(entry, context, econKey, now, catByID, breakdownCac
 	local turnoverPerDay = (salesPerDay and unitAH) and (salesPerDay * unitAH) or nil
 	local demand = ns.EvaluateMarketDemand and ns.EvaluateMarketDemand(listed, salesPerDay, sellable) or nil
 	local demandSort = demand and number(demand.demandScore) or nil
-	local trendPct, trendBaseline, trendSource = H.computeTrend7d(id, unitAH, econKey, now)
-	local trend7dDelta = (number(unitAH) and number(trendBaseline)) and (unitAH - trendBaseline) or nil
-	local trend24hPct, trend24hDelta, trend24hStart, trend24hSource = H.computeTrend24h(id, unitAH, econKey, now)
+	local trendPct, trendBaseline, trendSource, trend7dDelta
+	local trend24hPct, trend24hDelta, trend24hStart, trend24hSource
+	if sellable then
+		trendPct, trendBaseline, trendSource = H.computeTrend7d(id, unitAH, econKey, now)
+		trend7dDelta = (number(unitAH) and number(trendBaseline)) and (unitAH - trendBaseline) or nil
+		trend24hPct, trend24hDelta, trend24hStart, trend24hSource = H.computeTrend24h(id, unitAH, econKey, now)
+	end
 	local portfolioQty, portfolioValue, portfolioDelta24h = H.evalPortfolioMetrics(
 		context, id, name, ownedQty, unitAH, trend24hDelta, econKey, breakdownCache)
 
@@ -2363,6 +2452,7 @@ function H.ensureHeatPopover()
 	pop.drawer = Chart.CreateHeatmapTimingDrawer(pop, HEAT_POPOVER_W, HEAT_POPOVER_H, {
 		compact = true,
 		showCurve = true,
+		skipInitialRedraw = true,
 		onClose = function() H.closeHeatPopover() end,
 		onDeepAnalysis = function()
 			local targetRow = pop.row
@@ -3404,7 +3494,7 @@ function H.bindRow(r, data)
 						end
 					end
 					if cell.heatStrip then
-						H.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, cw, pal, currentLocalHour())
+						H.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, cw, pal)
 					end
 				end
 			end
@@ -4380,7 +4470,7 @@ function H.buildEvalSig(ctx, db, curPriceRev)
 	local hourBucket = math.floor((tonumber(type(ctx) == "table" and ctx.now) or H.now()) / 3600)
 	local storeVer = (ns.Analytics and ns.Analytics.Store and ns.Analytics.Store.version) or 0
 	local invVer = (ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.version) or 0
-	local dynCut = (ns.GetDynamicAHCut and ns.GetDynamicAHCut()) or 0.05
+	local dynCut = H.resolveAHCut(econ)
 	local explicitOwn = (type(ctx) == "table" and type(ctx.ownedCountsByID) == "table") and tostring(ctx.ownedCountsByID) or ""
 	local explicitPort = (type(ctx) == "table" and type(ctx.portfolioCountsByID) == "table") and tostring(ctx.portfolioCountsByID) or ""
 	local explicitTotal = (type(ctx) == "table" and number(ctx.totalPortfolioValue)) or ""

@@ -451,9 +451,10 @@ do
         -- EXCLUSION 12: Missing-velocity observedZero (#8838 Sungrass omitted from VELOCITY when velocityCount > 0)
         { id = 8838,   spot = 60000,  mkt = 100000,  hist = 100000,  qty = 60, vel = nil,
           depth = { { 60000, 15 }, { 70000, 15 }, { 105000, 30 } } },
-        -- EXCLUSION 13: Unreliable velocity obsHours < 3 (#8839 Blindweed obsHours = 2)
-        { id = 8839,   spot = 60000,  mkt = 100000,  hist = 100000,  qty = 60, vel = 150, obsHours = 2,
-          depth = { { 60000, 15 }, { 70000, 15 }, { 105000, 30 } } },
+        -- EXCLUSION 13: Unreliable velocity obsHours < 3 (#8839 Blindweed obsHours = 2, non-crashing -10% vs 7D)
+        { id = 8839,   spot = 90000,  mkt = 100000,  hist = 100000,  qty = 60, vel = 150, obsHours = 2,
+          h24 = mkSteadyH24(90000),
+          depth = { { 90000, 15 }, { 92000, 15 }, { 105000, 30 } } },
         -- EXCLUSION 14: 7D Anti-Spike 1.30x Historical Cap (#8845 Ghost Mushroom: hist=10g, 7D=20g -> capped to 13g;
         --   spot=13.5g -> vs7dPct = +3.85% instead of fake -32.5%!)
         { id = 8845,   spot = 135000, mkt = 200000,  hist = 100000,  qty = 50, vel = 80,
@@ -471,17 +472,18 @@ do
           h24 = mkSteadyH24(11500),
           depth = { { 11500, 15 }, { 15000, 25 } } },
 
-        -- POSITIVE 1: Real-Depth FLIP with 24h Demand Cap & Deposit Deduction (#16203 Greater Eternal Essence)
-        --   7D median = 20.00g (95% ceil = 19.00g); depth has 30 units at 16.00g -> belowNetProfitQty=30,
-        --   estDailySold = 15.0 (turnoverG = 240g >= 200g) -> absQty MUST cap to floor(15) = 15!
-        --   Raw flip net for 30u = 30*(19.00 - 16.00) = 90.00g; prorated for 15u = 45.00g - 0.005g dep ~ 45.00g.
+        -- POSITIVE 1: Real-Depth Multi-Tier FLIP with 24h Demand Cap & Post-Sweep Ceiling (#16203 Greater Eternal Essence)
+        --   7D median = 20.00g (95% ceil = 19.00g); depth has 15u at 16.00g + 15u at 18.80g + 30u at 20.50g -> belowNetProfitQty=30,
+        --   estDailySold = 15.0 (turnoverG = 240g >= 200g, dayDropPct = -20.0% not < -20%) -> absQty caps to floor(15) = 15, clearing tier 1!
+        --   Post-sweep nextAskPx = 18.80g -> resaleCeil = min(20.00, 18.80) = 18.80g;
+        --   flipCostG = 15*16.00 = 240.00g; rawFlipNet = 15*(18.80*0.95) - 240.00 = 27.90g - 0.005g dep ~ 27.90g (11.6% ROI).
         { id = 16203,  spot = 160000, mkt = 200000,  hist = 200000,  qty = 60, vel = 15,
           h24 = mkSteadyH24(160000),
-          depth = { { 160000, 30 }, { 205000, 30 } } },
+          depth = { { 160000, 15 }, { 188000, 15 }, { 205000, 30 } } },
 
-        -- POSITIVE 2: Real-Depth FLIP with Significant Vendor Deposit (#13512 Flask of Supreme Power,
-        --   sell=5000c=0.50g -> depG=0.10g, 0.5*depG=0.05g!)
-        --   7D median = 20.00g (95% ceil = 19.00g); Ask #1 = 16.00g x 10 (net = 10*(19-16) = 30.00g - 0.05g = 29.95g!)
+        -- POSITIVE 2: Real-Depth FLIP with Qty-Scaled Vendor Deposit (#13512 Flask of Supreme Power,
+        --   sell=5000c=0.50g, qty=10 -> 8h faction depG = 10*0.50*0.20 = 1.00g, 0.5*depG = 0.50g!)
+        --   7D median = 20.00g (95% ceil = 19.00g); Ask #1 = 16.00g x 10, Ask #2 = 20.50g x 30 (net = 30.00g - 0.50g = 29.50g!)
         { id = 13512,  spot = 160000, mkt = 200000,  hist = 200000,  qty = 40, vel = 30,
           h24 = mkSteadyH24(160000),
           depth = { { 160000, 10 }, { 205000, 30 } } },
@@ -630,24 +632,25 @@ do
             "Buy row #" .. r.itemID .. " tipLines include '1H Signal:', '7D Trend:', and '7D Median'")
     end
 
-    -- Verify Positive 1: Real-Depth FLIP w/ 24h demand cap
+    -- Verify Positive 1: Real-Depth Multi-Tier FLIP w/ 24h demand cap & post-sweep ceiling
     local rFlip1 = findRowByID(snap.buyRows, 16203)
     check(rFlip1 ~= nil, "Buy Top 20 includes real-depth FLIP #16203")
     check(rFlip1.edgeKind == "FLIP" and rFlip1.hasRealDepth == true and rFlip1.edgeText:find("^FLIP %+") ~= nil
-        and rFlip1.edgeText:find("(15x", 1, true) ~= nil,
-        "Buy #16203 gets FLIP badge with 'x' qty suffix (got " .. tostring(rFlip1.edgeKind) .. " / " .. tostring(rFlip1.edgeText) .. ")")
+        and rFlip1.edgeText:find("(15x)", 1, true) ~= nil,
+        "Buy #16203 gets FLIP badge with exact '(15x)' suffix (got " .. tostring(rFlip1.edgeKind) .. " / " .. tostring(rFlip1.edgeText) .. ")")
     check(rFlip1.belowNetProfitQty == 30 and rFlip1.flipQty == 15,
         string.format("Buy #16203 caps flipQty to 24h demand (belowNetProfitQty=%d, flipQty=%d)",
             rFlip1.belowNetProfitQty or -1, rFlip1.flipQty or -1))
-    check(approxEq(rFlip1.flipNetG, 45.00, 0.02),
-        "Buy #16203 prorated flipNetG ~ 45.00g after deposit (got " .. tostring(rFlip1.flipNetG) .. ")")
+    check(approxEq(rFlip1.flipResetCostG, 240.00, 0.02) and approxEq(rFlip1.flipNetG, 27.90, 0.02),
+        string.format("Buy #16203 ascending sweep flipCostG=240.00g, post-sweep ceil 18.80g -> flipNetG=27.90g (got cost=%s, net=%s)",
+            tostring(rFlip1.flipResetCostG), tostring(rFlip1.flipNetG)))
     verifyCleanTipLines(rFlip1.tipLines, "Buy FLIP #16203")
 
-    -- Verify Positive 2: Real-Depth FLIP w/ non-trivial vendor deposit deduction (0.50g vendor -> 0.10g dep -> -0.05g)
+    -- Verify Positive 2: Real-Depth FLIP w/ qty-scaled vendor deposit (0.50g * 10u * 20% = 1.00g -> 0.5*depG = 0.50g)
     local rFlip2 = findRowByID(snap.buyRows, 13512)
     check(rFlip2 ~= nil and rFlip2.edgeKind == "FLIP", "Buy Top 20 includes #13512 FLIP")
-    check(approxEq(rFlip2.flipNetG, 29.95, 0.02),
-        "Buy #13512 deducts 0.5*depG (0.05g) from 30.00g raw flip net -> 29.95g (got " .. tostring(rFlip2.flipNetG) .. ")")
+    check(approxEq(rFlip2.flipNetG, 29.50, 0.02),
+        "Buy #13512 deducts qty-scaled 0.5*depG (0.50g) from 30.00g raw flip net -> 29.50g (got " .. tostring(rFlip2.flipNetG) .. ")")
 
     -- Verify Positive 3: Non-CD < MATS craft floor
     local rCraft = findRowByID(snap.buyRows, 13452)
@@ -741,8 +744,8 @@ do
     local anchEcon = "Top20-Anchored-Test"
     resetInventoryState(anchEcon)
     local anchSnap = Top20.BuildTop20Snapshot({ econKey = anchEcon, now = PRE_LAUNCH_NOW, force = true })
-    check(anchSnap.dataMode == "anchored" and type(anchSnap.buyRows) == "table",
-        "Anchored fallback builds cleanly when snapshot & ahPrices are absent")
+    check(anchSnap.dataMode == "anchored" and type(anchSnap.buyRows) == "table" and #anchSnap.buyRows >= 1,
+        "Anchored fallback builds non-empty buyRows when snapshot & ahPrices are absent")
     for i = 1, #anchSnap.buyRows do
         check(isFinite(anchSnap.buyRows[i].score) and isFinite(anchSnap.buyRows[i].spotG),
             "Anchored buyRow[" .. i .. "] has finite score & spotG")
@@ -2018,6 +2021,373 @@ do
 
     hostEnv.clearSyntheticSnapshots()
     resetInventoryState(p2Econ)
+end
+
+-- =================================================================================================
+-- 8. Phase 3 Audit Regressions: UI-059-CoreTop20, UI-066, UI-067, UI-068
+-- =================================================================================================
+do
+    local T = PRE_LAUNCH_NOW
+
+    -- 8a. UI-059-CoreTop20: 15% Neutral AH cut, 5x Blackwater deposit drag, dynamic Buy/Sell/UI copy, GetVendorBuyPrice
+    local neutEcon = "Normal-Neutral"
+    resetInventoryState(neutEcon)
+    local neutItems = {
+        -- -10% vs 7D: profitable on 5% faction AH, MUST be rejected as 15% FEE TRAP on Neutral AH!
+        { id = 13466, spot = 90000,  mkt = 100000, hist = 100000, qty = 80, vel = 120,
+          h24 = mkSteadyH24(90000),
+          depth = { { 90000, 20 }, { 103000, 60 } } },
+        -- #13512 (vendorSell=0.50g): 20g 7D median -> 85% net ceil = 17.00g; Ask #1 = 14.00g x 10, Ask #2 = 20.50g x 30
+        --   rawFlipNet = 10*(17.00 - 14.00) = 30.00g; Blackwater 8h dep = 10*0.50*1.00 = 5.00g -> 0.5*dep = 2.50g -> 27.50g!
+        --   Yesterday = 17.4g so dayDropPct = -19.54% (not < -20% crash), while 7-day median stays 20.00g & trend7d = 0.0%.
+        { id = 13512, spot = 140000, mkt = 200000, hist = 200000, qty = 40, vel = 30,
+          h7d = { 200000, 200000, 200000, 200000, 200000, 200000, 174000, 200000 },
+          h24 = mkSteadyH24(140000),
+          depth = { { 140000, 10 }, { 205000, 30 } } },
+        -- Sell item on Neutral AH: #16203 at 20.00g (mkt=16.00g, +25%) with GAK = 17.00g (170000c)
+        --   netUnitG = 20 * 0.85 = 17.00g, breakEvenSellG = ceil(170000 / 0.85)/10000 = 20.00g!
+        { id = 16203, spot = 200000, mkt = 160000, hist = 160000, qty = 30, vel = 20,
+          h24 = mkSteadyH24(200000) },
+    }
+    for k = 1, 60 do
+        local pid = 299700 + k
+        ns.ITEMS[pid] = { id = pid, name = "Neut Pad " .. k, sell = 10, classID = 7 }
+        ns.ITEM_CLASS[pid] = 7
+        neutItems[#neutItems + 1] = { id = pid, spot = 10000, mkt = 10000, hist = 10000, qty = 100, vel = 5 }
+    end
+    ingestCustomSnapshot(neutEcon, T, { items = neutItems })
+    _G.MerchantMasterLedgerDB.inventory["Normal-Neutral-Forever-NeutTester"] = {
+        econ = neutEcon,
+        updatedAt = T,
+        bags = { [16203] = 10 },
+    }
+    local spmNeut = ns.StockPortfolioModel
+    if spmNeut and spmNeut.GetStore then
+        local stN = spmNeut.GetStore(neutEcon)
+        if stN then
+            stN.tracked = stN.tracked or {}
+            stN.tracked[16203] = { manualGAK = 170000 }
+        end
+    end
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    Top20.Invalidate()
+    local nSnap = Top20.BuildTop20Snapshot({ econKey = neutEcon, now = T, force = true })
+    check(nSnap.meta.ahNet == 0.85 and nSnap.meta.ahCutPct == 15 and nSnap.meta.isNeutral == true,
+        string.format("UI-059: Neutral Top20 meta exports ahNet=0.85, ahCutPct=15, isNeutral=true (got %s/%s/%s)",
+            tostring(nSnap.meta.ahNet), tostring(nSnap.meta.ahCutPct), tostring(nSnap.meta.isNeutral)))
+    check(findRowByID(nSnap.buyRows, 13466) == nil,
+        "UI-059: Neutral AH rejects -10% item #13466 as 15% FEE TRAP")
+    local nFlip = findRowByID(nSnap.buyRows, 13512)
+    check(nFlip ~= nil and nFlip.edgeKind == "FLIP" and approxEq(nFlip.flipNetG, 27.50, 0.02),
+        "UI-059: Neutral AH #13512 deducts 15% cut + 5x Blackwater deposit (2.50g) -> 27.50g (got "
+        .. tostring(nFlip and nFlip.flipNetG) .. ")")
+    local sawBuy15 = false
+    for _, ln in ipairs((nFlip and nFlip.tipLines) or {}) do
+        if ln:find("after 15% fee", 1, true) then sawBuy15 = true end
+    end
+    check(sawBuy15, "UI-059: Neutral AH Buy tooltip shows 'after 15% fee'")
+
+    local nSell = findRowByID(nSnap.sellRows, 16203)
+    check(nSell ~= nil and approxEq(nSell.netUnitG, 17.00, 0.01) and approxEq(nSell.netStackG, 170.00, 0.05)
+        and approxEq(nSell.breakEvenSellG, 20.00, 0.01),
+        string.format("UI-059: Neutral AH Sell #16203 uses 0.85 netUnitG=17.00g & 15%% breakEven=20.00g (got net=%s, stack=%s, be=%s)",
+            tostring(nSell and nSell.netUnitG), tostring(nSell and nSell.netStackG), tostring(nSell and nSell.breakEvenSellG)))
+    local sawSell15 = false
+    for _, ln in ipairs((nSell and nSell.tipLines) or {}) do
+        if ln:find("Net After 15% Fee", 1, true) then sawSell15 = true end
+    end
+    check(sawSell15, "UI-059: Neutral AH Sell tooltip shows 'Net After 15% Fee'")
+
+    -- Verify UI_GoblinFinanceTop20 renders dynamic 15% AH cut in footers & column header tooltips
+    local nParent = CreateFrame("Frame", nil, UIParent)
+    nParent:SetSize(1320, 740)
+    local nUI = Top20UI.Create(nParent, {})
+    nUI:Show()
+    nUI:SetData(nSnap)
+    local buyFtN = tostring(nUI.buyCard._ftLeft:GetText() or "")
+    local sellFtN = tostring(nUI.sellCard._ftLeft:GetText() or "")
+    check(buyFtN:find("15% AH cut", 1, true) ~= nil,
+        "UI-059: UI_GoblinFinanceTop20 Buy footer shows '15% AH cut' on Neutral AH (got '" .. buyFtN .. "')")
+    check(sellFtN:find("after 15% AH fee", 1, true) ~= nil,
+        "UI-059: UI_GoblinFinanceTop20 Sell footer shows 'after 15% AH fee' on Neutral AH (got '" .. sellFtN .. "')")
+    nUI.buyColBtns[6]:GetScript("OnEnter")(nUI.buyColBtns[6])
+    local sawEdge15 = false
+    for _, ln in ipairs(_G.GameTooltip._lines or {}) do
+        if tostring(ln or ""):find("15% AH cut", 1, true) then sawEdge15 = true end
+    end
+    check(sawEdge15, "UI-059: BUY EDGE column header tooltip formats dynamic '15% AH cut'")
+    nUI.sellColBtns[5]:GetScript("OnEnter")(nUI.sellColBtns[5])
+    local sawNet15 = false
+    for _, ln in ipairs(_G.GameTooltip._lines or {}) do
+        if tostring(ln or ""):find("15% AH cut", 1, true) then sawNet15 = true end
+    end
+    check(sawNet15, "UI-059: NET PAY column header tooltip formats dynamic '15% AH cut'")
+    nUI:Hide()
+    hostEnv.clearSyntheticSnapshots()
+    resetInventoryState(neutEcon)
+
+    -- 8b. UI-066 & UI-067 & UI-068: partial single-tier wall, truncated '+' gating, low-ROI tooltip, Stage 1 early filter,
+    --     Sell no-30D-cap, Sell vs7dPct==nil, Sell suppressCraftFloor, live_scan GetSavedItemLots, suppressed ReadDaily/TSM
+    local p3Econ = "P3Top20-Horde"
+    resetInventoryState(p3Econ)
+    local WALL_ID     = 299780
+    local TRUNC_PART  = 299781
+    local TRUNC_FULL  = 299782
+    local LOW_ROI_ID  = 299783
+    local DEEP_FLIP   = 299784
+    local STALE_DROP  = 299785
+    local JUNK_BAG_ID = 299786
+    local RALLY_SELL  = 299787
+    local NO7D_SELL   = 299788
+    local LIVE_BAIT   = 299789
+    local LIVE_FLIP   = 299790
+    local p3Saved = {}
+    local function regP3(id, name, sell, cls)
+        p3Saved[id] = { item = ns.ITEMS[id], cls = ns.ITEM_CLASS[id], sell = ns.ITEM_VENDOR_SELL[id] }
+        ns.ITEMS[id] = { id = id, name = name, sell = sell, classID = cls or 7 }
+        ns.ITEM_CLASS[id] = cls or 7
+        ns.ITEM_VENDOR_SELL[id] = sell
+    end
+    regP3(WALL_ID,     "P3 Partial Wall Herb",     100, 7)
+    regP3(TRUNC_PART,  "P3 Trunc Partial Shard",   100, 7)
+    regP3(TRUNC_FULL,  "P3 Trunc Full Shard",      100, 7)
+    regP3(LOW_ROI_ID,  "P3 Low ROI Craft Elixir",  100, 0)
+    regP3(DEEP_FLIP,   "P3 Survivor Flip Essence", 100, 7)
+    regP3(STALE_DROP,  "P3 Stale Gap Gem",         100, 7)
+    regP3(JUNK_BAG_ID, "P3 Small Starter Bag",     100, 1)
+    regP3(RALLY_SELL,  "P3 Uncapped Rally Ore",    100, 7)
+    regP3(NO7D_SELL,   "P3 No7D Stock Herb",       100, 7)
+    regP3(LIVE_BAIT,   "P3 Live Scan Bait Dust",   100, 7)
+    regP3(LIVE_FLIP,   "P3 Live Scan Flip Dust",   100, 7)
+
+    -- Add non-CD recipe for LOW_ROI_ID and JUNK_BAG_ID so LOW_ROI_ID qualifies via CRAFT while flip ROI < 6%,
+    -- and JUNK_BAG_ID (<1.50g bag with craftCost > spot) tests Sell suppressCraftFloor!
+    local prevRecLow = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[LOW_ROI_ID]
+    local prevRecBag = ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[JUNK_BAG_ID]
+    local prevRecsLen = ns.RECIPES and #ns.RECIPES or 0
+    if type(ns.RECIPES_BY_OUTPUT) == "table" then
+        ns.RECIPES_BY_OUTPUT[LOW_ROI_ID] = { name = "Craft P3 Low ROI", outputItemID = LOW_ROI_ID, reagents = { { 13465, 2 } }, yield = 1 }
+        ns.RECIPES_BY_OUTPUT[JUNK_BAG_ID] = { name = "Craft P3 Starter Bag", outputItemID = JUNK_BAG_ID, reagents = { { 13465, 1 } }, yield = 1 }
+    end
+
+    local p3Items = {
+        { id = 13465, spot = 100000, mkt = 100000, hist = 100000, qty = 90, vel = 90, h24 = mkSteadyH24(100000) },
+        -- UI-067: Single-tier 30u wall at 16g with vel=15 -> buying 15u leaves 15u at 16g -> NOT a FLIP!
+        { id = WALL_ID, spot = 160000, mkt = 200000, hist = 200000, qty = 60, vel = 15,
+          h24 = mkSteadyH24(160000),
+          depth = { { 160000, 30 }, { 205000, 30 } } },
+        -- UI-067: Truncated depth (qty=100, asks sum=30 all below mkt -> isResetTruncated=true):
+        --   TRUNC_PART: vel=15 < belowNetQty=30 (clears tier1 15u at 16g, nextAsk=18.8g) -> NO '+' suffix & isResetTruncated==false!
+        { id = TRUNC_PART, spot = 160000, mkt = 200000, hist = 200000, qty = 100, vel = 15,
+          h24 = mkSteadyH24(160000),
+          depth = { { 160000, 15 }, { 188000, 15 } } },
+        --   TRUNC_FULL: vel=40 >= belowNetQty=30 (sweeps all 30u across truncated book) -> '+' suffix & isResetTruncated==true!
+        { id = TRUNC_FULL, spot = 160000, mkt = 200000, hist = 200000, qty = 100, vel = 40,
+          h24 = mkSteadyH24(160000),
+          depth = { { 160000, 15 }, { 170000, 15 } } },
+        -- UI-067: LOW_ROI_ID spot=15g, mkt=16.2g (95% ceil=15.39g -> raw flip ROI = +2.6% < 6%), craftCost=20g -> CRAFT edge, flipNetG=0 & no Flip Window tip!
+        { id = LOW_ROI_ID, spot = 150000, mkt = 162000, hist = 162000, qty = 40, vel = 20,
+          h24 = mkSteadyH24(150000),
+          depth = { { 150000, 10 }, { 170000, 30 } } },
+        -- UI-068: Lower-turnover valid FLIP survivor (turnoverG=224g/d) that must NOT be evicted by 85 doomed +12% rally / -2% fee-trap items!
+        { id = DEEP_FLIP, spot = 160000, mkt = 200000, hist = 200000, qty = 40, vel = 14,
+          h24 = mkSteadyH24(160000),
+          depth = { { 160000, 10 }, { 205000, 30 } } },
+        -- UI-066: Stale >2-day gap in h7d (day-5 = 25g, today = 15g = -40% drop, but gap=5d > 2d -> dayDropPct == 0 -> NOT falsely crashing!)
+        --   (Seeded via direct hist7d override after ingest below)
+        { id = STALE_DROP, spot = 150000, mkt = 200000, hist = 200000, qty = 40, vel = 20,
+          h24 = mkSteadyH24(150000),
+          depth = { { 150000, 10 }, { 205000, 30 } } },
+        -- UI-068 Sell: JUNK_BAG_ID (<1.50g bag, craftCost=10g >> spot=1.00g) must NOT be held out of Sell Windows!
+        { id = JUNK_BAG_ID, spot = 10000, mkt = 8000, hist = 8000, qty = 30, vel = 25, h24 = mkSteadyH24(10000) },
+        -- UI-068 Sell: RALLY_SELL (hist=10g, 7D=18g, spot=18g) -> Sell must NOT apply 1.30x 30D cap (mkt7dG == 18g, vs7dPct == 0%)!
+        { id = RALLY_SELL, spot = 180000, mkt = 180000, hist = 100000, qty = 30, vel = 20, h24 = mkSteadyH24(180000) },
+        -- UI-068 Sell: NO7D_SELL (mkt=0, hist=0, no h7d) -> Sell row must have vs7dPct == nil!
+        { id = NO7D_SELL, spot = 100000, mkt = 0, hist = 0, qty = 10, vel = 30, h24 = mkSteadyH24(100000) },
+        -- UI-066 live_scan GetSavedItemLots targets (snapshot has 100g, overridden by newer liveBank + savedLots!)
+        { id = LIVE_BAIT, spot = 100000, mkt = 100000, hist = 100000, qty = 40, vel = 30, h24 = mkSteadyH24(100000) },
+        { id = LIVE_FLIP, spot = 100000, mkt = 200000, hist = 200000, qty = 40, vel = 30, h24 = mkSteadyH24(100000) },
+    }
+    -- Add 85 high-turnover doomed items (+12% extended rally and -2% fee trap) to try to evict DEEP_FLIP from top-80 Stage 1!
+    for k = 1, 85 do
+        local did = 299800 + k
+        ns.ITEMS[did] = { id = did, name = "Doomed Crowd " .. k, sell = 10, classID = 7 }
+        ns.ITEM_CLASS[did] = 7
+        local spC = (k <= 45) and 112000 or 98000
+        p3Items[#p3Items + 1] = { id = did, spot = spC, mkt = 100000, hist = 100000, qty = 20, vel = 500 }
+    end
+
+    ingestCustomSnapshot(p3Econ, T, { items = p3Items })
+    -- Override NO7D_SELL h7d to empty and STALE_DROP h7d to a 5-day gap (curDay - 5 and curDay)
+    local curD = math.floor(T / 86400)
+    local origHist7dFn = ns.Pricing.GetItemSnapshotHist7d
+    ns.Pricing.GetItemSnapshotHist7d = function(id, ek, ...)
+        if ek == p3Econ and id == NO7D_SELL then return nil end
+        if ek == p3Econ and id == STALE_DROP then
+            return { startDay = curD - 5, prices = { [curD - 5] = 250000, [curD] = 150000 } }
+        end
+        return origHist7dFn(id, ek, ...)
+    end
+    -- Seed liveBank + fresh GetSavedItemLots for LIVE_BAIT (1u bait at 7.5g, ask#2 at 10g -> reject!)
+    -- and LIVE_FLIP (10u at 15g, ask#2 at 20.5g -> real-depth FLIP!)
+    _G.MerchantMasterDB.ahPrices[p3Econ] = {
+        _scannedAt = T + 120,
+        [LIVE_BAIT] = { price = 75000,  qty = 30, at = T + 120, absent = false },
+        [LIVE_FLIP] = { price = 160000, qty = 40, at = T + 120, absent = false },
+    }
+    local origSavedLots = ns.GetSavedItemLots
+    ns.GetSavedItemLots = function(id, ek)
+        if ek == p3Econ and id == LIVE_BAIT then
+            return { { price = 75000, qty = 1 }, { price = 100000, qty = 29 } }, T + 120
+        elseif ek == p3Econ and id == LIVE_FLIP then
+            return { { price = 160000, qty = 10 }, { price = 205000, qty = 30 } }, T + 120
+        end
+        if origSavedLots then return origSavedLots(id, ek) end
+        return nil, nil
+    end
+    _G.MerchantMasterLedgerDB.inventory["P3Top20-Horde-Forever-Tester"] = {
+        econ = p3Econ,
+        updatedAt = T,
+        bags = { [JUNK_BAG_ID] = 5, [RALLY_SELL] = 10, [NO7D_SELL] = 10 },
+    }
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    Top20.Invalidate()
+
+    local p3Snap = Top20.BuildTop20Snapshot({ econKey = p3Econ, now = T + 120, force = true })
+    ns.Pricing.GetItemSnapshotHist7d = origHist7dFn
+    ns.GetSavedItemLots = origSavedLots
+
+    -- UI-067 checks
+    check(findRowByID(p3Snap.buyRows, WALL_ID) == nil,
+        "UI-067: Partial single-tier wall (16g x 30, vel=15) is NOT falsely promoted as a FLIP")
+    local rTPart = findRowByID(p3Snap.buyRows, TRUNC_PART)
+    check(rTPart ~= nil and rTPart.edgeKind == "FLIP" and rTPart.isResetTruncated == false
+        and not rTPart.edgeText:find("+", 10, true),
+        "UI-067: Truncated book with absQty(15) < belowNetQty(30) omits '+' suffix (got '"
+        .. tostring(rTPart and rTPart.edgeText) .. "', trunc=" .. tostring(rTPart and rTPart.isResetTruncated) .. ")")
+    local rTFull = findRowByID(p3Snap.buyRows, TRUNC_FULL)
+    check(rTFull ~= nil and rTFull.edgeKind == "FLIP" and rTFull.isResetTruncated == true
+        and rTFull.edgeText:find("(30x+)", 1, true) ~= nil,
+        "UI-067: Truncated book with absQty(30) >= belowNetQty(30) shows '(30x+)' suffix (got '"
+        .. tostring(rTFull and rTFull.edgeText) .. "')")
+    local rLowRoi = findRowByID(p3Snap.buyRows, LOW_ROI_ID)
+    check(rLowRoi ~= nil and rLowRoi.edgeKind == "CRAFT" and rLowRoi.flipNetG == 0 and rLowRoi.flipQty == 0,
+        "UI-067: Sub-6% ROI flip on CRAFT row clears flipNetG/flipQty to 0")
+    local hasLowFlipTip = false
+    for _, ln in ipairs((rLowRoi and rLowRoi.tipLines) or {}) do
+        if ln:find("Flip Window:", 1, true) then hasLowFlipTip = true end
+    end
+    check(not hasLowFlipTip, "UI-067: Sub-6% ROI flip suppresses 'Flip Window:' tooltip line")
+
+    -- UI-068 Stage 1 early filter check
+    check(findRowByID(p3Snap.buyRows, DEEP_FLIP) ~= nil,
+        "UI-068: 85 high-turnover doomed +12%/fee-trap items do NOT evict valid FLIP #DEEP_FLIP from top-80 shortlist")
+
+    -- UI-066 stale gap & fresh GetSavedItemLots on live_scan checks
+    local rStale = findRowByID(p3Snap.buyRows, STALE_DROP)
+    check(rStale ~= nil and approxEq(rStale.dayDropPct, 0.0, 0.01),
+        "UI-066: Stale 5-day gap in h7d yields dayDropPct=0.0 instead of false crash rejection (got "
+        .. tostring(rStale and rStale.dayDropPct) .. ")")
+    check(findRowByID(p3Snap.buyRows, LIVE_BAIT) == nil,
+        "UI-066: live_scan loads fresh GetSavedItemLots and rejects single-unit Ask #1 bait wall")
+    local rLiveFlip = findRowByID(p3Snap.buyRows, LIVE_FLIP)
+    check(rLiveFlip ~= nil and rLiveFlip.edgeKind == "FLIP" and rLiveFlip.hasRealDepth == true,
+        "UI-066: live_scan loads fresh GetSavedItemLots to qualify real-depth FLIP")
+
+    -- UI-068 Sell checks: no 30D cap, vs7dPct==nil, suppressCraftFloor on <1.50g bag
+    local rRallySell = findRowByID(p3Snap.sellRows, RALLY_SELL)
+    check(rRallySell ~= nil and approxEq(rRallySell.mkt7dG, 18.00, 0.01) and approxEq(rRallySell.vs7dPct, 0.0, 0.01),
+        string.format("UI-068: Sell pipeline skips 30D 1.30x cap on RALLY_SELL (mkt7dG=18.00g, vs7dPct=0%%; got %s / %s)",
+            tostring(rRallySell and rRallySell.mkt7dG), tostring(rRallySell and rRallySell.vs7dPct)))
+    local rNo7dSell = findRowByID(p3Snap.sellRows, NO7D_SELL)
+    check(rNo7dSell ~= nil and rNo7dSell.mkt7dG == nil and rNo7dSell.vs7dPct == nil,
+        "UI-068: Sell row sets vs7dPct=nil when no 7D reference exists (got " .. tostring(rNo7dSell and rNo7dSell.vs7dPct) .. ")")
+    local rJunkBag = findRowByID(p3Snap.sellRows, JUNK_BAG_ID)
+    check(rJunkBag ~= nil,
+        "UI-068: Sell pipeline applies suppressCraftFloor so <1.50g starter bag is not falsely held")
+
+    -- UI-066 suppressed snapshot fallback: MarketScan.ReadDaily + active-econ QueryTSMMarketBundle
+    local supEcon = "Normal-Horde"
+    local origSupFn = ns.IsLocalSnapshotSuppressed
+    local origTsmFn = ns.QueryTSMMarketBundle
+    local origCurEcon = ns.CurrentEconomyInfo
+    local origReadDaily = ns.MarketScan and ns.MarketScan.ReadDaily
+    ns.IsLocalSnapshotSuppressed = function() return true end
+    ns.CurrentEconomyInfo = function() return { effectiveKey = supEcon } end
+    ns.QueryTSMMarketBundle = function(id)
+        if id == 16203 then
+            return { minBuyout = 160000, marketValue = 200000, historical = 200000, regionSoldPerDay = 25 }
+        end
+        return nil
+    end
+    _G.MerchantMasterDB.ahPrices[supEcon] = {
+        _scannedAt = T + 200,
+        [16203] = { price = 160000, qty = 30, at = T + 200, absent = false },
+    }
+    _G.MerchantMasterDB.ahDaily = _G.MerchantMasterDB.ahDaily or {}
+    local prevDailySup = _G.MerchantMasterDB.ahDaily[supEcon]
+    _G.MerchantMasterDB.ahDaily[supEcon] = {
+        [16203] = { { d = curD - 2, avg = 200000 }, { d = curD - 1, avg = 200000 } },
+    }
+    if ns.MarketScan then
+        ns.MarketScan.ReadDaily = function(raw)
+            if type(raw) == "table" then return raw end
+            return origReadDaily and origReadDaily(raw) or {}
+        end
+    end
+    local origLotsSup = ns.GetSavedItemLots
+    ns.GetSavedItemLots = function(id, ek)
+        if id == 16203 and ek == supEcon then
+            return { { price = 160000, qty = 10 }, { price = 205000, qty = 20 } }, T + 200
+        end
+        return nil, nil
+    end
+    Top20.Invalidate()
+    local supSnap = Top20.BuildTop20Snapshot({ econKey = supEcon, now = T + 200, force = true })
+    local rSup = findRowByID(supSnap.buyRows, 16203)
+    check(rSup ~= nil and rSup.velSource == "tsm_region" and approxEq(rSup.med7G, 20.00, 0.01) and rSup.edgeKind == "FLIP",
+        string.format("UI-066: Suppressed snapshot uses ReadDaily + active-econ QueryTSMMarketBundle + GetSavedItemLots (velSrc=%s, med7=%s, edge=%s)",
+            tostring(rSup and rSup.velSource), tostring(rSup and rSup.med7G), tostring(rSup and rSup.edgeKind)))
+
+    -- Cross-economy guard: non-active econKey MUST NOT inherit active-economy QueryTSMMarketBundle
+    _G.MerchantMasterDB.ahPrices["OtherRealm-Alliance"] = {
+        _scannedAt = T + 200,
+        [16203] = { price = 140000, qty = 30, at = T + 200, absent = false },
+    }
+    Top20.Invalidate()
+    local crossSnap = Top20.BuildTop20Snapshot({ econKey = "OtherRealm-Alliance", now = T + 200, force = true })
+    local rCross = findRowByID(crossSnap.buyRows, 16203)
+    check(rCross == nil or rCross.velSource ~= "tsm_region",
+        "UI-066: Non-active econKey does NOT leak active-economy QueryTSMMarketBundle")
+
+    -- Restore suppressed mocks & synthetic items
+    ns.IsLocalSnapshotSuppressed = origSupFn
+    ns.QueryTSMMarketBundle = origTsmFn
+    ns.CurrentEconomyInfo = origCurEcon
+    ns.GetSavedItemLots = origLotsSup
+    if ns.MarketScan then ns.MarketScan.ReadDaily = origReadDaily end
+    _G.MerchantMasterDB.ahDaily[supEcon] = prevDailySup
+    _G.MerchantMasterDB.ahPrices["OtherRealm-Alliance"] = nil
+    if type(ns.RECIPES_BY_OUTPUT) == "table" then
+        ns.RECIPES_BY_OUTPUT[LOW_ROI_ID] = prevRecLow
+        ns.RECIPES_BY_OUTPUT[JUNK_BAG_ID] = prevRecBag
+    end
+    for id, sv in pairs(p3Saved) do
+        ns.ITEMS[id] = sv.item
+        ns.ITEM_CLASS[id] = sv.cls
+        ns.ITEM_VENDOR_SELL[id] = sv.sell
+    end
+    for k = 1, 85 do
+        ns.ITEMS[299800 + k] = nil
+        ns.ITEM_CLASS[299800 + k] = nil
+    end
+    for k = 1, 60 do
+        ns.ITEMS[299700 + k] = nil
+        ns.ITEM_CLASS[299700 + k] = nil
+    end
+    hostEnv.clearSyntheticSnapshots()
+    resetInventoryState(p3Econ)
+    resetInventoryState(supEcon)
 end
 
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

@@ -1233,6 +1233,80 @@ local function findBestSameProfSubEv(rgID, maxSkillAtStep, ctx, visited)
 	return bestEv, bestUnit
 end
 
+local function resolveDynamicAHCut(mns, econKey)
+	if mns and type(mns.GetDynamicAHCut) == "function" then
+		local okC, cutVal = pcall(mns.GetDynamicAHCut, econKey)
+		if okC and type(cutVal) == "number" and cutVal >= 0 and cutVal < 0.99 then
+			return cutVal
+		end
+	end
+	return 0.05
+end
+
+local function resolveLeafReagentPrice(leafID, ctx)
+	local mns = ctx.mns
+	local vBase, vFromPricing = nil, false
+	local isKnownVendorLeaf = mns and mns.VENDOR_REAGENTS and mns.VENDOR_REAGENTS[leafID] ~= nil
+	if mns and mns.GetVendorBuyPrice then
+		local candBuy, candLive = mns.GetVendorBuyPrice(leafID, isKnownVendorLeaf and mns.VENDOR_REAGENTS[leafID] or nil, false, ctx.legacy.bartering)
+		if candBuy and (isKnownVendorLeaf or candLive) then
+			vBase, vFromPricing = candBuy, true
+		end
+	elseif isKnownVendorLeaf then
+		vBase = mns.VENDOR_REAGENTS[leafID]
+	end
+	if vBase then
+		local lUnit = vFromPricing and vBase or math_max(1, math_floor(vBase * ctx.legacy.vendorMult + 0.5))
+		return lUnit, "Vendor", true
+	end
+	local lUnit, lSrc = nil, nil
+	if mns and mns.GetReagentUnitCost then
+		lUnit, lSrc = mns.GetReagentUnitCost(leafID)
+	end
+	if (not lUnit or lUnit <= 0) and mns and mns.GetFallbackMarketPrice then
+		local fbU, fbS = mns.GetFallbackMarketPrice(leafID)
+		if fbU and fbU > 0 then
+			lUnit = fbU
+			lSrc = fbS and (fbS .. " (No AH)") or "Fallback"
+		end
+	end
+	return lUnit or 0, lSrc or "AH", false
+end
+
+local function getOwnedOpportunityCost(itemID, buyUnit, isVendor, ctx)
+	buyUnit = tonumber(buyUnit) or 0
+	if buyUnit <= 0 then return 0, 0 end
+	local cache = ctx.ownedOppCache
+	local base = cache and cache[itemID] or nil
+	if not base then
+		local vSell = MP.GetVendorSell(itemID) or 0
+		local bop = isItemBoP(itemID)
+		local ahNet = 0
+		local isVendReag = (isVendor == true) or (ctx.mns and ctx.mns.VENDOR_REAGENTS and ctx.mns.VENDOR_REAGENTS[itemID] ~= nil)
+		if not bop and not isVendReag and ctx.mns and ctx.mns.GetItemMarketPrice then
+			local canAH = (not ctx.mns.IsItemSellable) or ctx.mns.IsItemSellable(itemID)
+			if canAH then
+				local mkt = ctx.mns.GetItemMarketPrice(itemID)
+				if mkt and mkt > 0 then
+					if ctx.goalMode == "smart" and ctx.mns.GetConservativeSaleUnitPrice then
+						mkt = ctx.mns.GetConservativeSaleUnitPrice(itemID, mkt) or mkt
+					elseif ctx.goalMode == "ah_max" and ctx.mns.GetRealisticSaleUnitPrice then
+						mkt = ctx.mns.GetRealisticSaleUnitPrice(itemID, mkt) or mkt
+					end
+					local cutRate = (ctx.ahCutRate ~= nil) and ctx.ahCutRate or resolveDynamicAHCut(ctx.mns, ctx.econKey)
+					local cut = ctx.applyAHCut and math_floor(mkt * cutRate + 0.5) or 0
+					ahNet = math_max(0, mkt - cut)
+				end
+			end
+		end
+		base = { vSell = vSell, ahNet = ahNet, bop = bop }
+		if cache then cache[itemID] = base end
+	end
+	local oppCost = base.bop and base.vSell or math_min(buyUnit, math_max(base.vSell, base.ahNet))
+	local savePerUnit = math_max(0, buyUnit - oppCost)
+	return oppCost, savePerUnit
+end
+
 local CLASS_LOCKED_SPELLS = {
 	[9513] = "ROGUE", -- Thistle Tea (Rogue quest: Klaven's Tower / Mission: Possible)
 }
@@ -1290,14 +1364,16 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 		end
 	end
 
+	local ownedScroll = (not known and ctx.useOwned == true and rec.ri ~= nil and rec.ri > 0 and getOwnedQtyByID(rec.ri, ctx) > 0) and true or false
+
 	-- Faction check for faction-exclusive vendor/quest/camping recipes
 	local scrollViaAH = false
 	if not known and rec.fac and rec.fac ~= "AH" and ctx.playerFaction ~= "AH" and rec.fac ~= ctx.playerFaction then
 		if rec.src == "vendor" then
 			local riInfo = rec.ri and MP.ITEM_INFO[rec.ri]
-			if riInfo and not riInfo.bop and ctx.allowedSources.ah and mns then
+			if riInfo and not riInfo.bop and (ctx.allowedSources.ah or ownedScroll) and mns then
 				local ahP = mns.GetItemMarketPrice(rec.ri)
-				if ahP and ahP > 0 then
+				if (ahP and ahP > 0) or ownedScroll then
 					scrollViaAH = true
 				elseif ctx.includeLockedForBrowse then
 					scrollViaAH = true
@@ -1307,7 +1383,7 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 			elseif not ctx.includeLockedForBrowse then
 				return nil
 			end
-		elseif not ctx.includeLockedForBrowse then
+		elseif not ownedScroll and not ctx.includeLockedForBrowse then
 			return nil
 		end
 	end
@@ -1361,6 +1437,8 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 
 	local baseUnlockCost = 0
 	local favorUnlockCopper = 0
+	local dpUnlockCost = 0
+	local dpFavorUnlockCopper = 0
 	local unlockLabel = "Known"
 	if not known then
 		if rec.src == "start" or rec.src == "gather" then
@@ -1380,7 +1458,7 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 			end
 		elseif rec.src == "ah" then
 			if not ahScrollPrice or ahScrollPrice <= 0 then
-				if not ctx.includeLockedForBrowse then return nil end
+				if not ownedScroll and not ctx.includeLockedForBrowse then return nil end
 				baseUnlockCost = 0
 			else
 				baseUnlockCost = ahScrollPrice
@@ -1400,8 +1478,23 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 			baseUnlockCost = 0
 			unlockLabel = "Quest"
 		else
-			if not ctx.includeLockedForBrowse then return nil end
+			if not ownedScroll and not ctx.includeLockedForBrowse then return nil end
 			unlockLabel = sourceDisplay
+		end
+
+		if ownedScroll then
+			if rec.src == "camp" or isItemBoP(rec.ri) then
+				dpUnlockCost = 0
+				dpFavorUnlockCopper = 0
+			else
+				local refBuy = (baseUnlockCost > 0) and baseUnlockCost or (MP.GetVendorSell(rec.ri) or 0)
+				local oppCost = getOwnedOpportunityCost(rec.ri, refBuy, false, ctx)
+				dpUnlockCost = oppCost
+				dpFavorUnlockCopper = 0
+			end
+		else
+			dpUnlockCost = baseUnlockCost
+			dpFavorUnlockCopper = favorUnlockCopper
 		end
 	end
 
@@ -1523,11 +1616,12 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 	local outBoP = (rec.bop == true) or (outID > 0 and isItemBoP(outID))
 	local canAH = (not rec.ench) and (not outBoP) and (outID > 0)
 		and (not mns or not mns.IsItemSellable or mns.IsItemSellable(outID))
+	local cutRate = (ctx.ahCutRate ~= nil) and ctx.ahCutRate or resolveDynamicAHCut(mns, ctx.econKey)
 	local deNetUnit = 0
 	if ctx.useDisenchantRecovery and (not rec.ench) and outID > 0
 		and (not outBoP or ctx.playerKnowsEnchanting)
 		and mns and mns.GetItemDEValue then
-		local deNet = mns.GetItemDEValue(outID, nil, ctx.applyAHCut)
+		local deNet = mns.GetItemDEValue(outID, nil, ctx.applyAHCut, nil, ctx.econKey, cutRate)
 		if type(deNet) == "number" and deNet > 0 then
 			deNetUnit = deNet
 		end
@@ -1672,9 +1766,9 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 	end
 
 	local unitDeposit12h = (mns and mns.GetAHUnitDeposit and outID > 0)
-		and mns.GetAHUnitDeposit(outID, 1, rec.c or 1)
+		and mns.GetAHUnitDeposit(outID, 1, rec.c or 1, ctx.econKey)
 		or math_max(5, math_floor(vendorUnit * 0.15 + 0.5))
-	local ahCutUnit = (ahGrossUnit and ctx.applyAHCut) and math_floor(ahGrossUnit * 0.05 + 0.5) or 0
+	local ahCutUnit = (ahGrossUnit and ctx.applyAHCut) and math_floor(ahGrossUnit * cutRate + 0.5) or 0
 	local afterCutUnit = ahGrossUnit and math_max(0, ahGrossUnit - ahCutUnit) or 0
 	local expectedRelists = (ahGrossUnit and not isCustomPrice and ctx.applyAHCut and hotnessMult > 0)
 		and math_min(4.0, math_max(0, (1.0 - effSaleRate) / math_max(0.15, effSaleRate)))
@@ -1709,6 +1803,9 @@ function MP.EvaluateRecipeForSolver(rec, ctx, visited)
 		known = known,
 		baseUnlockCost = baseUnlockCost,
 		favorUnlockCopper = favorUnlockCopper,
+		dpUnlockCost = dpUnlockCost,
+		dpFavorUnlockCopper = dpFavorUnlockCopper,
+		ownedScroll = ownedScroll,
 		baseUnlockFavor = (not known and rec.src == "camp") and favorTokens or 0,
 		unlockLabel = unlockLabel,
 		sourceDisplay = sourceDisplay,
@@ -1910,11 +2007,16 @@ local function buildSolverContext(profKey, opts)
 		sharedEval.itemOptionCache = itemOptionCache
 	end
 
+	local econKey = (mns and type(mns.ResolveEconKey) == "function") and mns.ResolveEconKey() or nil
+	local ahCutRate = resolveDynamicAHCut(mns, econKey)
+
 	return {
 		db = db,
 		profKey = profKey,
 		profInfo = MP.PROFESSIONS[profKey],
 		mns = mns,
+		econKey = econKey,
+		ahCutRate = ahCutRate,
 		legacy = legacy,
 		charLevel = charLevel,
 		isAutoCharLv = isAutoCharLv,
@@ -1957,7 +2059,8 @@ local function collectUnlearnedSubNodes(subEv, outList, seen)
 	seen[subSpell] = true
 	if not subEv.known then
 		outList = outList or {}
-		outList[#outList + 1] = { spell = subSpell, cost = subEv.baseUnlockCost or 0 }
+		local subDpUnlock = (subEv.dpUnlockCost ~= nil) and subEv.dpUnlockCost or (subEv.baseUnlockCost or 0)
+		outList[#outList + 1] = { spell = subSpell, cost = subDpUnlock }
 	end
 	local rgList = subEv.reagentDetails
 	if rgList then
@@ -2003,39 +2106,6 @@ end
 
 local GREEN_RISK = 1.25
 
-local function getOwnedOpportunityCost(itemID, buyUnit, isVendor, ctx)
-	buyUnit = tonumber(buyUnit) or 0
-	if buyUnit <= 0 then return 0, 0 end
-	local cache = ctx.ownedOppCache
-	local base = cache and cache[itemID] or nil
-	if not base then
-		local vSell = MP.GetVendorSell(itemID) or 0
-		local bop = isItemBoP(itemID)
-		local ahNet = 0
-		local isVendReag = (isVendor == true) or (ctx.mns and ctx.mns.VENDOR_REAGENTS and ctx.mns.VENDOR_REAGENTS[itemID] ~= nil)
-		if not bop and not isVendReag and ctx.mns and ctx.mns.GetItemMarketPrice then
-			local canAH = (not ctx.mns.IsItemSellable) or ctx.mns.IsItemSellable(itemID)
-			if canAH then
-				local mkt = ctx.mns.GetItemMarketPrice(itemID)
-				if mkt and mkt > 0 then
-					if ctx.goalMode == "smart" and ctx.mns.GetConservativeSaleUnitPrice then
-						mkt = ctx.mns.GetConservativeSaleUnitPrice(itemID, mkt) or mkt
-					elseif ctx.goalMode == "ah_max" and ctx.mns.GetRealisticSaleUnitPrice then
-						mkt = ctx.mns.GetRealisticSaleUnitPrice(itemID, mkt) or mkt
-					end
-					local cut = ctx.applyAHCut and math_floor(mkt * 0.05 + 0.5) or 0
-					ahNet = math_max(0, mkt - cut)
-				end
-			end
-		end
-		base = { vSell = vSell, ahNet = ahNet, bop = bop }
-		if cache then cache[itemID] = base end
-	end
-	local oppCost = base.bop and base.vSell or math_min(buyUnit, math_max(base.vSell, base.ahNet))
-	local savePerUnit = math_max(0, buyUnit - oppCost)
-	return oppCost, savePerUnit
-end
-
 local function scoreSegmentSlow(goalMode, netCraftGold, crafts, deltaSkill, greenExtraCrafts, extraSubClicks, grossPerCraft)
 	local extraCost = extraSubClicks * 15
 	local nonSkill = crafts - deltaSkill
@@ -2079,14 +2149,14 @@ local function buildCoupledPairUnlocks(subEv, subRec, ev, rec, unlockedSet, eval
 	local pairUnlock, pairFavorUnlock = 0, 0
 	local pairUnlocked, subOnlyUnlocked
 	if not subEv.known and not unlockedSet[subRec.s] then
-		pairUnlock = pairUnlock + subEv.baseUnlockCost
-		pairFavorUnlock = pairFavorUnlock + (subEv.favorUnlockCopper or 0)
+		pairUnlock = pairUnlock + ((subEv.dpUnlockCost ~= nil) and subEv.dpUnlockCost or (subEv.baseUnlockCost or 0))
+		pairFavorUnlock = pairFavorUnlock + ((subEv.dpFavorUnlockCopper ~= nil) and subEv.dpFavorUnlockCopper or (subEv.favorUnlockCopper or 0))
 		pairUnlocked = { [subRec.s] = true }
 		subOnlyUnlocked = { [subRec.s] = true }
 	end
 	if not ev.known and not unlockedSet[rec.s] and not (pairUnlocked and pairUnlocked[rec.s]) then
-		pairUnlock = pairUnlock + ev.baseUnlockCost
-		pairFavorUnlock = pairFavorUnlock + (ev.favorUnlockCopper or 0)
+		pairUnlock = pairUnlock + ((ev.dpUnlockCost ~= nil) and ev.dpUnlockCost or (ev.baseUnlockCost or 0))
+		pairFavorUnlock = pairFavorUnlock + ((ev.dpFavorUnlockCopper ~= nil) and ev.dpFavorUnlockCopper or (ev.favorUnlockCopper or 0))
 		pairUnlocked = pairUnlocked or {}
 		pairUnlocked[rec.s] = true
 	end
@@ -2096,8 +2166,8 @@ local function buildCoupledPairUnlocks(subEv, subRec, ev, rec, unlockedSet, eval
 			local preEv = evalBySpell[preID]
 			if not preEv then break end
 			if not preEv.known and not unlockedSet[preID] and not (pairUnlocked and pairUnlocked[preID]) then
-				pairUnlock = pairUnlock + preEv.baseUnlockCost
-				pairFavorUnlock = pairFavorUnlock + (preEv.favorUnlockCopper or 0)
+				pairUnlock = pairUnlock + ((preEv.dpUnlockCost ~= nil) and preEv.dpUnlockCost or (preEv.baseUnlockCost or 0))
+				pairFavorUnlock = pairFavorUnlock + ((preEv.dpFavorUnlockCopper ~= nil) and preEv.dpFavorUnlockCopper or (preEv.favorUnlockCopper or 0))
 				pairUnlocked = pairUnlocked or {}
 				pairUnlocked[preID] = true
 			end
@@ -2168,7 +2238,8 @@ local function runCoupledTransitionsAt(s1, baseCost, prevNode, curBracketHi, sta
 					if rodCat > 0 and not state.ownedRods[rodCat] and not chain.unlockedRods[rodCat] then
 						local rEv = state.rodEvalByCat[rodCat]
 						if rEv then
-							rodCost = rEv.grossPerCraft + (rEv.known and 0 or rEv.baseUnlockCost)
+							local rUnlock = (rEv.dpUnlockCost ~= nil) and rEv.dpUnlockCost or (rEv.baseUnlockCost or 0)
+							rodCost = rEv.grossPerCraft + (rEv.known and 0 or rUnlock)
 						end
 					end
 
@@ -2911,8 +2982,8 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 						local favorUnlockCost = 0
 						local needRecUnlock = (not ev.known and not unlockedSet[rec.s])
 						if needRecUnlock then
-							unlockCost = unlockCost + ev.baseUnlockCost
-							favorUnlockCost = favorUnlockCost + (ev.favorUnlockCopper or 0)
+							unlockCost = unlockCost + ((ev.dpUnlockCost ~= nil) and ev.dpUnlockCost or (ev.baseUnlockCost or 0))
+							favorUnlockCost = favorUnlockCost + ((ev.dpFavorUnlockCopper ~= nil) and ev.dpFavorUnlockCopper or (ev.favorUnlockCopper or 0))
 						end
 						local unlockedSpells = nil
 
@@ -2922,8 +2993,8 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 								local preEv = evalBySpell[preID]
 								if not preEv then break end
 								if not preEv.known and not unlockedSet[preID] then
-									unlockCost = unlockCost + preEv.baseUnlockCost
-									favorUnlockCost = favorUnlockCost + (preEv.favorUnlockCopper or 0)
+									unlockCost = unlockCost + ((preEv.dpUnlockCost ~= nil) and preEv.dpUnlockCost or (preEv.baseUnlockCost or 0))
+									favorUnlockCost = favorUnlockCost + ((preEv.dpFavorUnlockCopper ~= nil) and preEv.dpFavorUnlockCopper or (preEv.favorUnlockCopper or 0))
 									unlockedSpells = unlockedSpells or (needRecUnlock and { [rec.s] = true } or {})
 									unlockedSpells[preID] = true
 								end
@@ -2936,7 +3007,8 @@ local function solveDPWithCandidates(candidates, evalBySpell, rodEvalByCat, star
 						if rodCat > 0 and not ownedRods[rodCat] and not unlockedRods[rodCat] then
 							local rEv = rodEvalByCat[rodCat]
 							if rEv then
-								rodCost = rEv.grossPerCraft + (rEv.known and 0 or rEv.baseUnlockCost)
+								local rUnlock = (rEv.dpUnlockCost ~= nil) and rEv.dpUnlockCost or (rEv.baseUnlockCost or 0)
+								rodCost = rEv.grossPerCraft + (rEv.known and 0 or rUnlock)
 							end
 						end
 
@@ -3764,9 +3836,13 @@ local function solveProfessionPathImpl(profKey, opts)
 				if rRec then
 					rodEvalByCat[cat] = evalBySpell[rInfo.spellID] or MP.EvaluateRecipeForSolver(rRec, {
 						db = ctx.db, profKey = profKey, mns = ctx.mns, legacy = ctx.legacy,
+						econKey = ctx.econKey, ahCutRate = ctx.ahCutRate,
 						charLevel = 60, allowedSources = ALLOWED_BY_FILTER.all,
 						goalMode = ctx.goalMode, sellDays = ctx.sellDays,
 						applyAHCut = ctx.applyAHCut, includeVendorSell = ctx.includeVendorSell,
+						useOwned = ctx.useOwned, ownedCounts = ctx.ownedCounts, ownedByID = ctx.ownedByID,
+						_ownedIDsExclusive = ctx._ownedIDsExclusive, _allowOwnedExtra = ctx._allowOwnedExtra,
+						ownedOppCache = ctx.ownedOppCache, ownedQtyCache = ctx.ownedQtyCache,
 						subCraftMode = ctx.subCraftMode, subCraftOverrides = ctx.subCraftOverrides,
 						trainerCosts = ctx.trainerCosts, playerFaction = ctx.playerFaction,
 						favorUnitPrice = ctx.favorUnitPrice, standingID = 8,
@@ -3881,7 +3957,8 @@ local function solveProfessionPathImpl(profKey, opts)
 	local pendingRanks = {}
 	for _, rk in ipairs(profInfo.ranks or {}) do
 		if targetSkill > (rk.cap - 75) and knownMaxRank < rk.cap then
-			if not (rk.cap == 75 and startSkill > 1) then
+			local skipUnlearnedPassed = (knownMaxRank == 0 and startSkill > (rk.maxNeed or 1))
+			if not (rk.cap == 75 and startSkill > 1) and not skipUnlearnedPassed then
 				pendingRanks[#pendingRanks + 1] = {
 					cap = rk.cap,
 					triggerAt = math_max(startSkill, rk.maxNeed),
@@ -4056,15 +4133,17 @@ local function solveProfessionPathImpl(profKey, opts)
 				elseif prevStep.isSubCraftStep then
 					maxTake = pEntry.avail
 				else
-					-- Skill-up step: compute exact marginal resale per unit so we NEVER steal profitable AH-sold outputs
+					-- Skill-up step: compute exact marginal resale per unit so we NEVER steal profitable AH-sold or DE outputs
 					local availAH = math_min(pEntry.avail, prevStep.ahSold or 0)
 					local availNonAH = math_max(0, pEntry.avail - availAH)
 					local vendUnit = (ctx.includeVendorSell and prevStep.ev and prevStep.ev.vendorUnit) or 0
-					if (prevStep.vendorSold or 0) == 0 then vendUnit = 0 end
+					local deUnit = (ctx.useDisenchantRecovery and prevStep.ev and prevStep.ev.deNetUnit and prevStep.ev.deNetUnit > 0) and prevStep.ev.deNetUnit or 0
+					local floorUnit = math_max(vendUnit, deUnit)
+					if (prevStep.vendorSold or 0) == 0 then floorUnit = 0 end
 					local ahUnit = (ctx.goalMode == "ah_max")
-						and math_max(vendUnit, (prevStep.ev and (prevStep.ev.afterCutUnit or prevStep.ev.ahNetUnit)) or 0)
+						and math_max(floorUnit, (prevStep.ev and (prevStep.ev.afterCutUnit or prevStep.ev.ahNetUnit)) or 0)
 						or ((prevStep.ev and prevStep.ev.ahNetUnit) or 0)
-					if availNonAH > 0 and (unitSavedVal >= vendUnit or ((prevStep.ahSold or 0) == 0 and rgIsSubCraft)) then
+					if availNonAH > 0 and (unitSavedVal >= floorUnit or ((prevStep.ahSold or 0) == 0 and rgIsSubCraft and deUnit <= unitSavedVal)) then
 						maxTake = maxTake + availNonAH
 					end
 					if availAH > 0 and unitSavedVal >= ahUnit then
@@ -4134,7 +4213,8 @@ local function solveProfessionPathImpl(profKey, opts)
 	-- Pure side-effect-free upper-bound cost estimate for a same-profession sub-craft batch
 	-- (including unlearned unlock fees & nested sub-craft buy-vs-craft decisions up to depth 3)
 	local function estimateSubCraftTotalCost(subEv, batches, curDepth, willPayUnlock)
-		local total = (willPayUnlock and not subEv.known and not unlockedInSteps[subEv.rec.s]) and (subEv.baseUnlockCost or 0) or 0
+		local subDpUnlock = (subEv.dpUnlockCost ~= nil) and subEv.dpUnlockCost or (subEv.baseUnlockCost or 0)
+		local total = (willPayUnlock and not subEv.known and not unlockedInSteps[subEv.rec.s]) and subDpUnlock or 0
 		for _, srg in ipairs(subEv.reagentDetails or {}) do
 			local need = srg.qtyPerCraft * batches
 			if srg.sameProfSubEv and (curDepth + 1) <= 3 then
@@ -4176,13 +4256,14 @@ local function solveProfessionPathImpl(profKey, opts)
 
 			local remNeed = totalNeed - fromPool
 			local fromOwnedInterm = 0
-			if remNeed > 0 and rg.sameProfSubEv and depth <= 3 and ctx.useOwned then
+			local isIntermSub = (rg.sameProfSubEv ~= nil and depth <= 3) or (rg.isSubCraft and rg.sameProfSubEv == nil)
+			if remNeed > 0 and isIntermSub and ctx.useOwned then
 				local availOwn = getPoolOwned(rg.itemID)
 				if availOwn > 0 then
 					fromOwnedInterm = math_min(remNeed, availOwn)
 					consumePoolOwned(rg.itemID, nil, fromOwnedInterm)
 					remNeed = remNeed - fromOwnedInterm
-					ownedIntermSavings = ownedIntermSavings + (fromOwnedInterm * rg.unitCost)
+					ownedIntermSavings = ownedIntermSavings + (fromOwnedInterm * (rg.unitCost or 0))
 					consumedFromOwnedInterm[rg.itemID] = fromOwnedInterm
 				end
 			end
@@ -4259,7 +4340,7 @@ local function solveProfessionPathImpl(profKey, opts)
 							subUnlock = subEv.baseUnlockCost or 0
 							subFavor = subEv.baseUnlockFavor or 0
 							unlockedInSteps[subRec.s] = true
-							if (subUnlock > 0 or subFavor > 0) and subRec.ri and subRec.ri > 0 and (subRec.src == "vendor" or subRec.src == "ah" or subRec.src == "camp") then
+							if (subUnlock > 0 or subFavor > 0 or subEv.ownedScroll) and subRec.ri and subRec.ri > 0 and (subRec.src == "vendor" or subRec.src == "ah" or subRec.src == "camp" or subEv.ownedScroll) then
 								subScrollNeed = {
 									itemID = subRec.ri,
 									qty = 1,
@@ -4343,12 +4424,27 @@ local function solveProfessionPathImpl(profKey, opts)
 			end
 
 			if remNeed > 0 then
-				local effUnitCost = rg.unitCost or 0
 				if rg.sameProfSubEv and rg.ahUnitCost and rg.ahUnitCost > 0 then
-					effUnitCost = rg.ahUnitCost
 					boughtDirectOnAH[rg.itemID] = true
+					stepGross = stepGross + remNeed * rg.ahUnitCost
+				elseif (not rg.sameProfSubEv) and rg.isSubCraft and rg.craftOpt and rg.craftOpt.breakdown and ctx.mns and ctx.mns.CollectLeafReagents then
+					local subMade = math_max(1, rg.craftOpt.numMade or 1)
+					local subBatches = math_ceil(remNeed / subMade)
+					local leafMap = ctx.mns.CollectLeafReagents(rg.craftOpt.breakdown, subBatches, {})
+					local batchCost, hasLeaf = 0, false
+					for leafID, leafQty in pairs(leafMap) do
+						hasLeaf = true
+						local lUnit = resolveLeafReagentPrice(leafID, ctx)
+						batchCost = batchCost + leafQty * lUnit
+					end
+					if hasLeaf then
+						stepGross = stepGross + batchCost
+					else
+						stepGross = stepGross + remNeed * (rg.unitCost or 0)
+					end
+				else
+					stepGross = stepGross + remNeed * (rg.unitCost or 0)
 				end
-				stepGross = stepGross + remNeed * effUnitCost
 			end
 			if fromPool > 0 then
 				consumedFromSteps[rg.itemID] = fromPool
@@ -4367,7 +4463,15 @@ local function solveProfessionPathImpl(profKey, opts)
 			if not rk.inserted and seg.s2 > rk.triggerAt and seg.s1 >= rk.triggerAt then
 				local bookCost = rk.cost
 				if rk.bookID then
-					bookCost = math_floor(bookCost * ctx.legacy.vendorMult + 0.5)
+					local vCost
+					if ctx.mns and ctx.mns.GetRecipeVendorBuyPrice then
+						vCost = ctx.mns.GetRecipeVendorBuyPrice(rk.bookID, rk.cost, ctx.legacy.bartering)
+					end
+					if vCost then
+						bookCost = vCost
+					else
+						bookCost = math_floor(bookCost * ctx.legacy.vendorMult + 0.5)
+					end
 				end
 				local extraNotes = {}
 				if rk.trainAt and rk.trainAt < rk.triggerAt then
@@ -4453,7 +4557,7 @@ local function solveProfessionPathImpl(profKey, opts)
 			segUnlockCost = segUnlockCost + (ev.baseUnlockCost or 0)
 			segUnlockFavor = segUnlockFavor + (ev.baseUnlockFavor or 0)
 			unlockedInSteps[rec.s] = true
-			if ((ev.baseUnlockCost or 0) > 0 or (ev.baseUnlockFavor or 0) > 0) and rec.ri and rec.ri > 0 and (rec.src == "vendor" or rec.src == "ah" or rec.src == "camp") then
+			if ((ev.baseUnlockCost or 0) > 0 or (ev.baseUnlockFavor or 0) > 0 or ev.ownedScroll) and rec.ri and rec.ri > 0 and (rec.src == "vendor" or rec.src == "ah" or rec.src == "camp" or ev.ownedScroll) then
 				segScrollNeed = {
 					itemID = rec.ri,
 					qty = 1,
@@ -4565,7 +4669,309 @@ local function solveProfessionPathImpl(profKey, opts)
 		end
 	end
 
-	-- Pass 1: Re-sync chronological stepNum + compute raw full-recipe economics after all reuse/prep steps settle
+	-- Re-sync chronological stepNum before building Stock-Aware Shopping Lists & deducting owned stock per step
+	for idx, st in ipairs(steps) do
+		st.stepNum = idx
+	end
+
+	-----------------------------------------------------------------------------------------------
+	-- Build Stock-Aware Shopping Lists: Consolidated (Standard) + By Level (Per Skill Range)
+
+	local function formatMergedSkillRanges(intervals)
+		if not intervals or #intervals == 0 then return "—", "—" end
+		local merged = {}
+		for _, iv in ipairs(intervals) do
+			local a = iv.s1 or 1
+			local b = iv.s2 or a
+			local last = merged[#merged]
+			if last and a <= last.s2 then
+				if b > last.s2 then last.s2 = b end
+			else
+				merged[#merged + 1] = { s1 = a, s2 = b }
+			end
+		end
+		local detailParts = {}
+		for _, m in ipairs(merged) do
+			detailParts[#detailParts + 1] = (m.s1 == m.s2) and tostring(m.s1) or string.format("%d -> %d", m.s1, m.s2)
+		end
+		local detailStr = table.concat(detailParts, ", ")
+		if #merged == 1 then
+			return detailParts[1], detailStr
+		elseif #merged == 2 then
+			local c1 = (merged[1].s1 == merged[1].s2) and tostring(merged[1].s1) or string.format("%d-%d", merged[1].s1, merged[1].s2)
+			local c2 = (merged[2].s1 == merged[2].s2) and tostring(merged[2].s1) or string.format("%d-%d", merged[2].s1, merged[2].s2)
+			local compact = c1 .. ", " .. c2
+			if #compact <= 13 then
+				return compact, detailStr
+			end
+		end
+		return string.format("%d -> %d (%d)", merged[1].s1, merged[#merged].s2, #merged), detailStr
+	end
+
+	local reagentAgg = {}
+	local reagentOrder = {}
+	local stepNeeds = {}
+
+	for _, st in ipairs(steps) do
+		local stS1 = st.s1 or 1
+		local stS2 = st.s2 or stS1
+		local stRange = (stS1 == stS2) and tostring(stS1) or string.format("%d -> %d", stS1, stS2)
+		local perStepByItem = {}
+		local perStepOrder = {}
+
+		local function addStepShopNeed(itemID, qty, unitCost, source, isVendor, usedInName, selfCraftedQty, favorTokens, isScroll)
+			if qty <= 0 and (selfCraftedQty or 0) <= 0 then return end
+			if favorTokens and favorTokens > 0 then unitCost = 0 end
+			local entry = reagentAgg[itemID]
+			if not entry then
+				entry = {
+					itemID = itemID,
+					name = MP.ItemName(itemID),
+					isScroll = isScroll and true or false,
+					rawNeed = 0,
+					selfCrafted = 0,
+					ownedUsed = 0,
+					buyQty = 0,
+					unitCost = unitCost or 0,
+					source = source or "AH",
+					isVendor = isVendor and true or false,
+					favorTokens = favorTokens,
+					firstSkill = stS1,
+					firstStepNum = st.stepNum or 1,
+					intervals = {},
+					usedMap = {},
+					usedList = {},
+				}
+				reagentAgg[itemID] = entry
+				reagentOrder[#reagentOrder + 1] = entry
+			end
+			entry.rawNeed = entry.rawNeed + qty
+			entry.selfCrafted = entry.selfCrafted + (selfCraftedQty or 0)
+			if stS1 < entry.firstSkill then
+				entry.firstSkill = stS1
+			end
+			local lastIv = entry.intervals[#entry.intervals]
+			if not lastIv or lastIv.stepNum ~= st.stepNum then
+				entry.intervals[#entry.intervals + 1] = { s1 = stS1, s2 = stS2, stepNum = st.stepNum }
+			end
+			if usedInName and not entry.usedMap[usedInName] then
+				entry.usedMap[usedInName] = true
+				entry.usedList[#entry.usedList + 1] = usedInName
+			end
+
+			local perStepKey = (isScroll and "S:" or "R:") .. tostring(itemID)
+			local sn = perStepByItem[perStepKey]
+			if not sn then
+				sn = {
+					stepNum = st.stepNum or 1,
+					s1 = stS1,
+					s2 = stS2,
+					skillRange = stRange,
+					isScroll = isScroll and true or false,
+					itemID = itemID,
+					name = entry.name,
+					rawNeed = 0,
+					selfCrafted = 0,
+					unitCost = unitCost or 0,
+					source = source or "AH",
+					isVendor = isVendor and true or false,
+					favorTokens = favorTokens,
+					usedMap = {},
+					usedList = {},
+				}
+				perStepByItem[perStepKey] = sn
+				perStepOrder[#perStepOrder + 1] = sn
+			end
+			sn.rawNeed = sn.rawNeed + qty
+			sn.selfCrafted = sn.selfCrafted + (selfCraftedQty or 0)
+			if usedInName and not sn.usedMap[usedInName] then
+				sn.usedMap[usedInName] = true
+				sn.usedList[#sn.usedList + 1] = usedInName
+			end
+		end
+
+		if st.scrollNeed then
+			local sc = st.scrollNeed
+			addStepShopNeed(sc.itemID, sc.qty, sc.unitCost, sc.source, sc.isVendor, sc.usedIn, 0, sc.favorTokens, true)
+		end
+
+		if st.reagentDetails and st.crafts and st.crafts > 0 then
+			local dispName = st.rawRecipeName or st.name
+			for _, rg in ipairs(st.reagentDetails) do
+				local totalNeed = rg.qtyPerCraft * st.crafts
+				local fromSelf = (st.consumedFromSteps and st.consumedFromSteps[rg.itemID]) or 0
+				local fromOwnInt = (st.consumedFromOwnedInterm and st.consumedFromOwnedInterm[rg.itemID]) or 0
+				local extNeed = math_max(0, totalNeed - fromSelf - fromOwnInt)
+
+				if rg.sameProfSubEv then
+					if extNeed > 0 then
+						addStepShopNeed(rg.itemID, extNeed, rg.ahUnitCost or rg.unitCost, "AH", rg.isVendor, dispName, fromSelf + fromOwnInt, nil, false)
+					end
+				elseif extNeed > 0 and rg.isSubCraft and rg.craftOpt and rg.craftOpt.breakdown and ctx.mns and ctx.mns.CollectLeafReagents then
+					local subMade = math_max(1, rg.craftOpt.numMade or 1)
+					local subBatches = math_ceil(extNeed / subMade)
+					local leafMap = ctx.mns.CollectLeafReagents(rg.craftOpt.breakdown, subBatches, {})
+					for leafID, leafQty in pairs(leafMap) do
+						local lUnit, lSrc, lIsVend = resolveLeafReagentPrice(leafID, ctx)
+						addStepShopNeed(leafID, leafQty, lUnit, lSrc, lIsVend, dispName .. " (via " .. MP.ItemName(rg.itemID) .. ")", 0, nil, false)
+					end
+				elseif extNeed > 0 or fromSelf > 0 then
+					if extNeed > 0 then
+						addStepShopNeed(rg.itemID, extNeed, rg.unitCost, rg.source, rg.isVendor, dispName, fromSelf, nil, false)
+					end
+				end
+			end
+		end
+
+		for _, sn in ipairs(perStepOrder) do
+			stepNeeds[#stepNeeds + 1] = sn
+		end
+	end
+
+	local shoppingList = {}
+	local shoppingListByLevel = {}
+	local stepReagentSaved, stepScrollSaved, stepFavorSaved = {}, {}, {}
+	local mns = ctx.mns
+
+	-- Deduct owned inventory chronologically across steps so By Level, Consolidated, and per-step costs match 100%
+	for idx, sn in ipairs(stepNeeds) do
+		local ownedAvail = ctx.useOwned and getPoolOwned(sn.itemID, sn.name) or 0
+		local ownedUsed = math_min(sn.rawNeed, ownedAvail)
+		if ctx.useOwned and ownedUsed > 0 then
+			consumePoolOwned(sn.itemID, sn.name, ownedUsed)
+		end
+		local buyQty = math_max(0, sn.rawNeed - ownedUsed)
+		if ownedUsed > 0 then
+			if sn.favorTokens and sn.favorTokens > 0 then
+				if sn.isScroll then
+					stepFavorSaved[sn.stepNum] = (stepFavorSaved[sn.stepNum] or 0) + (ownedUsed * sn.favorTokens)
+				end
+			else
+				local savedCopper = ownedUsed * (sn.unitCost or 0)
+				if sn.isScroll then
+					stepScrollSaved[sn.stepNum] = (stepScrollSaved[sn.stepNum] or 0) + savedCopper
+				else
+					stepReagentSaved[sn.stepNum] = (stepReagentSaved[sn.stepNum] or 0) + savedCopper
+				end
+			end
+		end
+
+		local agg = reagentAgg[sn.itemID]
+		if agg then
+			agg.ownedUsed = agg.ownedUsed + ownedUsed
+			agg.buyQty = agg.buyQty + buyQty
+		end
+
+		local listed = (not sn.isVendor and mns and mns.GetNumListed) and mns.GetNumListed(sn.itemID) or nil
+		local dailySold = (not sn.isVendor and mns and mns.GetDailySold) and mns.GetDailySold(sn.itemID) or nil
+		local lineCost = (sn.favorTokens and sn.favorTokens > 0) and 0 or (buyQty * sn.unitCost)
+		local lowStock = (not sn.isVendor and buyQty > 0 and listed ~= nil and buyQty > listed) or false
+
+		shoppingListByLevel[#shoppingListByLevel + 1] = {
+			itemID = sn.itemID,
+			name = sn.name,
+			isScroll = sn.isScroll and true or false,
+			stepNum = sn.stepNum,
+			s1 = sn.s1,
+			s2 = sn.s2,
+			skillRange = sn.skillRange,
+			skillRangesDetail = sn.skillRange,
+			sortSkill = sn.s1 * 1000 + sn.stepNum + (sn.isScroll and 0 or 0.5) + idx * 0.0001,
+			source = sn.source,
+			isVendor = sn.isVendor,
+			favorTokens = sn.favorTokens,
+			favorCost = sn.favorTokens,
+			lineFavor = (sn.favorTokens or 0) * buyQty,
+			usedIn = table.concat(sn.usedList, ", "),
+			totalNeed = sn.rawNeed + sn.selfCrafted,
+			ownedOrSelf = ownedUsed + sn.selfCrafted,
+			ownedUsed = ownedUsed,
+			selfCrafted = sn.selfCrafted,
+			buyQty = buyQty,
+			listed = listed,
+			lowStock = lowStock,
+			dailySold = dailySold,
+			unitPrice = sn.unitCost,
+			lineCost = lineCost,
+		}
+	end
+
+	for _, e in ipairs(reagentOrder) do
+		local listed = (not e.isVendor and mns and mns.GetNumListed) and mns.GetNumListed(e.itemID) or nil
+		local dailySold = (not e.isVendor and mns and mns.GetDailySold) and mns.GetDailySold(e.itemID) or nil
+		local lineCost = (e.favorTokens and e.favorTokens > 0) and 0 or (e.buyQty * e.unitCost)
+		local lowStock = (not e.isVendor and e.buyQty > 0 and listed ~= nil and e.buyQty > listed) or false
+		local rangeShort, rangeDetail = formatMergedSkillRanges(e.intervals)
+
+		shoppingList[#shoppingList + 1] = {
+			itemID = e.itemID,
+			name = e.name,
+			isScroll = e.isScroll and true or false,
+			s1 = e.firstSkill,
+			skillRange = rangeShort,
+			skillRangesDetail = rangeDetail,
+			sortSkill = e.firstSkill * 1000 + (e.firstStepNum or 1),
+			source = e.source,
+			isVendor = e.isVendor,
+			favorTokens = e.favorTokens,
+			favorCost = e.favorTokens,
+			lineFavor = (e.favorTokens or 0) * e.buyQty,
+			usedIn = table.concat(e.usedList, ", "),
+			totalNeed = e.rawNeed + e.selfCrafted,
+			ownedOrSelf = e.ownedUsed + e.selfCrafted,
+			ownedUsed = e.ownedUsed,
+			selfCrafted = e.selfCrafted,
+			buyQty = e.buyQty,
+			listed = listed,
+			lowStock = lowStock,
+			dailySold = dailySold,
+			unitPrice = e.unitCost,
+			lineCost = lineCost,
+		}
+	end
+
+	table.sort(shoppingList, function(a, b)
+		if (a.buyQty > 0) ~= (b.buyQty > 0) then return a.buyQty > 0 end
+		if a.isVendor ~= b.isVendor then return not a.isVendor end
+		if a.lineCost ~= b.lineCost then return a.lineCost > b.lineCost end
+		return a.name < b.name
+	end)
+
+	-- Apply per-step owned reagent & scroll savings BEFORE Pass 1 & Pass 2 so steps, allocatedNetCost, KPIs, and GoldRunway stay 100% synced
+	local preOwnedGrossSum, scrollOwnedSavings, reagentOwnedSavings = 0, 0, 0
+	for idx, st in ipairs(steps) do
+		local rawGross = st.grossMats or 0
+		local rawUnlock = st.unlockCost or 0
+		preOwnedGrossSum = preOwnedGrossSum + rawGross
+		local rSav = stepReagentSaved[idx] or 0
+		local sSav = stepScrollSaved[idx] or 0
+		local fSav = stepFavorSaved[idx] or 0
+		if rSav > 0 then
+			local appliedR = math_min(rawGross, rSav)
+			st.rawGrossMats = rawGross
+			st.ownedReagentSavings = appliedR
+			st.grossMats = math_max(0, rawGross - appliedR)
+			reagentOwnedSavings = reagentOwnedSavings + appliedR
+		end
+		if sSav > 0 then
+			local appliedS = math_min(rawUnlock, sSav)
+			st.rawUnlockCost = rawUnlock
+			st.ownedScrollSavings = appliedS
+			st.unlockCost = math_max(0, rawUnlock - appliedS)
+			scrollOwnedSavings = scrollOwnedSavings + appliedS
+		end
+		if fSav > 0 and (st.unlockFavor or 0) > 0 then
+			st.unlockFavor = math_max(0, (st.unlockFavor or 0) - fSav)
+		end
+		if rSav > 0 or sSav > 0 then
+			st.netCost = (st.unlockCost or 0) + (st.grossMats or 0) - (st.resale or 0)
+			if st.standaloneResale ~= nil then
+				st.standaloneNetCost = (st.unlockCost or 0) + (st.grossMats or 0) - (st.standaloneResale or 0)
+			end
+		end
+	end
+
+	-- Pass 1: Compute raw full-recipe economics after all reuse/prep steps and owned deductions settle
 	for idx, st in ipairs(steps) do
 		st.stepNum = idx
 		if not st.isMilestone and not st.isRod and not st.isSubCraftStep and (st.prepCrafts or 0) > 0 then
@@ -4690,284 +5096,22 @@ local function solveProfessionPathImpl(profKey, opts)
 		end
 	end
 
-	-----------------------------------------------------------------------------------------------
-	-- Build Stock-Aware Shopping Lists: Consolidated (Standard) + By Level (Per Skill Range)
-
-	local function formatMergedSkillRanges(intervals)
-		if not intervals or #intervals == 0 then return "—", "—" end
-		local merged = {}
-		for _, iv in ipairs(intervals) do
-			local a = iv.s1 or 1
-			local b = iv.s2 or a
-			local last = merged[#merged]
-			if last and a <= last.s2 then
-				if b > last.s2 then last.s2 = b end
-			else
-				merged[#merged + 1] = { s1 = a, s2 = b }
-			end
-		end
-		local detailParts = {}
-		for _, m in ipairs(merged) do
-			detailParts[#detailParts + 1] = (m.s1 == m.s2) and tostring(m.s1) or string.format("%d -> %d", m.s1, m.s2)
-		end
-		local detailStr = table.concat(detailParts, ", ")
-		if #merged == 1 then
-			return detailParts[1], detailStr
-		elseif #merged == 2 then
-			local c1 = (merged[1].s1 == merged[1].s2) and tostring(merged[1].s1) or string.format("%d-%d", merged[1].s1, merged[1].s2)
-			local c2 = (merged[2].s1 == merged[2].s2) and tostring(merged[2].s1) or string.format("%d-%d", merged[2].s1, merged[2].s2)
-			local compact = c1 .. ", " .. c2
-			if #compact <= 13 then
-				return compact, detailStr
-			end
-		end
-		return string.format("%d -> %d (%d)", merged[1].s1, merged[#merged].s2, #merged), detailStr
-	end
-
-	local reagentAgg = {}
-	local reagentOrder = {}
-	local stepNeeds = {}
-
-	for _, st in ipairs(steps) do
-		local stS1 = st.s1 or 1
-		local stS2 = st.s2 or stS1
-		local stRange = (stS1 == stS2) and tostring(stS1) or string.format("%d -> %d", stS1, stS2)
-		local perStepByItem = {}
-		local perStepOrder = {}
-
-		local function addStepShopNeed(itemID, qty, unitCost, source, isVendor, usedInName, selfCraftedQty, favorTokens, isScroll)
-			if qty <= 0 and (selfCraftedQty or 0) <= 0 then return end
-			if favorTokens and favorTokens > 0 then unitCost = 0 end
-			local entry = reagentAgg[itemID]
-			if not entry then
-				entry = {
-					itemID = itemID,
-					name = MP.ItemName(itemID),
-					rawNeed = 0,
-					selfCrafted = 0,
-					ownedUsed = 0,
-					buyQty = 0,
-					unitCost = unitCost or 0,
-					source = source or "AH",
-					isVendor = isVendor and true or false,
-					favorTokens = favorTokens,
-					firstSkill = stS1,
-					firstStepNum = st.stepNum or 1,
-					intervals = {},
-					usedMap = {},
-					usedList = {},
-				}
-				reagentAgg[itemID] = entry
-				reagentOrder[#reagentOrder + 1] = entry
-			end
-			entry.rawNeed = entry.rawNeed + qty
-			entry.selfCrafted = entry.selfCrafted + (selfCraftedQty or 0)
-			if stS1 < entry.firstSkill then
-				entry.firstSkill = stS1
-			end
-			local lastIv = entry.intervals[#entry.intervals]
-			if not lastIv or lastIv.stepNum ~= st.stepNum then
-				entry.intervals[#entry.intervals + 1] = { s1 = stS1, s2 = stS2, stepNum = st.stepNum }
-			end
-			if usedInName and not entry.usedMap[usedInName] then
-				entry.usedMap[usedInName] = true
-				entry.usedList[#entry.usedList + 1] = usedInName
-			end
-
-			local sn = perStepByItem[itemID]
-			if not sn then
-				sn = {
-					stepNum = st.stepNum or 1,
-					s1 = stS1,
-					s2 = stS2,
-					skillRange = stRange,
-					isScroll = isScroll and true or false,
-					itemID = itemID,
-					name = entry.name,
-					rawNeed = 0,
-					selfCrafted = 0,
-					unitCost = unitCost or 0,
-					source = source or "AH",
-					isVendor = isVendor and true or false,
-					favorTokens = favorTokens,
-					usedMap = {},
-					usedList = {},
-				}
-				perStepByItem[itemID] = sn
-				perStepOrder[#perStepOrder + 1] = sn
-			end
-			sn.rawNeed = sn.rawNeed + qty
-			sn.selfCrafted = sn.selfCrafted + (selfCraftedQty or 0)
-			if usedInName and not sn.usedMap[usedInName] then
-				sn.usedMap[usedInName] = true
-				sn.usedList[#sn.usedList + 1] = usedInName
-			end
-		end
-
-		if st.scrollNeed then
-			local sc = st.scrollNeed
-			addStepShopNeed(sc.itemID, sc.qty, sc.unitCost, sc.source, sc.isVendor, sc.usedIn, 0, sc.favorTokens, true)
-		end
-
-		if st.reagentDetails and st.crafts and st.crafts > 0 then
-			local dispName = st.rawRecipeName or st.name
-			for _, rg in ipairs(st.reagentDetails) do
-				local totalNeed = rg.qtyPerCraft * st.crafts
-				local fromSelf = (st.consumedFromSteps and st.consumedFromSteps[rg.itemID]) or 0
-				local fromOwnInt = (st.consumedFromOwnedInterm and st.consumedFromOwnedInterm[rg.itemID]) or 0
-				local extNeed = math_max(0, totalNeed - fromSelf - fromOwnInt)
-
-				if rg.sameProfSubEv then
-					if extNeed > 0 then
-						addStepShopNeed(rg.itemID, extNeed, rg.ahUnitCost or rg.unitCost, "AH", rg.isVendor, dispName, fromSelf + fromOwnInt, nil, false)
-					end
-				elseif extNeed > 0 and rg.isSubCraft and rg.craftOpt and rg.craftOpt.breakdown and ctx.mns and ctx.mns.CollectLeafReagents then
-					local subMade = rg.craftOpt.numMade or 1
-					local subBatches = math_ceil(extNeed / subMade)
-					local leafMap = ctx.mns.CollectLeafReagents(rg.craftOpt.breakdown, subBatches, {})
-					for leafID, leafQty in pairs(leafMap) do
-						local vBase, vFromPricing = nil, false
-						local isKnownVendorLeaf = ctx.mns.VENDOR_REAGENTS and ctx.mns.VENDOR_REAGENTS[leafID] ~= nil
-						if ctx.mns.GetVendorBuyPrice then
-							local candBuy, candLive = ctx.mns.GetVendorBuyPrice(leafID, isKnownVendorLeaf and ctx.mns.VENDOR_REAGENTS[leafID] or nil, false, ctx.legacy.bartering)
-							if candBuy and (isKnownVendorLeaf or candLive) then
-								vBase, vFromPricing = candBuy, true
-							end
-						elseif isKnownVendorLeaf then
-							vBase = ctx.mns.VENDOR_REAGENTS[leafID]
-						end
-						local lUnit, lSrc
-						if vBase then
-							lUnit = vFromPricing and vBase or math_max(1, math_floor(vBase * ctx.legacy.vendorMult + 0.5))
-							lSrc = "Vendor"
-						else
-							lUnit, lSrc = ctx.mns.GetReagentUnitCost(leafID)
-						end
-						addStepShopNeed(leafID, leafQty, lUnit or 0, lSrc or "AH", vBase ~= nil, dispName .. " (via " .. MP.ItemName(rg.itemID) .. ")", 0, nil, false)
-					end
-				elseif extNeed > 0 or fromSelf > 0 then
-					if extNeed > 0 then
-						addStepShopNeed(rg.itemID, extNeed, rg.unitCost, rg.source, rg.isVendor, dispName, fromSelf, nil, false)
-					end
-				end
-			end
-		end
-
-		for _, sn in ipairs(perStepOrder) do
-			stepNeeds[#stepNeeds + 1] = sn
-		end
-	end
-
-	local shoppingList = {}
-	local shoppingListByLevel = {}
-	local leafOwnedSavings = 0
-	local mns = ctx.mns
-
-	-- Deduct owned inventory chronologically across steps so By Level and Consolidated sums match 100%
-	for idx, sn in ipairs(stepNeeds) do
-		local ownedAvail = ctx.useOwned and getPoolOwned(sn.itemID, sn.name) or 0
-		local ownedUsed = math_min(sn.rawNeed, ownedAvail)
-		if ctx.useOwned and ownedUsed > 0 then
-			consumePoolOwned(sn.itemID, sn.name, ownedUsed)
-		end
-		local buyQty = math_max(0, sn.rawNeed - ownedUsed)
-		leafOwnedSavings = leafOwnedSavings + (ownedUsed * sn.unitCost)
-
-		local agg = reagentAgg[sn.itemID]
-		if agg then
-			agg.ownedUsed = agg.ownedUsed + ownedUsed
-			agg.buyQty = agg.buyQty + buyQty
-		end
-
-		local listed = (not sn.isVendor and mns and mns.GetNumListed) and mns.GetNumListed(sn.itemID) or nil
-		local dailySold = (not sn.isVendor and mns and mns.GetDailySold) and mns.GetDailySold(sn.itemID) or nil
-		local lineCost = (sn.favorTokens and sn.favorTokens > 0) and 0 or (buyQty * sn.unitCost)
-		local lowStock = (not sn.isVendor and buyQty > 0 and listed ~= nil and buyQty > listed) or false
-
-		shoppingListByLevel[#shoppingListByLevel + 1] = {
-			itemID = sn.itemID,
-			name = sn.name,
-			stepNum = sn.stepNum,
-			s1 = sn.s1,
-			s2 = sn.s2,
-			skillRange = sn.skillRange,
-			skillRangesDetail = sn.skillRange,
-			sortSkill = sn.s1 * 1000 + sn.stepNum + (sn.isScroll and 0 or 0.5) + idx * 0.0001,
-			source = sn.source,
-			isVendor = sn.isVendor,
-			favorTokens = sn.favorTokens,
-			favorCost = sn.favorTokens,
-			lineFavor = (sn.favorTokens or 0) * buyQty,
-			usedIn = table.concat(sn.usedList, ", "),
-			totalNeed = sn.rawNeed + sn.selfCrafted,
-			ownedOrSelf = ownedUsed + sn.selfCrafted,
-			ownedUsed = ownedUsed,
-			selfCrafted = sn.selfCrafted,
-			buyQty = buyQty,
-			listed = listed,
-			lowStock = lowStock,
-			dailySold = dailySold,
-			unitPrice = sn.unitCost,
-			lineCost = lineCost,
-		}
-	end
-
-	for _, e in ipairs(reagentOrder) do
-		local listed = (not e.isVendor and mns and mns.GetNumListed) and mns.GetNumListed(e.itemID) or nil
-		local dailySold = (not e.isVendor and mns and mns.GetDailySold) and mns.GetDailySold(e.itemID) or nil
-		local lineCost = (e.favorTokens and e.favorTokens > 0) and 0 or (e.buyQty * e.unitCost)
-		local lowStock = (not e.isVendor and e.buyQty > 0 and listed ~= nil and e.buyQty > listed) or false
-		local rangeShort, rangeDetail = formatMergedSkillRanges(e.intervals)
-
-		shoppingList[#shoppingList + 1] = {
-			itemID = e.itemID,
-			name = e.name,
-			s1 = e.firstSkill,
-			skillRange = rangeShort,
-			skillRangesDetail = rangeDetail,
-			sortSkill = e.firstSkill * 1000 + (e.firstStepNum or 1),
-			source = e.source,
-			isVendor = e.isVendor,
-			favorTokens = e.favorTokens,
-			favorCost = e.favorTokens,
-			lineFavor = (e.favorTokens or 0) * e.buyQty,
-			usedIn = table.concat(e.usedList, ", "),
-			totalNeed = e.rawNeed + e.selfCrafted,
-			ownedOrSelf = e.ownedUsed + e.selfCrafted,
-			ownedUsed = e.ownedUsed,
-			selfCrafted = e.selfCrafted,
-			buyQty = e.buyQty,
-			listed = listed,
-			lowStock = lowStock,
-			dailySold = dailySold,
-			unitPrice = e.unitCost,
-			lineCost = lineCost,
-		}
-	end
-
-	table.sort(shoppingList, function(a, b)
-		if (a.buyQty > 0) ~= (b.buyQty > 0) then return a.buyQty > 0 end
-		if a.isVendor ~= b.isVendor then return not a.isVendor end
-		if a.lineCost ~= b.lineCost then return a.lineCost > b.lineCost end
-		return a.name < b.name
-	end)
-
 	-- Final Totals (strictly preserving netCost == totalTrainUnlocks + totalGrossMats - totalResale)
-	local totalCrafts, stepGrossSum, totalTrainUnlocks, totalResale = 0, 0, 0, 0
+	local totalCrafts, totalGrossMats, totalTrainUnlocks, totalResale = 0, 0, 0, 0
 	local totalFavorTokens = 0
 	for _, row in ipairs(shoppingList) do totalFavorTokens = totalFavorTokens + (row.lineFavor or 0) end
-	for _, st in ipairs(steps) do
+	for idx, st in ipairs(steps) do
 		totalCrafts = totalCrafts + (st.crafts or 0)
-		local listedFavor = st.scrollNeed and (st.scrollNeed.favorTokens or 0) * (st.scrollNeed.qty or 1) or 0
-		totalFavorTokens = totalFavorTokens + math_max(0, (st.unlockFavor or 0) - listedFavor)
-		stepGrossSum = stepGrossSum + (st.grossMats or 0)
+		local rawListedFavor = st.scrollNeed and (st.scrollNeed.favorTokens or 0) * (st.scrollNeed.qty or 1) or 0
+		local remListedFavor = math_max(0, rawListedFavor - (stepFavorSaved[idx] or 0))
+		totalFavorTokens = totalFavorTokens + math_max(0, (st.unlockFavor or 0) - remListedFavor)
+		totalGrossMats = totalGrossMats + (st.grossMats or 0)
 		totalTrainUnlocks = totalTrainUnlocks + (st.unlockCost or 0)
 		totalResale = totalResale + (st.resale or 0)
 	end
-	local rawGrossMats = stepGrossSum + ownedIntermSavings
-	local totalOwnedSavings = leafOwnedSavings + ownedIntermSavings
-	local effectiveGrossMats = math_max(0, stepGrossSum - leafOwnedSavings)
-	local netCost = totalTrainUnlocks + effectiveGrossMats - totalResale
+	local rawGrossMats = preOwnedGrossSum + ownedIntermSavings
+	local totalOwnedSavings = reagentOwnedSavings + scrollOwnedSavings + ownedIntermSavings
+	local netCost = totalTrainUnlocks + totalGrossMats - totalResale
 
 	return {
 		profKey = profKey,
@@ -4990,12 +5134,13 @@ local function solveProfessionPathImpl(profKey, opts)
 		totalCrafts = totalCrafts,
 		rawGrossMats = rawGrossMats,
 		ownedSavings = totalOwnedSavings,
-		totalGrossMats = effectiveGrossMats,
+		totalGrossMats = totalGrossMats,
 		totalTrainUnlocks = totalTrainUnlocks,
 		totalFavorTokens = totalFavorTokens,
-		totalSpend = totalTrainUnlocks + effectiveGrossMats,
+		totalSpend = totalTrainUnlocks + totalGrossMats,
 		totalResale = totalResale,
-	netCost = netCost, -- negative means NET PROFIT!
+		netCost = netCost, -- negative means NET PROFIT!
+		_ownedAppliedToSteps = true,
 	}
 end
 
@@ -5338,11 +5483,8 @@ local function resolveSolveCacheInfo(profKey, profInfo, opts)
 	if effRecipeFilter ~= "known_only" then
 		campRewardsKey = tostring(mmdb and mmdb.crateMode or "cheapest") .. "#" .. serializeRewards(mmdb and mmdb.rewards)
 	end
-	local dynAHCut = 0.05
-	if type(mns.GetDynamicAHCut) == "function" then
-		local okC, cutVal = pcall(mns.GetDynamicAHCut)
-		if okC and type(cutVal) == "number" then dynAHCut = cutVal end
-	end
+	local econKey = (mns and type(mns.ResolveEconKey) == "function") and mns.ResolveEconKey() or nil
+	local dynAHCut = resolveDynamicAHCut(mns, econKey)
 	local profsForKey = nil
 	if mmdb and type(mns.GetPlayerProfessions) == "function" then
 		local okP, pm = pcall(mns.GetPlayerProfessions)

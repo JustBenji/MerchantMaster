@@ -1122,14 +1122,20 @@ function Theme.FormatSalesPerDay(val)
 	local pal = Theme.GetActivePalette()
 	local isLight = (pal.mode == "light")
 	local mutedHex = pal.hexMuted or (isLight and "5e626a" or "98989d")
-	if val == nil then
+	local isSecret = _G.issecretvalue
+	local badVal = false
+	if type(isSecret) == "function" then
+		local ok, secret = pcall(isSecret, val)
+		if not ok or secret then badVal = true end
+	end
+	if badVal or type(val) ~= "number" or val ~= val or val == math.huge or val == -math.huge then
 		return "|cff" .. mutedHex .. "—|r"
 	end
 	if val <= 0 then
 		return "|cff" .. mutedHex .. "0.0|r"
 	end
 	local colHex = isLight and "0066cc" or "7fd4ff"
-	if val >= 1000 then
+	if val >= 999.95 then
 		return string.format("|cff%s%.1fk|r", colHex, val / 1000)
 	elseif val >= 0.05 then
 		return string.format("|cff%s%.1f|r", colHex, val)
@@ -1143,6 +1149,7 @@ local function commaInt(n)
 	if not n or n ~= n or n == math.huge or n == -math.huge then return "0" end
 	local neg = n < 0
 	local absN = math.floor(math.abs(n))
+	if absN == 0 then return "0" end
 	if absN < 1000 then
 		return (neg and "-" or "") .. tostring(absN)
 	end
@@ -1157,33 +1164,68 @@ local function commaInt(n)
 end
 
 function Theme.FormatNumber(n, decimals)
+	local isSecret = _G.issecretvalue
+	if type(isSecret) == "function" then
+		local okN, secN = pcall(isSecret, n)
+		if not okN or secN then return "0" end
+		if decimals ~= nil then
+			local okD, secD = pcall(isSecret, decimals)
+			if not okD or secD then decimals = nil end
+		end
+	end
 	local v = tonumber(n)
 	if not v or v ~= v or v == math.huge or v == -math.huge then return "0" end
 	local d = tonumber(decimals)
-	if d and d > 0 then
+	if not d or d ~= d or d == math.huge or d == -math.huge then
+		d = 0
+	else
+		d = math.max(0, math.min(12, math.floor(d)))
+	end
+	if d > 0 then
 		local neg = v < 0
-		local formatted = string.format("%." .. math.floor(d) .. "f", math.abs(v))
+		local formatted = string.format("%." .. d .. "f", math.abs(v))
+		if not formatted:find("[1-9]") then
+			neg = false
+		end
 		local intPart, fracPart = formatted:match("^(%d+)(%.%d+)$")
 		if intPart then
-			return (neg and "-" or "") .. commaInt(tonumber(intPart)) .. fracPart
+			local outInt = intPart
+			if #intPart > 3 then
+				local pos = #intPart % 3
+				if pos == 0 then pos = 3 end
+				local parts = { intPart:sub(1, pos) }
+				for i = pos + 1, #intPart, 3 do
+					parts[#parts + 1] = intPart:sub(i, i + 2)
+				end
+				outInt = table.concat(parts, ",")
+			end
+			return (neg and "-" or "") .. outInt .. fracPart
 		end
 		return (neg and "-" or "") .. formatted
 	end
-	return commaInt(math.floor(v + (v >= 0 and 0.5 or -0.5)))
+	local rounded = (v >= 0) and math.floor(v + 0.5) or -math.floor(-v + 0.5)
+	if rounded == 0 then rounded = 0 end
+	return commaInt(rounded)
 end
 
 function Theme.FormatGold(copper, opts)
 	local pal = Theme.GetActivePalette()
 	local plain = opts and opts.plain == true
 	local signed = opts and opts.signed
-	if type(copper) ~= "number" or copper ~= copper or copper == math.huge or copper == -math.huge then
+	local isSecret = _G.issecretvalue
+	local badVal = false
+	if type(isSecret) == "function" then
+		local ok, secret = pcall(isSecret, copper)
+		if not ok or secret then badVal = true end
+	end
+	if badVal or type(copper) ~= "number" or copper ~= copper or copper == math.huge or copper == -math.huge then
 		if plain then return "—" end
 		return "|cff" .. (pal.hexMuted or (pal.mode == "light" and "5e626a" or "98989d")) .. "—|r"
 	end
-	local neg = copper < 0
-	local pos = (signed == true) and copper > 0
-	local sign = neg and "-" or (pos and "+" or "")
 	local absVal = math.floor(math.abs(copper) + 0.5)
+	local neg = (absVal > 0) and (copper < 0)
+	local pos = (absVal > 0) and (signed == true) and (copper > 0)
+	local sign = neg and "-" or (pos and "+" or "")
 	local g = math.floor(absVal / 10000)
 	local s = math.floor((absVal % 10000) / 100)
 	local c = absVal % 100
@@ -1281,17 +1323,26 @@ do
 	local TWO_DIGITS = {}
 	for i = 0, 99 do TWO_DIGITS[i] = string.format("%02d", i) end
 
-	local function formatGoldStr(g, minDigits, useCommas)
-		if minDigits and minDigits > 1 then
-			if g < 1000 then
-				return string.format("%0" .. tostring(minDigits) .. "d", g)
-			elseif useCommas then
-				return commaInt(g)
-			else
-				return string.format("%0" .. tostring(minDigits) .. "d", g)
-			end
+	local function commaDigits(s)
+		if #s <= 3 then return s end
+		local pos = #s % 3
+		if pos == 0 then pos = 3 end
+		local out = { s:sub(1, pos) }
+		for i = pos + 1, #s, 3 do
+			out[#out + 1] = s:sub(i, i + 2)
 		end
-		return useCommas and commaInt(g) or tostring(g)
+		return table.concat(out, ",")
+	end
+
+	local function formatGoldStr(g, minDigits, useCommas)
+		local s = tostring(math.floor(math.max(0, tonumber(g) or 0)))
+		if minDigits and minDigits > #s then
+			s = string.rep("0", minDigits - #s) .. s
+		end
+		if useCommas then
+			return commaDigits(s)
+		end
+		return s
 	end
 
 	local function cachePatternSpec(key, spec, isValid)
@@ -1695,8 +1746,10 @@ do
 			elseif showS then
 				sDigits = math.max(4, patSpec.minS or 1)
 			end
-			if showG or showS then
+			if showS then
 				cDigits = 2
+			elseif showG then
+				cDigits = math.max(4, patSpec.minC or 1)
 			else
 				cDigits = math.max(6, patSpec.minC or 1)
 			end
@@ -1767,14 +1820,15 @@ do
 		end
 
 		local neutralSign = (signed == "neutral")
-		local neg = copper < 0
-		local pos = (signed == true or neutralSign) and copper > 0
 		local absVal = math.floor(math.abs(copper) + 0.5)
+		local neg = (absVal > 0) and (copper < 0)
+		local pos = (absVal > 0) and (signed == true or neutralSign) and (copper > 0)
 		local g = math.floor(absVal / 10000)
 		local s = math.floor((absVal % 10000) / 100)
 		local c = absVal % 100
 
 		local patSpec = nil
+		local customTotalS = nil
 		if effMode == "no_copper" then
 			local roundedS = math.floor((math.abs(copper) + 50) / 100)
 			if roundedS == 0 then
@@ -1793,6 +1847,7 @@ do
 			elseif patSpec.showS and not patSpec.showC then
 				local roundedS = math.floor((math.abs(copper) + 50) / 100)
 				if roundedS == 0 then neg, pos = false, false end
+				customTotalS = roundedS
 				g = math.floor(roundedS / 100)
 				s = roundedS % 100
 				c = 0
@@ -1884,8 +1939,7 @@ do
 			if hideLead then
 				local emittedG, emittedS, emittedAny = false, false, false
 				if patSpec.showG then
-					local gVal = patSpec.showS and g or math.floor(absVal / 10000 + 0.5)
-					if not patSpec.showS and not patSpec.showC then gVal = g end
+					local gVal = g
 					if gVal > 0 or (not patSpec.showS and not patSpec.showC) then
 						local gOut = patSpec.commas and commaInt(gVal) or tostring(gVal)
 						emit(numG, gOut, gTag)
@@ -1894,7 +1948,7 @@ do
 					end
 				end
 				if patSpec.showS then
-					local sVal = patSpec.showG and s or math.floor(absVal / 100)
+					local sVal = patSpec.showG and s or (customTotalS or math.floor(absVal / 100))
 					if emittedAny or sVal > 0 or (not patSpec.showC) then
 						if emittedG and patSpec.sepGS ~= "" then outParts[#outParts + 1] = patSpec.sepGS end
 						local sStr
@@ -1909,7 +1963,14 @@ do
 					end
 				end
 				if patSpec.showC then
-					local cVal = (patSpec.showG or patSpec.showS) and c or absVal
+					local cVal
+					if patSpec.showS then
+						cVal = c
+					elseif patSpec.showG then
+						cVal = absVal % 10000
+					else
+						cVal = absVal
+					end
 					if emittedAny then
 						local sep = (emittedS and patSpec.sepSC) or (emittedG and patSpec.sepGS) or ""
 						if sep ~= "" then outParts[#outParts + 1] = sep end
@@ -1924,20 +1985,26 @@ do
 				end
 			else
 				if patSpec.showG then
-					local gVal = patSpec.showS and g or math.floor(absVal / 10000 + 0.5)
-					if not patSpec.showS and not patSpec.showC then gVal = g end
+					local gVal = g
 					emit(numG, formatGoldStr(gVal, patSpec.minG, patSpec.commas), gTag)
 				end
 				if patSpec.showS then
 					if patSpec.showG and patSpec.sepGS ~= "" then outParts[#outParts + 1] = patSpec.sepGS end
-					local sVal = patSpec.showG and s or math.floor(absVal / 100)
+					local sVal = patSpec.showG and s or (customTotalS or math.floor(absVal / 100))
 					local sStr = (patSpec.minS >= 2 and sVal < 100) and TWO_DIGITS[sVal] or tostring(sVal)
 					emit(numS, sStr, sTag)
 				end
 				if patSpec.showC then
 					local sep = patSpec.showS and patSpec.sepSC or (patSpec.showG and patSpec.sepGS or "")
 					if sep ~= "" then outParts[#outParts + 1] = sep end
-					local cVal = (patSpec.showG or patSpec.showS) and c or absVal
+					local cVal
+					if patSpec.showS then
+						cVal = c
+					elseif patSpec.showG then
+						cVal = absVal % 10000
+					else
+						cVal = absVal
+					end
 					local cStr = (patSpec.minC >= 2 and cVal < 100) and TWO_DIGITS[cVal] or tostring(cVal)
 					emit(numC, cStr, cTag)
 				end
@@ -8505,9 +8572,22 @@ do
 	end
 
 	local function fmtRate(v)
-		local n = tonumber(v) or 0
-		if math.abs(n) < 0.05 then n = 0 end
+		local n = tonumber(v)
+		if not n or n ~= n or n == math.huge or n == -math.huge or n <= 0 then
+			return "0.0"
+		end
+		if n < 0.05 then
+			return "<0.1"
+		end
 		return string.format("%.1f", n)
+	end
+
+	local function fmtObsHoursTag(h)
+		local v = finiteNum(h) or 0
+		if v < 1 then
+			return "<1h"
+		end
+		return string.format("%dh", math.floor(v + 0.5))
 	end
 
 	local function fmtIntComma(n)
@@ -8609,11 +8689,11 @@ do
 					info.scopeLabel = rowScope or "AH Snapshots (Est.)"
 					info.shortScopeLabel = (info.sourceKey == "snapshot_zero") and "AH Snap 0" or "AH Snap Est."
 					info.confidenceLabel = (rowWinH >= 72) and "High" or ((rowWinH >= 24) and "Medium" or "Day 1")
-					if rowWinH > 0 and rowWinH < 48 then
-						local rh = math.max(1, math.floor(rowWinH + 0.5))
-						info.windowTag = string.format("%dh tracked", rh)
-						info.shortWindowTag = string.format("%dh", rh)
-					elseif rowWinH >= 48 and rowWinH < 144 then
+					if rowWinH < 48 then
+						local hTag = fmtObsHoursTag(rowWinH)
+						info.windowTag = hTag .. " tracked"
+						info.shortWindowTag = hTag
+					elseif rowWinH < 144 then
 						local dStr = string.format("%.1fd", rowWinH / 24)
 						info.windowTag = dStr .. " tracked"
 						info.shortWindowTag = dStr
@@ -8691,11 +8771,12 @@ do
 
 		if mode == "compact" then
 			local obsH = finiteNum(info.itemObsHours) or 0
+			local obsTag = fmtObsHoursTag(obsH)
 			local valStr
 			local vr, vg, vb = 0.50, 0.90, 1.00
 			if sales ~= nil then
-				if (srcKey == "snapshot" or srcKey == "snapshot_zero" or srcKey == "snapshot_stale") and obsH > 0 and obsH < 24 then
-					valStr = string.format("%s/d (Last 24h - %dh)", fmtRate(sales), math.max(1, math.floor(obsH + 0.5)))
+				if (srcKey == "snapshot" or srcKey == "snapshot_zero" or srcKey == "snapshot_stale") and obsH < 24 then
+					valStr = string.format("%s/d (Last 24h - %s)", fmtRate(sales), obsTag)
 				else
 					valStr = string.format("%s/d (%s - %s)", fmtRate(sales), confLabel, shortWinTag)
 				end
@@ -8706,7 +8787,7 @@ do
 					vr, vg, vb = 1.00, 0.80, 0.35
 				end
 			elseif srcKey == "collecting" then
-				valStr = string.format("Building day 1 (%dh)", math.max(1, math.floor(obsH + 0.5)))
+				valStr = string.format("Building day 1 (%s)", obsTag)
 				vr, vg, vb = 1.00, 0.80, 0.35
 			else
 				valStr = "No data"
@@ -8776,12 +8857,12 @@ do
 		addDouble(out, "Source", srcVal, 0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
 
 		local obsH = finiteNum(info.itemObsHours) or 0
-		local obsInt = math.max(1, math.floor(obsH + 0.5))
+		local obsTag = fmtObsHoursTag(obsH)
 		local windowVal
 		if srcKey == "snapshot" or srcKey == "snapshot_zero" or srcKey == "snapshot_stale" then
 			local statusTag = (srcKey == "snapshot_stale") and "Stale" or confLabel
-			if obsH > 0 and obsH < 24 then
-				windowVal = string.format("Last 24h (%dh collected)", obsInt)
+			if obsH < 24 then
+				windowVal = string.format("Last 24h (%s collected)", obsTag)
 			elseif obsH >= 144 then
 				windowVal = string.format("7-day avg | %s", statusTag)
 			else
@@ -8794,7 +8875,7 @@ do
 		elseif srcKey == "tsm" then
 			windowVal = "Regional avg | Opt-In"
 		elseif srcKey == "collecting" then
-			windowVal = string.format("Last 24h (%dh collected)", obsInt)
+			windowVal = string.format("Last 24h (%s collected)", obsTag)
 		else
 			windowVal = "No data"
 		end
@@ -8803,8 +8884,13 @@ do
 		if info.has24h and obsH >= 24 and finiteNum(info.est24hSold) ~= nil and (srcKey == "snapshot" or srcKey == "snapshot_stale") then
 			local paceStr
 			if sales and sales > 0 then
-				local pct = math.floor(((info.est24hSold - sales) / sales) * 100 + 0.5)
-				paceStr = string.format("%s / day (%+d%%)", fmtRate(info.est24hSold), pct)
+				local rawPct = ((info.est24hSold - sales) / sales) * 100
+				local pct = (rawPct >= 0) and math.floor(rawPct + 0.5) or -math.floor(-rawPct + 0.5)
+				if pct == 0 then
+					paceStr = string.format("%s / day (0%%)", fmtRate(info.est24hSold))
+				else
+					paceStr = string.format("%s / day (%+d%%)", fmtRate(info.est24hSold), pct)
+				end
 			else
 				paceStr = string.format("%s / day", fmtRate(info.est24hSold))
 			end
@@ -8820,7 +8906,7 @@ do
 			end
 			if finiteNum(info.estSold) ~= nil and finiteNum(info.denomHours) ~= nil and info.denomHours > 0 then
 				if obsH < 24 then
-					addDouble(out, string.format("Removed from AH (%dh)", obsInt), fmtIntComma(raw7d),
+					addDouble(out, string.format("Removed from AH (%s)", obsTag), fmtIntComma(raw7d),
 						0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
 					addDouble(out, "Est. Sold (filtered)", fmtRateComma(info.estSold),
 						0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
@@ -8839,13 +8925,13 @@ do
 						0.72, 0.76, 0.82, 0.86, 0.94, 1.00)
 				end
 			else
-				addDouble(out, string.format("Removed from AH (%dh)", obsInt), fmtIntComma(raw7d),
+				addDouble(out, string.format("Removed from AH (%s)", obsTag), fmtIntComma(raw7d),
 					0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
 				addDouble(out, "Calculation", string.format("Cancel-filtered = %s /day", fmtRate(sales or 0)),
 					0.72, 0.76, 0.82, 0.86, 0.94, 1.00)
 			end
 		elseif srcKey == "snapshot_zero" then
-			local zeroTag = (obsH >= 144) and "7d" or (obsH >= 24 and string.format("%.1fd", obsH / 24.0) or string.format("%dh", obsInt))
+			local zeroTag = (obsH >= 144) and "7d" or (obsH >= 24 and string.format("%.1fd", obsH / 24.0) or obsTag)
 			addDouble(out, string.format("Removed from AH (%s)", zeroTag), "0",
 				0.72, 0.76, 0.82, 0.92, 0.96, 1.00)
 			addDouble(out, "Calculation", "0 sales observed = 0.0 /day",
@@ -8865,7 +8951,7 @@ do
 			addDouble(out, "Calculation", "Opt-in TSM regional avg",
 				0.72, 0.76, 0.82, 0.86, 0.94, 1.00)
 		elseif srcKey == "collecting" then
-			addDouble(out, "Calculation", string.format("Building day 1 (%dh)", obsInt),
+			addDouble(out, "Calculation", string.format("Building day 1 (%s)", obsTag),
 				0.72, 0.76, 0.82, 1.00, 0.80, 0.35)
 		else
 			addDouble(out, "Calculation", "No AH snapshots or scans yet",

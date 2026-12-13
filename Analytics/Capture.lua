@@ -21,6 +21,18 @@ hasSecret=function(...)
     return false
 end
 local function safeTable(v) return type(v)=="table" and not hasSecret(v) end
+local function posNum(...)
+    for i=1,select("#",...) do
+        local v=select(i,...)
+        if not hasSecret(v) then
+            local n=tonumber(v)
+            if n and n==n and n~=math.huge and n~=-math.huge and n>0 then
+                return n
+            end
+        end
+    end
+    return nil
+end
 local function ready()
     local h=H()
     return Store.initialized and not Store.readOnly and (Capture._testReady or (h and h.app and h.app.charKey~=nil))
@@ -317,7 +329,7 @@ local function confirmPost(unconfirmed,auctionID,targetEntry)
     local curMoney=money()
     local delta=math.max(0,(p.beforeMoney or curMoney)-curMoney)
     local deposit=p.deposit
-    if delta>0 then deposit=delta end
+    if (not deposit or deposit<=0) and delta>0 then deposit=delta end
     if q[1] then q[1].beforeMoney=curMoney end
     local lotAid=(not p.isMultisell) and (auctionID or p.auctionID) or nil
     p.auctionID=lotAid
@@ -338,8 +350,8 @@ end
 local function queuePost(commodity,needsConfirmation,loc,duration,qty,bid,buyout)
     if loc==nil then return end
     local id=locationID(loc); if not id then return end
-    qty=tonumber(qty) or 1
-    local unit=commodity and (tonumber(bid) or 0) or (tonumber(buyout) or tonumber(bid) or 0)
+    qty=math.max(1,posNum(qty) or 1)
+    local unit=commodity and (posNum(bid) or 0) or (posNum(buyout,bid) or 0)
     local ah=_G.C_AuctionHouse
     -- Under live hooksecurefunc (needsConfirmation == nil), Blizzard does not expose the return value
     -- of PostItem/PostCommodity; keep such posts unverified until AUCTION_HOUSE_AUCTION_CREATED,
@@ -735,7 +747,7 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
     -- Under taint-safe hooksecurefunc, TakeInboxMoney may zero live.money in C before our post-hook runs.
     -- Recover the exact invoice payout when live still carries the seller invoice and player money rose by it.
     if live and (live.invoiceType=="seller" or live.invoiceType=="seller_temp_invoice") and (tonumber(live.money) or 0)<=0 and (tonumber(collectedDelta) or 0)>0 then
-        local gross=tonumber(live.bid) or tonumber(live.buyout) or 0
+        local gross=posNum(live.bid,live.buyout) or 0
         local fee=tonumber(live.fee) or 0
         local dep=tonumber(live.deposit) or 0
         local expectedCash=(gross>0) and math.max(0,gross-fee+dep) or 0
@@ -799,11 +811,20 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
     local typ=m.invoiceType
     if typ=="seller" or typ=="seller_temp_invoice" then
         local cash=tonumber(m.money) or 0; if cash<=0 then return end
-        local qty=tonumber(m.count) or 1; local dep=tonumber(m.deposit) or 0; local fee=tonumber(m.fee) or 0
-        local gross=tonumber(m.bid) or tonumber(m.buyout)
+        local qty=math.max(1,posNum(m.count,m.attachedCount) or 1); local dep=tonumber(m.deposit) or 0; local fee=tonumber(m.fee) or 0
+        local gross=posNum(m.bid,m.buyout)
         if not gross or gross<=0 then
-            if fee>0 or dep>0 then gross=cash+fee-dep
-            else gross=math.floor(cash/0.95+0.5); fee=math.max(0,gross-cash) end
+            if fee>0 then
+                gross=math.max(0,cash+fee-dep)
+            else
+                local h=H()
+                local cut=(h and type(h.GetDynamicAHCut)=="function" and posNum(h.GetDynamicAHCut())) or 0.05
+                if cut>=0.99 then cut=0.05 end
+                local netMult=1-cut
+                local netProceeds=math.max(0,cash-dep)
+                gross=math.floor(netProceeds/netMult+0.5)
+                fee=math.max(0,gross-netProceeds)
+            end
         end
         local itemName=(type(m.itemName)=="string" and not isRetrievingText(m.itemName)) and (m.itemName:match("^%s*(.-)%s*$") or "") or ""
         if itemName=="" then
@@ -886,7 +907,7 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
             id=id,qty=qty,unit=unit,cash=cash,extra={gross=gross,fee=fee,depositReturned=dep,saleAt=saleAt,buyer=buyer,name=(itemName~="" and itemName or m.itemName),variant=variant}}
     else
         local id=tonumber(m.attachedID) or Store.ResolveItemIDByName(char,m.attachedName)
-        local qty=tonumber(m.attachedCount) or 1
+        local qty=math.max(1,posNum(m.attachedCount,m.count) or 1)
         local subj=string.lower(m.subject or ""); local cancel=subj:find("cancel",1,true)~=nil
         if not cancel and _G.AUCTION_REMOVED_MAIL_SUBJECT then
             local prefix=string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT):match("^(.-)%%s") or string.lower(_G.AUCTION_REMOVED_MAIL_SUBJECT)
@@ -990,8 +1011,8 @@ do
         local id=tonumber(m.attachedID) or Store.ResolveItemIDByName(Store.CurrentCharAndEcon(),m.attachedName or m.itemName)
         local isBuyer=m.invoiceType=="buyer"
         if isBuyer and id and id>0 then
-            local qty=tonumber(m.count) or tonumber(m.attachedCount) or 1
-            local amount=tonumber(m.bid) or tonumber(m.buyout) or 0
+            local qty=math.max(1,posNum(m.count,m.attachedCount) or 1)
+            local amount=posNum(m.bid,m.buyout) or 0
             local now=nowSec()
             local idxNum=tonumber(index) or 0
             local inboxNum=_G.GetInboxNumItems and _G.GetInboxNumItems()
@@ -1021,7 +1042,7 @@ do
         local hasSubSlot=(subIndex~=nil and tonumber(subIndex)~=nil and not usedCached)
         if playerItem and cod<=0 then
             if hasSubSlot and id and id>0 then
-                local qQty=tonumber(m.attachedCount) or tonumber(m.count) or 1
+                local qQty=math.max(1,posNum(m.attachedCount,m.count) or 1)
                 if qQty>0 then
                     itemsList[1]={itemID=id,qty=qQty,name=m.attachedName,recorded=0}
                     beforeItemsByID[id]=itemCount(id)
@@ -1045,7 +1066,7 @@ do
                 if #itemsList>1 then
                     table.sort(itemsList,function(a,b) return a.itemID<b.itemID end)
                 elseif #itemsList==0 and id and id>0 then
-                    local qQty=tonumber(m.attachedCount) or tonumber(m.count) or 1
+                    local qQty=math.max(1,posNum(m.attachedCount,m.count) or 1)
                     if qQty>0 then
                         itemsList[1]={itemID=id,qty=qQty,name=m.attachedName,recorded=0}
                         beforeItemsByID[id]=itemCount(id)
@@ -1086,7 +1107,7 @@ do
             end
             if cod>0 and id and not matchedEntry.id then
                 matchedEntry.id=id
-                matchedEntry.qty=tonumber(m.attachedCount) or tonumber(m.count) or 1
+                matchedEntry.qty=math.max(1,posNum(m.attachedCount,m.count) or 1)
                 matchedEntry.beforeItems=itemCount(id)
             end
             if playerItem and cod<=0 and #itemsList>0 then
@@ -1139,7 +1160,7 @@ do
         if hasSubSlot and tonumber(subIndex) then subSlots={[tonumber(subIndex)]=true} end
         local entry={
             index=idxNum,inboxNum=inboxNum,sender=m.sender,rawSubject=m.subject,subject=subjClean,
-            id=id,qty=tonumber(m.attachedCount) or tonumber(m.count) or 1,
+            id=id,qty=math.max(1,posNum(m.attachedCount,m.count) or 1),
             cod=cod,money=moneyValue,moneyDone=false,
             before=beforeMoney or money(),
             beforeItems=id and itemCount(id) or 0,
@@ -1298,13 +1319,32 @@ local function confirmIncomingMail()
                     end
                     local isOutbid,outbidName=parseOutbidSubject(p.subject)
                     local subj=string.lower(p.subject or "")
+                    local curChar=Store.CurrentCharAndEcon()
+                    local expectations=ensureTable(db().stats,"codExpectations")
+                    local buyerKey=ownAlt(p.sender) or (type(p.sender)=="string" and p.sender:lower())
+                    local matchedCodIdx
+                    for ei,entry in ipairs(expectations) do
+                        if entry.sellerChar==curChar and entry.recipient==buyerKey and entry.cod==p.money then
+                            matchedCodIdx=ei; break
+                        end
+                    end
+                    local isCodSubject=false
+                    if not matchedCodIdx and subj~="" then
+                        local rawFmt=_G.COD_PAYMENT
+                        if type(rawFmt)=="string" and not hasSecret(rawFmt) and rawFmt~="" then
+                            local prefix=string.lower(rawFmt):match("^(.-)%%s") or string.lower(rawFmt)
+                            prefix=prefix:match("^%s*(.-)%s*$") or ""
+                            if prefix~="" and subj:sub(1,#prefix)==prefix then isCodSubject=true end
+                        end
+                        if not isCodSubject and (subj:match("^cod%s+payment") or subj:match("^cod:")) then
+                            isCodSubject=true
+                        end
+                    end
                     if isOutbid then
-                        local oid=outbidName and Store.ResolveItemIDByName(Store.CurrentCharAndEcon(),outbidName) or 0
+                        local oid=outbidName and Store.ResolveItemIDByName(curChar,outbidName) or 0
                         append("AH_OUTBID",oid,1,p.money,p.money,"Auction House",{subject=p.subject,name=outbidName})
-                    elseif subj:find("cod payment",1,true) or subj:find("cod",1,true) then
-                        local expectations=ensureTable(db().stats,"codExpectations"); local matched
-                        local buyer=ownAlt(p.sender) or (type(p.sender)=="string" and p.sender:lower())
-                        for ei,entry in ipairs(expectations) do if entry.sellerChar==Store.CurrentCharAndEcon() and entry.recipient==buyer and entry.cod==p.money then matched=table.remove(expectations,ei); break end end
+                    elseif matchedCodIdx or isCodSubject then
+                        local matched=matchedCodIdx and table.remove(expectations,matchedCodIdx) or nil
                         if matched then
                             local quantity=0; for _,it in ipairs(matched.items) do quantity=quantity+it.qty end
                             local remaining=p.money
@@ -1316,7 +1356,6 @@ local function confirmIncomingMail()
                         else append("COD_SELL",p.id or 0,p.qty,math.floor(p.money/math.max(1,p.qty)+0.5),p.money,"Mail",{buyer=p.sender,counterparty=p.sender,mailSubject=p.subject}) end
                     else
                         local ownChar=ownAlt(p.sender); local internal=ownChar~=nil
-                        local curChar=Store.CurrentCharAndEcon()
                         append("MONEY_TRANSFER",0,0,0,p.money,"Mail",{counterparty=p.sender,direction="in",internal=internal,pairKey=internal and pairForIncoming(p.sender,p.money) or nil,mailSubject=p.subject})
                         if (p.money or 0)>0 and ns.Inventory and ns.Inventory.DeductMailGold then
                             ns.Inventory.DeductMailGold(curChar,p.money)
@@ -1425,7 +1464,7 @@ Capture._preReturnMail=function(index)
     end
     if #items==0 and tonumber(live.attachedID) and tonumber(live.attachedID)>0 then
         local aid=tonumber(live.attachedID)
-        local qty=tonumber(live.attachedQty) or tonumber(live.attachedCount) or tonumber(live.count) or 1
+        local qty=math.max(1,posNum(live.attachedQty,live.attachedCount,live.count) or 1)
         local nm=(type(live.attachedName)=="string" and live.attachedName~="" and live.attachedName) or nameByID[aid] or nil
         if qty>0 then items[1]={itemID=aid,qty=qty,name=nm} end
     end
@@ -1821,10 +1860,20 @@ local function buyMerchant(index,quantity)
             if cid==favorID or currencyName=="Merchant's Favor" or (type(costLink)=="string" and costLink:find("Merchant's Favor",1,true)) then favor=favor+(tonumber(cost) or 0)*stacks end
         end
     end
-    if safeTable(info) then
+    if favor==0 and safeTable(info) then
         if hasSecret(info.currencyID,info.currencyQuantity,info.currencyCost) then return end
-        if info.currencyID==favorID then favor=(tonumber(info.currencyQuantity or info.currencyCost) or favor)*stacks end
-        for _,c in pairs(info.currencyCosts or {}) do if c.currencyID==favorID then favor=favor+(tonumber(c.quantity or c.amount) or 0)*stacks end end
+        if info.currencyID==favorID then
+            local q=posNum(info.currencyQuantity,info.currencyCost)
+            if q then favor=q*stacks end
+        end
+        if favor==0 and safeTable(info.currencyCosts) then
+            for _,c in pairs(info.currencyCosts) do
+                if safeTable(c) and not hasSecret(c.currencyID,c.quantity,c.amount) and c.currencyID==favorID then
+                    local q=posNum(c.quantity,c.amount)
+                    if q then favor=favor+q*stacks end
+                end
+            end
+        end
     end
     if favor>0 then
         if ws3.pendingFavorBuy then confirmFavor() end
@@ -2626,7 +2675,7 @@ local function readBuyback(index)
     local link=_G.GetBuybackItemLink and _G.GetBuybackItemLink(index)
     if hasSecret(name,texture,price,quantity,link) then return end
     local id=itemID(link)
-    if id then return {itemID=id,qty=tonumber(quantity) or 1,cost=tonumber(price) or 0} end
+    if id then return {itemID=id,qty=math.max(1,posNum(quantity) or 1),cost=tonumber(price) or 0} end
 end
 local function cacheBuybackItems()
     ws3.buybackCache={}
@@ -2750,7 +2799,7 @@ do
                 id=Capture.ResolveItemID(H(),_G.MerchantMasterDB,name)
             end
             if id and id>0 then
-                local q=tonumber(num) or 1
+                local q=math.max(1,posNum(num) or 1)
                 local existing=byID[id]
                 if existing then
                     existing.qty=existing.qty+q
@@ -2993,7 +3042,7 @@ local function consumePendingMoney(delta)
     for i=1,#q do
         local e=q[i]
         if matchesSign(e) then
-            local expected=(delta<0) and (tonumber(e.cost) or tonumber(e.amount) or 0) or (tonumber(e.amount) or 0)
+            local expected=(delta<0) and (posNum(e.cost,e.amount) or 0) or (posNum(e.amount) or 0)
             local actual=(delta<0) and spent or gained
             if expected>0 and actual==expected then matchIdx=i; break end
         end
@@ -3041,7 +3090,12 @@ function Capture.InstallHooks()
             if hasSecret(id,amount) then return end
             local amt=tonumber(amount) or 0
             if amt<=0 then return end
-            local info=ownedAuction(id) or ws3.auctionCache[id]
+            local info
+            if type(ah.GetAuctionInfoByID)=="function" then
+                local okAI,liveInfo=pcall(ah.GetAuctionInfoByID,id)
+                if okAI and safeTable(liveInfo) and auctionItem(liveInfo) then info=liveInfo end
+            end
+            if not info then info=ownedAuction(id) or ws3.auctionCache[id] end
             if not info and ws3.lastSearchedItemKey~=nil and ah.GetNumItemSearchResults and ah.GetItemSearchResultInfo then
                 local count=ah.GetNumItemSearchResults(ws3.lastSearchedItemKey)
                 if not hasSecret(count) and tonumber(count) then
@@ -3060,22 +3114,32 @@ function Capture.InstallHooks()
             if not safeTable(info) then return end
             local iid=auctionItem(info)
             if not iid or hasSecret(iid,info.quantity,info.buyoutAmount) then return end
-            local qty=math.max(1,tonumber(info.quantity) or 1)
+            local qty=math.max(1,posNum(info.quantity) or 1)
             if qty>1 then
-                local maxStack
-                if _G.C_Item and type(_G.C_Item.GetItemMaxStackSizeByID)=="function" then
-                    local okMS,ms=pcall(_G.C_Item.GetItemMaxStackSizeByID,iid)
-                    if okMS and not hasSecret(ms) and tonumber(ms) and tonumber(ms)>=1 then maxStack=tonumber(ms) end
+                local isMultiOwnerBucket=false
+                if not hasSecret(info.totalNumberOfOwners) and (tonumber(info.totalNumberOfOwners) or 0)>1 then
+                    isMultiOwnerBucket=true
+                elseif safeTable(info.owners) and #info.owners>1 then
+                    isMultiOwnerBucket=true
                 end
-                if not maxStack then
-                    local getInfo=(_G.C_Item and type(_G.C_Item.GetItemInfo)=="function" and _G.C_Item.GetItemInfo) or _G.GetItemInfo
-                    if type(getInfo)=="function" then
-                        local query=(not hasSecret(info.itemLink) and type(info.itemLink)=="string" and info.itemLink~="" and info.itemLink) or iid
-                        local okGI,_,_,_,_,_,_,_,ms=pcall(getInfo,query)
-                        if okGI and not hasSecret(ms) and tonumber(ms) and tonumber(ms)>=1 then maxStack=tonumber(ms) end
+                if isMultiOwnerBucket then
+                    qty=1
+                else
+                    local maxStack
+                    if _G.C_Item and type(_G.C_Item.GetItemMaxStackSizeByID)=="function" then
+                        local okMS,ms=pcall(_G.C_Item.GetItemMaxStackSizeByID,iid)
+                        if okMS and not hasSecret(ms) and tonumber(ms) and tonumber(ms)>=1 then maxStack=tonumber(ms) end
                     end
+                    if not maxStack then
+                        local getInfo=(_G.C_Item and type(_G.C_Item.GetItemInfo)=="function" and _G.C_Item.GetItemInfo) or _G.GetItemInfo
+                        if type(getInfo)=="function" then
+                            local query=(not hasSecret(info.itemLink) and type(info.itemLink)=="string" and info.itemLink~="" and info.itemLink) or iid
+                            local okGI,_,_,_,_,_,_,_,ms=pcall(getInfo,query)
+                            if okGI and not hasSecret(ms) and tonumber(ms) and tonumber(ms)>=1 then maxStack=tonumber(ms) end
+                        end
+                    end
+                    if maxStack then qty=math.min(qty,math.floor(maxStack)) end
                 end
-                if maxStack then qty=math.min(qty,math.floor(maxStack)) end
             end
             local buyout=tonumber(info.buyoutAmount)
             if buyout and buyout>0 and buyout==amt then
@@ -3144,9 +3208,9 @@ function Capture.InstallHooks()
             ws3.canceledInSession=true
             local info=ownedAuction(id); local iid=auctionItem(info); if not iid then return end
             local cost=ah.GetCancelCost and ah.GetCancelCost(id) or 0
-            if hasSecret(iid,info.quantity,cost,info.unitPrice,info.buyoutAmount) then return end
-            local qty=info.quantity or 1
-            local unit=tonumber(info.unitPrice) or math.floor((tonumber(info.buyoutAmount) or 0)/math.max(1,qty)+0.5)
+            if hasSecret(iid,info.quantity,cost,info.unitPrice,info.buyoutAmount,info.bidAmount) then return end
+            local qty=math.max(1,posNum(info.quantity) or 1)
+            local unit=posNum(info.unitPrice) or math.floor((posNum(info.buyoutAmount,info.bidAmount) or 0)/qty+0.5)
             local now=nowSec()
             ws3.prunePendingCancels(now,ws3.pendingCancels[id]==nil and 256 or nil)
             ws3.pendingCancels[id]={auctionID=id,itemID=iid,qty=qty,unitPrice=unit,cost=tonumber(cost) or 0,at=now}
@@ -3340,7 +3404,7 @@ local function castSucceeded(unit,castGUID,spellID)
             if ws3.pendingCraft and craftItems then craftItems() end
             local reagents={}
             for _,r in ipairs(rec.reagents or {}) do reagents[#reagents+1]={itemID=r.itemID or r[1],qty=(r.qty or r[2] or 0)} end
-            append("CRAFT",isTradeEnchant and 0 or (tonumber(id) or 0),0,0,0,rec.prof or "Enchanting",{reagents=reagents,spellID=spellID,casts=1,serviceSpell=rec.name,counterparty=tradePartner,nonCash=true})
+            append("CRAFT",0,0,0,0,rec.prof or "Enchanting",{reagents=reagents,spellID=spellID,casts=1,serviceSpell=rec.name,counterparty=tradePartner,nonCash=true})
             return
         end
         if id then
@@ -3630,6 +3694,7 @@ local function playerMoney()
 end
 
 local POUCH_CASH_AVG={[284583]=1000,[284584]=7500,[284585]=18750,[284586]=45000}
+local POUCH_TIER_TO_ID={Apprentice=284583,Journeyman=284584,Expert=284585,Artisan=284586}
 function Capture.ResolveItemID(h,hostDB,name)
     if hasSecret(name) then return nil end
     if type(name)=="number" then return name end
@@ -3697,8 +3762,6 @@ function Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,id,isBound,catKey,
         src=can and can.source or nil
         liveListed=can and can.listed or nil
         liveKind=can and can.kind or nil
-    elseif sameEcon==false and h and h.GetItemMarketPrice then
-        mkt,src,liveListed=h.GetItemMarketPrice(id)
     else
         local pool=hostDB and hostDB.ahPrices and hostDB.ahPrices[charEcon]
         local rec=pool and pool[id]
@@ -3780,6 +3843,7 @@ function Capture.ValueWealthItem(h,hostDB,charEcon,activeEcon,id,isBound,catKey,
 end
 function Capture.ValueListedLots(h,hostDB,charEcon,activeEcon,lotsByItem,opts)
     local skipRows=type(opts)=="table" and opts.skipRows==true
+    local nowTs=(type(opts)=="table" and tonumber(opts.now)) or nowSec()
     local totalVal,totalAsk=0,0
     local rows=skipRows and nil or {}
     if type(lotsByItem)~="table" then
@@ -3791,14 +3855,17 @@ function Capture.ValueListedLots(h,hostDB,charEcon,activeEcon,lotsByItem,opts)
             local qtySum,askSum,buyoutQty,minAsk=0,0,0,nil
             for _,lot in ipairs(lots) do
                 if type(lot)=="table" then
-                    local q=tonumber(lot.qty) or 0
-                    local u=tonumber(lot.unit) or 0
-                    if q>0 and q==q and q~=math.huge then
-                        qtySum=qtySum+q
-                        if u>0 and u==u and u~=math.huge then
-                            askSum=askSum+q*u
-                            buyoutQty=buyoutQty+q
-                            if not minAsk or u<minAsk then minAsk=u end
+                    local postedAt=tonumber(lot.postedAt) or 0
+                    if postedAt<=0 or nowTs<=0 or (nowTs-postedAt)<=52*3600 then
+                        local q=tonumber(lot.qty) or 0
+                        local u=tonumber(lot.unit) or 0
+                        if q>0 and q==q and q~=math.huge then
+                            qtySum=qtySum+q
+                            if u>0 and u==u and u~=math.huge then
+                                askSum=askSum+q*u
+                                buyoutQty=buyoutQty+q
+                                if not minAsk or u<minAsk then minAsk=u end
+                            end
                         end
                     end
                 end
@@ -4249,6 +4316,8 @@ do
                 st.gold = money()
             elseif ls and finNum(ls.gold) then
                 st.gold = math.max(0, finNum(ls.gold))
+            elseif hostChars and safeTable(hostChars[c]) and finNum(hostChars[c].money) then
+                st.gold = math.max(0, finNum(hostChars[c].money))
             elseif w and finNum(w.gold) then
                 st.gold = math.max(0, finNum(w.gold))
             end
@@ -4323,7 +4392,10 @@ do
                 if type(lots) == "table" then
                     for _, lot in ipairs(lots) do
                         if type(lot) == "table" then
-                            addQty(st.listed, itemID, lot.qty)
+                            local postedAt = finNum(lot.postedAt) or 0
+                            if postedAt <= 0 or now <= 0 or (now - postedAt) <= 52 * 3600 then
+                                addQty(st.listed, itemID, lot.qty)
+                            end
                         end
                     end
                 end
@@ -4331,6 +4403,8 @@ do
             byChar[c] = st
         end
 
+        local transitGoldByChar = {}
+        local invRoot = type(root.inventory) == "table" and root.inventory or nil
         if type(root.inTransitMail) == "table" then
             for _, m in ipairs(root.inTransitMail) do
                 if type(m) == "table" and m.fromChar ~= "Auction House"
@@ -4338,9 +4412,27 @@ do
                     and (m.expiresAt == nil or (finNum(m.expiresAt) or 0) > now) then
                     local st = byChar[m.toChar]
                     local mg = finNum(m.money) or 0
-                    if mg > 0 then st.gold = st.gold + mg end
-                    if type(m.items) == "table" then
+                    if mg > 0 then
+                        st.gold = st.gold + mg
+                        transitGoldByChar[m.toChar] = (transitGoldByChar[m.toChar] or 0) + mg
+                    end
+                    local invC = invRoot and type(invRoot[m.toChar]) == "table" and invRoot[m.toChar] or nil
+                    local sentAt = finNum(m.sentAt) or 0
+                    local invMailAt = (invC and finNum(invC.mailAt)) or 0
+                    if (sentAt == 0 or invMailAt <= sentAt) and type(m.items) == "table" then
                         for id, q in pairs(m.items) do addQty(st.held, id, q) end
+                    end
+                end
+            end
+        end
+        if invRoot then
+            for c, st in pairs(byChar) do
+                local invC = type(invRoot[c]) == "table" and invRoot[c] or nil
+                local mailGold = invC and finNum(invC.mailGold) or 0
+                if mailGold > 0 then
+                    local extraMailGold = math.max(0, mailGold - (transitGoldByChar[c] or 0))
+                    if extraMailGold > 0 then
+                        st.gold = st.gold + extraMailGold
                     end
                 end
             end
@@ -4393,8 +4485,8 @@ do
                 for _, b in ipairs(arr) do
                     if type(b) == "table" then
                         local d = finNum(b.d)
-                        local ts = finNum(b.at) or (d and (d * 86400 + 86399) or nil)
-                        local p = finNum(b.obsP) or finNum(b.lastP)
+                        local ts = posNum(b.at) or (d and (d * 86400 + 86399) or nil)
+                        local p = posNum(b.obsP, b.lastP)
                         if ts and ts > 0 and p and p > 0 then
                             obs[#obs + 1] = { ts = ts, price = p, kind = "daily", day = d or math.floor(ts / 86400) }
                         end
@@ -4785,6 +4877,16 @@ do
             if finNum(e.reqItemID) and finNum(e.reqQty) then
                 addQty(st.held, e.reqItemID, e.reqQty)
             end
+            local pTier = type(e.pouchTier) == "string" and e.pouchTier or nil
+            if not pTier and id > 0 and Model and Model.GetIndexes then
+                local idxW = Model.GetIndexes()
+                local wInfo = idxW and idxW.WRIT_BY_ITEM and idxW.WRIT_BY_ITEM[id]
+                pTier = wInfo and wInfo.tier or nil
+            end
+            local pouchID = pTier and POUCH_TIER_TO_ID[pTier] or nil
+            if pouchID then
+                addQty(st.held, pouchID, -math.max(1, qty))
+            end
         elseif typ == "CRATE_TURNIN" then
             if id > 0 then addQty(st.held, id, math.max(1, qty)) end
             if type(e.bundleInputs) == "string" and e.bundleInputs ~= "" then
@@ -5013,14 +5115,14 @@ do
             scanHourlyStart = math.max(hourlyFloor, wmCoveredTo + 3600)
         end
         local intraday = type(root.intradaySnaps) == "table" and root.intradaySnaps or {}
-        local df = _G.date or (os and os.date)
         for slotTs = targetEndHour, scanHourlyStart, -3600 do
             local dk = Store.DayKey(slotTs)
-            local hrVal = df and tonumber(df("%H", slotTs)) or 0
-            if hrVal < 0 then hrVal = 0 elseif hrVal > 23 then hrVal = 23 end
-            local hk = string.format("%02d", hrVal)
+            local ek = (Store.IntradayPointKey and Store.IntradayPointKey(slotTs)) or tostring(math.floor(slotTs / 3600) * 3600)
             local dayRec = intraday[dk]
-            local pt = type(dayRec) == "table" and type(dayRec.points) == "table" and dayRec.points[hk] or nil
+            local pt = (Store.FindIntradayPoint and Store.FindIntradayPoint(dayRec, slotTs)) or nil
+            if not pt and type(dayRec) == "table" and type(dayRec.points) == "table" then
+                pt = dayRec.points[ek]
+            end
             local ptChars = type(pt) == "table" and type(pt.chars) == "table" and pt.chars or nil
             local needsSlot = false
             for _, c in ipairs(charList) do
@@ -5034,7 +5136,7 @@ do
                 end
             end
             if needsSlot then
-                tasks[#tasks + 1] = { kind = "hourly", t = slotTs, dayKey = dk, hourKey = hk }
+                tasks[#tasks + 1] = { kind = "hourly", t = slotTs, dayKey = dk, hourKey = ek }
             end
         end
 

@@ -5191,6 +5191,380 @@ do
 				check(invCalls == 1, "AH-032: UI_Armory.Invalidate cancels active engine async build via ArmoryEngine.Invalidate (calls=" .. tostring(invCalls) .. ")")
 			end
 		end
+
+		-- Phase 3 regressions: AH-043 (melee OH 50% DPS, dual-slot delta projection, uncatalogued enchant power, crafted-BoE Craft / AH)
+		-- and AH-044 (FALLBACK_SUBCLASSES/empty-slot enchants, suffix wishlist isolation, cross-econ pricing, negative allowClass, expertise key,
+		-- suffix stat IDs [46,51,52,54,55,56], decimal %, comma green enchants, dodge/parry/block %, enchantStats sum, fallback AP/RAP, 2567 spi=22, cloak sub=5)
+		do
+			-- AH-043a: Melee Off-Hand DPS uses 50% penalty (dps * 7) vs Main-Hand (dps * 14)
+			local mhPwr = ArmoryEngine.ComputeSchoolPower({ dps = 40 }, "melee", "INVTYPE_WEAPON", 7, false)
+			local oh1HPwr = ArmoryEngine.ComputeSchoolPower({ dps = 40 }, "melee", "INVTYPE_WEAPON", 7, true)
+			local ohLocPwr = ArmoryEngine.ComputeSchoolPower({ dps = 40 }, "melee", "INVTYPE_WEAPONOFFHAND", 7)
+			check(mhPwr.totalPower == 560 and oh1HPwr.totalPower == 280 and ohLocPwr.totalPower == 280,
+				string.format("AH-043a: Melee MH=560 (40*14), OH 1H=280 (40*7), INVTYPE_WEAPONOFFHAND=280 (got %s/%s/%s)",
+					tostring(mhPwr.totalPower), tostring(oh1HPwr.totalPower), tostring(ohLocPwr.totalPower)))
+
+			-- ReadEquippedGear("melee") applies 50% OH penalty on Slot 17 1H weapon & Slot 17 +5 Weapon Damage enchant
+			local prevGIL43 = _G.GetInventoryItemLink
+			local prevGIT43 = _G.GetInventoryItemTexture
+			local prevCItem43 = _G.C_Item
+			local prevGII43 = _G.GetItemInfo
+			local origDataGetItem43 = ArmoryData.GetItem
+			ArmoryData.GetItem = function(id)
+				if id == 994301 then
+					return { id = 994301, name = "Test 40DPS 1H", q = 3, ilvl = 60, reqLv = 60, cid = 2, sub = 7, equipLoc = "INVTYPE_WEAPON", stats = { dps = 40 } }
+				end
+				return origDataGetItem43(id)
+			end
+			_G.GetInventoryItemLink = function(u, slot)
+				if u == "player" and slot == 16 then return "|cff0070dd|Hitem:994301:1897:0:0:0:0:0:0:60|h[Test 40DPS 1H]|h|r" end
+				if u == "player" and slot == 17 then return "|cff0070dd|Hitem:994301:1897:0:0:0:0:0:0:60|h[Test 40DPS 1H]|h|r" end
+				return nil
+			end
+			_G.GetInventoryItemTexture = function(u, slot)
+				if u == "player" and (slot == 16 or slot == 17) then return 135274 end
+				return nil
+			end
+			local eqMelee43 = ArmoryEngine.ReadEquippedGear("melee", "WARRIOR")
+			ArmoryData.GetItem = origDataGetItem43
+			_G.GetInventoryItemLink = prevGIL43
+			_G.GetInventoryItemTexture = prevGIT43
+			_G.C_Item = prevCItem43
+			_G.GetItemInfo = prevGII43
+			check(eqMelee43.slots[16].totalPower == 560 and eqMelee43.slots[17].totalPower == 280
+				and eqMelee43.slots[16].enchantPower == 28 and eqMelee43.slots[17].enchantPower == 14,
+				string.format("AH-043a: ReadEquippedGear melee s16=%s(ench=%s) s17=%s(ench=%s)",
+					tostring(eqMelee43.slots[16].totalPower), tostring(eqMelee43.slots[16].enchantPower),
+					tostring(eqMelee43.slots[17].totalPower), tostring(eqMelee43.slots[17].enchantPower)))
+			local d2hVsDW = ArmoryEngine.ComputeUpgradeDelta({ equipLoc = "INVTYPE_2HWEAPON", stats = { dps = 60 }, itemID = 994302 }, eqMelee43, "melee", { includeEnchants = false })
+			check(d2hVsDW and d2hVsDW.delta == 0,
+				"AH-043a: 60-DPS 2H (840) vs 40-DPS MH (560) + 40-DPS OH (280) yields delta==0, got " .. tostring(d2hVsDW and d2hVsDW.delta))
+			local d1hWeaker = ArmoryEngine.ComputeUpgradeDelta({ equipLoc = "INVTYPE_WEAPON", stats = { dps = 35 }, itemID = 994303 }, eqMelee43, "melee", { classFile = "WARRIOR", playerLevel = 60, includeEnchants = false })
+			check(d1hWeaker and d1hWeaker.delta < 0,
+				"AH-043a: 35-DPS 1H vs dual 40-DPS 1Hs is negative (not false +210 OH upgrade), got delta=" .. tostring(d1hWeaker and d1hWeaker.delta))
+
+			-- Slot 17 weapon damage enchant in BuildEnchantRows uses 50% OH scaling
+			local ench17Melee = ArmoryEngine.BuildEnchantRows(17, "melee", eqMelee43, { econKey = testEcon, playerClass = "WARRIOR" })
+			local found1897 = nil
+			for _, er in ipairs(ench17Melee) do
+				if er.enchantID == 1897 then found1897 = er; break end
+			end
+			check(found1897 ~= nil and found1897.totalPower == 14 and found1897.delta == 0,
+				string.format("AH-043a: Slot 17 +5 Weapon Damage enchant scores 14 (delta=0 vs worn 1897), got total=%s delta=%s",
+					tostring(found1897 and found1897.totalPower), tostring(found1897 and found1897.delta)))
+
+			-- AH-043b: Dual-slot selection delta projection in FilterAndSort without mutating catalog rows
+			local eqDual = {
+				schoolKey = "shadow",
+				classFile = "WARLOCK",
+				slots = {
+					[11] = { itemID = 50101, name = "Strong Ring", totalPower = 30, enchantID = 0, equipLoc = "INVTYPE_FINGER" },
+					[12] = { itemID = 50102, name = "Weak Ring",   totalPower = 10, enchantID = 0, equipLoc = "INVTYPE_FINGER" },
+				},
+			}
+			local ringRow = {
+				key = "50103", variantKey = "50103", baseKey = "50103", itemID = 50103, suffixID = 0,
+				name = "Mid Ring", equipLoc = "INVTYPE_FINGER", slotIDs = { 11, 12 }, kind = "ah",
+				totalPower = 20, basePower = 20, schoolPower = 0, delta = 10, targetSlotID = 12,
+				replacedName = "Weak Ring", enchantLoss = false, replacedBasePower = 10, replacedEnchantPower = 0,
+				costCopper = 10000, costPerPower = 500, reqLv = 60, ilvl = 60, stats = { sp = 20 },
+			}
+			local proj11 = ArmoryEngine.FilterAndSort({ ringRow }, { mode = "upgrades", slot = 11, equipped = eqDual, upgradesOnly = false })
+			local proj11Upg = ArmoryEngine.FilterAndSort({ ringRow }, { mode = "upgrades", slot = 11, equipped = eqDual, upgradesOnly = true })
+			local proj12Upg = ArmoryEngine.FilterAndSort({ ringRow }, { mode = "upgrades", slot = 12, equipped = eqDual, upgradesOnly = true })
+			check(#proj11 == 1 and proj11[1].delta == -10 and proj11[1].targetSlotID == 11 and proj11[1].replacedName == "Strong Ring"
+				and #proj11Upg == 0 and #proj12Upg == 1 and proj12Upg[1].delta == 10 and ringRow.delta == 10,
+				string.format("AH-043b: Dual-slot projection sets slot11 delta=-10 (orig unchanged=10), upgradesOnly filters slot11 out"))
+
+			-- AH-043c: BuildEnchantRows reuses wornSlot.enchantPower / enchantStats for uncatalogued Tier-c enchants
+			local eqTierC = {
+				schoolKey = "shadow",
+				classFile = "WARLOCK",
+				slots = {
+					[1] = {
+						itemID = 10025, name = "Shadoweave Mask", equipLoc = "INVTYPE_HEAD", classID = 4, subClassID = 1,
+						enchantID = 88888, enchantName = "+28 Shadow Power", enchantStats = { shadow = 28 }, enchantPower = 28,
+					},
+				},
+			}
+			local headEnchRows = ArmoryEngine.BuildEnchantRows(1, "shadow", eqTierC, { econKey = testEcon, playerClass = "WARLOCK" })
+			local arcanumFocus = nil
+			for _, er in ipairs(headEnchRows) do
+				if er.enchantID == 2544 then arcanumFocus = er; break end -- +8 SP
+			end
+			check(arcanumFocus ~= nil and arcanumFocus.totalPower == 8 and arcanumFocus.delta == -20,
+				"AH-043c: Uncatalogued Tier-c +28 Shadow enchant prevents +8 SP Arcanum from showing +8 upgrade (got delta=" .. tostring(arcanumFocus and arcanumFocus.delta) .. ")")
+
+			-- AH-043d: Crafted BoE with existing AH listing updates costCopper/costPerPower/costSource="Craft / AH" when craftCost < ahPrice
+			local origRecUC43 = ns.GetReagentUnitCost
+			ns.GetReagentUnitCost = function() return 100, "Test", false end
+			ArmoryDB.IngestBrowseBatch({ { itemID = 10025, minPrice = 500000 } }, testEcon) -- 50g AH vs cheap craft
+			local cat43d = ArmoryEngine.BuildCatalog({ econKey = testEcon, schoolKey = "shadow", playerClass = "WARLOCK" })
+			ns.GetReagentUnitCost = origRecUC43
+			local row10025 = nil
+			for _, r in ipairs(cat43d.rows or {}) do
+				if r.itemID == 10025 and r.suffixID == 0 then row10025 = r; break end
+			end
+			check(row10025 ~= nil and row10025.kind == "ah" and row10025.craftCost ~= nil
+				and row10025.craftCost < row10025.ahPrice
+				and row10025.costCopper == row10025.craftCost
+				and row10025.costSource == "Craft / AH"
+				and row10025.altRecipe ~= nil and (row10025.altRecipeSpellID or 0) > 0,
+				string.format("AH-043d: Crafted BoE on AH updates costCopper=%s costSource=%s altRecipeSpellID=%s",
+					tostring(row10025 and row10025.costCopper), tostring(row10025 and row10025.costSource),
+					tostring(row10025 and row10025.altRecipeSpellID)))
+
+			-- UI_Armory surfaces altRecipe / altRecipeSpellID in actions & tooltip
+			local th43 = ns.ArmoryUI and ns.ArmoryUI._test
+			if type(th43) == "table" and row10025 then
+				if type(th43.actionKindForRow) == "function" then
+					local ak, al = th43.actionKindForRow(row10025)
+					check(ak == "recipe" and al == "View Recipe",
+						"AH-043d: UI_Armory actionKindForRow returns 'recipe'/'View Recipe' on Craft / AH row with altRecipe, got " .. tostring(ak) .. "/" .. tostring(al))
+				end
+				if type(th43.showRowTooltip) == "function" and _G.GameTooltip then
+					local tipLines43 = {}
+					local origAddDbl43 = _G.GameTooltip.AddDoubleLine
+					_G.GameTooltip.AddDoubleLine = function(self, l, r, ...)
+						tipLines43[#tipLines43 + 1] = tostring(l) .. "=" .. tostring(r)
+						if origAddDbl43 then return origAddDbl43(self, l, r, ...) end
+					end
+					th43.showRowTooltip(th43.table and th43.table.frame or UIParent, row10025)
+					_G.GameTooltip.AddDoubleLine = origAddDbl43
+					local sawAltTip = false
+					for _, ln in ipairs(tipLines43) do
+						if ln:find("Craft Alternative", 1, true) then sawAltTip = true; break end
+					end
+					check(sawAltTip, "AH-043d: UI_Armory showRowTooltip surfaces 'Craft Alternative' for altRecipe/altRecipeSpellID")
+				end
+				if type(th43.isWishlisted) == "function" then
+					local savedWS43 = th43.state and th43.state.wishSet
+					local savedWSChar43 = th43.state and th43.state.wishSetChar
+					if th43.state then
+						th43.state.wishSet = { ["10025"] = true }
+						th43.state.wishSetChar = nil
+						-- Ensure H.ensureWishSet uses our active charKey
+						local ck = (ns.ArmoryDB and ns.ArmoryDB.ResolveCharKey and ns.ArmoryDB.ResolveCharKey(th43.state.latest or th43.state.host)) or ""
+						th43.state.wishSetChar = ck
+					end
+					local baseW = th43.isWishlisted({ key = "10025", variantKey = "10025", baseKey = "10025", suffixID = 0 })
+					local sfxW = th43.isWishlisted({ key = "10025:60:14300", variantKey = "10025:60:14300", baseKey = "10025", suffixID = 14300 })
+					if th43.state then
+						th43.state.wishSet = savedWS43
+						th43.state.wishSetChar = savedWSChar43
+					end
+					check(baseW == true and sfxW == false,
+						"AH-044b: UI_Armory H.isWishlisted matches baseKey for suffixID==0 only, not suffixID~=0")
+				end
+			end
+
+			-- AH-044a: FALLBACK_SUBCLASSES + empty Slot 16/17/18 class proficiency gating
+			local ench1HOnly = ArmoryData.GetEnchantsForSlot("INVTYPE_WEAPON", 2, nil)
+			local has2HOnlyIn1H = false
+			for _, e in ipairs(ench1HOnly) do
+				if e.enchantID == 1896 or e.enchantID == 7662 then has2HOnlyIn1H = true end
+			end
+			check(not has2HOnlyIn1H, "AH-044a: FALLBACK_SUBCLASSES.INVTYPE_WEAPON excludes 2H-only enchants (1896/7662)")
+
+			local rogue16 = ArmoryEngine.BuildEnchantRows(16, "melee", { slots = {} }, { econKey = testEcon, playerClass = "ROGUE" })
+			local rogueHas2H = false
+			for _, er in ipairs(rogue16) do
+				if er.enchantID == 1896 or er.enchantID == 7662 then rogueHas2H = true end
+			end
+			check(not rogueHas2H, "AH-044a: Empty Slot 16 for Rogue excludes 2H-only weapon enchants")
+
+			local mage17 = ArmoryEngine.BuildEnchantRows(17, "frost", { slots = {} }, { econKey = testEcon, playerClass = "MAGE" })
+			local mageHasShieldOrMelee = false
+			for _, er in ipairs(mage17) do
+				if er.enchantID == 7663 or er.enchantID == 1900 then mageHasShieldOrMelee = true end
+			end
+			check(#mage17 > 0 and not mageHasShieldOrMelee,
+				"AH-044a: Empty Slot 17 for Mage excludes Shield & Melee Weapon enchants (got " .. tostring(#mage17) .. " holdable enchants)")
+
+			local mage18 = ArmoryEngine.BuildEnchantRows(18, "frost", { slots = {} }, { econKey = testEcon, playerClass = "MAGE" })
+			local hunter18 = ArmoryEngine.BuildEnchantRows(18, "ranged", { slots = {} }, { econKey = testEcon, playerClass = "HUNTER" })
+			check(#mage18 == 0 and #hunter18 > 0,
+				string.format("AH-044a: Empty Slot 18 excludes Scopes for Mage (got %d) and includes Scopes for Hunter (got %d)", #mage18, #hunter18))
+
+			-- AH-044b: Suffix wishlist isolation (starring base item does not star sfxID ~= 0 variants)
+			local baseRowW = { key = "10025", variantKey = "10025", baseKey = "10025", itemID = 10025, suffixID = 0, totalPower = 24 }
+			local sfxRowW  = { key = "10025:60:14300", variantKey = "10025:60:14300", baseKey = "10025", itemID = 10025, suffixID = 14300, totalPower = 10 }
+			local wlFilterRes = ArmoryEngine.FilterAndSort({ baseRowW, sfxRowW }, { mode = "wishlist", wishlist = { ["10025"] = true } })
+			check(#wlFilterRes == 1 and wlFilterRes[1].suffixID == 0,
+				"AH-044b: Starring baseKey does not match sfxID ~= 0 variant in FilterAndSort wishlist mode")
+			local wlSfxRes = ArmoryEngine.FilterAndSort({ baseRowW, sfxRowW }, { mode = "wishlist", wishlist = { ["10025:60:14300:roll"] = true } })
+			check(#wlSfxRes == 1 and wlSfxRes[1].suffixID == 14300,
+				"AH-044b: Starring variant :roll key matches only that specific suffix variant")
+
+			-- AH-044c: Cross-economy price plumbing in BuildEnchantRows, computeRecipeCraftCost, and BuildCrateRows
+			local origCan44 = ns.GetCanonicalItemPrice
+			local origReag44 = ns.GetReagentUnitCost
+			local origCrate44 = ns.BuildCrateRows
+			local seenCanEcon, seenReagEcon, seenCrateEcon = nil, nil, nil
+			ns.GetCanonicalItemPrice = function(id, ek)
+				if ek == "CrossEcon-44" then
+					seenCanEcon = ek
+					return { price = 77777, source = "CrossEcon" }
+				end
+				return origCan44 and origCan44(id, ek)
+			end
+			ns.GetReagentUnitCost = function(id, ek)
+				if ek == "CrossEcon-44" then
+					seenReagEcon = ek
+					return 500, "CrossEcon", false
+				end
+				return origReag44 and origReag44(id, ek)
+			end
+			ns.BuildCrateRows = function(opts)
+				if type(opts) == "table" and (opts.econKey == "CrossEcon-44" or opts.econOverride == "CrossEcon-44") then
+					seenCrateEcon = opts.econKey or opts.econOverride
+				end
+				return origCrate44 and origCrate44(opts)
+			end
+			local _ = ArmoryEngine.BuildEnchantRows(9, "shadow", { slots = {} }, { econKey = "CrossEcon-44", playerClass = "WARLOCK" })
+			local _ = ArmoryEngine.BuildCatalog({ econKey = "CrossEcon-44", schoolKey = "shadow", playerClass = "WARLOCK" })
+			ns.GetCanonicalItemPrice = origCan44
+			ns.GetReagentUnitCost = origReag44
+			ns.BuildCrateRows = origCrate44
+			check(seenCanEcon == "CrossEcon-44" and seenReagEcon == "CrossEcon-44" and seenCrateEcon == "CrossEcon-44",
+				string.format("AH-044c: econKey forwarded to GetCanonicalItemPrice=%s, GetReagentUnitCost=%s, BuildCrateRows=%s",
+					tostring(seenCanEcon), tostring(seenReagEcon), tostring(seenCrateEcon)))
+
+			-- AH-044d: Negative allowClass < -1 bitmask (21563 Don Rodrigo's Band, allowClass = -1136)
+			local drb = ArmoryData.GetItem(21563)
+			check(drb ~= nil and drb.allowClass == -1136
+				and ArmoryEngine.IsClassAble(drb, "MAGE") == true
+				and ArmoryEngine.IsClassAble(drb, "PRIEST") == true
+				and ArmoryEngine.IsClassAble(drb, "WARLOCK") == true
+				and ArmoryEngine.IsClassAble(drb, "WARRIOR") == false
+				and ArmoryEngine.IsClassAble(drb, "ROGUE") == false
+				and ArmoryEngine.IsClassAble(drb, "HUNTER") == false
+				and ArmoryEngine.IsClassAble(drb, "PALADIN") == false
+				and ArmoryEngine.IsClassAble(drb, "SHAMAN") == false
+				and ArmoryEngine.IsClassAble(drb, "DRUID") == false,
+				"AH-044d: Signed negative allowClass=-1136 on 21563 Don Rodrigo's Band allows Priest/Mage/Warlock only")
+
+			-- AH-044e: Standardize expertise key (no 2x double count when merging API + DB2)
+			local prevCItem44e = _G.C_Item
+			_G.C_Item = {
+				GetItemStats = function() return { ITEM_MOD_EXPERTISE_RATING_SHORT = 10 } end,
+				IsItemDataCachedByID = function() return true end,
+			}
+			local parsedExp = ArmoryEngine.ParseItemStats("item:994401", 994401, 0, 60, false)
+			_G.C_Item = prevCItem44e
+			check(parsedExp and parsedExp.stats and parsedExp.stats.expertise == 10 and parsedExp.stats.exp == nil,
+				"AH-044e: ParseItemStats writes canonical 'expertise' key (not 'exp')")
+			local subExp = ArmoryEngine.GetRowSubstats({ stats = { expertise = 10, exp = 10 } })
+			check(subExp:find("1% Exp", 1, true) ~= nil and subExp:find("2% Exp", 1, true) == nil,
+				"AH-044e: GetRowSubstats never double-counts expertise + exp (got '" .. tostring(subExp) .. "')")
+
+			-- AH-044f: Suffix stat IDs [46,51,52,54,55,56], decimal %, comma green enchants, dodge/parry/block %, enchantStats sum, fallback AP/RAP, 2567 spi=22, cloak sub=5
+			local regSfx = ArmoryData.GetSuffixStats(10025, 14317, 60) -- of Regeneration (stat 46 -> hp5)
+			local fireResSfx = ArmoryData.GetSuffixStats(10025, 14345, 60) -- of Fire Resistance (stat 51 -> fireRes)
+			local arcResSfx = ArmoryData.GetSuffixStats(10025, 14344, 60) -- of Arcane Resistance (stat 56 -> arcaneRes)
+			check(type(regSfx) == "table" and (regSfx.hp5 or 0) > 0
+				and type(fireResSfx) == "table" and (fireResSfx.fireRes or 0) > 0
+				and type(arcResSfx) == "table" and (arcResSfx.arcaneRes or 0) > 0,
+				"AH-044f: STAT_ID_TO_KEY maps [46]=hp5 and [51,52,54,55,56]=*Res in GetSuffixStats")
+			local subAvoid = ArmoryEngine.GetRowSubstats({ stats = { dodge = 12, parry = 15, block = 10, hp5 = 4, fireRes = 15 } })
+			check(subAvoid:find("1% Dodge", 1, true) ~= nil
+				and subAvoid:find("1% Parry", 1, true) ~= nil
+				and subAvoid:find("2% Block", 1, true) ~= nil
+				and subAvoid:find("+4 HP5", 1, true) ~= nil
+				and subAvoid:find("+15 Fire Res", 1, true) ~= nil,
+				"AH-044f: formatSubstats formats dodge/parry/block as % and prints hp5/Res (got '" .. tostring(subAvoid) .. "')")
+
+			-- Decimal % in tooltip parsing + comma-separated green enchant lines
+			local prevScanTip44 = _G.MerchantMasterArmoryScanTooltip
+			local prevTipLines44 = {}
+			for li = 1, 6 do
+				prevTipLines44[li] = _G["MerchantMasterArmoryScanTooltipTextLeft" .. tostring(li)]
+			end
+			local decLines = {
+				{ text = "Test Forever Ring", r = 0.0, g = 0.44, b = 0.87 },
+				{ text = "Equip: Improves your chance to get a critical strike with spells by 1.5%.", r = 0.0, g = 1.0, b = 0.0 },
+				{ text = "Healing Spells +16, Damage Spells +6", r = 0.0, g = 1.0, b = 0.0 },
+			}
+			_G.MerchantMasterArmoryScanTooltip = {
+				GetName = function() return "MerchantMasterArmoryScanTooltip" end,
+				SetOwner = function() end,
+				ClearLines = function() end,
+				SetHyperlink = function() end,
+				SetInventoryItem = function() end,
+				NumLines = function() return #decLines end,
+			}
+			for li, ldef in ipairs(decLines) do
+				_G["MerchantMasterArmoryScanTooltipTextLeft" .. tostring(li)] = {
+					GetText = function() return ldef.text end,
+					GetTextColor = function() return ldef.r, ldef.g, ldef.b end,
+				}
+			end
+			local decParsed = ArmoryEngine.ParseItemStats("item:994499:0:0:0:0:0:0:0:60", 994499, 0, 60, true)
+			check(decParsed and decParsed.stats and math.abs((decParsed.stats.crit or 0) - 21) < 1e-4,
+				"AH-044f: parseTooltipLine captures decimal % (1.5% crit * 14 = 21, got " .. tostring(decParsed and decParsed.stats and decParsed.stats.crit) .. ")")
+
+			-- Comma-separated green enchant line in scanInventoryEnchantTooltip via ReadEquippedGear
+			local prevGIL44 = _G.GetInventoryItemLink
+			_G.GetInventoryItemLink = function(u, slot)
+				if u == "player" and slot == 9 then return "|cff1eff00|Hitem:14087:88999:0:0:0:0:0:0:60|h[Beaded Cuffs]|h|r" end
+				return nil
+			end
+			local eqComma = ArmoryEngine.ReadEquippedGear("all_sp", "PRIEST")
+			_G.GetInventoryItemLink = prevGIL44
+			_G.MerchantMasterArmoryScanTooltip = prevScanTip44
+			for li = 1, 6 do
+				_G["MerchantMasterArmoryScanTooltipTextLeft" .. tostring(li)] = prevTipLines44[li]
+			end
+			check(eqComma and eqComma.slots[9] and eqComma.slots[9].enchantStats
+				and eqComma.slots[9].enchantStats.sp == 6 and eqComma.slots[9].enchantStats.heal == 16,
+				"AH-044f: scanInventoryEnchantTooltip splits comma-separated green enchants (sp=6, heal=16)")
+
+			-- sumEquippedGearStats includes slot.enchantStats + fallback AP/RAP includes gear.ap & class str/agi multipliers
+			local prevUStat, prevUAP, prevURAP, prevUCls = _G.UnitStat, _G.UnitAttackPower, _G.UnitRangedAttackPower, _G.UnitClass
+			_G.UnitStat = nil; _G.UnitAttackPower = nil; _G.UnitRangedAttackPower = nil
+			_G.UnitClass = function() return "Hunter", "HUNTER", 3 end
+			local fbEq44 = {
+				classFile = "HUNTER",
+				slots = {
+					[1] = { itemID = 10025, stats = { ap = 30, agi = 10, str = 6 }, enchantStats = { ap = 12, agi = 5 } },
+				},
+			}
+			local fbHunt = ArmoryEngine.ReadCharacterStats("ranged", fbEq44)
+			_G.UnitClass = function() return "Warrior", "WARRIOR", 1 end
+			fbEq44.classFile = "WARRIOR"
+			local fbWar = ArmoryEngine.ReadCharacterStats("melee", fbEq44)
+			_G.UnitStat, _G.UnitAttackPower, _G.UnitRangedAttackPower, _G.UnitClass = prevUStat, prevUAP, prevURAP, prevUCls
+			-- hasLive=true (health/power APIs present) -> base=0; str=6, agi=10+5=15, gear.ap=30+12=42
+			-- Hunter: melee AP = 42 + 6*1 + 15*1 = 63; RAP = 42 + 0 + 15*2 = 72
+			-- Warrior: melee AP = 42 + 6*2 + 15*0 = 54
+			check(fbHunt and fbHunt.attributes.agi.total == 15
+				and fbHunt.combat.attackPower == 63 and fbHunt.combat.rangedAttackPower == 72
+				and fbWar and fbWar.combat.attackPower == 54,
+				string.format("AH-044f: Fallback stats sum enchantStats + Hunter AP=63/RAP=72 & Warrior AP=54 (got agi=%s hAP=%s hRAP=%s wAP=%s)",
+					tostring(fbHunt and fbHunt.attributes.agi.total),
+					tostring(fbHunt and fbHunt.combat.attackPower),
+					tostring(fbHunt and fbHunt.combat.rangedAttackPower),
+					tostring(fbWar and fbWar.combat.attackPower)))
+
+			-- FALLBACK_ENCHANTS[2567] spi=22 & cloak sub==5 allows all 19 cloak enchants
+			local origGetEnch44 = ArmoryData.GetEnchantByID
+			ArmoryData.GetEnchantByID = function() return nil end
+			local prevGIL2567 = _G.GetInventoryItemLink
+			_G.GetInventoryItemLink = function(u, slot)
+				if u == "player" and slot == 16 then return "|cff0070dd|Hitem:15109:2567:0:0:0:0:0:0:60|h[Staff of Soran'ruk]|h|r" end
+				return nil
+			end
+			local eq2567 = ArmoryEngine.ReadEquippedGear("all_sp", "PRIEST")
+			ArmoryData.GetEnchantByID = origGetEnch44
+			_G.GetInventoryItemLink = prevGIL2567
+			check(eq2567 and eq2567.slots[16] and eq2567.slots[16].enchantStats and eq2567.slots[16].enchantStats.spi == 22,
+				"AH-044f: FALLBACK_ENCHANTS[2567] sets spi=22 (got " .. tostring(eq2567 and eq2567.slots[16] and eq2567.slots[16].enchantStats and eq2567.slots[16].enchantStats.spi) .. ")")
+
+			local cloakSub5 = ArmoryData.GetEnchantsForSlot("INVTYPE_CLOAK", 4, 5)
+			local cloakSub1 = ArmoryData.GetEnchantsForSlot("INVTYPE_CLOAK", 4, 1)
+			check(#cloakSub5 == #cloakSub1 and #cloakSub5 >= 17,
+				string.format("AH-044f: Cloak sub==5 matches all %d cloak enchants (sub==1 has %d)", #cloakSub5, #cloakSub1))
+		end
 	end
 
 	_G.time = prevW1Time

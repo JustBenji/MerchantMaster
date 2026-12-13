@@ -1854,6 +1854,214 @@ do
 	if ns.MP and origInvMP then ns.MP.InvalidateSolveCache = origInvMP end
 end
 
+-- 19. Phase 3 regressions: AH-038-DE (dynamic AH cut, cross-economy DE pricing, memo rev/invalidation)
+--     and AH-045 (partial-price minNetCopper=0, secret aura skip, localized itemSpellName, auraOnly/live-API DB guard, broken ternary fix)
+do
+	local origDynCut = ns.GetDynamicAHCut
+	local origCanPrice = ns.GetCanonicalItemPrice
+	local origMktPrice = ns.GetItemMarketPrice
+	local origFbPrice = ns.GetFallbackMarketPrice
+	local origCUA = _G.C_UnitAuras
+	local origUB = _G.UnitBuff
+	local origUA = _G.UnitAura
+	local origSecVal = _G.issecretvalue
+	local origSecTbl = _G.issecrettable
+	local origCItemGIS = _G.C_Item and _G.C_Item.GetItemSpell
+	local origDHAS = MerchantMasterDB.disenchantHelperAS
+	local origDCAS = MerchantMasterDB.disenchantCrafterArcaneSalvager
+
+	-- 19a (AH-038-DE): Dynamic AH cut (Faction 5% vs Neutral 15% vs explicit override) + cross-economy isolation + memo revision
+	ns.ClearDECache()
+	MerchantMasterDB.deObservations = nil
+	local econMatPrices = {
+		["Normal:Horde"]   = { [10940] = 1000, [10938] = 2000 },
+		["Normal:Neutral"] = { [10940] = 3000, [10938] = 6000 },
+	}
+	ns.GetCanonicalItemPrice = function(id, econOv)
+		local ek = econOv or "Normal:Horde"
+		local p = econMatPrices[ek] and econMatPrices[ek][id]
+		if p then return { price = p, source = "Test-" .. ek } end
+		return { price = nil, source = nil }
+	end
+	ns.GetFallbackMarketPrice = function(id, econOv)
+		if econOv then
+			local p = econMatPrices[econOv] and econMatPrices[econOv][id]
+			if p then return p, "FB-" .. econOv end
+			return nil, nil
+		end
+		return origFbPrice(id)
+	end
+	-- 90001: Uncommon ilvl 12 armor -> 80% 1-2 Strange Dust (avg 1.2) + 20% 1-2 Lesser Magic Essence (avg 0.3)
+	-- Horde gross = 1.2*1000 + 0.3*2000 = 1800 -> 5% cut = 1710
+	-- Neutral gross = 1.2*3000 + 0.3*6000 = 5400 -> 15% cut = 4590
+	local bdHorde = ns.GetItemDEBreakdown(90001, nil, true, nil, "Normal:Horde")
+	local bdNeutral = ns.GetItemDEBreakdown(90001, nil, true, nil, "Normal:Neutral")
+	local bdCustomCut = ns.GetItemDEBreakdown(90001, nil, true, nil, "Normal:Horde", 0.20)
+	check(bdHorde and bdHorde.grossCopper == 1800 and bdHorde.netCopper == 1710 and math.abs((bdHorde.ahCutRate or 0) - 0.05) < 1e-6,
+		string.format("AH-038-DE: Horde DE breakdown uses 5%% cut (gross=%s, net=%s, cut=%s)",
+			tostring(bdHorde and bdHorde.grossCopper), tostring(bdHorde and bdHorde.netCopper), tostring(bdHorde and bdHorde.ahCutRate)))
+	check(bdNeutral and bdNeutral.grossCopper == 5400 and bdNeutral.netCopper == 4590 and math.abs((bdNeutral.ahCutRate or 0) - 0.15) < 1e-6,
+		string.format("AH-038-DE: Neutral DE breakdown uses Neutral prices + 15%% cut (gross=%s, net=%s, cut=%s)",
+			tostring(bdNeutral and bdNeutral.grossCopper), tostring(bdNeutral and bdNeutral.netCopper), tostring(bdNeutral and bdNeutral.ahCutRate)))
+	check(bdCustomCut and bdCustomCut.netCopper == 1440 and math.abs((bdCustomCut.ahCutRate or 0) - 0.20) < 1e-6,
+		"AH-038-DE: Explicit ahCutOverride=0.20 yields 80% netCopper (1440)")
+
+	local fastHorde = ns.GetFastDEExpectedValue(4, 2, 12, false, true, "Normal:Horde")
+	local fastNeutral = ns.GetFastDEExpectedValue(4, 2, 12, false, true, "Normal:Neutral")
+	local fastCustom = ns.GetFastDEExpectedValue(4, 2, 12, false, true, "Normal:Horde", 0.20)
+	check(fastHorde == 1710 and fastNeutral == 4590 and fastCustom == 1440,
+		string.format("AH-038-DE: GetFastDEExpectedValue isolates econ & dynamic cut (H=%s N=%s C=%s)",
+			tostring(fastHorde), tostring(fastNeutral), tostring(fastCustom)))
+
+	-- GetItemDEValue forwards econOverride & ahCutOverride
+	local valNeut, grossNeut = ns.GetItemDEValue(90001, nil, true, nil, "Normal:Neutral")
+	check(valNeut == 4590 and grossNeut == 5400, "AH-038-DE: GetItemDEValue forwards econOverride & dynamic cut")
+
+	-- GetDEMaterialPriceCoverage respects econOverride
+	local covNeut = ns.GetDEMaterialPriceCoverage("Normal:Neutral")
+	check(covNeut and covNeut.priced == 2 and covNeut.missing == (covNeut.total - 2),
+		"AH-038-DE: GetDEMaterialPriceCoverage(econOverride) counts strictly Neutral priced mats (got " .. tostring(covNeut and covNeut.priced) .. ")")
+
+	-- InvalidateDEItem(matID) clears BOTH deBreakdownMemo and deFastValMemo
+	econMatPrices["Normal:Neutral"][10940] = 4000
+	-- Without invalidation, memo stays warm; calling InvalidateDEItem(10940) must clear fastValMemo too
+	ns.InvalidateDEItem(10940)
+	local fastNeutralAfter = ns.GetFastDEExpectedValue(4, 2, 12, false, true, "Normal:Neutral")
+	-- 1.2*4000 + 0.3*6000 = 6600 * 0.85 = 5610
+	check(fastNeutralAfter == 5610,
+		"AH-038-DE: InvalidateDEItem(DE_MAT_INFO) clears deFastValMemo (expected 5610, got " .. tostring(fastNeutralAfter) .. ")")
+
+	-- GetPriceDataRevision bump invalidates memos automatically without ClearDECache
+	econMatPrices["Normal:Neutral"][10940] = 5000
+	ns.InvalidateItemPrices({ 10940 })
+	local bdAfterRev = ns.GetItemDEBreakdown(90001, nil, true, nil, "Normal:Neutral")
+	local fastAfterRev = ns.GetFastDEExpectedValue(4, 2, 12, false, true, "Normal:Neutral")
+	-- 1.2*5000 + 0.3*6000 = 7800 * 0.85 = 6630
+	check(bdAfterRev and bdAfterRev.netCopper == 6630 and fastAfterRev == 6630,
+		"AH-038-DE: GetPriceDataRevision bump auto-invalidates deBreakdownMemo & deFastValMemo (got " .. tostring(fastAfterRev) .. ")")
+
+	-- 19b (AH-045a): Partial-price item sets minGrossCopper=0 and minNetCopper=0 (never > netCopper)
+	ns.GetCanonicalItemPrice = origCanPrice
+	ns.GetFallbackMarketPrice = origFbPrice
+	local saved10938 = matPrices[10938]
+	local saved10940 = matPrices[10940]
+	matPrices[10940] = 1000
+	matPrices[10938] = false -- unpriced
+	ns.InvalidatePriceCache()
+	local bdPartial = ns.GetItemDEBreakdown(90001, nil, true)
+	check(bdPartial and bdPartial.missingPriceCount == 1
+		and bdPartial.minGrossCopper == 0 and bdPartial.minNetCopper == 0
+		and bdPartial.minNetCopper <= bdPartial.netCopper,
+		string.format("AH-045: Partial-price item forces minRollGross=0 (minNet=%s, net=%s, missing=%s)",
+			tostring(bdPartial and bdPartial.minNetCopper), tostring(bdPartial and bdPartial.netCopper),
+			tostring(bdPartial and bdPartial.missingPriceCount)))
+	matPrices[10938] = saved10938
+	matPrices[10940] = saved10940
+	ns.InvalidatePriceCache()
+
+	-- 19c (AH-045b): IsArcaneSalvagerActive skips secret auras, checks localized itemSpellName, and guards DB fallback
+	local SECRET_AURA_OBJ = {}
+	local SECRET_NAME = "__secret_aura_name__"
+	_G.issecrettable = function(t) return t == SECRET_AURA_OBJ end
+	_G.issecretvalue = function(v) return v == SECRET_NAME end
+	_G.UnitBuff = nil
+	_G.UnitAura = nil
+	MerchantMasterDB.disenchantHelperAS = false
+	MerchantMasterDB.disenchantCrafterArcaneSalvager = false
+	_G.C_UnitAuras = {
+		GetBuffDataByIndex = function(_, idx)
+			if idx == 1 then return SECRET_AURA_OBJ end
+			if idx == 2 then return { name = "Arcane Intellect", spellId = 1459 } end
+			if idx == 3 then return { name = "Boosted Disenchanting", spellId = 999986 } end
+			return nil
+		end,
+	}
+	check(ns.IsArcaneSalvagerActive(nil) == true,
+		"AH-045: IsArcaneSalvagerActive skips secret aura at slot 1 and finds Arcane Salvager at slot 3 (C_UnitAuras)")
+
+	_G.C_UnitAuras = nil
+	_G.UnitBuff = function(_, idx)
+		if idx == 1 then return SECRET_NAME, nil, nil, nil, nil, nil, nil, nil, nil, 12345 end
+		if idx == 2 then return "Arcane Salvager", nil, nil, nil, nil, nil, nil, nil, nil, 999985 end
+		return nil
+	end
+	check(ns.IsArcaneSalvagerActive(nil) == true,
+		"AH-045: IsArcaneSalvagerActive skips secret aura name at slot 1 and finds Arcane Salvager at slot 2 (UnitBuff)")
+
+	-- Localized itemSpellName matched via GetAuraDataBySpellName
+	_G.UnitBuff = nil
+	_G.C_Item.GetItemSpell = function(id)
+		if id == ns.DE_ARCANE_SALVAGER_ITEM_ID then return "Recyclage arcanique", 777777 end
+		return nil
+	end
+	ns.ClearDECache()
+	_G.C_UnitAuras = {
+		GetAuraDataBySpellName = function(_, name)
+			if name == "Recyclage arcanique" then return { name = "Recyclage arcanique", spellId = 777777 } end
+			return nil
+		end,
+	}
+	check(ns.IsArcaneSalvagerActive(nil) == true,
+		"AH-045: IsArcaneSalvagerActive checks localized itemSpellName in GetAuraDataBySpellName")
+
+	-- Live aura APIs confirm 0 matching buffs -> MUST return false even if DB toggles are true
+	MerchantMasterDB.disenchantHelperAS = true
+	MerchantMasterDB.disenchantCrafterArcaneSalvager = true
+	_G.C_UnitAuras = {
+		GetBuffDataByIndex = function(_, idx)
+			if idx == 1 then return { name = "Arcane Intellect", spellId = 1459 } end
+			return nil
+		end,
+	}
+	check(ns.IsArcaneSalvagerActive(nil) == false,
+		"AH-045: IsArcaneSalvagerActive returns false when live aura APIs confirm 0 AS buffs despite DB toggles")
+
+	-- auraOnly=true skips DB fallback even when aura APIs are nil; auraOnly=nil preserves DB fallback when APIs are nil
+	_G.C_UnitAuras = nil
+	check(ns.IsArcaneSalvagerActive(nil, true) == false,
+		"AH-045: IsArcaneSalvagerActive(nil, true) skips DB fallback when aura APIs are nil")
+	check(ns.IsArcaneSalvagerActive(nil) == true,
+		"AH-045: IsArcaneSalvagerActive(nil) preserves DB fallback when aura APIs are nil")
+
+	-- 19d (AH-045d): Broken ternary fix -- explicit false in salvagerEligibleByMat prevents dividing fixed 2x drops by 1.20
+	MerchantMasterDB.deObservations = nil
+	ns.ClearDECache()
+	stubItems[90099] = { "Synthetic Fixed 2x Helm", nil, 3, 58, 53, "Armor", "Plate", 1, "INVTYPE_HEAD", 1, 500, 4, 4 }
+	local origGetProf = ns.GetItemDEProfile
+	ns.GetItemDEProfile = function(id, lnk, hm)
+		if id == 90099 then
+			return {
+				{ matID = 14344, matRate = 1.0, minAmount = 2, maxAmount = 2, amountOfMats = 2.0 },
+			}, nil, { classID = 4, quality = 3, ilvl = 58 }, false, nil
+		end
+		return origGetProf(id, lnk, hm)
+	end
+	for _ = 1, 3 do
+		ns.RecordDEObservation(90099, { [14344] = 2 }, { arcaneSalvager = true, source = "helper" })
+	end
+	local obs90099 = ns.GetDEObservationStats(90099, nil, nil, { classID = 4, quality = 3, ilvl = 58 })
+	ns.GetItemDEProfile = origGetProf
+	stubItems[90099] = nil
+	check(obs90099 and obs90099.mats[14344] and math.abs((obs90099.mats[14344].avgQty or 0) - 2.0) < 1e-6,
+		"AH-045: Fixed 2-2 outcome (salvagerEligibleByMat[matID]==false) is not divided by 1.20 under AS (got "
+		.. tostring(obs90099 and obs90099.mats[14344] and obs90099.mats[14344].avgQty) .. ")")
+
+	ns.GetDynamicAHCut = origDynCut
+	ns.GetCanonicalItemPrice = origCanPrice
+	ns.GetItemMarketPrice = origMktPrice
+	ns.GetFallbackMarketPrice = origFbPrice
+	_G.C_UnitAuras = origCUA
+	_G.UnitBuff = origUB
+	_G.UnitAura = origUA
+	_G.issecretvalue = origSecVal
+	_G.issecrettable = origSecTbl
+	if _G.C_Item then _G.C_Item.GetItemSpell = origCItemGIS end
+	MerchantMasterDB.disenchantHelperAS = origDHAS
+	MerchantMasterDB.disenchantCrafterArcaneSalvager = origDCAS
+	MerchantMasterDB.deObservations = nil
+	ns.ClearDECache()
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

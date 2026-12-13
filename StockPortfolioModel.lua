@@ -118,27 +118,108 @@ function H.fmtDate(fmt, ts)
 end
 
 function H.resolveEcon(econOverride)
-    if not H.isSecret(econOverride) and type(econOverride) == "string" and econOverride ~= "" then
+    if not H.isSecret(econOverride) and type(econOverride) == "string" and econOverride ~= "" and econOverride ~= "auto" then
         return econOverride
+    end
+    if type(ns.ResolveEconKey) == "function" then
+        local ok, ek = pcall(ns.ResolveEconKey, econOverride)
+        if ok and not H.isSecret(ek) and type(ek) == "string" and ek ~= "" and ek ~= "auto" then
+            return ek
+        end
+    end
+    if type(ns.CurrentEconomyInfo) == "function" then
+        local ok, info = pcall(ns.CurrentEconomyInfo)
+        if ok and type(info) == "table" and not H.isSecret(info) then
+            local eff = info.effectiveKey
+            if not H.isSecret(eff) and type(eff) == "string" and eff ~= "" and eff ~= "auto" then
+                return eff
+            end
+        end
     end
     if type(ns.DetectActiveEconomy) == "function" then
         local ok, e = pcall(ns.DetectActiveEconomy)
-        if ok and not H.isSecret(e) and type(e) == "string" and e ~= "" then
+        if ok and not H.isSecret(e) and type(e) == "string" and e ~= "" and e ~= "auto" then
             return e
         end
     end
     local Store = ns.Analytics and ns.Analytics.Store
     if Store and type(Store.CurrentCharAndEcon) == "function" then
         local ok, _, e = pcall(Store.CurrentCharAndEcon)
-        if ok and not H.isSecret(e) and type(e) == "string" and e ~= "" then
+        if ok and not H.isSecret(e) and type(e) == "string" and e ~= "" and e ~= "auto" then
             return e
         end
     end
     local db = _G.MerchantMasterDB
-    if type(db) == "table" and not H.isSecret(db.activeEconomy) and type(db.activeEconomy) == "string" and db.activeEconomy ~= "" then
+    if type(db) == "table" and not H.isSecret(db.activeEconomy) and type(db.activeEconomy) == "string" and db.activeEconomy ~= "" and db.activeEconomy ~= "auto" then
         return db.activeEconomy
     end
     return "Normal-Horde"
+end
+
+function H.getSelectedPriceEcon()
+    if type(ns.CurrentEconomyInfo) == "function" then
+        local ok, info = pcall(ns.CurrentEconomyInfo)
+        if ok and type(info) == "table" and not H.isSecret(info) then
+            local eff = info.effectiveKey
+            if not H.isSecret(eff) and type(eff) == "string" and eff ~= "" and eff ~= "auto" then
+                return eff
+            end
+        end
+    end
+    return H.resolveEcon(nil)
+end
+
+function H.isNeutralEcon(econKey)
+    if H.isSecret(econKey) or type(econKey) ~= "string" or econKey == "" then
+        return false
+    end
+    local low = strlower(econKey)
+    return low == "neutral" or low:sub(-8) == ":neutral" or low:sub(-8) == "-neutral"
+end
+
+function H.getAHCut(econKey)
+    local econ = (not H.isSecret(econKey) and type(econKey) == "string" and econKey ~= "" and econKey ~= "auto")
+        and econKey or nil
+    if econ and H.isNeutralEcon(econ) then
+        return 0.15
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local ok, cut = pcall(ns.GetDynamicAHCut, econ)
+        local n = ok and H.safeNum(cut, nil) or nil
+        if n and n > 0 and n < 0.99 then
+            return n
+        end
+    end
+    local resolved = econ or H.resolveEcon(nil)
+    if H.isNeutralEcon(resolved) then
+        return 0.15
+    end
+    return M.AH_FEE_RATE
+end
+
+M.GetAHCutRate = H.getAHCut
+
+function H.resolveStripHour(tNow, strip)
+    if ns.Pricing and type(ns.Pricing.ResolveDowHour) == "function" then
+        local okH, _, hr = pcall(ns.Pricing.ResolveDowHour, tNow, strip)
+        local nh = okH and H.safeNum(hr, nil) or nil
+        if nh ~= nil then
+            return floor(nh) % 24
+        end
+    end
+    return H.safeNum(H.fmtDate("%H", tNow), 0)
+end
+
+function H.localDayKey(Store, ts)
+    if Store and type(Store.DayKey) == "function" then
+        local ok, dk = pcall(Store.DayKey, ts)
+        if ok and not H.isSecret(dk) and type(dk) == "string" and dk ~= "" then
+            return dk
+        end
+    end
+    local loc = H.fmtDate("%Y-%m-%d", ts)
+    if loc ~= "" then return loc end
+    return H.fmtDate("!%Y-%m-%d", ts)
 end
 
 function H.getEvalBank(econ)
@@ -399,7 +480,15 @@ function M.ParseCopperInput(raw)
     local s = H.trim(raw)
     if s == "" then return nil end
     if s:find("%-", 1, true) then return nil end
-    local low = string.lower(s):gsub(",", ".")
+    local low = string.lower(s)
+    -- Strip thousands separators (e.g. 1,500g or 1,000,000g) before decimal comma normalization
+    while true do
+        local next1, n1 = low:gsub("(%d),(%d%d%d)([^%d])", "%1%2%3")
+        local next2, n2 = next1:gsub("(%d),(%d%d%d)$", "%1%2")
+        low = next2
+        if n1 == 0 and n2 == 0 then break end
+    end
+    low = low:gsub(",", ".")
     if low:find("[gsc]") then
         local _, gCount = low:gsub("g", "")
         local _, sCount = low:gsub("s", "")
@@ -437,11 +526,13 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Core Financial Math: GAK, 5% AH Fee Break-Even & Unrealized P/L
 ---------------------------------------------------------------------------------------------------
-function M.ComputeBreakEven(gak, applyAHCut)
+function M.ComputeBreakEven(gak, applyAHCut, econKey)
     local clean = H.posNum(gak)
     if not clean then return nil end
     if applyAHCut ~= false then
-        return max(1, ceil(clean / M.NET_MULTIPLIER))
+        local cutRate = H.getAHCut(econKey)
+        local mult = 1.0 - cutRate
+        return max(1, ceil(clean / mult))
     end
     return max(1, floor(clean + 0.5))
 end
@@ -459,10 +550,14 @@ function M.ResolveGAK(itemID, econKey, trackedEntry, itemStatsCache)
 
     local Store = ns.Analytics and ns.Analytics.Store
     if Store and type(Store.Basis) == "function" then
-        local ok, bQty, basis = pcall(Store.Basis, econKey, id)
+        local ok, bQty, basis, bSrc = pcall(Store.Basis, econKey, id)
         local qtyPos = ok and H.posNum(bQty) or nil
-        local bInt = (qtyPos and H.posInt(basis)) or nil
-        if bInt then
+        local bInt = (qtyPos and H.nonNegInt(basis)) or nil
+        if bInt ~= nil then
+            if bInt == 0 then
+                local srcLabel = (not H.isSecret(bSrc) and type(bSrc) == "string" and bSrc ~= "") and bSrc or "loot"
+                return 0, srcLabel
+            end
             return bInt, "ledger"
         end
     end
@@ -496,11 +591,11 @@ function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride, skipTrend)
             end
         end
     end
-    local activeEcon = nil
+    local selectedEcon = nil
     if not unitAH and not markedAbsent then
-        activeEcon = H.resolveEcon(nil)
-        if (econKey == nil or activeEcon == nil or econKey == activeEcon) and type(ns.GetItemMarketPrice) == "function" then
-            local ok, p = pcall(ns.GetItemMarketPrice, id)
+        selectedEcon = H.getSelectedPriceEcon()
+        if (econKey == nil or selectedEcon == nil or econKey == selectedEcon) and type(ns.GetItemMarketPrice) == "function" then
+            local ok, p = pcall(ns.GetItemMarketPrice, id, econKey)
             local np = ok and H.posInt(p) or nil
             if np then unitAH = np end
         end
@@ -511,8 +606,8 @@ function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride, skipTrend)
         if nl then unitAH = nl end
     end
     if not unitAH and not markedAbsent and type(ns.GetEffectivePrice) == "function" then
-        if activeEcon == nil then activeEcon = H.resolveEcon(nil) end
-        if econKey == nil or activeEcon == nil or econKey == activeEcon then
+        if selectedEcon == nil then selectedEcon = H.getSelectedPriceEcon() end
+        if econKey == nil or selectedEcon == nil or econKey == selectedEcon then
             local ok, p = pcall(ns.GetEffectivePrice, id)
             local np = ok and H.posInt(p) or nil
             if np then unitAH = np end
@@ -544,7 +639,7 @@ function M.ResolvePriceAndTrend24h(itemID, econKey, nowOverride, skipTrend)
     if not startUnit24h and unitAH and ns.Pricing and type(ns.Pricing.GetItemHeatStrip24h) == "function" then
         local ok, strip = pcall(ns.Pricing.GetItemHeatStrip24h, id, econKey)
         if ok and type(strip) == "table" and not H.isSecret(strip) and type(strip.hourly) == "table" then
-            local curH = H.safeNum(H.fmtDate("%H", tNow), 0)
+            local curH = H.resolveStripHour(tNow, strip)
             local earliestP, posCount = nil, 0
             for offset = 1, 24 do
                 local h = (curH + offset) % 24
@@ -607,13 +702,19 @@ function M.ComputePositionMetrics(args)
     end
     local startUnit24h = H.posNum(args.startUnit24h)
     local applyAHCut = (args.applyAHCut ~= false)
-    local mult = applyAHCut and M.NET_MULTIPLIER or 1.0
+    local cutRate = H.safeNum(args.ahCutRate, nil)
+    if not (cutRate and cutRate > 0 and cutRate < 0.99) then
+        cutRate = H.getAHCut(args.econKey)
+    end
+    local mult = applyAHCut and (1.0 - cutRate) or 1.0
 
     local hasPrice = (ahUnit ~= nil and ahUnit > 0)
     local grossValue = (qty > 0 and hasPrice) and floor(qty * ahUnit + 0.5) or 0
     local netValue = (qty > 0 and hasPrice) and floor(qty * ahUnit * mult + 0.5) or 0
     local ahFeeTotal = max(0, grossValue - netValue)
-    local breakEvenAH = M.ComputeBreakEven(gak, applyAHCut)
+    local breakEvenAH = (gak ~= nil and gak > 0)
+        and (applyAHCut and max(1, ceil(gak / (1.0 - cutRate))) or max(1, floor(gak + 0.5)))
+        or nil
     local investedCost = (qty > 0 and gak ~= nil) and floor(qty * gak + 0.5) or nil
 
     local totalPL, totalPLPct = nil, nil
@@ -651,6 +752,7 @@ function M.ComputePositionMetrics(args)
         dayDeltaPct = dayDeltaPct,
         isOpen = (qty > 0),
         applyAHCut = applyAHCut,
+        ahCutRate = cutRate,
     }
 end
 
@@ -784,14 +886,15 @@ local function collectItemPriceHistory(itemID, econKey, curUnit, curDay, tNow)
         end
     end
 
-    -- 4. External Sync 7d History fallback (fill only missing days)
+    -- 4. External Sync 7d History fallback (fill only missing prior days)
     if ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
         local okH, h7 = pcall(ns.Pricing.GetItemSnapshotHist7d, itemID, econKey)
         if okH and type(h7) == "table" and type(h7.prices) == "table" then
             for d, p in pairs(h7.prices) do
                 local di = H.safeNum(d)
-                if di and byDay[floor(di)] == nil then
-                    noteDay(floor(di), p, floor(di) * 86400)
+                local dFloor = di and floor(di) or nil
+                if dFloor and dFloor < curDay and byDay[dFloor] == nil then
+                    noteDay(dFloor, p, dFloor * 86400)
                 end
             end
         end
@@ -814,7 +917,7 @@ local function collectItemPriceHistory(itemID, econKey, curUnit, curDay, tNow)
     if ns.Pricing and type(ns.Pricing.GetItemHeatStrip24h) == "function" then
         local okS, strip = pcall(ns.Pricing.GetItemHeatStrip24h, itemID, econKey)
         if okS and type(strip) == "table" and not H.isSecret(strip) and type(strip.hourly) == "table" then
-            local nowLocalH = H.safeNum(H.fmtDate("%H", tNow), 0)
+            local nowLocalH = H.resolveStripHour(tNow, strip)
             for offset = 0, 23 do
                 local targetAbs = curHourAbs - offset
                 if byHour[targetAbs] == nil then
@@ -882,14 +985,11 @@ local function dayKeyToAbsDay(dayStr)
     return era * 146097 + doe - 719468
 end
 
-local QTY_PLUS_TYPES = {
+local QTY_BUY_TYPES = {
     AH_BUY = true, TRADE_BUY = true, VENDOR_BUY = true, COD_BUY = true, VENDOR_BUYBACK = true,
-    CRAFT = true, DISENCHANT = true, DISENCHANT_RECEIVE = true, LOOT = true, GATHER = true,
-    MAIL_IN = true, QUEST = true, BUY = true,
 }
-local QTY_MINUS_TYPES = {
+local QTY_SELL_TYPES = {
     AH_SELL = true, TRADE_SELL = true, VENDOR_SELL = true, COD_SELL = true,
-    DESTROY = true, DISENCHANT_BROKEN = true, MAIL_OUT = true, SELL = true,
 }
 
 local function formatBucketLabel(ts, isHourly, count, step)
@@ -941,14 +1041,17 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
 
     local Store = ns.Analytics and ns.Analytics.Store
     local iterFn = (Store and type(Store.IterDays) == "function") and Store.IterDays or nil
+    local rootLoot = (Store and type(Store.db) == "table" and type(Store.db.loot) == "table") and Store.db.loot or nil
+    local archiveDay = (Store and Store.ARCHIVE_DAY) or "_archive"
     local startTs = isHourly and (firstIdx * 3600) or (firstIdx * 86400)
     local endTs = tNow
-    local fromDayStr = H.fmtDate("!%Y-%m-%d", startTs - 86400)
-    local toDayStr = (Store and Store.DayKey and Store.DayKey(endTs + 86400)) or H.fmtDate("!%Y-%m-%d", endTs + 86400)
+    local fromDayStr = H.localDayKey(Store, startTs - 86400)
+    local toDayStr = H.localDayKey(Store, endTs + 86400)
+    local todayLocalKey = H.localDayKey(Store, endTs)
     local canCache = false
     local econBucket, subKey = nil, nil
-    if iterFn and #idList > 0 then
-        if Store.version ~= nil or Store.accountingVersion ~= nil then
+    if (iterFn or rootLoot) and #idList > 0 then
+        if Store and (Store.version ~= nil or Store.accountingVersion ~= nil) then
             canCache = true
             local daysCount, daysLenSum = 0, 0
             local dbDays = (type(Store.db) == "table" and type(Store.db.days) == "table") and Store.db.days or nil
@@ -966,13 +1069,28 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
                     end
                 end
             end
+            local lootSum = 0
+            if rootLoot then
+                for day, byChar in pairs(rootLoot) do
+                    if type(day) == "string" and day ~= archiveDay and day >= fromDayStr and day <= toDayStr and type(byChar) == "table" then
+                        for _, counters in pairs(byChar) do
+                            if type(counters) == "table" then
+                                for _, q in pairs(counters) do
+                                    local nq = H.posNum(q)
+                                    if nq then lootSum = lootSum + nq end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
             local curHourAbs = floor(tNow / 3600)
             local storeVer = tostring(Store.version or "nil") .. ":" .. tostring(Store.accountingVersion or "nil") .. ":" .. tostring(curHourAbs)
             if #idList > 1 then tsort(idList) end
             local idStrs = {}
             for i = 1, #idList do idStrs[i] = tostring(idList[i]) end
             subKey = (isHourly and "H:" or "D:") .. tostring(firstIdx) .. ":" .. tostring(lastIdx)
-                .. ":" .. tostring(daysCount) .. ":" .. tostring(daysLenSum) .. ":" .. tconcat(idStrs, ",")
+                .. ":" .. tostring(daysCount) .. ":" .. tostring(daysLenSum) .. ":" .. tostring(lootSum) .. ":" .. tconcat(idStrs, ",")
             econBucket = M._qtyHistCache[econKey]
             if type(econBucket) ~= "table"
                 or econBucket.ver ~= storeVer
@@ -996,12 +1114,18 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
         for i = 1, #idList do
             deltaAt[idList[i]] = {}
         end
+        local function addDelta(targetID, signedQty, step)
+            local tid = H.posInt(targetID)
+            if tid and trackedMap[tid] ~= nil and signedQty and signedQty ~= 0 then
+                deltaAt[tid][step] = (deltaAt[tid][step] or 0) + signedQty
+            end
+        end
         if iterFn and #idList > 0 then
             pcall(iterFn, fromDayStr, toDayStr, function(_, rows)
                 for _, row in ipairs(rows or {}) do
                     if type(row) == "table" then
-                        local id = H.posInt(row.itemID)
-                        if id and trackedMap[id] ~= nil then
+                        local e = type(row.extra) == "table" and row.extra or {}
+                        if not (e.tsm ~= nil and e.tsm ~= false) then
                             local rowEcon = row.econ or (Store.DeriveEcon and row.char and Store.DeriveEcon(row.char))
                             if not rowEcon or rowEcon == econKey then
                                 local rt = H.posNum(row.time)
@@ -1009,16 +1133,78 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
                                     local bucket = isHourly and floor(rt / 3600) or floor(rt / 86400)
                                     local step = bucket - firstIdx + 1
                                     if step >= 1 and step <= count then
+                                        local typ = row.type
+                                        local id = H.posInt(row.itemID)
                                         local rQty = H.posNum(row.qty) or 0
-                                        if rQty > 0 then
-                                            local signed = 0
-                                            if QTY_PLUS_TYPES[row.type] then
-                                                signed = rQty
-                                            elseif QTY_MINUS_TYPES[row.type] then
-                                                signed = -rQty
+                                        if QTY_BUY_TYPES[typ] or (typ == "FAVOR_SPEND" and id and rQty > 0) then
+                                            if id and rQty > 0 then addDelta(id, rQty, step) end
+                                        elseif QTY_SELL_TYPES[typ] then
+                                            if id and rQty > 0 and e.serviceRole ~= "output_out" then
+                                                addDelta(id, -rQty, step)
                                             end
-                                            if signed ~= 0 then
-                                                deltaAt[id][step] = (deltaAt[id][step] or 0) + signed
+                                        elseif typ == "CRAFT" then
+                                            if id and rQty > 0 and e.serviceExpensed ~= true then
+                                                addDelta(id, rQty, step)
+                                            end
+                                            if type(e.reagents) == "table" then
+                                                for _, rg in ipairs(e.reagents) do
+                                                    if type(rg) == "table" then
+                                                        local rid = H.posInt(rg.itemID or rg[1])
+                                                        local rq = H.posNum(rg.qty or rg[2])
+                                                        if rid and rq then addDelta(rid, -rq, step) end
+                                                    end
+                                                end
+                                            elseif type(e.reagentInputs) == "string" and e.reagentInputs ~= "" then
+                                                for ridStr, rqStr in e.reagentInputs:gmatch("(%d+):([%d%.]+)") do
+                                                    local rid = H.posInt(ridStr)
+                                                    local rq = H.posNum(rqStr)
+                                                    if rid and rq then addDelta(rid, -rq, step) end
+                                                end
+                                            end
+                                        elseif typ == "DISENCHANT_RECEIVE" or typ == "LOOT" or typ == "GATHER" then
+                                            if id and rQty > 0 then addDelta(id, rQty, step) end
+                                        elseif typ == "DISENCHANT_BROKEN" then
+                                            if id and rQty > 0 then addDelta(id, -rQty, step) end
+                                        elseif typ == "DESTROY" then
+                                            if id and rQty > 0 then addDelta(id, -rQty, step) end
+                                            if type(e.outputs) == "string" and e.outputs ~= "" then
+                                                for oidStr, oqStr in e.outputs:gmatch("(%d+):([%d%.]+):%d+") do
+                                                    local oid = H.posInt(oidStr)
+                                                    local oq = H.posNum(oqStr)
+                                                    if oid and oq then addDelta(oid, oq, step) end
+                                                end
+                                            elseif type(e.outputs) == "table" then
+                                                for _, outRec in ipairs(e.outputs) do
+                                                    if type(outRec) == "table" then
+                                                        local oid = H.posInt(outRec.itemID or outRec[1])
+                                                        local oq = H.posNum(outRec.qty or outRec[2])
+                                                        if oid and oq then addDelta(oid, oq, step) end
+                                                    end
+                                                end
+                                            end
+                                        elseif typ == "WRIT_TURNIN" then
+                                            if id then addDelta(id, -max(1, rQty), step) end
+                                            local reqID = H.posInt(e.reqItemID)
+                                            local reqQty = H.posNum(e.reqQty)
+                                            if reqID and reqQty then addDelta(reqID, -reqQty, step) end
+                                        elseif typ == "CRATE_TURNIN" then
+                                            if id then addDelta(id, -max(1, rQty), step) end
+                                            if type(e.bundleInputs) == "string" and e.bundleInputs ~= "" then
+                                                for bidStr, bqStr in e.bundleInputs:gmatch("(%d+):([%d%.]+)") do
+                                                    local bid = H.posInt(bidStr)
+                                                    local bq = H.posNum(bqStr)
+                                                    if bid and bq then addDelta(bid, -bq, step) end
+                                                end
+                                            end
+                                        elseif typ == "POUCH_MONEY" then
+                                            if id then addDelta(id, -max(1, rQty), step) end
+                                        elseif typ == "MAIL_ITEM" then
+                                            if id and rQty > 0 and e.internal ~= true and e.isInternal ~= true and e.sameAccount ~= true then
+                                                if e.direction == "in" then
+                                                    addDelta(id, rQty, step)
+                                                elseif e.direction == "out" and e.serviceRole ~= "output_out" then
+                                                    addDelta(id, -rQty, step)
+                                                end
                                             end
                                         end
                                     end
@@ -1028,13 +1214,40 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
                     end
                 end
             end)
-            if canCache and econBucket and subKey then
-                econBucket.entries[subKey] = deltaAt
-                econBucket.order[#econBucket.order + 1] = subKey
-                if #econBucket.order > 6 then
-                    local oldest = table.remove(econBucket.order, 1)
-                    if oldest then econBucket.entries[oldest] = nil end
+        end
+        if rootLoot and #idList > 0 then
+            for day, byChar in pairs(rootLoot) do
+                if type(day) == "string" and day ~= archiveDay and day >= fromDayStr and day <= toDayStr and type(byChar) == "table" then
+                    local dAbs = dayKeyToAbsDay(day)
+                    if dAbs then
+                        local lootTs = (day == todayLocalKey) and endTs or min(endTs, dAbs * 86400 + 43200)
+                        local bucket = isHourly and floor(lootTs / 3600) or dAbs
+                        local step = bucket - firstIdx + 1
+                        if step >= 1 and step <= count then
+                            for char, counters in pairs(byChar) do
+                                local cEcon = (Store and Store.DeriveEcon and char and Store.DeriveEcon(char)) or nil
+                                if (not cEcon or cEcon == econKey) and type(counters) == "table" then
+                                    for key, q in pairs(counters) do
+                                        local idStr = type(key) == "string" and key:match("^(%d+)|")
+                                        local iid = H.posInt(idStr or key)
+                                        local nq = H.posNum(q)
+                                        if iid and nq then
+                                            addDelta(iid, nq, step)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
                 end
+            end
+        end
+        if canCache and econBucket and subKey then
+            econBucket.entries[subKey] = deltaAt
+            econBucket.order[#econBucket.order + 1] = subKey
+            if #econBucket.order > 6 then
+                local oldest = table.remove(econBucket.order, 1)
+                if oldest then econBucket.entries[oldest] = nil end
             end
         end
     end
@@ -1042,10 +1255,12 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
     for id, curQty in pairs(trackedMap) do
         local qArr = qtyAt[id]
         local dArr = deltaAt[id]
-        qArr[count] = curQty
+        local rawQty = curQty
+        qArr[count] = max(0, rawQty)
         for step = count, 2, -1 do
             local d = dArr and dArr[step] or 0
-            qArr[step - 1] = max(0, qArr[step] - d)
+            rawQty = rawQty - d
+            qArr[step - 1] = max(0, rawQty)
         end
     end
     return qtyAt, deltaAt
@@ -1063,7 +1278,8 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
     local econ = H.resolveEcon(econKey)
     local tNow = H.nowSec(nowOverride)
     local curDay = floor(tNow / 86400)
-    local mult = (applyAHCut ~= false) and M.NET_MULTIPLIER or 1.0
+    local cutRate = H.getAHCut(econ)
+    local mult = (applyAHCut ~= false) and (1.0 - cutRate) or 1.0
 
     local pricedRows = {}
     local totalGakCost = 0
@@ -1125,10 +1341,11 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
     local qtyAt = collectTrackedQtyHistory(openRows, econ, firstIdx, lastIdx, isHourly, tNow)
 
     local rawTotals, rawGross, rawGakSubset, rawGakCost = {}, {}, {}, {}
-    local stepProfits, stepReturns = {}, {}
+    local stepProfits, stepReturns, gakStepProfits = {}, {}, {}
     for step = 1, count do
         local netSum, grossSum, gakSubSum, gakCostSum = 0, 0, 0, 0
         local prevMkt, curMkt = 0, 0
+        local gakPrevMkt, gakCurMkt = 0, 0
         for _, item in ipairs(seriesPerItem) do
             local r = item.row
             local qArr = qtyAt[r.itemID]
@@ -1137,7 +1354,8 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
             grossSum = grossSum + floor(qCur * unitP + 0.5)
             local nv = floor(qCur * unitP * mult + 0.5)
             netSum = netSum + nv
-            if r.investedCost ~= nil and r.investedCost >= 0 then
+            local hasRowGak = (r.investedCost ~= nil and r.investedCost >= 0)
+            if hasRowGak then
                 gakSubSum = gakSubSum + nv
                 local unitGak = (r.gak and r.gak > 0) and r.gak
                     or ((r.qty and r.qty > 0) and (r.investedCost / r.qty) or 0)
@@ -1149,8 +1367,14 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
                 local qPrev = (qArr ~= nil and qArr[step - 1] ~= nil) and qArr[step - 1] or qCur
                 if qPrev > 0 then
                     local prevP = item.prices[step - 1] or unitP
-                    prevMkt = prevMkt + floor(qPrev * prevP * mult + 0.5)
-                    curMkt = curMkt + floor(qPrev * unitP * mult + 0.5)
+                    local prevNV = floor(qPrev * prevP * mult + 0.5)
+                    local curNV = floor(qPrev * unitP * mult + 0.5)
+                    prevMkt = prevMkt + prevNV
+                    curMkt = curMkt + curNV
+                    if hasRowGak then
+                        gakPrevMkt = gakPrevMkt + prevNV
+                        gakCurMkt = gakCurMkt + curNV
+                    end
                 end
             end
         end
@@ -1161,10 +1385,12 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
         if step == 1 then
             stepProfits[step] = 0
             stepReturns[step] = 0
+            gakStepProfits[step] = 0
         else
             local sp = curMkt - prevMkt
             stepProfits[step] = sp
             stepReturns[step] = (prevMkt > 0) and (sp / prevMkt * 100) or 0
+            gakStepProfits[step] = gakCurMkt - gakPrevMkt
         end
     end
     rawTotals[count] = totalCurrentVal
@@ -1174,7 +1400,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
         rawGakCost[count] = totalGakCost
     end
 
-    local useGakBasis = (tf == "all" and hasGakCovered)
+    local useGakBasis = (tf == "all" and hasGakCovered and totalGakCost > 0)
     local returnBasisMode = useGakBasis and "gak" or "twr"
     local points = {}
     local minRet, maxRet = nil, nil
@@ -1203,7 +1429,7 @@ function M.BuildReturnSeries(openRows, timeframeKey, econKey, applyAHCut, nowOve
                 stepProfitCopper = 0
                 stepRetDelta = 0
             else
-                stepProfitCopper = stepProfits[step] or 0
+                stepProfitCopper = gakStepProfits[step] or 0
                 stepRetDelta = retPct - (points[step - 1].returnPct or 0)
             end
         else
@@ -1252,7 +1478,8 @@ end
 
 local function buildStocksValueSeries(openRows, tf, econKey, requestedScope, usedFallback, applyAHCut, tNow)
     local curDay = floor(tNow / 86400)
-    local mult = (applyAHCut ~= false) and M.NET_MULTIPLIER or 1.0
+    local cutRate = H.getAHCut(econKey)
+    local mult = (applyAHCut ~= false) and (1.0 - cutRate) or 1.0
     local pricedRows = {}
     local totalCurrentVal = 0
     local minEarliest = nil
@@ -1378,7 +1605,8 @@ function M.BuildPortfolioValueSeries(openRows, timeframeKey, econKey, valueScope
         local hasAccountWealth = p ~= nil and ((p.latestTotal or 0) > 0 or #daily > 0 or #intraday > 0)
         if hasAccountWealth then
             local Store = ns.Analytics and ns.Analytics.Store
-            local todayLocalKey = Store and Store.DayKey and Store.DayKey(tNow) or H.fmtDate("!%Y-%m-%d", tNow)
+            local todayLocalKey = H.localDayKey(Store, tNow)
+            local todayLocalAbs = dayKeyToAbsDay(todayLocalKey) or floor(tNow / 86400)
             local byDayStr, byAbsDay = {}, {}
             local minSnapDay = nil
             for _, row in ipairs(daily) do
@@ -1392,7 +1620,27 @@ function M.BuildPortfolioValueSeries(openRows, timeframeKey, econKey, valueScope
                 end
             end
 
-            local isHourly, count, firstIdx, lastIdx, curDay = computeSeriesBounds(tf, false, minSnapDay, tNow)
+            local isHourly = (tf == "24h")
+            local count, firstIdx, lastIdx
+            if isHourly then
+                local curHour = floor(tNow / 3600)
+                count = 24
+                lastIdx = curHour
+                firstIdx = curHour - 23
+            else
+                local days = 7
+                if tf == "14d" then
+                    days = 14
+                elseif tf == "30d" then
+                    days = 30
+                elseif tf == "all" then
+                    local minDay = (minSnapDay and minSnapDay < (todayLocalAbs - 6)) and minSnapDay or (todayLocalAbs - 6)
+                    days = max(7, min(90, todayLocalAbs - minDay + 1))
+                end
+                count = days
+                lastIdx = todayLocalAbs
+                firstIdx = todayLocalAbs - days + 1
+            end
             local headGold = p.latestGold or 0
             local headItems = p.latestItems or 0
             local headListed = p.latestListed or 0
@@ -1409,7 +1657,7 @@ function M.BuildPortfolioValueSeries(openRows, timeframeKey, econKey, valueScope
                     end
                 end
                 local carry = nil
-                local firstDayStr = H.fmtDate("!%Y-%m-%d", firstIdx * 3600)
+                local firstDayStr = H.localDayKey(Store, firstIdx * 3600)
                 for _, row in ipairs(daily) do
                     if row.day <= firstDayStr then
                         carry = row
@@ -1610,10 +1858,11 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
     local name = (rowObj and type(rowObj.name) == "string" and rowObj.name ~= "") and rowObj.name or nil
     if not name then name = H.itemMeta(id) end
     local curUnit = rowObj and H.posInt(rowObj.ahUnit) or nil
-    if not curUnit then
-        curUnit = M.ResolvePriceAndTrend24h(id, econ, tNow)
+    if not curUnit and not (rowObj and rowObj._priceResolved == true) then
+        curUnit = M.ResolvePriceAndTrend24h(id, econ, tNow, true)
     end
 
+    local cutRate = H.getAHCut(econ)
     local gak = rowObj and H.nonNegInt(rowObj.gak) or nil
     local gakSource = (rowObj and rowObj.gakSource) or ((gak ~= nil) and "manual" or "none")
     if gak == nil then
@@ -1621,34 +1870,15 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         local tEntry = st.tracked[id] or st.tracked[tostring(id)]
         gak, gakSource = M.ResolveGAK(id, econ, tEntry, M.GetItemStatsCache(econ))
     end
-    local breakEvenAH = (rowObj and H.posInt(rowObj.breakEvenAH) and (rowObj.applyAHCut == nil or rowObj.applyAHCut == cut))
+    local breakEvenAH = (rowObj and H.posInt(rowObj.breakEvenAH)
+            and (rowObj.applyAHCut == nil or rowObj.applyAHCut == cut)
+            and (rowObj.ahCutRate == nil or abs(rowObj.ahCutRate - cutRate) < 1e-6))
         and H.posInt(rowObj.breakEvenAH)
-        or M.ComputeBreakEven(gak, cut)
+        or M.ComputeBreakEven(gak, cut, econ)
 
     local curDay = floor(tNow / 86400)
-    local curHour = floor(tNow / 3600)
     local byDay, byHour, earliestDay, hasHist = collectItemPriceHistory(id, econ, curUnit, curDay, tNow)
-
-    local isHourly = (tf == "24h")
-    local count, firstIdx, lastIdx
-    if isHourly then
-        count = 24
-        lastIdx = curHour
-        firstIdx = curHour - count + 1
-    else
-        local days = 7
-        if tf == "14d" then
-            days = 14
-        elseif tf == "30d" then
-            days = 30
-        elseif tf == "all" then
-            local minDay = (earliestDay and earliestDay < curDay - 6) and earliestDay or (curDay - 6)
-            days = max(7, min(90, curDay - minDay + 1))
-        end
-        count = days
-        lastIdx = curDay
-        firstIdx = curDay - count + 1
-    end
+    local isHourly, count, firstIdx, lastIdx = computeSeriesBounds(tf, false, earliestDay, tNow)
 
     local mapTbl = isHourly and byHour or byDay
     local prices = buildFilledPrices(mapTbl, firstIdx, lastIdx, curUnit)
@@ -1663,9 +1893,11 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
             name = name,
             timeframe = tf,
             applyAHCut = cut,
+            ahCutRate = cutRate,
             points = {},
             hasHistory = false,
             currentPrice = curUnit,
+            netCurrentPrice = nil,
             startPrice = nil,
             priceDelta = 0,
             priceDeltaPct = 0,
@@ -1675,6 +1907,8 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
             refThreshold = breakEvenAH,
             vsBreakEven = nil,
             vsBreakEvenPct = nil,
+            vsGak = nil,
+            vsGakPct = nil,
             minPrice = 0,
             maxPrice = 0,
         }
@@ -1682,7 +1916,7 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
 
     local points = {}
     local minPrice, maxPrice = nil, nil
-    local focusMult = cut and M.NET_MULTIPLIER or 1.0
+    local focusMult = cut and (1.0 - cutRate) or 1.0
     for step = 1, count do
         local p = prices[step] or curUnit or 0
         local ts = isHourly and ((firstIdx + step - 1) * 3600) or ((firstIdx + step - 1) * 86400)
@@ -1712,12 +1946,14 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
 
     local startPrice = points[1] and points[1].price or 0
     local endPrice = points[#points] and points[#points].price or (curUnit or 0)
+    local hasLiveCur = (curUnit ~= nil and curUnit > 0)
+    local livePrice = hasLiveCur and curUnit or nil
     local priceDelta = endPrice - startPrice
     local priceDeltaPct = (startPrice > 0) and (priceDelta / startPrice * 100) or 0
-    local vsBreakEven = (breakEvenAH and breakEvenAH > 0 and endPrice > 0) and (endPrice - breakEvenAH) or nil
+    local vsBreakEven = (hasLiveCur and breakEvenAH and breakEvenAH > 0) and (curUnit - breakEvenAH) or nil
     local vsBreakEvenPct = (vsBreakEven ~= nil and breakEvenAH > 0) and (vsBreakEven / breakEvenAH * 100) or nil
-    local netCurrentPrice = (endPrice > 0) and floor(endPrice * focusMult + 0.5) or 0
-    local vsGak = (gak ~= nil and endPrice > 0) and (netCurrentPrice - gak) or nil
+    local netCurrentPrice = hasLiveCur and floor(curUnit * focusMult + 0.5) or nil
+    local vsGak = (hasLiveCur and gak ~= nil) and (netCurrentPrice - gak) or nil
     local vsGakPct = (vsGak ~= nil and gak ~= nil and gak > 0) and (vsGak / gak * 100) or nil
     local refThreshold = (gak ~= nil and gak > 0) and gak or startPrice
 
@@ -1726,9 +1962,10 @@ function M.BuildItemFocusSeries(row, econKey, timeframeKey, applyAHCut, nowOverr
         name = name,
         timeframe = tf,
         applyAHCut = cut,
+        ahCutRate = cutRate,
         points = points,
         hasHistory = hasHist,
-        currentPrice = endPrice,
+        currentPrice = livePrice,
         netCurrentPrice = netCurrentPrice,
         startPrice = startPrice,
         priceDelta = priceDelta,
@@ -1823,8 +2060,12 @@ function M.ComputePortfolioInsights(openRows, summary)
     local grossVal = summary.totalGrossValue or totalVal
     local netVal = summary.totalValue or totalVal
     local cutOn = (summary.applyAHCut ~= false)
+    local cutRate = H.safeNum(summary.ahCutRate, nil)
+    if not (cutRate and cutRate > 0 and cutRate < 0.99) then
+        cutRate = H.getAHCut(summary.econ)
+    end
     local feeDrag = cutOn and max(0, grossVal - netVal) or 0
-    local potentialFeeDrag = floor(grossVal * M.AH_FEE_RATE + 0.5)
+    local potentialFeeDrag = floor(grossVal * cutRate + 0.5)
 
     return {
         slices = slices,
@@ -1838,6 +2079,7 @@ function M.ComputePortfolioInsights(openRows, summary)
         ahFeeDrag = feeDrag,
         potentialFeeDrag = potentialFeeDrag,
         applyAHCut = cutOn,
+        ahCutRate = cutRate,
     }
 end
 
@@ -1929,6 +2171,7 @@ local function buildSnapshotInner(st, econ, opts)
     else
         applyAHCut = (st.applyAHCut ~= false)
     end
+    local ahCutRate = H.getAHCut(econ)
     local timeframe = opts.timeframe or st.timeframe or "7d"
     local counts = type(opts.counts) == "table" and opts.counts or nil
     local itemStatsCache = opts.itemStatsCache or M.GetItemStatsCache(econ, opts.forceRefresh)
@@ -1965,6 +2208,8 @@ local function buildSnapshotInner(st, econ, opts)
             gakSource = gakSource,
             startUnit24h = startUnit24h,
             applyAHCut = applyAHCut,
+            econKey = econ,
+            ahCutRate = ahCutRate,
         })
         local itemStat = itemStatsCache[id]
         local realizedProfit = itemStat and H.safeNum(itemStat.profit, nil) or nil
@@ -1978,6 +2223,7 @@ local function buildSnapshotInner(st, econ, opts)
             qty = metrics.qty,
             breakdown = breakdown,
             ahUnit = metrics.ahUnit,
+            _priceResolved = true,
             startUnit24h = startUnit24h,
             gak = metrics.gak,
             gakSource = metrics.gakSource,
@@ -1994,6 +2240,7 @@ local function buildSnapshotInner(st, econ, opts)
             dayDeltaPct = metrics.dayDeltaPct,
             isOpen = metrics.isOpen,
             applyAHCut = applyAHCut,
+            ahCutRate = ahCutRate,
             realizedProfit = realizedProfit,
             addedAt = tEntry.addedAt or 0,
         }
@@ -2040,6 +2287,8 @@ local function buildSnapshotInner(st, econ, opts)
         trackedCount = #rows,
         missingGAKCount = missingGAKCount,
         applyAHCut = applyAHCut,
+        ahCutRate = ahCutRate,
+        econ = econ,
     }
     local valueScope = opts.valueScope or st.valueScope or "total"
     local chartMode = opts.chartMode or st.chartMode or "return"
@@ -2049,6 +2298,7 @@ local function buildSnapshotInner(st, econ, opts)
     return {
         econ = econ,
         applyAHCut = applyAHCut,
+        ahCutRate = ahCutRate,
         timeframe = timeframe,
         overviewPeriod = st.overviewPeriod,
         valueScope = valueScope,
@@ -2132,7 +2382,8 @@ local function buildRawCandidatesInner(st, econ, opts)
     else
         applyAHCut = (st.applyAHCut ~= false)
     end
-    local mult = applyAHCut and M.NET_MULTIPLIER or 1.0
+    local cutRate = H.getAHCut(econ)
+    local mult = applyAHCut and (1.0 - cutRate) or 1.0
     local counts = type(opts.counts) == "table" and opts.counts or nil
     local scope = opts.scope -- nil/"all" | "portfolio" | "tracked" | "watchlist"
     local itemStatsCache = opts.itemStatsCache or M.GetItemStatsCache(econ, opts.forceRefresh)

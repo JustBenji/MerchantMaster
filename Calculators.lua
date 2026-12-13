@@ -6,9 +6,9 @@ local _, ns = ...
 local LIVE_LOT_FRESH_SECONDS = 1800
 
 ns.POST_DURATIONS = {
-	{ idx = 1, hours = 2,  mult = 0.05, label = "2h" },
-	{ idx = 2, hours = 8,  mult = 0.20, label = "8h" },
-	{ idx = 3, hours = 24, mult = 0.60, label = "24h" },
+	{ idx = 1, hours = 2,  mult = 0.05, neutralMult = 0.25, label = "2h" },
+	{ idx = 2, hours = 8,  mult = 0.20, neutralMult = 1.00, label = "8h" },
+	{ idx = 3, hours = 24, mult = 0.60, neutralMult = 3.00, label = "24h" },
 }
 
 ns.SUBCRAFT_MODES = {
@@ -422,33 +422,119 @@ function ns.WarmLiveVendorPrices(itemIDs)
 	return added
 end
 
+local function isNeutralEconKey(econOverride)
+	if (issecretvalue and issecretvalue(econOverride)) or type(econOverride) ~= "string" or econOverride == "" then
+		return false
+	end
+	local low = econOverride:lower()
+	return (low == "neutral")
+		or (low:sub(-8) == ":neutral")
+		or (low:sub(-8) == "-neutral")
+		or (low:find(":neutral", 1, true) ~= nil)
+		or (low:find("-neutral", 1, true) ~= nil)
+end
+
+-- Returns active AH cut rate as a fraction (0.05 faction AH, 0.15 Neutral/Blackwater AH).
+-- When econOverride denotes a neutral economy (e.g. "Normal-Horde:neutral"), returns 0.15
+-- regardless of current live auctioneer; otherwise delegates to live Neutral AH detection.
+function ns.GetDynamicAHCut(econOverride)
+	if isNeutralEconKey(econOverride) then
+		return 0.15
+	end
+	if type(ns.GetDynamicAuctionCut) == "function" then
+		local ok, cut = pcall(ns.GetDynamicAuctionCut)
+		local n = (ok and not (issecretvalue and issecretvalue(cut))) and tonumber(cut) or nil
+		if n and n == n and n > 0 and n < 0.99 then
+			return n
+		end
+	end
+	if type(ns.SniperEngine) == "table" and type(ns.SniperEngine.GetDynamicAuctionCut) == "function" then
+		local ok, cut = pcall(ns.SniperEngine.GetDynamicAuctionCut)
+		local n = (ok and not (issecretvalue and issecretvalue(cut))) and tonumber(cut) or nil
+		if n and n == n and n > 0 and n < 0.99 then
+			return n
+		end
+	end
+	if type(ns.SniperEngine) == "table" and type(ns.SniperEngine.IsNeutralAH) == "function" then
+		local ok, isNeut = pcall(ns.SniperEngine.IsNeutralAH)
+		if ok and not (issecretvalue and issecretvalue(isNeut)) and isNeut == true then
+			return 0.15
+		end
+	end
+	return 0.05
+end
+
+local function isLiveNeutralAH()
+	if type(ns.SniperEngine) == "table" and type(ns.SniperEngine.IsNeutralAH) == "function" then
+		local ok, isNeut = pcall(ns.SniperEngine.IsNeutralAH)
+		if ok and not (issecretvalue and issecretvalue(isNeut)) then
+			return isNeut == true
+		end
+	end
+	return false
+end
+
+function ns.IsNeutralAHActive(econOverride)
+	if isNeutralEconKey(econOverride) then
+		return true
+	end
+	if isLiveNeutralAH() then
+		return true
+	end
+	local cut = (type(ns.GetDynamicAHCut) == "function") and ns.GetDynamicAHCut(econOverride) or nil
+	if type(cut) == "number" and cut == cut and cut >= 0.149 then
+		return true
+	end
+	return false
+end
+
+-- Exact WoW Forever deposit calculation (shared with SniperEngine.GetForeverAuctionDeposit when loaded):
+-- Faction: 5% / 20% / 60% (2h / 8h / 24h); Neutral: 25% / 100% / 300% (2h / 8h / 24h); 100c minimum floor.
+local function computeAuctionDeposit(vendorSell, qty, dur, isNeutral)
+	if type(ns.GetForeverAuctionDeposit) == "function" then
+		local ok, dep = pcall(ns.GetForeverAuctionDeposit, vendorSell, qty, dur.hours, isNeutral == true)
+		if ok and isSafeVendorNumber(dep) and dep > 0 then
+			return math.max(100, math.floor(dep + 0.5))
+		end
+	end
+	local rate = isNeutral and 25 or 5
+	local hours = dur.hours or 2
+	local raw = math.floor(vendorSell * qty * rate * hours / 200)
+	return math.max(100, raw)
+end
+
 -- Returns depositCopper (number), isExact (boolean), vendorSell (number or nil)
-function ns.GetAHListingDeposit(itemID, durationIdx, qty, itemLocation)
+function ns.GetAHListingDeposit(itemID, durationIdx, qty, itemLocation, econOverride)
 	if not isSafeItemID(itemID) then return nil, false, nil end
 	durationIdx = tonumber(durationIdx)
 	if not (durationIdx and durationIdx == durationIdx) then durationIdx = 1 end
 	qty = tonumber(qty)
 	if not (qty and qty == qty and qty > 0 and qty < math.huge) then qty = 1 end
 	local dur = ns.POST_DURATIONS[durationIdx] or ns.POST_DURATIONS[1]
+	local econIsNeutral = isNeutralEconKey(econOverride)
+	local isNeutral = econIsNeutral or ns.IsNeutralAHActive(econOverride)
 
-	-- Live C_AuctionHouse deposit check when at the Auction House
-	if C_AuctionHouse and AuctionHouseFrame and AuctionHouseFrame:IsShown() then
+	-- Live C_AuctionHouse deposit check when at the Auction House (skipped when querying an explicit
+	-- :neutral economy while standing at a faction AH, and requiring dep > 0 so non-commodity 0c returns
+	-- from CalculateCommodityDeposit fall through to the vendorSell + 100c floor formula).
+	if C_AuctionHouse and AuctionHouseFrame and AuctionHouseFrame:IsShown()
+		and (not econIsNeutral or isLiveNeutralAH()) then
 		if itemLocation ~= nil and C_AuctionHouse.CalculateItemDeposit then
 			local ok, dep = pcall(C_AuctionHouse.CalculateItemDeposit, itemLocation, dur.idx, qty)
-			if ok and isSafeVendorNumber(dep) and dep >= 0 then
-				return math.floor(dep + 0.5), true, ns.GetVendorSellPrice(itemID)
+			if ok and isSafeVendorNumber(dep) and dep > 0 then
+				return math.max(100, math.floor(dep + 0.5)), true, ns.GetVendorSellPrice(itemID)
 			end
 		elseif C_AuctionHouse.CalculateCommodityDeposit then
 			local ok, dep = pcall(C_AuctionHouse.CalculateCommodityDeposit, itemID, dur.idx, qty)
-			if ok and isSafeVendorNumber(dep) and dep >= 0 then
-				return math.floor(dep + 0.5), true, ns.GetVendorSellPrice(itemID)
+			if ok and isSafeVendorNumber(dep) and dep > 0 then
+				return math.max(100, math.floor(dep + 0.5)), true, ns.GetVendorSellPrice(itemID)
 			end
 		end
 	end
 
 	local vendorSell = ns.GetVendorSellPrice(itemID)
 	if vendorSell ~= nil then
-		local dep = math.max(100, math.floor(vendorSell * qty * dur.mult + 0.5))
+		local dep = computeAuctionDeposit(vendorSell, qty, dur, isNeutral)
 		return dep, true, vendorSell
 	end
 	-- Minimum 1s (100c) deposit floor per auction while item info loads asynchronously
@@ -456,7 +542,7 @@ function ns.GetAHListingDeposit(itemID, durationIdx, qty, itemLocation)
 end
 
 -- Per-unit AH deposit using realistic auction stack size (avoids 10x ammo floor distortion and 20x c=1 stackable inflation)
-function ns.GetAHUnitDeposit(itemID, durationIdx, craftYield)
+function ns.GetAHUnitDeposit(itemID, durationIdx, craftYield, econOverride)
 	if not isSafeItemID(itemID) then return 5 end
 	durationIdx = tonumber(durationIdx)
 	if not (durationIdx and durationIdx == durationIdx) then durationIdx = 1 end
@@ -489,7 +575,8 @@ function ns.GetAHUnitDeposit(itemID, durationIdx, craftYield)
 	else
 		batch = math.max(yieldN, 20)
 	end
-	local batchDep = math.max(100, math.floor(vendorSell * batch * dur.mult + 0.5))
+	local isNeutral = ns.IsNeutralAHActive(econOverride)
+	local batchDep = computeAuctionDeposit(vendorSell, batch, dur, isNeutral)
 	return batchDep / batch
 end
 
@@ -535,7 +622,9 @@ function ns.SelectBestRecipeForItem(itemID, parentProf, profMap, parentProfs)
 		if rec.source == "trainer" then
 			score = score - 500
 		end
-		if (tonumber(rec.cd) or 0) >= 60 then
+		local recCD = (ns.GetRecipeBaseCooldown and ns.GetRecipeBaseCooldown(rec))
+			or tonumber(rec.cd or rec.cooldown) or 0
+		if recCD >= 60 then
 			score = score + 2000
 		end
 		if score < bestScore then
@@ -571,19 +660,45 @@ end
 
 local getItemCraftOptionInner, computeSmartCraftCostInner
 
-local function getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars)
+local function normalizeEconOverride(raw)
+	if (issecretvalue and issecretvalue(raw)) or type(raw) ~= "string" then return nil end
+	local trimmed = raw:match("^%s*(.-)%s*$")
+	if not trimmed or trimmed == "" then return nil end
+	local low = trimmed:lower()
+	if low == "auto" or low == "tsm_alt" or low == "region" then return nil end
+	if type(ns.ResolveEconKey) == "function" then
+		local ok, resolved = pcall(ns.ResolveEconKey, trimmed)
+		if ok and not (issecretvalue and issecretvalue(resolved)) and type(resolved) == "string" and resolved ~= "" then
+			local rlow = resolved:lower()
+			if rlow ~= "auto" and rlow ~= "tsm_alt" and rlow ~= "region" then
+				return resolved
+			end
+		end
+	end
+	return trimmed
+end
+
+local function getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars, econOverride)
 	local pProfsSig = (parentProfs ~= nil) and serializeMapSig(parentProfs, ec) or ""
 	local ovSig = (overrides ~= nil) and serializeMapSig(overrides, ec) or ""
 	local profSig = serializeMapSig(profMap, ec)
 	local pProfStr = isSafeVendorString(parentProf) and parentProf or ""
 	local modeStr = isSafeVendorString(subMode) and subMode or "smart"
-	return pProfStr .. "|" .. pProfsSig .. "|" .. modeStr .. "|" .. ovSig .. "|" .. profSig .. "|" .. (allChars and "1" or "0")
+	local econStr = isSafeVendorString(econOverride) and econOverride:lower() or ""
+	return pProfStr .. "|" .. pProfsSig .. "|" .. modeStr .. "|" .. ovSig .. "|" .. profSig .. "|" .. (allChars and "1" or "0") .. "|" .. econStr
 end
 
 local function canAutoSubCraft(craftOpt, mode)
-	return craftOpt ~= nil
-		and (mode == "all_sub" or mode == "always" or (mode == "smart" and (craftOpt.sameProf or craftOpt.playerCanCraft)))
-		and (tonumber(craftOpt.recipe and craftOpt.recipe.cd) or 0) < 60
+	if not craftOpt then return false end
+	local cd = tonumber(craftOpt.cd)
+	if cd == nil then
+		local rec = craftOpt.recipe
+		cd = (rec and ns.GetRecipeBaseCooldown and tonumber(ns.GetRecipeBaseCooldown(rec)))
+			or tonumber(rec and (rec.cd or rec.cooldown))
+			or 0
+	end
+	return (mode == "all_sub" or mode == "always" or (mode == "smart" and (craftOpt.sameProf or craftOpt.playerCanCraft)))
+		and cd < 60
 end
 
 function ns.ShouldSubCraft(craftOpt, mode, override, buyCost, craftCost)
@@ -595,7 +710,7 @@ end
 -- Cycle-safe internal evaluator: tracks whether any descendant hit a visited ancestor (hitCycle)
 -- or the recursion depth limit (hitDepthLimit), plus craftable subtree dependencies (deps) and
 -- relative height (maxSubDepth), so acyclic subtrees can be safely shared across all parents.
-getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, inDepth, ctxBucketOverride)
+getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, inDepth, ctxBucketOverride, econOverride)
 	if not itemID or itemID <= 0 then return nil, false, 0, nil, false end
 	local depth = inDepth + 1
 	if depth > 4 then return nil, false, 0, nil, true end
@@ -607,7 +722,7 @@ getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, sub
 	local ec = ns._evalCache
 	local ctxBucket = ctxBucketOverride
 	if ec and not ctxBucket then
-		local ctxKey = getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars)
+		local ctxKey = getCraftOptContextKey(ec, parentProf, parentProfs, profMap, subMode, overrides, allChars, econOverride)
 		ctxBucket = ec.craftOpt[ctxKey]
 		if not ctxBucket then
 			ctxBucket = {}
@@ -654,13 +769,13 @@ getItemCraftOptionInner = function(itemID, parentProf, parentProfs, profMap, sub
 	ownVisited[itemID] = true
 
 	local unitCost, breakdown, _, _, _, hitCycle, childMaxSubDepth, childDeps, hitDepthLimit =
-		computeSmartCraftCostInner(reagents, rec.numMade or 1, itemID, rec.prof, profMap, subMode, overrides, allChars, ownVisited, depth)
+		computeSmartCraftCostInner(reagents, rec.numMade or 1, itemID, rec.prof, profMap, subMode, overrides, allChars, ownVisited, depth, econOverride)
 
 	ownVisited[itemID] = nil
 
 	local sameProf, playerCanCraft = ns.GetRecipeCraftEligibility(rec, profMap, parentProf, parentProfs, allChars)
 	local pObj = ns.PROF_BY_KEY[rec.prof]
-	local baseCD = (ns.GetRecipeBaseCooldown and ns.GetRecipeBaseCooldown(rec)) or (tonumber(rec.cd) or 0)
+	local baseCD = (ns.GetRecipeBaseCooldown and ns.GetRecipeBaseCooldown(rec)) or tonumber(rec.cd or rec.cooldown) or 0
 	local cdSec, cdWindowSec, cdLabel = 0, 0, nil
 	if baseCD and baseCD >= 60 then
 		cdSec = baseCD
@@ -713,16 +828,17 @@ function ns.GetItemCraftOption(itemID, opts, visited, depth)
 	local rawOverrides = hasOpts and opts.subCraftOverrides or nil
 	local overrides = isSafeTable(rawOverrides) and rawOverrides or nil
 	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
-	local result = getItemCraftOptionInner(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, depth or 0, nil)
+	local econOverride = hasOpts and normalizeEconOverride(opts.econOverride or opts.economy or opts.econKey) or nil
+	local result = getItemCraftOptionInner(itemID, parentProf, parentProfs, profMap, subMode, overrides, allChars, visited, depth or 0, nil, econOverride)
 	return result
 end
 
-computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth)
+computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth, econOverride)
 	local ec = ns._evalCache
 	local scSubTbl, scKey
 	local ctxKey, childCtxBucket
 	if ec then
-		ctxKey = getCraftOptContextKey(ec, parentProf, nil, profMap, subMode, overrides, allChars)
+		ctxKey = getCraftOptContextKey(ec, parentProf, nil, profMap, subMode, overrides, allChars, econOverride)
 		if (depth == nil or depth == 0) and visited == nil and type(reagents) == "table" then
 			scSubTbl = ec.smartCraft[reagents]
 			if not scSubTbl then
@@ -769,8 +885,8 @@ computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, paren
 		for i = 1, #reagents do
 			local pair = reagents[i]
 			local rid, rqty = pair[1], pair[2]
-			local ahUnit, ahSrc, isVendor = ns.GetReagentUnitCost(rid)
-			local rawAHUnit, rawAHSrc = ns.GetItemMarketPrice(rid)
+			local ahUnit, ahSrc, isVendor = ns.GetReagentUnitCost(rid, econOverride)
+			local rawAHUnit, rawAHSrc = ns.GetItemMarketPrice(rid, econOverride)
 			local craftOpt = nil
 			if not isVendor and recipesByOutput and recipesByOutput[rid] then
 				if ec and not childCtxBucket then
@@ -782,7 +898,7 @@ computeSmartCraftCostInner = function(reagents, numMade, fallbackOutputID, paren
 				end
 				local rCycle, rMaxDepth, rDeps, rDepthLimit
 				craftOpt, rCycle, rMaxDepth, rDeps, rDepthLimit = getItemCraftOptionInner(
-					rid, parentProf, nil, profMap, subMode, overrides, allChars, ownVisited, curDepth, childCtxBucket
+					rid, parentProf, nil, profMap, subMode, overrides, allChars, ownVisited, curDepth, childCtxBucket, econOverride
 				)
 				if rCycle then hitCycle = true end
 				if rDepthLimit then hitDepthLimit = true end
@@ -882,8 +998,9 @@ function ns.ComputeSmartCraftCost(reagents, numMade, fallbackOutputID, opts, vis
 	local profMap = isSafeTable(rawProfMap) and rawProfMap or ns.GetPlayerProfessions()
 	local parentProf = hasOpts and isSafeVendorString(opts.parentProf) and opts.parentProf or nil
 	local allChars = (ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(hasOpts and opts or nil)) and true or false
+	local econOverride = hasOpts and normalizeEconOverride(opts.econOverride or opts.economy or opts.econKey) or nil
 	local smartUnit, breakdown, srcTag, directUnit, usedSubCraft =
-		computeSmartCraftCostInner(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth)
+		computeSmartCraftCostInner(reagents, numMade, fallbackOutputID, parentProf, profMap, subMode, overrides, allChars, visited, depth, econOverride)
 	return smartUnit, breakdown, srcTag, directUnit, usedSubCraft
 end
 
@@ -948,7 +1065,9 @@ local function buildShoppingListRowsImpl(demandList, opts)
 		end
 		overrides = eff
 	end
-	local ownedCounts = opts.ownedCounts or {}
+	local ownedCounts = isSafeTable(opts.ownedCounts) and opts.ownedCounts or {}
+	local ownedCountsByID = isSafeTable(opts.ownedCountsByID) and opts.ownedCountsByID or nil
+	local hasOwnedByID = (ownedCountsByID ~= nil)
 	local deductOwned = (opts.deductOwned == true)
 	local spentPool = opts.spentPool
 	local useAllocationCosts = opts.useAllocationCosts
@@ -995,13 +1114,54 @@ local function buildShoppingListRowsImpl(demandList, opts)
 		return ns.ItemName(id, fallback)
 	end
 
+	local function ownedPoolKey(id, knownName)
+		if hasOwnedByID then return id end
+		if id and type(ownedCounts[id]) == "number" then return id end
+		return knownName or (id and cachedItemName(id))
+	end
+
+	local function getOwnedTotal(id, knownName)
+		if hasOwnedByID then
+			local v = id and ownedCountsByID[id]
+			return (type(v) == "number" and v > 0) and v or 0
+		end
+		if id and type(ownedCounts[id]) == "number" then
+			return ownedCounts[id] > 0 and ownedCounts[id] or 0
+		end
+		local nm = knownName or (id and cachedItemName(id))
+		local v = nm and ownedCounts[nm]
+		return (type(v) == "number" and v > 0) and v or 0
+	end
+
+	local function getPoolOwned(pool, id, knownName)
+		if not deductOwned or not pool or not id then return 0 end
+		if hasOwnedByID then
+			return pool[id] or 0
+		end
+		local byId = pool[id]
+		if byId ~= nil then return byId end
+		local nm = knownName or cachedItemName(id)
+		return (nm and pool[nm]) or 0
+	end
+
+	local function consumePoolOwned(pool, id, knownName, amount)
+		if not deductOwned or not pool or not id or amount <= 0 then return 0 end
+		local key = ownedPoolKey(id, knownName)
+		local avail = (key ~= nil and pool[key]) or 0
+		if avail <= 0 then return 0 end
+		local used = math.min(avail, amount)
+		pool[key] = avail - used
+		return used
+	end
+
 	local remOwned
 	if deductOwned then
 		if opts.sharedOwnedPool then
 			remOwned = opts.sharedOwnedPool
 		else
 			remOwned = {}
-			for k, v in pairs(ownedCounts) do
+			local srcPool = hasOwnedByID and ownedCountsByID or ownedCounts
+			for k, v in pairs(srcPool) do
 				if type(v) == "number" and v > 0 then
 					remOwned[k] = v
 				end
@@ -1086,7 +1246,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 	for _, item in ipairs(order) do
 		local knownName = item.itemName and ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[item.itemID]
 		item._name = ns.ItemName(item.itemID, knownName or item.itemName)
-		item._owned = ownedCounts[item._name] or 0
+		item._owned = getOwnedTotal(item.itemID, item._name)
 		item._usedSurp = 0
 		if (remSurplus[item.itemID] or 0) > 0 and item.qty > 0 then
 			item._usedSurp = math.min(remSurplus[item.itemID], item.qty)
@@ -1094,9 +1254,8 @@ local function buildShoppingListRowsImpl(demandList, opts)
 		end
 		item._usedOwn = 0
 		local afterSurp = item.qty - item._usedSurp
-		if deductOwned and remOwned and afterSurp > 0 and (remOwned[item._name] or 0) > 0 then
-			item._usedOwn = math.min(remOwned[item._name], afterSurp)
-			remOwned[item._name] = remOwned[item._name] - item._usedOwn
+		if deductOwned and remOwned and afterSurp > 0 then
+			item._usedOwn = consumePoolOwned(remOwned, item.itemID, item._name, afterSurp)
 		end
 	end
 
@@ -1185,7 +1344,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 				local id = sub.itemID
 				local rawNeed = ceilB * perB
 				local maxAvail = (surpPool and surpPool[id] or 0)
-					+ ((deductOwned and ownPool and ownPool[cachedItemName(id)]) or 0)
+					+ getPoolOwned(ownPool, id)
 				outChoices[id] = outChoices[id] or {}
 				outChoices[id][rawNeed] = true
 				if sumAcc then
@@ -1259,7 +1418,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 		local startTop = (curTopIdx or #order) + 1
 		for k = startTop, #order do
 			local nxt = order[k]
-			local rawRem = math.max(0, (nxt.qty or 0) - (nxt._usedOwn or 0))
+			local rawRem = math.max(0, (nxt.qty or 0) - (nxt._usedOwn or 0) - (nxt._usedSurp or 0))
 			if rawRem > 0 then
 				local bm, sa = {}, {}
 				bm[nxt.itemID] = { [rawRem] = true }
@@ -1292,7 +1451,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 			reserves._laterMentioned = reserves._laterMentioned or {}
 			reserves._laterMentioned[id] = true
 			local maxAvail = (surpPool and surpPool[id] or 0)
-				+ ((deductOwned and ownPool and ownPool[ns.ItemName(id)]) or 0)
+				+ getPoolOwned(ownPool, id)
 			if maxAvail > 0 then
 				local sumsSet = { [0] = true }
 				local sumList = { 0 }
@@ -1352,7 +1511,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 					leafCountAcc[sub.itemID] = (leafCountAcc[sub.itemID] or 0) + 1
 				end
 				local directAvail = (surpPool and surpPool[sub.itemID] or 0)
-					+ ((deductOwned and ownPool and ownPool[cachedItemName(sub.itemID)]) or 0)
+					+ getPoolOwned(ownPool, sub.itemID)
 				local rList = (directAvail > 0 and reserves and reserves[sub.itemID]) or nil
 				if directAvail > 0 then
 					if rList then
@@ -1433,7 +1592,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 		for lid, ratePerParentBatch in pairs(leafRates) do
 			if ratePerParentBatch > 0 and (leafCounts[lid] or 0) >= 2 then
 				local avail = (surpPool and surpPool[lid] or 0)
-					+ ((deductOwned and ownPool and ownPool[ns.ItemName(lid)]) or 0)
+					+ getPoolOwned(ownPool, lid)
 				if avail > 0 then
 					local rList = reserves and reserves[lid]
 					if rList then
@@ -1618,7 +1777,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 			local nxt = order[k]
 			local nid = nxt.itemID
 			local nRaw = nxt.qty
-			local nQty = nRaw - nxt._usedOwn
+			local nQty = math.max(0, nRaw - (nxt._usedOwn or 0) - (nxt._usedSurp or 0))
 			if nQty > 0 and (rSurp[nid] or 0) > 0 then
 				local uS = math.min(rSurp[nid], nQty)
 				rSurp[nid] = rSurp[nid] - uS
@@ -1779,9 +1938,8 @@ local function buildShoppingListRowsImpl(demandList, opts)
 			end
 			local usedSubOwn = 0
 			local afterSurp = rawSubQty - usedSurp
-			if deductOwned and simOwn and afterSurp > 0 and (simOwn[subName] or 0) > 0 then
-				usedSubOwn = math.min(simOwn[subName], afterSurp)
-				simOwn[subName] = simOwn[subName] - usedSubOwn
+			if deductOwned and simOwn and afterSurp > 0 then
+				usedSubOwn = consumePoolOwned(simOwn, sub.itemID, subName, afterSurp)
 			end
 			staged[#staged + 1] = {
 				sub = sub,
@@ -1802,7 +1960,7 @@ local function buildShoppingListRowsImpl(demandList, opts)
 			local rawSubQty = st.rawSubQty
 			local usedSurp = st.usedSurp
 			local usedSubOwn = st.usedSubOwn
-			local subOwned = costOnly and 0 or (ownedCounts[subName] or 0)
+			local subOwned = costOnly and 0 or getOwnedTotal(sub.itemID, subName)
 			local subQty = st.subQty
 			-- Any additional batch surplus created by an earlier sibling's sub-craft during Pass 2 can also satisfy subQty
 			if subQty > 0 and (simSurp[sub.itemID] or 0) > 0 then
@@ -2836,13 +2994,33 @@ function ns.ComputeShoppingBuckets(rows)
 	return b
 end
 
+local function isGroupCrafting(grp)
+	local sk = grp and grp.sourceKind
+	if sk == "craft_order" or sk == "writ_craft" or sk == "spread" then
+		return true
+	end
+	if sk == "writ_turnin" or sk == "shopping" then
+		if type(grp.demandList) == "table" then
+			for _, d in ipairs(grp.demandList) do
+				if d and not d.forceBuy and d.role == "Reagent" then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	return false
+end
+
 function ns.BuildHierarchicalShoppingList(groups, opts)
 	opts = opts or {}
 	local deductOwned = (opts.deductOwned == true)
+	local ownedCountsByID = isSafeTable(opts.ownedCountsByID) and opts.ownedCountsByID or nil
 	local sharedOwned
 	if deductOwned then
 		sharedOwned = {}
-		for k, v in pairs(opts.ownedCounts or {}) do
+		local srcPool = ownedCountsByID or opts.ownedCounts or {}
+		for k, v in pairs(srcPool) do
 			if type(v) == "number" and v > 0 then
 				sharedOwned[k] = v
 			end
@@ -2861,18 +3039,22 @@ function ns.BuildHierarchicalShoppingList(groups, opts)
 				sharedCartReusedIDs[grp.mainItemID] = true
 			end
 		end
-		if type(grp.prof) == "string" and grp.prof ~= "" then
-			sharedGroupProfs[grp.prof] = true
-		end
-		if type(grp.demandList) == "table" then
-			for _, d in ipairs(grp.demandList) do
-				if type(d.parentProf) == "string" and d.parentProf ~= "" then
-					sharedGroupProfs[d.parentProf] = true
-				end
-				if type(d.parentProfs) == "table" then
-					for pk, pv in pairs(d.parentProfs) do
-						if pv and type(pk) == "string" and pk ~= "" then
-							sharedGroupProfs[pk] = true
+		if isGroupCrafting(grp) then
+			if type(grp.prof) == "string" and grp.prof ~= "" then
+				sharedGroupProfs[grp.prof] = true
+			end
+			if type(grp.demandList) == "table" then
+				for _, d in ipairs(grp.demandList) do
+					if d and not d.forceBuy and d.role ~= "Turn-In" and d.role ~= "Writ" and d.role ~= "Crate" then
+						if type(d.parentProf) == "string" and d.parentProf ~= "" then
+							sharedGroupProfs[d.parentProf] = true
+						end
+						if type(d.parentProfs) == "table" then
+							for pk, pv in pairs(d.parentProfs) do
+								if pv and type(pk) == "string" and pk ~= "" then
+									sharedGroupProfs[pk] = true
+								end
+							end
 						end
 					end
 				end
@@ -2895,6 +3077,7 @@ function ns.BuildHierarchicalShoppingList(groups, opts)
 					qty = math.max(1, tonumber(grp.qty) or 1),
 					role = grp.sourceLabel or "Shopping",
 					parentProf = grp.prof,
+					forceBuy = grp.forceBuy,
 				},
 			}
 		end
@@ -2905,6 +3088,7 @@ function ns.BuildHierarchicalShoppingList(groups, opts)
 			subCraftMode = opts.subCraftMode,
 			subCraftOverrides = opts.subCraftOverrides,
 			ownedCounts = opts.ownedCounts,
+			ownedCountsByID = ownedCountsByID,
 			deductOwned = deductOwned,
 			spentPool = opts.spentPool,
 			overridePrefix = groupKey,
@@ -2922,8 +3106,10 @@ function ns.BuildHierarchicalShoppingList(groups, opts)
 					entry[k] = v
 				end
 				local mergedProfs = {}
-				for pk, pv in pairs(sharedGroupProfs) do
-					if pv then mergedProfs[pk] = true end
+				if not d.forceBuy and d.role ~= "Turn-In" and d.role ~= "Writ" and d.role ~= "Crate" then
+					for pk, pv in pairs(sharedGroupProfs) do
+						if pv then mergedProfs[pk] = true end
+					end
 				end
 				if type(d.parentProf) == "string" and d.parentProf ~= "" then
 					mergedProfs[d.parentProf] = true
@@ -3414,9 +3600,12 @@ local function appendTurnInQueueGroups(groups, db, opts, planOpts)
 		local row = entry.row
 			or findTurnInRow(opts.forgedRowsByID, crateID, rowKey)
 			or findTurnInRow(opts.forgedRows, crateID, rowKey)
-		local mode = entry.forgedMode or (type(row) == "table" and row.forgedMode) or opts.forgedMode or db.forgedMode or "self_funded"
-		local human = entry.humanDiplomacy
-		if human == nil then human = opts.humanDiplomacy end
+		local mode = opts.forgedMode or (type(db) == "table" and db.forgedMode) or entry.forgedMode or (type(row) == "table" and row.forgedMode) or "self_funded"
+		local human = opts.humanDiplomacy
+		if human == nil and type(db) == "table" and db.forgedHumanDiplomacy ~= nil then
+			human = db.forgedHumanDiplomacy
+		end
+		if human == nil then human = entry.humanDiplomacy end
 		local fallbackFeeder = nil
 		if not row and crateID and ns.BuildForgedDeliveryRows then
 			local cacheKey = mode .. ":" .. tostring(human)
@@ -3424,6 +3613,7 @@ local function appendTurnInQueueGroups(groups, db, opts, planOpts)
 				local result = ns.BuildForgedDeliveryRows({
 					forgedMode = mode, humanDiplomacy = human, subCraftMode = planOpts.subCraftMode,
 					subCraftOverrides = planOpts.subCraftOverrides, ownedCounts = planOpts.ownedCounts,
+					ownedCountsByID = planOpts.ownedCountsByID,
 					profMap = planOpts.profMap, repState = planOpts.repState,
 				})
 				pricedForged[cacheKey] = result or {}
@@ -3481,7 +3671,8 @@ local function appendTurnInQueueGroups(groups, db, opts, planOpts)
 				crateRows = ns.BuildCrateRows({
 					bestOnly = true, crateMode = planOpts.crateMode,
 					subCraftMode = planOpts.subCraftMode, subCraftOverrides = planOpts.subCraftOverrides,
-					ownedCounts = planOpts.ownedCounts, profMap = planOpts.profMap, repState = planOpts.repState,
+					ownedCounts = planOpts.ownedCounts, ownedCountsByID = planOpts.ownedCountsByID,
+					profMap = planOpts.profMap, repState = planOpts.repState,
 				}) or {}
 			end
 			row = findTurnInRow(crateRows, crateID, entry.rowKey)
@@ -3531,14 +3722,27 @@ local function buildUnifiedShoppingListImpl(db, opts)
 	local countOpts = (ownedMode == "all" and { includeAlts = true })
 		or (ownedMode == "char" and { includeAlts = false })
 		or nil
-	local ownedCounts = opts.ownedCounts
-		or (ns.GetOwnedItemCounts and ns.GetOwnedItemCounts(countOpts))
-		or (_G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCounts and _G.MerchantMasterAPI.GetOwnedCounts(countOpts))
-		or (_G.MerchantMaster and _G.MerchantMaster.GetOwnedCounts and _G.MerchantMaster.GetOwnedCounts(countOpts))
-		or {}
 	local deductOwned = opts.deductOwned
 	if deductOwned == nil then
 		deductOwned = (ownedMode ~= "none") or (db.deductOwnedMats == true)
+	end
+	local ownedCountsByID = isSafeTable(opts.ownedCountsByID) and opts.ownedCountsByID or nil
+	local ownedCounts = isSafeTable(opts.ownedCounts) and opts.ownedCounts or nil
+	if ownedCountsByID == nil and ownedCounts == nil then
+		if ownedMode == "none" or opts.deductOwned == false then
+			ownedCounts = {}
+			ownedCountsByID = {}
+		else
+			ownedCountsByID = (ns.GetOwnedItemCountsByID and ns.GetOwnedItemCountsByID(countOpts))
+				or (_G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCountsByID and _G.MerchantMasterAPI.GetOwnedCountsByID(countOpts))
+				or nil
+			ownedCounts = (ns.GetOwnedItemCounts and ns.GetOwnedItemCounts(countOpts))
+				or (_G.MerchantMasterAPI and _G.MerchantMasterAPI.GetOwnedCounts and _G.MerchantMasterAPI.GetOwnedCounts(countOpts))
+				or (_G.MerchantMaster and _G.MerchantMaster.GetOwnedCounts and _G.MerchantMaster.GetOwnedCounts(countOpts))
+				or {}
+		end
+	elseif ownedCounts == nil then
+		ownedCounts = {}
 	end
 
 	local groups = {}
@@ -3682,6 +3886,7 @@ local function buildUnifiedShoppingListImpl(db, opts)
 				subCraftMode = subMode,
 				subCraftOverrides = overrides,
 				ownedCounts = ownedCounts,
+				ownedCountsByID = ownedCountsByID,
 				profMap = profMap,
 				repState = repState,
 			})
@@ -3759,12 +3964,14 @@ local function buildUnifiedShoppingListImpl(db, opts)
 			end
 		end
 		if (not demand or #demand == 0) and entry.itemID then
+			local isDirectBuy = (entry.forceBuy ~= false) and (not entry.asCraft) and (not entry.spellID)
 			demand = {
 				{
 					itemID = entry.itemID,
 					qty = eqty,
 					role = entry.sourceLabel or "Shopping",
 					parentProf = entry.prof,
+					forceBuy = isDirectBuy,
 				},
 			}
 		end
@@ -3793,6 +4000,7 @@ local function buildUnifiedShoppingListImpl(db, opts)
 		subCraftMode = subMode,
 		subCraftOverrides = overrides,
 		ownedCounts = ownedCounts,
+		ownedCountsByID = ownedCountsByID,
 		crateMode = opts.crateMode or db.crateMode or "cheapest",
 		deductOwned = deductOwned,
 		spentPool = opts.spentPool,
@@ -3850,6 +4058,7 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 	local profMap = opts.profMap or ns.GetPlayerProfessions()
 	local repState = opts.repState or ns.GetMerchantReputation()
 	local counts = opts.ownedCounts or {}
+	local countsByID = isSafeTable(opts.ownedCountsByID) and opts.ownedCountsByID or nil
 	local subMode = opts.subCraftMode or "smart"
 	local overrides = opts.subCraftOverrides
 	local deductOwned = (opts.deductOwned == true)
@@ -3893,6 +4102,7 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 			subCraftMode = subMode,
 			subCraftOverrides = overrides,
 			ownedCounts = counts,
+			ownedCountsByID = countsByID,
 			deductOwned = deductOwned,
 		})
 	end
@@ -3962,6 +4172,7 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 		subCraftMode = subMode,
 		subCraftOverrides = overrides,
 		ownedCounts = counts,
+		ownedCountsByID = countsByID,
 		deductOwned = deductOwned,
 	})
 	local _, buyAllCost, buyMissing = ns.BuildShoppingListRows(demand, {
@@ -3970,6 +4181,7 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 		subCraftMode = "buy_only",
 		subCraftOverrides = nil,
 		ownedCounts = counts,
+		ownedCountsByID = countsByID,
 		deductOwned = deductOwned,
 	})
 	local _, bestAllSubCost, bestAllMissing = ns.BuildShoppingListRows(demand, {
@@ -3978,6 +4190,7 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 		subCraftMode = "all_sub",
 		subCraftOverrides = nil,
 		ownedCounts = counts,
+		ownedCountsByID = countsByID,
 		deductOwned = deductOwned,
 	})
 	local _, smartMyProfCost, smartMissing = ns.BuildShoppingListRows(demand, {
@@ -3986,6 +4199,7 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 		subCraftMode = "smart",
 		subCraftOverrides = nil,
 		ownedCounts = counts,
+		ownedCountsByID = countsByID,
 		deductOwned = deductOwned,
 	})
 
@@ -4008,9 +4222,11 @@ local function buildCraftingOrderPlanImpl(activeRef, targetQty, orderQueue, opts
 		end
 	end
 
+	local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+	local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
 	local unitGross = row.ahValue or row.unitAH
 	local grossSale = (row.sellable and unitGross) and (unitGross * actualOutput) or nil
-	local netSale = grossSale and ((applyAHCut and not row.usedVendorFloor) and math.floor(grossSale * 0.95 + 0.5) or grossSale) or nil
+	local netSale = grossSale and ((applyAHCut and not row.usedVendorFloor) and math.floor(grossSale * ahNetMult + 0.5) or grossSale) or nil
 	local completeOrderCost = (missingCount == 0 and #demand > 0) and orderCost or (#demand == 0 and 0 or nil)
 	local completeBuyAllCost = (buyMissing == 0 and #demand > 0) and buyAllCost or nil
 	local completeBestSubCost = (bestAllMissing == 0 and #demand > 0) and bestAllSubCost or nil
@@ -4102,7 +4318,8 @@ function ns.BuildSupplyPool(opts)
 	opts = opts or {}
 	local respectStock = (opts.respectStock ~= false)
 	local useOwned = opts.useOwned and true or false
-	local ownedCounts = opts.ownedCounts or {}
+	local ownedCounts = isSafeTable(opts.ownedCounts) and opts.ownedCounts or {}
+	local ownedCountsByID = isSafeTable(opts.ownedCountsByID) and opts.ownedCountsByID or nil
 	local econ = ns.CurrentEconomyInfo()
 
 	local pool = {
@@ -4119,7 +4336,14 @@ function ns.BuildSupplyPool(opts)
 		local lots = {}
 		local name = ns.ItemName(itemID)
 		if useOwned then
-			local own = ownedCounts[name] or 0
+			local own
+			if ownedCountsByID ~= nil then
+				own = ownedCountsByID[itemID] or 0
+			elseif type(ownedCounts[itemID]) == "number" then
+				own = ownedCounts[itemID]
+			else
+				own = ownedCounts[name] or 0
+			end
 			if own > 0 then
 				lots[#lots + 1] = { price = 0, qty = own, initialQty = own, source = "Owned" }
 			end
@@ -4852,7 +5076,7 @@ local function appendFavorDemand(demandList, comboOrder, crateSpend)
 			qty = entry.count * entry.reagentQtyPerCrate,
 			role = "Reagent",
 			parentProf = entry.prof,
-			forceBuy = not crateSpend and entry.mode == "Buy",
+			forceBuy = entry.mode == "Buy",
 			forceMakeMyself = entry.mode == "Craft",
 		}
 	end
@@ -4871,12 +5095,15 @@ local function solveFavorShoppingListImpl(targetTokens, opts)
 	local plan = solveFavorOnPool(pool, netTargetTokens, { candidates = candidates })
 	local demandList = {}
 	appendFavorDemand(demandList, plan.comboPlan, pool.spent)
+	local passOwned = (opts.useOwned ~= false)
 	local shoppingRows, shoppingSpend = ns.BuildShoppingListRows(demandList, {
 		profMap = profMap,
 		subCraftMode = opts.subCraftMode or "smart",
 		subCraftOverrides = opts.subCraftOverrides,
-		ownedCounts = opts.ownedCounts,
+		ownedCounts = passOwned and opts.ownedCounts or nil,
+		ownedCountsByID = passOwned and opts.ownedCountsByID or nil,
 		spentPool = pool.spent,
+		useAllocationCosts = true,
 	})
 
 	plan.requestedTokens = targetTokens
@@ -5080,10 +5307,12 @@ local function solveRepShoppingListImpl(opts)
 	local shippingBonus = (rawDiff > 0 and includeShippingLabel) and 2000 or 0
 	local repNeeded = math.max(0, rawDiff - shippingBonus)
 
+	local passOwned = (opts.useOwned ~= false)
 	local pool = ns.BuildSupplyPool({
 		respectStock = respectStock,
 		useOwned = opts.useOwned,
-		ownedCounts = opts.ownedCounts,
+		ownedCounts = passOwned and opts.ownedCounts or nil,
+		ownedCountsByID = passOwned and opts.ownedCountsByID or nil,
 	})
 	local favorOpts
 	if allowForged and forgedMode ~= "banked" and repNeeded > 0 then
@@ -5436,9 +5665,10 @@ local function solveRepShoppingListImpl(opts)
 		profMap = profMap,
 		subCraftMode = subMode,
 		subCraftOverrides = overrides,
-		ownedCounts = opts.ownedCounts,
+		ownedCounts = passOwned and opts.ownedCounts or nil,
+		ownedCountsByID = passOwned and opts.ownedCountsByID or nil,
 		spentPool = pool.spent,
-		useAllocationCosts = forgedCount > 0,
+		useAllocationCosts = true,
 	})
 
 	local finalGross = (#shoppingRows > 0) and shoppingSpend or grossSpend
@@ -5533,6 +5763,7 @@ local function buildWritTurnInShoppingListImpl(writRows, writTurnInQueue, opts)
 			subCraftMode = opts.subCraftMode,
 			subCraftOverrides = opts.subCraftOverrides,
 			ownedCounts = opts.ownedCounts,
+			ownedCountsByID = opts.ownedCountsByID,
 			profMap = opts.profMap,
 			repState = opts.repState,
 		})
@@ -5727,7 +5958,9 @@ local function buildWritProfitRowsImpl(opts)
 								subCraftOverrides = overrides,
 							}
 						)
-						local listingDeposit, depositExact, vendorSell = ns.GetAHListingDeposit(writ.requiredItemID, postDuration, 1)
+						local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+						local cutRate = (type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05
+						local listingDeposit, depositExact, vendorSell = ns.GetAHListingDeposit(writ.requiredItemID, postDuration, 1, nil, econKey)
 						local val = ns.ResolveOutputSaleValuation(
 							writ.requiredItemID,
 							listed,
@@ -5737,7 +5970,7 @@ local function buildWritProfitRowsImpl(opts)
 							opts.outlierPrices
 						)
 						local ahPrice, ahSource = val.ahValue, val.ahSource
-						local ahCut = (ahPrice and not val.usedVendorFloor) and math.floor(ahPrice * 0.05 + 0.5) or nil
+						local ahCut = (ahPrice and not val.usedVendorFloor) and math.floor(ahPrice * cutRate + 0.5) or nil
 
 						local profitPerItem, marginPct, orderProfit = val.profit, val.marginPct, nil
 						if profitPerItem ~= nil then
@@ -5858,16 +6091,18 @@ function ns.BuildWritCraftShoppingList(writRowsByItemID, craftQueue, selectedIte
 	local estRevenue, estDeposit = 0, 0
 	local applyAHCut = (opts.applyAHCut ~= false)
 	local postDuration = tonumber(opts.postDuration) or 1
+	local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+	local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
 
 	for _, t in ipairs(targets) do
 		local r = t.row
 		local batches = math.ceil(t.qty / math.max(1, r.numMade or 1))
 		local actualProduced = batches * math.max(1, r.numMade or 1)
 		if r.ahPrice then
-			local unitNet = applyAHCut and math.floor(r.ahPrice * 0.95 + 0.5) or r.ahPrice
+			local unitNet = applyAHCut and math.floor(r.ahPrice * ahNetMult + 0.5) or r.ahPrice
 			estRevenue = estRevenue + (unitNet * actualProduced)
 		end
-		local dep = ns.GetAHListingDeposit(r.itemID, postDuration, actualProduced)
+		local dep = ns.GetAHListingDeposit(r.itemID, postDuration, actualProduced, nil, econKey)
 		if dep then estDeposit = estDeposit + dep end
 
 		for _, rg in ipairs(r.craftBreakdown or {}) do
@@ -5968,10 +6203,12 @@ local function buildCrateMaterialRowsImpl(opts)
 								applyAHCut,
 								opts.outlierPrices
 							)
+							local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+							local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
 							local ahPrice, ahSource = val.ahValue, val.ahSource
 							local bundleGross = ahPrice and (ahPrice * bundle.qty) or nil
 							local bundleNet = bundleGross and (
-								(applyAHCut and not val.usedVendorFloor) and math.floor(bundleGross * 0.95 + 0.5) or bundleGross
+								(applyAHCut and not val.usedVendorFloor) and math.floor(bundleGross * ahNetMult + 0.5) or bundleGross
 							) or nil
 
 							local bundleCraftCost = (unitCraftCost ~= nil) and (unitCraftCost * bundle.qty) or nil
@@ -6110,20 +6347,46 @@ for _, c in ipairs(ns.CRATES or {}) do
 	end
 end
 
--- Parses flexible money text ("2g 50s", "2.5g", "85s", "1g 20s 50c", "500c", or bare gold "3.5") -> copper
+local function stripThousandsCommas(str)
+	return (str:gsub("%d[%d,]*%d", function(tok)
+		if not tok:find(",", 1, true) then return tok end
+		local commaCount = 0
+		for _ in tok:gmatch(",") do commaCount = commaCount + 1 end
+		if commaCount > 1 then
+			local stripped = tok
+			while true do
+				local nextStr, n = stripped:gsub("(%d),(%d%d%d)([^%d])", "%1%2%3")
+				local nextStr2, n2 = nextStr:gsub("(%d),(%d%d%d)$", "%1%2")
+				stripped = nextStr2
+				if n == 0 and n2 == 0 then break end
+			end
+			return stripped
+		end
+		if tok:match("^%d%d?%d?,%d%d%d$") then
+			return (tok:gsub(",", ""))
+		end
+		return tok
+	end))
+end
+
+-- Parses flexible money text ("2g 50s", "1,500g", "2.5g", "85s", "1g 20s 50c", "500c", or bare gold "3.5") -> copper
 function ns.ParseMoneyInput(raw)
+	if issecretvalue and issecretvalue(raw) then return nil end
 	if type(raw) == "number" then
-		return raw > 0 and math.floor(raw + 0.5) or nil
+		if raw ~= raw or raw <= 0 or raw >= math.huge then return nil end
+		local rounded = math.floor(raw + 0.5)
+		return (rounded == rounded and rounded > 0 and rounded < math.huge) and rounded or nil
 	end
 	if type(raw) ~= "string" then return nil end
-	local s = raw:lower():gsub(",", "."):match("^%s*(.-)%s*$")
-	if s == "" then return nil end
+	local trimmed = raw:lower():match("^%s*(.-)%s*$")
+	if not trimmed or trimmed == "" or trimmed:sub(1, 1) == "-" then return nil end
+	local s = stripThousandsCommas(trimmed):gsub(",", ".")
 
 	local hasUnit = false
 	local totalCopper = 0
 	for numStr, unit in s:gmatch("(%d+%.?%d*)%s*([gsc])") do
 		local v = tonumber(numStr)
-		if v then
+		if v and v == v and v < math.huge then
 			hasUnit = true
 			if unit == "g" then
 				totalCopper = totalCopper + v * 10000
@@ -6135,14 +6398,16 @@ function ns.ParseMoneyInput(raw)
 		end
 	end
 	if hasUnit then
+		if totalCopper ~= totalCopper or totalCopper <= 0 or totalCopper >= math.huge then return nil end
 		local rounded = math.floor(totalCopper + 0.5)
-		return rounded > 0 and rounded or nil
+		return (rounded == rounded and rounded > 0 and rounded < math.huge) and rounded or nil
 	end
 
 	-- Plain number without g/s/c suffix defaults to gold (e.g. "2.5" -> 2g 50s, "4" -> 4g)
 	local plain = tonumber(s)
-	if plain and plain > 0 then
-		return math.floor(plain * 10000 + 0.5)
+	if plain and plain == plain and plain > 0 and plain < math.huge then
+		local rounded = math.floor(plain * 10000 + 0.5)
+		return (rounded == rounded and rounded > 0 and rounded < math.huge) and rounded or nil
 	end
 	return nil
 end
@@ -6160,16 +6425,76 @@ function ns.FormatMoneyEdit(copper)
 	return table.concat(parts, " ")
 end
 
--- Caps wildly inflated single-listing troll prices against Snapshot market value so automated profit plans stay grounded
-function ns.GetRealisticSaleUnitPrice(itemID, ahUnit)
-	if not ahUnit or ahUnit <= 0 then return nil, false, nil, nil end
-	local _, snapRec = ns.QueryLocalSnapshot and ns.QueryLocalSnapshot(itemID)
-	local anchor = snapRec and (snapRec.marketValue or snapRec.historical) or nil
-	if anchor and anchor >= 300 and ahUnit > anchor * 3.5 then
-		local capped = math.floor(math.max(anchor * 2.25, math.min(ahUnit, anchor * 3.0)) + 0.5)
-		return capped, true, nil, anchor
+local function resolveItemSaleRate(itemID, econOverride)
+	if not isSafeItemID(itemID) then return nil end
+	local filters = isSafeVendorString(econOverride) and { char = "all", econ = econOverride, period = "all" } or nil
+	if isSafeTable(ns.Pricing) and type(ns.Pricing.SaleRate) == "function" then
+		local ok, rawSR = pcall(ns.Pricing.SaleRate, itemID, filters)
+		if ok and isSafeVendorNumber(rawSR) then
+			local frac = rawSR / 100
+			if frac >= 0 and frac <= 1 then
+				return frac
+			end
+		end
 	end
-	return ahUnit, false, nil, anchor
+	if isSafeTable(ns.Analytics) and isSafeTable(ns.Analytics.Model) and type(ns.Analytics.Model.GetItemStats) == "function" then
+		local ok, st = pcall(ns.Analytics.Model.GetItemStats, itemID, filters)
+		if ok and isSafeTable(st) then
+			local sr = isSafeVendorNumber(st.sellThrough) and st.sellThrough
+				or (isSafeVendorNumber(st.saleRate) and st.saleRate or nil)
+			if sr then
+				if sr > 1 then sr = sr / 100 end
+				if sr >= 0 and sr <= 1 then return sr end
+			end
+		end
+	end
+	if type(ns.GetSalesDisplayInfo) == "function" then
+		local ok, info = pcall(ns.GetSalesDisplayInfo, itemID, econOverride)
+		if ok and isSafeTable(info) and isSafeVendorNumber(info.personalSellThrough) then
+			local st = info.personalSellThrough
+			if st > 1 then st = st / 100 end
+			if st >= 0 and st <= 1 then return st end
+		end
+	end
+	return nil
+end
+
+local function resolveItemSaleAvg(itemID, econOverride)
+	if not isSafeItemID(itemID) then return nil end
+	if isSafeTable(ns.Pricing) and type(ns.Pricing.AvgSell) == "function" then
+		local filters = isSafeVendorString(econOverride) and { char = "all", econ = econOverride, period = "all" } or nil
+		local ok, v = pcall(ns.Pricing.AvgSell, itemID, filters)
+		if ok and isSafeVendorNumber(v) and v > 0 then
+			return math.floor(v + 0.5)
+		end
+	end
+	local snapRec = nil
+	if type(ns.QueryLocalSnapshot) == "function" then
+		local _, sr = ns.QueryLocalSnapshot(itemID, econOverride)
+		snapRec = sr
+	end
+	local anchor = isSafeTable(snapRec) and (snapRec.marketValue or snapRec.historical) or nil
+	if isSafeVendorNumber(anchor) and anchor > 0 then
+		return math.floor(anchor + 0.5)
+	end
+	return nil
+end
+
+-- Caps wildly inflated single-listing troll prices against Snapshot market value so automated profit plans stay grounded
+function ns.GetRealisticSaleUnitPrice(itemID, ahUnit, econOverride)
+	if not ahUnit or ahUnit <= 0 then return nil, false, nil, nil end
+	local snapRec = nil
+	if type(ns.QueryLocalSnapshot) == "function" then
+		local _, sr = ns.QueryLocalSnapshot(itemID, econOverride)
+		snapRec = sr
+	end
+	local anchor = isSafeTable(snapRec) and (snapRec.marketValue or snapRec.historical) or nil
+	local saleRate = resolveItemSaleRate(itemID, econOverride)
+	if anchor and anchor >= 300 and ahUnit > anchor * 3.5 then
+		local capped = math.floor(anchor * 3.0 + 0.5)
+		return capped, true, saleRate, anchor
+	end
+	return ahUnit, false, saleRate, anchor
 end
 
 -- Evaluates why an item is a genuinely good product for buyers (BiS, Writ turn-in, Crate filler, or active regional sales)
@@ -6403,9 +6728,11 @@ local function buildProfitSpreadRowsImpl(opts)
 
 		if (not opts.bisOnly or (bisInfo and bisInfo.isBiS)) and realGross and dailySold and dailySold >= 0.20 and ns.MatchesDemandFilter(demand, demandFilter) then
 			local lastKnownPrice, lastKnownSource = ns.GetLastKnownAHPrice(id)
-			local netLive = applyAHCut and math.floor(ahPrice * 0.95 + 0.5) or ahPrice
-			local netReal = applyAHCut and math.floor(realGross * 0.95 + 0.5) or realGross
-			local dep12h = ns.GetAHUnitDeposit(id, 1, cand.numMade) or 0
+			local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+			local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
+			local netLive = applyAHCut and math.floor(ahPrice * ahNetMult + 0.5) or ahPrice
+			local netReal = applyAHCut and math.floor(realGross * ahNetMult + 0.5) or realGross
+			local dep12h = ns.GetAHUnitDeposit(id, 1, cand.numMade, econKey) or 0
 			local failProb = math.max(0, math.min(0.65, 1 - (saleRate or 0.35)))
 			local realizedUnitProfit = netReal - cand.craftCost - math.floor(dep12h * failProb + 0.5)
 			local liveUnitProfit = netLive - cand.craftCost
@@ -6507,7 +6834,7 @@ local function buildProfitSpreadRowsImpl(opts)
 					recDailyQty = recDailyQty,
 					expectedDailySales = expectedDailySales,
 					expectedDailyProfit = expectedDailyProfit,
-					dailyCraftSpend = cand.craftCost * recDailyQty,
+					dailyCraftSpend = cand.craftCost * math.ceil(recDailyQty / math.max(1, cand.numMade or 1)) * math.max(1, cand.numMade or 1),
 					isGoodProduct = isGood,
 					goodScore = goodScore,
 					goodShort = goodShort,
@@ -6660,7 +6987,7 @@ local function buildProfitSpreadMemoKeys(opts)
 	local ahScanAt = (isSafeTable(ahTbl) and (tonumber(ahTbl._scannedAt) or tonumber(ahTbl.scannedAt))) or 0
 	local nowSec = (type(time) == "function" and time()) or 0
 	local timeBucket = (type(nowSec) == "number" and nowSec > 0) and math.floor(nowSec / 30) or 0
-	local dynCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut())) or 0.05
+	local dynCut = (type(ns.GetDynamicAHCut) == "function" and tonumber(ns.GetDynamicAHCut(econKey))) or 0.05
 	local epochStamp = table.concat({
 		tostring(ns.priceCacheEpoch or 1),
 		tostring(ns.priceItemRevision or 1),
@@ -6868,11 +7195,14 @@ local function buildOutlierRowsImpl(opts)
 	local rows = {}
 	local unlistedCount, monopolyCount, customCount, bisCount = 0, 0, 0, 0
 
+	local econKey = normalizeEconOverride(opts.econOverride or opts.economy or opts.econKey)
+		or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
 	for _, cand in pairs(byItemID) do
 		local id = cand.itemID
 		local listed = ns.GetNumListed(id)
 		local dailySold = getDailySoldWithSnapshotFallback(id)
-		local saleRate, saleAvg = nil, nil
+		local saleRate = resolveItemSaleRate(id, econKey)
+		local saleAvg = resolveItemSaleAvg(id, econKey)
 		local ahPrice, ahSource = ns.GetItemMarketPrice(id)
 
 		-- Qualifies as an Outlier when AH has 0..maxListed items, OR no local AH price exists while buyers exist
@@ -6911,7 +7241,9 @@ local function buildOutlierRowsImpl(opts)
 				local userPrice = tonumber(customPrices[id])
 				local isCustom = (userPrice ~= nil and userPrice > 0)
 				local targetPrice = isCustom and math.floor(userPrice + 0.5) or rawSuggested
-				local netTarget = applyAHCut and math.floor(targetPrice * 0.95 + 0.5) or targetPrice
+				local econKey = opts.economy or opts.econKey or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+				local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
+				local netTarget = applyAHCut and math.floor(targetPrice * ahNetMult + 0.5) or targetPrice
 				local profit = netTarget - cand.craftCost
 				local marginPct = cand.craftCost > 0 and ((profit / cand.craftCost) * 100) or 999
 
@@ -7200,11 +7532,14 @@ local function buildDashboardInsightsImpl(opts)
 				local saleRate, saleAvg = nil, nil
 				if val and not val.usedVendorFloor then
 					local saleUnit = val.unitAH or val.ahValue
-					local realistic, _, _, anchorAvg = ns.GetRealisticSaleUnitPrice(id, saleUnit)
-					saleAvg = anchorAvg
+					local econKey = normalizeEconOverride(baseOpts.econOverride or baseOpts.economy or baseOpts.econKey)
+						or (type(ns.ResolveEconKey) == "function" and ns.ResolveEconKey()) or nil
+					local realistic, _, sr, anchorAvg = ns.GetRealisticSaleUnitPrice(id, saleUnit, econKey)
+					saleRate, saleAvg = sr, anchorAvg
 					if realistic and realistic > 0 then
+						local ahNetMult = 1 - ((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05)
 						val.ahValue = realistic
-						val.profit = (baseOpts.applyAHCut and math.floor(realistic * 0.95 + 0.5) or realistic) - cand.craftCost
+						val.profit = (baseOpts.applyAHCut and math.floor(realistic * ahNetMult + 0.5) or realistic) - cand.craftCost
 						val.marginPct = cand.craftCost > 0 and (val.profit / cand.craftCost * 100) or 999
 					else val.profit = nil end
 				end
@@ -7383,6 +7718,7 @@ local function buildDashboardInsightsImpl(opts)
 			profFilter = potProf,
 			unlockFilter = "applies",
 			merchantVendorOnly = baseOpts.merchantVendorOnly,
+			recipeSources = baseOpts.recipeSources,
 			applyAHCut = baseOpts.applyAHCut,
 			subCraftMode = baseOpts.subCraftMode,
 			subCraftOverrides = baseOpts.subCraftOverrides,
@@ -7395,6 +7731,7 @@ local function buildDashboardInsightsImpl(opts)
 			profFilter = potProf,
 			unlockFilter = "applies",
 			merchantVendorOnly = baseOpts.merchantVendorOnly,
+			recipeSources = baseOpts.recipeSources,
 			applyAHCut = baseOpts.applyAHCut,
 			subCraftMode = baseOpts.subCraftMode,
 			subCraftOverrides = baseOpts.subCraftOverrides,
@@ -7404,19 +7741,26 @@ local function buildDashboardInsightsImpl(opts)
 			profMap = profMap,
 			repState = repState,
 		})
-		local seenPot = {}
+		local seenPot, usedPotCD = {}, {}
 		local psC = 0
 		for _, r in ipairs(potSpread) do
 			if psC >= 5 then break end
-			psC = psC + 1
-			seenPot[r.itemID] = true
-			potentialProfitPerDay = potentialProfitPerDay + (r.expectedDailyProfit or 0)
+			local g = r.cdInfo and r.cdInfo.sharedGroup
+			if not seenPot[r.itemID] and r.onCooldown ~= true and (not g or not usedPotCD[g]) then
+				psC = psC + 1
+				seenPot[r.itemID] = true
+				if g then usedPotCD[g] = true end
+				potentialProfitPerDay = potentialProfitPerDay + (r.expectedDailyProfit or 0)
+			end
 		end
 		local poC = 0
 		for _, r in ipairs(potOutliers) do
 			if poC >= 5 then break end
-			if not seenPot[r.itemID] and (r.profit or 0) > 0 then
+			local g = r.cdInfo and r.cdInfo.sharedGroup
+			if not seenPot[r.itemID] and r.onCooldown ~= true and (not g or not usedPotCD[g]) and (r.profit or 0) > 0 then
 				poC = poC + 1
+				seenPot[r.itemID] = true
+				if g then usedPotCD[g] = true end
 				potentialProfitPerDay = potentialProfitPerDay + (r.expectedDailyProfit or 0)
 			end
 		end
@@ -7425,23 +7769,28 @@ local function buildDashboardInsightsImpl(opts)
 		end
 	else
 		potentialProfitPerDay = spreadProfitPerDay + outlierProfitPerDay
-		local seenKn = {}
+		local seenKn, usedKnCD = {}, {}
 		local ksC = 0
 		for _, r in ipairs(spreadRows) do
 			if ksC >= 5 then break end
-			if r.unlock and r.unlock.known then
+			local g = r.cdInfo and r.cdInfo.sharedGroup
+			if not seenKn[r.itemID] and r.onCooldown ~= true and (not g or not usedKnCD[g]) and r.unlock and r.unlock.known then
 				ksC = ksC + 1
 				knownPickCount = knownPickCount + 1
 				seenKn[r.itemID] = true
+				if g then usedKnCD[g] = true end
 				knownProfitPerDay = knownProfitPerDay + (r.expectedDailyProfit or 0)
 			end
 		end
 		local koC = 0
 		for _, r in ipairs(outlierRows) do
 			if koC >= 5 then break end
-			if not seenKn[r.itemID] and r.unlock and r.unlock.known and (r.profit or 0) > 0 then
+			local g = r.cdInfo and r.cdInfo.sharedGroup
+			if not seenKn[r.itemID] and r.onCooldown ~= true and (not g or not usedKnCD[g]) and r.unlock and r.unlock.known and (r.profit or 0) > 0 then
 				koC = koC + 1
 				knownPickCount = knownPickCount + 1
+				seenKn[r.itemID] = true
+				if g then usedKnCD[g] = true end
 				knownProfitPerDay = knownProfitPerDay + (r.expectedDailyProfit or 0)
 			end
 		end
@@ -7452,10 +7801,29 @@ local function buildDashboardInsightsImpl(opts)
 		subCraftMode = baseOpts.subCraftMode,
 		subCraftOverrides = baseOpts.subCraftOverrides,
 		ownedCounts = opts.ownedCounts,
+		ownedCountsByID = opts.ownedCountsByID,
 	})
 
-	local crateRows, bestCrate = ns.BuildCrateRows({ bestOnly = true, crateMode = "cheapest", profMap = profMap, repState = repState })
-	local writRows, bestWrit = ns.BuildWritRows({ writMode = "cheapest", includeWritPouch = opts.includeWritPouch, profMap = profMap, repState = repState })
+	local crateRows, bestCrate = ns.BuildCrateRows({
+		bestOnly = true,
+		crateMode = "cheapest",
+		subCraftMode = baseOpts.subCraftMode,
+		subCraftOverrides = baseOpts.subCraftOverrides,
+		ownedCounts = opts.ownedCounts,
+		ownedCountsByID = opts.ownedCountsByID,
+		profMap = profMap,
+		repState = repState,
+	})
+	local writRows, bestWrit = ns.BuildWritRows({
+		writMode = "cheapest",
+		includeWritPouch = opts.includeWritPouch,
+		subCraftMode = baseOpts.subCraftMode,
+		subCraftOverrides = baseOpts.subCraftOverrides,
+		ownedCounts = opts.ownedCounts,
+		ownedCountsByID = opts.ownedCountsByID,
+		profMap = profMap,
+		repState = repState,
+	})
 
 	local totalExpectedProfitPerDay = spreadProfitPerDay + outlierProfitPerDay
 	local totalMatCost = (totalAdviceSpend and totalAdviceSpend > 0) and totalAdviceSpend or (spreadSpend + outlierSpend)
@@ -7503,24 +7871,6 @@ function ns.BuildDashboardInsights(opts)
 	return dashOut
 end
 
-function ns.GetDynamicAHCut()
-	if type(ns.GetDynamicAuctionCut) == "function" then
-		local ok, cut = pcall(ns.GetDynamicAuctionCut)
-		local n = ok and tonumber(cut) or nil
-		if n and n > 0 and n < 0.99 then
-			return n
-		end
-	end
-	if type(ns.SniperEngine) == "table" and type(ns.SniperEngine.GetDynamicAuctionCut) == "function" then
-		local ok, cut = pcall(ns.SniperEngine.GetDynamicAuctionCut)
-		local n = ok and tonumber(cut) or nil
-		if n and n > 0 and n < 0.99 then
-			return n
-		end
-	end
-	return 0.05
-end
-
 local BASIS_SRC_LABELS = {
 	craft = { kind = "craft_basis", label = "Your Craft Cost", shortLabel = "Craft" },
 	buy = { kind = "buy_basis", label = "Your Buy Cost", shortLabel = "Buy" },
@@ -7564,10 +7914,7 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 	local id = tonumber(itemID)
 	if not isSafeItemID(id) then return nil, nil, nil, nil end
 	local safeOpts = (type(opts) == "table" and not isSecTbl(opts)) and opts or nil
-	local econ = nil
-	if not isSecVal(econOverride) and type(econOverride) == "string" and econOverride ~= "" then
-		econ = econOverride
-	end
+	local econ = normalizeEconOverride(econOverride)
 	if (not econ or econ == "") and type(ns.ResolveEconKey) == "function" then
 		local okE, ek = pcall(ns.ResolveEconKey)
 		if okE and not isSecVal(ek) and type(ek) == "string" and ek ~= "" then
@@ -7599,7 +7946,7 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 		or (not isSecVal(safeOpts.channel) and safeOpts.channel == "vendor")) then
 		cut = 0
 	else
-		local rawDyn = (type(ns.GetDynamicAHCut) == "function") and ns.GetDynamicAHCut() or nil
+		local rawDyn = (type(ns.GetDynamicAHCut) == "function") and ns.GetDynamicAHCut(econ) or nil
 		local dyn = (not isSecVal(rawDyn)) and tonumber(rawDyn) or nil
 		if dyn and dyn == dyn and dyn > 0 and dyn < 0.99 then
 			cut = dyn
@@ -7667,12 +8014,15 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 	if not (safeOpts and not isSecVal(safeOpts.skipCraftEstimate) and safeOpts.skipCraftEstimate == true)
 		and ns.RECIPES_BY_OUTPUT and ns.RECIPES_BY_OUTPUT[id] then
 		local uc = nil
-		if ((isSecVal(econOverride) or econOverride == nil) or econ == activeEcon) and type(ns.GetTooltipCraftCost) == "function" then
+		local normOverride = normalizeEconOverride(econOverride)
+		local sameEcon = (normOverride == nil)
+			or (activeEcon ~= nil and econ:lower() == activeEcon:lower())
+		if sameEcon and type(ns.GetTooltipCraftCost) == "function" then
 			local okT, tv = pcall(ns.GetTooltipCraftCost, id)
 			if okT and not isSecVal(tv) then uc = tonumber(tv) end
 		elseif type(ns.GetItemCraftOption) == "function" then
 			if ns.BeginEval then ns.BeginEval() end
-			local okC, opt = pcall(ns.GetItemCraftOption, id)
+			local okC, opt = pcall(ns.GetItemCraftOption, id, { economy = econ, econOverride = econ })
 			if ns.EndEval then ns.EndEval() end
 			if okC and type(opt) == "table" and not isSecTbl(opt) then
 				local rawUC = (not isSecVal(opt.unitCraftCost) and opt.unitCraftCost) or (not isSecVal(opt.unitCost) and opt.unitCost) or nil

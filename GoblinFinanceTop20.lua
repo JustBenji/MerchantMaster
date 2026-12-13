@@ -213,9 +213,101 @@ function H.resolveItemIcon(id, gfm)
     return ns.QUESTION_ICON or 134400
 end
 
+function H.resolveAhNet(econKey, gfm)
+    if gfm and type(gfm.resolveAhNet) == "function" then
+        local v = H.safeNum(gfm.resolveAhNet(econKey), nil)
+        if v and v > 0 and v <= 1 then return v end
+    end
+    local ekLow = type(econKey) == "string" and econKey:lower() or ""
+    if ekLow:find(":neutral", 1, true) or ekLow:find("-neutral", 1, true) or ekLow == "neutral" then
+        return 0.85
+    end
+    if type(ns.GetDynamicAHCut) == "function" then
+        local okC, cutV = pcall(ns.GetDynamicAHCut, econKey)
+        local nCut = okC and H.safeNum(cutV, nil) or nil
+        if nCut and nCut >= 0 and nCut < 1 then
+            return 1.0 - nCut
+        end
+    end
+    return (gfm and H.safeNum(gfm.AH_NET, nil)) or 0.95
+end
+
+function H.isNeutralEcon(econKey, ahNet, gfm)
+    if gfm and type(gfm.isNeutralEcon) == "function" then
+        return gfm.isNeutralEcon(econKey, ahNet) == true
+    end
+    local ekLow = type(econKey) == "string" and econKey:lower() or ""
+    if ekLow:find(":neutral", 1, true) or ekLow:find("-neutral", 1, true) or ekLow == "neutral" then
+        return true
+    end
+    local net = H.safeNum(ahNet, nil) or H.resolveAhNet(econKey, gfm)
+    if net <= 0.86 then return true end
+    if type(ns.IsNeutralAHActive) == "function" then
+        local okN, isN = pcall(ns.IsNeutralAHActive, econKey)
+        if okN and isN == true then return true end
+    end
+    return false
+end
+
+function H.isActiveEcon(econKey)
+    local activeEcon = nil
+    if type(ns.CurrentEconomyInfo) == "function" then
+        local okE, info = pcall(ns.CurrentEconomyInfo)
+        if okE and type(info) == "table" and not H.isSecret(info)
+            and type(info.effectiveKey) == "string" and info.effectiveKey ~= "" then
+            activeEcon = info.effectiveKey
+        end
+    end
+    if not activeEcon and type(ns.DetectActiveEconomy) == "function" then
+        local okD, ek = pcall(ns.DetectActiveEconomy)
+        if okD and type(ek) == "string" and ek ~= "" and not H.isSecret(ek) then
+            activeEcon = ek
+        end
+    end
+    if not activeEcon or type(econKey) ~= "string" or econKey == "" then
+        return true
+    end
+    return activeEcon == econKey or activeEcon:lower() == econKey:lower()
+end
+
+function H.calcFlipDepositG(vendorSellG, qty, isNeutral)
+    local vSellC = max(0, floor(((H.safeNum(vendorSellG, 0) or 0) * 10000.0) + 0.5))
+    local q = max(1, floor((H.safeNum(qty, 1) or 1) + 0.5))
+    if type(ns.GetForeverAuctionDeposit) == "function" then
+        local okD, depC = pcall(ns.GetForeverAuctionDeposit, vSellC, q, 8, isNeutral == true)
+        local nDep = okD and H.safeNum(depC, nil) or nil
+        if nDep and nDep > 0 then
+            return nDep / 10000.0
+        end
+    end
+    local mult = (isNeutral == true) and 1.00 or 0.20
+    return max(0.01, floor(vSellC * q * mult) / 10000.0)
+end
+
+function H.shouldSuppressCraftFloor(cls, name, spotG, craftCostG)
+    if not craftCostG or not spotG or craftCostG <= spotG or spotG >= 1.50 then
+        return false
+    end
+    if cls == 1 then return true end
+    local lowNm = tostring(name or ""):lower()
+    if lowNm:find("rod", 1, true) or lowNm:find("bomb", 1, true)
+        or lowNm:find("dynamite", 1, true) or lowNm:find("pouch", 1, true)
+        or lowNm:find("bag", 1, true) then
+        return true
+    end
+    return false
+end
+
 function H.resolveVendorSellG(id, gfm)
     if gfm and type(gfm.resolveVendorSellG) == "function" then
         return gfm.resolveVendorSellG(id) or 0
+    end
+    if type(ns.GetVendorSellPrice) == "function" then
+        local okS, vs = pcall(ns.GetVendorSellPrice, id)
+        local nvs = okS and H.safeNum(vs, nil) or nil
+        if nvs and nvs > 0 then
+            return H.roundClean(nvs / 10000.0, 4)
+        end
     end
     local vSell = (type(ns.ITEM_VENDOR_SELL) == "table" and H.safeNum(ns.ITEM_VENDOR_SELL[id], nil))
         or (type(ns.ITEMS) == "table" and type(ns.ITEMS[id]) == "table" and H.safeNum(ns.ITEMS[id].sell, nil))
@@ -369,15 +461,8 @@ function H.buildCacheKey(econKey, now, hasNowOverride, suppressed, snapUpdatedAt
             or H.safeNum(ns.Analytics.Store.version, 0) or 0
     end
     local stockMutRev = (ns.StockPortfolioModel and H.safeNum(ns.StockPortfolioModel._mutationRev, 0)) or 0
-    local ahCut = 0.05
-    local ekLow = type(econKey) == "string" and econKey:lower() or ""
-    if ekLow:find(":neutral", 1, true) or ekLow:find("-neutral", 1, true) or ekLow == "neutral" then
-        ahCut = 0.15
-    elseif type(ns.GetDynamicAHCut) == "function" then
-        local okC, cutV = pcall(ns.GetDynamicAHCut)
-        local nCut = okC and H.safeNum(cutV, nil) or nil
-        if nCut and nCut >= 0 and nCut < 1 then ahCut = nCut end
-    end
+    local ahNet = H.resolveAhNet(econKey, H.gfm())
+    local ahCut = 1.0 - ahNet
     local timeBucket
     if hasNowOverride then
         timeBucket = floor(now)
@@ -481,37 +566,80 @@ function H.readStrictLiveSpot(id, econKey, parsedItems, liveBank, suppressed, sn
     return nil, 0, nil, nil, nil
 end
 
-function H.calcRef7d(id, econKey, rec, spotC, suppressed)
+function H.calcRef7d(id, econKey, rec, spotC, suppressed, apply30dCap, spotTs)
     local entries = SCRATCH.entries
     local pool = SCRATCH.entryPool
     local nEntries = 0
+    local seenDays = nil
     if (not suppressed) and ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function" then
         local okH, h7 = pcall(ns.Pricing.GetItemSnapshotHist7d, id, econKey)
         if okH and type(h7) == "table" and type(h7.prices) == "table" then
+            seenDays = {}
             for d, p in pairs(h7.prices) do
                 local nd = (type(d) == "number" and d == d and d > 0) and d or H.safeNum(d, nil)
                 local np = (type(p) == "number" and p == p and p > 0) and p or H.safeNum(p, nil)
                 if nd and nd > 0 and np and np > 0 then
-                    nEntries = nEntries + 1
-                    local slot = pool[nEntries]
-                    if not slot then
-                        slot = { d = 0, p = 0 }
-                        pool[nEntries] = slot
+                    local fd = floor(nd)
+                    if not seenDays[fd] then
+                        seenDays[fd] = true
+                        nEntries = nEntries + 1
+                        local slot = pool[nEntries]
+                        if not slot then
+                            slot = { d = 0, p = 0 }
+                            pool[nEntries] = slot
+                        end
+                        slot.d = fd
+                        slot.p = np
+                        entries[nEntries] = slot
                     end
-                    slot.d = floor(nd)
-                    slot.p = np
-                    entries[nEntries] = slot
                 end
             end
-            local trimE = nEntries + 1
-            while entries[trimE] ~= nil do
-                entries[trimE] = nil
-                trimE = trimE + 1
-            end
-            if nEntries > 1 then
-                tsort(entries, H.cmpDayDesc)
+        end
+    end
+
+    -- Fallback / supplement from persisted db.ahDaily via MarketScan.ReadDaily (essential when snapshots are suppressed/absent)
+    if ns.MarketScan and type(ns.MarketScan.ReadDaily) == "function" then
+        local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+        local ahDaily = db and type(db.ahDaily) == "table" and not H.isSecret(db.ahDaily) and db.ahDaily or nil
+        local dailyBank = (ahDaily and econKey and type(ahDaily[econKey]) == "table" and not H.isSecret(ahDaily[econKey])) and ahDaily[econKey] or nil
+        local dailyRaw = dailyBank and (dailyBank[id] or dailyBank[tostring(id)]) or nil
+        if dailyRaw ~= nil and not H.isSecret(dailyRaw) then
+            local okD, dList = pcall(ns.MarketScan.ReadDaily, dailyRaw)
+            if okD and type(dList) == "table" and #dList > 0 then
+                seenDays = seenDays or {}
+                for i = 1, #dList do
+                    local b = dList[i]
+                    if type(b) == "table" then
+                        local nd = H.safeNum(b.d or b.day, nil)
+                        local np = H.safeNum(b.avg or b.last or b.min, nil)
+                        if nd and nd > 0 and np and np > 0 then
+                            local fd = floor(nd)
+                            if not seenDays[fd] then
+                                seenDays[fd] = true
+                                nEntries = nEntries + 1
+                                local slot = pool[nEntries]
+                                if not slot then
+                                    slot = { d = 0, p = 0 }
+                                    pool[nEntries] = slot
+                                end
+                                slot.d = fd
+                                slot.p = np
+                                entries[nEntries] = slot
+                            end
+                        end
+                    end
+                end
             end
         end
+    end
+
+    local trimE = nEntries + 1
+    while entries[trimE] ~= nil do
+        entries[trimE] = nil
+        trimE = trimE + 1
+    end
+    if nEntries > 1 then
+        tsort(entries, H.cmpDayDesc)
     end
 
     local med7RawC = nil
@@ -551,9 +679,6 @@ function H.calcRef7d(id, econKey, rec, spotC, suppressed)
                 trend7dPct = H.roundClean(((medLate - medEarly) / max(1, medEarly)) * 100.0, 2)
             end
         end
-        if spotC and spotC > 0 and entries[2] and entries[2].p > 0 then
-            dayDropPct = H.roundClean(((spotC - entries[2].p) / max(1, entries[2].p)) * 100.0, 2)
-        end
     else
         local mv = rec and H.safeNum(rec.marketValue, nil) or nil
         if mv and mv > 0 then
@@ -568,15 +693,52 @@ function H.calcRef7d(id, econKey, rec, spotC, suppressed)
         end
     end
 
+    -- Day-over-day drop requires an actual recent prior day (entries[k].d < spotDay and gap <= 2 days)
+    if spotC and spotC > 0 and nEntries >= 1 then
+        local refTs = H.safeNum(spotTs, nil)
+        local spotDay = (refTs and refTs > 0) and floor(refTs / 86400) or entries[1].d
+        local prevDayP = nil
+        for k = 1, nEntries do
+            local ed = entries[k].d
+            if ed < spotDay then
+                if (spotDay - ed) <= 2 then
+                    prevDayP = entries[k].p
+                end
+                break
+            end
+        end
+        if prevDayP and prevDayP > 0 then
+            dayDropPct = H.roundClean(((spotC - prevDayP) / max(1, prevDayP)) * 100.0, 2)
+        end
+    end
+
     local hist30dC = rec and H.safeNum(rec.historical, nil) or nil
     if hist30dC and hist30dC <= 0 then hist30dC = nil end
+
+    -- Active-economy TSM market bundle fallback when 7D median or 30D historical is still missing
+    if ((not med7RawC or med7RawC <= 0) or not hist30dC)
+        and H.isActiveEcon(econKey)
+        and type(ns.QueryTSMMarketBundle) == "function" then
+        local okT, tsm = pcall(ns.QueryTSMMarketBundle, id)
+        if okT and type(tsm) == "table" and not H.isSecret(tsm) then
+            if not med7RawC or med7RawC <= 0 then
+                local tm = H.safeNum(tsm.marketValue, nil)
+                if tm and tm > 0 then med7RawC = tm end
+            end
+            if not hist30dC then
+                local th = H.safeNum(tsm.historical, nil)
+                if th and th > 0 then hist30dC = th end
+            end
+        end
+    end
+
     if (not med7RawC or med7RawC <= 0) and hist30dC then
         med7RawC = hist30dC
     end
 
     local med7C = med7RawC
     local isCapped30d = false
-    if med7C and med7C > 0 and hist30dC and hist30dC > 0 then
+    if apply30dCap ~= false and med7C and med7C > 0 and hist30dC and hist30dC > 0 then
         local capC = hist30dC * 1.30
         if med7C > capC then
             med7C = capC
@@ -620,7 +782,8 @@ function H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed, ctx)
             local okV, vel = pcall(velFn, id, econKey, true)
             if okV and type(vel) == "table" then
                 local conf = H.safeNum(vel.confidence, nil)
-                if conf == 0 and (H.safeNum(vel.estDailySold, 0) or 0) <= 0 then
+                local obsH = H.safeNum(vel.obsHours or vel.spanHours, nil)
+                if (conf ~= nil and conf <= 0) or (obsH ~= nil and obsH > 0 and obsH < 3) then
                     return 0.0, "collecting", vel
                 end
                 local ed = H.safeNum(vel.estDailySold, 0) or 0
@@ -644,6 +807,15 @@ function H.readVelocity(id, econKey, listed, hasRealmVelocity, suppressed, ctx)
             local lEst = H.safeNum(lv.clearsPerDay, nil)
             if pairsCount >= 2 and lEst ~= nil and lEst >= 0 then
                 return max(0.0, lEst), "local_scan", lv
+            end
+        end
+    end
+    if H.isActiveEcon(econKey) and type(ns.QueryTSMMarketBundle) == "function" then
+        local okT, tsm = pcall(ns.QueryTSMMarketBundle, id)
+        if okT and type(tsm) == "table" and not H.isSecret(tsm) then
+            local rSold = H.safeNum(tsm.regionSoldPerDay, nil)
+            if rSold and rSold > 0 then
+                return rSold, "tsm_region", nil
             end
         end
     end
@@ -743,10 +915,16 @@ function H.isAllowedBuyItem(id, spotC, totalRealmItems)
         end
     end
 
-    -- Exclude NPC-sold items (actual vendorPrice / VENDOR_REAGENTS, NEVER DB2 nominal ITEMS.buy!)
-    local vendBuyC = (type(ns.VENDOR_REAGENTS) == "table" and type(ns.VENDOR_REAGENTS[id]) == "number" and ns.VENDOR_REAGENTS[id])
+    -- Exclude NPC-sold items (live GetVendorBuyPrice / vendorPrice / VENDOR_REAGENTS, NEVER DB2 nominal ITEMS.buy!)
+    local staticVendC = (type(ns.VENDOR_REAGENTS) == "table" and type(ns.VENDOR_REAGENTS[id]) == "number" and ns.VENDOR_REAGENTS[id])
         or (type(it) == "table" and type(it.vendorPrice) == "number" and it.vendorPrice)
         or nil
+    local vendBuyC = staticVendC
+    if type(ns.GetVendorBuyPrice) == "function" then
+        local okV, vb = pcall(ns.GetVendorBuyPrice, id, staticVendC, false)
+        local nvb = okV and H.safeNum(vb, nil) or nil
+        if nvb and nvb > 0 then vendBuyC = nvb end
+    end
     if vendBuyC and vendBuyC > 0 and spotC >= vendBuyC * 0.90 then
         return false, cls, sub, quality
     end
@@ -840,12 +1018,16 @@ local function formatTop20VelocityTag(row)
         return "AH Snap 0", "7d avg"
     elseif vs == "local_scan" then
         return "Local Scan", "local scans"
+    elseif vs == "tsm_region" then
+        return "TSM Region", "region avg"
     end
     return nil, nil
 end
 
 function H.buildBuyTipLines(row)
     local lines = {}
+    local ahNet = H.safeNum(row.ahNet, nil) or 0.95
+    local cutPct = row.ahCutPct or floor((1.0 - ahNet) * 100.0 + 0.5)
     local vs1 = H.roundClean(row.vsMed7Pct ~= nil and row.vsMed7Pct or (row.vs7dPct or 0), 1)
     local vsSign = ""
     if vs1 > 0 then vsSign = "+" end
@@ -881,11 +1063,11 @@ function H.buildBuyTipLines(row)
     lines[#lines + 1] = format("Daily Market Volume: %s  |  Opportunity Score: %.1f/100",
         H.fmtCompactG(row.turnoverG or 0), H.roundClean(row.score or 0, 1))
 
-    if row.flipNetG and row.flipNetG >= 1.0 and (row.flipQty or 0) >= 3 then
+    if row.flipNetG and row.flipNetG >= 1.0 and (row.flipQty or 0) >= 3 and (row.flipRoiPct or 0) >= 6.0 then
         local truncSuffix = ""
         if row.isResetTruncated then truncSuffix = "+" end
-        lines[#lines + 1] = format("Flip Window: Buy %d%s units for %s, resell near 7D median for +%s net (%.1f%% return after 5%% fee & deposit)",
-            row.flipQty, truncSuffix, H.fmtCompactG(row.flipResetCostG or 0), H.fmtCompactG(row.flipNetG), H.roundClean(row.flipRoiPct or 0, 1))
+        lines[#lines + 1] = format("Flip Window: Buy %d%s units for %s, resell near 7D median for +%s net (%.1f%% return after %d%% fee & deposit)",
+            row.flipQty, truncSuffix, H.fmtCompactG(row.flipResetCostG or 0), H.fmtCompactG(row.flipNetG), H.roundClean(row.flipRoiPct or 0, 1), cutPct)
     end
     if row.craftCostG and row.craftCostG > 0 then
         if row.craftIsCooldown then
@@ -903,8 +1085,8 @@ function H.buildBuyTipLines(row)
             H.fmtPriceG(row.vendorSellG))
     end
     if row.vendorCapG and row.vendorCapG > 0 then
-        lines[#lines + 1] = format("NPC Vendor Cap: %dg (net resale ceiling %s after 5%% AH fee)",
-            floor(row.vendorCapG + 0.5), H.fmtPriceG(row.vendorCapG * 0.95))
+        lines[#lines + 1] = format("NPC Vendor Cap: %dg (net resale ceiling %s after %d%% AH fee)",
+            floor(row.vendorCapG + 0.5), H.fmtPriceG(row.vendorCapG * ahNet), cutPct)
     end
     if row.catalystBias and row.catalystBias ~= "NONE" then
         lines[#lines + 1] = format("Upcoming Event: %s (%s)",
@@ -934,8 +1116,10 @@ function H.buildSellTipLines(row)
     local boundNote = (boundTot > 0) and format(" | %d soulbound excluded", boundTot) or ""
     lines[#lines + 1] = format("Your Stock: %d tradable%s%s", row.qty or 0, locStr, boundNote)
 
-    lines[#lines + 1] = format("Lowest Ask: %s  |  Net After 5%% Fee: %s each (%s total)",
-        H.fmtPriceG(row.spotG), H.fmtPriceG(row.netUnitG), H.fmtCompactG(row.netStackG or 0))
+    local ahNet = H.safeNum(row.ahNet, nil) or 0.95
+    local cutPct = row.ahCutPct or floor((1.0 - ahNet) * 100.0 + 0.5)
+    lines[#lines + 1] = format("Lowest Ask: %s  |  Net After %d%% Fee: %s each (%s total)",
+        H.fmtPriceG(row.spotG), cutPct, H.fmtPriceG(row.netUnitG), H.fmtCompactG(row.netStackG or 0))
 
     if row.mkt7dG and row.mkt7dG > 0 then
         local vs1 = H.roundClean(row.vs7dPct or 0, 1)
@@ -1023,6 +1207,12 @@ function H.runBuyPipeline(ctx)
     local calendar = ctx.calendar
     local activeSectors = ctx.activeSectors
     local activeSyms = ctx.activeSyms
+    local ahNet = ctx.ahNet or H.resolveAhNet(econKey, gfm)
+    local ahCut = 1.0 - ahNet
+    local ahCutPct = ctx.ahCutPct or floor(ahCut * 100.0 + 0.5)
+    local isNeutral = (ctx.isNeutral == true) or H.isNeutralEcon(econKey, ahNet, gfm)
+    local feeTrapLo = -(ahCut * 100.0)
+    local beDiscPct = -H.roundClean((ahCut / max(0.01, ahNet)) * 100.0, 2)
     local vendorCaps = (gfm and gfm.FOREVER_VENDOR_CAP_G) or {}
     local cdIds = (gfm and gfm.COOLDOWN_RECIPE_IDS) or {}
     local flagshipByID = (gfm and gfm.FLAGSHIP_BY_ID) or {}
@@ -1047,9 +1237,9 @@ function H.runBuyPipeline(ctx)
             if listed < 1 then return end
         end
 
-        -- Nil-safe NPC cap check
+        -- Nil-safe dynamic NPC cap check
         local vendorCapG = vendorCaps[id]
-        if vendorCapG and vendorCapG > 0 and spotG >= vendorCapG * 0.95 then
+        if vendorCapG and vendorCapG > 0 and spotG >= vendorCapG * ahNet then
             return
         end
 
@@ -1074,6 +1264,10 @@ function H.runBuyPipeline(ctx)
         end
 
         -- Now compute 7D median reference & trend ONLY for Stage 1 liquidity survivors
+        local recTs = (rec and H.safeNum(rec.updatedAt or rec.at or rec.timestamp, nil))
+            or ((spotSource == "live_scan" and type(liveBank) == "table") and H.safeNum(liveBank._scannedAt, nil))
+            or (ctx.snapUpdatedAt and ctx.snapUpdatedAt > 0 and ctx.snapUpdatedAt)
+            or now
         local med7C, hist30dC, trend7dPct, dayDropPct, isCapped30d
         if anchoredMkt7dC ~= nil then
             med7C = anchoredMkt7dC
@@ -1082,8 +1276,7 @@ function H.runBuyPipeline(ctx)
             dayDropPct = 0.0
             isCapped30d = false
         else
-            local _, _, _
-            med7C, hist30dC, _, _, _, trend7dPct, dayDropPct, isCapped30d = H.calcRef7d(id, econKey, rec, spotC, suppressed)
+            med7C, hist30dC, _, _, _, trend7dPct, dayDropPct, isCapped30d = H.calcRef7d(id, econKey, rec, spotC, suppressed, true, recTs)
         end
         local med7G = (med7C and med7C > 0) and (med7C / 10000.0) or nil
         if not med7G or med7G <= 0 then
@@ -1094,26 +1287,39 @@ function H.runBuyPipeline(ctx)
         local vsMed7Pct = H.roundClean(((spotG - med7G) / med7G) * 100.0, 2)
         if vsMed7Pct > 20.0 then return end
 
-        -- Reject crashing items BEFORE shortlist truncation unless vendor/non-CD craft floor candidate
+        -- Lossless Stage 1 pre-filters BEFORE top-80 shortlist truncation:
+        --   1. Reject vsMed7Pct > 5% unless vendor floor (cannot satisfy any Mandatory Buy Gate edge).
+        --   2. Reject dynamic fee-trap band (feeTrapLo < vsMed7Pct < -0.5) unless vendor floor or non-CD craft candidate.
+        --   3. Reject crashing items unless vendor floor or verified non-CD craft floor.
         local hasNonCdCraft = H.hasNonCdRecipe(id, recipesByOut, cdIds)
         local isCrashing = (trend7dPct ~= nil and trend7dPct < -10.0) or (dayDropPct ~= nil and dayDropPct < -20.0)
+        local isAbove5 = (vsMed7Pct > 5.0)
+        local isInFeeTrapBand = (vsMed7Pct < -0.5 and vsMed7Pct > feeTrapLo)
         local cachedCraft = nil
         local craftComputed = false
         local cachedVendorSellG = nil
-        if isCrashing then
+        if isAbove5 or isInFeeTrapBand or isCrashing then
             local vSellG = H.resolveVendorSellG(id, gfm)
             cachedVendorSellG = vSellG
             local isVendorFloorCand = (vSellG > 0 and spotG <= vSellG * 1.08)
-            local isCraftFloorCand = false
-            if (not isVendorFloorCand) and hasNonCdCraft and gfm and type(gfm.computeLiveRecipeCraft) == "function" then
-                cachedCraft = gfm.computeLiveRecipeCraft(id, spotG, econKey)
-                craftComputed = true
-                if cachedCraft and (not cachedCraft.isCooldown) and cachedCraft.costG and cachedCraft.costG > 0 and spotG < cachedCraft.costG * 0.945 then
-                    isCraftFloorCand = true
-                end
-            end
-            if (not isVendorFloorCand) and (not isCraftFloorCand) then
+            if isAbove5 and (not isVendorFloorCand) then
                 return
+            end
+            if isInFeeTrapBand and (not isVendorFloorCand) and (not hasNonCdCraft) then
+                return
+            end
+            if isCrashing then
+                local isCraftFloorCand = false
+                if (not isVendorFloorCand) and hasNonCdCraft and gfm and type(gfm.computeLiveRecipeCraft) == "function" then
+                    cachedCraft = gfm.computeLiveRecipeCraft(id, spotG, econKey)
+                    craftComputed = true
+                    if cachedCraft and (not cachedCraft.isCooldown) and cachedCraft.costG and cachedCraft.costG > 0 and spotG < cachedCraft.costG * 0.945 then
+                        isCraftFloorCand = true
+                    end
+                end
+                if (not isVendorFloorCand) and (not isCraftFloorCand) then
+                    return
+                end
             end
         end
 
@@ -1132,7 +1338,7 @@ function H.runBuyPipeline(ctx)
             end
         end
         local trendHint = H.clamp(trend7dPct and (trend7dPct * 0.4) or 0.0, -4.0, 8.0)
-        local pullbackHint = (vsMed7Pct <= -5.26 and vsMed7Pct >= -15.0) and 10.0 or 0.0
+        local pullbackHint = (vsMed7Pct <= beDiscPct and vsMed7Pct >= -35.0) and 10.0 or 0.0
         local preScore = trendHint
             + pullbackHint
             + H.clamp(demSup * 4.0, 0.0, 12.0)
@@ -1146,6 +1352,7 @@ function H.runBuyPipeline(ctx)
             listed = listed,
             numAuctions = numAuctions,
             rec = rec,
+            recTs = recTs,
             spotSource = spotSource,
             cls = cls,
             sub = sub,
@@ -1239,7 +1446,7 @@ function H.runBuyPipeline(ctx)
             local spotG = H.safeNum(sec and sec.lastPrice, nil)
             if id and spotG and spotG > 0 then
                 local spotC = floor(spotG * 10000.0 + 0.5)
-                local listed = H.posInt(sec.askSize) or 15
+                local listed = H.posInt(sec.listedQty or sec.minAskQty) or max(5, floor((H.safeNum(sec.baseVol, 100) or 100) * 0.25 + 0.5))
                 local estDaily = max(1, floor((H.safeNum(sec.baseVol, 80) or 80) * 0.12))
                 local m7G = (H.safeNum(sec.marketAvg7d, 0) or 0) > 0 and sec.marketAvg7d or spotG
                 local h30G = (H.safeNum(sec.histAvg30d, 0) or 0) > 0 and sec.histAvg30d or nil
@@ -1266,49 +1473,47 @@ function H.runBuyPipeline(ctx)
         local mkt7dG = c.mkt7dG
         local vs7dPct = c.vs7dPct
 
-        -- Lossless O(1) early-exit BEFORE Hist24/Depth parsing:
-        --   1. vsMed7Pct > 5% without vendor floor cannot satisfy any Mandatory Buy Gate edge.
-        --   2. (-5% < vsMed7Pct < -0.5%) implies spotG > 0.95*med7G (belowNetProfitQty == 0) -> 5% FEE TRAP
-        --      unless saved by vendor floor or non-CD craft floor.
         local vendorSellG = (c.vendorSellG ~= nil) and c.vendorSellG or H.resolveVendorSellG(id, gfm)
-        local isVendorFloorEarly = (vendorSellG > 0 and spotG <= vendorSellG * 1.08)
-        local earlySkip = false
-        if vs7dPct > 5.0 and not isVendorFloorEarly then
-            earlySkip = true
-        elseif vs7dPct < -0.5 and vs7dPct > -5.0 and (not isVendorFloorEarly) and (not c.hasNonCdCraft) then
-            earlySkip = true
-        end
+        -- Deep Dive 1H / daily-fallback technical rating parity check FIRST (fast reject SELL / STRONG SELL)
+        local liveSnap = {
+            priceGold = spotG,
+            listed = c.listed,
+            timestamp = c.recTs or (c.rec and (c.rec.updatedAt or c.rec.at or c.rec.timestamp)) or now,
+            estDailyVol = c.estDailySold,
+            isLiveScanOverride = (c.spotSource == "live_scan"),
+        }
+        local tech1H = (gfm and type(gfm.computeRealHourlyTech) == "function")
+            and gfm.computeRealHourlyTech(id, econKey, now, liveSnap)
+            or { verdictText = "NO DATA", score = 0, barCount = 0, isWarmingUp = true }
+        local techVerdict = tech1H.verdictText or "NO DATA"
 
-        if not earlySkip then
-            -- Deep Dive 1H / daily-fallback technical rating parity check FIRST (fast reject SELL / STRONG SELL)
-            local liveSnap = {
-                priceGold = spotG,
-                listed = c.listed,
-                timestamp = (c.rec and (c.rec.updatedAt or c.rec.at)) or now,
-                estDailyVol = c.estDailySold,
-                isLiveScanOverride = (c.spotSource == "live_scan"),
-            }
-            local tech1H = (gfm and type(gfm.computeRealHourlyTech) == "function")
-                and gfm.computeRealHourlyTech(id, econKey, now, liveSnap)
-                or { verdictText = "NO DATA", score = 0, barCount = 0, isWarmingUp = true }
-            local techVerdict = tech1H.verdictText or "NO DATA"
-
-            if techVerdict ~= "STRONG SELL" and techVerdict ~= "SELL" then
-                local liveDepth = nil
-                if depthFn and c.spotSource ~= "live_scan" then
-                    local okD, tiers = pcall(depthFn, id, econKey, true)
-                    if okD and type(tiers) == "table" and #tiers >= 1 then
-                        liveDepth = tiers
+        if techVerdict ~= "STRONG SELL" and techVerdict ~= "SELL" then
+            local liveDepth = nil
+            if c.spotSource == "live_scan" then
+                if type(ns.GetSavedItemLots) == "function" then
+                    local okL, lots, lotAt = pcall(ns.GetSavedItemLots, id, econKey)
+                    local lotTs = H.safeNum(lotAt, 0) or 0
+                    local lRecTs = (c.rec and H.safeNum(c.rec.updatedAt or c.rec.at or c.rec.timestamp, 0))
+                        or ((type(liveBank) == "table") and H.safeNum(liveBank._scannedAt, 0))
+                        or 0
+                    if okL and type(lots) == "table" and #lots >= 1 and (lotTs <= 0 or lRecTs <= 0 or lotTs >= lRecTs) then
+                        liveDepth = lots
                     end
                 end
-                local hasRealDepth = (type(liveDepth) == "table" and #liveDepth >= 1)
+            elseif depthFn then
+                local okD, tiers = pcall(depthFn, id, econKey, true)
+                if okD and type(tiers) == "table" and #tiers >= 1 then
+                    liveDepth = tiers
+                end
+            end
+            local hasRealDepth = (type(liveDepth) == "table" and #liveDepth >= 1)
 
-                local name = H.resolveItemName(id, nil, gfm)
-                local icon = H.resolveItemIcon(id, gfm)
-                local sector = c.sector
-                    or (gfm and type(gfm.inferSectorForItem) == "function" and gfm.inferSectorForItem(id))
-                    or "Consumables"
-                local flagSpec = flagshipByID[id]
+            local name = H.resolveItemName(id, nil, gfm)
+            local icon = H.resolveItemIcon(id, gfm)
+            local sector = c.sector
+                or (gfm and type(gfm.inferSectorForItem) == "function" and gfm.inferSectorForItem(id))
+                or "Consumables"
+            local flagSpec = flagshipByID[id]
             local sym = (flagSpec and flagSpec.sym)
                 or (gfm and type(gfm.makeSyntheticTicker) == "function" and gfm.makeSyntheticTicker(name, id))
                 or tostring(id)
@@ -1323,25 +1528,14 @@ function H.runBuyPipeline(ctx)
             local craftIsCooldown = (craft ~= nil and craft.isCooldown == true)
 
             -- Exclude low-tier leveling rods/bombs/starter bags from positive < CRAFT FLOOR support
-            local suppressCraftFloor = false
-            if craftCostG > spotG and spotG < 1.50 then
-                if c.cls == 1 then
-                    suppressCraftFloor = true
-                else
-                    local lowNm = tostring(name):lower()
-                    if lowNm:find("rod", 1, true) or lowNm:find("bomb", 1, true)
-                        or lowNm:find("dynamite", 1, true) or lowNm:find("pouch", 1, true)
-                        or lowNm:find("bag", 1, true) then
-                        suppressCraftFloor = true
-                    end
-                end
-            end
+            local suppressCraftFloor = H.shouldSuppressCraftFloor(c.cls, name, spotG, craftCostG)
 
             local secLite = {
                 itemID = id,
                 sym = sym,
                 name = name,
                 sector = sector,
+                ahNet = ahNet,
                 rawMinAskPx = spotG,
                 minAskPx = spotG,
                 lastPrice = spotG,
@@ -1361,7 +1555,7 @@ function H.runBuyPipeline(ctx)
 
             local ob = (gfm and type(gfm.buildOrderBook) == "function")
                 and gfm.buildOrderBook(secLite, econKey, liveDepth or false) or nil
-            local guard = (gfm and type(gfm.buildEconomicGuard) == "function") and gfm.buildEconomicGuard(secLite, ob)
+            local guard = (gfm and type(gfm.buildEconomicGuard) == "function") and gfm.buildEconomicGuard(secLite, ob, econKey)
                 or { flags = {}, atVendorFloor = false, resetFeeTrap = false }
             local cat = (gfm and type(gfm.matchCalendarCatalyst) == "function") and gfm.matchCalendarCatalyst(secLite, calendar)
                 or { catalystBias = "NONE", matchKind = "NONE", isLive = false }
@@ -1381,9 +1575,9 @@ function H.runBuyPipeline(ctx)
                 end
             end
 
-            -- 5% FEE TRAP guard across ALL guard.flags (prevents multi-flag bypass!)
+            -- Dynamic FEE TRAP guard across ALL guard.flags (prevents multi-flag bypass!)
             local belowNetQty = (ob and H.safeNum(ob.belowNetProfitQty, 0)) or 0
-            if (not reject) and H.hasGuardFlag(guard, "5% FEE TRAP") then
+            if (not reject) and (guard.isFeeTrap == true or H.hasGuardFlag(guard, "FEE TRAP")) then
                 local savedByFloor = (guard.atVendorFloor == true)
                     or (guard.belowCraftPct ~= nil and guard.belowCraftPct <= -5.5)
                 if not savedByFloor then
@@ -1405,24 +1599,58 @@ function H.runBuyPipeline(ctx)
             end
 
             if not reject then
-                -- Real-depth, deposit-safe flipEdge
+                -- Real-depth ascending ask sweep + post-sweep resale ceiling + exact qty-scaled deposit drag
                 local flipEdgeScore = 0.0
                 local effFlipNetG = 0.0
                 local flipRoiPct = 0.0
                 local absQty = 0
                 local flipCostG = 0.0
+                local isFlipTrunc = false
                 local ask1Qty = (ob and ob.asks and ob.asks[1] and ob.asks[1].qty) or 0
                 if hasRealDepth and belowNetQty >= 3 and ask1Qty >= 2
                     and (not guard.resetFeeTrap)
-                    and ob and ob.flipResetCostG and ob.flipResetCostG > 0 then
+                    and ob and type(ob.asks) == "table" and #ob.asks >= 1 then
                     absQty = min(belowNetQty, max(3, floor(c.estDailySold * 1.0)))
-                    local ratio = absQty / max(1, belowNetQty)
-                    flipCostG = ob.flipResetCostG * ratio
-                    local depG = max(0.01, (vendorSellG or 0) * 0.20)
-                    effFlipNetG = max(0.0, ((ob.flipNetProfitG or 0) * ratio) - (depG * 0.5))
-                    flipRoiPct = (effFlipNetG / max(0.01, flipCostG)) * 100.0
-                    if effFlipNetG >= 1.0 and flipRoiPct >= 6.0 then
-                        flipEdgeScore = H.clamp(effFlipNetG / 1.8, 0.0, 22.0) + H.clamp(flipRoiPct * 0.35, 0.0, 13.0)
+                    local rem = absQty
+                    local sweptCost = 0.0
+                    local nextAskPx = nil
+                    local asks = ob.asks
+                    for ti = 1, #asks do
+                        local a = asks[ti]
+                        local tq = max(0, floor((a.qty or 0) + 0.5))
+                        local tpx = a.rawPx or a.px or spotG
+                        if rem > 0 and tq > 0 then
+                            if tq > rem then
+                                sweptCost = sweptCost + rem * tpx
+                                rem = 0
+                                nextAskPx = tpx
+                                break
+                            else
+                                sweptCost = sweptCost + tq * tpx
+                                rem = rem - tq
+                                if rem == 0 then
+                                    local nxt = asks[ti + 1]
+                                    if nxt then
+                                        nextAskPx = nxt.rawPx or nxt.px
+                                    end
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    local boughtQty = absQty - rem
+                    if boughtQty >= 3 and sweptCost > 0 then
+                        absQty = boughtQty
+                        flipCostG = sweptCost
+                        local resaleCeil = (nextAskPx and nextAskPx > 0) and min(mkt7dG, nextAskPx) or mkt7dG
+                        local rawFlipNet = (absQty * (resaleCeil * ahNet)) - flipCostG
+                        local depG = H.calcFlipDepositG(vendorSellG, absQty, isNeutral)
+                        effFlipNetG = max(0.0, rawFlipNet - (depG * 0.5))
+                        flipRoiPct = (effFlipNetG / max(0.01, flipCostG)) * 100.0
+                        if effFlipNetG >= 1.0 and flipRoiPct >= 6.0 then
+                            flipEdgeScore = H.clamp(effFlipNetG / 1.8, 0.0, 22.0) + H.clamp(flipRoiPct * 0.35, 0.0, 13.0)
+                            isFlipTrunc = (ob.isResetTruncated == true and absQty >= belowNetQty)
+                        end
                     end
                 end
 
@@ -1439,7 +1667,7 @@ function H.runBuyPipeline(ctx)
                 local trendTechScore = H.clamp(techBase + trendPts, 0.0, 26.0)
 
                 -- 2. valueEdgeScore (0..32)
-                local dipPullbackPts = (vs7dPct >= -10.0 and vs7dPct <= -5.26) and 10.0 or 0.0
+                local dipPullbackPts = (vs7dPct >= (beDiscPct - 4.74) and vs7dPct <= beDiscPct) and 10.0 or 0.0
                 local vendPts = guard.atVendorFloor and 12.0 or 0.0
                 local valueEdgeScore = H.clamp(max(flipEdgeScore, dipPullbackPts) + craftPts + vendPts, 0.0, 32.0)
 
@@ -1470,10 +1698,11 @@ function H.runBuyPipeline(ctx)
                 local hasFlipEdge = (flipEdgeScore > 0 and effFlipNetG >= 1.0 and flipRoiPct >= 6.0 and belowNetQty >= 3)
                 local hasCraftEdge = (craftPts > 0)
                 local hasVendorEdge = (guard.atVendorFloor == true)
-                local hasCatalystEdge = (cat and cat.catalystBias ~= "NONE" and vs7dPct <= 5.0 and c.demSup >= 0.7)
+                local hasCatalystEdge = (cat and cat.catalystBias ~= "NONE" and vs7dPct <= 5.0
+                    and c.demSup >= ((dataMode == "anchored") and 0.4 or 0.7))
                 local hasTechEdge = ((techVerdict == "STRONG BUY" or techVerdict == "BUY")
                     and vs7dPct <= 5.0 and (tech1H.oscRsi == nil or tech1H.oscRsi < 70))
-                local hasDipEdge = (dataMode == "anchored" and vs7dPct <= -6.0 and c.demSup >= 0.8)
+                local hasDipEdge = (dataMode == "anchored" and vs7dPct <= (beDiscPct - 0.74) and c.demSup >= 0.4)
 
                 if hasFlipEdge or hasCraftEdge or hasVendorEdge or hasCatalystEdge or hasTechEdge or hasDipEdge then
                     local edgeKind, edgeText, edgeTone, edgeRank
@@ -1481,7 +1710,7 @@ function H.runBuyPipeline(ctx)
                         edgeKind = "FLIP"
                         edgeTone = "flip"
                         edgeRank = 6
-                        local tSfx = (ob and ob.isResetTruncated) and "+" or ""
+                        local tSfx = isFlipTrunc and "+" or ""
                         edgeText = format("FLIP +%s (%dx%s)", H.fmtCompactG(effFlipNetG), absQty, tSfx)
                     elseif hasCraftEdge then
                         edgeKind = "CRAFT"
@@ -1518,6 +1747,8 @@ function H.runBuyPipeline(ctx)
                         icon = icon,
                         sector = sector,
                         quality = c.quality,
+                        ahNet = ahNet,
+                        ahCutPct = ahCutPct,
                         score = totalScore,
                         spotG = H.roundPrice(spotG),
                         rawSpotG = H.roundClean(spotG, 4),
@@ -1548,11 +1779,11 @@ function H.runBuyPipeline(ctx)
                         edgeTone = edgeTone,
                         edgeRank = edgeRank,
                         hasRealDepth = hasRealDepth,
-                        flipNetG = H.roundClean(effFlipNetG, 2),
-                        flipRoiPct = H.roundClean(flipRoiPct, 1),
-                        flipQty = absQty,
-                        flipResetCostG = H.roundClean(flipCostG, 2),
-                        isResetTruncated = (ob ~= nil and ob.isResetTruncated == true),
+                        flipNetG = hasFlipEdge and H.roundClean(effFlipNetG, 2) or 0.0,
+                        flipRoiPct = hasFlipEdge and H.roundClean(flipRoiPct, 1) or 0.0,
+                        flipQty = hasFlipEdge and absQty or 0,
+                        flipResetCostG = hasFlipEdge and H.roundClean(flipCostG, 2) or 0.0,
+                        isResetTruncated = hasFlipEdge and isFlipTrunc or false,
                         belowNetProfitQty = belowNetQty,
                         craftCostG = (craftCostG > 0) and H.roundPrice(craftCostG) or nil,
                         craftNetProfitG = (craft and craft.netProfitG ~= nil) and H.roundClean(craft.netProfitG, 2) or nil,
@@ -1581,7 +1812,6 @@ function H.runBuyPipeline(ctx)
                     buyCandidates[#buyCandidates + 1] = row
                 end
             end
-        end
         end
     end
 
@@ -1805,7 +2035,7 @@ function H.readWarmItemStatsCache(spm, econKey)
     return cached
 end
 
-function H.computeGakMetrics(gakC, gakSource, netUnitG, netStackG, sellableQty, ahNet, spm)
+function H.computeGakMetrics(gakC, gakSource, netUnitG, netStackG, sellableQty, ahNet, spm, econKey)
     local gakG, breakEvenSellG, netProfitUnitG, netProfitTotalG, netProfitPct = nil, nil, nil, nil, nil
     local isFreeManual = false
     if gakC ~= nil then
@@ -1819,15 +2049,19 @@ function H.computeGakMetrics(gakC, gakSource, netUnitG, netStackG, sellableQty, 
         elseif gakC > 0 then
             gakG = gakC / 10000.0
             if spm and type(spm.ComputeBreakEven) == "function" then
-                local okBE, beC = pcall(spm.ComputeBreakEven, gakC, true)
+                local okBE, beC = pcall(spm.ComputeBreakEven, gakC, true, econKey)
                 local nBE = okBE and H.safeNum(beC, nil) or nil
                 if nBE and nBE > 0 then
-                    breakEvenSellG = nBE / 10000.0
+                    if ahNet < 0.94 and nBE < floor(gakC / (ahNet + 0.01)) then
+                        breakEvenSellG = max(1, ceil(gakC / ahNet)) / 10000.0
+                    else
+                        breakEvenSellG = nBE / 10000.0
+                    end
                 else
-                    breakEvenSellG = gakG / ahNet
+                    breakEvenSellG = max(1, ceil(gakC / ahNet)) / 10000.0
                 end
             else
-                breakEvenSellG = gakG / ahNet
+                breakEvenSellG = max(1, ceil(gakC / ahNet)) / 10000.0
             end
             netProfitUnitG = netUnitG - gakG
             netProfitTotalG = netProfitUnitG * sellableQty
@@ -1847,7 +2081,8 @@ function H.runSellPipeline(ctx)
     local totalRealmItems = ctx.totalRealmItems
     local dataMode = ctx.dataMode
     local calendar = ctx.calendar
-    local ahNet = (gfm and gfm.AH_NET) or 0.95
+    local ahNet = ctx.ahNet or H.resolveAhNet(econKey, gfm)
+    local ahCutPct = ctx.ahCutPct or floor((1.0 - ahNet) * 100.0 + 0.5)
     local vendorCaps = (gfm and gfm.FOREVER_VENDOR_CAP_G) or {}
     local flagshipByID = (gfm and gfm.FLAGSHIP_BY_ID) or {}
 
@@ -1893,7 +2128,7 @@ function H.runSellPipeline(ctx)
                 local lg = H.safeNum(anchoredSec.lastPrice, nil)
                 if lg and lg > 0 then
                     spotC = floor(lg * 10000.0 + 0.5)
-                    listed = H.posInt(anchoredSec.askSize) or 15
+                    listed = H.posInt(anchoredSec.listedQty or anchoredSec.minAskQty) or max(5, floor((H.safeNum(anchoredSec.baseVol, 100) or 100) * 0.25 + 0.5))
                 end
             end
 
@@ -1930,6 +2165,7 @@ function H.runSellPipeline(ctx)
                             pricedOwned[#pricedOwned + 1] = {
                                 item = item,
                                 id = id,
+                                cls = cls,
                                 sellableQty = sellableQty,
                                 quality = quality,
                                 spotC = spotC,
@@ -2002,9 +2238,9 @@ function H.runSellPipeline(ctx)
             end
 
             local gakG, breakEvenSellG, netProfitUnitG, netProfitTotalG, netProfitPct, isFreeManual =
-                H.computeGakMetrics(gakC, gakSource, netUnitG, netStackG, sellableQty, ahNet, spm)
+                H.computeGakMetrics(gakC, gakSource, netUnitG, netStackG, sellableQty, ahNet, spm, econKey)
 
-            -- 7D / 30D reference & range
+            -- 7D / 30D reference & range (Sell pipeline skips 30D 1.30x anti-spike cap)
             local mkt7dC, hist30dC, lo7C, hi7C, h7Count
             if p.anchoredSec then
                 local m7 = H.safeNum(p.anchoredSec.marketAvg7d, nil)
@@ -2013,7 +2249,7 @@ function H.runSellPipeline(ctx)
                 hist30dC = (h30 and h30 > 0) and floor(h30 * 10000.0 + 0.5) or nil
                 lo7C, hi7C, h7Count = nil, nil, 0
             else
-                mkt7dC, hist30dC, lo7C, hi7C, h7Count = H.calcRef7d(id, econKey, p.rec, p.spotC, suppressed)
+                mkt7dC, hist30dC, lo7C, hi7C, h7Count = H.calcRef7d(id, econKey, p.rec, p.spotC, suppressed, false, nil)
             end
             local mkt7dG = (mkt7dC and mkt7dC > 0) and (mkt7dC / 10000.0) or nil
             local hist30dG = (hist30dC and hist30dC > 0) and (hist30dC / 10000.0) or nil
@@ -2021,7 +2257,8 @@ function H.runSellPipeline(ctx)
             if h7Count >= 2 and lo7C and hi7C and hi7C > lo7C then
                 rangePct7d = H.roundClean(H.clamp(((p.spotC - lo7C) / (hi7C - lo7C)) * 100.0, 0.0, 100.0), 1)
             end
-            local vs7dPct = (mkt7dG and mkt7dG > 0) and H.roundClean(((spotG - mkt7dG) / mkt7dG) * 100.0, 2) or 0.0
+            local vs7dPct = (mkt7dG and mkt7dG > 0) and H.roundClean(((spotG - mkt7dG) / mkt7dG) * 100.0, 2) or nil
+            local effVs7d = vs7dPct or 0.0
             local vs30dPct = (hist30dG and hist30dG > 0) and H.roundClean(((spotG - hist30dG) / hist30dG) * 100.0, 2) or nil
 
             local name = H.resolveItemName(id, item.name, gfm)
@@ -2038,40 +2275,42 @@ function H.runSellPipeline(ctx)
             local craftIsCooldown = (craft ~= nil and craft.isCooldown == true)
             local craftCostG = (craft and not craftIsCooldown and H.safeNum(craft.costG, 0)) or 0
             local craftArbPct = (craft and not craftIsCooldown and H.safeNum(craft.roiPct, nil)) or nil
+            local suppressCraftFloor = H.shouldSuppressCraftFloor(p.cls, name, spotG, craftCostG)
 
             local secLite = {
                 itemID = id,
                 sym = sym,
                 name = name,
                 sector = sector,
+                ahNet = ahNet,
                 rawMinAskPx = spotG,
                 minAskPx = spotG,
                 lastPrice = spotG,
                 marketAvg7d = mkt7dG or spotG,
                 histAvg30d = hist30dG,
-                vsMarketPct = vs7dPct,
+                vsMarketPct = effVs7d,
                 listedQty = p.listed,
                 hasLivePrice = (dataMode == "live"),
                 vendorSellG = p.vendorSellG,
                 vendorCapG = vendorCapG,
-                craftIsLive = (craft ~= nil and not craftIsCooldown),
+                craftIsLive = (craft ~= nil and not craftIsCooldown and not suppressCraftFloor),
                 craftIsCooldown = craftIsCooldown,
-                craftCostG = craftCostG,
+                craftCostG = (not suppressCraftFloor) and craftCostG or 0,
                 craftNetProfitG = (craft and not craftIsCooldown) and craft.netProfitG or nil,
                 craftArbPct = craftArbPct,
             }
 
-            local guard = (gfm and type(gfm.buildEconomicGuard) == "function") and gfm.buildEconomicGuard(secLite, nil)
+            local guard = (gfm and type(gfm.buildEconomicGuard) == "function") and gfm.buildEconomicGuard(secLite, nil, econKey)
                 or { flags = {}, atVendorFloor = false }
             local cat = (gfm and type(gfm.matchCalendarCatalyst) == "function") and gfm.matchCalendarCatalyst(secLite, calendar)
                 or { catalystBias = "NONE", matchKind = "NONE", isLive = false }
 
             -- 1. strengthScore (0..36, negative allowed on dips)
             local strengthScore = 0.0
-            if vs7dPct > 0 then
-                strengthScore = strengthScore + H.clamp(vs7dPct * 0.70, 0.0, 24.0)
-            elseif vs7dPct < -5.0 then
-                strengthScore = strengthScore + H.clamp(vs7dPct * 0.50, -14.0, 0.0)
+            if effVs7d > 0 then
+                strengthScore = strengthScore + H.clamp(effVs7d * 0.70, 0.0, 24.0)
+            elseif effVs7d < -5.0 then
+                strengthScore = strengthScore + H.clamp(effVs7d * 0.50, -14.0, 0.0)
             end
             if vs30dPct ~= nil and vs30dPct > 0 then
                 strengthScore = strengthScore + H.clamp(vs30dPct * 0.25, 0.0, 6.0)
@@ -2079,7 +2318,7 @@ function H.runSellPipeline(ctx)
             if rangePct7d ~= nil then
                 if rangePct7d >= 75.0 then
                     strengthScore = strengthScore + 6.0
-                elseif rangePct7d <= 20.0 and vs7dPct <= -4.0 then
+                elseif rangePct7d <= 20.0 and effVs7d <= -4.0 then
                     strengthScore = strengthScore - 6.0
                 end
             end
@@ -2092,7 +2331,7 @@ function H.runSellPipeline(ctx)
                 ceilingScore = 22.0
             elseif isNearCap then
                 ceilingScore = 16.0
-            elseif guard.belowCraftPct == nil and vs7dPct >= 15.0 then
+            elseif guard.belowCraftPct == nil and effVs7d >= 15.0 then
                 ceilingScore = 10.0
             end
             if craftArbPct ~= nil and craftArbPct >= 20.0 then
@@ -2113,12 +2352,12 @@ function H.runSellPipeline(ctx)
             if (not isAtCap) and cat and cat.catalystBias ~= "NONE" then
                 if cat.isLive == true then
                     catalystScore = 18.0
-                elseif isDirectOrFlagshipCons and vs7dPct >= 10.0 then
+                elseif isDirectOrFlagshipCons and effVs7d >= 10.0 then
                     catalystScore = 10.0
-                elseif isDirectOrFlagshipCons and (vs7dPct <= -3.0 or guard.belowCraftPct ~= nil) then
+                elseif isDirectOrFlagshipCons and (effVs7d <= -3.0 or guard.belowCraftPct ~= nil) then
                     catalystHold = true
                     catalystScore = -28.0
-                elseif cat.matchKind == "SECTOR" and vs7dPct <= -3.0 then
+                elseif cat.matchKind == "SECTOR" and effVs7d <= -3.0 then
                     catalystScore = -6.0
                 end
             end
@@ -2134,7 +2373,7 @@ function H.runSellPipeline(ctx)
             if hasVerifiedCost then
                 if netProfitPct ~= nil and netProfitPct >= 5.0 then
                     gakMod = H.clamp(netProfitPct * 0.12, 1.0, 6.0)
-                elseif netProfitPct ~= nil and netProfitPct < 0 and (not isAtCap) and vs7dPct < 5.0 then
+                elseif netProfitPct ~= nil and netProfitPct < 0 and (not isAtCap) and effVs7d < 5.0 then
                     gakMod = -6.0
                 end
             end
@@ -2144,7 +2383,7 @@ function H.runSellPipeline(ctx)
                 0.0, 100.0)
 
             -- Strict Actionable Filter (Zero HOLD pollution inside sellRows; AT NPC CAP never held!)
-            local isUnderwaterHold = (not isAtCap) and hasVerifiedCost and (netProfitPct ~= nil) and (netProfitPct < 0) and (vs7dPct < 8.0)
+            local isUnderwaterHold = (not isAtCap) and hasVerifiedCost and (netProfitPct ~= nil) and (netProfitPct < 0) and (effVs7d < 8.0)
             if (not isAtCap) and (catalystHold or craftFloorHold or isUnderwaterHold or score < 38.0) then
                 heldSellCount = heldSellCount + 1
                 if catalystHold then heldCat = heldCat + 1
@@ -2179,6 +2418,8 @@ function H.runSellPipeline(ctx)
                     icon = icon,
                     sector = sector,
                     quality = p.quality,
+                    ahNet = ahNet,
+                    ahCutPct = ahCutPct,
                     score = score,
                     qty = sellableQty,
                     sellableQty = sellableQty,
@@ -2279,7 +2520,7 @@ function H.runSellPipeline(ctx)
                         local rawNetUnitG = (r.rawSpotG or r.spotG or 0) * ahNet
                         local qtyN = r.sellableQty or r.qty or 0
                         local gakG, breakEvenSellG, netProfitUnitG, netProfitTotalG, netProfitPct =
-                            H.computeGakMetrics(gakC, gakSource, rawNetUnitG, rawNetUnitG * qtyN, qtyN, ahNet, spm)
+                            H.computeGakMetrics(gakC, gakSource, rawNetUnitG, rawNetUnitG * qtyN, qtyN, ahNet, spm, econKey)
                         r.gakG = (gakG ~= nil) and H.roundPrice(gakG) or nil
                         r.gakSource = gakSource
                         r.breakEvenSellG = (breakEvenSellG ~= nil) and H.roundPrice(breakEvenSellG) or nil
@@ -2431,9 +2672,17 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
     end
     local activeSectors, activeSyms, activeCatalystLabel = H.buildActiveCalendarHints(calendar)
 
+    local ahNet = H.resolveAhNet(econKey, gfm)
+    local ahCut = 1.0 - ahNet
+    local ahCutPct = floor(ahCut * 100.0 + 0.5)
+    local isNeutral = H.isNeutralEcon(econKey, ahNet, gfm)
     local ctx = {
         gfm = gfm,
         econKey = econKey,
+        ahNet = ahNet,
+        ahCut = ahCut,
+        ahCutPct = ahCutPct,
+        isNeutral = isNeutral,
         now = now,
         parsedItems = parsedItems,
         liveBank = liveBank,
@@ -2471,6 +2720,10 @@ function H.buildTop20SnapshotBody(gfm, econKey, now, hasNowOverride, suppressed,
         meta = {
             econKey = econKey,
             realm = realm,
+            ahNet = ahNet,
+            ahCut = ahCut,
+            ahCutPct = ahCutPct,
+            isNeutral = isNeutral,
             dataMode = dataMode,
             snapUpdatedAt = effUpdatedAt,
             totalScanned = buyMeta.totalScanned,

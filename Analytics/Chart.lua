@@ -222,11 +222,14 @@ local function formatAxisMoney(copper, step, pal)
     elseif g >= 1000 then
         return sign .. formatThousandsInt(g) .. "|cff" .. gHex .. "g|r"
     elseif absV >= 10000 or (step and step >= 10000) then
-        return sign .. tostring(math.floor(g + 0.5)) .. "|cff" .. gHex .. "g|r"
+        local roundedG = math.floor(g + 0.5)
+        return (roundedG > 0 and sign or "") .. tostring(roundedG) .. "|cff" .. gHex .. "g|r"
     elseif absV >= 100 or (step and step >= 100) then
-        return sign .. tostring(math.floor(absV / 100 + 0.5)) .. "|cff" .. sHex .. "s|r"
+        local roundedS = math.floor(absV / 100 + 0.5)
+        return (roundedS > 0 and sign or "") .. tostring(roundedS) .. "|cff" .. sHex .. "s|r"
     end
-    return sign .. tostring(math.floor(absV + 0.5)) .. "|cff" .. cHex .. "c|r"
+    local roundedC = math.floor(absV + 0.5)
+    return (roundedC > 0 and sign or "") .. tostring(roundedC) .. "|cff" .. cHex .. "c|r"
 end
 Chart.FormatAxisMoney = formatAxisMoney
 
@@ -816,6 +819,10 @@ local function texture(parent, pool, i)
     return pool[i]
 end
 
+local function finiteValue(point)
+    return finiteNum(point and point.value)
+end
+
 local function value(point)
     return finiteNum(point and point.value) or 0
 end
@@ -825,23 +832,178 @@ local function key(point, i)
 end
 
 -- Two extrema per bucket plus endpoints keep spikes without growing frame pools.
-local function sample(points)
-    if #points <= 60 then return points end
+local function samplePointsBudget(points, budget)
+    local cap = math.max(2, tonumber(budget) or 60)
+    local n = #points
+    if n <= cap then return points end
+    if cap == 2 then return { points[1], points[n] } end
+    local numBuckets = math.max(1, math.floor((cap - 2) / 2))
     local out = { points[1] }
-    for bucket = 1, 29 do
-        local first = 2 + math.floor((bucket - 1) * (#points - 2) / 29)
-        local last = 1 + math.floor(bucket * (#points - 2) / 29)
-        local lo, hi = first, first
-        for i = first + 1, last do
-            if value(points[i]) < value(points[lo]) then lo = i end
-            if value(points[i]) > value(points[hi]) then hi = i end
+    for bucket = 1, numBuckets do
+        local first = 2 + math.floor((bucket - 1) * (n - 2) / numBuckets)
+        local last = 1 + math.floor(bucket * (n - 2) / numBuckets)
+        if first <= last then
+            local lo, hi = first, first
+            for i = first + 1, last do
+                if value(points[i]) < value(points[lo]) then lo = i end
+                if value(points[i]) > value(points[hi]) then hi = i end
+            end
+            if lo > hi then lo, hi = hi, lo end
+            out[#out + 1] = points[lo]
+            if hi ~= lo then out[#out + 1] = points[hi] end
         end
-        if lo > hi then lo, hi = hi, lo end
-        out[#out + 1] = points[lo]
-        if hi ~= lo then out[#out + 1] = points[hi] end
     end
-    out[#out + 1] = points[#points]
+    out[#out + 1] = points[n]
     return out
+end
+
+local function sample(points)
+    return samplePointsBudget(points, 60)
+end
+
+local function sampleRuns(runs, maxTotal)
+    local cap = math.max(4, tonumber(maxTotal) or 60)
+    local nRuns = #runs
+    if nRuns == 0 then return {}, {} end
+    if nRuns == 1 then
+        local s = samplePointsBudget(runs[1], cap)
+        return { s }, s
+    end
+    local total = 0
+    for i = 1, nRuns do total = total + #runs[i] end
+    if total <= cap then
+        local flat = {}
+        for i = 1, nRuns do
+            local r = runs[i]
+            for j = 1, #r do flat[#flat + 1] = r[j] end
+        end
+        return runs, flat
+    end
+    local outRuns, flat = {}, {}
+    local remainingBudget = cap
+    local remainingPts = total
+    for i = 1, nRuns do
+        local r = runs[i]
+        local rn = #r
+        local minNeed = (rn == 1) and 1 or 2
+        local runsAfter = nRuns - i
+        local maxAllowed = math.max(minNeed, remainingBudget - runsAfter)
+        local share = math.max(minNeed, math.min(maxAllowed, math.floor((rn / math.max(1, remainingPts)) * remainingBudget + 0.5)))
+        local sampled = (rn <= share) and r or samplePointsBudget(r, share)
+        outRuns[i] = sampled
+        for j = 1, #sampled do flat[#flat + 1] = sampled[j] end
+        remainingBudget = math.max(0, remainingBudget - #sampled)
+        remainingPts = math.max(0, remainingPts - rn)
+    end
+    return outRuns, flat
+end
+
+local function sampleStepItems(items, maxPts)
+    local cap = math.max(4, tonumber(maxPts) or 60)
+    local n = #items
+    if n <= cap then return items end
+    local numBuckets = math.max(1, math.floor((cap - 2) / 2))
+    local out = { items[1] }
+    for bucket = 1, numBuckets do
+        local first = 2 + math.floor((bucket - 1) * (n - 2) / numBuckets)
+        local last = 1 + math.floor(bucket * (n - 2) / numBuckets)
+        if first <= last then
+            local lo, hi = first, first
+            for i = first + 1, last do
+                if items[i].v < items[lo].v then lo = i end
+                if items[i].v > items[hi].v then hi = i end
+            end
+            if lo > hi then lo, hi = hi, lo end
+            out[#out + 1] = items[lo]
+            if hi ~= lo then out[#out + 1] = items[hi] end
+        end
+    end
+    out[#out + 1] = items[n]
+    return out
+end
+
+local function sampleHitCategories(visibleCategories, primaryMap, maxHits)
+    local cap = math.max(4, tonumber(maxHits) or 60)
+    local n = #visibleCategories
+    if n <= cap then return visibleCategories end
+    local numBuckets = math.max(1, math.floor((cap - 2) / 2))
+    local out = { visibleCategories[1] }
+    for bucket = 1, numBuckets do
+        local first = 2 + math.floor((bucket - 1) * (n - 2) / numBuckets)
+        local last = 1 + math.floor(bucket * (n - 2) / numBuckets)
+        if first <= last then
+            local loIdx, hiIdx = nil, nil
+            local loV, hiV = nil, nil
+            if primaryMap then
+                for i = first, last do
+                    local pt = primaryMap[visibleCategories[i]]
+                    local v = pt and finiteValue(pt) or nil
+                    if v ~= nil then
+                        if loV == nil or v < loV then loV, loIdx = v, i end
+                        if hiV == nil or v > hiV then hiV, hiIdx = v, i end
+                    end
+                end
+            end
+            if loIdx == nil then
+                local mid = math.floor((first + last) * 0.5)
+                out[#out + 1] = visibleCategories[mid]
+            else
+                if loIdx > hiIdx then loIdx, hiIdx = hiIdx, loIdx end
+                out[#out + 1] = visibleCategories[loIdx]
+                if hiIdx ~= loIdx then out[#out + 1] = visibleCategories[hiIdx] end
+            end
+        end
+    end
+    out[#out + 1] = visibleCategories[n]
+    return out
+end
+
+local function resolveZoneX(z, positions, visibleCategories, visTs, selectedFirst, selectedLast, categories, primaryMap, pointKeys)
+    local zKey = z.key
+    local zTs = finiteNum(z.ts)
+    if zKey ~= nil then
+        if positions[zKey] ~= nil then return positions[zKey] end
+        if zTs ~= nil then
+            local disambig = tostring(zKey) .. "@" .. tostring(zTs)
+            if positions[disambig] ~= nil then return positions[disambig] end
+        end
+    end
+    if zTs ~= nil and visTs then
+        local prevK, prevT = nil, nil
+        for k = 1, #visibleCategories do
+            local t = visTs[k]
+            if t ~= nil then
+                if t == zTs then
+                    return positions[visibleCategories[k]]
+                end
+                if prevT ~= nil and prevT < zTs and zTs < t then
+                    local x0 = positions[visibleCategories[prevK]] or 0
+                    local x1 = positions[visibleCategories[k]] or 0
+                    return x0 + ((zTs - prevT) / (t - prevT)) * (x1 - x0)
+                end
+                prevK, prevT = k, t
+            end
+        end
+        return nil
+    end
+    local zi = finiteNum(z.index)
+    if zi ~= nil and zi >= selectedFirst and zi <= selectedLast then
+        local loI = math.floor(zi)
+        local hiI = math.ceil(zi)
+        local cLo = categories[loI]
+        local cHi = categories[hiI]
+        if cLo and positions[cLo] ~= nil then
+            if hiI == loI or not cHi or positions[cHi] == nil then
+                return positions[cLo]
+            end
+            return positions[cLo] + (zi - loI) * (positions[cHi] - positions[cLo])
+        end
+    end
+    if zKey ~= nil and primaryMap and primaryMap[zKey] then
+        local pt = primaryMap[zKey]
+        return positions[pointKeys[pt] or key(pt, 1)]
+    end
+    return nil
 end
 
 local function applyPlotBg(plotBg, pal, studioAccent)
@@ -1095,8 +1257,10 @@ local function base(parent, width, height, opts)
     end
 
     chart._lines, chart._glowLines, chart._areaStrips, chart._bandStrips, chart._dots, chart._bars, chart._hits = {}, {}, {}, {}, {}, {}, {}
-    chart._yAxisLines, chart._yAxisLabels, chart._xAxisLabels = {}, {}, {}
+    chart._yAxisLines, chart._yAxisLabels, chart._xAxisLabels, chart._rightYAxisLabels = {}, {}, {}, {}
     chart._refLines, chart._refLabels = {}, {}
+    chart._hasRightAxis = false
+    chart._onZoomRange = opts.onZoomRange
     chart._legendItems = nil
     chart._legendSwatches, chart._legendLabels = {}, {}
     chart._hasLegend, chart._legendHeight = false, 0
@@ -1149,6 +1313,9 @@ local function base(parent, width, height, opts)
     chart.resetZoom:SetScript("OnClick", function()
         chart._zoomRange = nil
         if chart._redraw then chart._redraw() end
+        if chart._onZoomRange and not chart._syncZoomActive then
+            chart._onZoomRange(nil)
+        end
     end)
     chart.resetZoom:Hide()
 
@@ -1183,15 +1350,89 @@ local function base(parent, width, height, opts)
     end
 
     function chart:SetHoverFraction(frac)
-        if type(frac) ~= "number" then
+        if type(frac) ~= "number" or frac ~= frac or frac == math.huge or frac == -math.huge then
             self._syncHoverActive = true
             self:_hideHover()
             self._syncHoverActive = nil
             return
         end
-        local n = math.max(1, self._hitCount or 0)
-        local idx = math.max(1, math.min(n, math.floor(frac * n) + 1))
-        self:SetHoverIndex(idx)
+        local n = self._hitCount or 0
+        if n < 1 then
+            self._syncHoverActive = true
+            self:_hideHover()
+            self._syncHoverActive = nil
+            return
+        end
+        local clamped = math.max(0, math.min(1, frac))
+        local targetX = clamped * math.max(1, self.plotWidth or 1)
+        local bestIdx = nil
+        local bestDist = nil
+        for i = 1, n do
+            local hit = self._hits and self._hits[i]
+            if hit and hit.hoverMeta and (not hit.IsShown or hit:IsShown()) then
+                local hLeft = hit._hitLeft
+                local hRight = hit._hitRight
+                if type(hLeft) == "number" and type(hRight) == "number" and targetX >= hLeft and targetX <= hRight then
+                    bestIdx = i
+                    break
+                end
+                local hx = tonumber(hit.hoverMeta.x)
+                if hx ~= nil then
+                    local d = math.abs(hx - targetX)
+                    if bestDist == nil or d < bestDist then
+                        bestDist = d
+                        bestIdx = i
+                    end
+                end
+            end
+        end
+        if not bestIdx then
+            bestIdx = math.max(1, math.min(n, math.floor(clamped * n) + 1))
+        end
+        self:SetHoverIndex(bestIdx)
+    end
+
+    function chart:SetZoomRange(range)
+        self._syncZoomActive = true
+        if range == nil or range == false then
+            if self._zoomRange ~= nil then
+                self._zoomRange = nil
+                if self._redraw then self._redraw() end
+            end
+            self._syncZoomActive = nil
+            return
+        end
+        local rawN = self._rawPointCount or 0
+        if type(range) ~= "table" or rawN < 2 then
+            self._syncZoomActive = nil
+            return
+        end
+        local r1 = finiteNum(range[1])
+        local r2 = finiteNum(range[2])
+        if r1 == nil or r2 == nil then
+            self._syncZoomActive = nil
+            return
+        end
+        if r1 > r2 then r1, r2 = r2, r1 end
+        local srcN = finiteNum(range.rawCount)
+        if srcN and srcN > 1 and srcN ~= rawN then
+            local f1 = math.max(0, math.min(1, (r1 - 1) / (srcN - 1)))
+            local f2 = math.max(0, math.min(1, (r2 - 1) / (srcN - 1)))
+            r1 = 1 + math.floor(f1 * (rawN - 1))
+            r2 = 1 + math.floor(f2 * (rawN - 1) + 0.5)
+        else
+            r1 = math.floor(r1)
+            r2 = math.floor(r2 + 0.5)
+        end
+        r1 = math.max(1, math.min(rawN - 1, r1))
+        r2 = math.max(r1 + 1, math.min(rawN, r2))
+        if self._zoomRange and self._zoomRange[1] == r1 and self._zoomRange[2] == r2 then
+            self._syncZoomActive = nil
+            return
+        end
+        self._zoomRange = { r1, r2 }
+        if self._redraw then self._redraw() end
+        self._syncZoomActive = nil
     end
 
     function chart:_drawRefLines(refLines, lo, hi, pal)
@@ -1326,6 +1567,7 @@ local function base(parent, width, height, opts)
         end
         for _, lbl in ipairs(self._yAxisLabels) do setColor(lbl, p.textSecondary) end
         for _, lbl in ipairs(self._xAxisLabels) do setColor(lbl, p.textSecondary) end
+        for _, lbl in ipairs(self._rightYAxisLabels) do setColor(lbl, lbl._axisColor or p.textSecondary) end
         for _, gl in ipairs(self._yAxisLines) do
             gl:SetColorTexture(p.separator[1], p.separator[2], p.separator[3], (p.separator[4] or 0.4) * 0.42)
         end
@@ -1479,7 +1721,9 @@ local function base(parent, width, height, opts)
         local hdrH = isCompact and 34 or 48
         local preLegendH = self._hasLegend and (self._legendHeight or 20) or 0
         local wantAxisW = self:_resolveAxisWidth()
-        if self._laidOutW == chartWidth and self._laidOutH == chartHeight and self._laidOutAxisW == wantAxisW and self._laidOutLegendH == preLegendH then
+        local wantRightAxis = (self._hasRightAxis == true)
+        if self._laidOutW == chartWidth and self._laidOutH == chartHeight and self._laidOutAxisW == wantAxisW
+            and self._laidOutLegendH == preLegendH and self._laidOutRightAxis == wantRightAxis then
             return
         end
         if self.SetSize then self:SetSize(chartWidth, chartHeight) end
@@ -1487,10 +1731,11 @@ local function base(parent, width, height, opts)
             self:_layoutLegend(chartWidth, chartHeight)
         end
         local legendH = self._hasLegend and (self._legendHeight or 20) or 0
-        self._laidOutW, self._laidOutH, self._laidOutAxisW, self._laidOutLegendH = chartWidth, chartHeight, wantAxisW, legendH
+        self._laidOutW, self._laidOutH, self._laidOutAxisW, self._laidOutLegendH, self._laidOutRightAxis = chartWidth, chartHeight, wantAxisW, legendH, wantRightAxis
         self.axisWidth = wantAxisW
         local plotLeft = self.axisWidth + 12
-        self.plotWidth = math.max(1, chartWidth - plotLeft - 18)
+        local plotRight = wantRightAxis and (self.axisWidth + 12) or 18
+        self.plotWidth = math.max(1, chartWidth - plotLeft - plotRight)
         self.plotHeight = math.max(1, chartHeight - hdrH - legendH - BOTTOM_AXIS_PAD)
         self.summary:ClearAllPoints()
         self.summary:SetPoint("TOPRIGHT", self, "TOPRIGHT", isCompact and -12 or -16, isCompact and -10 or -16)
@@ -1567,6 +1812,9 @@ local function base(parent, width, height, opts)
         if b - a < 1 then return end
         self._zoomRange = { math.max(1, a), math.min(self._rawPointCount, b) }
         if self._redraw then self._redraw() end
+        if self._onZoomRange and not self._syncZoomActive then
+            self._onZoomRange({ self._zoomRange[1], self._zoomRange[2], rawCount = self._rawPointCount })
+        end
     end
 
     function chart:_cancelDrag()
@@ -1591,7 +1839,7 @@ local function base(parent, width, height, opts)
 
     function chart:_clearRender()
         hide(self._lines); hide(self._glowLines); hide(self._areaStrips); hide(self._bandStrips); hide(self._dots); hide(self._bars); hide(self._hits)
-        hide(self._yAxisLines); hide(self._yAxisLabels); hide(self._xAxisLabels)
+        hide(self._yAxisLines); hide(self._yAxisLabels); hide(self._xAxisLabels); hide(self._rightYAxisLabels)
         hide(self._refLines); hide(self._refLabels)
         hide(self._legendSwatches); hide(self._legendLabels)
         self._hitCount = 0
@@ -1618,17 +1866,20 @@ local function base(parent, width, height, opts)
 
     function chart:Clear()
         local hadLegend = (self._legendHeight or 0) ~= 0 or (self._laidOutLegendH or 0) ~= 0
+        local hadRightAxis = (self._hasRightAxis == true) or (self._laidOutRightAxis == true)
         self._inputSeries, self._inputBars = nil, nil
         self._zoomRange, self._rawCategories, self._rawPointCount = nil, nil, 0
         self._legendItems, self._hasLegend, self._legendHeight = nil, false, 0
+        self._hasRightAxis = false
         self._laidOutLegendH = hadLegend and nil or 0
+        self._laidOutRightAxis = hadRightAxis and nil or false
         self:_clearRender()
-        if hadLegend and self.Layout then
+        if (hadLegend or hadRightAxis) and self.Layout then
             self:Layout(nil, nil, true)
         end
     end
 
-    function chart:_axes(lo, hi, points, formatY, ticks, step, isMoney, isBar)
+    function chart:_axes(lo, hi, points, formatY, ticks, step, isMoney, isBar, rawSpanCount)
         self.empty:Hide()
         local pal = getPalette()
         local h = H()
@@ -1678,7 +1929,8 @@ local function base(parent, width, height, opts)
         -- Draw integer-stride X-axis date labels (10pt, final date never skipped, edge-clamped)
         local n = #(points or {})
         if n == 0 then return end
-        local longSpan = n > 180
+        local spanN = tonumber(rawSpanCount) or n
+        local longSpan = spanN > 180
         local indices = Chart.ComputeXAxisIndices(n, self.plotWidth, 72)
         local halfLabelW = 34
         for i, idx in ipairs(indices) do
@@ -1737,7 +1989,10 @@ local function base(parent, width, height, opts)
                     if self._onHover then self._onHover(hm.rawDate) end
                     if self._onHoverIndex and not self._syncHoverActive then self._onHoverIndex(i) end
                     if self._onHoverFraction and not self._syncHoverActive then
-                        self._onHoverFraction((i - 0.5) / math.max(1, self._hitCount or 1))
+                        local frac = (type(hm.x) == "number")
+                            and math.max(0, math.min(1, hm.x / math.max(1, self.plotWidth or 1)))
+                            or ((i - 0.5) / math.max(1, self._hitCount or 1))
+                        self._onHoverFraction(frac)
                     end
                 end
                 if self._dragStart or not GameTooltip then return end
@@ -1761,8 +2016,11 @@ local function base(parent, width, height, opts)
             self._hits[i] = hit
         end
         hit:ClearAllPoints()
+        local clampedHitW = math.max(1, hitWidth)
         hit:SetPoint("BOTTOMLEFT", x, 0)
-        hit:SetSize(math.max(1, hitWidth), self.plotHeight)
+        hit:SetSize(clampedHitW, self.plotHeight)
+        hit._hitLeft = x
+        hit._hitRight = x + clampedHitW
         hit.tooltip = (type(tooltip) == "function") and tooltip or hit._boundTooltip
         hit.hoverMeta = hoverMeta
         hit:Show()
@@ -1774,7 +2032,14 @@ local function base(parent, width, height, opts)
             if chart._dirtyThemeRedraw then
                 chart._dirtyThemeRedraw = nil
                 if chart._layoutLegend then chart:_layoutLegend() end
-                if chart._redraw and not chart._deferThemeRedraw then chart._redraw() end
+                if not chart._deferThemeRedraw then
+                    local newAxisW = chart:_resolveAxisWidth()
+                    if newAxisW ~= chart.axisWidth then
+                        chart:Layout(chart.GetWidth and chart:GetWidth() or width, chart.GetHeight and chart:GetHeight() or height)
+                    elseif chart._redraw then
+                        chart._redraw()
+                    end
+                end
             end
         end)
         chart:HookScript("OnHide", function()
@@ -1790,15 +2055,15 @@ local function base(parent, width, height, opts)
     end
     if h and h.Theme and h.Theme.OnCurrencyChanged then
         h.Theme.OnCurrencyChanged(function()
+            if chart._deferThemeRedraw or (chart.IsVisible and not chart:IsVisible()) then
+                chart._dirtyThemeRedraw = true
+                return
+            end
             local newAxisW = chart:_resolveAxisWidth()
             if newAxisW ~= chart.axisWidth then
                 chart:Layout(chart.GetWidth and chart:GetWidth() or width, chart.GetHeight and chart:GetHeight() or height)
             elseif chart._redraw and chart._isMoneyChart ~= false then
-                if chart.IsVisible and not chart:IsVisible() then
-                    chart._dirtyThemeRedraw = true
-                else
-                    chart._redraw()
-                end
+                chart._redraw()
             end
         end)
     end
@@ -1845,26 +2110,47 @@ function Chart.CreateLineChart(parent, width, height, opts)
         local pal = getPalette()
         self._onHoverIndex = settings.onHoverIndex or opts.onHoverIndex
         self._onHoverFraction = settings.onHoverFraction or opts.onHoverFraction
+        self._onZoomRange = settings.onZoomRange or opts.onZoomRange
         if settings.title then self:SetTitle(settings.title) end
         if self.empty then
             self.empty:SetText(settings.emptyText or opts.emptyText or self._defaultEmptyText or "No data for selected period")
         end
-        local lo, hi, reference, longest = nil, nil, nil, 0
-        local maps, categories, seen, pointKeys = {}, {}, {}, {}
+
+        -- Pass 1: detect base keys that collide across distinct sortKey/ts values (DST fall-back, sub-hour polls)
+        local baseFirstSk, collidingBase = {}, {}
+        for _, series in ipairs(seriesList or {}) do
+            for i, point in ipairs(series.points or series.data or {}) do
+                local bk = key(point, i)
+                local sk = finiteNum(point.sortKey) or finiteNum(point.ts)
+                if sk ~= nil then
+                    local prev = baseFirstSk[bk]
+                    if prev == nil then
+                        baseFirstSk[bk] = sk
+                    elseif prev ~= sk then
+                        collidingBase[bk] = true
+                    end
+                end
+            end
+        end
+
+        -- Pass 2: collect ordered categories preserving plain day keys when non-colliding
+        local maps, categories, seen, pointKeys, catMeta = {}, {}, {}, {}, {}
         local catOrder, catSortKey = {}, {}
         local preserveOrder = (settings.preserveOrder == true) or (opts.preserveOrder == true)
         local hasSortKey = false
         local catsSortedByKey, prevCatSk = true, nil
         for _, series in ipairs(seriesList or {}) do
             for i, point in ipairs(series.points or series.data or {}) do
-                local pointKey = key(point, i)
-                pointKeys[point] = pointKey
-                local sk = tonumber(point.sortKey) or tonumber(point.ts)
+                local bk = key(point, i)
+                local sk = finiteNum(point.sortKey) or finiteNum(point.ts)
                 if sk ~= nil then hasSortKey = true end
+                local pointKey = (collidingBase[bk] and sk ~= nil) and (tostring(bk) .. "@" .. tostring(sk)) or bk
+                pointKeys[point] = pointKey
                 if not seen[pointKey] then
                     seen[pointKey] = true
                     categories[#categories + 1] = pointKey
                     catOrder[pointKey] = #categories
+                    catMeta[pointKey] = point
                     if sk ~= nil then
                         catSortKey[pointKey] = sk
                         if prevCatSk ~= nil and sk < prevCatSk then catsSortedByKey = false end
@@ -1892,34 +2178,68 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 return tostring(a) < tostring(b)
             end)
         end
+
         local categoryIndex = {}
         for i, category in ipairs(categories) do categoryIndex[category] = i end
         self._rawCategories, self._rawPointCount = categories, #categories
         local selectedFirst = self._zoomRange and self._zoomRange[1] or 1
         local selectedLast = self._zoomRange and self._zoomRange[2] or #categories
-        local activeSeriesCount = 0
-        for _, series in ipairs(seriesList or {}) do
-            if #(series.points or series.data or {}) > 0 then activeSeriesCount = activeSeriesCount + 1 end
-        end
         local preserveColor = (settings.preserveColor == true) or (opts.preserveColor == true)
+
+        -- Collect per-series finite runs within zoom range (sorting any unsorted series regardless of hasSortKey)
+        local seriesRuns, seriesFlat, seriesBounds, seriesCount = {}, {}, {}, 0
+        local activeSeriesCount = 0
+        local firstFiniteForCat = {}
         for s, series in ipairs(seriesList or {}) do
+            seriesCount = s
             local sourcePoints = series.points or series.data or {}
-            local points = {}
+            local rawInRange = {}
             local ptsSorted, prevIdx = true, 0
             for i, source in ipairs(sourcePoints) do
-                local index = categoryIndex[pointKeys[source] or key(source, i)]
+                local pk = pointKeys[source] or key(source, i)
+                local index = categoryIndex[pk]
                 if index and index >= selectedFirst and index <= selectedLast then
-                    points[#points + 1] = source
+                    rawInRange[#rawInRange + 1] = source
                     if index < prevIdx then ptsSorted = false end
                     prevIdx = index
                 end
             end
-            if hasSortKey and #points > 1 and not ptsSorted then
-                table.sort(points, function(a, b)
+            if #rawInRange > 1 and not ptsSorted then
+                table.sort(rawInRange, function(a, b)
                     return (categoryIndex[pointKeys[a]] or 0) < (categoryIndex[pointKeys[b]] or 0)
                 end)
             end
-            local sampled = sample(points)
+            local runs, curRun = {}, nil
+            local sLo, sHi, validCount = nil, nil, 0
+            maps[s] = {}
+            for i = 1, #rawInRange do
+                local p = rawInRange[i]
+                local v = finiteValue(p)
+                if v ~= nil then
+                    if not curRun then
+                        curRun = {}
+                        runs[#runs + 1] = curRun
+                    end
+                    curRun[#curRun + 1] = p
+                    validCount = validCount + 1
+                    sLo = math.min(sLo or v, v)
+                    sHi = math.max(sHi or v, v)
+                    local pk = pointKeys[p] or key(p, i)
+                    maps[s][pk] = p
+                    if not firstFiniteForCat[pk] then firstFiniteForCat[pk] = p end
+                else
+                    curRun = nil
+                end
+            end
+            if validCount > 0 then activeSeriesCount = activeSeriesCount + 1 end
+            local sampledRuns, sampledFlat = sampleRuns(runs, 60)
+            seriesRuns[s] = sampledRuns
+            seriesFlat[s] = sampledFlat
+            seriesBounds[s] = (validCount > 0) and { lo = sLo, hi = sHi } or nil
+        end
+
+        for s, series in ipairs(seriesList or {}) do
+            local sampled = seriesFlat[s] or {}
             local resolvedColor = resolveSeriesColor(series, s, pal)
             if not preserveColor and (activeSeriesCount == 1 or settings.trendColor) and #sampled >= 2 then
                 local firstV, lastV = value(sampled[1]), value(sampled[#sampled])
@@ -1931,51 +2251,182 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 colorKey = series.colorKey,
                 points = sampled,
                 data = sampled,
+                runs = seriesRuns[s] or {},
             }
             self._pointCount = math.max(self._pointCount, #sampled)
-            maps[s] = {}
-            for i, p in ipairs(points) do
-                local v = value(p)
-                lo, hi = math.min(lo or v, v), math.max(hi or v, v)
-                local pointKey = pointKeys[p] or key(p, i)
-                maps[s][pointKey] = p
-            end
-            if #points > longest then reference, longest = sampled, #points end
         end
+
         self.resetZoom:SetShown(self._zoomRange ~= nil)
-        if not reference or #reference == 0 then
+        if activeSeriesCount == 0 or #categories == 0 then
+            if self._hasRightAxis then
+                self._hasRightAxis = false
+                self:Layout(nil, nil, true)
+            end
             self:_setLegend(nil)
             return
         end
-        self:_setLegend(settings.legend or opts.legend)
-        local positions, visibleCategories, rawIdxByCat = {}, {}, {}
-        for i, cat in ipairs(categories) do rawIdxByCat[cat] = i end
-        for i = selectedFirst, selectedLast do
-            if categories[i] ~= nil then visibleCategories[#visibleCategories + 1] = categories[i] end
+
+        -- Resolve dual-axis assignment and primary non-empty series
+        local dualOpt = (settings.dualAxis == true) or (opts.dualAxis == true)
+        local isRightSeries = {}
+        local hasExplicitRight = false
+        for s, series in ipairs(seriesList or {}) do
+            if seriesBounds[s] and (series.yAxis == "right" or series.independentScale == true) then
+                isRightSeries[s] = true
+                hasExplicitRight = true
+            end
         end
-        for i, category in ipairs(visibleCategories) do
-            positions[category] = #visibleCategories > 1 and (i - 1) / (#visibleCategories - 1) * self.plotWidth or self.plotWidth / 2
+        if not hasExplicitRight and dualOpt and activeSeriesCount >= 2 then
+            local activeSeen = 0
+            for s = 1, seriesCount do
+                if seriesBounds[s] then
+                    activeSeen = activeSeen + 1
+                    if activeSeen >= 2 then
+                        isRightSeries[s] = true
+                    end
+                end
+            end
+        end
+        local primarySeriesIdx, rightSeriesIdx = nil, nil
+        for s = 1, seriesCount do
+            if seriesBounds[s] then
+                if isRightSeries[s] then
+                    if not rightSeriesIdx then rightSeriesIdx = s end
+                else
+                    if not primarySeriesIdx then primarySeriesIdx = s end
+                end
+            end
+        end
+        if not primarySeriesIdx then
+            -- All active series were marked right-axis; promote to left axis so left grid/axis stay valid
+            isRightSeries = {}
+            primarySeriesIdx = rightSeriesIdx
+            rightSeriesIdx = nil
+        end
+        local wantRightAxis = (rightSeriesIdx ~= nil)
+        if (self._hasRightAxis == true) ~= wantRightAxis then
+            self._hasRightAxis = wantRightAxis
+            self:Layout(nil, nil, true)
+        end
+
+        self:_setLegend(settings.legend or opts.legend)
+
+        local positions, visibleCategories, visibleCatPoints, visTs, rawIdxByCat = {}, {}, {}, {}, {}
+        for i, cat in ipairs(categories) do rawIdxByCat[cat] = i end
+        local primaryMap = maps[primarySeriesIdx]
+        for i = selectedFirst, selectedLast do
+            local cat = categories[i]
+            if cat ~= nil then
+                local k = #visibleCategories + 1
+                visibleCategories[k] = cat
+                local catPt = (primaryMap and primaryMap[cat]) or firstFiniteForCat[cat] or catMeta[cat]
+                visibleCatPoints[k] = catPt
+                visTs[k] = catSortKey[cat] or (catPt and (finiteNum(catPt.ts) or finiteNum(catPt.sortKey))) or nil
+            end
+        end
+        local visN = #visibleCategories
+        if visN == 0 then
+            self:_setLegend(nil)
+            return
+        end
+        for i = 1, visN do
+            positions[visibleCategories[i]] = (visN > 1) and ((i - 1) / (visN - 1) * self.plotWidth) or (self.plotWidth * 0.5)
+        end
+
+        -- Compute Y-bounds for left (and optional right) axis
+        local lo, hi = nil, nil
+        local rLoRaw, rHiRaw = nil, nil
+        for s = 1, seriesCount do
+            local sb = seriesBounds[s]
+            if sb then
+                if isRightSeries[s] then
+                    rLoRaw = math.min(rLoRaw or sb.lo, sb.lo)
+                    rHiRaw = math.max(rHiRaw or sb.hi, sb.hi)
+                else
+                    lo = math.min(lo or sb.lo, sb.lo)
+                    hi = math.max(hi or sb.hi, sb.hi)
+                end
+            end
         end
         if type(settings.band) == "table" and type(settings.band.upper) == "table" and type(settings.band.lower) == "table" then
-            for k = 1, #visibleCategories do
+            for k = 1, visN do
                 local srcIdx = selectedFirst + k - 1
-                local uv = finiteNum(settings.band.upper[srcIdx] or settings.band.upper[k])
-                local lv = finiteNum(settings.band.lower[srcIdx] or settings.band.lower[k])
+                local uv = finiteNum(settings.band.upper[srcIdx])
+                local lv = finiteNum(settings.band.lower[srcIdx])
                 if uv then lo = math.min(lo or uv, uv); hi = math.max(hi or uv, uv) end
                 if lv then lo = math.min(lo or lv, lv); hi = math.max(hi or lv, lv) end
             end
         end
         if type(settings.stepSeries) == "table" and type(settings.stepSeries.points) == "table" and not settings.stepSeries.independentScale then
-            for k = 1, #visibleCategories do
+            for k = 1, visN do
                 local srcIdx = selectedFirst + k - 1
-                local sv = finiteNum(settings.stepSeries.points[srcIdx] or settings.stepSeries.points[k])
+                local sv = finiteNum(settings.stepSeries.points[srcIdx])
                 if sv then lo = math.min(lo or sv, sv); hi = math.max(hi or sv, sv) end
             end
         end
+
+        -- Resolve visible zones before computeNiceYAxis so peak dots stay inside Y-bounds
+        local resolvedZones = nil
+        if type(settings.zones) == "table" and #settings.zones > 0 then
+            resolvedZones = {}
+            for _, z in ipairs(settings.zones) do
+                if type(z) == "table" then
+                    local zx = resolveZoneX(z, positions, visibleCategories, visTs, selectedFirst, selectedLast, categories, primaryMap, pointKeys)
+                    local zTs = finiteNum(z.ts)
+                    local pt = (z.key ~= nil and primaryMap and primaryMap[z.key]) or nil
+                    if not pt and z.key ~= nil and zTs ~= nil and primaryMap then
+                        pt = primaryMap[tostring(z.key) .. "@" .. tostring(zTs)]
+                    end
+                    local zv = finiteNum(z.value)
+                    if zv == nil and pt then zv = finiteValue(pt) end
+                    if zx ~= nil and zv ~= nil and zx >= -1e-3 and zx <= self.plotWidth + 1e-3 then
+                        lo = math.min(lo or zv, zv)
+                        hi = math.max(hi or zv, zv)
+                        resolvedZones[#resolvedZones + 1] = {
+                            zx = math.max(0, math.min(self.plotWidth, zx)),
+                            zv = zv,
+                            kind = z.kind or "default",
+                            size = z.size or 7,
+                            color = z.color,
+                        }
+                    end
+                end
+            end
+        end
+
         local yLo, yHi, yTicks, yStep = computeNiceYAxis(lo, hi, self.plotHeight, isMoney, settings)
         lo, hi = yLo, yHi
-        self:_axes(lo, hi, reference, formatY, yTicks, yStep, isMoney)
+        self:_axes(lo, hi, visibleCatPoints, formatY, yTicks, yStep, isMoney, false, visN)
         self:_drawRefLines(settings.refLines or opts.refLines, lo, hi, pal)
+
+        local formatRightY = settings.formatRightY or opts.formatRightY or formatY
+        local rLo, rHi, rRangeY = lo, hi, math.max(1e-6, hi - lo)
+        if wantRightAxis and rLoRaw ~= nil and rHiRaw ~= nil then
+            local rightIsMoney = (settings.formatRightY == nil and opts.formatRightY == nil) and isMoney or false
+            local rTicks, rStep
+            rLo, rHi, rTicks, rStep = computeNiceYAxis(rLoRaw, rHiRaw, self.plotHeight, rightIsMoney, settings.rightAxisOpts)
+            rRangeY = math.max(1e-6, rHi - rLo)
+            local h = H()
+            local useCompactRight = rightIsMoney and not isAxisExpandedCurrency(h and h.Theme)
+            local rightCol = (self._lastSeries[rightSeriesIdx] and self._lastSeries[rightSeriesIdx].color) or pal.accentGreen
+            for i, tv in ipairs(rTicks) do
+                local frac = math.max(0, math.min(1, (tv - rLo) / rRangeY))
+                local yPos = math.max(5, math.min(self.plotHeight - 5, frac * self.plotHeight))
+                local rl = self._rightYAxisLabels[i]
+                if not rl then
+                    rl = label(self.plot, "LEFT", 8, yPos, "LEFT", 10, "regular")
+                    self._rightYAxisLabels[i] = rl
+                end
+                rl:ClearAllPoints()
+                rl:SetPoint("LEFT", self.plot, "BOTTOMRIGHT", 8, yPos)
+                rl:SetWidth(self.axisWidth or 64)
+                rl._axisColor = rightCol
+                setColor(rl, rightCol)
+                rl:SetText(useCompactRight and formatAxisMoney(tv, rStep, pal) or formatRightY(tv))
+                rl:Show()
+            end
+        end
+
         local lineIndex, dotIndex, areaIndex, bandIndex = 0, 0, 0, 0
         local glowAlpha = (pal.mode == "light") and 0.10 or 0.15
         local areaTopAlpha = (pal.mode == "light") and 0.18 or 0.28
@@ -2005,124 +2456,168 @@ function Chart.CreateLineChart(parent, width, height, opts)
             line:SetEndPoint("BOTTOMLEFT", self.plot, x2, y2)
             line:Show()
         end
-        if type(settings.band) == "table" and type(settings.band.upper) == "table" and type(settings.band.lower) == "table" then
+
+        -- Render confidence/usual-range band from visibleCategories (no `or arr[k]` fallback)
+        if type(settings.band) == "table" and type(settings.band.upper) == "table" and type(settings.band.lower) == "table" and visN >= 2 then
             local bc = settings.band.color or pal.accentBlue
-            for k = 1, #reference - 1 do
-                local ptA, ptB = reference[k], reference[k + 1]
-                local catA = pointKeys[ptA] or key(ptA, k)
-                local catB = pointKeys[ptB] or key(ptB, k + 1)
-                local idxA = rawIdxByCat[catA] or k
-                local idxB = rawIdxByCat[catB] or (k + 1)
-                local u1 = finiteNum(settings.band.upper[idxA] or settings.band.upper[k])
-                local l1 = finiteNum(settings.band.lower[idxA] or settings.band.lower[k])
-                local u2 = finiteNum(settings.band.upper[idxB] or settings.band.upper[k + 1])
-                local l2 = finiteNum(settings.band.lower[idxB] or settings.band.lower[k + 1])
-                if u1 and l1 and u2 and l2 then
-                    local yLo1 = math.max(0, math.min(self.plotHeight, (l1 - lo) / rangeY * self.plotHeight))
-                    local yHi1 = math.max(0, math.min(self.plotHeight, (u1 - lo) / rangeY * self.plotHeight))
-                    local yLo2 = math.max(0, math.min(self.plotHeight, (l2 - lo) / rangeY * self.plotHeight))
-                    local yHi2 = math.max(0, math.min(self.plotHeight, (u2 - lo) / rangeY * self.plotHeight))
-                    local bBot = (yLo1 + yLo2) * 0.5
-                    local bTop = (yHi1 + yHi2) * 0.5
-                    local x1, x2 = positions[catA] or 0, positions[catB] or 0
-                    bandIndex = bandIndex + 1
-                    local bStrip = self._bandStrips[bandIndex]
-                    if not bStrip then
-                        bStrip = self.plot:CreateTexture(nil, "BACKGROUND", nil, 0)
-                        self._bandStrips[bandIndex] = bStrip
+            local function emitBandStrip(x1, x2, bBot, bTop)
+                if bTop < bBot then bBot, bTop = bTop, bBot end
+                bandIndex = bandIndex + 1
+                local bStrip = self._bandStrips[bandIndex]
+                if not bStrip then
+                    bStrip = self.plot:CreateTexture(nil, "BACKGROUND", nil, 0)
+                    self._bandStrips[bandIndex] = bStrip
+                end
+                bStrip:ClearAllPoints()
+                bStrip:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", math.min(x1, x2), math.max(0, bBot))
+                bStrip:SetSize(math.max(1, math.abs(x2 - x1) + 0.6), math.max(1, bTop - bBot))
+                bStrip:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 0.14)
+                bStrip:Show()
+            end
+            if visN <= 60 then
+                for k = 1, visN - 1 do
+                    local srcA = selectedFirst + k - 1
+                    local srcB = srcA + 1
+                    local u1 = finiteNum(settings.band.upper[srcA])
+                    local l1 = finiteNum(settings.band.lower[srcA])
+                    local u2 = finiteNum(settings.band.upper[srcB])
+                    local l2 = finiteNum(settings.band.lower[srcB])
+                    if u1 and l1 and u2 and l2 then
+                        local yLo1 = math.max(0, math.min(self.plotHeight, (l1 - lo) / rangeY * self.plotHeight))
+                        local yHi1 = math.max(0, math.min(self.plotHeight, (u1 - lo) / rangeY * self.plotHeight))
+                        local yLo2 = math.max(0, math.min(self.plotHeight, (l2 - lo) / rangeY * self.plotHeight))
+                        local yHi2 = math.max(0, math.min(self.plotHeight, (u2 - lo) / rangeY * self.plotHeight))
+                        local x1 = positions[visibleCategories[k]] or 0
+                        local x2 = positions[visibleCategories[k + 1]] or 0
+                        emitBandStrip(x1, x2, (yLo1 + yLo2) * 0.5, (yHi1 + yHi2) * 0.5)
                     end
-                    bStrip:ClearAllPoints()
-                    bStrip:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", math.min(x1, x2), math.max(0, bBot))
-                    bStrip:SetSize(math.max(1, math.abs(x2 - x1) + 0.6), math.max(1, bTop - bBot))
-                    bStrip:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 0.14)
-                    bStrip:Show()
+                end
+            else
+                local numBandBuckets = 60
+                for b = 1, numBandBuckets do
+                    local k1 = 1 + math.floor((b - 1) * visN / numBandBuckets)
+                    local k2 = math.max(k1, math.floor(b * visN / numBandBuckets))
+                    local uSum, lSum, bCnt = 0, 0, 0
+                    for k = k1, k2 do
+                        local srcIdx = selectedFirst + k - 1
+                        local uv = finiteNum(settings.band.upper[srcIdx])
+                        local lv = finiteNum(settings.band.lower[srcIdx])
+                        if uv and lv then
+                            uSum = uSum + uv
+                            lSum = lSum + lv
+                            bCnt = bCnt + 1
+                        end
+                    end
+                    if bCnt > 0 then
+                        local bBot = math.max(0, math.min(self.plotHeight, ((lSum / bCnt) - lo) / rangeY * self.plotHeight))
+                        local bTop = math.max(0, math.min(self.plotHeight, ((uSum / bCnt) - lo) / rangeY * self.plotHeight))
+                        local x1 = positions[visibleCategories[k1]] or 0
+                        local x2 = positions[visibleCategories[math.min(visN, k2 + 1)]] or self.plotWidth
+                        emitBandStrip(x1, x2, bBot, bTop)
+                    end
                 end
             end
         end
+
+        -- Render each series across its contiguous finite runs (clean gap breaks on nil/NaN)
         for sIdx, series in ipairs(self._lastSeries) do
-            local points, color = series.points, series.color or pal.accentBlue
+            local runs = series.runs or {}
+            local color = series.color or pal.accentBlue
             local r, g, b, a = color[1], color[2], color[3], color[4] or 1
+            local sUseRight = (wantRightAxis and isRightSeries[sIdx] == true)
+            local sLoAxis = sUseRight and rLo or lo
+            local sRangeAxis = sUseRight and rRangeY or rangeY
             local screenPts = self._mcScreenPts
             if not screenPts then screenPts = {}; self._mcScreenPts = screenPts end
             local screenPool = self._mcScreenPool
             if not screenPool then screenPool = {}; self._mcScreenPool = screenPool end
-            local nPts = #points
-            for i = 1, nPts do
-                local p = points[i]
-                local x = positions[pointKeys[p] or key(p, i)] or 0
-                local y = math.max(0, math.min(self.plotHeight, (value(p) - lo) / rangeY * self.plotHeight))
-                local sp = screenPool[i]
-                if not sp then sp = { x = x, y = y }; screenPool[i] = sp else sp.x = x; sp.y = y end
-                screenPts[i] = sp
-                if not self.plot.CreateLine or nPts == 1 then
-                    dotIndex = dotIndex + 1
-                    local dot = texture(self.plot, self._dots, dotIndex)
-                    dot:SetSize(6, 6); dot:SetPoint("BOTTOMLEFT", x - 3, y - 3)
-                    dot:SetTexture(assetPath("circle_fill"))
-                    dot:SetVertexColor(r, g, b, a)
+            local useSplit = (splitY ~= nil) and (sIdx == primarySeriesIdx)
+            local doArea = wantAreaFill and (sIdx == primarySeriesIdx)
+            local posC = pal.accentGreen
+            local negC = pal.accentRed
+            local multiRun = (#runs > 1)
+            for _, run in ipairs(runs) do
+                local nPts = #run
+                for i = 1, nPts do
+                    local p = run[i]
+                    local x = positions[pointKeys[p] or key(p, i)] or 0
+                    local y = math.max(0, math.min(self.plotHeight, (value(p) - sLoAxis) / sRangeAxis * self.plotHeight))
+                    local sp = screenPool[i]
+                    if not sp then sp = { x = x, y = y }; screenPool[i] = sp else sp.x = x; sp.y = y end
+                    screenPts[i] = sp
+                    if not self.plot.CreateLine or nPts == 1 then
+                        dotIndex = dotIndex + 1
+                        local dot = texture(self.plot, self._dots, dotIndex)
+                        dot:SetSize(6, 6); dot:SetPoint("BOTTOMLEFT", x - 3, y - 3)
+                        dot:SetTexture(assetPath("circle_fill"))
+                        dot:SetVertexColor(r, g, b, a)
+                    end
                 end
-            end
-            for i = #screenPts, nPts + 1, -1 do screenPts[i] = nil end
-            if self.plot.CreateLine and nPts >= 2 then
-                local steps = (nPts <= 24) and 4 or ((nPts > 36) and 2 or 3)
-                local mcOut = self._mcCurveOut
-                if not mcOut then mcOut = {}; self._mcCurveOut = mcOut end
-                local mcPool = self._mcCurvePool
-                if not mcPool then mcPool = {}; self._mcCurvePool = mcPool end
-                local curvePts = Chart.SubdivideMonotoneCubic(screenPts, steps, 0, self.plotHeight, mcOut, mcPool)
-                local useSplit = (splitY ~= nil) and (sIdx == 1)
-                local doArea = wantAreaFill and (sIdx == 1)
-                local posC = pal.accentGreen
-                local negC = pal.accentRed
-                if doArea then
-                    local numCols = math.min(180, math.max(48, math.floor(self.plotWidth / 2)))
-                    areaIndex = paintSmoothAreaFill(
-                        self.plot, self._areaStrips, curvePts,
-                        self.plotWidth, self.plotHeight,
-                        useSplit and splitY or 0,
-                        useSplit and posC or color,
-                        useSplit and negC or color,
-                        areaTopAlpha, useSplit, areaIndex, numCols
-                    )
-                end
-                for k = 2, #curvePts do
-                    local p0, p1 = curvePts[k - 1], curvePts[k]
-                    if useSplit then
-                        local pieces, ax1, ay1, ax2, ay2, above1, bx1, by1, bx2, by2, above2 =
-                            Chart.SplitSegmentAtThreshold(p0.x, p0.y, p1.x, p1.y, splitY)
-                        local c1 = above1 and posC or negC
-                        drawLinePiece(ax1, ay1, ax2, ay2, c1[1], c1[2], c1[3], c1[4] or 1)
-                        if pieces == 2 then
-                            local c2 = above2 and posC or negC
-                            drawLinePiece(bx1, by1, bx2, by2, c2[1], c2[2], c2[3], c2[4] or 1)
+                for i = #screenPts, nPts + 1, -1 do screenPts[i] = nil end
+                if self.plot.CreateLine and nPts >= 2 then
+                    local steps = (nPts <= 24) and 4 or ((nPts > 36) and 2 or 3)
+                    local mcOut = self._mcCurveOut
+                    if not mcOut then mcOut = {}; self._mcCurveOut = mcOut end
+                    local mcPool = self._mcCurvePool
+                    if not mcPool then mcPool = {}; self._mcCurvePool = mcPool end
+                    local curvePts = Chart.SubdivideMonotoneCubic(screenPts, steps, 0, self.plotHeight, mcOut, mcPool)
+                    if doArea and #curvePts >= 2 then
+                        local numCols
+                        if multiRun then
+                            local spanX = math.max(0, (curvePts[#curvePts].x or 0) - (curvePts[1].x or 0))
+                            numCols = math.min(180, math.max(12, math.floor(spanX / 2)))
+                        else
+                            numCols = math.min(180, math.max(48, math.floor(self.plotWidth / 2)))
                         end
-                    else
-                        drawLinePiece(p0.x, p0.y, p1.x, p1.y, r, g, b, a)
+                        areaIndex = paintSmoothAreaFill(
+                            self.plot, self._areaStrips, curvePts,
+                            self.plotWidth, self.plotHeight,
+                            useSplit and splitY or 0,
+                            useSplit and posC or color,
+                            useSplit and negC or color,
+                            areaTopAlpha, useSplit, areaIndex, numCols
+                        )
+                    end
+                    for k = 2, #curvePts do
+                        local p0, p1 = curvePts[k - 1], curvePts[k]
+                        if useSplit then
+                            local pieces, ax1, ay1, ax2, ay2, above1, bx1, by1, bx2, by2, above2 =
+                                Chart.SplitSegmentAtThreshold(p0.x, p0.y, p1.x, p1.y, splitY)
+                            local c1 = above1 and posC or negC
+                            drawLinePiece(ax1, ay1, ax2, ay2, c1[1], c1[2], c1[3], c1[4] or 1)
+                            if pieces == 2 then
+                                local c2 = above2 and posC or negC
+                                drawLinePiece(bx1, by1, bx2, by2, c2[1], c2[2], c2[3], c2[4] or 1)
+                            end
+                        else
+                            drawLinePiece(p0.x, p0.y, p1.x, p1.y, r, g, b, a)
+                        end
                     end
                 end
             end
         end
+
+        -- Render stepSeries from visibleCategories with independent extrema sampling
         if type(settings.stepSeries) == "table" and type(settings.stepSeries.points) == "table" and self.plot.CreateLine then
             local sc = settings.stepSeries.color or pal.accentOrange
             local indep = (settings.stepSeries.independentScale == true)
             local sLo, sHi = nil, nil
             local rawStep = {}
-            for k = 1, #reference do
-                local pt = reference[k]
-                local pk = pointKeys[pt] or key(pt, k)
-                local srcIdx = rawIdxByCat[pk] or k
-                local sv = finiteNum(settings.stepSeries.points[srcIdx] or settings.stepSeries.points[k])
-                if sv then
-                    rawStep[#rawStep + 1] = { x = positions[pk] or 0, v = sv }
+            for k = 1, visN do
+                local srcIdx = selectedFirst + k - 1
+                local sv = finiteNum(settings.stepSeries.points[srcIdx])
+                if sv ~= nil then
+                    rawStep[#rawStep + 1] = { x = positions[visibleCategories[k]] or 0, v = sv }
                     if indep then
                         sLo = math.min(sLo or sv, sv)
                         sHi = math.max(sHi or sv, sv)
                     end
                 end
             end
+            local sampledStep = sampleStepItems(rawStep, 60)
             local stepPts = {}
             local sRange = indep and math.max(1e-6, (sHi or 1) - (sLo or 0)) or rangeY
-            for k, item in ipairs(rawStep) do
+            for k, item in ipairs(sampledStep) do
                 local y
                 if indep then
                     if (sHi or 0) <= (sLo or 0) then
@@ -2143,48 +2638,36 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 end
             end
         end
-        local primarySeries = self._lastSeries[1]
-        if type(settings.zones) == "table" and primarySeries then
-            local refFirstTs = tonumber(reference[1] and (reference[1].ts or reference[1].sortKey))
-            local refLastTs = tonumber(reference[#reference] and (reference[#reference].ts or reference[#reference].sortKey))
-            local hasTsRange = (refFirstTs and refLastTs and refLastTs > refFirstTs)
+
+        -- Render pre-resolved zone markers (already included in lo, hi)
+        if resolvedZones and #resolvedZones > 0 then
             local lastZoneX = {}
-            for _, z in ipairs(settings.zones) do
-                local zi = tonumber(z and z.index)
-                local zKey = z and z.key
-                local zTs = tonumber(z and z.ts)
-                local zx = zKey and positions[zKey]
-                local zv = z and finiteNum(z.value)
-                local pt = (zKey and maps[1] and maps[1][zKey]) or nil
-                if zx == nil and hasTsRange and zTs and zTs >= refFirstTs and zTs <= refLastTs then
-                    zx = ((zTs - refFirstTs) / (refLastTs - refFirstTs)) * self.plotWidth
-                elseif zx == nil and zi and zi >= selectedFirst and zi <= selectedLast and selectedLast > selectedFirst then
-                    zx = (zi - selectedFirst) / (selectedLast - selectedFirst) * self.plotWidth
-                elseif zx == nil and pt then
-                    zx = positions[pointKeys[pt] or key(pt, zi or 1)]
-                end
-                if zv == nil and pt then zv = value(pt) end
-                local zKind = (z and z.kind) or "default"
-                local prevX = lastZoneX[zKind]
-                if zx ~= nil and zv ~= nil and (prevX == nil or math.abs(zx - prevX) >= 6) then
-                    lastZoneX[zKind] = zx
-                    local zy = math.max(0, math.min(self.plotHeight, (zv - lo) / rangeY * self.plotHeight))
-                    local sz = z.size or 7
+            for _, z in ipairs(resolvedZones) do
+                local prevX = lastZoneX[z.kind]
+                if prevX == nil or math.abs(z.zx - prevX) >= 6 then
+                    lastZoneX[z.kind] = z.zx
+                    local zy = math.max(0, math.min(self.plotHeight, (z.zv - lo) / rangeY * self.plotHeight))
+                    local sz = z.size
                     local zc = z.color or pal.accentGreen
                     dotIndex = dotIndex + 1
                     local dot = texture(self.plot, self._dots, dotIndex)
                     dot:SetSize(sz, sz)
-                    dot:SetPoint("BOTTOMLEFT", zx - sz * 0.5, zy - sz * 0.5)
+                    dot:SetPoint("BOTTOMLEFT", z.zx - sz * 0.5, zy - sz * 0.5)
                     dot:SetTexture(assetPath("circle_fill"))
                     dot:SetVertexColor(zc[1], zc[2], zc[3], zc[4] or 1)
                 end
             end
         end
-        self._hitCount = #reference
+
+        -- Build _hit columns from visibleCategories (<= 60 pooled frames, linear X)
+        local hitCategories = sampleHitCategories(visibleCategories, primaryMap, 60)
+        self._hitCount = #hitCategories
         local tpal = tooltipPalette()
         self._tipSettings = settings
         self._tipMaps = maps
         self._tipFormatY = formatY
+        self._tipFormatRightY = formatRightY
+        self._tipRightSeries = wantRightAxis and isRightSeries or nil
         self._tipPal = tpal
         if not self._renderHitTooltip then
             self._renderHitTooltip = function(c, hitBtn, tip)
@@ -2197,37 +2680,71 @@ function Chart.CreateLineChart(parent, width, height, opts)
                 else
                     local tp = c._tipPal or tooltipPalette()
                     local fy = c._tipFormatY or money
+                    local fry = c._tipFormatRightY or fy
+                    local rMap = c._tipRightSeries
                     tip:AddLine(tostring((pt and (pt.day or pt.label)) or ""), tp.accentBlue[1], tp.accentBlue[2], tp.accentBlue[3])
                     for s, series in ipairs(c._lastSeries) do
                         local found = c._tipMaps and c._tipMaps[s] and c._tipMaps[s][pk]
                         if found then
                             local sc = series.color or tp.accentBlue
-                            tip:AddDoubleLine(tooltipSwatch(sc) .. (series.name or "Value"), fy(value(found)), sc[1], sc[2], sc[3], 1, 1, 1)
+                            local sFmt = (rMap and rMap[s]) and fry or fy
+                            tip:AddDoubleLine(tooltipSwatch(sc) .. (series.name or "Value"), sFmt(value(found)), sc[1], sc[2], sc[3], 1, 1, 1)
                         end
                     end
                 end
             end
         end
+        local primarySeries = self._lastSeries[primarySeriesIdx]
         local primaryColor = (primarySeries and primarySeries.color) or pal.accentOrange
-        for i, p in ipairs(reference) do
-            local point, pointKey = p, pointKeys[p] or key(p, i)
-            local x = positions[pointKey] or 0
-            local left = i == 1 and 0 or ((positions[pointKeys[reference[i - 1]]] or 0) + x) / 2
-            local right = i == #reference and self.plotWidth or ((positions[pointKeys[reference[i + 1]]] or 0) + x) / 2
-            local primaryPt = maps[1] and maps[1][pointKey] or point
-            local py = primaryPt and ((value(primaryPt) - lo) / (hi - lo) * self.plotHeight) or nil
-            local dateLbl = formatAxisX(point.day or point.label or "", false)
-            local hoverLbl = (dateLbl ~= "" and (dateLbl .. "  ") or "") .. formatY(value(primaryPt))
+        for i, catKey in ipairs(hitCategories) do
+            local x = positions[catKey] or 0
+            local left = (i == 1) and 0 or (((positions[hitCategories[i - 1]] or 0) + x) * 0.5)
+            local right = (i == #hitCategories) and self.plotWidth or (((positions[hitCategories[i + 1]] or 0) + x) * 0.5)
+            local hitPt = primaryMap and primaryMap[catKey] or nil
+            local hitSeriesIdx = hitPt and primarySeriesIdx or nil
+            if not hitPt then
+                for s = 1, seriesCount do
+                    local fp = maps[s] and maps[s][catKey]
+                    if fp then
+                        hitPt = fp
+                        hitSeriesIdx = s
+                        break
+                    end
+                end
+            end
+            local displayPt = hitPt or catMeta[catKey]
+            local hitVal = hitPt and finiteValue(hitPt) or nil
+            local py = nil
+            local hitColor = primaryColor
+            local hitFmt = formatY
+            if hitVal ~= nil then
+                local useR = (wantRightAxis and hitSeriesIdx and isRightSeries[hitSeriesIdx] == true)
+                local hLo = useR and rLo or lo
+                local hRange = useR and rRangeY or rangeY
+                py = math.max(0, math.min(self.plotHeight, (hitVal - hLo) / hRange * self.plotHeight))
+                if hitSeriesIdx and self._lastSeries[hitSeriesIdx] and self._lastSeries[hitSeriesIdx].color then
+                    hitColor = self._lastSeries[hitSeriesIdx].color
+                end
+                if useR then hitFmt = formatRightY end
+            end
+            local rawLabel = displayPt and (displayPt.label or displayPt.day) or ""
+            local dateLbl = formatAxisX(displayPt and (displayPt.day or displayPt.label) or "", false)
+            local hoverLbl
+            if hitVal ~= nil then
+                hoverLbl = (dateLbl ~= "" and (dateLbl .. "  ") or "") .. hitFmt(hitVal)
+            else
+                hoverLbl = dateLbl
+            end
             local hit = self:_hit(i, left, right - left, nil, nil)
-            hit._tipKey = pointKey
-            hit._tipIdx = i
-            hit._tipPoint = point
+            hit._tipKey = catKey
+            hit._tipIdx = rawIdxByCat[catKey] or i
+            hit._tipPoint = displayPt
             local hm = hit._hoverMetaBuf
             hm.x = x
             hm.y = py
             hm.label = hoverLbl
-            hm.rawDate = tostring(point.day or point.label or "")
-            hm.color = primaryColor
+            hm.rawDate = tostring(rawLabel)
+            hm.color = hitColor
             hm.barLeft = nil
             hm.barSlotW = nil
             hit.hoverMeta = hm
@@ -2239,7 +2756,12 @@ function Chart.CreateLineChart(parent, width, height, opts)
         else
             self.summary:SetText(settings.summary or table.concat(legend, " / "))
         end
-        setColor(self.summary, pal.textSecondary)
+        self._summaryColor = settings.summaryColor or opts.summaryColor
+        if type(self._summaryColor) == "table" then
+            setColor(self.summary, self._summaryColor)
+        else
+            setColor(self.summary, pal.textSecondary)
+        end
     end
     return chart
 end
@@ -2267,6 +2789,7 @@ function Chart.CreateBarChart(parent, width, height, opts)
         local pal = getPalette()
         self._onHoverIndex = settings.onHoverIndex or opts.onHoverIndex
         self._onHoverFraction = settings.onHoverFraction or opts.onHoverFraction
+        self._onZoomRange = settings.onZoomRange or opts.onZoomRange
         if settings.title then self:SetTitle(settings.title) end
         bars = bars or {}
         self._rawPointCount = #bars
@@ -2307,8 +2830,11 @@ function Chart.CreateBarChart(parent, width, height, opts)
                 local bVal = (aggMode == "avg" and avgVal) or (aggMode == "mood" and (avgMood or avgVal)) or total
                 local isPerHour = (aggMode == "avg" or aggMode == "mood")
                 local midBar = bars[math.floor((first + last) * 0.5)]
+                local firstDay = tostring(bars[first].day or bars[first].label or "")
+                local lastDay = tostring(bars[last].day or bars[last].label or "")
+                local bucketDay = (first == last or firstDay == lastDay) and firstDay or (firstDay .. " - " .. lastDay)
                 local bucketObj = {
-                    day = tostring(bars[first].day or bars[first].label or "") .. " - " .. tostring(bars[last].day or bars[last].label or ""),
+                    day = bucketDay,
                     label = bars[first].label or bars[first].day,
                     value = bVal,
                     newQ = isPerHour and (sNewQ / count) or sNewQ,
@@ -2334,7 +2860,7 @@ function Chart.CreateBarChart(parent, width, height, opts)
         if lo == hi then hi = lo + (isMoney and 10000 or 1) end
         local yLo, yHi, yTicks, yStep = computeNiceYAxis(lo, hi, self.plotHeight, isMoney, settings)
         lo, hi = math.min(0, yLo), math.max(0, yHi)
-        self:_axes(lo, hi, rendered, formatY, yTicks, yStep, isMoney, true)
+        self:_axes(lo, hi, rendered, formatY, yTicks, yStep, isMoney, true, #bars)
         self:_drawRefLines(settings.refLines or opts.refLines, lo, hi, pal)
         local tpal = tooltipPalette()
         local zero = -lo / (hi - lo) * self.plotHeight
@@ -2452,6 +2978,8 @@ end
 
 local DOW_LABELS = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 local HOUR_TICKS = { 0, 3, 6, 9, 12, 15, 18, 21 }
+local HOUR_TICKS_12 = { 0, 4, 8, 12, 16, 20 }
+local QTY_AXIS_OPTS = { minTickStep = 1 }
 
 local function clamp01(v)
     if v ~= v or v < 0 then return 0 end
@@ -2917,15 +3445,95 @@ function Chart.HeatmapCellColor(pctVsAvg, metricMode, pal, isWeekend, supplyRati
     return r, g, b, a
 end
 
+local function resolveQuickLookTzSpec(ql)
+    if type(ql) == "table" then
+        if type(ql.tzOffsetMin) == "number" or type(ql.tz) == "string" then
+            return ql
+        end
+        local h = H()
+        local pricing = h and h.Pricing
+        if pricing and type(pricing.GetSnapshotMeta) == "function" then
+            local meta = pricing.GetSnapshotMeta(ql.economy)
+            if type(meta) == "table" and (type(meta.tzOffsetMin) == "number" or type(meta.tz) == "string") then
+                return meta
+            end
+        end
+    end
+    return nil
+end
+
+local function formatQuickLookStamp(ts, isHourly, tzSpec)
+    local fn = _G.date or (os and os.date)
+    local useUtc = false
+    local offsetMin = nil
+    if type(tzSpec) == "table" then
+        if type(tzSpec.tzOffsetMin) == "number" then
+            useUtc = true
+            offsetMin = tzSpec.tzOffsetMin
+        elseif type(tzSpec.tz) == "string" then
+            local low = tzSpec.tz:lower()
+            if low == "utc" or low == "gmt" then
+                useUtc = true
+                offsetMin = 0
+            end
+        end
+    end
+    if type(fn) == "function" then
+        if useUtc then
+            local shifted = ts + ((offsetMin or 0) * 60)
+            if isHourly then
+                return fn("!%Y-%m-%d %H:00", shifted), fn("!%H:00", shifted)
+            end
+            local d = fn("!%Y-%m-%d", shifted)
+            return d, d
+        end
+        if isHourly then
+            return fn("%Y-%m-%d %H:00", ts), fn("%H:00", ts)
+        end
+        local d = fn("%Y-%m-%d", ts)
+        return d, d
+    end
+    if isHourly then
+        local hr = math.floor((ts % 86400) / 3600)
+        local s = string.format("%02d:00", hr)
+        return s, s
+    end
+    local s = tostring(ts)
+    return s, s
+end
+
+local function scaleQuickLookVal(v, div)
+    if div == nil or div <= 1 then return v end
+    local q = v / div
+    if q >= 0 then
+        return math.floor(q + 0.5)
+    end
+    return -math.floor((-q) + 0.5)
+end
+
 local function buildFallbackSeries(fallbackQuickLook)
     if type(fallbackQuickLook) ~= "table" then return nil end
-    local function extractSeries(entry, seriesName, colorKey)
+    local tzSpec = resolveQuickLookTzSpec(fallbackQuickLook)
+    local kind = type(fallbackQuickLook.kind) == "string" and fallbackQuickLook.kind:lower() or "recipe"
+    local made = finiteNum(fallbackQuickLook.made) or 1
+    if made <= 1 then made = 1 end
+    local recipeDiv = (kind == "recipe" and made > 1) and made or 1
+
+    local function extractSeries(entry, seriesName, colorKey, valueDiv, role, basis)
         if type(entry) ~= "table" then return nil end
         local pts = {}
         if type(entry.points) == "table" and #entry.points > 0 then
             for i, p in ipairs(entry.points) do
-                if type(p) == "table" and tonumber(p.value) ~= nil then
-                    pts[#pts + 1] = { day = p.day or p.label or ("T" .. i), label = p.label or p.day, value = tonumber(p.value) }
+                if type(p) == "table" then
+                    local v = finiteNum(p.value)
+                    if v ~= nil then
+                        pts[#pts + 1] = {
+                            day = p.day or p.label or ("T" .. i),
+                            label = p.label or p.day,
+                            value = scaleQuickLookVal(v, valueDiv),
+                            sortKey = finiteNum(p.sortKey) or finiteNum(p.ts),
+                        }
+                    end
                 end
             end
         elseif type(entry.values) == "table" then
@@ -2933,48 +3541,65 @@ local function buildFallbackSeries(fallbackQuickLook)
             for k in pairs(entry.values) do
                 if type(k) == "number" and k > maxIdx then maxIdx = k end
             end
-            local is24h = (fallbackQuickLook.window == "24h")
-            local nowTs = tonumber(fallbackQuickLook.now) or (time and time()) or 0
-            local startDay = tonumber(fallbackQuickLook.startDay)
-            local startSlot = tonumber(fallbackQuickLook.startSlot)
+            local startDay = finiteNum(fallbackQuickLook.startDay)
+            local startSlot = finiteNum(fallbackQuickLook.startSlot)
+            local isHourly = (entry.unit == "h")
+                or (fallbackQuickLook.window == "24h")
+                or (fallbackQuickLook.window == nil and startDay == nil and startSlot == nil and maxIdx == 24)
             for i = 1, maxIdx do
-                local v = tonumber(entry.values[i])
-                if v ~= nil and v == v and v ~= math.huge and v ~= -math.huge then
+                local v = finiteNum(entry.values[i])
+                if v ~= nil then
                     local dayKey, lbl, sk
-                    if is24h and startSlot then
+                    if isHourly and startSlot then
                         local ts = (startSlot + i - 1) * 3600
-                        local fn = _G.date or (os and os.date)
-                        dayKey = fn and fn("!%Y-%m-%d %H:00", ts) or string.format("H%02d", i)
-                        lbl = fn and fn("!%H:00", ts) or string.format("%02d:00", (i - 1) % 24)
+                        dayKey, lbl = formatQuickLookStamp(ts, true, tzSpec)
                         sk = ts
+                    elseif isHourly then
+                        dayKey = string.format("%02d:00", (i - 1) % 24)
+                        lbl = dayKey
+                        sk = i
                     elseif startDay then
                         local ts = (startDay + i - 1) * 86400
-                        local fn = _G.date or (os and os.date)
-                        dayKey = fn and fn("!%Y-%m-%d", ts) or ("D" .. i)
-                        lbl = dayKey
+                        dayKey, lbl = formatQuickLookStamp(ts, false, tzSpec)
                         sk = ts
-                    elseif nowTs > 0 and maxIdx <= 7 then
-                        local ts = nowTs - (maxIdx - i) * 86400
-                        local fn = _G.date or (os and os.date)
-                        dayKey = fn and fn("!%Y-%m-%d", ts) or ("D" .. i)
+                    elseif maxIdx <= 7 then
+                        dayKey = DOW_LABELS[i] or ("D" .. i)
                         lbl = dayKey
-                        sk = ts
+                        sk = i
                     else
-                        dayKey = is24h and string.format("%02d:00", (i - 1) % 24) or ("D" .. i)
+                        dayKey = "D" .. i
                         lbl = dayKey
                         sk = i
                     end
-                    pts[#pts + 1] = { day = dayKey, label = lbl, value = v, sortKey = sk }
+                    pts[#pts + 1] = {
+                        day = dayKey,
+                        label = lbl,
+                        value = scaleQuickLookVal(v, valueDiv),
+                        sortKey = sk,
+                    }
                 end
             end
         end
         if #pts == 0 then return nil end
-        return { name = seriesName, colorKey = colorKey, points = pts }
+        return { name = seriesName, colorKey = colorKey, role = role, basis = basis, points = pts }
     end
+
+    local outName, costName, netName, basis = "Sell Price", "Craft Cost", "Net Profit", "per_unit"
+    if kind == "item" then
+        outName, costName, netName, basis = "Market Price", "Craft Cost", "Net Value", "per_unit"
+    elseif kind == "writ" then
+        outName, costName, netName, basis = "Net Cost", "Turn-In Cost", "Net Cost", "turn_in"
+    elseif kind == "crate" then
+        outName, costName, netName, basis = "Net Cost", "Bundle Cost", "Net Cost", "turn_in"
+    elseif kind == "forged" then
+        outName, costName, netName, basis = "Net Cost", "Favor Cost", "Net Cost", "turn_in"
+    end
+
     local out = {}
-    local sOut = extractSeries(fallbackQuickLook.output, "Sell Price", "blue")
-    local sCost = extractSeries(fallbackQuickLook.cost, "Craft Cost", "orange")
-    local sNet = extractSeries(fallbackQuickLook.net, "Net Profit", "green")
+    local sOut = extractSeries(fallbackQuickLook.output, outName, "blue", 1, "output", basis)
+    local sCost = extractSeries(fallbackQuickLook.cost, costName, "orange", recipeDiv, "cost", basis)
+    local skipDupNet = (fallbackQuickLook.net ~= nil and fallbackQuickLook.net == fallbackQuickLook.output)
+    local sNet = (not skipDupNet) and extractSeries(fallbackQuickLook.net, netName, "green", recipeDiv, "net", basis) or nil
     if sOut then out[#out + 1] = sOut end
     if sCost then out[#out + 1] = sCost end
     if sNet then out[#out + 1] = sNet end
@@ -3323,12 +3948,14 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     drawer.gridArea = CreateFrame("Frame", nil, drawer.matrixFrame)
     drawer.hourHeaders = {}
-    for _, hTick in ipairs(HOUR_TICKS) do
+    drawer._hourHeaderPool = {}
+    for idx, hTick in ipairs(HOUR_TICKS) do
         local hl = drawer.matrixFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         hl:SetJustifyH("CENTER")
         hl:SetWordWrap(false)
         applyFont(hl, 10, "regular")
         hl:SetText(string.format("%02d", hTick))
+        drawer._hourHeaderPool[idx] = hl
         drawer.hourHeaders[hTick] = hl
     end
 
@@ -4117,17 +4744,26 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                     GameTooltip:AddDoubleLine("Avg Price", formatMoneyPartsText(slot30.avgPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
                     GameTooltip:AddDoubleLine("Min Price", formatMoneyPartsText(slot30.minPrice, false, p), 0.82, 0.82, 0.86, 1, 1, 1)
                     local pct
-                    local pr, pg, pb = 1, 1, 1
+                    local pr, pg, pb = 0.88, 0.88, 0.92
                     if self._metric == "supply" then
                         local refQ = math.max(1, tonumber(overall.avgQty) or 1)
                         pct = (slot30.avgQty ~= nil) and (((slot30.avgQty - refQ) / refQ) * 100) or 0
                         if pct >= 10 then pr, pg, pb = 0.19, 0.82, 0.35
                         elseif pct <= -10 then pr, pg, pb = 1.00, 0.57, 0.19 end
+                    elseif self._metric == "min" then
+                        local ovAvg = finiteNum(overall.avgPrice)
+                        local refP = (ovAvg and ovAvg > 0) and ovAvg or (finiteNum(overall.minPrice) or 0)
+                        local slotP = finiteNum(slot30.minPrice) or finiteNum(slot30.avgPrice)
+                        pct = (refP > 0 and slotP) and (((slotP - refP) / refP) * 100) or 0
+                        if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
                     else
                         local refP = tonumber(overall.avgPrice) or 0
                         pct = (refP > 0 and slot30.avgPrice) and (((slot30.avgPrice - refP) / refP) * 100) or 0
+                        if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
+                        elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
                     end
-                    GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
+                    GameTooltip:AddDoubleLine("vs 30d Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
                     GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(slot30.avgQty, slot30.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
                     if q24 ~= nil then
                         local qTxt = formatCompactQty(q24) .. " qty"
@@ -4297,7 +4933,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                         if pct <= -5 then pr, pg, pb = 0.19, 0.82, 0.35
                         elseif pct >= 5 then pr, pg, pb = 1.00, 0.57, 0.19 end
                     end
-                    GameTooltip:AddDoubleLine("vs Weekly Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
+                    GameTooltip:AddDoubleLine("vs 30d Avg", formatSignedPct(pct), 0.82, 0.82, 0.86, pr, pg, pb)
                     GameTooltip:AddDoubleLine("30d Avg Qty", formatLiveUnitsPosts(cell.avgQty, cell.avgAuctions, overall.isStacked), 0.82, 0.82, 0.86, 1, 1, 1)
                     local l24Cell = nil
                     if last24 and last24.cells and last24.cells[dow] then
@@ -4644,13 +5280,22 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self.nowHourPill.frame:SetPoint("BOTTOM", self.gridArea, "TOPLEFT", nowClampedX, 2)
         self.nowHourPill.frame:Show()
 
-        for _, hTick in ipairs(HOUR_TICKS) do
-            local hl = self.hourHeaders[hTick]
-            local hx = is12 and ((math.floor(hTick / 2) + 0.5) * (gridW / 12)) or ((hTick + 0.5) * colW24)
-            hl:ClearAllPoints()
-            hl:SetPoint("BOTTOM", self.gridArea, "TOPLEFT", hx, 3)
-            setColor(hl, p.textMuted)
-            hl:SetShown(math.abs(hx - nowClampedX) >= 22)
+        local activeTicks = is12 and HOUR_TICKS_12 or HOUR_TICKS
+        for k in pairs(self.hourHeaders) do self.hourHeaders[k] = nil end
+        for idx = 1, #self._hourHeaderPool do
+            local hl = self._hourHeaderPool[idx]
+            local hTick = activeTicks[idx]
+            if hTick ~= nil then
+                local hx = is12 and ((hTick / 2 + 0.5) * (gridW / 12)) or ((hTick + 0.5) * colW24)
+                hl:SetText(string.format("%02d", hTick))
+                hl:ClearAllPoints()
+                hl:SetPoint("BOTTOM", self.gridArea, "TOPLEFT", hx, 3)
+                setColor(hl, p.textMuted)
+                hl:SetShown(math.abs(hx - nowClampedX) >= 22)
+                self.hourHeaders[hTick] = hl
+            else
+                hl:Hide()
+            end
         end
 
         -- Paint 168 pooled quads (hiding odd columns in 12x2h mode while widening even columns)
@@ -4876,13 +5521,19 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         -- Quantity mode: Combined Overall Listed Bars (left Y-axis) + Quantity Line (dual-scaled right Y-axis when needed)
         if not isMoney then
             local liveCtx, qty24ByHour, _, qty24Count, last24 = self:_getLiveSupplyContext()
+            if self._window == "last" and ((qty24Count or 0) == 0 or not qty24ByHour) then
+                self._curveLo, self._curveHi = 0, 1
+                self.curveTitle:SetText("Last 24h Quantity (no data)")
+                setColor(self.curveTitle, p.textSecondary)
+                return
+            end
             local barVals = {}
             local lineVals = {}
             local barCount, lineCount = 0, 0
             local barHiRaw = nil
             local lineLoRaw, lineHiRaw = nil, nil
 
-            local barKind = ((qty24Count or 0) >= 2 and qty24ByHour) and "qty24" or "avg30"
+            local barKind = ((qty24Count or 0) >= 1 and qty24ByHour) and "qty24" or "avg30"
             local lineKind = (barKind == "qty24") and "avg30" or "avg30"
             local hasDistinctPosts = false
             if barKind == "avg30" and overall.isStacked and hm.hourly then
@@ -4936,18 +5587,20 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 lineLoRaw = math.min(lineLoRaw or refAvgQty, refAvgQty)
                 lineHiRaw = math.max(lineHiRaw or refAvgQty, refAvgQty)
             end
-            if barKind == "qty24" and liveCtx and liveCtx.qty ~= nil then
+
+            if barCount == 0 and lineCount == 0 then
+                self._curveLo, self._curveHi = 0, 1
+                self.curveTitle:SetText((self._window == "last") and "Last 24h Quantity (no data)" or "Quantity (no data)")
+                setColor(self.curveTitle, p.textSecondary)
+                return
+            end
+
+            -- Include liveCtx.qty in barHiRaw whenever curveLiveDot will render (both qty24 and avg30 modes)
+            if liveCtx and liveCtx.qty ~= nil then
                 local lq = finiteNum(liveCtx.qty)
                 if lq and lq >= 0 then
                     barHiRaw = math.max(barHiRaw or 0, lq)
                 end
-            end
-
-            if barCount == 0 and lineCount == 0 then
-                self._curveLo, self._curveHi = 0, 1
-                self.curveTitle:SetText("Quantity (no data)")
-                setColor(self.curveTitle, p.textSecondary)
-                return
             end
 
             local isDualAxis = (barCount > 0 and lineCount > 0 and barKind ~= lineKind
@@ -4955,18 +5608,18 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 and (math.max(barHiRaw, lineHiRaw) / math.min(barHiRaw, lineHiRaw) >= 2.0))
 
             local barYLo, barYHi, yTicks, yStep
-            local lineYLo, lineYHi
+            local lineYLo, lineYHi, lineTicks
             if isDualAxis then
-                barYLo, barYHi, yTicks, yStep = computeNiceYAxis(0, barHiRaw, plotH, false)
+                barYLo, barYHi, yTicks, yStep = computeNiceYAxis(0, barHiRaw, plotH, false, QTY_AXIS_OPTS)
                 if barYLo > 0 then barYLo = 0 end
-                lineYLo, lineYHi = computeNiceYAxis(lineLoRaw, lineHiRaw, plotH, false)
+                lineYLo, lineYHi, lineTicks = computeNiceYAxis(lineLoRaw, lineHiRaw, plotH, false, QTY_AXIS_OPTS)
             else
                 local combHi = math.max(barHiRaw or 0, lineHiRaw or 0, 1)
                 local yLo, yHi
-                yLo, yHi, yTicks, yStep = computeNiceYAxis(0, combHi, plotH, false)
+                yLo, yHi, yTicks, yStep = computeNiceYAxis(0, combHi, plotH, false, QTY_AXIS_OPTS)
                 if yLo > 0 then yLo = 0 end
                 barYLo, barYHi = yLo, yHi
-                lineYLo, lineYHi = yLo, yHi
+                lineYLo, lineYHi, lineTicks = yLo, yHi, yTicks
             end
 
             local barRange = math.max(1e-6, barYHi - barYLo)
@@ -5001,18 +5654,37 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             -- Right axis ticks (dual-axis mode) OR weekly avg line + label (single-axis mode)
             if isDualAxis then
                 local rCol = (p.mode == "light") and { 0.620, 0.294, 0.000, 1.0 } or p.accentOrange
-                local rVals = { lineYLo, (lineYLo + lineYHi) * 0.5, lineYHi }
-                local rFracs = { 0, 0.5, 1 }
-                for i = 1, 3 do
-                    local rl = self._curveRightYLabels[i]
-                    if rl then
-                        local yPos = math.max(5, math.min(plotH - 5, rFracs[i] * plotH))
-                        rl:ClearAllPoints()
-                        rl:SetPoint("LEFT", self.curvePlot, "BOTTOMRIGHT", 6, yPos)
-                        rl:SetWidth(math.max(40, self._avgColW or 80))
-                        rl:SetText(formatCompactQty(rVals[i]))
-                        setColor(rl, rCol)
-                        rl:Show()
+                local rTicks = {}
+                if type(lineTicks) == "table" and #lineTicks > 0 then
+                    if #lineTicks <= 3 then
+                        for i = 1, #lineTicks do rTicks[i] = lineTicks[i] end
+                    else
+                        rTicks[1] = lineTicks[1]
+                        rTicks[2] = lineTicks[math.ceil(#lineTicks / 2)]
+                        rTicks[3] = lineTicks[#lineTicks]
+                    end
+                else
+                    rTicks[1], rTicks[2] = lineYLo, lineYHi
+                end
+                local seenRTxt = {}
+                local slotIdx = 0
+                for i = 1, #rTicks do
+                    local tv = rTicks[i]
+                    local txt = formatCompactQty(tv)
+                    if not seenRTxt[txt] then
+                        seenRTxt[txt] = true
+                        slotIdx = slotIdx + 1
+                        local rl = self._curveRightYLabels[slotIdx]
+                        if rl then
+                            local frac = clamp01((tv - lineYLo) / lineRange)
+                            local yPos = math.max(5, math.min(plotH - 5, frac * plotH))
+                            rl:ClearAllPoints()
+                            rl:SetPoint("LEFT", self.curvePlot, "BOTTOMRIGHT", 6, yPos)
+                            rl:SetWidth(math.max(40, self._avgColW or 80))
+                            rl:SetText(txt)
+                            setColor(rl, rCol)
+                            rl:Show()
+                        end
                     end
                 end
             elseif refAvgQty and refAvgQty >= lineYLo and refAvgQty <= lineYHi then
@@ -5443,11 +6115,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         end
         if h.Theme.OnCurrencyChanged then
             h.Theme.OnCurrencyChanged(function()
-                if drawer.IsVisible and not drawer:IsVisible() then
+                if drawer._deferThemeRedraw or (drawer.IsVisible and not drawer:IsVisible()) then
                     drawer._dirtyThemeRedraw = true
-                else
-                    drawer:_redraw()
+                    return
                 end
+                drawer:_redraw()
             end)
         end
     end
@@ -5499,6 +6171,17 @@ function Chart.CreateHeatStrip24h(parent, opts)
         if type(strip24h) ~= "table" or type(strip24h.hourly) ~= "table" then
             self:Clear()
             return
+        end
+        if nowHour == nil and self._showNowTick then
+            local h = H()
+            local pricing = h and h.Pricing
+            if pricing and type(pricing.ResolveDowHour) == "function" then
+                local _, resolvedHour = pricing.ResolveDowHour(nil, strip24h)
+                nowHour = resolvedHour
+            else
+                local _, resolvedHour = nowIsoDowAndHour(nil, strip24h)
+                nowHour = resolvedHour
+            end
         end
         local palKey = pal
         if palKey == nil then

@@ -1412,10 +1412,10 @@ function SE.BuildGapShortlist(opts)
 
 	local evalActive = beginSniperEval()
 
-	-- Exact mathematical Stage 1 ceiling: cannot satisfy minGapPct or minRoiPct above this % of refPrice
-	local gapCeilPct = math.floor(100 / (1 + math.max(0, minGapPct or 0) / 100))
-	local roiCeilPct = math.floor(100 * (1 - ahCutRate) / (1 + math.max(0, minRoiPct or 0) / 100))
-	local effCeilingPct = math.max(1, math.min(buyCeilingPct, gapCeilPct, roiCeilPct))
+	-- Exact mathematical Stage 1 ceiling in floating point (avoid premature whole-% floor pruning)
+	local gapCeilRatio = 1 / (1 + math.max(0, minGapPct or 0) / 100)
+	local roiCeilRatio = (1 - ahCutRate) / (1 + math.max(0, minRoiPct or 0) / 100)
+	local effCeilingRatio = math.max(0.01, math.min((buyCeilingPct or 100) / 100, gapCeilRatio, roiCeilRatio))
 
 	local fastFirst
 	if opts.fastSellersFirst ~= nil then
@@ -1608,7 +1608,7 @@ function SE.BuildGapShortlist(opts)
 			else
 				refFound = refFound + 1
 				refPrice, refSrc = rRec[1], rRec[2]
-				local ceiling = math.floor(refPrice * (effCeilingPct / 100))
+				local ceiling = math.floor(refPrice * effCeilingRatio + 1e-9)
 				maxNetUnit = math.floor(refPrice * (1 - ahCutRate))
 				if cand.minPrice > ceiling or maxNetUnit <= cand.minPrice then
 					keep = false
@@ -3264,31 +3264,51 @@ local function applyDEMoatFields(deal, moat, fallbackMinPrice, fallbackQty, deVa
 	deal.wallPrice = nil
 end
 
-local function resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, useAS, applyAHCut)
+local function resolveDECutRate(econOverride, ahCutOverride)
+	local explicit = safeNumber(ahCutOverride)
+	if explicit ~= nil and explicit >= 0 and explicit < 0.99 then
+		return explicit
+	end
+	if type(ns.GetDynamicAHCut) == "function" then
+		local ok, c = pcall(ns.GetDynamicAHCut, econOverride)
+		local cn = ok and safeNumber(c) or nil
+		if cn ~= nil and cn >= 0 and cn < 0.99 then
+			return cn
+		end
+	end
+	return SE.GetDynamicAuctionCut()
+end
+
+local function resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, useAS, applyAHCut, hasSalvagerBonus, ahCutOverride)
 	local asMult = 1 + (ns.DE_ARCANE_SALVAGER_BONUS or 0.20)
+	local allowAS = (hasSalvagerBonus ~= false)
+	local cutRate = resolveDECutRate(nil, ahCutOverride)
+	local netMult = math.max(0.01, 1 - cutRate)
 	local deNet = safeNumber(rawNet)
 	local deGross = safeNumber(rawGross)
 	if deNet == nil and deGross ~= nil then
-		deNet = math.floor(deGross * 0.95 + 0.5)
+		deNet = math.floor(deGross * netMult + 0.5)
 	end
 	if deNet == nil then return nil end
 	deNet = math.floor(deNet)
 	if deGross == nil then
-		deGross = math.floor((deNet / 0.95) + 0.5)
+		deGross = math.floor((deNet / netMult) + 0.5)
 	else
 		deGross = math.floor(deGross + 0.5)
 	end
 	local deAsNet = safeNumber(rawAsNet)
 	if deAsNet ~= nil then
 		deAsNet = math.floor(deAsNet)
+	elseif allowAS and safeNumber(rawAsGross) ~= nil then
+		deAsNet = math.floor(safeNumber(rawAsGross) * netMult + 0.5)
 	else
-		deAsNet = math.floor(deNet * asMult + 0.5)
+		deAsNet = allowAS and math.floor(deNet * asMult + 0.5) or deNet
 	end
 	local deAsGross = safeNumber(rawAsGross)
 	if deAsGross ~= nil then
 		deAsGross = math.floor(deAsGross + 0.5)
 	else
-		deAsGross = math.floor(deGross * asMult + 0.5)
+		deAsGross = allowAS and math.floor(deGross * asMult + 0.5) or deGross
 	end
 	local cutOn = (applyAHCut ~= false)
 	local deDisplayValue = useAS and deAsGross or deGross
@@ -3322,9 +3342,13 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 	else
 		cutOn = (settings.deApplyAHCut ~= false)
 	end
+	local econ = activeEconomy(deal.economy)
+	local cutRate = resolveDECutRate(econ)
+	local sameCut = (deal.ahCutRate == nil) or (math.abs(deal.ahCutRate - cutRate) < 1e-6)
 	local sameSettings = (deal.usedArcaneSalvager ~= nil and deal.usedAHCut ~= nil)
 		and ((deal.usedArcaneSalvager == true) == useASBool)
 		and ((deal.usedAHCut ~= false) == cutOn)
+		and sameCut
 	local n = #rawQueue
 	local outQueue = {}
 	local writeIdx = 0
@@ -3352,7 +3376,16 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 				local rawAsNet = e.deAsNet ~= nil and e.deAsNet or ((not eHasOwnNet) and deal.deAsNet or nil)
 				local rawGross = (eBd and eBd.grossCopper) or e.deGross or ((not eHasOwnNet) and ((dealBd and dealBd.grossCopper) or deal.deGross) or nil)
 				local rawAsGross = (eBd and eBd.asGrossCopper) or e.deAsGross or ((not eHasOwnNet) and ((dealBd and dealBd.asGrossCopper) or deal.deAsGross) or nil)
-				local eDeVal, eDispVal, eNet, eAsNet, eGross, eAsGross = resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, useASBool, cutOn)
+				local eCut = safeNumber(e.ahCutRate) or safeNumber(eBd and eBd.ahCutRate) or safeNumber(deal.ahCutRate)
+				if eCut ~= nil and math.abs(eCut - cutRate) > 1e-6 and rawGross ~= nil then
+					rawNet = nil
+					rawAsNet = nil
+				end
+				local eHasSB = e.hasSalvagerBonus
+				if eHasSB == nil and eBd then eHasSB = eBd.hasSalvagerBonus end
+				if eHasSB == nil then eHasSB = deal.hasSalvagerBonus end
+				if eHasSB == nil and dealBd then eHasSB = dealBd.hasSalvagerBonus end
+				local eDeVal, eDispVal, eNet, eAsNet, eGross, eAsGross = resolveDEEffectiveValues(rawNet, rawAsNet, rawGross, rawAsGross, useASBool, cutOn, eHasSB, cutRate)
 				if eDeVal then
 					e.deNet = eNet
 					e.deAsNet = eAsNet
@@ -3360,6 +3393,8 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 					e.deAsGross = eAsGross
 					e.deDisplayValue = eDispVal
 					e.deValue = eDeVal
+					e.ahCutRate = cutRate
+					e.hasSalvagerBonus = eHasSB
 					e.profitPerUnit = math.floor(eDeVal - e.unitBuyout + 0.5)
 					e.totalProfit = math.floor(eDeVal * eQty + 0.5) - e.buyoutAmount
 					if fitsCap and e.totalProfit > 0 and e.profitPerUnit >= minP then
@@ -3374,6 +3409,7 @@ local function recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut, max
 	deal.buyQueue = outQueue
 	deal.usedArcaneSalvager = useASBool
 	deal.usedAHCut = cutOn
+	deal.ahCutRate = cutRate
 	deal.listingCount = writeIdx
 	deal.remainingListings = writeIdx
 	if writeIdx <= 0 then
@@ -3558,6 +3594,8 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		applyAHCut = (settings.deApplyAHCut ~= false)
 	end
 	local statsBucket = extra and safeTable(extra.statsBucket) or nil
+	local econ = activeEconomy(extra and extra.econ)
+	local cutRate = resolveDECutRate(econ, extra and extra.ahCutRate)
 
 	-- Stage 1 (Ultra-Light Check): O(1) fast bucket EV pre-filter (zero breakdown/moat work on unprofitable gear)
 	local usedStage1 = false
@@ -3579,7 +3617,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		local hasObs = (type(ns.HasDEObservations) == "function")
 			and (ns.HasDEObservations(itemID, meta.classID, meta.quality, meta.ilvl) == true)
 		if not hasObs then
-			local fastVal, fastEst = ns.GetFastDEExpectedValue(meta.classID, meta.quality, meta.ilvl, useAS, applyAHCut)
+			local fastVal, fastEst = ns.GetFastDEExpectedValue(meta.classID, meta.quality, meta.ilvl, useAS, applyAHCut, econ, cutRate)
 			local fv = safeNumber(fastVal)
 			if fv == nil then
 				return nil, false
@@ -3595,7 +3633,7 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	end
 
 	-- Stage 2 (Full Breakdown + Display Meta + Buy Moat): profitable hits or mocked/fallback breakdown path
-	local bd, err = ns.GetItemDEBreakdown(itemID, itemLink, true, hintMeta)
+	local bd, err = ns.GetItemDEBreakdown(itemID, itemLink, true, hintMeta, econ, cutRate)
 	if err == "uncached" then
 		return nil, true
 	end
@@ -3610,8 +3648,14 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		statsBucket.estimated = (statsBucket.estimated or 0) + 1
 	end
 
+	local bdNet = bd.netCopper
+	local bdAsNet = bd.asNetCopper
+	if bd.ahCutRate ~= nil and math.abs(bd.ahCutRate - cutRate) > 1e-6 and bd.grossCopper ~= nil then
+		bdNet = nil
+		bdAsNet = nil
+	end
 	local deValue, deDisplayValue, deNet, deAsNet, deGross, deAsGross = resolveDEEffectiveValues(
-		bd.netCopper, bd.asNetCopper, bd.grossCopper, bd.asGrossCopper, useAS, applyAHCut
+		bdNet, bdAsNet, bd.grossCopper, bd.asGrossCopper, useAS, applyAHCut, bd.hasSalvagerBonus, cutRate
 	)
 	if not deValue or deValue <= minPrice then
 		return nil, false
@@ -3624,7 +3668,6 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 	local count = math.max(1, math.floor(safeNumber(qty) or 1))
 	local itemName, itemIcon, itemQuality, resolvedLink = getItemDisplayMeta(itemID, itemLink)
 	local idKey = makeDEDealKey(itemID, itemKey)
-	local econ = activeEconomy(extra and extra.econ)
 	local isScaledVariant = itemKey ~= nil and ((safeNumber(itemKey.itemLevel) or 0) ~= 0 or (safeNumber(itemKey.itemSuffix) or 0) ~= 0)
 	local moat = nil
 	if not isScaledVariant then
@@ -3664,6 +3707,8 @@ local function evaluateDECandidate(itemID, minPrice, qty, source, extra)
 		estimateReason = bd.estimateReason,
 		usedArcaneSalvager = useAS,
 		usedAHCut = applyAHCut,
+		ahCutRate = cutRate,
+		hasSalvagerBonus = bd.hasSalvagerBonus,
 		linkVerified = (itemLink ~= nil),
 		profitPerUnit = profitPerUnit,
 		source = source or "Snapshot",
@@ -4327,11 +4372,22 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 				end
 			else
 				local bd = safeTable(d.deBreakdown)
+				local cutRate = resolveDECutRate(econ)
+				local rawNet = d.deNet
+				local rawAsNet = d.deAsNet
+				local rawGross = (bd and bd.grossCopper) or d.deGross
+				local rawAsGross = (bd and bd.asGrossCopper) or d.deAsGross
+				local prevCut = safeNumber(d.ahCutRate) or safeNumber(bd and bd.ahCutRate)
+				if prevCut ~= nil and math.abs(prevCut - cutRate) > 1e-6 and rawGross ~= nil then
+					rawNet = nil
+					rawAsNet = nil
+				end
+				local hasSB = d.hasSalvagerBonus
+				if hasSB == nil and bd then hasSB = bd.hasSalvagerBonus end
 				local deValue, deDisplayValue, deNet, deAsNet, deGross, deAsGross = resolveDEEffectiveValues(
-					d.deNet, d.deAsNet,
-					(bd and bd.grossCopper) or d.deGross,
-					(bd and bd.asGrossCopper) or d.deAsGross,
-					useAS, applyAHCut
+					rawNet, rawAsNet,
+					rawGross, rawAsGross,
+					useAS, applyAHCut, hasSB, cutRate
 				)
 				if deValue then
 					local qty = math.max(1, math.floor(safeNumber(d.listedQty) or safeNumber(d.quantity) or 1))
@@ -4344,6 +4400,8 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 					d.deValue = deValue
 					d.usedArcaneSalvager = useAS
 					d.usedAHCut = applyAHCut
+					d.ahCutRate = cutRate
+					d.hasSalvagerBonus = hasSB
 					d.profitPerUnit = deValue - ahP
 					local ik = safeTable(d.itemKey)
 					local isScaled = ik ~= nil and ((safeNumber(ik.itemLevel) or 0) ~= 0 or (safeNumber(ik.itemSuffix) or 0) ~= 0)
@@ -4553,12 +4611,13 @@ function SE.StartCommodityBuy(deal)
 	local tolPct = math.max(0, safeNumber(settings.tolerancePct) or 5)
 	local maxTotalWithTol = math.floor(expectedTotal * (1 + tolPct / 100))
 
-	-- Vendor commodity buys must never exceed guaranteed vendor proceeds
+	-- Vendor commodity buys must never exceed guaranteed vendor proceeds minus minProfit * qty
+	local vMinP = 0
 	if deal.mode == "vendor" then
 		local vSell = safeNumber(deal.vendorSell) or 0
-		local vMinP = settings.vendorMinProfitCopper or 0
-		local vendorCeiling = (vSell * qty) - math.max(1, vMinP)
-		if vendorCeiling <= 0 then
+		vMinP = math.max(0, safeNumber(settings.vendorMinProfitCopper) or 0)
+		local vendorCeiling = (vMinP > 0) and ((vSell - vMinP) * qty) or ((vSell * qty) - 1)
+		if vendorCeiling <= 0 or expectedTotal > vendorCeiling then
 			return false, "unprofitable"
 		end
 		maxTotalWithTol = math.min(maxTotalWithTol, vendorCeiling)
@@ -4570,6 +4629,7 @@ function SE.StartCommodityBuy(deal)
 		return false, errCh or "ah_busy"
 	end
 
+	local initProfit = safeNumber(deal.netProfit) or safeNumber(deal.totalProfit) or 0
 	local p = {
 		idKey = deal.idKey,
 		kind = "commodity",
@@ -4580,7 +4640,11 @@ function SE.StartCommodityBuy(deal)
 		expectedTotal = expectedTotal,
 		maxTotalWithTolerance = maxTotalWithTol,
 		vendorSell = safeNumber(deal.vendorSell),
-		estProfit = safeNumber(deal.netProfit) or safeNumber(deal.totalProfit) or 0,
+		vendorMinProfit = (deal.mode == "vendor") and vMinP or nil,
+		relistPrice = safeNumber(deal.relistPrice),
+		ahCutRate = safeNumber(deal.ahCutRate),
+		initialEstProfit = initProfit,
+		estProfit = initProfit,
 		state = "quoting",
 		quoteSerial = 0,
 		startedAt = nowMono(),
@@ -4697,10 +4761,53 @@ local function extractTiersFromMarketScanResult(res)
 	return tiers
 end
 
+local function recalcVendorItemQueue(deal)
+	local queue = safeTable(deal.buyQueue)
+	local left = queue and #queue or 0
+	deal.listingCount = left
+	deal.remainingListings = left
+	if left <= 0 then
+		deal.auctionID = nil
+		deal.buyoutAmount = nil
+		deal.nextBuyQty = 0
+		deal.quantity = 0
+		deal.buyQty = 0
+		deal.totalCost = 0
+		deal.totalProfit = 0
+		deal.profitPerUnit = 0
+		deal.roiPct = 0
+		return 0
+	end
+	local sumQty, sumCost, sumProfit = 0, 0, 0
+	for i = 1, left do
+		local e = queue[i]
+		sumQty = sumQty + (e.lotQty or e.quantity or 1)
+		sumCost = sumCost + (e.buyoutAmount or 0)
+		sumProfit = sumProfit + (e.totalProfit or 0)
+	end
+	local first = queue[1]
+	deal.auctionID = first.auctionID
+	deal.buyoutAmount = first.buyoutAmount
+	deal.ahPrice = first.unitBuyout
+	deal.buyUnit = first.unitBuyout
+	deal.itemLink = first.itemLink or deal.itemLink
+	deal.vendorSell = first.vendorSell
+	deal.linkVerified = (first.itemLink ~= nil)
+	deal.profitPerUnit = first.profitPerUnit
+	deal.quantity = sumQty
+	deal.buyQty = sumQty
+	deal.nextBuyQty = first.lotQty
+	deal._rawInfo = first.rawInfo
+	deal.totalCost = sumCost
+	deal.totalProfit = sumProfit
+	deal.roiPct = (sumCost > 0) and ((sumProfit / sumCost) * 100) or 0
+	return left
+end
+
 local function applyVendorItemRows(deal, rows)
 	local settings = SE.GetSettings()
-	local minProfit = settings.vendorMinProfitCopper or 0
-	local best = nil
+	local minProfit = math.max(0, safeNumber(settings.vendorMinProfitCopper) or 0)
+	local queue = {}
 	local listedQtySum = 0
 	local list = safeTable(rows) or {}
 
@@ -4726,8 +4833,8 @@ local function applyVendorItemRows(deal, rows)
 					local totalProfit = (liveVendor * lotQty) - buyout
 					local unitBuyout = math.ceil(buyout / lotQty)
 					local profitPerUnit = liveVendor - unitBuyout
-					if totalProfit >= minProfit and (not best or totalProfit > best.totalProfit) then
-						best = {
+					if totalProfit > 0 and profitPerUnit >= minProfit then
+						queue[#queue + 1] = {
 							auctionID = auctionID,
 							buyoutAmount = buyout,
 							quantity = lotQty,
@@ -4746,31 +4853,34 @@ local function applyVendorItemRows(deal, rows)
 		end
 	end
 
+	table.sort(queue, function(a, b)
+		if a.profitPerUnit ~= b.profitPerUnit then return a.profitPerUnit > b.profitPerUnit end
+		if a.unitBuyout ~= b.unitBuyout then return a.unitBuyout < b.unitBuyout end
+		if a.totalProfit ~= b.totalProfit then return a.totalProfit > b.totalProfit end
+		return (a.auctionID or 0) < (b.auctionID or 0)
+	end)
+
 	SE.pendingCheck = nil
-	if best then
+	if #queue > 0 then
 		deal.kind = "item"
 		deal.isCommodity = false
-		deal.auctionID = best.auctionID
-		deal.buyoutAmount = best.buyoutAmount
-		deal.ahPrice = best.unitBuyout
-		deal.buyUnit = best.unitBuyout
-		deal.itemLink = best.itemLink or deal.itemLink
-		deal.vendorSell = best.vendorSell
-		deal.linkVerified = (best.itemLink ~= nil)
-		deal.profitPerUnit = best.profitPerUnit
-		deal.quantity = best.lotQty
-		deal.buyQty = best.lotQty
-		deal.nextBuyQty = best.lotQty
-		deal.listedQty = math.max(listedQtySum, best.bucketQty or best.lotQty)
-		deal._rawInfo = best.rawInfo
-		deal.totalCost = best.buyoutAmount
-		deal.totalProfit = best.totalProfit
-		deal.roiPct = (best.totalProfit / best.buyoutAmount) * 100
+		deal.buyQueue = queue
+		deal.totalListings = #queue
+		deal.boughtListings = 0
+		recalcVendorItemQueue(deal)
+		deal.listedQty = math.max(listedQtySum, deal.buyQty or 1)
 		deal.verifiedAt = nowMono()
 		deal.status = "ready_to_buy"
-		setStatusText("Live item verified below vendor value. Click Buy to purchase.")
+		if #queue > 1 then
+			setStatusText(string.format("Verified %d vendor-profitable listings. Click Buy to purchase.", #queue))
+		else
+			setStatusText("Live item verified below vendor value. Click Buy to purchase.")
+		end
 		notify("vendor_checked", deal)
 	else
+		deal.buyQueue = nil
+		deal.listingCount = 0
+		deal.remainingListings = 0
 		deal.status = "unavailable"
 		deal.verifiedAt = nil
 		setStatusText("Live check: no listing currently profitable below vendor value.")
@@ -4781,7 +4891,8 @@ end
 local function applyVendorCommodityTiers(deal, tiers)
 	local settings = SE.GetSettings()
 	local vendorSell = getBaseVendorSell(deal.itemID) or deal.vendorSell or 0
-	local minProfit = settings.vendorMinProfitCopper or 0
+	local minProfit = math.max(0, safeNumber(settings.vendorMinProfitCopper) or 0)
+	local maxUnitBuy = vendorSell - math.max(1, minProfit)
 	local maxQty = math.floor(settings.vendorMaxQty or 0)
 	local maxSpend = math.floor(settings.vendorMaxSpendCopper or 0)
 	local spendCap = (maxSpend > 0) and maxSpend or math.huge
@@ -4794,7 +4905,7 @@ local function applyVendorCommodityTiers(deal, tiers)
 	local list = safeTable(tiers) or {}
 	for i = 1, #list do
 		local t = list[i]
-		if t.unitPrice >= vendorSell then break end
+		if t.unitPrice > maxUnitBuy then break end
 		local take = t.quantity
 		if maxQty > 0 then take = math.min(take, maxQty - totalQty) end
 		if spendCap < math.huge then
@@ -4808,16 +4919,17 @@ local function applyVendorCommodityTiers(deal, tiers)
 	SE.pendingCheck = nil
 	local proceeds = vendorSell * totalQty
 	local profit = proceeds - totalCost
-	if totalQty > 0 and profit >= minProfit then
+	local profitPerUnit = (totalQty > 0) and math.floor(profit / totalQty) or 0
+	if totalQty > 0 and profit > 0 and profitPerUnit >= minProfit then
 		deal.kind = "commodity"
 		deal.isCommodity = true
 		deal.vendorSell = vendorSell
 		deal.buyQty = totalQty
 		deal.quantity = totalQty
 		deal.totalCost = totalCost
-		deal.ahPrice = math.floor(totalCost / totalQty)
+		deal.ahPrice = math.ceil(totalCost / totalQty)
 		deal.buyUnit = deal.ahPrice
-		deal.profitPerUnit = vendorSell - deal.ahPrice
+		deal.profitPerUnit = profitPerUnit
 		deal.totalProfit = profit
 		deal.roiPct = totalCost > 0 and ((profit / totalCost) * 100) or 0
 		deal.verifiedAt = nowMono()
@@ -4850,6 +4962,8 @@ local function applyDEItemRows(deal, rows)
 	local dealKeyIlvl = dealKey and safeNumber(dealKey.itemLevel) or nil
 	if dealKeyIlvl and dealKeyIlvl <= 0 then dealKeyIlvl = nil end
 	local dealQual = safeNumber(deal.quality)
+	local econ = activeEconomy(deal.economy)
+	local cutRate = resolveDECutRate(econ)
 
 	for i = 1, #list do
 		local info = safeTable(list[i])
@@ -4894,18 +5008,25 @@ local function applyDEItemRows(deal, rows)
 							bd = cached.bd
 							bdErr = cached.err
 						else
-							bd, bdErr = getDEBD(deal.itemID, lookupLink, true, rowHint)
+							bd, bdErr = getDEBD(deal.itemID, lookupLink, true, rowHint, econ, cutRate)
 							rowBdMemo[memoKey] = { bd = bd, err = bdErr }
 						end
 					else
-						bd, bdErr = getDEBD(deal.itemID, evalLink, true, rowHint)
+						bd, bdErr = getDEBD(deal.itemID, evalLink, true, rowHint, econ, cutRate)
 					end
 				end
 				local liveDE, deDisplayValue, deNet, deAsNet, deGross, deAsGross, deMinNet, deMaxNet, deSummary
-				local deQuality, deIlvl
+				local deQuality, deIlvl, rowHasSB
 				if bd and bd.netCopper ~= nil then
+					local bdNet = bd.netCopper
+					local bdAsNet = bd.asNetCopper
+					if bd.ahCutRate ~= nil and math.abs(bd.ahCutRate - cutRate) > 1e-6 and bd.grossCopper ~= nil then
+						bdNet = nil
+						bdAsNet = nil
+					end
+					rowHasSB = bd.hasSalvagerBonus
 					liveDE, deDisplayValue, deNet, deAsNet, deGross, deAsGross = resolveDEEffectiveValues(
-						bd.netCopper, bd.asNetCopper, bd.grossCopper, bd.asGrossCopper, useAS, applyAHCut
+						bdNet, bdAsNet, bd.grossCopper, bd.asGrossCopper, useAS, applyAHCut, rowHasSB, cutRate
 					)
 					deMinNet = bd.minNetCopper
 					deMaxNet = bd.maxNetCopper
@@ -4914,11 +5035,21 @@ local function applyDEItemRows(deal, rows)
 					deIlvl = bd.ilvl
 				elseif (bdErr == "uncached" or bdErr == nil) and safeNumber(deal.deNet) then
 					local dealBd = safeTable(deal.deBreakdown)
+					local dRawNet = deal.deNet
+					local dRawAsNet = deal.deAsNet
+					local dRawGross = (dealBd and dealBd.grossCopper) or deal.deGross
+					local dRawAsGross = (dealBd and dealBd.asGrossCopper) or deal.deAsGross
+					local dCut = safeNumber(deal.ahCutRate) or safeNumber(dealBd and dealBd.ahCutRate)
+					if dCut ~= nil and math.abs(dCut - cutRate) > 1e-6 and dRawGross ~= nil then
+						dRawNet = nil
+						dRawAsNet = nil
+					end
+					rowHasSB = deal.hasSalvagerBonus
+					if rowHasSB == nil and dealBd then rowHasSB = dealBd.hasSalvagerBonus end
 					liveDE, deDisplayValue, deNet, deAsNet, deGross, deAsGross = resolveDEEffectiveValues(
-						deal.deNet, deal.deAsNet,
-						(dealBd and dealBd.grossCopper) or deal.deGross,
-						(dealBd and dealBd.asGrossCopper) or deal.deAsGross,
-						useAS, applyAHCut
+						dRawNet, dRawAsNet,
+						dRawGross, dRawAsGross,
+						useAS, applyAHCut, rowHasSB, cutRate
 					)
 					deMinNet = deal.deMinNet
 					deMaxNet = deal.deMaxNet
@@ -4944,6 +5075,8 @@ local function applyDEItemRows(deal, rows)
 						deAsNet = deAsNet,
 						deGross = deGross,
 						deAsGross = deAsGross,
+						ahCutRate = cutRate,
+						hasSalvagerBonus = rowHasSB,
 						deMinNet = deMinNet,
 						deMaxNet = deMaxNet,
 						dePrimarySummary = deSummary,
@@ -4980,6 +5113,7 @@ local function applyDEItemRows(deal, rows)
 		deal.wallPrice = wallPrice
 		deal.usedArcaneSalvager = useAS
 		deal.usedAHCut = applyAHCut
+		deal.ahCutRate = cutRate
 		local left = recalcDEDealMoatFromQueue(deal, useAS, minProfit, applyAHCut)
 		if left <= 0 then
 			deal.buyQueue = nil
@@ -5240,7 +5374,7 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 		return false, "purchase_in_flight"
 	end
 	if deal.verifiedAt and (nowMono() - deal.verifiedAt) > SE.LIVE_CHECK_TTL then
-		if modeKey == "de" then
+		if modeKey == "de" or modeKey == "vendor" then
 			deal.buyQueue = nil
 			deal._rawBuyQueue = nil
 			deal.listingCount = 0
@@ -5272,10 +5406,10 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 	local auctionID = safeNumber(deal.auctionID)
 	auctionID = auctionID and math.floor(auctionID) or nil
 	local buyout = math.floor(safeNumber(deal.buyoutAmount) or 0)
-	local qHead = (modeKey == "de" and safeTable(deal.buyQueue) and safeTable(deal.buyQueue[1])) or nil
+	local qHead = ((modeKey == "de" or modeKey == "vendor") and safeTable(deal.buyQueue) and safeTable(deal.buyQueue[1])) or nil
 	local rawLotInfo = (qHead and safeTable(qHead.rawInfo)) or safeTable(deal._rawInfo)
 	local rawQtyHint = (qHead and (safeNumber(qHead.lotQty) or safeNumber(qHead.quantity)))
-		or (modeKey == "de" and safeNumber(deal.nextBuyQty))
+		or ((modeKey == "de" or modeKey == "vendor") and safeNumber(deal.nextBuyQty))
 		or safeNumber(deal.nextBuyQty) or safeNumber(deal.buyQty) or safeNumber(deal.quantity) or 1
 	local lotQty = resolveItemAuctionLotQty(
 		deal.itemID,
@@ -5377,6 +5511,30 @@ local function executeSingleItemBuy(deal, modeKey, proceedsPerUnit, unprofitable
 				abortPurchase("Auction buyout timed out (15s) - listing may have been sniped.", false)
 				notify("de_deals", SE.deDeals)
 				return
+			elseif d and d.mode == "vendor" and safeTable(d.buyQueue) and #d.buyQueue > 0 then
+				popAuctionFromQueue(d.buyQueue, p.auctionID)
+				local left = recalcVendorItemQueue(d)
+				if left > 0 then
+					SE.purchase = nil
+					releaseSniperChannel()
+					d.status = "ready_to_buy"
+					d.verifiedAt = nowMono()
+					local timeoutMsg = string.format("Buyout timed out (15s) - lot sniped, %d listing(s) left. Click Buy!", left)
+					d.lastError = timeoutMsg
+					setStatusText(timeoutMsg)
+					notify("vendor_status", { scope = "vendor", message = timeoutMsg, variant = "warning" })
+					notify("vendor_deals", SE.vendorDeals)
+					notify("purchase_cancelled", { purchase = p, reason = timeoutMsg, scope = "vendor", snipedAdvance = true })
+					resumeFallbackGapDrill()
+					return
+				end
+				d.buyQueue = nil
+				d.listingCount = 0
+				d.remainingListings = 0
+				d.verifiedAt = nil
+				abortPurchase("Auction buyout timed out (15s) - listing may have been sniped.", false)
+				notify("vendor_deals", SE.vendorDeals)
+				return
 			end
 			if d then d.verifiedAt = nil end
 			abortPurchase("Auction buyout timed out (15s) - listing may have been sniped.", false)
@@ -5388,7 +5546,18 @@ end
 -- Click 2 for Vendor Item Buy (strictly synchronous inside button OnClick):
 -- Calls C_AuctionHouse.PlaceBid(auctionID, buyoutAmount).
 function SE.ExecuteVendorBuy(deal)
-	local vendorSell = safeTable(deal) and safeNumber(deal.vendorSell) or 0
+	if not safeTable(deal) then return false, "no_deal" end
+	local vendorSell = safeNumber(deal.vendorSell) or 0
+	local queue = safeTable(deal.buyQueue)
+	if queue and #queue > 0 then
+		local head = safeTable(queue[1])
+		if head then
+			deal.auctionID = head.auctionID
+			deal.buyoutAmount = head.buyoutAmount
+			deal.nextBuyQty = head.lotQty or head.quantity
+			vendorSell = safeNumber(head.vendorSell) or vendorSell
+		end
+	end
 	return executeSingleItemBuy(deal, "vendor", vendorSell, "Listing no longer profitable below vendor value.")
 end
 
@@ -5399,9 +5568,13 @@ function SE.ExecuteDEBuy(deal)
 	local settings = SE.GetSettings()
 	local useAS = (settings.deUseArcaneSalvager == true)
 	local applyAHCut = (settings.deApplyAHCut ~= false)
+	local econ = activeEconomy(deal.economy)
+	local cutRate = resolveDECutRate(econ)
+	local sameCut = (deal.ahCutRate == nil) or (math.abs(deal.ahCutRate - cutRate) < 1e-6)
 	local sameSettings = (deal.usedArcaneSalvager ~= nil and deal.usedAHCut ~= nil)
 		and ((deal.usedArcaneSalvager == true) == useAS)
 		and ((deal.usedAHCut ~= false) == applyAHCut)
+		and sameCut
 	local deVal = nil
 	local rawQ = safeTable(deal._rawBuyQueue)
 	local queue = safeTable(deal.buyQueue)
@@ -5426,11 +5599,19 @@ function SE.ExecuteDEBuy(deal)
 				deVal = head.deValue
 			else
 				local headBd = safeTable(head.deBreakdown)
+				local hNet, hAsNet = head.deNet, head.deAsNet
+				local hGross = (headBd and headBd.grossCopper) or head.deGross
+				local hAsGross = (headBd and headBd.asGrossCopper) or head.deAsGross
+				local hCut = safeNumber(head.ahCutRate) or safeNumber(headBd and headBd.ahCutRate) or safeNumber(deal.ahCutRate)
+				if hCut ~= nil and math.abs(hCut - cutRate) > 1e-6 and hGross ~= nil then
+					hNet, hAsNet = nil, nil
+				end
+				local hSB = head.hasSalvagerBonus
+				if hSB == nil and headBd then hSB = headBd.hasSalvagerBonus end
+				if hSB == nil then hSB = deal.hasSalvagerBonus end
 				deVal = resolveDEEffectiveValues(
-					head.deNet, head.deAsNet,
-					(headBd and headBd.grossCopper) or head.deGross,
-					(headBd and headBd.asGrossCopper) or head.deAsGross,
-					useAS, applyAHCut
+					hNet, hAsNet, hGross, hAsGross,
+					useAS, applyAHCut, hSB, cutRate
 				) or safeNumber(head.deValue)
 			end
 		end
@@ -5439,11 +5620,18 @@ function SE.ExecuteDEBuy(deal)
 			deVal = deal.deValue
 		else
 			local dealBd = safeTable(deal.deBreakdown)
+			local dNet, dAsNet = deal.deNet, deal.deAsNet
+			local dGross = (dealBd and dealBd.grossCopper) or deal.deGross
+			local dAsGross = (dealBd and dealBd.asGrossCopper) or deal.deAsGross
+			local dCut = safeNumber(deal.ahCutRate) or safeNumber(dealBd and dealBd.ahCutRate)
+			if dCut ~= nil and math.abs(dCut - cutRate) > 1e-6 and dGross ~= nil then
+				dNet, dAsNet = nil, nil
+			end
+			local dSB = deal.hasSalvagerBonus
+			if dSB == nil and dealBd then dSB = dealBd.hasSalvagerBonus end
 			deVal = resolveDEEffectiveValues(
-				deal.deNet, deal.deAsNet,
-				(dealBd and dealBd.grossCopper) or deal.deGross,
-				(dealBd and dealBd.asGrossCopper) or deal.deAsGross,
-				useAS, applyAHCut
+				dNet, dAsNet, dGross, dAsGross,
+				useAS, applyAHCut, dSB, cutRate
 			) or safeNumber(deal.deValue)
 		end
 	end
@@ -5518,6 +5706,17 @@ function SE.StartItemGapBuy(deal)
 	if SE.purchase then
 		return false, "purchase_in_flight"
 	end
+	local checkAt = safeNumber(deal.verifiedAt) or safeNumber(deal.foundAt)
+	if checkAt and (nowMono() - checkAt) > SE.LIVE_CHECK_TTL then
+		deal.buyQueue = nil
+		deal.listingCount = 0
+		deal.remainingListings = 0
+		deal.needsLiveScan = true
+		deal.status = "expired"
+		setStatusText("Gap live check expired. Re-scan before buying.")
+		notify("gap_deals", SE.gapDeals)
+		return false, "expired"
+	end
 	local queue = safeTable(deal.buyQueue)
 	if not queue or #queue == 0 then
 		if deal.needsLiveScan then
@@ -5562,6 +5761,12 @@ function SE.StartItemGapBuy(deal)
 	local cut = safeNumber(deal.ahCutRate) or SE.GetDynamicAuctionCut()
 	local gross = relist * qty
 	local estProfit = (relist > 0) and (gross - math.floor(gross * cut + 0.5) - buyout) or 0
+	if (relist > 0 and estProfit <= 0) or (safeNumber(deal.netProfit) ~= nil and deal.netProfit <= 0) then
+		deal.status = "not_profitable"
+		setStatusText("Remaining listing is no longer profitable.")
+		notify("gap_deals", SE.gapDeals)
+		return false, "unprofitable"
+	end
 
 	local okCh, errCh = acquireSniperChannel("item")
 	if not okCh then
@@ -5611,8 +5816,10 @@ function SE.StartItemGapBuy(deal)
 			if d and safeTable(d.buyQueue) then
 				popAuctionFromQueue(d.buyQueue, p.auctionID)
 				local left = recalcItemGapDealRemaining(d)
-				if left == 0 then
+				if left == 0 or (safeNumber(d.netProfit) or 0) <= 0 then
 					d.buyQueue = nil
+					d.listingCount = 0
+					d.remainingListings = 0
 					d.needsLiveScan = true
 				end
 			end
@@ -6523,10 +6730,32 @@ local function handleCommodityPriceUpdated(newUnitPrice, newTotalPrice)
 	end
 
 	if p.mode == "vendor" and p.vendorSell then
-		local proceeds = p.vendorSell * p.qty
-		if total >= proceeds then
-			abortPurchase("Commodity quote no longer below vendor sell value.", true)
+		local settings = SE.GetSettings()
+		local vMinP = math.max(0, safeNumber(p.vendorMinProfit) or safeNumber(settings.vendorMinProfitCopper) or 0)
+		local vendorCeiling = (vMinP > 0) and ((p.vendorSell - vMinP) * p.qty) or ((p.vendorSell * p.qty) - 1)
+		if total > vendorCeiling then
+			abortPurchase("Commodity quote no longer meets vendor profit floor.", true)
 			return
+		end
+		p.estProfit = (p.vendorSell * p.qty) - total
+	elseif p.mode == "gap" then
+		local settings = SE.GetSettings()
+		local minP = math.max(0, safeNumber(settings.minProfitCopper) or 0)
+		local liveNetProfit = nil
+		if p.relistPrice and p.relistPrice > 0 then
+			local cutRate = safeNumber(p.ahCutRate) or SE.GetDynamicAuctionCut()
+			local gross = p.relistPrice * p.qty
+			local ahCut = math.floor(gross * cutRate + 0.5)
+			liveNetProfit = (gross - ahCut) - total
+		elseif p.initialEstProfit ~= nil and p.expectedTotal and p.expectedTotal > 0 then
+			liveNetProfit = p.initialEstProfit - (total - p.expectedTotal)
+		end
+		if liveNetProfit ~= nil then
+			if liveNetProfit <= 0 or (minP > 0 and liveNetProfit < minP) then
+				abortPurchase("Commodity quote slippage eroded Gap profit below floor. Cancelled.", true)
+				return
+			end
+			p.estProfit = liveNetProfit
 		end
 	end
 
@@ -6623,16 +6852,55 @@ local function handleItemPurchaseCompleted(auctionID)
 			local left = recalcItemGapDealRemaining(deal)
 			deal.boughtListings = (safeNumber(deal.boughtListings) or 0) + 1
 			deal.totalListings = safeNumber(deal.totalListings) or (left + deal.boughtListings)
-			if left > 0 then
+			local keepMore = (left > 0 and (safeNumber(deal.netProfit) or 0) > 0)
+			if keepMore then
+				local head = safeTable(deal.buyQueue[1])
+				local relist = safeNumber(deal.relistPrice) or 0
+				if head and relist > 0 then
+					local hQty = math.max(1, math.floor(safeNumber(head.lotQty) or safeNumber(head.quantity) or 1))
+					local hBuy = math.floor(safeNumber(head.buyoutAmount) or 0)
+					local cut = safeNumber(deal.ahCutRate) or SE.GetDynamicAuctionCut()
+					local hGross = relist * hQty
+					if (hGross - math.floor(hGross * cut + 0.5) - hBuy) <= 0 then
+						keepMore = false
+					end
+				end
+			end
+			if keepMore then
 				deal.status = "ready"
+				deal.foundAt = nowMono()
 				setStatusText(string.format("Bought %s (%d cheap listings left - click Buy).",
 					deal.itemName or ("Item " .. tostring(p.itemID)), left))
 			else
+				for qi = #deal.buyQueue, 1, -1 do
+					deal.buyQueue[qi] = nil
+				end
+				deal.listingCount = 0
+				deal.remainingListings = 0
 				deal.status = "bought"
 				setStatusText(string.format("Bought all cheap listings for %s.",
 					deal.itemName or ("Item " .. tostring(p.itemID))))
 			end
 			notify("gap_deals", SE.gapDeals)
+		elseif deal.mode == "vendor" and safeTable(deal.buyQueue) then
+			popAuctionFromQueue(deal.buyQueue, p.auctionID)
+			local left = recalcVendorItemQueue(deal)
+			deal.boughtListings = (safeNumber(deal.boughtListings) or 0) + 1
+			deal.totalListings = safeNumber(deal.totalListings) or (left + deal.boughtListings)
+			if left > 0 then
+				deal.status = "ready_to_buy"
+				deal.verifiedAt = nowMono()
+				setStatusText(string.format("Bought %s (%d listings left - click Buy).",
+					deal.itemName or ("Item " .. tostring(p.itemID)), left))
+			else
+				for qi = #deal.buyQueue, 1, -1 do
+					deal.buyQueue[qi] = nil
+				end
+				deal.status = "bought"
+				setStatusText(string.format("Bought %s for %s.",
+					deal.itemName or ("Item " .. tostring(p.itemID)), formatCopperPlain(spent)))
+			end
+			notify("vendor_deals", SE.vendorDeals)
 		elseif deal.mode == "de" and (safeTable(deal.buyQueue) or safeTable(deal._rawBuyQueue)) then
 			popAuctionFromQueue(deal.buyQueue, p.auctionID)
 			popAuctionFromQueue(deal._rawBuyQueue, p.auctionID)
@@ -7017,7 +7285,7 @@ local function handleSniperUIError(arg1, arg2)
 
 	-- Sniped / removed / higher bid / item not found: pop dead lot from buyQueue immediately
 	if deal and ((safeTable(deal.buyQueue) and #deal.buyQueue > 0) or (safeTable(deal._rawBuyQueue) and #deal._rawBuyQueue > 0))
-		and (p.mode == "de" or p.mode == "gap") then
+		and (p.mode == "de" or p.mode == "gap" or p.mode == "vendor") then
 		popAuctionFromQueue(deal.buyQueue, p.auctionID)
 		if p.mode == "de" then
 			popAuctionFromQueue(deal._rawBuyQueue, p.auctionID)
@@ -7049,17 +7317,45 @@ local function handleSniperUIError(arg1, arg2)
 				resumeFallbackGapDrill()
 				return
 			end
-		else
-			local left = recalcItemGapDealRemaining(deal)
+		elseif p.mode == "vendor" then
+			local left = recalcVendorItemQueue(deal)
 			if left > 0 then
-				deal.status = "ready"
+				deal.status = "ready_to_buy"
+				deal.verifiedAt = nowMono()
 				deal.lastError = msg
-				local statusMsg = string.format("Lot sniped - %d cheap listing(s) left. Click Buy!", left)
+				local statusMsg = string.format("Lot sniped - %d vendor-profitable listing(s) left. Click Buy!", left)
 				setStatusText(statusMsg)
-				notify("gap_deals", SE.gapDeals)
-				notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "gap", snipedAdvance = true })
+				notify("vendor_status", { scope = "vendor", message = statusMsg, variant = "warning" })
+				notify("vendor_deals", SE.vendorDeals)
+				notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "vendor", snipedAdvance = true })
 				resumeFallbackGapDrill()
 				return
+			end
+		else
+			local left = recalcItemGapDealRemaining(deal)
+			if left > 0 and (safeNumber(deal.netProfit) or 0) > 0 then
+				local head = deal.buyQueue and safeTable(deal.buyQueue[1])
+				local relist = safeNumber(deal.relistPrice) or 0
+				local headOk = true
+				if head and relist > 0 then
+					local hQty = math.max(1, math.floor(safeNumber(head.lotQty) or safeNumber(head.quantity) or 1))
+					local hBuy = math.floor(safeNumber(head.buyoutAmount) or 0)
+					local cut = safeNumber(deal.ahCutRate) or SE.GetDynamicAuctionCut()
+					local hGross = relist * hQty
+					if (hGross - math.floor(hGross * cut + 0.5) - hBuy) <= 0 then
+						headOk = false
+					end
+				end
+				if headOk then
+					deal.status = "ready"
+					deal.lastError = msg
+					local statusMsg = string.format("Lot sniped - %d cheap listing(s) left. Click Buy!", left)
+					setStatusText(statusMsg)
+					notify("gap_deals", SE.gapDeals)
+					notify("purchase_cancelled", { purchase = p, reason = statusMsg, scope = "gap", snipedAdvance = true })
+					resumeFallbackGapDrill()
+					return
+				end
 			end
 		end
 	end

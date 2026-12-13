@@ -401,6 +401,7 @@ function ns.InvalidateVendorDiscountCache()
 		ec.vendorDiscount = nil
 		ec.vendorBuy = {}
 		ec.reagentCost = {}
+		ec.reagentCostByEcon = {}
 		ec.craftOpt = {}
 		ec.smartCraft = {}
 		ec.candidates = {}
@@ -410,6 +411,7 @@ function ns.InvalidateVendorDiscountCache()
 		uiBank.vendorDiscount = nil
 		uiBank.vendorBuy = {}
 		uiBank.reagentCost = {}
+		uiBank.reagentCostByEcon = {}
 		uiBank.craftOpt = {}
 		uiBank.smartCraft = {}
 		uiBank.candidates = {}
@@ -801,8 +803,15 @@ function ns.BeginEval(bank)
 			if not bank.canonicalByEcon then bank.canonicalByEcon = {} end
 			if not bank.wealthAnchor then bank.wealthAnchor = {} end
 			if not bank.wealthAnchorByEcon then bank.wealthAnchorByEcon = {} end
+			if not bank.mktPriceByEcon then bank.mktPriceByEcon = {} end
+			if not bank.reagentCostByEcon then bank.reagentCostByEcon = {} end
+			if not bank.lastKnownAHByEcon then bank.lastKnownAHByEcon = {} end
+			if not bank.numListedByEcon then bank.numListedByEcon = {} end
+			if not bank.dailySoldByEcon then bank.dailySoldByEcon = {} end
 			if not bank.conservativeAnchor then bank.conservativeAnchor = {} end
+			if not bank.conservativeAnchorByEcon then bank.conservativeAnchorByEcon = {} end
 			if not bank.realmDailySold then bank.realmDailySold = {} end
+			if not bank.realmDailySoldByEcon then bank.realmDailySoldByEcon = {} end
 			if not bank.maxStack then bank.maxStack = {} end
 		end
 		ns._evalCache = {
@@ -812,13 +821,20 @@ function ns.BeginEval(bank)
 			wealthAnchor = (bank and bank.wealthAnchor) or {},
 			wealthAnchorByEcon = (bank and bank.wealthAnchorByEcon) or {},
 			mktPrice = (bank and bank.mktPrice) or {},
+			mktPriceByEcon = (bank and bank.mktPriceByEcon) or {},
 			reagentCost = (bank and bank.reagentCost) or {},
+			reagentCostByEcon = (bank and bank.reagentCostByEcon) or {},
 			numListed = (bank and bank.numListed) or {},
+			numListedByEcon = (bank and bank.numListedByEcon) or {},
 			dailySold = (bank and bank.dailySold) or {},
+			dailySoldByEcon = (bank and bank.dailySoldByEcon) or {},
 			vendorSell = (bank and bank.vendorSell) or {},
 			lastKnownAH = (bank and bank.lastKnownAH) or {},
+			lastKnownAHByEcon = (bank and bank.lastKnownAHByEcon) or {},
 			conservativeAnchor = (bank and bank.conservativeAnchor) or {},
+			conservativeAnchorByEcon = (bank and bank.conservativeAnchorByEcon) or {},
 			realmDailySold = (bank and bank.realmDailySold) or {},
+			realmDailySoldByEcon = (bank and bank.realmDailySoldByEcon) or {},
 			maxStack = (bank and bank.maxStack) or {},
 			craftOpt = (bank and bank.craftOpt) or {},
 			smartCraft = (bank and bank.smartCraft) or {},
@@ -1353,55 +1369,98 @@ local function parseSnapshotSystem(rawData)
 	}
 end
 
+local function isPlaceholderEconKey(k)
+	if not readable(k) or type(k) ~= "string" or k == "" then return true end
+	local low = k:lower()
+	return low == "auto" or low == "tsm_alt" or low == "region"
+end
+
+local function canonicalizeSnapshotEconKey(econKey)
+	if not readable(econKey) or type(econKey) ~= "string" or econKey == "" then return econKey end
+	if ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[econKey] then
+		return econKey
+	end
+	if type(ns.snapshotRaw) == "table" and ns.snapshotRaw[econKey] ~= nil then
+		return econKey
+	end
+	local lower = econKey:lower()
+	if type(ns.ECONOMIES) == "table" then
+		for i = 1, #ns.ECONOMIES do
+			local e = ns.ECONOMIES[i]
+			if e and type(e.key) == "string" and e.key:lower() == lower then
+				return e.key
+			end
+		end
+	end
+	if type(ns.snapshotRaw) == "table" then
+		for k in pairs(ns.snapshotRaw) do
+			if type(k) == "string" and k:lower() == lower then
+				return k
+			end
+		end
+	end
+	local db = ns.GetDB and ns.GetDB()
+	local ahPrices = db and readable(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices or nil
+	if ahPrices then
+		if ahPrices[econKey] ~= nil then return econKey end
+		for k in pairs(ahPrices) do
+			if type(k) == "string" and k:lower() == lower then
+				return k
+			end
+		end
+	end
+	return econKey
+end
+
 -- Canonical economy key resolver shared across Pricing, Calculators, and callers.
 local function resolveEconKeyCore(econOrCtx)
 	if econOrCtx ~= nil and readable(econOrCtx) then
 		local t = type(econOrCtx)
 		if t == "string" then
-			if econOrCtx ~= "" and econOrCtx ~= "auto" then
-				return econOrCtx
+			if not isPlaceholderEconKey(econOrCtx) then
+				return canonicalizeSnapshotEconKey(econOrCtx)
 			end
 		elseif t == "table" then
 			local ek = readable(econOrCtx.effectiveKey) and econOrCtx.effectiveKey or nil
-			if type(ek) == "string" and ek ~= "" and ek ~= "auto" then return ek end
+			if not isPlaceholderEconKey(ek) then return canonicalizeSnapshotEconKey(ek) end
 			local ck = readable(econOrCtx.econKey) and econOrCtx.econKey or nil
-			if type(ck) == "string" and ck ~= "" and ck ~= "auto" then return ck end
+			if not isPlaceholderEconKey(ck) then return canonicalizeSnapshotEconKey(ck) end
 			local info = readable(econOrCtx.econInfo) and type(econOrCtx.econInfo) == "table" and econOrCtx.econInfo or nil
 			if info then
 				local iek = readable(info.effectiveKey) and info.effectiveKey or nil
-				if type(iek) == "string" and iek ~= "" and iek ~= "auto" then return iek end
+				if not isPlaceholderEconKey(iek) then return canonicalizeSnapshotEconKey(iek) end
 				local ik = readable(info.key) and info.key or nil
-				if type(ik) == "string" and ik ~= "" and ik ~= "auto" then return ik end
+				if not isPlaceholderEconKey(ik) then return canonicalizeSnapshotEconKey(ik) end
 			end
 			local sk = readable(econOrCtx.selectedKey) and econOrCtx.selectedKey or nil
-			if type(sk) == "string" and sk ~= "" and sk ~= "auto" then return sk end
+			if not isPlaceholderEconKey(sk) then return canonicalizeSnapshotEconKey(sk) end
 			local k = readable(econOrCtx.key) and econOrCtx.key or nil
-			if type(k) == "string" and k ~= "" and k ~= "auto" then return k end
+			if not isPlaceholderEconKey(k) then return canonicalizeSnapshotEconKey(k) end
 		end
 	end
 	local ec = ns._evalCache
 	local db = ns.GetDB and ns.GetDB()
 	local rawSelKey = (db and db.economy) or "auto"
-	if rawSelKey == "tsm_alt" or rawSelKey == "region" then
+	if isPlaceholderEconKey(rawSelKey) then
 		rawSelKey = "auto"
 	end
 	if ec and ec.econInfo and ec.econInfo._rawSelKey == rawSelKey then
 		local ek = ec.econInfo.effectiveKey
-		if type(ek) == "string" and ek ~= "" then return ek end
+		if not isPlaceholderEconKey(ek) then return canonicalizeSnapshotEconKey(ek) end
 		return nil
 	end
 	if rawSelKey == "auto" and ns.DetectActiveEconomy then
 		local activeEcon = ns.DetectActiveEconomy()
-		if type(activeEcon) == "string" and activeEcon ~= "" then return activeEcon end
+		if not isPlaceholderEconKey(activeEcon) then return canonicalizeSnapshotEconKey(activeEcon) end
 	end
 	local econ = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()
 	if econ and readable(econ) and type(econ) == "table" then
 		local ek = readable(econ.effectiveKey) and econ.effectiveKey or nil
-		if type(ek) == "string" and ek ~= "" then return ek end
+		if not isPlaceholderEconKey(ek) then return canonicalizeSnapshotEconKey(ek) end
 		local sk = readable(econ.selectedKey) and econ.selectedKey or nil
-		if type(sk) == "string" and sk ~= "" and sk ~= "auto" then return sk end
+		if not isPlaceholderEconKey(sk) then return canonicalizeSnapshotEconKey(sk) end
 		local k = readable(econ.key) and econ.key or nil
-		if type(k) == "string" and k ~= "" and k ~= "auto" then return k end
+		if not isPlaceholderEconKey(k) then return canonicalizeSnapshotEconKey(k) end
 	end
 	return nil
 end
@@ -1520,29 +1579,6 @@ local function isSnapshotsAddonLoaded()
 		end
 	end
 	return false
-end
-
-local function canonicalizeSnapshotEconKey(econKey)
-	if type(econKey) ~= "string" or econKey == "" then return econKey end
-	if ns.snapshotRaw[econKey] ~= nil then return econKey end
-	local lower = econKey:lower()
-	for k in pairs(ns.snapshotRaw) do
-		if type(k) == "string" and k:lower() == lower then
-			return k
-		end
-	end
-	if ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[econKey] then
-		return econKey
-	end
-	if type(ns.ECONOMIES) == "table" then
-		for i = 1, #ns.ECONOMIES do
-			local e = ns.ECONOMIES[i]
-			if e and type(e.key) == "string" and e.key:lower() == lower then
-				return e.key
-			end
-		end
-	end
-	return econKey
 end
 
 local function findSnapshotRaw(econKey)
@@ -2461,6 +2497,9 @@ local function parseHeat24Entry(rest, metaUpdatedAt, metaSource)
 				dow = math.floor(bbSlot / 24) + 1,
 				hour = bbSlot % 24,
 				price = bbPrice,
+				isHeaderSlot = true,
+				isSyntheticDow = false,
+				hasDow = true,
 			}
 		end
 	end
@@ -2473,6 +2512,9 @@ local function parseHeat24Entry(rest, metaUpdatedAt, metaSource)
 				dow = math.floor(bsSlot / 24) + 1,
 				hour = bsSlot % 24,
 				price = bsPrice,
+				isHeaderSlot = true,
+				isSyntheticDow = false,
+				hasDow = true,
 			}
 		end
 	end
@@ -2919,7 +2961,7 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 
 	local canHome = ns.GetCanonicalItemPrice and ns.GetCanonicalItemPrice(id, homeEcon) or nil
 	if canHome and homeRow then
-		if canHome.isAbsent then
+		if canHome.isAbsent or (canHome.listed ~= nil and canHome.listed <= 0) then
 			homeRow.listed = false
 			homeRow.minBuyout = nil
 			homeRow.qty = 0
@@ -2927,7 +2969,7 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 				homeRow.updatedAt = canHome.timestamp
 			end
 			homeMin = nil
-		elseif canHome.price and canHome.price > 0 then
+		elseif canHome.price and canHome.price > 0 and (canHome.listed == nil or canHome.listed > 0) then
 			homeRow.listed = true
 			homeRow.minBuyout = canHome.price
 			if canHome.listed ~= nil then
@@ -2984,6 +3026,30 @@ function ns.Pricing.GetAllAuctionHousesForItem(itemID, homeEconOverride)
 	return result
 end
 
+local function extractTimestamps(liveRec, snapRec, poolScanAt)
+	local liveAt = 0
+	if readable(liveRec) and type(liveRec) == "table" then
+		local rAt = finiteNumber(liveRec.at)
+		if rAt and rAt > 0 then
+			liveAt = rAt
+		else
+			local rUp = finiteNumber(liveRec.updatedAt)
+			if rUp and rUp > 0 then
+				liveAt = rUp
+			else
+				local pAt = finiteNumber(poolScanAt)
+				if pAt and pAt > 0 then
+					liveAt = pAt
+				end
+			end
+		end
+	end
+	local now = (type(time) == "function" and time()) or 0
+	local liveIsRecent = (liveAt > 0 and now > 0 and (now - liveAt) <= RECENT_LIVE_AH_SECONDS)
+	local snapAt = (readable(snapRec) and type(snapRec) == "table" and finiteNumber(snapRec.updatedAt)) or 0
+	return liveAt, liveIsRecent, snapAt
+end
+
 function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
 	local id = validItemID(itemID)
 	if not id then return nil end
@@ -2994,16 +3060,7 @@ function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
 		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
 	end
 	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
-	local liveAt = 0
-	local liveIsRecent = false
-	local snapAt = 0
-	if type(liveRec) == "table" and readable(liveRec) then
-		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
-		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
-	end
-	if type(snapRec) == "table" and readable(snapRec) then
-		snapAt = finiteNumber(snapRec.updatedAt) or 0
-	end
+	local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec, livePoolAt)
 	if liveRec and liveRec.absent and liveIsRecent then
 		if snapRec and snapAt > liveAt then
 			local q = finiteNumber(snapRec.qty) or 0
@@ -3523,28 +3580,40 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 				end
 			end
 		end
-		local bestBuy = base.bestBuy and { dow = base.bestBuy.dow, hour = base.bestBuy.hour, price = base.bestBuy.price } or nil
-		local bestSell = base.bestSell and { dow = base.bestSell.dow, hour = base.bestSell.hour, price = base.bestSell.price } or nil
 		for hr, rec in pairs(overlay.byHour) do
 			local liveP = math.floor((rec.sumP / rec.n) + 0.5)
 			hourlyCopy[hr] = liveP
-			if bestBuy and liveP < bestBuy.price then
-				bestBuy = { dow = rec.latestDow, hour = hr, price = liveP }
-			end
-			if bestSell and liveP > bestSell.price then
-				bestSell = { dow = rec.latestDow, hour = hr, price = liveP }
-			end
 		end
 		local vals = {}
 		local sumP = 0
+		local minH, minP = nil, nil
+		local maxH, maxP = nil, nil
 		for h = 0, 23 do
 			local v = hourlyCopy[h]
 			if type(v) == "number" and v > 0 then
 				vals[#vals + 1] = v
 				sumP = sumP + v
+				if minP == nil or v < minP then
+					minH, minP = h, v
+				end
+				if maxP == nil or v > maxP then
+					maxH, maxP = h, v
+				end
 			end
 		end
 		local avgP = (#vals > 0) and math.floor((sumP / #vals) + 0.5) or base.avgPrice
+		local cvPct = 0
+		if #vals > 1 and avgP and avgP > 0 then
+			local sumSq = 0
+			for i = 1, #vals do
+				local d = vals[i] - avgP
+				sumSq = sumSq + d * d
+			end
+			local stdDev = math.sqrt(sumSq / #vals)
+			cvPct = math.floor((stdDev / avgP) * 100 + 0.5)
+		elseif #vals == 0 then
+			cvPct = base.cvPct or 0
+		end
 		local medP = base.medianPrice
 		if #vals > 0 then
 			table.sort(vals)
@@ -3555,12 +3624,49 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 				medP = math.floor((vals[mid] + vals[mid + 1]) / 2 + 0.5)
 			end
 		end
+		local bestBuy = nil
+		if minH ~= nil then
+			local ov = overlay.byHour[minH]
+			if ov then
+				bestBuy = { dow = ov.latestDow, hour = minH, price = minP, isSyntheticDow = false, hasDow = true }
+			elseif type(base.bestBuy) == "table" and base.bestBuy.hour == minH
+				and not overlay.byHour[base.bestBuy.hour] and base.bestBuy.dow then
+				bestBuy = { dow = base.bestBuy.dow, hour = minH, price = minP, isHeaderSlot = true, isSyntheticDow = false, hasDow = true }
+			else
+				bestBuy = { dow = 1, hour = minH, price = minP, isSyntheticDow = true, is24hFallback = true, hasDow = false }
+			end
+		end
+		if type(base.bestBuy) == "table" and base.bestBuy.dow and base.bestBuy.hour ~= nil
+			and type(base.bestBuy.price) == "number" and base.bestBuy.price > 0
+			and not overlay.byHour[base.bestBuy.hour]
+			and (not bestBuy or base.bestBuy.price < bestBuy.price) then
+			bestBuy = { dow = base.bestBuy.dow, hour = base.bestBuy.hour, price = base.bestBuy.price, isHeaderSlot = true, isSyntheticDow = false, hasDow = true }
+		end
+		local bestSell = nil
+		if maxH ~= nil then
+			local ov = overlay.byHour[maxH]
+			if ov then
+				bestSell = { dow = ov.latestDow, hour = maxH, price = maxP, isSyntheticDow = false, hasDow = true }
+			elseif type(base.bestSell) == "table" and base.bestSell.hour == maxH
+				and not overlay.byHour[base.bestSell.hour] and base.bestSell.dow then
+				bestSell = { dow = base.bestSell.dow, hour = maxH, price = maxP, isHeaderSlot = true, isSyntheticDow = false, hasDow = true }
+			else
+				bestSell = { dow = 1, hour = maxH, price = maxP, isSyntheticDow = true, is24hFallback = true, hasDow = false }
+			end
+		end
+		if type(base.bestSell) == "table" and base.bestSell.dow and base.bestSell.hour ~= nil
+			and type(base.bestSell.price) == "number" and base.bestSell.price > 0
+			and not overlay.byHour[base.bestSell.hour]
+			and (not bestSell or base.bestSell.price > bestSell.price) then
+			bestSell = { dow = base.bestSell.dow, hour = base.bestSell.hour, price = base.bestSell.price, isHeaderSlot = true, isSyntheticDow = false, hasDow = true }
+		end
 		result = {
 			hourly = hourlyCopy,
 			medianPrice = medP,
 			avgPrice = avgP,
 			avgQty = base.avgQty,
-			cvPct = base.cvPct,
+			avgAuctions = base.avgAuctions,
+			cvPct = cvPct,
 			totalSamples = (base.totalSamples or 0) + liveCount,
 			bestBuy = bestBuy,
 			bestSell = bestSell,
@@ -3592,67 +3698,6 @@ function ns.Pricing.GetItemHeatStrip24h(itemID, econOverride)
 	return result
 end
 
-function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
-	local id = validItemID(itemID)
-	if not id then return nil end
-	local econKey = resolveSnapshotEconomyKey(econOverride)
-	if not econKey then return nil end
-	local liveVal, liveRec, livePoolAt = nil, nil, nil
-	if type(ns.QueryLiveAH) == "function" then
-		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
-	end
-	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
-	local liveAt = 0
-	local liveIsRecent = false
-	local snapAt = 0
-	if type(liveRec) == "table" and readable(liveRec) then
-		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
-		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
-	end
-	if type(snapRec) == "table" and readable(snapRec) then
-		snapAt = finiteNumber(snapRec.updatedAt) or 0
-	end
-	if liveRec and liveRec.absent and liveIsRecent then
-		if snapRec and snapAt > liveAt then
-			local q = finiteNumber(snapRec.qty) or 0
-			return {
-				qty = q,
-				posts = finiteNumber(snapRec.numAuctions),
-				source = "Snapshot",
-				updatedAt = snapAt,
-				isAbsent = (q <= 0),
-			}
-		end
-		return {
-			qty = 0,
-			posts = 0,
-			source = "Not listed",
-			updatedAt = liveAt,
-			isAbsent = true,
-		}
-	end
-	if snapRec and (not liveVal or snapAt > liveAt) then
-		local q = finiteNumber(snapRec.qty) or 0
-		return {
-			qty = q,
-			posts = finiteNumber(snapRec.numAuctions),
-			source = "Snapshot",
-			updatedAt = snapAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
-		local q = finiteNumber(liveRec and liveRec.qty) or 0
-		return {
-			qty = q,
-			posts = nil,
-			source = liveIsRecent and "Live AH" or "Saved AH",
-			updatedAt = liveAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	return nil
-end
 
 local function round1Decimal(x)
 	if type(x) ~= "number" or x ~= x then return 0 end
@@ -3692,6 +3737,7 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 	local dailyAcc = {}
 	local hourlyAcc = {}
 	local allPrices = {}
+	local allWeights = {}
 	local totalW = 0
 	local totalSamples = 0
 	local sumPriceW = 0
@@ -3717,6 +3763,7 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 
 				populatedCount = populatedCount + 1
 				allPrices[populatedCount] = avgP
+				allWeights[populatedCount] = w
 				totalW = totalW + w
 				totalSamples = totalSamples + samples
 				sumPriceW = sumPriceW + avgP * w
@@ -3759,6 +3806,17 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 	local overallAuc = math.floor((sumAucW / totalW) + 0.5)
 	if overallAuc ~= overallQty then anyStacked = true end
 
+	local cvPct = 0
+	if populatedCount > 1 and overallAvg > 0 and totalW > 0 then
+		local sumSqW = 0
+		for i = 1, populatedCount do
+			local d = allPrices[i] - overallAvg
+			sumSqW = sumSqW + allWeights[i] * d * d
+		end
+		local stdDev = math.sqrt(sumSqW / totalW)
+		cvPct = math.floor((stdDev / overallAvg) * 100 + 0.5)
+	end
+
 	table.sort(allPrices)
 	local medianPrice
 	if populatedCount % 2 == 1 then
@@ -3766,17 +3824,6 @@ local function finalizeHeatmapGrid(cells, meta, id, resolvedKey, liveUpdatedAt)
 	else
 		local mid = populatedCount / 2
 		medianPrice = math.floor((allPrices[mid] + allPrices[mid + 1]) / 2 + 0.5)
-	end
-
-	local cvPct = 0
-	if populatedCount > 1 and overallAvg > 0 then
-		local sumSq = 0
-		for i = 1, populatedCount do
-			local d = allPrices[i] - overallAvg
-			sumSq = sumSq + d * d
-		end
-		local stdDev = math.sqrt(sumSq / populatedCount)
-		cvPct = math.floor((stdDev / overallAvg) * 100 + 0.5)
 	end
 
 	local bestBuy = nil
@@ -3924,7 +3971,14 @@ local function buildHeat24FallbackGrid(strip, meta, id, resolvedKey)
 			avgPrice = strip.bestBuy.price,
 			minPrice = strip.bestBuy.price,
 			pctVsAvg = (overallAvg > 0) and round1Decimal(((strip.bestBuy.price - overallAvg) / overallAvg) * 100) or 0,
+			isHeaderSlot = true,
+			isSyntheticDow = false,
+			hasDow = true,
 		}
+	elseif res.bestBuy then
+		res.bestBuy.isSyntheticDow = true
+		res.bestBuy.is24hFallback = true
+		res.bestBuy.hasDow = false
 	end
 	if type(strip.bestSell) == "table" and strip.bestSell.dow and strip.bestSell.hour ~= nil
 		and type(strip.bestSell.price) == "number" and strip.bestSell.price > 0 then
@@ -3934,7 +3988,14 @@ local function buildHeat24FallbackGrid(strip, meta, id, resolvedKey)
 			avgPrice = strip.bestSell.price,
 			minPrice = strip.bestSell.price,
 			pctVsAvg = (overallAvg > 0) and round1Decimal(((strip.bestSell.price - overallAvg) / overallAvg) * 100) or 0,
+			isHeaderSlot = true,
+			isSyntheticDow = false,
+			hasDow = true,
 		}
+	elseif res.bestSell then
+		res.bestSell.isSyntheticDow = true
+		res.bestSell.is24hFallback = true
+		res.bestSell.hasDow = false
 	end
 	return res
 end
@@ -4117,7 +4178,7 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	if not packedSnap then
 		preReadSnap = snapArr or false
 	end
-	local overlay, maxTs = collectLiveScanOverlay(
+	local overlay, maxTs, liveCount = collectLiveScanOverlay(
 		id, liveEcon, baseUpdatedAt, raw and raw.meta or nil, false, preReadSnap)
 	local result
 	if not overlay then
@@ -4150,16 +4211,30 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 			if cur then
 				local oldW = (cur.samples and cur.samples > 0) and cur.samples or 1
 				local newW = oldW + obs.n
+				local oldQty = cur.avgQty or 0
+				local oldAuc = cur.avgAuctions
+				local newQty = math.floor((oldQty * oldW + obs.sumQ) / newW + 0.5)
 				cur.avgPrice = math.floor((cur.avgPrice * oldW + obs.sumP) / newW + 0.5)
 				cur.minPrice = math.min(cur.minPrice or cur.avgPrice, obs.minP)
-				cur.avgQty = math.floor(((cur.avgQty or 0) * oldW + obs.sumQ) / newW + 0.5)
+				cur.avgQty = newQty
+				if oldAuc ~= nil then
+					if newQty == 0 then
+						cur.avgAuctions = 0
+					elseif oldQty > 0 and oldAuc ~= oldQty then
+						cur.avgAuctions = math.max(1, math.floor((oldAuc * (newQty / oldQty)) + 0.5))
+					else
+						cur.avgAuctions = newQty
+					end
+				end
 				cur.samples = (cur.samples or 0) + obs.n
 				cur.liveOverlay = true
 			else
+				local liveQty = math.floor((obs.sumQ / obs.n) + 0.5)
 				dstRow[obs.hour] = {
 					avgPrice = math.floor((obs.sumP / obs.n) + 0.5),
 					minPrice = obs.minP,
-					avgQty = math.floor((obs.sumQ / obs.n) + 0.5),
+					avgQty = liveQty,
+					avgAuctions = liveQty,
 					samples = obs.n,
 					pctVsAvg = 0,
 					liveOverlay = true,
@@ -4171,6 +4246,71 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 		if merged and base.is24hFallback then
 			merged.is24hFallback = true
 			merged.fallbackKind = base.fallbackKind
+			if merged.overall then
+				local baseSamples = (base.overall and base.overall.totalSamples) or 0
+				if baseSamples > 0 then
+					merged.overall.totalSamples = baseSamples + (liveCount or 0)
+				end
+			end
+			local mAvg = (merged.overall and merged.overall.avgPrice) or 0
+			local bb = merged.bestBuy
+			local bbLiveWins = bb ~= nil and cellsCopy[bb.dow] and cellsCopy[bb.dow][bb.hour] and cellsCopy[bb.dow][bb.hour].liveOverlay == true
+			if bb then
+				if bbLiveWins then
+					bb.isSyntheticDow = false
+					bb.hasDow = true
+				else
+					bb.isSyntheticDow = true
+					bb.is24hFallback = true
+					bb.hasDow = false
+				end
+			end
+			local baseBB = base.bestBuy
+			if type(baseBB) == "table" and baseBB.dow and baseBB.hour ~= nil and (baseBB.isHeaderSlot == true or baseBB.isSyntheticDow == false)
+				and not overlay.bySlot[(baseBB.dow - 1) * 24 + baseBB.hour] then
+				local basePrice = baseBB.avgPrice or baseBB.minPrice or 0
+				if basePrice > 0 and (not bb or (not bbLiveWins and basePrice <= bb.avgPrice) or (bbLiveWins and basePrice < bb.avgPrice)) then
+					merged.bestBuy = {
+						dow = baseBB.dow,
+						hour = baseBB.hour,
+						avgPrice = basePrice,
+						minPrice = baseBB.minPrice or basePrice,
+						pctVsAvg = (mAvg > 0) and round1Decimal(((basePrice - mAvg) / mAvg) * 100) or 0,
+						isHeaderSlot = true,
+						isSyntheticDow = false,
+						hasDow = true,
+					}
+				end
+			end
+			local bs = merged.bestSell
+			local bsLiveWins = bs ~= nil and cellsCopy[bs.dow] and cellsCopy[bs.dow][bs.hour] and cellsCopy[bs.dow][bs.hour].liveOverlay == true
+			if bs then
+				if bsLiveWins then
+					bs.isSyntheticDow = false
+					bs.hasDow = true
+				else
+					bs.isSyntheticDow = true
+					bs.is24hFallback = true
+					bs.hasDow = false
+				end
+			end
+			local baseBS = base.bestSell
+			if type(baseBS) == "table" and baseBS.dow and baseBS.hour ~= nil and (baseBS.isHeaderSlot == true or baseBS.isSyntheticDow == false)
+				and not overlay.bySlot[(baseBS.dow - 1) * 24 + baseBS.hour] then
+				local basePrice = baseBS.avgPrice or baseBS.minPrice or 0
+				if basePrice > 0 and (not bs or (not bsLiveWins and basePrice >= bs.avgPrice) or (bsLiveWins and basePrice > bs.avgPrice)) then
+					merged.bestSell = {
+						dow = baseBS.dow,
+						hour = baseBS.hour,
+						avgPrice = basePrice,
+						minPrice = baseBS.minPrice or basePrice,
+						pctVsAvg = (mAvg > 0) and round1Decimal(((basePrice - mAvg) / mAvg) * 100) or 0,
+						isHeaderSlot = true,
+						isSyntheticDow = false,
+						hasDow = true,
+					}
+				end
+			end
 		end
 		result = merged
 	end
@@ -4199,67 +4339,6 @@ function ns.Pricing.GetItemHeatmap(itemID, econOverride)
 	return result
 end
 
-function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
-	local id = validItemID(itemID)
-	if not id then return nil end
-	local econKey = resolveSnapshotEconomyKey(econOverride)
-	if not econKey then return nil end
-	local liveVal, liveRec, livePoolAt = nil, nil, nil
-	if type(ns.QueryLiveAH) == "function" then
-		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
-	end
-	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
-	local liveAt = 0
-	local liveIsRecent = false
-	local snapAt = 0
-	if type(liveRec) == "table" and readable(liveRec) then
-		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
-		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
-	end
-	if type(snapRec) == "table" and readable(snapRec) then
-		snapAt = finiteNumber(snapRec.updatedAt) or 0
-	end
-	if liveRec and liveRec.absent and liveIsRecent then
-		if snapRec and snapAt > liveAt then
-			local q = finiteNumber(snapRec.qty) or 0
-			return {
-				qty = q,
-				posts = finiteNumber(snapRec.numAuctions),
-				source = "Snapshot",
-				updatedAt = snapAt,
-				isAbsent = (q <= 0),
-			}
-		end
-		return {
-			qty = 0,
-			posts = 0,
-			source = "Not listed",
-			updatedAt = liveAt,
-			isAbsent = true,
-		}
-	end
-	if snapRec and (not liveVal or snapAt > liveAt) then
-		local q = finiteNumber(snapRec.qty) or 0
-		return {
-			qty = q,
-			posts = finiteNumber(snapRec.numAuctions),
-			source = "Snapshot",
-			updatedAt = snapAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
-		local q = finiteNumber(liveRec and liveRec.qty) or 0
-		return {
-			qty = q,
-			posts = nil,
-			source = liveIsRecent and "Live AH" or "Saved AH",
-			updatedAt = liveAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	return nil
-end
 
 -- Release cold parsed snapshot caches (7x24 heatmap grids + non-active parsed economies)
 -- while keeping compact raw snapshot strings intact for instant on-demand re-parse.
@@ -4445,11 +4524,12 @@ function ns.DetectActiveEconomy()
 end
 
 function ns.NormalizeEconomyKey(key)
-	if type(key) ~= "string" or key == "" or key == "tsm_alt" or key == "region" then
+	if isPlaceholderEconKey(key) then
 		return "auto"
 	end
-	if ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[key] then
-		return key
+	local canon = canonicalizeSnapshotEconKey(key)
+	if ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[canon] then
+		return canon
 	end
 	return "auto"
 end
@@ -4522,23 +4602,71 @@ local function poolScannedAt(ahTable)
 	return 0
 end
 
+local function normalizeEconOverrideArg(econOverride)
+	if econOverride == nil or not readable(econOverride) then return nil end
+	local t = type(econOverride)
+	if t == "string" then
+		if isPlaceholderEconKey(econOverride) then return nil end
+		return econOverride
+	elseif t == "table" then
+		local resolved = resolveEconKeyCore(econOverride)
+		if isPlaceholderEconKey(resolved) then return nil end
+		return resolved
+	end
+	return nil
+end
+
+local function resolveEconomyForPricing(econOverride)
+	local ov = normalizeEconOverrideArg(econOverride)
+	if not ov then
+		return ns.CurrentEconomyInfo()
+	end
+	local activeEcon = ns.DetectActiveEconomy()
+	local targetKey = canonicalizeSnapshotEconKey(ov)
+	local found = ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[targetKey]
+	if not found and type(ns.ECONOMIES) == "table" then
+		local lower = targetKey:lower()
+		for i = 1, #ns.ECONOMIES do
+			local e = ns.ECONOMIES[i]
+			if e and e.key and e.key:lower() == lower then
+				found = e
+				targetKey = e.key
+				break
+			end
+		end
+	end
+	local isActive = (type(activeEcon) == "string" and activeEcon ~= "" and targetKey:lower() == activeEcon:lower()) or false
+	return {
+		selectedKey = targetKey,
+		effectiveKey = targetKey,
+		isActive = isActive,
+		label = (found and found.label) or targetKey,
+	}
+end
+
+local function findLiveAHPool(ahPrices, econKey)
+	if not ahPrices or type(econKey) ~= "string" or econKey == "" then return nil end
+	local t = ahPrices[econKey]
+	if readable(t) and type(t) == "table" then return t end
+	local lower = econKey:lower()
+	for k, v in pairs(ahPrices) do
+		if type(k) == "string" and k:lower() == lower and readable(v) and type(v) == "table" then
+			return v
+		end
+	end
+	return nil
+end
+
 function ns.QueryLiveAH(itemID, econOverride)
 	if not readable(itemID) then return nil, nil, 0 end
 	if econOverride ~= nil and not readable(econOverride) then return nil, nil, 0 end
 	local db = ns.GetDB()
 	local ahPrices = (readable(db) and type(db) == "table" and readable(db.ahPrices) and type(db.ahPrices) == "table") and db.ahPrices or nil
-	local ahTable = nil
-	if econOverride and ahPrices then
-		local t = ahPrices[econOverride]
-		if readable(t) and type(t) == "table" then ahTable = t end
-	elseif not econOverride then
-		local econ = ns.CurrentEconomyInfo()
-		local t = (ahPrices and econ and readable(econ.effectiveKey)) and ahPrices[econ.effectiveKey] or nil
-		if readable(t) and type(t) == "table" then
-			ahTable = t
-		elseif econ and econ.isActive and readable(ns.ahPrices) and type(ns.ahPrices) == "table" then
-			ahTable = ns.ahPrices
-		end
+	local econ = resolveEconomyForPricing(econOverride)
+	local econKey = econ and readable(econ.effectiveKey) and econ.effectiveKey or nil
+	local ahTable = findLiveAHPool(ahPrices, econKey)
+	if not ahTable and econ and econ.isActive and readable(ns.ahPrices) and type(ns.ahPrices) == "table" then
+		ahTable = ns.ahPrices
 	end
 	local scanAt = poolScannedAt(ahTable)
 	local rec = ahTable and ahTable[itemID]
@@ -4549,17 +4677,6 @@ function ns.QueryLiveAH(itemID, econOverride)
 		return p, rec, scanAt
 	end
 	return nil, rec, scanAt
-end
-
-local function extractTimestamps(liveRec, snapRec, poolScanAt)
-	local liveAt = (liveRec and type(liveRec.at) == "number" and liveRec.at > 0) and liveRec.at or 0
-	if liveAt == 0 and liveRec and type(poolScanAt) == "number" and poolScanAt > 0 then
-		liveAt = poolScanAt
-	end
-	local now = (type(time) == "function" and time()) or 0
-	local liveIsRecent = (liveAt > 0 and now > 0 and (now - liveAt) <= RECENT_LIVE_AH_SECONDS)
-	local snapAt = (snapRec and type(snapRec.updatedAt) == "number" and snapRec.updatedAt > 0) and snapRec.updatedAt or 0
-	return liveAt, liveIsRecent, snapAt
 end
 
 local tsmBundleCache = { epoch = 0, items = {} }
@@ -4627,33 +4744,6 @@ function ns.QueryTSMPrice(itemID)
 		return bundle.marketValue, "TSM Market", bundle.numAuctions
 	end
 	return nil, nil, nil
-end
-
-local function resolveEconomyForPricing(econOverride)
-	if not econOverride or econOverride == "" or econOverride == "auto" then
-		return ns.CurrentEconomyInfo()
-	end
-	local activeEcon = ns.DetectActiveEconomy()
-	local targetKey = tostring(econOverride)
-	local found = ns.ECONOMY_BY_KEY and ns.ECONOMY_BY_KEY[targetKey]
-	if not found and type(ns.ECONOMIES) == "table" then
-		local lower = targetKey:lower()
-		for i = 1, #ns.ECONOMIES do
-			local e = ns.ECONOMIES[i]
-			if e and e.key and e.key:lower() == lower then
-				found = e
-				targetKey = e.key
-				break
-			end
-		end
-	end
-	local isActive = (type(activeEcon) == "string" and activeEcon ~= "" and targetKey:lower() == activeEcon:lower()) or false
-	return {
-		selectedKey = targetKey,
-		effectiveKey = targetKey,
-		isActive = isActive,
-		label = (found and found.label) or targetKey,
-	}
 end
 
 local EMPTY_CANONICAL = {}
@@ -4885,7 +4975,8 @@ end
 function ns.GetCanonicalItemPrice(itemID, econOverride)
 	if not validItemID(itemID) then return nil end
 	local ec = ns._evalCache
-	if not econOverride then
+	local ov = normalizeEconOverrideArg(econOverride)
+	if not ov then
 		if ec and ec.canonicalPrice then
 			local hit = ec.canonicalPrice[itemID]
 			if hit ~= nil then return hit end
@@ -4896,7 +4987,7 @@ function ns.GetCanonicalItemPrice(itemID, econOverride)
 		end
 		return res
 	end
-	local econ = resolveEconomyForPricing(econOverride)
+	local econ = resolveEconomyForPricing(ov)
 	local ek = econ.effectiveKey
 	if ec and ec.canonicalByEcon and ek then
 		local byItem = ec.canonicalByEcon[ek]
@@ -4982,11 +5073,12 @@ do
 	-- 7D/30D Snapshot/TSM via GetItemMarketValue7d -> strictly prior-day ahDaily median (never today's live post).
 	function ns.GetWealthMarketAnchor(itemID, econOverride)
 		if not validItemID(itemID) then return nil, nil end
-		local econ = resolveEconomyForPricing(econOverride)
+		local ov = normalizeEconOverrideArg(econOverride)
+		local econ = resolveEconomyForPricing(ov)
 		local ek = econ and econ.effectiveKey or nil
 		if not ek or ek == "" then return nil, nil end
 		local ec = ns._evalCache
-		if not econOverride then
+		if not ov then
 			if ec and ec.wealthAnchor then
 				local hit = ec.wealthAnchor[itemID]
 				if hit then
@@ -5000,7 +5092,7 @@ do
 			end
 		end
 
-		local val, src = ns.GetItemMarketValue7d(itemID, econOverride)
+		local val, src = ns.GetItemMarketValue7d(itemID, ov)
 		local numVal = finiteNumber(val)
 		if not numVal or numVal <= 0 then
 			numVal, src = computePriorDailyMedianAnchor(itemID, ek)
@@ -5010,7 +5102,7 @@ do
 
 		if ec then
 			local packed = { (numVal and numVal > 0) and numVal or false, src ~= nil and src or false }
-			if not econOverride then
+			if not ov then
 				ec.wealthAnchor = ec.wealthAnchor or {}
 				ec.wealthAnchor[itemID] = packed
 			else
@@ -5023,37 +5115,61 @@ do
 	end
 end
 
-function ns.GetItemMarketPrice(itemID)
+function ns.GetItemMarketPrice(itemID, econOverride)
 	if not validItemID(itemID) then return nil, nil, nil end
 	local ec = ns._evalCache
-	if ec then
-		local hit = ec.mktPrice[itemID]
-		if hit then
-			return hit[1] ~= false and hit[1] or nil,
-				hit[2] ~= false and hit[2] or nil,
-				hit[3] ~= false and hit[3] or nil
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
+	if not ov then
+		if ec then
+			local hit = ec.mktPrice[itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil,
+					hit[2] ~= false and hit[2] or nil,
+					hit[3] ~= false and hit[3] or nil
+			end
+		end
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		if ec and ek and ec.mktPriceByEcon and ec.mktPriceByEcon[ek] then
+			local hit = ec.mktPriceByEcon[ek][itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil,
+					hit[2] ~= false and hit[2] or nil,
+					hit[3] ~= false and hit[3] or nil
+			end
 		end
 	end
-	local can = ns.GetCanonicalItemPrice(itemID)
+	local can = ns.GetCanonicalItemPrice(itemID, ov)
 	local p = can and can.price or nil
 	local src = can and can.source or nil
 	local stk = can and can.listed or nil
 	if ec then
-		ec.mktPrice[itemID] = { p ~= nil and p or false, src ~= nil and src or false, stk ~= nil and stk or false }
+		local packed = { p ~= nil and p or false, src ~= nil and src or false, stk ~= nil and stk or false }
+		if not ov then
+			ec.mktPrice[itemID] = packed
+		elseif ek then
+			ec.mktPriceByEcon = ec.mktPriceByEcon or {}
+			ec.mktPriceByEcon[ek] = ec.mktPriceByEcon[ek] or {}
+			ec.mktPriceByEcon[ek][itemID] = packed
+		end
 	end
 	return p, src, stk
 end
 
 -- Fallback price lookup skipping fresh Live AH 'absent' short-circuit (for leveling solver stability)
-function ns.GetFallbackMarketPrice(itemID)
+function ns.GetFallbackMarketPrice(itemID, econOverride)
 	if not validItemID(itemID) then return nil, nil end
-	local can = ns.GetCanonicalItemPrice(itemID)
+	local ov = normalizeEconOverrideArg(econOverride)
+	local can = ns.GetCanonicalItemPrice(itemID, ov)
 	if can and can.price and can.price > 0 then
 		return can.price, can.source
 	end
 	local mode = ns.GetEffectivePriceSource()
-	local econ = ns.CurrentEconomyInfo()
-	local liveVal, liveRec = ns.QueryLiveAH(itemID, econ.effectiveKey)
+	local econ = resolveEconomyForPricing(ov)
+	if not econ or not econ.effectiveKey then return nil, nil end
+	local liveVal, liveRec, livePoolAt = ns.QueryLiveAH(itemID, econ.effectiveKey)
 	if mode == "tsm" or mode == "snapshot" then
 		return nil, nil
 	end
@@ -5078,7 +5194,7 @@ function ns.GetFallbackMarketPrice(itemID)
 		return snapVal, econ.isActive and "Snapshot" or ("Snapshot (" .. econ.label .. ")")
 	end
 	if liveVal then
-		local _, liveIsRecent = extractTimestamps(liveRec, nil)
+		local _, liveIsRecent = extractTimestamps(liveRec, nil, livePoolAt)
 		return liveVal, econ.isActive and (liveIsRecent and "Live AH" or "Saved AH Scan") or ("Saved AH (" .. econ.label .. ")")
 	end
 	local lp2 = (readable(liveRec) and type(liveRec) == "table") and finiteNumber(liveRec.lastPrice) or nil
@@ -5088,9 +5204,9 @@ function ns.GetFallbackMarketPrice(itemID)
 	return nil, nil
 end
 
-local function computeLastKnownAHPrice(itemID)
+local function computeLastKnownAHPrice(itemID, econOverride)
 	local mode = ns.GetEffectivePriceSource()
-	local econ = ns.CurrentEconomyInfo()
+	local econ = resolveEconomyForPricing(econOverride)
 	if not econ or not econ.effectiveKey then return nil, nil end
 
 	local bestP, bestSrc, bestAt = nil, nil, -1
@@ -5107,9 +5223,17 @@ local function computeLastKnownAHPrice(itemID)
 	if mode == "auto" or mode == "live_ah" then
 		local db = ns.GetDB()
 		local ahPrices = (db and readable(db.ahPrices) and type(db.ahPrices) == "table") and db.ahPrices or nil
-		local pool = ahPrices and ahPrices[econ.effectiveKey]
+		local pool = findLiveAHPool(ahPrices, econ.effectiveKey)
+		if not pool and econ.isActive and readable(ns.ahPrices) and type(ns.ahPrices) == "table" then
+			pool = ns.ahPrices
+		end
 		local poolAt = poolScannedAt(pool)
-		local rec = (readable(pool) and type(pool) == "table") and pool[itemID] or (ahPrices and ahPrices[itemID])
+		local rec = nil
+		if pool then
+			rec = pool[itemID]
+		elseif econ.isActive and ahPrices then
+			rec = ahPrices[itemID]
+		end
 		if readable(rec) and type(rec) == "table" then
 			local isAbs = readable(rec.absent) and rec.absent == true
 			local rp = finiteNumber(rec.price)
@@ -5162,23 +5286,43 @@ local function computeLastKnownAHPrice(itemID)
 	return bestP, bestSrc
 end
 
-function ns.GetLastKnownAHPrice(itemID)
+function ns.GetLastKnownAHPrice(itemID, econOverride)
 	if not validItemID(itemID) then return nil, nil end
 	local ec = ns._evalCache
-	if ec and ec.lastKnownAH then
-		local hit = ec.lastKnownAH[itemID]
-		if hit then
-			return hit[1] ~= false and hit[1] or nil, hit[2] ~= false and hit[2] or nil
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
+	if not ov then
+		if ec and ec.lastKnownAH then
+			local hit = ec.lastKnownAH[itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil, hit[2] ~= false and hit[2] or nil
+			end
+		end
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		if ec and ek and ec.lastKnownAHByEcon and ec.lastKnownAHByEcon[ek] then
+			local hit = ec.lastKnownAHByEcon[ek][itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil, hit[2] ~= false and hit[2] or nil
+			end
 		end
 	end
-	local p, src = computeLastKnownAHPrice(itemID)
-	if ec and ec.lastKnownAH then
-		ec.lastKnownAH[itemID] = { p ~= nil and p or false, src ~= nil and src or false }
+	local p, src = computeLastKnownAHPrice(itemID, ov)
+	if ec then
+		local packed = { p ~= nil and p or false, src ~= nil and src or false }
+		if not ov then
+			if ec.lastKnownAH then ec.lastKnownAH[itemID] = packed end
+		elseif ek then
+			ec.lastKnownAHByEcon = ec.lastKnownAHByEcon or {}
+			ec.lastKnownAHByEcon[ek] = ec.lastKnownAHByEcon[ek] or {}
+			ec.lastKnownAHByEcon[ek][itemID] = packed
+		end
 	end
 	return p, src
 end
 
-function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, applyAHCut, outlierPrices)
+function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, applyAHCut, outlierPrices, econOverride)
 	if not sellable or not validItemID(itemID) then
 		return {
 			isUnlisted = false,
@@ -5194,9 +5338,21 @@ function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, appl
 			usedVendorFloor = false,
 		}
 	end
-	local lastKnownPrice, lastKnownSource = ns.GetLastKnownAHPrice(itemID)
+	local ov = normalizeEconOverrideArg(econOverride)
+	local econKey = nil
+	if ov then
+		local econ = resolveEconomyForPricing(ov)
+		econKey = econ and econ.effectiveKey or ov
+	else
+		econKey = (ns.ResolveEconKey or resolveEconKeyCore)()
+	end
+	local ahCut = (type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05
+	if not finiteNumber(ahCut) or ahCut < 0 or ahCut >= 1 then ahCut = 0.05 end
+	local ahNetMult = 1 - ahCut
+
+	local lastKnownPrice, lastKnownSource = ns.GetLastKnownAHPrice(itemID, ov)
 	local vendorSell = ns.GetVendorSellPrice(itemID) or 0
-	local rawAH, rawSrc = ns.GetItemMarketPrice(itemID)
+	local rawAH, rawSrc = ns.GetItemMarketPrice(itemID, ov)
 	local isUnlisted = (listed == 0) or (rawAH == nil and listed == nil)
 	local db = ns.GetDB()
 	local ovMap = outlierPrices or (db and db.outlierPrices) or nil
@@ -5211,18 +5367,28 @@ function ns.ResolveOutputSaleValuation(itemID, listed, sellable, craftCost, appl
 	if isUnlisted then
 		if customPrice then
 			unitAH = customPrice
-			ahValue = customPrice
-			ahSource = "Custom Price"
-			isCustomPrice = true
-			if craftCost ~= nil then
-				local netSale = applyAHCut and math.floor(customPrice * 0.95 + 0.5) or customPrice
-				profit = netSale - craftCost
-				if craftCost > 0 then marginPct = (profit / craftCost) * 100 end
+			local netSale = applyAHCut and math.floor(customPrice * ahNetMult + 0.5) or customPrice
+			if vendorSell > 0 and netSale < vendorSell then
+				ahValue = vendorSell
+				ahSource = "Vendor"
+				usedVendorFloor = true
+				if craftCost ~= nil then
+					profit = vendorSell - craftCost
+					if craftCost > 0 then marginPct = (profit / craftCost) * 100 end
+				end
+			else
+				ahValue = customPrice
+				ahSource = "Custom Price"
+				isCustomPrice = true
+				if craftCost ~= nil then
+					profit = netSale - craftCost
+					if craftCost > 0 then marginPct = (profit / craftCost) * 100 end
+				end
 			end
 		end
 	elseif rawAH and rawAH > 0 then
 		unitAH = rawAH
-		local netSale = applyAHCut and math.floor(rawAH * 0.95 + 0.5) or rawAH
+		local netSale = applyAHCut and math.floor(rawAH * ahNetMult + 0.5) or rawAH
 		if vendorSell > 0 and netSale < vendorSell then
 			ahValue = vendorSell
 			ahSource = "Vendor"
@@ -5443,7 +5609,8 @@ local function readSavedVendorBuyEntry(entry, allowLimited, isKnownVendorReagent
 			end
 		end
 		if expectedRepDisc ~= nil then
-			if (entry.repDisc == true) ~= expectedRepDisc then
+			local wantRepDisc = expectedRepDisc and (entry.repEligible ~= false)
+			if (entry.repDisc == true) ~= wantRepDisc then
 				return nil
 			end
 		end
@@ -5458,9 +5625,14 @@ local function readGlobalVendorBuyEntry(entry, allowLimited, isKnownVendorReagen
 			return nil
 		end
 		if type(entry.basePrice) == "number" and entry.basePrice > 0 then
-			return math.max(1, math.floor(entry.basePrice * combinedMult + 0.5))
+			local mult = combinedMult
+			if entry.repEligible == false and expectedRepDisc == true then
+				mult = 1 - 0.05 * (effBarter or 0)
+			end
+			return math.max(1, math.floor(entry.basePrice * mult + 0.5))
 		end
-		if type(entry.price) == "number" and entry.price > 0 and effBarter == 0 and expectedRepDisc ~= true then
+		if type(entry.price) == "number" and entry.price > 0 and effBarter == 0
+			and (expectedRepDisc ~= true or entry.repEligible == false) then
 			return math.floor(entry.price + 0.5)
 		end
 		return nil
@@ -5488,8 +5660,31 @@ function ns.CaptureMerchantVendorPrices()
 
 	local barteringRank = ns.GetBarteringRank()
 	local npcReaction = UnitReaction and UnitReaction("npc", "player")
-	local repDisc = (readable(npcReaction) and type(npcReaction) == "number" and npcReaction >= 6) and true or false
+	local hasNpcReaction = readable(npcReaction) and type(npcReaction) == "number"
+	local repDisc = (hasNpcReaction and npcReaction >= 6) and true or false
+	local hasCapitalHonored = ns.HasCapitalHonoredDiscount and ns.HasCapitalHonoredDiscount() or false
+	local repEligible = nil
+	if repDisc then
+		repEligible = true
+	elseif (hasNpcReaction and npcReaction <= 4) or (hasCapitalHonored and not repDisc) then
+		repEligible = false
+	end
 	local combinedMult = (1 - 0.05 * barteringRank) * (repDisc and 0.90 or 1.0)
+	local vendorName = nil
+	if type(_G.UnitName) == "function" then
+		local okV, vn = pcall(_G.UnitName, "npc")
+		if okV and readable(vn) and type(vn) == "string" and vn ~= "" then
+			vendorName = vn
+		end
+	end
+	local npcID = nil
+	if type(_G.UnitGUID) == "function" then
+		local okG, guid = pcall(_G.UnitGUID, "npc")
+		if okG and readable(guid) and type(guid) == "string" then
+			local idStr = guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+			if idStr then npcID = tonumber(idStr) end
+		end
+	end
 
 	local merchantAPI = _G.C_MerchantFrame
 	local infoFn = merchantAPI and (merchantAPI.GetItemInfo or merchantAPI.GetMerchantItemInfo)
@@ -5523,24 +5718,51 @@ function ns.CaptureMerchantVendorPrices()
 			and not extended
 			and type(price) == "number" and price > 0 then
 			local st = (type(stack) == "number" and stack > 0) and stack or 1
-			local unitCopper = math.max(1, math.floor((price / st) + 0.5))
+			local exactUnit = price / st
+			local unitCopper = math.max(1, math.floor(exactUnit + 0.5))
 			local limited = (type(numAvail) == "number" and numAvail >= 0) or false
 			local prevChar = charMap and charMap[itemID]
 			if charMap then
 				if type(prevChar) ~= "table" or prevChar.price ~= unitCopper
 					or (prevChar.limited == true) ~= limited
 					or prevChar.bartering ~= barteringRank
-					or (prevChar.repDisc == true) ~= repDisc then
-					charMap[itemID] = { price = unitCopper, limited = limited, bartering = barteringRank, repDisc = repDisc }
+					or (prevChar.repDisc == true) ~= repDisc
+					or prevChar.repEligible ~= repEligible then
+					charMap[itemID] = {
+						price = unitCopper,
+						limited = limited,
+						bartering = barteringRank,
+						repDisc = repDisc,
+						repEligible = repEligible,
+					}
 					changed = true
 				end
 			end
 			if not limited then
-				local basePrice = (combinedMult > 0) and math.max(1, math.floor((unitCopper / combinedMult) + 0.5)) or unitCopper
+				local basePrice = (combinedMult > 0) and math.max(1, math.floor((exactUnit / combinedMult) + 0.5)) or unitCopper
 				local prevGlob = db.liveVendorBuyGlobal[itemID]
-				if type(prevGlob) ~= "table" or prevGlob.basePrice ~= basePrice or prevGlob.limited == true then
-					db.liveVendorBuyGlobal[itemID] = { basePrice = basePrice, limited = false }
-					changed = true
+				local finalRepEligible = repEligible
+				if type(prevGlob) == "table" and prevGlob.repEligible == true and finalRepEligible == false
+					and prevGlob.basePrice == basePrice then
+					finalRepEligible = true
+				end
+				local priceChanged = type(prevGlob) ~= "table"
+					or prevGlob.basePrice ~= basePrice
+					or prevGlob.limited == true
+					or prevGlob.repEligible ~= finalRepEligible
+				if priceChanged
+					or (vendorName and (type(prevGlob) ~= "table" or prevGlob.vendorName ~= vendorName))
+					or (npcID and (type(prevGlob) ~= "table" or prevGlob.npcID ~= npcID)) then
+					db.liveVendorBuyGlobal[itemID] = {
+						basePrice = basePrice,
+						limited = false,
+						repEligible = finalRepEligible,
+						vendorName = vendorName or (type(prevGlob) == "table" and prevGlob.vendorName or nil),
+						npcID = npcID or (type(prevGlob) == "table" and prevGlob.npcID or nil),
+					}
+					if priceChanged then
+						changed = true
+					end
 				end
 			end
 			captured = captured + 1
@@ -5676,7 +5898,8 @@ function ns.GetVendorVsAHChoice(itemID, opts)
 	else
 		ahUnit = nil
 		if validItemID(itemID) and type(ns.GetItemMarketPrice) == "function" then
-			local mkt, src = ns.GetItemMarketPrice(itemID)
+			local econOv = opts.econOverride or opts.economy or opts.econKey
+			local mkt, src = ns.GetItemMarketPrice(itemID, econOv)
 			mkt = finiteNumber(mkt)
 			if mkt and mkt > 0 then
 				ahUnit = math.floor(mkt + 0.5)
@@ -5749,19 +5972,34 @@ function ns.GetTooltipCraftCost(itemID)
 end
 
 -- Returns unitCost (copper or nil), sourceLabel, isVendor (bool)
-function ns.GetReagentUnitCost(itemID)
+function ns.GetReagentUnitCost(itemID, econOverride)
 	if not validItemID(itemID) then return nil, nil, false end
 	local ec = ns._evalCache
-	if ec then
-		local hit = ec.reagentCost[itemID]
-		if hit then
-			return hit[1] ~= false and hit[1] or nil,
-				hit[2] ~= false and hit[2] or nil,
-				hit[3]
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
+	if not ov then
+		if ec then
+			local hit = ec.reagentCost[itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil,
+					hit[2] ~= false and hit[2] or nil,
+					hit[3]
+			end
+		end
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		if ec and ek and ec.reagentCostByEcon and ec.reagentCostByEcon[ek] then
+			local hit = ec.reagentCostByEcon[ek][itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil,
+					hit[2] ~= false and hit[2] or nil,
+					hit[3]
+			end
 		end
 	end
 	local vendorPrice = ns.GetVendorBuyPrice(itemID, ns.VENDOR_REAGENTS and ns.VENDOR_REAGENTS[itemID], false)
-	local ahPrice, ahSource = ns.GetItemMarketPrice(itemID)
+	local ahPrice, ahSource = ns.GetItemMarketPrice(itemID, ov)
 	local uCost, uSrc, isVend
 	if vendorPrice and ahPrice then
 		if vendorPrice <= ahPrice then
@@ -5775,18 +6013,26 @@ function ns.GetReagentUnitCost(itemID)
 		uCost, uSrc, isVend = ahPrice, ahSource, false
 	end
 	if ec then
-		ec.reagentCost[itemID] = { uCost ~= nil and uCost or false, uSrc ~= nil and uSrc or false, isVend }
+		local packed = { uCost ~= nil and uCost or false, uSrc ~= nil and uSrc or false, isVend }
+		if not ov then
+			ec.reagentCost[itemID] = packed
+		elseif ek then
+			ec.reagentCostByEcon = ec.reagentCostByEcon or {}
+			ec.reagentCostByEcon[ek] = ec.reagentCostByEcon[ek] or {}
+			ec.reagentCostByEcon[ek][itemID] = packed
+		end
 	end
 	return uCost, uSrc, isVend
 end
 
 -- Number of listings / units on the Auction House (most recent wins between Live AH and Local Snapshot)
-local function computeNumListed(itemID)
-	local econ = ns.CurrentEconomyInfo()
-	local _, liveRec = ns.QueryLiveAH(itemID, econ.effectiveKey)
+local function computeNumListed(itemID, econOverride)
+	local econ = resolveEconomyForPricing(econOverride)
+	if not econ or not econ.effectiveKey then return nil end
+	local _, liveRec, livePoolAt = ns.QueryLiveAH(itemID, econ.effectiveKey)
 	local _, snapRec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
 	local snapNum = extractSnapListed(snapRec)
-	local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec)
+	local liveAt, liveIsRecent, snapAt = extractTimestamps(liveRec, snapRec, livePoolAt)
 	local liveQty = (liveRec and not liveRec.absent and liveRec.qty ~= nil) and liveRec.qty or nil
 
 	if liveIsRecent and liveRec and liveRec.absent then
@@ -5808,26 +6054,44 @@ local function computeNumListed(itemID)
 	return nil
 end
 
-function ns.GetNumListed(itemID)
+function ns.GetNumListed(itemID, econOverride)
 	if not validItemID(itemID) then return nil end
 	local ec = ns._evalCache
-	if ec then
-		local hit = ec.numListed[itemID]
-		if hit ~= nil then
-			return hit ~= false and hit or nil
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
+	if not ov then
+		if ec then
+			local hit = ec.numListed[itemID]
+			if hit ~= nil then
+				return hit ~= false and hit or nil
+			end
+		end
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		if ec and ek and ec.numListedByEcon and ec.numListedByEcon[ek] then
+			local hit = ec.numListedByEcon[ek][itemID]
+			if hit ~= nil then
+				return hit ~= false and hit or nil
+			end
 		end
 	end
-	local can = ns.GetCanonicalItemPrice and ns.GetCanonicalItemPrice(itemID)
+	local can = ns.GetCanonicalItemPrice and ns.GetCanonicalItemPrice(itemID, ov)
 	local val
 	if can and can.listed ~= nil then
 		val = can.listed
-	elseif can and can.price ~= nil then
-		val = can.listed
 	else
-		val = computeNumListed(itemID)
+		val = computeNumListed(itemID, ov)
 	end
 	if ec then
-		ec.numListed[itemID] = (val ~= nil) and val or false
+		local packed = (val ~= nil) and val or false
+		if not ov then
+			ec.numListed[itemID] = packed
+		elseif ek then
+			ec.numListedByEcon = ec.numListedByEcon or {}
+			ec.numListedByEcon[ek] = ec.numListedByEcon[ek] or {}
+			ec.numListedByEcon[ek][itemID] = packed
+		end
 	end
 	return val
 end
@@ -5888,44 +6152,86 @@ local function computeDailySold(itemID, economy)
 	return nil
 end
 
-function ns.GetDailySold(itemID)
+function ns.GetDailySold(itemID, econOverride)
 	if not validItemID(itemID) then return nil end
 	local ec = ns._evalCache
-	if ec then
-		local hit = ec.dailySold[itemID]
-		if hit ~= nil then
-			return hit ~= false and hit or nil
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
+	if not ov then
+		if ec then
+			local hit = ec.dailySold[itemID]
+			if hit ~= nil then
+				return hit ~= false and hit or nil
+			end
+		end
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		if ec and ek and ec.dailySoldByEcon and ec.dailySoldByEcon[ek] then
+			local hit = ec.dailySoldByEcon[ek][itemID]
+			if hit ~= nil then
+				return hit ~= false and hit or nil
+			end
 		end
 	end
-	local val = computeDailySold(itemID)
+	local val = computeDailySold(itemID, ov)
 	if ec then
-		ec.dailySold[itemID] = (val ~= nil) and val or false
+		local packed = (val ~= nil) and val or false
+		if not ov then
+			ec.dailySold[itemID] = packed
+		elseif ek then
+			ec.dailySoldByEcon = ec.dailySoldByEcon or {}
+			ec.dailySoldByEcon[ek] = ec.dailySoldByEcon[ek] or {}
+			ec.dailySoldByEcon[ek][itemID] = packed
+		end
 	end
 	return val
 end
 ns.Pricing._defaultGetDailySold = ns.GetDailySold
 
 -- Single-realm daily sales rate from Blizzard Local Snapshot hourly velocity (share = 1.0)
-function ns.GetRealmAdjustedDailySold(itemID)
+function ns.GetRealmAdjustedDailySold(itemID, econOverride)
 	if not validItemID(itemID) then return nil, nil, 1.0 end
 	local ec = ns._evalCache
-	if ec and ec.realmDailySold then
-		local hit = ec.realmDailySold[itemID]
-		if hit then
-			return hit[1] ~= false and hit[1] or nil,
-				hit[2] ~= false and hit[2] or nil,
-				hit[3]
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
+	if not ov then
+		if ec and ec.realmDailySold then
+			local hit = ec.realmDailySold[itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil,
+					hit[2] ~= false and hit[2] or nil,
+					hit[3]
+			end
+		end
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		if ec and ek and ec.realmDailySoldByEcon and ec.realmDailySoldByEcon[ek] then
+			local hit = ec.realmDailySoldByEcon[ek][itemID]
+			if hit then
+				return hit[1] ~= false and hit[1] or nil,
+					hit[2] ~= false and hit[2] or nil,
+					hit[3]
+			end
 		end
 	end
-	local est = ns.GetDailySold(itemID)
-	if ec and ec.realmDailySold then
-		ec.realmDailySold[itemID] = { est ~= nil and est or false, est ~= nil and est or false, 1.0 }
+	local est = ns.GetDailySold(itemID, ov)
+	if ec then
+		local packed = { est ~= nil and est or false, est ~= nil and est or false, 1.0 }
+		if not ov then
+			if ec.realmDailySold then ec.realmDailySold[itemID] = packed end
+		elseif ek then
+			ec.realmDailySoldByEcon = ec.realmDailySoldByEcon or {}
+			ec.realmDailySoldByEcon[ek] = ec.realmDailySoldByEcon[ek] or {}
+			ec.realmDailySoldByEcon[ek][itemID] = packed
+		end
 	end
 	return est, est, 1.0
 end
 
-local function computeConservativeAnchor(itemID)
-	local econ = ns.CurrentEconomyInfo()
+local function computeConservativeAnchor(itemID, econOverride)
+	local econ = resolveEconomyForPricing(econOverride)
 	if not econ or not econ.effectiveKey then return nil, nil end
 	local _, snapRec = ns.QueryLocalSnapshot(itemID, econ.effectiveKey)
 	if snapRec then
@@ -5939,21 +6245,37 @@ local function computeConservativeAnchor(itemID)
 end
 
 -- Caps spot AH buyout spikes against Local Snapshot market / historical value
-function ns.GetConservativeSaleUnitPrice(itemID, rawAHUnit)
+function ns.GetConservativeSaleUnitPrice(itemID, rawAHUnit, econOverride)
 	if not itemID or itemID <= 0 or type(rawAHUnit) ~= "number" or rawAHUnit <= 0 then
 		return rawAHUnit, false, nil
 	end
 	local spot = math.floor(rawAHUnit + 0.5)
 	local ec = ns._evalCache
+	local ov = normalizeEconOverrideArg(econOverride)
+	local ek = nil
 	local cap, capSrc = nil, nil
-	local hit = ec and ec.conservativeAnchor and ec.conservativeAnchor[itemID]
+	local hit = nil
+	if not ov then
+		hit = ec and ec.conservativeAnchor and ec.conservativeAnchor[itemID]
+	else
+		local econ = resolveEconomyForPricing(ov)
+		ek = econ and econ.effectiveKey or nil
+		hit = ec and ek and ec.conservativeAnchorByEcon and ec.conservativeAnchorByEcon[ek] and ec.conservativeAnchorByEcon[ek][itemID]
+	end
 	if hit then
 		cap = hit[1] ~= false and hit[1] or nil
 		capSrc = hit[2] ~= false and hit[2] or nil
 	else
-		cap, capSrc = computeConservativeAnchor(itemID)
-		if ec and ec.conservativeAnchor then
-			ec.conservativeAnchor[itemID] = { cap ~= nil and cap or false, capSrc ~= nil and capSrc or false }
+		cap, capSrc = computeConservativeAnchor(itemID, ov)
+		if ec then
+			local packed = { cap ~= nil and cap or false, capSrc ~= nil and capSrc or false }
+			if not ov then
+				if ec.conservativeAnchor then ec.conservativeAnchor[itemID] = packed end
+			elseif ek then
+				ec.conservativeAnchorByEcon = ec.conservativeAnchorByEcon or {}
+				ec.conservativeAnchorByEcon[ek] = ec.conservativeAnchorByEcon[ek] or {}
+				ec.conservativeAnchorByEcon[ek][itemID] = packed
+			end
 		end
 	end
 	if cap and cap > 0 and cap < spot then
@@ -5966,20 +6288,21 @@ local itemEvalFields = {"canonicalPrice", "mktPrice", "reagentCost", "lastKnownA
 	"vendorBuy", "numListed", "dailySold", "itemNames", "itemIcons",
 	"conservativeAnchor", "wealthAnchor", "realmDailySold", "maxStack"}
 
+local itemEvalByEconFields = {"canonicalByEcon", "wealthAnchorByEcon", "mktPriceByEcon", "reagentCostByEcon",
+	"lastKnownAHByEcon", "numListedByEcon", "dailySoldByEcon", "conservativeAnchorByEcon", "realmDailySoldByEcon"}
+
 function ns.InvalidateEvalItem(bank, itemID)
 	if bank then
 		for _, field in ipairs(itemEvalFields) do
 			local cache = bank[field]
 			if cache then cache[itemID] = nil end
 		end
-		if type(bank.canonicalByEcon) == "table" then
-			for _, byItem in pairs(bank.canonicalByEcon) do
-				if type(byItem) == "table" then byItem[itemID] = nil end
-			end
-		end
-		if type(bank.wealthAnchorByEcon) == "table" then
-			for _, byItem in pairs(bank.wealthAnchorByEcon) do
-				if type(byItem) == "table" then byItem[itemID] = nil end
+		for _, field in ipairs(itemEvalByEconFields) do
+			local byEcon = bank[field]
+			if type(byEcon) == "table" then
+				for _, byItem in pairs(byEcon) do
+					if type(byItem) == "table" then byItem[itemID] = nil end
+				end
 			end
 		end
 	end
@@ -6025,7 +6348,7 @@ local function localScanExpiry(ring, now)
 	return expiry
 end
 
-local personal7dCache = { model = nil, version = nil, storeDB = nil, modelGen = nil, day = nil, econ = nil, byID = nil }
+local personal7dCache = { model = nil, version = nil, storeDB = nil, modelGen = nil, day = nil, byEcon = {} }
 
 local function getAnalyticsLedgerStamp()
 	local day = (type(time) == "function" and math.floor(time() / 86400)) or 0
@@ -6050,35 +6373,50 @@ local function getAnalyticsLedgerStamp()
 	return model, ver, storeDB, modelGen, day
 end
 
-local function queryPersonalDailySold(itemID, econKey, model, ver, storeDB, modelGen, day)
-	if not model then return 0, nil end
-	-- O(1) cached 7d AH table when full Analytics.Model (with GetItemStats + Compute) is loaded.
-	if type(model.GetItemStats) == "function" and type(model.Compute) == "function" then
-		if personal7dCache.model ~= model or personal7dCache.version ~= ver
-			or personal7dCache.storeDB ~= storeDB or personal7dCache.modelGen ~= modelGen
-			or personal7dCache.day ~= day or personal7dCache.econ ~= econKey then
-			local ok, res = pcall(model.Compute, "items", {
-				char = "all", econ = econKey, period = "7d", source = "AH", knownCostOnly = false,
-			})
-			local byID = {}
-			if ok and readable(res) and type(res) == "table" then
-				if type(res.byItemID) == "table" then
-					byID = res.byItemID
-				elseif type(res.rows) == "table" then
-					for _, r in ipairs(res.rows) do
-						if readable(r) and type(r) == "table" then
-							local rid = demandNumber(r.itemID)
-							if rid then byID[rid] = r end
-						end
-					end
+local function getPersonal7dByID(econKey, model, ver, storeDB, modelGen, day)
+	if not model or type(model.GetItemStats) ~= "function" or type(model.Compute) ~= "function" then
+		return nil
+	end
+	if personal7dCache.model ~= model or personal7dCache.version ~= ver
+		or personal7dCache.storeDB ~= storeDB or personal7dCache.modelGen ~= modelGen
+		or personal7dCache.day ~= day then
+		personal7dCache.model = model
+		personal7dCache.version = ver
+		personal7dCache.storeDB = storeDB
+		personal7dCache.modelGen = modelGen
+		personal7dCache.day = day
+		personal7dCache.byEcon = {}
+	end
+	local byID = personal7dCache.byEcon[econKey]
+	if byID ~= nil then
+		return byID
+	end
+	local ok, res = pcall(model.Compute, "items", {
+		char = "all", econ = econKey, period = "7d", source = "AH", knownCostOnly = false,
+	})
+	byID = {}
+	if ok and readable(res) and type(res) == "table" then
+		if type(res.byItemID) == "table" then
+			byID = res.byItemID
+		elseif type(res.rows) == "table" then
+			for _, r in ipairs(res.rows) do
+				if readable(r) and type(r) == "table" then
+					local rid = demandNumber(r.itemID)
+					if rid then byID[rid] = r end
 				end
 			end
-			personal7dCache = {
-				model = model, version = ver, storeDB = storeDB, modelGen = modelGen,
-				day = day, econ = econKey, byID = byID,
-			}
 		end
-		local rec = personal7dCache.byID and personal7dCache.byID[itemID]
+	end
+	personal7dCache.byEcon[econKey] = byID
+	return byID
+end
+
+local function queryPersonalDailySold(itemID, econKey, model, ver, storeDB, modelGen, day)
+	if not model then return 0, nil end
+	-- O(1) per-economy cached 7d AH table when full Analytics.Model (with GetItemStats + Compute) is loaded.
+	local byID = getPersonal7dByID(econKey, model, ver, storeDB, modelGen, day)
+	if byID ~= nil then
+		local rec = byID[itemID]
 		if readable(rec) and type(rec) == "table" then
 			local ahSold = demandNumber(rec.ahSold) or demandNumber(rec.sold)
 			if ahSold and ahSold > 0 then
@@ -6205,7 +6543,11 @@ do
 
 	function ns.GetMultiSourceDemand(itemID, econKey)
 		if not demandNumber(itemID) or itemID <= 0 or not readable(econKey) then return nil end
-		if econKey == nil then econKey = (ns.ResolveEconKey or resolveEconKeyCore)() end
+		if isPlaceholderEconKey(econKey) then
+			econKey = (ns.ResolveEconKey or resolveEconKeyCore)()
+		else
+			econKey = canonicalizeSnapshotEconKey(econKey)
+		end
 		if type(econKey) ~= "string" or econKey == "" then return nil end
 		local epoch = ns.priceCacheEpoch
 		if multiDemandCache.epoch ~= epoch then
@@ -6320,8 +6662,9 @@ do
 		elseif tsmActive then
 			local curEcon = ns.CurrentEconomyInfo and ns.CurrentEconomyInfo() or nil
 			local activeEconKey = ns.DetectActiveEconomy and ns.DetectActiveEconomy()
-			local isActiveEcon = (curEcon and curEcon.isActive and curEcon.effectiveKey == econKey)
-				or (activeEconKey ~= nil and econKey == activeEconKey)
+			local ekLow = econKey:lower()
+			local isActiveEcon = (curEcon and curEcon.isActive and type(curEcon.effectiveKey) == "string" and curEcon.effectiveKey:lower() == ekLow)
+				or (type(activeEconKey) == "string" and activeEconKey:lower() == ekLow)
 			if isActiveEcon then
 				local bundle = ns.QueryTSMMarketBundle(itemID)
 				if bundle and type(bundle.regionSoldPerDay) == "number" and bundle.regionSoldPerDay > 0 then
@@ -6478,8 +6821,17 @@ do
 			}
 			local demand = effectiveDailySold or 0
 			local supply = snapQty
-			local score = math.min(60, math.log(1 + demand) * 20)
-			if supply and supply > 0 then score = score + math.min(15, demand / supply * 15) end
+			if supply == nil then
+				supply = demandNumber(scanQty)
+			end
+			local score = math.min(80, math.log(1 + demand) * (80 / 3))
+			if supply ~= nil then
+				if supply > 0 then
+					score = score + math.min(20, (demand / supply) * 20)
+				elseif demand > 0 then
+					score = score + 20
+				end
+			end
 			result.liquidityScore = math.max(0, math.min(100, score))
 		end
 
@@ -6541,17 +6893,22 @@ do
 
 	function ns.GetSalesDisplayInfo(itemID, econKey, precomputedMd)
 		if not demandNumber(itemID) or itemID <= 0 or not readable(econKey) then return nil end
-		econKey = (econKey ~= nil and econKey ~= "" and econKey)
-			or ((ns.ResolveEconKey or resolveEconKeyCore)())
+		if isPlaceholderEconKey(econKey) then
+			econKey = (ns.ResolveEconKey or resolveEconKeyCore)()
+		else
+			econKey = canonicalizeSnapshotEconKey(econKey)
+		end
 		if type(econKey) ~= "string" or econKey == "" then return nil end
 		local md = (type(precomputedMd) == "table") and precomputedMd or ns.GetMultiSourceDemand(itemID, econKey)
 		if not md then return nil end
 
+		local analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay = getAnalyticsLedgerStamp()
+		local pByID = getPersonal7dByID(econKey, analyticsModel, ledgerVer, ledgerDB, modelGen, ledgerDay)
+
 		local srcKey = md.displaySourceKey or md.sourceKey or "none"
 		local snapUpdatedAt = tonumber(md.snapUpdatedAt) or 0
 		if srcKey == "none" and not md.isCollecting and snapUpdatedAt == 0 and (md.personalDailySold or 0) == 0 then
-			local hasCachedPersonal = personal7dCache.econ == econKey
-				and type(personal7dCache.byID) == "table" and personal7dCache.byID[itemID] ~= nil
+			local hasCachedPersonal = (type(pByID) == "table" and pByID[itemID] ~= nil)
 			if not hasCachedPersonal then
 				return EMPTY_SALES_DISPLAY_INFO
 			end
@@ -6559,11 +6916,12 @@ do
 
 		local now = (type(time) == "function" and tonumber(time())) or 0
 		local snapAgeSec = (snapUpdatedAt > 0 and now >= snapUpdatedAt) and (now - snapUpdatedAt) or nil
-		local isStale = (srcKey == "snapshot_stale") or (snapAgeSec ~= nil and snapAgeSec > 172800)
+		local isSnapBacked = (srcKey == "snapshot" or srcKey == "snapshot_zero" or srcKey == "snapshot_stale" or srcKey == "collecting")
+		local isStale = (srcKey == "snapshot_stale") or (isSnapBacked and snapAgeSec ~= nil and snapAgeSec > 172800)
 
 		local pSold, pExp, pST, pChurn = 0, 0, nil, nil
-		if personal7dCache.econ == econKey and type(personal7dCache.byID) == "table" then
-			local rec = personal7dCache.byID[itemID]
+		if type(pByID) == "table" then
+			local rec = pByID[itemID]
 			if readable(rec) and type(rec) == "table" then
 				pSold = demandNumber(rec.ahSold) or demandNumber(rec.sold) or 0
 				pExp = demandNumber(rec.expired) or 0
@@ -6934,33 +7292,86 @@ function ns.ResolveRecipeReagents(recipe)
 	end
 
 	-- 2. Try C_TooltipInfo.GetItemByID on the recipe item ("Requires Reagent (2), Reagent")
-	if recipe.recipeItemID and C_TooltipInfo and C_TooltipInfo.GetItemByID then
+	local hasTooltipAPI = (recipe.recipeItemID and C_TooltipInfo and C_TooltipInfo.GetItemByID) and true or false
+	local tooltipLoaded = false
+	local sawUnresolvedReagentLine = false
+	if hasTooltipAPI then
 		local ok, data = pcall(C_TooltipInfo.GetItemByID, recipe.recipeItemID)
-		if ok and readable(data) and type(data) == "table" and readable(data.lines) and type(data.lines) == "table" then
-			local reqPrefix = SPELL_REAGENTS or "Requires "
-			reqPrefix = reqPrefix:gsub("|n", ""):gsub("^%s+", "")
+		if ok and readable(data) and type(data) == "table" and readable(data.lines) and type(data.lines) == "table" and #data.lines > 0 then
+			tooltipLoaded = true
+			local rawPrefix = (readable(_G.SPELL_REAGENTS) and type(_G.SPELL_REAGENTS) == "string") and _G.SPELL_REAGENTS or nil
+			local reqPrefix = nil
+			if rawPrefix and rawPrefix ~= "" then
+				reqPrefix = rawPrefix:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|n", ""):gsub("\194\160", " "):match("^%s*(.-)%s*$")
+				if reqPrefix == "" then reqPrefix = nil end
+			end
 			for _, line in ipairs(data.lines) do
 				local txt = line and line.leftText
 				if readable(txt) and type(txt) == "string" then
-					local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("\194\160", " ")
-					local body = clean:match("^Requires%s+(.+)$") or clean:match("^Reagents:%s*(.+)$")
-					if body and not body:find("^Level ") and not body:find("%(%d+%)$") then
-						local learned = {}
-						for part in body:gmatch("([^,]+)") do
-							part = part:match("^%s*(.-)%s*$")
-							local rname, rqty = part:match("^(.-)%s*%((%d+)%)$")
-							if not rname then rname, rqty = part, "1" end
-							local rid = ns.ITEM_IDS_BY_NAME[rname]
-							if not rid and C_Item and C_Item.GetItemInfoInstant then
-								local rawId = C_Item.GetItemInfoInstant(rname)
-								if readable(rawId) then rid = rawId end
-							end
-							if readable(rid) and type(rid) == "number" and rid > 0 then
-								learned[#learned + 1] = { rid, tonumber(rqty) or 1 }
-								ns.ALL_CATALOG_IDS[rid] = true
+					local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("\194\160", " "):match("^%s*(.-)%s*$")
+					local body = nil
+					local isExplicitReagents = false
+					if reqPrefix and #clean > #reqPrefix and clean:sub(1, #reqPrefix) == reqPrefix then
+						local after = clean:sub(#reqPrefix + 1)
+						local lastChar = reqPrefix:sub(-1)
+						if lastChar == ":" or after:sub(1, 1) == " " or after:sub(1, 1) == ":" then
+							body = after:gsub("^[:%s]+", "")
+							if reqPrefix:lower() ~= "requires" then
+								isExplicitReagents = true
 							end
 						end
-						if #learned > 0 then
+					end
+					if not body or body == "" then
+						local mReag = clean:match("^Reagents:%s*(.+)$")
+						if mReag then
+							body = mReag
+							isExplicitReagents = true
+						else
+							body = clean:match("^Requires%s+(.+)$")
+						end
+					end
+					local skipLine = false
+					if not isExplicitReagents and body and body ~= "" then
+						if body:find("^Level%s+%d") then
+							skipLine = true
+						elseif not body:find(",", 1, true) then
+							local profCand = body:match("^(.-)%s*%(%d+%)$")
+							if profCand and profCand ~= "" and type(ns.PROFESSIONS) == "table" then
+								local candLow = profCand:lower()
+								for _, p in ipairs(ns.PROFESSIONS) do
+									if (p.full and p.full:lower() == candLow) or (p.label and p.label:lower() == candLow) then
+										skipLine = true
+										break
+									end
+								end
+							end
+						end
+					end
+					if body and body ~= "" and not skipLine then
+						local learned = {}
+						local totalTokens, resolvedTokens = 0, 0
+						for part in body:gmatch("([^,]+)") do
+							part = part:match("^%s*(.-)%s*$")
+							if part ~= "" then
+								totalTokens = totalTokens + 1
+								local rname, rqty = part:match("^(.-)%s*%((%d+)%)$")
+								if not rname then rname, rqty = part, "1" end
+								rname = rname:match("^%s*(.-)%s*$")
+								local rid = ns.ITEM_IDS_BY_NAME and ns.ITEM_IDS_BY_NAME[rname]
+								if not rid and C_Item and C_Item.GetItemInfoInstant then
+									local okI, rawId = pcall(C_Item.GetItemInfoInstant, rname)
+									if okI and readable(rawId) then rid = rawId end
+								end
+								if readable(rid) and type(rid) == "number" and rid > 0 then
+									resolvedTokens = resolvedTokens + 1
+									learned[#learned + 1] = { rid, tonumber(rqty) or 1 }
+								end
+							end
+						end
+						if totalTokens > 0 and resolvedTokens == totalTokens then
+							for i = 1, #learned do
+								ns.ALL_CATALOG_IDS[learned[i][1]] = true
+							end
 							recipe.reagents = learned
 							recipe._reagentsChecked = true
 							if db and cacheKey then
@@ -6968,6 +7379,8 @@ function ns.ResolveRecipeReagents(recipe)
 								db.learnedSchematics[cacheKey] = learned
 							end
 							return learned
+						elseif resolvedTokens > 0 or isExplicitReagents then
+							sawUnresolvedReagentLine = true
 						end
 					end
 				end
@@ -6975,12 +7388,14 @@ function ns.ResolveRecipeReagents(recipe)
 		end
 	end
 
-	recipe._reagentsChecked = true
+	if not sawUnresolvedReagentLine and (tooltipLoaded or not hasTooltipAPI) then
+		recipe._reagentsChecked = true
+	end
 	return recipe.reagents or {}
 end
 
 -- Computes total per-unit crafting cost for a recipe or writ
-function ns.ComputeCraftCost(reagents, numMade, fallbackOutputID)
+function ns.ComputeCraftCost(reagents, numMade, fallbackOutputID, econOverride)
 	numMade = (finiteNumber(numMade) and numMade > 0) and numMade or 1
 	if reagents and #reagents > 0 then
 		local sum = 0
@@ -6988,7 +7403,7 @@ function ns.ComputeCraftCost(reagents, numMade, fallbackOutputID)
 		local complete = true
 		for _, pair in ipairs(reagents) do
 			local rid, rqty = pair[1], pair[2]
-			local unitCost, src, isVendor = ns.GetReagentUnitCost(rid)
+			local unitCost, src, isVendor = ns.GetReagentUnitCost(rid, econOverride)
 			local lineCost = unitCost and (unitCost * rqty) or nil
 			if lineCost then
 				sum = sum + lineCost
@@ -8577,8 +8992,11 @@ do
 			return DEMAND_BOP
 		end
 
-		local hasSales = (type(dailySold) == "number" and dailySold > 0)
-		local hasListed = (type(listed) == "number")
+		listed = demandNumber(listed)
+		dailySold = demandNumber(dailySold)
+
+		local hasSales = (dailySold ~= nil and dailySold > 0)
+		local hasListed = (listed ~= nil)
 		local isListed = hasListed and (listed > 0) or nil
 		local listedYesNo, listedSort
 		if hasListed then
@@ -9376,16 +9794,17 @@ local function buildCrateRowsImpl(opts, evalState)
 	local counts = opts.ownedCounts or {}
 	local profMap = opts.profMap or ns.GetPlayerProfessions()
 	local repState = opts.repState or ns.GetMerchantReputation()
+	local econOverride = normalizeEconOverrideArg(opts.econOverride or opts.economy or opts.econKey)
 
 	if minimalBest then
 		local firstIdx = opts.startIndex or 1
 		local lastIdx = math.min(opts.endIndex or #ns.CRATES, #ns.CRATES)
 		local bestToken = opts.bestPricePerToken
-		local craftOptions = {profMap=profMap, subCraftMode=subCraftMode, subCraftOverrides=subCraftOverrides}
+		local craftOptions = {profMap=profMap, subCraftMode=subCraftMode, subCraftOverrides=subCraftOverrides, econOverride=econOverride}
 		opts.outNextIndex, opts.outDone = nil, nil
 		for crateIdx = firstIdx, lastIdx do
 			local crate = ns.CRATES[crateIdx]
-			local cratePrice = ns.GetItemMarketPrice(crate.itemID)
+			local cratePrice = ns.GetItemMarketPrice(crate.itemID, econOverride)
 			local tokens, rewardCopper = ns.GetCrateReward(crate)
 			if tokens and tokens > 0 and cratePrice ~= nil then
 				for _, bundle in ipairs(crate.bundles) do
@@ -9394,7 +9813,7 @@ local function buildCrateRowsImpl(opts, evalState)
 					if crateMode ~= "craft" or craftOpt ~= nil then
 						local unlock = ns.EvaluateUnlock(bundle.prof, bundle.skill, 0, 0, craftOpt and craftOpt.recipe or nil, profMap, repState)
 						if ns.MatchesGlobalFilters(bundle.prof, unlock, profFilter, unlockFilter) then
-							local buyEach = ns.GetItemMarketPrice(bundle.itemID)
+							local buyEach = ns.GetItemMarketPrice(bundle.itemID, econOverride)
 							local buyTotal = buyEach and (buyEach * bundle.qty) or nil
 							local craftEach = craftOpt and craftOpt.unitCraftCost or nil
 							local craftTotal = craftEach and (craftEach * bundle.qty) or nil
@@ -9438,12 +9857,12 @@ local function buildCrateRowsImpl(opts, evalState)
 	local allRows = {}
 	local pricedCount, totalCombos = 0, 0
 	local bestOverallRow = nil
-	local craftOptions = {profMap=profMap, subCraftMode=subCraftMode, subCraftOverrides=subCraftOverrides}
+	local craftOptions = {profMap=profMap, subCraftMode=subCraftMode, subCraftOverrides=subCraftOverrides, econOverride=econOverride}
 
 	for _, crate in ipairs(ns.CRATES) do
 		local crateDisplay = ns.ItemName(crate.itemID, crate.name)
 		local crateShort = crateDisplay:gsub("^Waylaid Crate:%s*", "")
-		local cratePrice, crateSource, crateStock = ns.GetItemMarketPrice(crate.itemID)
+		local cratePrice, crateSource, crateStock = ns.GetItemMarketPrice(crate.itemID, econOverride)
 		local tokens, rewardCopper, unconfirmed = ns.GetCrateReward(crate)
 		local bestForThisCrate = nil
 
@@ -9459,7 +9878,7 @@ local function buildCrateRowsImpl(opts, evalState)
 					totalCombos = totalCombos + 1
 					local qty = bundle.qty
 
-					local buyEach, buySource, reagentStock = ns.GetItemMarketPrice(bundle.itemID)
+					local buyEach, buySource, reagentStock = ns.GetItemMarketPrice(bundle.itemID, econOverride)
 					local buyTotal = buyEach and (buyEach * qty) or nil
 
 					local craftEach = craftOpt and craftOpt.unitCraftCost or nil
@@ -9509,8 +9928,8 @@ local function buildCrateRowsImpl(opts, evalState)
 			if not bestOnly or replacesBest then
 					local reagentDisplay = ns.ItemName(bundle.itemID, bundle.name)
 					local profObj = ns.PROF_BY_KEY[bundle.prof]
-					local crateDailySold = ns.GetDailySold(crate.itemID)
-					local reagentDailySold = ns.GetDailySold(bundle.itemID)
+					local crateDailySold = ns.GetDailySold(crate.itemID, econOverride)
+					local reagentDailySold = ns.GetDailySold(bundle.itemID, econOverride)
 					local row = {
 						crate = crate,
 						crateID = crate.itemID,
@@ -10001,67 +10420,6 @@ function ns.GetWritCooldownInfo(writ, opts)
 	return result
 end
 
-function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
-	local id = validItemID(itemID)
-	if not id then return nil end
-	local econKey = resolveSnapshotEconomyKey(econOverride)
-	if not econKey then return nil end
-	local liveVal, liveRec, livePoolAt = nil, nil, nil
-	if type(ns.QueryLiveAH) == "function" then
-		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
-	end
-	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
-	local liveAt = 0
-	local liveIsRecent = false
-	local snapAt = 0
-	if type(liveRec) == "table" and readable(liveRec) then
-		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
-		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
-	end
-	if type(snapRec) == "table" and readable(snapRec) then
-		snapAt = finiteNumber(snapRec.updatedAt) or 0
-	end
-	if liveRec and liveRec.absent and liveIsRecent then
-		if snapRec and snapAt > liveAt then
-			local q = finiteNumber(snapRec.qty) or 0
-			return {
-				qty = q,
-				posts = finiteNumber(snapRec.numAuctions),
-				source = "Snapshot",
-				updatedAt = snapAt,
-				isAbsent = (q <= 0),
-			}
-		end
-		return {
-			qty = 0,
-			posts = 0,
-			source = "Not listed",
-			updatedAt = liveAt,
-			isAbsent = true,
-		}
-	end
-	if snapRec and (not liveVal or snapAt > liveAt) then
-		local q = finiteNumber(snapRec.qty) or 0
-		return {
-			qty = q,
-			posts = finiteNumber(snapRec.numAuctions),
-			source = "Snapshot",
-			updatedAt = snapAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
-		local q = finiteNumber(liveRec and liveRec.qty) or 0
-		return {
-			qty = q,
-			posts = nil,
-			source = liveIsRecent and "Live AH" or "Saved AH",
-			updatedAt = liveAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	return nil
-end
 
 local function buildWritRowsImpl(opts)
 	opts = (readable(opts) and type(opts) == "table") and opts or {}
@@ -10142,20 +10500,43 @@ local function buildWritRowsImpl(opts)
 			local buyUnit, buySource = ns.GetItemMarketPrice(writ.requiredItemID)
 			local buyCost = buyUnit and (buyUnit * writ.qty) or nil
 
+			local writReagents = ns.ResolveRecipeReagents(writ)
 			local unitCraft, breakdown, craftSrc
 			if ns.ComputeSmartCraftCost then
-				unitCraft, breakdown, craftSrc = ns.ComputeSmartCraftCost(writ.reagents, writ.numMade, writ.requiredItemID, {
+				unitCraft, breakdown, craftSrc = ns.ComputeSmartCraftCost(writReagents, writ.numMade, writ.requiredItemID, {
 					parentProf = writ.prof,
 					profMap = profMap,
 					subCraftMode = opts.subCraftMode or "smart",
 					subCraftOverrides = opts.subCraftOverrides,
 				})
 			else
-				unitCraft, breakdown, craftSrc = ns.ComputeCraftCost(writ.reagents, writ.numMade, writ.requiredItemID)
+				unitCraft, breakdown, craftSrc = ns.ComputeCraftCost(writReagents, writ.numMade, writ.requiredItemID)
 			end
 			local numMade = math.max(1, writ.numMade or 1)
 			local batches = math.ceil((writ.qty or 1) / numMade)
-			local craftCost = unitCraft and (unitCraft * numMade * batches) or nil
+			local batchCraft = nil
+			if unitCraft ~= nil then
+				if type(breakdown) == "table" and #breakdown > 0 then
+					local bSum = 0
+					local allLines = true
+					for bi = 1, #breakdown do
+						local lc = breakdown[bi] and finiteNumber(breakdown[bi].lineCost)
+						if lc ~= nil then
+							bSum = bSum + lc
+						else
+							allLines = false
+							break
+						end
+					end
+					if allLines then
+						batchCraft = bSum
+					end
+				end
+				if batchCraft == nil then
+					batchCraft = unitCraft * numMade
+				end
+			end
+			local craftCost = batchCraft and math.floor(batchCraft * batches + 0.5) or nil
 
 			local chosenCost, chosenMode
 			local override = opts.subCraftOverrides and opts.subCraftOverrides[writ.requiredItemID]
@@ -11011,67 +11392,6 @@ function ns.BuildForgedDeliveryRows(opts)
 	return result
 end
 
-function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
-	local id = validItemID(itemID)
-	if not id then return nil end
-	local econKey = resolveSnapshotEconomyKey(econOverride)
-	if not econKey then return nil end
-	local liveVal, liveRec, livePoolAt = nil, nil, nil
-	if type(ns.QueryLiveAH) == "function" then
-		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
-	end
-	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
-	local liveAt = 0
-	local liveIsRecent = false
-	local snapAt = 0
-	if type(liveRec) == "table" and readable(liveRec) then
-		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
-		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
-	end
-	if type(snapRec) == "table" and readable(snapRec) then
-		snapAt = finiteNumber(snapRec.updatedAt) or 0
-	end
-	if liveRec and liveRec.absent and liveIsRecent then
-		if snapRec and snapAt > liveAt then
-			local q = finiteNumber(snapRec.qty) or 0
-			return {
-				qty = q,
-				posts = finiteNumber(snapRec.numAuctions),
-				source = "Snapshot",
-				updatedAt = snapAt,
-				isAbsent = (q <= 0),
-			}
-		end
-		return {
-			qty = 0,
-			posts = 0,
-			source = "Not listed",
-			updatedAt = liveAt,
-			isAbsent = true,
-		}
-	end
-	if snapRec and (not liveVal or snapAt > liveAt) then
-		local q = finiteNumber(snapRec.qty) or 0
-		return {
-			qty = q,
-			posts = finiteNumber(snapRec.numAuctions),
-			source = "Snapshot",
-			updatedAt = snapAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
-		local q = finiteNumber(liveRec and liveRec.qty) or 0
-		return {
-			qty = q,
-			posts = nil,
-			source = liveIsRecent and "Live AH" or "Saved AH",
-			updatedAt = liveAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	return nil
-end
 
 local function buildReputationOverviewImpl(opts)
 	local repState = opts.repState or ns.GetMerchantReputation()
@@ -11090,23 +11410,38 @@ local function buildReputationOverviewImpl(opts)
 	-- Best writ (for rep cost, including tiered Coin Pouch refund & optional zone filter) and best crate (for Favor token gold cost)
 	local _, bestWrit, _, _, nearZeroWrits = ns.BuildWritRows({
 		writMode = "cheapest",
+		statusFilter = "all",
+		ownedOnly = false,
 		includeWritPouch = opts.includeWritPouch,
 		writPouchCopper = opts.writPouchCopper,
 		zoneFilter = opts.zoneFilter,
+		subCraftMode = opts.subCraftMode,
+		subCraftOverrides = opts.subCraftOverrides,
 		profMap = profMap,
 		repState = repState,
 	})
 	if not bestWrit and opts.zoneFilter and opts.zoneFilter ~= "all" then
 		_, bestWrit = ns.BuildWritRows({
 			writMode = "cheapest",
+			statusFilter = "all",
+			ownedOnly = false,
 			includeWritPouch = opts.includeWritPouch,
 			writPouchCopper = opts.writPouchCopper,
 			zoneFilter = "all",
+			subCraftMode = opts.subCraftMode,
+			subCraftOverrides = opts.subCraftOverrides,
 			profMap = profMap,
 			repState = repState,
 		})
 	end
-	local _, bestCrate = ns.BuildCrateRows({ bestOnly = true })
+	local _, bestCrate = ns.BuildCrateRows({
+		bestOnly = true,
+		crateMode = opts.crateMode,
+		subCraftMode = opts.subCraftMode,
+		subCraftOverrides = opts.subCraftOverrides,
+		profMap = profMap,
+		repState = repState,
+	})
 
 	local bestPricePerRep = bestWrit and bestWrit.pricePerRep or nil
 	local bestGrossPricePerRep = bestWrit and bestWrit.grossPricePerRep or bestPricePerRep
@@ -11163,7 +11498,10 @@ local function buildReputationOverviewImpl(opts)
 	local unlocks = {}
 	local rankCounts = { [0] = 0, [4] = 0, [5] = 0, [6] = 0, [7] = 0, [8] = 0 }
 	local db = ns.GetDB and ns.GetDB()
-	local ahMult = (db and db.applyAHCut == false) and 1 or 0.95
+	local repEconKey = (ns.ResolveEconKey or resolveEconKeyCore)()
+	local repAhCut = (type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(repEconKey)) or 0.05
+	if not finiteNumber(repAhCut) or repAhCut < 0 or repAhCut >= 1 then repAhCut = 0.05 end
+	local ahMult = (db and db.applyAHCut == false) and 1 or (1 - repAhCut)
 
 	if profFilter == "all" then
 		for _, sp in ipairs(ns.SPECIAL_REP_UNLOCKS) do
@@ -11239,7 +11577,17 @@ local function buildReputationOverviewImpl(opts)
 						local dailySold = nil
 						if sellable and recipe.outputItemID then
 							local reagents = ns.ResolveRecipeReagents(recipe)
-							local cCost = ns.ComputeCraftCost(reagents, recipe.numMade or 1, recipe.outputItemID)
+							local cCost
+							if ns.ComputeSmartCraftCost then
+								cCost = ns.ComputeSmartCraftCost(reagents, recipe.numMade or 1, recipe.outputItemID, {
+									parentProf = recipe.prof,
+									profMap = profMap,
+									subCraftMode = opts.subCraftMode or "smart",
+									subCraftOverrides = opts.subCraftOverrides,
+								})
+							else
+								cCost = ns.ComputeCraftCost(reagents, recipe.numMade or 1, recipe.outputItemID)
+							end
 							if cCost and uAH then
 								craftProfit = math.floor(uAH * ahMult + 0.5) - cCost
 							end
@@ -11292,8 +11640,12 @@ local function buildReputationOverviewImpl(opts)
 			-- 2. Tradeable Merchant's Favor Recipe Scroll row (evaluated dynamically across all professions)
 			local recipeSellable = (recipe.recipeItemID ~= nil) and ns.IsItemSellable(recipe.recipeItemID, nil, false) or false
 			if recipeSellable then
-				local profMatch = (profFilter == "all") or (profFilter == "mine_profs") or (profFilter == recipe.prof)
-				local ufPass = (unlockFilter == "all" or unlockFilter == "applies" or unlockFilter == "mine_profs")
+				local hasMineProf = (not unlock.anyProfLearned) or (unlock.hasProf == true)
+				local profMatch = (profFilter == "all")
+					or (profFilter == "mine_profs" and hasMineProf)
+					or (profFilter == recipe.prof)
+				local ufPass = (unlockFilter == "all" or unlockFilter == "applies")
+					or (unlockFilter == "mine_profs" and hasMineProf)
 					or (unlockFilter == "unlocked" and unlock.meetsRep)
 					or (unlockFilter == "locked" and not unlock.meetsRep)
 					or (unlockFilter == "known" and unlock.known)
@@ -11516,6 +11868,7 @@ do
 			serializeMemoMap(opts.subCraftOverrides),
 			tostring(opts.crateMode or ""),
 			(db and db.applyAHCut == false) and "0" or "1",
+			tostring((type(ns.GetDynamicAHCut) == "function" and ns.GetDynamicAHCut(econKey)) or 0.05),
 			tostring(favorBal or ""),
 			serializeMemoMap(profMap),
 			tostring(repState and repState.standing or 4),
@@ -11702,16 +12055,21 @@ function ns.BuildCrateTooltipData(target, opts)
 		dynamicSig = buildDynamicBundlesSig(dynamic.bundles)
 	end
 
+	local countsByID = (readable(opts.ownedCountsByID) and type(opts.ownedCountsByID) == "table") and opts.ownedCountsByID or nil
 	local ownershipSig
 	if opts.ownershipRev ~= nil then
 		ownershipSig = tostring(opts.ownershipRev)
-	elseif not sealed and type(opts.ownedCounts) == "table" and next(opts.ownedCounts) ~= nil then
+	elseif not sealed and ((countsByID and next(countsByID) ~= nil) or (type(opts.ownedCounts) == "table" and next(opts.ownedCounts) ~= nil)) then
 		local srcBundles = (crate and crate.bundles) or (dynamic and dynamic.bundles)
 		local ownParts = {}
+		local nameCounts = type(opts.ownedCounts) == "table" and opts.ownedCounts or nil
 		for i, b in ipairs(srcBundles) do
 			local bID = b.itemID or (b.name and ns.ITEM_IDS_BY_NAME and ns.ITEM_IDS_BY_NAME[b.name])
 			local dispName = bID and ns.ItemName(bID, b.name) or b.name
-			local cnt = (dispName and opts.ownedCounts[dispName]) or (b.name and opts.ownedCounts[b.name]) or 0
+			local cnt = (bID and countsByID and tonumber(countsByID[bID]))
+				or (nameCounts and dispName and tonumber(nameCounts[dispName]))
+				or (nameCounts and b.name and tonumber(nameCounts[b.name]))
+				or 0
 			ownParts[i] = tostring(cnt)
 		end
 		ownershipSig = table.concat(ownParts, ",")
@@ -11866,7 +12224,10 @@ function ns.BuildCrateTooltipData(target, opts)
 					end
 				end
 
-				local owned = counts[displayName] or (b.name and counts[b.name]) or 0
+				local owned = (bItemID and countsByID and tonumber(countsByID[bItemID]))
+					or counts[displayName]
+					or (b.name and counts[b.name])
+					or 0
 				local missing = math.max(0, qty - owned)
 				local missingCost = unitCost and (unitCost * missing) or nil
 
@@ -12033,64 +12394,3 @@ function ns.BuildCrateTooltipData(target, opts)
 	return result
 end
 
-function ns.Pricing.GetItemLiveSupply(itemID, econOverride)
-	local id = validItemID(itemID)
-	if not id then return nil end
-	local econKey = resolveSnapshotEconomyKey(econOverride)
-	if not econKey then return nil end
-	local liveVal, liveRec, livePoolAt = nil, nil, nil
-	if type(ns.QueryLiveAH) == "function" then
-		liveVal, liveRec, livePoolAt = ns.QueryLiveAH(id, econKey)
-	end
-	local snapVal, snapRec = ns.QueryLocalSnapshot(id, econKey)
-	local liveAt = 0
-	local liveIsRecent = false
-	local snapAt = 0
-	if type(liveRec) == "table" and readable(liveRec) then
-		liveAt = finiteNumber(liveRec.at) or finiteNumber(liveRec.updatedAt) or finiteNumber(livePoolAt) or 0
-		liveIsRecent = (liveAt > 0 and ((type(ns.IsLiveAHRecent) == "function" and ns.IsLiveAHRecent(liveRec, livePoolAt)) or true)) and true or false
-	end
-	if type(snapRec) == "table" and readable(snapRec) then
-		snapAt = finiteNumber(snapRec.updatedAt) or 0
-	end
-	if liveRec and liveRec.absent and liveIsRecent then
-		if snapRec and snapAt > liveAt then
-			local q = finiteNumber(snapRec.qty) or 0
-			return {
-				qty = q,
-				posts = finiteNumber(snapRec.numAuctions),
-				source = "Snapshot",
-				updatedAt = snapAt,
-				isAbsent = (q <= 0),
-			}
-		end
-		return {
-			qty = 0,
-			posts = 0,
-			source = "Not listed",
-			updatedAt = liveAt,
-			isAbsent = true,
-		}
-	end
-	if snapRec and (not liveVal or snapAt > liveAt) then
-		local q = finiteNumber(snapRec.qty) or 0
-		return {
-			qty = q,
-			posts = finiteNumber(snapRec.numAuctions),
-			source = "Snapshot",
-			updatedAt = snapAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	if liveVal or (liveRec and finiteNumber(liveRec.qty) ~= nil) then
-		local q = finiteNumber(liveRec and liveRec.qty) or 0
-		return {
-			qty = q,
-			posts = nil,
-			source = liveIsRecent and "Live AH" or "Saved AH",
-			updatedAt = liveAt,
-			isAbsent = (q <= 0),
-		}
-	end
-	return nil
-end

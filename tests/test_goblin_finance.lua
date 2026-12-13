@@ -3529,6 +3529,662 @@ do
     gfView:Hide()
 end
 
+---------------------------------------------------------------------------------------------------
+-- 11. Phase 3 Audit Regressions: UI-059, UI-060, UI-061, UI-062, UI-063, UI-064-Model,
+--     UI-077, UI-078, UI-079-Charts, UI-080
+---------------------------------------------------------------------------------------------------
+do
+    local gfm = Model._top20Helpers
+    local P3_NOW = 1794345600 + 20 * 3600 -- 20:00 UTC on a fixed day (allows 18 same-day hourly bars!)
+    local P3_DAY = math.floor(P3_NOW / 86400)
+    local P3_HR  = math.floor(P3_NOW / 3600)
+
+    local function encodeSeriesB32(startKey, vals)
+        local parts = {}
+        for i = 1, #vals do
+            parts[i] = encodeBase32(vals[i])
+        end
+        return encodeBase32(startKey) .. "," .. table.concat(parts, ",")
+    end
+
+    local function encodeDepthB32(tiers)
+        local parts = {}
+        for i = 1, #tiers do
+            parts[i] = encodeBase32(tiers[i][1]) .. "," .. encodeBase32(tiers[i][2])
+        end
+        return table.concat(parts, "|")
+    end
+
+    -- 11a. UI-059: 15% Neutral AH cut across Model (View1, View2, DeepDive, OrderBook, Guard, Verdict, Pivots, DepthPane),
+    --      GetVendorBuyPrice / GetVendorSellPrice routing, and zero active-economy cross-leak in getLivePriceSnapshot
+    do
+        local neutEcon = "Normal-Neutral"
+        hostEnv.setFixtureNow(P3_NOW)
+        hostEnv.setMockAddon("MerchantMaster_Snapshots", { enabled = true, loaded = true, memKB = 640.0, version = "1.0.0" })
+        if ns.snapshotRaw then ns.snapshotRaw[neutEcon] = nil end
+        if ns.snapshotParsed then ns.snapshotParsed[neutEcon] = nil end
+
+        local h24Vals, h7Vals = {}, {}
+        for i = 1, 18 do h24Vals[i] = 180000 end
+        for i = 1, 8 do h7Vals[i] = 200000 end
+        ns.IngestSnapshotData("META", neutEcon, string.format(
+            "return {v=1,updatedAt=%d,source='blizzard',windowDays=8,itemCount=1,hist24Count=1,hist7dCount=1,depthCount=1,velocityCount=1,velocityObsHours=24}",
+            P3_NOW))
+        ns.IngestSnapshotData("LATEST", neutEcon, string.format(
+            "%d:%s,%s,%s,%s,%s,%s",
+            LOTUS_ID, encodeBase32(180000), encodeBase32(200000), encodeBase32(200000),
+            encodeBase32(30), encodeBase32(5), encodeBase32(0)))
+        ns.IngestSnapshotData("HIST24", neutEcon, tostring(LOTUS_ID) .. ":" .. encodeSeriesB32(P3_HR - 17, h24Vals))
+        ns.IngestSnapshotData("HIST7D", neutEcon, tostring(LOTUS_ID) .. ":" .. encodeSeriesB32(P3_DAY - 7, h7Vals))
+        ns.IngestSnapshotData("DEPTH", neutEcon, tostring(LOTUS_ID) .. ":" .. encodeDepthB32({ { 180000, 10 }, { 205000, 20 } }))
+        ns.IngestSnapshotData("VELOCITY", neutEcon, string.format(
+            "%d:%s,%s,%s,%s", LOTUS_ID, encodeBase32(25000), encodeBase32(24), encodeBase32(2), encodeBase32(175)))
+        if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+        Model.Invalidate()
+
+        local v1N = Model.BuildView1Snapshot("LOTUS", "24H", { econKey = neutEcon, now = P3_NOW })
+        local v2N = Model.BuildView2Snapshot("24H", false, { econKey = neutEcon, now = P3_NOW })
+        local ddN = Model.BuildDeepDiveSnapshot("LOTUS", "1H", { econKey = neutEcon, now = P3_NOW })
+
+        check(approxEq(v1N.meta.ahNet, 0.85, 1e-4) and approxEq(v1N.meta.ahCut, 0.15, 1e-4),
+            "UI-059: View1 Neutral meta exports ahNet=0.85, ahCut=0.15")
+        check(approxEq(v2N.meta.ahNet, 0.85, 1e-4) and approxEq(v2N.meta.ahCut, 0.15, 1e-4),
+            "UI-059: View2 Neutral meta exports ahNet=0.85, ahCut=0.15")
+        check(approxEq(ddN.meta.ahNet, 0.85, 1e-4) and approxEq(ddN.meta.ahCut, 0.15, 1e-4),
+            "UI-059: DeepDive Neutral meta exports ahNet=0.85, ahCut=0.15")
+        check(approxEq(ddN.security.ahNet, 0.85, 1e-4) and approxEq(ddN.security.flipBreakevenG, 18.00 / 0.85, 0.02),
+            "UI-059: Neutral security flipBreakevenG divides by 0.85 (got " .. tostring(ddN.security.flipBreakevenG) .. ")")
+        check(approxEq(ddN.orderBook.ahNet, 0.85, 1e-4)
+            and ddN.orderBook.box3Sub == "42.50g net ceil"
+            and ddN.orderBook.asks[1].isBelowMkt == true
+            and ddN.orderBook.asks[1].isFlipProfitable == false,
+            "UI-059: Neutral OrderBook uses 0.85 (50g cap -> 42.50g net ceil; -10% ask is NOT flip-profitable; got "
+            .. tostring(ddN.orderBook.box3Sub) .. ")")
+        local obBeN = gfm.buildOrderBook({
+            itemID = 13466, rawMinAskPx = 18.0, minAskPx = 18.0, marketAvg7d = 20.0, listedQty = 30, ahNet = 0.85,
+        }, neutEcon, { { 180000, 10 }, { 205000, 20 } })
+        check(obBeN.box3Mode == "BE_RESALE" and obBeN.box3Label == "15% BE RESALE"
+            and obBeN.box3Sub == "Min resale vs 15% cut",
+            "UI-059: Neutral OrderBook BE_RESALE box uses dynamic '15% BE RESALE' / 'Min resale vs 15% cut'")
+        local egN = ddN.verdictCtx and ddN.verdictCtx.economicGuard
+        check(egN ~= nil and egN.isFeeTrap == true and egN.ahCutPct == 15
+            and tostring(egN.primary or ""):find("15% FEE TRAP", 1, true) ~= nil,
+            "UI-059: Neutral EconomicGuard flags -10% dip as 15% FEE TRAP (got " .. tostring(egN and egN.primary) .. ")")
+        check(tostring(ddN.verdictCtx.tooltipSummary or ""):find("15% AH cut", 1, true) ~= nil,
+            "UI-059: Neutral verdict tooltipSummary uses dynamic '15% AH cut'")
+        local pivR1 = ddN.pivotTable and ddN.pivotTable.rows and ddN.pivotTable.rows[1]
+        local expFlipPct = ((pivR1.classic * 0.85 - 18.00) / 18.00) * 100.0
+        check(pivR1 ~= nil and approxEq(pivR1.netFlipPct, expFlipPct, 0.15),
+            string.format("UI-059: Neutral DeepDive pivot netFlipPct uses 0.85 (got %s, exp %.2f)",
+                tostring(pivR1 and pivR1.netFlipPct), expFlipPct))
+
+        -- DepthPane honors ob.ahNet = 0.85 when t.isFlipProfitable == nil (18g vs 20g mkt is amber, not teal)
+        local dpHost = CreateFrame("Frame", nil, UIParent)
+        dpHost:SetSize(320, 80)
+        local dpN = Charts.CreateDepthPane(dpHost)
+        dpN:SetSize(320, 80)
+        dpN:Render({
+            ahNet = 0.85,
+            marketAvg7d = 20.0,
+            asks = { { px = 18.0, qty = 10 }, { px = 20.5, qty = 20 } },
+        })
+        local cr, cg, cb = dpN._lblCumAsk._textColor and dpN._lblCumAsk._textColor[1],
+            dpN._lblCumAsk._textColor and dpN._lblCumAsk._textColor[2],
+            dpN._lblCumAsk._textColor and dpN._lblCumAsk._textColor[3]
+        -- Amber is high-red (~0.96), whereas upTv teal has low-red (~0.08)
+        check(cr ~= nil and cr > 0.70,
+            string.format("UI-059: DepthPane uses ob.ahNet=0.85 so -10%% ask renders amber dead-zone, not teal (rgb=%.2f,%.2f,%.2f)",
+                cr or -1, cg or -1, cb or -1))
+
+        -- GetVendorSellPrice & GetVendorBuyPrice routing + zero active-econ cross-leak in getLivePriceSnapshot
+        local origVSP = ns.GetVendorSellPrice
+        local origVBP = ns.GetVendorBuyPrice
+        local origMktP = ns.GetItemMarketPrice
+        local origNumL = ns.GetNumListed
+        ns.GetVendorSellPrice = function(id)
+            if id == LOTUS_ID then return 12345 end
+            return origVSP and origVSP(id) or nil
+        end
+        check(approxEq(gfm.resolveVendorSellG(LOTUS_ID), 1.2345, 1e-4),
+            "UI-059: resolveVendorSellG routes through ns.GetVendorSellPrice")
+        ns.GetVendorSellPrice = origVSP
+
+        local vbpHits = 0
+        ns.GetVendorBuyPrice = function(id, fallbackC, includeRep)
+            vbpHits = vbpHits + 1
+            if id == 8925 then return 2500 end -- override Crystal Vial to 0.25g
+            return origVBP and origVBP(id, fallbackC, includeRep) or fallbackC
+        end
+        local craftTest = gfm.computeLiveRecipeCraft(13452, 25.0, SEED_ECON)
+        ns.GetVendorBuyPrice = origVBP
+        check(vbpHits > 0 and craftTest ~= nil,
+            "UI-059: evalRecipeUnitCostG routes vendor reagents through ns.GetVendorBuyPrice (hits=" .. tostring(vbpHits) .. ")")
+
+        ns.GetItemMarketPrice = function() return 777777 end
+        ns.GetNumListed = function() return 99 end
+        local leakSnap = gfm.getLivePriceSnapshot(LOTUS_ID, "UnseededForeign-Alliance")
+        ns.GetItemMarketPrice = origMktP
+        ns.GetNumListed = origNumL
+        check(leakSnap == nil,
+            "UI-059: getLivePriceSnapshot does NOT leak active-economy GetItemMarketPrice/GetNumListed onto foreign economy")
+    end
+
+    -- 11b. UI-060 + UI-061 + UI-064-Model: Qty24/Qty7d hydration, single uniform volUnit, hourly->daily close fold,
+    --      ahDaily newer-lastTs preservation, live-spot merge guards, and hourly-only rangeUnit="H" + 24x avgVol30
+    do
+        local u60Econ = "P3Qty-Horde"
+        hostEnv.setFixtureNow(P3_NOW)
+        if ns.snapshotRaw then ns.snapshotRaw[u60Econ] = nil end
+        if ns.snapshotParsed then ns.snapshotParsed[u60Econ] = nil end
+
+        local origH24 = ns.Pricing.GetItemSnapshotHist24
+        local origQ24 = ns.Pricing.GetItemSnapshotQty24
+        local origH7d = ns.Pricing.GetItemSnapshotHist7d
+        local origQ7d = ns.Pricing.GetItemSnapshotQty7d
+
+        -- Case 1: 30 hours spanning yesterday (10 hours: first=12g, last=15.5g) + today (20 hours: 16g)
+        --         with partial QTY24 so uniform volUnit="listed" is verified (no mixing scanUnits & listed!)
+        local mockH24Prices = {}
+        local mockQ24Qtys = {}
+        local yestStartH = (P3_DAY - 1) * 24 + 14 -- 14:00..23:00 yesterday (10 hrs)
+        for h = yestStartH, (P3_DAY - 1) * 24 + 23 do
+            mockH24Prices[h] = (h == (P3_DAY - 1) * 24 + 23) and 155000 or 120000
+            mockQ24Qtys[h] = (h % 2 == 0) and 40 or nil
+        end
+        for h = P3_DAY * 24 + 1, P3_DAY * 24 + 20 do
+            mockH24Prices[h] = 160000
+            mockQ24Qtys[h] = 50
+        end
+        ns.Pricing.GetItemSnapshotHist24 = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then return { startHour = yestStartH, prices = mockH24Prices } end
+            return origH24 and origH24(id, ek) or nil
+        end
+        ns.Pricing.GetItemSnapshotQty24 = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then return { startHour = yestStartH, qtys = mockQ24Qtys } end
+            return origQ24 and origQ24(id, ek) or nil
+        end
+        ns.Pricing.GetItemSnapshotHist7d = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then return nil end
+            return origH7d and origH7d(id, ek) or nil
+        end
+        ns.Pricing.GetItemSnapshotQty7d = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then return nil end
+            return origQ7d and origQ7d(id, ek) or nil
+        end
+
+        local hBars = gfm.readRealHourlyHistory(LOTUS_ID, u60Econ, P3_NOW, { estDailyVol = 24000 }, false)
+        check(#hBars == 30, "UI-060: readRealHourlyHistory returns all 30 real hourly bars (got " .. #hBars .. ")")
+        local allListedUnit, sawRealQty, sawFilledMean = true, false, false
+        for i = 1, #hBars do
+            if hBars[i].volUnit ~= "listed" then allListedUnit = false end
+            if hBars[i].hasRealVol == true and (hBars[i].volume == 40 or hBars[i].volume == 50) then
+                sawRealQty = true
+            elseif hBars[i].hasRealVol == false and hBars[i].volume == 48 then
+                sawFilledMean = true
+            end
+        end
+        check(allListedUnit and sawRealQty and sawFilledMean,
+            "UI-060/061: Hourly bars enforce single uniform volUnit='listed' (missing qty24 uses listed mean 48, never estDailyVol=1000)")
+
+        -- Fold hourly -> daily with NO HIST7D: yesterday's close MUST equal last hour (15.50g), NOT first hour (12.00g)!
+        local dBars = gfm.readRealDailyHistory(LOTUS_ID, u60Econ, P3_NOW, nil, hBars, false)
+        check(#dBars == 2, "UI-060: Hourly-to-daily fold creates 2 daily bars (got " .. #dBars .. ")")
+        check(approxEq(dBars[1].open, 12.00, 1e-4) and approxEq(dBars[1].close, 15.50, 1e-4),
+            string.format("UI-060: Prior hourly-synthesized daily bar updates close to last hour (open=%.2f, close=%.2f)",
+                dBars[1].open, dBars[1].close))
+        check(dBars[1].hasRealVol == true and dBars[1].volUnit == "listed" and dBars[1].volume > 0,
+            "UI-061: Prior hourly-synthesized daily bar aggregates uniform listed hourly volumes (vol=" .. tostring(dBars[1].volume) .. ")")
+
+        -- Live-spot merge guards: stale spotDay < lastDay skipped; spotDay > lastDay with ts=0 skipped, ts>0 appended
+        local dStale = gfm.readRealDailyHistory(LOTUS_ID, u60Econ, P3_NOW,
+            { priceGold = 9.99, listed = 10, timestamp = (P3_DAY - 2) * 86400 + 3600 }, hBars, false)
+        check(#dStale == 2 and approxEq(dStale[2].close, 16.00, 1e-4),
+            "UI-060: Stale live spot (spotDay < lastDay) does NOT corrupt today's daily close")
+
+        local dNoTs = gfm.readRealDailyHistory(LOTUS_ID, u60Econ, P3_NOW + 86400,
+            { priceGold = 19.00, listed = 10, timestamp = 0 }, hBars, false)
+        check(#dNoTs == 2,
+            "UI-060: Future live spot with timestamp=0 does NOT append phantom daily bar (got #" .. #dNoTs .. ")")
+
+        local dWithTs = gfm.readRealDailyHistory(LOTUS_ID, u60Econ, P3_NOW + 86400,
+            { priceGold = 19.00, listed = 10, timestamp = P3_NOW + 86400 }, hBars, false)
+        check(#dWithTs == 3 and approxEq(dWithTs[3].close, 19.00, 1e-4),
+            "UI-060: Live spot with valid timestamp > 0 appends next-day bar cleanly")
+
+        -- ahDaily newer-at preservation over older HIST24 hour on same day
+        _G.MerchantMasterDB.ahDaily = _G.MerchantMasterDB.ahDaily or {}
+        local prevAhD = _G.MerchantMasterDB.ahDaily[u60Econ]
+        local origReadD = ns.MarketScan and ns.MarketScan.ReadDaily
+        _G.MerchantMasterDB.ahDaily[u60Econ] = {
+            [LOTUS_ID] = {
+                { d = P3_DAY - 1, openP = 120000, minP = 120000, maxP = 175000, lastP = 175000, at = (P3_DAY - 1) * 86400 + 86390 },
+            },
+        }
+        if ns.MarketScan then
+            ns.MarketScan.ReadDaily = function(raw)
+                if type(raw) == "table" then return raw end
+                return origReadD and origReadD(raw) or {}
+            end
+        end
+        local dPres = gfm.readRealDailyHistory(LOTUS_ID, u60Econ, P3_NOW, nil, hBars, false)
+        if ns.MarketScan then ns.MarketScan.ReadDaily = origReadD end
+        check(approxEq(dPres[1].close, 17.50, 1e-4),
+            "UI-060: Newer ahDaily timestamp preserves authoritative close over earlier hourly fold (got " .. tostring(dPres[1].close) .. ")")
+        _G.MerchantMasterDB.ahDaily[u60Econ] = prevAhD
+
+        -- Qty7d hydration on real HIST7D bars
+        ns.Pricing.GetItemSnapshotHist7d = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then
+                return { startDay = P3_DAY - 3, prices = { [P3_DAY - 3] = 150000, [P3_DAY - 2] = 155000, [P3_DAY - 1] = 160000 } }
+            end
+            return origH7d and origH7d(id, ek) or nil
+        end
+        ns.Pricing.GetItemSnapshotQty7d = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then
+                return { startDay = P3_DAY - 3, qtys = { [P3_DAY - 3] = 75, [P3_DAY - 2] = 85, [P3_DAY - 1] = 95 } }
+            end
+            return origQ7d and origQ7d(id, ek) or nil
+        end
+        local dQ7 = gfm.readRealDailyHistory(LOTUS_ID, u60Econ, P3_NOW, nil, nil, false)
+        check(#dQ7 == 3 and dQ7[1].hasRealVol == true and dQ7[1].volUnit == "listed"
+            and dQ7[1].volume == 75 and dQ7[2].volume == 85 and dQ7[3].volume == 95,
+            "UI-061: Daily bars hydrate real listed volumes from GetItemSnapshotQty7d")
+
+        -- UI-064-Model: Hourly-only item (18 hours all on P3_DAY, 0 HIST7D) -> rangeUnit="H", rangeCount=18, rangeHours=18, rangeDays=1, avgVol30=240
+        local sameDayH24, sameDayQ24 = {}, {}
+        for h = P3_DAY * 24 + 2, P3_DAY * 24 + 19 do
+            sameDayH24[h] = 150000 + (h - P3_DAY * 24) * 500
+            sameDayQ24[h] = 10
+        end
+        ns.Pricing.GetItemSnapshotHist24 = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then return { startHour = P3_DAY * 24 + 2, prices = sameDayH24 } end
+            return nil
+        end
+        ns.Pricing.GetItemSnapshotQty24 = function(id, ek)
+            if ek == u60Econ and id == LOTUS_ID then return { startHour = P3_DAY * 24 + 2, qtys = sameDayQ24 } end
+            return nil
+        end
+        ns.Pricing.GetItemSnapshotHist7d = function() return nil end
+        ns.Pricing.GetItemSnapshotQty7d = function() return nil end
+        ns.IngestSnapshotData("META", u60Econ, string.format(
+            "return {v=1,updatedAt=%d,source='blizzard',windowDays=1,itemCount=1,hist24Count=1,hist7dCount=0,depthCount=0,velocityCount=0}",
+            P3_NOW))
+        ns.IngestSnapshotData("LATEST", u60Econ, string.format(
+            "%d:%s,%s,%s,%s,%s,%s", LOTUS_ID, encodeBase32(159500), encodeBase32(155000), encodeBase32(0),
+            encodeBase32(10), encodeBase32(3), encodeBase32(0)))
+        if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+        Model.Invalidate()
+        local v1H = Model.BuildView1Snapshot("LOTUS", "24H", { econKey = u60Econ, now = P3_NOW })
+        check(v1H.meta.rangeUnit == "H" and v1H.meta.rangeCount == 18 and v1H.meta.rangeHours == 18 and v1H.meta.rangeDays == 1,
+            string.format("UI-064-Model: Hourly-only View1 meta exports rangeUnit=H, rangeCount=18, rangeHours=18, rangeDays=1 (got %s/%s/%s/%s)",
+                tostring(v1H.meta.rangeUnit), tostring(v1H.meta.rangeCount), tostring(v1H.meta.rangeHours), tostring(v1H.meta.rangeDays)))
+        check(v1H.summary.rangeUnit == "H" and v1H.summary.rangeCount == 18 and v1H.summary.rangeHours == 18 and v1H.summary.rangeDays == 1,
+            "UI-064-Model: Hourly-only View1 summary mirrors rangeUnit/rangeCount/rangeHours/rangeDays")
+        check(v1H.summary.avgVol30 == 240,
+            "UI-064-Model: Hourly-only View1 scales avgVol30 by 24x (10/hr -> 240/day; got " .. tostring(v1H.summary.avgVol30) .. ")")
+
+        ns.Pricing.GetItemSnapshotHist24 = origH24
+        ns.Pricing.GetItemSnapshotQty24 = origQ24
+        ns.Pricing.GetItemSnapshotHist7d = origH7d
+        ns.Pricing.GetItemSnapshotQty7d = origQ7d
+    end
+
+    -- 11c. UI-062: No double-count in scanRealmSnapshotSectors when liveAt <= snapAt or mixed keys,
+    --      priceMode=="live_ah" snapshot bypass, and <40-item live realm dataMode=="live" + liveFlagshipCount
+    do
+        local u62Econ = "P3Small-Alliance"
+        hostEnv.setFixtureNow(P3_NOW)
+        if ns.snapshotRaw then ns.snapshotRaw[u62Econ] = nil end
+        if ns.snapshotParsed then ns.snapshotParsed[u62Econ] = nil end
+
+        local latestP = {}
+        local smallIds = { LOTUS_ID, 13463, 13464, 13465, 13466, 13467, 14344, 16203, 12359, 14047 }
+        for _, id in ipairs(smallIds) do
+            latestP[#latestP + 1] = string.format("%d:%s,%s,%s,%s,%s,%s",
+                id, encodeBase32(100000), encodeBase32(100000), encodeBase32(100000),
+                encodeBase32(25), encodeBase32(4), encodeBase32(0))
+        end
+        ns.IngestSnapshotData("META", u62Econ, string.format(
+            "return {v=1,updatedAt=%d,source='blizzard',windowDays=1,itemCount=%d,hist24Count=0,hist7dCount=0,depthCount=0,velocityCount=0}",
+            P3_NOW, #smallIds))
+        ns.IngestSnapshotData("LATEST", u62Econ, table.concat(latestP, ";"))
+
+        local prevLive62 = _G.MerchantMasterDB.ahPrices[u62Econ]
+        -- Older liveBank (liveAt < snapAt) containing overlapping numeric + string keys -> MUST NOT double-count!
+        _G.MerchantMasterDB.ahPrices[u62Econ] = {
+            _scannedAt = P3_NOW - 600,
+            [LOTUS_ID] = { price = 100000, qty = 25, at = P3_NOW - 600 },
+            [tostring(LOTUS_ID)] = { price = 100000, qty = 25, at = P3_NOW - 600 },
+            ["13463"] = { price = 100000, qty = 25, at = P3_NOW - 600 },
+            [13464] = { price = 100000, qty = 25, at = P3_NOW - 600 },
+        }
+        if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+        Model.Invalidate()
+
+        local u62 = gfm.getUniverse(u62Econ, P3_NOW)
+        check(u62.realmStats.totalTracked == 10,
+            "UI-062: scanRealmSnapshotSectors deduplicates overlapping snapshot + liveBank numeric/string keys (got "
+            .. tostring(u62.realmStats.totalTracked) .. ", expected 10)")
+        check(u62.dataMode == "live" and u62.liveFlagshipCount >= 1 and u62.liveFlagshipCount <= 10,
+            string.format("UI-062: <40-item live realm keeps dataMode='live' and exports liveFlagshipCount=%s",
+                tostring(u62.liveFlagshipCount)))
+
+        -- priceMode == "live_ah" bypasses snapshot items completely
+        local origModeFn = ns.GetEffectivePriceSource
+        ns.GetEffectivePriceSource = function() return "live_ah" end
+        Model.Invalidate()
+        local u62LiveOnly = gfm.getUniverse(u62Econ, P3_NOW)
+        ns.GetEffectivePriceSource = origModeFn
+        check(u62LiveOnly.realmStats.totalTracked == 3,
+            "UI-062: priceMode=='live_ah' bypasses snapshot items and counts only deduplicated liveBank items (got "
+            .. tostring(u62LiveOnly.realmStats.totalTracked) .. ", expected 3)")
+
+        _G.MerchantMasterDB.ahPrices[u62Econ] = prevLive62
+    end
+
+    -- 11d. UI-063: Winsorized basket/sector returns, RRG real-grid missing-ticker omission,
+    --      Correlation active-series filtering & corr.tickers preservation (Guardrail #5)
+    do
+        local u63Econ = "P3Math-Horde"
+        hostEnv.setFixtureNow(P3_NOW)
+        if ns.snapshotRaw then ns.snapshotRaw[u63Econ] = nil end
+        if ns.snapshotParsed then ns.snapshotParsed[u63Econ] = nil end
+
+        -- Seed 22+ flagships with 8-day HIST7D so buildSharedTimeGrid activates useReal=true (>=17),
+        -- give LOTUS (#13468) a +500% single-day spike (10g -> 60g) while DRMF stays flat at 10g,
+        -- and deliberately OMIT PARM (present in BOTH RRG_KEY_TICKERS and CORR_TICKERS!) from history.
+        local allFlags = Model.GetFlagships({ econKey = SEED_ECON, now = SEED_NOW })
+        local l63, h763 = {}, {}
+        local seededCount = 0
+        for idx, fl in ipairs(allFlags) do
+            if fl.sym ~= "PARM" and seededCount < 24 then
+                seededCount = seededCount + 1
+                local h7
+                if fl.itemID == LOTUS_ID then
+                    h7 = { 100000, 100000, 100000, 100000, 100000, 100000, 100000, 600000 }
+                elseif fl.sym == "DRMF" then
+                    h7 = { 100000, 100000, 100000, 100000, 100000, 100000, 100000, 100000 }
+                else
+                    local base = 50000 + (idx % 7) * 10000
+                    h7 = {}
+                    for d = 1, 8 do
+                        h7[d] = base + d * (400 + (idx % 5) * 150) * (((d + idx) % 2 == 0) and 1 or -1)
+                    end
+                end
+                local lastC = h7[8]
+                l63[#l63 + 1] = string.format("%d:%s,%s,%s,%s,%s,%s",
+                    fl.itemID, encodeBase32(lastC), encodeBase32(h7[4]), encodeBase32(h7[4]),
+                    encodeBase32(30), encodeBase32(5), encodeBase32(0))
+                h763[#h763 + 1] = tostring(fl.itemID) .. ":" .. encodeSeriesB32(P3_DAY - 7, h7)
+            end
+        end
+        ns.IngestSnapshotData("META", u63Econ, string.format(
+            "return {v=1,updatedAt=%d,source='blizzard',windowDays=8,itemCount=%d,hist24Count=0,hist7dCount=%d,depthCount=0,velocityCount=0}",
+            P3_NOW, #l63, #h763))
+        ns.IngestSnapshotData("LATEST", u63Econ, table.concat(l63, ";"))
+        ns.IngestSnapshotData("HIST7D", u63Econ, table.concat(h763, ";"))
+        if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+        Model.Invalidate()
+
+        local v1M = Model.BuildView1Snapshot("LOTUS", "7D", { econKey = u63Econ, now = P3_NOW })
+        local herbIdx = nil
+        for _, ic in ipairs(v1M.indices or {}) do
+            if ic.sym == "HERB-20" then herbIdx = ic; break end
+        end
+        check(herbIdx ~= nil and herbIdx.changePct <= 35.1,
+            "UI-063: HERB-20 basket winsorizes +500% single-constituent daily spike to <= 35% (got "
+            .. tostring(herbIdx and herbIdx.changePct) .. "%)")
+
+        local v2M = Model.BuildView2Snapshot("7D", true, { econKey = u63Econ, now = P3_NOW, corrMode = "items" })
+        -- RRG with showTickers=true on real grid MUST omit unseeded PARM (while keeping seeded LOTUS)
+        local sawParmRRG, sawLotusRRG = false, false
+        for _, ent in ipairs((v2M.rrg and v2M.rrg.entities) or {}) do
+            if ent.kind == "ticker" and ent.id == "PARM" then sawParmRRG = true end
+            if ent.kind == "ticker" and ent.id == "LOTUS" then sawLotusRRG = true end
+        end
+        check(sawLotusRRG and (not sawParmRRG),
+            "UI-063: RRG keeps seeded LOTUS and omits unseeded PARM when useReal==true (never falls back to prices65)")
+
+        -- Correlation items mode preserves corr.tickers (Guardrail #5) and excludes unseeded PARM
+        local cItems = v2M.correlation
+        check(type(cItems) == "table" and type(cItems.tickers) == "table" and #cItems.tickers >= 2 and #cItems.tickers <= 7,
+            "UI-063 / Guardrail #5: Correlation items mode preserves corr.tickers with active-history tickers only (got #"
+            .. tostring(cItems and cItems.tickers and #cItems.tickers) .. ")")
+        for _, tk in ipairs(cItems.tickers or {}) do
+            check(tk ~= "PARM", "UI-063: Unseeded ticker PARM excluded from real-grid items correlation matrix")
+        end
+        for _, sp in ipairs(cItems.clusterSplits or {}) do
+            check(sp >= 1 and sp < #cItems.tickers,
+                "UI-063: Remapped clusterSplits stay strictly within 1..(#tickers-1)")
+        end
+    end
+
+    -- 11e. UI-077: Empty / short-series stale-element clearing across all 7 chart panes
+    do
+        local host77 = CreateFrame("Frame", nil, UIParent)
+        host77:SetSize(780, 320)
+
+        local sampleBars = {}
+        local sampleRsi, sampleSig, sampleMacd, sampleHist = {}, {}, {}, {}
+        for i = 1, 15 do
+            local base = 10.0 + i * 0.1
+            sampleBars[i] = {
+                open = base, high = base + 0.2, low = base - 0.15, close = base + 0.08,
+                volume = 50 + i * 3, date = string.format("D%02d", i), axisLabel = string.format("D%02d", i),
+            }
+            sampleRsi[i] = 45 + i
+            sampleSig[i] = 0.05 * i
+            sampleMacd[i] = 0.06 * i
+            sampleHist[i] = 0.01 * i
+        end
+
+        -- 1. CandlestickPane
+        local cPane = Charts.CreateCandlestickPane(host77)
+        cPane:SetSize(780, 260)
+        cPane:Render({ bars = sampleBars, overlays = {}, activePivots = { classic = { P = 10.8, R1 = 11.4, S1 = 10.2 } } }, { showXAxis = true })
+        check(cPane._bodies[1]:IsShown() and cPane._hitCols[1]:IsShown() and cPane._lastPill:IsShown(),
+            "UI-077: CandlestickPane populates bodies, hitCols, and lastPill on n=15")
+        cPane:Render({ bars = { sampleBars[1] } })
+        check(not cPane._bodies[1]:IsShown() and not cPane._hitCols[1]:IsShown()
+            and not cPane._lastPill:IsShown() and not cPane._axisBg:IsShown() and not cPane._xLabels[1]:IsShown(),
+            "UI-077: CandlestickPane hides all stale bodies, hitCols, pills, axis, and labels on n<2")
+
+        -- 2. VolumePane
+        local vPane = Charts.CreateVolumePane(host77)
+        vPane:SetSize(780, 74)
+        vPane:Render({ bars = sampleBars, volMa20 = { 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78 }, rvol = 2.75 })
+        check(vPane._bars[1]:IsShown() and vPane._pill:IsShown(), "UI-077: VolumePane populates bars and pill")
+        check(tostring(vPane._legend:GetText() or ""):find("RVOL 2.75x", 1, true) ~= nil,
+            "UI-080: VolumePane renders caller-supplied finite data.rvol (got '" .. tostring(vPane._legend:GetText()) .. "')")
+        vPane:Render({ bars = {} })
+        check(not vPane._bars[1]:IsShown() and not vPane._pill:IsShown() and vPane._legend:GetText() == "",
+            "UI-077: VolumePane clears stale bars, pill, and legend on empty bars")
+
+        -- 3. OscillatorPane
+        local oPane = Charts.CreateOscillatorPane(host77, { loBand = 30, hiBand = 70 })
+        oPane:SetSize(780, 50)
+        local lowRsi = {}
+        for i = 1, 15 do lowRsi[i] = (i == 15) and 0 or 50 end
+        oPane:Render({ primary = lowRsi, secondary = sampleRsi })
+        check(oPane._pill:IsShown() and oPane._line1[1]:IsShown(), "UI-077: OscillatorPane populates line and pill")
+        local oPillPt = oPane._pill._points and oPane._pill._points[1]
+        check(oPillPt ~= nil and (oPillPt[5] or 0) >= 13,
+            "UI-080: OscillatorPane clamps extreme low yLast pill to >= plotB + 8 (got y=" .. tostring(oPillPt and oPillPt[5]) .. ")")
+        oPane:Render({ primary = { 50 } })
+        check(not oPane._pill:IsShown() and not oPane._line1[1]:IsShown() and not oPane._bandShade:IsShown(),
+            "UI-077: OscillatorPane clears stale lines, band shade, and pill on n<2")
+
+        -- 4. MacdPane
+        local mPane = Charts.CreateMacdPane(host77)
+        mPane:SetSize(780, 90)
+        mPane:Render({ macd = sampleMacd, signal = sampleSig, hist = sampleHist })
+        check(mPane._histBars[1]:IsShown() and mPane._pill:IsShown(), "UI-077: MacdPane populates histBars and pill")
+        mPane:Render({ macd = {} })
+        check(not mPane._histBars[1]:IsShown() and not mPane._pill:IsShown() and not mPane._zeroLine:IsShown(),
+            "UI-077: MacdPane clears stale bars, zero line, and pill on empty data")
+
+        -- 5. RRGPane
+        local rPane = Charts.CreateRRGPane(host77)
+        rPane:SetSize(460, 320)
+        rPane:Render({
+            minX = 88, maxX = 112, minY = 88, maxY = 112,
+            entities = {
+                { id = "HERB", label = "Herbs", kind = "sector", pts = { { x = 96, y = 98 }, { x = 104, y = 106 } } },
+            },
+        })
+        check(rPane._axisX:IsShown() and rPane._qLabels[1]:IsShown() and rPane._entities[1].head:IsShown(),
+            "UI-077: RRGPane populates axis, quadrant labels, and entity head")
+        -- UI-080: Wide RRG span (88..112) uses step 4 anchored on 100 and displays all 7 ticks (88..112) without truncation!
+        local rrgXTicks = {}
+        for i = 1, #rPane._xLabels do
+            if rPane._xLabels[i]:IsShown() then rrgXTicks[#rrgXTicks + 1] = rPane._xLabels[i]:GetText() end
+        end
+        check(#rrgXTicks == 7 and rrgXTicks[1] == "88" and rrgXTicks[4] == "100" and rrgXTicks[7] == "112",
+            "UI-080: RRGPane wide span 88..112 renders 7 ticks step=4 anchored on 100 (got " .. table.concat(rrgXTicks, ",") .. ")")
+        rPane:Render({ entities = {} })
+        check(not rPane._axisX:IsShown() and not rPane._qLabels[1]:IsShown() and not rPane._entities[1].head:IsShown(),
+            "UI-077: RRGPane clears stale axes, quadrant labels, and entities on empty data")
+
+        -- 6. TreemapPane
+        local tPane = Charts.CreateTreemapPane(host77)
+        tPane:SetSize(520, 260)
+        tPane:Render({
+            sectors = {
+                { name = "Herbs", short = "HERB", x = 0, y = 0, w = 1, h = 1, wChg = 2.5,
+                  tiles = { { sym = "LOTUS", name = "Black Lotus", x = 0, y = 0, w = 1, h = 1, chg1d = 2.5, last = 12.5, turnover24h = 2000 } } },
+            },
+        })
+        check(tPane._secBoxes[1].frame:IsShown() and tPane._tiles[1]:IsShown(), "UI-077: TreemapPane populates secBox and tile")
+        tPane:Render({ sectors = {} })
+        check(not tPane._secBoxes[1].frame:IsShown() and not tPane._tiles[1]:IsShown(),
+            "UI-077: TreemapPane clears stale sector boxes and tiles on empty sectors")
+
+        -- 7. CorrelationMatrix + UI-080 4 dividers (8 lines) & >= n split guard
+        local cmPane = Charts.CreateCorrelationMatrix(host77)
+        cmPane:SetSize(460, 240)
+        local t8, m8 = {}, {}
+        for i = 1, 8 do
+            t8[i] = "T" .. i
+            m8[i] = {}
+            for j = 1, 8 do m8[i][j] = (i == j) and 1.0 or 0.25 end
+        end
+        cmPane:Render({ tickers = t8, matrix = m8, clusterSplits = { 2, 4, 6, 7, 8 } })
+        check(cmPane._cells[1]:IsShown() and cmPane._divLines[8]:IsShown(),
+            "UI-080: CorrelationMatrix renders all 4 cluster dividers (8 lines) and ignores split >= n")
+        cmPane:Render({ tickers = { "T1" }, matrix = { { 1 } } })
+        check(not cmPane._cells[1]:IsShown() and not cmPane._divLines[1]:IsShown() and not cmPane._colLabels[1]:IsShown(),
+            "UI-077: CorrelationMatrix clears stale cells, dividers, and labels on n<2")
+    end
+
+    -- 11f. UI-078 + UI-079-Charts + UI-080 (Candlestick sub-0.25g 4-dec, pivot clipping, sma20 Y-bounds,
+    --      ema50 sky color, xTickIndices, n=15 vStep, crosshair Y/X pills, Sparkline flat center, DepthPane single-tier & narrow)
+    do
+        local host78 = CreateFrame("Frame", nil, UIParent)
+        host78:SetSize(780, 260)
+        local cp = Charts.CreateCandlestickPane(host78)
+        cp:SetSize(780, 260)
+
+        -- Sub-0.25g bars (0.0080g..0.0120g) + out-of-range stepped pivot + sma20/ema50 check
+        local microBars, microSma20, microEma50 = {}, {}, {}
+        for i = 1, 15 do
+            local px = 0.0080 + (i - 1) * (0.0040 / 14)
+            microBars[i] = {
+                open = px, high = px + 0.0004, low = px - 0.0003, close = px + 0.0002,
+                volume = 100, date = string.format("H%02d", i), axisLabel = string.format("H%02d", i),
+            }
+            microSma20[i] = (i == 10) and 0.0180 or px -- pushes upper bound above bar highs!
+            microEma50[i] = px + 0.0001
+        end
+        cp:Render({
+            bars = microBars,
+            overlays = { sma20 = microSma20, ema50 = microEma50 },
+            visible = { sma20 = true, ema9 = false, ema21 = false, ema50 = true, bb = false, pivots = true },
+            activePivots = { classic = { P = 0.0100, R1 = 0.0115, S1 = 0.0085 } },
+            steppedPivots = {
+                { startIdx = 1, endIdx = 7, active = false, classic = { P = 999.0, R1 = 1000.0, S1 = -50.0 } },
+                { startIdx = 8, endIdx = 15, active = true, classic = { P = 0.0100, R1 = 0.0115, S1 = 0.0085 } },
+            },
+        }, { showXAxis = false, priceSuffix = "g" })
+
+        local st = cp._renderState
+        check(st.pMin >= 0, "UI-078: Sub-0.25g CandlestickPane clamps pMin >= 0 (got " .. tostring(st.pMin) .. ")")
+        check(st.pMin + st.pSpan >= 0.0180,
+            "UI-078: CandlestickPane includes enabled sma20 overlay in Y-axis bounds (max=" .. tostring(st.pMin + st.pSpan) .. ")")
+        check(st.priceDec == 4 and tostring(cp._lastPillPrice:GetText() or ""):match("^0%.0122g$") ~= nil,
+            "UI-078: Sub-0.25g LAST pill uses 4-decimal formatting (got '" .. tostring(cp._lastPillPrice:GetText()) .. "')")
+        check(tostring(cp._swingHi.pill._txt:GetText() or ""):match("^H 0%.0124g$") ~= nil,
+            "UI-078: Sub-0.25g swing callout uses 4-decimal formatting (got '" .. tostring(cp._swingHi.pill._txt:GetText()) .. "')")
+        -- Check that out-of-range historical stepped pivot rays (999g / -50g) did NOT plot outside [plotB, plotT]
+        for li = 1, #cp._pivLines do
+            local ln = cp._pivLines[li]
+            if ln:IsShown() and ln._startPoint and ln._endPoint then
+                local sy = ln._startPoint[4] or 0
+                local ey = ln._endPoint[4] or 0
+                check(sy >= st.plotB - 0.5 and sy <= st.plotT + 0.5 and ey >= st.plotB - 0.5 and ey <= st.plotT + 0.5,
+                    "UI-078: Stepped pivot ray stays clipped inside [plotB, plotT]")
+            end
+        end
+        -- Check pDefs[4] uses sky color (not cobalt) when ema21==false & ema50==true
+        local ov4Col = cp._polyDefs and cp._polyDefs[4] and cp._polyDefs[4].col
+        check(ov4Col ~= nil and ov4Col[1] > 0.20 and ov4Col[2] > 0.70,
+            "UI-078: CandlestickPane pDefs[4] uses sky color when ema21=false and ema50=true")
+
+        -- UI-079-Charts: Crosshair Y pill uses 4 decimals + priceSuffix, and X pill hides when showXAxis == false
+        cp._hitCols[1]:GetScript("OnEnter")(cp._hitCols[1])
+        check(cp._crossYPill:IsShown() and cp._crossYPill._txt:GetText() == "0.0082g",
+            "UI-079-Charts: Crosshair Y pill formats sub-0.25g with 4 decimals + priceSuffix (got '"
+            .. tostring(cp._crossYPill._txt:GetText()) .. "')")
+        check(not cp._crossXPill:IsShown(),
+            "UI-079-Charts: Crosshair X pill stays hidden when opts.showXAxis == false")
+        cp._hitCols[1]:GetScript("OnLeave")(cp._hitCols[1])
+
+        -- UI-079-Charts: n=15 fallback uses ceil(15/8)=2 (8 ticks spanning 1..15) AND explicit opts.xTickIndices
+        cp:Render({ bars = microBars, overlays = {} }, { showXAxis = true })
+        local autoLbls = {}
+        for i = 1, #cp._xLabels do
+            if cp._xLabels[i]:IsShown() then autoLbls[#autoLbls + 1] = cp._xLabels[i]:GetText() end
+        end
+        check(#autoLbls == 8 and autoLbls[1] == "H01" and autoLbls[8] == "H15",
+            "UI-079-Charts: n=15 default X-ticks use ceil(15/8)=2 -> 8 labels H01..H15 (got " .. table.concat(autoLbls, ",") .. ")")
+
+        cp:Render({ bars = microBars, overlays = {} }, { showXAxis = true, xTickIndices = { 1, 5, 10, 15 } })
+        local customLbls = {}
+        for i = 1, #cp._xLabels do
+            if cp._xLabels[i]:IsShown() then customLbls[#customLbls + 1] = cp._xLabels[i]:GetText() end
+        end
+        check(#customLbls == 4 and customLbls[1] == "H01" and customLbls[2] == "H05"
+            and customLbls[3] == "H10" and customLbls[4] == "H15",
+            "UI-079-Charts: Explicit opts.xTickIndices renders exact requested ticks (got " .. table.concat(customLbls, ",") .. ")")
+
+        -- UI-080: Flat sparkline centers vertically at padY + plotH * 0.5
+        local sp = Charts.CreateSparkline(host78)
+        sp:SetSize(100, 40)
+        sp:Render({ 10, 10, 10, 10 })
+        local dotPt = sp._dot._points and sp._dot._points[1]
+        check(dotPt ~= nil and approxEq(dotPt[5], 20.0, 0.5),
+            "UI-080: Flat Sparkline centers vertically at padY + plotH*0.5 = 20.0 (got " .. tostring(dotPt and dotPt[5]) .. ")")
+
+        -- UI-080: DepthPane single-tier mktX offset, narrow _lblTiers auto-hide, and explicit t.isBelowMkt==false
+        local dp1 = Charts.CreateDepthPane(host78)
+        dp1:SetSize(320, 74)
+        dp1:Render({ marketAvg7d = 10.0, asks = { { px = 10.0, qty = 20 } } })
+        local d1Pt = dp1._avgDashes[1]._startPoint
+        local d1X = d1Pt and d1Pt[3] or 0
+        -- plotL=6, plotW=308 -> bar center = 160, barW1 = 54 -> bar right edge = 187 -> mktX = 191!
+        check(d1X >= 189 and dp1._lblTiers:IsShown(),
+            "UI-080: Single-tier DepthPane offsets 7D AVG line past bar 1 right edge and shows _lblTiers at 320px (x=" .. tostring(d1X) .. ")")
+        dp1:SetSize(240, 74)
+        dp1:Render({ marketAvg7d = 10.0, asks = { { px = 10.0, qty = 20 } } })
+        check(not dp1._lblTiers:IsShown(),
+            "UI-080: Narrow DepthPane (240px < 280px) auto-hides _lblTiers to prevent overlap")
+        dp1:SetSize(320, 74)
+        dp1:Render({ marketAvg7d = 20.0, asks = { { px = 15.0, qty = 20, isBelowMkt = false } } })
+        local rCol = dp1._lblCumAsk._textColor
+        check(rCol ~= nil and rCol[1] > 0.80 and (rCol[2] or 1) < 0.45,
+            "UI-080: DepthPane preserves explicit t.isBelowMkt=false (renders downTv coral, not amber/teal)")
+    end
+end
+
 -- Clean up snapshots and leave host in clean default View 1 state
 hostEnv.clearSyntheticSnapshots()
 Model.Invalidate()

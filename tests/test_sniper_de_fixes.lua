@@ -1540,6 +1540,172 @@ do
 	end
 end
 
+-------------------------------------------------------------------------------
+-- 10. Phase 3 UI_Sniper Regressions: AH-038, AH-039, AH-048
+-------------------------------------------------------------------------------
+do
+	local SUI = ns.UISniper
+	if SUI and SUI.Show and not (SUI.GetViews and SUI.GetViews().gap) then
+		SUI.Show("sniper_gap")
+	end
+	local views = SUI and SUI.GetViews and SUI.GetViews()
+	local gv = views and views.gap
+	local vv = views and views.vendor
+	local dv = views and views.de
+	check(gv ~= nil and vv ~= nil and dv ~= nil, "Phase 3 UI_Sniper views available")
+
+	-- AH-038 (UI_Sniper): Neutral 15% cut reflected in DE effective value, toggle label, tooltip, & coverage econ
+	local origDynCutUI = ns.GetDynamicAHCut
+	local origDetectEconUI = ns.DetectActiveEconomy
+	local origCovUI = ns.GetDEMaterialPriceCoverage
+	local covEconArg = nil
+	ns.GetDynamicAHCut = function() return 0.15 end
+	ns.DetectActiveEconomy = function() return "Forever-Neutral" end
+	ns.GetDEMaterialPriceCoverage = function(econArg)
+		covEconArg = econArg
+		return { missing = 0, total = 24 }
+	end
+	local origGetDEDealsUI = SE.GetDEDeals
+	local deNeutralDeal = {
+		idKey = "de:59001", mode = "de", itemID = 59001, itemName = "Neutral UI Helm",
+		economy = "Forever-Neutral", ahPrice = 7000, deGross = 10000,
+		buyQty = 1, profitableQty = 1, listedQty = 1, status = "unverified",
+	}
+	local deGoneDeal = {
+		idKey = "de:59002", mode = "de", itemID = 59002, itemName = "Gone DE Helm",
+		economy = "Forever-Neutral", ahPrice = 5000, deGross = 20000, deNet = 17000, totalProfit = 12000,
+		buyQty = 1, profitableQty = 1, listedQty = 1, status = "unavailable",
+	}
+	local deNotProfDeal = {
+		idKey = "de:59003", mode = "de", itemID = 59003, itemName = "Unprof DE Helm",
+		economy = "Forever-Neutral", ahPrice = 5000, deGross = 20000, deNet = 17000, totalProfit = 12000,
+		buyQty = 1, profitableQty = 1, listedQty = 1, status = "not_profitable",
+	}
+	SE.GetDEDeals = function() return { deNeutralDeal, deGoneDeal, deNotProfDeal } end
+	SE.SetOption("deApplyAHCut", true)
+	SE.SetOption("deUseArcaneSalvager", false)
+	SE.SetOption("deMinProfitCopper", 0)
+	SUI.Show("sniper_de")
+	check(dv.filters.applyAHCut.label:GetText() == "15% AH Cut",
+		"AH-038 UI: Neutral AH updates DE cut toggle label to '15% AH Cut' (got " .. tostring(dv.filters.applyAHCut.label:GetText()) .. ")")
+	check(covEconArg == "Forever-Neutral", "AH-038 UI: refreshDEView forwards active economy to GetDEMaterialPriceCoverage")
+	-- KPI pill must exclude unavailable + not_profitable deals: only deNeutralDeal (+1500c = 15s, 1 item) counted!
+	local deKpiTxt = (dv.kpiPill.label and dv.kpiPill.label:GetText()) or (dv.kpiPill.fs and dv.kpiPill.fs:GetText()) or tostring(dv.kpiPill._uiLastText or "")
+	check(deKpiTxt:find("(1 items, 1 units)", 1, true) ~= nil,
+		"AH-039 UI: refreshDEView KPI excludes unavailable & not_profitable deals (got " .. tostring(deKpiTxt) .. ")")
+	-- DE row tooltip shows "-15% AH"
+	local ttLines = {}
+	local origTT = _G.GameTooltip
+	_G.GameTooltip = {
+		SetOwner = function() end,
+		ClearLines = function() ttLines = {} end,
+		SetHyperlink = function() end,
+		SetItemByID = function() end,
+		AddLine = function(_, l) ttLines[#ttLines + 1] = tostring(l) end,
+		AddDoubleLine = function(_, l, r) ttLines[#ttLines + 1] = tostring(l) .. "=" .. tostring(r) end,
+		Show = function() end,
+		Hide = function() end,
+	}
+	if dv.table and dv.table.rows and dv.table.rows[1] and dv.table.rows[1]:GetScript("OnEnter") then
+		dv.table.rows[1]:GetScript("OnEnter")(dv.table.rows[1])
+	end
+	local has15Line = false
+	for _, ln in ipairs(ttLines) do
+		if ln:find("-15% AH", 1, true) then has15Line = true end
+	end
+	check(has15Line, "AH-038 UI: DE row tooltip shows dynamic '-15% AH' on Neutral AH")
+	_G.GameTooltip = origTT
+	SE.GetDEDeals = origGetDEDealsUI
+	ns.GetDynamicAHCut = origDynCutUI
+	ns.DetectActiveEconomy = origDetectEconUI
+	ns.GetDEMaterialPriceCoverage = origCovUI
+
+	-- AH-039 UI: refreshVendorView KPI excludes unavailable / overpriced / not_profitable / purchased / done
+	local origGetVendorDealsUI = SE.GetVendorDeals
+	SE.GetVendorDeals = function()
+		return {
+			{ idKey = "vendor:59010", mode = "vendor", itemID = 59010, itemName = "Active Vendor", ahPrice = 1000, vendorSell = 3000, profitPerUnit = 2000, totalProfit = 2000, quantity = 1, status = "ready_to_buy" },
+			{ idKey = "vendor:59011", mode = "vendor", itemID = 59011, itemName = "Gone Vendor", ahPrice = 1000, vendorSell = 9000, profitPerUnit = 8000, totalProfit = 8000, quantity = 1, status = "unavailable" },
+			{ idKey = "vendor:59012", mode = "vendor", itemID = 59012, itemName = "Overpriced Vendor", ahPrice = 1000, vendorSell = 9000, profitPerUnit = 8000, totalProfit = 8000, quantity = 1, status = "overpriced" },
+			{ idKey = "vendor:59013", mode = "vendor", itemID = 59013, itemName = "Purchased Vendor", ahPrice = 1000, vendorSell = 9000, profitPerUnit = 8000, totalProfit = 8000, quantity = 1, status = "purchased" },
+		}
+	end
+	SE.SetOption("vendorMinProfitCopper", 0)
+	SUI.Show("sniper_vendor")
+	local vKpiTxt = (vv.kpiPill.label and vv.kpiPill.label:GetText()) or (vv.kpiPill.fs and vv.kpiPill.fs:GetText()) or tostring(vv.kpiPill._uiLastText or "")
+	check(vKpiTxt:find("(1)", 1, true) ~= nil,
+		"AH-039 UI: refreshVendorView KPI excludes unavailable/overpriced/purchased deals (got " .. tostring(vKpiTxt) .. ")")
+	SE.GetVendorDeals = origGetVendorDealsUI
+
+	-- AH-039 UI: collectGapDeals drops > 0 bypass guards (rejects zero qty / <=0 roi / zero dailySold under positive filters)
+	local origGetGapDealsUI = SE.GetGapDeals
+	SE.GetGapDeals = function()
+		return {
+			{ idKey = "gap:59020", kind = "commodity", mode = "gap", itemID = 59020, itemName = "Good Gap", buyQty = 10, avgBuyPrice = 1000, nextTierPrice = 2000, relistPrice = 1999, gapPct = 90, roiPct = 80, netProfit = 8000, totalCost = 10000, dailySold = 40, status = "ready" },
+			{ idKey = "gap:59021", kind = "commodity", mode = "gap", itemID = 59021, itemName = "Zero Qty", buyQty = 0, avgBuyPrice = 1000, nextTierPrice = 2000, relistPrice = 1999, gapPct = 90, roiPct = 80, netProfit = 8000, totalCost = 10000, dailySold = 40, status = "ready" },
+			{ idKey = "gap:59022", kind = "commodity", mode = "gap", itemID = 59022, itemName = "Neg ROI", buyQty = 10, avgBuyPrice = 1000, nextTierPrice = 2000, relistPrice = 1999, gapPct = 90, roiPct = -5, netProfit = 8000, totalCost = 10000, dailySold = 40, status = "ready" },
+			{ idKey = "gap:59023", kind = "commodity", mode = "gap", itemID = 59023, itemName = "Zero Sales", buyQty = 10, avgBuyPrice = 1000, nextTierPrice = 2000, relistPrice = 1999, gapPct = 90, roiPct = 80, netProfit = 8000, totalCost = 10000, dailySold = 0, status = "ready" },
+		}
+	end
+	SE.SetOption("minQty", 5)
+	SE.SetOption("minRoiPct", 20)
+	SE.SetOption("minDailySales", 2)
+	SE.SetOption("minGapPct", 10)
+	SE.SetOption("minProfitCopper", 100)
+	SUI.Show("sniper_gap")
+	local gapRenderedCount = gv.table and gv.table.data and #gv.table.data or 0
+	check(gapRenderedCount == 1 and gv.table.data[1].itemID == 59020,
+		"AH-039 UI: collectGapDeals rejects qty=0, roi<=0, dailySold=0 when positive filters are set (got " .. tostring(gapRenderedCount) .. ")")
+	SE.GetGapDeals = origGetGapDealsUI
+
+	-- AH-048 UI: Gap Price Ladder avoids 60px collapse on initial GetWidth()==0, updates on resize/Layout, and preserves [WALL] + post-wall tier
+	local lad = gv.ladder or (gv.ensureLadder and gv.ensureLadder())
+	check(lad ~= nil and lad.frame ~= nil and gv.ladder == lad, "AH-048: Gap ladder panel built")
+	-- Simulate initial collapsed width = 0 on frame and barTrack (before layout)
+	lad.frame:SetWidth(0)
+	gv.frame:SetWidth(760)
+	lad.tierRows[1].barTrack:SetWidth(0)
+	local deepLadderDeal = {
+		idKey = "gap:59030", kind = "commodity", mode = "gap", itemID = 59030, itemName = "Deep Ladder Ore",
+		buyQty = 70, avgBuyPrice = 1300, totalCost = 91000, nextTierPrice = 3000, relistPrice = 2999,
+		ahCut = 10497, netProfit = 108433, roiPct = 119, estHoursToSell = 4, dailySold = 40, status = "ready",
+		ladder = {
+			{ unitPrice = 1000, quantity = 10, isBuy = true },
+			{ unitPrice = 1100, quantity = 10, isBuy = true },
+			{ unitPrice = 1200, quantity = 10, isBuy = true },
+			{ unitPrice = 1300, quantity = 10, isBuy = true },
+			{ unitPrice = 1400, quantity = 10, isBuy = true },
+			{ unitPrice = 1500, quantity = 10, isBuy = true },
+			{ unitPrice = 1600, quantity = 10, isBuy = true }, -- 7 [BUY] tiers!
+			{ unitPrice = 3000, quantity = 50, isWall = true }, -- [WALL]!
+			{ unitPrice = 3500, quantity = 40, role = "above" }, -- post-wall context!
+		},
+	}
+	lad:Render(deepLadderDeal)
+	check(lad.frame:IsShown() == true, "AH-048: ladder:Render shows frame")
+	check(lad._lastTrackW ~= nil and lad._lastTrackW > 60,
+		"AH-048: ladder avoids 60px collapse when frame:GetWidth()==0 (got trackW=" .. tostring(lad._lastTrackW) .. ")")
+	-- Verify collapsed summary row + [WALL] + post-wall tier are all preserved in the 6 rows!
+	check(lad.tierRows[3].noteFs:GetText() == "+4 tiers",
+		"AH-048: Intermediate [BUY] tiers collapsed into summary row (got '" .. tostring(lad.tierRows[3].noteFs:GetText()) .. "')")
+	check(lad.tierRows[5].tagFs:GetText() == "[WALL]" and lad.tierRows[6].tagFs:GetText() == "TIER",
+		"AH-048: [WALL] cliff tier (row 5) and post-wall context tier (row 6) preserved on >=6 [BUY] tiers")
+	-- Resize via OnSizeChanged & UI.Layout updates barFill widths
+	local wallFillBefore = lad.tierRows[5].barFill:GetWidth()
+	lad.frame:SetWidth(980)
+	local onLadSize = lad.frame:GetScript("OnSizeChanged")
+	check(type(onLadSize) == "function", "AH-048: ladder frame has OnSizeChanged hook")
+	onLadSize(lad.frame, 980, 178)
+	check(lad.tierRows[5].barFill:GetWidth() > wallFillBefore,
+		"AH-048: ladder OnSizeChanged updates barFill widths dynamically")
+	local wallFillMid = lad.tierRows[5].barFill:GetWidth()
+	lad.frame:SetWidth(1120)
+	SUI.Layout()
+	check(lad.tierRows[5].barFill:GetWidth() > wallFillMid,
+		"AH-048: UI.Layout() triggers ladder:Layout() to resize barFill widths")
+	lad.frame:Hide()
+end
+
 SE.ClearDEDeals()
 ns._defaultGetItemDEBreakdown = origDefaultDE
 ns.GetItemDEBreakdown = origGetDE

@@ -402,6 +402,7 @@ local function ensureStatsDB()
 	local s = _G.MerchantMasterDB.consoleStats
 	if type(s.fullScans) ~= "number" then s.fullScans = 0 end
 	if type(s.partialScans) ~= "number" then s.partialScans = 0 end
+	if type(s.quickRefreshes) ~= "number" then s.quickRefreshes = 0 end
 	if type(s.singleRefreshes) ~= "number" then s.singleRefreshes = 0 end
 	if type(s.deepLotScans) ~= "number" then s.deepLotScans = 0 end
 	return s
@@ -422,6 +423,11 @@ function CE.RecordAHScan(kind, info)
 	elseif kind == "partial" then
 		s.partialScans = (s.partialScans or 0) + 1
 		s.lastPartialAt = at
+	elseif kind == "quick_refresh" then
+		s.quickRefreshes = (s.quickRefreshes or 0) + 1
+		s.lastQuickRefreshAt = at
+		s.lastQuickRefreshItems = safeNum(info.items, 0) or 0
+		s.lastQuickRefreshScope = safeStr(info.scope, "")
 	elseif kind == "single" then
 		s.singleRefreshes = (s.singleRefreshes or 0) + 1
 		s.lastSingleAt = at
@@ -454,12 +460,16 @@ function CE.GetRefreshSummary()
 		activeEcon = activeEcon,
 		manualFullScans = stats.fullScans or 0,
 		manualPartialScans = stats.partialScans or 0,
+		manualQuickRefreshes = stats.quickRefreshes or 0,
 		manualSingleRefreshes = stats.singleRefreshes or 0,
 		manualDeepLotScans = stats.deepLotScans or 0,
 		lastFullScanAt = stats.lastFullScanAt or manualAt or 0,
 		lastFullScanItems = stats.lastFullScanItems or 0,
 		lastFullScanSec = stats.lastFullScanSec or 0,
 		lastPartialAt = stats.lastPartialAt or 0,
+		lastQuickRefreshAt = stats.lastQuickRefreshAt or 0,
+		lastQuickRefreshItems = stats.lastQuickRefreshItems or 0,
+		lastQuickRefreshScope = stats.lastQuickRefreshScope or "",
 		lastSingleAt = stats.lastSingleAt or 0,
 		lastDeepLotAt = stats.lastDeepLotAt or 0,
 		snapMeta = snapMeta,
@@ -492,6 +502,64 @@ local function estimateTableInner(tbl, depthLimit, seen, state, isSecretVal, isS
 	local sampled = 0
 	local sampledBytes = 0
 	local remaining = 0
+	local tableChildrenLeft = 0
+	if depthLimit > 1 and visited < limit then
+		if not isSecretVal and not isSecretTbl then
+			for _, v in pairs(tbl) do
+				if type(v) == "table" and not seen[v] then
+					tableChildrenLeft = tableChildrenLeft + 1
+				end
+			end
+		else
+			for k, v in pairs(tbl) do
+				if (not isSecretVal or (not isSecretVal(k) and not isSecretVal(v)))
+					and type(v) == "table" and not seen[v]
+					and (not isSecretTbl or not isSecretTbl(v)) then
+					tableChildrenLeft = tableChildrenLeft + 1
+				end
+			end
+		end
+	end
+
+	local function visitChildTable(v)
+		local avail = limit - visited
+		if depthLimit > 1 and avail > 0 then
+			if seen[v] then
+				if tableChildrenLeft > 0 then
+					tableChildrenLeft = tableChildrenLeft - 1
+				end
+				return 0
+			end
+			local subLimit = limit
+			if tableChildrenLeft > 1 then
+				local reserve = tableChildrenLeft - 1
+				local budgetPool = avail - reserve
+				if budgetPool < tableChildrenLeft then
+					budgetPool = avail
+				end
+				local fairShare = floor(budgetPool / tableChildrenLeft)
+				local childBudget
+				if fairShare >= 16 or tableChildrenLeft <= 32 then
+					childBudget = max(1, fairShare)
+				else
+					childBudget = min(avail, 64)
+				end
+				subLimit = visited + childBudget
+			end
+			if tableChildrenLeft > 0 then
+				tableChildrenLeft = tableChildrenLeft - 1
+			end
+			state.limit = subLimit
+			local _, subBytes = estimateTableInner(v, depthLimit - 1, seen, state, isSecretVal, isSecretTbl)
+			state.limit = limit
+			visited = state.visited
+			return subBytes
+		end
+		if depthLimit > 1 then
+			state.truncated = true
+		end
+		return 48
+	end
 
 	if not isSecretVal and not isSecretTbl then
 		for k, v in pairs(tbl) do
@@ -513,16 +581,7 @@ local function estimateTableInner(tbl, depthLimit, seen, state, isSecretVal, isS
 				elseif vt == "number" or vt == "boolean" then
 					sampledBytes = sampledBytes + 8
 				elseif vt == "table" then
-					if depthLimit > 1 and visited < limit then
-						local _, subBytes = estimateTableInner(v, depthLimit - 1, seen, state, nil, nil)
-						sampledBytes = sampledBytes + subBytes
-						visited = state.visited
-					else
-						if depthLimit > 1 then
-							state.truncated = true
-						end
-						sampledBytes = sampledBytes + 48
-					end
+					sampledBytes = sampledBytes + visitChildTable(v)
 				end
 			end
 		end
@@ -547,16 +606,7 @@ local function estimateTableInner(tbl, depthLimit, seen, state, isSecretVal, isS
 					elseif vt == "number" or vt == "boolean" then
 						sampledBytes = sampledBytes + 8
 					elseif vt == "table" then
-						if depthLimit > 1 and visited < limit then
-							local _, subBytes = estimateTableInner(v, depthLimit - 1, seen, state, isSecretVal, isSecretTbl)
-							sampledBytes = sampledBytes + subBytes
-							visited = state.visited
-						else
-							if depthLimit > 1 then
-								state.truncated = true
-							end
-							sampledBytes = sampledBytes + 48
-						end
+						sampledBytes = sampledBytes + visitChildTable(v)
 					end
 				end
 			end
@@ -579,12 +629,12 @@ end
 
 function CE.EstimateTable(tbl, maxDepth, seen, state)
 	if type(tbl) ~= "table" then
-		return 0, 0
+		return 0, 0, false
 	end
 	local isSecretVal = type(_G.issecretvalue) == "function" and _G.issecretvalue or nil
 	local isSecretTbl = type(_G.issecrettable) == "function" and _G.issecrettable or nil
 	if (isSecretVal and isSecretVal(tbl)) or (isSecretTbl and isSecretTbl(tbl)) then
-		return 0, 0
+		return 0, 0, false
 	end
 	seen = seen or {}
 	if type(state) ~= "table" then
@@ -594,7 +644,8 @@ function CE.EstimateTable(tbl, maxDepth, seen, state)
 		if type(state.limit) ~= "number" or state.limit <= 0 then state.limit = MAX_ESTIMATE_NODES end
 		if state.truncated == nil then state.truncated = false end
 	end
-	return estimateTableInner(tbl, maxDepth or 4, seen, state, isSecretVal, isSecretTbl)
+	local entries, bytes = estimateTableInner(tbl, maxDepth or 4, seen, state, isSecretVal, isSecretTbl)
+	return entries, bytes, state.truncated == true
 end
 
 local function countMapItems(tbl)
@@ -988,11 +1039,12 @@ function CE.CollectStorageSnapshot(opts)
 	local addonState = CE.GetAddonState("MerchantMaster_Snapshots")
 	local useCache = (type(opts) == "table" and opts.useCache == true)
 	local force = (type(opts) == "table" and (opts.force == true or opts.forceFresh == true))
-	local cacheSig = format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+	local cacheSig = format("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
 		tostring(ns.priceCacheEpoch or 0),
 		tostring(storeMod and storeMod.accountingVersion or 0),
 		tostring(cs.fullScans or 0),
 		tostring(cs.partialScans or 0),
+		tostring(cs.quickRefreshes or 0),
 		tostring(cs.deepLotScans or 0),
 		tostring(hasSnap),
 		tostring(hasMapPins),
@@ -1017,7 +1069,7 @@ function CE.CollectStorageSnapshot(opts)
 
 	local savedTables = {}
 	local function addSaved(store, key, label, tbl, rowsOverride, fields)
-		local entries, estBytes = CE.EstimateTable(tbl, 4)
+		local entries, estBytes, truncated = CE.EstimateTable(tbl, 4)
 		savedTables[#savedTables + 1] = {
 			id = store .. "." .. key,
 			store = store,
@@ -1025,6 +1077,7 @@ function CE.CollectStorageSnapshot(opts)
 			label = label,
 			rows = rowsOverride ~= nil and rowsOverride or entries,
 			estBytes = estBytes,
+			truncated = truncated == true,
 			fields = fields,
 		}
 	end
@@ -1081,16 +1134,17 @@ function CE.CollectStorageSnapshot(opts)
 	local excludedKeys = {
 		ahPrices = true, ahLots = true, ahHistory = true, ahDaily = true,
 		ahSnapshots = true, sellerStats = true, chars = true, sniper = true,
-		ahSeller = true, mapPins = true, shoppingList = true, professor = true,
+		ahSeller = true, mapPins = hasMapPins and true or nil, shoppingList = true, professor = true,
 	}
-	local miscRows, miscBytes = 0, 0
+	local miscRows, miscBytes, miscTruncated = 0, 0, false
 	for k, v in pairs(mmDB) do
 		if readable(k) and not excludedKeys[k] then
 			miscRows = miscRows + 1
 			if not readable(v) then
 				miscBytes = miscBytes + #tostring(k) + 12
 			elseif type(v) == "table" then
-				local _, eb = CE.EstimateTable(v, 3)
+				local _, eb, trunc = CE.EstimateTable(v, 5)
+				if trunc then miscTruncated = true end
 				miscBytes = miscBytes + eb + #tostring(k)
 			else
 				miscBytes = miscBytes + #tostring(k) + #tostring(v) + 12
@@ -1104,6 +1158,7 @@ function CE.CollectStorageSnapshot(opts)
 		label = "Addon Settings & Queues",
 		rows = miscRows,
 		estBytes = miscBytes,
+		truncated = miscTruncated,
 		fields = "economy, priceSource, backgroundPriceMode, useTSMPrices, uiSkin, uiThemeMode, tableStyle, consolePerfEnabled, consoleStats, queues",
 	}
 
@@ -1125,8 +1180,13 @@ function CE.CollectStorageSnapshot(opts)
 			end
 		end
 	end
-	local ledgerBytes = (storeMod and type(storeMod.EstimateBytes) == "function")
-		and storeMod.EstimateBytes() or select(2, CE.EstimateTable(ledgerDB, 3))
+	local ledgerBytes, ledgerTruncated = 0, false
+	if storeMod and type(storeMod.EstimateBytes) == "function" then
+		ledgerBytes = storeMod.EstimateBytes()
+	else
+		local _, lb, lt = CE.EstimateTable(ledgerDB, 3)
+		ledgerBytes, ledgerTruncated = lb, (lt == true)
+	end
 	savedTables[#savedTables + 1] = {
 		id = "MerchantMasterLedgerDB.days",
 		store = "MerchantMasterLedgerDB",
@@ -1134,12 +1194,15 @@ function CE.CollectStorageSnapshot(opts)
 		label = "Analytics Ledger Events",
 		rows = ledgerRows,
 		estBytes = ledgerBytes,
+		truncated = ledgerTruncated,
 		fields = "days (tx events), roll, loot, basis, lots, ret, pouches, snaps, wealth, seenMail, stats, probe, archivedRoll, archivedLoot, basisEvents",
 	}
 
 	local totalSavedBytes = 0
+	local savedBytesTruncated = false
 	for _, row in ipairs(savedTables) do
 		totalSavedBytes = totalSavedBytes + (row.estBytes or 0)
+		if row.truncated then savedBytesTruncated = true end
 	end
 
 	local sqliteTables = {}
@@ -1244,6 +1307,7 @@ function CE.CollectStorageSnapshot(opts)
 		},
 		savedTables = savedTables,
 		totalSavedBytes = totalSavedBytes,
+		savedBytesTruncated = savedBytesTruncated,
 		sqliteTables = sqliteTables,
 		sysMeta = sysMeta,
 		diskSummary = diskSummary,
@@ -1530,7 +1594,8 @@ function CE.BuildDebugBundle(opts)
 	if incDB then
 		lines[#lines + 1] = ""
 		lines[#lines + 1] = CE.HasSnapshotExtension() and "[DATABASE & SNAPSHOTS]" or "[DATABASE]"
-		local catLine = format("  SavedVariablesEst=%s | CatalogItems=%d Recipes=%d Writs=%d Crates=%d",
+		local catLine = format("  SavedVariablesEst=%s%s | CatalogItems=%d Recipes=%d Writs=%d Crates=%d",
+			storage.savedBytesTruncated and "~" or "",
 			CE.FormatBytes(storage.totalSavedBytes),
 			storage.staticCatalog.items, storage.staticCatalog.recipes,
 			storage.staticCatalog.writs, storage.staticCatalog.crates)
@@ -1539,13 +1604,13 @@ function CE.BuildDebugBundle(opts)
 		end
 		lines[#lines + 1] = catLine
 		for _, r in ipairs(storage.savedTables) do
-			lines[#lines + 1] = format("  SV %s.%s: rows=%d est=%s", r.store, r.key, r.rows, CE.FormatBytes(r.estBytes))
+			lines[#lines + 1] = format("  SV %s.%s: rows=%d est=%s%s", r.store, r.key, r.rows, r.truncated and "~" or "", CE.FormatBytes(r.estBytes))
 		end
 
 		local ref = CE.GetRefreshSummary()
-		lines[#lines + 1] = format("  ManualAH: full=%d partial=%d single=%d deepLot=%d lastFullAt=%s items=%d sec=%.1f",
-			ref.manualFullScans, ref.manualPartialScans, ref.manualSingleRefreshes,
-			ref.manualDeepLotScans, CE.FormatTimestamp(ref.lastFullScanAt),
+		lines[#lines + 1] = format("  ManualAH: full=%d partial=%d quick=%d single=%d deepLot=%d lastFullAt=%s items=%d sec=%.1f",
+			ref.manualFullScans, ref.manualPartialScans, ref.manualQuickRefreshes or 0,
+			ref.manualSingleRefreshes, ref.manualDeepLotScans, CE.FormatTimestamp(ref.lastFullScanAt),
 			ref.lastFullScanItems, ref.lastFullScanSec)
 		if CE.HasSnapshotExtension() or ref.snapMeta or storage.sysMeta then
 			if ref.snapMeta then

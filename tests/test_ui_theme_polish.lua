@@ -1127,6 +1127,232 @@ do
 		Theme.SetMode("dark", true)
 		Theme.SetSkin("goblin", true)
 	end
+
+	-- UI-045, UI-046, UI-047, UI-048: Currency custom patterns, FormatNumber, shared formatters, FindEstimatedAltLot
+	do
+		local function fmtCustom(copper, pattern, signed, hideLead)
+			return Theme.FormatCurrency(copper, {
+				signed = signed,
+				styleOverride = {
+					colorMode = "market",
+					unitStyle = "text",
+					formatMode = "custom",
+					customPattern = pattern,
+					hideLeadingZeros = hideLead == true,
+				},
+			})
+		end
+
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("dark", true)
+		local darkPal = Theme.GetActivePalette()
+
+		-- UI-045(a): "0g 00c" keeps unrounded gold and full remainder copper (absVal % 10000)
+		check(strip(fmtCustom(16050, "0g 00c", false, false)) == "1g 6050c",
+			"UI-045: '0g 00c' formats 1g 60s 50c as '1g 6050c', got " .. strip(fmtCustom(16050, "0g 00c", false, false)))
+		check(strip(fmtCustom(16050, "0g 00c", false, true)) == "1g 6050c",
+			"UI-045: '0g 00c' hideLead=true formats 16050 as '1g 6050c'")
+		check(strip(fmtCustom(10005, "0g 00c", false, false)) == "1g 05c",
+			"UI-045: '0g 00c' pads sub-10c remainder to '1g 05c'")
+		check(strip(fmtCustom(6050, "0g 00c", false, false)) == "0g 6050c",
+			"UI-045: '0g 00c' formats 60s 50c as '0g 6050c'")
+		check(strip(fmtCustom(6050, "0g 00c", false, true)) == "6050c",
+			"UI-045: '0g 00c' hideLead=true formats 60s 50c as '6050c'")
+
+		-- UI-045(b): "00s" rounds +50c into silver and never emits signed "-0s"/"-00s"/"+0s"
+		local neg75Raw = fmtCustom(-75, "00s", true, false)
+		local pos75Raw = fmtCustom(75, "00s", true, false)
+		local neg49Raw = fmtCustom(-49, "00s", true, false)
+		local pos49Raw = fmtCustom(49, "00s", true, true)
+		check(strip(neg75Raw) == "-01s" and neg75Raw:lower():find("|cff" .. darkPal.hexRed, 1, true) ~= nil,
+			"UI-045: '00s' rounds -75c to red '-01s', got " .. tostring(neg75Raw))
+		check(strip(fmtCustom(-75, "00s", true, true)) == "-1s",
+			"UI-045: '00s' hideLead=true rounds -75c to '-1s'")
+		check(strip(pos75Raw) == "+01s" and pos75Raw:lower():find("|cff" .. darkPal.hexPositive, 1, true) ~= nil,
+			"UI-045: '00s' rounds +75c to green '+01s', got " .. tostring(pos75Raw))
+		check(strip(neg49Raw) == "00s" and neg49Raw:lower():find("|cff" .. darkPal.hexRed, 1, true) == nil,
+			"UI-045: '00s' rounds -49c to neutral '00s' without red/minus, got " .. tostring(neg49Raw))
+		check(strip(pos49Raw) == "0s" and pos49Raw:lower():find("|cff" .. darkPal.hexPositive, 1, true) == nil,
+			"UI-045: '00s' hideLead=true rounds +49c to neutral '0s' without green/plus, got " .. tostring(pos49Raw))
+		check(strip(fmtCustom(150, "00s", false, false)) == "02s",
+			"UI-045: '00s' rounds 1s 50c up to '02s'")
+		check(strip(fmtCustom(10050, "00s", false, false)) == "101s",
+			"UI-045: '00s' rounds 1g 0s 50c up to '101s'")
+
+		-- UI-045(c): formatGoldStr zero-pads before inserting thousands commas
+		check(strip(fmtCustom(25640000, "00,000g", false, false)) == "02,564g",
+			"UI-045: '00,000g' zero-pads >=1000g before commas -> '02,564g', got " .. strip(fmtCustom(25640000, "00,000g", false, false)))
+		check(strip(fmtCustom(25640000, "000,000g", false, false)) == "002,564g",
+			"UI-045: '000,000g' formats 2564g as '002,564g'")
+		check(strip(fmtCustom(50000, "0,000g", false, false)) == "0,005g",
+			"UI-045: '0,000g' formats 5g as '0,005g'")
+		check(strip(fmtCustom(25640000, "0,000g", false, false)) == "2,564g",
+			"UI-045: '0,000g' keeps 2564g as '2,564g'")
+		check(strip(fmtCustom(25640000, "00000g", false, false)) == "02564g",
+			"UI-045: '00000g' without commas formats 2564g as '02564g'")
+
+		-- UI-046: Theme.FormatNumber negative rounding, -0.00 suppression, non-finite/huge decimals & secret guard
+		check(Theme.FormatNumber(-5) == "-5", "UI-046: FormatNumber(-5) == '-5', got " .. tostring(Theme.FormatNumber(-5)))
+		check(Theme.FormatNumber(-1000) == "-1,000", "UI-046: FormatNumber(-1000) == '-1,000', got " .. tostring(Theme.FormatNumber(-1000)))
+		check(Theme.FormatNumber(-0.3) == "0", "UI-046: FormatNumber(-0.3) == '0', got " .. tostring(Theme.FormatNumber(-0.3)))
+		check(Theme.FormatNumber(-0.5) == "-1", "UI-046: FormatNumber(-0.5) == '-1', got " .. tostring(Theme.FormatNumber(-0.5)))
+		check(Theme.FormatNumber(0.5) == "1", "UI-046: FormatNumber(0.5) == '1'")
+		check(Theme.FormatNumber(-0.001, 2) == "0.00", "UI-046: FormatNumber(-0.001, 2) suppresses '-0.00', got " .. tostring(Theme.FormatNumber(-0.001, 2)))
+		check(Theme.FormatNumber(-1234.567, 2) == "-1,234.57", "UI-046: FormatNumber(-1234.567, 2) == '-1,234.57'")
+		check(Theme.FormatNumber(12.3, math.huge) == "12", "UI-046: FormatNumber handles math.huge decimals without throwing")
+		check(Theme.FormatNumber(12.3, 0 / 0) == "12", "UI-046: FormatNumber handles NaN decimals without throwing")
+		check(Theme.FormatNumber(12.3, -3) == "12", "UI-046: FormatNumber clamps negative decimals to 0")
+		check(Theme.FormatNumber(1.5, 99) == "1.500000000000", "UI-046: FormatNumber clamps decimals to 12")
+		local savedSec46 = _G.issecretvalue
+		local secTok46 = {}
+		_G.issecretvalue = function(v) return v == secTok46 end
+		check(Theme.FormatNumber(secTok46) == "0", "UI-046: FormatNumber guards secret values")
+
+		-- UI-047(a): Theme.FormatSalesPerDay secret/non-number/NaN/Inf guards + 999.95 -> 1.0k threshold
+		local nilDash = Theme.FormatSalesPerDay(nil)
+		check(Theme.FormatSalesPerDay(secTok46) == nilDash, "UI-047: FormatSalesPerDay guards secret values")
+		check(Theme.FormatSalesPerDay("abc") == nilDash, "UI-047: FormatSalesPerDay guards non-number strings")
+		check(Theme.FormatSalesPerDay(0 / 0) == nilDash, "UI-047: FormatSalesPerDay guards NaN")
+		check(Theme.FormatSalesPerDay(math.huge) == nilDash and Theme.FormatSalesPerDay(-math.huge) == nilDash,
+			"UI-047: FormatSalesPerDay guards +/-math.huge")
+		check(strip(Theme.FormatSalesPerDay(999.94)) == "999.9", "UI-047: FormatSalesPerDay(999.94) == '999.9'")
+		check(strip(Theme.FormatSalesPerDay(999.95)) == "1.0k",
+			"UI-047: FormatSalesPerDay(999.95) enters %.1fk as '1.0k', got " .. strip(Theme.FormatSalesPerDay(999.95)))
+		check(strip(Theme.FormatSalesPerDay(999.99)) == "1.0k", "UI-047: FormatSalesPerDay(999.99) == '1.0k'")
+
+		-- UI-047(a) Sales/Day v2 tooltip: <0.1 for 0 < v < 0.05 and <1h for obsH == 0 / < 1
+		local savedDisp47 = ns.GetSalesDisplayInfo
+		ns.GetSalesDisplayInfo = function()
+			return {
+				itemID = 88001, sourceKey = "snapshot", salesPerDay = 0.02, marketDailySold = 0.02,
+				scopeLabel = "AH Snapshots (Est.)", confidenceLabel = "Day 1",
+				windowTag = "<1h tracked", shortWindowTag = "<1h",
+				itemObsHours = 0, snapRaw7d = 1, denomHours = 24, estSold = 0.02,
+			}
+		end
+		local function flattenSalesLines(lines)
+			local buf = {}
+			for i = 1, #lines do
+				local ln = lines[i]
+				buf[#buf + 1] = (ln.kind == "double") and (ln.left .. " | " .. ln.right) or (ln.text or "")
+			end
+			return table.concat(buf, "\n")
+		end
+		local cmpLow = flattenSalesLines(Theme.BuildSalesPerDayLines(88001, { mode = "compact" }))
+		local detLow = flattenSalesLines(Theme.BuildSalesPerDayLines(88001, { mode = "detailed" }))
+		check(cmpLow:find("<0.1/d (Last 24h - <1h)", 1, true) ~= nil and cmpLow:find("7d avg", 1, true) == nil,
+			"UI-047: Sales/Day v2 compact emits '<0.1' and '<1h' for sales=0.02, obsH=0:\n" .. cmpLow)
+		check(detLow:find("Est. Sales / Day | <0.1 / day", 1, true) ~= nil
+			and detLow:find("Window | Last 24h (<1h collected)", 1, true) ~= nil
+			and detLow:find("Removed from AH (<1h) | 1", 1, true) ~= nil
+			and detLow:find("0.0-day avg", 1, true) == nil,
+			"UI-047: Sales/Day v2 detailed emits '<0.1' and '<1h' without '0.0-day avg':\n" .. detLow)
+
+		-- Row fallback with nil GetSalesDisplayInfo & rowWinH == 0 must not emit "(Day 1 - 7d avg)"
+		ns.GetSalesDisplayInfo = nil
+		local fbCmp = flattenSalesLines(Theme.BuildSalesPerDayLines(88002, { mode = "compact", row = { salesPerDay = 0.03 } }))
+		local fbDet = flattenSalesLines(Theme.BuildSalesPerDayLines(88002, { mode = "detailed", row = { salesPerDay = 0.03 } }))
+		check(fbCmp:find("<0.1/d (Last 24h - <1h)", 1, true) ~= nil and fbCmp:find("7d avg", 1, true) == nil,
+			"UI-047: Row fallback with obsH=0 avoids '(Day 1 - 7d avg)':\n" .. fbCmp)
+		check(fbDet:find("Window | Last 24h (<1h collected)", 1, true) ~= nil and fbDet:find("0.0-day avg", 1, true) == nil,
+			"UI-047: Row fallback detailed with obsH=0 emits '<1h collected':\n" .. fbDet)
+		ns.GetSalesDisplayInfo = savedDisp47
+
+		-- UI-047(b): Theme.FormatGold and formatMoneyInternal suppress sign after rounding to 0
+		check(Theme.FormatGold(-0.3, { plain = true }) == "0c",
+			"UI-047: FormatGold(-0.3) suppresses '-0c', got " .. tostring(Theme.FormatGold(-0.3, { plain = true })))
+		check(Theme.FormatGold(0.3, { plain = true, signed = true }) == "0c",
+			"UI-047: FormatGold(0.3, signed) suppresses '+0c', got " .. tostring(Theme.FormatGold(0.3, { plain = true, signed = true })))
+		local fgNegZero = Theme.FormatGold(-0.3, { signed = true })
+		check(strip(fgNegZero) == "0c" and fgNegZero:lower():find("|cff" .. darkPal.hexRed, 1, true) == nil,
+			"UI-047: FormatGold(-0.3) uses neutral text ink, got " .. tostring(fgNegZero))
+		check(Theme.FormatGold(secTok46, { plain = true }) == Theme.FormatGold(nil, { plain = true }),
+			"UI-047: FormatGold guards secret values")
+
+		local fmNegZero = Theme.FormatMoneyText(-0.3, true)
+		local fmPosZero = Theme.FormatMoneyText(0.3, true)
+		check(strip(fmNegZero) == "0c" and fmNegZero:lower():find("|cff" .. darkPal.hexRed, 1, true) == nil,
+			"UI-047: formatMoneyInternal(-0.3, true) emits neutral '0c', got " .. tostring(fmNegZero))
+		check(strip(fmPosZero) == "0c" and fmPosZero:lower():find("|cff" .. darkPal.hexPositive, 1, true) == nil,
+			"UI-047: formatMoneyInternal(0.3, true) emits neutral '0c', got " .. tostring(fmPosZero))
+
+		-- UI-047(c): AHChrome.FormatCoinMoney uppercase |CFF strip, readable(copper), and fallback zero-sign suppression
+		if ns.AHChrome then
+			local ch = ns.AHChrome
+			local upHexOut = ch.FormatCoinMoney(12345, "|CFFff453a", false)
+			check(upHexOut:find("|cff|CFF", 1, true) == nil and upHexOut:lower():find("|cffff453a", 1, true) ~= nil,
+				"UI-047: FormatCoinMoney strips uppercase |CFF cleanly, got " .. tostring(upHexOut))
+			local secCoin = ch.FormatCoinMoney(secTok46, "|CFFff453a", true)
+			check(strip(secCoin) == "-", "UI-047: FormatCoinMoney guards secret copper via readable()")
+
+			-- Test fallback path when Theme.FormatCurrency is temporarily nil
+			local origFmtCur = Theme.FormatCurrency
+			Theme.FormatCurrency = nil
+			local fbNegZero = ch.FormatCoinMoney(-0.3, nil, true)
+			local fbPosZero = ch.FormatCoinMoney(0.3, nil, true)
+			local fbUpHex = ch.FormatCoinMoney(12345, "|CFFff453a", false)
+			local fbNan = ch.FormatCoinMoney(0 / 0, nil, false)
+			Theme.FormatCurrency = origFmtCur
+			local fbNegZeroClean = strip(fbNegZero):gsub("|T[^|]+|t", "")
+			local fbPosZeroClean = strip(fbPosZero):gsub("|T[^|]+|t", "")
+			check(fbNegZeroClean == "0" and fbPosZeroClean == "0",
+				string.format("UI-047: FormatCoinMoney fallback suppresses '-0c'/'+0c' sign after rounding (got '%s', '%s')", fbNegZeroClean, fbPosZeroClean))
+			check(fbUpHex:find("|cff|CFF", 1, true) == nil and fbUpHex:find("|cffff453a", 1, true) ~= nil,
+				"UI-047: FormatCoinMoney fallback normalizes uppercase |CFF to valid |cff")
+			check(strip(fbNan) == "-", "UI-047: FormatCoinMoney fallback guards NaN")
+
+			-- UI-048: AHChrome.FindEstimatedAltLot 6th arg expectedOwners & 3-value return
+			local origLedger = _G.MerchantMasterLedgerDB
+			local now48 = 1700000000
+			_G.MerchantMasterLedgerDB = {
+				lots = {
+					["Normal-Horde-Forever-AltAlpha"] = {
+						[88480] = { { itemID = 88480, postedAt = now48 - 600, qty = 5, unit = 1000 } },
+						[88481] = {
+							{ itemID = 88481, postedAt = now48 - 600, qty = 10, unit = 1000 },
+							{ itemID = 88481, postedAt = now48 - 300, qty = 15, unit = 1000 },
+						},
+					},
+					["Normal-Horde-Forever-AltBeta"] = {
+						[88482] = { { itemID = 88482, postedAt = now48 - 600, qty = 15, unit = 1000 } },
+					},
+					["Normal-Horde-Forever-AltGamma"] = {
+						[88482] = { { itemID = 88482, postedAt = now48 - 600, qty = 10, unit = 1000 } },
+					},
+				},
+			}
+			local altSet48 = { currentCharKey = "Normal-Horde-Forever-Main", currentEcon = "Normal-Horde", currentFullLower = "main", currentPlayerLower = "main" }
+
+			-- Truncated multi-seller tier (totalOwners=5, nonSelfQty=500, 1 alt has qty=5) -> nil!
+			local n1 = ch.FindEstimatedAltLot(88480, 1000, 500, altSet48, now48, 5)
+			check(n1 == nil, "UI-048: Truncated multi-seller tier (5 owners, 500 qty, 1 alt with 5) returns nil")
+			-- Single-seller tier (expectedOwners=1) matches single alt and returns (name, qty, count)
+			local d1, q1, c1 = ch.FindEstimatedAltLot(88480, 1000, 5, altSet48, now48, 1)
+			check(d1 == "AltAlpha" and q1 == 5 and c1 == 1,
+				string.format("UI-048: Single-seller tier returns (AltAlpha, 5, 1), got (%s, %s, %s)", tostring(d1), tostring(q1), tostring(c1)))
+			-- Legacy 5-arg caller (expectedOwners == nil) stays backwards-compatible
+			local dLeg, qLeg, cLeg = ch.FindEstimatedAltLot(88480, 1000, 500, altSet48, now48)
+			check(dLeg == "AltAlpha" and qLeg == 5 and cLeg == 1,
+				"UI-048: Legacy 5-arg call preserves permissive match and returns (display, qty, count)")
+			-- One alt with 2 lots totaling 25 on expectedOwners=2, tierQty=25 -> nil (matchedAltCount=1 < 2!)
+			local nDup = ch.FindEstimatedAltLot(88481, 1000, 25, altSet48, now48, 2)
+			check(nDup == nil, "UI-048: Single alt with 2 lots cannot satisfy expectedOwners=2")
+			-- Two distinct alts covering both owner count (2>=2) AND tierQty (15+10=25>=25) -> match!
+			local d2, q2, c2 = ch.FindEstimatedAltLot(88482, 1000, 25, altSet48, now48, 2)
+			check(d2 == "AltBeta" and q2 == 25 and c2 == 2,
+				string.format("UI-048: Two alts covering 2 owners & 25 qty return (AltBeta, 25, 2), got (%s, %s, %s)", tostring(d2), tostring(q2), tostring(c2)))
+			-- Two distinct alts covering owner count (2>=2) but short on tierQty (25 < 30) -> nil!
+			local nShort = ch.FindEstimatedAltLot(88482, 1000, 30, altSet48, now48, 2)
+			check(nShort == nil, "UI-048: Two alts with qty 25 < tierQty 30 on expectedOwners=2 returns nil")
+			-- Secret inputs return nil cleanly
+			check(ch.FindEstimatedAltLot(secTok46, 1000, 5, altSet48, now48, 1) == nil,
+				"UI-048: FindEstimatedAltLot guards secret inputs cleanly")
+			_G.MerchantMasterLedgerDB = origLedger
+		end
+
+		_G.issecretvalue = savedSec46
+		Theme.SetSkin("goblin", true)
+	end
 end
 
 -- Final zero-idle invariant check

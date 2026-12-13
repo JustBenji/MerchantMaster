@@ -3232,4 +3232,187 @@ do
 	resetState(econ)
 end
 
+---------------------------------------------------------------------------------------------------
+-- 13. Phase-3 P2 Regressions (LIST-035: Cross-econ, ResolveRecipeReagents, Dynamic AH Cut, Deposit Floor, 0.5c deadband, SeedStarterRecipes)
+---------------------------------------------------------------------------------------------------
+do
+	local econ = ACTIVE_ECON
+	local neutralEcon = "Normal-Horde:neutral"
+	resetState(econ)
+	resetState(neutralEcon)
+
+	-- 13a (LIST-035a): ResolveRecipeReagents in isCraftableRecipe & evaluatePricing + econ forwarding to ComputeSmartCraftCost + CurrentEconomyInfo gate
+	do
+		local origResReag = ns.ResolveRecipeReagents
+		local origSmart = ns.ComputeSmartCraftCost
+		local origCanon = ns.GetCanonicalItemPrice
+		local origMkt = ns.GetItemMarketPrice
+		local origCurEcon = ns.CurrentEconomyInfo
+		local origDetect = ns.DetectActiveEconomy
+
+		local recDyn = { outputItemID = 10561, spellID = 12617, prof = "engineering", numMade = 1, reagents = {} }
+		ns.ResolveRecipeReagents = function(r)
+			if r == recDyn or (type(r) == "table" and r.outputItemID == 10561) then return { { 3860, 3 } } end
+			return origResReag and origResReag(r) or (r and r.reagents)
+		end
+		check(M.IsCraftableRecipe(recDyn) == true,
+			"LIST-035a: isCraftableRecipe resolves dynamic reagents via ns.ResolveRecipeReagents")
+
+		local seenSmartEcon, seenReagLen, leakedMktCalls = nil, 0, 0
+		ns.ComputeSmartCraftCost = function(reags, made, outID, opts)
+			seenSmartEcon = opts and (opts.economy or opts.econOverride)
+			seenReagLen = type(reags) == "table" and #reags or 0
+			return 10000, {}, "CrossEconMats", 10000, false
+		end
+		ns.GetCanonicalItemPrice = function() return { price = nil, isAbsent = false } end
+		ns.DetectActiveEconomy = function() return econ end
+		ns.CurrentEconomyInfo = function() return { effectiveKey = "OtherRealm-Alliance" } end
+		ns.GetItemMarketPrice = function() leakedMktCalls = leakedMktCalls + 1; return 77777, "Leak" end
+
+		M.AddRecipe(10561, econ, { targetQty = 4 })
+		local snapA = M.BuildSnapshot(econ, { now = FIXED_NOW, force = true })
+		local rowA = snapA.byItemID[10561]
+		check(rowA ~= nil and seenSmartEcon == econ and seenReagLen == 1 and leakedMktCalls == 0 and rowA.sellPriceC == nil,
+			string.format("LIST-035a: BuildSnapshot forwards economy=%s, uses ResolveRecipeReagents (len=%d), and gates GetItemMarketPrice on CurrentEconomyInfo().effectiveKey (leaks=%d)",
+				tostring(seenSmartEcon), seenReagLen, leakedMktCalls))
+
+		ns.ResolveRecipeReagents = origResReag
+		ns.ComputeSmartCraftCost = origSmart
+		ns.GetCanonicalItemPrice = origCanon
+		ns.GetItemMarketPrice = origMkt
+		ns.CurrentEconomyInfo = origCurEcon
+		ns.DetectActiveEconomy = origDetect
+	end
+
+	-- 13b (LIST-035b): applyAHCut=false, 15% Neutral AH cut & deposit, fallback 100c floor / max(yield, 20), dynamic tooltip copy
+	do
+		resetState(econ)
+		resetState(neutralEcon)
+		seedPrices(econ, { [10561] = 29500, [3860] = 4500 })
+		seedPrices(neutralEcon, { [10561] = 29500, [3860] = 4500 })
+		M.AddRecipe(10561, econ, { targetQty = 4 })
+		M.AddRecipe(10561, neutralEcon, { targetQty = 4 })
+
+		-- applyAHCut == false -> 0% AH cut
+		local prevApplyCut = _G.MerchantMasterDB.applyAHCut
+		_G.MerchantMasterDB.applyAHCut = false
+		local prOff = M.BuildSnapshot(econ, { now = FIXED_NOW, force = true }).byItemID[10561]
+		check(prOff ~= nil and prOff.ahCutRate == 0 and prOff.ahFeeUnitG == 0 and approxEq(prOff.netSellUnitG, 2.95 - prOff.depositG, 0.0005),
+			string.format("LIST-035b: db.applyAHCut=false applies 0%% cut (cut=%s fee=%s net=%s)",
+				tostring(prOff and prOff.ahCutRate), tostring(prOff and prOff.ahFeeUnitG), tostring(prOff and prOff.netSellUnitG)))
+		_G.MerchantMasterDB.applyAHCut = true
+
+		-- Neutral AH -> 15% AH cut & 100% 8h deposit (0.10g vendor * 1.00 = 0.10g deposit)
+		local origSmart2 = ns.ComputeSmartCraftCost
+		ns.ComputeSmartCraftCost = function() return 13500, {}, "Mats", 13500, false end
+		local prNeut = M.BuildSnapshot(neutralEcon, { now = FIXED_NOW, force = true }).byItemID[10561]
+		check(prNeut ~= nil and approxEq(prNeut.ahCutRate, 0.15, 0.0001) and approxEq(prNeut.ahFeeUnitG, 2.95 * 0.15, 0.0005)
+			and approxEq(prNeut.depositG, 0.10, 0.0005)
+			and approxEq(prNeut.netSellUnitG, 2.95 * 0.85 - 0.10, 0.0005),
+			string.format("LIST-035b: Neutral AH uses 15%% cut & 100%% 8h deposit (cut=%s dep=%s net=%s)",
+				tostring(prNeut and prNeut.ahCutRate), tostring(prNeut and prNeut.depositG), tostring(prNeut and prNeut.netSellUnitG)))
+		ns.ComputeSmartCraftCost = origSmart2
+
+		-- Fallback deposit floor (when GetAHUnitDeposit is nil) divides 100c by max(yield, 20)
+		local origUnitDep = ns.GetAHUnitDeposit
+		local origVendorSell = ns.GetVendorSellPrice
+		local origVendorTbl = ns.ITEM_VENDOR_SELL
+		ns.GetAHUnitDeposit = nil
+		ns.GetVendorSellPrice = function() return 0 end
+		ns.ITEM_VENDOR_SELL = {}
+		local prFloor = M.BuildSnapshot(econ, { now = FIXED_NOW, force = true }).byItemID[10561]
+		check(prFloor ~= nil and approxEq(prFloor.depositG, 0.0005, 0.00005),
+			"LIST-035b: Fallback 100c deposit floor divides by max(yield, 20) -> 5c = 0.0005g (got " .. tostring(prFloor and prFloor.depositG) .. ")")
+		ns.GetAHUnitDeposit = origUnitDep
+		ns.GetVendorSellPrice = origVendorSell
+		ns.ITEM_VENDOR_SELL = origVendorTbl
+
+		-- UI_StockBook showProfitTooltip renders dynamic % AH Cut and % Deposit
+		local gt = _G.GameTooltip
+		if gt and SB._H and SB._H.showProfitTooltip then
+			gt._lines = {}
+			SB._H.showProfitTooltip(SB._view or app.panel, prNeut)
+			local saw15Cut, saw100Dep = false, false
+			for _, ln in ipairs(gt._lines or {}) do
+				local txt = type(ln) == "table" and tostring(ln.left or "") or tostring(ln or "")
+				if txt:find("15% AH Cut:", 1, true) then saw15Cut = true end
+				if txt:find("8h AH Deposit (100% vendor):", 1, true) then saw100Dep = true end
+			end
+			check(saw15Cut and saw100Dep, "LIST-035b: showProfitTooltip renders dynamic 15% AH Cut and 100% vendor deposit")
+
+			gt._lines = {}
+			SB._H.showProfitTooltip(SB._view or app.panel, prOff)
+			local sawOff = false
+			for _, ln in ipairs(gt._lines or {}) do
+				local txt = type(ln) == "table" and tostring(ln.left or "") or tostring(ln or "")
+				if txt:find("AH Cut: 0% (OFF)", 1, true) then sawOff = true end
+			end
+			check(sawOff, "LIST-035b: showProfitTooltip renders 'AH Cut: 0% (OFF)' when applyAHCut is false")
+		end
+		_G.MerchantMasterDB.applyAHCut = prevApplyCut
+	end
+
+	-- 13c (LIST-035c): UI_StockBook lowers cleanZero deadband to 0.00005 (0.5c) so -1c..-49c render as red loss, not 0g
+	do
+		check(SB._H.fmtGoldShort(-0.0025, true) == "-25c",
+			"LIST-035c: fmtGoldShort(-0.0025g) renders '-25c' instead of '0g' (got " .. tostring(SB._H.fmtGoldShort(-0.0025, true)) .. ")")
+		check(SB._H.fmtProfitCell(-0.0025) == "-25c LOSS",
+			"LIST-035c: fmtProfitCell(-0.0025g) renders '-25c LOSS' (got " .. tostring(SB._H.fmtProfitCell(-0.0025)) .. ")")
+		check(SB._H.fmtProfitCell(0.0015) == "+15c",
+			"LIST-035c: fmtProfitCell(+0.0015g) renders '+15c' (got " .. tostring(SB._H.fmtProfitCell(0.0015)) .. ")")
+		check(SB._H.fmtProfitCell(-0.00003) == "0g",
+			"LIST-035c: Sub-0.5c value still clamps to '0g' without '-0c'")
+	end
+
+	-- 13d (LIST-035d): SeedStarterRecipes raises cap > 300, excludes negative-profit Tier 3, aligns obsHours >= 1
+	do
+		local seedEcon2 = "SB-Seed-P3-Horde"
+		resetState(seedEcon2)
+		local origSearch = M.SearchCraftables
+		local origAdd = M.AddRecipe
+		local origVel = ns.Pricing and ns.Pricing.GetItemSnapshotVelocity
+		local origSup = ns.IsLocalSnapshotSuppressed
+
+		local seenLimit = nil
+		local addedRecs = {}
+		M.SearchCraftables = function(_, opts)
+			seenLimit = opts and opts.limit
+			return {
+				{ itemID = 10561, recipe = { outputItemID = 10561, numMade = 1 }, recipeYield = 1, isKnown = true, isLongCD = false, profitPerUnitG = -0.5 }, -- LOSS: must NOT seed in Tier 3!
+				{ itemID = 3829,  recipe = { outputItemID = 3829,  numMade = 1 }, recipeYield = 1, isKnown = true, isLongCD = false, profitPerUnitG = nil },   -- Unpriced known: OK in Tier 3
+				{ itemID = 13423, recipe = { outputItemID = 13423, numMade = 2 }, recipeYield = 2, isKnown = false, isLongCD = false, profitPerUnitG = 1.2 },  -- Profitable Tier 2
+			}
+		end
+		ns.IsLocalSnapshotSuppressed = function() return false end
+		if ns.Pricing then
+			ns.Pricing.GetItemSnapshotVelocity = function(id)
+				if id == 13423 then return { estDailySold = 200, obsHours = 1, confidence = 0.5 } end
+				return nil
+			end
+		end
+		M.AddRecipe = function(rec, ek, opts)
+			addedRecs[#addedRecs + 1] = { id = rec.outputItemID, targetQty = opts and opts.targetQty }
+			return { itemID = rec.outputItemID }
+		end
+
+		local nAdded, ids = M.SeedStarterRecipes(seedEcon2, { count = 5 })
+		M.SearchCraftables = origSearch
+		M.AddRecipe = origAdd
+		ns.IsLocalSnapshotSuppressed = origSup
+		if ns.Pricing then ns.Pricing.GetItemSnapshotVelocity = origVel end
+
+		check(seenLimit and seenLimit >= 2500,
+			"LIST-035d: SeedStarterRecipes raises SearchCraftables limit to >= 2500 (got " .. tostring(seenLimit) .. ")")
+		check(nAdded == 2 and ids[1] == 13423 and ids[2] == 3829,
+			string.format("LIST-035d: SeedStarterRecipes excludes negative-profit Tier 3 (#10561) and picks profitable Tier 2 + unpriced Tier 3 (n=%d ids=%s,%s)",
+				nAdded, tostring(ids[1]), tostring(ids[2])))
+		check(addedRecs[1] and addedRecs[1].id == 13423 and addedRecs[1].targetQty == 10,
+			"LIST-035d: SeedStarterRecipes accepts obsHours==1 velocity for target sizing (expected 10, got " .. tostring(addedRecs[1] and addedRecs[1].targetQty) .. ")")
+		resetState(seedEcon2)
+	end
+
+	resetState(econ)
+	resetState(neutralEcon)
+end
+
 print(string.format("Stock Book suite: PASSED (%d assertions)", assertions))

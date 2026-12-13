@@ -1473,6 +1473,122 @@ do
 		app.ensureShoppingListSynced = origEnsure42
 		app.clearUnifiedShoppingList()
 	end
+
+	-- Phase 3 regressions: CORE-056 (immutable baseQty, multi-yield batches, partial craft deduction, single-craft live preview)
+	do
+		-- 1) Immutable baseQty prevents rounding inflation across step down/up cycles
+		app.clearUnifiedShoppingList()
+		app.addUnifiedShoppingItem({ key = "p3:round1", name = "Round 1/3", qty = 3, isBundle = true, demandList = { { itemID = 4402, qty = 1, role = "Test" } } })
+		check(app.adjustShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:round1" }, -2) == true
+			and MerchantMasterDB.shoppingList[1].qty == 1
+			and MerchantMasterDB.shoppingList[1].demandList[1].qty == 1,
+			"CORE-056: step 3->1 keeps demandList qty=1")
+		check(app.adjustShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:round1" }, 2) == true
+			and MerchantMasterDB.shoppingList[1].qty == 3
+			and MerchantMasterDB.shoppingList[1].demandList[1].qty == 1,
+			"CORE-056: step back 1->3 restores exact qty=1 (zero 300% rounding inflation)")
+
+		app.clearUnifiedShoppingList()
+		app.addUnifiedShoppingItem({ key = "p3:round2", name = "Round 3/2", qty = 2, isBundle = true, demandList = { { itemID = 4402, qty = 3, role = "Test" } } })
+		app.adjustShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:round2" }, -1)
+		app.adjustShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:round2" }, 1)
+		check(MerchantMasterDB.shoppingList[1].qty == 2 and MerchantMasterDB.shoppingList[1].demandList[1].qty == 3,
+			"CORE-056: step 2->1->2 restores exact qty=3 (zero 150% rounding inflation)")
+
+		-- 2) Multi-yield numMade > 1 scales by batches, never doubling within 1 batch
+		app.clearUnifiedShoppingList()
+		app.addUnifiedShoppingItem({ key = "p3:batch", name = "Batch 2x", qty = 2, numMade = 2, isBundle = true, demandList = { { itemID = 4402, qty = 5, role = "Test" } } })
+		app.setShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:batch" }, 1)
+		check(MerchantMasterDB.shoppingList[1].demandList[1].qty == 5, "CORE-056: numMade=2 qty 2->1 stays 1 batch (qty=5)")
+		app.setShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:batch" }, 3)
+		check(MerchantMasterDB.shoppingList[1].demandList[1].qty == 10, "CORE-056: numMade=2 qty 1->3 scales to 2 batches (qty=10)")
+		app.setShoppingMainQty({ sourceKind = "shopping", index = 1, key = "p3:batch" }, 2)
+		check(MerchantMasterDB.shoppingList[1].demandList[1].qty == 5, "CORE-056: numMade=2 qty 3->2 scales back to 1 batch (qty=5)")
+		app.clearUnifiedShoppingList()
+
+		-- 3) Partial craft deduction decrements by usedCrafts (not zeroing) and never cross-deducts distinct spellIDs sharing outputItemID
+		local savedOF56 = app.orderFlow
+		local recA = ns.ResolveCraftingOrderRecipe({ spellID = 7257, outputItemID = 6049, prof = "alchemy" }, { alchemy = 300 }, false)
+		if recA then
+			local origResolve56 = ns.ResolveCraftingOrderRecipe
+			local altRec = {
+				spellID = 999562,
+				outputItemID = recA.outputItemID,
+				prof = recA.prof,
+				numMade = 1,
+				name = "Alt Recipe Same Output",
+				reagents = { { 4402, 2 } },
+			}
+			ns.ResolveCraftingOrderRecipe = function(q, ...)
+				if q and q.spellID == 999562 then return altRec end
+				return origResolve56(q, ...)
+			end
+			app.orderFlow = {
+				HasAnyItems = function() return true end,
+				IsCraftCycleComplete = function() return false end,
+				GetState = function()
+					return {
+						stages = {
+							craft = {
+								tasks = {
+									{ spellID = recA.spellID, outputItemID = recA.outputItemID, completedCrafts = 3 },
+								},
+							},
+						},
+					}
+				end,
+			}
+			MerchantMasterDB.craftOrderQueue = {
+				{ spellID = recA.spellID, outputItemID = recA.outputItemID, prof = recA.prof, qty = 2 },
+				{ spellID = recA.spellID, outputItemID = recA.outputItemID, prof = recA.prof, qty = 4 },
+				{ spellID = 999562, outputItemID = recA.outputItemID, prof = recA.prof, qty = 3 },
+			}
+			local origBuildUnified56 = ns.BuildUnifiedShoppingList
+			local capturedQueue56
+			ns.BuildUnifiedShoppingList = function(sdb, opts)
+				capturedQueue56 = sdb and sdb.craftOrderQueue
+				return origBuildUnified56(sdb, opts)
+			end
+			app.syncUnifiedShoppingList()
+			ns.BuildUnifiedShoppingList = origBuildUnified56
+			ns.ResolveCraftingOrderRecipe = origResolve56
+			app.orderFlow = savedOF56
+			check(capturedQueue56 and #capturedQueue56 == 2
+				and capturedQueue56[1].spellID == recA.spellID and capturedQueue56[1].qty == 3
+				and capturedQueue56[2].spellID == 999562 and capturedQueue56[2].qty == 3,
+				"CORE-056: partial craft deduction uses min(avail, neededCrafts) across entries and never cross-deducts alternate spellID sharing outputItemID")
+			app.clearUnifiedShoppingList()
+		end
+
+		-- 4) Single-craft preview passes deductOwned + ownedCountsByID and refreshUnifiedShoppingDisplay uses live DB mode
+		local origBuildShop56 = ns.BuildShoppingListRows
+		local capturedPreviewOpts56
+		ns.BuildShoppingListRows = function(demand, opts)
+			capturedPreviewOpts56 = opts
+			return origBuildShop56(demand, opts)
+		end
+		local savedMode56 = MerchantMasterDB.shoppingOwnedMode
+		local savedDed56 = MerchantMasterDB.craftOrderDeductOwned
+		local savedSub56 = MerchantMasterDB.subCraftMode
+		MerchantMasterDB.shoppingOwnedMode = "all"
+		MerchantMasterDB.craftOrderDeductOwned = true
+		MerchantMasterDB.subCraftMode = "smart"
+		local previewRow56 = { name = "Preview Test", prof = "alchemy", numMade = 1, craftBreakdown = { { itemID = 4402, qty = 2 } } }
+		app.showSingleCraftShoppingPreview(previewRow56, 1, nil, { alchemy = 300 }, "smart", nil, "recipes")
+		check(capturedPreviewOpts56 and capturedPreviewOpts56.deductOwned == true and type(capturedPreviewOpts56.ownedCountsByID) == "table",
+			"CORE-056: buildSingleCraftShoppingRows passes deductOwned=true and ownedCountsByID when mode ~= 'none'")
+		MerchantMasterDB.shoppingOwnedMode = "none"
+		MerchantMasterDB.craftOrderDeductOwned = false
+		MerchantMasterDB.subCraftMode = "buy"
+		app.refreshUnifiedShoppingDisplay()
+		check(capturedPreviewOpts56 and capturedPreviewOpts56.deductOwned == false and capturedPreviewOpts56.subCraftMode == "buy",
+			"CORE-056: refreshUnifiedShoppingDisplay re-reads live ownedMode & subCraftMode instead of replaying frozen preview")
+		ns.BuildShoppingListRows = origBuildShop56
+		MerchantMasterDB.shoppingOwnedMode = savedMode56
+		MerchantMasterDB.craftOrderDeductOwned = savedDed56
+		MerchantMasterDB.subCraftMode = savedSub56
+		app.clearUnifiedShoppingList()
+	end
 end
 
 -- Restore hooks

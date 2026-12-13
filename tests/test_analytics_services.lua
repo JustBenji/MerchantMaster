@@ -1446,6 +1446,28 @@ do
         check(okScalarSub and okScalarItemIDs,
             "H-ANA-24 Inventory survives scalar _G.MerchantMasterDB.chars / .itemIDs")
     end)
+
+    runScenario("AN-042 live serviceGroup custody parity and qty==0 serviceSpell guard", function()
+        resetState(500000)
+        S.Append({ type = "AH_BUY", char = charKey, econ = econKey, itemID = 12363, qty = 5, unit = 1000, total = -5000, time = now - 500, where = "AH" })
+        -- Customer sends 2 Arcane Crystals (mat_in), crafter crafts item 12655 using those 2, then mails 12655 back (output_out)
+        S.Append({ type = "MAIL_ITEM", char = charKey, econ = econKey, itemID = 12363, qty = 2, unit = 0, total = 0, time = now - 400, where = "Mail",
+            extra = { serviceGroup = "svc:an042:1", serviceRole = "mat_in", direction = "in", counterparty = "ClientA" } })
+        S.Append({ type = "CRAFT", char = charKey, econ = econKey, itemID = 12655, qty = 1, unit = 0, total = 0, time = now - 350, where = "Blacksmithing",
+            extra = { serviceGroup = "svc:an042:1", serviceRole = "craft", reagents = { { 12363, 2 } } } })
+        eq(S.Basis(econKey, 12363), 5, "AN-042: live service craft uses live custody pool instead of crafter's own Arcane Crystal basis")
+        local liveOut = S.Append({ type = "MAIL_ITEM", char = charKey, econ = econKey, itemID = 12655, qty = 1, unit = 0, total = 0, time = now - 300, where = "Mail",
+            extra = { serviceGroup = "svc:an042:1", serviceRole = "output_out", direction = "out", counterparty = "ClientA" } })
+        eq(liveOut.cogs, 0, "AN-042: live output_out draws crafted item from custody with 0 excess COGS")
+        eq(S.Basis(econKey, 12655), 0, "AN-042: customer crafted output does not remain in crafter basis")
+        -- Service CRAFT with qty==0 and serviceSpell (e.g. Enchanting) must NEVER create phantom 1-unit output basis
+        local svcEnchant = S.Append({ type = "CRAFT", char = charKey, econ = econKey, itemID = 12655, qty = 0, unit = 0, total = 0, time = now - 200, where = "Enchanting",
+            extra = { serviceGroup = "svc:an042:2", serviceRole = "craft", serviceSpell = "Enchant Weapon", reagents = { { 12363, 1 } } } })
+        check(svcEnchant ~= nil and svcEnchant.extra.serviceExpensed == true and svcEnchant.cogs == 1000,
+            "AN-042: qty==0 serviceSpell CRAFT expenses own reagents cleanly")
+        eq(S.Basis(econKey, 12655), 0, "AN-042: qty==0 serviceSpell CRAFT creates zero phantom output basis")
+        eq(S.Basis(econKey, 12363), 4, "AN-042: qty==0 serviceSpell CRAFT consumes exact 1 own reagent")
+    end)
 end
 
 -- Restore pristine global table before loading the full test_analytics.lua UI harness in Part 2

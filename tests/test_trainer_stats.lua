@@ -502,6 +502,58 @@ do
 
     ClassTrainerFrame=savedCTF; hooks=savedHooks; ClassTrainer_SetSelection=savedSetSel; UIParent.GetChildren=savedKids
 end
+
+-- Phase-3 AH-041: Payback crafts multiplies per-output stats.profit by numMade (stats.numMade or statsRecipe.numMade)
+do
+    local savedCTF,savedHooks,savedRS=ClassTrainerFrame,hooks,ns.RecipeStats
+    local savedInfo,savedCost,savedSel,savedTrade,savedTip=GetTrainerServiceInfo,GetTrainerServiceCost,GetTrainerSelectionIndex,IsTradeskillTrainer,C_TooltipInfo
+    local savedRecipe41={spellID=101,name='Ammo Craft',prof='engineering',outputItemID=501,numMade=20}
+    local savedStats41={profit=25,craftCost=50,unitAH=80,numMade=200,sellable=true,outputItemID=501,demand={label='Hot'}}
+    local cost41=10000
+    hooks={}
+    ClassTrainerFrame=widget(); ClassTrainerFrame.left=100; ClassTrainerFrame.right=450
+    GetTrainerServiceInfo=function() return 'Ammo Craft','','available' end
+    GetTrainerServiceCost=function() return cost41 end
+    GetTrainerSelectionIndex=function() return 1 end
+    IsTradeskillTrainer=function() return true end
+    C_TooltipInfo={GetTrainerService=function() return {id=101} end}
+    ns.RecipeStats={Get=function() return savedStats41 end, Invalidate=function() end}
+    local ts41={
+        Resolve=function() return {name='Ammo Craft',cost=cost41,category='available',statsRecipe=savedRecipe41} end,
+        IsScanning=function() return false end,
+    }
+    local ns41={TrainerServices=ts41,RecipeStats=ns.RecipeStats}
+    assert(loadfile(addon .. 'UI_TrainerStats.lua'))('MerchantMaster',ns41)
+    local ui41=ns41.TrainerStats
+    ui41.Initialize(function() return context end)
+    fire('TRAINER_SHOW'); drain()
+    -- 1) stats.numMade = 200 -> profitPerCraft = 25 * 200 = 5000 -> ceil(10000 / 5000) = 2 crafts (NOT 400 crafts)
+    check(ui41.body.text:find('Payback: 2 crafts',1,true)~=nil,
+        'AH-041: Payback uses stats.numMade=200 (expected 2 crafts, got: ' .. tostring(ui41.body.text) .. ')')
+
+    -- 2) stats.numMade = nil falls back to service.statsRecipe.numMade = 20 -> profitPerCraft = 25 * 20 = 500 -> ceil(10000 / 500) = 20 crafts
+    savedStats41.numMade=nil
+    ui41.Refresh()
+    check(ui41.body.text:find('Payback: 20 crafts',1,true)~=nil,
+        'AH-041: Payback falls back to statsRecipe.numMade=20 (expected 20 crafts, got: ' .. tostring(ui41.body.text) .. ')')
+
+    -- 3) stats.numMade = 0 or secret falls back safely to statsRecipe.numMade / 1
+    savedStats41.numMade=0
+    ui41.Refresh()
+    check(ui41.body.text:find('Payback: 20 crafts',1,true)~=nil,
+        'AH-041: Payback treats stats.numMade=0 as fallback to statsRecipe.numMade=20')
+    savedStats41.numMade=secret
+    savedRecipe41.numMade=1
+    cost41=250; savedStats41.profit=100
+    ui41.Refresh()
+    check(ui41.body.text:find('Payback: 3 crafts',1,true)~=nil,
+        'AH-041: Payback handles secret stats.numMade safely and preserves numMade=1 ceil(250/100)=3')
+
+    fire('TRAINER_CLOSED'); drain()
+    ClassTrainerFrame=savedCTF; hooks=savedHooks; ns.RecipeStats=savedRS
+    GetTrainerServiceInfo=savedInfo; GetTrainerServiceCost=savedCost; GetTrainerSelectionIndex=savedSel
+    IsTradeskillTrainer=savedTrade; C_TooltipInfo=savedTip
+end
 if arg and arg[1]=='--real' then
     local scratch=((debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./")
     C_AuctionHouse=nil

@@ -267,7 +267,12 @@ local function render(service,stats)
     if number(stats.ownedOutputQty) then lines[#lines+1]="Owned output: " .. tostring(stats.ownedOutputQty) end
     local cost,profit=number(service.cost),number(stats.profit)
     if cost and cost>0 and profit and profit>0 then
-        lines[#lines+1]="Payback: " .. math.ceil(cost/profit) .. " crafts"
+        local statsRec=tableValue(service.statsRecipe)
+        local statsMade=number(stats.numMade)
+        local recMade=statsRec and number(statsRec.numMade) or nil
+        local numMade=math.max(1,(statsMade and statsMade>0 and statsMade) or (recMade and recMade>0 and recMade) or 1)
+        local profitPerCraft=profit*numMade
+        lines[#lines+1]="Payback: " .. math.ceil(cost/profitPerCraft) .. " crafts"
     end
     lines[#lines+1]="";lines[#lines+1]="Learning cost: " .. ((cost and cost>=0) and money(cost) or "n/a")
     local note

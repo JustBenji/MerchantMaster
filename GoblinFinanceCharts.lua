@@ -904,7 +904,8 @@ function H.renderSparkline(self, series, opts)
         if sampled[i] < lo then lo = sampled[i] end
         if sampled[i] > hi then hi = sampled[i] end
     end
-    local span = max(1e-6, hi - lo)
+    local isFlat = (hi - lo) <= 1e-9
+    local span = isFlat and 1.0 or (hi - lo)
     local isUp = opts.isUp
     if isUp == nil then isUp = sampled[m] >= sampled[1] end
     local col = opts.color or (isUp and C.COLORS.up or C.COLORS.down)
@@ -913,7 +914,7 @@ function H.renderSparkline(self, series, opts)
     local ptsPool = self._ptsPool
     for i = 1, m do
         local x = padX + ((i - 1) / (m - 1)) * plotW
-        local y = padY + ((sampled[i] - lo) / span) * plotH
+        local y = isFlat and (padY + plotH * 0.5) or (padY + ((sampled[i] - lo) / span) * plotH)
         H.putPt(pts, ptsPool, i, x, y)
     end
     H.trimBuf(pts, m)
@@ -1154,8 +1155,13 @@ function H.candleRenderSteppedPivots(self, data, st, shiftedMap, showR2, showS1,
                 local prevOk = prev.classic and prev.classic[k] and (not prev.classicValid or prev.classicValid[k] ~= false)
                 local sessOk = sess.classic and sess.classic[k] and (not sess.classicValid or sess.classicValid[k] ~= false)
                 if usedConn < #self._pivConnectors and prevOk and sessOk then
-                    usedConn = usedConn + 1
-                    Charts.SetLine(self._pivConnectors[usedConn], self, x0, st.yOf(prev.classic[k]), x0, st.yOf(sess.classic[k]), 1, col, 0.18)
+                    local y1, y2 = st.yOf(prev.classic[k]), st.yOf(sess.classic[k])
+                    if not ((y1 < st.plotB and y2 < st.plotB) or (y1 > st.plotT and y2 > st.plotT)) then
+                        y1 = H.clamp(y1, st.plotB, st.plotT)
+                        y2 = H.clamp(y2, st.plotB, st.plotT)
+                        usedConn = usedConn + 1
+                        Charts.SetLine(self._pivConnectors[usedConn], self, x0, y1, x0, y2, 1, col, 0.18)
+                    end
                 end
             end
         end
@@ -1165,9 +1171,11 @@ function H.candleRenderSteppedPivots(self, data, st, shiftedMap, showR2, showS1,
                 local k, col = keysHist[ki][1], keysHist[ki][2]
                 local sessOk = sess.classic and sess.classic[k] and (not sess.classicValid or sess.classicValid[k] ~= false)
                 if usedLine < #self._pivLines and sessOk then
-                    usedLine = usedLine + 1
                     local py = st.yOf(sess.classic[k])
-                    Charts.SetLine(self._pivLines[usedLine], self, x0, py, x1, py, 1.0, col, 0.24)
+                    if py >= st.plotB and py <= st.plotT then
+                        usedLine = usedLine + 1
+                        Charts.SetLine(self._pivLines[usedLine], self, x0, py, x1, py, 1.0, col, 0.24)
+                    end
                 end
             end
         else
@@ -1194,26 +1202,28 @@ function H.candleRenderSteppedPivots(self, data, st, shiftedMap, showR2, showS1,
             for ai = 1, spN do
                 local sp = activeSpec[ai]
                 if sp.val and usedLine < #self._pivLines then
-                    usedLine = usedLine + 1
                     local py = st.yOf(sp.val)
-                    local rayEnd = shiftedMap[sp.id] and (st.plotR - 9) or st.plotR
-                    Charts.SetLine(self._pivLines[usedLine], self, x0, py, rayEnd, py, 1.25, sp.col, 0.64)
-                    if usedTag < #self._pivInlineTags then
-                        local ty = H.clamp(py + 2, st.plotB + 2, st.plotT - 13)
-                        local clash = false
-                        for ti = 1, placedTagN do
-                            if abs(ty - tagY[ti]) < 12 then clash = true; break end
-                        end
-                        if not clash then
-                            placedTagN = placedTagN + 1
-                            tagY[placedTagN] = ty
-                            usedTag = usedTag + 1
-                            local tag = self._pivInlineTags[usedTag]
-                            tag:ClearAllPoints()
-                            tag:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", tx, ty)
-                            tag:SetSize(#sp.id == 1 and 14 or 19, 11)
-                            H.stylePillBox(tag, C.COLORS.bgPillDark, nil, sp.col, sp.id)
-                            tag:Show()
+                    if py >= st.plotB and py <= st.plotT then
+                        usedLine = usedLine + 1
+                        local rayEnd = shiftedMap[sp.id] and (st.plotR - 9) or st.plotR
+                        Charts.SetLine(self._pivLines[usedLine], self, x0, py, rayEnd, py, 1.25, sp.col, 0.64)
+                        if usedTag < #self._pivInlineTags then
+                            local ty = H.clamp(py + 2, st.plotB + 2, st.plotT - 13)
+                            local clash = false
+                            for ti = 1, placedTagN do
+                                if abs(ty - tagY[ti]) < 12 then clash = true; break end
+                            end
+                            if not clash then
+                                placedTagN = placedTagN + 1
+                                tagY[placedTagN] = ty
+                                usedTag = usedTag + 1
+                                local tag = self._pivInlineTags[usedTag]
+                                tag:ClearAllPoints()
+                                tag:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", tx, ty)
+                                tag:SetSize(#sp.id == 1 and 14 or 19, 11)
+                                H.stylePillBox(tag, C.COLORS.bgPillDark, nil, sp.col, sp.id)
+                                tag:Show()
+                            end
                         end
                     end
                 end
@@ -1234,7 +1244,7 @@ function H.candleRenderSwingCallout(self, slot, idx, val, prefix, isHigh, st, su
     end
     local ex = st.barX(idx)
     local ey = st.yOf(val)
-    local lbl = format("%s %.2f%s", prefix, val, suffix or "")
+    local lbl = format("%s " .. (st.priceFmt or "%.2f") .. "%s", prefix, val, suffix or "")
     local pillW = max(48, #lbl * 6 + 10)
     local pillH = 14
     local goLeft = (idx > st.n - 9)
@@ -1328,14 +1338,21 @@ function H.candleHitOnEnter(btn)
     pane._crossYPill:ClearAllPoints()
     pane._crossYPill:SetPoint("LEFT", pane, "BOTTOMLEFT", st.plotR + 2, H.clamp(cy, st.plotB + 9, st.plotT - 9))
     pane._crossYPill:SetSize(st.axisW - 4, 15)
-    H.stylePillBox(pane._crossYPill, C.COLORS.borderStrong, C.COLORS.sky, C.COLORS.white, format("%.2f", bar.close))
+    local yFmt = (bar.close < 0.25 or st.priceDec == 4) and "%.4f%s" or "%.2f%s"
+    H.stylePillBox(pane._crossYPill, C.COLORS.borderStrong, C.COLORS.sky, C.COLORS.white, format(yFmt, bar.close, st.priceSuffix or ""))
     pane._crossYPill:Show()
 
-    pane._crossXPill:ClearAllPoints()
-    pane._crossXPill:SetPoint("BOTTOM", pane, "BOTTOMLEFT", H.clamp(cx, st.plotL + 28, st.plotR - 28), 2)
-    pane._crossXPill:SetSize(56, 14)
-    H.stylePillBox(pane._crossXPill, C.COLORS.cobalt, nil, C.COLORS.white, bar.date or "")
-    pane._crossXPill:Show()
+    if st.showXAxis == false then
+        pane._crossXPill:Hide()
+    else
+        local dTxt = tostring(bar.date or bar.axisLabel or "")
+        local xPillW = max(56, #dTxt * 5.8 + 12)
+        pane._crossXPill:ClearAllPoints()
+        pane._crossXPill:SetPoint("BOTTOM", pane, "BOTTOMLEFT", H.clamp(cx, st.plotL + xPillW * 0.5, st.plotR - xPillW * 0.5), 2)
+        pane._crossXPill:SetSize(xPillW, 14)
+        H.stylePillBox(pane._crossXPill, C.COLORS.cobalt, nil, C.COLORS.white, dTxt)
+        pane._crossXPill:Show()
+    end
 
     if type(pane._onHover) == "function" then
         pane._onHover(idx, bar, pane)
@@ -1381,7 +1398,32 @@ function H.renderCandlestickPane(self, data, opts)
     opts = type(opts) == "table" and opts or C.EMPTY_TBL
     local bars = data and data.bars
     local n = type(bars) == "table" and min(#bars, C.MAX_BARS) or 0
-    if n < 2 then return end
+    if n < 2 then
+        local st0 = self._renderState
+        if st0 then st0.n = 0; st0.bars = nil end
+        self._axisBg:Hide(); self._axisSep:Hide(); self._lastRay:Hide(); self._lastPill:Hide()
+        self._crossV:Hide(); self._crossH:Hide(); self._crossYPill:Hide(); self._crossXPill:Hide()
+        self._titleFs:Hide()
+        H.hidePool(self._vGrid, 1); H.hidePool(self._hGrid, 1)
+        H.hidePool(self._xLabels, 1); H.hidePool(self._yLabels, 1)
+        H.hidePool(self._bbStrips, 1); H.hidePool(self._wicks, 1); H.hidePool(self._bodies, 1)
+        H.hidePool(self._hitCols, 1)
+        for pi = 1, #self._overlays do H.hidePool(self._overlays[pi], 1) end
+        H.hidePool(self._pivLines, 1); H.hidePool(self._pivConnectors, 1)
+        for pi = 1, #self._pivInlineTags do self._pivInlineTags[pi]:Hide() end
+        for pi = 1, #self._pivPills do
+            self._pivPills[pi]:Hide()
+            local eb = self._pivElbows[pi]
+            if eb then eb.dot:Hide(); eb.seg1:Hide(); eb.seg2:Hide() end
+        end
+        if self._swingHi then
+            self._swingHi.pill:Hide(); self._swingHi.dot:Hide(); self._swingHi.stem1:Hide(); self._swingHi.stem2:Hide()
+        end
+        if self._swingLo then
+            self._swingLo.pill:Hide(); self._swingLo.dot:Hide(); self._swingLo.stem1:Hide(); self._swingLo.stem2:Hide()
+        end
+        return
+    end
     if opts.onHover ~= nil then self._onHover = opts.onHover end
     if opts.onLeave ~= nil then self._onLeave = opts.onLeave end
 
@@ -1391,7 +1433,8 @@ function H.renderCandlestickPane(self, data, opts)
     local axisW = opts.axisW or 72
     local padL = 8
     local padR = opts.rightCushion or 22
-    local xAxisH = opts.showXAxis ~= false and 18 or 2
+    local showXAxis = (opts.showXAxis ~= false)
+    local xAxisH = showXAxis and 18 or 2
     local tightH = (h < 170)
     local plotL = padL
     local plotR = max(plotL + 40, w - axisW)
@@ -1413,6 +1456,9 @@ function H.renderCandlestickPane(self, data, opts)
         if b.low < loVal then loVal = b.low; loIdx = i end
         if vis.bb and ov.bbLower and ov.bbLower[i] then pMin = min(pMin, ov.bbLower[i]) end
         if vis.bb and ov.bbUpper and ov.bbUpper[i] then pMax = max(pMax, ov.bbUpper[i]) end
+        if vis.sma20 and ov.sma20 and ov.sma20[i] then pMin = min(pMin, ov.sma20[i]); pMax = max(pMax, ov.sma20[i]) end
+        if vis.ema9 and ov.ema9 and ov.ema9[i] then pMin = min(pMin, ov.ema9[i]); pMax = max(pMax, ov.ema9[i]) end
+        if vis.ema21 and ov.ema21 and ov.ema21[i] then pMin = min(pMin, ov.ema21[i]); pMax = max(pMax, ov.ema21[i]) end
         if vis.sma50 and ov.sma50 and ov.sma50[i] then pMin = min(pMin, ov.sma50[i]); pMax = max(pMax, ov.sma50[i]) end
         if vis.ema50 and ov.ema50 and ov.ema50[i] then pMin = min(pMin, ov.ema50[i]); pMax = max(pMax, ov.ema50[i]) end
     end
@@ -1427,49 +1473,56 @@ function H.renderCandlestickPane(self, data, opts)
         if loPiv then pMin = min(pMin, loPiv) end
         if hiPiv then pMax = max(pMax, hiPiv) end
     end
-    local span = max(0.05, pMax - pMin)
+    local allNonNeg = (pMin >= 0)
+    local rawSpan = max(0, pMax - pMin)
+    local span = max(max(1e-4, abs(pMax) * 0.02), rawSpan)
     pMin = pMin - span * (tightH and 0.08 or 0.10)
     pMax = pMax + span * (tightH and 0.10 or 0.14)
+    if allNonNeg and pMin < 0 then pMin = 0 end
+
+    local pfx = type(opts.priceSuffix) == "string" and opts.priceSuffix or ""
+    local priceDec = (pMax < 0.25 or rawSpan < 0.05) and 4 or 2
+    local priceFmt = (priceDec == 4) and "%.4f" or "%.2f"
 
     local st = self._renderState
     st.n = n; st.bars = bars; st.vis = vis
     st.plotL = plotL; st.plotR = plotR; st.plotB = plotB; st.plotT = plotT
     st.axisW = axisW; st.startX = startX; st.stepX = stepX; st.candleW = candleW
     st.pMin = pMin; st.pSpan = max(1e-6, pMax - pMin)
+    st.showXAxis = showXAxis; st.priceDec = priceDec; st.priceFmt = priceFmt; st.priceSuffix = pfx
 
     -- Right-axis pills & anchored two-sweep collision resolution
     local lastB = bars[n]
     local lastUp = lastB.close >= lastB.open
     local lastCol = lastUp and C.COLORS.upTv or C.COLORS.downTv
     local lastBg = lastUp and C.COLORS.lastUpBg or C.COLORS.lastDnBg
-    local pfx = type(opts.priceSuffix) == "string" and opts.priceSuffix or ""
     local p1Pills = self._pillsBuf
     local pPool = self._pillsPool
     local pCnt = 0
     if vis.pivots ~= false and activePiv then
         if showR2 and activePiv.R2 then
             pCnt = pCnt + 1
-            H.candlePushPill(p1Pills, pPool, pCnt, "R2", st.yOf(activePiv.R2), format("R2 %.2f", activePiv.R2), C.COLORS.pivResBg, C.COLORS.pivR2Border, C.COLORS.pivR2Txt, false)
+            H.candlePushPill(p1Pills, pPool, pCnt, "R2", st.yOf(activePiv.R2), format("R2 " .. priceFmt, activePiv.R2), C.COLORS.pivResBg, C.COLORS.pivR2Border, C.COLORS.pivR2Txt, false)
         end
         if activePiv.R1 then
             pCnt = pCnt + 1
-            H.candlePushPill(p1Pills, pPool, pCnt, "R1", st.yOf(activePiv.R1), format("R1 %.2f", activePiv.R1), C.COLORS.pivResBg, C.COLORS.downTv, C.COLORS.pivR1Txt, false)
+            H.candlePushPill(p1Pills, pPool, pCnt, "R1", st.yOf(activePiv.R1), format("R1 " .. priceFmt, activePiv.R1), C.COLORS.pivResBg, C.COLORS.downTv, C.COLORS.pivR1Txt, false)
         end
         if activePiv.P then
             pCnt = pCnt + 1
-            H.candlePushPill(p1Pills, pPool, pCnt, "P", st.yOf(activePiv.P), format("P %.2f", activePiv.P), C.COLORS.pivPBg, C.COLORS.gold, C.COLORS.pivPTxt, false)
+            H.candlePushPill(p1Pills, pPool, pCnt, "P", st.yOf(activePiv.P), format("P " .. priceFmt, activePiv.P), C.COLORS.pivPBg, C.COLORS.gold, C.COLORS.pivPTxt, false)
         end
         if showS1 and activePiv.S1 then
             pCnt = pCnt + 1
-            H.candlePushPill(p1Pills, pPool, pCnt, "S1", st.yOf(activePiv.S1), format("S1 %.2f", activePiv.S1), C.COLORS.pivSupBg, C.COLORS.upTv, C.COLORS.pivSupTxt, false)
+            H.candlePushPill(p1Pills, pPool, pCnt, "S1", st.yOf(activePiv.S1), format("S1 " .. priceFmt, activePiv.S1), C.COLORS.pivSupBg, C.COLORS.upTv, C.COLORS.pivSupTxt, false)
         end
         if showS2 and activePiv.S2 then
             pCnt = pCnt + 1
-            H.candlePushPill(p1Pills, pPool, pCnt, "S2", st.yOf(activePiv.S2), format("S2 %.2f", activePiv.S2), C.COLORS.pivSupBg, C.COLORS.upTv, C.COLORS.pivSupTxt, false)
+            H.candlePushPill(p1Pills, pPool, pCnt, "S2", st.yOf(activePiv.S2), format("S2 " .. priceFmt, activePiv.S2), C.COLORS.pivSupBg, C.COLORS.upTv, C.COLORS.pivSupTxt, false)
         end
     end
     pCnt = pCnt + 1
-    H.candlePushPill(p1Pills, pPool, pCnt, "LAST", st.yOf(lastB.close), format("%.2f%s", lastB.close, pfx), lastBg, lastCol, C.COLORS.white, true)
+    H.candlePushPill(p1Pills, pPool, pCnt, "LAST", st.yOf(lastB.close), format(priceFmt .. "%s", lastB.close, pfx), lastBg, lastCol, C.COLORS.white, true)
     H.trimBuf(p1Pills, pCnt)
     local rawCd = data.countdown
     if rawCd == nil then rawCd = opts.countdown end
@@ -1485,22 +1538,46 @@ function H.renderCandlestickPane(self, data, opts)
     end
 
     -- Vertical gridlines & X-axis labels
-    local vStep = max(1, floor(n / 8))
     local vUsed = 0
-    for idx = 1, n, vStep do
-        if vUsed < C.MAX_CANDLE_VGRID then
-            vUsed = vUsed + 1
-            local gx = st.barX(idx)
-            Charts.SetLine(self._vGrid[vUsed], self, gx, plotB, gx, plotT, 1, C.COLORS.grid)
-            local lbl = self._xLabels[vUsed]
-            if opts.showXAxis ~= false then
-                lbl:ClearAllPoints()
-                lbl:SetPoint("BOTTOM", self, "BOTTOMLEFT", H.clamp(gx, plotL + 18, plotR - 18), 3)
-                lbl:SetText(bars[idx].axisLabel or bars[idx].date or "")
-                H.setTextColor(lbl, C.COLORS.textMuted)
-                lbl:Show()
-            else
-                lbl:Hide()
+    local xTicks = opts.xTickIndices
+    if type(xTicks) == "table" and #xTicks > 0 then
+        local prevTickIdx = -1
+        for ti = 1, #xTicks do
+            local idx = floor(tonumber(xTicks[ti]) or 0)
+            if idx >= 1 and idx <= n and idx ~= prevTickIdx and vUsed < C.MAX_CANDLE_VGRID then
+                prevTickIdx = idx
+                vUsed = vUsed + 1
+                local gx = st.barX(idx)
+                Charts.SetLine(self._vGrid[vUsed], self, gx, plotB, gx, plotT, 1, C.COLORS.grid)
+                local lbl = self._xLabels[vUsed]
+                if showXAxis then
+                    lbl:ClearAllPoints()
+                    lbl:SetPoint("BOTTOM", self, "BOTTOMLEFT", H.clamp(gx, plotL + 18, plotR - 18), 3)
+                    lbl:SetText(bars[idx].axisLabel or bars[idx].date or "")
+                    H.setTextColor(lbl, C.COLORS.textMuted)
+                    lbl:Show()
+                else
+                    lbl:Hide()
+                end
+            end
+        end
+    else
+        local vStep = max(1, ceil(n / 8))
+        for idx = 1, n, vStep do
+            if vUsed < C.MAX_CANDLE_VGRID then
+                vUsed = vUsed + 1
+                local gx = st.barX(idx)
+                Charts.SetLine(self._vGrid[vUsed], self, gx, plotB, gx, plotT, 1, C.COLORS.grid)
+                local lbl = self._xLabels[vUsed]
+                if showXAxis then
+                    lbl:ClearAllPoints()
+                    lbl:SetPoint("BOTTOM", self, "BOTTOMLEFT", H.clamp(gx, plotL + 18, plotR - 18), 3)
+                    lbl:SetText(bars[idx].axisLabel or bars[idx].date or "")
+                    H.setTextColor(lbl, C.COLORS.textMuted)
+                    lbl:Show()
+                else
+                    lbl:Hide()
+                end
             end
         end
     end
@@ -1509,7 +1586,8 @@ function H.renderCandlestickPane(self, data, opts)
 
     -- Horizontal gridlines & non-overlapping right-axis ticks
     local ticks = Charts.NiceTicks(pMin, pMax, 5, self._tickBuf)
-    local pDec = (pMax - pMin) < 4 and 2 or ((pMax - pMin) < 25 and 1 or 0)
+    local pSpanPlot = pMax - pMin
+    local pDec = (pMax < 0.25 or pSpanPlot < 0.05) and 4 or (pSpanPlot < 0.5 and 3 or (pSpanPlot < 4 and 2 or (pSpanPlot < 25 and 1 or 0)))
     local hUsed = 0
     for i = 1, #ticks do
         local ty = st.yOf(ticks[i])
@@ -1584,7 +1662,7 @@ function H.renderCandlestickPane(self, data, opts)
     pDefs[1].on = vis.bb and ov.bbUpper; pDefs[1].arr = ov.bbUpper; pDefs[1].col = C.COLORS.bbBlue; pDefs[1].thick = 1.1; pDefs[1].alpha = 0.62
     pDefs[2].on = vis.bb and ov.bbLower; pDefs[2].arr = ov.bbLower; pDefs[2].col = C.COLORS.bbBlue; pDefs[2].thick = 1.1; pDefs[2].alpha = 0.62
     pDefs[3].on = (vis.ema9 and ov.ema9) or (vis.sma20 and ov.sma20); pDefs[3].arr = (vis.ema9 and ov.ema9) or ov.sma20; pDefs[3].col = C.COLORS.amber; pDefs[3].thick = 1.6; pDefs[3].alpha = 0.95
-    pDefs[4].on = (vis.ema21 and ov.ema21) or (vis.ema50 and ov.ema50); pDefs[4].arr = (vis.ema21 and ov.ema21) or ov.ema50; pDefs[4].col = (ov.ema21 and C.COLORS.cobalt or C.COLORS.sky); pDefs[4].thick = 1.7; pDefs[4].alpha = 0.95
+    pDefs[4].on = (vis.ema21 and ov.ema21) or (vis.ema50 and ov.ema50); pDefs[4].arr = (vis.ema21 and ov.ema21) or ov.ema50; pDefs[4].col = ((vis.ema21 and ov.ema21) and C.COLORS.cobalt or C.COLORS.sky); pDefs[4].thick = 1.7; pDefs[4].alpha = 0.95
     pDefs[5].on = vis.sma50 and ov.sma50; pDefs[5].arr = ov.sma50; pDefs[5].col = C.COLORS.purple; pDefs[5].thick = 1.6; pDefs[5].alpha = 0.92
     pDefs[6].on = vis.vwap and ov.vwap; pDefs[6].arr = ov.vwap; pDefs[6].col = C.COLORS.magenta; pDefs[6].thick = 1.35; pDefs[6].alpha = 0.85
 
@@ -1727,7 +1805,13 @@ function H.renderVolumePane(self, data, opts)
     opts = type(opts) == "table" and opts or C.EMPTY_TBL
     local bars = data and data.bars
     local n = type(bars) == "table" and min(#bars, C.MAX_BARS) or 0
-    if n < 2 then return end
+    if n < 2 then
+        self._axisBg:Hide(); self._axisSep:Hide(); self._pill:Hide()
+        H.hidePool(self._hGrid, 1); H.hidePool(self._yLabels, 1)
+        H.hidePool(self._bars, 1); H.hidePool(self._maLines, 1)
+        self._legend:SetText("")
+        return
+    end
     local volMa = data.volMa20 or C.EMPTY_TBL
     local w, h = H.frameSize(self, 780, 74)
     local axisW = opts.axisW or 72
@@ -1805,7 +1889,8 @@ function H.renderVolumePane(self, data, opts)
     self._pill:Show()
 
     local lastMa = floor((volMa[n] or lastB.volume) + 0.5)
-    local rvol = lastB.volume / max(1, lastMa)
+    local rvolIn = tonumber(data.rvol)
+    local rvol = (rvolIn and rvolIn == rvolIn and rvolIn >= 0 and rvolIn < 1e9) and rvolIn or (lastB.volume / max(1, lastMa))
     self._legend:SetText(format("VOL %s   MA(20) %s   RVOL %.2fx", Charts.FormatCompact(lastB.volume), Charts.FormatCompact(lastMa), rvol))
 end
 
@@ -1838,7 +1923,14 @@ function H.renderOscillatorPane(self, data, opts)
     local primary = data and (data.primary or data.rsi14 or data.stochK)
     local secondary = data and (data.secondary or data.rsiSma14 or data.stochD)
     local n = type(primary) == "table" and min(#primary, C.MAX_BARS) or 0
-    if n < 2 then return end
+    if n < 2 then
+        self._axisBg:Hide(); self._axisSep:Hide(); self._bandShade:Hide(); self._pill:Hide()
+        H.hidePool(self._thLines, 1); H.hidePool(self._yLabels, 1)
+        H.hidePool(self._leftTags, 1); H.hidePool(self._obStrips, 1); H.hidePool(self._osStrips, 1)
+        H.hidePool(self._line1, 1); H.hidePool(self._line2, 1)
+        self._legend:SetText("")
+        return
+    end
 
     local loBand = opts.loBand or self._loBand or 30
     local hiBand = opts.hiBand or self._hiBand or 70
@@ -1873,7 +1965,7 @@ function H.renderOscillatorPane(self, data, opts)
 
     local lastV = primary[n] or 50
     local yLastRaw = plotB + (H.clamp(lastV, minV, maxV) - minV) / spanV * plotH
-    local yLast = H.clamp(yLastRaw, plotB + 2, plotT - 6)
+    local yLast = H.clamp(yLastRaw, plotB + 8, max(plotB + 8, plotT - 8))
     local levels = self._lvlBuf
     levels[1][1], levels[1][2], levels[1][3] = hiBand, yHi, C.COLORS.downTv
     levels[2][1], levels[2][2], levels[2][3] = 50, yMid, C.COLORS.textMuted
@@ -1996,7 +2088,14 @@ function H.renderMacdPane(self, data, opts)
     local sigArr = data and (data.signal or data.macdSignal or data.macdSig)
     local histArr = data and (data.hist or data.macdHist)
     local n = type(macdArr) == "table" and min(#macdArr, C.MAX_BARS) or 0
-    if n < 2 then return end
+    if n < 2 then
+        self._axisBg:Hide(); self._axisSep:Hide(); self._zeroLine:Hide(); self._pill:Hide()
+        H.hidePool(self._hGrid, 1); H.hidePool(self._yLabels, 1)
+        H.hidePool(self._histBars, 1); H.hidePool(self._sigLines, 1); H.hidePool(self._macdLines, 1)
+        H.hidePool(self._crossRings, 1)
+        self._legend:SetText("")
+        return
+    end
 
     local w, h = H.frameSize(self, 780, 96)
     local axisW = opts.axisW or 72
@@ -2402,7 +2501,19 @@ end
 
 function H.renderRRGPane(self, rrgData, opts)
     opts = type(opts) == "table" and opts or C.EMPTY_TBL
-    if type(rrgData) ~= "table" or type(rrgData.entities) ~= "table" then return end
+    if type(rrgData) ~= "table" or type(rrgData.entities) ~= "table" or #rrgData.entities == 0 then
+        H.hidePool(self._quads, 1); H.hidePool(self._qLabels, 1)
+        H.hidePool(self._vGrid, 1); H.hidePool(self._hGrid, 1)
+        H.hidePool(self._xLabels, 1); H.hidePool(self._yLabels, 1)
+        self._axisX:Hide(); self._axisY:Hide(); self._centerDot:Hide()
+        for i = 1, C.MAX_RRG_ENTITIES do
+            local sl = self._entities[i]
+            H.hidePool(sl.segs, 1); H.hidePool(sl.dots, 1)
+            sl.head:Hide(); sl.arrow:Hide(); sl.leader:Hide(); sl.pill:Hide(); sl.btn:Hide()
+        end
+        self._rrgCacheData = nil; self._rrgCacheEnts = nil; self._rrgCacheNEnt = 0
+        return
+    end
     if opts.onHover ~= nil then self._onHover = opts.onHover end
     if opts.onLeave ~= nil then self._onLeave = opts.onLeave end
     if opts.onClick ~= nil then self._onClick = opts.onClick end
@@ -2424,14 +2535,16 @@ function H.renderRRGPane(self, rrgData, opts)
     H.placeRect(self._quads[3], self, padL, padB, cx - padL, cy - padB, C.COLORS.down, 0.07)           -- LAGGING (bot-left)
     H.placeRect(self._quads[4], self, cx, padB, (padL + plotW) - cx, cy - padB, C.COLORS.amber, 0.07)  -- WEAKENING (bot-right)
 
-    self._qLabels[1]:ClearAllPoints(); self._qLabels[1]:SetPoint("TOPLEFT", self, "BOTTOMLEFT", padL + 6, padB + plotH - 5)
-    self._qLabels[2]:ClearAllPoints(); self._qLabels[2]:SetPoint("TOPRIGHT", self, "BOTTOMLEFT", padL + plotW - 6, padB + plotH - 5)
-    self._qLabels[3]:ClearAllPoints(); self._qLabels[3]:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", padL + 6, padB + 5)
-    self._qLabels[4]:ClearAllPoints(); self._qLabels[4]:SetPoint("BOTTOMRIGHT", self, "BOTTOMLEFT", padL + plotW - 6, padB + 5)
+    self._qLabels[1]:ClearAllPoints(); self._qLabels[1]:SetPoint("TOPLEFT", self, "BOTTOMLEFT", padL + 6, padB + plotH - 5); self._qLabels[1]:Show()
+    self._qLabels[2]:ClearAllPoints(); self._qLabels[2]:SetPoint("TOPRIGHT", self, "BOTTOMLEFT", padL + plotW - 6, padB + plotH - 5); self._qLabels[2]:Show()
+    self._qLabels[3]:ClearAllPoints(); self._qLabels[3]:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", padL + 6, padB + 5); self._qLabels[3]:Show()
+    self._qLabels[4]:ClearAllPoints(); self._qLabels[4]:SetPoint("BOTTOMRIGHT", self, "BOTTOMLEFT", padL + plotW - 6, padB + 5); self._qLabels[4]:Show()
 
-    -- Gridlines & Axis Ticks (step 2 passing through 100)
+    -- Gridlines & Axis Ticks (adaptive step 2 or 4 anchored on 100)
     local gxUsed, gyUsed = 0, 0
-    for v = minX, maxX, 2 do
+    local stepX = ((maxX - minX) >= 20) and 4 or 2
+    local startX = 100 - floor((100 - minX) / stepX) * stepX
+    for v = startX, maxX + 1e-6, stepX do
         if gxUsed < #self._vGrid then
             gxUsed = gxUsed + 1
             local px = padL + (v - minX) * invX
@@ -2449,7 +2562,9 @@ function H.renderRRGPane(self, rrgData, opts)
     end
     H.hidePool(self._vGrid, gxUsed + 1); H.hidePool(self._xLabels, gxUsed + 1)
 
-    for v = minY, maxY, 2 do
+    local stepY = ((maxY - minY) >= 20) and 4 or 2
+    local startY = 100 - floor((100 - minY) / stepY) * stepY
+    for v = startY, maxY + 1e-6, stepY do
         if gyUsed < #self._hGrid then
             gyUsed = gyUsed + 1
             local py = padB + (v - minY) * invY
@@ -2748,10 +2863,10 @@ function Charts.CreateRRGPane(parent, opts)
         f._qLabels[i] = ql
     end
 
-    f._vGrid = H.createLinePool(f, 10, "BACKGROUND", 2)
-    f._hGrid = H.createLinePool(f, 10, "BACKGROUND", 2)
-    f._xLabels = H.createTextPool(f, 10, 8.5, "regular", "CENTER")
-    f._yLabels = H.createTextPool(f, 10, 8.5, "regular", "RIGHT")
+    f._vGrid = H.createLinePool(f, 16, "BACKGROUND", 2)
+    f._hGrid = H.createLinePool(f, 16, "BACKGROUND", 2)
+    f._xLabels = H.createTextPool(f, 16, 8.5, "regular", "CENTER")
+    f._yLabels = H.createTextPool(f, 16, 8.5, "regular", "RIGHT")
     f._axisX = H.createLineObj(f, "ARTWORK", 1)
     f._axisY = H.createLineObj(f, "ARTWORK", 1)
     local cDot = f:CreateTexture(nil, "ARTWORK", nil, 2)
@@ -2816,7 +2931,11 @@ end
 
 function H.renderTreemapPane(self, tmData, opts)
     opts = type(opts) == "table" and opts or C.EMPTY_TBL
-    if type(tmData) ~= "table" or type(tmData.sectors) ~= "table" then return end
+    if type(tmData) ~= "table" or type(tmData.sectors) ~= "table" or #tmData.sectors == 0 then
+        for i = 1, C.MAX_TM_SECTORS do self._secBoxes[i].frame:Hide() end
+        for i = 1, C.MAX_TM_TILES do self._tiles[i]:Hide() end
+        return
+    end
     if opts.onHover ~= nil then self._onHover = opts.onHover end
     if opts.onLeave ~= nil then self._onLeave = opts.onLeave end
     if opts.onClick ~= nil then self._onClick = opts.onClick end
@@ -3056,9 +3175,21 @@ function H.corrCellOnLeave(btn)
     end
 end
 
+function H.clearCorrelationMatrix(self)
+    H.hidePool(self._colBars, 1); H.hidePool(self._rowBars, 1)
+    H.hidePool(self._colLabels, 1); H.hidePool(self._rowLabels, 1)
+    H.hidePool(self._divLines, 1)
+    for idx = 1, #self._cells do
+        if self._cells[idx] then self._cells[idx]:Hide() end
+    end
+end
+
 function H.renderCorrelationMatrix(self, corrData, opts)
     opts = type(opts) == "table" and opts or C.EMPTY_TBL
-    if type(corrData) ~= "table" or type(corrData.matrix) ~= "table" then return end
+    if type(corrData) ~= "table" or type(corrData.matrix) ~= "table" then
+        H.clearCorrelationMatrix(self)
+        return
+    end
     if opts.onHover ~= nil then self._onHover = opts.onHover end
     if opts.onLeave ~= nil then self._onLeave = opts.onLeave end
 
@@ -3067,12 +3198,19 @@ function H.renderCorrelationMatrix(self, corrData, opts)
     local mat = corrData.matrix
     local splits = corrData.clusterSplits or C.EMPTY_TBL
     local n = min(#tickers, C.MAX_CORR_N)
-    if n < 2 then return end
+    if n < 2 then
+        H.clearCorrelationMatrix(self)
+        return
+    end
 
     local w, h = H.frameSize(self, 440, 230)
     local lblW, hdrH = 48, 22
     local gap, cGap = 2, 3
-    local extraTot = #splits * cGap
+    local activeSplits = 0
+    for s = 1, #splits do
+        if splits[s] < n then activeSplits = activeSplits + 1 end
+    end
+    local extraTot = activeSplits * cGap
     local cellW = max(24, (w - lblW - 6 - (n - 1) * gap - extraTot) / n)
     local cellH = max(16, (h - hdrH - 6 - (n - 1) * gap - extraTot) / n)
 
@@ -3092,7 +3230,7 @@ function H.renderCorrelationMatrix(self, corrData, opts)
     local totalW = n * cellW + (n - 1) * gap + extraTot
     local totalH = n * cellH + (n - 1) * gap + extraTot
     local dUsed = 0
-    for s = 1, min(#splits, 3) do
+    for s = 1, min(#splits, 4) do
         local sp = splits[s]
         if sp < n then
             local spOff = H.corrSplitOff(splits, sp + 1, cGap)
@@ -3167,7 +3305,7 @@ function Charts.CreateCorrelationMatrix(parent, opts)
     f._rowBars = H.createTexPool(f, C.MAX_CORR_N, "ARTWORK", 1)
     f._colLabels = H.createTextPool(f, C.MAX_CORR_N, 8.5, "semibold", "CENTER")
     f._rowLabels = H.createTextPool(f, C.MAX_CORR_N, 8.5, "semibold", "RIGHT")
-    f._divLines = H.createLinePool(f, 6, "OVERLAY", 1)
+    f._divLines = H.createLinePool(f, 8, "OVERLAY", 1)
 
     f._cells = {}
     for idx = 1, C.MAX_CORR_N * C.MAX_CORR_N do
@@ -3199,8 +3337,11 @@ end
 
 function H.renderDepthPane(self, ob, opts)
     ob = type(ob) == "table" and ob or C.EMPTY_TBL
+    opts = type(opts) == "table" and opts or C.EMPTY_TBL
     local rawAsks = type(ob.asks) == "table" and ob.asks or nil
     local mktAvg = tonumber(ob.marketAvg7d) or 0
+    local w, h = H.frameSize(self, 360, 74)
+    local showTierCount = (opts.showTierCount == true) or (opts.showTierCount ~= false and w >= 280)
 
     local buf = self._askBuf
     local pool = self._askPool
@@ -3220,6 +3361,7 @@ function H.renderDepthPane(self, ob, opts)
                 slot.px = px
                 slot.qty = tonumber(t.qty) or 0
                 slot.cum = tonumber(t.cum)
+                slot.isBelowMkt = t.isBelowMkt
                 slot.isFlipProfitable = t.isFlipProfitable
                 buf[cnt] = slot
             end
@@ -3243,7 +3385,12 @@ function H.renderDepthPane(self, ob, opts)
         H.setTextColor(self._lblCumAsk, C.COLORS.textSecondary)
         self._lblCumAsk:SetText("CUM ASK 0")
         self._lblMidTop:SetText(format("7D AVG %.2fg", mktAvg))
-        self._lblTiers:SetText("0 TIERS")
+        if showTierCount then
+            self._lblTiers:SetText("0 TIERS")
+            self._lblTiers:Show()
+        else
+            self._lblTiers:Hide()
+        end
         self._lblMinAsk:SetText("--")
         self._lblBbo:SetText("AH ASK CURVE")
         self._lblMaxAsk:SetText("--")
@@ -3262,7 +3409,6 @@ function H.renderDepthPane(self, ob, opts)
         end
     end
 
-    local w, h = H.frameSize(self, 360, 74)
     local padL, padR = 6, 6
     local padB, padT = 15, 16
     local plotL = padL
@@ -3283,12 +3429,18 @@ function H.renderDepthPane(self, ob, opts)
     local lineIdx = 0
     local belowCount = 0
     local flipCount = 0
-    local netCeil = mktAvg * 0.95 + 1e-6
+    local ahNet = tonumber(ob.ahNet) or tonumber(opts.ahNet) or 0.95
+    local netCeil = mktAvg * ahNet + 1e-6
     local yCeil = h - padT + 1
     for i = 1, nA do
         local t = buf[i]
         local y = padB + H.clamp((t.cum or 0) / maxC, 0, 1) * plotH
-        local isBelow = (mktAvg > 0) and (t.px <= mktAvg + 1e-6)
+        local isBelow
+        if t.isBelowMkt ~= nil then
+            isBelow = (t.isBelowMkt == true)
+        else
+            isBelow = (mktAvg > 0) and (t.px <= mktAvg + 1e-6)
+        end
         local isFlip = isBelow and ((t.isFlipProfitable == true) or (t.isFlipProfitable == nil and t.px <= netCeil))
         if isBelow then belowCount = belowCount + 1 end
         if isFlip then flipCount = flipCount + 1 end
@@ -3347,7 +3499,12 @@ function H.renderDepthPane(self, ob, opts)
             mktX = plotL + 2
             midTxt = format("7D AVG %.2fg <", mktAvg)
         elseif belowCount >= nA then
-            mktX = (nA == 1) and (plotL + plotW * 0.5) or (plotR - 1)
+            if nA == 1 then
+                local barW1 = max(12, min(54, stepW * 0.56))
+                mktX = min(plotR - 2, plotL + plotW * 0.5 + barW1 * 0.5 + 4)
+            else
+                mktX = plotR - 1
+            end
         elseif belowCount <= 0 then
             mktX = plotL + 1
         else
@@ -3373,7 +3530,12 @@ function H.renderDepthPane(self, ob, opts)
     local totalAskQty = tonumber(ob.totalAskQty) or lastCum
     self._lblCumAsk:SetText("CUM ASK " .. Charts.FormatCompact(totalAskQty))
     self._lblMidTop:SetText(midTxt)
-    self._lblTiers:SetText(format("%d TIERS", nA))
+    if showTierCount then
+        self._lblTiers:SetText(format("%d TIERS", nA))
+        self._lblTiers:Show()
+    else
+        self._lblTiers:Hide()
+    end
     self._lblMinAsk:SetText(Charts.FormatGold(minAsk, 2))
     self._lblBbo:SetText("AH ASK CURVE")
     self._lblMaxAsk:SetText(Charts.FormatGold(maxAsk, 2))
@@ -3384,7 +3546,7 @@ function Charts.CreateDepthPane(parent, opts)
     f._askBuf = {}
     f._askPool = {}
     for i = 1, C.MAX_DEPTH_POOL do
-        f._askPool[i] = { px = 0, qty = 0, cum = 0, isFlipProfitable = false }
+        f._askPool[i] = { px = 0, qty = 0, cum = 0, isBelowMkt = nil, isFlipProfitable = false }
     end
     f._baseLine = H.createLineObj(f, "BACKGROUND", 2)
     f._halfLine = H.createLineObj(f, "BACKGROUND", 2)

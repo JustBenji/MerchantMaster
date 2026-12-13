@@ -155,6 +155,32 @@ local function trimDateCaches()
 	end
 end
 
+local function resolveClockSpec(tzSpec)
+	if type(tzSpec) == "string" then
+		local low = tzSpec:lower()
+		if low == "utc" or low == "gmt" then return true, 0 end
+		return false, nil
+	elseif type(tzSpec) == "table" then
+		local off = finiteNum(tzSpec.tzOffsetMin, nil)
+		if off ~= nil then
+			return true, off
+		end
+		if type(tzSpec.tz) == "string" then
+			local low = tzSpec.tz:lower()
+			if low == "utc" or low == "gmt" then return true, 0 end
+		end
+	end
+	return false, nil
+end
+
+local function clockCacheKey(t, useUtc, offsetMin)
+	if useUtc then
+		local off = offsetMin or 0
+		return "u" .. tostring(off) .. ":" .. tostring(math.floor((t + off * 60) / 3600))
+	end
+	return "L:" .. tostring(math.floor(t / 900))
+end
+
 local function formatDate(fmt, ts)
 	local fn = _G.date or (os and os.date)
 	if type(fn) ~= "function" then return tostring(ts or "") end
@@ -162,39 +188,54 @@ local function formatDate(fmt, ts)
 	return (ok and type(res) == "string") and res or tostring(ts or "")
 end
 
-local function getHourOfDay(ts)
+local function getHourOfDay(ts, tzSpec)
 	local t = finiteNum(ts, nil)
 	if not t or t <= 0 then return nil end
-	local hb = math.floor(t / 3600)
-	local cached = hourOfDayCache[hb]
+	local useUtc, offsetMin = resolveClockSpec(tzSpec)
+	local ck = clockCacheKey(t, useUtc, offsetMin)
+	local cached = hourOfDayCache[ck]
 	if cached ~= nil then return cached end
 	trimDateCaches()
-	local hr = finiteNum(formatDate("%H", t), nil)
+	local hr = nil
+	local pricing = ns.Pricing
+	if type(pricing) == "table" and type(pricing.ResolveDowHour) == "function" then
+		local ok, _, resolvedHr = pcall(pricing.ResolveDowHour, t, tzSpec)
+		if ok then hr = finiteNum(resolvedHr, nil) end
+	end
+	if hr == nil then
+		if useUtc then
+			hr = finiteNum(formatDate("!%H", t + ((offsetMin or 0) * 60)), nil)
+		else
+			hr = finiteNum(formatDate("%H", t), nil)
+		end
+	end
 	if hr ~= nil then
-		hourOfDayCache[hb] = hr
+		hourOfDayCache[ck] = hr
 		dateCacheCount = dateCacheCount + 1
 	end
 	return hr
 end
 
-function M.FormatHourLabel(ts, longSpan)
+function M.FormatHourLabel(ts, longSpan, tzSpec)
 	local t = finiteNum(ts, nil)
 	if not t or t <= 0 then return "" end
-	local hb = math.floor(t / 3600)
+	local useUtc, offsetMin = resolveClockSpec(tzSpec)
+	local ck = clockCacheKey(t, useUtc, offsetMin)
+	local effTs = useUtc and (t + ((offsetMin or 0) * 60)) or t
 	if longSpan then
-		local cached = longLabelCache[hb]
+		local cached = longLabelCache[ck]
 		if cached then return cached end
 		trimDateCaches()
-		local res = formatDate("%m/%d %H:00", t)
-		longLabelCache[hb] = res
+		local res = formatDate(useUtc and "!%m/%d %H:00" or "%m/%d %H:00", effTs)
+		longLabelCache[ck] = res
 		dateCacheCount = dateCacheCount + 1
 		return res
 	end
-	local cached = shortLabelCache[hb]
+	local cached = shortLabelCache[ck]
 	if cached then return cached end
 	trimDateCaches()
-	local res = formatDate("%a %H:00", t)
-	shortLabelCache[hb] = res
+	local res = formatDate(useUtc and "!%a %H:00" or "%a %H:00", effTs)
+	shortLabelCache[ck] = res
 	dateCacheCount = dateCacheCount + 1
 	return res
 end
@@ -274,6 +315,8 @@ local function mergeMacroTables(parsedList)
 		updatedAt = finiteNum(first.updatedAt, 0),
 		latestTs = finiteNum(first.latestTs, 0),
 		windowDays = finiteNum(first.windowDays, 30),
+		tz = (type(first.tz) == "string" and first.tz ~= "") and first.tz or nil,
+		tzOffsetMin = finiteNum(first.tzOffsetMin, nil),
 		ts = first.ts,
 		segs = segsOut,
 		d = {},
@@ -290,6 +333,11 @@ local function mergeMacroTables(parsedList)
 			if nl > base.latestTs then base.latestTs = nl end
 			local nw = finiteNum(nextTbl.windowDays, 0)
 			if nw > base.windowDays then base.windowDays = nw end
+			if base.tz == nil and type(nextTbl.tz) == "string" and nextTbl.tz ~= "" then base.tz = nextTbl.tz end
+			if base.tzOffsetMin == nil then
+				local noff = finiteNum(nextTbl.tzOffsetMin, nil)
+				if noff ~= nil then base.tzOffsetMin = noff end
+			end
 			addSegs(nextTbl.segs)
 			for k, v in pairs(nextTbl.d or {}) do
 				base.d[k] = v
@@ -318,6 +366,24 @@ function M.InvalidateCache()
 	end
 end
 
+local function attachMetaTz(tbl, rawBucket)
+	local meta = (type(rawBucket) == "table" and type(rawBucket.meta) == "table") and rawBucket.meta or nil
+	if not meta or type(tbl) ~= "table" then return false end
+	local changed = false
+	if tbl.tz == nil and type(meta.tz) == "string" and meta.tz ~= "" then
+		tbl.tz = meta.tz
+		changed = true
+	end
+	if tbl.tzOffsetMin == nil then
+		local off = finiteNum(meta.tzOffsetMin, nil)
+		if off ~= nil then
+			tbl.tzOffsetMin = off
+			changed = true
+		end
+	end
+	return changed
+end
+
 function M.GetData(econOverride)
 	local pricing = ns.Pricing
 	local suppressed = ns.IsLocalSnapshotSuppressed and ns.IsLocalSnapshotSuppressed()
@@ -330,6 +396,11 @@ function M.GetData(econOverride)
 		end
 		local chunks, econKey, rawBucket = pricing.GetMacroChunks(chunkReq)
 		if rawBucket and type(rawBucket.macroParsed) == "table" and not rawBucket.macroParsed.isFallback then
+			if attachMetaTz(rawBucket.macroParsed, rawBucket) then
+				wipeTable(sliceCache)
+				wipeTable(compareCache)
+				wipeTable(cycleCache)
+			end
 			return rawBucket.macroParsed, econKey
 		end
 		if type(chunks) == "table" and #chunks > 0 then
@@ -340,6 +411,7 @@ function M.GetData(econOverride)
 			end
 			local merged = mergeMacroTables(list)
 			if merged then
+				attachMetaTz(merged, rawBucket)
 				if rawBucket then rawBucket.macroParsed = merged end
 				return merged, econKey
 			end
@@ -417,6 +489,66 @@ local function compatMoodLabel(mood)
 	return "Balanced"
 end
 
+local function isFallbackSegEmpty(data, segData)
+	if type(segData) ~= "table" then return true end
+	if segData.isEmpty == true then return true end
+	if data and data.isFallback == true then
+		local cnt = finiteNum(segData.cur and segData.cur.itemCount, 0)
+		if cnt <= 0 then return true end
+	end
+	return false
+end
+
+local function computeCompatKappa(segData, n)
+	if type(segData) ~= "table" or not n or n <= 0 then return 10.0 end
+	local newQArr = segData.newQ or {}
+	local soldArr = segData.sold or {}
+	local cancArr = segData.canc or {}
+	local expArr = segData.exp or {}
+	local flowSum, flowCnt = 0, 0
+	for i = 1, n do
+		local fv = math.max(0, finiteNum(newQArr[i], 0))
+			+ math.max(0, finiteNum(soldArr[i], 0))
+			+ math.max(0, finiteNum(cancArr[i], 0))
+			+ math.max(0, finiteNum(expArr[i], 0))
+		if fv > 0 then
+			flowSum = flowSum + fv
+			flowCnt = flowCnt + 1
+		end
+	end
+	return math.max(10.0, flowCnt > 0 and (0.1 * (flowSum / flowCnt)) or 10.0)
+end
+
+local function computeLatestCompatMood(segData, n, kappa)
+	if type(segData) ~= "table" or not n or n <= 0 then return 0, "Balanced" end
+	local idx10Arr = type(segData.idx10) == "table" and segData.idx10 or nil
+	local rawLastIdx = idx10Arr and finiteNum(idx10Arr[n], 1000) or 1000
+	local idxV = rawLastIdx / 10
+	local bLoV = ((segData.bLo10 and finiteNum(segData.bLo10[n], nil)) or rawLastIdx) / 10
+	local bHiV = ((segData.bHi10 and finiteNum(segData.bHi10[n], nil)) or rawLastIdx) / 10
+	local lotsV = math.max(0, (segData.lots and finiteNum(segData.lots[n], 0)) or 0)
+	local lLoV = math.max(0, (segData.lLo and finiteNum(segData.lLo[n], lotsV)) or lotsV)
+	local lHiV = math.max(0, (segData.lHi and finiteNum(segData.lHi[n], lotsV)) or lotsV)
+	local nqV = math.max(0, (segData.newQ and finiteNum(segData.newQ[n], 0)) or 0)
+	local soV = math.max(0, (segData.sold and finiteNum(segData.sold[n], 0)) or 0)
+	local caV = math.max(0, (segData.canc and finiteNum(segData.canc[n], 0)) or 0)
+	local exV = math.max(0, (segData.exp and finiteNum(segData.exp[n], 0)) or 0)
+	local kVal = kappa or computeCompatKappa(segData, n)
+	local mood = computeCompatMood(idxV, bLoV, bHiV, lotsV, lLoV, lHiV, nqV, soV, caV, exV, kVal)
+	return mood, compatMoodLabel(mood)
+end
+
+local function makeUniqueDayKey(seenKeys, ts, seqIdx)
+	local baseKey = tostring(ts)
+	if not seenKeys[baseKey] then
+		seenKeys[baseKey] = true
+		return baseKey
+	end
+	local uniq = baseKey .. "#" .. tostring(seqIdx)
+	seenKeys[uniq] = true
+	return uniq
+end
+
 local function computeScarcity(lots, lLo, lHi, fallbackMean)
 	local lLoN = finiteNum(lLo, 0)
 	local lHiN = finiteNum(lHi, 0)
@@ -427,12 +559,12 @@ local function computeScarcity(lots, lLo, lHi, fallbackMean)
 		normLots = math.max(0, finiteNum(fallbackMean, 0))
 	end
 	local curLots = math.max(0, finiteNum(lots, 0))
-	local ratio = 100.0 * ((normLots + 1.0) / (curLots + 1.0))
-	ratio = finiteNum(ratio, 100.0)
+	local rawRatio = finiteNum(100.0 * ((normLots + 1.0) / (curLots + 1.0)), 100.0)
+	local ratio = rawRatio
 	if ratio < 25.0 then ratio = 25.0 elseif ratio > 250.0 then ratio = 250.0 end
 	local pctVsNorm = normLots > 0 and (((curLots - normLots) / normLots) * 100.0) or 0.0
 	pctVsNorm = finiteNum(pctVsNorm, 0.0)
-	return ratio, pctVsNorm, normLots
+	return ratio, pctVsNorm, normLots, rawRatio
 end
 
 local function resolveZoomStartIndex(tsArr, latestTs, zoomKey, maxN)
@@ -453,9 +585,6 @@ local function resolveZoomStartIndex(tsArr, latestTs, zoomKey, maxN)
 			startIdx = i
 			break
 		end
-	end
-	if (n - startIdx + 1) < 2 and n >= 2 then
-		startIdx = math.max(1, n - math.min(n, hours) + 1)
 	end
 	return startIdx
 end
@@ -494,15 +623,17 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 		return sliceCache[cacheKey]
 	end
 	local segData = data.d[key]
+	local segUsable = (type(segData) == "table") and not isFallbackSegEmpty(data, segData)
 	local fallbackToAll = false
-	if type(segData) ~= "table" and key ~= "all" and type(data.d.all) == "table" then
+	if not segUsable and key ~= "all" and type(data.d.all) == "table" and not isFallbackSegEmpty(data, data.d.all) then
 		segData = data.d.all
+		segUsable = true
 		fallbackToAll = true
 	end
 	local tsArr = (type(data.ts) == "table") and data.ts or {}
-	local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+	local idx10Arr = (segUsable and type(segData.idx10) == "table") and segData.idx10 or nil
 	local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
-	if type(segData) ~= "table" or n == 0 then
+	if not segUsable or n == 0 then
 		local emptySlice = {
 			hasData = false,
 			isFallback = (data.isFallback == true),
@@ -514,7 +645,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			segKey = key,
 			segLabel = SEG_LABELS[key] or "All Realm",
 			zoomKey = zKey,
-			cur = unpackCur(type(segData) == "table" and segData.cur or nil),
+			cur = unpackCur(segUsable and segData.cur or nil),
 			points = {},
 			band = { upper = {}, lower = {} },
 			lotBand = { upper = {}, lower = {} },
@@ -525,7 +656,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 	end
 	local latestTs = finiteNum(data.latestTs, (n > 0 and finiteNum(tsArr[n], nil)) or finiteNum(data.updatedAt, 0))
 	local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey, n)
-	local longSpan = (zKey ~= "24h")
+	local elapsedSpan = math.max(0, finiteNum(tsArr[n], 0) - finiteNum(tsArr[startIdx], 0))
+	local longSpan = (zKey ~= "24h") or (elapsedSpan >= 86400)
 	local bLo10Arr = segData.bLo10 or {}
 	local bHi10Arr = segData.bHi10 or {}
 	local lotsArr = segData.lots or {}
@@ -542,24 +674,17 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 
 	local points, bandUpper, bandLower, lotUpper, lotLower, zones = {}, {}, {}, {}, {}, {}
 	local lotsBaseSum, lotsBaseCnt = 0, 0
-	local flowSum, flowCnt = 0, 0
 	for i = startIdx, n do
 		local lv = math.max(0, finiteNum(lotsArr[i], 0))
 		if lv > 0 then
 			lotsBaseSum = lotsBaseSum + lv
 			lotsBaseCnt = lotsBaseCnt + 1
 		end
-		local fv = math.max(0, finiteNum(newQArr[i], 0)) + math.max(0, finiteNum(soldArr[i], 0))
-			+ math.max(0, finiteNum(cancArr[i], 0)) + math.max(0, finiteNum(expArr[i], 0))
-		if fv > 0 then
-			flowSum = flowSum + fv
-			flowCnt = flowCnt + 1
-		end
 	end
 	local lotsMean = lotsBaseCnt > 0 and (lotsBaseSum / lotsBaseCnt) or 0
-	local compatKappa = math.max(10.0, flowCnt > 0 and (0.1 * (flowSum / flowCnt)) or 10.0)
-	local macroVer = finiteNum(data.v, 3)
-	local useCompatMood = (macroVer <= 3) and not (data.isFallback == true)
+	local useCompatMood = (finiteNum(data.v, 3) <= 3) and not (data.isFallback == true)
+	local compatKappa = useCompatMood and computeCompatKappa(segData, n) or 10.0
+	local seenDayKeys = {}
 
 	local span = n - startIdx + 1
 	if span <= MAX_SLICE_POINTS then
@@ -582,21 +707,22 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				and computeCompatMood(idx, bLo, bHi, lots, lLo, lHi, newQ, sold, canc, exp, compatKappa)
 				or (finiteNum(mood1000Arr[i], 0) / 1000)
 			local mov = math.max(0, finiteNum(movArr[i], 0))
-			local lbl = M.FormatHourLabel(ts, longSpan)
+			local lbl = M.FormatHourLabel(ts, longSpan, data)
 			local pIdx = #points + 1
-			local invIdx, invPctVsNorm, normLots = computeScarcity(lots, lLo, lHi, lotsMean)
+			local dayKey = makeUniqueDayKey(seenDayKeys, ts, pIdx)
+			local invIdx, invPctVsNorm, normLots, rawInvIdx = computeScarcity(lots, lLo, lHi, lotsMean)
 
 			local zoneKind = nil
 			if idx < bLo and lots > lHi and lHi > 0 then
 				zoneKind = "buy"
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
 			elseif idx > bHi and lHi > 0 and ((lLo > 0 and lots < lLo) or (lLo == 0 and lots <= 1)) then
 				zoneKind = "sell"
-				zones[#zones + 1] = { index = pIdx, ts = ts, key = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+				zones[#zones + 1] = { index = pIdx, ts = ts, key = dayKey, label = lbl, value = idx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
 			end
 
 			points[pIdx] = {
-				day = lbl,
+				day = dayKey,
 				label = lbl,
 				sortKey = ts,
 				ts = ts,
@@ -616,6 +742,7 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				mood = mood,
 				mov = mov,
 				invSup = invIdx,
+				rawInvSup = rawInvIdx,
 				invPctVsNorm = invPctVsNorm,
 				normLots = normLots,
 				zone = zoneKind,
@@ -685,20 +812,27 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 			local lots = sumLots * invC
 			local lLo = sumLLo * invC
 			local lHi = sumLHi * invC
-			local lbl = M.FormatHourLabel(ts, longSpan)
+			local lbl = M.FormatHourLabel(ts, longSpan, data)
 			local pIdx = #points + 1
-			local invIdx, invPctVsNorm, normLots = computeScarcity(lots, lLo, lHi, lotsMean)
-			if bestZoneKind == "buy" then
-				local zTs = finiteNum(tsArr[bestZoneI], ts)
-				local zLbl = M.FormatHourLabel(zTs, longSpan)
-				zones[#zones + 1] = { index = pIdx, ts = zTs, key = zLbl, value = bestZoneIdx, kind = "buy", color = { 0.14, 0.84, 0.46, 1.0 }, size = 7 }
-			elseif bestZoneKind == "sell" then
-				local zTs = finiteNum(tsArr[bestZoneI], ts)
-				local zLbl = M.FormatHourLabel(zTs, longSpan)
-				zones[#zones + 1] = { index = pIdx, ts = zTs, key = zLbl, value = bestZoneIdx, kind = "sell", color = { 0.96, 0.30, 0.28, 1.0 }, size = 7 }
+			local dayKey = makeUniqueDayKey(seenDayKeys, ts, pIdx)
+			local invIdx, invPctVsNorm, normLots, rawInvIdx = computeScarcity(lots, lLo, lHi, lotsMean)
+			local zTs, zLbl = nil, nil
+			if bestZoneKind then
+				zTs = finiteNum(tsArr[bestZoneI], ts)
+				zLbl = M.FormatHourLabel(zTs, longSpan, data)
+				zones[#zones + 1] = {
+					index = pIdx,
+					ts = zTs,
+					key = dayKey,
+					label = zLbl,
+					value = bestZoneIdx,
+					kind = bestZoneKind,
+					color = (bestZoneKind == "buy") and { 0.14, 0.84, 0.46, 1.0 } or { 0.96, 0.30, 0.28, 1.0 },
+					size = 7,
+				}
 			end
 			points[pIdx] = {
-				day = lbl,
+				day = dayKey,
 				label = lbl,
 				sortKey = ts,
 				ts = ts,
@@ -718,9 +852,14 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 				mood = sumMood * invC,
 				mov = sumMov * invC,
 				invSup = invIdx,
+				rawInvSup = rawInvIdx,
 				invPctVsNorm = invPctVsNorm,
 				normLots = normLots,
 				zone = bestZoneKind,
+				zoneIdx = bestZoneIdx,
+				zoneTs = zTs,
+				zoneLabel = zLbl,
+				bucketCount = cnt,
 			}
 			bandUpper[pIdx] = bHi
 			bandLower[pIdx] = bLo
@@ -730,10 +869,8 @@ function M.GetSlice(segKey, zoomKey, econOverride)
 	end
 
 	local curOut = unpackCur(segData.cur)
-	if useCompatMood and #points > 0 then
-		local lastPt = points[#points]
-		curOut.mood = lastPt.mood
-		curOut.mLbl = compatMoodLabel(lastPt.mood)
+	if useCompatMood and n > 0 then
+		curOut.mood, curOut.mLbl = computeLatestCompatMood(segData, n, compatKappa)
 	end
 
 	local slice = {
@@ -773,7 +910,6 @@ function M.GetCompareRows(zoomKey, econOverride)
 	local dMap = (data and type(data.d) == "table") and data.d or nil
 	if tsArr and dMap and #tsArr > 0 then
 		local latestTs = finiteNum(data.latestTs, finiteNum(tsArr[#tsArr], finiteNum(data.updatedAt, 0)))
-		local longSpan = (zKey ~= "24h")
 		-- Cache shared timestamp/label buckets keyed by series length n so all 7 segments share labels with 0 duplicate os.date calls.
 		local bucketMetaByN = {}
 		local function getBucketMeta(n)
@@ -781,7 +917,9 @@ function M.GetCompareRows(zoomKey, econOverride)
 			if meta then return meta end
 			local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey, n)
 			local span = n - startIdx + 1
-			local bStarts, bEnds, bTs, bLbls = {}, {}, {}, {}
+			local bucketLongSpan = (zKey ~= "24h") or (math.max(0, finiteNum(tsArr[n], 0) - finiteNum(tsArr[startIdx], 0)) >= 86400)
+			local bStarts, bEnds, bTs, bLbls, bDays = {}, {}, {}, {}, {}
+			local seenDays = {}
 			local outCount
 			if span <= MAX_SLICE_POINTS then
 				outCount = span
@@ -791,7 +929,8 @@ function M.GetCompareRows(zoomKey, econOverride)
 					bStarts[k] = rawI
 					bEnds[k] = rawI
 					bTs[k] = ts
-					bLbls[k] = M.FormatHourLabel(ts, longSpan)
+					bDays[k] = makeUniqueDayKey(seenDays, ts, k)
+					bLbls[k] = M.FormatHourLabel(ts, bucketLongSpan, data)
 				end
 			else
 				outCount = MAX_SLICE_POINTS
@@ -804,10 +943,11 @@ function M.GetCompareRows(zoomKey, econOverride)
 					bStarts[b] = bStart
 					bEnds[b] = bEnd
 					bTs[b] = ts
-					bLbls[b] = M.FormatHourLabel(ts, longSpan)
+					bDays[b] = makeUniqueDayKey(seenDays, ts, b)
+					bLbls[b] = M.FormatHourLabel(ts, bucketLongSpan, data)
 				end
 			end
-			meta = { count = outCount, starts = bStarts, ends = bEnds, ts = bTs, labels = bLbls }
+			meta = { count = outCount, starts = bStarts, ends = bEnds, ts = bTs, days = bDays, labels = bLbls }
 			bucketMetaByN[n] = meta
 			return meta
 		end
@@ -815,27 +955,17 @@ function M.GetCompareRows(zoomKey, econOverride)
 		local useCompatMood = (finiteNum(data.v, 3) <= 3) and not (data.isFallback == true)
 		for _, seg in ipairs(SEGMENTS) do
 			local segData = dMap[seg.key]
-			local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+			local segUsable = (type(segData) == "table") and not isFallbackSegEmpty(data, segData)
+			local idx10Arr = (segUsable and type(segData.idx10) == "table") and segData.idx10 or nil
 			local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
-			local cur = unpackCur(type(segData) == "table" and segData.cur or nil)
-			if useCompatMood and n > 0 and type(segData) == "table" then
-				local rawLastIdx = finiteNum(idx10Arr[n], 1000)
-				local bLoV = ((segData.bLo10 and finiteNum(segData.bLo10[n], nil)) or rawLastIdx) / 10
-				local bHiV = ((segData.bHi10 and finiteNum(segData.bHi10[n], nil)) or rawLastIdx) / 10
-				local lotsV = math.max(0, (segData.lots and finiteNum(segData.lots[n], 0)) or 0)
-				local lLoV = math.max(0, (segData.lLo and finiteNum(segData.lLo[n], lotsV)) or lotsV)
-				local lHiV = math.max(0, (segData.lHi and finiteNum(segData.lHi[n], lotsV)) or lotsV)
-				local nqV = math.max(0, (segData.newQ and finiteNum(segData.newQ[n], 0)) or 0)
-				local soV = math.max(0, (segData.sold and finiteNum(segData.sold[n], 0)) or 0)
-				local caV = math.max(0, (segData.canc and finiteNum(segData.canc[n], 0)) or 0)
-				local exV = math.max(0, (segData.exp and finiteNum(segData.exp[n], 0)) or 0)
-				cur.mood = computeCompatMood(cur.idx, bLoV, bHiV, lotsV, lLoV, lHiV, nqV, soV, caV, exV, 10)
-				cur.mLbl = compatMoodLabel(cur.mood)
+			local cur = unpackCur(segUsable and segData.cur or nil)
+			if useCompatMood and n > 0 and segUsable then
+				cur.mood, cur.mLbl = computeLatestCompatMood(segData, n)
 			end
 			local normPts = {}
 			if n > 0 then
 				local meta = getBucketMeta(n)
-				local bStarts, bEnds, bTs, bLbls = meta.starts, meta.ends, meta.ts, meta.labels
+				local bStarts, bEnds, bTs, bDays, bLbls = meta.starts, meta.ends, meta.ts, meta.days, meta.labels
 				local baseIdx = nil
 				for k = 1, meta.count do
 					local sI, eI = bStarts[k], bEnds[k]
@@ -852,10 +982,11 @@ function M.GetCompareRows(zoomKey, econOverride)
 					if not baseIdx then
 						baseIdx = (rawIdx > 0) and rawIdx or ((cur.idx and cur.idx > 0) and cur.idx or 100)
 					end
+					local dayKey = bDays[k]
 					local lbl = bLbls[k]
 					local ts = bTs[k]
 					normPts[k] = {
-						day = lbl,
+						day = dayKey,
 						label = lbl,
 						sortKey = ts,
 						ts = ts,
@@ -931,14 +1062,25 @@ function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
 	for h = 0, 23 do
 		buckets[h] = { count = 0, idx = 0, lots = 0, vel = 0, newQ = 0, sold = 0, canc = 0, exp = 0, act = 0, mood = 0 }
 	end
-	local segData = data and type(data.d) == "table" and (data.d[key] or (key ~= "all" and data.d.all)) or nil
+	local segData = (data and type(data.d) == "table") and data.d[key] or nil
+	local segUsable = (type(segData) == "table") and not isFallbackSegEmpty(data, segData)
+	if not segUsable and key ~= "all" and data and type(data.d) == "table" and type(data.d.all) == "table" and not isFallbackSegEmpty(data, data.d.all) then
+		segData = data.d.all
+		segUsable = true
+	end
 	local tsArr = data and type(data.ts) == "table" and data.ts or nil
-	local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+	local idx10Arr = (segUsable and type(segData.idx10) == "table") and segData.idx10 or nil
 	local rawN = (tsArr and idx10Arr) and math.min(#tsArr, #idx10Arr) or 0
 	if rawN > 0 then
 		local latestTs = finiteNum(data.latestTs, finiteNum(tsArr[rawN], finiteNum(data.updatedAt, 0)))
 		local startIdx = resolveZoomStartIndex(tsArr, latestTs, zKey, rawN)
+		local useCompatMood = (finiteNum(data.v, 3) <= 3) and not (data.isFallback == true)
+		local compatKappa = useCompatMood and computeCompatKappa(segData, rawN) or 10.0
+		local bLo10Arr = segData.bLo10 or {}
+		local bHi10Arr = segData.bHi10 or {}
 		local lotsArr = segData.lots or {}
+		local lLoArr = segData.lLo or {}
+		local lHiArr = segData.lHi or {}
 		local velArr = segData.vel or {}
 		local newQArr = segData.newQ or {}
 		local soldArr = segData.sold or {}
@@ -947,24 +1089,41 @@ function M.GetHourlyCycleProfile(segKey, econOverride, zoomKey)
 		local actArr = segData.act or {}
 		local mood1000Arr = segData.mood1000 or {}
 		for i = startIdx, rawN do
-			local hr = getHourOfDay(tsArr[i])
+			local hr = getHourOfDay(tsArr[i], data)
 			local b = hr and buckets[hr]
 			if b then
+				local rawIdx = finiteNum(idx10Arr[i], 1000)
+				local idxV = rawIdx / 10
+				local lotsV = math.max(0, finiteNum(lotsArr[i], 0))
+				local nqV = math.max(0, finiteNum(newQArr[i], 0))
+				local soV = math.max(0, finiteNum(soldArr[i], 0))
+				local caV = math.max(0, finiteNum(cancArr[i], 0))
+				local exV = math.max(0, finiteNum(expArr[i], 0))
+				local moodV
+				if useCompatMood then
+					local bLoV = finiteNum(bLo10Arr[i], rawIdx) / 10
+					local bHiV = finiteNum(bHi10Arr[i], rawIdx) / 10
+					local lLoV = math.max(0, finiteNum(lLoArr[i], lotsV))
+					local lHiV = math.max(0, finiteNum(lHiArr[i], lotsV))
+					moodV = computeCompatMood(idxV, bLoV, bHiV, lotsV, lLoV, lHiV, nqV, soV, caV, exV, compatKappa)
+				else
+					moodV = finiteNum(mood1000Arr[i], 0) / 1000
+				end
 				b.count = b.count + 1
-				b.idx = b.idx + (finiteNum(idx10Arr[i], 1000) / 10)
-				b.lots = b.lots + math.max(0, finiteNum(lotsArr[i], 0))
+				b.idx = b.idx + idxV
+				b.lots = b.lots + lotsV
 				b.vel = b.vel + math.max(0, finiteNum(velArr[i], 0))
-				b.newQ = b.newQ + math.max(0, finiteNum(newQArr[i], 0))
-				b.sold = b.sold + math.max(0, finiteNum(soldArr[i], 0))
-				b.canc = b.canc + math.max(0, finiteNum(cancArr[i], 0))
-				b.exp = b.exp + math.max(0, finiteNum(expArr[i], 0))
+				b.newQ = b.newQ + nqV
+				b.sold = b.sold + soV
+				b.canc = b.canc + caV
+				b.exp = b.exp + exV
 				b.act = b.act + math.max(0, finiteNum(actArr[i], 0))
-				b.mood = b.mood + (finiteNum(mood1000Arr[i], 0) / 1000)
+				b.mood = b.mood + moodV
 			end
 		end
 	else
 		for _, pt in ipairs(sl.points) do
-			local hr = getHourOfDay(pt.ts)
+			local hr = getHourOfDay(pt.ts, data)
 			local b = hr and buckets[hr]
 			if b then
 				b.count = b.count + 1
@@ -1022,38 +1181,33 @@ function M.GetDeepAnalysisMacroSummary(itemID, econOverride)
 		}
 	end
 	local segData = data.d[segKey]
-	if type(segData) ~= "table" and segKey ~= "all" and type(data.d.all) == "table" then
+	local segUsable = (type(segData) == "table") and not isFallbackSegEmpty(data, segData)
+	local fallbackToAll = false
+	if not segUsable and segKey ~= "all" and type(data.d.all) == "table" and not isFallbackSegEmpty(data, data.d.all) then
 		segData = data.d.all
+		segUsable = true
+		fallbackToAll = true
 	end
 	local tsArr = (type(data.ts) == "table") and data.ts or {}
-	local idx10Arr = (type(segData) == "table" and type(segData.idx10) == "table") and segData.idx10 or nil
+	local idx10Arr = (segUsable and type(segData.idx10) == "table") and segData.idx10 or nil
 	local n = idx10Arr and math.min(#tsArr, #idx10Arr) or 0
-	if type(segData) ~= "table" or n == 0 then
+	if not segUsable or n == 0 then
 		return {
 			hasData = false,
 			isFallback = (data.isFallback == true),
+			fallbackToAll = fallbackToAll,
 			segKey = segKey,
 			segLabel = SEG_LABELS[segKey] or "All Realm",
 		}
 	end
 	local cur = unpackCur(segData.cur)
 	if finiteNum(data.v, 3) <= 3 and not (data.isFallback == true) and n > 0 then
-		local rawLastIdx = finiteNum(idx10Arr[n], 1000)
-		local bLoV = ((segData.bLo10 and finiteNum(segData.bLo10[n], nil)) or rawLastIdx) / 10
-		local bHiV = ((segData.bHi10 and finiteNum(segData.bHi10[n], nil)) or rawLastIdx) / 10
-		local lotsV = math.max(0, (segData.lots and finiteNum(segData.lots[n], 0)) or 0)
-		local lLoV = math.max(0, (segData.lLo and finiteNum(segData.lLo[n], lotsV)) or lotsV)
-		local lHiV = math.max(0, (segData.lHi and finiteNum(segData.lHi[n], lotsV)) or lotsV)
-		local nqV = math.max(0, (segData.newQ and finiteNum(segData.newQ[n], 0)) or 0)
-		local soV = math.max(0, (segData.sold and finiteNum(segData.sold[n], 0)) or 0)
-		local caV = math.max(0, (segData.canc and finiteNum(segData.canc[n], 0)) or 0)
-		local exV = math.max(0, (segData.exp and finiteNum(segData.exp[n], 0)) or 0)
-		cur.mood = computeCompatMood(cur.idx, bLoV, bHiV, lotsV, lLoV, lHiV, nqV, soV, caV, exV, 10)
-		cur.mLbl = compatMoodLabel(cur.mood)
+		cur.mood, cur.mLbl = computeLatestCompatMood(segData, n)
 	end
 	return {
 		hasData = true,
 		isFallback = (data.isFallback == true),
+		fallbackToAll = fallbackToAll,
 		segKey = segKey,
 		segLabel = SEG_LABELS[segKey] or "All Realm",
 		idx = cur.idx,

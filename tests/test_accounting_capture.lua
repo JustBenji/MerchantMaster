@@ -2354,8 +2354,8 @@ do
     ns.Capture.OnEvent(nil, "PLAYER_REGEN_ENABLED")
 
     local dkToday = ns.Store.DayKey(tNow)
-    local hk05 = string.format("%02d", tonumber(os.date("%H", t05)) or 5)
-    local hk06 = string.format("%02d", tonumber(os.date("%H", t06)) or 6)
+    local hk05 = ns.Store.IntradayPointKey(t05)
+    local hk06 = ns.Store.IntradayPointKey(t06)
     local pt05 = ns.Store.db.intradaySnaps[dkToday] and ns.Store.db.intradaySnaps[dkToday].points[hk05]
     local pt06 = ns.Store.db.intradaySnaps[dkToday] and ns.Store.db.intradaySnaps[dkToday].points[hk06]
     check(pt05 and pt05.frozen == true and pt05.chars[CHAR], "05:00 intraday point backfilled and marked frozen=true")
@@ -2543,9 +2543,9 @@ do
         local curUtcDay = math.floor(tNow / 86400)
         local t07 = localEpoch(2026, 11, 15, 7, 0)
         local t08 = localEpoch(2026, 11, 15, 8, 0)
-        local hk05 = string.format("%02d", tonumber(os.date("%H", t05)) or 5)
-        local hk07 = string.format("%02d", tonumber(os.date("%H", t07)) or 7)
-        local hk09 = string.format("%02d", tonumber(os.date("%H", t09)) or 9)
+        local hk05 = ns.Store.IntradayPointKey(t05)
+        local hk07 = ns.Store.IntradayPointKey(t07)
+        local hk09 = ns.Store.IntradayPointKey(t09)
         local dkToday = ns.Store.DayKey(tNow)
         local dkYesterday = ns.Store.DayNumToDayKey(todayNum - 1)
 
@@ -2970,8 +2970,7 @@ do
     check(okB == true and stB == "done" and resB and (resB.hourlyWritten or 0) > 0 and (resB.dailyWritten or 0) > 0,
         "2-alt backfill: Char B logging in same hour with same snapAt backfills instead of up_to_date (got " .. tostring(stB) .. ")")
     local dkToday = ns.Store.DayKey(t1035)
-    local pt09 = ns.Store.db.intradaySnaps[dkToday] and ns.Store.db.intradaySnaps[dkToday].points
-        and ns.Store.db.intradaySnaps[dkToday].points["09"]
+    local pt09 = ns.Store.FindIntradayPoint(ns.Store.db.intradaySnaps[dkToday], t1035 - 3600)
     check(pt09 and pt09.chars and pt09.chars[CHAR_A] and pt09.chars[CHAR_B] and pt09.chars[CHAR_B].gold == 250000,
         "2-alt backfill: earlier 09:00 intraday point contains both Char A and newly logged-in Char B")
     local wmB = ns.Store.GetWealthBackfillWatermark(ECON)
@@ -3841,6 +3840,321 @@ do
     _G.GetInboxItem = origInboxItm
     _G.GetInboxItemLink = origInboxLnk
     ns.Inventory.ScanCurrentChar = origScanCur
+    ns.Store.Init()
+    ns.Capture.InstallHooks()
+end
+
+-- Phase 3 Capture Regressions: AN-043-Cap, AN-044, AN-045-Cap, AN-056-StoreCap
+do
+    local origLedger = _G.MerchantMasterLedgerDB
+    local origHostDB = _G.MerchantMasterDB
+    local origApp = host.app
+    local origTime = _G.time
+    local origMoney = _G.GetMoney
+    local origTimer = _G.C_Timer
+    local origCAH = _G.C_AuctionHouse
+    local origCItem = _G.C_Item
+    local origGetItemInfo = _G.GetItemInfo
+    local origGetItemCount = _G.GetItemCount
+    local origInboxNum = _G.GetInboxNumItems
+    local origInboxHdr = _G.GetInboxHeaderInfo
+    local origInboxInv = _G.GetInboxInvoiceInfo
+    local origInboxItm = _G.GetInboxItem
+    local origInboxLnk = _G.GetInboxItemLink
+    local origCodPay = _G.COD_PAYMENT
+    local origDynCut = host.GetDynamicAHCut
+    local origBuyMerch = _G.BuyMerchantItem
+    local origCMerch = _G.C_MerchantFrame
+    local origMerchInfo = _G.GetMerchantItemInfo
+    local origMerchLink = _G.GetMerchantItemLink
+    local origMerchCostInfo = _G.GetMerchantItemCostInfo
+    local origMerchCostItem = _G.GetMerchantItemCostItem
+    local origPricing = host.Pricing
+    local origGetMkt = host.GetItemMarketPrice
+    local origGetCan = host.GetCanonicalItemPrice
+    local origCurEconInfo = host.CurrentEconomyInfo
+    local origDetect = host.DetectActiveEconomy
+    local origCombat = _G.InCombatLockdown
+
+    local tNow = os.time({ year = 2026, month = 11, day = 22, hour = 11, min = 30, sec = 0 })
+    local curGold = 500000
+    local ECON = "Normal-Horde"
+    local CHAR = "Normal-Horde-Forever-CapP3"
+    local ALT = "Normal-Horde-Forever-AltP3"
+    _G.time = function() return tNow end
+    _G.GetMoney = function() return curGold end
+    _G.C_Timer = nil
+    _G.InCombatLockdown = function() return false end
+    _G.MerchantMasterLedgerDB = {}
+    _G.MerchantMasterDB = {
+        chars = {
+            [CHAR] = { name = "CapP3", economy = ECON, money = 500000 },
+            [ALT] = { name = "AltP3", economy = ECON, money = 320000 },
+        },
+        itemIDs = { ["Silk Cloth"] = 4306, ["Peacebloom"] = 2447, ["Linen Cloth"] = 2589 },
+        ahPrices = { ["Normal-Alliance"] = { [4306] = { price = 1234, qty = 5 } } },
+    }
+    host.app = { charKey = CHAR, char = _G.MerchantMasterDB.chars[CHAR] }
+    host.DetectActiveEconomy = function() return ECON end
+    ns.Store.Init()
+
+    -- 1. AN-043-Cap + AN-044(c): PostItem bid-only (buyout=0, bid=5000) & confirmPost preserves Blizzard API p.deposit
+    local bagCounts = { [4306] = 10, [2447] = 5 }
+    _G.GetItemCount = function(id) return bagCounts[id] or 0 end
+    _G.C_Item = nil
+    _G.GetItemInfo = nil
+    _G.C_AuctionHouse = {
+        PostItem = function() return false end,
+        ConfirmPostItem = function() end,
+        CalculateItemDeposit = function() return 150 end,
+        PlaceBid = function() end,
+        CancelAuction = function() end,
+        GetCancelCost = function() return 0 end,
+        GetOwnedAuctionInfo = function(aid)
+            if aid == 8801 then return { auctionID = 8801, itemKey = { itemID = 4306 }, quantity = 3, unitPrice = 0, buyoutAmount = 3000, bidAmount = 0 } end
+            return nil
+        end,
+        GetAuctionInfoByID = function(aid)
+            if aid == 8802 then return { auctionID = 8802, itemKey = { itemID = 4306 }, quantity = 5, totalNumberOfOwners = 3, buyoutAmount = 2000 } end
+            return nil
+        end,
+    }
+    ns.Capture.InstallHooks()
+    local rowsBeforePost = #(ns.Store.db.days[ns.Store.DayKey(tNow)] and ns.Store.db.days[ns.Store.DayKey(tNow)].r or {})
+    _G.C_AuctionHouse.PostItem({ itemID = 4306 }, 2, 1, 5000, 0) -- bid-only: buyout=0, bid=5000
+    -- Concurrent spend drops curGold by 900c while exact API deposit was 150c -> confirmPost MUST keep 150c!
+    curGold = curGold - 900
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_AUCTION_CREATED", 8801)
+    local dayRows = ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    local postRow = dayRows[rowsBeforePost + 1]
+    check(postRow and postRow.type == "AH_POST", "AN-043/AN-044(c): bid-only PostItem recorded AH_POST")
+    eq(postRow.unit, 5000, "AN-043: PostItem with buyout=0 falls back to bid=5000 (no 0-truthiness)")
+    eq(postRow.total, -150, "AN-044(c): confirmPost preserves positive Blizzard API deposit (150c) over concurrent spend delta (900c)")
+
+    -- 2. AN-043-Cap CancelAuction unitPrice=0 falls back to buyoutAmount/qty
+    _G.C_AuctionHouse.CancelAuction(8801)
+    local pc8801 = ns.Capture.pendingCancels[8801]
+    check(pc8801 and pc8801.qty == 3 and pc8801.unitPrice == 1000,
+        "AN-043: CancelAuction with unitPrice=0 computes unit=buyoutAmount/qty (1000c, got " .. tostring(pc8801 and pc8801.unitPrice) .. ")")
+
+    -- 3. AN-044(b): PlaceBid clamps totalNumberOfOwners > 1 multi-owner bucket to qty=1 even on cold item cache
+    _G.C_AuctionHouse.PlaceBid(8802, 2000)
+    -- Trigger completion via AUCTION_HOUSE_PURCHASE_COMPLETED
+    local rBeforeBid = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    curGold = curGold - 2000
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 8802)
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local buyRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeBid + 1]
+    check(buyRow and buyRow.type == "AH_BUY" and buyRow.qty == 1 and buyRow.unit == 2000,
+        "AN-044(b): PlaceBid clamps totalNumberOfOwners>1 bucket to qty=1 on cold item cache (got qty=" .. tostring(buyRow and buyRow.qty) .. ")")
+
+    -- 4. AN-043-Cap + AN-044(d): Seller mail count=0/bid=0/buyout=10000 AND Neutral 15% AH cut with fee=0, dep>0
+    host.GetDynamicAHCut = function() return 0.15 end
+    local mailCash1 = 8700 -- 10000 gross - 1500 (15% Neutral fee) + 200 dep
+    _G.GetInboxNumItems = function() return 1, 1 end
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", "Auction successful: Silk Cloth", mailCash1, 0, 30, 0, false, false end
+    _G.GetInboxInvoiceInfo = function() return "seller", "Silk Cloth", "NeutralBuyer", 0, 0, 200, 0, 0, 0, 0, 0 end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+    local rBeforeNeut = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    ns.Capture._preTakeMail(1)
+    mailCash1 = 0
+    curGold = curGold + 8700
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local neutRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeNeut + 1]
+    check(neutRow and neutRow.type == "AH_SELL", "AN-044(d): Neutral AH seller mail recorded AH_SELL")
+    eq(neutRow.qty, 1, "AN-043: seller invoice count=0 clamps to qty=1")
+    eq(neutRow.extra.gross, 10000, "AN-044(d): Neutral 15% AH with fee=0, dep=200 estimates gross=10000 (not 8500)")
+    eq(neutRow.extra.fee, 1500, "AN-044(d): Neutral 15% AH with fee=0, dep=200 estimates fee=1500 (not 0 or 5%)")
+    host.GetDynamicAHCut = function() return 0.05 end
+
+    -- 4b. AN-043-Cap: TakeInboxMoney cash recovery when bid=0, buyout=10000 (0-truthiness)
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", "Auction successful: Peacebloom", 0, 0, 30, 0, false, false end
+    _G.GetInboxInvoiceInfo = function() return "seller", "Peacebloom", "BuyoutBuyer", 0, 10000, 100, 500, 0, 0, 0, 2 end
+    local beforeRecGold = curGold
+    curGold = curGold + 9600
+    local rBeforeRec = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    ns.Capture._preTakeMail(1, nil, beforeRecGold)
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local recRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeRec + 1]
+    check(recRow and recRow.type == "AH_SELL" and recRow.extra.gross == 10000 and recRow.total == 9600,
+        "AN-043: TakeInboxMoney recovery handles bid=0, buyout=10000 cleanly")
+
+    -- 4c. AN-043-Cap: Buyer invoice with bid=0, buyout=4000 and count=0, attachedCount=2
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", "Auction won: Linen Cloth", 0, 0, 30, 1, false, false end
+    _G.GetInboxInvoiceInfo = function() return "buyer", "Linen Cloth", "SellerX", 0, 4000, 0, 0, 0, 0, 0, 0 end
+    _G.GetInboxItem = function(_, slot) if slot == 1 then return "Linen Cloth", 2589, nil, 2 end end
+    _G.GetInboxItemLink = function(_, slot) if slot == 1 then return "|Hitem:2589|h[Linen Cloth]|h" end end
+    local rBeforeBuyInv = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    ns.Capture._preTakeMail(1)
+    bagCounts[2589] = (bagCounts[2589] or 0) + 2
+    ns.Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    local buyInvRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeBuyInv + 1]
+    check(buyInvRow and buyInvRow.type == "AH_BUY" and buyInvRow.qty == 2 and buyInvRow.total == -4000,
+        "AN-043: buyer invoice with bid=0, buyout=4000 and count=0, attachedCount=2 records AH_BUY qty=2, total=-4000")
+
+    -- 5. AN-044(a): confirmIncomingMail does NOT misclassify "Codex" / "Rockscale Cod" as COD_SELL, DOES match localized COD_PAYMENT
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function() return nil end
+    _G.GetInboxItemLink = function() return nil end
+    _G.COD_PAYMENT = "Nachnahme: %s"
+    _G.GetInboxHeaderInfo = function() return nil, nil, "AltP3", "Codex of Insight", 5000, 0, 30, 0, false, false end
+    local rBeforeCodex = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    ns.Capture._preTakeMail(1)
+    curGold = curGold + 5000
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local codexRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeCodex + 1]
+    check(codexRow and codexRow.type == "MONEY_TRANSFER" and codexRow.extra.internal == true,
+        "AN-044(a): alt mail subject 'Codex of Insight' records internal MONEY_TRANSFER (NOT fake COD_SELL)")
+
+    _G.GetInboxHeaderInfo = function() return nil, nil, "Fisherman", "Rockscale Cod", 3000, 0, 30, 0, false, false end
+    local rBeforeFish = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    ns.Capture._preTakeMail(1)
+    curGold = curGold + 3000
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local fishRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeFish + 1]
+    check(fishRow and fishRow.type == "MONEY_TRANSFER" and fishRow.extra.internal == false,
+        "AN-044(a): player mail subject 'Rockscale Cod' records external MONEY_TRANSFER (NOT fake COD_SELL)")
+
+    _G.GetInboxHeaderInfo = function() return nil, nil, "GermanBuyer", "Nachnahme: Seidenstoff", 7500, 0, 30, 0, false, false end
+    local rBeforeDeCod = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    ns.Capture._preTakeMail(1)
+    curGold = curGold + 7500
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local deCodRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeDeCod + 1]
+    check(deCodRow and deCodRow.type == "COD_SELL" and deCodRow.total == 7500,
+        "AN-044(a): localized _G.COD_PAYMENT prefix ('Nachnahme: ...') records COD_SELL")
+    _G.COD_PAYMENT = origCodPay
+
+    -- 6. AN-044(e): buyMerchant does NOT double-add info.currencyCosts or multiply favor by stacks^2, and guards secret currencyCosts
+    _G.BuyMerchantItem = function() end
+    _G.C_MerchantFrame = {
+        GetItemInfo = function()
+            return {
+                name = "Favor Token", itemID = 4306, price = 0, stackCount = 1, hasExtendedCost = true,
+                currencyID = 3402, currencyQuantity = 10,
+                currencyCosts = { { currencyID = 3402, quantity = 10 } },
+            }
+        end,
+    }
+    _G.GetMerchantItemInfo = function() return "Favor Token", nil, 0, 1, nil, nil, nil, true end
+    _G.GetMerchantItemLink = function() return "|Hitem:4306|h[Silk Cloth]|h" end
+    _G.GetMerchantItemCostInfo = function() return 1 end
+    _G.GetMerchantItemCostItem = function() return nil, 10, "|Hcurrency:3402|h", "Merchant's Favor", 3402 end
+    ns.Capture.InstallHooks()
+    local origCurrInfo = _G.C_CurrencyInfo
+    _G.C_CurrencyInfo = nil
+    ns.Capture.lastFavor = nil
+    -- First call flushes any prior pendingFavorBuy and stages our 3-stack favor buy (p.favorCost = 30, NOT 120)
+    _G.BuyMerchantItem(1, 3)
+    local rBeforeFav = #ns.Store.db.days[ns.Store.DayKey(tNow)].r
+    -- Second call flushes the staged 3-stack pendingFavorBuy using its computed p.favorCost directly
+    _G.BuyMerchantItem(1, 1)
+    local favRow = ns.Store.db.days[ns.Store.DayKey(tNow)].r[rBeforeFav + 1]
+    check(favRow and favRow.type == "FAVOR_SPEND" and favRow.extra.favor == 30,
+        "AN-044(e): buyMerchant computes exact p.favorCost=30 (no stacks^2 or currencyCosts double-count, got " .. tostring(favRow and favRow.extra and favRow.extra.favor) .. ")")
+    -- Secret currencyCosts table when GetMerchantItemCostItem returns 0 must NOT throw or record error
+    local secretCosts = setmetatable({}, { __index = function() error("secret currencyCosts indexed") end })
+    local origSecTbl = _G.issecrettable
+    _G.issecrettable = function(v) return v == secretCosts end
+    _G.GetMerchantItemCostItem = function() return nil, 0, nil, nil, nil end
+    _G.C_MerchantFrame = {
+        GetItemInfo = function()
+            return { name = "Favor Token", itemID = 4306, price = 0, stackCount = 1, hasExtendedCost = true, currencyCosts = secretCosts }
+        end,
+    }
+    local errBeforeSec = ns.Store.db.stats.errors.VENDOR_BUY or 0
+    _G.BuyMerchantItem(1, 1)
+    eq(ns.Store.db.stats.errors.VENDOR_BUY or 0, errBeforeSec, "AN-044(e): secret info.currencyCosts is safely ignored via safeTable")
+    _G.issecrettable = origSecTbl
+    _G.C_CurrencyInfo = origCurrInfo
+
+    -- 7. AN-045-Cap: ValueWealthItem cross-economy no leak + ValueListedLots >52h filter + buildCurrentEconState + WRIT_TURNIN pouch rewind
+    host.CurrentEconomyInfo = function() return { effectiveKey = "Normal-Horde" } end
+    host.GetCanonicalItemPrice = nil
+    host.GetItemMarketPrice = function() return 999999, "Active Leak", 5 end
+    local vCross, srcCross = ns.Capture.ValueWealthItem(host, _G.MerchantMasterDB, "Normal-Alliance", "Normal-Horde", 4306, false, "bags")
+    eq(vCross, 1234, "AN-045: cross-economy ValueWealthItem falls back to hostDB.ahPrices[charEcon] (1234c, NOT active-econ 999999c)")
+    check(srcCross == "Saved AH", "AN-045: cross-economy fallback source is Saved AH")
+
+    -- AN-056: ValueListedLots skips >52h expired lots
+    host.GetItemMarketPrice = function() return 1000, "Live AH", 10 end
+    local listedVal = ns.Capture.ValueListedLots(host, _G.MerchantMasterDB, ECON, ECON, {
+        [4306] = {
+            { qty = 5, unit = 1000, postedAt = tNow - 60 * 3600 }, -- expired (>52h)
+            { qty = 2, unit = 1000, postedAt = tNow - 3600 }, -- active
+        },
+    }, { now = tNow, skipRows = true })
+    eq(listedVal, 2000, "AN-056: Capture.ValueListedLots filters out >52h expired lots (2x1000=2000c)")
+
+    -- AN-045 + AN-043(ahDaily obsP=0) + AN-056(backfill epoch-hour): buildCurrentEconState & WRIT_TURNIN pouch rewind
+    _G.MerchantMasterLedgerDB = {}
+    ns.Store.Init()
+    local t10 = os.time({ year = 2026, month = 11, day = 22, hour = 10, min = 0, sec = 0 })
+    local t09 = t10 - 3600
+    local t08 = t10 - 7200
+    local dToday = math.floor(tNow / 86400)
+    _G.MerchantMasterDB.ahDaily = {
+        [ECON] = {
+            [4306] = { { d = dToday - 1, at = t08 - 3600, obsP = 0, lastP = 5000 } }, -- obsP=0 must fall back to lastP=5000!
+        },
+    }
+    host.Pricing = {
+        GetSnapshotMeta = function() return { updatedAt = tNow - 60 } end,
+        GetItemSnapshotHist24 = function() return nil end,
+        GetItemSnapshotHist7d = function() return nil end,
+        GetItemHistoricalPriceAt = function() return nil end,
+    }
+    -- Alt has NO snap, only hostChars[ALT].money=320000 + inv.mailGold=50000 + inTransitMail(money=20000, item 4306x2 sentAt=t08) with inv.mailAt=t09 (>sentAt, so mail items NOT double-added!)
+    ns.Store.db.inventory = {
+        [CHAR] = { updatedAt = tNow, econ = ECON, bags = { [284583] = 1 }, bank = {}, mail = {}, gear = {}, mailGold = 0 },
+        [ALT] = { updatedAt = tNow, econ = ECON, bags = {}, bank = {}, mail = { [4306] = 2 }, gear = {}, mailAt = t09, mailGold = 50000 },
+    }
+    ns.Store.db.inTransitMail = {
+        { fromChar = CHAR, toChar = ALT, econ = ECON, sentAt = t08, expiresAt = tNow + 3600, money = 20000, items = { [4306] = 2 } },
+    }
+    -- Main turned in an Apprentice writ at t10 (which granted pouch 284583 worth 1000c avg) -> rewinding to t09 must deduct 284583 (-1000c)!
+    ns.Store.Append({ char = CHAR, econ = ECON, type = "WRIT_TURNIN", itemID = 99990, qty = 1, total = 0, time = t10, where = "Camp", extra = { pouchTier = "Apprentice" } })
+    local okBf, stBf = ns.Capture.ScheduleWealthHistoryBackfill({ immediate = true, econ = ECON, now = tNow })
+    check(okBf == true and stBf == "done", "AN-045: backfill with hostChars.money, mailGold, ahDaily obsP=0, and WRIT_TURNIN pouch succeeds")
+    local pt09p3 = ns.Store.FindIntradayPoint(ns.Store.db.intradaySnaps[ns.Store.DayKey(tNow)], t09)
+    check(pt09p3 and pt09p3.chars and pt09p3.chars[ALT] and pt09p3.chars[CHAR], "AN-045/AN-056: 09:00 point written under epoch-hour key")
+    -- Alt gold = 320000 (hostChars.money) + 20000 (inTransit) + max(0, 50000 - 20000) (mailGold net) = 370000!
+    eq(pt09p3.chars[ALT].gold, 370000, "AN-045: buildCurrentEconState uses hostChars.money (320k) + mailGold net of transit (50k) = 370k without double-count")
+    -- Alt items = 2x 4306 @ 5000c (ahDaily obsP=0 -> lastP=5000) = 10000c (NOT 4x = 20000c because inv.mailAt > sentAt!)
+    eq(pt09p3.chars[ALT].items, 10000, "AN-045/AN-043: ahDaily obsP=0 uses lastP=5000 and inv.mailAt>sentAt prevents double-counting inTransitMail items")
+    -- Main items at t09: pouch 284583 (1x in bags at tNow) deducted by rewinding WRIT_TURNIN at t10 -> 0 pouch value!
+    eq(pt09p3.chars[CHAR].items, 0, "AN-045: rewindEvent WRIT_TURNIN deducts granted Apprentice coin pouch (284583) at t09")
+
+    _G.MerchantMasterLedgerDB = origLedger
+    _G.MerchantMasterDB = origHostDB
+    host.app = origApp
+    _G.time = origTime
+    _G.GetMoney = origMoney
+    _G.C_Timer = origTimer
+    _G.C_AuctionHouse = origCAH
+    _G.C_Item = origCItem
+    _G.GetItemInfo = origGetItemInfo
+    _G.GetItemCount = origGetItemCount
+    _G.GetInboxNumItems = origInboxNum
+    _G.GetInboxHeaderInfo = origInboxHdr
+    _G.GetInboxInvoiceInfo = origInboxInv
+    _G.GetInboxItem = origInboxItm
+    _G.GetInboxItemLink = origInboxLnk
+    _G.COD_PAYMENT = origCodPay
+    host.GetDynamicAHCut = origDynCut
+    _G.BuyMerchantItem = origBuyMerch
+    _G.C_MerchantFrame = origCMerch
+    _G.GetMerchantItemInfo = origMerchInfo
+    _G.GetMerchantItemLink = origMerchLink
+    _G.GetMerchantItemCostInfo = origMerchCostInfo
+    _G.GetMerchantItemCostItem = origMerchCostItem
+    host.Pricing = origPricing
+    host.GetItemMarketPrice = origGetMkt
+    host.GetCanonicalItemPrice = origGetCan
+    host.CurrentEconomyInfo = origCurEconInfo
+    host.DetectActiveEconomy = origDetect
+    _G.InCombatLockdown = origCombat
     ns.Store.Init()
     ns.Capture.InstallHooks()
 end
