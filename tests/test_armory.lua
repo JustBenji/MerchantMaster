@@ -5116,6 +5116,81 @@ do
 				ArmoryDB.Init(testDB)
 			end
 		end
+
+		-- AH-032: Cancel superseded Armory async catalog builds, strip statless q<=1 items, reject q==0 in ArmoryDB
+		do
+			-- (a) Statless q<=1 non-pool/non-set/non-recipe items omitted from ArmoryData while recipe/q>=2 kept
+			check(ArmoryData.GetItem(40) == nil and ArmoryData.GetItem(43) == nil and ArmoryData.GetItem(85) == nil,
+				"AH-032: Statless q<=1 vendor trash (40/43/85) stripped from ArmoryData")
+			check(ArmoryData.GetItem(2302) ~= nil and ArmoryData.GetItem(10025) ~= nil,
+				"AH-032: Craftable q<=1 recipe (2302) and q>=2 gear (10025) retained in ArmoryData")
+			local allAD32 = ArmoryData.GetAllItems() or {}
+			local badStatlessQ0 = 0
+			for id32, rec32 in pairs(allAD32) do
+				if (rec32.q or 0) == 0
+					and (not rec32.stats or next(rec32.stats) == nil)
+					and (not rec32.useText or rec32.useText == "")
+					and (rec32.dynFlags or 0) == 0
+					and (rec32.setID or 0) == 0
+					and not ArmoryData.GetItemSuffixPool(id32) then
+					badStatlessQ0 = badStatlessQ0 + 1
+				end
+			end
+			check(badStatlessQ0 == 0, "AH-032: Zero statless q==0 items left in ArmoryData, got " .. tostring(badStatlessQ0))
+
+			-- (b) ArmoryDB rejects q==0 items (even those with dps stats like 1411 Withered Staff)
+			local q0Rec = ArmoryData.GetItem(1411)
+			check(q0Rec ~= nil and q0Rec.q == 0, "AH-032: 1411 Withered Staff is q==0 in ArmoryData")
+			local q0DB = { armoryMinPrices = {}, armoryMeta = {}, armoryWishlist = {} }
+			ArmoryDB.Init(q0DB)
+			local ingestedQ0 = ArmoryDB.IngestBrowseBatch({
+				{ itemID = 1411, minPrice = 5000 },
+				{ itemID = 10025, minPrice = 95000 },
+			}, "P32-Econ")
+			check(ingestedQ0 == 1 and ArmoryDB.GetPrice("1411", "P32-Econ") == nil and ArmoryDB.GetPrice("10025", "P32-Econ") == 95000,
+				"AH-032: ArmoryDB rejects q==0 item (1411) while tracking q>=2 item (10025), ingested=" .. tostring(ingestedQ0))
+
+			-- (b2) Stripped/unloaded q==0 grey item (e.g. 40 Recruit's Boots) rejected in GetItemInfoInstant fallback via qualityHint, C_Item.GetItemQualityByID, or grey link (with 0 GetItemInfo calls)
+			local prevInst32 = _G.GetItemInfoInstant
+			local prevCItem32 = _G.C_Item
+			_G.GetItemInfoInstant = function(id)
+				if id == 40 or id == 998140 then return id, "Armor", "Cloth", "INVTYPE_FEET", 132540, 4, 1 end
+				return prevInst32 and prevInst32(id) or nil
+			end
+			_G.C_Item = {
+				GetItemInfoInstant = _G.GetItemInfoInstant,
+				GetItemQualityByID = function(id)
+					if id == 40 then return 0 end
+					return nil
+				end,
+			}
+			local ingFallback32 = ArmoryDB.IngestBrowseBatch({
+				{ itemID = 40, minPrice = 100, quality = 0 },
+				{ itemID = 40, minPrice = 120 }, -- nil qualityHint -> C_Item.GetItemQualityByID q==0 rejects
+				{ itemID = 998140, minPrice = 7500, quality = 2 }, -- uncatalogued green -> tracked
+			}, "P32-Econ")
+			local okRepQ0 = ArmoryDB.IngestReplicateRow("|cff9d9d9d|Hitem:40::::::::|h[Recruit's Boots]|h|r", 150, nil, "P32-Econ", 0)
+			local okRepLinkQ0 = ArmoryDB.IngestReplicateRow("|cff9d9d9d|Hitem:998141::::::::|h[Junk]|h|r", 150, nil, "P32-Econ")
+			_G.GetItemInfoInstant = prevInst32
+			_G.C_Item = prevCItem32
+			check(ingFallback32 == 1 and ArmoryDB.GetPrice("40", "P32-Econ") == nil
+				and ArmoryDB.GetPrice("998140", "P32-Econ") == 7500 and okRepQ0 == false and okRepLinkQ0 == false,
+				"AH-032: Stripped/uncatalogued q==0 grey item rejected in Step 4 fallback (qualityHint + GetItemQualityByID + grey link) while q==2 tracks")
+			ArmoryDB.Init(testDB)
+
+			-- (c) UI_Armory calls ArmoryEngine.Invalidate() whenever catalogBuildToken is invalidated/cancelled
+			if ns.UI_Armory and type(ns.UI_Armory.Invalidate) == "function" then
+				local invCalls = 0
+				local origEngInv = ArmoryEngine.Invalidate
+				ArmoryEngine.Invalidate = function(...)
+					invCalls = invCalls + 1
+					return origEngInv(...)
+				end
+				ns.UI_Armory.Invalidate()
+				ArmoryEngine.Invalidate = origEngInv
+				check(invCalls == 1, "AH-032: UI_Armory.Invalidate cancels active engine async build via ArmoryEngine.Invalidate (calls=" .. tostring(invCalls) .. ")")
+			end
+		end
 	end
 
 	_G.time = prevW1Time

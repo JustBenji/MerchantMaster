@@ -3131,4 +3131,105 @@ do
 	resetState(econ)
 end
 
+---------------------------------------------------------------------------------------------------
+-- 12. Phase-2 P1 Performance Regressions (LIST-020: O(1) output index, split Invalidate, UIPriceBank)
+---------------------------------------------------------------------------------------------------
+do
+	local econ = ACTIVE_ECON
+	local otherEcon = "Hardcore-Alliance"
+	resetState(econ)
+	seedPrices(econ, {
+		[10561] = 32000, [3860] = 4500, -- Mithril Casing / Mithril Bar
+		[3829] = 18000, [3356] = 2500, [3820] = 2000, -- Frost Oil
+	})
+
+	-- 12a: H.resolveRecipe uses cached M._outputIndex (O(1) leaf-reagent misses without scanning ns.RECIPES)
+	local missRes = M.ResolveRecipe(999997, nil, {})
+	check(missRes == nil and type(M._outputIndex) == "table",
+		"LIST-020: M.ResolveRecipe builds and caches M._outputIndex on miss (O(1) lookup)")
+	local cachedOutIdx = M._outputIndex
+	local missRes2 = M.ResolveRecipe(999998, nil, {})
+	check(missRes2 == nil and M._outputIndex == cachedOutIdx,
+		"LIST-020: Subsequent leaf-reagent misses reuse cached M._outputIndex without rebuilding")
+
+	-- 12b: Split invalidation preserves _pickerPriceCache, _candCache, _spellIndex, _outputIndex across book/ownership/cooldown/queue mutations
+	M.AddRecipe(10561, econ, { targetQty = 8 })
+	M.SearchCraftables("mithril", { econKey = econ, includePricing = true })
+	M.BuildSnapshot(econ, { now = FIXED_NOW })
+	local qrWarm = M.CollectQuickRefreshItems(econ)
+	local ppcBefore = M._pickerPriceCache[econ]
+	local candBefore = M._candCache
+	local outIdxBefore = M._outputIndex
+	check(ppcBefore ~= nil and candBefore ~= nil and outIdxBefore ~= nil and qrWarm ~= nil,
+		"LIST-020: Warmed _pickerPriceCache, _candCache, _outputIndex, and _qrCache")
+
+	-- Non-list book mutations (SetTargetQty, SetItemConfig non-spell, SetSettings, QueueRestocks) keep ALL warm caches incl. _qrCache!
+	M.SetTargetQty(10561, 12, econ)
+	M.SetItemConfig(10561, { minRestock = 2 }, econ)
+	M.SetSettings({ upkeepHours = 12 }, econ)
+	M.QueueRestocks(econ, { itemID = 10561, skipSync = true })
+	check(M._cache[econ] == nil, "LIST-020: Book mutations still invalidate snapshot M._cache[econ]")
+	check(M._pickerPriceCache[econ] == ppcBefore and M._candCache == candBefore and M._outputIndex == outIdxBefore,
+		"LIST-020: Target/config/settings/queue mutations preserve _pickerPriceCache, _candCache, and _outputIndex")
+	check(M.CollectQuickRefreshItems(econ) == qrWarm,
+		"LIST-020: Target/config/settings/queue mutations preserve M._qrCache[econ]")
+
+	-- Ownership and cooldown invalidations preserve _pickerPriceCache, _candCache, _outputIndex, and _qrCache
+	SB.Invalidate("ownership")
+	SB.Invalidate("cooldown")
+	check(M._pickerPriceCache[econ] == ppcBefore and M._candCache == candBefore and M._outputIndex == outIdxBefore
+		and M.CollectQuickRefreshItems(econ) == qrWarm,
+		"LIST-020: SB.Invalidate('ownership'/'cooldown') preserves _pickerPriceCache, _candCache, _outputIndex, and _qrCache")
+
+	-- AddRecipe / RemoveItem invalidate _cache and _qrCache while STILL preserving _pickerPriceCache, _candCache, _outputIndex
+	M.AddRecipe(3829, econ, { targetQty = 4 })
+	check(M._pickerPriceCache[econ] == ppcBefore and M._candCache == candBefore and M._outputIndex == outIdxBefore,
+		"LIST-020: AddRecipe preserves _pickerPriceCache, _candCache, and _outputIndex")
+	local qrAfterAdd = M.CollectQuickRefreshItems(econ)
+	check(qrAfterAdd ~= qrWarm, "LIST-020: AddRecipe invalidates M._qrCache[econ] so newly added recipe reagents are collected")
+
+	-- Price invalidation clears _cache and _pickerPriceCache while keeping _candCache, _outputIndex, and _qrCache warm
+	SB.Invalidate("prices")
+	check(M._pickerPriceCache[econ] == nil and M._candCache == candBefore and M._outputIndex == outIdxBefore
+		and M.CollectQuickRefreshItems(econ) == qrAfterAdd,
+		"LIST-020: SB.Invalidate('prices') clears _pickerPriceCache while preserving _candCache, _outputIndex, and _qrCache")
+
+	-- Full 0-arg M.Invalidate() still clears all caches safely
+	M.Invalidate()
+	check(M._candCache == nil and M._outputIndex == nil and next(M._qrCache) == nil and next(M._pickerPriceCache) == nil,
+		"LIST-020: Unscoped M.Invalidate() clears all caches safely")
+
+	-- 12c: H.withEval passes ns.app.getUIPriceBank() ONLY when econ == CurrentEconomyInfo().effectiveKey
+	do
+		local origBegin, origEnd = ns.BeginEval, ns.EndEval
+		local origGetBank = app.getUIPriceBank
+		local sentinelBank = { _sbSentinel = true }
+		local beginBanks, endCount = {}, 0
+		app.getUIPriceBank = function() return sentinelBank end
+		ns.BeginEval = function(bank)
+			beginBanks[#beginBanks + 1] = bank or false
+			if origBegin then return origBegin(bank) end
+		end
+		ns.EndEval = function()
+			endCount = endCount + 1
+			if origEnd then return origEnd() end
+		end
+
+		M.BuildSnapshot(econ, { now = FIXED_NOW, force = true })
+		M.SearchCraftables("mithril", { econKey = econ, includePricing = false })
+		M.BuildSnapshot(otherEcon, { now = FIXED_NOW, force = true })
+		M.SearchCraftables("mithril", { econKey = otherEcon, includePricing = false })
+
+		ns.BeginEval, ns.EndEval = origBegin, origEnd
+		app.getUIPriceBank = origGetBank
+		check(#beginBanks == 4 and endCount == 4,
+			string.format("LIST-020: BuildSnapshot/SearchCraftables pair BeginEval/EndEval (begin=%d end=%d)", #beginBanks, endCount))
+		check(beginBanks[1] == sentinelBank and beginBanks[2] == sentinelBank
+			and beginBanks[3] == false and beginBanks[4] == false,
+			"LIST-020: H.withEval passes getUIPriceBank() only for active economy and nil for cross-economy")
+	end
+
+	resetState(econ)
+end
+
 print(string.format("Stock Book suite: PASSED (%d assertions)", assertions))

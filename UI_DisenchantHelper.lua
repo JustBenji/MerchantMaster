@@ -3097,6 +3097,54 @@ scheduleBagScanRefresh = function()
 	end
 end
 
+local ENCHANT_OPEN_EVENTS = {
+	"REPLACE_ENCHANT",
+	"REPLACE_TRADESKILL_ENCHANT",
+	"TRADE_SHOW",
+	"TRADE_CLOSED",
+}
+local ENCHANT_OPEN_UNIT_EVENTS = {
+	"UNIT_SPELLCAST_START",
+	"UNIT_SPELLCAST_STOP",
+	"UNIT_SPELLCAST_SUCCEEDED",
+	"UNIT_SPELLCAST_INTERRUPTED",
+	"UNIT_SPELLCAST_FAILED",
+	"UNIT_SPELLCAST_CHANNEL_START",
+	"UNIT_SPELLCAST_CHANNEL_STOP",
+}
+
+local function setEnchantCastEventsRegistered(enabled)
+	local ev = state.eventFrame
+	if not ev then return end
+	if enabled then
+		if state._enchantCastEventsRegistered then return end
+		state._enchantCastEventsRegistered = true
+		for _, evName in ipairs(ENCHANT_OPEN_EVENTS) do
+			if ev.RegisterEvent then pcall(ev.RegisterEvent, ev, evName) end
+		end
+		for _, uev in ipairs(ENCHANT_OPEN_UNIT_EVENTS) do
+			if ev.RegisterUnitEvent then
+				pcall(ev.RegisterUnitEvent, ev, uev, "player")
+			elseif ev.RegisterEvent then
+				pcall(ev.RegisterEvent, ev, uev)
+			end
+		end
+	else
+		if not state._enchantCastEventsRegistered then return end
+		state._enchantCastEventsRegistered = false
+		if ev.UnregisterEvent then
+			for _, evName in ipairs(ENCHANT_OPEN_EVENTS) do
+				pcall(ev.UnregisterEvent, ev, evName)
+			end
+			for _, uev in ipairs(ENCHANT_OPEN_UNIT_EVENTS) do
+				pcall(ev.UnregisterEvent, ev, uev)
+			end
+		end
+	end
+end
+
+local refreshProfessionButtonsCore
+
 local function scheduleProfessionButtonsRefresh()
 	state._profButtonsDirty = true
 	if state._profButtonsTimerPending then return end
@@ -3105,15 +3153,15 @@ local function scheduleProfessionButtonsRefresh()
 		local ok = pcall(_G.C_Timer.After, 0, function()
 			state._profButtonsTimerPending = false
 			if state._profButtonsDirty then
-				DisenchantHelper.RefreshProfessionButtons()
+				refreshProfessionButtonsCore()
 			end
 		end)
 		if not ok then
 			state._profButtonsTimerPending = false
-			DisenchantHelper.RefreshProfessionButtons()
+			refreshProfessionButtonsCore()
 		end
 	else
-		DisenchantHelper.RefreshProfessionButtons()
+		refreshProfessionButtonsCore()
 	end
 end
 
@@ -3121,10 +3169,48 @@ local function onBlizzProfessionUpdate()
 	scheduleProfessionButtonsRefresh()
 end
 
+local function isAnyProfBookVisible()
+	return isProfBookVisible(_G.ProfessionsFrame and _G.ProfessionsFrame.BookPage)
+		or isProfBookVisible(_G.SpellBookProfessionFrame)
+		or isProfBookVisible(_G.ProfessionsBookFrame)
+end
+
+local function onSpellBookFrameUpdate()
+	if isAnyProfBookVisible()
+		or (state.profBookBtn ~= nil and state.profBookBtn.IsShown and state.profBookBtn:IsShown()) then
+		scheduleProfessionButtonsRefresh()
+	end
+end
+
+local function hasUnhookedBlizzardTarget()
+	local pf = _G.ProfessionsFrame
+	local cp = pf and pf.CraftingPage
+	return (_G.SpellBookProfessionFrame and not hookedFrames[_G.SpellBookProfessionFrame])
+		or (_G.ProfessionsBookFrame and not hookedFrames[_G.ProfessionsBookFrame])
+		or (_G.SpellBookFrame and not hookedFrames[_G.SpellBookFrame])
+		or (_G.CraftFrame and not hookedFrames[_G.CraftFrame])
+		or (_G.CraftCreateButton and not hookedFrames[_G.CraftCreateButton])
+		or (_G.TradeSkillFrame and not hookedFrames[_G.TradeSkillFrame])
+		or (_G.TradeSkillCreateButton and not hookedFrames[_G.TradeSkillCreateButton])
+		or (_G.TradeSkillCreateAllButton and not hookedFrames[_G.TradeSkillCreateAllButton])
+		or (_G.TradeFrame and not hookedFrames[_G.TradeFrame])
+		or (pf and not hookedFrames[pf])
+		or (pf and pf.BookPage and not hookedFrames[pf.BookPage])
+		or (cp and not hookedFrames[cp])
+		or (cp and cp.CreateButton and not hookedFrames[cp.CreateButton])
+		or (_G.ProfessionsBookFrame_Update and hookedGlobals.ProfessionsBookFrame_Update ~= _G.ProfessionsBookFrame_Update)
+		or (_G.SpellBook_UpdateProfessions and hookedGlobals.SpellBook_UpdateProfessions ~= _G.SpellBook_UpdateProfessions)
+		or (_G.SpellBookFrame_Update and hookedGlobals.SpellBookFrame_Update ~= _G.SpellBookFrame_Update)
+		or (_G.CraftFrame_Update and hookedGlobals.CraftFrame_Update ~= _G.CraftFrame_Update)
+		or (_G.TradeSkillFrame_Update and hookedGlobals.TradeSkillFrame_Update ~= _G.TradeSkillFrame_Update)
+		or (_G.StaticPopup_Show and hookedGlobals.StaticPopup_Show ~= _G.StaticPopup_Show)
+		or (_G.StaticPopup_Hide and hookedGlobals.StaticPopup_Hide ~= _G.StaticPopup_Hide)
+end
+
 local function installBlizzardHooks()
 	hookGlobalOnce("ProfessionsBookFrame_Update", onBlizzProfessionUpdate)
 	hookGlobalOnce("SpellBook_UpdateProfessions", onBlizzProfessionUpdate)
-	hookGlobalOnce("SpellBookFrame_Update", onBlizzProfessionUpdate)
+	hookGlobalOnce("SpellBookFrame_Update", onSpellBookFrameUpdate)
 	hookGlobalOnce("CraftFrame_Update", onBlizzProfessionUpdate)
 	hookGlobalOnce("TradeSkillFrame_Update", onBlizzProfessionUpdate)
 	hookGlobalOnce("StaticPopup_Show", onReplaceEnchantPopupEvent)
@@ -3159,9 +3245,8 @@ local function installBlizzardHooks()
 	end
 end
 
-function DisenchantHelper.RefreshProfessionButtons()
+refreshProfessionButtonsCore = function()
 	state._profButtonsDirty = false
-	installBlizzardHooks()
 	if isInCombat() then
 		state.pendingButtonsRefresh = true
 		return false
@@ -3170,6 +3255,7 @@ function DisenchantHelper.RefreshProfessionButtons()
 	local profShown = refreshProfBookButton()
 	local craftShown = refreshCraftWindowButtons()
 	local enchantShown = refreshEnchantHelperButtons()
+	setEnchantCastEventsRegistered(craftShown or enchantShown)
 	if state.frame and state.frame:IsShown() then
 		local mode = (ns.Window and ns.Window.GetMode) and ns.Window.GetMode("disenchant_helper", "snap") or "snap"
 		if mode ~= "free" and not (ns.Window and ns.Window.IsDragging and ns.Window.IsDragging(state.frame)) then
@@ -3179,6 +3265,13 @@ function DisenchantHelper.RefreshProfessionButtons()
 		end
 	end
 	return profShown or craftShown or enchantShown
+end
+
+function DisenchantHelper.RefreshProfessionButtons()
+	if hasUnhookedBlizzardTarget() then
+		installBlizzardHooks()
+	end
+	return refreshProfessionButtonsCore()
 end
 
 local UNIT_SPELLCAST_EVENTS = {
@@ -3253,11 +3346,19 @@ local function handleIntegrationEvent(_, event, arg1)
 		end
 		if state.pendingButtonsRefresh and not isInCombat() then
 			state.pendingButtonsRefresh = false
-			DisenchantHelper.RefreshProfessionButtons()
+			refreshProfessionButtonsCore()
 		elseif not isInCombat() then
 			paintActiveEnchantHelperButton()
 		end
 		return
+	end
+	if event == "CRAFT_CLOSE" or event == "TRADE_SKILL_CLOSE" then
+		local anyCraft = (_G.TradeSkillFrame and isFrameVisible(_G.TradeSkillFrame))
+			or (_G.CraftFrame and isFrameVisible(_G.CraftFrame))
+			or (_G.ProfessionsFrame and isFrameVisible(_G.ProfessionsFrame))
+		if not anyCraft then
+			setEnchantCastEventsRegistered(false)
+		end
 	end
 	if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" then
 		syncSettingsFromDB()
@@ -3299,30 +3400,12 @@ do
 		"TRADE_SKILL_LIST_UPDATE",
 		"TRADE_SKILL_DETAILS_UPDATE",
 		"UPDATE_TRADESKILL_CAST_STOPPED",
-		"REPLACE_ENCHANT",
-		"REPLACE_TRADESKILL_ENCHANT",
-		"TRADE_SHOW",
-		"TRADE_CLOSED",
 	}) do
 		pcall(ev.RegisterEvent, ev, evName)
 	end
-	for _, uev in ipairs({
-		"UNIT_SPELLCAST_START",
-		"UNIT_SPELLCAST_STOP",
-		"UNIT_SPELLCAST_SUCCEEDED",
-		"UNIT_SPELLCAST_INTERRUPTED",
-		"UNIT_SPELLCAST_FAILED",
-		"UNIT_SPELLCAST_CHANNEL_START",
-		"UNIT_SPELLCAST_CHANNEL_STOP",
-	}) do
-		if ev.RegisterUnitEvent then
-			pcall(ev.RegisterUnitEvent, ev, uev, "player")
-		elseif ev.RegisterEvent then
-			pcall(ev.RegisterEvent, ev, uev)
-		end
-	end
 	ev:SetScript("OnEvent", handleIntegrationEvent)
 	state.eventFrame = ev
+	installBlizzardHooks()
 end
 
 function DisenchantHelper.GetActiveTarget()

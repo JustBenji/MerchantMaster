@@ -2074,4 +2074,166 @@ do
 	end
 end
 
+-- 14. LIST-016: Portfolio Optimizer cached marginal quotes + heap parity (straddling lots, vendor backstop, budget precedence, scale)
+do
+	local shared = VC._shared
+	check(type(shared) == "table" and type(shared.runSharedAllocation) == "function",
+		"LIST-016: VC._shared.runSharedAllocation exposed")
+
+	-- (a) Straddling multi-lot + vendor backstop + pure vendor loop + tight budget precedence parity
+	local MAT_A, MAT_B, MAT_C = 998901, 998902, 998903
+	local OUT_1, OUT_2, OUT_3, OUT_4 = 998911, 998912, 998913, 998914
+	mockVendorSell[OUT_1], ns.ITEM_VENDOR_SELL[OUT_1] = 1000, 1000
+	mockVendorSell[OUT_2], ns.ITEM_VENDOR_SELL[OUT_2] = 900, 900
+	mockVendorSell[OUT_3], ns.ITEM_VENDOR_SELL[OUT_3] = 520, 520
+	mockVendorSell[OUT_4], ns.ITEM_VENDOR_SELL[OUT_4] = 300, 300
+	ns.VENDOR_REAGENTS[MAT_C] = 200
+
+	-- MAT_A has tiny straddling lots (qty 2, 2, 3, 4) while recipe 1 needs 3/craft and recipe 2 needs 2/craft
+	setAHItem(MAT_A, 100, 150, 11, {
+		{ price = 100, qty = 2 },
+		{ price = 150, qty = 2 },
+		{ price = 200, qty = 3 },
+		{ price = 250, qty = 4 },
+	})
+	setAHItem(MAT_B, 50, 50, 20, { { price = 50, qty = 20 } })
+	setAHItem(MAT_C, 120, 120, 4, { { price = 120, qty = 4 } })
+	ns.InvalidatePriceCache()
+
+	local leg0 = VC.ResolveLegacy({ masterChefMode = 0, barteringMode = 0, honoredDiscount = false })
+	local r1 = VC.EvaluateRecipe({ spellID = 998921, outputItemID = OUT_1, name = "Straddle A", prof = "blacksmithing", skill = 50, reagents = { { MAT_A, 3 }, { MAT_B, 1 } } }, { economy = econKey, subCraftMode = "buy" }, leg0, {})
+	local r2 = VC.EvaluateRecipe({ spellID = 998922, outputItemID = OUT_2, name = "Straddle B", prof = "blacksmithing", skill = 50, reagents = { { MAT_A, 2 }, { MAT_B, 1 } } }, { economy = econKey, subCraftMode = "buy" }, leg0, {})
+	local r3 = VC.EvaluateRecipe({ spellID = 998923, outputItemID = OUT_3, name = "VendorBackstop C", prof = "blacksmithing", skill = 50, reagents = { { MAT_C, 2 } } }, { economy = econKey, subCraftMode = "buy" }, leg0, {})
+	local r4 = {
+		key = "pure_vendor_loop_16",
+		name = "Pure Vendor Loop",
+		prof = "cooking",
+		avgVendor = 300, minVendor = 300, maxVendor = 300,
+		craftCost = 250, avgProfit = 50,
+		isAllVendor = true,
+		leafReagents = {},
+	}
+	check(r1 and r2 and r3, "LIST-016: straddle + backstop recipes evaluated cleanly")
+
+	-- Unconstrained allocation:
+	-- MAT_A lots: 2@100, 2@150, 3@200, 4@250.
+	-- r2 needs 2*MAT_A + 1*MAT_B(50):
+	--   craft 1: 2@100 + 50 = 250 -> profit 650, eff 2.60 (beats r1: 2@100+1@150+50=400 -> profit 600, eff 1.50; r3: 2@120=240 -> profit 280, eff 1.167; r4: eff 0.20)
+	--   craft 2: 2@150 + 50 = 350 -> profit 550, eff 1.571
+	--   craft 3: 2@200 + 50 = 450 -> profit 450, eff 1.00 -> beaten by r3 (2@120=240 -> profit 280, eff 1.167, takes 2 crafts using all 4 AH MAT_C!)
+	--   then r2 takes craft 3 (2@200+50=450, eff 1.00) -> 1@200 left; craft 4 straddles 1@200+1@250+50=500 (profit 400, eff 0.80) -> 3@250 left;
+	--   craft 5 (2@250+50=550, profit 350, eff 0.636) -> 1@250 left (neither r1 nor r2 can craft!)
+	--   then r3 vendor backstop (2@200=400, profit 120, eff 0.30, maxCraftsPerRecipe=5 -> remaining 3 crafts)
+	--   then r4 pure vendor loop (eff 0.20, 5 crafts)
+	local pUn = VC.OptimizePortfolio({ r1, r2, r3, r4 }, { topN = "all", maxCraftsPerRecipe = 5, econKey = econKey })
+	check(pUn.byKey[r2.key] and pUn.byKey[r2.key].crafts == 5 and pUn.byKey[r2.key].profit == (650 + 550 + 450 + 400 + 350),
+		"LIST-016: straddling shared allocation gives r2 exact 5 crafts & 2400c profit (got crafts="
+			.. tostring(pUn.byKey[r2.key] and pUn.byKey[r2.key].crafts)
+			.. " profit=" .. tostring(pUn.byKey[r2.key] and pUn.byKey[r2.key].profit) .. ")")
+	check(pUn.byKey[r3.key] and pUn.byKey[r3.key].crafts == 5 and pUn.byKey[r3.key].profit == (2 * 280 + 3 * 120),
+		"LIST-016: vendor-backstop recipe transitions smoothly from AH lots to infinite vendor lots (got profit="
+			.. tostring(pUn.byKey[r3.key] and pUn.byKey[r3.key].profit) .. ")")
+	check(pUn.byKey[r4.key] and pUn.byKey[r4.key].crafts == 5 and pUn.byKey[r4.key].profit == 250,
+		"LIST-016: pure vendor loop receives remaining cap cleanly")
+
+	-- Tight budget test: budget=600c -> r2 craft 1 (250c, rem=350c) -> r2 craft 2 (350c, rem=0c) -> r2 stops with budget (or cap/budget)
+	local pTight = VC.OptimizePortfolio({ r1, r2, r3 }, { topN = "all", budgetCopper = 600, econKey = econKey })
+	check(pTight.totalSpend == 600 and pTight.totalCrafts == 2 and pTight.byKey[r2.key] and pTight.byKey[r2.key].stopReason == "budget",
+		"LIST-016: tight budget 600c allocates 2 crafts of r2 and marks stopReason=='budget' (got spend="
+			.. tostring(pTight.totalSpend) .. " stop=" .. tostring(pTight.byKey[r2.key] and pTight.byKey[r2.key].stopReason) .. ")")
+
+	-- Budget-vs-supply precedence (tests wasBudgetBlocked on dirty dependent below heap[1]):
+	-- MAT_X lots: 1@100c, 2@101c; MAT_Y lot: 1@150c; budget = 660c.
+	-- Step 1: C_MID (1*MAT_X + 200v = 300c, eff 2.50) crafts 1x -> remBudget=360, MAT_X=2@101.
+	--         C_MID eff drops to 2.4653 (cost 301c); C_LOW eff is 2.4703 (cost 202c).
+	-- Step 2: C_TOP (1*MAT_Y = 150c, eff 2.4933) crafts 1x -> remBudget=210 (C_MID is now budget-blocked at 301>210, still below C_LOW in heap).
+	-- Step 3: C_LOW (2*MAT_X@101 = 202c, eff 2.4703) crafts 1x -> drains MAT_X to 0, remBudget=8.
+	--         C_MID MUST retain stopReason=='budget' (not 'supply'), matching the linear scan!
+	local MAT_BPX, MAT_BPY, MAT_BPV = 998904, 998905, 998906
+	setAHItem(MAT_BPX, 100, 101, 3, { { price = 100, qty = 1 }, { price = 101, qty = 2 } })
+	setAHItem(MAT_BPY, 150, 150, 1, { { price = 150, qty = 1 } })
+	ns.InvalidatePriceCache()
+	local rBPMid = {
+		key = "bp_mid", name = "BP Mid", prof = "blacksmithing",
+		avgVendor = 550, minVendor = 550, maxVendor = 550, craftCost = 300, avgProfit = 250,
+		leafReagents = {
+			[MAT_BPX] = { itemID = MAT_BPX, name = "BPX", qty = 1, unitCost = 100, isVendor = false },
+			[MAT_BPV] = { itemID = MAT_BPV, name = "BPV", qty = 1, unitCost = 200, isVendor = true },
+		},
+	}
+	local rBPTop = {
+		key = "bp_top", name = "BP Top", prof = "blacksmithing",
+		avgVendor = 524, minVendor = 524, maxVendor = 524, craftCost = 150, avgProfit = 374,
+		leafReagents = {
+			[MAT_BPY] = { itemID = MAT_BPY, name = "BPY", qty = 1, unitCost = 150, isVendor = false },
+		},
+	}
+	local rBPLow = {
+		key = "bp_low", name = "BP Low", prof = "blacksmithing",
+		avgVendor = 701, minVendor = 701, maxVendor = 701, craftCost = 201, avgProfit = 500,
+		leafReagents = {
+			[MAT_BPX] = { itemID = MAT_BPX, name = "BPX", qty = 2, unitCost = 100, isVendor = false },
+		},
+	}
+	local pBP = VC.OptimizePortfolio({ rBPMid, rBPTop, rBPLow }, { topN = "all", budgetCopper = 660, econKey = econKey })
+	check(pBP.byKey["bp_mid"] and pBP.byKey["bp_mid"].crafts == 1 and pBP.byKey["bp_mid"].stopReason == "budget",
+		"LIST-016: budget-blocked dependent retains stopReason=='budget' when a subsequent cheaper craft depletes its reagent (got "
+			.. tostring(pBP.byKey["bp_mid"] and pBP.byKey["bp_mid"].stopReason) .. ")")
+	check(pBP.byKey["bp_top"] and pBP.byKey["bp_top"].crafts == 1 and pBP.byKey["bp_top"].stopReason == "supply",
+		"LIST-016: BP Top crafts 1x and stops on supply (got " .. tostring(pBP.byKey["bp_top"] and pBP.byKey["bp_top"].stopReason) .. ")")
+	check(pBP.byKey["bp_low"] and pBP.byKey["bp_low"].crafts == 1 and pBP.byKey["bp_low"].stopReason == "supply",
+		"LIST-016: BP Low crafts 1x and stops on supply (got " .. tostring(pBP.byKey["bp_low"] and pBP.byKey["bp_low"].stopReason) .. ")")
+
+	-- (b) Scale & quote-caching efficiency test: 100 recipes x 15 lots each (1,500 steps)
+	local scaleCandidates = {}
+	local scaleMatIDs = {}
+	local scaleOutIDs = {}
+	for i = 1, 100 do
+		local mID = 999100 + i
+		local oID = 999300 + i
+		scaleMatIDs[i] = mID
+		scaleOutIDs[i] = oID
+		local lots = {}
+		for l = 1, 15 do
+			lots[l] = { price = 10 + l * 5, qty = 2 }
+		end
+		setAHItem(mID, 15, 50, 30, lots)
+		scaleCandidates[i] = {
+			key = string.format("scale_%03d", i),
+			name = "Scale Recipe " .. i,
+			prof = "alchemy",
+			avgVendor = 200 + i,
+			minVendor = 200 + i,
+			maxVendor = 200 + i,
+			craftCost = 15,
+			avgProfit = 185 + i,
+			isAllVendor = false,
+			leafReagents = {
+				[mID] = { itemID = mID, name = "ScaleMat " .. i, qty = 1, unitCost = 15, isVendor = false },
+			},
+		}
+	end
+	ns.InvalidatePriceCache()
+	local scaleScratch = {}
+	local scaleRes = shared.runSharedAllocation(scaleCandidates, 0, 0, econKey, scaleScratch, "avgVendor", "minVendor", "maxVendor")
+	check(scaleRes.totalCrafts == 3000 and #scaleRes.entries == 100,
+		"LIST-016: 100-recipe x 15-lot scale portfolio allocates all 3,000 crafts across 100 recipes (got crafts="
+			.. tostring(scaleRes.totalCrafts) .. " entries=" .. tostring(#scaleRes.entries) .. ")")
+	-- Uncached O(steps * N) would perform 1,500 * 100 = 150,000 quote computations;
+	-- cached dirty-only recompute performs only N (init) + steps (winner updates) = 1,600!
+	check(scaleScratch._lastAllocSteps == 1500 and scaleScratch._lastQuoteComputes <= 1700,
+		"LIST-016: marginal-quote cache reduces 150,000 quote recomputes to " .. tostring(scaleScratch._lastQuoteComputes)
+			.. " across " .. tostring(scaleScratch._lastAllocSteps) .. " steps")
+
+	-- Cleanup LIST-016 synthetic fixtures
+	for _, id in ipairs({ MAT_A, MAT_B, MAT_C, MAT_BPX, MAT_BPY }) do clearAHItem(id) end
+	for _, id in ipairs(scaleMatIDs) do clearAHItem(id) end
+	for _, id in ipairs({ OUT_1, OUT_2, OUT_3, OUT_4 }) do
+		mockVendorSell[id] = nil
+		ns.ITEM_VENDOR_SELL[id] = nil
+	end
+	ns.VENDOR_REAGENTS[MAT_C] = nil
+	ns.InvalidatePriceCache()
+end
+
 print(string.format("PASS: Vendor Crafter (%d assertions, 0 failures)", n))

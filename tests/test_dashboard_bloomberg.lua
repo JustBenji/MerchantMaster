@@ -5104,4 +5104,496 @@ do
 	hostP0:Hide()
 end
 
+---------------------------------------------------------------------------------------------------
+-- Phase-2 (P1) Regression Checks: UI-034 (Bloomberg half), UI-035, UI-036 (Bloomberg half)
+---------------------------------------------------------------------------------------------------
+do
+	resetState(BASE_NOW)
+	local priceBankP2, priceMapP2 = seedCommonMarket(BASE_NOW)
+	installMarketHooks(priceMapP2)
+
+	Store.Append({
+		time = BASE_NOW - 3600, type = "CRAFT", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 10, unit = 150000, total = 0, cogs = 1500000,
+		extra = { spellID = 12622, name = "Green Lens" },
+	})
+	Store.Append({
+		time = BASE_NOW - 5400, type = "AH_BUY", char = CHAR_MAIN, econ = ECON,
+		itemID = 4304, qty = 80, unit = 800, total = -64000,
+		extra = { name = "Thick Leather" },
+	})
+	Store.Append({
+		time = BASE_NOW - 1800, type = "AH_SELL", char = CHAR_MAIN, econ = ECON,
+		itemID = 10504, qty = 2, unit = 265000, total = 503500, cogs = 300000,
+		extra = { name = "Green Lens", gross = 530000, fee = 26500 },
+	})
+	WL.Add({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" })
+
+	local hostP2 = CreateFrame("Frame", "MMTestBloombergP2Host", UIParent)
+	hostP2:SetSize(1600, 680)
+	hostP2:Show()
+
+	local viewP2 = BUI.Create(hostP2, {
+		getEconKey = function() return ECON end,
+		getPriceBank = function() return priceBankP2 end,
+		getPlayerName = function() return "Thrall Ironfist" end,
+	})
+	viewP2:Show()
+	viewP2:Layout(1600, 680)
+	viewP2:Refresh(true)
+	local stP2 = viewP2:GetState()
+	local sigBase = stP2.lastRenderSig
+	check(sigBase ~= nil, "P2 UI-034/035: initial Refresh sets lastRenderSig")
+
+	-- UI-034a: SetMode does not alter lastRenderSig or trigger BuildSnapshot on subsequent Refresh(false)
+	do
+		local buildCalls = 0
+		local origBuild = BModel.BuildSnapshot
+		BModel.BuildSnapshot = function(...) buildCalls = buildCalls + 1; return origBuild(...) end
+		viewP2:SetMode("brief", true)
+		viewP2:Refresh(false)
+		viewP2:SetMode("bloomberg", true)
+		viewP2:Refresh(false)
+		BModel.BuildSnapshot = origBuild
+		check(buildCalls == 0 and stP2.lastRenderSig == sigBase,
+			"UI-034: SetMode keeps lastRenderSig unchanged and causes 0 BuildSnapshot rebuilds (calls=" .. tostring(buildCalls) .. ")")
+	end
+
+	-- UI-034b: Hidden Theme + Currency change -> OnShow runs chrome-only ApplyTheme (0 stale panel renders) then 1 Refresh
+	if Theme and Theme.SetSkin and Theme.SetMode and Theme.SetCurrencySectionConfig and Theme.ResetAllCurrencyConfig then
+		local origSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
+		local origMode = Theme.GetMode and Theme.GetMode() or "dark"
+		Theme.SetSkin("standard", false)
+		Theme.SetMode("dark", false)
+		viewP2:ApplyTheme()
+		viewP2:Refresh(false)
+		viewP2:Hide()
+
+		local stageRenders, spotRenders, railRenders, buildCalls, applyCalls, refreshCalls = 0, 0, 0, 0, 0, 0
+		local lastApplyChromeOnly = nil
+		local inP2Refresh = false
+		local origStage = BUI._Render.renderStage
+		local origSpot = BUI._Render.renderSpotlight
+		local origRail = BUI._Render.renderRail
+		local origBuild = BModel.BuildSnapshot
+		local origApply = viewP2.ApplyTheme
+		local origRefresh = viewP2.Refresh
+		BUI._Render.renderStage = function(ctx, ...)
+			if ctx == viewP2._ctx then stageRenders = stageRenders + 1 end
+			return origStage(ctx, ...)
+		end
+		BUI._Render.renderSpotlight = function(ctx, ...)
+			if ctx == viewP2._ctx then spotRenders = spotRenders + 1 end
+			return origSpot(ctx, ...)
+		end
+		BUI._Render.renderRail = function(ctx, ...)
+			if ctx == viewP2._ctx then railRenders = railRenders + 1 end
+			return origRail(ctx, ...)
+		end
+		BModel.BuildSnapshot = function(...)
+			if inP2Refresh then buildCalls = buildCalls + 1 end
+			return origBuild(...)
+		end
+		viewP2.ApplyTheme = function(self, chromeOnly, ...)
+			applyCalls = applyCalls + 1
+			lastApplyChromeOnly = chromeOnly
+			return origApply(self, chromeOnly, ...)
+		end
+		viewP2.Refresh = function(self, ...)
+			refreshCalls = refreshCalls + 1
+			inP2Refresh = true
+			local r1, r2 = origRefresh(self, ...)
+			inP2Refresh = false
+			return r1, r2
+		end
+
+		Theme.SetMode("light")
+		Theme.SetCurrencySectionConfig("overview_goblintv", { unitStyle = "text", formatMode = "zero_padded" })
+		check(stageRenders == 0 and spotRenders == 0 and railRenders == 0 and buildCalls == 0 and refreshCalls == 0,
+			"UI-034: hidden theme + currency edits defer all renders & builds on viewP2")
+
+		viewP2:Show()
+		BUI._Render.renderStage = origStage
+		BUI._Render.renderSpotlight = origSpot
+		BUI._Render.renderRail = origRail
+		BModel.BuildSnapshot = origBuild
+		viewP2.ApplyTheme = origApply
+		viewP2.Refresh = origRefresh
+		local curRevNow = Theme.GetCurrencyRevision and Theme.GetCurrencyRevision() or 0
+		check(applyCalls == 1 and lastApplyChromeOnly == true and refreshCalls == 1 and buildCalls == 1
+			and stageRenders == 1 and spotRenders == 1 and railRenders == 1,
+			string.format("UI-034: OnShow with themeDirty + currency change runs chrome-only ApplyTheme(true) + 1 Refresh (apply=%d chromeOnly=%s ref=%d build=%d stage=%d spot=%d rail=%d)",
+				applyCalls, tostring(lastApplyChromeOnly), refreshCalls, buildCalls, stageRenders, spotRenders, railRenders))
+		check(stP2.lastCurrencyRev == curRevNow,
+			"UI-034: OnShow advances lastCurrencyRev via Refresh after chrome-only ApplyTheme")
+
+		Theme.ResetAllCurrencyConfig()
+		Theme.SetSkin(origSkin, false)
+		Theme.SetMode(origMode, false)
+		viewP2:ApplyTheme()
+		viewP2:Refresh(false)
+	end
+
+	-- UI-034c: OnShow price-only update & UI.Invalidate/view:Invalidate/SetRange do NOT wipe raw-copper ledger caches
+	do
+		local modelInv, briefInv = 0, 0
+		local origModelInv = BModel.InvalidateCache
+		local origBriefInv = Brief and Brief.InvalidateCache
+		BModel.InvalidateCache = function(...) modelInv = modelInv + 1; return origModelInv(...) end
+		if Brief and origBriefInv then
+			Brief.InvalidateCache = function(...) briefInv = briefInv + 1; return origBriefInv(...) end
+		end
+
+		-- Hidden price revision bump -> OnShow refreshes with 0 ledger cache wipes
+		local origGetPriceRev = ns.GetPriceDataRevision
+		local fakePriceRev = 100
+		ns.GetPriceDataRevision = function() return fakePriceRev end
+		viewP2:Refresh(false)
+		viewP2:Hide()
+		fakePriceRev = 101
+		modelInv, briefInv = 0, 0
+		viewP2:Show()
+		ns.GetPriceDataRevision = origGetPriceRev
+		check(modelInv == 0 and briefInv == 0 and stP2.lastPriceRev == 101,
+			string.format("UI-034: OnShow price-only update preserves raw-copper ledger caches (modelInv=%d, briefInv=%d)", modelInv, briefInv))
+
+		-- UI.Invalidate() & view:Invalidate() deduplication across 2 active views
+		local viewP2B = BUI.Create(hostP2, { getEconKey = function() return ECON end })
+		viewP2B:Hide()
+		viewP2:Refresh(false)
+		modelInv, briefInv = 0, 0
+		BUI.Invalidate()
+		check(stP2.lastRenderSig == nil and modelInv == 0 and briefInv == 0,
+			string.format("UI-034: BUI.Invalidate() clears renderSig with 0 ledger cache wipes (modelInv=%d, briefInv=%d)", modelInv, briefInv))
+		viewP2:Refresh(false)
+		modelInv, briefInv = 0, 0
+		BUI.Invalidate(true)
+		check(stP2.lastRenderSig == nil and modelInv == 1 and briefInv == 0,
+			string.format("UI-034: BUI.Invalidate(true) deduplicates Model.InvalidateCache to 1 call across multiple views and never wipes Brief (modelInv=%d, briefInv=%d)",
+				modelInv, briefInv))
+		viewP2:Refresh(false)
+		modelInv, briefInv = 0, 0
+		viewP2:Invalidate()
+		check(stP2.lastRenderSig == nil and modelInv == 0 and briefInv == 0,
+			"UI-034: view:Invalidate() clears renderSig with 0 ledger cache wipes")
+		viewP2:Refresh(false)
+		modelInv, briefInv = 0, 0
+		viewP2:SetRange("14d", false)
+		check(stP2.rangeKey == "14d" and modelInv == 0 and briefInv == 0,
+			"UI-034: SetRange preserves 30d raw-copper ledger caches (modelInv=" .. tostring(modelInv) .. ", briefInv=" .. tostring(briefInv) .. ")")
+		viewP2:SetRange("7d", true)
+
+		BModel.InvalidateCache = origModelInv
+		if Brief and origBriefInv then Brief.InvalidateCache = origBriefInv end
+		viewP2:Refresh(false)
+	end
+
+	-- UI-035a: CACHE.ledger.sig keyed strictly on accVer|ahVer|todayKey|econKey
+	do
+		BModel.InvalidateCache()
+		local iterCalls = 0
+		local origIter = Store.IterDays
+		local origGetPriceRev = ns.GetPriceDataRevision
+		local fakePRev = 500
+		ns.GetPriceDataRevision = function() return fakePRev end
+		Store.IterDays = function(...) iterCalls = iterCalls + 1; return origIter(...) end
+
+		-- Bypass Brief.ComputeAHSalesSummary so only BloombergModel's computeLedgerActivity calls Store.IterDays
+		local origBriefSum = Brief and Brief.ComputeAHSalesSummary
+		local origBriefWealth = Brief and Brief.BuildWealthChartSeries
+		if Brief then
+			Brief.ComputeAHSalesSummary = function() return { rangeKey = "7d", dailyBars = {}, hourlyBars = {}, profitBars = {} } end
+			Brief.BuildWealthChartSeries = function() return { mode = "daily", points = {}, latestTotal = 0, change24h = 0 } end
+		end
+
+		BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW, { priceBank = priceBankP2 })
+		check(iterCalls == 1, "UI-035: first BuildSnapshot scans ledger once (iterCalls=" .. tostring(iterCalls) .. ")")
+
+		-- Bump Store.version (wealth snapshot), WL version, price revision, and +3600s same calendar day -> 0 re-scans
+		local savedStoreVer = Store.version
+		Store.version = (Store.version or 1) + 5
+		WL.Add({ kind = "item", itemID = 13452, name = "Elixir of the Mongoose" })
+		fakePRev = 501
+		local sameDayNextHour = BASE_NOW + 3600
+		if Store.DayKey(sameDayNextHour) ~= Store.DayKey(BASE_NOW) then
+			sameDayNextHour = BASE_NOW - 3600
+		end
+		BModel.BuildSnapshot(ECON, "7d", "all", nil, sameDayNextHour, { priceBank = priceBankP2 })
+		check(iterCalls == 1,
+			"UI-035: CACHE.ledger ignores Store.version/wlVer/priceVer/hourBucket (iterCalls=" .. tostring(iterCalls) .. ")")
+
+		-- Bump accountingVersion -> busts CACHE.ledger
+		local savedAccVer = Store.accountingVersion
+		Store.accountingVersion = (Store.accountingVersion or 1) + 1
+		BModel.BuildSnapshot(ECON, "7d", "all", nil, sameDayNextHour, { priceBank = priceBankP2 })
+		check(iterCalls == 2, "UI-035: Store.accountingVersion bump busts CACHE.ledger (iterCalls=" .. tostring(iterCalls) .. ")")
+
+		-- Bump ahSalesVersion -> busts CACHE.ledger
+		local savedAhVer = Store.ahSalesVersion
+		Store.ahSalesVersion = (Store.ahSalesVersion or 1) + 1
+		BModel.BuildSnapshot(ECON, "7d", "all", nil, sameDayNextHour, { priceBank = priceBankP2 })
+		check(iterCalls == 3, "UI-035: Store.ahSalesVersion bump busts CACHE.ledger (iterCalls=" .. tostring(iterCalls) .. ")")
+
+		-- Advance to next calendar day -> busts CACHE.ledger
+		BModel.BuildSnapshot(ECON, "7d", "all", nil, BASE_NOW + DAY_SEC, { priceBank = priceBankP2 })
+		check(iterCalls == 4, "UI-035: next-day rollover busts CACHE.ledger (iterCalls=" .. tostring(iterCalls) .. ")")
+
+		Store.version = savedStoreVer
+		Store.accountingVersion = savedAccVer
+		Store.ahSalesVersion = savedAhVer
+		Store.IterDays = origIter
+		ns.GetPriceDataRevision = origGetPriceRev
+		if Brief then
+			Brief.ComputeAHSalesSummary = origBriefSum
+			Brief.BuildWealthChartSeries = origBriefWealth
+		end
+		WL.Remove("item:13452")
+		BModel.InvalidateCache()
+	end
+
+	-- UI-035b: Decoupled renderSig (width/height/chartStyle/selKey = 0 rebuilds; SelectStock forwards _memo; applyAHCut/subCraftMode/GetDynamicAHCut bust sig)
+	do
+		viewP2:Refresh(true)
+		local sigInit = stP2.lastRenderSig
+		local buildCalls = 0
+		local origBuild = BModel.BuildSnapshot
+		BModel.BuildSnapshot = function(...) buildCalls = buildCalls + 1; return origBuild(...) end
+
+		viewP2:Layout(1280, 720)
+		viewP2:Refresh(false)
+		check(buildCalls == 0 and stP2.lastRenderSig == sigInit,
+			"UI-035: Layout resize keeps lastRenderSig unchanged and causes 0 BuildSnapshot rebuilds")
+
+		viewP2:SetChartStyle("candles")
+		viewP2:Refresh(false)
+		viewP2:SetChartStyle("line")
+		viewP2:Refresh(false)
+		check(buildCalls == 0 and stP2.lastRenderSig == sigInit,
+			"UI-035: SetChartStyle toggle keeps lastRenderSig unchanged and causes 0 BuildSnapshot rebuilds")
+
+		local altKey = nil
+		for _, st in ipairs((stP2.snap and stP2.snap.allStocks) or {}) do
+			if st.key ~= stP2.selectedKey then altKey = st.key; break end
+		end
+		check(altKey ~= nil, "UI-035: found alternate stock for SelectStock memo/sig test")
+		local passedMemo = nil
+		local origPopDual = BModel.PopulateSpotlightDualSeries
+		BModel.PopulateSpotlightDualSeries = function(stock, ek, nowVal, memo)
+			passedMemo = memo
+			return origPopDual(stock, ek, nowVal, memo)
+		end
+		viewP2:SelectStock(altKey, false)
+		BModel.PopulateSpotlightDualSeries = origPopDual
+		viewP2:Refresh(false)
+		check(buildCalls == 0 and stP2.lastRenderSig == sigInit,
+			"UI-035: SelectStock(key, false) keeps lastRenderSig unchanged and causes 0 BuildSnapshot rebuilds")
+		check(type(passedMemo) == "table" and passedMemo == stP2.snap._memo,
+			"UI-035: SelectStock forwards state.snap._memo into PopulateSpotlightDualSeries")
+
+		-- Pricing settings bust renderSig
+		local origApplyCut = _G.MerchantMasterDB.applyAHCut
+		local origSubMode = _G.MerchantMasterDB.subCraftMode
+		local origDynCut = ns.GetDynamicAHCut
+
+		_G.MerchantMasterDB.applyAHCut = false
+		viewP2:Refresh(false)
+		check(buildCalls == 1 and stP2.lastRenderSig ~= sigInit,
+			"UI-035: toggling MerchantMasterDB.applyAHCut busts renderSig and rebuilds")
+		local sigAfterCut = stP2.lastRenderSig
+
+		_G.MerchantMasterDB.subCraftMode = "buy_only"
+		viewP2:Refresh(false)
+		check(buildCalls == 2 and stP2.lastRenderSig ~= sigAfterCut,
+			"UI-035: changing MerchantMasterDB.subCraftMode busts renderSig and rebuilds")
+		local sigAfterSub = stP2.lastRenderSig
+
+		ns.GetDynamicAHCut = function() return 0.15 end
+		viewP2:Refresh(false)
+		check(buildCalls == 3 and stP2.lastRenderSig ~= sigAfterSub,
+			"UI-035: changing ns.GetDynamicAHCut() busts renderSig and rebuilds")
+
+		_G.MerchantMasterDB.applyAHCut = origApplyCut
+		_G.MerchantMasterDB.subCraftMode = origSubMode
+		ns.GetDynamicAHCut = origDynCut
+		BModel.BuildSnapshot = origBuild
+	end
+
+	-- UI-035c: H.buildItemSeries memoizes memo.series[id .. "|" .. rangeKey] across stock + craft spread + PopulateSpotlightDualSeries
+	do
+		local readSnap4304, readDaily4304 = 0, 0
+		local targetSnap4304 = _G.MerchantMasterDB.ahSnapshots[ECON][4304]
+		local targetDaily4304 = _G.MerchantMasterDB.ahDaily[ECON][4304]
+		local origReadSnap = MS.ReadSnapshots
+		local origReadDaily = MS.ReadDaily
+		MS.ReadSnapshots = function(raw, ...)
+			if raw == targetSnap4304 then
+				local tb = debug and debug.traceback and debug.traceback("", 2) or ""
+				if not tb:find("Pricing.lua", 1, true) then
+					readSnap4304 = readSnap4304 + 1
+				end
+			end
+			return origReadSnap(raw, ...)
+		end
+		MS.ReadDaily = function(raw, ...)
+			if raw == targetDaily4304 then readDaily4304 = readDaily4304 + 1 end
+			return origReadDaily(raw, ...)
+		end
+		BModel.InvalidateCache()
+		local snapMemo = BModel.BuildSnapshot(ECON, "7d", "all", "item:13512", BASE_NOW, { priceBank = priceBankP2 })
+		local st4304 = snapMemo.stocksByKey["item:4304"]
+		check(st4304 ~= nil, "UI-035: item:4304 present in snapMemo.stocksByKey")
+		check(type(snapMemo._memo) == "table" and type(snapMemo._memo.series) == "table"
+			and snapMemo._memo.series["4304|7d"] ~= nil
+			and snapMemo._memo.series["4304|7d"].points == st4304.points,
+			"UI-035: BuildSnapshot populates memo.series['4304|7d'] matching st4304.points")
+		check(readSnap4304 == 1,
+			"UI-035: buildCraftSpreadPoints reuses memo.series['4304|7d'] without re-running buildItemSeries (ReadSnapshots calls="
+			.. tostring(readSnap4304) .. ")")
+		BModel.PopulateSpotlightDualSeries(st4304, ECON, BASE_NOW, snapMemo._memo)
+		check(snapMemo._memo.series["4304|30d"] ~= nil and snapMemo._memo.series["4304|24h"] ~= nil,
+			"UI-035: PopulateSpotlightDualSeries populates memo.series['4304|30d'] and ['4304|24h']")
+		local snapBeforeDup, dailyBeforeDup = readSnap4304, readDaily4304
+		local dup4304 = {
+			key = "item:4304_dup", kind = "item", itemID = 4304,
+			ahPrice = st4304.ahPrice, primaryPrice = st4304.primaryPrice, vol = st4304.vol,
+		}
+		BModel.PopulateSpotlightDualSeries(dup4304, ECON, BASE_NOW, snapMemo._memo)
+		MS.ReadSnapshots = origReadSnap
+		MS.ReadDaily = origReadDaily
+		check(readSnap4304 == snapBeforeDup and readDaily4304 == dailyBeforeDup
+			and dup4304.points30d == st4304.points30d and dup4304.points24h == st4304.points24h,
+			"UI-035: second PopulateSpotlightDualSeries sharing snap._memo hits memo.series with 0 ReadSnapshots/ReadDaily calls")
+	end
+
+	-- UI-035d: Empty-char db.ahPrices fallback O(N) top-6 bounded insertion scan matches exact (qty desc, price desc, id asc)
+	do
+		local origWLGet = WL and WL.GetEntries
+		local origDashIns = ns.app and ns.app.lastDashInsights
+		local testEcon = "TestTop6Scan-Horde"
+		local origPool = _G.MerchantMasterDB.ahPrices[testEcon]
+		if WL then WL.GetEntries = function() return {} end end
+		if ns.app then ns.app.lastDashInsights = nil end
+		local bigPool = {}
+		for i = 1, 500 do
+			bigPool[800000 + i] = { price = 1000 + (i % 50) * 10, qty = (i % 15) + 1 }
+		end
+		-- Giant absent entry must be skipped
+		bigPool[999000] = { price = 9999999, qty = 999999, absent = true }
+		-- Exact top-6 with tie-breakers:
+		-- #1: qty=500, price=100, id=900005
+		-- #2: qty=300, price=900, id=900002
+		-- #3: qty=300, price=900, id=900004 (same qty/price, higher id)
+		-- #4: qty=300, price=500, id=900001
+		-- #5: qty=200, price=800, id=900003
+		-- #6: qty=100, price=700, id=900006
+		-- #7 (excluded): qty=100, price=700, id=900007
+		bigPool[900005] = { price = 100, qty = 500 }
+		bigPool[900004] = { price = 900, qty = 300 }
+		bigPool[900002] = { price = 900, qty = 300 }
+		bigPool[900001] = { price = 500, qty = 300 }
+		bigPool[900003] = { price = 800, qty = 200 }
+		bigPool[900006] = { price = 700, qty = 100 }
+		bigPool[900007] = { price = 700, qty = 100 }
+		_G.MerchantMasterDB.ahPrices[testEcon] = bigPool
+		BModel.InvalidateCache()
+		local snapTop6 = BModel.BuildSnapshot(testEcon, "7d", "all", nil, BASE_NOW)
+		local gotIDs = {}
+		for _, st in ipairs((snapTop6 and snapTop6.allStocks) or {}) do
+			gotIDs[st.itemID] = true
+		end
+		check(#(snapTop6 and snapTop6.allStocks or {}) == 6,
+			"UI-035: O(N) top-6 scan returns exactly 6 fallback stocks (got " .. tostring(#(snapTop6 and snapTop6.allStocks or {})) .. ")")
+		for _, wantId in ipairs({ 900005, 900002, 900004, 900001, 900003, 900006 }) do
+			check(gotIDs[wantId] == true, "UI-035: O(N) top-6 scan includes expected item " .. tostring(wantId))
+		end
+		check(gotIDs[999000] == nil and gotIDs[900007] == nil,
+			"UI-035: O(N) top-6 scan excludes absent=true and 7th tie-broken item")
+
+		_G.MerchantMasterDB.ahPrices[testEcon] = origPool
+		if WL and origWLGet then WL.GetEntries = origWLGet end
+		if ns.app then ns.app.lastDashInsights = origDashIns end
+		BModel.InvalidateCache()
+	end
+
+	-- UI-036 (Bloomberg half): boolean _mmGradSig, cached H.getChartTheme + hoisted Profit bar gradients, zero-alloc pooled curve subdivision
+	do
+		local BH = BUI._H
+		-- 1) applyVerticalGradient stores boolean true in _mmGradSig (0 string.format allocs)
+		local gradTex = {
+			SetColorTexture = function() end,
+			SetVertexColor = function() end,
+			SetGradient = function() end,
+		}
+		BH.applyVerticalGradient(gradTex, { 0.1, 0.2, 0.3, 0.4 }, { 0.5, 0.6, 0.7, 0.8 })
+		check(gradTex._mmGradSig == true, "UI-036: applyVerticalGradient sets _mmGradSig == true (not formatted string)")
+
+		-- 2) getChartTheme caches by (skinKey, pal.mode) and exposes hoisted Profit bar gradient tables
+		if Theme and Theme.SetSkin and Theme.SetMode then
+			local prevSk = Theme.GetSkin and Theme.GetSkin() or "standard"
+			local prevMd = Theme.GetMode and Theme.GetMode() or "dark"
+			Theme.SetSkin("standard", false)
+			Theme.SetMode("dark", false)
+			local palD = BH.getPalette()
+			local ctD1 = BH.getChartTheme(palD)
+			local ctD2 = BH.getChartTheme(palD)
+			check(ctD1 == ctD2, "UI-036: getChartTheme returns cached table reference on repeat dark calls")
+			check(type(ctD1.profitPosBot) == "table" and type(ctD1.profitPosTop) == "table"
+				and type(ctD1.profitNegBot) == "table" and type(ctD1.profitNegTop) == "table",
+				"UI-036: getChartTheme exposes hoisted Profit bar gradient tables")
+			Theme.SetMode("light", false)
+			local palL = BH.getPalette()
+			local ctL1 = BH.getChartTheme(palL)
+			check(ctL1 ~= ctD1 and ctL1.isLight == true, "UI-036: getChartTheme returns distinct table for light mode")
+			Theme.SetMode("dark", false)
+			local ctD3 = BH.getChartTheme(BH.getPalette())
+			check(ctD3 == ctD1, "UI-036: getChartTheme reuses cached dark table when switching light -> dark")
+			Theme.SetSkin(prevSk, false)
+			Theme.SetMode(prevMd, false)
+		end
+
+		-- 3) H.subdivideMonotoneCubic: standalone pooled zero-alloc + clamping + GoblinFinanceCharts delegation
+		local samplePts = {}
+		for i = 1, 20 do
+			samplePts[i] = { x = i * 10, y = 20 + ((i % 4) * 18) }
+		end
+		local origGFC = ns.GoblinFinanceCharts
+		ns.GoblinFinanceCharts = nil
+		local subA = BH.subdivideMonotoneCubic(samplePts, 3, 10, 90)
+		local subB = BH.subdivideMonotoneCubic(samplePts, 3, 10, 90)
+		check(subA == subB and #subA == 1 + 19 * 3,
+			"UI-036: standalone subdivideMonotoneCubic reuses pooled output buffer (len=" .. tostring(#subA) .. ")")
+		collectgarbage("collect")
+		local kb0 = collectgarbage("count")
+		for _ = 1, 200 do
+			BH.subdivideMonotoneCubic(samplePts, 3, 10, 90)
+		end
+		local kbDelta = collectgarbage("count") - kb0
+		check(kbDelta < 2.0,
+			string.format("UI-036: 200x standalone subdivideMonotoneCubic stays zero-alloc (delta=%.3f KB)", kbDelta))
+		-- Clamping check on n <= 2 and dx <= 1e-6
+		local subTwo = BH.subdivideMonotoneCubic({ { x = 0, y = -5 }, { x = 10, y = 120 } }, 3, 10, 50)
+		check(#subTwo == 2 and subTwo[1].y == 10 and subTwo[2].y == 50,
+			"UI-036: standalone subdivideMonotoneCubic clamps n<=2 points to [minY, maxY]")
+
+		-- Delegation check when ns.GoblinFinanceCharts.SmoothCurvePoints is present
+		local gfcCalls, gotBuf, gotPool = 0, nil, nil
+		ns.GoblinFinanceCharts = {
+			SmoothCurvePoints = function(pts, steps, loY, hiY, outBuf, outPool)
+				gfcCalls = gfcCalls + 1
+				gotBuf = outBuf
+				gotPool = outPool
+				return outBuf
+			end,
+		}
+		local subDel = BH.subdivideMonotoneCubic(samplePts, 3, 10, 90)
+		ns.GoblinFinanceCharts = origGFC
+		check(gfcCalls == 1 and gotBuf == BH._mcOut and gotPool == BH._mcOutPool and subDel == BH._mcOut,
+			"UI-036: subdivideMonotoneCubic delegates to GoblinFinanceCharts.SmoothCurvePoints with Bloomberg pooled buffers")
+	end
+
+	restoreMarketHooks()
+	viewP2:Hide()
+	hostP2:Hide()
+end
+
 print("PASS dashboard_bloomberg: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

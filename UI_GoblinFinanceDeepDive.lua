@@ -1630,12 +1630,14 @@ function H.buildRightOrderBookCard(view, rp)
         edge:SetPoint("TOPRIGHT", r, "TOPRIGHT", 0, -2)
         edge:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", 0, 2)
         H.setSolid(edge, C.COL.obAskEdge)
-        local pxFs  = H.mkFs(r, 9.3, "semibold", "LEFT",  C.COL.bearPx)
-        local qtyFs = H.mkFs(r, 9.3, "regular",  "RIGHT", C.COL.textName)
-        local cumFs = H.mkFs(r, 9.2, "regular",  "RIGHT", C.COL.textName)
-        local notFs = H.mkFs(r, 9.1, "semibold", "RIGHT", C.COL.textPrimary)
+        local pxFs  = H.mkFs(r, 9.5, "semibold", "LEFT",  C.COL.bearPx)
+        local qtyFs = H.mkFs(r, 9.5, "regular",  "RIGHT", C.COL.textName)
+        local cumFs = H.mkFs(r, 9.0, "regular",  "RIGHT", C.COL.textName)
+        local notFs = H.mkFs(r, 9.0, "semibold", "RIGHT", C.COL.textPrimary)
         r._cumBar = cumBar; r._qtyBar = qtyBar; r._edge = edge
         r._px = pxFs; r._qty = qtyFs; r._cum = cumFs; r._not = notFs
+        r._lastFont = 9.5
+        r._lastWall = false
         r:Hide()
         view._obAskRows[i] = r
     end
@@ -3720,7 +3722,7 @@ function H.renderOrderBookCard(view, snap)
     local showTruncFoot = isPartial and nAsks > 0
     local effMaxVis = (showTruncFoot and nAsks >= maxVis and maxVis > 1) and (maxVis - 1) or maxVis
     local shownRows = 0
-    local rowFont = rowH <= 14 and 8.6 or 9.3
+    local rowFont = rowH <= 14 and 8.5 or 9.5
     local runCumNot = 0
     for i = 1, 10 do
         local r = view._obAskRows[i]
@@ -3772,10 +3774,18 @@ function H.renderOrderBookCard(view, snap)
             r._qtyBar:SetSize(qtyW, max(4, rowH - 4))
 
             local isWall = qty >= maxQty * 0.60
-            H.applyFont(r._px,  rowFont, "semibold")
-            H.applyFont(r._qty, rowFont, isWall and "semibold" or "regular")
-            H.applyFont(r._cum, rowFont - 0.1, "regular")
-            H.applyFont(r._not, rowFont - 0.2, "semibold")
+            if r._lastFont ~= rowFont then
+                local subFont = rowFont - 0.5
+                H.applyFont(r._px,  rowFont, "semibold")
+                H.applyFont(r._qty, rowFont, isWall and "semibold" or "regular")
+                H.applyFont(r._cum, subFont, "regular")
+                H.applyFont(r._not, subFont, "semibold")
+                r._lastFont = rowFont
+                r._lastWall = isWall
+            elseif r._lastWall ~= isWall then
+                H.applyFont(r._qty, rowFont, isWall and "semibold" or "regular")
+                r._lastWall = isWall
+            end
             H.setTextCol(r._qty, isWall and C.COL.textWhite or C.COL.textName)
             H.setTextCol(r._not, cNot)
 
@@ -3962,11 +3972,13 @@ function V:IsShown()
     return self.frame and self.frame.IsShown and self.frame:IsShown() or false
 end
 
-function V:Layout(w, h)
+function V:Layout(w, h, skipRender)
     local fw = max(680, floor(tonumber(w) or (self.frame:GetWidth() or 1440)))
     local fh = max(460, floor(tonumber(h) or (self.frame:GetHeight() or 860)))
+    local changed = (not self._laidOut) or self._w ~= fw or self._h ~= fh
     self._w = fw
     self._h = fh
+    self._inLayout = true
     self.frame:SetSize(fw, fh)
 
     local wideShort = (fw >= 1120 and (fh < 680 or (fw / fh) >= 1.78))
@@ -3993,8 +4005,14 @@ function V:Layout(w, h)
         H.layoutRightPanel(self, centerW, bodyY, rightW, bodyH, false)
     end
 
-    if self._snap or self:IsShown() then
-        self:Render()
+    self._laidOut = true
+    self._inLayout = false
+    if (not skipRender) and changed and self._snap then
+        if self:IsShown() then
+            self:Render()
+        else
+            self._dirty = true
+        end
     end
 end
 
@@ -4038,8 +4056,7 @@ function V:Render()
         local w = self.frame:GetWidth()
         local h = self.frame:GetHeight()
         if w and w >= 200 and h and h >= 200 then
-            self:Layout(w, h)
-            return
+            self:Layout(w, h, true)
         end
     end
     local snap = H.ensureSnapshot(self)
@@ -4085,6 +4102,8 @@ function M.Create(parent, opts)
         _hoverIdx = nil,
         _signalsOpen = false,
         _dirty = true,
+        _laidOut = false,
+        _inLayout = false,
         _renderedOnce = false,
         _snap = nil,
         _w = 0,
@@ -4155,7 +4174,7 @@ function M.Create(parent, opts)
     local pw = (parent and parent.GetWidth and tonumber(parent:GetWidth())) or 0
     local ph = (parent and parent.GetHeight and tonumber(parent:GetHeight())) or 0
     if pw >= 680 and ph >= 460 then
-        view:Layout(pw, ph)
+        view:Layout(pw, ph, true)
     end
     return view
 end

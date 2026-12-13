@@ -364,6 +364,10 @@ function Window.CopyColumns(columns)
     return result
 end
 
+local layoutScratchPref = {}
+local layoutScratchBase = {}
+local layoutScratchNeeds = {}
+
 function Window.LayoutTable(tbl, width, headerY, deferScrollRefresh)
     local columns = tbl.columns
     if not columns or not tbl.headerBar then return end
@@ -371,85 +375,125 @@ function Window.LayoutTable(tbl, width, headerY, deferScrollRefresh)
         local sbW = tbl.scrollBox:GetWidth()
         if type(sbW) == 'number' and sbW > 0 then width = math.min(width, sbW) end
     end
-    if not tbl.baseWidths then
-        tbl.baseWidths = {}
-        for i, col in ipairs(columns) do tbl.baseWidths[i] = col.width end
-    end
     local nCols = #columns
+    local firstCol = columns[1]
+    if not tbl.baseWidths
+        or #tbl.baseWidths ~= nCols
+        or (tbl.baseWidths == tbl._lastBaseWidths and tbl._lastFirstCol ~= nil and tbl._lastFirstCol ~= firstCol) then
+        local bw = tbl.baseWidths or {}
+        for i = 1, nCols do
+            local col = columns[i]
+            bw[i] = col and col.width or 0
+        end
+        for i = nCols + 1, #bw do bw[i] = nil end
+        tbl.baseWidths = bw
+    end
     local getCurW = ns.Theme and ns.Theme.GetCurrencyColumnWidth
     local hasCurW = type(getCurW) == 'function'
     local tblSec = tbl.currencySection
-    local sigParts = {}
-    local prefWidths = {}
+    local hy = headerY or 0
+    local prop = tbl.proportional and true or false
+    local cardMode = tbl.cardMode and true or false
+    local baseWidths = tbl.baseWidths
+    local growWeights = tbl.growWeights
+    local colCache = tbl._lastColCache
+    local sameCols = (colCache ~= nil and tbl._lastNCols == nCols)
     for i = 1, nCols do
         local col = columns[i]
-        local bw = tbl.baseWidths[i] or (col and col.width) or 0
+        local bw = baseWidths[i] or (col and col.width) or 0
         local mw = (col and col.minWidth) or bw
-        local gw = (tbl.growWeights and tbl.growWeights[i]) or (col and col.grow) or bw
+        local gw = (growWeights and growWeights[i]) or (col and col.grow) or bw
         local pw = (col and col.prefWidth) or 0
         if col and col.money and hasCurW then
             local cw = getCurW(col.currencySection or tblSec, col.moneySigned)
             if cw > pw then pw = cw end
         end
-        prefWidths[i] = pw
-        local key = (col and col.key) or i
-        sigParts[i] = tostring(key) .. ':' .. tostring(bw) .. ':' .. tostring(mw) .. ':' .. tostring(gw) .. ':' .. tostring(pw)
-    end
-    local colSig = tostring(nCols) .. '|' .. table.concat(sigParts, ',')
-    local firstCol = columns[1]
-    local hy = headerY or 0
-    local prop = tbl.proportional and true or false
-    if not tbl._layoutDirty and tbl._lastLayoutW == width and tbl._lastLayoutHY == hy
-        and tbl._lastColSig == colSig and tbl._lastFirstCol == firstCol and tbl._lastProp == prop and tbl.layoutRow then
-        if tbl.scrollBox then
-            if not deferScrollRefresh and tbl.scrollBox.FullUpdate then
-                tbl.scrollBox:FullUpdate(ScrollBoxConstants and ScrollBoxConstants.UpdateImmediately)
+        layoutScratchPref[i] = pw
+        if sameCols then
+            local off = (i - 1) * 5
+            local key = (col and col.key) or i
+            if colCache[off + 1] ~= key
+                or colCache[off + 2] ~= bw
+                or colCache[off + 3] ~= mw
+                or colCache[off + 4] ~= gw
+                or colCache[off + 5] ~= pw then
+                sameCols = false
             end
+        end
+    end
+    if not tbl._layoutDirty and sameCols
+        and tbl._lastLayoutW == width
+        and tbl._lastLayoutHY == hy
+        and tbl._lastFirstCol == firstCol
+        and tbl._lastProp == prop
+        and tbl._lastCardMode == cardMode
+        and tbl.layoutRow then
+        if tbl.scrollBox then
             tbl.scrollBox:ForEachFrame(tbl.layoutRow)
-        else
-            for _, r in ipairs(tbl.pool or {}) do if r:IsShown() then tbl.layoutRow(r) end end
+        elseif tbl.pool then
+            for _, r in ipairs(tbl.pool) do if r:IsShown() then tbl.layoutRow(r) end end
         end
         return
     end
     tbl._layoutDirty = nil
-    tbl._lastLayoutW, tbl._lastLayoutHY, tbl._lastColSig, tbl._lastFirstCol, tbl._lastProp = width, hy, colSig, firstCol, prop
+    tbl._lastLayoutW = width
+    tbl._lastLayoutHY = hy
+    tbl._lastFirstCol = firstCol
+    tbl._lastBaseWidths = baseWidths
+    tbl._lastProp = prop
+    tbl._lastCardMode = cardMode
+    tbl._lastNCols = nCols
+    if not colCache then
+        colCache = {}
+        tbl._lastColCache = colCache
+    end
     local budget, weight, needTotal = 4, 0, 0
-    local baseWidthsCalc, needs = {}, {}
     for i = 1, nCols do
         local col = columns[i]
-        local w = tbl.baseWidths[i] or (col and col.width) or 0
-        local baseW = prop and ((col and col.minWidth) or w) or w
-        baseWidthsCalc[i] = baseW
-        local need = math.max(0, (prefWidths[i] or 0) - baseW)
-        needs[i] = need
+        local bw = baseWidths[i] or (col and col.width) or 0
+        local mw = (col and col.minWidth) or bw
+        local gw = (growWeights and growWeights[i]) or (col and col.grow) or bw
+        local pw = layoutScratchPref[i] or 0
+        local key = (col and col.key) or i
+        local off = (i - 1) * 5
+        colCache[off + 1] = key
+        colCache[off + 2] = bw
+        colCache[off + 3] = mw
+        colCache[off + 4] = gw
+        colCache[off + 5] = pw
+        local baseW = prop and mw or bw
+        layoutScratchBase[i] = baseW
+        local need = math.max(0, pw - baseW)
+        layoutScratchNeeds[i] = need
         needTotal = needTotal + need
         budget = budget + baseW + 5
-        local g = (tbl.growWeights and tbl.growWeights[i]) or (col and col.grow) or w
-        weight = weight + g
+        weight = weight + gw
     end
+    for i = nCols * 5 + 1, #colCache do colCache[i] = nil end
     local extra = math.max(0, width - budget)
     local pass1Pool = (needTotal > 0 and extra > 0) and math.min(extra, needTotal) or 0
     local remExtra = extra - pass1Pool
     local x, used1, cumNeed, used2, cumGrow = 4, 0, 0, 0, 0
-    local hdrList = tbl.headerBtns or tbl.hdrBtns or {}
-    for i, col in ipairs(columns) do
-        cumNeed = cumNeed + (needs[i] or 0)
+    local hdrList = tbl.headerBtns or tbl.hdrBtns
+    for i = 1, nCols do
+        local col = columns[i]
+        cumNeed = cumNeed + (layoutScratchNeeds[i] or 0)
         local share1 = needTotal > 0 and math.floor(pass1Pool * cumNeed / needTotal) or 0
         local add1 = share1 - used1
         used1 = share1
         if prop then
-            local g = (tbl.growWeights and tbl.growWeights[i]) or col.grow or tbl.baseWidths[i]
+            local g = (growWeights and growWeights[i]) or col.grow or baseWidths[i]
             cumGrow = cumGrow + g
             local share2 = weight > 0 and math.floor(remExtra * cumGrow / weight) or 0
-            col.width = baseWidthsCalc[i] + add1 + share2 - used2
+            col.width = layoutScratchBase[i] + add1 + share2 - used2
             used2 = share2
         else
-            col.width = baseWidthsCalc[i] + add1 + (i == 1 and remExtra or 0)
+            col.width = layoutScratchBase[i] + add1 + (i == 1 and remExtra or 0)
         end
         tbl.colX[i] = x
-        local header = hdrList[i]
+        local header = hdrList and hdrList[i]
         if header then
-            header:ClearAllPoints(); header:SetPoint('LEFT', tbl.headerBar, 'LEFT', x + (tbl.professor and 4 or 0), headerY or 0)
+            header:ClearAllPoints(); header:SetPoint('LEFT', tbl.headerBar, 'LEFT', x + (tbl.professor and 4 or 0), hy)
             header:SetWidth(col.width)
         end
         x = x + col.width + 5
@@ -478,8 +522,8 @@ function Window.LayoutTable(tbl, width, headerY, deferScrollRefresh)
             tbl.scrollBox:FullUpdate(ScrollBoxConstants and ScrollBoxConstants.UpdateImmediately)
         end
         tbl.scrollBox:ForEachFrame(row)
-    else
-        for _, r in ipairs(tbl.pool or {}) do if r:IsShown() then row(r) end end
+    elseif tbl.pool then
+        for _, r in ipairs(tbl.pool) do if r:IsShown() then row(r) end end
     end
 end
 
@@ -1107,10 +1151,11 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
     if popover.SetIgnoreParentAlpha then popover:SetIgnoreParentAlpha(true) end
     if popover.SetAlpha then popover:SetAlpha(1) end
     popover:Hide()
+    popover._mmOwnedFrame = true
     ctrl.popover = popover
 
     if T and type(T.NineApple) == 'function' then
-        popover.surface = T.NineApple(popover, 'glass_r12', 'cardBg', 'borderStrong', { cornerSize = 10 })
+        popover.surface = T.NineApple(popover, 'glass_r12', 'cardBg', 'borderStrong', { cornerSize = 10, noRegister = true })
     else
         local bg = popover:CreateTexture(nil, 'BACKGROUND')
         bg:SetAllPoints(popover)
@@ -1272,7 +1317,7 @@ function Window.CreateOpacityControl(panel, anchorBtn, opts)
         if btn.SetPushedTextOffset then btn:SetPushedTextOffset(0, 0) end
         btn.pct = presetPct
         if T and type(T.NineApple) == 'function' then
-            btn.surface = T.NineApple(btn, 'glass_r8', 'pillTrack', 'borderStrong', { cornerSize = 6, noSpecular = true })
+            btn.surface = T.NineApple(btn, 'glass_r8', 'pillTrack', 'borderStrong', { cornerSize = 6, noSpecular = true, noRegister = true })
         else
             local pbg = btn:CreateTexture(nil, 'BACKGROUND')
             pbg:SetAllPoints(btn)

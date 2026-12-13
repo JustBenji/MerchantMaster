@@ -169,6 +169,7 @@ local notReadySince = nil
 local fallbackSettings = nil
 local uiListener = nil
 local eventFrame = nil
+local syncSniperEvents = nil
 local checkSeq = 0
 local scanSeq = 0
 local unresolvedVendorByID = {}
@@ -182,6 +183,8 @@ local cacheTrack = {
 	unresVendorCount = 0,
 	unresSeq = 0,
 	lastIngestEcon = nil,
+	ahEventsRegistered = false,
+	itemInfoRegistered = false,
 }
 
 -------------------------------------------------------------------------------
@@ -306,13 +309,41 @@ local function activeEconomy(econOverride)
 	return "Forever-EU"
 end
 
+local function beginSniperEval()
+	if type(ns.BeginEval) ~= "function" or type(ns.EndEval) ~= "function" then
+		return false
+	end
+	local app = safeTable(ns.app)
+	local bank = nil
+	if app then
+		if type(app.getUIPriceBank) == "function" then
+			local ok, b = pcall(app.getUIPriceBank)
+			if ok and type(b) == "table" then bank = b end
+		elseif type(app.uiPriceBank) == "table" then
+			bank = app.uiPriceBank
+		end
+	end
+	ns.BeginEval(bank)
+	return true
+end
+
+local function endSniperEval(active)
+	if active and type(ns.EndEval) == "function" then
+		ns.EndEval()
+	end
+end
+
 local function isAHOpen()
-	if SE.atAH then return true end
+	if SE.atAH then
+		if not cacheTrack.ahEventsRegistered and syncSniperEvents then syncSniperEvents() end
+		return true
+	end
 	local f = _G.AuctionHouseFrame or _G.AuctionFrame
 	if safeTable(f) and type(f.IsShown) == "function" then
 		local ok, shown = pcall(f.IsShown, f)
 		if ok and safeBool(shown) == true then
 			SE.atAH = true
+			if not cacheTrack.ahEventsRegistered and syncSniperEvents then syncSniperEvents() end
 			return true
 		end
 	end
@@ -1144,16 +1175,22 @@ end
 local function hasSufficientLocalHistory(econ)
 	local db = safeTable(_G.MerchantMasterDB)
 	if not db or type(econ) ~= "string" or econ == "" then return false end
+	local seenIDs = nil
 	local histRoot = safeTable(db.ahHistory)
 	local histEcon = histRoot and safeTable(histRoot[econ])
 	if histEcon then
+		seenIDs = {}
 		for idKey in pairs(histEcon) do
 			local id = safeNumber(idKey)
 			if id and id > 0 then
-				local excludeTs = resolveCurrentScanExcludeTs(id, econ, nil)
-				local prices = collectPriorLiveHistoryPrices(id, econ, excludeTs)
-				if prices and #prices >= 2 then
-					return true
+				id = math.floor(id)
+				if not seenIDs[id] then
+					seenIDs[id] = true
+					local excludeTs = resolveCurrentScanExcludeTs(id, econ, nil)
+					local prices = collectPriorLiveHistoryPrices(id, econ, excludeTs)
+					if prices and #prices >= 2 then
+						return true
+					end
 				end
 			end
 		end
@@ -1164,10 +1201,14 @@ local function hasSufficientLocalHistory(econ)
 		for idKey in pairs(dailyEcon) do
 			local id = safeNumber(idKey)
 			if id and id > 0 then
-				local excludeTs = resolveCurrentScanExcludeTs(id, econ, nil)
-				local prices = collectPriorLiveHistoryPrices(id, econ, excludeTs)
-				if prices and #prices >= 2 then
-					return true
+				id = math.floor(id)
+				if not (seenIDs and seenIDs[id]) then
+					if seenIDs then seenIDs[id] = true end
+					local excludeTs = resolveCurrentScanExcludeTs(id, econ, nil)
+					local prices = collectPriorLiveHistoryPrices(id, econ, excludeTs)
+					if prices and #prices >= 2 then
+						return true
+					end
 				end
 			end
 		end
@@ -1245,7 +1286,7 @@ function SE.GetReferencePrice(itemID, econOverride, opts)
 	end
 
 	if type(ns.GetConservativeSaleUnitPrice) == "function" then
-		local ok, capped, wasCapped, capSrc = pcall(ns.GetConservativeSaleUnitPrice, id, rawAnchor)
+		local ok, capped, wasCapped, capSrc = pcall(ns.GetConservativeSaleUnitPrice, id, rawAnchor, econ)
 		local cn = ok and safeNumber(capped) or nil
 		if cn and cn > 0 then
 			if safeBool(wasCapped) == true then
@@ -1369,6 +1410,8 @@ function SE.BuildGapShortlist(opts)
 		return {}
 	end
 
+	local evalActive = beginSniperEval()
+
 	-- Exact mathematical Stage 1 ceiling: cannot satisfy minGapPct or minRoiPct above this % of refPrice
 	local gapCeilPct = math.floor(100 / (1 + math.max(0, minGapPct or 0) / 100))
 	local roiCeilPct = math.floor(100 * (1 - ahCutRate) / (1 + math.max(0, minRoiPct or 0) / 100))
@@ -1382,10 +1425,11 @@ function SE.BuildGapShortlist(opts)
 	end
 
 	local merged = {}
+	local snapItems = nil
 
 	-- 1. Seed from hydrated snapshot items (skipped when browseOnly=true after a full live sweep)
 	if not browseOnly then
-		local snapItems = hydrateSnapshotItems(econ)
+		snapItems = hydrateSnapshotItems(econ)
 		if snapItems then
 			for idKey, rec in pairs(snapItems) do
 				local id = safeNumber(idKey)
@@ -1479,8 +1523,9 @@ function SE.BuildGapShortlist(opts)
 	local demandDataCount = 0
 	local refChecked = 0
 	local refFound = 0
-	local hasSnapshots = (type(ns.HasSnapshots) == "function" and ns.HasSnapshots(econ) == true)
-		or (hydrateSnapshotItems(econ) ~= nil)
+	local hasSnapshots = (snapItems ~= nil)
+		or (type(ns.HasSnapshots) == "function" and ns.HasSnapshots(econ) == true)
+		or (browseOnly and hydrateSnapshotItems(econ) ~= nil)
 	local refOpts = (opts.currentScanAt or opts.excludeTimestamp)
 		and { currentScanAt = opts.currentScanAt, excludeTimestamp = opts.excludeTimestamp }
 		or nil
@@ -1680,6 +1725,7 @@ function SE.BuildGapShortlist(opts)
 			shortlist.scannedCandidates = totalCandidates
 			shortlist.refFound = refFound
 			shortlist.demandDataCount = demandDataCount
+			endSniperEval(evalActive)
 			return shortlist, reusedDeals, {
 				rows = shortlist.rows,
 				reason = "insufficient_live_history",
@@ -1690,6 +1736,7 @@ function SE.BuildGapShortlist(opts)
 		end
 	end
 
+	endSniperEval(evalActive)
 	return shortlist, reusedDeals
 end
 
@@ -2514,6 +2561,7 @@ function SE.ScanSnapshotForGapDeals(econOverride, opts)
 		clearStaleGapDeals()
 	end
 
+	local evalActive = beginSniperEval()
 	local shortlist = SE.BuildGapShortlist({
 		econ = econ,
 		gapScope = opts.gapScope or opts.scope,
@@ -2538,7 +2586,7 @@ function SE.ScanSnapshotForGapDeals(econOverride, opts)
 	local found = 0
 	for i = 1, #shortlist do
 		local entry = shortlist[i]
-		local ok, depth = pcall(pricing.GetItemSnapshotDepth, entry.itemID, econ)
+		local ok, depth = pcall(pricing.GetItemSnapshotDepth, entry.itemID, econ, true)
 		local dt = ok and safeTable(depth) or nil
 		if dt and #dt >= 2 then
 			local evalOpts = {}
@@ -2588,6 +2636,7 @@ function SE.ScanSnapshotForGapDeals(econOverride, opts)
 	if found > 0 then
 		sortGapDeals()
 	end
+	endSniperEval(evalActive)
 	setStatusText(string.format("Snapshot gap scan: %d deals from %d candidates.", found, #shortlist))
 	notify("gap_deals", SE.gapDeals)
 	return SE.gapDeals
@@ -2756,6 +2805,9 @@ local function queueUnresolvedVendor(cacheKey, itemID, entry)
 		if cacheTrack.unresVendorCount > cap then
 			cacheTrack.unresVendorCount = trimUnresolvedMap(SE.unresolvedVendor, unresolvedVendorByID, cap)
 		end
+		if not cacheTrack.itemInfoRegistered and syncSniperEvents then
+			syncSniperEvents()
+		end
 	end
 end
 
@@ -2765,6 +2817,9 @@ local function queueUnresolvedDE(cacheKey, itemID, entry)
 		local cap = SE.MAX_UNRESOLVED or 1000
 		if unresolvedDECount > cap then
 			unresolvedDECount = trimUnresolvedMap(SE.unresolvedDE, unresolvedDEByID, cap)
+		end
+		if not cacheTrack.itemInfoRegistered and syncSniperEvents then
+			syncSniperEvents()
 		end
 	end
 end
@@ -2867,6 +2922,7 @@ local function clearStaleModeDeals(modeKey)
 		deDealsDirty = false
 		resetDEScanStats(nil, false)
 		SE.deScanStats.profitable = #SE.deDeals
+		if syncSniperEvents then syncSniperEvents() end
 		notify("de_deals", SE.deDeals)
 	else
 		SE.vendorDeals = kept
@@ -2875,6 +2931,7 @@ local function clearStaleModeDeals(modeKey)
 		unresolvedVendorByID = {}
 		cacheTrack.unresVendorCount = 0
 		vendorDealsDirty = false
+		if syncSniperEvents then syncSniperEvents() end
 		notify("vendor_deals", SE.vendorDeals)
 	end
 end
@@ -3069,33 +3126,54 @@ local function getItemPriceLadder(itemID, econ)
 	local ahRoot = db and safeTable(db.ahLots)
 	local econLots = ahRoot and safeTable(ahRoot[effEcon])
 	local lotsRec = econLots and safeTable(econLots[id])
+	local rawLots = lotsRec and lotsRec.lots or nil
 	local lotsAt = (lotsRec and safeNumber(lotsRec.at)) or 0
-	local lotsLadder = (lotsRec and lotsRec.lots) and normalizeLadderEntries(lotsRec.lots, false) or nil
 
 	local pricing = safeTable(ns.Pricing)
-	local depthLadder, depthAt = nil, 0
-	if pricing and type(pricing.GetItemSnapshotDepth) == "function" then
-		local okD, rawD = pcall(pricing.GetItemSnapshotDepth, id, effEcon)
-		if okD and safeTable(rawD) then
-			depthLadder = normalizeLadderEntries(rawD, false)
-			if depthLadder and type(pricing.GetSnapshotMeta) == "function" then
-				local okM, meta = pcall(pricing.GetSnapshotMeta, effEcon)
-				if okM and safeTable(meta) then
-					depthAt = safeNumber(meta.updatedAt) or 0
-				end
+	local hasDepthFn = (pricing ~= nil and type(pricing.GetItemSnapshotDepth) == "function")
+
+	if rawLots and hasDepthFn then
+		local depthAt = 0
+		if type(pricing.GetSnapshotMeta) == "function" then
+			local okM, meta = pcall(pricing.GetSnapshotMeta, effEcon, true)
+			if okM and safeTable(meta) then
+				depthAt = safeNumber(meta.updatedAt) or 0
 			end
 		end
-	end
-
-	if lotsLadder and depthLadder then
 		if lotsAt >= depthAt then
+			local lotsLadder = normalizeLadderEntries(rawLots, false)
+			if lotsLadder then
+				return lotsLadder, "Browse"
+			end
+			local okD, rawD = pcall(pricing.GetItemSnapshotDepth, id, effEcon, true)
+			if okD and safeTable(rawD) then
+				local depthLadder = normalizeLadderEntries(rawD, false)
+				if depthLadder then return depthLadder, "Snapshot" end
+			end
+			return nil, nil
+		else
+			local okD, rawD = pcall(pricing.GetItemSnapshotDepth, id, effEcon, true)
+			if okD and safeTable(rawD) then
+				local depthLadder = normalizeLadderEntries(rawD, false)
+				if depthLadder then return depthLadder, "Snapshot" end
+			end
+			local lotsLadder = normalizeLadderEntries(rawLots, false)
+			if lotsLadder then
+				return lotsLadder, "Browse"
+			end
+			return nil, nil
+		end
+	elseif rawLots then
+		local lotsLadder = normalizeLadderEntries(rawLots, false)
+		if lotsLadder then
 			return lotsLadder, "Browse"
 		end
-		return depthLadder, "Snapshot"
-	elseif lotsLadder then
-		return lotsLadder, "Browse"
-	elseif depthLadder then
-		return depthLadder, "Snapshot"
+	elseif hasDepthFn then
+		local okD, rawD = pcall(pricing.GetItemSnapshotDepth, id, effEcon, true)
+		if okD and safeTable(rawD) then
+			local depthLadder = normalizeLadderEntries(rawD, false)
+			if depthLadder then return depthLadder, "Snapshot" end
+		end
 	end
 	return nil, nil
 end
@@ -3679,6 +3757,7 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 	local flagged = 0
 	local deFlagged = 0
 	local validSeen = 0
+	local evalActive = (#list > 0) and beginSniperEval() or false
 	for i = 1, #list do
 		local row = safeTable(list[i])
 		if row then
@@ -3778,6 +3857,7 @@ function SE.IngestBrowseBatch(rows, econOverride, opts)
 			end
 		end
 	end
+	endSniperEval(evalActive)
 
 	if cacheTrack.browseCount > (SE.MAX_BROWSE_CACHE or 4000) then
 		trimBrowseCache(SE.MAX_BROWSE_CACHE)
@@ -3901,6 +3981,7 @@ function SE.ScanSnapshotForVendorDeals(econOverride, opts)
 	local db = safeTable(_G.MerchantMasterDB)
 	local ahRoot = db and safeTable(db.ahPrices)
 	local ahEcon = ahRoot and safeTable(ahRoot[econ])
+	local evalActive = beginSniperEval()
 	for idKey, rec in pairs(snapItems) do
 		local id = safeNumber(idKey)
 		local rt = safeTable(rec)
@@ -3963,6 +4044,7 @@ function SE.ScanSnapshotForVendorDeals(econOverride, opts)
 
 	vendorDealsDirty = false
 	sortVendorDeals()
+	endSniperEval(evalActive)
 	setStatusText(string.format("Vendor snapshot scan: %d profitable items found.", found))
 	notify("vendor_deals", SE.vendorDeals)
 	return SE.vendorDeals
@@ -3987,6 +4069,7 @@ local function wipeModeDeals(modeKey)
 		unresolvedDECount = 0
 		deDealsDirty = false
 		resetDEScanStats(nil, false)
+		if syncSniperEvents then syncSniperEvents() end
 		notify("de_deals", SE.deDeals)
 	else
 		SE.vendorDeals = {}
@@ -3995,6 +4078,7 @@ local function wipeModeDeals(modeKey)
 		unresolvedVendorByID = {}
 		cacheTrack.unresVendorCount = 0
 		vendorDealsDirty = false
+		if syncSniperEvents then syncSniperEvents() end
 		notify("vendor_deals", SE.vendorDeals)
 	end
 end
@@ -4054,6 +4138,7 @@ function SE.ScanSnapshotForDEDeals(econOverride, opts)
 	local db = safeTable(_G.MerchantMasterDB)
 	local ahRoot = db and safeTable(db.ahPrices)
 	local ahEcon = ahRoot and safeTable(ahRoot[econ])
+	local evalActive = beginSniperEval()
 	for idKey, rec in pairs(snapItems) do
 		local id = safeNumber(idKey)
 		local rt = safeTable(rec)
@@ -4118,6 +4203,7 @@ function SE.ScanSnapshotForDEDeals(econOverride, opts)
 
 	deDealsDirty = false
 	sortDEDeals()
+	endSniperEval(evalActive)
 	SE.deScanStats.uncachedPending = countPendingDE()
 	SE.deScanStats.profitable = #SE.deDeals
 	SE.deScanStats.lastAt = nowMono()
@@ -4219,6 +4305,7 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 	if minProfit == nil then minProfit = safeNumber(opts.deMinProfitCopper) end
 	if minProfit == nil then minProfit = settings.deMinProfitCopper or 0 end
 	local maxSpend = math.floor(safeNumber(opts.deMaxSpendCopper or opts.maxSpendCopper) or settings.deMaxSpendCopper or 0)
+	local evalActive = beginSniperEval()
 
 	-- Recompute DE values and Buy Moat cleanly on existing deals first (preserving Snapshot / verified rows)
 	for i = #SE.deDeals, 1, -1 do
@@ -4321,6 +4408,7 @@ function SE.RefreshDEDealsFromCache(econOverride, opts)
 
 	deDealsDirty = false
 	sortDEDeals()
+	endSniperEval(evalActive)
 	SE.deScanStats.uncachedPending = countPendingDE()
 	SE.deScanStats.profitable = #SE.deDeals
 	notify("de_deals", SE.deDeals)
@@ -4404,6 +4492,7 @@ local function abortPurchase(reason, cancelServer)
 	end
 	SE.purchase = nil
 	releaseSniperChannel()
+	if syncSniperEvents then syncSniperEvents() end
 	if p.deal then
 		if (p.deal.mode == "vendor" or p.deal.mode == "de") and p.deal.status ~= "bought" then
 			p.deal.status = (p.deal.verifiedAt and "ready_to_buy") or "unverified"
@@ -6365,6 +6454,7 @@ function SE.StopGapScan(reason)
 		end
 	end
 	releaseSniperChannelIfIdle()
+	if syncSniperEvents then syncSniperEvents() end
 	setStatusText(reason or "Gap scan stopped.")
 	notify("scan_stopped", SE.GetScanProgress())
 end
@@ -6480,6 +6570,7 @@ local function handleCommodityPurchaseSucceeded()
 	p._completed = true
 	SE.purchase = nil
 	releaseSniperChannel()
+	if syncSniperEvents then syncSniperEvents() end
 	local spent = p.verifiedTotalPrice or p.expectedTotal or 0
 	SE.session.buys = SE.session.buys + 1
 	SE.session.spent = SE.session.spent + spent
@@ -6519,6 +6610,7 @@ local function handleItemPurchaseCompleted(auctionID)
 	p._completed = true
 	SE.purchase = nil
 	releaseSniperChannel()
+	if syncSniperEvents then syncSniperEvents() end
 	local spent = p.buyoutAmount or 0
 	SE.session.buys = SE.session.buys + 1
 	SE.session.spent = SE.session.spent + spent
@@ -6895,6 +6987,7 @@ local function handleSniperUIError(arg1, arg2)
 	-- 0ms recovery: immediately release SE.purchase and AHChannel
 	SE.purchase = nil
 	releaseSniperChannel()
+	if syncSniperEvents then syncSniperEvents() end
 
 	local deal = p.deal
 	if isTransientSniperAHUIError(msg) then
@@ -7046,6 +7139,9 @@ local function handleItemInfoReceived(itemID, success)
 	elseif deResolved then
 		cacheTrack.itemInfoDEStatusDirty = true
 	end
+	if (vResolved or deResolved) and cacheTrack.itemInfoRegistered and syncSniperEvents then
+		syncSniperEvents()
+	end
 	if (vAdded or vResolved or deAdded or deResolved) and not cacheTrack.itemInfoFlushScheduled then
 		local t = safeTable(_G.C_Timer)
 		if t and type(t.After) == "function" then
@@ -7062,6 +7158,7 @@ function SE.OnEvent(event, arg1, arg2)
 		SE.atAH = true
 		neutralCache = nil
 		SE.IsNeutralAH(true)
+		if syncSniperEvents then syncSniperEvents() end
 		notify("ah_show", { isNeutral = SE.IsNeutralAH(), ahCutRate = SE.GetDynamicAuctionCut() })
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		SE.atAH = false
@@ -7096,6 +7193,7 @@ function SE.OnEvent(event, arg1, arg2)
 			abortPurchase("Auction House closed.", false)
 		end
 		releaseSniperChannel()
+		if syncSniperEvents then syncSniperEvents() end
 		notify("ah_closed")
 	elseif event == "AUCTION_HOUSE_BROWSE_FAILURE" or event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
 		if SE.scan.active and SE.scan.awaitingBrowse then
@@ -7206,7 +7304,12 @@ function SE.OnEvent(event, arg1, arg2)
 	end
 end
 
-local REGISTERED_EVENTS = {
+local ALWAYS_EVENTS = {
+	"AUCTION_HOUSE_SHOW",
+	"AUCTION_HOUSE_CLOSED",
+}
+
+local AH_ACTIVE_EVENTS = {
 	"COMMODITY_PRICE_UPDATED",
 	"COMMODITY_PRICE_UNAVAILABLE",
 	"COMMODITY_PURCHASE_SUCCEEDED",
@@ -7216,25 +7319,55 @@ local REGISTERED_EVENTS = {
 	"AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
 	"AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
 	"AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED",
-	"AUCTION_HOUSE_SHOW",
-	"AUCTION_HOUSE_CLOSED",
-	"GET_ITEM_INFO_RECEIVED",
 	"COMMODITY_SEARCH_RESULTS_UPDATED",
 	"COMMODITY_SEARCH_RESULTS_RECEIVED",
 	"ITEM_SEARCH_RESULTS_UPDATED",
 	"UI_ERROR_MESSAGE",
 }
 
+syncSniperEvents = function()
+	if not eventFrame then return end
+	local needAH = (SE.atAH == true) or (SE.scan.active == true) or (SE.pendingCheck ~= nil) or (SE.purchase ~= nil)
+	if needAH and not cacheTrack.ahEventsRegistered then
+		cacheTrack.ahEventsRegistered = true
+		if type(eventFrame.RegisterEvent) == "function" then
+			for i = 1, #AH_ACTIVE_EVENTS do
+				pcall(eventFrame.RegisterEvent, eventFrame, AH_ACTIVE_EVENTS[i])
+			end
+		end
+	elseif (not needAH) and cacheTrack.ahEventsRegistered then
+		cacheTrack.ahEventsRegistered = false
+		if type(eventFrame.UnregisterEvent) == "function" then
+			for i = 1, #AH_ACTIVE_EVENTS do
+				pcall(eventFrame.UnregisterEvent, eventFrame, AH_ACTIVE_EVENTS[i])
+			end
+		end
+	end
+
+	local needItemInfo = (next(SE.unresolvedVendor) ~= nil) or (next(SE.unresolvedDE) ~= nil)
+	if needItemInfo and not cacheTrack.itemInfoRegistered then
+		cacheTrack.itemInfoRegistered = true
+		if type(eventFrame.RegisterEvent) == "function" then
+			pcall(eventFrame.RegisterEvent, eventFrame, "GET_ITEM_INFO_RECEIVED")
+		end
+	elseif (not needItemInfo) and cacheTrack.itemInfoRegistered then
+		cacheTrack.itemInfoRegistered = false
+		if type(eventFrame.UnregisterEvent) == "function" then
+			pcall(eventFrame.UnregisterEvent, eventFrame, "GET_ITEM_INFO_RECEIVED")
+		end
+	end
+end
+
 -- Dedicated frame so MarketScan.HandleEvent can never swallow Sniper events.
--- Zero OnUpdate scripts attached!
+-- Zero OnUpdate scripts attached! AH/error/item-load events register dynamically only while active.
 function SE.InitEventFrame()
 	if eventFrame then return eventFrame end
 	if type(_G.CreateFrame) ~= "function" then return nil end
 	local ok, f = pcall(_G.CreateFrame, "Frame")
 	if not ok or not f then return nil end
-	for i = 1, #REGISTERED_EVENTS do
-		if type(f.RegisterEvent) == "function" then
-			pcall(f.RegisterEvent, f, REGISTERED_EVENTS[i])
+	if type(f.RegisterEvent) == "function" then
+		for i = 1, #ALWAYS_EVENTS do
+			pcall(f.RegisterEvent, f, ALWAYS_EVENTS[i])
 		end
 	end
 	if type(f.SetScript) == "function" then
@@ -7244,6 +7377,9 @@ function SE.InitEventFrame()
 	end
 	eventFrame = f
 	SE.eventFrame = f
+	cacheTrack.ahEventsRegistered = false
+	cacheTrack.itemInfoRegistered = false
+	syncSniperEvents()
 	return f
 end
 

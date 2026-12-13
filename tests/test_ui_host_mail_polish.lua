@@ -1086,6 +1086,342 @@ do
 		app.ui.dashBriefView = savedBriefView
 		MerchantMasterDB.dashboardMode = savedDashMode
 		app.syncDashboardMode()
+
+		-- 14i: Phase-2 P1 Host Performance Regressions (CORE-039, CORE-040, CORE-041, CORE-043, CORE-047)
+		do
+			-- CORE-039: bagCounts() clean hit preserves app.char.boundBags reference; alts() memoizes + lazy ledger name maps; getRecipeStatsContext zero-alloc hit & in-place mutation detection
+			if app.char then
+				app.bagCountsDirty = false
+				app.cachedBagCounts = app.cachedBagCounts or {}
+				app.cachedBoundBags = app.cachedBoundBags or { ["Bound Relic"] = 1 }
+				local boundRef = { ["Bound Relic"] = 1 }
+				app.char.boundBags = boundRef
+				app.getBagCountByID(2589)
+				check(app.char.boundBags == boundRef, "CORE-039: clean bagCounts() hit does not re-copy app.char.boundBags")
+			end
+
+			local origLdb39 = _G.MerchantMasterLedgerDB
+			local origChars39 = MerchantMasterDB.chars
+			local curEcon39 = (app.char and app.char.economy) or "Normal-Horde"
+			_G.MerchantMasterLedgerDB = {
+				inventory = {
+					[curEcon39 .. "-Forever-LazyBankAlt"] = {
+						econ = curEcon39,
+						faction = (app.char and app.char.faction) or "Horde",
+						bags = { [2589] = 7 },
+						bagsAt = 1700000000,
+						bank = { [2589] = 3 },
+						bankAt = 1700000000,
+						mail = {},
+						mailAt = 1700000000,
+					},
+				},
+				inTransitMail = {},
+			}
+			app._altsCache = nil
+			local alts1 = app.getAlts()
+			local alts2 = app.getAlts()
+			check(alts1 == alts2, "CORE-039: app.getAlts() memoizes and returns identical table on clean cache hit")
+			local lazyAlt = nil
+			for _, a in ipairs(alts1) do
+				if a.name == "LazyBankAlt" then lazyAlt = a; break end
+			end
+			check(lazyAlt ~= nil and rawget(lazyAlt, "bags") == nil and rawget(lazyAlt, "bank") == nil,
+				"CORE-039: ledger alt defers invIDMapToNames bags/bank maps lazily until accessed")
+			if lazyAlt then
+				local resolvedBags = lazyAlt.bags
+				check(type(resolvedBags) == "table" and rawget(lazyAlt, "bags") == resolvedBags,
+					"CORE-039: accessing lazy ledger alt .bags resolves and caches name map once")
+			end
+			_G.MerchantMasterLedgerDB.inventory[curEcon39 .. "-Forever-SecondLedgerAlt"] = {
+				econ = curEcon39,
+				faction = (app.char and app.char.faction) or "Horde",
+				bags = { [2589] = 2 },
+				bagsAt = 1700000001,
+			}
+			local alts3 = app.getAlts()
+			check(alts3 ~= alts1 and #alts3 == #alts1 + 1,
+				"CORE-039: app.getAlts() invalidates automatically when ledger inventory gains an alt")
+			_G.MerchantMasterLedgerDB = origLdb39
+			MerchantMasterDB.chars = origChars39
+			app._altsCache = nil
+
+			local savedOutliers39 = MerchantMasterDB.outlierPrices
+			MerchantMasterDB.outlierPrices = { [999123] = 100 }
+			app.recipeStatsContext = nil
+			local ctx1 = app.getRecipeStatsContext()
+			local ctx2 = app.getRecipeStatsContext()
+			check(ctx1 == ctx2, "CORE-039: getRecipeStatsContext() returns identical cached snapshot when unchanged")
+			MerchantMasterDB.outlierPrices[999123] = 200
+			local ctx3 = app.getRecipeStatsContext()
+			check(ctx3 ~= ctx1 and ctx1.outlierPrices[999123] == 100 and ctx3.outlierPrices[999123] == 200
+				and ctx3.revision == ctx1.revision + 1 and ctx3.ownedCounts == ctx1.ownedCounts,
+				"CORE-039: getRecipeStatsContext() detects in-place mutation, clones changed field, and reuses unchanged fields")
+			MerchantMasterDB.outlierPrices = savedOutliers39
+			app.recipeStatsContext = nil
+
+			-- CORE-040: superListContext wires isBusyDeferringRefresh & isQuickLookRowHovered skips hidden scrollBoxes
+			if app.superListProvider and app.superListProvider._hostCtx then
+				check(type(app.superListProvider._hostCtx.isBusyDeferringRefresh) == "function",
+					"CORE-040: superListContext exposes isBusyDeferringRefresh")
+			end
+			local hiddenVisits = 0
+			local sbTest = ui.cratesTable and ui.cratesTable.scrollBox
+			if sbTest and ui.cratesView then
+				local origVis = sbTest.IsVisible
+				local origFEF = sbTest.ForEachFrame
+				sbTest.IsVisible = function() return false end
+				sbTest.ForEachFrame = function(self, fn) hiddenVisits = hiddenVisits + 1; return origFEF(self, fn) end
+				if app.superListProvider and app.superListProvider._hostCtx and app.superListProvider._hostCtx.isQuickLookRowHovered then
+					app.superListProvider._hostCtx.isQuickLookRowHovered()
+				end
+				sbTest.IsVisible = origVis
+				sbTest.ForEachFrame = origFEF
+				eq(hiddenVisits, 0, "CORE-040: isQuickLookRowHovered skips hidden scrollBoxes")
+			end
+
+			-- CORE-041: refreshCurrencyUI gates hidden app.refresh(); syncDashboardMode orders SetMode before SetShown;
+			-- AUCTION_HOUSE_SHOW merges timers & avoids duplicate MinimizedBar.Refresh; AUCTION_HOUSE_CLOSED deduplicates AHBuyEngine
+			local origRef41 = app.refresh
+			local refCalls41 = 0
+			app.refresh = function() refCalls41 = refCalls41 + 1 end
+			app.panel:Hide()
+			app.refreshCurrencyUI(true)
+			eq(refCalls41, 0, "CORE-041: refreshCurrencyUI skips app.refresh() while main panel is hidden")
+			app.refresh = origRef41
+
+			-- syncDashboardMode sets mode/range BEFORE SetShown(true)
+			local orderLog41 = {}
+			local savedBloom41 = app.ui.dashBloombergView
+			local savedMode41 = MerchantMasterDB.dashboardMode
+			local fakeShown41 = false
+			app.ui.dashBloombergView = {
+				IsShown = function() return fakeShown41 end,
+				SetShown = function(_, v) fakeShown41 = (v == true); if v then orderLog41[#orderLog41 + 1] = "show" end end,
+				SetMode = function() orderLog41[#orderLog41 + 1] = "mode" end,
+				SetRange = function() orderLog41[#orderLog41 + 1] = "range" end,
+				Layout = function() orderLog41[#orderLog41 + 1] = "layout" end,
+			}
+			MerchantMasterDB.dashboardMode = "bloomberg"
+			app.syncDashboardMode()
+			check(orderLog41[1] == "mode" and orderLog41[#orderLog41] == "show",
+				"CORE-041: syncDashboardMode runs SetMode before SetShown(true)")
+			app.ui.dashBloombergView = savedBloom41
+			MerchantMasterDB.dashboardMode = savedMode41
+			app.syncDashboardMode()
+
+			-- AUCTION_HOUSE_SHOW single timer + gated hidden StockBook/ShopPanel/MinimizedBar & AUCTION_HOUSE_CLOSED single AHBuyEngine close
+			if hostEvFrame and _G.C_Timer then
+				local origAfter41 = _G.C_Timer.After
+				local timers41 = {}
+				_G.C_Timer.After = function(d, fn) timers41[#timers41 + 1] = { d = d, fn = fn } end
+				local sbSyncCalls41, mbRefCalls41, shopBtnCalls41 = 0, 0, 0
+				local origSbSync = app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh
+				if app.stockBookProvider then
+					app.stockBookProvider.SyncQuickRefresh = function() sbSyncCalls41 = sbSyncCalls41 + 1 end
+				end
+				local origMbRef = ns.MinimizedBar and ns.MinimizedBar.Refresh
+				if ns.MinimizedBar then
+					ns.MinimizedBar.Refresh = function() mbRefCalls41 = mbRefCalls41 + 1 end
+				end
+				local origShopUpd = ui.shopPanel and ui.shopPanel.updateQuickRefreshButton
+				if ui.shopPanel then
+					ui.shopPanel.updateQuickRefreshButton = function() shopBtnCalls41 = shopBtnCalls41 + 1 end
+				end
+				local savedNoAuto41 = app.isAutoOpenAtAHDisabled and app.isAutoOpenAtAHDisabled() or false
+				if app.setAutoOpenAtAHDisabled then app.setAutoOpenAtAHDisabled(true) end
+				app.panel:Hide()
+				if ui.shopModal then ui.shopModal:Hide() end
+				app.activeTab = "dashboard"
+				timers41 = {}
+				hostEvFrame:GetScript("OnEvent")(hostEvFrame, "AUCTION_HOUSE_SHOW")
+				local zeroTimers41 = 0
+				for _, t41 in ipairs(timers41) do
+					if t41.d == 0 then zeroTimers41 = zeroTimers41 + 1 end
+				end
+				eq(zeroTimers41, 1, "CORE-041: AUCTION_HOUSE_SHOW schedules a single merged C_Timer.After(0) callback")
+				eq(sbSyncCalls41 + mbRefCalls41 + shopBtnCalls41, 0,
+					"CORE-041: AUCTION_HOUSE_SHOW skips synchronous hidden StockBook/Shop/MinimizedBar work")
+				for _, t41 in ipairs(timers41) do if t41.d == 0 and t41.fn then t41.fn() end end
+				eq(sbSyncCalls41, 0, "CORE-041: AUCTION_HOUSE_SHOW skips hidden StockBook SyncQuickRefresh")
+				eq(shopBtnCalls41, 0, "CORE-041: AUCTION_HOUSE_SHOW skips hidden ShopModal updateQuickRefreshButton")
+				eq(mbRefCalls41, 0, "CORE-041: AUCTION_HOUSE_SHOW skips hidden MinimizedBar.Refresh")
+
+				local buyEngCloseCalls = 0
+				local origBuyTabClose = ns.AHBuyTab and ns.AHBuyTab.OnAuctionHouseClosed
+				local origBuyEngClose = ns.AHBuyEngine and ns.AHBuyEngine.OnAuctionHouseClosed
+				if ns.AHBuyTab and ns.AHBuyEngine then
+					ns.AHBuyEngine.OnAuctionHouseClosed = function() buyEngCloseCalls = buyEngCloseCalls + 1 end
+					ns.AHBuyTab.OnAuctionHouseClosed = function() ns.AHBuyEngine.OnAuctionHouseClosed() end
+					hostEvFrame:GetScript("OnEvent")(hostEvFrame, "AUCTION_HOUSE_CLOSED")
+					eq(buyEngCloseCalls, 1, "CORE-041: AUCTION_HOUSE_CLOSED invokes AHBuyEngine.OnAuctionHouseClosed exactly once")
+					ns.AHBuyTab.OnAuctionHouseClosed = origBuyTabClose
+					ns.AHBuyEngine.OnAuctionHouseClosed = origBuyEngClose
+				end
+				if app.setAutoOpenAtAHDisabled then app.setAutoOpenAtAHDisabled(savedNoAuto41) end
+				if app.stockBookProvider then app.stockBookProvider.SyncQuickRefresh = origSbSync end
+				if ns.MinimizedBar then ns.MinimizedBar.Refresh = origMbRef end
+				if ui.shopPanel then ui.shopPanel.updateQuickRefreshButton = origShopUpd end
+				_G.C_Timer.After = origAfter41
+			end
+
+			-- CORE-041: /mm gf top20 single-render guard & openRealmMarket single-refresh guard & openDeepAnalysis _openingDeepAnalysis guard
+			if app.ensureGoblinFinanceView and _G.SlashCmdList and _G.SlashCmdList.MERCHANTMASTER then
+				local gfv = app.ensureGoblinFinanceView()
+				if gfv then
+					app.panel:Hide()
+					app.setTab("dashboard")
+					local gfRenderViews = {}
+					local origGfRender = gfv.Render
+					gfv.Render = function(self, ...)
+						gfRenderViews[#gfRenderViews + 1] = self._activeView or "?"
+						return origGfRender(self, ...)
+					end
+					_G.SlashCmdList.MERCHANTMASTER("gf top20")
+					gfv.Render = origGfRender
+					eq(#gfRenderViews, 1, "CORE-041: /mm gf top20 from closed panel renders GoblinFinance exactly once")
+					eq(gfRenderViews[1], "top20", "CORE-041: /mm gf top20 renders top20 directly without pre-rendering view1")
+					app.panel:Hide()
+				end
+			end
+			if app.ensureRealmMarketView then
+				local rmv = app.ensureRealmMarketView()
+				if rmv then
+					app.panel:Hide()
+					app.setTab("dashboard")
+					local rmRefCount = 0
+					local origRmRefresh = rmv.Refresh
+					rmv.Refresh = function(self, ...)
+						rmRefCount = rmRefCount + 1
+						return origRmRefresh(self, ...)
+					end
+					app.panel:Show()
+					app.setTab("realm_market")
+					rmv.Refresh = origRmRefresh
+					eq(rmRefCount, 1, "CORE-041: switching to realm_market refreshes RealmMarket view exactly once")
+					app.panel:Hide()
+				end
+			end
+			if ns.DeepAnalysis and app.openDeepAnalysis then
+				local daRefreshBeforeShow = 0
+				local daShowCalls = 0
+				local origDaRef = ns.DeepAnalysis.Refresh
+				local origDaShow = ns.DeepAnalysis.ShowTarget
+				ns.DeepAnalysis.Refresh = function(...) daRefreshBeforeShow = daRefreshBeforeShow + 1; if origDaRef then return origDaRef(...) end end
+				ns.DeepAnalysis.ShowTarget = function(...) daShowCalls = daShowCalls + 1; if origDaShow then return origDaShow(...) end end
+				app.panel:Show()
+				app.setTab("dashboard")
+				daRefreshBeforeShow, daShowCalls = 0, 0
+				app.openDeepAnalysis({ kind = "item", itemID = 2589 })
+				ns.DeepAnalysis.Refresh = origDaRef
+				ns.DeepAnalysis.ShowTarget = origDaShow
+				eq(daRefreshBeforeShow, 0, "CORE-041: openDeepAnalysis suppresses redundant DeepAnalysis.Refresh during tab switch")
+				eq(daShowCalls, 1, "CORE-041: openDeepAnalysis calls DeepAnalysis.ShowTarget once")
+				app.panel:Hide()
+			end
+
+			-- CORE-043: PLAYER_ENTERING_WORLD gates 1.0s retry on dirty/placeholder/empty bags, shares bag snapshot with Inventory.ScanCurrentChar, and exports app.scanTradeSkillWindow
+			check(type(app.scanTradeSkillWindow) == "function", "CORE-043: app.scanTradeSkillWindow exported for Professor")
+			if hostEvFrame and _G.C_Timer then
+				local origAfter43 = _G.C_Timer.After
+				local timers43 = {}
+				_G.C_Timer.After = function(d, fn) timers43[#timers43 + 1] = { d = d, fn = fn } end
+				app.bagsDirty = false
+				app.bagCountsDirty = false
+				app._hasPlaceholderBagItems = false
+				app.cachedBagCounts = { ["Linen Cloth"] = 4 }
+				hostEvFrame:GetScript("OnEvent")(hostEvFrame, "PLAYER_ENTERING_WORLD", false, false)
+				eq(#timers43, 0, "CORE-043: zone-change PLAYER_ENTERING_WORLD with clean non-empty bags schedules 0 bag scans")
+				timers43 = {}
+				app._hasPlaceholderBagItems = true
+				hostEvFrame:GetScript("OnEvent")(hostEvFrame, "PLAYER_ENTERING_WORLD", false, false)
+				check(#timers43 >= 1, "CORE-043: PLAYER_ENTERING_WORLD schedules bag resync when placeholder items exist")
+				app._hasPlaceholderBagItems = false
+				_G.C_Timer.After = origAfter43
+			end
+			if ns.Analytics and ns.Analytics.Inventory and hostEvFrame then
+				local invScanArg = nil
+				local origInvScan = ns.Analytics.Inventory.ScanCurrentChar
+				ns.Analytics.Inventory.ScanCurrentChar = function(opts)
+					invScanArg = opts
+					return origInvScan(opts)
+				end
+				app._lastBagCountsByID = { [999991] = 99 }
+				hostEvFrame:GetScript("OnEvent")(hostEvFrame, "BAG_UPDATE_DELAYED")
+				ns.Analytics.Inventory.ScanCurrentChar = origInvScan
+				check(type(invScanArg) == "table" and type(invScanArg.bags) == "table" and type(invScanArg.boundBags) == "table",
+					"CORE-043: BAG_UPDATE_DELAYED passes pre-scanned bags/boundBags snapshot to Inventory.ScanCurrentChar")
+				check(type(ns._lastBagScanSnapshot) == "table" and type(ns._lastBagScanSnapshot.bags) == "table",
+					"CORE-043: bagCounts stamps ns._lastBagScanSnapshot")
+			end
+			if ns.MP and ns.MP.GetCharKey then
+				local origCT = _G.C_TradeSkillUI
+				local origGetLive = ns.GetLivePlayerProfessions
+				local origRecColor = ns.MP.RecordLiveRecipeColor
+				local colorCalls = 0
+				local mpDB43 = ns.GetProfessorDB and ns.GetProfessorDB() or _G.MerchantProfessorDB
+				local ck43 = ns.MP.GetCharKey()
+				ns.GetLivePlayerProfessions = function() return { alchemy = 150 } end
+				ns.MP.RecordLiveRecipeColor = function(spID, rank, diff)
+					if spID == 998877 and rank == 150 and diff == "optimal" then colorCalls = colorCalls + 1; return true end
+					return false
+				end
+				_G.C_TradeSkillUI = {
+					GetBaseProfessionInfo = function() return { professionID = 171, professionName = "Alchemy", skillLevel = 150 } end,
+					GetAllRecipeIDs = function() return { 998877 } end,
+					GetRecipeInfo = function(id)
+						if id == 998877 then return { learned = true, name = "Test Elixir 43", difficulty = "optimal" } end
+					end,
+				}
+				local changed43 = app.scanTradeSkillWindow()
+				check(changed43 == true and colorCalls == 1 and mpDB43 and mpDB43.knownSpells and mpDB43.knownSpells[ck43] and mpDB43.knownSpells[ck43][998877] == true,
+					"CORE-043: app.scanTradeSkillWindow writes mpDB.knownSpells[ck] and calls MP.RecordLiveRecipeColor")
+				if mpDB43 and mpDB43.knownSpells and mpDB43.knownSpells[ck43] then mpDB43.knownSpells[ck43][998877] = nil end
+				if app.char and app.char.knownSpells then app.char.knownSpells[998877] = nil end
+				_G.C_TradeSkillUI = origCT
+				ns.GetLivePlayerProfessions = origGetLive
+				ns.MP.RecordLiveRecipeColor = origRecColor
+			end
+
+			-- CORE-047: Classic Dashboard drops invisible 1x1 actBtn/whBtn; refreshForgedView skips O(rows*queue) getForgedQueuedCount(row) & computes banked KPI2 from bestFavor
+			for _, r47 in ipairs(ui.dashCraftRows or {}) do
+				check(r47.actBtn == nil and r47.whBtn == nil, "CORE-047: dashCraftRows drop invisible 1x1 actBtn/whBtn frames")
+			end
+			for _, r47 in ipairs(ui.dashOutlierRows or {}) do
+				check(r47.actBtn == nil and r47.whBtn == nil, "CORE-047: dashOutlierRows drop invisible 1x1 actBtn/whBtn frames")
+			end
+			if app.refreshForgedView and ns.BuildForgedDeliveryRows then
+				local perRowQueueCalls = 0
+				local origGetFQ = app.getForgedQueuedCount
+				local origBuildForged = ns.BuildForgedDeliveryRows
+				app.getForgedQueuedCount = function(arg)
+					if arg ~= nil then perRowQueueCalls = perRowQueueCalls + 1 end
+					return origGetFQ(arg)
+				end
+				ns.BuildForgedDeliveryRows = function()
+					return {
+						rows = {
+							{ crateID = 211365, name = "Crate A", shortName = "Crate A", queuedCount = 3, costPerRep = 100, bankedCostPerRep = 100, bankedNetCost = 5000, emptyPrice = 5100, netCost = 5000, rep = 50, source = "Banked Favor" },
+							{ crateID = 211367, name = "Crate B", shortName = "Crate B", queuedCount = 0, costPerRep = 120, bankedCostPerRep = 120, bankedNetCost = 6000, emptyPrice = 6100, netCost = 6000, rep = 50, source = "Banked Favor" },
+						},
+						favorRequired = 15,
+						forgedRefund = 100,
+						favorCost = 0,
+						favorCashback = 0,
+						bestFavorCrate = { crateName = "Feeder Crate", costPerFavor = 400, favorCashbackPerFavor = 50, tokens = 10, reward = 500 },
+						bestBanked = { crateName = "Crate A", bankedCostPerRep = 100, emptyPrice = 5100, bankedNetCost = 5000 },
+						meta = { availableCount = 2 },
+					}
+				end
+				app.refreshForgedView({ forgedMode = "banked" })
+				eq(perRowQueueCalls, 0, "CORE-047: refreshForgedView uses BuildForgedDeliveryRows queuedCount without per-row getForgedQueuedCount scans")
+				local kpi2Text = ui.forgedKpis and ui.forgedKpis[2] and ui.forgedKpis[2].subFs and ui.forgedKpis[2].subFs:GetText() or ""
+				check(kpi2Text:find("Feeder Crate", 1, true) ~= nil and kpi2Text:find("15F", 1, true) ~= nil,
+					"CORE-047: forgedKpi2 uses mode-independent bestFavor rate/cashback even in banked mode")
+				app.getForgedQueuedCount = origGetFQ
+				ns.BuildForgedDeliveryRows = origBuildForged
+			end
+		end
 		app.panel:Hide()
 	end
 end

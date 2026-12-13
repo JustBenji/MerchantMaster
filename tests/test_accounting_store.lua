@@ -1256,4 +1256,155 @@ test('P0 regressions AN-007, AN-013, AN-018: Transfer export/sanitize/rollback, 
     host.MinimizedBar = savedMB
     host.app._minimized = savedMin
 end)
+test('P1 performance regressions AN-022, AN-024, AN-025 CorrectBatch, AN-032',function()
+    assert(loadfile(root..'Analytics/Transfer.lua'))('MerchantMaster',host); local T=host.Analytics.Transfer
+    -- AN-022: Store.Rebuild and Transfer.Import do not trigger O(N) NotifyOwnershipChange storms when onChange is nil or set
+    fresh()
+    for i=1,20 do add('AH_BUY', 11178, 1, -100, now - 100 + i) end
+    local payload20 = T.ExportBundle({})
+    local notifyCalls = 0
+    local savedInv = host.Analytics.Inventory
+    host.Analytics.Inventory = { NotifyOwnershipChange = function() notifyCalls = notifyCalls + 1 end }
+    local onChangeSawNil = false
+    local onChangeCalls = 0
+    S.onChange = function() onChangeCalls = onChangeCalls + 1 end
+    local origAppend = S.Append
+    S.Append = function(row)
+        if S._replaying and S.onChange == nil then onChangeSawNil = true end
+        return origAppend(row)
+    end
+    check(S.Rebuild().ok, 'AN-022: Store.Rebuild succeeds with onChange preserved')
+    S.Append = origAppend
+    check(not onChangeSawNil and onChangeCalls == 1 and notifyCalls == 0,
+        'AN-022: Store.Rebuild preserves onChange, fires it once at publish, and triggers 0 NotifyOwnershipChange during replay')
+    S.onChange = nil
+    notifyCalls = 0
+    check(S.Rebuild().ok and notifyCalls == 1,
+        'AN-022: headless Store.Rebuild fires NotifyOwnershipChange once at publish (not 20x per replayed row)')
+
+    -- AN-022: Transfer.Import suppresses per-row notifications and fires 0 on rollback, 1 on commit
+    fresh()
+    notifyCalls = 0
+    S.onChange = nil
+    local impOk = T.Import(payload20)
+    check(impOk and impOk.ok and impOk.imported == 20 and notifyCalls == 1,
+        'AN-022: headless Transfer.Import of 20 rows fires NotifyOwnershipChange exactly once (got ' .. tostring(notifyCalls) .. ')')
+    fresh()
+    notifyCalls = 0
+    onChangeCalls = 0
+    S.onChange = function() onChangeCalls = onChangeCalls + 1 end
+    local origRebuild = S.Rebuild
+    S.Rebuild = function() return { ok = false, err = 'forced' } end
+    local impFail = T.Import(payload20)
+    S.Rebuild = origRebuild
+    check(impFail and impFail.ok == false and notifyCalls == 0 and onChangeCalls == 0 and S._suppressNotify == nil and type(S.onChange) == 'function',
+        'AN-022: failed Transfer.Import rollback fires 0 notifications, restores _suppressNotify, and never nils Store.onChange')
+    S.onChange = nil
+    host.Analytics.Inventory = savedInv
+
+    -- AN-024: itemMeta migrated & nilled, PrepareForLogout strips ARCHIVE_DAY aliases, deOriginPool omits non-DE entries & uses max(preConsumeBQty, dePoolQty)
+    fresh()
+    MerchantMasterLedgerDB = {
+        schema = 1,
+        itemStats = {},
+        itemMeta = { [econ] = { [2447] = { minSell = 123, maxSell = 456 } } },
+        deOriginPool = { [econ] = { [9991] = { { srcItemID = 0, qty = 5, cost = 500 } }, [9992] = { { srcItemID = 0, qty = 2, cost = 100 }, { srcItemID = 4304, srcName = 'Dense Stone', qty = 4, cost = 4000 } } } },
+    }
+    S.Init()
+    check(S.db.itemMeta == nil and S.db.itemStats[econ][2447] and S.db.itemStats[econ][2447].minSell == 123,
+        'AN-024: Store.Init migrates legacy DB.itemMeta into DB.itemStats and nils DB.itemMeta')
+    check(S.db.deOriginPool[econ][9991] == nil and S.db.deOriginPool[econ][9992] and #S.db.deOriginPool[econ][9992] == 1 and S.db.deOriginPool[econ][9992][1].srcItemID == 4304,
+        'AN-024: Store.Init strips legacy srcItemID=0 entries from DB.deOriginPool')
+    check(S.Rebuild().ok and S.db.itemMeta == nil, 'AN-024: Store.Rebuild keeps DB.itemMeta == nil')
+
+    fresh()
+    S.AddBasis(econ, 88001, 10, 5000, nil, 'buy')
+    check(S.db.deOriginPool[econ] == nil or S.db.deOriginPool[econ][88001] == nil,
+        'AN-024: non-DE AddBasis does not allocate DB.deOriginPool entry')
+    S.AddBasis(econ, 88002, 4, 4000, { srcItemID = 4304, srcName = 'Dense Stone' }, 'de')
+    S.AddBasis(econ, 88002, 6, 3000, nil, 'buy')
+    check(S.db.deOriginPool[econ][88002] and #S.db.deOriginPool[econ][88002] == 1,
+        'AN-024: mixed DE + Buy keeps only srcItemID > 0 entry in deOriginPool')
+    local c1, m1, de1 = S.ConsumeBasis(econ, 88002, 5)
+    check(m1 == 0 and c1 == 3500 and de1 and #de1 == 1 and de1[1].srcItemID == 4304 and de1[1].qty == 2 and de1[1].srcCost == 2000,
+        'AN-024: mixed ConsumeBasis(5 of 10) allocates proportional 2/4 DE origin (cost 2000) via denom=max(preConsumeBQty, dePoolQty)')
+    local c2, m2, de2 = S.ConsumeBasis(econ, 88002, 5)
+    check(m2 == 0 and c2 == 3500 and de2 and #de2 == 1 and de2[1].qty == 2 and de2[1].srcCost == 2000 and S.db.deOriginPool[econ][88002] == nil,
+        'AN-024: depleting mixed basis consumes remaining DE origin and clears pool entry')
+
+    fresh()
+    add('AH_BUY', 765, 5, -500, now - 3 * 86400)
+    S.AddLoot(765, 'Mob', 'Zone', 4, { time = now - 3 * 86400 })
+    check(S.PruneBefore(S.DayKey(now)).ok, 'AN-024 setup: PruneBefore creates ARCHIVE_DAY aliases')
+    check(S.db.roll[S.ARCHIVE_DAY] == S.db.archivedRoll and S.db.loot[S.ARCHIVE_DAY] == S.db.archivedLoot,
+        'AN-024: ARCHIVE_DAY aliases active at runtime')
+    S.PrepareForLogout()
+    check(S.db.roll[S.ARCHIVE_DAY] == nil and S.db.loot[S.ARCHIVE_DAY] == nil and S.db.itemMeta == nil,
+        'AN-024: PrepareForLogout strips duplicate ARCHIVE_DAY aliases and itemMeta')
+    check(S.db.archivedRoll[char][765].bought == 5 and S.db.archivedLoot[char]['765|Mob|Zone'] == 4,
+        'AN-024: PrepareForLogout preserves archivedRoll and archivedLoot intact')
+    S.Init()
+    check(S.db.roll[S.ARCHIVE_DAY] == S.db.archivedRoll and S.db.loot[S.ARCHIVE_DAY] == S.db.archivedLoot,
+        'AN-024: subsequent Store.Init re-aliases ARCHIVE_DAY cleanly without doubling')
+    check(S.db.archivedRoll[char][765].bought == 5 and S.db.archivedLoot[char]['765|Mob|Zone'] == 4,
+        'AN-024: archivedRoll/archivedLoot counts stay exact across logout + reload')
+
+    -- AN-025 helper: Store.CorrectBatch repairs multiple rows in a single replay/version bump
+    fresh()
+    add('AH_BUY', 2447, 10, -1000, now - 100)
+    local bRow1 = add('AH_SELL', 0, 2, 400, now - 50, { name = 'Peacebloom', gross = 400, fee = 0 })
+    local bRow2 = add('AH_SELL', 0, 3, 600, now - 40, { name = 'Peacebloom', gross = 600, fee = 0 })
+    local verBeforeBatch = S.version
+    local bRes = S.CorrectBatch({
+        { eid = bRow1.extra.eid, correction = { action = 'edit', itemID = 2447 } },
+        { eid = bRow2.extra.eid, correction = { action = 'edit', itemID = 2447 } },
+    })
+    check(bRes and bRes.ok and bRes.repaired == 2 and S.version == verBeforeBatch + 1,
+        'AN-025: Store.CorrectBatch repairs 2 blank rows in a single replay (version bumped once)')
+    check(S.Basis(econ, 2447) == 5, 'AN-025: Store.CorrectBatch recomputes FIFO basis across both repaired sales (10 - 2 - 3 = 5)')
+
+    -- AN-032: ListPendingCharMerges tallies rowCount in a single cached pass over DB.days (not O(Candidates * Days))
+    fresh()
+    local dA, dB, dC = S.DayKey(now - 3 * 86400), S.DayKey(now - 2 * 86400), S.DayKey(now - 86400)
+    local old1, old2, old3 = 'Normal-Horde-Forever-Alpha', 'Normal-Horde-Forever-Beta', 'Normal-Horde-Forever-Gamma'
+    local new1, new2, new3 = 'Normal-Horde-Forever-Alpha One', 'Normal-Horde-Forever-Beta Two', 'Normal-Horde-Forever-Gamma Three'
+    local hc32 = {
+        [old1] = { name = 'Alpha', realm = 'Forever', economy = 'Normal-Horde' },
+        [old2] = { name = 'Beta', realm = 'Forever', economy = 'Normal-Horde' },
+        [old3] = { name = 'Gamma', realm = 'Forever', economy = 'Normal-Horde' },
+        [new1] = { name = 'Alpha One', realm = 'Forever', economy = 'Normal-Horde' },
+        [new2] = { name = 'Beta Two', realm = 'Forever', economy = 'Normal-Horde' },
+        [new3] = { name = 'Gamma Three', realm = 'Forever', economy = 'Normal-Horde' },
+    }
+    S.db.days[dA] = { s = S.PackRows({
+        { time = now - 3 * 86400, char = old1, econ = 'Normal-Horde', type = 'AH_BUY', itemID = 2447, qty = 1, unit = 10, total = -10, where = 'AH', extra = { eid = 'c1' } },
+        { time = now - 3 * 86400 + 1, char = old2, econ = 'Normal-Horde', type = 'AH_BUY', itemID = 2447, qty = 1, unit = 10, total = -10, where = 'AH', extra = { eid = 'c2' } },
+    }) }
+    S.db.days[dB] = { s = S.PackRows({
+        { time = now - 2 * 86400, char = old1, econ = 'Normal-Horde', type = 'AH_BUY', itemID = 2447, qty = 1, unit = 10, total = -10, where = 'AH', extra = { eid = 'c3' } },
+        { time = now - 2 * 86400 + 1, char = old3, econ = 'Normal-Horde', type = 'AH_BUY', itemID = 2447, qty = 1, unit = 10, total = -10, where = 'AH', extra = { eid = 'c4' } },
+    }) }
+    S.db.days[dC] = { s = S.PackRows({
+        { time = now - 86400, char = old3, econ = 'Normal-Horde', type = 'AH_BUY', itemID = 2447, qty = 1, unit = 10, total = -10, where = 'AH', extra = { eid = 'c5' } },
+    }) }
+    S.db.archivedDays[dA] = { r = {
+        { time = now - 5 * 86400, char = old2, econ = 'Normal-Horde', type = 'REPAIR', itemID = 0, qty = 0, unit = 0, total = -5, where = 'V', extra = { eid = 'c6' } },
+    } }
+    S.ClearUnpackedCache()
+    local unpackCalls = 0
+    local origUnpack = S.UnpackDayString
+    S.UnpackDayString = function(str) unpackCalls = unpackCalls + 1; return origUnpack(str) end
+    local pend1 = S.ListPendingCharMerges(hc32)
+    local unpackAfter1 = unpackCalls
+    local pend2 = S.ListPendingCharMerges(hc32)
+    local unpackAfter2 = unpackCalls
+    S.UnpackDayString = origUnpack
+    local rcByKey = {}
+    for _, e in ipairs(pend1) do rcByKey[e.oldKey] = e.rowCount end
+    check(rcByKey[old1] == 2 and rcByKey[old2] == 2 and rcByKey[old3] == 2,
+        'AN-032: single-pass tally computes exact rowCount across DB.days and legacy DB.archivedDays tables')
+    check(unpackAfter1 == 3 and unpackAfter2 == 3,
+        'AN-032: ListPendingCharMerges unpacks 3 packed days once across 3 candidates and 0 times on cached repeat (got ' .. tostring(unpackAfter1) .. ', ' .. tostring(unpackAfter2) .. ')')
+    check(#pend2 == #pend1, 'AN-032: cached repeat returns identical candidate count')
+end)
 print(string.format('Accounting store: %d cases, %d assertions, 0 failures',cases,assertions))

@@ -345,6 +345,8 @@ ns.AHBuyEngine = AHBuyEngine
 		itemBuySerial = 0,
 		commodityListings = {},
 		itemListings = {},
+		commRowPool = {},
+		itemRowPool = {},
 		listingsScanned = false,
 		selectedQty = 1,
 		selectedTierIndex = 1,
@@ -379,6 +381,30 @@ ns.AHBuyEngine = AHBuyEngine
 		costCacheQty = -1,
 		recentCache = nil,
 		recentCacheDirty = true,
+		recentCacheIDs = nil,
+		cartCache = nil,
+		cartCacheDirty = true,
+		cartCacheByID = nil,
+		cartCachePriceRev = nil,
+		cartCacheEcon = nil,
+		cartCacheAhRef = nil,
+		cartCacheShopRef = nil,
+		cartCacheCartSig = nil,
+		cartCacheShopSig = nil,
+		cartCacheAhCount = nil,
+		cartCacheShopCount = nil,
+		cartCacheHash = nil,
+		watchlistCache = nil,
+		watchlistCacheDirty = true,
+		watchlistCacheByID = nil,
+		watchlistCacheWlRef = nil,
+		watchlistCacheVer = nil,
+		watchlistCachePriceRev = nil,
+		watchlistCacheEcon = nil,
+		watchlistCacheEntriesRef = nil,
+		watchlistCacheEntriesCount = nil,
+		watchlistCacheHash = nil,
+		watchlistListenerReg = nil,
 	}
 
 	local PRIVATE_EVENTS = {
@@ -901,12 +927,31 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 	end
 
+	local function wipePooledRows(arr, pool)
+		if type(arr) ~= "table" then return end
+		for i = #arr, 1, -1 do
+			local row = arr[i]
+			arr[i] = nil
+			if pool and type(row) == "table" and #pool < 200 then
+				row.rawInfo = nil
+				row.itemKey = nil
+				row.owners = nil
+				pool[#pool + 1] = row
+			end
+		end
+	end
+
 	local function processCommodityResults(itemID)
 		local ah = _G.C_AuctionHouse
 		local entries = S.commodityListings
 		if type(entries) ~= "table" then
 			entries = {}
 			S.commodityListings = entries
+		end
+		local commPool = S.commRowPool
+		if type(commPool) ~= "table" then
+			commPool = {}
+			S.commRowPool = commPool
 		end
 		local oldLen = #entries
 		local outIdx = 0
@@ -965,7 +1010,13 @@ ns.AHBuyEngine = AHBuyEngine
 					outIdx = outIdx + 1
 					local e = entries[outIdx]
 					if not e then
-						e = {}
+						local pn = #commPool
+						if pn > 0 then
+							e = commPool[pn]
+							commPool[pn] = nil
+						else
+							e = {}
+						end
 						entries[outIdx] = e
 					end
 					e.rowIndex = outIdx
@@ -985,7 +1036,11 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 
 		for i = outIdx + 1, oldLen do
+			local stale = entries[i]
 			entries[i] = nil
+			if type(stale) == "table" and #commPool < 200 then
+				commPool[#commPool + 1] = stale
+			end
 		end
 
 		local rBuy, rTot = cumBuyable, cumTotal
@@ -1003,7 +1058,7 @@ ns.AHBuyEngine = AHBuyEngine
 		end
 
 		S.commodityListings = entries
-		S.itemListings = {}
+		wipePooledRows(S.itemListings, S.itemRowPool)
 		S.totalBuyableQty = rBuy
 		S.listingsScanned = true
 
@@ -1121,7 +1176,18 @@ ns.AHBuyEngine = AHBuyEngine
 
 	local function processItemResults(itemKey)
 		local ah = _G.C_AuctionHouse
-		local entries = {}
+		local entries = S.itemListings
+		if type(entries) ~= "table" then
+			entries = {}
+			S.itemListings = entries
+		end
+		local itemPool = S.itemRowPool
+		if type(itemPool) ~= "table" then
+			itemPool = {}
+			S.itemRowPool = itemPool
+		end
+		local oldLen = #entries
+		local outIdx = 0
 		local num = (type(ah) == "table" and type(ah.GetNumItemSearchResults) == "function")
 			and safeInt(ah.GetNumItemSearchResults(itemKey)) or 0
 		local ownAltSet = getOwnAltSet()
@@ -1179,37 +1245,60 @@ ns.AHBuyEngine = AHBuyEngine
 					if prevSelID and aid == prevSelID then
 						prevStillExists = true
 					end
-					entries[#entries + 1] = {
-						auctionID = aid,
-						itemKey = rKey,
-						itemLink = readable(info.itemLink) and info.itemLink or nil,
-						buyoutAmount = buyout,
-						bidAmount = bid,
-						unitPrice = unitBuyout or 0,
-						quantity = lotQty,
-						lotQty = lotQty,
-						bucketCount = bucketCount,
-						itemLevel = ilvl,
-						suffix = suffix,
-						owners = readable(info.owners) and info.owners or nil,
-						totalNumberOfOwners = safeInt(info.totalNumberOfOwners) or 0,
-						sellerText = formatSellerText(info.owners, info.totalNumberOfOwners, isOwn, ownAltName),
-						containsOwnerItem = isOwn,
-						containsAccountItem = isAcct,
-						ownAltName = ownAltName,
-						timeLeft = safeInt(info.timeLeft),
-						marketPct = pct,
-						rawInfo = info,
-					}
+					outIdx = outIdx + 1
+					local e = entries[outIdx]
+					if not e then
+						local pn = #itemPool
+						if pn > 0 then
+							e = itemPool[pn]
+							itemPool[pn] = nil
+						else
+							e = {}
+						end
+						entries[outIdx] = e
+					end
+					e.auctionID = aid
+					e.itemKey = rKey
+					e.itemLink = readable(info.itemLink) and info.itemLink or nil
+					e.buyoutAmount = buyout
+					e.bidAmount = bid
+					e.unitPrice = unitBuyout or 0
+					e.quantity = lotQty
+					e.lotQty = lotQty
+					e.bucketCount = bucketCount
+					e.itemLevel = ilvl
+					e.suffix = suffix
+					e.owners = readable(info.owners) and info.owners or nil
+					e.totalNumberOfOwners = safeInt(info.totalNumberOfOwners) or 0
+					e.sellerText = formatSellerText(info.owners, info.totalNumberOfOwners, isOwn, ownAltName)
+					e.containsOwnerItem = isOwn
+					e.containsAccountItem = isAcct
+					e.ownAltName = ownAltName
+					e.timeLeft = safeInt(info.timeLeft)
+					e.marketPct = pct
+					e.rawInfo = info
 				end
 			end
 		end
 
-		table.sort(entries, sortItemEntries)
+		for i = outIdx + 1, oldLen do
+			local stale = entries[i]
+			entries[i] = nil
+			if type(stale) == "table" and #itemPool < 200 then
+				stale.rawInfo = nil
+				stale.itemKey = nil
+				stale.owners = nil
+				itemPool[#itemPool + 1] = stale
+			end
+		end
+
+		if outIdx > 1 then
+			table.sort(entries, sortItemEntries)
+		end
 
 		S.itemListings = entries
-		S.commodityListings = {}
-		S.totalBuyableQty = #entries
+		wipePooledRows(S.commodityListings, S.commRowPool)
+		S.totalBuyableQty = outIdx
 		S.listingsScanned = true
 
 		if not prevStillExists then
@@ -1275,7 +1364,13 @@ ns.AHBuyEngine = AHBuyEngine
 			entry._metaResolved = true
 			return entry
 		end
-		-- Fast lightweight resolution for browse display rows: GetItemKeyInfo first, fallback only if missing
+		if entry._needCanonicalPrice then
+			local can = type(ns.GetCanonicalItemPrice) == "function" and ns.GetCanonicalItemPrice(id) or nil
+			entry.minPrice = (can and safeInt(can.price)) or entry._fallbackUnitAH or 0
+			entry.totalQuantity = (can and safeInt(can.listed)) or 0
+			entry._needCanonicalPrice = nil
+		end
+		-- Fast lightweight resolution for browse/cart/watchlist display rows: GetItemKeyInfo first, fallback only if missing
 		local ah = _G.C_AuctionHouse
 		local name, quality, icon, isCommodity = entry.name, entry.quality, entry.icon, entry.isCommodity
 		local itemLevel = entry.itemLevel or (type(entry.itemKey) == "table" and safeInt(entry.itemKey.itemLevel)) or 0
@@ -1507,14 +1602,67 @@ ns.AHBuyEngine = AHBuyEngine
 	-----------------------------------------------------------------------------------------------
 	-- Left-Pane Source Lists (Read-Only Cart, Watchlist, Recent, Search)
 	-----------------------------------------------------------------------------------------------
+	local function computeCartFingerprint(ahItems, shopRows)
+		local h = 17
+		local ahN = (type(ahItems) == "table") and #ahItems or 0
+		local shN = (type(shopRows) == "table") and #shopRows or 0
+		for i = 1, ahN do
+			local it = ahItems[i]
+			if readable(it) and type(it) == "table" then
+				local id = safeInt(it.itemID) or 0
+				local rem = safeInt(it.remaining) or safeInt(it.needed) or 0
+				local need = safeInt(it.needed) or rem
+				local lu = safeInt(it.liveUnit) or 0
+				local tu = safeInt(it.targetUnit) or safeInt(it.unitPrice) or 0
+				local ilvl = safeInt(it.itemLevel) or 0
+				local suf = safeInt(it.itemSuffix) or 0
+				h = (h * 31 + id * 7 + rem * 13 + need * 3 + lu * 5 + tu * 11 + ilvl * 17 + suf * 19 + i) % 2147483647
+			end
+		end
+		h = (h * 37 + ahN) % 2147483647
+		for i = 1, shN do
+			local row = shopRows[i]
+			if readable(row) and type(row) == "table" then
+				local skip = (row.isVendor or row.makeMyself) and 1 or 0
+				local id = safeInt(row.itemID) or 0
+				local qty = safeInt(row.qty) or safeInt(row.needed) or 1
+				local up = safeInt(row.ahUnitPrice) or safeInt(row.unitPrice) or 0
+				h = (h * 31 + id * 7 + qty * 13 + up * 5 + skip * 23 + i) % 2147483647
+			end
+		end
+		return ahN, shN, (h * 41 + shN) % 2147483647
+	end
+
 	local function buildCartSourceList()
-		local out = {}
-		local seen = {}
 		local of = ns.MarketScan and ns.MarketScan.OrderFlow
 		local st = of and type(of.GetState) == "function" and of.GetState() or nil
 		local ahItems = st and st.stages and st.stages.ah and st.stages.ah.items
-		if type(ahItems) == "table" and #ahItems > 0 then
-			for i = 1, #ahItems do
+		local app = ns.app
+		local shopRows = app and (app.rawUnifiedShoppingRows or app.activeShoppingRows)
+		local priceRev = (ns.GetPriceDataRevision and tonumber(ns.GetPriceDataRevision())) or tonumber(ns.priceCacheEpoch) or 0
+		local econ = (type(ns.DetectActiveEconomy) == "function" and ns.DetectActiveEconomy()) or ""
+		local cartSig = st and st.cartSig or nil
+		local shopSig = app and app._shoppingSyncSig or nil
+		local ahN, shN, fpHash = computeCartFingerprint(ahItems, shopRows)
+
+		if S.cartCache ~= nil and not S.cartCacheDirty
+			and S.cartCachePriceRev == priceRev
+			and S.cartCacheEcon == econ
+			and S.cartCacheAhRef == ahItems
+			and S.cartCacheShopRef == shopRows
+			and S.cartCacheCartSig == cartSig
+			and S.cartCacheShopSig == shopSig
+			and S.cartCacheAhCount == ahN
+			and S.cartCacheShopCount == shN
+			and S.cartCacheHash == fpHash then
+			return S.cartCache
+		end
+
+		local out = {}
+		local seen = {}
+		local byID = {}
+		if type(ahItems) == "table" and ahN > 0 then
+			for i = 1, ahN do
 				local it = ahItems[i]
 				if readable(it) and type(it) == "table" then
 					local id = safeInt(it.itemID)
@@ -1522,32 +1670,31 @@ ns.AHBuyEngine = AHBuyEngine
 					if id and id > 0 and rem > 0 and not seen[id] then
 						seen[id] = true
 						local key = makeItemKey(id, it.itemLevel, it.itemSuffix)
-						local meta = resolveItemMeta(id, key, it.name)
-						out[#out + 1] = {
+						local row = {
 							itemID = id,
 							itemKey = key,
 							sig = itemKeySig(key),
-							name = meta.name,
-							quality = safeInt(it.quality) or meta.quality,
-							icon = meta.icon,
-							itemLevel = meta.itemLevel,
-							isCommodity = meta.isCommodity,
-							maxStack = meta.maxStack,
+							name = (readable(it.name) and type(it.name) == "string" and it.name ~= "") and it.name or nil,
+							quality = safeInt(it.quality),
+							icon = nil,
+							itemLevel = safeInt(it.itemLevel) or 0,
+							isCommodity = (type(it.isCommodity) == "boolean") and it.isCommodity or nil,
 							needed = safeInt(it.needed) or rem,
 							remaining = rem,
 							targetUnit = safeInt(it.targetUnit) or safeInt(it.unitPrice) or 0,
 							minPrice = safeInt(it.liveUnit) or safeInt(it.targetUnit) or 0,
 							totalQuantity = rem,
 							sourceTag = "cart",
+							_metaResolved = false,
 						}
+						out[#out + 1] = row
+						byID[id] = row
 					end
 				end
 			end
 		end
-		local app = ns.app
-		local shopRows = app and (app.rawUnifiedShoppingRows or app.activeShoppingRows)
-		if type(shopRows) == "table" then
-			for i = 1, #shopRows do
+		if type(shopRows) == "table" and shN > 0 then
+			for i = 1, shN do
 				local row = shopRows[i]
 				if readable(row) and type(row) == "table" and not row.isVendor and not row.makeMyself then
 					local id = safeInt(row.itemID)
@@ -1555,36 +1702,78 @@ ns.AHBuyEngine = AHBuyEngine
 					if id and id > 0 and qty > 0 and not seen[id] then
 						seen[id] = true
 						local key = makeItemKey(id)
-						local meta = resolveItemMeta(id, key, row.name)
-						out[#out + 1] = {
+						local entry = {
 							itemID = id,
 							itemKey = key,
 							sig = itemKeySig(key),
-							name = meta.name,
-							quality = meta.quality,
-							icon = meta.icon,
-							itemLevel = meta.itemLevel,
-							isCommodity = meta.isCommodity,
-							maxStack = meta.maxStack,
+							name = (readable(row.name) and type(row.name) == "string" and row.name ~= "") and row.name or nil,
+							quality = safeInt(row.quality),
+							icon = nil,
+							itemLevel = 0,
+							isCommodity = nil,
 							needed = qty,
 							remaining = qty,
 							targetUnit = safeInt(row.ahUnitPrice) or safeInt(row.unitPrice) or 0,
 							minPrice = safeInt(row.ahUnitPrice) or safeInt(row.unitPrice) or 0,
 							totalQuantity = qty,
 							sourceTag = "cart",
+							_metaResolved = false,
 						}
+						out[#out + 1] = entry
+						byID[id] = entry
 					end
 				end
 			end
 		end
+		S.cartCache = out
+		S.cartCacheByID = byID
+		S.cartCacheDirty = false
+		S.cartCachePriceRev = priceRev
+		S.cartCacheEcon = econ
+		S.cartCacheAhRef = ahItems
+		S.cartCacheShopRef = shopRows
+		S.cartCacheCartSig = cartSig
+		S.cartCacheShopSig = shopSig
+		S.cartCacheAhCount = ahN
+		S.cartCacheShopCount = shN
+		S.cartCacheHash = fpHash
 		return out
 	end
 
+	local function onWatchlistChanged()
+		S.watchlistCacheDirty = true
+	end
+
 	local function buildWatchlistSourceList()
-		local out = {}
-		local seen = {}
 		local wl = ns.Watchlist
-		if type(wl) ~= "table" then return out end
+		local priceRev = (ns.GetPriceDataRevision and tonumber(ns.GetPriceDataRevision())) or tonumber(ns.priceCacheEpoch) or 0
+		local econ = (type(ns.DetectActiveEconomy) == "function" and ns.DetectActiveEconomy()) or ""
+		if type(wl) ~= "table" then
+			if S.watchlistCache ~= nil and S.watchlistCacheWlRef == nil and not S.watchlistCacheDirty then
+				return S.watchlistCache
+			end
+			S.watchlistCache = {}
+			S.watchlistCacheByID = nil
+			S.watchlistCacheDirty = false
+			S.watchlistCacheWlRef = nil
+			S.watchlistCacheVer = nil
+			S.watchlistCachePriceRev = priceRev
+			S.watchlistCacheEcon = econ
+			return S.watchlistCache
+		end
+		if type(wl.RegisterListener) == "function" and S.watchlistListenerReg ~= wl.RegisterListener then
+			S.watchlistListenerReg = wl.RegisterListener
+			pcall(wl.RegisterListener, onWatchlistChanged)
+		end
+		local wlVer = (type(wl.GetVersion) == "function" and wl.GetVersion()) or nil
+		if wlVer ~= nil and S.watchlistCache ~= nil and not S.watchlistCacheDirty
+			and S.watchlistCacheWlRef == wl
+			and S.watchlistCacheVer == wlVer
+			and S.watchlistCachePriceRev == priceRev
+			and S.watchlistCacheEcon == econ then
+			return S.watchlistCache
+		end
+
 		local entries = nil
 		if type(wl.GetEntries) == "function" then
 			local ok, list = pcall(wl.GetEntries)
@@ -1594,33 +1783,74 @@ ns.AHBuyEngine = AHBuyEngine
 			local ok, list = pcall(wl.GetRows)
 			if ok and type(list) == "table" then entries = list end
 		end
-		if type(entries) ~= "table" then return out end
-		for i = 1, #entries do
-			local e = entries[i]
-			if readable(e) and type(e) == "table" then
-				local id = safeInt(e.itemID) or safeInt(e.outputItemID) or safeInt(e.resultItemID)
-				if id and id > 0 and not seen[id] then
-					seen[id] = true
-					local key = makeItemKey(id)
-					local meta = resolveItemMeta(id, key, e.name)
-					local can = type(ns.GetCanonicalItemPrice) == "function" and ns.GetCanonicalItemPrice(id) or nil
-					out[#out + 1] = {
-						itemID = id,
-						itemKey = key,
-						sig = itemKeySig(key),
-						name = meta.name,
-						quality = meta.quality,
-						icon = meta.icon,
-						itemLevel = meta.itemLevel,
-						isCommodity = meta.isCommodity,
-						maxStack = meta.maxStack,
-						minPrice = (can and safeInt(can.price)) or safeInt(e.unitAH) or 0,
-						totalQuantity = (can and safeInt(can.listed)) or 0,
-						sourceTag = "watchlist",
-					}
+
+		local entN = (type(entries) == "table") and #entries or 0
+		local entHash = 19
+		if wlVer == nil and type(entries) == "table" then
+			for i = 1, entN do
+				local e = entries[i]
+				if readable(e) and type(e) == "table" then
+					local id = safeInt(e.itemID) or safeInt(e.outputItemID) or safeInt(e.resultItemID) or 0
+					local uah = safeInt(e.unitAH) or 0
+					entHash = (entHash * 31 + id * 7 + uah * 13 + i) % 2147483647
+				end
+			end
+			if S.watchlistCache ~= nil and not S.watchlistCacheDirty
+				and S.watchlistCacheWlRef == wl
+				and S.watchlistCacheVer == nil
+				and S.watchlistCachePriceRev == priceRev
+				and S.watchlistCacheEcon == econ
+				and S.watchlistCacheEntriesRef == entries
+				and S.watchlistCacheEntriesCount == entN
+				and S.watchlistCacheHash == entHash then
+				return S.watchlistCache
+			end
+		end
+
+		local out = {}
+		local seen = {}
+		local byID = {}
+		if type(entries) == "table" then
+			for i = 1, entN do
+				local e = entries[i]
+				if readable(e) and type(e) == "table" then
+					local id = safeInt(e.itemID) or safeInt(e.outputItemID) or safeInt(e.resultItemID)
+					if id and id > 0 and not seen[id] then
+						seen[id] = true
+						local key = makeItemKey(id)
+						local fallbackUAH = safeInt(e.unitAH) or 0
+						local row = {
+							itemID = id,
+							itemKey = key,
+							sig = itemKeySig(key),
+							name = (readable(e.name) and type(e.name) == "string" and e.name ~= "") and e.name or nil,
+							quality = safeInt(e.quality),
+							icon = nil,
+							itemLevel = 0,
+							isCommodity = nil,
+							minPrice = fallbackUAH,
+							totalQuantity = 0,
+							sourceTag = "watchlist",
+							_fallbackUnitAH = fallbackUAH,
+							_needCanonicalPrice = true,
+							_metaResolved = false,
+						}
+						out[#out + 1] = row
+						byID[id] = row
+					end
 				end
 			end
 		end
+		S.watchlistCache = out
+		S.watchlistCacheByID = byID
+		S.watchlistCacheDirty = false
+		S.watchlistCacheWlRef = wl
+		S.watchlistCacheVer = wlVer
+		S.watchlistCachePriceRev = priceRev
+		S.watchlistCacheEcon = econ
+		S.watchlistCacheEntriesRef = entries
+		S.watchlistCacheEntriesCount = entN
+		S.watchlistCacheHash = entHash
 		return out
 	end
 
@@ -1635,12 +1865,20 @@ ns.AHBuyEngine = AHBuyEngine
 			return S.recentCache
 		end
 		local out = {}
+		local ids = S.recentCacheIDs
+		if type(ids) ~= "table" then
+			ids = {}
+			S.recentCacheIDs = ids
+		else
+			for k in pairs(ids) do ids[k] = nil end
+		end
 		for i = 1, #recList do
 			local r = recList[i]
 			if type(r) == "table" and safeInt(r.itemID) and safeInt(r.itemID) > 0 then
 				local key = makeItemKey(r.itemID, r.itemLevel, r.itemSuffix, r.battlePetSpeciesID)
 				local meta = resolveItemMeta(r.itemID, key, r.name)
 				local can = type(ns.GetCanonicalItemPrice) == "function" and ns.GetCanonicalItemPrice(r.itemID) or nil
+				ids[r.itemID] = true
 				out[#out + 1] = {
 					itemID = r.itemID,
 					itemKey = key,
@@ -1887,8 +2125,8 @@ ns.AHBuyEngine = AHBuyEngine
 		}
 		S.selectedItemKey = key
 		S.selectedItemKeySig = S.selectedItem.sig
-		S.commodityListings = {}
-		S.itemListings = {}
+		wipePooledRows(S.commodityListings, S.commRowPool)
+		wipePooledRows(S.itemListings, S.itemRowPool)
 		S.listingsScanned = false
 		S.totalBuyableQty = 0
 		S.selectedAuctionID = nil
@@ -2534,7 +2772,13 @@ ns.AHBuyEngine = AHBuyEngine
 					rec.bucketCount = math.max(0, bCount - lotQty)
 					bucketNeedsRefresh = true
 				else
-					table.remove(S.itemListings, i)
+					local pruned = table.remove(S.itemListings, i)
+					if type(pruned) == "table" and type(S.itemRowPool) == "table" and #S.itemRowPool < 200 then
+						pruned.rawInfo = nil
+						pruned.itemKey = nil
+						pruned.owners = nil
+						S.itemRowPool[#S.itemRowPool + 1] = pruned
+					end
 					removed = true
 				end
 				break
@@ -2624,14 +2868,19 @@ ns.AHBuyEngine = AHBuyEngine
 			local id = safeInt(arg1)
 			if not id or id <= 0 then return false end
 			local updated = false
-			S.recentCacheDirty = true
-			if type(S.recentCache) == "table" then
-				for i = 1, #S.recentCache do
-					if S.recentCache[i].itemID == id then
-						updated = true
-						break
-					end
-				end
+			if S.recentCacheIDs and S.recentCacheIDs[id] then
+				S.recentCacheDirty = true
+				updated = true
+			end
+			local cartRow = S.cartCacheByID and S.cartCacheByID[id] or nil
+			if type(cartRow) == "table" and cartRow._metaResolved then
+				resolveItemMetaInto(cartRow, id, cartRow.itemKey, cartRow.name)
+				updated = true
+			end
+			local wlRow = S.watchlistCacheByID and S.watchlistCacheByID[id] or nil
+			if type(wlRow) == "table" and wlRow._metaResolved then
+				resolveItemMetaInto(wlRow, id, wlRow.itemKey, wlRow.name)
+				updated = true
 			end
 			local bucket = S.browseByItemID[id]
 			if type(bucket) == "table" then
@@ -3061,6 +3310,8 @@ ns.AHBuyEngine = AHBuyEngine
 		S.ownAltSig = nil
 		S.costCacheVer = -1
 		S.recentCacheDirty = true
+		S.cartCacheDirty = true
+		S.watchlistCacheDirty = true
 		cancelCommodityQuote(true)
 		clearConfirmations()
 		syncPrivateEvents(false)
@@ -3107,8 +3358,8 @@ ns.AHBuyEngine = AHBuyEngine
 		S.selectedItem = nil
 		S.selectedItemKey = nil
 		S.selectedItemKeySig = ""
-		S.commodityListings = {}
-		S.itemListings = {}
+		wipePooledRows(S.commodityListings, S.commRowPool)
+		wipePooledRows(S.itemListings, S.itemRowPool)
 		S.listingsScanned = false
 		S.selectedQty = 1
 		S.selectedTierIndex = 1
@@ -3136,8 +3387,31 @@ ns.AHBuyEngine = AHBuyEngine
 		S.costCacheVer = -1
 		S.recentCache = nil
 		S.recentCacheDirty = true
+		S.recentCacheIDs = nil
 		S.recentCachePriceRev = nil
 		S.recentCacheEcon = nil
 		S.recentCacheStoreRef = nil
+		S.cartCache = nil
+		S.cartCacheDirty = true
+		S.cartCacheByID = nil
+		S.cartCachePriceRev = nil
+		S.cartCacheEcon = nil
+		S.cartCacheAhRef = nil
+		S.cartCacheShopRef = nil
+		S.cartCacheCartSig = nil
+		S.cartCacheShopSig = nil
+		S.cartCacheAhCount = nil
+		S.cartCacheShopCount = nil
+		S.cartCacheHash = nil
+		S.watchlistCache = nil
+		S.watchlistCacheDirty = true
+		S.watchlistCacheByID = nil
+		S.watchlistCacheWlRef = nil
+		S.watchlistCacheVer = nil
+		S.watchlistCachePriceRev = nil
+		S.watchlistCacheEcon = nil
+		S.watchlistCacheEntriesRef = nil
+		S.watchlistCacheEntriesCount = nil
+		S.watchlistCacheHash = nil
 	end
 end)()

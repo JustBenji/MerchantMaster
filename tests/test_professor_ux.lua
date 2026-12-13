@@ -1006,15 +1006,16 @@ do
 	local tsRec = MP.RECIPES.alchemy and MP.RECIPES.alchemy[1]
 	check(tsRec ~= nil and tsRec.s ~= nil, "Found sample Alchemy recipe for live scan test")
 	local origNumTS, origInfoTS, origLineTS = _G.GetNumTradeSkills, _G.GetTradeSkillInfo, _G.GetTradeSkillLine
-	local origPlayerProfs, origModernTS = ns.GetPlayerProfessions, _G.C_TradeSkillUI
+	local origPlayerProfs, origLiveProfs, origModernTS = ns.GetPlayerProfessions, ns.GetLivePlayerProfessions, _G.C_TradeSkillUI
 	ns.GetPlayerProfessions = function() return { alchemy = 120 } end
+	ns.GetLivePlayerProfessions = function() return { alchemy = 120 } end
 	_G.C_TradeSkillUI = nil
 	_G.GetTradeSkillLine = function() return "Alchemy", 120 end
 	_G.GetNumTradeSkills = function() return 1 end
 	_G.GetTradeSkillInfo = function() return tsRec.n, "trivial" end
 	papp.cacheOpenTradeSkills()
 	_G.GetNumTradeSkills, _G.GetTradeSkillInfo, _G.GetTradeSkillLine = origNumTS, origInfoTS, origLineTS
-	ns.GetPlayerProfessions, _G.C_TradeSkillUI = origPlayerProfs, origModernTS
+	ns.GetPlayerProfessions, ns.GetLivePlayerProfessions, _G.C_TradeSkillUI = origPlayerProfs, origLiveProfs, origModernTS
 	local pdb2 = MP.GetDB()
 	check(pdb2.liveThresholds and pdb2.liveThresholds[tsRec.s] and (pdb2.liveThresholds[tsRec.s].maxGr or 999) <= 120,
 		"cacheOpenTradeSkills records live color bounds via MP.RecordLiveRecipeColor")
@@ -1818,6 +1819,215 @@ do
 		_G.GetItemInfo = origGetInfo
 		_G.C_Container = origCont
 		_G.NUM_BAG_SLOTS = origNumBags
+	end
+
+	-- Phase-2 AH-029 & AH-030 UI regressions
+	do
+		-- AH-029: fromBox/toBox commitBounds re-entrancy + unchanged skip + cancelBounds zero-refresh
+		local fromBox = papp.ui.fromBox
+		local toBox = papp.ui.toBox
+		local origFromClear = fromBox.ClearFocus
+		local origToClear = toBox.ClearFocus
+		local origRefresh = app.refresh
+		local refreshCount = 0
+		-- Simulate real WoW ClearFocus firing OnEditFocusLost synchronously
+		fromBox.ClearFocus = function(self)
+			if origFromClear then origFromClear(self) end
+			local fn = self:GetScript("OnEditFocusLost")
+			if fn then fn(self) end
+		end
+		toBox.ClearFocus = function(self)
+			if origToClear then origToClear(self) end
+			local fn = self:GetScript("OnEditFocusLost")
+			if fn then fn(self) end
+		end
+		app.refresh = function(...)
+			refreshCount = refreshCount + 1
+			return origRefresh(...)
+		end
+		profDB.selectedProf = "alchemy"
+		profDB.profTargets.alchemy = { from = 1, to = 300 }
+		fromBox:SetText("1")
+		toBox:SetText("300")
+		-- Unchanged focus-lost triggers 0 refreshes
+		refreshCount = 0
+		fromBox:GetScript("OnEditFocusLost")(fromBox)
+		check(refreshCount == 0, "AH-029: Unchanged fromBox OnEditFocusLost triggers 0 refreshes (got " .. tostring(refreshCount) .. ")")
+		-- Changed Enter triggers exactly 1 refresh (not 2 via ClearFocus -> OnEditFocusLost)
+		refreshCount = 0
+		fromBox:SetText("50")
+		fromBox:GetScript("OnEnterPressed")(fromBox)
+		check(refreshCount == 1 and profDB.profTargets.alchemy.from == 50,
+			"AH-029: Changed fromBox OnEnterPressed triggers exactly 1 refresh despite ClearFocus->OnEditFocusLost (got " .. tostring(refreshCount) .. ")")
+		-- Escape triggers 0 refreshes even when ClearFocus fires OnEditFocusLost
+		refreshCount = 0
+		fromBox:SetText("199")
+		fromBox:GetScript("OnEscapePressed")(fromBox)
+		check(refreshCount == 0 and fromBox:GetText() == "50",
+			"AH-029: fromBox OnEscapePressed restores '50' with 0 refreshes (got " .. tostring(refreshCount) .. ")")
+		fromBox.ClearFocus = origFromClear
+		toBox.ClearFocus = origToClear
+		app.refresh = origRefresh
+		profDB.profTargets.alchemy = { from = 1, to = 300 }
+
+		-- AH-029: prof_browse avoids redundant GetSkillUpChance / GetSkillColor / GetEffectiveRecipeReqs & tostring(fn)
+		local origChance = MP.GetSkillUpChance
+		local origColor = MP.GetSkillColor
+		local origEffReqs = MP.GetEffectiveRecipeReqs
+		local origEval = MP.EvaluateRecipeForSolver
+		local chanceCalls, colorCalls, directReqCalls, evalCalls = 0, 0, 0, 0
+		MP.GetSkillUpChance = function(...) chanceCalls = chanceCalls + 1; return origChance(...) end
+		MP.GetSkillColor = function(...) colorCalls = colorCalls + 1; return origColor(...) end
+		MP.GetEffectiveRecipeReqs = function(...) directReqCalls = directReqCalls + 1; return origEffReqs(...) end
+		MP.EvaluateRecipeForSolver = function(...) evalCalls = evalCalls + 1; return origEval(...) end
+		papp._browseCache = nil
+		app.setTab("prof_browse")
+		drainTimers()
+		MP.GetSkillUpChance = origChance
+		MP.GetSkillColor = origColor
+		MP.GetEffectiveRecipeReqs = origEffReqs
+		MP.EvaluateRecipeForSolver = origEval
+		check(evalCalls > 0 and chanceCalls == 0 and colorCalls == 0,
+			string.format("AH-029: prof_browse computes chance/color from ev thresholds without extra GetSkillUpChance/GetSkillColor calls (eval=%d chance=%d color=%d)",
+				evalCalls, chanceCalls, colorCalls))
+		local rawAlchCount = #(MP.RECIPES.alchemy or {})
+		check(directReqCalls <= evalCalls + rawAlchCount,
+			string.format("AH-029: prof_browse avoids 4x redundant GetEffectiveRecipeReqs calls (reqs=%d eval=%d)", directReqCalls, evalCalls))
+		local bcKey = papp._browseCache and papp._browseCache.key or ""
+		check(not bcKey:find("function:", 1, true),
+			"AH-029: browseCacheKey drops tostring(fn) function address serialization")
+
+		-- AH-030: TRAINER_UPDATE/TRAINER_SHOW gate invalidations on changed==true
+		local profEv = findProfEventFrame()
+		check(profEv ~= nil, "AH-030: Found UI_Professor event frame")
+		local origNumTrn, origTrnInfo, origTrnCost, origTrnSkill, origTrnLvl, origIsTrade =
+			_G.GetNumTrainerServices, _G.GetTrainerServiceInfo, _G.GetTrainerServiceCost, _G.GetTrainerServiceSkillReq, _G.GetTrainerServiceLevelReq, _G.IsTradeskillTrainer
+		local origTip = _G.C_TooltipInfo
+		local origInvRS = app.invalidateRecipeStats
+		local trainerInvCalls = 0
+		app.invalidateRecipeStats = function(reason, ...)
+			if reason == "trainer" then trainerInvCalls = trainerInvCalls + 1 end
+			return origInvRS(reason, ...)
+		end
+		local trnPrice = 1234
+		local trnSample = nil
+		for _, r in ipairs(MP.RECIPES.alchemy or {}) do
+			if r.src == "trainer" and r.s then trnSample = r; break end
+		end
+		check(trnSample ~= nil, "AH-030: Found sample Alchemy trainer recipe")
+		local savedCostPrev = profDB.trainerCosts and profDB.trainerCosts[trnSample.s]
+		local savedCostNamePrev = profDB.trainerCosts and profDB.trainerCosts[trnSample.n]
+		if profDB.trainerCosts then
+			profDB.trainerCosts[trnSample.s] = nil
+			profDB.trainerCosts[trnSample.n] = nil
+		end
+		_G.IsTradeskillTrainer = function() return true end
+		_G.GetNumTrainerServices = function() return 1 end
+		_G.GetTrainerServiceInfo = function() return trnSample.n, "", "available" end
+		_G.GetTrainerServiceCost = function() return trnPrice end
+		_G.GetTrainerServiceSkillReq = function() return "Alchemy", trnSample.req or 1 end
+		_G.GetTrainerServiceLevelReq = function() return 1 end
+		_G.C_TooltipInfo = { GetTrainerService = function() return { id = trnSample.s } end }
+
+		local revBefore = papp._browseRev or 0
+		profEv._scripts.OnEvent(profEv, "TRAINER_SHOW")
+		check(trainerInvCalls == 1 and (papp._browseRev or 0) == revBefore + 1,
+			"AH-030: First TRAINER_SHOW with new fee invalidates once and bumps _browseRev (inv=" .. tostring(trainerInvCalls) .. ")")
+
+		-- Repeat unchanged TRAINER_UPDATE storm triggers 0 invalidations and 0 _browseRev bumps
+		for _ = 1, 5 do
+			profEv._scripts.OnEvent(profEv, "TRAINER_UPDATE")
+		end
+		check(trainerInvCalls == 1 and (papp._browseRev or 0) == revBefore + 1,
+			"AH-030: 5 unchanged TRAINER_UPDATE events trigger 0 extra invalidations and 0 _browseRev bumps (inv=" .. tostring(trainerInvCalls) .. ")")
+
+		-- Actual fee change triggers exactly 1 invalidation
+		trnPrice = 1235
+		profEv._scripts.OnEvent(profEv, "TRAINER_UPDATE")
+		check(trainerInvCalls == 2 and (papp._browseRev or 0) == revBefore + 2,
+			"AH-030: Changed trainer fee triggers 1 invalidation and 1 _browseRev bump (inv=" .. tostring(trainerInvCalls) .. ")")
+
+		if profDB.trainerCosts then
+			profDB.trainerCosts[trnSample.s] = savedCostPrev
+			profDB.trainerCosts[trnSample.n] = savedCostNamePrev
+		end
+		app.invalidateRecipeStats = origInvRS
+		_G.GetNumTrainerServices, _G.GetTrainerServiceInfo, _G.GetTrainerServiceCost, _G.GetTrainerServiceSkillReq, _G.GetTrainerServiceLevelReq, _G.IsTradeskillTrainer =
+			origNumTrn, origTrnInfo, origTrnCost, origTrnSkill, origTrnLvl, origIsTrade
+		_G.C_TooltipInfo = origTip
+
+		-- AH-030: cacheOpenTradeSkills fallback uses GetLivePlayerProfessions (not alt-merged) and scans GetNumCrafts
+		local enchRec = MP.RECIPES.enchanting and MP.RECIPES.enchanting[1]
+		if enchRec and enchRec.s then
+			local origScanTSW = app.scanTradeSkillWindow
+			local origGetLive = ns.GetLivePlayerProfessions
+			local origGetAll = ns.GetPlayerProfessions
+			local origModern = _G.C_TradeSkillUI
+			local origNumTS = _G.GetNumTradeSkills
+			local origNumCrafts = _G.GetNumCrafts
+			local origCraftInfo = _G.GetCraftInfo
+			local origCraftLine = _G.GetCraftDisplaySkillLine
+			local origCraftLink = _G.GetCraftItemLink
+			local ck30 = MP.GetCharKey()
+			local savedKnown = profDB.knownSpells and profDB.knownSpells[ck30] and profDB.knownSpells[ck30][enchRec.s]
+			local savedLT = profDB.liveThresholds and profDB.liveThresholds[enchRec.s]
+			if profDB.knownSpells and profDB.knownSpells[ck30] then profDB.knownSpells[ck30][enchRec.s] = nil end
+			if profDB.liveThresholds then profDB.liveThresholds[enchRec.s] = nil end
+
+			app.scanTradeSkillWindow = nil
+			_G.C_TradeSkillUI = nil
+			_G.GetNumTradeSkills = nil
+			_G.GetNumCrafts = function() return 1 end
+			_G.GetCraftInfo = function() return enchRec.n, "", "trivial" end
+			_G.GetCraftDisplaySkillLine = function() return "Enchanting", 150 end
+			_G.GetCraftItemLink = function() return "|cff71d5ff|Henchant:" .. tostring(enchRec.s) .. "|h[" .. enchRec.n .. "]|h|r" end
+
+			-- Alt-only enchanting (not in GetLivePlayerProfessions) must be skipped!
+			ns.GetLivePlayerProfessions = function() return { alchemy = 300 } end
+			ns.GetPlayerProfessions = function() return { alchemy = 300, enchanting = 150 } end
+			papp.cacheOpenTradeSkills()
+			check(not (profDB.knownSpells and profDB.knownSpells[ck30] and profDB.knownSpells[ck30][enchRec.s]),
+				"AH-030: cacheOpenTradeSkills ignores alt-only enchanting profession when GetLivePlayerProfessions lacks it")
+
+			-- Live enchanting records both knownSpells[ck] and liveThresholds via GetNumCrafts
+			ns.GetLivePlayerProfessions = function() return { enchanting = 150 } end
+			local chgCraft = papp.cacheOpenTradeSkills()
+			check(chgCraft == true
+				and profDB.knownSpells and profDB.knownSpells[ck30] and profDB.knownSpells[ck30][enchRec.s] == true
+				and profDB.liveThresholds and profDB.liveThresholds[enchRec.s] and (profDB.liveThresholds[enchRec.s].maxGr or 999) <= 150,
+				"AH-030: cacheOpenTradeSkills scans GetNumCrafts and records knownSpells + liveThresholds")
+
+			if profDB.knownSpells and profDB.knownSpells[ck30] then profDB.knownSpells[ck30][enchRec.s] = savedKnown end
+			if profDB.liveThresholds then profDB.liveThresholds[enchRec.s] = savedLT end
+			app.scanTradeSkillWindow = origScanTSW
+			ns.GetLivePlayerProfessions = origGetLive
+			ns.GetPlayerProfessions = origGetAll
+			_G.C_TradeSkillUI = origModern
+			_G.GetNumTradeSkills = origNumTS
+			_G.GetNumCrafts = origNumCrafts
+			_G.GetCraftInfo = origCraftInfo
+			_G.GetCraftDisplaySkillLine = origCraftLine
+			_G.GetCraftItemLink = origCraftLink
+		end
+
+		-- AH-030: Switching to prof_browse while _dirtyWhileHidden is true must not schedule a duplicate trailing refresh
+		do
+			app.setTab("dashboard")
+			papp._dirtyWhileHidden = true
+			local origSched = app.scheduleRecipeRefresh
+			local trailingProfSched = 0
+			app.scheduleRecipeRefresh = function(rsn, ...)
+				if rsn == "professor" then trailingProfSched = trailingProfSched + 1 end
+				return origSched(rsn, ...)
+			end
+			app.setTab("prof_browse")
+			app.scheduleRecipeRefresh = origSched
+			check(trailingProfSched == 0 and papp._dirtyWhileHidden == false,
+				"AH-030: setTab('prof_browse') with _dirtyWhileHidden=true refreshes inline with 0 trailing scheduleRecipeRefresh('professor') calls (got " .. tostring(trailingProfSched) .. ")")
+		end
+
+		app.setTab("prof_path")
+		drainTimers()
 	end
 end
 

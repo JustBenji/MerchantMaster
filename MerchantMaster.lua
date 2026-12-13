@@ -681,17 +681,21 @@ end
 
 local function bagCounts(containers)
 	if containers == nil and not app.bagCountsDirty and app.cachedBagCounts then
-		if app.char and app.cachedBoundBags then
+		if app.char and app.char.boundBags == nil and app.cachedBoundBags then
 			app.char.boundBags = copyCountsTable(app.cachedBoundBags)
 		end
 		return copyCountsTable(app.cachedBagCounts)
 	end
 	local counts, boundCounts, countsByID, boundCountsByID = {}, {}, {}, {}
+	local hasPlaceholder = false
 	local totalSlots = forEachBagItem(function(_, _, link, stack, _, isBound, itemID)
 		local name = link and link:match("%[(.-)%]")
 		local id = (itemID and itemID > 0 and itemID) or (link and tonumber(link:match("item:(%d+)")))
 		if not name and id and id > 0 and ns.ItemName then
 			name = ns.ItemName(id)
+		end
+		if not name or name == "" or name:sub(1, 6) == "Item #" then
+			hasPlaceholder = true
 		end
 		if name then
 			counts[name] = (counts[name] or 0) + stack
@@ -713,11 +717,17 @@ local function bagCounts(containers)
 		app.cachedBagCountsByID = countsByID
 		app.cachedBoundBags = boundCounts
 		app.cachedBoundBagsByID = boundCountsByID
+		app._hasPlaceholderBagItems = hasPlaceholder
 		app.bagCountsDirty = false
 		if app.bagsDirty then
 			app.bagCratesDirty = true
 		end
 		app.bagsDirty = false
+		ns._lastBagScanSnapshot = {
+			at = (type(GetTime) == "function" and GetTime()) or 0,
+			bags = countsByID,
+			boundBags = boundCountsByID,
+		}
 		if app.char then
 			app.char.boundBags = copyCountsTable(boundCounts)
 		end
@@ -762,31 +772,8 @@ local function markSeenChar(seen, c)
 	end
 end
 
-local function alts()
-	local list = {}
-	local cur = app.char
-	if type(cur) ~= "table" then return list end
-	local curGuid = cur.guid or nil
-	local curNameLow = (type(cur.name) == "string" and cur.name ~= "") and cur.name:lower() or nil
-	local curFirst = nil
-	if type(cur.firstName) == "string" and cur.firstName ~= "" and cur.name ~= cur.firstName then
-		curFirst = cur.firstName
-	elseif type(cur.name) == "string" then
-		curFirst = cur.name:match("^([^%s]+)%s+")
-	end
-	local curFirstLow = (type(curFirst) == "string" and curFirst ~= "") and curFirst:lower() or nil
-	local store = ns.Analytics and ns.Analytics.Store
-	local function isDeclinedKey(k)
-		return store and type(store.IsCharMergeDeclined) == "function" and store.IsCharMergeDeclined(k) == true
-	end
-	local function extractShortName(cKey)
-		if type(cKey) ~= "string" or cKey == "" then return "" end
-		if store and type(store.SplitForeverCharKey) == "function" then
-			local _, nm = store.SplitForeverCharKey(cKey)
-			if type(nm) == "string" and nm ~= "" then return nm end
-		end
-		return cKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or cKey:match("%-([^%-]+)$") or cKey
-	end
+local alts
+do
 	local function invIDMapToNames(idMap)
 		local out = {}
 		if type(idMap) == "table" and not isSecretTbl(idMap) then
@@ -806,168 +793,323 @@ local function alts()
 		end
 		return out
 	end
-	local candidates = {}
-	local seenKeys = {}
-	local seenNames = {}
-	if curNameLow then seenNames[curNameLow] = true end
-	if curFirstLow then seenNames[curFirstLow] = true end
-	if MerchantMasterDB and type(MerchantMasterDB.chars) == "table" then
-		for key, c in pairs(MerchantMasterDB.chars) do
-			if key ~= app.charKey and type(c) == "table" then
-				seenKeys[key] = true
-				local isSelfGuid = (curGuid ~= nil and c.guid ~= nil and c.guid == curGuid)
-				local sameScope = (c.economy == cur.economy) or (c.realm == cur.realm and c.faction == cur.faction)
-				local isStaleSelfFirst = (not isDeclinedKey(key)) and (curFirstLow ~= nil and type(c.name) == "string" and c.name:lower() == curFirstLow
-					and sameScope and (c.guid == nil or curGuid == nil or c.guid == curGuid))
-				if not isSelfGuid and not isStaleSelfFirst then
-					if c.economy == cur.economy or (not c.economy and c.realm == cur.realm and c.faction == cur.faction) then
-						candidates[#candidates + 1] = { key = key, char = c }
-						if type(c.name) == "string" and c.name ~= "" then
-							local nl = c.name:lower()
-							seenNames[nl] = true
-							local fw = nl:match("^([^%s]+)%s+")
-							if fw then seenNames[fw] = true end
-						end
-					end
+
+	local LEDGER_ALT_MT = {
+		__index = function(self, k)
+			if k == "bags" or k == "bank" or k == "mail" then
+				local src = rawget(self, "_invSrc")
+				local resolved = invIDMapToNames(src and src[k])
+				rawset(self, k, resolved)
+				return resolved
+			end
+			return nil
+		end,
+	}
+
+	local function nowEpochAlts()
+		local v = _G.time and _G.time()
+		if type(v) == "number" then return v end
+		return (os and os.time and os.time()) or 0
+	end
+
+	local function altsCacheValid(cache, rev, invVer, charKey, cur, charsTbl, ldb, invTbl, trTbl, trLen, nowT, declinedTbl)
+		if not cache then return false end
+		if cache.rev ~= rev or cache.invVer ~= invVer or cache.charKey ~= charKey or cache.cur ~= cur then
+			return false
+		end
+		if cache.curEcon ~= cur.economy or cache.curName ~= cur.name or cache.curFirst ~= cur.firstName
+			or cache.curGuid ~= cur.guid or cache.curRealm ~= cur.realm or cache.curFaction ~= cur.faction then
+			return false
+		end
+		if cache.charsTbl ~= charsTbl or cache.ldb ~= ldb or cache.invTbl ~= invTbl
+			or cache.trTbl ~= trTbl or cache.trLen ~= trLen or cache.declinedTbl ~= declinedTbl then
+			return false
+		end
+		if trLen > 0 then
+			if cache.trFirst ~= trTbl[1] or cache.trLast ~= trTbl[trLen] then return false end
+			if cache.trMinExp ~= nil and nowT >= cache.trMinExp then return false end
+		end
+		if charsTbl then
+			local n = 0
+			local refs, econs, names, guids = cache.charsRefs, cache.charsEcons, cache.charsNames, cache.charsGuids
+			for k, c in pairs(charsTbl) do
+				n = n + 1
+				if refs[k] ~= c then return false end
+				if type(c) == "table" then
+					if econs[k] ~= c.economy or names[k] ~= c.name or guids[k] ~= c.guid then return false end
 				end
 			end
+			if n ~= cache.charsCount then return false end
 		end
-	end
-	local ldb = _G.MerchantMasterLedgerDB
-	if type(ldb) == "table" and not isSecretTbl(ldb) then
-		if type(ldb.inventory) == "table" and not isSecretTbl(ldb.inventory) then
-			for key, inv in pairs(ldb.inventory) do
-				if key ~= app.charKey and not seenKeys[key] and type(key) == "string" and key ~= "Normal-Horde-Forever-Player"
-					and type(inv) == "table" and not isSecretTbl(inv) then
-					local hasAny = (type(inv.bags) == "table" and next(inv.bags) ~= nil)
+		if invTbl then
+			local n = 0
+			local refs, econs, hasAny = cache.invRefs, cache.invEcons, cache.invHasAny
+			for k, inv in pairs(invTbl) do
+				n = n + 1
+				if refs[k] ~= inv then return false end
+				if type(inv) == "table" and not isSecretTbl(inv) then
+					local ie = (not isSecretVal(inv.econ) and type(inv.econ) == "string" and inv.econ)
+						or (not isSecretVal(inv.economyKey) and type(inv.economyKey) == "string" and inv.economyKey)
+						or false
+					if econs[k] ~= ie then return false end
+					local ha = ((type(inv.bags) == "table" and next(inv.bags) ~= nil)
 						or (type(inv.bank) == "table" and next(inv.bank) ~= nil)
-						or (type(inv.mail) == "table" and next(inv.mail) ~= nil)
-					if hasAny then
-						local invEcon = (not isSecretVal(inv.econ) and type(inv.econ) == "string" and inv.econ)
-							or (not isSecretVal(inv.economyKey) and type(inv.economyKey) == "string" and inv.economyKey)
-							or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(key))
-							or key:match("^([^%-]+%-[^%-]+)%-")
-						local sameEcon = (invEcon ~= nil and cur.economy ~= nil and invEcon == cur.economy)
-						if sameEcon then
-							local shortNm = extractShortName(key)
-							local shortLow = shortNm:lower()
-							local isSelfName = (curNameLow ~= nil and shortLow == curNameLow)
-							local isStaleSelfFirst = (not isDeclinedKey(key)) and (curFirstLow ~= nil and shortLow == curFirstLow)
-							if shortNm ~= "" and shortNm ~= "Player" and not isSelfName and not isStaleSelfFirst then
-								seenKeys[key] = true
-								seenNames[shortLow] = true
-								local fw = shortLow:match("^([^%s]+)%s+")
+						or (type(inv.mail) == "table" and next(inv.mail) ~= nil)) and true or false
+					if hasAny[k] ~= ha then return false end
+				end
+			end
+			if n ~= cache.invCount then return false end
+		end
+		if declinedTbl then
+			local n = 0
+			for _ in pairs(declinedTbl) do n = n + 1 end
+			if n ~= cache.declinedCount then return false end
+		end
+		return true
+	end
+
+	function alts()
+		local cur = app.char
+		if type(cur) ~= "table" then
+			app._altsCache = nil
+			app._altsKeyMap = nil
+			return {}
+		end
+		local rev = app.ownershipRev or 0
+		local invVer = (ns.Analytics and ns.Analytics.Inventory and ns.Analytics.Inventory.version) or 0
+		local charKey = app.charKey
+		local charsTbl = (MerchantMasterDB and type(MerchantMasterDB.chars) == "table") and MerchantMasterDB.chars or nil
+		local rawLdb = _G.MerchantMasterLedgerDB
+		local ldb = (type(rawLdb) == "table" and not isSecretTbl(rawLdb)) and rawLdb or nil
+		local invTbl = (ldb and type(ldb.inventory) == "table" and not isSecretTbl(ldb.inventory)) and ldb.inventory or nil
+		local trTbl = (ldb and type(ldb.inTransitMail) == "table" and not isSecretTbl(ldb.inTransitMail)) and ldb.inTransitMail or nil
+		local trLen = trTbl and #trTbl or 0
+		local nowT = (trLen > 0) and nowEpochAlts() or 0
+		local declinedTbl = (ldb and type(ldb.declinedCharMerges) == "table" and not isSecretTbl(ldb.declinedCharMerges)) and ldb.declinedCharMerges or nil
+		local cached = app._altsCache
+		if altsCacheValid(cached, rev, invVer, charKey, cur, charsTbl, ldb, invTbl, trTbl, trLen, nowT, declinedTbl) then
+			app._altsKeyMap = cached.keyMap
+			return cached.list
+		end
+
+		local list = {}
+		local keyMap = {}
+		local curGuid = cur.guid or nil
+		local curNameLow = (type(cur.name) == "string" and cur.name ~= "") and cur.name:lower() or nil
+		local curFirst = nil
+		if type(cur.firstName) == "string" and cur.firstName ~= "" and cur.name ~= cur.firstName then
+			curFirst = cur.firstName
+		elseif type(cur.name) == "string" then
+			curFirst = cur.name:match("^([^%s]+)%s+")
+		end
+		local curFirstLow = (type(curFirst) == "string" and curFirst ~= "") and curFirst:lower() or nil
+		local store = ns.Analytics and ns.Analytics.Store
+		local function isDeclinedKey(k)
+			return store and type(store.IsCharMergeDeclined) == "function" and store.IsCharMergeDeclined(k) == true
+		end
+		local function extractShortName(cKey)
+			if type(cKey) ~= "string" or cKey == "" then return "" end
+			if store and type(store.SplitForeverCharKey) == "function" then
+				local _, nm = store.SplitForeverCharKey(cKey)
+				if type(nm) == "string" and nm ~= "" then return nm end
+			end
+			return cKey:match("^[^%-]+%-[^%-]+%-[^%-]*%-(.+)$") or cKey:match("%-([^%-]+)$") or cKey
+		end
+
+		local candidates = {}
+		local seenKeys = {}
+		local seenNames = {}
+		if curNameLow then seenNames[curNameLow] = true end
+		if curFirstLow then seenNames[curFirstLow] = true end
+		local charsRefs, charsEcons, charsNames, charsGuids, charsCount = {}, {}, {}, {}, 0
+		if charsTbl then
+			for key, c in pairs(charsTbl) do
+				charsCount = charsCount + 1
+				charsRefs[key] = c
+				if type(c) == "table" then
+					charsEcons[key] = c.economy
+					charsNames[key] = c.name
+					charsGuids[key] = c.guid
+				end
+				if key ~= charKey and type(c) == "table" then
+					seenKeys[key] = true
+					local isSelfGuid = (curGuid ~= nil and c.guid ~= nil and c.guid == curGuid)
+					local sameScope = (c.economy == cur.economy) or (c.realm == cur.realm and c.faction == cur.faction)
+					local isStaleSelfFirst = (not isDeclinedKey(key)) and (curFirstLow ~= nil and type(c.name) == "string" and c.name:lower() == curFirstLow
+						and sameScope and (c.guid == nil or curGuid == nil or c.guid == curGuid))
+					if not isSelfGuid and not isStaleSelfFirst then
+						if c.economy == cur.economy or (not c.economy and c.realm == cur.realm and c.faction == cur.faction) then
+							candidates[#candidates + 1] = { key = key, char = c }
+							if type(c.name) == "string" and c.name ~= "" then
+								local nl = c.name:lower()
+								seenNames[nl] = true
+								local fw = nl:match("^([^%s]+)%s+")
 								if fw then seenNames[fw] = true end
-								candidates[#candidates + 1] = {
-									key = key,
-									char = {
-										_charKey = key,
-										_fromLedger = true,
-										name = shortNm,
-										economy = invEcon,
-										faction = (not isSecretVal(inv.faction) and type(inv.faction) == "string") and inv.faction or cur.faction,
-										bags = invIDMapToNames(inv.bags),
-										bank = invIDMapToNames(inv.bank),
-										mail = invIDMapToNames(inv.mail),
-										updatedAt = tonumber(inv.bagsAt) or tonumber(inv.bankAt) or tonumber(inv.mailAt) or 0,
-									},
-								}
 							end
 						end
 					end
 				end
 			end
 		end
-		if type(ldb.inTransitMail) == "table" and not isSecretTbl(ldb.inTransitMail) then
-			local nowT = (_G.time and tonumber(_G.time())) or (os and os.time and os.time()) or 0
-			for _, e in ipairs(ldb.inTransitMail) do
+
+		local invRefs, invEcons, invHasAny, invCount = {}, {}, {}, 0
+		local trMinExp = nil
+		if invTbl then
+			for key, inv in pairs(invTbl) do
+				invCount = invCount + 1
+				invRefs[key] = inv
+				local isTbl = (type(inv) == "table" and not isSecretTbl(inv))
+				local hasAny = isTbl and ((type(inv.bags) == "table" and next(inv.bags) ~= nil)
+					or (type(inv.bank) == "table" and next(inv.bank) ~= nil)
+					or (type(inv.mail) == "table" and next(inv.mail) ~= nil)) or false
+				invHasAny[key] = hasAny
+				local rawEcon = isTbl and ((not isSecretVal(inv.econ) and type(inv.econ) == "string" and inv.econ)
+					or (not isSecretVal(inv.economyKey) and type(inv.economyKey) == "string" and inv.economyKey)) or false
+				invEcons[key] = rawEcon
+				if isTbl and hasAny and key ~= charKey and not seenKeys[key] and type(key) == "string" and key ~= "Normal-Horde-Forever-Player" then
+					local invEcon = rawEcon
+						or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(key))
+						or key:match("^([^%-]+%-[^%-]+)%-")
+					local sameEcon = (invEcon ~= nil and cur.economy ~= nil and invEcon == cur.economy)
+					if sameEcon then
+						local shortNm = extractShortName(key)
+						local shortLow = shortNm:lower()
+						local isSelfName = (curNameLow ~= nil and shortLow == curNameLow)
+						local isStaleSelfFirst = (not isDeclinedKey(key)) and (curFirstLow ~= nil and shortLow == curFirstLow)
+						if shortNm ~= "" and shortNm ~= "Player" and not isSelfName and not isStaleSelfFirst then
+							seenKeys[key] = true
+							seenNames[shortLow] = true
+							local fw = shortLow:match("^([^%s]+)%s+")
+							if fw then seenNames[fw] = true end
+							local synth = setmetatable({
+								_charKey = key,
+								_fromLedger = true,
+								_invSrc = inv,
+								name = shortNm,
+								economy = invEcon,
+								faction = (not isSecretVal(inv.faction) and type(inv.faction) == "string") and inv.faction or cur.faction,
+								updatedAt = tonumber(inv.bagsAt) or tonumber(inv.bankAt) or tonumber(inv.mailAt) or 0,
+							}, LEDGER_ALT_MT)
+							candidates[#candidates + 1] = { key = key, char = synth }
+						end
+					end
+				end
+			end
+		end
+		if trTbl and trLen > 0 then
+			for i = 1, trLen do
+				local e = trTbl[i]
 				if type(e) == "table" and not isSecretTbl(e) and type(e.items) == "table" and not isSecretTbl(e.items) and next(e.items) ~= nil then
 					local expAt = (not isSecretVal(e.expiresAt)) and tonumber(e.expiresAt) or 0
-					local eTo = (not isSecretVal(e.toChar) and type(e.toChar) == "string") and e.toChar or nil
-					if expAt > nowT and eTo and eTo ~= "" and eTo ~= app.charKey and not seenKeys[eTo]
-						and eTo ~= "Normal-Horde-Forever-Player" and eTo ~= "Auction House" then
-						local eEcon = (not isSecretVal(e.econ) and type(e.econ) == "string" and e.econ)
-							or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(eTo))
-							or eTo:match("^([^%-]+%-[^%-]+)%-")
-						if eEcon == nil or cur.economy == nil or eEcon == cur.economy then
-							local shortNm = extractShortName(eTo)
-							local shortLow = shortNm:lower()
-							if shortNm ~= "" and shortNm ~= "Player" and not seenNames[shortLow] then
-								seenKeys[eTo] = true
-								seenNames[shortLow] = true
-								candidates[#candidates + 1] = {
-									key = eTo,
-									char = {
-										_charKey = eTo,
-										_fromLedger = true,
-										name = shortNm,
-										economy = eEcon or cur.economy,
-										faction = cur.faction,
-										bags = {},
-										bank = {},
-										mail = {},
-									},
-								}
+					if expAt and expAt > nowT then
+						if trMinExp == nil or expAt < trMinExp then trMinExp = expAt end
+						local eTo = (not isSecretVal(e.toChar) and type(e.toChar) == "string") and e.toChar or nil
+						if eTo and eTo ~= "" and eTo ~= charKey and not seenKeys[eTo]
+							and eTo ~= "Normal-Horde-Forever-Player" and eTo ~= "Auction House" then
+							local eEcon = (not isSecretVal(e.econ) and type(e.econ) == "string" and e.econ)
+								or (store and type(store.DeriveEcon) == "function" and store.DeriveEcon(eTo))
+								or eTo:match("^([^%-]+%-[^%-]+)%-")
+							if eEcon == nil or cur.economy == nil or eEcon == cur.economy then
+								local shortNm = extractShortName(eTo)
+								local shortLow = shortNm:lower()
+								if shortNm ~= "" and shortNm ~= "Player" and not seenNames[shortLow] then
+									seenKeys[eTo] = true
+									seenNames[shortLow] = true
+									candidates[#candidates + 1] = {
+										key = eTo,
+										char = {
+											_charKey = eTo,
+											_fromLedger = true,
+											name = shortNm,
+											economy = eEcon or cur.economy,
+											faction = cur.faction,
+											bags = {},
+											bank = {},
+											mail = {},
+										},
+									}
+								end
 							end
 						end
 					end
 				end
 			end
 		end
-	end
-	local function altScore(entry)
-		local c = entry.char
-		local nm = tostring(c.name or "")
-		local twoWord = nm:find("%s") and 1 or 0
-		local upd = tonumber(c.updatedAt) or 0
-		return twoWord, upd, entry.key
-	end
-	local byGuid = {}
-	for _, entry in ipairs(candidates) do
-		local g = entry.char.guid
-		if g and g ~= "" then
-			local prev = byGuid[g]
-			if not prev then
-				byGuid[g] = entry
-			else
-				local w1, u1, k1 = altScore(entry)
-				local w2, u2, k2 = altScore(prev)
-				if (w1 ~= w2 and w1 > w2) or (w1 == w2 and u1 ~= u2 and u1 > u2) or (w1 == w2 and u1 == u2 and k1 > k2) then
+
+		local function altScore(entry)
+			local c = entry.char
+			local nm = tostring(c.name or "")
+			local twoWord = nm:find("%s") and 1 or 0
+			local upd = tonumber(c.updatedAt) or 0
+			return twoWord, upd, entry.key
+		end
+		local byGuid = {}
+		for _, entry in ipairs(candidates) do
+			local g = entry.char.guid
+			if g and g ~= "" then
+				local prev = byGuid[g]
+				if not prev then
 					byGuid[g] = entry
+				else
+					local w1, u1, k1 = altScore(entry)
+					local w2, u2, k2 = altScore(prev)
+					if (w1 ~= w2 and w1 > w2) or (w1 == w2 and u1 ~= u2 and u1 > u2) or (w1 == w2 and u1 == u2 and k1 > k2) then
+						byGuid[g] = entry
+					end
 				end
 			end
 		end
-	end
-	local twoWordFirsts = {}
-	local filtered = {}
-	for _, entry in ipairs(candidates) do
-		local g = entry.char.guid
-		if not g or g == "" or byGuid[g] == entry then
-			filtered[#filtered + 1] = entry
-			local nm = type(entry.char.name) == "string" and entry.char.name or ""
-			local firstW, restW = nm:match("^([^%s]+)%s+(.+)$")
-			if firstW and restW and restW ~= "" then
-				local fk = tostring(entry.char.economy or "") .. "|" .. firstW:lower()
-				twoWordFirsts[fk] = (twoWordFirsts[fk] or 0) + 1
+		local twoWordFirsts = {}
+		local filtered = {}
+		for _, entry in ipairs(candidates) do
+			local g = entry.char.guid
+			if not g or g == "" or byGuid[g] == entry then
+				filtered[#filtered + 1] = entry
+				local nm = type(entry.char.name) == "string" and entry.char.name or ""
+				local firstW, restW = nm:match("^([^%s]+)%s+(.+)$")
+				if firstW and restW and restW ~= "" then
+					local fk = tostring(entry.char.economy or "") .. "|" .. firstW:lower()
+					twoWordFirsts[fk] = (twoWordFirsts[fk] or 0) + 1
+				end
 			end
 		end
-	end
-	for _, entry in ipairs(filtered) do
-		local c = entry.char
-		local nm = type(c.name) == "string" and c.name or ""
-		local isSingle = (nm ~= "" and not nm:find("%s"))
-		local dropAlias = false
-		if isSingle and not isDeclinedKey(entry.key) then
-			local fk = tostring(c.economy or "") .. "|" .. nm:lower()
-			if twoWordFirsts[fk] == 1 and (not c.guid or c.guid == "") then
-				dropAlias = true
+		for _, entry in ipairs(filtered) do
+			local c = entry.char
+			local nm = type(c.name) == "string" and c.name or ""
+			local isSingle = (nm ~= "" and not nm:find("%s"))
+			local dropAlias = false
+			if isSingle and not isDeclinedKey(entry.key) then
+				local fk = tostring(c.economy or "") .. "|" .. nm:lower()
+				if twoWordFirsts[fk] == 1 and (not c.guid or c.guid == "") then
+					dropAlias = true
+				end
+			end
+			if not dropAlias then
+				list[#list + 1] = c
+				keyMap[c] = entry.key
 			end
 		end
-		if not dropAlias then
-			list[#list + 1] = c
+
+		local declinedCount = 0
+		if declinedTbl then
+			for _ in pairs(declinedTbl) do declinedCount = declinedCount + 1 end
 		end
+		app._altsKeyMap = keyMap
+		app._altsCache = {
+			rev = rev, invVer = invVer, charKey = charKey, cur = cur,
+			curEcon = cur.economy, curName = cur.name, curFirst = cur.firstName,
+			curGuid = cur.guid, curRealm = cur.realm, curFaction = cur.faction,
+			charsTbl = charsTbl, charsRefs = charsRefs, charsEcons = charsEcons,
+			charsNames = charsNames, charsGuids = charsGuids, charsCount = charsCount,
+			ldb = ldb, invTbl = invTbl, invRefs = invRefs, invEcons = invEcons,
+			invHasAny = invHasAny, invCount = invCount,
+			trTbl = trTbl, trLen = trLen, trFirst = trLen > 0 and trTbl[1] or nil,
+			trLast = trLen > 0 and trTbl[trLen] or nil, trMinExp = trMinExp,
+			declinedTbl = declinedTbl, declinedCount = declinedCount,
+			list = list, keyMap = keyMap,
+		}
+		return list
 	end
-	return list
 end
 app.getAlts = alts
 
@@ -1010,7 +1152,7 @@ end
 local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName, excludeOrderFlowAH)
 	local ldb = _G.MerchantMasterLedgerDB
 	local list = (not isSecretTbl(ldb) and type(ldb) == "table" and not isSecretTbl(ldb.inTransitMail)) and ldb.inTransitMail or nil
-	if type(list) ~= "table" then return end
+	if type(list) ~= "table" or #list == 0 then return end
 	local nowT = nowEpochSafe()
 	local hasTargetChar = (not isSecretTbl(targetChar) and type(targetChar) == "table")
 	local tName = hasTargetChar and not isSecretVal(targetChar.name) and targetChar.name or nil
@@ -1091,10 +1233,13 @@ local function inTransitItemsForTarget(targetKey, targetChar, outByID, outByName
 							local qty = tonumber(q) or 0
 							if nid and nid == nid and nid > 0 and nid < math.huge and nid == math.floor(nid)
 								and qty == qty and qty > 0 and qty < math.huge then
-								local nm = (ns.ItemName and ns.ItemName(nid))
-									or (_G.GetItemInfo and _G.GetItemInfo(nid))
-									or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
-									or ("Item #" .. tostring(nid))
+								local nm = nil
+								if outByName ~= nil or (excludeOrderFlowAH and isAHTransit) then
+									nm = (ns.ItemName and ns.ItemName(nid))
+										or (_G.GetItemInfo and _G.GetItemInfo(nid))
+										or (app.itemIDs_reverse and app.itemIDs_reverse[nid])
+										or ("Item #" .. tostring(nid))
+								end
 								if not (excludeOrderFlowAH and isAHTransit and hasOrderFlowTrackedAHPurchase(nid, nm)) then
 									if outByID then outByID[nid] = (outByID[nid] or 0) + qty end
 									if outByName then
@@ -1114,6 +1259,9 @@ local function findCharKeyByTable(targetTbl)
 	if not targetTbl then return nil end
 	if type(targetTbl) == "table" and not isSecretTbl(targetTbl) and type(targetTbl._charKey) == "string" and targetTbl._charKey ~= "" then
 		return targetTbl._charKey
+	end
+	if app._altsKeyMap and app._altsKeyMap[targetTbl] then
+		return app._altsKeyMap[targetTbl]
 	end
 	if not (not isSecretTbl(MerchantMasterDB) and type(MerchantMasterDB) == "table"
 		and not isSecretTbl(MerchantMasterDB.chars) and type(MerchantMasterDB.chars) == "table") then return nil end
@@ -1154,36 +1302,55 @@ function altCount(name)
 	local id = lookupID(name)
 	local wantMail = (not MerchantMasterDB or MerchantMasterDB.includeMail ~= false)
 	local wantBank = (not MerchantMasterDB or MerchantMasterDB.includeBank ~= false)
-	for _, c in ipairs(alts()) do
+	local altList = alts()
+	local altCache = app._altsCache
+	for _, c in ipairs(altList) do
 		local cKey = findCharKeyByTable(c)
 		local inv = getLedgerInvChar(cKey)
-		if id and id > 0 and inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, c.bags) then
+		if id and id > 0 and inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, rawget(c, "bags")) then
 			n = n + (tonumber(inv.bags[id]) or 0)
 		else
-			n = n + ((c.bags or {})[name] or 0)
+			local bags = c.bags
+			if bags then n = n + (bags[name] or 0) end
 		end
 		if wantMail then
-			if id and id > 0 and inv and useIDMapOverNameMap(inv.mail, inv.mailAt, c.mail) then
+			if id and id > 0 and inv and useIDMapOverNameMap(inv.mail, inv.mailAt, rawget(c, "mail")) then
 				n = n + (tonumber(inv.mail[id]) or 0)
 			else
-				n = n + ((c.mail or {})[name] or 0)
-			end
-			if id and id > 0 then
-				local trByID = {}
-				inTransitItemsForTarget(cKey, c, trByID, nil)
-				n = n + (trByID[id] or 0)
-			elseif name then
-				local trByName = {}
-				inTransitItemsForTarget(cKey, c, nil, trByName)
-				n = n + (trByName[name] or 0)
+				local mail = c.mail
+				if mail then n = n + (mail[name] or 0) end
 			end
 		end
 		if wantBank then
-			if id and id > 0 and inv and useIDMapOverNameMap(inv.bank, inv.bankAt, c.bank) then
+			if id and id > 0 and inv and useIDMapOverNameMap(inv.bank, inv.bankAt, rawget(c, "bank")) then
 				n = n + (tonumber(inv.bank[id]) or 0)
 			else
-				n = n + ((c.bank or {})[name] or 0)
+				local bank = c.bank
+				if bank then n = n + (bank[name] or 0) end
 			end
+		end
+	end
+	if wantMail and altCache and altCache.trLen and altCache.trLen > 0 then
+		if id and id > 0 then
+			local trByID = altCache.altTransitByID
+			if not trByID then
+				trByID = {}
+				for _, c in ipairs(altList) do
+					inTransitItemsForTarget(findCharKeyByTable(c), c, trByID, nil)
+				end
+				altCache.altTransitByID = trByID
+			end
+			n = n + (trByID[id] or 0)
+		elseif name then
+			local trByName = altCache.altTransitByName
+			if not trByName then
+				trByName = {}
+				for _, c in ipairs(altList) do
+					inTransitItemsForTarget(findCharKeyByTable(c), c, nil, trByName)
+				end
+				altCache.altTransitByName = trByName
+			end
+			n = n + (trByName[name] or 0)
 		end
 	end
 	return n
@@ -1287,16 +1454,16 @@ function ownedCountsByID(opts)
 		if not c then return end
 		local inv = getLedgerInvChar(cKey)
 		if withBags then
-			if inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, c.bags) then
+			if inv and useIDMapOverNameMap(inv.bags, inv.bagsAt, rawget(c, "bags")) then
 				addByIDMap(inv.bags)
 			else
 				addByName(c.bags)
 			end
 		end
 		if not MerchantMasterDB or MerchantMasterDB.includeMail ~= false then
-			if c == app.char and type(app.mailboxItems) == "table" and (next(app.mailboxItems) ~= nil or next(c.mail or {}) == nil) then
+			if c == app.char and type(app.mailboxItems) == "table" and (next(app.mailboxItems) ~= nil or next(rawget(c, "mail") or {}) == nil) then
 				addByIDMap(app.mailboxItems)
-			elseif inv and useIDMapOverNameMap(inv.mail, inv.mailAt, c.mail) then
+			elseif inv and useIDMapOverNameMap(inv.mail, inv.mailAt, rawget(c, "mail")) then
 				addByIDMap(inv.mail)
 			else
 				addByName(c.mail)
@@ -1304,7 +1471,7 @@ function ownedCountsByID(opts)
 			inTransitItemsForTarget(cKey, c, byID, nil, c == app.char)
 		end
 		if not MerchantMasterDB or MerchantMasterDB.includeBank ~= false then
-			if inv and useIDMapOverNameMap(inv.bank, inv.bankAt, c.bank) then
+			if inv and useIDMapOverNameMap(inv.bank, inv.bankAt, rawget(c, "bank")) then
 				addByIDMap(inv.bank)
 			else
 				addByName(c.bank)
@@ -1424,7 +1591,7 @@ function app.getItemOwnershipBreakdown(itemID, name, opts)
 			local cInv = getLedgerInvChar(cKey)
 			if (id and id > 0) or itemName then
 				local bq = 0
-				if id and id > 0 and cInv and useIDMapOverNameMap(cInv.bags, cInv.bagsAt, c.bags) then
+				if id and id > 0 and cInv and useIDMapOverNameMap(cInv.bags, cInv.bagsAt, rawget(c, "bags")) then
 					bq = tonumber(cInv.bags[id]) or 0
 				elseif itemName then
 					bq = (c.bags and c.bags[itemName]) or 0
@@ -1432,7 +1599,7 @@ function app.getItemOwnershipBreakdown(itemID, name, opts)
 				if bq > 0 then altEntries[#altEntries + 1] = { name = c.name or "Alt", location = "Bags", qty = bq } end
 				if not db or db.includeBank ~= false then
 					local bkq = 0
-					if id and id > 0 and cInv and useIDMapOverNameMap(cInv.bank, cInv.bankAt, c.bank) then
+					if id and id > 0 and cInv and useIDMapOverNameMap(cInv.bank, cInv.bankAt, rawget(c, "bank")) then
 						bkq = tonumber(cInv.bank[id]) or 0
 					elseif itemName then
 						bkq = (c.bank and c.bank[itemName]) or 0
@@ -1441,7 +1608,7 @@ function app.getItemOwnershipBreakdown(itemID, name, opts)
 				end
 				if not db or db.includeMail ~= false then
 					local mq = 0
-					if id and id > 0 and cInv and useIDMapOverNameMap(cInv.mail, cInv.mailAt, c.mail) then
+					if id and id > 0 and cInv and useIDMapOverNameMap(cInv.mail, cInv.mailAt, rawget(c, "mail")) then
 						mq = tonumber(cInv.mail[id]) or 0
 					elseif itemName then
 						mq = (c.mail and c.mail[itemName]) or 0
@@ -2148,7 +2315,7 @@ function scanTradeSkillWindow()
 	if not MerchantMasterDB then return false end
 	if ns.IsForeignTradeSkill and ns.IsForeignTradeSkill() then return false end
 	MerchantMasterDB.knownSpells = MerchantMasterDB.knownSpells or {}
-	local knownChanged, skillsChanged = false, false
+	local knownChanged, skillsChanged, mpChanged = false, false, false
 	local function readable(v)
 		return not ((_G.issecretvalue and _G.issecretvalue(v)) or (type(v) == "table" and _G.issecrettable and _G.issecrettable(v)))
 	end
@@ -2175,9 +2342,48 @@ function scanTradeSkillWindow()
 	end
 	local profMap = (ns.GetLivePlayerProfessions and ns.GetLivePlayerProfessions()) or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or {}
 	local hasAnyProf = next(profMap) ~= nil
-	local mpDB = ns.GetProfessorDB and ns.GetProfessorDB() or _G.MerchantProfessorDB
-	local mpCharKey = (ns.MP and ns.MP.GetCharKey) and ns.MP.GetCharKey() or nil
-	local mpCharSpells = (mpDB and mpDB.knownSpells and mpCharKey) and mpDB.knownSpells[mpCharKey] or nil
+	local mp = ns.MP
+	local mpDB = (ns.GetProfessorDB and ns.GetProfessorDB()) or _G.MerchantProfessorDB
+	local mpCharKey = (mp and mp.GetCharKey) and mp.GetCharKey() or nil
+	local mpCharSpells = nil
+	if type(mpDB) == "table" and mpCharKey then
+		if type(mpDB.knownSpells) ~= "table" then mpDB.knownSpells = {} end
+		if type(mpDB.knownSpells[mpCharKey]) ~= "table" then mpDB.knownSpells[mpCharKey] = {} end
+		mpCharSpells = mpDB.knownSpells[mpCharKey]
+	end
+	local function markMP(spellID)
+		if mpCharSpells and readable(spellID) and spellID ~= nil and not mpCharSpells[spellID] then
+			mpCharSpells[spellID] = true
+			mpChanged = true
+		end
+	end
+	local function recordMPColor(spellID, rank, diff)
+		if mp and mp.RecordLiveRecipeColor and readable(spellID) and spellID ~= nil
+			and type(rank) == "number" and rank > 0 and readable(diff) and type(diff) == "string" then
+			if mp.RecordLiveRecipeColor(spellID, rank, diff, nil, mpDB) then
+				mpChanged = true
+			end
+		end
+	end
+	local function ensureRecipeByProfAndName()
+		if not ns._recipeByProfAndName and mp and type(mp.PROF_ORDER) == "table" and type(mp.RECIPES) == "table" then
+			local lookup = { all = {} }
+			for _, pk in ipairs(mp.PROF_ORDER) do
+				lookup[pk] = {}
+				for _, rec in ipairs(mp.RECIPES[pk] or {}) do
+					if rec and type(rec.n) == "string" then
+						local nm = rec.n:lower()
+						lookup[pk][nm] = lookup[pk][nm] or {}
+						lookup.all[nm] = lookup.all[nm] or {}
+						lookup[pk][nm][#lookup[pk][nm] + 1] = rec
+						lookup.all[nm][#lookup.all[nm] + 1] = rec
+					end
+				end
+			end
+			ns._recipeByProfAndName = lookup
+		end
+		return ns._recipeByProfAndName
+	end
 
 	-- 1. Retail / Forever 16001 C_TradeSkillUI
 	local usedModernAPI, removedSpell = false, false
@@ -2215,6 +2421,7 @@ function scanTradeSkillWindow()
 					local info = infos[id]
 					if info and readable(info.learned) then
 						if info.learned == true then
+							markMP(id)
 							if ch then
 								mark(ch.knownSpells, id)
 								if readable(info.name) and type(info.name) == "string" and info.name ~= "" then
@@ -2240,8 +2447,11 @@ function scanTradeSkillWindow()
 						elseif info.learned == false then
 							if unmark(ch and ch.knownSpells, id) then removedSpell = true end
 							unmark(MerchantMasterDB.knownSpells, id)
-							unmark(mpCharSpells, id)
+							if unmark(mpCharSpells, id) then mpChanged = true end
 						end
+					end
+					if info and winRank and winRank > 0 and readable(info.difficulty) and type(info.difficulty) == "string" then
+						recordMPColor(id, winRank, info.difficulty)
 					end
 				end
 				if removedSpell and ch then
@@ -2265,9 +2475,33 @@ function scanTradeSkillWindow()
 			if ok and readable(num) and type(num) == "number" and num > 0 then
 				if ch and pkey then mark(ch.scannedProfs, pkey, true) end
 				local seenActiveGroup = {}
+				local nameLookup = nil
 				for i = 1, num do
 					local iok, skillName, skillType = pcall(GetTradeSkillInfo, i)
 					if iok and readable(skillName) and readable(skillType) and type(skillName) == "string" and skillType ~= "header" and skillType ~= "subheader" then
+						local spID = nil
+						if GetTradeSkillRecipeLink then
+							local _, rlink = pcall(GetTradeSkillRecipeLink, i)
+							spID = readable(rlink) and type(rlink) == "string" and tonumber(rlink:match("enchant:(%d+)") or rlink:match("spell:(%d+)")) or nil
+						end
+						if spID then
+							markMP(spID)
+							recordMPColor(spID, winRank, skillType)
+						else
+							if not nameLookup then
+								local fullLookup = ensureRecipeByProfAndName()
+								nameLookup = fullLookup and (fullLookup[pkey or "all"] or fullLookup.all) or false
+							end
+							if nameLookup then
+								local recs = nameLookup[skillName:lower()]
+								if recs then
+									for _, rec in ipairs(recs) do
+										markMP(rec.s)
+										recordMPColor(rec.s, winRank, skillType)
+									end
+								end
+							end
+						end
 						if ch then
 							mark(ch.knownNames, skillName:lower())
 							if GetTradeSkillItemLink then
@@ -2275,77 +2509,73 @@ function scanTradeSkillWindow()
 								local outID = readable(ilink) and type(ilink) == "string" and tonumber(ilink:match("item:(%d+)")) or nil
 								if outID then mark(ch.knownOutputs, outID) end
 							end
-							if GetTradeSkillRecipeLink then
-								local _, rlink = pcall(GetTradeSkillRecipeLink, i)
-								local spID = readable(rlink) and type(rlink) == "string" and tonumber(rlink:match("enchant:(%d+)") or rlink:match("spell:(%d+)")) or nil
-								if spID then
-									mark(ch.knownSpells, spID)
-									if ns.RecordRecipeYieldRange and GetTradeSkillNumMade then
-										local mok, minM, maxM = pcall(GetTradeSkillNumMade, i)
-										if mok and readable(minM) and readable(maxM) then
-											local nMin = tonumber(minM)
-											local nMax = tonumber(maxM or minM)
-											if nMin and nMin > 0 and ns.RecordRecipeYieldRange(spID, nMin, nMax or nMin) then
-												knownChanged = true
-											end
+							if spID then
+								mark(ch.knownSpells, spID)
+								if ns.RecordRecipeYieldRange and GetTradeSkillNumMade then
+									local mok, minM, maxM = pcall(GetTradeSkillNumMade, i)
+									if mok and readable(minM) and readable(maxM) then
+										local nMin = tonumber(minM)
+										local nMax = tonumber(maxM or minM)
+										if nMin and nMin > 0 and ns.RecordRecipeYieldRange(spID, nMin, nMax or nMin) then
+											knownChanged = true
 										end
 									end
-									if ns.SyncLiveRecipeReagents and GetTradeSkillNumReagents and GetTradeSkillReagentItemLink and GetTradeSkillReagentInfo then
-										local rok, nRg = pcall(GetTradeSkillNumReagents, i)
-										if rok and readable(nRg) and type(nRg) == "number" and nRg > 0 then
-											local liveRg = {}
-											local allOk = true
-											for rIdx = 1, nRg do
-												local lok, rgLink = pcall(GetTradeSkillReagentItemLink, i, rIdx)
-												local qok, _, _, rgQty = pcall(GetTradeSkillReagentInfo, i, rIdx)
-												local rgID = lok and readable(rgLink) and type(rgLink) == "string" and tonumber(rgLink:match("item:(%d+)")) or nil
-												local qtyNum = qok and readable(rgQty) and tonumber(rgQty) or nil
-												if rgID and rgID > 0 and qtyNum and qtyNum > 0 then
-													liveRg[#liveRg + 1] = { rgID, qtyNum }
-												else
-													allOk = false
-													break
-												end
-											end
-											if allOk and #liveRg > 0 and ns.SyncLiveRecipeReagents(spID, liveRg, app.uiPriceBank) then
-												knownChanged = true
-											end
-										end
-									end
-									if GetTradeSkillCooldown then
-										local cok, cdRem = pcall(GetTradeSkillCooldown, i)
-										if cok and readable(cdRem) and type(cdRem) == "number" then
-											local grp = ns.GetRecipeCooldownGroup and ns.GetRecipeCooldownGroup(
-												(ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[spID]) or { spellID = spID }
-											)
-											ch.cooldowns = ch.cooldowns or {}
-											if grp then ch.cooldownGroups = ch.cooldownGroups or {} end
-											if cdRem > 1.5 then
-												local exp = time() + math.ceil(cdRem)
-												ch.cooldowns[spID] = exp
-												if grp then
-													seenActiveGroup[grp] = true
-													if grp == "alchemy_transmute" and ns.RebuildSharedTransmuteCooldownGroup then
-														ns.RebuildSharedTransmuteCooldownGroup(ch, time())
-													else
-														ch.cooldownGroups[grp] = math.max(tonumber(ch.cooldownGroups[grp]) or 0, exp)
-													end
-												end
+								end
+								if ns.SyncLiveRecipeReagents and GetTradeSkillNumReagents and GetTradeSkillReagentItemLink and GetTradeSkillReagentInfo then
+									local rok, nRg = pcall(GetTradeSkillNumReagents, i)
+									if rok and readable(nRg) and type(nRg) == "number" and nRg > 0 then
+										local liveRg = {}
+										local allOk = true
+										for rIdx = 1, nRg do
+											local lok, rgLink = pcall(GetTradeSkillReagentItemLink, i, rIdx)
+											local qok, _, _, rgQty = pcall(GetTradeSkillReagentInfo, i, rIdx)
+											local rgID = lok and readable(rgLink) and type(rgLink) == "string" and tonumber(rgLink:match("item:(%d+)")) or nil
+											local qtyNum = qok and readable(rgQty) and tonumber(rgQty) or nil
+											if rgID and rgID > 0 and qtyNum and qtyNum > 0 then
+												liveRg[#liveRg + 1] = { rgID, qtyNum }
 											else
-												if ch.cooldowns[spID] then ch.cooldowns[spID] = nil end
+												allOk = false
+												break
+											end
+										end
+										if allOk and #liveRg > 0 and ns.SyncLiveRecipeReagents(spID, liveRg, app.uiPriceBank) then
+											knownChanged = true
+										end
+									end
+								end
+								if GetTradeSkillCooldown then
+									local cok, cdRem = pcall(GetTradeSkillCooldown, i)
+									if cok and readable(cdRem) and type(cdRem) == "number" then
+										local grp = ns.GetRecipeCooldownGroup and ns.GetRecipeCooldownGroup(
+											(ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[spID]) or { spellID = spID }
+										)
+										ch.cooldowns = ch.cooldowns or {}
+										if grp then ch.cooldownGroups = ch.cooldownGroups or {} end
+										if cdRem > 1.5 then
+											local exp = time() + math.ceil(cdRem)
+											ch.cooldowns[spID] = exp
+											if grp then
+												seenActiveGroup[grp] = true
 												if grp == "alchemy_transmute" and ns.RebuildSharedTransmuteCooldownGroup then
 													ns.RebuildSharedTransmuteCooldownGroup(ch, time())
-												elseif grp and ch.cooldownGroups and ch.cooldownGroups[grp] and not seenActiveGroup[grp] then
-													local activeSibling = false
-													for activeID, expiration in pairs(ch.cooldowns) do
-														local activeRecipe = (ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[tonumber(activeID)]) or { spellID = tonumber(activeID) }
-														if readable(expiration) and (tonumber(expiration) or 0) > time() and ns.GetRecipeCooldownGroup(activeRecipe) == grp then
-															activeSibling = true
-															break
-														end
-													end
-													if not activeSibling then ch.cooldownGroups[grp] = nil end
+												else
+													ch.cooldownGroups[grp] = math.max(tonumber(ch.cooldownGroups[grp]) or 0, exp)
 												end
+											end
+										else
+											if ch.cooldowns[spID] then ch.cooldowns[spID] = nil end
+											if grp == "alchemy_transmute" and ns.RebuildSharedTransmuteCooldownGroup then
+												ns.RebuildSharedTransmuteCooldownGroup(ch, time())
+											elseif grp and ch.cooldownGroups and ch.cooldownGroups[grp] and not seenActiveGroup[grp] then
+												local activeSibling = false
+												for activeID, expiration in pairs(ch.cooldowns) do
+													local activeRecipe = (ns.MP and ns.MP.RECIPES_BY_SPELL and ns.MP.RECIPES_BY_SPELL[tonumber(activeID)]) or { spellID = tonumber(activeID) }
+													if readable(expiration) and (tonumber(expiration) or 0) > time() and ns.GetRecipeCooldownGroup(activeRecipe) == grp then
+														activeSibling = true
+														break
+													end
+												end
+												if not activeSibling then ch.cooldownGroups[grp] = nil end
 											end
 										end
 									end
@@ -2363,17 +2593,47 @@ function scanTradeSkillWindow()
 		local ok, num = pcall(GetNumCrafts)
 		if ok and readable(num) and type(num) == "number" and num > 0 then
 			if ch then mark(ch.scannedProfs, "enchanting", true) end
+			local craftRank = nil
+			if GetCraftDisplaySkillLine then
+				local lok, _, cRank = pcall(GetCraftDisplaySkillLine)
+				if lok and readable(cRank) and type(cRank) == "number" and cRank > 0 then
+					craftRank = cRank
+				end
+			end
+			if not craftRank and type(profMap.enchanting) == "number" and profMap.enchanting > 0 then
+				craftRank = profMap.enchanting
+			end
+			local enchLookup = nil
 			for i = 1, num do
 				local iok, craftName, _, craftType = pcall(GetCraftInfo, i)
 				if iok and readable(craftName) and readable(craftType) and type(craftName) == "string" and craftType ~= "header" then
+					local spID = nil
+					if GetCraftItemLink then
+						local _, clink = pcall(GetCraftItemLink, i)
+						spID = readable(clink) and type(clink) == "string" and tonumber(clink:match("enchant:(%d+)") or clink:match("spell:(%d+)")) or nil
+					end
+					if spID then
+						markMP(spID)
+						recordMPColor(spID, craftRank, craftType)
+					else
+						if not enchLookup then
+							local fullLookup = ensureRecipeByProfAndName()
+							enchLookup = (fullLookup and fullLookup.enchanting) or false
+						end
+						if enchLookup then
+							local recs = enchLookup[craftName:lower()]
+							if recs then
+								for _, rec in ipairs(recs) do
+									markMP(rec.s)
+									recordMPColor(rec.s, craftRank, craftType)
+								end
+							end
+						end
+					end
 					if ch then
 						mark(ch.knownNames, craftName:lower())
-						if GetCraftItemLink then
-							local _, clink = pcall(GetCraftItemLink, i)
-							local spID = readable(clink) and type(clink) == "string" and tonumber(clink:match("enchant:(%d+)") or clink:match("spell:(%d+)")) or nil
-							if spID then
-								mark(ch.knownSpells, spID)
-							end
+						if spID then
+							mark(ch.knownSpells, spID)
 						end
 					end
 				end
@@ -2383,13 +2643,22 @@ function scanTradeSkillWindow()
 	if not sameCounts(app._lastPlayerProfMap, profMap) then skillsChanged = true end
 	app._lastPlayerProfMap = profMap
 	syncActiveCharProfs()
-	if skillsChanged or knownChanged then
+	local anyChanged = skillsChanged or knownChanged or mpChanged
+	if anyChanged then
 		if ns.ResetEval then ns.ResetEval() end
+		if app.professorProvider then
+			if type(app.professorProvider.markDirty) == "function" then
+				pcall(app.professorProvider.markDirty)
+			elseif type(app.professorProvider.MarkDirty) == "function" then
+				pcall(app.professorProvider.MarkDirty)
+			end
+		end
 	end
 	if skillsChanged then app.invalidateRecipeStats("skills") end
-	if knownChanged then app.invalidateRecipeStats("known") end
-	return skillsChanged or knownChanged
+	if knownChanged or mpChanged then app.invalidateRecipeStats("known") end
+	return anyChanged
 end
+app.scanTradeSkillWindow = scanTradeSkillWindow
 
 if C_AuctionHouse and C_AuctionHouse.ConfirmCommoditiesPurchase and hooksecurefunc then
 	hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
@@ -4273,49 +4542,72 @@ local function updatePriceFormatButton(button)
 	if button then button:SetText("Price Format: " .. priceDisplayModeLabel()) end
 end
 
-function app.refreshCurrencyUI()
+function app.refreshCurrencyUI(fromCurrencyBump)
 	updatePriceFormatButton(app.ui.priceFmtBtn)
 	updatePriceFormatButton(app.ui.optPriceFmtBtn)
 	if app.consoleProvider and app.consoleProvider.SyncSettings then app.consoleProvider.SyncSettings() end
-	if app.superListProvider and app.superListProvider.RepaintVisible then app.superListProvider.RepaintVisible() end
-	if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then app.vendorCrafterProvider.RepaintVisible() end
-	if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then app.disenchantCrafterProvider.RepaintVisible() end
-	if app.allItemsProvider and app.allItemsProvider.RepaintVisible then app.allItemsProvider.RepaintVisible() end
-	if ns.Watchlist and ns.Watchlist.Invalidate then ns.Watchlist.Invalidate() end
-	if app.watchlistProvider and app.watchlistProvider.Invalidate then app.watchlistProvider.Invalidate() end
-	if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then app.stockPortfolioProvider.Invalidate() end
-	if ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then ns.StockBookModel.Invalidate() end
-	if app.stockBookProvider and app.stockBookProvider.Invalidate then app.stockBookProvider.Invalidate() end
+	local panelShown = panel and panel:IsShown() and true or false
+	if not fromCurrencyBump then
+		if panelShown and not app._minimized then
+			local t = app.activeTab
+			if t == "recipes" and app.superListProvider and app.superListProvider.RepaintVisible then
+				app.superListProvider.RepaintVisible()
+			elseif t == "vendor_crafter" and app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
+				app.vendorCrafterProvider.RepaintVisible()
+			elseif t == "disenchant_crafter" and app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
+				app.disenchantCrafterProvider.RepaintVisible()
+			elseif t == "all_items" and app.allItemsProvider and app.allItemsProvider.RepaintVisible then
+				app.allItemsProvider.RepaintVisible()
+			end
+		end
+		if app.watchlistProvider and app.watchlistProvider.Invalidate then
+			app.watchlistProvider.Invalidate()
+		elseif ns.Watchlist and ns.Watchlist.Invalidate then
+			ns.Watchlist.Invalidate()
+		end
+		if app.stockPortfolioProvider and app.stockPortfolioProvider.Invalidate then
+			app.stockPortfolioProvider.Invalidate()
+		end
+		if app.stockBookProvider and app.stockBookProvider.Invalidate then
+			app.stockBookProvider.Invalidate()
+		elseif ns.StockBookModel and type(ns.StockBookModel.Invalidate) == "function" then
+			ns.StockBookModel.Invalidate()
+		end
+		if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.Render then ns.AHSellTab.Render() end
+		if ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown() then
+			if ns.AHBuyTab.RefreshCurrency then ns.AHBuyTab.RefreshCurrency() elseif ns.AHBuyTab.Render then ns.AHBuyTab.Render() end
+		end
+		if ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown() then
+			if ns.AHCancelTab.RefreshCurrency then ns.AHCancelTab.RefreshCurrency() elseif ns.AHCancelTab.Render then ns.AHCancelTab.Render() end
+		end
+		if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then ns.DisenchantHelper.Invalidate() end
+		if ns.SniperUI and ns.SniperUI.Refresh then ns.SniperUI.Refresh("currency") end
+		if app.ui and app.ui.dashBriefView and app.ui.dashBriefView.Invalidate then
+			app.ui.dashBriefView:Invalidate()
+		elseif ns.DashboardBrief and ns.DashboardBrief.Invalidate then
+			ns.DashboardBrief.Invalidate()
+		end
+		if app.ui and app.ui.dashBloombergView and app.ui.dashBloombergView.Invalidate then
+			app.ui.dashBloombergView:Invalidate()
+		elseif ns.DashboardBloomberg and ns.DashboardBloomberg.Invalidate then
+			ns.DashboardBloomberg.Invalidate()
+		end
+	end
 	if app.refreshQuickLook then app.refreshQuickLook() end
 	if app.ui and app.ui.cartBuyerModal and app.ui.cartBuyerModal:IsShown() and app.ui.cartBuyerModal.Render then app.ui.cartBuyerModal.Render() end
 	app._shoppingSyncSig = nil
 	if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown() and app.refreshUnifiedShoppingDisplay then app.refreshUnifiedShoppingDisplay() end
-	if ns.AHSellTab and ns.AHSellTab.IsShown and ns.AHSellTab.IsShown() and ns.AHSellTab.Render then ns.AHSellTab.Render() end
-	if ns.AHBuyTab and ns.AHBuyTab.IsShown and ns.AHBuyTab.IsShown() then
-		if ns.AHBuyTab.RefreshCurrency then ns.AHBuyTab.RefreshCurrency() elseif ns.AHBuyTab.Render then ns.AHBuyTab.Render() end
+	if app.ui and app.ui.goblinFinanceView and app.ui.goblinFinanceView.Invalidate then
+		app.ui.goblinFinanceView:Invalidate()
+	elseif ns.GoblinFinanceUI and ns.GoblinFinanceUI.Invalidate then
+		ns.GoblinFinanceUI.Invalidate()
+	else
+		if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then ns.GoblinFinanceModel.Invalidate() end
+		if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then ns.GoblinFinanceTop20.Invalidate() end
 	end
-	if ns.AHCancelTab and ns.AHCancelTab.IsShown and ns.AHCancelTab.IsShown() then
-		if ns.AHCancelTab.RefreshCurrency then ns.AHCancelTab.RefreshCurrency() elseif ns.AHCancelTab.Render then ns.AHCancelTab.Render() end
-	end
-	if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then ns.DisenchantHelper.Invalidate() end
-	if ns.SniperUI and ns.SniperUI.Refresh then ns.SniperUI.Refresh("currency") end
-	if ns.DashboardBrief and ns.DashboardBrief.Invalidate then ns.DashboardBrief.Invalidate() end
-	if app.ui and app.ui.dashBriefView and app.ui.dashBriefView.Invalidate then app.ui.dashBriefView:Invalidate() end
-	if ns.DashboardBloomberg and ns.DashboardBloomberg.Invalidate then ns.DashboardBloomberg.Invalidate() end
-	if app.ui and app.ui.dashBloombergView and app.ui.dashBloombergView.Invalidate then app.ui.dashBloombergView:Invalidate() end
-	if ns.GoblinFinanceModel and ns.GoblinFinanceModel.Invalidate then ns.GoblinFinanceModel.Invalidate() end
-	if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then ns.GoblinFinanceTop20.Invalidate() end
-	if ns.GoblinFinanceUI and ns.GoblinFinanceUI.Invalidate then ns.GoblinFinanceUI.Invalidate() end
 	if ns.Analytics and ns.Analytics.Tooltips and ns.Analytics.Tooltips.InvalidateAll then ns.Analytics.Tooltips.InvalidateAll() end
 	if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then pcall(ns.DeepAnalysis.Invalidate) end
-	if app.activeTab == "deep_analysis" and app.ui and app.ui.deepAnalysisView
-		and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown()))
-		and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
-		pcall(ns.DeepAnalysis.Refresh)
-	end
-	if app.analyticsProvider and app.analyticsProvider.Invalidate then app.analyticsProvider.Invalidate() end
-	if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then ns.MinimizedBar.Refresh() end
-	if app.refresh then app.refresh() end
+	if panelShown and app.refresh then app.refresh() end
 end
 
 local function applyPriceDisplayMode(mode)
@@ -4326,32 +4618,32 @@ local function applyPriceDisplayMode(mode)
 	elseif ns.Theme and ns.Theme.BumpCurrencyRevision then
 		ns.Theme.BumpCurrencyRevision()
 	end
-	app.refreshCurrencyUI()
+	app.refreshCurrencyUI(true)
 end
 app.applyPriceDisplayMode = applyPriceDisplayMode
 
 function app.applyCurrencyConfig(sectionKey, patch)
 	if not (MerchantMasterDB and ns.Theme and ns.Theme.SetCurrencySectionConfig) then return end
 	ns.Theme.SetCurrencySectionConfig(sectionKey, patch)
-	app.refreshCurrencyUI()
+	app.refreshCurrencyUI(true)
 end
 
 function app.clearCurrencySectionOverride(sectionKey, forceInherit)
 	if not (MerchantMasterDB and ns.Theme and ns.Theme.ClearCurrencySectionOverride) then return end
 	ns.Theme.ClearCurrencySectionOverride(sectionKey, forceInherit)
-	app.refreshCurrencyUI()
+	app.refreshCurrencyUI(true)
 end
 
 function app.applyCurrencyToGroup(groupKey)
 	if not (MerchantMasterDB and ns.Theme and ns.Theme.ApplyCurrencyToGroup) then return end
 	ns.Theme.ApplyCurrencyToGroup(groupKey)
-	app.refreshCurrencyUI()
+	app.refreshCurrencyUI(true)
 end
 
 function app.resetAllCurrencyConfig()
 	if not (MerchantMasterDB and ns.Theme and ns.Theme.ResetAllCurrencyConfig) then return end
 	ns.Theme.ResetAllCurrencyConfig()
-	app.refreshCurrencyUI()
+	app.refreshCurrencyUI(true)
 end
 
 -- UI Theme (skin) switcher: Modern Glass + 5 Warcraft skins. Gear popover button, Blizzard
@@ -5886,7 +6178,8 @@ do
 		local refresh = winChrome and winChrome.ahRefresh
 		if app._minimized and app.activeTab ~= "bags" then
 			if refresh then refresh:Update(marketState.active == true, app.formatScanStatus(marketState)) end
-			if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+			if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()
+				and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 				app.ui.shopPanel.updateQuickRefreshButton()
 			end
 			if ns.MinimizedBar and ns.MinimizedBar.RefreshAHStatus then
@@ -5981,10 +6274,11 @@ do
 				bar:Hide()
 			end
 		end
-		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+		if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()
+			and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 			app.ui.shopPanel.updateQuickRefreshButton()
 		end
-		if app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+		if panel:IsShown() and app._minimized and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 			ns.MinimizedBar.Refresh()
 		end
 		if app.armoryProvider and type(app.armoryProvider.OnScanStateChanged) == "function" then
@@ -9429,10 +9723,16 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local hasModern = (rawCAH ~= nil and not isSecretVal(rawCAH) and not isSecretTbl(rawCAH) and type(rawCAH) == "table")
 		return rawOpen, hasModern
 	end
-	local function showCartQuickRefreshTooltip(btn, stOverride)
+	local qrBtnUpdateSeq = 0
+	local function showCartQuickRefreshTooltip(btn, stOverride, countOverride)
 		if not _G.GameTooltip then return end
-		local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
-		local n = #ids
+		local n
+		if type(countOverride) == "number" then
+			n = countOverride
+		else
+			local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
+			n = #ids
+		end
 		local qrState = (type(stOverride) == "table") and stOverride
 			or (ns.MarketScan and ns.MarketScan.GetQuickRefreshState and ns.MarketScan.GetQuickRefreshState("cart"))
 			or nil
@@ -9454,7 +9754,8 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		ns._mmHostAnim.LiftTooltip(_G.GameTooltip)
 		_G.GameTooltip:Show()
 	end
-	function wrap.updateQuickRefreshButton(stOverride)
+	function wrap.updateQuickRefreshButton(stOverride, skipRecount)
+		qrBtnUpdateSeq = qrBtnUpdateSeq + 1
 		local pal = getPal()
 		local isCustom = ns.Theme.IsCustomSkin and ns.Theme.IsCustomSkin()
 		local isLight = (pal.mode == "light")
@@ -9470,11 +9771,17 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 		local scanning = (qrState and qrState.active) and true or false
 		local rawOpen, hasModern = getCartQRAHState()
 		local ahOpen = (rawOpen and hasModern) and true or false
-		local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
-		local hasItems = #ids > 0
+		local itemCount
+		if skipRecount == true and type(quickRefreshBtn._itemCount) == "number" then
+			itemCount = quickRefreshBtn._itemCount
+		else
+			local ids = app.collectCartQuickRefreshItems and app.collectCartQuickRefreshItems() or {}
+			itemCount = #ids
+		end
+		local hasItems = itemCount > 0
 		quickRefreshBtn._ahOpen = ahOpen
 		quickRefreshBtn._scanning = scanning
-		quickRefreshBtn._itemCount = #ids
+		quickRefreshBtn._itemCount = itemCount
 		if scanning then
 			quickRefreshBtn.plate:SetFill(blueCol[1] * 0.25, blueCol[2] * 0.25, blueCol[3] * 0.25, isLight and 0.20 or 0.78)
 			quickRefreshBtn.plate:SetStroke(blueCol[1], blueCol[2], blueCol[3], 0.92)
@@ -9497,24 +9804,31 @@ local function createShoppingListPanel(parent, height, fillParent, topOffset, mo
 			quickRefreshBtn:SetAlpha(0.72)
 		end
 		if _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(quickRefreshBtn) then
-			showCartQuickRefreshTooltip(quickRefreshBtn, qrState)
+			showCartQuickRefreshTooltip(quickRefreshBtn, qrState, itemCount)
 		end
 	end
 	quickRefreshBtn:SetScript("OnClick", function(self)
+		local beforeSeq = qrBtnUpdateSeq
 		if app.refreshCartQuickPrices then
 			app.refreshCartQuickPrices()
 		end
-		wrap.updateQuickRefreshButton()
-		if self._hovered then showCartQuickRefreshTooltip(self) end
+		if qrBtnUpdateSeq == beforeSeq then
+			wrap.updateQuickRefreshButton(nil, true)
+		end
+		if self._hovered and not (_G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self)) then
+			showCartQuickRefreshTooltip(self, nil, self._itemCount)
+		end
 	end)
 	quickRefreshBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
 		wrap.updateQuickRefreshButton()
-		showCartQuickRefreshTooltip(self)
+		if not (_G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(self)) then
+			showCartQuickRefreshTooltip(self, nil, self._itemCount)
+		end
 	end)
 	quickRefreshBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		wrap.updateQuickRefreshButton()
+		wrap.updateQuickRefreshButton(nil, true)
 		GameTooltip_Hide()
 	end)
 	ns._mmHostAnim.AttachPressFeedback(quickRefreshBtn, { target = quickRefreshBtn.icon })
@@ -16501,18 +16815,51 @@ do
 	end
 
 	local function forgedCrateID(rowOrID)
+		if isSecretVal(rowOrID) or isSecretTbl(rowOrID) then return nil end
 		if type(rowOrID) == "table" then
 			rowOrID = rowOrID.crateID or rowOrID.itemID or rowOrID.rowKey
+			if isSecretVal(rowOrID) or isSecretTbl(rowOrID) then return nil end
 		end
 		return tonumber(rowOrID) or (type(rowOrID) == "string" and tonumber(rowOrID:match("^forged:(%d+)$")))
 	end
 
 	local function readForgedQueueEntry(key, value)
+		if isSecretVal(key) or isSecretTbl(key) or isSecretVal(value) or isSecretTbl(value) then
+			return nil, 0
+		end
 		if type(value) == "table" then
 			local id = forgedCrateID(value) or forgedCrateID(value.row) or forgedCrateID(key)
-			return id, math.floor(tonumber(value.count) or 0)
+			local rawCount = value.count
+			if isSecretVal(rawCount) or isSecretTbl(rawCount) then return id, 0 end
+			return id, math.floor(tonumber(rawCount) or 0)
 		end
 		return forgedCrateID(key), math.floor(tonumber(value) or 0)
+	end
+
+	function app.repaintShoppingQtyProviders(fullVisible)
+		local listMethod = fullVisible and "RepaintVisible" or "RepaintShoppingQty"
+		local function repaintListProvider(p)
+			if not p then return end
+			local fn = p[listMethod] or p.RepaintShoppingQty or p.RepaintVisible
+			if type(fn) == "function" then fn() end
+		end
+		repaintListProvider(app.superListProvider)
+		repaintListProvider(app.vendorCrafterProvider)
+		repaintListProvider(app.disenchantCrafterProvider)
+		repaintListProvider(app.allItemsProvider)
+		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
+			app.stockBookProvider.RepaintShoppingQty()
+		end
+		if app.watchlistProvider and app.watchlistProvider.RepaintShoppingQty then
+			app.watchlistProvider.RepaintShoppingQty()
+		end
+		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
+			app.darkmoonProvider.RepaintShoppingQty()
+		end
+		if app.professorProvider then
+			local fn = app.professorProvider.repaintShoppingQty or app.professorProvider.RepaintShoppingQty
+			if type(fn) == "function" then fn() end
+		end
 	end
 
 	-- Compact legacy maps and sparse arrays so the saved queue can be read with ipairs.
@@ -16584,13 +16931,7 @@ do
 			if app.setActiveShoppingList then
 				app.setActiveShoppingList({}, themeText(EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 			end
-			if app.superListProvider and app.superListProvider.RepaintVisible then app.superListProvider.RepaintVisible() end
-			if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then app.vendorCrafterProvider.RepaintVisible() end
-			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then app.disenchantCrafterProvider.RepaintVisible() end
-			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then app.allItemsProvider.RepaintVisible() end
-			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then app.stockBookProvider.RepaintShoppingQty() end
-			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then app.darkmoonProvider.RepaintShoppingQty() end
-			if app.professorProvider and app.professorProvider.repaintShoppingQty then app.professorProvider.repaintShoppingQty() end
+			app.repaintShoppingQtyProviders(true)
 		elseif app.syncUnifiedShoppingList then
 			app.syncUnifiedShoppingList()
 		end
@@ -16641,24 +16982,7 @@ do
 		if app.setActiveShoppingList then
 			app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 		end
-		if app.superListProvider and app.superListProvider.RepaintVisible then
-			app.superListProvider.RepaintVisible()
-		end
-		if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
-			app.vendorCrafterProvider.RepaintVisible()
-		end
-		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
-			app.disenchantCrafterProvider.RepaintVisible()
-		end
-		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
-			app.allItemsProvider.RepaintVisible()
-		end
-		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-			app.stockBookProvider.RepaintShoppingQty()
-		end
-		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-			app.darkmoonProvider.RepaintShoppingQty()
-		end
+		app.repaintShoppingQtyProviders(true)
 		if type(opts) == "table" and opts.userAction == true and hadAny and ns.Sounds and ns.Sounds.OnCartCleared then
 			ns.Sounds.OnCartCleared()
 		end
@@ -16754,24 +17078,7 @@ do
 			elseif app.syncUnifiedShoppingList then
 				app.syncUnifiedShoppingList()
 			end
-			if app.superListProvider and app.superListProvider.RepaintVisible then
-				app.superListProvider.RepaintVisible()
-			end
-			if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
-				app.vendorCrafterProvider.RepaintVisible()
-			end
-			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
-				app.disenchantCrafterProvider.RepaintVisible()
-			end
-			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
-				app.allItemsProvider.RepaintVisible()
-			end
-			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-				app.stockBookProvider.RepaintShoppingQty()
-			end
-			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-				app.darkmoonProvider.RepaintShoppingQty()
-			end
+			app.repaintShoppingQtyProviders(true)
 			if app.refresh then app.refresh() end
 		end
 		return removed
@@ -16876,24 +17183,7 @@ do
 			elseif app.syncUnifiedShoppingList then
 				app.syncUnifiedShoppingList()
 			end
-			if app.superListProvider and app.superListProvider.RepaintVisible then
-				app.superListProvider.RepaintVisible()
-			end
-			if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
-				app.vendorCrafterProvider.RepaintVisible()
-			end
-			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
-				app.disenchantCrafterProvider.RepaintVisible()
-			end
-			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
-				app.allItemsProvider.RepaintVisible()
-			end
-			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-				app.stockBookProvider.RepaintShoppingQty()
-			end
-			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-				app.darkmoonProvider.RepaintShoppingQty()
-			end
+			app.repaintShoppingQtyProviders(true)
 			if app.refresh then app.refresh() end
 		end
 		return changed
@@ -16983,24 +17273,7 @@ do
 			elseif app.syncUnifiedShoppingList then
 				app.syncUnifiedShoppingList()
 			end
-			if app.superListProvider and app.superListProvider.RepaintVisible then
-				app.superListProvider.RepaintVisible()
-			end
-			if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
-				app.vendorCrafterProvider.RepaintVisible()
-			end
-			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
-				app.disenchantCrafterProvider.RepaintVisible()
-			end
-			if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
-				app.allItemsProvider.RepaintVisible()
-			end
-			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-				app.stockBookProvider.RepaintShoppingQty()
-			end
-			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-				app.darkmoonProvider.RepaintShoppingQty()
-			end
+			app.repaintShoppingQtyProviders(true)
 			if app.refresh then app.refresh() end
 		end
 		return changed
@@ -17414,27 +17687,131 @@ do
 		return app.activeShoppingRows, totalCost, missingCount, meta, sumStr
 	end
 
+	local cachedWritByID, cachedWritsRef, cachedWritsLen = nil, nil, 0
+	local function getWritByIDMap()
+		local writs = ns.WRITS
+		local wLen = (type(writs) == "table" and not isSecretTbl(writs)) and #writs or 0
+		if cachedWritByID and cachedWritsRef == writs and cachedWritsLen == wLen then
+			return cachedWritByID
+		end
+		local map = {}
+		if type(writs) == "table" and not isSecretTbl(writs) then
+			for i = 1, wLen do
+				local w = writs[i]
+				if type(w) == "table" and not isSecretTbl(w) and not isSecretVal(w.itemID) and w.itemID then
+					map[w.itemID] = w
+				end
+			end
+		end
+		cachedWritByID, cachedWritsRef, cachedWritsLen = map, writs, wLen
+		return map
+	end
+
+	local function cleanCartID(v)
+		if isSecretVal(v) or isSecretTbl(v) then return nil end
+		local n = tonumber(v)
+		if n and n > 0 and n == math.floor(n) and n < math.huge then return n end
+		return nil
+	end
+
+	local function positiveCartQty(v)
+		if isSecretVal(v) or isSecretTbl(v) then return false end
+		local n = tonumber(v)
+		return (n ~= nil and n == n and n > 0 and n < math.huge)
+	end
+
+	local function hashCartRowList(rows)
+		if isSecretVal(rows) or isSecretTbl(rows) or type(rows) ~= "table" then return 0, 0 end
+		local n = #rows
+		local h = n * 31
+		for i = 1, n do
+			local r = rows[i]
+			if type(r) == "table" and not isSecretTbl(r) then
+				local id1 = cleanCartID(r.itemID) or 0
+				local id2 = cleanCartID(r.outputItemID) or 0
+				local id3 = cleanCartID(r.targetItemID) or 0
+				local id4 = cleanCartID(r.crateID) or 0
+				local id5 = cleanCartID(r.reagentID) or 0
+				local sp = cleanCartID(r.spellID) or 0
+				local vend = (not isSecretVal(r.isVendor) and r.isVendor) and 1 or 0
+				local n1 = (type(r.reagents) == "table" and not isSecretTbl(r.reagents)) and #r.reagents or 0
+				local n2 = (type(r.reagentOverride) == "table" and not isSecretTbl(r.reagentOverride)) and #r.reagentOverride or 0
+				local n3 = (type(r.craftBreakdown) == "table" and not isSecretTbl(r.craftBreakdown)) and #r.craftBreakdown or 0
+				local n4 = (type(r.demandList) == "table" and not isSecretTbl(r.demandList)) and #r.demandList or 0
+				h = (h * 33 + id1 + id2 * 3 + id3 * 5 + id4 * 7 + id5 * 11 + sp * 13 + vend * 17 + n1 * 19 + n2 * 23 + n3 * 29 + n4 * 37) % 2147483647
+			end
+		end
+		return n, h
+	end
+
+	local function hashCartQueueMap(tbl, isSpread, isForged)
+		if isSecretVal(tbl) or isSecretTbl(tbl) or type(tbl) ~= "table" then return 0, 0 end
+		local cnt, acc = 0, 0
+		for k, v in pairs(tbl) do
+			if not isSecretVal(k) and not isSecretTbl(k) and not isSecretVal(v) and not isSecretTbl(v) then
+				local cid, hasPos
+				if isForged then
+					local q
+					cid, q = readForgedQueueEntry(k, v)
+					hasPos = (cid ~= nil and q > 0)
+				elseif positiveCartQty(v) then
+					hasPos = true
+					if isSpread and type(k) == "string" then
+						cid = cleanCartID(k:match("^spell:(%d+)$")) or cleanCartID(k)
+					else
+						cid = cleanCartID(k)
+					end
+				end
+				if hasPos and cid then
+					cnt = cnt + 1
+					acc = (acc + cid * 131 + (isSpread and type(k) == "string" and 7 or 1)) % 2147483647
+				end
+			end
+		end
+		return cnt, acc
+	end
+
 	function app.collectCartQuickRefreshItems()
-		local ids, seen, visited = {}, {}, {}
 		local vendorMap = ns.VENDOR_REAGENTS
 		local recipesByOutput = ns.RECIPES_BY_OUTPUT
 		local recipesBySpell = ns.MP and ns.MP.RECIPES_BY_SPELL or nil
+		local nsRecipesBySpell = ns.RECIPES_BY_SPELL
+		local rawRows = app.rawUnifiedShoppingRows
+		local actRows = app.activeShoppingRows
+		local db = type(MerchantMasterDB) == "table" and MerchantMasterDB or nil
+		local syncSig = app._shoppingSyncSig or ""
+		local rawN, rawH = hashCartRowList(rawRows)
+		local actN, actH = hashCartRowList(actRows)
+		local slN, slH = hashCartRowList(db and db.shoppingList)
+		local coN, coH = hashCartRowList(db and db.craftOrderQueue)
+		local wcN, wcH = hashCartQueueMap(db and db.writCraftQueue, false, false)
+		local wtN, wtH = hashCartQueueMap(db and db.writTurnInQueue, false, false)
+		local spN, spH = hashCartQueueMap(db and db.spreadQueue, true, false)
+		local fgN, fgH = hashCartQueueMap(db and db.forgedTurnInQueue, false, true)
 
-		local function cleanID(v)
-			if isSecretVal(v) or isSecretTbl(v) then return nil end
-			local n = tonumber(v)
-			if n and n > 0 and n == math.floor(n) and n < math.huge then return n end
-			return nil
+		local c = app._cartQuickRefreshCache
+		if c
+			and c.syncSig == syncSig
+			and c.vendorMap == vendorMap
+			and c.recipesByOutput == recipesByOutput
+			and c.recipesBySpell == recipesBySpell
+			and c.nsRecipesBySpell == nsRecipesBySpell
+			and c.writsRef == ns.WRITS
+			and c.rawN == rawN and c.rawH == rawH
+			and c.actN == actN and c.actH == actH
+			and c.slN == slN and c.slH == slH
+			and c.coN == coN and c.coH == coH
+			and c.wcN == wcN and c.wcH == wcH
+			and c.wtN == wtN and c.wtH == wtH
+			and c.spN == spN and c.spH == spH
+			and c.fgN == fgN and c.fgH == fgH then
+			return c.ids
 		end
 
-		local function positiveQty(v)
-			if isSecretVal(v) or isSecretTbl(v) then return false end
-			local n = tonumber(v)
-			return (n ~= nil and n == n and n > 0 and n < math.huge)
-		end
+		local ids, seen, visited = {}, {}, {}
 
 		local function addItemID(rawID)
-			local id = cleanID(rawID)
+			local id = cleanCartID(rawID)
 			if not id then return nil end
 			if vendorMap and vendorMap[id] then return nil end
 			if not seen[id] then
@@ -17486,9 +17863,9 @@ do
 
 		local function walkItemAndCrafts(rawID, spellID, depth)
 			local id = addItemID(rawID)
-			local sp = cleanID(spellID)
+			local sp = cleanCartID(spellID)
 			if sp then
-				local rec = (ns.RECIPES_BY_SPELL and type(ns.RECIPES_BY_SPELL[sp]) == "table" and ns.RECIPES_BY_SPELL[sp])
+				local rec = (nsRecipesBySpell and type(nsRecipesBySpell[sp]) == "table" and nsRecipesBySpell[sp])
 					or (recipesBySpell and type(recipesBySpell[sp]) == "table" and recipesBySpell[sp])
 					or nil
 				if not rec and type(ns.ResolveCraftingOrderRecipe) == "function" then
@@ -17540,30 +17917,21 @@ do
 			end
 		end
 
-		walkRows(app.rawUnifiedShoppingRows)
-		walkRows(app.activeShoppingRows)
+		walkRows(rawRows)
+		walkRows(actRows)
 
-		local db = type(MerchantMasterDB) == "table" and MerchantMasterDB or nil
 		if db then
 			walkRows(db.shoppingList)
 			walkRows(db.craftOrderQueue)
 			if type(db.writCraftQueue) == "table" and not isSecretTbl(db.writCraftQueue) then
 				for k, qty in pairs(db.writCraftQueue) do
-					if positiveQty(qty) then walkItemAndCrafts(k, nil, 0) end
+					if positiveCartQty(qty) then walkItemAndCrafts(k, nil, 0) end
 				end
 			end
 			if type(db.writTurnInQueue) == "table" and not isSecretTbl(db.writTurnInQueue) and next(db.writTurnInQueue) ~= nil then
-				local writByID = {}
-				if type(ns.WRITS) == "table" then
-					for i = 1, #ns.WRITS do
-						local w = ns.WRITS[i]
-						if type(w) == "table" and w.itemID then
-							writByID[w.itemID] = w
-						end
-					end
-				end
+				local writByID = getWritByIDMap()
 				for wid, qty in pairs(db.writTurnInQueue) do
-					if positiveQty(qty) then
+					if positiveCartQty(qty) then
 						local cleanW = addItemID(wid)
 						local w = cleanW and writByID[cleanW] or nil
 						if w then
@@ -17577,7 +17945,7 @@ do
 			end
 			if type(db.spreadQueue) == "table" and not isSecretTbl(db.spreadQueue) then
 				for k, qty in pairs(db.spreadQueue) do
-					if positiveQty(qty) then
+					if positiveCartQty(qty) then
 						local spKey = (not isSecretVal(k) and type(k) == "string") and k:match("^spell:(%d+)$") or nil
 						if spKey then
 							walkItemAndCrafts(nil, spKey, 0)
@@ -17587,7 +17955,24 @@ do
 					end
 				end
 			end
+			if type(db.forgedTurnInQueue) == "table" and not isSecretTbl(db.forgedTurnInQueue) then
+				for k, v in pairs(db.forgedTurnInQueue) do
+					local cid, qty = readForgedQueueEntry(k, v)
+					if cid and qty > 0 then
+						walkItemAndCrafts(cid, nil, 0)
+					end
+				end
+			end
 		end
+		app._cartQuickRefreshCache = {
+			syncSig = syncSig, vendorMap = vendorMap, recipesByOutput = recipesByOutput,
+			recipesBySpell = recipesBySpell, nsRecipesBySpell = nsRecipesBySpell, writsRef = ns.WRITS,
+			rawN = rawN, rawH = rawH, actN = actN, actH = actH,
+			slN = slN, slH = slH, coN = coN, coH = coH,
+			wcN = wcN, wcH = wcH, wtN = wtN, wtH = wtH,
+			spN = spN, spH = spH, fgN = fgN, fgH = fgH,
+			ids = ids,
+		}
 		return ids
 	end
 
@@ -18559,74 +18944,7 @@ end
 		row.glyphBadge.frame:SetPoint("LEFT", row, "LEFT", 16, 0)
 		dashSkin.attachIcon(row, 28, isOutlier and "outliers" or "crafts", idx)
 
-		row.actBtn = ns.Theme.CreatePlateButton(row, isOutlier and "Set Price" or "Buy Mats", 1, 1, {
-			variant = "ghost",
-			pill = true,
-			fontSize = 11,
-		})
-		row.actBtn:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -2, 2)
-		row.actBtn:SetAlpha(0)
-		row.actBtn:SetScript("OnClick", function(self)
-			local d = self:GetParent().data
-			if not d then return end
-			if isOutlier and not d.isBestKnownOption then
-				app.selectedOutlierItemID = d.itemID
-				if MerchantMasterDB then
-					if type(d.listed) == "number" and d.listed > 2 and (MerchantMasterDB.outlierScope == nil or MerchantMasterDB.outlierScope == "monopoly" or MerchantMasterDB.outlierScope == "unlisted") then
-						MerchantMasterDB.outlierScope = (d.listed <= 4) and "thin" or "all"
-					end
-					if d.isGoodProduct == false and (MerchantMasterDB.outlierQuality == nil or MerchantMasterDB.outlierQuality == "good") then
-						MerchantMasterDB.outlierQuality = "all"
-					end
-				end
-				app.setTab("outliers")
-				if app.ui.outlierPriceInput and app.ui.outlierPriceInput.SetFocus then
-					app.ui.outlierPriceInput:SetFocus()
-				end
-			else
-				if app.addUnifiedShoppingItem then
-					app.addUnifiedShoppingItem({
-						key = "dash:" .. tostring(d.outputItemID or d.itemID or d.spellID or d.name or "craft"),
-						name = d.name,
-						itemID = d.outputItemID or d.itemID,
-						spellID = d.spellID,
-						prof = d.prof,
-						qty = d.recDailyQty or 1,
-						reagents = d.craftBreakdown,
-						numMade = d.numMade or 1,
-						sourceLabel = "Dashboard",
-					})
-				end
-				if not app.sendShoppingRowsToBuyer(app.rawUnifiedShoppingRows or app.activeShoppingRows, "Shopping List") then
-					app.toggleShoppingWindow(true)
-				end
-			end
-		end)
-
-		row.whBtn = ns.Theme.CreatePlateButton(row, "WH", 1, 1, { variant = "ghost", pill = true, fontSize = 10 })
-		row.whBtn:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -2)
-		row.whBtn:SetAlpha(0)
-		if row.whBtn.EnableMouse then row.whBtn:EnableMouse(false) end
-		row.whBtn:Hide()
-		row.whBtn:SetScript("OnEnter", function(self)
-			local d = self:GetParent().data
-			local ca = d and d.craftAbility
-			if not ca or not ca.wowheadURL then return end
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:AddLine("Wowhead Forever — Missing Recipe", 1, 0.82, 0)
-			GameTooltip:AddDoubleLine("Recipe / Spell:", ca.wowheadLabel or ca.recipeName or d.name or "Recipe", 0.85, 0.85, 0.85, 1, 1, 1)
-			GameTooltip:AddDoubleLine("Where to Get:", ca.howDetail or ca.howShort or "—", 0.85, 0.85, 0.85, 0.55, 0.9, 1)
-			GameTooltip:AddDoubleLine("Wowhead URL:", ca.wowheadURL, 0.85, 0.85, 0.85, 0.45, 1, 0.65)
-			ns._mmHostAnim.LiftTooltip(GameTooltip)
-			GameTooltip:Show()
-		end)
-		row.whBtn:SetScript("OnLeave", GameTooltip_Hide)
-		row.whBtn:SetScript("OnClick", function(self)
-			local d = self:GetParent().data
-			if d and d.craftAbility and d.craftAbility.wowheadURL then
-				app.openWowheadPopup(d.craftAbility, d.name, d.icon)
-			end
-		end)
+		row.actionLabel = isOutlier and "Set Price" or "Buy Mats"
 
 		-- Right columns: Profit, Velocity (left card only), Demand/Supply pill.
 		row.metricBig = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -19387,19 +19705,38 @@ end
 		local showClassic = not showBloomberg and not showBrief
 
 		local savedRange = type(MerchantMasterDB) == "table" and MerchantMasterDB.dashboardBriefRange or nil
+		if bloom and not showBloomberg then
+			bloom:SetShown(false)
+		end
+		if brief and not showBrief then
+			brief:SetShown(false)
+		end
+		if app.ui.dashClassicWrap and not showClassic then
+			app.ui.dashClassicWrap:SetShown(false)
+		end
 		if bloom then
-			bloom:SetShown(showBloomberg)
 			if bloom.SetMode then bloom:SetMode(mode, true) end
 			if showBloomberg and savedRange and bloom.SetRange then bloom:SetRange(savedRange, true) end
 		end
 		if brief then
-			brief:SetShown(showBrief)
 			if brief.SetMode then brief:SetMode(mode, true) end
 			if showBrief and savedRange and brief.SetRange then brief:SetRange(savedRange, true) end
 		end
-		if app.ui.dashClassicWrap then
-			app.ui.dashClassicWrap:SetShown(showClassic)
-			if showClassic and app._dashClassicSkinDirty and app._applyDashClassicSkin then
+		local activatingView = (showBloomberg and bloom and not bloom:IsShown())
+			or (showBrief and brief and not brief:IsShown())
+			or (showClassic and app.ui.dashClassicWrap and not app.ui.dashClassicWrap:IsShown())
+		if activatingView and panel:IsShown() and not app._minimized and app.activeTab == "dashboard" and app.layoutWindow then
+			app.layoutWindow(false)
+		end
+		if bloom and showBloomberg then
+			bloom:SetShown(true)
+		end
+		if brief and showBrief then
+			brief:SetShown(true)
+		end
+		if app.ui.dashClassicWrap and showClassic then
+			app.ui.dashClassicWrap:SetShown(true)
+			if app._dashClassicSkinDirty and app._applyDashClassicSkin then
 				app._applyDashClassicSkin()
 			end
 		end
@@ -19419,7 +19756,6 @@ end
 		end
 		local activeMode = app.syncDashboardMode()
 		if panel:IsShown() and app.activeTab == "dashboard" then
-			if app.layoutWindow then app.layoutWindow() end
 			if app.refresh then app.refresh() end
 		end
 		return activeMode
@@ -21018,11 +21354,42 @@ end)()
 
 	function app.refreshForgedView(opts, scanBanner)
 		app.syncForgedFilters()
-		local result = ns.BuildForgedDeliveryRows and ns.BuildForgedDeliveryRows(opts) or {}
+		local buildOpts = opts
+		local forgedQueue = MerchantMasterDB and MerchantMasterDB.forgedTurnInQueue
+		if forgedQueue ~= nil then
+			if type(buildOpts) ~= "table" then
+				buildOpts = { forgedTurnInQueue = forgedQueue }
+			elseif buildOpts.forgedTurnInQueue == nil then
+				local copy = {}
+				for k, v in pairs(buildOpts) do copy[k] = v end
+				copy.forgedTurnInQueue = forgedQueue
+				buildOpts = copy
+			end
+		end
+		local result = ns.BuildForgedDeliveryRows and ns.BuildForgedDeliveryRows(buildOpts) or {}
 		local rows = result.rows or {}
 		local rowsByID = {}
+		local fallbackQueuedByID = nil
 		for _, row in ipairs(rows) do
-			row.queuedCount = app.getForgedQueuedCount(row)
+			if row.queuedCount == nil then
+				if fallbackQueuedByID == nil then
+					fallbackQueuedByID = {}
+					if type(forgedQueue) == "table" then
+						for k, v in pairs(forgedQueue) do
+							if type(v) == "table" then
+								local cid = tonumber(v.crateID or k)
+								local qty = math.floor(tonumber(v.count or v.qty) or 0)
+								if cid and qty > 0 then fallbackQueuedByID[cid] = (fallbackQueuedByID[cid] or 0) + qty end
+							else
+								local cid = tonumber(k)
+								local qty = math.floor(tonumber(v) or 0)
+								if cid and qty > 0 then fallbackQueuedByID[cid] = (fallbackQueuedByID[cid] or 0) + qty end
+							end
+						end
+					end
+				end
+				row.queuedCount = (row.crateID and fallbackQueuedByID[row.crateID]) or 0
+			end
 			if row.crateID then rowsByID[row.crateID] = row end
 		end
 		local st = app.sortState.forged
@@ -21045,10 +21412,12 @@ end)()
 				.. " · " .. forgedMoney(bestSelfRow.selfFundedNetCost, "cost") .. " / turn-in") or "No priced self-funded crates",
 			valueColor = false,
 		})
-		local feederRate = bestFavor and (bestFavor.pricePerToken or bestFavor.costPerFavor)
+		local feederRate = bestFavor and (bestFavor.costPerFavor or bestFavor.pricePerToken)
 		local tokens = bestFavor and bestFavor.tokens
 		local reward = bestFavor and bestFavor.reward
-		local feederCashback = tokens and tokens > 0 and reward and (favorRequired * (reward / tokens)) or 0
+		local feederCashback = (bestFavor and bestFavor.favorCashbackPerFavor ~= nil)
+			and (favorRequired * bestFavor.favorCashbackPerFavor)
+			or (tokens and tokens > 0 and reward and (favorRequired * (reward / tokens)) or 0)
 		forgedKpi2:SetData({
 			value = forgedMoney(feederRate, "cost"), unit = "/ F",
 			sub = feederRate and string.format("%s · %dF %s · +%s back",
@@ -21528,51 +21897,124 @@ end)()
 
 ---------------------------------------------------------------------------------------------------
 -- Profit Sub-View 3: recipes provider context (registered after the host).
-local function recipeContextSnapshot(value, previous)
-	if (issecretvalue and issecretvalue(value)) or (type(value) == "table" and issecrettable and issecrettable(value)) then return nil end
-	if type(value) ~= "table" then return value end
-	local copy, same = {}, type(previous) == "table"
-	for key, item in pairs(value) do
-		if not (issecretvalue and issecretvalue(key)) then
-			copy[key] = recipeContextSnapshot(item, same and previous[key] or nil)
-			if same and copy[key] ~= previous[key] then same = false end
-		end
+do
+	local craftAllArgs = {}
+	local function isSecretContextValue(v)
+		return (issecretvalue and issecretvalue(v)) or (type(v) == "table" and issecrettable and issecrettable(v))
 	end
-	if same then for key in pairs(previous) do if copy[key] == nil then same = false; break end end end
-	return same and previous or copy
-end
 
-function app.getRecipeStatsContext(inputs)
-	inputs = inputs or {}
-	local db, previous = MerchantMasterDB or {}, app.recipeStatsContext
-	local profDB = ns.GetProfessorDB and ns.GetProfessorDB() or {}
-	local knownOnly = (inputs.knownRecipesOnly == true) or (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
-	local craftAll = ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive({
-		knownRecipesOnly = knownOnly,
-		unlockFilter = inputs.unlockFilter or db.unlockFilter,
-		craftableAllChars = inputs.craftableAllChars,
-	}) or false
-	local candidate = {
-		ownedCounts = inputs.counts or ownedCounts(), profMap = inputs.profMap or ns.GetPlayerProfessions(),
-		repState = inputs.repState or ns.GetMerchantReputation(), trainerCosts = profDB.trainerCosts,
-		economy = (inputs.econInfo or ns.CurrentEconomyInfo()).effectiveKey, charKey = app.charKey,
-		applyAHCut = db.applyAHCut ~= false, subCraftMode = db.subCraftMode or "smart",
-		subCraftOverrides = db.subCraftOverrides, outlierPrices = db.outlierPrices,
-		sourceKey = db.priceSource, hostRevision = app.recipeStatsRevision,
-		craftableAllChars = craftAll,
-	}
-	local same = previous ~= nil
-	for key, value in pairs(candidate) do
-		candidate[key] = recipeContextSnapshot(value, previous and previous[key])
-		if not previous or candidate[key] ~= previous[key] then same = false end
+	local function recipeContextEquals(value, previous)
+		if isSecretContextValue(value) then return previous == nil end
+		if type(value) ~= "table" then return value == previous end
+		if type(previous) ~= "table" then return false end
+		if value == previous then return true end
+		for key, item in pairs(value) do
+			if not (issecretvalue and issecretvalue(key)) then
+				if not recipeContextEquals(item, previous[key]) then
+					return false
+				end
+			end
+		end
+		for key in pairs(previous) do
+			local item = value[key]
+			if item == nil or isSecretContextValue(item) then
+				return false
+			end
+		end
+		return true
 	end
-	if same then
-		for key in pairs(previous) do if key ~= "revision" and candidate[key] == nil then same = false; break end end
+
+	local function recipeContextClone(value)
+		if isSecretContextValue(value) then return nil end
+		if type(value) ~= "table" then return value end
+		local copy = {}
+		for key, item in pairs(value) do
+			if not (issecretvalue and issecretvalue(key)) then
+				copy[key] = recipeContextClone(item)
+			end
+		end
+		return copy
 	end
-	if same then return previous end
-	candidate.revision = (previous and previous.revision or 0) + 1
-	app.recipeStatsContext = candidate
-	return candidate
+
+	local function resolveContextField(value, previous)
+		if previous ~= nil and recipeContextEquals(value, previous) then
+			return previous
+		end
+		return recipeContextClone(value)
+	end
+
+	function app.getRecipeStatsContext(inputs)
+		local db, previous = MerchantMasterDB or {}, app.recipeStatsContext
+		local profDB = ns.GetProfessorDB and ns.GetProfessorDB() or nil
+		local inKnown = inputs and inputs.knownRecipesOnly
+		local inUnlock = inputs and inputs.unlockFilter
+		local inCraftAll = inputs and inputs.craftableAllChars
+		local knownOnly = (inKnown == true) or (db.knownRecipesOnly == true) or (db.unlockFilter == "known")
+		local craftAll = false
+		if ns.IsAllCharsCraftableActive then
+			craftAllArgs.knownRecipesOnly = knownOnly
+			craftAllArgs.unlockFilter = inUnlock or db.unlockFilter
+			craftAllArgs.craftableAllChars = inCraftAll
+			craftAll = ns.IsAllCharsCraftableActive(craftAllArgs) or false
+		end
+		local econObj = (inputs and inputs.econInfo) or ns.CurrentEconomyInfo()
+		local econVal = econObj and econObj.effectiveKey or nil
+		if isSecretContextValue(econVal) then econVal = nil end
+		local charVal = app.charKey
+		if isSecretContextValue(charVal) then charVal = nil end
+		local applyAHCutVal = (db.applyAHCut ~= false)
+		local subCraftModeVal = db.subCraftMode or "smart"
+		if isSecretContextValue(subCraftModeVal) then subCraftModeVal = nil end
+		local sourceKeyVal = db.priceSource
+		if isSecretContextValue(sourceKeyVal) then sourceKeyVal = nil end
+		local hostRevVal = app.recipeStatsRevision
+		if isSecretContextValue(hostRevVal) then hostRevVal = nil end
+		local craftAllVal = craftAll
+		if isSecretContextValue(craftAllVal) then craftAllVal = nil end
+
+		local inOwned = (inputs and inputs.counts) or ownedCounts()
+		local inProfMap = (inputs and inputs.profMap) or ns.GetPlayerProfessions()
+		local inRepState = (inputs and inputs.repState) or ns.GetMerchantReputation()
+		local inTrainerCosts = profDB and profDB.trainerCosts or nil
+		local inSubOverrides = db.subCraftOverrides
+		local inOutlierPrices = db.outlierPrices
+
+		if previous ~= nil
+			and previous.economy == econVal
+			and previous.charKey == charVal
+			and previous.applyAHCut == applyAHCutVal
+			and previous.subCraftMode == subCraftModeVal
+			and previous.sourceKey == sourceKeyVal
+			and previous.hostRevision == hostRevVal
+			and previous.craftableAllChars == craftAllVal
+			and recipeContextEquals(inOwned, previous.ownedCounts)
+			and recipeContextEquals(inProfMap, previous.profMap)
+			and recipeContextEquals(inRepState, previous.repState)
+			and recipeContextEquals(inTrainerCosts, previous.trainerCosts)
+			and recipeContextEquals(inSubOverrides, previous.subCraftOverrides)
+			and recipeContextEquals(inOutlierPrices, previous.outlierPrices) then
+			return previous
+		end
+
+		local candidate = {
+			ownedCounts = resolveContextField(inOwned, previous and previous.ownedCounts),
+			profMap = resolveContextField(inProfMap, previous and previous.profMap),
+			repState = resolveContextField(inRepState, previous and previous.repState),
+			trainerCosts = resolveContextField(inTrainerCosts, previous and previous.trainerCosts),
+			economy = econVal,
+			charKey = charVal,
+			applyAHCut = applyAHCutVal,
+			subCraftMode = subCraftModeVal,
+			subCraftOverrides = resolveContextField(inSubOverrides, previous and previous.subCraftOverrides),
+			outlierPrices = resolveContextField(inOutlierPrices, previous and previous.outlierPrices),
+			sourceKey = sourceKeyVal,
+			hostRevision = hostRevVal,
+			craftableAllChars = craftAllVal,
+			revision = (previous and previous.revision or 0) + 1,
+		}
+		app.recipeStatsContext = candidate
+		return candidate
+	end
 end
 
 function app.buildSuperListContext(opts)
@@ -21716,23 +22158,20 @@ function app.adjustItemShoppingQty(rowOrID, delta)
 		end
 	else
 		app._profPreviewCleared = nil
-		if app.syncUnifiedShoppingList and not itemQtySyncPending then
-			itemQtySyncPending = true
-			C_Timer.After(0, function()
-				itemQtySyncPending = false
-				if app.hasUnifiedShoppingItems() then app.syncUnifiedShoppingList() end
-			end)
+		local syncFn = app.ensureShoppingListSynced or app.syncUnifiedShoppingList
+		if syncFn and not itemQtySyncPending then
+			if C_Timer and C_Timer.After then
+				itemQtySyncPending = true
+				C_Timer.After(0, function()
+					itemQtySyncPending = false
+					if app.hasUnifiedShoppingItems() then syncFn() end
+				end)
+			else
+				syncFn()
+			end
 		end
 	end
-	if app.allItemsProvider and app.allItemsProvider.RepaintShoppingQty then
-		app.allItemsProvider.RepaintShoppingQty()
-	end
-	if app.watchlistProvider and app.watchlistProvider.RepaintShoppingQty then
-		app.watchlistProvider.RepaintShoppingQty()
-	end
-	if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-		app.darkmoonProvider.RepaintShoppingQty()
-	end
+	app.repaintShoppingQtyProviders(false)
 	return nextQty
 end
 
@@ -22266,27 +22705,7 @@ do
 					end)
 				end
 			end
-			if app.superListProvider and app.superListProvider.RepaintShoppingQty then
-				app.superListProvider.RepaintShoppingQty()
-			end
-			if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintShoppingQty then
-				app.vendorCrafterProvider.RepaintShoppingQty()
-			end
-			if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintShoppingQty then
-				app.disenchantCrafterProvider.RepaintShoppingQty()
-			end
-			if app.allItemsProvider and app.allItemsProvider.RepaintShoppingQty then
-				app.allItemsProvider.RepaintShoppingQty()
-			end
-			if app.professorProvider and app.professorProvider.repaintShoppingQty then
-				app.professorProvider.repaintShoppingQty()
-			end
-			if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-				app.stockBookProvider.RepaintShoppingQty()
-			end
-			if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-				app.darkmoonProvider.RepaintShoppingQty()
-			end
+			app.repaintShoppingQtyProviders(false)
 		end
 		return nextQty
 	end
@@ -22303,27 +22722,7 @@ do
 			app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 		end
 
-		if app.superListProvider and app.superListProvider.RepaintVisible then
-			app.superListProvider.RepaintVisible()
-		end
-		if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
-			app.vendorCrafterProvider.RepaintVisible()
-		end
-		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
-			app.disenchantCrafterProvider.RepaintVisible()
-		end
-		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
-			app.allItemsProvider.RepaintVisible()
-		end
-		if app.professorProvider and app.professorProvider.repaintShoppingQty then
-			app.professorProvider.repaintShoppingQty()
-		end
-		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-			app.stockBookProvider.RepaintShoppingQty()
-		end
-		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-			app.darkmoonProvider.RepaintShoppingQty()
-		end
+		app.repaintShoppingQtyProviders(true)
 		app.refresh()
 	end
 
@@ -22456,27 +22855,7 @@ function app.queueVendorCrafterPlan(entries, opts)
 		if app.syncUnifiedShoppingList and app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() then
 			app.syncUnifiedShoppingList()
 		end
-		if app.superListProvider and app.superListProvider.RepaintShoppingQty then
-			app.superListProvider.RepaintShoppingQty()
-		end
-		if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintShoppingQty then
-			app.vendorCrafterProvider.RepaintShoppingQty()
-		end
-		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintShoppingQty then
-			app.disenchantCrafterProvider.RepaintShoppingQty()
-		end
-		if app.allItemsProvider and app.allItemsProvider.RepaintShoppingQty then
-			app.allItemsProvider.RepaintShoppingQty()
-		end
-		if app.professorProvider and app.professorProvider.repaintShoppingQty then
-			app.professorProvider.repaintShoppingQty()
-		end
-		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-			app.stockBookProvider.RepaintShoppingQty()
-		end
-		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-			app.darkmoonProvider.RepaintShoppingQty()
-		end
+		app.repaintShoppingQtyProviders(false)
 		if not (opts and opts.silent) and app.toggleShoppingWindow then
 			app.toggleShoppingWindow(true)
 		end
@@ -22487,27 +22866,7 @@ function app.queueVendorCrafterPlan(entries, opts)
 			app._profPreviewCleared = true
 			app.setActiveShoppingList({}, themeText(app.EMPTY_SHOPPING_SUMMARY), "Shopping List", app.activeTab)
 		end
-		if app.superListProvider and app.superListProvider.RepaintVisible then
-			app.superListProvider.RepaintVisible()
-		end
-		if app.vendorCrafterProvider and app.vendorCrafterProvider.RepaintVisible then
-			app.vendorCrafterProvider.RepaintVisible()
-		end
-		if app.disenchantCrafterProvider and app.disenchantCrafterProvider.RepaintVisible then
-			app.disenchantCrafterProvider.RepaintVisible()
-		end
-		if app.allItemsProvider and app.allItemsProvider.RepaintVisible then
-			app.allItemsProvider.RepaintVisible()
-		end
-		if app.professorProvider and app.professorProvider.repaintShoppingQty then
-			app.professorProvider.repaintShoppingQty()
-		end
-		if app.stockBookProvider and app.stockBookProvider.RepaintShoppingQty then
-			app.stockBookProvider.RepaintShoppingQty()
-		end
-		if app.darkmoonProvider and app.darkmoonProvider.RepaintShoppingQty then
-			app.darkmoonProvider.RepaintShoppingQty()
-		end
+		app.repaintShoppingQtyProviders(true)
 	end
 	return recipesQueued, craftsQueued
 end
@@ -22777,9 +23136,6 @@ function app.addQuickLookItem(kind, row)
 		if not (MerchantMasterDB and itemID and itemID > 0) then return false end
 		local before = app.getItemShoppingQty(row)
 		local after = app.adjustItemShoppingQty(row, 1)
-		if after > before and app.syncUnifiedShoppingList then
-			app.syncUnifiedShoppingList()
-		end
 		return after > before
 	end
 	if kind == "writ" then
@@ -23109,116 +23465,152 @@ local function isVisibleAndHovered(frame)
 	return ok and not (issecretvalue and issecretvalue(over)) and over == true
 end
 
-local superListContext = {
-	theme = ns.Theme, parent = mainArea,
-	setMinimumWidth = function(width) winChrome.window:SetMinimumWidth(width) end,
-	-- Main area insets (216+12+12), plus scroll viewport insets.
-	windowPadding = 268,
-	sidebarParent = app.ui.sidebarOptionsHost,
-	isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "recipes" end,
-	atAH = atAH,
-	isAppearanceHovered = function()
-		local hovered = isVisibleAndHovered
-		local wowheadModal = app.ui.wowheadModal
-		if hovered(app.ui.appearanceSwitch) or hovered(app.ui.optionsFrame)
-			or hovered(app.ui.priceFmtBtn) or hovered(app.ui.optPriceFmtBtn)
-		or hovered(app.ui.uiSkinBtn) or hovered(app.ui.optUiSkinBtn) or hovered(app.ui.tableStyleBtn) or hovered(app.ui.optTableStyleBtn) or hovered(wowheadModal)
-			or (wowheadModal and wowheadModal:IsShown() and hovered(wowheadModal.urlBox)) then return true end
-		local profUI = ns.MP and ns.MP.app and ns.MP.app.ui
-		if hovered(app.ui.forgedModeSeg.frame) or hovered(app.ui.forgedHumanBtn)
-			or (profUI and profUI.goalSeg and hovered(profUI.goalSeg.frame))
-			or (profUI and profUI.browseGoalSeg and hovered(profUI.browseGoalSeg.frame))
-			or (app.ui.charScopeSeg and hovered(app.ui.charScopeSeg.frame))
-			or hovered(app.ui.knownAllCharsCheck) then return true end
-		local menu = ns.Theme and ns.Theme.GetDropDownMenu and ns.Theme.GetDropDownMenu()
-		if menu and menu:IsShown() then
-			if hovered(menu) or hovered(menu._appleBg) then return true end
-			for _, row in ipairs(menu.rows or {}) do
-				if hovered(row) then return true end
-			end
-		end
-		return hovered(_G.DropDownList1) or hovered(_G.DropDownList2)
-	end,
-	openWowheadPopup = function(...) return app.openWowheadPopup(...) end,
-	getRecipeShoppingQty = function(...) return app.getRecipeShoppingQty and app.getRecipeShoppingQty(...) or 0 end,
-	adjustRecipeShoppingQty = function(...) return app.adjustRecipeShoppingQty and app.adjustRecipeShoppingQty(...) end,
-	hasUnifiedShoppingItems = function() return app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() end,
-	createSortableTable = createSortableTable, applyRowHighlight = applyRowHighlight,
-	rowHeight = ROW_H, getOwnedCounts = ownedCounts,
-	refresh = function() return app.refresh() end,
-	scheduleRefresh = function(reason)
-		if app.scheduleRefresh then return app.scheduleRefresh(reason) end
-		return app.refresh()
-	end,
-	getActiveTab = function() return app.activeTab end,
-	getQuickLookContext = function()
-		local context = {}
-		for key, value in pairs(app.getRecipeStatsContext()) do context[key] = value end
-		local db = MerchantMasterDB or {}
-		context.writMode = db.writMode
-		context.crateMode = db.crateMode
-		context.forgedMode = db.forgedMode or "self_funded"
-		context.forgedHumanDiplomacy = db.forgedHumanDiplomacy
-		context.humanDiplomacy = db.forgedHumanDiplomacy
-		return context
-	end,
-	addQuickLookItem = function(...) return app.addQuickLookItem(...) end,
-	openDeepAnalysis = function(spec, ret) return app.openDeepAnalysis(spec, ret) end,
-	resolveQuickLookRow = resolveQuickLookRow,
-	isQuickLookRowHovered = function()
-		for _, key in ipairs({ "cratesTable", "writsTable", "forgedTable", "profitSpreadTable", "outliersTable", "allItemsTable", "vendorCrafterTable", "disenchantCrafterTable", "watchlistTable" }) do
+local superListContext
+do
+	local QL_SCROLL_TABLE_KEYS = {
+		"cratesTable", "writsTable", "forgedTable", "profitSpreadTable", "outliersTable",
+		"allItemsTable", "vendorCrafterTable", "disenchantCrafterTable", "watchlistTable",
+	}
+	local QL_DASH_ROW_KEYS = { "dashCraftRows", "dashOutlierRows", "dashTurninRows" }
+	local qlHovered, qlIsForged = false, false
+
+	local function isBoxVisible(box)
+		if not box then return false end
+		if box.IsVisible and not box:IsVisible() then return false end
+		if box.IsShown and not box:IsShown() then return false end
+		return true
+	end
+
+	local function visitScrollRow(frame)
+		if qlHovered or not frame.data then return end
+		local cells = frame.cells
+		qlHovered = isVisibleAndHovered(frame) or isVisibleAndHovered(cells and cells[1])
+			or isVisibleAndHovered(cells and cells[2])
+			or (qlIsForged and isVisibleAndHovered(cells and cells[12]))
+	end
+
+	local function visitProfRow(frame)
+		if qlHovered or not frame.data then return end
+		local cells = frame.cells
+		qlHovered = isVisibleAndHovered(frame) or isVisibleAndHovered(cells and cells[1])
+			or isVisibleAndHovered(cells and cells[3])
+			or isVisibleAndHovered(cells and cells[13])
+			or isVisibleAndHovered(frame.shiftStepper)
+	end
+
+	local function checkProfTableHovered(tableView)
+		if not (tableView and tableView.forEachRow) then return false end
+		if tableView.scrollBox and not isBoxVisible(tableView.scrollBox) then return false end
+		qlHovered = false
+		tableView.forEachRow(visitProfRow)
+		return qlHovered
+	end
+
+	local function isQuickLookRowHovered()
+		for i = 1, #QL_SCROLL_TABLE_KEYS do
+			local key = QL_SCROLL_TABLE_KEYS[i]
 			local tableView = app.ui[key]
-			if tableView and tableView.scrollBox and tableView.scrollBox.ForEachFrame then
-				local hovered = false
-				tableView.scrollBox:ForEachFrame(function(frame)
-					if hovered or not frame.data then return end
-					hovered = isVisibleAndHovered(frame) or isVisibleAndHovered(frame.cells and frame.cells[1])
-						or isVisibleAndHovered(frame.cells and frame.cells[2])
-						or (key == "forgedTable" and isVisibleAndHovered(frame.cells and frame.cells[12]))
-				end)
-				if hovered then return true end
+			local sb = tableView and tableView.scrollBox
+			if sb and sb.ForEachFrame and isBoxVisible(sb) then
+				qlHovered = false
+				qlIsForged = (key == "forgedTable")
+				sb:ForEachFrame(visitScrollRow)
+				if qlHovered then return true end
 			end
 		end
 		local profUI = ns.MP and ns.MP.app and ns.MP.app.ui
 		if profUI then
-			for _, tableView in ipairs({ profUI.pathTable, profUI.browseTable }) do
-				if tableView and tableView.forEachRow then
-					local hovered = false
-					tableView.forEachRow(function(frame)
-						if hovered or not frame.data then return end
-						hovered = isVisibleAndHovered(frame) or isVisibleAndHovered(frame.cells and frame.cells[1])
-							or isVisibleAndHovered(frame.cells and frame.cells[3])
-							or isVisibleAndHovered(frame.cells and frame.cells[13])
-							or isVisibleAndHovered(frame.shiftStepper)
-					end)
-					if hovered then return true end
+			if checkProfTableHovered(profUI.pathTable) then return true end
+			if checkProfTableHovered(profUI.browseTable) then return true end
+		end
+		for i = 1, #QL_DASH_ROW_KEYS do
+			local rows = app.ui[QL_DASH_ROW_KEYS[i]]
+			if rows then
+				for j = 1, #rows do
+					local row = rows[j]
+					if isVisibleAndHovered(row) or isVisibleAndHovered(row.nameHover) then return true end
 				end
 			end
 		end
-		for _, key in ipairs({ "dashCraftRows", "dashOutlierRows", "dashTurninRows" }) do
-			for _, row in ipairs(app.ui[key] or {}) do
-				if isVisibleAndHovered(row) or isVisibleAndHovered(row.nameHover) then return true end
-			end
-		end
 		return false
-	end,
-	tryQuickLookChatLink = function(...) return app.tryQuickLookChatLink(...) end,
-	resetSuperListFilters = function() return app.resetSuperListFilters() end,
-	toggleScreenFilters = function(anchor) return app.toggleScreenFilters and app.toggleScreenFilters(anchor) end,
-	getSort = function() return app.sortState.recipes end,
-	selectRecipe = function(itemID) app.selectedRecipeItemID = itemID end,
-	toggleShoppingWindow = function(force) return app.toggleShoppingWindow(force) end,
-	searchAH = function(...) return app.searchAH(...) end,
-	showSingleCraftShoppingPreview = function(...) return app.showSingleCraftShoppingPreview(...) end,
-	sellableFilters = SELLABLE_FILTERS,
-	statusText = app.ui.statusText,
-	sidebar = {
-		sellBtn = app.ui.sellBtn,
-		recCraftFilterBtn = app.ui.recCraftFilterBtn,
-		recDemandFilterBtn = app.ui.recDemandFilterBtn, bisOnlyCheck = app.ui.bisOnlyCheck,
-		subCraftBtn = app.ui.subCraftBtn,
-	},
-}
+	end
+
+	superListContext = {
+		theme = ns.Theme, parent = mainArea,
+		setMinimumWidth = function(width) winChrome.window:SetMinimumWidth(width) end,
+		-- Main area insets (216+12+12), plus scroll viewport insets.
+		windowPadding = 268,
+		sidebarParent = app.ui.sidebarOptionsHost,
+		isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "recipes" end,
+		atAH = atAH,
+		isBusyDeferringRefresh = function() return app.isBusyDeferringRefresh and app.isBusyDeferringRefresh() or false end,
+		isAppearanceHovered = function()
+			local hovered = isVisibleAndHovered
+			local wowheadModal = app.ui.wowheadModal
+			if hovered(app.ui.appearanceSwitch) or hovered(app.ui.optionsFrame)
+				or hovered(app.ui.priceFmtBtn) or hovered(app.ui.optPriceFmtBtn)
+			or hovered(app.ui.uiSkinBtn) or hovered(app.ui.optUiSkinBtn) or hovered(app.ui.tableStyleBtn) or hovered(app.ui.optTableStyleBtn) or hovered(wowheadModal)
+				or (wowheadModal and wowheadModal:IsShown() and hovered(wowheadModal.urlBox)) then return true end
+			local profUI = ns.MP and ns.MP.app and ns.MP.app.ui
+			if hovered(app.ui.forgedModeSeg.frame) or hovered(app.ui.forgedHumanBtn)
+				or (profUI and profUI.goalSeg and hovered(profUI.goalSeg.frame))
+				or (profUI and profUI.browseGoalSeg and hovered(profUI.browseGoalSeg.frame))
+				or (app.ui.charScopeSeg and hovered(app.ui.charScopeSeg.frame))
+				or hovered(app.ui.knownAllCharsCheck) then return true end
+			local menu = ns.Theme and ns.Theme.GetDropDownMenu and ns.Theme.GetDropDownMenu()
+			if menu and menu:IsShown() then
+				if hovered(menu) or hovered(menu._appleBg) then return true end
+				for _, row in ipairs(menu.rows or {}) do
+					if hovered(row) then return true end
+				end
+			end
+			return hovered(_G.DropDownList1) or hovered(_G.DropDownList2)
+		end,
+		openWowheadPopup = function(...) return app.openWowheadPopup(...) end,
+		getRecipeShoppingQty = function(...) return app.getRecipeShoppingQty and app.getRecipeShoppingQty(...) or 0 end,
+		adjustRecipeShoppingQty = function(...) return app.adjustRecipeShoppingQty and app.adjustRecipeShoppingQty(...) end,
+		hasUnifiedShoppingItems = function() return app.hasUnifiedShoppingItems and app.hasUnifiedShoppingItems() end,
+		createSortableTable = createSortableTable, applyRowHighlight = applyRowHighlight,
+		rowHeight = ROW_H, getOwnedCounts = ownedCounts,
+		refresh = function() return app.refresh() end,
+		scheduleRefresh = function(reason)
+			if app.scheduleRefresh then return app.scheduleRefresh(reason) end
+			return app.refresh()
+		end,
+		getActiveTab = function() return app.activeTab end,
+		getQuickLookContext = function()
+			local context = {}
+			for key, value in pairs(app.getRecipeStatsContext()) do context[key] = value end
+			local db = MerchantMasterDB or {}
+			context.writMode = db.writMode
+			context.crateMode = db.crateMode
+			context.forgedMode = db.forgedMode or "self_funded"
+			context.forgedHumanDiplomacy = db.forgedHumanDiplomacy
+			context.humanDiplomacy = db.forgedHumanDiplomacy
+			return context
+		end,
+		addQuickLookItem = function(...) return app.addQuickLookItem(...) end,
+		openDeepAnalysis = function(spec, ret) return app.openDeepAnalysis(spec, ret) end,
+		resolveQuickLookRow = resolveQuickLookRow,
+		isQuickLookRowHovered = isQuickLookRowHovered,
+		tryQuickLookChatLink = function(...) return app.tryQuickLookChatLink(...) end,
+		resetSuperListFilters = function() return app.resetSuperListFilters() end,
+		toggleScreenFilters = function(anchor) return app.toggleScreenFilters and app.toggleScreenFilters(anchor) end,
+		getSort = function() return app.sortState.recipes end,
+		selectRecipe = function(itemID) app.selectedRecipeItemID = itemID end,
+		toggleShoppingWindow = function(force) return app.toggleShoppingWindow(force) end,
+		searchAH = function(...) return app.searchAH(...) end,
+		showSingleCraftShoppingPreview = function(...) return app.showSingleCraftShoppingPreview(...) end,
+		sellableFilters = SELLABLE_FILTERS,
+		statusText = app.ui.statusText,
+		sidebar = {
+			sellBtn = app.ui.sellBtn,
+			recCraftFilterBtn = app.ui.recCraftFilterBtn,
+			recDemandFilterBtn = app.ui.recDemandFilterBtn, bisOnlyCheck = app.ui.bisOnlyCheck,
+			subCraftBtn = app.ui.subCraftBtn,
+		},
+	}
+end
 
 ---------------------------------------------------------------------------------------------------
 -- Reputation Sub-View 2: Reputation Progression Cost Calculator & Rank Unlocks Overview
@@ -25120,25 +25512,37 @@ function app.ensureGoblinFinanceView()
 			return { econKey = econ }
 		end,
 	})
+	if gfView and type(gfView.Render) == "function" and not gfView._mmRenderWrapped then
+		local origRender = gfView.Render
+		gfView._mmRenderWrapped = true
+		gfView._mmRenderSeq = 0
+		gfView.Render = function(self, ...)
+			self._mmRenderSeq = (self._mmRenderSeq or 0) + 1
+			return origRender(self, ...)
+		end
+	end
 	app.ui.goblinFinanceView = gfView
 	return gfView
 end
 
 function app.openGoblinFinance(viewOrTicker)
 	local gfView = app.ensureGoblinFinanceView and app.ensureGoblinFinanceView()
+	local alreadyVisible = panel:IsShown() and not app._minimized and app.activeTab == "goblin_finance"
+	local appliedTarget = false
 	if gfView and type(viewOrTicker) == "string" and viewOrTicker ~= "" then
 		local low = viewOrTicker:lower()
 		if low == "view1" or low == "1" or low == "overview" then
-			if gfView.SetView then gfView:SetView("view1") end
+			if gfView.SetView then gfView:SetView("view1"); appliedTarget = true end
 		elseif low == "view2" or low == "2" or low == "screener" or low == "rrg" then
-			if gfView.SetView then gfView:SetView("view2") end
+			if gfView.SetView then gfView:SetView("view2"); appliedTarget = true end
 		elseif low == "top20" or low == "top" or low == "3" or low == "opportunities" then
-			if gfView.SetView then gfView:SetView("top20") end
+			if gfView.SetView then gfView:SetView("top20"); appliedTarget = true end
 		elseif gfView.OpenDeepDive then
 			gfView:OpenDeepDive(viewOrTicker)
+			appliedTarget = true
 		end
 	end
-	if app.setTab then
+	if app.setTab and not (alreadyVisible and appliedTarget) then
 		app.setTab("goblin_finance")
 	end
 	return gfView
@@ -25150,16 +25554,28 @@ function app.ensureRealmMarketView()
 	local container = app.ui.realmMarketContainer
 	if not container then return nil end
 	local rmView = ns.RealmMarketUI.Create(container, { app = app })
+	if rmView and type(rmView.Refresh) == "function" and not rmView._mmRefreshWrapped then
+		local origRefresh = rmView.Refresh
+		rmView._mmRefreshWrapped = true
+		rmView._mmRefreshSeq = 0
+		rmView.Refresh = function(self, ...)
+			self._mmRefreshSeq = (self._mmRefreshSeq or 0) + 1
+			return origRefresh(self, ...)
+		end
+	end
 	app.ui.realmMarketView = rmView
 	return rmView
 end
 
 function app.openRealmMarket(segKey)
 	local rmView = app.ensureRealmMarketView and app.ensureRealmMarketView()
+	local alreadyVisible = panel:IsShown() and not app._minimized and app.activeTab == "realm_market"
+	local appliedSeg = false
 	if rmView and type(segKey) == "string" and segKey ~= "" and rmView.SelectSegment then
 		rmView:SelectSegment(segKey)
+		appliedSeg = true
 	end
-	if app.setTab then
+	if app.setTab and not (alreadyVisible and appliedSeg) then
 		app.setTab("realm_market")
 	end
 	return rmView
@@ -25573,9 +25989,18 @@ local function applyPanelLayout()
 		app.ui.realmMarketContainer:SetShown(showRM)
 		if showRM and app.ensureRealmMarketView then
 			local rmv = app.ensureRealmMarketView()
-			if rmv and rmv.Show then rmv:Show() end
-		elseif app.ui.realmMarketView and app.ui.realmMarketView.Hide then
-			app.ui.realmMarketView:Hide()
+			if rmv and rmv.Show and not (rmv.IsShown and rmv:IsShown()) then
+				local beforeSeq = rmv._mmRefreshSeq or 0
+				rmv:Show()
+				if (rmv._mmRefreshSeq or 0) > beforeSeq then
+					app._rmRefreshedInLayout = true
+				end
+			end
+		else
+			app._rmRefreshedInLayout = false
+			if app.ui.realmMarketView and app.ui.realmMarketView.Hide then
+				app.ui.realmMarketView:Hide()
+			end
 		end
 	end
 	if app.ui.goblinFinanceContainer then
@@ -25583,9 +26008,18 @@ local function applyPanelLayout()
 		app.ui.goblinFinanceContainer:SetShown(showGF)
 		if showGF and app.ensureGoblinFinanceView then
 			local gfv = app.ensureGoblinFinanceView()
-			if gfv and gfv.Show then gfv:Show() end
-		elseif app.ui.goblinFinanceView and app.ui.goblinFinanceView.Hide then
-			app.ui.goblinFinanceView:Hide()
+			if gfv and gfv.Show and not (gfv.IsShown and gfv:IsShown()) then
+				local beforeSeq = gfv._mmRenderSeq or 0
+				gfv:Show()
+				if (gfv._mmRenderSeq or 0) > beforeSeq then
+					app._gfRenderedInLayout = true
+				end
+			end
+		else
+			app._gfRenderedInLayout = false
+			if app.ui.goblinFinanceView and app.ui.goblinFinanceView.Hide then
+				app.ui.goblinFinanceView:Hide()
+			end
 		end
 	end
 	local showSniper = (t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de")
@@ -27992,7 +28426,7 @@ local function refreshPanelImpl()
 	local isCalcTab = (t == "calc" or t == "calc_favor" or t == "calc_rep")
 
 	if t == "deep_analysis" then
-		if ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
+		if not app._openingDeepAnalysis and ns.DeepAnalysis and ns.DeepAnalysis.Refresh then
 			ns.DeepAnalysis.Refresh()
 		end
 		return
@@ -28000,7 +28434,9 @@ local function refreshPanelImpl()
 
 	if t == "realm_market" then
 		local rmv = app.ensureRealmMarketView and app.ensureRealmMarketView()
-		if rmv and rmv.Refresh then rmv:Refresh(false) end
+		local skipRmRefresh = app._rmRefreshedInLayout == true
+		app._rmRefreshedInLayout = false
+		if not skipRmRefresh and rmv and rmv.Refresh then rmv:Refresh(false) end
 		if app.ui and app.ui.statusText then
 			app.ui.statusText:SetText(scanBanner or ("Realm Market - " .. econInfo.label))
 		end
@@ -28009,14 +28445,16 @@ local function refreshPanelImpl()
 
 	if t == "goblin_finance" then
 		local gfv = app.ensureGoblinFinanceView and app.ensureGoblinFinanceView()
-		if gfv and gfv.Render then gfv:Render(false) end
+		local skipGfRender = app._gfRenderedInLayout == true
+		app._gfRenderedInLayout = false
+		if not skipGfRender and gfv and gfv.Render then gfv:Render(false) end
 		if app.ui and app.ui.statusText then
 			app.ui.statusText:SetText(scanBanner or ("Goblin Finance - " .. econInfo.label))
 		end
 		return
 	end
 
-	local counts = app.tabWants(t, "needsOwnedCounts") and ownedCounts() or {}
+	local counts = (t ~= "dashboard" and app.tabWants(t, "needsOwnedCounts")) and ownedCounts() or {}
 
 	if t == "dashboard" then
 		local effDashScope = knownRecipesOnly and "known" or (db.dashboardScope or "smart")
@@ -28033,6 +28471,7 @@ local function refreshPanelImpl()
 			app.ui.statusText:SetText(scanBanner or string.format("%s - %s",
 				(dashMode == "bloomberg") and "GoblinTV" or "Morning Brief", econInfo.label))
 		else
+		counts = app.tabWants(t, "needsOwnedCounts") and ownedCounts() or {}
 		if app.ui.dashOnboardingCard then
 			local showOnboard = app.shouldShowOnboarding()
 			app.ui.dashOnboardingCard:SetShown(showOnboard)
@@ -28255,8 +28694,6 @@ local function refreshPanelImpl()
 				local cHeat = (d.demand and d.demand.heatBadge) or "Steady"
 				local cQty = (d.listed ~= nil) and (tostring(d.listed) .. " AH") or "-- AH"
 				local cSold = d.dailySold and (string.format("%.1f", d.dailySold) .. "/d") or "--/d"
-				local showCWh = (i <= maxRow2 and d.craftAbility ~= nil and not d.craftAbility.ableToCraft and d.craftAbility.wowheadURL ~= nil)
-				cRow.whBtn:SetShown(showCWh)
 				cRow.nameFs:SetText(tostring(d.name or "Recipe"))
 				local able = d.craftAbility and d.craftAbility.ableToCraft
 				local profLbl = d.profSkillLabel or d.profLabel or ""
@@ -28283,7 +28720,6 @@ local function refreshPanelImpl()
 				cRow.metricBig:SetText(moneyText(d.profit or d.expectedDailyProfit, true))
 				if pal.accentGreen then cRow.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1) end
 			else
-				cRow.whBtn:Hide()
 				cRow:Hide()
 			end
 
@@ -28299,8 +28735,6 @@ local function refreshPanelImpl()
 				local oQty = (od.listed ~= nil) and (tostring(od.listed) .. " AH") or "0 AH"
 				local oSold = od.dailySold and (string.format("%.1f", od.dailySold) .. "/d") or "0/d"
 				local oAble = (od.canCraft and "Ready Now") or (od.craftAbility and od.craftAbility.cellText) or ""
-				local showOWh = (i <= maxRow2 and od.craftAbility ~= nil and not od.craftAbility.ableToCraft and od.craftAbility.wowheadURL ~= nil)
-				oRow.whBtn:SetShown(showOWh)
 				oRow.nameFs:SetText(tostring(od.name or "Item"))
 				local oProf = od.profSkillLabel or od.profLabel or ""
 				local oLearned = od.canCraft or (od.craftAbility and od.craftAbility.ableToCraft)
@@ -28315,7 +28749,7 @@ local function refreshPanelImpl()
 				end
 				oRow.subFs:SetText(string.format("%s · %s · %s · %s",
 					oProf, oAble, oQty, oSold))
-				oRow.actBtn:SetText(od.isBestKnownOption and "Buy Mats" or "Set Price")
+				oRow.actionLabel = od.isBestKnownOption and "Buy Mats" or "Set Price"
 				if oRow.demandPill and oRow.demandPill.SetVariant then
 					local lNum = tonumber(od.listed) or 0
 					local supLbl = tostring(lNum) .. " listed"
@@ -28324,7 +28758,6 @@ local function refreshPanelImpl()
 				oRow.metricBig:SetText(moneyText(od.profit, true))
 				if pal.accentGreen then oRow.metricBig:SetTextColor(pal.accentGreen[1], pal.accentGreen[2], pal.accentGreen[3], 1) end
 			else
-				oRow.whBtn:Hide()
 				oRow:Hide()
 			end
 		end
@@ -29618,7 +30051,6 @@ panel:HookScript("OnShow", function()
 		end
 	end
 	app.refresh()
-	if app.layoutWindow then app.layoutWindow(false) end
 	if app.syncPanelEscapeBehavior then app.syncPanelEscapeBehavior() end
 	if ns.Sounds and ns.Sounds.OnMainWindowOpen then ns.Sounds.OnMainWindowOpen() end
 end)
@@ -31105,7 +31537,10 @@ local function flushBagResync(forceAll, opts)
 				and type(storedBags) == "table" and type(newByID) == "table" and sameCounts(storedBags, newByID)
 				and (type(newBoundByID) ~= "table" or sameCounts(storedBound or {}, newBoundByID))
 			if not alreadySynced then
-				pcall(inv.ScanCurrentChar, { skipGear = true })
+				local scanOpts = (type(newByID) == "table" and type(newBoundByID) == "table")
+					and { skipGear = true, bags = newByID, boundBags = newBoundByID }
+					or { skipGear = true }
+				pcall(inv.ScanCurrentChar, scanOpts)
 			end
 		end
 		app.invalidateRecipeStats("ownership", changedBag)
@@ -31135,7 +31570,10 @@ local function flushBagResync(forceAll, opts)
 				or (type(newByID) == "table" and not sameCounts(storedRec.bags, newByID))
 				or (type(newBoundByID) == "table" and not sameCounts(storedRec.boundBags or {}, newBoundByID))
 			if needsInvSync then
-				pcall(inv.ScanCurrentChar, { skipGear = true })
+				local scanOpts = (type(newByID) == "table" and type(newBoundByID) == "table")
+					and { skipGear = true, bags = newByID, boundBags = newBoundByID }
+					or { skipGear = true }
+				pcall(inv.ScanCurrentChar, scanOpts)
 			end
 		end
 	end
@@ -31300,7 +31738,10 @@ function app._onBankOpened()
 		app._lastBoundBagCountsByID = copyCountsTable(app.cachedBoundBagsByID or {})
 	end
 	if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
-		pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+		local scanOpts = (counts and type(app.cachedBagCountsByID) == "table" and type(app.cachedBoundBagsByID) == "table")
+			and { skipGear = true, bags = app.cachedBagCountsByID, boundBags = app.cachedBoundBagsByID }
+			or { skipGear = true }
+		pcall(ns.Analytics.Inventory.ScanCurrentChar, scanOpts)
 	end
 	app.invalidateRecipeStats("ownership")
 	scheduleRefresh("ownership")
@@ -31325,7 +31766,10 @@ function app._onBankClosed()
 		flushed = true
 	end
 	if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
-		pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+		local scanOpts = (counts and type(app.cachedBagCountsByID) == "table" and type(app.cachedBoundBagsByID) == "table")
+			and { skipGear = true, bags = app.cachedBagCountsByID, boundBags = app.cachedBoundBagsByID }
+			or { skipGear = true }
+		pcall(ns.Analytics.Inventory.ScanCurrentChar, scanOpts)
 	end
 	if flushed then
 		app.invalidateRecipeStats("ownership")
@@ -31606,15 +32050,26 @@ local function wowFormatToPattern(fmt)
 	return "^" .. pat .. "$"
 end
 
+local compiledDELootPatternCache = {}
+local function cachedWowFormatToPattern(fmt)
+	if type(fmt) ~= "string" or fmt == "" then return nil end
+	local pat = compiledDELootPatternCache[fmt]
+	if pat == nil then
+		pat = wowFormatToPattern(fmt) or false
+		compiledDELootPatternCache[fmt] = pat
+	end
+	return pat or nil
+end
+
 local function isSelfDELootChatMessage(msg)
 	if type(msg) ~= "string" or msg == "" then return false end
-	local selfPat1 = wowFormatToPattern(_G.LOOT_ITEM_SELF_MULTIPLE)
-	local selfPat2 = wowFormatToPattern(_G.LOOT_ITEM_SELF)
+	local selfPat1 = cachedWowFormatToPattern(_G.LOOT_ITEM_SELF_MULTIPLE)
+	local selfPat2 = cachedWowFormatToPattern(_G.LOOT_ITEM_SELF)
 	if (selfPat1 and msg:match(selfPat1)) or (selfPat2 and msg:match(selfPat2)) then
 		return true
 	end
-	local otherPat1 = wowFormatToPattern(_G.LOOT_ITEM_MULTIPLE)
-	local otherPat2 = wowFormatToPattern(_G.LOOT_ITEM)
+	local otherPat1 = cachedWowFormatToPattern(_G.LOOT_ITEM_MULTIPLE)
+	local otherPat2 = cachedWowFormatToPattern(_G.LOOT_ITEM)
 	if (otherPat1 and msg:match(otherPat1)) or (otherPat2 and msg:match(otherPat2)) then
 		return false
 	end
@@ -32519,7 +32974,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					app._lastBoundBagCountsByID = copyCountsTable(app.cachedBoundBagsByID or {})
 				end
 				if ns.Analytics and ns.Analytics.Inventory and type(ns.Analytics.Inventory.ScanCurrentChar) == "function" then
-					pcall(ns.Analytics.Inventory.ScanCurrentChar, { skipGear = true })
+					local scanOpts = (counts and type(app.cachedBagCountsByID) == "table" and type(app.cachedBoundBagsByID) == "table")
+						and { skipGear = true, bags = app.cachedBagCountsByID, boundBags = app.cachedBoundBagsByID }
+						or { skipGear = true }
+					pcall(ns.Analytics.Inventory.ScanCurrentChar, scanOpts)
 				end
 				app.invalidateRecipeStats("ownership")
 				scheduleRefresh("ownership")
@@ -32544,32 +33002,20 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		app._onMerchantClosed()
 	elseif event == "AUCTION_HOUSE_SHOW" then
 		if ns.EnsureSnapshotsLoaded then ns.EnsureSnapshotsLoaded() end
-		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
-			app.ui.shopPanel.updateQuickRefreshButton()
-		end
-		if app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
-			app.stockBookProvider.SyncQuickRefresh()
-		end
 		if ns.Analytics and ns.Analytics.Capture and ns.Analytics.Capture.PrimeOwnedAuctionsQuery then
 			ns.Analytics.Capture.PrimeOwnedAuctionsQuery()
 		end
-		if app._minimized and app.activeTab ~= "bags" and ns.MinimizedBar and ns.MinimizedBar.Refresh then
-			ns.MinimizedBar.Refresh()
-		end
-		C_Timer.After(0, function()
-			if winChrome and winChrome.ahRefresh then winChrome.ahRefresh:Update() end
-			if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
-				app.ui.shopPanel.updateQuickRefreshButton()
-			end
-			if app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
-				app.stockBookProvider.SyncQuickRefresh()
-			end
-			if app._minimized and app.activeTab ~= "bags" and ns.MinimizedBar and ns.MinimizedBar.Refresh then
-				ns.MinimizedBar.Refresh()
-			end
-		end)
 		if app.ensureCartBuyerBidHook then app.ensureCartBuyerBidHook() end
 		C_Timer.After(0, function()
+			if winChrome and winChrome.ahRefresh then winChrome.ahRefresh:Update() end
+			if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()
+				and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+				app.ui.shopPanel.updateQuickRefreshButton()
+			end
+			if panel:IsShown() and not app._minimized and app.activeTab == "stock_book"
+				and app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
+				app.stockBookProvider.SyncQuickRefresh()
+			end
 			ns.MarketScan.HookBuyFrame()
 			addAHSearchBarButton()
 			if ns.AHChrome and ns.AHChrome.ApplyAHTabsMode then
@@ -32598,6 +33044,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 				else
 					panel:Show()
 				end
+			elseif app._minimized and app.activeTab ~= "bags" and panel:IsShown()
+				and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+				ns.MinimizedBar.Refresh()
 			end
 		end)
 	elseif event == "QUEST_TURNED_IN" then
@@ -32624,19 +33073,25 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 		app.cancelMarketScan(true)
 		app.cancelOrderBookScan()
-		if app.ui and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
+		if app.ui and app.ui.shopModal and app.ui.shopModal:IsShown()
+			and app.ui.shopPanel and app.ui.shopPanel.updateQuickRefreshButton then
 			app.ui.shopPanel.updateQuickRefreshButton()
 		end
-		if app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
+		if panel:IsShown() and not app._minimized and app.activeTab == "stock_book"
+			and app.stockBookProvider and app.stockBookProvider.SyncQuickRefresh then
 			app.stockBookProvider.SyncQuickRefresh()
 		end
-		if app._minimized and app.activeTab ~= "bags" and ns.MinimizedBar and ns.MinimizedBar.Refresh then
+		if panel:IsShown() and app._minimized and app.activeTab ~= "bags"
+			and ns.MinimizedBar and ns.MinimizedBar.Refresh then
 			ns.MinimizedBar.Refresh()
 		end
 		if ns.AHChrome and ns.AHChrome.OnAuctionHouseClosed then ns.AHChrome.OnAuctionHouseClosed() end
 		if ns.AHSellTab and ns.AHSellTab.OnAuctionHouseClosed then ns.AHSellTab.OnAuctionHouseClosed() end
-		if ns.AHBuyTab and ns.AHBuyTab.OnAuctionHouseClosed then ns.AHBuyTab.OnAuctionHouseClosed() end
-		if ns.AHBuyEngine and ns.AHBuyEngine.OnAuctionHouseClosed then ns.AHBuyEngine.OnAuctionHouseClosed() end
+		if ns.AHBuyTab and ns.AHBuyTab.OnAuctionHouseClosed then
+			ns.AHBuyTab.OnAuctionHouseClosed()
+		elseif ns.AHBuyEngine and ns.AHBuyEngine.OnAuctionHouseClosed then
+			ns.AHBuyEngine.OnAuctionHouseClosed()
+		end
 		if ns.AHCancelTab and ns.AHCancelTab.OnAuctionHouseClosed then ns.AHCancelTab.OnAuctionHouseClosed() end
 		if ns.AHCancelEngine and ns.AHCancelEngine.OnAuctionHouseClosed then ns.AHCancelEngine.OnAuctionHouseClosed() end
 		if ns.AHChrome and ns.AHChrome.ClearAllSpaceBindings then ns.AHChrome.ClearAllSpaceBindings() end
@@ -32766,9 +33221,19 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 		end
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		if app.scanPlayerCooldowns then app.scanPlayerCooldowns() end
-		scheduleBagResync()
-		if C_Timer and C_Timer.After then
-			C_Timer.After(1.0, function() flushBagResync(false) end)
+		local isInitialOrReload = (arg1 == true or arg2 == true)
+		local needsBagRetry = app.bagsDirty or app.bagCountsDirty or app._hasPlaceholderBagItems
+			or not app.cachedBagCounts or next(app.cachedBagCounts) == nil
+		if isInitialOrReload or needsBagRetry then
+			scheduleBagResync()
+			if C_Timer and C_Timer.After then
+				C_Timer.After(1.0, function()
+					if app.bagsDirty or app.bagCountsDirty or app._hasPlaceholderBagItems
+						or not app.cachedBagCounts or next(app.cachedBagCounts) == nil then
+						flushBagResync(false)
+					end
+				end)
+			end
 		end
 	elseif event == "PLAYER_LOGOUT" then
 		if app.orderFlow and app.orderFlow.SaveState then
@@ -33271,8 +33736,16 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("goblin_finance")
 	elseif msg:match("^finance%s+") or msg:match("^gf%s+") then
 		local argStr = raw:match("^[fF][iI][nN][aA][nN][cC][eE]%s+(.+)$") or raw:match("^[gG][fF]%s+(.+)$")
-		if not panel:IsShown() then app.togglePanel("goblin_finance") end
-		if app.openGoblinFinance then app.openGoblinFinance(argStr or "") end
+		if app.openGoblinFinance then
+			app.openGoblinFinance(argStr or "")
+		end
+		if not panel:IsShown() then
+			if app.activeTab == "goblin_finance" then
+				panel:Show()
+			else
+				app.togglePanel("goblin_finance")
+			end
+		end
 	elseif msg == "vendor" or msg == "vc" or msg == "vendorcrafter" or msg == "vendor_crafter" then
 		app.togglePanel("vendor_crafter")
 	elseif msg == "decraft" or msg == "decrafter" or msg == "disenchant" or msg == "dc" then

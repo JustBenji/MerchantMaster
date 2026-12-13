@@ -2803,11 +2803,64 @@ function VH.RefreshUI()
     return VH.RenderCachedUI()
 end
 
+local VENDOR_OPEN_EVENTS = {
+    "MERCHANT_UPDATE",
+    "BAG_UPDATE_DELAYED",
+    "PLAYER_MONEY",
+    "GET_ITEM_INFO_RECEIVED",
+    "UI_ERROR_MESSAGE",
+    "ADDON_ACTION_BLOCKED",
+}
+
+local function setVendorOpenEventsRegistered(enabled)
+    local f = VH.frame
+    if not f then return end
+    if enabled then
+        if state._vendorEventsRegistered then return end
+        state._vendorEventsRegistered = true
+        if type(f.RegisterEvent) == "function" then
+            for _, ev in ipairs(VENDOR_OPEN_EVENTS) do
+                pcall(f.RegisterEvent, f, ev)
+            end
+        end
+    else
+        if not state._vendorEventsRegistered then return end
+        state._vendorEventsRegistered = false
+        if type(f.UnregisterEvent) == "function" then
+            for _, ev in ipairs(VENDOR_OPEN_EVENTS) do
+                pcall(f.UnregisterEvent, f, ev)
+            end
+        end
+    end
+end
+
+local function setRegenWatch(enabled)
+    local f = VH.frame
+    if not f then return end
+    if enabled then
+        if state._regenWatchRegistered then return end
+        state._regenWatchRegistered = true
+        if type(f.RegisterEvent) == "function" then
+            pcall(f.RegisterEvent, f, "PLAYER_REGEN_ENABLED")
+        end
+    else
+        if not state._regenWatchRegistered then return end
+        state._regenWatchRegistered = false
+        if type(f.UnregisterEvent) == "function" then
+            pcall(f.UnregisterEvent, f, "PLAYER_REGEN_ENABLED")
+        end
+    end
+end
+
 function VH.MountOnMerchantFrame()
     if _G.InCombatLockdown and _G.InCombatLockdown() then
         state.pendingMount = true
+        setRegenWatch(true)
         return false, "combat"
     end
+    state.pendingMount = false
+    setRegenWatch(false)
+    setVendorOpenEventsRegistered(true)
     local mf = _G.MerchantFrame
     if not mf or hasSecret(mf) or type(_G.CreateFrame) ~= "function" then
         return false, "no_merchant_frame"
@@ -2820,6 +2873,8 @@ function VH.MountOnMerchantFrame()
         mf:HookScript("OnHide", function()
             state.merchantOpen = false
             state.pendingMount = false
+            setVendorOpenEventsRegistered(false)
+            setRegenWatch(false)
             if state.active then
                 VH.Stop("merchant_closed")
             end
@@ -2944,6 +2999,7 @@ function VH.OnEvent(_, event, arg1, arg2)
 
     if event == "MERCHANT_SHOW"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and tonumber(arg1) == merchantType) then
+        setVendorOpenEventsRegistered(true)
         local sig = currentNpcSignature()
         local sameNpc = (sig == state.merchantNpcSig)
         if state.merchantOpen and state.itemsScanned and not state.pendingMount and sameNpc
@@ -2971,6 +3027,8 @@ function VH.OnEvent(_, event, arg1, arg2)
     elseif event == "MERCHANT_CLOSED"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
             and (tonumber(arg1) == merchantType or (arg1 == nil and not isMerchantFrameShown()))) then
+        setVendorOpenEventsRegistered(false)
+        setRegenWatch(false)
         local panelShown = (VH.panel and VH.panel.IsShown and VH.panel:IsShown()) == true
         if not state.merchantOpen and not state.active and not state.pendingMount and not panelShown
             and (state.customInputText or "") == "" and (state.searchText or "") == "" then
@@ -3027,8 +3085,16 @@ function VH.OnEvent(_, event, arg1, arg2)
     elseif event == "PLAYER_REGEN_ENABLED" then
         if state.pendingMount and isMerchantFrameShown() then
             state.pendingMount = false
+            setRegenWatch(false)
             state.merchantOpen = true
             VH.MountOnMerchantFrame()
+        else
+            state.pendingMount = false
+            setRegenWatch(false)
+            if not isMerchantFrameShown() then
+                state.merchantOpen = false
+                setVendorOpenEventsRegistered(false)
+            end
         end
     end
 end
@@ -3039,16 +3105,9 @@ if not VH.frame and type(_G.CreateFrame) == "function" then
     f:SetScript("OnEvent", VH.OnEvent)
     for _, ev in ipairs({
         "MERCHANT_SHOW",
-        "MERCHANT_UPDATE",
         "MERCHANT_CLOSED",
         "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
         "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
-        "BAG_UPDATE_DELAYED",
-        "PLAYER_MONEY",
-        "GET_ITEM_INFO_RECEIVED",
-        "UI_ERROR_MESSAGE",
-        "ADDON_ACTION_BLOCKED",
-        "PLAYER_REGEN_ENABLED",
     }) do
         pcall(f.RegisterEvent, f, ev)
     end

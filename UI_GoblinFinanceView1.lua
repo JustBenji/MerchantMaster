@@ -4829,17 +4829,23 @@ function H.viewIsShown(self)
     return self.frame and self.frame.IsShown and self.frame:IsShown() and true or false
 end
 
-function H.viewLayout(self, w, h)
+function H.viewLayout(self, w, h, skipRender)
     local nw = tonumber(w) or (self.frame and self.frame:GetWidth()) or 1280
     local nh = tonumber(h) or (self.frame and self.frame:GetHeight()) or 820
     if nw < 100 or nh < 100 then return end
+    local changed = (not self._laidOut) or abs(nw - (self._lastW or 0)) >= 1 or abs(nh - (self._lastH or 0)) >= 1
+    self._inLayout = true
     if self.frame and self.frame.SetSize then
         self.frame:SetSize(nw, nh)
     end
-    local changed = (not self._laidOut) or abs(nw - (self._lastW or 0)) >= 1 or abs(nh - (self._lastH or 0)) >= 1
     H.layoutAll(self, nw, nh)
-    if changed and self._snapshot then
-        self:Render()
+    self._inLayout = false
+    if (not skipRender) and changed and self._snapshot then
+        if self:IsShown() then
+            self:Render()
+        else
+            self._dirty = true
+        end
     end
 end
 
@@ -4908,7 +4914,7 @@ end
 
 function H.onRootSizeChanged(frame, w, h)
     local view = frame._gfView1
-    if not view or not w or not h or w < 100 or h < 100 then return end
+    if not view or view._inLayout or not w or not h or w < 100 or h < 100 then return end
     if abs(w - (view._lastW or 0)) < 1 and abs(h - (view._lastH or 0)) < 1 then return end
     H.layoutAll(view, w, h)
     if view._snapshot and view:IsShown() then
@@ -4936,6 +4942,7 @@ function M.Create(parent, opts)
         _snapshotOpts = nil,
         _dirty = true,
         _laidOut = false,
+        _inLayout = false,
         _lastW = 0,
         _lastH = 0,
         _candleOpts = {},

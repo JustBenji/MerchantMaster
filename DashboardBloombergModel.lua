@@ -602,18 +602,12 @@ end
 
 function H.computeLedgerActivity(econKey, now)
     local Store = ns.Analytics and ns.Analytics.Store
-    local WL = ns.Watchlist
     local todayKey = H.dayKeyFromSec(now)
-    local storeVer = (Store and Store.version) or 0
+    local accVer = (Store and (Store.accountingVersion ~= nil and Store.accountingVersion or Store.version)) or 0
     local ahVer = (Store and Store.ahSalesVersion) or 0
-    local wlVer = (WL and type(WL.GetVersion) == "function" and H.safeNum(WL.GetVersion(), 0)) or 0
-    local priceVer = (type(ns.GetPriceDataRevision) == "function" and H.safeNum(ns.GetPriceDataRevision(), 0))
-        or (type(ns.GetEffectivePriceVersion) == "function" and H.safeNum(ns.GetEffectivePriceVersion(), 0)) or 0
-    local hourBucket = floor(now / 3600)
 
-    local sig = format("%s|%s|%s|%s|%s|%s|%d",
-        tostring(storeVer), tostring(ahVer), tostring(wlVer),
-        tostring(priceVer), todayKey, tostring(econKey or "all"), hourBucket)
+    local sig = format("%s|%s|%s|%s",
+        tostring(accVer), tostring(ahVer), todayKey, tostring(econKey or "all"))
     if CACHE.ledger.sig == sig and CACHE.ledger.data then
         return CACHE.ledger.data
     end
@@ -883,6 +877,18 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
     local id = H.posInt(itemID)
     if not id then
         return {}, nil, nil, nil, nil, "none"
+    end
+    local sCache = type(memo) == "table" and memo.series or nil
+    if type(memo) == "table" and not sCache then
+        sCache = {}
+        memo.series = sCache
+    end
+    local sKey = sCache and (tostring(id) .. "|" .. tostring(rangeKey)) or nil
+    if sKey then
+        local hit = sCache[sKey]
+        if hit and hit.ahPrice == ahPrice and (not curVol or curVol <= 0 or hit.curVol == curVol) then
+            return hit.points, hit.baseline, hit.hi, hit.lo, hit.avgVol, hit.source
+        end
     end
     local points = {}
     local source = "none"
@@ -1215,6 +1221,18 @@ function H.buildItemSeries(itemID, rangeKey, econKey, now, ahPrice, curVol, memo
     end
 
     local avgVol = (volCount > 0) and (volSum / volCount) or nil
+    if sKey then
+        sCache[sKey] = {
+            points = points,
+            baseline = baseline,
+            hi = hi,
+            lo = lo,
+            avgVol = avgVol,
+            source = source,
+            ahPrice = ahPrice,
+            curVol = curVol,
+        }
+    end
     return points, baseline, hi, lo, avgVol, source
 end
 
@@ -1555,27 +1573,48 @@ function H.gatherCandidates(ledger, econKey)
     end
 
     if #candidates == 0 then
-        local db = _G.MerchantMasterDB
-        local pool = (type(db) == "table" and type(db.ahPrices) == "table" and type(db.ahPrices[econKey]) == "table")
-            and db.ahPrices[econKey] or nil
+        local db = not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or nil
+        local ahPrices = db and not H.isSecret(db.ahPrices) and type(db.ahPrices) == "table" and db.ahPrices or nil
+        local pool = ahPrices and not H.isSecret(ahPrices[econKey]) and type(ahPrices[econKey]) == "table"
+            and ahPrices[econKey] or nil
         if pool then
-            local scanned = {}
+            local limit = C.MAX_FALLBACK_STOCKS
+            local topID, topPrice, topQty = {}, {}, {}
+            local topN = 0
             for rawID, rec in pairs(pool) do
                 local id = H.posInt(rawID)
-                local validRec = type(rec) == "table" and not H.isSecret(rec) and rec.absent ~= true
+                local validRec = id ~= nil and type(rec) == "table" and not H.isSecret(rec) and rec.absent ~= true
                 local p = validRec and H.safeNum(rec.price, nil) or nil
-                if id and p and p > 0 then
-                    scanned[#scanned + 1] = { itemID = id, price = p, qty = H.safeNum(rec.qty, 0) or 0 }
+                if p and p > 0 then
+                    local q = H.safeNum(rec.qty, 0) or 0
+                    local worseThanLast = (topN >= limit) and (
+                        q < topQty[topN]
+                        or (q == topQty[topN] and (p < topPrice[topN] or (p == topPrice[topN] and id >= topID[topN])))
+                    )
+                    if not worseThanLast then
+                        local ins = topN + 1
+                        if ins > limit then ins = limit end
+                        while ins > 1 do
+                            local pq = topQty[ins - 1]
+                            local pp = topPrice[ins - 1]
+                            local pid = topID[ins - 1]
+                            local better = (q > pq)
+                                or (q == pq and (p > pp or (p == pp and id < pid)))
+                            if not better then break end
+                            topQty[ins] = pq
+                            topPrice[ins] = pp
+                            topID[ins] = pid
+                            ins = ins - 1
+                        end
+                        topQty[ins] = q
+                        topPrice[ins] = p
+                        topID[ins] = id
+                        if topN < limit then topN = topN + 1 end
+                    end
                 end
             end
-            tsort(scanned, function(a, b)
-                if a.qty ~= b.qty then return a.qty > b.qty end
-                if a.price ~= b.price then return a.price > b.price end
-                return a.itemID < b.itemID
-            end)
-            for i = 1, min(#scanned, C.MAX_FALLBACK_STOCKS) do
-                local sc = scanned[i]
-                addCandidate("item:" .. tostring(sc.itemID), "item", nil, sc.itemID, nil, false, 5)
+            for i = 1, topN do
+                addCandidate("item:" .. tostring(topID[i]), "item", nil, topID[i], nil, false, 5)
             end
         end
     end
@@ -1835,7 +1874,16 @@ function Model.PopulateSpotlightDualSeries(stock, econKey, nowOverride, memo)
         stock._dualNow = now
         return stock
     end
-    local m = type(memo) == "table" and memo or { heatmap = {}, heatstrip = {}, trend24 = {}, trend7d = {} }
+    local m = (type(memo) == "table"
+        and (memo._econKey == nil or memo._econKey == ek)
+        and (memo._now == nil or memo._now == now))
+        and memo
+        or { heatmap = {}, heatstrip = {}, trend24 = {}, trend7d = {}, series = {}, _econKey = ek, _now = now }
+    if type(m.heatmap) ~= "table" then m.heatmap = {} end
+    if type(m.heatstrip) ~= "table" then m.heatstrip = {} end
+    if type(m.trend24) ~= "table" then m.trend24 = {} end
+    if type(m.trend7d) ~= "table" then m.trend7d = {} end
+    if type(m.series) ~= "table" then m.series = {} end
 
     -- 30d (1 Month)
     if stock._rangeKey == "30d" and type(stock.points) == "table"
@@ -2760,6 +2808,9 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
         heatstrip = {},
         trend24 = {},
         trend7d = {},
+        series = {},
+        _econKey = ek,
+        _now = now,
     }
     if opts.skipArcaneSalvager == true then
         memo.useArcaneSalvager = false
@@ -2819,6 +2870,7 @@ function Model.BuildSnapshot(econKey, rangeKey, filterKey, selectedKey, nowOverr
         timing = timing,
         summary = summary,
         wealthSeries = wealthSeries,
+        _memo = memo,
     }
 end
 

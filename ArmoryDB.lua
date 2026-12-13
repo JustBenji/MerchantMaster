@@ -228,7 +228,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- O(1) Equipment Filter (Zero Tooltips, Zero Full ArmoryData Decode During AH Scans)
 ---------------------------------------------------------------------------------------------------
-local function isTrackableEquipment(itemID)
+local function isTrackableEquipment(itemID, qualityHint)
 	local id = safeNumber(itemID)
 	if not id or id <= 0 then return false end
 	id = math.floor(id)
@@ -238,6 +238,9 @@ local function isTrackableEquipment(itemID)
 		and type(armoryData.GetItem) == "function" then
 		local rec = armoryData.GetItem(id)
 		if rec then
+			if safeNumber(rec.q) == 0 then
+				return false
+			end
 			return true
 		end
 	end
@@ -245,6 +248,9 @@ local function isTrackableEquipment(itemID)
 	local deMeta = tableValue(ns.DE_ITEM_META)
 	local meta = deMeta and tableValue(deMeta[id]) or nil
 	if meta then
+		if safeNumber(meta.q) == 0 then
+			return false
+		end
 		local c = safeNumber(meta.c)
 		local eq = safeString(meta.eq) or ""
 		return (c == 2 or c == 4) and not EXCLUDED_EQUIPLOCS[eq]
@@ -253,6 +259,21 @@ local function isTrackableEquipment(itemID)
 	local dePacked = tableValue(ns.DE_EQUIP_PACKED)
 	if dePacked and safeNumber(dePacked[id]) then
 		return true
+	end
+
+	local qHint = safeNumber(qualityHint)
+	if qHint == 0 then
+		return false
+	end
+	if qHint == nil then
+		local cItem = tableValue(_G.C_Item)
+		local getQual = cItem and readable(cItem.GetItemQualityByID) and cItem.GetItemQualityByID or nil
+		if type(getQual) == "function" then
+			local okQ, liveQ = pcall(getQual, id)
+			if okQ and safeNumber(liveQ) == 0 then
+				return false
+			end
+		end
 	end
 
 	local getInstant = _G.GetItemInfoInstant
@@ -501,7 +522,14 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 			if not minPrice or minPrice <= 0 then
 				minPrice = safeNumber(row.unitPrice)
 			end
-			if itemID and itemID > 0 and minPrice and minPrice > 0 and isTrackableEquipment(itemID) then
+			local rowQuality = safeNumber(row.quality)
+			if rowQuality == nil then
+				local rowLinkQ = safeString(row.itemLink)
+				if rowLinkQ and string.match(rowLinkQ, "^|[cC][fF][fF]9[dD]9[dD]9[dD]") then
+					rowQuality = 0
+				end
+			end
+			if itemID and itemID > 0 and minPrice and minPrice > 0 and isTrackableEquipment(itemID, rowQuality) then
 				local ilvl = (itemKey and safeNumber(itemKey.itemLevel)) or safeNumber(row.itemLevel) or 0
 				local suf = (itemKey and safeNumber(itemKey.itemSuffix, true))
 					or safeNumber(row.itemSuffix, true)
@@ -811,7 +839,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Replicate Row Ingestion & Passive Chunked Listener
 ---------------------------------------------------------------------------------------------------
-function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey)
+function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
 	-- Intentionally drop _owner immediately (never read, compare, or persist sellers).
 	local safeLink = safeString(link)
 	local copper = safeNumber(buyout)
@@ -826,7 +854,11 @@ function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey)
 	else
 		itemID, ilvl, suf = parseLinkFallback(safeLink)
 	end
-	if not itemID or itemID <= 0 or not isTrackableEquipment(itemID) then
+	local effQuality = safeNumber(qualityHint)
+	if effQuality == nil and string.match(safeLink, "^|[cC][fF][fF]9[dD]9[dD]9[dD]") then
+		effQuality = 0
+	end
+	if not itemID or itemID <= 0 or not isTrackableEquipment(itemID, effQuality) then
 		return false
 	end
 
@@ -989,7 +1021,7 @@ local function startReplicateDrain()
 				local okL, rawLink = pcall(getLink, entry.idx)
 				local safeLink = okL and safeString(rawLink) or nil
 				if safeLink and safeLink ~= "" then
-					ArmoryDB.IngestReplicateRow(safeLink, entry.bp, nil, econ)
+					ArmoryDB.IngestReplicateRow(safeLink, entry.bp, nil, econ, entry.q)
 				else
 					left[#left + 1] = entry
 				end
@@ -1033,18 +1065,18 @@ local function startReplicateDrain()
 		local processedThisTick = 0
 
 		while idx < numItems do
-			local okI, _, _, _, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, idx)
+			local okI, _, _, _, qualityID, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, idx)
 			if okI then
 				local bp = safeNumber(buyout)
 				local iid = safeNumber(itemID)
-				if bp and bp > 0 and iid and iid > 0 and isTrackableEquipment(iid) then
+				if bp and bp > 0 and iid and iid > 0 and isTrackableEquipment(iid, qualityID) then
 					local cleanID = math.floor(iid)
 					local okL, rawLink = pcall(getLink, idx)
 					local safeLink = okL and safeString(rawLink) or nil
 					if safeLink and safeLink ~= "" then
-						ArmoryDB.IngestReplicateRow(safeLink, bp, nil, econ)
+						ArmoryDB.IngestReplicateRow(safeLink, bp, nil, econ, qualityID)
 					elseif hasRandomSuffixPool(cleanID) then
-						pendingLinks[#pendingLinks + 1] = { idx = idx, iid = cleanID, bp = math.floor(bp) }
+						pendingLinks[#pendingLinks + 1] = { idx = idx, iid = cleanID, bp = math.floor(bp), q = qualityID }
 						if not requestedIDs[cleanID] then
 							requestedIDs[cleanID] = true
 							local cItem = tableValue(_G.C_Item)

@@ -146,6 +146,7 @@ ns.AHCancelEngine = AHCancelEngine
 		soldRows = {},
 		canceledRows = {},
 		canceledByAuctionID = {},
+		canceledByItemID = {},
 		itemGroups = {},
 		itemGroupPool = {},
 		itemGroupByID = {},
@@ -187,6 +188,8 @@ ns.AHCancelEngine = AHCancelEngine
 		scanStatus = "idle",
 		scanGeneration = 0,
 		scanQueue = {},
+		scanQueueHead = 1,
+		scanQueueTail = 0,
 		scanQueuedSet = {},
 		activeQuery = nil,
 		waitingThrottleReady = false,
@@ -209,6 +212,8 @@ ns.AHCancelEngine = AHCancelEngine
 		version = 1,
 		listeners = {},
 		notifyScheduled = false,
+		viewsDirty = false,
+		filteredDirty = false,
 		eventsRegistered = false,
 		ownedEventsRegistered = false,
 		itemInfoRegistered = false,
@@ -338,6 +343,14 @@ ns.AHCancelEngine = AHCancelEngine
 	local function flushNotify(fromTimer)
 		if fromTimer and not S.notifyScheduled then return end
 		S.notifyScheduled = false
+		if S.viewsDirty then
+			S.viewsDirty = false
+			S.filteredDirty = false
+			rebuildDerivedViews()
+		elseif S.filteredDirty then
+			S.filteredDirty = false
+			rebuildFilteredOnly()
+		end
 		for i = 1, #S.listeners do
 			local fn = S.listeners[i]
 			if type(fn) == "function" then
@@ -1233,7 +1246,7 @@ ns.AHCancelEngine = AHCancelEngine
 		local sRows = S.soldRows
 		for i = 1, #sRows do n = accumulateItemGroupRow(sRows[i], groups, pool, byID, n) end
 		local cRows = S.canceledRows
-		for i = 1, #cRows do n = accumulateItemGroupRow(cRows[i], groups, pool, byID, n) end
+		for i = #cRows, 1, -1 do n = accumulateItemGroupRow(cRows[i], groups, pool, byID, n) end
 
 		for i = n + 1, oldLen do
 			groups[i] = nil
@@ -1247,24 +1260,67 @@ ns.AHCancelEngine = AHCancelEngine
 	end
 
 	local function updateSingleItemGroup(iid)
-		local g = iid and S.itemGroupPool[iid] or nil
-		local rows = iid and S.rowsByItemID[iid] or nil
-		if not (g and rows) then return end
-		local prevCanceled = g.canceledCount or 0
-		resetGroupStats(g, rows[1])
-		for i = 1, #rows do
-			applyRowToGroup(g, rows[i])
-		end
-		if prevCanceled > 0 then
-			g.canceledCount = prevCanceled
-			if g.sortRank > 5 then g.sortRank = 5 end
-		end
+		if not iid then return end
+		local rows = S.rowsByItemID[iid]
+		local cRows = S.canceledByItemID[iid]
+		local hasOwned = (rows ~= nil and #rows > 0)
+		local hasCanc = (cRows ~= nil and #cRows > 0)
 		local groups = S.itemGroups
+		local g = S.itemGroupByID[iid] or S.itemGroupPool[iid]
+
+		if not hasOwned and not hasCanc then
+			if g and S.itemGroupByID[iid] then
+				S.itemGroupByID[iid] = nil
+				removeFirstRef(groups, g)
+				if S.selectedItemGroupKey and not S.itemGroupByID[S.selectedItemGroupID or tonumber(S.selectedItemGroupKey) or -1] then
+					S.selectedItemGroupKey = nil
+					S.selectedItemGroupID = nil
+					rebuildFilteredOnly()
+				end
+			end
+			return
+		end
+
+		local firstRow = hasOwned and rows[1] or cRows[#cRows]
+		if not g then
+			local gKey = tostring(iid)
+			g = {
+				groupKey = gKey,
+				itemID = iid,
+				name = firstRow.name or ("Item #" .. gKey),
+				searchNameLower = firstRow.searchNameLower or "",
+				icon = firstRow.icon,
+				quality = firstRow.quality or 1,
+			}
+			S.itemGroupPool[iid] = g
+		else
+			g.name = firstRow.name or g.name
+			g.searchNameLower = firstRow.searchNameLower or g.searchNameLower
+			if firstRow.icon then g.icon = firstRow.icon end
+			g.quality = firstRow.quality or 1
+		end
+
+		resetGroupStats(g, firstRow)
+		if hasOwned then
+			for i = 1, #rows do
+				applyRowToGroup(g, rows[i])
+			end
+		end
+		if hasCanc then
+			for i = #cRows, 1, -1 do
+				applyRowToGroup(g, cRows[i])
+			end
+		end
+
+		local wasActive = (S.itemGroupByID[iid] ~= nil)
+		S.itemGroupByID[iid] = g
 		local pos = nil
-		for i = 1, #groups do
-			if groups[i] == g then
-				pos = i
-				break
+		if wasActive then
+			for i = 1, #groups do
+				if groups[i] == g then
+					pos = i
+					break
+				end
 			end
 		end
 		if pos then
@@ -1276,14 +1332,16 @@ ns.AHCancelEngine = AHCancelEngine
 				groups[pos], groups[pos + 1] = groups[pos + 1], groups[pos]
 				pos = pos + 1
 			end
-			S.itemGroupsDirty = false
 		else
-			S.itemGroupsDirty = true
+			binaryInsertSorted(groups, g, sortItemGroups)
 		end
+		S.itemGroupsDirty = false
 	end
 
 	local function ensureItemGroupsFresh(force)
-		if S.itemGroupsDirty and (force or not S.scanning) then
+		if S.viewsDirty then
+			rebuildDerivedViews()
+		elseif S.itemGroupsDirty and (force or not S.scanning) then
 			rebuildItemGroups()
 		end
 		return S.itemGroups
@@ -1291,6 +1349,11 @@ ns.AHCancelEngine = AHCancelEngine
 	AHCancelEngine.GetItemGroups = ensureItemGroupsFresh
 
 	local function rebuildFilteredOnly()
+		if S.viewsDirty then
+			rebuildDerivedViews()
+			return
+		end
+		S.filteredDirty = false
 		local needleLower, exactLower = ensureParsedSearch()
 		local aList = S.activeSortedRows
 		local sList = S.soldRows
@@ -1320,7 +1383,7 @@ ns.AHCancelEngine = AHCancelEngine
 				row._inFiltered = false
 			end
 		end
-		for i = 1, #cList do
+		for i = #cList, 1, -1 do
 			local row = cList[i]
 			if matchesItemGroup(row) and matchesFilter(row, filterKey) and matchesSearch(row, needleLower, exactLower) then
 				fLen = fLen + 1
@@ -1454,6 +1517,8 @@ ns.AHCancelEngine = AHCancelEngine
 	end
 
 	rebuildDerivedViews = function()
+		S.viewsDirty = false
+		S.filteredDirty = false
 		local counts = S.counts
 		counts.total = 0
 		counts.active = 0
@@ -1844,6 +1909,11 @@ ns.AHCancelEngine = AHCancelEngine
 						if prevCanc then
 							S.canceledByAuctionID[aid] = nil
 							removeFirstRef(S.canceledRows, prevCanc)
+							local prevBucket = prevCanc.itemID and S.canceledByItemID[prevCanc.itemID] or nil
+							if prevBucket then
+								removeFirstRef(prevBucket, prevCanc)
+								if #prevBucket == 0 then S.canceledByItemID[prevCanc.itemID] = nil end
+							end
 							S.counts.canceled = #S.canceledRows
 							S.totals.canceledCountSession = math.max(0, (S.totals.canceledCountSession or 0) - 1)
 							S.totals.canceledGoldSession = math.max(0, (S.totals.canceledGoldSession or 0) - (prevCanc.totalValue or 0))
@@ -2111,6 +2181,8 @@ ns.AHCancelEngine = AHCancelEngine
 		table.sort(queue, sortPriorityQueue)
 
 		S.scanQueue = queue
+		S.scanQueueHead = 1
+		S.scanQueueTail = #queue
 		S.scanQueuedSet = queuedSet
 		S.scanTotal = #queue
 		S.scanDone = 0
@@ -2575,11 +2647,21 @@ ns.AHCancelEngine = AHCancelEngine
 		if S.activeQuery ~= nil then
 			return sendActiveQuery(S.activeQuery)
 		end
-		if #S.scanQueue == 0 then
+		if S.scanQueueHead > S.scanQueueTail then
+			S.scanQueue = {}
+			S.scanQueueHead = 1
+			S.scanQueueTail = 0
 			finishScan("complete")
 			return false
 		end
-		local nextItem = table.remove(S.scanQueue, 1)
+		local nextItem = S.scanQueue[S.scanQueueHead]
+		S.scanQueue[S.scanQueueHead] = nil
+		S.scanQueueHead = S.scanQueueHead + 1
+		if S.scanQueueHead > S.scanQueueTail then
+			S.scanQueue = {}
+			S.scanQueueHead = 1
+			S.scanQueueTail = 0
+		end
 		S.scanQueuedSet[nextItem.querySig] = nil
 		nextItem.generation = S.scanGeneration
 		nextItem.zeroRetried = false
@@ -2895,14 +2977,33 @@ ns.AHCancelEngine = AHCancelEngine
 			_sortRank = 9,
 		}
 		S.canceledByAuctionID[aid] = rec
-		table.insert(S.canceledRows, 1, rec)
+		S.canceledRows[#S.canceledRows + 1] = rec
+		local ciid = rec.itemID
+		if ciid then
+			local cb = S.canceledByItemID[ciid]
+			if not cb then
+				cb = {}
+				S.canceledByItemID[ciid] = cb
+			end
+			cb[#cb + 1] = rec
+		end
+		local evicted = nil
 		while #S.canceledRows > MAX_CANCELED_SESSION do
-			local tail = table.remove(S.canceledRows)
-			if tail and tail.auctionID then
-				S.canceledByAuctionID[tail.auctionID] = nil
+			local oldest = table.remove(S.canceledRows, 1)
+			if oldest then
+				if oldest.auctionID then
+					S.canceledByAuctionID[oldest.auctionID] = nil
+				end
+				local ob = oldest.itemID and S.canceledByItemID[oldest.itemID] or nil
+				if ob then
+					removeFirstRef(ob, oldest)
+					if #ob == 0 then S.canceledByItemID[oldest.itemID] = nil end
+				end
+				evicted = oldest
 			end
 		end
 		S.counts.canceled = #S.canceledRows
+		return rec, evicted
 	end
 
 	local function handleAuctionCanceled(auctionID)
@@ -2994,13 +3095,16 @@ ns.AHCancelEngine = AHCancelEngine
 			S.preservedVerdicts[aid] = nil
 			if inOwned then
 				removeRowFromArray(S.ownedRows, row)
-				removeRowFromArray(S.rowsByItemID[row.itemID], row)
+				local byIdList = S.rowsByItemID[row.itemID]
+				removeRowFromArray(byIdList, row)
+				if byIdList and #byIdList == 0 then S.rowsByItemID[row.itemID] = nil end
 				removeRowFromArray(S.rowsByItemKey[row.itemKeyString], row)
 				removeRowFromArray(S.rowsByQueryKey[row.queryKeySig], row)
 				removeRowIncremental(row)
 			end
+			local cancRec, evictedRec = nil, nil
 			if not alreadyRecorded then
-				recordCanceledSessionRow(row, aid)
+				cancRec, evictedRec = recordCanceledSessionRow(row, aid)
 				local siblings = recalculateSiblingsAfterCancel(row)
 				if type(siblings) == "table" then
 					for i = 1, #siblings do
@@ -3008,8 +3112,31 @@ ns.AHCancelEngine = AHCancelEngine
 					end
 				end
 			end
-			rebuildItemGroups()
-			rebuildFilteredOnly()
+			if S.viewsDirty then
+				rebuildDerivedViews()
+			else
+				if S.filteredDirty then
+					rebuildFilteredOnly()
+				else
+					if evictedRec and evictedRec._inFiltered then
+						removeFirstRef(S.filteredRows, evictedRec)
+						evictedRec._inFiltered = false
+					end
+					if cancRec then
+						local needleLower, exactLower = ensureParsedSearch()
+						if matchesItemGroup(cancRec) and matchesFilter(cancRec, S.filter) and matchesSearch(cancRec, needleLower, exactLower) then
+							binaryInsertSorted(S.filteredRows, cancRec, sortRowsForDisplay)
+							cancRec._inFiltered = true
+						else
+							cancRec._inFiltered = false
+						end
+					end
+				end
+				updateSingleItemGroup(row.itemID)
+				if evictedRec and evictedRec.itemID and evictedRec.itemID ~= row.itemID then
+					updateSingleItemGroup(evictedRec.itemID)
+				end
+			end
 			advanceSelectionAfterCancel(aid)
 			local leftUc = #S.undercutQueue
 			setNotice(string.format("Canceled %s x%d (%s) | %d undercut left",
@@ -3085,6 +3212,8 @@ ns.AHCancelEngine = AHCancelEngine
 			S.paused = false
 			S.scanStatus = "idle"
 			S.scanQueue = {}
+			S.scanQueueHead = 1
+			S.scanQueueTail = 0
 			S.scanQueuedSet = {}
 			S.scanTotal = 0
 			S.scanDone = 0
@@ -3147,7 +3276,7 @@ ns.AHCancelEngine = AHCancelEngine
 		end
 
 		S.scanGeneration = (S.scanGeneration or 0) + 1
-		if S.paused and #S.scanQueue > 0 and S.pausedOwnedGen == S.ownedRefreshGen then
+		if S.paused and S.scanQueueHead <= S.scanQueueTail and S.pausedOwnedGen == S.ownedRefreshGen then
 			S.paused = false
 		elseif S.paused and S.pausedOwnedGen ~= S.ownedRefreshGen then
 			S.paused = false
@@ -3157,7 +3286,7 @@ ns.AHCancelEngine = AHCancelEngine
 			buildPriorityQueue(false)
 		end
 
-		if #S.scanQueue == 0 then
+		if S.scanQueueHead > S.scanQueueTail then
 			S.scanning = false
 			finishScan("complete")
 			return true, "empty"
@@ -3176,6 +3305,8 @@ ns.AHCancelEngine = AHCancelEngine
 		S.scanGeneration = (S.scanGeneration or 0) + 1
 		S.startScanAfterOwned = false
 		S.scanQueue = {}
+		S.scanQueueHead = 1
+		S.scanQueueTail = 0
 		S.scanQueuedSet = {}
 		finishScan("idle", reason or "Undercut scan stopped.", "info")
 		return true
@@ -3189,7 +3320,17 @@ ns.AHCancelEngine = AHCancelEngine
 		if S.activeQuery ~= nil then
 			local reQ = S.activeQuery
 			S.activeQuery = nil
-			table.insert(S.scanQueue, 1, reQ)
+			if S.scanQueueHead > S.scanQueueTail then
+				S.scanQueue[1] = reQ
+				S.scanQueueHead = 1
+				S.scanQueueTail = 1
+			elseif S.scanQueueHead > 1 then
+				S.scanQueueHead = S.scanQueueHead - 1
+				S.scanQueue[S.scanQueueHead] = reQ
+			else
+				table.insert(S.scanQueue, 1, reQ)
+				S.scanQueueTail = S.scanQueueTail + 1
+			end
 			S.scanQueuedSet[reQ.querySig] = true
 		end
 		S.pausedOwnedGen = S.ownedRefreshGen
@@ -3200,12 +3341,16 @@ ns.AHCancelEngine = AHCancelEngine
 	function AHCancelEngine.PromoteItemKey(querySig)
 		if type(querySig) ~= "string" or querySig == "" then return false end
 		if not S.scanQueuedSet[querySig] then return false end
-		for i = 1, #S.scanQueue do
-			if S.scanQueue[i].querySig == querySig then
-				if i == 1 then return true end
-				local entry = table.remove(S.scanQueue, i)
+		local head, tail = S.scanQueueHead, S.scanQueueTail
+		for i = head, tail do
+			if S.scanQueue[i] and S.scanQueue[i].querySig == querySig then
+				if i == head then return true end
+				local entry = S.scanQueue[i]
 				entry.tier = 1
-				table.insert(S.scanQueue, 1, entry)
+				for j = i, head + 1, -1 do
+					S.scanQueue[j] = S.scanQueue[j - 1]
+				end
+				S.scanQueue[head] = entry
 				return true
 			end
 		end
@@ -3401,6 +3546,11 @@ ns.AHCancelEngine = AHCancelEngine
 	end
 
 	function AHCancelEngine.CancelNext()
+		if S.viewsDirty then
+			rebuildDerivedViews()
+		elseif S.filteredDirty then
+			rebuildFilteredOnly()
+		end
 		local target = findBestVisibleUndercut()
 		if not target then
 			target = S.undercutQueue[1]
@@ -3485,6 +3635,8 @@ ns.AHCancelEngine = AHCancelEngine
 		S.ownedStale = false
 		S.canceledSeq = 0
 		S.scanQueue = {}
+		S.scanQueueHead = 1
+		S.scanQueueTail = 0
 		S.scanQueuedSet = {}
 		S.scanTotal = 0
 		S.scanDone = 0
@@ -3494,6 +3646,9 @@ ns.AHCancelEngine = AHCancelEngine
 		S.soldRows = {}
 		S.canceledRows = {}
 		S.canceledByAuctionID = {}
+		S.canceledByItemID = {}
+		S.viewsDirty = false
+		S.filteredDirty = false
 		S.itemGroups = {}
 		S.itemGroupPool = {}
 		S.itemGroupByID = {}
@@ -3613,11 +3768,11 @@ ns.AHCancelEngine = AHCancelEngine
 						end
 					end
 					if viewsDirty then
-						rebuildDerivedViews()
+						S.viewsDirty = true
 						markDirty()
 					elseif changed then
 						if S.searchText ~= "" then
-							rebuildFilteredOnly()
+							S.filteredDirty = true
 						end
 						markDirty()
 					end
@@ -3748,38 +3903,49 @@ ns.AHCancelEngine = AHCancelEngine
 		elseif event == "ITEM_KEY_ITEM_INFO_RECEIVED" then
 			local iid = safeInt(arg1)
 			if iid and iid > 0 and (#S.ownedRows > 0 or #S.canceledRows > 0) then
-				local changed = false
 				local idRows = S.rowsByItemID[iid]
-				if idRows then
-					for i = 1, #idRows do
-						local r = idRows[i]
-						local nm, q, ic = resolveItemMetadata(r.itemKey, r.itemLink)
-						if nm and nm ~= r.name then
-							r.name = nm
-							r.searchNameLower = nm:lower()
-							changed = true
+				local cancRows = S.canceledByItemID[iid]
+				if idRows or cancRows then
+					local changed = false
+					local firstKey, firstNm, firstNmLow, firstQ, firstIc = nil, nil, nil, nil, nil
+					local metaByKey = nil
+					for pass = 1, 2 do
+						local list = (pass == 1) and idRows or cancRows
+						if list then
+							for i = 1, #list do
+								local r = list[i]
+								local mKey = r.itemLink or r.itemKeyString or iid
+								local nm, nmLow, q, ic
+								if firstKey == mKey then
+									nm, nmLow, q, ic = firstNm, firstNmLow, firstQ, firstIc
+								elseif metaByKey and metaByKey[mKey] then
+									local m = metaByKey[mKey]
+									nm, nmLow, q, ic = m[1], m[2], m[3], m[4]
+								else
+									nm, q, ic = resolveItemMetadata(r.itemKey, r.itemLink)
+									nmLow = nm and nm:lower() or nil
+									if firstKey == nil then
+										firstKey, firstNm, firstNmLow, firstQ, firstIc = mKey, nm, nmLow, q, ic
+									else
+										if not metaByKey then metaByKey = {} end
+										metaByKey[mKey] = { nm, nmLow, q, ic }
+									end
+								end
+								if nm and nm ~= r.name then
+									r.name = nm
+									r.searchNameLower = nmLow or ""
+									changed = true
+								end
+								if q and q ~= r.quality then r.quality = q; changed = true end
+								if ic and ic ~= r.icon then r.icon = ic; changed = true end
+							end
 						end
-						if q and q ~= r.quality then r.quality = q; changed = true end
-						if ic and ic ~= r.icon then r.icon = ic; changed = true end
 					end
-				end
-				for i = 1, #S.canceledRows do
-					local r = S.canceledRows[i]
-					if r.itemID == iid then
-						local nm, q, ic = resolveItemMetadata(r.itemKey, r.itemLink)
-						if nm and nm ~= r.name then
-							r.name = nm
-							r.searchNameLower = nm:lower()
-							changed = true
-						end
-						if q and q ~= r.quality then r.quality = q; changed = true end
-						if ic and ic ~= r.icon then r.icon = ic; changed = true end
+					if changed then
+						S.viewsDirty = true
+						markDirty()
+						return true
 					end
-				end
-				if changed then
-					rebuildDerivedViews()
-					markDirty()
-					return true
 				end
 			end
 			return false

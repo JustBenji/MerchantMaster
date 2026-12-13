@@ -91,8 +91,18 @@ local C = {
     },
     EMPTY_TBL = {},
     DEFAULT_CANDLE_VIS = { bb = true, sma20 = true, ema50 = true, vwap = true, ema9 = true, ema21 = true, sma50 = true, pivots = true },
-    RRG_RADII = { 24, 34, 44, 58, 72 },
+    RRG_RADII = { 24, 34, 46, 60, 74, 88 },
 }
+
+C.RRG_ANG = {}
+C.RRG_COS = {}
+C.RRG_SIN = {}
+for ai = 0, 23 do
+    local ang = (ai / 24.0) * pi * 2.0
+    C.RRG_ANG[ai] = ang
+    C.RRG_COS[ai] = cos(ang)
+    C.RRG_SIN[ai] = sin(ang)
+end
 
 C.PIV_KEYS_HIST = {
     { "R1", C.COLORS.downTv },
@@ -459,6 +469,7 @@ H._scOutA = {}
 H._scOutPoolA = H.preallocPts(C.MAX_BARS * 4 + 4)
 H._scOutB = {}
 H._scOutPoolB = H.preallocPts(C.MAX_BARS * 4 + 4)
+H._scBufPools = setmetatable({}, { __mode = "k" })
 
 function H.emitCurvePt(out, pool, idx, x, y)
     if pool then
@@ -476,12 +487,18 @@ end
 
 function H.smoothCurvePoints(pts, steps, minY, maxY, outBuf, outPool)
     local out = type(outBuf) == "table" and outBuf or H._scOutA
-    local pool = outPool
+    local pool = type(outPool) == "table" and outPool or nil
     if not pool then
         if out == H._scOutA then
             pool = H._scOutPoolA
         elseif out == H._scOutB then
             pool = H._scOutPoolB
+        else
+            pool = H._scBufPools[out]
+            if not pool then
+                pool = {}
+                H._scBufPools[out] = pool
+            end
         end
     end
     if type(pts) ~= "table" then
@@ -597,6 +614,7 @@ function H.smoothCurvePoints(pts, steps, minY, maxY, outBuf, outPool)
 end
 
 Charts.SmoothCurvePoints = H.smoothCurvePoints
+Charts.SubdivideMonotoneCubic = H.smoothCurvePoints
 
 -- Parametric 2D monotone cubic smoothing for non-monotonic XY curves (RRG comet trails).
 H._s2dXs, H._s2dXsPool = {}, H.preallocPts(C.MAX_RRG_DOTS + 2)
@@ -2239,62 +2257,123 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 10. CreateRRGPane(parent, opts) - 4 Quadrants + 100 Axes + Trails + Arrowheads + Collision-Free Labels
 ---------------------------------------------------------------------------------------------------
-function H.ptSegDist(px, py, x1, y1, x2, y2)
+function H.ptSegDistSq(px, py, x1, y1, x2, y2)
     local dx, dy = x2 - x1, y2 - y1
     local len2 = dx * dx + dy * dy
-    if len2 < 1e-6 then return sqrt((px - x1) * (px - x1) + (py - y1) * (py - y1)) end
-    local t = H.clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1)
+    if len2 < 1e-6 then
+        local rx, ry = px - x1, py - y1
+        return rx * rx + ry * ry
+    end
+    local t = ((px - x1) * dx + (py - y1) * dy) / len2
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
     local rx, ry = px - (x1 + t * dx), py - (y1 + t * dy)
-    return sqrt(rx * rx + ry * ry)
+    return rx * rx + ry * ry
 end
 
-function H.rrgPlaceLabel(headX, headY, cx, cy, lblW, lblH, padL, padB, plotW, plotH, placed, nPlaced, allSegs, nSegs, allDots, nDots)
+function H.ptSegDist(px, py, x1, y1, x2, y2)
+    return sqrt(H.ptSegDistSq(px, py, x1, y1, x2, y2))
+end
+
+function H.rrgPlaceLabel(headX, headY, prevX, prevY, cx, cy, lblW, lblH, padL, padB, plotW, plotH, placed, nPlaced, allSegs, nSegs, allDots, nDots, ownHeadIdx)
     local bestX, bestY, bestPen = headX + 10, headY + 10, 1e18
     local radii = C.RRG_RADII
+    local rrgAng, rrgCos, rrgSin = C.RRG_ANG, C.RRG_COS, C.RRG_SIN
+    local halfW, halfH = lblW * 0.5, lblH * 0.5
+    local minBx, maxBx = padL + 5, padL + plotW - lblW - 5
+    local minBy, maxBy = padB + 5, padB + plotH - lblH - 5
+    local inAng = atan2(prevY - headY, prevX - headX)
+    local outAng = atan2(headY - cy, headX - cx)
+    local headLeft, headLow = (headX < cx), (headY < cy)
+    local edgeTop, edgeBot = padB + plotH - 18, padB + 18
+
     for ri = 1, #radii do
         local rad = radii[ri]
-        for ai = 0, 23 do
-            local ang = (ai / 24.0) * pi * 2.0
-            local mx = headX + cos(ang) * rad
-            local my = headY + sin(ang) * rad
-            local bx = H.clamp(mx - lblW * 0.5, padL + 6, padL + plotW - lblW - 6)
-            local by = H.clamp(my - lblH * 0.5, padB + 6, padB + plotH - lblH - 6)
-            local bcx, bcy = bx + lblW * 0.5, by + lblH * 0.5
-            local pen = rad * 0.45
-            if headX >= bx - 6 and headX <= bx + lblW + 6 and headY >= by - 6 and headY <= by + lblH + 6 then
-                pen = pen + 900
-            end
-            for pi = 1, nPlaced do
-                local pl = placed[pi]
-                if not (bx + lblW + 5 < pl.x or bx > pl.x + pl.w + 5 or by + lblH + 4 < pl.y or by > pl.y + pl.h + 4) then
-                    pen = pen + 2400
+        local baseRadPen = rad * 0.38
+        if baseRadPen < bestPen then
+            for ai = 0, 23 do
+                local ang = rrgAng[ai]
+                local bx = headX + rrgCos[ai] * rad - halfW
+                if bx < minBx then bx = minBx elseif bx > maxBx then bx = maxBx end
+                local by = headY + rrgSin[ai] * rad - halfH
+                if by < minBy then by = minBy elseif by > maxBy then by = maxBy end
+                local bx2, by2 = bx + lblW, by + lblH
+                local bcx, bcy = bx + halfW, by + halfH
+
+                local dIn = abs(ang - inAng)
+                if dIn > pi then dIn = 2.0 * pi - dIn end
+                local dOut = abs(ang - outAng)
+                if dOut > pi then dOut = 2.0 * pi - dOut end
+                local pen = baseRadPen + dOut * 2.0 + (dIn < 0.78 and 130 or 0)
+
+                if bx <= cx + 4 and bx2 >= cx - 4 then pen = pen + 900 end
+                if by <= cy + 4 and by2 >= cy - 4 then pen = pen + 900 end
+                if (bcx < cx) ~= headLeft then pen = pen + 3800 end
+                if (bcy < cy) ~= headLow then pen = pen + 3800 end
+                if by2 > edgeTop or by < edgeBot then pen = pen + 140 end
+
+                if pen < bestPen then
+                    for piIdx = 1, nPlaced do
+                        local pl = placed[piIdx]
+                        local px, py, px2, py2 = pl.x, pl.y, pl.x + pl.w, pl.y + pl.h
+                        if not (bx2 + 6 < px or bx > px2 + 6 or by2 + 5 < py or by > py2 + 5) then
+                            pen = pen + 5000
+                            if pen >= bestPen then break end
+                        elseif not (bx2 + 10 < px or bx > px2 + 10 or by2 + 8 < py or by > py2 + 8) then
+                            pen = pen + 350
+                        end
+                    end
+                end
+
+                if pen < bestPen then
+                    local bxDLo, bxDHi = bx - 14, bx2 + 14
+                    local byDLo, byDHi = by - 14, by2 + 14
+                    for di = 1, nDots do
+                        local dt = allDots[di]
+                        local dtx, dty = dt.x, dt.y
+                        if dtx >= bxDLo and dtx <= bxDHi and dty >= byDLo and dty <= byDHi then
+                            local qx = dtx < bx and bx or (dtx > bx2 and bx2 or dtx)
+                            local qy = dty < by and by or (dty > by2 and by2 or dty)
+                            local dd2 = (dtx - qx) * (dtx - qx) + (dty - qy) * (dty - qy)
+                            if di == ownHeadIdx then
+                                if dd2 < 100 then pen = pen + 1200 elseif dd2 < 196 then pen = pen + 140 end
+                            else
+                                if dd2 < 64 then pen = pen + 900 elseif dd2 < 144 then pen = pen + 110 end
+                            end
+                            if pen >= bestPen then break end
+                        end
+                    end
+                end
+
+                if pen < bestPen then
+                    local bxSLo, bxSHi = bx - 16, bx2 + 16
+                    local bySLo, bySHi = by - 16, by2 + 16
+                    local lx, rx, ty, byIn = bx + 3, bx2 - 3, by2 - 2, by + 2
+                    for si = 1, nSegs do
+                        local sg = allSegs[si]
+                        if sg[6] >= bxSLo and sg[5] <= bxSHi and sg[8] >= bySLo and sg[7] <= bySHi then
+                            local a1, b1, a2, b2 = sg[1], sg[2], sg[3], sg[4]
+                            local d2 = H.ptSegDistSq(bcx, bcy, a1, b1, a2, b2)
+                            if d2 >= 100 then
+                                local dL = H.ptSegDistSq(lx, bcy, a1, b1, a2, b2); if dL < d2 then d2 = dL end
+                                local dR = H.ptSegDistSq(rx, bcy, a1, b1, a2, b2); if dR < d2 then d2 = dR end
+                                local dT = H.ptSegDistSq(bcx, ty, a1, b1, a2, b2); if dT < d2 then d2 = dT end
+                                local dB = H.ptSegDistSq(bcx, byIn, a1, b1, a2, b2); if dB < d2 then d2 = dB end
+                            end
+                            if d2 < 100 then
+                                pen = pen + 520
+                            elseif d2 < 256 then
+                                pen = pen + 120
+                            end
+                            if pen >= bestPen then break end
+                        end
+                    end
+                end
+
+                if pen < bestPen then
+                    bestPen = pen
+                    bestX, bestY = bx, by
                 end
             end
-            if bx <= cx + 3 and bx + lblW >= cx - 3 then pen = pen + 220 end
-            if by <= cy + 3 and by + lblH >= cy - 3 then pen = pen + 220 end
-            if (bcx < cx) ~= (headX < cx) then pen = pen + 280 end
-            if (bcy < cy) ~= (headY < cy) then pen = pen + 280 end
-            if by + lblH > padB + plotH - 18 or by < padB + 18 then pen = pen + 140 end
-            local dotPen = 0
-            for di = 1, nDots do
-                local dt = allDots[di]
-                if dt.x >= bx - 5 and dt.x <= bx + lblW + 5 and dt.y >= by - 5 and dt.y <= by + lblH + 5 then
-                    dotPen = dotPen + 620
-                end
-            end
-            if dotPen > 1100 then dotPen = 1100 end
-            pen = pen + dotPen
-            local minSegD = 1e9
-            for si = 1, nSegs do
-                local sg = allSegs[si]
-                local dC = H.ptSegDist(bcx, bcy, sg[1], sg[2], sg[3], sg[4])
-                local dL = H.ptSegDist(bx + 4, bcy, sg[1], sg[2], sg[3], sg[4])
-                local dR = H.ptSegDist(bx + lblW - 4, bcy, sg[1], sg[2], sg[3], sg[4])
-                local d = min(dC, min(dL, dR))
-                if d < minSegD then minSegD = d end
-            end
-            if minSegD < 12 then pen = pen + 560 elseif minSegD < 18 then pen = pen + 120 end
-            if pen < bestPen then bestPen = pen; bestX = bx; bestY = by end
         end
     end
     return bestX, bestY
@@ -2392,20 +2471,33 @@ function H.renderRRGPane(self, rrgData, opts)
     Charts.SetLine(self._axisY, self, cx, padB, cx, padB + plotH, 1.25, C.COLORS.gridStrong)
     self._centerDot:ClearAllPoints(); self._centerDot:SetPoint("CENTER", self, "BOTTOMLEFT", cx, cy); self._centerDot:Show()
 
-    -- Pre-project entity trails, subdivide smoothly (steps=3), & collect segments/dots for label avoidance
+    -- Pre-project entity trails, check label cache, and collect smooth AABB segments only on cache miss
     local ents = rrgData.entities
     local nEnt = min(#ents, C.MAX_RRG_ENTITIES)
     local allSegs = self._rrgAllSegs
     local allDots = self._rrgAllDots
+    local headDotIdx = self._rrgHeadDotIdx
+    local lblCache = self._rrgLabelCache
     local nSegs, nDots = 0, 0
     local projPts, smoothTrails = self._rrgProjPts, self._rrgSmoothPts
     local projPools, smoothPools = self._rrgProjPools, self._rrgSmoothPools
 
+    local cacheKey = opts.cacheKey
+    local cacheHit = (self._rrgCacheData == rrgData)
+        and (self._rrgCacheEnts == ents)
+        and (self._rrgCacheKey == cacheKey)
+        and (self._rrgCacheW == w) and (self._rrgCacheH == h)
+        and (self._rrgCacheMinX == minX) and (self._rrgCacheMaxX == maxX)
+        and (self._rrgCacheMinY == minY) and (self._rrgCacheMaxY == maxY)
+        and (self._rrgCacheNEnt == nEnt)
+
     for i = 1, nEnt do
-        local pts = ents[i].pts or C.EMPTY_TBL
+        local ent = ents[i]
+        local pts = ent.pts or C.EMPTY_TBL
         local pp = projPts[i]
         local pPool = projPools[i]
         local m = #pts
+        headDotIdx[i] = 0
         for j = 1, m do
             local px = H.clamp(padL + (pts[j].x - minX) * invX, padL, padL + plotW)
             local py = H.clamp(padB + (pts[j].y - minY) * invY, padB, padB + plotH)
@@ -2414,33 +2506,54 @@ function H.renderRRGPane(self, rrgData, opts)
             local ds = allDots[nDots]
             if not ds then ds = { x = px, y = py }; allDots[nDots] = ds
             else ds.x = px; ds.y = py end
+            if j == m then headDotIdx[i] = nDots end
         end
         H.trimBuf(pp, m)
-        local rrgSteps = (m > 2) and max(1, min(3, floor(C.MAX_RRG_TRAIL / max(1, m - 1)))) or 1
-        local sp
-        if m >= 3 and rrgSteps > 1 then
-            sp = H.smoothCurvePoints2D(pp, rrgSteps, padL, padL + plotW, padB, padB + plotH, smoothTrails[i], smoothPools[i])
-        else
-            sp = pp
+        local lc = lblCache[i]
+        local lblTxt = tostring((nEnt > 6 and ent.short) or ent.id or ent.label or "")
+        if cacheHit then
+            if (not lc) or lc.m ~= m or lc.ptsRef ~= pts or lc.lblTxt ~= lblTxt
+                or (m >= 1 and (lc.firstX ~= pp[1].x or lc.firstY ~= pp[1].y or lc.headX ~= pp[m].x or lc.headY ~= pp[m].y)) then
+                cacheHit = false
+            end
         end
-        self._rrgActiveSmooth[i] = sp
-        for j = 2, #sp do
-            nSegs = nSegs + 1
-            local sg = allSegs[nSegs]
-            if not sg then
-                sg = { sp[j - 1].x, sp[j - 1].y, sp[j].x, sp[j].y }
-                allSegs[nSegs] = sg
+    end
+
+    if not cacheHit then
+        for i = 1, nEnt do
+            local pp = projPts[i]
+            local m = #pp
+            local rrgSteps = (m > 2) and max(1, min(3, floor(C.MAX_RRG_TRAIL / max(1, m - 1)))) or 1
+            local sp
+            if m >= 3 and rrgSteps > 1 then
+                sp = H.smoothCurvePoints2D(pp, rrgSteps, padL, padL + plotW, padB, padB + plotH, smoothTrails[i], smoothPools[i])
             else
-                sg[1] = sp[j - 1].x; sg[2] = sp[j - 1].y; sg[3] = sp[j].x; sg[4] = sp[j].y
+                sp = pp
+            end
+            self._rrgActiveSmooth[i] = sp
+            for j = 2, #sp do
+                nSegs = nSegs + 1
+                local x1, y1, x2, y2 = sp[j - 1].x, sp[j - 1].y, sp[j].x, sp[j].y
+                local sg = allSegs[nSegs]
+                if not sg then
+                    sg = { x1, y1, x2, y2, x1 < x2 and x1 or x2, x1 > x2 and x1 or x2, y1 < y2 and y1 or y2, y1 > y2 and y1 or y2 }
+                    allSegs[nSegs] = sg
+                else
+                    sg[1], sg[2], sg[3], sg[4] = x1, y1, x2, y2
+                    sg[5] = x1 < x2 and x1 or x2
+                    sg[6] = x1 > x2 and x1 or x2
+                    sg[7] = y1 < y2 and y1 or y2
+                    sg[8] = y1 > y2 and y1 or y2
+                end
             end
         end
     end
 
     local placed = self._rrgPlaced
-    placed[1].x = padL + 2; placed[1].y = padB + plotH - 20; placed[1].w = 78; placed[1].h = 18
-    placed[2].x = padL + plotW - 70; placed[2].y = padB + plotH - 20; placed[2].w = 68; placed[2].h = 18
-    placed[3].x = padL + 2; placed[3].y = padB + 2; placed[3].w = 68; placed[3].h = 18
-    placed[4].x = padL + plotW - 84; placed[4].y = padB + 2; placed[4].w = 82; placed[4].h = 18
+    placed[1].x = padL + 2; placed[1].y = padB + plotH - 22; placed[1].w = 82; placed[1].h = 20
+    placed[2].x = padL + plotW - 74; placed[2].y = padB + plotH - 22; placed[2].w = 72; placed[2].h = 20
+    placed[3].x = padL + 2; placed[3].y = padB + 2; placed[3].w = 72; placed[3].h = 20
+    placed[4].x = padL + plotW - 88; placed[4].y = padB + 2; placed[4].w = 86; placed[4].h = 20
     local nPlaced = 4
     local activeSec = opts.activeSector
     local pillBg = self._rrgPillBg
@@ -2450,7 +2563,7 @@ function H.renderRRGPane(self, rrgData, opts)
     for i = 1, nEnt do
         local ent = ents[i]
         local pp = projPts[i]
-        local sp = self._rrgActiveSmooth[i]
+        local sp = self._rrgActiveSmooth[i] or pp
         local slot = self._entities[i]
         local isSec = ent.kind == "sector"
         local dimmed = activeSec and (isSec and ent.label ~= activeSec or (not isSec and ent.sector ~= activeSec))
@@ -2479,6 +2592,7 @@ function H.renderRRGPane(self, rrgData, opts)
         end
         H.hidePool(slot.dots, dotN + 1)
 
+        local lc = lblCache[i]
         if m >= 2 then
             local head = pp[m]
             local prev = (sm >= 2) and sp[sm - 1] or pp[m - 1]
@@ -2501,17 +2615,35 @@ function H.renderRRGPane(self, rrgData, opts)
             slot.arrow:Show()
 
             local lblTxt = tostring((nEnt > 6 and ent.short) or ent.id or ent.label or "")
-            local lblW = max(36, #lblTxt * 5.8 + 10)
-            local lblH = 15
-            local bx, by = H.rrgPlaceLabel(head.x, head.y, cx, cy, lblW, lblH, padL, padB, plotW, plotH, placed, nPlaced, allSegs, nSegs, allDots, nDots)
-            nPlaced = nPlaced + 1
-            local pl = placed[nPlaced]
-            pl.x = bx; pl.y = by; pl.w = lblW; pl.h = lblH
+            local lblW, lblH, bx, by
+            if cacheHit and lc and lc.valid then
+                bx, by, lblW, lblH = lc.bx, lc.by, lc.w, lc.h
+            else
+                lblW = max(36, #lblTxt * 5.8 + 10)
+                lblH = 15
+                bx, by = H.rrgPlaceLabel(head.x, head.y, pp[m - 1].x, pp[m - 1].y, cx, cy, lblW, lblH, padL, padB, plotW, plotH, placed, nPlaced, allSegs, nSegs, allDots, nDots, headDotIdx[i])
+                nPlaced = nPlaced + 1
+                local pl = placed[nPlaced]
+                pl.x = bx; pl.y = by; pl.w = lblW; pl.h = lblH
+                if lc then
+                    lc.bx, lc.by, lc.w, lc.h = bx, by, lblW, lblH
+                    lc.firstX, lc.firstY = pp[1].x, pp[1].y
+                    lc.headX, lc.headY = head.x, head.y
+                    lc.ptsRef = ent.pts or C.EMPTY_TBL
+                    lc.lblTxt = lblTxt
+                    lc.m = m
+                    lc.valid = true
+                end
+            end
 
             local nearX = H.clamp(head.x, bx, bx + lblW)
             local nearY = H.clamp(head.y, by, by + lblH)
-            if sqrt((nearX - head.x) ^ 2 + (nearY - head.y) ^ 2) > 10 then
-                Charts.SetLine(slot.leader, self, head.x, head.y, nearX, nearY, 1, col, 0.50 * alphaMult)
+            local ldx, ldy = nearX - head.x, nearY - head.y
+            local ldist = sqrt(ldx * ldx + ldy * ldy)
+            if ldist > 8 then
+                local rim = isSec and 5.5 or 4.0
+                local ux, uy = ldx / ldist, ldy / ldist
+                Charts.SetLine(slot.leader, self, head.x + ux * rim, head.y + uy * rim, nearX, nearY, 1, col, 0.55 * alphaMult)
             else
                 slot.leader:Hide()
             end
@@ -2535,8 +2667,29 @@ function H.renderRRGPane(self, rrgData, opts)
             slot.btn:SetSize(20, 20)
             slot.btn:Show()
         else
+            if lc then
+                lc.m = m
+                lc.ptsRef = ent.pts or C.EMPTY_TBL
+                lc.lblTxt = tostring((nEnt > 6 and ent.short) or ent.id or ent.label or "")
+                if m >= 1 then lc.firstX, lc.firstY, lc.headX, lc.headY = pp[1].x, pp[1].y, pp[m].x, pp[m].y end
+                lc.valid = false
+            end
             slot.head:Hide(); slot.arrow:Hide(); slot.leader:Hide(); slot.pill:Hide(); slot.btn:Hide()
         end
+    end
+
+    if not cacheHit then
+        self._rrgCacheData = rrgData
+        self._rrgCacheEnts = ents
+        self._rrgCacheKey = cacheKey
+        self._rrgCacheW = w
+        self._rrgCacheH = h
+        self._rrgCacheMinX = minX
+        self._rrgCacheMaxX = maxX
+        self._rrgCacheMinY = minY
+        self._rrgCacheMaxY = maxY
+        self._rrgCacheNEnt = nEnt
+        self._rrgSolveCount = (self._rrgSolveCount or 0) + 1
     end
 
     for i = nEnt + 1, C.MAX_RRG_ENTITIES do
@@ -2555,9 +2708,16 @@ function Charts.CreateRRGPane(parent, opts)
 
     f._rrgAllSegs = {}
     for i = 1, C.MAX_RRG_ENTITIES * (C.MAX_RRG_TRAIL + 2) do
-        f._rrgAllSegs[i] = { 0, 0, 0, 0 }
+        f._rrgAllSegs[i] = { 0, 0, 0, 0, 0, 0, 0, 0 }
     end
     f._rrgAllDots = H.preallocPts(C.MAX_RRG_ENTITIES * (C.MAX_RRG_DOTS + 2))
+    f._rrgHeadDotIdx = {}
+    f._rrgLabelCache = {}
+    for i = 1, C.MAX_RRG_ENTITIES do
+        f._rrgHeadDotIdx[i] = 0
+        f._rrgLabelCache[i] = { bx = 0, by = 0, w = 0, h = 0, firstX = 0, firstY = 0, headX = 0, headY = 0, ptsRef = nil, lblTxt = nil, m = 0, valid = false }
+    end
+    f._rrgSolveCount = 0
     f._rrgPlaced = {}
     for i = 1, C.MAX_RRG_ENTITIES + 4 do
         f._rrgPlaced[i] = { x = 0, y = 0, w = 0, h = 0 }

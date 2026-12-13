@@ -12,6 +12,11 @@ M.AH_FEE_RATE = 0.05
 M.NET_MULTIPLIER = 0.95
 M._statsCache = M._statsCache or {}
 M._statsCacheVer = M._statsCacheVer or {}
+M._priceHistCache = M._priceHistCache or {}
+M._qtyHistCache = M._qtyHistCache or {}
+M._spellOutIdx = nil
+M._spellOutSrc = nil
+M._spellOutLen = nil
 M._mutationRev = M._mutationRev or 0
 
 M.TIMEFRAMES = {
@@ -24,7 +29,8 @@ M.TIMEFRAMES = {
 
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
-local tsort = table.sort
+local strlower = string.lower
+local tsort, tconcat = table.sort, table.concat
 local pcall, ipairs, pairs = pcall, ipairs, pairs
 
 local H = {}
@@ -133,6 +139,73 @@ function H.resolveEcon(econOverride)
         return db.activeEconomy
     end
     return "Normal-Horde"
+end
+
+function H.getEvalBank(econ)
+    local app = ns.app
+    if type(app) ~= "table" or type(app.getUIPriceBank) ~= "function" then
+        return nil
+    end
+    if type(econ) ~= "string" or econ == "" then
+        return nil
+    end
+    if type(ns.CurrentEconomyInfo) ~= "function" then
+        return nil
+    end
+    local okI, info = pcall(ns.CurrentEconomyInfo)
+    if not okI or type(info) ~= "table" or H.isSecret(info) then
+        return nil
+    end
+    local eff = info.effectiveKey
+    if H.isSecret(eff) or type(eff) ~= "string" or eff == "" or eff ~= econ then
+        return nil
+    end
+    local okB, bank = pcall(app.getUIPriceBank)
+    if okB and type(bank) == "table" and not H.isSecret(bank) then
+        return bank
+    end
+    return nil
+end
+
+function H.withEval(econ, fn, ...)
+    local didBegin = false
+    if type(ns.BeginEval) == "function" then
+        local okB = pcall(ns.BeginEval, H.getEvalBank(econ))
+        if okB then didBegin = true end
+    end
+    local ok, r1, r2, r3 = pcall(fn, ...)
+    if didBegin and type(ns.EndEval) == "function" then
+        pcall(ns.EndEval)
+    end
+    if not ok then
+        error(r1, 0)
+    end
+    return r1, r2, r3
+end
+
+function H.ensureSpellOutputIndex()
+    local src = ns.RECIPES
+    local n = (type(src) == "table") and #src or 0
+    if M._spellOutIdx and M._spellOutSrc == src and M._spellOutLen == n then
+        return M._spellOutIdx
+    end
+    local idx = {}
+    if type(src) == "table" then
+        for i = 1, n do
+            local rec = src[i]
+            if type(rec) == "table" and not H.isSecret(rec) then
+                local sp = H.posInt(rec.spellID)
+                local oid = sp and H.posInt(rec.outputItemID) or nil
+                if sp and oid and not idx[sp] then
+                    idx[sp] = oid
+                end
+            end
+        end
+    end
+    M._spellOutSrc = src
+    M._spellOutLen = n
+    M._spellOutIdx = idx
+    return idx
 end
 
 function H.itemMeta(itemID)
@@ -585,12 +658,55 @@ end
 -- Price History & DEGIRO Performance Series Reconstruction
 ---------------------------------------------------------------------------------------------------
 local function collectItemPriceHistory(itemID, econKey, curUnit, curDay, tNow)
+    local ms = ns.MarketScan
+    local db = _G.MerchantMasterDB
+    local Store = ns.Analytics and ns.Analytics.Store
+    local P = ns.Pricing
+    local curHourAbs = floor(tNow / 3600)
+    local priceRev = (type(ns.GetPriceDataRevision) == "function" and H.safeNum(ns.GetPriceDataRevision(), 0))
+        or H.safeNum(ns.priceCacheEpoch, 0) or 0
+    local storeVer = Store and (Store.version or Store.accountingVersion) or 0
+    local hist7Fn = P and P.GetItemSnapshotHist7d or nil
+    local hist24Fn = P and P.GetItemSnapshotHist24 or nil
+    local heatFn = P and P.GetItemHeatStrip24h or nil
+    local ahDailyRef = (type(db) == "table") and db.ahDaily or nil
+    local ahHistRef = (type(db) == "table") and db.ahHistory or nil
+    local ahSnapRef = (type(db) == "table") and db.ahSnapshots or nil
+    local cacheKey = tostring(priceRev) .. "|" .. tostring(storeVer) .. "|" .. tostring(curHourAbs) .. "|" .. tostring(curDay)
+    local bucket = M._priceHistCache[econKey]
+    if type(bucket) ~= "table"
+        or bucket.key ~= cacheKey
+        or bucket.dbRef ~= db
+        or bucket.msRef ~= ms
+        or bucket.ahDailyRef ~= ahDailyRef
+        or bucket.ahHistRef ~= ahHistRef
+        or bucket.ahSnapRef ~= ahSnapRef
+        or bucket.hist7Fn ~= hist7Fn
+        or bucket.hist24Fn ~= hist24Fn
+        or bucket.heatFn ~= heatFn then
+        bucket = {
+            key = cacheKey,
+            dbRef = db,
+            msRef = ms,
+            ahDailyRef = ahDailyRef,
+            ahHistRef = ahHistRef,
+            ahSnapRef = ahSnapRef,
+            hist7Fn = hist7Fn,
+            hist24Fn = hist24Fn,
+            heatFn = heatFn,
+            items = {},
+        }
+        M._priceHistCache[econKey] = bucket
+    end
+    local hit = bucket.items[itemID]
+    if hit ~= nil then
+        return hit.byDay, hit.byHour, hit.earliestDay, hit.hasAnyHistory
+    end
+
     local byDay, dayTs = {}, {}
     local byHour, hourTs = {}, {}
     local earliestDay = nil
     local hasAnyHistory = false
-    local ms = ns.MarketScan
-    local db = _G.MerchantMasterDB
 
     local function noteDay(d, p, ts)
         local dayInt = H.safeNum(d)
@@ -682,7 +798,6 @@ local function collectItemPriceHistory(itemID, econKey, curUnit, curDay, tNow)
     end
 
     -- 4b. Chronological Snapshot 24h fallback before cyclical HeatStrip
-    local curHourAbs = floor(tNow / 3600)
     if ns.Pricing and type(ns.Pricing.GetItemSnapshotHist24) == "function" then
         local okS24, h24 = pcall(ns.Pricing.GetItemSnapshotHist24, itemID, econKey)
         if okS24 and type(h24) == "table" and type(h24.prices) == "table" then
@@ -711,6 +826,12 @@ local function collectItemPriceHistory(itemID, econKey, curUnit, curDay, tNow)
         end
     end
 
+    bucket.items[itemID] = {
+        byDay = byDay,
+        byHour = byHour,
+        earliestDay = earliestDay,
+        hasAnyHistory = hasAnyHistory,
+    }
     return byDay, byHour, earliestDay, hasAnyHistory
 end
 
@@ -803,46 +924,102 @@ end
 local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, isHourly, tNow)
     local count = max(1, (lastIdx - firstIdx + 1))
     local qtyAt = {}
-    local deltaAt = {}
+    local deltaAt = nil
     local trackedMap = {}
+    local idList = {}
     for _, r in ipairs(openRows or {}) do
         local id = H.posInt(r and r.itemID)
         if id then
             local q = max(0, H.safeNum(r.qty, 0) or 0)
+            if trackedMap[id] == nil then
+                idList[#idList + 1] = id
+            end
             trackedMap[id] = q
             qtyAt[id] = {}
-            deltaAt[id] = {}
         end
     end
 
     local Store = ns.Analytics and ns.Analytics.Store
-    if Store and type(Store.IterDays) == "function" and next(trackedMap) ~= nil then
-        local startTs = isHourly and (firstIdx * 3600) or (firstIdx * 86400)
-        local endTs = tNow
-        local fromDayStr = H.fmtDate("!%Y-%m-%d", startTs - 86400)
-        local toDayStr = (Store.DayKey and Store.DayKey(endTs + 86400)) or H.fmtDate("!%Y-%m-%d", endTs + 86400)
-        pcall(Store.IterDays, fromDayStr, toDayStr, function(_, rows)
-            for _, row in ipairs(rows or {}) do
-                if type(row) == "table" then
-                    local id = H.posInt(row.itemID)
-                    if id and trackedMap[id] ~= nil then
-                        local rowEcon = row.econ or (Store.DeriveEcon and row.char and Store.DeriveEcon(row.char))
-                        if not rowEcon or rowEcon == econKey then
-                            local rt = H.posNum(row.time)
-                            if rt then
-                                local bucket = isHourly and floor(rt / 3600) or floor(rt / 86400)
-                                local step = bucket - firstIdx + 1
-                                if step >= 1 and step <= count then
-                                    local rQty = H.posNum(row.qty) or 0
-                                    if rQty > 0 then
-                                        local signed = 0
-                                        if QTY_PLUS_TYPES[row.type] then
-                                            signed = rQty
-                                        elseif QTY_MINUS_TYPES[row.type] then
-                                            signed = -rQty
-                                        end
-                                        if signed ~= 0 then
-                                            deltaAt[id][step] = (deltaAt[id][step] or 0) + signed
+    local iterFn = (Store and type(Store.IterDays) == "function") and Store.IterDays or nil
+    local startTs = isHourly and (firstIdx * 3600) or (firstIdx * 86400)
+    local endTs = tNow
+    local fromDayStr = H.fmtDate("!%Y-%m-%d", startTs - 86400)
+    local toDayStr = (Store and Store.DayKey and Store.DayKey(endTs + 86400)) or H.fmtDate("!%Y-%m-%d", endTs + 86400)
+    local canCache = false
+    local econBucket, subKey = nil, nil
+    if iterFn and #idList > 0 then
+        if Store.version ~= nil or Store.accountingVersion ~= nil then
+            canCache = true
+            local daysCount, daysLenSum = 0, 0
+            local dbDays = (type(Store.db) == "table" and type(Store.db.days) == "table") and Store.db.days or nil
+            if dbDays then
+                for day, d in pairs(dbDays) do
+                    if type(day) == "string" and day >= fromDayStr and day <= toDayStr then
+                        daysCount = daysCount + 1
+                        if type(d) == "table" then
+                            if type(d.r) == "table" then
+                                daysLenSum = daysLenSum + #d.r
+                            elseif type(d.s) == "string" then
+                                daysLenSum = daysLenSum + #d.s
+                            end
+                        end
+                    end
+                end
+            end
+            local curHourAbs = floor(tNow / 3600)
+            local storeVer = tostring(Store.version or "nil") .. ":" .. tostring(Store.accountingVersion or "nil") .. ":" .. tostring(curHourAbs)
+            if #idList > 1 then tsort(idList) end
+            local idStrs = {}
+            for i = 1, #idList do idStrs[i] = tostring(idList[i]) end
+            subKey = (isHourly and "H:" or "D:") .. tostring(firstIdx) .. ":" .. tostring(lastIdx)
+                .. ":" .. tostring(daysCount) .. ":" .. tostring(daysLenSum) .. ":" .. tconcat(idStrs, ",")
+            econBucket = M._qtyHistCache[econKey]
+            if type(econBucket) ~= "table"
+                or econBucket.ver ~= storeVer
+                or econBucket.iterFn ~= iterFn
+                or econBucket.storeRef ~= Store then
+                econBucket = {
+                    ver = storeVer,
+                    iterFn = iterFn,
+                    storeRef = Store,
+                    entries = {},
+                    order = {},
+                }
+                M._qtyHistCache[econKey] = econBucket
+            end
+            deltaAt = econBucket.entries[subKey]
+        end
+    end
+
+    if deltaAt == nil then
+        deltaAt = {}
+        for i = 1, #idList do
+            deltaAt[idList[i]] = {}
+        end
+        if iterFn and #idList > 0 then
+            pcall(iterFn, fromDayStr, toDayStr, function(_, rows)
+                for _, row in ipairs(rows or {}) do
+                    if type(row) == "table" then
+                        local id = H.posInt(row.itemID)
+                        if id and trackedMap[id] ~= nil then
+                            local rowEcon = row.econ or (Store.DeriveEcon and row.char and Store.DeriveEcon(row.char))
+                            if not rowEcon or rowEcon == econKey then
+                                local rt = H.posNum(row.time)
+                                if rt then
+                                    local bucket = isHourly and floor(rt / 3600) or floor(rt / 86400)
+                                    local step = bucket - firstIdx + 1
+                                    if step >= 1 and step <= count then
+                                        local rQty = H.posNum(row.qty) or 0
+                                        if rQty > 0 then
+                                            local signed = 0
+                                            if QTY_PLUS_TYPES[row.type] then
+                                                signed = rQty
+                                            elseif QTY_MINUS_TYPES[row.type] then
+                                                signed = -rQty
+                                            end
+                                            if signed ~= 0 then
+                                                deltaAt[id][step] = (deltaAt[id][step] or 0) + signed
+                                            end
                                         end
                                     end
                                 end
@@ -850,8 +1027,16 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
                         end
                     end
                 end
+            end)
+            if canCache and econBucket and subKey then
+                econBucket.entries[subKey] = deltaAt
+                econBucket.order[#econBucket.order + 1] = subKey
+                if #econBucket.order > 6 then
+                    local oldest = table.remove(econBucket.order, 1)
+                    if oldest then econBucket.entries[oldest] = nil end
+                end
             end
-        end)
+        end
     end
 
     for id, curQty in pairs(trackedMap) do
@@ -859,7 +1044,7 @@ local function collectTrackedQtyHistory(openRows, econKey, firstIdx, lastIdx, is
         local dArr = deltaAt[id]
         qArr[count] = curQty
         for step = count, 2, -1 do
-            local d = dArr[step] or 0
+            local d = dArr and dArr[step] or 0
             qArr[step - 1] = max(0, qArr[step] - d)
         end
     end
@@ -1675,10 +1860,22 @@ local function readItemStatsCache(econKey)
     return cache
 end
 
+function M.InvalidatePriceHistory(econKey)
+    if type(econKey) == "string" and econKey ~= "" then
+        M._priceHistCache[econKey] = nil
+    else
+        for k in pairs(M._priceHistCache) do
+            M._priceHistCache[k] = nil
+        end
+    end
+end
+
 function M.Invalidate(econKey)
     if type(econKey) == "string" and econKey ~= "" then
         M._statsCache[econKey] = nil
         M._statsCacheVer[econKey] = nil
+        M._priceHistCache[econKey] = nil
+        M._qtyHistCache[econKey] = nil
     else
         for k in pairs(M._statsCache) do
             M._statsCache[k] = nil
@@ -1686,6 +1883,15 @@ function M.Invalidate(econKey)
         for k in pairs(M._statsCacheVer) do
             M._statsCacheVer[k] = nil
         end
+        for k in pairs(M._priceHistCache) do
+            M._priceHistCache[k] = nil
+        end
+        for k in pairs(M._qtyHistCache) do
+            M._qtyHistCache[k] = nil
+        end
+        M._spellOutIdx = nil
+        M._spellOutSrc = nil
+        M._spellOutLen = nil
     end
 end
 
@@ -1715,9 +1921,7 @@ function M.GetItemStatsCache(econKey, forceRefresh)
     return fresh
 end
 
-function M.BuildSnapshot(opts)
-    opts = type(opts) == "table" and opts or {}
-    local st, econ = M.GetStore(opts.econKey)
+local function buildSnapshotInner(st, econ, opts)
     local tNow = H.nowSec(opts.now)
     local applyAHCut
     if opts.applyAHCut ~= nil then
@@ -1768,6 +1972,7 @@ function M.BuildSnapshot(opts)
         local row = {
             itemID = id,
             name = name,
+            nameLower = strlower(tostring(name or "")),
             icon = icon,
             quality = quality,
             qty = metrics.qty,
@@ -1857,6 +2062,12 @@ function M.BuildSnapshot(opts)
     }
 end
 
+function M.BuildSnapshot(opts)
+    opts = type(opts) == "table" and opts or {}
+    local st, econ = M.GetStore(opts.econKey)
+    return H.withEval(econ, buildSnapshotInner, st, econ, opts)
+end
+
 function M.FilterAndSortRows(rows, opts)
     opts = type(opts) == "table" and opts or {}
     local status = opts.statusFilter or "open"
@@ -1866,17 +2077,19 @@ function M.FilterAndSortRows(rows, opts)
     local period = (opts.overviewPeriod == "all") and "all" or "24h"
 
     local out = {}
+    local lowByRow = {}
     for _, r in ipairs(rows or {}) do
         local statusOK = (status == "all")
             or (status == "open" and r.isOpen)
             or (status == "closed" and not r.isOpen)
         if statusOK and H.matchesSearch(r.name, search) then
             out[#out + 1] = r
+            lowByRow[r] = (type(r.nameLower) == "string") and r.nameLower or strlower(tostring(r.name or ""))
         end
     end
 
     local function valFor(r)
-        if col == "name" then return string.lower(tostring(r.name or "")) end
+        if col == "name" then return lowByRow[r] end
         if col == "qty" then return r.qty or 0 end
         if col == "priceQty" then return r.ahUnit or -1 end
         if col == "gak" then return r.gak end
@@ -1889,7 +2102,7 @@ function M.FilterAndSortRows(rows, opts)
     tsort(out, function(a, b)
         local va, vb = valFor(a), valFor(b)
         if va == nil and vb == nil then
-            local na, nb = string.lower(tostring(a.name or "")), string.lower(tostring(b.name or ""))
+            local na, nb = lowByRow[a], lowByRow[b]
             if na ~= nb then return na < nb end
             if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
             return tostring(a.key or "") < tostring(b.key or "")
@@ -1912,9 +2125,7 @@ function M.FilterAndSortRows(rows, opts)
     return out
 end
 
-function M.BuildRawCandidates(opts)
-    opts = type(opts) == "table" and opts or {}
-    local st, econ = M.GetStore(opts.econKey)
+local function buildRawCandidatesInner(st, econ, opts)
     local applyAHCut
     if opts.applyAHCut ~= nil then
         applyAHCut = (opts.applyAHCut ~= false)
@@ -1969,18 +2180,26 @@ function M.BuildRawCandidates(opts)
     end
 
     if scope == nil or scope == "all" or scope == "watchlist" then
+        local gotWatchlistEntries = false
         local wl = ns.Watchlist
         if wl and type(wl.GetEntries) == "function" then
             local okW, entries = pcall(wl.GetEntries)
             if okW and type(entries) == "table" then
+                gotWatchlistEntries = true
+                local bySpell = type(ns.RECIPES_BY_SPELL) == "table" and ns.RECIPES_BY_SPELL or nil
+                local spellOutIdx = nil
                 for _, v in ipairs(entries) do
                     if type(v) == "table" and not H.isSecret(v) then
                         local id = H.posInt(v.itemID or v.outputItemID)
-                        if not id and H.posInt(v.spellID) and type(ns.RECIPES) == "table" then
-                            for _, rec in ipairs(ns.RECIPES) do
-                                if rec and rec.spellID == H.posInt(v.spellID) then
+                        if not id then
+                            local sp = H.posInt(v.spellID)
+                            if sp then
+                                local rec = bySpell and bySpell[sp] or nil
+                                if type(rec) == "table" then
                                     id = H.posInt(rec.outputItemID)
-                                    break
+                                else
+                                    if not spellOutIdx then spellOutIdx = H.ensureSpellOutputIndex() end
+                                    id = spellOutIdx[sp]
                                 end
                             end
                         end
@@ -1993,21 +2212,23 @@ function M.BuildRawCandidates(opts)
             end
         end
 
-        local db = _G.MerchantMasterDB
-        if type(db) == "table" and type(db.watchlist) == "table" then
-            local wlTbl = (type(db.watchlist.items) == "table") and db.watchlist.items or db.watchlist
-            for k, v in pairs(wlTbl) do
-                if not H.isSecret(k) and not H.isSecret(v) and k ~= "version" and k ~= "items" then
-                    local id = H.posInt(k)
-                    if not id and type(v) == "table" then
-                        id = H.posInt(v.itemID or v.outputItemID)
-                    end
-                    if not id and type(k) == "string" then
-                        id = H.posInt(k:match("^item:(%d+)$"))
-                    end
-                    if id and v then
-                        idSet[id] = true
-                        inWatchlist[id] = true
+        if not gotWatchlistEntries then
+            local db = _G.MerchantMasterDB
+            if type(db) == "table" and type(db.watchlist) == "table" then
+                local wlTbl = (type(db.watchlist.items) == "table") and db.watchlist.items or db.watchlist
+                for k, v in pairs(wlTbl) do
+                    if not H.isSecret(k) and not H.isSecret(v) and k ~= "version" and k ~= "items" then
+                        local id = H.posInt(k)
+                        if not id and type(v) == "table" then
+                            id = H.posInt(v.itemID or v.outputItemID)
+                        end
+                        if not id and type(k) == "string" then
+                            id = H.posInt(k:match("^item:(%d+)$"))
+                        end
+                        if id and v then
+                            idSet[id] = true
+                            inWatchlist[id] = true
+                        end
                     end
                 end
             end
@@ -2035,6 +2256,7 @@ function M.BuildRawCandidates(opts)
             out[#out + 1] = {
                 itemID = id,
                 name = name,
+                nameLower = strlower(tostring(name or "")),
                 icon = icon,
                 quality = quality,
                 qty = qty or 0,
@@ -2056,12 +2278,18 @@ function M.BuildRawCandidates(opts)
         if (a.qty or 0) ~= (b.qty or 0) then
             return (a.qty or 0) > (b.qty or 0)
         end
-        local na, nb = string.lower(tostring(a.name or "")), string.lower(tostring(b.name or ""))
+        local na, nb = a.nameLower or "", b.nameLower or ""
         if na ~= nb then return na < nb end
         if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
         return tostring(a.key or "") < tostring(b.key or "")
     end)
     return out
+end
+
+function M.BuildRawCandidates(opts)
+    opts = type(opts) == "table" and opts or {}
+    local st, econ = M.GetStore(opts.econKey)
+    return H.withEval(econ, buildRawCandidatesInner, st, econ, opts)
 end
 
 function M.FilterCandidates(raw, opts)

@@ -1644,6 +1644,115 @@ do
 		check(patchedAfterRepairs == 1,
 			"LIST-003: Repeated AI.RepairItems evicts stale rows from idx.byName (PatchMetaTargeted patched=" .. tostring(patchedAfterRepairs) .. ")")
 	end
+
+	-- 16. Phase-2 P1 regressions (LIST-017, LIST-022, LIST-023)
+	do
+		-- LIST-023(a): Lazy AllItems column popover starts unbuilt (0 row frames), builds 17 themed check-pill rows on first open, and refreshes only ONCE
+		local pop = view.colSettingsPopover
+		check(pop ~= nil and pop._built == false and #(pop.rows or {}) == 0,
+			"LIST-023: AllItems colSettingsPopover starts unbuilt at boot (0 eager row frames)")
+		local opened = ns.AllItems.ToggleColumnSettings(true)
+		check(opened == true and pop:IsShown() and pop._built == true and #pop.rows == 17,
+			"LIST-023: ToggleColumnSettings(true) lazily builds all 17 AllItems column rows (got " .. tostring(pop and pop.rows and #pop.rows) .. ")")
+		local firstRow = pop.rows[1]
+		local secondRow = pop.rows[2]
+		check(firstRow and firstRow.checkBtn ~= nil and firstRow.checkBtn.bg ~= nil and firstRow.checkBtn.tick ~= nil,
+			"LIST-023: Lazy AllItems column popover uses themed check pills (bg + tick)")
+		check(secondRow and secondRow.colKey ~= nil, "LIST-023: Second popover row bound to toggleable column key")
+		local toggleKey = secondRow.colKey
+		secondRow.checkBtn:Click("LeftButton")
+		check(MerchantMasterDB.allItemsColumns and MerchantMasterDB.allItemsColumns.hidden[toggleKey] == true,
+			"LIST-023: Clicking themed check pill toggles column hidden state cleanly")
+		secondRow.checkBtn:Click("LeftButton")
+		check(MerchantMasterDB.allItemsColumns and MerchantMasterDB.allItemsColumns.hidden[toggleKey] == nil,
+			"LIST-023: Clicking themed check pill again restores column visibility")
+		ns.AllItems.ToggleColumnSettings(false)
+		check(not pop:IsShown(), "LIST-023: ToggleColumnSettings(false) hides AllItems column popover")
+		local lblSetCalls = 0
+		local origLblSetText = firstRow.lbl.SetText
+		firstRow.lbl.SetText = function(self, ...)
+			lblSetCalls = lblSetCalls + 1
+			return origLblSetText(self, ...)
+		end
+		ns.AllItems.ToggleColumnSettings(true)
+		firstRow.lbl.SetText = origLblSetText
+		check(lblSetCalls == 1,
+			"LIST-023: ToggleColumnSettings(true) runs refreshColumnPopover once instead of twice (calls=" .. tostring(lblSetCalls) .. ")")
+		ns.AllItems.ToggleColumnSettings(false)
+
+		-- LIST-023(b): view.profBtns / view.profOrder are pure-Lua proxies (zero hidden WoW Button/FontString frames) and profDropdownBtn filters directly
+		for idx, proxy in ipairs(view.profOrder or {}) do
+			check(proxy.GetObjectType == nil and not proxy:IsShown(),
+				"LIST-023: AllItems profOrder[" .. idx .. "] is a pure-Lua proxy with 0 WoW frame allocation")
+		end
+		local origOpenDD = Theme.OpenDropDown
+		local ddPicked
+		Theme.OpenDropDown = function(_, opts, _, onSelect)
+			check(type(opts) == "table" and #opts == 14, "LIST-023: profDropdownBtn lists all 14 profession options")
+			ddPicked = "herbalism"
+			onSelect(ddPicked)
+		end
+		view.profDropdownBtn:Click("LeftButton")
+		Theme.OpenDropDown = origOpenDD
+		check(MerchantMasterDB.allItemsProfFilter == "herbalism",
+			"LIST-023: Selecting Herbalism via profDropdownBtn sets db.allItemsProfFilter='herbalism'")
+		view.resetButton:Click("LeftButton")
+
+		-- LIST-022: Steady RepaintVisible & Refresh skip applyColumnConfig; column mutators and direct table swap trigger it
+		app.setTab("all_items")
+		app.refresh()
+		local origColsRef = tbl.columns
+		local colCountBefore = #tbl.columns
+		local origLayout = ns.AllItems.Layout
+		local layoutFromColApply = 0
+		ns.AllItems.Layout = function(...)
+			layoutFromColApply = layoutFromColApply + 1
+			return origLayout(...)
+		end
+		ns.AllItems.RepaintVisible()
+		ns.AllItems.Refresh(app.buildAllItemsContext())
+		check(layoutFromColApply == 0 and tbl.columns == origColsRef and #tbl.columns == colCountBefore,
+			"LIST-022: Steady AllItems RepaintVisible + Refresh skip redundant applyColumnConfig (layoutCalls=" .. tostring(layoutFromColApply) .. ")")
+		ns.AllItems.SetColumnVisible("marketValue", true)
+		check(layoutFromColApply >= 1, "LIST-022: SetColumnVisible bumps column counter and applies new column layout")
+		ns.AllItems.ResetColumns()
+		ns.AllItems.Layout = origLayout
+
+		-- Direct db.allItemsColumns table swap is detected on next Refresh
+		local savedAICols = MerchantMasterDB.allItemsColumns
+		MerchantMasterDB.allItemsColumns = { order = { "name", "unitAH", "listed" }, hidden = { categoryLabel = true } }
+		ns.AllItems.Refresh(app.buildAllItemsContext())
+		check(tbl.columns[2] and tbl.columns[2].key == "unitAH",
+			"LIST-022: Direct db.allItemsColumns swap is detected on Refresh via table ref check")
+		MerchantMasterDB.allItemsColumns = savedAICols
+		ns.AllItems.ResetColumns()
+
+		-- LIST-017(a): AllItems Invalidate('items') reconcile honors ns.app.isBusyDeferringRefresh() fallback
+		local origAfter17 = _G.C_Timer.After
+		local q17 = {}
+		local origBusy17 = app.isBusyDeferringRefresh
+		local origSched17 = app.scheduleRefresh
+		local origAIRefresh17 = ns.AllItems.Refresh
+		local sched17, direct17 = {}, 0
+		local ok17, err17 = pcall(function()
+			_G.C_Timer.After = function(_, fn) if type(fn) == "function" then q17[#q17 + 1] = fn end end
+			app.isBusyDeferringRefresh = function() return true end
+			app.scheduleRefresh = function(reason) sched17[#sched17 + 1] = reason end
+			ns.AllItems.Refresh = function(...)
+				direct17 = direct17 + 1
+				return origAIRefresh17(...)
+			end
+			ns.AllItems.Invalidate("items", { [7912] = true })
+			while #q17 > 0 do table.remove(q17, 1)() end
+			check(direct17 == 0 and #sched17 == 1 and sched17[1] == "provider_reconcile",
+				string.format("LIST-017(a): AllItems items reconcile defers via ns.app.isBusyDeferringRefresh fallback (direct=%d sched=%d)", direct17, #sched17))
+		end)
+		_G.C_Timer.After = origAfter17
+		app.isBusyDeferringRefresh = origBusy17
+		app.scheduleRefresh = origSched17
+		ns.AllItems.Refresh = origAIRefresh17
+		if not ok17 then error(err17, 0) end
+	end
 end
 
 print(string.format("OK: test_all_items (%d assertions)", host.assertions()))

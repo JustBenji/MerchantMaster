@@ -712,5 +712,78 @@ do
     p5._mmSuppressResizeLayout = false
     check(db5.width == 1540 and db5.height == 820,
         'UI-004: OnSizeChanged does not clobber db.width/db.height when panel._mmSuppressResizeLayout is true')
+
+    -- UI-025: LayoutTable skips scrollBox:FullUpdate on cache hits, tracks cardMode, and refreshes baseWidths on column swaps
+    local fullUpdates, forEachCalls, cardLayoutCalls = 0, 0, 0
+    local cellA, cellB = F.widget(), F.widget()
+    local row25 = { cells = { cellA, cellB } }
+    local tbl25 = {
+        columns = { { key = 'name', width = 100 }, { key = 'val', width = 60 } },
+        colX = {},
+        headerBar = F.widget(),
+        headerBtns = { F.widget(), F.widget() },
+        layoutCardRow = function() cardLayoutCalls = cardLayoutCalls + 1 end,
+    }
+    tbl25.scrollBox = {
+        FullUpdate = function() fullUpdates = fullUpdates + 1 end,
+        ForEachFrame = function(_, fn) forEachCalls = forEachCalls + 1; fn(row25) end,
+    }
+    ns.Window.LayoutTable(tbl25, 260, 1)
+    check(fullUpdates == 1 and forEachCalls == 1 and tbl25.columns[1].width == 186,
+        'UI-025: initial LayoutTable miss invokes FullUpdate once and lays out columns')
+    -- Exact cache hit skips scrollBox:FullUpdate while still running ForEachFrame
+    ns.Window.LayoutTable(tbl25, 260, 1)
+    check(fullUpdates == 1 and forEachCalls == 2,
+        'UI-025: exact LayoutTable cache hit skips scrollBox:FullUpdate (got ' .. tostring(fullUpdates) .. ')')
+    -- Flipping tbl.cardMode at the exact same width invalidates cache and runs card layout
+    tbl25.cardMode = true
+    ns.Window.LayoutTable(tbl25, 260, 1)
+    check(fullUpdates == 2 and cardLayoutCalls == 1,
+        'UI-025: toggling tbl.cardMode at same width invalidates cache and runs layoutCardRow')
+    tbl25.cardMode = false
+    ns.Window.LayoutTable(tbl25, 260, 1)
+    check(fullUpdates == 3 and cellA.width == 186,
+        'UI-025: toggling tbl.cardMode back to false invalidates cache and restores cell layout')
+    -- Swapping tbl.columns without clearing tbl.baseWidths rebuilds baseWidths on firstCol change
+    tbl25.columns = { { key = 'item', width = 120 }, { key = 'price', width = 80 } }
+    ns.Window.LayoutTable(tbl25, 260, 1)
+    check(tbl25.baseWidths[1] == 120 and tbl25.baseWidths[2] == 80 and tbl25.columns[2].width == 80,
+        'UI-025: swapping tbl.columns without clearing baseWidths rebuilds baseWidths from new columns')
+    -- Changing #columns also rebuilds baseWidths cleanly
+    tbl25.columns = { tbl25.columns[1], { key = 'mid', width = 40 }, { key = 'tail', width = 50 } }
+    tbl25.columns[1].width = 120
+    ns.Window.LayoutTable(tbl25, 300, 1)
+    check(#tbl25.baseWidths == 3 and tbl25.baseWidths[2] == 40 and tbl25.baseWidths[3] == 50,
+        'UI-025: changing column count rebuilds baseWidths to match new #columns')
+
+    -- UI-024: CreateOpacityControl passes noRegister = true to inner NineApple surfaces
+    local origThemeOp = ns.Theme
+    local origCFOp = _G.CreateFrame
+    local nineOptsSeen = {}
+    _G.CreateFrame = function(ft, nm, par)
+        local w = F.widget(par)
+        w.frameType = ft
+        function w:CreateTexture() local t = F.widget(self); function t:SetTexture() end; function t:SetVertexColor() end; function t:SetColorTexture() end; return t end
+        function w:CreateFontString() local fs = F.widget(self); function fs:SetText() end; function fs:SetTextColor() end; return fs end
+        function w:SetThumbTexture() end; function w:SetValue() end; function w:GetValue() return 100 end
+        function w:SetMinMaxValues() end; function w:SetValueStep() end; function w:SetObeyStepOnDrag() end; function w:SetOrientation() end
+        return w
+    end
+    ns.Theme = {
+        NineApple = function(_, _, _, _, opts)
+            nineOptsSeen[#nineOptsSeen + 1] = opts
+            return { SetFill = function() end, SetStroke = function() end }
+        end,
+        RegisterWidget = function() end,
+    }
+    local opP = _G.CreateFrame('Frame', nil, UIParent)
+    ns.Window.CreateOpacityControl(opP, _G.CreateFrame('Button', nil, opP))
+    check(#nineOptsSeen == 4, 'UI-024: CreateOpacityControl creates 4 inner NineApple surfaces (popover + 3 presets)')
+    for i = 1, #nineOptsSeen do
+        check(type(nineOptsSeen[i]) == 'table' and nineOptsSeen[i].noRegister == true,
+            'UI-024: CreateOpacityControl passes noRegister=true to inner NineApple #' .. i)
+    end
+    ns.Theme = origThemeOp
+    _G.CreateFrame = origCFOp
 end
 print('WP5 window: '..F.count..' assertions, 0 failures')

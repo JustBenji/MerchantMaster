@@ -722,18 +722,21 @@ local function installClearHook(tooltip)
     if okClear or okHide then clearHooked[tooltip] = true end
 end
 
-local prepared, pending, waiters, preparedOrder = {}, {}, {}, {}
-local generation, entryCount, breakdownCtx = nil, 0, nil
-local formatJobs, formatQueued, formatDrainToken = {}, false, 0
-local sigParts = {}
+local PREPARED_MAX = 512
+local SIG_NIL = {}
+local prepared, pending, waiters = {}, {}, {}
+local preparedRing, preparedRingPos = {}, 0
+local generation, generationSeq, entryCount, breakdownCtx = nil, 0, 0, nil
+local formatJobs, formatHead, formatTail, formatQueued, formatDrainToken = {}, 1, 0, false, 0
+local sigParts, sigPrev = {}, {}
 
 local function sigPref(options, key)
     local raw = options and options[key]
-    if raw ~= nil and not secret(raw) then return tostring(raw) end
-    return tostring(DEFAULTS[key])
+    if raw ~= nil and not secret(raw) then return raw end
+    return DEFAULTS[key]
 end
 
-local function signature()
+local function updateGenerationState()
     local store = ns.Store or {}
     local inv = ns.Inventory or {}
     local rawDB = _G.MerchantMasterDB
@@ -742,20 +745,36 @@ local function signature()
         TooltipPrefs.EnsureNewInstallDefaults(options)
     end
     local app = host.app
-    local econ = app and app.char and app.char.economy
+    local econ
+    if app and app.charKey ~= nil and type(store.CurrentCharAndEcon) == "function" then
+        local _, resolved = store.CurrentCharAndEcon()
+        if not secret(resolved) and type(resolved) == "string" and resolved ~= "" then econ = resolved end
+    end
+    if not econ and type(host.ResolveEconKey) == "function" then
+        local okE, resolved = pcall(host.ResolveEconKey)
+        if okE and not secret(resolved) and type(resolved) == "string" and resolved ~= "" then econ = resolved end
+    end
+    if not econ and app and app.char and not secretTable(app.char) and not secret(app.char.economy) then
+        econ = app.char.economy
+    end
     if not econ and app and app.charKey and store.DeriveEcon then econ = store.DeriveEcon(app.charKey) end
-    if not econ and store.CurrentCharAndEcon then local _; _, econ = store.CurrentCharAndEcon() end
-    sigParts[1] = tostring(ns.Model)
-    sigParts[2] = tostring(ns.Model and ns.Model.generation)
-    sigParts[3] = tostring((host.GetPriceDataRevision and host.GetPriceDataRevision()) or host.priceCacheEpoch or 0)
-    sigParts[4] = tostring((host.Theme and host.Theme.GetCurrencyRevision and host.Theme.GetCurrencyRevision()) or 0)
-    sigParts[5] = tostring(host.GetBackgroundPriceMode and host.GetBackgroundPriceMode() or "")
-    sigParts[6] = tostring(inv)
-    sigParts[7] = tostring(store.accountingVersion or store.version or 0)
-    sigParts[8] = tostring(inv.version or 0)
-    sigParts[9] = tostring(econ)
-    sigParts[10] = tostring(options and options.economy)
-    sigParts[11] = tostring(TooltipPrefs._rev or 0)
+    if not econ and type(store.CurrentCharAndEcon) == "function" then
+        local _, resolved = store.CurrentCharAndEcon()
+        if not secret(resolved) and type(resolved) == "string" and resolved ~= "" then econ = resolved end
+    end
+    local rawOptEcon = options and options.economy
+    if secret(rawOptEcon) then rawOptEcon = nil end
+    sigParts[1] = ns.Model or SIG_NIL
+    sigParts[2] = (ns.Model and ns.Model.generation) or SIG_NIL
+    sigParts[3] = (host.GetPriceDataRevision and host.GetPriceDataRevision()) or host.priceCacheEpoch or 0
+    sigParts[4] = (host.Theme and host.Theme.GetCurrencyRevision and host.Theme.GetCurrencyRevision()) or 0
+    sigParts[5] = (host.GetBackgroundPriceMode and host.GetBackgroundPriceMode()) or ""
+    sigParts[6] = inv
+    sigParts[7] = store.accountingVersion or store.version or 0
+    sigParts[8] = inv.version or 0
+    sigParts[9] = econ or SIG_NIL
+    sigParts[10] = rawOptEcon or SIG_NIL
+    sigParts[11] = TooltipPrefs._rev or 0
     sigParts[12] = sigPref(options, "ttEnabled")
     sigParts[13] = sigPref(options, "ttPriceFormat")
     sigParts[14] = sigPref(options, "ttModifier")
@@ -772,14 +791,33 @@ local function signature()
     sigParts[25] = sigPref(options, "ttInvByChar")
     sigParts[26] = sigPref(options, "ttInvHideZero")
     sigParts[27] = sigPref(options, "ttInvCompact")
-    sigParts[28] = tostring((type(store.DayKey) == "function" and store.DayKey()) or math.floor((number(_G.time and _G.time()) or 0) / 86400))
+    sigParts[28] = (type(store.DayKey) == "function" and store.DayKey()) or math.floor((number(_G.time and _G.time()) or 0) / 86400)
     sigParts[29] = sigPref(options, "ttAccBreakEven")
-    sigParts[30] = tostring((host.StockPortfolioModel and host.StockPortfolioModel._mutationRev) or 0)
-    sigParts[31] = tostring(host.recipeStateEpoch or 0)
-    sigParts[32] = tostring((options and options.applyAHCut ~= false) and 1 or 0)
+    sigParts[30] = (host.StockPortfolioModel and host.StockPortfolioModel._mutationRev) or 0
+    sigParts[31] = host.recipeStateEpoch or 0
+    sigParts[32] = (options and options.applyAHCut ~= false) and 1 or 0
     sigParts[33] = sigPref(options, "tooltipCraftCost")
-    sigParts[34] = tostring((host.GetDynamicAHCut and number(host.GetDynamicAHCut())) or 0.05)
-    return table.concat(sigParts, "|", 1, 34)
+    sigParts[34] = (host.GetDynamicAHCut and number(host.GetDynamicAHCut())) or 0.05
+
+    local changedSig = (generation == nil)
+    if not changedSig then
+        for i = 1, 34 do
+            local a, b = sigParts[i], sigPrev[i]
+            if a ~= b and not (a ~= a and b ~= b) then
+                changedSig = true
+                break
+            end
+        end
+    end
+    if changedSig then
+        Tooltips.Invalidate()
+        generationSeq = generationSeq + 1
+        generation = generationSeq
+        for i = 1, 34 do
+            sigPrev[i] = sigParts[i]
+        end
+    end
+    return generation
 end
 
 function Tooltips.Invalidate()
@@ -788,8 +826,10 @@ function Tooltips.Invalidate()
     prepared = {}
     pending = {}
     waiters = {}
-    preparedOrder = {}
+    preparedRing = {}
+    preparedRingPos = 0
     formatJobs = {}
+    formatHead, formatTail = 1, 0
     formatQueued = false
     formatDrainToken = formatDrainToken + 1
     entryCount = 0
@@ -817,12 +857,7 @@ end
 TooltipPrefs.InvalidateAll = Tooltips.InvalidateAll
 
 local function currentGeneration()
-    local sig = signature()
-    if sig ~= generation then
-        Tooltips.Invalidate()
-        generation = sig
-    end
-    return sig
+    return updateGenerationState()
 end
 
 local function presentation(id, qty, shift)
@@ -1016,11 +1051,18 @@ local function prepare(id, qty, shift)
     end
 
     if TooltipPrefs.Get("anTooltipInventory") ~= false and ns.Inventory and ns.Inventory.GetItemBreakdown then
+        local liveNow = number(_G.time and _G.time()) or (os and os.time and number(os.time())) or 0
+        if breakdownCtx and breakdownCtx.nextTransitExpiry and liveNow > 0 and liveNow >= breakdownCtx.nextTransitExpiry then
+            breakdownCtx = nil
+        end
         if not breakdownCtx and ns.Inventory.PrepareBreakdownContext then
-            local okCtx, ctx = pcall(ns.Inventory.PrepareBreakdownContext)
+            local okCtx, ctx = pcall(ns.Inventory.PrepareBreakdownContext, nil, liveNow > 0 and liveNow or nil)
             if okCtx and type(ctx) == "table" then breakdownCtx = ctx end
         end
-        local ok, breakdown = pcall(ns.Inventory.GetItemBreakdown, id, nil, breakdownCtx)
+        if breakdownCtx and liveNow > 0 then
+            breakdownCtx.ts = liveNow
+        end
+        local ok, breakdown = pcall(ns.Inventory.GetItemBreakdown, id, nil, breakdownCtx, liveNow > 0 and liveNow or nil)
         local byChar = field(breakdown, "byChar")
         if ok and type(byChar) == "table" and not secretTable(byChar) then
             local total = number(field(breakdown, "total")) or 0
@@ -1029,7 +1071,7 @@ local function prepare(id, qty, shift)
             local invCompact = TooltipPrefs.Get("ttInvCompact") ~= false
             local charLines = {}
             local hasCharDetails = false
-            local now = number(_G.time and _G.time()) or 0
+            local now = liveNow
             for _, entry in ipairs(byChar) do
                 if type(entry) == "table" and not secret(entry) and not secretTable(entry) then
                     local shortName, fullName = field(entry, "shortName"), field(entry, "char")
@@ -1130,26 +1172,32 @@ local function ownerOf(tooltip)
 end
 
 local function enqueueFormatting(job)
-    formatJobs[#formatJobs + 1] = job
+    formatTail = formatTail + 1
+    formatJobs[formatTail] = job
     if formatQueued then return end
     formatQueued = true
     local token = formatDrainToken
     local function drain()
         if token ~= formatDrainToken then return end
-        local jobs = {}
-        for i = 1, math.min(4, #formatJobs) do
-            jobs[i] = table.remove(formatJobs, 1)
+        local ran = 0
+        while ran < 4 and formatHead <= formatTail do
+            local run = formatJobs[formatHead]
+            formatJobs[formatHead] = nil
+            formatHead = formatHead + 1
+            ran = ran + 1
+            if run then
+                pcall(run)
+                if token ~= formatDrainToken then return end
+            end
         end
-        for _, run in ipairs(jobs) do
-            pcall(run)
-            if token ~= formatDrainToken then return end
-        end
-        if #formatJobs > 0 and _G.C_Timer and _G.C_Timer.After then
-            _G.C_Timer.After(0.01, drain)
-        elseif #formatJobs > 0 then
-            drain()
-        else
+        if formatHead > formatTail then
+            formatJobs = {}
+            formatHead, formatTail = 1, 0
             formatQueued = false
+        elseif _G.C_Timer and _G.C_Timer.After then
+            _G.C_Timer.After(0.01, drain)
+        else
+            drain()
         end
     end
     if _G.C_Timer and _G.C_Timer.After then
@@ -1189,13 +1237,17 @@ local function queue(id, qty, shift, gen)
                 waiters[key] = nil
                 return
             end
-            if entryCount >= 512 then
-                prepared[table.remove(preparedOrder, 1)] = nil
-                entryCount = entryCount - 1
+            if prepared[key] == nil then
+                preparedRingPos = (preparedRingPos % PREPARED_MAX) + 1
+                local evicted = preparedRing[preparedRingPos]
+                if evicted ~= nil and prepared[evicted] ~= nil then
+                    prepared[evicted] = nil
+                    entryCount = entryCount - 1
+                end
+                preparedRing[preparedRingPos] = key
+                entryCount = entryCount + 1
             end
             prepared[key] = lines or {}
-            preparedOrder[#preparedOrder + 1] = key
-            entryCount = entryCount + 1
             pending[key] = nil
             local waiting = waiters[key]
             waiters[key] = nil

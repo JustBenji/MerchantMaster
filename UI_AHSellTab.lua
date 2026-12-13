@@ -745,6 +745,292 @@ end
 
 function AHSellTab.MarkBagsDirty()
 	bagCacheDirty = true
+	AHSellTab._bagRev = (AHSellTab._bagRev or 0) + 1
+	if AHSellTab._c and AHSellTab._c.clearLiveCaches then
+		AHSellTab._c.clearLiveCaches()
+	end
+end
+
+function AHSellTab.InvalidateHistoryCache()
+	historyCacheKey = nil
+	historyCacheRows = SELL_STATIC.emptyTbl
+	historyCacheT7 = nil
+	historyCacheT24 = nil
+end
+
+AHSellTab._c = {}
+do
+	local C = AHSellTab._c
+	function C.getSkinKey()
+		return (ns.Theme and type(ns.Theme.GetSkin) == "function" and ns.Theme.GetSkin()) or "default"
+	end
+	function C.setShown(w, show)
+		local ch = ns.AHChrome
+		if ch and ch.SetShownCached then
+			return ch.SetShownCached(w, show)
+		end
+		if not w then return end
+		local want = (show == true)
+		if w.IsShown then
+			local cur = w:IsShown() and true or false
+			if cur == want then return end
+		end
+		if want then
+			if w.Show then w:Show() end
+		elseif w.Hide then
+			w:Hide()
+		end
+	end
+	function C.setText(fs, txt)
+		local ch = ns.AHChrome
+		if ch and ch.SetFontTextCached then
+			return ch.SetFontTextCached(fs, txt)
+		end
+		if not fs or fs._mmCachedText == txt then return end
+		fs._mmCachedText = txt
+		fs:SetText(txt)
+	end
+	function C.setBtnText(btn, txt)
+		local ch = ns.AHChrome
+		if ch and ch.SetButtonTextCached then
+			return ch.SetButtonTextCached(btn, txt)
+		end
+		if not btn or btn._mmCachedText == txt then return end
+		btn._mmCachedText = txt
+		btn:SetText(txt)
+	end
+	function C.setBtnEnabled(btn, en)
+		local ch = ns.AHChrome
+		if ch and ch.SetButtonEnabledCached then
+			return ch.SetButtonEnabledCached(btn, en)
+		end
+		if not btn then return end
+		local b = (en == true)
+		if btn._mmCachedEnabled == b then return end
+		btn._mmCachedEnabled = b
+		btn:SetEnabled(b)
+	end
+	function C.paintBtn(btn, sig, fill, stroke, textCol, opt4, opt5)
+		local ch = ns.AHChrome
+		if ch and ch.PaintButtonCached then
+			return ch.PaintButtonCached(btn, sig, fill, stroke, textCol, opt4, opt5)
+		end
+		if not btn or btn._mmLastPaintSig == sig then return end
+		btn._mmLastPaintSig = sig
+		if type(btn.PaintStyle) == "function" then
+			btn:PaintStyle(fill, stroke, textCol, opt4, opt5)
+		end
+	end
+	function C.syncBtn(btn, en, sig, fill, stroke, textCol, opt4, opt5)
+		local ch = ns.AHChrome
+		if ch and ch.SyncButtonStateAndPaint then
+			return ch.SyncButtonStateAndPaint(btn, en, sig, fill, stroke, textCol, opt4, opt5)
+		end
+		C.setBtnEnabled(btn, en)
+		C.paintBtn(btn, sig, fill, stroke, textCol, opt4, opt5)
+	end
+	function C.getBagRev()
+		local appRev = (app and (app.bagMutationRev or app._bagResyncSeq)) or 0
+		return (AHSellTab._bagRev or 0), appRev
+	end
+	function C.clearLiveCaches()
+		AHSellTab._limitCache = nil
+		AHSellTab._depositCache = nil
+		AHSellTab._btnGateCache = nil
+	end
+	function C.seedLimit(of, cur, inAH, lim)
+		if not (of and cur and cur.itemID) then return end
+		local rev, appRev = C.getBagRev()
+		local lc = AHSellTab._limitCache
+		if not lc then
+			lc = {}
+			AHSellTab._limitCache = lc
+		end
+		lc.fn = of.GetSellPostLimit
+		lc.itemID = cur.itemID
+		lc.itemLink = cur.itemLink or ""
+		lc.channel = cur.channel or "ah"
+		lc.remaining = tonumber(cur.remaining) or 0
+		lc.status = cur.status or ""
+		lc.lagCap = tonumber(cur._bagLagCap) or 0
+		lc.inBags = tonumber(cur.inBags) or 0
+		lc.rev = rev
+		lc.appRev = appRev
+		lc.inAH = (inAH == true)
+		lc.val = tonumber(lim) or 0
+	end
+	function C.getLimit(of, cur, inAH)
+		if not (of and type(of.GetSellPostLimit) == "function" and cur and cur.itemID) then return 0 end
+		local rev, appRev = C.getBagRev()
+		local lc = AHSellTab._limitCache
+		local iLink = cur.itemLink or ""
+		local ch = cur.channel or "ah"
+		local rem = tonumber(cur.remaining) or 0
+		local st = cur.status or ""
+		local lag = tonumber(cur._bagLagCap) or 0
+		local ib = tonumber(cur.inBags) or 0
+		local ahB = (inAH == true)
+		if lc and lc.fn == of.GetSellPostLimit
+			and lc.itemID == cur.itemID and lc.itemLink == iLink
+			and lc.channel == ch and lc.remaining == rem and lc.status == st
+			and lc.lagCap == lag and lc.inBags == ib
+			and lc.rev == rev and lc.appRev == appRev and lc.inAH == ahB then
+			return lc.val
+		end
+		local rawLim = of.GetSellPostLimit(cur)
+		local lim = tonumber(rawLim) or 0
+		C.seedLimit(of, cur, ahB, lim)
+		return lim
+	end
+	function C.seedDeposit(of, cur, dur, q, inAH, dep)
+		if not (of and cur and cur.itemID) then return end
+		local rev, appRev = C.getBagRev()
+		local dc = AHSellTab._depositCache
+		if not dc then
+			dc = {}
+			AHSellTab._depositCache = dc
+		end
+		dc.fn = of.ComputeSellDeposit
+		dc.itemID = cur.itemID
+		dc.itemLink = cur.itemLink or ""
+		dc.dur = tonumber(dur) or 2
+		dc.q = tonumber(q) or 0
+		dc.vendorSell = tonumber(cur.vendorSell) or 0
+		dc.rev = rev
+		dc.appRev = appRev
+		dc.inAH = (inAH == true)
+		dc.val = tonumber(dep) or 0
+	end
+	function C.getDeposit(of, cur, dur, q, inAH)
+		local qty = tonumber(q) or 0
+		if not (of and type(of.ComputeSellDeposit) == "function" and cur and cur.itemID and qty > 0) then return 0 end
+		local rev, appRev = C.getBagRev()
+		local dc = AHSellTab._depositCache
+		local iLink = cur.itemLink or ""
+		local d = tonumber(dur) or 2
+		local vs = tonumber(cur.vendorSell) or 0
+		local ahB = (inAH == true)
+		if dc and dc.fn == of.ComputeSellDeposit
+			and dc.itemID == cur.itemID and dc.itemLink == iLink
+			and dc.dur == d and dc.q == qty and dc.vendorSell == vs
+			and dc.rev == rev and dc.appRev == appRev and dc.inAH == ahB then
+			return dc.val
+		end
+		local rawDep = of.ComputeSellDeposit(cur, d, qty)
+		local dep = tonumber(rawDep) or 0
+		C.seedDeposit(of, cur, d, qty, ahB, dep)
+		return dep
+	end
+	function C.seedBtnGate(of, activeIdx, cur, dur, q, inAH, okState, reason)
+		if not (of and cur and cur.itemID) then return end
+		if reason == "throttled" or reason == "post_in_flight" then return end
+		local bagOk = (okState == true)
+			or (reason == "invalid_price")
+			or (reason == "bid_ge_buyout")
+			or (reason == "insufficient_money")
+		local rev, appRev = C.getBagRev()
+		local bc = AHSellTab._btnGateCache
+		if not bc then
+			bc = {}
+			AHSellTab._btnGateCache = bc
+		end
+		bc.fn = of.GetSellPostButtonState
+		bc.idx = activeIdx
+		bc.itemID = cur.itemID
+		bc.itemLink = cur.itemLink or ""
+		bc.channel = cur.channel or "ah"
+		bc.remaining = tonumber(cur.remaining) or 0
+		bc.status = cur.status or ""
+		bc.lagCap = tonumber(cur._bagLagCap) or 0
+		bc.inBags = tonumber(cur.inBags) or 0
+		bc.dur = tonumber(dur) or 2
+		bc.q = tonumber(q) or 0
+		bc.rev = rev
+		bc.appRev = appRev
+		bc.inAH = (inAH == true)
+		bc.bagOk = bagOk
+		bc.bagReason = bagOk and nil or reason
+	end
+	function C.evalLivePostBtnState(of, sl, cur, qty, buyout, bid, dur, isComm, inAH)
+		if not (of and type(of.GetSellPostButtonState) == "function") then
+			return false, nil, nil
+		end
+		if _G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient() == true then
+			return false, "legacy_ah", nil
+		end
+		if not inAH then
+			return false, "ah_closed", nil
+		end
+		if sl.pendingPost ~= nil then
+			return false, "post_in_flight", nil
+		end
+		local ah = _G.C_AuctionHouse
+		local throttledDown = (type(ah) == "table" and type(ah.IsThrottledMessageSystemReady) == "function"
+			and ah.IsThrottledMessageSystemReady() == false)
+		if not throttledDown and cur and cur.itemID then
+			local rev, appRev = C.getBagRev()
+			local bc = AHSellTab._btnGateCache
+			local iLink = cur.itemLink or ""
+			local ch = cur.channel or "ah"
+			local rem = tonumber(cur.remaining) or 0
+			local st = cur.status or ""
+			local lag = tonumber(cur._bagLagCap) or 0
+			local ib = tonumber(cur.inBags) or 0
+			local d = tonumber(dur) or 2
+			local q = tonumber(qty) or 0
+			if bc and bc.fn == of.GetSellPostButtonState
+				and bc.idx == sl.activeIndex
+				and bc.itemID == cur.itemID and bc.itemLink == iLink
+				and bc.channel == ch and bc.remaining == rem and bc.status == st
+				and bc.lagCap == lag and bc.inBags == ib
+				and bc.dur == d and bc.q == q
+				and bc.rev == rev and bc.appRev == appRev and bc.inAH == true then
+				if not bc.bagOk then
+					return false, bc.bagReason, nil
+				end
+				if ch == "vendor" then return false, "vendor_channel", nil end
+				if rem <= 0 or st == "done" or st == "skipped" then return false, "already_done", nil end
+				if q <= 0 then return false, "invalid_qty", nil end
+				local priceValid = false
+				if buyout > 0 then
+					if isComm or bid < buyout then
+						priceValid = true
+					else
+						return false, "bid_ge_buyout", nil
+					end
+				elseif (not isComm) and buyout == 0 and bid > 0 then
+					priceValid = true
+				end
+				if not priceValid then
+					return false, "invalid_price", nil
+				end
+				local dep = C.getDeposit(of, cur, d, q, true)
+				if type(_G.GetMoney) == "function" then
+					local okM, rawM = pcall(_G.GetMoney)
+					if okM and not (type(_G.issecretvalue) == "function" and _G.issecretvalue(rawM)) then
+						local pm = tonumber(rawM)
+						if pm ~= nil and dep and pm < dep then
+							return false, "insufficient_money", dep
+						end
+					end
+				end
+				return true, nil, dep
+			end
+		end
+		local okState, blockReason, depCost = of.GetSellPostButtonState(sl.activeIndex, {
+			qty = qty,
+			unitPrice = buyout,
+			bidPrice = bid,
+			duration = dur,
+		})
+		if depCost ~= nil then
+			C.seedDeposit(of, cur, dur, qty, inAH, depCost)
+		end
+		if not throttledDown then
+			C.seedBtnGate(of, sl.activeIndex, cur, dur, qty, inAH, okState, blockReason)
+		end
+		return okState, blockReason, depCost
+	end
 end
 
 local function nowAutoScanMono()
@@ -1010,11 +1296,15 @@ local function getHistoryRowsData(target)
 end
 
 local function paintNormalVendorRow(row, isLight)
-	if row.plate then
-		row.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
-		row.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
+	local pKey = isLight and "N:L" or "N:D"
+	if row._vendPlateKey ~= pKey then
+		row._vendPlateKey = pKey
+		if row.plate then
+			row.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+			row.plate:SetStroke(isLight and 0.00 or 0.541, isLight and 0.00 or 0.451, isLight and 0.00 or 0.251, isLight and 0.18 or 0.74)
+		end
+		paintObsidianWell(row, isLight, nil, 0.54)
 	end
-	paintObsidianWell(row, isLight, nil, 0.54)
 end
 
 local function updateVendorValueReadout(of, cur, effUnit, isLight)
@@ -1022,11 +1312,12 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	local lbl = AHSellTab.sellVendorLbl
 	local valFs = AHSellTab.sellVendorValFs
 	if not (row and lbl and valFs) then return end
+	local C = AHSellTab._c
 	if not cur then
 		row._isBelowVendor = false
 		paintNormalVendorRow(row, isLight)
-		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
-		valFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+		C.setText(lbl, palHex("hexMuted", "98989d") .. "Vendor Value|r")
+		C.setText(valFs, palHex("hexMuted", "98989d") .. "-|r")
 		return
 	end
 	local vUnit = tonumber(cur.vendorSell) or 0
@@ -1037,8 +1328,8 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	if vUnit <= 0 then
 		row._isBelowVendor = false
 		paintNormalVendorRow(row, isLight)
-		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
-		valFs:SetText(palHex("hexMuted", "98989d") .. "No vendor|r")
+		C.setText(lbl, palHex("hexMuted", "98989d") .. "Vendor Value|r")
+		C.setText(valFs, palHex("hexMuted", "98989d") .. "No vendor|r")
 		return
 	end
 	local eff = tonumber(effUnit) or 0
@@ -1046,26 +1337,31 @@ local function updateVendorValueReadout(of, cur, effUnit, isLight)
 	local isBelowVendor = (eff > 0 and netUnit < vUnit)
 	row._isBelowVendor = isBelowVendor
 	if isBelowVendor then
-		clearObsidianWell(row)
-		if row.plate then
-			if isLight then
-				row.plate:SetFill(0.98, 0.90, 0.86, 1.0)
-				row.plate:SetStroke(0.86, 0.26, 0.18, 0.88)
-			else
-				row.plate:SetFill(0.30, 0.09, 0.06, 0.94)
-				row.plate:SetStroke(0.96, 0.42, 0.24, 0.92)
+		local dKey = isLight and "D:L" or "D:D"
+		if row._vendPlateKey ~= dKey then
+			row._vendPlateKey = dKey
+			clearObsidianWell(row)
+			if row.plate then
+				if isLight then
+					row.plate:SetFill(0.98, 0.90, 0.86, 1.0)
+					row.plate:SetStroke(0.86, 0.26, 0.18, 0.88)
+				else
+					row.plate:SetFill(0.30, 0.09, 0.06, 0.94)
+					row.plate:SetStroke(0.96, 0.42, 0.24, 0.92)
+				end
 			end
 		end
-		lbl:SetText(palHex("hexDanger", "ff453a") .. "Vendor Value|r")
-		valFs:SetText(formatSellCoinMoney(vUnit) .. " " .. palHex("hexDanger", "ff453a") .. "(> AH Net!)|r")
+		C.setText(lbl, palHex("hexDanger", "ff453a") .. "Vendor Value|r")
+		C.setText(valFs, formatSellCoinMoney(vUnit) .. " " .. palHex("hexDanger", "ff453a") .. "(> AH Net!)|r")
 	else
 		paintNormalVendorRow(row, isLight)
-		lbl:SetText(palHex("hexMuted", "98989d") .. "Vendor Value|r")
-		valFs:SetText(formatSellCoinMoney(vUnit))
+		C.setText(lbl, palHex("hexMuted", "98989d") .. "Vendor Value|r")
+		C.setText(valFs, formatSellCoinMoney(vUnit))
 	end
 end
 
-local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
+local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight, depOverride)
+	local C = AHSellTab._c
 	local cutRate = 0.05
 	if cur and cur.channel == "vendor" then
 		cutRate = 0
@@ -1086,7 +1382,10 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 	local netTotal = (gross > 0) and math.floor(gross * mult + 1e-9) or 0
 	local cut = math.max(0, gross - netTotal)
 	local dur = curDur or 2
-	local dep = (cur and q > 0 and of and of.ComputeSellDeposit) and of.ComputeSellDeposit(cur, dur, q) or 0
+	local dep = depOverride
+	if dep == nil then
+		dep = (cur and q > 0) and C.getDeposit(of, cur, dur, q, isAHOpensafe()) or 0
+	end
 	local playerMoney = nil
 	if type(_G.GetMoney) == "function" then
 		local okM, rawM = pcall(_G.GetMoney)
@@ -1097,50 +1396,54 @@ local function updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, isLight)
 	local lowMoney = (playerMoney ~= nil and dep > playerMoney)
 
 	if AHSellTab.sellDepRow and AHSellTab.sellDepRow.plate then
-		if lowMoney then
-			clearObsidianWell(AHSellTab.sellDepRow)
-			AHSellTab.sellDepRow.plate:SetFill(isLight and 0.98 or 0.30, isLight and 0.90 or 0.09, isLight and 0.86 or 0.06, isLight and 1.0 or 0.94)
-			AHSellTab.sellDepRow.plate:SetStroke(0.96, 0.36, 0.24, 0.90)
-		else
-			AHSellTab.sellDepRow.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
-			AHSellTab.sellDepRow.plate:SetStroke(isLight and 0.00 or 0.725, isLight and 0.00 or 0.541, isLight and 0.00 or 0.180, isLight and 0.18 or 0.74)
-			paintObsidianWell(AHSellTab.sellDepRow, isLight, nil, 0.54)
+		local depPlateKey = (lowMoney and "1:" or "0:") .. (isLight and "L" or "D")
+		if AHSellTab.sellDepRow._depPlateKey ~= depPlateKey then
+			AHSellTab.sellDepRow._depPlateKey = depPlateKey
+			if lowMoney then
+				clearObsidianWell(AHSellTab.sellDepRow)
+				AHSellTab.sellDepRow.plate:SetFill(isLight and 0.98 or 0.30, isLight and 0.90 or 0.09, isLight and 0.86 or 0.06, isLight and 1.0 or 0.94)
+				AHSellTab.sellDepRow.plate:SetStroke(0.96, 0.36, 0.24, 0.90)
+			else
+				AHSellTab.sellDepRow.plate:SetFill(isLight and 0.91 or 0.045, isLight and 0.93 or 0.045, isLight and 0.96 or 0.048, isLight and 0.95 or 0.94)
+				AHSellTab.sellDepRow.plate:SetStroke(isLight and 0.00 or 0.725, isLight and 0.00 or 0.541, isLight and 0.00 or 0.180, isLight and 0.18 or 0.74)
+				paintObsidianWell(AHSellTab.sellDepRow, isLight, nil, 0.54)
+			end
 		end
 	end
 
 	if AHSellTab.sellUnitSummaryFs then
-		AHSellTab.sellUnitSummaryFs:SetText(cur and formatUnitSummaryText(unit) or (palHex("hexMuted", "98989d") .. "-|r"))
+		C.setText(AHSellTab.sellUnitSummaryFs, cur and formatUnitSummaryText(unit) or (palHex("hexMuted", "98989d") .. "-|r"))
 	end
 	if AHSellTab.sellTotalValFs then
-		AHSellTab.sellTotalValFs:SetText(formatSellCoinMoney(gross > 0 and gross or 0))
+		C.setText(AHSellTab.sellTotalValFs, formatSellCoinMoney(gross > 0 and gross or 0))
 	end
 	if AHSellTab.sellCutLbl then
-		AHSellTab.sellCutLbl:SetText(palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", cutPct))
+		C.setText(AHSellTab.sellCutLbl, palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", cutPct))
 	end
 	if AHSellTab.sellCutValFs then
 		if cut > 0 then
 			local cutHex = isLight and "b84234" or "e87c6c"
-			AHSellTab.sellCutValFs:SetText("|cff" .. cutHex .. "-|r" .. formatSellCoinMoney(cut, cutHex))
+			C.setText(AHSellTab.sellCutValFs, "|cff" .. cutHex .. "-|r" .. formatSellCoinMoney(cut, cutHex))
 		else
-			AHSellTab.sellCutValFs:SetText(palHex("hexMuted", "98989d") .. "-|r")
+			C.setText(AHSellTab.sellCutValFs, palHex("hexMuted", "98989d") .. "-|r")
 		end
 	end
 	if AHSellTab.sellDepLbl then
 		local durTag = SELL_DUR_LABELS[dur] or "8h"
 		local lblHex = lowMoney and palHex("hexDanger", "ff453a") or palHex("hexMuted", "98989d")
-		AHSellTab.sellDepLbl:SetText(lblHex .. "Deposit (" .. durTag .. ")|r")
+		C.setText(AHSellTab.sellDepLbl, lblHex .. "Deposit (" .. durTag .. ")|r")
 	end
 	if AHSellTab.sellDepValFs then
-		AHSellTab.sellDepValFs:SetText(formatSellCoinMoney(dep > 0 and dep or 0, lowMoney and palHex("hexDanger", "ff453a") or nil))
+		C.setText(AHSellTab.sellDepValFs, formatSellCoinMoney(dep > 0 and dep or 0, lowMoney and palHex("hexDanger", "ff453a") or nil))
 	end
 	if AHSellTab.sellNetLbl then
 		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
-		AHSellTab.sellNetLbl:SetText((isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", netPct))
+		C.setText(AHSellTab.sellNetLbl, (isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", netPct))
 	end
 	if AHSellTab.sellNetValFs then
 		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
 		local netOv = (netTotal > 0 and isBelowCost) and palHex("hexDanger", "ff453a") or nil
-		AHSellTab.sellNetValFs:SetText(formatSellCoinMoney(netTotal > 0 and netTotal or 0, netOv))
+		C.setText(AHSellTab.sellNetValFs, formatSellCoinMoney(netTotal > 0 and netTotal or 0, netOv))
 	end
 end
 
@@ -1266,22 +1569,27 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 	local wide = (AHSellTab._isWideTopBar ~= false) and ((row.GetWidth and row:GetWidth() or 260) >= 200)
 	local beHex = isBelowCost and dangerHex or (isProfit and posHex or nil)
 
+	local C = AHSellTab._c
 	if isLoot then
-		fs:SetText(posHex .. "Looted (0c cost)|r")
+		C.setText(fs, posHex .. "Looted (0c cost)|r")
 	elseif isZeroCost then
 		local lbl = tostring(meta.shortLabel or "Cost")
-		fs:SetText(posHex .. lbl .. " (0c cost)|r")
+		C.setText(fs, posHex .. lbl .. " (0c cost)|r")
 	elseif wide then
 		local lbl = tostring(meta.shortLabel or "Cost")
-		fs:SetText(secHex .. lbl .. " |r" .. formatSellCoinMoney(ref.unitCost)
+		C.setText(fs, secHex .. lbl .. " |r" .. formatSellCoinMoney(ref.unitCost)
 			.. mutedHex .. " | BE |r" .. formatSellCoinMoney(ref.breakEven, beHex))
 	else
 		local tag = isBelowCost and (" " .. dangerHex .. "(Loss)|r") or ""
-		fs:SetText(secHex .. "BE |r" .. formatSellCoinMoney(ref.breakEven, beHex) .. tag)
+		C.setText(fs, secHex .. "BE |r" .. formatSellCoinMoney(ref.breakEven, beHex) .. tag)
 	end
 
-	paintSellCostRowChrome(row, isLight, stateKind)
-	row:Show()
+	local cKey = (isLight and "L:" or "D:") .. tostring(stateKind)
+	if row._costChromeKey ~= cKey then
+		row._costChromeKey = cKey
+		paintSellCostRowChrome(row, isLight, stateKind)
+	end
+	C.setShown(row, true)
 end
 
 local function appendSellCostTooltipLines(tt, row, includeHeader)
@@ -1407,27 +1715,16 @@ local function buildUI()
 		tabFrame:SetScript("OnEvent", function(_, ev)
 			if ev == "BAG_UPDATE_DELAYED" then
 				bagCacheDirty = true
+				AHSellTab._bagRev = (AHSellTab._bagRev or 0) + 1
+				AHSellTab._c.clearLiveCaches()
 				if AHSellTab.IsShown() and renderBagGrid then
 					renderBagGrid(true, isLightTheme())
 				end
 			end
 		end)
-		local hookFn = tabFrame.HookScript or tabFrame.SetScript
-		hookFn(tabFrame, "OnShow", function()
-			syncTabBagEvent(true)
-			bagCacheDirty = true
-			if tabFrame._mmRenderDirty then
-				tabFrame._mmRenderDirty = false
-				AHSellTab.Render()
-			end
-		end)
-		hookFn(tabFrame, "OnHide", function()
-			syncTabBagEvent(false)
-			bagCacheDirty = true
-			if AHSellTab._cancelPendingSellSearch then
-				AHSellTab._cancelPendingSellSearch()
-			end
-		end)
+	end
+	if AHSellTab._installLifecycleHooks then
+		AHSellTab._installLifecycleHooks()
 	end
 	if AHSellTab.IsShown() then
 		syncTabBagEvent(true)
@@ -1711,39 +2008,37 @@ local function buildUI()
 		local sl = of and of.GetState and of.GetState().stages.sell
 		local cur = sl and sl.items and sl.items[sl.activeIndex]
 		if not cur then return end
+		local C = AHSellTab._c
+		local inAH = isAHOpensafe()
 		local isComm = (cur.isCommodity ~= nil) and (cur.isCommodity == true)
 			or (of.IsSellItemCommodity and of.IsSellItemCommodity(cur) or false)
-		local limit = of.GetSellPostLimit and of.GetSellPostLimit(cur) or 0
+		local limit = C.getLimit(of, cur, inAH)
 		local rawQ = math.max(0, math.floor(tonumber(qtyBox and qtyBox:GetText() or "0") or 0))
 		local qty = (limit > 0) and math.min(rawQ, limit) or 0
 		local buyout = parseEditCopper(priceGBox, priceSBox, priceCBox)
 		local bid = isComm and 0 or parseEditCopper(bidGBox, bidSBox, bidCBox)
 		local effUnit = (buyout > 0) and buyout or bid
+		local curDur = sl.duration or 2
 		local lightMode = isLightTheme()
 		updateSellCostReadout(cur, qty, effUnit, bid, isComm, lightMode)
-		updateSellSummaryReadouts(of, cur, qty, effUnit, sl.duration or 2, lightMode)
+		local depOverride = nil
+		if AHSellTab.postBtn and sl.pendingPost == nil then
+			local okState, blockReason, depCost = C.evalLivePostBtnState(of, sl, cur, qty, buyout, bid, curDur, isComm, inAH)
+			depOverride = depCost
+			C.setBtnEnabled(AHSellTab.postBtn, okState == true)
+			AHSellTab.postBtn._disabledReason = (okState ~= true and type(blockReason) == "string" and blockReason ~= "") and blockReason or nil
+		end
+		updateSellSummaryReadouts(of, cur, qty, effUnit, curDur, lightMode, depOverride)
 		updateVendorValueReadout(of, cur, effUnit, lightMode)
 		if AHSellTab.sellMaxBtn then
-			AHSellTab.sellMaxBtn:SetEnabled(limit > 0 and rawQ ~= limit)
+			C.setBtnEnabled(AHSellTab.sellMaxBtn, limit > 0 and rawQ ~= limit)
 		end
 		if AHSellTab.sellBidHintFs and not isComm then
 			if buyout > 0 and bid >= buyout then
-				AHSellTab.sellBidHintFs:SetText(palHex("hexDanger", "ff453a") .. "Bid >= BO!|r")
+				C.setText(AHSellTab.sellBidHintFs, palHex("hexDanger", "ff453a") .. "Bid >= BO!|r")
 			else
-				AHSellTab.sellBidHintFs:SetText(palHex("hexMuted", "98989d") .. "Optional|r")
+				C.setText(AHSellTab.sellBidHintFs, palHex("hexMuted", "98989d") .. "Optional|r")
 			end
-		end
-		if AHSellTab.postBtn and sl.pendingPost == nil then
-			local okState, blockReason
-			if of.GetSellPostButtonState then
-				okState, blockReason = of.GetSellPostButtonState(sl.activeIndex, {
-					qty = qty,
-					unitPrice = buyout,
-					bidPrice = bid,
-				})
-			end
-			AHSellTab.postBtn:SetEnabled(okState == true)
-			AHSellTab.postBtn._disabledReason = (okState ~= true and type(blockReason) == "string" and blockReason ~= "") and blockReason or nil
 		end
 	end
 
@@ -3819,7 +4114,7 @@ local function paintStaticChrome(isLight)
 		AHSellTab.sellBagCountFs:SetText((isLight and palHex("hexMuted", "48484a") or palHex("hexSecondary", "d4d0c8")) .. string.format("%d Items|r", #bagScanCache))
 	end
 	if AHSellTab.zone1EyebrowFs then
-		AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "SELECTED ITEM|r")
+		AHSellTab._c.setText(AHSellTab.zone1EyebrowFs, palHex("hexGold", isLight and "8a5a00" or "f7d57c") .. "SELECTED ITEM|r")
 	end
 
 	AHSellTab.sellQtyLbl:SetText(palHex("hexSecondary", "ebebf5") .. "Quantity|r")
@@ -3842,16 +4137,19 @@ local function paintStaticChrome(isLight)
 	local staticCutPct = math.floor(staticCut * 100 + 0.5)
 	local staticNetPct = math.max(0, 100 - staticCutPct)
 	if AHSellTab.sellCutLbl then
-		AHSellTab.sellCutLbl:SetText(palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", staticCutPct))
+		AHSellTab._c.setText(AHSellTab.sellCutLbl, palHex("hexMuted", "98989d") .. string.format("AH Cut (%d%%)|r", staticCutPct))
 	end
-	AHSellTab.sellDepLbl:SetText(palHex("hexMuted", "98989d") .. "Deposit|r")
+	AHSellTab._c.setText(AHSellTab.sellDepLbl, palHex("hexMuted", "98989d") .. "Deposit|r")
 	if AHSellTab.sellNetLbl then
 		local isBelowCost = (AHSellTab.sellCostRow and AHSellTab.sellCostRow:IsShown() and AHSellTab.sellCostRow._isBelowCost == true)
-		AHSellTab.sellNetLbl:SetText((isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", staticNetPct))
+		AHSellTab._c.setText(AHSellTab.sellNetLbl, (isBelowCost and palHex("hexDanger", "ff453a") or palHex("hexPositive", "30d158")) .. string.format("Net Payout (%d%%)|r", staticNetPct))
 	end
 	if AHSellTab.sellCostRow then
+		AHSellTab.sellCostRow._costChromeKey = nil
 		paintSellCostRowChrome(AHSellTab.sellCostRow, isLight, AHSellTab.sellCostRow._stateKind or "neutral")
 	end
+	if AHSellTab.sellVendorRow then AHSellTab.sellVendorRow._vendPlateKey = nil end
+	if AHSellTab.sellDepRow then AHSellTab.sellDepRow._depPlateKey = nil end
 
 	for _, bx in ipairs({ AHSellTab.sellQtyBox, AHSellTab.sellPriceGBox, AHSellTab.sellPriceSBox, AHSellTab.sellPriceCBox, AHSellTab.sellBidGBox, AHSellTab.sellBidSBox, AHSellTab.sellBidCBox }) do
 		if bx then
@@ -3882,6 +4180,10 @@ renderBagGrid = function(forceRescan, isLight)
 		bagScanCache = (of and of.ScanSellableBags and of.ScanSellableBags()) or {}
 		bagLayoutCache = buildBagCategoryLayout(bagScanCache)
 		bagCacheDirty = false
+	end
+	if forceRescan or AHSellTab._lastBagCountLight ~= isLight or AHSellTab._lastBagCountN ~= #bagScanCache then
+		AHSellTab._lastBagCountLight = isLight
+		AHSellTab._lastBagCountN = #bagScanCache
 		AHSellTab.sellBagCountFs:SetText((isLight and palHex("hexMuted", "48484a") or palHex("hexSecondary", "d4d0c8")) .. string.format("%d Items|r", #bagScanCache))
 	end
 
@@ -4158,35 +4460,60 @@ renderPricesList = function(of, sl, cur, isLight)
 		end
 	end
 
+	local C = AHSellTab._c
 	if isScanning and #listings == 0 then
-		AHSellTab.sellPricesEmptyFs:SetText(palHex("hexInfo", "56d4e8") .. "Scanning live AH...|r")
-		AHSellTab.sellPricesEmptyFs:Show()
+		C.setText(AHSellTab.sellPricesEmptyFs, palHex("hexInfo", "56d4e8") .. "Scanning live AH...|r")
+		C.setShown(AHSellTab.sellPricesEmptyFs, true)
 	elseif #listings == 0 then
 		local emptyMsg = (scanned or listTarget) and "No active AH listings" or "Select an item to view Current Prices"
-		AHSellTab.sellPricesEmptyFs:SetText(palHex("hexMuted", "98989d") .. emptyMsg .. "|r")
-		AHSellTab.sellPricesEmptyFs:Show()
+		C.setText(AHSellTab.sellPricesEmptyFs, palHex("hexMuted", "98989d") .. emptyMsg .. "|r")
+		C.setShown(AHSellTab.sellPricesEmptyFs, true)
 	else
-		AHSellTab.sellPricesEmptyFs:Hide()
+		C.setShown(AHSellTab.sellPricesEmptyFs, false)
 	end
 
 	local mutedDash = palHex("hexMuted", "98989d") .. "-|r"
 	local posHex = palHex("hexPositive", "30d158")
 	local txtHex = palHex("hexText", "ffffff")
 	local fmtLarge = _G.FormatLargeNumber
+	local skinKey = C.getSkinKey()
 
-	-- Precompute cumulative order-book depth across active listings for subtle alpha 0.12 bars
-	local totalDepthQty = 0
-	for li = 1, #listings do
-		local qn = tonumber(listings[li] and listings[li].quantity) or 1
-		if qn < 1 then qn = 1 end
-		totalDepthQty = totalDepthQty + qn
+	-- Memoize totalDepthQty and cumulative prefix depths per listings table ref for O(1) scrolls/repaints
+	local dm = AHSellTab._depthMemo
+	if not dm then
+		dm = { cum = {} }
+		AHSellTab._depthMemo = dm
 	end
-	local cumBeforeScroll = 0
-	for li = 1, math.min(pricesScrollOffset, #listings) do
-		local qn = tonumber(listings[li] and listings[li].quantity) or 1
-		if qn < 1 then qn = 1 end
-		cumBeforeScroll = cumBeforeScroll + qn
+	local nList = #listings
+	local fRec = listings[1]
+	local lRec = listings[nList]
+	local fQ = fRec and tonumber(fRec.quantity) or 0
+	local lQ = lRec and tonumber(lRec.quantity) or 0
+	local fP = fRec and tonumber(fRec.price) or 0
+	local lP = lRec and tonumber(lRec.price) or 0
+	if dm.ref ~= listings or dm.len ~= nList or dm.fQ ~= fQ or dm.lQ ~= lQ or dm.fP ~= fP or dm.lP ~= lP then
+		dm.ref = listings
+		dm.len = nList
+		dm.fQ = fQ
+		dm.lQ = lQ
+		dm.fP = fP
+		dm.lP = lP
+		local cum = dm.cum
+		local oldCumN = #cum
+		local run = 0
+		for li = 1, nList do
+			local qn = tonumber(listings[li] and listings[li].quantity) or 1
+			if qn < 1 then qn = 1 end
+			run = run + qn
+			cum[li] = run
+		end
+		for li = nList + 1, oldCumN do
+			cum[li] = nil
+		end
+		dm.total = run
 	end
+	local totalDepthQty = dm.total or 0
+	local cumBeforeScroll = (pricesScrollOffset > 0 and nList > 0) and (dm.cum[math.min(pricesScrollOffset, nList)] or 0) or 0
 	local runningDepthQty = cumBeforeScroll
 	local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or SELL_STATIC.emptyTbl
 	local depthBaseCol = isLight and (pal.accentGold or pal.gold or pal.accentBlue or SELL_STATIC.depthLightBaseFb) or DEPTH_DARK_BASE
@@ -4204,67 +4531,119 @@ renderPricesList = function(of, sl, cur, isLight)
 			local recPrice = recHasBuyout and rec.price or rec.bidPrice
 			local isSelected = (selPrice ~= nil and recPrice ~= nil and recPrice == selPrice and recIsBidOnly == selBidOnly)
 			pr._isSelected = isSelected
-			if rec.containsOwnerItem then
-				pr.bg:SetColorTexture(isLight and 0.00 or 0.06, isLight and 0.48 or 0.24, isLight and 0.18 or 0.14, isLight and 0.12 or 0.55)
-			elseif isSelected then
-				pr.bg:SetColorTexture(isLight and 0.82 or 0.85, isLight and 0.62 or 0.68, isLight and 0.14 or 0.22, isLight and 0.18 or 0.20)
-			elseif (i % 2) == 0 then
-				pr.bg:SetColorTexture(isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.03 or 0.04)
-			else
-				pr.bg:SetColorTexture(0, 0, 0, 0)
-			end
-			if pr.selBar then
-				if isSelected then
-					pr.selBar:SetColorTexture(isLight and 0.78 or 0.96, isLight and 0.54 or 0.78, isLight and 0.08 or 0.30, 0.95)
-					pr.selBar:Show()
-				else
-					pr.selBar:Hide()
-				end
-			end
-
 			local qtyNum = tonumber(rec.quantity) or 1
 			local depthQty = math.max(1, qtyNum)
 			runningDepthQty = runningDepthQty + depthQty
-			if pr.depthBar then
-				local frac = (totalDepthQty > 0) and math.max(0.03, math.min(1.0, runningDepthQty / totalDepthQty)) or 0
-				local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
-				local dc = rec.containsOwnerItem and depthOwnCol or depthBaseCol
-				pr.depthBar:SetWidth(barW)
-				pr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
-				pr.depthBar:Show()
-				pr._depthAlpha = 0.12
-				pr._depthFrac = frac
-			end
+			local isOwn = (rec.containsOwnerItem == true)
+			local ownCnt = tonumber(rec.numOwnerItems) or 0
+			local dirty = pr._pInit ~= true
+				or pr._pPrice ~= rec.price
+				or pr._pBid ~= rec.bidPrice
+				or pr._pQty ~= qtyNum
+				or pr._pIlvl ~= rec.itemLevel
+				or pr._pOwn ~= isOwn
+				or pr._pOwnCnt ~= ownCnt
+				or pr._pSel ~= isSelected
+				or pr._pRunD ~= runningDepthQty
+				or pr._pTotD ~= totalDepthQty
+				or pr._pAvailW ~= availW
+				or pr._pComm ~= listIsComm
+				or pr._pLight ~= isLight
+				or pr._pSkin ~= skinKey
+				or pr._pCurRev ~= curRev
+			if dirty then
+				pr._pInit = true
+				pr._pPrice = rec.price
+				pr._pBid = rec.bidPrice
+				pr._pQty = qtyNum
+				pr._pIlvl = rec.itemLevel
+				pr._pOwn = isOwn
+				pr._pOwnCnt = ownCnt
+				pr._pSel = isSelected
+				pr._pRunD = runningDepthQty
+				pr._pTotD = totalDepthQty
+				pr._pAvailW = availW
+				pr._pComm = listIsComm
+				pr._pLight = isLight
+				pr._pSkin = skinKey
+				pr._pCurRev = curRev
+				pr._lastRenderVer = (pr._lastRenderVer or 0) + 1
 
-			pr.c1:SetText((rec.price and rec.price > 0) and formatSellCoinMoney(rec.price) or mutedDash)
-			local qTxt = fmtLarge and fmtLarge(qtyNum) or tostring(qtyNum)
-			pr.c3:SetText(txtHex .. qTxt .. "|r")
-
-			if not listIsComm then
-				pr.c2:SetText((rec.bidPrice and rec.bidPrice > 0) and formatSellCoinMoney(rec.bidPrice) or mutedDash)
-				local ilvlTxt = (rec.itemLevel and rec.itemLevel > 0) and tostring(rec.itemLevel) or "-"
-				pr.c4:SetText(txtHex .. ilvlTxt .. "|r")
-			end
-
-			if rec.containsOwnerItem then
-				local ownCnt = tonumber(rec.numOwnerItems) or 0
-				if ownCnt > 1 and ownCnt < qtyNum then
-					pr.c5:SetText(posHex .. string.format("Yes (%d)|r", ownCnt))
-				else
-					pr.c5:SetText(posHex .. "Yes|r")
+				local bgMode = isOwn and 1 or (isSelected and 2 or (((i % 2) == 0) and 3 or 4))
+				if pr._bgMode ~= bgMode or pr._bgLight ~= isLight then
+					pr._bgMode = bgMode
+					pr._bgLight = isLight
+					if bgMode == 1 then
+						pr.bg:SetColorTexture(isLight and 0.00 or 0.06, isLight and 0.48 or 0.24, isLight and 0.18 or 0.14, isLight and 0.12 or 0.55)
+					elseif bgMode == 2 then
+						pr.bg:SetColorTexture(isLight and 0.82 or 0.85, isLight and 0.62 or 0.68, isLight and 0.14 or 0.22, isLight and 0.18 or 0.20)
+					elseif bgMode == 3 then
+						pr.bg:SetColorTexture(isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.00 or 1.00, isLight and 0.03 or 0.04)
+					else
+						pr.bg:SetColorTexture(0, 0, 0, 0)
+					end
 				end
-			else
-				pr.c5:SetText(mutedDash)
+				if pr.selBar then
+					if isSelected then
+						if pr._selBarLight ~= isLight then
+							pr._selBarLight = isLight
+							pr.selBar:SetColorTexture(isLight and 0.78 or 0.96, isLight and 0.54 or 0.78, isLight and 0.08 or 0.30, 0.95)
+						end
+						C.setShown(pr.selBar, true)
+					else
+						C.setShown(pr.selBar, false)
+					end
+				end
+
+				if pr.depthBar then
+					local frac = (totalDepthQty > 0) and math.max(0.03, math.min(1.0, runningDepthQty / totalDepthQty)) or 0
+					local barW = math.max(4, math.floor(math.max(40, availW - 2) * frac + 0.5))
+					if pr._lastDepthBarW ~= barW then
+						pr._lastDepthBarW = barW
+						pr.depthBar:SetWidth(barW)
+					end
+					if pr._dcOwn ~= isOwn or pr._dcLight ~= isLight or pr._dcSkin ~= skinKey then
+						pr._dcOwn = isOwn
+						pr._dcLight = isLight
+						pr._dcSkin = skinKey
+						local dc = isOwn and depthOwnCol or depthBaseCol
+						pr.depthBar:SetColorTexture(dc[1], dc[2], dc[3], 0.12)
+					end
+					C.setShown(pr.depthBar, true)
+					pr._depthAlpha = 0.12
+					pr._depthFrac = frac
+				end
+
+				C.setText(pr.c1, (rec.price and rec.price > 0) and formatSellCoinMoney(rec.price) or mutedDash)
+				local qTxt = fmtLarge and fmtLarge(qtyNum) or tostring(qtyNum)
+				C.setText(pr.c3, txtHex .. qTxt .. "|r")
+
+				if not listIsComm then
+					C.setText(pr.c2, (rec.bidPrice and rec.bidPrice > 0) and formatSellCoinMoney(rec.bidPrice) or mutedDash)
+					local ilvlTxt = (rec.itemLevel and rec.itemLevel > 0) and tostring(rec.itemLevel) or "-"
+					C.setText(pr.c4, txtHex .. ilvlTxt .. "|r")
+				end
+
+				if isOwn then
+					if ownCnt > 1 and ownCnt < qtyNum then
+						C.setText(pr.c5, posHex .. string.format("Yes (%d)|r", ownCnt))
+					else
+						C.setText(pr.c5, posHex .. "Yes|r")
+					end
+				else
+					C.setText(pr.c5, mutedDash)
+				end
 			end
-			pr:Show()
+			C.setShown(pr, true)
 		else
 			pr._listing = nil
 			pr._isSelected = false
 			pr._depthFrac = nil
-			if pr.depthBar then pr.depthBar:Hide() end
-			if pr.selBar then pr.selBar:Hide() end
-			if pr.hoverTex then pr.hoverTex:Hide() end
-			pr:Hide()
+			pr._pInit = nil
+			if pr.depthBar then C.setShown(pr.depthBar, false) end
+			if pr.selBar then C.setShown(pr.selBar, false) end
+			if pr.hoverTex then C.setShown(pr.hoverTex, false) end
+			C.setShown(pr, false)
 		end
 	end
 end
@@ -4272,6 +4651,9 @@ end
 renderQueueList = function(of, sl, items, isLight)
 	local qListArea = AHSellTab.sellQueueListArea
 	if not qListArea then return end
+	local C = AHSellTab._c
+	local skinKey = C.getSkinKey()
+	local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
 
 	local goldBorder = isLight and SELL_STATIC.goldBorderL or SELL_STATIC.goldBorderQD
 	local btnInactFill = isLight and SELL_STATIC.btnInactFillL or SELL_STATIC.btnInactFillD
@@ -4282,12 +4664,14 @@ renderQueueList = function(of, sl, items, isLight)
 	local qPal = getPal()
 	local qTxtCol = (qPal and qPal.text) or (isLight and SELL_STATIC.txtL or SELL_STATIC.txtD)
 	local qSecCol = (qPal and qPal.textSecondary) or (isLight and SELL_STATIC.secL or SELL_STATIC.secD)
-	if AHSellTab.sellQueueHdrFs.SetTextColor then
-		AHSellTab.sellQueueHdrFs:SetTextColor(qTxtCol[1], qTxtCol[2], qTxtCol[3], 1)
+	if AHSellTab.sellQueueHdrFs._mmLastThemeSig ~= themeSig then
+		AHSellTab.sellQueueHdrFs._mmLastThemeSig = themeSig
+		if AHSellTab.sellQueueHdrFs.SetTextColor then
+			AHSellTab.sellQueueHdrFs:SetTextColor(qTxtCol[1], qTxtCol[2], qTxtCol[3], 1)
+		end
 	end
-	AHSellTab.sellQueueHdrFs:SetText(string.format("Sell Queue: %d items (%d remaining)", #items, remTot))
-	AHSellTab.sellQueueClearBtn:SetEnabled(#items > 0)
-	AHSellTab.sellQueueClearBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
+	C.setText(AHSellTab.sellQueueHdrFs, string.format("Sell Queue: %d items (%d remaining)", #items, remTot))
+	C.syncBtn(AHSellTab.sellQueueClearBtn, #items > 0, "qc:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 
 	local visQRows = getVisibleRowCount(qListArea, SELL_QUEUE_ROW_H, SELL_QUEUE_VISIBLE_ROWS, 3)
 	local maxQOff = math.max(0, #items - visQRows)
@@ -4312,11 +4696,7 @@ renderQueueList = function(of, sl, items, isLight)
 		end
 	end
 
-	if #items == 0 then
-		AHSellTab.sellQueueEmptyFs:Show()
-	else
-		AHSellTab.sellQueueEmptyFs:Hide()
-	end
+	C.setShown(AHSellTab.sellQueueEmptyFs, #items == 0)
 	local qStripeC = isLight and 0 or 1
 	for i = 1, SELL_QUEUE_VISIBLE_ROWS do
 		local qr = AHSellTab.sellQueueRows[i]
@@ -4325,27 +4705,68 @@ renderQueueList = function(of, sl, items, isLight)
 		if it then
 			qr._itemIndex = realIdx
 			local isSel = (realIdx == (sl.activeIndex or 1))
-			if isSel then
-				qr.bg:SetColorTexture(isLight and 0.00 or 0.08, isLight and 0.45 or 0.28, isLight and 0.22 or 0.18, isLight and 0.14 or 0.65)
-			elseif (i % 2) == 0 then
-				qr.bg:SetColorTexture(qStripeC, qStripeC, qStripeC, isLight and 0.04 or 0.03)
-			else
-				qr.bg:SetColorTexture(0, 0, 0, 0)
-			end
-			qr.icon:SetTexture(resolveIconTex(it.itemID, it.spellID))
-			local r, g, b = getQualityRGB(it.quality)
-			local hex = string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
-			qr.nameFs:SetText(hex .. tostring(it.name or "Item") .. "|r")
-			if qr.qtyFs.SetTextColor then qr.qtyFs:SetTextColor(qSecCol[1], qSecCol[2], qSecCol[3], 1) end
-			qr.qtyFs:SetText(string.format("%d/%d", tonumber(it.soldQty) or 0, tonumber(it.totalQty) or 0))
 			local up = (of and of.ComputeSellUnitPrice) and of.ComputeSellUnitPrice(it) or 0
-			qr.priceFs:SetText(up > 0 and formatSellCoinMoney(up) or (palHex("hexMuted", "98989d") .. "-|r"))
-			qr.removeBtn:PaintStyle(SELL_STATIC.removeBtnFill, goldBorder, SELL_STATIC.removeBtnText)
-			qr:Show()
+			local soldQ = tonumber(it.soldQty) or 0
+			local totQ = tonumber(it.totalQty) or 0
+			local dirty = qr._qInit ~= true
+				or qr._qId ~= it.itemID
+				or qr._qSpell ~= it.spellID
+				or qr._qName ~= it.name
+				or qr._qQual ~= it.quality
+				or qr._qSold ~= soldQ
+				or qr._qTot ~= totQ
+				or qr._qUp ~= up
+				or qr._qSel ~= isSel
+				or qr._qLight ~= isLight
+				or qr._qSkin ~= skinKey
+				or qr._qCurRev ~= qCurRev
+			if dirty then
+				qr._qInit = true
+				qr._qId = it.itemID
+				qr._qSpell = it.spellID
+				qr._qName = it.name
+				qr._qQual = it.quality
+				qr._qSold = soldQ
+				qr._qTot = totQ
+				qr._qUp = up
+				qr._qSel = isSel
+				qr._qLight = isLight
+				qr._qSkin = skinKey
+				qr._qCurRev = qCurRev
+				local bgMode = isSel and 1 or (((i % 2) == 0) and 2 or 3)
+				if qr._bgMode ~= bgMode or qr._bgLight ~= isLight then
+					qr._bgMode = bgMode
+					qr._bgLight = isLight
+					if bgMode == 1 then
+						qr.bg:SetColorTexture(isLight and 0.00 or 0.08, isLight and 0.45 or 0.28, isLight and 0.22 or 0.18, isLight and 0.14 or 0.65)
+					elseif bgMode == 2 then
+						qr.bg:SetColorTexture(qStripeC, qStripeC, qStripeC, isLight and 0.04 or 0.03)
+					else
+						qr.bg:SetColorTexture(0, 0, 0, 0)
+					end
+				end
+				local iconTex = resolveIconTex(it.itemID, it.spellID)
+				if qr._lastIcon ~= iconTex then
+					qr._lastIcon = iconTex
+					qr.icon:SetTexture(iconTex)
+				end
+				local r, g, b = getQualityRGB(it.quality)
+				local hex = string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+				C.setText(qr.nameFs, hex .. tostring(it.name or "Item") .. "|r")
+				if qr.qtyFs._mmThemeSig ~= themeSig then
+					qr.qtyFs._mmThemeSig = themeSig
+					if qr.qtyFs.SetTextColor then qr.qtyFs:SetTextColor(qSecCol[1], qSecCol[2], qSecCol[3], 1) end
+				end
+				C.setText(qr.qtyFs, string.format("%d/%d", soldQ, totQ))
+				C.setText(qr.priceFs, up > 0 and formatSellCoinMoney(up) or (palHex("hexMuted", "98989d") .. "-|r"))
+				C.paintBtn(qr.removeBtn, "rm:" .. themeSig, SELL_STATIC.removeBtnFill, goldBorder, SELL_STATIC.removeBtnText)
+			end
+			C.setShown(qr, true)
 		else
 			qr._itemIndex = nil
-			if qr.hoverTex then qr.hoverTex:Hide() end
-			qr:Hide()
+			qr._qInit = nil
+			if qr.hoverTex then C.setShown(qr.hoverTex, false) end
+			C.setShown(qr, false)
 		end
 	end
 end
@@ -4353,11 +4774,15 @@ end
 renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	local hListArea = AHSellTab.sellHistoryListArea
 	if not hListArea then return end
+	local C = AHSellTab._c
+	local skinKey = C.getSkinKey()
+	local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
 
 	local target = cur or sl.lastItemInfo
 	local targetID = target and tonumber(target.itemID) or 0
 	local epoch = (ns.GetPriceDataRevision and tonumber(ns.GetPriceDataRevision())) or tonumber(ns.priceCacheEpoch) or 0
-	local hKey = tostring(targetID) .. ":" .. tostring(epoch)
+	local econ = (type(ns.DetectActiveEconomy) == "function" and ns.DetectActiveEconomy()) or ""
+	local hKey = tostring(targetID) .. ":" .. tostring(epoch) .. ":" .. tostring(econ)
 
 	local rows, t7, t24
 	if reuseCache and historyCacheKey == hKey then
@@ -4368,6 +4793,10 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		historyCacheRows = rows
 		historyCacheT7 = t7
 		historyCacheT24 = t24
+		if AHSellTab._lastHistoryItemID ~= targetID then
+			AHSellTab._lastHistoryItemID = targetID
+			historyScrollOffset = 0
+		end
 	end
 
 	local nameTxt = target and tostring(target.name or "Selected Item") or "Selected Item"
@@ -4388,72 +4817,79 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	local hPal = getPal()
 	local hTxtCol = (hPal and hPal.text) or (isLight and SELL_STATIC.txtL or SELL_STATIC.txtD)
 	local hSecCol = (hPal and hPal.textSecondary) or (isLight and SELL_STATIC.secL or SELL_STATIC.secD)
-	if AHSellTab.sellHistorySummaryFs.SetTextColor then
-		AHSellTab.sellHistorySummaryFs:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1)
+	if AHSellTab.sellHistorySummaryFs._mmThemeSig ~= themeSig then
+		AHSellTab.sellHistorySummaryFs._mmThemeSig = themeSig
+		if AHSellTab.sellHistorySummaryFs.SetTextColor then
+			AHSellTab.sellHistorySummaryFs:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1)
+		end
 	end
-	AHSellTab.sellHistorySummaryFs:SetText(string.format("%s  |  Current: %s  |  %s", nameTxt, curTxt, trendStr))
+	C.setText(AHSellTab.sellHistorySummaryFs, string.format("%s  |  Current: %s  |  %s", nameTxt, curTxt, trendStr))
 
 	-- Paint compact mini trend sparkline header from chronological price points (pooled, zero allocations)
 	local hSpark = AHSellTab.sellHistorySparkline
 	if hSpark and hSpark.bars then
-		local pts = SELL_STATIC.sparkPts
-		local ptCount = 0
-		local maxBars = #hSpark.bars
-		local startIdx = math.min(#rows, maxBars)
-		for ri = startIdx, 1, -1 do
-			local pVal = finiteNum(rows[ri] and rows[ri].price) or 0
-			if pVal > 0 then
-				ptCount = ptCount + 1
-				pts[ptCount] = pVal
-			end
-		end
-		hSpark._pointCount = ptCount
-		if ptCount >= 2 then
-			local minP, maxP = pts[1], pts[1]
-			for pi = 2, ptCount do
-				if pts[pi] < minP then minP = pts[pi] end
-				if pts[pi] > maxP then maxP = pts[pi] end
-			end
-			local span = maxP - minP
-			local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or SELL_STATIC.emptyTbl
-			local upCol = pal.accentGreen or SELL_STATIC.sparkUpFb
-			local dnCol = pal.accentRed or SELL_STATIC.sparkDnFb
-			local flCol = pal.accentBlue or pal.gold or SELL_STATIC.sparkFlFb
-			local delta = pts[ptCount] - pts[1]
-			local col = (delta > 0 and upCol) or (delta < 0 and dnCol) or flCol
-			hSpark._trendDir = (delta > 0 and "up") or (delta < 0 and "down") or "flat"
-			if hSpark.baseline then
-				hSpark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.16 or 0.22)
-			end
-			local sparkW = (hSpark.GetWidth and hSpark:GetWidth()) or 112
-			if sparkW <= 0 then sparkW = 112 end
-			local gap = 2
-			local count = ptCount
-			local barW = math.max(3, math.floor((sparkW - gap * (count - 1)) / count))
-			local totalW = barW * count + gap * (count - 1)
-			local startX = math.max(0, sparkW - totalW)
-			for bi = 1, maxBars do
-				local bar = hSpark.bars[bi]
-				if bi <= count then
-					local norm = (span > 0) and ((pts[bi] - minP) / span) or 0.5
-					local bh = math.max(3, math.floor(3 + norm * 13 + 0.5))
-					local bx = startX + (bi - 1) * (barW + gap)
-					bar:ClearAllPoints()
-					bar:SetPoint("BOTTOMLEFT", hSpark, "BOTTOMLEFT", bx, 2)
-					bar:SetSize(barW, bh)
-					bar:SetColorTexture(col[1], col[2], col[3], (bi == count) and 0.95 or 0.62)
-					bar:Show()
-				else
-					bar:Hide()
+		local sparkW = (hSpark.GetWidth and hSpark:GetWidth()) or 112
+		if sparkW <= 0 then sparkW = 112 end
+		local sparkSig = hKey .. ":" .. tostring(math.floor(sparkW + 0.5)) .. ":" .. themeSig
+		if hSpark._lastSparkSig ~= sparkSig then
+			hSpark._lastSparkSig = sparkSig
+			local pts = SELL_STATIC.sparkPts
+			local ptCount = 0
+			local maxBars = #hSpark.bars
+			local startIdx = math.min(#rows, maxBars)
+			for ri = startIdx, 1, -1 do
+				local pVal = finiteNum(rows[ri] and rows[ri].price) or 0
+				if pVal > 0 then
+					ptCount = ptCount + 1
+					pts[ptCount] = pVal
 				end
 			end
-			hSpark:Show()
-		else
-			hSpark._trendDir = nil
-			for bi = 1, maxBars do
-				hSpark.bars[bi]:Hide()
+			hSpark._pointCount = ptCount
+			if ptCount >= 2 then
+				local minP, maxP = pts[1], pts[1]
+				for pi = 2, ptCount do
+					if pts[pi] < minP then minP = pts[pi] end
+					if pts[pi] > maxP then maxP = pts[pi] end
+				end
+				local span = maxP - minP
+				local pal = (ns.Theme and ns.Theme.GetActivePalette and ns.Theme.GetActivePalette()) or SELL_STATIC.emptyTbl
+				local upCol = pal.accentGreen or SELL_STATIC.sparkUpFb
+				local dnCol = pal.accentRed or SELL_STATIC.sparkDnFb
+				local flCol = pal.accentBlue or pal.gold or SELL_STATIC.sparkFlFb
+				local delta = pts[ptCount] - pts[1]
+				local col = (delta > 0 and upCol) or (delta < 0 and dnCol) or flCol
+				hSpark._trendDir = (delta > 0 and "up") or (delta < 0 and "down") or "flat"
+				if hSpark.baseline then
+					hSpark.baseline:SetColorTexture(isLight and 0 or 1, isLight and 0 or 1, isLight and 0 or 1, isLight and 0.16 or 0.22)
+				end
+				local gap = 2
+				local count = ptCount
+				local barW = math.max(3, math.floor((sparkW - gap * (count - 1)) / count))
+				local totalW = barW * count + gap * (count - 1)
+				local startX = math.max(0, sparkW - totalW)
+				for bi = 1, maxBars do
+					local bar = hSpark.bars[bi]
+					if bi <= count then
+						local norm = (span > 0) and ((pts[bi] - minP) / span) or 0.5
+						local bh = math.max(3, math.floor(3 + norm * 13 + 0.5))
+						local bx = startX + (bi - 1) * (barW + gap)
+						bar:ClearAllPoints()
+						bar:SetPoint("BOTTOMLEFT", hSpark, "BOTTOMLEFT", bx, 2)
+						bar:SetSize(barW, bh)
+						bar:SetColorTexture(col[1], col[2], col[3], (bi == count) and 0.95 or 0.62)
+						C.setShown(bar, true)
+					else
+						C.setShown(bar, false)
+					end
+				end
+				C.setShown(hSpark, true)
+			else
+				hSpark._trendDir = nil
+				for bi = 1, maxBars do
+					C.setShown(hSpark.bars[bi], false)
+				end
+				C.setShown(hSpark, false)
 			end
-			hSpark:Hide()
 		end
 	end
 
@@ -4498,7 +4934,8 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 		hColHdr.c5 = mkHdr("Source", "RIGHT")
 		AHSellTab.histColHeader = hColHdr
 	end
-	if hColHdr then
+	if hColHdr and hColHdr._mmThemeSig ~= themeSig then
+		hColHdr._mmThemeSig = themeSig
 		local hdrInk = isLight and ((hPal and hPal.textMuted) or SELL_STATIC.hdrInkLFb) or SELL_STATIC.hdrInkD
 		local r, g, b = hdrInk[1], hdrInk[2], hdrInk[3]
 		if hColHdr.c1 and hColHdr.c1.SetTextColor then hColHdr.c1:SetTextColor(r, g, b, 1) end
@@ -4544,31 +4981,60 @@ renderHistoryList = function(reuseCache, of, sl, cur, isLight)
 	end
 
 	if #rows == 0 then
-		AHSellTab.sellHistoryEmptyFs:SetText(palHex("hexMuted", "98989d") .. "No price history recorded for this item yet.|r")
-		AHSellTab.sellHistoryEmptyFs:Show()
+		C.setText(AHSellTab.sellHistoryEmptyFs, palHex("hexMuted", "98989d") .. "No price history recorded for this item yet.|r")
+		C.setShown(AHSellTab.sellHistoryEmptyFs, true)
 	else
-		AHSellTab.sellHistoryEmptyFs:Hide()
+		C.setShown(AHSellTab.sellHistoryEmptyFs, false)
 	end
 	local hStripeC = isLight and 0 or 1
 	for i = 1, SELL_HISTORY_VISIBLE_ROWS do
 		local hr = AHSellTab.sellHistoryRows[i]
 		local rec = (i <= visHRows) and rows[historyScrollOffset + i] or nil
 		if rec then
-			hr.bg:SetColorTexture(hStripeC, hStripeC, hStripeC, (i % 2 == 0) and (isLight and 0.04 or 0.03) or 0.0)
-			if hr.c1.SetTextColor then hr.c1:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1) end
-			if hr.c3.SetTextColor then hr.c3:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
-			if hr.c4.SetTextColor then hr.c4:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
 			local rPrice = finiteNum(rec.price) or 0
 			local rQty = math.max(0, math.floor(finiteNum(rec.qty) or 0))
 			local rVel = finiteNum(rec.vel)
-			hr.c1:SetText(tostring(rec.when or ""))
-			hr.c2:SetText(rPrice > 0 and formatSellCoinMoney(rPrice) or "-")
-			hr.c3:SetText(string.format("Qty: %d", rQty))
-			hr.c4:SetText((rVel and rVel >= 0) and string.format("%.1f / day", rVel) or "-")
-			hr.c5:SetText(palHex("hexMuted", "98989d") .. tostring(rec.source or "") .. "|r")
-			hr:Show()
+			local dirty = hr._hKey ~= hKey
+				or hr._hScroll ~= historyScrollOffset
+				or hr._hWhen ~= rec.when
+				or hr._hPrice ~= rPrice
+				or hr._hQty ~= rQty
+				or hr._hVel ~= rVel
+				or hr._hSrc ~= rec.source
+				or hr._hLight ~= isLight
+				or hr._hSkin ~= skinKey
+				or hr._hCurRev ~= hCurRev
+			if dirty then
+				hr._hKey = hKey
+				hr._hScroll = historyScrollOffset
+				hr._hWhen = rec.when
+				hr._hPrice = rPrice
+				hr._hQty = rQty
+				hr._hVel = rVel
+				hr._hSrc = rec.source
+				hr._hLight = isLight
+				hr._hSkin = skinKey
+				hr._hCurRev = hCurRev
+				if hr._bgLight ~= isLight then
+					hr._bgLight = isLight
+					hr.bg:SetColorTexture(hStripeC, hStripeC, hStripeC, (i % 2 == 0) and (isLight and 0.04 or 0.03) or 0.0)
+				end
+				if hr._txtThemeSig ~= themeSig then
+					hr._txtThemeSig = themeSig
+					if hr.c1.SetTextColor then hr.c1:SetTextColor(hTxtCol[1], hTxtCol[2], hTxtCol[3], 1) end
+					if hr.c3.SetTextColor then hr.c3:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
+					if hr.c4.SetTextColor then hr.c4:SetTextColor(hSecCol[1], hSecCol[2], hSecCol[3], 1) end
+				end
+				C.setText(hr.c1, tostring(rec.when or ""))
+				C.setText(hr.c2, rPrice > 0 and formatSellCoinMoney(rPrice) or "-")
+				C.setText(hr.c3, string.format("Qty: %d", rQty))
+				C.setText(hr.c4, (rVel and rVel >= 0) and string.format("%.1f / day", rVel) or "-")
+				C.setText(hr.c5, palHex("hexMuted", "98989d") .. tostring(rec.source or "") .. "|r")
+			end
+			C.setShown(hr, true)
 		else
-			hr:Hide()
+			hr._hKey = nil
+			C.setShown(hr, false)
 		end
 	end
 end
@@ -4598,19 +5064,42 @@ function AHSellTab._cancelPendingSellSearch()
 	end
 end
 
+local function activateSellTab()
+	if tabFrame and tabFrame._syncBagEvent then
+		tabFrame._syncBagEvent(true)
+	end
+	bagCacheDirty = true
+	AHSellTab._bagRev = (AHSellTab._bagRev or 0) + 1
+	if AHSellTab._c and AHSellTab._c.clearLiveCaches then
+		AHSellTab._c.clearLiveCaches()
+	end
+	if tabFrame then tabFrame._mmRenderDirty = false end
+	AHSellTab._activating = true
+	local of = getOrderFlow()
+	if of then
+		pcall(triggerOpenSellAutoScan, of)
+	end
+	AHSellTab._activating = false
+	AHSellTab.Render()
+	AHSellTab.SyncSpaceBinding()
+end
+
 local function installSellLifecycleHooks()
-	if not (tabFrame and tabFrame.HookScript) or tabFrame._mmHooksInstalled then return end
+	if not tabFrame or tabFrame._mmHooksInstalled then return end
+	local hookFn = tabFrame.HookScript or tabFrame.SetScript
+	if not hookFn then return end
 	tabFrame._mmHooksInstalled = true
-	tabFrame:HookScript("OnShow", function()
-		bagCacheDirty = true
-		local of = getOrderFlow()
-		if of then
-			triggerOpenSellAutoScan(of)
-		end
-		AHSellTab.Render()
-		AHSellTab.SyncSpaceBinding()
+	hookFn(tabFrame, "OnShow", function()
+		AHSellTab._didOnShowActivate = true
+		activateSellTab()
 	end)
-	tabFrame:HookScript("OnHide", function()
+	hookFn(tabFrame, "OnHide", function()
+		AHSellTab._didOnShowActivate = false
+		if tabFrame and tabFrame._syncBagEvent then
+			tabFrame._syncBagEvent(false)
+		end
+		bagCacheDirty = true
+		AHSellTab._bagRev = (AHSellTab._bagRev or 0) + 1
 		lastAutoScanItemKey = nil
 		lastAutoScanAt = 0
 		hideBelowVendorPopup()
@@ -4618,6 +5107,7 @@ local function installSellLifecycleHooks()
 		AHSellTab.SyncSpaceBinding(true)
 	end)
 end
+AHSellTab._installLifecycleHooks = installSellLifecycleHooks
 
 function AHSellTab.AttachEmbedded(containerFrame)
 	if not initialized then buildUI() end
@@ -4641,16 +5131,11 @@ end
 
 function AHSellTab.ActivateEmbedded()
 	if not initialized then buildUI() end
-	bagCacheDirty = true
-	local of = getOrderFlow()
-	if of then
-		triggerOpenSellAutoScan(of)
+	installSellLifecycleHooks()
+	if not AHSellTab._didOnShowActivate then
+		activateSellTab()
 	end
-	if tabFrame and tabFrame._syncBagEvent then
-		tabFrame._syncBagEvent(true)
-	end
-	AHSellTab.Render()
-	AHSellTab.SyncSpaceBinding()
+	AHSellTab._didOnShowActivate = false
 	return true
 end
 
@@ -4687,8 +5172,8 @@ function AHSellTab.EnsureAttached()
 				end
 				tabBtn = (lib.GetButton and lib:GetButton(SELL_TAB_ID)) or _G["LibAHFrame-1.0-" .. SELL_TAB_ID]
 				AHSellTab.tabButton = tabBtn
-				installSellLifecycleHooks()
 			end
+			installSellLifecycleHooks()
 			if tabBtn and tabBtn.Show then tabBtn:Show() end
 			if ns.app and ns.app.ensureAuctionHouseMMTab then ns.app.ensureAuctionHouseMMTab() end
 			return true
@@ -4708,6 +5193,7 @@ function AHSellTab.EnsureAttached()
 	lastPricesLayoutKey = nil
 	lastQueueLayoutKey = nil
 	lastHistoryLayoutKey = nil
+	installSellLifecycleHooks()
 	if not tabBtn then
 		local parentForBtn = ahIsFrame and ahf or UIParent
 		tabBtn = CreateFrame("Button", "LibAHFrame-1.0-" .. SELL_TAB_ID, parentForBtn)
@@ -4731,7 +5217,7 @@ function AHSellTab.SelectTab()
 		return false
 	end
 	AHSellTab.EnsureAttached()
-	bagCacheDirty = true
+	AHSellTab._didOnShowActivate = false
 	local ahf = _G.AuctionHouseFrame
 	if isHostAHFull() and attachedLib and attachedLib.SetSelected and attachedLib:DoesIDExist(SELL_TAB_ID) then
 		attachedLib:SetSelected(SELL_TAB_ID)
@@ -4741,19 +5227,15 @@ function AHSellTab.SelectTab()
 		end
 		if tabFrame then tabFrame:Show() end
 	end
-	local of = getOrderFlow()
-	if of then
-		triggerOpenSellAutoScan(of)
+	if not AHSellTab._didOnShowActivate then
+		activateSellTab()
 	end
-	if tabFrame and tabFrame._syncBagEvent then
-		tabFrame._syncBagEvent(true)
-	end
-	AHSellTab.Render()
-	AHSellTab.SyncSpaceBinding()
+	AHSellTab._didOnShowActivate = false
 	return true
 end
 
 function AHSellTab.HideTab()
+	AHSellTab._didOnShowActivate = false
 	lastAutoScanItemKey = nil
 	lastAutoScanAt = 0
 	hideBelowVendorPopup()
@@ -4768,15 +5250,15 @@ function AHSellTab.HideTab()
 end
 
 function AHSellTab.OnAuctionHouseClosed()
-	historyCacheKey = nil
-	historyCacheRows = SELL_STATIC.emptyTbl
-	historyCacheT7 = nil
-	historyCacheT24 = nil
+	AHSellTab.InvalidateHistoryCache()
+	AHSellTab._bagRev = (AHSellTab._bagRev or 0) + 1
+	AHSellTab._c.clearLiveCaches()
 	AHSellTab.HideTab()
 end
 
 function AHSellTab.OnStateUpdated()
 	if not initialized then return end
+	if AHSellTab._activating then return end
 	if AHSellTab.IsShown() then
 		AHSellTab.Render()
 		AHSellTab.SyncSpaceBinding()
@@ -4819,47 +5301,55 @@ function AHSellTab.Render()
 		end
 	end
 
+	local C = AHSellTab._c
+	local skinKey = C.getSkinKey()
+	local themeSig = (isLight and "L:" or "D:") .. tostring(skinKey)
+
 	-- Always-Shown Zero-Shift Notice Banner (never hides or re-anchors bottom panes)
-	local hasNotice = (type(sl.notice) == "string" and sl.notice ~= "")
-	if hasNotice then
-		local nk = sl.noticeKind or "info"
-		local nFill = isLight
-			and ((nk == "danger" and SELL_STATIC.noticeFillLDanger)
-				or (nk == "warning" and SELL_STATIC.noticeFillLWarn)
-				or (nk == "positive" and SELL_STATIC.noticeFillLPos)
-				or SELL_STATIC.noticeFillLInfo)
-			or ((nk == "danger" and SELL_STATIC.noticeFillDDanger)
-				or (nk == "warning" and SELL_STATIC.noticeFillDWarn)
-				or SELL_STATIC.noticeFillDDef)
-		local nStroke = isLight
-			and ((nk == "danger" and SELL_STATIC.noticeStrokeLDanger)
-				or (nk == "warning" and SELL_STATIC.noticeStrokeLWarn)
-				or (nk == "positive" and SELL_STATIC.noticeStrokeLPos)
-				or SELL_STATIC.noticeStrokeLInfo)
-			or ((nk == "danger" and SELL_STATIC.noticeStrokeDDanger)
-				or (nk == "warning" and SELL_STATIC.noticeStrokeDWarn)
-				or SELL_STATIC.noticeStrokeDDef)
-		local nHex = (nk == "danger" and palHex("hexDanger", "ff453a"))
-			or (nk == "warning" and palHex("hexWarning", "ff9230"))
-			or (nk == "positive" and palHex("hexPositive", "30d158"))
-			or palHex("hexInfo", "56d4e8")
-		AHSellTab.noticeBar.plate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
-		AHSellTab.noticeBar.plate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
-		if (not isLight) and (nk == "danger" or nk == "warning") then
-			clearObsidianWell(AHSellTab.noticeBar)
-		else
-			paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
-		end
-		AHSellTab.noticeFs:SetText(nHex .. sl.notice .. "|r")
+	if ns.AHChrome and type(ns.AHChrome.PaintNoticeBanner) == "function" then
+		ns.AHChrome.PaintNoticeBanner(AHSellTab.noticeBar, AHSellTab.noticeFs, sl.notice, sl.noticeKind, isLight)
 	else
-		local idleFill = isLight and SELL_STATIC.idleFillL or SELL_STATIC.noticeFillDDef
-		local idleStroke = isLight and SELL_STATIC.idleStrokeL or SELL_STATIC.subtleBorderD
-		AHSellTab.noticeBar.plate:SetFill(idleFill[1], idleFill[2], idleFill[3], idleFill[4])
-		AHSellTab.noticeBar.plate:SetStroke(idleStroke[1], idleStroke[2], idleStroke[3], idleStroke[4])
-		paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
-		AHSellTab.noticeFs:SetText(palHex("hexMuted", "98989d") .. "Waiting for first action...|r")
+		local hasNotice = (type(sl.notice) == "string" and sl.notice ~= "")
+		if hasNotice then
+			local nk = sl.noticeKind or "info"
+			local nFill = isLight
+				and ((nk == "danger" and SELL_STATIC.noticeFillLDanger)
+					or (nk == "warning" and SELL_STATIC.noticeFillLWarn)
+					or (nk == "positive" and SELL_STATIC.noticeFillLPos)
+					or SELL_STATIC.noticeFillLInfo)
+				or ((nk == "danger" and SELL_STATIC.noticeFillDDanger)
+					or (nk == "warning" and SELL_STATIC.noticeFillDWarn)
+					or SELL_STATIC.noticeFillDDef)
+			local nStroke = isLight
+				and ((nk == "danger" and SELL_STATIC.noticeStrokeLDanger)
+					or (nk == "warning" and SELL_STATIC.noticeStrokeLWarn)
+					or (nk == "positive" and SELL_STATIC.noticeStrokeLPos)
+					or SELL_STATIC.noticeStrokeLInfo)
+				or ((nk == "danger" and SELL_STATIC.noticeStrokeDDanger)
+					or (nk == "warning" and SELL_STATIC.noticeStrokeDWarn)
+					or SELL_STATIC.noticeStrokeDDef)
+			local nHex = (nk == "danger" and palHex("hexDanger", "ff453a"))
+				or (nk == "warning" and palHex("hexWarning", "ff9230"))
+				or (nk == "positive" and palHex("hexPositive", "30d158"))
+				or palHex("hexInfo", "56d4e8")
+			AHSellTab.noticeBar.plate:SetFill(nFill[1], nFill[2], nFill[3], nFill[4])
+			AHSellTab.noticeBar.plate:SetStroke(nStroke[1], nStroke[2], nStroke[3], nStroke[4])
+			if (not isLight) and (nk == "danger" or nk == "warning") then
+				clearObsidianWell(AHSellTab.noticeBar)
+			else
+				paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
+			end
+			C.setText(AHSellTab.noticeFs, nHex .. sl.notice .. "|r")
+		else
+			local idleFill = isLight and SELL_STATIC.idleFillL or SELL_STATIC.noticeFillDDef
+			local idleStroke = isLight and SELL_STATIC.idleStrokeL or SELL_STATIC.subtleBorderD
+			AHSellTab.noticeBar.plate:SetFill(idleFill[1], idleFill[2], idleFill[3], idleFill[4])
+			AHSellTab.noticeBar.plate:SetStroke(idleStroke[1], idleStroke[2], idleStroke[3], idleStroke[4])
+			paintObsidianWell(AHSellTab.noticeBar, isLight, nil, 0.56)
+			C.setText(AHSellTab.noticeFs, palHex("hexMuted", "98989d") .. "Waiting for first action...|r")
+		end
+		C.setShown(AHSellTab.noticeBar, true)
 	end
-	AHSellTab.noticeBar:Show()
 
 	-- Compute active item commodity flag & post qty/limit ONCE per Render
 	local isCommItem = false
@@ -4874,6 +5364,7 @@ function AHSellTab.Render()
 			postQty, postLimit = of.GetSellPostQty(cur)
 			postQty = tonumber(postQty) or 0
 			postLimit = tonumber(postLimit) or 0
+			C.seedLimit(of, cur, inAH, postLimit)
 		end
 	end
 
@@ -4908,12 +5399,12 @@ function AHSellTab.Render()
 			end
 		end
 		local qDisp = (postQty > 0) and postQty or (slotCur.remaining or 0)
-		AHSellTab.iconDropBtn.countFs:SetText((qDisp and qDisp > 1) and tostring(qDisp) or "")
+		C.setText(AHSellTab.iconDropBtn.countFs, (qDisp and qDisp > 1) and tostring(qDisp) or "")
 		if AHSellTab.zone1EyebrowFs then
-			AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
+			C.setText(AHSellTab.zone1EyebrowFs, palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
 		end
-		AHSellTab.activeFs:SetText(titleStr)
-		AHSellTab.spotSubFs:SetText(palHex("hexMuted", "98989d") .. subStr .. "|r")
+		C.setText(AHSellTab.activeFs, titleStr)
+		C.setText(AHSellTab.spotSubFs, palHex("hexMuted", "98989d") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
 			local kindTag
 			if isCommItem then
@@ -4936,7 +5427,7 @@ function AHSellTab.Render()
 			local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == slotCur.itemID)
 				and (palHex("hexInfo", "56d4e8") .. "Scanning AH...|r")
 				or (palHex("hexPositive", "30d158") .. "AH Ready|r")
-			AHSellTab.spotMetaFs:SetText(palHex("hexSecondary", "c8d0ca") .. kindTag .. "  |  |r" .. scanTag)
+			C.setText(AHSellTab.spotMetaFs, palHex("hexSecondary", "c8d0ca") .. kindTag .. "  |  |r" .. scanTag)
 		end
 	elseif postedCleared then
 		local grayHex = isLight and "|cff5e626a" or "|cff8e9299"
@@ -4953,17 +5444,17 @@ function AHSellTab.Render()
 		if AHSellTab.iconDropBtn.qualRing then
 			AHSellTab.iconDropBtn.qualRing:SetShown(false)
 		end
-		AHSellTab.iconDropBtn.countFs:SetText("")
+		C.setText(AHSellTab.iconDropBtn.countFs, "")
 		if AHSellTab.zone1EyebrowFs then
-			AHSellTab.zone1EyebrowFs:SetText(grayHex .. "SELECTED ITEM (EMPTY)|r")
+			C.setText(AHSellTab.zone1EyebrowFs, grayHex .. "SELECTED ITEM (EMPTY)|r")
 		end
-		AHSellTab.activeFs:SetText(grayHex .. cleanName .. "|r")
-		AHSellTab.spotSubFs:SetText(grayHex .. "In Bags: 0  |  Empty (All Posted)|r")
+		C.setText(AHSellTab.activeFs, grayHex .. cleanName .. "|r")
+		C.setText(AHSellTab.spotSubFs, grayHex .. "In Bags: 0  |  Empty (All Posted)|r")
 		if AHSellTab.spotMetaFs then
 			local scanTag = (sl.pendingSearch and sl.pendingSearch.itemID == cur.itemID)
 				and "Scanning AH..."
 				or "Posted  |  AH Ready"
-			AHSellTab.spotMetaFs:SetText(grayHex .. scanTag .. "|r")
+			C.setText(AHSellTab.spotMetaFs, grayHex .. scanTag .. "|r")
 		end
 	else
 		iconTex:SetTexture(ns.QUESTION_ICON or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -4977,31 +5468,31 @@ function AHSellTab.Render()
 		if AHSellTab.iconDropBtn.qualRing then
 			AHSellTab.iconDropBtn.qualRing:SetShown(false)
 		end
-		AHSellTab.iconDropBtn.countFs:SetText("")
+		C.setText(AHSellTab.iconDropBtn.countFs, "")
 		if AHSellTab.zone1EyebrowFs then
-			AHSellTab.zone1EyebrowFs:SetText(palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
+			C.setText(AHSellTab.zone1EyebrowFs, palHex("hexGold", "d4b26a") .. "SELECTED ITEM|r")
 		end
-		AHSellTab.activeFs:SetText(titleStr)
-		AHSellTab.spotSubFs:SetText(palHex("hexMuted", "98989d") .. subStr .. "|r")
+		C.setText(AHSellTab.activeFs, titleStr)
+		C.setText(AHSellTab.spotSubFs, palHex("hexMuted", "98989d") .. subStr .. "|r")
 		if AHSellTab.spotMetaFs then
-			AHSellTab.spotMetaFs:SetText(palHex("hexMuted", "98989d") .. "Waiting for item|r")
+			C.setText(AHSellTab.spotMetaFs, palHex("hexMuted", "98989d") .. "Waiting for item|r")
 		end
 	end
 
 	-- Keep AH pricing form & Zone 3 controls always shown cleanly
-	AHSellTab.sellForm:Show()
-	AHSellTab.postBtn:Show()
-	AHSellTab.sellRefreshBtn:Show()
-	AHSellTab.sellDurLbl:Show()
-	AHSellTab.sellRuleLbl:Show()
+	C.setShown(AHSellTab.sellForm, true)
+	C.setShown(AHSellTab.postBtn, true)
+	C.setShown(AHSellTab.sellRefreshBtn, true)
+	C.setShown(AHSellTab.sellDurLbl, true)
+	C.setShown(AHSellTab.sellRuleLbl, true)
 
 	local curDur = sl.duration or 2
 	for dIdx = 1, 3 do
 		local db = AHSellTab.sellDurBtns[dIdx]
 		local activeD = (dIdx == curDur)
-		db:Show()
-		db:SetEnabled(cur ~= nil)
-		db:PaintStyle(activeD and btnActFill or btnInactFill,
+		C.setShown(db, true)
+		C.syncBtn(db, cur ~= nil, (activeD and "A:" or "I:") .. themeSig,
+			activeD and btnActFill or btnInactFill,
 			activeD and btnActStroke or subtleBorder,
 			activeD and btnActText or btnInactText)
 	end
@@ -5009,9 +5500,9 @@ function AHSellTab.Render()
 	local curRule = sl.undercutMode or "match"
 	for _, ub in ipairs(AHSellTab.sellUcBtns or {}) do
 		local activeR = (ub._ucKey == curRule)
-		ub:Show()
-		ub:SetEnabled(cur ~= nil)
-		ub:PaintStyle(activeR and btnActFill or btnInactFill,
+		C.setShown(ub, true)
+		C.syncBtn(ub, cur ~= nil, (activeR and "A:" or "I:") .. themeSig,
+			activeR and btnActFill or btnInactFill,
 			activeR and btnActStroke or subtleBorder,
 			activeR and btnActText or btnInactText)
 	end
@@ -5022,15 +5513,12 @@ function AHSellTab.Render()
 	end
 	local effUnit = (buyoutP > 0) and buyoutP or bidP
 
-	AHSellTab.sellPriceLbl:SetText(palHex("hexSecondary", "ebebf5") .. (isCommItem and "Unit Price|r" or "Buyout Price|r"))
+	C.setText(AHSellTab.sellPriceLbl, palHex("hexSecondary", "ebebf5") .. (isCommItem and "Unit Price|r" or "Buyout Price|r"))
 
-	AHSellTab.sellQtyMinus:SetEnabled(cur ~= nil and postLimit > 0 and postQty > 1)
-	AHSellTab.sellQtyMinus:PaintStyle(btnInactFill, goldBorder, btnInactText)
-	AHSellTab.sellQtyPlus:SetEnabled(cur ~= nil and postLimit > 0 and postQty < postLimit)
-	AHSellTab.sellQtyPlus:PaintStyle(btnInactFill, goldBorder, btnInactText)
-	AHSellTab.sellMaxBtn:SetEnabled(cur ~= nil and postLimit > 0 and postQty ~= postLimit)
-	AHSellTab.sellMaxBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
-	AHSellTab.sellMaxInfoFs:SetText(palHex("hexMuted", "98989d") .. string.format("(max %d)|r", postLimit))
+	C.syncBtn(AHSellTab.sellQtyMinus, cur ~= nil and postLimit > 0 and postQty > 1, "qm:" .. themeSig, btnInactFill, goldBorder, btnInactText)
+	C.syncBtn(AHSellTab.sellQtyPlus, cur ~= nil and postLimit > 0 and postQty < postLimit, "qp:" .. themeSig, btnInactFill, goldBorder, btnInactText)
+	C.syncBtn(AHSellTab.sellMaxBtn, cur ~= nil and postLimit > 0 and postQty ~= postLimit, "qmax:" .. themeSig, btnInactFill, goldBorder, btnInactText)
+	C.setText(AHSellTab.sellMaxInfoFs, palHex("hexMuted", "98989d") .. string.format("(max %d)|r", postLimit))
 
 	local srcKey = priceSrc or "none"
 	local srcTag, srcTxt
@@ -5064,38 +5552,43 @@ function AHSellTab.Render()
 		srcTxt = palHex("hexMuted", "b8c0c8") .. "Est|r"
 	end
 	if srcTag then
-		AHSellTab.sellPriceSrcFs:SetText(srcTxt)
+		C.setText(AHSellTab.sellPriceSrcFs, srcTxt)
 		if AHSellTab.sellPriceSrcPill then
-			local sf = isLight and srcTag.fillL or srcTag.fillD
-			local ss = isLight and srcTag.strokeL or srcTag.strokeD
-			AHSellTab.sellPriceSrcPill._srcKey = srcKey
-			AHSellTab.sellPriceSrcPill._srcTip = srcTag.tip
-			AHSellTab.sellPriceSrcPill._baseStroke = ss
-			AHSellTab.sellPriceSrcPill.plate:SetFill(sf[1], sf[2], sf[3], sf[4])
-			AHSellTab.sellPriceSrcPill.plate:SetStroke(ss[1], ss[2], ss[3], ss[4])
-			AHSellTab.sellPriceSrcPill:Show()
+			local pillSig = tostring(srcKey) .. ":" .. themeSig
+			if AHSellTab.sellPriceSrcPill._mmPillSig ~= pillSig then
+				AHSellTab.sellPriceSrcPill._mmPillSig = pillSig
+				local sf = isLight and srcTag.fillL or srcTag.fillD
+				local ss = isLight and srcTag.strokeL or srcTag.strokeD
+				AHSellTab.sellPriceSrcPill._srcKey = srcKey
+				AHSellTab.sellPriceSrcPill._srcTip = srcTag.tip
+				AHSellTab.sellPriceSrcPill._baseStroke = ss
+				AHSellTab.sellPriceSrcPill.plate:SetFill(sf[1], sf[2], sf[3], sf[4])
+				AHSellTab.sellPriceSrcPill.plate:SetStroke(ss[1], ss[2], ss[3], ss[4])
+			end
+			C.setShown(AHSellTab.sellPriceSrcPill, true)
 		end
 	else
-		AHSellTab.sellPriceSrcFs:SetText("")
+		C.setText(AHSellTab.sellPriceSrcFs, "")
 		if AHSellTab.sellPriceSrcPill then
 			AHSellTab.sellPriceSrcPill._srcKey = nil
 			AHSellTab.sellPriceSrcPill._srcTip = nil
 			AHSellTab.sellPriceSrcPill._baseStroke = nil
-			AHSellTab.sellPriceSrcPill:Hide()
+			AHSellTab.sellPriceSrcPill._mmPillSig = nil
+			C.setShown(AHSellTab.sellPriceSrcPill, false)
 		end
 	end
 
 	if AHSellTab.sellUnitRow then
-		AHSellTab.sellUnitRow:Show()
+		C.setShown(AHSellTab.sellUnitRow, true)
 	end
 	if isCommItem or cur == nil then
-		AHSellTab.sellBidRow:Hide()
+		C.setShown(AHSellTab.sellBidRow, false)
 	else
-		AHSellTab.sellBidRow:Show()
+		C.setShown(AHSellTab.sellBidRow, true)
 		if buyoutP > 0 and bidP >= buyoutP then
-			AHSellTab.sellBidHintFs:SetText(palHex("hexDanger", "ff453a") .. "Bid >= BO!|r")
+			C.setText(AHSellTab.sellBidHintFs, palHex("hexDanger", "ff453a") .. "Bid >= BO!|r")
 		else
-			AHSellTab.sellBidHintFs:SetText(palHex("hexMuted", "98989d") .. "Optional|r")
+			C.setText(AHSellTab.sellBidHintFs, palHex("hexMuted", "98989d") .. "Optional|r")
 		end
 	end
 
@@ -5131,6 +5624,9 @@ function AHSellTab.Render()
 
 	-- Action row: Post | Refresh | context-only Cancel
 	local pa = (of and of.GetSellPrimaryAction) and of.GetSellPrimaryAction() or SELL_STATIC.emptyPA
+	if cur and of and pa.state == "ah" then
+		C.seedBtnGate(of, sl.activeIndex, cur, curDur, postQty, inAH, pa.enabled == true, pa.reason)
+	end
 	local isConfirmAction = (pa.action == "confirm" or pa.action == "confirm_warning")
 	local postCol = isConfirmAction
 		and SELL_STATIC.postConfirmFill
@@ -5140,26 +5636,33 @@ function AHSellTab.Render()
 		or (isLight and SELL_STATIC.postLightStroke or SELL_STATIC.postDarkStroke)
 	local postSkinTex = (not isLight) and getGoblinSkinAsset("cta_bg") or nil
 	local postSkinTint = isConfirmAction and SELL_STATIC.postConfirmTint or SELL_STATIC.postDefTint
-	AHSellTab.postBtn:SetText(pa.label or "Post")
-	AHSellTab.postBtn:SetEnabled(pa.enabled == true)
+	C.setBtnText(AHSellTab.postBtn, pa.label or "Post")
 	AHSellTab.postBtn._disabledReason = (pa.enabled ~= true and type(pa.reason) == "string" and pa.reason ~= "") and pa.reason or nil
-	AHSellTab.postBtn:PaintStyle(postCol, postStroke, SELL_STATIC.postText, postSkinTex, postSkinTint)
+	C.syncBtn(AHSellTab.postBtn, pa.enabled == true,
+		(isConfirmAction and "C:" or "P:") .. themeSig .. ":" .. tostring(postSkinTex or ""),
+		postCol, postStroke, SELL_STATIC.postText, postSkinTex, postSkinTint)
 
-	AHSellTab.sellRefreshBtn:SetEnabled(inAH and (cur ~= nil or sl.lastItemInfo ~= nil) and sl.pendingPost == nil)
-	AHSellTab.sellRefreshBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
+	C.syncBtn(AHSellTab.sellRefreshBtn, inAH and (cur ~= nil or sl.lastItemInfo ~= nil) and sl.pendingPost == nil,
+		"ref:" .. themeSig, btnInactFill, goldBorder, btnInactText)
 
 	local showCancel = (sl.warningConfirm ~= nil or sl.pendingPost ~= nil)
 	if showCancel then
-		AHSellTab.cancelBtn:SetEnabled(true)
-		AHSellTab.cancelBtn:PaintStyle(btnInactFill, goldBorder, btnInactText)
-		AHSellTab.cancelBtn:Show()
+		C.syncBtn(AHSellTab.cancelBtn, true, "can:" .. themeSig, btnInactFill, goldBorder, btnInactText)
+		C.setShown(AHSellTab.cancelBtn, true)
 	else
-		AHSellTab.cancelBtn:Hide()
+		C.setShown(AHSellTab.cancelBtn, false)
 	end
 
-	-- Categorized Bag Grid (only rescans bags when dirty or queue signature changed)
+	-- Categorized Bag Grid (only rescans bags when dirty, bag rev advanced, or queue signature changed)
+	local appBagRev = (app and (app.bagMutationRev or app._bagResyncSeq)) or 0
+	if appBagRev ~= (AHSellTab._lastAppBagRev or 0) then
+		AHSellTab._lastAppBagRev = appBagRev
+		bagCacheDirty = true
+		AHSellTab._bagRev = (AHSellTab._bagRev or 0) + 1
+		C.clearLiveCaches()
+	end
 	local queueSig = computeBagQueueSig(items)
-	local needBagRescan = bagCacheDirty or (app.bagsDirty == true) or (queueSig ~= lastBagQueueSig)
+	local needBagRescan = bagCacheDirty or (queueSig ~= lastBagQueueSig)
 	if needBagRescan then
 		lastBagQueueSig = queueSig
 	end
@@ -5170,25 +5673,23 @@ function AHSellTab.Render()
 		local sb = AHSellTab.subTabBtns[sKey]
 		local isAct = (activeSubTab == sKey)
 		if sKey == "queue" then
-			sb:SetText(#items > 0 and string.format("Sell Queue (%d)", #items) or "Sell Queue")
+			C.setBtnText(sb, #items > 0 and string.format("Sell Queue (%d)", #items) or "Sell Queue")
 		end
-		sb:PaintStyle(isAct and btnActFill or btnInactFill,
+		C.paintBtn(sb, (isAct and "A:" or "I:") .. themeSig,
+			isAct and btnActFill or btnInactFill,
 			isAct and btnActStroke or goldBorder,
 			isAct and btnActText or btnInactText)
 	end
 
-	AHSellTab.sellPricesView:Hide()
-	AHSellTab.sellQueueView:Hide()
-	AHSellTab.sellHistoryView:Hide()
+	C.setShown(AHSellTab.sellPricesView, activeSubTab == "prices")
+	C.setShown(AHSellTab.sellQueueView, activeSubTab == "queue")
+	C.setShown(AHSellTab.sellHistoryView, activeSubTab == "history")
 
 	if activeSubTab == "prices" then
-		AHSellTab.sellPricesView:Show()
 		renderPricesList(of, sl, cur, isLight)
 	elseif activeSubTab == "queue" then
-		AHSellTab.sellQueueView:Show()
 		renderQueueList(of, sl, items, isLight)
 	elseif activeSubTab == "history" then
-		AHSellTab.sellHistoryView:Show()
-		renderHistoryList(false, of, sl, cur, isLight)
+		renderHistoryList(true, of, sl, cur, isLight)
 	end
 end

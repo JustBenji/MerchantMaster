@@ -26,16 +26,13 @@ local function onBloombergWatchlistChanged()
     end
 end
 
-function UI.Invalidate()
-    if ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
+function UI.Invalidate(clearModelCache)
+    if clearModelCache == true and ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
         ns.DashboardBloombergModel.InvalidateCache()
-    end
-    if ns.DashboardBrief and type(ns.DashboardBrief.InvalidateCache) == "function" then
-        ns.DashboardBrief.InvalidateCache()
     end
     for v in pairs(UI._instances) do
         if v and type(v.Invalidate) == "function" then
-            v:Invalidate()
+            v:Invalidate(false)
         end
     end
 end
@@ -468,35 +465,117 @@ function H.applyVerticalGradient(tex, botCol, topCol, fallbackCol)
     tex._mmG1, tex._mmG2, tex._mmG3, tex._mmG4 = br, bg, bb, ba
     tex._mmG5, tex._mmG6, tex._mmG7, tex._mmG8 = tr, tg, tb, ta
     tex._mmGradFn, tex._mmGradTexFn, tex._mmGradCC, tex._mmGradOk = activeFn, texGradFn, cc, applied
-    tex._mmGradSig = format("%.3f:%.3f:%.3f:%.3f|%.3f:%.3f:%.3f:%.3f", br, bg, bb, ba, tr, tg, tb, ta)
+    tex._mmGradSig = true
     return applied
 end
 
-function H.subdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
-    local Chart = ns.Analytics and ns.Analytics.Chart
-    if Chart and type(Chart.SubdivideMonotoneCubic) == "function" then
-        return Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
+H._mcClean = {}
+H._mcCleanPool = {}
+H._mcH = {}
+H._mcD = {}
+H._mcM = {}
+H._mcOut = {}
+H._mcOutPool = {}
+H._rawPts = {}
+H._rawPtsPool = {}
+H._rawPts2 = {}
+H._rawPts2Pool = {}
+H._chartThemeCache = {}
+
+function H.putScratchPt(buf, pool, idx, x, y, v)
+    local pt = pool[idx]
+    if not pt then
+        pt = { x = x, y = y, v = v }
+        pool[idx] = pt
+    else
+        pt.x = x
+        pt.y = y
+        pt.v = v
     end
-    local n = type(points) == "table" and #points or 0
-    if n <= 2 then return points or {} end
-    local steps = max(1, min(6, floor(tonumber(stepsPerSeg) or 3)))
-    local h, delta, m = {}, {}, {}
-    for i = 1, n - 1 do
-        local dx = (points[i + 1].x or 0) - (points[i].x or 0)
+    buf[idx] = pt
+end
+
+function H.trimScratchBuf(buf, len)
+    for i = len + 1, #buf do
+        buf[i] = nil
+    end
+end
+
+function H.emitCurvePt(out, pool, idx, x, y)
+    if pool then
+        H.putScratchPt(out, pool, idx, x, y)
+        return
+    end
+    local pt = out[idx]
+    if type(pt) == "table" then
+        pt.x = x
+        pt.y = y
+    else
+        out[idx] = { x = x, y = y }
+    end
+end
+
+function H.subdivideMonotoneCubic(points, stepsPerSeg, minY, maxY, outBuf, outPool)
+    local out = type(outBuf) == "table" and outBuf or H._mcOut
+    local pool = outPool or ((out == H._mcOut) and H._mcOutPool or nil)
+    local GFC = ns.GoblinFinanceCharts
+    if GFC and type(GFC.SmoothCurvePoints) == "function" then
+        return GFC.SmoothCurvePoints(points, stepsPerSeg, minY, maxY, out, pool)
+    end
+    if type(points) ~= "table" then
+        H.trimScratchBuf(out, 0)
+        return out
+    end
+    if minY ~= nil and (type(minY) ~= "number" or minY ~= minY or minY == math.huge or minY == -math.huge) then minY = nil end
+    if maxY ~= nil and (type(maxY) ~= "number" or maxY ~= maxY or maxY == math.huge or maxY == -math.huge) then maxY = nil end
+    local clean, cleanPool = H._mcClean, H._mcCleanPool
+    local cn = 0
+    for i = 1, #points do
+        local pt = points[i]
+        if type(pt) == "table" then
+            local px, py = tonumber(pt.x), tonumber(pt.y)
+            if px and py and px == px and py == py
+                and px ~= math.huge and px ~= -math.huge
+                and py ~= math.huge and py ~= -math.huge then
+                cn = cn + 1
+                H.putScratchPt(clean, cleanPool, cn, px, py)
+            end
+        end
+    end
+    H.trimScratchBuf(clean, cn)
+    if cn == 0 then
+        H.trimScratchBuf(out, 0)
+        return out
+    end
+    if cn <= 2 then
+        for i = 1, cn do
+            local cy = clean[i].y
+            if minY ~= nil and cy < minY then cy = minY end
+            if maxY ~= nil and cy > maxY then cy = maxY end
+            H.emitCurvePt(out, pool, i, clean[i].x, cy)
+        end
+        H.trimScratchBuf(out, cn)
+        return out
+    end
+    local steps = max(1, min(6, floor(tonumber(stepsPerSeg) or (cn <= 24 and 4 or 3))))
+    local h, delta, m = H._mcH, H._mcD, H._mcM
+    for i = 1, cn - 1 do
+        local dx = clean[i + 1].x - clean[i].x
         h[i] = dx
-        delta[i] = (dx > 1e-6) and (((points[i + 1].y or 0) - (points[i].y or 0)) / dx) or 0
+        delta[i] = (dx > 1e-6) and ((clean[i + 1].y - clean[i].y) / dx) or 0
     end
-    m[1], m[n] = delta[1], delta[n - 1]
-    for i = 2, n - 1 do
-        if delta[i - 1] * delta[i] <= 0 then
+    m[1], m[cn] = delta[1], delta[cn - 1]
+    for i = 2, cn - 1 do
+        local dp, dn = delta[i - 1], delta[i]
+        if dp * dn <= 0 then
             m[i] = 0
         else
             local w1, w2 = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]
-            local denom = (w1 / delta[i - 1]) + (w2 / delta[i])
+            local denom = (w1 / dp) + (w2 / dn)
             m[i] = (abs(denom) > 1e-12) and ((w1 + w2) / denom) or 0
         end
     end
-    for i = 1, n - 1 do
+    for i = 1, cn - 1 do
         local d = delta[i]
         if abs(d) < 1e-9 then
             m[i], m[i + 1] = 0, 0
@@ -511,26 +590,37 @@ function H.subdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
             end
         end
     end
-    local out = { { x = points[1].x, y = points[1].y } }
-    for i = 1, n - 1 do
-        local p0, p1, dx = points[i], points[i + 1], h[i]
-        local segLo, segHi = min(p0.y, p1.y), max(p0.y, p1.y)
+    local yFirst = clean[1].y
+    if minY ~= nil and yFirst < minY then yFirst = minY end
+    if maxY ~= nil and yFirst > maxY then yFirst = maxY end
+    local outN = 1
+    H.emitCurvePt(out, pool, 1, clean[1].x, yFirst)
+    for i = 1, cn - 1 do
+        local p0, p1, dx = clean[i], clean[i + 1], h[i]
+        local y0, y1 = p0.y, p1.y
+        local segLo, segHi = min(y0, y1), max(y0, y1)
         if dx <= 1e-6 then
-            out[#out + 1] = { x = p1.x, y = p1.y }
+            local cy = y1
+            if minY ~= nil and cy < minY then cy = minY end
+            if maxY ~= nil and cy > maxY then cy = maxY end
+            outN = outN + 1
+            H.emitCurvePt(out, pool, outN, p1.x, cy)
         else
             for s = 1, steps do
                 local t = s / steps
                 local t2 = t * t
                 local t3 = t2 * t
-                local sy = (2 * t3 - 3 * t2 + 1) * p0.y + (t3 - 2 * t2 + t) * dx * m[i]
-                    + (-2 * t3 + 3 * t2) * p1.y + (t3 - t2) * dx * m[i + 1]
+                local sy = (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * dx * m[i]
+                    + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * dx * m[i + 1]
                 sy = H.clamp(sy, segLo, segHi)
                 if minY ~= nil and sy < minY then sy = minY end
                 if maxY ~= nil and sy > maxY then sy = maxY end
-                out[#out + 1] = { x = p0.x + t * dx, y = sy }
+                outN = outN + 1
+                H.emitCurvePt(out, pool, outN, p0.x + t * dx, sy)
             end
         end
     end
+    H.trimScratchBuf(out, outN)
     return out
 end
 
@@ -1235,6 +1325,17 @@ function H.getChartTheme(pal)
     local isLight = (pal.mode == "light")
     local custom = (T and T.IsCustomSkin and T.IsCustomSkin()) == true
     local skinKey = (T and T.GetSkin and T.GetSkin()) or "standard"
+    local modeKey = isLight and "light" or "dark"
+    if H._ctLastVal and H._ctLastPal == pal and H._ctLastSkin == skinKey
+        and H._ctLastMode == modeKey and H._ctLastCustom == custom then
+        return H._ctLastVal
+    end
+    local cacheKey = skinKey .. "|" .. modeKey .. (custom and "|c" or "|s")
+    local cached = H._chartThemeCache[cacheKey]
+    if cached and cached._palRef == pal then
+        H._ctLastPal, H._ctLastSkin, H._ctLastMode, H._ctLastCustom, H._ctLastVal = pal, skinKey, modeKey, custom, cached
+        return cached
+    end
     local isCoolBaron = custom and (skinKey == "night_elf" or skinKey == "undead")
     local isWarmBaron = custom and not isCoolBaron
     local fb = pal.frameBorder or { 0.72, 0.56, 0.22, 1 }
@@ -1297,7 +1398,8 @@ function H.getChartTheme(pal)
 
     local gr, gg, gb = gCol[1] or 0.19, gCol[2] or 0.82, gCol[3] or 0.35
     local rr, rg, rb = rCol[1] or 1.00, rCol[2] or 0.32, rCol[3] or 0.30
-    return {
+    local ct = {
+        _palRef = pal,
         isLight = isLight,
         custom = custom,
         amberBot = { ar, ag, ab, aBot },
@@ -1318,6 +1420,12 @@ function H.getChartTheme(pal)
         craftBot = { gr, gg, gb, craftBotA },
         craftTop = { gr, gg, gb, craftTopA },
         craftFb  = { gr, gg, gb, (craftBotA + craftTopA) * 0.5 },
+        profitPosBot = { gr * 0.72, gg * 0.72, gb * 0.72, 0.72 },
+        profitPosTop = { gr, gg, gb, 0.96 },
+        profitPosFb  = { gr, gg, gb, 0.86 },
+        profitNegBot = { rr, rg, rb, 0.96 },
+        profitNegTop = { rr * 0.72, rg * 0.72, rb * 0.72, 0.72 },
+        profitNegFb  = { rr, rg, rb, 0.86 },
         refDotCol = refDotCol,
         refTextCol = isLight and { 0.560, 0.220, 0.000, 1.00 } or refDotCol,
         gridCol = gridCol,
@@ -1328,6 +1436,23 @@ function H.getChartTheme(pal)
         volBarFb  = { volBarCol[1], volBarCol[2], volBarCol[3], (volBotA + volTopA) * 0.5 },
         volSepCol = volSepCol,
     }
+    H._chartThemeCache[cacheKey] = ct
+    H._ctLastPal, H._ctLastSkin, H._ctLastMode, H._ctLastCustom, H._ctLastVal = pal, skinKey, modeKey, custom, ct
+    return ct
+end
+
+function H.getPricingSigSuffix()
+    local dbRef = (not H.isSecret(_G.MerchantMasterDB) and type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
+    local cutFlag = (dbRef and not H.isSecret(dbRef.applyAHCut) and dbRef.applyAHCut == false) and "0" or "1"
+    local rawSub = dbRef and dbRef.subCraftMode
+    local subFlag = (not H.isSecret(rawSub) and type(rawSub) == "string" and rawSub ~= "") and rawSub or "smart"
+    local dynCut = 0.05
+    if type(ns.GetDynamicAHCut) == "function" then
+        local okDC, dc = pcall(ns.GetDynamicAHCut)
+        local ndc = okDC and H.safeNum(dc, nil) or nil
+        if ndc ~= nil then dynCut = ndc end
+    end
+    return format("%s|%s|%.4f", cutFlag, subFlag, dynCut)
 end
 
 function H.drawLuminousAreaSeries(opts)
@@ -1665,13 +1790,14 @@ function H.drawRailSparkline(tile, st, sw, sh, pal, dCol)
     end
 
     -- Two-phase curve split: prior session (left of splitX) -> directional emerald/crimson (right of splitX)
-    local rawPts = {}
+    local rawPts, rawPool = H._rawPts, H._rawPtsPool
     for k = 1, pn do
         local v = H.safeNum(pts[k].value, 0) or 0
         local cx = floor(((k - 1) / (pn - 1)) * sw + 0.5)
         local cy = H.clamp(2 + floor(((v - lo) / span) * (sh - 4) + 0.5), 2, sh - 2)
-        rawPts[k] = { x = cx, y = cy }
+        H.putScratchPt(rawPts, rawPool, k, cx, cy)
     end
+    H.trimScratchBuf(rawPts, pn)
     local curvePts = (pn >= 3)
         and H.subdivideMonotoneCubic(rawPts, 3, 2, sh - 2)
         or rawPts
@@ -2472,10 +2598,11 @@ function Builders.buildBanner(ctx)
         onChange = function(k)
             if not C.RANGE_DAYS[k] then return end
             ctx.state.rangeKey = k
+            ctx.state.lastRenderSig = nil
             if type(_G.MerchantMasterDB) == "table" then
                 _G.MerchantMasterDB.dashboardBriefRange = k
             end
-            ctx.view:Refresh(true)
+            ctx.view:Refresh(false)
         end,
     })
     rangeSeg.frame:SetPoint("RIGHT", modeSeg.frame, "LEFT", -8, 0)
@@ -4095,20 +4222,13 @@ function Render.renderStage(ctx)
                 local yv = mapY(v)
                 local bar = s.volPool[i]
                 local bh = max(2, abs(yv - zy))
-                local bc = (v >= 0) and gCol or rCol
                 bar:ClearAllPoints()
                 if v >= 0 then
                     bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", cx - floor(barW * 0.5), zy)
-                    H.applyVerticalGradient(bar,
-                        { bc[1] * 0.72, bc[2] * 0.72, bc[3] * 0.72, 0.72 },
-                        { bc[1], bc[2], bc[3], 0.96 },
-                        { bc[1], bc[2], bc[3], 0.86 })
+                    H.applyVerticalGradient(bar, ct.profitPosBot, ct.profitPosTop, ct.profitPosFb)
                 else
                     bar:SetPoint("BOTTOMLEFT", s.canvas, "BOTTOMLEFT", cx - floor(barW * 0.5), zy - bh)
-                    H.applyVerticalGradient(bar,
-                        { bc[1], bc[2], bc[3], 0.96 },
-                        { bc[1] * 0.72, bc[2] * 0.72, bc[3] * 0.72, 0.72 },
-                        { bc[1], bc[2], bc[3], 0.86 })
+                    H.applyVerticalGradient(bar, ct.profitNegBot, ct.profitNegTop, ct.profitNegFb)
                 end
                 bar:SetSize(barW, bh)
                 bar:Show()
@@ -4122,13 +4242,13 @@ function Render.renderStage(ctx)
                 hb:Show()
             end
         else
-            local profitPts = {}
+            local profitPts, profitPool = H._rawPts, H._rawPtsPool
             for i = 1, n do
                 local p = pts[i]
                 local v = H.safeNum(p.value, 0) or 0
                 local cx = mapX(i)
                 local cy = H.clamp(mapY(v), priceB + 1, priceB + priceH - 1)
-                profitPts[i] = { x = cx, y = cy, v = v }
+                H.putScratchPt(profitPts, profitPool, i, cx, cy, v)
 
                 local hb = s.hoverPool[i]
                 hb._pt = p
@@ -4141,6 +4261,7 @@ function Render.renderStage(ctx)
                 hb:SetSize(min(hw, padL + plotW - chx), plotH)
                 hb:Show()
             end
+            H.trimScratchBuf(profitPts, n)
             H.drawLuminousAreaSeries({
                 canvas = s.canvas,
                 rawPts = profitPts,
@@ -4232,7 +4353,8 @@ function Render.renderStage(ctx)
 
     -- Candlesticks (vol_price + Candles) OR Luminous Area-Fill Curve (Bloomberg mountain fill + 4.5px glow + 2.0px core)
     local bodyW = H.clamp(floor(slotW * 0.52), 5, 22)
-    local rawPts, rawPts2 = {}, {}
+    local rawPts, rawPts2 = H._rawPts, H._rawPts2
+    local rawN, rawN2 = 0, 0
 
     for i = 1, n do
         local p = pts[i]
@@ -4263,12 +4385,14 @@ function Render.renderStage(ctx)
             body:SetColorTexture(cCol[1], cCol[2], cCol[3], 0.94)
             body:Show()
         else
-            rawPts[#rawPts + 1] = { x = cx, y = cy, v = v }
+            rawN = rawN + 1
+            H.putScratchPt(rawPts, H._rawPtsPool, rawN, cx, cy, v)
             local v2 = H.safeNum(p.value2, nil)
             local cy2 = (isCraftSpread and hasV2 and v2 and v2 > 0)
                 and H.clamp(mapY(v2), priceB + 1, priceB + priceH - 1) or nil
             if cy2 then
-                rawPts2[#rawPts2 + 1] = { x = cx, y = cy2 }
+                rawN2 = rawN2 + 1
+                H.putScratchPt(rawPts2, H._rawPts2Pool, rawN2, cx, cy2)
             end
         end
 
@@ -4282,6 +4406,8 @@ function Render.renderStage(ctx)
         hb:SetSize(min(hw, padL + plotW - H.clamp(hx, padL, padL + plotW - 4)), plotH)
         hb:Show()
     end
+    H.trimScratchBuf(rawPts, rawN)
+    H.trimScratchBuf(rawPts2, rawN2)
 
     if not useCandles then
         local seriesMode = isCraftSpread and "craft" or ((kind == "wealth") and "signed" or "amber")
@@ -4918,13 +5044,14 @@ function Render.renderSpotlightGraphSlot(slot, ptsRaw, baseVal, hiHint, loHint, 
             body:Show()
         end
     else
-        local rawPts = {}
+        local rawPts, rawPool = H._rawPts, H._rawPtsPool
         for i = 1, n do
             local v = H.safeNum(pts[i].value, 0) or 0
             local cx = padL + floor(((i - 1) / (n - 1)) * plotW + 0.5)
             local cy = H.clamp(mapY(v), padB + 2, padB + plotH - 2)
-            rawPts[i] = { x = cx, y = cy, v = v }
+            H.putScratchPt(rawPts, rawPool, i, cx, cy, v)
         end
+        H.trimScratchBuf(rawPts, n)
         H.drawLuminousAreaSeries({
             canvas = sf,
             rawPts = rawPts,
@@ -4956,7 +5083,7 @@ function Render.renderSpotlight(ctx)
 
     local Model = ns.DashboardBloombergModel
     if st and not st._dualPopulated and Model and type(Model.PopulateSpotlightDualSeries) == "function" then
-        Model.PopulateSpotlightDualSeries(st, snap and snap.econKey, snap and snap.now)
+        Model.PopulateSpotlightDualSeries(st, snap and snap.econKey, snap and snap.now, snap and snap._memo)
     end
 
     local chartStyle = (ctx.state.chartStyle == "candles") and "candles" or "line"
@@ -5867,7 +5994,7 @@ function Render.paintStudioBackdrop(ctx, pal)
     end
 end
 
-function Render.applyThemeView(ctx)
+function Render.applyThemeView(ctx, chromeOnly)
     local pal = H.getPalette()
     local T = ns.Theme
     local isLight = (pal.mode == "light")
@@ -6032,16 +6159,20 @@ function Render.applyThemeView(ctx)
 
     -- Timing footer chrome ("Peak Windows | Best Trade Hours")
     ctx.timing.watchBtn:Paint(pal)
-    Render.renderTiming(ctx)
+    if not chromeOnly then
+        Render.renderTiming(ctx)
+    end
 
     -- Right Rail chrome
     ctx.rail.hdrSep:SetColorTexture(sepCol[1], sepCol[2], sepCol[3], isLight and 0.30 or 0.22)
     ctx.rail.sb:Paint(pal)
     H.setTextColor(ctx.rail.emptyFs, pal.textMuted)
     Render.paintRailFilters(ctx)
-    Render.renderRailFooter(ctx, pal)
+    if not chromeOnly then
+        Render.renderRailFooter(ctx, pal)
+    end
 
-    if ctx.state.snap then
+    if not chromeOnly and ctx.state.snap then
         Render.renderStage(ctx)
         Render.renderTickerStrip(ctx)
         Render.renderNews(ctx)
@@ -6291,17 +6422,22 @@ function UI.Create(parent, opts)
         end
     end
 
-    function view:ApplyTheme()
+    function view:ApplyTheme(chromeOnly)
         state.themeDirty = false
+        if chromeOnly == true then
+            Render.applyThemeView(ctx, true)
+            return
+        end
         if state.snap == nil then
             state.lastRenderSig = nil
         else
             local T = ns.Theme
             if T and type(T.GetCurrencyRevision) == "function" then
-                state.lastCurrencyRev = T.GetCurrencyRevision()
+                local okC, cr = pcall(T.GetCurrencyRevision)
+                if okC then state.lastCurrencyRev = H.safeNum(cr, state.lastCurrencyRev) end
             end
         end
-        Render.applyThemeView(ctx)
+        Render.applyThemeView(ctx, false)
     end
 
     function view:Refresh(force, nowOverride, refreshOpts)
@@ -6371,7 +6507,7 @@ function UI.Create(parent, opts)
             if okS and not H.isSecret(sv) and sv == true then salvageVal = true end
         end
         local salvageFlag = tostring(salvageVal)
-        local function buildRenderSig(selKey)
+        local function buildRenderSig()
             return table.concat({
                 tostring(econKey),
                 tostring(priceRev),
@@ -6381,17 +6517,13 @@ function UI.Create(parent, opts)
                 tostring(gold),
                 wlSig,
                 tostring(state.rangeKey),
-                tostring(selKey),
                 tostring(state.pinnedKey),
-                tostring(state.chartStyle),
-                tostring(state.mode),
-                tostring(state.width),
-                tostring(state.height),
                 hourBucket,
                 salvageFlag,
+                H.getPricingSigSuffix(),
             }, "|")
         end
-        local renderSig = buildRenderSig(state.selectedKey)
+        local renderSig = buildRenderSig()
         if not force and nowOverride == nil and state.snap ~= nil
             and state.lastRenderSig == renderSig
             and (state.lastCurrencyRev == nil or state.lastCurrencyRev == currencyRev) then
@@ -6506,7 +6638,7 @@ function UI.Create(parent, opts)
         state.lastPriceRev = priceRev
         state.lastCurrencyRev = currencyRev
         state.lastFreshnessText = tostring(freshness or "Live")
-        state.lastRenderSig = (nowOverride == nil) and buildRenderSig(state.selectedKey) or nil
+        state.lastRenderSig = (nowOverride == nil) and buildRenderSig() or nil
 
         Render.renderStage(ctx)
         Render.renderTickerStrip(ctx)
@@ -6558,7 +6690,7 @@ function UI.Create(parent, opts)
         if ctx.rangeSeg and ctx.rangeSeg.SetActive then
             ctx.rangeSeg:SetActive(rangeKey, silent == true)
         elseif not silent then
-            self:Refresh(true)
+            self:Refresh(false)
         end
     end
 
@@ -6573,10 +6705,12 @@ function UI.Create(parent, opts)
         end
         if state.snap then
             state.selectedStock = H.findStock(state.snap, key)
+            state.snap.selectedKey = state.selectedStock and state.selectedStock.key or state.selectedKey
+            state.snap.selectedStock = state.selectedStock
             local Model = ns.DashboardBloombergModel
             if state.selectedStock and not state.selectedStock._dualPopulated
                 and Model and type(Model.PopulateSpotlightDualSeries) == "function" then
-                Model.PopulateSpotlightDualSeries(state.selectedStock, state.snap.econKey, state.snap.now)
+                Model.PopulateSpotlightDualSeries(state.selectedStock, state.snap.econKey, state.snap.now, state.snap._memo)
             end
             Render.renderSpotlight(ctx)
             Render.renderActive(ctx)
@@ -6649,7 +6783,6 @@ function UI.Create(parent, opts)
     function view:SetChartStyle(style)
         local st = (style == "candles") and "candles" or "line"
         state.chartStyle = st
-        state.lastRenderSig = nil
         if type(_G.MerchantMasterDB) == "table" then
             _G.MerchantMasterDB.dashboardChartStyle = st
         end
@@ -6878,32 +7011,51 @@ function UI.Create(parent, opts)
         end
     end
 
-    function view:Invalidate()
+    function view:Invalidate(clearModelCache)
         state.lastRenderSig = nil
-        if ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
+        if clearModelCache == true and ns.DashboardBloombergModel and type(ns.DashboardBloombergModel.InvalidateCache) == "function" then
             ns.DashboardBloombergModel.InvalidateCache()
         end
-        if ns.DashboardBrief and type(ns.DashboardBrief.InvalidateCache) == "function" then
-            ns.DashboardBrief.InvalidateCache()
-        end
     end
+
+    local function getCurrentPriceRev()
+        local curRev = nil
+        if type(ns.GetPriceDataRevision) == "function" then
+            local okP, pr = pcall(ns.GetPriceDataRevision)
+            if okP then curRev = H.safeNum(pr, nil) end
+        end
+        return curRev or H.safeNum(ns.priceCacheEpoch, 0) or 0
+    end
+
+    local function getCurrentCurrencyRev()
+        if ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" then
+            local okC, cr = pcall(ns.Theme.GetCurrencyRevision)
+            if okC then return H.safeNum(cr, 0) or 0 end
+        end
+        return 0
+    end
+
+    view:HookScript("OnShow", function()
+        state._inOnShow = true
+    end)
 
     local T = ns.Theme
     if T and type(T.RegisterWidget) == "function" then
         T.RegisterWidget(view, function()
-            if not H.isViewVisible(view) then
+            if state._inOnShow or not H.isViewVisible(view) then
                 state.themeDirty = true
-                if state.snap == nil then
+                if not state._inOnShow and state.snap == nil then
                     state.dirty = true
                     state.lastRenderSig = nil
                 end
                 return
             end
-            view:ApplyTheme()
+            view:ApplyTheme(false)
         end)
     end
 
     view:HookScript("OnShow", function()
+        state._inOnShow = false
         syncSavedRange()
         if not H.isViewVisible(view) then
             state.dirty = true
@@ -6911,24 +7063,19 @@ function UI.Create(parent, opts)
             cancelRailTimer()
             return
         end
-        if state.themeDirty then
-            view:ApplyTheme()
-        end
-        local curRev = nil
-        if type(ns.GetPriceDataRevision) == "function" then
-            local okP, pr = pcall(ns.GetPriceDataRevision)
-            if okP then curRev = H.safeNum(pr, nil) end
-        end
-        curRev = curRev or H.safeNum(ns.priceCacheEpoch, 0) or 0
-        local curCurRev = 0
-        if ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" then
-            local okC, cr = pcall(ns.Theme.GetCurrencyRevision)
-            if okC then curCurRev = H.safeNum(cr, 0) or 0 end
-        end
-        if state.dirty or state.lastRenderSig == nil
+        local curRev = getCurrentPriceRev()
+        local curCurRev = getCurrentCurrencyRev()
+        local needsRefresh = state.dirty or state.lastRenderSig == nil
             or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
-            or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
-            if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then view:Invalidate() else state.lastRenderSig = nil end
+            or (not state.themeDirty and state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev)
+        if state.themeDirty then
+            view:ApplyTheme(needsRefresh)
+        end
+        if not needsRefresh and state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev then
+            needsRefresh = true
+        end
+        if needsRefresh then
+            state.lastRenderSig = nil
             state.dirty = false
             view:Refresh(false, state.lastNowOverride)
         end

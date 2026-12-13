@@ -1061,10 +1061,13 @@ end)
 ---------------------------------------------------------------------------------------------------
 -- 7. SETGLOBALS = 0 Bytecode Verification across Analytics, UI_DashboardBrief & This Test Suite
 ---------------------------------------------------------------------------------------------------
-testCase("7. SETGLOBALS = 0 across Store, Inventory, Model, UI, UI_DashboardBrief, and test_legacy_merge_modal.lua", function()
+testCase("7. SETGLOBALS = 0 across Store, Inventory, Transfer, Tooltips, Capture, Model, UI, UI_DashboardBrief, and test_legacy_merge_modal.lua", function()
 	local files = {
 		"Analytics/Store.lua",
 		"Analytics/Inventory.lua",
+		"Analytics/Transfer.lua",
+		"Analytics/Tooltips.lua",
+		"Analytics/Capture.lua",
 		"Analytics/Model.lua",
 		"Analytics/UI.lua",
 		"UI_DashboardBrief.lua",

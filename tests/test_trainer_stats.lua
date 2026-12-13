@@ -141,6 +141,7 @@ local function widget()
     function w:SetScript(k,f) self.scripts[k]=f end
     function w:HookScript(k,f) local old=self.scripts[k];self.scripts[k]=function(...) if old then old(...) end;f(...) end end
     function w:RegisterEvent(e) self.events[e]=true end
+    function w:UnregisterEvent(e) self.events[e]=nil end
     function w:Show() self.shown=true end
     function w:Hide() self.shown=false end
     function w:IsShown() return self.shown end
@@ -196,16 +197,16 @@ check(ui.body.text:find('AH / output: 0g 3s 20c',1,true),'shared AH price displa
 check(ui.body.text:find('Learning cost: 0g 2s 50c',1,true),'learning fee separate from craft profit')
 check(ui.body.text:find('Sales/day: 2.50 (Regional)',1,true),'velocity scope visible')
 check(ui.body.text:find('Heat: Hot',1,true),'shared heat displayed')
-full=true;call('SelectTrainerService',2)
+full=true;call('SelectTrainerService',2);drain()
 eq(ui.stats,statsB,'selection change without trainer update refreshes current recipe')
 check(ui.body.text:find('Profit / output: n/a',1,true),'missing profit never fabricated')
 check(ui.body.text:find('Market data unavailable',1,true),'missing price explained')
 services[1],services[2]=services[2],services[1]
 call('ClassTrainerFrame_Update');drain()
 eq(ui.stats,statsA,'reordered index resolves current identity again')
-call('SelectTrainerService',3)
+call('SelectTrainerService',3);drain()
 check(not panel:IsShown() and ui.stats==nil and ui.body.text=='','ambiguous selection clears stale stats')
-call('SelectTrainerService',4)
+call('SelectTrainerService',4);drain()
 check(not panel:IsShown(),'header hides overlay')
 call('SelectTrainerService',1);trade=false;call('ClassTrainerFrame_Update');drain()
 check(not panel:IsShown(),'class trainer hidden')
@@ -388,6 +389,118 @@ do
     eq(ui3.frame.point[1],'TOPRIGHT','occupied() uses dynamic card height to avoid lower right-side dock (t=270)')
     ui3.body.GetStringHeight=nil
     UIParent.GetChildren=origGetChildren
+end
+
+-- Phase-2 AH-030 & AH-031 regressions
+do
+    -- AH-030: TrainerServices.Scan skips class spells (rec==nil, pk==nil), protects Rank 1 base-name key, avoids table reallocation, returns changed
+    local db30={trainerCosts={['Potion']=250},trainerReqs={},trainerReqsByName={}}
+    local ns30={MP=ns.MP,RECIPES=ns.RECIPES}
+    assert(loadfile(addon .. 'TrainerServices.lua'))('MerchantMaster',ns30)
+    ns30.TrainerServices.Initialize(function() return db30 end)
+    local savedInfo,savedCost,savedSkill,savedLvl,savedNum,savedTip=GetTrainerServiceInfo,GetTrainerServiceCost,GetTrainerServiceSkillReq,GetTrainerServiceLevelReq,GetNumTrainerServices,C_TooltipInfo
+    local rows30={
+        {'Sinister Strike','Rank 4','available',nil,9000,nil,nil,24},
+        {'Potion','Rank 2','available',102,500,'Alchemy',75,20},
+    }
+    GetNumTrainerServices=function() return #rows30 end
+    GetTrainerServiceInfo=function(i) local r=rows30[i]; return r[1],r[2],r[3] end
+    GetTrainerServiceCost=function(i) return rows30[i][5] end
+    GetTrainerServiceSkillReq=function(i) return rows30[i][6],rows30[i][7] end
+    GetTrainerServiceLevelReq=function(i) return rows30[i][8] end
+    C_TooltipInfo={GetTrainerService=function(i) local id=rows30[i][4]; return id and {id=id} or nil end}
+
+    local ok1,err1,chg1=ns30.TrainerServices.Scan(false)
+    check(ok1==true and err1==nil and chg1==true,'AH-030: first profession trainer scan reports changed=true')
+    check(db30.trainerCosts['Sinister Strike']==nil,'AH-030: non-profession class spell (rec==nil, pk==nil) is not persisted into trainerCosts')
+    eq(db30.trainerCosts['Potion'],250,'AH-030: Rank 2 service does not overwrite Rank 1 base-name key in trainerCosts')
+    eq(db30.trainerCosts['Potion II'],500,'AH-030: Rank 2 service caches normalized ranked name key')
+    eq(db30.trainerCosts[102],500,'AH-030: Rank 2 service caches spellID key')
+    local reqTblRef=db30.trainerReqs.alchemy[102]
+    local reqByNameRef=db30.trainerReqsByName['alchemy|Potion II']
+    local ok2,err2,chg2=ns30.TrainerServices.Scan(false)
+    check(ok2==true and err2==nil and chg2==false,'AH-030: unchanged repeat scan reports changed=false')
+    check(rawequal(db30.trainerReqs.alchemy[102],reqTblRef) and rawequal(db30.trainerReqsByName['alchemy|Potion II'],reqByNameRef),
+        'AH-030: unchanged repeat scan reuses existing trainerReqs/trainerReqsByName tables without reallocation')
+
+    -- Class-only trainer scan returns changed=false
+    rows30={{'Backstab','Rank 3','available',nil,5000,nil,nil,20}}
+    local ok3,err3,chg3=ns30.TrainerServices.Scan(false)
+    check(ok3==true and err3==nil and chg3==false and db30.trainerCosts['Backstab']==nil,
+        'AH-030: class-only trainer scan returns changed=false and writes zero entries')
+    GetTrainerServiceInfo,GetTrainerServiceCost,GetTrainerServiceSkillReq,GetTrainerServiceLevelReq,GetNumTrainerServices,C_TooltipInfo=savedInfo,savedCost,savedSkill,savedLvl,savedNum,savedTip
+
+    -- AH-031: UI_TrainerStats dynamic event registration, queued selection coalescing, single GetChildren scan, bounds/cardH cache, alpha-0/BACKGROUND-LOW filtering
+    local ns31={TrainerServices=ns.TrainerServices,RecipeStats=ns.RecipeStats}
+    local savedCTF=ClassTrainerFrame
+    local savedHooks=hooks
+    local savedSetSel=ClassTrainer_SetSelection
+    local savedKids=UIParent.GetChildren
+    hooks={}
+    ClassTrainerFrame=nil
+    ClassTrainer_SetSelection=function(i) selection=i end
+    assert(loadfile(addon .. 'UI_TrainerStats.lua'))('MerchantMaster',ns31)
+    local ui31=ns31.TrainerStats
+    ui31.Initialize(function() return context end)
+    check(ui31.events.events['ADDON_LOADED']==true and ui31.events.events['TRAINER_SHOW']==true,
+        'AH-031: pre-attach registers only ADDON_LOADED and TRAINER_SHOW')
+    check(not ui31.events.events['SPELLS_CHANGED'] and not ui31.events.events['SKILL_LINES_CHANGED']
+        and not ui31.events.events['TRADE_SKILL_UPDATE'] and not ui31.events.events['TRAINER_UPDATE']
+        and not ui31.events.events['TRAINER_SERVICE_INFO_NAME_UPDATE'],
+        'AH-031: idle closed trainer does not register skill/spell/trainer-update events 24/7')
+
+    ClassTrainerFrame=widget(); ClassTrainerFrame.left=300; ClassTrainerFrame.right=450; ClassTrainerFrame.shown=false
+    fire('ADDON_LOADED','Blizzard_TrainerUI'); drain()
+    check(ui31.frame~=nil and not ui31.events.events['ADDON_LOADED'],
+        'AH-031: ADDON_LOADED unregistered immediately once attached')
+    check(not ui31.events.events['SPELLS_CHANGED'] and not ui31.events.events['TRAINER_UPDATE'],
+        'AH-031: attaching to hidden ClassTrainerFrame keeps open-only events unregistered')
+
+    -- Opening trainer registers open-only events; closing unregisters them
+    ClassTrainerFrame.shown=true; selection=1; full=true
+    fire('TRAINER_SHOW'); drain()
+    check(ui31.events.events['TRAINER_UPDATE']==true and ui31.events.events['SPELLS_CHANGED']==true
+        and ui31.events.events['SKILL_LINES_CHANGED']==true and ui31.events.events['TRADE_SKILL_UPDATE']==true,
+        'AH-031: open trainer registers dynamic trainer/skill/spell events')
+
+    -- SelectTrainerService + ClassTrainer_SetSelection + ClassTrainerFrame_Update coalesce to 1 RecipeStats.Get
+    local beforeClickGets=gets
+    call('ClassTrainer_SetSelection',1)
+    call('SelectTrainerService',1)
+    call('ClassTrainerFrame_Update')
+    drain()
+    eq(gets,beforeClickGets+1,'AH-031: SelectTrainerService + ClassTrainer_SetSelection + ClassTrainerFrame_Update coalesce to 1 refresh')
+
+    -- anchor() ignores alpha==0 and BACKGROUND/LOW strata frames, collects GetChildren once per anchor, and skips occupied() when bounds/cardH unchanged
+    local alphaZero=widget(); alphaZero.left=460; alphaZero.right=740; alphaZero.GetAlpha=function() return 0 end
+    local lowStrata=widget(); lowStrata.left=460; lowStrata.right=740; lowStrata.GetFrameStrata=function() return 'LOW' end
+    local bgStrata=widget(); bgStrata.left=460; bgStrata.right=740; bgStrata.GetFrameStrata=function() return 'BACKGROUND' end
+    local kidsCalls=0
+    UIParent.GetChildren=function() kidsCalls=kidsCalls+1; return alphaZero, lowStrata, bgStrata end
+    ui31.Refresh()
+    eq(kidsCalls,1,'AH-031: anchor() scans UIParent:GetChildren() once on initial placement')
+    eq(ui31.frame.point[1],'TOPLEFT','AH-031: alpha-0 and BACKGROUND/LOW strata frames are ignored as side docks')
+    ui31.Refresh()
+    ui31.Refresh()
+    eq(kidsCalls,1,'AH-031: unchanged ClassTrainerFrame bounds and cardH skip repeated GetChildren() scans')
+
+    -- When both right and left edges are checked (crowded right side), GetChildren() is STILL called only once
+    local realDock=widget(); realDock.left=460; realDock.right=740; realDock.GetAlpha=function() return 1 end; realDock.GetFrameStrata=function() return 'MEDIUM' end
+    local twoEdgeCalls=0
+    UIParent.GetChildren=function() twoEdgeCalls=twoEdgeCalls+1; return realDock end
+    ui31.Refresh()
+    eq(twoEdgeCalls,1,'AH-031: right+left occupied checks reuse a single GetChildren() snapshot')
+    eq(ui31.frame.point[1],'TOPRIGHT','AH-031: visible MEDIUM-strata dock still pushes card to left edge')
+
+    -- Closing unregisters all open-only events again
+    fire('TRAINER_CLOSED'); drain()
+    check(ui31.events.events['TRAINER_SHOW']==true and not ui31.events.events['TRAINER_UPDATE']
+        and not ui31.events.events['SPELLS_CHANGED'] and not ui31.events.events['SKILL_LINES_CHANGED']
+        and not ui31.events.events['TRADE_SKILL_UPDATE'] and not ui31.events.events['NEW_RECIPE_LEARNED']
+        and not ui31.events.events['TRAINER_SERVICE_INFO_NAME_UPDATE'],
+        'AH-031: TRAINER_CLOSED unregisters all open-only events while keeping TRAINER_SHOW')
+
+    ClassTrainerFrame=savedCTF; hooks=savedHooks; ClassTrainer_SetSelection=savedSetSel; UIParent.GetChildren=savedKids
 end
 if arg and arg[1]=='--real' then
     local scratch=((debug and debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")) or "./")

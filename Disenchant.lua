@@ -222,55 +222,54 @@ do
 
 	-- Complete NonDisenchantable blacklist from TSM LibTSMData/Item/NonDisenchantable.lua (196 IDs)
 	-- plus WoW: Forever DB2 ItemSparse ITEM_FLAG_NO_DISENCHANT (0x8000) crafted wands & catalog items.
-	ns.DE_NON_DISENCHANTABLE = {
-		[38] = true, [45] = true, [49] = true, [53] = true, [127] = true, [148] = true, [154] = true,
-		[2105] = true, [2575] = true, [2576] = true, [2577] = true, [2579] = true, [2587] = true,
-		[3426] = true, [3427] = true, [3428] = true,
-		[4330] = true, [4332] = true, [4333] = true, [4334] = true, [4335] = true, [4336] = true, [4344] = true,
-		[5107] = true, [6096] = true, [6097] = true, [6117] = true, [6120] = true, [6125] = true, [6134] = true,
-		[6136] = true, [6384] = true, [6385] = true, [6795] = true, [6796] = true, [6833] = true,
-		[10034] = true, [10052] = true, [10054] = true, [10055] = true, [10056] = true,
-		[11287] = true, [11288] = true, [11289] = true, [11290] = true,
-		[13347] = true, [16059] = true, [16060] = true, [17723] = true, [18231] = true,
-		[20033] = true, [20034] = true, -- Zandalar Robes (DB2 NO_DISENCHANT)
-		[20406] = true, [20407] = true, [20408] = true, [20897] = true, [20901] = true, [21766] = true,
-		[22749] = true, [22750] = true, -- Sentinel's Pants (DB2 NO_DISENCHANT)
-		[23345] = true, [23473] = true, [23476] = true, [24143] = true, [24358] = true, [31279] = true,
-		[41248] = true, [41249] = true, [41250] = true, [41251] = true, [41252] = true, [41253] = true, [41254] = true, [41255] = true,
-		[42360] = true, [42361] = true, [42363] = true, [42365] = true, [42368] = true, [42369] = true, [42370] = true,
-		[42371] = true, [42372] = true, [42373] = true, [42374] = true, [42375] = true, [42376] = true, [42377] = true, [42378] = true,
-		[44693] = true, [44694] = true,
-		[45664] = true, [45666] = true, [45667] = true, [45668] = true, [45669] = true, [45670] = true, [45671] = true, [45672] = true, [45673] = true, [45674] = true,
-		[48663] = true, [49567] = true, [52252] = true, [52485] = true, [52486] = true, [52487] = true, [52488] = true, [52548] = true,
-		[53852] = true, [60223] = true, [68611] = true, [75274] = true, [84661] = true, [89586] = true,
-		[97826] = true, [97827] = true, [97828] = true, [97829] = true, [97830] = true, [97831] = true, [97832] = true,
-		[109262] = true, [122604] = true, [127842] = true, [128023] = true, [128024] = true,
-		[141408] = true, [151607] = true, [151771] = true, [151772] = true, [152632] = true, [152633] = true, [152635] = true, [152637] = true,
-		[167081] = true, [167082] = true,
-		[167177] = true, [167178] = true, [167179] = true, [167180] = true, [167181] = true, [167182] = true, [167183] = true, [167184] = true,
-		[167185] = true, [167186] = true, [167187] = true, [167188] = true, [167189] = true, [167190] = true, [167191] = true, [167192] = true,
-		[167193] = true, [167194] = true, [167195] = true, [167196] = true, [167197] = true,
-		[186056] = true, [186058] = true, [186163] = true,
+	-- Alias ns.DE_DB2_NON_DISENCHANTABLE in-place so both names share one hash table without a 1,615-entry copy loop.
+	local nonDE = (type(ns.DE_DB2_NON_DISENCHANTABLE) == "table") and ns.DE_DB2_NON_DISENCHANTABLE or {}
+	ns.DE_NON_DISENCHANTABLE = nonDE
+	local HARDCODED_NON_DISENCHANTABLE = {
+		38, 45, 49, 53, 127, 148, 154,
+		2105, 2575, 2576, 2577, 2579, 2587,
+		3426, 3427, 3428,
+		4330, 4332, 4333, 4334, 4335, 4336, 4344,
+		5107, 6096, 6097, 6117, 6120, 6125, 6134,
+		6136, 6384, 6385, 6795, 6796, 6833,
+		10034, 10052, 10054, 10055, 10056,
+		11287, 11288, 11289, 11290,
+		13347, 16059, 16060, 17723, 18231,
+		20033, 20034, -- Zandalar Robes (DB2 NO_DISENCHANT)
+		20406, 20407, 20408, 20897, 20901, 21766,
+		22749, 22750, -- Sentinel's Pants (DB2 NO_DISENCHANT)
+		23345, 23473, 23476, 24143, 24358, 31279,
+		41248, 41249, 41250, 41251, 41252, 41253, 41254, 41255,
+		42360, 42361, 42363, 42365, 42368, 42369, 42370,
+		42371, 42372, 42373, 42374, 42375, 42376, 42377, 42378,
+		44693, 44694,
+		45664, 45666, 45667, 45668, 45669, 45670, 45671, 45672, 45673, 45674,
+		48663, 49567, 52252, 52485, 52486, 52487, 52488, 52548,
+		53852, 60223, 68611, 75274, 84661, 89586,
+		97826, 97827, 97828, 97829, 97830, 97831, 97832,
+		109262, 122604, 127842, 128023, 128024,
+		141408, 151607, 151771, 151772, 152632, 152633, 152635, 152637,
+		167081, 167082,
+		167177, 167178, 167179, 167180, 167181, 167182, 167183, 167184,
+		167185, 167186, 167187, 167188, 167189, 167190, 167191, 167192,
+		167193, 167194, 167195, 167196, 167197,
+		186056, 186058, 186163,
 		-- WoW: Forever crafted Enchanting wands (DB2 ItemSparse Flags_0 & 0x8000 = ITEM_FLAG_NO_DISENCHANT)
-		[217287] = true, -- Greater Mystic Wand (Forever ID)
-		[231955] = true, [231956] = true, [231957] = true, [231958] = true, [231959] = true, [231960] = true, [231961] = true, [231962] = true,
-		[231963] = true, [231964] = true, [231965] = true, [231966] = true, [231967] = true, [231968] = true, [231969] = true, [231970] = true,
-		[234830] = true, [234831] = true, [234832] = true, [234833] = true, [234834] = true, [234835] = true, [234836] = true, [234837] = true,
-		[234881] = true, [234882] = true, [234883] = true, [234884] = true, [234885] = true, [234886] = true, [234887] = true, [234888] = true,
-		[234924] = true, [234925] = true, [234926] = true, [234927] = true, [234928] = true, [234929] = true, [234930] = true, [234931] = true,
-		[247789] = true, -- Novice's Practice Wand
-		[249144] = true, -- Twisted Nether Wand
-		[249232] = true, -- Lesser Eternal Wand
-		[249234] = true, -- Dreambough Wand
-		[249237] = true, -- Greater Eternal Wand
-		[249385] = true, -- Brilliant Wand
+		217287, -- Greater Mystic Wand (Forever ID)
+		231955, 231956, 231957, 231958, 231959, 231960, 231961, 231962,
+		231963, 231964, 231965, 231966, 231967, 231968, 231969, 231970,
+		234830, 234831, 234832, 234833, 234834, 234835, 234836, 234837,
+		234881, 234882, 234883, 234884, 234885, 234886, 234887, 234888,
+		234924, 234925, 234926, 234927, 234928, 234929, 234930, 234931,
+		247789, -- Novice's Practice Wand
+		249144, -- Twisted Nether Wand
+		249232, -- Lesser Eternal Wand
+		249234, -- Dreambough Wand
+		249237, -- Greater Eternal Wand
+		249385, -- Brilliant Wand
 	}
-
-	-- Merge WoW: Forever DB2 ItemSparse ITEM_FLAG_NO_DISENCHANT (0x8000) equipment IDs
-	if type(ns.DE_DB2_NON_DISENCHANTABLE) == "table" then
-		for id in pairs(ns.DE_DB2_NON_DISENCHANTABLE) do
-			ns.DE_NON_DISENCHANTABLE[id] = true
-		end
+	for i = 1, #HARDCODED_NON_DISENCHANTABLE do
+		nonDE[HARDCODED_NON_DISENCHANTABLE[i]] = true
 	end
 
 	-- Excluded equipLocs: non-equippable, cosmetic shirts/tabards, trinkets, containers/ammo, thrown.
@@ -630,6 +629,10 @@ do
 	local DE_DB_META_EVICT = 512
 	local deMetaDBRef = nil
 	local deMetaDBCount = 0
+	local MAX_BY_ITEM_OBS = 2000
+	local BY_ITEM_OBS_EVICT_BATCH = 64
+	local byItemObsRef = nil
+	local byItemObsCount = 0
 
 	local function cacheItemMetaInDB(itemID, quality, ilvl, classID, subclassID, equipLoc)
 		local db = _G.MerchantMasterDB
@@ -995,8 +998,9 @@ do
 			end
 		end
 
-		-- 3. Synthesize from GetItemInfoInstant + hintMeta when live & static/packed/DB fallbacks all miss
-		if not metaSource and safeHint then
+		-- 3. Fast-reject non-equipment via GetItemInfoInstant unconditionally when live & static/packed/DB fallbacks miss,
+		--    and synthesize browse_hint metadata when safeHint is provided.
+		if not metaSource then
 			local instClassID, instSubclassID, instEquipLoc
 			local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 			if type(getInstant) == "function" then
@@ -1015,41 +1019,50 @@ do
 			end
 
 			local hClassID = instClassID
-			if hClassID == nil and isFiniteNumber(safeHint.classID) then
+			if hClassID == nil and safeHint and isFiniteNumber(safeHint.classID) then
 				hClassID = math.floor(safeHint.classID)
 			end
 			local hSubclassID = instSubclassID
 			if hSubclassID == nil then
-				hSubclassID = isFiniteNumber(safeHint.subclassID) and math.floor(safeHint.subclassID) or 0
+				hSubclassID = (safeHint and isFiniteNumber(safeHint.subclassID)) and math.floor(safeHint.subclassID) or 0
 			end
 			local hEquipLoc = (instEquipLoc and instEquipLoc ~= "") and instEquipLoc
-				or ((readable(safeHint.equipLoc) and type(safeHint.equipLoc) == "string") and safeHint.equipLoc or "")
-			local hQuality = isFiniteNumber(safeHint.quality) and math.floor(safeHint.quality) or nil
-			local hIlvl = isFiniteNumber(safeHint.ilvl) and math.floor(safeHint.ilvl) or nil
+				or ((safeHint and readable(safeHint.equipLoc) and type(safeHint.equipLoc) == "string") and safeHint.equipLoc or "")
 
 			if hClassID ~= nil and hClassID ~= ARMOR and hClassID ~= WEAPON then
 				return false, "ineligible", nil
 			end
-			if hQuality ~= nil and (hQuality < 2 or hQuality > 4) then
+			if hEquipLoc ~= "" and DE_EXCLUDED_EQUIPLOCS[hEquipLoc] then
 				return false, "ineligible", nil
 			end
-			if hClassID ~= nil and hQuality ~= nil and hIlvl ~= nil and hIlvl > 0 and hEquipLoc ~= "" then
-				classID = hClassID
-				subclassID = hSubclassID
-				equipLoc = hEquipLoc
-				quality = hQuality
-				ilvl = hIlvl
-				name = (readable(safeHint.name) and type(safeHint.name) == "string" and safeHint.name ~= "" and safeHint.name)
-					or (ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[itemID])
-					or (ns.ITEMS and ns.ITEMS[itemID] and ns.ITEMS[itemID].name)
-					or ("Item #" .. tostring(itemID))
-				metaSource = "browse_hint"
-			elseif hEquipLoc ~= "" and DE_EXCLUDED_EQUIPLOCS[hEquipLoc] then
+			if hEquipLoc == "" and instClassID ~= nil and instEquipLoc == "" then
 				return false, "ineligible", nil
-			elseif hClassID == WEAPON and (hSubclassID == 20 or hSubclassID == 16) then
+			end
+			if hClassID == WEAPON and (hSubclassID == 20 or hSubclassID == 16) then
 				return false, "ineligible", nil
-			elseif hClassID == ARMOR and hSubclassID == 5 then
+			end
+			if hClassID == ARMOR and hSubclassID == 5 then
 				return false, "ineligible", nil
+			end
+
+			if safeHint then
+				local hQuality = isFiniteNumber(safeHint.quality) and math.floor(safeHint.quality) or nil
+				local hIlvl = isFiniteNumber(safeHint.ilvl) and math.floor(safeHint.ilvl) or nil
+				if hQuality ~= nil and (hQuality < 2 or hQuality > 4) then
+					return false, "ineligible", nil
+				end
+				if hClassID ~= nil and hQuality ~= nil and hIlvl ~= nil and hIlvl > 0 and hEquipLoc ~= "" then
+					classID = hClassID
+					subclassID = hSubclassID
+					equipLoc = hEquipLoc
+					quality = hQuality
+					ilvl = hIlvl
+					name = (readable(safeHint.name) and type(safeHint.name) == "string" and safeHint.name ~= "" and safeHint.name)
+						or (ns.ITEM_NAMES_BY_ID and ns.ITEM_NAMES_BY_ID[itemID])
+						or (ns.ITEMS and ns.ITEMS[itemID] and ns.ITEMS[itemID].name)
+						or ("Item #" .. tostring(itemID))
+					metaSource = "browse_hint"
+				end
 			end
 		end
 
@@ -1190,32 +1203,47 @@ do
 		local sourceTag = (opts.source == "helper") and "helper" or "manual"
 		local nowTs = (type(_G.time) == "function") and _G.time() or 0
 
-		local itemEntry = getOrInitRawObsEntry(store.byItem, srcID)
+		local byItem = store.byItem
+		if byItem ~= byItemObsRef then
+			byItemObsRef = byItem
+			local n = 0
+			for _ in pairs(byItem) do
+				n = n + 1
+			end
+			byItemObsCount = n
+		end
+		local isNewItemEntry = (type(byItem[srcID]) ~= "table")
+		local itemEntry = getOrInitRawObsEntry(byItem, srcID)
+		if isNewItemEntry then
+			byItemObsCount = byItemObsCount + 1
+		end
 		applyCastToEntry(itemEntry, castQty, isAS, sourceTag, nowTs, salvagerEligibleByMat)
 
 		-- Bound per-item observation store so SavedVariables never grow unbounded (byBucket retains aggregate stats)
-		local MAX_BY_ITEM_OBS = 2000
-		local byItemCount = 0
-		for _ in pairs(store.byItem) do
-			byItemCount = byItemCount + 1
-		end
-		if byItemCount > MAX_BY_ITEM_OBS then
+		if byItemObsCount > MAX_BY_ITEM_OBS then
 			local candidates = {}
-			for k, v in pairs(store.byItem) do
+			local realCount = 0
+			for k, v in pairs(byItem) do
+				realCount = realCount + 1
 				if k ~= srcID then
 					local lastAt = (type(v) == "table" and isFiniteNumber(v.lastAt)) and v.lastAt or 0
 					local casts = (type(v) == "table" and isFiniteNumber(v.casts)) and v.casts or 0
 					candidates[#candidates + 1] = { key = k, lastAt = lastAt, casts = casts }
 				end
 			end
-			table.sort(candidates, function(a, b)
-				if a.lastAt ~= b.lastAt then return a.lastAt < b.lastAt end
-				if a.casts ~= b.casts then return a.casts < b.casts end
-				return tostring(a.key) < tostring(b.key)
-			end)
-			local toDrop = byItemCount - MAX_BY_ITEM_OBS
-			for i = 1, math.min(toDrop, #candidates) do
-				store.byItem[candidates[i].key] = nil
+			byItemObsCount = realCount
+			if byItemObsCount > MAX_BY_ITEM_OBS then
+				table.sort(candidates, function(a, b)
+					if a.lastAt ~= b.lastAt then return a.lastAt < b.lastAt end
+					if a.casts ~= b.casts then return a.casts < b.casts end
+					return tostring(a.key) < tostring(b.key)
+				end)
+				local over = byItemObsCount - MAX_BY_ITEM_OBS
+				local toDrop = math.min(#candidates, math.max(over, BY_ITEM_OBS_EVICT_BATCH))
+				for i = 1, toDrop do
+					byItem[candidates[i].key] = nil
+				end
+				byItemObsCount = math.max(0, byItemObsCount - toDrop)
 			end
 		end
 

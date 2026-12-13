@@ -95,6 +95,7 @@ _G.CreateFrame = function(frameType)
 		_scripts = {},
 	}
 	function f:RegisterEvent(ev) self._events[ev] = true end
+	function f:UnregisterEvent(ev) self._events[ev] = nil end
 	function f:SetScript(name, fn) self._scripts[name] = fn end
 	function f:GetScript(name) return self._scripts[name] end
 	function f:FireEvent(ev, ...)
@@ -3174,6 +3175,210 @@ do
 	SE.ClearVendorDeals()
 	ns.AHChannel = origAHCh18
 	ns.MarketScan = origMS18
+end
+
+-------------------------------------------------------------------------------
+-- 19. Phase-2 AH-028 (BeginEval wrapping, single hydrate, ladder/history dedupe, dynamic events)
+-------------------------------------------------------------------------------
+do
+	-- AH-028a: Dynamic event registration (only AUCTION_HOUSE_SHOW/CLOSED while idle outside AH)
+	SE.OnEvent("AUCTION_HOUSE_CLOSED")
+	local ef = SE.eventFrame
+	check(ef._events["AUCTION_HOUSE_SHOW"] == true and ef._events["AUCTION_HOUSE_CLOSED"] == true,
+		"AH-028: Lifecycle events AUCTION_HOUSE_SHOW and AUCTION_HOUSE_CLOSED remain registered")
+	check(ef._events["UI_ERROR_MESSAGE"] == nil
+		and ef._events["GET_ITEM_INFO_RECEIVED"] == nil
+		and ef._events["ITEM_SEARCH_RESULTS_UPDATED"] == nil
+		and ef._events["COMMODITY_PRICE_UPDATED"] == nil
+		and ef._events["AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED"] == nil,
+		"AH-028: AH, error, and item-load events are unregistered when idle outside AH")
+
+	-- Uncached item outside AH dynamically registers GET_ITEM_INFO_RECEIVED, then unregisters once resolved
+	local dynItemID = 941001
+	mockItemInfo[dynItemID] = nil
+	SE.IngestBrowseBatch({
+		{ itemID = dynItemID, minPrice = 5000, totalQuantity = 1, isCommodity = false },
+	}, "Forever-EU", { autoVendor = true, autoDE = false })
+	check(ef._events["GET_ITEM_INFO_RECEIVED"] == true and ef._events["UI_ERROR_MESSAGE"] == nil,
+		"AH-028: Uncached candidate dynamically registers GET_ITEM_INFO_RECEIVED without registering AH/UI_ERROR events")
+	mockItemInfo[dynItemID] = { "Dyn Resolve Sword", "|cff1eff00|Hitem:941001|h[Dyn Resolve Sword]|h|r", 2, 15000, 1 }
+	SE.OnEvent("GET_ITEM_INFO_RECEIVED", dynItemID, true)
+	check(ef._events["GET_ITEM_INFO_RECEIVED"] == nil,
+		"AH-028: Resolving final pending item unregisters GET_ITEM_INFO_RECEIVED automatically")
+	mockItemInfo[dynItemID] = nil
+	SE.ClearVendorDeals()
+
+	-- Opening AH registers active AH/error events; closing AH unregisters them
+	SE.OnEvent("AUCTION_HOUSE_SHOW")
+	check(ef._events["UI_ERROR_MESSAGE"] == true
+		and ef._events["ITEM_SEARCH_RESULTS_UPDATED"] == true
+		and ef._events["COMMODITY_PRICE_UPDATED"] == true
+		and ef._events["AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED"] == true,
+		"AH-028: AUCTION_HOUSE_SHOW registers AH search, purchase, throttle, and UI_ERROR events")
+	SE.OnEvent("AUCTION_HOUSE_CLOSED")
+	check(ef._events["UI_ERROR_MESSAGE"] == nil and ef._events["ITEM_SEARCH_RESULTS_UPDATED"] == nil,
+		"AH-028: AUCTION_HOUSE_CLOSED unregisters all AH and UI_ERROR events")
+
+	-- AH-028b: BeginEval/EndEval balanced wrapping + uiPriceBank forwarding + single hydrate + econOverride on conservative cap
+	local evalDepth, beginCalls, endCalls = 0, 0, 0
+	local lastBank = nil
+	local mockBank = { canonicalPrice = {} }
+	local origApp = ns.app
+	local origBegin, origEnd = ns.BeginEval, ns.EndEval
+	local origCons = ns.GetConservativeSaleUnitPrice
+	local origQuerySnap = ns.QueryLocalSnapshot
+	local origHasSnap = ns.HasSnapshots
+	ns.app = { uiPriceBank = mockBank }
+	ns.BeginEval = function(bank)
+		evalDepth = evalDepth + 1
+		beginCalls = beginCalls + 1
+		lastBank = bank
+	end
+	ns.EndEval = function()
+		evalDepth = evalDepth - 1
+		endCalls = endCalls + 1
+	end
+	local seenConsEcon = nil
+	ns.GetConservativeSaleUnitPrice = function(itemID, rawAHUnit, econOv)
+		seenConsEcon = econOv
+		return origCons(itemID, rawAHUnit)
+	end
+	local refVal = SE.GetReferencePrice(2770, "Test-Custom-Econ")
+	check(refVal ~= nil and seenConsEcon == "Test-Custom-Econ",
+		"AH-028: SE.GetReferencePrice forwards econ to GetConservativeSaleUnitPrice")
+
+	-- Verify BuildGapShortlist calls hydrateSnapshotItems ONCE (not twice) when browseOnly=false and HasSnapshots is nil
+	local hydrateProbes = 0
+	local origParsedProbe = ns.snapshotParsed
+	ns.snapshotParsed = {
+		["Forever-EU"] = {
+			items = { [2770] = { minBuyout = 500, qty = 20, updatedAt = mockNow } },
+		},
+	}
+	ns.HasSnapshots = nil
+	ns.QueryLocalSnapshot = function(id, econ)
+		if id == 2447 then hydrateProbes = hydrateProbes + 1 end
+		return origQuerySnap(id, econ)
+	end
+	beginCalls, endCalls, evalDepth, lastBank = 0, 0, 0, nil
+	SE.BuildGapShortlist({ econ = "Forever-EU", browseOnly = false, forceRedrill = true })
+	ns.snapshotParsed = origParsedProbe
+	check(beginCalls == 1 and endCalls == 1 and evalDepth == 0 and lastBank == mockBank,
+		"AH-028: BuildGapShortlist balances BeginEval(uiPriceBank)/EndEval (beg=" .. beginCalls .. ", end=" .. endCalls .. ")")
+	check(hydrateProbes == 1,
+		"AH-028: BuildGapShortlist calls hydrateSnapshotItems once instead of twice (probes=" .. hydrateProbes .. ")")
+
+	-- Verify ScanSnapshotForGapDeals, ScanSnapshotForVendorDeals, ScanSnapshotForDEDeals, RefreshDEDealsFromCache balance BeginEval/EndEval
+	beginCalls, endCalls, evalDepth = 0, 0, 0
+	SE.ScanSnapshotForGapDeals("Forever-EU")
+	check(beginCalls >= 2 and beginCalls == endCalls and evalDepth == 0,
+		"AH-028: ScanSnapshotForGapDeals nests and balances BeginEval/EndEval")
+
+	beginCalls, endCalls, evalDepth = 0, 0, 0
+	SE.ScanSnapshotForVendorDeals("Forever-EU")
+	check(beginCalls == 1 and endCalls == 1 and evalDepth == 0,
+		"AH-028: ScanSnapshotForVendorDeals balances BeginEval/EndEval")
+
+	beginCalls, endCalls, evalDepth = 0, 0, 0
+	SE.ScanSnapshotForDEDeals("Forever-EU")
+	check(beginCalls == 1 and endCalls == 1 and evalDepth == 0,
+		"AH-028: ScanSnapshotForDEDeals balances BeginEval/EndEval")
+
+	beginCalls, endCalls, evalDepth = 0, 0, 0
+	SE.RefreshDEDealsFromCache("Forever-EU")
+	check(beginCalls == 1 and endCalls == 1 and evalDepth == 0,
+		"AH-028: RefreshDEDealsFromCache balances BeginEval/EndEval")
+
+	-- AH-028c: getItemPriceLadder skips GetItemSnapshotDepth when lotsAt >= depthAt, and uses Snapshot when depthAt > lotsAt
+	local ladderItemID = 57001
+	local origDepthFn = ns.Pricing.GetItemSnapshotDepth
+	local origMetaFn = ns.Pricing.GetSnapshotMeta
+	local origAhLots28 = MerchantMasterDB.ahLots
+	local depthCalls = 0
+	ns.Pricing.GetItemSnapshotDepth = function(id, econ)
+		if id == ladderItemID then
+			depthCalls = depthCalls + 1
+			return { { price = 15000, qty = 4 }, { price = 25000, qty = 2 } }
+		end
+		return origDepthFn(id, econ)
+	end
+	ns.Pricing.GetSnapshotMeta = function() return { updatedAt = 1000 } end
+	MerchantMasterDB.ahLots = {
+		["Forever-EU"] = {
+			[ladderItemID] = { at = 2000, lots = { { price = 15000, qty = 2 }, { price = 18000, qty = 3 } } },
+		},
+	}
+	SE.ClearDEDeals()
+	SE.deDeals = {
+		{
+			idKey = "de:" .. tostring(ladderItemID),
+			mode = "de",
+			itemID = ladderItemID,
+			economy = "Forever-EU",
+			buyUnit = 15000,
+			ahPrice = 15000,
+			listedQty = 5,
+			quantity = 5,
+			deNet = 35000,
+			deAsNet = 42000,
+			deGross = 36842,
+			deAsGross = 44211,
+			deValue = 35000,
+			status = "unverified",
+		},
+	}
+	SE.deDealsByKey = { [SE.deDeals[1].idKey] = SE.deDeals[1] }
+	depthCalls = 0
+	SE.RefreshDEDealsFromCache("Forever-EU")
+	check(depthCalls == 0 and SE.deDeals[1].buyQty == 5,
+		"AH-028: getItemPriceLadder skips GetItemSnapshotDepth completely when ahLots.at >= snapshot.updatedAt (calls=" .. depthCalls .. ")")
+
+	-- Now make Snapshot newer than ahLots (lotsAt=500 < depthAt=1000) -> decodes Snapshot depth (4 @ 15000 + 2 @ 25000 = 6)
+	MerchantMasterDB.ahLots["Forever-EU"][ladderItemID].at = 500
+	depthCalls = 0
+	SE.RefreshDEDealsFromCache("Forever-EU")
+	check(depthCalls == 1 and SE.deDeals[1].buyQty == 6,
+		"AH-028: getItemPriceLadder uses newer Snapshot depth when snapshot.updatedAt > ahLots.at (calls=" .. depthCalls .. ", qty=" .. tostring(SE.deDeals[1].buyQty) .. ")")
+
+	-- AH-028d: hasSufficientLocalHistory skips overlapping itemIDs already checked in ahHistory
+	local origHist28, origDaily28 = MerchantMasterDB.ahHistory, MerchantMasterDB.ahDaily
+	local origParsed28 = ns.snapshotParsed
+	-- Put key 942001 in BOTH ahHistory and ahDaily and count ahPrices probes inside resolveCurrentScanExcludeTs
+	MerchantMasterDB.ahHistory = { ["Cold-Overlap-Econ"] = { [942001] = { { t = mockNow - 3600, p = 1000, q = 1 } } } }
+	MerchantMasterDB.ahDaily = { ["Cold-Overlap-Econ"] = { [942001] = {} } }
+	local origPrices28 = MerchantMasterDB.ahPrices
+	local priceProbes942001 = 0
+	MerchantMasterDB.ahPrices = {
+		["Cold-Overlap-Econ"] = setmetatable({}, {
+			__index = function(_, k)
+				if k == 942001 then priceProbes942001 = priceProbes942001 + 1 end
+				return nil
+			end,
+		}),
+	}
+	ns.snapshotParsed = {}
+	ns.QueryLocalSnapshot = function() return nil, nil end
+	local coldList, _, coldMeta = SE.BuildGapShortlist({ econ = "Cold-Overlap-Econ", browseOnly = true, forceRedrill = true })
+	check(coldMeta and coldMeta.reason == "insufficient_live_history",
+		"AH-028: Cold overlap economy still detects insufficient_live_history")
+	check(priceProbes942001 == 1,
+		"AH-028: hasSufficientLocalHistory evaluates overlapping ahHistory+ahDaily itemID ONCE (probes=" .. priceProbes942001 .. ")")
+
+	-- Restore all AH-028 mocks cleanly
+	MerchantMasterDB.ahPrices = origPrices28
+	MerchantMasterDB.ahHistory = origHist28
+	MerchantMasterDB.ahDaily = origDaily28
+	MerchantMasterDB.ahLots = origAhLots28
+	ns.snapshotParsed = origParsed28
+	ns.Pricing.GetItemSnapshotDepth = origDepthFn
+	ns.Pricing.GetSnapshotMeta = origMetaFn
+	ns.QueryLocalSnapshot = origQuerySnap
+	ns.HasSnapshots = origHasSnap
+	ns.GetConservativeSaleUnitPrice = origCons
+	ns.BeginEval, ns.EndEval = origBegin, origEnd
+	ns.app = origApp
+	SE.ClearDEDeals()
+	SE.ClearGapDeals()
 end
 
 check(ledgerAppendCalls == 0, "Analytics.Store.Append still called 0 times across all regression & All-Items paths")

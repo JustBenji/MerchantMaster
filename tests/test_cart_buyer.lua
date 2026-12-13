@@ -2860,6 +2860,9 @@ local function runStage5AuctionatorParityTests()
 		app.bagsDirty = true
 		app.bagCountsDirty = true
 		app.cachedBagCountsByID = nil
+		if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
+			ns.AHSellTab.MarkBagsDirty()
+		end
 	end
 	markBagsDirty()
 
@@ -5426,6 +5429,9 @@ local function runStandaloneMMSellTabRegression()
 		app.bagsDirty = true
 		app.bagCountsDirty = true
 		app.cachedBagCountsByID = nil
+		if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
+			ns.AHSellTab.MarkBagsDirty()
+		end
 	end
 	bagDirtyReset()
 
@@ -11148,6 +11154,360 @@ end)()
 		_G.GetInboxItem = origItemInbox35
 		_G.GetInboxItemLink = origLinkInbox35
 	end
+end)()
+
+-- ---------------------------------------------------------------------------
+-- 36. Phase-2 P1 Performance regression tests: CORE-037 & CORE-038 (OrderFlow)
+-- ---------------------------------------------------------------------------
+;(function()
+	local of = ns.MarketScan and ns.MarketScan.OrderFlow
+	if not of then return end
+
+	local origCTimer36 = _G.C_Timer
+	local origCCont36 = _G.C_Container
+	local origCItem36 = _G.C_Item
+	local origCAH36 = _G.C_AuctionHouse
+	local origItemLoc36 = _G.ItemLocation
+	local origMailF36 = _G.MailFrame
+	local origNumInbox36 = _G.GetInboxNumItems
+	local origHdrInbox36 = _G.GetInboxHeaderInfo
+	local origItemInbox36 = _G.GetInboxItem
+	local origLinkInbox36 = _G.GetInboxItemLink
+	local origInvInbox36 = _G.GetInboxInvoiceInfo
+	local origSerialize36 = of.SerializeState
+	local origIsSecret36 = _G.issecretvalue
+	local origPrint36 = _G.print
+	local origBagsDirty36 = app.bagsDirty
+
+	local timers36 = {}
+	local function resetTimers36()
+		timers36 = {}
+	end
+	local function flushTimers36(targetDelay)
+		local batch = timers36
+		timers36 = {}
+		for i = 1, #batch do
+			if targetDelay == nil or batch[i].delay == targetDelay then
+				batch[i].fn()
+			else
+				timers36[#timers36 + 1] = batch[i]
+			end
+		end
+	end
+	_G.C_Timer = {
+		After = function(delay, fn)
+			timers36[#timers36 + 1] = { delay = delay, fn = fn }
+		end,
+		NewTimer = function() return { Cancel = function() end } end,
+	}
+
+	-- 36a (CORE-037): notifyOrderFlow debounces SaveState via 0.5s timer; explicit SaveState flushes synchronously & skips duplicate timer write
+	of.ClearSavedState()
+	of.RestoreState({
+		version = 2,
+		ownerCharKey = app.charKey,
+		activeStage = "sell",
+		stages = {
+			ah = { items = {}, activeIndex = 1, spentCopper = 0 },
+			collect = { items = {}, activeIndex = 1 },
+			vendor = { items = {}, activeIndex = 1, spentCopper = 0 },
+			craft = { tasks = {}, activeIndex = 1 },
+			sell = {
+				items = {
+					{ itemID = 94101, name = "Debounce Item", isCommodity = true, totalQty = 2, needed = 2, soldQty = 0, remaining = 2, channel = "ah", status = "pending" },
+				},
+				activeIndex = 1,
+				duration = 2,
+				undercutMode = "match",
+				undercutPct = 1,
+			},
+		},
+	})
+	of.SaveState()
+	local serializeCount36 = 0
+	of.SerializeState = function(...)
+		serializeCount36 = serializeCount36 + 1
+		return origSerialize36(...)
+	end
+	resetTimers36()
+	of.SetSellDuration(1)
+	of.SetSellDuration(2)
+	of.SetSellDuration(3)
+	of.SetSellUndercutMode("1c")
+	of.SetSellUndercutMode("match")
+	local saveTimerCount = 0
+	for i = 1, #timers36 do
+		if timers36[i].delay == 0.5 then saveTimerCount = saveTimerCount + 1 end
+	end
+	check(serializeCount36 == 0 and saveTimerCount == 1,
+		"36a (CORE-037): 5 rapid OrderFlow mutations trigger 0 sync SerializeState calls and 1 debounced 0.5s timer (ser=" .. tostring(serializeCount36) .. ", timers=" .. tostring(saveTimerCount) .. ")")
+	flushTimers36(0.5)
+	check(serializeCount36 == 1 and type(MerchantMasterDB.orderFlowState) == "table",
+		"36a (CORE-037): firing 0.5s debounce timer runs SerializeState once and persists orderFlowState (ser=" .. tostring(serializeCount36) .. ")")
+	of.SetSellDuration(1)
+	check(serializeCount36 == 1, "36a (CORE-037): next mutation stays debounced before explicit SaveState")
+	of.SaveState()
+	check(serializeCount36 == 2, "36a (CORE-037): explicit OrderFlow.SaveState() flushes synchronously immediately")
+	flushTimers36(0.5)
+	check(serializeCount36 == 2, "36a (CORE-037): stale 0.5s timer after explicit SaveState does not double-serialize")
+
+	-- 36b (CORE-037): RestoreState populates sellItems[i].inBags in a single batched bag pass (not N*slots)
+	local getContInfoCalls36 = 0
+	local slots36 = {}
+	for i = 1, 6 do
+		slots36[i] = {
+			itemID = 94100 + i,
+			stackCount = i * 2,
+			isLocked = false,
+			isBound = false,
+			hyperlink = "|cffffffff|Hitem:" .. tostring(94100 + i) .. "::::::::60:::::::|h[Batch Item " .. tostring(i) .. "]|h|r",
+		}
+	end
+	_G.ItemLocation = {
+		CreateFromBagAndSlot = function(_, bag, slot) return { bagID = bag, slotIndex = slot } end,
+	}
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return (b == 0) and 8 or 0 end,
+		GetContainerItemInfo = function(b, s)
+			getContInfoCalls36 = getContInfoCalls36 + 1
+			return (b == 0) and slots36[s] or nil
+		end,
+	}
+	_G.C_Item = {
+		GetItemInfo = function(idOrLink)
+			local id = tonumber(idOrLink) or (type(idOrLink) == "string" and tonumber(idOrLink:match("item:(%d+)")))
+			return "Batch Item " .. tostring(id or 0), "item:" .. tostring(id or 0), 1, 20, 1, "Trade Goods", "Parts", 20, "", 134400, 100, 7, 0, 0, 0, nil, true
+		end,
+		DoesItemExist = function() return true end,
+		IsBound = function() return false end,
+	}
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		IsSellItemValid = function() return true end,
+		GetItemKeyFromItem = function(loc)
+			local s = loc and slots36[loc.slotIndex]
+			return s and { itemID = s.itemID, itemLevel = 0, itemSuffix = 0 } or nil
+		end,
+		GetItemKeyInfo = function(key)
+			return key and { itemName = "Batch Item", isCommodity = true } or nil
+		end,
+		CalculateCommodityDeposit = function() return 100 end,
+		CalculateItemDeposit = function() return 100 end,
+	}
+	local savedSellItems = {}
+	for i = 1, 6 do
+		savedSellItems[i] = {
+			itemID = 94100 + i,
+			itemLink = slots36[i].hyperlink,
+			name = "Batch Item " .. tostring(i),
+			isCommodity = true,
+			totalQty = i * 2,
+			needed = i * 2,
+			soldQty = 0,
+			remaining = i * 2,
+			channel = "ah",
+			status = "pending",
+		}
+	end
+	getContInfoCalls36 = 0
+	of.RestoreState({
+		version = 2,
+		ownerCharKey = app.charKey,
+		activeStage = "sell",
+		stages = {
+			ah = { items = {}, activeIndex = 1, spentCopper = 0 },
+			collect = { items = {}, activeIndex = 1 },
+			vendor = { items = {}, activeIndex = 1, spentCopper = 0 },
+			craft = { tasks = {}, activeIndex = 1 },
+			sell = { items = savedSellItems, activeIndex = 1, duration = 2, undercutMode = "match", undercutPct = 1 },
+		},
+	})
+	local restoredSell = of.GetState().stages.sell.items
+	check(getContInfoCalls36 == 8 and restoredSell[1].inBags == 2 and restoredSell[6].inBags == 12,
+		"36b (CORE-037): RestoreState scans 8 bag slots once (not 6*8=48) and populates all 6 sellItems.inBags (calls=" .. tostring(getContInfoCalls36) .. ")")
+
+	-- 36c (CORE-037): IsSellItemCommodity short-circuits on cached item.isCommodity with 0 bag scans
+	getContInfoCalls36 = 0
+	local cTrue = of.IsSellItemCommodity({ itemID = 94101, isCommodity = true })
+	local cFalse = of.IsSellItemCommodity({ itemID = 94102, isCommodity = false })
+	check(cTrue == true and cFalse == false and getContInfoCalls36 == 0,
+		"36c (CORE-037): IsSellItemCommodity checks cached item.isCommodity first with 0 bag scans (calls=" .. tostring(getContInfoCalls36) .. ")")
+
+	-- 36d (CORE-037): findSellableBagSlot caches across GetSellPostButtonState / ComputeSellDeposit and invalidates on OnBagUpdateDelayed
+	local origAHF36 = _G.AuctionHouseFrame
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	app.bagsDirty = false
+	restoredSell[1].liveUnit = 5000
+	restoredSell[1].customPrice = 5000
+	getContInfoCalls36 = 0
+	local canPost1, reason1 = of.GetSellPostButtonState(1)
+	local callsFirst36d = getContInfoCalls36
+	local canPost2 = of.GetSellPostButtonState(1)
+	local dep2 = of.ComputeSellDeposit(restoredSell[1], 2, 2)
+	check(canPost1 == true and canPost2 == true and dep2 == 100 and callsFirst36d > 0 and getContInfoCalls36 == callsFirst36d,
+		"36d (CORE-037): findSellableBagSlot cache serves repeated GetSellPostButtonState + ComputeSellDeposit with 0 extra bag scans (canPost=" .. tostring(canPost1) .. "/" .. tostring(reason1) .. ", first=" .. tostring(callsFirst36d) .. ", after=" .. tostring(getContInfoCalls36) .. ")")
+	slots36[1] = nil
+	of.OnBagUpdateDelayed()
+	local canPost3 = of.GetSellPostButtonState(1)
+	check(canPost3 == false and getContInfoCalls36 > callsFirst36d,
+		"36d (CORE-037): OnBagUpdateDelayed invalidates findSellableBagSlot cache so removed item is detected")
+	_G.AuctionHouseFrame = origAHF36
+	slots36[1] = { itemID = 94101, stackCount = 2, isLocked = false, isBound = false,
+		hyperlink = "|cffffffff|Hitem:94101::::::::60:::::::|h[Batch Item 1]|h|r" }
+
+	-- 36e (CORE-037): RefreshAllStages serializes at most once (via debounced save) and does not duplicate sell bag scans
+	of.SaveState()
+	resetTimers36()
+	serializeCount36 = 0
+	getContInfoCalls36 = 0
+	of.RefreshAllStages({ skipLiveScan = true })
+	check(serializeCount36 == 0 and getContInfoCalls36 == 8,
+		"36e (CORE-037): RefreshAllStages avoids sync SerializeState and runs sell bag scan once (ser=" .. tostring(serializeCount36) .. ", bagCalls=" .. tostring(getContInfoCalls36) .. ")")
+	flushTimers36(0.5)
+	check(serializeCount36 == 1, "36e (CORE-037): RefreshAllStages debounced flush serializes once (ser=" .. tostring(serializeCount36) .. ")")
+
+	-- 36f (CORE-038): Dynamic ADDON_ACTION_BLOCKED registration + foreign-addon/AutoLootMailItem/secret-arg handling
+	local af36 = of._collectActionFrame
+	check(af36 ~= nil and not af36._mmActionBlockedReg,
+		"36f (CORE-038): _collectActionFrame is NOT registered for ADDON_ACTION_BLOCKED while idle")
+	of.RestoreState({
+		version = 2,
+		ownerCharKey = app.charKey,
+		activeStage = "collect",
+		stages = {
+			ah = { items = {}, activeIndex = 1, spentCopper = 0 },
+			collect = {
+				items = {
+					{ key = "mail:94101", itemID = 94101, name = "Batch Item 1", source = "mail", needed = 2, collected = 0, remaining = 2, status = "ready", availableHere = 2 },
+				},
+				activeIndex = 1,
+			},
+			vendor = { items = {}, activeIndex = 1, spentCopper = 0 },
+			craft = { tasks = {}, activeIndex = 1 },
+			sell = { items = {}, activeIndex = 1, duration = 2, undercutMode = "match", undercutPct = 1 },
+		},
+	})
+	_G.MailFrame = { IsShown = function() return true end }
+	_G.GetInboxNumItems = function() return 1, 1 end
+	_G.GetInboxHeaderInfo = function() return nil, nil, "Auction House", "Auction won: Batch Item 1", 0, 0, 30, 1, false, false, false, false, false, true end
+	_G.GetInboxInvoiceInfo = function() return "buyer" end
+	_G.GetInboxItem = function() return "Batch Item 1", 94101, 134400, 2, 1, true end
+	_G.GetInboxItemLink = function() return slots36[1].hyperlink end
+	of.OnMailInboxUpdate()
+	of.CollectAllAtCurrentSource()
+	check(of.IsCollectAllActive() == true and af36._mmActionBlockedReg == true,
+		"36f (CORE-038): CollectAll registers ADDON_ACTION_BLOCKED when starting")
+	of.OnActionBlocked("SomeOtherAddon", "UseContainerItem")
+	check(of.IsCollectAllActive() == true and af36._mmActionBlockedReg == true,
+		"36f (CORE-038): foreign readable addonArg does not stop CollectAll")
+	of.OnActionBlocked("MerchantMaster", "AutoLootMailItem")
+	check(of.IsCollectAllActive() == false and af36._mmActionBlockedReg == false,
+		"36f (CORE-038): AutoLootMailItem stops CollectAll and unregisters ADDON_ACTION_BLOCKED")
+	-- Secret unreadable args fail closed when pendingTake is in flight
+	of.CollectAllAtCurrentSource()
+	local cSt36 = of.GetState().stages.collect
+	cSt36.pendingTake = { itemID = 94101, startedAt = 1 }
+	local secretTok36 = {}
+	_G.issecretvalue = function(v) return v == secretTok36 end
+	of.OnActionBlocked(secretTok36, secretTok36)
+	_G.issecretvalue = origIsSecret36
+	check(of.IsCollectAllActive() == false and af36._mmActionBlockedReg == false,
+		"36f (CORE-038): unreadable secret ADDON_ACTION_BLOCKED args fail closed while pendingTake is active")
+	-- OnWindowHide also unregisters ADDON_ACTION_BLOCKED
+	of.CollectAllAtCurrentSource()
+	check(af36._mmActionBlockedReg == true, "36f (CORE-038): CollectAll re-registers before OnWindowHide check")
+	of.OnWindowHide()
+	check(af36._mmActionBlockedReg == false, "36f (CORE-038): OnWindowHide unregisters ADDON_ACTION_BLOCKED cleanly")
+
+	-- 36g (CORE-038): ScanOpenMailbox caches isAHMail in liveMailMeta without repeat GetInboxHeaderInfo/GetInboxInvoiceInfo calls + SellPriceSortSpec static reuse
+	local hdrCalls36g = 0
+	local invCalls36g = 0
+	_G.GetInboxNumItems = function() return 2, 2 end
+	_G.GetInboxHeaderInfo = function(idx)
+		hdrCalls36g = hdrCalls36g + 1
+		if idx == 1 then
+			return nil, nil, "Altbanker-Realm", "Auction won: Batch Item 1", 0, 0, 30, 3, false, false, false, false, false, true
+		end
+		return nil, nil, "Altbanker-Realm", "Mats", 0, 0, 30, 3, false, false, false, false, false, true
+	end
+	_G.GetInboxInvoiceInfo = function(idx)
+		invCalls36g = invCalls36g + 1
+		return idx == 1 and "buyer" or nil
+	end
+	_G.GetInboxItem = function(idx, attachIdx)
+		if attachIdx and attachIdx > 3 then return nil end
+		if idx == 1 then return "Batch Item 1", 94101, 134400, 2, 1, true end
+		return "Batch Item 2", 94102, 134400, 4, 1, true
+	end
+	_G.GetInboxItemLink = function(idx, attachIdx)
+		if attachIdx and attachIdx > 3 then return nil end
+		return slots36[idx] and slots36[idx].hyperlink or nil
+	end
+	_G.MailFrame = { IsShown = function() return false end }
+	of.RestoreState({
+		version = 2,
+		ownerCharKey = app.charKey,
+		activeStage = "collect",
+		stages = {
+			ah = { items = {}, activeIndex = 1, spentCopper = 0 },
+			collect = {
+				items = {
+					{ key = "alt:94101", itemID = 94101, name = "Batch Item 1", source = "alt", needed = 6, collected = 0, remaining = 6, status = "pending", altOwners = { { name = "Altbanker", qty = 6 } } },
+					{ key = "alt:94102", itemID = 94102, name = "Batch Item 2", source = "alt", needed = 12, collected = 0, remaining = 12, status = "pending", altOwners = { { name = "Altbanker", qty = 12 } } },
+				},
+				activeIndex = 1,
+			},
+			vendor = { items = {}, activeIndex = 1, spentCopper = 0 },
+			craft = { tasks = {}, activeIndex = 1 },
+			sell = { items = {}, activeIndex = 1, duration = 2, undercutMode = "match", undercutPct = 1 },
+		},
+	})
+	_G.MailFrame = { IsShown = function() return true end }
+	hdrCalls36g = 0
+	invCalls36g = 0
+	of.OnMailShow()
+	local meta36g = of.GetState().liveMailMeta
+	check(hdrCalls36g == 2 and invCalls36g == 2 and meta36g and meta36g[1] and meta36g[1].isAHMail == true and meta36g[2] and meta36g[2].isAHMail == false,
+		"36g (CORE-038): ScanOpenMailbox calls GetInboxHeaderInfo/InvoiceInfo once per mail across 6 attachments and caches isAHMail in liveMailMeta (hdr=" .. tostring(hdrCalls36g) .. ", inv=" .. tostring(invCalls36g) .. ")")
+	local sortC1 = of.SellPriceSortSpec(true)
+	local sortC2 = of.SellPriceSortSpec(true)
+	local sortI1 = of.SellPriceSortSpec(false)
+	local sortI2 = of.SellPriceSortSpec(false)
+	check(sortC1 == sortC2 and sortI1 == sortI2 and sortC1 ~= sortI1,
+		"36g (CORE-038): SellPriceSortSpec reuses hoisted static SELL_SORT_COMM and SELL_SORT_ITEM tables")
+
+	-- 36h (CORE-038): sendShoppingRowsToBuyer enters OrderFlow directly and emits updated copy on empty list
+	local printed36h = {}
+	_G.print = function(msg) printed36h[#printed36h + 1] = tostring(msg) end
+	app.sendShoppingRowsToBuyer({}, "Empty Test")
+	_G.print = origPrint36
+	local foundEmptyCopy36h = false
+	for i = 1, #printed36h do
+		if printed36h[i]:find("No actionable items needed in this shopping list.", 1, true) then
+			foundEmptyCopy36h = true
+			break
+		end
+	end
+	check(foundEmptyCopy36h == true,
+		"36h (CORE-038): sendShoppingRowsToBuyer prints 'No actionable items needed in this shopping list.' on empty list")
+
+	-- Restore Section 36 environment
+	of.SerializeState = origSerialize36
+	of.ClearSavedState()
+	app.bagsDirty = origBagsDirty36
+	_G.C_Timer = origCTimer36
+	_G.C_Container = origCCont36
+	_G.C_Item = origCItem36
+	_G.C_AuctionHouse = origCAH36
+	_G.ItemLocation = origItemLoc36
+	_G.MailFrame = origMailF36
+	_G.GetInboxNumItems = origNumInbox36
+	_G.GetInboxHeaderInfo = origHdrInbox36
+	_G.GetInboxItem = origItemInbox36
+	_G.GetInboxItemLink = origLinkInbox36
+	_G.GetInboxInvoiceInfo = origInvInbox36
+	_G.issecretvalue = origIsSecret36
+	_G.print = origPrint36
 end)()
 
 print("PASS: test_cart_buyer (" .. n .. " assertions)")

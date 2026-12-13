@@ -433,7 +433,65 @@ local function createSingleLineBox(parent, w, h, onChanged)
 	return box
 end
 
-local function createMultiLineArea(parent)
+local MAX_MULTILINE_BYTES = 200 * 1024
+local MAX_MULTILINE_HEIGHT = 12000
+
+local function countNewlinesFast(txt)
+	if type(txt) ~= "string" or txt == "" then return 0 end
+	local n = 0
+	local pos = 1
+	local find = string.find
+	while true do
+		local hit = find(txt, "\n", pos, true)
+		if not hit then break end
+		n = n + 1
+		pos = hit + 1
+	end
+	return n
+end
+
+local function splitTextIntoChunks(rawText, maxBytes)
+	local s = tostring(rawText or "")
+	local limit = max(1024, floor(tonumber(maxBytes) or MAX_MULTILINE_BYTES))
+	local len = #s
+	if len <= limit then
+		return { s }
+	end
+	local chunks = {}
+	local pos = 1
+	local find = string.find
+	local sub = string.sub
+	while pos <= len do
+		local remaining = len - pos + 1
+		if remaining <= limit then
+			chunks[#chunks + 1] = sub(s, pos, len)
+			break
+		end
+		local endPos = pos + limit - 1
+		local cutAt = nil
+		local p = max(pos, endPos - 8192)
+		while p <= endPos do
+			local nl = find(s, "\n", p, true)
+			if not nl or nl > endPos then break end
+			cutAt = nl
+			p = nl + 1
+		end
+		if cutAt and cutAt >= pos then
+			chunks[#chunks + 1] = sub(s, pos, cutAt)
+			pos = cutAt + 1
+		else
+			chunks[#chunks + 1] = sub(s, pos, endPos)
+			pos = endPos + 1
+		end
+	end
+	return chunks
+end
+
+local function createMultiLineArea(parent, opts)
+	opts = type(opts) == "table" and opts or {}
+	local isReadOnly = (opts.readOnly == true)
+	local maxBytes = max(1024, floor(tonumber(opts.maxBytes) or MAX_MULTILINE_BYTES))
+
 	local card = createSurfaceCard(parent, "glass_r8", "cardAltBg")
 	local scroll = CreateFrame("ScrollFrame", nil, card)
 	scroll:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -6)
@@ -498,23 +556,109 @@ local function createMultiLineArea(parent)
 		end
 	end)
 
-	box:SetScript("OnEscapePressed", function(self)
-		if self.ClearFocus then self:ClearFocus() end
-	end)
-	box:SetScript("OnTextChanged", function(self)
-		local txt = (self.GetText and self:GetText()) or ""
-		local lineCount = 1
-		for _ in txt:gmatch("\n") do lineCount = lineCount + 1 end
-		local needH = max(180, lineCount * 14 + 24)
-		if self.SetHeight then self:SetHeight(needH) end
+	local area = {
+		card = card,
+		box = box,
+		scroll = scroll,
+		sb = sb,
+		readOnly = isReadOnly,
+		maxBytes = maxBytes,
+		fullText = "",
+		displayText = "",
+		chunks = { "" },
+		chunkIndex = 1,
+		wasTruncated = false,
+		_settingProgrammatic = false,
+		_heightCalcCount = 0,
+	}
+
+	local function applyLayoutHeight(txt)
+		area._heightCalcCount = area._heightCalcCount + 1
+		local lineCount = 1 + countNewlinesFast(txt)
+		local needH = min(MAX_MULTILINE_HEIGHT, max(180, lineCount * 14 + 24))
+		if box.SetHeight then box:SetHeight(needH) end
 		if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
 		if scroll.GetVerticalScrollRange and sb.SetMinMaxValues then
 			local rng = scroll:GetVerticalScrollRange() or 0
 			sb:SetMinMaxValues(0, rng)
 		end
+	end
+
+	function area.getChunkCount()
+		return #(area.chunks or {})
+	end
+
+	function area.getChunkIndex()
+		return area.chunkIndex or 1
+	end
+
+	function area.setChunk(idx)
+		local list = area.chunks or { "" }
+		local n = #list
+		if n < 1 then
+			list = { "" }
+			n = 1
+		end
+		local clamped = max(1, min(n, floor(tonumber(idx) or 1)))
+		area.chunkIndex = clamped
+		local chunk = list[clamped] or ""
+		local display = chunk
+		if n > 1 then
+			local CE = getCE()
+			local fmtBytes = (CE and CE.FormatBytes) or function(v) return tostring(v) .. " B" end
+			display = format("-- [Chunk %d/%d | %s of %s total -- exceeds 200 KB WoW EditBox cap] --\n%s",
+				clamped, n, fmtBytes(#chunk), fmtBytes(#(area.fullText or "")), chunk)
+		end
+		area.displayText = display
+		area._settingProgrammatic = true
+		if box.SetText then box:SetText(display) end
+		area._settingProgrammatic = false
+		applyLayoutHeight(display)
+		if scroll.SetVerticalScroll then scroll:SetVerticalScroll(0) end
+		if sb.SetValue then sb:SetValue(0) end
+		return display
+	end
+
+	function area.setContent(rawText)
+		local s = tostring(rawText or "")
+		area.fullText = s
+		area.chunks = splitTextIntoChunks(s, area.maxBytes)
+		area.wasTruncated = (#area.chunks > 1)
+		return area.setChunk(1)
+	end
+
+	box:SetScript("OnEscapePressed", function(self)
+		if self.ClearFocus then self:ClearFocus() end
+	end)
+	box:SetScript("OnTextChanged", function(self, isUser)
+		if area._settingProgrammatic then
+			return
+		end
+		if area.readOnly then
+			if isUser then
+				area._settingProgrammatic = true
+				if self.SetText then self:SetText(area.displayText or "") end
+				area._settingProgrammatic = false
+				return
+			end
+			local cur = (self.GetText and self:GetText()) or ""
+			if cur ~= area.displayText then
+				area.fullText = cur
+				area.displayText = cur
+				area.chunks = { cur }
+				area.chunkIndex = 1
+				area.wasTruncated = false
+				applyLayoutHeight(cur)
+			end
+			return
+		end
+		local cur = (self.GetText and self:GetText()) or ""
+		area.displayText = cur
+		applyLayoutHeight(cur)
 	end)
 
-	return card, box, scroll, sb
+	box._consoleArea = area
+	return card, box, scroll, sb, area
 end
 
 local function selectAllInBox(box)
@@ -1559,29 +1703,54 @@ local function buildPerfView(parent)
 
 	local dBytesFs = makeFs(debugCard, 11, "regular", "textSecondary", "RIGHT")
 	dBytesFs:SetPoint("TOPRIGHT", debugCard, "TOPRIGHT", -14, -13)
-	dBytesFs:SetText("0 B")
+	dBytesFs:SetText("Not generated")
 	pv.dBytesFs = dBytesFs
+
+	local BUNDLE_PLACEHOLDER = "Click 'Generate Debug Bundle' to build a copy-paste support report."
+	local BUNDLE_STALE_PLACEHOLDER = "Bundle options changed. Click 'Generate Debug Bundle' to rebuild the report."
+	pv.bundleGenerated = false
+	pv.bundleStale = false
+
+	local function markBundleStale()
+		if pv.bundleGenerated then
+			pv.bundleGenerated = false
+			pv.bundleStale = true
+			if pv.bundleArea and pv.bundleArea.setContent then
+				pv.bundleArea.setContent(BUNDLE_STALE_PLACEHOLDER)
+			elseif pv.bundleBox and pv.bundleBox.SetText then
+				pv.bundleBox:SetText(BUNDLE_STALE_PLACEHOLDER)
+			end
+			pv.dBytesFs:SetText("Stale - click Generate")
+		else
+			pv.dBytesFs:SetText(pv.bundleStale and "Stale - click Generate" or "Not generated")
+		end
+	end
 
 	-- Row 1: Settings, Database, Perf (fits cleanly in narrow 56% debug pane)
 	local chkSet = createCheck(debugCard, "Settings", 11, function(_, on)
 		state.bundleOpts.includeSettings = on
+		markBundleStale()
 	end)
 	chkSet:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -38)
 	local chkDB = createCheck(debugCard, "Database", 11, function(_, on)
 		state.bundleOpts.includeDatabase = on
+		markBundleStale()
 	end)
 	chkDB:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 136, -38)
 	local chkPerf = createCheck(debugCard, "Perf", 11, function(_, on)
 		state.bundleOpts.includePerf = on
+		markBundleStale()
 	end)
 	chkPerf:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 264, -38)
 	-- Row 2: Errors/Probe, Redact Names (zero overflow)
 	local chkLogs = createCheck(debugCard, "Errors/Probe", 11, function(_, on)
 		state.bundleOpts.includeLogs = on
+		markBundleStale()
 	end)
 	chkLogs:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -64)
 	local chkRedact = createCheck(debugCard, "Redact Names", 11, function(_, on)
 		state.bundleOpts.redactNames = on
+		markBundleStale()
 	end)
 	chkRedact:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 162, -64)
 	pv.chkSet, pv.chkDB, pv.chkPerf, pv.chkLogs, pv.chkRedact = chkSet, chkDB, chkPerf, chkLogs, chkRedact
@@ -1592,6 +1761,7 @@ local function buildPerfView(parent)
 		pv.regenerateBundle()
 		selectAllInBox(pv.bundleBox)
 	end)
+	pv.genBtn = genBtn
 
 	local selAllBtn = createButton(debugCard, "Select All (Ctrl+C)", 135, 24, { variant = "secondary", fontSize = 11 })
 	selAllBtn:SetPoint("LEFT", genBtn, "RIGHT", 8, 0)
@@ -1599,19 +1769,42 @@ local function buildPerfView(parent)
 		selectAllInBox(pv.bundleBox)
 	end)
 
-	local boxCard, bundleBox = createMultiLineArea(debugCard)
+	local boxCard, bundleBox, _, _, bundleArea = createMultiLineArea(debugCard, { readOnly = true, maxBytes = MAX_MULTILINE_BYTES })
 	boxCard:SetPoint("TOPLEFT", debugCard, "TOPLEFT", 14, -126)
 	boxCard:SetPoint("BOTTOMRIGHT", debugCard, "BOTTOMRIGHT", -14, 12)
 	pv.bundleBox = bundleBox
+	pv.bundleArea = bundleArea
+	bundleArea.setContent(BUNDLE_PLACEHOLDER)
 
-	function pv.regenerateBundle()
+	function pv.regenerateBundle(overrideOpts)
 		local CE = getCE()
 		if not CE then return end
-		local text = CE.BuildDebugBundle(state.bundleOpts)
-		if pv.bundleBox and pv.bundleBox.SetText then
+		local buildOpts = {
+			includeSettings = state.bundleOpts.includeSettings,
+			includeDatabase = state.bundleOpts.includeDatabase,
+			includePerf = state.bundleOpts.includePerf,
+			includeLogs = state.bundleOpts.includeLogs,
+			redactNames = state.bundleOpts.redactNames,
+			useCache = true,
+		}
+		if type(overrideOpts) == "table" then
+			for k, v in pairs(overrideOpts) do
+				buildOpts[k] = v
+			end
+		end
+		local text = CE.BuildDebugBundle(buildOpts)
+		pv.bundleGenerated = true
+		pv.bundleStale = false
+		if pv.bundleArea and pv.bundleArea.setContent then
+			pv.bundleArea.setContent(text)
+		elseif pv.bundleBox and pv.bundleBox.SetText then
 			pv.bundleBox:SetText(text)
 		end
-		pv.dBytesFs:SetText(CE.FormatBytes(#text))
+		if pv.bundleArea and pv.bundleArea.wasTruncated then
+			pv.dBytesFs:SetText(format("%s (chunk 1/%d)", CE.FormatBytes(#text), pv.bundleArea.getChunkCount()))
+		else
+			pv.dBytesFs:SetText(CE.FormatBytes(#text))
+		end
 	end
 
 	function pv.layout()
@@ -1696,8 +1889,11 @@ local function buildPerfView(parent)
 		end
 		pv.timingBody:SetText(table.concat(tLines, "\n"))
 
-		if pv.bundleBox and ((pv.bundleBox.GetText and pv.bundleBox:GetText()) or "") == "" then
-			pv.regenerateBundle()
+		if not pv.bundleGenerated and not pv.bundleStale then
+			if pv.bundleArea and ((pv.bundleArea.displayText or "") == "") then
+				pv.bundleArea.setContent(BUNDLE_PLACEHOLDER)
+			end
+			pv.dBytesFs:SetText("Not generated")
 		end
 	end
 
@@ -6781,9 +6977,13 @@ local function buildDataView(parent)
 			if res and res.ok then
 				setStatusMsg(res.message, "green")
 				if actionKey == "export_ledger_csv" and res.data then
-					state.exportCsvText = res.data
-					if dv.csvBox and dv.csvBox.SetText then
-						dv.csvBox:SetText(res.data)
+					if dv.setCsvContent then
+						dv.setCsvContent(res.data, res.message)
+					else
+						state.exportCsvText = res.data
+						if dv.csvBox and dv.csvBox.SetText then
+							dv.csvBox:SetText(res.data)
+						end
 					end
 				end
 			else
@@ -6902,9 +7102,13 @@ local function buildDataView(parent)
 		if not CE then return end
 		local res = CE.RunAction("export_ledger_csv")
 		if res and res.ok then
-			state.exportCsvText = res.data or ""
-			if dv.csvBox and dv.csvBox.SetText then dv.csvBox:SetText(state.exportCsvText) end
-			setStatusMsg(res.message, "green")
+			if dv.setCsvContent then
+				dv.setCsvContent(res.data or "", res.message)
+			else
+				state.exportCsvText = res.data or ""
+				if dv.csvBox and dv.csvBox.SetText then dv.csvBox:SetText(state.exportCsvText) end
+				setStatusMsg(res.message, "green")
+			end
 			selectAllInBox(dv.csvBox)
 		else
 			setStatusMsg((res and res.message) or "Export failed.", "danger")
@@ -6923,10 +7127,68 @@ local function buildDataView(parent)
 	pruneInfoFs:SetText("Click 'Preview Prune' before pruning old ledger rows.")
 	dv.pruneInfoFs = pruneInfoFs
 
-	local csvCard, csvBox = createMultiLineArea(leftCard)
+	local nextChunkBtn = createButton(leftCard, "Next >", 58, 18, { variant = "secondary", fontSize = 10 })
+	nextChunkBtn:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -14, -228)
+	nextChunkBtn:Hide()
+	local prevChunkBtn = createButton(leftCard, "< Prev", 58, 18, { variant = "secondary", fontSize = 10 })
+	prevChunkBtn:SetPoint("RIGHT", nextChunkBtn, "LEFT", -4, 0)
+	prevChunkBtn:Hide()
+	dv.prevChunkBtn = prevChunkBtn
+	dv.nextChunkBtn = nextChunkBtn
+
+	local csvCard, csvBox, _, _, csvArea = createMultiLineArea(leftCard, { readOnly = true, maxBytes = MAX_MULTILINE_BYTES })
 	csvCard:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -252)
 	csvCard:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -14, 14)
 	dv.csvBox = csvBox
+	dv.csvArea = csvArea
+
+	function dv.syncCsvChunkControls()
+		local n = csvArea.getChunkCount()
+		local idx = csvArea.getChunkIndex()
+		local multi = n > 1
+		if prevChunkBtn.SetShown then prevChunkBtn:SetShown(multi) end
+		if nextChunkBtn.SetShown then nextChunkBtn:SetShown(multi) end
+		pruneInfoFs:ClearAllPoints()
+		pruneInfoFs:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 14, -230)
+		pruneInfoFs:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", multi and -138 or -14, -230)
+		if multi then
+			if prevChunkBtn.SetEnabled then prevChunkBtn:SetEnabled(idx > 1) end
+			if nextChunkBtn.SetEnabled then nextChunkBtn:SetEnabled(idx < n) end
+			local CE = getCE()
+			local totalLbl = (CE and CE.FormatBytes) and CE.FormatBytes(#(csvArea.fullText or "")) or (tostring(#(csvArea.fullText or "")) .. " B")
+			pruneInfoFs:SetText(format("Large CSV (> 200 KB): chunk %d/%d (%s total).", idx, n, totalLbl))
+		end
+	end
+
+	function dv.setCsvContent(rawCsv, okMsg)
+		local s = tostring(rawCsv or "")
+		state.exportCsvText = s
+		csvArea.setContent(s)
+		dv.syncCsvChunkControls()
+		if csvArea.wasTruncated then
+			local CE = getCE()
+			local totalLbl = (CE and CE.FormatBytes) and CE.FormatBytes(#s) or (tostring(#s) .. " B")
+			setStatusMsg(format("Exported %s (%d chunks > 200 KB; showing chunk 1/%d).",
+				totalLbl, csvArea.getChunkCount(), csvArea.getChunkCount()), "warning")
+		elseif okMsg then
+			setStatusMsg(okMsg, "green")
+		end
+	end
+
+	prevChunkBtn:SetScript("OnClick", function()
+		if csvArea.getChunkIndex() > 1 then
+			csvArea.setChunk(csvArea.getChunkIndex() - 1)
+			dv.syncCsvChunkControls()
+			selectAllInBox(dv.csvBox)
+		end
+	end)
+	nextChunkBtn:SetScript("OnClick", function()
+		if csvArea.getChunkIndex() < csvArea.getChunkCount() then
+			csvArea.setChunk(csvArea.getChunkIndex() + 1)
+			dv.syncCsvChunkControls()
+			selectAllInBox(dv.csvBox)
+		end
+	end)
 
 	-- Right Card: Quick Use-Case Guide + Slash Reference
 	local rightCard = createSurfaceCard(frame, "glass_r12", "cardBg")
@@ -7271,20 +7533,17 @@ function UI.Mount(parent)
 	return root
 end
 
-local function viewMap()
-	return {
-		console_overview = state.overviewView,
-		console_database = state.databaseView,
-		console_perf = state.perfView,
-		console_setup2 = state.setupV2View,
-		console_settings = state.settingsView,
-		console_mail = state.mailView,
-		console_tooltips = state.tooltipsView,
-		console_ui = state.uiView,
-		console_currency = state.currencyView,
-		console_sounds = state.soundsView,
-		console_data = state.dataView,
-	}
+local function getView(subTab)
+	local spec = VIEW_SPECS[subTab]
+	return spec and state[spec.field] or nil
+end
+
+local function isConsoleVisible()
+	if not UI.IsShown() then return false end
+	if state.root and type(state.root.IsVisible) == "function" and not state.root:IsVisible() then
+		return false
+	end
+	return true
 end
 
 function UI.Show(subTab)
@@ -7300,7 +7559,7 @@ function UI.Show(subTab)
 	local prevTab = state.activeSubTab
 	local target = SUB_TABS[subTab] and subTab or "console_overview"
 	if wasShown and prevTab == target and not state.dirty then
-		if not viewMap()[target] then
+		if not getView(target) then
 			local builtView = ensureView(target, true)
 			if builtView and builtView.frame then builtView.frame:Show() end
 			UI.Layout()
@@ -7345,7 +7604,8 @@ function UI.Show(subTab)
 	if target ~= "console_data" and state.dataView and type(state.dataView.resetArmed) == "function" then
 		state.dataView.resetArmed()
 	end
-	for k, v in pairs(viewMap()) do
+	for k, spec in pairs(VIEW_SPECS) do
+		local v = state[spec.field]
 		if v and v.frame then
 			if k == target then v.frame:Show() else v.frame:Hide() end
 		end
@@ -7394,7 +7654,7 @@ function UI.Layout()
 	if state.subTabBar and type(state.subTabBar.layoutTabs) == "function" then
 		state.subTabBar.layoutTabs()
 	end
-	local active = viewMap()[state.activeSubTab]
+	local active = getView(state.activeSubTab)
 	if active and type(active.layout) == "function" then
 		active.layout()
 	end
@@ -7431,29 +7691,55 @@ end
 
 function UI.SyncSettings()
 	if not state.built then return end
-	if state.setupV2View and type(state.setupV2View.retheme) == "function" then
-		state.setupV2View.retheme()
+	if not isConsoleVisible() then
+		state.dirty = true
+		return
 	end
-	if state.settingsView and type(state.settingsView.sync) == "function" then
-		state.settingsView.sync()
-	end
-	if state.mailView and type(state.mailView.sync) == "function" then
-		state.mailView.sync()
-	end
-	if state.tooltipsView and type(state.tooltipsView.sync) == "function" then
-		state.tooltipsView.sync()
-	end
-	if state.uiView and type(state.uiView.sync) == "function" then
-		state.uiView.sync()
-	end
-	if state.currencyView and type(state.currencyView.sync) == "function" then
-		state.currencyView.sync()
-	end
-	if state.soundsView and type(state.soundsView.sync) == "function" then
-		state.soundsView.sync()
-	end
-	if state.dataView and type(state.dataView.sync) == "function" then
-		state.dataView.sync()
+	local tab = state.activeSubTab
+	if tab == "console_setup2" then
+		if state.setupV2View and type(state.setupV2View.retheme) == "function" then
+			state.setupV2View.retheme()
+		end
+	elseif tab == "console_settings" then
+		if state.settingsView and type(state.settingsView.sync) == "function" then
+			state.settingsView.sync()
+		end
+		local snd = state.soundsView
+		if snd and snd.masterCheck and snd.masterCheck.SetChecked then
+			local on = (ns.Sounds and type(ns.Sounds.IsEnabled) == "function")
+				and (ns.Sounds.IsEnabled() == true)
+				or not (_G.MerchantMasterDB and _G.MerchantMasterDB.soundEnabled == false)
+			snd.masterCheck:SetChecked(on)
+		end
+	elseif tab == "console_mail" then
+		if state.mailView and type(state.mailView.sync) == "function" then
+			state.mailView.sync()
+		end
+	elseif tab == "console_tooltips" then
+		if state.tooltipsView and type(state.tooltipsView.sync) == "function" then
+			state.tooltipsView.sync()
+		end
+	elseif tab == "console_ui" then
+		if state.uiView and type(state.uiView.sync) == "function" then
+			state.uiView.sync()
+		end
+	elseif tab == "console_currency" then
+		if state.currencyView and type(state.currencyView.sync) == "function" then
+			state.currencyView.sync()
+		end
+	elseif tab == "console_sounds" then
+		if state.soundsView and type(state.soundsView.sync) == "function" then
+			state.soundsView.sync()
+		end
+		local sv = state.settingsView
+		local msc = sv and type(state.settingsControls) == "table" and rawget(state.settingsControls, "masterSoundCheck")
+		if msc and msc.SetChecked and msc._get then
+			msc:SetChecked(msc._get() == true)
+		end
+	elseif tab == "console_data" then
+		if state.dataView and type(state.dataView.sync) == "function" then
+			state.dataView.sync()
+		end
 	end
 end
 
@@ -7498,7 +7784,7 @@ function UI.Refresh(reason)
 		local on = CE.IsPerfEnabled()
 		state.perfPill:SetVariant(on and "orange" or "neutral", on and "Profiler ON" or "Profiler OFF")
 	end
-	local active = viewMap()[state.activeSubTab]
+	local active = getView(state.activeSubTab)
 	if active and type(active.refresh) == "function" then
 		active.refresh(reason)
 	end

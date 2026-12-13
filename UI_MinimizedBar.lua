@@ -44,9 +44,43 @@ local state = {
 	lastAppliedStyle = nil,
 	lastAHChromeSig = nil,
 	lastFullTelemetryAt = 0,
+	lastFullDrawerOpen = nil,
 	lastTelemetry = nil,
+	telemetryCache = nil,
 	lastStyle = nil,
+	_themeApplyGen = 0,
 }
+
+local C = {
+	WHITE = { 1, 1, 1, 1 },
+	DARK_INK = { 0.04, 0.08, 0.06, 1 },
+	WELL_LIGHT = { 1, 1, 1, 0.92 },
+	WELL_DARK = { 0.14, 0.14, 0.16, 0.94 },
+	GREEN_LIGHT = { 0.0, 0.478, 0.169, 1 },
+	GREEN_DARK = { 0.19, 0.82, 0.35, 1 },
+	GREEN_CUSTOM = { 0.16, 0.62, 0.34, 1 },
+	BLUE_ACC = { 0.14, 0.58, 1.0, 1.0 },
+	BOOST_HI = { 1, 1, 1, 1 },
+	BOOST_LO = { 0.95, 0.95, 0.95, 1 },
+	BLACK = { 0, 0, 0, 1 },
+	RIM_LIGHT = { 0.28, 0.22, 0.14, 1 },
+	RIM_DARK = { 0.16, 0.12, 0.08, 1 },
+	INNER_RIM = { 0.05, 0.04, 0.03, 1 },
+	RING_FALLBACK = { 0.78, 0.58, 0.22, 1 },
+	BADGE_LIGHT = { 0.78, 0.12, 0.16, 1 },
+	BADGE_DARK = { 0.88, 0.24, 0.28, 1 },
+	BADGE_CUSTOM_INK = { 0.08, 0.05, 0.02, 1 },
+	RL_L_LIGHT = { 0.855, 0.922, 0.996, 0.96 },
+	RL_R_LIGHT = { 0.765, 0.875, 0.996, 0.96 },
+	RL_L_DARK = { 0.09, 0.24, 0.44, 0.94 },
+	RL_R_DARK = { 0.14, 0.38, 0.68, 0.94 },
+	RL_TXT_LIGHT = { 0.00, 0.22, 0.56, 1 },
+	RL_TXT_DARK = { 0.96, 0.98, 1.0, 1 },
+	SCRATCH_L = { 0, 0, 0, 1 },
+	SCRATCH_R = { 0, 0, 0, 1 },
+}
+
+local repaint = {}
 
 ---------------------------------------------------------------------------------------------------
 -- Safe Helpers
@@ -292,25 +326,89 @@ local function applyAdaptiveFont(fs, baseSize, weight, txt, mode)
 	end
 end
 
-local function clearHoveredStates()
+local function clearHoveredStates(repaintCleared)
 	local s = state.strip
 	if s then
-		for _, b in ipairs({ s.deBtn, s.buyerBtn, s.taskBtn, s.cartBtn, s.refreshBtn, s.pinBtn }) do
-			if b then b._hovered = false end
+		if s.deBtn and s.deBtn._hovered then
+			s.deBtn._hovered = false
+			if repaintCleared and repaint.toolBtn then repaint.toolBtn(s.deBtn) end
+		elseif s.deBtn then
+			s.deBtn._hovered = false
+		end
+		if s.buyerBtn and s.buyerBtn._hovered then
+			s.buyerBtn._hovered = false
+			if repaintCleared and repaint.toolBtn then repaint.toolBtn(s.buyerBtn) end
+		elseif s.buyerBtn then
+			s.buyerBtn._hovered = false
+		end
+		if s.taskBtn and s.taskBtn._hovered then
+			s.taskBtn._hovered = false
+			if repaintCleared and repaint.toolBtn then repaint.toolBtn(s.taskBtn) end
+		elseif s.taskBtn then
+			s.taskBtn._hovered = false
+		end
+		if s.cartBtn and s.cartBtn._hovered then
+			s.cartBtn._hovered = false
+			if repaintCleared and repaint.cartBtn then repaint.cartBtn(s.cartBtn, true) end
+		elseif s.cartBtn then
+			s.cartBtn._hovered = false
+		end
+		local sAhWasHov = (s.ahBox and s.ahBox._hovered) or (s.refreshBtn and s.refreshBtn._hovered)
+		if s.ahBox then s.ahBox._hovered = false end
+		if s.refreshBtn then s.refreshBtn._hovered = false end
+		if sAhWasHov and repaintCleared and repaint.ahBox then
+			repaint.ahBox(s.ahBox, s.refreshBtn)
+		end
+		if s.pinBtn and s.pinBtn._hovered then
+			s.pinBtn._hovered = false
+			if repaintCleared and repaint.pinBtn then repaint.pinBtn(s.pinBtn) end
+		elseif s.pinBtn then
+			s.pinBtn._hovered = false
 		end
 	end
 	local p = state.pill
 	if p then
-		for _, b in ipairs({ p.cartBtn, p.refreshBtn, p.toolsBtn, p.pinBtn }) do
-			if b then b._hovered = false end
+		if p.cartBtn and p.cartBtn._hovered then
+			p.cartBtn._hovered = false
+			if repaintCleared and repaint.cartBtn then repaint.cartBtn(p.cartBtn, false) end
+		elseif p.cartBtn then
+			p.cartBtn._hovered = false
+		end
+		local pAhWasHov = (p.ahBox and p.ahBox._hovered) or (p.refreshBtn and p.refreshBtn._hovered)
+		if p.ahBox then p.ahBox._hovered = false end
+		if p.refreshBtn then p.refreshBtn._hovered = false end
+		if pAhWasHov and repaintCleared and repaint.ahBox then
+			repaint.ahBox(p.ahBox, p.refreshBtn)
+		end
+		if p.toolsBtn then p.toolsBtn._hovered = false end
+		if p.pinBtn and p.pinBtn._hovered then
+			p.pinBtn._hovered = false
+			if repaintCleared and repaint.pinBtn then repaint.pinBtn(p.pinBtn) end
+		elseif p.pinBtn then
+			p.pinBtn._hovered = false
 		end
 	end
 	local dr = state.drawer
 	if dr then
-		for _, b in ipairs({ dr.deBtn, dr.buyerBtn, dr.taskBtn, dr.sniperBtn, dr.quickRefreshCartBtn }) do
-			if b then b._hovered = false end
-		end
+		if dr.deBtn then dr.deBtn._hovered = false end
+		if dr.buyerBtn then dr.buyerBtn._hovered = false end
+		if dr.taskBtn then dr.taskBtn._hovered = false end
+		if dr.sniperBtn then dr.sniperBtn._hovered = false end
+		if dr.quickRefreshCartBtn then dr.quickRefreshCartBtn._hovered = false end
 	end
+end
+
+local function isBarVisible()
+	local root = state.root
+	if not root then return false end
+	if root.IsShown and not root:IsShown() then return false end
+	if root.IsVisible and not root:IsVisible() then return false end
+	local panel = state.panel
+	if panel then
+		if panel.IsShown and not panel:IsShown() then return false end
+		if panel.IsVisible and not panel:IsVisible() then return false end
+	end
+	return true
 end
 
 local function isMouseOverFrame(frame)
@@ -396,7 +494,29 @@ local function nowClock()
 	return nil
 end
 
+local function wallNowSec()
+	local Store = ns.Analytics and ns.Analytics.Store
+	if Store and type(Store.Now) == "function" then
+		local ok, t = pcall(Store.Now)
+		local n = ok and safeNum(t, nil) or nil
+		if n and n > 0 then return n end
+	end
+	if type(_G.time) == "function" then
+		local ok, t = pcall(_G.time)
+		local n = ok and safeNum(t, nil) or nil
+		if n and n > 0 then return n end
+	end
+	if os and os.time then
+		return safeNum(os.time(), 0) or 0
+	end
+	return 0
+end
+
 local AH_SCAN_TELEMETRY_THROTTLE = 0.25
+
+function MinimizedBar.InvalidateTelemetryCache()
+	state.telemetryCache = nil
+end
 
 function MinimizedBar.CollectAHStatus(appRef)
 	local app = appRef or state.app or ns.app
@@ -450,62 +570,124 @@ function MinimizedBar.CollectTelemetry(appRef)
 	local econInfo = (type(ns.CurrentEconomyInfo) == "function") and ns.CurrentEconomyInfo() or nil
 	local econKey = (type(econInfo) == "table" and econInfo.effectiveKey) or nil
 
-	local wealthTotal = 0
-	local change24h = 0
-	local wealthPoints = {}
-	local latestGold, latestItems, latestListed = 0, 0, 0
-	local sessionPnL = 0
-	local todaySalesCount = 0
-
-	local pf = nil
-	local Model = ns.Analytics and ns.Analytics.Model
-	if Model and type(Model.Compute) == "function" then
-		local okP, resP = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
-		if okP and type(resP) == "table" then
-			pf = resP
-			latestGold = safeNum(pf.latestGold, 0) or 0
-			latestItems = safeNum(pf.latestItems, 0) or 0
-			latestListed = safeNum(pf.latestListed, 0) or 0
-		end
+	local Store = ns.Analytics and ns.Analytics.Store
+	local storeVer = (Store and Store.version) or 0
+	local ahVer = (Store and Store.ahSalesVersion) or 0
+	local accVer = (Store and Store.accountingVersion) or 0
+	local invVer = (ns.Inventory and ns.Inventory.version) or 0
+	local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+	local gold = 0
+	if type(_G.GetMoney) == "function" then
+		local okM, money = pcall(_G.GetMoney)
+		if okM then gold = safeNum(money, 0) or 0 end
 	end
+	local hourFloor = floor(wallNowSec() / 3600)
 
+	local Model = ns.Analytics and ns.Analytics.Model
+	local pfFn = Model and ((type(Model.PortfolioSeries) == "function" and Model.PortfolioSeries)
+		or (type(Model.Compute) == "function" and Model.Compute)) or nil
 	local Brief = ns.DashboardBrief
-	if Brief and type(Brief.BuildWealthChartSeries) == "function" then
-		local ok, series = pcall(Brief.BuildWealthChartSeries, "hourly", "24h", econKey, pf)
-		if ok and type(series) == "table" then
-			wealthTotal = safeNum(series.latestTotal, 0) or 0
-			change24h = safeNum(series.change24h, 0) or 0
-			if type(series.points) == "table" then
-				wealthPoints = series.points
+	local wealthFn = Brief and type(Brief.BuildWealthChartSeries) == "function" and Brief.BuildWealthChartSeries or nil
+	local salesFn = Brief and type(Brief.ComputeAHSalesSummary) == "function" and Brief.ComputeAHSalesSummary or nil
+
+	local telSig = format("%s|%s|%s|%s|%s|%s|%s|%d",
+		tostring(econKey or ""), tostring(storeVer), tostring(ahVer), tostring(accVer),
+		tostring(invVer), tostring(priceRev), tostring(gold), hourFloor)
+
+	local wealthTotal, change24h, pct24h
+	local wealthPoints
+	local latestGold, latestItems, latestListed
+	local sessionPnL, todaySalesCount
+
+	local tc = state.telemetryCache
+	if tc and tc.sig == telSig and tc.pfFn == pfFn and tc.wealthFn == wealthFn and tc.salesFn == salesFn then
+		wealthTotal = tc.wealthTotal
+		change24h = tc.change24h
+		pct24h = tc.pct24h
+		wealthPoints = tc.wealthPoints
+		latestGold = tc.latestGold
+		latestItems = tc.latestItems
+		latestListed = tc.latestListed
+		sessionPnL = tc.sessionPnL
+		todaySalesCount = tc.todaySalesCount
+	else
+		wealthTotal = 0
+		change24h = 0
+		wealthPoints = {}
+		latestGold, latestItems, latestListed = 0, 0, 0
+		sessionPnL = 0
+		todaySalesCount = 0
+
+		local pf = nil
+		if Model and type(Model.PortfolioSeries) == "function" then
+			local okP, resP = pcall(Model.PortfolioSeries, { char = "all", econ = econKey, period = "7d", skipIntraday = true })
+			if okP and type(resP) == "table" then
+				pf = resP
+				latestGold = safeNum(pf.latestGold, 0) or 0
+				latestItems = safeNum(pf.latestItems, 0) or 0
+				latestListed = safeNum(pf.latestListed, 0) or 0
+			end
+		elseif Model and type(Model.Compute) == "function" then
+			local okP, resP = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = "7d" })
+			if okP and type(resP) == "table" then
+				pf = resP
+				latestGold = safeNum(pf.latestGold, 0) or 0
+				latestItems = safeNum(pf.latestItems, 0) or 0
+				latestListed = safeNum(pf.latestListed, 0) or 0
 			end
 		end
-	end
-	if wealthTotal == 0 and type(pf) == "table" then
-		wealthTotal = safeNum(pf.latestTotal, 0) or 0
-	end
-	if wealthTotal == 0 and #wealthPoints == 0 and type(_G.GetMoney) == "function" then
-		local okM, money = pcall(_G.GetMoney)
-		if okM then wealthTotal = safeNum(money, 0) or 0 end
-	end
-	if latestGold == 0 and latestItems == 0 and latestListed == 0 and type(_G.GetMoney) == "function" then
-		local okM, money = pcall(_G.GetMoney)
-		if okM then latestGold = safeNum(money, 0) or 0 end
-	end
 
-	if Brief and type(Brief.ComputeAHSalesSummary) == "function" then
-		local okS, sum = pcall(Brief.ComputeAHSalesSummary, econKey, "24h")
-		if okS and type(sum) == "table" then
-			sessionPnL = safeNum(sum.todayProfit, 0) or 0
-			todaySalesCount = safeNum(sum.todaySalesCount, 0) or 0
+		if wealthFn then
+			local ok, series = pcall(wealthFn, "hourly", "24h", econKey, pf)
+			if ok and type(series) == "table" then
+				wealthTotal = safeNum(series.latestTotal, 0) or 0
+				change24h = safeNum(series.change24h, 0) or 0
+				if type(series.points) == "table" then
+					wealthPoints = series.points
+				end
+			end
 		end
-	end
+		if wealthTotal == 0 and type(pf) == "table" then
+			wealthTotal = safeNum(pf.latestTotal, 0) or 0
+		end
+		if wealthTotal == 0 and #wealthPoints == 0 then
+			wealthTotal = gold
+		end
+		if latestGold == 0 and latestItems == 0 and latestListed == 0 then
+			latestGold = gold
+		end
 
-	local base24h = wealthTotal - change24h
-	local pct24h = 0
-	if base24h > 0 then
-		pct24h = (change24h / base24h) * 100
-	elseif change24h > 0 then
-		pct24h = 100
+		if salesFn then
+			local okS, sum = pcall(salesFn, econKey, "24h")
+			if okS and type(sum) == "table" then
+				sessionPnL = safeNum(sum.todayProfit, 0) or 0
+				todaySalesCount = safeNum(sum.todaySalesCount, 0) or 0
+			end
+		end
+
+		local base24h = wealthTotal - change24h
+		pct24h = 0
+		if base24h > 0 then
+			pct24h = (change24h / base24h) * 100
+		elseif change24h > 0 then
+			pct24h = 100
+		end
+
+		state.telemetryCache = {
+			sig = telSig,
+			pfFn = pfFn,
+			wealthFn = wealthFn,
+			salesFn = salesFn,
+			wealthTotal = wealthTotal,
+			change24h = change24h,
+			pct24h = pct24h,
+			wealthPoints = wealthPoints,
+			latestGold = latestGold,
+			latestItems = latestItems,
+			latestListed = latestListed,
+			sessionPnL = sessionPnL,
+			todaySalesCount = todaySalesCount,
+		}
 	end
 
 	local ui = app and app.ui or {}
@@ -600,9 +782,14 @@ local function triggerGapSniper()
 	local app = state.app or ns.app
 	if not app then return end
 	if app.setMinimized then app.setMinimized(false, true) end
-	if app.setTab then app.setTab("sniper_gap") end
-	if state.panel and state.panel.Show then state.panel:Show() end
-	if app.refresh then app.refresh() end
+	if state.panel and state.panel.Show and not (state.panel.IsShown and state.panel:IsShown()) then
+		state.panel:Show()
+	end
+	if app.setTab then
+		app.setTab("sniper_gap")
+	elseif app.refresh then
+		app.refresh()
+	end
 end
 
 local function triggerToggleCart()
@@ -690,10 +877,12 @@ local function triggerTogglePin(owner)
 	local app = state.app or ns.app
 	if app and type(app.setMinimizedAlwaysOnTop) == "function" then
 		app.setMinimizedAlwaysOnTop(nextVal)
-	elseif type(_G.MerchantMasterDB) == "table" then
-		_G.MerchantMasterDB.minimizedAlwaysOnTop = nextVal
+	else
+		if type(_G.MerchantMasterDB) == "table" then
+			_G.MerchantMasterDB.minimizedAlwaysOnTop = nextVal
+		end
+		if repaint.pinBtns then repaint.pinBtns() end
 	end
-	MinimizedBar.ApplyTheme()
 	if owner and _G.GameTooltip and _G.GameTooltip.IsOwned and _G.GameTooltip:IsOwned(owner) then
 		showPinTooltip(owner)
 	end
@@ -715,12 +904,12 @@ local function createPinControlButton(parent, size)
 	end)
 	b:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.pinBtn then repaint.pinBtn(self) end
 		showPinTooltip(self)
 	end)
 	b:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.pinBtn then repaint.pinBtn(self) end
 		hideTooltip()
 	end)
 	return b
@@ -889,8 +1078,8 @@ local function createIconToolButton(parent, size, iconPath, skinAssetKey, onClic
 	btn:SetScript("OnClick", onClick)
 	btn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then
-			MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() and repaint.toolBtn then
+			repaint.toolBtn(self)
 		end
 		if _G.GameTooltip then
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
@@ -904,8 +1093,8 @@ local function createIconToolButton(parent, size, iconPath, skinAssetKey, onClic
 	end)
 	btn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then
-			MinimizedBar.ApplyTheme()
+		if not isDraggingPanel() and repaint.toolBtn then
+			repaint.toolBtn(self)
 		end
 		hideTooltip()
 	end)
@@ -1198,7 +1387,7 @@ local function buildStripView(root)
 	cartBtn:SetScript("OnClick", triggerToggleCart)
 	cartBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.cartBtn then repaint.cartBtn(self, true) end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
@@ -1212,7 +1401,7 @@ local function buildStripView(root)
 	end)
 	cartBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.cartBtn then repaint.cartBtn(self, true) end
 		hideTooltip()
 	end)
 	s.cartBtn = cartBtn
@@ -1231,12 +1420,12 @@ local function buildStripView(root)
 	if ahBox.RegisterForClicks then ahBox:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	ahBox:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(s.ahBox, s.refreshBtn) end
 		showAHStatusTooltip(self)
 	end)
 	ahBox:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(s.ahBox, s.refreshBtn) end
 		hideTooltip()
 	end)
 	ahBox:SetScript("OnClick", function(_, button)
@@ -1279,7 +1468,7 @@ local function buildStripView(root)
 	refBtn:SetScript("OnClick", triggerAHRefresh)
 	refBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(s.ahBox, s.refreshBtn) end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
@@ -1296,7 +1485,7 @@ local function buildStripView(root)
 	end)
 	refBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(s.ahBox, s.refreshBtn) end
 		hideTooltip()
 	end)
 	s.refreshBtn = refBtn
@@ -1323,7 +1512,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Concept 5 Builder: Minimal Ticker Pill (512x48px) + Pop-Down Tool Drawer (512x206px)
 ---------------------------------------------------------------------------------------------------
-local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label, hasBadge, onClick, tooltipFn)
+local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label, hasBadge, onClick, tooltipFn, accentKey)
 	local btn = CreateFrame("Button", nil, parent)
 	btn:SetSize(w, h)
 	btn.plate = makeSurface(btn, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
@@ -1333,6 +1522,7 @@ local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label,
 	if iconPath then btn.icon:SetTexture(iconPath) end
 	btn._iconPath = iconPath
 	btn._skinAssetKey = skinAssetKey
+	btn._accentKey = accentKey
 	btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	btn.fs:SetPoint("LEFT", btn.icon, "RIGHT", 8, 0)
 	btn.fs:SetPoint("RIGHT", btn, "RIGHT", hasBadge and -40 or -18, 0)
@@ -1351,14 +1541,14 @@ local function buildDrawerActionBtn(parent, w, h, iconPath, skinAssetKey, label,
 	btn:SetScript("OnClick", onClick)
 	btn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.drawerActionBtn then repaint.drawerActionBtn(self) end
 		if type(tooltipFn) == "function" then
 			tooltipFn(self)
 		end
 	end)
 	btn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.drawerActionBtn then repaint.drawerActionBtn(self) end
 		hideTooltip()
 	end)
 	return btn
@@ -1450,7 +1640,7 @@ local function buildPillDrawer()
 			_G.GameTooltip:AddLine("Click to toggle Disenchant Helper", 0.78, 0.62, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
-		end)
+		end, "accentPurple")
 	drawer.deBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -92)
 
 	drawer.buyerBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_send"), "send_btn",
@@ -1467,7 +1657,7 @@ local function buildPillDrawer()
 			end
 			liftTooltip()
 			_G.GameTooltip:Show()
-		end)
+		end, "accentGreen")
 	drawer.buyerBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 261, -92)
 
 	drawer.taskBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_doc"), "task_btn",
@@ -1485,7 +1675,7 @@ local function buildPillDrawer()
 			_G.GameTooltip:AddLine("Click to open Crafting Task List", 0.65, 0.85, 1)
 			liftTooltip()
 			_G.GameTooltip:Show()
-		end)
+		end, "gold")
 	drawer.taskBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 12, -128)
 
 	drawer.sniperBtn = buildDrawerActionBtn(drawer, gridW, gridH, getAsset("icon_bolt"), nil,
@@ -1496,7 +1686,7 @@ local function buildPillDrawer()
 			_G.GameTooltip:AddLine("Restores the full MerchantMaster window and opens Gap Sniper.", 0.85, 0.85, 0.88, true)
 			liftTooltip()
 			_G.GameTooltip:Show()
-		end)
+		end, "accentBlue")
 	drawer.sniperBtn:SetPoint("TOPLEFT", drawer, "TOPLEFT", 261, -128)
 
 	-- Full-Width Bottom CTA: Quick Refresh Shopping List (488x30)
@@ -1536,12 +1726,12 @@ local function buildPillDrawer()
 	qrBtn:SetScript("OnClick", triggerCartQuickRefresh)
 	qrBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.drawerQRBtn then repaint.drawerQRBtn(drawer) end
 		showDrawerCartQRTooltip(self)
 	end)
 	qrBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.drawerQRBtn then repaint.drawerQRBtn(drawer) end
 		hideTooltip()
 	end)
 	drawer.quickRefreshCartBtn = qrBtn
@@ -1627,7 +1817,7 @@ local function buildPillView(root)
 	cartBtn:SetScript("OnClick", triggerToggleCart)
 	cartBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.cartBtn then repaint.cartBtn(self, false) end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
@@ -1640,7 +1830,7 @@ local function buildPillView(root)
 	end)
 	cartBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.cartBtn then repaint.cartBtn(self, false) end
 		hideTooltip()
 	end)
 	p.cartBtn = cartBtn
@@ -1653,12 +1843,12 @@ local function buildPillView(root)
 	if ahBox.RegisterForClicks then ahBox:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
 	ahBox:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(p.ahBox, p.refreshBtn) end
 		showAHStatusTooltip(self)
 	end)
 	ahBox:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(p.ahBox, p.refreshBtn) end
 		hideTooltip()
 	end)
 	ahBox:SetScript("OnClick", function(_, button)
@@ -1701,7 +1891,7 @@ local function buildPillView(root)
 	refBtn:SetScript("OnClick", triggerAHRefresh)
 	refBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(p.ahBox, p.refreshBtn) end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			_G.GameTooltip:SetOwner(self, smartTooltipAnchor(self))
@@ -1718,7 +1908,7 @@ local function buildPillView(root)
 	end)
 	refBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.ahBox then repaint.ahBox(p.ahBox, p.refreshBtn) end
 		hideTooltip()
 	end)
 	p.refreshBtn = refBtn
@@ -1746,7 +1936,7 @@ local function buildPillView(root)
 	end)
 	toolsBtn:SetScript("OnEnter", function(self)
 		self._hovered = true
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.toolsBtn then repaint.toolsBtn(self) end
 		if _G.GameTooltip then
 			local d = state.lastTelemetry or MinimizedBar.CollectTelemetry()
 			local tc = d.taskCount or 0
@@ -1764,7 +1954,7 @@ local function buildPillView(root)
 	end)
 	toolsBtn:SetScript("OnLeave", function(self)
 		self._hovered = false
-		if not isDraggingPanel() then MinimizedBar.ApplyTheme() end
+		if not isDraggingPanel() and repaint.toolsBtn then repaint.toolsBtn(self) end
 		hideTooltip()
 	end)
 	p.toolsBtn = toolsBtn
@@ -1855,9 +2045,10 @@ local function disableDrawerEscape(drawer, resetPropagate)
 end
 
 function MinimizedBar.CloseDrawer(preserveEscConsume)
+	local wasOpen = (state.drawerOpen == true)
 	state.drawerOpen = false
 	hideTooltip()
-	clearHoveredStates()
+	clearHoveredStates(true)
 	if state.drawer then
 		disableDrawerEscape(state.drawer, preserveEscConsume ~= true)
 		if state.drawer.Hide then
@@ -1875,17 +2066,23 @@ function MinimizedBar.CloseDrawer(preserveEscConsume)
 		state.pill.toolsBtn.chevron:SetTexCoord(0, 1, 0, 1)
 	end
 	if state.built then
-		MinimizedBar.ApplyTheme()
+		if wasOpen and state.pill and state.pill.toolsBtn and repaint.toolsBtn then
+			repaint.toolsBtn(state.pill.toolsBtn)
+		end
+		if state.lastTelemetry and repaint.syncAHChromeSig then
+			repaint.syncAHChromeSig()
+		end
 	end
 end
 
 function MinimizedBar.OpenDrawer()
 	if not state.built or MinimizedBar.GetStyle() ~= "pill" then return false end
-	if not (state.root and state.root:IsShown()) then return false end
+	if not isBarVisible() then return false end
 	if state.app and state.app.ui and state.app.ui.opacityControl and state.app.ui.opacityControl.Hide then
 		state.app.ui.opacityControl:Hide()
 	end
 	state.drawerOpen = true
+	local beforeThemeGen = state._themeApplyGen or 0
 	MinimizedBar.Refresh()
 	positionDrawer()
 	state.drawer:Show()
@@ -1899,7 +2096,9 @@ function MinimizedBar.OpenDrawer()
 	if state.pill and state.pill.toolsBtn and state.pill.toolsBtn.chevron and state.pill.toolsBtn.chevron.SetTexCoord then
 		state.pill.toolsBtn.chevron:SetTexCoord(0, 1, 1, 0)
 	end
-	MinimizedBar.ApplyTheme()
+	if (state._themeApplyGen or 0) == beforeThemeGen and repaint.openDrawer then
+		repaint.openDrawer()
+	end
 	return true
 end
 
@@ -1924,6 +2123,23 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Theme Painting (All 6 Skins + Dark & Light Modes)
 ---------------------------------------------------------------------------------------------------
+local function getPaintContext()
+	local pal = getPalette()
+	local custom = isCustomSkin()
+	local isLight = (pal.mode == "light")
+	local wellFill = custom and (pal.cardAltBg or pal.winBg) or (isLight and C.WELL_LIGHT or C.WELL_DARK)
+	local wellStroke = custom and (pal.frameBorder or pal.borderStrong) or (pal.borderStrong or pal.border)
+	local badgeBgCol = isLight and C.BADGE_LIGHT or C.BADGE_DARK
+	local badgeTxtCol = C.WHITE
+	if custom and pal.gold then
+		badgeBgCol = pal.gold
+		badgeTxtCol = C.BADGE_CUSTOM_INK
+	end
+	local T = getTheme()
+	local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
+	return pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol, T, activeSkin
+end
+
 local function paintControlBtn(btn, pal, custom)
 	if not btn then return end
 	local fill = custom and (pal.toolbarBg or pal.cardAltBg or pal.winBg) or (pal.pillTrack or pal.cardAltBg or pal.toolbarBg)
@@ -1942,28 +2158,28 @@ local function paintPinBtn(btn, pal, custom, isLight)
 	local fill, edge, iconCol
 	if pinned then
 		if custom then
-			fill = pal.pillThumb or pal.accentGreen or pal.gold or { 0.16, 0.62, 0.34, 1 }
+			fill = pal.pillThumb or pal.accentGreen or pal.gold or C.GREEN_CUSTOM
 			edge = pal.gold or pal.frameBorder or pal.accentGreen
-			iconCol = { 1, 1, 1, 1 }
+			iconCol = C.WHITE
 		elseif isLight then
-			fill = pal.accentGreen or { 0.0, 0.478, 0.169, 1 }
+			fill = pal.accentGreen or C.GREEN_LIGHT
 			edge = pal.accentGreen or pal.borderStrong
-			iconCol = { 1, 1, 1, 1 }
+			iconCol = C.WHITE
 		else
-			fill = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
+			fill = pal.accentGreen or C.GREEN_DARK
 			edge = pal.accentGreen or pal.borderStrong
-			iconCol = { 0.04, 0.08, 0.06, 1 }
+			iconCol = C.DARK_INK
 		end
 	else
 		if btn._hovered then
 			fill = pal.cardHover or pal.cardBg or pal.toolbarBg
 			edge = custom and (pal.gold or pal.frameBorder) or (pal.gold or pal.borderStrong or pal.border)
-			iconCol = pal.text or { 1, 1, 1, 1 }
+			iconCol = pal.text or C.WHITE
 		else
 			fill = custom and (pal.toolbarBg or pal.cardAltBg or pal.winBg)
 				or (pal.pillTrack or pal.cardAltBg or pal.toolbarBg)
 			edge = custom and (pal.frameBorder or pal.borderStrong) or (pal.borderStrong or pal.border)
-			iconCol = isLight and (pal.text or { 0, 0, 0, 1 }) or (pal.textSecondary or pal.text or { 1, 1, 1, 1 })
+			iconCol = isLight and (pal.text or C.BLACK) or (pal.textSecondary or pal.text or C.WHITE)
 		end
 	end
 	paintPlate(btn.plate, fill, edge)
@@ -1982,8 +2198,7 @@ local function paintToolBtn(btn, pal, custom, isLight)
 			if btn.plate and btn.plate.SetShown then btn.plate:SetShown(false) end
 			btn.icon:SetSize(28, 28)
 			btn.icon:SetTexture(texPath)
-			local boost = btn._hovered and 1.0 or 0.95
-			setVertCol(btn.icon, { boost, boost, boost, 1 }, 1)
+			setVertCol(btn.icon, btn._hovered and C.BOOST_HI or C.BOOST_LO, 1)
 			if btn.skinHover then
 				btn.skinHover:SetTexture(texPath)
 				btn.skinHover:Show()
@@ -2002,54 +2217,117 @@ local function paintToolBtn(btn, pal, custom, isLight)
 	setVertCol(btn.icon, icCol, 1)
 end
 
+local function paintCartBtnPlate(btn, pal, wellFill, wellStroke, withGreenHover)
+	if not btn then return end
+	local cFill = btn._hovered and (pal.cardHover or wellFill) or wellFill
+	local cStroke = btn._hovered and (pal.gold or (withGreenHover and pal.accentGreen) or wellStroke) or wellStroke
+	paintPlate(btn.plate, cFill, cStroke)
+end
+
+local function paintToolsBtn(btn, pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol)
+	if not btn then return end
+	local toolsActive = (state.drawerOpen == true)
+	local toolsFill, toolsInk
+	if toolsActive then
+		if custom then
+			toolsFill = pal.pillThumb or pal.accentGreen or pal.accentBlue
+			toolsInk = C.WHITE
+		elseif isLight then
+			toolsFill = pal.accentGreen or C.GREEN_LIGHT
+			toolsInk = C.WHITE
+		else
+			toolsFill = pal.accentGreen or C.GREEN_DARK
+			toolsInk = C.DARK_INK
+		end
+	else
+		toolsFill = btn._hovered and (pal.cardHover or wellFill) or wellFill
+		toolsInk = pal.text
+	end
+	local toolsStroke = toolsActive and (pal.accentGreen or pal.gold or wellStroke) or wellStroke
+	paintPlate(btn.plate, toolsFill, toolsStroke)
+	setColor(btn.fs, toolsInk)
+	setVertCol(btn.chevron, toolsInk, 1)
+	if btn.badge then
+		setVertCol(btn.badge.bg, badgeBgCol, 1)
+		setColor(btn.badge.fs, badgeTxtCol)
+	end
+end
+
+local function paintDrawerActionBtn(b, pal, custom, wellFill, wellStroke, T, activeSkin, badgeBgCol, badgeTxtCol)
+	if not b then return end
+	local af = b._hovered and (pal.cardHover or pal.cardBg) or wellFill
+	local as = b._hovered and (pal.gold or pal.accentGreen or wellStroke) or wellStroke
+	paintPlate(b.plate, af, as)
+	local skinIcon = (custom and b._skinAssetKey and T and type(T.GetSkinAsset) == "function")
+		and T.GetSkinAsset(activeSkin, b._skinAssetKey) or nil
+	if skinIcon then
+		b.icon:SetSize(18, 18)
+		b.icon:SetTexture(skinIcon)
+		setVertCol(b.icon, b._hovered and C.BOOST_HI or C.BOOST_LO, 1)
+	else
+		b.icon:SetSize(14, 14)
+		if b._iconPath then b.icon:SetTexture(b._iconPath) end
+		local ak = b._accentKey
+		local icCol = (ak == "gold" and (pal.gold or pal.accentOrange or pal.text))
+			or (ak and pal[ak]) or pal.text
+		setVertCol(b.icon, icCol, 1)
+	end
+	setColor(b.fs, pal.text)
+	setColor(b.arrowFs, pal.textMuted)
+	if b.badge then
+		setVertCol(b.badge.bg, badgeBgCol, 1)
+		setColor(b.badge.fs, badgeTxtCol)
+	end
+end
+
 local function paintUnitMedallion(crest, pal, custom, isLight)
 	if not crest then return end
 	if crest.shadow then
-		setVertCol(crest.shadow, { 0, 0, 0, 1 }, isLight and 0.30 or 0.55)
+		setVertCol(crest.shadow, C.BLACK, isLight and 0.30 or 0.55)
 	end
 	if crest.outerRim then
-		setVertCol(crest.outerRim, isLight and { 0.28, 0.22, 0.14, 1 } or { 0.16, 0.12, 0.08, 1 }, 0.96)
+		setVertCol(crest.outerRim, isLight and C.RIM_LIGHT or C.RIM_DARK, 0.96)
 	end
 	if crest.ring then
 		local ringCol = custom and (pal.frameBorder or pal.gold)
-			or (pal.gold or pal.borderStrong or pal.frameBorder or { 0.78, 0.58, 0.22, 1 })
+			or (pal.gold or pal.borderStrong or pal.frameBorder or C.RING_FALLBACK)
 		setVertCol(crest.ring, ringCol, 0.96)
 	end
 	if crest.innerRim then
-		setVertCol(crest.innerRim, { 0.05, 0.04, 0.03, 1 }, 1)
+		setVertCol(crest.innerRim, C.INNER_RIM, 1)
 	end
 end
 
-local function liftReloadStop(base, hovered, isLight)
+local function liftReloadStop(base, hovered, isLight, out)
 	if not hovered then return base end
 	if isLight then
-		return {
-			max(0, (base[1] or 0) - 0.05),
-			max(0, (base[2] or 0) - 0.04),
-			min(1, (base[3] or 1)),
-			min(1, (base[4] or 0.96) + 0.04),
-		}
+		out[1] = max(0, (base[1] or 0) - 0.05)
+		out[2] = max(0, (base[2] or 0) - 0.04)
+		out[3] = min(1, (base[3] or 1))
+		out[4] = min(1, (base[4] or 0.96) + 0.04)
+	else
+		out[1] = min(1, (base[1] or 0) + 0.04)
+		out[2] = min(1, (base[2] or 0) + 0.05)
+		out[3] = min(1, (base[3] or 0) + 0.06)
+		out[4] = min(1, (base[4] or 0.94) + 0.04)
 	end
-	return {
-		min(1, (base[1] or 0) + 0.04),
-		min(1, (base[2] or 0) + 0.05),
-		min(1, (base[3] or 0) + 0.06),
-		min(1, (base[4] or 0.94) + 0.04),
-	}
+	return out
 end
 
 local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStroke)
+	if not (ahBox and refBtn) then return end
 	local d = state.lastTelemetry
 	local staleReady = (d and d.staleForReload == true and not d.ahScanning) and true or false
 	local hov = (ahBox._hovered == true)
-	local boxStroke = staleReady and (pal.accentBlue or { 0.14, 0.58, 1.0, 1.0 }) or wellStroke
+	local blueAcc = pal.accentBlue or C.BLUE_ACC
+	local boxStroke = staleReady and blueAcc or wellStroke
 	paintPlate(ahBox.plate, wellFill, boxStroke)
 	if ahBox.reloadGrad then
 		if staleReady then
-			local baseL = pal.reloadPlateLeft or (isLight and { 0.855, 0.922, 0.996, 0.96 } or { 0.09, 0.24, 0.44, 0.94 })
-			local baseR = pal.reloadPlateRight or (isLight and { 0.765, 0.875, 0.996, 0.96 } or { 0.14, 0.38, 0.68, 0.94 })
-			local lCol = liftReloadStop(baseL, hov, isLight)
-			local rCol = liftReloadStop(baseR, hov, isLight)
+			local baseL = pal.reloadPlateLeft or (isLight and C.RL_L_LIGHT or C.RL_L_DARK)
+			local baseR = pal.reloadPlateRight or (isLight and C.RL_R_LIGHT or C.RL_R_DARK)
+			local lCol = liftReloadStop(baseL, hov, isLight, C.SCRATCH_L)
+			local rCol = liftReloadStop(baseR, hov, isLight, C.SCRATCH_R)
 			local T = getTheme()
 			if not (T and T.SetGradientFill and pcall(T.SetGradientFill, ahBox.reloadGrad, "HORIZONTAL", lCol, rCol))
 				and ahBox.reloadGrad.SetColorTexture then
@@ -2061,11 +2339,10 @@ local function paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStrok
 		end
 	end
 	if staleReady then
-		setColor(ahBox.fs, pal.reloadPlateText or (isLight and { 0.00, 0.22, 0.56, 1 } or { 0.96, 0.98, 1.0, 1 }))
+		setColor(ahBox.fs, pal.reloadPlateText or (isLight and C.RL_TXT_LIGHT or C.RL_TXT_DARK))
 	else
 		setColor(ahBox.fs, pal.text)
 	end
-	local blueAcc = pal.accentBlue or { 0.14, 0.58, 1.0, 1 }
 	paintPlate(refBtn.plate, refBtn._hovered and (pal.cardHover or pal.cardBg) or (pal.cardBg or wellFill),
 		refBtn._hovered and ((staleReady and blueAcc) or pal.accentGreen or wellStroke) or (staleReady and blueAcc or pal.border or wellStroke))
 	local refIdle = staleReady and blueAcc or (isLight and pal.text or (pal.textSecondary or pal.text))
@@ -2087,7 +2364,7 @@ local function paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinT
 	if cartSkinTex then
 		qr.icon:SetSize(18, 18)
 		qr.icon:SetTexture(cartSkinTex)
-		setVertCol(qr.icon, { 1, 1, 1, 1 }, qrIconAlpha)
+		setVertCol(qr.icon, C.WHITE, qrIconAlpha)
 	else
 		qr.icon:SetSize(14, 14)
 		if qr._iconPath then qr.icon:SetTexture(qr._iconPath) end
@@ -2104,6 +2381,27 @@ local function paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinT
 	setColor(qr.metaFs, qrDim and pal.textMuted or (pal.textSecondary or pal.text), 1.0)
 end
 
+local function paintDrawerTheme(dr, pal, custom, isLight, wellFill, wellStroke, hairlineCol, hairlineAlpha, badgeBgCol, badgeTxtCol, T, activeSkin, cartSkinTex)
+	if not dr then return end
+	paintPlate(dr.plate, pal.winBg or pal.cardBg, custom and (pal.frameBorder or pal.gold) or (pal.borderStrong or pal.border))
+	paintPlate(dr.telCard.plate, wellFill, wellStroke)
+	setTexCol(dr.metrics.sep2, hairlineCol, hairlineAlpha)
+	setTexCol(dr.metrics.sep3, hairlineCol, hairlineAlpha)
+	setColor(dr.metrics.wealth.labelFs, pal.textMuted)
+	setColor(dr.metrics.wealth.valueFs, pal.text)
+	setColor(dr.metrics.gain24h.labelFs, pal.textMuted)
+	setColor(dr.metrics.sessionPnL.labelFs, pal.textMuted)
+	setColor(dr.secLbl, pal.textMuted)
+	setColor(dr.secHint, pal.textMuted)
+
+	paintDrawerActionBtn(dr.deBtn, pal, custom, wellFill, wellStroke, T, activeSkin, badgeBgCol, badgeTxtCol)
+	paintDrawerActionBtn(dr.buyerBtn, pal, custom, wellFill, wellStroke, T, activeSkin, badgeBgCol, badgeTxtCol)
+	paintDrawerActionBtn(dr.taskBtn, pal, custom, wellFill, wellStroke, T, activeSkin, badgeBgCol, badgeTxtCol)
+	paintDrawerActionBtn(dr.sniperBtn, pal, custom, wellFill, wellStroke, T, activeSkin, badgeBgCol, badgeTxtCol)
+
+	paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinTex)
+end
+
 local function computeAHChromeSig(d, style)
 	if type(d) ~= "table" then return "" end
 	local qrAct = (d.cartQR and d.cartQR.active == true) and "1" or "0"
@@ -2117,20 +2415,86 @@ local function computeAHChromeSig(d, style)
 	}, "|")
 end
 
+function repaint.pinBtn(btn)
+	if not (state.built and btn) then return end
+	local pal, custom, isLight = getPaintContext()
+	paintPinBtn(btn, pal, custom, isLight)
+end
+
+function repaint.pinBtns()
+	if not state.built then return end
+	local pal, custom, isLight = getPaintContext()
+	if state.strip and state.strip.pinBtn then paintPinBtn(state.strip.pinBtn, pal, custom, isLight) end
+	if state.pill and state.pill.pinBtn then paintPinBtn(state.pill.pinBtn, pal, custom, isLight) end
+end
+
+function repaint.toolBtn(btn)
+	if not (state.built and btn) then return end
+	local pal, custom, isLight = getPaintContext()
+	paintToolBtn(btn, pal, custom, isLight)
+end
+
+function repaint.cartBtn(btn, withGreenHover)
+	if not (state.built and btn) then return end
+	local pal, _, _, wellFill, wellStroke = getPaintContext()
+	paintCartBtnPlate(btn, pal, wellFill, wellStroke, withGreenHover)
+end
+
+function repaint.ahBox(ahBox, refBtn)
+	if not (state.built and ahBox and refBtn) then return end
+	local pal, _, isLight, wellFill, wellStroke = getPaintContext()
+	paintAHBoxReload(ahBox, refBtn, pal, isLight, wellFill, wellStroke)
+end
+
+function repaint.toolsBtn(btn)
+	if not (state.built and btn) then return end
+	local pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol = getPaintContext()
+	paintToolsBtn(btn, pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol)
+end
+
+function repaint.drawerActionBtn(btn)
+	if not (state.built and btn) then return end
+	local pal, custom, _, wellFill, wellStroke, badgeBgCol, badgeTxtCol, T, activeSkin = getPaintContext()
+	paintDrawerActionBtn(btn, pal, custom, wellFill, wellStroke, T, activeSkin, badgeBgCol, badgeTxtCol)
+end
+
+function repaint.drawerQRBtn(dr)
+	if not (state.built and dr) then return end
+	local pal, custom, _, wellFill, wellStroke, _, _, T, activeSkin = getPaintContext()
+	local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
+		and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
+	paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinTex)
+end
+
+function repaint.openDrawer()
+	if not state.built then return end
+	local pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol, T, activeSkin = getPaintContext()
+	local hairlineCol = custom and (pal.frameBorder or pal.gold) or (pal.glassSep or pal.separator or pal.borderStrong)
+	local hairlineAlpha = custom and 0.65 or (isLight and 0.30 or 0.28)
+	local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
+		and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
+	if state.pill and state.pill.toolsBtn then
+		paintToolsBtn(state.pill.toolsBtn, pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol)
+	end
+	if state.drawer then
+		paintDrawerTheme(state.drawer, pal, custom, isLight, wellFill, wellStroke, hairlineCol, hairlineAlpha, badgeBgCol, badgeTxtCol, T, activeSkin, cartSkinTex)
+	end
+end
+
+function repaint.syncAHChromeSig()
+	if state.lastTelemetry then
+		state.lastAHChromeSig = computeAHChromeSig(state.lastTelemetry, MinimizedBar.GetStyle())
+	end
+end
+
 local function applyTelemetryChrome(d, style)
 	if not state.built then return end
-	local pal = getPalette()
-	local custom = isCustomSkin()
-	local isLight = (pal.mode == "light")
-	local wellFill = custom and (pal.cardAltBg or pal.winBg) or (isLight and { 1, 1, 1, 0.92 } or { 0.14, 0.14, 0.16, 0.94 })
-	local wellStroke = custom and (pal.frameBorder or pal.borderStrong) or (pal.borderStrong or pal.border)
+	local pal, custom, isLight, wellFill, wellStroke, _, _, T, activeSkin = getPaintContext()
 	if style == "strip" and state.strip then
 		paintAHBoxReload(state.strip.ahBox, state.strip.refreshBtn, pal, isLight, wellFill, wellStroke)
 	elseif style == "pill" and state.pill then
 		paintAHBoxReload(state.pill.ahBox, state.pill.refreshBtn, pal, isLight, wellFill, wellStroke)
 		if state.drawer and state.drawerOpen then
-			local T = getTheme()
-			local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
 			local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
 				and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
 			paintDrawerQRBtn(state.drawer, pal, custom, wellFill, wellStroke, cartSkinTex)
@@ -2141,16 +2505,13 @@ end
 
 function MinimizedBar.ApplyTheme()
 	if not state.built then return end
-	local pal = getPalette()
-	local custom = isCustomSkin()
-	local isLight = (pal.mode == "light")
+	state._themeApplyGen = (state._themeApplyGen or 0) + 1
+	local pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol, T, activeSkin = getPaintContext()
 	local root = state.root
 	local s = state.strip
 	local p = state.pill
 	local dr = state.drawer
 	local style = MinimizedBar.GetStyle()
-	local T = getTheme()
-	local activeSkin = (T and type(T.GetSkin) == "function") and T.GetSkin() or "standard"
 	local skinSig = tostring(activeSkin) .. ":" .. tostring(pal.mode or "dark")
 	local skinChanged = (state.lastThemeSig ~= skinSig)
 	state.lastThemeSig = skinSig
@@ -2161,9 +2522,6 @@ function MinimizedBar.ApplyTheme()
 	local cartSkinTex = (custom and T and type(T.GetSkinAsset) == "function")
 		and T.GetSkinAsset(activeSkin, "cart_medallion") or nil
 
-	-- Full-bleed rounded HUD surface (zero inset; outer square panel chrome is hidden while minimized)
-	root:ClearAllPoints()
-	root:SetAllPoints(state.panel)
 	if state.panel and state.panel._mmWindowFrameRing and state.panel._mmWindowFrameRing.SyncShown then
 		state.panel._mmWindowFrameRing:SyncShown()
 	end
@@ -2183,14 +2541,6 @@ function MinimizedBar.ApplyTheme()
 
 	local hairlineCol = custom and (pal.frameBorder or pal.gold) or (pal.glassSep or pal.separator or pal.borderStrong)
 	local hairlineAlpha = custom and 0.65 or (isLight and 0.30 or 0.28)
-	local wellFill = custom and (pal.cardAltBg or pal.winBg) or (isLight and { 1, 1, 1, 0.92 } or { 0.14, 0.14, 0.16, 0.94 })
-	local wellStroke = custom and (pal.frameBorder or pal.borderStrong) or (pal.borderStrong or pal.border)
-	local badgeBgCol = isLight and { 0.78, 0.12, 0.16, 1 } or { 0.88, 0.24, 0.28, 1 }
-	local badgeTxtCol = { 1, 1, 1, 1 }
-	if custom and pal.gold then
-		badgeBgCol = pal.gold
-		badgeTxtCol = { 0.08, 0.05, 0.02, 1 }
-	end
 
 	-- Concept 3 Strip Theme
 	if s and (skinChanged or style == "strip") then
@@ -2207,21 +2557,19 @@ function MinimizedBar.ApplyTheme()
 		setVertCol(s.taskBadge.bg, badgeBgCol, 1)
 		setColor(s.taskBadge.fs, badgeTxtCol)
 
-		local cFill = s.cartBtn._hovered and (pal.cardHover or wellFill) or wellFill
-		local cStroke = s.cartBtn._hovered and (pal.gold or pal.accentGreen or wellStroke) or wellStroke
-		paintPlate(s.cartBtn.plate, cFill, cStroke)
+		paintCartBtnPlate(s.cartBtn, pal, wellFill, wellStroke, true)
 		if cartSkinTex then
 			s.cartBtn.icon:SetSize(16, 16)
 			s.cartBtn.icon:SetTexture(cartSkinTex)
-			setVertCol(s.cartBtn.icon, { 1, 1, 1, 1 }, 1)
+			setVertCol(s.cartBtn.icon, C.WHITE, 1)
 		else
 			s.cartBtn.icon:SetSize(13, 13)
 			if s.cartBtn._iconPath then s.cartBtn.icon:SetTexture(s.cartBtn._iconPath) end
 			setVertCol(s.cartBtn.icon, pal.textSecondary, 1)
 		end
-		local cntBg = custom and (pal.pillThumb or pal.accentGreen) or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
+		local cntBg = custom and (pal.pillThumb or pal.accentGreen) or (pal.accentGreen or C.GREEN_DARK)
 		paintPlate(s.cartBtn.cntPill.plate, cntBg, false)
-		setColor(s.cartBtn.cntPill.fs, isLight and { 1, 1, 1, 1 } or (custom and { 1, 1, 1, 1 } or { 0.04, 0.08, 0.06, 1 }))
+		setColor(s.cartBtn.cntPill.fs, (isLight or custom) and C.WHITE or C.DARK_INK)
 		setColor(s.cartBtn.costFs, pal.text)
 
 		paintAHBoxReload(s.ahBox, s.refreshBtn, pal, isLight, wellFill, wellStroke)
@@ -2238,46 +2586,23 @@ function MinimizedBar.ApplyTheme()
 		setColor(p.wealthFs, pal.text)
 		setTexCol(p.div1, hairlineCol, hairlineAlpha)
 
-		paintPlate(p.cartBtn.plate, p.cartBtn._hovered and (pal.cardHover or wellFill) or wellFill,
-			p.cartBtn._hovered and (pal.gold or wellStroke) or wellStroke)
+		paintCartBtnPlate(p.cartBtn, pal, wellFill, wellStroke, false)
 		if cartSkinTex then
 			p.cartBtn.icon:SetSize(16, 16)
 			p.cartBtn.icon:SetTexture(cartSkinTex)
-			setVertCol(p.cartBtn.icon, { 1, 1, 1, 1 }, 1)
+			setVertCol(p.cartBtn.icon, C.WHITE, 1)
 		else
 			p.cartBtn.icon:SetSize(12, 12)
 			if p.cartBtn._iconPath then p.cartBtn.icon:SetTexture(p.cartBtn._iconPath) end
 			setVertCol(p.cartBtn.icon, pal.textSecondary, 1)
 		end
-		local cntBg = custom and (pal.pillThumb or pal.accentGreen) or (pal.accentGreen or { 0.19, 0.82, 0.35, 1 })
+		local cntBg = custom and (pal.pillThumb or pal.accentGreen) or (pal.accentGreen or C.GREEN_DARK)
 		paintPlate(p.cartBtn.cntPill.plate, cntBg, false)
-		setColor(p.cartBtn.cntPill.fs, (isLight or custom) and { 1, 1, 1, 1 } or { 0.04, 0.08, 0.06, 1 })
+		setColor(p.cartBtn.cntPill.fs, (isLight or custom) and C.WHITE or C.DARK_INK)
 
 		paintAHBoxReload(p.ahBox, p.refreshBtn, pal, isLight, wellFill, wellStroke)
 
-		local toolsActive = (state.drawerOpen == true)
-		local toolsFill, toolsInk
-		if toolsActive then
-			if custom then
-				toolsFill = pal.pillThumb or pal.accentGreen or pal.accentBlue
-				toolsInk = { 1, 1, 1, 1 }
-			elseif isLight then
-				toolsFill = pal.accentGreen or { 0.0, 0.478, 0.169, 1 }
-				toolsInk = { 1, 1, 1, 1 }
-			else
-				toolsFill = pal.accentGreen or { 0.19, 0.82, 0.35, 1 }
-				toolsInk = { 0.04, 0.08, 0.06, 1 }
-			end
-		else
-			toolsFill = p.toolsBtn._hovered and (pal.cardHover or wellFill) or wellFill
-			toolsInk = pal.text
-		end
-		local toolsStroke = toolsActive and (pal.accentGreen or pal.gold or wellStroke) or wellStroke
-		paintPlate(p.toolsBtn.plate, toolsFill, toolsStroke)
-		setColor(p.toolsBtn.fs, toolsInk)
-		setVertCol(p.toolsBtn.chevron, toolsInk, 1)
-		setVertCol(p.toolsBtn.badge.bg, badgeBgCol, 1)
-		setColor(p.toolsBtn.badge.fs, badgeTxtCol)
+		paintToolsBtn(p.toolsBtn, pal, custom, isLight, wellFill, wellStroke, badgeBgCol, badgeTxtCol)
 
 		paintPinBtn(p.pinBtn, pal, custom, isLight)
 		paintControlBtn(p.opacityBtn, pal, custom)
@@ -2287,49 +2612,7 @@ function MinimizedBar.ApplyTheme()
 
 	-- Concept 5 Drawer Theme
 	if dr and (skinChanged or (style == "pill" and state.drawerOpen)) then
-		paintPlate(dr.plate, pal.winBg or pal.cardBg, custom and (pal.frameBorder or pal.gold) or (pal.borderStrong or pal.border))
-		paintPlate(dr.telCard.plate, wellFill, wellStroke)
-		setTexCol(dr.metrics.sep2, hairlineCol, hairlineAlpha)
-		setTexCol(dr.metrics.sep3, hairlineCol, hairlineAlpha)
-		setColor(dr.metrics.wealth.labelFs, pal.textMuted)
-		setColor(dr.metrics.wealth.valueFs, pal.text)
-		setColor(dr.metrics.gain24h.labelFs, pal.textMuted)
-		setColor(dr.metrics.sessionPnL.labelFs, pal.textMuted)
-		setColor(dr.secLbl, pal.textMuted)
-		setColor(dr.secHint, pal.textMuted)
-
-		local actionBtns = {
-			{ btn = dr.deBtn, col = pal.accentPurple or pal.text },
-			{ btn = dr.buyerBtn, col = pal.accentGreen or pal.text },
-			{ btn = dr.taskBtn, col = pal.gold or pal.accentOrange or pal.text },
-			{ btn = dr.sniperBtn, col = pal.accentBlue or pal.text },
-		}
-		for _, entry in ipairs(actionBtns) do
-			local b = entry.btn
-			local af = b._hovered and (pal.cardHover or pal.cardBg) or wellFill
-			local as = b._hovered and (pal.gold or pal.accentGreen or wellStroke) or wellStroke
-			paintPlate(b.plate, af, as)
-			local skinIcon = (custom and b._skinAssetKey and T and type(T.GetSkinAsset) == "function")
-				and T.GetSkinAsset(activeSkin, b._skinAssetKey) or nil
-			if skinIcon then
-				b.icon:SetSize(18, 18)
-				b.icon:SetTexture(skinIcon)
-				local boost = b._hovered and 1.0 or 0.95
-				setVertCol(b.icon, { boost, boost, boost, 1 }, 1)
-			else
-				b.icon:SetSize(14, 14)
-				if b._iconPath then b.icon:SetTexture(b._iconPath) end
-				setVertCol(b.icon, entry.col, 1)
-			end
-			setColor(b.fs, pal.text)
-			setColor(b.arrowFs, pal.textMuted)
-			if b.badge then
-				setVertCol(b.badge.bg, badgeBgCol, 1)
-				setColor(b.badge.fs, badgeTxtCol)
-			end
-		end
-
-		paintDrawerQRBtn(dr, pal, custom, wellFill, wellStroke, cartSkinTex)
+		paintDrawerTheme(dr, pal, custom, isLight, wellFill, wellStroke, hairlineCol, hairlineAlpha, badgeBgCol, badgeTxtCol, T, activeSkin, cartSkinTex)
 	end
 end
 
@@ -2388,7 +2671,7 @@ end
 
 function MinimizedBar.RefreshAHStatus()
 	if not state.built then return end
-	if state.root and state.root.IsShown and not state.root:IsShown() then
+	if not isBarVisible() then
 		state.dirty = true
 		return
 	end
@@ -2416,7 +2699,7 @@ end
 
 function MinimizedBar.Refresh()
 	if not state.built then return end
-	if state.root and state.root.IsShown and not state.root:IsShown() then
+	if not isBarVisible() then
 		state.dirty = true
 		return
 	end
@@ -2424,13 +2707,14 @@ function MinimizedBar.Refresh()
 	local pal = getPalette()
 	local style = MinimizedBar.GetStyle()
 
-	-- Throttle per-page AH scan bursts: while already scanning within 250ms of the last full refresh,
-	-- update AH status/progress labels only and skip portfolio analytics + full ApplyTheme().
+	-- Throttle per-page AH scan bursts (including Cart Quick Refresh while drawer is open):
+	-- within 250ms of the last full refresh in the same style & drawer state, update AH/cartQR
+	-- progress labels only and skip portfolio analytics, reagent-tree walks, and full ApplyTheme().
 	local prev = state.lastTelemetry
 	local now = nowClock()
 	local elapsedSinceFull = now ~= nil and (now - (state.lastFullTelemetryAt or 0)) or nil
-	if type(prev) == "table" and not state.drawerOpen and state.lastAppliedStyle == style and elapsedSinceFull ~= nil
-		and elapsedSinceFull >= 0 and elapsedSinceFull < AH_SCAN_TELEMETRY_THROTTLE then
+	if type(prev) == "table" and state.lastFullDrawerOpen == state.drawerOpen and state.lastAppliedStyle == style
+		and elapsedSinceFull ~= nil and elapsedSinceFull >= 0 and elapsedSinceFull < AH_SCAN_TELEMETRY_THROTTLE then
 		local prevBusy = (prev.ahScanning == true) or (prev.cartQR and prev.cartQR.active == true)
 		if prevBusy then
 			local ah = MinimizedBar.CollectAHStatus(state.app)
@@ -2456,6 +2740,7 @@ function MinimizedBar.Refresh()
 
 	local d = MinimizedBar.CollectTelemetry(state.app)
 	state.lastTelemetry = d
+	state.lastFullDrawerOpen = state.drawerOpen
 	if now ~= nil then
 		state.lastFullTelemetryAt = now
 	end
@@ -2546,7 +2831,13 @@ end
 ---------------------------------------------------------------------------------------------------
 function MinimizedBar.Ensure(panel, appRef)
 	if state.built then
-		if panel then state.panel = panel end
+		if panel and panel ~= state.panel then
+			state.panel = panel
+			if state.root then
+				state.root:ClearAllPoints()
+				state.root:SetAllPoints(panel)
+			end
+		end
 		if appRef then state.app = appRef end
 		return state
 	end
@@ -2565,13 +2856,13 @@ function MinimizedBar.Ensure(panel, appRef)
 	root:Hide()
 	if root.HookScript then
 		root:HookScript("OnShow", function()
-			if state.dirty and state.built then
+			if state.dirty and state.built and isBarVisible() then
 				MinimizedBar.Refresh()
 			end
 		end)
 	elseif root.SetScript then
 		root:SetScript("OnShow", function()
-			if state.dirty and state.built then
+			if state.dirty and state.built and isBarVisible() then
 				MinimizedBar.Refresh()
 			end
 		end)
@@ -2709,7 +3000,11 @@ function MinimizedBar.Sync(panel, appRef)
 		state.panel._mmWindowFrameRing:SyncShown()
 	end
 	state.lastStyle = style
-	MinimizedBar.Refresh()
+	if isBarVisible() then
+		MinimizedBar.Refresh()
+	else
+		state.dirty = true
+	end
 	if state.drawerOpen then
 		positionDrawer()
 	end

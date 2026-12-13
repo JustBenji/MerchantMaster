@@ -232,112 +232,180 @@ Chart.FormatAxisMoney = formatAxisMoney
 
 -- Fritsch-Carlson (1980) monotone cubic Hermite curve subdivision with alpha/beta
 -- circle clamping (alpha^2 + beta^2 <= 9) so interpolated curves never overshoot extrema.
-function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
-    if type(points) ~= "table" then return {} end
-    if minY ~= nil and (type(minY) ~= "number" or minY ~= minY or minY == math.huge or minY == -math.huge) then minY = nil end
-    if maxY ~= nil and (type(maxY) ~= "number" or maxY ~= maxY or maxY == math.huge or maxY == -math.huge) then maxY = nil end
-    local clean = {}
-    for i = 1, #points do
-        local pt = points[i]
-        if type(pt) == "table" then
-            local px, py = tonumber(pt.x), tonumber(pt.y)
-            if px and py and px == px and py == py
-                and px ~= math.huge and px ~= -math.huge
-                and py ~= math.huge and py ~= -math.huge then
-                clean[#clean + 1] = { x = px, y = py }
-            end
+-- Reuses module-level scratch arrays and pooled output buffers (caller-supplied outBuf/outPool,
+-- or a 4-slot default ring pool to prevent aliasing when callers hold multiple curves).
+do
+    local mcCleanX, mcCleanY = {}, {}
+    local mcH, mcDelta, mcM = {}, {}, {}
+    local mcBufPools = setmetatable({}, { __mode = "k" })
+    local mcDefaultOuts = { {}, {}, {}, {} }
+    local mcDefaultPools = { {}, {}, {}, {} }
+    local mcDefaultSlot = 0
+
+    local function trimOut(out, n)
+        for i = #out, n + 1, -1 do
+            out[i] = nil
         end
     end
-    local n = #clean
-    if n <= 2 then
-        for i = 1, n do
-            local cy = clean[i].y
-            if minY ~= nil and cy < minY then cy = minY end
-            if maxY ~= nil and cy > maxY then cy = maxY end
-            clean[i].y = cy
-        end
-        return clean
-    end
-    points = clean
-    local steps = math.max(1, math.min(6, math.floor(tonumber(stepsPerSeg) or (n <= 24 and 4 or 3))))
-    local h, delta, m = {}, {}, {}
-    for i = 1, n - 1 do
-        local dx = (points[i + 1].x or 0) - (points[i].x or 0)
-        h[i] = dx
-        if dx > 1e-6 then
-            delta[i] = ((points[i + 1].y or 0) - (points[i].y or 0)) / dx
-        else
-            delta[i] = 0
-        end
-    end
-    m[1] = delta[1]
-    m[n] = delta[n - 1]
-    for i = 2, n - 1 do
-        local dPrev, dNext = delta[i - 1], delta[i]
-        if dPrev * dNext <= 0 then
-            m[i] = 0
-        else
-            local w1 = 2 * h[i] + h[i - 1]
-            local w2 = h[i] + 2 * h[i - 1]
-            local denom = (w1 / dPrev) + (w2 / dNext)
-            if math.abs(denom) > 1e-12 then
-                m[i] = (w1 + w2) / denom
+
+    local function emitPt(out, pool, idx, x, y)
+        local pt = pool[idx]
+        if not pt then
+            local existing = out[idx]
+            if type(existing) == "table" then
+                pt = existing
             else
+                pt = {}
+            end
+            pool[idx] = pt
+        end
+        pt.x = x
+        pt.y = y
+        out[idx] = pt
+    end
+
+    function Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY, outBuf, outPool)
+        local out, pool
+        if type(outBuf) == "table" then
+            out = outBuf
+            if type(outPool) == "table" then
+                pool = outPool
+            else
+                pool = mcBufPools[out]
+                if not pool then
+                    pool = {}
+                    mcBufPools[out] = pool
+                end
+            end
+        else
+            mcDefaultSlot = (mcDefaultSlot % 4) + 1
+            out = mcDefaultOuts[mcDefaultSlot]
+            pool = mcDefaultPools[mcDefaultSlot]
+        end
+
+        if type(points) ~= "table" then
+            trimOut(out, 0)
+            return out
+        end
+        if minY ~= nil and (type(minY) ~= "number" or minY ~= minY or minY == math.huge or minY == -math.huge) then minY = nil end
+        if maxY ~= nil and (type(maxY) ~= "number" or maxY ~= maxY or maxY == math.huge or maxY == -math.huge) then maxY = nil end
+
+        local n = 0
+        for i = 1, #points do
+            local pt = points[i]
+            if type(pt) == "table" then
+                local px, py = tonumber(pt.x), tonumber(pt.y)
+                if px and py and px == px and py == py
+                    and px ~= math.huge and px ~= -math.huge
+                    and py ~= math.huge and py ~= -math.huge then
+                    n = n + 1
+                    mcCleanX[n] = px
+                    mcCleanY[n] = py
+                end
+            end
+        end
+        if n == 0 then
+            trimOut(out, 0)
+            return out
+        end
+        if n <= 2 then
+            for i = 1, n do
+                local cy = mcCleanY[i]
+                if minY ~= nil and cy < minY then cy = minY end
+                if maxY ~= nil and cy > maxY then cy = maxY end
+                emitPt(out, pool, i, mcCleanX[i], cy)
+            end
+            trimOut(out, n)
+            return out
+        end
+
+        local steps = math.max(1, math.min(6, math.floor(tonumber(stepsPerSeg) or (n <= 24 and 4 or 3))))
+        local h, delta, m = mcH, mcDelta, mcM
+        for i = 1, n - 1 do
+            local dx = mcCleanX[i + 1] - mcCleanX[i]
+            h[i] = dx
+            if dx > 1e-6 then
+                delta[i] = (mcCleanY[i + 1] - mcCleanY[i]) / dx
+            else
+                delta[i] = 0
+            end
+        end
+        m[1] = delta[1]
+        m[n] = delta[n - 1]
+        for i = 2, n - 1 do
+            local dPrev, dNext = delta[i - 1], delta[i]
+            if dPrev * dNext <= 0 then
                 m[i] = 0
+            else
+                local w1 = 2 * h[i] + h[i - 1]
+                local w2 = h[i] + 2 * h[i - 1]
+                local denom = (w1 / dPrev) + (w2 / dNext)
+                if math.abs(denom) > 1e-12 then
+                    m[i] = (w1 + w2) / denom
+                else
+                    m[i] = 0
+                end
             end
         end
-    end
-    for i = 1, n - 1 do
-        local d = delta[i]
-        if math.abs(d) < 1e-9 then
-            m[i] = 0
-            m[i + 1] = 0
-        else
-            local alpha = m[i] / d
-            local beta = m[i + 1] / d
-            if alpha < 0 then alpha = 0; m[i] = 0 end
-            if beta < 0 then beta = 0; m[i + 1] = 0 end
-            local sq = alpha * alpha + beta * beta
-            if sq > 9 then
-                local tau = 3 / math.sqrt(sq)
-                m[i] = tau * alpha * d
-                m[i + 1] = tau * beta * d
+        for i = 1, n - 1 do
+            local d = delta[i]
+            if math.abs(d) < 1e-9 then
+                m[i] = 0
+                m[i + 1] = 0
+            else
+                local alpha = m[i] / d
+                local beta = m[i + 1] / d
+                if alpha < 0 then alpha = 0; m[i] = 0 end
+                if beta < 0 then beta = 0; m[i + 1] = 0 end
+                local sq = alpha * alpha + beta * beta
+                if sq > 9 then
+                    local tau = 3 / math.sqrt(sq)
+                    m[i] = tau * alpha * d
+                    m[i + 1] = tau * beta * d
+                end
             end
         end
-    end
-    local yFirst = points[1].y
-    if minY ~= nil and yFirst < minY then yFirst = minY end
-    if maxY ~= nil and yFirst > maxY then yFirst = maxY end
-    local out = { { x = points[1].x, y = yFirst } }
-    for i = 1, n - 1 do
-        local p0, p1 = points[i], points[i + 1]
-        local dx = h[i]
-        local y0, y1 = p0.y, p1.y
-        local segLo, segHi = math.min(y0, y1), math.max(y0, y1)
-        if dx <= 1e-6 then
-            local cy = y1
-            if minY ~= nil and cy < minY then cy = minY end
-            if maxY ~= nil and cy > maxY then cy = maxY end
-            out[#out + 1] = { x = p1.x, y = cy }
-        else
-            for s = 1, steps do
-                local t = s / steps
-                local t2 = t * t
-                local t3 = t2 * t
-                local h00 = 2 * t3 - 3 * t2 + 1
-                local h10 = t3 - 2 * t2 + t
-                local h01 = -2 * t3 + 3 * t2
-                local h11 = t3 - t2
-                local sx = p0.x + t * dx
-                local sy = h00 * y0 + h10 * dx * m[i] + h01 * y1 + h11 * dx * m[i + 1]
-                if sy < segLo then sy = segLo elseif sy > segHi then sy = segHi end
-                if minY ~= nil and sy < minY then sy = minY end
-                if maxY ~= nil and sy > maxY then sy = maxY end
-                out[#out + 1] = { x = sx, y = sy }
+
+        local yFirst = mcCleanY[1]
+        if minY ~= nil and yFirst < minY then yFirst = minY end
+        if maxY ~= nil and yFirst > maxY then yFirst = maxY end
+        local outN = 1
+        emitPt(out, pool, 1, mcCleanX[1], yFirst)
+
+        for i = 1, n - 1 do
+            local x0, x1 = mcCleanX[i], mcCleanX[i + 1]
+            local y0, y1 = mcCleanY[i], mcCleanY[i + 1]
+            local dx = h[i]
+            local segLo, segHi = math.min(y0, y1), math.max(y0, y1)
+            if dx <= 1e-6 then
+                local cy = y1
+                if minY ~= nil and cy < minY then cy = minY end
+                if maxY ~= nil and cy > maxY then cy = maxY end
+                outN = outN + 1
+                emitPt(out, pool, outN, x1, cy)
+            else
+                local mi, mi1 = m[i], m[i + 1]
+                for s = 1, steps do
+                    local t = s / steps
+                    local t2 = t * t
+                    local t3 = t2 * t
+                    local h00 = 2 * t3 - 3 * t2 + 1
+                    local h10 = t3 - 2 * t2 + t
+                    local h01 = -2 * t3 + 3 * t2
+                    local h11 = t3 - t2
+                    local sx = x0 + t * dx
+                    local sy = h00 * y0 + h10 * dx * mi + h01 * y1 + h11 * dx * mi1
+                    if sy < segLo then sy = segLo elseif sy > segHi then sy = segHi end
+                    if minY ~= nil and sy < minY then sy = minY end
+                    if maxY ~= nil and sy > maxY then sy = maxY end
+                    outN = outN + 1
+                    emitPt(out, pool, outN, sx, sy)
+                end
             end
         end
+        trimOut(out, outN)
+        return out
     end
-    return out
 end
 
 -- Exact crossing-point splitter for two-tone P&L / price threshold lines.
@@ -1974,12 +2042,19 @@ function Chart.CreateLineChart(parent, width, height, opts)
         for sIdx, series in ipairs(self._lastSeries) do
             local points, color = series.points, series.color or pal.accentBlue
             local r, g, b, a = color[1], color[2], color[3], color[4] or 1
-            local screenPts = {}
-            for i, p in ipairs(points) do
+            local screenPts = self._mcScreenPts
+            if not screenPts then screenPts = {}; self._mcScreenPts = screenPts end
+            local screenPool = self._mcScreenPool
+            if not screenPool then screenPool = {}; self._mcScreenPool = screenPool end
+            local nPts = #points
+            for i = 1, nPts do
+                local p = points[i]
                 local x = positions[pointKeys[p] or key(p, i)] or 0
                 local y = math.max(0, math.min(self.plotHeight, (value(p) - lo) / rangeY * self.plotHeight))
-                screenPts[i] = { x = x, y = y }
-                if not self.plot.CreateLine or #points == 1 then
+                local sp = screenPool[i]
+                if not sp then sp = { x = x, y = y }; screenPool[i] = sp else sp.x = x; sp.y = y end
+                screenPts[i] = sp
+                if not self.plot.CreateLine or nPts == 1 then
                     dotIndex = dotIndex + 1
                     local dot = texture(self.plot, self._dots, dotIndex)
                     dot:SetSize(6, 6); dot:SetPoint("BOTTOMLEFT", x - 3, y - 3)
@@ -1987,9 +2062,14 @@ function Chart.CreateLineChart(parent, width, height, opts)
                     dot:SetVertexColor(r, g, b, a)
                 end
             end
-            if self.plot.CreateLine and #screenPts >= 2 then
-                local steps = (#screenPts <= 24) and 4 or ((#screenPts > 36) and 2 or 3)
-                local curvePts = Chart.SubdivideMonotoneCubic(screenPts, steps, 0, self.plotHeight)
+            for i = #screenPts, nPts + 1, -1 do screenPts[i] = nil end
+            if self.plot.CreateLine and nPts >= 2 then
+                local steps = (nPts <= 24) and 4 or ((nPts > 36) and 2 or 3)
+                local mcOut = self._mcCurveOut
+                if not mcOut then mcOut = {}; self._mcCurveOut = mcOut end
+                local mcPool = self._mcCurvePool
+                if not mcPool then mcPool = {}; self._mcCurvePool = mcPool end
+                local curvePts = Chart.SubdivideMonotoneCubic(screenPts, steps, 0, self.plotHeight, mcOut, mcPool)
                 local useSplit = (splitY ~= nil) and (sIdx == 1)
                 local doArea = wantAreaFill and (sIdx == 1)
                 local posC = pal.accentGreen
@@ -2999,6 +3079,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     drawer._compact = compact
     drawer._showCurve = showCurve
+    drawer._deferThemeRedraw = (opts.deferThemeRedraw == true)
     drawer._metric = "avg"
     drawer._resolution = "24h"
     drawer._window = "30d"
@@ -3569,6 +3650,14 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         local h = H()
         local pricing = h and h.Pricing
         if not id or not pricing then return nil, nil, nil, 0, nil end
+        local priceRev = (h.GetPriceDataRevision and h.GetPriceDataRevision()) or h.priceCacheEpoch or 0
+        local nowTs = finiteNum(self._nowOverride) or ((_G.time and finiteNum(_G.time())) or (os and os.time and os.time()) or 0)
+        local nowBucket = math.floor(nowTs / 5)
+        local cached = self._liveSupplyCtxCache
+        if cached and cached.itemID == id and cached.econ == self._econOverride and cached.hm == hm
+            and cached.priceRev == priceRev and cached.nowBucket == nowBucket then
+            return cached.live, cached.qty24ByHour, cached.delta24h, cached.qty24Count, cached.last24
+        end
         local live = pricing.GetItemLiveSupply and pricing.GetItemLiveSupply(id, self._econOverride) or nil
         local qty24 = pricing.GetItemSnapshotQty24 and pricing.GetItemSnapshotQty24(id, self._econOverride) or nil
         local hist24 = pricing.GetItemSnapshotHist24 and pricing.GetItemSnapshotHist24(id, self._econOverride) or nil
@@ -3701,6 +3790,18 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                 end
             end
         end
+        self._liveSupplyCtxCache = {
+            itemID = id,
+            econ = self._econOverride,
+            hm = hm,
+            priceRev = priceRev,
+            nowBucket = nowBucket,
+            live = live,
+            qty24ByHour = qty24ByHour,
+            delta24h = delta24h,
+            qty24Count = qty24Count,
+            last24 = last24,
+        }
         return live, qty24ByHour, delta24h, qty24Count, last24
     end
 
@@ -3803,7 +3904,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         if self._colHighlightEase then self._colHighlightEase:Play(instant == true) end
     end
 
-    function drawer:_highlightCurveHour(hour, instant)
+    function drawer:_highlightCurveHour(hour, instant, last24Ctx)
         if not self._showCurve or not self._heatmap or hour == nil then
             if self._curveHoverLineEase then self._curveHoverLineEase:Stop() end
             if self._curveHoverDotEase then self._curveHoverDotEase:Stop() end
@@ -3838,7 +3939,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         if self._metric == "supply" then
             local bv = self._curveBarVals and finiteNum(self._curveBarVals[displayHour]) or nil
             local lv = self._curveLineVals and finiteNum(self._curveLineVals[displayHour]) or nil
-            if lv == nil then lv = finiteNum(self:_getCurvePointValue(displayHour)) end
+            if lv == nil then lv = finiteNum(self:_getCurvePointValue(displayHour, last24Ctx)) end
             local barLo = self._curveBarLo or 0
             local barHi = self._curveBarHi or 1
             local lineLo = self._curveLineLo or self._curveLo or 0
@@ -3888,7 +3989,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             return
         end
 
-        local val = self:_getCurvePointValue(displayHour)
+        local val = self:_getCurvePointValue(displayHour, last24Ctx)
         local lo = self._curveLo or 0
         local hi = self._curveHi or 1
         if val ~= nil and hi > lo then
@@ -3935,7 +4036,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         hideRing(self.hoverRing)
         if self._hoverCellAnchor then self._hoverCellAnchor:Hide() end
         self:_paintMatrixColumnHighlight(hour, wasHovering)
-        self:_highlightCurveHour(hour, wasHovering)
+        local live, qty24ByHour, _, _, last24
+        if self._window == "last" or GameTooltip then
+            live, qty24ByHour, _, _, last24 = self:_getLiveSupplyContext()
+        end
+        self:_highlightCurveHour(hour, wasHovering, last24)
         if GameTooltip then
             local p = fullPalette()
             local hm = self._heatmap
@@ -3945,7 +4050,6 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             local _, nowHour = nowIsoDowAndHour(self._nowOverride, hm)
             local nowBucketHour = (self._resolution == "12x2h") and (math.floor(nowHour / 2) * 2) or nowHour
             local isNowHour = (displayHour == nowBucketHour)
-            local live, qty24ByHour, _, _, last24 = self:_getLiveSupplyContext()
 
             local q24 = nil
             if qty24ByHour then
@@ -4100,7 +4204,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             if self._hoverRingEase then self._hoverRingEase:Play(wasHovering) end
         end
 
-        self:_highlightCurveHour(hour, wasHovering)
+        local live, _, _, _, last24
+        if self._window == "last" or GameTooltip then
+            live, _, _, _, last24 = self:_getLiveSupplyContext()
+        end
+        self:_highlightCurveHour(hour, wasHovering, last24)
 
         if GameTooltip then
             local p = fullPalette()
@@ -4111,7 +4219,6 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
             local nowDow, nowHour = nowIsoDowAndHour(self._nowOverride, hm)
             local nowBucketHour = (self._resolution == "12x2h") and (math.floor(nowHour / 2) * 2) or nowHour
             local isNowCell = (dow == nowDow and displayHour == nowBucketHour)
-            local live, _, _, _, last24 = self:_getLiveSupplyContext()
             local cell = self:_getCellForMetric(dow, hour, last24)
 
             local cell30 = nil
@@ -4731,7 +4838,11 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
                         end
                     end
                 elseif #run >= 2 then
-                    local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH)
+                    local mcOut = self._mcCurveOut
+                    if not mcOut then mcOut = {}; self._mcCurveOut = mcOut end
+                    local mcPool = self._mcCurvePool
+                    if not mcPool then mcPool = {}; self._mcCurvePool = mcPool end
+                    local smooth = Chart.SubdivideMonotoneCubic(run, 3, 0, plotH, mcOut, mcPool)
                     if type(smooth) == "table" and #smooth >= 2 then
                         if drawArea then
                             local runSpanX = math.max(0, (smooth[#smooth].x or 0) - (smooth[1].x or 0))
@@ -5064,6 +5175,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
 
     function drawer:_redraw()
         self._dirty = false
+        self._liveSupplyCtxCache = nil
         local p = fullPalette()
         self:_renderBanner(p)
         self:_renderControls(p)
@@ -5241,6 +5353,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self._heatmap = (type(heatmap) == "table" and type(heatmap.cells) == "table") and heatmap or nil
         self._fallbackQuickLook = fallbackQuickLook
         self._econOverride = econOverride
+        self._liveSupplyCtxCache = nil
         self._hoverDow = nil
         self._hoverHour = nil
         self._curveHoverHour = nil
@@ -5276,12 +5389,13 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self:_redraw()
     end
 
-    function drawer:ApplyTheme()
+    function drawer:ApplyTheme(deferRedraw)
         local p = fullPalette()
         applySurface(self, p, self._strokeKey or "border", self._studioAccent or "gold")
         if self.fallbackChart and self.fallbackChart.ApplyTheme then
             self.fallbackChart:ApplyTheme()
         end
+        if self._deferThemeRedraw or deferRedraw == true then return end
         if self.IsVisible and not self:IsVisible() then
             self._dirtyThemeRedraw = true
             return
@@ -5295,6 +5409,7 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         self._heatmap = nil
         self._fallbackQuickLook = nil
         self._econOverride = nil
+        self._liveSupplyCtxCache = nil
         self:SimulateHover(nil, nil)
         self:SimulateCurveHover(nil)
         if self.fallbackChart then
@@ -5308,7 +5423,9 @@ function Chart.CreateHeatmapTimingDrawer(parent, width, height, opts)
         drawer:HookScript("OnShow", function()
             if drawer._dirtyThemeRedraw then
                 drawer._dirtyThemeRedraw = nil
-                drawer:ApplyTheme()
+                if not drawer._deferThemeRedraw then
+                    drawer:ApplyTheme()
+                end
             end
         end)
     end

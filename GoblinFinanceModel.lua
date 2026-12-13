@@ -1444,8 +1444,8 @@ function H.inferSectorForItem(itemID)
     local sec = H.classifyItemMarket(id)
     if sec then return sec end
     if ns.Pricing and type(ns.Pricing.GetItemSegmentKey) == "function" then
-        local ok, seg = pcall(ns.Pricing.GetItemSegmentKey, id)
-        if ok and type(seg) == "string" then
+        local seg = ns.Pricing.GetItemSegmentKey(id)
+        if type(seg) == "string" then
             if seg == "herbs" then return "Herbs" end
             if seg == "enchanting" then return "Enchanting" end
             if seg == "ores" then return "Ores" end
@@ -1458,6 +1458,40 @@ function H.inferSectorForItem(itemID)
 end
 
 function H.scanRealmSnapshotSectors(econKey, now)
+    local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
+    local snapParsedTbl = (not suppressed and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed)) and ns.snapshotParsed or nil
+    if (not suppressed) and econKey and (not snapParsedTbl or snapParsedTbl[econKey] == nil) and ns.QueryLocalSnapshot then
+        pcall(ns.QueryLocalSnapshot, 13468, econKey)
+        snapParsedTbl = (type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed)) and ns.snapshotParsed or nil
+    end
+    local parsed = (snapParsedTbl and econKey) and snapParsedTbl[econKey] or nil
+    local items = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items or nil
+    local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+    local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
+    local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table" and not H.isSecret(ahPrices[econKey]))
+        and ahPrices[econKey] or nil
+    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
+    local snapMeta = nil
+    local metaFn = ns.Pricing and (
+        (type(ns.Pricing.GetSnapshotMetaRaw) == "function" and ns.Pricing.GetSnapshotMetaRaw)
+        or (type(ns.Pricing.GetSnapshotMeta) == "function" and ns.Pricing.GetSnapshotMeta)
+        or nil)
+    if (not suppressed) and econKey and metaFn then
+        local okM, sm = pcall(metaFn, econKey)
+        if okM and type(sm) == "table" then snapMeta = sm end
+    end
+    local snapUpd = (snapMeta and H.safeNum(snapMeta.updatedAt, 0))
+        or (type(parsed) == "table" and type(parsed.meta) == "table" and H.safeNum(parsed.meta.updatedAt, 0))
+        or 0
+    local liveAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
+    local curDay = floor((H.safeNum(now, nil) or H.nowSec(nil)) / 86400)
+    local rsSig = format("%s|%s|%s|%s|%s|%s|%d|%d",
+        tostring(econKey or ""), tostring(snapUpd), tostring(liveAt), tostring(priceMode),
+        tostring(items or ""), tostring(liveBank or ""), suppressed and 1 or 0, curDay)
+    if CACHE.realmStatsSig == rsSig and CACHE.realmStats ~= nil then
+        return CACHE.realmStats
+    end
+
     local stats = {
         totalCount = 0,
         totalTracked = 0,
@@ -1482,41 +1516,20 @@ function H.scanRealmSnapshotSectors(econKey, now)
         stats.sectors[C.SECTOR_ORDER[i]] = { count = 0, turnover = 0, prevTurnover = 0, listed = 0, wChgSum = 0, wChg1d = 0 }
     end
 
-    local suppressed = (type(ns.IsLocalSnapshotSuppressed) == "function" and ns.IsLocalSnapshotSuppressed() == true)
-    if (not suppressed) and ns.QueryLocalSnapshot and econKey then
-        pcall(ns.QueryLocalSnapshot, 13468, econKey)
-    end
-    local parsed = (not suppressed and type(ns.snapshotParsed) == "table" and not H.isSecret(ns.snapshotParsed) and econKey)
-        and ns.snapshotParsed[econKey] or nil
-    local items = (type(parsed) == "table" and type(parsed.items) == "table") and parsed.items or nil
-    local db = type(_G.MerchantMasterDB) == "table" and not H.isSecret(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
-    local ahPrices = db and type(db.ahPrices) == "table" and not H.isSecret(db.ahPrices) and db.ahPrices or nil
-    local liveBank = (ahPrices and econKey and type(ahPrices[econKey]) == "table" and not H.isSecret(ahPrices[econKey]))
-        and ahPrices[econKey] or nil
-    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
-    local snapMeta = nil
-    if (not suppressed) and econKey and ns.Pricing and type(ns.Pricing.GetSnapshotMeta) == "function" then
-        local okM, sm = pcall(ns.Pricing.GetSnapshotMeta, econKey)
-        if okM and type(sm) == "table" then snapMeta = sm end
-    end
-    local snapUpd = (snapMeta and H.safeNum(snapMeta.updatedAt, 0))
-        or (type(parsed) == "table" and type(parsed.meta) == "table" and H.safeNum(parsed.meta.updatedAt, 0))
-        or 0
-    local liveAt = (type(liveBank) == "table" and H.safeNum(liveBank._scannedAt, 0)) or 0
-    local curDay = floor((H.safeNum(now, nil) or H.nowSec(nil)) / 86400)
-    local rsSig = format("%s|%s|%s|%s|%s|%s|%d|%d",
-        tostring(econKey or ""), tostring(snapUpd), tostring(liveAt), tostring(priceMode),
-        tostring(items or ""), tostring(liveBank or ""), suppressed and 1 or 0, curDay)
-    if CACHE.realmStatsSig == rsSig and CACHE.realmStats ~= nil then
-        return CACHE.realmStats
-    end
     if not items and not liveBank then
         CACHE.realmStatsSig = rsSig
         CACHE.realmStats = stats
         return stats
     end
 
-    local velFn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function") and ns.Pricing.GetItemSnapshotVelocity or nil
+    local velFn = nil
+    if ns.Pricing then
+        if type(ns.Pricing.GetItemSnapshotVelocityRaw) == "function" then
+            velFn = ns.Pricing.GetItemSnapshotVelocityRaw
+        elseif type(ns.Pricing.GetItemSnapshotVelocity) == "function" then
+            velFn = ns.Pricing.GetItemSnapshotVelocity
+        end
+    end
     local h7Fn = (ns.Pricing and type(ns.Pricing.GetItemSnapshotHist7d) == "function") and ns.Pricing.GetItemSnapshotHist7d or nil
     local segFn = (ns.Pricing and type(ns.Pricing.GetItemSegmentKey) == "function") and ns.Pricing.GetItemSegmentKey or nil
     local hasRealmVel = false
@@ -1534,8 +1547,8 @@ function H.scanRealmSnapshotSectors(econKey, now)
 
         local soldPerDay = hasRealmVel and 0.0 or max(0.5, (qty or 0) * 0.25)
         if velFn then
-            local okV, vel = pcall(velFn, id, econKey)
-            if okV and type(vel) == "table" then
+            local vel = velFn(id, econKey)
+            if type(vel) == "table" then
                 local obsH = H.safeNum(vel.obsHours, nil)
                 local conf = H.safeNum(vel.confidence, nil)
                 local ed = H.safeNum(vel.estDailySold, nil)
@@ -1552,8 +1565,8 @@ function H.scanRealmSnapshotSectors(econKey, now)
         local mktAvg7C = nil
         local isHi7, isLo7 = false, false
         if h7Fn then
-            local okH, h7 = pcall(h7Fn, id, econKey)
-            if okH and type(h7) == "table" and type(h7.prices) == "table" then
+            local h7 = h7Fn(id, econKey)
+            if type(h7) == "table" and type(h7.prices) == "table" then
                 local maxD, prevD = -1, -1
                 local sumP, cntP, hi7, lo7 = 0, 0, -1, 1e18
                 for d, p in pairs(h7.prices) do
@@ -1623,8 +1636,8 @@ function H.scanRealmSnapshotSectors(econKey, now)
 
         local secName, subName = H.classifyItemMarket(id)
         if not secName and segFn then
-            local okS, seg = pcall(segFn, id)
-            if okS and type(seg) == "string" then
+            local seg = segFn(id)
+            if type(seg) == "string" then
                 if seg == "herbs" then secName = "Herbs"
                 elseif seg == "enchanting" then secName = "Enchanting"
                 elseif seg == "ores" then secName = "Ores"
@@ -1654,7 +1667,6 @@ function H.scanRealmSnapshotSectors(econKey, now)
         end
     end
 
-    local priceMode = (type(ns.GetEffectivePriceSource) == "function" and ns.GetEffectivePriceSource()) or "auto"
     local allowLive = (priceMode ~= "snapshot") and type(liveBank) == "table"
     local liveSeen = nil
     if items then
@@ -3511,7 +3523,7 @@ function H.buildReal4HBars(hourlyReal, utcOffset)
     return out
 end
 
-function H.buildDeepDiveBars(sec, tfKey, now, utcOffset)
+function H.buildDeepDiveBars(sec, tfKey, now, utcOffset, skipDateFmt)
     -- LIVE SPOT ONLY: return 1 real spot bar with ZERO PRNG bars!
     if sec and sec.dataMode == "spot_only" then
         local spotSeries = (type(sec.dailyFull) == "table" and #sec.dailyFull >= 1) and sec.dailyFull or {}
@@ -3610,7 +3622,7 @@ function H.buildDeepDiveBars(sec, tfKey, now, utcOffset)
         local c = (i == total) and H.roundPrice(sec.lastPrice) or H.roundTick(b.close * ratio, tick)
         local h = max(o, c, H.roundTick(b.high * ratio, tick))
         local l = min(o, c, H.roundTick(b.low * ratio, tick))
-        local ds = H.formatBarDate(b.ts, tfKey, i == total, barUtcOff)
+        local ds = skipDateFmt and "" or H.formatBarDate(b.ts, tfKey, i == total, barUtcOff)
         out[i] = {
             open = o, high = h, low = l, close = c, volume = b.volume,
             o = o, h = h, l = l, c = c, v = b.volume,
@@ -4367,9 +4379,9 @@ function H.buildRealVixSeries(series, periodsPerYear)
     return out
 end
 
-function H.computeSecurityTechForTF(sec, tfKey, now)
-    local fullBars, warmup, vis = H.buildDeepDiveBars(sec, tfKey, now)
-    local bars, ind = H.computeChartIndicators(fullBars, warmup, vis, true)
+function H.computeSecurityTechForTF(sec, tfKey, now, utcOffset)
+    local fullBars, warmup, vis = H.buildDeepDiveBars(sec, tfKey, now, utcOffset, true)
+    local bars, ind = H.computeRatingOnlyIndicators(fullBars, warmup, vis)
     local r = H.computeTechnicalRating(bars, ind, #fullBars)
     return {
         tfKey = tfKey,
@@ -4702,7 +4714,7 @@ function H.computeSessionStatus(now, region, calendar, hasNowOverride)
     return utcOffset, serverTimeStr, sessionTag, statusBadge
 end
 
-function H.enrichSecurityCraftAndVerdict(sec, bySym, econKey, calendar, now)
+function H.enrichSecurityCraftAndVerdict(sec, bySym, econKey, calendar, now, utcOffset)
     local arb = H.computeFlagshipCraftArb(sec, bySym, econKey)
     if arb then
         sec.craftArbPct = arb.roiPct
@@ -4730,12 +4742,27 @@ function H.enrichSecurityCraftAndVerdict(sec, bySym, econKey, calendar, now)
         sec.craftCooldownHrs = nil
     end
 
-    sec.tech1H = H.computeSecurityTechForTF(sec, "1H", now)
-    sec.tech1D = H.computeSecurityTechForTF(sec, "1D", now)
+    sec.tech1H = H.computeSecurityTechForTF(sec, "1H", now, utcOffset)
+    sec.tech1D = H.computeSecurityTechForTF(sec, "1D", now, utcOffset)
     local defTech = (#sec.hourlyReal >= 12 and #sec.dailyReal < 14) and sec.tech1H or sec.tech1D
     local altTech = (defTech == sec.tech1H) and sec.tech1D or sec.tech1H
     sec.signal = defTech.verdict
     sec.verdictCtx = H.buildVerdictContext(sec, calendar, defTech, altTech, nil)
+end
+
+function H.beginEval()
+    if type(ns.BeginEval) == "function" then
+        local bank = (ns.app and type(ns.app.getUIPriceBank) == "function") and ns.app.getUIPriceBank() or nil
+        ns.BeginEval(bank)
+        return true
+    end
+    return false
+end
+
+function H.endEval(active)
+    if active and type(ns.EndEval) == "function" then
+        ns.EndEval()
+    end
 end
 
 function H.clearUniverseCaches()
@@ -4767,6 +4794,7 @@ function H.getUniverse(econOverride, nowOverride)
     end
 
     H.clearUniverseCaches()
+    local evalActive = H.beginEval()
     local hasNowOverride = (nowOverride ~= nil)
     local total = C.WARMUP_BARS + C.VISIBLE_BARS
     local factors = H.buildFactors(total)
@@ -4796,7 +4824,7 @@ function H.getUniverse(econOverride, nowOverride)
     local utcOffset, serverTimeStr, sessionTag, statusBadge = H.computeSessionStatus(now, calRegion, calendar, hasNowOverride)
 
     for i = 1, #list do
-        H.enrichSecurityCraftAndVerdict(list[i], bySym, econKey, calendar, now)
+        H.enrichSecurityCraftAndVerdict(list[i], bySym, econKey, calendar, now, utcOffset)
     end
 
     -- 100% REAL Macro Indices (RealmMarketModel.GetData first, fallback real snapshot baskets)
@@ -4903,6 +4931,7 @@ function H.getUniverse(econOverride, nowOverride)
     end
     CACHE.sig = sig
     CACHE.universe = universe
+    H.endEval(evalActive)
     return universe
 end
 
@@ -4952,7 +4981,7 @@ function H.resolveSecurity(u, tickerOrItemID)
         local bVal, vVal = H.computeRealBetaAndVol(sec, u)
         sec.beta65 = bVal
         sec.vol30d = vVal
-        H.enrichSecurityCraftAndVerdict(sec, u.bySym, u.econKey, u.calendar, u.now)
+        H.enrichSecurityCraftAndVerdict(sec, u.bySym, u.econKey, u.calendar, u.now, u.utcOffset)
         CACHE.customSec[id] = sec
         return sec
     end
@@ -6827,8 +6856,49 @@ end
 ---------------------------------------------------------------------------------------------------
 -- 9. Search API & Cache Invalidation
 ---------------------------------------------------------------------------------------------------
+function H.getSearchCatalog()
+    local itemsTbl = (type(ns.ITEMS) == "table" and not H.isSecret(ns.ITEMS)) and ns.ITEMS or nil
+    local namesTbl = (type(ns.ITEM_NAMES_BY_ID) == "table" and not H.isSecret(ns.ITEM_NAMES_BY_ID)) and ns.ITEM_NAMES_BY_ID or nil
+    local sig = tostring(itemsTbl or "") .. "|" .. tostring(namesTbl or "")
+    if CACHE.searchCatalog and CACHE.searchSig == sig then
+        return CACHE.searchCatalog
+    end
+    local ids, names, lowers, sells = {}, {}, {}, {}
+    local seen = {}
+    local n = 0
+    if itemsTbl then
+        for id, rec in pairs(itemsTbl) do
+            if type(rec) == "table" and type(rec.name) == "string" and rec.name ~= "" and not H.isSecret(rec.name) and not seen[id] then
+                seen[id] = true
+                n = n + 1
+                ids[n] = id
+                names[n] = rec.name
+                lowers[n] = rec.name:lower()
+                sells[n] = H.safeNum(rec.sell, 0) or 0
+            end
+        end
+    end
+    if namesTbl then
+        for id, nm in pairs(namesTbl) do
+            if type(nm) == "string" and nm ~= "" and not H.isSecret(nm) and not seen[id] then
+                seen[id] = true
+                n = n + 1
+                ids[n] = id
+                names[n] = nm
+                lowers[n] = nm:lower()
+                sells[n] = 0
+            end
+        end
+    end
+    local cat = { n = n, ids = ids, names = names, lowers = lowers, sells = sells }
+    CACHE.searchCatalog = cat
+    CACHE.searchSig = sig
+    return cat
+end
+
 function M.SearchSecurities(query, limit, opts)
     opts = type(opts) == "table" and opts or {}
+    local evalActive = H.beginEval()
     local u = H.getUniverse(H.extractEconOpt(opts), opts.now)
     local maxRes = max(1, min(30, floor(H.safeNum(limit, 12) or 12)))
     local q = type(query) == "string" and query:lower():gsub("^%s+", ""):gsub("%s+$", "") or ""
@@ -6856,46 +6926,36 @@ function M.SearchSecurities(query, limit, opts)
             or (s.sectorFull:lower():find(q, 1, true) ~= nil)
         if hit then
             pushSec(s.sym, s.itemID, s.name, s.sector, s.lastPrice, s.dayPct, true, s.dataMode)
-            if #results >= maxRes then return results end
+            if #results >= maxRes then break end
         end
     end
 
     -- 2. Direct itemID lookup even if not in catalog
-    if qNum and not seen[qNum] then
+    if #results < maxRes and qNum and not seen[qNum] then
         local custom = H.resolveSecurity(u, qNum)
         if custom then
             pushSec(custom.sym, custom.itemID, custom.name, custom.sector, custom.lastPrice, custom.dayPct, false, custom.dataMode)
-            if #results >= maxRes then return results end
         end
     end
 
-    -- 3. Live MerchantMaster item catalog lookup (ns.ITEMS / ns.ITEM_NAMES_BY_ID)
-    if q ~= "" then
-        if type(ns.ITEMS) == "table" then
-            for id, rec in pairs(ns.ITEMS) do
-                if type(rec) == "table" and type(rec.name) == "string" and not seen[id] then
-                    if rec.name:lower():find(q, 1, true) ~= nil then
-                        local lp = H.getLivePriceSnapshot(id, u.econKey)
-                        local px = (lp and lp.priceGold) or ((H.safeNum(rec.sell, 0) or 0) * 4.0 / 10000.0)
-                        if px <= 0 then px = 1.0 end
-                        pushSec(H.makeSyntheticTicker(rec.name, id), id, rec.name, H.inferSectorForItem(id), H.roundPrice(px), nil, false, lp and "live" or "anchored")
-                        if #results >= maxRes then return results end
-                    end
-                end
-            end
-        end
-        if type(ns.ITEM_NAMES_BY_ID) == "table" then
-            for id, nm in pairs(ns.ITEM_NAMES_BY_ID) do
-                if type(nm) == "string" and not seen[id] and nm:lower():find(q, 1, true) ~= nil then
-                    local lp = H.getLivePriceSnapshot(id, u.econKey)
-                    local px = (lp and lp.priceGold) or 1.0
-                    pushSec(H.makeSyntheticTicker(nm, id), id, nm, H.inferSectorForItem(id), H.roundPrice(px), nil, false, lp and "live" or "anchored")
-                    if #results >= maxRes then return results end
-                end
+    -- 3. Cached pre-lowercased MerchantMaster item catalog lookup (ns.ITEMS / ns.ITEM_NAMES_BY_ID)
+    if #results < maxRes and q ~= "" then
+        local cat = H.getSearchCatalog()
+        local ids, names, lowers, sells = cat.ids, cat.names, cat.lowers, cat.sells
+        for i = 1, cat.n do
+            local id = ids[i]
+            if not seen[id] and lowers[i]:find(q, 1, true) ~= nil then
+                local nm = names[i]
+                local lp = H.getLivePriceSnapshot(id, u.econKey)
+                local px = (lp and lp.priceGold) or ((sells[i] or 0) * 4.0 / 10000.0)
+                if px <= 0 then px = 1.0 end
+                pushSec(H.makeSyntheticTicker(nm, id), id, nm, H.inferSectorForItem(id), H.roundPrice(px), nil, false, lp and "live" or "anchored")
+                if #results >= maxRes then break end
             end
         end
     end
 
+    H.endEval(evalActive)
     return results
 end
 

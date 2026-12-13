@@ -1414,4 +1414,154 @@ do
 	MerchantMasterDB.realmMarketCompareSeg = dbPrev.c
 end
 
+-- 12. Phase 2 Performance Regressions: UI-044 (Cycle profile cache, hoisted chart opts/closures, staggered Deck resize)
+do
+	ns.IngestSnapshotData("CLEARED", econ, "1")
+	ns.IngestSnapshotData("META", econ, "v=4,updatedAt=" .. tostring(tsArr[nPts]) .. ",itemCount=500,heatmapCount=100,source=Test")
+	ns.IngestSnapshotData("MACRO", econ, macroBody)
+	Model.InvalidateCache()
+
+	app.panel:Show()
+	app.setTab("realm_market")
+	rmView:SetSize(880, 580)
+	rmView:Layout(880, 580, true)
+	rmView:SelectSegment("herbs")
+	rmView:SelectZoom("7d")
+
+	-- UI-044(a): renderCycle caches _activePts and _flowBars on cached cycle profile and updates barColor in-place on theme switch
+	rmView:SelectView("cycle")
+	rmView:Refresh(true)
+	local prof1 = Model.GetHourlyCycleProfile("herbs", econ, "7d")
+	check(type(prof1._activePts) == "table" and #prof1._activePts > 0, "UI-044a: renderCycle caches _activePts on cached cycle profile")
+	check(type(prof1._flowBars) == "table" and #prof1._flowBars == 24, "UI-044a: renderCycle caches 24 _flowBars on cached cycle profile")
+	local activeRef1 = prof1._activePts
+	local flowRef1 = prof1._flowBars
+	rmView:Refresh(true)
+	check(prof1._activePts == activeRef1 and prof1._flowBars == flowRef1,
+		"UI-044a: Re-rendering Cycle reuses exact cached _activePts and _flowBars table references")
+	if Theme and Theme.SetMode then
+		Theme.SetMode("light")
+		check(prof1._flowBars == flowRef1 and prof1._flowBarsPal == rmView._H.getPal(),
+			"UI-044a: Theme switch updates cached _flowBars barColor in-place without reallocating 24 bar tables")
+		Theme.SetMode("dark")
+	end
+
+	-- UI-044(b): All 5 render* helpers reuse hoisted option tables and formatter/tooltip closures across SetData calls
+	local function checkReusedSetDataOpts(chartObj, label, triggerFn)
+		local seenOpts, seenTip, seenFmtY = {}, {}, {}
+		local origSet = chartObj.SetData
+		chartObj.SetData = function(self, dataArg, callOpts)
+			seenOpts[#seenOpts + 1] = callOpts
+			seenTip[#seenTip + 1] = callOpts and callOpts.formatTooltip
+			seenFmtY[#seenFmtY + 1] = callOpts and callOpts.formatY
+			return origSet(self, dataArg, callOpts)
+		end
+		triggerFn()
+		triggerFn()
+		chartObj.SetData = origSet
+		check(#seenOpts >= 2 and seenOpts[1] == seenOpts[2]
+			and seenTip[1] == seenTip[2] and seenFmtY[1] == seenFmtY[2],
+			"UI-044b: " .. label .. " reuses hoisted opts table & formatTooltip/formatY closures across renders")
+	end
+	rmView:SelectView("studio")
+	checkReusedSetDataOpts(rmView._studioTop, "studioTop", function() rmView:Refresh(true) end)
+	checkReusedSetDataOpts(rmView._studioBot, "studioBot", function() rmView:Refresh(true) end)
+	rmView:SelectView("cycle")
+	checkReusedSetDataOpts(rmView._cycleTop, "cycleTop", function() rmView:Refresh(true) end)
+	checkReusedSetDataOpts(rmView._cycleBot, "cycleBot", function() rmView:Refresh(true) end)
+	rmView:SelectView("compare")
+	checkReusedSetDataOpts(rmView._cmpLine, "cmpLine", function() rmView:Refresh(true) end)
+	rmView:SelectView("inversion")
+	checkReusedSetDataOpts(rmView._invTop, "invTop", function() rmView:Refresh(true) end)
+	checkReusedSetDataOpts(rmView._invBot, "invBot", function() rmView:Refresh(true) end)
+	rmView:SelectView("deck")
+	checkReusedSetDataOpts(rmView._deckCharts[1], "deckPrice", function() rmView:Refresh(true) end)
+	checkReusedSetDataOpts(rmView._deckCharts[4], "deckAct", function() rmView:Refresh(true) end)
+
+	-- UI-044(c): Hidden resize AND live visible resize on View 4 (Deck) skip synchronous 4-chart redraws
+	--            and route through staggered renderDeck via C_Timer.After
+	rmView:SelectView("deck")
+	rmView:Refresh(true)
+	local origAfter = _G.C_Timer.After
+	local qDeck = {}
+	_G.C_Timer.After = function(delay, cb) qDeck[#qDeck + 1] = { delay = delay, cb = cb } end
+	local deckSetCalls = { 0, 0, 0, 0 }
+	local deckRedrawCalls = { 0, 0, 0, 0 }
+	local origDeckSet, origDeckRedraw = {}, {}
+	for qi = 1, 4 do
+		origDeckSet[qi] = rmView._deckCharts[qi].SetData
+		origDeckRedraw[qi] = rmView._deckCharts[qi]._redraw
+		rmView._deckCharts[qi].SetData = function(...)
+			deckSetCalls[qi] = deckSetCalls[qi] + 1
+			return origDeckSet[qi](...)
+		end
+		rmView._deckCharts[qi]._redraw = function(...)
+			deckRedrawCalls[qi] = deckRedrawCalls[qi] + 1
+			return origDeckRedraw[qi](...)
+		end
+	end
+
+	-- Case 1: Hidden resize on Deck -> Show() lays out with skipRedraw=true and staggers quadrants 1..4
+	rmView:Hide()
+	rmView:SetSize(1040, 660)
+	local onSz = rmView:GetScript("OnSizeChanged")
+	if onSz then onSz(rmView, 1040, 660) end
+	check(deckSetCalls[1] == 0 and deckSetCalls[2] == 0 and deckSetCalls[3] == 0 and deckSetCalls[4] == 0,
+		"UI-044c: Hidden Deck resize triggers 0 chart SetData calls")
+	check(deckRedrawCalls[1] == 0 and deckRedrawCalls[2] == 0 and deckRedrawCalls[3] == 0 and deckRedrawCalls[4] == 0,
+		"UI-044c: Hidden Deck resize triggers 0 chart _redraw calls")
+	rmView:Show()
+	check(deckRedrawCalls[1] == 0 and deckRedrawCalls[2] == 0 and deckRedrawCalls[3] == 0 and deckRedrawCalls[4] == 0,
+		"UI-044c: OnShow after hidden Deck resize uses skipRedraw=true (0 synchronous _redraw calls)")
+	check(deckSetCalls[1] == 1 and deckSetCalls[2] == 0 and deckSetCalls[3] == 0 and deckSetCalls[4] == 0 and #qDeck == 1,
+		string.format("UI-044c: OnShow after hidden Deck resize renders Q1 only and staggers Q2-Q4 (%d,%d,%d,%d q=%d)",
+			deckSetCalls[1], deckSetCalls[2], deckSetCalls[3], deckSetCalls[4], #qDeck))
+	local hiddenSteps = 0
+	while #qDeck > 0 and hiddenSteps < 10 do
+		hiddenSteps = hiddenSteps + 1
+		table.remove(qDeck, 1).cb()
+	end
+	check(hiddenSteps == 3 and deckSetCalls[1] == 1 and deckSetCalls[2] == 1 and deckSetCalls[3] == 1 and deckSetCalls[4] == 1,
+		"UI-044c: Hidden Deck resize completes Q2-Q4 across 3 staggered frames")
+
+	-- Case 2: Live visible drag-resize on Deck -> 0 synchronous chart redraws during drag, debounced into 1 staggered renderDeck
+	deckSetCalls = { 0, 0, 0, 0 }
+	deckRedrawCalls = { 0, 0, 0, 0 }
+	qDeck = {}
+	for _, dims in ipairs({ { 1080, 680 }, { 1120, 700 }, { 1160, 720 } }) do
+		rmView:SetSize(dims[1], dims[2])
+		if onSz then onSz(rmView, dims[1], dims[2]) end
+	end
+	check(deckSetCalls[1] == 0 and deckSetCalls[2] == 0 and deckSetCalls[3] == 0 and deckSetCalls[4] == 0,
+		"UI-044c: 3 live visible Deck drag-resize steps trigger 0 synchronous SetData calls")
+	check(deckRedrawCalls[1] == 0 and deckRedrawCalls[2] == 0 and deckRedrawCalls[3] == 0 and deckRedrawCalls[4] == 0,
+		"UI-044c: 3 live visible Deck drag-resize steps trigger 0 synchronous _redraw calls")
+	check(#qDeck == 3 and qDeck[3].delay and qDeck[3].delay > 0,
+		"UI-044c: Live Deck drag-resize schedules debounced C_Timer.After callback (q=" .. tostring(#qDeck) .. ")")
+
+	-- Fire the 3 debounce callbacks: first 2 are stale no-ops, 3rd starts staggered renderDeck (Q1 only + queues Q2)
+	local d1, d2, d3 = table.remove(qDeck, 1), table.remove(qDeck, 1), table.remove(qDeck, 1)
+	d1.cb()
+	d2.cb()
+	check(deckSetCalls[1] == 0 and #qDeck == 0, "UI-044c: Stale Deck resize debounce callbacks are no-ops")
+	d3.cb()
+	check(deckSetCalls[1] == 1 and deckSetCalls[2] == 0 and deckSetCalls[3] == 0 and deckSetCalls[4] == 0 and #qDeck == 1,
+		string.format("UI-044c: Latest Deck resize debounce renders Q1 only and staggers Q2-Q4 (%d,%d,%d,%d q=%d)",
+			deckSetCalls[1], deckSetCalls[2], deckSetCalls[3], deckSetCalls[4], #qDeck))
+	local liveSteps = 0
+	while #qDeck > 0 and liveSteps < 10 do
+		liveSteps = liveSteps + 1
+		table.remove(qDeck, 1).cb()
+	end
+	check(liveSteps == 3 and deckSetCalls[1] == 1 and deckSetCalls[2] == 1 and deckSetCalls[3] == 1 and deckSetCalls[4] == 1
+		and deckRedrawCalls[1] == 0 and deckRedrawCalls[2] == 0 and deckRedrawCalls[3] == 0 and deckRedrawCalls[4] == 0,
+		"UI-044c: Debounced live Deck resize finishes Q2-Q4 across 3 staggered frames with 0 synchronous _redraw calls")
+
+	for qi = 1, 4 do
+		rmView._deckCharts[qi].SetData = origDeckSet[qi]
+		rmView._deckCharts[qi]._redraw = origDeckRedraw[qi]
+	end
+	_G.C_Timer.After = origAfter
+end
+
 print(string.format("Realm Market suite: %d assertions passed", hostEnv.assertions()))

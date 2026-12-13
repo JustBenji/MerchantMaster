@@ -997,7 +997,7 @@ ns.AHBuyTab = AHBuyTab
 			local clamped = math.max(0, math.min(maxOff, math.floor(newOff or 0)))
 			if clamped == U.sourceScroll then return end
 			U.sourceScroll = clamped
-			renderSourceList(eng and eng.GetState(), isLightTheme())
+			renderSourceList(eng and eng.GetState(), isLightTheme(), items)
 		end
 		local function stepSrcScroll(delta)
 			setSrcScroll(U.sourceScroll - (delta > 0 and 1 or -1))
@@ -1199,7 +1199,7 @@ ns.AHBuyTab = AHBuyTab
 			local clamped = math.max(0, math.min(math.max(0, #items - vis), math.floor(newOff or 0)))
 			if clamped == U.cartScroll then return end
 			U.cartScroll = clamped
-			renderCartList(st, isLightTheme())
+			renderCartList(st, isLightTheme(), items)
 		end
 		local function stepCartScroll(delta)
 			setCartScroll(U.cartScroll - (delta > 0 and 1 or -1))
@@ -1681,10 +1681,10 @@ ns.AHBuyTab = AHBuyTab
 		end
 	end
 
-	renderSourceList = function(st, isLight)
+	renderSourceList = function(st, isLight, prefetchedItems)
 		local eng = engine()
 		if not (eng and AHBuyTab.sourceRows) then return end
-		local items = eng.GetSourceItems() or BUY_STATIC.emptyTbl
+		local items = prefetchedItems or eng.GetSourceItems() or BUY_STATIC.emptyTbl
 		local vis = getVisibleRows(AHBuyTab.sourceListArea, SOURCE_ROW_H, SOURCE_VISIBLE_ROWS)
 		local maxOff = math.max(0, #items - vis)
 		if U.sourceScroll > maxOff then U.sourceScroll = maxOff end
@@ -2062,9 +2062,9 @@ ns.AHBuyTab = AHBuyTab
 		end
 	end
 
-	renderCartList = function(st, isLight)
+	renderCartList = function(st, isLight, prefetchedItems)
 		local eng = engine()
-		local items = (eng and eng.GetSourceItems) and eng.GetSourceItems("cart") or BUY_STATIC.emptyTbl
+		local items = prefetchedItems or ((eng and eng.GetSourceItems) and eng.GetSourceItems("cart") or BUY_STATIC.emptyTbl)
 		setTextCached(AHBuyTab.cartHdrFs, palHex("hexText", isLight and "1c1c1e" or "ffffff") .. string.format("Shopping Cart (Read-Only): %d items|r", #items))
 		local vis = getVisibleRows(AHBuyTab.cartArea, CART_ROW_H, CART_VISIBLE_ROWS)
 		local maxOff = math.max(0, #items - vis)
@@ -2076,10 +2076,14 @@ ns.AHBuyTab = AHBuyTab
 		setShownCached(AHBuyTab.cartEmptyFs, #items == 0)
 		local curRev = (ns.Theme and type(ns.Theme.GetCurrencyRevision) == "function" and ns.Theme.GetCurrencyRevision()) or 0
 		local skinKey = getSkinKey()
+		local ensureMeta = eng and eng.EnsureRowMeta
 		for i = 1, CART_VISIBLE_ROWS do
 			local cr = AHBuyTab.cartRows[i]
 			local entry = (i <= vis) and items[U.cartScroll + i] or nil
 			if entry then
+				if not entry._metaResolved and type(ensureMeta) == "function" then
+					ensureMeta(entry)
+				end
 				local cQual = entry.quality or 1
 				local cRem = entry.remaining or entry.needed or 1
 				cr._entry = entry

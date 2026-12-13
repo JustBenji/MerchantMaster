@@ -1570,6 +1570,315 @@ do
 	if _G.C_Item then _G.C_Item.GetItemMaxStackSizeByID = origMaxStack end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 16. Phase-2 Performance Regression Contracts (AH-024, AH-025, AH-026)
+---------------------------------------------------------------------------------------------------
+do
+	local st6 = eng.GetState()
+
+	-- AH-025a: Memoized Cart & Watchlist source lists with lazy visible-row EnsureRowMeta
+	local keyInfoCalls6 = 0
+	local origGetKeyInfo6 = _G.C_AuctionHouse.GetItemKeyInfo
+	_G.C_AuctionHouse.GetItemKeyInfo = function(k)
+		keyInfoCalls6 = keyInfoCalls6 + 1
+		return origGetKeyInfo6(k)
+	end
+	local canonCalls6 = 0
+	local origGetCanon6 = ns.GetCanonicalItemPrice
+	ns.GetCanonicalItemPrice = function(iid)
+		canonCalls6 = canonCalls6 + 1
+		if iid == 2447 then return { price = 420, listed = 19 } end
+		if iid == 2449 then return { price = 610, listed = 7 } end
+		return origGetCanon6 and origGetCanon6(iid) or nil
+	end
+
+	of.LoadFromShoppingRows({
+		{ itemID = 2447, name = "Peacebloom", qty = 10, ahUnitPrice = 120 },
+		{ itemID = 19019, name = "Thunderfury Blade", qty = 1, ahUnitPrice = 25000 },
+	})
+	st6.cartCacheDirty = true
+	keyInfoCalls6 = 0
+	local c1 = eng.GetSourceItems("cart")
+	check(#c1 == 2 and c1[1].itemID == 2447 and c1[1]._metaResolved == false and keyInfoCalls6 == 0,
+		"AH-025: Cart source list builds lazily without eager GetItemKeyInfo calls")
+	local c2 = eng.GetSourceItems("cart")
+	check(c2 == c1, "AH-025: Repeated GetSourceItems('cart') returns memoized table ref")
+	-- In-place remaining mutation invalidates Cart cache immediately
+	local ofSt6 = of.GetState()
+	ofSt6.stages.ah.items[1].remaining = 7
+	local c3 = eng.GetSourceItems("cart")
+	check(c3 ~= c1 and c3[1].remaining == 7,
+		"AH-025: In-place OrderFlow cart remaining mutation invalidates S.cartCache")
+	-- Rendering Cart sub-tab lazily resolves visible rows via EnsureRowMeta
+	tab.SelectTab()
+	tab.SetSubTab("cart")
+	check(c3[1]._metaResolved == true and keyInfoCalls6 >= 1,
+		"AH-025: renderCartList lazily runs EnsureRowMeta on visible cart rows")
+	tab.SetSubTab("listings")
+
+	-- Mouse-wheel scroll passes prefetched items (calls GetSourceItems once, not twice)
+	local origGetSrc6 = eng.GetSourceItems
+	local srcCallCount6 = 0
+	eng.GetSourceItems = function(src)
+		srcCallCount6 = srcCallCount6 + 1
+		return origGetSrc6(src)
+	end
+	eng.SetSource("recent")
+	tab.Render()
+	srcCallCount6 = 0
+	local srcWheel = tab.sourceListArea and tab.sourceListArea:GetScript("OnMouseWheel")
+	if srcWheel then srcWheel(tab.sourceListArea, -1) end
+	check(srcCallCount6 == 1,
+		"AH-025: sourceListArea mouse-wheel scroll calls GetSourceItems once (got " .. tostring(srcCallCount6) .. ")")
+	eng.GetSourceItems = origGetSrc6
+
+	-- Watchlist memoization + lazy EnsureRowMeta + Watchlist mutation & priceRev invalidation
+	if ns.Watchlist and ns.Watchlist.Add then
+		st6.watchlistCacheDirty = true
+		canonCalls6 = 0
+		keyInfoCalls6 = 0
+		local w1 = eng.GetSourceItems("watchlist")
+		check(#w1 >= 1 and w1[1]._metaResolved == false and canonCalls6 == 0 and keyInfoCalls6 == 0,
+			"AH-025: Watchlist source list builds lazily without eager GetCanonicalItemPrice/GetItemKeyInfo")
+		local w2 = eng.GetSourceItems("watchlist")
+		check(w2 == w1, "AH-025: Repeated GetSourceItems('watchlist') returns memoized table ref")
+		eng.EnsureRowMeta(w1[1])
+		check(w1[1]._metaResolved == true and w1[1].minPrice == 420 and canonCalls6 == 1,
+			"AH-025: EnsureRowMeta lazily hydrates Watchlist row canonical price (got " .. tostring(w1[1].minPrice) .. ")")
+		ns.Watchlist.Add({ kind = "item", itemID = 2449, name = "Earthroot" })
+		local w3 = eng.GetSourceItems("watchlist")
+		check(w3 ~= w1 and #w3 >= 2, "AH-025: Watchlist mutation invalidates S.watchlistCache")
+		ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+		local w4 = eng.GetSourceItems("watchlist")
+		check(w4 ~= w3, "AH-025: priceCacheEpoch bump invalidates S.watchlistCache")
+	end
+
+	-- AH-025b: Pooled processItemResults & in-place wipe of S.commodityListings/S.itemListings
+	local commArrRef = st6.commodityListings
+	local itemArrRef = st6.itemListings
+	local gearKey6 = { itemID = 19019, itemLevel = 60, itemSuffix = 0 }
+	eng.SelectItem({ itemID = 19019, itemKey = gearKey6, name = "Thunderfury Blade", isCommodity = false })
+	mockItemResults[19019] = {
+		{ auctionID = 92001, itemKey = gearKey6, buyoutAmount = 40000, bidAmount = 35000, quantity = 1, containsOwnerItem = false, owners = { "SellerA" }, totalNumberOfOwners = 1 },
+		{ auctionID = 92002, itemKey = gearKey6, buyoutAmount = 45000, bidAmount = 40000, quantity = 1, containsOwnerItem = false, owners = { "SellerB" }, totalNumberOfOwners = 1 },
+	}
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", gearKey6)
+	check(st6.itemListings == itemArrRef and st6.commodityListings == commArrRef and #st6.itemListings == 2,
+		"AH-025: processItemResults preserves pooled S.itemListings & S.commodityListings array refs")
+	local pooledRowA, pooledRowB = st6.itemListings[1], st6.itemListings[2]
+	eng.SelectItem({ itemID = 2447, itemKey = { itemID = 2447, itemLevel = 0, itemSuffix = 0 }, name = "Peacebloom", isCommodity = true })
+	check(st6.itemListings == itemArrRef and #st6.itemListings == 0 and #st6.itemRowPool >= 2,
+		"AH-025: SelectItem wipes S.itemListings in place and recycles rows into S.itemRowPool")
+	mockCommResults[2447] = {
+		{ unitPrice = 100, quantity = 10, numOwnerItems = 0, containsOwnerItem = false },
+		{ unitPrice = 110, quantity = 20, numOwnerItems = 0, containsOwnerItem = false },
+	}
+	eng.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 2447)
+	check(st6.commodityListings == commArrRef and #st6.commodityListings == 2,
+		"AH-025: processCommodityResults preserves pooled S.commodityListings ref")
+	eng.SelectItem({ itemID = 19019, itemKey = gearKey6, name = "Thunderfury Blade", isCommodity = false })
+	eng.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", gearKey6)
+	local reusedAny = (st6.itemListings[1] == pooledRowA or st6.itemListings[1] == pooledRowB
+		or st6.itemListings[2] == pooledRowA or st6.itemListings[2] == pooledRowB)
+	check(st6.itemListings == itemArrRef and reusedAny,
+		"AH-025: Second processItemResults batch reuses pooled item row tables")
+
+	-- AH-025c: Gate S.recentCacheDirty on ITEM_KEY_ITEM_INFO_RECEIVED
+	eng.SetSource("search")
+	local recList6 = eng.GetSourceItems("recent")
+	check(st6.recentCacheDirty == false and #recList6 >= 1, "AH-025 setup: recentCache clean after build")
+	eng.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 777777)
+	check(st6.recentCacheDirty == false,
+		"AH-025: Unrelated ITEM_KEY_ITEM_INFO_RECEIVED does NOT dirty S.recentCacheDirty")
+	eng.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", recList6[1].itemID)
+	check(st6.recentCacheDirty == true,
+		"AH-025: Matching ITEM_KEY_ITEM_INFO_RECEIVED marks S.recentCacheDirty = true")
+
+	_G.C_AuctionHouse.GetItemKeyInfo = origGetKeyInfo6
+	ns.GetCanonicalItemPrice = origGetCanon6
+
+	-- AH-024 & AH-026: UI_AHSellTab bag rescan fix, single open render, keystroke cache, history cache, depth memo
+	local sellTab6 = ns.AHSellTab
+	if sellTab6 then
+		local origNumS6 = _G.C_Container.GetContainerNumSlots
+		local origItemS6 = _G.C_Container.GetContainerItemInfo
+		local origSellValid6 = _G.C_AuctionHouse.IsSellItemValid
+		local origScanBags6 = of.ScanSellableBags
+		local origTrend7d6 = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+		local bagScanCalls6 = 0
+
+		_G.C_Container.GetContainerNumSlots = function(b) return b == 0 and 2 or 0 end
+		_G.C_Container.GetContainerItemInfo = function(b, s)
+			if b == 0 and s == 1 then
+				return { itemID = 2447, stackCount = 10, quality = 1, iconFileID = 134187, hyperlink = "|cffffffff|Hitem:2447::::::::60:::::|h[Peacebloom]|h|r", isBound = false }
+			end
+			return nil
+		end
+		_G.C_AuctionHouse.IsSellItemValid = function() return true end
+		of.ScanSellableBags = function(...)
+			bagScanCalls6 = bagScanCalls6 + 1
+			return origScanBags6(...)
+		end
+
+		-- AH-024a: Single render on SelectTab open (even when _mmRenderDirty==true and active item triggers auto-scan)
+		sellTab6.HideTab()
+		sellTab6.SelectTab()
+		sellTab6.HandleBagDrop(0, 1)
+		sellTab6.HideTab()
+		if sellTab6.frame then sellTab6.frame._mmRenderDirty = true end
+		local renderBeforeOpen = sellTab6._renderSerial or 0
+		bagScanCalls6 = 0
+		sellTab6.SelectTab()
+		check((sellTab6._renderSerial or 0) - renderBeforeOpen == 1,
+			"AH-024: SelectTab open performs exactly 1 Render (got " .. tostring((sellTab6._renderSerial or 0) - renderBeforeOpen) .. ")")
+		check(bagScanCalls6 == 1,
+			"AH-024: SelectTab open performs exactly 1 bag scan (got " .. tostring(bagScanCalls6) .. ")")
+
+		-- AH-024b: app.bagsDirty == true alone does NOT cause infinite bag rescans on repeated Renders
+		app.bagsDirty = true
+		bagScanCalls6 = 0
+		for _ = 1, 5 do
+			sellTab6.Render()
+		end
+		check(bagScanCalls6 == 0,
+			"AH-024: 5x Render() with app.bagsDirty==true performs 0 bag rescans (got " .. tostring(bagScanCalls6) .. ")")
+		sellTab6.MarkBagsDirty()
+		sellTab6.Render()
+		check(bagScanCalls6 == 1, "AH-024: Explicit MarkBagsDirty() triggers 1 bag rescan on next Render()")
+		sellTab6.Render()
+		check(bagScanCalls6 == 1, "AH-024: Subsequent Render() after rescan performs 0 bag rescans")
+		app._bagResyncSeq = (app._bagResyncSeq or 0) + 1
+		sellTab6.Render()
+		check(bagScanCalls6 == 2, "AH-024: Advancing app._bagResyncSeq triggers 1 bag rescan")
+		sellTab6.Render()
+		check(bagScanCalls6 == 2, "AH-024: Steady app._bagResyncSeq triggers 0 extra rescans")
+
+		-- AH-024c: Embedded Hub Show + ActivateEmbedded deduplicates via _didOnShowActivate
+		sellTab6.HideTab()
+		local hubHost6 = hostEnv.makeWidget("Frame", "TestHubHost6", _G.UIParent)
+		hubHost6:Show()
+		sellTab6.AttachEmbedded(hubHost6)
+		local embBefore = sellTab6._renderSerial or 0
+		sellTab6.frame:Show()
+		sellTab6.ActivateEmbedded()
+		check((sellTab6._renderSerial or 0) - embBefore == 1,
+			"AH-024: Embedded Show + ActivateEmbedded renders exactly once (got " .. tostring((sellTab6._renderSerial or 0) - embBefore) .. ")")
+		sellTab6.HideTab()
+		sellTab6.EnsureAttached()
+		sellTab6.SelectTab()
+
+		-- AH-024d: Non-Tabs fallback installs consolidated lifecycle hooks so OnHide cancels pending search
+		local origAHF6 = _G.AuctionHouseFrame
+		local liteAH6 = hostEnv.makeWidget("Frame", "LiteAHFrame6", _G.UIParent)
+		liteAH6:Show()
+		_G.AuctionHouseFrame = liteAH6
+		sellTab6.EnsureAttached()
+		sellTab6.SelectTab()
+		local slLite6 = of.GetState().stages.sell
+		slLite6.pendingSearch = { serial = 601 }
+		sellTab6.frame:Hide()
+		check(sellTab6.frame._mmHooksInstalled == true and slLite6.pendingSearch == nil,
+			"AH-024: Non-Tabs EnsureAttached fallback preserves consolidated OnHide lifecycle hook")
+		_G.AuctionHouseFrame = origAHF6
+		sellTab6.EnsureAttached()
+		sellTab6.SelectTab()
+
+		-- AH-026a: Keystrokes in price/bid EditBoxes hit _limitCache + _depositCache + _btnGateCache (0 bag/deposit storms)
+		sellTab6.Render()
+		local limCalls6, depCalls6, btnCalls6 = 0, 0, 0
+		local origLim6 = of.GetSellPostLimit
+		local origDep6 = of.ComputeSellDeposit
+		local origBtn6 = of.GetSellPostButtonState
+		-- Keep exact function references stable via single warm render, then verify 0 calls across 5 price keystrokes
+		of.GetSellPostLimit = function(...) limCalls6 = limCalls6 + 1; return origLim6(...) end
+		of.ComputeSellDeposit = function(...) depCalls6 = depCalls6 + 1; return origDep6(...) end
+		of.GetSellPostButtonState = function(...) btnCalls6 = btnCalls6 + 1; return origBtn6(...) end
+		sellTab6.Render() -- warms caches for wrapped fns
+		limCalls6, depCalls6, btnCalls6 = 0, 0, 0
+		local onTextG = sellTab6.sellPriceGBox:GetScript("OnTextChanged")
+		local onTextS = sellTab6.sellPriceSBox:GetScript("OnTextChanged")
+		local onTextC = sellTab6.sellPriceCBox:GetScript("OnTextChanged")
+		sellTab6.sellPriceGBox:SetText("1"); onTextG(sellTab6.sellPriceGBox, true)
+		sellTab6.sellPriceGBox:SetText("12"); onTextG(sellTab6.sellPriceGBox, true)
+		sellTab6.sellPriceSBox:SetText("50"); onTextS(sellTab6.sellPriceSBox, true)
+		sellTab6.sellPriceCBox:SetText("25"); onTextC(sellTab6.sellPriceCBox, true)
+		sellTab6.sellPriceGBox:SetText("0"); sellTab6.sellPriceSBox:SetText("0"); sellTab6.sellPriceCBox:SetText("0")
+		onTextG(sellTab6.sellPriceGBox, true)
+		local disabledAtZero = (sellTab6.postBtn:IsEnabled() == false)
+		sellTab6.sellPriceGBox:SetText("5"); onTextG(sellTab6.sellPriceGBox, true)
+		local enabledAtFive = (sellTab6.postBtn:IsEnabled() == true)
+		check(limCalls6 == 0 and depCalls6 == 0 and btnCalls6 == 0,
+			string.format("AH-026: 6 price keystrokes perform 0 limit/deposit/btnState scans (lim=%d dep=%d btn=%d)", limCalls6, depCalls6, btnCalls6))
+		check(disabledAtZero and enabledAtFive,
+			"AH-026: Cached live postBtn evaluation disables at 0c and re-enables at 5g immediately")
+		-- Changing qty calls GetSellPostButtonState once (which internally calls limit 1x + deposit 1x), and updateSellSummaryReadouts reuses returned deposit (no 2x duplicate)
+		local onTextQ = sellTab6.sellQtyBox:GetScript("OnTextChanged")
+		sellTab6.sellQtyBox:SetText("4")
+		onTextQ(sellTab6.sellQtyBox, true)
+		check(btnCalls6 == 1 and depCalls6 == 1 and limCalls6 == 1,
+			string.format("AH-026: Qty keystroke calls btnState once and reuses returned deposit without duplicate scan (lim=%d dep=%d btn=%d)", limCalls6, depCalls6, btnCalls6))
+		-- Subsequent price edit at new qty=4 hits all 3 caches (0 additional calls)
+		sellTab6.sellPriceGBox:SetText("8"); onTextG(sellTab6.sellPriceGBox, true)
+		check(btnCalls6 == 1 and depCalls6 == 1 and limCalls6 == 1,
+			string.format("AH-026: Price keystroke after qty change hits caches with 0 extra scans (lim=%d dep=%d btn=%d)", limCalls6, depCalls6, btnCalls6))
+		of.GetSellPostLimit = origLim6
+		of.ComputeSellDeposit = origDep6
+		of.GetSellPostButtonState = origBtn6
+
+		-- AH-026b: renderHistoryList reuses cache across Render() calls until epoch/close invalidates
+		local trendCalls6 = 0
+		if ns.MarketScan then
+			local dayNow6 = math.floor(((time and time()) or 1700000000) / 86400)
+			ns.MarketScan.GetItemTrend7d = function(iid)
+				trendCalls6 = trendCalls6 + 1
+				return {
+					currentPrice = 5000, trendPct = 5.0, direction = "up", source = "7d",
+					points = {
+						{ d = dayNow6 - 2, price = 4500, qty = 10, salesPerDay = 4 },
+						{ d = dayNow6 - 1, price = 4800, qty = 12, salesPerDay = 5 },
+						{ d = dayNow6, price = 5000, qty = 8, salesPerDay = 6 },
+					},
+				}
+			end
+			sellTab6.InvalidateHistoryCache()
+			sellTab6.SetSubTab("history")
+			check(trendCalls6 == 1, "AH-026: First history Render fetches GetItemTrend7d once (got " .. tostring(trendCalls6) .. ")")
+			for _ = 1, 4 do sellTab6.Render() end
+			check(trendCalls6 == 1, "AH-026: 4x steady history Render() reuses cache (got " .. tostring(trendCalls6) .. ")")
+			ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+			sellTab6.Render()
+			check(trendCalls6 == 2, "AH-026: priceCacheEpoch bump refreshes history cache (got " .. tostring(trendCalls6) .. ")")
+			ns.MarketScan.GetItemTrend7d = origTrend7d6
+		end
+
+		-- AH-026c: Memoized totalDepthQty + cached row repaints in renderPricesList
+		local sl6 = of.GetState().stages.sell
+		if sl6 and sl6.items and sl6.items[sl6.activeIndex] then
+			sl6.items[sl6.activeIndex].currentListings = {
+				{ price = 5000, quantity = 10, containsOwnerItem = false },
+				{ price = 5200, quantity = 25, containsOwnerItem = false },
+				{ price = 5500, quantity = 15, containsOwnerItem = true, numOwnerItems = 15 },
+			}
+			sl6.items[sl6.activeIndex].listingsScanned = true
+			sellTab6.SetSubTab("prices")
+			check(sellTab6._depthMemo and sellTab6._depthMemo.total == 50,
+				"AH-026: _depthMemo caches totalDepthQty = 50 across listings")
+			local pVerBefore = sellTab6.sellPricesRows[1]._lastRenderVer
+			sellTab6.Render()
+			check(sellTab6.sellPricesRows[1]._lastRenderVer == pVerBefore,
+				"AH-026: Steady 2nd Render() skips redundant Current Prices row repaint")
+		end
+
+		of.ScanSellableBags = origScanBags6
+		_G.C_Container.GetContainerNumSlots = origNumS6
+		_G.C_Container.GetContainerItemInfo = origItemS6
+		_G.C_AuctionHouse.IsSellItemValid = origSellValid6
+		if of.ClearSellStage then of.ClearSellStage() end
+		sellTab6.HideTab()
+		tab.SelectTab()
+	end
+end
+
 -- Final teardown
 tab.OnAuctionHouseClosed()
 check(tab.IsShown() == false and ns.AHChannel.GetOwner() == nil, "Clean final teardown after Wave 4 regressions")

@@ -382,67 +382,89 @@ do
 	local DEFAULT_PRUNE_MAX_LOTS_DAYS = 3
 	local DEFAULT_PRUNE_MAX_ITEMS = 10000
 	local DEFAULT_MAX_LOT_TIERS = 20
+	local DEFAULT_PRUNE_CHUNK_SIZE = 50
 
 	local function isCatalogID(id)
 		local cat = ns.ALL_CATALOG_IDS
 		return type(cat) == "table" and cat[id] ~= nil
 	end
 
-	local function newestHistoryStamp(raw)
-		local ring = MarketScan.ReadHistory(raw)
-		if not ring or #ring == 0 then return nil, ring end
-		local maxT = nil
-		for i = 1, #ring do
-			local e = tableValue(ring[i])
-			local t = e and safeNumber(e.t)
-			if t and (not maxT or t > maxT) then maxT = t end
-		end
-		return maxT, ring
+	local function cmpCapEntry(a, b)
+		if a.cat ~= b.cat then return a.cat < b.cat end
+		if a.ts ~= b.ts then return a.ts < b.ts end
+		return a.id < b.id
 	end
 
-	local function newestDailyDay(raw)
-		local arr = MarketScan.ReadDaily(raw)
-		if not arr or #arr == 0 then return nil, arr end
-		local maxD = nil
-		for i = 1, #arr do
-			local b = tableValue(arr[i])
-			local d = b and safeNumber(b.d)
-			if d and (not maxD or d > maxD) then maxD = d end
+	-- Zero-alloc scanner over packed "v1:" strings to extract min/max stamp (t or d)
+	-- without invoking gmatch/table decoders on all-fresh or all-stale entries.
+	local function scanPackedStamps(raw, requireTriplet)
+		if not readable(raw) or type(raw) ~= "string" then return nil, nil, 0, true end
+		local len = #raw
+		if len <= 3 or raw:sub(1, 3) ~= PACK_PREFIX then return nil, nil, 0, true end
+		local pos = 4
+		local minV, maxV, recCnt = nil, nil, 0
+		while pos <= len do
+			local sep = string.find(raw, ";", pos, true)
+			local segEnd = sep and (sep - 1) or len
+			if segEnd >= pos then
+				local c1 = string.find(raw, ",", pos, true)
+				if requireTriplet then
+					if not c1 or c1 > segEnd then return nil, nil, 0, true end
+					local c2 = string.find(raw, ",", c1 + 1, true)
+					if not c2 or c2 >= segEnd then return nil, nil, 0, true end
+					local c3 = string.find(raw, ",", c2 + 1, true)
+					if c3 and c3 <= segEnd then return nil, nil, 0, true end
+					local t = safeNumber(tonumber(raw:sub(pos, c1 - 1)))
+					local p = safeNumber(tonumber(raw:sub(c1 + 1, c2 - 1)))
+					local q = safeNumber(tonumber(raw:sub(c2 + 1, segEnd)))
+					if not (t and p and q) then return nil, nil, 0, true end
+					if not minV or t < minV then minV = t end
+					if not maxV or t > maxV then maxV = t end
+					recCnt = recCnt + 1
+				else
+					local fieldEnd = (c1 and c1 <= segEnd) and (c1 - 1) or segEnd
+					local d = safeNumber(tonumber(raw:sub(pos, fieldEnd)))
+					if not d then return nil, nil, 0, true end
+					if not minV or d < minV then minV = d end
+					if not maxV or d > maxV then maxV = d end
+					recCnt = recCnt + 1
+				end
+			end
+			if not sep then break end
+			pos = sep + 1
 		end
-		return maxD, arr
+		return minV, maxV, recCnt, false
 	end
 
-	local function newestSnapshotStamp(raw)
-		local arr = MarketScan.ReadSnapshots(raw)
-		if not arr or #arr < 3 then return nil, arr end
-		local maxT = nil
-		for i = 1, #arr - 2, 3 do
-			local t = safeNumber(arr[i])
-			if t and (not maxT or t > maxT) then maxT = t end
+	local function collectNumericIDs(tbl)
+		if not tbl then return nil end
+		local ids = {}
+		local n = 0
+		for id in pairs(tbl) do
+			if safeNumber(id) then
+				n = n + 1
+				ids[n] = id
+			end
 		end
-		return maxT, arr
+		return n > 0 and ids or nil
 	end
 
-	local function enforceCapOnTable(tbl, maxItems, stampFn)
-		if not tbl or not maxItems or maxItems <= 0 then return 0, nil end
+	local function enforceCapFromStamps(tbl, maxItems, stampByID)
+		if not tbl or not maxItems or maxItems <= 0 or not stampByID then return 0, nil end
 		local entries = {}
 		local n = 0
-		for id, val in pairs(tbl) do
-			if safeNumber(id) then
+		for id, ts in pairs(stampByID) do
+			if tbl[id] ~= nil then
 				n = n + 1
 				entries[n] = {
 					id = id,
 					cat = isCatalogID(id) and 1 or 0,
-					ts = stampFn(val) or 0,
+					ts = ts or 0,
 				}
 			end
 		end
 		if n <= maxItems then return 0, nil end
-		table.sort(entries, function(a, b)
-			if a.cat ~= b.cat then return a.cat < b.cat end
-			if a.ts ~= b.ts then return a.ts < b.ts end
-			return a.id < b.id
-		end)
+		table.sort(entries, cmpCapEntry)
 		local excess = n - maxItems
 		local evicted = {}
 		for i = 1, excess do
@@ -451,6 +473,29 @@ do
 			evicted[id] = true
 		end
 		return excess, evicted
+	end
+
+	function MarketScan.InvalidateTrendOverlays(econKey)
+		MarketScan.trendRevision = (MarketScan.trendRevision or 0) + 1
+		if type(ns.snapshotRaw) == "table" then
+			local clearedSpecific = false
+			if readable(econKey) and type(econKey) == "string" and econKey ~= "" then
+				local raw = tableValue(ns.snapshotRaw[econKey])
+				if raw then
+					raw.heat7x24OverlayCache = nil
+					raw.heat24OverlayCache = nil
+					clearedSpecific = true
+				end
+			end
+			if not clearedSpecific then
+				for _, raw in pairs(ns.snapshotRaw) do
+					if type(raw) == "table" then
+						raw.heat7x24OverlayCache = nil
+						raw.heat24OverlayCache = nil
+					end
+				end
+			end
+		end
 	end
 
 	function MarketScan.PruneStaleData(optsOrMaxAgeDays, maxLotsDaysArg, maxItemsArg)
@@ -465,10 +510,17 @@ do
 			lotPrev = 0,
 			trimmedLotTiers = 0,
 		}
-		if not db then return 0, stats end
+		local onComplete = (opts and type(opts.onComplete) == "function") and opts.onComplete or nil
+		if not db then
+			if onComplete then onComplete(0, stats, false) end
+			return 0, stats
+		end
 
 		local now = (opts and safeNumber(opts.now)) or (time and safeNumber(time())) or 0
-		if not now or now <= 0 then return 0, stats end
+		if not now or now <= 0 then
+			if onComplete then onComplete(0, stats, false) end
+			return 0, stats
+		end
 
 		local maxAgeDays = safeNumber(opts and opts.maxAgeDays or (not opts and optsOrMaxAgeDays)) or DEFAULT_PRUNE_MAX_AGE_DAYS
 		if maxAgeDays <= 0 then maxAgeDays = DEFAULT_PRUNE_MAX_AGE_DAYS end
@@ -481,6 +533,12 @@ do
 		if maxLotTiers < 1 then maxLotTiers = DEFAULT_MAX_LOT_TIERS end
 		maxLotTiers = math.floor(maxLotTiers)
 		local targetEcon = (opts and readable(opts.econKey) and type(opts.econKey) == "string" and opts.econKey ~= "") and opts.econKey or nil
+		local historyOnly = (opts and opts.historyOnly == true) and true or false
+		local wantChunked = (opts and opts.chunked == true) and (_G.C_Timer and type(_G.C_Timer.After) == "function") and true or false
+		local chunkSize = (opts and safeNumber(opts.chunkSize)) or DEFAULT_PRUNE_CHUNK_SIZE
+		if chunkSize < 1 then chunkSize = DEFAULT_PRUNE_CHUNK_SIZE end
+		chunkSize = math.floor(chunkSize)
+		local pauseIfBusy = (opts and opts.pauseIfBusy == true) and true or false
 
 		local ageCutoff = now - maxAgeDays * 86400
 		local lotsCutoff = now - maxLotsDays * 86400
@@ -494,10 +552,26 @@ do
 		local lotsRoot = tableValue(db.ahLots)
 		local lotPrevRoot = tableValue(db.ahLotPrev)
 
-		local economies = {}
+		local bundles = {}
+		local function addBundle(pT, hT, dT, sT, lT, lpT)
+			if historyOnly then
+				pT, lT, lpT = nil, nil, nil
+			end
+			if pT or hT or dT or sT or lT or lpT then
+				bundles[#bundles + 1] = { pT, hT, dT, sT, lT, lpT }
+			end
+		end
 		if targetEcon then
-			economies[targetEcon] = true
+			addBundle(
+				pricesRoot and tableValue(pricesRoot[targetEcon]),
+				histRoot and tableValue(histRoot[targetEcon]),
+				dailyRoot and tableValue(dailyRoot[targetEcon]),
+				snapRoot and tableValue(snapRoot[targetEcon]),
+				lotsRoot and tableValue(lotsRoot[targetEcon]),
+				lotPrevRoot and tableValue(lotPrevRoot[targetEcon])
+			)
 		else
+			local economies = {}
 			for _, key in ipairs({ "ahPrices", "ahHistory", "ahDaily", "ahSnapshots", "ahLots", "ahLotPrev" }) do
 				local root = tableValue(db[key])
 				if root then
@@ -508,298 +582,459 @@ do
 					end
 				end
 			end
+			for econKey in pairs(economies) do
+				addBundle(
+					pricesRoot and tableValue(pricesRoot[econKey]),
+					histRoot and tableValue(histRoot[econKey]),
+					dailyRoot and tableValue(dailyRoot[econKey]),
+					snapRoot and tableValue(snapRoot[econKey]),
+					lotsRoot and tableValue(lotsRoot[econKey]),
+					lotPrevRoot and tableValue(lotPrevRoot[econKey])
+				)
+			end
+			addBundle(pricesRoot, histRoot, dailyRoot, snapRoot, lotsRoot, lotPrevRoot)
 		end
 
 		local packedTouched = false
-		local function pruneTables(pricesTbl, histTbl, dailyTbl, snapTbl, lotsTbl, lotPrevTbl)
-			-- 1. Prune stale ahPrices beyond retention window, then enforce maxItems cap
-			local evictedPriceIDs = nil
-			if pricesTbl then
-				for id, rec in pairs(pricesTbl) do
-					if safeNumber(id) then
-						local row = tableValue(rec)
-						if not row then
-							pricesTbl[id] = nil
-							stats.prices = stats.prices + 1
-						else
-							local at = safeNumber(row.at)
-							local lastAt = safeNumber(row.lastAt)
-							if row.at ~= nil or row.lastAt ~= nil then
-								local seen = math.max(at or 0, lastAt or 0)
-								if seen < ageCutoff then
-									pricesTbl[id] = nil
-									stats.prices = stats.prices + 1
-								end
-							end
-						end
-					end
-				end
-				local capped, evicted = enforceCapOnTable(pricesTbl, maxItems, function(rec)
-					local row = tableValue(rec)
-					if not row then return 0 end
-					return math.max(safeNumber(row.at) or 0, safeNumber(row.lastAt) or 0)
-				end)
-				if capped > 0 then
-					stats.prices = stats.prices + capped
-					evictedPriceIDs = evicted
-				end
-			end
+		local bundleIdx = 1
+		local stageIdx = 1 -- 1=prices, 2=history, 3=daily, 4=snapshots, 5=lots, 6=lotPrev
+		local curIDs, curPos, curKept, curStamps = nil, 1, 0, nil
+		local ranAsync = false
+		local busyPauses = 0
 
-			-- Cascade price-capped evictions to sibling economy stores
-			if evictedPriceIDs then
-				for id in pairs(evictedPriceIDs) do
-					if histTbl and histTbl[id] ~= nil then
-						if type(histTbl[id]) == "string" then packedTouched = true end
+		local function pruneOnePrice(pricesTbl, id)
+			local rec = pricesTbl[id]
+			if rec == nil then return end
+			local row = tableValue(rec)
+			if not row then
+				pricesTbl[id] = nil
+				stats.prices = stats.prices + 1
+				return
+			end
+			local at = safeNumber(row.at)
+			local lastAt = safeNumber(row.lastAt)
+			local seen = math.max(at or 0, lastAt or 0)
+			if (row.at ~= nil or row.lastAt ~= nil) and seen < ageCutoff then
+				pricesTbl[id] = nil
+				stats.prices = stats.prices + 1
+				return
+			end
+			curKept = curKept + 1
+			if curStamps then curStamps[id] = seen end
+		end
+
+		local function pruneOneHistory(histTbl, id)
+			local raw = histTbl[id]
+			if raw == nil then return end
+			local isPacked = readable(raw) and type(raw) == "string"
+			if isPacked then
+				local minT, maxT, recCnt, malformed = scanPackedStamps(raw, true)
+				if not malformed then
+					if recCnt == 0 or not maxT or maxT < ageCutoff then
+						packedTouched = true
 						histTbl[id] = nil
 						stats.history = stats.history + 1
+						return
+					elseif minT >= ageCutoff then
+						curKept = curKept + 1
+						if curStamps then curStamps[id] = maxT end
+						return
 					end
-					if dailyTbl and dailyTbl[id] ~= nil then
-						if type(dailyTbl[id]) == "string" then packedTouched = true end
+				end
+			end
+			local ring = isPacked and decodeHistoryFresh(raw) or tableValue(raw)
+			if not ring or #ring == 0 then
+				if isPacked then packedTouched = true end
+				histTbl[id] = nil
+				stats.history = stats.history + 1
+				return
+			end
+			local maxT, hasStale = nil, false
+			for i = 1, #ring do
+				local e = tableValue(ring[i])
+				local t = e and safeNumber(e.t)
+				if not t or t < ageCutoff or not safeNumber(e.p) or not safeNumber(e.q) then
+					hasStale = true
+				elseif not maxT or t > maxT then
+					maxT = t
+				end
+			end
+			if not maxT or maxT < ageCutoff then
+				if isPacked then packedTouched = true end
+				histTbl[id] = nil
+				stats.history = stats.history + 1
+				return
+			end
+			if hasStale then
+				local kept = {}
+				for i = 1, #ring do
+					local e = tableValue(ring[i])
+					local t = e and safeNumber(e.t)
+					if t and t >= ageCutoff and safeNumber(e.p) and safeNumber(e.q) then
+						kept[#kept + 1] = { t = t, p = e.p, q = e.q }
+					end
+				end
+				if #kept == 0 then
+					if isPacked then packedTouched = true end
+					histTbl[id] = nil
+					stats.history = stats.history + 1
+					return
+				elseif isPacked then
+					packedTouched = true
+					histTbl[id] = MarketScan.PackHistoryRing(kept)
+				else
+					histTbl[id] = kept
+				end
+			end
+			curKept = curKept + 1
+			if curStamps then curStamps[id] = maxT end
+		end
+
+		local function pruneOneDaily(dailyTbl, id)
+			local raw = dailyTbl[id]
+			if raw == nil then return end
+			local isPacked = readable(raw) and type(raw) == "string"
+			if isPacked then
+				local minD, maxD, recCnt, malformed = scanPackedStamps(raw, false)
+				if not malformed then
+					if recCnt == 0 or not maxD or maxD < dayCutoff then
+						packedTouched = true
 						dailyTbl[id] = nil
 						stats.daily = stats.daily + 1
+						return
+					elseif minD >= dayCutoff then
+						curKept = curKept + 1
+						if curStamps then curStamps[id] = maxD * 86400 end
+						return
 					end
-					if snapTbl and snapTbl[id] ~= nil then
-						if type(snapTbl[id]) == "string" then packedTouched = true end
+				end
+			end
+			local arr = isPacked and decodeDailyFresh(raw) or tableValue(raw)
+			if not arr or #arr == 0 then
+				if isPacked then packedTouched = true end
+				dailyTbl[id] = nil
+				stats.daily = stats.daily + 1
+				return
+			end
+			local maxD, hasStale = nil, false
+			for i = 1, #arr do
+				local b = tableValue(arr[i])
+				local d = b and safeNumber(b.d)
+				if not d or d < dayCutoff then
+					hasStale = true
+				elseif not maxD or d > maxD then
+					maxD = d
+				end
+			end
+			if not maxD or maxD < dayCutoff then
+				if isPacked then packedTouched = true end
+				dailyTbl[id] = nil
+				stats.daily = stats.daily + 1
+				return
+			end
+			if hasStale then
+				local kept = {}
+				for i = 1, #arr do
+					local b = tableValue(arr[i])
+					local d = b and safeNumber(b.d)
+					if d and d >= dayCutoff then
+						kept[#kept + 1] = b
+					end
+				end
+				if #kept == 0 then
+					if isPacked then packedTouched = true end
+					dailyTbl[id] = nil
+					stats.daily = stats.daily + 1
+					return
+				elseif isPacked then
+					packedTouched = true
+					dailyTbl[id] = MarketScan.PackDailyBuckets(kept)
+				else
+					dailyTbl[id] = kept
+				end
+			end
+			curKept = curKept + 1
+			if curStamps then curStamps[id] = maxD * 86400 end
+		end
+
+		local function pruneOneSnapshot(snapTbl, id)
+			local raw = snapTbl[id]
+			if raw == nil then return end
+			local isPacked = readable(raw) and type(raw) == "string"
+			if isPacked then
+				local minT, maxT, recCnt, malformed = scanPackedStamps(raw, true)
+				if not malformed then
+					if recCnt == 0 or not maxT or maxT < snapCutoff then
+						packedTouched = true
 						snapTbl[id] = nil
 						stats.snapshots = stats.snapshots + 1
-					end
-					if lotsTbl and lotsTbl[id] ~= nil then
-						lotsTbl[id] = nil
-						stats.lots = stats.lots + 1
-					end
-					if lotPrevTbl and lotPrevTbl[id] ~= nil then
-						lotPrevTbl[id] = nil
-						stats.lotPrev = stats.lotPrev + 1
+						return
+					elseif minT >= snapCutoff then
+						curKept = curKept + 1
+						if curStamps then curStamps[id] = maxT end
+						return
 					end
 				end
 			end
+			local arr = isPacked and decodeSnapshotsFresh(raw) or tableValue(raw)
+			if not arr or #arr < 3 then
+				if isPacked then packedTouched = true end
+				snapTbl[id] = nil
+				stats.snapshots = stats.snapshots + 1
+				return
+			end
+			local minT, maxT, hasBad = nil, nil, false
+			for i = 1, #arr - 2, 3 do
+				local t, p, q = safeNumber(arr[i]), safeNumber(arr[i + 1]), safeNumber(arr[i + 2])
+				if t and p and q then
+					if not minT or t < minT then minT = t end
+					if not maxT or t > maxT then maxT = t end
+				else
+					hasBad = true
+				end
+			end
+			if not maxT or maxT < snapCutoff then
+				if isPacked then packedTouched = true end
+				snapTbl[id] = nil
+				stats.snapshots = stats.snapshots + 1
+				return
+			end
+			if hasBad or (minT and minT < snapCutoff) then
+				local copy = {}
+				local k = 0
+				for i = 1, #arr - 2, 3 do
+					local t, p, q = safeNumber(arr[i]), safeNumber(arr[i + 1]), safeNumber(arr[i + 2])
+					if t and t >= snapCutoff and p and q then
+						copy[k + 1], copy[k + 2], copy[k + 3] = t, p, q
+						k = k + 3
+					end
+				end
+				if k == 0 then
+					if isPacked then packedTouched = true end
+					snapTbl[id] = nil
+					stats.snapshots = stats.snapshots + 1
+					return
+				elseif isPacked then
+					packedTouched = true
+					snapTbl[id] = MarketScan.PackSnapshots(copy)
+				else
+					snapTbl[id] = copy
+				end
+			end
+			curKept = curKept + 1
+			if curStamps then curStamps[id] = maxT end
+		end
 
-			-- 2. Prune stale ahHistory rings (unpacked or packed)
-			if histTbl then
-				for id, raw in pairs(histTbl) do
-					if safeNumber(id) then
-						local isPacked = readable(raw) and type(raw) == "string"
-						local maxT, ring = newestHistoryStamp(raw)
-						if not ring or not maxT or maxT < ageCutoff then
-							if isPacked then packedTouched = true end
-							histTbl[id] = nil
-							stats.history = stats.history + 1
-						else
-							local hasStale = false
-							for i = 1, #ring do
-								local e = tableValue(ring[i])
-								local t = e and safeNumber(e.t)
-								if not t or t < ageCutoff then
-									hasStale = true
-									break
-								end
-							end
-							if hasStale then
-								local kept = {}
-								for i = 1, #ring do
-									local e = tableValue(ring[i])
-									local t = e and safeNumber(e.t)
-									if t and t >= ageCutoff and safeNumber(e.p) and safeNumber(e.q) then
-										kept[#kept + 1] = { t = t, p = e.p, q = e.q }
-									end
-								end
-								if #kept == 0 then
-									if isPacked then packedTouched = true end
+		local function pruneOneLots(lotsTbl, id)
+			local rec = lotsTbl[id]
+			if rec == nil then return end
+			local row = tableValue(rec)
+			local tiers = row and tableValue(row.lots)
+			local at = row and safeNumber(row.at)
+			if not row or not tiers or #tiers == 0 or (row.at ~= nil and (at or 0) < lotsCutoff) then
+				lotsTbl[id] = nil
+				stats.lots = stats.lots + 1
+				return
+			elseif #tiers > maxLotTiers then
+				for i = #tiers, maxLotTiers + 1, -1 do
+					tiers[i] = nil
+					stats.trimmedLotTiers = stats.trimmedLotTiers + 1
+				end
+			end
+			curKept = curKept + 1
+			if curStamps then curStamps[id] = at or 0 end
+		end
+
+		local function pruneOneLotPrev(lotPrevTbl, id)
+			local rec = lotPrevTbl[id]
+			if rec == nil then return end
+			local row = tableValue(rec)
+			local t = row and safeNumber(row.t)
+			if not row or (row.t ~= nil and (t or 0) < ageCutoff) then
+				lotPrevTbl[id] = nil
+				stats.lotPrev = stats.lotPrev + 1
+				return
+			end
+			curKept = curKept + 1
+			if curStamps then curStamps[id] = t or 0 end
+		end
+
+		local function finishCurrentStage(bundle)
+			local tbl = bundle[stageIdx]
+			if tbl and curKept > maxItems and curStamps then
+				local capped, evicted = enforceCapFromStamps(tbl, maxItems, curStamps)
+				if capped > 0 then
+					if stageIdx == 1 then
+						stats.prices = stats.prices + capped
+						if evicted then
+							local histTbl, dailyTbl, snapTbl, lotsTbl, lotPrevTbl = bundle[2], bundle[3], bundle[4], bundle[5], bundle[6]
+							for id in pairs(evicted) do
+								if histTbl and histTbl[id] ~= nil then
+									if type(histTbl[id]) == "string" then packedTouched = true end
 									histTbl[id] = nil
 									stats.history = stats.history + 1
-								elseif isPacked then
-									packedTouched = true
-									histTbl[id] = MarketScan.PackHistoryRing(kept)
-								else
-									histTbl[id] = kept
 								end
-							end
-						end
-					end
-				end
-				local cappedH = enforceCapOnTable(histTbl, maxItems, function(raw)
-					local t = newestHistoryStamp(raw)
-					return t or 0
-				end)
-				if cappedH > 0 then
-					packedTouched = true
-					stats.history = stats.history + cappedH
-				end
-			end
-
-			-- 3. Prune stale ahDaily buckets (unpacked or packed)
-			if dailyTbl then
-				for id, raw in pairs(dailyTbl) do
-					if safeNumber(id) then
-						local isPacked = readable(raw) and type(raw) == "string"
-						local maxD, arr = newestDailyDay(raw)
-						if not arr or not maxD or maxD < dayCutoff then
-							if isPacked then packedTouched = true end
-							dailyTbl[id] = nil
-							stats.daily = stats.daily + 1
-						else
-							local hasStale = false
-							for i = 1, #arr do
-								local b = tableValue(arr[i])
-								local d = b and safeNumber(b.d)
-								if not d or d < dayCutoff then
-									hasStale = true
-									break
-								end
-							end
-							if hasStale then
-								local kept = {}
-								for i = 1, #arr do
-									local b = tableValue(arr[i])
-									local d = b and safeNumber(b.d)
-									if d and d >= dayCutoff then
-										kept[#kept + 1] = b
-									end
-								end
-								if #kept == 0 then
-									if isPacked then packedTouched = true end
+								if dailyTbl and dailyTbl[id] ~= nil then
+									if type(dailyTbl[id]) == "string" then packedTouched = true end
 									dailyTbl[id] = nil
 									stats.daily = stats.daily + 1
-								elseif isPacked then
-									packedTouched = true
-									dailyTbl[id] = MarketScan.PackDailyBuckets(kept)
-								else
-									dailyTbl[id] = kept
+								end
+								if snapTbl and snapTbl[id] ~= nil then
+									if type(snapTbl[id]) == "string" then packedTouched = true end
+									snapTbl[id] = nil
+									stats.snapshots = stats.snapshots + 1
+								end
+								if lotsTbl and lotsTbl[id] ~= nil then
+									lotsTbl[id] = nil
+									stats.lots = stats.lots + 1
+								end
+								if lotPrevTbl and lotPrevTbl[id] ~= nil then
+									lotPrevTbl[id] = nil
+									stats.lotPrev = stats.lotPrev + 1
 								end
 							end
 						end
+					elseif stageIdx == 2 then
+						packedTouched = true
+						stats.history = stats.history + capped
+					elseif stageIdx == 3 then
+						packedTouched = true
+						stats.daily = stats.daily + capped
+					elseif stageIdx == 4 then
+						packedTouched = true
+						stats.snapshots = stats.snapshots + capped
+					elseif stageIdx == 5 then
+						stats.lots = stats.lots + capped
+					elseif stageIdx == 6 then
+						stats.lotPrev = stats.lotPrev + capped
 					end
 				end
-				local cappedD = enforceCapOnTable(dailyTbl, maxItems, function(raw)
-					local d = newestDailyDay(raw)
-					return (d or 0) * 86400
-				end)
-				if cappedD > 0 then
-					packedTouched = true
-					stats.daily = stats.daily + cappedD
+			end
+			curIDs, curPos, curKept, curStamps = nil, 1, 0, nil
+			stageIdx = stageIdx + 1
+			if stageIdx > 6 then
+				stageIdx = 1
+				bundleIdx = bundleIdx + 1
+			end
+		end
+
+		local function finalizePrune()
+			if packedTouched then
+				historyReadCache, historyReadCount = {}, 0
+				dailyReadCache, dailyReadCount = {}, 0
+				snapshotsReadCache, snapshotsReadCount = {}, 0
+			end
+			if not (opts and opts.skipStamp == true) then
+				db._ahStalePrunedAt = now
+			end
+			if (stats.prices > 0 or stats.lots > 0) and not (opts and opts.deferInvalidate == true) then
+				if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
+			elseif packedTouched and not (opts and opts.deferInvalidate == true) then
+				MarketScan.InvalidateTrendOverlays(targetEcon)
+			end
+			local totalRemoved = stats.prices + stats.history + stats.daily + stats.snapshots + stats.lots + stats.lotPrev
+			if onComplete then onComplete(totalRemoved, stats, ranAsync) end
+			return totalRemoved, stats, false
+		end
+
+		local stepPrune
+		stepPrune = function()
+			if ranAsync and pauseIfBusy then
+				local inCombat = (type(_G.InCombatLockdown) == "function") and _G.InCombatLockdown() == true
+				local scanSt = (type(MarketScan.GetState) == "function") and MarketScan.GetState() or nil
+				local scanning = type(scanSt) == "table" and scanSt.active == true
+				local bagScanning = (type(MarketScan.HasActiveBagScan) == "function") and MarketScan.HasActiveBagScan() == true
+				if inCombat or scanning or bagScanning then
+					busyPauses = busyPauses + 1
+					if busyPauses <= 3 and _G.C_Timer and type(_G.C_Timer.After) == "function" then
+						_G.C_Timer.After(5.0, stepPrune)
+						return 0, stats, true
+					end
 				end
 			end
-
-			-- 4. Prune stale ahSnapshots triplets (unpacked or packed)
-			if snapTbl then
-				for id, raw in pairs(snapTbl) do
-					if safeNumber(id) then
-						local isPacked = readable(raw) and type(raw) == "string"
-						local maxT, arr = newestSnapshotStamp(raw)
-						if not arr or not maxT or maxT < snapCutoff then
-							if isPacked then packedTouched = true end
-							snapTbl[id] = nil
-							stats.snapshots = stats.snapshots + 1
-						elseif (safeNumber(arr[1]) or 0) < snapCutoff then
-							local copy = {}
-							local k = 0
-							for i = 1, #arr - 2, 3 do
-								local t, p, q = safeNumber(arr[i]), safeNumber(arr[i + 1]), safeNumber(arr[i + 2])
-								if t and t >= snapCutoff and p and q then
-									copy[k + 1], copy[k + 2], copy[k + 3] = t, p, q
-									k = k + 3
-								end
+			local budget = wantChunked and chunkSize or math.huge
+			local done = 0
+			while bundleIdx <= #bundles and done < budget do
+				local bundle = bundles[bundleIdx]
+				local tbl = bundle[stageIdx]
+				if not tbl then
+					stageIdx = stageIdx + 1
+					if stageIdx > 6 then
+						stageIdx = 1
+						bundleIdx = bundleIdx + 1
+					end
+				else
+					if not curIDs then
+						curIDs = collectNumericIDs(tbl)
+						curPos = 1
+						curKept = 0
+						curStamps = (curIDs and #curIDs > maxItems) and {} or nil
+					end
+					if not curIDs then
+						stageIdx = stageIdx + 1
+						if stageIdx > 6 then
+							stageIdx = 1
+							bundleIdx = bundleIdx + 1
+						end
+					else
+						local nIDs = #curIDs
+						if stageIdx == 1 then
+							while done < budget and curPos <= nIDs do
+								pruneOnePrice(tbl, curIDs[curPos])
+								curPos = curPos + 1
+								done = done + 1
 							end
-							if k == 0 then
-								if isPacked then packedTouched = true end
-								snapTbl[id] = nil
-								stats.snapshots = stats.snapshots + 1
-							elseif isPacked then
-								packedTouched = true
-								snapTbl[id] = MarketScan.PackSnapshots(copy)
-							else
-								snapTbl[id] = copy
+						elseif stageIdx == 2 then
+							while done < budget and curPos <= nIDs do
+								pruneOneHistory(tbl, curIDs[curPos])
+								curPos = curPos + 1
+								done = done + 1
 							end
+						elseif stageIdx == 3 then
+							while done < budget and curPos <= nIDs do
+								pruneOneDaily(tbl, curIDs[curPos])
+								curPos = curPos + 1
+								done = done + 1
+							end
+						elseif stageIdx == 4 then
+							while done < budget and curPos <= nIDs do
+								pruneOneSnapshot(tbl, curIDs[curPos])
+								curPos = curPos + 1
+								done = done + 1
+							end
+						elseif stageIdx == 5 then
+							while done < budget and curPos <= nIDs do
+								pruneOneLots(tbl, curIDs[curPos])
+								curPos = curPos + 1
+								done = done + 1
+							end
+						else
+							while done < budget and curPos <= nIDs do
+								pruneOneLotPrev(tbl, curIDs[curPos])
+								curPos = curPos + 1
+								done = done + 1
+							end
+						end
+						if curPos > nIDs then
+							finishCurrentStage(bundle)
 						end
 					end
 				end
-				local cappedS = enforceCapOnTable(snapTbl, maxItems, function(raw)
-					local t = newestSnapshotStamp(raw)
-					return t or 0
-				end)
-				if cappedS > 0 then
-					packedTouched = true
-					stats.snapshots = stats.snapshots + cappedS
-				end
 			end
-
-			-- 5. Prune expired ahLots and cap tiers per item
-			if lotsTbl then
-				for id, rec in pairs(lotsTbl) do
-					if safeNumber(id) then
-						local row = tableValue(rec)
-						local tiers = row and tableValue(row.lots)
-						local at = row and safeNumber(row.at)
-						if not row or not tiers or #tiers == 0 or (row.at ~= nil and (at or 0) < lotsCutoff) then
-							lotsTbl[id] = nil
-							stats.lots = stats.lots + 1
-						elseif #tiers > maxLotTiers then
-							for i = #tiers, maxLotTiers + 1, -1 do
-								tiers[i] = nil
-								stats.trimmedLotTiers = stats.trimmedLotTiers + 1
-							end
-						end
-					end
-				end
-				local cappedL = enforceCapOnTable(lotsTbl, maxItems, function(rec)
-					local row = tableValue(rec)
-					return row and safeNumber(row.at) or 0
-				end)
-				if cappedL > 0 then
-					stats.lots = stats.lots + cappedL
-				end
+			if bundleIdx <= #bundles then
+				ranAsync = true
+				_G.C_Timer.After(0, stepPrune)
+				return 0, stats, true
 			end
-
-			-- 6. Prune stale ahLotPrev entries
-			if lotPrevTbl then
-				for id, rec in pairs(lotPrevTbl) do
-					if safeNumber(id) then
-						local row = tableValue(rec)
-						local t = row and safeNumber(row.t)
-						if not row or (row.t ~= nil and (t or 0) < ageCutoff) then
-							lotPrevTbl[id] = nil
-							stats.lotPrev = stats.lotPrev + 1
-						end
-					end
-				end
-				local cappedLP = enforceCapOnTable(lotPrevTbl, maxItems, function(rec)
-					local row = tableValue(rec)
-					return row and safeNumber(row.t) or 0
-				end)
-				if cappedLP > 0 then
-					stats.lotPrev = stats.lotPrev + cappedLP
-				end
-			end
+			return finalizePrune()
 		end
 
-		for econKey in pairs(economies) do
-			pruneTables(
-				pricesRoot and tableValue(pricesRoot[econKey]),
-				histRoot and tableValue(histRoot[econKey]),
-				dailyRoot and tableValue(dailyRoot[econKey]),
-				snapRoot and tableValue(snapRoot[econKey]),
-				lotsRoot and tableValue(lotsRoot[econKey]),
-				lotPrevRoot and tableValue(lotPrevRoot[econKey])
-			)
-		end
-		if not targetEcon then
-			pruneTables(pricesRoot, histRoot, dailyRoot, snapRoot, lotsRoot, lotPrevRoot)
-		end
-
-		if packedTouched then
-			historyReadCache, historyReadCount = {}, 0
-			dailyReadCache, dailyReadCount = {}, 0
-			snapshotsReadCache, snapshotsReadCount = {}, 0
-		end
-		if not (opts and opts.skipStamp == true) then
-			db._ahStalePrunedAt = now
-		end
-		if (stats.prices > 0 or stats.lots > 0) and not (opts and opts.deferInvalidate == true) then
-			if ns.InvalidatePriceCache then ns.InvalidatePriceCache() end
-		end
-		local totalRemoved = stats.prices + stats.history + stats.daily + stats.snapshots + stats.lots + stats.lotPrev
-		return totalRemoved, stats
+		return stepPrune()
 	end
+end
+
+local function cmpBucketDay(a, b)
+	return (safeNumber(a.d) or 0) < (safeNumber(b.d) or 0)
 end
 
 local function recordHistorySnapshot(econKey, itemID, minPrice, totalQty, stamp)
@@ -823,9 +1058,13 @@ local function recordHistorySnapshot(econKey, itemID, minPrice, totalQty, stamp)
 		end
 	end
 	if not bucket then
+		local prevLast = buckets[#buckets]
+		local prevLastD = prevLast and safeNumber(prevLast.d) or nil
 		bucket = { d = dayIndex }
 		buckets[#buckets + 1] = bucket
-		table.sort(buckets, function(a, b) return safeNumber(a.d) < safeNumber(b.d) end)
+		if #buckets > 1 and (not prevLastD or dayIndex < prevLastD) then
+			table.sort(buckets, cmpBucketDay)
+		end
 	end
 	db.ahHistory = tableValue(db.ahHistory) or {}
 	db.ahHistory[econKey] = tableValue(db.ahHistory[econKey]) or {}
@@ -1317,15 +1556,19 @@ local function recordFrontTier(econKey, itemID, floor, qty, minRemain, stamp, co
 	db.ahLotPrev[econKey][itemID] = {t=stamp, p=floor, q=qty, minRemain=minRemain, clears=clears}
 end
 
+local EMPTY_LOCAL_VELOCITY = { scanPairs = 0, confidence = "None" }
+
 function MarketScan.GetLocalVelocity(itemID, econKey)
-	local result = {scanPairs=0, confidence="None"}
 	itemID = safeNumber(itemID)
-	if not itemID or itemID <= 0 or not readable(econKey) then return result end
+	if not itemID or itemID <= 0 or not readable(econKey) then return EMPTY_LOCAL_VELOCITY end
 	econKey = resolveQueryEconKey(econKey)
-	if type(econKey) ~= "string" then return result end
+	if type(econKey) ~= "string" then return EMPTY_LOCAL_VELOCITY end
 	local db = MerchantMasterDB
-	local ring = db and db.ahHistory and db.ahHistory[econKey] and MarketScan.ReadHistory(db.ahHistory[econKey][itemID])
-	if not ring then return result end
+	local econHist = db and tableValue(db.ahHistory) and tableValue(db.ahHistory[econKey])
+	if not econHist then return EMPTY_LOCAL_VELOCITY end
+	local ring = MarketScan.ReadHistory(econHist[itemID])
+	if not ring then return EMPTY_LOCAL_VELOCITY end
+	local result = { scanPairs = 0, confidence = "None" }
 	local last = ring[#ring]
 	result.latestQty = readable(last) and type(last) == "table" and safeNumber(last.q) or nil
 	local now, previous, totalDt, units, spanStart, spanEnd = safeNumber(time and time()), nil, 0, 0
@@ -1463,6 +1706,23 @@ function MarketScan.Initialize(app, context)
 
 local marketScan = { economy = nil, partial = false, equipmentOnly = false, armoryEquipmentOnly = false, generation = 0, active = false, internal = false, hooked = false, matched = {}, matchedCount = 0, seenKeys = {}, itemKeys = {}, itemVariants = {}, incompleteItems = {}, page = 0, seen = 0, started = 0, timer = nil }
 local bagScan = { queue = {}, quickScopes = {} }
+marketScan._stateView = {}
+function marketScan.flushAHCloseRefresh()
+	marketScan._ahCloseRefreshCoalesce = false
+	marketScan._ahCloseRefreshScheduled = false
+	if marketScan._ahCloseRefreshPending then
+		marketScan._ahCloseRefreshPending = false
+		if app.refresh then app.refresh() end
+	end
+end
+function marketScan.requestRefresh()
+	if not app.refresh then return end
+	if marketScan._ahCloseRefreshCoalesce then
+		marketScan._ahCloseRefreshPending = true
+		return
+	end
+	app.refresh()
+end
 function bagScan.releaseQRChannel()
 	if not marketScan.active and (not bagScan.quickScopes or not next(bagScan.quickScopes)) then
 		if ns.AHChannel and ns.AHChannel.GetOwner and ns.AHChannel.GetOwner() == "market_scan"
@@ -1971,7 +2231,7 @@ function app.cancelMarketScan(savePartial)
 	if app.ui and app.ui.statusText then
 		app.ui.statusText:SetText("")
 	end
-	if app.refresh then app.refresh() end
+	marketScan.requestRefresh()
 	notifyScanProgress()
 	if not isArmoryOnly and ns.SniperEngine and type(ns.SniperEngine.OnBrowseScanCancelled) == "function" then
 		pcall(ns.SniperEngine.OnBrowseScanCancelled, econ, marketScan.partial)
@@ -2085,6 +2345,72 @@ local function mergeProvenanceEntry(list, qty, subCraftName, targetName, sourceK
 end
 
 function app.sendShoppingRowsToBuyer(rows, callerLabel)
+	if MarketScan.OrderFlow and app.enterOrderFlowMode then
+		local cartSig = (app.getOrderFlowCartSignature and app.getOrderFlowCartSignature()) or nil
+		local ofEnv = MarketScan.OrderFlow.GetState().env
+		local reused = MarketScan.OrderFlow.HasActiveSessionForSig and MarketScan.OrderFlow.HasActiveSessionForSig(cartSig)
+		local counts
+		if not reused then
+			local curOfState = MarketScan.OrderFlow.GetState and MarketScan.OrderFlow.GetState() or nil
+			local prevSig = curOfState and curOfState.cartSig
+			local prevDone = (MarketScan.OrderFlow.IsCraftCycleComplete and MarketScan.OrderFlow.IsCraftCycleComplete())
+				or (MarketScan.OrderFlow.IsPipelineComplete and MarketScan.OrderFlow.IsPipelineComplete())
+				or false
+			local canPreserve = (not prevDone) and (type(cartSig) == "string" and cartSig ~= ""
+				and type(prevSig) == "string" and prevSig ~= "")
+			local ownedMode = (app.getShoppingOwnedMode and app.getShoppingOwnedMode())
+				or ((MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
+			counts = MarketScan.OrderFlow.LoadFromShoppingRows(rows, {
+				title = callerLabel,
+				ownershipProvider = app.getItemOwnershipBreakdown,
+				includeAlts = (ownedMode == "all"),
+				preserveProgress = canPreserve,
+				cartSig = cartSig,
+			})
+		else
+			local pipe = MarketScan.OrderFlow.GetPipelineSummary and MarketScan.OrderFlow.GetPipelineSummary() or {}
+			counts = { ah = 0, collect = 0, vendor = 0, craft = 0 }
+			for _, s in ipairs(pipe) do counts[s.key] = s.total or 0 end
+		end
+		local totalAny = (counts.ah or 0) + (counts.collect or 0) + (counts.vendor or 0) + (counts.craft or 0)
+		if totalAny <= 0 then
+			say("No actionable items needed in this shopping list.")
+			return false
+		end
+		local stAH = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("ah")
+		local stCol = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("collect")
+		local stVen = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("vendor")
+		local stCr = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("craft")
+		local initialStage
+		if atAH() and stAH and not stAH.empty and not stAH.complete then
+			initialStage = "ah"
+		elseif ofEnv and (ofEnv.atBank or ofEnv.atMail) and stCol and not stCol.empty and (stCol.actionableRemaining or 0) > 0 then
+			initialStage = "collect"
+		elseif ofEnv and ofEnv.atVendor and stVen and not stVen.empty and not stVen.complete then
+			initialStage = "vendor"
+		elseif reused then
+			local curSt = MarketScan.OrderFlow.GetActiveStage and MarketScan.OrderFlow.GetActiveStage() or "ah"
+			local curStats = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats(curSt)
+			if curStats and not curStats.empty and not curStats.complete then
+				initialStage = curSt
+			else
+				initialStage = (stAH and not stAH.empty and not stAH.complete and "ah")
+					or (stCol and not stCol.empty and (stCol.actionableRemaining or 0) > 0 and "collect")
+					or (stVen and not stVen.empty and not stVen.complete and "vendor")
+					or (stCr and not stCr.empty and not stCr.complete and "craft")
+					or curSt
+			end
+		else
+			initialStage = (counts.ah or 0) > 0 and "ah"
+				or ((stCol and not stCol.empty and (stCol.actionableRemaining or 0) > 0) and "collect")
+				or ((counts.vendor or 0) > 0 and "vendor")
+				or ((counts.collect or 0) > 0 and "collect")
+				or "craft"
+		end
+		local prevStageBefore = MarketScan.OrderFlow.GetActiveStage and MarketScan.OrderFlow.GetActiveStage() or nil
+		MarketScan.OrderFlow.SetActiveStage(initialStage)
+		return app.enterOrderFlowMode(initialStage, prevStageBefore)
+	end
 	local terms = {}
 	local termByKey = {}
 	local cartMetaByKey = {}
@@ -2182,72 +2508,6 @@ function app.sendShoppingRowsToBuyer(rows, callerLabel)
 				end
 			end
 		end
-	end
-	if MarketScan.OrderFlow and app.enterOrderFlowMode then
-		local cartSig = (app.getOrderFlowCartSignature and app.getOrderFlowCartSignature()) or nil
-		local ofEnv = MarketScan.OrderFlow.GetState().env
-		local reused = MarketScan.OrderFlow.HasActiveSessionForSig and MarketScan.OrderFlow.HasActiveSessionForSig(cartSig)
-		local counts
-		if not reused then
-			local curOfState = MarketScan.OrderFlow.GetState and MarketScan.OrderFlow.GetState() or nil
-			local prevSig = curOfState and curOfState.cartSig
-			local prevDone = (MarketScan.OrderFlow.IsCraftCycleComplete and MarketScan.OrderFlow.IsCraftCycleComplete())
-				or (MarketScan.OrderFlow.IsPipelineComplete and MarketScan.OrderFlow.IsPipelineComplete())
-				or false
-			local canPreserve = (not prevDone) and (type(cartSig) == "string" and cartSig ~= ""
-				and type(prevSig) == "string" and prevSig ~= "")
-			local ownedMode = (app.getShoppingOwnedMode and app.getShoppingOwnedMode())
-				or ((MerchantMasterDB and MerchantMasterDB.craftOrderDeductOwned == true) and "all" or "none")
-			counts = MarketScan.OrderFlow.LoadFromShoppingRows(rows, {
-				title = callerLabel,
-				ownershipProvider = app.getItemOwnershipBreakdown,
-				includeAlts = (ownedMode == "all"),
-				preserveProgress = canPreserve,
-				cartSig = cartSig,
-			})
-		else
-			local pipe = MarketScan.OrderFlow.GetPipelineSummary and MarketScan.OrderFlow.GetPipelineSummary() or {}
-			counts = { ah = 0, collect = 0, vendor = 0, craft = 0 }
-			for _, s in ipairs(pipe) do counts[s.key] = s.total or 0 end
-		end
-		local totalAny = (counts.ah or 0) + (counts.collect or 0) + (counts.vendor or 0) + (counts.craft or 0)
-		if totalAny <= 0 then
-			say("No Auction House items needed in this shopping list.")
-			return false
-		end
-		local stAH = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("ah")
-		local stCol = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("collect")
-		local stVen = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("vendor")
-		local stCr = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats("craft")
-		local initialStage
-		if atAH() and stAH and not stAH.empty and not stAH.complete then
-			initialStage = "ah"
-		elseif ofEnv and (ofEnv.atBank or ofEnv.atMail) and stCol and not stCol.empty and (stCol.actionableRemaining or 0) > 0 then
-			initialStage = "collect"
-		elseif ofEnv and ofEnv.atVendor and stVen and not stVen.empty and not stVen.complete then
-			initialStage = "vendor"
-		elseif reused then
-			local curSt = MarketScan.OrderFlow.GetActiveStage and MarketScan.OrderFlow.GetActiveStage() or "ah"
-			local curStats = MarketScan.OrderFlow.GetStageStats and MarketScan.OrderFlow.GetStageStats(curSt)
-			if curStats and not curStats.empty and not curStats.complete then
-				initialStage = curSt
-			else
-				initialStage = (stAH and not stAH.empty and not stAH.complete and "ah")
-					or (stCol and not stCol.empty and (stCol.actionableRemaining or 0) > 0 and "collect")
-					or (stVen and not stVen.empty and not stVen.complete and "vendor")
-					or (stCr and not stCr.empty and not stCr.complete and "craft")
-					or curSt
-			end
-		else
-			initialStage = (counts.ah or 0) > 0 and "ah"
-				or ((stCol and not stCol.empty and (stCol.actionableRemaining or 0) > 0) and "collect")
-				or ((counts.vendor or 0) > 0 and "vendor")
-				or ((counts.collect or 0) > 0 and "collect")
-				or "craft"
-		end
-		local prevStageBefore = MarketScan.OrderFlow.GetActiveStage and MarketScan.OrderFlow.GetActiveStage() or nil
-		MarketScan.OrderFlow.SetActiveStage(initialStage)
-		return app.enterOrderFlowMode(initialStage, prevStageBefore)
 	end
 	if #terms == 0 then
 		say("No Auction House items needed in this shopping list.")
@@ -2614,58 +2874,23 @@ local function finishMarketScan()
 		local historyRoot = MerchantMasterDB and tableValue(MerchantMasterDB.ahHistory)
 		local history = historyRoot and tableValue(historyRoot[activeEcon])
 		local prunedAt = history and safeNumber(history._prunedAt)
-		local shouldPrune = not prunedAt or stamp-prunedAt >= 86400
-		local pruneHistIDs, pruneSnapIDs, pruneDailyIDs
-		local snapshots, daily
-		local cutoff, curDay, dayCutoff
-		if shouldPrune then
-			if MerchantMasterDB then
-				MerchantMasterDB.ahHistory = tableValue(MerchantMasterDB.ahHistory) or {}
-				MerchantMasterDB.ahHistory[activeEcon] = tableValue(MerchantMasterDB.ahHistory[activeEcon]) or {}
-				history = MerchantMasterDB.ahHistory[activeEcon]
-				history._prunedAt = stamp
-			end
-			if history then
-				pruneHistIDs = {}
-				for id in pairs(history) do
-					if safeNumber(id) and not ahTbl[id] then
-						pruneHistIDs[#pruneHistIDs + 1] = id
-					end
-				end
-			end
-			local root = MerchantMasterDB and tableValue(MerchantMasterDB.ahSnapshots)
-			snapshots = root and tableValue(root[activeEcon])
-			if snapshots then
-				cutoff = stamp - SNAPSHOT_MAX_AGE
-				pruneSnapIDs = {}
-				for id in pairs(snapshots) do
-					if safeNumber(id) and not ahTbl[id] then
-						pruneSnapIDs[#pruneSnapIDs + 1] = id
-					end
-				end
-			end
-			local dailyRoot = MerchantMasterDB and tableValue(MerchantMasterDB.ahDaily)
-			daily = dailyRoot and tableValue(dailyRoot[activeEcon])
-			if daily then
-				curDay = math.floor(stamp / 86400)
-				dayCutoff = curDay - 14
-				pruneDailyIDs = {}
-				for id in pairs(daily) do
-					if safeNumber(id) and not ns.ALL_CATALOG_IDS[id] then
-						pruneDailyIDs[#pruneDailyIDs + 1] = id
-					end
-				end
-			end
+		local shouldPrune = not prunedAt or stamp - prunedAt >= 86400
+		if shouldPrune and MerchantMasterDB then
+			MerchantMasterDB.ahHistory = tableValue(MerchantMasterDB.ahHistory) or {}
+			MerchantMasterDB.ahHistory[activeEcon] = tableValue(MerchantMasterDB.ahHistory[activeEcon]) or {}
+			history = MerchantMasterDB.ahHistory[activeEcon]
+			history._prunedAt = stamp
 		end
-		if pendingHistLen > 0 or (pruneHistIDs and #pruneHistIDs > 0)
-			or (pruneSnapIDs and #pruneSnapIDs > 0) or (pruneDailyIDs and #pruneDailyIDs > 0) then
-			local CHUNK_SIZE = 250
+		if pendingHistLen > 0 or shouldPrune then
+			local CHUNK_SIZE = 50
 			local canDefer = (C_Timer and type(C_Timer.After) == "function") and true or false
-			local histPos, pHistIdx, pSnapIdx, pDailyIdx = 1, 1, 1, 1
-			local pHistLen = pruneHistIDs and #pruneHistIDs or 0
-			local pSnapLen = pruneSnapIDs and #pruneSnapIDs or 0
-			local pDailyLen = pruneDailyIDs and #pruneDailyIDs or 0
+			local histPos = 1
 			local ranAsync = false
+			local function finishPostScanOverlays(pruneWasAsync)
+				if ranAsync or pruneWasAsync then
+					MarketScan.InvalidateTrendOverlays(activeEcon)
+				end
+			end
 			local function stepPostScanWork()
 				local budget = canDefer and CHUNK_SIZE or math.huge
 				local done = 0
@@ -2674,93 +2899,26 @@ local function finishMarketScan()
 					histPos = histPos + 3
 					done = done + 1
 				end
-				while done < budget and pHistIdx <= pHistLen do
-					local id = pruneHistIDs[pHistIdx]
-					pHistIdx = pHistIdx + 1
-					done = done + 1
-					local rawRing = history and history[id]
-					if rawRing ~= nil and not ahTbl[id] then
-						local ring = MarketScan.ReadHistory(rawRing)
-						local last = ring and tableValue(ring[#ring])
-						local seenAt = last and safeNumber(last.t)
-						if not seenAt or seenAt < stamp-14*86400 then history[id] = nil end
-					end
-				end
-				while done < budget and pSnapIdx <= pSnapLen do
-					local id = pruneSnapIDs[pSnapIdx]
-					pSnapIdx = pSnapIdx + 1
-					done = done + 1
-					local rawSnap = snapshots and snapshots[id]
-					if rawSnap ~= nil and not ahTbl[id] then
-						local snap = tableValue(rawSnap)
-						if snap then
-							if pruneSnapshots(snap, cutoff) == 0 then snapshots[id] = nil end
-						else
-							local arr = MarketScan.ReadSnapshots(rawSnap)
-							if not arr or #arr < 3 then
-								snapshots[id] = nil
-							elseif (safeNumber(arr[1]) or 0) < cutoff then
-								local copy = {}
-								local k = 0
-								for i = 1, #arr - 2, 3 do
-									local t, p, q = safeNumber(arr[i]), safeNumber(arr[i + 1]), safeNumber(arr[i + 2])
-									if t and t >= cutoff and p and q then
-										copy[k + 1], copy[k + 2], copy[k + 3] = t, p, q
-										k = k + 3
-									end
-								end
-								if k == 0 then
-									snapshots[id] = nil
-								else
-									snapshots[id] = MarketScan.PackSnapshots(copy)
-								end
-							end
-						end
-					end
-				end
-				while done < budget and pDailyIdx <= pDailyLen do
-					local id = pruneDailyIDs[pDailyIdx]
-					pDailyIdx = pDailyIdx + 1
-					done = done + 1
-					local rawBuckets = daily and daily[id]
-					if rawBuckets ~= nil and not ns.ALL_CATALOG_IDS[id] then
-						local buckets = tableValue(rawBuckets)
-						if buckets then
-							pruneDaily(buckets, curDay)
-							if #buckets == 0 then daily[id] = nil end
-						else
-							local arr = MarketScan.ReadDaily(rawBuckets)
-							if not arr or #arr == 0 then
-								daily[id] = nil
-							else
-								local hasStale = false
-								for i = 1, #arr do
-									local d = tableValue(arr[i]) and safeNumber(arr[i].d)
-									if not d or d < dayCutoff then
-										hasStale = true
-										break
-									end
-								end
-								if hasStale then
-									local copy = {}
-									for i = 1, #arr do
-										local b = tableValue(arr[i])
-										local d = b and safeNumber(b.d)
-										if d and d >= dayCutoff then
-											copy[#copy + 1] = b
-										end
-									end
-									daily[id] = (#copy > 0) and MarketScan.PackDailyBuckets(copy) or nil
-								end
-							end
-						end
-					end
-				end
-				if histPos <= pendingHistLen or pHistIdx <= pHistLen or pSnapIdx <= pSnapLen or pDailyIdx <= pDailyLen then
+				if histPos <= pendingHistLen then
 					ranAsync = true
 					C_Timer.After(0, stepPostScanWork)
-				elseif ranAsync and ns.InvalidatePriceCache then
-					ns.InvalidatePriceCache()
+				elseif shouldPrune then
+					shouldPrune = false
+					MarketScan.PruneStaleData({
+						db = MerchantMasterDB,
+						econKey = activeEcon,
+						now = stamp,
+						historyOnly = true,
+						skipStamp = true,
+						deferInvalidate = true,
+						chunked = canDefer,
+						chunkSize = CHUNK_SIZE,
+						onComplete = function(_, _, pruneWasAsync)
+							finishPostScanOverlays(pruneWasAsync)
+						end,
+					})
+				else
+					finishPostScanOverlays(false)
 				end
 			end
 			stepPostScanWork()
@@ -2845,7 +3003,7 @@ local function finishMarketScan()
 	if app.ui and app.ui.statusText then
 		app.ui.statusText:SetText("")
 	end
-	if app.refresh then app.refresh() end
+	marketScan.requestRefresh()
 	notifyScanProgress()
 	if isArmoryOnly then
 		if isPartial then
@@ -3003,6 +3161,7 @@ local function startMarketBrowseScan(equipmentOnly, armoryEquipmentOnly)
 	if ns.AHChannel and ns.AHChannel.IsBusy and ns.AHChannel.IsBusy("market_scan") then
 		return false, "busy"
 	end
+	marketScan._ahCloseRefreshCoalesce = false
 	if marketScan.active then
 		app.cancelMarketScan(false)
 	end
@@ -3221,15 +3380,14 @@ function bagScan.whenBagScanReady(fn, job, moreAttempt)
 	end
 end
 
-local function runBagJobs()
-	local jobs = { bagScan.job }
-	for _, job in ipairs(bagScan.queue) do jobs[#jobs + 1] = job end
-	return jobs
-end
-
 function bagScan.updateBagScanning()
 	wipe(app.scanning)
-	for _, job in pairs(runBagJobs()) do
+	local activeJob = bagScan.job
+	if activeJob and activeJob.targets then
+		for _, target in ipairs(activeJob.targets) do app.scanning[target.crate] = true end
+	end
+	for i = 1, #bagScan.queue do
+		local job = bagScan.queue[i]
 		if job and job.targets then
 			for _, target in ipairs(job.targets) do app.scanning[target.crate] = true end
 		end
@@ -4474,18 +4632,29 @@ local function scanItems(itemKey, precomputedSig)
 	finishBagJob(lots, true, nil, full and valid and not stalled, marketMinPrice, marketQty, rawRows)
 end
 
-local function queueBagCrate(crate, counts)
+local function queueBagCrate(crate, counts, jobsByItem)
 	app.folded[crate.name] = nil
 	for _, b in ipairs(crate.bundles) do
 		local missing = math.max(0, b.count - (counts[b.name] or 0))
 		if missing > 0 then
-			local job
-			for _, j in pairs(runBagJobs()) do
-				if j.item == b.name then job = j end
+			local job = jobsByItem and jobsByItem[b.name] or nil
+			if not job and not jobsByItem then
+				if bagScan.job and bagScan.job.item == b.name then
+					job = bagScan.job
+				else
+					for i = 1, #bagScan.queue do
+						local j = bagScan.queue[i]
+						if j and j.item == b.name then
+							job = j
+							break
+						end
+					end
+				end
 			end
 			if not job then
 				job = { item = b.name, targets = {} }
 				bagScan.queue[#bagScan.queue + 1] = job
+				if jobsByItem then jobsByItem[b.name] = job end
 			end
 			local joined = false
 			for _, target in ipairs(job.targets) do
@@ -4501,10 +4670,19 @@ local function scanBagCrates(crates)
 		say(L.openAH)
 		return
 	end
+	marketScan._ahCloseRefreshCoalesce = false
 	invalidatePendingSearch()
 	app.cancelMarketScan(false)
 	local counts = ownedCounts()
-	for _, crate in ipairs(crates or bagCrates()) do queueBagCrate(crate, counts) end
+	local jobsByItem = {}
+	if bagScan.job and bagScan.job.item then
+		jobsByItem[bagScan.job.item] = bagScan.job
+	end
+	for i = 1, #bagScan.queue do
+		local j = bagScan.queue[i]
+		if j and j.item then jobsByItem[j.item] = j end
+	end
+	for _, crate in ipairs(crates or bagCrates()) do queueBagCrate(crate, counts, jobsByItem) end
 	bagScan.updateBagScanning()
 	if app.refresh then app.refresh() end
 	if not bagScan.job then nextBagJob() end
@@ -4554,11 +4732,12 @@ function app.cancelOrderBookScan()
 		end
 	end
 	bagScan.notifyCancelledScopes(cancelledScopes)
-	if hadActiveWork and app.refresh then app.refresh() end
+	if hadActiveWork then marketScan.requestRefresh() end
 	notifyScanProgress()
 end
 
 function app.scanOrderBookItems(itemIDList, maxUnitsPerItem, options)
+	marketScan._ahCloseRefreshCoalesce = false
 	invalidatePendingSearch()
 	if app.lotScanTotal > 0 then
 		app.cancelOrderBookScan()
@@ -4573,7 +4752,13 @@ function app.scanOrderBookItems(itemIDList, maxUnitsPerItem, options)
 	app.cancelMarketScan(false)
 	local countSellers = type(options) == "table" and options.sellers == true
 	local queued = {}
-	for _, job in pairs(runBagJobs()) do
+	local activeJob = bagScan.job
+	if activeJob and activeJob.itemID then
+		local signature = itemKeySignature(activeJob.itemKey or C_AuctionHouse.MakeItemKey(activeJob.itemID))
+		if signature then queued[signature] = activeJob end
+	end
+	for i = 1, #bagScan.queue do
+		local job = bagScan.queue[i]
 		if job and job.itemID then
 			local signature = itemKeySignature(job.itemKey or C_AuctionHouse.MakeItemKey(job.itemID))
 			if signature then queued[signature] = job end
@@ -4795,13 +4980,17 @@ function MarketScan.GetQuickRefreshState(scopeKey)
 		end
 	end
 	if not st or not st.active then return nil end
-	return {
-		active = true,
-		scopeKey = st.scopeKey,
-		done = st.done or 0,
-		total = st.total or 0,
-		label = st.label or st.scopeKey,
-	}
+	local view = st._stateView
+	if not view then
+		view = { active = true }
+		st._stateView = view
+	end
+	view.active = true
+	view.scopeKey = st.scopeKey
+	view.done = st.done or 0
+	view.total = st.total or 0
+	view.label = st.label or st.scopeKey
+	return view
 end
 
 function MarketScan.CancelQuickRefresh(scopeKey)
@@ -4847,7 +5036,7 @@ function MarketScan.CancelQuickRefresh(scopeKey)
 	if not cancelled then return false end
 	bagScan.releaseQRChannel()
 	bagScan.notifyCancelledScopes(cancelledStates)
-	if app.refresh then app.refresh() end
+	marketScan.requestRefresh()
 	notifyScanProgress()
 	if activeMatched and #bagScan.queue > 0 then
 		nextBagJob(true)
@@ -4916,6 +5105,7 @@ function MarketScan.StartScopedQuickRefresh(itemIDList, opts)
 		return false, "empty"
 	end
 
+	marketScan._ahCloseRefreshCoalesce = false
 	invalidatePendingSearch()
 	if marketScan.active then
 		app.cancelMarketScan(true)
@@ -5015,14 +5205,17 @@ end
 function MarketScan.GetState()
 	local economy = marketScan.active and marketScan.economy or ns.DetectActiveEconomy()
 	local prices = MerchantMasterDB and MerchantMasterDB.ahPrices and MerchantMasterDB.ahPrices[economy]
-	return {
-		active = marketScan.active, economy = economy,
-		armoryEquipmentOnly = (marketScan.armoryEquipmentOnly == true),
-		completedAt = prices and prices._scannedAt or nil,
-		partial = marketScan.partial, generation = marketScan.generation,
-		matchedCount = marketScan.matchedCount or 0, page = marketScan.page,
-		seen = marketScan.seen or 0,
-	}
+	local view = marketScan._stateView
+	view.active = marketScan.active
+	view.economy = economy
+	view.armoryEquipmentOnly = (marketScan.armoryEquipmentOnly == true)
+	view.completedAt = prices and prices._scannedAt or nil
+	view.partial = marketScan.partial
+	view.generation = marketScan.generation
+	view.matchedCount = marketScan.matchedCount or 0
+	view.page = marketScan.page
+	view.seen = marketScan.seen or 0
+	return view
 end
 
 function MarketScan.GetBagStatus()
@@ -5312,8 +5505,18 @@ do
 		orderFlow.stageCompletePrompt = nil
 	end
 
+	local function clearSellSlotCache()
+		orderFlow._sellSlotCache = nil
+		orderFlow._sellSlotCacheRev = nil
+		orderFlow._sellSlotCacheAppRev = nil
+		orderFlow._sellSlotCacheCont = nil
+		orderFlow._sellSlotCacheAH = nil
+		orderFlow._sellSlotCacheCI = nil
+	end
+
 	local function bumpOwnershipRev()
 		orderFlow.ownershipRev = (orderFlow.ownershipRev or 0) + 1
+		clearSellSlotCache()
 	end
 
 	local function resolveTaskCastTimeMs(task)
@@ -5447,9 +5650,38 @@ do
 	end
 
 	function OrderFlow.SaveState()
+		orderFlow._saveDirty = false
+		orderFlow._saveScheduled = false
+		orderFlow._saveTimerFn = nil
+		orderFlow._saveSerial = (orderFlow._saveSerial or 0) + 1
 		if type(_G.MerchantMasterDB) ~= "table" then return false end
 		_G.MerchantMasterDB.orderFlowState = OrderFlow.SerializeState()
 		return true
+	end
+
+	local function scheduleOrderFlowSave()
+		if type(_G.MerchantMasterDB) ~= "table" then return false end
+		orderFlow._saveDirty = true
+		local afterFn = (_G.C_Timer and type(_G.C_Timer.After) == "function") and _G.C_Timer.After or nil
+		if afterFn then
+			if not orderFlow._saveScheduled or orderFlow._saveTimerFn ~= afterFn then
+				orderFlow._saveScheduled = true
+				orderFlow._saveTimerFn = afterFn
+				local serial = (orderFlow._saveSerial or 0) + 1
+				orderFlow._saveSerial = serial
+				afterFn(0.5, function()
+					if orderFlow._saveSerial == serial then
+						orderFlow._saveScheduled = false
+						orderFlow._saveTimerFn = nil
+					end
+					if orderFlow._saveDirty then
+						OrderFlow.SaveState()
+					end
+				end)
+			end
+			return true
+		end
+		return OrderFlow.SaveState()
 	end
 
 	function OrderFlow.HasAnyItems()
@@ -5505,8 +5737,8 @@ do
 		orderFlow.destCache = nil
 		updateStageCompletePrompt()
 		syncCartBuyerMirror()
-		if not skipPersist and OrderFlow.SaveState then
-			OrderFlow.SaveState()
+		if not skipPersist then
+			scheduleOrderFlowSave()
 		end
 		local fn1 = orderFlow.onUpdate
 		local fn2 = cartBuyer.onUpdate
@@ -5837,6 +6069,7 @@ do
 	end
 
 	local function applySellableBagCounts(sellItems)
+		clearSellSlotCache()
 		if type(sellItems) ~= "table" or #sellItems == 0 then return end
 		local wanted, queries, anyWanted = {}, {}, false
 		for _, it in ipairs(sellItems) do
@@ -6404,13 +6637,16 @@ do
 		return pick(false, nil)
 	end
 
-	local function areDependenciesSatisfied(task)
+	local function areDependenciesSatisfied(task, byKeyOverride)
 		if not (task and type(task.dependsOn) == "table" and #task.dependsOn > 0) then
 			return true
 		end
-		local byKey = {}
-		for _, t in ipairs(orderFlow.stages.craft.tasks or {}) do
-			if t and t.taskKey then byKey[t.taskKey] = t end
+		local byKey = byKeyOverride
+		if not byKey then
+			byKey = {}
+			for _, t in ipairs(orderFlow.stages.craft.tasks or {}) do
+				if t and t.taskKey then byKey[t.taskKey] = t end
+			end
 		end
 		for _, depKey in ipairs(task.dependsOn) do
 			local dep = byKey[depKey]
@@ -6432,6 +6668,17 @@ do
 		end
 		local start = fromIndex or crSt.activeIndex or 1
 		local destKey = orderFlow.selectedDestKey
+		local byKey = nil
+		local function getByKey()
+			if not byKey then
+				byKey = {}
+				for i = 1, n do
+					local tk = crSt.tasks[i]
+					if tk and tk.taskKey then byKey[tk.taskKey] = tk end
+				end
+			end
+			return byKey
+		end
 		local function pick(requireDest, requireProf, requireUnblocked)
 			for offset = 0, n - 1 do
 				local idx = ((start - 1 + offset) % n) + 1
@@ -6439,7 +6686,9 @@ do
 				if t and (t.remainingCrafts or 0) > 0 and t.status ~= "done" and t.status ~= "skipped" then
 					local destOk = (not requireDest) or (itemDestQty(t, destKey) ~= nil)
 					local profOk = (not requireProf) or (t.profKey == requireProf)
-					local depOk = (not requireUnblocked) or areDependenciesSatisfied(t)
+					local depOk = (not requireUnblocked)
+						or (not (type(t.dependsOn) == "table" and #t.dependsOn > 0))
+						or areDependenciesSatisfied(t, getByKey())
 					if destOk and profOk and depOk then
 						crSt.activeIndex = idx
 						return idx
@@ -6643,6 +6892,9 @@ do
 			pendingTake = nil,
 			collectAll = nil,
 		}
+		if orderFlow._setCollectActionListening then
+			orderFlow._setCollectActionListening(false)
+		end
 		orderFlow.stages.craft = {
 			tasks = {},
 			activeIndex = 1,
@@ -6683,6 +6935,10 @@ do
 		resetAllStages("Shopping List")
 		orderFlow.activeStage = "ah"
 		orderFlow.active = false
+		orderFlow._saveDirty = false
+		orderFlow._saveScheduled = false
+		orderFlow._saveTimerFn = nil
+		orderFlow._saveSerial = (orderFlow._saveSerial or 0) + 1
 		syncCartBuyerMirror()
 		if type(_G.MerchantMasterDB) == "table" then
 			_G.MerchantMasterDB.orderFlowState = nil
@@ -6997,7 +7253,7 @@ do
 			end
 			it.channel = (it.channel == "vendor") and "vendor" or "ah"
 			it.bidPrice = 0
-			it.inBags = it.itemID and getSellableBagCount(it.itemID, it.channel == "vendor", it.itemLink, false, it.isCommodity == true) or 0
+			it.inBags = 0
 			if it.postQty ~= nil then
 				it.postQty = math.max(0, math.floor((tonumber(it.postQty) or 0) + 0.5))
 			end
@@ -7012,6 +7268,7 @@ do
 				it.selectedListingIsOwn = nil
 			end
 		end)
+		applySellableBagCounts(sl.items)
 		sl.activeIndex = (#sl.items > 0) and math.max(1, math.min(#sl.items, math.floor(tonumber(sSl.activeIndex) or 1))) or 1
 
 		orderFlow.activeStage = (saved.activeStage and STAGE_INDEX_BY_KEY[saved.activeStage]) and saved.activeStage or "ah"
@@ -7398,6 +7655,9 @@ do
 		if orderFlow.stages.collect.collectAll then
 			orderFlow.stages.collect.collectAll.active = false
 			orderFlow.stages.collect.collectAll = nil
+		end
+		if orderFlow._setCollectActionListening then
+			orderFlow._setCollectActionListening(false)
 		end
 		local crSt = orderFlow.stages.craft
 		crSt.pendingCraft = nil
@@ -8353,7 +8613,7 @@ do
 						soldQty = 0,
 						remaining = addQty,
 						postQty = nil,
-						inBags = getSellableBagCount(task.itemID, false, linkMeta),
+						inBags = 0,
 						channel = "ah",
 						liveUnit = nil,
 						liveIsOwn = false,
@@ -8377,6 +8637,7 @@ do
 		end
 		orderFlow.stages.sell.items = sellItems
 		orderFlow.stages.sell.activeIndex = 1
+		applySellableBagCounts(sellItems)
 
 		if prevSnap then
 			local keptAHSpent, keptVenSpent = false, false
@@ -9804,6 +10065,8 @@ do
 							slotCount = #mailSlots,
 							singleItemID = singleID,
 							totalUnits = totalUnits,
+							sender = sender,
+							subject = subject,
 							reliable = (not isRetrievingMail and not sawRetrievingAtt) and true or false,
 						}
 					end
@@ -9844,6 +10107,27 @@ do
 		end
 		local function isEntryAuctionHouseMail(entry, matchedKnownAlt)
 			local mIdx = entry and entry.mailIdx
+			local meta = mIdx and orderFlow.liveMailMeta and orderFlow.liveMailMeta[mIdx] or nil
+			if meta then
+				if meta.isAHMailBase == nil then
+					local invType = nil
+					if _G.GetInboxInvoiceInfo and mIdx then
+						local okI, itype = pcall(_G.GetInboxInvoiceInfo, mIdx)
+						if okI and readable(itype) and type(itype) == "string" then invType = itype:lower() end
+					end
+					local sdr = (readable(meta.sender) and type(meta.sender) == "string") and meta.sender:lower() or nil
+					local subj = (readable(meta.subject) and type(meta.subject) == "string") and meta.subject:lower() or nil
+					local baseAH = (invType == "buyer" or invType == "seller" or invType == "seller_temp_invoice" or invType == "auction")
+						or (sdr ~= nil and (sdr:find("auction house", 1, true) ~= nil or sdr:find("blackwater auction", 1, true) ~= nil))
+					local subjAH = (subj ~= nil and (subj:find("^auction ") ~= nil or subj:find("^outbid on ") ~= nil))
+					meta.isAHMailBase = baseAH and true or false
+					meta.isAHMailSubj = subjAH and true or false
+					meta.isAHMail = (baseAH or subjAH) and true or false
+				end
+				if meta.isAHMailBase then return true end
+				if (not matchedKnownAlt) and meta.isAHMailSubj then return true end
+				return false
+			end
 			local invType, sdr, subj
 			if _G.GetInboxInvoiceInfo and mIdx then
 				local okI, itype = pcall(_G.GetInboxInvoiceInfo, mIdx)
@@ -9872,9 +10156,14 @@ do
 			if not owners or #owners == 0 then return false end
 			local mIdx = entry and entry.mailIdx
 			local hSender = entry and entry.sender
-			if (not readable(hSender) or type(hSender) ~= "string" or hSender == "") and _G.GetInboxHeaderInfo and mIdx then
-				local okH, _, _, sdr = pcall(_G.GetInboxHeaderInfo, mIdx)
-				if okH then hSender = sdr end
+			if not readable(hSender) or type(hSender) ~= "string" or hSender == "" then
+				local meta = mIdx and orderFlow.liveMailMeta and orderFlow.liveMailMeta[mIdx] or nil
+				if meta then
+					hSender = meta.sender
+				elseif _G.GetInboxHeaderInfo and mIdx then
+					local okH, _, _, sdr = pcall(_G.GetInboxHeaderInfo, mIdx)
+					if okH then hSender = sdr end
+				end
 			end
 			local senderNorm = normalizeMailSenderName(hSender)
 			if senderNorm == "" then return false end
@@ -9897,9 +10186,14 @@ do
 		local function getEntrySenderNorm(entry)
 			local mIdx = entry and entry.mailIdx
 			local hSender = entry and entry.sender
-			if (not readable(hSender) or type(hSender) ~= "string" or hSender == "") and _G.GetInboxHeaderInfo and mIdx then
-				local okH, _, _, sdr = pcall(_G.GetInboxHeaderInfo, mIdx)
-				if okH then hSender = sdr end
+			if not readable(hSender) or type(hSender) ~= "string" or hSender == "" then
+				local meta = mIdx and orderFlow.liveMailMeta and orderFlow.liveMailMeta[mIdx] or nil
+				if meta then
+					hSender = meta.sender
+				elseif _G.GetInboxHeaderInfo and mIdx then
+					local okH, _, _, sdr = pcall(_G.GetInboxHeaderInfo, mIdx)
+					if okH then hSender = sdr end
+				end
 			end
 			return normalizeMailSenderName(hSender)
 		end
@@ -10233,17 +10527,30 @@ do
 	end
 
 	local function isCollectActionBlocked(addonArg, funcName)
-		if readable(funcName) and type(funcName) == "string" then
+		-- Reject foreign readable addonArg first so unrelated addons never abort our Collect All
+		if readable(addonArg) and addonArg ~= nil and addonArg ~= "" then
+			if type(addonArg) ~= "string" or (addonArg ~= ADDON and addonArg ~= "MerchantMaster") then
+				return false
+			end
+		end
+		-- Fail closed if WoW passes unreadable secret args while a collect take is in flight
+		if (addonArg ~= nil and not readable(addonArg)) or (funcName ~= nil and not readable(funcName)) then
+			local cSt = orderFlow.stages and orderFlow.stages.collect
+			return (cSt and cSt.pendingTake ~= nil) and true or false
+		end
+		if type(funcName) == "string" then
 			if funcName == "UseContainerItem" or funcName == "SplitContainerItem"
 				or funcName == "PickupContainerItem" or funcName == "TakeInboxItem"
+				or funcName == "AutoLootMailItem"
 				or funcName:find("UseContainerItem", 1, true)
 				or funcName:find("SplitContainerItem", 1, true)
 				or funcName:find("PickupContainerItem", 1, true)
-				or funcName:find("TakeInboxItem", 1, true) then
+				or funcName:find("TakeInboxItem", 1, true)
+				or funcName:find("AutoLootMailItem", 1, true) then
 				return true
 			end
 		end
-		if readable(addonArg) and (addonArg == ADDON or addonArg == "MerchantMaster") then
+		if addonArg == ADDON or addonArg == "MerchantMaster" then
 			return true
 		end
 		return funcName == nil and addonArg == nil
@@ -10828,6 +11135,9 @@ do
 		if cSt then
 			cSt.collectAll = nil
 		end
+		if orderFlow._setCollectActionListening then
+			orderFlow._setCollectActionListening(false)
+		end
 		if not wasActive then
 			return false
 		end
@@ -11150,6 +11460,9 @@ do
 			collectedCount = 0,
 			stepScheduled = false,
 		}
+		if orderFlow._setCollectActionListening then
+			orderFlow._setCollectActionListening(true)
+		end
 		return stepCollectAllInternal(serial)
 	end
 
@@ -11220,6 +11533,9 @@ do
 			collectedCount = 0,
 			stepScheduled = false,
 		}
+		if orderFlow._setCollectActionListening then
+			orderFlow._setCollectActionListening(true)
+		end
 		return stepCollectAllInternal(serial)
 	end
 
@@ -11245,6 +11561,9 @@ do
 		if opts.skipLiveScan ~= true then
 			app.bagsDirty = true
 			app.bagCountsDirty = true
+			if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
+				ns.AHSellTab.MarkBagsDirty()
+			end
 			if type(app.scanBags) == "function" then
 				pcall(app.scanBags)
 			end
@@ -11604,7 +11923,9 @@ do
 				orderFlow.noticeKind = "warning"
 			end
 		end
-		notifyOrderFlow()
+		if opts.skipNotify ~= true then
+			notifyOrderFlow(opts.skipSave == true)
+		end
 		return true, sum
 	end
 
@@ -11692,9 +12013,6 @@ do
 		if orderFlow.env and orderFlow.env.atVendor and OrderFlow.ScanOpenVendor then
 			OrderFlow.ScanOpenVendor()
 		end
-		syncCartBuyerMirror()
-		updateStageCompletePrompt()
-		OrderFlow.SaveState()
 		local priceTxt = (vPrice > 0) and (" at " .. ns.FormatMoneyCompact(vPrice) .. " ea") or ""
 		orderFlow.notice = string.format("Moved %dx %s to Stage 3 (Vendor)%s.", moveQty, tostring(item.name or "item"), priceTxt)
 		orderFlow.noticeKind = "positive"
@@ -11888,9 +12206,11 @@ do
 			end
 		end
 		if vFound then vSt.activeIndex = vFound elseif #vSt.items == 0 then vSt.activeIndex = 1 end
-		syncCartBuyerMirror()
-		updateStageCompletePrompt()
-		OrderFlow.SaveState()
+		if opts.skipSave ~= true then
+			syncCartBuyerMirror()
+			updateStageCompletePrompt()
+			scheduleOrderFlowSave()
+		end
 		return { movedToAH = movedToAH, movedToVendor = movedToVendor }
 	end
 
@@ -11904,11 +12224,13 @@ do
 		end
 		syncLiveEnvironmentInternal()
 
-		local _, colSum = OrderFlow.RefreshCollectForCurrentChar({
+		local colOk, colSum = OrderFlow.RefreshCollectForCurrentChar({
 			silent = true,
 			skipLiveScan = opts.skipLiveScan,
 			ownershipProvider = opts.ownershipProvider,
 			force = opts.force,
+			skipNotify = true,
+			skipSave = true,
 		})
 		local colOverflow = (type(colSum) == "table" and tonumber(colSum.mailOverflow)) or 0
 		local colItemCount = (type(colSum) == "table" and tonumber(colSum.itemCount)) or 0
@@ -11935,14 +12257,20 @@ do
 			end
 		end
 
-		local reb = OrderFlow.RebalanceVendorVsAH({ liveAHByID = opts.liveAHByID, useScannedMarket = opts.useScannedMarket })
+		local reb = OrderFlow.RebalanceVendorVsAH({
+			liveAHByID = opts.liveAHByID,
+			useScannedMarket = opts.useScannedMarket,
+			skipSave = true,
+		})
 
-		local crSt = orderFlow.stages and orderFlow.stages.craft
-		for _, t in ipairs((crSt and crSt.tasks) or {}) do
-			t._readiness = OrderFlow.ComputeTaskReadiness(t)
+		if not colOk then
+			local crSt = orderFlow.stages and orderFlow.stages.craft
+			for _, t in ipairs((crSt and crSt.tasks) or {}) do
+				t._readiness = OrderFlow.ComputeTaskReadiness(t)
+			end
+			local slSt = orderFlow.stages and orderFlow.stages.sell
+			applySellableBagCounts(slSt and slSt.items)
 		end
-		local slSt = orderFlow.stages and orderFlow.stages.sell
-		applySellableBagCounts(slSt and slSt.items)
 
 		local startedAHScan, scanAlreadyActive, scanBusy = false, false, false
 		if opts.skipAHScan ~= true then
@@ -11983,7 +12311,7 @@ do
 									orderFlow.notice = "AH price scan cancelled."
 									orderFlow.noticeKind = "warning"
 								end
-								notifyOrderFlow()
+								notifyOrderFlow(true)
 							end,
 							onComplete = function()
 								OrderFlow.RefreshAllStages({ skipAHScan = true, skipLiveScan = true, useScannedMarket = true })
@@ -12030,9 +12358,6 @@ do
 			orderFlow.noticeKind = "positive"
 		end
 
-		syncCartBuyerMirror()
-		updateStageCompletePrompt()
-		OrderFlow.SaveState()
 		notifyOrderFlow()
 		return true, reb, startedAHScan
 	end
@@ -12045,8 +12370,20 @@ do
 					OrderFlow.OnActionBlocked(arg1, arg2)
 				end
 			end)
-			pcall(af.RegisterEvent, af, "ADDON_ACTION_BLOCKED")
 			OrderFlow._collectActionFrame = af
+		end
+	end
+	orderFlow._setCollectActionListening = function(active)
+		local af = OrderFlow._collectActionFrame
+		if not af then return end
+		if active then
+			if not af._mmActionBlockedReg and type(af.RegisterEvent) == "function" then
+				pcall(af.RegisterEvent, af, "ADDON_ACTION_BLOCKED")
+				af._mmActionBlockedReg = true
+			end
+		elseif af._mmActionBlockedReg and type(af.UnregisterEvent) == "function" then
+			pcall(af.UnregisterEvent, af, "ADDON_ACTION_BLOCKED")
+			af._mmActionBlockedReg = false
 		end
 	end
 
@@ -12965,10 +13302,25 @@ do
 				local cDone = OrderFlow.GetStageStats("collect").complete
 				local vDone = OrderFlow.GetStageStats("vendor").complete
 				local matchingIdx = nil
-				for i, t in ipairs(orderFlow.stages.craft.tasks or {}) do
-					if t.profKey == pk and (t.remainingCrafts or 0) > 0 and t.status ~= "done" and t.status ~= "skipped" and areDependenciesSatisfied(t) then
-						matchingIdx = i
-						break
+				local profTasks = orderFlow.stages.craft.tasks or {}
+				local profByKey = nil
+				for i, t in ipairs(profTasks) do
+					if t.profKey == pk and (t.remainingCrafts or 0) > 0 and t.status ~= "done" and t.status ~= "skipped" then
+						local depOk = true
+						if type(t.dependsOn) == "table" and #t.dependsOn > 0 then
+							if not profByKey then
+								profByKey = {}
+								for j = 1, #profTasks do
+									local tk = profTasks[j]
+									if tk and tk.taskKey then profByKey[tk.taskKey] = tk end
+								end
+							end
+							depOk = areDependenciesSatisfied(t, profByKey)
+						end
+						if depOk then
+							matchingIdx = i
+							break
+						end
 					end
 				end
 				if orderFlow.activeStage == "craft" or (ahDone and cDone and vDone) then
@@ -13438,14 +13790,21 @@ do
 		return true
 	end
 
-	local function sellPriceSortSpec(isCommodity)
-		local enum = _G.Enum and _G.Enum.AuctionHouseSortOrder
-		if isCommodity then
-			local priceOrder = (type(enum) == "table" and enum.Price ~= nil) and enum.Price or 0
-			return { { sortOrder = priceOrder, reverseSort = false } }
-		else
-			local buyoutOrder = (type(enum) == "table" and enum.Buyout ~= nil) and enum.Buyout or 4
-			return { { sortOrder = buyoutOrder, reverseSort = false } }
+	local sellPriceSortSpec
+	do
+		local SELL_SORT_COMM = { { sortOrder = 0, reverseSort = false } }
+		local SELL_SORT_ITEM = { { sortOrder = 4, reverseSort = false } }
+		function sellPriceSortSpec(isCommodity)
+			local enum = _G.Enum and _G.Enum.AuctionHouseSortOrder
+			if isCommodity then
+				local priceOrder = (type(enum) == "table" and enum.Price ~= nil) and enum.Price or 0
+				SELL_SORT_COMM[1].sortOrder = priceOrder
+				return SELL_SORT_COMM
+			else
+				local buyoutOrder = (type(enum) == "table" and enum.Buyout ~= nil) and enum.Buyout or 4
+				SELL_SORT_ITEM[1].sortOrder = buyoutOrder
+				return SELL_SORT_ITEM
+			end
 		end
 	end
 
@@ -13595,15 +13954,84 @@ do
 		local req = math.max(1, math.floor(safeNumber(requiredQty) or 1))
 		local ci = _G.C_Item
 		local ah = _G.C_AuctionHouse
+		local cc = _G.C_Container
+		local curRev = orderFlow.ownershipRev or 0
+		local curAppRev = (app and app.ownershipRev) or 0
+		local cache = orderFlow._sellSlotCache
+		if not cache
+			or orderFlow._sellSlotCacheRev ~= curRev
+			or orderFlow._sellSlotCacheAppRev ~= curAppRev
+			or orderFlow._sellSlotCacheCont ~= cc
+			or orderFlow._sellSlotCacheAH ~= ah
+			or orderFlow._sellSlotCacheCI ~= ci then
+			cache = {}
+			orderFlow._sellSlotCache = cache
+			orderFlow._sellSlotCacheRev = curRev
+			orderFlow._sellSlotCacheAppRev = curAppRev
+			orderFlow._sellSlotCacheCont = cc
+			orderFlow._sellSlotCacheAH = ah
+			orderFlow._sellSlotCacheCI = ci
+		end
+		local cacheKey = tostring(itemID) .. "\031" .. (type(expectedLink) == "string" and expectedLink or "")
+		local cached = cache[cacheKey]
+		local bagsDirty = (app and app.bagsDirty == true) and true or false
+		if cached == false then
+			if not bagsDirty then
+				return nil
+			end
+		elseif type(cached) == "table" then
+			local cacheValid = not bagsDirty
+			if not cacheValid and not cached.multiStack then
+				-- O(1) single-slot spot check when bagsDirty is set without an ownershipRev bump
+				local sid, cnt, locked, info = nil, 0, false, nil
+				if cc and type(cc.GetContainerItemInfo) == "function" then
+					local okI, rawInfo = pcall(cc.GetContainerItemInfo, cached.bag, cached.slot)
+					if okI and tableValue(rawInfo) then
+						info = rawInfo
+						sid = safeNumber(rawInfo.itemID)
+						if (not sid or sid <= 0) and readable(rawInfo.hyperlink) and type(rawInfo.hyperlink) == "string" then
+							sid = tonumber(rawInfo.hyperlink:match("item:(%d+)"))
+						end
+						cnt = safeNumber(rawInfo.stackCount) or 1
+						locked = (readable(rawInfo.isLocked) and rawInfo.isLocked == true)
+					end
+				else
+					sid, cnt, locked = getContainerSlotInfoSafe(cached.bag, cached.slot)
+				end
+				if sid == itemID and not locked and cnt == cached.stackCount and not isSellSlotBound(cached.location, info) then
+					local exists = true
+					if ci and type(ci.DoesItemExist) == "function" then
+						local okE, ex = pcall(ci.DoesItemExist, cached.location)
+						exists = (okE and readable(ex) and ex == true)
+					end
+					if exists then
+						local sellable = true
+						if ah and type(ah.IsSellItemValid) == "function" then
+							local okV, v = pcall(ah.IsSellItemValid, cached.location, false)
+							if okV and readable(v) and v == false then sellable = false end
+						end
+						if sellable then
+							cacheValid = true
+						end
+					end
+				end
+			end
+			if cacheValid then
+				cached.enoughForReq = ((cached.maxPostQty or 0) >= req)
+				return cached
+			end
+		end
+
 		local bestLoc, bestBag, bestSlot, bestCount, bestComm, bestLink, bestMaxStack, totalAvail = nil, nil, nil, 0, nil, nil, 1, 0
 		local bestMeta = nil
-		local hasCInfo = (C_Container and type(C_Container.GetContainerItemInfo) == "function")
+		local matchedSlots = 0
+		local hasCInfo = (cc and type(cc.GetContainerItemInfo) == "function")
 		for _, bag in ipairs(getBagContainerList()) do
 			local slots = getContainerNumSlotsSafe(bag)
 			for slot = 1, slots do
 				local sid, cnt, locked, info = nil, 0, false, nil
 				if hasCInfo then
-					local okI, rawInfo = pcall(C_Container.GetContainerItemInfo, bag, slot)
+					local okI, rawInfo = pcall(cc.GetContainerItemInfo, bag, slot)
 					if okI and tableValue(rawInfo) then
 						info = rawInfo
 						sid = safeNumber(rawInfo.itemID)
@@ -13651,6 +14079,7 @@ do
 							end
 							local linkMatch = sellLinksMatch(slotLink, expectedLink, isComm)
 							if linkMatch then
+								matchedSlots = matchedSlots + 1
 								totalAvail = totalAvail + cnt
 								if not bestLoc or cnt > bestCount then
 									bestLoc, bestBag, bestSlot, bestCount, bestComm, bestLink, bestMaxStack = loc, bag, slot, cnt, isComm, slotLink, maxStack
@@ -13662,7 +14091,10 @@ do
 				end
 			end
 		end
-		if not bestLoc then return nil end
+		if not bestLoc then
+			cache[cacheKey] = false
+			return nil
+		end
 		local apiAvail = nil
 		if ah and type(ah.GetAvailablePostCount) == "function" then
 			local okA, availCnt = pcall(ah.GetAvailablePostCount, bestLoc)
@@ -13678,8 +14110,11 @@ do
 		else
 			maxPostQty = apiAvail ~= nil and math.min(totalAvail, apiAvail) or totalAvail
 		end
-		if maxPostQty < 1 then return nil end
-		return {
+		if maxPostQty < 1 then
+			cache[cacheKey] = false
+			return nil
+		end
+		local result = {
 			location = bestLoc,
 			bag = bestBag,
 			slot = bestSlot,
@@ -13690,22 +14125,25 @@ do
 			itemLink = bestLink or (bestMeta and bestMeta.itemLink) or nil,
 			isCommodity = bestComm == true,
 			enoughForReq = (maxPostQty >= req),
+			multiStack = (matchedSlots > 1),
 			classID = bestMeta and bestMeta.classID or nil,
 			itemLevel = bestMeta and bestMeta.itemLevel or 0,
 			quality = bestMeta and bestMeta.quality or 1,
 			vendorSell = bestMeta and bestMeta.vendorSell or 0,
 			isCraftingReagent = bestMeta and bestMeta.isCraftingReagent == true or false,
 		}
+		cache[cacheKey] = result
+		return result
 	end
 
 	function OrderFlow.IsSellItemCommodity(item)
 		if not tableValue(item) or not item.itemID or item.itemID <= 0 then return false end
+		if item.isCommodity ~= nil then return item.isCommodity == true end
 		local bagInfo = findSellableBagSlot(item.itemID, 1, item.itemLink)
 		if bagInfo then
 			item.isCommodity = (bagInfo.isCommodity == true)
 			return item.isCommodity
 		end
-		if item.isCommodity ~= nil then return item.isCommodity == true end
 		return getItemMaxStackSafe(item.itemID, item.itemLink) > 1
 	end
 
@@ -14394,6 +14832,7 @@ do
 	}
 
 	function OrderFlow.ScanSellableBags()
+		clearSellSlotCache()
 		local sl = orderFlow.stages.sell
 		local inQueueByKey = {}
 		for _, it in ipairs((sl and sl.items) or {}) do
@@ -15498,6 +15937,7 @@ do
 	end
 
 	function OrderFlow.CancelPendingSellPost(reason)
+		clearSellSlotCache()
 		local sl = orderFlow.stages.sell
 		local hadPost = (sl.pendingPost ~= nil)
 		local hadWarn = (sl.warningConfirm ~= nil)
@@ -15642,6 +16082,7 @@ do
 			if ns.AHChannel and ns.AHChannel.Release then ns.AHChannel.Release("orderflow_sell") end
 			return false, "api_error"
 		end
+		clearSellSlotCache()
 
 		local now = nowSellMono(opts.nowSec)
 		local confirmReq = (readable(needsConfirm) and needsConfirm == true)
@@ -15717,6 +16158,7 @@ do
 			return false, "api_unavailable"
 		end
 
+		clearSellSlotCache()
 		local bagInfo = findSellableBagSlot(p.itemID, p.qty, p.itemLink)
 		if not bagInfo or not bagInfo.enoughForReq then
 			OrderFlow.CancelPendingSellPost("Item moved or missing in bags.")
@@ -15752,6 +16194,7 @@ do
 			OrderFlow.CancelPendingSellPost("Confirm post failed.")
 			return false, "api_error"
 		end
+		clearSellSlotCache()
 		setSellNotice("Confirming post...", "info")
 		notifyOrderFlow()
 		return true, "confirming"
@@ -15883,6 +16326,10 @@ do
 			return false, "sell_failed"
 		end
 
+		clearSellSlotCache()
+		if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
+			ns.AHSellTab.MarkBagsDirty()
+		end
 		local afterBags = getSellableBagCount(it.itemID, true, it.itemLink, false, it.isCommodity == true)
 		local immediateDelta = math.max(0, beforeBags - afterBags)
 		if immediateDelta > 0 then
@@ -16010,6 +16457,10 @@ do
 			sl.pendingVendorSell = pendingAsync
 		end
 		if itemsSold > 0 then
+			clearSellSlotCache()
+			if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
+				ns.AHSellTab.MarkBagsDirty()
+			end
 			selectNextPendingSellInternal(1, "vendor")
 			local suffix = (skippedOversizeItems > 0) and string.format(" (%d item(s) need stack split)", skippedOversizeItems) or ""
 			setSellNotice(string.format("Sold %d vendor item(s) (%d stack(s))%s.", itemsSold, totalSlots, suffix),
@@ -16116,6 +16567,7 @@ do
 		local sl = orderFlow.stages.sell
 		local p = sl and sl.pendingPost
 		if not p then return false end
+		clearSellSlotCache()
 		sl.pendingPost = nil
 		sl.warningConfirm = nil
 		if sl.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
@@ -17397,6 +17849,9 @@ do
 			if not matchedIdx then return false end
 			app.bagsDirty = true
 			app.bagCountsDirty = true
+			if ns.AHSellTab and type(ns.AHSellTab.MarkBagsDirty) == "function" then
+				ns.AHSellTab.MarkBagsDirty()
+			end
 			if app.invalidateRecipeStats then app.invalidateRecipeStats("ownership") end
 			completePurchasedItem(ah, matchedIdx, math.max(1, math.floor(target.qty or 1)), target.buyoutAmount)
 			return true
@@ -17667,6 +18122,7 @@ do
 			end
 			return false
 		elseif event == "AUCTION_MULTISELL_FAILURE" then
+			clearSellSlotCache()
 			local sl = orderFlow.stages.sell
 			local p = sl and sl.pendingPost
 			if p and (p.state == "posting" or p.state == "confirming") then
@@ -17747,6 +18203,7 @@ do
 							if it.remaining <= 0 then it.status = "done"; it.postQty = 0 end
 						end
 					end
+					clearSellSlotCache()
 					sl.pendingPost = nil
 					sl.postAllActive = false
 					if sl.pendingSearch == nil and ns.AHChannel and ns.AHChannel.Release then
@@ -17785,6 +18242,7 @@ do
 							if it.remaining <= 0 then it.status = "done"; it.postQty = 0 end
 						end
 					end
+					clearSellSlotCache()
 					sl.pendingPost = nil
 					sl.postAllActive = false
 					setSellNotice("AH throttled - please click again.", "warning")
@@ -17996,8 +18454,17 @@ function MarketScan.HandleEvent(event, arg1, arg2)
 	elseif event == "AUCTION_HOUSE_CLOSED" then
 		if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
 		if MarketScan.FlushUndercutRefresh then MarketScan.FlushUndercutRefresh() end
+		local canDeferClose = (C_Timer and type(C_Timer.After) == "function") and true or false
+		if canDeferClose then
+			marketScan._ahCloseRefreshCoalesce = true
+			marketScan._ahCloseRefreshPending = false
+		end
 		if MarketScan.CancelQuickRefresh then MarketScan.CancelQuickRefresh() end
 		invalidatePendingSearch()
+		if canDeferClose and not marketScan._ahCloseRefreshScheduled then
+			marketScan._ahCloseRefreshScheduled = true
+			C_Timer.After(0, marketScan.flushAHCloseRefresh)
+		end
 		return false
 	elseif cbHandled then
 		return true
@@ -18130,7 +18597,9 @@ do
 		local okF, pf = pcall(_G.CreateFrame, "Frame")
 		if okF and pf and type(pf.SetScript) == "function" and type(pf.RegisterEvent) == "function" then
 			local attempts = 0
+			local idlePruneActive = false
 			local function runIdlePrune()
+				if idlePruneActive then return end
 				local db = tableValue(MerchantMasterDB)
 				if not db then return end
 				local now = (time and safeNumber(time())) or 0
@@ -18141,15 +18610,25 @@ do
 				local inCombat = (type(_G.InCombatLockdown) == "function") and _G.InCombatLockdown() == true
 				local scanSt = (type(MarketScan.GetState) == "function") and MarketScan.GetState() or nil
 				local scanning = type(scanSt) == "table" and scanSt.active == true
-				if inCombat or scanning then
+				local bagScanning = (type(MarketScan.HasActiveBagScan) == "function") and MarketScan.HasActiveBagScan() == true
+				if inCombat or scanning or bagScanning then
 					attempts = attempts + 1
 					if attempts < 3 and _G.C_Timer and type(_G.C_Timer.After) == "function" then
 						_G.C_Timer.After(15.0, runIdlePrune)
 					end
 					return
 				end
-				MarketScan.PruneStaleData()
+				idlePruneActive = true
+				MarketScan.PruneStaleData({
+					chunked = true,
+					chunkSize = 50,
+					pauseIfBusy = true,
+					onComplete = function()
+						idlePruneActive = false
+					end,
+				})
 			end
+			MarketScan._RunIdlePrune = runIdlePrune
 			pf:SetScript("OnEvent", function(self, event)
 				if event == "PLAYER_LOGIN" then
 					if self.UnregisterEvent then pcall(self.UnregisterEvent, self, "PLAYER_LOGIN") end

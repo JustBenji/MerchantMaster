@@ -26,6 +26,30 @@ local unpackedCache = {}
 local unpackedCacheCount = 0
 local unpackedCacheClock = 0
 local lastSurnameMigrationKey = nil
+local charRowCountCache = nil
+local function stripZeroOriginPool(poolRoot)
+    if type(poolRoot) ~= "table" then return end
+    for econKey, byItem in pairs(poolRoot) do
+        if type(byItem) == "table" then
+            for itemID, list in pairs(byItem) do
+                if type(list) == "table" then
+                    local kept = {}
+                    for _, entry in ipairs(list) do
+                        if type(entry) == "table" and (tonumber(entry.srcItemID) or 0) > 0 and (tonumber(entry.qty) or 0) > 1e-9 then
+                            kept[#kept + 1] = entry
+                        end
+                    end
+                    byItem[itemID] = #kept > 0 and kept or nil
+                else
+                    byItem[itemID] = nil
+                end
+            end
+            if next(byItem) == nil then
+                poolRoot[econKey] = nil
+            end
+        end
+    end
+end
 local function clearUnpackedCache(day)
     if day ~= nil then
         if unpackedCache[day] ~= nil then
@@ -73,6 +97,7 @@ local function changed(row,kind,salesChanged)
             Store.ahSalesVersion=(Store.ahSalesVersion or 1)+1
         end
     end
+    if Store._replaying or Store._suppressNotify then return end
     if Store.onChange then
         pcall(Store.onChange,row,kind or "accounting")
     elseif kind ~= "snapshot" then
@@ -143,6 +168,7 @@ function Store.Init()
     local prevDB = DB
     clearUnpackedCache()
     lastSurnameMigrationKey = nil
+    charRowCountCache = nil
     suffixedNameIndex = {}
     Store.suffixedNameIndex = suffixedNameIndex
     DB = _G.MerchantMasterLedgerDB
@@ -162,7 +188,21 @@ function Store.Init()
     DB.schema = 1
     DB.subSchema=2
     for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
-    DB.itemMeta=DB.itemStats
+    if type(DB.itemMeta) == "table" and DB.itemMeta ~= DB.itemStats then
+        for econKey, items in pairs(DB.itemMeta) do
+            if type(items) == "table" then
+                local dstEcon = ensure(DB.itemStats, econKey)
+                for itemID, meta in pairs(items) do
+                    if dstEcon[itemID] == nil and type(meta) == "table" then
+                        dstEcon[itemID] = meta
+                    end
+                end
+            end
+        end
+    end
+    DB.itemMeta = nil
+    stripZeroOriginPool(DB.deOriginPool)
+    if type(DB.replayBase) == "table" then stripZeroOriginPool(DB.replayBase.deOriginPool) end
     for _, k in ipairs({ "firstLive", "errors", "disabled", "recon", "lastStanding", "chars", "zones", "tsmSyncedSales", "importedOrigins", "dismissedServices", "importedServiceGroups", "declinedCharMerges" }) do ensure(DB.stats, k) end
     -- Re-alias DB.loot[Store.ARCHIVE_DAY] to DB.archivedLoot after SavedVariables reload (merge any diverged keys without doubling).
     if type(DB.loot[Store.ARCHIVE_DAY]) == "table" and DB.loot[Store.ARCHIVE_DAY] ~= DB.archivedLoot then
@@ -310,6 +350,16 @@ function Store.Init()
     end
     return DB
 end
+function Store.PrepareForLogout()
+    if not DB or Store.readOnly then return end
+    DB.itemMeta = nil
+    if type(DB.roll) == "table" and DB.roll[Store.ARCHIVE_DAY] == DB.archivedRoll then
+        DB.roll[Store.ARCHIVE_DAY] = nil
+    end
+    if type(DB.loot) == "table" and DB.loot[Store.ARCHIVE_DAY] == DB.archivedLoot then
+        DB.loot[Store.ARCHIVE_DAY] = nil
+    end
+end
 local function writable() if not DB then Store.Init() end; return not Store.readOnly end
 local function replayOrder()
     DB.stats.nextReplayOrder=(DB.stats.nextReplayOrder or 0)+1; return DB.stats.nextReplayOrder
@@ -380,11 +430,12 @@ local function hydrateDeOrigin(row)
 end
 local function addOriginPool(econ, itemID, addQty, paid, deMeta)
     if not DB or itemID<=0 or addQty<=0 then return end
+    local srcID=(type(deMeta)=="table" and tonumber(deMeta.srcItemID)) or 0
+    if srcID<=0 then return end
     local poolRoot=ensure(DB,"deOriginPool")
     local econPool=ensure(poolRoot,econ)
     local list=ensure(econPool,itemID)
-    local srcID=(type(deMeta)=="table" and tonumber(deMeta.srcItemID)) or 0
-    local srcName=(type(deMeta)=="table" and type(deMeta.srcName)=="string" and deMeta.srcName~="") and deMeta.srcName or nil
+    local srcName=(type(deMeta.srcName)=="string" and deMeta.srcName~="") and deMeta.srcName or nil
     local cost=max(0,tonumber(paid) or 0)
     for _,entry in ipairs(list) do
         if (tonumber(entry.srcItemID) or 0)==srcID then
@@ -396,7 +447,7 @@ local function addOriginPool(econ, itemID, addQty, paid, deMeta)
     end
     list[#list+1]={srcItemID=srcID,srcName=srcName,qty=addQty,cost=cost}
 end
-local function consumeOriginPool(econ, itemID, takeQty, clearAll)
+local function consumeOriginPool(econ, itemID, takeQty, clearAll, preConsumeBQty)
     if not DB or not DB.deOriginPool or not DB.deOriginPool[econ] then return nil end
     local list=DB.deOriginPool[econ][itemID]
     if type(list)~="table" or #list==0 then return nil end
@@ -404,23 +455,28 @@ local function consumeOriginPool(econ, itemID, takeQty, clearAll)
         if clearAll then DB.deOriginPool[econ][itemID]=nil end
         return nil
     end
-    local totalPoolQty=0
-    for _,entry in ipairs(list) do totalPoolQty=totalPoolQty+max(0,tonumber(entry.qty) or 0) end
-    if totalPoolQty<=0 then
+    local dePoolQty=0
+    for _,entry in ipairs(list) do
+        if (tonumber(entry.srcItemID) or 0)>0 then
+            dePoolQty=dePoolQty+max(0,tonumber(entry.qty) or 0)
+        end
+    end
+    if dePoolQty<=0 then
         DB.deOriginPool[econ][itemID]=nil
         return nil
     end
-    local consumeAll=clearAll or (takeQty>=totalPoolQty-1e-9)
-    local frac=consumeAll and 1 or (takeQty/totalPoolQty)
+    local denom=max(tonumber(preConsumeBQty) or 0,dePoolQty)
+    local consumeAll=clearAll or (takeQty>=denom-1e-9)
+    local frac=consumeAll and 1 or (takeQty/denom)
     local consumedDE,kept={},{}
     for _,entry in ipairs(list) do
+        local sid=tonumber(entry.srcItemID) or 0
         local eq=max(0,tonumber(entry.qty) or 0)
         local ec=max(0,tonumber(entry.cost) or 0)
-        if eq>0 then
+        if sid>0 and eq>0 then
             local dq=consumeAll and eq or (eq*frac)
             local dc=consumeAll and ec or min(ec,floor(ec*frac+0.5))
-            local sid=tonumber(entry.srcItemID) or 0
-            if sid>0 and dq>1e-9 then
+            if dq>1e-9 then
                 consumedDE[#consumedDE+1]={
                     srcItemID=sid,
                     srcName=(type(entry.srcName)=="string" and entry.srcName~="") and entry.srcName or ("Item #"..tostring(sid)),
@@ -483,7 +539,7 @@ function Store.ConsumeBasis(econ, itemID, takeQty)
     local cost = floor(known * curAvg + 0.5)
     if event then event.paid=-cost; event.known=known end
     b.qty = curQty - known; if b.qty <= 0 then b.avg = 0; b.src = nil end
-    local deConsumed = consumeOriginPool(econ, itemID, known, b.qty <= 0)
+    local deConsumed = consumeOriginPool(econ, itemID, known, b.qty <= 0, curQty)
     if not Store._appending and not Store._replaying and known>0 then changed(nil,"basis") end
     return cost, max(0, takeQty - known), deConsumed
 end
@@ -2146,7 +2202,7 @@ local function replay(source,rows,events,base)
         work.dayStats[Store.ARCHIVE_DAY] = copy(source.dayStats[Store.ARCHIVE_DAY])
     end
     work.basis=copy(b.basis or {}); work.deOriginPool=copy(b.deOriginPool or {}); work.lots=copy(b.lots or {}); work.ret=copy(b.ret or {}); work.pouches=copy(b.pouches or {})
-    work.itemStats=copy(b.itemStats or {}); work.itemMeta=work.itemStats
+    work.itemStats=copy(b.itemStats or {}); work.itemMeta=nil
     work.stats.favorCostSum=b.favorCostSum or 0; work.stats.favorGainSum=b.favorGainSum or 0
     for c,r in pairs(work.stats.recon) do
         local previous=b.recon and b.recon[c]
@@ -2193,7 +2249,6 @@ local function replay(source,rows,events,base)
     DB=work; Store.db=work; Store._replaying=true
     Store._replayCustody=custodyPool; Store._replayServiceGroups=serviceGroups
     local historicalBasis=copy(b.historicalBasis or {}); work.historicalBasis=historicalBasis
-    local notify=Store.onChange; Store.onChange=nil
     local version,accountingVersion,ahSalesVersion,craftYieldVersion,craftYieldResetVersion,trackedAccountingVersion=Store.version,Store.accountingVersion,Store.ahSalesVersion,Store.craftYieldVersion,Store.craftYieldResetVersion,Store._trackedAccountingVersion
     local craftYieldLog=Store.craftYieldLog
     local ok,err=pcall(function()
@@ -2285,7 +2340,7 @@ local function replay(source,rows,events,base)
             end end end
         end
     end)
-    DB=original; Store.db=originalStore; Store._replaying=nil; Store._appending=nil; Store._replayCustody=nil; Store._replayServiceGroups=nil; Store.onChange=notify; Store.version=version; Store.accountingVersion=accountingVersion; Store.ahSalesVersion=ahSalesVersion; Store.craftYieldVersion=craftYieldVersion; Store.craftYieldResetVersion=craftYieldResetVersion; Store.craftYieldLog=craftYieldLog; Store._trackedAccountingVersion=trackedAccountingVersion
+    DB=original; Store.db=originalStore; Store._replaying=nil; Store._appending=nil; Store._replayCustody=nil; Store._replayServiceGroups=nil; Store.version=version; Store.accountingVersion=accountingVersion; Store.ahSalesVersion=ahSalesVersion; Store.craftYieldVersion=craftYieldVersion; Store.craftYieldResetVersion=craftYieldResetVersion; Store.craftYieldLog=craftYieldLog; Store._trackedAccountingVersion=trackedAccountingVersion
     if not ok then return nil,tostring(err) end
     return work
 end
@@ -2294,7 +2349,8 @@ local function publishReplay(work)
     for _,k in ipairs({"days","roll","dayStats","basis","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
     if type(DB.archivedRoll)=="table" and next(DB.archivedRoll)~=nil then DB.roll[Store.ARCHIVE_DAY]=DB.archivedRoll end
     clearUnpackedCache()
-    DB.itemMeta=DB.itemStats; DB.stats.recon=work.stats.recon; DB.stats.favorCostSum=work.stats.favorCostSum; DB.stats.favorGainSum=work.stats.favorGainSum
+    charRowCountCache=nil
+    DB.itemMeta=nil; DB.stats.recon=work.stats.recon; DB.stats.favorCostSum=work.stats.favorCostSum; DB.stats.favorGainSum=work.stats.favorGainSum
     DB.stats.nextReplayOrder=max(DB.stats.nextReplayOrder or 0,work.stats.nextReplayOrder or 0)
     for c in pairs(DB.stats.chars) do Store.UpdateTodayListedSnap(c) end
     Store.craftYieldResetVersion=(Store.craftYieldResetVersion or 1)+1
@@ -2376,16 +2432,57 @@ function Store.GetCraftYieldStats(spellID)
         lastAt = rec.lastAt,
     }
 end
+local function validateEditCorrection(correction)
+    for _,k in ipairs({"itemID","qty","unit","total"}) do
+        local n=correction[k]; if n~=nil and (not finite(n) or (k~="total" and n<0) or ((k=="qty" or k=="itemID") and n~=floor(n))) then return false,"invalid "..k end
+    end
+    if correction.extra~=nil then
+        if type(correction.extra)~="table" then return false,"invalid metadata" end
+        for k,v in pairs(correction.extra) do if k=="eid" or (type(v)~="string" and type(v)~="number" and type(v)~="boolean") or (type(v)=="number" and not finite(v)) then return false,"invalid metadata" end end
+    end
+    return true
+end
+local function applyEditToRow(row,correction)
+    row.extra=row.extra or {}
+    local effItemID=correction.itemID~=nil and correction.itemID or (tonumber(row.itemID) or 0)
+    local effQty=correction.qty~=nil and correction.qty or (tonumber(row.qty) or 0)
+    if positiveQtyTypes[row.type] and effQty<=0 then return false,"invalid qty" end
+    local hasServiceSpell=(correction.extra and correction.extra.serviceSpell~=nil) or (row.extra.serviceSpell~=nil)
+    if row.type=="CRAFT" and effQty<=0 and effItemID>0 and not hasServiceSpell then return false,"invalid qty" end
+    local itemChanged=(correction.itemID~=nil and correction.itemID~=row.itemID)
+    for _,k in ipairs({"itemID","qty","unit","total"}) do if correction[k]~=nil then row[k]=correction[k] end end
+    for k,v in pairs(correction.extra or {}) do row.extra[k]=v end
+    if itemChanged then
+        if row.extra.name=="" and (tonumber(row.itemID) or 0)>0 then row.extra.name=nil end
+        if sellTypes[row.type] then
+            row.cogs=nil; row.extra.est=nil; row.extra.estUnits=nil
+            row.extra.deOrigin=nil; row.extra.deOrigins=nil; row.extra.deOriginPack=nil
+            if not (correction.extra and correction.extra.manualCost~=nil) then row.extra.manualCost=nil end
+            row.extra.recomputeCost=true
+        end
+    end
+    if sellTypes[row.type] and (correction.total~=nil or correction.unit~=nil or correction.qty~=nil) then
+        if not (correction.extra and correction.extra.gross~=nil) then row.extra.gross=nil end
+        if not (correction.extra and correction.extra.fee~=nil) then
+            if row.extra.gross~=nil and row.type=="AH_SELL" then
+                row.extra.fee=max(0,(tonumber(row.extra.gross) or 0)-max(0,tonumber(row.total) or 0))
+            else
+                row.extra.fee=nil
+            end
+        end
+        if not (correction.extra and correction.extra.manualCost~=nil) and not row.extra.manualCost then
+            row.cogs=nil; row.extra.est=nil; row.extra.estUnits=nil
+            row.extra.deOrigin=nil; row.extra.deOrigins=nil; row.extra.deOriginPack=nil
+            row.extra.recomputeCost=true
+        end
+    end
+    return true
+end
 function Store.Correct(eventID,correction)
     if not writable() then return {ok=false,err="store is read-only"} end
     if type(correction)~="table" or (correction.action~="delete" and correction.action~="edit") then return {ok=false,err="invalid correction"} end
-    for _,k in ipairs({"itemID","qty","unit","total"}) do
-        local n=correction[k]; if n~=nil and (not finite(n) or (k~="total" and n<0) or ((k=="qty" or k=="itemID") and n~=floor(n))) then return {ok=false,err="invalid "..k} end
-    end
-    if correction.extra~=nil then
-        if type(correction.extra)~="table" then return {ok=false,err="invalid metadata"} end
-        for k,v in pairs(correction.extra) do if k=="eid" or (type(v)~="string" and type(v)~="number" and type(v)~="boolean") or (type(v)=="number" and not finite(v)) then return {ok=false,err="invalid metadata"} end end
-    end
+    local validC,errC=validateEditCorrection(correction)
+    if not validC then return {ok=false,err=errC} end
     local rows=allRows(); local target
     for i,r in ipairs(rows) do if r.extra.eid==eventID then target=i; break end end
     if not target then
@@ -2426,45 +2523,44 @@ function Store.Correct(eventID,correction)
             end
         end
     else
-        local row=rows[target]
-        row.extra=row.extra or {}
-        local effItemID=correction.itemID~=nil and correction.itemID or (tonumber(row.itemID) or 0)
-        local effQty=correction.qty~=nil and correction.qty or (tonumber(row.qty) or 0)
-        if positiveQtyTypes[row.type] and effQty<=0 then return {ok=false,err="invalid qty"} end
-        local hasServiceSpell=(correction.extra and correction.extra.serviceSpell~=nil) or (row.extra.serviceSpell~=nil)
-        if row.type=="CRAFT" and effQty<=0 and effItemID>0 and not hasServiceSpell then return {ok=false,err="invalid qty"} end
-        local itemChanged=(correction.itemID~=nil and correction.itemID~=row.itemID)
-        for _,k in ipairs({"itemID","qty","unit","total"}) do if correction[k]~=nil then row[k]=correction[k] end end
-        for k,v in pairs(correction.extra or {}) do row.extra[k]=v end
-        if itemChanged then
-            if row.extra.name=="" and (tonumber(row.itemID) or 0)>0 then row.extra.name=nil end
-            if sellTypes[row.type] then
-                row.cogs=nil; row.extra.est=nil; row.extra.estUnits=nil
-                row.extra.deOrigin=nil; row.extra.deOrigins=nil; row.extra.deOriginPack=nil
-                if not (correction.extra and correction.extra.manualCost~=nil) then row.extra.manualCost=nil end
-                row.extra.recomputeCost=true
-            end
-        end
-        if sellTypes[row.type] and (correction.total~=nil or correction.unit~=nil or correction.qty~=nil) then
-            if not (correction.extra and correction.extra.gross~=nil) then row.extra.gross=nil end
-            if not (correction.extra and correction.extra.fee~=nil) then
-                if row.extra.gross~=nil and row.type=="AH_SELL" then
-                    row.extra.fee=max(0,(tonumber(row.extra.gross) or 0)-max(0,tonumber(row.total) or 0))
-                else
-                    row.extra.fee=nil
-                end
-            end
-            if not (correction.extra and correction.extra.manualCost~=nil) and not row.extra.manualCost then
-                row.cogs=nil; row.extra.est=nil; row.extra.estUnits=nil
-                row.extra.deOrigin=nil; row.extra.deOrigins=nil; row.extra.deOriginPack=nil
-                row.extra.recomputeCost=true
-            end
-        end
+        local okE,errE=applyEditToRow(rows[target],correction)
+        if not okE then return {ok=false,err=errE} end
     end
     local work,err=replay(DB,rows,DB.basisEvents,DB.replayBase)
     if not work then return {ok=false,err=err} end
     -- Keep the SavedVariables root identity for existing consumers.
     publishReplay(work); return {ok=true,eid=eventID,action=correction.action}
+end
+function Store.CorrectBatch(edits)
+    if not writable() then return {ok=false,err="store is read-only",repaired=0} end
+    if type(edits)~="table" or #edits==0 then return {ok=true,repaired=0} end
+    local rows=allRows()
+    local byEid={}
+    for i,r in ipairs(rows) do
+        if r.extra and r.extra.eid then byEid[r.extra.eid]=i end
+    end
+    local repaired=0
+    for _,item in ipairs(edits) do
+        if type(item)=="table" and item.eid~=nil and type(item.correction)=="table" and item.correction.action=="edit" then
+            if validateEditCorrection(item.correction) then
+                local idx=byEid[item.eid]
+                if not idx then
+                    local day,rowIdx=tostring(item.eid):match("^(%d%d%d%d%-%d%d%-%d%d):(%d+)$")
+                    local d=day and DB.days[day]; local list=d and (d.r or Store.UnpackDayString(d.s))
+                    local r0=list and list[tonumber(rowIdx)]
+                    if r0 then idx=byEid[Store.EventID(r0,day,tonumber(rowIdx))] end
+                end
+                if idx and applyEditToRow(rows[idx],item.correction) then
+                    repaired=repaired+1
+                end
+            end
+        end
+    end
+    if repaired==0 then return {ok=true,repaired=0} end
+    local work,err=replay(DB,rows,DB.basisEvents,DB.replayBase)
+    if not work then return {ok=false,err=err,repaired=0} end
+    publishReplay(work)
+    return {ok=true,repaired=repaired}
 end
 
 do
@@ -2826,6 +2922,7 @@ end
 
 function Store.InvalidateDayCache(day)
     clearUnpackedCache(day)
+    charRowCountCache = nil
     if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
     changed(nil, "accounting", true)
 end
@@ -3728,6 +3825,7 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     if changedAny then
         clearUnpackedCache()
         lastSurnameMigrationKey = nil
+        charRowCountCache = nil
         if ns.Inventory then
             ns.Inventory._canonCache = nil
             ns.Inventory.version = (ns.Inventory.version or 1) + 1
@@ -3740,27 +3838,54 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
     return 0, {}
 end
 
-local function countCharLedgerRows(charKey)
-    local total = 0
-    for _, dayTbl in ipairs({ DB.days, DB.archivedDays }) do
-        if type(dayTbl) == "table" then
-            for _, d in pairs(dayTbl) do
-                if type(d) == "table" then
-                    if type(d.r) == "table" then
-                        for _, r in ipairs(d.r) do
-                            if type(r) == "table" and r.char == charKey then total = total + 1 end
-                        end
-                    elseif type(d.s) == "string" and packedDayContainsChar(d.s, charKey) then
-                        local rows = Store.UnpackDayString(d.s)
-                        for _, r in ipairs(rows) do
-                            if type(r) == "table" and r.char == charKey then total = total + 1 end
+local function getCharLedgerRowCounts()
+    local daysTbl = type(DB) == "table" and DB.days or nil
+    local archTbl = type(DB) == "table" and DB.archivedDays or nil
+    local daysN = countMapKeys(daysTbl)
+    local archN = countMapKeys(archTbl)
+    if charRowCountCache
+        and charRowCountCache.db == DB
+        and charRowCountCache.ver == Store.version
+        and charRowCountCache.daysRef == daysTbl
+        and charRowCountCache.archRef == archTbl
+        and charRowCountCache.daysN == daysN
+        and charRowCountCache.archN == archN then
+        return charRowCountCache.counts
+    end
+    local counts = {}
+    Store.IterDays(nil, nil, function(_, rows)
+        for _, r in ipairs(rows or {}) do
+            if type(r) == "table" and type(r.char) == "string" and r.char ~= "" then
+                counts[r.char] = (counts[r.char] or 0) + 1
+            end
+        end
+    end)
+    if type(archTbl) == "table" then
+        for _, d in pairs(archTbl) do
+            if type(d) == "table" then
+                local rows = type(d.r) == "table" and d.r
+                    or (type(d.s) == "string" and d.s ~= "" and Store.UnpackDayString(d.s))
+                    or nil
+                if rows then
+                    for _, r in ipairs(rows) do
+                        if type(r) == "table" and type(r.char) == "string" and r.char ~= "" then
+                            counts[r.char] = (counts[r.char] or 0) + 1
                         end
                     end
                 end
             end
         end
     end
-    return total
+    charRowCountCache = {
+        db = DB,
+        ver = Store.version,
+        daysRef = daysTbl,
+        archRef = archTbl,
+        daysN = daysN,
+        archN = archN,
+        counts = counts,
+    }
+    return counts
 end
 
 local function charHasStoredInventory(charKey, hostChars)
@@ -3829,6 +3954,7 @@ function Store.ListPendingCharMerges(hostChars, opts)
     end
 
     local out = {}
+    local rowCounts = nil
     for _, oldKey in ipairs(singleKeys) do
         local skip = (oldKey == "Normal-Horde-Forever-Player")
             or (activeKey ~= nil and oldKey == activeKey)
@@ -3887,6 +4013,7 @@ function Store.ListPendingCharMerges(hostChars, opts)
                     end
                 end
 
+                rowCounts = rowCounts or getCharLedgerRowCounts()
                 out[#out + 1] = {
                     oldKey = oldKey,
                     shortName = name,
@@ -3897,7 +4024,7 @@ function Store.ListPendingCharMerges(hostChars, opts)
                     candidates = candKeys,
                     candidateNames = candNames,
                     allCharOptions = allCharOptions,
-                    rowCount = countCharLedgerRows(oldKey),
+                    rowCount = rowCounts[oldKey] or 0,
                     hasInventory = charHasStoredInventory(oldKey, hostChars),
                     isAmbiguous = (#candKeys > 1),
                     isOrphan = (#candKeys == 0),
@@ -4140,6 +4267,7 @@ function Store.MergeCharKey(oldRef, newRef, hostChars, opts)
     applyCharKeyMigration({ [oldKey] = newKey }, { oldKey }, hostChars, { clearWealthBackfill = true, mergeLots = true })
     clearUnpackedCache()
     lastSurnameMigrationKey = nil
+    charRowCountCache = nil
     if ns.Inventory then
         ns.Inventory._canonCache = nil
         ns.Inventory.version = (ns.Inventory.version or 1) + 1

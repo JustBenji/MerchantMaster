@@ -597,20 +597,11 @@ function Theme.GetPriceDisplayMode()
 	return "compact"
 end
 
-local function hookWidgetOnShow(widget, fn)
-	if not widget or type(fn) ~= "function" then return false end
-	if type(widget.HookScript) == "function" then
-		local ok = pcall(widget.HookScript, widget, "OnShow", fn)
-		return ok == true
-	elseif type(widget.SetScript) == "function" then
-		local prev = (type(widget.GetScript) == "function") and widget:GetScript("OnShow") or nil
-		local ok = pcall(widget.SetScript, widget, "OnShow", function(...)
-			if prev then prev(...) end
-			fn(...)
-		end)
-		return ok == true
-	end
-	return false
+local function markOwnedFrame(f)
+	if type(f) ~= "table" then return end
+	if issecrettable and issecrettable(f) then return end
+	if f == _G.UIParent or f == _G.WorldFrame or f == _G.AuctionHouseFrame or f == _G.MerchantFrame or f == _G.MailFrame then return end
+	f._mmOwnedFrame = true
 end
 
 local function isWidgetVisible(widget)
@@ -630,27 +621,148 @@ local function setWidgetDirtySig(entry, sig)
 	end
 end
 
-function Theme.RegisterWidget(widget, applyFn)
-	if not widget or type(applyFn) ~= "function" then return end
-	local entry = registeredByWidget[widget]
-	if entry then
-		entry.apply = applyFn
-		return
+local repaintRegistryState = { inRepaint = false, needsCompact = false, deferredByHost = setmetatable({}, { __mode = "k" }) }
+do
+	local function hookWidgetOnShow(widget, fn)
+		if not widget or type(fn) ~= "function" then return false end
+		if type(widget.HookScript) == "function" then
+			local ok = pcall(widget.HookScript, widget, "OnShow", fn)
+			return ok == true
+		elseif type(widget.SetScript) == "function" then
+			local prev = (type(widget.GetScript) == "function") and widget:GetScript("OnShow") or nil
+			local ok = pcall(widget.SetScript, widget, "OnShow", function(...)
+				if prev then prev(...) end
+				fn(...)
+			end)
+			return ok == true
+		end
+		return false
 	end
-	local canDefer = (type(widget) == "table" or type(widget) == "userdata")
-		and type(widget.IsVisible) == "function"
-		and (type(widget.HookScript) == "function" or type(widget.SetScript) == "function")
-	entry = { widget = widget, apply = applyFn, canDefer = canDefer, dirtyThemeSig = nil }
-	if canDefer then
-		entry.canDefer = hookWidgetOnShow(widget, function()
-			if entry.dirtyThemeSig and entry.apply then
-				setWidgetDirtySig(entry, nil)
-				pcall(entry.apply, Theme.GetMode(), Theme.GetActivePalette())
+
+	local function canHostDefer(obj)
+		return (type(obj) == "table" or type(obj) == "userdata")
+			and type(obj.IsVisible) == "function"
+			and (type(obj.HookScript) == "function" or type(obj.SetScript) == "function")
+	end
+
+	local function resolveHostFrame(widget, hostFrame)
+		if canHostDefer(hostFrame) then return hostFrame end
+		if canHostDefer(widget) then return widget end
+		if type(widget) == "table" and canHostDefer(widget.frame) then return widget.frame end
+		return nil
+	end
+
+	local function ensureHostOnShowHook(host)
+		local byHost = repaintRegistryState.deferredByHost
+		local bucket = byHost[host]
+		if bucket then return bucket end
+		bucket = {}
+		local ok = hookWidgetOnShow(host, function()
+			local list = byHost[host]
+			if not list or #list == 0 then return end
+			local effMode = Theme.GetMode()
+			local pal = Theme.GetActivePalette()
+			local i = 1
+			while i <= #list do
+				local entry = list[i]
+				if entry and not entry.unregistered and entry.dirtyThemeSig and entry.apply then
+					setWidgetDirtySig(entry, nil)
+					pcall(entry.apply, effMode, pal)
+				end
+				i = i + 1
 			end
 		end)
+		if not ok then return nil end
+		byHost[host] = bucket
+		return bucket
 	end
-	registeredByWidget[widget] = entry
-	registeredWidgets[#registeredWidgets + 1] = entry
+
+	local function detachEntryFromHost(entry)
+		local host = entry.host
+		if not host then return end
+		local bucket = repaintRegistryState.deferredByHost[host]
+		if bucket then
+			for i = #bucket, 1, -1 do
+				if bucket[i] == entry then
+					table.remove(bucket, i)
+					break
+				end
+			end
+		end
+		entry.host = nil
+	end
+
+	function Theme.RegisterWidget(widget, applyFn, hostFrame)
+		if not widget or type(applyFn) ~= "function" then return end
+		local entry = registeredByWidget[widget]
+		if entry then
+			entry.apply = applyFn
+			if hostFrame ~= nil then
+				local nextHost = resolveHostFrame(widget, hostFrame)
+				if nextHost and nextHost ~= entry.host then
+					detachEntryFromHost(entry)
+					local bucket = ensureHostOnShowHook(nextHost)
+					if bucket then
+						entry.host = nextHost
+						entry.canDefer = true
+						bucket[#bucket + 1] = entry
+						markOwnedFrame(nextHost)
+					else
+						entry.canDefer = false
+					end
+				end
+			elseif not entry.canDefer then
+				local host = resolveHostFrame(widget, nil)
+				if host then
+					local bucket = ensureHostOnShowHook(host)
+					if bucket then
+						entry.host = host
+						entry.canDefer = true
+						bucket[#bucket + 1] = entry
+						markOwnedFrame(host)
+					end
+				end
+			end
+			return
+		end
+		local host = resolveHostFrame(widget, hostFrame)
+		local canDefer = false
+		local bucket = nil
+		if host then
+			bucket = ensureHostOnShowHook(host)
+			canDefer = (bucket ~= nil)
+			if canDefer then markOwnedFrame(host) end
+		end
+		entry = { widget = widget, host = canDefer and host or nil, apply = applyFn, canDefer = canDefer, dirtyThemeSig = nil }
+		if canDefer and bucket then
+			bucket[#bucket + 1] = entry
+		end
+		registeredByWidget[widget] = entry
+		registeredWidgets[#registeredWidgets + 1] = entry
+	end
+
+	function Theme.UnregisterWidget(widget)
+		if not widget then return false end
+		local entry = registeredByWidget[widget]
+		if not entry then return false end
+		registeredByWidget[widget] = nil
+		entry.unregistered = true
+		entry.apply = nil
+		setWidgetDirtySig(entry, nil)
+		detachEntryFromHost(entry)
+		entry.widget = nil
+		if repaintRegistryState.inRepaint then
+			repaintRegistryState.needsCompact = true
+		else
+			for i = #registeredWidgets, 1, -1 do
+				if registeredWidgets[i] == entry then
+					table.remove(registeredWidgets, i)
+					break
+				end
+			end
+		end
+		return true
+	end
 end
 
 function Theme.OnModeChanged(fn)
@@ -678,9 +790,14 @@ local function repaintAll(effMode, pal, silent)
 	local sig = currentSig()
 	lastPaintedSig = sig
 	pendingRepaint = false
-	for _, entry in ipairs(registeredWidgets) do
-		if entry.apply then
-			if entry.canDefer and not isWidgetVisible(entry.widget) then
+	local prevInRepaint = repaintRegistryState.inRepaint
+	repaintRegistryState.inRepaint = true
+	local i = 1
+	while i <= #registeredWidgets do
+		local entry = registeredWidgets[i]
+		if entry and not entry.unregistered and entry.apply then
+			local target = entry.host or entry.widget
+			if entry.canDefer and not isWidgetVisible(target) then
 				setWidgetDirtySig(entry, sig)
 			else
 				if entry.dirtyThemeSig then
@@ -689,6 +806,22 @@ local function repaintAll(effMode, pal, silent)
 				pcall(entry.apply, effMode, pal)
 			end
 		end
+		i = i + 1
+	end
+	repaintRegistryState.inRepaint = prevInRepaint
+	if not prevInRepaint and repaintRegistryState.needsCompact then
+		local write = 0
+		for read = 1, #registeredWidgets do
+			local e = registeredWidgets[read]
+			if e and not e.unregistered then
+				write = write + 1
+				registeredWidgets[write] = e
+			end
+		end
+		for j = write + 1, #registeredWidgets do
+			registeredWidgets[j] = nil
+		end
+		repaintRegistryState.needsCompact = false
 	end
 	if not silent then
 		for _, fn in ipairs(modeCallbacks) do
@@ -2016,13 +2149,90 @@ end
 -- back to the dark palette whenever those strings land on the always-dark GameTooltip.
 do
 	local LINE_SIDES = { "TextLeft", "TextRight" }
+	local recentLift = setmetatable({}, { __mode = "k" })
 	local function lineText(fs) return fs:GetText() end
-	local function liftTooltip(tip)
-		if (currentSkin ~= "standard" or currentMode ~= "light") or not tip or not tip.GetName or not tip.NumLines then return end
-		local name = tip:GetName()
-		if not name then return end
+	local function safeTipRead(v)
+		if issecretvalue and issecretvalue(v) then return false end
+		if type(v) == "table" and issecrettable and issecrettable(v) then return false end
+		return true
+	end
+	local function nowTick()
+		if type(_G.GetTime) == "function" then
+			local ok, t = pcall(_G.GetTime)
+			if ok and type(t) == "number" then return t end
+		end
+		return nil
+	end
+	local function getTipOwner(tip)
+		if not tip or type(tip.GetOwner) ~= "function" then return nil end
+		local ok, owner = pcall(tip.GetOwner, tip)
+		if not ok or owner == nil or not safeTipRead(owner) then return nil end
+		if type(owner) == "table" or type(owner) == "userdata" then
+			return owner
+		end
+		return nil
+	end
+	local function getTipNumLines(tip)
+		if not tip or type(tip.NumLines) ~= "function" then return 0 end
+		local ok, n = pcall(tip.NumLines, tip)
+		if ok and type(n) == "number" then return n end
+		return 0
+	end
+	local function isMerchantMasterOwner(owner)
+		local cur = owner
+		local panel = ns.app and ns.app.panel or nil
+		local minFrame = ns.MinimizedBar and type(ns.MinimizedBar.GetFrame) == "function" and ns.MinimizedBar.GetFrame() or nil
+		local hubFrame = ns.AHChrome and ns.AHChrome.hubFrame or nil
+		local uiParent = _G.UIParent
+		local worldFrame = _G.WorldFrame
+		for _ = 1, 24 do
+			if not cur or not safeTipRead(cur) or cur == uiParent or cur == worldFrame then
+				return false
+			end
+			if (panel and cur == panel) or (minFrame and cur == minFrame) or (hubFrame and cur == hubFrame) then
+				return true
+			end
+			if type(cur) == "table" and (cur._mmOwnedFrame == true
+				or cur._mmPlate ~= nil
+				or cur._mmPillSwitch ~= nil
+				or cur._mmStyled ~= nil
+				or cur._mmFramed ~= nil
+				or cur._mmModalChromeToken ~= nil
+				or cur._mmCard ~= nil
+				or cur._mmOpacityControl ~= nil) then
+				return true
+			end
+			if type(cur.GetName) == "function" then
+				local okN, nm = pcall(cur.GetName, cur)
+				if okN and safeTipRead(nm) and type(nm) == "string" then
+					if strfind(nm, "MerchantMaster", 1, true) or strfind(nm, "MerchantProfessor", 1, true) then
+						return true
+					end
+				end
+			end
+			if type(cur.GetParent) ~= "function" then return false end
+			local okP, parent = pcall(cur.GetParent, cur)
+			if not okP or not safeTipRead(parent) then return false end
+			cur = parent
+		end
+		return false
+	end
+	local function isMerchantMasterTooltip(tip)
+		if not tip then return false end
+		if type(tip) == "table" and tip._mmAppended == true then return true end
+		local owner = getTipOwner(tip)
+		if not owner then return false end
+		return isMerchantMasterOwner(owner)
+	end
+	local function liftTooltipCore(tip)
+		if (currentSkin ~= "standard" or currentMode ~= "light") or not tip or not tip.GetName or not tip.NumLines then
+			return false, 0
+		end
+		local okName, name = pcall(tip.GetName, tip)
+		if not okName or type(name) ~= "string" or name == "" then return false, 0 end
 		local map = lightToDarkTooltipMap()
-		for i = 1, tip:NumLines() or 0 do
+		local nLines = getTipNumLines(tip)
+		for i = 1, nLines do
 			for s = 1, #LINE_SIDES do
 				local fs = _G[name .. LINE_SIDES[s] .. i]
 				if fs and fs.GetText then
@@ -2035,15 +2245,76 @@ do
 				end
 			end
 		end
+		return true, nLines
+	end
+	local function stampRecentLift(tip, nLines)
+		local rec = recentLift[tip]
+		if not rec then
+			rec = {}
+			recentLift[tip] = rec
+		end
+		rec.active = true
+		rec.t = nowTick()
+		rec.lines = nLines ~= nil and nLines or getTipNumLines(tip)
+		rec.owner = getTipOwner(tip)
+	end
+	local function clearRecentLift(tip)
+		local rec = recentLift[tip]
+		if rec then
+			rec.active = false
+			rec.owner = nil
+		end
+	end
+	local function matchesRecentLift(tip)
+		local rec = recentLift[tip]
+		if not rec or not rec.active then return false end
+		if rec.t ~= nowTick() then return false end
+		if rec.lines ~= getTipNumLines(tip) then return false end
+		if rec.owner ~= getTipOwner(tip) then return false end
+		return true
+	end
+	local function liftTooltip(tip)
+		local ok, nLines = liftTooltipCore(tip)
+		if ok then
+			stampRecentLift(tip, nLines)
+		end
+	end
+	local function onTipOnShow(tip)
+		if currentSkin ~= "standard" or currentMode ~= "light" then return end
+		if not isMerchantMasterTooltip(tip) then return end
+		if matchesRecentLift(tip) then return end
+		local ok, nLines = liftTooltipCore(tip)
+		if ok then
+			stampRecentLift(tip, nLines)
+		end
+	end
+	local function onTipShow(tip)
+		if currentSkin ~= "standard" or currentMode ~= "light" then
+			clearRecentLift(tip)
+			return
+		end
+		if matchesRecentLift(tip) then
+			clearRecentLift(tip)
+			return
+		end
+		clearRecentLift(tip)
+		if not isMerchantMasterTooltip(tip) then return end
+		liftTooltipCore(tip)
+	end
+	local function onTipHide(tip)
+		clearRecentLift(tip)
+		if type(tip) == "table" then tip._mmAppended = nil end
 	end
 	Theme.LiftTooltip = liftTooltip
 	for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
-		if type(tip) == "table" then
+		if type(tip) == "table" and not tip._mmTooltipLiftHooked then
+			tip._mmTooltipLiftHooked = true
 			if tip.HookScript then
-				tip:HookScript("OnShow", liftTooltip)
+				tip:HookScript("OnShow", onTipOnShow)
+				tip:HookScript("OnHide", onTipHide)
 			end
 			if type(_G.hooksecurefunc) == "function" and type(tip.Show) == "function" then
-				_G.hooksecurefunc(tip, "Show", liftTooltip)
+				_G.hooksecurefunc(tip, "Show", onTipShow)
 			end
 		end
 	end
@@ -2564,8 +2835,9 @@ function Theme.NineApple(frame, kind, fillColor, strokeColor, inset)
 		if self.rim then self.rim:SetColor(Theme.COLORS.glassBorder) end
 	end
 
-	if fillColor == nil or type(fillColor) == "string" or (strokeColor == nil and meta.defaultStroke) or type(strokeColor) == "string" or surface.rim then
-		Theme.RegisterWidget(surface, function() surface:UpdateTheme() end)
+	markOwnedFrame(frame)
+	if not opts.noRegister and (fillColor == nil or type(fillColor) == "string" or (strokeColor == nil and meta.defaultStroke) or type(strokeColor) == "string" or surface.rim) then
+		Theme.RegisterWidget(surface, function() surface:UpdateTheme() end, frame)
 	end
 
 	return surface
@@ -2594,10 +2866,11 @@ function Theme.Card(owner, anchor, c, border, fill, layer, sub)
 		if self.border then self.border:SetShown(v) end
 		self.fill:SetShown(v)
 	end
+	markOwnedFrame(owner)
 	if autoFill then
 		Theme.RegisterWidget(card, function(_, pal)
 			if autoFill then card:SetFill(pal.cardBg[1], pal.cardBg[2], pal.cardBg[3], pal.cardBg[4] or 1) end
-		end)
+		end, owner)
 	end
 	return card
 end
@@ -2633,10 +2906,11 @@ function Theme.FramedPanel(f, fillCol, borderCol)
 		ring = Theme.RoundRect(f, f, "OVERLAY", 3, 16, 0, borderCol[1], borderCol[2], borderCol[3], borderCol[4] or 0.85, Theme.ASSETS.glass_r10_stroke)
 	end
 	f._mmCard = { fill = fill, border = ring }
+	markOwnedFrame(f)
 	if autoFill then
 		Theme.RegisterWidget(f._mmCard, function(_, pal)
 			if autoFill then fill:SetColor(pal.cardBg[1], pal.cardBg[2], pal.cardBg[3], pal.cardBg[4] or 1) end
-		end)
+		end, f)
 	end
 	return f._mmCard
 end
@@ -2656,7 +2930,7 @@ function Theme.WindowFrame(deco, frame)
 		ring:SetColor(pe[1], pe[2], pe[3], pe[4] or 0.14)
 		-- Warcraft skins draw their own metallic frame chrome; minimized HUD draws its own rounded plate.
 		syncShown()
-	end)
+	end, frame or deco)
 	if frame and frame.HookScript then
 		frame:HookScript("OnSizeChanged", syncShown)
 		frame:HookScript("OnShow", syncShown)
@@ -3981,7 +4255,7 @@ function Theme.StyleEditBox(box, opts)
 	local kind = (opts.pill == false) and "glass_r8" or "pill"
 	local focused = false
 	local withBorder = (opts.border == true)
-	local card = Theme.NineApple(box, kind, "inputBg", withBorder and "border" or false, { noSpecular = true })
+	local card = Theme.NineApple(box, kind, "inputBg", withBorder and "border" or false, { noSpecular = true, noRegister = true })
 	box._mmCard = card
 
 	local function syncBoxColors()
@@ -4122,16 +4396,16 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 	local frame = CreateFrame("Frame", nil, parent)
 	frame:SetHeight(height)
 	local withBorder = (opts.border == true)
-	local track = Theme.NineApple(frame, "pill", "pillTrack", withBorder and "border" or false, { noSpecular = true })
-	local skinTrack = Theme.NineApple(frame, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = cornerSz, noSpecular = true })
+	local track = Theme.NineApple(frame, "pill", "pillTrack", withBorder and "border" or false, { noSpecular = true, noRegister = true })
+	local skinTrack = Theme.NineApple(frame, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = cornerSz, noSpecular = true, noRegister = true })
 	skinTrack:SetShown(false)
 
 	local thumb = CreateFrame("Frame", nil, frame)
 	if frame.GetFrameLevel and thumb.SetFrameLevel then
 		thumb:SetFrameLevel(frame:GetFrameLevel() + 1)
 	end
-	local thumbBg = Theme.NineApple(thumb, "pill", "pillThumb", false, { noSpecular = true })
-	local skinThumb = Theme.NineApple(thumb, "glass_r8", "pillThumb", "frameBorder", { cornerSize = thumbCornerSz, noSpecular = true })
+	local thumbBg = Theme.NineApple(thumb, "pill", "pillThumb", false, { noSpecular = true, noRegister = true })
+	local skinThumb = Theme.NineApple(thumb, "glass_r8", "pillThumb", "frameBorder", { cornerSize = thumbCornerSz, noSpecular = true, noRegister = true })
 	skinThumb:SetShown(false)
 
 	local buttons = {}
@@ -4342,7 +4616,7 @@ function Theme.CreateSegmentedControl(parent, items, opts)
 	end
 	hookOrSetScript(frame, "OnHide", function() Theme.StopAnimation(thumbAnimKey, true) end)
 	syncVisuals(false)
-	Theme.RegisterWidget(ctrl, function() syncVisuals(false) end)
+	Theme.RegisterWidget(ctrl, function() syncVisuals(false) end, frame)
 	return ctrl
 end
 
@@ -4350,7 +4624,7 @@ function Theme.CreateAppearanceSwitch(parent, opts)
 	opts = opts or {}
 	local frame = CreateFrame("Frame", nil, parent)
 	frame:SetSize(84, 48)
-	local bg = Theme.NineApple(frame, "pill", "toolbarBg", "glassBorder", { cornerSize = 24 })
+	local bg = Theme.NineApple(frame, "pill", "toolbarBg", "glassBorder", { cornerSize = 24, noRegister = true })
 
 	local thumb = CreateFrame("Frame", nil, frame)
 	thumb:SetSize(32, 32)
@@ -4430,7 +4704,7 @@ function Theme.CreateAppearanceSwitch(parent, opts)
 	end)
 
 	sw.UpdateTheme()
-	Theme.RegisterWidget(sw, function() sw.UpdateTheme() end)
+	Theme.RegisterWidget(sw, function() sw.UpdateTheme() end, frame)
 	return sw
 end
 
@@ -4570,7 +4844,7 @@ function Theme.CreateWindowControlButton(parent, kind, opts)
 		or (k == "opacity" and "Window Opacity"
 		or k))))
 
-	local plate = Theme.NineApple(b, "glass_r8", "pillTrack", "borderStrong", { cornerSize = cornerSz, noSpecular = true })
+	local plate = Theme.NineApple(b, "glass_r8", "pillTrack", "borderStrong", { cornerSize = cornerSz, noSpecular = true, noRegister = true })
 	b.plate = plate
 
 	local glyphParts = {}
@@ -4858,7 +5132,7 @@ function Theme.CreateBadgePill(parent, text, variant, opts)
 	end
 
 	pill:SetVariant(variant or "neutral", text or "")
-	Theme.RegisterWidget(pill, apply)
+	Theme.RegisterWidget(pill, apply, frame)
 	return pill
 end
 
@@ -4926,7 +5200,7 @@ function Theme.CreateGlyphBadge(parent, iconName, size, iconSize, opts)
 	end
 
 	badge:SetIcon(iconName or "flask")
-	Theme.RegisterWidget(badge, paint)
+	Theme.RegisterWidget(badge, paint, frame)
 	return badge
 end
 
@@ -5030,7 +5304,7 @@ function Theme.CreateProgressBar(parent, h, opts)
 		frame:HookScript("OnShow", layoutFill)
 	end
 	bar:SetValue(opts.value or 0, opts.color)
-	Theme.RegisterWidget(bar, paint)
+	Theme.RegisterWidget(bar, paint, frame)
 	return bar
 end
 
@@ -5039,7 +5313,7 @@ function Theme.CreateKpiCard(parent, opts)
 	local frame = CreateFrame("Frame", nil, parent)
 	frame:SetHeight(opts.height or 104)
 	if opts.width then frame:SetWidth(opts.width) end
-	local surface = Theme.NineApple(frame, "glass_r10", "cardBg", false, { noSpecular = true })
+	local surface = Theme.NineApple(frame, "glass_r10", "cardBg", false, { noSpecular = true, noRegister = true })
 
 	local accentBar = frame:CreateTexture(nil, "ARTWORK")
 	accentBar:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -10)
@@ -5335,7 +5609,7 @@ function Theme.CreateKpiCard(parent, opts)
 		paint()
 	end
 
-	Theme.RegisterWidget(card, paint)
+	Theme.RegisterWidget(card, paint, frame)
 	return card
 end
 
@@ -5349,7 +5623,7 @@ function Theme.CreateToast(parent)
 	end
 	frame:Hide()
 
-	local bg = Theme.NineApple(frame, "pill", "toolbarBg", "glassBorder", { cornerSize = 18 })
+	local bg = Theme.NineApple(frame, "pill", "toolbarBg", "glassBorder", { cornerSize = 18, noRegister = true })
 	local icon = Theme.AppleIcon(frame, "checkcircle", 16, Theme.COLORS.accentGreen)
 	icon:SetPoint("LEFT", frame, "LEFT", 12, 0)
 
@@ -5438,7 +5712,7 @@ function Theme.CreateToast(parent)
 	end
 
 	paint()
-	Theme.RegisterWidget(toast, paint)
+	Theme.RegisterWidget(toast, paint, frame)
 	return toast
 end
 
@@ -5570,7 +5844,7 @@ function Theme.OpenDropDown(owner, options, currentKey, onPick, minWidth, ddOpts
 		ddMenu:EnableMouse(true)
 		if ddMenu.SetClampedToScreen then ddMenu:SetClampedToScreen(true) end
 		ddMenu:Hide()
-		ddMenu._appleBg = Theme.NineApple(ddMenu, "glass_r12", "toolbarBg", "borderStrong")
+		ddMenu._appleBg = Theme.NineApple(ddMenu, "glass_r12", "toolbarBg", "borderStrong", { noRegister = true })
 		ddMenu.rows = {}
 
 		ddCatcher:SetScript("OnClick", function() ddMenu:Hide() end)
@@ -5873,245 +6147,245 @@ end
 
 -- Fills `pool` with exactly the tiles needed to cover `span` px with tiles of `tileLen` px; the final
 -- tile is cropped with SetTexCoord (never stretched) so the art stays razor sharp from 1320 to 3840 px.
-local function layoutTilePool(owner, pool, span, tileLen, thick, texPath, horizontal, flip, place)
-	local count = 0
-	if span > 0 and tileLen > 0 then count = math.min(MAX_RAIL_TILES, math.ceil(span / tileLen - 0.001)) end
-	for i = 1, count do
-		local tex = pool[i]
-		if not tex then
-			tex = owner:CreateTexture(nil, "OVERLAY", nil, 1)
-			pool[i] = tex
-		end
-		tex:SetTexture(texPath)
-		local off = (i - 1) * tileLen
-		local len = math.min(tileLen, span - off)
-		local frac = len / tileLen
+do
+	local CHROME_EDGES = { "top", "bottom", "left", "right" }
+	local CHROME_CORNER_KEYS = { "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }
+	local CHROME_BANNERS = { "bannerL", "bannerR" }
+
+	local function placeCorner(ct, panel, cornerArt, cw, ch, key, x, y, l, r, t, b)
+		local tex = ct[key]
+		tex:SetTexture(cornerArt)
 		tex:ClearAllPoints()
-		place(tex, off, len)
-		if horizontal then
-			tex:SetSize(len, thick)
-			if flip then tex:SetTexCoord(0, frac, 1, 0) else tex:SetTexCoord(0, frac, 0, 1) end
-		else
-			tex:SetSize(thick, len)
-			if flip then tex:SetTexCoord(1, 0, 0, frac) else tex:SetTexCoord(0, 1, 0, frac) end
-		end
-		tex:Show()
-	end
-	for i = count + 1, #pool do pool[i]:Hide() end
-	return count
-end
-
-function Theme.CreateWarcraftFrameChrome(panel)
-	local f = CreateFrame("Frame", nil, panel)
-	f:SetAllPoints(panel)
-	if panel.GetFrameLevel and f.SetFrameLevel then f:SetFrameLevel(panel:GetFrameLevel() + 22) end
-	if f.EnableMouse then f:EnableMouse(false) end
-
-	local chrome = {
-		frame = f,
-		pools = { top = {}, bottom = {}, left = {}, right = {} },
-		shell = {}, shellInner = {}, corners = {},
-	}
-
-	-- Dark base so the painted shell never lets the game world through.
-	chrome.base = panel:CreateTexture(nil, "BACKGROUND", nil, -8)
-	chrome.base:SetAllPoints(panel)
-
-	-- Outer metallic shell (2px) + inner dark bevel (1px) on the four panel edges.
-	local function edge(list, layer, sub, e)
-		local t = f:CreateTexture(nil, layer, nil, sub)
-		list[e] = t
-		return t
-	end
-	for _, e in ipairs({ "top", "bottom", "left", "right" }) do
-		edge(chrome.shell, "OVERLAY", 0, e)
-		edge(chrome.shellInner, "OVERLAY", 0, e)
+		tex:SetPoint(key, panel, key, x, y)
+		tex:SetSize(cw, ch)
+		tex:SetTexCoord(l, r, t, b)
+		tex:SetShown(true)
 	end
 
-	local cornerKeys = { "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }
-	for _, k in ipairs(cornerKeys) do
-		local t = f:CreateTexture(nil, "OVERLAY", nil, 3)
-		chrome.corners[k] = t
-	end
-	chrome.crest = f:CreateTexture(nil, "OVERLAY", nil, 5)
-	chrome.bannerL = f:CreateTexture(nil, "OVERLAY", nil, 0)
-	chrome.bannerR = f:CreateTexture(nil, "OVERLAY", nil, 0)
-
-	local function allHide()
-		f:Hide()
-		chrome.base:Hide()
-	end
-
-	function chrome:Layout()
-		local skin = currentSkin
-		local art = SKIN_ART[skin]
-		if not art or panel._mmCompactBackdrop then allHide(); return end
-		local minimized = panel._mmMinimized == true
-		if minimized then
-			-- Minimized HUD draws its own rounded skin plate (UI_MinimizedBar); hide all square outer chrome.
-			allHide()
-			for _, e in ipairs({ "top", "bottom", "left", "right" }) do
-				chrome.shell[e]:Hide()
-				chrome.shellInner[e]:Hide()
-				for _, t in ipairs(chrome.pools[e]) do t:Hide() end
+	local function layoutTilePool(owner, panel, pool, span, tileLen, thick, texPath, horizontal, flip, anchorPoint, baseX, baseY, stepX, stepY)
+		local count = 0
+		if span > 0 and tileLen > 0 then count = math.min(MAX_RAIL_TILES, math.ceil(span / tileLen - 0.001)) end
+		for i = 1, count do
+			local tex = pool[i]
+			if not tex then
+				tex = owner:CreateTexture(nil, "OVERLAY", nil, 1)
+				pool[i] = tex
 			end
-			for _, k in ipairs(cornerKeys) do
-				chrome.corners[k]:Hide()
-			end
-			chrome.crest:Hide()
-			chrome.bannerL:Hide()
-			chrome.bannerR:Hide()
-			return
-		end
-		f:Show()
-		chrome.base:Show()
-		local W = (panel.GetWidth and panel:GetWidth()) or 0
-		local H = (panel.GetHeight and panel:GetHeight()) or 0
-		if W <= 0 or H <= 0 then return end
-		local compact = panel._mmCompactChrome == true
-
-		-- Shell edges
-		local s, si = chrome.shell, chrome.shellInner
-		s.top:ClearAllPoints();    s.top:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0);       s.top:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0);       s.top:SetHeight(2)
-		s.bottom:ClearAllPoints(); s.bottom:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0); s.bottom:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0); s.bottom:SetHeight(2)
-		s.left:ClearAllPoints();   s.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0);      s.left:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0);   s.left:SetWidth(2)
-		s.right:ClearAllPoints();  s.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0);   s.right:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0); s.right:SetWidth(2)
-		si.top:ClearAllPoints();    si.top:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -2);       si.top:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -2, -2);       si.top:SetHeight(1)
-		si.bottom:ClearAllPoints(); si.bottom:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 2, 2); si.bottom:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -2, 2); si.bottom:SetHeight(1)
-		si.left:ClearAllPoints();   si.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -2);      si.left:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 2, 2);   si.left:SetWidth(1)
-		si.right:ClearAllPoints();  si.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -2, -2);  si.right:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -2, 2); si.right:SetWidth(1)
-		for _, e in ipairs({ "top", "bottom", "left", "right" }) do
-			s[e]:SetShown(true); si[e]:SetShown(true)
-		end
-
-		-- Corners (OVERLAY sublevel 3, drawn OVER rail joints so corners overlap rails with zero gap)
-		local cw = type(art.corner) == "table" and art.corner[1] or art.corner
-		local ch = type(art.corner) == "table" and art.corner[2] or art.corner
-		local cox = type(art.cornerOut) == "table" and art.cornerOut[1] or art.cornerOut
-		local coy = type(art.cornerOut) == "table" and art.cornerOut[2] or art.cornerOut
-		if compact then
-			local cScale = math.min(1, 64 / math.max(1, cw))
-			cw = math.max(36, math.floor(cw * cScale + 0.5))
-			ch = math.max(36, math.floor(ch * cScale + 0.5))
-			cox = math.min(cox, 2)
-			coy = math.min(coy, 2)
-		end
-		local cornerArt = skinTex(skin, "corner")
-		local ct = chrome.corners
-		local function corner(key, x, y, coords)
-			local t = ct[key]
-			t:SetTexture(cornerArt)
-			t:ClearAllPoints()
-			t:SetPoint(key, panel, key, x, y)
-			t:SetSize(cw, ch)
-			t:SetTexCoord(unpack(coords))
-			t:SetShown(true)
-		end
-		corner("TOPLEFT", -cox, coy, { 0, 1, 0, 1 })
-		corner("TOPRIGHT", cox, coy, { 1, 0, 0, 1 })
-		corner("BOTTOMLEFT", -cox, -coy, { 0, 1, 1, 0 })
-		corner("BOTTOMRIGHT", cox, -coy, { 1, 0, 1, 0 })
-
-		-- Rails (OVERLAY sublevel 1, BEHIND corners): tile segments using native asset aspect.
-		local rh, rv = art.railH, art.railV
-		local rhThick = compact and math.min(rh[3], 15) or rh[3]
-		local rvThick = compact and math.min(rv[3], 15) or rv[3]
-		local tileHW = rhThick * (rh[4] or (rh[1] / rh[2]))   -- on-screen width of one horizontal tile
-		local tileVH = rvThick * (rv[4] or (rv[2] / rv[1]))   -- on-screen height of one vertical tile
-		local railTex = skinTex(skin, "rail_h")
-		local railVTex = skinTex(skin, "rail_v")
-		local x0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (cw - cox))
-		local spanX = math.max(0, W - 2 * x0)
-		local function runPool(pool, span, tileLen, horizontal, flip, place, texPath, thick)
-			layoutTilePool(f, pool, span, tileLen, thick, texPath, horizontal, flip, place)
-		end
-
-		local outH = compact and math.min(art.outH or 0, 2) or (art.outH or 0)
-		local outV = compact and math.min(art.outV or 0, 2) or (art.outV or 0)
-		runPool(chrome.pools.top, spanX, tileHW, true, false, function(t, off)
-			t:SetPoint("TOPLEFT", panel, "TOPLEFT", x0 + off, outH)
-		end, railTex, rhThick)
-		runPool(chrome.pools.bottom, spanX, tileHW, true, true, function(t, off)
-			t:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", x0 + off, -outH)
-		end, railTex, rhThick)
-		local y0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (ch - coy))
-		local spanY = math.max(0, H - 2 * y0)
-		runPool(chrome.pools.left, spanY, tileVH, false, false, function(t, off)
-			t:SetPoint("TOPLEFT", panel, "TOPLEFT", -outV, -(y0 + off))
-		end, railVTex, rvThick)
-		runPool(chrome.pools.right, spanY, tileVH, false, true, function(t, off)
-			t:SetPoint("TOPRIGHT", panel, "TOPRIGHT", outV, -(y0 + off))
-		end, railVTex, rvThick)
-
-		-- Crest (centered, protruding above the top rail) + skin extras
-		local hideCrest = (panel._mmHideCrest == true) or minimized
-		if hideCrest then
-			chrome.crest:Hide()
-		else
-			local cr = art.crest
-			local crW, crH, crTop = cr[1], cr[2], cr[3]
-			if compact then
-				local crScale = math.min(1, 168 / math.max(1, crW))
-				crW = math.floor(crW * crScale + 0.5)
-				crH = math.floor(crH * crScale + 0.5)
-				crTop = math.floor(crTop * crScale + 0.5)
-			end
-			chrome.crest:SetTexture(skinTex(skin, "crest"))
-			chrome.crest:ClearAllPoints()
-			chrome.crest:SetPoint("TOP", panel, "TOP", 0, crTop)
-			chrome.crest:SetSize(crW, crH)
-			chrome.crest:SetTexCoord(0, 1, 0, cr[4] or 1)
-			chrome.crest:Show()
-		end
-
-		local bn = art.banner
-		for _, side in ipairs({ "bannerL", "bannerR" }) do
-			local t = chrome[side]
-			if bn and not compact and not hideCrest and W > 760 then
-				t:SetTexture(skinTex(skin, "banner"))
-				t:ClearAllPoints()
-				t:SetPoint("TOP", panel, "TOP", (side == "bannerL") and -bn[5] or bn[5], bn[6] + 6)
-				t:SetSize(bn[3], bn[4])
-				t:Show()
+			tex:SetTexture(texPath)
+			local off = (i - 1) * tileLen
+			local len = math.min(tileLen, span - off)
+			local frac = len / tileLen
+			tex:ClearAllPoints()
+			tex:SetPoint(anchorPoint, panel, anchorPoint, baseX + off * stepX, baseY + off * stepY)
+			if horizontal then
+				tex:SetSize(len, thick)
+				if flip then tex:SetTexCoord(0, frac, 1, 0) else tex:SetTexCoord(0, frac, 0, 1) end
 			else
-				t:Hide()
+				tex:SetSize(thick, len)
+				if flip then tex:SetTexCoord(1, 0, 0, frac) else tex:SetTexCoord(0, 1, 0, frac) end
+			end
+			tex:Show()
+		end
+		for i = count + 1, #pool do pool[i]:Hide() end
+		return count
+	end
+
+	function Theme.CreateWarcraftFrameChrome(panel)
+		local f = CreateFrame("Frame", nil, panel)
+		f:SetAllPoints(panel)
+		if panel.GetFrameLevel and f.SetFrameLevel then f:SetFrameLevel(panel:GetFrameLevel() + 22) end
+		if f.EnableMouse then f:EnableMouse(false) end
+
+		local chrome = {
+			frame = f,
+			pools = { top = {}, bottom = {}, left = {}, right = {} },
+			shell = {}, shellInner = {}, corners = {},
+		}
+
+		-- Dark base so the painted shell never lets the game world through.
+		chrome.base = panel:CreateTexture(nil, "BACKGROUND", nil, -8)
+		chrome.base:SetAllPoints(panel)
+
+		-- Outer metallic shell (2px) + inner dark bevel (1px) on the four panel edges.
+		local function edge(list, layer, sub, e)
+			local t = f:CreateTexture(nil, layer, nil, sub)
+			list[e] = t
+			return t
+		end
+		for i = 1, #CHROME_EDGES do
+			local e = CHROME_EDGES[i]
+			edge(chrome.shell, "OVERLAY", 0, e)
+			edge(chrome.shellInner, "OVERLAY", 0, e)
+		end
+
+		for i = 1, #CHROME_CORNER_KEYS do
+			local k = CHROME_CORNER_KEYS[i]
+			chrome.corners[k] = f:CreateTexture(nil, "OVERLAY", nil, 3)
+		end
+		chrome.crest = f:CreateTexture(nil, "OVERLAY", nil, 5)
+		chrome.bannerL = f:CreateTexture(nil, "OVERLAY", nil, 0)
+		chrome.bannerR = f:CreateTexture(nil, "OVERLAY", nil, 0)
+
+		local function allHide()
+			f:Hide()
+			chrome.base:Hide()
+		end
+
+		function chrome:Layout()
+			local skin = currentSkin
+			local art = SKIN_ART[skin]
+			if not art or panel._mmCompactBackdrop then allHide(); return end
+			local minimized = panel._mmMinimized == true
+			if minimized then
+				-- Minimized HUD draws its own rounded skin plate (UI_MinimizedBar); hide all square outer chrome.
+				allHide()
+				for i = 1, #CHROME_EDGES do
+					local e = CHROME_EDGES[i]
+					chrome.shell[e]:Hide()
+					chrome.shellInner[e]:Hide()
+					local pool = chrome.pools[e]
+					for j = 1, #pool do pool[j]:Hide() end
+				end
+				for i = 1, #CHROME_CORNER_KEYS do
+					chrome.corners[CHROME_CORNER_KEYS[i]]:Hide()
+				end
+				chrome.crest:Hide()
+				chrome.bannerL:Hide()
+				chrome.bannerR:Hide()
+				return
+			end
+			f:Show()
+			chrome.base:Show()
+			local W = (panel.GetWidth and panel:GetWidth()) or 0
+			local H = (panel.GetHeight and panel:GetHeight()) or 0
+			if W <= 0 or H <= 0 then return end
+			local compact = panel._mmCompactChrome == true
+
+			-- Shell edges
+			local s, si = chrome.shell, chrome.shellInner
+			s.top:ClearAllPoints();    s.top:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0);       s.top:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0);       s.top:SetHeight(2)
+			s.bottom:ClearAllPoints(); s.bottom:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0); s.bottom:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0); s.bottom:SetHeight(2)
+			s.left:ClearAllPoints();   s.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0);      s.left:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0);   s.left:SetWidth(2)
+			s.right:ClearAllPoints();  s.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0);   s.right:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0); s.right:SetWidth(2)
+			si.top:ClearAllPoints();    si.top:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -2);       si.top:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -2, -2);       si.top:SetHeight(1)
+			si.bottom:ClearAllPoints(); si.bottom:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 2, 2); si.bottom:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -2, 2); si.bottom:SetHeight(1)
+			si.left:ClearAllPoints();   si.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -2);      si.left:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 2, 2);   si.left:SetWidth(1)
+			si.right:ClearAllPoints();  si.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -2, -2);  si.right:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -2, 2); si.right:SetWidth(1)
+			for i = 1, #CHROME_EDGES do
+				local e = CHROME_EDGES[i]
+				s[e]:SetShown(true); si[e]:SetShown(true)
+			end
+
+			-- Corners (OVERLAY sublevel 3, drawn OVER rail joints so corners overlap rails with zero gap)
+			local cw = type(art.corner) == "table" and art.corner[1] or art.corner
+			local ch = type(art.corner) == "table" and art.corner[2] or art.corner
+			local cox = type(art.cornerOut) == "table" and art.cornerOut[1] or art.cornerOut
+			local coy = type(art.cornerOut) == "table" and art.cornerOut[2] or art.cornerOut
+			if compact then
+				local cScale = math.min(1, 64 / math.max(1, cw))
+				cw = math.max(36, math.floor(cw * cScale + 0.5))
+				ch = math.max(36, math.floor(ch * cScale + 0.5))
+				cox = math.min(cox, 2)
+				coy = math.min(coy, 2)
+			end
+			local cornerArt = skinTex(skin, "corner")
+			local ct = chrome.corners
+			placeCorner(ct, panel, cornerArt, cw, ch, "TOPLEFT", -cox, coy, 0, 1, 0, 1)
+			placeCorner(ct, panel, cornerArt, cw, ch, "TOPRIGHT", cox, coy, 1, 0, 0, 1)
+			placeCorner(ct, panel, cornerArt, cw, ch, "BOTTOMLEFT", -cox, -coy, 0, 1, 1, 0)
+			placeCorner(ct, panel, cornerArt, cw, ch, "BOTTOMRIGHT", cox, -coy, 1, 0, 1, 0)
+
+			-- Rails (OVERLAY sublevel 1, BEHIND corners): tile segments using native asset aspect.
+			local rh, rv = art.railH, art.railV
+			local rhThick = compact and math.min(rh[3], 15) or rh[3]
+			local rvThick = compact and math.min(rv[3], 15) or rv[3]
+			local tileHW = rhThick * (rh[4] or (rh[1] / rh[2]))   -- on-screen width of one horizontal tile
+			local tileVH = rvThick * (rv[4] or (rv[2] / rv[1]))   -- on-screen height of one vertical tile
+			local railTex = skinTex(skin, "rail_h")
+			local railVTex = skinTex(skin, "rail_v")
+			local x0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (cw - cox))
+			local spanX = math.max(0, W - 2 * x0)
+			local outH = compact and math.min(art.outH or 0, 2) or (art.outH or 0)
+			local outV = compact and math.min(art.outV or 0, 2) or (art.outV or 0)
+			layoutTilePool(f, panel, chrome.pools.top, spanX, tileHW, rhThick, railTex, true, false, "TOPLEFT", x0, outH, 1, 0)
+			layoutTilePool(f, panel, chrome.pools.bottom, spanX, tileHW, rhThick, railTex, true, true, "BOTTOMLEFT", x0, -outH, 1, 0)
+			local y0 = compact and math.min(art.railInset or 14, 10) or (art.railInset or (ch - coy))
+			local spanY = math.max(0, H - 2 * y0)
+			layoutTilePool(f, panel, chrome.pools.left, spanY, tileVH, rvThick, railVTex, false, false, "TOPLEFT", -outV, -y0, 0, -1)
+			layoutTilePool(f, panel, chrome.pools.right, spanY, tileVH, rvThick, railVTex, false, true, "TOPRIGHT", outV, -y0, 0, -1)
+
+			-- Crest (centered, protruding above the top rail) + skin extras
+			local hideCrest = (panel._mmHideCrest == true) or minimized
+			if hideCrest then
+				chrome.crest:Hide()
+			else
+				local cr = art.crest
+				local crW, crH, crTop = cr[1], cr[2], cr[3]
+				if compact then
+					local crScale = math.min(1, 168 / math.max(1, crW))
+					crW = math.floor(crW * crScale + 0.5)
+					crH = math.floor(crH * crScale + 0.5)
+					crTop = math.floor(crTop * crScale + 0.5)
+				end
+				chrome.crest:SetTexture(skinTex(skin, "crest"))
+				chrome.crest:ClearAllPoints()
+				chrome.crest:SetPoint("TOP", panel, "TOP", 0, crTop)
+				chrome.crest:SetSize(crW, crH)
+				chrome.crest:SetTexCoord(0, 1, 0, cr[4] or 1)
+				chrome.crest:Show()
+			end
+
+			local bn = art.banner
+			for i = 1, #CHROME_BANNERS do
+				local side = CHROME_BANNERS[i]
+				local t = chrome[side]
+				if bn and not compact and not hideCrest and W > 760 then
+					t:SetTexture(skinTex(skin, "banner"))
+					t:ClearAllPoints()
+					t:SetPoint("TOP", panel, "TOP", (side == "bannerL") and -bn[5] or bn[5], bn[6] + 6)
+					t:SetSize(bn[3], bn[4])
+					t:Show()
+				else
+					t:Hide()
+				end
 			end
 		end
-	end
 
-	function chrome:Paint(pal)
-		pal = pal or Theme.GetActivePalette()
-		if not pal.skin then return end
-		local b, fb, fi = pal.winBg, pal.frameBorder, pal.frameInnerBorder
-		chrome.base:SetColorTexture(b[1], b[2], b[3], 1)
-		for _, e in ipairs({ "top", "bottom", "left", "right" }) do
-			chrome.shell[e]:SetColorTexture(fb[1], fb[2], fb[3], fb[4] or 1)
-			chrome.shellInner[e]:SetColorTexture(fi[1], fi[2], fi[3], fi[4] or 1)
+		function chrome:Paint(pal)
+			pal = pal or Theme.GetActivePalette()
+			if not pal.skin then return end
+			local b, fb, fi = pal.winBg, pal.frameBorder, pal.frameInnerBorder
+			chrome.base:SetColorTexture(b[1], b[2], b[3], 1)
+			for i = 1, #CHROME_EDGES do
+				local e = CHROME_EDGES[i]
+				chrome.shell[e]:SetColorTexture(fb[1], fb[2], fb[3], fb[4] or 1)
+				chrome.shellInner[e]:SetColorTexture(fi[1], fi[2], fi[3], fi[4] or 1)
+			end
 		end
-	end
 
-	Theme.RegisterWidget(chrome, function(_, pal)
+		Theme.RegisterWidget(chrome, function(_, pal)
+			if Theme.IsCustomSkin() then
+				chrome:Paint(pal)
+				chrome:Layout()
+			else
+				allHide()
+			end
+		end, panel)
+		if panel.HookScript then
+			panel:HookScript("OnSizeChanged", function()
+				if Theme.IsCustomSkin() then chrome:Layout() end
+			end)
+			panel:HookScript("OnShow", function()
+				if Theme.IsCustomSkin() then chrome:Layout() end
+			end)
+		end
 		if Theme.IsCustomSkin() then
-			chrome:Paint(pal)
-			chrome:Layout()
+			chrome:Paint(); chrome:Layout()
 		else
 			allHide()
 		end
-	end)
-	if panel.HookScript then
-		panel:HookScript("OnSizeChanged", function()
-			if Theme.IsCustomSkin() then chrome:Layout() end
-		end)
-		panel:HookScript("OnShow", function()
-			if Theme.IsCustomSkin() then chrome:Layout() end
-		end)
+		return chrome
 	end
-	if Theme.IsCustomSkin() then
-		chrome:Paint(); chrome:Layout()
-	else
-		allHide()
-	end
-	return chrome
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -6140,7 +6414,7 @@ function Theme.DecorateMainWindow(panel, opts)
 	outerShadow:SetColor(0, 0, 0, 0.45)
 
 	-- 22px outer Liquid Glass rounded frame (fableShell paints split sidebar/rightPane fills + single WindowFrame perimeter)
-	local outerGlass = Theme.NineApple(panel, "glass_r22", "winBg", "windowEdge", { layer = "BACKGROUND", sub = -7, noSpecular = true })
+	local outerGlass = Theme.NineApple(panel, "glass_r22", "winBg", "windowEdge", { layer = "BACKGROUND", sub = -7, noSpecular = true, noRegister = true })
 	if isFable then
 		outerGlass:SetAlpha(0)
 	end
@@ -6393,8 +6667,8 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 	local bar = CreateFrame("Frame", nil, parent)
 	local barH = 26
 	bar:SetHeight(barH)
-	local trackStd = Theme.NineApple(bar, "glass_r8", "pillTrack", false, { cornerSize = 6, noSpecular = true })
-	local trackSkin = Theme.NineApple(bar, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 6, noSpecular = true })
+	local trackStd = Theme.NineApple(bar, "glass_r8", "pillTrack", false, { cornerSize = 6, noSpecular = true, noRegister = true })
+	local trackSkin = Theme.NineApple(bar, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 6, noSpecular = true, noRegister = true })
 	trackSkin:SetShown(false)
 
 	local thumb = CreateFrame("Frame", nil, bar)
@@ -6402,8 +6676,8 @@ function Theme.CreateSubTabBar(parent, defs, onSelect)
 		thumb:SetFrameLevel(bar:GetFrameLevel() + 1)
 	end
 	thumb:Hide()
-	local thumbStd = Theme.NineApple(thumb, "pill", "pillThumb", false, { noSpecular = true })
-	local thumbSkin = Theme.NineApple(thumb, "glass_r8", "pillThumb", "frameBorder", { cornerSize = 5, noSpecular = true })
+	local thumbStd = Theme.NineApple(thumb, "pill", "pillThumb", false, { noSpecular = true, noRegister = true })
+	local thumbSkin = Theme.NineApple(thumb, "glass_r8", "pillThumb", "frameBorder", { cornerSize = 5, noSpecular = true, noRegister = true })
 	thumbSkin:SetShown(false)
 
 	bar.buttons = {}
@@ -6632,7 +6906,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 
 	local shadow = Theme.Nine(f, f, Theme.ASSETS.shadow_r22, 24, 14, "BACKGROUND", -2)
 	shadow:SetColor(0, 0, 0, 0.45)
-	local appleGlass = Theme.NineApple(f, "glass_r16", "winBg", "borderStrong", { layer = "BACKGROUND", sub = 0 })
+	local appleGlass = Theme.NineApple(f, "glass_r16", "winBg", "borderStrong", { layer = "BACKGROUND", sub = 0, noRegister = true })
 
 	local wantWarcraft = opts.warcraftChrome == true
 	local compactChrome = opts.compactChrome == true
@@ -6730,7 +7004,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 	local closeBtn = Theme.CreatePlateButton(hdr, "", 26, 26, { icon = Theme.ASSETS.icon_close, iconSize = 11, variant = "ghost", pill = false })
 	closeBtn:SetPoint("RIGHT", -10, 0)
 	closeBtn:SetScript("OnClick", function() f:Hide() end)
-	local closeSkinFrame = Theme.NineApple(closeBtn, "glass_r8", { 0.28, 0.05, 0.09, 0.94 }, { 0.78, 0.56, 0.20, 0.88 }, { layer = "BACKGROUND", sub = 2, cornerSize = 8, noSpecular = true })
+	local closeSkinFrame = Theme.NineApple(closeBtn, "glass_r8", { 0.28, 0.05, 0.09, 0.94 }, { 0.78, 0.56, 0.20, 0.88 }, { layer = "BACKGROUND", sub = 2, cornerSize = 8, noSpecular = true, noRegister = true })
 	closeSkinFrame:SetShown(false)
 	closeBtn._skinFrame = closeSkinFrame
 	titleFs:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
@@ -6826,7 +7100,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 		if resizeGrip.RegisterForClicks then
 			resizeGrip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		end
-		resizeGrip.plate = Theme.NineApple(resizeGrip, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true })
+		resizeGrip.plate = Theme.NineApple(resizeGrip, "glass_r8", "cardAltBg", "frameBorder", { cornerSize = 8, noSpecular = true, noRegister = true })
 		resizeGrip.gripIcon = resizeGrip:CreateTexture(nil, "OVERLAY")
 		resizeGrip.gripIcon:SetSize(16, 16)
 		resizeGrip.gripIcon:SetPoint("CENTER", 0, 0)
@@ -6844,7 +7118,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 		if f.GetFrameLevel and resizeSizePill.SetFrameLevel then
 			resizeSizePill:SetFrameLevel(f:GetFrameLevel() + 36)
 		end
-		resizeSizePill.plate = Theme.NineApple(resizeSizePill, "glass_r8", "winBg", "frameBorder", { cornerSize = 8, noSpecular = true })
+		resizeSizePill.plate = Theme.NineApple(resizeSizePill, "glass_r8", "winBg", "frameBorder", { cornerSize = 8, noSpecular = true, noRegister = true })
 		resizeSizePill.fs = resizeSizePill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		resizeSizePill.fs:SetAllPoints(resizeSizePill)
 		resizeSizePill.fs:SetJustifyH("CENTER")
@@ -6928,7 +7202,6 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 			paintResizeGrip(Theme.GetActivePalette(), wantWarcraft and Theme.IsCustomSkin())
 			local cw = (f.GetWidth and safeResizeFinite(f:GetWidth(), defaultW)) or defaultW
 			local ch = (f.GetHeight and safeResizeFinite(f:GetHeight(), defaultH)) or defaultH
-			if not blocked and warcraftChrome and Theme.IsCustomSkin() then warcraftChrome:Layout() end
 			if opts.onResize then opts.onResize(cw, ch, true) end
 			if not blocked and opts.positionKey and ns.Window and ns.Window.SavePosition and ns.Window.HasSavedPosition
 				and ns.Window.HasSavedPosition(opts.positionKey) then
@@ -7025,7 +7298,6 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 
 	if f.HookScript then
 		f:HookScript("OnSizeChanged", function(_, nw, nh)
-			if warcraftChrome and Theme.IsCustomSkin() then warcraftChrome:Layout() end
 			syncHdrTileCoords(nw or (f.GetWidth and f:GetWidth()), nil)
 			if f._mmApplyingSize then return end
 			if opts.onResize then
@@ -7228,7 +7500,7 @@ function Theme.CreateFloatingWindow(frameName, title, width, height, opts)
 	-- Register modal chrome repaint on a private token so callers using
 	-- Theme.RegisterWidget(f, ...) can never clobber floating-window chrome (H-LIST-19).
 	f._mmModalChromeToken = {}
-	Theme.RegisterWidget(f._mmModalChromeToken, paintModal)
+	Theme.RegisterWidget(f._mmModalChromeToken, paintModal, f)
 
 	return f
 end
@@ -7929,7 +8201,7 @@ end
 		b.plate = Theme.NineApple(b, "glass_r8",
 			{ 0.062, 0.066, 0.074, 0.92 },
 			{ 0.725, 0.541, 0.180, 0.78 },
-			{ layer = "BACKGROUND", sub = 0, cornerSize = cornerSize, noSpecular = true })
+			{ layer = "BACKGROUND", sub = 0, cornerSize = cornerSize, noSpecular = true, noRegister = true })
 
 		if opts.useSkinArt then
 			local sa = b:CreateTexture(nil, "ARTWORK", nil, 0)

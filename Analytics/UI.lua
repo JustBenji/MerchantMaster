@@ -649,7 +649,12 @@ function UI.ResetFilters()
         d.anPortfolioView, d.anInvPriceSource, d.anInvIncludeGuild = "breakdown", "market", false
         local view = UI.views.an_portfolio
         if view then
-            if view.inventorySearch then a.resetSearchBox(view.inventorySearch) end
+            if view.inventorySearch then
+                view.inventorySearch._mmSuppressSearch = true
+                view.inventorySearch._searchSeq = (view.inventorySearch._searchSeq or 0) + 1
+                a.resetSearchBox(view.inventorySearch)
+                view.inventorySearch._mmSuppressSearch = nil
+            end
             if view.inventoryPrice then view.inventoryPrice:SetText("Price: market") end
             if view.inventoryGuild then view.inventoryGuild:SetText("Guild: Off") end
         end
@@ -1284,11 +1289,16 @@ local function createTable(parent, y, key, cols, bottom, auxiliary, transparentC
     return tbl
 end
 
-local function setRows(tbl, rows, predicate, limit)
+local function setRows(tbl, rows, predicate, limit, reuseCopies)
     local sorted = {}
     for _, row in ipairs(rows or {}) do
         if not predicate or predicate(row) then
-            local copy = {}; for k, v in pairs(row) do copy[k] = v end
+            local copy
+            if reuseCopies then
+                copy = row
+            else
+                copy = {}; for k, v in pairs(row) do copy[k] = v end
+            end
             if copy.avgCost == nil and copy.sold and copy.sold > 0 then copy.avgCost = (copy.cogs or 0) / copy.sold end
             copy.refunds = copy.refunds or ((copy.questCash or 0) + (copy.pouchRefund or 0))
             copy._order = #sorted + 1; sorted[#sorted + 1] = copy
@@ -2246,7 +2256,24 @@ local function ensureView(tab)
         view.inventorySearch = CreateFrame("EditBox", nil, view.inventoryPane, "InputBoxTemplate")
         view.inventorySearch:SetAutoFocus(false); view.inventorySearch:SetSize(188, 24); view.inventorySearch:SetPoint("TOPLEFT", 4, -3)
         if H() and H().Theme and H().Theme.StyleEditBox then H().Theme.StyleEditBox(view.inventorySearch) end
-        view.inventorySearch:SetScript("OnTextChanged", function() refresh() end)
+        view.inventorySearch:SetScript("OnTextChanged", function(self)
+            local box = self or view.inventorySearch
+            if box._mmSuppressSearch then return end
+            box._searchSeq = (box._searchSeq or 0) + 1
+            if _G.C_Timer and _G.C_Timer.After then
+                local seq = box._searchSeq
+                _G.C_Timer.After(0.15, function()
+                    if box._searchSeq ~= seq then return end
+                    local curApp = app()
+                    if (not curApp or not curApp.activeTab or curApp.activeTab == "an_portfolio")
+                        and (db().anPortfolioView or "breakdown") == "inventory" then
+                        refresh()
+                    end
+                end)
+            else
+                refresh()
+            end
+        end)
         view.inventoryPrice = action(view.inventoryPane, "Price: Market", 200, -3, function() local p=db().anInvPriceSource or "market"; db().anInvPriceSource=p=="market" and "vendor" or (p=="vendor" and "basis" or (p=="basis" and "avgSell" or "market")); refresh() end, 112)
         view.inventoryGuild = action(view.inventoryPane, "Include Guild Bank", 316, -3, function() db().anInvIncludeGuild=not db().anInvIncludeGuild; refresh() end, 134)
     elseif tab == "an_invest" then
@@ -3398,6 +3425,8 @@ function UI.Refresh(tab, container, status)
                 data.cursor = 0
             end
         end
+    elseif tab == "an_portfolio" and (db().anPortfolioView or "breakdown") == "inventory" then
+        data = {}
     else data = ns.Model.Compute(tab:sub(4), filters) end
 
     if tab == "an_overview" then
@@ -3614,16 +3643,45 @@ function UI.Refresh(tab, container, status)
             end
         end
         local optional=db().anItemOptional or {}; local hostApi=H()
-        for _, r in ipairs(visible) do
-            if optional.market and hostApi and hostApi.GetItemMarketPrice then
-                local ok,value=pcall(hostApi.GetItemMarketPrice,r.itemID); if ok then r.market=value end
+        local needMarket = (optional.market == true) and hostApi and (hostApi.GetCanonicalItemPrice or hostApi.GetItemMarketPrice)
+        local needCraft = (optional.craftCost == true) and hostApi and hostApi.RECIPES_BY_OUTPUT and hostApi.ComputeCraftCost
+        if (needMarket or needCraft) and #visible > 0 then
+            local evalStarted = false
+            if type(hostApi.BeginEval) == "function" then
+                evalStarted = pcall(hostApi.BeginEval, hostApi.app and hostApi.app.getUIPriceBank and hostApi.app.getUIPriceBank())
             end
-            if optional.craftCost and hostApi and hostApi.RECIPES_BY_OUTPUT and hostApi.ComputeCraftCost then
-                local list=hostApi.RECIPES_BY_OUTPUT[r.itemID]; local recipe=list and (list.reagents and list or list[1])
-                if recipe then local ok,value=pcall(hostApi.ComputeCraftCost,recipe.reagents,recipe.numMade,r.itemID); if ok then r.craftCost=value end end
+            local econKey = filters.econ
+            pcall(function()
+                for _, r in ipairs(visible) do
+                    if needMarket then
+                        if hostApi.GetCanonicalItemPrice then
+                            local ok, can = pcall(hostApi.GetCanonicalItemPrice, r.itemID, econKey)
+                            if ok and type(can) == "table" and can.price then
+                                r.market = can.price
+                            elseif hostApi.GetItemMarketPrice and not (ok and type(can) == "table" and can.isAbsent) then
+                                local okM, value = pcall(hostApi.GetItemMarketPrice, r.itemID)
+                                if okM then r.market = value end
+                            end
+                        elseif hostApi.GetItemMarketPrice then
+                            local ok, value = pcall(hostApi.GetItemMarketPrice, r.itemID)
+                            if ok then r.market = value end
+                        end
+                    end
+                    if needCraft then
+                        local list = hostApi.RECIPES_BY_OUTPUT[r.itemID]
+                        local recipe = list and (list.reagents and list or list[1])
+                        if recipe then
+                            local ok, value = pcall(hostApi.ComputeCraftCost, recipe.reagents, recipe.numMade, r.itemID)
+                            if ok then r.craftCost = value end
+                        end
+                    end
+                end
+            end)
+            if evalStarted and type(hostApi.EndEval) == "function" then
+                pcall(hostApi.EndEval)
             end
         end
-        UI.lastItemRows=setRows(view.table, visible)
+        UI.lastItemRows=setRows(view.table, visible, nil, nil, true)
         if view.preset then stylePillToggle(view.preset, mode == "profit", pal) end
         if view.sales then stylePillToggle(view.sales, mode == "sales", pal) end
         if view.purchases then stylePillToggle(view.purchases, mode == "purchases", pal) end
@@ -3646,24 +3704,26 @@ function UI.Refresh(tab, container, status)
         view.faction:SetText("Faction: " .. tostring(db().anFaction or "All"))
         if UI.detailKey and view.detail and view.detail:IsShown() then UI.ShowItemDetail(UI.detailKey) end
     elseif tab == "an_portfolio" then
-        for i, key in ipairs({ "latestTotal", "latestGold", "latestItems", "latestListed" }) do
-            view.kpis[i].value:SetJustifyH("RIGHT")
-            view.kpis[i].value:SetText(money(data[key]))
-            if view.kpis[i].sub then view.kpis[i].sub:SetText(selectedLabel(PORTFOLIO_VIEWS, db().anPortfolioView or "breakdown")) end
-        end
-        view.kpis[3].tip = string.format("Bags: %s | Bank: %s | Mail: %s | Gear: %s\nSoulbound and equipped items are valued at vendor sell price.",
-            money(data.latestBags or 0), money(data.latestBank or 0), money(data.latestMail or 0), money(data.latestGear or 0))
-        if (data.latestListedAsk or 0) > 0 then
-            view.kpis[4].tip = string.format("Est. Market Value: %s | Your Listed Ask: %s\nAuctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth.",
-                money(data.latestListed or 0), money(data.latestListedAsk or 0))
-        else
-            view.kpis[4].tip = "Auctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth."
-        end
         local pMode = db().anPortfolioView or "breakdown"
         local showSummaryTop = (pMode ~= "inventory")
         for _, card in ipairs(view.kpis or {}) do card:SetShown(showSummaryTop) end
         if view.wealth then view.wealth:SetShown(showSummaryTop) end
-        if showSummaryTop then wealthData(view.wealth, data.series) end
+        if showSummaryTop then
+            for i, key in ipairs({ "latestTotal", "latestGold", "latestItems", "latestListed" }) do
+                view.kpis[i].value:SetJustifyH("RIGHT")
+                view.kpis[i].value:SetText(money(data[key]))
+                if view.kpis[i].sub then view.kpis[i].sub:SetText(selectedLabel(PORTFOLIO_VIEWS, pMode)) end
+            end
+            view.kpis[3].tip = string.format("Bags: %s | Bank: %s | Mail: %s | Gear: %s\nSoulbound and equipped items are valued at vendor sell price.",
+                money(data.latestBags or 0), money(data.latestBank or 0), money(data.latestMail or 0), money(data.latestGear or 0))
+            if (data.latestListedAsk or 0) > 0 then
+                view.kpis[4].tip = string.format("Est. Market Value: %s | Your Listed Ask: %s\nAuctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth.",
+                    money(data.latestListed or 0), money(data.latestListedAsk or 0))
+            else
+                view.kpis[4].tip = "Auctions are valued at conservative market price (capped against spikes) so inflated listings do not skew wealth."
+            end
+            wealthData(view.wealth, data.series)
+        end
         view.breakdownPane:SetShown(pMode == "breakdown")
         view.charsPane:SetShown(pMode == "chars")
         view.inventoryPane:SetShown(pMode == "inventory")
@@ -5838,21 +5898,42 @@ end
         if not rawList or #rawList == 0 then return {} end
         local h = H() or host
         local out = {}
-        for _, e in ipairs(rawList) do
-            local rec = e.recipe
-            local oid = tonumber(rec.outputItemID)
-            local rName = rec.name or (oid and h and h.ItemName and h.ItemName(oid)) or "Recipe"
-            local outPrice = (oid and h and h.GetItemMarketPrice and h.GetItemMarketPrice(oid)) or nil
-            if (not outPrice or outPrice <= 0) and oid and h and h.GetFallbackMarketPrice then
-                outPrice = h.GetFallbackMarketPrice(oid)
+        local evalStarted = false
+        if h and type(h.BeginEval) == "function" then
+            evalStarted = pcall(h.BeginEval, h.app and h.app.getUIPriceBank and h.app.getUIPriceBank())
+        end
+        pcall(function()
+            for _, e in ipairs(rawList) do
+                local rec = e.recipe
+                local oid = tonumber(rec.outputItemID)
+                local rName = rec.name or (oid and h and h.ItemName and h.ItemName(oid)) or "Recipe"
+                local outPrice = nil
+                if oid and h then
+                    if type(h.GetCanonicalItemPrice) == "function" then
+                        local can = h.GetCanonicalItemPrice(oid, econKey)
+                        if type(can) == "table" and tonumber(can.price) and tonumber(can.price) > 0 then
+                            outPrice = tonumber(can.price)
+                        elseif not (type(can) == "table" and can.isAbsent) and type(h.GetItemMarketPrice) == "function" then
+                            outPrice = h.GetItemMarketPrice(oid)
+                        end
+                    elseif type(h.GetItemMarketPrice) == "function" then
+                        outPrice = h.GetItemMarketPrice(oid)
+                    end
+                    if (not outPrice or outPrice <= 0) and type(h.GetFallbackMarketPrice) == "function" then
+                        outPrice = h.GetFallbackMarketPrice(oid)
+                    end
+                end
+                out[#out + 1] = {
+                    recipe = rec,
+                    qty = e.qty or 1,
+                    outID = oid,
+                    name = rName,
+                    price = (outPrice and outPrice > 0) and outPrice or nil,
+                }
             end
-            out[#out + 1] = {
-                recipe = rec,
-                qty = e.qty or 1,
-                outID = oid,
-                name = rName,
-                price = (outPrice and outPrice > 0) and outPrice or nil,
-            }
+        end)
+        if evalStarted and h and type(h.EndEval) == "function" then
+            pcall(h.EndEval)
         end
         table.sort(out, function(a, b)
             local ap = a.price or -1
@@ -5892,12 +5973,57 @@ end
             .. tostring((tCtx and tCtx.crateMode) or d.crateMode or "cheapest") .. "|"
             .. tostring((tCtx and tCtx.writMode) or d.writMode or "cheapest") .. "|"
             .. tostring((tCtx and tCtx.forgedMode) or d.forgedMode or "self_funded")
-        if not craftRow or not craftRow.recipe then
+        local isVcDc = (craftRow ~= nil) and (craftRow.avgVendor ~= nil or craftRow.avgDE ~= nil)
+        local qlRow = craftRow
+        if isVcDc then
+            local origRow = craftRow
+            local origFresh = (origRow._daPriceVer == nil or origRow._daPriceVer == priceVer)
+                and (origRow._daRouteSig == nil or origRow._daRouteSig == craftRouteSig)
+            local cached = origRow._daRecipeRow
+            if type(cached) == "table" and cached.recipe == craftRec
+                and cached._daPriceVer == priceVer and cached._daRouteSig == craftRouteSig then
+                qlRow = cached
+            else
+                local rebuilt = nil
+                if h and h.RecipeStats and h.RecipeStats.Get then
+                    rebuilt = h.RecipeStats.Get(craftRec, ctx)
+                elseif h and h.BuildRecipeRow then
+                    rebuilt = h.BuildRecipeRow(craftRec, ctx)
+                end
+                if rebuilt then
+                    rebuilt._daPriceVer = priceVer
+                    rebuilt._daRouteSig = craftRouteSig
+                    origRow._daRecipeRow = rebuilt
+                    qlRow = rebuilt
+                end
+            end
+            if origFresh then
+                origRow._daPriceVer = priceVer
+                origRow._daRouteSig = craftRouteSig
+                craftRow = origRow
+            else
+                craftRow = qlRow
+            end
+        elseif kind == "item" and type(target._daItemCraftRow) == "table"
+            and target._daItemCraftRow.recipe == craftRec
+            and target._daItemCraftRow._daPriceVer == priceVer
+            and target._daItemCraftRow._daRouteSig == craftRouteSig then
+            craftRow = target._daItemCraftRow
+            qlRow = craftRow
+        elseif not craftRow or not craftRow.recipe then
             if h and h.RecipeStats and h.RecipeStats.Get then
                 craftRow = h.RecipeStats.Get(craftRec, ctx)
             elseif h and h.BuildRecipeRow then
                 craftRow = h.BuildRecipeRow(craftRec, ctx)
             end
+            if craftRow then
+                if kind == "recipe" then
+                    target.row = craftRow
+                elseif kind == "item" then
+                    target._daItemCraftRow = craftRow
+                end
+            end
+            qlRow = craftRow
         elseif (craftRow._daPriceVer ~= nil and craftRow._daPriceVer ~= priceVer)
             or (craftRow._daRouteSig ~= nil and craftRow._daRouteSig ~= craftRouteSig) then
             local rebuilt = nil
@@ -5906,13 +6032,17 @@ end
             elseif h and h.BuildRecipeRow then
                 rebuilt = h.BuildRecipeRow(craftRec, ctx)
             end
-            if rebuilt then craftRow = rebuilt end
+            if rebuilt then
+                craftRow = rebuilt
+                if kind == "recipe" then target.row = rebuilt end
+            end
+            qlRow = craftRow
         end
         if craftRow then
             craftRow._daPriceVer = priceVer
             craftRow._daRouteSig = craftRouteSig
         end
-        if not craftRow or not (h and h.RecipeStats and h.RecipeStats.BuildQuickLook) then
+        if not qlRow or not (h and h.RecipeStats and h.RecipeStats.BuildQuickLook) then
             return nil, craftRow, craftRec, nil
         end
         local cacheKey = tostring(kind) .. "|" .. tostring(itemID or 0) .. "|"
@@ -5923,7 +6053,7 @@ end
             for k, v in pairs(ctx) do wCtx[k] = v end
             wCtx.kind = "recipe"
             wCtx.window = w
-            return h.RecipeStats.BuildQuickLook(craftRow, wCtx)
+            return h.RecipeStats.BuildQuickLook(qlRow, wCtx)
         end
         local q24, q7
         if state.qlDualCache and state.qlDualCache.key == cacheKey then
@@ -7179,9 +7309,20 @@ end
                 end
             end
         end
-        if targetID and h and h.GetItemDEBreakdown then
+        local cachedDeBD = state.deBD
+        if readable(cachedDeBD) and type(cachedDeBD) == "table" and readable(cachedDeBD.outcomes) and type(cachedDeBD.outcomes) == "table"
+            and (cachedDeBD.itemID == nil or tonumber(cachedDeBD.itemID) == targetID) then
+            for _, oc in ipairs(cachedDeBD.outcomes) do
+                if readable(oc) and type(oc) == "table" then
+                    addID((readable(oc.matID) and oc.matID) or (readable(oc.itemID) and oc.itemID) or (readable(oc.id) and oc.id))
+                end
+            end
+        elseif targetID and cachedDeBD ~= false
+            and not (state._deBDCheckedTarget == target and state._deBDCheckedItemID == targetID)
+            and (state.deOutcomeUsed or 0) == 0 and h and h.GetItemDEBreakdown then
             local deLink = (target and target.link) or r.outputLink or (rec and rec.outputLink)
-            local ok, deBD = pcall(h.GetItemDEBreakdown, targetID, deLink, true)
+            local applyAHCut = (db().applyAHCut ~= false)
+            local ok, deBD = pcall(h.GetItemDEBreakdown, targetID, deLink, applyAHCut)
             if ok and readable(deBD) and type(deBD) == "table" and readable(deBD.outcomes) and type(deBD.outcomes) == "table" then
                 for _, oc in ipairs(deBD.outcomes) do
                     if readable(oc) and type(oc) == "table" then
@@ -7209,12 +7350,14 @@ end
             end
         end
         if targetID and targetID > 0 then
-            local econKey = getActiveEcon()
-            local okUI, usedInEntries = pcall(collectUsedInEntries, targetID, econKey)
-            if okUI and readable(usedInEntries) and type(usedInEntries) == "table" then
-                for _, entry in ipairs(usedInEntries) do
+            local _, usedBy = ensureRecipeIndexes()
+            local rawUsed = usedBy and usedBy[targetID]
+            if readable(rawUsed) and type(rawUsed) == "table" then
+                for _, entry in ipairs(rawUsed) do
                     if readable(entry) and type(entry) == "table" then
-                        addUsedInRecipe(entry.recipe, entry.outID)
+                        local uRec = entry.recipe
+                        local oid = readable(uRec) and type(uRec) == "table" and tonumber(uRec.outputItemID) or nil
+                        addUsedInRecipe(uRec, oid)
                     end
                 end
             end
@@ -7432,6 +7575,7 @@ end
 
     local function applyTheme()
         if not state.built or not state.root then return end
+        local willRerender = (state.target ~= nil) and isRootVisible()
         local T = daTheme()
         local pal = daPal()
         local sep = pal.separator or pal.border or { 1, 1, 1, 0.14 }
@@ -7453,9 +7597,6 @@ end
             setTextColor(fs, col)
         end
 
-        for _, sc in ipairs(state.studioCards or {}) do
-            paintStudioCard(sc, pal)
-        end
         if state.header then
             paintFs(state.header.titleFs, pal.text)
             paintFs(state.header.subtitleFs, pal.textSecondary)
@@ -7497,7 +7638,7 @@ end
                 end
             end
             syncFavButton()
-            QR.syncBtn()
+            if not willRerender then QR.syncBtn() end
         end
         if state.emptyCard then
             paintFs(state.emptyCard.titleFs, pal.text)
@@ -7528,7 +7669,7 @@ end
             state.chart7d:ApplyTheme()
         end
         if state.timingDrawer and state.timingDrawer.ApplyTheme then
-            state.timingDrawer:ApplyTheme()
+            state.timingDrawer:ApplyTheme(willRerender)
         end
         if state.vcCard then
             local vc = state.vcCard
@@ -7673,12 +7814,12 @@ end
             paintFs(allAh.summaryFs, pal.textSecondary)
             paintFs(allAh.emptyFs, pal.textMuted)
             if allAh.div then allAh.div:SetColorTexture(sep[1], sep[2], sep[3], sep[4] or 0.4) end
-            if state.allAhData then
+            if state.allAhData and not willRerender then
                 paintAllAhRows()
             end
         end
         if state.target then
-            if isRootVisible() then
+            if willRerender then
                 state.dirtyThemeRender = false
                 DeepAnalysis.Render(state.target, true)
             else
@@ -8046,50 +8187,70 @@ end
 
     local function collectQuickPickItems()
         local h = H() or host
+        local a = app()
         local picks = {}
         local seen = {}
-        local function addPick(id, nameHint, iconHint, badgeText)
-            id = tonumber(id)
-            if not id or id <= 0 or seen[id] or #picks >= EMPTY_PICK_MAX_BTNS then return end
-            seen[id] = true
-            local it = h and h.ITEMS and h.ITEMS[id]
-            local ar = h and h.ArmoryData and h.ArmoryData.GetItem and h.ArmoryData.GetItem(id) or nil
-            local nm = (type(nameHint) == "string" and not isPlaceholderItemName(nameHint) and nameHint)
-                or (type(it) == "table" and it.name)
-                or (type(ar) == "table" and ar.name)
-                or (h and h.ITEM_NAMES_BY_ID and h.ITEM_NAMES_BY_ID[id])
-                or (h and h.ItemName and h.ItemName(id))
-                or ("Item #" .. tostring(id))
-            local ic = iconHint
-                or (type(ar) == "table" and ar.icon)
-                or (h and h.ItemIcon and h.ItemIcon(id))
-                or (h and h.QUESTION_ICON) or 134400
-            local price = h and h.GetItemMarketPrice and h.GetItemMarketPrice(id) or nil
-            if (not price or price <= 0) and h and h.QueryLocalSnapshot then
-                local sp = h.QueryLocalSnapshot(id)
-                if sp and sp > 0 then price = sp end
-            end
-            picks[#picks + 1] = {
-                itemID = id,
-                name = nm,
-                icon = ic,
-                badge = badgeText or ((price and price > 0) and stripCodes(daMoney(price, false)) or ("#" .. tostring(id))),
-            }
+        local evalStarted = false
+        if h and type(h.BeginEval) == "function" then
+            local bank = (a and a.getUIPriceBank and a.getUIPriceBank())
+                or (h.app and h.app.getUIPriceBank and h.app.getUIPriceBank())
+            evalStarted = pcall(h.BeginEval, bank)
         end
-        local wl = h and h.Watchlist
-        if wl and type(wl.GetEntries) == "function" then
-            local okW, entries = pcall(wl.GetEntries)
-            if okW and type(entries) == "table" then
-                for _, entry in ipairs(entries) do
-                    if type(entry) == "table" and entry.itemID then
-                        addPick(entry.itemID, entry.name, entry.icon, "Watchlist")
+        local okPick, errPick = pcall(function()
+            local function addPick(id, nameHint, iconHint, badgeText)
+                id = tonumber(id)
+                if not id or id <= 0 or seen[id] or #picks >= EMPTY_PICK_MAX_BTNS then return end
+                seen[id] = true
+                local it = h and h.ITEMS and h.ITEMS[id]
+                local ar = h and h.ArmoryData and h.ArmoryData.GetItem and h.ArmoryData.GetItem(id) or nil
+                local nm = (type(nameHint) == "string" and not isPlaceholderItemName(nameHint) and nameHint)
+                    or (type(it) == "table" and it.name)
+                    or (type(ar) == "table" and ar.name)
+                    or (h and h.ITEM_NAMES_BY_ID and h.ITEM_NAMES_BY_ID[id])
+                    or (h and h.ItemName and h.ItemName(id))
+                    or ("Item #" .. tostring(id))
+                local ic = iconHint
+                    or (type(ar) == "table" and ar.icon)
+                    or (h and h.ItemIcon and h.ItemIcon(id))
+                    or (h and h.QUESTION_ICON) or 134400
+                local price = nil
+                if not badgeText then
+                    price = h and h.GetItemMarketPrice and h.GetItemMarketPrice(id) or nil
+                    if (not price or price <= 0) and h and h.QueryLocalSnapshot then
+                        local sp = h.QueryLocalSnapshot(id)
+                        if sp and sp > 0 then price = sp end
+                    end
+                end
+                picks[#picks + 1] = {
+                    itemID = id,
+                    name = nm,
+                    icon = ic,
+                    badge = badgeText or ((price and price > 0) and stripCodes(daMoney(price, false)) or ("#" .. tostring(id))),
+                }
+            end
+            local wl = h and h.Watchlist
+            if wl and type(wl.GetEntries) == "function" then
+                local okW, entries = pcall(wl.GetEntries)
+                if okW and type(entries) == "table" then
+                    for _, entry in ipairs(entries) do
+                        if #picks >= EMPTY_PICK_MAX_BTNS then break end
+                        if type(entry) == "table" and entry.itemID then
+                            addPick(entry.itemID, entry.name, entry.icon, "Watchlist")
+                        end
                     end
                 end
             end
+            if #picks < EMPTY_PICK_MAX_BTNS then
+                for _, id in ipairs(DEFAULT_QUICK_PICK_IDS) do
+                    if #picks >= EMPTY_PICK_MAX_BTNS then break end
+                    addPick(id, nil, nil, nil)
+                end
+            end
+        end)
+        if evalStarted and h and type(h.EndEval) == "function" then
+            pcall(h.EndEval)
         end
-        for _, id in ipairs(DEFAULT_QUICK_PICK_IDS) do
-            addPick(id, nil, nil, nil)
-        end
+        if not okPick then error(errPick, 0) end
         return picks
     end
 
@@ -8386,6 +8547,13 @@ end
         state.lastCurrencyRev = (h and h.Theme and h.Theme.GetCurrencyRevision and h.Theme.GetCurrencyRevision()) or 0
         state.target = nil
         state.data = nil
+        state.deRow = nil
+        state.deBD = nil
+        state._deBDCheckedTarget = nil
+        state._deBDCheckedItemID = nil
+        state._usedInEntries = nil
+        state._usedInCacheKey = nil
+        state._usedInRecsRef = nil
         state.titleText = "Deep Analysis"
         DeepAnalysis.CloseItemSearchDrop()
         local hdr = state.header
@@ -8809,7 +8977,7 @@ end
             local factory = (ext and type(ext.CreateHeatmapDrawer) == "function" and ext.CreateHeatmapDrawer)
                 or (Chart and Chart.CreateHeatmapTimingDrawer)
             if factory then
-                local drawer = factory(sc, 1020, 415, { compact = false, showCurve = true, skipInitialRedraw = true })
+                local drawer = factory(sc, 1020, 415, { compact = false, showCurve = true, skipInitialRedraw = true, deferThemeRedraw = true })
                 state.timingDrawer = drawer
                 DeepAnalysis.timingDrawer = drawer
                 local df = drawer and (drawer.frame or drawer)
@@ -9218,15 +9386,54 @@ end
         left.usedInTitle = makeFs(left, 10, "semibold", "LEFT", "textMuted")
         left.usedInTitle:SetText("USED IN")
 
-        left.usedInToggleBtn = mkBtn(left, "Show all", 82, 18, pillOpts)
+        left.usedInToggleBtn = mkBtn(left, "Show all", 88, 18, pillOpts)
         left.usedInToggleBtn:SetScript("OnClick", function()
             state.usedInExpanded = not state.usedInExpanded
+            state.usedInPage = 1
             if state.target then
-                DeepAnalysis.Render(state.target, true)
+                if DeepAnalysis._rerenderUsedIn then
+                    DeepAnalysis._rerenderUsedIn()
+                else
+                    DeepAnalysis.Render(state.target, true)
+                end
             end
         end)
         bindScrollWheel(left.usedInToggleBtn)
         left.usedInToggleBtn:Hide()
+
+        left.usedInPrevBtn = mkBtn(left, "< Prev", 64, 18, pillOpts)
+        left.usedInPrevBtn:SetScript("OnClick", function()
+            if not state.usedInExpanded then return end
+            local cur = tonumber(state.usedInPage) or 1
+            if cur > 1 then
+                state.usedInPage = cur - 1
+                if state.target and DeepAnalysis._rerenderUsedIn then
+                    DeepAnalysis._rerenderUsedIn()
+                end
+            end
+        end)
+        bindScrollWheel(left.usedInPrevBtn)
+        left.usedInPrevBtn:Hide()
+
+        left.usedInNextBtn = mkBtn(left, "Next >", 64, 18, pillOpts)
+        left.usedInNextBtn:SetScript("OnClick", function()
+            if not state.usedInExpanded then return end
+            local cur = tonumber(state.usedInPage) or 1
+            local totalP = tonumber(state.usedInTotalPages) or 1
+            if cur < totalP then
+                state.usedInPage = cur + 1
+                if state.target and DeepAnalysis._rerenderUsedIn then
+                    DeepAnalysis._rerenderUsedIn()
+                end
+            end
+        end)
+        bindScrollWheel(left.usedInNextBtn)
+        left.usedInNextBtn:Hide()
+
+        left.usedInPageFs = makeFs(left, 10, "semibold", "CENTER", "textSecondary")
+        if left.usedInPageFs.SetWordWrap then left.usedInPageFs:SetWordWrap(false) end
+        left.usedInPageFs:SetText("")
+        left.usedInPageFs:Hide()
 
         left.usedInColHeaders = {}
         local usedInHdrSpecs = {
@@ -10249,6 +10456,7 @@ end
 
         local uUsed = state.usedInShownCount or 0
         local usedInBottomY
+        local showPager = (uUsed > 0 and state.usedInExpanded == true and (state.usedInTotalPages or 1) > 1)
         if uUsed > 0 then
             local uHdrY = usedInTitleY - 16
             for i, fs in ipairs(left.usedInColHeaders or {}) do
@@ -10280,8 +10488,25 @@ end
                 end
             end
             usedInBottomY = uRowsTopY - uUsed * 26 - 12
+            if showPager and left.usedInPrevBtn and left.usedInNextBtn and left.usedInPageFs then
+                local pagerY = uRowsTopY - uUsed * 26 - 6
+                left.usedInPrevBtn:ClearAllPoints()
+                left.usedInPrevBtn:SetPoint("TOPLEFT", left, "TOPLEFT", 12, pagerY)
+                left.usedInPrevBtn:SetSize(64, 18)
+                left.usedInNextBtn:ClearAllPoints()
+                left.usedInNextBtn:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, pagerY)
+                left.usedInNextBtn:SetSize(64, 18)
+                left.usedInPageFs:ClearAllPoints()
+                left.usedInPageFs:SetPoint("LEFT", left.usedInPrevBtn, "RIGHT", 8, 0)
+                left.usedInPageFs:SetPoint("RIGHT", left.usedInNextBtn, "LEFT", -8, 0)
+                left.usedInPageFs:SetHeight(18)
+                usedInBottomY = pagerY - 24
+            end
         else
             for _, fs in ipairs(left.usedInColHeaders or {}) do fs:Hide() end
+            if left.usedInPrevBtn then left.usedInPrevBtn:Hide() end
+            if left.usedInNextBtn then left.usedInNextBtn:Hide() end
+            if left.usedInPageFs then left.usedInPageFs:Hide() end
             if left.usedInEmptyFs then
                 left.usedInEmptyFs:ClearAllPoints()
                 left.usedInEmptyFs:SetPoint("TOPLEFT", left, "TOPLEFT", 12, usedInTitleY - 17)
@@ -10781,26 +11006,58 @@ end
         return row.liveValue ~= nil and tostring(row.liveValue) or "-"
     end
 
+    local USED_IN_INITIAL_LIMIT = 10
+    local USED_IN_PAGE_SIZE = 25
+
     local function renderUsedInSection(itemID, econKey, win, pal, preserveExpanded)
         local left = state.leftCard
         if not left then return end
         if preserveExpanded ~= nil then
             state.usedInExpanded = (preserveExpanded == true)
+            if state.usedInTargetItemID ~= itemID then
+                state.usedInPage = 1
+            end
             state.usedInTargetItemID = itemID
         elseif state.usedInTargetItemID ~= itemID then
             state.usedInExpanded = false
+            state.usedInPage = 1
             state.usedInTargetItemID = itemID
         end
-        local usedInList = collectUsedInEntries(itemID, econKey)
+        if not state.usedInExpanded then
+            state.usedInPage = 1
+        end
+
+        local h = H() or host
+        local priceVer = (h and h.GetPriceDataRevision and h.GetPriceDataRevision()) or (h and h.priceCacheEpoch) or 0
+        local recsRef = h and h.RECIPES or nil
+        local recsCount = (type(recsRef) == "table") and #recsRef or 0
+        local usedInCacheKey = tostring(itemID or 0) .. "|" .. tostring(econKey or "") .. "|"
+            .. tostring(priceVer) .. "|" .. tostring(recsCount)
+        local usedInList
+        if state._usedInEntries and state._usedInCacheKey == usedInCacheKey and state._usedInRecsRef == recsRef then
+            usedInList = state._usedInEntries
+        else
+            usedInList = collectUsedInEntries(itemID, econKey)
+            state._usedInEntries = usedInList
+            state._usedInCacheKey = usedInCacheKey
+            state._usedInRecsRef = recsRef
+        end
         local total = #usedInList
         state.usedInTotalCount = total
         if total == 0 then
             state.usedInShownCount = 0
+            state.usedInPage = 1
+            state.usedInTotalPages = 1
+            state.usedInPageStart = 0
+            state.usedInPageEnd = 0
             for i = 1, #(state.usedInRows or {}) do
                 state.usedInRows[i]:Hide()
             end
             for _, hfs in ipairs(left.usedInColHeaders or {}) do hfs:Hide() end
             if left.usedInToggleBtn then left.usedInToggleBtn:Hide() end
+            if left.usedInPrevBtn then left.usedInPrevBtn:Hide() end
+            if left.usedInNextBtn then left.usedInNextBtn:Hide() end
+            if left.usedInPageFs then left.usedInPageFs:Hide() end
             if left.usedInTitle then
                 left.usedInTitle:SetText("USED IN")
                 paintMutedFs(left.usedInTitle, pal.textMuted, true, 0.58)
@@ -10813,18 +11070,37 @@ end
             return
         end
 
-        local h = H() or host
         local ms = h and h.MarketScan
         local trendFn = (win == "24h") and (ms and ms.GetItemTrend24h) or (ms and ms.GetItemTrend7d)
-        local USED_IN_LIMIT = 10
-        local showCount = state.usedInExpanded and total or math.min(USED_IN_LIMIT, total)
+        local totalPages = math.max(1, math.ceil(total / USED_IN_PAGE_SIZE))
+        local page = 1
+        local startIdx, endIdx, showCount
+        if state.usedInExpanded then
+            page = math.max(1, math.min(totalPages, math.floor(tonumber(state.usedInPage) or 1)))
+            startIdx = (page - 1) * USED_IN_PAGE_SIZE + 1
+            endIdx = math.min(total, startIdx + USED_IN_PAGE_SIZE - 1)
+            showCount = math.max(0, endIdx - startIdx + 1)
+        else
+            startIdx = 1
+            endIdx = math.min(USED_IN_INITIAL_LIMIT, total)
+            showCount = endIdx
+        end
+        state.usedInPage = page
+        state.usedInTotalPages = totalPages
+        state.usedInPageStart = startIdx
+        state.usedInPageEnd = endIdx
         state.usedInShownCount = showCount
+
         if left.usedInTitle then
             local titleStr
-            if total > USED_IN_LIMIT then
-                titleStr = state.usedInExpanded
-                    and ("USED IN (" .. tostring(total) .. " recipes | highest price first | click to inspect)")
-                    or ("USED IN (top " .. tostring(showCount) .. " of " .. tostring(total) .. " recipes | highest price first | click to inspect)")
+            if total > USED_IN_INITIAL_LIMIT then
+                if state.usedInExpanded then
+                    titleStr = (totalPages > 1)
+                        and ("USED IN (" .. tostring(startIdx) .. "-" .. tostring(endIdx) .. " of " .. tostring(total) .. " recipes | highest price first | click to inspect)")
+                        or ("USED IN (" .. tostring(total) .. " recipes | highest price first | click to inspect)")
+                else
+                    titleStr = "USED IN (top " .. tostring(showCount) .. " of " .. tostring(total) .. " recipes | highest price first | click to inspect)"
+                end
             else
                 titleStr = "USED IN (" .. tostring(total) .. (total == 1 and " recipe" or " recipes") .. " | click to inspect)"
             end
@@ -10832,18 +11108,49 @@ end
             paintMutedFs(left.usedInTitle, daLinkColor(pal), false, 1.0)
         end
         if left.usedInToggleBtn then
-            if total > USED_IN_LIMIT then
-                left.usedInToggleBtn:SetText(state.usedInExpanded and "Show top 10" or ("Show all " .. tostring(total)))
+            if total > USED_IN_INITIAL_LIMIT then
+                local toggleTxt = state.usedInExpanded and "Show top 10" or ("Show all " .. tostring(total))
+                left.usedInToggleBtn:SetText(toggleTxt)
+                left.usedInToggleBtn:SetWidth(math.max(82, #toggleTxt * 6 + 22))
                 left.usedInToggleBtn:Show()
             else
                 left.usedInToggleBtn:Hide()
             end
         end
+        local showPager = (state.usedInExpanded == true and totalPages > 1)
+        if left.usedInPrevBtn then
+            if showPager then
+                if left.usedInPrevBtn.SetAlpha then left.usedInPrevBtn:SetAlpha(page > 1 and 1.0 or 0.45) end
+                left.usedInPrevBtn:Show()
+            else
+                left.usedInPrevBtn:Hide()
+            end
+        end
+        if left.usedInNextBtn then
+            if showPager then
+                if left.usedInNextBtn.SetAlpha then left.usedInNextBtn:SetAlpha(page < totalPages and 1.0 or 0.45) end
+                left.usedInNextBtn:Show()
+            else
+                left.usedInNextBtn:Hide()
+            end
+        end
+        if left.usedInPageFs then
+            if showPager then
+                applyFont(left.usedInPageFs, 10, "semibold")
+                setTextColor(left.usedInPageFs, pal.textSecondary)
+                left.usedInPageFs:SetText("Page " .. tostring(page) .. " / " .. tostring(totalPages)
+                    .. " (" .. tostring(startIdx) .. "-" .. tostring(endIdx) .. " of " .. tostring(total) .. ")")
+                left.usedInPageFs:Show()
+            else
+                left.usedInPageFs:Hide()
+            end
+        end
         for _, hfs in ipairs(left.usedInColHeaders or {}) do hfs:Show() end
         if left.usedInEmptyFs then left.usedInEmptyFs:Hide() end
 
+        local trendKey = (win == "24h") and "_trend24" or "_trend7d"
         for i = 1, showCount do
-            local entry = usedInList[i]
+            local entry = usedInList[startIdx + i - 1]
             local row = ensureUsedInRow(i)
             local urec = entry.recipe
             local oid = entry.outID
@@ -10853,11 +11160,15 @@ end
             local profLbl = formatProfLabel(urec.prof) or "-"
             local sk = tonumber(urec.skill)
             local tPct = nil
-            if oid and oid > 0 and type(trendFn) == "function" then
+            local cachedTrend = entry[trendKey]
+            if cachedTrend ~= nil then
+                if cachedTrend ~= false then tPct = cachedTrend end
+            elseif oid and oid > 0 and type(trendFn) == "function" then
                 local ok, tObj = pcall(trendFn, oid, econKey)
                 if ok and type(tObj) == "table" and tObj.trendPct ~= nil then
                     tPct = tonumber(tObj.trendPct)
                 end
+                entry[trendKey] = (tPct ~= nil) and tPct or false
             end
 
             row.itemID = oid
@@ -10890,6 +11201,29 @@ end
         for i = showCount + 1, #(state.usedInRows or {}) do
             state.usedInRows[i]:Hide()
         end
+    end
+
+    function DeepAnalysis._rerenderUsedIn()
+        if not state.target or not state.leftCard then return false end
+        local h = H() or host
+        local a = app()
+        local pal = daPal()
+        local econKey = getActiveEcon()
+        local itemID = getTargetItemID(state.target)
+        local win = state.window or ((db().quickLookWindow == "24h") and "24h" or "7d")
+        local evalStarted = false
+        if h and type(h.BeginEval) == "function" then
+            local bank = (a and a.getUIPriceBank and a.getUIPriceBank())
+                or (h.app and h.app.getUIPriceBank and h.app.getUIPriceBank())
+            evalStarted = pcall(h.BeginEval, bank)
+        end
+        local ok, err = pcall(renderUsedInSection, itemID, econKey, win, pal, state.usedInExpanded == true)
+        if evalStarted and h and type(h.EndEval) == "function" then
+            pcall(h.EndEval)
+        end
+        if not ok then error(err, 0) end
+        DeepAnalysis.Layout(nil, nil, true)
+        return true
     end
 
     local DA = {
@@ -11547,9 +11881,7 @@ end
         return out
     end
 
-    function DeepAnalysis.Render(target, preserveScroll, restoreOpts)
-        if not DA.ensureBuilt() then return false end
-        if not target then return false end
+    local function renderTargetBody(target, preserveScroll, restoreOpts)
         local h = H() or host
         local a = app()
         local pal = DA.daPal()
@@ -11557,6 +11889,9 @@ end
 
         state.dirtyThemeRender = false
         state._qrCachedIDs = nil
+        state.deBD = nil
+        state._deBDCheckedTarget = nil
+        state._deBDCheckedItemID = nil
         state.lastCurrencyRev = (h and h.Theme and h.Theme.GetCurrencyRevision and h.Theme.GetCurrencyRevision()) or 0
         state.lastDrillSection = nil
         state.sectionAnchorY = {}
@@ -12237,9 +12572,16 @@ end
         -- Disenchanting Analysis Card (disenchantable gear + crafted items)
         local de = state.deCard
         local deTargetLink = target.link or r.outputLink or (rec and rec.outputLink)
-        local deBD = (de and itemID and itemID > 0 and h and h.GetItemDEBreakdown)
-            and h.GetItemDEBreakdown(itemID, deTargetLink, applyAHCut) or nil
-        if de and deBD and type(deBD.outcomes) == "table" and #deBD.outcomes > 0 then
+        local deChecked = (de ~= nil and itemID ~= nil and itemID > 0 and h ~= nil and type(h.GetItemDEBreakdown) == "function")
+        local deBD = deChecked and h.GetItemDEBreakdown(itemID, deTargetLink, applyAHCut) or nil
+        if deChecked then
+            state._deBDCheckedTarget = target
+            state._deBDCheckedItemID = itemID
+        else
+            state._deBDCheckedTarget = nil
+            state._deBDCheckedItemID = nil
+        end
+        if de and type(deBD) == "table" and type(deBD.outcomes) == "table" and #deBD.outcomes > 0 then
             local deRow = nil
             local hasNet = (deBD.netCopper ~= nil and deBD.netCopper > 0)
             if kind == "recipe" and hasNet then
@@ -12418,7 +12760,7 @@ end
             de:Show()
         elseif de then
             state.deRow = nil
-            state.deBD = nil
+            state.deBD = deChecked and false or nil
             state.deOutcomeUsed = 0
             de:Hide()
         end
@@ -12442,7 +12784,7 @@ end
             vendorFloor = vendorFloor,
             vcRow = state.vcRow,
             deRow = state.deRow,
-            deBD = state.deBD,
+            deBD = (type(state.deBD) == "table") and state.deBD or nil,
             asActive = (db().disenchantCrafterArcaneSalvager == true),
             pal = pal,
         })
@@ -12814,7 +13156,7 @@ end
         -- Row 3 Right Column Card 2: Personal Ledger & Cross-Alt Inventory
         local lc = state.ledgerCard
         local detail = (itemID and ns.Model and ns.Model.GetItemDetail)
-            and ns.Model.GetItemDetail(itemID, { char = "all", period = "all", faction = "all", source = "all" })
+            and ns.Model.GetItemDetail(itemID, { char = "all", period = "all", faction = "all", source = "all", skipTransactions = true })
             or nil
         local w7 = (detail and detail.windows and detail.windows.d7) or {}
         local w30 = (detail and detail.windows and detail.windows.d30) or {}
@@ -13064,6 +13406,25 @@ end
         return true
     end
 
+    function DeepAnalysis.Render(target, preserveScroll, restoreOpts)
+        if not DA.ensureBuilt() then return false end
+        if not target then return false end
+        local h = H() or host
+        local a = app()
+        local evalStarted = false
+        if h and type(h.BeginEval) == "function" then
+            local bank = (a and a.getUIPriceBank and a.getUIPriceBank())
+                or (h.app and h.app.getUIPriceBank and h.app.getUIPriceBank())
+            evalStarted = pcall(h.BeginEval, bank)
+        end
+        local ok, res = pcall(renderTargetBody, target, preserveScroll, restoreOpts)
+        if evalStarted and h and type(h.EndEval) == "function" then
+            pcall(h.EndEval)
+        end
+        if not ok then error(res, 0) end
+        return res
+    end
+
     function DeepAnalysis._layoutEconRangeMarkers(ec, innerW)
         if not ec or not ec.rangeTrack then return end
         local trackW = tonumber(innerW) or (ec.rangeTrack.GetWidth and tonumber(ec.rangeTrack:GetWidth())) or 0
@@ -13101,7 +13462,7 @@ end
         end
     end
 
-    function DeepAnalysis._updateWindowWidgets(win)
+    local function updateWindowWidgetsBody(win)
         local ctx = state.lastWindowCtx
         local left = state.leftCard
         if not ctx or ctx.target ~= state.target or not left then return false end
@@ -13253,15 +13614,25 @@ end
             local h = H() or host
             local ms = h and h.MarketScan
             local trendFn = (win == "24h") and (ms and ms.GetItemTrend24h) or (ms and ms.GetItemTrend7d)
+            local trendKey = (win == "24h") and "_trend24" or "_trend7d"
+            local uStart = tonumber(state.usedInPageStart) or 1
+            local uEntries = state._usedInEntries
             for i = 1, usedInShown do
                 local row = state.usedInRows[i]
                 if row and row.tagFs then
                     local oid = tonumber(row.itemID)
+                    local entry = (type(uEntries) == "table") and uEntries[uStart + i - 1] or nil
                     local tPct = nil
-                    if oid and oid > 0 and type(trendFn) == "function" then
+                    local cachedTrend = (entry and entry.outID == oid) and entry[trendKey] or nil
+                    if cachedTrend ~= nil then
+                        if cachedTrend ~= false then tPct = cachedTrend end
+                    elseif oid and oid > 0 and type(trendFn) == "function" then
                         local ok, tObj = pcall(trendFn, oid, ctx.econKey)
                         if ok and type(tObj) == "table" and tObj.trendPct ~= nil then
                             tPct = tonumber(tObj.trendPct)
+                        end
+                        if entry and entry.outID == oid then
+                            entry[trendKey] = (tPct ~= nil) and tPct or false
                         end
                     end
                     if tPct ~= nil then
@@ -13278,6 +13649,23 @@ end
         return true
     end
 
+    function DeepAnalysis._updateWindowWidgets(win)
+        local h = H() or host
+        local a = app()
+        local evalStarted = false
+        if h and type(h.BeginEval) == "function" then
+            local bank = (a and a.getUIPriceBank and a.getUIPriceBank())
+                or (h.app and h.app.getUIPriceBank and h.app.getUIPriceBank())
+            evalStarted = pcall(h.BeginEval, bank)
+        end
+        local ok, res = pcall(updateWindowWidgetsBody, win)
+        if evalStarted and h and type(h.EndEval) == "function" then
+            pcall(h.EndEval)
+        end
+        if not ok then error(res, 0) end
+        return res
+    end
+
     function DeepAnalysis.ShowTarget(target, restoreOpts)
         return DeepAnalysis.Render(target, false, restoreOpts)
     end
@@ -13286,6 +13674,12 @@ end
         state.qlDualCache = nil
         state.lastWindowCtx = nil
         state._qrCachedIDs = nil
+        state.deBD = nil
+        state._deBDCheckedTarget = nil
+        state._deBDCheckedItemID = nil
+        state._usedInEntries = nil
+        state._usedInCacheKey = nil
+        state._usedInRecsRef = nil
         state.dirtyThemeRender = true
     end
 
@@ -13343,6 +13737,9 @@ end
             usedInTotalCount = state.usedInTotalCount or 0,
             usedInShownCount = state.usedInShownCount or 0,
             usedInExpanded = state.usedInExpanded == true,
+            usedInPage = state.usedInPage or 1,
+            usedInTotalPages = state.usedInTotalPages or 1,
+            usedInPageSize = USED_IN_PAGE_SIZE,
             allAhShown = (state.allAhCard and state.allAhCard:IsShown()) and true or false,
             allAhUsed = state.allAhUsedCount or 0,
             allAhFilter = state.allAhFilter,

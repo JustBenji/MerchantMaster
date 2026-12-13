@@ -1550,6 +1550,62 @@ do
 			db.charLevelMode = prevCharLvMode
 			resetCaches()
 		end
+
+		-- 9u. Phase-2 AH-029: MP.IsRecipeKnownByPlayer reuses cached adapter + CURRENT_CHAR_OPTS for _evalCache hits & shared serializers
+		do
+			local sampleRec = nil
+			for _, rec in ipairs(MP.RECIPES.alchemy or {}) do
+				if rec.src ~= "start" and rec.src ~= "gather" and rec.s then
+					sampleRec = rec
+					break
+				end
+			end
+			check(sampleRec ~= nil, "AH-029: Found non-start Alchemy recipe for IsRecipeKnownByPlayer cache test")
+			resetCaches()
+			local origGetKnownInfo = ns.GetRecipeKnownInfo
+			local origIsKnown = ns.IsRecipeKnown
+			local passedRecs, passedOpts = {}, {}
+			local computeCount = 0
+			ns.GetRecipeKnownInfo = function(r, o)
+				computeCount = computeCount + 1
+				return origGetKnownInfo(r, o)
+			end
+			ns.IsRecipeKnown = function(r, o)
+				passedRecs[#passedRecs + 1] = r
+				passedOpts[#passedOpts + 1] = o
+				return origIsKnown(r, o)
+			end
+			ns.BeginEval()
+			local k1 = MP.IsRecipeKnownByPlayer(sampleRec)
+			local k2 = MP.IsRecipeKnownByPlayer(sampleRec)
+			local k3 = MP.IsRecipeKnownByPlayer(sampleRec)
+			local selfCacheCount = 0
+			for _ in pairs((ns._evalCache and ns._evalCache.knownRecByMode and ns._evalCache.knownRecByMode.self) or {}) do
+				selfCacheCount = selfCacheCount + 1
+			end
+			ns.EndEval()
+			ns.GetRecipeKnownInfo = origGetKnownInfo
+			ns.IsRecipeKnown = origIsKnown
+			resetCaches()
+
+			check(k1 == k2 and k2 == k3, "AH-029: Repeated MP.IsRecipeKnownByPlayer calls return consistent result")
+			check(#passedRecs == 3 and passedRecs[1] == passedRecs[2] and passedRecs[2] == passedRecs[3],
+				string.format("AH-029: MP.IsRecipeKnownByPlayer passes identical cached adapter table across repeat calls (n=%d r1=%s r2=%s r3=%s)",
+					#passedRecs, tostring(passedRecs[1]), tostring(passedRecs[2]), tostring(passedRecs[3])))
+			check(passedOpts[1] == passedOpts[2] and passedOpts[2] == passedOpts[3] and passedOpts[1].currentCharOnly == true,
+				"AH-029: MP.IsRecipeKnownByPlayer reuses file-local CURRENT_CHAR_OPTS table")
+			check(computeCount == 1 and selfCacheCount == 1,
+				string.format("AH-029: 3 repeat calls compute GetRecipeKnownInfo once and store 1 _evalCache entry (computes=%d entries=%d)", computeCount, selfCacheCount))
+
+			check(type(MP.SerializeOverrides) == "function" and type(MP.SerializeRewards) == "function" and type(MP.SerializeProfRanks) == "function",
+				"AH-029: MP exports shared SerializeOverrides, SerializeRewards, SerializeProfRanks")
+			check(MP.SerializeOverrides({}) == "" and MP.SerializeOverrides({ [2] = "buy", [1] = "craft" }) == "1=craft,2=buy",
+				"AH-029: MP.SerializeOverrides handles empty and sorted tables")
+			check(MP.SerializeRewards({}) == "" and MP.SerializeRewards({ T1 = { Uncommon = { tokens = 5, copper = 100 } } }) == "T1:Uncommon=5/100",
+				"AH-029: MP.SerializeRewards handles empty and nested reward tables")
+			check(MP.SerializeProfRanks({ engineering = 225, alchemy = { rank = 150, maxRank = 225 } }) == "alchemy=150/225,engineering=225",
+				"AH-029: MP.SerializeProfRanks formats flat and structured profession maps")
+		end
 	end
 end
 

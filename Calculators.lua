@@ -346,12 +346,20 @@ end
 
 -- Throttled live vendor-sell warmer: requests uncached WoW: Forever item data in small batches
 -- without impacting open/idle frame budgets or combat.
+local VENDOR_WARM_MAX_SENT_PER_TICK = 20
+local VENDOR_WARM_MAX_SCANNED_PER_TICK = 60
+
 local vendorWarmQueued = {}
 local vendorWarmQueue = {}
+local vendorWarmHead = 1
+local vendorWarmTail = 0
 local vendorWarmRunning = false
 
 local function stepVendorWarmQueue()
-	if #vendorWarmQueue == 0 then
+	if vendorWarmHead > vendorWarmTail then
+		vendorWarmQueue = {}
+		vendorWarmHead = 1
+		vendorWarmTail = 0
 		vendorWarmRunning = false
 		return
 	end
@@ -364,36 +372,50 @@ local function stepVendorWarmQueue()
 		return
 	end
 	local sent = 0
-	while #vendorWarmQueue > 0 and sent < 20 do
-		local id = table.remove(vendorWarmQueue, 1)
+	local scanned = 0
+	while vendorWarmHead <= vendorWarmTail
+		and sent < VENDOR_WARM_MAX_SENT_PER_TICK
+		and scanned < VENDOR_WARM_MAX_SCANNED_PER_TICK do
+		local id = vendorWarmQueue[vendorWarmHead]
+		vendorWarmQueue[vendorWarmHead] = nil
+		vendorWarmHead = vendorWarmHead + 1
+		scanned = scanned + 1
 		local live = ns.SyncLiveVendorSell(id)
-		if live == nil and ns.RequestItemDataLoad then
-			if ns.RequestItemDataLoad(id) then
+		if live == nil then
+			if ns.RequestItemDataLoad and ns.RequestItemDataLoad(id) then
 				sent = sent + 1
+			else
+				vendorWarmQueued[id] = nil
 			end
 		end
 	end
-	if #vendorWarmQueue > 0 and C_Timer and C_Timer.After then
-		C_Timer.After(0.25, stepVendorWarmQueue)
+	if vendorWarmHead <= vendorWarmTail then
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0.25, stepVendorWarmQueue)
+		else
+			vendorWarmRunning = false
+		end
 	else
+		vendorWarmQueue = {}
+		vendorWarmHead = 1
+		vendorWarmTail = 0
 		vendorWarmRunning = false
 	end
 end
 
 function ns.WarmLiveVendorPrices(itemIDs)
-	if type(itemIDs) ~= "table" or not (C_Item and C_Item.RequestLoadItemDataByID) then return 0 end
+	if not isSafeTable(itemIDs) or not (C_Item and C_Item.RequestLoadItemDataByID) then return 0 end
 	local added = 0
-	for _, id in ipairs(itemIDs) do
+	for i = 1, #itemIDs do
+		local id = itemIDs[i]
 		if isSafeItemID(id) and not vendorWarmQueued[id] then
 			vendorWarmQueued[id] = true
-			local live = ns.SyncLiveVendorSell(id)
-			if live == nil then
-				vendorWarmQueue[#vendorWarmQueue + 1] = id
-				added = added + 1
-			end
+			vendorWarmTail = vendorWarmTail + 1
+			vendorWarmQueue[vendorWarmTail] = id
+			added = added + 1
 		end
 	end
-	if added > 0 and not vendorWarmRunning and C_Timer and C_Timer.After then
+	if (added > 0 or vendorWarmHead <= vendorWarmTail) and not vendorWarmRunning and C_Timer and C_Timer.After then
 		vendorWarmRunning = true
 		C_Timer.After(0.15, stepVendorWarmQueue)
 	end

@@ -16,6 +16,7 @@ SP._instances = setmetatable({}, { __mode = "k" })
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs
 local log10 = math.log10 or function(x) return math.log(x) / math.log(10) end
 local format, tostring, tonumber, type = string.format, tostring, tonumber, type
+local strlower = string.lower
 local pcall, ipairs, pairs = pcall, ipairs, pairs
 
 local LINE_SOFT_TEX = "Interface\\AddOns\\" .. tostring(addonName or "MerchantMaster") .. "\\Assets\\apple\\line_soft.tga"
@@ -786,10 +787,10 @@ function H.computeNiceTicks(lo, hi, maxTicks, isMoney)
     return niceLo, niceHi, ticks, step
 end
 
-function H.subdivideCurve(points, stepsPerSeg, minY, maxY)
+function H.subdivideCurve(points, stepsPerSeg, minY, maxY, outBuf)
     local Chart = ns.Analytics and ns.Analytics.Chart
     if Chart and type(Chart.SubdivideMonotoneCubic) == "function" then
-        return Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY)
+        return Chart.SubdivideMonotoneCubic(points, stepsPerSeg, minY, maxY, outBuf)
     end
     return points
 end
@@ -2569,6 +2570,15 @@ function Builders.pickerModal(view)
                     if item.itemID == cand.itemID then found = true; break end
                 end
                 if not found then
+                    if cand.nameLower == nil then
+                        cand.nameLower = strlower(tostring(cand.name or ""))
+                    end
+                    for pi = 1, #portList do
+                        local pItem = portList[pi]
+                        if pItem.nameLower == nil then
+                            pItem.nameLower = strlower(tostring(pItem.name or ""))
+                        end
+                    end
                     portList[#portList + 1] = cand
                     table.sort(portList, function(a, b)
                         if (a.netValue or 0) ~= (b.netValue or 0) then
@@ -2577,7 +2587,7 @@ function Builders.pickerModal(view)
                         if (a.qty or 0) ~= (b.qty or 0) then
                             return (a.qty or 0) > (b.qty or 0)
                         end
-                        local na, nb = string.lower(tostring(a.name or "")), string.lower(tostring(b.name or ""))
+                        local na, nb = a.nameLower or "", b.nameLower or ""
                         if na ~= nb then return na < nb end
                         if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
                         return tostring(a.key or "") < tostring(b.key or "")
@@ -3401,24 +3411,42 @@ function Render.paintChart(view)
     end
 
     local nPts = #pts
-    local rawScrX, rawScrY = {}, {}
+    local rawScrX = plot._rawScrX
+    if not rawScrX then rawScrX = {}; plot._rawScrX = rawScrX end
+    local rawScrY = plot._rawScrY
+    if not rawScrY then rawScrY = {}; plot._rawScrY = rawScrY end
     for i = 1, nPts do
         local x = (nPts == 1) and (pw * 0.5) or (((i - 1) / (nPts - 1)) * pw)
         local y = H.clamp(((vals[i] - lo) / fullSpan) * ph, 2, ph - 2)
         rawScrX[i], rawScrY[i] = x, y
     end
 
-    local screenPts = {}
+    local screenPts = plot._screenPts
+    if not screenPts then screenPts = {}; plot._screenPts = screenPts end
+    local ptPool = plot._screenPtPool
+    if not ptPool then ptPool = {}; plot._screenPtPool = ptPool end
+    local spCount = 0
     if nPts <= C.MAX_CURVE_PTS then
         for i = 1, nPts do
-            screenPts[i] = { x = rawScrX[i], y = rawScrY[i] }
+            spCount = spCount + 1
+            local pt = ptPool[spCount]
+            if not pt then pt = { x = 0, y = 0 }; ptPool[spCount] = pt end
+            pt.x, pt.y = rawScrX[i], rawScrY[i]
+            screenPts[spCount] = pt
         end
     else
         local stepSample = (nPts - 1) / (C.MAX_CURVE_PTS - 1)
         for s = 0, C.MAX_CURVE_PTS - 1 do
             local idx = min(nPts, max(1, floor(1 + s * stepSample + 0.5)))
-            screenPts[#screenPts + 1] = { x = rawScrX[idx], y = rawScrY[idx] }
+            spCount = spCount + 1
+            local pt = ptPool[spCount]
+            if not pt then pt = { x = 0, y = 0 }; ptPool[spCount] = pt end
+            pt.x, pt.y = rawScrX[idx], rawScrY[idx]
+            screenPts[spCount] = pt
         end
+    end
+    for k = spCount + 1, #screenPts do
+        screenPts[k] = nil
     end
 
     -- Always hide legacy bars so both Return and Portfolio Value render as clean curves with smooth gradient area fill
@@ -3448,7 +3476,8 @@ function Render.paintChart(view)
         if plot.singleHalo then plot.singleHalo:Hide() end
         if plot.singleDot then plot.singleDot:Hide() end
         local stepsPerSeg = (#screenPts <= 24) and 4 or 3
-        smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2)
+        if not plot._smoothOut then plot._smoothOut = {} end
+        smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2, plot._smoothOut)
         if isRet then
             for i = 1, #smooth - 1 do
                 local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
@@ -3917,24 +3946,42 @@ function Render.paintInsightFocus(view, row)
     end
 
     local nPts = #pts
-    local rawScrX, rawScrY = {}, {}
+    local rawScrX = fPlot._rawScrX
+    if not rawScrX then rawScrX = {}; fPlot._rawScrX = rawScrX end
+    local rawScrY = fPlot._rawScrY
+    if not rawScrY then rawScrY = {}; fPlot._rawScrY = rawScrY end
     for i = 1, nPts do
         local x = (nPts == 1) and (pw * 0.5) or (((i - 1) / (nPts - 1)) * pw)
         local y = H.clamp((((pts[i].price or 0) - loVal) / fullSpan) * ph, 2, ph - 2)
         rawScrX[i], rawScrY[i] = x, y
     end
 
-    local screenPts = {}
+    local screenPts = fPlot._screenPts
+    if not screenPts then screenPts = {}; fPlot._screenPts = screenPts end
+    local ptPool = fPlot._screenPtPool
+    if not ptPool then ptPool = {}; fPlot._screenPtPool = ptPool end
+    local spCount = 0
     if nPts <= C.MAX_CURVE_PTS then
         for i = 1, nPts do
-            screenPts[i] = { x = rawScrX[i], y = rawScrY[i] }
+            spCount = spCount + 1
+            local pt = ptPool[spCount]
+            if not pt then pt = { x = 0, y = 0 }; ptPool[spCount] = pt end
+            pt.x, pt.y = rawScrX[i], rawScrY[i]
+            screenPts[spCount] = pt
         end
     else
         local stepSample = (nPts - 1) / (C.MAX_CURVE_PTS - 1)
         for s = 0, C.MAX_CURVE_PTS - 1 do
             local idx = min(nPts, max(1, floor(1 + s * stepSample + 0.5)))
-            screenPts[#screenPts + 1] = { x = rawScrX[idx], y = rawScrY[idx] }
+            spCount = spCount + 1
+            local pt = ptPool[spCount]
+            if not pt then pt = { x = 0, y = 0 }; ptPool[spCount] = pt end
+            pt.x, pt.y = rawScrX[idx], rawScrY[idx]
+            screenPts[spCount] = pt
         end
+    end
+    for k = spCount + 1, #screenPts do
+        screenPts[k] = nil
     end
 
     local glowAlpha = isLight and 0.10 or 0.15
@@ -3953,7 +4000,8 @@ function Render.paintInsightFocus(view, row)
         if fPlot.singleHalo then fPlot.singleHalo:Hide() end
         if fPlot.singleDot then fPlot.singleDot:Hide() end
         local stepsPerSeg = (#screenPts <= 20) and 4 or ((#screenPts <= 30) and 3 or 2)
-        local smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2)
+        if not fPlot._smoothOut then fPlot._smoothOut = {} end
+        local smooth = H.subdivideCurve(screenPts, stepsPerSeg, 2, ph - 2, fPlot._smoothOut)
         for i = 1, #smooth - 1 do
             local cnt, ax1, ay1, ax2, ay2, aAbove, bx1, by1, bx2, by2, bAbove =
                 H.splitSegmentAtZero(smooth[i].x, smooth[i].y, smooth[i + 1].x, smooth[i + 1].y, refY)
@@ -4479,6 +4527,12 @@ function SP.Create(parent, ctx)
     view._pickerCacheCut = nil
     view._lastThemeSig = nil
     view._layoutMode = "split"
+    view._dirty = false
+    view._layoutDirty = false
+    view._themeDirty = false
+    view._pendingLayoutW = nil
+    view._pendingLayoutH = nil
+    view._resizePaintTimer = nil
 
     Builders.heroCard(view)
     Builders.chartCard(view)
@@ -4545,11 +4599,31 @@ function SP.Create(parent, ctx)
 
     if view.HookScript then
         view:HookScript("OnShow", function()
-            if view._dirty then
-                SP.Refresh(view._ctx)
+            local needLayout = (view._layoutDirty == true)
+            local needRefresh = (view._dirty == true)
+            local needTheme = (view._themeDirty == true)
+            if needLayout then
+                view._layoutDirty = false
+                SP.Layout(view._pendingLayoutW or view._layoutW, view._pendingLayoutH or view._layoutH, {
+                    deferPaint = (needRefresh or needTheme),
+                })
+            end
+            if needRefresh then
+                view._themeDirty = false
+                SP.Refresh(view._ctx, needTheme and { forceTheme = true } or nil)
+            elseif needTheme then
+                view._themeDirty = false
+                Render.paintAll(view, true)
             end
         end)
         view:HookScript("OnHide", function()
+            if view._resizePaintTimer then
+                if type(view._resizePaintTimer.Cancel) == "function" then
+                    pcall(view._resizePaintTimer.Cancel, view._resizePaintTimer)
+                end
+                view._resizePaintTimer = nil
+                view._layoutDirty = true
+            end
             if view.holdingsCard and view.holdingsCard.scrollbar then
                 view.holdingsCard.scrollbar:StopDrag()
             end
@@ -4559,7 +4633,13 @@ function SP.Create(parent, ctx)
             local nw = H.safeNum(w, 0) or 0
             local nh = H.safeNum(h, 0) or 0
             if nw >= 200 and nh >= 200 and (abs(nw - (self._layoutW or 0)) >= 2 or abs(nh - (self._layoutH or 0)) >= 2) then
-                SP.Layout(nw, nh)
+                if not H.shown(self) then
+                    self._pendingLayoutW = nw
+                    self._pendingLayoutH = nh
+                    self._layoutDirty = true
+                    return
+                end
+                SP.Layout(nw, nh, { fromResize = true })
             end
         end)
     end
@@ -4569,6 +4649,11 @@ function SP.Create(parent, ctx)
             view._lastThemeSig = nil
             if view.pickerModal then view.pickerModal._lastThemeSig = nil end
             if view.gakModal then view.gakModal._lastThemeSig = nil end
+            if not H.shown(view) then
+                view._themeDirty = true
+                return
+            end
+            view._themeDirty = false
             Render.paintAll(view, true)
         end)
     end
@@ -4576,6 +4661,8 @@ function SP.Create(parent, ctx)
         ns.Theme.OnCurrencyChanged(function()
             if H.shown(view) then
                 Render.paintAll(view, false)
+            else
+                view._themeDirty = true
             end
         end)
     end
@@ -4604,12 +4691,122 @@ function SP.CloseModals()
     H.hideTooltip()
 end
 
-function SP.Invalidate()
+function H.isTrackedRelevant(view, itemIDs)
+    if type(itemIDs) ~= "table" then return true end
+    if view and H.shown(view.pickerModal) then return true end
     local M = ns.StockPortfolioModel
-    if M and type(M.Invalidate) == "function" then
-        M.Invalidate()
+    local changedIDs, changedNames = {}, {}
+    local hasID, hasName = false, false
+    local function addID(v)
+        local n = H.safeNum(v, nil)
+        if n and n > 0 then
+            local f = floor(n + 0.5)
+            if f >= 1 then changedIDs[f] = true; hasID = true end
+        end
+    end
+    local function addName(v)
+        if not H.isSecret(v) and type(v) == "string" and v ~= "" then
+            changedNames[v] = true
+            hasName = true
+        end
+    end
+    if itemIDs.ids ~= nil or itemIDs.names ~= nil then
+        if type(itemIDs.ids) == "table" then
+            for k, v in pairs(itemIDs.ids) do
+                if v ~= false then
+                    if type(v) == "number" then addID(v) else addID(k) end
+                end
+            end
+        end
+        if type(itemIDs.names) == "table" then
+            for k, v in pairs(itemIDs.names) do
+                if v ~= false then
+                    if type(v) == "string" then addName(v) else addName(k) end
+                end
+            end
+        end
+    else
+        for k, v in pairs(itemIDs) do
+            if v ~= false then
+                if type(v) == "number" then addID(v)
+                elseif type(k) == "number" then addID(k)
+                elseif type(v) == "string" then addName(v)
+                elseif type(k) == "string" then addName(k) end
+            end
+        end
+    end
+    if not hasID and not hasName then return false end
+
+    local trackedIDs, trackedNames = {}, {}
+    local function markTracked(rawID, optName)
+        local n = H.safeNum(rawID, nil)
+        local id = (n and n > 0) and floor(n + 0.5) or nil
+        if id and id >= 1 then
+            trackedIDs[id] = true
+            if hasName then
+                if type(optName) == "string" and optName ~= "" then
+                    trackedNames[optName] = true
+                elseif type(ns.ItemName) == "function" then
+                    local okN, nm = pcall(ns.ItemName, id)
+                    if okN and not H.isSecret(nm) and type(nm) == "string" and nm ~= "" then
+                        trackedNames[nm] = true
+                    end
+                end
+            end
+        end
+    end
+    if M and type(M.GetStore) == "function" then
+        local st = M.GetStore(view and view._econ or nil)
+        if type(st) == "table" and type(st.tracked) == "table" then
+            for rawID, entry in pairs(st.tracked) do
+                if type(entry) == "table" and entry.enabled ~= false then
+                    markTracked(rawID)
+                end
+            end
+        end
+    end
+    local rows = view and view._snapshot and view._snapshot.rows
+    if type(rows) == "table" then
+        for i = 1, #rows do
+            local r = rows[i]
+            if type(r) == "table" then
+                markTracked(r.itemID, r.name)
+            end
+        end
+    end
+    if hasID then
+        for id in pairs(changedIDs) do
+            if trackedIDs[id] then return true end
+        end
+    end
+    if hasName then
+        for nm in pairs(changedNames) do
+            if trackedNames[nm] then return true end
+        end
+    end
+    return false
+end
+
+function SP.Invalidate(reason, itemIDs)
+    if reason == "items" or reason == "currency" or reason == "equipment"
+        or reason == "sellers" or reason == "de_obs" or reason == "cooldown"
+        or reason == "skills" or reason == "professions" or reason == "known" or reason == "rep" then
+        return
     end
     local view = SP._view
+    if type(itemIDs) == "table" and (reason == "ownership" or reason == "item_prices" or reason == "bags") then
+        if not H.isTrackedRelevant(view, itemIDs) then
+            return
+        end
+    end
+    local M = ns.StockPortfolioModel
+    if M then
+        if reason == nil or reason == "all" or reason == "economy" or reason == "accounting" then
+            if type(M.Invalidate) == "function" then M.Invalidate() end
+        elseif reason == "prices" or reason == "item_prices" or reason == "snapshot" or reason == "tsm" or reason == "ah_scan" then
+            if type(M.InvalidatePriceHistory) == "function" then M.InvalidatePriceHistory() end
+        end
+    end
     if view then
         view._dirty = true
         view._pickerRawCache = {}
@@ -4635,6 +4832,16 @@ function SP.Refresh(ctx, opts)
         view._lastHostSearch = ctx.search
         view._searchQuery = ctx.search
         view._scrollOffset = 0
+    end
+    if not H.shown(view) and opts.forceWhileHidden ~= true then
+        view._dirty = true
+        return
+    end
+    if view._resizePaintTimer then
+        if type(view._resizePaintTimer.Cancel) == "function" then
+            pcall(view._resizePaintTimer.Cancel, view._resizePaintTimer)
+        end
+        view._resizePaintTimer = nil
     end
     local econ = (type(ctx) == "table" and type(ctx.econInfo) == "table" and (ctx.econInfo.effectiveKey or ctx.econInfo.key)) or nil
     if (type(econ) ~= "string" or econ == "") and type(ns.ResolveEconKey) == "function" then
@@ -4664,12 +4871,15 @@ function SP.Refresh(ctx, opts)
     if cacheReset and not opts.skipPickerRepaint and H.shown(view.pickerModal) then
         Render.rebuildPickerCandidates(view, false)
     end
-    Render.paintAll(view, false, opts)
+    local forceTheme = (opts.forceTheme == true) or (view._themeDirty == true)
+    view._themeDirty = false
+    Render.paintAll(view, forceTheme, opts)
 end
 
-function SP.Layout(width, height)
+function SP.Layout(width, height, opts)
     local view = SP._view
     if not view then return end
+    opts = type(opts) == "table" and opts or nil
     local w = H.safeNum(width, 0) or 0
     local h = H.safeNum(height, 0) or 0
     if w <= 120 then
@@ -4696,6 +4906,15 @@ function SP.Layout(width, height)
     end
     w = max(360, floor(w + 0.5))
     h = max(420, floor(h + 0.5))
+    if not H.shown(view) and not (opts and opts.forceWhileHidden == true) then
+        view._pendingLayoutW = w
+        view._pendingLayoutH = h
+        view._layoutDirty = true
+        return
+    end
+    view._layoutDirty = false
+    view._pendingLayoutW = nil
+    view._pendingLayoutH = nil
     view._layoutW = w
     view._layoutH = h
 
@@ -4817,11 +5036,32 @@ function SP.Layout(width, height)
         end
     end
 
-    if view._snapshot then
-        Render.paintHero(view)
-        Render.paintChart(view)
-        Render.paintInsightCard(view)
-        Render.paintRowsOnly(view)
+    if view._snapshot and not (opts and opts.deferPaint == true) then
+        if opts and opts.fromResize == true and _G.C_Timer and type(_G.C_Timer.NewTimer) == "function" then
+            if view._resizePaintTimer and type(view._resizePaintTimer.Cancel) == "function" then
+                pcall(view._resizePaintTimer.Cancel, view._resizePaintTimer)
+            end
+            view._resizePaintTimer = _G.C_Timer.NewTimer(0.05, function()
+                view._resizePaintTimer = nil
+                if H.shown(view) and view._snapshot then
+                    Render.paintHero(view)
+                    Render.paintChart(view)
+                    Render.paintInsightCard(view)
+                    Render.paintRowsOnly(view)
+                end
+            end)
+        else
+            if view._resizePaintTimer then
+                if type(view._resizePaintTimer.Cancel) == "function" then
+                    pcall(view._resizePaintTimer.Cancel, view._resizePaintTimer)
+                end
+                view._resizePaintTimer = nil
+            end
+            Render.paintHero(view)
+            Render.paintChart(view)
+            Render.paintInsightCard(view)
+            Render.paintRowsOnly(view)
+        end
     end
 end
 

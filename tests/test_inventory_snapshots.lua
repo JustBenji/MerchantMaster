@@ -1952,4 +1952,152 @@ do
 	app.panel = savedPanel
 end
 
+---------------------------------------------------------------------------------------------------
+-- 7. P1 Performance Regressions: AN-025 (SyncPortfolio single scan/batch/basisDiffs) & AN-038 (Tooltips)
+---------------------------------------------------------------------------------------------------
+do
+	resetAllState({ playerName = "PerfSync", now = 1796000000 })
+	local curChar = app.charKey
+	local econ = "Normal-Horde"
+	local nowTs = hostEnv.getFixtureNow()
+
+	-- AN-025: SyncPortfolio scans live bags once (not 4x), skips middle AnalyzePortfolio, batches BLANK_ITEM via CorrectBatch
+	ns.ITEM_NAMES_BY_ID[2447] = "Peacebloom"
+	ns.ITEM_IDS_BY_NAME["Peacebloom"] = 2447
+	ns.ITEM_NAMES_BY_ID[4306] = "Silk Cloth"
+	ns.ITEM_IDS_BY_NAME["Silk Cloth"] = 4306
+	local bagSlotQueries = 0
+	local origCont = _G.C_Container
+	_G.C_Container = {
+		GetContainerNumSlots = function(b)
+			if b == 0 then bagSlotQueries = bagSlotQueries + 1; return 2 end
+			return 0
+		end,
+		GetContainerItemInfo = function(b, s)
+			if b == 0 and s == 1 then
+				return { itemID = 2447, stackCount = 3, hyperlink = "|Hitem:2447|h[Peacebloom]|h", isBound = false }
+			end
+			return nil
+		end,
+	}
+	Store.Append({ type = "AH_BUY", char = curChar, econ = econ, itemID = 2447, qty = 10, unit = 100, total = -1000, time = nowTs - 600, where = "AH" })
+	Store.Append({ type = "AH_SELL", char = curChar, econ = econ, itemID = 0, qty = 1, unit = 150, total = 150, time = nowTs - 300, where = "AH", extra = { name = "Peacebloom", gross = 150, fee = 0 } })
+	Store.Append({ type = "AH_SELL", char = curChar, econ = econ, itemID = 0, qty = 2, unit = 150, total = 300, time = nowTs - 200, where = "AH", extra = { name = "Peacebloom", gross = 300, fee = 0 } })
+	Store.Append({ type = "AH_BUY", char = curChar, econ = econ, itemID = 0, qty = 1, unit = 200, total = -200, time = nowTs - 100, where = "AH", extra = { name = "Silk Cloth" } })
+	Store.db.inventory = Store.db.inventory or {}
+	Store.db.inventory[curChar] = { econ = econ, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {}, bankAt = nowTs - 50, updatedAt = nowTs - 50 }
+
+	local analyzeCalls, batchCalls, singleCorrectCalls = 0, 0, 0
+	local origAnalyze = Inventory.AnalyzePortfolio
+	local origCorrectBatch = Store.CorrectBatch
+	local origCorrect = Store.Correct
+	Inventory.AnalyzePortfolio = function(...) analyzeCalls = analyzeCalls + 1; return origAnalyze(...) end
+	Store.CorrectBatch = function(...) batchCalls = batchCalls + 1; return origCorrectBatch(...) end
+	Store.Correct = function(...) singleCorrectCalls = singleCorrectCalls + 1; return origCorrect(...) end
+
+	local syncRes = Inventory.SyncPortfolio({ char = curChar, econ = econ, bankOpen = false, now = nowTs, reconcileBasis = true })
+	Inventory.AnalyzePortfolio = origAnalyze
+	Store.CorrectBatch = origCorrectBatch
+	Store.Correct = origCorrect
+	_G.C_Container = origCont
+
+	check(syncRes and syncRes.ok == true, "7a-an025: SyncPortfolio(reconcileBasis=true) completes cleanly")
+	eq(analyzeCalls, 2, "7a-an025: SyncPortfolio calls AnalyzePortfolio exactly twice (before + after, no middle pass)")
+	eq(batchCalls, 1, "7a-an025: SyncPortfolio repairs all 3 BLANK_ITEM rows in 1 batched CorrectBatch call")
+	eq(singleCorrectCalls, 0, "7a-an025: SyncPortfolio makes 0 per-row Store.Correct calls when CorrectBatch is present")
+	check(bagSlotQueries <= 2, "7a-an025: live bag container slots queried once (no 4x rescan; got " .. tostring(bagSlotQueries) .. ")")
+	local blankLeft = 0
+	for _, f in ipairs(syncRes.after.findings or {}) do if f.code == "BLANK_ITEM" then blankLeft = blankLeft + 1 end end
+	eq(blankLeft, 0, "7a-an025: all 3 resolvable BLANK_ITEM rows repaired cleanly")
+	check(syncRes.auditEntry.basisAdjusted >= 1, "7a-an025: direct computeBasisDiffs still aligns excess basis accurately")
+
+	-- AN-038: Tooltips economy override invalidation, ring buffer + O(1) formatJobs queue, and live now() breakdownCtx TTLs
+	local tipNow = 1796000000
+	hostEnv.setFixtureNow(tipNow)
+	MerchantMasterDB.ttEnabled = true
+	MerchantMasterDB.anTooltips = true
+	MerchantMasterDB.anTooltipInventory = true
+	MerchantMasterDB.ttInvByChar = false
+	MerchantMasterDB.ttHideEmpty = true
+	Store.db.lots[curChar] = { [2447] = { { qty = 5, unit = 100, postedAt = tipNow - 51 * 3600 } } }
+	Store.db.inTransitMail = {
+		{ id = "tr:an038", fromChar = "Alt", toChar = curChar, econ = econ, sentAt = tipNow - 100, expiresAt = tipNow + 1800, items = { [4306] = 4 }, money = 0 },
+	}
+	Store.db.inventory[curChar] = { econ = econ, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {}, updatedAt = tipNow }
+	Tooltips.Invalidate()
+
+	local function makeTip()
+		local lines = {}
+		return {
+			_lines = lines,
+			AddDoubleLine = function(_, l, r) lines[#lines + 1] = tostring(l or "") .. "|" .. tostring(r or "") end,
+			AddLine = function(_, l) lines[#lines + 1] = tostring(l or "") end,
+			Show = function() end,
+		}
+	end
+	local function tipHas(t, sub)
+		for _, ln in ipairs(t._lines) do if ln:find(sub, 1, true) then return true end end
+		return false
+	end
+
+	-- Prime at t0 (lot age 51h -> active; transit expires in 30m -> active)
+	local t1 = makeTip()
+	Tooltips.OnTooltipItem(t1, 2447, 1)
+	check(tipHas(t1, "5 total"), "7b-an038: 51h AH lot counted before 52h TTL")
+
+	-- Advance clock +2h on SAME calendar day without bumping Store.version or Inventory.version!
+	-- Item 4306 (not yet in prepared cache) must see expired transit mail (0 total, not frozen 4 total!)
+	-- And live GetItemBreakdown on cached ctx must expire the 53h AH lot too.
+	local verSnap, invVerSnap = Store.version, Inventory.version
+	tipNow = tipNow + 2 * 3600
+	hostEnv.setFixtureNow(tipNow)
+	eq(Store.version, verSnap, "7b-an038 setup: Store.version unchanged")
+	eq(Inventory.version, invVerSnap, "7b-an038 setup: Inventory.version unchanged")
+	local t2 = makeTip()
+	Tooltips.OnTooltipItem(t2, 4306, 1)
+	check(not tipHas(t2, "4 total"), "7b-an038: expired inTransitMail excluded via live now() even when Store/Inventory versions unchanged")
+	local ctxOld = Inventory.PrepareBreakdownContext(econ, tipNow - 2 * 3600)
+	local bdLive = Inventory.GetItemBreakdown(2447, econ, ctxOld, tipNow)
+	eq(bdLive.ah, 0, "7b-an038: GetItemBreakdown evaluates 52h AH lot TTL against live nowTs")
+
+	-- Economy override via ResolveEconKey invalidates Tooltips generation even when app.char.economy is unchanged
+	local savedResEcon = ns.ResolveEconKey
+	local curEconOverride = econ
+	ns.ResolveEconKey = function() return curEconOverride end
+	Tooltips.Invalidate()
+	local tE1 = makeTip()
+	Tooltips.OnTooltipItem(tE1, 2447, 1)
+	curEconOverride = "PvP-Alliance"
+	Store.db.inventory["PvP-Alliance-Forever-PvpAlt"] = { econ = "PvP-Alliance", bags = { [2447] = 9 }, bank = {}, mail = {}, gear = {}, updatedAt = tipNow }
+	local tE2 = makeTip()
+	Tooltips.OnTooltipItem(tE2, 2447, 1)
+	check(tipHas(tE2, "9 total"), "7b-an038: Tooltips generation resolves econ via Store.CurrentCharAndEcon() override")
+	ns.ResolveEconKey = savedResEcon
+
+	-- Ring eviction (>512 items) + head/tail formatJobs queue drain cleanly across batched ticks
+	local origPrepStats = Model.GetPreparedTooltipStats
+	Model.GetPreparedTooltipStats = function() return { avgSell = 100 }, nil, true end
+	local origCTimer = _G.C_Timer
+	local fmtTimers = {}
+	_G.C_Timer = { After = function(_, fn) fmtTimers[#fmtTimers + 1] = fn end }
+	Tooltips.Invalidate()
+	local ids520 = {}
+	for i = 1, 520 do ids520[i] = 50000 + i end
+	Tooltips.PrimeItems(ids520)
+	local safety = 0
+	local tIdx = 1
+	while tIdx <= #fmtTimers and safety < 2000 do
+		local fn = fmtTimers[tIdx]
+		tIdx = tIdx + 1
+		safety = safety + 1
+		fn()
+	end
+	_G.C_Timer = origCTimer
+	Model.GetPreparedTooltipStats = origPrepStats
+	check(safety < 2000, "7b-an038: 520 primed items drain cleanly via O(1) head/tail formatJobs and 512-slot ring buffer")
+	local t520 = makeTip()
+	Tooltips.OnTooltipItem(t520, 50520, 1)
+	check(tipHas(t520, "Avg Sell"), "7b-an038: newest ring entry (50520) served from prepared cache cleanly")
+end
+
 print(string.format("Inventory snapshots suite: %d assertions, 0 failures", assertions))

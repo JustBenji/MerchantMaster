@@ -1019,6 +1019,36 @@ local function isItemPickerShown()
     return (picker ~= nil and (not picker.IsShown or picker:IsShown() == true))
 end
 
+local function computeMailVisSig()
+    local dockMode, _, mailFrameVisible, openMailShown = computeMailDockState()
+    local omfID = ""
+    if openMailShown then
+        omfID = tostring(tonumber(_G.InboxFrame and _G.InboxFrame.openMailID)
+            or tonumber(_G.OpenMailFrame and _G.OpenMailFrame.openMailID) or 0)
+    end
+    local pickerShown = isItemPickerShown() and "1" or "0"
+    local pickerCollapsed = (MH.itemPickerPanel and MH.itemPickerPanel.GetHeight
+        and MH.itemPickerPanel:GetHeight() == 56) and "1" or "0"
+    local presetsShown = (MH.presetsPanel and MH.presetsPanel.IsShown and MH.presetsPanel:IsShown()) and "1" or "0"
+    return tostring(dockMode) .. ":" .. (mailFrameVisible and "1" or "0") .. ":" .. (openMailShown and "1" or "0")
+        .. ":" .. omfID .. ":" .. tostring(state.inboxTab or "items")
+        .. ":" .. (state.pickerHiddenManually and "1" or "0")
+        .. ":" .. pickerShown .. ":" .. pickerCollapsed .. ":" .. presetsShown
+end
+
+local function invalidateBagWritsCache()
+    state._bagWritsCache = nil
+end
+
+local function getCachedBagWrits()
+    if type(state._bagWritsCache) == "table" then
+        return state._bagWritsCache
+    end
+    local scanned = MH.ScanBagWrits()
+    state._bagWritsCache = scanned
+    return scanned
+end
+
 local function canRecoverItemPicker()
     if not state.mailOpen or not state.pendingInitialDock or state.pickerHiddenManually then
         return false
@@ -2978,6 +3008,7 @@ end
 local function hookBlizzardMailVisibility()
     local function onVisChange()
         if _G.MailFrame and type(_G.MailFrame.IsShown) == "function" and not _G.MailFrame:IsShown() then
+            state._lastVisSig = nil
             if isItemPickerShown()
                 or (MH.presetsPanel and MH.presetsPanel.IsShown and MH.presetsPanel:IsShown())
                 or (MH.openMailBtn and MH.openMailBtn.IsShown and MH.openMailBtn:IsShown())
@@ -2986,8 +3017,25 @@ local function hookBlizzardMailVisibility()
             end
             return
         end
+        local dockMode, _, _, openMailShown = computeMailDockState()
+        if dockMode == "hidden" then
+            if openMailShown then
+                hidePickerInternal(MH.itemPickerPanel)
+                safeHide(MH.presetsPanel)
+                safeHide(MH.writDumpBar)
+                safeHide(MH.inboxQuickStrip)
+                if MH.UpdateOpenMailButton then MH.UpdateOpenMailButton() end
+            else
+                hideAllMailPanels()
+            end
+            state._lastVisSig = computeMailVisSig()
+            return
+        end
+        local visSig = computeMailVisSig()
+        if state._lastVisSig == visSig then
+            return
+        end
         MH.RefreshPresetsUI()
-        if MH.UpdateOpenMailButton then MH.UpdateOpenMailButton() end
     end
     local function hookShowHide(frame)
         if not frame or frame._mmPresetsVisHooked then return end
@@ -3002,6 +3050,8 @@ local function hookBlizzardMailVisibility()
         mf:HookScript("OnShow", function()
             state.mailOpen = true
             state.pickerHiddenManually = false
+            state._lastVisSig = nil
+            invalidateBagWritsCache()
             setMailOpenEventsRegistered(true)
             onVisChange()
         end)
@@ -3012,6 +3062,8 @@ local function hookBlizzardMailVisibility()
             state.refreshPending = false
             state.pickerRefreshQueued = false
             state.lastInboxHeaderSig = nil
+            state._lastVisSig = nil
+            invalidateBagWritsCache()
             state.settleSerial = (state.settleSerial or 0) + 1
             state.openSerial = (state.openSerial or 0) + 1
             clearUnsavedConfirm()
@@ -3337,6 +3389,7 @@ do
                 end
             end
         end
+        state._bagWritsCache = out
         return out
     end
 
@@ -3439,6 +3492,10 @@ do
             end
         end
 
+        if attachedNow > 0 then
+            invalidateBagWritsCache()
+        end
+
         local _, verifiedTotal = inspectSendMailAttachments()
         local sentCount = (verifiedTotal > 0) and verifiedTotal or (existingCount + attachedNow)
         if sentCount <= 0 then
@@ -3518,6 +3575,7 @@ do
             if okSend then sent = true end
         end
         state.bypassConfirmRecipient = nil
+        invalidateBagWritsCache()
 
         if state.writDumpFailed or not sent then
             state.writDumpInFlight = false
@@ -3887,11 +3945,17 @@ local function createPresetsPanel(mf)
     if panel.EnableMouseWheel then panel:EnableMouseWheel(true) end
     if panel.SetScript then
         panel:SetScript("OnMouseWheel", function(_, delta)
+            local totalPages = tonumber(panel._totalPages) or 1
+            if totalPages <= 1 then return end
+            local curPage = math.max(1, math.min(totalPages, tonumber(state.presetPage) or 1))
+            local nextPage = curPage
             if (delta or 0) > 0 then
-                state.presetPage = math.max(1, (state.presetPage or 1) - 1)
+                nextPage = math.max(1, curPage - 1)
             elseif (delta or 0) < 0 then
-                state.presetPage = (state.presetPage or 1) + 1
+                nextPage = math.min(totalPages, curPage + 1)
             end
+            if nextPage == curPage then return end
+            state.presetPage = nextPage
             MH.RefreshPresetsUI({ skipItemPicker = true })
         end)
     end
@@ -4407,11 +4471,17 @@ local function createItemPickerPanel(mf)
     if panel.EnableMouseWheel then panel:EnableMouseWheel(true) end
     if panel.SetScript then
         panel:SetScript("OnMouseWheel", function(_, delta)
+            local totalPages = tonumber(panel._totalPages) or 1
+            if totalPages <= 1 then return end
+            local curPage = math.max(1, math.min(totalPages, tonumber(state.itemPage) or 1))
+            local nextPage = curPage
             if (delta or 0) > 0 then
-                state.itemPage = math.max(1, (state.itemPage or 1) - 1)
+                nextPage = math.max(1, curPage - 1)
             elseif (delta or 0) < 0 then
-                state.itemPage = (state.itemPage or 1) + 1
+                nextPage = math.min(totalPages, curPage + 1)
             end
+            if nextPage == curPage then return end
+            state.itemPage = nextPage
             MH.RefreshItemPickerUI()
         end)
     end
@@ -4546,7 +4616,7 @@ function MH.UpdateOpenMailButton()
     return false
 end
 
-function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig)
+function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig, presetEntries)
     local picker = MH.itemPickerPanel
     if not picker then return nil end
     local dockMode = computeMailDockState()
@@ -4566,7 +4636,7 @@ function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig)
     end
     local pal = getPalette()
     local activeCat = state.itemCategory or "all"
-    local presetCount = #(MH.BuildPresetRecipientEntries() or {})
+    local presetCount = (type(presetEntries) == "table") and #presetEntries or #(MH.BuildPresetRecipientEntries() or {})
     local collapsedForRecipients = (dockMode == "send") or (state.inboxTab == "recipients" and presetCount > 0)
 
     if picker.titleFs and picker.titleFs.SetPoint and picker.refreshBtn then
@@ -4686,6 +4756,7 @@ function MH.RefreshItemPickerUI(precomputedSig, hasPrecomputedSig)
         end
     end
 
+    picker._totalPages = collapsedForRecipients and 1 or totalPages
     local hasPager = (not collapsedForRecipients) and (totalPages > 1)
     local hiddenOverflow = math.max(0, total - visibleCount)
     if picker.prevBtn then
@@ -4829,13 +4900,23 @@ function MH.RefreshPresetsUI(opts)
 
     if panel then
         if not showPanel then
+            panel._totalPages = 1
             panel:Hide()
         else
             local inboxCollapsed = (dockMode == "inbox") and ((state.inboxTab or "items") ~= "recipients")
             local inboxExpanded = (dockMode == "inbox") and ((state.inboxTab or "items") == "recipients")
 
             -- Status pill (strictly clamped to 260px inside 280px panel)
-            local isSaved, savedEntry = MH.IsSavedMailRecipient(curTrim)
+            local isSaved, savedEntry = false, nil
+            if curKey ~= "" then
+                for _, entry in ipairs(entries) do
+                    if entry.key == curKey then
+                        isSaved = true
+                        savedEntry = entry
+                        break
+                    end
+                end
+            end
             local statusText, statusVariant, statusHex
             if dockMode == "send" and type(state.writDumpStatus) == "string" and state.writDumpStatus ~= "" then
                 statusText = state.writDumpStatus
@@ -5002,6 +5083,7 @@ function MH.RefreshPresetsUI(opts)
                 end
             end
 
+            panel._totalPages = inboxCollapsed and 1 or totalPages
             local showSafety = (dockMode == "send") and not inboxCollapsed
             local hasPager = (not inboxCollapsed) and (totalPages > 1)
             local hiddenOverflow = math.max(0, total - visibleCount)
@@ -5076,7 +5158,7 @@ function MH.RefreshPresetsUI(opts)
                 if picker.ClearAllPoints then picker:ClearAllPoints() end
                 picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
                 if dockMode == "send" and MH.RefreshItemPickerUI and picker.GetHeight and picker:GetHeight() ~= 56 then
-                    MH.RefreshItemPickerUI()
+                    MH.RefreshItemPickerUI(nil, false, entries)
                 end
             elseif state.pickerHiddenManually then
                 hidePickerInternal(picker)
@@ -5086,7 +5168,7 @@ function MH.RefreshPresetsUI(opts)
             picker:SetPoint("TOPLEFT", mf, "TOPRIGHT", MH.DOCK_GAP_X, 0)
             showPickerInternal(picker)
             state.pendingInitialDock = false
-            if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI() end
+            if MH.RefreshItemPickerUI then MH.RefreshItemPickerUI(nil, false, entries) end
         else
             hidePickerInternal(picker)
         end
@@ -5115,7 +5197,7 @@ function MH.RefreshPresetsUI(opts)
     local showWritDumpBar = (dockMode == "send") and isWritTargetSelected
     if bar then
         if showWritDumpBar and mf then
-            local bagWrits = MH.ScanBagWrits()
+            local bagWrits = getCachedBagWrits()
             local dumpLabel
             if state.writDumpInFlight then
                 dumpLabel = "Sending..."
@@ -5164,6 +5246,9 @@ function MH.RefreshPresetsUI(opts)
         strip:Hide()
     end
 
+    if not skipItemPicker then
+        state._lastVisSig = computeMailVisSig()
+    end
     return entries, disp
 end
 
@@ -5204,6 +5289,8 @@ function MH.OnEvent(self, event, arg1, arg2)
         state.openSerial = (state.openSerial or 0) + 1
         local openTok = state.openSerial
         state.lastInboxHeaderSig = nil
+        state._lastVisSig = nil
+        invalidateBagWritsCache()
         if not state.active then
             state.statusText = "Ready"
             state.statusKind = "muted"
@@ -5235,6 +5322,8 @@ function MH.OnEvent(self, event, arg1, arg2)
         state.refreshPending = false
         state.pickerRefreshQueued = false
         state.lastInboxHeaderSig = nil
+        state._lastVisSig = nil
+        invalidateBagWritsCache()
         state.settleSerial = (state.settleSerial or 0) + 1
         state.openSerial = (state.openSerial or 0) + 1
         state.writDumpInFlight = false
@@ -5250,6 +5339,7 @@ function MH.OnEvent(self, event, arg1, arg2)
         setRegenWatch(false)
     elseif event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_FAILED" or event == "MAIL_SEND_SUCCESS" then
         clearUnsavedConfirm()
+        invalidateBagWritsCache()
         if event == "MAIL_SEND_SUCCESS" then
             state.writDumpInFlight = false
             state.writDumpFailed = false
@@ -5336,6 +5426,7 @@ function MH.OnEvent(self, event, arg1, arg2)
             end
         end
     elseif event == "BAG_UPDATE_DELAYED" then
+        invalidateBagWritsCache()
         if state.active and state.waitingServer and state.lastAttTake then
             local curNum = (type(_G.GetInboxNumItems) == "function") and _G.GetInboxNumItems() or 0
             if not hasSecret(curNum) then

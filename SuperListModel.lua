@@ -2084,7 +2084,8 @@ do
 
         local marginPct = (craftCost > 0) and ((avgProfit / craftCost) * 100) or 999
 
-        local base = ns.RecipeStats and ns.RecipeStats.Get and ns.RecipeStats.Get(recipe, context) or {}
+        local getMeta = ns.RecipeStats and (ns.RecipeStats.GetMeta or ns.RecipeStats.Get)
+        local base = getMeta and getMeta(recipe, context) or {}
         local row = {}
         for i = 1, #C.COPY_FIELDS do
             local k = C.COPY_FIELDS[i]
@@ -2305,38 +2306,8 @@ do
             end
         end
 
-        local affectedEntries, affectedStubs = {}, {}
-        for i = 1, #catalog do
-            local entry = catalog[i]
-            local rec = entry and entry.recipe
-            if type(rec) == "table" then
-                local hit = (rec.outputItemID and expanded[rec.outputItemID]) or (rec.recipeItemID and expanded[rec.recipeItemID])
-                if not hit then
-                    local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
-                    if type(reags) == "table" then
-                        for j = 1, #reags do
-                            local rg = reags[j]
-                            local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
-                            if rid and expanded[rid] then
-                                hit = true
-                                break
-                            end
-                        end
-                    end
-                end
-                if hit then
-                    affectedEntries[#affectedEntries + 1] = entry
-                    affectedStubs[#affectedStubs + 1] = { recipe = rec }
-                end
-            end
-        end
-        if #affectedEntries == 0 then return 0 end
-
         local stats = ns.RecipeStats
-        if stats and stats.RepairItemsInPlace then
-            pcall(stats.RepairItemsInPlace, affectedStubs, context, expanded)
-        end
-
+        local favorDirty = (stats and stats.HasFavorInput and stats.HasFavorInput(expanded)) == true
         local posByKey, posByRecipe = {}, {}
         for i = 1, #rows do
             local r = rows[i]
@@ -2344,6 +2315,69 @@ do
                 if r.key ~= nil then posByKey[r.key] = i end
                 if r.recipe ~= nil then posByRecipe[r.recipe] = i end
             end
+        end
+
+        local affectedEntries, affectedTargets = {}, {}
+        for i = 1, #catalog do
+            local entry = catalog[i]
+            local rec = entry and entry.recipe
+            if type(rec) == "table" then
+                local existingPos = (entry.key ~= nil and posByKey[entry.key]) or posByRecipe[rec]
+                local existingRow = existingPos and rows[existingPos] or nil
+                local outID = rec.outputItemID
+                local eligible = (existingRow ~= nil)
+                local reags = nil
+                if not eligible then
+                    if not rec.isEnchant
+                        and (tonumber(rec.cd) or 0) < 60
+                        and not (readable(rec.toolItemID) and (tonumber(rec.toolItemID) or 0) > 0)
+                        and numeric(outID) and outID > 0 then
+                        local unitVendorSell = ns.GetVendorSellPrice and ns.GetVendorSellPrice(outID) or nil
+                        if numeric(unitVendorSell) and unitVendorSell > 0 then
+                            reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+                            if type(reags) == "table" and #reags > 0 then
+                                eligible = true
+                            end
+                        end
+                    end
+                end
+                if eligible then
+                    local hit = (outID and expanded[outID]) or (rec.recipeItemID and expanded[rec.recipeItemID])
+                    if not hit and favorDirty and existingRow and type(existingRow.craftAbility) == "table"
+                        and numeric(existingRow.craftAbility.vendorFavorCost) then
+                        hit = true
+                    end
+                    if not hit then
+                        if reags == nil then
+                            reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+                        end
+                        if type(reags) == "table" then
+                            for j = 1, #reags do
+                                local rg = reags[j]
+                                local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+                                if rid and expanded[rid] then
+                                    hit = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if hit then
+                        affectedEntries[#affectedEntries + 1] = entry
+                        affectedTargets[#affectedTargets + 1] = existingRow or { recipe = rec }
+                    end
+                end
+            end
+        end
+        if #affectedEntries == 0 then
+            if favorDirty and stats and stats.RepairItemsInPlace then
+                pcall(stats.RepairItemsInPlace, affectedTargets, context, expanded, true)
+            end
+            return 0
+        end
+
+        if stats and stats.RepairItemsInPlace then
+            pcall(stats.RepairItemsInPlace, affectedTargets, context, expanded, true)
         end
 
         local changedCount = 0
@@ -2437,6 +2471,7 @@ do
                 total = #catalog,
                 generation = 0,
                 running = false,
+                warmed = false,
                 completed = false,
             }
             dsBucket[sig] = state
@@ -2463,6 +2498,7 @@ do
         state.generation = state.generation + 1
         local token = state.generation
         state.running = true
+        state.warmed = false
 
         local function isCurrent()
             return state.running and state.generation == token
@@ -2488,6 +2524,20 @@ do
         local function runStep()
             if not isCurrent() then return end
             if deferStepForCombat(state, context, defer, step) then return end
+            if not state.warmed then
+                local warmSlice = state.background and 0.8 or C.BUDGET_MS
+                if defer then
+                    if stats and stats.WarmStep and stats.WarmStep(context, warmSlice, true) then
+                        if not isCurrent() then return end
+                        defer(step)
+                        return
+                    end
+                    state.warmed = true
+                else
+                    while stats and stats.WarmStep and stats.WarmStep(context, warmSlice, true) do end
+                    state.warmed = true
+                end
+            end
             if state.tier1Authoritative and not state.tier1Notified and state.onTierReady and state.index > state.tier1Target then
                 state.tier1Notified = true
                 state.onTierReady(state.rows, state.scanned, total)
@@ -2812,12 +2862,169 @@ do
         end
     end
 
+    local function quoteBetter(a, b)
+        local de = a.qEff - b.qEff
+        if de > 1e-12 then return true end
+        if de < -1e-12 then return false end
+        local dp = a.qProfit - b.qProfit
+        if dp > C.EPS then return true end
+        if dp < -C.EPS then return false end
+        if a.key ~= b.key then return a.key < b.key end
+        return a.ord < b.ord
+    end
+
+    local function refreshCandidateQuote(c, sharedPool, remBudget)
+        if not c.active then return false end
+        local remCap = c.effectiveCap - c.crafts
+        if remCap <= 0 then
+            c.stopReason = c.isAllVendor and "vendor_loop" or "craft_cap"
+            c.active = false
+            return false
+        end
+
+        local ahLeaves = c.ahLeaves
+        local nL = #ahLeaves
+        if nL == 0 then
+            local marginalCost = c.fixedVendorCost
+            local marginalProfit = c.avgVendor - marginalCost
+            if marginalProfit <= 0 then
+                c.stopWallCost = marginalCost
+                c.stopReason = "price_wall"
+                c.active = false
+                return false
+            end
+            if remBudget ~= nil and marginalCost > 0 then
+                local maxByB = math.floor((remBudget + C.EPS) / marginalCost)
+                if maxByB < 1 then
+                    c.stopReason = "budget"
+                    c.active = false
+                    return false
+                end
+            end
+            c.qBaseBatch = remCap
+            c.qIsFull = true
+            c.qCost = marginalCost
+            c.qProfit = marginalProfit
+            c.qAhSpend = 0
+            c.qEff = marginalProfit / math.max(1, marginalCost)
+            return true
+        end
+
+        local kFull = remCap
+        for j = 1, nL do
+            local leaf = ahLeaves[j]
+            local p = sharedPool[leaf.itemID]
+            if p.idx > #p.lots or p.rem <= C.EPS then
+                c.stopReason = "supply"
+                c.active = false
+                return false
+            end
+            local canDo = (p.rem == math.huge) and remCap or math.floor((p.rem + C.EPS) / leaf.qty)
+            if canDo < kFull then kFull = canDo end
+        end
+
+        if kFull >= 1 then
+            local ahSpend = 0
+            local poolSpend = 0
+            for j = 1, nL do
+                local leaf = ahLeaves[j]
+                local p = sharedPool[leaf.itemID]
+                local lot = p.lots[p.idx]
+                local lc = lot.price * leaf.qty
+                poolSpend = poolSpend + lc
+                if not lot.isVendor then
+                    ahSpend = ahSpend + lc
+                end
+            end
+            local marginalCost = c.fixedVendorCost + poolSpend
+            local marginalProfit = c.avgVendor - marginalCost
+            if marginalProfit <= 0 then
+                c.stopWallCost = marginalCost
+                c.stopReason = "price_wall"
+                c.active = false
+                return false
+            end
+            if remBudget ~= nil and marginalCost > 0 then
+                local maxByB = math.floor((remBudget + C.EPS) / marginalCost)
+                if maxByB < 1 then
+                    c.stopReason = "budget"
+                    c.active = false
+                    return false
+                end
+            end
+            c.qBaseBatch = kFull
+            c.qIsFull = true
+            c.qCost = marginalCost
+            c.qProfit = marginalProfit
+            c.qAhSpend = ahSpend
+            c.qEff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
+            return true
+        end
+
+        -- Straddling 1 craft peek across lots without mutating sharedPool
+        local ahSpend = 0
+        local poolSpend = 0
+        for j = 1, nL do
+            local leaf = ahLeaves[j]
+            local p = sharedPool[leaf.itemID]
+            local lots = p.lots
+            local lotCount = #lots
+            local need = leaf.qty
+            local lIdx = p.idx
+            local avail = p.rem
+            while need > C.EPS do
+                if lIdx > lotCount or avail <= C.EPS then
+                    c.stopReason = "supply"
+                    c.active = false
+                    return false
+                end
+                local lot = lots[lIdx]
+                local take = (avail == math.huge or need < avail) and need or avail
+                local tc = take * lot.price
+                poolSpend = poolSpend + tc
+                if not lot.isVendor then
+                    ahSpend = ahSpend + tc
+                end
+                need = need - take
+                if avail ~= math.huge then
+                    avail = avail - take
+                    if avail <= C.EPS then
+                        lIdx = lIdx + 1
+                        avail = (lIdx <= lotCount) and lots[lIdx].qty or 0
+                    end
+                end
+            end
+        end
+
+        local marginalCost = c.fixedVendorCost + poolSpend
+        local marginalProfit = c.avgVendor - marginalCost
+        if marginalProfit <= 0 then
+            c.stopWallCost = marginalCost
+            c.stopReason = "price_wall"
+            c.active = false
+            return false
+        end
+        if remBudget ~= nil and marginalCost > remBudget + C.EPS then
+            c.stopReason = "budget"
+            c.active = false
+            return false
+        end
+        c.qBaseBatch = 1
+        c.qIsFull = false
+        c.qCost = marginalCost
+        c.qProfit = marginalProfit
+        c.qAhSpend = ahSpend
+        c.qEff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
+        return true
+    end
+
     function H.runSharedAllocation(candidates, craftCap, budgetCopper, econKey, evalScratch, avgField, minField, maxField)
         avgField = avgField or "avgVendor"
         minField = minField or "minVendor"
         maxField = maxField or "maxVendor"
         local sharedPool = {}
         local states = {}
+        local dependentsByItem = {}
 
         for idx = 1, #candidates do
             local row = candidates[idx]
@@ -2904,7 +3111,9 @@ do
                 end
                 local rKey = text(row.key)
                 if rKey == "" then rKey = tostring(row.spellID or row.name or idx) end
-                states[#states + 1] = {
+                local stOrd = #states + 1
+                local st = {
+                    ord = stOrd,
                     row = row,
                     key = rKey,
                     isAllVendor = isAllVendor,
@@ -2925,214 +3134,173 @@ do
                     stopWallCost = nil,
                     reagentBought = {},
                     active = true,
+                    heapIdx = nil,
+                    _dirtyStamp = 0,
                 }
+                states[stOrd] = st
+                for i = 1, #ahLeaves do
+                    local id = ahLeaves[i].itemID
+                    local dep = dependentsByItem[id]
+                    if not dep then
+                        dep = {}
+                        dependentsByItem[id] = dep
+                    end
+                    if dep[#dep] ~= st then
+                        dep[#dep + 1] = st
+                    end
+                end
             end
         end
 
         local buyList = {}
         local remBudget = (numeric(budgetCopper) and budgetCopper > 0) and budgetCopper or nil
+        local heap = {}
+        local heapSize = 0
+
+        local function heapSiftUp(pos)
+            local item = heap[pos]
+            while pos > 1 do
+                local parent = math.floor(pos * 0.5)
+                local pItem = heap[parent]
+                if quoteBetter(item, pItem) then
+                    heap[pos] = pItem
+                    pItem.heapIdx = pos
+                    pos = parent
+                else
+                    break
+                end
+            end
+            heap[pos] = item
+            item.heapIdx = pos
+        end
+
+        local function heapSiftDown(pos)
+            local item = heap[pos]
+            while true do
+                local left = pos * 2
+                if left > heapSize then break end
+                local bestChild = left
+                local bestItem = heap[left]
+                local right = left + 1
+                if right <= heapSize then
+                    local rItem = heap[right]
+                    if quoteBetter(rItem, bestItem) then
+                        bestChild = right
+                        bestItem = rItem
+                    end
+                end
+                if quoteBetter(bestItem, item) then
+                    heap[pos] = bestItem
+                    bestItem.heapIdx = pos
+                    pos = bestChild
+                else
+                    break
+                end
+            end
+            heap[pos] = item
+            item.heapIdx = pos
+        end
+
+        local function heapPush(c)
+            heapSize = heapSize + 1
+            heap[heapSize] = c
+            c.heapIdx = heapSize
+            heapSiftUp(heapSize)
+        end
+
+        local function heapRemove(pos)
+            if not pos or pos < 1 or pos > heapSize then return end
+            local removed = heap[pos]
+            removed.heapIdx = nil
+            local last = heap[heapSize]
+            heap[heapSize] = nil
+            heapSize = heapSize - 1
+            if pos <= heapSize then
+                heap[pos] = last
+                last.heapIdx = pos
+                if pos > 1 and quoteBetter(last, heap[math.floor(pos * 0.5)]) then
+                    heapSiftUp(pos)
+                else
+                    heapSiftDown(pos)
+                end
+            end
+        end
+
+        local function heapUpdate(c)
+            local pos = c.heapIdx
+            if not pos then return end
+            if pos > 1 and quoteBetter(c, heap[math.floor(pos * 0.5)]) then
+                heapSiftUp(pos)
+            else
+                heapSiftDown(pos)
+            end
+        end
+
+        local quoteComputes = 0
+        for i = 1, #states do
+            local c = states[i]
+            quoteComputes = quoteComputes + 1
+            if refreshCandidateQuote(c, sharedPool, remBudget) then
+                heapPush(c)
+            end
+        end
+
+        local changedItems = {}
         local steps = 0
 
-        while steps < C.MAX_PORTFOLIO_STEPS do
+        while steps < C.MAX_PORTFOLIO_STEPS and heapSize > 0 do
             steps = steps + 1
-            local best = nil
+            local bc = nil
+            local batch = 0
 
-            for i = 1, #states do
-                local c = states[i]
-                if c.active then
-                    local remCap = c.effectiveCap - c.crafts
-                    if remCap <= 0 then
-                        c.stopReason = c.isAllVendor and "vendor_loop" or "craft_cap"
-                        c.active = false
-                    elseif #c.ahLeaves == 0 then
-                        local marginalCost = c.fixedVendorCost
-                        local marginalProfit = c.avgVendor - marginalCost
-                        if marginalProfit <= 0 then
-                            c.stopWallCost = marginalCost
-                            c.stopReason = "price_wall"
-                            c.active = false
+            while heapSize > 0 do
+                local top = heap[1]
+                if remBudget ~= nil and top.qCost > 0 then
+                    if top.qIsFull then
+                        local maxByB = math.floor((remBudget + C.EPS) / top.qCost)
+                        if maxByB < 1 then
+                            top.stopReason = "budget"
+                            top.active = false
+                            heapRemove(1)
                         else
-                            local batch = remCap
-                            if remBudget ~= nil then
-                                local maxByB = (marginalCost > 0) and math.floor((remBudget + C.EPS) / marginalCost) or batch
-                                if maxByB < 1 then
-                                    c.stopReason = "budget"
-                                    c.active = false
-                                elseif maxByB < batch then
-                                    batch = maxByB
-                                end
-                            end
-                            if c.active then
-                                local eff = marginalProfit / math.max(1, marginalCost)
-                                if not best
-                                    or eff > best.eff + 1e-12
-                                    or (math.abs(eff - best.eff) <= 1e-12 and marginalProfit > best.marginalProfit + C.EPS)
-                                    or (math.abs(eff - best.eff) <= 1e-12 and math.abs(marginalProfit - best.marginalProfit) <= C.EPS and c.key < best.c.key) then
-                                    best = {
-                                        c = c,
-                                        batch = batch,
-                                        isFull = true,
-                                        marginalCost = marginalCost,
-                                        marginalProfit = marginalProfit,
-                                        ahSpend = 0,
-                                        eff = eff,
-                                    }
-                                end
-                            end
+                            bc = top
+                            batch = (maxByB < top.qBaseBatch) and maxByB or top.qBaseBatch
+                            break
                         end
                     else
-                        local ahLeaves = c.ahLeaves
-                        local nL = #ahLeaves
-                        local kFull = remCap
-                        local outSupply = false
-                        for j = 1, nL do
-                            local leaf = ahLeaves[j]
-                            local p = sharedPool[leaf.itemID]
-                            if p.idx > #p.lots or p.rem <= C.EPS then
-                                outSupply = true
-                                break
-                            end
-                            local canDo = (p.rem == math.huge) and remCap or math.floor((p.rem + C.EPS) / leaf.qty)
-                            if canDo < kFull then kFull = canDo end
-                        end
-
-                        if outSupply then
-                            c.stopReason = "supply"
-                            c.active = false
-                        elseif kFull >= 1 then
-                            local ahSpend = 0
-                            local poolSpend = 0
-                            for j = 1, nL do
-                                local leaf = ahLeaves[j]
-                                local p = sharedPool[leaf.itemID]
-                                local lot = p.lots[p.idx]
-                                local lc = lot.price * leaf.qty
-                                poolSpend = poolSpend + lc
-                                if not lot.isVendor then
-                                    ahSpend = ahSpend + lc
-                                end
-                            end
-                            local marginalCost = c.fixedVendorCost + poolSpend
-                            local marginalProfit = c.avgVendor - marginalCost
-                            if marginalProfit <= 0 then
-                                c.stopWallCost = marginalCost
-                                c.stopReason = "price_wall"
-                                c.active = false
-                            else
-                                local batch = kFull
-                                if remBudget ~= nil then
-                                    local maxByB = (marginalCost > 0) and math.floor((remBudget + C.EPS) / marginalCost) or batch
-                                    if maxByB < 1 then
-                                        c.stopReason = "budget"
-                                        c.active = false
-                                    elseif maxByB < batch then
-                                        batch = maxByB
-                                    end
-                                end
-                                if c.active then
-                                    local eff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
-                                    if not best
-                                        or eff > best.eff + 1e-12
-                                        or (math.abs(eff - best.eff) <= 1e-12 and marginalProfit > best.marginalProfit + C.EPS)
-                                        or (math.abs(eff - best.eff) <= 1e-12 and math.abs(marginalProfit - best.marginalProfit) <= C.EPS and c.key < best.c.key) then
-                                        best = {
-                                            c = c,
-                                            batch = batch,
-                                            isFull = true,
-                                            marginalCost = marginalCost,
-                                            marginalProfit = marginalProfit,
-                                            ahSpend = ahSpend,
-                                            eff = eff,
-                                        }
-                                    end
-                                end
-                            end
+                        if top.qCost > remBudget + C.EPS then
+                            top.stopReason = "budget"
+                            top.active = false
+                            heapRemove(1)
                         else
-                            -- Straddling 1 craft peek across lots without mutating sharedPool
-                            local ahSpend = 0
-                            local poolSpend = 0
-                            local straddleSupplyOut = false
-                            for j = 1, nL do
-                                local leaf = ahLeaves[j]
-                                local p = sharedPool[leaf.itemID]
-                                local lots = p.lots
-                                local need = leaf.qty
-                                local lIdx = p.idx
-                                local avail = p.rem
-                                while need > C.EPS do
-                                    if lIdx > #lots or avail <= C.EPS then
-                                        straddleSupplyOut = true
-                                        break
-                                    end
-                                    local lot = lots[lIdx]
-                                    local take = (avail == math.huge or need < avail) and need or avail
-                                    local tc = take * lot.price
-                                    poolSpend = poolSpend + tc
-                                    if not lot.isVendor then
-                                        ahSpend = ahSpend + tc
-                                    end
-                                    need = need - take
-                                    if avail ~= math.huge then
-                                        avail = avail - take
-                                        if avail <= C.EPS then
-                                            lIdx = lIdx + 1
-                                            avail = (lIdx <= #lots) and lots[lIdx].qty or 0
-                                        end
-                                    end
-                                end
-                                if straddleSupplyOut then break end
-                            end
-
-                            if straddleSupplyOut then
-                                c.stopReason = "supply"
-                                c.active = false
-                            else
-                                local marginalCost = c.fixedVendorCost + poolSpend
-                                local marginalProfit = c.avgVendor - marginalCost
-                                if marginalProfit <= 0 then
-                                    c.stopWallCost = marginalCost
-                                    c.stopReason = "price_wall"
-                                    c.active = false
-                                elseif remBudget ~= nil and marginalCost > remBudget + C.EPS then
-                                    c.stopReason = "budget"
-                                    c.active = false
-                                else
-                                    local eff = (ahSpend > 0) and (marginalProfit / ahSpend) or (marginalProfit / math.max(1, marginalCost))
-                                    if not best
-                                        or eff > best.eff + 1e-12
-                                        or (math.abs(eff - best.eff) <= 1e-12 and marginalProfit > best.marginalProfit + C.EPS)
-                                        or (math.abs(eff - best.eff) <= 1e-12 and math.abs(marginalProfit - best.marginalProfit) <= C.EPS and c.key < best.c.key) then
-                                        best = {
-                                            c = c,
-                                            batch = 1,
-                                            isFull = false,
-                                            marginalCost = marginalCost,
-                                            marginalProfit = marginalProfit,
-                                            ahSpend = ahSpend,
-                                            eff = eff,
-                                        }
-                                    end
-                                end
-                            end
+                            bc = top
+                            batch = 1
+                            break
                         end
                     end
+                else
+                    bc = top
+                    batch = top.qBaseBatch
+                    break
                 end
             end
 
-            if not best then break end
+            if not bc then break end
 
-            local bc = best.c
-            local batch = best.batch
-            local batchSpend = batch * best.marginalCost
+            local isFull = bc.qIsFull
+            local marginalCost = bc.qCost
+            local marginalProfit = bc.qProfit
+            local batchSpend = batch * marginalCost
             local batchRev = batch * bc.avgVendor
-            local batchProf = batch * best.marginalProfit
+            local batchProf = batch * marginalProfit
+            local budgetBeforeStep = remBudget
 
             bc.crafts = bc.crafts + batch
             bc.spend = bc.spend + batchSpend
             bc.revenue = bc.revenue + batchRev
             bc.profit = bc.profit + batchProf
-            if bc.firstCost == nil then bc.firstCost = best.marginalCost end
-            bc.lastCost = best.marginalCost
+            if bc.firstCost == nil then bc.firstCost = marginalCost end
+            bc.lastCost = marginalCost
 
             if remBudget ~= nil then
                 remBudget = math.max(0, remBudget - batchSpend)
@@ -3146,12 +3314,14 @@ do
                 H.recordBought(buyList, vl.itemID, vl.name, q, sp, vl.unitCost, vl.unitCost, true)
             end
 
+            local changedCount = 0
             if #bc.ahLeaves > 0 then
                 for j = 1, #bc.ahLeaves do
                     local leaf = bc.ahLeaves[j]
                     local p = sharedPool[leaf.itemID]
                     local lots = p.lots
-                    if best.isFull then
+                    local prevIdx, prevRem = p.idx, p.rem
+                    if isFull then
                         local lot = lots[p.idx]
                         local unitP = lot.price
                         local q = batch * leaf.qty
@@ -3200,13 +3370,63 @@ do
                         H.recordBought(bc.reagentBought, leaf.itemID, leaf.name, qTaken, spTaken, minP, maxP, not anyAH)
                         H.recordBought(buyList, leaf.itemID, leaf.name, qTaken, spTaken, minP, maxP, not anyAH)
                     end
+                    if p.idx ~= prevIdx or p.rem ~= prevRem then
+                        changedCount = changedCount + 1
+                        changedItems[changedCount] = leaf.itemID
+                    end
                 end
             end
 
+            bc._dirtyStamp = steps
             if bc.crafts >= bc.effectiveCap then
                 bc.stopReason = bc.isAllVendor and "vendor_loop" or "craft_cap"
                 bc.active = false
+                heapRemove(bc.heapIdx)
+            else
+                quoteComputes = quoteComputes + 1
+                if refreshCandidateQuote(bc, sharedPool, remBudget) then
+                    heapUpdate(bc)
+                else
+                    heapRemove(bc.heapIdx)
+                end
             end
+
+            for ci = 1, changedCount do
+                local dep = dependentsByItem[changedItems[ci]]
+                if dep then
+                    for di = 1, #dep do
+                        local d = dep[di]
+                        if d.active and d._dirtyStamp ~= steps then
+                            d._dirtyStamp = steps
+                            local wasBudgetBlocked = false
+                            if budgetBeforeStep ~= nil and d.qCost > 0 then
+                                if d.qIsFull then
+                                    wasBudgetBlocked = math.floor((budgetBeforeStep + C.EPS) / d.qCost) < 1
+                                else
+                                    wasBudgetBlocked = d.qCost > budgetBeforeStep + C.EPS
+                                end
+                            end
+                            if wasBudgetBlocked then
+                                d.stopReason = "budget"
+                                d.active = false
+                                heapRemove(d.heapIdx)
+                            else
+                                quoteComputes = quoteComputes + 1
+                                if refreshCandidateQuote(d, sharedPool, remBudget) then
+                                    heapUpdate(d)
+                                else
+                                    heapRemove(d.heapIdx)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if type(evalScratch) == "table" then
+            evalScratch._lastAllocSteps = steps
+            evalScratch._lastQuoteComputes = quoteComputes
         end
 
         for _, rec in pairs(buyList) do
@@ -3406,6 +3626,7 @@ do
         resolveYield = H.resolveYield,
         buildSignature = H.buildSignature,
         moatMatches = H.moatMatches,
+        runSharedAllocation = H.runSharedAllocation,
         optimizePortfolio = H.optimizePortfolio,
     }
 end
@@ -5433,7 +5654,8 @@ do
             end
         end
 
-        local base = ns.RecipeStats and ns.RecipeStats.Get and ns.RecipeStats.Get(recipe, context) or {}
+        local getMeta = ns.RecipeStats and (ns.RecipeStats.GetMeta or ns.RecipeStats.Get)
+        local base = getMeta and getMeta(recipe, context) or {}
         local row = {}
         for i = 1, #C.COPY_FIELDS do
             local k = C.COPY_FIELDS[i]
@@ -5589,49 +5811,9 @@ do
             end
         end
 
-        local affectedEntries, affectedStubs = {}, {}
-        for i = 1, #catalog do
-            local entry = catalog[i]
-            local rec = entry and entry.recipe
-            if type(rec) == "table" and (context.showNonDE == true or not rec.isEnchant) then
-                local hit = (rec.outputItemID and expanded[rec.outputItemID]) or (rec.recipeItemID and expanded[rec.recipeItemID])
-                if not hit then
-                    local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
-                    if type(reags) == "table" then
-                        for j = 1, #reags do
-                            local rg = reags[j]
-                            local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
-                            if rid and expanded[rid] then
-                                hit = true
-                                break
-                            end
-                        end
-                    end
-                end
-                if not hit and anyDEMat and rec.outputItemID and ns.GetItemDEProfile then
-                    local mats = ns.GetItemDEProfile(rec.outputItemID)
-                    if type(mats) == "table" then
-                        for j = 1, #mats do
-                            if expanded[mats[j].matID] then
-                                hit = true
-                                break
-                            end
-                        end
-                    end
-                end
-                if hit then
-                    affectedEntries[#affectedEntries + 1] = entry
-                    affectedStubs[#affectedStubs + 1] = { recipe = rec }
-                end
-            end
-        end
-        if #affectedEntries == 0 then return 0 end
-
+        local showNonDE = (context.showNonDE == true)
         local stats = ns.RecipeStats
-        if stats and stats.RepairItemsInPlace then
-            pcall(stats.RepairItemsInPlace, affectedStubs, context, expanded)
-        end
-
+        local favorDirty = (stats and stats.HasFavorInput and stats.HasFavorInput(expanded)) == true
         local posByKey, posByRecipe = {}, {}
         for i = 1, #rows do
             local r = rows[i]
@@ -5639,6 +5821,76 @@ do
                 if r.key ~= nil then posByKey[r.key] = i end
                 if r.recipe ~= nil then posByRecipe[r.recipe] = i end
             end
+        end
+
+        local affectedEntries, affectedTargets = {}, {}
+        for i = 1, #catalog do
+            local entry = catalog[i]
+            local rec = entry and entry.recipe
+            if type(rec) == "table" then
+                local existingPos = (entry.key ~= nil and posByKey[entry.key]) or posByRecipe[rec]
+                local existingRow = existingPos and rows[existingPos] or nil
+                local outID = rec.outputItemID
+                local eligible = (existingRow ~= nil) or showNonDE
+                local deMats, deErr = nil, nil
+                if not eligible then
+                    if not rec.isEnchant and numeric(outID) and outID > 0 then
+                        if ns.GetItemDEProfile then
+                            deMats, deErr = ns.GetItemDEProfile(outID)
+                            eligible = (type(deMats) == "table" and #deMats > 0) or deErr == "uncached"
+                        else
+                            eligible = true
+                        end
+                    end
+                end
+                if eligible then
+                    local hit = (outID and expanded[outID]) or (rec.recipeItemID and expanded[rec.recipeItemID])
+                    if not hit and favorDirty and existingRow and type(existingRow.craftAbility) == "table"
+                        and numeric(existingRow.craftAbility.vendorFavorCost) then
+                        hit = true
+                    end
+                    if not hit then
+                        local reags = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(rec)) or rec.reagents
+                        if type(reags) == "table" then
+                            for j = 1, #reags do
+                                local rg = reags[j]
+                                local rid = type(rg) == "table" and (rg[1] or rg.itemID or rg.id) or nil
+                                if rid and expanded[rid] then
+                                    hit = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if not hit and anyDEMat and numeric(outID) and outID > 0 and ns.GetItemDEProfile then
+                        if deMats == nil and deErr == nil then
+                            deMats = ns.GetItemDEProfile(outID)
+                        end
+                        if type(deMats) == "table" then
+                            for j = 1, #deMats do
+                                if expanded[deMats[j].matID] then
+                                    hit = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if hit then
+                        affectedEntries[#affectedEntries + 1] = entry
+                        affectedTargets[#affectedTargets + 1] = existingRow or { recipe = rec }
+                    end
+                end
+            end
+        end
+        if #affectedEntries == 0 then
+            if favorDirty and stats and stats.RepairItemsInPlace then
+                pcall(stats.RepairItemsInPlace, affectedTargets, context, expanded, true)
+            end
+            return 0
+        end
+
+        if stats and stats.RepairItemsInPlace then
+            pcall(stats.RepairItemsInPlace, affectedTargets, context, expanded, true)
         end
 
         local changedCount = 0
@@ -5733,6 +5985,7 @@ do
                 total = #catalog,
                 generation = 0,
                 running = false,
+                warmed = false,
                 completed = false,
             }
             dsBucket[sig] = state
@@ -5759,6 +6012,7 @@ do
         state.generation = state.generation + 1
         local token = state.generation
         state.running = true
+        state.warmed = false
 
         local function isCurrent()
             return state.running and state.generation == token
@@ -5784,6 +6038,20 @@ do
         local function runStep()
             if not isCurrent() then return end
             if deferStepForCombat(state, context, defer, step) then return end
+            if not state.warmed then
+                local warmSlice = state.background and 0.8 or C.BUDGET_MS
+                if defer then
+                    if stats and stats.WarmStep and stats.WarmStep(context, warmSlice, true) then
+                        if not isCurrent() then return end
+                        defer(step)
+                        return
+                    end
+                    state.warmed = true
+                else
+                    while stats and stats.WarmStep and stats.WarmStep(context, warmSlice, true) do end
+                    state.warmed = true
+                end
+            end
             if state.tier1Authoritative and not state.tier1Notified and state.onTierReady and state.index > state.tier1Target then
                 state.tier1Notified = true
                 state.onTierReady(state.rows, state.scanned, total)

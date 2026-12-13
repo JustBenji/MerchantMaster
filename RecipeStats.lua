@@ -88,6 +88,17 @@ function Stats.GetCatalog()
     return catalog
 end
 
+function Stats.HasFavorInput(itemIDs)
+    if type(itemIDs) ~= "table" then return false end
+    Stats.GetCatalog()
+    if not favorInputs then return false end
+    for k, v in pairs(itemIDs) do
+        if type(v) == "number" and favorInputs[v] then return true end
+        if v ~= false and v ~= nil and type(k) == "number" and favorInputs[k] then return true end
+    end
+    return false
+end
+
 function Stats.Invalidate(reason, itemIDs)
     -- These domains are accepted through immutable context snapshots, not notifications.
     if reason=="ownership" or reason=="snapshot" or reason=="trainer" or reason=="items"
@@ -166,7 +177,7 @@ local function getState(context)
             local k=signatureFields[i]
             local v=context[k]; if readable(v) then signature[k]=v end
         end
-        state={signature=signature,rows={},favorRows={},char=char,econ=econ}; caches[context]=state
+        state={signature=signature,rows={},favorRows={},metaRows={},favorMetaRows={},char=char,econ=econ}; caches[context]=state
     end
     state.now=now
     return state
@@ -209,11 +220,11 @@ local function personalSales(state)
     end
 end
 
-function Stats.WarmStep(context, budgetMS)
+function Stats.WarmStep(context, budgetMS, skipPersonal)
     context=tableValue(context) or defaultContext
     Stats.GetCatalog()
     local state=getState(context)
-    if not state.personalLoaded then personalSales(state); return true end
+    if not skipPersonal and not state.personalLoaded then personalSales(state); return true end
     if not state.favorLoaded and not nonnegative(context.favorCopper)
         and readable(context.favorCopper) and context.favorCopper==nil and ns.BuildCrateRows then
         state.crateScanIdx=state.crateScanIdx or 1
@@ -471,6 +482,8 @@ function Stats.Get(recipe, context)
         local fee=lookupTrainerFee(fees, recipe)
         if fee==nil then fee=nonnegative(recipe.trainerCost) end
         if fee==row.buyCostCopper then return row end
+        if state.rows[recipe]==row then state.rows[recipe]=nil end
+        if state.favorRows[recipe]==row then state.favorRows[recipe]=nil end
     end
     -- Own the bank with the accepted dependencies; callers may retain an older bank.
     if not batched then state.bank=ns.BeginEval(state.bank) end
@@ -484,6 +497,94 @@ function Stats.Get(recipe, context)
         error(row,0)
     end
     local rows=usesCrateFavor(row,context) and state.favorRows or state.rows
+    rows[recipe]=row
+    return row
+end
+
+local function evaluateMeta(recipe, context, state)
+    if type(ns.EvaluateCraftAbility)~="function" or type(ns.EvaluateUnlock)~="function" then
+        return evaluate(recipe, context, state)
+    end
+    indexReagents(recipe)
+    local entry=byRecipe[recipe]
+    local profMap=context.profMap or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or nil
+    local repState=context.repState or (ns.GetMerchantReputation and ns.GetMerchantReputation()) or nil
+    local evalTok=ns.PushEvalOpts and ns.PushEvalOpts(context)
+    local unlock=ns.EvaluateUnlock(recipe.prof,recipe.skill,recipe.rep,recipe.favorCost,recipe,profMap,repState)
+    local sellable=recipe.sellable
+    if ns.IsItemSellable then
+        sellable=ns.IsItemSellable(recipe.outputItemID,recipe.sellable,recipe.isEnchant)
+    end
+    local craftAbility=ns.EvaluateCraftAbility(recipe,profMap,repState)
+    local displayName=(ns.GetRecipeDisplayName and ns.GetRecipeDisplayName(recipe)) or recipe.name or ""
+    local iconID=recipe.outputItemID or recipe.recipeItemID
+    local row={
+        key=entry and entry.key or (baseKey(recipe) .. ":1"),
+        recipe=recipe,
+        spellID=recipe.spellID,
+        outputItemID=recipe.outputItemID,
+        name=displayName,
+        icon=(ns.ItemIcon and ns.ItemIcon(iconID,134939)) or 134939,
+        prof=recipe.prof,
+        requiredSkill=recipe.skill,
+        sellable=sellable,
+        unlock=unlock,
+        craftAbility=craftAbility,
+    }
+    local MP=ns.MP or _G.MerchantProfessorNS or _G.MerchantProfessor or ns.Professor
+    local bySpell=MP and (MP.RECIPE_BY_SPELL or MP.RECIPES_BY_SPELL)
+    local profRec=bySpell and recipe.spellID and bySpell[recipe.spellID]
+    if profRec and MP.GetEffectiveThresholds then
+        local _,sy,sg,sgr=MP.GetEffectiveThresholds(profRec)
+        row.skillYellow,row.skillGreen,row.skillGray=sy,sg,sgr
+        row.skillupSort=sgr
+    end
+    row.ownedOutputQty=owned(context,recipe.outputItemID,row.name)
+    local scrollName=recipe.recipeItemID and ns.ItemName(recipe.recipeItemID,recipe.recipeName)
+    row.ownedScrollQty=owned(context,recipe.recipeItemID,scrollName)
+    row.known=craftAbility and craftAbility.known==true or false
+    row.knownSort=row.known and 1 or 0
+    row.sourceBucket=ns.GetRecipeSourceBucket and ns.GetRecipeSourceBucket(recipe) or nil
+    row.isWrit=entry and entry.isWrit or false
+    row.writMatch=entry and entry.writMatch
+    row.sourceLabel=cleanSourceLabel(recipe,craftAbility,row.sourceBucket)
+    applyRepFields(row,recipe,context)
+    applyCooldownFields(row,recipe,number(context.now))
+    if ns.PopEvalOpts then ns.PopEvalOpts(evalTok) end
+    row.wowheadURL=(craftAbility and craftAbility.wowheadURL) or (ns.GetRecipeWowheadURL and ns.GetRecipeWowheadURL(recipe))
+    acquisition(row,recipe,context,state)
+    return row
+end
+
+function Stats.GetMeta(recipe, context)
+    context=tableValue(context) or defaultContext
+    Stats.GetCatalog()
+    local batched=activeBatchState and rawequal(context,activeBatchContext)
+    local state=batched and activeBatchState or getState(context)
+    local cached=state.rows[recipe] or state.favorRows[recipe]
+        or (state.metaRows and state.metaRows[recipe])
+        or (state.favorMetaRows and state.favorMetaRows[recipe])
+    if cached then
+        local row=cached
+        if row.sourceBucket~="trainer" then return row end
+        local professor=(ns.GetProfessorDB and ns.GetProfessorDB()) or _G.MerchantProfessorDB
+        local fees=tableValue(context.trainerCosts) or (professor and tableValue(professor.trainerCosts))
+        local fee=lookupTrainerFee(fees, recipe)
+        if fee==nil then fee=nonnegative(recipe.trainerCost) end
+        if fee==row.buyCostCopper then return row end
+        if state.rows[recipe]==row then state.rows[recipe]=nil end
+        if state.favorRows[recipe]==row then state.favorRows[recipe]=nil end
+    end
+    if not batched then state.bank=ns.BeginEval(state.bank) end
+    local ok,row=pcall(evaluateMeta,recipe,context,state)
+    if not batched then ns.EndEval() end
+    if not ok then
+        if ns.ResetEval then ns.ResetEval() end
+        activeBatchContext,activeBatchState=nil,nil
+        state.bank=nil; state.favorLoaded=nil; state.personalLoaded=nil
+        error(row,0)
+    end
+    local rows=usesCrateFavor(row,context) and state.favorMetaRows or state.metaRows
     rows[recipe]=row
     return row
 end
@@ -1790,10 +1891,10 @@ function Stats.RepairItems(rows, context, itemIDs)
     return economic
 end
 
-function Stats.PrepareRepair(rows, context, itemIDs)
+function Stats.PrepareRepair(rows, context, itemIDs, metaOnly)
     Stats.GetCatalog()
     return {rows=rows or {}, context=tableValue(context) or defaultContext, itemIDs=itemIDs or {},
-        outputsByReagent=outputsByReagent, favorInputs=favorInputs,
+        outputsByReagent=outputsByReagent, favorInputs=favorInputs, metaOnly=metaOnly==true,
         ids={}, expanded={}, head=1, edge=1, invalidate=1, index=1, repaired=0}
 end
 
@@ -1836,6 +1937,7 @@ local function prepareRepairSlice(job,context,deadline)
     if state and job.repairFavor then
         state.favorLoaded,state.favorCopper,state.bestFavorToken,state.crateScanIdx=nil,nil,nil,nil
         state.favorRows={}
+        state.favorMetaRows={}
     end
     return true
 end
@@ -1861,12 +1963,14 @@ local function runRepairSlice(job,context,limit,deadline)
         local recipe=row.recipe
         if recipe and (matchesRepair(recipe,job.expanded) or (job.repairFavor and usesCrateFavor(row,context))) then
             if not batch then
-                if Stats.WarmStep(context,deadline-clockMS()) then return false end
+                if Stats.WarmStep(context,deadline-clockMS(),job.metaOnly) then return false end
                 batch=Stats.BeginBatch(context)
                 processed=0
             end
             batch.rows[recipe],batch.favorRows[recipe]=nil,nil
-            job.rows[job.index]=Stats.Get(recipe,context)
+            if batch.metaRows then batch.metaRows[recipe]=nil end
+            if batch.favorMetaRows then batch.favorMetaRows[recipe]=nil end
+            job.rows[job.index]=job.metaOnly and Stats.GetMeta(recipe,context) or Stats.Get(recipe,context)
             job.repaired=job.repaired+1
             processed=processed+1
         end
@@ -1889,8 +1993,8 @@ function Stats.RepairSlice(job, context, maxBatch, budgetMS)
     return done,job.repaired,false
 end
 
-function Stats.RepairItemsInPlace(rows, context, itemIDs)
-    local job=Stats.PrepareRepair(rows,context,itemIDs)
+function Stats.RepairItemsInPlace(rows, context, itemIDs, metaOnly)
+    local job=Stats.PrepareRepair(rows,context,itemIDs,metaOnly)
     while true do
         local done,repaired,needFull=Stats.RepairSlice(job,context)
         if done then return repaired,needFull end

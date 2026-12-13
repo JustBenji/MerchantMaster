@@ -1390,6 +1390,89 @@ do
 	check(#(app.activeShoppingRows or {}) == 0 and app.ui._basketSummary and app.ui._basketSummary.count == 0,
 		"CORE-020: clearCraftingOrderQueue clears activeShoppingRows and _basketSummary while panel & shopModal are hidden")
 	app.clearUnifiedShoppingList()
+
+	-- 20. CORE-042: collectCartQuickRefreshItems walks forgedTurnInQueue + memoizes; quickRefreshBtn avoids redundant calls;
+	-- repaintShoppingQtyProviders covers all 8 providers; addQuickLookItem skips duplicate syncUnifiedShoppingList
+	do
+		app.clearUnifiedShoppingList()
+		local crateID42 = (ns.CRATES and ns.CRATES[1] and ns.CRATES[1].itemID) or 211365
+		MerchantMasterDB.forgedTurnInQueue = {
+			{ crateID = crateID42, rowKey = "forged:" .. tostring(crateID42), count = 2 },
+		}
+		local ids1 = app.collectCartQuickRefreshItems()
+		local foundCrate = false
+		for _, id in ipairs(ids1) do
+			if id == crateID42 then foundCrate = true; break end
+		end
+		check(foundCrate, "CORE-042: collectCartQuickRefreshItems includes queued db.forgedTurnInQueue crateID " .. tostring(crateID42))
+		local ids2 = app.collectCartQuickRefreshItems()
+		check(ids1 == ids2, "CORE-042: collectCartQuickRefreshItems memoizes and returns identical table when cart unchanged")
+		MerchantMasterDB.forgedTurnInQueue = {}
+		local ids3 = app.collectCartQuickRefreshItems()
+		check(ids3 ~= ids1 and #ids3 == 0, "CORE-042: collectCartQuickRefreshItems invalidates immediately when forgedTurnInQueue clears")
+
+		-- quickRefreshBtn: OnEnter calls collectCartQuickRefreshItems <= 1 time, OnLeave calls 0 times
+		local qrBtn = app.ui.shopPanel and app.ui.shopPanel.quickRefreshBtn
+		if qrBtn then
+			local collectCalls42 = 0
+			local origCollect42 = app.collectCartQuickRefreshItems
+			app.collectCartQuickRefreshItems = function()
+				collectCalls42 = collectCalls42 + 1
+				return origCollect42()
+			end
+			qrBtn:GetScript("OnEnter")(qrBtn)
+			check(collectCalls42 == 1, "CORE-042: quickRefreshBtn OnEnter calls collectCartQuickRefreshItems once, got " .. tostring(collectCalls42))
+			collectCalls42 = 0
+			qrBtn:GetScript("OnLeave")(qrBtn)
+			check(collectCalls42 == 0, "CORE-042: quickRefreshBtn OnLeave skips collectCartQuickRefreshItems, got " .. tostring(collectCalls42))
+			app.collectCartQuickRefreshItems = origCollect42
+		end
+
+		-- repaintShoppingQtyProviders hits all 8 providers
+		local hits42 = {}
+		local savedProvs42 = {
+			superListProvider = app.superListProvider,
+			vendorCrafterProvider = app.vendorCrafterProvider,
+			disenchantCrafterProvider = app.disenchantCrafterProvider,
+			allItemsProvider = app.allItemsProvider,
+			stockBookProvider = app.stockBookProvider,
+			watchlistProvider = app.watchlistProvider,
+			darkmoonProvider = app.darkmoonProvider,
+			professorProvider = app.professorProvider,
+		}
+		app.superListProvider = { RepaintShoppingQty = function() hits42.superList = true end }
+		app.vendorCrafterProvider = { RepaintShoppingQty = function() hits42.vendorCrafter = true end }
+		app.disenchantCrafterProvider = { RepaintShoppingQty = function() hits42.disenchantCrafter = true end }
+		app.allItemsProvider = { RepaintShoppingQty = function() hits42.allItems = true end }
+		app.stockBookProvider = { RepaintShoppingQty = function() hits42.stockBook = true end }
+		app.watchlistProvider = { RepaintShoppingQty = function() hits42.watchlist = true end }
+		app.darkmoonProvider = { RepaintShoppingQty = function() hits42.darkmoon = true end }
+		app.professorProvider = { repaintShoppingQty = function() hits42.professor = true end }
+		app.repaintShoppingQtyProviders(false)
+		for _, k42 in ipairs({ "superList", "vendorCrafter", "disenchantCrafter", "allItems", "stockBook", "watchlist", "darkmoon", "professor" }) do
+			check(hits42[k42] == true, "CORE-042: repaintShoppingQtyProviders(false) repaints " .. k42)
+		end
+		for k, v in pairs(savedProvs42) do app[k] = v end
+
+		-- addQuickLookItem('item', row) does NOT invoke syncUnifiedShoppingList synchronously (defers to ensureShoppingListSynced)
+		local origSync42 = app.syncUnifiedShoppingList
+		local origEnsure42 = app.ensureShoppingListSynced
+		local origAfter42 = _G.C_Timer and _G.C_Timer.After
+		local syncCalls42, ensureCalls42, queued42 = 0, 0, {}
+		app.syncUnifiedShoppingList = function(...) syncCalls42 = syncCalls42 + 1; return origSync42(...) end
+		app.ensureShoppingListSynced = function(...) ensureCalls42 = ensureCalls42 + 1; return origEnsure42(...) end
+		if _G.C_Timer then _G.C_Timer.After = function(d, fn) queued42[#queued42 + 1] = fn end end
+		local added42 = app.addQuickLookItem("item", { itemID = 2589, name = "Linen Cloth" })
+		check(added42 == true and syncCalls42 == 0 and ensureCalls42 == 0 and #queued42 == 1,
+			"CORE-042: addQuickLookItem('item') avoids duplicate synchronous syncUnifiedShoppingList and coalesces via timer")
+		for _, fn in ipairs(queued42) do fn() end
+		check(ensureCalls42 == 1 and syncCalls42 == 1,
+			"CORE-042: coalesced adjustItemShoppingQty timer calls ensureShoppingListSynced() for a single rebuild (ensure=" .. tostring(ensureCalls42) .. ", sync=" .. tostring(syncCalls42) .. ")")
+		if _G.C_Timer then _G.C_Timer.After = origAfter42 end
+		app.syncUnifiedShoppingList = origSync42
+		app.ensureShoppingListSynced = origEnsure42
+		app.clearUnifiedShoppingList()
+	end
 end
 
 -- Restore hooks

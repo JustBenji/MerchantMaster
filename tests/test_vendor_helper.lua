@@ -1023,6 +1023,169 @@ do
 		eq(VH.GetState().searchText, "", "AH-021f: searchText cleared on close")
 	end
 
+	-- 20. AH-033: Dynamic event registration in VendorHelper & UI_DisenchantHelper + hook-probe gating
+	do
+		-- VendorHelper closed state: ONLY base open/close triggers registered
+		fireEvent("MERCHANT_CLOSED")
+		local vEv = VH.frame and VH.frame._events or {}
+		check(vEv["MERCHANT_SHOW"] == true and vEv["MERCHANT_CLOSED"] == true
+			and vEv["PLAYER_INTERACTION_MANAGER_FRAME_SHOW"] == true
+			and vEv["PLAYER_INTERACTION_MANAGER_FRAME_HIDE"] == true,
+			"AH-033: VendorHelper keeps 4 base merchant open/close triggers registered")
+		for _, openEv in ipairs({
+			"MERCHANT_UPDATE", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",
+			"GET_ITEM_INFO_RECEIVED", "UI_ERROR_MESSAGE", "ADDON_ACTION_BLOCKED", "PLAYER_REGEN_ENABLED",
+		}) do
+			check(vEv[openEv] == nil, "AH-033: VendorHelper unregisters idle event " .. openEv .. " when vendor is closed")
+		end
+
+		-- Combat MERCHANT_SHOW registers PLAYER_REGEN_ENABLED, then PLAYER_REGEN_ENABLED mounts & unregisters it
+		_G.InCombatLockdown = function() return true end
+		mf:Show()
+		fireEvent("MERCHANT_SHOW")
+		check(vEv["PLAYER_REGEN_ENABLED"] == true and vEv["PLAYER_MONEY"] == true,
+			"AH-033: Combat MERCHANT_SHOW registers open events + PLAYER_REGEN_ENABLED")
+		_G.InCombatLockdown = function() return false end
+		fireEvent("PLAYER_REGEN_ENABLED")
+		check(vEv["PLAYER_REGEN_ENABLED"] == nil and vEv["PLAYER_MONEY"] == true and vEv["BAG_UPDATE_DELAYED"] == true,
+			"AH-033: Post-combat mount unregisters PLAYER_REGEN_ENABLED while keeping open events active")
+
+		-- Closing unregisters all open-only events cleanly
+		fireEvent("MERCHANT_CLOSED")
+		check(vEv["PLAYER_MONEY"] == nil and vEv["BAG_UPDATE_DELAYED"] == nil
+			and vEv["GET_ITEM_INFO_RECEIVED"] == nil and vEv["UI_ERROR_MESSAGE"] == nil,
+			"AH-033: MERCHANT_CLOSED unregisters all open-only VendorHelper events")
+
+		-- Aborted in-combat MERCHANT_SHOW (MerchantFrame hidden before combat ends, no MERCHANT_CLOSED) clears open-only events on PLAYER_REGEN_ENABLED
+		_G.InCombatLockdown = function() return true end
+		mf:Show()
+		fireEvent("MERCHANT_SHOW")
+		check(vEv["PLAYER_REGEN_ENABLED"] == true and vEv["PLAYER_MONEY"] == true,
+			"AH-033: Aborted in-combat MERCHANT_SHOW starts with open events + PLAYER_REGEN_ENABLED")
+		mf._shown = false -- simulate merchant frame closing without OnHide/MERCHANT_CLOSED before combat ends
+		_G.InCombatLockdown = function() return false end
+		fireEvent("PLAYER_REGEN_ENABLED")
+		check(vEv["PLAYER_REGEN_ENABLED"] == nil and vEv["PLAYER_MONEY"] == nil and vEv["BAG_UPDATE_DELAYED"] == nil,
+			"AH-033: PLAYER_REGEN_ENABLED unregisters open-only events when aborted in-combat merchant is no longer shown")
+
+		-- UI_DisenchantHelper dynamic UNIT_SPELLCAST_* + SpellBookFrame_Update gating
+		local DH = ns.DisenchantHelper
+		if DH and type(DH.GetState) == "function" then
+			local dhEvF = DH.GetState().eventFrame
+			local dhEv = dhEvF and dhEvF._events or {}
+			check(dhEv["UNIT_SPELLCAST_START"] == nil and dhEv["UNIT_SPELLCAST_STOP"] == nil
+				and dhEv["REPLACE_ENCHANT"] == nil and dhEv["TRADE_SHOW"] == nil,
+				"AH-033: UI_DisenchantHelper keeps UNIT_SPELLCAST_*/REPLACE_ENCHANT/TRADE_* unregistered when no Enchanting frame is open")
+
+			-- Open Enchanting CraftFrame -> registers cast/replace/trade events; close -> unregisters them
+			local origCF33 = _G.CraftFrame
+			local origGetCraft33 = _G.GetCraftDisplaySkillLine
+			local origSBUpd33 = _G.SpellBookFrame_Update
+			local origSBProf33 = _G.SpellBookProfessionFrame
+			local mockCF33 = CreateFrame("Frame", "MockCraftFrame33", UIParent)
+			mockCF33:Show()
+			_G.CraftFrame = mockCF33
+			_G.GetCraftDisplaySkillLine = function() return "Enchanting", 300, 300 end
+			DH.RefreshProfessionButtons()
+			check(dhEv["UNIT_SPELLCAST_START"] ~= nil and dhEv["UNIT_SPELLCAST_STOP"] ~= nil
+				and dhEv["REPLACE_ENCHANT"] ~= nil and dhEv["TRADE_SHOW"] ~= nil,
+				"AH-033: Opening Enchanting CraftFrame dynamically registers UNIT_SPELLCAST_* and REPLACE_ENCHANT/TRADE_*")
+			mockCF33:Hide()
+			DH.RefreshProfessionButtons()
+			check(dhEv["UNIT_SPELLCAST_START"] == nil and dhEv["UNIT_SPELLCAST_STOP"] == nil
+				and dhEv["REPLACE_ENCHANT"] == nil and dhEv["TRADE_SHOW"] == nil,
+				"AH-033: Closing Enchanting CraftFrame unregisters UNIT_SPELLCAST_* and REPLACE_ENCHANT/TRADE_*")
+
+			-- SpellBookFrame_Update gating: flipping SpellBook pages while no prof book is visible schedules 0 refreshes
+			local origTimer33 = _G.C_Timer and _G.C_Timer.After
+			local timerCalls33 = 0
+			_G.SpellBookProfessionFrame = nil
+			_G.SpellBookFrame_Update = function() end
+			DH.RefreshProfessionButtons()
+			if _G.C_Timer then
+				_G.C_Timer.After = function(d, fn) timerCalls33 = timerCalls33 + 1; if origTimer33 then return origTimer33(d, fn) end end
+			end
+			_G.SpellBookFrame_Update()
+			if _G.C_Timer then _G.C_Timer.After = origTimer33 end
+			eq(timerCalls33, 0, "AH-033: SpellBookFrame_Update skips refresh when no Professions book is visible")
+
+			_G.CraftFrame = origCF33
+			_G.GetCraftDisplaySkillLine = origGetCraft33
+			_G.SpellBookFrame_Update = origSBUpd33
+			_G.SpellBookProfessionFrame = origSBProf33
+		end
+	end
+
+	-- 21. AH-035: Disenchant fast-reject non-equipment, Data_DisenchantMeta dedupe & alias, batch observation eviction
+	do
+		-- (a) In-place alias: DE_NON_DISENCHANTABLE shares DE_DB2_NON_DISENCHANTABLE table and keeps both DB2 + hardcoded IDs
+		check(ns.DE_NON_DISENCHANTABLE == ns.DE_DB2_NON_DISENCHANTABLE,
+			"AH-035: ns.DE_NON_DISENCHANTABLE aliases ns.DE_DB2_NON_DISENCHANTABLE in-place")
+		check(ns.DE_NON_DISENCHANTABLE[4614] == true and ns.DE_NON_DISENCHANTABLE[24358] == true and ns.DE_NON_DISENCHANTABLE[249385] == true,
+			"AH-035: Aliased blacklist contains DB2 (4614) and hardcoded (24358, 249385) entries")
+
+		-- (b) DE_EQUIP_PACKED has 0 duplicates with DE_ITEM_META and excludes 24358, while crafted wands stay in DE_ITEM_META
+		local dupPacked = 0
+		for id in pairs(ns.DE_EQUIP_PACKED or {}) do
+			if ns.DE_ITEM_META and ns.DE_ITEM_META[id] ~= nil then
+				dupPacked = dupPacked + 1
+			end
+		end
+		eq(dupPacked, 0, "AH-035: Zero overlap between DE_EQUIP_PACKED and DE_ITEM_META")
+		check((ns.DE_EQUIP_PACKED and ns.DE_EQUIP_PACKED[24358]) == nil,
+			"AH-035: Blacklisted QA ring 24358 removed from DE_EQUIP_PACKED")
+		for _, wandId in ipairs({ 11287, 11288, 11289, 217287, 249144, 249232, 249234, 249237, 249385 }) do
+			check(ns.DE_ITEM_META and ns.DE_ITEM_META[wandId] ~= nil,
+				"AH-035 guardrail: Crafted wand " .. tostring(wandId) .. " preserved in DE_ITEM_META")
+		end
+
+		-- (c) IsItemDisenchantable fast-rejects uncached non-equipment via GetItemInfoInstant with hintMeta == nil and 0 RequestItemDataLoad calls
+		local reqLoadCalls = 0
+		local origReqLoad = ns.RequestItemDataLoad
+		local origCItem35 = _G.C_Item
+		local origGetInfo35 = _G.GetItemInfo
+		local origGetInst35 = _G.GetItemInfoInstant
+		ns.RequestItemDataLoad = function() reqLoadCalls = reqLoadCalls + 1 end
+		_G.GetItemInfo = function() return nil end
+		_G.GetItemInfoInstant = function(id)
+			if id == 997101 then return id, "Consumable", "Potion", "", 134830, 0, 1 end
+			if id == 997102 then return id, "Armor", "Misc", "INVTYPE_TRINKET", 134000, 4, 0 end
+			if id == 997103 then return id, "Weapon", "Fishing Poles", "INVTYPE_2HWEAPON", 132932, 2, 20 end
+			if id == 997104 then return id, "Armor", "Cosmetic", "INVTYPE_HEAD", 133100, 4, 5 end
+			return nil
+		end
+		_G.C_Item = { GetItemInfo = _G.GetItemInfo, GetItemInfoInstant = _G.GetItemInfoInstant }
+		for _, badId in ipairs({ 997101, 997102, 997103, 997104 }) do
+			local okDE, errDE = ns.IsItemDisenchantable(badId, nil, nil)
+			check(okDE == false and errDE == "ineligible",
+				"AH-035: Uncached non-DE item " .. tostring(badId) .. " fast-rejected without hintMeta")
+		end
+		eq(reqLoadCalls, 0, "AH-035: Fast-rejected non-equipment items trigger 0 RequestItemDataLoad calls")
+		ns.RequestItemDataLoad = origReqLoad
+		_G.C_Item = origCItem35
+		_G.GetItemInfo = origGetInfo35
+		_G.GetItemInfoInstant = origGetInst35
+
+		-- (d) RecordDEObservation evicts a 64-entry batch once store.byItem exceeds 2000
+		local origObs35 = _G.MerchantMasterDB.deObservations
+		local preByItem = {}
+		for i = 1, 2000 do
+			preByItem[800000 + i] = { casts = 1, asCasts = 0, lastAt = i, mats = {} }
+		end
+		_G.MerchantMasterDB.deObservations = { byItem = preByItem, byBucket = {} }
+		local okObs35 = ns.RecordDEObservation(763, { [10940] = 1 }, { source = "manual" })
+		check(okObs35 == true, "AH-035: RecordDEObservation succeeds on 2001st unique item")
+		local afterObsCount = 0
+		for _ in pairs(_G.MerchantMasterDB.deObservations.byItem) do afterObsCount = afterObsCount + 1 end
+		eq(afterObsCount, 1937, "AH-035: 64-entry batch eviction drops store.byItem from 2001 to 1937")
+		check(_G.MerchantMasterDB.deObservations.byItem[763] ~= nil,
+			"AH-035: Newly recorded item 763 preserved after batch eviction")
+		check(_G.MerchantMasterDB.deObservations.byItem[800001] == nil and _G.MerchantMasterDB.deObservations.byItem[800064] == nil
+			and _G.MerchantMasterDB.deObservations.byItem[800065] ~= nil,
+			"AH-035: Oldest 64 entries evicted in lastAt order")
+		_G.MerchantMasterDB.deObservations = origObs35
+	end
+
 	-- Restore all globals cleanly
 	fireEvent("MERCHANT_CLOSED")
 	mf:Hide()

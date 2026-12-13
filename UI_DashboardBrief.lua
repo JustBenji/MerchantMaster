@@ -533,6 +533,19 @@ end
 -- Single-Pass Cached AH_SELL Aggregator (Strict AH_SELL Only)
 ---------------------------------------------------------------------------------------------------
 local ahCache = { sig = nil, base = nil }
+local reagentDropsCache = {
+    sig = nil,
+    alerts = nil,
+    priceBank = nil,
+    getCostFn = nil,
+    getListedFn = nil,
+    trendFn = nil,
+    bySpellRef = nil,
+    byOutRef = nil,
+    insightsRef = nil,
+    recipesRef = nil,
+    recipesCount = -1,
+}
 local activeBriefViews = setmetatable({}, { __mode = "k" })
 local registeredCurrencyReg = nil
 local registeredWatchlistReg = nil
@@ -590,19 +603,28 @@ local function refreshBasePendingItems(base, filterItems)
     return changed
 end
 
-function Brief.InvalidateCache()
-    ahCache.sig = nil
-    ahCache.base = nil
-    fallbackByOutputRef = nil
-    fallbackByOutputCount = -1
-    fallbackByOutputMap = nil
+function Brief.InvalidateCache(reason)
+    if reason ~= "currency" and reason ~= "prices" and reason ~= "watchlist" then
+        ahCache.sig = nil
+        ahCache.base = nil
+    end
+    if reason ~= "currency" then
+        reagentDropsCache.sig = nil
+        reagentDropsCache.alerts = nil
+        reagentDropsCache.priceBank = nil
+        fallbackByOutputRef = nil
+        fallbackByOutputCount = -1
+        fallbackByOutputMap = nil
+    end
 end
 
-function Brief.Invalidate()
-    Brief.InvalidateCache()
+function Brief.Invalidate(reason)
+    Brief.InvalidateCache(reason)
     for v in pairs(activeBriefViews) do
-        if v and type(v.Invalidate) == "function" then
-            v:Invalidate()
+        if v and type(v._InvalidateViewOnly) == "function" then
+            v:_InvalidateViewOnly(reason)
+        elseif v and type(v.Invalidate) == "function" then
+            v:Invalidate(reason)
         end
     end
 end
@@ -616,9 +638,9 @@ end
 local function computeAHBase(econKey, now)
     local Store = ns.Analytics and ns.Analytics.Store
     local todayKey = dayKeyFromSec(now)
-    local ver = Store and (Store.version or 0) or 0
+    local accVer = Store and (Store.accountingVersion or Store.version or 0) or 0
     local ahVer = Store and (Store.ahSalesVersion or 0) or 0
-    local sig = format("%s|%s|%s|%s|%d", tostring(ver), tostring(ahVer), todayKey, tostring(econKey or "all"), floor(now / 3600))
+    local sig = format("%s|%s|%s|%s|%d", tostring(accVer), tostring(ahVer), todayKey, tostring(econKey or "all"), floor(now / 3600))
     if ahCache.sig == sig and ahCache.base then
         if hasAnyPendingItemResolved(ahCache.base.pendingItemIDs) then
             refreshBasePendingItems(ahCache.base, nil)
@@ -949,8 +971,11 @@ end
 local function readPortfolio(econKey, rangeKey)
     local Model = ns.Analytics and ns.Analytics.Model
     local p = nil
-    if Model and Model.Compute then
-        local period = (rangeKey == "24h") and "7d" or (RANGE_DAYS[rangeKey] and rangeKey or "7d")
+    local period = (rangeKey == "24h") and "7d" or (RANGE_DAYS[rangeKey] and rangeKey or "7d")
+    if Model and type(Model.PortfolioSeries) == "function" then
+        local ok, res = pcall(Model.PortfolioSeries, { char = "all", econ = econKey, period = period, skipIntraday = true })
+        if ok and type(res) == "table" then p = res end
+    elseif Model and type(Model.Compute) == "function" then
         local ok, res = pcall(Model.Compute, "portfolio", { char = "all", econ = econKey, period = period })
         if ok and type(res) == "table" then p = res end
     end
@@ -959,8 +984,14 @@ local function readPortfolio(econKey, rangeKey)
     end
     if #(p.series or {}) == 0 and (p.latestTotal or 0) == 0 then
         local liveGold = (_G.GetMoney and safeNum(_G.GetMoney(), 0)) or 0
-        p.latestGold = liveGold
-        p.latestTotal = liveGold
+        return {
+            series = p.series or {},
+            latestTotal = liveGold,
+            latestGold = liveGold,
+            latestItems = 0,
+            latestListed = 0,
+            firstTotal = 0,
+        }
     end
     return p
 end
@@ -1659,13 +1690,64 @@ end
 function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, priceBankOverride)
     local now = nowSec(nowOverride)
     local ek = resolveEconKey(econKey)
+    local bank = priceBankOverride or (ns.app and ns.app.getUIPriceBank and ns.app.getUIPriceBank()) or nil
+    local canCache = (summaryOverride == nil)
+        or (ahCache.base ~= nil and summaryOverride.craftFreq == ahCache.base.craftFreq and summaryOverride.ahItemFreq == ahCache.base.ahItemFreq)
+
+    local Store = ns.Analytics and ns.Analytics.Store
+    local priceRev = (type(ns.GetPriceDataRevision) == "function" and ns.GetPriceDataRevision()) or ns.priceCacheEpoch or 0
+    local accVer = Store and (Store.accountingVersion or Store.version or 0) or 0
+    local ahVer = Store and (Store.ahSalesVersion or 0) or 0
+    local wlVer = (ns.Watchlist and type(ns.Watchlist.GetVersion) == "function" and ns.Watchlist.GetVersion()) or 0
+    local hourBucket = floor(now / 3600)
+    local dropsSig = format("%s|%s|%s|%s|%s|%d", tostring(ek), tostring(priceRev), tostring(accVer), tostring(ahVer), tostring(wlVer), hourBucket)
+
+    local getCostFn = ns.GetReagentUnitCost
+    local getListedFn = ns.GetNumListed
+    local trendFn = ns.MarketScan and ns.MarketScan.GetItemTrend7d or nil
+    local bySpellRef = ns.RECIPES_BY_SPELL
+    local byOutRef = ns.RECIPES_BY_OUTPUT
+    local insightsRef = ns.app and ns.app.lastDashInsights or nil
+    local recipesRef = ns.RECIPES
+    local recipesCount = type(recipesRef) == "table" and #recipesRef or 0
+
+    if canCache and reagentDropsCache.sig == dropsSig and reagentDropsCache.alerts ~= nil
+        and reagentDropsCache.priceBank == bank
+        and reagentDropsCache.getCostFn == getCostFn
+        and reagentDropsCache.getListedFn == getListedFn
+        and reagentDropsCache.trendFn == trendFn
+        and reagentDropsCache.bySpellRef == bySpellRef
+        and reagentDropsCache.byOutRef == byOutRef
+        and reagentDropsCache.insightsRef == insightsRef
+        and reagentDropsCache.recipesRef == recipesRef
+        and reagentDropsCache.recipesCount == recipesCount
+        and not hasAnyPendingItemResolved(reagentDropsCache.alerts._pendingItemIDs) then
+        return reagentDropsCache.alerts
+    end
+
+    local function storeDropsCache(res)
+        if canCache then
+            reagentDropsCache.sig = dropsSig
+            reagentDropsCache.alerts = res
+            reagentDropsCache.priceBank = bank
+            reagentDropsCache.getCostFn = getCostFn
+            reagentDropsCache.getListedFn = getListedFn
+            reagentDropsCache.trendFn = trendFn
+            reagentDropsCache.bySpellRef = bySpellRef
+            reagentDropsCache.byOutRef = byOutRef
+            reagentDropsCache.insightsRef = insightsRef
+            reagentDropsCache.recipesRef = recipesRef
+            reagentDropsCache.recipesCount = recipesCount
+        end
+        return res
+    end
+
     local summary = summaryOverride or Brief.ComputeAHSalesSummary(ek, "30d", now)
     local candidates = gatherCandidateRecipes(summary)
-    if #candidates == 0 then return {} end
+    if #candidates == 0 then return storeDropsCache({}) end
 
     local beganEval = false
     if type(ns.BeginEval) == "function" then
-        local bank = priceBankOverride or (ns.app and ns.app.getUIPriceBank and ns.app.getUIPriceBank()) or nil
         pcall(ns.BeginEval, bank)
         beganEval = true
     end
@@ -1793,10 +1875,10 @@ function Brief.ComputeReagentPriceDrops(econKey, nowOverride, summaryOverride, p
         local capped = {}
         for i = 1, MAX_ALERTS do capped[i] = alerts[i] end
         capped._pendingItemIDs = (next(alertPending) ~= nil) and alertPending or nil
-        return capped
+        return storeDropsCache(capped)
     end
     alerts._pendingItemIDs = (next(alertPending) ~= nil) and alertPending or nil
-    return alerts
+    return storeDropsCache(alerts)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2456,7 +2538,8 @@ function Brief.Create(parent, opts)
             elseif state.wealthMode ~= "daily" then
                 state.wealthMode = "auto"
             end
-            view:Refresh(true)
+            state.lastRenderSig = nil
+            view:Refresh(false)
         end,
     })
     rangeSeg.frame:SetPoint("RIGHT", modeSeg.frame, "LEFT", -8, 0)
@@ -2683,7 +2766,8 @@ function Brief.Create(parent, opts)
         activeKey = "hourly",
         onChange = function(k)
             state.wealthMode = (k == "daily") and "daily" or "hourly"
-            view:Refresh(true)
+            state.lastRenderSig = nil
+            view:Refresh(false)
         end,
     })
     wealthToggle.frame:ClearAllPoints()
@@ -3324,6 +3408,31 @@ function Brief.Create(parent, opts)
         return state.bestOffset or 0
     end
 
+    local function isCompactKpiWidth()
+        local gap = (state.height >= 900) and 12 or ((state.height >= 750) and 10 or 8)
+        local kpiW = floor((state.width - 3 * gap) / 4)
+        return (kpiW < 250)
+    end
+
+    local function updateCompactKpiLabels()
+        local summary = state.summary
+        local wealthSeries = state.wealthSeries
+        local split = state._wealthSplit
+        local compactKpi = isCompactKpiWidth()
+        state._lastCompactKpi = compactKpi
+        if wealthSeries and split then
+            kpiWealth.subFs:SetText(compactKpi
+                and format("24h %s | %d/%d/%d%%", formatCopper(wealthSeries.change24h or 0, true), split.g, split.i, split.l)
+                or format("24h %s | G %d%% / Inv %d%% / AH %d%%", formatCopper(wealthSeries.change24h or 0, true), split.g, split.i, split.l))
+        end
+        if summary and summary.bestItem then
+            local bsPart = summary.bestSingleSale
+                and ((compactKpi and " (Top " or " | Top: ") .. formatCopper(summary.bestSingleSale.profit, true) .. (compactKpi and ")" or ""))
+                or ""
+            kpiBest.subFs:SetText(formatCopper(summary.bestItem.profit, true) .. bsPart)
+        end
+    end
+
     -----------------------------------------------------------------------------------------------
     -- Responsive Layout Engine (1036x612 Goblin Min .. 1600x642 .. 2296x1328 1440p)
     -----------------------------------------------------------------------------------------------
@@ -3358,6 +3467,10 @@ function Brief.Create(parent, opts)
         if kpiWealth.wealthBar and kpiWealth.wealthBar._ratios then
             local r = kpiWealth.wealthBar._ratios
             kpiWealth:SetWealthRatios(r.g, r.it, r.li)
+        end
+        local compactKpi = (baseKpiW < 250)
+        if state.summary ~= nil and state._lastCompactKpi ~= compactKpi then
+            updateCompactKpiLabels()
         end
 
         -- Row 2: Side-by-Side Charts (50/50)
@@ -3487,7 +3600,6 @@ function Brief.Create(parent, opts)
         local currencyRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
         local renderSig = table.concat({
             tostring(econKey),
-            tostring(freshness),
             tostring(priceRev),
             tostring(storeVer),
             tostring(ahVer),
@@ -3496,21 +3608,25 @@ function Brief.Create(parent, opts)
             tostring(gold),
             tostring(state.rangeKey),
             tostring(state.wealthMode),
-            tostring(state.mode),
-            tostring(state.width),
-            tostring(state.height),
             tostring(floor(now / 3600)),
             themeKey,
             tostring(currencyRev),
         }, "|")
+        local metaText = econKey .. " | " .. tostring(freshness)
         if not force and nowOverride == nil and state.summary ~= nil and state.lastRenderSig == renderSig
             and not hasAnyPendingItemResolved(state.pendingItemIDs) then
+            if state._lastMetaText ~= metaText then
+                state._lastMetaText = metaText
+                metaPill:SetVariant("neutral", metaText)
+                fitBannerHeader()
+            end
             return
         end
         local pal = getPalette()
 
         greetingFs:SetText(Brief.GetGreeting(nil, opts.getPlayerName and opts.getPlayerName()))
-        metaPill:SetVariant("neutral", econKey .. " | " .. tostring(freshness))
+        state._lastMetaText = metaText
+        metaPill:SetVariant("neutral", metaText)
         fitBannerHeader()
 
         local summary = Brief.ComputeAHSalesSummary(econKey, state.rangeKey, now)
@@ -3570,11 +3686,7 @@ function Brief.Create(parent, opts)
         local gPct = floor((latestGold / totForPct) * 100 + 0.5)
         local iPct = floor((latestItems / totForPct) * 100 + 0.5)
         local lPct = max(0, 100 - gPct - iPct)
-        local kpiW = floor((state.width - 3 * ((state.height >= 900) and 12 or ((state.height >= 750) and 10 or 8))) / 4)
-        local compactKpi = (kpiW < 250)
-        kpiWealth.subFs:SetText(compactKpi
-            and format("24h %s | %d/%d/%d%%", formatCopper(wealthSeries.change24h or 0, true), gPct, iPct, lPct)
-            or format("24h %s | G %d%% / Inv %d%% / AH %d%%", formatCopper(wealthSeries.change24h or 0, true), gPct, iPct, lPct))
+        state._wealthSplit = { g = gPct, i = iPct, l = lPct }
         kpiWealth._subColorKey = (wealthSeries.change24h or 0) > 0 and "accentGreen"
             or ((wealthSeries.change24h or 0) < 0 and "accentRed" or "textSecondary")
 
@@ -3583,10 +3695,6 @@ function Brief.Create(parent, opts)
         if summary.bestItem then
             kpiBest.valueFs:SetText(tostring(summary.bestItem.name))
             kpiBest._valueColorKey = "text"
-            local bsPart = summary.bestSingleSale
-                and ((compactKpi and " (Top " or " | Top: ") .. formatCopper(summary.bestSingleSale.profit, true) .. (compactKpi and ")" or ""))
-                or ""
-            kpiBest.subFs:SetText(formatCopper(summary.bestItem.profit, true) .. bsPart)
             kpiBest._subColorKey = (summary.bestItem.profit or 0) >= 0 and "accentGreen" or "accentRed"
         else
             kpiBest.valueFs:SetText("No AH sales")
@@ -3594,6 +3702,7 @@ function Brief.Create(parent, opts)
             kpiBest.subFs:SetText("Post & sell on AH to track")
             kpiBest._subColorKey = "textMuted"
         end
+        updateCompactKpiLabels()
 
         for _, card in ipairs(view.kpis) do
             card:PaintKpi(pal)
@@ -3672,13 +3781,23 @@ function Brief.Create(parent, opts)
         if rangeSeg and rangeSeg.SetActive then
             rangeSeg:SetActive(rangeKey, silent == true)
         elseif not silent then
-            self:Refresh(true)
+            self:Refresh(false)
         end
     end
 
-    function view:Invalidate()
+    function view:_InvalidateViewOnly(reason)
+        if reason == "currency" then
+            local curCurRev = (T and type(T.GetCurrencyRevision) == "function" and T.GetCurrencyRevision()) or 0
+            if state.lastCurrencyRev == curCurRev and state.lastRenderSig ~= nil then
+                return
+            end
+        end
         state.lastRenderSig = nil
-        Brief.InvalidateCache()
+        state.dirty = true
+    end
+
+    function view:Invalidate(reason)
+        self:_InvalidateViewOnly(reason)
     end
 
     view:HookScript("OnShow", function()
@@ -3695,7 +3814,6 @@ function Brief.Create(parent, opts)
         if state.dirty or state.lastRenderSig == nil
             or (state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev)
             or (state.lastCurrencyRev ~= nil and state.lastCurrencyRev ~= curCurRev) then
-            if state.lastPriceRev ~= nil and state.lastPriceRev ~= curRev then Brief.InvalidateCache() end
             state.dirty = false
             state.lastRenderSig = nil
             view:Refresh(false, state.lastNowOverride)

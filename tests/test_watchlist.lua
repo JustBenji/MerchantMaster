@@ -2109,6 +2109,167 @@ do
 	W.Clear()
 end
 
+-- 21. Phase-2 P1 Performance Regressions (LIST-018 Watchlist half, LIST-022 Watchlist half)
+do
+	-- LIST-018(b): CollectQuickRefreshItems enforces IsItemSellable, collects vellum/enchantItemID, and uses depth-aware visitedDepth + inStack
+	local origRecipes = ns.RECIPES
+	local origVendor = ns.VENDOR_REAGENTS
+	local origSellable = ns.IsItemSellable
+	local origBop = ns.ITEM_BOP
+	ns.VENDOR_REAGENTS = ns.VENDOR_REAGENTS or {}
+	ns.ITEM_BOP = ns.ITEM_BOP or {}
+
+	local wlBopOut, wlBopReag, wlTradeReag, wlVellum, wlEnchItem = 981001, 981002, 981003, 981004, 981005
+	local dagRoot, dagA1, dagA2, dagA3, dagShared, dagSub1, dagSub2, dagSub3, dagSub4, dagCyc1, dagCyc2 =
+		981100, 981101, 981102, 981103, 981104, 981105, 981106, 981107, 981108, 981109, 981110
+
+	ns.IsItemSellable = function(id)
+		if id == wlBopOut or id == wlBopReag then return false end
+		if origSellable then return origSellable(id) end
+		return true
+	end
+	ns.RECIPES = {
+		{ spellID = 982001, outputItemID = wlBopOut, reagents = { { wlBopReag, 1 }, { wlTradeReag, 2 } } },
+		{ spellID = 982002, isEnchant = true, vellumItemID = wlVellum, recipeItemID = 981099, acqType = "ah", reagents = { { wlTradeReag, 1 } } },
+		{ spellID = 982003, isEnchant = true, enchantItemID = wlEnchItem, acqType = "trainer", reagents = { { wlTradeReag, 1 } } },
+		-- DAG: dagRoot reaches dagShared at depth 4 via A1->A2->A3->dagShared FIRST, then at depth 1 directly!
+		{ spellID = 982100, outputItemID = dagRoot, reagents = { { dagA1, 1 }, { dagShared, 1 }, { dagCyc1, 1 } } },
+		{ spellID = 982101, outputItemID = dagA1, reagents = { { dagA2, 1 } } },
+		{ spellID = 982102, outputItemID = dagA2, reagents = { { dagA3, 1 } } },
+		{ spellID = 982103, outputItemID = dagA3, reagents = { { dagShared, 1 } } },
+		{ spellID = 982104, outputItemID = dagShared, reagents = { { dagSub1, 1 } } },
+		{ spellID = 982105, outputItemID = dagSub1, reagents = { { dagSub2, 1 } } },
+		{ spellID = 982106, outputItemID = dagSub2, reagents = { { dagSub3, 1 } } },
+		{ spellID = 982107, outputItemID = dagSub3, reagents = { { dagSub4, 1 } } },
+		-- Cycle: dagCyc1 <-> dagCyc2 must terminate cleanly
+		{ spellID = 982109, outputItemID = dagCyc1, reagents = { { dagCyc2, 1 } } },
+		{ spellID = 982110, outputItemID = dagCyc2, reagents = { { dagCyc1, 1 } } },
+	}
+	W.Clear()
+	W.Add({ kind = "item", itemID = wlBopOut })
+	W.Add({ kind = "recipe", spellID = 982001, itemID = wlBopOut })
+	W.Add({ kind = "recipe", spellID = 982002 })
+	W.Add({ kind = "recipe", spellID = 982003 })
+	W.Add({ kind = "recipe", spellID = 982100, itemID = dagRoot })
+	local qr18 = W.CollectQuickRefreshItems()
+	local set18 = {}
+	for _, id in ipairs(qr18) do set18[id] = true end
+	check(not set18[wlBopOut] and not set18[wlBopReag] and set18[wlTradeReag] == true,
+		"LIST-018: Watchlist CollectQuickRefreshItems skips BoP/unsellable outputs & reagents while keeping tradeable reagents")
+	check(set18[wlVellum] == true and set18[wlEnchItem] == true and set18[981099] == true,
+		"LIST-018: Watchlist CollectQuickRefreshItems collects vellumItemID, enchantItemID, and tradeable recipe scroll")
+	check(set18[dagShared] == true and set18[dagSub1] == true and set18[dagSub2] == true and set18[dagSub3] == true and set18[dagSub4] == true,
+		"LIST-018: Watchlist visitedDepth re-expands shared sub-recipe at shallower depth 1 after initial depth-4 hit")
+	check(set18[dagCyc1] == true and set18[dagCyc2] == true,
+		"LIST-018: Watchlist inStack terminates cyclic recipes cleanly")
+
+	W.Clear()
+	ns.RECIPES = origRecipes
+	ns.VENDOR_REAGENTS = origVendor
+	ns.IsItemSellable = origSellable
+	ns.ITEM_BOP = origBop
+
+	-- LIST-022: Watchlist avoids GetRegions / AttachTactileMicroUX / cell re-anchoring / uncached HeatStrip / border churn on repeat repaints
+	W.Add({ kind = "item", itemID = 4304 })
+	view:Show()
+	hostContainer:Show()
+	W.Refresh(wlCtx)
+
+	local getRegCalls, microCalls = 0, 0
+	local origGetReg = tbl.headerBar and tbl.headerBar.GetRegions
+	if tbl.headerBar and origGetReg then
+		tbl.headerBar.GetRegions = function(self, ...)
+			getRegCalls = getRegCalls + 1
+			return origGetReg(self, ...)
+		end
+	end
+	local origMicro = ns.Theme and ns.Theme.AttachTactileMicroUX
+	if ns.Theme and origMicro then
+		ns.Theme.AttachTactileMicroUX = function(...)
+			microCalls = microCalls + 1
+			return origMicro(...)
+		end
+	end
+
+	-- Seed a mock heat strip to verify cellValueCache caching + border texture skip on repeat bindRow
+	local stripCalls, borderCalls = 0, 0
+	local origGetStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+	local fakeStrip = { hourly = {}, tz = "UTC", obsHours = 24 }
+	for h = 0, 23 do fakeStrip.hourly[h] = 10000 + h * 100 end
+	if ns.Pricing then
+		ns.Pricing.GetItemHeatStrip24h = function(...)
+			stripCalls = stripCalls + 1
+			return fakeStrip
+		end
+	end
+	local origHasSnaps = ns.HasSnapshots
+	ns.HasSnapshots = function() return true end
+
+	-- First RepaintVisible warms cellValueCache heatStrip & border palette state
+	W.Invalidate()
+	W.Refresh(wlCtx)
+	local boundFrame
+	for _, fr in ipairs(tbl.scrollBox._frames or {}) do
+		if fr:IsShown() and fr.data and fr.data.itemID == 4304 then
+			boundFrame = fr
+			break
+		end
+	end
+	check(boundFrame ~= nil and boundFrame.cellGroup ~= nil, "LIST-022: Watchlist row frame bound for churn checks")
+
+	-- Wrap cell geometry & heatStrip border textures on the bound row
+	local anchorCalls, sizeCalls, parentCalls = 0, 0, 0
+	local savedCellFns = {}
+	for _, c in ipairs(boundFrame.cells or {}) do
+		local oSP, oCA, oPt, oSz = c.SetParent, c.ClearAllPoints, c.SetPoint, c.SetSize
+		savedCellFns[c] = { oSP, oCA, oPt, oSz }
+		c.SetParent = function(self, ...) parentCalls = parentCalls + 1; return oSP(self, ...) end
+		c.ClearAllPoints = function(self, ...) anchorCalls = anchorCalls + 1; return oCA(self, ...) end
+		c.SetPoint = function(self, ...) anchorCalls = anchorCalls + 1; return oPt(self, ...) end
+		c.SetSize = function(self, ...) sizeCalls = sizeCalls + 1; return oSz(self, ...) end
+	end
+	local savedEdgeFns = {}
+	local dmCell = boundFrame.cellGroup.cellsByKey and boundFrame.cellGroup.cellsByKey.demandSort
+	local dmFrame = dmCell and dmCell.heatStrip and (dmCell.heatStrip.frame or dmCell.heatStrip)
+	for _, tex in ipairs((dmFrame and dmFrame._mmStripBorder) or {}) do
+		local oCT = tex.SetColorTexture
+		savedEdgeFns[tex] = oCT
+		tex.SetColorTexture = function(self, ...) borderCalls = borderCalls + 1; return oCT(self, ...) end
+	end
+
+	getRegCalls, microCalls, stripCalls, borderCalls = 0, 0, 0, 0
+	W.Refresh(wlCtx)
+	W.RepaintVisible()
+	W.RepaintVisible()
+
+	-- Restore wrapped methods immediately
+	if tbl.headerBar and origGetReg then tbl.headerBar.GetRegions = origGetReg end
+	if ns.Theme and origMicro then ns.Theme.AttachTactileMicroUX = origMicro end
+	if ns.Pricing then ns.Pricing.GetItemHeatStrip24h = origGetStrip end
+	ns.HasSnapshots = origHasSnaps
+	for c, fns in pairs(savedCellFns) do
+		c.SetParent, c.ClearAllPoints, c.SetPoint, c.SetSize = fns[1], fns[2], fns[3], fns[4]
+	end
+	for tex, oCT in pairs(savedEdgeFns) do
+		tex.SetColorTexture = oCT
+	end
+
+	check(getRegCalls == 0, "LIST-022: styleHeaders caches headerBar textures (0 GetRegions calls, got " .. tostring(getRegCalls) .. ")")
+	check(microCalls == 0, "LIST-022: styleHeaders guards AttachTactileMicroUX with _wlMicroUX (0 calls, got " .. tostring(microCalls) .. ")")
+	check(parentCalls == 0 and anchorCalls == 0 and sizeCalls == 0,
+		string.format("LIST-022: bindRow skips unchanged cell re-anchoring/resizing (parent=%d anchor=%d size=%d)", parentCalls, anchorCalls, sizeCalls))
+	check(stripCalls == 0, "LIST-022: bindRow reuses cached heatStrip from cellValueCache (0 GetItemHeatStrip24h calls, got " .. tostring(stripCalls) .. ")")
+	check(borderCalls == 0, "LIST-022: applyDemandHeatLayout skips border SetColorTexture when palette unchanged (0 calls, got " .. tostring(borderCalls) .. ")")
+
+	-- External direct DB mutation on watchlistColumns is still detected cleanly without fingerprint()
+	MerchantMasterDB.watchlistColumns.hidden.vendorSell = nil
+	W.RepaintVisible()
+	check(#tbl.columns == 19, "LIST-022: Direct DB watchlistColumns.hidden change is detected cleanly on RepaintVisible")
+	W.ResetColumns()
+	check(#tbl.columns == 18, "LIST-022: ResetColumns restores 18 default columns cleanly")
+	W.Clear()
+end
+
 -- Cleanup
 host.clearSyntheticSnapshots()
 MerchantMasterDB.shoppingList = {}

@@ -3979,22 +3979,29 @@ function H.ensureCatalogSync(sig, engineCtx, baseSig, reqScope)
 	return S.catalogResult
 end
 
+function H.cancelCatalogBuild()
+	S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
+	S.catalogBuilding = false
+	S.catalogBuildingSig = nil
+	S.catalogProgressText = nil
+	if ns.ArmoryEngine and type(ns.ArmoryEngine.Invalidate) == "function" then
+		ns.ArmoryEngine.Invalidate()
+	end
+end
+
 function H.startCatalogBuild(sig, engineCtx, baseSig, reqScope)
 	local forceSync = (engineCtx and engineCtx._syncBuild == true)
 	if S.catalogBuilding and S.catalogBuildingSig == sig and not forceSync then
 		return
 	end
 	if forceSync and S.catalogBuilding then
-		S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
-		S.catalogBuilding = false
-		S.catalogBuildingSig = nil
-		S.catalogProgressText = nil
+		H.cancelCatalogBuild()
 	end
 	local builtScope = reqScope or (engineCtx and engineCtx.wearScope) or H.desiredCatalogScope()
 	local resolvedBaseSig = baseSig or H.computeBaseCatalogSig()
 	local hasTimer = (_G.C_Timer and type(_G.C_Timer.After) == "function")
 	if ns.ArmoryEngine and type(ns.ArmoryEngine.BuildCatalogAsync) == "function" and hasTimer and not forceSync then
-		S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
+		H.cancelCatalogBuild()
 		local myToken = S.catalogBuildToken
 		S.catalogBuilding = true
 		S.catalogBuildingSig = sig
@@ -4044,6 +4051,9 @@ function H.startCatalogBuild(sig, engineCtx, baseSig, reqScope)
 			H.setHostStatus(S.catalogProgressText or "Indexing Armory...")
 		end
 		return
+	end
+	if S.catalogBuilding then
+		H.cancelCatalogBuild()
 	end
 	H.ensureCatalogSync(sig, engineCtx, resolvedBaseSig, builtScope)
 end
@@ -4622,10 +4632,7 @@ function H.applyFiltersAndRender()
 	local engineCtx = H.makeEngineCtx(reqScope)
 	if S.catalogResult and S.catalogSig == sig then
 		if S.catalogBuilding then
-			S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
-			S.catalogBuilding = false
-			S.catalogBuildingSig = nil
-			S.catalogProgressText = nil
+			H.cancelCatalogBuild()
 		end
 	else
 		H.startCatalogBuild(sig, engineCtx, baseSig, reqScope)
@@ -5184,7 +5191,7 @@ function H.buildLeftPane(v, T)
 	left:SetPoint("BOTTOMLEFT", v, "BOTTOMLEFT", 0, 0)
 	left:SetWidth(C.LEFT_PANE_W)
 	if T and type(T.NineApple) == "function" then
-		left._card = T.NineApple(left, "glass_r8", "cardBg", "border", { noSpecular = true })
+		left._card = T.NineApple(left, "glass_r8", "cardBg", "border", { noSpecular = true, noRegister = true })
 	end
 	if T and type(T.RoundRect) == "function" then
 		v.obsidianBg = T.RoundRect(left, left, "BACKGROUND", 1, 8, 4,
@@ -6632,10 +6639,7 @@ function A.CloseModals()
 end
 
 function A.Invalidate()
-	S.catalogBuildToken = (S.catalogBuildToken or 0) + 1
-	S.catalogBuilding = false
-	S.catalogBuildingSig = nil
-	S.catalogProgressText = nil
+	H.cancelCatalogBuild()
 	S.catalogSig = nil
 	S.catalogBaseSig = nil
 	S.catalogResult = nil

@@ -1289,4 +1289,115 @@ end
     check(badRec and badRec.status == "unavailable", "Cycle 2 #606: SellerStats.Get survives scalar saved.keys[sig]")
 end)()
 
+-- Phase-2 (CORE-044): Commodity zero-alloc fast path (no stub persistence), Publish bounded pruning,
+-- gated RecipeStats.Invalidate("sellers"), and single-token "0" fast path
+;(function()
+    local env = boot()
+    local stats = env.ns.SellerStats
+    local invalidateCount = 0
+    env.ns.RecipeStats = {
+        Invalidate = function(reason)
+            if reason == "sellers" then invalidateCount = invalidateCount + 1 end
+        end,
+    }
+
+    -- 1. Commodity() on empty DB does not create economy bank, does not write stub, does not fire Invalidate
+    stats.Commodity(key(555), "A")
+    check(MerchantMasterDB.sellerStats == nil and invalidateCount == 0,
+        "CORE-044: Commodity() on uninitialized economy creates no bank/stubs and fires 0 invalidations")
+    local u1 = stats.Get(555, "A")
+    local u2 = stats.Get(999, "A")
+    check(rawequal(u1, u2) and u1.status == "unavailable" and u1.display == "n/a",
+        "CORE-044: Commodity/missing items share read-only UNAVAILABLE constant")
+
+    -- 2. Commodity() clears stale non-commodity entries & coverage without persisting commodity stubs
+    env.discover({ key(100) })
+    env.rows = { row({ "Alice-HomeRealm" }, 1) }
+    env.start(); env.items()
+    check(stats.Get(100, "A").count == 1 and stats.Get(100, "A").status == "complete",
+        "CORE-044: baseline non-commodity item has complete seller count=1")
+    local invBeforeComm = invalidateCount
+    stats.Commodity(key(100), "A")
+    local savedA = MerchantMasterDB.sellerStats.A
+    check(savedA.keys["100:0:0:0"] == nil and savedA.items[100] == nil and savedA.coverage[100] == nil,
+        "CORE-044: Commodity() clears stale non-commodity keys, items index, and coverage without persisting stubs")
+    check(invalidateCount == invBeforeComm + 1,
+        "CORE-044: Commodity() fires Invalidate once when clearing stale state")
+    check(rawequal(stats.Get(100, "A"), u1),
+        "CORE-044: Get() after Commodity() returns shared UNAVAILABLE constant")
+    -- Repeated Commodity() calls on same commodity item are pure no-ops (0 invalidations, 0 keys written)
+    stats.Commodity(key(100), "A")
+    stats.Commodity(key(100), "A")
+    check(invalidateCount == invBeforeComm + 1 and savedA.keys["100:0:0:0"] == nil,
+        "CORE-044: repeated Commodity() calls fire 0 invalidations and persist 0 stubs")
+
+    -- 3. Publish() and RecordBrowse() gate RecipeStats.Invalidate("sellers") on actual mutations
+    env.discover({ key(100) })
+    local invAfterDisc = invalidateCount
+    -- Re-recording identical complete browse must not re-fire Invalidate("sellers")
+    stats.RecordBrowse("A", { key(100) }, true)
+    check(invalidateCount == invAfterDisc,
+        "CORE-044: idempotent RecordBrowse fires 0 redundant RecipeStats invalidations")
+    env.rows = { row({ "Alice-HomeRealm" }, 1) }
+    env.start(); env.items()
+    local invAfterPub1 = invalidateCount
+    check(invAfterPub1 == invAfterDisc + 1,
+        "CORE-044: first Publish mutating state fires Invalidate once")
+    -- Re-publishing identical observation (same status/count/names/reason) fires 0 invalidations
+    env.advance(10)
+    env.start(); env.items()
+    check(invalidateCount == invAfterPub1,
+        "CORE-044: identical re-Publish fires 0 redundant RecipeStats invalidations")
+
+    -- 4. Publish() enforces MAX_SELLER_KEYS=2500 inline while keeping saved.items consistent
+    local realEpoch = 1796000000
+    env.advance(realEpoch - time())
+    savedA.keys = {}
+    savedA.items = {}
+    savedA.coverage = {}
+    savedA.coverageComplete = true
+    savedA.incompleteItems = {}
+    for i = 1, 2500 do
+        local id = 10000 + i
+        local sig = string.format("%d:0:0:0", id)
+        savedA.keys[sig] = {
+            key = key(id),
+            names = { ["seller-homerealm"] = true },
+            count = 1,
+            at = realEpoch - 5000 + i,
+            status = "complete",
+            scope = "Item variant",
+        }
+        savedA.items[id] = { [sig] = true }
+        savedA.coverage[id] = "0"
+    end
+    -- Publish 2501st key -> must evict oldest (10001) and keep saved.items intact!
+    local obs = stats.Begin(key(20001), "A")
+    stats.Observe(obs, { row({ "Fresh-HomeRealm" }, 1) }, true, true)
+    stats.Publish(obs)
+    local keyTotal = 0
+    for _ in pairs(savedA.keys) do keyTotal = keyTotal + 1 end
+    check(keyTotal == 2500, "CORE-044: Publish enforces MAX_SELLER_KEYS=2500 cap (got " .. tostring(keyTotal) .. ")")
+    check(savedA.keys["10001:0:0:0"] == nil and savedA.items[10001] == nil,
+        "CORE-044: Publish prunes oldest key from both saved.keys and saved.items inline")
+    check(type(savedA.items) == "table" and savedA.keys["20001:0:0:0"] ~= nil and savedA.items[20001] ~= nil,
+        "CORE-044: Publish keeps saved.items intact and retains newest published key")
+    check(stats.Get(10002, "A").count == 1 and stats.Get(10002, "A").status == "complete",
+        "CORE-044: single-token '0' fast path reads retained item accurately after inline prune")
+
+    -- 5. CompactAll purges legacy persisted commodity stubs
+    savedA.keys["30001:0:0:0"] = {
+        key = key(30001),
+        count = 0,
+        at = realEpoch,
+        status = "unavailable",
+        reason = "Commodity seller identities are unavailable.",
+        scope = "Item variant",
+    }
+    savedA.items[30001] = { ["30001:0:0:0"] = true }
+    local compN = stats.CompactAll()
+    check(compN >= 1 and savedA.keys["30001:0:0:0"] == nil and savedA.items[30001] == nil,
+        "CORE-044: CompactAll purges legacy commodity unavailable stubs")
+end)()
+
 print("WP4 sellers: "..checks.." assertions, 0 failures")

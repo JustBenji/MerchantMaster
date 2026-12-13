@@ -1277,8 +1277,13 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     local curChar = (store and store.CurrentCharAndEcon and store.CurrentCharAndEcon()) or (host and host.app and host.app.charKey) or nil
     local canonCurChar = (curChar and aliasMap and aliasMap[curChar]) or curChar
     local transitByChar = {}
+    local nextTransitExpiry = nil
     for _, e in ipairs(transitList) do
-        if type(e) == "table" and (tonumber(e.expiresAt) or 0) > ts and (not econFilter or (e.econ or charEconomy(e.toChar)) == econFilter) then
+        local exp = type(e) == "table" and (tonumber(e.expiresAt) or 0) or 0
+        if type(e) == "table" and exp > ts and (not econFilter or (e.econ or charEconomy(e.toChar)) == econFilter) then
+            if not nextTransitExpiry or exp < nextTransitExpiry then
+                nextTransitExpiry = exp
+            end
             local target = (aliasMap and e.toChar and aliasMap[e.toChar]) or e.toChar
             if target and chars[target] and type(e.items) == "table" then
                 local map = transitByChar[target]
@@ -1373,6 +1378,8 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
                 legacyBoundBags = (type(legacy) == "table" and type(legacy.boundBags) == "table") and legacy.boundBags or nil,
                 legacyBoundBank = (type(legacy) == "table" and type(legacy.boundBank) == "table") and legacy.boundBank or nil,
                 updatedAt = updatedAt,
+                bankAt = bankAt,
+                mailAt = mailAt,
                 baseStale = (updatedAt <= 0 or ts - updatedAt > 86400),
                 bankStale = (bankAt <= 0 or ts - bankAt > 86400),
                 mailStale = (mailAt <= 0 or ts - mailAt > 86400),
@@ -1396,6 +1403,8 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
     return {
         econFilter = econFilter,
         ts = ts,
+        _builtAt = ts,
+        nextTransitExpiry = nextTransitExpiry,
         curChar = curChar,
         canonCurChar = canonCurChar,
         hasOwnedSnap = anyOwnedSnap,
@@ -1406,10 +1415,17 @@ function Inventory.PrepareBreakdownContext(econFilter, nowTs)
         guildList = guildList,
     }
 end
-function Inventory.GetItemBreakdown(itemID, econFilter, ctx)
+function Inventory.GetItemBreakdown(itemID, econFilter, ctx, nowTs)
     itemID = tonumber(itemID); if not itemID or itemID <= 0 then return nil end
-    local c = (type(ctx) == "table" and ctx.charEntries and ctx.econFilter == econFilter) and ctx or Inventory.PrepareBreakdownContext(econFilter)
-    local ts = tonumber(c.ts) or now()
+    local c = (type(ctx) == "table" and ctx.charEntries and ctx.econFilter == econFilter) and ctx or nil
+    local ts = tonumber(nowTs) or (c and tonumber(c.ts)) or now()
+    if c and c.nextTransitExpiry and ts >= c.nextTransitExpiry then
+        c = nil
+    end
+    if not c then
+        c = Inventory.PrepareBreakdownContext(econFilter, ts)
+    end
+    local liveStaleCheck = (c._builtAt ~= nil and ts ~= c._builtAt)
     local total = { total = 0, bags = 0, bank = 0, mail = 0, inTransit = 0, ah = 0, ahActive = 0, ahSoldPending = 0, gear = 0, guild = 0, boundBags = 0, boundBank = 0, readyBags = 0, readyBank = 0, readyQty = 0, sellable = 0, byChar = {}, guildUpdatedAt = 0, hasOwnedSnap = false, hasCurCharOwnedSnap = false }
     local byChar = total.byChar
     local hasOwnedSnap = false
@@ -1537,9 +1553,16 @@ function Inventory.GetItemBreakdown(itemID, econFilter, ctx)
         local readyBank = math.max(0, bankQty - bBank)
         local readyChar = readyBags + readyBank
         local sellableChar = readyChar + mailQty + inTransit + ah
-        local stale = ce.baseStale
-        if bankQty > 0 and ce.bankStale then stale = true end
-        if mailQty > 0 and ce.mailStale then stale = true end
+        local stale
+        if liveStaleCheck then
+            stale = (ce.updatedAt <= 0 or ts - ce.updatedAt > 86400)
+            if bankQty > 0 and ((ce.bankAt or 0) <= 0 or ts - (ce.bankAt or 0) > 86400) then stale = true end
+            if mailQty > 0 and ((ce.mailAt or 0) <= 0 or ts - (ce.mailAt or 0) > 86400) then stale = true end
+        else
+            stale = ce.baseStale
+            if bankQty > 0 and ce.bankStale then stale = true end
+            if mailQty > 0 and ce.mailStale then stale = true end
+        end
         byChar[#byChar + 1] = {
             char = ce.char, shortName = ce.shortName,
             bags = bagsQty, bank = bankQty, mail = mailQty,
@@ -2070,6 +2093,67 @@ do
         return mailAt > sentAt
     end
 
+    local function computeBasisDiffs(root, char, econ, ts, liveBags, liveBagSlots, bankOpen, liveBank, liveBoundBags, liveBoundBank, pushFn)
+        local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
+        local econStats = (type(root.itemStats) == "table" and type(root.itemStats[econ]) == "table") and root.itemStats[econ] or {}
+        local basisCheckIDs = {}
+        for id, b in pairs(econBasis) do
+            if tonumber(id) and tonumber(id) > 0 and type(b) == "table" and (tonumber(b.qty) or 0) > 0 then basisCheckIDs[tonumber(id)] = true end
+        end
+        if pushFn then
+            for id in pairs(econStats) do
+                if tonumber(id) and tonumber(id) > 0 then basisCheckIDs[tonumber(id)] = true end
+            end
+        end
+        local basisSorted = {}
+        for id in pairs(basisCheckIDs) do basisSorted[#basisSorted + 1] = id end
+        table.sort(basisSorted)
+        local basisDiffs = {}
+        local breakdownCtx = Inventory.PrepareBreakdownContext(econ, ts)
+        for _, id in ipairs(basisSorted) do
+            local b = type(econBasis[id]) == "table" and econBasis[id] or nil
+            local basisQty = b and (tonumber(b.qty) or 0) or 0
+            local basisAvg = b and (tonumber(b.avg) or 0) or 0
+            local bd = Inventory.GetItemBreakdown(id, econ, breakdownCtx)
+            local phys = 0
+            if bd then
+                for _, entry in ipairs(bd.byChar or {}) do
+                    if entry.char == char then
+                        local bq = liveBagSlots > 0 and (liveBags[id] or 0) or (entry.bags or 0)
+                        local bkq = (bankOpen and liveBank) and (liveBank[id] or 0) or (entry.bank or 0)
+                        phys = phys + bq + bkq + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
+                    else
+                        phys = phys + (entry.bags or 0) + (entry.bank or 0) + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
+                    end
+                end
+            end
+            if basisQty > phys then
+                local excess = basisQty - phys
+                basisDiffs[id] = { basisQty = basisQty, physQty = phys, avg = basisAvg, excess = excess }
+                if pushFn then
+                    pushFn({
+                        severity = "warn", code = "BASIS_EXCESS", char = char, itemID = id, name = itemNameOf(id), category = "basis",
+                        liveQty = phys, storedQty = basisQty,
+                        reason = string.format("Ledger cost-basis excess: basis tracks %d units vs %d in inventory (+%d) - likely consumed, mailed out, guild-banked, deleted, or missing a sale/craft posting",
+                            basisQty, phys, excess),
+                    })
+                end
+            elseif pushFn and phys > basisQty and (basisQty > 0 or econStats[id] ~= nil) then
+                local deficit = phys - basisQty
+                local boundCur = (liveBoundBags and liveBoundBags[id] or 0) + (liveBoundBank and liveBoundBank[id] or 0)
+                if deficit > boundCur then
+                    pushFn({
+                        severity = "info", code = "BASIS_DEFICIT", char = char, itemID = id, name = itemNameOf(id), category = "basis",
+                        liveQty = phys, storedQty = basisQty,
+                        reason = string.format("Untracked stock above ledger basis: inventory has %d units vs %d in basis (+%d) - looted, quested, guild-withdrawn, or owned pre-tracking (future sales estimate COGS)",
+                            phys, basisQty, deficit),
+                    })
+                end
+            end
+        end
+        return basisDiffs
+    end
+
     function Inventory.AnalyzePortfolio(opts)
         opts = opts or {}
         local store = ns.Store
@@ -2088,7 +2172,7 @@ do
         local liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete = {}, {}, 0, false
         if type(opts.liveBags) == "table" then
             liveBags, liveBoundBags, liveBagSlots = counts(opts.liveBags), counts(opts.liveBoundBags), 1
-        elseif isCurrentChar then
+        elseif isCurrentChar and not opts._skipLiveBagScan then
             liveBags, liveBoundBags, liveBagSlots, liveBagsIncomplete = scanContainerIndices(getBagContainerIDs(), true)
             if liveBagsIncomplete then liveBagSlots = 0 end
         end
@@ -2096,7 +2180,7 @@ do
         if bankOpen then
             if type(opts.liveBank) == "table" then
                 liveBank, liveBoundBank, liveBankSlots = counts(opts.liveBank), counts(opts.liveBoundBank), 1
-            elseif isCurrentChar then
+            elseif isCurrentChar and not opts._skipLiveBankScan then
                 liveBank, liveBoundBank, liveBankSlots, liveBankIncomplete = scanContainerIndices(getBankContainerIDs(), true)
                 if liveBankSlots == 0 or liveBankIncomplete then bankOpen = false end
             else
@@ -2104,7 +2188,9 @@ do
             end
         end
         local liveGear, liveGearSlots = nil, 0
-        if type(opts.liveGear) == "table" or isCurrentChar then
+        if type(opts.liveGear) == "table" then
+            liveGear, liveGearSlots = counts(opts.liveGear), 19
+        elseif isCurrentChar and not opts._skipLiveGearScan then
             liveGear, liveGearSlots = scanLiveGearByID(opts)
         end
 
@@ -2519,120 +2605,67 @@ do
             end
         end
 
-        -- 6. [BASIS_EXCESS] / [BASIS_DEFICIT] & [DUP_LEDGER]
-        local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
-        local econStats = (type(root.itemStats) == "table" and type(root.itemStats[econ]) == "table") and root.itemStats[econ] or {}
-        local basisCheckIDs = {}
-        for id, b in pairs(econBasis) do
-            if tonumber(id) and tonumber(id) > 0 and type(b) == "table" and (tonumber(b.qty) or 0) > 0 then basisCheckIDs[tonumber(id)] = true end
-        end
-        for id in pairs(econStats) do
-            if tonumber(id) and tonumber(id) > 0 then basisCheckIDs[tonumber(id)] = true end
-        end
-        local basisSorted = {}
-        for id in pairs(basisCheckIDs) do basisSorted[#basisSorted + 1] = id end
-        table.sort(basisSorted)
-        local basisDiffs = {}
-        local breakdownCtx = Inventory.PrepareBreakdownContext(econ, ts)
-        for _, id in ipairs(basisSorted) do
-            local b = type(econBasis[id]) == "table" and econBasis[id] or nil
-            local basisQty = b and (tonumber(b.qty) or 0) or 0
-            local basisAvg = b and (tonumber(b.avg) or 0) or 0
-            local bd = Inventory.GetItemBreakdown(id, econ, breakdownCtx)
-            local phys = 0
-            if bd then
-                for _, entry in ipairs(bd.byChar or {}) do
-                    if entry.char == char then
-                        local bq = liveBagSlots > 0 and (liveBags[id] or 0) or (entry.bags or 0)
-                        local bkq = (bankOpen and liveBank) and (liveBank[id] or 0) or (entry.bank or 0)
-                        phys = phys + bq + bkq + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
-                    else
-                        phys = phys + (entry.bags or 0) + (entry.bank or 0) + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
-                    end
-                end
-            end
-            if basisQty > phys then
-                local excess = basisQty - phys
-                basisDiffs[id] = { basisQty = basisQty, physQty = phys, avg = basisAvg, excess = excess }
-                push({
-                    severity = "warn", code = "BASIS_EXCESS", char = char, itemID = id, name = itemNameOf(id), category = "basis",
-                    liveQty = phys, storedQty = basisQty,
-                    reason = string.format("Ledger cost-basis excess: basis tracks %d units vs %d in inventory (+%d) - likely consumed, mailed out, guild-banked, deleted, or missing a sale/craft posting",
-                        basisQty, phys, excess),
-                })
-            elseif phys > basisQty and (basisQty > 0 or econStats[id] ~= nil) then
-                local deficit = phys - basisQty
-                local boundCur = (liveBoundBags and liveBoundBags[id] or 0) + (liveBoundBank and liveBoundBank[id] or 0)
-                if deficit > boundCur then
-                    push({
-                        severity = "info", code = "BASIS_DEFICIT", char = char, itemID = id, name = itemNameOf(id), category = "basis",
-                        liveQty = phys, storedQty = basisQty,
-                        reason = string.format("Untracked stock above ledger basis: inventory has %d units vs %d in basis (+%d) - looted, quested, guild-withdrawn, or owned pre-tracking (future sales estimate COGS)",
-                            phys, basisQty, deficit),
-                    })
-                end
-            end
-        end
+        -- 6. [BASIS_EXCESS] / [BASIS_DEFICIT] & [DUP_LEDGER] / [BLANK_ITEM]
+        local basisDiffs = computeBasisDiffs(root, char, econ, ts, liveBags, liveBagSlots, bankOpen, liveBank, liveBoundBags, liveBoundBank, push)
 
         if store and store.IterDays and store.DayKey then
             local fromDay = store.DayKey(ts - 30 * 86400)
             local toDay = store.DayKey(ts)
             local recentBySig = {}
-            store.IterDays(fromDay, toDay, function(day, dayRows)
-                for idx, r in ipairs(dayRows or {}) do
-                    if type(r) == "table" and r.type ~= "ADJUST" and r.type ~= "MAIL_ITEM" and (r.econ == econ or charEconomy(r.char) == econ) and (tonumber(r.itemID) or 0) > 0 then
-                        local e = r.extra or {}
-                        local cp = tostring(e.buyer or e.seller or e.counterparty or "")
-                        local sig = table.concat({ tostring(r.char), tostring(r.type), tostring(r.itemID), tostring(r.qty), tostring(r.total), cp, tostring(e.direction or ""), tostring(e.serviceRole or "") }, "|")
-                        local prev = recentBySig[sig]
-                        local rTime = tonumber(r.time) or 0
-                        if prev and math.abs(rTime - prev.time) <= 10 then
-                            local suspicious = (e.tsmCatchup or prev.tsmCatchup or e.offlineInvoice or prev.offlineInvoice or e.mailFallback or prev.mailFallback) ~= nil
-                                or (rTime == prev.time and (tonumber(r.total) or 0) ~= 0)
-                            if suspicious then
-                                local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
-                                push({
-                                    severity = "warn", code = "DUP_LEDGER", char = r.char, itemID = tonumber(r.itemID), name = itemNameOf(r.itemID), category = "ledger",
-                                    storedQty = tonumber(r.qty) or 0,
-                                    reason = string.format("Suspected duplicate %s posting (%dx, %dc within %ds; eids %s & %s) - likely live capture + TSM catchup/mail fallback overlap",
-                                        tostring(r.type), tonumber(r.qty) or 0, tonumber(r.total) or 0, math.abs(rTime - prev.time), tostring(prev.eid), tostring(eid)),
-                                })
-                            end
-                        end
-                        recentBySig[sig] = {
-                            time = rTime,
-                            eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx)),
-                            tsmCatchup = e.tsmCatchup,
-                            offlineInvoice = e.offlineInvoice,
-                            mailFallback = e.mailFallback,
-                        }
-                    end
-                end
-            end)
-            -- [BLANK_ITEM] AH_SELL / COD_SELL / AH_BUY rows with missing itemID (<= 0) across all retained days
+            local blankFindings = {}
             store.IterDays(nil, nil, function(day, dayRows)
+                local inDupWindow = (day >= fromDay and day <= toDay)
                 for idx, r in ipairs(dayRows or {}) do
-                    if type(r) == "table"
-                        and (r.type == "AH_SELL" or r.type == "COD_SELL" or r.type == "AH_BUY")
-                        and (r.econ == econ or charEconomy(r.char) == econ)
-                        and (tonumber(r.itemID) or 0) <= 0 then
-                        local e = type(r.extra) == "table" and r.extra or {}
-                        local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
-                        local gross = tonumber(e.gross) or math.abs(tonumber(r.total) or 0)
-                        local buyerStr = (type(e.buyer) == "string" and e.buyer ~= "") and (" buyer=" .. e.buyer) or ""
-                        local rawName = (type(e.name) == "string" and e.name ~= "") and e.name or ""
-                        local nameNote = rawName ~= "" and (" name=\"" .. rawName .. "\"") or ""
-                        push({
-                            severity = "warn", code = "BLANK_ITEM", char = r.char, itemID = 0, eid = eid, day = day,
-                            name = rawName ~= "" and rawName or "Unknown Item", category = "ledger",
-                            storedQty = tonumber(r.qty) or 0,
-                            reason = string.format("Blank itemID on %s (%s on %s, %s, %dx, %.2fg%s%s) - Click row in Ledger -> Set Item or /mm fixitem %s <itemLink>",
-                                tostring(r.type), tostring(eid), tostring(day), shortPlayerName(r.char, hostChars),
-                                tonumber(r.qty) or 0, gross / 10000, buyerStr, nameNote, tostring(eid)),
-                        })
+                    if type(r) == "table" and (r.econ == econ or charEconomy(r.char) == econ) then
+                        local numID = tonumber(r.itemID) or 0
+                        if inDupWindow and r.type ~= "ADJUST" and r.type ~= "MAIL_ITEM" and numID > 0 then
+                            local e = type(r.extra) == "table" and r.extra or {}
+                            local cp = tostring(e.buyer or e.seller or e.counterparty or "")
+                            local sig = table.concat({ tostring(r.char), tostring(r.type), tostring(r.itemID), tostring(r.qty), tostring(r.total), cp, tostring(e.direction or ""), tostring(e.serviceRole or "") }, "|")
+                            local prev = recentBySig[sig]
+                            local rTime = tonumber(r.time) or 0
+                            if prev and math.abs(rTime - prev.time) <= 10 then
+                                local suspicious = (e.tsmCatchup or prev.tsmCatchup or e.offlineInvoice or prev.offlineInvoice or e.mailFallback or prev.mailFallback) ~= nil
+                                    or (rTime == prev.time and (tonumber(r.total) or 0) ~= 0)
+                                if suspicious then
+                                    local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
+                                    push({
+                                        severity = "warn", code = "DUP_LEDGER", char = r.char, itemID = numID, name = itemNameOf(numID), category = "ledger",
+                                        storedQty = tonumber(r.qty) or 0,
+                                        reason = string.format("Suspected duplicate %s posting (%dx, %dc within %ds; eids %s & %s) - likely live capture + TSM catchup/mail fallback overlap",
+                                            tostring(r.type), tonumber(r.qty) or 0, tonumber(r.total) or 0, math.abs(rTime - prev.time), tostring(prev.eid), tostring(eid)),
+                                    })
+                                end
+                            end
+                            recentBySig[sig] = {
+                                time = rTime,
+                                eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx)),
+                                tsmCatchup = e.tsmCatchup,
+                                offlineInvoice = e.offlineInvoice,
+                                mailFallback = e.mailFallback,
+                            }
+                        elseif (r.type == "AH_SELL" or r.type == "COD_SELL" or r.type == "AH_BUY") and numID <= 0 then
+                            local e = type(r.extra) == "table" and r.extra or {}
+                            local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
+                            local gross = tonumber(e.gross) or math.abs(tonumber(r.total) or 0)
+                            local buyerStr = (type(e.buyer) == "string" and e.buyer ~= "") and (" buyer=" .. e.buyer) or ""
+                            local rawName = (type(e.name) == "string" and e.name ~= "") and e.name or ""
+                            local nameNote = rawName ~= "" and (" name=\"" .. rawName .. "\"") or ""
+                            blankFindings[#blankFindings + 1] = {
+                                severity = "warn", code = "BLANK_ITEM", char = r.char, itemID = 0, eid = eid, day = day,
+                                name = rawName ~= "" and rawName or "Unknown Item",
+                                rawName = rawName ~= "" and rawName or nil,
+                                category = "ledger",
+                                storedQty = tonumber(r.qty) or 0,
+                                reason = string.format("Blank itemID on %s (%s on %s, %s, %dx, %.2fg%s%s) - Click row in Ledger -> Set Item or /mm fixitem %s <itemLink>",
+                                    tostring(r.type), tostring(eid), tostring(day), shortPlayerName(r.char, hostChars),
+                                    tonumber(r.qty) or 0, gross / 10000, buyerStr, nameNote, tostring(eid)),
+                            }
+                        end
                     end
                 end
             end)
+            for _, bf in ipairs(blankFindings) do push(bf) end
         end
 
         local bankStatus = bankOpen and "OPEN (live bank containers verified)"
@@ -2774,42 +2807,82 @@ do
         local bankOpen
         if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) elseif isCurrentChar then bankOpen = Inventory.IsBankOpen() else bankOpen = false end
 
-        local before = Inventory.AnalyzePortfolio({ char = char, econ = econ, bankOpen = bankOpen, now = ts, liveBags = opts.liveBags, liveBoundBags = opts.liveBoundBags, liveBank = opts.liveBank, liveBoundBank = opts.liveBoundBank, liveGear = opts.liveGear })
+        -- Single upfront live scan reused across before, Steps 1-2, basisDiffs, and after
+        local bagNames, boundBagNames, effLiveBags, effLiveBoundBags, effLiveBagSlots, bagInc = nil, nil, nil, nil, 0, false
+        if type(opts.liveBags) == "table" then
+            effLiveBags, effLiveBoundBags, effLiveBagSlots = counts(opts.liveBags), counts(opts.liveBoundBags), 1
+        elseif isCurrentChar then
+            bagNames, boundBagNames, effLiveBags, effLiveBoundBags, effLiveBagSlots, bagInc = scanLiveBagsByName()
+            if effLiveBagSlots <= 0 or bagInc then
+                effLiveBags, effLiveBoundBags, effLiveBagSlots = nil, nil, 0
+            end
+        end
+        local bankNames, boundBankNames, effLiveBank, effLiveBoundBank, effLiveBankSlots, bankInc = nil, nil, nil, nil, 0, false
+        local bankUnreadable = false
+        local bankOfflineSkip = false
+        if bankOpen then
+            if type(opts.liveBank) == "table" then
+                effLiveBank, effLiveBoundBank, effLiveBankSlots = counts(opts.liveBank), counts(opts.liveBoundBank), 1
+            elseif isCurrentChar then
+                bankNames, boundBankNames, effLiveBank, effLiveBoundBank, effLiveBankSlots, bankInc = scanLiveBankByName()
+                if effLiveBankSlots <= 0 or bankInc then
+                    effLiveBank, effLiveBoundBank, effLiveBankSlots = nil, nil, 0
+                    bankOpen = false
+                    bankUnreadable = true
+                end
+            else
+                bankOpen = false
+                bankOfflineSkip = true
+            end
+        end
+        local liveGear, liveGearSlots = nil, 0
+        if type(opts.liveGear) == "table" or isCurrentChar then
+            liveGear, liveGearSlots = scanLiveGearByID(opts)
+        end
+        local effLiveGear = (liveGearSlots > 0 and liveGear) or nil
+
+        local analyzeArgs = {
+            char = char, econ = econ, bankOpen = bankOpen, now = ts,
+            liveBags = effLiveBags, liveBoundBags = effLiveBoundBags, _skipLiveBagScan = true,
+            liveBank = effLiveBank, liveBoundBank = effLiveBoundBank, _skipLiveBankScan = true,
+            liveGear = effLiveGear, _skipLiveGearScan = true,
+        }
+        local before = Inventory.AnalyzePortfolio(analyzeArgs)
         local actions = {}
 
         -- 0. Migrate any unambiguous legacy single-word Forever character keys across LedgerDB & hostDB
+        local mMap = nil
         if store and store.MigrateForeverSurnames then
-            local mCnt = store.MigrateForeverSurnames(type(hostDB.chars) == "table" and hostDB.chars or nil, char)
+            local mCnt
+            mCnt, mMap = store.MigrateForeverSurnames(type(hostDB.chars) == "table" and hostDB.chars or nil, char)
             if (tonumber(mCnt) or 0) > 0 then
                 actions[#actions + 1] = string.format("Migrated %d legacy single-word Forever character key(s)", mCnt)
             end
         end
 
-        -- 0b. Auto-repair BLANK_ITEM rows (itemID <= 0) when extra.name now resolves via Store.ResolveItemIDByName
-        if store and store.IterDays and store.ResolveItemIDByName and store.Correct then
-            local blankFixes = {}
-            store.IterDays(nil, nil, function(day, dayRows)
-                for idx, r in ipairs(dayRows or {}) do
-                    if type(r) == "table"
-                        and (r.type == "AH_SELL" or r.type == "COD_SELL" or r.type == "AH_BUY")
-                        and (r.econ == econ or charEconomy(r.char) == econ)
-                        and (tonumber(r.itemID) or 0) <= 0 then
-                        local e = type(r.extra) == "table" and r.extra or nil
-                        local rawName = e and type(e.name) == "string" and e.name ~= "" and e.name or nil
-                        if rawName then
-                            local resolvedID = store.ResolveItemIDByName(r.char, rawName)
-                            if resolvedID and resolvedID > 0 then
-                                local eid = store.EventID and store.EventID(r, day, idx) or (day .. ":" .. tostring(idx))
-                                blankFixes[#blankFixes + 1] = { eid = eid, itemID = resolvedID }
-                            end
-                        end
+        -- 0b. Auto-repair BLANK_ITEM rows (itemID <= 0) reusing before.findings in a single batched replay
+        if store and store.ResolveItemIDByName and (store.CorrectBatch or store.Correct) then
+            local blankEdits = {}
+            for _, f in ipairs(before.findings or {}) do
+                if f.code == "BLANK_ITEM" and f.eid and type(f.rawName) == "string" and f.rawName ~= "" then
+                    local fChar = (type(mMap) == "table" and mMap[f.char]) or f.char
+                    local resolvedID = store.ResolveItemIDByName(fChar, f.rawName)
+                    if resolvedID and resolvedID > 0 then
+                        blankEdits[#blankEdits + 1] = { eid = f.eid, correction = { action = "edit", itemID = resolvedID } }
                     end
                 end
-            end)
+            end
             local repairedBlank = 0
-            for _, fix in ipairs(blankFixes) do
-                local res = store.Correct(fix.eid, { action = "edit", itemID = fix.itemID })
-                if res and res.ok then repairedBlank = repairedBlank + 1 end
+            if #blankEdits > 0 then
+                if store.CorrectBatch then
+                    local res = store.CorrectBatch(blankEdits)
+                    if res and res.ok then repairedBlank = tonumber(res.repaired) or 0 end
+                else
+                    for _, edit in ipairs(blankEdits) do
+                        local res = store.Correct(edit.eid, edit.correction)
+                        if res and res.ok then repairedBlank = repairedBlank + 1 end
+                    end
+                end
             end
             if repairedBlank > 0 then
                 actions[#actions + 1] = string.format("Auto-repaired %d blank-item ledger row(s) by item name", repairedBlank)
@@ -2820,10 +2893,6 @@ do
         local h = host
         local hostChar = (h and h.app and h.app.charKey == char and type(h.app.char) == "table" and h.app.char)
             or (type(hostDB.chars) == "table" and type(hostDB.chars[char]) == "table" and hostDB.chars[char]) or nil
-        local liveGear, liveGearSlots = nil, 0
-        if type(opts.liveGear) == "table" or isCurrentChar then
-            liveGear, liveGearSlots = scanLiveGearByID(opts)
-        end
         local function syncHostGear()
             if type(hostChar) ~= "table" or liveGearSlots <= 0 then return end
             if type(opts.liveGear) == "table" then
@@ -2837,13 +2906,12 @@ do
             end
         end
         if type(opts.liveBags) == "table" then
-            Inventory.ScanCurrentChar({ char = char, econ = econ, bags = opts.liveBags, boundBags = opts.liveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0) })
+            Inventory.ScanCurrentChar({ char = char, econ = econ, bags = effLiveBags, boundBags = effLiveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0) })
             syncHostGear()
             actions[#actions + 1] = liveGearSlots > 0 and "Rescanned live bags and gear into DB.inventory" or "Rescanned live bags into DB.inventory"
         elseif isCurrentChar then
-            local bagNames, boundBagNames, bagIDs, boundBagIDs, bagSlots, bagInc = scanLiveBagsByName()
-            if bagSlots > 0 and not bagInc then
-                Inventory.ScanCurrentChar({ char = char, econ = econ, bags = bagIDs, boundBags = boundBagIDs, gear = liveGear, skipGear = (liveGearSlots == 0) })
+            if effLiveBagSlots > 0 and effLiveBags then
+                Inventory.ScanCurrentChar({ char = char, econ = econ, bags = effLiveBags, boundBags = effLiveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0) })
                 if type(hostChar) == "table" then
                     hostChar.bags = bagNames
                     hostChar.boundBags = boundBagNames
@@ -2874,34 +2942,29 @@ do
             if type(opts.liveBank) == "table" then
                 local inv = ensure(root, "inventory")
                 local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
-                snap.bank = counts(opts.liveBank)
-                snap.boundBank = counts(opts.liveBoundBank)
+                snap.bank = counts(effLiveBank)
+                snap.boundBank = counts(effLiveBoundBank)
                 snap.bankAt = ts; snap.updatedAt = ts; snap.econ = econ
                 inv[char] = snap
                 actions[#actions + 1] = "Rescanned live bank (Bank Open)"
-            elseif isCurrentChar then
-                local bankNames, boundBankNames, bankIDs, boundBankIDs, bankSlots, bankInc = scanLiveBankByName()
-                if bankSlots > 0 and not bankInc then
-                    local inv = ensure(root, "inventory")
-                    local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
-                    snap.bank = bankIDs
-                    snap.boundBank = boundBankIDs
-                    snap.bankAt = ts; snap.updatedAt = ts; snap.econ = econ
-                    inv[char] = snap
-                    if type(hostChar) == "table" then
-                        hostChar.bank = bankNames
-                        hostChar.boundBank = boundBankNames
-                        if h and h.app then h.app.ownershipRev = (h.app.ownershipRev or 0) + 1 end
-                    end
-                    actions[#actions + 1] = "Rescanned live bank (Bank Open)"
-                else
-                    bankOpen = false
-                    actions[#actions + 1] = "Preserved stored bank snapshot (bank slots unreadable)"
+            elseif isCurrentChar and effLiveBankSlots > 0 and effLiveBank then
+                local inv = ensure(root, "inventory")
+                local snap = type(inv[char]) == "table" and inv[char] or { econ = econ, bags = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+                snap.bank = effLiveBank
+                snap.boundBank = effLiveBoundBank or {}
+                snap.bankAt = ts; snap.updatedAt = ts; snap.econ = econ
+                inv[char] = snap
+                if type(hostChar) == "table" then
+                    hostChar.bank = bankNames
+                    hostChar.boundBank = boundBankNames
+                    if h and h.app then h.app.ownershipRev = (h.app.ownershipRev or 0) + 1 end
                 end
-            else
-                bankOpen = false
-                actions[#actions + 1] = "Preserved stored bank snapshot (offline character)"
+                actions[#actions + 1] = "Rescanned live bank (Bank Open)"
             end
+        elseif bankUnreadable then
+            actions[#actions + 1] = "Preserved stored bank snapshot (bank slots unreadable)"
+        elseif bankOfflineSkip then
+            actions[#actions + 1] = "Preserved stored bank snapshot (offline character)"
         else
             -- Backfill empty DB.inventory.bank from hostChar.bank without ever wiping
             local inv = ensure(root, "inventory")
@@ -2979,8 +3042,8 @@ do
             end
         end
 
+        local prunedLotUnits = 0
         if opts.pruneStaleLots ~= false and type(root.lots) == "table" then
-            local prunedLotUnits = 0
             for cKey, charLots in pairs(root.lots) do
                 if type(charLots) == "table" and charEconomy(cKey) == econ then
                     local charPruned = 0
@@ -3040,8 +3103,8 @@ do
                 actions[#actions + 1] = "Skipped basis qty alignment (open Bank once first so bank stock is known)"
             else
                 local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
-                local postSnap = Inventory.AnalyzePortfolio({ char = char, econ = econ, bankOpen = bankOpen, now = ts, liveBags = opts.liveBags, liveBoundBags = opts.liveBoundBags, liveBank = opts.liveBank, liveBoundBank = opts.liveBoundBank, liveGear = opts.liveGear })
-                for id, diff in pairs(postSnap.basisDiffs or {}) do
+                local postBasisDiffs = computeBasisDiffs(root, char, econ, ts, effLiveBags or {}, effLiveBagSlots, bankOpen, effLiveBank, effLiveBoundBags, effLiveBoundBank, nil)
+                for id, diff in pairs(postBasisDiffs or {}) do
                     local b = type(econBasis[id]) == "table" and econBasis[id] or nil
                     if b and (tonumber(b.qty) or 0) > diff.physQty then
                         local drop = (tonumber(b.qty) or 0) - diff.physQty
@@ -3077,13 +3140,14 @@ do
         notifyOwnershipChange("ownership")
         if store then
             store.version = (store.version or 1) + 1
-            if basisAdjusted > 0 then
+            if basisAdjusted > 0 or prunedLotUnits > 0 then
                 store.accountingVersion = (store.accountingVersion or 1) + 1
                 store._trackedAccountingVersion = store.accountingVersion
             end
         end
         if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
-        local after = Inventory.AnalyzePortfolio({ char = char, econ = econ, bankOpen = bankOpen, now = ts, liveBags = opts.liveBags, liveBoundBags = opts.liveBoundBags, liveBank = opts.liveBank, liveBoundBank = opts.liveBoundBank, liveGear = opts.liveGear })
+        analyzeArgs.bankOpen = bankOpen
+        local after = Inventory.AnalyzePortfolio(analyzeArgs)
 
         local stats = ensure(root, "stats")
         local auditLog = ensure(stats, "portfolioAuditLog")

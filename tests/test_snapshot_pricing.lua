@@ -3859,6 +3859,92 @@ do
 	ns.InvalidatePriceCache()
 end
 
+-- 38. Phase-2 (CORE-035): qty24/qty7d TrimMemory eviction + meta counts + bucket checks +
+--     zero-alloc readOnly/Raw velocity/depth/meta + exported EvalSnapshotLuaTable
+do
+	local savedRaw38 = ns.snapshotRaw
+	local savedParsed38 = ns.snapshotParsed
+	local savedHeat38 = ns.snapshotHeatmapCache
+	local econ38 = "Normal-Horde"
+	local refTs38 = 1795400000
+	local startH38 = math.floor(refTs38 / 3600) - 2
+	local startD38 = math.floor(refTs38 / 86400) - 2
+
+	ns.snapshotRaw = {}
+	ns.snapshotParsed = {}
+	ns.snapshotHeatmapCache = {}
+
+	-- 38a: qty24Count / qty7dCount preserved in parseSnapshotMeta, GetSnapshotMeta, and GetSnapshotMetaRaw
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("META", econ38, string.format(
+		[[return {v=1,updatedAt=%d,source="blizzard",windowDays=30,itemCount=1,heatmapCount=0,qty24Count=7,qty7dCount=5,depthCount=1,velocityCount=1,velocityObsHours=48,velocityTotalHoursX10=485}]],
+		refTs38 - 60
+	))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("QTY24", econ38, "250953:" .. encB32(startH38) .. "," .. encB32(40) .. "," .. encB32(55))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("QTY7D", econ38, "250953:" .. encB32(startD38) .. "," .. encB32(30) .. "," .. encB32(45))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("DEPTH", econ38, "250953:" .. encB32(1000) .. "," .. encB32(5) .. "|" .. encB32(1200) .. "," .. encB32(10))
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("VELOCITY", econ38, "250953:" .. encB32(12500) .. "," .. encB32(48) .. ",3," .. encB32(90) .. "," .. encB32(14000) .. "," .. encB32(480) .. ",5")
+
+	local metaCopy = ns.Pricing.GetSnapshotMeta(econ38)
+	local metaRO = ns.Pricing.GetSnapshotMeta(econ38, true)
+	local metaRaw = ns.Pricing.GetSnapshotMetaRaw(econ38)
+	check(metaCopy and metaCopy.qty24Count == 7 and metaCopy.qty7dCount == 5,
+		"38a (CORE-035): GetSnapshotMeta exposes qty24Count and qty7dCount")
+	check(rawequal(metaRO, metaRaw) and not rawequal(metaCopy, metaRaw) and metaRaw.qty24Count == 7 and metaRaw.qty7dCount == 5,
+		"38a (CORE-035): GetSnapshotMeta(econ, true) / GetSnapshotMetaRaw returns zero-alloc raw table while default clones")
+
+	-- 38b: Zero-alloc GetItemSnapshotVelocityRaw / GetItemSnapshotDepthRaw + readOnly flag
+	local velCopy = ns.Pricing.GetItemSnapshotVelocity(250953, econ38)
+	local velRO = ns.Pricing.GetItemSnapshotVelocity(250953, econ38, true)
+	local velRaw = ns.Pricing.GetItemSnapshotVelocityRaw(250953, econ38)
+	check(rawequal(velRO, velRaw) and not rawequal(velCopy, velRaw) and math.abs(velRaw.estDailySold - 12.5) < 1e-6,
+		"38b (CORE-035): GetItemSnapshotVelocity(id, econ, true) / GetItemSnapshotVelocityRaw returns raw cached table while default clones")
+
+	local depCopy = ns.Pricing.GetItemSnapshotDepth(250953, econ38)
+	local depRO = ns.Pricing.GetItemSnapshotDepth(250953, econ38, true)
+	local depRaw = ns.Pricing.GetItemSnapshotDepthRaw(250953, econ38)
+	check(rawequal(depRO, depRaw) and not rawequal(depCopy, depRaw) and #depRaw == 2 and depRaw[1].price == 1000,
+		"38b (CORE-035): GetItemSnapshotDepth(id, econ, true) / GetItemSnapshotDepthRaw returns raw cached tiers while default clones")
+
+	-- 38c: clearRawDerived / TrimMemory(aggressive) clears qty24Index/qty24Decoded/qty7dIndex/qty7dDecoded
+	local q24Loaded = ns.Pricing.GetItemSnapshotQty24(250953, econ38)
+	local q7Loaded = ns.Pricing.GetItemSnapshotQty7d(250953, econ38)
+	local rawBucket = ns.snapshotRaw[econ38]
+	check(q24Loaded ~= nil and q7Loaded ~= nil and rawBucket.qty24Index ~= nil and rawBucket.qty24Decoded ~= nil
+		and rawBucket.qty7dIndex ~= nil and rawBucket.qty7dDecoded ~= nil,
+		"38c (CORE-035): QTY24/QTY7D populate index & decoded caches on demand")
+	ns.Pricing.TrimMemory({ aggressive = true })
+	check(rawBucket.qty24Index == nil and rawBucket.qty24Decoded == nil
+		and rawBucket.qty7dIndex == nil and rawBucket.qty7dDecoded == nil,
+		"38c (CORE-035): TrimMemory(aggressive) clears qty24/qty7d derived caches cleanly")
+
+	-- 38d: bucketHasSnapshotItems detects qty24-only, qty7d-only, and macro-only buckets
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "PvP-Alliance", "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("QTY24", "PvP-Alliance", "250953:" .. encB32(startH38) .. "," .. encB32(10))
+	check(ns.HasRawSnapshots("PvP-Alliance") == true, "38d (CORE-035): HasRawSnapshots recognizes QTY24-only economy")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("CLEARED", "PvP-Alliance", "1")
+	_G.MERCHANTMASTER_LOAD_SNAPSHOTS("MACRO", "PvP-Alliance", "return {v=3,ts={1795400000},d={all={idx10={1000}}}}")
+	check(ns.HasRawSnapshots("PvP-Alliance") == true, "38d (CORE-035): HasRawSnapshots recognizes MACRO-only economy")
+
+	-- 38e: Exported ns.Pricing.EvalSnapshotLuaTable parses plain & escaped strings, honors custom opts, rejects code/bytecode
+	check(type(ns.Pricing.EvalSnapshotLuaTable) == "function",
+		"38e (CORE-035): ns.Pricing.EvalSnapshotLuaTable is exported")
+	local evalTbl = ns.Pricing.EvalSnapshotLuaTable(
+		'return {v=3, label="Test \\"Macro\\"\\nLine", ts={100,200}, d={all={idx10={1000,1010}}}}',
+		{ maxBytes = 2097152, maxEntries = 200000 }
+	)
+	check(type(evalTbl) == "table" and evalTbl.v == 3 and evalTbl.label == 'Test "Macro"\nLine'
+		and evalTbl.d.all.idx10[2] == 1010,
+		"38e (CORE-035): EvalSnapshotLuaTable parses nested tables, plain/escaped strings, and custom opts")
+	check(ns.Pricing.EvalSnapshotLuaTable("__BAD_GLOBAL = true; return {v=1}") == nil
+		and ns.Pricing.EvalSnapshotLuaTable("\27LuaQ") == nil,
+		"38e (CORE-035): EvalSnapshotLuaTable rejects executable statements and Lua bytecode")
+
+	ns.snapshotRaw = savedRaw38
+	ns.snapshotParsed = savedParsed38
+	ns.snapshotHeatmapCache = savedHeat38
+	ns.InvalidatePriceCache()
+end
+
 -- Restore globals/state
 _G.TSM_API = origTSM
 _G.Auctionator = origAuctionator

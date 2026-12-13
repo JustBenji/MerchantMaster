@@ -1,7 +1,29 @@
 -- Selected profession recipe economics, using the same evaluator as the Super List.
 local _, ns = ...
 local UI = {}; ns.TrainerStats = UI
-local open, pending, getContext, invalidatePending
+local open, pending, getContext, invalidatePending, lastAnchor
+local openEventsActive = false
+local OPEN_EVENTS = {
+    "TRAINER_UPDATE",
+    "TRAINER_CLOSED",
+    "NEW_RECIPE_LEARNED",
+    "SKILL_LINES_CHANGED",
+    "SPELLS_CHANGED",
+    "TRADE_SKILL_UPDATE",
+    "TRAINER_SERVICE_INFO_NAME_UPDATE",
+}
+local function setOpenEvents(enable)
+    local want = (enable == true)
+    if openEventsActive == want then return end
+    local ev = UI.events
+    if not ev then return end
+    openEventsActive = want
+    local fn = want and ev.RegisterEvent or ev.UnregisterEvent
+    if type(fn) ~= "function" then return end
+    for i = 1, #OPEN_EVENTS do
+        pcall(fn, ev, OPEN_EVENTS[i])
+    end
+end
 local defaultContext = {}
 local WIDTH, HEIGHT, GAP = 268, 312, 8
 local function readable(v)
@@ -115,15 +137,32 @@ function UI.Clear()
     end
 end
 local function closed()
-    open=false;pending=nil;invalidatePending=nil;UI.Clear()
+    open=false;pending=nil;invalidatePending=nil;lastAnchor=nil;setOpenEvents(false);UI.Clear()
 end
 local function getIsShownMethod(f) return f.IsShown end
+local function getAlphaMethod(f) return f.GetAlpha end
+local function getStrataMethod(f) return f.GetFrameStrata end
 local function isFrameShown(f)
     if f==nil or not readable(f) then return false end
     local okFn,fn=pcall(getIsShownMethod,f)
     if not okFn or type(fn)~="function" then return false end
     local shown=read(fn,f)
     return readable(shown) and (shown and true or false)
+end
+local function isDockCandidate(other,parent,frame)
+    if other==nil or not readable(other) or rawequal(other,parent) or rawequal(other,frame) then return false end
+    if not isFrameShown(other) then return false end
+    local okA,alphaFn=pcall(getAlphaMethod,other)
+    if okA and type(alphaFn)=="function" then
+        local a=number(read(alphaFn,other))
+        if a~=nil and a<=0 then return false end
+    end
+    local okS,strataFn=pcall(getStrataMethod,other)
+    if okS and type(strataFn)=="function" then
+        local s=text(read(strataFn,other))
+        if s=="BACKGROUND" or s=="LOW" then return false end
+    end
+    return true
 end
 local function getChildrenList(r) return {r:GetChildren()} end
 local function bounds(frame)
@@ -140,21 +179,50 @@ local function anchor()
     local scale=number(read(frame.GetEffectiveScale,frame)) or 1
     local cardH=number(read(frame.GetHeight,frame)) or number(UI.height) or HEIGHT
     if cardH<HEIGHT then cardH=HEIGHT end
+    local uiKidsFn=UIParent and readable(UIParent) and UIParent.GetChildren or nil
+    local pKidsFn=parent and readable(parent) and parent.GetChildren or nil
+    local prev=lastAnchor
+    if prev and prev.parent==parent and prev.left==left and prev.right==right and prev.top==top
+        and prev.screenLeft==screenLeft and prev.screenRight==screenRight
+        and prev.scale==scale and prev.cardH==cardH
+        and prev.uiKidsFn==uiKidsFn and prev.pKidsFn==pKidsFn then
+        return
+    end
     local width,height,gap=WIDTH*scale,cardH*scale,GAP*scale
-    local function occupied(x1,x2)
-        for _,root in ipairs({UIParent,parent}) do
+    local candidateBounds
+    local function collectCandidateBounds()
+        if candidateBounds then return candidateBounds end
+        candidateBounds={}
+        local roots={UIParent,parent}
+        for ri=1,2 do
+            local root=roots[ri]
             if root and readable(root) and type(root.GetChildren)=="function" then
                 local okKids,kids=pcall(getChildrenList,root)
                 if okKids and type(kids)=="table" then
-                    for _,other in ipairs(kids) do
-                        if readable(other) and not rawequal(other,parent) and not rawequal(other,frame) and isFrameShown(other) then
+                    for i=1,#kids do
+                        local other=kids[i]
+                        if isDockCandidate(other,parent,frame) then
                             local l,r,t,b=bounds(other)
                             -- UIParent has full-screen layout containers, not just visible docks.
-                            if l and not (l<=left and r>=right) and l<x2 and r>x1 and b<top and t>top-height then return true end
+                            if l and not (l<=left and r>=right) then
+                                local n=#candidateBounds
+                                candidateBounds[n+1]=l
+                                candidateBounds[n+2]=r
+                                candidateBounds[n+3]=t
+                                candidateBounds[n+4]=b
+                            end
                         end
                     end
                 end
             end
+        end
+        return candidateBounds
+    end
+    local function occupied(x1,x2)
+        local list=collectCandidateBounds()
+        local minT=top-height
+        for i=1,#list,4 do
+            if list[i]<x2 and list[i+1]>x1 and list[i+3]<top and list[i+2]>minT then return true end
         end
         return false
     end
@@ -166,6 +234,11 @@ local function anchor()
             frame:SetPoint("TOPRIGHT",parent,"TOPLEFT",-GAP,-24)
         else frame:SetPoint("TOPLEFT",parent,"BOTTOMLEFT",0,-GAP) end
     else frame:SetPoint("TOPLEFT",parent,"TOPRIGHT",GAP,-24) end
+    lastAnchor={
+        parent=parent,left=left,right=right,top=top,
+        screenLeft=screenLeft,screenRight=screenRight,
+        scale=scale,cardH=cardH,uiKidsFn=uiKidsFn,pKidsFn=pKidsFn,
+    }
 end
 local function render(service,stats)
     local velocity=number(stats.salesPerDay)
@@ -413,33 +486,34 @@ local function attach()
         end)
     end
     applyTheme()
+    if UI.events and UI.events.UnregisterEvent then
+        pcall(UI.events.UnregisterEvent, UI.events, "ADDON_LOADED")
+    end
     if ClassTrainerFrame.HookScript then
         ClassTrainerFrame:HookScript("OnHide",closed)
-        ClassTrainerFrame:HookScript("OnShow",function() open=true;queue() end)
+        ClassTrainerFrame:HookScript("OnShow",function() open=true;setOpenEvents(true);queue() end)
     end
     if hooksecurefunc then
         if type(_G.ClassTrainerFrame_Update)=="function" then hooksecurefunc("ClassTrainerFrame_Update",queue) end
         for _,name in ipairs({"SelectTrainerService","ClassTrainer_SetSelection"}) do
-            if type(_G[name])=="function" then hooksecurefunc(name,UI.Refresh) end
+            if type(_G[name])=="function" then hooksecurefunc(name,queue) end
         end
     end
     if open==nil then open=ClassTrainerFrame:IsShown() end
-    if open then queue() end
+    if open then setOpenEvents(true); queue() end
 end
 function UI.Initialize(contextProvider)
     if UI.initialized then return end
     UI.initialized=true;getContext=contextProvider
     local events=CreateFrame("Frame");UI.events=events
-    for _,event in ipairs({"ADDON_LOADED","TRAINER_SHOW","TRAINER_UPDATE","TRAINER_CLOSED",
-        "NEW_RECIPE_LEARNED","SKILL_LINES_CHANGED","SPELLS_CHANGED","TRADE_SKILL_UPDATE","TRAINER_SERVICE_INFO_NAME_UPDATE"}) do
-        pcall(events.RegisterEvent,events,event)
-    end
+    pcall(events.RegisterEvent,events,"ADDON_LOADED")
+    pcall(events.RegisterEvent,events,"TRAINER_SHOW")
     events:SetScript("OnEvent",function(_,event,name)
         if event=="ADDON_LOADED" then
             if text(name)=="Blizzard_TrainerUI" then attach() end
         elseif event=="TRAINER_CLOSED" then closed()
         else
-            if event=="TRAINER_SHOW" then open=true;attach() end
+            if event=="TRAINER_SHOW" then open=true;setOpenEvents(true);attach() end
             -- The host already accepts skill/cost changes; display notifications add no version.
             if not (ns.app and ns.app.invalidateRecipeStats) and
                 (event=='NEW_RECIPE_LEARNED' or event=='SKILL_LINES_CHANGED' or event=='SPELLS_CHANGED' or event=='TRADE_SKILL_UPDATE') then

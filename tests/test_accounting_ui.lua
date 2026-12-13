@@ -1542,6 +1542,99 @@ do
         hostNS.RECIPES_BY_OUTPUT = savedRecipesOut
         hostNS.ComputeCraftCost = savedCraftFn
         ns.Model = savedModel2
+
+        -- AN-035 & AN-036: an_items optional pricing wraps BeginEval/EndEval + GetCanonicalItemPrice,
+        -- an_portfolio inventory skips Model.Compute('portfolio'), inventorySearch debounces & suppresses during ResetFilters
+        do
+            local savedBegin, savedEnd, savedCan = hostNS.BeginEval, hostNS.EndEval, hostNS.GetCanonicalItemPrice
+            local savedMdl35 = ns.Model
+            local savedOpt35 = _G.MerchantMasterDB.anItemOptional
+            local beginCalls, endCalls, canCalls = 0, 0, 0
+            hostNS.BeginEval = function() beginCalls = beginCalls + 1 end
+            hostNS.EndEval = function() endCalls = endCalls + 1 end
+            hostNS.GetCanonicalItemPrice = function(id)
+                canCalls = canCalls + 1
+                return { price = id == 88001 and 12345 or 23456 }
+            end
+            _G.MerchantMasterDB.anItemOptional = { market = true }
+            ns.Model = {
+                Compute = function()
+                    return {
+                        rows = {
+                            { itemID = 88001, name = "A", sold = 1, bought = 0, cogs = 1000, gross = 2000, profit = 1000 },
+                            { itemID = 88002, name = "B", sold = 1, bought = 0, cogs = 1000, gross = 2000, profit = 1000 },
+                        },
+                    }
+                end,
+                QueryLedger = savedMdl35.QueryLedger,
+                GetItemDetail = savedMdl35.GetItemDetail,
+                GetInventoryMatrix = savedMdl35.GetInventoryMatrix,
+                Invalidate = savedMdl35.Invalidate,
+            }
+            ns.UI.Refresh("an_items", ns.UI.content)
+            check(beginCalls == 1 and endCalls == 1 and canCalls == 2,
+                string.format("AN-035: an_items optional market pricing uses 1 BeginEval/EndEval + GetCanonicalItemPrice (b=%d e=%d c=%d)", beginCalls, endCalls, canCalls))
+            check(ns.UI.lastItemRows and #ns.UI.lastItemRows == 2 and (ns.UI.lastItemRows[1].market == 12345 or ns.UI.lastItemRows[2].market == 12345),
+                "AN-035: an_items populates market price from GetCanonicalItemPrice")
+            hostNS.BeginEval, hostNS.EndEval, hostNS.GetCanonicalItemPrice = savedBegin, savedEnd, savedCan
+            _G.MerchantMasterDB.anItemOptional = savedOpt35
+            ns.Model = savedMdl35
+
+            -- AN-036: an_portfolio inventory skips Model.Compute('portfolio')
+            local savedView36 = _G.MerchantMasterDB.anPortfolioView
+            local savedComp36 = ns.Model.Compute
+            local savedMat36 = ns.Model.GetInventoryMatrix
+            local portCompCalls, matCalls = 0, 0
+            ns.Model.Compute = function(view, ...)
+                if view == "portfolio" then portCompCalls = portCompCalls + 1 end
+                return savedComp36(view, ...)
+            end
+            ns.Model.GetInventoryMatrix = function(...)
+                matCalls = matCalls + 1
+                return { rows = {}, totals = { items = 0, units = 0, value = 0 } }
+            end
+            _G.MerchantMasterDB.anPortfolioView = "inventory"
+            ns.UI.Refresh("an_portfolio", ns.UI.content)
+            check(portCompCalls == 0 and matCalls == 1,
+                string.format("AN-036: an_portfolio inventory skips Model.Compute('portfolio') (port=%d mat=%d)", portCompCalls, matCalls))
+
+            -- AN-036: inventorySearch debounces rapid keystrokes (~150ms) and suppresses during ResetFilters
+            local pView = ns.UI.views.an_portfolio
+            local savedTimer36 = _G.C_Timer
+            local savedActive36 = hostNS.app.activeTab
+            local savedRefresh36 = hostNS.app.refresh
+            local timers36 = {}
+            local refreshCalls36 = 0
+            _G.C_Timer = { After = function(delay, fn) timers36[#timers36 + 1] = { delay = delay, fn = fn } end }
+            hostNS.app.activeTab = "an_portfolio"
+            hostNS.app.refresh = function() refreshCalls36 = refreshCalls36 + 1 end
+            local onChange = pView and pView.inventorySearch and pView.inventorySearch:GetScript("OnTextChanged")
+            check(type(onChange) == "function", "AN-036: inventorySearch has OnTextChanged handler")
+            if onChange then
+                onChange(pView.inventorySearch)
+                onChange(pView.inventorySearch)
+                onChange(pView.inventorySearch)
+                check(refreshCalls36 == 0 and #timers36 == 3 and math.abs((timers36[1].delay or 0) - 0.15) < 1e-6,
+                    "AN-036: rapid inventorySearch edits coalesce behind 0.15s debounce timer")
+                for _, t in ipairs(timers36) do t.fn() end
+                check(refreshCalls36 == 1,
+                    "AN-036: coalesced inventorySearch debounce fires refresh exactly once (got " .. tostring(refreshCalls36) .. ")")
+                -- ResetFilters suppresses OnTextChanged and cancels pending search timer
+                timers36 = {}
+                refreshCalls36 = 0
+                onChange(pView.inventorySearch)
+                ns.UI.ResetFilters()
+                for _, t in ipairs(timers36) do t.fn() end
+                check(refreshCalls36 == 1,
+                    "AN-036: UI.ResetFilters suppresses inventorySearch OnTextChanged and cancels stale timer (got " .. tostring(refreshCalls36) .. ")")
+            end
+            _G.C_Timer = savedTimer36
+            hostNS.app.activeTab = savedActive36
+            hostNS.app.refresh = savedRefresh36
+            ns.Model.Compute = savedComp36
+            ns.Model.GetInventoryMatrix = savedMat36
+            _G.MerchantMasterDB.anPortfolioView = savedView36
+        end
     end
 end
 

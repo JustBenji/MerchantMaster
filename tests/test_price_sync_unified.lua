@@ -724,6 +724,270 @@ do
 	_G.issecretvalue = origSec10
 end
 
+-- Phase-2 P1 Performance regression tests: CORE-036 & CORE-038 (MarketScan side)
+do
+	local MS = assert(ns.MarketScan, "ns.MarketScan exists")
+	local origCTimerP2 = _G.C_Timer
+	local origCAHP2 = _G.C_AuctionHouse
+	local origAHFP2 = _G.AuctionHouseFrame
+	local origTimeP2 = _G.time
+	local origAhPricesP2 = db.ahPrices
+	local origAhDailyP2 = db.ahDaily
+	local origAhHistoryP2 = db.ahHistory
+	local origAhSnapsP2 = db.ahSnapshots
+	local origAhLotsP2 = db.ahLots
+	local origAhLotPrevP2 = db.ahLotPrev
+	local origSnapRawP2 = ns.snapshotRaw
+	local origRefreshP2 = app.refresh
+
+	-- 1) CORE-036: stepPostScanWork CHUNK_SIZE=50 + trend-overlay invalidation without wiping SuperListCache
+	local p2Now = (type(origTimeP2) == "function" and origTimeP2()) or 1775000000
+	_G.time = function() return p2Now end
+	db.ahPrices = { [ECON] = {} }
+	db.ahDaily = { [ECON] = {} }
+	db.ahHistory = { [ECON] = { _prunedAt = p2Now } }
+	db.ahSnapshots = { [ECON] = {} }
+	db.ahLots = { [ECON] = {} }
+	db.ahLotPrev = { [ECON] = {} }
+	ns.snapshotRaw = { [ECON] = { heat7x24OverlayCache = { stale = 1 }, heat24OverlayCache = { stale = 1 } } }
+	local queuedTimers36 = {}
+	_G.C_Timer = {
+		After = function(delay, fn)
+			queuedTimers36[#queuedTimers36 + 1] = { delay = delay, fn = fn }
+		end,
+		NewTimer = function() return { Cancel = function() end } end,
+	}
+	_G.AuctionHouseFrame = { IsShown = function() return true end }
+	local browseRows36 = {}
+	local trackIDs36 = {}
+	for cid in pairs(ns.ALL_CATALOG_IDS or {}) do
+		db.ahPrices[ECON][cid] = { price = nil, qty = 0, absent = true, at = p2Now - 600, itemWide = true }
+	end
+	for i = 1, 115 do
+		local id = 986000 + i
+		trackIDs36[i] = id
+		db.ahPrices[ECON][id] = { price = 1000, lastPrice = 1000, lastAt = p2Now - 600, qty = 2, absent = false, at = p2Now - 600, itemWide = true }
+		browseRows36[i] = { itemKey = { itemID = id, itemLevel = 0, itemSuffix = 0 }, totalQuantity = 5, minPrice = 1500 + i }
+	end
+	_G.C_AuctionHouse = {
+		IsThrottledMessageSystemReady = function() return true end,
+		SendBrowseQuery = function() end,
+		GetBrowseResults = function() return browseRows36 end,
+		HasFullBrowseResults = function() return true end,
+	}
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	check(app.refreshAllMarketValues() == true, "CORE-036: full browse scan starts for 50-item post-scan chunk test")
+	MS.HandleEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	local syncWritten36 = 0
+	for i = 1, #trackIDs36 do
+		if db.ahDaily[ECON][trackIDs36[i]] ~= nil then
+			syncWritten36 = syncWritten36 + 1
+		end
+	end
+	check(syncWritten36 > 0 and syncWritten36 <= 50 and #queuedTimers36 >= 1,
+		"CORE-036: stepPostScanWork writes <=50 items synchronously on frame 0 and defers remainder (sync=" .. tostring(syncWritten36) .. ")")
+	local epochAfterSync36 = ns.priceCacheEpoch
+	local itemRevAfterSync36 = ns.priceItemRevision
+	local trendRevBefore36 = MS.trendRevision or 0
+	ns.snapshotRaw[ECON].heat7x24OverlayCache = { warm = 1 }
+	ns.snapshotRaw[ECON].heat24OverlayCache = { warm = 1 }
+	local safety36 = 0
+	while #queuedTimers36 > 0 and safety36 < 20 do
+		safety36 = safety36 + 1
+		local batch = queuedTimers36
+		queuedTimers36 = {}
+		for i = 1, #batch do
+			if batch[i].delay == 0 then batch[i].fn() end
+		end
+	end
+	local finalWritten36 = 0
+	for i = 1, #trackIDs36 do
+		if db.ahDaily[ECON][trackIDs36[i]] ~= nil then
+			finalWritten36 = finalWritten36 + 1
+		end
+	end
+	check(finalWritten36 == #trackIDs36,
+		"CORE-036: all 115 post-scan history items complete across deferred chunks (got " .. tostring(finalWritten36) .. ")")
+	check(ns.priceCacheEpoch == epochAfterSync36 and ns.priceItemRevision == itemRevAfterSync36,
+		"CORE-036: async stepPostScanWork completion does NOT bump priceCacheEpoch/priceItemRevision (preserves SuperListCache)")
+	check((MS.trendRevision or 0) > trendRevBefore36
+		and ns.snapshotRaw[ECON].heat7x24OverlayCache == nil
+		and ns.snapshotRaw[ECON].heat24OverlayCache == nil,
+		"CORE-036: async stepPostScanWork completion invalidates trend overlays and bumps MarketScan.trendRevision")
+
+	-- 2) CORE-036: recordHistorySnapshot skips table.sort on monotonic newer dayIndex and still sorts out-of-order inserts
+	local sortCalls36 = 0
+	local origTableSort36 = table.sort
+	table.sort = function(...)
+		sortCalls36 = sortCalls36 + 1
+		return origTableSort36(...)
+	end
+	local monoID = 986901
+	local baseDayTs = math.floor(p2Now / 86400) * 86400 + 3600
+	_G.time = function() return baseDayTs - 2 * 86400 end
+	MS.RecordLiveItemPrice(monoID, 5000, 10, { itemWide = true, recordHistory = true, deferInvalidate = true })
+	_G.time = function() return baseDayTs - 1 * 86400 end
+	MS.RecordLiveItemPrice(monoID, 5100, 12, { itemWide = true, recordHistory = true, deferInvalidate = true })
+	_G.time = function() return baseDayTs end
+	MS.RecordLiveItemPrice(monoID, 5200, 14, { itemWide = true, recordHistory = true, deferInvalidate = true })
+	check(sortCalls36 == 0,
+		"CORE-036: recordHistorySnapshot performs 0 table.sort calls for chronological dayIndex inserts (got " .. tostring(sortCalls36) .. ")")
+	local oooID = 986902
+	local baseDayIdx = math.floor(baseDayTs / 86400)
+	db.ahDaily[ECON][oooID] = {
+		{ d = baseDayIdx - 3, minP = 4800, maxP = 4800, lastP = 4800, maxQ = 5, lastQ = 5, at = baseDayTs - 3 * 86400 },
+		{ d = baseDayIdx, minP = 5200, maxP = 5200, lastP = 5200, maxQ = 10, lastQ = 10, at = baseDayTs },
+	}
+	_G.time = function() return baseDayTs - 1 * 86400 end
+	MS.RecordLiveItemPrice(oooID, 4900, 8, { itemWide = true, recordHistory = true, deferInvalidate = true })
+	table.sort = origTableSort36
+	local oooBuckets = MS.ReadDaily(db.ahDaily[ECON][oooID])
+	check(sortCalls36 == 1 and oooBuckets and #oooBuckets == 3
+		and oooBuckets[1].d == baseDayIdx - 3 and oooBuckets[2].d == baseDayIdx - 1 and oooBuckets[3].d == baseDayIdx,
+		"CORE-036: recordHistorySnapshot sorts out-of-order older dayIndex inserts cleanly (sorts=" .. tostring(sortCalls36) .. ")")
+	_G.time = function() return p2Now end
+
+	-- 3) CORE-036: PruneStaleData zero-decode packed fast path, cap-skip, chunked execution, and runIdlePrune bagScan guard
+	local staleTs36 = p2Now - 40 * 86400
+	local freshTs36 = p2Now - 600
+	local staleDay36 = math.floor(staleTs36 / 86400)
+	local freshDay36 = math.floor(freshTs36 / 86400)
+	local fastDB36 = {
+		ahHistory = { [ECON] = {} },
+		ahDaily = { [ECON] = {} },
+		ahSnapshots = { [ECON] = {} },
+	}
+	for i = 1, 10 do
+		local id = 987000 + i
+		fastDB36.ahHistory[ECON][id] = MS.PackHistoryRing({ { t = freshTs36, p = 1000, q = 3 } })
+		fastDB36.ahDaily[ECON][id] = MS.PackDailyBuckets({ { d = freshDay36, minP = 1000, maxP = 1000, lastP = 1000, maxQ = 3, lastQ = 3, at = freshTs36 } })
+		fastDB36.ahSnapshots[ECON][id] = MS.PackSnapshots({ freshTs36, 1000, 3 })
+	end
+	for i = 11, 15 do
+		local id = 987000 + i
+		fastDB36.ahHistory[ECON][id] = MS.PackHistoryRing({ { t = staleTs36, p = 500, q = 1 } })
+		fastDB36.ahDaily[ECON][id] = MS.PackDailyBuckets({ { d = staleDay36, minP = 500, maxP = 500, lastP = 500, maxQ = 1, lastQ = 1, at = staleTs36 } })
+		fastDB36.ahSnapshots[ECON][id] = MS.PackSnapshots({ staleTs36, 500, 1 })
+	end
+	local origGmatch36 = string.gmatch
+	local gmatchCalls36 = 0
+	string.gmatch = function(...)
+		gmatchCalls36 = gmatchCalls36 + 1
+		return origGmatch36(...)
+	end
+	local remFast36, stFast36 = MS.PruneStaleData({ db = fastDB36, econKey = ECON, now = p2Now, deferInvalidate = true })
+	string.gmatch = origGmatch36
+	check(gmatchCalls36 == 0 and remFast36 == 15 and stFast36.history == 5 and stFast36.daily == 5 and stFast36.snapshots == 5
+		and fastDB36.ahHistory[ECON][987001] ~= nil and fastDB36.ahHistory[ECON][987011] == nil,
+		"CORE-036: PruneStaleData uses zero-gmatch fast path on all-fresh/all-stale packed entries (gmatch=" .. tostring(gmatchCalls36) .. ", rem=" .. tostring(remFast36) .. ")")
+
+	-- Mixed stale+fresh packed entry repacks cleanly keeping only fresh points
+	local mixDB36 = {
+		ahHistory = { [ECON] = { [987100] = MS.PackHistoryRing({ { t = staleTs36, p = 100, q = 1 }, { t = freshTs36, p = 900, q = 4 } }) } },
+		ahDaily = { [ECON] = { [987100] = MS.PackDailyBuckets({ { d = staleDay36, minP = 100, maxP = 100, lastP = 100, maxQ = 1, lastQ = 1, at = staleTs36 }, { d = freshDay36, minP = 900, maxP = 900, lastP = 900, maxQ = 4, lastQ = 4, at = freshTs36 } }) } },
+		ahSnapshots = { [ECON] = { [987100] = MS.PackSnapshots({ staleTs36, 100, 1, freshTs36, 900, 4 }) } },
+	}
+	MS.PruneStaleData({ db = mixDB36, econKey = ECON, now = p2Now, deferInvalidate = true })
+	local mixH = MS.ReadHistory(mixDB36.ahHistory[ECON][987100])
+	local mixD = MS.ReadDaily(mixDB36.ahDaily[ECON][987100])
+	local mixS = MS.ReadSnapshots(mixDB36.ahSnapshots[ECON][987100])
+	check(type(mixDB36.ahHistory[ECON][987100]) == "string" and #mixH == 1 and mixH[1].p == 900
+		and type(mixDB36.ahDaily[ECON][987100]) == "string" and #mixD == 1 and mixD[1].d == freshDay36
+		and type(mixDB36.ahSnapshots[ECON][987100]) == "string" and #mixS == 3 and mixS[2] == 900,
+		"CORE-036: PruneStaleData repacks mixed stale+fresh packed entries preserving only fresh records")
+
+	-- Chunked PruneStaleData splits work across C_Timer.After(0) frames and fires onComplete
+	local chunkDB36 = { ahPrices = { [ECON] = {} } }
+	for i = 1, 70 do
+		chunkDB36.ahPrices[ECON][988000 + i] = { price = 100, lastPrice = 100, lastAt = staleTs36, qty = 1, absent = false, at = staleTs36 }
+	end
+	queuedTimers36 = {}
+	local chunkDoneRem, chunkDoneAsync = nil, nil
+	local _, _, isAsync36 = MS.PruneStaleData({
+		db = chunkDB36,
+		econKey = ECON,
+		now = p2Now,
+		chunked = true,
+		chunkSize = 25,
+		deferInvalidate = true,
+		onComplete = function(rem, _, ranAsync)
+			chunkDoneRem = rem
+			chunkDoneAsync = ranAsync
+		end,
+	})
+	check(isAsync36 == true and #queuedTimers36 == 1 and chunkDoneRem == nil,
+		"CORE-036: chunked PruneStaleData yields after chunkSize=25 and queues continuation timer")
+	local safetyP = 0
+	while #queuedTimers36 > 0 and safetyP < 10 do
+		safetyP = safetyP + 1
+		local batch = queuedTimers36
+		queuedTimers36 = {}
+		for i = 1, #batch do batch[i].fn() end
+	end
+	check(chunkDoneRem == 70 and chunkDoneAsync == true and next(chunkDB36.ahPrices[ECON]) == nil,
+		"CORE-036: chunked PruneStaleData completes all 70 stale removals and invokes onComplete(70, stats, true)")
+
+	-- runIdlePrune defers when HasActiveBagScan() is true
+	local origHasBagScan36 = MS.HasActiveBagScan
+	MS.HasActiveBagScan = function() return true end
+	db._ahStalePrunedAt = 0
+	queuedTimers36 = {}
+	if type(MS._RunIdlePrune) == "function" then
+		MS._RunIdlePrune()
+	end
+	check(#queuedTimers36 == 1 and queuedTimers36[1].delay == 15.0 and db._ahStalePrunedAt == 0,
+		"CORE-036: runIdlePrune defers by 15s when MarketScan.HasActiveBagScan() is true")
+	MS.HasActiveBagScan = origHasBagScan36
+
+	-- 4) CORE-038: GetLocalVelocity shared empty constant + GetState / GetQuickRefreshState table reuse
+	local vCold1 = MS.GetLocalVelocity(989111, "nonexistent:economy")
+	local vCold2 = MS.GetLocalVelocity(989112, "nonexistent:economy")
+	check(vCold1 == vCold2 and vCold1.scanPairs == 0 and vCold1.confidence == "None",
+		"CORE-038: GetLocalVelocity returns shared read-only empty constant when ahHistory[econ] is missing")
+	local stView1 = MS.GetState()
+	local stView2 = MS.GetState()
+	check(stView1 == stView2, "CORE-038: MarketScan.GetState reuses cached view table across calls")
+
+	-- 5) CORE-038: GetQuickRefreshState table reuse + AUCTION_HOUSE_CLOSED coalesces multiple scan/refresh cancellations into 1 app.refresh()
+	local refreshCalls38 = 0
+	app.refresh = function() refreshCalls38 = refreshCalls38 + 1 end
+	queuedTimers36 = {}
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+	_G.C_AuctionHouse.SendSearchQuery = function() end
+	_G.C_AuctionHouse.MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0 } end
+	app.refreshAllMarketValues()
+	local qrStarted38 = MS.StartScopedQuickRefresh({ 986001 }, { scopeKey = "cart", label = "Cart" })
+	local qrView1 = MS.GetQuickRefreshState("cart")
+	local qrView2 = MS.GetQuickRefreshState("cart")
+	check(qrStarted38 == true and qrView1 ~= nil and qrView1 == qrView2,
+		"CORE-038: MarketScan.GetQuickRefreshState reuses cached per-scope view table while active")
+	refreshCalls38 = 0
+	queuedTimers36 = {}
+	MS.HandleEvent("AUCTION_HOUSE_CLOSED")
+	check(refreshCalls38 == 0 and #queuedTimers36 >= 1,
+		"CORE-038: AUCTION_HOUSE_CLOSED defers scan/quick-refresh app.refresh() into coalesced timer (sync=" .. tostring(refreshCalls38) .. ")")
+	for i = 1, #queuedTimers36 do
+		if queuedTimers36[i].delay == 0 then queuedTimers36[i].fn() end
+	end
+	check(refreshCalls38 == 1,
+		"CORE-038: AUCTION_HOUSE_CLOSED coalesces multiple scan cancellations into exactly 1 app.refresh() (got " .. tostring(refreshCalls38) .. ")")
+
+	-- Restore Phase-2 test globals and DB
+	app.refresh = origRefreshP2
+	ns.snapshotRaw = origSnapRawP2
+	db.ahPrices = origAhPricesP2
+	db.ahDaily = origAhDailyP2
+	db.ahHistory = origAhHistoryP2
+	db.ahSnapshots = origAhSnapsP2
+	db.ahLots = origAhLotsP2
+	db.ahLotPrev = origAhLotPrevP2
+	_G.time = origTimeP2
+	_G.C_Timer = origCTimerP2
+	_G.C_AuctionHouse = origCAHP2
+	_G.AuctionHouseFrame = origAHFP2
+	if ns.AHChannel and ns.AHChannel.Reset then ns.AHChannel.Reset() end
+end
+
 -- Cleanup restored state
 app.panel:Hide()
 _G.time = origTime

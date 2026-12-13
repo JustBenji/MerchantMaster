@@ -25,6 +25,11 @@ function uiCache.snapshotsAvailable()
     end
     return (ns.app and ns.app.snapshotExtension ~= nil) and true or false
 end
+function uiCache.isBusyDeferringRefresh(h)
+    local fn = (type(h) == 'table' and type(h.isBusyDeferringRefresh) == 'function' and h.isBusyDeferringRefresh)
+        or (ns.app and type(ns.app.isBusyDeferringRefresh) == 'function' and ns.app.isBusyDeferringRefresh)
+    return (fn and fn()) == true
+end
 function uiCache.hostMatchesTab(h, expectedTab)
     if type(h) ~= 'table' then return true end
     local curTab = nil
@@ -214,10 +219,25 @@ local MASTER_BY_KEY={}
 for _,col in ipairs(MASTER_COLUMNS) do MASTER_BY_KEY[col.key]=col end
 local colEpoch=0
 local appliedColSig=nil
+uiCache.colCfgVersion=0
+uiCache.appliedColVersion=nil
+uiCache.appliedColCfgRef=nil
+uiCache.appliedColOrderRef=nil
+uiCache.appliedColHiddenRef=nil
 local fallbackColConfig={order={},hidden={}}
 for i,col in ipairs(MASTER_COLUMNS) do fallbackColConfig.order[i]=col.key end
 local function getColumnDB()
     return (latest and latest.db) or _G.MerchantMasterDB
+end
+function uiCache.columnsNeedApply(db)
+    local rawCfg=type(db)=='table' and db.superListColumns or fallbackColConfig
+    if uiCache.appliedColVersion~=uiCache.colCfgVersion or uiCache.appliedColCfgRef~=rawCfg then
+        return true
+    end
+    if type(rawCfg)=='table' and (uiCache.appliedColOrderRef~=rawCfg.order or uiCache.appliedColHiddenRef~=rawCfg.hidden) then
+        return true
+    end
+    return false
 end
 local function normalizeColumnConfig(db)
     local cfg
@@ -249,7 +269,13 @@ local function normalizeColumnConfig(db)
         for _,k in ipairs(nextOrder) do if k~='name' then filtered[#filtered+1]=k end end
         nextOrder=filtered
     end
-    cfg.order=nextOrder
+    local orderChanged=(type(cfg.order)~='table' or #cfg.order~=#nextOrder)
+    if not orderChanged then
+        for i=1,#nextOrder do
+            if cfg.order[i]~=nextOrder[i] then orderChanged=true; break end
+        end
+    end
+    if orderChanged then cfg.order=nextOrder end
     if type(cfg.hidden)~='table' then cfg.hidden={} end
     cfg.hidden.name=nil
     for k,v in pairs(cfg.hidden) do
@@ -592,8 +618,10 @@ do
                 end
             end
             if not hasBadge and cell.fs and cell.fs.SetText then
-                cell._lastText = ''
-                cell.fs:SetText('')
+                if cell._lastText ~= '' then
+                    cell._lastText = ''
+                    cell.fs:SetText('')
+                end
             end
             cell._fsOffsetY = hasBadge and 2 or 0
             hs:Bind(strip, pal, nowHour)
@@ -1992,12 +2020,27 @@ local function paintRowCells(r,values,pal)
     for i,cell in ipairs(r.cells) do
         local key=tbl.columns[i].key
         local txt=values[key]
-        if cell._lastText~=txt or cell._textPalette~=pal then
-            cell._lastText,cell._textPalette=txt,pal
+        local heatStripData,demandHasBadge
+        if key=='demandSort' then
+            demandHasBadge=values.demandHasBadge
+            if demandHasBadge==nil then
+                local plainDm=values.demandPlain
+                if plainDm==nil then
+                    plainDm=(txt or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
+                end
+                demandHasBadge=(plainDm~='' and plainDm~='-' and plainDm~='—' and plainDm~='n/a')
+            end
+            if cell.heatStrip then
+                heatStripData=getHeatStripForRow(data)
+            end
+        end
+        local displayTxt=(heatStripData and not demandHasBadge) and '' or txt
+        if cell._lastText~=displayTxt or cell._textPalette~=pal then
+            cell._lastText,cell._textPalette=displayTxt,pal
             if cell.fs._mmThemedText then
-                cell.fs:SetText(txt,true)
+                cell.fs:SetText(displayTxt,true)
             else
-                cell.fs:SetText(txt)
+                cell.fs:SetText(displayTxt)
             end
         end
         local color,kind=textCol,nil
@@ -2028,34 +2071,34 @@ local function paintRowCells(r,values,pal)
             else
                 color=mutedCol
             end
-        elseif txt=='n/a' then
-            color=mutedCol
         elseif key=='demandSort' then
-            local hasBadge=values.demandHasBadge
-            kind=values.demandKind
-            if kind==nil then
-                local plainDm=values.demandPlain
-                if plainDm==nil then
-                    plainDm=(txt or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
+            local hasBadge=demandHasBadge
+            if txt=='n/a' then
+                color=mutedCol
+            else
+                kind=values.demandKind
+                if kind==nil then
+                    local plainDm=values.demandPlain
+                    if plainDm==nil then
+                        plainDm=(txt or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$') or ''
+                    end
+                    local low=plainDm:lower()
+                    if low:find('hot',1,true) or low:find('monop',1,true) or low:find('surge',1,true) then
+                        kind='hot'
+                    elseif low:find('fav',1,true) or low:find('warm',1,true) or low:find('brisk',1,true) or low:find('fast',1,true) then
+                        kind='pos'
+                    else
+                        kind='neutral'
+                    end
                 end
-                hasBadge=(plainDm~='' and plainDm~='-' and plainDm~='—' and plainDm~='n/a')
-                local low=plainDm:lower()
-                if low:find('hot',1,true) or low:find('monop',1,true) or low:find('surge',1,true) then
-                    kind='hot'
-                elseif low:find('fav',1,true) or low:find('warm',1,true) or low:find('brisk',1,true) or low:find('fast',1,true) then
-                    kind='pos'
-                else
-                    kind='neutral'
-                end
+                if kind=='hot' then color=orangeCol
+                elseif kind=='pos' then color=greenCol
+                else color=pillMutedCol end
             end
-            if kind=='hot' then color=orangeCol
-            elseif kind=='pos' then color=greenCol
-            else color=pillMutedCol end
             if cell.heatStrip then
-                local strip=getHeatStripForRow(data)
-                if strip then
+                if heatStripData then
                     local colW=(tbl and tbl.columns and tbl.columns[i] and tbl.columns[i].width) or 48
-                    uiCache.applyDemandHeatLayout(cell,cell.heatStrip,strip,hasBadge,colW,pal,3,currentLocalHour())
+                    uiCache.applyDemandHeatLayout(cell,cell.heatStrip,heatStripData,hasBadge,colW,pal,3,currentLocalHour())
                     if not hasBadge then kind=nil end
                     if not cell._heatTipBound then
                         cell:SetScript('OnEnter',heatCellOnEnter)
@@ -2072,6 +2115,8 @@ local function paintRowCells(r,values,pal)
                     end
                 end
             end
+        elseif txt=='n/a' then
+            color=mutedCol
         elseif key=='bisSort' then
             if data.bisInfo and data.bisInfo.isBiS then color,kind=greenCol,'pos'
             else color,kind=pillMutedCol,'neutral' end
@@ -2175,6 +2220,30 @@ local function syncSkills(db)
     view.skillError:SetText(lo and hi and lo>hi and 'Min exceeds max' or '')
 end
 local fingerprint
+function uiCache.serializeTrueKeys(t)
+    if type(t)~='table' or not readable(t) or next(t)==nil then return '' end
+    local parts={}
+    for k,v in pairs(t) do
+        if v and readable(k) and readable(v) then
+            parts[#parts+1]=tostring(k)
+        end
+    end
+    if #parts==0 then return '' end
+    if #parts>1 then table.sort(parts) end
+    return table.concat(parts,',')
+end
+function uiCache.serializeFlatMap(t)
+    if type(t)~='table' or not readable(t) or next(t)==nil then return '' end
+    local parts={}
+    for k,v in pairs(t) do
+        if readable(k) and readable(v) and type(v)~='function' then
+            parts[#parts+1]=tostring(k)..'='..(type(v)=='table' and fingerprint(v) or tostring(v))
+        end
+    end
+    if #parts==0 then return '' end
+    if #parts>1 then table.sort(parts) end
+    return table.concat(parts,',')
+end
 local function resolveSort(db)
     local st=host.getSort()
     if st.col=='uniqueSellers' then
@@ -2185,13 +2254,15 @@ local function resolveSort(db)
 end
 local function buildFilterKey(context, col, asc)
     local db=context.db or {}
-    return fingerprint({col=col,asc=asc,search=text(context.search),profFilter=context.profFilter or 'all',
-        profMap=context.profMap,unlockFilter=context.unlockFilter or 'all',
-        knownRecipesOnly=context.knownRecipesOnly==true,allChars=context.craftableAllChars==true,sellableFilter=db.sellableFilter or 'all',
-        craftableFilter=db.craftableFilter or 'all',demandFilter=db.demandFilter or 'all',
-        itemCategory=db.superListItemCategory or 'all',
-        bisOnly=db.bisOnly==true,skillMin=db.superListSkillMin,skillMax=db.superListSkillMax,
-        sources=db.superListSources})
+    local pf=context.profFilter or 'all'
+    return tostring(col or '')..'\31'..(asc and '1' or '0')..'\31'..text(context.search)..'\31'
+        ..tostring(pf)..'\31'..(pf=='mine_profs' and uiCache.serializeTrueKeys(context.profMap) or '')..'\31'
+        ..tostring(context.unlockFilter or 'all')..'\31'..(context.knownRecipesOnly==true and '1' or '0')..'\31'
+        ..(context.craftableAllChars==true and '1' or '0')..'\31'..tostring(db.sellableFilter or 'all')..'\31'
+        ..tostring(db.craftableFilter or 'all')..'\31'..tostring(db.demandFilter or 'all')..'\31'
+        ..tostring(db.superListItemCategory or 'all')..'\31'..(db.bisOnly==true and '1' or '0')..'\31'
+        ..tostring(db.superListSkillMin or '')..'\31'..tostring(db.superListSkillMax or '')..'\31'
+        ..uiCache.serializeTrueKeys(db.superListSources)
 end
 local function present(sourceRows, warmTotal)
     local dataRows=sourceRows or rows
@@ -2317,7 +2388,8 @@ local function present(sourceRows, warmTotal)
                     preformattedIdx=preformattedIdx+1
                     stepCount=stepCount+1
                     local row=result[preformattedIdx]
-                    local hadCache=cellValueCache[row]~=nil
+                    local ce=cellValueCache[row]
+                    local hadCache=(ce~=nil and ce.epoch==cellCacheEpoch)
                     preformatted[row]=cellValues(row)
                     if not hadCache then missCount=missCount+1 end
                     if preformattedIdx>=preTarget then break end
@@ -2577,7 +2649,7 @@ function provider.Invalidate(reason, itemIDs)
             return
         end
         if latest and active() and uiCache.hostMatchesTab(host, 'recipes') then
-            local busyDefer = (host and type(host.isBusyDeferringRefresh) == 'function' and host.isBusyDeferringRefresh()) == true
+            local busyDefer = uiCache.isBusyDeferringRefresh(host)
             if (not itemsOnly and latest.hostManaged) or busyDefer then
                 if type(host.scheduleRefresh)=='function' then host.scheduleRefresh('provider_reconcile')
                 elseif host.refresh then host.refresh() end
@@ -3452,7 +3524,11 @@ function provider.Create(parent,context)
     end
     local function applyColumnConfig(db)
         local active,cfg=getActiveColumnDefs(db or getColumnDB())
-        appliedColSig=fingerprint(cfg)
+        uiCache.appliedColVersion=uiCache.colCfgVersion
+        uiCache.appliedColCfgRef=cfg
+        uiCache.appliedColOrderRef=cfg.order
+        uiCache.appliedColHiddenRef=cfg.hidden
+        appliedColSig=uiCache.colCfgVersion
         if not tbl then return end
         tbl.columns=tbl.columns or {}
         for k in pairs(tbl.columns) do tbl.columns[k]=nil end
@@ -3610,15 +3686,16 @@ local function computeDatasetSig(context)
     local db=context.db or {}
     local store=ns.Analytics and ns.Analytics.Store
     local statsContext=context.statsContext
-    return fingerprint({economy=context.econInfo and context.econInfo.effectiveKey,
-        price=(ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0,
-        source=db.priceSource,cut=db.applyAHCut,mode=context.subCraftMode,overrides=context.subCraftOverrides,
-        prices=db.outlierPrices,
-        revision=not statsContext and context.revision or nil,forced=forceVersion,
-        favor=statsContext and statsContext.favorCopper,char=context.charKey,allChars=context.craftableAllChars==true,
-        catalog=tostring(ns.RecipeStats.GetCatalog()),
-        ledger=effectiveLedgerVersion(store),ledgerDB=store and tostring(store.db),
-        day=time and math.floor(time()/86400)})
+    return tostring(context.econInfo and context.econInfo.effectiveKey or '')..'\31'
+        ..tostring((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0)..'\31'
+        ..tostring(db.priceSource or '')..'\31'..tostring(db.applyAHCut)..'\31'
+        ..tostring(context.subCraftMode or '')..'\31'..uiCache.serializeFlatMap(context.subCraftOverrides)..'\31'
+        ..uiCache.serializeFlatMap(db.outlierPrices)..'\31'
+        ..tostring(not statsContext and context.revision or '')..'\31'..tostring(forceVersion)..'\31'
+        ..tostring(statsContext and statsContext.favorCopper or '')..'\31'..tostring(context.charKey or '')..'\31'
+        ..(context.craftableAllChars==true and '1' or '0')..'\31'..tostring(ns.RecipeStats.GetCatalog())..'\31'
+        ..tostring(effectiveLedgerVersion(store) or '')..'\31'..tostring(store and store.db or '')..'\31'
+        ..tostring(time and math.floor(time()/86400) or '')
 end
 local function snapshotValue(value)
     if type(value)~='table' then return value end
@@ -3694,10 +3771,22 @@ local function syncEvaluationState(context, sig)
         uiCache.earlyPresentedFilterKey=nil; uiCache.earlyBoundResult=nil; uiCache.earlyCountShown=nil
         uiCache.filterLRU:clear()
         uiCache.metaEpoch=uiCache.metaEpoch+1
-        local inputs=statsContext or {ownedCounts=context.counts,profMap=context.profMap,repState=context.repState,economy=context.econInfo and context.econInfo.effectiveKey,
-            charKey=context.charKey,applyAHCut=db.applyAHCut~=false,subCraftMode=context.subCraftMode,subCraftOverrides=context.subCraftOverrides,
-            outlierPrices=db.outlierPrices,revision=context.revision}
-        evaluation=snapshotValue(inputs)
+        if statsContext then
+            evaluation={}
+            for k,v in pairs(statsContext) do evaluation[k]=v end
+        else
+            evaluation={
+                ownedCounts=context.counts,
+                profMap=snapshotValue(context.profMap),
+                repState=snapshotValue(context.repState),
+                economy=context.econInfo and context.econInfo.effectiveKey,
+                charKey=context.charKey,
+                applyAHCut=db.applyAHCut~=false,
+                subCraftMode=context.subCraftMode,
+                subCraftOverrides=snapshotValue(context.subCraftOverrides),
+                outlierPrices=snapshotValue(db.outlierPrices),
+            }
+        end
         evaluation.revision=nil; evaluation.hostRevision=nil; evaluation.dataset=sig
         evaluation.defer=C_Timer and C_Timer.After and laterGuarded or nil
         evaluation._timerDefer=evaluation.defer~=nil or nil
@@ -3725,9 +3814,11 @@ local function buildPriority(context)
     local sources=db.superListSources
     local itemCategory=db.superListItemCategory or 'all'
     local enchantOnly=(db.sellableFilter=='enchant')
-    local key=fingerprint({profFilter=profFilter,profMap=profMap,profMapFallback=profMapFallback,
-        unlockFilter=unlockFilter,knownRecipesOnly=knownRecipesOnly,allChars=(context and context.craftableAllChars==true),
-        skillMin=skillMin,skillMax=skillMax,sources=sources,itemCategory=itemCategory,enchantOnly=enchantOnly})
+    local key=tostring(profFilter)..'\31'..uiCache.serializeTrueKeys(profMap)..'\31'
+        ..(profMapFallback and '1' or '0')..'\31'..tostring(unlockFilter)..'\31'
+        ..(knownRecipesOnly and '1' or '0')..'\31'..((context and context.craftableAllChars==true) and '1' or '0')..'\31'
+        ..tostring(skillMin or '')..'\31'..tostring(skillMax or '')..'\31'
+        ..uiCache.serializeTrueKeys(sources)..'\31'..tostring(itemCategory)..'\31'..(enchantOnly and '1' or '0')
     return {profFilter=profFilter,profMap=profMap,profMapFallback=profMapFallback,
         unlockFilter=unlockFilter,knownRecipesOnly=knownRecipesOnly,allChars=(context and context.craftableAllChars==true),
         skillMin=skillMin,skillMax=skillMax,sources=sources,itemCategory=itemCategory,enchantOnly=enchantOnly,key=key}
@@ -3834,7 +3925,11 @@ function provider.WarmInBackground(context)
             local hasRetained=uiCache.retainedResult and uiCache.retainedDatasetSig==sig
                 and uiCache.retainedFilterKey==fKey and uiCache.retainedMetaEpoch==uiCache.metaEpoch
             if not hasRetained then
-                uiCache.prewarmPresentation(context)
+                if not metaPatch and not metaDirty and not uiCache.metaTargets and not next(itemChanges) then
+                    uiCache.prewarmPresentation(context)
+                else
+                    uiCache.notifyWarmComplete()
+                end
             else
                 uiCache.notifyWarmComplete()
             end
@@ -3863,8 +3958,10 @@ function provider.WarmInBackground(context)
         uiCache.filterLRU:clear()
         if active() and latest and not pending then
             provider.Refresh(latest)
-        else
+        elseif not metaPatch and not metaDirty and not uiCache.metaTargets and not next(itemChanges) then
             uiCache.prewarmPresentation(uiCache.warmContext or context)
+        else
+            uiCache.notifyWarmComplete()
         end
     end,buildState,nil)
     buildState=state
@@ -3875,12 +3972,8 @@ function provider.Refresh(context)
     latest=context
     local db=context.db
     migrateSources(db)
-    if type(db)=='table' then
-        local cfg=normalizeColumnConfig(db)
-        local sigCol=fingerprint(cfg)
-        if sigCol~=appliedColSig and view and view._applyColumnConfig then
-            view._applyColumnConfig(db)
-        end
+    if type(db)=='table' and uiCache.columnsNeedApply(db) and view and view._applyColumnConfig then
+        view._applyColumnConfig(db)
     end
     syncSkills(db)
     updateProfPills(context.profFilter or (db and db.profFilter) or 'all')
@@ -4899,35 +4992,71 @@ local function initQuickLook()
     function qr.collectItems()
         local row,data=hud and hud.row,hud and hud.data
         local vendorTbl=ns.VENDOR_REAGENTS
-        if hud and hud._qrCachedIDs and hud._qrCacheRow==row and hud._qrCacheData==data and hud._qrCacheVendor==vendorTbl then
+        local sellableFn=ns.IsItemSellable
+        local byOut=ns.RECIPES_BY_OUTPUT
+        if hud and hud._qrCachedIDs and hud._qrCacheRow==row and hud._qrCacheData==data
+            and hud._qrCacheVendor==vendorTbl and hud._qrCacheSellable==sellableFn
+            and hud._qrCacheByOut==byOut then
             return hud._qrCachedIDs
         end
-        local ids,seen={},{}
+        local ids,seen,blocked={},{},{}
         if not row and not data then return ids end
-        local function addID(rawID)
+        local function addID(rawID, staticSellable, isEnchant)
             local id=number(rawID)
             if not id or id<=0 or id>=1e9 or math.floor(id)~=id then return end
-            if seen[id] then return end
+            if seen[id] or blocked[id] then return end
             if vendorTbl and vendorTbl[id]~=nil then return end
+            if sellableFn and not sellableFn(id, staticSellable, isEnchant) then
+                if staticSellable==false or isEnchant==true then blocked[id]=true end
+                return
+            end
             seen[id]=true
             ids[#ids+1]=id
+        end
+        local visitedDepth,inStack={},{}
+        local function walkRecipe(recObj, depth)
+            if type(recObj)~='table' or not readable(recObj) then return end
+            if inStack[recObj] then return end
+            local prevDepth=visitedDepth[recObj]
+            if prevDepth~=nil and prevDepth<=depth then return end
+            visitedDepth[recObj]=depth
+            inStack[recObj]=true
+            addID(recObj.outputItemID, (recObj.bop and false) or recObj.sellable, recObj.isEnchant==true)
+            local vellumID=recObj.vellumItemID or recObj.enchantItemID
+            if vellumID then addID(vellumID) end
+            local rList=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recObj)) or recObj.reagents
+            for _,rg in ipairs(rList or {}) do
+                if type(rg)=='table' and readable(rg) and not rg.isVendor then
+                    local rid=number(rg.itemID or rg.id or rg[1])
+                    if rid and rid>0 and rid<1e9 and math.floor(rid)==rid
+                        and not (vendorTbl and vendorTbl[rid]~=nil) then
+                        addID(rid)
+                        if depth<4 and type(byOut)=='table' then
+                            local list=byOut[rid]
+                            local subRec=type(list)=='table' and (list.reagents and list or list[1]) or nil
+                            if type(subRec)=='table' then
+                                walkRecipe(subRec, depth+1)
+                            end
+                        end
+                    end
+                end
+            end
+            inStack[recObj]=nil
         end
         local recipe=row and row.recipe
         local targetID=row and (row.outputItemID or row.writID or row.crateID or row.itemID)
             or (recipe and recipe.outputItemID)
-        addID(targetID)
-        if recipe and recipe.outputItemID then addID(recipe.outputItemID) end
+        local targetStaticSell=(row and row.sellable==false and false)
+            or (type(recipe)=='table' and targetID==recipe.outputItemID and ((recipe.bop and false) or recipe.sellable))
+            or nil
+        local targetIsEnchant=(type(recipe)=='table' and targetID==recipe.outputItemID and recipe.isEnchant==true) or nil
+        addID(targetID, targetStaticSell, targetIsEnchant)
+        if type(recipe)=='table' then
+            walkRecipe(recipe, 0)
+        end
         for _,mover in ipairs((data and data.movers) or {}) do
             if type(mover)=='table' and not mover.pureVendor and not mover.fixed then
                 addID(mover.itemID or (mover.item and mover.item.itemID))
-            end
-        end
-        if type(recipe)=='table' then
-            local rList=(ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recipe)) or recipe.reagents
-            for _,rg in ipairs(rList or {}) do
-                if type(rg)=='table' and not rg.isVendor then
-                    addID(rg.itemID or rg.id or rg[1])
-                end
             end
         end
         if hud and hud.metrics and type(hud.metrics.overview)=='table' then
@@ -4968,7 +5097,7 @@ local function initQuickLook()
                 or ability.vendorFavorCost~=nil
                 or (row and (row.sourceLabel=='Merchant' or row.sourceLabel=='Vendor'))
                 or ability.howCategory=='vendor' or ability.howCategory=='trainer'
-                or (ns.IsItemSellable and not ns.IsItemSellable(scrollID))
+                or (sellableFn and not sellableFn(scrollID))
             if not locked then addID(scrollID) end
         end
         if hud then
@@ -4976,6 +5105,8 @@ local function initQuickLook()
             hud._qrCacheRow=row
             hud._qrCacheData=data
             hud._qrCacheVendor=vendorTbl
+            hud._qrCacheSellable=sellableFn
+            hud._qrCacheByOut=byOut
         end
         return ids
     end
@@ -6281,6 +6412,7 @@ function provider.SetColumnVisible(key,visible)
     local db=getColumnDB()
     local cfg=normalizeColumnConfig(db)
     cfg.hidden[key]=(visible==false) and true or nil
+    uiCache.colCfgVersion=uiCache.colCfgVersion+1
     if view and view._applyColumnConfig then view._applyColumnConfig(db) end
     return true
 end
@@ -6297,6 +6429,7 @@ function provider.MoveColumn(key,delta)
     if target==pos then return false end
     table.remove(cfg.order,pos)
     table.insert(cfg.order,target,key)
+    uiCache.colCfgVersion=uiCache.colCfgVersion+1
     if view and view._applyColumnConfig then view._applyColumnConfig(db) end
     return true
 end
@@ -6306,6 +6439,7 @@ function provider.ResetColumns()
     cfg.order={}
     for i,col in ipairs(MASTER_COLUMNS) do cfg.order[i]=col.key end
     cfg.hidden={}
+    uiCache.colCfgVersion=uiCache.colCfgVersion+1
     if view and view._applyColumnConfig then view._applyColumnConfig(db) end
     return true
 end
@@ -6447,6 +6581,11 @@ do
     S.shiftActive = false
     S.lastShiftDown = false
     S.colEpoch = 0
+    S.colCfgVersion = 0
+    S.appliedColVersion = nil
+    S.appliedColCfgRef = nil
+    S.appliedColOrderRef = nil
+    S.appliedColHiddenRef = nil
     S.cellCacheEpoch = 0
     S.metaEpoch = 0
     S.prepared = {}
@@ -6461,6 +6600,17 @@ do
 
     function H.getColumnDB()
         return (S.latest and S.latest.db) or _G.MerchantMasterDB
+    end
+
+    function H.columnsNeedApply(db)
+        local rawCfg = type(db) == 'table' and db[dbPrefix .. 'Columns'] or S.fallbackColConfig
+        if S.appliedColVersion ~= S.colCfgVersion or S.appliedColCfgRef ~= rawCfg then
+            return true
+        end
+        if type(rawCfg) == 'table' and (S.appliedColOrderRef ~= rawCfg.order or S.appliedColHiddenRef ~= rawCfg.hidden) then
+            return true
+        end
+        return false
     end
 
     function H.setBtnText(btn, txt)
@@ -6514,7 +6664,13 @@ do
             end
             nextOrder = filtered
         end
-        cfg.order = nextOrder
+        local orderChanged = (type(cfg.order) ~= 'table' or #cfg.order ~= #nextOrder)
+        if not orderChanged then
+            for i = 1, #nextOrder do
+                if cfg.order[i] ~= nextOrder[i] then orderChanged = true; break end
+            end
+        end
+        if orderChanged then cfg.order = nextOrder end
         if type(cfg.hidden) ~= 'table' then cfg.hidden = {} end
         cfg.hidden.name = nil
         for k, v in pairs(cfg.hidden) do
@@ -8122,7 +8278,11 @@ do
 
     function H.applyColumnConfig(db)
         local activeCols, cfg = H.getActiveColumnDefs(db or H.getColumnDB())
-        S.appliedColSig = fingerprint(cfg)
+        S.appliedColVersion = S.colCfgVersion
+        S.appliedColCfgRef = cfg
+        S.appliedColOrderRef = cfg.order
+        S.appliedColHiddenRef = cfg.hidden
+        S.appliedColSig = S.colCfgVersion
         local t = S.tbl
         if not t then return end
         t.columns = t.columns or {}
@@ -8333,27 +8493,17 @@ do
     function H.buildFilterKey(context, col, asc)
         local db = (context and context.db) or {}
         local topN, maxCrafts, budget, topOnly = H.resolvePlanOpts(context)
-        return fingerprint({
-            col = col,
-            asc = asc,
-            search = text(context and context.search),
-            profFilter = (context and context.profFilter) or 'all',
-            profMap = context and context.profMap,
-            unlockFilter = (context and context.unlockFilter) or 'all',
-            knownRecipesOnly = (context and context.knownRecipesOnly == true),
-            allChars = (context and context.craftableAllChars == true),
-            craftableFilter = db.craftableFilter or 'all',
-            moatFilter = (context and context.moatFilter) or db[dbPrefix .. 'MoatFilter'] or 'all',
-            onlyProfitable = (spec.mode == 'disenchant') and H.isOnlyProfitable(context) or nil,
-            showNonDE = (spec.mode == 'disenchant') and H.isShowNonDE(context) or nil,
-            topN = topN,
-            maxCrafts = maxCrafts,
-            budget = budget,
-            topOnly = topOnly,
-            skillMin = db[dbPrefix .. 'SkillMin'],
-            skillMax = db[dbPrefix .. 'SkillMax'],
-            sources = db[dbPrefix .. 'Sources'],
-        })
+        local pf = (context and context.profFilter) or 'all'
+        return tostring(col or '') .. '\31' .. (asc and '1' or '0') .. '\31' .. text(context and context.search) .. '\31'
+            .. tostring(pf) .. '\31' .. (pf == 'mine_profs' and uiCache.serializeTrueKeys(context and context.profMap) or '') .. '\31'
+            .. tostring((context and context.unlockFilter) or 'all') .. '\31' .. ((context and context.knownRecipesOnly == true) and '1' or '0') .. '\31'
+            .. ((context and context.craftableAllChars == true) and '1' or '0') .. '\31' .. tostring(db.craftableFilter or 'all') .. '\31'
+            .. tostring((context and context.moatFilter) or db[dbPrefix .. 'MoatFilter'] or 'all') .. '\31'
+            .. ((spec.mode == 'disenchant' and H.isOnlyProfitable(context)) and '1' or '0') .. '\31'
+            .. ((spec.mode == 'disenchant' and H.isShowNonDE(context)) and '1' or '0') .. '\31'
+            .. tostring(topN or '') .. '\31' .. tostring(maxCrafts or '') .. '\31' .. tostring(budget or '') .. '\31'
+            .. (topOnly and '1' or '0') .. '\31' .. tostring(db[dbPrefix .. 'SkillMin'] or '') .. '\31'
+            .. tostring(db[dbPrefix .. 'SkillMax'] or '') .. '\31' .. uiCache.serializeTrueKeys(db[dbPrefix .. 'Sources'])
     end
 
     function H.effectiveCraftYieldVersion(store)
@@ -8419,17 +8569,11 @@ do
         local skillMin = db[dbPrefix .. 'SkillMin']
         local skillMax = db[dbPrefix .. 'SkillMax']
         local sources = db[dbPrefix .. 'Sources']
-        local key = fingerprint({
-            profFilter = profFilter,
-            profMap = profMap,
-            profMapFallback = profMapFallback,
-            unlockFilter = unlockFilter,
-            knownRecipesOnly = knownRecipesOnly,
-            allChars = (context and context.craftableAllChars == true),
-            skillMin = skillMin,
-            skillMax = skillMax,
-            sources = sources,
-        })
+        local key = tostring(profFilter) .. '\31' .. uiCache.serializeTrueKeys(profMap) .. '\31'
+            .. (profMapFallback and '1' or '0') .. '\31' .. tostring(unlockFilter) .. '\31'
+            .. (knownRecipesOnly and '1' or '0') .. '\31' .. ((context and context.craftableAllChars == true) and '1' or '0') .. '\31'
+            .. tostring(skillMin or '') .. '\31' .. tostring(skillMax or '') .. '\31'
+            .. uiCache.serializeTrueKeys(sources)
         return {
             profFilter = profFilter,
             profMap = profMap,
@@ -8456,31 +8600,27 @@ do
         local db = (context and context.db) or {}
         local statsContext = context and context.statsContext
         local leg = legacy or H.resolveLegacy(context)
-        return fingerprint({
-            economy = context and context.econInfo and context.econInfo.effectiveKey,
-            price = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0,
-            source = db.priceSource,
-            mode = context and context.subCraftMode,
-            overrides = context and context.subCraftOverrides,
-            prices = db.outlierPrices,
-            masterChef = leg.masterChef,
-            bartering = leg.bartering,
-            honored = leg.honored == true,
-            applyAHCut = (spec.mode == 'disenchant') and (db.applyAHCut ~= false) or nil,
-            arcaneSalvager = (spec.mode == 'disenchant') and H.isArcaneSalvager(context) or nil,
-            showNonDE = (spec.mode == 'disenchant') and H.isShowNonDE(context) or nil,
-            deObsVersion = (spec.mode == 'disenchant') and ((context and context.deObsVersion) or (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0) or nil,
-            yieldMode = (context and context.yieldMode) or db[dbPrefix .. 'YieldMode'] or 'auto',
-            yieldReset = H.effectiveCraftYieldReset(ns.Analytics and ns.Analytics.Store),
-            revision = not statsContext and context and context.revision or nil,
-            forced = S.forceVersion,
-            favor = statsContext and statsContext.favorCopper,
-            char = context and context.charKey,
-            allChars = context and context.craftableAllChars == true,
-            profSkills = H.serializeProfSkills(context and context.profMap),
-            recipeState = ns.recipeStateEpoch or 0,
-            catalog = tostring(ns.RecipeStats and ns.RecipeStats.GetCatalog and ns.RecipeStats.GetCatalog() or ''),
-        })
+        local isDE = (spec.mode == 'disenchant')
+        return tostring(context and context.econInfo and context.econInfo.effectiveKey or '') .. '\31'
+            .. tostring((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0) .. '\31'
+            .. tostring(db.priceSource or '') .. '\31' .. tostring(context and context.subCraftMode or '') .. '\31'
+            .. uiCache.serializeFlatMap(context and context.subCraftOverrides) .. '\31'
+            .. uiCache.serializeFlatMap(db.outlierPrices) .. '\31'
+            .. tostring(leg.masterChef or '') .. '\31' .. tostring(leg.bartering or '') .. '\31'
+            .. (leg.honored == true and '1' or '0') .. '\31'
+            .. (isDE and ((db.applyAHCut ~= false) and '1' or '0') or '') .. '\31'
+            .. (isDE and (H.isArcaneSalvager(context) and '1' or '0') or '') .. '\31'
+            .. (isDE and (H.isShowNonDE(context) and '1' or '0') or '') .. '\31'
+            .. (isDE and tostring((context and context.deObsVersion) or (ns.GetDEObservationVersion and ns.GetDEObservationVersion()) or 0) or '') .. '\31'
+            .. tostring((context and context.yieldMode) or db[dbPrefix .. 'YieldMode'] or 'auto') .. '\31'
+            .. tostring(H.effectiveCraftYieldReset(ns.Analytics and ns.Analytics.Store) or '') .. '\31'
+            .. tostring(not statsContext and context and context.revision or '') .. '\31'
+            .. tostring(S.forceVersion) .. '\31' .. tostring(statsContext and statsContext.favorCopper or '') .. '\31'
+            .. tostring(context and context.charKey or '') .. '\31'
+            .. ((context and context.craftableAllChars == true) and '1' or '0') .. '\31'
+            .. H.serializeProfSkills(context and context.profMap) .. '\31'
+            .. tostring(ns.recipeStateEpoch or 0) .. '\31'
+            .. tostring(ns.RecipeStats and ns.RecipeStats.GetCatalog and ns.RecipeStats.GetCatalog() or '')
     end
 
     function H.snapshotValue(value)
@@ -8493,17 +8633,23 @@ do
     function H.buildEvalContext(context, sig)
         local db = (context and context.db) or {}
         local statsContext = context and context.statsContext
-        local base = statsContext and H.snapshotValue(statsContext) or {
-            ownedCounts = context and context.counts,
-            profMap = H.snapshotValue(context and context.profMap),
-            repState = H.snapshotValue(context and context.repState),
-            economy = context and context.econInfo and context.econInfo.effectiveKey,
-            charKey = context and context.charKey,
-            applyAHCut = db.applyAHCut ~= false,
-            subCraftMode = context and context.subCraftMode,
-            subCraftOverrides = H.snapshotValue(context and context.subCraftOverrides),
-            outlierPrices = H.snapshotValue(db.outlierPrices),
-        }
+        local base
+        if statsContext then
+            base = {}
+            for k, v in pairs(statsContext) do base[k] = v end
+        else
+            base = {
+                ownedCounts = context and context.counts,
+                profMap = H.snapshotValue(context and context.profMap),
+                repState = H.snapshotValue(context and context.repState),
+                economy = context and context.econInfo and context.econInfo.effectiveKey,
+                charKey = context and context.charKey,
+                applyAHCut = db.applyAHCut ~= false,
+                subCraftMode = context and context.subCraftMode,
+                subCraftOverrides = H.snapshotValue(context and context.subCraftOverrides),
+                outlierPrices = H.snapshotValue(db.outlierPrices),
+            }
+        end
         base.economy = base.economy or (context and context.econInfo and context.econInfo.effectiveKey)
         base.profMap = base.profMap or H.snapshotValue(context and context.profMap)
         base.counts = context and context.counts
@@ -8847,7 +8993,8 @@ do
                         preIdx = preIdx + 1
                         stepCount = stepCount + 1
                         local row = result[preIdx]
-                        local hadCache = S.cellValueCache[row] ~= nil
+                        local ce = S.cellValueCache[row]
+                        local hadCache = (ce ~= nil and ce.epoch == S.cellCacheEpoch)
                         preformatted[row] = H.cellValues(row)
                         if not hadCache then missCount = missCount + 1 end
                         if preIdx >= preTarget then break end
@@ -9314,7 +9461,7 @@ do
                 return
             end
             if S.latest and H.active() and uiCache.hostMatchesTab(S.host, spec.tabKey) then
-                local busyDefer = (S.host and type(S.host.isBusyDeferringRefresh) == 'function' and S.host.isBusyDeferringRefresh()) == true
+                local busyDefer = uiCache.isBusyDeferringRefresh(S.host)
                 if ((not itemsOnly and S.latest.hostManaged) or busyDefer) and S.host then
                     if type(S.host.scheduleRefresh) == 'function' then
                         S.host.scheduleRefresh('provider_reconcile')
@@ -9359,7 +9506,7 @@ do
                 local fKey = H.buildFilterKey(context, col, asc)
                 local hasRetained = S.retainedResult and S.retainedDatasetSig == sig
                     and S.retainedFilterKey == fKey and S.retainedMetaEpoch == S.metaEpoch
-                if not hasRetained then
+                if not hasRetained and not S.metaDirty and not S.metaTargets and not next(S.itemChanges) then
                     H.prewarmPresentation(context)
                 end
             end
@@ -9584,6 +9731,7 @@ do
         local db = H.getColumnDB()
         local cfg = H.normalizeColumnConfig(db)
         cfg.hidden[key] = (visible == false) and true or nil
+        S.colCfgVersion = S.colCfgVersion + 1
         if S.view and S.view._applyColumnConfig then S.view._applyColumnConfig(db) end
         return true
     end
@@ -9603,6 +9751,7 @@ do
         if target == pos then return false end
         table.remove(cfg.order, pos)
         table.insert(cfg.order, target, key)
+        S.colCfgVersion = S.colCfgVersion + 1
         if S.view and S.view._applyColumnConfig then S.view._applyColumnConfig(db) end
         return true
     end
@@ -9613,6 +9762,7 @@ do
         cfg.order = {}
         for i, col in ipairs(C.VENDOR_COLUMNS) do cfg.order[i] = col.key end
         cfg.hidden = {}
+        S.colCfgVersion = S.colCfgVersion + 1
         if S.view and S.view._applyColumnConfig then S.view._applyColumnConfig(db) end
         return true
     end
@@ -9641,12 +9791,8 @@ do
         S.latest = context
         local db = (context and context.db) or _G.MerchantMasterDB or {}
         if type(db[dbPrefix .. 'Sources']) ~= 'table' then db[dbPrefix .. 'Sources'] = {} end
-        if type(db) == 'table' then
-            local cfg = H.normalizeColumnConfig(db)
-            local sigCol = fingerprint(cfg)
-            if sigCol ~= S.appliedColSig and S.view and S.view._applyColumnConfig then
-                S.view._applyColumnConfig(db)
-            end
+        if type(db) == 'table' and H.columnsNeedApply(db) and S.view and S.view._applyColumnConfig then
+            S.view._applyColumnConfig(db)
         end
         H.syncSkills(db)
         H.updateProfPills((context and context.profFilter) or db.profFilter or 'all')
@@ -9677,17 +9823,19 @@ do
             S.itemChanges = {}
             local model = ns[spec.modelName]
             if S.rows and model and type(model.RepairItems) == 'function' then
-                model.RepairItems(S.rows, S.evaluation, S.buildState.legacy, S.buildState.evalScratch, ids)
-                S.metaEpoch = S.metaEpoch + 1
-                S.cellCacheEpoch = S.cellCacheEpoch + 1
-                S.retainedResult = nil
-                S.retainedPlan = nil
-                S.boundResult = nil
-                S.boundFilterKey = nil
-                S.earlyPresentedFilterKey = nil
-                S.earlyBoundResult = nil
-                S.earlyCountShown = nil
-                S.filterLRU:clear()
+                local changed = model.RepairItems(S.rows, S.evaluation, S.buildState.legacy, S.buildState.evalScratch, ids)
+                if (type(changed) == 'number' and changed > 0) or changed == true then
+                    S.metaEpoch = S.metaEpoch + 1
+                    S.cellCacheEpoch = S.cellCacheEpoch + 1
+                    S.retainedResult = nil
+                    S.retainedPlan = nil
+                    S.boundResult = nil
+                    S.boundFilterKey = nil
+                    S.earlyPresentedFilterKey = nil
+                    S.earlyBoundResult = nil
+                    S.earlyCountShown = nil
+                    S.filterLRU:clear()
+                end
             end
         end
 
@@ -10996,6 +11144,9 @@ do
           hint = 'Click to open the Wowhead item link popup.' },
     }
 
+    C.ITEM_BY_KEY = {}
+    for _, col in ipairs(C.ITEM_COLUMNS) do C.ITEM_BY_KEY[col.key] = col end
+
     C.FALLBACK = {
         text = { 1, 1, 1 },
         muted = { 0.6, 0.6, 0.6 },
@@ -11040,6 +11191,11 @@ do
     S.shiftActive = false
     S.lastShiftDown = false
     S.colEpoch = 0
+    S.colCfgVersion = 0
+    S.appliedColVersion = nil
+    S.appliedColCfgRef = nil
+    S.appliedColOrderRef = nil
+    S.appliedColHiddenRef = nil
     S.cellCacheEpoch = 0
     S.metaEpoch = 0
     S.prepared = {}
@@ -11059,6 +11215,17 @@ do
     function H.getDB(ctx)
         local c = ctx or S.latest
         return (c and c.db) or _G.MerchantMasterDB
+    end
+
+    function H.columnsNeedApply(db)
+        local rawCfg = type(db) == 'table' and db.allItemsColumns or S.fallbackColConfig
+        if S.appliedColVersion ~= S.colCfgVersion or S.appliedColCfgRef ~= rawCfg then
+            return true
+        end
+        if type(rawCfg) == 'table' and (S.appliedColOrderRef ~= rawCfg.order or S.appliedColHiddenRef ~= rawCfg.hidden) then
+            return true
+        end
+        return false
     end
 
     function H.setBtnText(btn, txt)
@@ -11161,11 +11328,7 @@ do
         end
         if type(cfg.order) ~= 'table' then cfg.order = {} end
         if type(cfg.hidden) ~= 'table' then cfg.hidden = {} end
-        local byKey, defaultPos = {}, {}
-        for i, col in ipairs(C.ITEM_COLUMNS) do
-            byKey[col.key] = col
-            defaultPos[col.key] = i
-        end
+        local byKey = C.ITEM_BY_KEY
         local hadOrder = #cfg.order > 0
         local seen, cleanOrder = {}, {}
         for _, key in ipairs(cfg.order) do
@@ -11201,13 +11364,19 @@ do
                 break
             end
         end
-        cfg.order = cleanOrder
+        local orderChanged = (type(cfg.order) ~= 'table' or #cfg.order ~= #cleanOrder)
+        if not orderChanged then
+            for i = 1, #cleanOrder do
+                if cfg.order[i] ~= cleanOrder[i] then orderChanged = true; break end
+            end
+        end
+        if orderChanged then cfg.order = cleanOrder end
         for k in pairs(cfg.hidden) do
             if not byKey[k] or byKey[k].locked or cfg.hidden[k] ~= true then
                 cfg.hidden[k] = nil
             end
         end
-        return cfg, byKey, defaultPos
+        return cfg, byKey
     end
 
     function H.getActiveColumnDefs(db)
@@ -11903,7 +12072,6 @@ do
     end
 
     function H.createColumnCell(col, parent, rowH)
-        local Chart = ns.Analytics and ns.Analytics.Chart
         local cell = CreateFrame('Button', nil, parent)
         cell:SetHeight(rowH)
         cell:EnableMouse(true)
@@ -11923,20 +12091,6 @@ do
         fs:SetWordWrap(false)
         applyFont(fs, 11, col.key == 'name' and 'semibold' or 'regular')
         cell.fs = fs
-        if col.heatStrip and Chart and type(Chart.CreateHeatStrip24h) == 'function' then
-            local hs = Chart.CreateHeatStrip24h(cell, { height = 5, showNowTick = true })
-            if hs then
-                uiCache.ensureHeatStripBorder(hs)
-                local frameObj = hs.frame or hs
-                if frameObj and frameObj.SetPoint then
-                    frameObj:ClearAllPoints()
-                    frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', 3, 2)
-                    frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -3, 2)
-                end
-                cell.heatStrip = hs
-                cell._heatStripBound = false
-            end
-        end
         cell._colKey = col.key
         cell:SetScript('OnClick', H.cellOnClick)
         cell:SetScript('OnEnter', H.cellOnEnter)
@@ -12071,8 +12225,9 @@ do
                 local col = cols[i]
                 local cell = activeCells[i]
                 if cell then
+                    local strip = (col.heatStrip and H.getHeatStripForRow(data)) or nil
                     if cell.fs then
-                        local cellTxt = vals[col.key] or '-'
+                        local cellTxt = (strip and vals.demandHasBadge ~= true) and '' or (vals[col.key] or '-')
                         local c
                         if cellTxt == '-' then
                             c = mutedCol
@@ -12101,8 +12256,24 @@ do
                             cell.icon:Show()
                         end
                     end
+                    if strip and not cell.heatStrip then
+                        local Chart = ns.Analytics and ns.Analytics.Chart
+                        if Chart and type(Chart.CreateHeatStrip24h) == 'function' then
+                            local hs = Chart.CreateHeatStrip24h(cell, { height = 5, showNowTick = true })
+                            if hs then
+                                uiCache.ensureHeatStripBorder(hs)
+                                local frameObj = hs.frame or hs
+                                if frameObj and frameObj.SetPoint then
+                                    frameObj:ClearAllPoints()
+                                    frameObj:SetPoint('BOTTOMLEFT', cell, 'BOTTOMLEFT', 3, 2)
+                                    frameObj:SetPoint('BOTTOMRIGHT', cell, 'BOTTOMRIGHT', -3, 2)
+                                end
+                                cell.heatStrip = hs
+                                cell._heatStripBound = false
+                            end
+                        end
+                    end
                     if cell.heatStrip then
-                        local strip = H.getHeatStripForRow(data)
                         uiCache.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal, 3, currentLocalHour())
                     end
                 end
@@ -12162,7 +12333,11 @@ do
 
     function H.applyColumnConfig(db)
         local activeCols, cfg = H.getActiveColumnDefs(db or H.getDB())
-        S.appliedColSig = fingerprint(cfg)
+        S.appliedColVersion = S.colCfgVersion
+        S.appliedColCfgRef = cfg
+        S.appliedColOrderRef = cfg.order
+        S.appliedColHiddenRef = cfg.hidden
+        S.appliedColSig = S.colEpoch + 1
         local t = S.tbl
         if not t then return end
         t.columns = t.columns or {}
@@ -12220,106 +12395,141 @@ do
         local pop = CreateFrame('Frame', nil, v)
         local rowsPerCol = math.ceil(#C.ITEM_COLUMNS / 2)
         local colW, colGap = 216, 12
-        pop:SetSize(12 + colW * 2 + colGap + 12, 46 + rowsPerCol * 21 + 8)
+        pop:SetSize(12 + colW * 2 + colGap + 12, 48 + rowsPerCol * 24 + 8)
         pop:SetPoint('TOPRIGHT', v.colSettingsBtn, 'BOTTOMRIGHT', 0, -6)
         if pop.SetFrameStrata then pop:SetFrameStrata('DIALOG') end
         if v.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((v:GetFrameLevel() or 2) + 80) end
-        pop:EnableMouse(true)
+        if pop.EnableMouse then pop:EnableMouse(true) end
         uiCache.attachPopoverDismiss(pop, v.colSettingsBtn, function() aiProvider.ToggleColumnSettings(false) end)
         pop:Hide()
-        if T and T.NineApple then
-            pop.surface = T.NineApple(pop, 'glass_r12', 'cardBg', 'borderStrong', { layer = 'BACKGROUND', sub = -1, noSpecular = true })
-        else
-            pop.bg = pop:CreateTexture(nil, 'BACKGROUND')
-            pop.bg:SetAllPoints()
-            pop.bg:SetColorTexture(0.11, 0.12, 0.14, 0.97)
-        end
-        pop.titleFs = pop:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-        pop.titleFs:SetPoint('TOPLEFT', 12, -12)
-        pop.titleFs:SetText('All Items Columns')
-        applyFont(pop.titleFs, 12, 'semibold')
-        pop.closeBtn = T and T.CreatePlateButton and T.CreatePlateButton(pop, '', 22, 22, { variant = 'ghost', pill = true, icon = T.ASSETS and T.ASSETS.icon_close, iconSize = 11 }) or CreateFrame('Button', nil, pop)
-        pop.closeBtn:SetPoint('TOPRIGHT', pop, 'TOPRIGHT', -10, -8)
-        pop.closeBtn:SetScript('OnClick', function() aiProvider.ToggleColumnSettings(false) end)
-        pop.resetBtn = T and T.CreatePlateButton and T.CreatePlateButton(pop, 'Reset', 50, 22, { variant = 'secondary', pill = true, fontSize = 11 }) or CreateFrame('Button', nil, pop)
-        pop.resetBtn:SetPoint('RIGHT', pop.closeBtn, 'LEFT', -6, 0)
-        pop.resetBtn:SetScript('OnClick', function() aiProvider.ResetColumns() end)
-
-        local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
         pop.rows = {}
-        local byKey = {}
-        for _, c in ipairs(C.ITEM_COLUMNS) do byKey[c.key] = c end
-        for idx = 1, #C.ITEM_COLUMNS do
-            local colIdx = (idx <= rowsPerCol) and 0 or 1
-            local rowInCol = (idx <= rowsPerCol) and (idx - 1) or (idx - rowsPerCol - 1)
-            local r = CreateFrame('Frame', nil, pop)
-            r:SetSize(colW, 20)
-            r:SetPoint('TOPLEFT', pop, 'TOPLEFT', 12 + colIdx * (colW + colGap), -38 - rowInCol * 21)
-            local cb = CreateFrame('CheckButton', nil, r, 'UICheckButtonTemplate')
-            cb:SetSize(18, 18)
-            cb:SetPoint('LEFT', r, 'LEFT', 0, 0)
-            cb:SetScript('OnClick', function(self)
-                if r.colKey then
-                    aiProvider.SetColumnVisible(r.colKey, self:GetChecked() == true)
+        pop._built = false
+        v._ensureColumnPopoverBuilt = function()
+            if not pop or pop._built then return end
+            pop._built = true
+            local chevPath = (T and T.ASSETS and T.ASSETS.icon_chevron_down) or (uiCache.appleRoot .. 'icon_chevron_down')
+            local checkIconPath = (T and T.ASSETS and T.ASSETS.icon_check) or (uiCache.appleRoot .. 'icon_check')
+            local pillTexPath = T and T.ASSETS and T.ASSETS.pill_fill
+            if T and T.NineApple then
+                pop.surface = T.NineApple(pop, 'glass_r12', 'cardBg', 'borderStrong', { layer = 'BACKGROUND', sub = -1, noSpecular = true })
+            else
+                pop.bg = pop:CreateTexture(nil, 'BACKGROUND')
+                pop.bg:SetAllPoints()
+                pop.bg:SetColorTexture(0.11, 0.12, 0.14, 0.97)
+            end
+            pop.titleFs = pop:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+            pop.titleFs:SetPoint('TOPLEFT', 14, -12)
+            pop.titleFs:SetText('All Items Columns')
+            pop.titleFs:SetWordWrap(false)
+            applyFont(pop.titleFs, 13, 'semibold')
+            pop.title = pop.titleFs
+            pop.closeBtn = T and T.CreatePlateButton and T.CreatePlateButton(pop, '', 22, 22, { variant = 'ghost', pill = true, icon = T.ASSETS and T.ASSETS.icon_close, iconSize = 11 }) or CreateFrame('Button', nil, pop)
+            pop.closeBtn:SetPoint('TOPRIGHT', pop, 'TOPRIGHT', -10, -8)
+            pop.closeBtn:SetScript('OnClick', function() aiProvider.ToggleColumnSettings(false) end)
+            pop.resetBtn = T and T.CreatePlateButton and T.CreatePlateButton(pop, 'Reset', 50, 22, { variant = 'secondary', pill = true, fontSize = 11 }) or CreateFrame('Button', nil, pop)
+            pop.resetBtn:SetPoint('RIGHT', pop.closeBtn, 'LEFT', -6, 0)
+            pop.resetBtn:SetScript('OnClick', function() aiProvider.ResetColumns() end)
+            pop.sep = pop:CreateTexture(nil, 'BORDER')
+            pop.sep:SetPoint('TOPLEFT', pop, 'TOPLEFT', 10, -38)
+            pop.sep:SetPoint('TOPRIGHT', pop, 'TOPRIGHT', -10, -38)
+            pop.sep:SetHeight(1)
+            for idx = 1, #C.ITEM_COLUMNS do
+                local colIdx = (idx <= rowsPerCol) and 0 or 1
+                local rowInCol = (idx <= rowsPerCol) and (idx - 1) or (idx - rowsPerCol - 1)
+                local r = CreateFrame('Frame', nil, pop)
+                r:SetSize(colW, 24)
+                r:SetPoint('TOPLEFT', pop, 'TOPLEFT', 12 + colIdx * (colW + colGap), -46 - rowInCol * 24)
+                local chk = CreateFrame('Button', nil, r)
+                chk:SetSize(16, 16)
+                chk:SetPoint('LEFT', r, 'LEFT', 4, 0)
+                if type(T) == 'table' and type(T.RoundRect) == 'function' and pillTexPath then
+                    chk.bg = T.RoundRect(chk, chk, 'BACKGROUND', 0, 5, 0, 0.47, 0.47, 0.50, 0.16, pillTexPath)
+                else
+                    chk.bg = chk:CreateTexture(nil, 'BACKGROUND')
+                    chk.bg:SetAllPoints()
+                    chk.bg:SetColorTexture(0.47, 0.47, 0.50, 0.16)
                 end
-            end)
-            local lbl = r:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-            lbl:SetPoint('LEFT', cb, 'RIGHT', 6, 0)
-            lbl:SetPoint('RIGHT', r, 'RIGHT', -44, 0)
-            lbl:SetJustifyH('LEFT')
-            lbl:SetWordWrap(false)
-            applyFont(lbl, 11, 'regular')
-            local up = CreateFrame('Button', nil, r)
-            up:SetSize(18, 18)
-            up:SetPoint('RIGHT', r, 'RIGHT', -22, 0)
-            up.icon = up:CreateTexture(nil, 'ARTWORK')
-            up.icon:SetSize(10, 10)
-            up.icon:SetPoint('CENTER', 0, 0)
-            up.icon:SetTexture(chevPath)
-            if up.icon.SetTexCoord then up.icon:SetTexCoord(0, 1, 1, 0) end
-            up:SetScript('OnClick', function()
-                if r.colKey then aiProvider.MoveColumn(r.colKey, -1) end
-            end)
-            uiCache.attachTactileMicroUX(up, { addHover = true, hoverAlpha = 0.12 })
-            local dn = CreateFrame('Button', nil, r)
-            dn:SetSize(18, 18)
-            dn:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
-            dn.icon = dn:CreateTexture(nil, 'ARTWORK')
-            dn.icon:SetSize(10, 10)
-            dn.icon:SetPoint('CENTER', 0, 0)
-            dn.icon:SetTexture(chevPath)
-            if dn.icon.SetTexCoord then dn.icon:SetTexCoord(0, 1, 0, 1) end
-            dn:SetScript('OnClick', function()
-                if r.colKey then aiProvider.MoveColumn(r.colKey, 1) end
-            end)
-            uiCache.attachTactileMicroUX(dn, { addHover = true, hoverAlpha = 0.12 })
-            r.cb, r.lbl, r.up, r.dn, r._byKey = cb, lbl, up, dn, byKey
-            pop.rows[idx] = r
+                chk.tick = chk:CreateTexture(nil, 'OVERLAY', nil, 1)
+                chk.tick:SetSize(10, 10)
+                chk.tick:SetPoint('CENTER', 0, 0)
+                chk.tick:SetTexture(checkIconPath)
+                chk:SetScript('OnClick', function()
+                    local k = r.colKey
+                    local def = k and C.ITEM_BY_KEY[k]
+                    if not def or def.locked then return end
+                    local cfg = H.normalizeColumnConfig(H.getDB())
+                    aiProvider.SetColumnVisible(k, cfg.hidden[k] == true)
+                end)
+                local dn = CreateFrame('Button', nil, r)
+                dn:SetSize(20, 20)
+                dn:SetPoint('RIGHT', r, 'RIGHT', -2, 0)
+                dn.icon = dn:CreateTexture(nil, 'ARTWORK')
+                dn.icon:SetSize(10, 10)
+                dn.icon:SetPoint('CENTER', 0, 0)
+                dn.icon:SetTexture(chevPath)
+                if dn.icon.SetTexCoord then dn.icon:SetTexCoord(0, 1, 0, 1) end
+                dn:SetScript('OnClick', function()
+                    if r.colKey then aiProvider.MoveColumn(r.colKey, 1) end
+                end)
+                uiCache.attachTactileMicroUX(dn, { addHover = true, hoverAlpha = 0.12 })
+                local up = CreateFrame('Button', nil, r)
+                up:SetSize(20, 20)
+                up:SetPoint('RIGHT', dn, 'LEFT', -2, 0)
+                up.icon = up:CreateTexture(nil, 'ARTWORK')
+                up.icon:SetSize(10, 10)
+                up.icon:SetPoint('CENTER', 0, 0)
+                up.icon:SetTexture(chevPath)
+                if up.icon.SetTexCoord then up.icon:SetTexCoord(0, 1, 1, 0) end
+                up:SetScript('OnClick', function()
+                    if r.colKey then aiProvider.MoveColumn(r.colKey, -1) end
+                end)
+                uiCache.attachTactileMicroUX(up, { addHover = true, hoverAlpha = 0.12 })
+                local lbl = r:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
+                lbl:SetPoint('LEFT', chk, 'RIGHT', 8, 0)
+                lbl:SetPoint('RIGHT', up, 'LEFT', -6, 0)
+                lbl:SetJustifyH('LEFT')
+                lbl:SetWordWrap(false)
+                applyFont(lbl, 12, 'regular')
+                r.checkBtn, r.lbl, r.label, r.up, r.upBtn, r.dn, r.downBtn, r._byKey = chk, lbl, lbl, up, up, dn, dn, C.ITEM_BY_KEY
+                pop.rows[idx] = r
+            end
         end
         v.colSettingsPopover = pop
     end
 
     function H.refreshColumnPopover()
         local pop = S.view and S.view.colSettingsPopover
-        if not pop then return end
+        if not pop or not pop._built then return end
         local cfg, byKey = H.normalizeColumnConfig(H.getDB())
         local pal = getThemePalette()
         local tc = (pal and pal.text) or C.FALLBACK.text
         local mc = (pal and pal.textMuted) or C.FALLBACK.muted
         local sc = (pal and pal.textSecondary) or C.FALLBACK.secondary
+        local blueCol = (pal and pal.accentBlue) or { 0, 0.569, 1, 1 }
+        local trackCol = (pal and pal.pillTrack) or { 0.47, 0.47, 0.50, 0.16 }
+        local onAcc = (pal and pal.textOnAccent) or { 1, 1, 1, 1 }
         for idx, r in ipairs(pop.rows or {}) do
             local key = cfg.order[idx]
             local col = key and byKey[key]
             if col then
                 r.colKey = key
+                r._colKey = key
                 r:Show()
-                r.lbl:SetText(col.label)
+                r.lbl:SetText(col.locked and (col.label .. ' (Always Shown)') or col.label)
                 local vis = col.locked or cfg.hidden[key] ~= true
-                r.cb:SetChecked(vis)
-                if r.cb.Enable and r.cb.Disable then
-                    if col.locked then r.cb:Disable() else r.cb:Enable() end
-                end
                 r.lbl:SetTextColor(vis and tc[1] or mc[1], vis and tc[2] or mc[2], vis and tc[3] or mc[3], 1)
+                if r.checkBtn then
+                    local bgCol = vis and blueCol or trackCol
+                    local bgAlpha = col.locked and 0.55 or (bgCol[4] or 1)
+                    if type(r.checkBtn.bg) == 'table' then
+                        if r.checkBtn.bg.SetColor then r.checkBtn.bg:SetColor(bgCol[1], bgCol[2], bgCol[3], bgAlpha)
+                        elseif r.checkBtn.bg.SetColorTexture then r.checkBtn.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgAlpha) end
+                    end
+                    if type(r.checkBtn.tick) == 'table' then
+                        if r.checkBtn.tick.SetShown then r.checkBtn.tick:SetShown(vis) end
+                        if r.checkBtn.tick.SetVertexColor then r.checkBtn.tick:SetVertexColor(onAcc[1], onAcc[2], onAcc[3], col.locked and 0.85 or 1) end
+                    end
+                end
                 local canUp = not col.locked and idx > 2
                 local canDn = not col.locked and idx < #cfg.order
                 if r.up.SetEnabled then r.up:SetEnabled(canUp) end
@@ -12334,6 +12544,7 @@ do
                 end
             else
                 r.colKey = nil
+                r._colKey = nil
                 r:Hide()
             end
         end
@@ -12341,13 +12552,16 @@ do
 
     function H.themeColumnSettingsPopover()
         local pop = S.view and S.view.colSettingsPopover
-        if not pop then return end
+        if not pop or not pop._built then return end
         local pal = getThemePalette()
         if pop.surface and pop.surface.UpdateTheme and pal then
             pop.surface:UpdateTheme(pal.cardBg or 'cardBg', pal.borderStrong or 'borderStrong')
         end
         if pop.titleFs and pal and pal.text then
             pop.titleFs:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
+        end
+        if type(pop.sep) == 'table' and pop.sep.SetColorTexture and pal and pal.separator then
+            pop.sep:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.7)
         end
         H.refreshColumnPopover()
     end
@@ -12385,19 +12599,11 @@ do
 
     function H.buildFilterKey(context, col, asc)
         local f = H.filtersFromDB(context)
-        return fingerprint({
-            prof = f.profFilter,
-            itemCategory = f.itemCategory,
-            types = f.itemTypes,
-            role = f.roleFilter,
-            sell = f.sellableFilter,
-            demand = f.demandFilter,
-            smin = f.skillMin,
-            smax = f.skillMax,
-            search = f.search,
-            col = col,
-            asc = asc == true,
-        })
+        return tostring(f.profFilter or 'all') .. '\31' .. tostring(f.itemCategory or 'all') .. '\31'
+            .. uiCache.serializeTrueKeys(f.itemTypes) .. '\31' .. tostring(f.roleFilter or 'all') .. '\31'
+            .. tostring(f.sellableFilter or 'all') .. '\31' .. tostring(f.demandFilter or 'all') .. '\31'
+            .. tostring(f.skillMin or '') .. '\31' .. tostring(f.skillMax or '') .. '\31'
+            .. text(f.search) .. '\31' .. tostring(col or '') .. '\31' .. (asc == true and '1' or '0')
     end
 
     function H.buildPriority(context, col)
@@ -12415,14 +12621,9 @@ do
             itemTypes = itemTypes,
             skillMin = skillMin,
             skillMax = skillMax,
-            key = fingerprint({
-                prof = profFilter,
-                itemCategory = itemCategory,
-                types = itemTypes,
-                smin = skillMin,
-                smax = skillMax,
-                col = sortCol,
-            }),
+            key = tostring(profFilter) .. '\31' .. tostring(itemCategory) .. '\31'
+                .. uiCache.serializeTrueKeys(itemTypes) .. '\31' .. tostring(skillMin or '') .. '\31'
+                .. tostring(skillMax or '') .. '\31' .. tostring(sortCol or ''),
         }
     end
 
@@ -12449,18 +12650,15 @@ do
     function H.computeDatasetSig(context)
         local db = (context and context.db) or _G.MerchantMasterDB or {}
         local statsContext = context and context.statsContext
-        return fingerprint({
-            economy = context and context.econInfo and context.econInfo.effectiveKey,
-            price = (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0,
-            source = db.priceSource,
-            cut = db.applyAHCut ~= false,
-            char = context and context.charKey,
-            revision = not statsContext and (context and context.revision) or nil,
-            forced = S.forceVersion,
-            catalog = (ns.AllItemsModel and ns.AllItemsModel.GetCatalogSig and ns.AllItemsModel.GetCatalogSig(context))
-                or tostring(ns.AllItemsModel and ns.AllItemsModel.GetCatalog()),
-            day = time and math.floor(time() / 86400),
-        })
+        return tostring(context and context.econInfo and context.econInfo.effectiveKey or '') .. '\31'
+            .. tostring((ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion()) or ns.priceCacheEpoch or 0) .. '\31'
+            .. tostring(db.priceSource or '') .. '\31' .. (db.applyAHCut ~= false and '1' or '0') .. '\31'
+            .. tostring(context and context.charKey or '') .. '\31'
+            .. tostring(not statsContext and (context and context.revision) or '') .. '\31'
+            .. tostring(S.forceVersion) .. '\31'
+            .. tostring((ns.AllItemsModel and ns.AllItemsModel.GetCatalogSig and ns.AllItemsModel.GetCatalogSig(context))
+                or tostring(ns.AllItemsModel and ns.AllItemsModel.GetCatalog())) .. '\31'
+            .. tostring(time and math.floor(time() / 86400) or '')
     end
 
     function H.rebindStaleRows()
@@ -12750,7 +12948,8 @@ do
                         preIdx = preIdx + 1
                         stepCount = stepCount + 1
                         local row = filtered[preIdx]
-                        local hadCache = S.cellValueCache[row] ~= nil
+                        local ce = S.cellValueCache[row]
+                        local hadCache = (ce ~= nil and ce.epoch == S.cellCacheEpoch)
                         H.formatCellValues(row, pal)
                         if not hadCache then missCount = missCount + 1 end
                         if preIdx >= preTarget then break end
@@ -12996,22 +13195,35 @@ do
         v.profDropdownBtn = profBtn
         v.profButton = profBtn
 
-        -- Keep hidden compatibility proxies for automated profession filter sweeps without cluttering the header.
+        -- Pure-Lua compatibility proxies (zero hidden WoW Button/FontString frame allocations).
+        local proxyMeta = {
+            __index = {
+                IsShown = function() return false end,
+                GetWidth = function(self) return self._w end,
+                GetHeight = function() return 22 end,
+                GetText = function(self) return self._label end,
+                SetActive = function(self, on) self.active = (on == true) end,
+                Click = function(self) selectProfession(self.profKey) end,
+            },
+        }
+        local fsMeta = {
+            __index = {
+                GetText = function(self) return self._label end,
+            },
+        }
         v.profBtns = {}
         v.profOrder = {}
         for idx, spec in ipairs(C.PROF_PILLS) do
             local pw = math.max(28, #spec.label * 6 + 12)
-            local btn = CreateFrame('Button', nil, bar)
-            btn:SetSize(pw, 22)
-            btn.fs = btn:CreateFontString(nil, 'OVERLAY', 'GameFontHighlightSmall')
-            btn.fs:SetText(spec.label)
-            if btn.SetFontString then btn:SetFontString(btn.fs) end
-            btn:SetText(spec.label)
-            btn.profKey = spec.key
-            btn:SetScript('OnClick', function() selectProfession(spec.key) end)
-            btn:Hide()
-            v.profBtns[spec.key] = btn
-            v.profOrder[idx] = btn
+            local proxy = setmetatable({
+                profKey = spec.key,
+                _label = spec.label,
+                _w = pw,
+                active = (spec.key == 'all'),
+                fs = setmetatable({ _label = spec.label }, fsMeta),
+            }, proxyMeta)
+            v.profBtns[spec.key] = proxy
+            v.profOrder[idx] = proxy
         end
 
         local function attachHeaderTooltip(btn, title, body, anchor)
@@ -13294,6 +13506,7 @@ do
         local cfg, byKey = H.normalizeColumnConfig(db)
         if not byKey[key] or byKey[key].locked then return end
         cfg.hidden[key] = (not visible) and true or nil
+        S.colCfgVersion = S.colCfgVersion + 1
         H.applyColumnConfig(db)
         H.refreshColumnPopover()
     end
@@ -13310,6 +13523,7 @@ do
         local dst = idx + (delta or 0)
         if dst < 2 or dst > #cfg.order then return end
         cfg.order[idx], cfg.order[dst] = cfg.order[dst], cfg.order[idx]
+        S.colCfgVersion = S.colCfgVersion + 1
         H.applyColumnConfig(db)
         H.refreshColumnPopover()
     end
@@ -13325,6 +13539,7 @@ do
                 if col.defaultHidden then S.fallbackColConfig.hidden[col.key] = true end
             end
         end
+        S.colCfgVersion = S.colCfgVersion + 1
         H.applyColumnConfig(db)
         H.refreshColumnPopover()
     end
@@ -13335,7 +13550,7 @@ do
         local want = force
         if want == nil then want = not shown(pop) end
         if want then
-            H.refreshColumnPopover()
+            if S.view._ensureColumnPopoverBuilt then S.view._ensureColumnPopoverBuilt() end
             H.themeColumnSettingsPopover()
             pop:Show()
         else
@@ -13372,8 +13587,7 @@ do
     function aiProvider.RepaintVisible()
         if not (S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame) then return end
         local db = H.getDB()
-        local _, cfg = H.getActiveColumnDefs(db)
-        if S.appliedColSig ~= fingerprint(cfg) then
+        if H.columnsNeedApply(db) then
             H.applyColumnConfig(db)
             return
         end
@@ -13484,7 +13698,7 @@ do
                 return
             end
             if S.latest and H.active() and uiCache.hostMatchesTab(S.host, 'all_items') then
-                local busyDefer = (S.host and type(S.host.isBusyDeferringRefresh) == 'function' and S.host.isBusyDeferringRefresh()) == true
+                local busyDefer = uiCache.isBusyDeferringRefresh(S.host)
                 if ((not itemsOnly and S.latest.hostManaged) or busyDefer) and S.host then
                     if type(S.host.scheduleRefresh) == 'function' then
                         S.host.scheduleRefresh('provider_reconcile')
@@ -13637,7 +13851,7 @@ do
         local db = H.getDB(ctx) or {}
         H.updateFilterControls(db)
 
-        if S.appliedColSig ~= fingerprint(H.normalizeColumnConfig(db)) then
+        if H.columnsNeedApply(db) then
             H.applyColumnConfig(db)
         end
 

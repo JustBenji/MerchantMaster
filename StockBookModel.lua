@@ -14,6 +14,7 @@ M.NET_MULTIPLIER = 0.95
 M.DEPOSIT_RATE_8H = 0.20
 M.LONG_CD_SECONDS = 82800
 M._mutationRev = M._mutationRev or 0
+M._itemListRev = M._itemListRev or 0
 M._cache = M._cache or {}
 M._qrCache = M._qrCache or {}
 M._pickerPriceCache = M._pickerPriceCache or {}
@@ -344,10 +345,36 @@ function H.getSubCraftMode()
 	return "smart"
 end
 
-function H.withEval(fn, ...)
+function H.getEvalBank(econ)
+	local app = ns.app
+	if type(app) ~= "table" or type(app.getUIPriceBank) ~= "function" then
+		return nil
+	end
+	if type(econ) ~= "string" or econ == "" then
+		return nil
+	end
+	if type(ns.CurrentEconomyInfo) ~= "function" then
+		return nil
+	end
+	local okI, info = pcall(ns.CurrentEconomyInfo)
+	if not okI or type(info) ~= "table" or H.isSecret(info) then
+		return nil
+	end
+	local eff = info.effectiveKey
+	if H.isSecret(eff) or type(eff) ~= "string" or eff == "" or eff ~= econ then
+		return nil
+	end
+	local okB, bank = pcall(app.getUIPriceBank)
+	if okB and type(bank) == "table" and not H.isSecret(bank) then
+		return bank
+	end
+	return nil
+end
+
+function H.withEval(econ, fn, ...)
 	local didBegin = false
 	if type(ns.BeginEval) == "function" then
-		local okB = pcall(ns.BeginEval)
+		local okB = pcall(ns.BeginEval, H.getEvalBank(econ))
 		if okB then didBegin = true end
 	end
 	local ok, r1, r2, r3 = pcall(fn, ...)
@@ -425,6 +452,45 @@ function H.ensureSpellIndex()
 	return idx
 end
 
+function H.ensureOutputIndex()
+	local src = ns.RECIPES
+	local n = (type(src) == "table") and #src or 0
+	local bySp = ns.RECIPES_BY_SPELL
+	if M._outputIndexSrc == src and M._outputIndexLen == n
+		and M._outputIndexBySpell == bySp and type(M._outputIndex) == "table" then
+		return M._outputIndex
+	end
+	local idx = {}
+	local seen = {}
+	local function addRec(rec)
+		if type(rec) ~= "table" or seen[rec] then return end
+		local oid = H.posInt(rec.outputItemID)
+		if not oid then return end
+		seen[rec] = true
+		local bucket = idx[oid]
+		if not bucket then
+			bucket = {}
+			idx[oid] = bucket
+		end
+		bucket[#bucket + 1] = rec
+	end
+	if type(src) == "table" then
+		for i = 1, n do
+			addRec(src[i])
+		end
+	end
+	if type(bySp) == "table" then
+		for _, rec in pairs(bySp) do
+			addRec(rec)
+		end
+	end
+	M._outputIndexSrc = src
+	M._outputIndexLen = n
+	M._outputIndexBySpell = bySp
+	M._outputIndex = idx
+	return idx
+end
+
 function H.findRecipeBySpell(spellID, profMap)
 	local sp = H.posInt(spellID)
 	if not sp then return nil end
@@ -491,22 +557,11 @@ function H.resolveRecipe(itemID, spellID, profMap)
 		end
 		if bestRec then return bestRec end
 
-		if type(ns.RECIPES) == "table" then
-			for i = 1, #ns.RECIPES do
-				local cand = ns.RECIPES[i]
-				if type(cand) == "table" and H.posInt(cand.outputItemID) == id and H.isCraftableRecipe(cand) then
-					local sc = H.recipeCandidateScore(cand, profMap)
-					if sc < bestScore then
-						bestRec, bestScore = cand, sc
-					end
-				end
-			end
-		end
-		if bestRec then return bestRec end
-
-		if type(ns.RECIPES_BY_SPELL) == "table" then
-			for _, cand in pairs(ns.RECIPES_BY_SPELL) do
-				if type(cand) == "table" and H.posInt(cand.outputItemID) == id and H.isCraftableRecipe(cand) then
+		local idxList = H.ensureOutputIndex()[id]
+		if type(idxList) == "table" then
+			for i = 1, #idxList do
+				local cand = idxList[i]
+				if H.isCraftableRecipe(cand) then
 					local sc = H.recipeCandidateScore(cand, profMap)
 					if sc < bestScore then
 						bestRec, bestScore = cand, sc
@@ -671,8 +726,55 @@ function M.GetStore(econKey)
 	return st, econ
 end
 
-function M.Invalidate(econKey)
+function H.invalidateSnapshotOnly(econKey, clearQR)
 	if type(econKey) == "string" and econKey ~= "" then
+		M._cache[econKey] = nil
+		if clearQR then
+			M._qrCache[econKey] = nil
+		end
+	else
+		for k in pairs(M._cache) do
+			M._cache[k] = nil
+		end
+		if clearQR then
+			for k in pairs(M._qrCache) do
+				M._qrCache[k] = nil
+			end
+		end
+	end
+end
+
+function M.Invalidate(econKey, reason)
+	local hasEcon = (type(econKey) == "string" and econKey ~= "")
+	if reason == "ownership" or reason == "cooldown" or reason == "bags" or reason == "queue" then
+		H.invalidateSnapshotOnly(hasEcon and econKey or nil, false)
+		return
+	end
+	if reason == "prices" or reason == "item_prices" or reason == "snapshot"
+		or reason == "tsm" or reason == "ah_scan" or reason == "rep" then
+		H.invalidateSnapshotOnly(hasEcon and econKey or nil, false)
+		if hasEcon then
+			M._pickerPriceCache[econKey] = nil
+		else
+			for k in pairs(M._pickerPriceCache) do
+				M._pickerPriceCache[k] = nil
+			end
+		end
+		return
+	end
+	if reason == "skills" or reason == "professions" or reason == "known" then
+		H.invalidateSnapshotOnly(hasEcon and econKey or nil, false)
+		if hasEcon then
+			M._pickerPriceCache[econKey] = nil
+		else
+			for k in pairs(M._pickerPriceCache) do
+				M._pickerPriceCache[k] = nil
+			end
+		end
+		M._candCache = nil
+		return
+	end
+	if hasEcon then
 		M._cache[econKey] = nil
 		M._qrCache[econKey] = nil
 		M._pickerPriceCache[econKey] = nil
@@ -690,6 +792,10 @@ function M.Invalidate(econKey)
 	M._spellIndexSrc = nil
 	M._spellIndexLen = nil
 	M._spellIndex = nil
+	M._outputIndexSrc = nil
+	M._outputIndexLen = nil
+	M._outputIndexBySpell = nil
+	M._outputIndex = nil
 	M._candCache = nil
 end
 
@@ -1682,7 +1788,7 @@ function M.BuildSnapshot(econKey, opts)
 			end
 		end
 	end
-	return H.withEval(buildSnapshotInner, econ, opts, precomputedCacheKey, preScannedLive)
+	return H.withEval(econ, buildSnapshotInner, econ, opts, precomputedCacheKey, preScannedLive)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1832,7 +1938,8 @@ function M.AddRecipe(arg1, arg2, arg3)
 	st.items[tostring(outID)] = nil
 	st.items[outID] = entry
 	M._mutationRev = (M._mutationRev or 0) + 1
-	M.Invalidate(econ)
+	M._itemListRev = (M._itemListRev or 0) + 1
+	H.invalidateSnapshotOnly(econ, true)
 	return entry, nil
 end
 
@@ -1853,7 +1960,8 @@ function M.RemoveItem(arg1, arg2)
 	st.items[tostring(id)] = nil
 	if existed then
 		M._mutationRev = (M._mutationRev or 0) + 1
-		M.Invalidate(econ)
+		M._itemListRev = (M._itemListRev or 0) + 1
+		H.invalidateSnapshotOnly(econ, true)
 		return true
 	end
 	return false
@@ -1878,7 +1986,7 @@ function M.SetTargetQty(arg1, arg2, arg3)
 	if not entry then return nil end
 	entry.targetQty = min(9999, qty)
 	M._mutationRev = (M._mutationRev or 0) + 1
-	M.Invalidate(econ)
+	H.invalidateSnapshotOnly(econ, false)
 	return entry.targetQty
 end
 
@@ -1921,19 +2029,27 @@ function M.SetItemConfig(arg1, arg2, arg3)
 	if patch.forceOnce ~= nil then
 		entry.forceOnce = (patch.forceOnce == true)
 	end
+	local spellChanged = false
 	if patch.spellID ~= nil then
 		local sp = H.posInt(patch.spellID)
 		if sp then
 			local rec = H.resolveRecipe(id, sp, H.getProfMap(nil))
 			if rec and H.isCraftableRecipe(rec) then
-				entry.spellID = H.posInt(rec.spellID) or sp
+				local nextSpell = H.posInt(rec.spellID) or sp
+				if entry.spellID ~= nextSpell then
+					spellChanged = true
+				end
+				entry.spellID = nextSpell
 				entry.prof = rec.prof or entry.prof
 			end
 		end
 	end
 
 	M._mutationRev = (M._mutationRev or 0) + 1
-	M.Invalidate(econ)
+	if spellChanged then
+		M._itemListRev = (M._itemListRev or 0) + 1
+	end
+	H.invalidateSnapshotOnly(econ, spellChanged)
 	return entry
 end
 
@@ -1971,7 +2087,7 @@ function M.SetSettings(arg1, arg2)
 	end
 
 	M._mutationRev = (M._mutationRev or 0) + 1
-	M.Invalidate(econ)
+	H.invalidateSnapshotOnly(econ, false)
 	return s
 end
 
@@ -2005,7 +2121,7 @@ function M.ApplySuggestedTarget(arg1, arg2, arg3)
 	local nextT = H.clamp(floor(row.suggestedTarget + 0.5), 0, 9999)
 	entry.targetQty = nextT
 	M._mutationRev = (M._mutationRev or 0) + 1
-	M.Invalidate(econ)
+	H.invalidateSnapshotOnly(econ, false)
 	return entry.targetQty
 end
 
@@ -2034,7 +2150,7 @@ function M.ApplyAllSuggestedTargets(econKey, opts)
 	end
 	if changed > 0 then
 		M._mutationRev = (M._mutationRev or 0) + 1
-		M.Invalidate(econ)
+		H.invalidateSnapshotOnly(econ, false)
 	end
 	return changed, changedIDs
 end
@@ -2290,7 +2406,8 @@ function M.SearchCraftables(query, opts)
 		query = opts.query or opts.search or ""
 	end
 	opts = type(opts) == "table" and opts or {}
-	return H.withEval(searchCraftablesInner, query, opts)
+	local _, econ = M.GetStore(opts.econKey or opts.econ)
+	return H.withEval(econ, searchCraftablesInner, query, opts)
 end
 
 function M.SeedStarterRecipes(econKey, opts)
@@ -2637,7 +2754,7 @@ function M.QueueRestocks(econKey, opts)
 	local queueMutated = (addedCount + updatedCount + prunedCount > 0) or clearedForceOnce
 	if queueMutated then
 		M._mutationRev = (M._mutationRev or 0) + 1
-		M.Invalidate(econ)
+		H.invalidateSnapshotOnly(econ, false)
 	end
 
 	local result = {
@@ -2674,15 +2791,17 @@ function M.CollectQuickRefreshItems(econKey, opts)
 	local list = type(ns.RECIPES) == "table" and ns.RECIPES or nil
 	local recCount = list and #list or 0
 	local vendorTbl = ns.VENDOR_REAGENTS
+	local sellableFn = ns.IsItemSellable
 	local profMap = H.getProfMap(opts)
 	local profSig = H.tableSig(profMap)
 	local cached = M._qrCache[econ]
 	if type(cached) == "table"
-		and cached.mutationRev == M._mutationRev
+		and cached.itemListRev == M._itemListRev
 		and cached.store == st
 		and cached.recipesRef == list
 		and cached.recipesCount == recCount
 		and cached.vendorRef == vendorTbl
+		and cached.sellableFn == sellableFn
 		and cached.profSig == profSig then
 		return cached.ids
 	end
@@ -2710,11 +2829,12 @@ function M.CollectQuickRefreshItems(econKey, opts)
 	if #entryIDs == 0 then
 		M._qrCache[econ] = {
 			ids = ids,
-			mutationRev = M._mutationRev,
+			itemListRev = M._itemListRev,
 			store = st,
 			recipesRef = list,
 			recipesCount = recCount,
 			vendorRef = vendorTbl,
+			sellableFn = sellableFn,
 			profSig = profSig,
 		}
 		return ids
@@ -2749,6 +2869,7 @@ function M.CollectQuickRefreshItems(econKey, opts)
 
 	local visitedDepth = {}
 	local inStack = {}
+	local subRecCache = {}
 	local function walkRecipe(recObj, depth)
 		if type(recObj) ~= "table" or H.isSecret(recObj) then return end
 		if inStack[recObj] then return end
@@ -2772,10 +2893,14 @@ function M.CollectQuickRefreshItems(econKey, opts)
 					if rid and not (type(vendorTbl) == "table" and vendorTbl[rid] ~= nil) then
 						addID(rid)
 						if depth < 4 then
-							local subRec = H.resolveRecipe(rid, nil, profMap)
-							if not subRec and type(ns.RECIPES_BY_OUTPUT) == "table" then
-								local outList = ns.RECIPES_BY_OUTPUT[rid]
-								if type(outList) == "table" then subRec = outList[1] end
+							local subRec = subRecCache[rid]
+							if subRec == nil then
+								subRec = H.resolveRecipe(rid, nil, profMap)
+								if not subRec and type(ns.RECIPES_BY_OUTPUT) == "table" then
+									local outList = ns.RECIPES_BY_OUTPUT[rid]
+									if type(outList) == "table" then subRec = outList[1] end
+								end
+								subRecCache[rid] = subRec or false
 							end
 							if subRec then
 								walkRecipe(subRec, depth + 1)
@@ -2801,11 +2926,12 @@ function M.CollectQuickRefreshItems(econKey, opts)
 
 	M._qrCache[econ] = {
 		ids = ids,
-		mutationRev = M._mutationRev,
+		itemListRev = M._itemListRev,
 		store = st,
 		recipesRef = list,
 		recipesCount = recCount,
 		vendorRef = vendorTbl,
+		sellableFn = sellableFn,
 		profSig = profSig,
 	}
 	return ids

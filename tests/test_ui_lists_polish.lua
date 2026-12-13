@@ -108,18 +108,29 @@ do
 	check(dropTxt:find("Profession:", 1, true) ~= nil,
 		"Profession dropdown displays 'Profession: ...', got '" .. dropTxt .. "'")
 	local visibleLegacyPills = 0
+	local frameLegacyPills = 0
 	for _, btn in ipairs(view.profOrder or {}) do
 		if btn and btn.IsShown and btn:IsShown() then
 			visibleLegacyPills = visibleLegacyPills + 1
 		end
+		if btn and btn.GetObjectType ~= nil then
+			frameLegacyPills = frameLegacyPills + 1
+		end
 	end
 	check(visibleLegacyPills == 0, "All 14 legacy profession pills stay hidden (visible=" .. tostring(visibleLegacyPills) .. ")")
-	-- Selecting a profession updates dropdown label
-	view.profBtns.alchemy:Click("LeftButton")
+	check(frameLegacyPills == 0, "LIST-023: All 14 legacy profession proxies allocate 0 WoW Button frames (frames=" .. tostring(frameLegacyPills) .. ")")
+	-- Selecting a profession via profDropdownBtn updates dropdown label
+	local origOpenDD = Theme.OpenDropDown
+	local function pickProfDropdown(targetKey)
+		Theme.OpenDropDown = function(_, _, _, onSelect) onSelect(targetKey) end
+		view.profDropdownBtn:Click("LeftButton")
+		Theme.OpenDropDown = origOpenDD
+	end
+	pickProfDropdown("alchemy")
 	local dropAlch = stripColors((view.profDropdownBtn.GetText and view.profDropdownBtn:GetText()) or "")
 	check(dropAlch:find("Alchemy", 1, true) ~= nil,
 		"Selecting Alchemy updates Profession dropdown label, got '" .. dropAlch .. "'")
-	view.profBtns.all:Click("LeftButton")
+	pickProfDropdown("all")
 
 	-- 1c. 3px header inset on All Items
 	local firstHdr = tbl.headerBtns and tbl.headerBtns[1]

@@ -262,14 +262,15 @@ do
 	check(sentQueries[1].sorts[1].sortOrder == _G.Enum.AuctionHouseSortOrder.Price, "Commodity sortOrder = Price")
 
 	-- Verify remaining queue order: 1002 (warm undercut 400k) -> 1004 (unscanned 300k) -> 1003 (safe 200k) -> 1005 (safe 48k)
-	check(st.scanQueue[1].itemID == 1002, "Queue[1] is highest warm-cache Gold at Risk (1002)")
-	check(st.scanQueue[2].itemID == 1004, "Queue[2] is high-value unscanned (1004)")
-	check(st.scanQueue[3].itemID == 1003, "Queue[3] is higher-value tail (1003)")
-	check(st.scanQueue[4].itemID == 1005, "Queue[4] is lower-value tail (1005)")
+	local qh = st.scanQueueHead or 1
+	check(st.scanQueue[qh].itemID == 1002, "Queue[head+0] is highest warm-cache Gold at Risk (1002)")
+	check(st.scanQueue[qh + 1].itemID == 1004, "Queue[head+1] is high-value unscanned (1004)")
+	check(st.scanQueue[qh + 2].itemID == 1003, "Queue[head+2] is higher-value tail (1003)")
+	check(st.scanQueue[qh + 3].itemID == 1005, "Queue[head+3] is lower-value tail (1005)")
 
-	-- PromoteItemKey moves 1005 from index 4 to index 1!
+	-- PromoteItemKey moves 1005 from index head+3 to front of queue!
 	local promoted = Engine.PromoteItemKey(st.rowsByAuctionID[15].queryKeySig)
-	check(promoted == true and st.scanQueue[1].itemID == 1005, "PromoteItemKey moved 1005 to front of queue")
+	check(promoted == true and st.scanQueue[st.scanQueueHead or 1].itemID == 1005, "PromoteItemKey moved 1005 to front of queue")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3108,6 +3109,137 @@ do
 	check(Engine.eventFrame._events["AUCTION_HOUSE_CLOSED"] == nil
 		and Engine.eventFrame._events["AUCTION_HOUSE_AUCTION_CREATED"] == nil,
 		"AH-011: OnAuctionHouseClosed unregisters AUCTION_HOUSE_CLOSED and AUCTION_HOUSE_AUCTION_CREATED")
+end
+
+---------------------------------------------------------------------------------------------------
+-- Test 8: Phase-2 AH-027 (Async Info Coalescing, Metadata Cache, Incremental Cancel, Cursor Queue)
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	simMono = 12000.0
+	local st = Engine.GetState()
+	mockOwned = {
+		{ auctionID = 86101, itemKey = { itemID = 86001 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 86102, itemKey = { itemID = 86001 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 86103, itemKey = { itemID = 86001 }, quantity = 5, buyoutAmount = 5000, status = 0 },
+		{ auctionID = 86104, itemKey = { itemID = 86002 }, quantity = 2, buyoutAmount = 8000, status = 0 },
+		{ auctionID = 86105, itemKey = { itemID = 86003 }, quantity = 1, buyoutAmount = 9000, status = 0 },
+		{ auctionID = 86106, itemKey = { itemID = 86004 }, quantity = 1, buyoutAmount = 4000, status = 0 },
+	}
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	-- Cancel 86101 so 86001 has rows in BOTH ownedRows and canceledRows (and canceledByItemID)
+	check(Engine.RequestCancel(86101) == true, "AH-027 setup: cancel 86101")
+	Engine.HandleEvent("AUCTION_CANCELED", 86101)
+	check(#st.canceledRows == 1 and st.canceledRows[1].auctionID == 86101, "AH-027 setup: 86101 in canceledRows")
+
+	-- Defer C_Timer.After so we can verify burst coalescing across ITEM_KEY_ITEM_INFO_RECEIVED + OWNED_AUCTION_BIDDER_INFO_RECEIVED
+	local deferredAfter = {}
+	local origAfter = _G.C_Timer.After
+	_G.C_Timer.After = function(_, cb) deferredAfter[#deferredAfter + 1] = cb end
+	local origGetKeyInfo = ah.GetItemKeyInfo
+	local keyInfoCalls = {}
+	ah.GetItemKeyInfo = function(k)
+		local iid = type(k) == "table" and k.itemID or 0
+		keyInfoCalls[iid] = (keyInfoCalls[iid] or 0) + 1
+		return origGetKeyInfo(k)
+	end
+	local listenerCalls = 0
+	local function countListener() listenerCalls = listenerCalls + 1 end
+	Engine.RegisterListener(countListener)
+
+	-- Unrelated itemID must reject in O(1) without touching GetItemKeyInfo or scheduling notifications
+	check(Engine.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 99999) == false,
+		"AH-027: Unrelated ITEM_KEY_ITEM_INFO_RECEIVED rejects cleanly")
+	check((keyInfoCalls[99999] or 0) == 0 and #deferredAfter == 0 and listenerCalls == 0,
+		"AH-027: Unrelated ITEM_KEY_ITEM_INFO_RECEIVED performs 0 metadata lookups and 0 notifies")
+
+	-- Burst of 3 item-info events + 1 bidder-info event in the same frame coalesces to 1 deferred rebuild/notify
+	mockItemKeyInfo[86001] = { itemName = "Coalesced Herb", isCommodity = true, quality = 2, iconFileID = 134410 }
+	mockItemKeyInfo[86002] = { itemName = "Coalesced Ore", isCommodity = true, quality = 2, iconFileID = 134411 }
+	mockItemKeyInfo[86003] = { itemName = "Coalesced Gem", isCommodity = true, quality = 3, iconFileID = 134412 }
+	check(Engine.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 86001) == true, "AH-027: 86001 resolved")
+	check(Engine.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 86002) == true, "AH-027: 86002 resolved")
+	check(Engine.HandleEvent("ITEM_KEY_ITEM_INFO_RECEIVED", 86003) == true, "AH-027: 86003 resolved")
+	check(Engine.HandleEvent("OWNED_AUCTION_BIDDER_INFO_RECEIVED", 86105, "BurstBidder") == true,
+		"AH-027: 86105 bidder info received")
+	check(keyInfoCalls[86001] == 1,
+		"AH-027: Duplicate owned+canceled rows for 86001 resolve metadata ONCE (got " .. tostring(keyInfoCalls[86001]) .. ")")
+	check(st.viewsDirty == true and #deferredAfter == 1 and listenerCalls == 0,
+		"AH-027: 4 async events in one frame coalesce into 1 scheduled flushNotify (scheduled=" .. tostring(#deferredAfter) .. ")")
+
+	-- Drain the single coalesced flushNotify timer
+	for i = 1, #deferredAfter do deferredAfter[i]() end
+	deferredAfter = {}
+	check(st.viewsDirty == false and listenerCalls == 1,
+		"AH-027: Single flushNotify clears viewsDirty and notifies once (calls=" .. tostring(listenerCalls) .. ")")
+	check(st.rowsByAuctionID[86102].name == "Coalesced Herb"
+		and st.rowsByAuctionID[86103].name == "Coalesced Herb"
+		and st.canceledByAuctionID[86101].name == "Coalesced Herb",
+		"AH-027: Coalesced item info updates all owned + canceled rows for 86001")
+	check(st.rowsByAuctionID[86105].hasBid == true and st.counts.hasBid == 1,
+		"AH-027: Coalesced bidder info updates hasBid counts in single rebuildDerivedViews")
+
+	Engine.UnregisterListener(countListener)
+	ah.GetItemKeyInfo = origGetKeyInfo
+	_G.C_Timer.After = origAfter
+
+	-- AH-027b: Tail-append canceledRows + reverse-read ordering + incremental group/filter updates during cancel burst
+	check(Engine.RequestCancel(86102) == true, "AH-027: Cancel 86102")
+	Engine.HandleEvent("AUCTION_CANCELED", 86102)
+	check(Engine.RequestCancel(86103) == true, "AH-027: Cancel 86103 (last open row for 86001)")
+	Engine.HandleEvent("AUCTION_CANCELED", 86103)
+	check(#st.canceledRows == 3 and st.canceledRows[1].auctionID == 86101 and st.canceledRows[3].auctionID == 86103,
+		"AH-027: canceledRows uses O(1) tail-append (oldest at [1], newest at [#])")
+	Engine.SetFilter("canceled")
+	check(#st.filteredRows == 3 and st.filteredRows[1].auctionID == 86103 and st.filteredRows[3].auctionID == 86101,
+		"AH-027: filteredRows reads canceledRows in reverse (newest-first)")
+	-- Verify incremental group update moved 86001 to canceled-only group (openCount=0, canceledCount=3, sortRank=5)
+	local grp86001 = st.itemGroupByID[86001]
+	check(grp86001 ~= nil and grp86001.openCount == 0 and grp86001.canceledCount == 3 and grp86001.sortRank == 5
+		and grp86001.primaryAuctionID == 86103,
+		"AH-027: Incremental updateSingleItemGroup tracks canceled-only group with newest primaryAuctionID")
+	-- Cancel one more row while filter=='canceled' -> incrementally inserted at index 1 of filteredRows!
+	check(Engine.RequestCancel(86104) == true, "AH-027: Cancel 86104 while filtered to canceled")
+	Engine.HandleEvent("AUCTION_CANCELED", 86104)
+	check(#st.filteredRows == 4 and st.filteredRows[1].auctionID == 86104 and st.filteredRows[4].auctionID == 86101,
+		"AH-027: Incremental cancel-burst insert places newest canceled row at filteredRows[1]")
+
+	-- AH-027c: scanQueue O(1) head cursor across dispatch, PromoteItemKey, PauseScan, resume, and full drain
+	Engine.SetFilter("all")
+	mockItemKeyInfo[86011] = { itemName = "Cursor A", isCommodity = true }
+	mockItemKeyInfo[86012] = { itemName = "Cursor B", isCommodity = true }
+	mockItemKeyInfo[86013] = { itemName = "Cursor C", isCommodity = true }
+	mockItemKeyInfo[86014] = { itemName = "Cursor D", isCommodity = true }
+	mockOwned = {
+		{ auctionID = 86201, itemKey = { itemID = 86011 }, quantity = 1, buyoutAmount = 40000, status = 0 },
+		{ auctionID = 86202, itemKey = { itemID = 86012 }, quantity = 1, buyoutAmount = 30000, status = 0 },
+		{ auctionID = 86203, itemKey = { itemID = 86013 }, quantity = 1, buyoutAmount = 20000, status = 0 },
+		{ auctionID = 86204, itemKey = { itemID = 86014 }, quantity = 1, buyoutAmount = 10000, status = 0 },
+	}
+	for _, id in ipairs({ 86011, 86012, 86013, 86014 }) do
+		mockCommResults[id] = { { unitPrice = 10000, quantity = 1, containsOwnerItem = true, numOwnerItems = 1, owners = { "player" }, totalNumberOfOwners = 1 } }
+	end
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	Engine.SelectAuction(86201)
+	check(Engine.StartScan() == true, "AH-027: StartScan with 4 queued items")
+	check(st.scanQueueHead == 2 and st.scanQueueTail == 4 and st.scanQueue[1] == nil,
+		"AH-027: First dispatch advances scanQueueHead=2 without shifting array")
+	local tailSig = st.rowsByAuctionID[86204].queryKeySig
+	check(Engine.PromoteItemKey(tailSig) == true and st.scanQueue[st.scanQueueHead].itemID == 86014,
+		"AH-027: PromoteItemKey moves item to scanQueue[scanQueueHead]")
+	check(Engine.PauseScan() == true and st.scanQueueHead == 1 and st.scanQueue[1].itemID == 86011,
+		"AH-027: PauseScan re-queues active query at scanQueueHead=1 in O(1)")
+	check(Engine.StartScan() == true and st.activeQuery.itemID == 86011 and st.scanQueueHead == 2,
+		"AH-027: Resume StartScan pops paused query first")
+	-- Drain remaining 4 queries
+	for _ = 1, 4 do
+		if st.activeQuery then
+			Engine.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", st.activeQuery.itemID)
+		end
+	end
+	check(st.scanning == false and st.scanQueueHead == 1 and st.scanQueueTail == 0,
+		"AH-027: Completed scan resets scanQueueHead=1 and scanQueueTail=0 cleanly")
+	Engine.OnAuctionHouseClosed()
 end
 
 local engLoc, engUps, engStack, engProtos = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")

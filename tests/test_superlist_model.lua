@@ -378,7 +378,7 @@ do
             vcTierScanned = scanned
         end)
         -- Step partially then reprioritize to tailoring
-        table.remove(vcQ, 1)()
+        while #vcQ > 0 and vcState.scanned == 0 do table.remove(vcQ, 1)() end
         check(vcState.scanned > 0 and vcState.scanned < #catalog, "VC partial scan before mid-scan reprioritize")
         for i = 1, #vcEvalOrder do eq(vcEvalOrder[i], "alchemy", "VC initial slice evaluated alchemy first") end
         VC.Reprioritize(vcState, { profFilter = "tailoring", profMap = { alchemy = 280, enchanting = 300 }, key = "vc_tail2" })
@@ -398,7 +398,7 @@ do
         VC.ClearCache()
         local baseCtx = { dataset = "vc_sig", profMap = { alchemy = 280 }, knownRecipesOnly = false, defer = function(fn) vcQ[#vcQ + 1] = fn end }
         local _, st1 = VC.Start(baseCtx)
-        table.remove(vcQ, 1)()
+        while #vcQ > 0 and st1.scanned == 0 do table.remove(vcQ, 1)() end
         local scanned1 = st1.scanned
         -- knownRecipesOnly flip + non-yield accountingVersion (craftYieldVersion unchanged, _trackedAccountingVersion updated)
         mockStore.accountingVersion = 15
@@ -725,6 +725,162 @@ do
             if m.itemID == 2589 then foundDynMover = true; break end
         end
         check(foundDynMover, "LIST-012: BuildItemQuickLook resolves dynamic ResolveRecipeReagents even when static recipe.reagents is nil")
+
+        -- LIST-024: Data_Recipes coerces empty vA/vH/vAll strings to nil across ns.RECIPES and MP.RECIPES
+        do
+            local emptyVendorSlots, nonEmptyVendorSlots = 0, 0
+            local linenRec = nil
+            for _, r in pairs(ns.RECIPES or {}) do
+                if type(r) == "table" then
+                    if r.vendorA == "" or r.vendorH == "" or r.vendorAll == "" then
+                        emptyVendorSlots = emptyVendorSlots + 1
+                    end
+                    if type(r.vendorA) == "string" and r.vendorA ~= "" then
+                        nonEmptyVendorSlots = nonEmptyVendorSlots + 1
+                    end
+                    if r.spellID == 3275 then linenRec = r end
+                end
+            end
+            eq(emptyVendorSlots, 0, "LIST-024: zero ns.RECIPES entries retain empty-string vendorA/vendorH/vendorAll")
+            check(nonEmptyVendorSlots > 50, "LIST-024: non-empty vendor names remain populated (" .. tostring(nonEmptyVendorSlots) .. ")")
+            check(linenRec ~= nil and linenRec.vendorA == nil and linenRec.vendorH == nil and linenRec.vendorAll == nil,
+                "LIST-024: Linen Bandage (3275) coerces vA/vH/vAll empty strings to nil")
+            local emptyMPVn = 0
+            for _, list in pairs((ns.MP and ns.MP.RECIPES) or {}) do
+                for _, m in pairs(list or {}) do
+                    if type(m) == "table" and m.vn == "" then emptyMPVn = emptyMPVn + 1 end
+                end
+            end
+            eq(emptyMPVn, 0, "LIST-024: zero MP.RECIPES entries retain empty-string vn")
+        end
+
+        -- LIST-023: RecipeStats.GetMeta parity with Get on COPY_FIELDS, VC.Start WarmStep(skipPersonal=true), and VC.RepairItems eligibility + craftAbility preservation
+        do
+            local copyFields = VC._shared and VC._shared.C and VC._shared.C.COPY_FIELDS
+            check(type(copyFields) == "table" and #copyFields >= 30, "LIST-023: VC._shared.C.COPY_FIELDS exposed")
+            local sampleRecs = {}
+            local gotCamp, gotTrainer, gotNormal = false, false, false
+            for _, entry in ipairs(ns.RecipeStats.GetCatalog()) do
+                local r = entry.recipe
+                if not gotCamp and (r.favorCost or 0) > 0 then
+                    sampleRecs[#sampleRecs + 1] = r; gotCamp = true
+                elseif not gotTrainer and r.acqType == "trainer" and (r.trainerCost or 0) > 0 then
+                    sampleRecs[#sampleRecs + 1] = r; gotTrainer = true
+                elseif not gotNormal and r.outputItemID and not r.isEnchant and (r.favorCost or 0) == 0 then
+                    sampleRecs[#sampleRecs + 1] = r; gotNormal = true
+                end
+                if gotCamp and gotTrainer and gotNormal then break end
+            end
+            check(#sampleRecs == 3, "LIST-023: found camp, trainer, and normal sample recipes")
+
+            local metaCtx = { profMap = { alchemy = 300, tailoring = 300 }, repState = { standing = 5 }, favorCopper = 50, economy = "Normal-Horde" }
+            local fullCtx = { profMap = { alchemy = 300, tailoring = 300 }, repState = { standing = 5 }, favorCopper = 50, economy = "Normal-Horde" }
+            local computeCalls = 0
+            local origCompute = ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.Compute
+            if ns.Analytics and ns.Analytics.Model then
+                ns.Analytics.Model.Compute = function(...)
+                    computeCalls = computeCalls + 1
+                    return origCompute and origCompute(...)
+                end
+            end
+            for _, r in ipairs(sampleRecs) do
+                local mRow = ns.RecipeStats.GetMeta(r, metaCtx)
+                local fRow = ns.RecipeStats.Get(r, fullCtx)
+                for _, k in ipairs(copyFields) do
+                    local mv, fv = mRow[k], fRow[k]
+                    if type(mv) ~= "table" and type(fv) ~= "table" then
+                        eq(mv, fv, "LIST-023: GetMeta matches Get on field '" .. k .. "' for " .. tostring(r.name))
+                    else
+                        eq(type(mv), type(fv), "LIST-023: GetMeta table field type matches Get for '" .. k .. "'")
+                    end
+                end
+            end
+            if ns.Analytics and ns.Analytics.Model then ns.Analytics.Model.Compute = origCompute end
+            eq(computeCalls, 0, "LIST-023: GetMeta skips Analytics.Model.Compute (personalSales)")
+            -- Calling Get on the same metaCtx must NOT return the meta-only row (must still populate full fields)
+            local promoted = ns.RecipeStats.Get(sampleRecs[3], metaCtx)
+            check(promoted ~= nil and promoted.sellerStatus == "unavailable",
+                "LIST-023: GetMeta does not pollute full RecipeStats.Get cache on same context")
+
+            -- VC.Start invokes RecipeStats.WarmStep(context, budget, true) before evaluating recipes
+            local warmArgs, warmBeforeEval = {}, false
+            local origWarm = ns.RecipeStats.WarmStep
+            local origVCEval2 = VC.EvaluateRecipe
+            local evalStarted = false
+            ns.RecipeStats.WarmStep = function(c, b, skipP)
+                warmArgs[#warmArgs + 1] = { budget = b, skipPersonal = skipP, beforeEval = not evalStarted }
+                return #warmArgs < 2
+            end
+            VC.EvaluateRecipe = function(r, ...)
+                evalStarted = true
+                return origVCEval2(r, ...)
+            end
+            local wQ = {}
+            VC.ClearCache()
+            local _, wState = VC.Start({
+                dataset = "vc_warm_test",
+                profMap = { alchemy = 300 },
+                defer = function(fn) wQ[#wQ + 1] = fn end,
+            })
+            table.remove(wQ, 1)()
+            eq(wState.scanned, 0, "LIST-023: VC.Start yields during WarmStep slice before scanning recipes")
+            table.remove(wQ, 1)()
+            check(wState.scanned > 0, "LIST-023: VC.Start begins scanning recipes once WarmStep completes")
+            if wState.cancel then wState.cancel() end
+            ns.RecipeStats.WarmStep = origWarm
+            VC.EvaluateRecipe = origVCEval2
+            check(#warmArgs == 2 and warmArgs[1].skipPersonal == true and warmArgs[1].beforeEval == true,
+                "LIST-023: VC.Start calls WarmStep with skipPersonal=true prior to EvaluateRecipe")
+
+            -- VC.RepairItems pre-filters ineligible recipes (e.g. enchants) and passes existing row with craftAbility
+            local origRepairInPlace = ns.RecipeStats.RepairItemsInPlace
+            local seenTargetCount, seenFirstTarget, seenMetaOnly, seenRepaired = nil, nil, nil, nil
+            ns.RecipeStats.RepairItemsInPlace = function(tRows, c, ids, mOnly)
+                seenTargetCount = #tRows
+                seenFirstTarget = tRows[1]
+                seenMetaOnly = mOnly
+                local rep, nf = origRepairInPlace(tRows, c, ids, mOnly)
+                seenRepaired = rep
+                return rep, nf
+            end
+            local origCat = ns.RecipeStats.GetCatalog
+            local synthEnch = { spellID = 995501, outputItemID = nil, isEnchant = true, name = "Synth Enchant", prof = "enchanting", reagents = { { 995599, 2 } } }
+            local synthCD = { spellID = 995502, outputItemID = 995598, cd = 3600, name = "Synth CD", prof = "alchemy", reagents = { { 995599, 1 } } }
+            local synthOK = { spellID = 995503, outputItemID = 995597, name = "Synth Valid", prof = "alchemy", reagents = { { 995596, 1 } } }
+            ns.RecipeStats.GetCatalog = function()
+                return {
+                    { recipe = synthEnch, key = "k:ench" },
+                    { recipe = synthCD, key = "k:cd" },
+                    { recipe = synthOK, key = "k:ok" },
+                }
+            end
+            local origVS = ns.GetVendorSellPrice
+            ns.GetVendorSellPrice = function(id)
+                if id == 995597 or id == 995598 then return 500 end
+                return origVS and origVS(id)
+            end
+            local cInelig = VC.RepairItems({}, { profMap = {} }, nil, {}, { [995599] = true })
+            eq(cInelig, 0, "LIST-023: VC.RepairItems skips ineligible enchant and cooldown recipes")
+            check(seenTargetCount == nil, "LIST-023: VC.RepairItems does not invoke RepairItemsInPlace when only ineligible recipes match")
+
+            local existingVCRow = { key = "k:ok", recipe = synthOK, craftAbility = { vendorFavorCost = 10 } }
+            local rowsPass = { existingVCRow }
+            VC.RepairItems(rowsPass, { profMap = {} }, nil, {}, { [995596] = true })
+            check(seenTargetCount == 1 and seenFirstTarget == existingVCRow and seenMetaOnly == true and seenRepaired == 1,
+                "LIST-023: VC.RepairItems passes existing row carrying craftAbility with metaOnly=true")
+            -- Also verify crate favor input triggers usesCrateFavor repair on existing row carrying craftAbility
+            local sampleCrateID = ns.CRATES and ns.CRATES[1] and ns.CRATES[1].itemID
+            if sampleCrateID then
+                seenTargetCount, seenFirstTarget, seenRepaired = nil, nil, nil
+                local rowsFavor = { existingVCRow }
+                VC.RepairItems(rowsFavor, { profMap = {} }, nil, {}, { [sampleCrateID] = true })
+                check(seenTargetCount == 1 and seenFirstTarget == existingVCRow and seenRepaired == 1,
+                    "LIST-023: VC.RepairItems repairs Camp Favor row via usesCrateFavor when crate input changes")
+            end
+            ns.GetVendorSellPrice = origVS
+            ns.RecipeStats.GetCatalog = origCat
+            ns.RecipeStats.RepairItemsInPlace = origRepairInPlace
+        end
     end
 end
 print("WP3 model: " .. checks .. " assertions, 0 failures")

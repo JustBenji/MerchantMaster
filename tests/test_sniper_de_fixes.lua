@@ -139,6 +139,7 @@ do
 			self._scripts[k] = prev and function(...) prev(...); return fn(...) end or fn
 		end
 		function w:RegisterEvent(ev) self._events[ev] = true end
+		function w:UnregisterEvent(ev) self._events[ev] = nil end
 		function w:EnableMouse() end
 		function w:EnableMouseWheel() end
 		function w:RegisterForClicks() end
@@ -1088,11 +1089,13 @@ do
 	mockBrowseRows = {}
 	app.refreshAllMarketValues()
 	fireEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	flushTimers(0.1)
 	check(MerchantMasterDB.ahDaily[econ][999888] ~= nil,
 		"Wave 1: ahDaily stale entry skipped when shouldPrune is false (pruned within 24h)")
 	MerchantMasterDB.ahHistory[econ]._prunedAt = time() - 90000
 	app.refreshAllMarketValues()
 	fireEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	flushTimers(0.1)
 	check(MerchantMasterDB.ahDaily[econ][999888] == nil,
 		"Wave 1: ahDaily stale entry pruned cleanly once 24h shouldPrune window elapses")
 

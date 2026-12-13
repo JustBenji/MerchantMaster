@@ -1109,4 +1109,101 @@ do
     _G.time = origTime10
 end
 
+-- =========================================================================
+-- 11. P1 Performance: AN-033 (_getLiveSupplyContext cache), AN-034 (pooled SubdivideMonotoneCubic), AN-035 (deferThemeRedraw)
+-- =========================================================================
+do
+    -- AN-033: _getLiveSupplyContext memoizes within _redraw() and 5s hover window, clears on SetItem/Clear/_redraw/priceRev
+    local origLive11 = ns.Pricing.GetItemLiveSupply
+    local origQty11 = ns.Pricing.GetItemSnapshotQty24
+    local origHist11 = ns.Pricing.GetItemSnapshotHist24
+    local origRev11 = ns.GetPriceDataRevision
+    local liveCalls11, qtyCalls11, histCalls11 = 0, 0, 0
+    local rev11 = 100
+    local now11 = 1710162000
+    local eh11 = math.floor(now11 / 3600)
+    ns.GetPriceDataRevision = function() return rev11 end
+    ns.Pricing.GetItemLiveSupply = function()
+        liveCalls11 = liveCalls11 + 1
+        return { qty = 42, posts = 12, updatedAt = now11 - 30, source = "AH" }
+    end
+    ns.Pricing.GetItemSnapshotQty24 = function()
+        qtyCalls11 = qtyCalls11 + 1
+        return { qtys = { [eh11 - 1] = 30, [eh11] = 42 } }
+    end
+    ns.Pricing.GetItemSnapshotHist24 = function()
+        histCalls11 = histCalls11 + 1
+        return { prices = { [eh11 - 1] = 9000, [eh11] = 9500 } }
+    end
+
+    local d11 = Chart.CreateHeatmapTimingDrawer(UIParent, 900, 415, {
+        compact = false, showCurve = true, nowOverride = now11, deferThemeRedraw = true,
+    })
+    d11:SetItem(13468, buildSyntheticHeatmap({ baseAvg = 10000 }), nil)
+    check(liveCalls11 == 1 and qtyCalls11 == 1 and histCalls11 == 1,
+        string.format("AN-033: Full _redraw queries Pricing live supply APIs exactly once (got %d/%d/%d)", liveCalls11, qtyCalls11, histCalls11))
+
+    -- Multiple matrix + curve hover transitions within 5s hit cache with 0 Pricing calls
+    d11:SimulateHover(1, 8)
+    d11:SimulateHover(2, 12)
+    d11:SimulateHover(3, 18)
+    d11:SimulateCurveHover(10)
+    d11:SimulateCurveHover(14)
+    d11:SimulateCurveHover(nil)
+    check(liveCalls11 == 1 and qtyCalls11 == 1 and histCalls11 == 1,
+        string.format("AN-033: Repeated hover transitions within 5s hit _liveSupplyCtxCache (got %d/%d/%d)", liveCalls11, qtyCalls11, histCalls11))
+
+    -- Bumping priceDataRevision invalidates cache
+    rev11 = 101
+    d11:SimulateHover(4, 15)
+    check(liveCalls11 == 2 and qtyCalls11 == 2 and histCalls11 == 2,
+        "AN-033: Price revision bump invalidates _liveSupplyCtxCache")
+
+    -- Advancing now past 5s invalidates cache
+    d11._nowOverride = now11 + 6
+    d11:SimulateCurveHover(15)
+    check(liveCalls11 == 3 and qtyCalls11 == 3 and histCalls11 == 3,
+        "AN-033: Advancing clock past 5s bucket invalidates _liveSupplyCtxCache")
+
+    -- AN-035: deferThemeRedraw skips _redraw() in ApplyTheme (both via opts.deferThemeRedraw and ApplyTheme(true))
+    local redrawCnt11 = 0
+    local origRedraw11 = d11._redraw
+    d11._redraw = function(self, ...) redrawCnt11 = redrawCnt11 + 1; return origRedraw11(self, ...) end
+    d11:ApplyTheme()
+    check(redrawCnt11 == 0, "AN-035: CreateHeatmapTimingDrawer opts.deferThemeRedraw=true skips _redraw() in ApplyTheme")
+    d11._deferThemeRedraw = false
+    d11:ApplyTheme(true)
+    check(redrawCnt11 == 0, "AN-035: CreateHeatmapTimingDrawer ApplyTheme(true) skips _redraw()")
+    d11:ApplyTheme(false)
+    check(redrawCnt11 == 1, "AN-035: CreateHeatmapTimingDrawer ApplyTheme(false) runs _redraw() when visible")
+    d11._redraw = origRedraw11
+
+    d11:Clear()
+    check(d11._liveSupplyCtxCache == nil, "AN-033: Clear() clears _liveSupplyCtxCache")
+
+    ns.Pricing.GetItemLiveSupply = origLive11
+    ns.Pricing.GetItemSnapshotQty24 = origQty11
+    ns.Pricing.GetItemSnapshotHist24 = origHist11
+    ns.GetPriceDataRevision = origRev11
+
+    -- AN-034: Chart.SubdivideMonotoneCubic pools output buffers and avoids aliasing on concurrent 4-arg calls
+    local ptsA = { { x = 0, y = 10 }, { x = 10, y = 40 }, { x = 20, y = 20 }, { x = 30, y = 50 } }
+    local ptsB = { { x = 0, y = 80 }, { x = 10, y = 30 }, { x = 20, y = 90 }, { x = 30, y = 10 } }
+    local resA = Chart.SubdivideMonotoneCubic(ptsA, 3, 0, 100)
+    local resB = Chart.SubdivideMonotoneCubic(ptsB, 3, 0, 100)
+    check(resA ~= resB and resA[1].y == 10 and resB[1].y == 80,
+        "AN-034: Concurrent 4-arg SubdivideMonotoneCubic calls return distinct non-aliased tables")
+
+    local extOut, extPool = {}, {}
+    local r1 = Chart.SubdivideMonotoneCubic(ptsA, 4, 0, 100, extOut, extPool)
+    check(r1 == extOut and #r1 == 13, "AN-034: Caller-supplied outBuf is returned directly")
+    local ptRef5 = r1[5]
+    -- Shrink to 2 points then regrow to 13 points: must reuse exact pooled point object at slot 5!
+    Chart.SubdivideMonotoneCubic({ { x = 0, y = 10 }, { x = 10, y = 20 } }, 4, 0, 100, extOut, extPool)
+    check(#extOut == 2, "AN-034: Shrinking outBuf trims trailing indices cleanly")
+    Chart.SubdivideMonotoneCubic(ptsB, 4, 0, 100, extOut, extPool)
+    check(#extOut == 13 and extOut[5] == ptRef5,
+        "AN-034: Regrowing outBuf reuses exact pooled point table from outPool with zero allocations")
+end
+
 print("PASS: heatmap_widgets suite (" .. assertions .. " assertions, 0 failures)")

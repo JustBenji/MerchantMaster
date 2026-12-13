@@ -940,14 +940,22 @@ function MP.ScanPlayerProfessions()
 	return out
 end
 
+local CURRENT_CHAR_OPTS = { currentCharOnly = true }
+local KNOWN_ADAPTER_BY_REC = setmetatable({}, { __mode = "k" })
+
 function MP.IsRecipeKnownByPlayer(rec, ignoreCharLearned)
 	if not rec then return false end
 	if rec.src == "start" or rec.src == "gather" then return true end
 	if ignoreCharLearned then return false end
-	local recProf = rec.prof or (rec.s and MP.PROF_BY_SPELL and MP.PROF_BY_SPELL[rec.s]) or nil
 	local mns = resolveMns()
 	if mns and mns.IsRecipeKnown and rec.s then
-		local ok, k = pcall(mns.IsRecipeKnown, { spellID = rec.s, name = rec.n, prof = recProf, skill = rec.req }, { currentCharOnly = true })
+		local recProf = rec.prof or (MP.PROF_BY_SPELL and MP.PROF_BY_SPELL[rec.s]) or nil
+		local adapter = KNOWN_ADAPTER_BY_REC[rec]
+		if not adapter or adapter.spellID ~= rec.s or adapter.name ~= rec.n or adapter.prof ~= recProf or adapter.skill ~= rec.req then
+			adapter = { spellID = rec.s, name = rec.n, prof = recProf, skill = rec.req }
+			KNOWN_ADAPTER_BY_REC[rec] = adapter
+		end
+		local ok, k = pcall(mns.IsRecipeKnown, adapter, CURRENT_CHAR_OPTS)
 		if ok then return k == true end
 	end
 	local db = MP.GetDB()
@@ -5227,10 +5235,9 @@ function MP.ComputeGoldRunway(stepsOrPlan, copperMoney)
 end
 
 local function serializeOverrides(tbl)
-	if type(tbl) ~= "table" then return "" end
+	if type(tbl) ~= "table" or next(tbl) == nil then return "" end
 	local keys = {}
 	for k in pairs(tbl) do keys[#keys + 1] = k end
-	if #keys == 0 then return "" end
 	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
 	local parts = {}
 	for i = 1, #keys do
@@ -5241,16 +5248,15 @@ local function serializeOverrides(tbl)
 end
 
 local function serializeRewards(tbl)
-	if type(tbl) ~= "table" then return "" end
+	if type(tbl) ~= "table" or next(tbl) == nil then return "" end
 	local tiers = {}
 	for tier in pairs(tbl) do tiers[#tiers + 1] = tier end
-	if #tiers == 0 then return "" end
 	table.sort(tiers, function(a, b) return tostring(a) < tostring(b) end)
 	local parts = {}
 	for i = 1, #tiers do
 		local tier = tiers[i]
 		local qmap = tbl[tier]
-		if type(qmap) == "table" then
+		if type(qmap) == "table" and next(qmap) ~= nil then
 			local qs = {}
 			for q in pairs(qmap) do qs[#qs + 1] = q end
 			table.sort(qs, function(a, b) return tostring(a) < tostring(b) end)
@@ -5283,6 +5289,10 @@ local function serializeProfRanks(tbl)
 	end
 	return table.concat(parts, ",")
 end
+
+MP.SerializeOverrides = serializeOverrides
+MP.SerializeRewards = serializeRewards
+MP.SerializeProfRanks = serializeProfRanks
 
 local function resolveSolveCacheInfo(profKey, profInfo, opts)
 	local mns = ns

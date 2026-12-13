@@ -3553,5 +3553,297 @@ do
     ns.Capture.InstallHooks()
 end
 
+-- P1 Performance Regressions: AN-023, AN-024 PLAYER_LOGOUT, AN-026, AN-027, AN-028, AN-031
+do
+    local origLedger = _G.MerchantMasterLedgerDB
+    local origHostDB = _G.MerchantMasterDB
+    local origApp = host.app
+    local origTimer = _G.C_Timer
+    local origMoney = _G.GetMoney
+    local origCAH = _G.C_AuctionHouse
+    local origDurability = _G.GetInventoryItemDurability
+    local origRepairAll = _G.RepairAllItems
+    local origRepairCost = _G.GetRepairAllCost
+    local origTrainerNum = _G.GetNumTrainerServices
+    local origTrainerInfo = _G.GetTrainerServiceInfo
+    local origTrainerCost = _G.GetTrainerServiceCost
+    local origTrainerSvc = host.TrainerServices
+    local origAHChan = host.AHChannel
+    local origMS = host.MarketScan
+    local origCancelEng = host.AHCancelEngine
+    local origValWealth = ns.Capture.ValueWealthItem
+    local origValListed = ns.Capture.ValueListedLots
+    local origPackRows = ns.Store.PackRows
+    local origDeriveEcon = ns.Store.DeriveEcon
+    local origGetItemCount = _G.GetItemCount
+    local origCItem = _G.C_Item
+    local origInboxNum = _G.GetInboxNumItems
+    local origInboxHdr = _G.GetInboxHeaderInfo
+    local origInboxInv = _G.GetInboxInvoiceInfo
+    local origInboxItm = _G.GetInboxItem
+    local origInboxLnk = _G.GetInboxItemLink
+    local origScanCur = ns.Inventory.ScanCurrentChar
+
+    local tNow = 1796000000
+    local origTime = _G.time
+    _G.time = function() return tNow end
+    local curGold = 50000
+    _G.GetMoney = function() return curGold end
+    _G.C_Timer = nil
+    _G.MerchantMasterLedgerDB = { schema = 1, stats = { chars = {} } }
+    host.app = {
+        charKey = "Normal-Horde-Forever-PerfHero",
+        char = {
+            name = "PerfHero",
+            economy = "Normal-Horde",
+            bags = { ["Peacebloom"] = 5 },
+            bank = {},
+            mail = {},
+            gear = {},
+        },
+    }
+    _G.MerchantMasterDB = {
+        itemIDs = { ["Peacebloom"] = 2447 },
+        priceSource = "ah",
+        lastRefreshAt = tNow,
+        chars = {
+            ["Normal-Horde-Forever-PerfHero"] = host.app.char,
+            ["Normal-Horde-Forever-PerfAlt"] = { name = "PerfAlt", economy = "Normal-Horde" },
+        },
+    }
+    ns.Store.Init()
+    ns.Capture.InstallHooks()
+
+    -- AN-023: QueueWealthSnapshot deduplicates unchanged state across Store.version bumps from SaveSnapshot
+    local valCalls = 0
+    ns.Capture.ValueWealthItem = function() valCalls = valCalls + 1; return 100, "AH Market" end
+    ns.Capture.ValueListedLots = function() return 0, 0, {} end
+    ns.Capture._snapshotSignature = nil
+    ns.Capture.QueueWealthSnapshot()
+    local verAfter1 = ns.Store.version
+    eq(valCalls, 1, "AN-023: first QueueWealthSnapshot values items once")
+    ns.Capture.QueueWealthSnapshot()
+    eq(valCalls, 1, "AN-023: second unchanged QueueWealthSnapshot deduplicates (not defeated by SaveSnapshot Store.version bump)")
+    eq(ns.Store.version, verAfter1, "AN-023: deduplicated QueueWealthSnapshot skips redundant SaveSnapshot")
+    ns.Store.Append({ type = "AH_BUY", itemID = 2447, qty = 1, unit = 100, total = -100, where = "AH" })
+    ns.Capture.QueueWealthSnapshot()
+    eq(valCalls, 2, "AN-023: accountingVersion change invalidates snapshot signature and runs valuation")
+    ns.Capture.QueueWealthSnapshot({ force = true })
+    eq(valCalls, 3, "AN-023: force=true bypasses snapshot deduplication")
+
+    -- AN-024: PLAYER_LOGOUT strips ARCHIVE_DAY aliases & itemMeta while preserving archivedRoll/archivedLoot
+    ns.Store.Append({ type = "AH_BUY", itemID = 765, qty = 3, unit = 50, total = -150, time = tNow - 3 * 86400, where = "AH" })
+    ns.Store.AddLoot(765, "Mob", "Barrens", 2, { time = tNow - 3 * 86400 })
+    check(ns.Store.PruneBefore(ns.Store.DayKey(tNow)).ok, "AN-024 logout setup: PruneBefore creates archive aliases")
+    check(ns.Store.db.roll[ns.Store.ARCHIVE_DAY] == ns.Store.db.archivedRoll, "AN-024 logout setup: roll ARCHIVE_DAY aliased before logout")
+    ns.Capture.OnEvent(nil, "PLAYER_LOGOUT")
+    check(ns.Store.db.roll[ns.Store.ARCHIVE_DAY] == nil and ns.Store.db.loot[ns.Store.ARCHIVE_DAY] == nil and ns.Store.db.itemMeta == nil,
+        "AN-024: PLAYER_LOGOUT strips duplicate ARCHIVE_DAY aliases and itemMeta before SavedVariables flush")
+    check(ns.Store.db.archivedRoll["Normal-Horde-Forever-PerfHero"][765].bought == 3 and ns.Store.db.archivedLoot["Normal-Horde-Forever-PerfHero"]["765|Mob|Barrens"] == 2,
+        "AN-024: PLAYER_LOGOUT retains archivedRoll and archivedLoot data")
+    ns.Store.Init()
+    check(ns.Store.db.roll[ns.Store.ARCHIVE_DAY] == ns.Store.db.archivedRoll and ns.Store.db.loot[ns.Store.ARCHIVE_DAY] == ns.Store.db.archivedLoot,
+        "AN-024: Store.Init restores ARCHIVE_DAY aliases after logout")
+
+    -- AN-026: confirmBuyerInvoices leaves packed past day unpacked (day.r, day.s=nil) with 0 PackRows calls and invalidates once per touched day
+    local pastTs = tNow - 3600 * 12
+    local pastDay = ns.Store.DayKey(tNow - 86400)
+    local pastRows = {
+        { time = tNow - 7200, char = host.app.charKey, econ = "Normal-Horde", type = "AH_BUY", itemID = 2447, qty = 2, unit = 100, total = -200, where = "AH", extra = { eid = "b1" } },
+        { time = tNow - 7100, char = host.app.charKey, econ = "Normal-Horde", type = "AH_BUY", itemID = 2447, qty = 3, unit = 100, total = -300, where = "AH", extra = { eid = "b2" } },
+    }
+    ns.Store.db.days[pastDay] = { s = ns.Store.PackRows(pastRows) }
+    local packCalls = 0
+    ns.Store.PackRows = function(r) packCalls = packCalls + 1; return origPackRows(r) end
+    local invQty2447 = 0
+    _G.C_Item = { GetItemCount = function(id) return id == 2447 and invQty2447 or 0 end }
+    _G.GetItemCount = function(id) return id == 2447 and invQty2447 or 0 end
+    _G.GetInboxNumItems = function() return 2, 2 end
+    _G.GetInboxHeaderInfo = function(i) return nil, nil, "Auction House", "Auction won: Peacebloom", 0, 0, 30, 1, false, false end
+    _G.GetInboxInvoiceInfo = function(i)
+        if i == 1 then return "buyer", "Peacebloom", "SellerAlpha", 200, 200, 0, 0, 0, 0, 0, 2 end
+        if i == 2 then return "buyer", "Peacebloom", "SellerBeta", 300, 300, 0, 0, 0, 0, 0, 3 end
+    end
+    _G.GetInboxItem = function(i, s)
+        if s == 1 then return "Peacebloom", 2447, nil, i == 1 and 2 or 3 end
+    end
+    _G.GetInboxItemLink = function(i, s) if s == 1 then return "|Hitem:2447|h[Peacebloom]|h" end end
+    ns.Capture._preTakeMail(1)
+    ns.Capture._preTakeMail(2)
+    invQty2447 = 5
+    local verPreBuyer = ns.Store.version
+    ns.Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    ns.Store.PackRows = origPackRows
+    eq(packCalls, 0, "AN-026: confirmBuyerInvoices does not call Store.PackRows during BAG_UPDATE_DELAYED")
+    check(ns.Store.db.days[pastDay].s == nil and type(ns.Store.db.days[pastDay].r) == "table",
+        "AN-026: confirmBuyerInvoices leaves touched packed day unpacked (day.r, day.s=nil)")
+    eq(ns.Store.db.days[pastDay].r[1].extra.seller, "SellerAlpha", "AN-026: 1st won auction seller stamped")
+    eq(ns.Store.db.days[pastDay].r[2].extra.seller, "SellerBeta", "AN-026: 2nd won auction seller stamped")
+    check(ns.Store.version == verPreBuyer + 1, "AN-026: confirmBuyerInvoices calls InvalidateDayCache once per touched day (version bumped once)")
+
+    -- AN-027: ITEM_SEARCH_RESULTS_ADDED incremental O(K) high-water, automated MarketScan/AHCancelEngine skip, lazy PlaceBid resolution
+    local resultCalls = 0
+    local numResults = 50
+    _G.C_AuctionHouse = {
+        GetNumItemSearchResults = function() return numResults end,
+        GetItemSearchResultInfo = function(ik, i)
+            resultCalls = resultCalls + 1
+            return { auctionID = 50000 + i, itemKey = ik, itemID = ik.itemID, quantity = 1, buyoutAmount = 1000 + i }
+        end,
+        PlaceBid = function() return true end,
+    }
+    host.AHChannel = { GetOwner = function() return nil end }
+    host.MarketScan = nil
+    host.AHCancelEngine = nil
+    ns.Capture.InstallHooks()
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
+    local ik27 = { itemID = 4306 }
+    ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_UPDATED", ik27)
+    eq(resultCalls, 50, "AN-027: initial UPDATED scans 1..50 (50 calls)")
+    numResults = 100
+    ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_ADDED", ik27)
+    eq(resultCalls, 100, "AN-027: ADDED page 2 scans only 51..100 (100 total calls, O(K))")
+    numResults = 150
+    ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_ADDED", ik27)
+    eq(resultCalls, 150, "AN-027: ADDED page 3 scans only 101..150 (150 total calls, not 300)")
+
+    -- Automated MarketScan / AHCancelEngine skips eager scan, while lazy PlaceBid still resolves from lastSearchedItemKey
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_CLOSED")
+    resultCalls = 0
+    numResults = 40
+    local chanOwner = "market_scan"
+    host.AHChannel = { GetOwner = function() return chanOwner end }
+    ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 7067 })
+    eq(resultCalls, 0, "AN-027: automated MarketScan query skips eager GetItemSearchResultInfo scan")
+    chanOwner = "ah_undercut"
+    ns.Capture.OnEvent(nil, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 7067 })
+    eq(resultCalls, 0, "AN-027: automated AHCancelEngine query skips eager GetItemSearchResultInfo scan")
+    eq(ns.Capture.auctionCache[50015], nil, "AN-027: auction 50015 not eagerly cached during automated scan")
+    _G.C_AuctionHouse.PlaceBid(50015, 1015)
+    check(ns.Capture.auctionCache[50015] ~= nil and resultCalls > 0 and resultCalls <= 15,
+        "AN-027: PlaceBid cache miss lazily resolves auction 50015 from lastSearchedItemKey")
+    ns.Capture.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 50015)
+    local foundLazyBuy = false
+    for _, r in ipairs((ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}) do
+        if r.type == "AH_BUY" and r.itemID == 7067 and r.total == -1015 then foundLazyBuy = true end
+    end
+    check(foundLazyBuy, "AN-027: lazy PlaceBid resolution records AH_BUY accurately on purchase completion")
+
+    -- AN-028: (a) debounced PLAYER_EQUIPMENT_CHANGED, (b) zero durability calls on non-repair PLAYER_MONEY, (c) TrainerServices.IsScanning gate
+    local equipTimers = {}
+    _G.C_Timer = { After = function(d, fn) equipTimers[#equipTimers + 1] = { delay = d, fn = fn } end }
+    local equipScans = 0
+    ns.Inventory.ScanCurrentChar = function() equipScans = equipScans + 1 end
+    for slot = 1, 16 do ns.Capture.OnEvent(nil, "PLAYER_EQUIPMENT_CHANGED", slot) end
+    eq(#equipTimers, 1, "AN-028: 16x PLAYER_EQUIPMENT_CHANGED burst queues only 1 debounced timer")
+    eq(equipTimers[1].delay, 0.15, "AN-028: PLAYER_EQUIPMENT_CHANGED debounce uses 0.15s delay")
+    eq(equipScans, 0, "AN-028: no synchronous ScanCurrentChar during outfit swap burst")
+    equipTimers[1].fn()
+    eq(equipScans, 1, "AN-028: debounced timer runs ScanCurrentChar once")
+    _G.C_Timer = nil
+    ns.Inventory.ScanCurrentChar = origScanCur
+
+    local durCalls, durVal28 = 0, 60
+    _G.GetInventoryItemDurability = function() durCalls = durCalls + 1; return durVal28, 100 end
+    ns.Capture.OnEvent(nil, "UPDATE_INVENTORY_DURABILITY")
+    check(durCalls == 19, "AN-028: UPDATE_INVENTORY_DURABILITY refreshes durability baseline (19 slots)")
+    durCalls = 0
+    curGold = curGold + 500
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    curGold = curGold - 200
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    eq(durCalls, 0, "AN-028: non-repair PLAYER_MONEY calls GetInventoryItemDurability 0 times")
+    _G.GetRepairAllCost = function() return 300 end
+    _G.RepairAllItems = function() durVal28 = 100; curGold = curGold - 300 end
+    ns.Capture.InstallHooks()
+    ns.Capture.OnEvent(nil, "MERCHANT_SHOW")
+    check(durCalls == 19, "AN-028: MERCHANT_SHOW refreshes durability baseline")
+    _G.RepairAllItems(false)
+    ns.Capture.OnEvent(nil, "PLAYER_MONEY")
+    local sawRep28 = false
+    for _, r in ipairs((ns.Store.db.days[ns.Store.DayKey()] and ns.Store.db.days[ns.Store.DayKey()].r) or {}) do
+        if r.type == "REPAIR" and r.total == -300 then sawRep28 = true end
+    end
+    check(sawRep28, "AN-028: repair still confirms cleanly using MERCHANT_SHOW/UPDATE_INVENTORY_DURABILITY baseline")
+
+    local trainerScanCalls = 0
+    local trainerScanning = false
+    host.TrainerServices = { IsScanning = function() return trainerScanning end }
+    _G.GetNumTrainerServices = function() trainerScanCalls = trainerScanCalls + 1; return 2 end
+    _G.GetTrainerServiceInfo = function(i) return "Spell " .. i, "", "available" end
+    _G.GetTrainerServiceCost = function(i) return i * 100 end
+    ns.Capture.OnEvent(nil, "TRAINER_SHOW")
+    eq(trainerScanCalls, 1, "AN-028: TRAINER_SHOW caches trainer services when not scanning")
+    trainerScanning = true
+    ns.Capture.OnEvent(nil, "TRAINER_UPDATE")
+    ns.Capture.OnEvent(nil, "TRAINER_SHOW")
+    eq(trainerScanCalls, 1, "AN-028: TRAINER_SHOW/TRAINER_UPDATE skipped while TrainerServices.IsScanning() is true")
+
+    -- AN-031: ownAlt pre-indexed memo avoids repeated 7-table scans across distinct strangers & invalidates on char additions
+    ns.Capture.InvalidateOwnAltCache()
+    local altDeriveCalls = 0
+    ns.Store.DeriveEcon = function(c, fb)
+        if c ~= host.app.charKey then altDeriveCalls = altDeriveCalls + 1 end
+        return origDeriveEcon(c, fb)
+    end
+    _G.GetInboxInvoiceInfo = function() return nil end
+    _G.GetInboxItem = function(_, s) if s == 1 then return "Peacebloom", 2447, nil, 1 end end
+    _G.GetInboxItemLink = function(_, s) if s == 1 then return "|Hitem:2447|h[Peacebloom]|h" end end
+    for sIdx = 1, 20 do
+        local senderName = "StrangerPlayer" .. tostring(sIdx)
+        _G.GetInboxHeaderInfo = function() return nil, nil, senderName, "Hi", 0, 0, 30, 1, false, false, false, true, false end
+        ns.Capture._preTakeMail(1)
+    end
+    local callsAfter20 = altDeriveCalls
+    check(callsAfter20 > 0, "AN-031: initial ownAlt index build inspects alt keys once")
+    for sIdx = 21, 40 do
+        local senderName = "StrangerPlayer" .. tostring(sIdx)
+        _G.GetInboxHeaderInfo = function() return nil, nil, senderName, "Hi", 0, 0, 30, 1, false, false, false, true, false end
+        ns.Capture._preTakeMail(1)
+    end
+    eq(altDeriveCalls, callsAfter20,
+        "AN-031: ownAlt cache handles 20 additional distinct non-alt senders with 0 extra 7-table scans")
+    -- Adding a brand-new alt to MerchantMasterDB.chars immediately invalidates ownAlt cache
+    _G.MerchantMasterDB.chars["Normal-Horde-Forever-BrandNewAlt"] = { name = "BrandNewAlt", economy = "Normal-Horde" }
+    _G.GetInboxHeaderInfo = function() return nil, nil, "BrandNewAlt", "Internal", 0, 0, 30, 1, false, false, false, true, false end
+    local qBeforeAlt = #(ns.Capture._pendingMailTakeQueue or {})
+    ns.Capture._preTakeMail(1)
+    check(altDeriveCalls > callsAfter20, "AN-031: adding a character to MerchantMasterDB.chars invalidates ownAlt cache")
+    -- Since BrandNewAlt is now ownAlt, isPlayerItemMail returns false -> no new pendingMailTakeQueue entry added!
+    eq(#(ns.Capture._pendingMailTakeQueue or {}), qBeforeAlt, "AN-031: newly added alt immediately recognized by ownAlt")
+    ns.Store.DeriveEcon = origDeriveEcon
+
+    _G.time = origTime
+    _G.MerchantMasterLedgerDB = origLedger
+    _G.MerchantMasterDB = origHostDB
+    host.app = origApp
+    _G.C_Timer = origTimer
+    _G.GetMoney = origMoney
+    _G.C_AuctionHouse = origCAH
+    _G.GetInventoryItemDurability = origDurability
+    _G.RepairAllItems = origRepairAll
+    _G.GetRepairAllCost = origRepairCost
+    _G.GetNumTrainerServices = origTrainerNum
+    _G.GetTrainerServiceInfo = origTrainerInfo
+    _G.GetTrainerServiceCost = origTrainerCost
+    host.TrainerServices = origTrainerSvc
+    host.AHChannel = origAHChan
+    host.MarketScan = origMS
+    host.AHCancelEngine = origCancelEng
+    ns.Capture.ValueWealthItem = origValWealth
+    ns.Capture.ValueListedLots = origValListed
+    ns.Store.PackRows = origPackRows
+    _G.GetItemCount = origGetItemCount
+    _G.C_Item = origCItem
+    _G.GetInboxNumItems = origInboxNum
+    _G.GetInboxHeaderInfo = origInboxHdr
+    _G.GetInboxInvoiceInfo = origInboxInv
+    _G.GetInboxItem = origInboxItm
+    _G.GetInboxItemLink = origInboxLnk
+    ns.Inventory.ScanCurrentChar = origScanCur
+    ns.Store.Init()
+    ns.Capture.InstallHooks()
+end
+
 print(string.format("PASS: Random-enchant ledger capture (%d total assertions)",assertions))
 print("PASS: Inventory freshness generation")

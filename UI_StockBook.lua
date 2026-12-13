@@ -1413,7 +1413,7 @@ function H.onQuickRefreshClick(self, view)
                     end
                 end
                 syncAndRefreshTip()
-                SB.Invalidate()
+                SB.Invalidate("prices")
                 if H.shown(view) then
                     local appRef = ns.app
                     if appRef and type(appRef.refresh) == "function"
@@ -2575,7 +2575,7 @@ function B.tableCard(view)
                         end
                         if removed then
                             if M and type(M.Invalidate) == "function" then
-                                M.Invalidate(view._econ)
+                                M.Invalidate(view._econ, "queue")
                             end
                             SB.Refresh(view._ctx, { skipPickerRepaint = true })
                             H.setFeedback(view, "Removed " .. tostring(r.name or "item") .. " from Shopping List.", "info", false)
@@ -3773,7 +3773,7 @@ function SB.Invalidate(reason)
     end
     local M = H.getModel()
     if M and type(M.Invalidate) == "function" then
-        M.Invalidate()
+        M.Invalidate(nil, reason)
     end
     local view = SB._view
     if view then

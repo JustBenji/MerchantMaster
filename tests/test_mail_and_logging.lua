@@ -4331,4 +4331,176 @@ do
     host.GetPlayerFullName, _G.GetRealmName, host.WRIT_BY_ITEM_ID, _G.MerchantMasterDB.mailPresets = savedGetPlayer, savedGetRealm, savedWritMap, savedPresets
 end
 
+-- ============================================================================
+-- 21. AH-034: Coalesce MailHelper tab/recipient/writ scans & guard 1-page wheel ticks
+-- ============================================================================
+do
+    local savedMF, savedIF, savedSF, savedOF = _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame
+    local savedTab1, savedTab2 = _G.MailFrameTab1, _G.MailFrameTab2
+    local savedTabFn, savedOpenMailUpd = _G.MailFrameTab_OnClick, _G.OpenMail_Update
+    local savedNameBox = _G.SendMailNameEditBox
+    local savedCCont, savedNumBags = _G.C_Container, _G.NUM_BAG_SLOTS
+    local savedGetNum, savedGetHdr, savedGetItem, savedGetLink =
+        _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxItem, _G.GetInboxItemLink
+    local savedPresets = _G.MerchantMasterDB.mailPresets
+    local savedWritMap = host.WRIT_BY_ITEM_ID
+
+    host.WRIT_BY_ITEM_ID = { [264011] = { itemID = 264011, name = "Craftsman's Writ: Elixir of Ogre's Strength" } }
+    -- Guardrail: Sealed Waylaid Crate IDs 248765..248772 must NOT match IsWritItem by ID alone
+    for _, crateId in ipairs({ 248765, 248766, 248767, 248770, 248771, 248772 }) do
+        eq(MH.IsWritItem(crateId, nil), false, "AH-034 guardrail: Waylaid Crate ID " .. tostring(crateId) .. " is not a Writ")
+    end
+
+    _G.MerchantMasterDB.mailPresets = nil
+    MH.SetPresetCharacter("bank", "Goldbank")
+    MH.SetPresetCharacter("auction", "Auctionalt")
+    MH.SetPresetCharacter("writDump", "WritBanker")
+
+    local mf34 = makeFrame("Frame", "MailFrame34", nil)
+    local if34 = makeFrame("Frame", "InboxFrame34", mf34)
+    local sf34 = makeFrame("Frame", "SendMailFrame34", mf34)
+    local of34 = makeFrame("Frame", "OpenMailFrame34", mf34)
+    if34:Show(); sf34:Hide(); of34:Hide()
+    local tab1_34 = makeFrame("Button", "MailFrameTab1_34", mf34)
+    local tab2_34 = makeFrame("Button", "MailFrameTab2_34", mf34)
+    local nb34 = makeFrame("EditBox", "SendMailNameEditBox34", sf34)
+    local origNBSetText = nb34.SetText
+    nb34.SetText = function(self, t)
+        origNBSetText(self, t)
+        if self._scripts.OnTextChanged then self._scripts.OnTextChanged(self, false) end
+    end
+
+    _G.MailFrameTab_OnClick = function(_, tabId)
+        if tabId == 2 then
+            if34:Hide()
+            if if34._scripts.OnHide then if34._scripts.OnHide(if34) end
+            sf34:Show()
+            if sf34._scripts.OnShow then sf34._scripts.OnShow(sf34) end
+        else
+            sf34:Hide()
+            if sf34._scripts.OnHide then sf34._scripts.OnHide(sf34) end
+            if34:Show()
+            if if34._scripts.OnShow then if34._scripts.OnShow(if34) end
+        end
+    end
+    _G.OpenMail_Update = function() end
+    tab1_34:SetScript("OnClick", function(self) _G.MailFrameTab_OnClick(self, 1) end)
+    tab2_34:SetScript("OnClick", function(self) _G.MailFrameTab_OnClick(self, 2) end)
+
+    _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame = mf34, if34, sf34, of34
+    _G.MailFrameTab1, _G.MailFrameTab2, _G.SendMailNameEditBox = tab1_34, tab2_34, nb34
+    MH.presetsPanel = nil
+    MH.itemPickerPanel = nil
+    MH.writDumpBar = nil
+
+    local bagScanCalls = 0
+    _G.NUM_BAG_SLOTS = 0
+    _G.C_Container = {
+        GetContainerNumSlots = function(b)
+            if b == 0 then bagScanCalls = bagScanCalls + 1; return 2 end
+            return 0
+        end,
+        GetContainerItemInfo = function(b, s)
+            if b == 0 and s == 1 then
+                return { itemID = 264011, stackCount = 1, isBound = false, isLocked = false }
+            end
+            return nil
+        end,
+    }
+
+    local inboxScanCalls = 0
+    _G.GetInboxNumItems = function() return 1, 1 end
+    _G.GetInboxHeaderInfo = function(idx)
+        if idx ~= 1 then return nil end
+        return nil, nil, "Sender", "Subj", 0, 0, 29, 1, false, false, false, true, false
+    end
+    _G.GetInboxItem = function(idx, slot)
+        if idx == 1 and slot == 1 then return "Peacebloom", 2447, 134187, 5, 1, true end
+        return nil
+    end
+    _G.GetInboxItemLink = function(idx, slot)
+        if idx == 1 and slot == 1 then return "|Hitem:2447::::::::|h[Peacebloom]|h" end
+        return nil
+    end
+
+    MH.OnEvent(nil, "MAIL_SHOW")
+
+    -- (a) Switching tab2 fires Inbox:OnHide + SendMail:OnShow + MailFrameTab_OnClick + Tab2:OnClick -> coalesced to 1 RefreshPresetsUI & 1 BuildPresetRecipientEntries!
+    local refreshCalls, buildEntriesCalls = 0, 0
+    local origRefreshP = MH.RefreshPresetsUI
+    local origBuildE = MH.BuildPresetRecipientEntries
+    local origScanInbox = MH.ScanInboxItems
+    MH.RefreshPresetsUI = function(...) refreshCalls = refreshCalls + 1; return origRefreshP(...) end
+    MH.BuildPresetRecipientEntries = function(...) buildEntriesCalls = buildEntriesCalls + 1; return origBuildE(...) end
+    MH.ScanInboxItems = function(...) inboxScanCalls = inboxScanCalls + 1; return origScanInbox(...) end
+
+    tab2_34:Click()
+    eq(refreshCalls, 1, "AH-034a: Switching MailFrameTab2 coalesces 4 visibility hooks into 1 RefreshPresetsUI")
+    eq(buildEntriesCalls, 1, "AH-034b: Single RefreshPresetsUI calls BuildPresetRecipientEntries once (not 3x)")
+
+    -- Switching back to tab1 (Inbox) also coalesces to 1 RefreshPresetsUI and 1 BuildPresetRecipientEntries
+    refreshCalls, buildEntriesCalls, inboxScanCalls = 0, 0, 0
+    tab1_34:Click()
+    eq(refreshCalls, 1, "AH-034a: Switching MailFrameTab1 coalesces 4 visibility hooks into 1 RefreshPresetsUI")
+    eq(buildEntriesCalls, 1, "AH-034b: Inbox RefreshPresetsUI reuses entries across RefreshItemPickerUI (1 call, not 3)")
+    eq(inboxScanCalls, 1, "AH-034a: Inbox switch runs ScanInboxItems once")
+
+    -- (c) 1-page OnMouseWheel on itemPickerPanel and presetsPanel performs 0 inbox scans / 0 preset refreshes
+    refreshCalls, inboxScanCalls = 0, 0
+    local ipWheel = MH.itemPickerPanel:GetScript("OnMouseWheel")
+    local prWheel = MH.presetsPanel:GetScript("OnMouseWheel")
+    ipWheel(MH.itemPickerPanel, -1)
+    ipWheel(MH.itemPickerPanel, 1)
+    prWheel(MH.presetsPanel, -1)
+    prWheel(MH.presetsPanel, 1)
+    eq(inboxScanCalls, 0, "AH-034d: 1-page itemPickerPanel OnMouseWheel does 0 inbox scans")
+    eq(refreshCalls, 0, "AH-034d: 1-page presetsPanel OnMouseWheel does 0 preset refreshes")
+
+    -- (d) Typing in SendMailNameEditBox matching writDump recipient caches ScanBagWrits until BAG_UPDATE_DELAYED
+    tab2_34:Click()
+    bagScanCalls = 0
+    nb34:SetText("WritBanker")
+    eq(bagScanCalls, 1, "AH-034c: First match on WritBanker scans bags once")
+    nb34:SetText("WritBanker-Forever")
+    nb34:SetText("writbanker")
+    eq(bagScanCalls, 1, "AH-034c: Subsequent keystrokes reuse cached ScanBagWrits (0 extra bag scans)")
+    MH.OnEvent(nil, "BAG_UPDATE_DELAYED")
+    eq(bagScanCalls, 2, "AH-034c: BAG_UPDATE_DELAYED invalidates writ cache and refreshes count once")
+
+    -- (e) Blizzard SendMailFrame_Reset firing OnTextChanged/MAIL_SEND_INFO_UPDATE ({ skipItemPicker = true })
+    -- BEFORE SendMailFrame:OnHide on Tab 2 -> Tab 1 switch must NOT poison _lastVisSig or trap itemPickerPanel at 56px
+    inboxScanCalls = 0
+    if34:Show()
+    if if34._scripts.OnShow then if34._scripts.OnShow(if34) end
+    sf34:Hide()
+    nb34:SetText("") -- simulates SendMailFrame_Reset clearing nameBox before HookScript("OnHide")
+    MH.OnEvent(nil, "MAIL_SEND_INFO_UPDATE")
+    if sf34._scripts.OnHide then sf34._scripts.OnHide(sf34) end
+    check(MH.itemPickerPanel:IsShown() and MH.itemPickerPanel:GetHeight() > 56,
+        "AH-034e: Tab 2 -> Tab 1 switch expands itemPickerPanel (>56px) even when SendMailFrame_Reset fires skipItemPicker first")
+    eq(inboxScanCalls, 1, "AH-034e: Expanded Tab 2 -> Tab 1 switch scans inbox once")
+
+    -- And Inbox -> Send Mail where OnTextChanged fires skipItemPicker before SendMailFrame:OnShow still shows 56px itemPickerPanel
+    if34:Hide()
+    if if34._scripts.OnHide then if34._scripts.OnHide(if34) end
+    sf34:Show()
+    nb34:SetText("Goldbank") -- triggers RefreshPresetsUI({ skipItemPicker = true }) while picker is hidden
+    if sf34._scripts.OnShow then sf34._scripts.OnShow(sf34) end
+    check(MH.itemPickerPanel:IsShown() and MH.itemPickerPanel:GetHeight() == 56,
+        "AH-034e: Tab 1 -> Tab 2 switch shows 56px itemPickerPanel even when OnTextChanged fires skipItemPicker before OnShow")
+
+    MH.RefreshPresetsUI = origRefreshP
+    MH.BuildPresetRecipientEntries = origBuildE
+    MH.ScanInboxItems = origScanInbox
+    MH.OnEvent(nil, "MAIL_CLOSED")
+    _G.MailFrame, _G.InboxFrame, _G.SendMailFrame, _G.OpenMailFrame = savedMF, savedIF, savedSF, savedOF
+    _G.MailFrameTab1, _G.MailFrameTab2 = savedTab1, savedTab2
+    _G.MailFrameTab_OnClick, _G.OpenMail_Update = savedTabFn, savedOpenMailUpd
+    _G.SendMailNameEditBox = savedNameBox
+    _G.C_Container, _G.NUM_BAG_SLOTS = savedCCont, savedNumBags
+    _G.GetInboxNumItems, _G.GetInboxHeaderInfo, _G.GetInboxItem, _G.GetInboxItemLink = savedGetNum, savedGetHdr, savedGetItem, savedGetLink
+    _G.MerchantMasterDB.mailPresets = savedPresets
+    host.WRIT_BY_ITEM_ID = savedWritMap
+end
+
 print(string.format("PASS test_mail_and_logging (%d assertions)", assertions))

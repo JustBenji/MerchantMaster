@@ -17,7 +17,9 @@ local C = {
     HEADER_H = 44,
     MAX_SEARCH_ROWS = 8,
     SEARCH_ROW_H = 30,
+    SEARCH_DEBOUNCE_SEC = 0.14,
     QUICK_CHIPS = { "LOTUS", "TITAN", "ARCN", "DRMF", "RORB" },
+    QUICK_CHIP_SET = { LOTUS = true, TITAN = true, ARCN = true, DRMF = true, RORB = true },
     VIEW_KEYS = { "view1", "view2", "top20" },
     COL = {
         bgCanvas      = { 0.039, 0.051, 0.071, 1.00 }, -- #0A0D12
@@ -677,7 +679,33 @@ end
 
 function H.resolveActiveSymbol(self, target)
     local tgt = target or self._selectedTicker or "LOTUS"
+    if type(tgt) == "string" then
+        local up = tgt:upper():gsub("^%s+", ""):gsub("%s+$", "")
+        if C.QUICK_CHIP_SET[up] then return up end
+        local asNum = tonumber(up)
+        if asNum then tgt = floor(asNum) end
+    end
     local m = H.model()
+    if type(tgt) == "number" then
+        local id = floor(tgt)
+        local byId = m and m._top20Helpers and m._top20Helpers.FLAGSHIP_BY_ID
+        local sp = byId and byId[id]
+        if sp and type(sp.sym) == "string" and sp.sym ~= "" then
+            return sp.sym
+        end
+        if not self:IsShown() then
+            return tostring(id)
+        end
+    elseif not self:IsShown() then
+        local s = tostring(tgt):upper()
+        if #s > 8 then s = s:sub(1, 8) end
+        return s
+    end
+    local v1 = self._views and self._views.view1
+    local v1Sec = v1 and v1._snapshot and v1._snapshot.security
+    if v1Sec and (v1Sec.sym == tgt or v1Sec.itemID == tgt) and type(v1Sec.sym) == "string" and v1Sec.sym ~= "" then
+        return v1Sec.sym
+    end
     if m and type(m.GetSecurityQuote) == "function" then
         local ok, sec = pcall(m.GetSecurityQuote, tgt, H.getSnapshotOpts(self))
         if ok and type(sec) == "table" and type(sec.sym) == "string" and sec.sym ~= "" then
@@ -799,6 +827,7 @@ function H.showStatusTooltip(self, owner)
 end
 
 function H.hideSearchDropdown(self)
+    self._searchSeq = (self._searchSeq or 0) + 1
     if self._searchDD then
         self._searchDD:Hide()
     end
@@ -1016,6 +1045,8 @@ function Methods:Layout(w, h)
     local actKey = H.activeChildKey(self)
     local child = self._views[actKey]
     if child and type(child.Layout) == "function" then
+        child._lastShellW = bodyW
+        child._lastShellH = bodyH
         child:Layout(bodyW, bodyH)
     end
 end
@@ -1086,11 +1117,12 @@ function Methods:Render(force)
         return
     end
 
+    local willSetData = (type(child.SetData) == "function")
     if type(child.Layout) == "function" and (child._lastShellW ~= bodyW or child._lastShellH ~= bodyH) then
         child._lastShellW = bodyW
         child._lastShellH = bodyH
         local prevSnap = child._snapshot or child._snap
-        child:Layout(bodyW, bodyH)
+        child:Layout(bodyW, bodyH, willSetData)
         if prevSnap then child._renderedOnce = true end
     end
     local initTf = nil
@@ -1130,6 +1162,7 @@ function Methods:Render(force)
         child:Render()
     end
     self._lastRenderSig = renderSig
+    self._renderSeq = (self._renderSeq or 0) + 1
 end
 
 function Methods:Refresh(force)
@@ -1139,16 +1172,9 @@ function Methods:Refresh(force)
     self:Render(false)
 end
 
-function Methods:Invalidate()
+function H.invalidateShellViews(self)
     self._invalEpoch = (self._invalEpoch or 0) + 1
     self._lastRenderSig = nil
-    local m = H.model()
-    if m and type(m.Invalidate) == "function" then
-        m.Invalidate()
-    end
-    if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
-        ns.GoblinFinanceTop20.Invalidate()
-    end
     for _, v in pairs(self._views) do
         if v then
             v._snapshot = nil
@@ -1158,6 +1184,17 @@ function Methods:Invalidate()
             v._isDirectSnap = false
             v._dirty = true
         end
+    end
+end
+
+function Methods:Invalidate()
+    H.invalidateShellViews(self)
+    local m = H.model()
+    if m and type(m.Invalidate) == "function" then
+        m.Invalidate()
+    end
+    if ns.GoblinFinanceTop20 and type(ns.GoblinFinanceTop20.Invalidate) == "function" then
+        ns.GoblinFinanceTop20.Invalidate()
     end
 end
 
@@ -1253,6 +1290,7 @@ function Methods:ApplyExternalSearch(query, openFirst)
         H.hideSearchDropdown(self)
         return {}
     end
+    self._searchSeq = (self._searchSeq or 0) + 1
     local results = H.populateSearchDropdown(self, q)
     if openFirst and results and results[1] then
         H.selectSearchResult(self, results[1])
@@ -1431,11 +1469,28 @@ function H.buildHeader(self, root)
         if empty then
             H.hideSearchDropdown(self)
         else
-            H.populateSearchDropdown(self, txt)
+            self._searchSeq = (self._searchSeq or 0) + 1
+            local seq = self._searchSeq
+            local timer = _G.C_Timer
+            if timer and type(timer.After) == "function" then
+                timer.After(C.SEARCH_DEBOUNCE_SEC, function()
+                    if self._searchSeq ~= seq then return end
+                    if not self:IsShown() then return end
+                    local curTxt = (eb.GetText and eb:GetText()) or ""
+                    if curTxt == "" then
+                        H.hideSearchDropdown(self)
+                    else
+                        H.populateSearchDropdown(self, curTxt)
+                    end
+                end)
+            else
+                H.populateSearchDropdown(self, txt)
+            end
         end
     end)
     box:SetScript("OnEditFocusGained", function(eb)
         local txt = eb:GetText() or ""
+        self._searchSeq = (self._searchSeq or 0) + 1
         H.populateSearchDropdown(self, txt)
     end)
     box:SetScript("OnEscapePressed", function(eb)
@@ -1444,6 +1499,7 @@ function H.buildHeader(self, root)
     end)
     box:SetScript("OnEnterPressed", function(eb)
         local txt = eb:GetText() or ""
+        self._searchSeq = (self._searchSeq or 0) + 1
         local list = H.populateSearchDropdown(self, txt)
         if list and list[1] then
             H.selectSearchResult(self, list[1])
@@ -1585,11 +1641,18 @@ function H.buildHeader(self, root)
     refTxt:SetText("Refresh")
     H.setTextCol(refTxt, C.COL.textPrimary)
     refBtn:SetScript("OnClick", function()
-        self:Invalidate()
         if self._opts and type(self._opts.onRefresh) == "function" then
+            H.invalidateShellViews(self)
+            local seqBefore = self._renderSeq or 0
             pcall(self._opts.onRefresh)
+            if (self._renderSeq or 0) == seqBefore then
+                self:Invalidate()
+                self:Render(false)
+            end
+        else
+            self:Invalidate()
+            self:Render(false)
         end
-        self:Render(false)
     end)
     refBtn:SetScript("OnEnter", function(b)
         H.setVertCol(b._bg, C.COL.bgRefreshHov)

@@ -1778,4 +1778,298 @@ do
     end
 end
 
+---------------------------------------------------------------------------------------------------
+-- 17. Phase 2 Regression Tests: UI-033 & UI-034 (Brief half)
+---------------------------------------------------------------------------------------------------
+do
+    resetLedger()
+    local tP2 = dayOffset(0, 14)
+    hostEnv.setFixtureNow(tP2)
+    local dP2 = Store.DayKey(tP2)
+    local dP2Prev = Store.DayKey(tP2 - DAY_SEC)
+
+    Store.SaveSnapshot(CHAR_MAIN, dP2Prev, { gold = 500000, items = 200000, listed = 100000, econ = ECON, time = tP2 - DAY_SEC })
+    Store.SaveSnapshot(CHAR_MAIN, dP2, { gold = 600000, items = 250000, listed = 150000, econ = ECON, time = tP2 })
+    Store.Append({
+        char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 10504, qty = 2,
+        total = 80000, cogs = 30000, time = tP2 - 600,
+        extra = { gross = 84210, fee = 4210, name = "Green Lens" },
+    })
+    Store.Append({
+        char = CHAR_MAIN, econ = ECON, type = "CRAFT", itemID = 10504, qty = 2,
+        total = 0, cogs = 0, time = tP2 - 1200,
+        extra = { spellID = 12717, name = "Green Lens" },
+    })
+
+    local recP2 = {
+        key = "p2_green_lens", spellID = 12717, name = "Green Lens", outputItemID = 10504,
+        reagents = { { itemID = 4304, qty = 8 } },
+    }
+    local origBySpell = ns.RECIPES_BY_SPELL
+    local origByOutput = ns.RECIPES_BY_OUTPUT
+    local origResolveRg = ns.ResolveRecipeReagents
+    local origGetRgCost = ns.GetReagentUnitCost
+    local origGetNumListed = ns.GetNumListed
+    local origTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+    local origGetMoney = _G.GetMoney
+    local origGetPriceRev = ns.GetPriceDataRevision
+    local origIterDays = Store.IterDays
+    local origPfSeries = Model and Model.PortfolioSeries
+    local origModelCompute = Model and Model.Compute
+    local origBriefInvCache = Brief.InvalidateCache
+
+    local fakeGold = 600000
+    local fakePriceRev = 900
+    local fakeFreshness = "1m ago"
+    local rgCostCalls = 0
+    local iterCalls = 0
+    local pfSeriesCalls = 0
+    local pfLastOpts = nil
+    local modelComputePfCalls = 0
+
+    _G.GetMoney = function() return fakeGold end
+    ns.GetPriceDataRevision = function() return fakePriceRev end
+    ns.RECIPES_BY_SPELL = { [12717] = recP2 }
+    ns.RECIPES_BY_OUTPUT = { [10504] = { recP2 } }
+    ns.ResolveRecipeReagents = function(r) return r.reagents end
+    ns.GetReagentUnitCost = function(id)
+        rgCostCalls = rgCostCalls + 1
+        if id == 4304 then return 600, "Live AH", false end
+        return nil, nil, false
+    end
+    ns.GetNumListed = function(id) return (id == 4304) and 20 or 0 end
+    local curDayP2 = math.floor(tP2 / 86400)
+    ns.MarketScan = ns.MarketScan or {}
+    ns.MarketScan.GetItemTrend7d = function(id)
+        if id == 4304 then
+            return {
+                points = {
+                    { d = curDayP2 - 2, price = 900 },
+                    { d = curDayP2 - 1, price = 900 },
+                    { d = curDayP2,     price = 600 },
+                },
+            }
+        end
+        return { points = {} }
+    end
+    Store.IterDays = function(...)
+        iterCalls = iterCalls + 1
+        return origIterDays(...)
+    end
+    if Model then
+        Model.PortfolioSeries = function(opts)
+            pfSeriesCalls = pfSeriesCalls + 1
+            pfLastOpts = opts
+            return origPfSeries(opts)
+        end
+        Model.Compute = function(kind, ...)
+            if kind == "portfolio" then modelComputePfCalls = modelComputePfCalls + 1 end
+            return origModelCompute(kind, ...)
+        end
+    end
+
+    local hostP2 = CreateFrame("Frame", nil, UIParent)
+    hostP2:SetSize(1400, 760)
+    hostP2:Show()
+    local viewP2 = Brief.Create(hostP2, {
+        getEconKey = function() return ECON end,
+        getFreshnessText = function() return fakeFreshness end,
+    })
+    viewP2:Layout(1400, 760)
+    Brief.InvalidateCache()
+    iterCalls, rgCostCalls, pfSeriesCalls, modelComputePfCalls = 0, 0, 0, 0
+    viewP2:Show()
+    viewP2:Refresh(false)
+    local stP2 = viewP2:GetState()
+
+    -- UI-033 (3): readPortfolio uses Model.PortfolioSeries(skipIntraday=true), never Model.Compute("portfolio")
+    check(pfSeriesCalls == 1 and modelComputePfCalls == 0
+        and pfLastOpts and pfLastOpts.char == "all" and pfLastOpts.skipIntraday == true,
+        string.format("UI-033: readPortfolio uses Model.PortfolioSeries(skipIntraday=true) (pf=%d, compute=%d)",
+            pfSeriesCalls, modelComputePfCalls))
+    check(iterCalls >= 1 and rgCostCalls >= 1 and #(stP2.alerts or {}) >= 1,
+        string.format("UI-033: cold Brief refresh populates ledger summary & reagent drops (iter=%d, rg=%d, alerts=%d)",
+            iterCalls, rgCostCalls, #(stP2.alerts or {})))
+
+    -- UI-033 (1) & UI-034: freshness, mode, and width/height excluded from renderSig
+    local sumWrapCalls, dropsWrapCalls = 0, 0
+    local origCompSumP2 = Brief.ComputeAHSalesSummary
+    local origCompDropsP2 = Brief.ComputeReagentPriceDrops
+    Brief.ComputeAHSalesSummary = function(...) sumWrapCalls = sumWrapCalls + 1; return origCompSumP2(...) end
+    Brief.ComputeReagentPriceDrops = function(...) dropsWrapCalls = dropsWrapCalls + 1; return origCompDropsP2(...) end
+
+    -- Freshness tick updates metaPill text on fast-return with 0 rebuilds
+    fakeFreshness = "2m ago"
+    pfSeriesCalls, sumWrapCalls, dropsWrapCalls = 0, 0, 0
+    viewP2:Refresh(false)
+    local pillFs = viewP2.metaPill and (viewP2.metaPill.label or viewP2.metaPill.fs)
+    local pillTxt = (pillFs and pillFs.GetText and pillFs:GetText()) or ""
+    check(pillTxt == (ECON .. " | 2m ago") and sumWrapCalls == 0 and pfSeriesCalls == 0 and dropsWrapCalls == 0,
+        "UI-033: freshness tick updates metaPill on fast-return with 0 rebuilds (pill=" .. tostring(pillTxt) .. ")")
+
+    -- Mode toggle does NOT bust renderSig
+    viewP2:SetMode("bloomberg", true)
+    viewP2:Refresh(false)
+    viewP2:SetMode("brief", true)
+    viewP2:Refresh(false)
+    check(sumWrapCalls == 0 and pfSeriesCalls == 0 and dropsWrapCalls == 0,
+        "UI-034: SetMode does not bust Brief renderSig (sum=" .. tostring(sumWrapCalls) .. ")")
+
+    -- Resize across compactKpi threshold (1400 -> 960 -> 1600) updates KPI labels in Layout with 0 Refresh rebuilds
+    viewP2:Layout(960, 540)
+    local compactWealthSub = viewP2.kpiWealth.subFs:GetText() or ""
+    local compactBestSub = viewP2.kpiBest.subFs:GetText() or ""
+    viewP2:Refresh(false)
+    check(compactWealthSub:find("%d+/%d+/%d+%%") ~= nil and compactBestSub:find("%(Top ") ~= nil
+        and sumWrapCalls == 0 and pfSeriesCalls == 0 and dropsWrapCalls == 0,
+        "UI-033: compact Layout updates KPI labels without busting renderSig (" .. compactWealthSub .. " / " .. compactBestSub .. ")")
+
+    viewP2:Layout(1600, 642)
+    local wideWealthSub = viewP2.kpiWealth.subFs:GetText() or ""
+    local wideBestSub = viewP2.kpiBest.subFs:GetText() or ""
+    viewP2:Refresh(false)
+    check(wideWealthSub:find("G %d+%% / Inv %d+%% / AH %d+%%") ~= nil and wideBestSub:find("| Top: ") ~= nil
+        and sumWrapCalls == 0 and pfSeriesCalls == 0 and dropsWrapCalls == 0,
+        "UI-033: wide Layout restores full KPI labels without busting renderSig (" .. wideWealthSub .. " / " .. wideBestSub .. ")")
+
+    Brief.ComputeAHSalesSummary = origCompSumP2
+    Brief.ComputeReagentPriceDrops = origCompDropsP2
+
+    -- UI-033 (2) & (4): Snapshot Save (Store.version bump) & 1c gold change keep ahCache AND reagentDropsCache warm
+    iterCalls, rgCostCalls = 0, 0
+    local prevAccVer = Store.accountingVersion
+    Store.SaveSnapshot(CHAR_MAIN, dP2, { gold = 600001, items = 250000, listed = 150000, econ = ECON, time = tP2 + 60 })
+    fakeGold = 600001
+    viewP2:Refresh(false)
+    check(Store.accountingVersion == prevAccVer and iterCalls == 0 and rgCostCalls == 0,
+        string.format("UI-033: SaveSnapshot + 1c gold refresh keeps ahCache and reagentDropsCache warm (iter=%d, rg=%d)",
+            iterCalls, rgCostCalls))
+
+    -- Hidden priceRev bump + OnShow preserves ahCache (0 IterDays) while re-evaluating reagentDropsCache
+    viewP2:Hide()
+    fakePriceRev = fakePriceRev + 1
+    iterCalls, rgCostCalls = 0, 0
+    viewP2:Show()
+    check(iterCalls == 0 and rgCostCalls >= 1,
+        string.format("UI-033: OnShow after priceRev bump preserves ahCache (iter=%d) and refreshes reagentDropsCache (rg=%d)",
+            iterCalls, rgCostCalls))
+
+    -- Store.Append(AH_SELL) bumps Store.accountingVersion and DOES rescan ahCache
+    iterCalls = 0
+    Store.Append({
+        char = CHAR_MAIN, econ = ECON, type = "AH_SELL", itemID = 10504, qty = 1,
+        total = 42000, cogs = 15000, time = tP2 - 120,
+        extra = { gross = 44210, fee = 2210, name = "Green Lens" },
+    })
+    viewP2:Refresh(false)
+    check(iterCalls >= 1,
+        "UI-033: AH_SELL accountingVersion bump invalidates ahCache and rescans ledger (iter=" .. tostring(iterCalls) .. ")")
+
+    -- UI-033 (3) safety: readPortfolio zero-series GetMoney fallback NEVER mutates cached PortfolioSeries table
+    local sharedZeroPf = { series = {}, intraday = {}, latestTotal = 0, latestGold = 0, latestItems = 0, latestListed = 0 }
+    if Model then
+        Model.PortfolioSeries = function() return sharedZeroPf end
+    end
+    fakeGold = 98765
+    viewP2:Refresh(true)
+    check(sharedZeroPf.latestTotal == 0 and sharedZeroPf.latestGold == 0
+        and stP2.portfolio and stP2.portfolio.latestTotal == 98765 and stP2.portfolio.latestGold == 98765,
+        "UI-033: readPortfolio GetMoney fallback returns fresh table without mutating cached PortfolioSeries")
+    if Model then
+        Model.PortfolioSeries = function(opts)
+            pfSeriesCalls = pfSeriesCalls + 1
+            pfLastOpts = opts
+            return origPfSeries(opts)
+        end
+    end
+    viewP2:Refresh(true)
+
+    -- UI-034 (Brief half): Brief.Invalidate dedup across 2 views, view:Invalidate preserves caches, currency/range/wealthMode preserve ahCache
+    local viewP2B = Brief.Create(hostP2, { getEconKey = function() return ECON end })
+    viewP2B:Hide()
+    local invCacheCalls = 0
+    Brief.InvalidateCache = function(...)
+        invCacheCalls = invCacheCalls + 1
+        return origBriefInvCache(...)
+    end
+
+    Brief.Invalidate()
+    check(invCacheCalls == 1 and stP2.lastRenderSig == nil and viewP2B:GetState().lastRenderSig == nil,
+        string.format("UI-034: Brief.Invalidate() calls InvalidateCache once across 2 views (invCacheCalls=%d)", invCacheCalls))
+
+    viewP2:Refresh(false)
+    invCacheCalls = 0
+    viewP2:Invalidate()
+    check(invCacheCalls == 0 and stP2.lastRenderSig == nil,
+        string.format("UI-034: view:Invalidate() clears renderSig with 0 module InvalidateCache calls (invCacheCalls=%d)", invCacheCalls))
+    Brief.InvalidateCache = origBriefInvCache
+
+    -- Currency invalidation preserves ahCache & reagentDropsCache AND avoids 2nd redraw when curCurRev already rendered
+    viewP2:Refresh(false)
+    iterCalls, rgCostCalls = 0, 0
+    Brief.Invalidate("currency")
+    viewP2:Invalidate("currency")
+    check(stP2.lastRenderSig ~= nil,
+        "UI-034: Brief.Invalidate('currency') + view:Invalidate('currency') preserve lastRenderSig when curCurRev already rendered")
+    local origCompSumCur = Brief.ComputeAHSalesSummary
+    local curSumCalls = 0
+    Brief.ComputeAHSalesSummary = function(...) curSumCalls = curSumCalls + 1; return origCompSumCur(...) end
+    viewP2:Refresh(false)
+    Brief.ComputeAHSalesSummary = origCompSumCur
+    check(curSumCalls == 0 and iterCalls == 0 and rgCostCalls == 0,
+        string.format("UI-034: trailing Refresh(false) after currency invalidation skips duplicate rebuild (sum=%d, iter=%d, rg=%d)",
+            curSumCalls, iterCalls, rgCostCalls))
+
+    -- Actual currency revision bump + _OnCurrencyChanged keeps ahCache & reagentDropsCache warm (0 IterDays, 0 rgCost)
+    iterCalls, rgCostCalls = 0, 0
+    if Theme and Theme.BumpCurrencyRevision then Theme.BumpCurrencyRevision() end
+    viewP2:_OnCurrencyChanged()
+    Brief.Invalidate("currency")
+    viewP2:Invalidate("currency")
+    viewP2:Refresh(false)
+    check(iterCalls == 0 and rgCostCalls == 0,
+        string.format("UI-034: currency bump + _OnCurrencyChanged + Invalidate('currency') keeps ahCache & reagentDropsCache warm (iter=%d, rg=%d)",
+            iterCalls, rgCostCalls))
+
+    -- Range & wealthMode toggles keep raw-copper ahCache warm (0 InvalidateCache calls, 0 30d computeAHBase scans)
+    local toggleInvCalls, toggleAhBaseIters = 0, 0
+    Brief.InvalidateCache = function(...)
+        toggleInvCalls = toggleInvCalls + 1
+        return origBriefInvCache(...)
+    end
+    Store.IterDays = function(fromDay, toDay, fn, ...)
+        if fromDay ~= dP2Prev then toggleAhBaseIters = toggleAhBaseIters + 1 end
+        return origIterDays(fromDay, toDay, fn, ...)
+    end
+    viewP2:SetRange("14d", false)
+    if viewP2.wealthToggle and viewP2.wealthToggle.SetActive then
+        viewP2.wealthToggle:SetActive("daily", false)
+        viewP2.wealthToggle:SetActive("hourly", false)
+    end
+    viewP2:SetRange("7d", false)
+    Brief.InvalidateCache = origBriefInvCache
+    Store.IterDays = origIterDays
+    check(toggleInvCalls == 0 and toggleAhBaseIters == 0,
+        string.format("UI-034: range & wealthMode toggles keep raw-copper ahCache warm (inv=%d, ahBaseIters=%d)",
+            toggleInvCalls, toggleAhBaseIters))
+
+    -- Cleanup
+    viewP2B:Hide(); viewP2:Hide(); hostP2:Hide()
+    ns.RECIPES_BY_SPELL = origBySpell
+    ns.RECIPES_BY_OUTPUT = origByOutput
+    ns.ResolveRecipeReagents = origResolveRg
+    ns.GetReagentUnitCost = origGetRgCost
+    ns.GetNumListed = origGetNumListed
+    if ns.MarketScan then ns.MarketScan.GetItemTrend7d = origTrend7d end
+    _G.GetMoney = origGetMoney
+    ns.GetPriceDataRevision = origGetPriceRev
+    Store.IterDays = origIterDays
+    if Model then
+        Model.PortfolioSeries = origPfSeries
+        Model.Compute = origModelCompute
+    end
+    Brief.InvalidateCache = origBriefInvCache
+    Brief.InvalidateCache()
+end
+
 print("PASS dashboard_brief: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

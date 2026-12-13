@@ -113,7 +113,6 @@ local C = {
     },
     CORR_WINS = { "24H", "7D", "ALL" },
     SMA_ROW_Y = { -31, -48 },
-    RRG_RADII = { 24, 34, 46, 60, 74, 88, 102 },
     SCREENER_COLS = {
         { key = "sym",         label = "TICKER / SECTOR", ratio = 0.146, align = "LEFT",   tip = "Item ticker and WoW market sector. Click row to open Deep Dive." },
         { key = "last",        label = "LAST",            ratio = 0.088, align = "RIGHT",  tip = "Current lowest AH buyout price (Ask #1) in gold." },
@@ -767,15 +766,34 @@ function H.toggleSectorFilter(view, secName)
         view.activeSector = secName
     end
     view.screenerOffset = 0
-    view:Render()
+    if view._snap then
+        H.renderTreemap(view, view._snap)
+        H.renderRRG(view, view._snap)
+        H.renderScreener(view, view._snap)
+    else
+        view:Render()
+    end
+end
+
+function H.updateScreenerHover(view)
+    if not view or type(view.scrRows) ~= "table" then return end
+    local hov = view._hoveredTicker
+    for i = 1, #view.scrRows do
+        local r = view.scrRows[i]
+        if r and r._hover then
+            if hov ~= nil and r._rowData and r._rowData.sym == hov and r:IsShown() then
+                r._hover:Show()
+            else
+                r._hover:Hide()
+            end
+        end
+    end
 end
 
 function H.setHoveredTicker(view, sym)
     if not view or view._hoveredTicker == sym then return end
     view._hoveredTicker = sym
-    if view._snap then
-        H.renderScreener(view, view._snap)
-    end
+    H.updateScreenerHover(view)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1191,14 +1209,20 @@ function H.rrgModeSecClick(btn)
     local view = btn._view
     if not view or not view.showTickersInRRG then return end
     view.showTickersInRRG = false
-    view:Render()
+    local snap = H.buildSnapshot(view)
+    if snap then
+        H.renderRRG(view, snap)
+    end
 end
 
 function H.rrgModeAllClick(btn)
     local view = btn._view
     if not view or view.showTickersInRRG then return end
     view.showTickersInRRG = true
-    view:Render()
+    local snap = H.buildSnapshot(view)
+    if snap then
+        H.renderRRG(view, snap)
+    end
 end
 
 function H.rrgSecRowClick(btn)
@@ -1502,7 +1526,11 @@ function H.filterChipClick(btn)
     if not view or not btn._filterKey then return end
     view.activeFilter = btn._filterKey
     view.screenerOffset = 0
-    view:Render()
+    if view._snap then
+        H.renderScreener(view, view._snap)
+    else
+        view:Render()
+    end
 end
 
 function H.filterChipEnter(btn)
@@ -1653,7 +1681,13 @@ function H.clearSecBtnClick(btn)
     if view then
         view.activeSector = nil
         view.screenerOffset = 0
-        view:Render()
+        if view._snap then
+            H.renderTreemap(view, view._snap)
+            H.renderRRG(view, view._snap)
+            H.renderScreener(view, view._snap)
+        else
+            view:Render()
+        end
     end
 end
 
@@ -1891,7 +1925,10 @@ function H.corrModeClick(btn)
     if not view or not btn._modeKey then return end
     if view.corrMode == btn._modeKey then return end
     view.corrMode = btn._modeKey
-    view:Render()
+    local snap = H.buildSnapshot(view)
+    if snap then
+        H.renderCorrelation(view, snap)
+    end
 end
 
 function H.corrKpiColor(idx, val)
@@ -2536,172 +2573,6 @@ function H.renderTreemap(view, snap)
     end
 end
 
-function H.ptSegDist(px, py, x1, y1, x2, y2)
-    local dx, dy = x2 - x1, y2 - y1
-    local len2 = dx * dx + dy * dy
-    if len2 < 1e-6 then return sqrt((px - x1) * (px - x1) + (py - y1) * (py - y1)) end
-    local t = H.clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1)
-    local rx, ry = px - (x1 + t * dx), py - (y1 + t * dy)
-    return sqrt(rx * rx + ry * ry)
-end
-
-function H.rrgBoxPenalty(bx, by, lblW, lblH, headX, headY, cx, cy, sc, nPl, nSeg, nDot, ownHeadIdx)
-    local bx2, by2 = bx + lblW, by + lblH
-    local bcx, bcy = bx + lblW * 0.5, by + lblH * 0.5
-    local pen = 0
-    local plX, plY, plW, plH = sc.plX, sc.plY, sc.plW, sc.plH
-    for i = 1, nPl do
-        local px, py, pw, ph = plX[i], plY[i], plW[i], plH[i]
-        if not (bx2 + 6 < px or bx > px + pw + 6 or by2 + 5 < py or by > py + ph + 5) then
-            pen = pen + 5000
-        elseif not (bx2 + 10 < px or bx > px + pw + 10 or by2 + 8 < py or by > py + ph + 8) then
-            pen = pen + 350
-        end
-    end
-    if bx <= cx + 4 and bx2 >= cx - 4 then pen = pen + 900 end
-    if by <= cy + 4 and by2 >= cy - 4 then pen = pen + 900 end
-    if (bcx < cx) ~= (headX < cx) then pen = pen + 3800 end
-    if (bcy < cy) ~= (headY < cy) then pen = pen + 3800 end
-
-    -- Strict 9-point box perimeter & center clearance against all comet tail segments (zero allocs)
-    local sx1, sy1, sx2, sy2 = sc.sx1, sc.sy1, sc.sx2, sc.sy2
-    for si = 1, nSeg do
-        local a1, b1, a2, b2 = sx1[si], sy1[si], sx2[si], sy2[si]
-        local d
-        d = H.ptSegDist(bx,  by,  a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bcx, by,  a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bx2, by,  a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bx,  bcy, a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bcx, bcy, a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bx2, bcy, a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bx,  by2, a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bcx, by2, a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-        d = H.ptSegDist(bx2, by2, a1, b1, a2, b2); if d < 9 then pen = pen + 400 elseif d < 15 then pen = pen + 85 end
-    end
-
-    -- Strict clearance from every head & trail dot
-    local dxs, dys = sc.dx, sc.dy
-    for di = 1, nDot do
-        local dtx, dty = dxs[di], dys[di]
-        local qx = H.clamp(dtx, bx, bx2)
-        local qy = H.clamp(dty, by, by2)
-        local dd = sqrt((dtx - qx) * (dtx - qx) + (dty - qy) * (dty - qy))
-        if di == ownHeadIdx then
-            if dd < 10 then pen = pen + 1200
-            elseif dd < 14 then pen = pen + 140 end
-        else
-            if dd < 8 then pen = pen + 900
-            elseif dd < 12 then pen = pen + 110 end
-        end
-    end
-    return pen
-end
-
-function H.polishRRGLabels(view, rrg)
-    local pane = view.rrgPane
-    if not pane or type(pane._entities) ~= "table" or type(rrg.entities) ~= "table" then return end
-    local w = pane:GetWidth() or 0
-    local h = pane:GetHeight() or 0
-    if w < 100 or h < 80 then return end
-
-    local padL, padR, padB, padT = 34, 12, 24, 12
-    local plotW = max(60, w - padL - padR)
-    local plotH = max(60, h - padB - padT)
-    local minX, maxX = rrg.minX or 94, rrg.maxX or 106
-    local minY, maxY = rrg.minY or 94, rrg.maxY or 106
-    local spanX = max(1e-4, maxX - minX)
-    local spanY = max(1e-4, maxY - minY)
-    local cx = padL + ((100 - minX) / spanX) * plotW
-    local cy = padB + ((100 - minY) / spanY) * plotH
-
-    local sc = view._rrgScratch
-    local ents = rrg.entities
-    local nEnt = min(#ents, #pane._entities)
-    local nDot, nSeg = 0, 0
-    for i = 1, nEnt do
-        local pts = ents[i].pts
-        local m = type(pts) == "table" and #pts or 0
-        sc.pLen[i] = m
-        sc.headIdx[i] = 0
-        for j = 1, m do
-            local px = H.clamp(padL + ((pts[j].x - minX) / spanX) * plotW, padL, padL + plotW)
-            local py = H.clamp(padB + ((pts[j].y - minY) / spanY) * plotH, padB, padB + plotH)
-            nDot = nDot + 1
-            sc.dx[nDot] = px
-            sc.dy[nDot] = py
-            if j == m then sc.headIdx[i] = nDot end
-            if j > 1 then
-                nSeg = nSeg + 1
-                sc.sx1[nSeg] = sc.dx[nDot - 1]
-                sc.sy1[nSeg] = sc.dy[nDot - 1]
-                sc.sx2[nSeg] = px
-                sc.sy2[nSeg] = py
-            end
-        end
-    end
-
-    sc.plX[1], sc.plY[1], sc.plW[1], sc.plH[1] = padL + 2,          padB + plotH - 22, 82, 20
-    sc.plX[2], sc.plY[2], sc.plW[2], sc.plH[2] = padL + plotW - 74, padB + plotH - 22, 72, 20
-    sc.plX[3], sc.plY[3], sc.plW[3], sc.plH[3] = padL + 2,          padB + 2,          72, 20
-    sc.plX[4], sc.plY[4], sc.plW[4], sc.plH[4] = padL + plotW - 88, padB + 2,          86, 20
-    local nPl = 4
-    local activeSec = view.activeSector
-
-    for i = 1, nEnt do
-        local ent = ents[i]
-        local slot = pane._entities[i]
-        local m = sc.pLen[i]
-        if slot and slot.pill and slot.pill:IsShown() and m >= 2 then
-            local hi = sc.headIdx[i]
-            local headX, headY = sc.dx[hi], sc.dy[hi]
-            local prevX, prevY = sc.dx[hi - 1], sc.dy[hi - 1]
-            local lblW = slot.pill:GetWidth() or 54
-            local lblH = slot.pill:GetHeight() or 15
-            local inAng = atan2(prevY - headY, prevX - headX)
-            local outAng = atan2(headY - cy, headX - cx)
-            local bestX, bestY, bestPen = headX + 12, headY + 12, 1e18
-
-            for ri = 1, #C.RRG_RADII do
-                local rad = C.RRG_RADII[ri]
-                for ai = 0, 23 do
-                    local ang = (ai / 24.0) * pi * 2.0
-                    local bx = H.clamp(headX + cos(ang) * rad - lblW * 0.5, padL + 5, padL + plotW - lblW - 5)
-                    local by = H.clamp(headY + sin(ang) * rad - lblH * 0.5, padB + 5, padB + plotH - lblH - 5)
-                    local dIn = abs(atan2(sin(ang - inAng), cos(ang - inAng)))
-                    local dOut = abs(atan2(sin(ang - outAng), cos(ang - outAng)))
-                    local pen = rad * 0.35 + dOut * 2.0 + (dIn < 0.78 and 130 or 0)
-                        + H.rrgBoxPenalty(bx, by, lblW, lblH, headX, headY, cx, cy, sc, nPl, nSeg, nDot, hi)
-                    if pen < bestPen then
-                        bestPen = pen
-                        bestX, bestY = bx, by
-                    end
-                end
-            end
-
-            nPl = nPl + 1
-            sc.plX[nPl], sc.plY[nPl], sc.plW[nPl], sc.plH[nPl] = bestX, bestY, lblW, lblH
-            slot.pill:ClearAllPoints()
-            slot.pill:SetPoint("BOTTOMLEFT", pane, "BOTTOMLEFT", bestX, bestY)
-
-            local isSec = ent.kind == "sector"
-            local dimmed = activeSec and (isSec and ent.label ~= activeSec or (not isSec and ent.sector ~= activeSec))
-            local alphaMult = dimmed and 0.22 or 1.0
-            local col = ent.color or C.COLORS.info
-            local nearX = H.clamp(headX, bestX, bestX + lblW)
-            local nearY = H.clamp(headY, bestY, bestY + lblH)
-            local dx, dy = nearX - headX, nearY - headY
-            local dist = sqrt(dx * dx + dy * dy)
-            if dist > 8 and slot.leader then
-                local ux, uy = dx / dist, dy / dist
-                local rim = isSec and 5.5 or 4.0
-                H.setLine(slot.leader, pane, headX + ux * rim, headY + uy * rim, nearX, nearY, 1.0, col, 0.55 * alphaMult)
-            elseif slot.leader then
-                slot.leader:Hide()
-            end
-        end
-    end
-end
-
 function H.renderRRG(view, snap)
     local rrg = snap and snap.rrg
     if not rrg then return end
@@ -2721,8 +2592,8 @@ function H.renderRRG(view, snap)
     end
 
     view._rrgOpts.activeSector = view.activeSector
+    view._rrgOpts.cacheKey = view.showTickersInRRG
     view.rrgPane:Render(rrg, view._rrgOpts)
-    H.polishRRGLabels(view, rrg)
 
     local sectors = rrg.sectors or C.EMPTY_TBL
     for i = 1, C.MAX_RRG_SECTORS do
@@ -3617,11 +3488,44 @@ function Proto:IsShown()
     return self.frame and self.frame:IsShown() or false
 end
 
-function Proto:Layout(w, h)
+function H.buildSnapshot(view)
+    local mdl = H.model()
+    if not mdl or type(mdl.BuildView2Snapshot) ~= "function" then return nil end
+    local winKey = view.corrWinKey
+    if view.corrWindow and view.corrWindow ~= view._lastCorrWin then
+        winKey = view.corrWindow
+    elseif view.corrWinKey and view.corrWinKey ~= view._lastCorrWin then
+        winKey = view.corrWinKey
+    end
+    winKey = H.normCorrWin(winKey)
+    view.corrWinKey = winKey
+    view.corrWindow = winKey
+    view._lastCorrWin = winKey
+
+    local baseOpts = view.snapshotOpts
+    if not baseOpts and view.opts and type(view.opts.getSnapshotOpts) == "function" then
+        local ok, res = pcall(view.opts.getSnapshotOpts)
+        if ok and type(res) == "table" then baseOpts = res end
+    end
+    local snapOpts = view._callOpts
+    snapOpts.econKey = baseOpts and (baseOpts.econKey or baseOpts.econ or baseOpts.economy) or nil
+    snapOpts.now = baseOpts and baseOpts.now or nil
+    snapOpts.corrMode = view.corrMode or "sectors"
+    snapOpts.corrWindow = winKey
+    local snap = mdl.BuildView2Snapshot(winKey, view.showTickersInRRG, snapOpts)
+    if snap then
+        view._snap = snap
+        view._dirty = false
+    end
+    return snap
+end
+
+function Proto:Layout(w, h, skipRender)
     local fw = tonumber(w) or (self.frame and self.frame.GetWidth and tonumber(self.frame:GetWidth())) or self._w or 1360
     local fh = tonumber(h) or (self.frame and self.frame.GetHeight and tonumber(self.frame:GetHeight())) or self._h or 780
     fw = max(760, floor(fw + 0.5))
     fh = max(460, floor(fh + 0.5))
+    local changed = (not self._laidOut) or self._w ~= fw or self._h ~= fh
     self._w, self._h = fw, fh
 
     self._inLayout = true
@@ -3645,9 +3549,14 @@ function Proto:Layout(w, h)
     H.layoutLeftColumn(self, padX, wsTop, leftW, wsH, gapY)
     H.layoutRightColumn(self, rightX, wsTop, rightW, wsH, gapY)
 
+    self._laidOut = true
     self._inLayout = false
-    if self._snap then
-        self:Render()
+    if (not skipRender) and changed and self._snap then
+        if self:IsShown() then
+            self:Render()
+        else
+            self._dirty = true
+        end
     end
 end
 
@@ -3671,33 +3580,8 @@ function Proto:SetData(corrWinKey, showTickersInRRG, snapshotOpts)
 end
 
 function Proto:Render()
-    local mdl = H.model()
-    if not mdl or type(mdl.BuildView2Snapshot) ~= "function" then return end
-    local winKey = self.corrWinKey
-    if self.corrWindow and self.corrWindow ~= self._lastCorrWin then
-        winKey = self.corrWindow
-    elseif self.corrWinKey and self.corrWinKey ~= self._lastCorrWin then
-        winKey = self.corrWinKey
-    end
-    winKey = H.normCorrWin(winKey)
-    self.corrWinKey = winKey
-    self.corrWindow = winKey
-    self._lastCorrWin = winKey
-
-    local baseOpts = self.snapshotOpts
-    if not baseOpts and self.opts and type(self.opts.getSnapshotOpts) == "function" then
-        local ok, res = pcall(self.opts.getSnapshotOpts)
-        if ok and type(res) == "table" then baseOpts = res end
-    end
-    local snapOpts = self._callOpts
-    snapOpts.econKey = baseOpts and (baseOpts.econKey or baseOpts.econ or baseOpts.economy) or nil
-    snapOpts.now = baseOpts and baseOpts.now or nil
-    snapOpts.corrMode = self.corrMode or "sectors"
-    snapOpts.corrWindow = winKey
-    local snap = mdl.BuildView2Snapshot(winKey, self.showTickersInRRG, snapOpts)
+    local snap = H.buildSnapshot(self)
     if not snap then return end
-    self._snap = snap
-    self._dirty = false
 
     H.renderBreadth(self, snap)
     H.renderTreemap(self, snap)
@@ -3755,7 +3639,6 @@ function M.Create(parent, opts)
         _corrOpts = {},
         _colX = {},
         _colW = {},
-        _rrgScratch = { pLen = {}, headIdx = {}, dx = {}, dy = {}, sx1 = {}, sy1 = {}, sx2 = {}, sy2 = {}, plX = {}, plY = {}, plW = {}, plH = {} },
         sortKey = "chg1d",
         sortDir = -1,
         _focusedTicker = "TITAN",
@@ -3771,6 +3654,7 @@ function M.Create(parent, opts)
         _isTurnStkMode = false,
         _snap = nil,
         _dirty = true,
+        _laidOut = false,
         _inLayout = false,
         _w = 1360,
         _h = 780,
@@ -3790,9 +3674,9 @@ function M.Create(parent, opts)
     local pw = parent and parent.GetWidth and tonumber(parent:GetWidth()) or 0
     local ph = parent and parent.GetHeight and tonumber(parent:GetHeight()) or 0
     if pw >= 760 and ph >= 460 then
-        view:Layout(pw, ph)
+        view:Layout(pw, ph, true)
     else
-        view:Layout(1360, 780)
+        view:Layout(1360, 780, true)
     end
     return view
 end

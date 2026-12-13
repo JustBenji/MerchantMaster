@@ -1267,8 +1267,10 @@ do
     left.usedInToggleBtn:Click("LeftButton")
     drain()
     local stTLExp = DA.GetState()
-    check(stTLExp.usedInExpanded == true and stTLExp.usedInShownCount == stTLExp.usedInTotalCount,
-        "Clicking Show all expands all Used In recipes for Thick Leather")
+    local tlCap = math.min(stTLExp.usedInPageSize or 25, stTLExp.usedInTotalCount)
+    check(stTLExp.usedInExpanded == true and stTLExp.usedInShownCount == tlCap and #(DA.usedInRows or {}) <= 25,
+        string.format("Clicking Show all expands Thick Leather Used In into capped page (shown=%s, cap=%s, pool=%s)",
+            tostring(stTLExp.usedInShownCount), tostring(tlCap), tostring(#(DA.usedInRows or {}))))
 
     -- 13c2. Genuine Non-craftable Drop items: Runecloth (14047) & Black Lotus (13468) show muted Drop + active Used In
     app.openDeepAnalysis({ kind = "item", itemID = 14047, name = "Runecloth" })
@@ -2816,6 +2818,248 @@ do
     check(okSec and type(speedMod) == "table" and speedMod.dePerItemSec == 4.0,
         "LIST-015: getDisenchantPerItemSec safely falls back to 4.0s when C_Spell.GetSpellInfo returns a secret table (got "
             .. tostring(okSec and speedMod and speedMod.dePerItemSec or speedMod) .. ")")
+end
+
+-- 22. Phase-2 P1 Performance regressions (LIST-021: BeginEval/EndEval, deBD/UsedIn caching, timingDrawer deferThemeRedraw, capped/paged usedInRows)
+do
+    -- 22a. DeepAnalysis.Render wraps execution in balanced BeginEval/EndEval (including UI price bank + error cleanup)
+    local origBeginEval, origEndEval = ns.BeginEval, ns.EndEval
+    local evalDepth, beginCalls, endCalls, sawBank = 0, 0, 0, false
+    local uiBank = app.getUIPriceBank and app.getUIPriceBank() or nil
+    ns.BeginEval = function(bank)
+        beginCalls = beginCalls + 1
+        evalDepth = evalDepth + 1
+        if uiBank ~= nil and bank == uiBank then sawBank = true end
+        return origBeginEval and origBeginEval(bank) or bank
+    end
+    ns.EndEval = function()
+        endCalls = endCalls + 1
+        evalDepth = evalDepth - 1
+        return origEndEval and origEndEval()
+    end
+
+    app.panel:Show()
+    app.openDeepAnalysis({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power" }, { tab = "recipes" })
+    drain()
+    check(beginCalls >= 1 and beginCalls == endCalls and evalDepth == 0 and (uiBank == nil or sawBank),
+        string.format("LIST-021a: DeepAnalysis.Render uses balanced BeginEval/EndEval with UI price bank (begin=%d end=%d depth=%d sawBank=%s)",
+            beginCalls, endCalls, evalDepth, tostring(sawBank)))
+
+    -- Error cleanup inside DeepAnalysis.Render must still call EndEval
+    local origRenderAllAh = DA.renderAllAhCard
+    local origGetDe = ns.GetItemDEBreakdown
+    local bBeforeErr, eBeforeErr = beginCalls, endCalls
+    ns.GetItemDEBreakdown = function() error("injected_render_boom") end
+    local okBoom = pcall(DA.Render, { kind = "item", itemID = 13512, name = "Flask of Supreme Power" }, true)
+    ns.GetItemDEBreakdown = origGetDe
+    check(okBoom == false and (beginCalls - bBeforeErr) >= 1 and (beginCalls - bBeforeErr) == (endCalls - eBeforeErr) and evalDepth == 0,
+        string.format("LIST-021a: DeepAnalysis.Render calls EndEval cleanly even on thrown error (dBegin=%d dEnd=%d depth=%d)",
+            beginCalls - bBeforeErr, endCalls - eBeforeErr, evalDepth))
+
+    -- 22b. collectQuickPickItems (ShowEmptyPicker) wraps pricing lookups in balanced BeginEval/EndEval
+    local bBeforePick, eBeforePick = beginCalls, endCalls
+    sawBank = false
+    DA.ShowEmptyPicker()
+    drain()
+    check((beginCalls - bBeforePick) >= 1 and (beginCalls - bBeforePick) == (endCalls - eBeforePick) and evalDepth == 0
+        and (uiBank == nil or sawBank),
+        string.format("LIST-021b: ShowEmptyPicker / collectQuickPickItems wraps pricing pass in balanced BeginEval/EndEval (dBegin=%d dEnd=%d depth=%d)",
+            beginCalls - bBeforePick, endCalls - eBeforePick, evalDepth))
+
+    ns.BeginEval, ns.EndEval = origBeginEval, origEndEval
+
+    -- 22c. Render caches deBD + negative check so syncQuickRefreshBtn / CollectQuickRefreshItems makes 0 redundant GetItemDEBreakdown calls
+    local deCalls = 0
+    ns.GetItemDEBreakdown = function(...)
+        deCalls = deCalls + 1
+        return origGetDe and origGetDe(...) or nil
+    end
+    -- Non-disenchantable item (Flask 13512): Render checks once, syncQuickRefreshBtn + follow-up CollectQuickRefreshItems(true) make 0 extra calls
+    deCalls = 0
+    app.openDeepAnalysis({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" }, { tab = "recipes" })
+    drain()
+    local deAfterRenderNonDe = deCalls
+    DA.CollectQuickRefreshItems(true)
+    check(deAfterRenderNonDe == 1 and deCalls == 1,
+        string.format("LIST-021c: Non-disenchantable Render + CollectQuickRefreshItems(true) calls GetItemDEBreakdown once total (render=%d total=%d)",
+            deAfterRenderNonDe, deCalls))
+
+    -- Disenchantable gear (Mender's Leather Shoes 252533): Render caches deBD outcomes, CollectQuickRefreshItems(true) makes 0 extra calls
+    deCalls = 0
+    app.openDeepAnalysis({ kind = "item", itemID = 252533, name = "Mender's Leather Shoes" }, { tab = "all_items" })
+    drain()
+    local deAfterRenderDe = deCalls
+    local deQrIDs = DA.CollectQuickRefreshItems(true)
+    check(deAfterRenderDe == 1 and deCalls == 1 and #deQrIDs >= 1,
+        string.format("LIST-021c: Disenchantable Render + CollectQuickRefreshItems(true) calls GetItemDEBreakdown once total (render=%d total=%d ids=%d)",
+            deAfterRenderDe, deCalls, #deQrIDs))
+    ns.GetItemDEBreakdown = origGetDe
+
+    -- 22d. timingDrawer opts.deferThemeRedraw=true prevents duplicate _redraw() on visible Theme.SetMode / SetSkin
+    app.openDeepAnalysis({ kind = "recipe", itemID = 13512, name = "Flask of Supreme Power" }, { tab = "recipes" })
+    drain()
+    local td = DA.timingDrawer
+    check(td ~= nil and td._deferThemeRedraw == true,
+        "LIST-021d: DeepAnalysis timingDrawer enables opts.deferThemeRedraw = true")
+    if td and type(td._redraw) == "function" then
+        local origMode = Theme.GetMode and Theme.GetMode() or "dark"
+        local origSkin = Theme.GetSkin and Theme.GetSkin() or "standard"
+        if Theme.SetSkin then Theme.SetSkin("standard", true) end
+        Theme.SetMode("dark", true)
+        local redraws = 0
+        local origRedraw = td._redraw
+        td._redraw = function(self, ...)
+            redraws = redraws + 1
+            return origRedraw(self, ...)
+        end
+        td:ApplyTheme()
+        local directThemeRedraws = redraws
+        redraws = 0
+        Theme.SetMode("light", true)
+        local modeRedraws = redraws
+        redraws = 0
+        if Theme.SetSkin then Theme.SetSkin("goblin", true) end
+        local skinRedraws = redraws
+        td._redraw = origRedraw
+        if Theme.SetSkin then Theme.SetSkin(origSkin, true) end
+        Theme.SetMode(origMode, true)
+        check(directThemeRedraws == 0 and modeRedraws == 1 and skinRedraws == 1,
+            string.format("LIST-021d: deferThemeRedraw skips standalone ApplyTheme redraw and repaints timingDrawer once per widget theme/skin pass (direct=%d mode=%d skin=%d)",
+                directThemeRedraws, modeRedraws, skinRedraws))
+    end
+
+    -- 22e. usedInRows pool strictly capped at <= 25 with pagination + cached _usedInEntries on toggle/page switches
+    local left = assert(DA.leftCard, "LIST-021e: leftCard must exist")
+    app.openDeepAnalysis({ kind = "item", itemID = 8170, name = "Rugged Leather" }, { tab = "all_items" })
+    drain()
+    local stRL = DA.GetState()
+    check(stRL.usedInTotalCount > 50 and stRL.usedInShownCount == 10 and stRL.usedInExpanded == false
+        and stRL.usedInPage == 1 and stRL.usedInPageSize == 25
+        and left.usedInPrevBtn and not left.usedInPrevBtn:IsShown()
+        and left.usedInNextBtn and not left.usedInNextBtn:IsShown(),
+        string.format("LIST-021e: Rugged Leather starts collapsed to top 10 of %d with pager hidden", stRL.usedInTotalCount))
+    check(left.usedInPrevBtn:GetScript("OnMouseWheel") ~= nil and left.usedInNextBtn:GetScript("OnMouseWheel") ~= nil,
+        "LIST-021e: usedInPrevBtn and usedInNextBtn bind OnMouseWheel forwarding")
+
+    -- Count GetCanonicalItemPrice & GetItemTrend7d calls across expand / paginate / revisit / collapse
+    local origCanon = ns.GetCanonicalItemPrice
+    local origTrend7d = ns.MarketScan and ns.MarketScan.GetItemTrend7d
+    local canonCalls, trendCalls = 0, 0
+    ns.GetCanonicalItemPrice = function(...)
+        canonCalls = canonCalls + 1
+        return origCanon and origCanon(...) or nil
+    end
+    if ns.MarketScan and origTrend7d then
+        ns.MarketScan.GetItemTrend7d = function(...)
+            trendCalls = trendCalls + 1
+            return origTrend7d(...)
+        end
+    end
+
+    left.usedInToggleBtn:Click("LeftButton")
+    drain()
+    local stP1 = DA.GetState()
+    local expandTrendCalls, expandCanonCalls = trendCalls, canonCalls
+    local p1FirstID = DA.usedInRows[1] and DA.usedInRows[1].itemID
+    local expectedPages = math.ceil(stP1.usedInTotalCount / 25)
+    check(stP1.usedInExpanded == true and stP1.usedInShownCount == 25 and #(DA.usedInRows or {}) <= 25
+        and stP1.usedInPage == 1 and stP1.usedInTotalPages == expectedPages
+        and left.usedInPrevBtn:IsShown() and left.usedInNextBtn:IsShown() and left.usedInPageFs:IsShown()
+        and plain(left.usedInPageFs:GetText()):find("Page 1 / " .. tostring(expectedPages), 1, true) ~= nil,
+        string.format("LIST-021e: Expanding Rugged Leather shows 25 pooled rows (pool=%d, page=%d/%d)",
+            #(DA.usedInRows or {}), stP1.usedInPage, stP1.usedInTotalPages))
+    check(expandTrendCalls <= 15 and expandCanonCalls <= 25,
+        string.format("LIST-021e: Expanding top 10 -> page 1 (25 rows) avoids full %d-recipe rescan (trend=%d canon=%d)",
+            stP1.usedInTotalCount, expandTrendCalls, expandCanonCalls))
+
+    -- Verify pager sits cleanly below the 25th Used In row with zero overlap
+    local lastRow25 = DA.usedInRows[25]
+    local r25Y = lastRow25 and lastRow25._points and lastRow25._points[1] and tonumber(lastRow25._points[1][5]) or 0
+    local pagerY = left.usedInPrevBtn._points and left.usedInPrevBtn._points[1] and tonumber(left.usedInPrevBtn._points[1][5]) or 0
+    check(r25Y < 0 and math.abs(pagerY) >= math.abs(r25Y) + 26,
+        string.format("LIST-021e: Used In pager sits below row 25 without overlap (r25Y=%.1f pagerY=%.1f)", r25Y, pagerY))
+
+    -- Advance to page 2 -> pool stays <= 25, row[1] changes, only page-2 rows evaluated
+    left.usedInNextBtn:Click("LeftButton")
+    drain()
+    local stP2 = DA.GetState()
+    local p2FirstID = DA.usedInRows[1] and DA.usedInRows[1].itemID
+    check(stP2.usedInPage == 2 and stP2.usedInShownCount == 25 and #(DA.usedInRows or {}) <= 25
+        and p2FirstID ~= nil and p2FirstID ~= p1FirstID,
+        string.format("LIST-021e: Next page advances to page 2 reusing 25-row pool (p1=%s p2=%s pool=%d)",
+            tostring(p1FirstID), tostring(p2FirstID), #(DA.usedInRows or {})))
+
+    -- Navigate to final page -> partial tail count, remaining pooled rows hidden, pool stays <= 25
+    while DA.GetState().usedInPage < expectedPages do
+        left.usedInNextBtn:Click("LeftButton")
+    end
+    drain()
+    local stLast = DA.GetState()
+    local expectedTail = stLast.usedInTotalCount - (expectedPages - 1) * 25
+    check(stLast.usedInPage == expectedPages and stLast.usedInShownCount == expectedTail
+        and #(DA.usedInRows or {}) <= 25
+        and (expectedTail >= 25 or not DA.usedInRows[expectedTail + 1]:IsShown()),
+        string.format("LIST-021e: Final page %d/%d shows %d tail rows and hides unused pool slots (pool=%d)",
+            stLast.usedInPage, expectedPages, stLast.usedInShownCount, #(DA.usedInRows or {})))
+
+    -- Step back via Prev button & collapse back to top 10 -> 0 redundant trend/price calls on cached entries
+    local revisitCanon0, revisitTrend0 = canonCalls, trendCalls
+    left.usedInPrevBtn:Click("LeftButton")
+    drain()
+    check(DA.GetState().usedInPage == expectedPages - 1 and DA.GetState().usedInShownCount == 25,
+        "LIST-021e: Prev button steps back to previous full page")
+
+    left.usedInToggleBtn:Click("LeftButton")
+    drain()
+    local stCol = DA.GetState()
+    check(stCol.usedInExpanded == false and stCol.usedInShownCount == 10 and stCol.usedInPage == 1
+        and not left.usedInPrevBtn:IsShown() and not left.usedInNextBtn:IsShown()
+        and not DA.usedInRows[11]:IsShown(),
+        "LIST-021e: Collapsing back to top 10 hides pager and pooled rows 11..25")
+    local revisitCanonDelta = canonCalls - revisitCanon0
+    local revisitTrendDelta = trendCalls - revisitTrend0
+    ns.GetCanonicalItemPrice = origCanon
+    if ns.MarketScan and origTrend7d then ns.MarketScan.GetItemTrend7d = origTrend7d end
+    check(revisitCanonDelta == 0 and revisitTrendDelta == 0,
+        string.format("LIST-021e: Revisiting cached Used In page & collapsing makes 0 price/trend calls (canon=%d trend=%d)",
+            revisitCanonDelta, revisitTrendDelta))
+
+    -- 22f. Guardrail: BuildCraftSpeedModel 'AH Sell' strictly preserves 5% AH cut when applyAHCut ~= false
+    local ahCutModel = DA.BuildCraftSpeedModel({
+        crec = { name = "Guardrail Flask", prof = "alchemy", skill = 300, numMade = 1, castTimeMs = 3000 },
+        cr = { craftCost = 50000, numMade = 1 },
+        sellUnit = 100000,
+        applyAHCut = true,
+    })
+    local ahNoCutModel = DA.BuildCraftSpeedModel({
+        crec = { name = "Guardrail Flask", prof = "alchemy", skill = 300, numMade = 1, castTimeMs = 3000 },
+        cr = { craftCost = 50000, numMade = 1 },
+        sellUnit = 100000,
+        applyAHCut = false,
+    })
+    check(ahCutModel and ahCutModel.rows[1] and ahCutModel.rows[1].key == "ah"
+        and ahCutModel.rows[1].profitPerCraft == 45000
+        and ahNoCutModel and ahNoCutModel.rows[1] and ahNoCutModel.rows[1].profitPerCraft == 50000,
+        "LIST-021f: Guardrail preserves 5% AH cut on 'AH Sell' route (cutProfit="
+            .. tostring(ahCutModel and ahCutModel.rows[1] and ahCutModel.rows[1].profitPerCraft) .. ")")
+
+    -- 22g. AN-037 seam: DeepAnalysis.Render passes skipTransactions = true to Model.GetItemDetail
+    if ns.Analytics and ns.Analytics.Model and ns.Analytics.Model.GetItemDetail then
+        local origDetailFn = ns.Analytics.Model.GetItemDetail
+        local seenSkipTx = nil
+        ns.Analytics.Model.GetItemDetail = function(idArg, fltArg)
+            seenSkipTx = type(fltArg) == "table" and fltArg.skipTransactions or nil
+            return origDetailFn(idArg, fltArg)
+        end
+        app.openDeepAnalysis({ kind = "item", itemID = 13512, name = "Flask of Supreme Power" }, { tab = "recipes" })
+        drain()
+        ns.Analytics.Model.GetItemDetail = origDetailFn
+        check(seenSkipTx == true,
+            "LIST-021g: DeepAnalysis.Render passes filters.skipTransactions = true to Model.GetItemDetail (got " .. tostring(seenSkipTx) .. ")")
+    end
+
+    app.setTab("recipes")
+    app.panel:Hide()
 end
 
 -- Restore globals

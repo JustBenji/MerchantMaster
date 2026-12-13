@@ -44,6 +44,7 @@ SERIAL_TIMING_SUITES = {
     "wp3_superlist_model",
     "wp6_superlist_ui",
     "wp12_accounting_ui",
+    "analytics",
     "test_analytics_services",
     "all_items",
     "perf_bench",

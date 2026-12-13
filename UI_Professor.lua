@@ -1832,22 +1832,32 @@ do local _ = (function()
 	Theme.StyleEditBox(toBox)
 	papp.ui.toBox = toBox
 
+	local boundsSyncing = false
 	local function commitBounds()
+		if boundsSyncing then return end
+		boundsSyncing = true
 		local pk = getProfDB().selectedProf
+		local prevF, prevT = getProfBounds(pk)
 		local f, t = setProfBounds(pk, tonumber(fromBox:GetText()) or 1, tonumber(toBox:GetText()) or 300)
 		fromBox:SetText(tostring(f))
 		toBox:SetText(tostring(t))
-		fromBox:ClearFocus()
-		toBox:ClearFocus()
-		mmApp.refresh()
+		if fromBox.ClearFocus then fromBox:ClearFocus() end
+		if toBox.ClearFocus then toBox:ClearFocus() end
+		boundsSyncing = false
+		if f ~= prevF or t ~= prevT then
+			mmApp.refresh()
+		end
 	end
 	local function cancelBounds()
+		if boundsSyncing then return end
+		boundsSyncing = true
 		local pk = getProfDB().selectedProf
 		local f, t = getProfBounds(pk)
 		fromBox:SetText(tostring(f))
 		toBox:SetText(tostring(t))
 		if fromBox.ClearFocus then fromBox:ClearFocus() end
 		if toBox.ClearFocus then toBox:ClearFocus() end
+		boundsSyncing = false
 	end
 	fromBox:SetScript("OnEnterPressed", commitBounds)
 	toBox:SetScript("OnEnterPressed", commitBounds)
@@ -1990,10 +2000,12 @@ do local _ = (function()
 		end
 		if papp._dirtyWhileHidden then
 			papp._dirtyWhileHidden = false
-			if mmApp.scheduleRecipeRefresh then
-				mmApp.scheduleRecipeRefresh("professor")
-			elseif mmApp.refresh then
-				mmApp.refresh()
+			if (mmApp._inRefresh or 0) == 0 then
+				if mmApp.scheduleRecipeRefresh then
+					mmApp.scheduleRecipeRefresh("professor")
+				elseif mmApp.refresh then
+					mmApp.refresh()
+				end
 			end
 		end
 	end)
@@ -2031,10 +2043,12 @@ do local _ = (function()
 				end
 				if papp._dirtyWhileHidden then
 					papp._dirtyWhileHidden = false
-					if mmApp.scheduleRecipeRefresh then
-						mmApp.scheduleRecipeRefresh("professor")
-					elseif mmApp.refresh then
-						mmApp.refresh()
+					if (mmApp._inRefresh or 0) == 0 then
+						if mmApp.scheduleRecipeRefresh then
+							mmApp.scheduleRecipeRefresh("professor")
+						elseif mmApp.refresh then
+							mmApp.refresh()
+						end
 					end
 				end
 			end
@@ -3751,6 +3765,7 @@ do local _ = (function()
 
 	local function refreshProfessor(activeLeafTab, _, statusFs, scanBanner, rawSearch)
 		local db = getProfDB()
+		papp._dirtyWhileHidden = false
 		-- Auto-sync profession selection if user picked a crafting profession in MerchantMaster sidebar earlier
 		local mmProf = MerchantMasterDB and MerchantMasterDB.profFilter
 		if mmProf and MP.PROFESSIONS[mmProf] and db.selectedProf ~= mmProf then
@@ -4243,46 +4258,9 @@ do local _ = (function()
 			local currencyRev = (Theme and Theme.GetCurrencyRevision and Theme.GetCurrencyRevision()) or 0
 			local playerFaction = (MP.GetPlayerFactionCode and MP.GetPlayerFactionCode()) or "AH"
 			local playerKnowsEnchanting = (liveProfs and liveProfs.enchanting ~= nil) or false
-			local outlierKey = ""
-			local outlierTbl = MerchantMasterDB and MerchantMasterDB.outlierPrices
-			if type(outlierTbl) == "table" and next(outlierTbl) ~= nil then
-				local okKeys = {}
-				for k in pairs(outlierTbl) do okKeys[#okKeys + 1] = k end
-				table.sort(okKeys, function(a, b) return tostring(a) < tostring(b) end)
-				local okParts = {}
-				for i = 1, #okKeys do
-					local k = okKeys[i]
-					okParts[i] = tostring(k) .. "=" .. tostring(outlierTbl[k])
-				end
-				outlierKey = table.concat(okParts, ",")
-			end
-			local rewardsKey = ""
-			local rewardsTbl = MerchantMasterDB and MerchantMasterDB.rewards
-			if type(rewardsTbl) == "table" and next(rewardsTbl) ~= nil then
-				local rTiers = {}
-				for tier in pairs(rewardsTbl) do rTiers[#rTiers + 1] = tier end
-				table.sort(rTiers, function(a, b) return tostring(a) < tostring(b) end)
-				local rParts = {}
-				for i = 1, #rTiers do
-					local tier = rTiers[i]
-					local qmap = rewardsTbl[tier]
-					if type(qmap) == "table" then
-						local qs = {}
-						for q in pairs(qmap) do qs[#qs + 1] = q end
-						table.sort(qs, function(a, b) return tostring(a) < tostring(b) end)
-						for j = 1, #qs do
-							local q = qs[j]
-							local row = qmap[q]
-							if type(row) == "table" then
-								rParts[#rParts + 1] = tostring(tier) .. ":" .. tostring(q) .. "=" .. tostring(row.tokens or "") .. "/" .. tostring(row.copper or "")
-							end
-						end
-					end
-				end
-				rewardsKey = table.concat(rParts, ",")
-			end
 			local mmdb = (type(_G.MerchantMasterDB) == "table") and _G.MerchantMasterDB or nil
-			local playerProfsKey = ""
+			local outlierKey = (MP.SerializeOverrides and MP.SerializeOverrides(mmdb and mmdb.outlierPrices)) or ""
+			local rewardsKey = (MP.SerializeRewards and MP.SerializeRewards(mmdb and mmdb.rewards)) or ""
 			local allProfsTbl = nil
 			if mmdb and type(ns.GetPlayerProfessions) == "function" then
 				local okP, pm = pcall(ns.GetPlayerProfessions)
@@ -4292,22 +4270,7 @@ do local _ = (function()
 				local okLP, lpm = pcall(ns.GetLivePlayerProfessions)
 				if okLP and type(lpm) == "table" then allProfsTbl = lpm end
 			end
-			if type(allProfsTbl) == "table" and next(allProfsTbl) ~= nil then
-				local pKeys = {}
-				for k in pairs(allProfsTbl) do pKeys[#pKeys + 1] = k end
-				table.sort(pKeys, function(a, b) return tostring(a) < tostring(b) end)
-				local pParts = {}
-				for i = 1, #pKeys do
-					local k = pKeys[i]
-					local v = allProfsTbl[k]
-					if type(v) == "table" then
-						pParts[i] = tostring(k) .. "=" .. tostring(v.rank or 0) .. "/" .. tostring(v.maxRank or 0)
-					else
-						pParts[i] = tostring(k) .. "=" .. tostring(v)
-					end
-				end
-				playerProfsKey = table.concat(pParts, ",")
-			end
+			local playerProfsKey = (MP.SerializeProfRanks and MP.SerializeProfRanks(allProfsTbl)) or ""
 			local craftableAllChars = (mmdb and mmdb.craftableAllChars == true) or false
 			local vendorHonoredOv = mmdb and mmdb.vendorHonoredDiscount
 			local hasCapHonored = false
@@ -4335,9 +4298,6 @@ do local _ = (function()
 				tostring(crateMode),
 				outlierKey,
 				rewardsKey,
-				tostring(ns.GetItemMarketPrice),
-				tostring(ns.GetNumListed),
-				tostring(ns.BuildCrateRows),
 				tostring(db.goalMode or "smart"),
 				tostring(db.sellDays or 3),
 				tostring(db.includeVendorSell ~= false),
@@ -4361,8 +4321,12 @@ do local _ = (function()
 			}, "|")
 
 			local allRows
-			if papp._browseCache and papp._browseCache.key == browseCacheKey then
-				allRows = papp._browseCache.rows
+			local bc = papp._browseCache
+			if bc and bc.key == browseCacheKey
+				and bc.fnMkt == ns.GetItemMarketPrice
+				and bc.fnList == ns.GetNumListed
+				and bc.fnCrates == ns.BuildCrateRows then
+				allRows = bc.rows
 			else
 				local liveFavorUnit = (MP.GetBestFavorUnitPrice and MP.GetBestFavorUnitPrice(ns, legacy.favorYieldMult)) or 0
 				local dummyCtx = {
@@ -4391,12 +4355,27 @@ do local _ = (function()
 					subEvCache = {},
 				}
 				allRows = {}
+				local otMult = 1.0 + (tonumber(legacy.overtime) or 0) * 0.04
 				for _, rec in ipairs(raw) do
-					local known = MP.IsRecipeKnownByPlayer(rec)
-					local isIntrinsicKnown = known or (rec.src == "start") or (rec.src == "gather")
+					local known, ev, isIntrinsicKnown
+					if filterKnownOnly then
+						known = MP.IsRecipeKnownByPlayer(rec)
+						isIntrinsicKnown = known or (rec.src == "start") or (rec.src == "gather")
+						if isIntrinsicKnown then
+							ev = MP.EvaluateRecipeForSolver(rec, dummyCtx)
+						end
+					else
+						ev = MP.EvaluateRecipeForSolver(rec, dummyCtx)
+						known = (ev ~= nil) and (ev.known == true) or MP.IsRecipeKnownByPlayer(rec)
+						isIntrinsicKnown = known or (rec.src == "start") or (rec.src == "gather")
+					end
 					if (not filterKnownOnly) or isIntrinsicKnown then
-						local effReq, effRlv = MP.GetEffectiveRecipeReqs(rec, db, profKey)
-						local ev = MP.EvaluateRecipeForSolver(rec, dummyCtx)
+						local effReq, effYT, effGT, effGrT, effRlv
+						if ev then
+							effReq, effYT, effGT, effGrT, effRlv = ev.effReq, ev.effY, ev.effG, ev.effGr, ev.effRlv
+						else
+							effReq, effYT, effGT, effGrT, effRlv = MP.GetEffectiveThresholds(rec, db)
+						end
 						local fallbackFav = (rec.src == "camp") and ((rec.fav and rec.fav > 0) and rec.fav or 30) or nil
 						local srcDisplay = (ev and ev.sourceDisplay) or (ev and ev.unlockLabel)
 						if not srcDisplay then
@@ -4419,10 +4398,18 @@ do local _ = (function()
 							elseif rec.src == "gather" then srcDisplay = "World Veins"
 							else srcDisplay = rec.src or "Drop" end
 						end
-						local effReqT, effYT, effGT, effGrT = MP.GetEffectiveThresholds(rec, db)
-						effReq = effReqT
-						local p = MP.GetSkillUpChance(rec, fromSkill, legacy.overtime, effReq, db)
-						local col = MP.GetSkillColor(rec, fromSkill, effReq, db)
+						local p, col
+						if fromSkill < effReq then
+							p, col = 0, "locked"
+						elseif fromSkill >= effGrT or effGrT <= effYT then
+							p, col = 0, "gray"
+						elseif fromSkill < effYT then
+							p, col = 1.0, "orange"
+						else
+							local base = (effGrT - fromSkill) / (effGrT - effYT)
+							p = math.min(1.0, math.max(0, base * otMult))
+							col = (fromSkill < effGT) and "yellow" or "green"
+						end
 						local colHex = (col == "orange" and ("|cff" .. brOrangeHex)) or (col == "yellow" and ("|cff" .. brSecHex)) or (col == "green" and ("|cff" .. brGreenHex)) or ("|cff" .. brMutedHex)
 						local statusStr, statusSort
 						if isIntrinsicKnown then statusStr, statusSort = "|cff" .. brGreenHex .. "Known|r", 1
@@ -4513,7 +4500,13 @@ do local _ = (function()
 						}
 					end
 				end
-				papp._browseCache = { key = browseCacheKey, rows = allRows }
+				papp._browseCache = {
+					key = browseCacheKey,
+					rows = allRows,
+					fnMkt = ns.GetItemMarketPrice,
+					fnList = ns.GetNumListed,
+					fnCrates = ns.BuildCrateRows,
+				}
 			end
 
 			local bRows = {}
@@ -4726,15 +4719,43 @@ do local _ = (function()
 		markDirty = function()
 			papp._dirtyWhileHidden = true
 			papp._browseCache = nil
+			papp._browseRev = (papp._browseRev or 0) + 1
 		end,
 		repaintShoppingQty = papp.RepaintShoppingQty,
 		setShiftMode = papp.SetShiftMode,
 	})
 
 	-- Live WoW Event Scanner (Professions, Known Recipes & Trainer Spell Fees/SkillReqs)
+	local function ensureRecipeByProfAndName()
+		if not ns._recipeByProfAndName then
+			local lookup = { all = {} }
+			for _, pk in ipairs(MP.PROF_ORDER) do
+				lookup[pk] = {}
+				for _, rec in ipairs(MP.RECIPES[pk] or {}) do
+					local name = rec.n:lower()
+					lookup[pk][name] = lookup[pk][name] or {}
+					lookup.all[name] = lookup.all[name] or {}
+					table.insert(lookup[pk][name], rec)
+					table.insert(lookup.all[name], rec)
+				end
+			end
+			ns._recipeByProfAndName = lookup
+		end
+		return ns._recipeByProfAndName
+	end
+
 	cacheOpenTradeSkills = function()
+		if type(mmApp.scanTradeSkillWindow) == "function" then
+			local changed = mmApp.scanTradeSkillWindow()
+			if changed then
+				papp._browseRev = (papp._browseRev or 0) + 1
+				papp._browseCache = nil
+			end
+			return changed == true
+		end
 		if ns.IsForeignTradeSkill and ns.IsForeignTradeSkill() then return false end
-		local profMap = ns.GetPlayerProfessions and ns.GetPlayerProfessions() or {}
+		local profMap = (type(ns.GetLivePlayerProfessions) == "function" and ns.GetLivePlayerProfessions())
+			or (ns.GetPlayerProfessions and ns.GetPlayerProfessions()) or {}
 		local hasAnyProf = next(profMap) ~= nil
 		local db, ck = getProfDB(), MP.GetCharKey()
 		db.knownSpells[ck] = db.knownSpells[ck] or {}
@@ -4794,37 +4815,73 @@ do local _ = (function()
 			end
 		end
 		if not usedModernAPI and GetNumTradeSkills and GetTradeSkillInfo then
-			if not ns._recipeByProfAndName then
-				local lookup = { all = {} }
-				for _, pk in ipairs(MP.PROF_ORDER) do
-					lookup[pk] = {}
-					for _, rec in ipairs(MP.RECIPES[pk] or {}) do
-						local name = rec.n:lower()
-						lookup[pk][name] = lookup[pk][name] or {}
-						lookup.all[name] = lookup.all[name] or {}
-						table.insert(lookup[pk][name], rec)
-						table.insert(lookup.all[name], rec)
+			local num = GetNumTradeSkills()
+			if readable(num) and type(num) == "number" and num > 0 then
+				local line, winRank
+				if GetTradeSkillLine then line, winRank = GetTradeSkillLine() end
+				local pk = readable(line) and matchProfKeyByName(line) or nil
+				if not hasAnyProf or (pk and profMap[pk] and not (readable(winRank) and type(winRank) == "number" and winRank > 0 and winRank > profMap[pk] + 15)) then
+					local lookup = ensureRecipeByProfAndName()
+					local names = lookup[pk or "all"] or lookup.all
+					local validRank = readable(winRank) and type(winRank) == "number" and winRank > 0
+					for i = 1, num do
+						local sName, sType = GetTradeSkillInfo(i)
+						if readable(sName) and readable(sType) and sType ~= "header" and type(sName) == "string" then
+							for _, rec in ipairs(names[sName:lower()] or {}) do
+								if not db.knownSpells[ck][rec.s] then db.knownSpells[ck][rec.s] = true; changed = true end
+								if validRank and MP.RecordLiveRecipeColor and MP.RecordLiveRecipeColor(rec.s, winRank, sType, nil, db) then
+									changed = true
+								end
+							end
+						end
 					end
 				end
-				ns._recipeByProfAndName = lookup
 			end
-			local num = GetNumTradeSkills()
-			if not readable(num) or type(num) ~= "number" or num <= 0 then return changed end
-			local line, winRank
-			if GetTradeSkillLine then line, winRank = GetTradeSkillLine() end
-			local pk = readable(line) and matchProfKeyByName(line) or nil
-			if hasAnyProf and (not pk or not profMap[pk] or (readable(winRank) and type(winRank) == "number" and winRank > 0 and winRank > profMap[pk] + 15)) then
-				return changed
-			end
-			local names = ns._recipeByProfAndName[pk or "all"] or ns._recipeByProfAndName.all
-			local validRank = readable(winRank) and type(winRank) == "number" and winRank > 0
-			for i = 1, num do
-				local sName, sType = GetTradeSkillInfo(i)
-				if readable(sName) and readable(sType) and sType ~= "header" and type(sName) == "string" then
-					for _, rec in ipairs(names[sName:lower()] or {}) do
-						if not db.knownSpells[ck][rec.s] then db.knownSpells[ck][rec.s] = true; changed = true end
-						if validRank and MP.RecordLiveRecipeColor and MP.RecordLiveRecipeColor(rec.s, winRank, sType, nil, db) then
-							changed = true
+		end
+		if not usedModernAPI and GetNumCrafts and GetCraftInfo and (not hasAnyProf or profMap.enchanting) then
+			local ok, num = pcall(GetNumCrafts)
+			if ok and readable(num) and type(num) == "number" and num > 0 then
+				local craftRank = nil
+				if GetCraftDisplaySkillLine then
+					local lok, _, cRank = pcall(GetCraftDisplaySkillLine)
+					if lok and readable(cRank) and type(cRank) == "number" and cRank > 0 then
+						craftRank = cRank
+					end
+				end
+				if not craftRank and type(profMap.enchanting) == "number" and profMap.enchanting > 0 then
+					craftRank = profMap.enchanting
+				end
+				local names = ensureRecipeByProfAndName().enchanting or {}
+				local validRank = (type(craftRank) == "number" and craftRank > 0)
+				for i = 1, num do
+					local iok, craftName, _, craftType = pcall(GetCraftInfo, i)
+					if iok and readable(craftName) and readable(craftType) and type(craftName) == "string" and craftType ~= "header" then
+						local matchedByLink = false
+						if GetCraftItemLink then
+							local clok, clink = pcall(GetCraftItemLink, i)
+							local spID = clok and readable(clink) and type(clink) == "string"
+								and tonumber(clink:match("enchant:(%d+)") or clink:match("spell:(%d+)")) or nil
+							if spID then
+								matchedByLink = true
+								if not db.knownSpells[ck][spID] then
+									db.knownSpells[ck][spID] = true
+									changed = true
+								end
+								if validRank and MP.RecordLiveRecipeColor and MP.RecordLiveRecipeColor(spID, craftRank, craftType, nil, db) then
+									changed = true
+								end
+							end
+						end
+						if not matchedByLink then
+							for _, rec in ipairs(names[craftName:lower()] or {}) do
+								if not db.knownSpells[ck][rec.s] then
+									db.knownSpells[ck][rec.s] = true
+									changed = true
+								end
+								if validRank and MP.RecordLiveRecipeColor and MP.RecordLiveRecipeColor(rec.s, craftRank, craftType, nil, db) then
+									changed = true
+								end
+							end
 						end
 					end
 				end
@@ -4832,6 +4889,7 @@ do local _ = (function()
 		end
 		if changed then
 			papp._browseRev = (papp._browseRev or 0) + 1
+			papp._browseCache = nil
 		end
 		return changed
 	end
@@ -4841,20 +4899,24 @@ do local _ = (function()
 	cacheOpenTrainerCosts = ns.TrainerServices.Scan
 
 	local profEvents = CreateFrame("Frame")
-	for _, ev in ipairs({
+	local hostOwnsTradeSkillScan = (type(mmApp.scanTradeSkillWindow) == "function")
+	local profEventList = {
 		"PLAYER_LOGIN",
 		"PLAYER_LEVEL_UP",
 		"SKILL_LINES_CHANGED",
-		"TRADE_SKILL_SHOW",
-		"TRADE_SKILL_UPDATE",
-		"TRADE_SKILL_CLOSE",
-		"CRAFT_SHOW",
-		"CRAFT_CLOSE",
 		"TRAINER_SHOW",
 		"TRAINER_UPDATE",
 		"TRAIT_CONFIG_UPDATED",
 		"NEW_RECIPE_LEARNED",
-	}) do
+	}
+	if not hostOwnsTradeSkillScan then
+		profEventList[#profEventList + 1] = "TRADE_SKILL_SHOW"
+		profEventList[#profEventList + 1] = "TRADE_SKILL_UPDATE"
+		profEventList[#profEventList + 1] = "TRADE_SKILL_CLOSE"
+		profEventList[#profEventList + 1] = "CRAFT_SHOW"
+		profEventList[#profEventList + 1] = "CRAFT_CLOSE"
+	end
+	for _, ev in ipairs(profEventList) do
 		pcall(profEvents.RegisterEvent, profEvents, ev)
 	end
 
@@ -4867,11 +4929,15 @@ do local _ = (function()
 	local function hasOpenProfRecipes()
 		if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs then
 			local ok, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
-			if ok and type(ids) == "table" and #ids > 0 then return true end
+			if ok and readable(ids) and type(ids) == "table" and #ids > 0 then return true end
 		end
 		if GetNumTradeSkills then
 			local ok, n = pcall(GetNumTradeSkills)
-			if ok and type(n) == "number" and n > 0 then return true end
+			if ok and readable(n) and type(n) == "number" and n > 0 then return true end
+		end
+		if GetNumCrafts then
+			local ok, n = pcall(GetNumCrafts)
+			if ok and readable(n) and type(n) == "number" and n > 0 then return true end
 		end
 		return false
 	end
@@ -4922,6 +4988,7 @@ do local _ = (function()
 		elseif event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
 			papp._tsSessionScanned = false
 		elseif event == "TRADE_SKILL_UPDATE" then
+			if type(mmApp.scanTradeSkillWindow) == "function" then return end
 			if isPlayerCastingCraft() then return end
 			if papp._tsSessionScanned == true then return end
 			local now = GetTime and GetTime() or 0
@@ -4934,23 +5001,31 @@ do local _ = (function()
 				app.invalidateRecipeStats("known")
 				scheduleProfRefresh("professor")
 			end
-		elseif event == "TRADE_SKILL_SHOW" or event == "NEW_RECIPE_LEARNED" then
+		elseif event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" then
+			if type(mmApp.scanTradeSkillWindow) == "function" then return end
 			local changed = cacheOpenTradeSkills()
 			if hasOpenProfRecipes() then papp._tsSessionScanned = true end
-			if changed or event == "NEW_RECIPE_LEARNED" then
+			if changed then
 				app.invalidateRecipeStats("known")
 				scheduleProfRefresh("professor")
 			end
-		elseif event == "TRAINER_SHOW" then
-			cacheOpenTrainerCosts(true)
+		elseif event == "NEW_RECIPE_LEARNED" then
+			if type(mmApp.scanTradeSkillWindow) ~= "function" then
+				cacheOpenTradeSkills()
+				if hasOpenProfRecipes() then papp._tsSessionScanned = true end
+			end
 			papp._browseRev = (papp._browseRev or 0) + 1
-			app.invalidateRecipeStats("trainer")
+			papp._browseCache = nil
+			app.invalidateRecipeStats("known")
 			scheduleProfRefresh("professor")
-		elseif event == "TRAINER_UPDATE" then
-			cacheOpenTrainerCosts(false)
-			papp._browseRev = (papp._browseRev or 0) + 1
-			app.invalidateRecipeStats("trainer")
-			scheduleProfRefresh("professor")
+		elseif event == "TRAINER_SHOW" or event == "TRAINER_UPDATE" then
+			local _, _, changed = cacheOpenTrainerCosts(event == "TRAINER_SHOW")
+			if changed then
+				papp._browseRev = (papp._browseRev or 0) + 1
+				papp._browseCache = nil
+				app.invalidateRecipeStats("trainer")
+				scheduleProfRefresh("professor")
+			end
 		elseif event == "SKILL_LINES_CHANGED" then
 			local profMap = snapshotLiveProfRanks()
 			local prev = papp._lastLiveProfRanks
@@ -4972,7 +5047,9 @@ do local _ = (function()
 				papp._dirtyWhileHidden = true
 				papp._browseCache = nil
 			end
-		else
+		elseif event == "PLAYER_LEVEL_UP" then
+			papp._browseRev = (papp._browseRev or 0) + 1
+			papp._browseCache = nil
 			app.invalidateRecipeStats("skills")
 			scheduleProfRefresh("professor")
 		end

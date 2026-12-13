@@ -3195,6 +3195,71 @@ do
 	DH.Hide()
 end
 
+-- 9. LIST-023: DC.Start WarmStep(skipPersonal=true) + DC.RepairItems eligibility pre-filter & craftAbility preservation
+do
+	local warmCalls, evalStarted = {}, false
+	local origWarm = ns.RecipeStats.WarmStep
+	local origDCEval = DC.EvaluateRecipe
+	ns.RecipeStats.WarmStep = function(c, b, skipP)
+		warmCalls[#warmCalls + 1] = { budget = b, skipPersonal = skipP, beforeEval = not evalStarted }
+		return #warmCalls < 2
+	end
+	DC.EvaluateRecipe = function(r, ...)
+		evalStarted = true
+		return origDCEval(r, ...)
+	end
+	local dcQ = {}
+	DC.ClearCache()
+	local _, dcSt = DC.Start({
+		dataset = "dc_warm_test_023",
+		economy = econKey,
+		subCraftMode = "buy",
+		defer = function(fn) dcQ[#dcQ + 1] = fn end,
+	})
+	table.remove(dcQ, 1)()
+	check(dcSt.scanned == 0, "LIST-023: DC.Start yields during WarmStep before scanning recipes")
+	table.remove(dcQ, 1)()
+	check(dcSt.scanned > 0, "LIST-023: DC.Start scans recipes after WarmStep completes")
+	if dcSt.cancel then dcSt.cancel() end
+	ns.RecipeStats.WarmStep = origWarm
+	DC.EvaluateRecipe = origDCEval
+	check(#warmCalls == 2 and warmCalls[1].skipPersonal == true and warmCalls[1].beforeEval == true,
+		"LIST-023: DC.Start invokes WarmStep with skipPersonal=true before EvaluateRecipe")
+
+	-- DC.RepairItems pre-filters non-DE recipes when showNonDE ~= true and passes existing row with craftAbility
+	local origGetCat = ns.RecipeStats.GetCatalog
+	local origRip = ns.RecipeStats.RepairItemsInPlace
+	local seenTargetCount, seenFirstTarget, seenMetaOnly, seenRepaired = nil, nil, nil, nil
+	ns.RecipeStats.RepairItemsInPlace = function(tRows, c, ids, mOnly)
+		seenTargetCount = #tRows
+		seenFirstTarget = tRows[1]
+		seenMetaOnly = mOnly
+		local rep, nf = origRip(tRows, c, ids, mOnly)
+		seenRepaired = rep
+		return rep, nf
+	end
+	local nonDEConsumable = { spellID = 996601, outputItemID = 118, name = "Minor Healing Potion", prof = "alchemy", reagents = { { 996699, 1 } } }
+	local synthEnchDC = { spellID = 996602, outputItemID = nil, isEnchant = true, name = "Enchant Bracer", prof = "enchanting", reagents = { { 996699, 1 } } }
+	ns.RecipeStats.GetCatalog = function()
+		return {
+			{ recipe = nonDEConsumable, key = "dc:pot" },
+			{ recipe = synthEnchDC, key = "dc:ench" },
+			{ recipe = recArmor, key = "dc:armor" },
+		}
+	end
+	local cSkip = DC.RepairItems({}, ctxCutOn, legacyBase, {}, { [996699] = true })
+	check(cSkip == 0 and seenTargetCount == nil,
+		"LIST-023: DC.RepairItems skips non-DE/enchant recipes and avoids RepairItemsInPlace when none are eligible")
+
+	local existingDCRow = { key = "dc:armor", recipe = recArmor, craftAbility = { vendorFavorCost = 15 } }
+	local dcRowsPass = { existingDCRow }
+	DC.RepairItems(dcRowsPass, ctxCutOn, legacyBase, {}, { [REAG_BOLT] = true })
+	check(seenTargetCount == 1 and seenFirstTarget == existingDCRow and seenMetaOnly == true and seenRepaired == 1,
+		"LIST-023: DC.RepairItems passes existing row carrying craftAbility with metaOnly=true")
+	ns.RecipeStats.GetCatalog = origGetCat
+	ns.RecipeStats.RepairItemsInPlace = origRip
+end
+
 -- Cleanup / restore stubs
 app._deepAnalysisStack = nil
 app._deepAnalysisTarget = nil

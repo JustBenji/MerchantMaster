@@ -119,9 +119,13 @@ local perfState = {
 	txByKind = {},
 	txByKindCount = 0,
 	txRecent = {},
+	txRecentHead = 0,
+	txRecentCount = 0,
 	uiByTab = {},
 	uiByTabCount = 0,
 	bootPhases = {},
+	bootHead = 0,
+	bootCount = 0,
 }
 
 function CE.SyncPerfFlag()
@@ -154,9 +158,13 @@ function CE.ResetPerfMetrics()
 	perfState.txByKind = {}
 	perfState.txByKindCount = 0
 	perfState.txRecent = {}
+	perfState.txRecentHead = 0
+	perfState.txRecentCount = 0
 	perfState.uiByTab = {}
 	perfState.uiByTabCount = 0
 	perfState.bootPhases = {}
+	perfState.bootHead = 0
+	perfState.bootCount = 0
 end
 
 local MAX_RUNTIME_WARNINGS = 50
@@ -236,13 +244,22 @@ function CE.RecordTxTiming(kind, ms)
 	if dt > bucket.maxMs then bucket.maxMs = dt end
 
 	local at = (_G.time and _G.time()) or 0
-	perfState.txRecent[#perfState.txRecent + 1] = {
-		kind = k,
-		ms = dt,
-		at = at,
-	}
-	if #perfState.txRecent > MAX_RECENT_TX then
-		table.remove(perfState.txRecent, 1)
+	local nextIdx = (perfState.txRecentHead % MAX_RECENT_TX) + 1
+	perfState.txRecentHead = nextIdx
+	if perfState.txRecentCount < MAX_RECENT_TX then
+		perfState.txRecentCount = perfState.txRecentCount + 1
+	end
+	local slot = perfState.txRecent[nextIdx]
+	if slot then
+		slot.kind = k
+		slot.ms = dt
+		slot.at = at
+	else
+		perfState.txRecent[nextIdx] = {
+			kind = k,
+			ms = dt,
+			at = at,
+		}
 	end
 end
 
@@ -275,13 +292,23 @@ function CE.RecordBootPhase(phase, ms)
 	if ns._consolePerfOn ~= true then return end
 	local p = safeStr(phase, "PHASE")
 	local dt = max(0, safeNum(ms, 0) or 0)
-	perfState.bootPhases[#perfState.bootPhases + 1] = {
-		phase = p,
-		ms = dt,
-		at = (_G.time and _G.time()) or 0,
-	}
-	if #perfState.bootPhases > MAX_BOOT_PHASES then
-		table.remove(perfState.bootPhases, 1)
+	local at = (_G.time and _G.time()) or 0
+	local nextIdx = (perfState.bootHead % MAX_BOOT_PHASES) + 1
+	perfState.bootHead = nextIdx
+	if perfState.bootCount < MAX_BOOT_PHASES then
+		perfState.bootCount = perfState.bootCount + 1
+	end
+	local slot = perfState.bootPhases[nextIdx]
+	if slot then
+		slot.phase = p
+		slot.ms = dt
+		slot.at = at
+	else
+		perfState.bootPhases[nextIdx] = {
+			phase = p,
+			ms = dt,
+			at = at,
+		}
 	end
 end
 
@@ -319,13 +346,34 @@ function CE.GetPerfSnapshot()
 	end)
 
 	local recent = {}
-	for i = #perfState.txRecent, 1, -1 do
-		recent[#recent + 1] = perfState.txRecent[i]
+	local rCount = perfState.txRecentCount or 0
+	local rHead = perfState.txRecentHead or 0
+	for i = 0, rCount - 1 do
+		local idx = ((rHead - 1 - i + MAX_RECENT_TX) % MAX_RECENT_TX) + 1
+		local e = perfState.txRecent[idx]
+		if e then
+			recent[#recent + 1] = {
+				kind = e.kind,
+				ms = e.ms,
+				at = e.at,
+			}
+		end
 	end
 
 	local boots = {}
-	for i, bp in ipairs(perfState.bootPhases) do
-		boots[i] = bp
+	local bCount = perfState.bootCount or 0
+	local bHead = perfState.bootHead or 0
+	local bStart = (bCount < MAX_BOOT_PHASES) and 1 or ((bHead % MAX_BOOT_PHASES) + 1)
+	for i = 0, bCount - 1 do
+		local idx = ((bStart - 1 + i) % MAX_BOOT_PHASES) + 1
+		local bp = perfState.bootPhases[idx]
+		if bp then
+			boots[#boots + 1] = {
+				phase = bp.phase,
+				ms = bp.ms,
+				at = bp.at,
+			}
+		end
 	end
 
 	return {
@@ -1318,75 +1366,39 @@ function CE.BuildDebugBundle(opts)
 	local rawFirstName = asciiSafe(safeStr(charObj.firstName, ""))
 	local rawUnitName = asciiSafe(safeStr(_G.UnitName and _G.UnitName("player") or "", ""))
 	local rawRealmName = asciiSafe(safeStr(charObj.realm, (_G.GetRealmName and _G.GetRealmName()) or ""))
-	local REDACT_SKIP = {
-		["?"] = true, all = true, mine = true, none = true, unknown = true, default = true,
-		normal = true, hardcore = true, horde = true, alliance = true, neutral = true,
-		forever = true, era = true, season = true, classic = true, global = true,
-	}
-	local needleSeen, redactNeedles = {}, {}
-	local function addRedactNeedle(s)
-		if not readable(s) or type(s) ~= "string" then return end
-		local clean = asciiSafe(s):gsub("^%s+", ""):gsub("%s+$", "")
-		local low = clean:lower()
-		if #clean >= 3 and not REDACT_SKIP[low] and not needleSeen[clean] then
-			needleSeen[clean] = true
-			redactNeedles[#redactNeedles + 1] = clean
-		end
-	end
-	local function addRedactCompositeKey(ck)
-		if not readable(ck) or type(ck) ~= "string" then return end
-		addRedactNeedle(ck)
-		for seg in ck:gmatch("[^%-]+") do
-			addRedactNeedle(seg)
-		end
-	end
-	addRedactCompositeKey(app and app.charKey or "")
-	addRedactNeedle(rawPlayerName)
-	addRedactNeedle(rawFirstName)
-	addRedactNeedle(rawUnitName)
-	addRedactNeedle(rawRealmName)
-	local mmRoot = type(_G.MerchantMasterDB) == "table" and readable(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
-	local charsTbl = mmRoot and type(mmRoot.chars) == "table" and mmRoot.chars or nil
-	if charsTbl and readable(charsTbl) then
-		for ck, cdata in pairs(charsTbl) do
-			if type(ck) == "string" then addRedactCompositeKey(ck) end
-			if type(cdata) == "table" and readable(cdata) then
-				addRedactNeedle(cdata.name)
-				addRedactNeedle(cdata.firstName)
-				addRedactNeedle(cdata.realm)
+	local redactNeedles = {}
+	if redact then
+		local REDACT_SKIP = {
+			["?"] = true, all = true, mine = true, none = true, unknown = true, default = true,
+			normal = true, hardcore = true, horde = true, alliance = true, neutral = true,
+			forever = true, era = true, season = true, classic = true, global = true,
+		}
+		local needleSeen = {}
+		local function addRedactNeedle(s)
+			if not readable(s) or type(s) ~= "string" then return end
+			local clean = asciiSafe(s):gsub("^%s+", ""):gsub("%s+$", "")
+			local low = clean:lower()
+			if #clean >= 3 and not REDACT_SKIP[low] and not needleSeen[clean] then
+				needleSeen[clean] = true
+				redactNeedles[#redactNeedles + 1] = clean
 			end
 		end
-	end
-	local mailPresets = mmRoot and type(mmRoot.mailPresets) == "table" and mmRoot.mailPresets or nil
-	if mailPresets and readable(mailPresets) then
-		local function harvestPresetStrings(t, depth)
-			if depth > 4 or type(t) ~= "table" or not readable(t) then return end
-			for k, v in pairs(t) do
-				if readable(v) then
-					if type(v) == "string" then
-						addRedactCompositeKey(v)
-					elseif type(v) == "table" then
-						harvestPresetStrings(v, depth + 1)
-					end
-				end
+		local function addRedactCompositeKey(ck)
+			if not readable(ck) or type(ck) ~= "string" then return end
+			addRedactNeedle(ck)
+			for seg in ck:gmatch("[^%-]+") do
+				addRedactNeedle(seg)
 			end
 		end
-		harvestPresetStrings(mailPresets, 1)
-	end
-	local ldbRoot = type(_G.MerchantMasterLedgerDB) == "table" and readable(_G.MerchantMasterLedgerDB) and _G.MerchantMasterLedgerDB or nil
-	if ldbRoot then
-		for _, mapKey in ipairs({ "inventory", "snaps", "lots" }) do
-			local sub = type(ldbRoot[mapKey]) == "table" and ldbRoot[mapKey] or nil
-			if sub and readable(sub) then
-				for ck in pairs(sub) do
-					if type(ck) == "string" then addRedactCompositeKey(ck) end
-				end
-			end
-		end
-		local lStatsChars = type(ldbRoot.stats) == "table" and readable(ldbRoot.stats)
-			and type(ldbRoot.stats.chars) == "table" and ldbRoot.stats.chars or nil
-		if lStatsChars and readable(lStatsChars) then
-			for ck, cdata in pairs(lStatsChars) do
+		addRedactCompositeKey(app and app.charKey or "")
+		addRedactNeedle(rawPlayerName)
+		addRedactNeedle(rawFirstName)
+		addRedactNeedle(rawUnitName)
+		addRedactNeedle(rawRealmName)
+		local mmRoot = type(_G.MerchantMasterDB) == "table" and readable(_G.MerchantMasterDB) and _G.MerchantMasterDB or nil
+		local charsTbl = mmRoot and type(mmRoot.chars) == "table" and mmRoot.chars or nil
+		if charsTbl and readable(charsTbl) then
+			for ck, cdata in pairs(charsTbl) do
 				if type(ck) == "string" then addRedactCompositeKey(ck) end
 				if type(cdata) == "table" and readable(cdata) then
 					addRedactNeedle(cdata.name)
@@ -1395,8 +1407,47 @@ function CE.BuildDebugBundle(opts)
 				end
 			end
 		end
+		local mailPresets = mmRoot and type(mmRoot.mailPresets) == "table" and mmRoot.mailPresets or nil
+		if mailPresets and readable(mailPresets) then
+			local function harvestPresetStrings(t, depth)
+				if depth > 4 or type(t) ~= "table" or not readable(t) then return end
+				for k, v in pairs(t) do
+					if readable(v) then
+						if type(v) == "string" then
+							addRedactCompositeKey(v)
+						elseif type(v) == "table" then
+							harvestPresetStrings(v, depth + 1)
+						end
+					end
+				end
+			end
+			harvestPresetStrings(mailPresets, 1)
+		end
+		local ldbRoot = type(_G.MerchantMasterLedgerDB) == "table" and readable(_G.MerchantMasterLedgerDB) and _G.MerchantMasterLedgerDB or nil
+		if ldbRoot then
+			for _, mapKey in ipairs({ "inventory", "snaps", "lots" }) do
+				local sub = type(ldbRoot[mapKey]) == "table" and ldbRoot[mapKey] or nil
+				if sub and readable(sub) then
+					for ck in pairs(sub) do
+						if type(ck) == "string" then addRedactCompositeKey(ck) end
+					end
+				end
+			end
+			local lStatsChars = type(ldbRoot.stats) == "table" and readable(ldbRoot.stats)
+				and type(ldbRoot.stats.chars) == "table" and ldbRoot.stats.chars or nil
+			if lStatsChars and readable(lStatsChars) then
+				for ck, cdata in pairs(lStatsChars) do
+					if type(ck) == "string" then addRedactCompositeKey(ck) end
+					if type(cdata) == "table" and readable(cdata) then
+						addRedactNeedle(cdata.name)
+						addRedactNeedle(cdata.firstName)
+						addRedactNeedle(cdata.realm)
+					end
+				end
+			end
+		end
+		table.sort(redactNeedles, function(a, b) return #a > #b end)
 	end
-	table.sort(redactNeedles, function(a, b) return #a > #b end)
 	local redactCtx = { enabled = redact, needles = redactNeedles }
 	local playerName = redact and "[REDACTED]" or (rawPlayerName ~= "" and rawPlayerName or "?")
 	local realmName = redact and "[REDACTED]" or (rawRealmName ~= "" and rawRealmName or "?")
@@ -1417,7 +1468,18 @@ function CE.BuildDebugBundle(opts)
 		asciiSafe(T and T.GetTableStyle and T.GetTableStyle() or "?"),
 		asciiSafe(T and T.GetPriceDisplayMode and T.GetPriceDisplayMode() or "?"))
 
-	local storage = CE.CollectStorageSnapshot()
+	local forceStorage = (opts.force == true or opts.forceFresh == true)
+	local wantStorageCache = (opts.useCache ~= false) and not forceStorage
+	local storage = nil
+	local mmMemKB, snapMemKB, mapPinsMemKB = 0, 0, 0
+	if incDB then
+		storage = CE.CollectStorageSnapshot({ useCache = wantStorageCache, force = forceStorage })
+		mmMemKB = (storage and storage.ram and storage.ram.merchantMasterKB) or 0
+		snapMemKB = (storage and storage.ram and storage.ram.snapshotsKB) or 0
+		mapPinsMemKB = (storage and storage.ram and storage.ram.mapPinsKB) or 0
+	else
+		mmMemKB, snapMemKB, mapPinsMemKB = sampleAddonMemory(now, wantStorageCache, forceStorage)
+	end
 	local snapExt = app and type(app.snapshotExtension) == "table" and app.snapshotExtension or nil
 	local mapExt = app and type(app.mapPinsProvider) == "table" and app.mapPinsProvider or nil
 	local snapStatus = getCompanionStatus("MerchantMaster_Snapshots", snapExt)
@@ -1434,12 +1496,12 @@ function CE.BuildDebugBundle(opts)
 
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = "[ADDONS & MEMORY]"
-	local memParts = { format("MerchantMaster=%.1f KB", storage.ram.merchantMasterKB or 0) }
-	if snapStatus == "loaded" or (storage.ram.snapshotsKB or 0) > 0 then
-		memParts[#memParts + 1] = format("Snapshots=%.1f KB", storage.ram.snapshotsKB or 0)
+	local memParts = { format("MerchantMaster=%.1f KB", mmMemKB) }
+	if snapStatus == "loaded" or snapMemKB > 0 then
+		memParts[#memParts + 1] = format("Snapshots=%.1f KB", snapMemKB)
 	end
-	if mapStatus == "loaded" or (storage.ram.mapPinsKB or 0) > 0 then
-		memParts[#memParts + 1] = format("MapPins=%.1f KB", storage.ram.mapPinsKB or 0)
+	if mapStatus == "loaded" or mapPinsMemKB > 0 then
+		memParts[#memParts + 1] = format("MapPins=%.1f KB", mapPinsMemKB)
 	end
 	lines[#lines + 1] = "  " .. table.concat(memParts, " | ")
 	lines[#lines + 1] = "  " .. fmtCompanion("MerchantMaster_Snapshots", snapStatus, snapExt)
@@ -1530,6 +1592,10 @@ function CE.BuildDebugBundle(opts)
 		for _, u in ipairs(ps.uiByTab) do
 			lines[#lines + 1] = format("    UI %s: count=%d avg=%.3fms max=%.3fms last=%.3fms",
 				asciiSafe(u.tab), u.count, u.avgMs, u.maxMs, u.lastMs)
+		end
+		for _, bp in ipairs(ps.bootPhases or {}) do
+			lines[#lines + 1] = format("    BOOT %s: %.3fms (at=%s)",
+				asciiSafe(bp.phase), bp.ms or 0, CE.FormatTimestamp(bp.at))
 		end
 	end
 

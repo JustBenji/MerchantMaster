@@ -134,6 +134,7 @@ local ws3={
     pendingBuyerInvoices={}, pendingSellerMail={},
     buybackCache={}, auctionCache={}, auctionCacheCount=0,
     auctionCacheRing={}, auctionCacheHead=1, auctionCacheTail=0, auctionCacheMax=4000,
+    itemSearchHighWater={}, lastSearchedItemKey=nil,
     ownedByID={}, indexedOwnedItemIDs={},
     pouchIDs={[284583]="Apprentice",[284584]="Journeyman",[284585]="Expert",[284586]="Artisan"},
     hooked=setmetatable({},{__mode="k"}),
@@ -972,7 +973,7 @@ do
         if type(m.sender)~="string" then return false end
         local sTrim=m.sender:match("^%s*(.-)%s*$") or ""
         if sTrim=="" or sTrim:lower()=="auction house" then return false end
-        if ownAlt(m.sender)~=nil or ownAlt(sTrim)~=nil then return false end
+        if ownAlt(sTrim)~=nil then return false end
         if next(m.items or {})==nil and (tonumber(m.attachedID) or tonumber(resolvedID) or 0)<=0 then return false end
         return true
     end
@@ -1155,6 +1156,7 @@ end
 local function confirmBuyerInvoices()
     local now=nowSec()
     local idx=1
+    local touchedDays=nil
     while idx<=#ws3.pendingBuyerInvoices do
         local p=ws3.pendingBuyerInvoices[idx]
         if not p or now-(p.at or 0)>30 then
@@ -1182,7 +1184,12 @@ local function confirmBuyerInvoices()
                 end,{desc=true})
                 if found then
                     found.row.extra=found.row.extra or {}; found.row.extra.seller=p.seller; found.row.extra.counterparty=p.seller
-                    if found.packed and daysTbl[found.dayKey] then local day=daysTbl[found.dayKey]; day.s=Store.PackRows(found.rows); day.r=nil end
+                    if found.packed and daysTbl[found.dayKey] then
+                        local day=daysTbl[found.dayKey]
+                        day.r=found.rows; day.s=nil
+                    end
+                    touchedDays=touchedDays or {}
+                    touchedDays[found.dayKey]=true
                     local meta=Store.db and Store.db.itemStats and Store.db.itemStats[found.row.econ] and Store.db.itemStats[found.row.econ][p.id]
                     if meta and meta.lastBuyTs==found.row.time then meta.lastBuyFrom=p.seller end
                 else
@@ -1206,7 +1213,12 @@ local function confirmBuyerInvoices()
                         local bidAid=matchedBid and matchedBid.auctionID or (matchedBidRow and matchedBidRow.row.extra and matchedBidRow.row.extra.auctionID)
                         if matchedBidRow then
                             matchedBidRow.row.extra=matchedBidRow.row.extra or {}; matchedBidRow.row.extra.won=true
-                            if matchedBidRow.packed and daysTbl[matchedBidRow.dayKey] then local day=daysTbl[matchedBidRow.dayKey]; day.s=Store.PackRows(matchedBidRow.rows); day.r=nil end
+                            if matchedBidRow.packed and daysTbl[matchedBidRow.dayKey] then
+                                local day=daysTbl[matchedBidRow.dayKey]
+                                day.r=matchedBidRow.rows; day.s=nil
+                            end
+                            touchedDays=touchedDays or {}
+                            touchedDays[matchedBidRow.dayKey]=true
                         end
                         if p.amount>0 then
                             Store.Append({type="AH_BUY",char=char,itemID=p.id,qty=p.qty,unit=math.floor(p.amount/math.max(1,p.qty)+0.5),total=-p.amount,time=p.at,where="Auction House Mail",extra={seller=p.seller,counterparty=p.seller,fromBid=true,auctionID=bidAid},skipRecon=true})
@@ -1218,6 +1230,11 @@ local function confirmBuyerInvoices()
             else
                 idx=idx+1
             end
+        end
+    end
+    if touchedDays and Store.InvalidateDayCache then
+        for dayKey in pairs(touchedDays) do
+            Store.InvalidateDayCache(dayKey)
         end
     end
 end
@@ -1901,122 +1918,94 @@ local function stashQuest()
     end
     if not hasSecret(q.npc,q.zone,q.subzone,q.x,q.y) then ws3.questContext=q end
 end
-ownAlt=function(name)
-    if type(name)~="string" then return nil end
-    local trimmed=name:match("^%s*(.-)%s*$")
-    if not trimmed or trimmed=="" then return nil end
-    local h=H()
-    local mh=(h and h.MailHelper) or ns.MailHelper
-    local function normalizeCharName(raw)
-        if type(raw)~="string" then return "" end
-        local t=raw:match("^%s*(.-)%s*$")
-        if not t or t=="" then return "" end
-        if mh and type(mh.NormalizeCharacterName)=="function" then
-            local okN,res=pcall(mh.NormalizeCharacterName,t)
-            if okN and not hasSecret(res) and type(res)=="string" and res~="" then return res end
+do
+    local ownAltCache = nil
+    local function countKeys(t)
+        if type(t) ~= "table" then return 0 end
+        local n = 0
+        for _ in pairs(t) do n = n + 1 end
+        return n
+    end
+    local function normalizeCharName(raw, mh, rawRealm)
+        if type(raw) ~= "string" then return "" end
+        local t = raw:match("^%s*(.-)%s*$")
+        if not t or t == "" then return "" end
+        if mh and type(mh.NormalizeCharacterName) == "function" then
+            local okN, res = pcall(mh.NormalizeCharacterName, t)
+            if okN and not hasSecret(res) and type(res) == "string" and res ~= "" then return res end
         end
-        local base,suffix=t:match("^(.-)%-([^%-]+)$")
-        if base and base~="" and suffix and suffix~="" then
-            local rawRealm=(_G.GetRealmName and _G.GetRealmName()) or ""
-            if not hasSecret(rawRealm) and type(rawRealm)=="string" then
-                rawRealm=rawRealm:match("^%s*(.-)%s*$") or ""
-                if rawRealm~="" then
-                    local compactRealm=rawRealm:gsub("%s+","")
-                    local sufLow=(suffix:match("^%s*(.-)%s*$") or ""):lower()
-                    local sufCompact=suffix:gsub("%s+",""):lower()
-                    if sufLow==rawRealm:lower() or sufLow==compactRealm:lower() or sufCompact==compactRealm:lower() then
-                        return base:match("^%s*(.-)%s*$") or base
-                    end
-                end
+        local base, suffix = t:match("^(.-)%-([^%-]+)$")
+        if base and base ~= "" and suffix and suffix ~= "" and rawRealm ~= "" then
+            local compactRealm = rawRealm:gsub("%s+", "")
+            local sufLow = (suffix:match("^%s*(.-)%s*$") or ""):lower()
+            local sufCompact = suffix:gsub("%s+", ""):lower()
+            if sufLow == rawRealm:lower() or sufLow == compactRealm:lower() or sufCompact == compactRealm:lower() then
+                return base:match("^%s*(.-)%s*$") or base
             end
         end
         return t
     end
-    local normalized=normalizeCharName(trimmed)
-    local rawLow=trimmed:lower()
-    local normLow=normalized:lower()
-    local bareLow=((trimmed:match("^([^%-]+)%-") or trimmed):match("^%s*(.-)%s*$") or trimmed):lower()
-    local curChar,econ=Store.CurrentCharAndEcon()
-    local hostDB=_G.MerchantMasterDB or {}
-    local chars=hostDB.chars or {}
-    local ledger=db() or {}
-    local inv=ledger.inventory or {}
-    local snaps=ledger.snaps or {}
-    local wealth=ledger.wealth or {}
-    local statsChars=(ledger.stats and ledger.stats.chars) or {}
     local function extractTailName(canonical)
         local _, _, nm = canonical:match("^([^%-]+%-[^%-]+)%-([^%-]*)%-(.+)$")
         if nm and nm ~= "" then return nm end
         return canonical:match("%-([^%-]+)$") or canonical
     end
-    local function matchesName(canonical,entryName)
-        local cLow=canonical:lower()
-        local tailShort=(extractTailName(canonical):match("^%s*(.-)%s*$") or ""):lower()
-        if cLow==rawLow or cLow==normLow
-            or tailShort==rawLow or tailShort==normLow or tailShort==bareLow then
-            return true
-        end
-        if type(entryName)=="string" and entryName~="" then
-            local eLow=(entryName:match("^%s*(.-)%s*$") or entryName):lower()
-            if eLow==rawLow or eLow==normLow or eLow==bareLow then return true end
-        end
-        return false
-    end
-    local function matchesFirstName(canonical,entryName,firstNameField)
-        if canonical=="Normal-Horde-Forever-Player" then return false end
-        local tailShort=(extractTailName(canonical):match("^%s*(.-)%s*$") or ""):lower()
-        local firstFromTail=tailShort:match("^([^%s]+)%s+.+$")
-        if firstFromTail and (firstFromTail==rawLow or firstFromTail==normLow or firstFromTail==bareLow) then
-            return true
-        end
-        if type(firstNameField)=="string" and firstNameField~="" then
-            local fLow=(firstNameField:match("^%s*(.-)%s*$") or firstNameField):lower()
-            if fLow~="" and (fLow==rawLow or fLow==normLow or fLow==bareLow) then
-                return true
-            end
-        end
-        if type(entryName)=="string" and entryName~="" then
-            local eLow=(entryName:match("^%s*(.-)%s*$") or entryName):lower()
-            local firstFromEntry=eLow:match("^([^%s]+)%s+.+$")
-            if firstFromEntry and (firstFromEntry==rawLow or firstFromEntry==normLow or firstFromEntry==bareLow) then
-                return true
-            end
-        end
-        return false
-    end
-    local candSet,cands={},{}
-    local firstSet,firstCands={},{}
-    local function consider(tbl)
-        for key,entry in pairs(tbl) do
-            local canonical=tostring(key)
-            if Store.DeriveEcon(canonical)==econ then
-                local hc=chars[canonical]
-                local entryName=(type(hc)=="table" and (hc.name or hc.characterName))
-                    or (type(entry)=="table" and (entry.name or entry.characterName)) or nil
-                local firstField=(type(hc)=="table" and hc.firstName)
-                    or (type(entry)=="table" and entry.firstName) or nil
-                if not candSet[canonical] and matchesName(canonical,entryName) then
-                    candSet[canonical]=true
-                    cands[#cands+1]=canonical
+    local function collapseFirstBucket(list, chars, curChar)
+        local uniqueList, byGuid = {}, {}
+        for _, c in ipairs(list) do
+            local hc = chars[c]
+            local guid = type(hc) == "table" and type(hc.guid) == "string" and hc.guid ~= "" and hc.guid or nil
+            if guid then
+                if not byGuid[guid] then
+                    byGuid[guid] = c
+                    uniqueList[#uniqueList + 1] = c
+                elseif c == curChar or (type(chars[c]) == "table" and type(chars[byGuid[guid]]) ~= "table") then
+                    for ui, uv in ipairs(uniqueList) do
+                        if uv == byGuid[guid] then uniqueList[ui] = c; break end
+                    end
+                    byGuid[guid] = c
                 end
-                if not firstSet[canonical] and matchesFirstName(canonical,entryName,firstField) then
-                    firstSet[canonical]=true
-                    firstCands[#firstCands+1]=canonical
+            else
+                uniqueList[#uniqueList + 1] = c
+            end
+        end
+        if #uniqueList == 1 then return uniqueList[1] end
+        return false
+    end
+    local function buildOwnAltIndex(curChar, econ, rawRealm, mh, hostDB, chars, presets, ledger, inv, snaps, wealth, statsChars, lots, pouches)
+        local seenSet, allEconChars = {}, {}
+        local entryMeta = {}
+        local function gather(tbl)
+            if type(tbl) ~= "table" then return end
+            for key, entry in pairs(tbl) do
+                local canonical = tostring(key)
+                if Store.DeriveEcon(canonical) == econ then
+                    if not seenSet[canonical] then
+                        seenSet[canonical] = true
+                        allEconChars[#allEconChars + 1] = canonical
+                    end
+                    local meta = entryMeta[canonical]
+                    if not meta then
+                        local hc = chars[canonical]
+                        meta = {
+                            entryName = type(hc) == "table" and (hc.name or hc.characterName) or nil,
+                            firstField = type(hc) == "table" and hc.firstName or nil,
+                        }
+                        entryMeta[canonical] = meta
+                    end
+                    if type(entry) == "table" then
+                        if not meta.entryName and (entry.name or entry.characterName) then
+                            meta.entryName = entry.name or entry.characterName
+                        end
+                        if not meta.firstField and entry.firstName then
+                            meta.firstField = entry.firstName
+                        end
+                    end
                 end
             end
         end
-    end
-    consider(chars); consider(inv); consider(snaps); consider(wealth); consider(statsChars); consider(ledger.lots or {}); consider(ledger.pouches or {})
-    if #cands>0 then
-        local function exactScore(c)
-            local cLow=c:lower()
-            local tailShort=(extractTailName(c):match("^%s*(.-)%s*$") or ""):lower()
-            local hc=chars[c]
-            local en=type(hc)=="table" and (hc.name or hc.characterName) or nil
-            local eLow=type(en)=="string" and (en:match("^%s*(.-)%s*$") or en):lower() or nil
-            if cLow==normLow or cLow==rawLow or tailShort==normLow or (eLow~=nil and eLow==normLow) then return 1 end
-            return 0
-        end
+        gather(chars); gather(inv); gather(snaps); gather(wealth); gather(statsChars); gather(lots); gather(pouches)
+
         local econPfx = tostring(econ or "") .. "-"
         local curRealm = (type(curChar) == "string" and curChar:sub(1, #econPfx) == econPfx)
             and curChar:sub(#econPfx + 1):match("^([^%-]*)%-") or nil
@@ -2035,18 +2024,16 @@ ownAlt=function(name)
                 tonumber(type(iv) == "table" and iv.mailAt) or 0
             )
         end
-        table.sort(cands,function(a,b)
-            local ap=(a=="Normal-Horde-Forever-Player") and 1 or 0
-            local bp=(b=="Normal-Horde-Forever-Player") and 1 or 0
-            if ap~=bp then return ap<bp end
-            local ae,be=exactScore(a),exactScore(b)
-            if ae~=be then return ae>be end
-            local ah=(type(chars[a])=="table") and 1 or 0
-            local bh=(type(chars[b])=="table") and 1 or 0
-            if ah~=bh then return ah>bh end
-            local ai=(inv[a]~=nil or snaps[a]~=nil) and 1 or 0
-            local bi=(inv[b]~=nil or snaps[b]~=nil) and 1 or 0
-            if ai~=bi then return ai>bi end
+        table.sort(allEconChars, function(a, b)
+            local ap = (a == "Normal-Horde-Forever-Player") and 1 or 0
+            local bp = (b == "Normal-Horde-Forever-Player") and 1 or 0
+            if ap ~= bp then return ap < bp end
+            local ah = (type(chars[a]) == "table") and 1 or 0
+            local bh = (type(chars[b]) == "table") and 1 or 0
+            if ah ~= bh then return ah > bh end
+            local ai = (inv[a] ~= nil or snaps[a] ~= nil) and 1 or 0
+            local bi = (inv[b] ~= nil or snaps[b] ~= nil) and 1 or 0
+            if ai ~= bi then return ai > bi end
             if curRealm ~= nil then
                 local arm = (realmOf(a) == curRealm) and 1 or 0
                 local brm = (realmOf(b) == curRealm) and 1 or 0
@@ -2057,78 +2044,238 @@ ownAlt=function(name)
             if anr ~= bnr then return anr > bnr end
             local af, bf = freshOf(a), freshOf(b)
             if af ~= bf then return af > bf end
-            return a<b
+            return a < b
         end)
-        return cands[1]
-    end
-    if #firstCands>0 then
-        -- Secondary unambiguous first-name matching: resolve ONLY when all matching entries collapse to a single character / single GUID.
-        local uniqueList,byGuid={},{}
-        for _,c in ipairs(firstCands) do
-            local hc=chars[c]
-            local guid=type(hc)=="table" and type(hc.guid)=="string" and hc.guid~="" and hc.guid or nil
-            if guid then
-                if not byGuid[guid] then
-                    byGuid[guid]=c
-                    uniqueList[#uniqueList+1]=c
-                elseif c==curChar or (type(chars[c])=="table" and type(chars[byGuid[guid]])~="table") then
-                    for ui,uv in ipairs(uniqueList) do
-                        if uv==byGuid[guid] then uniqueList[ui]=c; break end
+
+        local rankByChar, byCanon, byName = {}, {}, {}
+        local firstBuckets, firstSeen = {}, {}
+        for idx, c in ipairs(allEconChars) do
+            rankByChar[c] = idx
+            local cLow = c:lower()
+            if not byCanon[cLow] then byCanon[cLow] = c end
+            local tailShort = (extractTailName(c):match("^%s*(.-)%s*$") or ""):lower()
+            if tailShort ~= "" and not byName[tailShort] then byName[tailShort] = c end
+            local meta = entryMeta[c]
+            local en = meta and meta.entryName or nil
+            local eLow = (type(en) == "string" and en ~= "") and (en:match("^%s*(.-)%s*$") or en):lower() or nil
+            if eLow and eLow ~= "" and not byName[eLow] then byName[eLow] = c end
+
+            if c ~= "Normal-Horde-Forever-Player" then
+                local function addFirst(fk)
+                    if not fk or fk == "" then return end
+                    local seen = firstSeen[fk]
+                    if not seen then
+                        seen = {}; firstSeen[fk] = seen
+                        firstBuckets[fk] = {}
                     end
-                    byGuid[guid]=c
+                    if not seen[c] then
+                        seen[c] = true
+                        local b = firstBuckets[fk]
+                        b[#b + 1] = c
+                    end
                 end
+                local firstFromTail = tailShort:match("^([^%s]+)%s+.+$")
+                if firstFromTail then addFirst(firstFromTail) end
+                local ff = meta and meta.firstField or nil
+                if type(ff) == "string" and ff ~= "" then
+                    addFirst((ff:match("^%s*(.-)%s*$") or ff):lower())
+                end
+                if eLow then
+                    local firstFromEntry = eLow:match("^([^%s]+)%s+.+$")
+                    if firstFromEntry then addFirst(firstFromEntry) end
+                end
+            end
+        end
+
+        local byFirstUnique = {}
+        for fk, list in pairs(firstBuckets) do
+            byFirstUnique[fk] = collapseFirstBucket(list, chars, curChar)
+        end
+
+        local presetExact, presetBare = {}, {}
+        if type(presets) == "table" then
+            local presetRealm = (rawRealm ~= "") and rawRealm or nil
+            if presetRealm == nil and type(curChar) == "string" and curChar ~= "Normal-Horde-Forever-Player" and type(econ) == "string" and econ ~= "" then
+                local prefix = econ .. "-"
+                if curChar:sub(1, #prefix) == prefix then
+                    local extracted = curChar:sub(#prefix + 1):match("^([^%-]*)%-")
+                    if extracted ~= nil then presetRealm = extracted end
+                end
+            end
+            if presetRealm == nil then presetRealm = "Forever" end
+            local prio = 0
+            local function regPreset(rawVal)
+                if type(rawVal) ~= "string" or rawVal == "" then return end
+                local pNorm = normalizeCharName(rawVal, mh, rawRealm)
+                if pNorm == "" then return end
+                prio = prio + 1
+                local pLow = pNorm:lower()
+                local pBare = ((pNorm:match("^([^%-]+)%-") or pNorm):match("^%s*(.-)%s*$") or pNorm):lower()
+                local val = econ .. "-" .. presetRealm .. "-" .. pNorm
+                if not presetExact[pLow] then presetExact[pLow] = { prio = prio, val = val } end
+                if not presetBare[pBare] then presetBare[pBare] = { prio = prio, val = val } end
+            end
+            for _, field in ipairs({ "bank", "investmentStorage", "auction", "mainCrafter" }) do
+                regPreset(presets[field])
+            end
+            if type(presets.professions) == "table" then
+                local pKeys = {}
+                for k in pairs(presets.professions) do pKeys[#pKeys + 1] = k end
+                table.sort(pKeys, function(a, b) return tostring(a) < tostring(b) end)
+                for _, k in ipairs(pKeys) do regPreset(presets.professions[k]) end
+            end
+        end
+
+        return {
+            rankByChar = rankByChar,
+            byCanon = byCanon,
+            byName = byName,
+            firstBuckets = firstBuckets,
+            byFirstUnique = byFirstUnique,
+            presetExact = presetExact,
+            presetBare = presetBare,
+            results = {},
+            resultCount = 0,
+        }
+    end
+
+    function Capture.InvalidateOwnAltCache()
+        ownAltCache = nil
+    end
+
+    ownAlt = function(name)
+        if type(name) ~= "string" then return nil end
+        local trimmed = name:match("^%s*(.-)%s*$")
+        if not trimmed or trimmed == "" then return nil end
+        local h = H()
+        local mh = (h and h.MailHelper) or ns.MailHelper
+        local curChar, econ = Store.CurrentCharAndEcon()
+        local rawRealm = ""
+        if type(_G.GetRealmName) == "function" then
+            local okR, r = pcall(_G.GetRealmName)
+            if okR and not hasSecret(r) and type(r) == "string" then
+                rawRealm = r:match("^%s*(.-)%s*$") or ""
+            end
+        end
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
+        local chars = type(hostDB.chars) == "table" and hostDB.chars or {}
+        local presets = type(hostDB.mailPresets) == "table" and type(hostDB.mailPresets.byEcon) == "table" and hostDB.mailPresets.byEcon[econ] or nil
+        local presetsProf = type(presets) == "table" and type(presets.professions) == "table" and presets.professions or nil
+        local ledger = db() or {}
+        local inv = type(ledger.inventory) == "table" and ledger.inventory or {}
+        local snaps = type(ledger.snaps) == "table" and ledger.snaps or {}
+        local wealth = type(ledger.wealth) == "table" and ledger.wealth or {}
+        local statsChars = (type(ledger.stats) == "table" and type(ledger.stats.chars) == "table") and ledger.stats.chars or {}
+        local lots = type(ledger.lots) == "table" and ledger.lots or {}
+        local pouches = type(ledger.pouches) == "table" and ledger.pouches or {}
+        local ver = Store.version or 0
+        local invVer = (ns.Inventory and ns.Inventory.version) or 0
+        local ownRev = (h and h.app and h.app.ownershipRev) or 0
+        local cN, iN, sN, wN, scN, lN, pN = countKeys(chars), countKeys(inv), countKeys(snaps), countKeys(wealth), countKeys(statsChars), countKeys(lots), countKeys(pouches)
+        local pb = type(presets) == "table" and presets.bank or nil
+        local pi = type(presets) == "table" and presets.investmentStorage or nil
+        local pa = type(presets) == "table" and presets.auction or nil
+        local pm = type(presets) == "table" and presets.mainCrafter or nil
+        local ppN = countKeys(presetsProf)
+
+        local cache = ownAltCache
+        if not cache
+            or cache.ver ~= ver or cache.invVer ~= invVer or cache.ownRev ~= ownRev
+            or cache.curChar ~= curChar or cache.econ ~= econ or cache.rawRealm ~= rawRealm or cache.mh ~= mh
+            or cache.hostDB ~= hostDB or cache.chars ~= chars or cache.presets ~= presets or cache.presetsProf ~= presetsProf
+            or cache.ledger ~= ledger or cache.inv ~= inv or cache.snaps ~= snaps or cache.wealth ~= wealth
+            or cache.statsChars ~= statsChars or cache.lots ~= lots or cache.pouches ~= pouches
+            or cache.cN ~= cN or cache.iN ~= iN or cache.sN ~= sN or cache.wN ~= wN or cache.scN ~= scN or cache.lN ~= lN or cache.pN ~= pN
+            or cache.pb ~= pb or cache.pi ~= pi or cache.pa ~= pa or cache.pm ~= pm or cache.ppN ~= ppN then
+            cache = buildOwnAltIndex(curChar, econ, rawRealm, mh, hostDB, chars, presets, ledger, inv, snaps, wealth, statsChars, lots, pouches)
+            cache.ver, cache.invVer, cache.ownRev = ver, invVer, ownRev
+            cache.curChar, cache.econ, cache.rawRealm, cache.mh = curChar, econ, rawRealm, mh
+            cache.hostDB, cache.chars, cache.presets, cache.presetsProf = hostDB, chars, presets, presetsProf
+            cache.ledger, cache.inv, cache.snaps, cache.wealth, cache.statsChars, cache.lots, cache.pouches = ledger, inv, snaps, wealth, statsChars, lots, pouches
+            cache.cN, cache.iN, cache.sN, cache.wN, cache.scN, cache.lN, cache.pN = cN, iN, sN, wN, scN, lN, pN
+            cache.pb, cache.pi, cache.pa, cache.pm, cache.ppN = pb, pi, pa, pm, ppN
+            ownAltCache = cache
+        end
+
+        local memo = cache.results[trimmed]
+        if memo ~= nil then
+            return memo ~= false and memo or nil
+        end
+
+        local normalized = normalizeCharName(trimmed, mh, rawRealm)
+        local rawLow = trimmed:lower()
+        local normLow = normalized:lower()
+        local bareLow = ((trimmed:match("^([^%-]+)%-") or trimmed):match("^%s*(.-)%s*$") or trimmed):lower()
+
+        local rankByChar = cache.rankByChar
+        local best, bestRank = nil, nil
+        local function considerCand(c)
+            if not c then return end
+            local r = rankByChar[c]
+            if r and (not bestRank or r < bestRank) then
+                best, bestRank = c, r
+            end
+        end
+
+        -- Primary exact match (exactScore == 1): cLow == normLow/rawLow or tail/entryName == normLow
+        considerCand(cache.byCanon[normLow])
+        considerCand(cache.byCanon[rawLow])
+        considerCand(cache.byName[normLow])
+        if not best then
+            -- Secondary name match (exactScore == 0): tail/entryName == rawLow or bareLow
+            considerCand(cache.byName[rawLow])
+            considerCand(cache.byName[bareLow])
+        end
+
+        if not best then
+            -- Unambiguous first-name fallback
+            if rawLow == normLow and normLow == bareLow then
+                local hit = cache.byFirstUnique[normLow]
+                if hit then best = hit end
             else
-                uniqueList[#uniqueList+1]=c
-            end
-        end
-        if #uniqueList==1 then
-            return uniqueList[1]
-        end
-    end
-    local presets=hostDB.mailPresets and hostDB.mailPresets.byEcon and hostDB.mailPresets.byEcon[econ]
-    if type(presets)=="table" then
-        local function matchPreset(rawVal)
-            if type(rawVal)~="string" or rawVal=="" then return nil end
-            local pNorm=normalizeCharName(rawVal)
-            if pNorm=="" then return nil end
-            local pLow=pNorm:lower()
-            local pBare=((pNorm:match("^([^%-]+)%-") or pNorm):match("^%s*(.-)%s*$") or pNorm):lower()
-            if pLow==normLow or pLow==bareLow or pBare==normLow or pBare==bareLow then
-                local realm
-                if type(_G.GetRealmName)=="function" then
-                    local okR,r=pcall(_G.GetRealmName)
-                    if okR and not hasSecret(r) and type(r)=="string" then
-                        r=r:match("^%s*(.-)%s*$") or ""
-                        if r~="" then realm=r end
+                local b1 = cache.firstBuckets[rawLow]
+                local b2 = (normLow ~= rawLow) and cache.firstBuckets[normLow] or nil
+                local b3 = (bareLow ~= rawLow and bareLow ~= normLow) and cache.firstBuckets[bareLow] or nil
+                local nHit = (b1 and 1 or 0) + (b2 and 1 or 0) + (b3 and 1 or 0)
+                if nHit == 1 then
+                    local hk = (b1 and rawLow) or (b2 and normLow) or bareLow
+                    local hit = cache.byFirstUnique[hk]
+                    if hit then best = hit end
+                elseif nHit > 1 then
+                    local merged, seenM = {}, {}
+                    for _, b in ipairs({ b1, b2, b3 }) do
+                        if b then
+                            for _, c in ipairs(b) do
+                                if not seenM[c] then seenM[c] = true; merged[#merged + 1] = c end
+                            end
+                        end
                     end
+                    local hit = collapseFirstBucket(merged, chars, curChar)
+                    if hit then best = hit end
                 end
-                if realm==nil and type(curChar)=="string" and curChar~="Normal-Horde-Forever-Player" and type(econ)=="string" and econ~="" then
-                    local prefix=econ.."-"
-                    if curChar:sub(1,#prefix)==prefix then
-                        local extracted=curChar:sub(#prefix+1):match("^([^%-]*)%-")
-                        if extracted~=nil then realm=extracted end
-                    end
-                end
-                if realm==nil then realm="Forever" end
-                return econ.."-"..realm.."-"..pNorm
-            end
-            return nil
-        end
-        for _,field in ipairs({"bank","investmentStorage","auction","mainCrafter"}) do
-            local hit=matchPreset(presets[field])
-            if hit then return hit end
-        end
-        if type(presets.professions)=="table" then
-            local pKeys={}
-            for k in pairs(presets.professions) do pKeys[#pKeys+1]=k end
-            table.sort(pKeys,function(a,b) return tostring(a)<tostring(b) end)
-            for _,k in ipairs(pKeys) do
-                local hit=matchPreset(presets.professions[k])
-                if hit then return hit end
             end
         end
+
+        if not best then
+            local pBest, pPrio = nil, nil
+            local function checkP(rec)
+                if rec and (not pPrio or rec.prio < pPrio) then
+                    pBest, pPrio = rec.val, rec.prio
+                end
+            end
+            checkP(cache.presetExact[normLow])
+            checkP(cache.presetExact[bareLow])
+            checkP(cache.presetBare[normLow])
+            checkP(cache.presetBare[bareLow])
+            best = pBest
+        end
+
+        if cache.resultCount < 256 then
+            cache.results[trimmed] = best or false
+            cache.resultCount = cache.resultCount + 1
+        end
+        return best
     end
-    return nil
 end
 local function sendMailItems()
     local out={}; local maxSlots=tonumber(_G.ATTACHMENTS_MAX_SEND) or 12
@@ -2811,6 +2958,11 @@ local function clearPendingMoneyQueue()
     for i=#q,1,-1 do q[i]=nil end
 end
 local function cacheTrainerServices()
+    local h=H()
+    if h and h.TrainerServices and type(h.TrainerServices.IsScanning)=="function" then
+        local okS,scanning=pcall(h.TrainerServices.IsScanning)
+        if okS and not hasSecret(scanning) and scanning==true then return end
+    end
     ws3.trainerCache={}
     if type(_G.GetNumTrainerServices)~="function" then return end
     local n=_G.GetNumTrainerServices()
@@ -2879,6 +3031,7 @@ function Capture._StageSendMail(name,subject) stageSendMail(name,subject) end
 function Capture._StageRepair() stageRepair() end
 function Capture.InstallHooks()
     ws3.lastMoney=ws3.lastMoney or money()
+    if ws3.lastDurability==nil then ws3.lastDurability=durabilitySnapshot() end
     local ah=_G.C_AuctionHouse
     if ah and not (_G.IsUsingLegacyAuctionClient and _G.IsUsingLegacyAuctionClient()) then
         hook(ah,"StartCommoditiesPurchase","AH_BUY",function(id,qty) ws3.pendingCommodity={itemID=id,qty=qty,unit=0,total=0} end)
@@ -2889,6 +3042,20 @@ function Capture.InstallHooks()
             local amt=tonumber(amount) or 0
             if amt<=0 then return end
             local info=ownedAuction(id) or ws3.auctionCache[id]
+            if not info and ws3.lastSearchedItemKey~=nil and ah.GetNumItemSearchResults and ah.GetItemSearchResultInfo then
+                local count=ah.GetNumItemSearchResults(ws3.lastSearchedItemKey)
+                if not hasSecret(count) and tonumber(count) then
+                    local limit=math.min(tonumber(count),ws3.auctionCacheMax or 4000)
+                    for i=1,limit do
+                        local r=ah.GetItemSearchResultInfo(ws3.lastSearchedItemKey,i)
+                        if safeTable(r) and not hasSecret(r.auctionID) and r.auctionID==id then
+                            Capture.CacheAuctionInfo(r,ws3.lastSearchedItemKey)
+                            info=r
+                            break
+                        end
+                    end
+                end
+            end
             if not info and ah.GetBrowseResults then local results=ah.GetBrowseResults(); if safeTable(results) then for _,r in ipairs(results) do if safeTable(r) and not hasSecret(r.auctionID) and r.auctionID==id then info=r; break end end end end
             if not safeTable(info) then return end
             local iid=auctionItem(info)
@@ -3728,7 +3895,8 @@ end
 local wealthEvalBank,wealthEvalEpoch={},nil
 local lastWealthSnapAt
 function Capture.QueueWealthSnapshot(opts)
-    opts=opts or {}; if not ready() or Store.IsDisabled("SNAPSHOT") then return end
+    if type(opts)~="table" then opts={} end
+    if not ready() or Store.IsDisabled("SNAPSHOT") then return end
     local hCheck=H()
     local busySnap=ws3.isCancelBusy()
         or (hCheck and hCheck.app and ((hCheck.app.isCraftingBusy and hCheck.app.isCraftingBusy())
@@ -3772,11 +3940,14 @@ function Capture.QueueWealthSnapshot(opts)
         if #batch==25 then batches[#batches+1]=batch; batch={} end
     end
     if #batch>0 then batches[#batches+1]=batch end
-    local parts={char,charEcon,tostring(money()),Store.DayKey(),tostring(Store.accountingVersion or 0),tostring(Store.version or 0),tostring(priceVersion),tostring(hostDB.priceSource),tostring(hostDB.lastRefreshAt)}
+    local todayKey=Store.DayKey()
+    local parts={char,charEcon,tostring(money()),todayKey,tostring(Store.accountingVersion or 0),tostring(priceVersion),tostring(hostDB.priceSource),tostring(hostDB.lastRefreshAt)}
     for _,e in ipairs(allEntries) do parts[#parts+1]=table.concat({tostring(e.cat),tostring(e.id),tostring(e.qty),tostring(e.bound)},":") end
     table.sort(parts)
     local inputSignature=table.concat(parts,"|")
-    if not opts.force and not opts.sync and Capture._snapshotSignature==inputSignature then Capture._snapshotRunning=nil; Capture._snapshotAgain=nil; return end
+    local rootSnap=db()
+    local hasTodaySnap=type(rootSnap)=="table" and type(rootSnap.snaps)=="table" and type(rootSnap.snaps[char])=="table" and rootSnap.snaps[char][todayKey]~=nil
+    if not opts.force and not opts.sync and hasTodaySnap and Capture._snapshotSignature==inputSignature then Capture._snapshotRunning=nil; Capture._snapshotAgain=nil; return end
     local catTotals={bags=0,bank=0,mail=0,gear=0}
     local detailCats={bags={},bank={},mail={},gear={},listed={}}
     local itemsVal,failed,reportedErr=0,false,false
@@ -5135,6 +5306,8 @@ handlers.AUCTION_HOUSE_CLOSED=function()
     ws3.auctionCacheRing={}
     ws3.auctionCacheHead=1
     ws3.auctionCacheTail=0
+    ws3.itemSearchHighWater={}
+    ws3.lastSearchedItemKey=nil
     for k in pairs(ws3.ownedByID) do ws3.ownedByID[k]=nil end
     ws3.prunePendingCancels(nowSec())
     if ns.Inventory then
@@ -5575,10 +5748,26 @@ handlers.GUILDBANKFRAME_CLOSED=function()
     guildBankSlotScanPending=false
     snapshotGuildBank({ preserveEmpty = true })
 end
-handlers.PLAYER_EQUIPMENT_CHANGED=function()
-    if ns.Inventory and ns.Inventory.ScanCurrentChar then ns.Inventory.ScanCurrentChar() end
-    Capture._snapshotSignature=nil
-    dirtySnapshot()
+do
+    local equipScanPending=false
+    local function runEquipScan()
+        equipScanPending=false
+        if ns.Inventory and ns.Inventory.ScanCurrentChar then ns.Inventory.ScanCurrentChar() end
+        Capture._snapshotSignature=nil
+        dirtySnapshot()
+    end
+    handlers.PLAYER_EQUIPMENT_CHANGED=function()
+        if _G.C_Timer and _G.C_Timer.After then
+            if equipScanPending then return end
+            equipScanPending=true
+            _G.C_Timer.After(0.15,function()
+                if not ready() then equipScanPending=false; return end
+                safeCall("INVENTORY",runEquipScan)
+            end)
+        else
+            runEquipScan()
+        end
+    end
 end
 handlers.GET_ITEM_INFO_RECEIVED=function(itemID)
     local id=not hasSecret(itemID) and tonumber(itemID) or nil
@@ -5606,8 +5795,12 @@ local function primeMerchantItems()
 end
 handlers.MERCHANT_SHOW=function()
     merchantSession=merchantSession+1; merchantSlots={}; merchantUpdateQueued=false
+    ws3.lastDurability=durabilitySnapshot() or ws3.lastDurability
     cacheBuybackItems(); Capture.lastFavor=currencyQuantity() or Capture.lastFavor
     primeMerchantItems()
+end
+handlers.UPDATE_INVENTORY_DURABILITY=function()
+    ws3.lastDurability=durabilitySnapshot() or ws3.lastDurability
 end
 handlers.MERCHANT_UPDATE=function()
     if merchantUpdateQueued then return end
@@ -5615,18 +5808,92 @@ handlers.MERCHANT_UPDATE=function()
     after(1,function() if session~=merchantSession then return end; merchantUpdateQueued=false; primeMerchantItems() end)
 end
 handlers.MERCHANT_CLOSED=function() ws3.pendingVendorSell=nil; merchantSession=merchantSession+1; merchantSlots={}; merchantUpdateQueued=false; if ns.Inventory then ns.Inventory.ScanCurrentChar({ skipGear = true }) end; dirtySnapshot() end
-handlers.ITEM_SEARCH_RESULTS_UPDATED=function(itemKey)
-    local ah=_G.C_AuctionHouse
-    if not ah or not ah.GetNumItemSearchResults or not ah.GetItemSearchResultInfo then return end
-    local count=ah.GetNumItemSearchResults(itemKey); if hasSecret(count) then return end
-    for i=1,(tonumber(count) or 0) do
-        local info=ah.GetItemSearchResultInfo(itemKey,i)
-        if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID then
-            Capture.CacheAuctionInfo(info, itemKey)
+do
+    local function itemSearchKeySig(itemKey)
+        if safeTable(itemKey) then
+            local iid=not hasSecret(itemKey.itemID) and tonumber(itemKey.itemID) or 0
+            local ilvl=not hasSecret(itemKey.itemLevel) and tonumber(itemKey.itemLevel) or 0
+            local isuf=not hasSecret(itemKey.itemSuffix) and tonumber(itemKey.itemSuffix) or 0
+            local pet=not hasSecret(itemKey.battlePetSpeciesID) and tonumber(itemKey.battlePetSpeciesID) or 0
+            if iid>0 or pet>0 then
+                return iid..":"..ilvl..":"..isuf..":"..pet
+            end
+        elseif not hasSecret(itemKey) and itemKey~=nil then
+            return tostring(itemKey)
         end
+        return nil
+    end
+    local function isAutomatedSearchOwner()
+        local h=H()
+        if not h then return false end
+        local ch=h.AHChannel
+        if type(ch)=="table" and type(ch.GetOwner)=="function" then
+            local okO,owner=pcall(ch.GetOwner)
+            if okO and not hasSecret(owner) and owner~=nil then
+                return owner=="market_scan" or owner=="ah_undercut"
+            end
+        end
+        local ms=h.MarketScan
+        if type(ms)=="table" then
+            if type(ms.GetState)=="function" then
+                local okS,st=pcall(ms.GetState)
+                if okS and safeTable(st) and st.active==true then return true end
+            end
+            if type(ms.HasActiveBagScan)=="function" then
+                local okB,activeBag=pcall(ms.HasActiveBagScan)
+                if okB and not hasSecret(activeBag) and activeBag==true then return true end
+            end
+        end
+        local ce=h.AHCancelEngine
+        if type(ce)=="table" and type(ce.GetState)=="function" then
+            local okC,cSt=pcall(ce.GetState)
+            if okC and safeTable(cSt) and cSt.scanning==true then return true end
+        end
+        return false
+    end
+    local function scanItemSearchResults(itemKey,incremental)
+        if itemKey==nil or hasSecret(itemKey) then return end
+        ws3.lastSearchedItemKey=itemKey
+        local sig=itemSearchKeySig(itemKey)
+        if isAutomatedSearchOwner() then
+            if not incremental and sig then ws3.itemSearchHighWater[sig]=0 end
+            return
+        end
+        local ah=_G.C_AuctionHouse
+        if not ah or not ah.GetNumItemSearchResults or not ah.GetItemSearchResultInfo then return end
+        local count=ah.GetNumItemSearchResults(itemKey); if hasSecret(count) then return end
+        local total=tonumber(count) or 0
+        if total<=0 then
+            if sig then ws3.itemSearchHighWater[sig]=0 end
+            return
+        end
+        local startIdx=1
+        if incremental and sig then
+            local prev=ws3.itemSearchHighWater[sig] or 0
+            if prev>0 and prev<=total then
+                startIdx=prev+1
+            end
+        end
+        local maxCap=ws3.auctionCacheMax or 4000
+        local endIdx=total
+        if (endIdx-startIdx+1)>maxCap then
+            endIdx=startIdx+maxCap-1
+        end
+        for i=startIdx,endIdx do
+            local info=ah.GetItemSearchResultInfo(itemKey,i)
+            if safeTable(info) and not hasSecret(info.auctionID) and info.auctionID then
+                Capture.CacheAuctionInfo(info,itemKey)
+            end
+        end
+        if sig then ws3.itemSearchHighWater[sig]=endIdx end
+    end
+    handlers.ITEM_SEARCH_RESULTS_UPDATED=function(itemKey)
+        scanItemSearchResults(itemKey,false)
+    end
+    handlers.ITEM_SEARCH_RESULTS_ADDED=function(itemKey)
+        scanItemSearchResults(itemKey,true)
     end
 end
-handlers.ITEM_SEARCH_RESULTS_ADDED=handlers.ITEM_SEARCH_RESULTS_UPDATED
 handlers.MAIL_SEND_SUCCESS=function() ws3.stagedCompose=nil; completeSendMail() end
 handlers.MAIL_SUCCESS=function()
     local p=ws3.pendingReturnMail; ws3.pendingReturnMail=nil
@@ -5780,7 +6047,7 @@ handlers.PLAYER_MONEY=function()
     confirmSellerMail()
     if ws3.pendingTrade and (ws3.pendingTrade.confirmed or ws3.pendingTrade.closed) then completeTrade(false) end
     confirmIncomingMail()
-    if ws3.pendingRepair then confirmRepair(current) else ws3.lastDurability=durabilitySnapshot() or ws3.lastDurability end
+    if ws3.pendingRepair then confirmRepair(current) end
     local b=ws3.pendingBuyback
     if b and nowSec()-b.at<=10 and b.before-current>=b.cost and itemCount(b.itemID)>b.beforeCount then
         ws3.pendingBuyback=nil
@@ -5861,6 +6128,7 @@ handlers.PLAYER_LOGOUT=function()
     local d=db(); local charSnaps=d and type(d.snaps)=="table" and d.snaps[char]
     local snap=type(charSnaps)=="table" and charSnaps[Store.DayKey()] or {items=0,listed=0,econ=econ,goldOnly=true}
     snap.gold=money(); Store.SaveSnapshot(char,Store.DayKey(),snap)
+    if Store.PrepareForLogout then Store.PrepareForLogout() end
 end
 local eventKinds={COMMODITY_PRICE_UPDATED="AH_BUY",COMMODITY_PURCHASE_SUCCEEDED="AH_BUY",COMMODITY_PURCHASE_FAILED="AH_BUY",AUCTION_HOUSE_PURCHASE_COMPLETED="AH_BUY",AUCTION_HOUSE_AUCTION_CREATED="AH_POST",OWNED_AUCTIONS_UPDATED="AH_POST",AUCTION_CANCELED="AH_CANCEL",CLOSE_INBOX_ITEM="MAIL",MAIL_INBOX_UPDATE="MAIL",MAIL_SHOW="MAIL",LOOT_READY="LOOT",LOOT_OPENED="LOOT",LOOT_CLOSED="LOOT",LOOT_SLOT_CLEARED="LOOT",QUEST_TURNED_IN="QUEST",CURRENCY_DISPLAY_UPDATE="FAVOR",UPDATE_FACTION="STANDING"}
 function Capture.OnEvent(self,event,...)

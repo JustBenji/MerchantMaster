@@ -101,7 +101,8 @@ fire("TRAINER_SHOW")
 check(scans == 1 and infos == 2 and costs == 1, "trainer show scans each service once")
 check(filters.available == true and filters.unavailable == false and filters.used == false, "initial scan restores trainer filters")
 local db = ns.MP.GetDB()
-check(db.trainerCosts["Instant Poison"] == 777 and db.trainerCosts["Instant Poison II"] == 777, "base and ranked cost keys remain cached")
+check(db.trainerCosts["Instant Poison"] ~= 777 and db.trainerCosts["Instant Poison II"] == 777 and db.trainerCosts[resolved.recipe.s] == 777,
+    "ranked trainer fee caches ranked name and spellID without overwriting base Rank 1 key")
 check(db.trainerReqs.poisons[resolved.recipe.s].req == 100 and db.trainerReqs.poisons[resolved.recipe.s].rlv == 30,
     "trainer skill and character level persistence is preserved")
 fire("TRAINER_UPDATE")

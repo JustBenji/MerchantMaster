@@ -1674,6 +1674,186 @@ do
 	_G.issecretvalue = origSec25
 end
 
+-- 18. Phase-2 (P1) Performance regressions: CORE-033, CORE-034, CORE-035 invalidators
+do
+	-- 18a (CORE-033): BeginEval charProfs memoization + scalar knownInfoByMode/knownRecByMode keys
+	local origActiveChar = ns.activeChar
+	local origChars = db.chars
+	local origAllChars = db.craftableAllChars
+	local altChar = {
+		name = "AltCrafter",
+		realm = "Forever",
+		economy = "Normal-Horde",
+		profs = { alchemy = 300 },
+		knownSpells = { [17187] = true },
+	}
+	ns.activeChar = {
+		name = "MainChar",
+		realm = "Forever",
+		economy = "Normal-Horde",
+		profs = { tailoring = 225 },
+		knownSpells = { [3813] = true },
+	}
+	db.chars = { ["AltCrafter-Forever"] = altChar }
+	db.craftableAllChars = true
+
+	ns.BeginEval()
+	local ec = ns._evalCache
+	check(type(ec) == "table" and type(ec.charProfs) == "table",
+		"18a (CORE-033): BeginEval initializes ec.charProfs table")
+	local cp1 = ns.GetCharProfessions(altChar)
+	local cp2 = ns.GetCharProfessions(altChar)
+	check(rawequal(cp1, cp2) and cp1.alchemy == 300,
+		"18a (CORE-033): GetCharProfessions memoizes per character in ec.charProfs")
+
+	-- Temporary wrappers (like Professor_Engine) must hit scalar spellID cache for BOTH known=true and known=false
+	local wKnown1 = { spellID = 3813, name = "Small Silk Pack", prof = "tailoring", skill = 150 }
+	local wKnown2 = { spellID = 3813, name = "Small Silk Pack", prof = "tailoring", skill = 150 }
+	local wAlt1 = { spellID = 17187, name = "Transmute: Arcanite", prof = "alchemy", skill = 275 }
+	local wAlt2 = { spellID = 17187, name = "Transmute: Arcanite", prof = "alchemy", skill = 275 }
+	local wUnk1 = { spellID = 987654, name = "Unknown Test Craft", prof = "tailoring", skill = 1 }
+	local wUnk2 = { spellID = 987654, name = "Unknown Test Craft", prof = "tailoring", skill = 1 }
+	check(ns.IsRecipeKnown(wKnown1, { currentCharOnly = true }) == true, "18a: temporary known wrapper resolves true")
+	check(ns.IsRecipeKnown(wKnown2, { currentCharOnly = true }) == true, "18a: second temporary known wrapper hits cache")
+	check(ns.IsRecipeKnown(wAlt1, { craftableAllChars = true }) == true, "18a: alt-known alchemy recipe resolves true via memoized charProfs")
+	check(ns.IsRecipeKnown(wAlt2, { craftableAllChars = true }) == true, "18a: second alt-known wrapper hits scalar all-mode cache")
+	check(ns.IsRecipeKnown(wUnk1, { currentCharOnly = true }) == false, "18a: temporary unknown wrapper resolves false")
+	check(ns.IsRecipeKnown(wUnk2, { currentCharOnly = true }) == false, "18a: second temporary unknown wrapper hits cached false")
+	check(ec.knownRecByMode.self[3813] == true and ec.knownRecByMode.self[987654] == false
+		and ec.knownRecByMode.all[17187] == true
+		and ec.knownInfoByMode.self[3813] ~= nil and ec.knownInfoByMode.self[wKnown1] == nil and ec.knownInfoByMode.self[wKnown2] == nil,
+		"18a (CORE-033): knownInfoByMode/knownRecByMode keyed by scalar spellID without leaking temp wrapper tables")
+	local outOnly1 = { outputItemID = 555123, prof = "tailoring", name = "NoSpell" }
+	local outOnly2 = { outputItemID = 555123, prof = "tailoring", name = "NoSpell" }
+	local infoOut1 = ns.GetRecipeKnownInfo(outOnly1, { currentCharOnly = true })
+	local infoOut2 = ns.GetRecipeKnownInfo(outOnly2, { currentCharOnly = true })
+	check(rawequal(infoOut1, infoOut2) and ec.knownInfoByMode.self["out:555123:tailoring"] == infoOut1,
+		"18a (CORE-033): outputItemID fallback uses stable scalar key")
+	ns.EndEval()
+
+	ns.activeChar = origActiveChar
+	db.chars = origChars
+	db.craftableAllChars = origAllChars
+
+	-- 18b (CORE-034): BuildReputationOverview wraps key calc in BeginEval, caches scanLiveFactionMap on repStateEpoch,
+	-- and runs lightweight post-miss epoch stamp instead of 3x uncached WoW API scans
+	local origCRep34 = _G.C_Reputation
+	local origGetProfs34 = _G.GetProfessions
+	local origCCur34 = _G.C_CurrencyInfo
+	local numFactionsCalls, merchantFacCalls, catalogFacCalls, getProfCalls, getFavorCalls = 0, 0, 0, 0, 0
+	_G.C_Reputation = {
+		GetFactionDataByID = function(fid)
+			if fid == ns.FACTION_HORDE or fid == ns.FACTION_ALLIANCE then
+				merchantFacCalls = merchantFacCalls + 1
+				return { name = "Durotar Supply and Logistics", reaction = 5, currentReactionThreshold = 3000, nextReactionThreshold = 9000, currentStanding = 4500 }
+			end
+			if fid == 59 then catalogFacCalls = catalogFacCalls + 1 end
+			return { reaction = 4 }
+		end,
+		GetNumFactions = function()
+			numFactionsCalls = numFactionsCalls + 1
+			return 1
+		end,
+		GetFactionDataByIndex = function()
+			return { factionID = 59, name = "Thorium Brotherhood", reaction = 5 }
+		end,
+	}
+	_G.GetProfessions = function(...)
+		getProfCalls = getProfCalls + 1
+		if origGetProfs34 then return origGetProfs34(...) end
+	end
+	_G.C_CurrencyInfo = {
+		GetCurrencyInfo = function(cid)
+			if cid == ns.FAVOR_CURRENCY_ID then
+				getFavorCalls = getFavorCalls + 1
+				return { quantity = 250, iconFileID = 133784 }
+			end
+			if origCCur34 and origCCur34.GetCurrencyInfo then
+				return origCCur34.GetCurrencyInfo(cid)
+			end
+		end,
+	}
+	ns.InvalidateReputationCache()
+	ns.InvalidatePriceCache()
+
+	-- Cold MISS: key calc + impl share one BeginEval(), post-miss uses lightweight epochStamp -> 1x each WoW API scan (not 3x!)
+	local ovMiss = ns.BuildReputationOverview({ profFilter = "all", unlockFilter = "all", rankFilter = 0 })
+	check(type(ovMiss) == "table" and numFactionsCalls == 1,
+		"18b (CORE-034): cold BuildReputationOverview scans live factions once (got " .. tostring(numFactionsCalls) .. ")")
+	check(merchantFacCalls == 1 and catalogFacCalls == 1,
+		"18b (CORE-034): cold BuildReputationOverview queries Merchant/Catalog factions once, not 3x (got "
+		.. tostring(merchantFacCalls) .. "/" .. tostring(catalogFacCalls) .. ")")
+	check(getProfCalls == 1,
+		"18b (CORE-034): cold BuildReputationOverview queries GetProfessions once via eval cache (got " .. tostring(getProfCalls) .. ")")
+	check(getFavorCalls == 1,
+		"18b (CORE-034): cold BuildReputationOverview queries GetFavorBalance once via eval cache (got " .. tostring(getFavorCalls) .. ")")
+
+	-- Warm HIT: scanLiveFactionMap stays cached behind ns.repStateEpoch (0 extra GetNumFactions calls!)
+	local ovHit = ns.BuildReputationOverview({ profFilter = "all", unlockFilter = "all", rankFilter = 0 })
+	check(type(ovHit) == "table" and numFactionsCalls == 1,
+		"18b (CORE-034): warm BuildReputationOverview hit makes 0 GetNumFactions scans (got " .. tostring(numFactionsCalls) .. ")")
+	check(getProfCalls == 2 and getFavorCalls == 2,
+		"18b (CORE-034): warm BuildReputationOverview hit evaluates key once cleanly")
+
+	-- InvalidateReputationCache bumps repStateEpoch and clears liveFactionCache
+	ns.InvalidateReputationCache()
+	local _ = ns.GetMerchantReputation()
+	check(numFactionsCalls == 2,
+		"18b (CORE-034): InvalidateReputationCache invalidates cached scanLiveFactionMap (got " .. tostring(numFactionsCalls) .. ")")
+
+	_G.C_Reputation = origCRep34
+	_G.GetProfessions = origGetProfs34
+	_G.C_CurrencyInfo = origCCur34
+	ns.InvalidateReputationCache()
+
+	-- 18c (CORE-035): Cascading invalidator deduplication (1x downstream calls, 1x recipeStateEpoch bump)
+	local origInvRepOv = ns.InvalidateReputationOverviewCache
+	local origInvSpread = ns.InvalidateProfitSpreadCache
+	local origInvMP = ns.MP and ns.MP.InvalidateSolveCache
+	local cRepOv, cSpread, cMP = 0, 0, 0
+	ns.InvalidateReputationOverviewCache = function(...)
+		cRepOv = cRepOv + 1
+		return origInvRepOv(...)
+	end
+	ns.InvalidateProfitSpreadCache = function(...)
+		cSpread = cSpread + 1
+		if origInvSpread then return origInvSpread(...) end
+	end
+	if ns.MP and origInvMP then
+		ns.MP.InvalidateSolveCache = function(...)
+			cMP = cMP + 1
+			return origInvMP(...)
+		end
+	end
+
+	-- InvalidateCrateTooltipCache is scoped solely to crateTooltipMemo (0 downstream cascades, 0 epoch bumps)
+	local ep0 = ns.recipeStateEpoch or 1
+	ns.InvalidateCrateTooltipCache()
+	check((ns.recipeStateEpoch or 1) == ep0 and cRepOv == 0 and cSpread == 0 and cMP == 0,
+		string.format("18c (CORE-035): InvalidateCrateTooltipCache does not cascade (ep=%d->%d, rep=%d, spread=%d, mp=%d)",
+			ep0, ns.recipeStateEpoch or 1, cRepOv, cSpread, cMP))
+
+	-- InvalidateItemPrices runs downstream invalidators exactly 1x and bumps recipeStateEpoch 1x (not 3x/4x)
+	cRepOv, cSpread, cMP = 0, 0, 0
+	local ep1 = ns.recipeStateEpoch or 1
+	ns.InvalidateItemPrices({ 10940 })
+	check((ns.recipeStateEpoch or 1) == ep1 + 1 and cRepOv == 1 and cSpread == 1 and (not origInvMP or cMP == 1),
+		string.format("18c (CORE-035): InvalidateItemPrices cascades exactly 1x (ep+%d, rep=%d, spread=%d, mp=%d)",
+			(ns.recipeStateEpoch or 1) - ep1, cRepOv, cSpread, cMP))
+
+	-- InvalidatePriceCache runs downstream invalidators exactly 1x and bumps recipeStateEpoch 1x
+	cRepOv, cSpread, cMP = 0, 0, 0
+	local ep2 = ns.recipeStateEpoch or 1
+	ns.InvalidatePriceCache({ suppressNotify = true })
+	check((ns.recipeStateEpoch or 1) == ep2 + 1 and cRepOv == 1 and cSpread == 1 and (not origInvMP or cMP == 1),
+		string.format("18c (CORE-035): InvalidatePriceCache cascades exactly 1x (ep+%d, rep=%d, spread=%d, mp=%d)",
+			(ns.recipeStateEpoch or 1) - ep2, cRepOv, cSpread, cMP))
+
+	ns.InvalidateReputationOverviewCache = origInvRepOv
+	ns.InvalidateProfitSpreadCache = origInvSpread
+	if ns.MP and origInvMP then ns.MP.InvalidateSolveCache = origInvMP end
+end
+
 -- Clean up learner state & restore stubs
 MerchantMasterDB.deObservations = nil
 MerchantMasterDB.deItemMetaCache = nil

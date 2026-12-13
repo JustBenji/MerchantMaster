@@ -4392,6 +4392,274 @@ do
         end
     end
 
+    -- Phase-2 P1 regressions: LIST-017, LIST-018, LIST-022, LIST-024
+    do
+        -- LIST-017(a): All Recipes Invalidate('items') reconcile honors ns.app.isBusyDeferringRefresh() fallback
+        do
+            app.panel:Show()
+            app.setTab('recipes')
+            drain()
+            local origBusy = app.isBusyDeferringRefresh
+            local origSched = app.scheduleRefresh
+            local origRefresh = provider.Refresh
+            local schedReasons, directRefreshes = {}, 0
+            local ok17a, err17a = pcall(function()
+                app.isBusyDeferringRefresh = function() return true end
+                app.scheduleRefresh = function(reason) schedReasons[#schedReasons + 1] = reason end
+                provider.Refresh = function(...)
+                    directRefreshes = directRefreshes + 1
+                    return origRefresh(...)
+                end
+                provider.Invalidate('items', { [2770] = true })
+                drain()
+                check(directRefreshes == 0 and #schedReasons == 1 and schedReasons[1] == 'provider_reconcile',
+                    string.format('LIST-017(a): All Recipes items reconcile defers via ns.app.isBusyDeferringRefresh fallback (direct=%d sched=%d reason=%s)',
+                        directRefreshes, #schedReasons, tostring(schedReasons[1])))
+            end)
+            app.isBusyDeferringRefresh = origBusy
+            app.scheduleRefresh = origSched
+            provider.Refresh = origRefresh
+            if not ok17a then error(err17a, 0) end
+        end
+
+        -- LIST-017(b): Vendor Crafter vcProvider.Refresh gates epoch bumps & FilterSort on RepairItems changedCount > 0
+        do
+            local vcProv = ns.VendorCrafter
+            local VC = ns.VendorCrafterModel
+            if vcProv and VC then
+                app.panel:Show()
+                app.setTab('vendor_crafter')
+                drain()
+                local origRepair = VC.RepairItems
+                local origFilter = VC.FilterSort
+                local filterCalls = 0
+                local returnChanged = 0
+                local ok17b, err17b = pcall(function()
+                    VC.RepairItems = function() return returnChanged end
+                    VC.FilterSort = function(...)
+                        filterCalls = filterCalls + 1
+                        return origFilter(...)
+                    end
+                    vcProv.Invalidate('items', { [999888] = true })
+                    drain()
+                    check(filterCalls == 0,
+                        'LIST-017(b): Vendor Crafter RepairItems returning 0 skips epoch bump and FilterSort (calls=' .. tostring(filterCalls) .. ')')
+                    returnChanged = 1
+                    vcProv.Invalidate('items', { [999888] = true })
+                    drain()
+                    check(filterCalls >= 1,
+                        'LIST-017(b): Vendor Crafter RepairItems returning >0 clears cache and runs FilterSort (calls=' .. tostring(filterCalls) .. ')')
+                end)
+                VC.RepairItems = origRepair
+                VC.FilterSort = origFilter
+                app.setTab('recipes')
+                drain()
+                if not ok17b then error(err17b, 0) end
+            end
+        end
+
+        -- LIST-018: QuickLook CollectQuickRefreshItems skips BoP (IsItemSellable=false), keeps VENDOR_REAGENTS skip, walks sub-crafts up to depth 4 & breaks cycles
+        do
+            local origSellable = ns.IsItemSellable
+            local origByOut = ns.RECIPES_BY_OUTPUT
+            local origVendor = ns.VENDOR_REAGENTS
+            local bopOut = 881001
+            local bopReag = 881002
+            local vendReag = 881003
+            local sub1 = 881011 -- depth 1 (BoP intermediate whose leaf reagents are tradeable!)
+            local sub2 = 881012 -- depth 2
+            local sub3 = 881013 -- depth 3
+            local sub4 = 881014 -- depth 4
+            local leaf4 = 881015 -- reagent of sub4 (collected at depth 4)
+            local sub5 = 881016 -- reagent of leaf4 (depth 5 -> beyond depth 4 cap, must NOT be walked)
+            local cycA, cycB = 881020, 881021
+            local ok18, err18 = pcall(function()
+                ns.VENDOR_REAGENTS = setmetatable({ [vendReag] = 100 }, { __index = origVendor or {} })
+                ns.IsItemSellable = function(id, staticSellable, isEnchant)
+                    if id == bopOut or id == bopReag or id == sub1 then return false end
+                    if origSellable then return origSellable(id, staticSellable, isEnchant) end
+                    return true
+                end
+                local recSub1 = { spellID = 881101, outputItemID = sub1, reagents = { { itemID = sub2, qty = 1 }, { itemID = cycA, qty = 1 } } }
+                local recSub2 = { spellID = 881102, outputItemID = sub2, reagents = { { itemID = sub3, qty = 1 } } }
+                local recSub3 = { spellID = 881103, outputItemID = sub3, reagents = { { itemID = sub4, qty = 1 } } }
+                local recSub4 = { spellID = 881104, outputItemID = sub4, reagents = { { itemID = leaf4, qty = 1 } } }
+                local recLeaf4 = { spellID = 881105, outputItemID = leaf4, reagents = { { itemID = sub5, qty = 1 } } }
+                local recCycA = { spellID = 881106, outputItemID = cycA, reagents = { { itemID = cycB, qty = 1 } } }
+                local recCycB = { spellID = 881107, outputItemID = cycB, reagents = { { itemID = cycA, qty = 1 } } }
+                ns.RECIPES_BY_OUTPUT = setmetatable({
+                    [sub1] = { recSub1 },
+                    [sub2] = { recSub2 },
+                    [sub3] = { recSub3 },
+                    [sub4] = { recSub4 },
+                    [leaf4] = { recLeaf4 },
+                    [cycA] = { recCycA },
+                    [cycB] = { recCycB },
+                }, { __index = origByOut or {} })
+                local rootRec = {
+                    spellID = 881100,
+                    name = 'Deep BoP Craft',
+                    prof = 'alchemy',
+                    skill = 300,
+                    outputItemID = bopOut,
+                    numMade = 1,
+                    reagents = {
+                        { itemID = bopReag, qty = 1 },
+                        { itemID = vendReag, qty = 1 },
+                        { itemID = sub1, qty = 1 },
+                    },
+                }
+                local rootRow = { key = 'qr_list018', name = 'Deep BoP Craft', prof = 'alchemy', skill = 300, outputItemID = bopOut, recipe = rootRec }
+                local hud18 = provider.OpenQuickLook(rootRow, true, nil, { kind = 'recipe' })
+                local ids18 = hud18.CollectQuickRefreshItems()
+                local set18 = {}
+                for _, id in ipairs(ids18) do set18[id] = (set18[id] or 0) + 1 end
+                check(set18[bopOut] == nil and set18[bopReag] == nil and set18[sub1] == nil,
+                    'LIST-018: CollectQuickRefreshItems skips BoP output, BoP reagent, and BoP intermediate')
+                check(set18[vendReag] == nil,
+                    'LIST-018: CollectQuickRefreshItems preserves VENDOR_REAGENTS skip')
+                check(set18[sub2] == 1 and set18[sub3] == 1 and set18[sub4] == 1 and set18[leaf4] == 1
+                    and set18[cycA] == 1 and set18[cycB] == 1,
+                    'LIST-018: CollectQuickRefreshItems walks sub-craft leaf reagents up to depth 4 and breaks cycles safely')
+                check(set18[sub5] == nil,
+                    'LIST-018: CollectQuickRefreshItems stops recursion past depth 4 cap')
+                provider.CloseQuickLook()
+            end)
+            ns.IsItemSellable = origSellable
+            ns.RECIPES_BY_OUTPUT = origByOut
+            ns.VENDOR_REAGENTS = origVendor
+            if not ok18 then error(err18, 0) end
+        end
+
+        -- LIST-022: Column config counter skips applyColumnConfig on steady Refresh, shallow-copies statsContext, and WarmInBackground skips prewarm while dirty
+        do
+            app.panel:Show()
+            app.setTab('recipes')
+            provider.Refresh(context); drain()
+            local applyCalls = 0
+            local origApply = skillView._applyColumnConfig
+            skillView._applyColumnConfig = function(dbArg)
+                applyCalls = applyCalls + 1
+                return origApply(dbArg)
+            end
+            provider.GetColumnConfig()
+            provider.Refresh(context); drain()
+            provider.Refresh(context); drain()
+            check(applyCalls == 0, 'LIST-022: Steady All Recipes Refresh skips _applyColumnConfig (calls=' .. tostring(applyCalls) .. ')')
+            provider.SetColumnVisible('wowheadURL', false)
+            check(applyCalls == 1, 'LIST-022: SetColumnVisible bumps counter and applies column config once')
+            provider.ResetColumns()
+            check(applyCalls == 2, 'LIST-022: ResetColumns bumps counter and applies column config once')
+            skillView._applyColumnConfig = origApply
+
+            -- Shallow-copy statsContext top-level keys (shares ownedCounts table ref, does not mutate statsContext)
+            local capturedEval
+            local origStart = ns.SuperListModel.Start
+            local sharedOwned = { ['Peacebloom'] = 42 }
+            local sc = { ownedCounts = sharedOwned, profMap = { alchemy = 300 }, repState = {}, economy = 'Normal-Horde', revision = 77 }
+            local ok22s, err22s = pcall(function()
+                ns.SuperListModel.Start = function(ev, ...)
+                    capturedEval = ev
+                    return origStart(ev, ...)
+                end
+                local ctx22 = {}
+                for k, v in pairs(context) do ctx22[k] = v end
+                ctx22.statsContext = sc
+                provider.Invalidate()
+                provider.Refresh(ctx22)
+                drain()
+                check(capturedEval ~= nil and capturedEval ~= sc,
+                    'LIST-022: syncEvaluationState copies statsContext top-level table')
+                check(capturedEval.ownedCounts == sharedOwned and sc.revision == 77 and capturedEval.revision == nil,
+                    'LIST-022: syncEvaluationState shallow-copies statsContext without deep-cloning ownedCounts or mutating caller revision')
+            end)
+            ns.SuperListModel.Start = origStart
+            provider.Invalidate()
+            provider.Refresh(context); drain()
+            if not ok22s then error(err22s, 0) end
+
+            -- WarmInBackground skips prewarmPresentation when dirty itemChanges are pending, and notifies warm completion
+            local origFS = ns.SuperListModel.FilterSort
+            local origNotify = app.onSuperListWarmComplete
+            local warmFilterCalls, warmDoneCalls = 0, 0
+            local ok22w, err22w = pcall(function()
+                app.setTab('dashboard')
+                drain()
+                ns.SuperListModel.FilterSort = function(...)
+                    warmFilterCalls = warmFilterCalls + 1
+                    return origFS(...)
+                end
+                app.onSuperListWarmComplete = function()
+                    warmDoneCalls = warmDoneCalls + 1
+                end
+                provider.Invalidate('items', { [2770] = true })
+                provider.WarmInBackground(context)
+                drain()
+                check(warmFilterCalls == 0 and warmDoneCalls >= 1,
+                    string.format('LIST-022: WarmInBackground skips prewarmPresentation while dirty (filterCalls=%d warmDone=%d)', warmFilterCalls, warmDoneCalls))
+            end)
+            ns.SuperListModel.FilterSort = origFS
+            app.onSuperListWarmComplete = origNotify
+            app.setTab('recipes')
+            provider.Refresh(context); drain()
+            if not ok22w then error(err22w, 0) end
+        end
+
+        -- LIST-024: Badge-less heat strip avoids redundant SetText churn & recycled 'n/a' demand cell clears leaked heatStrip + tooltip
+        do
+            local origHasSnaps = ns.HasSnapshots
+            local origGetStrip = ns.Pricing and ns.Pricing.GetItemHeatStrip24h
+            local sampleStrip = { hourly = {}, avgPrice = 1000, medianPrice = 1000, minPrice = 800, maxPrice = 1200, count = 24 }
+            for h = 0, 23 do sampleStrip.hourly[h] = 800 + h * 15 end
+            local stripID = 882001
+            local ok24, err24 = pcall(function()
+                ns.HasSnapshots = function() return true end
+                if ns.Pricing then
+                    ns.Pricing.GetItemHeatStrip24h = function(id)
+                        if id == stripID then return sampleStrip end
+                        return nil
+                    end
+                end
+                local rFrame = pool[1]
+                check(rFrame ~= nil and rFrame.cellGroup and rFrame.cellGroup.cellsByKey and rFrame.cellGroup.cellsByKey.demandSort,
+                    'LIST-024: Sample visible row exposes demandSort cell')
+                local dCell = rFrame.cellGroup.cellsByKey.demandSort
+                local heatRow = {
+                    key = 'list024_heat', name = 'Heat Only Recipe', prof = 'alchemy', outputItemID = stripID,
+                    known = true, listed = 5, demand = { heatBadge = '-' }, craftAbility = {}, sourceCost = {},
+                }
+                local naRow = {
+                    key = 'list024_na', name = 'NA Demand Recipe', prof = 'alchemy', outputItemID = 882002,
+                    known = true, listed = 0, demand = { heatBadge = 'n/a' }, craftAbility = {}, sourceCost = {},
+                }
+                box._view._initFn(rFrame, heatRow)
+                check(dCell._heatStripBound == true and dCell._heatTipBound == true and dCell:GetScript('OnEnter') ~= nil,
+                    'LIST-024: Badge-less heat row binds heatStrip and tooltip cleanly')
+                check(plain(dCell.fs:GetText() or '') == '', 'LIST-024: Badge-less heat row renders empty text')
+                local setTextCalls = 0
+                local origSetText = dCell.fs.SetText
+                dCell.fs.SetText = function(self, ...)
+                    setTextCalls = setTextCalls + 1
+                    return origSetText(self, ...)
+                end
+                box._view._initFn(rFrame, heatRow)
+                dCell.fs.SetText = origSetText
+                check(setTextCalls == 0,
+                    'LIST-024: Repainting badge-less heat-strip row makes 0 redundant SetText calls (got ' .. tostring(setTextCalls) .. ')')
+                -- Rebind same pooled row frame to 'n/a' demand row with NO heat strip -> must clear heatStrip + tooltip
+                box._view._initFn(rFrame, naRow)
+                check(dCell._heatStripBound == false and dCell._heatTipBound == false and dCell:GetScript('OnEnter') == nil,
+                    'LIST-024: Rebinding recycled cell to n/a demand clears heatStrip and tooltip handlers without leakage')
+                check(plain(dCell.fs:GetText() or '') == 'n/a',
+                    'LIST-024: Rebound n/a demand cell displays n/a text cleanly')
+            end)
+            ns.HasSnapshots = origHasSnaps
+            if ns.Pricing then ns.Pricing.GetItemHeatStrip24h = origGetStrip end
+            provider.Refresh(context); drain()
+            if not ok24 then error(err24, 0) end
+        end
+    end
+
     app.panel:Hide()
 end
 

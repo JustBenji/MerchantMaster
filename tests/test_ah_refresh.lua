@@ -676,4 +676,45 @@ do
 	_G.MerchantMasterDB = origDB
 end
 
+-- UI-028: panel OnHide skips c:Update() and Refresh.Create uses Theme.RegisterWidget instead of OnModeChanged+OnSkinChanged
+do
+	local econQueries = 0
+	local regWidget, regFn, regHost = nil, nil, nil
+	local modeHooks, skinHooks = 0, 0
+	local ns28 = {
+		CurrentEconomyInfo = function()
+			econQueries = econQueries + 1
+			return { effectiveKey = 'A' }
+		end,
+		Theme = {
+			ASSETS = { icon_close = 'close', icon_refresh = 'refresh' },
+			CreatePlateButton = ns.Theme.CreatePlateButton,
+			RegisterWidget = function(w, fn, host)
+				regWidget, regFn, regHost = w, fn, host
+			end,
+			OnModeChanged = function() modeHooks = modeHooks + 1 end,
+			OnSkinChanged = function() skinHooks = skinHooks + 1 end,
+		},
+	}
+	assert(loadfile(F.addon .. 'UI_AHRefresh.lua'))('MerchantMaster', ns28)
+	local p28 = F.widget(UIParent)
+	p28:Show()
+	local c28 = ns28.AHRefresh.Create(p28, F.widget(p28))
+	check(regWidget == c28 and type(regFn) == 'function' and regHost == p28,
+		'UI-028: AHRefresh.Create registers controller with panel host via Theme.RegisterWidget')
+	check(modeHooks == 0 and skinHooks == 0,
+		'UI-028: AHRefresh.Create does not double-subscribe to OnModeChanged / OnSkinChanged')
+	econQueries = 0
+	p28:Hide()
+	check(econQueries == 0,
+		'UI-028: panel OnHide does not execute full c:Update() economy query (got ' .. tostring(econQueries) .. ')')
+	-- Simulate Theme OnShow flush firing right before AHRefresh OnShow -> single Update total
+	econQueries = 0
+	p28.shown = true
+	regFn()
+	p28:Fire('OnShow')
+	check(econQueries == 1,
+		'UI-028: deferred Theme OnShow flush + panel OnShow runs Update strictly once (got ' .. tostring(econQueries) .. ')')
+end
+
 print('WP5 freshness: '..F.count..' assertions, 0 failures')

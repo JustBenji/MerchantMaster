@@ -393,8 +393,8 @@ function Transfer.Import(payload)
             partialSnapshot[key] = clone(database[key])
         end
     end
-    local versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, yieldResetVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot =
-        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store.craftYieldResetVersion, store._trackedAccountingVersion, store._appending, store.onChange
+    local versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, yieldResetVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, suppressNotifySnapshot =
+        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store.craftYieldResetVersion, store._trackedAccountingVersion, store._appending, store._suppressNotify
     local craftYieldLogSnapshot = store.craftYieldLog
     database.stats.importedOrigins = importedOrigins
     table.sort(pending, function(a, b)
@@ -415,15 +415,15 @@ function Transfer.Import(payload)
         end
         _G.MerchantMasterLedgerDB = database
         store.db = database
-        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store.craftYieldResetVersion, store._trackedAccountingVersion, store._appending, store.onChange =
-            versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, yieldResetVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, onChangeSnapshot
+        store.version, store.accountingVersion, store.ahSalesVersion, store.craftYieldVersion, store.craftYieldResetVersion, store._trackedAccountingVersion, store._appending, store._suppressNotify =
+            versionSnapshot, accVerSnapshot, salesVerSnapshot, yieldVerSnapshot, yieldResetVerSnapshot, trackedVerSnapshot, appendFlagSnapshot, suppressNotifySnapshot
         store.craftYieldLog = craftYieldLogSnapshot
         if type(store.ClearUnpackedCache) == "function" then
             store.ClearUnpackedCache()
         end
         return { ok = false, err = err, imported = 0, skipped = skipped }
     end
-    store.onChange=nil
+    store._suppressNotify = true
     for _, entry in ipairs(pending) do
         entry.row.extra.originID = entry.id
         entry.row.extra.imported = true
@@ -448,8 +448,24 @@ function Transfer.Import(payload)
         end
         for _, id in ipairs(inserted) do importedOrigins[id] = true end
     end
-    store.onChange=onChangeSnapshot
-    if imported>0 and onChangeSnapshot then pcall(onChangeSnapshot) end
+    store._suppressNotify = suppressNotifySnapshot
+    if imported > 0 and not store._suppressNotify then
+        if store.onChange then
+            pcall(store.onChange)
+        elseif ns.Inventory and type(ns.Inventory.NotifyOwnershipChange) == "function" then
+            pcall(ns.Inventory.NotifyOwnershipChange, "ownership")
+        elseif host then
+            if host.StockBookModel and type(host.StockBookModel.Invalidate) == "function" then
+                pcall(host.StockBookModel.Invalidate)
+            end
+            if host.StockPortfolioModel and type(host.StockPortfolioModel.Invalidate) == "function" then
+                pcall(host.StockPortfolioModel.Invalidate)
+            end
+            if host.app and host.app._minimized and host.MinimizedBar and type(host.MinimizedBar.MarkDirty) == "function" then
+                pcall(host.MinimizedBar.MarkDirty)
+            end
+        end
+    end
     return { ok = true, imported = imported, skipped = skipped }
 end
 

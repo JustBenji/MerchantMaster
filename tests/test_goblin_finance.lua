@@ -3131,6 +3131,404 @@ do
     gfView:Hide()
 end
 
+-- =================================================================================================
+-- Phase 2 Audit Regressions: UI-036 (GFCharts), UI-037, UI-038, UI-039, UI-040, UI-041
+-- =================================================================================================
+do
+    -- UI-036 (GFCharts): SmoothCurvePoints alias + explicit (outBuf, outPool) + auto-pooled custom outBuf
+    check(Charts.SubdivideMonotoneCubic == Charts.SmoothCurvePoints,
+        "UI-036: Charts.SubdivideMonotoneCubic aliases Charts.SmoothCurvePoints")
+    local p65, p6 = {}, {}
+    for i = 1, 65 do p65[i] = { x = i * 2, y = 25 + 15 * math.cos(i * 0.2) } end
+    for i = 1, 6 do p6[i] = { x = i * 8, y = 20 + i * 3 } end
+    local cOut, cPool = {}, {}
+    Charts.SubdivideMonotoneCubic(p65, 3, 0, 100, cOut, cPool)
+    local pt90 = cOut[90]
+    Charts.SubdivideMonotoneCubic(p6, 3, 0, 100, cOut, cPool)
+    Charts.SubdivideMonotoneCubic(p65, 3, 0, 100, cOut, cPool)
+    check(pt90 ~= nil and cOut[90] == pt90 and cPool[90] == pt90,
+        "UI-036: Explicit (outBuf, outPool) reuses lazy-populated points across shrink/regrow")
+    local autoBuf = {}
+    Charts.SmoothCurvePoints(p65, 3, 0, 100, autoBuf)
+    local autoPt50 = autoBuf[50]
+    Charts.SmoothCurvePoints(p6, 3, 0, 100, autoBuf)
+    Charts.SmoothCurvePoints(p65, 3, 0, 100, autoBuf)
+    check(autoPt50 ~= nil and autoBuf[50] == autoPt50,
+        "UI-036: Custom outBuf without outPool auto-pools point tables across shrink/regrow")
+
+    -- UI-037: BeginEval/EndEval wrapping on universe & search, realmStats memoization across priceItemRevision
+    --         bumps, and computeRatingOnlyIndicators parity with full DeepDive rating
+    local origBeginEval = ns.BeginEval
+    local origEndEval = ns.EndEval
+    local beginCalls, endCalls, evalBal = 0, 0, 0
+    ns.BeginEval = function(bank)
+        beginCalls = beginCalls + 1
+        evalBal = evalBal + 1
+        if origBeginEval then return origBeginEval(bank) end
+    end
+    ns.EndEval = function()
+        endCalls = endCalls + 1
+        evalBal = evalBal - 1
+        if origEndEval then return origEndEval() end
+    end
+    Model.Invalidate()
+    local uEval = Model._top20Helpers.getUniverse(SEED_ECON, SEED_NOW)
+    check(beginCalls >= 1 and endCalls == beginCalls and evalBal == 0,
+        string.format("UI-037: getUniverse wraps build in balanced BeginEval/EndEval (begin=%d, end=%d, bal=%d)",
+            beginCalls, endCalls, evalBal))
+
+    -- Bump price revision without changing snapshot updatedAt / liveBank._scannedAt -> realmStats hits cache (0 h7 scans)
+    local origH7 = ns.Pricing and ns.Pricing.GetItemSnapshotHist7d
+    local h7ScanCalls = 0
+    if origH7 then
+        ns.Pricing.GetItemSnapshotHist7d = function(...)
+            h7ScanCalls = h7ScanCalls + 1
+            return origH7(...)
+        end
+    end
+    local prevPRev = ns.priceCacheEpoch
+    ns.priceCacheEpoch = (tonumber(ns.priceCacheEpoch) or 0) + 1
+    local uEval2 = Model._top20Helpers.getUniverse(SEED_ECON, SEED_NOW)
+    if origH7 then ns.Pricing.GetItemSnapshotHist7d = origH7 end
+    ns.priceCacheEpoch = prevPRev
+    check(uEval.realmStats == uEval2.realmStats,
+        "UI-037: realmStats stays memoized across single-item price revision universe rebuild")
+    -- Only flagship history reads (<= 35 flagships) may touch Hist7d, never a full realm scan repeat
+    check(uEval2.realmStats.totalTracked == uEval.realmStats.totalTracked and h7ScanCalls <= 35,
+        string.format("UI-037: realmStats cache hit avoids full realm Hist7d rescan (h7Calls=%d)", h7ScanCalls))
+
+    -- Balanced BeginEval/EndEval on SearchSecurities
+    local bPre, ePre = beginCalls, endCalls
+    local sRes = Model.SearchSecurities("Lotus", 8, { econKey = SEED_ECON, now = SEED_NOW })
+    check(type(sRes) == "table" and #sRes >= 1 and beginCalls > bPre and endCalls == beginCalls and evalBal == 0,
+        "UI-037: SearchSecurities wraps lookup in balanced BeginEval/EndEval")
+    ns.BeginEval = origBeginEval
+    ns.EndEval = origEndEval
+
+    -- Parity between rating-only computeSecurityTechForTF (1H/1D) and full computeChartIndicators DeepDive rating
+    local parityMismatches = 0
+    local sampleSyms = { "LOTUS", "TITAN", "ARCN", "DRMF", "RORB", "SALT" }
+    for si = 1, #sampleSyms do
+        local sym = sampleSyms[si]
+        local sec = uEval.bySym[sym]
+        if sec then
+            for _, tfk in ipairs({ "1H", "1D" }) do
+                local tech = (tfk == "1H") and sec.tech1H or sec.tech1D
+                local ddS = Model.BuildDeepDiveSnapshot(sym, tfk, { econKey = SEED_ECON, now = SEED_NOW })
+                local ddR = ddS and ddS.technicalRating
+                if not (tech and ddR and tech.verdict == ddR.verdict.text
+                    and approxEq(tech.score, ddR.score, 1e-6)
+                    and tech.totalBuy == ddR.totalBuy
+                    and tech.totalNeut == ddR.totalNeut
+                    and tech.totalSell == ddR.totalSell
+                    and tech.totalSignals == ddR.totalSignals) then
+                    parityMismatches = parityMismatches + 1
+                end
+            end
+        end
+    end
+    check(parityMismatches == 0,
+        "UI-037: computeRatingOnlyIndicators tech1H/tech1D matches full DeepDive rating 100% (mismatches=" .. tostring(parityMismatches) .. ")")
+
+    -- UI-038: Pre-lowercased CACHE.searchCatalog in SearchSecurities + 0.14s debounced _searchBox OnTextChanged
+    ns.ITEMS = ns.ITEMS or {}
+    local catTestId = 999812
+    local prevCatItem = ns.ITEMS[catTestId]
+    ns.ITEMS[catTestId] = { name = "Zzyzx Arcane Widget", sell = 5000 }
+    Model.Invalidate()
+    local rCat1 = Model.SearchSecurities("zzyzx arcane", 8, { econKey = SEED_ECON, now = SEED_NOW })
+    check(#rCat1 >= 1 and rCat1[1].itemID == catTestId,
+        "UI-038: SearchSecurities populates CACHE.searchCatalog and finds pre-lowercased item")
+    -- Mutate entry in place without Invalidate -> cache hit returns prior indexed name without re-scanning ns.ITEMS
+    ns.ITEMS[catTestId].name = "Qqqwq Renamed Widget"
+    local rCatCached = Model.SearchSecurities("zzyzx arcane", 8, { econKey = SEED_ECON, now = SEED_NOW })
+    check(#rCatCached >= 1 and rCatCached[1].itemID == catTestId,
+        "UI-038: Repeated SearchSecurities hits CACHE.searchCatalog without re-scanning ns.ITEMS")
+    Model.Invalidate()
+    local rCatRebuilt = Model.SearchSecurities("qqqwq renamed", 8, { econKey = SEED_ECON, now = SEED_NOW })
+    check(#rCatRebuilt >= 1 and rCatRebuilt[1].itemID == catTestId,
+        "UI-038: Model.Invalidate() clears CACHE.searchCatalog and picks up updated catalog")
+    ns.ITEMS[catTestId] = prevCatItem
+    Model.Invalidate()
+
+    -- Debounce verification on Shell _searchBox OnTextChanged
+    app.panel:Show()
+    app.setTab("goblin_finance")
+    gfView:SetView("view1")
+    gfView:Show()
+    local origCTimerAfter = _G.C_Timer and _G.C_Timer.After
+    local queuedTimers = {}
+    if _G.C_Timer then
+        _G.C_Timer.After = function(delay, fn)
+            queuedTimers[#queuedTimers + 1] = { delay = delay, fn = fn }
+        end
+    end
+    local origSearchFn = Model.SearchSecurities
+    local searchCalls, lastQuery = 0, nil
+    Model.SearchSecurities = function(q, ...)
+        searchCalls = searchCalls + 1
+        lastQuery = q
+        return origSearchFn(q, ...)
+    end
+    local sBox = gfView._searchBox
+    sBox:SetText("l")
+    sBox:SetText("lo")
+    sBox:SetText("lot")
+    check(searchCalls == 0 and #queuedTimers == 3,
+        string.format("UI-038: Rapid typing debounces SearchSecurities (syncCalls=%d, queued=%d)", searchCalls, #queuedTimers))
+    check(queuedTimers[1].delay >= 0.12 and queuedTimers[1].delay <= 0.15,
+        string.format("UI-038: Debounce delay is 0.12-0.15s (got %.3f)", queuedTimers[1].delay or -1))
+    for qi = 1, #queuedTimers do queuedTimers[qi].fn() end
+    check(searchCalls == 1 and lastQuery == "lot",
+        string.format("UI-038: Draining 3 debounced timers executes only final query once (calls=%d, q=%s)",
+            searchCalls, tostring(lastQuery)))
+    -- Escape cancels pending debounced timer
+    queuedTimers = {}
+    searchCalls = 0
+    sBox:SetText("titan")
+    local onEsc = sBox:GetScript("OnEscapePressed")
+    if onEsc then onEsc(sBox) end
+    for qi = 1, #queuedTimers do queuedTimers[qi].fn() end
+    check(searchCalls == 0 and not gfView._searchDD:IsShown(),
+        "UI-038: Escape cancels pending debounced search timer (calls=" .. tostring(searchCalls) .. ")")
+    gfView._suppressSearch = true; sBox:SetText(""); gfView._suppressSearch = false
+    Model.SearchSecurities = origSearchFn
+    if _G.C_Timer then _G.C_Timer.After = origCTimerAfter end
+
+    -- UI-039: Hidden UI.Create = 0 GetSecurityQuote; DeepDive.Create = 0 eager TITAN build;
+    --         Shell Render Layout(skipRender=true)+SetData = 1 render; View1 _inLayout prevents re-entrant render;
+    --         refBtn:OnClick deduplicates Model.Invalidate & Render
+    local origQuoteFn = Model.GetSecurityQuote
+    local quoteCalls = 0
+    Model.GetSecurityQuote = function(...)
+        quoteCalls = quoteCalls + 1
+        return origQuoteFn(...)
+    end
+    local isoHost = CreateFrame("Frame", nil, UIParent)
+    isoHost:SetSize(1320, 812)
+    local isoShell = Shell.Create(isoHost, { getSnapshotOpts = function() return { econKey = SEED_ECON, now = SEED_NOW } end })
+    Model.GetSecurityQuote = origQuoteFn
+    check(quoteCalls == 0,
+        "UI-039(a): Hidden Shell UI.Create resolves flagship chip statically with 0 GetSecurityQuote calls (got " .. tostring(quoteCalls) .. ")")
+    Shell._primary = gfView
+
+    local origBuildDD = Model.BuildDeepDiveSnapshot
+    local ddBuildTargets = {}
+    Model.BuildDeepDiveSnapshot = function(tgt, ...)
+        ddBuildTargets[#ddBuildTargets + 1] = tgt
+        return origBuildDD(tgt, ...)
+    end
+    local ddIsoHost = CreateFrame("Frame", nil, UIParent)
+    ddIsoHost:SetSize(1320, 768)
+    local ddIso = DeepDive.Create(ddIsoHost, { getSnapshotOpts = function() return { econKey = SEED_ECON, now = SEED_NOW } end })
+    check(#ddBuildTargets == 0 and ddIso._snap == nil and ddIso._renderedOnce == false,
+        "UI-039(b): DeepDive.Create on sized parent does 0 eager snapshot builds (got " .. tostring(#ddBuildTargets) .. ")")
+    ddIso:Hide()
+
+    -- Shell OpenDeepDive("LOTUS") on fresh shell builds ONLY "LOTUS" once (never throwaway "TITAN")
+    ddBuildTargets = {}
+    isoShell:OpenDeepDive("LOTUS", "view1", "1H")
+    isoShell:Show()
+    Model.BuildDeepDiveSnapshot = origBuildDD
+    check(#ddBuildTargets == 1 and ddBuildTargets[1] == "LOTUS",
+        string.format("UI-039(c): Shell OpenDeepDive('LOTUS') renders exactly once with zero throwaway TITAN (count=%d, first=%s)",
+            #ddBuildTargets, tostring(ddBuildTargets[1])))
+
+    -- View 1 _inLayout guard blocks synchronous OnSizeChanged re-entry during Layout + skipRender suppresses Layout render
+    isoShell:SetView("view1")
+    local v1Iso = isoShell._views.view1
+    local v1RC = 0
+    local origV1IsoRender = v1Iso.Render
+    v1Iso.Render = function(s, ...)
+        v1RC = v1RC + 1
+        return origV1IsoRender(s, ...)
+    end
+    local origSetSize = v1Iso.frame.SetSize
+    v1Iso.frame.SetSize = function(fr, nw, nh)
+        origSetSize(fr, nw, nh)
+        local szCb = fr:GetScript("OnSizeChanged")
+        if szCb then szCb(fr, nw, nh) end
+    end
+    v1RC = 0
+    v1Iso:Layout(1240, 720, true)
+    check(v1RC == 0, "UI-039(c/d): View1 Layout(skipRender=true) with synchronous OnSizeChanged triggers 0 renders (got " .. tostring(v1RC) .. ")")
+    v1RC = 0
+    v1Iso:Layout(1280, 740, false)
+    check(v1RC == 1, "UI-039(d): View1 Layout with synchronous OnSizeChanged triggers exactly 1 render (got " .. tostring(v1RC) .. ")")
+    v1Iso.frame.SetSize = origSetSize
+    v1Iso.Render = origV1IsoRender
+
+    -- refBtn:OnClick deduplicates Model.Invalidate and Shell Render alongside host opts.onRefresh
+    local refInvalCalls, refRenderCalls = 0, 0
+    local origMInv = Model.Invalidate
+    Model.Invalidate = function(...)
+        refInvalCalls = refInvalCalls + 1
+        return origMInv(...)
+    end
+    local origIsoRender = isoShell.Render
+    isoShell.Render = function(s, ...)
+        refRenderCalls = refRenderCalls + 1
+        return origIsoRender(s, ...)
+    end
+    isoShell._opts.onRefresh = function()
+        Model.Invalidate()
+        isoShell:Render(false)
+    end
+    isoShell._refreshBtn:GetScript("OnClick")(isoShell._refreshBtn)
+    Model.Invalidate = origMInv
+    isoShell.Render = origIsoRender
+    check(refInvalCalls == 1 and refRenderCalls == 1,
+        string.format("UI-039(e): refBtn:OnClick deduplicates Invalidate & Render with opts.onRefresh (inval=%d, render=%d)",
+            refInvalCalls, refRenderCalls))
+    isoShell:Hide()
+    Shell._primary = gfView
+
+    -- UI-040: Consolidated cached AABB RRG solver (0 re-solve on activeSector dimming), scoped View2 clicks,
+    --         and lightweight updateScreenerHover (0 sorts on Treemap hover)
+    gfView:SetView("view2")
+    gfView:Show()
+    gfView:Layout(1320, 812)
+    gfView:Render(true)
+    local v2p = gfView._views.view2
+    local rrgPane = v2p.rrgPane
+    check(type(rrgPane._rrgSolveCount) == "number" and rrgPane._rrgSolveCount >= 1,
+        "UI-040: Consolidated RRG label solver ran and populated cache")
+    local solvesBeforeDim = rrgPane._rrgSolveCount
+    -- Sector filter click updates Treemap/RRG/Screener without re-solving RRG label coords or redrawing Corr
+    local tmRenders, rrgRenders, corrRenders = 0, 0, 0
+    local origTmR = v2p.tmPane.Render
+    local origRrgR = rrgPane.Render
+    local origCorrR = v2p.corrPane.Render
+    v2p.tmPane.Render = function(s, ...) tmRenders = tmRenders + 1; return origTmR(s, ...) end
+    rrgPane.Render = function(s, ...) rrgRenders = rrgRenders + 1; return origRrgR(s, ...) end
+    v2p.corrPane.Render = function(s, ...) corrRenders = corrRenders + 1; return origCorrR(s, ...) end
+
+    v2p.rrgSecRows[1]:GetScript("OnClick")(v2p.rrgSecRows[1])
+    check(v2p.activeSector ~= nil and rrgPane._rrgSolveCount == solvesBeforeDim and corrRenders == 0 and tmRenders == 1 and rrgRenders == 1,
+        string.format("UI-040: Sector filter hits RRG label cache (solves=%d==%d) and skips Correlation (corr=%d, tm=%d, rrg=%d)",
+            rrgPane._rrgSolveCount, solvesBeforeDim, corrRenders, tmRenders, rrgRenders))
+
+    -- Clear sector filter also preserves RRG cache and skips Correlation
+    tmRenders, rrgRenders, corrRenders = 0, 0, 0
+    v2p.scrClearBtn:GetScript("OnClick")(v2p.scrClearBtn)
+    check(v2p.activeSector == nil and rrgPane._rrgSolveCount == solvesBeforeDim and corrRenders == 0,
+        "UI-040: Clearing sector filter hits RRG label cache and skips Correlation")
+
+    -- Screener filter chip click routes directly to renderScreener (0 Treemap / 0 RRG / 0 Corr)
+    tmRenders, rrgRenders, corrRenders = 0, 0, 0
+    v2p.scrChips[2]:GetScript("OnClick")(v2p.scrChips[2])
+    check(v2p.activeFilter == "BUY" and tmRenders == 0 and rrgRenders == 0 and corrRenders == 0,
+        string.format("UI-040: filterChipClick skips Treemap/RRG/Corr (tm=%d, rrg=%d, corr=%d)", tmRenders, rrgRenders, corrRenders))
+    v2p.scrChips[1]:GetScript("OnClick")(v2p.scrChips[1])
+
+    -- corrModeClick rebuilds snapshot for items mode (with corr.tickers) and calls ONLY renderCorrelation
+    tmRenders, rrgRenders, corrRenders = 0, 0, 0
+    v2p.corrModeBtns[2]:GetScript("OnClick")(v2p.corrModeBtns[2])
+    check(v2p.corrMode == "items" and v2p._snap.correlation.mode == "items"
+        and type(v2p._snap.correlation.tickers) == "table" and #v2p._snap.correlation.tickers >= 2
+        and corrRenders == 1 and tmRenders == 0 and rrgRenders == 0,
+        string.format("UI-040: corrModeClick rebuilds items snapshot with corr.tickers and renders ONLY Correlation (corr=%d, tm=%d, rrg=%d)",
+            corrRenders, tmRenders, rrgRenders))
+    v2p.corrModeBtns[1]:GetScript("OnClick")(v2p.corrModeBtns[1])
+    check(v2p.corrMode == "sectors" and v2p._snap.correlation.mode == "sectors",
+        "UI-040: corrModeClick restores sectors mode cleanly")
+
+    -- RRG mode click (+TICKERS / 8 SECTORS) scopes to RRG only (0 Treemap / 0 Corr) and solves new layout
+    tmRenders, rrgRenders, corrRenders = 0, 0, 0
+    local solvesBeforeMode = rrgPane._rrgSolveCount
+    v2p.rrgBtnAll:GetScript("OnClick")(v2p.rrgBtnAll)
+    check(v2p.showTickersInRRG == true and rrgRenders == 1 and rrgPane._rrgSolveCount == solvesBeforeMode + 1
+        and tmRenders == 0 and corrRenders == 0,
+        string.format("UI-040: RRG +TICKERS scopes to RRG only and re-solves (rrg=%d, tm=%d, corr=%d)", rrgRenders, tmRenders, corrRenders))
+    v2p.rrgBtnSec:GetScript("OnClick")(v2p.rrgBtnSec)
+    check(v2p.showTickersInRRG == false, "UI-040: RRG 8 SECTORS restores cleanly")
+
+    v2p.tmPane.Render = origTmR
+    rrgPane.Render = origRrgR
+    v2p.corrPane.Render = origCorrR
+
+    -- Treemap tile hover toggles Screener row _hover via updateScreenerHover with 0 table.sort calls
+    local tmTileBtn, matchedScrRow = nil, nil
+    for ri = 1, #v2p.scrRows do
+        local sr = v2p.scrRows[ri]
+        local sym = sr and sr:IsShown() and sr._rowData and sr._rowData.sym
+        if sym then
+            for ti = 1, #(v2p.tmPane._tiles or {}) do
+                local tb = v2p.tmPane._tiles[ti]
+                if tb and tb:IsShown() and tb._tileData and tb._tileData.sym == sym then
+                    tmTileBtn = tb
+                    matchedScrRow = sr
+                    break
+                end
+            end
+        end
+        if tmTileBtn then break end
+    end
+    check(tmTileBtn ~= nil and matchedScrRow ~= nil,
+        "UI-040: Found shown Treemap tile matching a visible Screener row")
+    if tmTileBtn and matchedScrRow then
+        local origTSort = table.sort
+        local hoverSortCalls = 0
+        table.sort = function(...) hoverSortCalls = hoverSortCalls + 1; return origTSort(...) end
+        tmTileBtn:GetScript("OnEnter")(tmTileBtn)
+        local hovOn = matchedScrRow._hover:IsShown()
+        tmTileBtn:GetScript("OnLeave")(tmTileBtn)
+        local hovOff = not matchedScrRow._hover:IsShown()
+        table.sort = origTSort
+        check(hovOn and hovOff and hoverSortCalls == 0,
+            string.format("UI-040: Treemap hover toggles Screener _hover with 0 sorts (on=%s, off=%s, sorts=%d)",
+                tostring(hovOn), tostring(hovOff), hoverSortCalls))
+    end
+
+    -- UI-041: DeepDive Order Book ask rows cache _lastFont/_lastWall with half-step sizes (0 SetFont on repeat render)
+    gfView:OpenDeepDive("LOTUS", "view1", "1H")
+    gfView:Layout(1320, 812)
+    gfView:Render(false)
+    local ddp = gfView._views.deepdive
+    ddp:Layout(1440, 680)
+    local obFontCalls = 0
+    local origObSetFonts = {}
+    for i = 1, 10 do
+        local r = ddp._obAskRows[i]
+        origObSetFonts[i] = {}
+        for _, fk in ipairs({ "_px", "_qty", "_cum", "_not" }) do
+            local fs = r[fk]
+            if fs and fs.SetFont then
+                local origSF = fs.SetFont
+                origObSetFonts[i][fk] = origSF
+                fs.SetFont = function(s, ...)
+                    obFontCalls = obFontCalls + 1
+                    return origSF(s, ...)
+                end
+            end
+        end
+    end
+    ddp:Render()
+    check(obFontCalls == 0,
+        "UI-041: Repeat DeepDive Render incurs 0 SetFont calls across _obAskRows[1..10] (got " .. tostring(obFontCalls) .. ")")
+    local wideFont = ddp._obAskRows[1]._lastFont
+    check(wideFont == 9.5,
+        "UI-041: Full-height Order Book ask row caches half-step font size 9.5 (got " .. tostring(wideFont) .. ")")
+    -- Resize to compact height (triggers half-step 9.5 -> 8.5 change once), then verify 0 SetFont on repeat compact render
+    obFontCalls = 0
+    ddp:Layout(1000, 520)
+    local compactChangeCalls = obFontCalls
+    obFontCalls = 0
+    ddp:Render()
+    for i = 1, 10 do
+        local r = ddp._obAskRows[i]
+        for fk, origSF in pairs(origObSetFonts[i]) do
+            r[fk].SetFont = origSF
+        end
+    end
+    check(compactChangeCalls > 0 and ddp._obAskRows[1]._lastFont == 8.5 and obFontCalls == 0,
+        string.format("UI-041: Compact resize updates 9.5->8.5 once (%d calls) then repeat render incurs 0 SetFont calls (got %d)",
+            compactChangeCalls, obFontCalls))
+
+    gfView:BackFromDeepDive()
+    gfView:Hide()
+end
+
 -- Clean up snapshots and leave host in clean default View 1 state
 hostEnv.clearSyntheticSnapshots()
 Model.Invalidate()

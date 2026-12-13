@@ -110,11 +110,29 @@ function TrainerServices.Initialize(getProfDB)
         return a.name==b.name and a.sub==b.sub and a.category==b.category
     end
     function TrainerServices.Scan(isInitialShow)
-        if scanning or not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
+        if scanning or not (GetNumTrainerServices and GetTrainerServiceInfo) then return false,nil,false end
         scanning=true
-        local savedFilters,selected={},nil
+        local savedFilters,selected,changed={},nil,false
         local canRestore=isInitialShow and type(GetTrainerSelectionIndex)=="function" and type(SelectTrainerService)=="function"
         local allowFilterExpand=isInitialShow and (canRestore or type(GetTrainerSelectionIndex)~="function")
+        local function setCost(tbl,key,val)
+            if key~=nil and tbl[key]~=val then
+                tbl[key]=val
+                changed=true
+            end
+        end
+        local function setReq(tbl,key,cleanReq,cleanLevel)
+            local prev=tbl[key]
+            local nextReq=cleanReq or (type(prev)=="table" and prev.req) or nil
+            local nextRlv=cleanLevel or (type(prev)=="table" and prev.rlv) or nil
+            if type(prev)=="table" then
+                if prev.req~=nextReq then prev.req=nextReq; changed=true end
+                if prev.rlv~=nextRlv then prev.rlv=nextRlv; changed=true end
+            elseif nextReq~=nil or nextRlv~=nil then
+                tbl[key]={req=nextReq,rlv=nextRlv}
+                changed=true
+            end
+        end
         local ok,err=pcall(function()
             if canRestore then
                 selected=identity(read(GetTrainerSelectionIndex))
@@ -137,30 +155,35 @@ function TrainerServices.Initialize(getProfDB)
                 local service=resolve(i)
                 if service then
                     local rec,pk=service.recipe,service.profession
-                    local cost,req,level=service.cost,service.skill,service.level
-                    if cost then
-                        db.trainerCosts[service.name]=cost
-                        if rec then
-                            local rName=rec.n or rec.name
-                            local rSid=rec.s or rec.spellID
-                            if rName then db.trainerCosts[rName]=cost end
-                            if rSid then db.trainerCosts[rSid]=cost end
-                        end
-                    end
-                    if pk and ((req and req>0) or (level and level>0)) then
-                        local cleanReq=(req and req>0) and math.floor(req) or nil
-                        local cleanLevel=(level and level>0) and math.floor(level) or nil
-                        if rec then
-                            local sid=rec.s or rec.spellID
-                            if sid then
-                                db.trainerReqs[pk]=db.trainerReqs[pk] or {}
-                                local prev=db.trainerReqs[pk][sid] or {}
-                                db.trainerReqs[pk][sid]={req=cleanReq or prev.req,rlv=cleanLevel or prev.rlv}
+                    if rec or pk then
+                        local cost,req,level=service.cost,service.skill,service.level
+                        if cost then
+                            if service.name==service.normalizedName then
+                                setCost(db.trainerCosts,service.name,cost)
+                            elseif not rec then
+                                setCost(db.trainerCosts,service.normalizedName,cost)
+                            end
+                            if rec then
+                                local rName=rec.n or rec.name
+                                local rSid=rec.s or rec.spellID
+                                setCost(db.trainerCosts,rName,cost)
+                                setCost(db.trainerCosts,rSid,cost)
                             end
                         end
-                        local key=pk .. "|" .. ((rec and (rec.n or rec.name)) or service.normalizedName)
-                        local prev=db.trainerReqsByName[key] or {}
-                        db.trainerReqsByName[key]={req=cleanReq or prev.req,rlv=cleanLevel or prev.rlv}
+                        if pk and ((req and req>0) or (level and level>0)) then
+                            local cleanReq=(req and req>0) and math.floor(req) or nil
+                            local cleanLevel=(level and level>0) and math.floor(level) or nil
+                            if rec then
+                                local sid=rec.s or rec.spellID
+                                if sid then
+                                    local pkReqs=db.trainerReqs[pk]
+                                    if not pkReqs then pkReqs={}; db.trainerReqs[pk]=pkReqs end
+                                    setReq(pkReqs,sid,cleanReq,cleanLevel)
+                                end
+                            end
+                            local key=pk .. "|" .. ((rec and (rec.n or rec.name)) or service.normalizedName)
+                            setReq(db.trainerReqsByName,key,cleanReq,cleanLevel)
+                        end
                     end
                 end
             end
@@ -186,6 +209,6 @@ function TrainerServices.Initialize(getProfDB)
             if not restored then pcall(SelectTrainerService,matched or 0) end
         end
         scanning=false
-        return ok,err
+        return ok,err,changed
     end
 end

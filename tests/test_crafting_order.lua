@@ -1403,4 +1403,130 @@ do
 		"BuildWritTurnInShoppingList cleans up BeginEval/EndEval (ns._evalCache == nil) on error")
 end
 
+-- CORE-045: WarmLiveVendorPrices O(1) cursor queue, deferred SyncLiveVendorSell, scan/sent caps, retry on false
+do
+	local savedAfter = C_Timer.After
+	local savedCombat = _G.InCombatLockdown
+	local savedSync = ns.SyncLiveVendorSell
+	local savedReq = ns.RequestItemDataLoad
+
+	local pendingTimers = {}
+	C_Timer.After = function(delay, fn)
+		pendingTimers[#pendingTimers + 1] = { delay = delay, fn = fn }
+	end
+	local inCombat = false
+	_G.InCombatLockdown = function() return inCombat end
+
+	local syncLog = {}
+	local reqLog = {}
+	local syncMode = "nil"
+	local reqResult = true
+	ns.SyncLiveVendorSell = function(id)
+		syncLog[#syncLog + 1] = id
+		if syncMode == "live" then return 500 end
+		return nil
+	end
+	ns.RequestItemDataLoad = function(id)
+		reqLog[#reqLog + 1] = id
+		return reqResult
+	end
+
+	local function runOneTimer()
+		local entry = table.remove(pendingTimers, 1)
+		assert(entry ~= nil, "expected scheduled vendor warm timer")
+		entry.fn()
+		return entry.delay
+	end
+
+	-- 1. Enqueue 150 fresh IDs + duplicates + invalid IDs: SyncLiveVendorSell must be deferred out of WarmLiveVendorPrices
+	local batch = {}
+	for i = 1, 150 do batch[#batch + 1] = 880000 + i end
+	batch[#batch + 1] = 880001
+	batch[#batch + 1] = 0
+	batch[#batch + 1] = -7
+	batch[#batch + 1] = 0 / 0
+	batch[#batch + 1] = math.huge
+	batch[#batch + 1] = 1.5
+	batch[#batch + 1] = "880999"
+
+	local added = ns.WarmLiveVendorPrices(batch)
+	check(added == 150, "CORE-045: WarmLiveVendorPrices queues 150 unique valid IDs and filters duplicates/invalid IDs (got " .. tostring(added) .. ")")
+	check(#syncLog == 0 and #reqLog == 0, "CORE-045: WarmLiveVendorPrices defers SyncLiveVendorSell into paced ticker (0 synchronous calls)")
+	check(#pendingTimers == 1 and pendingTimers[1].delay == 0.15, "CORE-045: WarmLiveVendorPrices schedules single 0.15s kick timer")
+	check(ns.WarmLiveVendorPrices({ 880001, 880150 }) == 0, "CORE-045: Duplicate enqueue while pending returns 0")
+
+	-- 2. Uncached items with RequestItemDataLoad=true: capped at 20 sent per tick in FIFO order
+	syncMode = "nil"
+	reqResult = true
+	runOneTimer()
+	check(#syncLog == 20 and #reqLog == 20, "CORE-045: First tick caps uncached loads at 20 sent (sync=" .. #syncLog .. ", req=" .. #reqLog .. ")")
+	check(syncLog[1] == 880001 and syncLog[20] == 880020, "CORE-045: Tick 1 preserves FIFO cursor order 880001..880020")
+	check(#pendingTimers == 1 and pendingTimers[1].delay == 0.25, "CORE-045: Reschedules 0.25s while queue remains")
+
+	-- 3. Combat deferral preserves cursor head and backs off to 2.0s
+	inCombat = true
+	runOneTimer()
+	check(#syncLog == 20 and #reqLog == 20, "CORE-045: Combat tick pops 0 items")
+	check(#pendingTimers == 1 and pendingTimers[1].delay == 2.0, "CORE-045: Combat tick reschedules with 2.0s backoff")
+	inCombat = false
+
+	-- 4. Already-cached live vendor sell items: capped at 60 scanned per tick (does not drain remaining 130 in 1 frame)
+	syncMode = "live"
+	syncLog = {}
+	reqLog = {}
+	runOneTimer()
+	check(#syncLog == 60 and #reqLog == 0, "CORE-045: Cached live items cap at 60 scanned per tick with 0 load requests (sync=" .. #syncLog .. ", req=" .. #reqLog .. ")")
+	check(syncLog[1] == 880021 and syncLog[60] == 880080, "CORE-045: Resumed cursor after combat scans 880021..880080")
+	check(#pendingTimers == 1 and pendingTimers[1].delay == 0.25, "CORE-045: Queue retains remaining 70 items for subsequent ticks")
+
+	-- 5. RequestItemDataLoad returning false: capped at 60 scanned per tick AND clears vendorWarmQueued[id] for retry
+	syncMode = "nil"
+	reqResult = false
+	syncLog = {}
+	reqLog = {}
+	runOneTimer()
+	check(#syncLog == 60 and #reqLog == 60, "CORE-045: RequestItemDataLoad=false caps at 60 scanned per tick (sync=" .. #syncLog .. ", req=" .. #reqLog .. ")")
+	check(syncLog[1] == 880081 and syncLog[60] == 880140, "CORE-045: Scans 880081..880140 when RequestItemDataLoad returns false")
+	check(#pendingTimers == 1, "CORE-045: Remaining 10 items stay scheduled for next tick")
+
+	-- Drain final 10 items (880141..880150)
+	syncLog = {}
+	reqLog = {}
+	runOneTimer()
+	check(#syncLog == 10 and syncLog[1] == 880141 and syncLog[10] == 880150, "CORE-045: Final tick drains remaining 10 items 880141..880150")
+	check(#pendingTimers == 0, "CORE-045: Drained queue stops rescheduling timers")
+
+	-- Retry check: failed-request IDs (880081, 880150) were cleared and re-queue; already-sent (880001) and already-cached (880021) remain deduplicated
+	reqResult = true
+	syncLog = {}
+	reqLog = {}
+	local retryAdded = ns.WarmLiveVendorPrices({ 880001, 880021, 880081, 880150 })
+	check(retryAdded == 2, "CORE-045: RequestItemDataLoad=false clears vendorWarmQueued so 880081/880150 retry while 880001/880021 stay deduped (got " .. tostring(retryAdded) .. ")")
+	runOneTimer()
+	check(#reqLog == 2 and reqLog[1] == 880081 and reqLog[2] == 880150 and #pendingTimers == 0,
+		"CORE-045: Retried items process cleanly after cursor reset")
+
+	-- 6. Large catalog warm (2,500 items): drains in ceil(2500/60) = 42 ticks with O(1) cursor pops
+	local bigBatch = {}
+	for i = 1, 2500 do bigBatch[i] = 881000 + i end
+	syncMode = "live"
+	syncLog = {}
+	reqLog = {}
+	local bigAdded = ns.WarmLiveVendorPrices(bigBatch)
+	check(bigAdded == 2500 and #syncLog == 0, "CORE-045: 2,500-item catalog enqueue performs 0 synchronous SyncLiveVendorSell calls")
+	local ticks = 0
+	while #pendingTimers > 0 do
+		runOneTimer()
+		ticks = ticks + 1
+		assert(ticks <= 100, "runaway bigBatch warm ticks")
+	end
+	check(ticks == 42 and #syncLog == 2500 and syncLog[1] == 881001 and syncLog[2500] == 883500,
+		"CORE-045: 2,500-item cached warm drains in exactly 42 paced ticks in FIFO order (ticks=" .. ticks .. ", synced=" .. #syncLog .. ")")
+
+	ns.RequestItemDataLoad = savedReq
+	ns.SyncLiveVendorSell = savedSync
+	_G.InCombatLockdown = savedCombat
+	C_Timer.After = savedAfter
+end
+
 print("PASS: Crafting Order suite (" .. n .. " assertions, 0 failures)")

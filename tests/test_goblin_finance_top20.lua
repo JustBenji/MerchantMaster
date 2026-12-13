@@ -1767,4 +1767,257 @@ do
     t20View:Hide()
 end
 
+-- =================================================================================================
+-- 8. Phase 2 Performance Regressions: UI-042 & UI-043
+-- =================================================================================================
+do
+    local T = PRE_LAUNCH_NOW
+
+    -- UI-042: H.runSellPipeline never eagerly calls StockPortfolioModel.GetItemStatsCache or Analytics.Model.Compute("items"),
+    --         and lazily hydrates smart_avg/avg_buy on surviving <=20 sellRows ONLY from warm version-matched _statsCache.
+    local p2SellEcon = "Top20P2Sell-Horde"
+    resetInventoryState(p2SellEcon)
+    ingestCustomSnapshot(p2SellEcon, T, {
+        items = {
+            { id = 14047, spot = 12000, mkt = 10000, hist = 9500, qty = 200, vel = 300 },
+            { id = 7080,  spot = 115000, mkt = 100000, hist = 98000, qty = 60, vel = 90 },
+        },
+    })
+    _G.MerchantMasterLedgerDB.inventory["Top20P2Sell-Horde-Forever-Char1"] = {
+        econ = p2SellEcon,
+        updatedAt = T,
+        bags = { [14047] = 50, [7080] = 10 },
+    }
+    if Inv then Inv.version = (Inv.version or 0) + 1 end
+    StockModel.Invalidate(p2SellEcon)
+
+    local origGetStats = StockModel.GetItemStatsCache
+    local getStatsCalls = 0
+    StockModel.GetItemStatsCache = function(...)
+        getStatsCalls = getStatsCalls + 1
+        return origGetStats(...)
+    end
+    local AM = ns.Analytics and ns.Analytics.Model
+    local origAMCompute = AM and AM.Compute
+    local itemsComputeCalls = 0
+    if AM and origAMCompute then
+        AM.Compute = function(kind, ...)
+            if kind == "items" then itemsComputeCalls = itemsComputeCalls + 1 end
+            return origAMCompute(kind, ...)
+        end
+    end
+
+    -- Case A: Cold _statsCache with uncosted farmed items -> 0 GetItemStatsCache / 0 Compute("items") calls
+    if Store then Store.accountingVersion = (Store.accountingVersion or 0) + 1 end
+    Top20.Invalidate()
+    local coldSellSnap = Top20.BuildTop20Snapshot({ econKey = p2SellEcon, now = T, force = true })
+    local rCold7080 = findRowByID(coldSellSnap.sellRows, 7080)
+    check(rCold7080 ~= nil and rCold7080.gakSource == "none",
+        "UI-042: Cold sell build keeps uncosted #7080 in sellRows with gakSource='none'")
+    check(getStatsCalls == 0 and itemsComputeCalls == 0,
+        string.format("UI-042: Cold sell build makes 0 GetItemStatsCache (%d) and 0 Compute('items') (%d) calls",
+            getStatsCalls, itemsComputeCalls))
+
+    -- Case B: Warm version-matched _statsCache hydrates smart_avg on surviving top-20 row with 0 GetItemStatsCache calls
+    if Store then
+        local invV = (Inv and Inv.version) or 0
+        local dk = (type(Store.DayKey) == "function" and Store.DayKey()) or ""
+        local curVer
+        if Store.version ~= nil then
+            curVer = tostring(Store.accountingVersion or Store.version) .. ":" .. tostring(invV) .. ":" .. tostring(dk)
+        else
+            curVer = "nil:" .. tostring(Store.accountingVersion) .. ":" .. tostring(invV) .. ":" .. tostring(dk)
+        end
+        StockModel._statsCache[p2SellEcon] = {
+            [7080] = { smartAvgBuy = 80000, avgBuy = 75000 },
+        }
+        StockModel._statsCacheVer[p2SellEcon] = curVer
+        Top20.Invalidate()
+        local warmSellSnap = Top20.BuildTop20Snapshot({ econKey = p2SellEcon, now = T, force = true })
+        local rWarm7080 = findRowByID(warmSellSnap.sellRows, 7080)
+        check(getStatsCalls == 0 and itemsComputeCalls == 0,
+            "UI-042: Warm _statsCache hydration makes 0 GetItemStatsCache/Compute('items') calls")
+        check(rWarm7080 ~= nil and rWarm7080.gakSource == "smart_avg" and approxEq(rWarm7080.gakG, 8.0, 0.01)
+            and rWarm7080.scoreBreakdown and rWarm7080.scoreBreakdown.gakMod == 0
+            and rWarm7080.score == rCold7080.score,
+            "UI-042: Warm _statsCache lazily hydrates smart_avg display fields without changing score or gakMod")
+        local sawSmartTip = false
+        for _, ln in ipairs(rWarm7080.tipLines or {}) do
+            if ln:find("Avg Cost (recent buy avg):", 1, true) then sawSmartTip = true end
+        end
+        check(sawSmartTip, "UI-042: Hydrated smart_avg updates sell row tipLines cleanly")
+
+        -- Case C: Stale _statsCacheVer after accountingVersion bump is ignored without triggering cold recompute
+        Store.accountingVersion = (Store.accountingVersion or 0) + 1
+        Top20.Invalidate()
+        local staleSellSnap = Top20.BuildTop20Snapshot({ econKey = p2SellEcon, now = T, force = true })
+        local rStale7080 = findRowByID(staleSellSnap.sellRows, 7080)
+        check(getStatsCalls == 0 and itemsComputeCalls == 0,
+            "UI-042: Stale _statsCacheVer after accountingVersion bump triggers 0 Compute('items') calls")
+        check(rStale7080 ~= nil and rStale7080.gakSource == "none",
+            "UI-042: Stale _statsCache is ignored instead of showing outdated smart_avg")
+    end
+
+    StockModel.GetItemStatsCache = origGetStats
+    if AM and origAMCompute then AM.Compute = origAMCompute end
+    StockModel.Invalidate(p2SellEcon)
+
+    -- UI-043(a): BeginEval receives app.getUIPriceBank() for active economy and nil for foreign economy
+    local origBegin = ns.BeginEval
+    local seenEvalBanks = {}
+    ns.BeginEval = function(bank)
+        seenEvalBanks[#seenEvalBanks + 1] = bank or false
+        return origBegin(bank)
+    end
+    local activeEcon = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+    Top20.Invalidate()
+    Top20.BuildTop20Snapshot({ econKey = activeEcon, now = T, force = true })
+    local firstActiveBank = seenEvalBanks[1]
+    seenEvalBanks = {}
+    Top20.Invalidate()
+    Top20.BuildTop20Snapshot({ econKey = "ForeignOther-Alliance", now = T, force = true })
+    local firstForeignBank = seenEvalBanks[1]
+    ns.BeginEval = origBegin
+    check(type(firstActiveBank) == "table" and firstActiveBank == app.uiPriceBank,
+        "UI-043a: BuildTop20Snapshot passes app.getUIPriceBank() to ns.BeginEval for active economy")
+    check(firstForeignBank == false,
+        "UI-043a: BuildTop20Snapshot passes nil to ns.BeginEval for foreign economy (no cross-econ pollution)")
+
+    -- UI-043(b,c,d): Velocity raw reader, hoisted GetSnapshotMeta (1x), skipped GetLocalVelocity on empty ahHistory,
+    --                Stage 1 -> Stage 2 craft/sector caching, and scratch buffer reuse across varying Hist7d lengths.
+    local p2Econ = "Top20P2Perf-Horde"
+    resetInventoryState(p2Econ)
+    _G.MerchantMasterDB.ahHistory = _G.MerchantMasterDB.ahHistory or {}
+    local prevHistP2 = _G.MerchantMasterDB.ahHistory[p2Econ]
+    _G.MerchantMasterDB.ahHistory[p2Econ] = nil
+
+    -- Seed:
+    --   #13465/#13466 reagents (10g each) -> #13452 craftCost = 40.05g
+    --   #13452 crashing dayDropPct < -20% (prev day 35g, spot 25g -> -28.6%) saved by non-CD craft floor -> Stage 1 computes craft & sector!
+    --   Items with varying Hist7d lengths (8 days -> 3 days -> 5 days) + velocity misses to test scratch buffers & meta/local-vel hoisting!
+    ingestCustomSnapshot(p2Econ, T, {
+        items = {
+            { id = 13465, spot = 100000, mkt = 100000, hist = 100000, qty = 90, vel = 90,
+              h7d = { 98000, 99000, 100000, 101000, 102000, 103000, 104000, 105000 } },
+            { id = 13466, spot = 100000, mkt = 100000, hist = 100000, qty = 90, vel = 90,
+              h7d = { 99000, 100000, 101000 } },
+            { id = 13452, spot = 250000, mkt = 350000, hist = 350000, qty = 60, vel = 50,
+              h7d = { 350000, 350000, 350000, 350000, 350000, 350000, 350000, 250000 },
+              h24 = mkSteadyH24(250000) },
+            { id = 8838,  spot = 60000, mkt = 100000, hist = 100000, qty = 60, vel = nil },
+            { id = 8839,  spot = 60000, mkt = 100000, hist = 100000, qty = 60, vel = nil },
+            { id = 8845,  spot = 60000, mkt = 100000, hist = 100000, qty = 60, vel = nil },
+            { id = 16203, spot = 160000, mkt = 200000, hist = 200000, qty = 60, vel = 25,
+              h7d = { 200000, 220000, 210000, 190000, 230000 },
+              h24 = mkSteadyH24(160000), depth = { { 160000, 15 }, { 205000, 45 } } },
+        },
+    })
+
+    local pr = ns.Pricing
+    local ms = ns.MarketScan
+    local origMeta = pr.GetSnapshotMeta
+    local origVelPub = pr.GetItemSnapshotVelocity
+    local origVelRaw = pr.GetItemSnapshotVelocityRaw
+    local origLocalVel = ms and ms.GetLocalVelocity
+    local gfmH = Model._top20Helpers
+    local origCraftFn = gfmH.computeLiveRecipeCraft
+    local origSectorFn = gfmH.inferSectorForItem
+
+    local metaCalls, metaReadOnly = 0, 0
+    local velPubCallsById, velRawCalls = {}, 0
+    local localVelCalls, localVelCallsById = 0, {}
+    local craftCallsById, sectorCallsById = {}, {}
+
+    pr.GetSnapshotMeta = function(ek, ro)
+        metaCalls = metaCalls + 1
+        if ro == true then metaReadOnly = metaReadOnly + 1 end
+        return origMeta(ek, ro)
+    end
+    if type(origVelRaw) == "function" then
+        pr.GetItemSnapshotVelocityRaw = function(id, ek)
+            velRawCalls = velRawCalls + 1
+            return origVelRaw(id, ek)
+        end
+    end
+    local origDefVel = pr._defaultGetItemSnapshotVelocity
+    pr.GetItemSnapshotVelocity = function(id, ek, ro)
+        velPubCallsById[id] = (velPubCallsById[id] or 0) + 1
+        return origVelPub(id, ek, ro)
+    end
+    -- Keep _defaultGetItemSnapshotVelocity pointing to our spy so resolveVelocityReader treats it as unpatched
+    if type(origVelRaw) == "function" then
+        pr._defaultGetItemSnapshotVelocity = pr.GetItemSnapshotVelocity
+    end
+    if ms and origLocalVel then
+        ms.GetLocalVelocity = function(id, ek)
+            localVelCalls = localVelCalls + 1
+            localVelCallsById[id] = (localVelCallsById[id] or 0) + 1
+            return origLocalVel(id, ek)
+        end
+    end
+    gfmH.computeLiveRecipeCraft = function(id, sg, ek)
+        craftCallsById[id] = (craftCallsById[id] or 0) + 1
+        return origCraftFn(id, sg, ek)
+    end
+    gfmH.inferSectorForItem = function(id)
+        sectorCallsById[id] = (sectorCallsById[id] or 0) + 1
+        return origSectorFn(id)
+    end
+
+    Top20.Invalidate()
+    local p2Snap = Top20.BuildTop20Snapshot({ econKey = p2Econ, now = T, force = true })
+
+    check(metaCalls == 1 and metaReadOnly == 1,
+        string.format("UI-043b: GetSnapshotMeta hoisted to 1 readOnly call per snapshot (calls=%d, ro=%d)", metaCalls, metaReadOnly))
+    if type(origVelRaw) == "function" then
+        check(velRawCalls == 7
+            and (velPubCallsById[8838] or 0) == 0
+            and (velPubCallsById[8839] or 0) == 0
+            and (velPubCallsById[8845] or 0) == 0,
+            string.format("UI-043b: Stage 1 uses zero-alloc GetItemSnapshotVelocityRaw across all 7 items (raw=%d, stage1-only pub=%d/%d/%d)",
+                velRawCalls, velPubCallsById[8838] or 0, velPubCallsById[8839] or 0, velPubCallsById[8845] or 0))
+    end
+    check((localVelCallsById[8838] or 0) == 0
+        and (localVelCallsById[8839] or 0) == 0
+        and (localVelCallsById[8845] or 0) == 0,
+        string.format("UI-043b: Empty db.ahHistory skips MarketScan.GetLocalVelocity for all Stage-1 misses (8838=%d, 8839=%d, 8845=%d)",
+            localVelCallsById[8838] or 0, localVelCallsById[8839] or 0, localVelCallsById[8845] or 0))
+
+    -- Partial db.ahHistory[p2Econ]: GetLocalVelocity called ONLY for #8838 (never for #8839/#8845)
+    _G.MerchantMasterDB.ahHistory[p2Econ] = { [8838] = "v1:1:100,1" }
+    localVelCalls, localVelCallsById = 0, {}
+    Top20.Invalidate()
+    Top20.BuildTop20Snapshot({ econKey = p2Econ, now = T, force = true })
+    check((localVelCallsById[8838] or 0) == 1
+        and (localVelCallsById[8839] or 0) == 0 and (localVelCallsById[8845] or 0) == 0,
+        string.format("UI-043b: Partial db.ahHistory calls GetLocalVelocity only for present item #8838 (8838=%d, 8839=%d, 8845=%d)",
+            localVelCallsById[8838] or 0, localVelCallsById[8839] or 0, localVelCallsById[8845] or 0))
+
+    pr.GetSnapshotMeta = origMeta
+    pr.GetItemSnapshotVelocity = origVelPub
+    pr._defaultGetItemSnapshotVelocity = origDefVel
+    if origVelRaw then pr.GetItemSnapshotVelocityRaw = origVelRaw end
+    if ms and origLocalVel then ms.GetLocalVelocity = origLocalVel end
+    gfmH.computeLiveRecipeCraft = origCraftFn
+    gfmH.inferSectorForItem = origSectorFn
+    _G.MerchantMasterDB.ahHistory[p2Econ] = prevHistP2
+
+    local rCraftP2 = findRowByID(p2Snap.buyRows, 13452)
+    check(rCraftP2 ~= nil and rCraftP2.edgeKind == "CRAFT",
+        "UI-043c: Crashing craft-floor item #13452 still qualifies in Buy Top 20")
+    check((craftCallsById[13452] or 0) == 2,
+        "UI-043c: Stage 1 computeLiveRecipeCraft result is cached onto stage1 (1x per snapshot across 2 runs, got "
+        .. tostring(craftCallsById[13452] or 0) .. ")")
+    check((sectorCallsById[13452] or 0) == 2 and (sectorCallsById[16203] or 0) == 2,
+        string.format("UI-043c: Stage 1 inferSectorForItem result is cached onto stage1 (1x per snapshot across 2 runs; #13452=%d, #16203=%d)",
+            sectorCallsById[13452] or 0, sectorCallsById[16203] or 0))
+    local rMed16203 = findRowByID(p2Snap.buyRows, 16203)
+    check(rMed16203 ~= nil and approxEq(rMed16203.med7G, 21.0, 0.01),
+        "UI-043d: Reusable Hist7d/median scratch buffers produce exact 5-day median 21.00g without stale tail leak (got "
+        .. tostring(rMed16203 and rMed16203.med7G) .. ")")
+
+    hostEnv.clearSyntheticSnapshots()
+    resetInventoryState(p2Econ)
+end
+
 print(string.format("Goblin Finance Top 20 suite: PASSED (%d assertions)", assertions))

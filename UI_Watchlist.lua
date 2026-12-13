@@ -113,6 +113,15 @@ C.COLUMNS = {
 	  hint = "Click to copy the Wowhead link." },
 }
 
+C.COL_BY_KEY = {}
+for _ci = 1, #C.COLUMNS do
+	C.COL_BY_KEY[C.COLUMNS[_ci].key] = C.COLUMNS[_ci]
+end
+C.PINNED_COLS = { "fav", "name" }
+C.PINNED_SET = { fav = true, name = true }
+C.HEADER_MICRO_UX_OPTS = { addHover = true, hoverAlpha = 0.06 }
+C.STRIP_BORDER_FALLBACK = { 0.55, 0.55, 0.60, 0.45 }
+
 C.NUMERIC_KEYS = {
 	knownSort = true,
 	ownedQty = true,
@@ -169,6 +178,16 @@ S.lastShiftDown = false
 S.prepared = {}
 S.cellCacheEpoch = 0
 S.appliedColSig = nil
+S.colConfigRev = 0
+S.appliedColRev = -1
+S.appliedColDB = nil
+S.appliedColCfg = nil
+S.appliedColOrder = nil
+S.appliedColHidden = nil
+S.colLayoutRev = 0
+S.localHourMin = nil
+S.localHourVal = nil
+S.localHourDateFn = nil
 S.boundWidth = nil
 S.evalSig = nil
 S.ownershipEpoch = 0
@@ -263,14 +282,25 @@ end
 
 local function currentLocalHour()
 	local fn = date or (os and os.date)
+	local nowSec = (time and time()) or 0
+	local minBucket = math.floor(nowSec / 60)
+	if S.localHourMin == minBucket and S.localHourDateFn == fn and S.localHourVal ~= nil then
+		return S.localHourVal
+	end
+	local hr
 	if type(fn) == "function" then
 		local ok, t = pcall(fn, "*t")
 		if ok and type(t) == "table" and type(t.hour) == "number" then
-			return t.hour
+			hr = t.hour
 		end
 	end
-	local now = (time and time()) or 0
-	return math.floor((now % 86400) / 3600)
+	if hr == nil then
+		hr = math.floor((nowSec % 86400) / 3600)
+	end
+	S.localHourMin = minBucket
+	S.localHourDateFn = fn
+	S.localHourVal = hr
+	return hr
 end
 
 local function snapshotsAvailable()
@@ -475,17 +505,24 @@ function H.ensureHeatStripBorder(hs)
 	frameObj._mmStripBorder = edges
 end
 
-function H.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal)
+function H.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal, nowHour)
 	if not cell then return end
 	local frameObj = hs and (hs.frame or hs)
 	if strip and hs then
 		H.ensureHeatStripBorder(hs)
 		local edges = frameObj and frameObj._mmStripBorder
 		if edges then
-			local bc = (pal and (pal.border or pal.separator)) or { 0.55, 0.55, 0.60, 0.45 }
+			local bc = (pal and (pal.border or pal.separator)) or C.STRIP_BORDER_FALLBACK
+			local br, bg, bb = bc[1], bc[2], bc[3]
 			local alpha = math.min(0.60, math.max(0.24, (bc[4] or 0.45) * 0.75))
-			for _, tex in ipairs(edges) do
-				if tex.SetColorTexture then tex:SetColorTexture(bc[1], bc[2], bc[3], alpha) end
+			if frameObj._mmBorderPal ~= pal or frameObj._mmBorderR ~= br or frameObj._mmBorderG ~= bg
+				or frameObj._mmBorderB ~= bb or frameObj._mmBorderA ~= alpha then
+				frameObj._mmBorderPal = pal
+				frameObj._mmBorderR, frameObj._mmBorderG, frameObj._mmBorderB, frameObj._mmBorderA = br, bg, bb, alpha
+				for ei = 1, #edges do
+					local tex = edges[ei]
+					if tex.SetColorTexture then tex:SetColorTexture(br, bg, bb, alpha) end
+				end
 			end
 		end
 		local targetH = hasBadge and 5 or 6
@@ -520,10 +557,11 @@ function H.applyDemandHeatLayout(cell, hs, strip, hasBadge, colW, pal)
 				end
 			end
 		end
-		if not hasBadge and cell.fs and cell.fs.SetText then
+		if not hasBadge and cell.fs and cell.fs.SetText and cell._wlLastText ~= "" then
 			cell.fs:SetText("")
+			cell._wlLastText = ""
 		end
-		hs:Bind(strip, pal, currentLocalHour())
+		hs:Bind(strip, pal, nowHour or currentLocalHour())
 		hs:Layout(math.max(24, (colW or 80) - 6))
 		cell._heatStripBound = true
 	else
@@ -937,10 +975,11 @@ function W.CollectQuickRefreshItems()
 	local list = type(ns.RECIPES) == "table" and ns.RECIPES or nil
 	local count = list and #list or 0
 	local vendorTbl = ns.VENDOR_REAGENTS
+	local sellableFn = ns.IsItemSellable
 	local store = H.ensureStore()
 	if S.qrCacheIDs and S.qrCacheVersion == S.version and S.qrCacheStore == store
 		and S.qrCacheRecipesRef == list and S.qrCacheRecipesCount == count
-		and S.qrCacheVendorRef == vendorTbl then
+		and S.qrCacheVendorRef == vendorTbl and S.qrCacheSellableFn == sellableFn then
 		return S.qrCacheIDs
 	end
 
@@ -953,17 +992,26 @@ function W.CollectQuickRefreshItems()
 		S.qrCacheRecipesRef = list
 		S.qrCacheRecipesCount = count
 		S.qrCacheVendorRef = vendorTbl
+		S.qrCacheSellableFn = sellableFn
 		return ids
 	end
 	local function addID(rawID)
 		local id = posInt(rawID)
 		if not id or seen[id] then return end
 		if vendorTbl and vendorTbl[id] ~= nil then return end
+		if type(sellableFn) == "function" then
+			local okS, sell = pcall(sellableFn, id)
+			if okS and readable(sell) and sell == false then return end
+		elseif type(ns.ITEM_BOP) == "table" and ns.ITEM_BOP[id] == true then
+			return
+		end
 		seen[id] = true
 		ids[#ids + 1] = id
 	end
 	local function addTradeableScroll(recObj)
-		if type(recObj) ~= "table" then return end
+		if type(recObj) ~= "table" or not readable(recObj) then return end
+		local vellumID = posInt(recObj.vellumItemID or recObj.enchantItemID)
+		if vellumID then addID(vellumID) end
 		local sid = posInt(recObj.recipeItemID)
 		if not sid then return end
 		local acq = recObj.acqType
@@ -974,30 +1022,42 @@ function W.CollectQuickRefreshItems()
 		if (tonumber(recObj.favorCost) or 0) > 0 or (tonumber(recObj.recipeVendorPrice) or 0) > 0 then
 			return
 		end
-		if ns.IsItemSellable and not ns.IsItemSellable(sid) then
-			return
-		end
 		addID(sid)
 	end
 
 	local rIdx = H.ensureRecipeIndex()
-	local visitedRecs = {}
+	local visitedDepth = {}
+	local inStack = {}
 	local function walkRecipe(recObj, depth)
-		if type(recObj) ~= "table" or visitedRecs[recObj] then return end
-		visitedRecs[recObj] = true
+		if type(recObj) ~= "table" or not readable(recObj) then return end
+		if inStack[recObj] then return end
+		local prevDepth = visitedDepth[recObj]
+		if prevDepth ~= nil and prevDepth <= depth then return end
+		visitedDepth[recObj] = depth
+		inStack[recObj] = true
 		addID(recObj.outputItemID)
-		local rList = (ns.ResolveRecipeReagents and ns.ResolveRecipeReagents(recObj)) or recObj.reagents
-		for _, rg in ipairs(rList or {}) do
-			if type(rg) == "table" and not rg.isVendor then
-				local rid = posInt(rg.itemID or rg.id or rg[1])
-				if rid then
-					addID(rid)
-					if depth < 4 and rIdx and rIdx.byOutput and rIdx.byOutput[rid] then
-						walkRecipe(rIdx.byOutput[rid], depth + 1)
+		local rList = recObj.reagents
+		if type(ns.ResolveRecipeReagents) == "function" then
+			local okR, resolved = pcall(ns.ResolveRecipeReagents, recObj)
+			if okR and type(resolved) == "table" and readable(resolved) then
+				rList = resolved
+			end
+		end
+		if type(rList) == "table" then
+			for i = 1, #rList do
+				local rg = rList[i]
+				if type(rg) == "table" and readable(rg) and not rg.isVendor then
+					local rid = posInt(rg.itemID or rg.id or rg[1])
+					if rid and not (vendorTbl and vendorTbl[rid] ~= nil) then
+						addID(rid)
+						if depth < 4 and rIdx and rIdx.byOutput and rIdx.byOutput[rid] then
+							walkRecipe(rIdx.byOutput[rid], depth + 1)
+						end
 					end
 				end
 			end
 		end
+		inStack[recObj] = nil
 	end
 
 	for _, entry in ipairs(entries) do
@@ -1021,6 +1081,7 @@ function W.CollectQuickRefreshItems()
 	S.qrCacheRecipesRef = list
 	S.qrCacheRecipesCount = count
 	S.qrCacheVendorRef = vendorTbl
+	S.qrCacheSellableFn = sellableFn
 	return ids
 end
 
@@ -2070,8 +2131,7 @@ function H.normalizeColumnConfig(db)
 	end
 	if type(cfg.order) ~= "table" then cfg.order = {} end
 	if type(cfg.hidden) ~= "table" then cfg.hidden = {} end
-	local byKey = {}
-	for _, col in ipairs(C.COLUMNS) do byKey[col.key] = col end
+	local byKey = C.COL_BY_KEY
 
 	local hadOrder = #cfg.order > 0
 	local seen, cleanOrder = {}, {}
@@ -2119,20 +2179,49 @@ function H.normalizeColumnConfig(db)
 		end
 	end
 	-- Keep fav pinned at #1 and name pinned at #2
-	local pinned = { "fav", "name" }
 	local finalOrder = { "fav", "name" }
-	local pinnedSet = { fav = true, name = true }
+	local pinnedSet = C.PINNED_SET
 	for _, k in ipairs(cleanOrder) do
 		if not pinnedSet[k] then finalOrder[#finalOrder + 1] = k end
 	end
 	cfg.order = finalOrder
-	for _, pk in ipairs(pinned) do cfg.hidden[pk] = nil end
+	for i = 1, #C.PINNED_COLS do cfg.hidden[C.PINNED_COLS[i]] = nil end
 	for k in pairs(cfg.hidden) do
 		if not byKey[k] or byKey[k].locked or cfg.hidden[k] ~= true then
 			cfg.hidden[k] = nil
 		end
 	end
 	return cfg, byKey
+end
+
+function H.isColumnConfigDirty(db)
+	if S.appliedColRev ~= S.colConfigRev or S.appliedColDB ~= db then
+		return true
+	end
+	local cfg = (type(db) == "table") and db.watchlistColumns or S.fallbackColConfig
+	if type(cfg) ~= "table" or cfg ~= S.appliedColCfg then
+		return true
+	end
+	local ord, hid = cfg.order, cfg.hidden
+	local appOrd, appHid = S.appliedColOrder, S.appliedColHidden
+	if type(ord) ~= "table" or type(hid) ~= "table" or not appOrd or not appHid then
+		return true
+	end
+	if #ord ~= #appOrd then
+		return true
+	end
+	for i = 1, #appOrd do
+		if ord[i] ~= appOrd[i] then
+			return true
+		end
+	end
+	for i = 1, #C.COLUMNS do
+		local k = C.COLUMNS[i].key
+		if (hid[k] == true) ~= (appHid[k] == true) then
+			return true
+		end
+	end
+	return false
 end
 
 function H.getActiveColumnDefs(db)
@@ -2217,14 +2306,13 @@ function H.clearInsetChrome()
 	end
 end
 
-function H.getHeatStripForRow(data)
+function H.getHeatStripForRow(data, econ)
 	if not snapshotsAvailable() then return nil end
 	local id = type(data) == "table" and (data.outputItemID or data.itemID) or nil
 	if not id or id <= 0 then return nil end
 	local P = ns.Pricing
 	if not (P and type(P.GetItemHeatStrip24h) == "function") then return nil end
-	local econ = H.resolveEconKey(S.latest)
-	return P.GetItemHeatStrip24h(id, econ)
+	return P.GetItemHeatStrip24h(id, econ or H.resolveEconKey(S.latest))
 end
 
 function H.closeHeatPopover(onlyForRow)
@@ -2437,13 +2525,24 @@ function H.styleHeaders()
 	local mutedCol = styled and (pal and (pal.gold or pal.text)) or (pal and pal.textMuted) or C.FALLBACK.muted
 	local activeCol = (pal and (pal.textBlue or pal.accentBlue)) or C.FALLBACK.blue
 	if type(t.headerBar) == "table" and type(t.headerBar.GetRegions) == "function" then
-		for _, reg in ipairs({ t.headerBar:GetRegions() }) do
-			if type(reg) == "table" and reg.GetObjectType and reg:GetObjectType() == "Texture" and reg.SetColorTexture then
-				if styled then
-					reg:SetColorTexture(0, 0, 0, 0)
-				elseif pal and pal.separator then
-					reg:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.65)
+		local texList = t._headerBarTextures
+		if not texList then
+			texList = {}
+			local nReg = select("#", t.headerBar:GetRegions())
+			for ri = 1, nReg do
+				local reg = select(ri, t.headerBar:GetRegions())
+				if type(reg) == "table" and reg.GetObjectType and reg:GetObjectType() == "Texture" and reg.SetColorTexture then
+					texList[#texList + 1] = reg
 				end
+			end
+			t._headerBarTextures = texList
+		end
+		for ri = 1, #texList do
+			local reg = texList[ri]
+			if styled then
+				reg:SetColorTexture(0, 0, 0, 0)
+			elseif pal and pal.separator then
+				reg:SetColorTexture(pal.separator[1], pal.separator[2], pal.separator[3], (pal.separator[4] or 0.45) * 0.65)
 			end
 		end
 	end
@@ -2495,8 +2594,9 @@ function H.styleHeaders()
 					if btn.fs.SetTextColor then btn.fs:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
 				end
 			end
-			if not col.noSort then
-				H.attachTactileMicroUX(btn, { addHover = true, hoverAlpha = 0.06 })
+			if not col.noSort and not btn._wlMicroUX then
+				btn._wlMicroUX = true
+				H.attachTactileMicroUX(btn, C.HEADER_MICRO_UX_OPTS)
 			end
 		end
 	end
@@ -2538,8 +2638,12 @@ function H.formatCellValues(data, pal)
 		or (ns.GetEffectivePriceVersion and ns.GetEffectivePriceVersion())
 		or ns.priceCacheEpoch
 	local curRev = (ns.Theme and ns.Theme.GetCurrencyRevision and ns.Theme.GetCurrencyRevision()) or 0
-	if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal and cached.priceVer == priceVer and cached.curRev == curRev then
-		return cached.values
+	local econ = H.resolveEconKey(S.latest) or ""
+	local snapsOn = snapshotsAvailable()
+	if cached and cached.epoch == S.cellCacheEpoch and cached.pal == pal
+		and cached.priceVer == priceVer and cached.curRev == curRev
+		and cached.econ == econ and cached.snapsOn == snapsOn then
+		return cached.values, cached
 	end
 	local isLight = pal and pal.mode == "light"
 	local mutedHex = (pal and pal.hexMuted) or (isLight and "6e6e73" or "8e8e93")
@@ -2653,14 +2757,19 @@ function H.formatCellValues(data, pal)
 	values.requiredSkill = number(data.requiredSkill) and tostring(data.requiredSkill) or mutedDash
 	values.wowheadURL = text(data.wowheadURL) ~= "" and "Link" or mutedDash
 
-	S.cellValueCache[data] = {
+	local entry = {
 		epoch = S.cellCacheEpoch,
 		pal = pal,
 		priceVer = priceVer,
 		curRev = curRev,
+		econ = econ,
+		snapsOn = snapsOn,
 		values = values,
+		heatStrip = nil,
+		heatFn = nil,
 	}
-	return values
+	S.cellValueCache[data] = entry
+	return values, entry
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3195,23 +3304,56 @@ function H.bindRow(r, data)
 	local t = S.tbl
 	local pal = getThemePalette()
 	local rowH = (t and t.rowHeight) or (S.host and S.host.rowHeight) or 22
-	local active = {}
+	local colLayoutChanged = (r._boundColLayoutRev ~= S.colLayoutRev)
+	local active = nil
 	local activeCells = r._activeCells
 	if not activeCells then activeCells = {}; r._activeCells = activeCells end
-	for k in pairs(activeCells) do activeCells[k] = nil end
-	local vals = data and H.formatCellValues(data, pal) or nil
+	if colLayoutChanged then
+		active = r._activeScratch
+		if not active then active = {}; r._activeScratch = active else
+			for k in pairs(active) do active[k] = nil end
+		end
+		for k in pairs(activeCells) do activeCells[k] = nil end
+	end
+	local vals, cacheEntry
+	if data then
+		vals, cacheEntry = H.formatCellValues(data, pal)
+	end
 	if t then
-		for i, col in ipairs(t.columns or {}) do
-			local cell = r.cellGroup.cellsByKey[col.key]
+		local cols = t.columns or {}
+		local colX = t.colX
+		local cellsByKey = r.cellGroup.cellsByKey
+		local curHeatFn = ns.Pricing and ns.Pricing.GetItemHeatStrip24h or nil
+		for i = 1, #cols do
+			local col = cols[i]
+			local cell = cellsByKey[col.key]
 			if cell then
-				active[cell] = true
-				activeCells[i] = cell
-				cell:SetParent(r)
+				if colLayoutChanged then
+					active[cell] = true
+					activeCells[i] = cell
+				end
+				local cx = (colX and colX[i]) or 4
+				local cw = col.width
+				if cell._wlParent ~= r then
+					cell:SetParent(r)
+					cell._wlParent = r
+					cell._wlX = nil
+				end
 				cell._ownerRow = r
-				cell:ClearAllPoints()
-				cell:SetPoint("LEFT", r, "LEFT", t.colX[i] or 4, 0)
-				cell:SetSize(col.width, rowH)
-				cell:Show()
+				if cell._wlX ~= cx then
+					cell:ClearAllPoints()
+					cell:SetPoint("LEFT", r, "LEFT", cx, 0)
+					cell._wlX = cx
+				end
+				if cell._wlW ~= cw or cell._wlH ~= rowH then
+					cell:SetSize(cw, rowH)
+					cell._wlW = cw
+					cell._wlH = rowH
+				end
+				if not cell._wlShown then
+					cell:Show()
+					cell._wlShown = true
+				end
 				if data and vals then
 					if cell.starIcon and cell.starIcon.SetVertexColor then
 						local fav = W.IsFavorite(data)
@@ -3222,40 +3364,72 @@ function H.bindRow(r, data)
 							cell.starIcon:SetVertexColor(mc[1], mc[2], mc[3], mc[4] or 1.0)
 						end
 					end
-					if cell.fs then
-						if cell.fs.SetJustifyV then cell.fs:SetJustifyV("MIDDLE") end
-						if col.key == "kindLabel" or col.key == "categoryLabel" or col.key == "sourceLabel" or col.key == "subCraftLabel" then
-							local c = (pal and pal.textSecondary) or C.FALLBACK.secondary
-							cell.fs:SetTextColor(c[1], c[2], c[3], 1)
+					local strip = nil
+					if cell.heatStrip then
+						if cacheEntry then
+							if cacheEntry.heatStrip == nil or cacheEntry.heatFn ~= curHeatFn then
+								cacheEntry.heatFn = curHeatFn
+								cacheEntry.heatStrip = H.getHeatStripForRow(data, cacheEntry.econ) or false
+							end
+							strip = cacheEntry.heatStrip or nil
 						else
-							local c = (pal and pal.text) or C.FALLBACK.text
+							strip = H.getHeatStripForRow(data)
+						end
+					end
+					if cell.fs then
+						local isSec = (col.key == "kindLabel" or col.key == "categoryLabel" or col.key == "sourceLabel" or col.key == "subCraftLabel")
+						if cell._wlTextPal ~= pal or cell._wlTextSec ~= isSec then
+							cell._wlTextPal = pal
+							cell._wlTextSec = isSec
+							local c = isSec and ((pal and pal.textSecondary) or C.FALLBACK.secondary) or ((pal and pal.text) or C.FALLBACK.text)
 							cell.fs:SetTextColor(c[1], c[2], c[3], 1)
 						end
-						cell.fs:SetText(vals[col.key] or "-")
+						if not (cell.heatStrip and strip and not vals.demandHasBadge) then
+							local txt = vals[col.key] or "-"
+							if cell._wlLastText ~= txt then
+								cell.fs:SetText(txt)
+								cell._wlLastText = txt
+							end
+						end
 					end
 					if cell.icon then
-						cell.icon:SetTexture(data.icon or ns.QUESTION_ICON)
-						cell.icon:Show()
+						local icTex = data.icon or ns.QUESTION_ICON
+						if cell._wlIconTex ~= icTex then
+							cell.icon:SetTexture(icTex)
+							cell._wlIconTex = icTex
+						end
+						if not cell._wlIconShown then
+							cell.icon:Show()
+							cell._wlIconShown = true
+						end
 					end
 					if cell.heatStrip then
-						local strip = H.getHeatStripForRow(data)
-						H.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, col.width, pal)
+						H.applyDemandHeatLayout(cell, cell.heatStrip, strip, vals.demandHasBadge == true, cw, pal, currentLocalHour())
 					end
 				end
 			end
 		end
 	end
-	r.cells = activeCells
-	for _, cell in ipairs(r.cellGroup.cells) do
-		if not active[cell] then
-			cell._ownerRow = nil
-			cell:Hide()
-			if cell.icon then cell.icon:Hide() end
-			if cell._heatStripBound and cell.heatStrip then
-				cell.heatStrip:Clear()
-				cell._heatStripBound = false
+	if colLayoutChanged then
+		r.cells = activeCells
+		local allCells = r.cellGroup.cells
+		for ci = 1, #allCells do
+			local cell = allCells[ci]
+			if not active[cell] then
+				cell._ownerRow = nil
+				cell:Hide()
+				cell._wlShown = false
+				if cell.icon then
+					cell.icon:Hide()
+					cell._wlIconShown = false
+				end
+				if cell._heatStripBound and cell.heatStrip then
+					cell.heatStrip:Clear()
+					cell._heatStripBound = false
+				end
 			end
 		end
+		r._boundColLayoutRev = S.colLayoutRev
 	end
 	H.paintRowSelection(r)
 	H.paintRowShiftUI(r, pal)
@@ -3279,8 +3453,18 @@ function H.bindRow(r, data)
 end
 
 function H.applyColumnConfig(db)
-	local activeCols, cfg = H.getActiveColumnDefs(db or H.getDB())
-	S.appliedColSig = fingerprint(cfg)
+	local resolvedDB = db or H.getDB()
+	local activeCols, cfg = H.getActiveColumnDefs(resolvedDB)
+	S.appliedColRev = S.colConfigRev
+	S.appliedColDB = resolvedDB
+	S.appliedColCfg = cfg
+	local ordSnap = {}
+	for i = 1, #(cfg.order or {}) do ordSnap[i] = cfg.order[i] end
+	S.appliedColOrder = ordSnap
+	local hidSnap = {}
+	for k, v in pairs(cfg.hidden or {}) do if v == true then hidSnap[k] = true end end
+	S.appliedColHidden = hidSnap
+	S.colLayoutRev = (S.colLayoutRev or 0) + 1
 	local t = S.tbl
 	if not t then return end
 	t.columns = t.columns or {}
@@ -3853,6 +4037,7 @@ function W.SetColumnVisible(key, visible)
 	local cfg, byKey = H.normalizeColumnConfig(db)
 	if not byKey[key] or byKey[key].locked then return end
 	cfg.hidden[key] = (not visible) and true or nil
+	S.colConfigRev = (S.colConfigRev or 0) + 1
 	H.applyColumnConfig(db)
 	H.refreshColumnPopover()
 end
@@ -3869,6 +4054,7 @@ function W.MoveColumn(key, delta)
 	local dst = idx + (delta or 0)
 	if dst < 3 or dst > #cfg.order then return end
 	cfg.order[idx], cfg.order[dst] = cfg.order[dst], cfg.order[idx]
+	S.colConfigRev = (S.colConfigRev or 0) + 1
 	H.applyColumnConfig(db)
 	H.refreshColumnPopover()
 end
@@ -3884,6 +4070,7 @@ function W.ResetColumns()
 			if col.defaultHidden then S.fallbackColConfig.hidden[col.key] = true end
 		end
 	end
+	S.colConfigRev = (S.colConfigRev or 0) + 1
 	H.applyColumnConfig(db)
 	H.refreshColumnPopover()
 end
@@ -3936,8 +4123,7 @@ end
 function W.RepaintVisible()
 	if not (S.tbl and S.tbl.scrollBox and S.tbl.scrollBox.ForEachFrame) then return end
 	local db = H.getDB()
-	local _, cfg = H.getActiveColumnDefs(db)
-	if S.appliedColSig ~= fingerprint(cfg) then
+	if H.isColumnConfigDirty(db) then
 		H.applyColumnConfig(db)
 		return
 	end
@@ -4186,7 +4372,7 @@ function H.buildEvalSig(ctx, db, curPriceRev)
 		or (sc and sc.subCraftMode) or db.subCraftMode or "smart"
 	local subOverrides = (type(ctx) == "table" and ctx.subCraftOverrides)
 		or (sc and sc.subCraftOverrides) or db.subCraftOverrides
-	local subOverridesSig = type(subOverrides) == "table" and fingerprint(subOverrides) or ""
+	local subOverridesSig = (type(subOverrides) == "table" and next(subOverrides) ~= nil) and fingerprint(subOverrides) or ""
 	local ownEpoch = S.ownershipEpoch or 0
 	local revPart = (type(ctx) == "table" and ctx.revision)
 		or (ns.app and ns.app.recipeStatsRevision) or 0
@@ -4238,7 +4424,7 @@ function W.Refresh(context)
 	local db = H.getDB(ctx) or {}
 	H.updateFilterControls(db)
 
-	if S.appliedColSig ~= fingerprint(H.normalizeColumnConfig(db)) then
+	if H.isColumnConfigDirty(db) then
 		H.applyColumnConfig(db)
 	end
 

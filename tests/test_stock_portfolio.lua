@@ -1486,6 +1486,7 @@ do
             [H_dayKey(FIXED_DAY - 3)] = { gold = 600000, items = 190000, listed = 0, econ = "Normal-Horde" },
             [H_dayKey(FIXED_DAY)]     = { gold = 650000, items = 237500, listed = 0, econ = "Normal-Horde" },
         }
+        if Model and Model.Invalidate then Model.Invalidate() end
         M.GetStore("Normal-Horde").valueScope = "total"
         snapCalls = 0
         compCalls = 0
@@ -1525,6 +1526,7 @@ do
         -- Clean up added snaps/days
         Store.db.snaps["Normal-Horde-Forever-Hero"] = nil
         Store.db.days[dayBuy] = nil
+        if Model and Model.Invalidate then Model.Invalidate() end
         M.GetStore("Normal-Horde").valueScope = "total"
     end
 
@@ -2251,6 +2253,194 @@ do
             view.gakModal:Hide()
             check(view.gakModal._itemID == nil and view.gakModal._row == nil,
                 "LIST-015: StockPortfolio modal OnHide clears both _itemID and _row")
+        end
+
+        -- Phase-2 P1 Performance Regressions (LIST-019)
+        -- 17a: BuildSnapshot & BuildRawCandidates wrap execution in BeginEval(bank)/EndEval() with economy guard
+        do
+            local origBegin, origEnd = ns.BeginEval, ns.EndEval
+            local origGetBank = app.getUIPriceBank
+            local sentinelBank = { _sentinel = true }
+            local beginBanks, endCalls = {}, 0
+            app.getUIPriceBank = function() return sentinelBank end
+            ns.BeginEval = function(bank)
+                beginBanks[#beginBanks + 1] = bank or false
+                if origBegin then return origBegin(bank) end
+            end
+            ns.EndEval = function()
+                endCalls = endCalls + 1
+                if origEnd then return origEnd() end
+            end
+
+            M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "7d", now = FIXED_NOW })
+            M.BuildRawCandidates({ econKey = "Normal-Horde", scope = "portfolio" })
+            M.BuildSnapshot({ econKey = "Hardcore-Alliance", timeframe = "7d", now = FIXED_NOW })
+
+            ns.BeginEval, ns.EndEval = origBegin, origEnd
+            app.getUIPriceBank = origGetBank
+            check(#beginBanks == 3 and endCalls == 3,
+                string.format("LIST-019: BuildSnapshot/BuildRawCandidates pair BeginEval/EndEval (begin=%d end=%d)", #beginBanks, endCalls))
+            check(beginBanks[1] == sentinelBank and beginBanks[2] == sentinelBank and beginBanks[3] == false,
+                "LIST-019: BeginEval passes getUIPriceBank() for active economy and nil for cross-economy")
+        end
+
+        -- 17b: BuildRawCandidates indexes spell-only Watchlist entries via O(1) index & skips db.watchlist fallback when Watchlist.GetEntries succeeds
+        do
+            local origWl = ns.Watchlist
+            local origRecs = ns.RECIPES
+            local origBySp = ns.RECIPES_BY_SPELL
+            local origDbWl = MerchantMasterDB.watchlist
+            ns.RECIPES = {
+                { spellID = 995501, outputItemID = 995601, name = "Spell Indexed Potion", reagents = {} },
+            }
+            ns.RECIPES_BY_SPELL = nil
+            M.Invalidate()
+            ns.Watchlist = {
+                GetEntries = function()
+                    return { { kind = "recipe", spellID = 995501 } }
+                end,
+            }
+            MerchantMasterDB.watchlist = {
+                version = 1,
+                items = { ["item:995999"] = { itemID = 995999, name = "Fallback Only Sentinel" } },
+            }
+            local wlCands = M.BuildRawCandidates({ econKey = "Normal-Horde", scope = "watchlist" })
+            ns.Watchlist = origWl
+            ns.RECIPES = origRecs
+            ns.RECIPES_BY_SPELL = origBySp
+            MerchantMasterDB.watchlist = origDbWl
+            M.Invalidate()
+
+            local sawSpellOut, sawFallbackSentinel = false, false
+            for _, c in ipairs(wlCands) do
+                if c.itemID == 995601 then sawSpellOut = true end
+                if c.itemID == 995999 then sawFallbackSentinel = true end
+                check(type(c.nameLower) == "string", "LIST-019: BuildRawCandidates precomputes nameLower")
+            end
+            check(sawSpellOut and not sawFallbackSentinel,
+                "LIST-019: BuildRawCandidates resolves spell-only Watchlist entry via spell index and skips redundant db.watchlist fallback")
+        end
+
+        -- 17c: collectItemPriceHistory & collectTrackedQtyHistory memoize across repeated refreshes and invalidate on Store.version / priceCacheEpoch
+        do
+            M.Invalidate("Normal-Horde")
+            local snapWarm = M.BuildSnapshot({ econKey = "Normal-Horde", timeframe = "7d", now = FIXED_NOW })
+            local iterCalls, readDailyCalls = 0, 0
+            local origIter = Store and Store.IterDays
+            local origReadDaily = ns.MarketScan and ns.MarketScan.ReadDaily
+            if Store and origIter then
+                Store.IterDays = function(...)
+                    iterCalls = iterCalls + 1
+                    return origIter(...)
+                end
+            end
+            if ns.MarketScan and origReadDaily then
+                ns.MarketScan.ReadDaily = function(...)
+                    readDailyCalls = readDailyCalls + 1
+                    return origReadDaily(...)
+                end
+            end
+            -- First call populates under wrapped IterDays, second call hits both price & qty caches (0 extra calls)
+            M.BuildReturnSeries(snapWarm.openRows, "7d", "Normal-Horde", true, FIXED_NOW)
+            local iterAfter1, dailyAfter1 = iterCalls, readDailyCalls
+            M.BuildReturnSeries(snapWarm.openRows, "7d", "Normal-Horde", true, FIXED_NOW)
+            M.BuildPortfolioValueSeries(snapWarm.openRows, "7d", "Normal-Horde", "stocks", true, FIXED_NOW)
+            check(iterCalls == iterAfter1 and readDailyCalls == dailyAfter1,
+                string.format("LIST-019: Repeated Return/Stocks series reuse memoized price & qty histories (iter=%d/%d daily=%d/%d)",
+                    iterCalls, iterAfter1, readDailyCalls, dailyAfter1))
+
+            -- Bumping Store.version invalidates qty history cache cleanly
+            if Store then
+                local prevV = Store.version
+                Store.version = (prevV or 1) + 1
+                M.BuildReturnSeries(snapWarm.openRows, "7d", "Normal-Horde", true, FIXED_NOW)
+                check(iterCalls == iterAfter1 + 1, "LIST-019: Bumping Store.version invalidates memoized qty history cache")
+                Store.version = prevV
+            end
+            if Store and origIter then Store.IterDays = origIter end
+            if ns.MarketScan and origReadDaily then ns.MarketScan.ReadDaily = origReadDaily end
+        end
+
+        -- 17d: SP.Invalidate filters untracked items and keeps M._statsCache warm on price-only invalidations
+        do
+            M.GetItemStatsCache("Normal-Horde", true)
+            check(M._statsCache["Normal-Horde"] ~= nil, "LIST-019: M._statsCache populated before SP.Invalidate checks")
+            view._dirty = false
+            local sentinelFocus = { _keep = true }
+            view._focusSeries = sentinelFocus
+            SP.Invalidate("ownership", { ids = { [999888] = true } })
+            SP.Invalidate("item_prices", { [999889] = true })
+            check(view._dirty == false and view._focusSeries == sentinelFocus and M._statsCache["Normal-Horde"] ~= nil,
+                "LIST-019: Untracked ownership/item_prices SP.Invalidate leaves view clean, focusSeries intact, and _statsCache warm")
+
+            -- Tracked item_prices invalidates view._dirty & price history WITHOUT wiping M._statsCache
+            SP.Invalidate("item_prices", { [13444] = true })
+            check(view._dirty == true and view._focusSeries == nil and M._statsCache["Normal-Horde"] ~= nil,
+                "LIST-019: Tracked item_prices SP.Invalidate marks view._dirty while keeping M._statsCache warm")
+            SP.Refresh(view._ctx)
+        end
+
+        -- 17e: Hidden guards on SP.Refresh, OnSizeChanged, and Theme.RegisterWidget defer work until OnShow; active resize throttles chart redraws
+        do
+            local origBuildSnap = M.BuildSnapshot
+            local origPaintChart = SP._Render.paintChart
+            local snapCalls, chartCalls = 0, 0
+            M.BuildSnapshot = function(...) snapCalls = snapCalls + 1; return origBuildSnap(...) end
+            SP._Render.paintChart = function(...) chartCalls = chartCalls + 1; return origPaintChart(...) end
+
+            -- Switch away to another tab so view is genuinely hidden (matching real cross-tab resize/skin switch)
+            app.setTab("watchlist")
+            check(not view:IsShown(), "LIST-019: Switching to watchlist hides StockPortfolio view")
+            view._dirty = false
+            view._layoutDirty = false
+            view._themeDirty = false
+            snapCalls, chartCalls = 0, 0
+
+            SP.Refresh(view._ctx)
+            local onSize = view:GetScript("OnSizeChanged")
+            if onSize then onSize(view, 820, 600) end
+            if ns.Theme and ns.Theme.SetMode then
+                local curMode = ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+                ns.Theme.SetMode(curMode == "dark" and "light" or "dark")
+                ns.Theme.SetMode(curMode)
+            end
+            check(snapCalls == 0 and chartCalls == 0 and view._dirty == true and view._layoutDirty == true,
+                string.format("LIST-019: Hidden SP.Refresh/OnSizeChanged/Theme skip BuildSnapshot & paintChart (snap=%d chart=%d)", snapCalls, chartCalls))
+
+            -- Showing the view flushes deferred layout + refresh + theme once
+            view:Show()
+            check(snapCalls == 1 and chartCalls >= 1 and view._dirty == false and view._layoutDirty == false and view._themeDirty == false
+                and view._layoutW == 820 and view._layoutH == 600,
+                string.format("LIST-019: OnShow flushes deferred layout/refresh/theme cleanly (snap=%d chart=%d w=%s)",
+                    snapCalls, chartCalls, tostring(view._layoutW)))
+
+            -- Active drag-resize coalesces chart redraws via C_Timer.NewTimer (0 synchronous paintChart on each 2px step)
+            local origCTimer = _G.C_Timer
+            local pendingCb = nil
+            local cancelledCount = 0
+            _G.C_Timer = {
+                NewTimer = function(_, fn)
+                    pendingCb = fn
+                    return { Cancel = function() cancelledCount = cancelledCount + 1; pendingCb = nil end }
+                end,
+            }
+            chartCalls = 0
+            if onSize then
+                onSize(view, 840, 600)
+                onSize(view, 860, 600)
+                onSize(view, 880, 600)
+            end
+            check(chartCalls == 0 and cancelledCount == 2 and type(pendingCb) == "function",
+                string.format("LIST-019: Drag-resize throttles chart redraws (syncChart=%d cancelled=%d)", chartCalls, cancelledCount))
+            if pendingCb then pendingCb() end
+            check(chartCalls == 1 and view._layoutW == 880,
+                "LIST-019: Drag-resize debounce timer paints chart once on settle (chartCalls=" .. tostring(chartCalls) .. ")")
+
+            _G.C_Timer = origCTimer
+            M.BuildSnapshot = origBuildSnap
+            SP._Render.paintChart = origPaintChart
+            app.setTab("stock_portfolio")
+            SP.Layout(960, 640)
         end
     end
 end

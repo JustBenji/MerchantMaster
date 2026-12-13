@@ -361,11 +361,6 @@ end
 
 function ns.InvalidateCrateTooltipCache()
 	crateTooltipMemo = {}
-	ns.recipeStateEpoch = (ns.recipeStateEpoch or 1) + 1
-	ns.InvalidateReputationOverviewCache()
-	if type(ns.InvalidateProfitSpreadCache) == "function" then
-		ns.InvalidateProfitSpreadCache()
-	end
 end
 
 function ns.InvalidateTooltipEconCache(itemIDs)
@@ -628,6 +623,7 @@ end
 
 function ns.InvalidateReputationCache()
 	cachedHonoredDiscount = nil
+	repOverviewMemo.liveFactionCache = nil
 	ns.repStateEpoch = (ns.repStateEpoch or 1) + 1
 	ns.InvalidateReputationOverviewCache()
 	if type(ns.InvalidateProfitSpreadCache) == "function" then
@@ -739,22 +735,15 @@ function ns.InvalidateItemPrices(itemIDs)
 			ns.InvalidateEvalItem(nil, id)
 		end
 	end
-	if ec then ec.candidates = {} end
-	if uiBank and uiBank ~= ec then uiBank.candidates = {} end
 	if uiBank and ec and ec.mktPrice ~= uiBank.mktPrice then
 		uiBank.craftOpt = {}
 		uiBank.smartCraft = {}
+		uiBank.candidates = {}
 		ns.InvalidateCraftDecisionCache()
 	else
 		ns.InvalidateCraftDecisionCache(uiBank)
 	end
-	ns.InvalidateCrateTooltipCache()
 	ns.InvalidateTooltipEconCache(ids)
-	ns.InvalidateReputationOverviewCache()
-	if type(ns.InvalidateProfitSpreadCache) == "function" then
-		ns.InvalidateProfitSpreadCache()
-	end
-	if ns.MP and ns.MP.InvalidateSolveCache then ns.MP.InvalidateSolveCache() end
 	notifyPriceChange("item_prices", ids)
 	return true
 end
@@ -841,7 +830,9 @@ function ns.BeginEval(bank)
 			sellable = {},
 			liveProfMap = nil,
 			profMapByMode = {},
+			charProfs = {},
 			repState = nil,
+			favorBalance = nil,
 			knownRecByMode = { self = {}, all = {} },
 			knownInfoByMode = { self = {}, all = {} },
 			knownSpell = {},
@@ -1049,19 +1040,28 @@ ns.snapshotHeatmapCache = ns.snapshotHeatmapCache or {}
 ns.snapshotSystem = ns.snapshotSystem or nil
 ns.snapshotCleared = ns.snapshotCleared or false
 
-local function evalSnapshotLuaTable(rawData)
+local function evalSnapshotLuaTable(rawData, opts)
 	if not readable(rawData) or type(rawData) ~= "string" or rawData == "" then
 		return nil
 	end
-	if #rawData > 262144 or string.byte(rawData, 1) == 27 then
+	local MAX_BYTES = 262144
+	local MAX_ENTRIES = 4096
+	local MAX_DEPTH = 8
+	if readable(opts) and type(opts) == "table" then
+		local mb = finiteNumber(opts.maxBytes)
+		if mb and mb > 0 then MAX_BYTES = math.min(4194304, math.floor(mb)) end
+		local me = finiteNumber(opts.maxEntries)
+		if me and me > 0 then MAX_ENTRIES = math.min(500000, math.floor(me)) end
+		local md = finiteNumber(opts.maxDepth)
+		if md and md > 0 then MAX_DEPTH = math.min(32, math.floor(md)) end
+	end
+	if #rawData > MAX_BYTES or string.byte(rawData, 1) == 27 then
 		return nil
 	end
 	local s = rawData
 	local n = #s
 	local i = 1
 	local entries = 0
-	local MAX_ENTRIES = 4096
-	local MAX_DEPTH = 8
 
 	local function skipWS()
 		while i <= n do
@@ -1087,13 +1087,23 @@ local function evalSnapshotLuaTable(rawData)
 		local quote = string.byte(s, i)
 		if quote ~= 34 and quote ~= 39 then return false, nil end
 		i = i + 1
-		local parts = {}
+		local start = i
+		local parts = nil
 		while i <= n do
 			local b = string.byte(s, i)
 			if b == quote then
+				local str
+				if parts then
+					if i > start then parts[#parts + 1] = string.sub(s, start, i - 1) end
+					str = table.concat(parts)
+				else
+					str = string.sub(s, start, i - 1)
+				end
 				i = i + 1
-				return true, table.concat(parts)
+				return true, str
 			elseif b == 92 then
+				if not parts then parts = {} end
+				if i > start then parts[#parts + 1] = string.sub(s, start, i - 1) end
 				i = i + 1
 				if i > n then return false, nil end
 				local esc = string.byte(s, i)
@@ -1126,9 +1136,9 @@ local function evalSnapshotLuaTable(rawData)
 				else
 					return false, nil
 				end
+				start = i
 			else
 				if b == 10 or b == 13 then return false, nil end
-				parts[#parts + 1] = string.char(b)
 				i = i + 1
 			end
 		end
@@ -1254,12 +1264,14 @@ local function evalSnapshotLuaTable(rawData)
 	if i <= n then return nil end
 	return tbl
 end
+ns.Pricing.EvalSnapshotLuaTable = evalSnapshotLuaTable
 
 local function parseSnapshotMeta(rawData)
 	local tbl = evalSnapshotLuaTable(rawData)
 	if not tbl then return nil end
 	local tzRaw = type(tbl.tz) == "string" and tbl.tz:lower() or nil
 	if tzRaw == "" then tzRaw = nil end
+	local velTotalX10 = finiteNumber(tonumber(tbl.velocityTotalHoursX10)) or 0
 	return {
 		v = finiteNumber(tonumber(tbl.v)) or 1,
 		updatedAt = finiteNumber(tonumber(tbl.updatedAt)) or 0,
@@ -1269,10 +1281,13 @@ local function parseSnapshotMeta(rawData)
 		heatmapCount = finiteNumber(tonumber(tbl.heatmapCount)) or 0,
 		hist24Count = finiteNumber(tonumber(tbl.hist24Count)) or 0,
 		hist7dCount = finiteNumber(tonumber(tbl.hist7dCount)) or 0,
+		qty24Count = finiteNumber(tonumber(tbl.qty24Count)) or 0,
+		qty7dCount = finiteNumber(tonumber(tbl.qty7dCount)) or 0,
 		depthCount = finiteNumber(tonumber(tbl.depthCount)) or 0,
 		velocityCount = finiteNumber(tonumber(tbl.velocityCount)) or 0,
 		velocityObsHours = finiteNumber(tonumber(tbl.velocityObsHours)) or 0,
-		velocityTotalHoursX10 = finiteNumber(tonumber(tbl.velocityTotalHoursX10)) or 0,
+		velocityTotalHoursX10 = velTotalX10,
+		velocityTotalHours = (velTotalX10 > 0) and (velTotalX10 / 10) or nil,
 		velocityTruncated = (tbl.velocityTruncated == true),
 		tz = tzRaw,
 		tzOffsetMin = finiteNumber(tonumber(tbl.tzOffsetMin), true),
@@ -1450,16 +1465,21 @@ local function bucketHasSnapshotItems(raw)
 	if type(raw.latestChunks) == "table" and #raw.latestChunks > 0 then return true end
 	if type(raw.hist24Chunks) == "table" and #raw.hist24Chunks > 0 then return true end
 	if type(raw.hist7dChunks) == "table" and #raw.hist7dChunks > 0 then return true end
+	if type(raw.qty24Chunks) == "table" and #raw.qty24Chunks > 0 then return true end
+	if type(raw.qty7dChunks) == "table" and #raw.qty7dChunks > 0 then return true end
 	if type(raw.heat24Chunks) == "table" and #raw.heat24Chunks > 0 then return true end
 	if type(raw.heat7x24Chunks) == "table" and #raw.heat7x24Chunks > 0 then return true end
 	if type(raw.depthChunks) == "table" and #raw.depthChunks > 0 then return true end
 	if type(raw.velocityChunks) == "table" and #raw.velocityChunks > 0 then return true end
+	if type(raw.macroChunks) == "table" and #raw.macroChunks > 0 then return true end
 	local meta = raw.meta
 	if readable(meta) and type(meta) == "table" then
 		if (tonumber(meta.itemCount) or 0) > 0
 			or (tonumber(meta.heatmapCount) or 0) > 0
 			or (tonumber(meta.hist24Count) or 0) > 0
 			or (tonumber(meta.hist7dCount) or 0) > 0
+			or (tonumber(meta.qty24Count) or 0) > 0
+			or (tonumber(meta.qty7dCount) or 0) > 0
 			or (tonumber(meta.depthCount) or 0) > 0
 			or (tonumber(meta.velocityCount) or 0) > 0 then
 			return true
@@ -1477,6 +1497,8 @@ local function parsedHasSnapshotItems(parsed)
 			or (tonumber(meta.heatmapCount) or 0) > 0
 			or (tonumber(meta.hist24Count) or 0) > 0
 			or (tonumber(meta.hist7dCount) or 0) > 0
+			or (tonumber(meta.qty24Count) or 0) > 0
+			or (tonumber(meta.qty7dCount) or 0) > 0
 			or (tonumber(meta.depthCount) or 0) > 0
 			or (tonumber(meta.velocityCount) or 0) > 0 then
 			return true
@@ -1561,6 +1583,10 @@ function snapshotCacheCtl.clearRawDerived(raw, includeHot)
 		raw.hist24Decoded = nil
 		raw.hist7dIndex = nil
 		raw.hist7dDecoded = nil
+		raw.qty24Index = nil
+		raw.qty24Decoded = nil
+		raw.qty7dIndex = nil
+		raw.qty7dDecoded = nil
 		raw.depthIndex = nil
 		raw.velocityParsed = nil
 		raw.macroParsed = nil
@@ -1983,6 +2009,7 @@ function ns.IngestSnapshotData(tag, econKey, rawData, apiVersion)
 		or bucket.depthIndex ~= nil
 		or bucket.depthDecoded ~= nil
 		or bucket.velocityParsed ~= nil
+		or bucket.macroParsed ~= nil
 	)
 	if tag == "META" then
 		local meta = parseSnapshotMeta(rawData)
@@ -3029,6 +3056,8 @@ local function getSnapshotMetaRaw(econOverride)
 	return raw and raw.meta or nil
 end
 
+ns.Pricing.GetSnapshotMetaRaw = getSnapshotMetaRaw
+
 function ns.Pricing.GetSnapshotSystemMeta()
 	if ns.snapshotSystem == nil then
 		ns.EnsureSnapshotsLoaded()
@@ -3036,10 +3065,11 @@ function ns.Pricing.GetSnapshotSystemMeta()
 	return ns.snapshotSystem
 end
 
-function ns.Pricing.GetSnapshotMeta(econOverride)
+function ns.Pricing.GetSnapshotMeta(econOverride, readOnly)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
 	local m = getSnapshotMetaRaw(econOverride)
 	if not m then return nil end
+	if readOnly == true then return m end
 	return {
 		updatedAt = m.updatedAt,
 		source = m.source,
@@ -3048,6 +3078,8 @@ function ns.Pricing.GetSnapshotMeta(econOverride)
 		heatmapCount = m.heatmapCount,
 		hist24Count = m.hist24Count or 0,
 		hist7dCount = m.hist7dCount or 0,
+		qty24Count = m.qty24Count or 0,
+		qty7dCount = m.qty7dCount or 0,
 		depthCount = m.depthCount or 0,
 		velocityCount = m.velocityCount or 0,
 		velocityObsHours = m.velocityObsHours or 0,
@@ -3096,59 +3128,70 @@ local function ensureDepthIndex(raw)
 	return idx
 end
 
-function ns.Pricing.GetItemSnapshotDepth(itemID, econOverride)
-	if ns.IsLocalSnapshotSuppressed() then return nil end
-	local id = validItemID(itemID)
-	if not id then return nil end
-	local econKey = resolveSnapshotEconomyKey(econOverride)
-	if not econKey then return nil end
-	local raw = findSnapshotRaw(econKey)
-	if not raw or not raw.depthChunks or #raw.depthChunks == 0 then return nil end
+do
+	local function getItemSnapshotDepthRaw(itemID, econOverride)
+		if ns.IsLocalSnapshotSuppressed() then return nil end
+		local id = validItemID(itemID)
+		if not id then return nil end
+		local econKey = resolveSnapshotEconomyKey(econOverride)
+		if not econKey then return nil end
+		local raw = findSnapshotRaw(econKey)
+		if not raw or not raw.depthChunks or #raw.depthChunks == 0 then return nil end
 
-	local decoded = raw.depthDecoded
-	if not decoded then
-		decoded = {}
-		raw.depthDecoded = decoded
-	end
-	local tiers = decoded[id]
-	if tiers == nil then
-		local idx = ensureDepthIndex(raw)
-		local payload = idx[id]
-		if not payload or payload == "" then
-			decoded[id] = false
-			return nil
+		local decoded = raw.depthDecoded
+		if not decoded then
+			decoded = {}
+			raw.depthDecoded = decoded
 		end
-		local parsedTiers = {}
-		local needsSort = false
-		local prevPrice = 0
-		for seg in string.gmatch(payload, "([^|]+)") do
-			local pS, qS = string.match(seg, "^%s*([^,]+),([^,%s]+)")
-			if pS and qS then
-				local p = decodeBase32(pS)
-				local q = decodeBase32(qS)
-				if p > 0 and q > 0 then
-					if p < prevPrice then needsSort = true end
-					prevPrice = p
-					parsedTiers[#parsedTiers + 1] = { price = p, qty = q }
+		local tiers = decoded[id]
+		if tiers == nil then
+			local idx = ensureDepthIndex(raw)
+			local payload = idx[id]
+			if not payload or payload == "" then
+				decoded[id] = false
+				return nil
+			end
+			local parsedTiers = {}
+			local needsSort = false
+			local prevPrice = 0
+			for seg in string.gmatch(payload, "([^|]+)") do
+				local pS, qS = string.match(seg, "^%s*([^,]+),([^,%s]+)")
+				if pS and qS then
+					local p = decodeBase32(pS)
+					local q = decodeBase32(qS)
+					if p > 0 and q > 0 then
+						if p < prevPrice then needsSort = true end
+						prevPrice = p
+						parsedTiers[#parsedTiers + 1] = { price = p, qty = q }
+					end
 				end
 			end
+			if #parsedTiers == 0 then
+				decoded[id] = false
+				return nil
+			end
+			if needsSort then
+				table.sort(parsedTiers, function(a, b) return a.price < b.price end)
+			end
+			decoded[id] = parsedTiers
+			tiers = parsedTiers
 		end
-		if #parsedTiers == 0 then
-			decoded[id] = false
-			return nil
-		end
-		if needsSort then
-			table.sort(parsedTiers, function(a, b) return a.price < b.price end)
-		end
-		decoded[id] = parsedTiers
-		tiers = parsedTiers
+		if tiers == false then return nil end
+		return tiers
 	end
-	if tiers == false then return nil end
-	local out = {}
-	for i = 1, #tiers do
-		out[i] = { price = tiers[i].price, qty = tiers[i].qty }
+
+	ns.Pricing.GetItemSnapshotDepthRaw = getItemSnapshotDepthRaw
+
+	function ns.Pricing.GetItemSnapshotDepth(itemID, econOverride, readOnly)
+		local tiers = getItemSnapshotDepthRaw(itemID, econOverride)
+		if not tiers then return nil end
+		if readOnly == true then return tiers end
+		local out = {}
+		for i = 1, #tiers do
+			out[i] = { price = tiers[i].price, qty = tiers[i].qty }
+		end
+		return out
 	end
-	return out
 end
 
 local function ensureVelocityParsed(raw)
@@ -3222,10 +3265,13 @@ local function getItemSnapshotVelocityRaw(itemID, econOverride)
 	return parsed[id]
 end
 
-function ns.Pricing.GetItemSnapshotVelocity(itemID, econOverride)
+ns.Pricing.GetItemSnapshotVelocityRaw = getItemSnapshotVelocityRaw
+
+function ns.Pricing.GetItemSnapshotVelocity(itemID, econOverride, readOnly)
 	if ns.IsLocalSnapshotSuppressed() then return nil end
 	local rec = getItemSnapshotVelocityRaw(itemID, econOverride)
 	if not rec then return nil end
+	if readOnly == true then return rec end
 	return {
 		estDailySold = rec.estDailySold,
 		obsHours = rec.obsHours,
@@ -6188,8 +6234,15 @@ do
 		local velocity = hasLocal and ns.MarketScan and ns.MarketScan.GetLocalVelocity
 			and ns.MarketScan.GetLocalVelocity(itemID, econKey) or nil
 
-		local rawSnapVel = (not suppressed and ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function")
-			and ns.Pricing.GetItemSnapshotVelocity(itemID, econKey) or nil
+		local rawSnapVel = nil
+		if not suppressed then
+			if ns.Pricing and type(ns.Pricing.GetItemSnapshotVelocity) == "function"
+				and ns.Pricing.GetItemSnapshotVelocity ~= ns.Pricing._defaultGetItemSnapshotVelocity then
+				rawSnapVel = ns.Pricing.GetItemSnapshotVelocity(itemID, econKey, true)
+			else
+				rawSnapVel = getItemSnapshotVelocityRaw(itemID, econKey)
+			end
+		end
 		local snapMeta = (not suppressed) and getSnapshotMetaRaw(econKey) or nil
 		local velocityObsHours = (snapMeta and demandNumber(snapMeta.velocityObsHours)) or 0
 		local econTotalHours = (snapMeta and type(snapMeta.velocityTotalHoursX10) == "number" and snapMeta.velocityTotalHoursX10 > 0)
@@ -7074,6 +7127,14 @@ end
 
 function ns.GetCharProfessions(ch)
 	if type(ch) ~= "table" then return {} end
+	local ec = ns._evalCache
+	local canCache = ec ~= nil and not (ch == ns.activeChar and ns.GetPlayerProfessions ~= baseGetPlayerProfessions)
+	if canCache then
+		local charProfs = ec.charProfs
+		if charProfs and charProfs[ch] then
+			return charProfs[ch]
+		end
+	end
 	local out = {}
 	if ch == ns.activeChar then
 		for pk, rank in pairs(ns.GetLivePlayerProfessions() or {}) do
@@ -7114,6 +7175,10 @@ function ns.GetCharProfessions(ch)
 		and (ch.name .. "-" .. ch.realm) or nil
 	if mpDB and type(mpDB.knownSpells) == "table" and mpKey and mpDB.knownSpells[mpKey] then
 		inferFromSpells(mpDB.knownSpells[mpKey])
+	end
+	if canCache then
+		ec.charProfs = ec.charProfs or {}
+		ec.charProfs[ch] = out
 	end
 	return out
 end
@@ -7481,52 +7546,87 @@ local function formatAltKnownTag(knownInfo)
 	return alts[1]
 end
 
-function ns.GetRecipeKnownInfo(recipe, opts)
-	if not recipe then return { known = false, knownOnActive = false, altNames = {} } end
-	local allChars = ns.IsAllCharsCraftableActive(opts)
-	local slot = allChars and "all" or "self"
-	local ec = ns._evalCache
-	local cacheBucket = ec and ec.knownInfoByMode and ec.knownInfoByMode[slot]
-	if cacheBucket and cacheBucket[recipe] then
-		return cacheBucket[recipe]
+do
+	local function recipeKnownCacheKey(recipe)
+		if not readableTradeVal(recipe) or type(recipe) ~= "table" then
+			return recipe
+		end
+		if recipe.anyChar == true or recipe.acqType == "start"
+			or (readableTradeVal(recipe.toolItemID) and tonumber(recipe.toolItemID) ~= nil) then
+			return recipe
+		end
+		local rawSpell = (readableTradeVal(recipe.spellID) and recipe.spellID)
+			or (readableTradeVal(recipe.s) and recipe.s)
+			or nil
+		local sid = rawSpell and tonumber(rawSpell) or nil
+		if sid and sid > 0 then
+			return sid
+		end
+		local rawOut = readableTradeVal(recipe.outputItemID) and tonumber(recipe.outputItemID) or nil
+		if rawOut and rawOut > 0 then
+			local prof = readableTradeVal(recipe.prof) and type(recipe.prof) == "string" and recipe.prof or ""
+			if prof ~= "" then
+				return "out:" .. tostring(rawOut) .. ":" .. prof
+			end
+			return "out:" .. tostring(rawOut)
+		end
+		return recipe
 	end
-	local activeKnown = checkRecipeKnownOnChar(recipe, ns.activeChar, ns.GetLivePlayerProfessions(), true)
-	local altNames = {}
-	if allChars then
-		local seen = {}
-		local activeCh = ns.activeChar
-		for _, ch in ipairs(ns.GetEconomyCharacters()) do
-			if ch ~= activeCh and checkRecipeKnownOnChar(recipe, ch, ns.GetCharProfessions(ch), false) then
-				local label = (type(ch.name) == "string" and ch.name ~= "") and ch.name or "Alt"
-				if not seen[label] then
-					seen[label] = true
-					altNames[#altNames + 1] = label
+
+	function ns.GetRecipeKnownInfo(recipe, opts)
+		if not recipe then return { known = false, knownOnActive = false, altNames = {} } end
+		local allChars = ns.IsAllCharsCraftableActive(opts)
+		local slot = allChars and "all" or "self"
+		local ec = ns._evalCache
+		local cacheBucket = ec and ec.knownInfoByMode and ec.knownInfoByMode[slot]
+		local cacheKey = ec and recipeKnownCacheKey(recipe) or nil
+		if cacheBucket and cacheKey ~= nil and cacheBucket[cacheKey] then
+			return cacheBucket[cacheKey]
+		end
+		local activeKnown = checkRecipeKnownOnChar(recipe, ns.activeChar, ns.GetLivePlayerProfessions(), true)
+		local altNames = {}
+		if allChars then
+			local seen = {}
+			local activeCh = ns.activeChar
+			for _, ch in ipairs(ns.GetEconomyCharacters()) do
+				if ch ~= activeCh and checkRecipeKnownOnChar(recipe, ch, ns.GetCharProfessions(ch), false) then
+					local label = (type(ch.name) == "string" and ch.name ~= "") and ch.name or "Alt"
+					if not seen[label] then
+						seen[label] = true
+						altNames[#altNames + 1] = label
+					end
 				end
 			end
 		end
+		local info = {
+			known = activeKnown or (#altNames > 0),
+			knownOnActive = activeKnown,
+			altNames = altNames,
+		}
+		if cacheBucket and cacheKey ~= nil then cacheBucket[cacheKey] = info end
+		if ec and ec.knownRecByMode and ec.knownRecByMode[slot] and cacheKey ~= nil then
+			ec.knownRecByMode[slot][cacheKey] = info.known
+		end
+		return info
 	end
-	local info = {
-		known = activeKnown or (#altNames > 0),
-		knownOnActive = activeKnown,
-		altNames = altNames,
-	}
-	if cacheBucket then cacheBucket[recipe] = info end
-	if ec and ec.knownRecByMode and ec.knownRecByMode[slot] then
-		ec.knownRecByMode[slot][recipe] = info.known
-	end
-	return info
-end
 
-function ns.IsRecipeKnown(recipe, opts)
-	if not recipe then return false end
-	local allChars = ns.IsAllCharsCraftableActive(opts)
-	local slot = allChars and "all" or "self"
-	local ec = ns._evalCache
-	local hit = ec and ec.knownRecByMode and ec.knownRecByMode[slot] and ec.knownRecByMode[slot][recipe]
-	if hit ~= nil then
-		return hit
+	function ns.IsRecipeKnown(recipe, opts)
+		if not recipe then return false end
+		local allChars = ns.IsAllCharsCraftableActive(opts)
+		local slot = allChars and "all" or "self"
+		local ec = ns._evalCache
+		local recBucket = ec and ec.knownRecByMode and ec.knownRecByMode[slot]
+		if recBucket then
+			local cacheKey = recipeKnownCacheKey(recipe)
+			if cacheKey ~= nil then
+				local hit = recBucket[cacheKey]
+				if hit ~= nil then
+					return hit
+				end
+			end
+		end
+		return ns.GetRecipeKnownInfo(recipe, opts).known
 	end
-	return ns.GetRecipeKnownInfo(recipe, opts).known
 end
 ns._baseIsRecipeKnown = ns.IsRecipeKnown
 
@@ -8729,19 +8829,28 @@ function ns.EvaluateBestInClass(recipe)
 end
 
 function ns.GetFavorBalance()
+	local ec = ns._evalCache
+	if ec and ec.favorBalance ~= nil then
+		local fb = ec.favorBalance
+		return fb[1], fb[2]
+	end
+	local qty, icon = nil, nil
 	if C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo then
 		local ok, info = pcall(C_CurrencyInfo.GetCurrencyInfo, ns.FAVOR_CURRENCY_ID)
 		if ok and type(info) == "table" and type(info.quantity) == "number" then
-			return info.quantity, info.iconFileID
+			qty, icon = info.quantity, info.iconFileID
 		end
 	end
-	if GetCurrencyInfo then
-		local ok, _, amount, icon = pcall(GetCurrencyInfo, ns.FAVOR_CURRENCY_ID)
+	if qty == nil and GetCurrencyInfo then
+		local ok, _, amount, legacyIcon = pcall(GetCurrencyInfo, ns.FAVOR_CURRENCY_ID)
 		if ok and type(amount) == "number" then
-			return amount, icon
+			qty, icon = amount, legacyIcon
 		end
 	end
-	return nil, nil
+	if ec then
+		ec.favorBalance = { qty, icon }
+	end
+	return qty, icon
 end
 
 local CATALOG_REP_FACTIONS = {
@@ -8756,12 +8865,28 @@ local CATALOG_REP_FACTIONS = {
 }
 
 local function scanLiveFactionMap()
+	local curEpoch = ns.repStateEpoch or 1
+	local cRep = _G.C_Reputation
+	local cNumFn = cRep and cRep.GetNumFactions or nil
+	local cDataFn = cRep and cRep.GetFactionDataByIndex or nil
+	local gNumFn = _G.GetNumFactions
+	local gInfoFn = _G.GetFactionInfo
+	local cache = repOverviewMemo.liveFactionCache
+	if cache and cache.epoch == curEpoch
+		and cache.cRep == cRep
+		and cache.cNumFn == cNumFn
+		and cache.cDataFn == cDataFn
+		and cache.gNumFn == gNumFn
+		and cache.gInfoFn == gInfoFn
+		and cache.byID ~= nil then
+		return cache.byID, cache.byName
+	end
 	local byID, byName = {}, {}
-	if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
-		local okN, numF = pcall(C_Reputation.GetNumFactions)
+	if cRep and cNumFn and cDataFn then
+		local okN, numF = pcall(cNumFn)
 		if okN and readable(numF) and type(numF) == "number" then
 			for i = 1, numF do
-				local okD, data = pcall(C_Reputation.GetFactionDataByIndex, i)
+				local okD, data = pcall(cDataFn, i)
 				if okD and readable(data) and type(data) == "table" and readable(data.reaction) then
 					local s = tonumber(data.reaction)
 					if s then
@@ -8775,11 +8900,11 @@ local function scanLiveFactionMap()
 				end
 			end
 		end
-	elseif GetNumFactions and GetFactionInfo then
-		local okN, numF = pcall(GetNumFactions)
+	elseif gNumFn and gInfoFn then
+		local okN, numF = pcall(gNumFn)
 		if okN and readable(numF) and type(numF) == "number" then
 			for i = 1, numF do
-				local okI, fname, _, sid, _, _, _, _, _, _, _, _, _, _, fid = pcall(GetFactionInfo, i)
+				local okI, fname, _, sid, _, _, _, _, _, _, _, _, _, _, fid = pcall(gInfoFn, i)
 				if okI and readable(sid) then
 					local s = tonumber(sid)
 					if s then
@@ -8794,6 +8919,16 @@ local function scanLiveFactionMap()
 			end
 		end
 	end
+	repOverviewMemo.liveFactionCache = {
+		epoch = curEpoch,
+		cRep = cRep,
+		cNumFn = cNumFn,
+		cDataFn = cDataFn,
+		gNumFn = gNumFn,
+		gInfoFn = gInfoFn,
+		byID = byID,
+		byName = byName,
+	}
 	return byID, byName
 end
 
@@ -8954,6 +9089,9 @@ function ns.GetMerchantReputation()
 	local liveRepSig = tostring(standing) .. ":" .. tostring(totalFromNeutral) .. ":" .. tostring(playerFaction) .. ":" .. tostring(repRes.factionsDigest)
 	if repOverviewMemo.lastLiveRepSig ~= nil and repOverviewMemo.lastLiveRepSig ~= liveRepSig then
 		ns.repStateEpoch = (ns.repStateEpoch or 1) + 1
+		if repOverviewMemo.liveFactionCache then
+			repOverviewMemo.liveFactionCache.epoch = ns.repStateEpoch
+		end
 	end
 	repOverviewMemo.lastLiveRepSig = liveRepSig
 	if ec then
@@ -11313,128 +11451,139 @@ local function cloneRepOverviewResult(src)
 	return out
 end
 
-local function buildRepOverviewMemoKeys(opts)
-	local db = ns.GetDB and ns.GetDB()
-	local econKey = (ns.ResolveEconKey or resolveEconKeyCore)() or ""
-	local repState = (readable(opts.repState) and type(opts.repState) == "table") and opts.repState or ns.GetMerchantReputation()
-	local profMap = (readable(opts.profMap) and type(opts.profMap) == "table") and opts.profMap or ns.GetPlayerProfessions()
-	local ahTbl = db and type(db.ahPrices) == "table" and econKey ~= "" and db.ahPrices[econKey] or nil
-	local ahScanAt = poolScannedAt(ahTbl)
-	local favorBal = ns.GetFavorBalance and ns.GetFavorBalance() or nil
-	local raceToken = ""
-	if opts.humanDiplomacy == nil and type(_G.UnitRace) == "function" then
-		local okR, _, rFile = pcall(_G.UnitRace, "player")
-		if okR and type(rFile) == "string" then raceToken = rFile end
-	end
-	local epochStamp = table.concat({
-		tostring(ns.priceCacheEpoch or 1),
-		tostring(ns.priceItemRevision or 1),
-		tostring(ns.recipeStateEpoch or 1),
-		tostring(ns.repStateEpoch or 1),
-		tostring(ns.liveVendorSellEpoch or 1),
-		econKey,
-		tostring(ns.GetEffectivePriceSource and ns.GetEffectivePriceSource() or ""),
-		tostring(ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode() or ""),
-		ns.IsTSMAvailable() and "1" or "0",
-		(ns.HasSnapshots and ns.HasSnapshots()) and "1" or "0",
-		tostring(db),
-		tostring(ns.RECIPES),
-		tostring(ns.RECIPES and #ns.RECIPES or 0),
-		tostring(ns.activeChar),
-		tostring(_G.C_QuestLog),
-		tostring(ns.GetDailySold),
-		tostring(ahScanAt),
-	}, "|")
-	local repFacSig = (repState and type(repState.factionsDigest) == "string" and repState.factionsDigest ~= "")
-		and repState.factionsDigest
-		or (repState and serializeMemoMap(repState.factions) or "")
-	local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
-	local needle = rawSearch:lower():match("^%s*(.-)%s*$") or ""
-	local sig = table.concat({
-		tostring(opts.profFilter or "all"),
-		tostring(opts.unlockFilter or "all"),
-		tostring(finiteNumber(opts.rankFilter) or 0),
-		needle,
-		tostring(finiteNumber(opts.simStartRep, true) or ""),
-		(opts.includeShippingLabel and "1" or "0"),
-		tostring(opts.includeWritPouch == nil and (db and db.includeWritPouch) or opts.includeWritPouch),
-		tostring(opts.writPouchCopper ~= nil and opts.writPouchCopper or (db and db.customWritPouchCopper or "")),
-		tostring(opts.zoneFilter or (db and db.writZoneFilter) or "all"),
-		((opts.zoneFilter or (db and db.writZoneFilter) or "all") ~= "all" and serializeMemoMap(db and db.learnedWritZones) or ""),
-		tostring(opts.forgedMode or (db and db.forgedMode) or ""),
-		tostring(opts.humanDiplomacy == nil and (db and db.forgedHumanDiplomacy) or opts.humanDiplomacy),
-		raceToken,
-		tostring(opts.favorCrateKey or ""),
-		tostring(opts.favorCrateID or ""),
-		tostring(opts.priceSource or ""),
-		tostring(opts.subCraftMode or ""),
-		serializeMemoMap(opts.subCraftOverrides),
-		tostring(opts.crateMode or ""),
-		(db and db.applyAHCut == false) and "0" or "1",
-		tostring(favorBal or ""),
-		serializeMemoMap(profMap),
-		tostring(repState and repState.standing or 4),
-		tostring(repState and repState.totalFromNeutral or 0),
-		tostring(repState and repState.playerFaction or ""),
-		tostring(repState and repState.factionName or ""),
-		tostring(repState and repState.inTierCurrent or 0),
-		tostring(repState and repState.inTierMax or 0),
-		repFacSig,
-		(ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(opts)) and "1" or "0",
-		serializeMemoMap(db and db.rewards),
-	}, "\31")
-	return epochStamp, sig
-end
-
-function ns.BuildReputationOverview(opts)
-	opts = (readable(opts) and type(opts) == "table") and opts or {}
-	local evalTok = ns.PushEvalOpts(opts)
-	local okKey, epochStamp, sig = pcall(buildRepOverviewMemoKeys, opts)
-	if okKey and epochStamp and sig then
-		if repOverviewMemo.epochStamp ~= epochStamp then
-			repOverviewMemo.epochStamp = epochStamp
-			repOverviewMemo.entries = {}
-			repOverviewMemo.order = {}
-		end
-		local cached = repOverviewMemo.entries[sig]
-		if cached then
-			repOverviewMemo.hits = (repOverviewMemo.hits or 0) + 1
-			ns.PopEvalOpts(evalTok)
-			return cloneRepOverviewResult(cached)
-		end
+do
+	local function buildRepOverviewEpochStamp(db, econKey)
+		db = db or (ns.GetDB and ns.GetDB())
+		econKey = econKey or (ns.ResolveEconKey or resolveEconKeyCore)() or ""
+		local ahTbl = db and type(db.ahPrices) == "table" and econKey ~= "" and db.ahPrices[econKey] or nil
+		local ahScanAt = poolScannedAt(ahTbl)
+		return table.concat({
+			tostring(ns.priceCacheEpoch or 1),
+			tostring(ns.priceItemRevision or 1),
+			tostring(ns.recipeStateEpoch or 1),
+			tostring(ns.repStateEpoch or 1),
+			tostring(ns.liveVendorSellEpoch or 1),
+			econKey,
+			tostring(ns.GetEffectivePriceSource and ns.GetEffectivePriceSource() or ""),
+			tostring(ns.GetBackgroundPriceMode and ns.GetBackgroundPriceMode() or ""),
+			ns.IsTSMAvailable() and "1" or "0",
+			(ns.HasSnapshots and ns.HasSnapshots()) and "1" or "0",
+			tostring(db),
+			tostring(ns.RECIPES),
+			tostring(ns.RECIPES and #ns.RECIPES or 0),
+			tostring(ns.activeChar),
+			tostring(_G.C_QuestLog),
+			tostring(ns.GetDailySold),
+			tostring(ahScanAt),
+		}, "|")
 	end
 
-	local parentDepth = evalDepth
-	ns.BeginEval()
-	local ok, repOut = pcall(buildReputationOverviewImpl, opts)
-	ns.PopEvalOpts(evalTok)
-	while evalDepth > parentDepth do ns.EndEval() end
-	if not ok then error(repOut, 0) end
-
-	if okKey and epochStamp and sig then
-		repOverviewMemo.misses = (repOverviewMemo.misses or 0) + 1
-		local postEpochStamp = epochStamp
-		local okPost, pStamp = pcall(buildRepOverviewMemoKeys, opts)
-		if okPost and pStamp then postEpochStamp = pStamp end
-		if repOverviewMemo.epochStamp ~= postEpochStamp then
-			repOverviewMemo.epochStamp = postEpochStamp
-			repOverviewMemo.entries = {}
-			repOverviewMemo.order = {}
+	local function buildRepOverviewMemoKeys(opts)
+		local db = ns.GetDB and ns.GetDB()
+		local econKey = (ns.ResolveEconKey or resolveEconKeyCore)() or ""
+		local repState = (readable(opts.repState) and type(opts.repState) == "table") and opts.repState or ns.GetMerchantReputation()
+		local profMap = (readable(opts.profMap) and type(opts.profMap) == "table") and opts.profMap or ns.GetPlayerProfessions()
+		local favorBal = ns.GetFavorBalance and ns.GetFavorBalance() or nil
+		local raceToken = ""
+		if opts.humanDiplomacy == nil and type(_G.UnitRace) == "function" then
+			local okR, _, rFile = pcall(_G.UnitRace, "player")
+			if okR and type(rFile) == "string" then raceToken = rFile end
 		end
-		if repOverviewMemo.entries[sig] == nil then
-			local order = repOverviewMemo.order
-			order[#order + 1] = sig
-			local maxEntries = repOverviewMemo.maxEntries or 8
-			while #order > maxEntries do
-				local evictSig = table.remove(order, 1)
-				if evictSig ~= nil then
-					repOverviewMemo.entries[evictSig] = nil
-				end
+		local epochStamp = buildRepOverviewEpochStamp(db, econKey)
+		local repFacSig = (repState and type(repState.factionsDigest) == "string" and repState.factionsDigest ~= "")
+			and repState.factionsDigest
+			or (repState and serializeMemoMap(repState.factions) or "")
+		local rawSearch = (readable(opts.search) and type(opts.search) == "string") and opts.search or ""
+		local needle = rawSearch:lower():match("^%s*(.-)%s*$") or ""
+		local sig = table.concat({
+			tostring(opts.profFilter or "all"),
+			tostring(opts.unlockFilter or "all"),
+			tostring(finiteNumber(opts.rankFilter) or 0),
+			needle,
+			tostring(finiteNumber(opts.simStartRep, true) or ""),
+			(opts.includeShippingLabel and "1" or "0"),
+			tostring(opts.includeWritPouch == nil and (db and db.includeWritPouch) or opts.includeWritPouch),
+			tostring(opts.writPouchCopper ~= nil and opts.writPouchCopper or (db and db.customWritPouchCopper or "")),
+			tostring(opts.zoneFilter or (db and db.writZoneFilter) or "all"),
+			((opts.zoneFilter or (db and db.writZoneFilter) or "all") ~= "all" and serializeMemoMap(db and db.learnedWritZones) or ""),
+			tostring(opts.forgedMode or (db and db.forgedMode) or ""),
+			tostring(opts.humanDiplomacy == nil and (db and db.forgedHumanDiplomacy) or opts.humanDiplomacy),
+			raceToken,
+			tostring(opts.favorCrateKey or ""),
+			tostring(opts.favorCrateID or ""),
+			tostring(opts.priceSource or ""),
+			tostring(opts.subCraftMode or ""),
+			serializeMemoMap(opts.subCraftOverrides),
+			tostring(opts.crateMode or ""),
+			(db and db.applyAHCut == false) and "0" or "1",
+			tostring(favorBal or ""),
+			serializeMemoMap(profMap),
+			tostring(repState and repState.standing or 4),
+			tostring(repState and repState.totalFromNeutral or 0),
+			tostring(repState and repState.playerFaction or ""),
+			tostring(repState and repState.factionName or ""),
+			tostring(repState and repState.inTierCurrent or 0),
+			tostring(repState and repState.inTierMax or 0),
+			repFacSig,
+			(ns.IsAllCharsCraftableActive and ns.IsAllCharsCraftableActive(opts)) and "1" or "0",
+			serializeMemoMap(db and db.rewards),
+		}, "\31")
+		return epochStamp, sig
+	end
+
+	function ns.BuildReputationOverview(opts)
+		opts = (readable(opts) and type(opts) == "table") and opts or {}
+		local parentDepth = evalDepth
+		ns.BeginEval()
+		local evalTok = ns.PushEvalOpts(opts)
+		local okKey, epochStamp, sig = pcall(buildRepOverviewMemoKeys, opts)
+		if okKey and epochStamp and sig then
+			if repOverviewMemo.epochStamp ~= epochStamp then
+				repOverviewMemo.epochStamp = epochStamp
+				repOverviewMemo.entries = {}
+				repOverviewMemo.order = {}
+			end
+			local cached = repOverviewMemo.entries[sig]
+			if cached then
+				repOverviewMemo.hits = (repOverviewMemo.hits or 0) + 1
+				ns.PopEvalOpts(evalTok)
+				while evalDepth > parentDepth do ns.EndEval() end
+				return cloneRepOverviewResult(cached)
 			end
 		end
-		repOverviewMemo.entries[sig] = repOut
+
+		local ok, repOut = pcall(buildReputationOverviewImpl, opts)
+		local postEpochStamp = epochStamp
+		if ok and okKey and epochStamp and sig then
+			local okPost, pStamp = pcall(buildRepOverviewEpochStamp)
+			if okPost and pStamp then postEpochStamp = pStamp end
+		end
+		ns.PopEvalOpts(evalTok)
+		while evalDepth > parentDepth do ns.EndEval() end
+		if not ok then error(repOut, 0) end
+
+		if okKey and epochStamp and sig then
+			repOverviewMemo.misses = (repOverviewMemo.misses or 0) + 1
+			if repOverviewMemo.epochStamp ~= postEpochStamp then
+				repOverviewMemo.epochStamp = postEpochStamp
+				repOverviewMemo.entries = {}
+				repOverviewMemo.order = {}
+			end
+			if repOverviewMemo.entries[sig] == nil then
+				local order = repOverviewMemo.order
+				order[#order + 1] = sig
+				local maxEntries = repOverviewMemo.maxEntries or 8
+				while #order > maxEntries do
+					local evictSig = table.remove(order, 1)
+					if evictSig ~= nil then
+						repOverviewMemo.entries[evictSig] = nil
+					end
+				end
+			end
+			repOverviewMemo.entries[sig] = repOut
+		end
+		return cloneRepOverviewResult(repOut)
 	end
-	return cloneRepOverviewResult(repOut)
 end
 
 ---------------------------------------------------------------------------------------------------

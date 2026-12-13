@@ -929,4 +929,73 @@ do
         string.format("CreateLineChart with refValue=NaN does not pin splitY to red (shown=%d, red=%d)", shownStrips, redStrips))
 end
 
+---------------------------------------------------------------------------------------------------
+-- 10. UI-036: GoblinFinanceCharts Zero-Alloc Curve Pooling, Custom outBuf Auto-Pool & Alias
+---------------------------------------------------------------------------------------------------
+do
+    local GFCharts = ns.GoblinFinanceCharts
+    check(type(GFCharts) == "table" and type(GFCharts.SmoothCurvePoints) == "function",
+        "UI-036: ns.GoblinFinanceCharts.SmoothCurvePoints is exported")
+    check(GFCharts.SubdivideMonotoneCubic == GFCharts.SmoothCurvePoints,
+        "UI-036: ns.GoblinFinanceCharts.SubdivideMonotoneCubic aliases SmoothCurvePoints")
+
+    local pts65, pts8, pts2 = {}, {}, { { x = 0, y = -10 }, { x = 10, y = 120 } }
+    for i = 1, 65 do pts65[i] = { x = i * 3.0, y = 40 + 30 * math.sin(i * 0.22) } end
+    for i = 1, 8 do pts8[i] = { x = i * 10.0, y = 20 + (i % 3) * 25 } end
+
+    -- Explicit (outBuf, outPool) lazy-population and exact point-table reuse across shrink/regrow
+    local extOut, extPool = {}, {}
+    local r1 = GFCharts.SubdivideMonotoneCubic(pts65, 3, 5, 95, extOut, extPool)
+    check(r1 == extOut and #extOut == 1 + 64 * 3,
+        "UI-036: Explicit (outBuf, outPool) returns outBuf with 193 subdivided points")
+    local savedPt100 = extOut[100]
+    check(savedPt100 == extPool[100] and type(savedPt100) == "table",
+        "UI-036: outPool[100] lazy-populated and bound to outBuf[100]")
+    GFCharts.SubdivideMonotoneCubic(pts8, 3, 5, 95, extOut, extPool)
+    check(#extOut == 1 + 7 * 3 and extOut[100] == nil,
+        "UI-036: Shrinking trims outBuf cleanly while retaining outPool tables")
+    GFCharts.SubdivideMonotoneCubic(pts65, 3, 5, 95, extOut, extPool)
+    check(extOut[100] == savedPt100,
+        "UI-036: Regrowing reuses exact outPool[100] table with 0 reallocations")
+
+    collectgarbage("collect")
+    local mem0 = collectgarbage("count")
+    for _ = 1, 200 do
+        GFCharts.SubdivideMonotoneCubic(pts65, 3, 5, 95, extOut, extPool)
+        GFCharts.SubdivideMonotoneCubic(pts8, 3, 5, 95, extOut, extPool)
+        GFCharts.SubdivideMonotoneCubic(pts2, 3, 5, 95, extOut, extPool)
+    end
+    local memDeltaExp = collectgarbage("count") - mem0
+    check(memDeltaExp < 2.0,
+        string.format("UI-036: 600x variable-length (outBuf, outPool) calls stay zero-alloc (delta=%.3f KB)", memDeltaExp))
+
+    -- Custom outBuf without outPool auto-pools via weak-key map
+    local autoOut = {}
+    GFCharts.SmoothCurvePoints(pts65, 3, 5, 95, autoOut)
+    local autoPt80 = autoOut[80]
+    GFCharts.SmoothCurvePoints(pts8, 3, 5, 95, autoOut)
+    GFCharts.SmoothCurvePoints(pts65, 3, 5, 95, autoOut)
+    check(autoOut[80] == autoPt80,
+        "UI-036: Custom outBuf without outPool reuses auto-pooled point tables after shrink/regrow")
+
+    collectgarbage("collect")
+    local mem1 = collectgarbage("count")
+    for _ = 1, 200 do
+        GFCharts.SmoothCurvePoints(pts65, 3, 5, 95, autoOut)
+        GFCharts.SmoothCurvePoints(pts8, 3, 5, 95, autoOut)
+    end
+    local memDeltaAuto = collectgarbage("count") - mem1
+    check(memDeltaAuto < 2.0,
+        string.format("UI-036: 400x variable-length auto-pooled outBuf calls stay zero-alloc (delta=%.3f KB)", memDeltaAuto))
+
+    -- Mathematical parity with Analytics.Chart.SubdivideMonotoneCubic
+    local refSub = Chart.SubdivideMonotoneCubic(pts8, 4, 0, 100)
+    local gfSub = GFCharts.SubdivideMonotoneCubic(pts8, 4, 0, 100, extOut, extPool)
+    check(#gfSub == #refSub, "UI-036: GFCharts.SubdivideMonotoneCubic matches Chart.SubdivideMonotoneCubic length")
+    for i = 1, #refSub do
+        check(math.abs(gfSub[i].x - refSub[i].x) < 1e-6 and math.abs(gfSub[i].y - refSub[i].y) < 1e-6,
+            "UI-036: GFCharts.SubdivideMonotoneCubic matches Chart.SubdivideMonotoneCubic at pt #" .. i)
+    end
+end
+
 print("PASS ui_graphs_polish: " .. tostring(hostEnv.assertions()) .. " assertions, 0 failures")

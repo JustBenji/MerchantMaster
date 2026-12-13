@@ -433,6 +433,7 @@ local function trackPlateFill(plate)
 end
 trackPlateFill(st.pill.toolsBtn.plate)
 trackPlateFill(st.pill.cartBtn.cntPill.plate)
+MB.ApplyTheme()
 
 local function assertPillContrast(label)
 	MB.OpenDrawer()
@@ -884,24 +885,31 @@ do
 	app.setMinimized(false)
 end
 
--- 11. Portfolio Liquid Gold vs Inventory + Listed breakdown via Model.Compute("portfolio", ...)
+-- 11. Portfolio Liquid Gold vs Inventory + Listed breakdown via Model.PortfolioSeries (UI-031)
 do
 	local Model = assert(ns.Analytics and ns.Analytics.Model, "ns.Analytics.Model must exist")
+	local origPortfolioSeries = Model.PortfolioSeries
 	local origCompute = Model.Compute
 	local origGetMoney = _G.GetMoney
-	local sawPortfolioCall = false
+	local sawPortfolioSeriesCall = false
+	local computePortfolioCalls = 0
 	local portfolioFilters = nil
 
+	Model.PortfolioSeries = function(filters)
+		sawPortfolioSeriesCall = true
+		portfolioFilters = filters
+		return {
+			series = {},
+			intraday = {},
+			latestTotal = 6211637,
+			latestGold = 443739,
+			latestItems = 5400000,
+			latestListed = 367898,
+		}
+	end
 	Model.Compute = function(viewName, filters)
 		if viewName == "portfolio" then
-			sawPortfolioCall = true
-			portfolioFilters = filters
-			return {
-				latestTotal = 6211637,
-				latestGold = 443739,
-				latestItems = 5400000,
-				latestListed = 367898,
-			}
+			computePortfolioCalls = computePortfolioCalls + 1
 		end
 		if origCompute then return origCompute(viewName, filters) end
 		return nil
@@ -910,8 +918,9 @@ do
 	app.setMinimizedStyle("pill")
 	app.setMinimized(true)
 	local tel = MB.CollectTelemetry(app)
-	check(sawPortfolioCall and portfolioFilters and portfolioFilters.char == "all" and portfolioFilters.period == "7d",
-		"CollectTelemetry queries Model.Compute('portfolio', { char = 'all', period = '7d' })")
+	check(sawPortfolioSeriesCall and computePortfolioCalls == 0
+		and portfolioFilters and portfolioFilters.char == "all" and portfolioFilters.period == "7d" and portfolioFilters.skipIntraday == true,
+		"UI-031: CollectTelemetry queries Model.PortfolioSeries({ char = 'all', period = '7d', skipIntraday = true }) with 0 Model.Compute('portfolio') calls")
 	check(tel.latestGold == 443739 and tel.latestItems == 5400000 and tel.latestListed == 367898,
 		"CollectTelemetry keeps Liquid Gold (44g 37s 39c) distinct from Total Wealth (621g 16s 37c)")
 
@@ -944,18 +953,15 @@ do
 	check(iterCount == 2, "Wealth tooltip loop exercised both st.pill.wealthHit and st.strip.wealthBox (iterCount == 2)")
 
 	-- Fallback when portfolio snapshot values are all zero: Liquid Gold uses GetMoney(), not wealthTotal
-	Model.Compute = function(viewName)
-		if viewName == "portfolio" then
-			return { latestTotal = 0, latestGold = 0, latestItems = 0, latestListed = 0 }
-		end
-		if origCompute then return origCompute(viewName) end
-		return nil
+	Model.PortfolioSeries = function()
+		return { series = {}, intraday = {}, latestTotal = 0, latestGold = 0, latestItems = 0, latestListed = 0 }
 	end
 	_G.GetMoney = function() return 421509 end
 	local telFallback = MB.CollectTelemetry(app)
 	check(telFallback.wealthTotal == 7836180 and telFallback.latestGold == 421509,
 		"CollectTelemetry falls back to GetMoney() instead of wealthTotal when portfolio fields are zero")
 
+	Model.PortfolioSeries = origPortfolioSeries
 	Model.Compute = origCompute
 	_G.GetMoney = origGetMoney
 	app.setMinimized(false)
@@ -1167,21 +1173,18 @@ do
 	app.ui._basketSummary = origBasket
 	app.orderFlow.GetTaskListBadgeCount = origTaskFn
 
-	-- Cycle 2: CollectTelemetry computes Model.Compute('portfolio') once and forwards pf as 4th arg to BuildWealthChartSeries
+	-- Cycle 2 / UI-031: CollectTelemetry queries Model.PortfolioSeries once and forwards pf as 4th arg to BuildWealthChartSeries
 	do
 		local Model = ns.Analytics and ns.Analytics.Model
 		local Brief = ns.DashboardBrief
 		if Model and Brief then
-			local origComp = Model.Compute
+			local origPS = Model.PortfolioSeries
 			local origSeries = Brief.BuildWealthChartSeries
 			local pfCalls, got4thArg = 0, nil
-			local fakePf = { latestTotal = 550000, latestGold = 150000, latestItems = 300000, latestListed = 100000 }
-			Model.Compute = function(viewName, ...)
-				if viewName == "portfolio" then
-					pfCalls = pfCalls + 1
-					return fakePf
-				end
-				return origComp(viewName, ...)
+			local fakePf = { series = {}, intraday = {}, latestTotal = 550000, latestGold = 150000, latestItems = 300000, latestListed = 100000 }
+			Model.PortfolioSeries = function()
+				pfCalls = pfCalls + 1
+				return fakePf
 			end
 			Brief.BuildWealthChartSeries = function(bucket, win, econ, pfArg)
 				got4thArg = pfArg
@@ -1189,8 +1192,8 @@ do
 			end
 			MB.CollectTelemetry(app)
 			check(pfCalls == 1 and got4thArg == fakePf,
-				"Cycle 2: CollectTelemetry computes portfolio once and passes pf as 4th arg to BuildWealthChartSeries")
-			Model.Compute = origComp
+				"Cycle 2 / UI-031: CollectTelemetry queries PortfolioSeries once and passes pf as 4th arg to BuildWealthChartSeries")
+			Model.PortfolioSeries = origPS
 			Brief.BuildWealthChartSeries = origSeries
 		end
 	end
@@ -1524,6 +1527,7 @@ end
 -- Cycle 3 #15: Throttle AH scan-page telemetry bursts & avoid 1:1 full ApplyTheme() per AH scan page
 do
 	local st = MB.Ensure(panel, app)
+	panel:Show()
 	app.setMinimizedStyle("strip")
 	app.setMinimized(true)
 
@@ -1678,6 +1682,234 @@ do
 	check(reloadHits8 == 1, "UI-008: ahBox OnClick triggers TrySafeReload on genuine Shift-click when not dragging")
 	ns.TrySafeReload = origTryReload8
 	_G.IsShiftKeyDown = origShift8
+end
+
+-- Phase 2 (UI-029, UI-030, UI-031, UI-032): visibility gating, targeted hover repaints,
+-- PortfolioSeries + telemetry memo + drawer scan throttle, and duplicate ApplyTheme/Refresh removal
+do
+	local stP2 = MB.Ensure(panel, app)
+
+	-- UI-029: Closing panel leaves root:IsShown()==true, yet OpenDrawer/Refresh/RefreshAHStatus stay gated
+	app.setMinimizedStyle("pill")
+	panel:Show()
+	app.setMinimized(true)
+	check(stP2.root:IsShown() and panel:IsShown(), "UI-029: pill bar starts visible")
+	stP2.pill.closeBtn:Click("LeftButton")
+	check(not panel:IsShown() and stP2.root:IsShown(),
+		"UI-029: triggerClose hides panel while root:IsShown() stays true")
+	check(MB.OpenDrawer() == false and not MB.IsDrawerShown(),
+		"UI-029: OpenDrawer refuses to float drawer while panel is hidden")
+	local telClosed, ahClosed = 0, 0
+	local origTel29 = MB.CollectTelemetry
+	local origAH29 = MB.CollectAHStatus
+	MB.CollectTelemetry = function(...) telClosed = telClosed + 1; return origTel29(...) end
+	MB.CollectAHStatus = function(...) ahClosed = ahClosed + 1; return origAH29(...) end
+	stP2.dirty = false
+	MB.Refresh()
+	check(telClosed == 0 and stP2.dirty == true,
+		"UI-029: Refresh() early-outs with dirty=true and 0 CollectTelemetry when panel is hidden")
+	stP2.dirty = false
+	MB.RefreshAHStatus()
+	check(ahClosed == 0 and stP2.dirty == true,
+		"UI-029: RefreshAHStatus() early-outs with dirty=true and 0 CollectAHStatus when panel is hidden")
+	-- Also verify IsVisible()==false gate when panel & root are shown
+	panel:Show()
+	local origRootVis = stP2.root.IsVisible
+	stP2.root.IsVisible = function() return false end
+	telClosed, ahClosed = 0, 0
+	stP2.dirty = false
+	check(MB.OpenDrawer() == false and not MB.IsDrawerShown(),
+		"UI-029: OpenDrawer returns false when root:IsVisible() is false")
+	MB.Refresh()
+	MB.RefreshAHStatus()
+	check(telClosed == 0 and ahClosed == 0 and stP2.dirty == true,
+		"UI-029: Refresh & RefreshAHStatus early-out when root:IsVisible() is false")
+	stP2.root.IsVisible = origRootVis
+	MB.CollectTelemetry = origTel29
+	MB.CollectAHStatus = origAH29
+
+	-- UI-030: Hovering all 17 controls performs 0 full ApplyTheme() calls; ApplyTheme performs 0 root:ClearAllPoints()
+	local applyCalls30, clearPtCalls30 = 0, 0
+	local origApply30 = MB.ApplyTheme
+	local origClearPts30 = stP2.root.ClearAllPoints
+	MB.ApplyTheme = function(...) applyCalls30 = applyCalls30 + 1; return origApply30(...) end
+	stP2.root.ClearAllPoints = function(self, ...) clearPtCalls30 = clearPtCalls30 + 1; return origClearPts30(self, ...) end
+
+	-- Strip 7 controls
+	app.setMinimizedStyle("strip")
+	panel:Show()
+	app.setMinimized(true)
+	applyCalls30 = 0
+	for _, btn in ipairs({
+		stP2.strip.deBtn, stP2.strip.buyerBtn, stP2.strip.taskBtn,
+		stP2.strip.cartBtn, stP2.strip.ahBox, stP2.strip.refreshBtn, stP2.strip.pinBtn,
+	}) do
+		btn:GetScript("OnEnter")(btn)
+		btn:GetScript("OnLeave")(btn)
+	end
+	check(applyCalls30 == 0,
+		"UI-030: Hovering all 7 Strip controls executes 0 full MinimizedBar.ApplyTheme() calls (got " .. tostring(applyCalls30) .. ")")
+
+	-- Pill 5 controls + Drawer 5 controls
+	app.setMinimizedStyle("pill")
+	app.setMinimized(true)
+	MB.OpenDrawer()
+	applyCalls30 = 0
+	for _, btn in ipairs({
+		stP2.pill.cartBtn, stP2.pill.ahBox, stP2.pill.refreshBtn, stP2.pill.toolsBtn, stP2.pill.pinBtn,
+		stP2.drawer.deBtn, stP2.drawer.buyerBtn, stP2.drawer.taskBtn, stP2.drawer.sniperBtn, stP2.drawer.quickRefreshCartBtn,
+	}) do
+		btn:GetScript("OnEnter")(btn)
+		btn:GetScript("OnLeave")(btn)
+	end
+	check(applyCalls30 == 0,
+		"UI-030: Hovering all 10 Pill + Drawer controls executes 0 full MinimizedBar.ApplyTheme() calls (got " .. tostring(applyCalls30) .. ")")
+
+	clearPtCalls30 = 0
+	origApply30()
+	check(clearPtCalls30 == 0,
+		"UI-030: MinimizedBar.ApplyTheme() performs 0 root:ClearAllPoints() calls (got " .. tostring(clearPtCalls30) .. ")")
+	MB.CloseDrawer()
+	MB.ApplyTheme = origApply30
+	stP2.root.ClearAllPoints = origClearPts30
+
+	-- UI-031: CollectTelemetry memoization + drawer-open Cart Quick Refresh scan throttle
+	do
+		local Model = ns.Analytics and ns.Analytics.Model
+		local Brief = ns.DashboardBrief
+		local origPS31 = Model.PortfolioSeries
+		local origW31 = Brief.BuildWealthChartSeries
+		local origS31 = Brief.ComputeAHSalesSummary
+		local origGM31 = _G.GetMoney
+		local pfHits, wHits, sHits = 0, 0, 0
+		local mockGold31 = 250000
+		_G.GetMoney = function() return mockGold31 end
+		Model.PortfolioSeries = function(f)
+			pfHits = pfHits + 1
+			return { series = {}, intraday = {}, latestTotal = mockGold31, latestGold = mockGold31, latestItems = 0, latestListed = 0 }
+		end
+		Brief.BuildWealthChartSeries = function()
+			wHits = wHits + 1
+			return { latestTotal = mockGold31, change24h = 10000, points = { mockGold31 - 10000, mockGold31 } }
+		end
+		Brief.ComputeAHSalesSummary = function()
+			sHits = sHits + 1
+			return { todayProfit = 5000, todaySalesCount = 1 }
+		end
+
+		MB.InvalidateTelemetryCache()
+		local t1 = MB.CollectTelemetry(app)
+		local t2 = MB.CollectTelemetry(app)
+		local t3 = MB.CollectTelemetry(app)
+		check(pfHits == 1 and wHits == 1 and sHits == 1 and t1.wealthTotal == 250000 and t3.wealthTotal == 250000,
+			string.format("UI-031: Repeated CollectTelemetry hits memo cache (pf=%d, w=%d, s=%d)", pfHits, wHits, sHits))
+
+		-- Live UI fields still update on memo hit
+		local prevBasket31 = app.ui._basketSummary
+		app.ui._basketSummary = { count = 7, spend = 99000, unpriced = 0 }
+		local t4 = MB.CollectTelemetry(app)
+		check(pfHits == 1 and t4.cartCount == 7 and t4.cartSpend == 99000,
+			"UI-031: Memo hit still returns fresh live cartCount/cartSpend without recomputing portfolio")
+		app.ui._basketSummary = prevBasket31
+
+		-- Gold change busts memo cache cleanly
+		mockGold31 = 260000
+		local t5 = MB.CollectTelemetry(app)
+		check(pfHits == 2 and wHits == 2 and sHits == 2 and t5.wealthTotal == 260000,
+			"UI-031: Money change busts CollectTelemetry memo cache cleanly")
+
+		Model.PortfolioSeries = origPS31
+		Brief.BuildWealthChartSeries = origW31
+		Brief.ComputeAHSalesSummary = origS31
+		_G.GetMoney = origGM31
+		MB.InvalidateTelemetryCache()
+	end
+
+	-- UI-031 Drawer-open Cart Quick Refresh keeps 0.25s AH_SCAN_TELEMETRY_THROTTLE active
+	do
+		local origGT31 = _G.GetTime
+		local mockT31 = 9000.0
+		_G.GetTime = function() return mockT31 end
+		local origGetQR31 = ns.MarketScan.GetQuickRefreshState
+		local origCollectQR31 = app.collectCartQuickRefreshItems
+		local origCollectTel31 = MB.CollectTelemetry
+		local origApply31 = MB.ApplyTheme
+		local qrState31 = { active = true, scopeKey = "cart", done = 1, total = 6, label = "Shopping Cart" }
+		local qrWalkCalls, telBurstCalls, themeBurstCalls = 0, 0, 0
+		ns.MarketScan.GetQuickRefreshState = function(sk) return (sk == "cart") and qrState31 or nil end
+		app.collectCartQuickRefreshItems = function() qrWalkCalls = qrWalkCalls + 1; return { 1, 2, 3, 4, 5, 6 } end
+		MB.CollectTelemetry = function(...) telBurstCalls = telBurstCalls + 1; return origCollectTel31(...) end
+		MB.ApplyTheme = function(...) themeBurstCalls = themeBurstCalls + 1; return origApply31(...) end
+
+		app.setMinimizedStyle("pill")
+		panel:Show()
+		app.setMinimized(true)
+		MB.OpenDrawer()
+		local telBase, qrBase, themeBase = telBurstCalls, qrWalkCalls, themeBurstCalls
+		for step = 2, 6 do
+			mockT31 = mockT31 + 0.02
+			qrState31.done = step
+			MB.Refresh()
+		end
+		check(telBurstCalls == telBase and qrWalkCalls == qrBase and themeBurstCalls == themeBase,
+			string.format("UI-031: Drawer-open Cart Quick Refresh throttles rapid ticks (tel=%d/%d, qrWalk=%d/%d, theme=%d/%d)",
+				telBurstCalls, telBase, qrWalkCalls, qrBase, themeBurstCalls, themeBase))
+		check(stP2.drawer.quickRefreshCartBtn.fs:GetText() == "Scanning 6/6... (cancel)",
+			"UI-031: Throttled drawer Cart Quick Refresh still updates scanning label live, got: " .. tostring(stP2.drawer.quickRefreshCartBtn.fs:GetText()))
+
+		MB.CloseDrawer()
+		ns.MarketScan.GetQuickRefreshState = origGetQR31
+		app.collectCartQuickRefreshItems = origCollectQR31
+		MB.CollectTelemetry = origCollectTel31
+		MB.ApplyTheme = origApply31
+		_G.GetTime = origGT31
+	end
+
+	-- UI-032: Sync() defers Refresh when hidden; OpenDrawer() 0 full ApplyTheme; triggerTogglePin 1 ApplyTheme; triggerGapSniper 1 app.refresh
+	do
+		-- (a) Sync() while panel hidden defers Refresh
+		local origRef32 = MB.Refresh
+		local refHiddenCalls = 0
+		MB.Refresh = function(...) refHiddenCalls = refHiddenCalls + 1; return origRef32(...) end
+		panel:Hide()
+		stP2.dirty = false
+		MB.Sync(panel, app)
+		check(refHiddenCalls == 0 and stP2.dirty == true,
+			"UI-032: MinimizedBar.Sync() defers Refresh() with state.dirty=true when panel is hidden")
+		MB.Refresh = origRef32
+
+		-- (b) OpenDrawer() performs 0 full ApplyTheme() calls when skin/style already synced
+		app.setMinimizedStyle("pill")
+		panel:Show()
+		app.setMinimized(true)
+		MB.CloseDrawer()
+		local origApply32 = MB.ApplyTheme
+		local applyOpenCalls = 0
+		MB.ApplyTheme = function(...) applyOpenCalls = applyOpenCalls + 1; return origApply32(...) end
+		MB.OpenDrawer()
+		check(applyOpenCalls == 0 and MB.IsDrawerShown(),
+			"UI-032: OpenDrawer() repaints only toolsBtn + drawer with 0 full ApplyTheme() calls (got " .. tostring(applyOpenCalls) .. ")")
+
+		-- (c) triggerTogglePin calls ApplyTheme() at most once (not twice)
+		local pinApplyCalls = 0
+		MB.ApplyTheme = function(...) pinApplyCalls = pinApplyCalls + 1; return origApply32(...) end
+		stP2.pill.pinBtn:Click("LeftButton")
+		check(pinApplyCalls == 1,
+			"UI-032: Clicking pinBtn invokes ApplyTheme() once via host (not twice; got " .. tostring(pinApplyCalls) .. ")")
+		app.setMinimizedAlwaysOnTop(false)
+		MB.ApplyTheme = origApply32
+
+		-- (d) triggerGapSniper invokes app.refresh() strictly once
+		local sniperRefreshCalls = 0
+		local origAppRef32 = app.refresh
+		app.refresh = function(...) sniperRefreshCalls = sniperRefreshCalls + 1; return origAppRef32(...) end
+		if not MB.IsDrawerShown() then MB.OpenDrawer() end
+		stP2.drawer.sniperBtn:Click("LeftButton")
+		app.refresh = origAppRef32
+		check(sniperRefreshCalls == 1 and app.activeTab == "sniper_gap" and not app._minimized,
+			"UI-032: Drawer Gap Sniper calls app.refresh() strictly once (got " .. tostring(sniperRefreshCalls) .. ")")
+	end
+	app.setMinimized(false)
 end
 
 ns.VENDOR_REAGENTS = origVendorReagents

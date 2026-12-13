@@ -1856,8 +1856,9 @@ do
 	check(knownDash.hasBestKnownFallback == true, "Best Known Options fallback activates when all known recipes have >=15 AH listings")
 	check(app.ui.dashRightHdrFs:GetText():find("BEST KNOWN OPTIONS", 1, true) ~= nil,
 		"Dashboard right header switches to TOP 5 BEST KNOWN OPTIONS when monopoly fallback activates")
-	check(app.ui.dashOutlierRows[1].actBtn:GetText():find("Buy Mats", 1, true) ~= nil,
-		"Right-hand Best Known Option row switches button from Set Price to Buy Mats")
+	check(app.ui.dashOutlierRows[1].actBtn == nil and app.ui.dashOutlierRows[1].whBtn == nil
+		and app.ui.dashOutlierRows[1].actionLabel == "Buy Mats",
+		"Right-hand Best Known Option row drops unused 1x1 NineApple buttons and sets actionLabel to Buy Mats")
 
 	MerchantMasterDB.knownRecipesOnly = false
 	MerchantMasterDB.dashboardMode = prevDashModeKnown

@@ -935,7 +935,7 @@ function Refresh.Create(panel, anchor)
         end
         if button._mmFreshnessPlate == nil and button._mmFreshnessFill == nil then
             if ns.Theme and type(ns.Theme.NineApple) == 'function' then
-                local okPlate, plate = pcall(ns.Theme.NineApple, button, 'pill', { 0, 0, 0, 0 }, false, { noSpecular = true, cornerSize = 12 })
+                local okPlate, plate = pcall(ns.Theme.NineApple, button, 'pill', { 0, 0, 0, 0 }, false, { noSpecular = true, cornerSize = 12, noRegister = true })
                 if okPlate and plate then
                     button._mmFreshnessPlate = plate
                     button._mmFreshnessFill = plate
@@ -1074,11 +1074,16 @@ function Refresh.Create(panel, anchor)
         c:Update()
         if GameTooltip_Hide then GameTooltip_Hide() else hideOwnedTooltip() end
     end)
-    if ns.Theme and ns.Theme.OnModeChanged then
-        ns.Theme.OnModeChanged(function() c:Update() end)
-    end
-    if ns.Theme and ns.Theme.OnSkinChanged then
-        ns.Theme.OnSkinChanged(function() c:Update() end)
+    if ns.Theme and type(ns.Theme.RegisterWidget) == 'function' then
+        ns.Theme.RegisterWidget(c, function()
+            if c._panelVisible then
+                c:Update()
+            else
+                c._flushedThemeOnShow = true
+                c._panelVisible = (panel.IsShown and panel:IsShown()) == true
+                c:Update()
+            end
+        end, panel)
     end
     local onUpdateElapsed = 0
     local onButtonUpdate
@@ -1142,21 +1147,38 @@ function Refresh.Create(panel, anchor)
     panel:HookScript('OnShow', function()
         c._panelVisible = true
         resumeWatcher()
-        c:Update()
+        if c._flushedThemeOnShow then
+            c._flushedThemeOnShow = false
+            if c._syncOnUpdate then c._syncOnUpdate() end
+        else
+            c:Update()
+        end
     end)
     panel:HookScript('OnHide', function()
         c._panelVisible = false
+        c._flushedThemeOnShow = false
         c._onUpdateActive = false
         onUpdateElapsed = 0
         button:SetScript('OnUpdate', nil)
         c.hovered = false
         local wasAhNotOpen = c.ahNotOpen == true
         c.ahNotOpen = false
+        button.ahNotOpen = false
         if wasAhNotOpen then hideOwnedTooltip() end
+        local fillTarget = button._mmFreshnessPlate or button._mmFreshnessFill
+        if fillTarget then
+            if c.scanning then
+                stepHoverFade(fillTarget, 10)
+            else
+                stopHoverFade(fillTarget)
+                if fillTarget.SetAlpha then fillTarget:SetAlpha(0) end
+                fillTarget._mmFadeAlpha = 0
+                setTargetShown(fillTarget, false)
+            end
+        end
         if not anyTrackedPanelVisible() then
             pauseWatcher()
         end
-        c:Update()
     end)
     c._panelVisible = (panel.IsShown and panel:IsShown()) == true
     c:Update()

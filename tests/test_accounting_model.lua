@@ -921,3 +921,243 @@ do
     check(gotResult == false, "AN-006: PrepareTooltipIndexes invokes callback(false) on key rollover instead of stranding waiters")
     print("PASS: P0 Model regressions (AN-006, AN-011, AN-019)")
 end
+
+-- P1 Performance Regressions: AN-024, AN-029, AN-030, AN-031 (Model half), AN-037
+do
+    local function testAN024()
+    -- AN-024: rowMeta reads strictly from DB.itemStats (never falling back to DB.itemMeta)
+    local savedItemStats, savedItemMeta = S.db.itemStats, S.db.itemMeta
+    S.db.itemStats = nil
+    S.db.itemMeta = { ["Normal-Horde"] = { [77123] = { minSell = 99999, maxSell = 99999, expSinceSale = 7 } } }
+    M.Invalidate()
+    local detNoMeta = M.GetItemDetail(77123, { econ = "Normal-Horde", period = "all" })
+    check(detNoMeta ~= nil and detNoMeta.minSell == nil and detNoMeta.expSinceSale == 0,
+        "AN-024: Model ignores legacy DB.itemMeta when DB.itemStats is absent")
+    S.db.itemStats = savedItemStats
+    S.db.itemMeta = savedItemMeta
+    end
+    testAN024()
+end
+
+do
+    local function testAN029()
+    -- AN-029: overview() computes totalSoldQty/topSaleItem/topBuyItem from rollups (incl. ARCHIVE_DAY),
+    -- caches packed historical day topSingleSale/topSingleBuy on dayStats, and runs single portfolio pass
+    local savedDays, savedRoll, savedDayStats, savedSnaps = S.db.days, S.db.roll, S.db.dayStats, S.db.snaps
+    local savedArchivedRoll = S.db.archivedRoll
+    local char29 = "Normal-Horde-Forever-PerfOv"
+    local oldDay = S.DayKey(S.Now() - 5 * 86400)
+    local packedRows = {
+        { time = S.Now() - 5 * 86400 + 10, char = char29, econ = "Normal-Horde", type = "AH_SELL", itemID = 4401, qty = 2, unit = 5000, total = 9500, cogs = 2000, extra = { gross = 10000, fee = 500, buyer = "BuyerA" } },
+        { time = S.Now() - 5 * 86400 + 20, char = char29, econ = "Normal-Horde", type = "AH_BUY", itemID = 4402, qty = 1, unit = 7500, total = -7500, cogs = 0, extra = { seller = "SellerB" } },
+    }
+    local packedStr = S.PackRows(packedRows)
+    S.db.days = { [oldDay] = { s = packedStr } }
+    S.db.archivedRoll = { [char29] = { [4403] = { sold = 10, bought = 0, gross = 50000, spent = 0, fee = 2500, cogs = 10000, depLost = 0, posted = 10, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 } } }
+    S.db.roll = {
+        [S.ARCHIVE_DAY] = S.db.archivedRoll,
+        [oldDay] = {
+            [char29] = {
+                [4401] = { sold = 2, bought = 0, gross = 10000, spent = 0, fee = 500, cogs = 2000, depLost = 0, posted = 2, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 },
+                [4402] = { sold = 0, bought = 1, gross = 0, spent = 7500, fee = 0, cogs = 0, depLost = 0, posted = 0, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 },
+            },
+        },
+    }
+    S.db.dayStats = {
+        [oldDay] = { [char29] = { profitDelta = 7500, salesGross = 10000, buySpent = 7500, depLost = 0, adjustTotal = 0 } },
+    }
+    S.db.snaps = {
+        [char29] = {
+            [oldDay] = { gold = 10000, items = 5000, listed = 0, econ = "Normal-Horde" },
+            [S.DayKey()] = { gold = 20000, items = 5000, listed = 0, econ = "Normal-Horde" },
+        },
+    }
+    local iter29 = 0
+    local origIter29 = S.IterDays
+    S.IterDays = function(...) iter29 = iter29 + 1; return origIter29(...) end
+    M.Invalidate()
+    local ov1 = M.Compute("overview", { char = char29, period = "all", knownCostOnly = false })
+    check(ov1.kpis.totalSoldQty == 12, "AN-029: overview totalSoldQty includes archived rollups (expected 12, got " .. tostring(ov1.kpis.totalSoldQty) .. ")")
+    check(ov1.topSaleItem and ov1.topSaleItem.itemID == 4403 and ov1.topSaleItem.total == 50000,
+        "AN-029: overview topSaleItem comes from rollups including archived history")
+    check(ov1.topBuyItem and ov1.topBuyItem.itemID == 4402 and ov1.topBuyItem.total == 7500,
+        "AN-029: overview topBuyItem comes from rollups")
+    check(ov1.topSingleSale and ov1.topSingleSale.itemID == 4401 and ov1.topSingleSale.unit == 5000,
+        "AN-029: overview computes topSingleSale accurately")
+    check(ov1.topSingleBuy and ov1.topSingleBuy.itemID == 4402 and ov1.topSingleBuy.unit == 7500,
+        "AN-029: overview computes topSingleBuy accurately")
+    check(ov1.kpis.high52w == 25000 and ov1.kpis.low52w == 15000 and ov1.kpis.wealthChange == 10000,
+        "AN-029: single-pass portfolio computes high52w/low52w/wealthChange accurately")
+    local iterAfterFirst29 = iter29
+    -- Invalidate in-memory caches (simulating /reload) — packed day persisted on dayStats must skip IterDays!
+    M.Invalidate()
+    local ov2 = M.Compute("overview", { char = char29, period = "all", knownCostOnly = false })
+    check(iter29 == iterAfterFirst29,
+        "AN-029: persisted dayStats topSingleSale/topSingleBuy avoids unpacking historical packed day on reload (iter delta=" .. tostring(iter29 - iterAfterFirst29) .. ")")
+    check(ov2.topSingleSale and ov2.topSingleSale.itemID == 4401 and ov2.topSingleBuy and ov2.topSingleBuy.itemID == 4402,
+        "AN-029: reloaded overview preserves topSingleSale and topSingleBuy from dayStats")
+    -- Also verify investments() single-pass roll index & type pre-filter
+    local recScrollID, recOutID = 91001, 91002
+    local origRecipesHost = host.RECIPES
+    host.RECIPES = { { recipeItemID = recScrollID, outputItemID = recOutID, name = "Test Elixir" } }
+    local origIdx = M.GetIndexes
+    -- Reset cached indexes by calling with new host table entry? Wait: GetIndexes caches by host ref, add directly to existing indexes
+    M.GetIndexes().RECIPE_BY_SCROLL[recScrollID] = { recipeItemID = recScrollID, outputItemID = recOutID, name = "Test Elixir" }
+    S.db.days[oldDay] = {
+        r = {
+            { time = S.Now() - 5 * 86400 + 5, char = char29, econ = "Normal-Horde", type = "AH_POST", itemID = 4401, qty = 1, unit = 100, total = -10, extra = {} },
+            { time = S.Now() - 5 * 86400 + 10, char = char29, econ = "Normal-Horde", type = "AH_BUY", itemID = recScrollID, qty = 1, unit = 4000, total = -4000, extra = {} },
+        },
+    }
+    S.db.roll[oldDay][char29][recOutID] = { sold = 3, bought = 0, gross = 10000, spent = 0, fee = 500, cogs = 3500, depLost = 0, posted = 3, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 }
+    M.Invalidate()
+    local invRes = M.Compute("invest", { char = char29, period = "30d" })
+    check(#invRes.recipes == 1 and invRes.recipes[1].realizedProfit == 6000 and invRes.recipes[1].unitsSold == 3
+        and invRes.recipes[1].netPayback == 2000 and invRes.recipes[1].isPaidBack == true and invRes.recipes[1].source == "AH_BUY",
+        "AN-029: investments() single-pass roll index computes recipe payback accurately")
+    M.GetIndexes().RECIPE_BY_SCROLL[recScrollID] = nil
+    host.RECIPES = origRecipesHost
+    S.IterDays = origIter29
+    S.db.days, S.db.roll, S.db.dayStats, S.db.snaps, S.db.archivedRoll = savedDays, savedRoll, savedDayStats, savedSnaps, savedArchivedRoll
+    M.Invalidate()
+    end
+    testAN029()
+end
+
+do
+    local function testAN030()
+    -- AN-030: PortfolioSeries caching, skipIntraday, hour-keyed timestamp derivation, backfilled/frozen flags, ResolveCanonicalPortfolioChars
+    check(type(M.ResolveCanonicalPortfolioChars) == "function",
+        "AN-030: Model.ResolveCanonicalPortfolioChars is exported")
+    local savedIntraday30, savedSnaps30 = S.db.intradaySnaps, S.db.snaps
+    local now30 = S.Now()
+    local today30 = S.DayKey(now30)
+    local char30 = "Normal-Horde-Forever-SeriesHero"
+    S.db.snaps = { [char30] = { [today30] = { gold = 50000, items = 10000, listed = 2000, econ = "Normal-Horde" } } }
+    S.db.intradaySnaps = {
+        [today30] = {
+            points = {
+                -- Hour-keyed point WITHOUT explicit time/at, WITH backfilled & frozen flags
+                ["08"] = {
+                    backfilled = true,
+                    frozen = true,
+                    chars = { [char30] = { gold = 40000, items = 5000, listed = 0, backfilled = true, frozen = true } },
+                },
+            },
+        },
+    }
+    M.Invalidate()
+    -- Pass explicit `now` at today 12:00 so hour 08 is strictly within 24h regardless of wall clock
+    local y30, m30, d30 = today30:match("^(%d+)%-(%d+)%-(%d+)$")
+    local noon30 = os.time({ year = tonumber(y30), month = tonumber(m30), day = tonumber(d30), hour = 12, min = 0, sec = 0 })
+    local ps1 = M.PortfolioSeries({ char = char30, econ = "Normal-Horde", period = "7d", now = noon30 })
+    local ps2 = M.PortfolioSeries({ char = char30, econ = "Normal-Horde", period = "7d", now = noon30 })
+    check(ps1 == ps2, "AN-030: Model.PortfolioSeries returns cached table on repeat call")
+    check(#ps1.intraday == 1 and ps1.intraday[1].total == 45000
+        and ps1.intraday[1].backfilled == true and ps1.intraday[1].frozen == true and ps1.intraday[1].time > 0,
+        "AN-030: PortfolioSeries derives hour-keyed timestamp and preserves backfilled/frozen flags")
+    local psSkip = M.PortfolioSeries({ char = char30, econ = "Normal-Horde", period = "7d", skipIntraday = true })
+    local psSkip2 = M.PortfolioSeries({ char = char30, econ = "Normal-Horde", period = "7d", skipIntraday = true })
+    check(psSkip == psSkip2 and #psSkip.intraday == 0 and psSkip.latestTotal == 62000,
+        "AN-030: PortfolioSeries honors skipIntraday=true and caches cleanly (total=" .. tostring(psSkip and psSkip.latestTotal) .. ")")
+    -- Price revision bump must invalidate PortfolioSeries cache
+    host.priceCacheEpoch = (host.priceCacheEpoch or 0) + 1
+    local psAfterPrice = M.PortfolioSeries({ char = char30, econ = "Normal-Horde", period = "7d", skipIntraday = true })
+    check(psAfterPrice ~= psSkip, "AN-030: PortfolioSeries cache busts on priceCacheEpoch bump")
+    S.db.intradaySnaps, S.db.snaps = savedIntraday30, savedSnaps30
+    M.Invalidate()
+    end
+    testAN030()
+end
+
+do
+    local function testAN031()
+    -- AN-031 (Model half): loot pricer memoizes (econ, id) inside ONE BeginEval/EndEval scope;
+    -- FindPendingServices memoizes seenChars and folds newly discovered two-word first names into ownByEcon
+    local savedLoot31 = S.db.loot
+    local d31a, d31b = S.DayKey(S.Now()), S.DayKey(S.Now() - 86400)
+    local char31 = "Normal-Horde-Forever-LootHero"
+    S.db.loot = {
+        [d31a] = { [char31] = { ["5555|Mob|Elwynn"] = 3, ["5555|Gather|Westfall"] = 2 } },
+        [d31b] = { [char31] = { ["5555|Mob|Durotar"] = 4 } },
+    }
+    local beginCnt, endCnt, mktCnt = 0, 0, 0
+    local origBegin31, origEnd31, origMkt31 = host.BeginEval, host.EndEval, host.GetItemMarketPrice
+    host.BeginEval = function() beginCnt = beginCnt + 1 end
+    host.EndEval = function() endCnt = endCnt + 1 end
+    host.GetItemMarketPrice = function(itemId) mktCnt = mktCnt + 1; return itemId == 5555 and 250 or 100 end
+    M.Invalidate()
+    local qLoot = M.QueryLedger({ char = char31, period = "7d", type = "loot" }, 0, 50)
+    check(beginCnt == 1 and endCnt == 1 and mktCnt == 1 and #qLoot.rows == 3,
+        string.format("AN-031: QueryLedger loot pricer runs 1 BeginEval/EndEval and 1 price lookup across 3 duplicate entries (b=%d e=%d m=%d)", beginCnt, endCnt, mktCnt))
+    host.BeginEval, host.EndEval, host.GetItemMarketPrice = origBegin31, origEnd31, origMkt31
+    S.db.loot = savedLoot31
+
+    -- AN-031 FindPendingServices: newly discovered two-word r.char folds first word into ownByEcon
+    local savedDays31, savedStats31 = S.db.days, S.db.stats
+    local svcDay = S.DayKey(S.Now())
+    local altA = "Normal-Horde-Forever-CrafterOne"
+    local altB = "Normal-Horde-Forever-Zephyr Stone"
+    S.db.stats = { chars = { [altA] = true } }
+    S.db.days = {
+        [svcDay] = {
+            r = {
+                -- Mail from first-word alias "Zephyr" arrives BEFORE altB appears in ledger
+                { time = S.Now() - 120, char = altA, econ = "Normal-Horde", type = "MAIL_ITEM", itemID = 2447, qty = 5, unit = 0, total = 0, extra = { direction = "in", counterparty = "Zephyr" } },
+                { time = S.Now() - 60, char = altA, econ = "Normal-Horde", type = "CRAFT", itemID = 2447, qty = 1, unit = 0, total = 0, extra = { reagents = { { 2447, 5 } } } },
+                { time = S.Now() - 30, char = altA, econ = "Normal-Horde", type = "MAIL_ITEM", itemID = 2447, qty = 1, unit = 0, total = 0, extra = { direction = "out", counterparty = "Zephyr" } },
+                -- altB only appears later in the same scan via an AH row
+                { time = S.Now() - 10, char = altB, econ = "Normal-Horde", type = "AH_SELL", itemID = 2447, qty = 1, unit = 100, total = 95, extra = {} },
+            },
+        },
+    }
+    M.Invalidate()
+    local pend31 = M.FindPendingServices({ days = 7 })
+    check(#pend31 == 0,
+        "AN-031: FindPendingServices folds newly discovered two-word alt first word ('Zephyr') into ownByEcon before cluster matching (got " .. tostring(#pend31) .. ")")
+    S.db.days, S.db.stats = savedDays31, savedStats31
+    M.Invalidate()
+    end
+    testAN031()
+end
+
+do
+    local function testAN037()
+    -- AN-037: GetItemDetail exports isSlowing/slowRatio and caches skipTransactions=true summary path
+    local savedRoll37, savedDays37, savedLoot37 = S.db.roll, S.db.days, S.db.loot
+    local slowID = 66100
+    local slowChar = "Normal-Horde-Forever-SlowHero"
+    local dRecent = S.DayKey(S.Now() - 1 * 86400)
+    local dPrev = S.DayKey(S.Now() - 9 * 86400)
+    S.db.roll = {
+        [dPrev] = { [slowChar] = { [slowID] = { sold = 10, bought = 0, gross = 10000, spent = 0, fee = 500, cogs = 4000, depLost = 0, posted = 10, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 } } },
+        [dRecent] = { [slowChar] = { [slowID] = { sold = 2, bought = 0, gross = 2000, spent = 0, fee = 100, cogs = 800, depLost = 0, posted = 2, expired = 0, cancelled = 0, estUnits = 0, dtSum = 0, dtUnits = 0, relisted = 0, repriced = 0 } } },
+    }
+    S.db.days = {
+        [dRecent] = { r = { { time = S.Now() - 86400, char = slowChar, econ = "Normal-Horde", type = "AH_SELL", itemID = slowID, qty = 2, unit = 1000, total = 1900, cogs = 800, extra = { gross = 2000, fee = 100, buyer = "FastBuyer" } } } },
+    }
+    S.db.loot = {}
+    M.Invalidate()
+    local iter37 = 0
+    local origIter37 = S.IterDays
+    S.IterDays = function(...) iter37 = iter37 + 1; return origIter37(...) end
+    local detFast1 = M.GetItemDetail(slowID, { char = "all", period = "all", skipTransactions = true })
+    check(detFast1 ~= nil and detFast1.isSlowing == true and math.abs((detFast1.slowRatio or 0) - 0.2) < 1e-6,
+        "AN-037: GetItemDetail populates isSlowing=true and slowRatio=0.2 (got isSlowing=" .. tostring(detFast1 and detFast1.isSlowing) .. ", ratio=" .. tostring(detFast1 and detFast1.slowRatio) .. ")")
+    check(#detFast1.transactions == 0 and #detFast1.topBuyers == 0 and #detFast1.topSellers == 0,
+        "AN-037: GetItemDetail skipTransactions=true omits transactions/topBuyers/topSellers")
+    local iterAfterFast1 = iter37
+    local detFast2 = M.GetItemDetail(slowID, { char = "all", period = "all", skipTransactions = true })
+    check(detFast2 == detFast1 and iter37 == iterAfterFast1,
+        "AN-037: GetItemDetail skipTransactions=true returns cached summary with 0 IterDays calls on repeat")
+    local detFull = M.GetItemDetail(slowID, { char = "all", period = "all" })
+    check(detFull.isSlowing == true and #detFull.transactions == 1 and #detFull.topBuyers == 1,
+        "AN-037: GetItemDetail default (full) path preserves transactions/topBuyers AND exposes isSlowing")
+    S.IterDays = origIter37
+    S.db.roll, S.db.days, S.db.loot = savedRoll37, savedDays37, savedLoot37
+    M.Invalidate()
+
+    print("PASS: P1 Model performance regressions (AN-024, AN-029, AN-030, AN-031, AN-037)")
+    end
+    testAN037()
+end

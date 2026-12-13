@@ -537,7 +537,7 @@ do
 	onUpd(fw.resizeGrip, 0.016)
 	check(resizeHits == 1, "Floating resize OnUpdate caches clamped (w,h) and skips duplicate SetSize")
 	fw.resizeGrip:GetScript("OnMouseUp")(fw.resizeGrip, "LeftButton")
-	-- Verify paintModal does not double-paint warcraftChrome on skin change
+	-- Verify paintModal does not double-paint warcraftChrome on skin change and hidden fw defers until OnShow (UI-024)
 	local chromePaints = 0
 	local origPaint = fw.warcraftChrome.Paint
 	fw.warcraftChrome.Paint = function(self, pal)
@@ -545,8 +545,12 @@ do
 		return origPaint(self, pal)
 	end
 	Theme.SetSkin("orc", true)
-	check(chromePaints == 1, "Floating window warcraftChrome:Paint runs once per skin change (not duplicated by paintModal)")
+	check(chromePaints == 0, "UI-024: Hidden floating window defers warcraftChrome:Paint until OnShow")
+	fw:Show()
+	check(chromePaints == 1, "UI-024: Showing floating window flushes deferred warcraftChrome:Paint once")
 	Theme.SetSkin("goblin", true)
+	check(chromePaints == 2, "Floating window warcraftChrome:Paint runs once per skin change while visible (not duplicated by paintModal)")
+	fw:Hide()
 	if savedUIP then
 		savedUIP.GetWidth = origUIPW
 		savedUIP.GetHeight = origUIPH
@@ -894,6 +898,234 @@ do
 		check(ch.hubTabButton.GetPoint and ch.hubTabButton:GetPoint(1) ~= nil,
 			"UI-007: Fallback Hub button is anchored cleanly")
 		_G.AuctionHouseFrame = origAHF
+	end
+
+	-- UI-024: Theme.RegisterWidget hostFrame & widget.frame deferral, UnregisterWidget, NineApple noRegister, composite non-duplication
+	do
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("dark", true)
+
+		-- Explicit hostFrame deferral + OnShow flush + UnregisterWidget
+		local hostA = CreateFrame("Frame", nil, app.panel)
+		hostA:Hide()
+		local tokenA, hitsA = {}, 0
+		Theme.RegisterWidget(tokenA, function() hitsA = hitsA + 1 end, hostA)
+		Theme.SetMode("light", true)
+		check(hitsA == 0 and type(tokenA.dirtyThemeSig) == "string",
+			"UI-024: RegisterWidget(token, fn, hostFrame) defers hidden host and marks dirtyThemeSig")
+		hostA:Show()
+		check(hitsA == 1 and tokenA.dirtyThemeSig == nil,
+			"UI-024: Showing hostFrame flushes deferred token callback once and clears dirtyThemeSig")
+		check(Theme.UnregisterWidget(tokenA) == true and Theme.UnregisterWidget(tokenA) == false,
+			"UI-024: UnregisterWidget returns true once then false")
+		Theme.SetMode("dark", true)
+		check(hitsA == 1, "UI-024: Unregistered widget never repaints on subsequent theme switches")
+
+		-- Auto-resolving widget.frame on wrapper tables
+		local hostB = CreateFrame("Frame", nil, app.panel)
+		hostB:Hide()
+		local wrapB, hitsB = { frame = hostB }, 0
+		Theme.RegisterWidget(wrapB, function() hitsB = hitsB + 1 end)
+		Theme.SetMode("light", true)
+		check(hitsB == 0 and wrapB.dirtyThemeSig ~= nil,
+			"UI-024: RegisterWidget auto-resolves widget.frame for hidden deferral")
+		hostB:Show()
+		check(hitsB == 1 and wrapB.dirtyThemeSig == nil,
+			"UI-024: Showing widget.frame flushes auto-resolved wrapper once")
+		Theme.UnregisterWidget(wrapB)
+
+		-- NineApple opts.noRegister = true skips global registration; normal NineApple defers via host frame
+		local surfHost = CreateFrame("Frame", nil, app.panel)
+		surfHost:Hide()
+		local noRegSurf = Theme.NineApple(surfHost, "glass_r10", "cardBg", "border", { noSpecular = true, noRegister = true })
+		local regSurf = Theme.NineApple(surfHost, "glass_r10", "cardBg", "border", { noSpecular = true })
+		local noRegHits, regHits = 0, 0
+		local origNRU, origRU = noRegSurf.UpdateTheme, regSurf.UpdateTheme
+		noRegSurf.UpdateTheme = function(self, ...) noRegHits = noRegHits + 1; return origNRU(self, ...) end
+		regSurf.UpdateTheme = function(self, ...) regHits = regHits + 1; return origRU(self, ...) end
+		Theme.SetMode("dark", true)
+		check(noRegHits == 0 and regHits == 0 and regSurf.dirtyThemeSig ~= nil,
+			"UI-024: Hidden NineApple defers via host frame and noRegister skips registration")
+		surfHost:Show()
+		check(regHits == 1 and noRegHits == 0,
+			"UI-024: Showing host flushes registered NineApple once while noRegister surface stays unmanaged")
+		Theme.UnregisterWidget(regSurf)
+
+		-- Composite widget (CreateSegmentedControl) does not double-repaint inner NineApple surfaces
+		local seg2 = Theme.CreateSegmentedControl(app.panel, { { key = "x", label = "X" }, { key = "y", label = "Y" } })
+		seg2.frame:Hide()
+		local innerTrackHits, innerSkinHits = 0, 0
+		local origTrU, origSkU = seg2.track.UpdateTheme, seg2.skinTrack.UpdateTheme
+		seg2.track.UpdateTheme = function(self, ...) innerTrackHits = innerTrackHits + 1; return origTrU(self, ...) end
+		seg2.skinTrack.UpdateTheme = function(self, ...) innerSkinHits = innerSkinHits + 1; return origSkU(self, ...) end
+		Theme.SetSkin("goblin", true)
+		check(innerTrackHits == 0 and innerSkinHits == 0 and seg2.dirtyThemeSig ~= nil,
+			"UI-024: Hidden CreateSegmentedControl defers and inner NineApple surfaces do not self-repaint")
+		seg2.frame:Show()
+		check(seg2.dirtyThemeSig == nil and seg2.skinTrack.fill.pieces[1]:IsShown() and innerTrackHits == 0 and innerSkinHits == 0,
+			"UI-024: Showing CreateSegmentedControl paints once via parent callback with zero inner NineApple double-repaints")
+		Theme.UnregisterWidget(seg2)
+
+		-- CreateWarcraftFrameChrome defers on panel (not chrome.frame) and survives goblin -> standard -> goblin
+		local wcPanel = CreateFrame("Frame", nil, app.panel)
+		wcPanel:SetSize(420, 260)
+		wcPanel:Show()
+		Theme.SetSkin("goblin", true)
+		local wc = Theme.CreateWarcraftFrameChrome(wcPanel)
+		check(wc.frame:IsShown(), "UI-024: CreateWarcraftFrameChrome starts shown on Goblin skin")
+		Theme.SetSkin("standard", true)
+		check(not wc.frame:IsShown(), "UI-024: Switching to Standard hides chrome.frame")
+		Theme.SetSkin("goblin", true)
+		check(wc.frame:IsShown(),
+			"UI-024: Switching goblin -> standard -> goblin restores chrome.frame because host is panel, not chrome.frame")
+		Theme.UnregisterWidget(wc)
+	end
+
+	-- UI-026: GameTooltip global lifting scoped to MerchantMaster tooltips & deduplicated per show tick
+	do
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("light", true)
+		local tip = _G.GameTooltip
+		local origGetOwner = tip.GetOwner
+		local origNumLines = tip.NumLines
+		local origL1 = _G.GameTooltipTextLeft1
+		local tipOwner = nil
+		local getTextReads, setTextWrites = 0, 0
+		local mockFs = { _text = "" }
+		function mockFs:GetText() getTextReads = getTextReads + 1; return self._text end
+		function mockFs:SetText(t) setTextWrites = setTextWrites + 1; self._text = t end
+		_G.GameTooltipTextLeft1 = mockFs
+		tip.GetOwner = function() return tipOwner end
+		tip.NumLines = function() return 1 end
+
+		-- 1. Non-MerchantMaster Blizzard/addon owner is left completely untouched
+		local foreignOwner = CreateFrame("Frame", "BlizzardBagSlotMock", UIParent)
+		tip:Hide()
+		tipOwner = foreignOwner
+		mockFs._text = "|cff000000Blizzard Black Text|r"
+		getTextReads, setTextWrites = 0, 0
+		tip:Show()
+		check(getTextReads == 0 and setTextWrites == 0 and mockFs._text == "|cff000000Blizzard Black Text|r",
+			"UI-026: Global tooltip hook skips non-MerchantMaster Blizzard/addon tooltips completely")
+
+		-- 2. MerchantMaster-owned tooltip hidden -> shown lifts strictly ONCE (not 2x from OnShow + Show)
+		local mmOwner = CreateFrame("Button", nil, app.panel)
+		tip:Hide()
+		tipOwner = mmOwner
+		mockFs._text = "|cff00000012|r|cff8a5a00g|r"
+		getTextReads, setTextWrites = 0, 0
+		tip:Show()
+		check(getTextReads == 1 and setTextWrites == 1 and mockFs._text == "|cffffffff12|r|cffffd60ag|r",
+			string.format("UI-026: MerchantMaster tooltip Show() lifts strictly once (reads=%d writes=%d)", getTextReads, setTextWrites))
+
+		-- 3. Explicit Theme.LiftTooltip + tip:Show() lifts strictly ONCE (not 3x)
+		tip:Hide()
+		mockFs._text = "|cff00000099|r|cff8a5a00g|r"
+		getTextReads, setTextWrites = 0, 0
+		Theme.LiftTooltip(tip)
+		tip:Show()
+		check(getTextReads == 1 and setTextWrites == 1 and mockFs._text == "|cffffffff99|r|cffffd60ag|r",
+			string.format("UI-026: Explicit LiftTooltip + Show() lifts strictly once (reads=%d writes=%d)", getTextReads, setTextWrites))
+
+		-- 4. Already-shown re-Show() still lifts newly written lines once (even without OnShow re-firing)
+		mockFs._text = "|cff00000042|r|cff8a5a00g|r"
+		getTextReads, setTextWrites = 0, 0
+		local savedOnShow = tip._scripts.OnShow
+		tip._scripts.OnShow = nil
+		tip:Show()
+		tip._scripts.OnShow = savedOnShow
+		check(getTextReads == 1 and setTextWrites == 1 and mockFs._text == "|cffffffff42|r|cffffd60ag|r",
+			string.format("UI-026: Already-shown re-Show() without OnShow still lifts once (reads=%d writes=%d)", getTextReads, setTextWrites))
+
+		tip:Hide()
+		tip.GetOwner = origGetOwner
+		tip.NumLines = origNumLines
+		_G.GameTooltipTextLeft1 = origL1
+		Theme.SetMode("dark", true)
+		Theme.SetSkin("goblin", true)
+	end
+
+	-- UI-027: Floating window warcraftChrome:Layout runs once per OnSizeChanged and 0 extra times in stopResize
+	do
+		Theme.SetSkin("goblin", true)
+		local fw27 = Theme.CreateFloatingWindow("MMTestUI027Chrome", "Chrome Layout Test", 520, 360, {
+			warcraftChrome = true,
+			resizable = true,
+			minW = 320, minH = 240,
+		})
+		fw27:Show()
+		local layoutCalls = 0
+		local origLayout = fw27.warcraftChrome.Layout
+		fw27.warcraftChrome.Layout = function(self, ...)
+			layoutCalls = layoutCalls + 1
+			return origLayout(self, ...)
+		end
+		fw27:SetSize(640, 420)
+		fw27:GetScript("OnSizeChanged")(fw27, 640, 420)
+		check(layoutCalls == 1,
+			"UI-027: Floating window OnSizeChanged executes warcraftChrome:Layout strictly once (got " .. tostring(layoutCalls) .. ")")
+		check(#fw27.warcraftChrome.pools.top > 0 and fw27.warcraftChrome.corners.TOPLEFT:IsShown(),
+			"UI-027: Hoisted layoutTilePool and placeCorner render rails and corners cleanly")
+
+		-- stopResize does not issue an extra redundant warcraftChrome:Layout call
+		local origCur27 = _G.GetCursorPosition
+		_G.GetCursorPosition = function() return 300, 300 end
+		fw27.resizeGrip:GetScript("OnMouseDown")(fw27.resizeGrip, "LeftButton")
+		layoutCalls = 0
+		fw27.resizeGrip:GetScript("OnMouseUp")(fw27.resizeGrip, "LeftButton")
+		check(layoutCalls == 0,
+			"UI-027: stopResize does not trigger redundant warcraftChrome:Layout (got " .. tostring(layoutCalls) .. ")")
+		_G.GetCursorPosition = origCur27
+		fw27:Hide()
+		Theme.UnregisterWidget(fw27._mmModalChromeToken)
+		Theme.UnregisterWidget(fw27.warcraftChrome)
+	end
+
+	-- UI-028: AHRefresh uses Theme.RegisterWidget(c, ..., panel), skips OnHide Update(), and preserves SkinButton registration
+	if ns.AHRefresh then
+		Theme.SetSkin("standard", true)
+		Theme.SetMode("dark", true)
+		local p28 = CreateFrame("Frame", nil, app.panel)
+		p28:Show()
+		local ctrl28 = ns.AHRefresh.Create(p28, nil)
+		local updCalls = 0
+		local origUpd = ctrl28.Update
+		ctrl28.Update = function(self, ...)
+			updCalls = updCalls + 1
+			return origUpd(self, ...)
+		end
+		-- Visible non-silent SetSkin runs c:Update() strictly ONCE (not 2x from OnModeChanged + OnSkinChanged)
+		Theme.SetSkin("goblin", false)
+		check(updCalls == 1,
+			"UI-028: Visible Theme.SetSkin runs AHRefresh Update once, not twice (got " .. tostring(updCalls) .. ")")
+		-- Verify SkinButton's own plate callback on ctrl28.button survived (was not clobbered by AHRefresh)
+		check(ctrl28.button._mmPlate and ctrl28.button._mmPlate.isCustom == true,
+			"UI-028: AHRefresh RegisterWidget(c, ..., panel) preserves button SkinButton theme callback")
+		-- Silent ApplySavedSettings / FlushPendingRepaint updates AHRefresh
+		updCalls = 0
+		Theme.ApplySavedSettings("light", "t5_ruled", "standard", true)
+		check(Theme.HasPendingRepaint() == true and updCalls == 0,
+			"UI-028: Deferred ApplySavedSettings queues pending repaint")
+		Theme.FlushPendingRepaint()
+		check(updCalls == 1,
+			"UI-028: Silent FlushPendingRepaint updates visible AHRefresh once (got " .. tostring(updCalls) .. ")")
+		-- Panel OnHide runs 0 c:Update() calls
+		updCalls = 0
+		p28:Hide()
+		check(updCalls == 0,
+			"UI-028: Panel OnHide skips full AHRefresh c:Update() query (got " .. tostring(updCalls) .. ")")
+		-- Hidden theme switch defers Update (0 calls) and OnShow runs Update strictly ONCE (not twice)
+		Theme.SetSkin("orc", false)
+		check(updCalls == 0 and ctrl28.dirtyThemeSig ~= nil,
+			"UI-028: Hidden AHRefresh defers theme repaint (0 Update calls)")
+		p28:Show()
+		check(updCalls == 1 and ctrl28.dirtyThemeSig == nil,
+			"UI-028: Showing hidden dirty AHRefresh panel runs Update strictly once (got " .. tostring(updCalls) .. ")")
+		p28:Hide()
+		Theme.UnregisterWidget(ctrl28)
+		Theme.UnregisterWidget(ctrl28.button)
+		Theme.SetMode("dark", true)
+		Theme.SetSkin("goblin", true)
 	end
 end
 

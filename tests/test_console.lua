@@ -391,6 +391,9 @@ do
 	assertCheck(CE.IsPerfEnabled() and ns._consolePerfOn == true, "Profiler toggled ON")
 	app.togglePanel("console_perf")
 	app.refresh()
+	assertCheck(UI._state.perfView and UI._state.perfView.bundleGenerated == false
+		and (UI._state.perfView.bundleBox:GetText() or ""):find("Generate Debug Bundle", 1, true) ~= nil,
+		"CORE-046: First open of console_perf defers Debug Bundle generation with placeholder text")
 	if storeMod and storeMod.Append and not storeMod.readOnly then
 		local r2 = storeMod.Append({
 			char = app.charKey or "StandalonePlayer-Forever",
@@ -1753,6 +1756,245 @@ do
 		local invMeta = tv and tv.checkMeta and tv.checkMeta.anTooltipInventory
 		assertCheck(invMeta ~= nil and invMeta.parentKey == "anTooltips",
 			"#20 CORE-029: anTooltipInventory row declares parentKey='anTooltips'")
+	end
+
+	-- #21 CORE-046: Lazy debug bundle, useCache=true, read-only >200KB chunked multiline, active-tab SyncSettings, ring buffers & bootPhases
+	do
+		-- A. Ring buffers (txRecent <= 40 newest-first, bootPhases <= 64 oldest-to-newest) & bootPhases in BuildDebugBundle
+		local prevPerf = CE.IsPerfEnabled()
+		CE.ResetPerfMetrics()
+		CE.SetPerfEnabled(true)
+		for i = 1, 100 do
+			CE.RecordTxTiming("tx_" .. i, i * 0.1)
+		end
+		for i = 1, 90 do
+			CE.RecordBootPhase("bp_" .. i, i * 0.25)
+		end
+		local perfSnap = CE.GetPerfSnapshot()
+		assertCheck(#perfSnap.txRecent == 40
+			and perfSnap.txRecent[1].kind == "tx_100"
+			and perfSnap.txRecent[40].kind == "tx_61",
+			"#21 CORE-046: txRecent ring buffer keeps 40 newest-first entries (got n="
+				.. tostring(#perfSnap.txRecent) .. ", first=" .. tostring(perfSnap.txRecent[1] and perfSnap.txRecent[1].kind)
+				.. ", last=" .. tostring(perfSnap.txRecent[40] and perfSnap.txRecent[40].kind) .. ")")
+		assertCheck(#perfSnap.bootPhases == 64
+			and perfSnap.bootPhases[1].phase == "bp_27"
+			and perfSnap.bootPhases[64].phase == "bp_90",
+			"#21 CORE-046: bootPhases ring buffer keeps 64 oldest-to-newest entries (got n="
+				.. tostring(#perfSnap.bootPhases) .. ", first=" .. tostring(perfSnap.bootPhases[1] and perfSnap.bootPhases[1].phase)
+				.. ", last=" .. tostring(perfSnap.bootPhases[64] and perfSnap.bootPhases[64].phase) .. ")")
+		local perfBundle = CE.BuildDebugBundle({
+			includeSettings = false,
+			includeDatabase = false,
+			includePerf = true,
+			includeLogs = false,
+			redactNames = true,
+		})
+		assertCheck(perfBundle:find("BOOT bp_27:", 1, true) ~= nil
+			and perfBundle:find("BOOT bp_90:", 1, true) ~= nil,
+			"#21 CORE-046: BuildDebugBundle includes perf.bootPhases lines in [PERFORMANCE & PROFILER]")
+		CE.ResetPerfMetrics()
+		CE.SetPerfEnabled(prevPerf)
+
+		-- B. BuildDebugBundle skips CollectStorageSnapshot when includeDatabase=false and uses useCache=true by default
+		local origCollect = CE.CollectStorageSnapshot
+		local origUpdateMem = _G.UpdateAddOnMemoryUsage
+		local origCUpdateMem = _G.C_AddOns and _G.C_AddOns.UpdateAddOnMemoryUsage
+		local collectCalls, lastCollectOpts, memCalls = 0, nil, 0
+		CE.CollectStorageSnapshot = function(o)
+			collectCalls = collectCalls + 1
+			lastCollectOpts = o
+			return origCollect(o)
+		end
+		local wrappedMem = function(...)
+			memCalls = memCalls + 1
+			if type(origUpdateMem) == "function" then return origUpdateMem(...) end
+		end
+		_G.UpdateAddOnMemoryUsage = wrappedMem
+		if _G.C_AddOns then _G.C_AddOns.UpdateAddOnMemoryUsage = wrappedMem end
+
+		-- Warm cache first
+		origCollect({ forceFresh = true })
+		collectCalls, lastCollectOpts, memCalls = 0, nil, 0
+
+		CE.BuildDebugBundle({ includeDatabase = false, includeSettings = false, includePerf = false, includeLogs = false })
+		assertCheck(collectCalls == 0 and memCalls == 0,
+			"#21 CORE-046: BuildDebugBundle(includeDatabase=false) skips CollectStorageSnapshot and respects memory cooldown (collect="
+				.. tostring(collectCalls) .. ", mem=" .. tostring(memCalls) .. ")")
+
+		CE.BuildDebugBundle({ includeDatabase = true, includeSettings = false, includePerf = false, includeLogs = false })
+		assertCheck(collectCalls == 1 and type(lastCollectOpts) == "table" and lastCollectOpts.useCache == true and memCalls == 0,
+			"#21 CORE-046: BuildDebugBundle passes useCache=true to CollectStorageSnapshot and avoids uncached memory walk (mem="
+				.. tostring(memCalls) .. ")")
+
+		-- C. Perf & Debug lazy bundle open, click Generate, checkbox stale invalidation, and read-only EditBox
+		app.panel:Show()
+		app.setTab("dashboard")
+		local pv = UI._state.perfView
+		local origBuild = CE.BuildDebugBundle
+		local buildCalls = 0
+		CE.BuildDebugBundle = function(...)
+			buildCalls = buildCalls + 1
+			return origBuild(...)
+		end
+		-- Reset perfView bundle state to simulate clean open
+		pv.bundleGenerated = false
+		pv.bundleStale = false
+		pv.bundleArea.setContent("")
+		collectCalls, memCalls, buildCalls = 0, 0, 0
+		app.setTab("console_perf")
+		assertCheck(buildCalls == 0 and collectCalls == 0 and memCalls == 0
+			and pv.bundleGenerated == false
+			and (pv.dBytesFs:GetText() or "") == "Not generated",
+			"#21 CORE-046: Opening console_perf does not auto-run BuildDebugBundle or CollectStorageSnapshot")
+
+		pv.genBtn:Click("LeftButton")
+		assertCheck(buildCalls == 1 and pv.bundleGenerated == true and pv.bundleStale == false
+			and #(pv.bundleBox:GetText() or "") > 200
+			and memCalls == 0,
+			"#21 CORE-046: Clicking Generate Debug Bundle builds bundle with useCache=true and populates bundleBox")
+
+		-- Read-only guard on bundleBox: user edit reverts immediately with 0 extra height recalcs
+		local savedBundleDisplay = pv.bundleArea.displayText
+		local calcBeforeUserEdit = pv.bundleArea._heightCalcCount
+		pv.bundleBox._text = "USER_MODIFIED_TEXT"
+		pv.bundleBox:GetScript("OnTextChanged")(pv.bundleBox, true)
+		assertCheck(pv.bundleBox:GetText() == savedBundleDisplay
+			and pv.bundleArea._heightCalcCount == calcBeforeUserEdit,
+			"#21 CORE-046: bundleBox read-only reverts user edit with 0 extra height recalculations")
+
+		-- Toggling checkbox marks bundle stale and clears old bundle output
+		local prevRedact = UI._state.bundleOpts.redactNames
+		pv.chkRedact:SetChecked(not prevRedact)
+		pv.chkRedact:GetScript("OnClick")(pv.chkRedact, "LeftButton")
+		assertCheck(pv.bundleGenerated == false and pv.bundleStale == true
+			and (pv.dBytesFs:GetText() or ""):find("Stale", 1, true) ~= nil
+			and (pv.bundleBox:GetText() or ""):find("Bundle options changed", 1, true) ~= nil,
+			"#21 CORE-046: Toggling bundle checkbox clears stale bundleBox text and marks dBytesFs stale")
+		-- Restore redactNames=true
+		pv.chkRedact:SetChecked(true)
+		pv.chkRedact:GetScript("OnClick")(pv.chkRedact, "LeftButton")
+
+		CE.BuildDebugBundle = origBuild
+		CE.CollectStorageSnapshot = origCollect
+		_G.UpdateAddOnMemoryUsage = origUpdateMem
+		if _G.C_AddOns then _G.C_AddOns.UpdateAddOnMemoryUsage = origCUpdateMem end
+
+		-- D. Large >200 KB CSV chunking, height cap, warning status & read-only guard on csvBox
+		app.setTab("console_data")
+		local dv = UI._state.dataView
+		assertCheck(dv and dv.csvArea ~= nil, "#21 CORE-046: dataView exposes csvArea controller")
+		local csvLines = { "date,type,itemID,qty,copper" }
+		for i = 1, 5200 do
+			csvLines[#csvLines + 1] = string.format("2026-12-13,AH_SELL,%05d,10,%07d,merchant_master_ledger_row_padding", i, i * 100)
+		end
+		local bigCsv = table.concat(csvLines, "\n")
+		assertCheck(#bigCsv > 200 * 1024, "#21 CORE-046: synthetic bigCsv exceeds 200 KB (" .. tostring(#bigCsv) .. " B)")
+		local csvCalcsBefore = dv.csvArea._heightCalcCount
+		dv.setCsvContent(bigCsv, "ok")
+		assertCheck(dv.csvArea.wasTruncated == true
+			and dv.csvArea.getChunkCount() >= 2
+			and dv.csvArea.getChunkIndex() == 1
+			and dv.csvArea._heightCalcCount == csvCalcsBefore + 1
+			and #(dv.csvBox:GetText() or "") <= (200 * 1024 + 512)
+			and (dv.csvBox:GetHeight() or 0) <= 12000
+			and UI._state.actionStatusVariant == "warning"
+			and dv.prevChunkBtn:IsShown() and dv.nextChunkBtn:IsShown(),
+			"#21 CORE-046: >200 KB CSV chunks cleanly with 1 height calc, <=12000px height cap, warning status, and chunk controls")
+		assertCheck(table.concat(dv.csvArea.chunks, "") == bigCsv,
+			"#21 CORE-046: concatenated CSV chunks preserve full export byte-for-byte")
+
+		-- User edit on csvBox reverts without rescanning
+		local csvDisplay1 = dv.csvArea.displayText
+		local csvCalcsAfterSet = dv.csvArea._heightCalcCount
+		dv.csvBox._text = "CORRUPTED"
+		dv.csvBox:GetScript("OnTextChanged")(dv.csvBox, true)
+		assertCheck(dv.csvBox:GetText() == csvDisplay1 and dv.csvArea._heightCalcCount == csvCalcsAfterSet,
+			"#21 CORE-046: csvBox read-only reverts user edit with 0 extra height recalculations")
+
+		dv.nextChunkBtn:Click("LeftButton")
+		assertCheck(dv.csvArea.getChunkIndex() == 2
+			and (dv.csvBox:GetText() or ""):find("Chunk 2/", 1, true) ~= nil,
+			"#21 CORE-046: Clicking Next > navigates to CSV chunk 2")
+		dv.prevChunkBtn:Click("LeftButton")
+		assertCheck(dv.csvArea.getChunkIndex() == 1,
+			"#21 CORE-046: Clicking < Prev returns to CSV chunk 1")
+		-- Reset back to small content hides chunk buttons
+		dv.setCsvContent("a,b\n1,2", "ok")
+		assertCheck(not dv.csvArea.wasTruncated and not dv.prevChunkBtn:IsShown() and not dv.nextChunkBtn:IsShown(),
+			"#21 CORE-046: <=200 KB CSV hides chunk buttons cleanly")
+
+		-- E. UI.SyncSettings skips all views when hidden and syncs only active sub-tab when shown
+		-- Ensure several sub-views are built
+		app.setTab("console_settings")
+		app.setTab("console_tooltips")
+		app.setTab("console_ui")
+		app.setTab("console_currency")
+		app.setTab("console_mail")
+		app.setTab("console_settings")
+
+		local syncHits = { settings = 0, tooltips = 0, ui = 0, currency = 0, mail = 0, setup2 = 0, sounds = 0, data = 0 }
+		local function wrapFn(tbl, key, bucket)
+			if tbl and type(tbl[key]) == "function" then
+				local orig = tbl[key]
+				tbl[key] = function(...)
+					syncHits[bucket] = syncHits[bucket] + 1
+					return orig(...)
+				end
+				return function() tbl[key] = orig end
+			end
+			return function() end
+		end
+		local restores = {
+			wrapFn(UI._state.settingsView, "sync", "settings"),
+			wrapFn(UI._state.tooltipsView, "sync", "tooltips"),
+			wrapFn(UI._state.uiView, "sync", "ui"),
+			wrapFn(UI._state.currencyView, "sync", "currency"),
+			wrapFn(UI._state.mailView, "sync", "mail"),
+			wrapFn(UI._state.setupV2View, "retheme", "setup2"),
+			wrapFn(UI._state.soundsView, "sync", "sounds"),
+			wrapFn(UI._state.dataView, "sync", "data"),
+		}
+		local function resetHits()
+			for k in pairs(syncHits) do syncHits[k] = 0 end
+		end
+
+		-- 1) Active tab is console_settings -> SyncSettings syncs ONLY settingsView
+		resetHits()
+		UI.SyncSettings()
+		assertCheck(syncHits.settings == 1
+			and syncHits.tooltips == 0 and syncHits.ui == 0 and syncHits.currency == 0
+			and syncHits.mail == 0 and syncHits.setup2 == 0 and syncHits.sounds == 0 and syncHits.data == 0,
+			"#21 CORE-046: UI.SyncSettings while console_settings is active syncs ONLY settingsView")
+
+		-- 2) Hide Console (UI.Hide) -> SyncSettings marks state.dirty=true and runs 0 syncs
+		UI.Hide()
+		UI._state.dirty = false
+		resetHits()
+		UI.SyncSettings()
+		assertCheck(UI._state.dirty == true
+			and syncHits.settings == 0 and syncHits.tooltips == 0 and syncHits.ui == 0
+			and syncHits.currency == 0 and syncHits.mail == 0 and syncHits.setup2 == 0
+			and syncHits.sounds == 0 and syncHits.data == 0,
+			"#21 CORE-046: UI.SyncSettings while Console is hidden marks dirty=true and runs 0 view syncs")
+
+		-- 3) Switch to non-console tab with panel shown -> UI.IsShown() is false -> 0 syncs
+		app.panel:Show()
+		app.setTab("dashboard")
+		UI._state.dirty = false
+		resetHits()
+		UI.SyncSettings()
+		assertCheck(UI._state.dirty == true
+			and syncHits.settings == 0 and syncHits.tooltips == 0 and syncHits.ui == 0,
+			"#21 CORE-046: UI.SyncSettings while Console is hidden on another tab marks dirty=true and runs 0 view syncs")
+
+		-- 4) Opening console_tooltips lazily syncs tooltipsView on demand
+		resetHits()
+		app.setTab("console_tooltips")
+		assertCheck(syncHits.tooltips >= 1 and syncHits.settings == 0 and syncHits.ui == 0 and syncHits.currency == 0,
+			"#21 CORE-046: Opening console_tooltips after deferred SyncSettings syncs tooltipsView on demand")
+
+		for _, fn in ipairs(restores) do fn() end
 	end
 
 	app.panel:Hide()
