@@ -456,7 +456,7 @@ local function clearSnapshotOverlayCaches(itemIDs)
 end
 
 local allAuctionHousesCache = { epoch = nil, rev = nil, rawRef = nil, entries = {}, count = 0 }
-local multiDemandCache = { epoch = -1, byEcon = {}, count = 0, head = nil, tail = nil, cap = 4096 }
+local multiDemandCache = { epoch = -1, byEcon = {}, count = 0, head = nil, tail = nil, cap = 8192 }
 local macroItemSegState = { map = {}, prev = {}, next = {}, head = nil, tail = nil, count = 0, cap = 4096 }
 local repOverviewMemo = { epochStamp = nil, entries = {}, order = {}, maxEntries = 8, hits = 0, misses = 0, lastLiveRepSig = nil }
 

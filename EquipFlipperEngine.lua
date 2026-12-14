@@ -349,6 +349,7 @@ local S = {
 	staticDemandCache = {},      -- [itemID:ilvl:suffixID] = static class/role/statPoints (preserved across Invalidate)
 	staticDemandCount = 0,
 	staticDemandFnRefs = { isWearable = nil, schoolPower = nil },
+	craftCache = { key = nil, map = {} },
 	asyncToken = 0,              -- incremented on CancelAsyncBuild / Invalidate / new BuildDatasetAsync
 }
 
@@ -435,6 +436,28 @@ function H.bitBand(a, b)
 		bitVal = bitVal * 2
 	end
 	return res
+end
+
+function H.getBoECatalog()
+	return H.safeTbl(ns.BoECatalog)
+end
+
+function H.resolveStaticItem(itemID, st)
+	local bc = st and st.boeCat or H.getBoECatalog()
+	if bc and type(bc.GetItem) == "function" then
+		local rec = bc.GetItem(itemID)
+		if rec then
+			return rec
+		end
+	end
+	local ad = st and st.ad or H.safeTbl(ns.ArmoryData)
+	if ad and type(ad.GetItem) == "function" then
+		local adLoaded = (type(ad.IsLoaded) == "function" and ad.IsLoaded() == true)
+		if bc == nil or adLoaded then
+			return ad.GetItem(itemID)
+		end
+	end
+	return nil
 end
 
 function H.getDB(ensureTables)
@@ -569,14 +592,36 @@ function H.computeForeverDeposit(vendorSell, qty, durationHours, isNeutral)
 	return math_max(C.MIN_DEPOSIT_COPPER, raw)
 end
 
-function H.medianInt(vals)
+function H.computeFastForeverDeposit(vendorSell, qty, durationHours, isNeutral, cachedDepositFn)
+	local vs = math_max(0, math_floor(H.safeNum(vendorSell) or 0))
+	local cnt = math_max(1, math_floor(H.safeNum(qty) or 1))
+	local hrs = (durationHours == 2 or durationHours == 8 or durationHours == 24) and durationHours or C.DEFAULTS.durationHours
+	local neutral = (isNeutral == true)
+	if type(cachedDepositFn) == "function" then
+		local ok, dep = pcall(cachedDepositFn, vs, cnt, hrs, neutral)
+		local d = ok and H.safeNum(dep) or nil
+		if d and d > 0 then
+			return math_max(C.MIN_DEPOSIT_COPPER, math_floor(d + 0.5))
+		end
+	end
+	local rate = neutral and 25 or 5
+	local raw = math_floor(vs * cnt * rate * hrs / 200)
+	return math_max(C.MIN_DEPOSIT_COPPER, raw)
+end
+
+function H.medianInt(vals, sortInPlace)
 	if not vals then return nil end
 	local n = #vals
 	if n == 0 then return nil end
 	if n == 1 then return math_floor(vals[1]) end
-	local copy = {}
-	for i = 1, n do
-		copy[i] = vals[i]
+	local copy
+	if sortInPlace then
+		copy = vals
+	else
+		copy = {}
+		for i = 1, n do
+			copy[i] = vals[i]
+		end
 	end
 	table_sort(copy)
 	if n % 2 == 1 then
@@ -586,14 +631,19 @@ function H.medianInt(vals)
 	return math_floor((copy[hi] + copy[hi + 1]) / 2)
 end
 
-function H.medianFloat(vals)
+function H.medianFloat(vals, sortInPlace)
 	if not vals then return nil end
 	local n = #vals
 	if n == 0 then return nil end
 	if n == 1 then return vals[1] end
-	local copy = {}
-	for i = 1, n do
-		copy[i] = vals[i]
+	local copy
+	if sortInPlace then
+		copy = vals
+	else
+		copy = {}
+		for i = 1, n do
+			copy[i] = vals[i]
+		end
 	end
 	table_sort(copy)
 	if n % 2 == 1 then
@@ -603,14 +653,19 @@ function H.medianFloat(vals)
 	return (copy[hi] + copy[hi + 1]) / 2
 end
 
-function H.trimmedMedianInt(vals)
+function H.trimmedMedianInt(vals, sortInPlace)
 	if not vals then return nil end
 	local n = #vals
 	if n == 0 then return nil end
 	if n == 1 then return math_floor(vals[1]) end
-	local copy = {}
-	for i = 1, n do
-		copy[i] = vals[i]
+	local copy
+	if sortInPlace then
+		copy = vals
+	else
+		copy = {}
+		for i = 1, n do
+			copy[i] = vals[i]
+		end
 	end
 	table_sort(copy)
 	local lo, hi = 1, n
@@ -724,11 +779,11 @@ function EFE.GetCategory(itemRec)
 	local rec = H.safeTbl(itemRec)
 	if not rec then return nil end
 
-	-- 1. Reject non-flippable / BoP / poor / cosmetic / tool items upfront
+	-- 1. Reject non-flippable / BoP / poor+common (q < 2) / cosmetic / tool items upfront
 	if rec.bop == true or rec.isBoP == true then return nil end
 	local q = H.safeNum(rec.q, true)
 	if q == nil then q = H.safeNum(rec.quality, true) end
-	if (q or 0) <= 0 then return nil end
+	if (q or 0) < 2 then return nil end
 
 	local equipLoc = H.safeStr(rec.equipLoc) or ""
 	if C.COSMETIC_EQUIPLOCS[equipLoc] then return nil end
@@ -1032,6 +1087,14 @@ function EFE.ComputeEmpScore(soldCount, expireCount, nonRepriceCancels, costedSa
 end
 
 function H.resolveBaseItemName(itemID, ad, adLoaded)
+	local bc = H.getBoECatalog()
+	if bc and type(bc.IsLoaded) == "function" and bc.IsLoaded() and type(bc.GetItemIfLoaded) == "function" then
+		local bRec = bc.GetItemIfLoaded(itemID)
+		local bnm = (type(bRec) == "table") and H.safeStr(bRec.name) or nil
+		if bnm and bnm ~= "" then
+			return bnm
+		end
+	end
 	if adLoaded and ad and type(ad.GetItem) == "function" then
 		local rec = ad.GetItem(itemID)
 		local nm = (type(rec) == "table") and H.safeStr(rec.name) or nil
@@ -1776,6 +1839,75 @@ function EFE.GetListOverride(econKey, pKey)
 	return (v and C.VALID_LIST_OVERRIDES[v]) and v or nil
 end
 
+function H.recomputeDatasetListAndReadyKPIs(ds, gateOpts)
+	if not ds or type(ds.rows) ~= "table" then return end
+	local gate = gateOpts or {
+		maxBuyCopper = ds.maxBuyCopper,
+		minProfitCopper = ds.minProfitCopper,
+		minRoiPct = ds.minRoiPct,
+		hideDepositTraps = (ds.hideDepositTraps ~= false),
+		hideCraftedGlut = (ds.hideCraftedGlut ~= false),
+		maxStock = ds.maxStock,
+	}
+	local maxStock = gate.maxStock or C.DEFAULTS.maxStock
+	local readyFlips, goldPotential = 0, 0
+	local goodCnt, badCnt, overCnt, trapCnt, unknownCnt, compCnt = 0, 0, 0, 0, 0, 0
+	local rows = ds.rows
+	for i = 1, #rows do
+		local row = rows[i]
+		if row then
+			row.isOversupplied = H.isRowOversupplied(row, maxStock)
+			row.isReadyFlip = H.rowPassesReadyGate(row, gate)
+			if row.isDepositTrap or row.depositUnknown then trapCnt = trapCnt + 1 end
+			if row.depositUnknown then unknownCnt = unknownCnt + 1 end
+			if row.isCompCapped then compCnt = compCnt + 1 end
+			if row.isOversupplied then overCnt = overCnt + 1 end
+			if row.listStatus == "good" then
+				goodCnt = goodCnt + 1
+			elseif row.listStatus == "bad" then
+				badCnt = badCnt + 1
+			end
+			if row.isReadyFlip then
+				readyFlips = readyFlips + 1
+				goldPotential = goldPotential + H.rowGoldPotential(row)
+			end
+		end
+	end
+	ds.trapCount = trapCnt
+	ds.depositUnknownCount = unknownCnt
+	ds.compCappedCount = compCnt
+	ds.oversuppliedCount = overCnt
+	ds.goodListCount = goodCnt
+	ds.badListCount = badCnt
+	ds.readyFlips = readyFlips
+	ds.goldPotential = goldPotential
+end
+
+function EFE.PatchRowListStatus(dataset, personalKey, econKey)
+	local ds = H.safeTbl(dataset)
+	local pk = H.safeStr(personalKey)
+	if not ds or type(ds.rows) ~= "table" or not pk or pk == "" then return 0 end
+	local econ = H.resolveEconKey(econKey or ds.econKey)
+	local ov = econ and EFE.GetListOverride(econ, pk) or nil
+	local patched = 0
+	local rows = ds.rows
+	for i = 1, #rows do
+		local row = rows[i]
+		if row and row.personalKey == pk then
+			local st, reason, ovVal = H.resolveListStatus(row._personalRec, ov, row.empScoreSource)
+			row.listStatus = st
+			row.listReason = reason
+			row.listOverride = ovVal
+			patched = patched + 1
+		end
+	end
+	if patched > 0 then
+		H.recomputeDatasetListAndReadyKPIs(ds, nil)
+		ds.listRev = S.listRev
+	end
+	return patched
+end
+
 function EFE.SetListStatus(econKey, pKey, status)
 	local econ = H.resolveEconKey(econKey)
 	local pk = H.safeStr(pKey)
@@ -1795,7 +1927,12 @@ function EFE.SetListStatus(econKey, pKey, status)
 	local map = H.ensureListsMap(db, econ)
 	map[pk] = stVal
 	S.listRev = S.listRev + 1
-	S.datasetCache = nil
+	local ds = S.datasetCache and S.datasetCache.dataset or nil
+	if ds and ds.econKey == econ then
+		EFE.PatchRowListStatus(ds, pk, econ)
+	else
+		S.datasetCache = nil
+	end
 	return true, stVal
 end
 
@@ -2000,11 +2137,128 @@ function H.computeStopLossBudget(targetPrice, buyCopper, depPerRelist, ahCutRate
 	return maxRelists, maxRelists * depForTarget
 end
 
-function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracketP75ByKey, minProfitCopper)
+function H.buildTierTooltipLines(info)
+	if type(info) ~= "table" then return nil end
+	local tier = info.priceTier
+	local lines
+	if tier == 1 then
+		local pSold = info.personalSoldCount or 0
+		local pMed = info.personalMedianGross or 0
+		local histDays = info.histDays or 0
+		local histMed = info.histMed
+		local blendDesc
+		if pSold >= 2 and histDays >= 3 and histMed and histMed > 0 then
+			blendDesc = string_format("65%% Personal (%s, n=%d) + 35%% Ask Hist (%s, %dd)",
+				H.formatCopperShort(pMed), pSold, H.formatCopperShort(histMed), histDays)
+		elseif pSold == 1 and histDays >= 3 and histMed and histMed > 0 then
+			blendDesc = string_format("40%% Personal (%s, n=1) + 60%% Ask Hist (%s, %dd)",
+				H.formatCopperShort(pMed), H.formatCopperShort(histMed), histDays)
+		else
+			blendDesc = string_format("100%% Personal Realized (%s, n=%d)", H.formatCopperShort(pMed), pSold)
+		end
+		lines = {
+			"Tier 1: Personal Realized",
+			"Math: " .. blendDesc,
+		}
+		if info.wallClamped and info.wallCap and (info.liveSecondC or 0) > 0 then
+			lines[#lines + 1] = string_format("Live Wall Clamp: 98%% of 2nd ask %s -> %s (%d listed)",
+				H.formatCopperShort(info.liveSecondC), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+		end
+	elseif tier == 2 then
+		local histDays = info.histDays or 0
+		local histMed = info.histMed or 0
+		local liveSecondC = info.liveSecondC or 0
+		local rawAsk = info.rawAsk or histMed
+		local rawDesc
+		if not info.rawAsk and liveSecondC > (info.liveMinC or info.buyCopper or 0) and histDays < 3 then
+			local depthRef = ((info.liveMedC or 0) > 0) and info.liveMedC or liveSecondC
+			rawAsk = math_min(depthRef, liveSecondC)
+		end
+		if liveSecondC > (info.liveMinC or info.buyCopper or 0) and histDays < 3 then
+			rawDesc = string_format("Depth-confirmed ask %s (%dd, 2nd=%s)",
+				H.formatCopperShort(rawAsk), histDays, H.formatCopperShort(liveSecondC))
+		else
+			rawDesc = string_format("%d-day trimmed ask median %s", histDays, H.formatCopperShort(histMed))
+		end
+		local singleSeller = (info.singleSellerAsk == true) or ((info.maxDailyCount or 0) <= 1)
+		local askHaircut = singleSeller and C.SINGLE_SELLER_ASK_HAIRCUT or C.ASK_HAIRCUT
+		local preClamp = math_floor((rawAsk or 0) * askHaircut)
+		lines = {
+			"Tier 2: Variant Ask History (ask-only)",
+			string_format("Math: %s x %.2f haircut = %s", rawDesc, askHaircut, H.formatCopperShort(preClamp)),
+		}
+		if info.wallClamped and info.wallCap and liveSecondC > 0 then
+			lines[#lines + 1] = string_format("Live Wall Clamp: 98%% of 2nd ask %s -> %s (%d listed)",
+				H.formatCopperShort(liveSecondC), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+		end
+		if singleSeller then
+			lines[#lines + 1] = "Caution: Single-Seller Ask (max daily count = 1, 0.75x haircut)"
+		end
+	elseif tier == 3 then
+		local baseAnchor = info.baseAnchorCopper or info.baseAnchor or 0
+		local peerMult = info.peerMult or 1.0
+		local peerCount = info.peerCount or 0
+		local haircut = info.peerHaircut or C.PEER_COHORT1_HAIRCUT
+		local cohortDesc = (info.peerCohort == 1) and "Suffix + Bracket + Category" or "Suffix + Bracket + Role"
+		local preClamp = math_floor(baseAnchor * peerMult * haircut)
+		local peerTag = info.peerLabel or (info.peerColdStart and "Peer Estimate" or "Suffix Peer Multiplier")
+		lines = {
+			"Tier 3: " .. peerTag,
+			string_format("Math: Base anchor %s x %.2fx (%s, n=%d) x %.2f = %s",
+				H.formatCopperShort(baseAnchor), peerMult, cohortDesc, peerCount, haircut, H.formatCopperShort(preClamp)),
+		}
+		if info.wallClamped and info.wallCap then
+			if (info.liveSecondC or 0) > 0 and (info.liveCount or 0) >= 2 then
+				lines[#lines + 1] = string_format("Live Wall Clamp: 98%% of 2nd ask %s -> %s (%d listed)",
+					H.formatCopperShort(info.liveSecondC), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+			else
+				lines[#lines + 1] = string_format("Browse Wall Cap: 125%% of min ask %s -> %s (%d listed)",
+					H.formatCopperShort(info.buyCopper or 0), H.formatCopperShort(info.wallCap), info.liveCount or 0)
+			end
+		end
+	else
+		local testTarget = info.testTargetCopper or info.targetEvalPrice or 0
+		local rawTarget = info.rawTarget or testTarget
+		local bracketCeil = info.bracketCeiling or testTarget
+		lines = {
+			"Tier 4: Test the Market (thin/unproven variant)",
+			string_format("Test Target: %s (raw %s, bracket cap %s)",
+				H.formatCopperShort(testTarget), H.formatCopperShort(rawTarget), H.formatCopperShort(bracketCeil)),
+			string_format("Stop-Loss Plan: max %d relists, deposit budget %s",
+				info.maxRelists or 0, H.formatCopperShort(info.depositBudget or 0)),
+		}
+	end
+	if info.isCompCapped == true and info.compCeilingCopper then
+		lines[#lines + 1] = string_format(
+			"Comp Ceiling: 95%% of %s (%s) -> %s",
+			info.compCeilingSubName or "Comp",
+			H.formatCopperShort(info.compCeilingAsk or 0),
+			H.formatCopperShort(info.compCeilingCopper)
+		)
+	end
+	return lines
+end
+
+function EFE.GetPriceTooltipLines(row)
+	local r = H.safeTbl(row)
+	if not r then return nil end
+	if type(r.priceTooltipLines) == "table" then
+		return r.priceTooltipLines
+	end
+	local lines = H.buildTierTooltipLines(r)
+	r.priceTooltipLines = lines
+	return lines
+end
+
+function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracketP75ByKey, minProfitCopper, opts)
 	local vc = H.safeTbl(variantCtx) or C.EMPTY_TABLE
 	local pRec = H.safeTbl(personalRec)
 	local peers = H.safeTbl(peerTables)
 	local p75Map = H.safeTbl(bracketP75ByKey)
+	local optTbl = type(opts) == "table" and opts or nil
+	local skipTooltip = (optTbl ~= nil and optTbl.skipTooltip == true)
+	local tiers12Only = (optTbl ~= nil and optTbl.tiers12Only == true)
+	local cachedSummary = optTbl and optTbl.dailySummary or nil
 
 	local suffixID = math_floor(H.safeNum(vc.suffixID, true) or 0)
 	local canonSuffix = H.safeStr(vc.canonicalSuffixName) or H.safeStr(vc.suffixName)
@@ -2024,55 +2278,56 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 	local ahCutRate = H.safeNum(vc.ahCutRate) or C.DEFAULT_FACTION_CUT
 	local minProf = H.safeNum(minProfitCopper) or H.safeNum(vc.minProfitCopper) or C.DEFAULTS.minProfitCopper
 
-	-- Extract daily representative asks from variant history
-	local rawHist = vc.historyDays or vc.history
-	local histArr = nil
-	if type(rawHist) == "table" then
-		histArr = (type(rawHist.days) == "table") and rawHist.days or rawHist
-	end
-	local dailyVals = {}
-	local maxDailyCount = 0
-	if type(histArr) == "table" then
-		for i = 1, #histArr do
-			local d = H.safeTbl(histArr[i])
-			if d then
-				local dHasDepth = (d.hasDepth == true) or ((H.safeNum(d.flags) or 0) % 2 == 1)
-				local dMed = H.safeNum(d.medC) or 0
-				local dMin = H.safeNum(d.minC) or 0
-				local repAsk = (dHasDepth and dMed > 0) and math_floor(dMed) or math_floor(dMin)
-				if repAsk > 0 then
-					dailyVals[#dailyVals + 1] = repAsk
-				end
-				local dc = math_floor(H.safeNum(d.count) or 0)
-				if dc > maxDailyCount then
-					maxDailyCount = dc
+	-- Extract daily representative asks from variant history (reuse precomputed summary in Pass 3)
+	local histDays, histMed, maxDailyCount
+	if cachedSummary then
+		histDays = cachedSummary.histDays or 0
+		histMed = cachedSummary.histMed
+		maxDailyCount = cachedSummary.maxDailyCount or 0
+	else
+		local rawHist = vc.historyDays or vc.history
+		local histArr = nil
+		if type(rawHist) == "table" then
+			histArr = (type(rawHist.days) == "table") and rawHist.days or rawHist
+		end
+		local dailyVals = {}
+		maxDailyCount = 0
+		if type(histArr) == "table" then
+			for i = 1, #histArr do
+				local d = H.safeTbl(histArr[i])
+				if d then
+					local dHasDepth = (d.hasDepth == true) or ((H.safeNum(d.flags) or 0) % 2 == 1)
+					local dMed = H.safeNum(d.medC) or 0
+					local dMin = H.safeNum(d.minC) or 0
+					local repAsk = (dHasDepth and dMed > 0) and math_floor(dMed) or math_floor(dMin)
+					if repAsk > 0 then
+						dailyVals[#dailyVals + 1] = repAsk
+					end
+					local dc = math_floor(H.safeNum(d.count) or 0)
+					if dc > maxDailyCount then
+						maxDailyCount = dc
+					end
 				end
 			end
 		end
+		histDays = #dailyVals
+		if histDays == 0 and liveCount > maxDailyCount then
+			maxDailyCount = liveCount
+		end
+		histMed = H.trimmedMedianInt(dailyVals, true)
 	end
-	local histDays = #dailyVals
-	if histDays == 0 and liveCount > maxDailyCount then
-		maxDailyCount = liveCount
-	end
-	local histMed = H.trimmedMedianInt(dailyVals)
 
 	-- Tier 1: Personal Realized (21d)
 	local pSold = (pRec and H.safeNum(pRec.soldCount)) or 0
 	local pMed = (pRec and H.safeNum(pRec.medianGross)) or 0
 	if pSold >= 1 and pMed > 0 then
 		local rawSell
-		local blendDesc
 		if pSold >= 2 and histDays >= 3 and histMed and histMed > 0 then
 			rawSell = 0.65 * pMed + 0.35 * histMed
-			blendDesc = string_format("65%% Personal (%s, n=%d) + 35%% Ask Hist (%s, %dd)",
-				H.formatCopperShort(pMed), pSold, H.formatCopperShort(histMed), histDays)
 		elseif pSold == 1 and histDays >= 3 and histMed and histMed > 0 then
 			rawSell = 0.40 * pMed + 0.60 * histMed
-			blendDesc = string_format("40%% Personal (%s, n=1) + 60%% Ask Hist (%s, %dd)",
-				H.formatCopperShort(pMed), H.formatCopperShort(histMed), histDays)
 		else
 			rawSell = pMed
-			blendDesc = string_format("100%% Personal Realized (%s, n=%d)", H.formatCopperShort(pMed), pSold)
 		end
 		local baseTarget = math_floor(rawSell)
 		local avgSell = baseTarget
@@ -2087,15 +2342,7 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			end
 		end
 		local maxRelists, depBudget = H.computeStopLossBudget(avgSell, buyCopper, depPerRelist, ahCutRate)
-		local lines = {
-			"Tier 1: Personal Realized",
-			"Math: " .. blendDesc,
-		}
-		if wallClamped then
-			lines[#lines + 1] = string_format("Live Wall Clamp: 98%% of 2nd ask %s -> %s (%d listed)",
-				H.formatCopperShort(liveSecondC), H.formatCopperShort(wallCap), liveCount)
-		end
-		return {
+		local res1 = {
 			priceTier = 1,
 			priceTierLabel = "Personal Realized",
 			priceTierBadge = "T1",
@@ -2112,8 +2359,13 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			maxDailyCount = maxDailyCount,
 			personalSoldCount = pSold,
 			personalMedianGross = pMed,
-			tooltipLines = lines,
+			liveSecondC = liveSecondC,
+			liveCount = liveCount,
 		}
+		if not skipTooltip then
+			res1.tooltipLines = H.buildTierTooltipLines(res1)
+		end
+		return res1
 	end
 
 	-- Tier 2: Variant Ask History
@@ -2121,15 +2373,11 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 		and (histDays >= 3 or (histDays >= 2 and (liveCount >= 2 or (liveSecondC > liveMinC))))
 	if hasAskHistory then
 		local rawAsk
-		local rawDesc
 		if liveSecondC > liveMinC and histDays < 3 then
 			local depthRef = (liveMedC > 0) and liveMedC or liveSecondC
 			rawAsk = math_min(depthRef, liveSecondC)
-			rawDesc = string_format("Depth-confirmed ask %s (%dd, 2nd=%s)",
-				H.formatCopperShort(rawAsk), histDays, H.formatCopperShort(liveSecondC))
 		else
 			rawAsk = histMed
-			rawDesc = string_format("%d-day trimmed ask median %s", histDays, H.formatCopperShort(histMed))
 		end
 		local singleSellerAsk = (maxDailyCount <= 1)
 		local askHaircut = singleSellerAsk and C.SINGLE_SELLER_ASK_HAIRCUT or C.ASK_HAIRCUT
@@ -2146,18 +2394,7 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			end
 		end
 		local maxRelists, depBudget = H.computeStopLossBudget(avgSell, buyCopper, depPerRelist, ahCutRate)
-		local lines = {
-			"Tier 2: Variant Ask History (ask-only)",
-			string_format("Math: %s x %.2f haircut = %s", rawDesc, askHaircut, H.formatCopperShort(baseTarget)),
-		}
-		if wallClamped then
-			lines[#lines + 1] = string_format("Live Wall Clamp: 98%% of 2nd ask %s -> %s (%d listed)",
-				H.formatCopperShort(liveSecondC), H.formatCopperShort(wallCap), liveCount)
-		end
-		if singleSellerAsk then
-			lines[#lines + 1] = "Caution: Single-Seller Ask (max daily count = 1, 0.75x haircut)"
-		end
-		return {
+		local res2 = {
 			priceTier = 2,
 			priceTierLabel = "Variant Ask History",
 			priceTierBadge = "T2",
@@ -2173,7 +2410,25 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			histMed = histMed,
 			rawAsk = rawAsk,
 			maxDailyCount = maxDailyCount,
-			tooltipLines = lines,
+			liveSecondC = liveSecondC,
+			liveMinC = liveMinC,
+			liveMedC = liveMedC,
+			liveCount = liveCount,
+		}
+		if not skipTooltip then
+			res2.tooltipLines = H.buildTierTooltipLines(res2)
+		end
+		return res2
+	end
+
+	if tiers12Only then
+		return {
+			priceTier = 99,
+			dailySummary = {
+				histDays = histDays,
+				histMed = histMed,
+				maxDailyCount = maxDailyCount,
+			},
 		}
 	end
 
@@ -2220,36 +2475,22 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 			local avgSell = baseTarget
 			local wallClamped = false
 			local wallCap = nil
-			local wallNote = nil
 			if liveCount >= 2 and liveSecondC > 0 then
 				wallCap = math_floor(liveSecondC * C.WALL_CLAMP_MULT)
 				if wallCap < avgSell then
 					avgSell = wallCap
 					wallClamped = true
-					wallNote = string_format("Live Wall Clamp: 98%% of 2nd ask %s -> %s (%d listed)",
-						H.formatCopperShort(liveSecondC), H.formatCopperShort(wallCap), liveCount)
 				end
 			elseif (vc.hasDepth ~= true) and liveSecondC == 0 and liveCount >= 3 and buyCopper >= baseAnchor * 1.15 then
 				wallCap = math_floor(buyCopper * 1.25)
 				if wallCap < avgSell then
 					avgSell = wallCap
 					wallClamped = true
-					wallNote = string_format("Browse Wall Cap: 125%% of min ask %s -> %s (%d listed)",
-						H.formatCopperShort(buyCopper), H.formatCopperShort(wallCap), liveCount)
 				end
 			end
 			local maxRelists, depBudget = H.computeStopLossBudget(avgSell, buyCopper, depPerRelist, ahCutRate)
 			local peerTag = peerRec.isColdStart and "Peer Estimate" or "Suffix Peer Multiplier"
-			local cohortDesc = (peerCohort == 1) and "Suffix + Bracket + Category" or "Suffix + Bracket + Role"
-			local lines = {
-				"Tier 3: " .. peerTag,
-				string_format("Math: Base anchor %s x %.2fx (%s, n=%d) x %.2f = %s",
-					H.formatCopperShort(baseAnchor), peerRec.mult, cohortDesc, peerRec.count, haircut, H.formatCopperShort(baseTarget)),
-			}
-			if wallClamped and wallNote then
-				lines[#lines + 1] = wallNote
-			end
-			return {
+			local res3 = {
 				priceTier = 3,
 				priceTierLabel = "Suffix Peer Multiplier",
 				priceTierBadge = "T3",
@@ -2270,8 +2511,15 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 				peerHaircut = haircut,
 				peerColdStart = (peerRec.isColdStart == true),
 				peerLabel = peerTag,
-				tooltipLines = lines,
+				baseAnchorCopper = baseAnchor,
+				buyCopper = buyCopper,
+				liveSecondC = liveSecondC,
+				liveCount = liveCount,
 			}
+			if not skipTooltip then
+				res3.tooltipLines = H.buildTierTooltipLines(res3)
+			end
+			return res3
 		end
 	end
 
@@ -2288,14 +2536,7 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 	local testTargetCopper = math_min(rawTarget, bracketCeiling)
 	local maxRelists, depositBudget = H.computeStopLossBudget(testTargetCopper, buyCopper, depForTarget, ahCutRate)
 
-	local lines = {
-		"Tier 4: Test the Market (thin/unproven variant)",
-		string_format("Test Target: %s (raw %s, bracket cap %s)",
-			H.formatCopperShort(testTargetCopper), H.formatCopperShort(rawTarget), H.formatCopperShort(bracketCeiling)),
-		string_format("Stop-Loss Plan: max %d relists, deposit budget %s",
-			maxRelists, H.formatCopperShort(depositBudget)),
-	}
-	return {
+	local res4 = {
 		priceTier = 4,
 		priceTierLabel = "Test the Market",
 		priceTierBadge = "T4",
@@ -2312,8 +2553,11 @@ function EFE.ResolveAverageSellPrice(variantCtx, peerTables, personalRec, bracke
 		histDays = histDays,
 		histMed = histMed,
 		maxDailyCount = maxDailyCount,
-		tooltipLines = lines,
 	}
+	if not skipTooltip then
+		res4.tooltipLines = H.buildTierTooltipLines(res4)
+	end
+	return res4
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2321,16 +2565,25 @@ end
 ---------------------------------------------------------------------------------------------------
 
 function H.computeStaticDemand(rec, itemID, itemLevel, suffixID, mergedStats, isWearableFn, schoolPowerFn)
+	local iid = H.safeNum(itemID) or (rec and (H.safeNum(rec.id) or H.safeNum(rec.itemID)))
+	local ilv = H.safeNum(itemLevel) or (rec and H.safeNum(rec.ilvl)) or 0
+	local suf = H.safeNum(suffixID, true) or 0
+	if mergedStats == nil and rec ~= nil and iid and iid > 0 then
+		local bc = H.getBoECatalog()
+		if bc and type(bc.IsLoaded) == "function" and bc.IsLoaded()
+			and type(bc.GetItemIfLoaded) == "function" and type(bc.GetStaticDemand) == "function"
+			and bc.GetItemIfLoaded(iid) == rec then
+			local bsd = bc.GetStaticDemand(iid, ilv, suf)
+			if bsd then return bsd end
+		end
+	end
+
 	if S.staticDemandFnRefs.isWearable ~= isWearableFn or S.staticDemandFnRefs.schoolPower ~= schoolPowerFn then
 		S.staticDemandCache = {}
 		S.staticDemandCount = 0
 		S.staticDemandFnRefs.isWearable = isWearableFn
 		S.staticDemandFnRefs.schoolPower = schoolPowerFn
 	end
-
-	local iid = H.safeNum(itemID) or (rec and (H.safeNum(rec.id) or H.safeNum(rec.itemID)))
-	local ilv = H.safeNum(itemLevel) or (rec and H.safeNum(rec.ilvl)) or 0
-	local suf = H.safeNum(suffixID, true) or 0
 	local canCacheStatic = (mergedStats == nil and rec ~= nil and iid ~= nil and iid > 0
 		and type(isWearableFn) == "function" and type(schoolPowerFn) == "function")
 	local cacheKey = nil
@@ -2758,7 +3011,7 @@ function H.readBaseItemDemand(itemID, econKey, cacheByItem)
 	return info
 end
 
-function H.evaluateCraftedItem(itemID, econKey, craftCache, ad)
+function H.evaluateCraftedItem(itemID, econKey, craftCache, ad, boeCat)
 	local cached = craftCache[itemID]
 	if cached ~= nil then
 		return cached
@@ -2767,10 +3020,13 @@ function H.evaluateCraftedItem(itemID, econKey, craftCache, ad)
 	local recList = rbo and H.safeTbl(rbo[itemID]) or nil
 	local hasRecipe = false
 	local bestCost = nil
+	local adLoaded = (ad and type(ad.IsLoaded) == "function" and ad.IsLoaded() == true and type(ad.GetItem) == "function")
+	local bc = boeCat or H.getBoECatalog()
+	local bcGet = (bc and type(bc.GetItem) == "function") and bc.GetItem or nil
 	if recList and #recList > 0 then
 		local smartFn = ns.ComputeSmartCraftCost
 		local itemBopMap = H.safeTbl(ns.ITEM_BOP)
-		local adGet = (ad and type(ad.GetItem) == "function") and ad.GetItem or nil
+		local adGet = adLoaded and ad.GetItem or nil
 		for i = 1, #recList do
 			local rec = H.safeTbl(recList[i])
 			if rec and not rec.isEnchant and rec.bop ~= true then
@@ -2828,10 +3084,14 @@ function H.evaluateCraftedItem(itemID, econKey, craftCache, ad)
 
 	local poolCount = 1
 	local expectedCost = bestCost
-	if hasRecipe and ad and type(ad.GetCraftSuffixPool) == "function" then
-		local ok, pool = pcall(ad.GetCraftSuffixPool, itemID)
-		local pt = ok and H.safeTbl(pool) or nil
-		local pc = pt and H.safeNum(pt.count) or nil
+	if hasRecipe then
+		local bItem = bcGet and bcGet(itemID) or nil
+		local pc = bItem and H.safeNum(bItem.craftPoolCount) or nil
+		if pc == nil and (adLoaded or bcGet == nil) and ad and type(ad.GetCraftSuffixPool) == "function" then
+			local ok, pool = pcall(ad.GetCraftSuffixPool, itemID)
+			local pt = ok and H.safeTbl(pool) or nil
+			pc = pt and H.safeNum(pt.count) or nil
+		end
 		if pc and pc > 1 then
 			poolCount = math_floor(pc)
 			if expectedCost and expectedCost > 0 then
@@ -3023,8 +3283,13 @@ function H.applyCompCeilingToCand(cand, compBuckets)
 	local cumUnits = 0
 	local anchorAsk = nil
 	local anchorName = nil
+	local capTarget = cand.targetEvalPrice or 0
+	local canEarlyBreak = ((cand.priceTier or 4) < 4) and capTarget > 0
 	for i = 1, #bucket do
 		local entry = bucket[i]
+		if canEarlyBreak and math_floor(entry.effAsk * C.COMP_CEILING_MULT) >= capTarget then
+			break
+		end
 		if H.isCompSubstitute(cand, entry.cand) then
 			cumUnits = cumUnits + entry.units
 			if cumUnits >= 2 then
@@ -3265,21 +3530,13 @@ function H.createBuildState(ctx)
 	local ledgerVer = (store and (H.safeNum(store.ahLedgerVersion) or H.safeNum(store.ahSalesVersion))) or 0
 	local isNeutral, ahCutRate = H.resolveNeutralAndCut(econKey)
 
-	local cacheKey = string_format("%s|%s|%s|%s|%d|%d|%d|%d|%d|%g|%d|%d|%d|%d",
+	local cacheKey = string_format("%s|%s|%s|%s|%d|%d",
 		tostring(econKey or ""),
 		tostring(pricesEpoch),
 		tostring(priceDataRev),
 		tostring(ledgerVer),
 		durationHours,
-		S.testRev,
-		S.listRev,
-		minProfitCopper,
-		maxBuyCopper,
-		minRoiPct,
-		maxStock,
-		isNeutral and 1 or 0,
-		hideDepositTraps and 1 or 0,
-		hideCraftedGlut and 1 or 0)
+		isNeutral and 1 or 0)
 
 	return {
 		ctx = c,
@@ -3296,6 +3553,7 @@ function H.createBuildState(ctx)
 		priceBank = c.priceBank,
 		adb = adb,
 		ad = ad,
+		boeCat = H.getBoECatalog(),
 		pricesEpoch = pricesEpoch,
 		priceDataRev = priceDataRev,
 		ledgerVer = ledgerVer,
@@ -3331,9 +3589,17 @@ end
 function H.initPass1State(st)
 	local adb = st.adb
 	local ad = st.ad
+	local boeCat = st.boeCat
 	local econKey = st.econKey
 	local isNeutral, ahCutRate = H.resolveNeutralAndCut(econKey)
-	local scanMeta = (adb and type(adb.GetScanMeta) == "function" and econKey) and adb.GetScanMeta(econKey) or C.EMPTY_TABLE
+	local scanMeta = C.EMPTY_TABLE
+	if adb and econKey then
+		if type(adb.GetScanMetaLight) == "function" then
+			scanMeta = adb.GetScanMetaLight(econKey)
+		elseif type(adb.GetScanMeta) == "function" then
+			scanMeta = adb.GetScanMeta(econKey)
+		end
+	end
 	local cursor = (adb and type(adb.GetRawPriceCursor) == "function" and econKey) and adb.GetRawPriceCursor(econKey) or nil
 	local se = H.safeTbl(ns.SniperEngine)
 	local ae = H.safeTbl(ns.ArmoryEngine)
@@ -3346,6 +3612,13 @@ function H.initPass1State(st)
 	st.personalIndex = st.personalIndex or {}
 	st.personalCohorts = st.personalCohorts or {}
 	st.getVendorSellFn = ns.GetLinkVerifiedVendorSell or (se and se.GetLinkVerifiedVendorSell)
+	st.depositFn = (type(ns.GetForeverAuctionDeposit) == "function") and ns.GetForeverAuctionDeposit
+		or (se and type(se.GetForeverAuctionDeposit) == "function" and se.GetForeverAuctionDeposit or nil)
+	if adb and type(adb.HasSessionLadders) == "function" and econKey then
+		st.hasAnyLadders = (adb.HasSessionLadders(econKey) == true)
+	else
+		st.hasAnyLadders = true
+	end
 	st.isWearableFn = ae and ae.IsWearableNow or nil
 	st.schoolPowerFn = ae and ae.ComputeSchoolPowerValues or nil
 	st.listOverrides = EFE.GetListOverrides(econKey)
@@ -3359,7 +3632,8 @@ function H.initPass1State(st)
 	st.maxVariantHistDays = 0
 	st.p1Idx = 1
 	st.cursorHasData = (cursor ~= nil and type(cursor.prices) == "table" and type(cursor.keys) == "table"
-		and ad ~= nil and type(ad.GetItem) == "function")
+		and ((boeCat ~= nil and type(boeCat.GetItem) == "function")
+			or (ad ~= nil and type(ad.GetItem) == "function")))
 	st.cursorCount = st.cursorHasData and (cursor.count or #cursor.keys) or 0
 	st.completeSeq = (cursor and cursor.completeSeq) or 0
 
@@ -3370,7 +3644,11 @@ function H.initPass1State(st)
 	st.asksByBracket = {}
 	st.bracketP75ByKey = nil
 	st.peerTables = nil
-	st.craftCache = {}
+	local craftCacheKey = tostring(econKey or "") .. "|" .. tostring(st.priceDataRev or 0)
+	if S.craftCache.key ~= craftCacheKey then
+		S.craftCache = { key = craftCacheKey, map = {} }
+	end
+	st.craftCache = S.craftCache.map
 	st.compBuckets = nil
 	st.p2aIdx = 1
 	st.p2bIdx = 1
@@ -3418,8 +3696,10 @@ function H.processOneCursorEntry(st, i)
 		st.staleVariants = st.staleVariants + 1
 		return
 	end
-	local itemRec = ad.GetItem(itemID)
-	local cat = itemRec and EFE.GetCategory(itemRec) or nil
+	local itemRec = H.resolveStaticItem(itemID, st)
+	local preCat = itemRec and H.safeStr(itemRec.cat) or nil
+	local cat = (preCat and preCat ~= "" and (itemRec.q or 0) >= 2 and not itemRec.bop) and preCat
+		or (itemRec and EFE.GetCategory(itemRec) or nil)
 	local suf = suffixID or 0
 	if not cat or (suf ~= 0 and C.DEBUG_SUFFIX_IDS[suf]) then
 		return
@@ -3431,7 +3711,7 @@ function H.processOneCursorEntry(st, i)
 	end
 
 	local canonSuffix = (suf ~= 0) and EFE.GetCanonicalSuffixName(suf) or nil
-	local effLv = H.getEffectiveReqLevel(itemRec)
+	local effLv = (itemRec.effLv and itemRec.effLv > 0) and itemRec.effLv or H.getEffectiveReqLevel(itemRec)
 	local bracketKey, bracketLabel = EFE.GetLevelBracket(effLv)
 	local catMeta = C.CATEGORY_BY_KEY[cat]
 	local baseName = H.safeStr(itemRec.name) or ("Item #" .. tostring(itemID))
@@ -3482,7 +3762,7 @@ function H.processOneCursorEntry(st, i)
 
 	-- Session-only live ladder lookup & liveSecondC fallback
 	local liveLadder = nil
-	if type(adb.GetVariantLiveLadder) == "function" then
+	if st.hasAnyLadders and type(adb.GetVariantLiveLadder) == "function" then
 		local okL, lad = pcall(adb.GetVariantLiveLadder, canonKey, econKey, liveMinC, liveCount)
 		if okL and H.safeTbl(lad) and type(lad.prices) == "table" and #lad.prices > 0 then
 			liveLadder = lad
@@ -3502,7 +3782,7 @@ function H.processOneCursorEntry(st, i)
 	local equipLoc = H.safeStr(itemRec.equipLoc) or ""
 
 	-- 3-Tier Vendor Sell waterfall: "live" -> "db2" (itemRec.sellPrice) -> "est" (SELL_PRICE_MEDIANS)
-	local link = (type(ad.BuildLink) == "function") and ad.BuildLink(itemID, itemLevel or 0, suf) or ("item:" .. tostring(itemID))
+	local link = (ad and type(ad.BuildLink) == "function") and ad.BuildLink(itemID, itemLevel or 0, suf) or ("item:" .. tostring(itemID))
 	local vendorSell = nil
 	local vendorSellSource = nil
 	if type(st.getVendorSellFn) == "function" then
@@ -3519,7 +3799,7 @@ function H.processOneCursorEntry(st, i)
 		local db2Sell = H.safeNum(itemRec.sellPrice)
 		if db2Sell ~= nil then
 			vendorSell = math_floor(db2Sell)
-			vendorSellSource = "db2"
+			vendorSellSource = (itemRec.sellSource == "est") and "est" or "db2"
 		end
 	end
 	if vendorSell == nil and ad and type(ad.SELL_PRICE_MEDIANS) == "table" then
@@ -3537,7 +3817,7 @@ function H.processOneCursorEntry(st, i)
 	local needsLiveHydration = (vendorSellSource ~= "live")
 	local depPerRelist = nil
 	if not depositUnknown then
-		depPerRelist = H.computeForeverDeposit(vendorSell, 1, st.durationHours, st.isNeutral)
+		depPerRelist = H.computeFastForeverDeposit(vendorSell, 1, st.durationHours, st.isNeutral, st.depositFn)
 	end
 
 	local cand = {
@@ -3691,6 +3971,7 @@ function H.buildPass5Row(st, i)
 		extensionLabel = cand.extensionLabel,
 		baseName = cand.baseName,
 		name = cand.name,
+		_nameLower = string_lower(cand.name or ""),
 		quality = cand.quality,
 		icon = cand.icon,
 		classID = cand.classID,
@@ -3734,7 +4015,10 @@ function H.buildPass5Row(st, i)
 		priceTierBadge = pRes.priceTierBadge,
 		rawAvgSellCopper = cand.rawAvgSellCopper,
 		avgSellCopper = pRes.avgSellCopper,
+		rawAsk = pRes.rawAsk,
 		testTargetCopper = pRes.testTargetCopper,
+		rawTarget = pRes.rawTarget,
+		bracketCeiling = pRes.bracketCeiling,
 		targetEvalPrice = targetEvalPrice,
 		baseTarget = baseTarget,
 		isCompCapped = (cand.isCompCapped == true),
@@ -3947,20 +4231,20 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 	end
 
 	if st.stage == "loading" then
-		local ad = st.ad
-		if ad then
-			local loaded = (type(ad.IsLoaded) == "function" and ad.IsLoaded() == true)
+		local loaderMod = st.boeCat or st.ad
+		if loaderMod then
+			local loaded = (type(loaderMod.IsLoaded) == "function" and loaderMod.IsLoaded() == true)
 			if not loaded then
-				if allowYield and type(ad.EnsureLoadedStep) == "function" then
-					local okS, done, pct = pcall(ad.EnsureLoadedStep, C.ASYNC_BUDGET_MS)
+				if allowYield and type(loaderMod.EnsureLoadedStep) == "function" then
+					local okS, done, pct = pcall(loaderMod.EnsureLoadedStep, C.ASYNC_BUDGET_MS)
 					if okS and not done then
 						emitProgress(0.02 + 0.12 * (H.safeNum(pct) or 0), "loading")
 						return false, nil
-					elseif not okS and type(ad.EnsureLoaded) == "function" then
-						pcall(ad.EnsureLoaded)
+					elseif not okS and type(loaderMod.EnsureLoaded) == "function" then
+						pcall(loaderMod.EnsureLoaded)
 					end
-				elseif type(ad.EnsureLoaded) == "function" then
-					pcall(ad.EnsureLoaded)
+				elseif type(loaderMod.EnsureLoaded) == "function" then
+					pcall(loaderMod.EnsureLoaded)
 				end
 			end
 		end
@@ -4078,7 +4362,10 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 
 			local pRec = EFE.GetPersonalRecord(st.personalIndex, iid, cand.suffixID)
 			cand._personalRec = pRec
-			local t12 = EFE.ResolveAverageSellPrice(cand, nil, pRec, st.bracketP75ByKey, st.minProfitCopper)
+			local t12 = EFE.ResolveAverageSellPrice(cand, nil, pRec, st.bracketP75ByKey, st.minProfitCopper, {
+				skipTooltip = true,
+				tiers12Only = true,
+			})
 			if t12.priceTier <= 2 then
 				cand._priceRes = t12
 				cand.priceTier = t12.priceTier
@@ -4086,6 +4373,8 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 				cand.avgSellCopper = t12.avgSellCopper
 				cand.targetEvalPrice = t12.avgSellCopper or 0
 				cand.baseTarget = t12.baseTarget or cand.targetEvalPrice
+			elseif t12.dailySummary then
+				cand._dailySummary = t12.dailySummary
 			end
 
 			st.p2bIdx = st.p2bIdx + 1
@@ -4110,7 +4399,10 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 		while st.p3Idx <= nCand do
 			local cand = candidates[st.p3Idx]
 			if not cand._priceRes then
-				local res = EFE.ResolveAverageSellPrice(cand, st.peerTables, cand._personalRec, st.bracketP75ByKey, st.minProfitCopper)
+				local res = EFE.ResolveAverageSellPrice(cand, st.peerTables, cand._personalRec, st.bracketP75ByKey, st.minProfitCopper, {
+					skipTooltip = true,
+					dailySummary = cand._dailySummary,
+				})
 				cand._priceRes = res
 				cand.priceTier = res.priceTier
 				cand.rawAvgSellCopper = res.avgSellCopper
@@ -4118,6 +4410,7 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 				cand.targetEvalPrice = res.avgSellCopper or res.testTargetCopper or 0
 				cand.baseTarget = res.baseTarget or cand.targetEvalPrice
 			end
+			cand._dailySummary = nil
 			st.p3Idx = st.p3Idx + 1
 			if budgetReached(1) then
 				emitProgress(0.60 + 0.07 * (st.p3Idx / math_max(1, nCand)), "pass3")
@@ -4138,7 +4431,7 @@ function H.runDatasetSlice(st, allowYield, onProgress)
 		local okPass4a = pcall(function()
 			while st.p4aIdx <= nCand do
 				local cand = candidates[st.p4aIdx]
-				local cInfo = H.evaluateCraftedItem(cand.itemID, econKey, st.craftCache, st.ad)
+				local cInfo = H.evaluateCraftedItem(cand.itemID, econKey, st.craftCache, st.ad, st.boeCat)
 				cand.hasRecipe = cInfo.hasRecipe
 				cand.craftCost = cInfo.craftCost
 				cand.baseCraftCost = cInfo.baseCraftCost
@@ -4220,13 +4513,169 @@ function EFE.CancelAsyncBuild()
 	return S.asyncToken
 end
 
+function EFE.ApplyViewFilters(dataset, opts)
+	local ds = H.safeTbl(dataset)
+	if not ds or type(ds.rows) ~= "table" then return ds end
+	local o = H.safeTbl(opts) or C.EMPTY_TABLE
+
+	local maxBuy = H.safeNum(o.maxBuyCopper)
+	if maxBuy == nil then maxBuy = H.safeNum(ds.maxBuyCopper) end
+	if maxBuy == nil then maxBuy = C.DEFAULTS.maxBuyCopper end
+	maxBuy = math_floor(maxBuy)
+
+	local minProf = H.safeNum(o.minProfitCopper, true)
+	if minProf == nil then minProf = H.safeNum(ds.minProfitCopper, true) end
+	if minProf == nil then minProf = C.DEFAULTS.minProfitCopper end
+	minProf = math_floor(minProf)
+
+	local minRoi = H.safeNum(o.minRoiPct, true)
+	if minRoi == nil then minRoi = H.safeNum(ds.minRoiPct, true) end
+	if minRoi == nil then minRoi = C.DEFAULTS.minRoiPct end
+
+	local maxStock = H.safeNum(o.maxStock)
+	if maxStock == nil then maxStock = H.safeNum(ds.maxStock) end
+	if maxStock == nil then maxStock = C.DEFAULTS.maxStock end
+	maxStock = math_floor(maxStock)
+
+	local hideTraps
+	if o.hideDepositTraps ~= nil then
+		hideTraps = (o.hideDepositTraps == true)
+	else
+		hideTraps = (ds.hideDepositTraps ~= false)
+	end
+	local hideGlut
+	if o.hideCraftedGlut ~= nil then
+		hideGlut = (o.hideCraftedGlut == true)
+	else
+		hideGlut = (ds.hideCraftedGlut ~= false)
+	end
+
+	if ds.maxBuyCopper == maxBuy
+		and ds.minProfitCopper == minProf
+		and ds.minRoiPct == minRoi
+		and ds.maxStock == maxStock
+		and ds.hideDepositTraps == hideTraps
+		and ds.hideCraftedGlut == hideGlut
+		and o._force ~= true then
+		return ds
+	end
+
+	local minProfitChanged = (ds.minProfitCopper ~= minProf) or (o._force == true)
+	local sweepChanged = minProfitChanged or (ds.maxBuyCopper ~= maxBuy) or (ds.minRoiPct ~= minRoi)
+	local gateOpts = {
+		maxBuyCopper = maxBuy,
+		minProfitCopper = minProf,
+		minRoiPct = minRoi,
+		hideDepositTraps = hideTraps,
+		hideCraftedGlut = hideGlut,
+		maxStock = maxStock,
+	}
+
+	local rows = ds.rows
+	local p75Map = ds.bracketP75ByKey
+	for i = 1, #rows do
+		local row = rows[i]
+		if row then
+			if minProfitChanged and row.priceTier == 4 then
+				local buyCopper = row.buyCopper or 0
+				local depPerRelist = row.depPerRelist
+				local ahCutRate = row.ahCutRate or ds.ahCutRate or C.DEFAULT_FACTION_CUT
+				local p75 = p75Map and H.safeNum(p75Map[row.levelBracket or "1_19"]) or nil
+				local buy25 = math_floor(buyCopper * 2.5)
+				local bracketCeiling = math_max(buy25, p75 and math_floor(p75) or buy25)
+				local depForTarget = (depPerRelist and depPerRelist > 0) and depPerRelist or C.MIN_DEPOSIT_COPPER
+				local oneMinusCut = math_max(0.01, 1 - ahCutRate)
+				local rawTarget = math_max(
+					math_floor(buyCopper * 1.45),
+					math_floor((buyCopper + 3 * depForTarget + minProf) / oneMinusCut)
+				)
+				local testTargetCopper = math_min(rawTarget, bracketCeiling)
+				local maxRelists, depositBudget = H.computeStopLossBudget(testTargetCopper, buyCopper, depForTarget, ahCutRate)
+				local ceiling = H.safeNum(row.compCeilingCopper)
+				if ceiling and ceiling > 0 and ceiling < testTargetCopper then
+					testTargetCopper = math_floor(ceiling)
+					maxRelists, depositBudget = H.computeStopLossBudget(testTargetCopper, buyCopper, depForTarget, ahCutRate)
+					row.isCompCapped = true
+				else
+					row.isCompCapped = false
+				end
+				row.rawTarget = rawTarget
+				row.bracketCeiling = bracketCeiling
+				row.testTargetCopper = testTargetCopper
+				row.targetEvalPrice = testTargetCopper
+				row.baseTarget = testTargetCopper
+				row.maxRelists = maxRelists
+				row.depositBudget = depositBudget
+				row.priceTooltipLines = nil
+				if not row.depositUnknown and row.vendorSell ~= nil then
+					local depRes = EFE.ComputeDepositMetrics(
+						row.vendorSell, buyCopper, testTargetCopper, row.durationHours,
+						row.expRelists, row.isNeutral, row.expRelistsSource, row._personalRec
+					)
+					row.expFailedRelists = depRes.expFailedRelists
+					row.expDepositBurn = depRes.expDepositBurn
+					row.grossMargin = depRes.grossMargin
+					row.netProfit = depRes.netProfit
+					row.roiPct = depRes.roiPct
+					row.dmr = depRes.dmr
+					row.isDepositTrap = depRes.isDepositTrap
+					row.suggest2hHint = depRes.suggest2hHint == true
+					row.hint2hText = depRes.hint2hText
+					row.dmr2h = depRes.dmr2h
+					row.netProfit2h = depRes.netProfit2h
+					row.expDepositBurn2h = depRes.expDepositBurn2h
+					row.dep2h = depRes.dep2h
+					row.depositBonus = depRes.depositBonus
+					row.demandScore = (row.demandBase or 0) + (depRes.depositBonus or 0)
+				end
+			end
+			if sweepChanged and row.hasLadder == true then
+				local depView = {
+					depositUnknown = (row.depositUnknown == true),
+					netProfit = row.netProfit,
+					roiPct = row.roiPct,
+					isDepositTrap = (row.isDepositTrap == true),
+					ahCutRate = row.ahCutRate or ds.ahCutRate or C.DEFAULT_FACTION_CUT,
+					depPerRelist = row.depPerRelist or 0,
+					expFailedRelists = row.expFailedRelists or 0,
+				}
+				local sw = H.computeSweepMetrics(
+					row.liveLadder, row.buyCopper, row.liveCount or 1,
+					row.baseTarget or row.targetEvalPrice or 0, row.targetEvalPrice or 0,
+					depView, maxBuy, minProf, minRoi
+				)
+				row.hasLadder = sw.hasLadder
+				row.sweepExact = sw.sweepExact
+				row.sweepQty = sw.sweepQty
+				row.totalBuyCopper = sw.totalBuyCopper
+				row.totalSellCopper = sw.totalSellCopper
+				row.sweepNetProfit = sw.sweepNetProfit
+				row.sweepRoiPct = sw.sweepRoiPct
+				row.sweepTargetUnit = sw.sweepTargetUnit
+				row.sweepIsDepositTrap = sw.sweepIsDepositTrap
+				row.maxBuyableRung = sw.maxBuyableRung
+				row.competitiveCount = sw.competitiveCount
+			end
+		end
+	end
+
+	ds.maxBuyCopper = maxBuy
+	ds.minProfitCopper = minProf
+	ds.minRoiPct = minRoi
+	ds.maxStock = maxStock
+	ds.hideDepositTraps = hideTraps
+	ds.hideCraftedGlut = hideGlut
+	H.recomputeDatasetListAndReadyKPIs(ds, gateOpts)
+	return ds
+end
+
 function EFE.BuildDatasetAsync(ctx, onDone, onProgress)
 	S.asyncToken = S.asyncToken + 1
 	local myToken = S.asyncToken
 	local st = H.createBuildState(ctx)
 
 	if st.ctx.forceRebuild ~= true and S.datasetCache and S.datasetCache.cacheKey == st.cacheKey then
-		local cachedDs = S.datasetCache.dataset
+		local cachedDs = EFE.ApplyViewFilters(S.datasetCache.dataset, st.ctx)
 		if type(onProgress) == "function" then
 			pcall(onProgress, 1, "done")
 		end
@@ -4308,7 +4757,7 @@ end
 function EFE.BuildDataset(ctx)
 	local st = H.createBuildState(ctx)
 	if st.ctx.forceRebuild ~= true and S.datasetCache and S.datasetCache.cacheKey == st.cacheKey then
-		return S.datasetCache.dataset
+		return EFE.ApplyViewFilters(S.datasetCache.dataset, st.ctx)
 	end
 	local _, dataset = H.runDatasetSlice(st, false, nil)
 	return dataset
@@ -4602,7 +5051,7 @@ function EFE.BuildOverviewGroups(dataset, groupBy, filterOpts)
 		if mode == "extensions" and b.key == "no_suffix" then
 			sufPrem = 1.0
 		elseif #b.suffixRatios > 0 then
-			sufPrem = H.medianFloat(b.suffixRatios)
+			sufPrem = H.medianFloat(b.suffixRatios, true)
 		else
 			sufPrem = nil
 		end
@@ -4612,8 +5061,8 @@ function EFE.BuildOverviewGroups(dataset, groupBy, filterOpts)
 			groupBy = mode,
 			order = b.order,
 			activeVariants = b.activeVariants,
-			medianAsk = H.medianInt(b.asks),
-			avgSellCopper = H.medianInt(b.avgSells),
+			medianAsk = H.medianInt(b.asks, true),
+			avgSellCopper = H.medianInt(b.avgSells, true),
 			suffixPremium = sufPrem,
 			trapCount = b.trapCount,
 			trapSharePct = (b.activeVariants > 0) and (b.trapCount / b.activeVariants * 100) or 0,
@@ -4624,9 +5073,15 @@ function EFE.BuildOverviewGroups(dataset, groupBy, filterOpts)
 		}
 	end
 
-	local sortOpts = H.safeTbl(fo.sortOpts)
-	local sortCol = (sortOpts and H.safeStr(sortOpts.col)) or "goldPotential"
-	local sortAsc = (sortOpts and sortOpts.asc == true) or false
+	return EFE.SortOverviewGroups(out, H.safeTbl(fo.sortOpts))
+end
+
+function EFE.SortOverviewGroups(groups, sortOpts)
+	local out = H.safeTbl(groups)
+	if not out then return {} end
+	local so = H.safeTbl(sortOpts)
+	local sortCol = (so and H.safeStr(so.col)) or "goldPotential"
+	local sortAsc = (so and so.asc == true) or false
 
 	table_sort(out, function(a, b)
 		local cmp = H.compareWithNilLast(a[sortCol], b[sortCol], sortAsc)
@@ -4748,12 +5203,16 @@ function EFE.FilterAndSortOpportunities(dataset, filterOpts, sortOpts)
 				end
 			end
 			if ok and search ~= "" then
-				local hay = string_lower(table_concat({
-					r.name or "",
-					r.catFullLabel or "",
-					r.bracketLabel or "",
-					tostring(r.itemID or ""),
-				}, " "))
+				local hay = r._searchHay
+				if not hay then
+					hay = string_lower(table_concat({
+						r.name or "",
+						r.catFullLabel or "",
+						r.bracketLabel or "",
+						tostring(r.itemID or ""),
+					}, " "))
+					r._searchHay = hay
+				end
 				if not string_find(hay, search, 1, true) then
 					ok = false
 				end
@@ -4764,17 +5223,31 @@ function EFE.FilterAndSortOpportunities(dataset, filterOpts, sortOpts)
 		end
 	end
 
+	return EFE.SortOpportunityRows(out, so, sweepMode)
+end
+
+function EFE.SortOpportunityRows(rows, sortOpts, sweepMode)
+	local out = H.safeTbl(rows)
+	if not out then return {} end
+	local so = H.safeTbl(sortOpts) or C.EMPTY_TABLE
 	local col = H.safeStr(so.col) or "netProfit"
-	if sweepMode then
+	if sweepMode == true then
 		col = C.SWEEP_SORT_REMAP[col] or col
 	end
 	local asc = (so.asc == true)
-	table_sort(out, function(a, b)
-		local cmp = H.compareWithNilLast(a[col], b[col], asc)
-		if cmp ~= 0 then return cmp < 0 end
-		return tostring(a.variantKey or "") < tostring(b.variantKey or "")
-	end)
-
+	if col == "name" then
+		table_sort(out, function(a, b)
+			local cmp = H.compareWithNilLast(a._nameLower or a.name, b._nameLower or b.name, asc)
+			if cmp ~= 0 then return cmp < 0 end
+			return tostring(a.variantKey or "") < tostring(b.variantKey or "")
+		end)
+	else
+		table_sort(out, function(a, b)
+			local cmp = H.compareWithNilLast(a[col], b[col], asc)
+			if cmp ~= 0 then return cmp < 0 end
+			return tostring(a.variantKey or "") < tostring(b.variantKey or "")
+		end)
+	end
 	return out
 end
 
@@ -4957,12 +5430,8 @@ function EFE.StartTest(econKey, spec)
 
 	local name = H.safeStr(sp.name)
 	if not name or name == "" then
-		local ad = H.safeTbl(ns.ArmoryData)
-		local baseName = nil
-		if ad and type(ad.IsLoaded) == "function" and ad.IsLoaded() and type(ad.GetItem) == "function" then
-			local rec = ad.GetItem(itemID)
-			baseName = rec and H.safeStr(rec.name) or nil
-		end
+		local rec = H.resolveStaticItem(itemID, nil)
+		local baseName = rec and H.safeStr(rec.name) or nil
 		baseName = baseName or ("Item #" .. tostring(itemID))
 		local sufName = (suffixID ~= 0) and EFE.GetCanonicalSuffixName(suffixID) or nil
 		name = sufName and (baseName .. " " .. sufName) or baseName
@@ -5021,7 +5490,6 @@ function EFE.StartTest(econKey, spec)
 
 	list[#list + 1] = testRec
 	S.testRev = S.testRev + 1
-	S.datasetCache = nil
 	return testRec, nil
 end
 
@@ -5046,7 +5514,6 @@ function EFE.RecordRelist(econKey, testID, depOverride)
 	test.stopLossHit = H.computeTestStopLossHit(test)
 
 	S.testRev = S.testRev + 1
-	S.datasetCache = nil
 	return test
 end
 
@@ -5075,7 +5542,6 @@ function EFE.MarkTestSold(econKey, testID, soldCopper, soldAt)
 	test.netRealized = math_floor(soldC * (1 - ahCutRate)) - buyC - depNet
 
 	S.testRev = S.testRev + 1
-	S.datasetCache = nil
 	return test
 end
 
@@ -5098,7 +5564,6 @@ function EFE.StopTest(econKey, testID, reason)
 	end
 
 	S.testRev = S.testRev + 1
-	S.datasetCache = nil
 	return test
 end
 
@@ -5117,7 +5582,6 @@ function EFE.DeleteTest(econKey, testID)
 	H.pruneReconciledForTest(db, econ, tid)
 
 	S.testRev = S.testRev + 1
-	S.datasetCache = nil
 	return true
 end
 
@@ -5311,7 +5775,6 @@ function EFE.ReconcileTests(econKey)
 
 	if summary.updatedCount > 0 then
 		S.testRev = S.testRev + 1
-		S.datasetCache = nil
 	end
 	return summary
 end
@@ -5320,6 +5783,7 @@ function EFE.InvalidateCacheOnly()
 	S.datasetCache = nil
 	S.personalCacheByEcon = {}
 	S.canonicalSuffixMap = nil
+	S.craftCache = { key = nil, map = {} }
 	return true
 end
 

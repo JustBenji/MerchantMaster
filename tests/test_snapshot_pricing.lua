@@ -3369,14 +3369,14 @@ do
 	check(type(resolvedAuto) == "string" and resolvedAuto ~= "" and resolvedAuto ~= "auto" and resolvedAuto == resolvedNil,
 		"35a (#20): ResolveEconKey('auto') and ResolveEconKey(nil) resolve to active economy (" .. tostring(resolvedAuto) .. ")")
 
-	-- 35b. #12 multiDemandCache & macroItemSegCache LRU caps (<= 4096) + ClearEquipmentPricingCaches
+	-- 35b. #12 multiDemandCache (8192) & macroItemSegCache (4096) LRU caps + ClearEquipmentPricingCaches
 	ns.ClearEquipmentPricingCaches()
-	for id = 950001, 954300 do
+	for id = 950001, 958400 do
 		ns.GetMultiSourceDemand(id, econ)
 	end
 	local st1 = ns.Pricing.GetPricingCacheStats()
-	check(st1.multiDemandCount <= 4096 and st1.multiDemandCount == st1.multiDemandCap,
-		"35b (#12): multiDemandCache is LRU-capped at 4096 after 4,300 distinct items (got " .. tostring(st1.multiDemandCount) .. ")")
+	check(st1.multiDemandCap == 8192 and st1.multiDemandCount <= 8192 and st1.multiDemandCount == st1.multiDemandCap,
+		"35b (#12): multiDemandCache is LRU-capped at 8192 after 8,400 distinct items (got " .. tostring(st1.multiDemandCount) .. ")")
 
 	for id = 960001, 964300 do
 		ns.Pricing.GetItemSegmentKey(id, 4, 1)
@@ -3387,7 +3387,7 @@ do
 
 	local eqCleared = ns.ClearEquipmentPricingCaches()
 	local st3 = ns.Pricing.GetPricingCacheStats()
-	check(eqCleared.clearedMultiDemand == 4096 and eqCleared.clearedMacroSeg == 4096
+	check(eqCleared.clearedMultiDemand == 8192 and eqCleared.clearedMacroSeg == 4096
 		and st3.multiDemandCount == 0 and st3.macroItemSegCount == 0,
 		"35b (#12): ClearEquipmentPricingCaches empties both multiDemandCache and macroItemSegCache")
 

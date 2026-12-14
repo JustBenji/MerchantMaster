@@ -6917,6 +6917,10 @@ end
 			self._searchSeq = (self._searchSeq or 0) + 1
 			self._searchPending = nil
 			ns.GoblinFinanceUI.ApplyExternalSearch(self:GetText() or "", true)
+		elseif app.activeTab == "equip_flipper" and ns.EquipFlipperUI and ns.EquipFlipperUI.ApplyExternalSearch then
+			self._searchSeq = (self._searchSeq or 0) + 1
+			self._searchPending = nil
+			ns.EquipFlipperUI.ApplyExternalSearch(self:GetText() or "")
 		elseif self._searchPending then
 			self._searchSeq = (self._searchSeq or 0) + 1
 			self._searchPending = nil
@@ -6938,6 +6942,7 @@ end
 		if not panel:IsShown() then return end
 		local isDeepSearch = (self == app.ui.searchBox and app.activeTab == "deep_analysis" and ns.DeepAnalysis and ns.DeepAnalysis.ApplyExternalSearch)
 		local isGfSearch = (self == app.ui.searchBox and app.activeTab == "goblin_finance" and ns.GoblinFinanceUI and ns.GoblinFinanceUI.ApplyExternalSearch)
+		local isEfSearch = (self == app.ui.searchBox and app.activeTab == "equip_flipper" and ns.EquipFlipperUI and ns.EquipFlipperUI.ApplyExternalSearch)
 		if userInput and C_Timer and C_Timer.After then
 			local seq = self._searchSeq
 			self._searchPending = true
@@ -6949,6 +6954,8 @@ end
 							ns.DeepAnalysis.ApplyExternalSearch(self:GetText() or "", false)
 						elseif self == app.ui.searchBox and app.activeTab == "goblin_finance" and ns.GoblinFinanceUI and ns.GoblinFinanceUI.ApplyExternalSearch then
 							ns.GoblinFinanceUI.ApplyExternalSearch(self:GetText() or "", false)
+						elseif self == app.ui.searchBox and app.activeTab == "equip_flipper" and ns.EquipFlipperUI and ns.EquipFlipperUI.ApplyExternalSearch then
+							ns.EquipFlipperUI.ApplyExternalSearch(self:GetText() or "")
 						elseif app.refresh then
 							app.refresh()
 						end
@@ -6959,6 +6966,8 @@ end
 			ns.DeepAnalysis.ApplyExternalSearch(txt, false)
 		elseif isGfSearch then
 			ns.GoblinFinanceUI.ApplyExternalSearch(txt, false)
+		elseif isEfSearch then
+			ns.EquipFlipperUI.ApplyExternalSearch(txt)
 		elseif app.refresh then
 			app.refresh()
 		end
@@ -28713,6 +28722,7 @@ function app.resetEquipFlipperFilters()
 	app.resetSearchBox(app.ui and app.ui.searchBox)
 	if app.equipFlipperProvider and app.equipFlipperProvider.ResetFilters then
 		app.equipFlipperProvider.ResetFilters()
+		return
 	end
 	return app.refresh()
 end

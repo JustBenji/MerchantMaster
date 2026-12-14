@@ -722,11 +722,21 @@ do
 		end,
 	}
 
+	_G.Enum = _G.Enum or {}
+	local prevAHFilter7 = _G.Enum.AuctionHouseFilter
+	_G.Enum.AuctionHouseFilter = {
+		UncommonQuality = 3,
+		RareQuality = 4,
+		EpicQuality = 5,
+		LegendaryQuality = 6,
+	}
 	local okStart, reason = MarketScan.StartArmoryEquipmentScan()
+	_G.Enum.AuctionHouseFilter = prevAHFilter7
 	check(okStart == true and reason == "started",
 		"StartArmoryEquipmentScan starts cleanly when AH is open, got " .. tostring(okStart) .. "/" .. tostring(reason))
-	check(type(sentQuery) == "table" and type(sentQuery.filters) == "table" and #sentQuery.filters == 0,
-		"StartArmoryEquipmentScan sends filters = {} (all qualities: Common through Epic)")
+	check(type(sentQuery) == "table" and type(sentQuery.filters) == "table" and #sentQuery.filters == 4
+		and sentQuery.filters[1] == 3 and sentQuery.filters[2] == 4 and sentQuery.filters[3] == 5 and sentQuery.filters[4] == 6,
+		"StartArmoryEquipmentScan sends Uncommon/Rare/Epic/Legendary quality filters (no Poor/Common)")
 	check(type(sentQuery.itemClassFilters) == "table" and #sentQuery.itemClassFilters == 2
 		and sentQuery.itemClassFilters[1].classID == 2 and sentQuery.itemClassFilters[2].classID == 4,
 		"StartArmoryEquipmentScan queries weapons (classID=2) and armor (classID=4)")
@@ -5209,32 +5219,39 @@ do
 			check(ingestedQ0 == 1 and ArmoryDB.GetPrice("1411", "P32-Econ") == nil and ArmoryDB.GetPrice("10025", "P32-Econ") == 95000,
 				"AH-032: ArmoryDB rejects q==0 item (1411) while tracking q>=2 item (10025), ingested=" .. tostring(ingestedQ0))
 
-			-- (b2) Stripped/unloaded q==0 grey item (e.g. 40 Recruit's Boots) rejected in GetItemInfoInstant fallback via qualityHint, C_Item.GetItemQualityByID, or grey link (with 0 GetItemInfo calls)
+			-- (b2) Stripped/unloaded q<=1 grey/white items rejected in fallback via qualityHint, C_Item.GetItemQualityByID, or grey/white link (with 0 GetItemInfo calls)
 			local prevInst32 = _G.GetItemInfoInstant
 			local prevCItem32 = _G.C_Item
 			_G.GetItemInfoInstant = function(id)
-				if id == 40 or id == 998140 then return id, "Armor", "Cloth", "INVTYPE_FEET", 132540, 4, 1 end
+				if id == 40 or id == 998140 or id == 998142 or id == 998143 then return id, "Armor", "Cloth", "INVTYPE_FEET", 132540, 4, 1 end
 				return prevInst32 and prevInst32(id) or nil
 			end
 			_G.C_Item = {
 				GetItemInfoInstant = _G.GetItemInfoInstant,
 				GetItemQualityByID = function(id)
 					if id == 40 then return 0 end
+					if id == 998143 then return 1 end
 					return nil
 				end,
 			}
 			local ingFallback32 = ArmoryDB.IngestBrowseBatch({
 				{ itemID = 40, minPrice = 100, quality = 0 },
 				{ itemID = 40, minPrice = 120 }, -- nil qualityHint -> C_Item.GetItemQualityByID q==0 rejects
+				{ itemID = 998142, minPrice = 200, quality = 1 }, -- qualityHint q==1 rejects
+				{ itemID = 998143, minPrice = 250 }, -- nil qualityHint -> C_Item.GetItemQualityByID q==1 rejects
 				{ itemID = 998140, minPrice = 7500, quality = 2 }, -- uncatalogued green -> tracked
 			}, "P32-Econ")
 			local okRepQ0 = ArmoryDB.IngestReplicateRow("|cff9d9d9d|Hitem:40::::::::|h[Recruit's Boots]|h|r", 150, nil, "P32-Econ", 0)
 			local okRepLinkQ0 = ArmoryDB.IngestReplicateRow("|cff9d9d9d|Hitem:998141::::::::|h[Junk]|h|r", 150, nil, "P32-Econ")
+			local okRepQ1 = ArmoryDB.IngestReplicateRow("|cffffffff|Hitem:998142::::::::|h[Common Shirt]|h|r", 200, nil, "P32-Econ", 1)
+			local okRepLinkQ1 = ArmoryDB.IngestReplicateRow("|cffffffff|Hitem:998144::::::::|h[White Boots]|h|r", 250, nil, "P32-Econ")
 			_G.GetItemInfoInstant = prevInst32
 			_G.C_Item = prevCItem32
 			check(ingFallback32 == 1 and ArmoryDB.GetPrice("40", "P32-Econ") == nil
-				and ArmoryDB.GetPrice("998140", "P32-Econ") == 7500 and okRepQ0 == false and okRepLinkQ0 == false,
-				"AH-032: Stripped/uncatalogued q==0 grey item rejected in Step 4 fallback (qualityHint + GetItemQualityByID + grey link) while q==2 tracks")
+				and ArmoryDB.GetPrice("998142", "P32-Econ") == nil and ArmoryDB.GetPrice("998143", "P32-Econ") == nil
+				and ArmoryDB.GetPrice("998140", "P32-Econ") == 7500
+				and okRepQ0 == false and okRepLinkQ0 == false and okRepQ1 == false and okRepLinkQ1 == false,
+				"AH-032: Stripped/uncatalogued q<=1 grey/white items rejected in Step 4 fallback (qualityHint + GetItemQualityByID + grey/white link) while q==2 tracks")
 			ArmoryDB.Init(testDB)
 
 			-- (c) UI_Armory calls ArmoryEngine.Invalidate() whenever catalogBuildToken is invalidated/cancelled

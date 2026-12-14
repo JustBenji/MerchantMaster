@@ -93,11 +93,7 @@ C.LIST_FILTER_OPTIONS = {
 	{ key = "any",  label = "All (Show Bad)", short = "Any" },
 }
 
-C.DURATIONS = {
-	{ hours = 2,  label = "2h",  tip = "2-hour auction duration (5% vendor sell faction / 25% neutral deposit)." },
-	{ hours = 8,  label = "8h",  tip = "8-hour auction duration (20% vendor sell faction / 100% neutral deposit)." },
-	{ hours = 24, label = "24h", tip = "24-hour auction duration (60% vendor sell faction / 300% neutral deposit)." },
-}
+C.DEFAULT_DURATION_HOURS = 8
 
 C.TIER_SOURCE_CODE = {
 	[1] = "P",
@@ -159,7 +155,6 @@ C.DEFAULT_FILTERS = {
 	maxStock = 5,            -- 0 = Unlimited
 	listFilter = "all",      -- "all" | "good" | "bad" | "any"
 	sweepMode = false,
-	durationHours = 8,
 	bracketFilter = "all",
 	categoryFilter = "all",
 	extensionFilter = "all",
@@ -880,7 +875,6 @@ function H.savePrefs(dbArg)
 	if not p then return end
 	p.subView = S.subView
 	p.groupBy = S.groupBy
-	p.durationHours = S.filters.durationHours
 	p.hideDepositTraps = S.filters.hideDepositTraps == true
 	p.hideCraftedGlut = S.filters.hideCraftedGlut == true
 	p.maxStock = S.filters.maxStock
@@ -910,10 +904,6 @@ function H.loadPrefs(dbArg)
 	end
 	if p.groupBy == "brackets" or p.groupBy == "categories" or p.groupBy == "extensions" then
 		S.groupBy = p.groupBy
-	end
-	local dh = H.safeNum(p.durationHours, nil)
-	if dh == 2 or dh == 8 or dh == 24 then
-		S.filters.durationHours = dh
 	end
 	if type(p.hideDepositTraps) == "boolean" then
 		S.filters.hideDepositTraps = p.hideDepositTraps
@@ -1191,9 +1181,18 @@ function EFUI.SetRowListStatus(row, status)
 	else
 		H.showToast("Cleared list override for " .. nm .. ".", "info")
 	end
-	S.dataset = nil
+	if S.dataset and eng and type(eng.PatchRowListStatus) == "function" then
+		eng.PatchRowListStatus(S.dataset, pKey, econ)
+	else
+		S.dataset = nil
+	end
 	if S.view then
-		H.refreshDataAndRender()
+		if not S.dataset then
+			H.refreshDataAndRender()
+		else
+			H.updateKPIs()
+			H.renderActiveSubView()
+		end
 	end
 	return true, res
 end
@@ -1273,6 +1272,7 @@ function H.showOpportunityTooltip(owner, row)
 	H.requestVendorSellHydration(row)
 
 	local pal = H.getPalette()
+	local eng = H.getEngine()
 	local qHex = H.qualityHex(row.quality, { mode = "dark" })
 	local tier = row.priceTier or 4
 	local srcCode = C.TIER_SOURCE_CODE[tier] or "T"
@@ -1289,9 +1289,13 @@ function H.showOpportunityTooltip(owner, row)
 	-- Pricing tier & formula section
 	gt:AddLine(" ", 1, 1, 1)
 	gt:AddLine(format("Pricing Source: [%s] T%d - %s", srcCode, tier, tierLbl), 1, 0.84, 0.25)
-	if type(row.priceTooltipLines) == "table" then
-		for i = 1, #row.priceTooltipLines do
-			local ln = row.priceTooltipLines[i]
+	local pLines = row.priceTooltipLines
+	if type(pLines) ~= "table" and eng and type(eng.GetPriceTooltipLines) == "function" then
+		pLines = eng.GetPriceTooltipLines(row)
+	end
+	if type(pLines) == "table" then
+		for i = 1, #pLines do
+			local ln = pLines[i]
 			if type(ln) == "string" and ln ~= "" then
 				gt:AddLine(ln, 0.92, 0.94, 0.98, true)
 			end
@@ -1422,7 +1426,7 @@ function H.showOpportunityTooltip(owner, row)
 			or (row.vendorSellSource == "est" and "Est")
 			or "Live"
 		gt:AddDoubleLine(
-			format("Per-Relist Deposit (%dh)", row.durationHours or 8),
+			"Per-Relist Deposit",
 			format("%s (Vendor %s, %s)", H.formatMoney(row.depPerRelist), H.formatMoney(row.vendorSell), vsTag),
 			0.75, 0.78, 0.84, 1, 1, 1
 		)
@@ -1450,9 +1454,6 @@ function H.showOpportunityTooltip(owner, row)
 		)
 		if row.isDepositTrap then
 			gt:AddLine("DEPOSIT TRAP: DMR exceeds 35% gate or single relist exceeds 25% of gross margin.", 1.0, 0.36, 0.38, true)
-		end
-		if row.suggest2hHint == true and type(row.hint2hText) == "string" and row.hint2hText ~= "" then
-			gt:AddLine(row.hint2hText, 0.45, 0.86, 1.0, true)
 		end
 	end
 
@@ -1484,7 +1485,7 @@ function H.showTestTooltip(owner, t)
 	gt:AddDoubleLine("Buy Cost", H.formatMoney(t.buyCopper), 0.75, 0.78, 0.84, 1, 1, 1)
 	gt:AddDoubleLine("Target Price", H.formatMoney(t.targetCopper), 0.75, 0.78, 0.84, 0.45, 0.85, 1)
 	gt:AddDoubleLine(
-		format("Per-Relist Dep (%dh)", t.durationHours or 8),
+		"Per-Relist Dep",
 		H.formatMoney(t.depPerRelist),
 		0.75, 0.78, 0.84, 1, 1, 1
 	)
@@ -2300,7 +2301,7 @@ function B.createTable(parent, topOffset, subKey, tabKey, rawCols, bindFn, empty
 					H.syncHostSortForTable(subKey, tabKey)
 					H.savePrefs()
 					if type(tbl.updateHeaders) == "function" then pcall(tbl.updateHeaders) end
-					H.renderActiveSubView()
+					H.resortActiveSubView()
 				end)
 			else
 				hbtn:SetScript("OnClick", nil)
@@ -2395,6 +2396,16 @@ end
 -- Market Test Row Actions & Combat-Safe Popovers (Test Creation & Sold Settlement)
 ---------------------------------------------------------------------------------------------------
 
+function H.refreshAfterTestMutation()
+	if not S.view then return end
+	if not S.dataset then
+		H.refreshDataAndRender()
+	else
+		H.updateKPIs()
+		H.renderActiveSubView()
+	end
+end
+
 function H.recordManualRelist(testRec)
 	if type(testRec) ~= "table" or not testRec.id then return end
 	local eng = H.getEngine()
@@ -2408,8 +2419,7 @@ function H.recordManualRelist(testRec)
 		else
 			H.showToast(format("Relist #%d logged for %s.", tot, tostring(updated.name)), "info")
 		end
-		S.dataset = nil
-		H.refreshDataAndRender()
+		H.refreshAfterTestMutation()
 	end
 end
 
@@ -2421,8 +2431,7 @@ function H.stopTestRow(testRec)
 	local updated = eng.StopTest(econ, testRec.id, "manual")
 	if updated then
 		H.showToast("Stopped Market Test: " .. tostring(updated.name), "info")
-		S.dataset = nil
-		H.refreshDataAndRender()
+		H.refreshAfterTestMutation()
 	end
 end
 
@@ -2434,8 +2443,7 @@ function H.removeTestRow(testRec)
 	local ok = eng.DeleteTest(econ, testRec.id)
 	if ok then
 		H.showToast("Removed Market Test: " .. tostring(testRec.name), "info")
-		S.dataset = nil
-		H.refreshDataAndRender()
+		H.refreshAfterTestMutation()
 	end
 end
 
@@ -2557,7 +2565,7 @@ function B.ensureTestPopover()
 	catcher:Hide()
 
 	local pop = _G.CreateFrame("Frame", nil, v)
-	pop:SetSize(316, 226)
+	pop:SetSize(316, 198)
 	pop:SetPoint("CENTER", v, "CENTER", 0, 20)
 	if pop.SetFrameStrata then pop:SetFrameStrata("DIALOG") end
 	if v.GetFrameLevel and pop.SetFrameLevel then pop:SetFrameLevel((v:GetFrameLevel() or 2) + 80) end
@@ -2615,29 +2623,9 @@ function B.ensureTestPopover()
 	end)
 	pop.relBox:SetPoint("LEFT", pop, "TOPLEFT", 104, -124)
 
-	pop.durLbl = H.makeFS(pop, 10, "regular", "LEFT")
-	pop.durLbl:SetPoint("TOPLEFT", pop, "TOPLEFT", 14, -148)
-	pop.durLbl:SetText("Duration:")
-	pop.durBtns = {}
-	local prevDur
-	for i = 1, #C.DURATIONS do
-		local dSpec = C.DURATIONS[i]
-		local b = H.makeBtn(pop, dSpec.label, 38, 20, "secondary", function()
-			pop._durationHours = dSpec.hours
-			H.updateTestPopoverPreview(pop)
-		end, { pill = true, fontSize = 10 })
-		if i == 1 then
-			b:SetPoint("LEFT", pop, "TOPLEFT", 104, -154)
-		else
-			b:SetPoint("LEFT", prevDur, "RIGHT", 4, 0)
-		end
-		prevDur = b
-		pop.durBtns[dSpec.hours] = b
-	end
-
 	pop.previewFs = H.makeFS(pop, 10, "regular", "LEFT")
-	pop.previewFs:SetPoint("TOPLEFT", pop, "TOPLEFT", 14, -176)
-	pop.previewFs:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -14, -176)
+	pop.previewFs:SetPoint("TOPLEFT", pop, "TOPLEFT", 14, -148)
+	pop.previewFs:SetPoint("TOPRIGHT", pop, "TOPRIGHT", -14, -148)
 	pop.previewFs:SetText("")
 
 	pop.confirmBtn = H.makeBtn(pop, "Start Test", 96, 24, "primary", function()
@@ -2661,11 +2649,7 @@ end
 
 function H.updateTestPopoverPreview(pop)
 	if not pop then return end
-	local pal = H.getPalette()
-	local hrs = pop._durationHours or S.filters.durationHours or 8
-	for dh, btn in pairs(pop.durBtns or {}) do
-		H.styleSegButton(btn, dh == hrs, pal)
-	end
+	local hrs = C.DEFAULT_DURATION_HOURS
 	local row = pop._row
 	local maxRel = max(0, floor(H.safeNum(pop.relBox and pop.relBox:GetText(), row and row.maxRelists or 5) or 0))
 	local depPer = (row and H.safeNum(row.depPerRelist, nil)) or 100
@@ -2677,8 +2661,8 @@ function H.updateTestPopoverPreview(pop)
 	end
 	pop._depPerRelist = depPer
 	if pop.previewFs then
-		pop.previewFs:SetText(format("Deposit/relist (%dh): %s  |  Budget: %s",
-			hrs, H.formatMoney(depPer), H.formatMoney(depPer * maxRel)))
+		pop.previewFs:SetText(format("Deposit/relist: %s  |  Budget: %s",
+			H.formatMoney(depPer), H.formatMoney(depPer * maxRel)))
 	end
 end
 
@@ -2688,7 +2672,6 @@ function H.openTestPopover(row)
 	local pop = B.ensureTestPopover()
 	if not pop then return false end
 	pop._row = row
-	pop._durationHours = row.durationHours or S.filters.durationHours or 8
 	local targetDef = row.avgSellCopper or row.testTargetCopper or floor((row.buyCopper or 10000) * 1.5)
 	local maxRelDef = H.safeNum(row.maxRelists, 5) or 5
 
@@ -2726,7 +2709,7 @@ function H.confirmTestPopover(pop)
 		buyCopper = buyCopper,
 		targetCopper = targetCopper,
 		maxRelists = maxRel,
-		durationHours = pop._durationHours or S.filters.durationHours or 8,
+		durationHours = C.DEFAULT_DURATION_HOURS,
 		depPerRelist = pop._depPerRelist,
 	})
 	if testRec then
@@ -2839,8 +2822,7 @@ function H.confirmSoldPopover(pop)
 	if updated then
 		pop:Hide()
 		H.showToast(format("Settled %s (Net P/L: %s).", tostring(updated.name), H.formatMoney(updated.netRealized, true)), "success")
-		S.dataset = nil
-		H.refreshDataAndRender()
+		H.refreshAfterTestMutation()
 	else
 		H.showToast("Could not settle Market Test.", "warning")
 	end
@@ -2859,9 +2841,11 @@ function H.themePopovers()
 			if pop.itemFs then
 				H.setTextColor(pop.itemFs, (isLight and not isCustom) and (pal.textBlue or pal.text) or (pal.gold or pal.text))
 			end
-			for _, lbl in ipairs({ pop.buyLbl, pop.targetLbl, pop.relLbl, pop.durLbl, pop.soldLbl, pop.previewFs, pop.infoFs }) do
+			for _, lbl in ipairs({ pop.buyLbl, pop.targetLbl, pop.relLbl, pop.soldLbl, pop.previewFs, pop.infoFs }) do
 				if lbl then H.setTextColor(lbl, pal.textSecondary or pal.text) end
 			end
+			if pop.confirmBtn then H.styleSegButton(pop.confirmBtn, true, pal) end
+			if pop.cancelBtn then H.styleSegButton(pop.cancelBtn, false, pal) end
 			for _, eb in ipairs({ pop.buyBox, pop.targetBox, pop.relBox, pop.soldBox }) do
 				if eb then
 					H.setTextColor(eb, pal.text)
@@ -2946,7 +2930,7 @@ function B.buildTopBar(body, v)
 		prevTab = btn
 	end
 
-	-- Right controls: Scan Equipment AH | Scan Age Pill | Duration 2h/8h/24h | Hide Deposit Traps
+	-- Right controls: Scan Equipment AH | Scan Age Pill | Hide Deposit Traps
 	v.scanBtn = H.makeBtn(bar, "Scan Equipment AH", 122, 24, "primary", function()
 		H.runEquipmentScanClick()
 	end, { pill = true, fontSize = 10 })
@@ -2959,31 +2943,11 @@ function B.buildTopBar(body, v)
 		v.scanAgePill.frame:SetPoint("RIGHT", v.scanBtn, "LEFT", -6, 0)
 	end
 
-	v.durationBtns = {}
 	local rightAnchor = (v.scanAgePill and v.scanAgePill.frame) or v.scanBtn
-	for i = #C.DURATIONS, 1, -1 do
-		local dSpec = C.DURATIONS[i]
-		local bw = (dSpec.hours == 24) and 32 or 26
-		local btn = H.makeBtn(bar, dSpec.label, bw, 22, (S.filters.durationHours == dSpec.hours) and "primary" or "secondary", function()
-			EFUI.SetFilterOption("durationHours", dSpec.hours)
-		end, { pill = true, fontSize = 10 })
-		if i == #C.DURATIONS then
-			btn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
-		else
-			btn:SetPoint("RIGHT", v.durationBtns[C.DURATIONS[i + 1].hours], "LEFT", -2, 0)
-		end
-		H.attachTooltip(btn, "Duration " .. dSpec.label, dSpec.tip, "ANCHOR_BOTTOM")
-		v.durationBtns[dSpec.hours] = btn
-	end
-
-	v.durationLbl = H.makeFS(bar, 10, "regular", "RIGHT")
-	v.durationLbl:SetPoint("RIGHT", v.durationBtns[2], "LEFT", -4, 0)
-	v.durationLbl:SetText("Dur:")
-
 	v.hideTrapsBtn = H.makeBtn(bar, "Hide Traps: ON", 96, 22, "primary", function()
 		EFUI.SetFilterOption("hideDepositTraps", not S.filters.hideDepositTraps)
 	end, { pill = true, fontSize = 10 })
-	v.hideTrapsBtn:SetPoint("RIGHT", v.durationLbl, "LEFT", -8, 0)
+	v.hideTrapsBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
 	H.attachTooltip(v.hideTrapsBtn, "Hide Deposit Traps", "Hide high-deposit traps (DMR > 35% or uncached vendor sell). Toggle OFF to inspect traps with badges.", "ANCHOR_BOTTOM")
 end
 
@@ -3366,8 +3330,7 @@ function B.buildSubViewPanes(body, v)
 		if type(res) == "table" and (res.updatedCount or 0) > 0 then
 			H.showToast(format("Reconciled %d ledger events (%d sold, %d stop-loss warnings).",
 				res.updatedCount or 0, res.soldCount or 0, res.stoppedWarnCount or 0), "success")
-			S.dataset = nil
-			H.refreshDataAndRender()
+			H.refreshAfterTestMutation()
 		else
 			H.showToast("Market Tests are up to date with personal AH ledger.", "info")
 		end
@@ -3470,9 +3433,6 @@ function H.syncFilterControls()
 	end
 	for k, btn in pairs(v.testFilterBtns or {}) do
 		H.styleSegButton(btn, k == S.filters.testStatusFilter, pal)
-	end
-	for dh, btn in pairs(v.durationBtns or {}) do
-		H.styleSegButton(btn, dh == S.filters.durationHours, pal)
 	end
 	if v.hideTrapsBtn then
 		H.setBtnText(v.hideTrapsBtn, S.filters.hideDepositTraps and "Hide Traps: ON" or "Hide Traps: OFF")
@@ -3672,7 +3632,7 @@ function H.updateKPIs()
 		local pot = (ds and ds.goldPotential) or 0
 		cPot.valueFs:SetText((pot > 0) and H.formatMoney(pot) or "-")
 		local houseTag = (ds and ds.isNeutral) and "Neutral 15%" or "Faction 5%"
-		cPot.subFs:SetText(format("%dh  |  %s", S.filters.durationHours or 8, houseTag))
+		cPot.subFs:SetText(houseTag)
 	end
 end
 
@@ -3729,7 +3689,7 @@ function H.applyTheme()
 	end
 
 	for _, fs in ipairs({
-		v.durationLbl, v.overviewGroupLbl, v.overviewHintFs,
+		v.overviewGroupLbl, v.overviewHintFs,
 		v.maxBuyLbl, v.minProfitLbl, v.minRoiLbl, v.maxStockLbl, v.oppCountFs, v.testsSummaryFs,
 	}) do
 		if fs then H.setTextColor(fs, pal.textSecondary or pal.text) end
@@ -3825,8 +3785,51 @@ function H.maybeAutoReconcile(econ)
 	S.lastReconcileSalesVer = salesVer
 	local res = eng.ReconcileTests(econ)
 	if type(res) == "table" and (res.updatedCount or 0) > 0 then
-		S.dataset = nil
+		-- Tests tab reads eng.GetTests(econ); keep cached Opportunities dataset intact
 	end
+end
+
+function H.resortActiveSubView()
+	local v = S.view
+	if not v then return end
+	if not S.dataset then
+		H.renderActiveSubView()
+		return
+	end
+	local eng = H.getEngine()
+	if S.subView == "overview" then
+		local rows = S.overviewRows
+		if type(rows) == "table" and eng and type(eng.SortOverviewGroups) == "function" then
+			eng.SortOverviewGroups(rows, S.sortByView.overview)
+			if S.tables.overview and S.tables.overview.setRows then
+				S.tables.overview.setRows(rows)
+			end
+			return
+		end
+	elseif S.subView == "opportunities" then
+		S.sortByView.opportunities.col = H.normalizeOppSortCol(S.sortByView.opportunities.col)
+		H.syncHostSortForTable("opportunities", "equip_flipper")
+		local rows = S.opportunityRows
+		if type(rows) == "table" and eng and type(eng.SortOpportunityRows) == "function" then
+			eng.SortOpportunityRows(rows, S.sortByView.opportunities, S.filters.sweepMode == true)
+			H.syncOppHeaders()
+			if S.tables.opportunities and S.tables.opportunities.setRows then
+				S.tables.opportunities.setRows(rows)
+			end
+			return
+		end
+	else
+		local rows = S.testRows
+		if type(rows) == "table" then
+			local sorted = H.sortTestRows(rows, S.sortByView.tests)
+			S.testRows = sorted
+			if S.tables.tests and S.tables.tests.setRows then
+				S.tables.tests.setRows(sorted)
+			end
+			return
+		end
+	end
+	H.renderActiveSubView()
 end
 
 function H.syncSubViewContainers(v)
@@ -3999,13 +4002,6 @@ end
 
 function H.makeBuildSig(econ)
 	return tostring(econ or "")
-		.. "|" .. tostring(S.filters.durationHours)
-		.. "|" .. tostring(S.filters.minProfitCopper)
-		.. "|" .. tostring(S.filters.maxBuyCopper)
-		.. "|" .. tostring(S.filters.minRoiPct)
-		.. "|" .. tostring(S.filters.maxStock)
-		.. "|" .. tostring(S.filters.hideDepositTraps == true)
-		.. "|" .. tostring(S.filters.hideCraftedGlut == true)
 end
 
 function H.refreshDataAndRender(opts)
@@ -4044,7 +4040,7 @@ function H.refreshDataAndRender(opts)
 		econKey = econ,
 		econInfo = ctx.econInfo,
 		priceBank = ctx.priceBank,
-		durationHours = S.filters.durationHours,
+		durationHours = C.DEFAULT_DURATION_HOURS,
 		minProfitCopper = S.filters.minProfitCopper,
 		maxBuyCopper = S.filters.maxBuyCopper,
 		minRoiPct = S.filters.minRoiPct,
@@ -4213,7 +4209,16 @@ function EFUI.ResetFilters()
 	H.savePrefs()
 	if S.view then
 		H.syncFilterControls()
-		H.refreshDataAndRender()
+		if S.dataset then
+			local eng = H.getEngine()
+			if eng and type(eng.ApplyViewFilters) == "function" then
+				eng.ApplyViewFilters(S.dataset, S.filters)
+			end
+			H.updateKPIs()
+			H.renderActiveSubView()
+		else
+			H.refreshDataAndRender()
+		end
 	end
 end
 
@@ -4297,49 +4302,50 @@ function EFUI.DrilldownFromOverview(groupRowOrMode, maybeKey, maybeLabel)
 	return true
 end
 
+function EFUI.ApplyExternalSearch(searchText)
+	S.searchOverride = H.safeStr(searchText, "") or ""
+	if S.view and S.dataset and H.shown(S.view) then
+		H.renderActiveSubView()
+	end
+end
+
 function EFUI.SetFilterOption(key, value)
 	if type(key) ~= "string" then return false end
-	local needRebuild = false
-	if key == "durationHours" then
-		local dh = H.safeNum(value, nil)
-		if dh ~= 2 and dh ~= 8 and dh ~= 24 then return false end
-		if S.filters.durationHours ~= dh then
-			S.filters.durationHours = dh
-			needRebuild = true
-		end
-	elseif key == "maxBuyCopper" then
+	local screeningChanged = false
+	if key == "maxBuyCopper" then
 		local vNum = H.safeNum(value, nil)
 		if vNum == nil or vNum < 0 then return false end
 		local nextVal = floor(vNum)
 		if S.filters.maxBuyCopper ~= nextVal then
 			S.filters.maxBuyCopper = nextVal
-			needRebuild = true
+			screeningChanged = true
 		end
 	elseif key == "minProfitCopper" then
 		local vNum = H.safeNum(value, nil)
 		if vNum == nil then return false end
-		if S.filters.minProfitCopper ~= floor(vNum) then
-			S.filters.minProfitCopper = floor(vNum)
-			needRebuild = true
+		local nextVal = floor(vNum)
+		if S.filters.minProfitCopper ~= nextVal then
+			S.filters.minProfitCopper = nextVal
+			screeningChanged = true
 		end
 	elseif key == "minRoiPct" then
 		local vNum = H.safeNum(value, nil)
 		if vNum == nil then return false end
 		if S.filters.minRoiPct ~= vNum then
 			S.filters.minRoiPct = vNum
-			needRebuild = true
+			screeningChanged = true
 		end
 	elseif key == "hideDepositTraps" then
 		local nextVal = (value == true)
 		if S.filters.hideDepositTraps ~= nextVal then
 			S.filters.hideDepositTraps = nextVal
-			needRebuild = true
+			screeningChanged = true
 		end
 	elseif key == "hideCraftedGlut" then
 		local nextVal = (value == true)
 		if S.filters.hideCraftedGlut ~= nextVal then
 			S.filters.hideCraftedGlut = nextVal
-			needRebuild = true
+			screeningChanged = true
 		end
 	elseif key == "maxStock" then
 		local vNum = H.safeNum(value, nil)
@@ -4347,7 +4353,7 @@ function EFUI.SetFilterOption(key, value)
 		local nextVal = floor(vNum)
 		if S.filters.maxStock ~= nextVal then
 			S.filters.maxStock = nextVal
-			needRebuild = true
+			screeningChanged = true
 		end
 	elseif key == "listFilter" then
 		if value == "all" or value == "good" or value == "bad" or value == "any" or value == "neutral" then
@@ -4389,10 +4395,16 @@ function EFUI.SetFilterOption(key, value)
 	H.savePrefs()
 	if S.view then
 		H.syncFilterControls()
-		if needRebuild or not S.dataset then
-			S.dataset = nil
+		if not S.dataset then
 			H.refreshDataAndRender()
 		else
+			if screeningChanged then
+				local eng = H.getEngine()
+				if eng and type(eng.ApplyViewFilters) == "function" then
+					eng.ApplyViewFilters(S.dataset, S.filters)
+				end
+				H.updateKPIs()
+			end
 			H.renderActiveSubView()
 		end
 	end
@@ -4423,7 +4435,7 @@ function EFUI.StartTestFromRow(row, overrides)
 		name = row.name,
 		buyCopper = ov.buyCopper or row.buyCopper,
 		targetCopper = ov.targetCopper or row.avgSellCopper or row.testTargetCopper,
-		durationHours = ov.durationHours or row.durationHours or S.filters.durationHours or 8,
+		durationHours = ov.durationHours or C.DEFAULT_DURATION_HOURS,
 		depPerRelist = ov.depPerRelist or row.depPerRelist,
 		vendorSell = row.vendorSell,
 		maxRelists = (ov.maxRelists ~= nil) and ov.maxRelists or row.maxRelists,
@@ -4440,10 +4452,7 @@ function EFUI.StartTestFromRow(row, overrides)
 		return nil, err
 	end
 	H.showToast("Started Market Test for " .. tostring(testRec.name) .. ".", "success")
-	S.dataset = nil
-	if S.view then
-		H.refreshDataAndRender()
-	end
+	H.refreshAfterTestMutation()
 	return testRec, nil
 end
 
@@ -4475,10 +4484,9 @@ function EFUI.Layout(w, h, deferScrollRefresh)
 		local showPill = (width >= 860)
 		v.scanAgePill.frame:SetShown(showPill)
 		local rightAnchor = showPill and v.scanAgePill.frame or v.scanBtn
-		local btn24 = v.durationBtns and v.durationBtns[24]
-		if btn24 and rightAnchor then
-			btn24:ClearAllPoints()
-			btn24:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
+		if v.hideTrapsBtn and rightAnchor then
+			v.hideTrapsBtn:ClearAllPoints()
+			v.hideTrapsBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
 		end
 	end
 
@@ -4748,7 +4756,6 @@ function EFUI.Create(parent, ctx)
 		subViewTabs = v.subViewTabs,
 		scanBtn = v.scanBtn,
 		scanAgePill = v.scanAgePill,
-		durationBtns = v.durationBtns,
 		hideTrapsBtn = v.hideTrapsBtn,
 		hideGlutBtn = v.hideGlutBtn,
 		kpiStrip = v.kpiStrip,

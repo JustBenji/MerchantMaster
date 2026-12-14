@@ -15,6 +15,7 @@ Libs\LibDBIcon-1.0.lua
 Data_CratesAndWrits.lua
 Data_Recipes.lua
 Data_DisenchantMeta.lua
+Data_BoECatalog.lua
 Disenchant.lua
 Pricing.lua
 Calculators.lua

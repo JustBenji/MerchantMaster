@@ -81,13 +81,19 @@ do
 	check(type(ArmoryData.IsLoaded) == "function" and ArmoryData.IsLoaded() == false,
 		"G1: Zero login decode: ArmoryData.IsLoaded() == false at boot before opening Equipment Flipper")
 
-	-- 1B. Exact 72 TOC files and load order right after UI_Sniper.lua
-	eq(#host.tocFiles, 72, "G1: MerchantMaster.toc lists exactly 72 Lua files")
-	eq(host.COUNTS.tocFiles, 72, "G1: catalog_counts.tocFiles == 72")
+	-- 1B. Exact 73 TOC files and load order right after Data_DisenchantMeta.lua and UI_Sniper.lua
+	check(type(ns.BoECatalog) == "table" and ns.BoECatalog.IsLoaded() == false,
+		"G1: Zero login decode: BoECatalog.IsLoaded() == false at boot before opening Equipment Flipper")
+	eq(#host.tocFiles, 73, "G1: MerchantMaster.toc lists exactly 73 Lua files")
+	eq(host.COUNTS.tocFiles, 73, "G1: catalog_counts.tocFiles == 73")
 	local tocIdx = {}
 	for i, fname in ipairs(host.tocFiles) do
 		tocIdx[fname] = i
 	end
+	check(tocIdx["Data_DisenchantMeta.lua"] ~= nil and tocIdx["Data_BoECatalog.lua"] ~= nil,
+		"G1: Data_DisenchantMeta.lua and Data_BoECatalog.lua present in TOC")
+	eq(tocIdx["Data_BoECatalog.lua"], tocIdx["Data_DisenchantMeta.lua"] + 1,
+		"G1: Data_BoECatalog.lua loads immediately after Data_DisenchantMeta.lua")
 	check(tocIdx["UI_Sniper.lua"] ~= nil and tocIdx["EquipFlipperEngine.lua"] ~= nil and tocIdx["UI_EquipFlipper.lua"] ~= nil,
 		"G1: UI_Sniper.lua, EquipFlipperEngine.lua, and UI_EquipFlipper.lua present in TOC")
 	eq(tocIdx["EquipFlipperEngine.lua"], tocIdx["UI_Sniper.lua"] + 1,
@@ -1891,16 +1897,19 @@ do
 		end
 	end
 
-	-- Nit #2 regression: Live theme switch while testPopover is shown repaints active duration pill
+	-- Nit #2 regression: Duration buttons removed; live theme switch while testPopover is shown repaints confirmBtn/cancelBtn
 	API.SetSkin("standard")
 	Theme.SetMode("dark")
-	EFUI._test.openTestPopover({ itemID = 10504, name = "Green Lens", buyCopper = 100000, avgSellCopper = 200000, maxRelists = 4, durationHours = 8 })
+	EFUI._test.openTestPopover({ itemID = 10504, name = "Green Lens", buyCopper = 100000, avgSellCopper = 200000, maxRelists = 4 })
 	Theme.SetMode("light")
-	local dur8 = EFUI._test.testPopover and EFUI._test.testPopover.durBtns and EFUI._test.testPopover.durBtns[8]
-	check(dur8 ~= nil and dur8._mmPlate ~= nil and type(dur8._mmPlate._baseFill) == "table",
-		"G9-reg: testPopover active duration button has painted plate on live theme switch")
-	approx(dur8._mmPlate._baseFill[3], 0.78, 0.05,
-		"G9-reg: Live dark->light theme switch repaints active testPopover duration pill to Apple Light active blue")
+	local pop = EFUI._test.testPopover
+	check(pop ~= nil and pop.durBtns == nil and EFUI._test.durationBtns == nil,
+		"G9-reg: Duration buttons (2h/8h/24h) removed from testPopover and top bar")
+	local cbtn = pop and pop.confirmBtn
+	check(cbtn ~= nil and cbtn._mmPlate ~= nil and type(cbtn._mmPlate._baseFill) == "table",
+		"G9-reg: testPopover confirmBtn has painted plate on live theme switch")
+	approx(cbtn._mmPlate._baseFill[3], 0.78, 0.05,
+		"G9-reg: Live dark->light theme switch repaints testPopover confirmBtn to Apple Light active blue")
 	EFUI.CloseModals()
 
 	-- Nit #4 regression: Sniper Workspace Bar matches UI_Sniper.lua (glass_r10 & exact button widths)
@@ -2225,6 +2234,7 @@ do
 	end
 
 	local targetFiles = {
+		"Data_BoECatalog.lua",
 		"EquipFlipperEngine.lua",
 		"UI_EquipFlipper.lua",
 		"ArmoryDB.lua",
@@ -2891,12 +2901,16 @@ do
 			eq(rowEst.vendorSellSource, "est", "G11E-tier3: 273884 resolves Tier 3 'est' from SELL_PRICE_MEDIANS")
 			check((rowEst.vendorSell or 0) > 0 and rowEst.depositUnknown == false and rowEst.needsLiveHydration == true,
 				"G11E-tier3: 273884 Tier 3 est has positive vendorSell, depositUnknown=false, needsLiveHydration=true")
-			-- Without SELL_PRICE_MEDIANS, 273884 degrades cleanly to depositUnknown == true
+			-- Without SELL_PRICE_MEDIANS (or BoECatalog est sellPrice), 273884 degrades cleanly to depositUnknown == true
 			local savedMedians = ArmoryData.SELL_PRICE_MEDIANS
+			local boe273884 = ns.BoECatalog and ns.BoECatalog.GetItem(273884)
+			local savedBoeSell = boe273884 and boe273884.sellPrice or nil
 			ArmoryData.SELL_PRICE_MEDIANS = nil
+			if boe273884 then boe273884.sellPrice = nil end
 			EFE.Invalidate()
 			local dsUnk = prevBuild({ econKey = econ, forceRebuild = true })
 			ArmoryData.SELL_PRICE_MEDIANS = savedMedians
+			if boe273884 then boe273884.sellPrice = savedBoeSell end
 			local rowUnk = dsUnk.rowsByKey[k273884]
 			check(rowUnk ~= nil and rowUnk.depositUnknown == true and rowUnk.isDepositTrap == true and rowUnk.needsLiveHydration == true,
 				"G11E-tier3: Missing DB2 sellPrice + missing median yields depositUnknown=true & isDepositTrap=true")
@@ -4297,7 +4311,7 @@ do
 			check(allTip:find("ROI", 1, true) ~= nil, "G18-F22: Tooltip includes ROI %")
 			check(allTip:find("Base/d", 1, true) ~= nil, "G18-F22: Tooltip includes Base/d")
 			check(allTip:find("Exp. Deposit Burn", 1, true) ~= nil, "G18-F22: Tooltip includes Exp. Deposit Burn")
-			check(allTip:find("Switch to 2h duration", 1, true) ~= nil, "G18-F22: Tooltip includes 2h hint")
+			check(allTip:find("Switch to 2h duration", 1, true) == nil, "G18-F22: Tooltip omits 2h hint")
 			check(allTip:find("Comp Ceiling", 1, true) ~= nil and allTip:find("All SP Sub B", 1, true) ~= nil,
 				"G18-F22: Tooltip includes Comp Ceiling & substitute name")
 			check(allTip:find("Qualifying Sweep Qty", 1, true) ~= nil and allTip:find("Max Buyable Rung", 1, true) ~= nil,
@@ -4454,12 +4468,12 @@ do
 			eq(bestSubText0, string.format("Top Ready ROI: %.0f%%", rSw0.sweepRoiPct),
 				"G19-M1: Best Margin subtext uses leading sweepRoiPct")
 
-			-- (a) Lowering maxBuyCopper to 100000 (10g) via SetFilterOption triggers dataset rebuild & shrinks sweepQty / totalBuyCopper / Ready Flips KPI
+			-- (a) Lowering maxBuyCopper to 100000 (10g) via SetFilterOption updates view in memory without full rebuild & shrinks sweepQty / totalBuyCopper / Ready Flips KPI
 			EFUI.SetFilterOption("maxBuyCopper", 100000)
 			local dsLow = th.state.dataset
-			check(dsLow ~= nil and dsLow ~= ds0, "G19-M1: SetFilterOption('maxBuyCopper', 100000) triggers dataset rebuild")
-			check(tostring(th.state._activeBuildSig or ""):find("100000", 1, true) ~= nil,
-				"G19-M1: S._activeBuildSig includes updated maxBuyCopper")
+			check(dsLow ~= nil and dsLow == ds0, "G19-M1: SetFilterOption('maxBuyCopper', 100000) updates dataset in memory without full rebuild")
+			check(tostring(th.state._activeBuildSig or ""):find("100000", 1, true) == nil,
+				"G19-M1: S._activeBuildSig keys on economy only")
 			local rSwLow = dsLow.rowsByKey[kSw]
 			eq(rSwLow.sweepQty, 1, "G19-M1: Lowering maxBuyCopper to 10g shrinks kSw sweepQty 2 -> 1")
 			eq(rSwLow.totalBuyCopper, 50000, "G19-M1: Lowering maxBuyCopper to 10g shrinks kSw totalBuyCopper 19g -> 5g")
@@ -4478,8 +4492,9 @@ do
 			eq(th.kpiCards.readyFlips.valueFs:GetText(), "2", "G19-M1: Restoring maxBuyCopper=50g restores KPI Ready Flips == 2")
 
 			EFUI.SetFilterOption("hideCraftedGlut", false)
+			check(th.state.dataset == ds0, "G19-M1: hideCraftedGlut toggle keeps dataset object without rebuild")
 			eq(th.kpiCards.readyFlips.valueFs:GetText(), "3",
-				"G19-M1: SetFilterOption('hideCraftedGlut', false) rebuilds dataset and updates KPI Ready Flips 2 -> 3")
+				"G19-M1: SetFilterOption('hideCraftedGlut', false) updates view in memory and updates KPI Ready Flips 2 -> 3")
 
 			EFUI.SetFilterOption("maxStock", 10)
 			eq(th.kpiCards.readyFlips.valueFs:GetText(), "4",
@@ -4516,6 +4531,248 @@ do
 		ns.RECIPES_BY_OUTPUT = prevRecipes
 		ArmoryDB.GetVariantLiveLadder = prevLadderFn
 		if not ok19 then error(err19, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 20: BoECatalog Decoupling, Zero UI Rebuilds, q < 2 Gate & History Fast-Path
+---------------------------------------------------------------------------------------------------
+do
+	-- 20A, 20B, 20C inside isolated synthetic environment
+	withSyntheticEnv(function()
+		local econ = "EF-G20-Econ"
+		local ts = 1700006400 -- 19676 * 86400
+		local dayNum = math.floor(ts / 86400)
+		local db = {
+			ahPrices = { [econ] = { _scannedAt = ts } },
+			armoryMinPrices = {},
+			armoryMeta = {},
+			armoryVariantHist = { [econ] = {} },
+			armoryWishlist = {},
+			equipFlipperPrefs = {},
+			equipFlipperLists = {},
+			equipFlipperTests = {},
+			equipFlipperReconciledEids = {},
+		}
+		_G.MerchantMasterDB = db
+		_G.MerchantMasterLedgerDB = { transactions = {} }
+		_G.time = function() return ts end
+		ns.DetectActiveEconomy = function() return econ end
+		ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+		Store.Init()
+		ArmoryDB.Init(db)
+		ns.GetLinkVerifiedVendorSell = function() return 1800, false, false end
+		SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+		ns.GetMultiSourceDemand = function(itemID)
+			return { demandScore = 70, salesPerDay = 2.5, confidence = 85 }
+		end
+		ns.ComputeSmartCraftCost = function() return { craftCost = 500000, profit = -100000 } end
+
+		local kBase = ArmoryDB.MakeKey(10025, 0, 0)
+		local kShad = ArmoryDB.MakeKey(10504, 45, 14340)
+		ArmoryDB.BeginScanSession(econ)
+		ArmoryDB.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 45000, totalQuantity = 2 },
+			{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 50000, totalQuantity = 2 },
+		}, econ)
+		ArmoryDB.FinishBrowseScan(econ, false)
+		db.armoryVariantHist[econ][kBase] = string.format(
+			"v1:%d,160000,0,0,2,2;%d,160000,0,0,2,2;%d,160000,0,0,2,2",
+			dayNum - 2, dayNum - 1, dayNum
+		)
+		db.armoryVariantHist[econ][kShad] = string.format(
+			"v1:%d,240000,0,0,2,2;%d,240000,0,0,2,2;%d,240000,0,0,2,2",
+			dayNum - 2, dayNum - 1, dayNum
+		)
+
+		-- 20A: BoECatalog Decoupling (ArmoryData.IsLoaded() == false & ArmoryData.EnsureLoaded never called)
+		check(type(ns.BoECatalog) == "table" and ns.BoECatalog.EnsureLoaded() == true,
+			"G20-A: ns.BoECatalog loads independently")
+		check(ns.BoECatalog.GetItem(10025) ~= nil and ns.BoECatalog.GetItem(10504) ~= nil,
+			"G20-A: BoECatalog contains real BoEs 10025 and 10504")
+		local prevADIsLoaded = ArmoryData.IsLoaded
+		local prevADEnsure = ArmoryData.EnsureLoaded
+		local ensureCalls = 0
+		ArmoryData.IsLoaded = function() return false end
+		ArmoryData.EnsureLoaded = function()
+			ensureCalls = ensureCalls + 1
+			error("ArmoryData.EnsureLoaded must not be called by Equipment Flipper")
+		end
+		EFE.Invalidate()
+		local okBuild, ds20 = pcall(function()
+			return EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+		end)
+		ArmoryData.IsLoaded = prevADIsLoaded
+		ArmoryData.EnsureLoaded = prevADEnsure
+		check(okBuild and ds20 ~= nil, "G20-A: EFE.BuildDataset succeeds with ArmoryData unloaded: " .. tostring(ds20))
+		eq(ensureCalls, 0, "G20-A: Zero ArmoryData.EnsureLoaded calls during Equipment Flipper build")
+		local r10025 = ds20.rowsByKey[kBase]
+		local r10504 = ds20.rowsByKey[kShad]
+		check(r10025 ~= nil and r10025.category ~= nil and r10025.levelBracket ~= nil and (r10025.vendorSell or 0) > 0,
+			"G20-A: BoECatalog provides category/bracket/vendorSell for 10025")
+		check(r10504 ~= nil and (r10504.demandScore or 0) > 0,
+			"G20-A: BoECatalog static demand populates 10504:14340 without ArmoryData")
+		eq(r10504.tooltipLines, nil, "G20-A: Pass 5 skips eager tooltip allocation at build time")
+		local lazyLines = EFE.GetPriceTooltipLines(r10504)
+		check(type(lazyLines) == "table" and #lazyLines >= 1,
+			"G20-A: EFE.GetPriceTooltipLines lazily computes tooltip lines on demand")
+
+		-- 20B: Zero UI Rebuilds across filter EditBox, header sort, global search, list tag, test CRUD, and reset
+		if app.ui and app.ui.searchBox and app.ui.searchBox.SetText then
+			app.ui.searchBox:SetText("")
+		end
+		EFE.Invalidate()
+		EFUI.Invalidate()
+		app.setTab("equip_flipper")
+		EFUI.SetSubView("opportunities")
+		EFUI.ResetFilters()
+		EFUI.SetFilterOption("hideCraftedGlut", false)
+		EFUI.SetFilterOption("minProfitCopper", 0)
+		EFUI.SetFilterOption("minRoiPct", 0)
+		EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
+
+		local th = EFUI._test
+		local ds0 = th.state.dataset
+		check(ds0 ~= nil, "G20-B: Warm dataset established before interactive mutations")
+		local prevBuild = EFE.BuildDataset
+		local prevBuildAsync = EFE.BuildDatasetAsync
+		local buildCount = 0
+		EFE.BuildDataset = function(...)
+			buildCount = buildCount + 1
+			return prevBuild(...)
+		end
+		EFE.BuildDatasetAsync = function(...)
+			buildCount = buildCount + 1
+			return prevBuildAsync(...)
+		end
+
+		local okUi20, errUi20 = pcall(function()
+			-- 1) Filter EditBox focus-loss (maxBuyBox -> 4g 80s keeps 10025 at 45000, filters 10504 at 50000; then 500g restores both)
+			th.maxBuyBox:SetText("4g 80s")
+			th.maxBuyBox:GetScript("OnEditFocusLost")(th.maxBuyBox)
+			eq(th.state.filters.maxBuyCopper, 48000, "G20-B: maxBuyBox OnEditFocusLost updates maxBuyCopper")
+			eq(#EFUI.GetDisplayedRows("opportunities"), 1, "G20-B: maxBuyCopper=4g80s filters displayed rows to 1")
+			check(th.state.dataset == ds0, "G20-B: EditBox filter change keeps ds0 in memory")
+			th.maxBuyBox:SetText("500g")
+			th.maxBuyBox:GetScript("OnEditFocusLost")(th.maxBuyBox)
+			eq(#EFUI.GetDisplayedRows("opportunities"), 2, "G20-B: maxBuyCopper=500g restores 2 displayed rows")
+
+			-- 2) Min Ask header sort toggle twice
+			local hMinAsk = th.oppTable and th.oppTable.headerBtnsByKey and th.oppTable.headerBtnsByKey.buyCopper
+			check(hMinAsk ~= nil, "G20-B: oppTable exposes Min Ask header button")
+			clickBtn(hMinAsk)
+			local dir1 = th.state.sortByView.opportunities.asc
+			local sortRows1 = EFUI.GetDisplayedRows("opportunities")
+			eq(th.state.sortByView.opportunities.col, "buyCopper", "G20-B: Min Ask click selects buyCopper sort")
+			eq(#sortRows1, 2, "G20-B: Sorted view has 2 rows")
+			if dir1 then
+				check(sortRows1[1].buyCopper <= sortRows1[2].buyCopper, "G20-B: Ascending Min Ask puts 45k first")
+			else
+				check(sortRows1[1].buyCopper >= sortRows1[2].buyCopper, "G20-B: Descending Min Ask puts 50k first")
+			end
+			clickBtn(hMinAsk)
+			local dir2 = th.state.sortByView.opportunities.asc
+			local sortRows2 = EFUI.GetDisplayedRows("opportunities")
+			eq(dir2, not dir1, "G20-B: Second Min Ask click reverses sort direction")
+			if dir2 then
+				check(sortRows2[1].buyCopper <= sortRows2[2].buyCopper, "G20-B: Flipped Min Ask order is ascending")
+			else
+				check(sortRows2[1].buyCopper >= sortRows2[2].buyCopper, "G20-B: Flipped Min Ask order is descending")
+			end
+
+			-- 3) Global search
+			EFUI.ApplyExternalSearch("green lens")
+			local searchRows = EFUI.GetDisplayedRows("opportunities")
+			eq(#searchRows, 1, "G20-B: External search narrows displayed rows to 1")
+			EFUI.ApplyExternalSearch("")
+			eq(#EFUI.GetDisplayedRows("opportunities"), 2, "G20-B: Clearing search restores 2 rows")
+
+			-- 4) Good / Bad list status toggles
+			local rowA = ds0.rowsByKey[kBase]
+			EFUI.SetRowListStatus(rowA, "good")
+			eq(ds0.rowsByKey[kBase].listStatus, "good", "G20-B: SetRowListStatus('good') patches row in place")
+			EFUI.SetRowListStatus(rowA, "bad")
+			eq(ds0.rowsByKey[kBase].listStatus, "bad", "G20-B: SetRowListStatus('bad') patches row in place")
+			EFUI.SetRowListStatus(rowA, nil)
+			eq(ds0.rowsByKey[kBase].listStatus, nil, "G20-B: SetRowListStatus(nil) clears row status in place")
+
+			-- 5) Market Test start / stop / remove via UI actions
+			local tRec20, tErr20 = EFUI.StartTestFromRow(rowA, { buyCopper = 45000, targetCopper = 150000 })
+			check(tRec20 ~= nil and tErr20 == nil, "G20-B: StartTestFromRow starts test cleanly")
+			EFUI.SetSubView("tests")
+			eq(#EFUI.GetDisplayedRows("tests"), 1, "G20-B: Tests view displays 1 active test")
+			local tf = th.testsTable and th.testsTable.scrollBox and th.testsTable.scrollBox._frames and th.testsTable.scrollBox._frames[1]
+			check(tf ~= nil and tf.cellsByKey and tf.cellsByKey.actions and tf.cellsByKey.actions.stopBtn ~= nil,
+				"G20-B: Tests table row exposes Stop button")
+			clickBtn(tf.cellsByKey.actions.stopBtn)
+			eq(tRec20.status, "stopped", "G20-B: Clicking Stop updates test status without rebuild")
+			clickBtn(tf.cellsByKey.actions.removeBtn)
+			eq(#EFUI.GetDisplayedRows("tests"), 0, "G20-B: Clicking Remove deletes test record cleanly")
+			EFUI.SetSubView("opportunities")
+
+			-- 6) ResetFilters
+			EFUI.ResetFilters()
+			check(th.state.dataset == ds0, "G20-B: ResetFilters preserves ds0 object")
+		end)
+
+		EFE.BuildDataset = prevBuild
+		EFE.BuildDatasetAsync = prevBuildAsync
+		if not okUi20 then error(errUi20, 0) end
+		eq(buildCount, 0, "G20-B: Zero full dataset rebuilds across all interactive UI mutations")
+		check(th.state.dataset == ds0, "G20-B: Dataset pointer remains identical after all UI mutations")
+
+		-- 20C: Quality Gate (q < 2 rejected in Engine & BoECatalog)
+		eq(EFE.GetCategory(10025, nil, nil, 0), nil, "G20-C: EFE.GetCategory rejects Poor (q=0)")
+		eq(EFE.GetCategory(10025, nil, nil, 1), nil, "G20-C: EFE.GetCategory rejects Common (q=1)")
+		eq(ns.BoECatalog.GetItem(1411), nil, "G20-C: BoECatalog rejects Poor item 1411")
+		eq(ns.BoECatalog.GetItem(2302), nil, "G20-C: BoECatalog rejects Common item 2302")
+	end)
+
+	-- 20D: ArmoryDB Trailing-Day History Fast-Path Parity (same-day merge, next-day append, 21->22 prune, out-of-order fallback)
+	withSyntheticEnv(function()
+		local hEcon = "EF-G20-Hist"
+		local hDB = { ahPrices = {}, armoryMinPrices = {}, armoryMeta = {}, armoryVariantHist = {}, armoryWishlist = {} }
+		_G.MerchantMasterDB = hDB
+		ns.DetectActiveEconomy = function() return hEcon end
+		ArmoryDB.Init(hDB)
+		local day0Ts = 19676 * 86400
+		local k10025Key = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }
+		local function scanAt(tsVal, minP, qty)
+			_G.time = function() return tsVal end
+			ArmoryDB.BeginScanSession(hEcon)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10025, itemKey = k10025Key, minPrice = minP, totalQuantity = qty },
+			}, hEcon)
+			ArmoryDB.FinishBrowseScan(hEcon, false)
+		end
+
+		-- Same-day merge on day0
+		scanAt(day0Ts, 90000, 2)
+		scanAt(day0Ts + 3600, 80000, 5)
+		local hSame = ArmoryDB.GetVariantHistory("10025", hEcon)
+		check(hSame and hSame.days and #hSame.days == 1 and hSame.latest.minC == 80000 and hSame.latest.count == 5,
+			"G20-D: Same-day trailing merge updates minC/count without duplicating day entry")
+
+		-- Next-day append through day 20 (21 total days), then day 21 prunes oldest (22nd -> 21 kept)
+		for d = 1, 20 do
+			scanAt(day0Ts + d * 86400, 80000 + d * 100, 3)
+		end
+		local h21 = ArmoryDB.GetVariantHistory("10025", hEcon)
+		check(h21 and h21.days and #h21.days == 21 and h21.days[1].day == 19676 and h21.days[21].day == 19676 + 20,
+			"G20-D: Sequential 21-day fast path appends days in order without losing oldest")
+
+		scanAt(day0Ts + 21 * 86400, 95000, 4)
+		local h22 = ArmoryDB.GetVariantHistory("10025", hEcon)
+		check(h22 and h22.days and #h22.days == 21 and h22.days[1].day == 19677 and h22.days[21].day == 19676 + 21,
+			"G20-D: 22nd day prunes oldest day and keeps latest 21 days in fast path")
+
+		-- Out-of-order day insertion (seed days 19680 & 19682, scan day 19681)
+		hDB.armoryVariantHist[hEcon]["10025"] = "v1:19680,50000,0,0,1,2;19682,60000,0,0,1,2"
+		scanAt(19681 * 86400, 55000, 2)
+		local hOut = ArmoryDB.GetVariantHistory("10025", hEcon)
+		check(hOut and hOut.days and #hOut.days == 3
+			and hOut.days[1].day == 19680 and hOut.days[2].day == 19681 and hOut.days[3].day == 19682,
+			"G20-D: Out-of-order day falls back to sorted merge preserving strict ascending day order")
 	end)
 end
 

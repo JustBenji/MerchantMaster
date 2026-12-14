@@ -3078,9 +3078,11 @@ local function handleMarketBrowseResults(addedBatch)
 		local id = key and safeNumber(key.itemID)
 		local qty, minP, quoteValid
 		if sig then
-			marketScan.itemVariants[id] = marketScan.itemVariants[id] or noteVariant(copy, marketScan.economy) or false
+			if not isArmoryOnly then
+				marketScan.itemVariants[id] = marketScan.itemVariants[id] or noteVariant(copy, marketScan.economy) or false
+			end
 			qty, minP = safeNumber(entry.totalQuantity), safeNumber(entry.minPrice)
-			if qty and qty > 0 then stockedKeys[sig] = copy end
+			if not isArmoryOnly and qty and qty > 0 then stockedKeys[sig] = copy end
 			quoteValid = qty and minP and (qty > 0 or minP == 0)
 			if not quoteValid then marketScan.quoteIncomplete = true end
 			if id and id > 0 and qty and qty > 0 and minP and minP > 0 then
@@ -3089,14 +3091,10 @@ local function handleMarketBrowseResults(addedBatch)
 				local rowIsCommodity
 				if readable(entry.isCommodity) and type(entry.isCommodity) == "boolean" then
 					rowIsCommodity = entry.isCommodity
-				elseif isEquipmentOnly or isArmoryOnly then
+				elseif isArmoryOnly then
 					rowIsCommodity = false
 				end
-				local skipKeyInfo = isArmoryOnly and ns.ArmoryData
-					and type(ns.ArmoryData.IsLoaded) == "function" and ns.ArmoryData.IsLoaded()
-					and type(ns.ArmoryData.GetItem) == "function"
-					and ns.ArmoryData.GetItem(id) ~= nil
-				if getKeyInfo and not skipKeyInfo and (rowQuality == nil or rowIsCommodity == nil) then
+				if getKeyInfo and not isArmoryOnly and (rowQuality == nil or rowIsCommodity == nil) then
 					local okInfo, rawInfo = pcall(getKeyInfo, copy, true)
 					local keyInfo = okInfo and tableValue(rawInfo) or nil
 					if keyInfo then
@@ -3122,31 +3120,35 @@ local function handleMarketBrowseResults(addedBatch)
 			marketScan.coverageComplete = false
 			if id and id > 0 then marketScan.incompleteItems[id] = true end
 		end
-		if not id or id <= 0 then
-			if not marketScan.unknownItem then
-				local markers = variantMarkers(marketScan.economy, true)
-				if markers then markers._unidentified = true end
-			end
-			marketScan.unknownItem = true
-		else
-			if sig then marketScan.itemKeys[sig] = copy end
-			if not quoteValid or not marketScan.seenKeys[sig] then
-				if sig then marketScan.seenKeys[sig] = true end
-				local rec = marketScan.matched[id]
-				if not rec then
-					if ns.ALL_CATALOG_IDS and ns.ALL_CATALOG_IDS[id] then
-						marketScan.matchedCount = (marketScan.matchedCount or 0) + 1
+		if not isArmoryOnly then
+			if not id or id <= 0 then
+				if not marketScan.unknownItem then
+					local markers = variantMarkers(marketScan.economy, true)
+					if markers then markers._unidentified = true end
+				end
+				marketScan.unknownItem = true
+			else
+				if sig then marketScan.itemKeys[sig] = copy end
+				if not quoteValid or not marketScan.seenKeys[sig] then
+					if sig then marketScan.seenKeys[sig] = true end
+					local rec = marketScan.matched[id]
+					if not rec then
+						if ns.ALL_CATALOG_IDS and ns.ALL_CATALOG_IDS[id] then
+							marketScan.matchedCount = (marketScan.matchedCount or 0) + 1
+						end
+						rec = { qty = 0 }
+						marketScan.matched[id] = rec
 					end
-					rec = { qty = 0 }
-					marketScan.matched[id] = rec
-				end
-				if quoteValid then
-					rec.qty = rec.qty + qty
-					if qty > 0 and minP > 0 then rec.minPrice = rec.minPrice and math.min(minP, rec.minPrice) or minP end
-				else
-					rec.incomplete = true
+					if quoteValid then
+						rec.qty = rec.qty + qty
+						if qty > 0 and minP > 0 then rec.minPrice = rec.minPrice and math.min(minP, rec.minPrice) or minP end
+					else
+						rec.incomplete = true
+					end
 				end
 			end
+		elseif not id or id <= 0 then
+			marketScan.unknownItem = true
 		end
 	end
 	if #batchRows > 0 and not isArmoryOnly and ns.SniperEngine and type(ns.SniperEngine.OnBrowseBatch) == "function" then
@@ -3155,7 +3157,7 @@ local function handleMarketBrowseResults(addedBatch)
 	if #batchRows > 0 and ns.ArmoryDB and type(ns.ArmoryDB.IngestBrowseBatch) == "function" then
 		pcall(ns.ArmoryDB.IngestBrowseBatch, batchRows, marketScan.economy)
 	end
-	if ns.SellerStats and next(stockedKeys) then
+	if not isArmoryOnly and ns.SellerStats and next(stockedKeys) then
 		ns.SellerStats.NoteBrowseSupply(marketScan.economy, stockedKeys, marketScan.itemKeys)
 	end
 	marketScan.page = marketScan.page + 1
@@ -3169,6 +3171,22 @@ local function handleMarketBrowseResults(addedBatch)
 	elseif C_AuctionHouse.RequestMoreBrowseResults then
 		sendWhenAHReady(function() C_AuctionHouse.RequestMoreBrowseResults() end)
 	end
+end
+
+local function buildEquipQualityFilters(includeLegendary)
+	local eqFilters = {}
+	if Enum and Enum.AuctionHouseFilter then
+		local keys = includeLegendary
+			and { "UncommonQuality", "RareQuality", "EpicQuality", "LegendaryQuality" }
+			or { "UncommonQuality", "RareQuality", "EpicQuality" }
+		for _, key in ipairs(keys) do
+			local val = Enum.AuctionHouseFilter[key]
+			if val ~= nil then
+				eqFilters[#eqFilters + 1] = val
+			end
+		end
+	end
+	return eqFilters
 end
 
 local function startMarketBrowseScan(equipmentOnly, armoryEquipmentOnly)
@@ -3228,15 +3246,7 @@ local function startMarketBrowseScan(equipmentOnly, armoryEquipmentOnly)
 	notifyScanProgress()
 	if marketScan.equipmentOnly then
 		scanToast("Scanning All Equipment on AH...", "info", 2.2)
-		local eqFilters = {}
-		if Enum and Enum.AuctionHouseFilter then
-			for _, key in ipairs({ "UncommonQuality", "RareQuality", "EpicQuality" }) do
-				local val = Enum.AuctionHouseFilter[key]
-				if val ~= nil then
-					eqFilters[#eqFilters + 1] = val
-				end
-			end
-		end
+		local eqFilters = buildEquipQualityFilters(false)
 		sendWhenAHReady(function()
 			marketScan.querySent = true
 			C_AuctionHouse.SendBrowseQuery({
@@ -3248,12 +3258,13 @@ local function startMarketBrowseScan(equipmentOnly, armoryEquipmentOnly)
 		end)
 	elseif marketScan.armoryEquipmentOnly then
 		scanToast("Scanning Armory Equipment on AH...", "info", 2.2)
+		local eqFilters = buildEquipQualityFilters(true)
 		sendWhenAHReady(function()
 			marketScan.querySent = true
 			C_AuctionHouse.SendBrowseQuery({
 				searchString = "",
 				sorts = {},
-				filters = {},
+				filters = eqFilters,
 				itemClassFilters = { { classID = 2 }, { classID = 4 } },
 			})
 		end)

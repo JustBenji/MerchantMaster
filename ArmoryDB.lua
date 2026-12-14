@@ -15,7 +15,7 @@ local SINGLE_ITEM_DEPTH_CAP = 64
 local SESSION_LADDER_MAX_RUNGS = 16
 local SESSION_LADDER_LRU_CAP = 512
 local SESSION_LADDER_TTL_SEC = 900
-local REPLICATE_FRAME_BUDGET_MS = 1.5
+local REPLICATE_FRAME_BUDGET_MS = 4.0
 local COMMIT_CHUNK_SIZE = 250
 local PRUNE_CHUNK_SIZE = 250
 local PRUNE_DELAY_SEC = 2
@@ -88,6 +88,16 @@ end
 local function safeString(value)
 	if not readable(value) or type(value) ~= "string" then return nil end
 	return value
+end
+
+local function detectLinkQualityHint(rawLink)
+	if not rawLink then return nil end
+	local hex = string.match(rawLink, "^|[cC][fF][fF](%x%x%x%x%x%x)")
+	if not hex then return nil end
+	local up = string.upper(hex)
+	if up == "9D9D9D" then return 0 end
+	if up == "FFFFFF" then return 1 end
+	return nil
 end
 
 local function tableValue(value)
@@ -432,6 +442,29 @@ local function computeSampleMedian(samples)
 	return math.floor((samples[hi] + samples[hi + 1]) / 2)
 end
 
+local function computeMergedDayFields(oldMinC, oldMedC, oldSecC, oldCnt, oldFlg, minC, medC, secondC, count, flags)
+	local oldHasDepth = (oldFlg % 2 == 1)
+	local oldComplete = (math.floor(oldFlg / 2) % 2 == 1)
+	local newHasDepth = (flags % 2 == 1)
+	local newComplete = (math.floor(flags / 2) % 2 == 1)
+
+	local mMin = (minC < oldMinC) and minC or oldMinC
+	local mCnt = newComplete and count or math.max(oldCnt or 0, count)
+	local mMed = oldMedC
+	local mSec = oldSecC
+	local mergedHasDepth
+	if newHasDepth then
+		mMed = medC
+		mSec = secondC
+		mergedHasDepth = true
+	else
+		mergedHasDepth = oldHasDepth
+	end
+	local mergedComplete = oldComplete or newComplete
+	local mFlg = (mergedHasDepth and 1 or 0) + (mergedComplete and 2 or 0)
+	return mMin, mMed, mSec, mCnt, mFlg
+end
+
 local function mergeVariantDayIntoHist(hist, vKey, dayNum, newMinC, newMedC, newSecondC, newCount, newFlags)
 	if not hist or not vKey then return nil end
 	local minC = safeNumber(newMinC)
@@ -443,7 +476,48 @@ local function mergeVariantDayIntoHist(hist, vKey, dayNum, newMinC, newMedC, new
 	local count = math.max(1, math.floor(safeNumber(newCount) or 1))
 	local flags = math.max(0, math.floor(safeNumber(newFlags) or 0))
 
-	local days = unpackVariantHistory(hist[vKey])
+	local raw = hist[vKey]
+	if type(raw) == "string" and string.sub(raw, 1, 3) == "v1:" then
+		local body = string.sub(raw, 4)
+		if body ~= "" then
+			local prefix, tail = string.match(body, "^(.*);([^;]+)$")
+			if not tail then
+				prefix = nil
+				tail = body
+			end
+			local ldS, lmS, lmedS, lsecS, lcS, lfS = string.match(tail, "^(%-?%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$")
+			local ld = ldS and tonumber(ldS) or nil
+			local lmin = lmS and tonumber(lmS) or nil
+			if ld and lmin and lmin > 0 then
+				local _, semiCount = string.gsub(body, ";", "")
+				if semiCount < VARIANT_HIST_PRUNE_DAYS then
+					if day == ld then
+						local mMin, mMed, mSec, mCnt, mFlg = computeMergedDayFields(
+							lmin, tonumber(lmedS) or 0, tonumber(lsecS) or 0, tonumber(lcS) or 0, tonumber(lfS) or 0,
+							minC, medC, secondC, count, flags
+						)
+						local newTail = string.format("%d,%d,%d,%d,%d,%d", day, mMin, mMed, mSec, mCnt, mFlg)
+						local packedFast = prefix and ("v1:" .. prefix .. ";" .. newTail) or ("v1:" .. newTail)
+						hist[vKey] = packedFast
+						return packedFast
+					elseif day > ld then
+						local newTail = string.format("%d,%d,%d,%d,%d,%d", day, minC, medC, secondC, count, flags)
+						local packedFast
+						if semiCount < (VARIANT_HIST_PRUNE_DAYS - 1) then
+							packedFast = raw .. ";" .. newTail
+						else
+							local firstSemi = string.find(body, ";", 1, true)
+							packedFast = firstSemi and ("v1:" .. string.sub(body, firstSemi + 1) .. ";" .. newTail) or ("v1:" .. newTail)
+						end
+						hist[vKey] = packedFast
+						return packedFast
+					end
+				end
+			end
+		end
+	end
+
+	local days = unpackVariantHistory(raw)
 	if not days then
 		days = {
 			{
@@ -464,29 +538,10 @@ local function mergeVariantDayIntoHist(hist, vKey, dayNum, newMinC, newMedC, new
 			end
 		end
 		if found then
-			local oldHasDepth = (found.flags % 2 == 1)
-			local oldComplete = (math.floor(found.flags / 2) % 2 == 1)
-			local newHasDepth = (flags % 2 == 1)
-			local newComplete = (math.floor(flags / 2) % 2 == 1)
-
-			if minC < found.minC then
-				found.minC = minC
-			end
-			if newComplete then
-				found.count = count
-			else
-				found.count = math.max(found.count or 0, count)
-			end
-			local mergedHasDepth
-			if newHasDepth then
-				found.medC = medC
-				found.secondC = secondC
-				mergedHasDepth = true
-			else
-				mergedHasDepth = oldHasDepth
-			end
-			local mergedComplete = oldComplete or newComplete
-			found.flags = (mergedHasDepth and 1 or 0) + (mergedComplete and 2 or 0)
+			found.minC, found.medC, found.secondC, found.count, found.flags = computeMergedDayFields(
+				found.minC, found.medC or 0, found.secondC or 0, found.count or 0, found.flags or 0,
+				minC, medC, secondC, count, flags
+			)
 		else
 			local entry = {
 				day = day,
@@ -739,11 +794,22 @@ local function commitReplicateLadders(econ, laddersMap, isComplete, fetchedAt)
 	ensureLadderEcon(econ)
 	local ts = fetchedAt or nowTimestamp()
 	for vKey, acc in pairs(laddersMap) do
-		if acc and acc.rawPrices and #acc.rawPrices > 0 then
+		if acc and acc.rawPrices and #acc.rawPrices > 0 and (acc.totalCount or 0) >= 2 then
 			local capped = (not isComplete) or (acc.totalCount > SESSION_LADDER_MAX_RUNGS)
 			storeSessionLadder(econ, vKey, acc.rawPrices, acc.totalCount, isComplete, capped, acc.maxScannedPrice, ts)
 		end
 	end
+end
+
+local defaultGetVariantLiveLadder = nil
+
+function ArmoryDB.HasSessionLadders(econKey)
+	if defaultGetVariantLiveLadder and ArmoryDB.GetVariantLiveLadder ~= defaultGetVariantLiveLadder then
+		return true
+	end
+	local econ = resolveEconKey(econKey)
+	local econMap = econ and ladderState.byEcon[econ] or nil
+	return econMap ~= nil and next(econMap) ~= nil
 end
 
 function ArmoryDB.ClearSessionLadders(econKey)
@@ -808,6 +874,7 @@ function ArmoryDB.GetVariantLiveLadder(variantKey, econKey, browseMinC, browseCo
 	end
 	return entry
 end
+defaultGetVariantLiveLadder = ArmoryDB.GetVariantLiveLadder
 
 ---------------------------------------------------------------------------------------------------
 -- O(1) Equipment Filter (Zero Tooltips, Zero Full ArmoryData Decode During AH Scans)
@@ -822,17 +889,29 @@ local function isTrackableEquipment(itemID, qualityHint)
 		and type(armoryData.GetItem) == "function" then
 		local rec = armoryData.GetItem(id)
 		if rec then
-			if safeNumber(rec.q) == 0 then
-				return false
-			end
-			return true
+			return (safeNumber(rec.q) or 0) >= 2
 		end
+	end
+
+	local boeCat = ns.BoECatalog
+	if boeCat and type(boeCat.IsLoaded) == "function" and boeCat.IsLoaded()
+		and type(boeCat.GetItemIfLoaded) == "function" then
+		local bRec = boeCat.GetItemIfLoaded(id)
+		if bRec then
+			return (safeNumber(bRec.q) or 0) >= 2
+		end
+	end
+
+	local qHint = safeNumber(qualityHint)
+	if qHint ~= nil and qHint < 2 then
+		return false
 	end
 
 	local deMeta = tableValue(ns.DE_ITEM_META)
 	local meta = deMeta and tableValue(deMeta[id]) or nil
 	if meta then
-		if safeNumber(meta.q) == 0 then
+		local mq = safeNumber(meta.q)
+		if mq ~= nil and mq < 2 then
 			return false
 		end
 		local c = safeNumber(meta.c)
@@ -845,16 +924,13 @@ local function isTrackableEquipment(itemID, qualityHint)
 		return true
 	end
 
-	local qHint = safeNumber(qualityHint)
-	if qHint == 0 then
-		return false
-	end
 	if qHint == nil then
 		local cItem = tableValue(_G.C_Item)
 		local getQual = cItem and readable(cItem.GetItemQualityByID) and cItem.GetItemQualityByID or nil
 		if type(getQual) == "function" then
 			local okQ, liveQ = pcall(getQual, id)
-			if okQ and safeNumber(liveQ) == 0 then
+			local ql = okQ and safeNumber(liveQ) or nil
+			if ql ~= nil and ql < 2 then
 				return false
 			end
 		end
@@ -1130,10 +1206,7 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 			end
 			local rowQuality = safeNumber(row.quality)
 			if rowQuality == nil then
-				local rowLinkQ = safeString(row.itemLink)
-				if rowLinkQ and string.match(rowLinkQ, "^|[cC][fF][fF]9[dD]9[dD]9[dD]") then
-					rowQuality = 0
-				end
+				rowQuality = detectLinkQualityHint(safeString(row.itemLink))
 			end
 			if itemID and itemID > 0 and minPrice and minPrice > 0 and isTrackableEquipment(itemID, rowQuality) then
 				local ilvl = (itemKey and safeNumber(itemKey.itemLevel)) or safeNumber(row.itemLevel) or 0
@@ -1696,7 +1769,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Replicate Row Ingestion & Passive Chunked Listener
 ---------------------------------------------------------------------------------------------------
-function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
+local function ingestReplicateRowInternal(link, buyout, _owner, econKey, qualityHint, preVerifiedID)
 	-- Intentionally drop _owner immediately (never read, compare, or persist sellers).
 	local safeLink = safeString(link)
 	local copper = safeNumber(buyout)
@@ -1711,12 +1784,16 @@ function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
 	else
 		itemID, ilvl, suf = parseLinkFallback(safeLink)
 	end
-	local effQuality = safeNumber(qualityHint)
-	if effQuality == nil and string.match(safeLink, "^|[cC][fF][fF]9[dD]9[dD]9[dD]") then
-		effQuality = 0
-	end
-	if not itemID or itemID <= 0 or not isTrackableEquipment(itemID, effQuality) then
-		return false
+	if not preVerifiedID then
+		local effQuality = safeNumber(qualityHint)
+		if effQuality == nil then
+			effQuality = detectLinkQualityHint(safeLink)
+		end
+		if not itemID or itemID <= 0 or not isTrackableEquipment(itemID, effQuality) then
+			return false
+		end
+	elseif not itemID or itemID <= 0 then
+		itemID = preVerifiedID
 	end
 
 	local vKey = ArmoryDB.MakeKey(itemID, ilvl or 0, suf or 0)
@@ -1756,6 +1833,10 @@ function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
 	bumpPricesEpoch(econ)
 	invalidateEconCache(econ)
 	return true
+end
+
+function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
+	return ingestReplicateRowInternal(link, buyout, _owner, econKey, qualityHint, nil)
 end
 
 local function cancelReplicateDrain()
@@ -1900,7 +1981,7 @@ local function startReplicateDrain()
 				local okL, rawLink = pcall(getLink, entry.idx)
 				local safeLink = okL and safeString(rawLink) or nil
 				if safeLink and safeLink ~= "" then
-					ArmoryDB.IngestReplicateRow(safeLink, entry.bp, nil, econ, entry.q)
+					ingestReplicateRowInternal(safeLink, entry.bp, nil, econ, entry.q, entry.iid)
 				else
 					left[#left + 1] = entry
 				end
@@ -1955,7 +2036,7 @@ local function startReplicateDrain()
 					local okL, rawLink = pcall(getLink, idx)
 					local safeLink = okL and safeString(rawLink) or nil
 					if safeLink and safeLink ~= "" then
-						ArmoryDB.IngestReplicateRow(safeLink, unitBp, nil, econ, qualityID)
+						ingestReplicateRowInternal(safeLink, unitBp, nil, econ, qualityID, cleanID)
 					elseif hasRandomSuffixPool(cleanID) then
 						pendingLinks[#pendingLinks + 1] = { idx = idx, iid = cleanID, bp = math.floor(unitBp), q = qualityID }
 						if not requestedIDs[cleanID] then
@@ -2324,7 +2405,7 @@ function ArmoryDB.GetVariants(itemID, econKey)
 	return idx[math.floor(id)] or {}
 end
 
-function ArmoryDB.GetScanMeta(econKey)
+function ArmoryDB.GetScanMetaLight(econKey)
 	local econ = resolveEconKey(econKey)
 	local out = {
 		completeSeq = 0,
@@ -2348,6 +2429,13 @@ function ArmoryDB.GetScanMeta(econKey)
 		out.uniqueItems = safeNumber(meta.uniqueItems) or 0
 		out.totalVariants = safeNumber(meta.totalVariants) or 0
 	end
+	return out
+end
+
+function ArmoryDB.GetScanMeta(econKey)
+	local econ = resolveEconKey(econKey)
+	local out = ArmoryDB.GetScanMetaLight(econKey)
+	if not econ then return out end
 	ensureBaseIndex(econ)
 	local cachedCounts = byBaseCounts[econ]
 	if cachedCounts then
