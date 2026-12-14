@@ -5361,19 +5361,76 @@ local function ensureRootInitialized()
 	if not state.root then return false end
 	if not state.built then
 		state.built = true
+		local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
+		local bar = createSurfaceCard(state.root, "glass_r10", "cardBg")
+		bar:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, 0)
+		bar:SetPoint("TOPRIGHT", state.root, "TOPRIGHT", 0, 0)
+		bar:SetHeight(28)
+		state.workspaceBar = bar
+		state.workspaceButtons = {}
+		local specs = {
+			{ key = "sniper_gap",    label = "Gap Sniper",        w = 96  },
+			{ key = "sniper_vendor", label = "Vendor Sniper",     w = 108 },
+			{ key = "sniper_de",     label = "Disenchant Sniper", w = 132 },
+			{ key = "equip_flipper", label = "Equipment Flipper", w = 134 },
+		}
+		local prevBtn
+		for idx, sp in ipairs(specs) do
+			local tabKey = sp.key
+			local btn = createButton(bar, sp.label, sp.w, 22, {
+				variant = (tabKey == state.activeSubTab) and "primary" or "secondary",
+				pill = true,
+				fontSize = 11,
+			})
+			if idx == 1 then
+				btn:SetPoint("LEFT", bar, "LEFT", 6, 0)
+			else
+				btn:SetPoint("LEFT", prevBtn, "RIGHT", 4, 0)
+			end
+			btn:SetScript("OnClick", function()
+				if ns.app and type(ns.app.setTab) == "function" then
+					ns.app.setTab(tabKey)
+				elseif tabKey ~= "equip_flipper" then
+					UI.Show(tabKey)
+				end
+			end)
+			state.workspaceButtons[tabKey] = btn
+			prevBtn = btn
+		end
+		local contentHost = CreateFrame("Frame", nil, state.root)
+		contentHost:SetPoint("TOPLEFT", state.root, "TOPLEFT", 0, -34)
+		contentHost:SetPoint("BOTTOMRIGHT", state.root, "BOTTOMRIGHT", 0, 0)
+		state.contentHost = contentHost
+		paintThemeSlice(getPal(), c0, t0, s0, tb0)
 		hookThemeEvents()
 		attachEngineListener()
 	end
 	return true
 end
 
+state._h.syncWorkspaceBar = function(force)
+	if type(state.workspaceButtons) ~= "table" then return end
+	local activeKey = normalizeSubTab(state.activeSubTab)
+	for tabKey, btn in pairs(state.workspaceButtons) do
+		local isAct = (tabKey == activeKey)
+		local wantVar = isAct and "primary" or "secondary"
+		if btn.SetVariant and (force or btn._sniperVariant ~= wantVar) then
+			btn:SetVariant(wantVar)
+		end
+		if btn.SetActive then
+			btn:SetActive(isAct)
+		end
+	end
+end
+
 local function ensureSubTabBuilt(subTab)
 	if not ensureRootInitialized() then return nil end
+	local host = state.contentHost or state.root
 	local target = normalizeSubTab(subTab or state.activeSubTab)
 	if target == "sniper_vendor" then
 		if not state.vendorView then
 			local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
-			state.vendorView = buildVendorView(state.root)
+			state.vendorView = buildVendorView(host)
 			state.vendorView.frame:Hide()
 			paintThemeSlice(getPal(), c0, t0, s0, tb0)
 		end
@@ -5381,7 +5438,7 @@ local function ensureSubTabBuilt(subTab)
 	elseif target == "sniper_de" then
 		if not state.deView then
 			local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
-			state.deView = buildDEView(state.root)
+			state.deView = buildDEView(host)
 			state.deView.frame:Hide()
 			paintThemeSlice(getPal(), c0, t0, s0, tb0)
 		end
@@ -5389,7 +5446,7 @@ local function ensureSubTabBuilt(subTab)
 	else
 		if not state.gapView then
 			local c0, t0, s0, tb0 = #state.styledCards + 1, #state.themedText + 1, #state.themedSeparators + 1, #state.tables + 1
-			state.gapView = buildGapView(state.root)
+			state.gapView = buildGapView(host)
 			state.gapView.frame:Hide()
 			paintThemeSlice(getPal(), c0, t0, s0, tb0)
 		end
@@ -5463,6 +5520,9 @@ function UI.Show(subTab)
 		if state.deView and state.deView.frame then state.deView.frame:Hide() end
 		if state.gapView and state.gapView.frame then state.gapView.frame:Show() end
 	end
+	if state._h.syncWorkspaceBar then
+		state._h.syncWorkspaceBar(false)
+	end
 	if state.themeDirty then
 		UI.ApplyTheme(true)
 	end
@@ -5493,7 +5553,14 @@ function UI.GetActiveSubTab()
 end
 
 function UI.GetViews()
-	return { gap = state.gapView, vendor = state.vendorView, de = state.deView }
+	return {
+		gap = state.gapView,
+		vendor = state.vendorView,
+		de = state.deView,
+		workspaceBar = state.workspaceBar,
+		workspaceButtons = state.workspaceButtons,
+		contentHost = state.contentHost,
+	}
 end
 
 function UI.Layout()
@@ -5524,6 +5591,9 @@ function UI.ApplyTheme(skipRefresh)
 	state.themeDirty = false
 	local pal = getPal()
 	paintThemeSlice(pal, 1, 1, 1, 1)
+	if state._h.syncWorkspaceBar then
+		state._h.syncWorkspaceBar(true)
+	end
 	if state.gapView and state.gapView.statusPill then state.gapView.statusPill._uiLastVar = nil end
 	if state.vendorView and state.vendorView.kpiPill then state.vendorView.kpiPill._uiLastVar = nil end
 	if state.deView and state.deView.kpiPill then state.deView.kpiPill._uiLastVar = nil end

@@ -195,6 +195,7 @@ def main() -> int:
         ("stock_book", [LUA, str(TESTS / "test_stock_book.lua")], TESTS),
         ("darkmoon_tickets", [LUA, str(TESTS / "test_darkmoon_tickets.lua")], TESTS),
         ("test_armory", [LUA, str(TESTS / "test_armory.lua")], TESTS),
+        ("equip_flipper", [LUA, str(TESTS / "test_equip_flipper.lua")], TESTS),
         ("dashboard_brief", [LUA, str(TESTS / "test_dashboard_brief.lua")], TESTS),
         ("dashboard_bloomberg", [LUA, str(TESTS / "test_dashboard_bloomberg.lua")], TESTS),
         ("realm_market", [LUA, str(TESTS / "test_realm_market.lua")], TESTS),

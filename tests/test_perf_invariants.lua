@@ -736,8 +736,8 @@ do
 		polCount = polCount + 1
 		check(ns.VALID_LEAF_TABS[k] == true, "Extra TAB_EVENT_POLICY entry not in VALID_LEAF_TABS: " .. tostring(k))
 	end
-	check(leafCount == 46 and polCount == 46,
-		string.format("Expected 46:46 tab policy bijection (got leaf=%d pol=%d)", leafCount, polCount))
+	check(leafCount == 47 and polCount == 47,
+		string.format("Expected 47:47 tab policy bijection (got leaf=%d pol=%d)", leafCount, polCount))
 
 	local unk = "__future_unlisted_tab__"
 	local unkPol = app.getTabPolicy(unk)
@@ -813,7 +813,7 @@ do
 end
 
 ---------------------------------------------------------------------------------------------------
--- 4. All-Tab Open-Window Passive Event Storm Matrix (All 46 Tabs + 3 Dashboard Modes)
+-- 4. All-Tab Open-Window Passive Event Storm Matrix (All 47 Tabs + 3 Dashboard Modes)
 ---------------------------------------------------------------------------------------------------
 local tabNames = {}
 for k, v in pairs(ns.VALID_LEAF_TABS) do
@@ -865,7 +865,7 @@ end
 
 local quietNoWarmTabs = {
 	dashboard = true, goblin_finance = true, stock_book = true,
-	armory = true, an_overview = true, bags = true, console_overview = true,
+	armory = true, equip_flipper = true, an_overview = true, bags = true, console_overview = true,
 }
 
 for _, tc in ipairs(testCases) do
@@ -944,7 +944,7 @@ end
 -- 5. Changed-Bag Delta & Auction Cancel Burst Isolation
 ---------------------------------------------------------------------------------------------------
 do
-	local bagSilentTabs = { "goblin_finance", "realm_market", "deep_analysis", "armory", "sniper_gap", "console_overview" }
+	local bagSilentTabs = { "goblin_finance", "realm_market", "deep_analysis", "armory", "equip_flipper", "sniper_gap", "console_overview" }
 	for idx, tab in ipairs(bagSilentTabs) do
 		app.panel:Show()
 		app.setTab(tab)
@@ -960,7 +960,7 @@ do
 	end
 
 	local cancelSilentTabs = {
-		"goblin_finance", "realm_market", "deep_analysis", "armory",
+		"goblin_finance", "realm_market", "deep_analysis", "armory", "equip_flipper",
 		"dashboard", "darkmoon", "recipes", "console_overview", "sniper_gap",
 	}
 	for _, tab in ipairs(cancelSilentTabs) do

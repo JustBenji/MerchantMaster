@@ -1,6 +1,6 @@
--- MerchantMaster: Armory Minimum-Price Variant Store & Passive Replicate Ingest
--- Clean-room SavedVariables store tracking ONLY min buyout copper, scan sequence,
--- and day number per equippable item variant (zero quantities, lots, or sellers).
+-- MerchantMaster: Armory Minimum-Price Variant Store, 21-Day Variant History & Passive AH Ingest
+-- Clean-room SavedVariables store tracking min buyout copper, scan sequence, day number,
+-- and bounded 21-day per-variant daily ask/depth history (zero sellers).
 
 local _, ns = ...
 
@@ -8,6 +8,10 @@ local ArmoryDB = {}
 ns.ArmoryDB = ArmoryDB
 
 local DEFAULT_PRUNE_DAYS = 14
+local VARIANT_HIST_PRUNE_DAYS = 21
+local VARIANT_HIST_MAX_KEYS = 10000
+local VARIANT_HIST_SAMPLE_CAP = 32
+local SINGLE_ITEM_DEPTH_CAP = 64
 local REPLICATE_FRAME_BUDGET_MS = 1.5
 local COMMIT_CHUNK_SIZE = 250
 local PRUNE_CHUNK_SIZE = 250
@@ -23,7 +27,7 @@ local EXCLUDED_EQUIPLOCS = {
 }
 
 local activeDB = nil
-local activeSessions = {}     -- [econKey] = { minByKey = {}, startedAt = ts }
+local activeSessions = {}     -- [econKey] = { minByKey = {}, statsByKey = {}, startedAt = ts }
 local byBaseCache = {}        -- [econKey] = { [itemID] = { variantRow, ... } }
 local byBasePricesRef = {}    -- [econKey] = prices table ref used to build byBaseCache
 local byBaseCounts = {}       -- [econKey] = { uniqueItems = n, totalVariants = m }
@@ -32,18 +36,20 @@ local pricesEpochCounter = 1
 local pricesInitEpoch = 1
 local changeListeners = {}    -- ordered array of callbacks
 
--- Passive replicate, async commit & deferred prune state
+-- Passive replicate, single-item depth, async commit & deferred prune state
 local replicateFrame = nil
+local ahOpen = false
 local ahSessionCounter = 0
 local drainToken = 0
 local drainActive = false
 local commitToken = 0
-local activeAsyncCommit = nil -- { econ, prices, nextSeq, partial, prevEntries }
+local activeAsyncCommit = nil -- { econ, prices, hist, nextSeq, partial, prevEntries, prevHistEntries }
 local pruneToken = 0
 local sessionPruned = {}      -- [econKey] = true once pruned this session
 local pruneActive = {}        -- [econKey] = true while chunked prune is pending/running
 local activeReplicateEcon = nil
 local activeReplicateMap = nil
+local activeReplicateStats = nil
 local lastReplicateSig = nil
 local pendingItemLoadCb = nil
 
@@ -96,6 +102,7 @@ local function getDB()
 	local db = tableValue(activeDB) or tableValue(_G.MerchantMasterDB)
 	if not db then return nil end
 	if not tableValue(db.armoryMinPrices) then db.armoryMinPrices = {} end
+	if not tableValue(db.armoryVariantHist) then db.armoryVariantHist = {} end
 	if not tableValue(db.armoryMeta) then db.armoryMeta = {} end
 	if not tableValue(db.armoryWishlist) then db.armoryWishlist = {} end
 	return db
@@ -223,6 +230,318 @@ end
 
 function ArmoryDB.UnpackEntry(raw)
 	return unpackEntry(raw)
+end
+
+---------------------------------------------------------------------------------------------------
+-- Bounded 21-Day Variant History Serialization: "v1:<day>,<minC>,<medC>,<secondC>,<count>,<flags>;..."
+-- flags bitmask: bit 0 (1) = multi-listing depth observed, bit 1 (2) = complete scan
+---------------------------------------------------------------------------------------------------
+local function unpackVariantHistory(raw)
+	local s = safeString(raw)
+	if not s then return nil end
+	local len = #s
+	if len <= 3 or string.sub(s, 1, 3) ~= "v1:" then return nil end
+
+	local out = nil
+	local n = 0
+	local pos = 4
+	local prevDay = nil
+	local sorted = true
+
+	while pos <= len do
+		local semi = string.find(s, ";", pos, true)
+		local segEnd = semi and (semi - 1) or len
+		if segEnd >= pos then
+			local c1 = string.find(s, ",", pos, true)
+			if c1 and c1 <= segEnd then
+				local c2 = string.find(s, ",", c1 + 1, true)
+				if c2 and c2 <= segEnd then
+					local c3 = string.find(s, ",", c2 + 1, true)
+					if c3 and c3 <= segEnd then
+						local c4 = string.find(s, ",", c3 + 1, true)
+						if c4 and c4 <= segEnd then
+							local c5 = string.find(s, ",", c4 + 1, true)
+							local hasFlags = (c5 ~= nil and c5 <= segEnd)
+							local dayN = tonumber(string.sub(s, pos, c1 - 1))
+							local minN = tonumber(string.sub(s, c1 + 1, c2 - 1))
+							local medN = tonumber(string.sub(s, c2 + 1, c3 - 1))
+							local secN = tonumber(string.sub(s, c3 + 1, c4 - 1))
+							local cntN = tonumber(string.sub(s, c4 + 1, hasFlags and (c5 - 1) or segEnd))
+							local flgN = hasFlags and tonumber(string.sub(s, c5 + 1, segEnd)) or 0
+							if dayN and dayN == dayN and dayN ~= math.huge and dayN ~= -math.huge
+								and minN and minN == minN and minN ~= math.huge and minN > 0
+								and medN and medN == medN and medN ~= math.huge and medN >= 0
+								and secN and secN == secN and secN ~= math.huge and secN >= 0
+								and cntN and cntN == cntN and cntN ~= math.huge and cntN >= 0
+								and flgN and flgN == flgN and flgN ~= math.huge and flgN >= 0 then
+								local dVal = math.floor(dayN)
+								local fVal = math.floor(flgN)
+								if prevDay ~= nil and dVal < prevDay then
+									sorted = false
+								end
+								prevDay = dVal
+								if not out then out = {} end
+								n = n + 1
+								out[n] = {
+									day = dVal,
+									minC = math.floor(minN),
+									medC = math.floor(medN),
+									secondC = math.floor(secN),
+									count = math.floor(cntN),
+									flags = fVal,
+									hasDepth = (fVal % 2 == 1),
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+		if not semi then break end
+		pos = semi + 1
+	end
+
+	if not out or n == 0 then return nil end
+	if not sorted and n > 1 then
+		table.sort(out, function(a, b) return a.day < b.day end)
+	end
+	return out
+end
+
+function ArmoryDB.UnpackVariantHistory(raw)
+	return unpackVariantHistory(raw)
+end
+
+local function packVariantHistory(days)
+	if not days then return nil end
+	local n = #days
+	if n == 0 then return nil end
+	local startIdx = 1
+	if n > VARIANT_HIST_PRUNE_DAYS then
+		startIdx = n - VARIANT_HIST_PRUNE_DAYS + 1
+	end
+	local parts = {}
+	local p = 0
+	for i = startIdx, n do
+		local d = days[i]
+		if d and d.minC and d.minC > 0 then
+			p = p + 1
+			parts[p] = string.format("%d,%d,%d,%d,%d,%d",
+				math.floor(d.day),
+				math.floor(d.minC),
+				math.floor(d.medC or 0),
+				math.floor(d.secondC or 0),
+				math.floor(d.count or 0),
+				math.floor(d.flags or 0))
+		end
+	end
+	if p == 0 then return nil end
+	return "v1:" .. table.concat(parts, ";")
+end
+
+local function recordVariantSample(statsMap, vKey, copper, qty, isMultiListing)
+	if not statsMap or not vKey then return nil end
+	local c = safeNumber(copper)
+	if not c or c <= 0 then return nil end
+	c = math.floor(c)
+	local q = safeNumber(qty)
+	q = (q and q >= 1) and math.floor(q) or 1
+	local multi = (isMultiListing == true)
+
+	local st = statsMap[vKey]
+	if not st then
+		st = {
+			minC = c,
+			secondC = 0,
+			count = q,
+			obsCount = 1,
+			seenSamples = 0,
+			samples = nil,
+			hasDepth = false,
+		}
+		if multi then
+			st.seenSamples = 1
+			st.samples = { c }
+		end
+		statsMap[vKey] = st
+		return st
+	end
+
+	st.count = st.count + q
+	if multi then
+		local prevMin = st.minC
+		if st.obsCount >= 1 then
+			if c < st.minC then
+				st.secondC = st.minC
+				st.minC = c
+			elseif st.secondC == 0 or c < st.secondC then
+				st.secondC = c
+			end
+			st.hasDepth = true
+		elseif c < st.minC then
+			st.minC = c
+		end
+		st.obsCount = st.obsCount + 1
+		if not st.samples then
+			st.samples = { prevMin }
+			st.seenSamples = 1
+		end
+		st.seenSamples = st.seenSamples + 1
+		local seen = st.seenSamples
+		if seen <= VARIANT_HIST_SAMPLE_CAP then
+			st.samples[seen] = c
+		else
+			local stride = math.max(2, math.floor(seen / 16))
+			if (seen % stride) == 0 then
+				local slot = ((seen - 1) % VARIANT_HIST_SAMPLE_CAP) + 1
+				st.samples[slot] = c
+			end
+		end
+	else
+		if c < st.minC then
+			st.minC = c
+		end
+		st.obsCount = st.obsCount + 1
+	end
+	return st
+end
+
+local function computeSampleMedian(samples)
+	if not samples then return 0 end
+	local n = #samples
+	if n == 0 then return 0 end
+	if n == 1 then return samples[1] end
+	if n == 2 then return math.floor((samples[1] + samples[2]) / 2) end
+	table.sort(samples)
+	if n % 2 == 1 then
+		return samples[math.floor(n / 2) + 1]
+	end
+	local hi = n / 2
+	return math.floor((samples[hi] + samples[hi + 1]) / 2)
+end
+
+local function mergeVariantDayIntoHist(hist, vKey, dayNum, newMinC, newMedC, newSecondC, newCount, newFlags)
+	if not hist or not vKey then return nil end
+	local minC = safeNumber(newMinC)
+	if not minC or minC <= 0 then return nil end
+	minC = math.floor(minC)
+	local day = math.floor(safeNumber(dayNum, true) or 0)
+	local medC = math.floor(safeNumber(newMedC) or 0)
+	local secondC = math.floor(safeNumber(newSecondC) or 0)
+	local count = math.max(1, math.floor(safeNumber(newCount) or 1))
+	local flags = math.max(0, math.floor(safeNumber(newFlags) or 0))
+
+	local days = unpackVariantHistory(hist[vKey])
+	if not days then
+		days = {
+			{
+				day = day,
+				minC = minC,
+				medC = medC,
+				secondC = secondC,
+				count = count,
+				flags = flags,
+			},
+		}
+	else
+		local found = nil
+		for i = #days, 1, -1 do
+			if days[i].day == day then
+				found = days[i]
+				break
+			end
+		end
+		if found then
+			local oldHasDepth = (found.flags % 2 == 1)
+			local oldComplete = (math.floor(found.flags / 2) % 2 == 1)
+			local newHasDepth = (flags % 2 == 1)
+			local newComplete = (math.floor(flags / 2) % 2 == 1)
+
+			if minC < found.minC then
+				found.minC = minC
+			end
+			if newComplete then
+				found.count = count
+			else
+				found.count = math.max(found.count or 0, count)
+			end
+			local mergedHasDepth
+			if newHasDepth then
+				found.medC = medC
+				found.secondC = secondC
+				mergedHasDepth = true
+			else
+				mergedHasDepth = oldHasDepth
+			end
+			local mergedComplete = oldComplete or newComplete
+			found.flags = (mergedHasDepth and 1 or 0) + (mergedComplete and 2 or 0)
+		else
+			local entry = {
+				day = day,
+				minC = minC,
+				medC = medC,
+				secondC = secondC,
+				count = count,
+				flags = flags,
+			}
+			local n = #days
+			if day > days[n].day then
+				days[n + 1] = entry
+			else
+				days[n + 1] = entry
+				table.sort(days, function(a, b) return a.day < b.day end)
+			end
+		end
+	end
+
+	local packed = packVariantHistory(days)
+	hist[vKey] = packed
+	return packed
+end
+
+local function mergeStatsIntoHist(hist, vKey, st, fallbackCopper, isPartial, dayNum)
+	local completeBit = (isPartial == true) and 0 or 2
+	if st then
+		local minC = st.minC
+		local fb = safeNumber(fallbackCopper)
+		if fb and fb > 0 and math.floor(fb) < minC then
+			minC = math.floor(fb)
+		end
+		local count = math.max(1, st.count or 1)
+		local hasDepth = (st.hasDepth == true and st.secondC and st.secondC > 0)
+		local medC = hasDepth and computeSampleMedian(st.samples) or 0
+		local secondC = hasDepth and st.secondC or 0
+		local flags = (hasDepth and 1 or 0) + completeBit
+		return mergeVariantDayIntoHist(hist, vKey, dayNum, minC, medC, secondC, count, flags)
+	end
+	local minC = safeNumber(fallbackCopper)
+	if not minC or minC <= 0 then return nil end
+	return mergeVariantDayIntoHist(hist, vKey, dayNum, math.floor(minC), 0, 0, 1, completeBit)
+end
+
+local function pruneVariantHistoryEntry(raw, cutoffDay)
+	local days = unpackVariantHistory(raw)
+	if not days or #days == 0 then
+		return nil, true, nil
+	end
+	local n = #days
+	if days[1].day >= cutoffDay and n <= VARIANT_HIST_PRUNE_DAYS then
+		return raw, false, days[n].day
+	end
+	local kept = {}
+	local k = 0
+	for i = 1, n do
+		local d = days[i]
+		if d.day >= cutoffDay then
+			k = k + 1
+			kept[k] = d
+		end
+	end
+	if k == 0 then
+		return nil, true, nil
+	end
+	local newRaw = packVariantHistory(kept)
+	return newRaw, (newRaw ~= raw), kept[k].day
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -408,6 +727,14 @@ local function rollbackActiveCommit()
 			else
 				ac.prices[vKey] = prevRaw
 			end
+			if ac.hist and ac.prevHistEntries and ac.prevHistEntries[vKey] ~= nil then
+				local prevHist = ac.prevHistEntries[vKey]
+				if prevHist == false then
+					ac.hist[vKey] = nil
+				else
+					ac.hist[vKey] = prevHist
+				end
+			end
 			changed = true
 		end
 	end
@@ -422,6 +749,7 @@ local function cancelAsyncWork()
 	drainActive = false
 	activeReplicateEcon = nil
 	activeReplicateMap = nil
+	activeReplicateStats = nil
 	stopPendingItemLoads()
 	commitToken = commitToken + 1
 	rollbackActiveCommit()
@@ -460,7 +788,7 @@ end
 
 local function ensureEconTables(econKey)
 	local db = getDB()
-	if not db or not econKey then return nil, nil end
+	if not db or not econKey then return nil, nil, nil end
 	local prices = tableValue(db.armoryMinPrices[econKey])
 	if not prices then
 		prices = {}
@@ -471,7 +799,12 @@ local function ensureEconTables(econKey)
 		meta = { lastScanAt = 0, isPartial = false, completeSeq = 0 }
 		db.armoryMeta[econKey] = meta
 	end
-	return prices, meta
+	local hist = tableValue(db.armoryVariantHist[econKey])
+	if not hist then
+		hist = {}
+		db.armoryVariantHist[econKey] = hist
+	end
+	return prices, meta, hist
 end
 
 invalidateEconCache = function(econKey)
@@ -490,6 +823,7 @@ function ArmoryDB.BeginScanSession(econKey)
 	if not econ then return false end
 	activeSessions[econ] = {
 		minByKey = {},
+		statsByKey = {},
 		startedAt = nowTimestamp(),
 	}
 	return true
@@ -501,12 +835,13 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 	if not econ or not rows then return 0 end
 
 	local session = activeSessions[econ]
-	local directPrices, directMeta, directSeq, directDay
+	local directPrices, directMeta, directHist, directSeq, directDay, directStats
 	if not session then
-		directPrices, directMeta = ensureEconTables(econ)
+		directPrices, directMeta, directHist = ensureEconTables(econ)
 		if not directPrices then return 0 end
 		directSeq = safeNumber(directMeta.completeSeq) or 0
 		directDay = currentDayNum()
+		directStats = {}
 	end
 
 	local ingested = 0
@@ -548,17 +883,21 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 				local vKey = ArmoryDB.MakeKey(itemID, ilvl, suf)
 				if vKey then
 					local copper = math.floor(minPrice)
+					local qty = safeNumber(row.totalQuantity) or 1
 					if session then
 						local prev = session.minByKey[vKey]
 						if not prev or copper < prev then
 							session.minByKey[vKey] = copper
 						end
+						recordVariantSample(session.statsByKey, vKey, copper, qty, false)
 					else
 						local oldC, oldSeq, oldDay = unpackEntry(directPrices[vKey])
-						if oldC and oldSeq == directSeq and oldDay == directDay and oldC < copper then
-							copper = oldC
+						local finalCopper = copper
+						if oldC and oldSeq == directSeq and oldDay == directDay and oldC < finalCopper then
+							finalCopper = oldC
 						end
-						directPrices[vKey] = packEntry(copper, directSeq, directDay)
+						directPrices[vKey] = packEntry(finalCopper, directSeq, directDay)
+						recordVariantSample(directStats, vKey, copper, qty, false)
 					end
 					ingested = ingested + 1
 				end
@@ -567,6 +906,11 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 	end
 
 	if not session and ingested > 0 then
+		if directHist and directStats then
+			for vKey, st in pairs(directStats) do
+				mergeStatsIntoHist(directHist, vKey, st, st.minC, true, directDay)
+			end
+		end
 		bumpPricesEpoch(econ)
 		invalidateEconCache(econ)
 		fireOnChange(econ)
@@ -592,12 +936,201 @@ local function scheduleDeferredPrune(econ)
 		end
 		local db = getDB()
 		local prices = db and tableValue(db.armoryMinPrices[econ]) or nil
-		if not prices then
+		local hist = db and tableValue(db.armoryVariantHist[econ]) or nil
+		if not prices and not hist then
 			sessionPruned[econ] = true
 			pruneActive[econ] = nil
 			return
 		end
-		local cutoffDay = currentDayNum() - DEFAULT_PRUNE_DAYS
+		local today = currentDayNum()
+		local cutoffDay = today - DEFAULT_PRUNE_DAYS
+		local histCutoff = today - VARIANT_HIST_PRUNE_DAYS
+		local pricePruned = 0
+		local histPruned = 0
+
+		local function finishAllPrune()
+			sessionPruned[econ] = true
+			pruneActive[econ] = nil
+			if pricePruned > 0 or histPruned > 0 then
+				bumpPricesEpoch(econ)
+				if pricePruned > 0 then
+					invalidateEconCache(econ)
+				end
+				fireOnChange(econ)
+			end
+		end
+
+		local function startHistPrune()
+			if myPruneToken ~= pruneToken or sessionPruned[econ] then
+				pruneActive[econ] = nil
+				return
+			end
+			if inCombat() then
+				pruneActive[econ] = nil
+				return
+			end
+			if not hist or next(hist) == nil then
+				finishAllPrune()
+				return
+			end
+
+			local histKeys = {}
+			local nHistKeys = 0
+			for k in pairs(hist) do
+				nHistKeys = nHistKeys + 1
+				histKeys[nHistKeys] = k
+			end
+			local histIdx = 1
+			local ageBuckets = {}
+			local survivingCount = 0
+
+			local function startHistEvict()
+				local toEvict = survivingCount - VARIANT_HIST_MAX_KEYS
+				local evictAge = VARIANT_HIST_PRUNE_DAYS
+				local evictIdx = 1
+
+				local function stepHistEvict()
+					if myPruneToken ~= pruneToken then
+						pruneActive[econ] = nil
+						return
+					end
+					if inCombat() then
+						pruneActive[econ] = nil
+						return
+					end
+					local profStop = _G.debugprofilestop
+					local t0 = (type(profStop) == "function") and profStop() or 0
+					local count = 0
+					local evictedThisTick = 0
+
+					while count < PRUNE_CHUNK_SIZE and toEvict > 0 and evictAge >= 0 do
+						local bucket = ageBuckets[evictAge]
+						if not bucket or evictIdx > #bucket then
+							evictAge = evictAge - 1
+							evictIdx = 1
+						else
+							local k = bucket[evictIdx]
+							evictIdx = evictIdx + 1
+							if hist[k] ~= nil then
+								hist[k] = nil
+								toEvict = toEvict - 1
+								histPruned = histPruned + 1
+								evictedThisTick = evictedThisTick + 1
+							end
+							count = count + 1
+							if type(profStop) == "function" and (profStop() - t0) >= REPLICATE_FRAME_BUDGET_MS then
+								break
+							end
+						end
+					end
+
+					if toEvict <= 0 or evictAge < 0 then
+						finishAllPrune()
+						return
+					end
+
+					if evictedThisTick > 0 then
+						bumpPricesEpoch(econ)
+					end
+
+					local t = tableValue(_G.C_Timer)
+					if t and type(t.After) == "function" then
+						t.After(0, stepHistEvict)
+					else
+						return stepHistEvict()
+					end
+				end
+
+				stepHistEvict()
+			end
+
+			local function stepHistPrune()
+				if myPruneToken ~= pruneToken then
+					pruneActive[econ] = nil
+					return
+				end
+				if inCombat() then
+					pruneActive[econ] = nil
+					return
+				end
+				local profStop = _G.debugprofilestop
+				local t0 = (type(profStop) == "function") and profStop() or 0
+				local count = 0
+				local changedThisTick = 0
+
+				while count < PRUNE_CHUNK_SIZE do
+					if histIdx > nHistKeys then
+						if changedThisTick > 0 then
+							bumpPricesEpoch(econ)
+						end
+						if survivingCount > VARIANT_HIST_MAX_KEYS then
+							local tEv = tableValue(_G.C_Timer)
+							if tEv and type(tEv.After) == "function" then
+								tEv.After(0, startHistEvict)
+							else
+								startHistEvict()
+							end
+							return
+						end
+						finishAllPrune()
+						return
+					end
+					local k = histKeys[histIdx]
+					histIdx = histIdx + 1
+					local raw = hist[k]
+					if raw ~= nil then
+						local newRaw, changed, latestDay = pruneVariantHistoryEntry(raw, histCutoff)
+						if newRaw == nil then
+							hist[k] = nil
+							histPruned = histPruned + 1
+							changedThisTick = changedThisTick + 1
+						else
+							if changed then
+								hist[k] = newRaw
+								histPruned = histPruned + 1
+								changedThisTick = changedThisTick + 1
+							end
+							local age = today - latestDay
+							if age < 0 then
+								age = 0
+							elseif age > VARIANT_HIST_PRUNE_DAYS then
+								age = VARIANT_HIST_PRUNE_DAYS
+							end
+							local b = ageBuckets[age]
+							if not b then
+								b = {}
+								ageBuckets[age] = b
+							end
+							b[#b + 1] = k
+							survivingCount = survivingCount + 1
+						end
+					end
+					count = count + 1
+					if type(profStop) == "function" and (profStop() - t0) >= REPLICATE_FRAME_BUDGET_MS then
+						break
+					end
+				end
+
+				if changedThisTick > 0 then
+					bumpPricesEpoch(econ)
+				end
+
+				local t = tableValue(_G.C_Timer)
+				if t and type(t.After) == "function" then
+					t.After(0, stepHistPrune)
+				else
+					return stepHistPrune()
+				end
+			end
+
+			stepHistPrune()
+		end
+
+		if not prices then
+			startHistPrune()
+			return
+		end
+
 		local keys = {}
 		local nKeys = 0
 		for k in pairs(prices) do
@@ -605,7 +1138,6 @@ local function scheduleDeferredPrune(econ)
 			keys[nKeys] = k
 		end
 		local idx = 1
-		local pruned = 0
 
 		local function stepPrune()
 			if myPruneToken ~= pruneToken then
@@ -623,14 +1155,19 @@ local function scheduleDeferredPrune(econ)
 
 			while count < PRUNE_CHUNK_SIZE do
 				if idx > nKeys then
-					sessionPruned[econ] = true
-					pruneActive[econ] = nil
 					if prunedThisTick > 0 then
 						bumpPricesEpoch(econ)
-					end
-					if pruned > 0 then
 						invalidateEconCache(econ)
-						fireOnChange(econ)
+					end
+					if hist and next(hist) ~= nil then
+						local tH = tableValue(_G.C_Timer)
+						if tH and type(tH.After) == "function" then
+							tH.After(0, startHistPrune)
+						else
+							startHistPrune()
+						end
+					else
+						finishAllPrune()
 					end
 					return
 				end
@@ -641,7 +1178,7 @@ local function scheduleDeferredPrune(econ)
 					local _, _, dayNum = unpackEntry(raw)
 					if not dayNum or dayNum < cutoffDay then
 						prices[k] = nil
-						pruned = pruned + 1
+						pricePruned = pricePruned + 1
 						prunedThisTick = prunedThisTick + 1
 					end
 				end
@@ -698,10 +1235,10 @@ local function finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCou
 	fireOnChange(econ)
 end
 
-local function commitMinMap(econ, minByKey, isPartial, unresolvedCount)
+local function commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByKey)
 	commitToken = commitToken + 1
 	rollbackActiveCommit()
-	local prices, meta = ensureEconTables(econ)
+	local prices, meta, hist = ensureEconTables(econ)
 	if not prices then return 0 end
 
 	local nowTs = nowTimestamp()
@@ -716,6 +1253,9 @@ local function commitMinMap(econ, minByKey, isPartial, unresolvedCount)
 	if minByKey then
 		for vKey, copper in pairs(minByKey) do
 			if writeCommitEntry(prices, vKey, copper, partial, nextSeq, dayNum) then
+				if hist then
+					mergeStatsIntoHist(hist, vKey, statsByKey and statsByKey[vKey] or nil, copper, partial, dayNum)
+				end
 				written = written + 1
 			end
 		end
@@ -725,15 +1265,15 @@ local function commitMinMap(econ, minByKey, isPartial, unresolvedCount)
 	return written
 end
 
-local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount)
+local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount, statsByKey)
 	local timer = tableValue(_G.C_Timer)
 	if not (timer and type(timer.After) == "function") then
-		local w = commitMinMap(econ, minByKey, isPartial, unresolvedCount)
+		local w = commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByKey)
 		if not isPartial then lastReplicateSig = sig end
 		return w
 	end
 
-	local prices, meta = ensureEconTables(econ)
+	local prices, meta, hist = ensureEconTables(econ)
 	if not prices then return 0 end
 
 	local nowTs = nowTimestamp()
@@ -752,9 +1292,11 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 		commitRec = {
 			econ = econ,
 			prices = prices,
+			hist = hist,
 			nextSeq = nextSeq,
 			partial = false,
 			prevEntries = {},
+			prevHistEntries = {},
 		}
 		activeAsyncCommit = commitRec
 	end
@@ -788,7 +1330,14 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 				local oldRaw = prices[vKey]
 				commitRec.prevEntries[vKey] = (oldRaw ~= nil) and oldRaw or false
 			end
+			if commitRec and hist and commitRec.prevHistEntries[vKey] == nil then
+				local oldHistRaw = hist[vKey]
+				commitRec.prevHistEntries[vKey] = (oldHistRaw ~= nil) and oldHistRaw or false
+			end
 			if writeCommitEntry(prices, vKey, copper, partial, nextSeq, dayNum) then
+				if hist then
+					mergeStatsIntoHist(hist, vKey, statsByKey and statsByKey[vKey] or nil, copper, partial, dayNum)
+				end
 				wroteThisTick = wroteThisTick + 1
 			end
 			count = count + 1
@@ -830,7 +1379,8 @@ function ArmoryDB.FinishBrowseScan(econKey, isPartial)
 	local session = activeSessions[econ]
 	activeSessions[econ] = nil
 	local minByKey = session and session.minByKey or nil
-	return commitMinMap(econ, minByKey, isPartial)
+	local statsByKey = session and session.statsByKey or nil
+	return commitMinMap(econ, minByKey, isPartial, nil, statsByKey)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -871,18 +1421,25 @@ function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
 		if not prev or copper < prev then
 			activeReplicateMap[vKey] = copper
 		end
+		if activeReplicateStats then
+			recordVariantSample(activeReplicateStats, vKey, copper, 1, true)
+		end
 		return true
 	end
 
-	local prices, meta = ensureEconTables(econ)
+	local prices, meta, hist = ensureEconTables(econ)
 	if not prices then return false end
 	local curSeq = safeNumber(meta.completeSeq) or 0
 	local dayNum = currentDayNum()
 	local oldC, oldSeq, oldDay = unpackEntry(prices[vKey])
-	if oldC and oldSeq == curSeq and oldDay == dayNum and oldC < copper then
-		copper = oldC
+	local finalCopper = copper
+	if oldC and oldSeq == curSeq and oldDay == dayNum and oldC < finalCopper then
+		finalCopper = oldC
 	end
-	prices[vKey] = packEntry(copper, curSeq, dayNum)
+	prices[vKey] = packEntry(finalCopper, curSeq, dayNum)
+	if hist then
+		mergeVariantDayIntoHist(hist, vKey, dayNum, copper, 0, 0, 1, 0)
+	end
 	bumpPricesEpoch(econ)
 	invalidateEconCache(econ)
 	return true
@@ -893,6 +1450,7 @@ local function cancelReplicateDrain()
 	drainActive = false
 	activeReplicateEcon = nil
 	activeReplicateMap = nil
+	activeReplicateStats = nil
 	stopPendingItemLoads()
 end
 
@@ -914,6 +1472,9 @@ local function recordDirectBasePrice(itemID, copper)
 	local prev = activeReplicateMap[vKey]
 	if not prev or copper < prev then
 		activeReplicateMap[vKey] = copper
+	end
+	if activeReplicateStats then
+		recordVariantSample(activeReplicateStats, vKey, copper, 1, true)
 	end
 	return true
 end
@@ -974,6 +1535,7 @@ local function startReplicateDrain()
 	drainActive = true
 	activeReplicateEcon = econ
 	activeReplicateMap = {}
+	activeReplicateStats = {}
 
 	local idx = 0
 	local pendingLinks = {}
@@ -985,12 +1547,13 @@ local function startReplicateDrain()
 		if pendingFinished or myToken ~= drainToken or not drainActive then return end
 		pendingFinished = true
 		local collected = activeReplicateMap
+		local collectedStats = activeReplicateStats
 		cancelReplicateDrain()
 		local unres = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
 		if collected and next(collected) ~= nil then
 			-- Replicate drain scanned the full AH (idx >= numItems); advance completeSeq &
 			-- save lastReplicateSig without downgrading to partial-browse merge mode.
-			commitMinMapAsync(econ, collected, false, sig, unres)
+			commitMinMapAsync(econ, collected, false, sig, unres, collectedStats)
 		elseif unres == 0 and sig then
 			lastReplicateSig = sig
 		end
@@ -1122,6 +1685,77 @@ local function startReplicateDrain()
 	end
 end
 
+local function handleItemSearchResultsUpdated(itemKey)
+	if not ahOpen or inCombat() then return end
+	local key = tableValue(itemKey)
+	if not key then return end
+	local itemID = safeNumber(key.itemID)
+	if not itemID or itemID <= 0 then return end
+	itemID = math.floor(itemID)
+	if not isTrackableEquipment(itemID) then return end
+
+	local cah = tableValue(_G.C_AuctionHouse)
+	if not cah then return end
+	local getNum = readable(cah.GetNumItemSearchResults) and cah.GetNumItemSearchResults or nil
+	local getInfo = readable(cah.GetItemSearchResultInfo) and cah.GetItemSearchResultInfo or nil
+	if type(getNum) ~= "function" or type(getInfo) ~= "function" then return end
+
+	local okN, rawNum = pcall(getNum, key)
+	local numResults = okN and safeNumber(rawNum) or nil
+	if not numResults or numResults <= 0 then return end
+
+	local econ = resolveEconKey(nil)
+	if not econ then return end
+
+	local ilvl = safeNumber(key.itemLevel) or 0
+	local suf = safeNumber(key.itemSuffix, true) or 0
+	local vKey = ArmoryDB.MakeKey(itemID, ilvl, suf)
+	if not vKey then return end
+
+	local cap = math.min(math.floor(numResults), SINGLE_ITEM_DEPTH_CAP)
+	local stats = {}
+	for i = 1, cap do
+		local okR, rawInfo = pcall(getInfo, key, i)
+		local info = okR and tableValue(rawInfo) or nil
+		if info then
+			local buyout = safeNumber(info.buyoutAmount)
+			if buyout and buyout > 0 then
+				recordVariantSample(stats, vKey, buyout, 1, true)
+			end
+		end
+	end
+
+	local st = stats[vKey]
+	if not st then return end
+
+	local prices, meta, hist = ensureEconTables(econ)
+	if not prices or not hist then return end
+
+	local dayNum = currentDayNum()
+	local curSeq = safeNumber(meta.completeSeq) or 0
+	local oldHistRaw = hist[vKey]
+	local newHistRaw = mergeStatsIntoHist(hist, vKey, st, st.minC, true, dayNum)
+	local histChanged = (newHistRaw ~= oldHistRaw)
+
+	local oldPriceRaw = prices[vKey]
+	local oldC, oldSeq, oldDay = unpackEntry(oldPriceRaw)
+	local priceChanged = false
+	if not oldC or oldSeq ~= curSeq or oldDay ~= dayNum or st.minC < oldC then
+		local newPriceRaw = packEntry(st.minC, curSeq, dayNum)
+		if newPriceRaw ~= oldPriceRaw then
+			prices[vKey] = newPriceRaw
+			priceChanged = true
+		end
+	end
+
+	if priceChanged then
+		invalidateEconCache(econ)
+	end
+	if histChanged or priceChanged then
+		bumpPricesEpoch(econ)
+	end
+end
+
 function ArmoryDB.InstallPassiveReplicateListener()
 	if replicateFrame then return true end
 	if type(_G.CreateFrame) ~= "function" then return false end
@@ -1131,15 +1765,18 @@ function ArmoryDB.InstallPassiveReplicateListener()
 	replicateFrame = frame
 
 	pcall(frame.RegisterEvent, frame, "REPLICATE_ITEM_LIST_UPDATE")
+	pcall(frame.RegisterEvent, frame, "ITEM_SEARCH_RESULTS_UPDATED")
 	pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED")
 	pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_SHOW")
 	pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_DISABLED")
 
 	frame:SetScript("OnEvent", function(_, event, arg1, arg2)
 		if event == "AUCTION_HOUSE_SHOW" then
+			ahOpen = true
 			ahSessionCounter = ahSessionCounter + 1
 			lastReplicateSig = nil
 		elseif event == "AUCTION_HOUSE_CLOSED" then
+			ahOpen = false
 			cancelAsyncWork()
 			ahSessionCounter = ahSessionCounter + 1
 			lastReplicateSig = nil
@@ -1147,6 +1784,10 @@ function ArmoryDB.InstallPassiveReplicateListener()
 			cancelAsyncWork()
 		elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
 			startReplicateDrain()
+		elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+			if ahOpen then
+				handleItemSearchResultsUpdated(arg1)
+			end
 		elseif event == "GET_ITEM_INFO_RECEIVED" then
 			local cb = pendingItemLoadCb
 			if cb then cb(arg1, arg2) end
@@ -1384,29 +2025,187 @@ function ArmoryDB.GetStatsSummary(econKey)
 	return summary
 end
 
+local function lookupHistRaw(hist, vKey)
+	local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+	if id then
+		local canonIlvl = normalizeItemLevel(id, ilvl or 0)
+		local canonKey = ArmoryDB.MakeKey(id, canonIlvl, suf or 0)
+		if canonKey and hist[canonKey] ~= nil then
+			return hist[canonKey]
+		end
+		if hist[vKey] ~= nil then
+			return hist[vKey]
+		end
+		if canonIlvl == 0 then
+			local armoryData = ns.ArmoryData
+			if armoryData and type(armoryData.GetBaseItemLevel) == "function" then
+				local baseIlvl = armoryData.GetBaseItemLevel(id)
+				if baseIlvl and baseIlvl > 0 then
+					local rawBaseKey = string.format("%d:%d:%d", id, baseIlvl, suf or 0)
+					if hist[rawBaseKey] ~= nil then
+						return hist[rawBaseKey]
+					end
+				end
+			end
+			if (suf or 0) == 0 then
+				local zeroKey = string.format("%d:0:0", id)
+				if hist[zeroKey] ~= nil then
+					return hist[zeroKey]
+				end
+			end
+		end
+		return nil
+	end
+	return hist[vKey]
+end
+
+function ArmoryDB.GetVariantHistory(variantKey, econKey)
+	local vKey = safeString(variantKey)
+	local econ = resolveEconKey(econKey)
+	if not vKey or vKey == "" or not econ then return nil end
+	local db = getDB()
+	if not db then return nil end
+	local hist = tableValue(db.armoryVariantHist[econ])
+	if not hist then return nil end
+	local raw = lookupHistRaw(hist, vKey)
+	if not raw then return nil end
+	local days = unpackVariantHistory(raw)
+	if not days or #days == 0 then return nil end
+	return {
+		days = days,
+		latest = days[#days],
+		dayCount = #days,
+	}
+end
+
+function ArmoryDB.GetVariantLiveStats(variantKey, econKey)
+	local vKey = safeString(variantKey)
+	local econ = resolveEconKey(econKey)
+	if not vKey or vKey == "" or not econ then return nil end
+	local price, isLive, _, priceDay = ArmoryDB.GetPrice(vKey, econ)
+	if not price then return nil end
+
+	local histRec = ArmoryDB.GetVariantHistory(vKey, econ)
+	local latest = histRec and histRec.latest or nil
+	if latest and latest.day == priceDay then
+		return {
+			minC = price,
+			medC = latest.medC or 0,
+			secondC = latest.secondC or 0,
+			count = latest.count or 1,
+			dayNum = priceDay,
+			isLive = isLive,
+			hasDepth = (latest.hasDepth == true),
+			flags = latest.flags or 0,
+		}
+	end
+	return {
+		minC = price,
+		medC = 0,
+		secondC = 0,
+		count = 1,
+		dayNum = priceDay,
+		isLive = isLive,
+		hasDepth = false,
+		flags = 0,
+	}
+end
+
+function ArmoryDB.GetAllVariantHistory(econKey)
+	local econ = resolveEconKey(econKey)
+	if not econ then return nil end
+	local db = getDB()
+	if not db then return nil end
+	return tableValue(db.armoryVariantHist[econ])
+end
+
 function ArmoryDB.PruneStale(econKey, maxAgeDays)
 	local econ = resolveEconKey(econKey)
-	if not econ then return 0 end
+	if not econ then return 0, 0 end
 	local db = getDB()
-	if not db then return 0 end
+	if not db then return 0, 0 end
 	local prices = tableValue(db.armoryMinPrices[econ])
-	if not prices then return 0 end
-	local age = safeNumber(maxAgeDays) or DEFAULT_PRUNE_DAYS
-	local cutoffDay = currentDayNum() - age
+	local hist = tableValue(db.armoryVariantHist[econ])
+	if not prices and not hist then return 0, 0 end
 
-	local pruned = 0
-	for vKey, raw in pairs(prices) do
-		local _, _, dayNum = unpackEntry(raw)
-		if not dayNum or dayNum < cutoffDay then
-			prices[vKey] = nil
-			pruned = pruned + 1
+	local priceAge = safeNumber(maxAgeDays) or DEFAULT_PRUNE_DAYS
+	local histAge = math.max(priceAge, VARIANT_HIST_PRUNE_DAYS)
+	local today = currentDayNum()
+	local priceCutoff = today - priceAge
+	local histCutoff = today - histAge
+
+	local pricePruned = 0
+	if prices then
+		for vKey, raw in pairs(prices) do
+			local _, _, dayNum = unpackEntry(raw)
+			if not dayNum or dayNum < priceCutoff then
+				prices[vKey] = nil
+				pricePruned = pricePruned + 1
+			end
 		end
 	end
-	if pruned > 0 then
-		bumpPricesEpoch(econ)
-		invalidateEconCache(econ)
+
+	local histPruned = 0
+	if hist then
+		local maxBucket = math.min(math.floor(histAge), 365)
+		if maxBucket < VARIANT_HIST_PRUNE_DAYS then
+			maxBucket = VARIANT_HIST_PRUNE_DAYS
+		end
+		local ageBuckets = {}
+		local survivingCount = 0
+		for vKey, raw in pairs(hist) do
+			local newRaw, changed, latestDay = pruneVariantHistoryEntry(raw, histCutoff)
+			if newRaw == nil then
+				hist[vKey] = nil
+				histPruned = histPruned + 1
+			else
+				if changed then
+					hist[vKey] = newRaw
+					histPruned = histPruned + 1
+				end
+				local age = today - latestDay
+				if age < 0 then
+					age = 0
+				elseif age > maxBucket then
+					age = maxBucket
+				end
+				local b = ageBuckets[age]
+				if not b then
+					b = {}
+					ageBuckets[age] = b
+				end
+				b[#b + 1] = vKey
+				survivingCount = survivingCount + 1
+			end
+		end
+
+		if survivingCount > VARIANT_HIST_MAX_KEYS then
+			local toEvict = survivingCount - VARIANT_HIST_MAX_KEYS
+			for age = maxBucket, 0, -1 do
+				local b = ageBuckets[age]
+				if b then
+					for i = 1, #b do
+						if toEvict <= 0 then break end
+						local k = b[i]
+						if hist[k] ~= nil then
+							hist[k] = nil
+							toEvict = toEvict - 1
+							histPruned = histPruned + 1
+						end
+					end
+					if toEvict <= 0 then break end
+				end
+			end
+		end
 	end
-	return pruned
+
+	if pricePruned > 0 or histPruned > 0 then
+		bumpPricesEpoch(econ)
+		if pricePruned > 0 then
+			invalidateEconCache(econ)
+		end
+	end
+	return pricePruned, histPruned
 end
 
 ---------------------------------------------------------------------------------------------------

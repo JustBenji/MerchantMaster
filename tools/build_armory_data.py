@@ -2865,6 +2865,32 @@ function ArmoryData.GetSuffixName(suffixID)
 	return suffixNames[math.floor(suffixID)]
 end
 
+local DEBUG_SUFFIX_IDS = { [14454] = true }
+local canonicalSuffixesCache = nil
+
+function ArmoryData.GetCanonicalSuffixes()
+	ArmoryData.EnsureSuffixesLoaded()
+	if not canonicalSuffixesCache then
+		local seen = {}
+		local list = {}
+		local n = 0
+		for sufID, name in pairs(suffixNames) do
+			if not DEBUG_SUFFIX_IDS[sufID] and type(name) == "string" and name ~= "" and not seen[name] then
+				seen[name] = true
+				n = n + 1
+				list[n] = name
+			end
+		end
+		table.sort(list)
+		canonicalSuffixesCache = list
+	end
+	local copy = {}
+	for i = 1, #canonicalSuffixesCache do
+		copy[i] = canonicalSuffixesCache[i]
+	end
+	return copy
+end
+
 function ArmoryData.GetItemSuffixPool(itemID)
 	if not readable(itemID) or type(itemID) ~= "number" or itemID <= 0 then return nil end
 	ArmoryData.EnsureSuffixesLoaded()

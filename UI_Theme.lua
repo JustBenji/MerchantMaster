@@ -66,6 +66,7 @@ Theme.CURRENCY_SECTIONS = {
 	{ key = "table_leveling",           label = "1-300 Leveling",         group = "Tables",      parent = "tables", hint = "Professor 1-300 Leveling step costs and trainer unlock fees." },
 	{ key = "table_analytics",          label = "Analytics Tables",       group = "Tables",      parent = "tables", hint = "Analytics Ledger, Items, and Inventory matrix tables." },
 	{ key = "table_armory",             label = "Armory",                 group = "Tables",      parent = "tables", hint = "Armory gear upgrades, craft costs, and gold-per-power columns." },
+	{ key = "table_equip_flipper",      label = "Equipment Flipper",      group = "Tables",      parent = "tables", hint = "Equipment Flipper ask prices, average sell estimates, deposit burn, and flip profits." },
 	{ key = "tooltips",                 label = "Item Tooltips",          group = "Tooltips",    parent = "global", hint = "GameTooltip MerchantMaster price lines." },
 }
 Theme.CURRENCY_SECTION_BY_KEY = {}

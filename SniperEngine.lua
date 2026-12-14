@@ -753,6 +753,9 @@ local function getLinkVerifiedVendorSell(itemID, itemLink, allowRequestLoad)
 	return nil, false, false
 end
 
+SE.GetLinkVerifiedVendorSell = getLinkVerifiedVendorSell
+ns.GetLinkVerifiedVendorSell = getLinkVerifiedVendorSell
+
 -------------------------------------------------------------------------------
 -- Settings / Defaults (MerchantMasterDB.sniper)
 -------------------------------------------------------------------------------

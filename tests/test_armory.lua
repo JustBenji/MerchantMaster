@@ -5811,6 +5811,600 @@ do
 	_G.time = prevW1Time
 end
 
+---------------------------------------------------------------------------------------------------
+-- Phase 1 Equipment Flipper Storage, Suffix Helper, Depth Capture, Rollback, Prune & Bytecode Suite
+---------------------------------------------------------------------------------------------------
+do
+	-- 1. Lua 5.1 Bytecode Audit: OP_SETGLOBAL == 0, maxLocals <= 180/200, maxUpvalues <= 52/60
+	local function auditLua51Bytecode(filePath)
+		local fn, err = loadfile(filePath)
+		check(fn ~= nil, "EF-P1 Bytecode compile " .. filePath .. ": " .. tostring(err))
+		local dump = string.dump(fn)
+		check(dump:sub(1, 4) == "\27Lua" and dump:byte(5) == 0x51, "EF-P1 Lua 5.1 header for " .. filePath)
+		local intSize = dump:byte(8)
+		local sizeT = dump:byte(9)
+		local instSize = dump:byte(10)
+		local numSize = dump:byte(11)
+		check(instSize == 4, "EF-P1 32-bit Lua 5.1 instructions for " .. filePath)
+		local pos = 13
+
+		local function readU8()
+			local b = dump:byte(pos)
+			pos = pos + 1
+			return b
+		end
+		local function readInt(sz)
+			local v = 0
+			for i = 0, sz - 1 do
+				v = v + dump:byte(pos + i) * (256 ^ i)
+			end
+			pos = pos + sz
+			return v
+		end
+		local function skipStr()
+			local len = readInt(sizeT)
+			pos = pos + len
+		end
+
+		local maxLocals, maxUpvalues, setGlobalCount = 0, 0, 0
+		local function readProto()
+			skipStr()
+			readInt(intSize)
+			readInt(intSize)
+			local nups = readU8()
+			local numparams = readU8()
+			readU8()
+			readU8()
+			if nups > maxUpvalues then maxUpvalues = nups end
+
+			local codeN = readInt(intSize)
+			for _ = 1, codeN do
+				local op = dump:byte(pos) % 64
+				if op == 7 then -- OP_SETGLOBAL
+					setGlobalCount = setGlobalCount + 1
+				end
+				pos = pos + instSize
+			end
+
+			local constN = readInt(intSize)
+			for _ = 1, constN do
+				local t = readU8()
+				if t == 1 then
+					pos = pos + 1
+				elseif t == 3 then
+					pos = pos + numSize
+				elseif t == 4 then
+					skipStr()
+				end
+			end
+
+			local subN = readInt(intSize)
+			for _ = 1, subN do
+				readProto()
+			end
+
+			local lineN = readInt(intSize)
+			pos = pos + lineN * intSize
+
+			local locN = readInt(intSize)
+			local events = {}
+			for _ = 1, locN do
+				skipStr()
+				local spc = readInt(intSize)
+				local epc = readInt(intSize)
+				events[#events + 1] = { pc = spc, d = 1 }
+				events[#events + 1] = { pc = epc + 1, d = -1 }
+			end
+			table.sort(events, function(a, b)
+				if a.pc ~= b.pc then return a.pc < b.pc end
+				return a.d < b.d
+			end)
+			local cur = numparams
+			if cur > maxLocals then maxLocals = cur end
+			for i = 1, #events do
+				cur = cur + events[i].d
+				if cur > maxLocals then maxLocals = cur end
+			end
+
+			local upNameN = readInt(intSize)
+			for _ = 1, upNameN do
+				skipStr()
+			end
+		end
+
+		readProto()
+		return {
+			maxLocals = maxLocals,
+			maxUpvalues = maxUpvalues,
+			setGlobalCount = setGlobalCount,
+		}
+	end
+
+	local bcData = auditLua51Bytecode(testsDir .. "../ArmoryData.lua")
+	local bcDB = auditLua51Bytecode(testsDir .. "../ArmoryDB.lua")
+	check(bcData.setGlobalCount == 0, "EF-P1: ArmoryData.lua OP_SETGLOBAL == 0, got " .. tostring(bcData.setGlobalCount))
+	check(bcDB.setGlobalCount == 0, "EF-P1: ArmoryDB.lua OP_SETGLOBAL == 0, got " .. tostring(bcDB.setGlobalCount))
+	check(bcData.maxLocals <= 180 and bcData.maxUpvalues <= 52,
+		string.format("EF-P1: ArmoryData.lua Lua 5.1 caps ok (locals=%d/200, upvalues=%d/60)", bcData.maxLocals, bcData.maxUpvalues))
+	check(bcDB.maxLocals <= 180 and bcDB.maxUpvalues <= 52,
+		string.format("EF-P1: ArmoryDB.lua Lua 5.1 caps ok (locals=%d/200, upvalues=%d/60)", bcDB.maxLocals, bcDB.maxUpvalues))
+
+	-- 2. ArmoryData.GetCanonicalSuffixes(): lazy (IsLoaded() stays false), deduped, excludes 14454, copy-safe, no GetAllSuffixes
+	do
+		local freshNS = {}
+		local dataChunk = assert(loadfile(testsDir .. "../ArmoryData.lua"))
+		dataChunk("MerchantMaster", freshNS)
+		local freshData = freshNS.ArmoryData
+		check(freshData.IsLoaded() == false, "EF-P1: Fresh ArmoryData starts unloaded")
+		check(freshData.GetAllSuffixes == nil, "EF-P1: ArmoryData.GetAllSuffixes must NOT exist")
+
+		local list1 = freshData.GetCanonicalSuffixes()
+		check(freshData.IsLoaded() == false,
+			"EF-P1: GetCanonicalSuffixes() calls ONLY EnsureSuffixesLoaded(), keeping IsLoaded() == false")
+		check(type(list1) == "table" and #list1 >= 45,
+			"EF-P1: GetCanonicalSuffixes() returns populated array, got " .. tostring(list1 and #list1))
+		check(freshData.GetSuffixName(14454) == "Test",
+			"EF-P1: Suffix 14454 is DB2 debug sentinel 'Test'")
+		check(freshData.GetSuffixName(14296) == "of Intellect" and freshData.GetSuffixName(14309) == "of Intellect",
+			"EF-P1: Suffix IDs 14296 and 14309 both map to 'of Intellect'")
+
+		local intCount, testCount, hasShadow, hasMagic, hasChanneler = 0, 0, false, false, false
+		for i = 1, #list1 do
+			local nm = list1[i]
+			if i > 1 then
+				check(list1[i - 1] < nm, "EF-P1: GetCanonicalSuffixes() is strictly sorted and unique at index " .. tostring(i))
+			end
+			if nm == "of Intellect" then intCount = intCount + 1 end
+			if nm == "Test" then testCount = testCount + 1 end
+			if nm == "of Shadow Wrath" then hasShadow = true end
+			if nm == "of Magic" then hasMagic = true end
+			if nm == "of the Channeler" then hasChanneler = true end
+		end
+		check(intCount == 1, "EF-P1: 'of Intellect' deduplicated across 14296/14309, count=" .. tostring(intCount))
+		check(testCount == 0, "EF-P1: Debug suffix 14454 ('Test') excluded from GetCanonicalSuffixes()")
+		check(hasShadow and hasMagic and hasChanneler,
+			"EF-P1: Canonical suffixes include Shadow Wrath, Magic, and Channeler")
+
+		-- Defensive shallow copy check
+		local origFirst = list1[1]
+		local origLen = #list1
+		list1[1] = "MUTATED_SUFFIX"
+		list1[origLen + 1] = "INJECTED_SUFFIX"
+		local list2 = freshData.GetCanonicalSuffixes()
+		check(#list2 == origLen and list2[1] == origFirst,
+			"EF-P1: Mutating returned GetCanonicalSuffixes() table does not corrupt internal cache")
+	end
+
+	-- 3. ArmoryDB UnpackVariantHistory: 6-field, legacy 5-field, sorting, invalid/secret guards
+	do
+		local u6 = ArmoryDB.UnpackVariantHistory("v1:20001,12000,15000,14000,5,3;20000,10000,0,0,2,2")
+		check(type(u6) == "table" and #u6 == 2, "EF-P1: UnpackVariantHistory parses 2 segments")
+		check(u6[1].day == 20000 and u6[1].minC == 10000 and u6[1].medC == 0 and u6[1].secondC == 0
+			and u6[1].count == 2 and u6[1].flags == 2 and u6[1].hasDepth == false,
+			"EF-P1: UnpackVariantHistory sorts ascending and decodes browse flags=2 (hasDepth=false)")
+		check(u6[2].day == 20001 and u6[2].minC == 12000 and u6[2].medC == 15000 and u6[2].secondC == 14000
+			and u6[2].count == 5 and u6[2].flags == 3 and u6[2].hasDepth == true,
+			"EF-P1: UnpackVariantHistory decodes depth flags=3 (hasDepth=true)")
+
+		local u5 = ArmoryDB.UnpackVariantHistory("v1:20000,10000,0,0,2;20001,11000,0,0,3")
+		check(type(u5) == "table" and #u5 == 2 and u5[1].flags == 0 and u5[1].hasDepth == false
+			and u5[2].count == 3 and u5[2].flags == 0,
+			"EF-P1: UnpackVariantHistory tolerates 5-field legacy strings with flags=0")
+
+		check(ArmoryDB.UnpackVariantHistory("") == nil
+			and ArmoryDB.UnpackVariantHistory("v1:") == nil
+			and ArmoryDB.UnpackVariantHistory("v2:20000,10000,0,0,1,2") == nil
+			and ArmoryDB.UnpackVariantHistory(nil) == nil,
+			"EF-P1: UnpackVariantHistory returns nil on invalid/empty inputs")
+	end
+
+	-- 4. ArmoryDB Browse vs ITEM_SEARCH_RESULTS_UPDATED Depth Capture, Same-Day Merge, Out-of-Session/Drain, Stride Thinning & Rollback
+	do
+		local efEcon = "EF-P1-Horde"
+		local efDay = math.floor(FIXED_TS / 86400)
+		local efNow = efDay * 86400 + 3600
+		local prevTimeEF = _G.time
+		local prevCAHEF = _G.C_AuctionHouse
+		local prevCombatEF = _G.InCombatLockdown
+		local prevTimerEF = _G.C_Timer
+		local prevCFEF = _G.CreateFrame
+		local prevProfEF = _G.debugprofilestop
+		local prevDBEF = _G.MerchantMasterDB
+
+		local simTime = efNow
+		local inCombatEF = false
+		_G.time = function() return simTime end
+		_G.InCombatLockdown = function() return inCombatEF end
+		_G.debugprofilestop = nil
+
+		local freshNS = {
+			ArmoryData = ArmoryData,
+			DetectActiveEconomy = function() return efEcon end,
+		}
+		local dbChunk = assert(loadfile(testsDir .. "../ArmoryDB.lua"))
+		dbChunk("MerchantMaster", freshNS)
+		local efDBMod = freshNS.ArmoryDB
+
+		local efDB = {}
+		_G.MerchantMasterDB = efDB
+		efDBMod.Init(efDB)
+
+		local listenerFrame = nil
+		_G.CreateFrame = function(ft, n, p, tpl)
+			local f = prevCFEF(ft, n, p, tpl)
+			listenerFrame = f
+			return f
+		end
+		efDBMod.InstallPassiveReplicateListener()
+		_G.CreateFrame = prevCFEF
+		check(listenerFrame ~= nil and listenerFrame._events and listenerFrame._events.ITEM_SEARCH_RESULTS_UPDATED == true,
+			"EF-P1: InstallPassiveReplicateListener registers ITEM_SEARCH_RESULTS_UPDATED on existing replicateFrame")
+
+		-- 4A. Browse scan with qty >= 2 MUST NOT poison secondC; armoryMinPrices stays byte-identical
+		local prevTimerQueued = {}
+		_G.C_Timer = { After = function(_, fn) prevTimerQueued[#prevTimerQueued + 1] = fn end }
+		efDBMod.BeginScanSession(efEcon)
+		efDBMod.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 100000, totalQuantity = 5 },
+			{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 250000, totalQuantity = 3 },
+		}, efEcon)
+		efDBMod.FinishBrowseScan(efEcon, false)
+
+		local minRaw = efDB.armoryMinPrices[efEcon]["10025"]
+		check(minRaw == ("100000:1:" .. tostring(efDay)),
+			"EF-P1: armoryMinPrices remains byte-identical '<copper>:<seq>:<day>', got " .. tostring(minRaw))
+		local histRec = efDBMod.GetVariantHistory("10025", efEcon)
+		check(histRec and histRec.dayCount == 1 and histRec.latest.day == efDay
+			and histRec.latest.minC == 100000 and histRec.latest.medC == 0 and histRec.latest.secondC == 0
+			and histRec.latest.count == 5 and histRec.latest.flags == 2 and histRec.latest.hasDepth == false,
+			"EF-P1: Browse scan with qty=5 records medC=0, secondC=0, flags=2, hasDepth=false (qty>=2 never poisons secondC)")
+
+		-- ItemLevel normalization on GetVariantHistory & GetVariantLiveStats
+		local maskBaseIlvl = ArmoryData.GetBaseItemLevel(10025)
+		check(maskBaseIlvl and maskBaseIlvl > 0, "EF-P1: 10025 has known base itemLevel")
+		local normKey = "10025:" .. tostring(maskBaseIlvl) .. ":0"
+		local normHist = efDBMod.GetVariantHistory(normKey, efEcon)
+		local normLive = efDBMod.GetVariantLiveStats(normKey, efEcon)
+		check(normHist and normHist.latest and normHist.latest.minC == 100000,
+			"EF-P1: GetVariantHistory normalizes itemLevel '" .. normKey .. "' -> '10025'")
+		check(normLive and normLive.minC == 100000 and normLive.medC == 0 and normLive.secondC == 0
+			and normLive.count == 5 and normLive.isLive == true and normLive.hasDepth == false,
+			"EF-P1: GetVariantLiveStats normalizes itemLevel and returns browse stats")
+
+		-- Out-of-session IngestBrowseBatch updates armoryVariantHist directly (flags=0)
+		efDBMod.IngestBrowseBatch({
+			{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0, itemSuffix = 0 }, minPrice = 180000, totalQuantity = 4 },
+		}, efEcon)
+		local directBrowseHist = efDBMod.GetVariantHistory("18407", efEcon)
+		check(directBrowseHist and directBrowseHist.latest and directBrowseHist.latest.minC == 180000
+			and directBrowseHist.latest.secondC == 0 and directBrowseHist.latest.count == 4
+			and directBrowseHist.latest.flags == 0 and directBrowseHist.latest.hasDepth == false,
+			"EF-P1: Out-of-session IngestBrowseBatch merges directly into armoryVariantHist with flags=0")
+
+		-- Out-of-drain IngestReplicateRow updates armoryVariantHist directly (drops seller)
+		efDBMod.IngestReplicateRow(ArmoryData.BuildLink(14136, 0, 0), 410000, "SecretSeller", efEcon)
+		local directRepHist = efDBMod.GetVariantHistory("14136", efEcon)
+		check(directRepHist and directRepHist.latest and directRepHist.latest.minC == 410000
+			and directRepHist.latest.count == 1 and directRepHist.latest.flags == 0,
+			"EF-P1: Out-of-drain IngestReplicateRow updates today's armoryVariantHist directly")
+		check(tostring(efDB.armoryVariantHist[efEcon]["14136"]):find("SecretSeller", 1, true) == nil,
+			"EF-P1: armoryVariantHist never stores seller name")
+
+		-- 4B. ITEM_SEARCH_RESULTS_UPDATED: zero work when not ahOpen, combat guard, 64-cap, depth capture & same-day merge
+		local numCalls, infoCalls = 0, 0
+		local mockSearchBuyouts = { 100000, 120000, 0, 150000 }
+		_G.C_AuctionHouse = {
+			GetNumItemSearchResults = function()
+				numCalls = numCalls + 1
+				return #mockSearchBuyouts
+			end,
+			GetItemSearchResultInfo = function(_, i)
+				infoCalls = infoCalls + 1
+				return { buyoutAmount = mockSearchBuyouts[i] }
+			end,
+		}
+		local epochBeforeClosed = efDBMod.GetPricesEpoch(efEcon)
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		check(numCalls == 0 and infoCalls == 0 and efDBMod.GetPricesEpoch(efEcon) == epochBeforeClosed,
+			"EF-P1: ITEM_SEARCH_RESULTS_UPDATED performs zero work when not ahOpen")
+
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+		inCombatEF = true
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		check(numCalls == 0 and infoCalls == 0, "EF-P1: ITEM_SEARCH_RESULTS_UPDATED skips during InCombatLockdown")
+		inCombatEF = false
+
+		-- Fire with ahOpen=true: merges multi-listing depth into today's browse bucket (flags 2 -> 3)
+		local epochBeforeDepth = efDBMod.GetPricesEpoch(efEcon)
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		local epochAfterDepth = efDBMod.GetPricesEpoch(efEcon)
+		local afterDepth = efDBMod.GetVariantHistory("10025", efEcon)
+		check(afterDepth and afterDepth.latest.minC == 100000 and afterDepth.latest.medC == 120000
+			and afterDepth.latest.secondC == 120000 and afterDepth.latest.count == 5
+			and afterDepth.latest.flags == 3 and afterDepth.latest.hasDepth == true,
+			"EF-P1: ITEM_SEARCH_RESULTS_UPDATED captures real medC=120000, secondC=120000, flags=3 and ignores 0 buyout")
+		check(epochAfterDepth > epochBeforeDepth, "EF-P1: Depth change bumps pricesEpoch")
+
+		-- Re-firing identical search results must NOT bump epoch
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		check(efDBMod.GetPricesEpoch(efEcon) == epochAfterDepth,
+			"EF-P1: Identical ITEM_SEARCH_RESULTS_UPDATED does not bump pricesEpoch")
+
+		-- Cheaper listing updates armoryMinPrices AND updates medC/secondC (even-length median: floor((95000+105000)/2)=100000)
+		mockSearchBuyouts = { 85000, 95000, 105000, 140000 }
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+		check(efDB.armoryMinPrices[efEcon]["10025"] == ("85000:1:" .. tostring(efDay)),
+			"EF-P1: Cheaper ITEM_SEARCH_RESULTS_UPDATED updates armoryMinPrices to 85000")
+		local liveAfterCheap = efDBMod.GetVariantLiveStats("10025", efEcon)
+		check(liveAfterCheap and liveAfterCheap.minC == 85000 and liveAfterCheap.secondC == 95000
+			and liveAfterCheap.medC == 100000 and liveAfterCheap.hasDepth == true,
+			"EF-P1: Even-length median floor((95000+105000)/2)=100000 and secondC=95000 reflected in GetVariantLiveStats")
+
+		-- Subsequent complete browse scan on SAME DAY must preserve earlier medC/secondC/hasDepth while updating count
+		efDBMod.BeginScanSession(efEcon)
+		efDBMod.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 90000, totalQuantity = 7 },
+		}, efEcon)
+		efDBMod.FinishBrowseScan(efEcon, false)
+		local afterReBrowse = efDBMod.GetVariantHistory("10025", efEcon)
+		check(afterReBrowse and afterReBrowse.latest.minC == 85000 and afterReBrowse.latest.count == 7
+			and afterReBrowse.latest.medC == 100000 and afterReBrowse.latest.secondC == 95000
+			and afterReBrowse.latest.flags == 3 and afterReBrowse.latest.hasDepth == true,
+			"EF-P1: Same-day complete browse preserves earlier depth (medC=100000, secondC=95000, bit 0) while updating count=7")
+
+		-- SINGLE_ITEM_DEPTH_CAP = 64 & stride thinning beyond 32 samples
+		mockSearchBuyouts = {}
+		for i = 1, 90 do
+			mockSearchBuyouts[i] = i * 1000
+		end
+		infoCalls = 0
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18407, itemLevel = 0, itemSuffix = 0 })
+		check(infoCalls == 64, "EF-P1: ITEM_SEARCH_RESULTS_UPDATED caps iteration at SINGLE_ITEM_DEPTH_CAP=64, got " .. tostring(infoCalls))
+		local capHist = efDBMod.GetVariantHistory("18407", efEcon)
+		check(capHist and capHist.latest.minC == 1000 and capHist.latest.secondC == 2000
+			and capHist.latest.count == 64 and capHist.latest.hasDepth == true
+			and capHist.latest.medC >= 15000 and capHist.latest.medC <= 40000,
+			"EF-P1: Stride thinning beyond 32 samples spans full 64-listing range (got medC=" .. tostring(capHist and capHist.latest.medC) .. ")")
+
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_CLOSED")
+		numCalls = 0
+		listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18407, itemLevel = 0, itemSuffix = 0 })
+		check(numCalls == 0, "EF-P1: AUCTION_HOUSE_CLOSED resets ahOpen=false so subsequent events do zero work")
+
+		-- 4C. Pre-upgrade GetVariantLiveStats fallback (armoryMinPrices present, armoryVariantHist absent)
+		local preEcon = "EF-PreUpgrade"
+		efDB.armoryMinPrices[preEcon] = { ["10025"] = "77000:2:" .. tostring(efDay) }
+		efDB.armoryMeta[preEcon] = { completeSeq = 2, lastScanAt = efNow, isPartial = false }
+		efDB.armoryVariantHist[preEcon] = nil
+		local preStats = efDBMod.GetVariantLiveStats("10025", preEcon)
+		check(preStats and preStats.minC == 77000 and preStats.medC == 0 and preStats.secondC == 0
+			and preStats.count == 1 and preStats.dayNum == efDay and preStats.isLive == true and preStats.hasDepth == false,
+			"EF-P1: GetVariantLiveStats falls back to armoryMinPrices when pre-upgrade history is absent")
+
+		-- 4D. Rollback restores both armoryMinPrices and armoryVariantHist (existing entry + false sentinel deletion)
+		local rbEcon = "EF-Rollback"
+		local origHist10025 = "v1:" .. tostring(efDay) .. ",80000,0,0,1,2"
+		local rbDB = {
+			armoryMinPrices = { [rbEcon] = { ["10025"] = "80000:1:" .. tostring(efDay) } },
+			armoryVariantHist = { [rbEcon] = { ["10025"] = origHist10025 } },
+			armoryMeta = { [rbEcon] = { completeSeq = 1, lastScanAt = efNow - 60, isPartial = false } },
+			armoryWishlist = {},
+		}
+		freshNS.DetectActiveEconomy = function() return rbEcon end
+		_G.MerchantMasterDB = rbDB
+		efDBMod.Init(rbDB)
+
+		local eqIDs = { 10025 }
+		for id in pairs(ArmoryData.GetAllItems()) do
+			if id ~= 10025 and not ArmoryData.GetItemSuffixPool(id) then
+				eqIDs[#eqIDs + 1] = id
+				if #eqIDs >= 285 then break end
+			end
+		end
+		table.sort(eqIDs)
+		local rbQueued = {}
+		_G.C_Timer = { After = function(_, fn) rbQueued[#rbQueued + 1] = fn end }
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return #eqIDs end,
+			GetReplicateItemInfo = function(idx)
+				local iid = eqIDs[idx + 1]
+				return "Item", 0, 1, 2, false, 1, 0, 1000, 1000, 65000, 0, nil, nil, nil, nil, nil, iid
+			end,
+			GetReplicateItemLink = function(idx)
+				local iid = eqIDs[idx + 1]
+				return "|Hitem:" .. tostring(iid) .. "|h[Item]|h"
+			end,
+		}
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+		listenerFrame._scripts.OnEvent(listenerFrame, "REPLICATE_ITEM_LIST_UPDATE")
+		local didAbortRB = false
+		local rbGuard = 0
+		while #rbQueued > 0 and rbGuard < 30 do
+			rbGuard = rbGuard + 1
+			table.remove(rbQueued, 1)()
+			local histCnt = 0
+			for _ in pairs(rbDB.armoryVariantHist[rbEcon]) do histCnt = histCnt + 1 end
+			if histCnt > 10 and not didAbortRB then
+				didAbortRB = true
+				inCombatEF = true
+				listenerFrame._scripts.OnEvent(listenerFrame, "PLAYER_REGEN_DISABLED")
+				break
+			end
+		end
+		inCombatEF = false
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_CLOSED")
+		check(didAbortRB, "EF-P1: Aborted async commit mid-commit after writing chunk 1 to armoryVariantHist")
+		local histAfterRB = 0
+		for _ in pairs(rbDB.armoryVariantHist[rbEcon]) do histAfterRB = histAfterRB + 1 end
+		check(histAfterRB == 1 and rbDB.armoryVariantHist[rbEcon]["10025"] == origHist10025,
+			"EF-P1: rollbackActiveCommit restores existing 10025 hist and deletes new false-sentinel keys (remaining=" .. tostring(histAfterRB) .. ")")
+
+		-- 4D2. Full replicate drain captures multi-listing depth via both IngestReplicateRow and recordDirectBasePrice
+		local repDepthEcon = "EF-RepDepth"
+		local repDepthDB = {}
+		freshNS.DetectActiveEconomy = function() return repDepthEcon end
+		_G.MerchantMasterDB = repDepthDB
+		efDBMod.Init(repDepthDB)
+		local rdQueue = {}
+		_G.C_Timer = { After = function(_, fn) rdQueue[#rdQueue + 1] = fn end }
+		local rdRows = {
+			{ iid = 10025, bp = 40000, link = "|Hitem:10025|h[Shadoweave Mask]|h" },
+			{ iid = 10025, bp = 10000, link = "|Hitem:10025|h[Shadoweave Mask]|h" },
+			{ iid = 10025, bp = 30000, link = "|Hitem:10025|h[Shadoweave Mask]|h" },
+			{ iid = 10025, bp = 20000, link = "|Hitem:10025|h[Shadoweave Mask]|h" },
+			{ iid = 18407, bp = 50000, link = nil }, -- unsuffixed -> recordDirectBasePrice
+			{ iid = 18407, bp = 15000, link = nil },
+			{ iid = 18407, bp = 35000, link = nil },
+		}
+		_G.C_AuctionHouse = {
+			GetNumReplicateItems = function() return #rdRows end,
+			GetReplicateItemInfo = function(idx)
+				local r = rdRows[idx + 1]
+				return "Item", 0, 1, 2, false, 1, 0, 1000, 1000, r.bp, 0, nil, nil, nil, nil, nil, r.iid
+			end,
+			GetReplicateItemLink = function(idx)
+				local r = rdRows[idx + 1]
+				return r and r.link or nil
+			end,
+		}
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+		listenerFrame._scripts.OnEvent(listenerFrame, "REPLICATE_ITEM_LIST_UPDATE")
+		local rdGuard = 0
+		while #rdQueue > 0 and rdGuard < 50 do
+			rdGuard = rdGuard + 1
+			table.remove(rdQueue, 1)()
+		end
+		listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_CLOSED")
+		local rdLinked = efDBMod.GetVariantHistory("10025", repDepthEcon)
+		check(rdLinked and rdLinked.latest.minC == 10000 and rdLinked.latest.secondC == 20000
+			and rdLinked.latest.medC == 25000 and rdLinked.latest.count == 4
+			and rdLinked.latest.flags == 3 and rdLinked.latest.hasDepth == true,
+			"EF-P1: Replicate drain via IngestReplicateRow records min=10000, second=20000, even med=25000, count=4, flags=3")
+		local rdDirect = efDBMod.GetVariantHistory("18407", repDepthEcon)
+		check(rdDirect and rdDirect.latest.minC == 15000 and rdDirect.latest.secondC == 35000
+			and rdDirect.latest.medC == 35000 and rdDirect.latest.count == 3
+			and rdDirect.latest.flags == 3 and rdDirect.latest.hasDepth == true,
+			"EF-P1: Replicate drain via recordDirectBasePrice records min=15000, second=35000, odd med=35000, count=3, flags=3")
+
+		-- 4E. Multi-day cap at 21 segments, PruneStale 14d vs 21d split + 10k O(N) 22-bucket eviction (chunked & sync)
+		local prEcon = "EF-Prune21"
+		freshNS.DetectActiveEconomy = function() return prEcon end
+		local prDB = {}
+		_G.MerchantMasterDB = prDB
+		efDBMod.Init(prDB)
+		_G.C_Timer = nil -- synchronous for 24-day recording
+		for d = 0, 23 do
+			simTime = (efDay - 23 + d) * 86400 + 3600
+			efDBMod.BeginScanSession(prEcon)
+			efDBMod.IngestBrowseBatch({
+				{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 50000 + d * 100, totalQuantity = 2 },
+			}, prEcon)
+			efDBMod.FinishBrowseScan(prEcon, false)
+		end
+		simTime = efNow
+		local cap21 = efDBMod.GetVariantHistory("10025", prEcon)
+		check(cap21 and cap21.dayCount == 21 and cap21.days[1].day == (efDay - 20) and cap21.latest.day == efDay,
+			"EF-P1: Packed variant history caps at 21 ascending daily segments, got " .. tostring(cap21 and cap21.dayCount))
+
+		local allHistRef = efDBMod.GetAllVariantHistory(prEcon)
+		check(type(allHistRef) == "table" and type(allHistRef["10025"]) == "string",
+			"EF-P1: GetAllVariantHistory returns raw economy history table")
+
+		-- Days 15-21 retention outside GetRawPriceCursor vs >21d deletion in PruneStale
+		prDB.armoryMinPrices[prEcon]["18407"] = "40000:1:" .. tostring(efDay - 17)
+		prDB.armoryVariantHist[prEcon]["18407"] = "v1:" .. tostring(efDay - 17) .. ",40000,0,0,2,2"
+		prDB.armoryMinPrices[prEcon]["14136"] = "30000:1:" .. tostring(efDay - 25)
+		prDB.armoryVariantHist[prEcon]["14136"] = "v1:" .. tostring(efDay - 25) .. ",30000,0,0,1,2"
+		prDB.armoryVariantHist[prEcon]["8215"] = "v1:" .. tostring(efDay - 25) .. ",10000,0,0,1,2;" .. tostring(efDay - 5) .. ",20000,0,0,2,2"
+
+		local pPruned, hPruned = efDBMod.PruneStale(prEcon, 14)
+		check(pPruned == 2 and hPruned == 2,
+			string.format("EF-P1: PruneStale returns pricePruned=2, histPruned=2 (got %s, %s)", tostring(pPruned), tostring(hPruned)))
+		check(prDB.armoryMinPrices[prEcon]["18407"] == nil and prDB.armoryVariantHist[prEcon]["18407"] ~= nil,
+			"EF-P1: Day-17 key pruned from armoryMinPrices (14d) but retained in armoryVariantHist (21d)")
+		local curCheck = efDBMod.GetRawPriceCursor(prEcon)
+		local found18407InCursor = false
+		for i = 1, curCheck.count do
+			if curCheck.keys[i] == "18407" then found18407InCursor = true; break end
+		end
+		check(not found18407InCursor and efDBMod.GetVariantHistory("18407", prEcon) ~= nil,
+			"EF-P1: Day-17 history-only key stays outside GetRawPriceCursor while GetVariantHistory retains it")
+		check(prDB.armoryVariantHist[prEcon]["14136"] == nil,
+			"EF-P1: Day-25 key deleted from armoryVariantHist")
+		local trimmed8215 = efDBMod.GetVariantHistory("8215", prEcon)
+		check(trimmed8215 and trimmed8215.dayCount == 1 and trimmed8215.latest.day == (efDay - 5),
+			"EF-P1: Mixed-age key trims day-25 segment and retains day-5 segment")
+
+		-- Chunked deferred prune + O(N) 22-bucket 10,000-key eviction
+		local evEcon = "EF-Evict10k"
+		freshNS.DetectActiveEconomy = function() return evEcon end
+		local evDB = {
+			armoryMinPrices = { [evEcon] = {} },
+			armoryVariantHist = { [evEcon] = {} },
+			armoryMeta = { [evEcon] = { completeSeq = 1, lastScanAt = efNow, isPartial = false } },
+			armoryWishlist = {},
+		}
+		local evHist = evDB.armoryVariantHist[evEcon]
+		for i = 1, 100 do
+			evHist["exp_" .. tostring(i)] = "v1:" .. tostring(efDay - 25) .. ",1000,0,0,1,2"
+		end
+		for i = 1, 300 do
+			evHist["old_" .. tostring(i)] = "v1:" .. tostring(efDay - 20) .. ",2000,0,0,1,2"
+		end
+		for i = 1, 9900 do
+			local age = i % 5
+			evHist["new_" .. tostring(i)] = "v1:" .. tostring(efDay - age) .. ",3000,0,0,2,2"
+		end
+		_G.MerchantMasterDB = evDB
+		efDBMod.Init(evDB)
+
+		local evQueue = {}
+		_G.C_Timer = { After = function(_, fn) evQueue[#evQueue + 1] = fn end }
+		efDBMod.BeginScanSession(evEcon)
+		efDBMod.IngestBrowseBatch({
+			{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 }, minPrice = 50000, totalQuantity = 1 },
+		}, evEcon)
+		efDBMod.FinishBrowseScan(evEcon, false)
+
+		local ticks = 0
+		while #evQueue > 0 and ticks < 500 do
+			ticks = ticks + 1
+			table.remove(evQueue, 1)()
+		end
+		check(ticks > 20 and #evQueue == 0,
+			"EF-P1: Chunked deferred prune completed across multiple frame ticks (ticks=" .. tostring(ticks) .. ")")
+		local totalSurv, expSurv, oldSurv, newSurv = 0, 0, 0, 0
+		for k in pairs(evHist) do
+			totalSurv = totalSurv + 1
+			if k:sub(1, 4) == "exp_" then expSurv = expSurv + 1
+			elseif k:sub(1, 4) == "old_" then oldSurv = oldSurv + 1
+			elseif k:sub(1, 4) == "new_" then newSurv = newSurv + 1
+			end
+		end
+		check(totalSurv == 10000 and expSurv == 0 and newSurv == 9900 and oldSurv == 99 and evHist["10025"] ~= nil,
+			string.format("EF-P1: 22-bucket eviction caps at 10000 keys, drops 100 expired + oldest age-20 bucket (total=%d exp=%d old=%d new=%d)",
+				totalSurv, expSurv, oldSurv, newSurv))
+
+		-- Synchronous PruneStale also enforces 10,000-key 22-bucket eviction
+		for i = 1, 150 do
+			evHist["sync_old_" .. tostring(i)] = "v1:" .. tostring(efDay - 21) .. ",1500,0,0,1,2"
+		end
+		local spP, spH = efDBMod.PruneStale(evEcon, 14)
+		local totalAfterSync = 0
+		for _ in pairs(evHist) do totalAfterSync = totalAfterSync + 1 end
+		check(spP == 0 and spH == 150 and totalAfterSync == 10000 and evHist["sync_old_1"] == nil and evHist["10025"] ~= nil,
+			string.format("EF-P1: Synchronous PruneStale evicts 150 oldest age-21 keys to stay at 10000 (spH=%s total=%d)", tostring(spH), totalAfterSync))
+
+		_G.time = prevTimeEF
+		_G.C_AuctionHouse = prevCAHEF
+		_G.InCombatLockdown = prevCombatEF
+		_G.C_Timer = prevTimerEF
+		_G.CreateFrame = prevCFEF
+		_G.debugprofilestop = prevProfEF
+		_G.MerchantMasterDB = prevDBEF
+	end
+end
+
 _G.time = savedTime
 _G.MerchantMasterDB = savedDB
 if savedDB then ArmoryDB.Init(savedDB) end

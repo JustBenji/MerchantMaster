@@ -433,6 +433,24 @@ local function ownedAuction(id)
         local ok,info=pcall(ah.GetOwnedAuctionInfo,id); if ok and safeTable(info) and (not info.auctionID or info.auctionID==id) then return info end
     end
 end
+local function ownedAuctionName(info)
+    if not safeTable(info) then return nil end
+    if not hasSecret(info.itemLink) and type(info.itemLink)=="string" and info.itemLink~="" then
+        local nm=linkName(info.itemLink); if nm then return nm end
+    end
+    local key=safeTable(info.itemKey) and info.itemKey or nil
+    if key and not hasSecret(key.itemID,key.itemSuffix) then
+        local ah=_G.C_AuctionHouse
+        if ah and ah.GetItemKeyInfo then
+            local ok,keyInfo=pcall(ah.GetItemKeyInfo,key)
+            if ok and safeTable(keyInfo) and not hasSecret(keyInfo.itemName) and type(keyInfo.itemName)=="string" and keyInfo.itemName~="" then
+                return keyInfo.itemName
+            end
+        end
+    end
+    if not hasSecret(info.itemName) and type(info.itemName)=="string" and info.itemName~="" then return info.itemName end
+    return nil
+end
 function Capture.CacheAuctionInfo(info, fallbackItemKey)
     if not safeTable(info) or hasSecret(info.auctionID) or info.auctionID==nil then return false end
     if fallbackItemKey and not info.itemKey then info.itemKey=fallbackItemKey end
@@ -914,11 +932,13 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
             if prefix~="" and subj:find(prefix,1,true) then cancel=true end
         end
         local lots=Store.Lots(char,id); local matched=lots and #lots>0
+        local baseName=(id and id>0 and Model and Model.ItemName) and Model.ItemName(id) or nil
+        local variant=(type(m.attachedName)=="string" and m.attachedName~="" and m.attachedName:find("%s+of%s+") and m.attachedName~=baseName) and m.attachedName or nil
         local row
         local settled,handled=false,false
         if cancel then
             if matched then
-                row=append("AH_CANCEL",id,qty,0,0,"Auction House",{name=m.attachedName,mailFallback=true})
+                row=append("AH_CANCEL",id,qty,0,0,"Auction House",{name=m.attachedName,variant=variant,mailFallback=true})
                 if row and id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
                     ns.Inventory.OnAuctionSettled(char,id,qty,"AH_CANCEL",m.mailArrivedAt or row.time or now)
                 end
@@ -929,7 +949,7 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
                 if not settled and not handled then return end
             end
         else
-            row=append("AH_EXPIRE",id,qty,0,0,"Auction House",{name=m.attachedName,mailFallback=true})
+            row=append("AH_EXPIRE",id,qty,0,0,"Auction House",{name=m.attachedName,variant=variant,mailFallback=true})
             if row and id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
                 ns.Inventory.OnAuctionSettled(char,id,qty,"AH_EXPIRE",m.mailArrivedAt or row.time or now)
             end
@@ -3257,8 +3277,11 @@ function Capture.InstallHooks()
             local qty=math.max(1,posNum(info.quantity) or 1)
             local unit=posNum(info.unitPrice) or math.floor((posNum(info.buyoutAmount,info.bidAmount) or 0)/qty+0.5)
             local now=nowSec()
+            local nm=ownedAuctionName(info)
+            local baseName=(iid and Model and Model.ItemName) and Model.ItemName(iid) or nil
+            local variant=(type(nm)=="string" and nm~="" and nm:find("%s+of%s+") and nm~=baseName) and nm or nil
             ws3.prunePendingCancels(now,ws3.pendingCancels[id]==nil and 256 or nil)
-            ws3.pendingCancels[id]={auctionID=id,itemID=iid,qty=qty,unitPrice=unit,cost=tonumber(cost) or 0,at=now}
+            ws3.pendingCancels[id]={auctionID=id,itemID=iid,qty=qty,unitPrice=unit,cost=tonumber(cost) or 0,at=now,name=nm,variant=variant}
         end)
     end
     for _,name in ipairs({"TakeInboxMoney","AutoLootMailItem","TakeInboxItem"}) do installMailPreHook(name,"_preTakeMail") end
@@ -5689,24 +5712,6 @@ function Capture.SyncOwnedAuctions(preList,preCount)
     end
     return Store.PruneMissingLots and Store.PruneMissingLots(char,activeIDs,counts,nowSec()-60) or 0
 end
-local function ownedAuctionName(info)
-    if not safeTable(info) then return nil end
-    if not hasSecret(info.itemLink) and type(info.itemLink)=="string" and info.itemLink~="" then
-        local nm=linkName(info.itemLink); if nm then return nm end
-    end
-    local key=safeTable(info.itemKey) and info.itemKey or nil
-    if key and not hasSecret(key.itemID,key.itemSuffix) then
-        local ah=_G.C_AuctionHouse
-        if ah and ah.GetItemKeyInfo then
-            local ok,keyInfo=pcall(ah.GetItemKeyInfo,key)
-            if ok and safeTable(keyInfo) and not hasSecret(keyInfo.itemName) and type(keyInfo.itemName)=="string" and keyInfo.itemName~="" then
-                return keyInfo.itemName
-            end
-        end
-    end
-    if not hasSecret(info.itemName) and type(info.itemName)=="string" and info.itemName~="" then return info.itemName end
-    return nil
-end
 local function indexOwnedAuctionNames(preList,preCount)
     local ah=_G.C_AuctionHouse
     if not preList and (not ah or not ah.GetNumOwnedAuctions or not ah.GetOwnedAuctionInfo) then return 0 end
@@ -5947,7 +5952,7 @@ handlers.AUCTION_CANCELED=function(id)
     if ws3.ownedByID and id~=nil then ws3.ownedByID[id]=nil end
     local p=ws3.pendingCancels[id]; ws3.pendingCancels[id]=nil
     local appended=nil
-    if p and nowSec()-p.at<=30 then appended=append("AH_CANCEL",p.itemID,p.qty,p.unitPrice or 0,-p.cost,"Auction House",{auctionID=p.auctionID or id,unitPrice=p.unitPrice}) end
+    if p and nowSec()-p.at<=30 then appended=append("AH_CANCEL",p.itemID,p.qty,p.unitPrice or 0,-p.cost,"Auction House",{auctionID=p.auctionID or id,unitPrice=p.unitPrice,name=p.name,variant=p.variant}) end
     local invNotified=false
     if ns.Inventory then
         local char=Store.CurrentCharAndEcon()

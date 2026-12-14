@@ -5877,6 +5877,14 @@ function H.buildRightPane(v, T)
 	v.enchantsQuickBtn:SetPoint("LEFT", row1NavSep, "RIGHT", 6, 0)
 	H.attachTooltip(v.enchantsQuickBtn, "Enchants & Kits", "Browse permanent Enchants and Armor Kits for any of the 12 enchantable slots.", "ANCHOR_BOTTOM")
 
+	v.flipperQuickBtn = H.makeBtn(row1, "Flipper", 56, 24, "secondary", function()
+		if ns.app and ns.app.setTab then
+			ns.app.setTab("equip_flipper")
+		end
+	end, { pill = true, fontSize = 10 })
+	v.flipperQuickBtn:SetPoint("LEFT", v.enchantsQuickBtn, "RIGHT", 6, 0)
+	H.attachTooltip(v.flipperQuickBtn, "Equipment Flipper", "Open Equipment Flipper workspace (/mm flip)", "ANCHOR_BOTTOM")
+
 	v.colsBtn = H.makeBtn(row1, "Cols", 46, 24, "secondary", function()
 		A.ToggleColumnSettings()
 	end, { pill = true, fontSize = 10 })
@@ -6992,8 +7000,23 @@ function A.Layout(w, h, deferScrollRefresh)
 		end
 		rightW = max(360, width - C.LEFT_PANE_W - C.PANE_GAP)
 	end
+	if v.flipperQuickBtn then
+		v.flipperQuickBtn:ClearAllPoints()
+		if compact then
+			local anchor = (v.modeTabs and v.modeTabs.wishlist) or v.row1NavSep or v.enchantsQuickBtn
+			if anchor then
+				v.flipperQuickBtn:SetPoint("LEFT", anchor, "RIGHT", 6, 0)
+			end
+			v.flipperQuickBtn:SetShown(rightW >= 520)
+		else
+			if v.enchantsQuickBtn then
+				v.flipperQuickBtn:SetPoint("LEFT", v.enchantsQuickBtn, "RIGHT", 6, 0)
+			end
+			v.flipperQuickBtn:SetShown(rightW >= 580)
+		end
+	end
 	if v.scanAgePill and v.scanAgePill.frame and v.scanAgePill.frame.SetShown then
-		v.scanAgePill.frame:SetShown(rightW >= 680)
+		v.scanAgePill.frame:SetShown(rightW >= 710)
 	end
 	H.layoutRow2(rightW)
 	H.snapScrollBoxHeight()
@@ -7092,6 +7115,7 @@ function A.Create(parent, ctx)
 		modeTabs = v.modeTabs,
 		row1NavSep = v.row1NavSep,
 		enchantsQuickBtn = v.enchantsQuickBtn,
+		flipperQuickBtn = v.flipperQuickBtn,
 		slotButtons = v.slotButtons,
 		compactSlotButtons = v.compactSlotButtons,
 		compactEnchBtn = v.compactEnchBtn,

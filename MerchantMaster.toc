@@ -56,6 +56,8 @@ UI_DisenchantHelper.lua
 UI_TrainerStats.lua
 SniperEngine.lua
 UI_Sniper.lua
+EquipFlipperEngine.lua
+UI_EquipFlipper.lua
 MailHelper.lua
 VendorHelper.lua
 ConsoleEngine.lua

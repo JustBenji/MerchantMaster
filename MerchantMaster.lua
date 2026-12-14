@@ -78,6 +78,7 @@ local app = {
 		all_items     = { col = "turnoverPerDay",      asc = false },
 		watchlist     = { col = "profit",              asc = false },
 		armory        = { col = "totalPower",          asc = false },
+		equip_flipper = { col = "netProfit",           asc = false },
 		vendor_crafter = { col = "avgProfit",          asc = false },
 		disenchant_crafter = { col = "avgProfit",      asc = false },
 		shopping_list = { col = "default",             asc = true  },
@@ -164,6 +165,33 @@ local function isArmoryInvalidationReason(reason, itemIDs)
 			end
 		elseif type(itemIDs) == "number" then
 			return isArmoryRelevantItemID(itemIDs)
+		end
+		return false
+	end
+	return false
+end
+
+function app.isEquipFlipperInvalidationReason(reason, itemIDs)
+	if reason == "armory_db" or reason == "economy" or reason == "snapshot"
+		or reason == "ah_scan" or reason == "all" then
+		return true
+	end
+	if reason == "prices" or reason == "item_prices" then
+		if itemIDs == nil then return true end
+		local dataMod = ns.ArmoryData
+		if not (dataMod and type(dataMod.IsLoaded) == "function" and dataMod.IsLoaded()) then
+			return false
+		end
+		if type(itemIDs) == "table" then
+			local idTable = (type(itemIDs.ids) == "table") and itemIDs.ids or itemIDs
+			for key, value in pairs(idTable) do
+				local id = type(value) == "number" and value or (value and key)
+				if type(id) == "number" and id > 0 and dataMod.GetItem and dataMod.GetItem(id) ~= nil then
+					return true
+				end
+			end
+		elseif type(itemIDs) == "number" then
+			return itemIDs > 0 and dataMod.GetItem ~= nil and dataMod.GetItem(itemIDs) ~= nil
 		end
 		return false
 	end
@@ -259,6 +287,9 @@ function app.invalidateRecipeStats(reason, itemIDs)
 				app.armoryProvider.OnWearContextChanged(reason)
 			end
 		end
+		if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate and app.isEquipFlipperInvalidationReason(reason, itemIDs) then
+			app.equipFlipperProvider.Invalidate(reason, itemIDs)
+		end
 	end
 	if stockBookAffected and ns.RecipeStats and not app.recipeInvalidationBound and app.stockBookProvider and app.stockBookProvider.Invalidate then
 		app.stockBookProvider.Invalidate(reason, itemIDs)
@@ -296,11 +327,16 @@ function app.bindRecipeStatsInvalidation()
 				app.armoryProvider.OnWearContextChanged(reason)
 			end
 		end
+		if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate and app.isEquipFlipperInvalidationReason(reason, itemIDs) then
+			app.equipFlipperProvider.Invalidate(reason, itemIDs)
+		end
 		local wantsRefresh = false
 		local effReason = (reason == "all") and "prices" or reason
 		if app.tabAllowsRefresh and app.tabAllowsRefresh(app.activeTab, effReason) then
 			if app.activeTab == "armory" then
 				wantsRefresh = (app.panel and app.panel:IsShown() and isArmoryInvalidationReason(reason, itemIDs)) and true or false
+			elseif app.activeTab == "equip_flipper" then
+				wantsRefresh = (app.panel and app.panel:IsShown() and app.isEquipFlipperInvalidationReason(reason, itemIDs)) and true or false
 			elseif reason == "items" then
 				wantsRefresh = (app.activeTab == "recipes" or app.activeTab == "vendor_crafter" or app.activeTab == "disenchant_crafter" or app.activeTab == "all_items")
 			else
@@ -4021,7 +4057,7 @@ local TAB_GROUP_OF = {
 	an_overview = "analytics", an_ledger = "analytics", an_items = "analytics",
 	an_portfolio = "analytics", an_invest = "analytics", an_writs = "analytics",
 	prof_path = "professor", prof_shop = "professor", prof_browse = "professor",
-	sniper_gap = "sniper", sniper_vendor = "sniper", sniper_de = "sniper",
+	sniper_gap = "sniper", sniper_vendor = "sniper", sniper_de = "sniper", equip_flipper = "sniper",
 }
 app.TAB_GROUP_OF = TAB_GROUP_OF
 
@@ -5098,6 +5134,7 @@ app._currencySectionByTab = {
 	watchlist          = "table_watchlist",
 	stock_portfolio    = "overview_portfolio",
 	armory             = "table_armory",
+	equip_flipper      = "table_equip_flipper",
 	profit_spread      = "table_daily_crafts",
 	stock_book         = "table_daily_crafts",
 	outliers           = "table_monopolies",
@@ -6487,6 +6524,9 @@ do
 		end
 		if app.armoryProvider and type(app.armoryProvider.OnScanStateChanged) == "function" then
 			pcall(app.armoryProvider.OnScanStateChanged, marketState)
+		end
+		if app.equipFlipperProvider and type(app.equipFlipperProvider.OnScanStateChanged) == "function" then
+			pcall(app.equipFlipperProvider.OnScanStateChanged, marketState)
 		end
 	end
 end
@@ -8177,7 +8217,7 @@ end
 
 	local function tabUsesGlobalProfFilters(tab)
 		if type(tab) ~= "string" then return true end
-		if tab:sub(1, 5) == "prof_" or tab:sub(1, 3) == "an_" or tab == "bags" or tab == "all_items" or tab == "armory" or tab == "goblin_finance" then
+		if tab:sub(1, 5) == "prof_" or tab:sub(1, 3) == "an_" or tab == "bags" or tab == "all_items" or tab == "armory" or tab == "equip_flipper" or tab == "goblin_finance" then
 			return false
 		end
 		return true
@@ -22570,6 +22610,83 @@ function app.buildArmoryContext(opts)
 	return ctx
 end
 
+function app.openArmoryItem(spec)
+	local baseName = ""
+	local itemID = nil
+	if type(spec) == "string" then
+		baseName = spec
+	elseif type(spec) == "number" then
+		itemID = spec
+	elseif type(spec) == "table" then
+		itemID = tonumber(spec.itemID)
+		baseName = spec.baseName or spec.itemName or spec.name or ""
+	end
+	local hasExplicitBase = (type(spec) == "table" and type(spec.baseName) == "string" and spec.baseName ~= "")
+	if (not hasExplicitBase) and itemID and itemID > 0 then
+		local dataMod = ns.ArmoryData
+		if dataMod and type(dataMod.GetItem) == "function" and type(dataMod.IsLoaded) == "function" and dataMod.IsLoaded() then
+			local rec = dataMod.GetItem(itemID)
+			if rec and type(rec.name) == "string" and rec.name ~= "" then
+				baseName = rec.name
+				hasExplicitBase = true
+			end
+		end
+		if baseName == "" and ns.ItemName then
+			baseName = ns.ItemName(itemID) or ""
+		end
+	end
+	if type(baseName) ~= "string" then baseName = "" end
+	if baseName ~= "" and (not hasExplicitBase) and type(spec) == "table" and spec.suffixID and spec.suffixID ~= 0 then
+		local stripped = baseName:match("^(.-)%s+of%s+.+$")
+		if stripped and stripped ~= "" then
+			baseName = stripped
+		end
+	end
+	if app.ui and app.ui.searchBox then
+		app.ui.searchBox._searchSeq = (app.ui.searchBox._searchSeq or 0) + 1
+		app.ui.searchBox._searchPending = nil
+		app.ui.searchBox._lastSearchText = baseName
+		if app.ui.searchBox.SetText then
+			app.ui.searchBox:SetText(baseName)
+		end
+		if app.ui.searchBox.placeholder then
+			app.ui.searchBox.placeholder:SetShown(baseName == "")
+		end
+		if app.ui.searchBox._mmClearBtn then
+			app.ui.searchBox._mmClearBtn:SetShown(baseName ~= "")
+		end
+	end
+	app._armorySavedSearch = nil
+	app._armoryPendingClearSearch = nil
+	app._armoryPendingRecipeTab = nil
+	app.setTab("armory")
+end
+
+function app.buildEquipFlipperContext(opts)
+	opts = opts or {}
+	local o = {}
+	for k, v in pairs(opts) do o[k] = v end
+	local ctx = app.buildSuperListContext(o)
+	ctx.econInfo = opts.econInfo or (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo()) or ctx.econInfo
+	ctx.search = opts.search ~= nil and opts.search or ctx.search
+	ctx.priceBank = app.getUIPriceBank and app.getUIPriceBank() or app.uiPriceBank
+	ctx.charKey = app.charKey
+	ctx.startArmoryScan = function()
+		if ns.MarketScan and ns.MarketScan.StartArmoryEquipmentScan then
+			return ns.MarketScan.StartArmoryEquipmentScan()
+		end
+		return false, "unavailable"
+	end
+	ctx.searchAH = function(...) return app.searchAH(...) end
+	ctx.openArmoryItem = app.openArmoryItem
+	ctx.openDeepAnalysis = function(spec, ret)
+		if app.openDeepAnalysis then return app.openDeepAnalysis(spec, ret) end
+	end
+	ctx.createSortableTable = createSortableTable
+	ctx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "equip_flipper" end
+	return ctx
+end
+
 function app.resetWatchlistFilters()
 	local db = MerchantMasterDB or {}
 	db.watchlistFilter = "all"
@@ -26018,6 +26135,7 @@ local function resolveMenuForTab(t, calcMode)
 	if t == "deep_analysis" then return "deep_analysis" end
 	if t == "realm_market" then return "realm_market" end
 	if t == "armory" then return "armory" end
+	if t == "equip_flipper" then return "equip_flipper" end
 	if t == "console" or (type(t) == "string" and t:sub(1, 8) == "console_") then return "console" end
 	if t == "sniper" or t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then return "sniper" end
 	if t == "analytics" or (type(t) == "string" and t:sub(1, 3) == "an_") then return "analytics" end
@@ -26068,6 +26186,7 @@ local VIEW_TITLES = {
 	sniper_gap    = "Gap Sniper",
 	sniper_vendor = "Vendor Sniper",
 	sniper_de     = "Disenchant Sniper",
+	equip_flipper = "Equipment Flipper",
 	console_overview = "Console - Overview",
 	console_database = "Console - Database",
 	console_perf     = "Console - Performance & Debug",
@@ -26110,6 +26229,7 @@ local function applyPanelLayout(force)
 		local provRef = (t == "watchlist" and app.watchlistProvider)
 			or (t == "stock_portfolio" and app.stockPortfolioProvider)
 			or (t == "armory" and app.armoryProvider)
+			or (t == "equip_flipper" and app.equipFlipperProvider)
 			or (t == "stock_book" and app.stockBookProvider)
 			or (t == "recipes" and app.superListProvider)
 			or (t == "all_items" and app.allItemsProvider)
@@ -26360,6 +26480,8 @@ local function applyPanelLayout(force)
 		activeNav = "sniper_vendor"
 	elseif navTab == "sniper_de" then
 		activeNav = "sniper_de"
+	elseif navTab == "equip_flipper" then
+		activeNav = "sniper_gap"
 	elseif type(navTab) == "string" and navTab:sub(1, 8) == "console_" then
 		activeNav = "console"
 	end
@@ -26523,6 +26645,10 @@ local function applyPanelLayout(force)
 	elseif app.ui.sniperView then
 		app.ui.sniperView:SetShown(showSniper)
 	end
+	local showEquipFlipper = (t == "equip_flipper")
+	if app.ui.equipFlipperView and app.ui.equipFlipperView:IsShown() ~= showEquipFlipper then
+		app.ui.equipFlipperView:SetShown(showEquipFlipper)
+	end
 	local showConsole = (type(t) == "string" and t:sub(1, 8) == "console_")
 	if app.consoleProvider then
 		if showConsole then
@@ -26576,6 +26702,8 @@ local function applyPanelLayout(force)
 		app.layoutSidebarOptions(app.stockPortfolioProvider and app.stockPortfolioProvider.GetSidebarControls() or {})
 	elseif t == "armory" then
 		app.layoutSidebarOptions(app.armoryProvider and app.armoryProvider.GetSidebarControls() or {})
+	elseif t == "equip_flipper" then
+		app.layoutSidebarOptions(app.equipFlipperProvider and app.equipFlipperProvider.GetSidebarControls and app.equipFlipperProvider.GetSidebarControls() or {})
 	elseif t == "profit_spread" then
 		app.layoutSidebarOptions({ app.ui.spreadCountBtn, app.ui.diversifyCheck, app.ui.recipeSourcesBtn, app.ui.recCraftFilterBtn, app.ui.recDemandFilterBtn, app.ui.subCraftBtn, app.ui.clearSpreadQueueBtn })
 	elseif t == "stock_book" then
@@ -26656,6 +26784,7 @@ local VALID_LEAF_TABS = {
 	sniper_gap = true,
 	sniper_vendor = true,
 	sniper_de = true,
+	equip_flipper = true,
 	console_overview = true,
 	console_database = true,
 	console_perf = true,
@@ -26901,6 +27030,12 @@ do
 		sniper_gap = makePolicy({ refreshOn = SNIPER_REFRESH }),
 		sniper_vendor = makePolicy({ refreshOn = SNIPER_REFRESH }),
 		sniper_de = makePolicy({ refreshOn = SNIPER_REFRESH }),
+		equip_flipper = makePolicy({
+			refreshOn = {
+				armory_db = true, economy = true, snapshot = true,
+				ah_scan = true, prices = true, item_prices = true,
+			},
+		}),
 		an_overview = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
 		an_ledger = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
 		an_items = makePolicy({ refreshOn = TRADE_AND_BAGS_REFRESH }),
@@ -27005,6 +27140,9 @@ function app._closeSubViewModals(exceptTab)
 	end
 	if exceptTab ~= "armory" and app.armoryProvider and app.armoryProvider.CloseModals then
 		app.armoryProvider.CloseModals()
+	end
+	if exceptTab ~= "equip_flipper" and app.equipFlipperProvider and app.equipFlipperProvider.CloseModals then
+		app.equipFlipperProvider.CloseModals()
 	end
 	if exceptTab ~= "realm_market" and app.ui and app.ui.realmMarketView and app.ui.realmMarketView._guideModal
 		and app.ui.realmMarketView._guideModal:IsShown() then
@@ -28567,8 +28705,16 @@ function app.resetArmoryFilters()
 	return app.refresh()
 end
 
+function app.resetEquipFlipperFilters()
+	app.resetSearchBox(app.ui and app.ui.searchBox)
+	if app.equipFlipperProvider and app.equipFlipperProvider.ResetFilters then
+		app.equipFlipperProvider.ResetFilters()
+	end
+	return app.refresh()
+end
+
 function app.resetCurrentViewFilters()
-	local methods = { dashboard = "resetDashboardFilters", recipes = "resetSuperListFilters", watchlist = "resetWatchlistFilters", armory = "resetArmoryFilters", profit_spread = "resetSpreadFilters",
+	local methods = { dashboard = "resetDashboardFilters", recipes = "resetSuperListFilters", watchlist = "resetWatchlistFilters", armory = "resetArmoryFilters", equip_flipper = "resetEquipFlipperFilters", profit_spread = "resetSpreadFilters",
 		outliers = "resetOutliersFilters", all_items = "resetAllItemsFilters", vendor_crafter = "resetVendorCrafterFilters", disenchant_crafter = "resetDisenchantCrafterFilters", crates = "resetCratesFilters", writs = "resetWritsFilters", forged = "resetForgedFilters",
 		rep = "resetRepViewFilters", calc_favor = "resetFavorCalcFilters", calc_rep = "resetRepCalcFilters" }
 	local method = methods[app.activeTab]
@@ -29988,6 +30134,18 @@ local function refreshPanelImpl()
 			app.sniperProvider.Refresh("app_refresh")
 		end
 
+	elseif t == "equip_flipper" then
+		if app.equipFlipperProvider and app.equipFlipperProvider.Refresh then
+			app.equipFlipperProvider.Refresh(app.buildEquipFlipperContext({
+				counts = counts, profMap = profMap, repState = repState,
+				econInfo = econInfo, scanBanner = scanBanner, search = search,
+			}))
+		end
+		if app.ui and app.ui.statusText then
+			local syncStr = app.ui._statusSyncStr
+			app.ui.statusText:SetText(scanBanner or (syncStr and ("Equipment Flipper - " .. econInfo.label .. " - " .. syncStr) or ("Equipment Flipper - " .. econInfo.label)))
+		end
+
 	elseif t == "rep" then
 		local simOpt = SIM_START_OPTIONS[app.simStartIdx] or SIM_START_OPTIONS[1]
 		app.ui.simStartBtn:SetText(simOpt.label)
@@ -30422,6 +30580,10 @@ function app.layoutWindow(force)
 		if app.armoryProvider then app.armoryProvider.Layout(width, height) end
 	elseif t == "sniper_gap" or t == "sniper_vendor" or t == "sniper_de" then
 		if app.sniperProvider and app.sniperProvider.Layout then app.sniperProvider.Layout() end
+	elseif t == "equip_flipper" then
+		if app.equipFlipperProvider and app.equipFlipperProvider.Layout then
+			app.equipFlipperProvider.Layout(width, height)
+		end
 	elseif type(t) == "string" and t:sub(1, 8) == "console_" then
 		if app.consoleProvider and app.consoleProvider.Layout then app.consoleProvider.Layout() end
 	elseif type(t) == "string" and t:sub(1, 3) == "an_" then
@@ -31435,6 +31597,7 @@ do
 		{ cmd = "/mm spread",   desc = "open Daily Crafts (Profit Spread)" },
 		{ cmd = "/mm stockbook", desc = "open AH Stock Book auto-restock manager (/mm restock)" },
 		{ cmd = "/mm sniper",   desc = "open Gap Sniper (/mm vsniper Vendor, /mm desniper Disenchant)" },
+		{ cmd = "/mm flip",     desc = "open Equipment Flipper market overview & flip desk (/mm flipper)" },
 		{ cmd = "/mm prof",     desc = "open 1-300 Profession Leveling guide" },
 		{ cmd = "/mm analytics", desc = "open Profit & Wealth ledger" },
 		{ cmd = "/mm shopping", desc = "toggle detachable Shopping List window" },
@@ -31713,6 +31876,7 @@ function scheduleRefresh(reason)
 		or (app.activeTab == "disenchant_crafter" and app.disenchantCrafterProvider)
 		or (app.activeTab == "all_items" and app.allItemsProvider)
 		or (app.activeTab == "armory" and app.armoryProvider)
+		or (app.activeTab == "equip_flipper" and app.equipFlipperProvider)
 	) then
 		if shopShown then app.scheduleShoppingModalRefresh() end
 		return
@@ -31868,6 +32032,9 @@ if ns.RegisterPriceChangeListener then
 			if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(effReason, itemIDs) then
 				app.armoryProvider.Invalidate(effReason, itemIDs)
 			end
+			if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate and app.isEquipFlipperInvalidationReason(effReason, itemIDs) then
+				app.equipFlipperProvider.Invalidate(effReason, itemIDs)
+			end
 			if ns.DisenchantHelper and ns.DisenchantHelper.Invalidate then
 				ns.DisenchantHelper.Invalidate(effReason, itemIDs, true)
 			end
@@ -31883,6 +32050,10 @@ if ns.RegisterPriceChangeListener then
 					end
 					if app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs) then
 						scheduleRefresh(effReason)
+					elseif app.activeTab == "equip_flipper" then
+						if app.isEquipFlipperInvalidationReason(effReason, itemIDs) then
+							scheduleRefresh(effReason)
+						end
 					elseif app.activeTab == "deep_analysis" and ns.DeepAnalysis and app.ui and app.ui.deepAnalysisView
 						and ((app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView:IsVisible()) or (not app.ui.deepAnalysisView.IsVisible and app.ui.deepAnalysisView.IsShown and app.ui.deepAnalysisView:IsShown())) then
 						local curID = app._deepAnalysisTarget and app._deepAnalysisTarget.itemID
@@ -31958,6 +32129,9 @@ if ns.RegisterPriceChangeListener then
 			if app.armoryProvider and app.armoryProvider.Invalidate and isArmoryInvalidationReason(effReason, itemIDs) then
 				app.armoryProvider.Invalidate(effReason, itemIDs)
 			end
+			if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate and app.isEquipFlipperInvalidationReason(effReason, itemIDs) then
+				app.equipFlipperProvider.Invalidate(effReason, itemIDs)
+			end
 		end
 		if ns.DeepAnalysis and ns.DeepAnalysis.Invalidate then
 			ns.DeepAnalysis.Invalidate()
@@ -31975,8 +32149,9 @@ if ns.RegisterPriceChangeListener then
 					end
 					return
 				elseif app.isBusyDeferringRefresh and app.isBusyDeferringRefresh() then
-					if (app.activeTab ~= "armory" and app.tabAllowsRefresh(app.activeTab, effReason))
-						or (app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs)) then
+					if (app.activeTab ~= "armory" and app.activeTab ~= "equip_flipper" and app.tabAllowsRefresh(app.activeTab, effReason))
+						or (app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs))
+						or (app.activeTab == "equip_flipper" and app.isEquipFlipperInvalidationReason(effReason, itemIDs)) then
 						scheduleRefresh(effReason)
 					elseif shopShown then
 						app.scheduleShoppingModalRefresh()
@@ -31990,8 +32165,9 @@ if ns.RegisterPriceChangeListener then
 					app.ui.realmMarketView:Refresh(true)
 				elseif app.activeTab == "goblin_finance" and app.ui.goblinFinanceView and app.ui.goblinFinanceView.Refresh then
 					app.ui.goblinFinanceView:Refresh(true)
-				elseif (app.activeTab ~= "armory" and app.tabAllowsRefresh(app.activeTab, effReason))
-					or (app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs)) then
+				elseif (app.activeTab ~= "armory" and app.activeTab ~= "equip_flipper" and app.tabAllowsRefresh(app.activeTab, effReason))
+					or (app.activeTab == "armory" and isArmoryInvalidationReason(effReason, itemIDs))
+					or (app.activeTab == "equip_flipper" and app.isEquipFlipperInvalidationReason(effReason, itemIDs)) then
 					scheduleRefresh(effReason)
 				elseif shopShown then
 					app.scheduleShoppingModalRefresh()
@@ -33335,6 +33511,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					pcall(app.armoryProvider.Invalidate, "armory_db")
 				end
 			end
+			if app.equipFlipperProvider then
+				if type(app.equipFlipperProvider.ReloadSavedPrefs) == "function" then
+					pcall(app.equipFlipperProvider.ReloadSavedPrefs, MerchantMasterDB)
+				elseif type(app.equipFlipperProvider.Invalidate) == "function" then
+					pcall(app.equipFlipperProvider.Invalidate, "armory_db")
+				end
+			end
 			if bootT0 and ns.ConsoleEngine and ns.ConsoleEngine.RecordBootPhase then
 				ns.ConsoleEngine.RecordBootPhase("ADDON_LOADED", _G.debugprofilestop() - bootT0)
 			end
@@ -33460,8 +33643,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 					if app.armoryProvider and app.armoryProvider.Invalidate then
 						app.armoryProvider.Invalidate("armory_db")
 					end
+					if app.equipFlipperProvider and app.equipFlipperProvider.Invalidate then
+						app.equipFlipperProvider.Invalidate("armory_db")
+					end
 					if app._inArmoryBrowseFinish then return end
-					if panel and panel:IsShown() and app.activeTab == "armory" then
+					if panel and panel:IsShown() and (app.activeTab == "armory" or app.activeTab == "equip_flipper") then
 						scheduleRefresh("armory_db")
 					end
 				end)
@@ -33475,6 +33661,14 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
 			end
 			if type(app.armoryProvider.Invalidate) == "function" then
 				pcall(app.armoryProvider.Invalidate, "armory_db")
+			end
+		end
+		if app.equipFlipperProvider then
+			if type(app.equipFlipperProvider.ReloadSavedPrefs) == "function" then
+				pcall(app.equipFlipperProvider.ReloadSavedPrefs, MerchantMasterDB, app.charKey)
+			end
+			if type(app.equipFlipperProvider.Invalidate) == "function" then
+				pcall(app.equipFlipperProvider.Invalidate, "armory_db")
 			end
 		end
 		registerMinimap()
@@ -34623,6 +34817,8 @@ SlashCmdList.MERCHANTMASTER = function(msg)
 		app.togglePanel("sniper_vendor")
 	elseif msg == "desniper" or msg == "disenchantsniper" or msg == "sniper_de" or msg == "sniper de" or msg == "desnipe" then
 		app.togglePanel("sniper_de")
+	elseif msg == "flip" or msg == "flipper" or msg == "equipflip" or msg == "equip" or msg == "equip_flipper" then
+		app.togglePanel("equip_flipper")
 	elseif msg == "resetpos" or msg == "resetpositions" or msg == "resetwindows" then
 		app.resetWindowPositions()
 	elseif msg == "sell" or msg == "post" then
@@ -35232,6 +35428,44 @@ _G.MerchantMasterAPI = {
 		if panel:IsShown() then
 			applyPanelLayout()
 			if app.activeTab == "armory" then app.refresh() end
+		end
+		return true
+	end,
+	RegisterEquipFlipper = function(provider)
+		if type(provider) ~= "table" then return false end
+		for _, method in ipairs({ "Create", "Refresh", "Layout", "GetSidebarControls" }) do
+			if type(provider[method]) ~= "function" then return false end
+		end
+		if app.equipFlipperProvider then return app.equipFlipperProvider == provider end
+		local efCtx = {}
+		for k, v in pairs(superListContext) do efCtx[k] = v end
+		efCtx.getCharKey = function() return app.charKey end
+		efCtx.isActive = function() return not app._minimized and panel:IsShown() and app.activeTab == "equip_flipper" end
+		efCtx.startArmoryScan = function()
+			if ns.MarketScan and ns.MarketScan.StartArmoryEquipmentScan then
+				return ns.MarketScan.StartArmoryEquipmentScan()
+			end
+			return false, "unavailable"
+		end
+		efCtx.openArmoryItem = app.openArmoryItem
+		local view = provider.Create(mainArea, efCtx)
+		app.ui.equipFlipperView = view
+		local seen = {}
+		for _, w in ipairs(app.allDynamicSidebarControls) do seen[w] = true end
+		local okCtrls, ctrls = pcall(provider.GetSidebarControls)
+		if okCtrls and type(ctrls) == "table" then
+			for _, w in ipairs(ctrls) do
+				if w and not seen[w] then
+					seen[w] = true
+					if w.Hide then w:Hide() end
+					app.allDynamicSidebarControls[#app.allDynamicSidebarControls + 1] = w
+				end
+			end
+		end
+		app.equipFlipperProvider = provider
+		if panel:IsShown() then
+			applyPanelLayout()
+			if app.activeTab == "equip_flipper" then app.refresh() end
 		end
 		return true
 	end,
