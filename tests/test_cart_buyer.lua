@@ -6399,6 +6399,924 @@ local function runSellAutoRefreshAndTopBarRedesignTests()
 end
 runSellAutoRefreshAndTopBarRedesignTests()
 
+-- 7j. Spec A OrderFlow.ResolveSellSuggestRef, UI_AHSellTab sellSuggestRow & Layout Fixes, and UI_AHBuyTab w=1000..1048 Regression
+local function runSellSuggestSpecATests()
+	local of = ns.MarketScan.OrderFlow
+	local tab = ns.AHSellTab
+	local ch = ns.AHChrome
+	local buyTab = ns.AHBuyTab
+	local store = ns.Analytics and ns.Analytics.Store
+	local inv = ns.Analytics and ns.Analytics.Inventory
+	local efe = ns.EquipFlipperEngine
+
+	local origAHF = _G.AuctionHouseFrame
+	local origAH = _G.C_AuctionHouse
+	local origCCont = _G.C_Container
+	local origGetItemInfo = _G.GetItemInfo
+	local origCItem = _G.C_Item
+	local origGetTime = _G.GetTime
+	local origTime = _G.time
+	local origGetMoney = _G.GetMoney
+	local origIsShift = _G.IsShiftKeyDown
+	local origGetCostBasis = ns.GetItemCostBasis
+	local origQuerySnap = ns.QueryLocalSnapshot
+	local origGetMV7 = ns.GetItemMarketValue7d
+	local origGetCut = ns.GetDynamicAHCut
+	local origGetVendor = ns.GetVendorSellPrice
+	local origResolveEcon = ns.ResolveEconKey
+	local origCurrEcon = ns.CurrentEconomyInfo
+	local origDetectEcon = ns.DetectActiveEconomy
+	local origSniper = ns.SniperEngine
+	local origGetCachedRow = efe and efe.GetCachedVariantRow
+	local origGetCachedPers = efe and efe.GetCachedPersonalRecord
+	local origPauseReason = inv and inv.GetBasisAutoResetPauseReason
+	local origArmory = ns.ArmoryData
+	local origDBEcon = _G.MerchantMasterDB and _G.MerchantMasterDB.economy
+	local origDaily = _G.MerchantMasterDB and _G.MerchantMasterDB.ahDaily
+	local origThemeMode = (ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode()) or "dark"
+	local origThemeSkin = (ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin()) or "standard"
+
+	local function normCoin7j(s)
+		return stripColors(s)
+			:gsub("|T[^|]*GoldIcon[^|]*|t", "g")
+			:gsub("|T[^|]*SilverIcon[^|]*|t", "s")
+			:gsub("|T[^|]*CopperIcon[^|]*|t", "c")
+	end
+
+	local function getPt(w, idx)
+		if not (w and w.GetPoint) then return nil end
+		return w:GetPoint(idx or 1)
+	end
+
+	local function hasPointAnchor(w, anchorName)
+		local np = (w and w.GetNumPoints and w:GetNumPoints()) or 0
+		for i = 1, np do
+			local a = w:GetPoint(i)
+			if a == anchorName then return true end
+		end
+		return false
+	end
+
+	local simNow = 1794360000
+	_G.time = function() return simNow end
+	_G.GetTime = function() return 2000.0 end
+	_G.GetMoney = function() return 50000000 end
+	_G.IsShiftKeyDown = function() return false end
+
+	-- -------------------------------------------------------------------------
+	-- 7j-1. OrderFlow.ResolveSellSuggestRef (All 5 Steps, F1/F2/F3/F10)
+	-- -------------------------------------------------------------------------
+	do
+		local ahOpen = false
+		local mockAHF = CreateFrame("Frame", "MockSpecAAHFrame", UIParent)
+		mockAHF:SetSize(1048, 538)
+		mockAHF.IsShown = function() return ahOpen end
+		mockAHF.SetDisplayMode = function() end
+		_G.AuctionHouseFrame = mockAHF
+
+		of.ClearSavedState()
+		local sl = of.GetState().stages.sell
+		sl.duration = 3 -- 24h
+		sl.undercutMode = "match"
+		sl.undercutPct = 1
+
+		-- Disable external snapshot/EFE side effects for deterministic unit assertions
+		ns.QueryLocalSnapshot = function() return nil, nil end
+		ns.GetItemMarketValue7d = function() return nil end
+		if efe then
+			efe.GetCachedVariantRow = function() return nil end
+			efe.GetCachedPersonalRecord = function() return nil end
+		end
+
+		-- Early hide guards: nil, vendor channel, soulbound
+		check(of.ResolveSellSuggestRef(nil, nil, "Normal-Horde") == nil,
+			"7j: ResolveSellSuggestRef(nil) returns nil")
+		check(of.ResolveSellSuggestRef({ itemID = 97801, channel = "vendor", vendorSell = 5000 }, nil, "Normal-Horde") == nil,
+			"7j: ResolveSellSuggestRef hides on channel=='vendor'")
+		check(of.ResolveSellSuggestRef({ itemID = 97801, channel = "ah", isSoulbound = true, vendorSell = 5000 }, nil, "Normal-Horde") == nil,
+			"7j: ResolveSellSuggestRef hides on isSoulbound==true")
+
+		-- F1 Plate worked example: vendorSell=20000 (2g), cost=30000 (3g), 24h Faction deposit=12000 (1g20s), Live=40000 (4g)
+		local plateIt = {
+			itemID = 97801,
+			channel = "ah",
+			isCommodity = false,
+			isEquipment = true,
+			vendorSell = 20000,
+			postQty = 1,
+			remaining = 1,
+			currentListings = {
+				{ price = 40000, quantity = 1, containsOwnerItem = false },
+			},
+		}
+		local plateRef = of.ResolveSellSuggestRef(plateIt, { unitCost = 30000, kind = "buy_basis" }, "Normal-Horde")
+		check(plateRef ~= nil
+			and plateRef.cutRate == 0.05
+			and plateRef.costBE == 31579
+			and plateRef.vendorBE == 21053
+			and plateRef.floorCopper == 31579
+			and plateRef.suggestCopper == 40000
+			and plateRef.tag == "Live"
+			and plateRef.source == "live"
+			and plateRef.belowFloor == false
+			and plateRef.netUnit == 38000
+			and plateRef.estProfitPerItem == 8000
+			and plateRef.stackDeposit == 12000
+			and plateRef.unitDeposit == 12000
+			and plateRef.oneFailBE == 44211
+			and plateRef.depositCaution == true,
+			"7j (F1): Plate item excludes refundable deposit from floorCopper (31579), accepts 4g Live (+80s net), computes 1-Fail BE (44211) & depositCaution=true")
+
+		-- F1 20x Peacebloom commodity stack vs unit deposit (120c stack -> 6c/u, NOT 100c/u!)
+		local pbIt = {
+			itemID = 97802,
+			channel = "ah",
+			isCommodity = true,
+			vendorSell = 10,
+			postQty = 20,
+			remaining = 20,
+			currentListings = {
+				{ price = 50, quantity = 100, containsOwnerItem = false },
+			},
+		}
+		local pbRef = of.ResolveSellSuggestRef(pbIt, { unitCost = 20, kind = "buy_basis" }, "Normal-Horde")
+		check(pbRef ~= nil
+			and pbRef.postQty == 20
+			and pbRef.floorCopper == 22
+			and pbRef.stackDeposit == 120
+			and pbRef.unitDeposit == 6
+			and pbRef.oneFailBE == 28
+			and pbRef.suggestCopper == 50
+			and pbRef.tag == "Live"
+			and pbRef.belowFloor == false
+			and pbRef.depositCaution == false,
+			"7j (F1): 20x Peacebloom spreads 120c stack deposit to 6c/u (oneFailBE=28, no false Mkt < BE)")
+
+		-- Step 1: Cached Equipment Flipper Target (T3 + Comp Cap + zero cold build on nil)
+		if efe then
+			local mockEfeRow = { targetEvalPrice = 1245000, avgSellCopper = 1245000, priceTier = 3, isCompCapped = false }
+			efe.GetCachedVariantRow = function() return mockEfeRow end
+			local s1It = {
+				itemID = 97803,
+				itemLink = "|cff1eff00|Hitem:97803::::::14340::60:::::::|h[Green Lens of the Eagle]|h|r",
+				itemLevel = 45,
+				isCommodity = false,
+				isEquipment = true,
+				vendorSell = 5000,
+				postQty = 1,
+				remaining = 1,
+			}
+			local r1 = of.ResolveSellSuggestRef(s1It, { unitCost = 700250, kind = "buy_basis" }, "Normal-Horde")
+			check(r1 ~= nil and r1.suggestCopper == 1245000 and r1.tag == "T3" and r1.source == "flipper"
+				and r1.estProfitPerItem == 482500 and r1.belowFloor == false,
+				"7j (Step 1): Warm Flipper T3 target returns 124g 50s with +48g 25s estProfitPerItem")
+
+			mockEfeRow = { targetEvalPrice = 95000, avgSellCopper = 95000, rawAvgSellCopper = 300000, priceTier = 3, isCompCapped = true }
+			local r1Cap = of.ResolveSellSuggestRef(s1It, { unitCost = 50000, kind = "buy_basis" }, "Normal-Horde")
+			check(r1Cap ~= nil and r1Cap.suggestCopper == 95000 and r1Cap.tag == "Cap" and r1Cap.source == "flipper",
+				"7j (Step 1 / F2): Comp-capped Flipper row returns targetEvalPrice (9g 50s, not 30g) with tag 'Cap'")
+			efe.GetCachedVariantRow = function() return nil end
+		end
+
+		-- Step 2: isExclusivelyOwnRow mixed commodity bucket, sole seller, bid-only skip, & BelowFloor + recoveryTarget
+		local mixedRow = { price = 6000, quantity = 50, containsOwnerItem = true, numOwnerItems = 5 }
+		local soleRow = { price = 6000, quantity = 50, containsOwnerItem = true, numOwnerItems = 50 }
+		local rivalRow = { price = 9000, quantity = 10, containsOwnerItem = false }
+		check(of.IsExclusivelyOwnRow(mixedRow, true) == false and of.IsExclusivelyOwnRow(soleRow, true) == true,
+			"7j (F10): IsExclusivelyOwnRow keeps mixed commodity bucket (5/50) and excludes sole-owner bucket (50/50)")
+
+		local mixIt = {
+			itemID = 97804,
+			isCommodity = true,
+			vendorSell = 100,
+			postQty = 1,
+			remaining = 1,
+			currentListings = { mixedRow, rivalRow },
+		}
+		local rMix = of.ResolveSellSuggestRef(mixIt, { unitCost = 3000 }, "Normal-Horde")
+		check(rMix ~= nil and rMix.suggestCopper == 6000 and rMix.tag == "Live",
+			"7j (Step 2): Mixed commodity bucket (5 own / 50 total) preserves competitor 60s price")
+
+		local soleIt = {
+			itemID = 97804,
+			isCommodity = true,
+			vendorSell = 100,
+			postQty = 1,
+			remaining = 1,
+			currentListings = { soleRow, rivalRow },
+		}
+		local rSole = of.ResolveSellSuggestRef(soleIt, { unitCost = 3000 }, "Normal-Horde")
+		check(rSole ~= nil and rSole.suggestCopper == 9000 and rSole.tag == "Live",
+			"7j (Step 2): Sole-owned commodity row (50/50) is skipped so next competitor 90s is used")
+
+		-- Sole-seller commodity search result preserves ownObservedQty so no false absence is recorded
+		do
+			local origRecAbs = ns.MarketScan.RecordLiveAbsence
+			local absCalled = 0
+			ns.MarketScan.RecordLiveAbsence = function(...)
+				absCalled = absCalled + 1
+				if origRecAbs then return origRecAbs(...) end
+			end
+			local prevAH = _G.C_AuctionHouse
+			ahOpen = true
+			_G.C_AuctionHouse = {
+				GetNumCommoditySearchResults = function(id) return (id == 97804) and 1 or 0 end,
+				GetCommoditySearchResultInfo = function(id, idx)
+					if id == 97804 and idx == 1 then
+						return { itemID = 97804, unitPrice = 6000, quantity = 50, numOwnerItems = 50, containsOwnerItem = true, owners = { "Player" } }
+					end
+					return nil
+				end,
+				HasFullCommoditySearchResults = function() return true end,
+			}
+			sl.items = { { itemID = 97804, isCommodity = true, remaining = 5, inBags = 5, status = "ready" } }
+			sl.activeIndex = 1
+			sl.pendingSearch = { itemIndex = 1, isLastItem = false, itemID = 97804, isCommodity = true, serial = 1 }
+			ns.MarketScan.HandleEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 97804)
+			_G.C_AuctionHouse = prevAH
+			ahOpen = false
+			ns.MarketScan.RecordLiveAbsence = origRecAbs
+			check(absCalled == 0 and sl.items[1].listingsScanned == true and sl.items[1].liveIsOwn == true,
+				"7j (F10): Sole-seller commodity search result preserves ownObservedQty (zero false absence writes)")
+			sl.items = {}
+			sl.pendingSearch = nil
+		end
+
+		-- Non-commodity bid-only 1s row skipped; real 5g buyout taken
+		local bidOnlyIt = {
+			itemID = 97805,
+			isCommodity = false,
+			vendorSell = 1000,
+			postQty = 1,
+			remaining = 1,
+			currentListings = {
+				{ price = 0, bidPrice = 100, quantity = 1, containsOwnerItem = false },
+				{ price = 50000, bidPrice = 40000, quantity = 1, containsOwnerItem = false },
+			},
+		}
+		local rBidSkip = of.ResolveSellSuggestRef(bidOnlyIt, { unitCost = 20000 }, "Normal-Horde")
+		check(rBidSkip ~= nil and rBidSkip.suggestCopper == 50000 and rBidSkip.tag == "Live",
+			"7j (Step 2): Non-commodity bid-only 1s row is ignored in favor of 5g buyout")
+
+		-- BelowFloor (Mkt < BE) + recoveryTarget (+5% rounded nicely)
+		local bfIt = {
+			itemID = 97806,
+			isCommodity = true,
+			vendorSell = 500,
+			postQty = 1,
+			remaining = 1,
+			currentListings = {
+				{ price = 25000, quantity = 10, containsOwnerItem = false },
+			},
+		}
+		local rBF = of.ResolveSellSuggestRef(bfIt, { unitCost = 32000 }, "Normal-Horde")
+		check(rBF ~= nil
+			and rBF.floorCopper == 33685
+			and rBF.belowFloor == true
+			and rBF.liveMarketCopper == 25000
+			and rBF.recoveryTarget == 35500
+			and rBF.suggestCopper == 35500
+			and rBF.source == "recovery"
+			and rBF.tag == "+5%",
+			"7j (Step 2/5): Live 2g50s < BE 3g36s85c sets belowFloor=true and recoveryTarget=3g55s (+5%)")
+
+		-- Step 3: 7d Realm Value (QueryLocalSnapshot) + standalone ahDaily 7d median + skipped on random-suffix BoEs
+		ns.QueryLocalSnapshot = function(id)
+			if id == 97807 or id == 97808 then return 80000, { marketValue = 80000 } end
+			return nil, nil
+		end
+		local s3Comm = { itemID = 97807, isCommodity = true, vendorSell = 500, postQty = 1, remaining = 1 }
+		local rS3 = of.ResolveSellSuggestRef(s3Comm, { unitCost = 40000 }, "Normal-Horde")
+		check(rS3 ~= nil and rS3.suggestCopper == 80000 and rS3.tag == "7d" and rS3.source == "market_7d",
+			"7j (Step 3): 7d Realm Value returns 8g with tag '7d'")
+
+		local s3BoE = {
+			itemID = 97808,
+			itemLink = "|cff1eff00|Hitem:97808::::::14340::60:::::::|h[Random Suffix BoE]|h|r",
+			isCommodity = false,
+			isEquipment = true,
+			suffixID = 14340,
+			vendorSell = 5000,
+			postQty = 1,
+			remaining = 1,
+		}
+		local rS3BoE = of.ResolveSellSuggestRef(s3BoE, { unitCost = 40000 }, "Normal-Horde")
+		check(rS3BoE ~= nil and rS3BoE.source == "floor" and rS3BoE.tag == "+15%" and rS3BoE.isRandomSuffixBoE == true,
+			"7j (Step 3): Random-suffix BoE skips base-ID 7d Realm Value (falls through to Step 5)")
+
+		-- Standalone ahDaily 7d median (>= 2 days accepted in Step 3)
+		ns.QueryLocalSnapshot = function() return nil, nil end
+		local curDay7j = math.floor(simNow / 86400)
+		_G.MerchantMasterDB.ahDaily = _G.MerchantMasterDB.ahDaily or {}
+		_G.MerchantMasterDB.ahDaily["Normal-Horde"] = _G.MerchantMasterDB.ahDaily["Normal-Horde"] or {}
+		_G.MerchantMasterDB.ahDaily["Normal-Horde"][97809] = {
+			{ d = curDay7j - 3, lastP = 50000 },
+			{ d = curDay7j - 2, lastP = 90000 },
+			{ d = curDay7j - 1, lastP = 70000 },
+		}
+		local rDaily = of.ResolveSellSuggestRef({ itemID = 97809, isCommodity = true, vendorSell = 500, postQty = 1, remaining = 1 }, { unitCost = 30000 }, "Normal-Horde")
+		check(rDaily ~= nil and rDaily.suggestCopper == 70000 and rDaily.tag == "7d" and rDaily.source == "market_7d",
+			"7j (Step 3): Standalone ahDaily 7d median (>=2 days) returns 7g with tag '7d'")
+
+		-- Step 4: 30d pure AH_SELL DB.roll (zero VENDOR_SELL dilution, 0 UnpackDayString calls) + warm EFE personal record for suffixed BoEs
+		if store and type(store.Append) == "function" then
+			local rollChar, rollEcon = store.CurrentCharAndEcon()
+			local todayKey = store.DayKey(simNow)
+			local origUnpack = store.UnpackDayString
+			local unpackCalls = 0
+			store.UnpackDayString = function(...)
+				unpackCalls = unpackCalls + 1
+				return origUnpack(...)
+			end
+			-- 9x vendored @ 20s + 1x AH_SELL @ 2g (gross 20000c, fee 1000c, net 19000c)
+			store.Append({ type = "VENDOR_SELL", time = simNow - 60, char = rollChar, econ = rollEcon, itemID = 97810, qty = 9, unit = 2000, total = 18000 })
+			store.Append({ type = "AH_SELL", time = simNow - 30, char = rollChar, econ = rollEcon, itemID = 97810, qty = 1, unit = 20000, total = 19000, extra = { gross = 20000, fee = 1000 } })
+			unpackCalls = 0
+			local rS4 = of.ResolveSellSuggestRef({ itemID = 97810, isCommodity = true, vendorSell = 2000, postQty = 1, remaining = 1 }, { unitCost = 10000 }, rollEcon)
+			store.UnpackDayString = origUnpack
+			check(rS4 ~= nil and rS4.suggestCopper == 20000 and rS4.tag == "Avg" and rS4.source == "personal_avg" and unpackCalls == 0,
+				"7j (Step 4 / F10): 30d pure AH_SELL DB.roll returns exact 2g (zero VENDOR_SELL dilution, 0 UnpackDayString calls)")
+			-- Clean synthetic roll/day entry for 97810
+			if store.DB and store.DB.roll and store.DB.roll[todayKey] and store.DB.roll[todayKey][rollChar] then
+				store.DB.roll[todayKey][rollChar][97810] = nil
+			end
+		end
+		if efe then
+			efe.GetCachedPersonalRecord = function(_, id, suf)
+				if id == 97808 and suf == 14340 then
+					return { soldCount = 2, medianGross = 150000, avgGross = 145000 }
+				end
+				return nil
+			end
+			local rS4BoE = of.ResolveSellSuggestRef(s3BoE, { unitCost = 40000 }, "Normal-Horde")
+			check(rS4BoE ~= nil and rS4BoE.suggestCopper == 150000 and rS4BoE.tag == "Avg" and rS4BoE.source == "personal_avg",
+				"7j (Step 4): Random-suffix BoE reads warm EFE.GetCachedPersonalRecord (15g, tag 'Avg')")
+			efe.GetCachedPersonalRecord = function() return nil end
+		end
+
+		-- Step 5: nil on 0c-vendor empty market; manualGAK=0 & Looted never 0c; monotonic roundUpNice across 0c -> 1c; sub-50c step=1c
+		local zeroEmptyIt = { itemID = 97811, isCommodity = true, vendorSell = 0, postQty = 1, remaining = 1 }
+		check(of.ResolveSellSuggestRef(zeroEmptyIt, nil, "Normal-Horde") == nil,
+			"7j (Step 5 / F10): 0c-vendor empty market returns nil (hides sellSuggestRow)")
+		check(of.ResolveSellSuggestRef(zeroEmptyIt, { unitCost = 0, kind = "manual" }, "Normal-Horde") == nil,
+			"7j (Step 5): manualGAK=0 with 0c vendor and empty market returns nil (never 0c)")
+		check(of.ResolveSellSuggestRef(zeroEmptyIt, { unitCost = 0, kind = "loot" }, "Normal-Horde") == nil,
+			"7j (Step 5): Looted (0c) with 0c vendor and empty market returns nil (never 0c)")
+
+		local monoIt = { itemID = 97812, isCommodity = false, vendorSell = 20000, postQty = 1, remaining = 1 }
+		local rMono0 = of.ResolveSellSuggestRef(monoIt, { unitCost = 0, kind = "loot" }, "Normal-Horde")
+		local rMonoMan0 = of.ResolveSellSuggestRef(monoIt, { unitCost = 0, kind = "manual" }, "Normal-Horde")
+		local rMono1 = of.ResolveSellSuggestRef(monoIt, { unitCost = 1, kind = "buy_basis" }, "Normal-Horde")
+		local rMonoV = of.ResolveSellSuggestRef(monoIt, { unitCost = 20000, kind = "buy_basis" }, "Normal-Horde")
+		check(rMono0 ~= nil and rMono0.suggestCopper == 24500
+			and rMonoMan0 ~= nil and rMonoMan0.suggestCopper == 24500
+			and rMono1 ~= nil and rMono1.suggestCopper == 24500
+			and rMonoV ~= nil and rMonoV.suggestCopper == 24500
+			and rMono0.tag == "+15%" and rMono0.source == "floor",
+			"7j (Step 5 / F10): Monotonic roundUpNice across 0c -> 1c -> vendorSell (24500c, zero cliff, manualGAK=0 & Looted never 0c)")
+
+		local sub50It = { itemID = 97813, isCommodity = true, vendorSell = 0, postQty = 1, remaining = 1 }
+		local rSub50 = of.ResolveSellSuggestRef(sub50It, { unitCost = 35, kind = "buy_basis" }, "Normal-Horde")
+		check(rSub50 ~= nil and rSub50.floorCopper == 37 and rSub50.suggestCopper == 43,
+			"7j (Step 5 / F10): Sub-50c commodity (35c cost -> 37c BE) uses 1c step -> 43c (not 100c)")
+
+		-- Neutral 3-mode verification (F3): "Normal-Blackwater", "Normal-Horde:neutral", and "auto" at live Neutral AH
+		local neutIt = { itemID = 97814, isCommodity = false, vendorSell = 10000, postQty = 1, remaining = 1 }
+		local rNBW = of.ResolveSellSuggestRef(neutIt, { unitCost = 10000, kind = "buy_basis" }, "Normal-Blackwater")
+		check(rNBW ~= nil and rNBW.cutRate == 0.15 and rNBW.floorCopper == 11765 and rNBW.stackDeposit == 30000 and rNBW.oneFailBE == 47059,
+			"7j (F3): Neutral 'Normal-Blackwater' uses 15% cut (BE=11765) and 5x 24h deposit (30000c, 1-Fail BE=47059)")
+		local rNHN = of.ResolveSellSuggestRef(neutIt, { unitCost = 10000, kind = "buy_basis" }, "Normal-Horde:neutral")
+		check(rNHN ~= nil and rNHN.cutRate == 0.15 and rNHN.floorCopper == 11765 and rNHN.stackDeposit == 30000,
+			"7j (F3): Neutral 'Normal-Horde:neutral' uses 15% cut and 5x 24h deposit (30000c)")
+		_G.MerchantMasterDB.economy = "auto"
+		local origSEIsNeutral = origSniper and origSniper.IsNeutralAH
+		if origSniper then
+			origSniper.IsNeutralAH = function() return true end
+		else
+			ns.SniperEngine = { IsNeutralAH = function() return true end }
+		end
+		ns.ResolveEconKey = function() return "Normal-Horde" end
+		local rAutoN = of.ResolveSellSuggestRef(neutIt, { unitCost = 10000, kind = "buy_basis" }, "auto")
+		check(rAutoN ~= nil and rAutoN.cutRate == 0.15 and rAutoN.floorCopper == 11765 and rAutoN.stackDeposit == 30000,
+			"7j (F3): Neutral 'auto' at live Neutral AH uses 15% cut and 5x 24h deposit (30000c)")
+		if origSniper then
+			origSniper.IsNeutralAH = origSEIsNeutral
+		else
+			ns.SniperEngine = origSniper
+		end
+		ns.ResolveEconKey = origResolveEcon
+		_G.MerchantMasterDB.economy = origDBEcon
+	end
+
+	-- -------------------------------------------------------------------------
+	-- 7j-2. UI_AHSellTab sellSuggestRow Geometry, Width Modes, Clicks, Reset, Tooltips & Theme
+	-- -------------------------------------------------------------------------
+	do
+		local ahOpen = true
+		local mockAHF = CreateFrame("Frame", "MockSellSuggestAHFrame", UIParent)
+		mockAHF:SetSize(1048, 538)
+		mockAHF.IsShown = function() return ahOpen end
+		mockAHF.SetDisplayMode = function() end
+		_G.AuctionHouseFrame = mockAHF
+
+		local boeLink = "|cff1eff00|Hitem:97820::::::14340::60:::::::|h[Eagle Lens]|h|r"
+		local commLink = "|cffffffff|Hitem:97821::::::::60:::::::|h[SpecA Herb]|h|r"
+		local mockBag = {
+			[1] = { itemID = 97820, stackCount = 1, quality = 2, isLocked = false, isBound = false, hyperlink = boeLink },
+			[2] = { itemID = 97821, stackCount = 20, quality = 1, isLocked = false, isBound = false, hyperlink = commLink },
+		}
+		local meta = {
+			[97820] = { name = "Eagle Lens", quality = 2, ilvl = 45, class = "Armor", classID = 4, maxStack = 1, vendor = 5000 },
+			[97821] = { name = "SpecA Herb", quality = 1, ilvl = 20, class = "Trade Goods", classID = 7, maxStack = 20, vendor = 10 },
+		}
+		_G.C_Container = {
+			GetContainerNumSlots = function(b) return (b == 0) and 2 or 0 end,
+			GetContainerItemInfo = function(b, s) return (b == 0) and mockBag[s] or nil end,
+		}
+		_G.GetItemInfo = function(q)
+			local id = tonumber(q) or tonumber(tostring(q or ""):match("item:(%d+)"))
+			local m = id and meta[id]
+			if not m then return nil end
+			return m.name, (id == 97820 and boeLink or commLink), m.quality, m.ilvl, 45, m.class, m.class, m.maxStack, "", 134400, m.vendor, m.classID, 0
+		end
+		_G.C_Item = {
+			GetItemInfo = _G.GetItemInfo,
+			GetItemInfoInstant = function(q)
+				local id = tonumber(q) or tonumber(tostring(q or ""):match("item:(%d+)"))
+				local m = id and meta[id]
+				return id, m and m.class or "Misc", m and m.class or "Misc", "", 134400, m and m.classID or 0, 0
+			end,
+			GetItemIconByID = function() return 134400 end,
+			DoesItemExist = function(loc) return loc and mockBag[loc.slotIndex] ~= nil end,
+			IsBound = function() return false end,
+		}
+		_G.C_AuctionHouse = {
+			IsSellItemValid = function() return true end,
+			GetItemCommodityStatus = function(loc)
+				local s = loc and mockBag[loc.slotIndex]
+				return (s and s.itemID == 97820) and 1 or 2
+			end,
+			GetItemKeyFromItem = function(loc)
+				local s = loc and mockBag[loc.slotIndex]
+				local id = s and s.itemID or 0
+				return { itemID = id, itemLevel = (id == 97820) and 45 or 0, itemSuffix = (id == 97820) and 14340 or 0, battlePetSpeciesID = 0 }
+			end,
+			MakeItemKey = function(id, ilvl, suf) return { itemID = id, itemLevel = ilvl or 0, itemSuffix = suf or 0, battlePetSpeciesID = 0 } end,
+			GetItemKeyInfo = function(k) return { itemID = k.itemID, isCommodity = (k.itemID ~= 97820) } end,
+			SendSellSearchQuery = function() end,
+			SendSearchQuery = function() end,
+			IsThrottledMessageSystemReady = function() return true end,
+			CalculateCommodityDeposit = function(_, dur, qty) return math.max(100, (dur == 3 and 6 or 2) * (qty or 1)) end,
+			CalculateItemDeposit = function(_, dur) return (dur == 3) and 3000 or 1000 end,
+		}
+
+		local costOverride = { unit = 700250, kind = "buy_basis", cut = 0.05 }
+		ns.GetItemCostBasis = function(id)
+			if id == 97820 or id == 97821 then
+				if costOverride.none then return nil, nil, nil, nil end
+				local cut = costOverride.cut or 0.05
+				local u = costOverride.unit or 0
+				local be = (u > 0) and math.ceil(u / (1 - cut)) or 0
+				return u, costOverride.kind or "buy_basis", be, { label = "Your Buy Cost", shortLabel = "Cost", basisQty = 2, cut = cut }
+			end
+			return origGetCostBasis and origGetCostBasis(id)
+		end
+		ns.QueryLocalSnapshot = function() return nil, nil end
+		ns.GetItemMarketValue7d = function() return nil end
+		if efe then
+			efe.GetCachedVariantRow = function(_, link)
+				if type(link) == "string" and link:find("97820", 1, true) then
+					return { targetEvalPrice = 1245000, avgSellCopper = 1245000, priceTier = 3, isCompCapped = false }
+				end
+				return nil
+			end
+			efe.GetCachedPersonalRecord = function() return nil end
+		end
+
+		of.ClearSavedState()
+		if ns.MarketScan and ns.MarketScan.MarkBagsDirty then ns.MarketScan.MarkBagsDirty() end
+		tab.MarkBagsDirty()
+		local sl = of.GetState().stages.sell
+		sl.duration = 3
+		sl.undercutMode = "match"
+
+		of.AddBagItemToSell(97820, 1, { itemLink = boeLink, name = "Eagle Lens", classID = 4, itemLevel = 45, quality = 2 })
+		sl.pendingSearch = nil
+		sl.items[1].isEquipment = true
+		sl.items[1].suffixID = 14340
+		sl.items[1].vendorSell = 5000
+		sl.items[1].currentListings = {}
+		for li = 1, 10 do
+			sl.items[1].currentListings[li] = { price = 1300000 + li * 1000, bidPrice = 0, quantity = 1, itemLevel = 45, containsOwnerItem = false }
+		end
+		sl.items[1].listingsScanned = true
+
+		-- 1048px outer AH -> topBarW = 1016px enters Wide mode (z1W = 274, fullZ1W = 258)!
+		tab.SelectTab()
+		tab.frame:SetSize(1036, 486)
+		tab.topBar:SetWidth(1016)
+		local szHook = tab.topBar:GetScript("OnSizeChanged")
+		if szHook then szHook(tab.topBar) end
+		tab._costRefCache = nil
+		tab.Render()
+
+		local tb1016 = ch.ComputeTopBarWidths(1016)
+		check(tb1016.wide == true and tb1016.z1W == 274 and tab._isWideTopBar == true
+			and tab.sellZone1:GetWidth() == 274
+			and tab.sellSuggestRow:GetWidth() == 258
+			and tab.sellCostRow:GetWidth() == 258,
+			"7j (F11): 1048px outer AH (topBarW=1016) enters Wide mode with z1W=274 and fullZ1W=258")
+
+		-- Verify exact zone1 compaction, zero summaryCard tear, and 200px pListArea (9 rows)
+		local _, _, _, iconX, iconY = getPt(tab.iconDropBtn, 1)
+		local _, _, _, actX, actY = getPt(tab.activeFs, 1)
+		local _, _, _, subX, subY = getPt(tab.spotSubFs, 1)
+		local metaPt, metaRel, metaRelPt, _, metaY = getPt(tab.spotMetaFs, 1)
+		local _, _, _, sugX, sugY = getPt(tab.sellSuggestRow, 1)
+		local _, _, _, costX, costY = getPt(tab.sellCostRow, 1)
+		check(iconY == -22 and tab.iconDropBtn:GetWidth() == 52 and tab.iconDropBtn:GetHeight() == 52
+			and actX == 68 and actY == -22
+			and subY == -78 and tab.spotSubFs:GetHeight() == 15
+			and metaPt == "TOPLEFT" and metaRel == tab.spotSubFs and metaRelPt == "BOTTOMLEFT" and metaY == -2 and tab.spotMetaFs:GetHeight() == 15
+			and tab.sellSuggestRow:GetHeight() == 16 and sugY == 22
+			and tab.sellCostRow:GetHeight() == 16 and costY == 4,
+			"7j (F11): Compact zone1 geometry holds (spotMeta bottom -110, suggestRow [-118..-134], costRow [-136..-152])")
+		-- Verify strict vertical ordering inside 156px zone1 (no overlap!)
+		local zone1H = 156
+		local metaBottom = math.abs(subY) + tab.spotSubFs:GetHeight() + math.abs(metaY) + tab.spotMetaFs:GetHeight()
+		local sugTop = zone1H - (sugY + tab.sellSuggestRow:GetHeight())
+		local sugBottom = zone1H - sugY
+		local costTop = zone1H - (costY + tab.sellCostRow:GetHeight())
+		check(metaBottom == 110 and sugTop == 118 and sugTop > metaBottom and sugBottom == 134 and sugBottom < costTop and costTop == 136,
+			"7j (F11): sellSuggestRow strictly below spotMetaFs (8px gap) and above sellCostRow (2px gap)")
+
+		-- summaryCard: height == 78, NO conflicting BOTTOMRIGHT anchor (0px tear!)
+		check(tab.sellSummaryCard:GetHeight() == 78
+			and hasPointAnchor(tab.sellSummaryCard, "TOPLEFT")
+			and hasPointAnchor(tab.sellSummaryCard, "TOPRIGHT")
+			and not hasPointAnchor(tab.sellSummaryCard, "BOTTOMRIGHT"),
+			"7j (F11): zone3.summaryCard height==78 with TOPLEFT+TOPRIGHT only (zero BOTTOMRIGHT tear)")
+
+		-- topBar == 176px -> pListArea == 200px (>= 198px), all 9 sellPricesRows visible!
+		local tabH = tab.frame:GetHeight()
+		local topH = tab.topBar:GetHeight()
+		local noticeH = tab.noticeBar:GetHeight()
+		local pHdrH = tab.sellPricesHdr:GetHeight()
+		local pListAreaH = tabH - 10 - topH - 4 - noticeH - 6 - 38 - 2 - pHdrH - 2 - 6
+		local shownPRows = 0
+		for ri = 1, #tab.sellPricesRows do
+			if tab.sellPricesRows[ri]:IsShown() then shownPRows = shownPRows + 1 end
+		end
+		check(topH == 176 and pListAreaH == 200 and pListAreaH >= 198 and shownPRows == 9,
+			"7j (F11): topBar=176px preserves pListArea=" .. tostring(pListAreaH) .. "px and all 9 pricesBox rows (shown=" .. tostring(shownPRows) .. ")")
+
+		-- Wide format: Sug: 124g 50s (T3 | +48g 25s) (no 00c, pure ASCII |, zero non-ASCII)
+		local wideSugTxt = normCoin7j(tab.sellSuggestFs:GetText())
+		check(tab.sellSuggestRow:IsShown() == true
+			and wideSugTxt == "Sug: 124g 50s (T3 | +48g 25s)"
+			and wideSugTxt:find("00c", 1, true) == nil
+			and not (tab.sellSuggestFs:GetText() or ""):find("[\128-\255]"),
+			"7j (F11): Wide T3 format strips 00c and uses pure ASCII '|', got: " .. wideSugTxt)
+
+		-- Narrow 784px / 768px format: Sug: 124g 50s (no (+net), icon 42x42, activeFs x=58, spotSub y=-68)
+		tab.topBar:SetWidth(736) -- 768px outer AH
+		if szHook then szHook(tab.topBar) end
+		tab.Render()
+		local _, _, _, nActX, nActY = getPt(tab.activeFs, 1)
+		local _, _, _, _, nSubY = getPt(tab.spotSubFs, 1)
+		local narrowSugTxt = normCoin7j(tab.sellSuggestFs:GetText())
+		check(tab._isWideTopBar == false
+			and tab.iconDropBtn:GetWidth() == 42 and tab.iconDropBtn:GetHeight() == 42
+			and nActX == 58 and nActY == -22 and nSubY == -68
+			and narrowSugTxt == "Sug: 124g 50s"
+			and narrowSugTxt:find("+", 1, true) == nil
+			and narrowSugTxt:find("T3", 1, true) == nil,
+			"7j (F11): Narrow 768px uses 42x42 icon, activeFs x=58, spotSub y=-68, and compact 'Sug: 124g 50s': " .. narrowSugTxt)
+
+		-- BelowFloor amber format: Narrow 'Sug: 3g 55s (!)' and Wide 'Sug: 3g 55s (Mkt < BE)'
+		if efe then efe.GetCachedVariantRow = function() return nil end end
+		costOverride = { unit = 32000, kind = "buy_basis", cut = 0.05 }
+		sl.items[1].currentListings = { { price = 25000, bidPrice = 0, quantity = 1, itemLevel = 45, containsOwnerItem = false } }
+		tab._costRefCache = nil
+		tab.Render()
+		local narrowBfTxt = normCoin7j(tab.sellSuggestFs:GetText())
+		check(tab.sellSuggestRow._stateKind == "warn" and narrowBfTxt == "Sug: 3g 55s (!)",
+			"7j (F11): Narrow belowFloor renders amber 'Sug: 3g 55s (!)', got: " .. narrowBfTxt)
+
+		tab.topBar:SetWidth(1016)
+		if szHook then szHook(tab.topBar) end
+		tab.Render()
+		local wideBfTxt = normCoin7j(tab.sellSuggestFs:GetText())
+		check(tab.sellSuggestRow._stateKind == "warn" and wideBfTxt == "Sug: 3g 55s (Mkt < BE)",
+			"7j (F11): Wide belowFloor renders amber 'Sug: 3g 55s (Mkt < BE)', got: " .. wideBfTxt)
+
+		-- Dynamic anchor when sellCostRow is hidden: sellSuggestRow moves to y=4 (zero 22px gap!)
+		costOverride = { none = true }
+		sl.items[1].currentListings = { { price = 80000, bidPrice = 0, quantity = 1, itemLevel = 45, containsOwnerItem = false } }
+		tab._costRefCache = nil
+		tab.Render()
+		local _, _, _, _, sugYHiddenCost = getPt(tab.sellSuggestRow, 1)
+		check(tab.sellCostRow:IsShown() == false and tab.sellSuggestRow:IsShown() == true and sugYHiddenCost == 4,
+			"7j (F11): Hiding sellCostRow re-anchors sellSuggestRow dynamically to y=4 (zero 22px gap), got y=" .. tostring(sugYHiddenCost))
+
+		-- Restore cost basis so sellCostRow reappears -> sellSuggestRow returns to y=22
+		costOverride = { unit = 40000, kind = "buy_basis", cut = 0.05 }
+		tab._costRefCache = nil
+		tab.Render()
+		local _, _, _, _, sugYRestoredCost = getPt(tab.sellSuggestRow, 1)
+		check(tab.sellCostRow:IsShown() == true and sugYRestoredCost == 22,
+			"7j (F11): Showing sellCostRow restores sellSuggestRow anchor to y=22")
+
+		-- Left-click with cur.bidPrice == nil (zero Lua error, Post enabled, _forceSyncPriceBoxes == false)
+		sl.items[1].bidPrice = nil
+		sl.items[1].bidFromListing = false
+		sl.items[1].customPrice = nil
+		sl.items[1].currentListings = { { price = 80000, bidPrice = 0, quantity = 1, itemLevel = 45, containsOwnerItem = false } }
+		tab.Render()
+		local sugClick = tab.sellSuggestRow:GetScript("OnClick")
+		check(type(sugClick) == "function", "7j: sellSuggestRow registers OnClick script")
+		sugClick(tab.sellSuggestRow, "LeftButton")
+		local canPostNilBid = of.GetSellPostButtonState(1)
+		check(sl.items[1].customPrice == 80000 and canPostNilBid == true and tab._forceSyncPriceBoxes == false
+			and tab.sellPriceGBox:GetText() == "8" and tab.sellPriceSBox:GetText() == "0" and tab.sellPriceCBox:GetText() == "0",
+			"7j (F11): Left-click with cur.bidPrice==nil fills 8g cleanly, keeps Post enabled, and resets _forceSyncPriceBoxes=false")
+
+		-- Left-click with cur.bidPrice >= suggestCopper clears bid=0 so GetSellPostButtonState()==true (no bid_ge_buyout lockout!)
+		sl.items[1].bidPrice = 100000
+		sl.items[1].bidFromListing = false
+		sl.items[1].customPrice = 120000
+		tab.Render()
+		sugClick(tab.sellSuggestRow, "LeftButton")
+		local canPostHiBid, reasonHiBid = of.GetSellPostButtonState(1)
+		check(sl.items[1].customPrice == 80000 and sl.items[1].bidPrice == 0
+			and canPostHiBid == true and reasonHiBid == nil and tab._forceSyncPriceBoxes == false,
+			"7j (F11): Left-click with cur.bidPrice (10g) >= suggestCopper (8g) clears bid=0 and keeps GetSellPostButtonState()==true")
+
+		-- Left-click with lower valid cur.bidPrice < suggestCopper preserves bidPrice
+		sl.items[1].bidPrice = 50000
+		sl.items[1].bidFromListing = false
+		sl.items[1].customPrice = 120000
+		tab.Render()
+		sugClick(tab.sellSuggestRow, "LeftButton")
+		check(sl.items[1].customPrice == 80000 and sl.items[1].bidPrice == 50000 and tab._forceSyncPriceBoxes == false,
+			"7j (F11): Left-click preserves valid lower bidPrice (5g < 8g)")
+
+		-- Guarded no-op while sl.pendingPost ~= nil
+		sl.pendingPost = { itemID = 97820 }
+		sl.items[1].customPrice = 99000
+		sugClick(tab.sellSuggestRow, "LeftButton")
+		check(sl.items[1].customPrice == 99000, "7j (F11): sellSuggestRow click is ignored while sl.pendingPost is active")
+		sl.pendingPost = nil
+
+		-- Right-click resets customPrice back to live AH pricing
+		sugClick(tab.sellSuggestRow, "RightButton")
+		check(sl.items[1].customPrice == nil and tab._forceSyncPriceBoxes == false,
+			"7j (F11): Right-click on sellSuggestRow resets customPrice to nil (Live) and clears _forceSyncPriceBoxes")
+
+		-- Hover tooltips: sellSuggestRow (stack note, Source, Profit, ROI, Margin, Deposit/1-Fail BE, Caution, vs Live, belowFloor, Footer)
+		-- and sellCostRow (Auto-reset paused + Cost basis shared across suffixes)
+		local tipLines = {}
+		local origAddLine, origAddDbl = _G.GameTooltip.AddLine, _G.GameTooltip.AddDoubleLine
+		_G.GameTooltip.AddLine = function(self, l, ...) tipLines[#tipLines + 1] = tostring(l); if origAddLine then return origAddLine(self, l, ...) end end
+		_G.GameTooltip.AddDoubleLine = function(self, l, r, ...) tipLines[#tipLines + 1] = tostring(l) .. " :: " .. tostring(r); if origAddDbl then return origAddDbl(self, l, r, ...) end end
+
+		-- Setup belowFloor + high-deposit caution on BoE item so all tooltip lines appear
+		costOverride = { unit = 32000, kind = "buy_basis", cut = 0.05 }
+		sl.items[1].currentListings = { { price = 25000, bidPrice = 0, quantity = 1, itemLevel = 45, containsOwnerItem = false } }
+		tab._costRefCache = nil
+		tab.Render()
+		local sugEnter = tab.sellSuggestRow:GetScript("OnEnter")
+		local sugLeave = tab.sellSuggestRow:GetScript("OnLeave")
+		if sugEnter then sugEnter(tab.sellSuggestRow) end
+		local sugTipJoined = table.concat(tipLines, "\n")
+		check(sugTipJoined:find("Suggested Sale Price", 1, true) ~= nil
+			and sugTipJoined:find("Source & Formula", 1, true) ~= nil
+			and sugTipJoined:find("Est. Profit / Item", 1, true) ~= nil
+			and sugTipJoined:find("ROI (on Cost)", 1, true) ~= nil
+			and sugTipJoined:find("Margin (on Sale)", 1, true) ~= nil
+			and sugTipJoined:find("Upfront Deposit (refunded on sale):", 1, true) ~= nil
+			and sugTipJoined:find("1-Fail BE:", 1, true) ~= nil
+			and sugTipJoined:find("Caution:", 1, true) ~= nil
+			and sugTipJoined:find("vs Live Min AH", 1, true) ~= nil
+			and sugTipJoined:find("Warning: Live AH is below Break-Even", 1, true) ~= nil
+			and sugTipJoined:find("Left-click: Fill Buyout | Right-click: Reset to Live", 1, true) ~= nil,
+			"7j (F1/F11): sellSuggestRow hover tooltip includes all required profit/ROI/Margin/deposit/caution/live/footer lines")
+		if sugLeave then sugLeave(tab.sellSuggestRow) end
+
+		-- Stack note check on 20x commodity
+		of.AddBagItemToSell(97821, 20, { itemLink = commLink, name = "SpecA Herb", classID = 7, quality = 1 })
+		sl.pendingSearch = nil
+		sl.items[2].currentListings = { { price = 500, quantity = 100, containsOwnerItem = false } }
+		of.SelectSellItem(2)
+		sl.pendingSearch = nil
+		costOverride = { unit = 200, kind = "buy_basis", cut = 0.05 }
+		tab._costRefCache = nil
+		tab.Render()
+		tipLines = {}
+		if sugEnter then sugEnter(tab.sellSuggestRow) end
+		local stackTipJoined = table.concat(tipLines, "\n")
+		check(stackTipJoined:find("x20 stack", 1, true) ~= nil,
+			"7j (F1): sellSuggestRow hover tooltip shows stack note when postQty > 1")
+		if sugLeave then sugLeave(tab.sellSuggestRow) end
+
+		-- sellCostRow tooltip: Auto-reset paused + Cost basis shared across suffixes
+		of.SelectSellItem(1)
+		sl.pendingSearch = nil
+		if inv then
+			inv.GetBasisAutoResetPauseReason = function(_, id)
+				if id == 97820 then return "Auto-reset paused: open Bank/Mail on BankAlt" end
+				return nil
+			end
+		end
+		ns.ArmoryData = {
+			ResolveSuffixFromLink = function() return 97820, 45, 14340 end,
+			GetSellPriceIfLoaded = function() return 5000, 1 end,
+		}
+		tab._costRefCache = nil
+		tab.Render()
+		tipLines = {}
+		local costEnter = tab.sellCostRow:GetScript("OnEnter")
+		if costEnter then costEnter(tab.sellCostRow) end
+		local costTipJoined = table.concat(tipLines, "\n")
+		check(costTipJoined:find("Auto-reset paused: open Bank/Mail on BankAlt", 1, true) ~= nil
+			and costTipJoined:find("Auto-reset paused: Auto-reset paused:", 1, true) == nil
+			and costTipJoined:find("Cost basis shared across suffixes", 1, true) ~= nil,
+			"7j (F4/F8): sellCostRow tooltip appends Auto-reset paused reason and multi-suffix shared-basis note")
+		_G.GameTooltip.AddLine, _G.GameTooltip.AddDoubleLine = origAddLine, origAddDbl
+
+		-- ApplyTheme / Dark <-> Light repaint updates sellSuggestRow cleanly
+		if ns.Theme and ns.Theme.SetMode then
+			costOverride = { unit = 32000, kind = "buy_basis", cut = 0.05 }
+			tab._costRefCache = nil
+			if ns.Theme.SetSkin then ns.Theme.SetSkin("standard") end
+			ns.Theme.SetMode("light")
+			tab.Render()
+			check(tab.sellSuggestRow._suggestChromeKey == "L:warn",
+				"7j (F11): Light theme switch repaints sellSuggestRow chrome cleanly (got " .. tostring(tab.sellSuggestRow._suggestChromeKey) .. ")")
+			ns.Theme.SetMode(origThemeMode)
+			if ns.Theme.SetSkin then ns.Theme.SetSkin(origThemeSkin) end
+			tab.Render()
+			check(tab.sellSuggestRow._suggestChromeKey == "D:warn" or tab.sellSuggestRow._suggestChromeKey == "L:warn",
+				"7j (F11): Restoring original theme repaints sellSuggestRow cleanly")
+		end
+
+		tab.HideTab()
+	end
+
+	-- -------------------------------------------------------------------------
+	-- 7j-3. UI_AHBuyTab Layout Regression at w=1000..1048 & Bytecode/ASCII Gate
+	-- -------------------------------------------------------------------------
+	do
+		check(buyTab ~= nil and type(buyTab.EnsureAttached) == "function",
+			"7j (F11 #4): ns.AHBuyTab loaded for w=1000..1048 blast-radius check")
+		local buyAHF = CreateFrame("Frame", "MockBuyBlastAHFrame", UIParent)
+		buyAHF:SetSize(1048, 538)
+		buyAHF.IsShown = function() return true end
+		buyAHF.SetDisplayMode = function() end
+		_G.AuctionHouseFrame = buyAHF
+		buyTab.EnsureAttached()
+		for _, w in ipairs({ 1000, 1016, 1020, 1048 }) do
+			local m = ch.ComputeTopBarWidths(w)
+			check(m.wide == true
+				and (m.pad + m.z1W + m.gap) == m.div1X
+				and (m.div1X + m.gap) == m.z2X
+				and (m.z2X + m.z2W + m.gap) == m.div2X
+				and (m.div2X + m.gap + m.z3W + m.pad) == w,
+				"7j (F11 #4): ComputeTopBarWidths(" .. tostring(w) .. ") enters Wide mode with exact non-overlapping zone boundaries")
+
+			buyTab.topBar:SetWidth(w)
+			buyTab.Render()
+			local _, _, _, nameX = getPt(buyTab.itemNameFs, 1)
+			local _, _, _, pillX = getPt(buyTab.vendorPill, 1)
+			local _, _, _, stkX = getPt(buyTab.stockFs, 1)
+			local z2BtnSum = buyTab.primaryBtn:GetWidth() + 8 + buyTab.refreshBtn:GetWidth() + 8 + buyTab.cancelBtn:GetWidth()
+			check(buyTab.buyZone1:GetWidth() == m.z1W
+				and buyTab.buyForm:GetWidth() == m.z2W
+				and buyTab.buyZone3:GetWidth() == m.z3W
+				and (nameX + buyTab.itemNameFs:GetWidth()) <= m.z1W
+				and (pillX + buyTab.vendorPill:GetWidth()) <= m.z1W
+				and (stkX + buyTab.stockFs:GetWidth()) <= m.z1W
+				and z2BtnSum <= m.z2W
+				and 258 <= m.z2W
+				and (m.z3W - 8 - buyTab.sparkline:GetWidth() - 6 - 8) >= 140,
+				"7j (F11 #4): UI_AHBuyTab has zero overlap/clipping at w=" .. tostring(w)
+					.. " (z2BtnSum=" .. tostring(z2BtnSum) .. "/" .. tostring(m.z2W) .. ")")
+		end
+		buyTab.HideTab()
+	end
+
+	-- Bytecode & pure-ASCII regression gate for UI_AHSellTab.lua and UI_AHChrome.lua
+	do
+		local addonDir = S .. "../"
+		local function checkBytecodeAndAscii(relPath, maxLocLimit, maxUpvLimit)
+			local fh = assert(io.open(addonDir .. relPath, "rb"))
+			local src = fh:read("*a")
+			fh:close()
+			local nonAscii = 0
+			for i = 1, #src do
+				if src:byte(i) > 127 then nonAscii = nonAscii + 1 end
+			end
+			local fn, err = loadfile(addonDir .. relPath)
+			check(fn ~= nil, "7j compile " .. relPath .. ": " .. tostring(err))
+			local dump = string.dump(fn)
+			local intSize, sizeT, instSize, numSize = dump:byte(8), dump:byte(9), dump:byte(10), dump:byte(11)
+			local pos = 13
+			local function readU8() local b = dump:byte(pos); pos = pos + 1; return b end
+			local function readInt(sz)
+				local v = 0
+				for i = 0, sz - 1 do v = v + dump:byte(pos + i) * (256 ^ i) end
+				pos = pos + sz
+				return v
+			end
+			local function skipStr() local len = readInt(sizeT); pos = pos + len end
+			local maxLoc, maxUpv, setGlob = 0, 0, 0
+			local function walk()
+				skipStr()
+				readInt(intSize); readInt(intSize)
+				local nups = readU8()
+				local numparams = readU8()
+				readU8(); readU8()
+				if nups > maxUpv then maxUpv = nups end
+				local codeN = readInt(intSize)
+				for _ = 1, codeN do
+					if (readInt(instSize) % 64) == 7 then setGlob = setGlob + 1 end
+				end
+				local constN = readInt(intSize)
+				for _ = 1, constN do
+					local t = readU8()
+					if t == 1 then pos = pos + 1
+					elseif t == 3 then pos = pos + numSize
+					elseif t == 4 then skipStr() end
+				end
+				local subN = readInt(intSize)
+				for _ = 1, subN do walk() end
+				local lineN = readInt(intSize)
+				pos = pos + lineN * intSize
+				local locN = readInt(intSize)
+				local evs = {}
+				for _ = 1, locN do
+					skipStr()
+					local spc, epc = readInt(intSize), readInt(intSize)
+					evs[#evs + 1] = { pc = spc, d = 1 }
+					evs[#evs + 1] = { pc = epc + 1, d = -1 }
+				end
+				table.sort(evs, function(a, b) if a.pc ~= b.pc then return a.pc < b.pc end return a.d < b.d end)
+				local cur = numparams
+				if cur > maxLoc then maxLoc = cur end
+				for i = 1, #evs do
+					cur = cur + evs[i].d
+					if cur > maxLoc then maxLoc = cur end
+				end
+				local upN = readInt(intSize)
+				for _ = 1, upN do skipStr() end
+			end
+			walk()
+			check(nonAscii == 0 and setGlob == 0 and maxLoc <= maxLocLimit and maxUpv <= maxUpvLimit,
+				string.format("7j Bytecode/ASCII gate %s: nonAscii=%d OP_SETGLOBAL=%d maxLocals=%d/%d maxUpvalues=%d/%d",
+					relPath, nonAscii, setGlob, maxLoc, maxLocLimit, maxUpv, maxUpvLimit))
+		end
+		checkBytecodeAndAscii("UI_AHSellTab.lua", 180, 52)
+		checkBytecodeAndAscii("UI_AHChrome.lua", 180, 52)
+	end
+
+	-- Cleanup
+	tab.HideTab()
+	of.ClearSavedState()
+	tab._costRefCache = nil
+	_G.AuctionHouseFrame = origAHF
+	_G.C_AuctionHouse = origAH
+	_G.C_Container = origCCont
+	_G.GetItemInfo = origGetItemInfo
+	_G.C_Item = origCItem
+	_G.GetTime = origGetTime
+	_G.time = origTime
+	_G.GetMoney = origGetMoney
+	_G.IsShiftKeyDown = origIsShift
+	ns.GetItemCostBasis = origGetCostBasis
+	ns.QueryLocalSnapshot = origQuerySnap
+	ns.GetItemMarketValue7d = origGetMV7
+	ns.GetDynamicAHCut = origGetCut
+	ns.GetVendorSellPrice = origGetVendor
+	ns.ResolveEconKey = origResolveEcon
+	ns.CurrentEconomyInfo = origCurrEcon
+	ns.DetectActiveEconomy = origDetectEcon
+	ns.SniperEngine = origSniper
+	if efe then
+		efe.GetCachedVariantRow = origGetCachedRow
+		efe.GetCachedPersonalRecord = origGetCachedPers
+	end
+	if inv then
+		inv.GetBasisAutoResetPauseReason = origPauseReason
+	end
+	ns.ArmoryData = origArmory
+	if _G.MerchantMasterDB then
+		_G.MerchantMasterDB.economy = origDBEcon
+		_G.MerchantMasterDB.ahDaily = origDaily
+	end
+	if ns.MarketScan and ns.MarketScan.MarkBagsDirty then ns.MarketScan.MarkBagsDirty() end
+end
+runSellSuggestSpecATests()
+
 -- =============================================================================
 -- Stage 2 Collect All (Bank + Mail batch workflow + UI spotlight buttons)
 -- =============================================================================

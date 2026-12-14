@@ -14557,6 +14557,22 @@ do
 		return OrderFlow.SetSellItemPrice(sl.activeIndex, newBuyout, newBid, true)
 	end
 
+	local function isExclusivelyOwnRow(r, isComm)
+		if not tableValue(r) then return false end
+		local isOwn = (readable(r.containsOwnerItem) and r.containsOwnerItem == true)
+			or (readable(r.containsAccountItem) and r.containsAccountItem == true)
+		if isComm then
+			local ownQ = math.max(0, math.floor(safeNumber(r.numOwnerItems) or 0))
+			local totQ = math.max(1, math.floor(safeNumber(r.quantity) or 1))
+			if (not isOwn) and ownQ > 0 and r.containsOwnerItem == nil and r.containsAccountItem == nil then
+				isOwn = true
+			end
+			return isOwn and (ownQ >= totQ)
+		end
+		return isOwn
+	end
+	OrderFlow.IsExclusivelyOwnRow = isExclusivelyOwnRow
+
 	function OrderFlow.ComputeSellUnitPrice(item)
 		if not tableValue(item) then return 0, "none", 0 end
 		local sl = orderFlow.stages.sell
@@ -14590,40 +14606,492 @@ do
 		return 0, "none", bid
 	end
 
-	function OrderFlow.ComputeSellDeposit(item, durIdx, qty)
-		if not tableValue(item) then return 0, false end
-		local sl = orderFlow.stages.sell
-		local d = math.floor(safeNumber(durIdx) or (sl and sl.duration) or 2)
-		if d ~= 1 and d ~= 2 and d ~= 3 then d = 2 end
-		local count = math.max(0, math.floor(safeNumber(qty) or 0))
-		if count <= 0 then return 0, false end
-		local ah = _G.C_AuctionHouse
-		local bagInfo = (item.itemID and item.itemID > 0) and findSellableBagSlot(item.itemID, 1, item.itemLink) or nil
-		if atAH() and ah then
-			if bagInfo and bagInfo.isCommodity and type(ah.CalculateCommodityDeposit) == "function" then
-				local ok, dep = pcall(ah.CalculateCommodityDeposit, item.itemID, d, count)
-				local n = ok and safeNumber(dep) or nil
-				if n and n >= 0 then return OrderFlow.NormalizeSellPrice(n), true end
-			elseif bagInfo and (not bagInfo.isCommodity) and bagInfo.location and type(ah.CalculateItemDeposit) == "function" then
-				local ok, dep = pcall(ah.CalculateItemDeposit, bagInfo.location, d, count)
-				local n = ok and safeNumber(dep) or nil
-				if n and n >= 0 then return OrderFlow.NormalizeSellPrice(n), true end
-			elseif (not bagInfo) and item.itemID and item.itemID > 0 and OrderFlow.IsSellItemCommodity(item)
-				and type(ah.CalculateCommodityDeposit) == "function" then
-				local ok, dep = pcall(ah.CalculateCommodityDeposit, item.itemID, d, count)
-				local n = ok and safeNumber(dep) or nil
-				if n and n >= 0 then return OrderFlow.NormalizeSellPrice(n), true end
+	do
+		local function resolveSellEconKey(econKey)
+			if readable(econKey) and type(econKey) == "string" and econKey ~= "" then
+				local low = econKey:lower()
+				if low ~= "auto" and low ~= "tsm_alt" and low ~= "region" then
+					return econKey
+				end
 			end
+			if type(ns.ResolveEconKey) == "function" then
+				local ok, resolved = pcall(ns.ResolveEconKey, nil)
+				if ok and readable(resolved) and type(resolved) == "string" and resolved ~= "" then
+					return resolved
+				end
+			end
+			if type(ns.CurrentEconomyInfo) == "function" then
+				local ok, info = pcall(ns.CurrentEconomyInfo)
+				local ek = (ok and tableValue(info)) and (info.effectiveKey or info.key) or nil
+				if readable(ek) and type(ek) == "string" and ek ~= "" then
+					return ek
+				end
+			end
+			if type(ns.DetectActiveEconomy) == "function" then
+				local ok, det = pcall(ns.DetectActiveEconomy)
+				if ok and readable(det) and type(det) == "string" and det ~= "" then
+					return det
+				end
+			end
+			return nil
 		end
-		local durRec = ns.POST_DURATIONS and ns.POST_DURATIONS[d]
-		local mult = (durRec and durRec.mult) or ((d == 1 and 0.05) or (d == 2 and 0.20) or 0.60)
-		local sell = safeNumber(item.vendorSell) or 0
-		if sell <= 0 and item.itemID and ns.GetVendorSellPrice then
-			local okV, v = pcall(ns.GetVendorSellPrice, item.itemID)
-			if okV and safeNumber(v) and v > 0 then sell = v end
+
+		local function resolveSellCutRate(econKey)
+			if type(ns.GetDynamicAHCut) == "function" then
+				local ok, c = pcall(ns.GetDynamicAHCut, econKey)
+				local n = ok and safeNumber(c) or nil
+				if n and n >= 0 and n < 0.99 then
+					return n
+				end
+			end
+			if type(ns.IsNeutralEconKey) == "function" and ns.IsNeutralEconKey(econKey) == true then
+				return 0.15
+			end
+			if type(ns.IsNeutralAHActive) == "function" and ns.IsNeutralAHActive(econKey) == true then
+				return 0.15
+			end
+			return 0.05
 		end
-		local dep = (sell > 0) and math.max(100, math.floor(sell * count * mult + 0.5)) or 100
-		return OrderFlow.NormalizeSellPrice(dep), false
+
+		local function calcCostBreakEven(unitCost, cutRate)
+			if not unitCost or unitCost <= 0 then return 0 end
+			if not cutRate or cutRate <= 0 then return unitCost end
+			local mult = 1 - cutRate
+			if mult <= 0 then return unitCost end
+			local be = math.max(1, math.ceil(unitCost / mult))
+			if math.floor(be * mult + 1e-9) < unitCost then be = be + 1 end
+			if be > 1 and math.floor((be - 1) * mult + 1e-9) >= unitCost then be = be - 1 end
+			return be
+		end
+
+		local function roundUpNice(copper)
+			local c = math.max(1, math.ceil(copper))
+			local step = (c < 500 and 1) or (c < 5000 and 100) or (c < 50000 and 500) or 2500
+			return math.ceil(c / step) * step
+		end
+
+		local function readDailyMedian7d(itemID, econKey)
+			if not itemID or itemID <= 0 or type(econKey) ~= "string" or econKey == "" then
+				return nil, 0
+			end
+			local db = tableValue(_G.MerchantMasterDB)
+			local daily = db and tableValue(db.ahDaily)
+			local econDaily = daily and tableValue(daily[econKey])
+			local raw = econDaily and econDaily[itemID]
+			if raw == nil then return nil, 0 end
+			local buckets = (MarketScan.ReadDaily and MarketScan.ReadDaily(raw)) or tableValue(raw)
+			if not tableValue(buckets) or #buckets == 0 then return nil, 0 end
+			local nowTs = (type(time) == "function" and safeNumber(time()))
+				or (type(os) == "table" and type(os.time) == "function" and safeNumber(os.time()))
+				or 0
+			local curDay = (nowTs > 0) and math.floor(nowTs / 86400) or 0
+			local byDay = {}
+			for i = 1, #buckets do
+				local b = buckets[i]
+				local d = tableValue(b) and safeNumber(b.d)
+				if d and d % 1 == 0 and (curDay <= 0 or (d >= curDay - 7 and d <= curDay)) then
+					local p = safeNumber(b.lastP)
+					if not p or p <= 0 then p = safeNumber(b.price) end
+					if not p or p <= 0 then p = safeNumber(b.obsP) end
+					if not p or p <= 0 then p = safeNumber(b.minP) end
+					if p and p > 0 then
+						byDay[d] = math.floor(p + 0.5)
+					end
+				end
+			end
+			local prices = {}
+			for _, p in pairs(byDay) do
+				prices[#prices + 1] = p
+			end
+			local n = #prices
+			if n == 0 then return nil, 0 end
+			table.sort(prices)
+			local mid = math.floor(n / 2)
+			local med = ((n % 2) == 1) and prices[mid + 1] or math.floor((prices[mid] + prices[mid + 1]) * 0.5 + 0.5)
+			return med, n
+		end
+
+		function OrderFlow.ComputeSellDeposit(item, durIdx, qty, econKey)
+			if not tableValue(item) then return 0, false end
+			local sl = orderFlow.stages.sell
+			local d = math.floor(safeNumber(durIdx) or (sl and sl.duration) or 2)
+			if d ~= 1 and d ~= 2 and d ~= 3 then d = 2 end
+			local count = math.max(0, math.floor(safeNumber(qty) or 0))
+			if count <= 0 then return 0, false end
+			local explicitNeutral = (econKey ~= nil and type(ns.IsNeutralEconKey) == "function" and ns.IsNeutralEconKey(econKey) == true)
+			local ah = _G.C_AuctionHouse
+			if atAH() and ah then
+				local allowLive = true
+				if explicitNeutral then
+					local se = tableValue(ns.SniperEngine)
+					allowLive = (se ~= nil and type(se.IsNeutralAH) == "function" and select(2, pcall(se.IsNeutralAH)) == true)
+				end
+				if allowLive then
+					local bagInfo = (item.itemID and item.itemID > 0) and findSellableBagSlot(item.itemID, 1, item.itemLink) or nil
+					if bagInfo and bagInfo.isCommodity and type(ah.CalculateCommodityDeposit) == "function" then
+						local ok, dep = pcall(ah.CalculateCommodityDeposit, item.itemID, d, count)
+						local n = ok and safeNumber(dep) or nil
+						if n and n >= 0 then return OrderFlow.NormalizeSellPrice(n), true end
+					elseif bagInfo and (not bagInfo.isCommodity) and bagInfo.location and type(ah.CalculateItemDeposit) == "function" then
+						local ok, dep = pcall(ah.CalculateItemDeposit, bagInfo.location, d, count)
+						local n = ok and safeNumber(dep) or nil
+						if n and n >= 0 then return OrderFlow.NormalizeSellPrice(n), true end
+					elseif (not bagInfo) and item.itemID and item.itemID > 0 and OrderFlow.IsSellItemCommodity(item)
+						and type(ah.CalculateCommodityDeposit) == "function" then
+						local ok, dep = pcall(ah.CalculateCommodityDeposit, item.itemID, d, count)
+						local n = ok and safeNumber(dep) or nil
+						if n and n >= 0 then return OrderFlow.NormalizeSellPrice(n), true end
+					end
+				end
+			end
+			local effEcon = (econKey ~= nil) and econKey or resolveSellEconKey(nil)
+			local isNeutral = explicitNeutral
+				or (type(ns.IsNeutralAHActive) == "function" and ns.IsNeutralAHActive(effEcon) == true)
+				or (type(ns.IsNeutralEconKey) == "function" and ns.IsNeutralEconKey(effEcon) == true)
+			local durRec = ns.POST_DURATIONS and ns.POST_DURATIONS[d]
+			local baseMult = (durRec and safeNumber(durRec.mult)) or ((d == 1 and 0.05) or (d == 2 and 0.20) or 0.60)
+			local mult = isNeutral
+				and ((durRec and safeNumber(durRec.neutralMult)) or (baseMult * 5))
+				or baseMult
+			local sell = safeNumber(item.vendorSell) or 0
+			if sell <= 0 and item.itemID and ns.GetVendorSellPrice then
+				local okV, v = pcall(ns.GetVendorSellPrice, item.itemID)
+				if okV and safeNumber(v) and v > 0 then sell = v end
+			end
+			local dep = (sell > 0) and math.max(100, math.floor(sell * count * mult + 0.5)) or 100
+			return OrderFlow.NormalizeSellPrice(dep), false
+		end
+
+		function OrderFlow.ResolveSellSuggestRef(it, costRef, econKey)
+			if not tableValue(it) or it.channel == "vendor" or it.isSoulbound == true then
+				return nil
+			end
+			local sl = orderFlow.stages and orderFlow.stages.sell
+			local itemID = math.floor(safeNumber(it.itemID) or 0)
+			local effEcon = resolveSellEconKey(econKey)
+			local cutRate = resolveSellCutRate(effEcon or econKey)
+			local hasCost = (tableValue(costRef) and safeNumber(costRef.unitCost) ~= nil) and true or false
+			local costPerUnit = hasCost and math.max(0, math.floor(safeNumber(costRef.unitCost) + 0.5)) or 0
+			local vendorSell = 0
+			if it.vendorSell ~= nil then
+				vendorSell = math.max(0, math.floor((safeNumber(it.vendorSell) or 0) + 0.5))
+			elseif itemID > 0 and type(ns.GetVendorSellPrice) == "function" then
+				local okV, v = pcall(ns.GetVendorSellPrice, itemID)
+				local vn = okV and safeNumber(v) or nil
+				if vn and vn > 0 then
+					vendorSell = math.floor(vn + 0.5)
+				end
+			end
+			local costBE = (costPerUnit > 0) and calcCostBreakEven(costPerUnit, cutRate) or 0
+			local vendorBE = (vendorSell > 0) and calcCostBreakEven(vendorSell, cutRate) or 0
+			local floorCopper = math.max(costBE, vendorBE)
+
+			local hintQty = safeNumber(it.postQty)
+			local livePostQty = (OrderFlow.GetSellPostQty and safeNumber(OrderFlow.GetSellPostQty(it))) or 0
+			if livePostQty <= 0 and hintQty and hintQty > 0 and it.remaining == nil and it.postQty == 0 then
+				it.postQty = hintQty
+			end
+			local postQty = math.max(1, math.floor((livePostQty > 0 and livePostQty) or (hintQty and hintQty > 0 and hintQty) or 1))
+			local durIdx = (sl and safeNumber(sl.duration)) or 2
+			if durIdx ~= 1 and durIdx ~= 2 and durIdx ~= 3 then durIdx = 2 end
+			local rawDep = OrderFlow.ComputeSellDeposit(it, durIdx, postQty, effEcon or econKey)
+			local stackDeposit = math.max(0, math.floor(safeNumber(rawDep) or 0))
+			local unitDeposit = math.ceil(stackDeposit / postQty)
+			local baseCostOrVendor = math.max(costPerUnit, vendorSell)
+			local oneFailBE = (baseCostOrVendor + unitDeposit > 0)
+				and calcCostBreakEven(baseCostOrVendor + unitDeposit, cutRate)
+				or 0
+
+			local isComm
+			if it.isCommodity ~= nil then
+				isComm = (it.isCommodity == true)
+			elseif it.isEquipment == true then
+				isComm = false
+			else
+				isComm = OrderFlow.IsSellItemCommodity(it)
+			end
+			local ad = tableValue(ns.ArmoryData)
+			local isEquip = (it.isEquipment == true)
+			if it.isEquipment == nil and not isComm then
+				local cid = safeNumber(it.classID)
+				if cid == nil and itemID > 0 then
+					local meta = resolveSellItemInfoSafe(itemID, it.itemLink)
+					if meta and meta.classID ~= nil then cid = meta.classID end
+				end
+				isEquip = isSellEquipmentClass(cid)
+				if (not isEquip) and cid == nil and itemID > 0 and ad
+					and type(ad.IsLoaded) == "function" and ad.IsLoaded()
+					and type(ad.GetItem) == "function" then
+					local okA, aRec = pcall(ad.GetItem, itemID)
+					if okA and tableValue(aRec) then isEquip = true end
+				end
+			end
+
+			local suffixID = math.floor(safeNumber(it.suffixID, true) or 0)
+			if suffixID == 0 and readable(it.itemLink) and type(it.itemLink) == "string" and it.itemLink ~= "" then
+				if ad and type(ad.ResolveSuffixFromLink) == "function" then
+					local okS, _, _, linkSuf = pcall(ad.ResolveSuffixFromLink, it.itemLink)
+					local nsuf = okS and safeNumber(linkSuf, true) or nil
+					if nsuf and nsuf ~= 0 then suffixID = math.floor(nsuf) end
+				else
+					local rawSuf = it.itemLink:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([%-]?%d+)")
+					if rawSuf then
+						local nsuf = tonumber(rawSuf)
+						if nsuf and nsuf ~= 0 then suffixID = math.floor(nsuf) end
+					end
+				end
+			end
+
+			local dynFlags = nil
+			if isEquip and itemID > 0 and ad then
+				if type(ad.GetSellPriceIfLoaded) == "function" then
+					local okD, _, df = pcall(ad.GetSellPriceIfLoaded, itemID)
+					if okD and safeNumber(df) then dynFlags = safeNumber(df) end
+				end
+				if dynFlags == nil and type(ad.GetItem) == "function"
+					and (type(ad.IsLoaded) ~= "function" or ad.IsLoaded() == true) then
+					local okI, rec = pcall(ad.GetItem, itemID)
+					if okI and tableValue(rec) then
+						dynFlags = safeNumber(rec.dynFlags) or 0
+					end
+				end
+				if dynFlags == nil and type(ad.GetItemSuffixPool) == "function" then
+					local okP, pool = pcall(ad.GetItemSuffixPool, itemID)
+					if okP and tableValue(pool) and next(pool) ~= nil then
+						dynFlags = 1
+					end
+				end
+			end
+			local isRandomSuffixBoE = isEquip and ((suffixID ~= 0) or ((dynFlags or 0) > 0))
+
+			-- Pre-scan live competitor listings once for Step 2 and tooltip netVsLive metadata
+			local compMin = nil
+			local listings = tableValue(it.currentListings)
+			if listings then
+				for i = 1, #listings do
+					local r = listings[i]
+					if tableValue(r) and not isExclusivelyOwnRow(r, isComm) then
+						local p = safeNumber(r.price)
+						if (not p or p <= 0) and isComm then
+							p = safeNumber(r.unitPrice)
+						end
+						if p and p > 0 then
+							local pInt = math.floor(p + 0.5)
+							if not compMin or pInt < compMin then
+								compMin = pInt
+							end
+						end
+					end
+				end
+			end
+			local liveUndercut = nil
+			if compMin and compMin > 0 then
+				liveUndercut = applySellUndercut(compMin, (sl and sl.undercutMode) or "match", (sl and sl.undercutPct) or 1)
+			end
+
+			local suggestCopper, tag, source, sourceLabel = nil, nil, nil, nil
+			local belowFloor = false
+			local liveMarketCopper = liveUndercut
+			local recoveryTarget = (floorCopper > 0) and roundUpNice(math.ceil(floorCopper * 1.05)) or nil
+			local singleDayDailyFallback = nil
+
+			-- Step 1: Cached Equipment Flipper Target (zero cold build)
+			local efe = tableValue(ns.EquipFlipperEngine)
+			if isEquip and efe and type(efe.GetCachedVariantRow) == "function" then
+				local okRow, efRow = pcall(efe.GetCachedVariantRow, effEcon or econKey, it.itemLink, safeNumber(it.itemLevel) or 0)
+				if okRow and tableValue(efRow) then
+					local cand = safeNumber(efRow.targetEvalPrice)
+					if not cand or cand <= 0 then cand = safeNumber(efRow.avgSellCopper) end
+					if not cand or cand <= 0 then cand = safeNumber(efRow.testTargetCopper) end
+					if cand and cand > 0 then
+						local candInt = math.floor(cand + 0.5)
+						if candInt >= floorCopper then
+							suggestCopper = candInt
+							tag = (efRow.isCompCapped == true) and "Cap"
+								or ("T" .. tostring(math.floor(safeNumber(efRow.priceTier) or 0)))
+							source = "flipper"
+							sourceLabel = (efRow.isCompCapped == true)
+								and "Equipment Flipper (Comp Cap)"
+								or ("Equipment Flipper (" .. tag .. ")")
+						end
+					end
+				end
+			end
+
+			-- Step 2: Live AH Competitor Undercut
+			if not suggestCopper and liveUndercut and liveUndercut > 0 then
+				if liveUndercut >= floorCopper then
+					suggestCopper = liveUndercut
+					tag = "Live"
+					source = "live"
+					sourceLabel = "Live AH Undercut"
+				else
+					belowFloor = true
+					liveMarketCopper = liveUndercut
+				end
+			end
+
+			-- Step 3: 7-Day Realm Value (skip random-suffix BoEs; standalone ahDaily fallback)
+			if not suggestCopper and not isRandomSuffixBoE and itemID > 0 then
+				local mv7 = nil
+				local mv7Label = "7d Realm Value"
+				if type(ns.QueryLocalSnapshot) == "function" then
+					local okS, sVal, sRec = pcall(ns.QueryLocalSnapshot, itemID, effEcon, "marketValue")
+					if okS then
+						if tableValue(sRec) then
+							local rmv = safeNumber(sRec.marketValue)
+							if rmv and rmv > 0 then
+								mv7 = rmv
+							else
+								local rhist = safeNumber(sRec.historical)
+								if rhist and rhist > 0 then
+									mv7 = rhist
+									mv7Label = "Historical Realm Value"
+								end
+							end
+						elseif sRec == nil and safeNumber(sVal) and safeNumber(sVal) > 0 then
+							mv7 = safeNumber(sVal)
+						end
+					end
+				end
+				if (not mv7 or mv7 <= 0) and type(ns.GetItemMarketValue7d) == "function" then
+					local ok7, v7, src7 = pcall(ns.GetItemMarketValue7d, itemID, effEcon)
+					local n7 = ok7 and safeNumber(v7) or nil
+					if n7 and n7 > 0 then
+						mv7 = n7
+						if readable(src7) and type(src7) == "string" and src7 ~= "" then
+							mv7Label = src7
+						end
+					end
+				end
+				if mv7 and mv7 > 0 then
+					local mvInt = math.floor(mv7 + 0.5)
+					if mvInt >= floorCopper then
+						suggestCopper = mvInt
+						tag = "7d"
+						source = "market_7d"
+						sourceLabel = mv7Label
+					end
+				else
+					local dailyMed, dailyDays = readDailyMedian7d(itemID, effEcon)
+					if dailyMed and dailyMed > 0 and dailyMed >= floorCopper then
+						if dailyDays >= 2 then
+							suggestCopper = dailyMed
+							tag = "7d"
+							source = "market_7d"
+							sourceLabel = "7d Local AH Median"
+						else
+							singleDayDailyFallback = dailyMed
+						end
+					end
+				end
+			end
+
+			-- Step 4: Pure AH_SELL 30d Realized Avg (<0.02ms DB.roll / warm Flipper personal record)
+			if not suggestCopper and itemID > 0 then
+				if isRandomSuffixBoE then
+					if efe and type(efe.GetCachedPersonalRecord) == "function" then
+						local okP, pRec = pcall(efe.GetCachedPersonalRecord, effEcon or econKey, itemID, suffixID)
+						if okP and tableValue(pRec) then
+							local sc = safeNumber(pRec.soldCount) or 0
+							local mg = safeNumber(pRec.medianGross)
+							if not mg or mg <= 0 then mg = safeNumber(pRec.avgGross) end
+							if sc >= 1 and mg and mg > 0 then
+								local avgInt = math.floor(mg + 0.5)
+								if avgInt >= floorCopper then
+									suggestCopper = avgInt
+									tag = "Avg"
+									source = "personal_avg"
+									sourceLabel = "Personal Variant Avg"
+								end
+							end
+						end
+					end
+				else
+					local store = (tableValue(ns.Analytics) and tableValue(ns.Analytics.Store))
+						or (tableValue(_G.MerchantMasterAnalytics) and tableValue(_G.MerchantMasterAnalytics.Store))
+						or tableValue(ns.AnalyticsStore)
+					if store and type(store.GetRecentAHSellAvg) == "function" then
+						local okA, avgC, totSold = pcall(store.GetRecentAHSellAvg, effEcon, itemID, 30)
+						local nAvg = okA and safeNumber(avgC) or nil
+						local nSold = okA and (safeNumber(totSold) or 0) or 0
+						if nAvg and nAvg > 0 and nSold >= 1 then
+							local avgInt = math.floor(nAvg + 0.5)
+							if avgInt >= floorCopper then
+								suggestCopper = avgInt
+								tag = "Avg"
+								source = "personal_avg"
+								sourceLabel = "30d AH Realized Avg"
+							end
+						end
+					end
+				end
+			end
+
+			-- If Step 4 also missed, accept 1-day local ahDaily fallback from Step 3
+			if not suggestCopper and singleDayDailyFallback and singleDayDailyFallback >= floorCopper then
+				suggestCopper = singleDayDailyFallback
+				tag = "7d"
+				source = "market_7d"
+				sourceLabel = "Local AH Daily (1d)"
+			end
+
+			-- Step 5: Constructive Margin Floor (or Recovery Target when live < floor)
+			if not suggestCopper then
+				if belowFloor and recoveryTarget and recoveryTarget > 0 then
+					suggestCopper = recoveryTarget
+					tag = "+5%"
+					source = "recovery"
+					sourceLabel = "Recovery Floor (+5% over BE)"
+				elseif floorCopper <= 0 then
+					return nil
+				else
+					suggestCopper = roundUpNice(math.ceil(floorCopper * 1.15))
+					tag = "+15%"
+					source = "floor"
+					sourceLabel = "Constructive Floor (+15%)"
+				end
+			end
+
+			local netUnit = math.floor(suggestCopper * (1 - cutRate) + 1e-9)
+			local estProfitPerItem = netUnit - costPerUnit
+			local roiPct = (costPerUnit > 0) and ((estProfitPerItem / costPerUnit) * 100) or nil
+			local marginPct = (suggestCopper > 0) and ((estProfitPerItem / suggestCopper) * 100) or nil
+			local netVsLive = (compMin and compMin > 0) and (suggestCopper - compMin) or nil
+			local depositCaution = (estProfitPerItem > 0 and unitDeposit > 0.35 * estProfitPerItem) and true or false
+
+			return {
+				suggestCopper = suggestCopper,
+				tag = tag,
+				source = source,
+				sourceLabel = sourceLabel,
+				floorCopper = floorCopper,
+				costBE = costBE,
+				vendorBE = vendorBE,
+				costPerUnit = costPerUnit,
+				hasCost = hasCost,
+				vendorSell = vendorSell,
+				cutRate = cutRate,
+				postQty = postQty,
+				stackDeposit = stackDeposit,
+				unitDeposit = unitDeposit,
+				oneFailBE = oneFailBE,
+				depositCaution = depositCaution,
+				netUnit = netUnit,
+				estProfitPerItem = estProfitPerItem,
+				roiPct = roiPct,
+				marginPct = marginPct,
+				belowFloor = belowFloor,
+				liveMarketCopper = liveMarketCopper,
+				liveMinCopper = compMin,
+				netVsLive = netVsLive,
+				recoveryTarget = recoveryTarget,
+				econKey = effEcon,
+				isEquipment = isEquip,
+				isRandomSuffixBoE = isRandomSuffixBoE,
+				suffixID = suffixID,
+			}
+		end
 	end
 
 	-- Exact Auctionator PriceWarningThreshold.lua formula
@@ -15592,6 +16060,8 @@ do
 		local sellBuyoutMin = nil
 		local allObservedQty = 0
 		local allBuyoutMin = nil
+		local ownObservedQty = 0
+		local sawRandomSuffix = false
 		local sellHasFull = false
 		local sellNeedMore = false
 		local sellQueryKey = nil
@@ -15613,16 +16083,18 @@ do
 					local ownQty = math.max(0, math.floor(safeNumber(info.numOwnerItems) or 0))
 					local owners = tableValue(info.owners) or {}
 					local totalOwners = math.max(#owners, math.floor(safeNumber(info.totalNumberOfOwners) or #owners))
-					local isOwnRow = (readable(info.containsOwnerItem) and info.containsOwnerItem == true) or (ownQty > 0)
+					local isAccountRow = (readable(info.containsAccountItem) and info.containsAccountItem == true)
+					local isOwnRow = (readable(info.containsOwnerItem) and info.containsOwnerItem == true) or isAccountRow or (ownQty > 0)
 					if up and up > 0 then
 						local upInt = math.floor(up)
 						sumQty = sumQty + qty
-						listings[#listings + 1] = {
+						local row = {
 							price = upInt,
 							bidPrice = nil,
 							quantity = qty,
 							numOwnerItems = ownQty,
 							containsOwnerItem = isOwnRow,
+							containsAccountItem = isAccountRow,
 							owners = owners,
 							totalNumberOfOwners = totalOwners,
 							timeLeftSeconds = safeNumber(info.timeLeftSeconds),
@@ -15631,6 +16103,12 @@ do
 							itemID = ps.itemID,
 							itemLink = ps.itemLink,
 						}
+						listings[#listings + 1] = row
+						if isExclusivelyOwnRow(row, true) then
+							ownObservedQty = ownObservedQty + qty
+						else
+							sellBuyoutMin = sellBuyoutMin and math.min(sellBuyoutMin, upInt) or upInt
+						end
 					end
 				end
 			end
@@ -15645,7 +16123,6 @@ do
 			if #listings > 0 then
 				local r1 = listings[1]
 				chosenPrice = r1.price
-				sellBuyoutMin = r1.price
 				-- Auctionator SaleItem.lua:524 self-match check
 				if r1.containsOwnerItem and ((tableValue(r1.owners) and readable(r1.owners[1]) and r1.owners[1] == "player")
 					or ((r1.numOwnerItems or 0) >= (r1.quantity or 1))) then
@@ -15698,21 +16175,27 @@ do
 					if rowKey and not isBaseItemKey(rowKey) then
 						noteVariant(rowKey, activeEconForVar)
 					end
+					if rowKey and (safeNumber(rowKey.itemSuffix, true) or 0) ~= 0 then
+						sawRandomSuffix = true
+					end
+					local isOwn = (readable(info.containsOwnerItem) and info.containsOwnerItem == true)
+					local isAccount = (readable(info.containsAccountItem) and info.containsAccountItem == true)
+					local isExclOwn = isExclusivelyOwnRow(info, false)
 					if isBaseQuery and (boUnit or bidUnit) then
 						allObservedQty = allObservedQty + bucketQty
-						if boUnit then
+						if isExclOwn then
+							ownObservedQty = ownObservedQty + bucketQty
+						elseif boUnit then
 							allBuyoutMin = allBuyoutMin and math.min(allBuyoutMin, boUnit) or boUnit
 						end
 					end
 					if doesSellItemMatchFromKey(ps.compareKey, ps.itemLink, info.itemKey, info.itemLink) then
-						local isOwn = (readable(info.containsOwnerItem) and info.containsOwnerItem == true)
-						local isAccount = (readable(info.containsAccountItem) and info.containsAccountItem == true)
 						local owners = tableValue(info.owners) or {}
 						local totalOwners = math.max(#owners, math.floor(safeNumber(info.totalNumberOfOwners) or #owners))
 						local rowLvl = math.floor((rowKey and safeNumber(rowKey.itemLevel)) or safeNumber(info.itemLevel) or 0)
 						if boUnit or bidUnit then
 							sellObservedQty = sellObservedQty + bucketQty
-							if boUnit then
+							if boUnit and not isExclOwn then
 								sellBuyoutMin = sellBuyoutMin and math.min(sellBuyoutMin, boUnit) or boUnit
 							end
 							local gKey = tostring(boUnit or 0) .. ":" .. tostring(bidUnit or 0) .. ":" .. tostring(rowLvl) .. ":" .. (isOwn and "1" or "0") .. ":" .. (isAccount and "1" or "0")
@@ -15805,6 +16288,20 @@ do
 				local reqKey = sellQueryKey or ps.itemKey
 				local reqItemID = ps.itemID
 				local reqIsBase = isCommodity or isBaseItemKey(ps.itemKey)
+				local reqRandomSuffix = false
+				if not isCommodity then
+					if sawRandomSuffix
+						or (tableValue(ps.itemKey) and (safeNumber(ps.itemKey.itemSuffix, true) or 0) ~= 0)
+						or (tableValue(ps.compareKey) and (safeNumber(ps.compareKey.itemSuffix, true) or 0) ~= 0) then
+						reqRandomSuffix = true
+					elseif reqItemID and reqItemID > 0 and tableValue(ns.ArmoryData)
+						and type(ns.ArmoryData.GetSellPriceIfLoaded) == "function" then
+						local okDF, _, df = pcall(ns.ArmoryData.GetSellPriceIfLoaded, reqItemID)
+						if okDF and (safeNumber(df) or 0) > 0 then
+							reqRandomSuffix = true
+						end
+					end
+				end
 				local function finalizePartialSellSearch()
 					local s = orderFlow.stages and orderFlow.stages.sell
 					if not (s and s.pendingSearch and s.pendingSearch.serial == reqSerial) then return end
@@ -15813,7 +16310,8 @@ do
 					if s.pendingPost == nil and ns.AHChannel and ns.AHChannel.Release then
 						ns.AHChannel.Release("orderflow_sell")
 					end
-					if reqItemID and reqItemID > 0 and reqIsBase and recMin and recMin > 0 and recQty > 0 then
+					if reqItemID and reqItemID > 0 and reqIsBase and recMin and recMin > 0 and recQty > 0
+						and (isCommodity or not reqRandomSuffix) then
 						MarketScan.RecordLiveItemPrice(reqItemID, recMin, recQty, { itemWide = false })
 					end
 					notifyOrderFlow()
@@ -15891,7 +16389,7 @@ do
 				MarketScan.RecordLiveItemPrice(ps.itemID, recMin, recQty, {
 					itemWide = recItemWide,
 				})
-			elseif sellHasFull and recQty == 0 then
+			elseif sellHasFull and recQty == 0 and ownObservedQty == 0 then
 				MarketScan.RecordLiveItemPrice(ps.itemID, nil, 0, { itemWide = recItemWide })
 			end
 		end
@@ -17663,8 +18161,10 @@ do
 							local u = safeNumber(info.unitPrice)
 							local q = safeNumber(info.quantity)
 							if u and u > 0 and q and q > 0 then
-								mktFirstUnit = mktFirstUnit and math.min(mktFirstUnit, u) or u
 								mktTotalQty = mktTotalQty + math.floor(q)
+								if not isExclusivelyOwnRow(info, true) then
+									mktFirstUnit = mktFirstUnit and math.min(mktFirstUnit, u) or u
+								end
 							end
 							if qtyLeft > 0 then
 								local ownQ = math.max(0, math.floor(safeNumber(info.numOwnerItems) or 0))
@@ -17768,9 +18268,11 @@ do
 							local buyoutAll = safeNumber(info.buyoutAmount)
 							local lotQty, qtyAll = CartBuyer._ResolveItemAuctionLotQty(cur.itemID, info)
 							if buyoutAll and buyoutAll > 0 then
-								local uAll = buyoutAll / lotQty
 								mktTotalQty = mktTotalQty + qtyAll
-								mktMinUnit = mktMinUnit and math.min(mktMinUnit, uAll) or uAll
+								if not isExclusivelyOwnRow(info, false) then
+									local uAll = buyoutAll / lotQty
+									mktMinUnit = mktMinUnit and math.min(mktMinUnit, uAll) or uAll
+								end
 							end
 							local isOwnAuction = (not readable(info.containsOwnerItem))
 								or (not readable(info.containsAccountItem))

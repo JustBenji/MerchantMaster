@@ -1522,3 +1522,689 @@ do
     testAN048_050_056_058()
     print("PASS: Phase 3 Model regressions (AN-039, AN-040, AN-043, AN-045, AN-046, AN-047, AN-048, AN-049, AN-050, AN-056, AN-058)")
 end
+
+-- ============================================================================
+-- Wave 1 (Spec A & Spec B): Inventory.ReconcileBasisSafe (F3, F7, F8) &
+-- Capture.lua AH_BUY Variant Logging (F20)
+-- ============================================================================
+do
+    local function runWave1Suite()
+        local saved = {
+            ledger = _G.MerchantMasterLedgerDB,
+            hostDB = _G.MerchantMasterDB,
+            time = _G.time,
+            timer = _G.C_Timer,
+            combat = _G.InCombatLockdown,
+            bank = _G.C_Bank,
+            enum = _G.Enum,
+            container = _G.C_Container,
+            getItemInfo = _G.GetItemInfo,
+            cItem = _G.C_Item,
+            cah = _G.C_AuctionHouse,
+            getMoney = _G.GetMoney,
+            getInboxNum = _G.GetInboxNumItems,
+            getInboxHdr = _G.GetInboxHeaderInfo,
+            getInboxInv = _G.GetInboxInvoiceInfo,
+            getInboxItem = _G.GetInboxItem,
+            getInboxLink = _G.GetInboxItemLink,
+            itemCount = _G.GetItemCount,
+            bankFrame = _G.BankFrame,
+            numBag = _G.NUM_BAG_SLOTS,
+            numBankBag = _G.NUM_BANKBAGSLOTS,
+            createFrame = _G.CreateFrame,
+            appCharKey = host.app and host.app.charKey,
+            itemNameFn = host.ItemName,
+        }
+
+        local w1Assertions = 0
+        local function w1Check(cond, msg)
+            w1Assertions = w1Assertions + 1
+            check(cond, "Wave1 [" .. w1Assertions .. "]: " .. tostring(msg))
+        end
+        local function w1Eq(a, b, msg)
+            w1Check(a == b, string.format("%s (got %s, expected %s)", tostring(msg), tostring(a), tostring(b)))
+        end
+
+        local Inv = host.Analytics.Inventory
+        local clock = 1798000000
+        _G.time = function() return clock end
+        _G.InCombatLockdown = function() return false end
+        _G.C_Bank = nil
+        _G.Enum = { BagIndex = { Bank = -1, AccountBankTab_1 = 13 } }
+        _G.GetItemInfo = nil
+        _G.C_Item = nil
+        _G.C_Container = nil
+        _G.BankFrame = { IsShown = function() return false end }
+
+        local mainChar = "Normal-Horde-Forever-MainTrader"
+        local econ = "Normal-Horde"
+        local itemHerb = 13446
+
+        local function resetWave1(t0)
+            clock = t0 or 1798000000
+            _G.MerchantMasterLedgerDB = {}
+            _G.MerchantMasterDB = {
+                itemIDs = {},
+                chars = {
+                    [mainChar] = { name = "MainTrader", economy = econ, faction = "Horde" },
+                },
+            }
+            host.app.charKey = mainChar
+            S.Init()
+            S.db.inventory = S.db.inventory or {}
+            S.db.inventory[mainChar] = {
+                econ = econ,
+                updatedAt = clock,
+                bankAt = clock,
+                mailAt = clock,
+                bags = {},
+                bank = {},
+                mail = {},
+                gear = {},
+                boundBags = {},
+                boundBank = {},
+            }
+            Inv.version = Inv.version + 1
+        end
+
+        local function testLifoAndCogs()
+            -- 1. Online zero-stock reset + re-buy + Store.Rebuild preservation
+            resetWave1(1798000000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 10, unit = 2000, total = -20000, time = clock - 3000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemHerb, qty = 4, unit = 3000, total = 11400, time = clock - 2000, extra = { gross = 12000, fee = 600 } })
+            local resOnlineZero = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock - 1000 })
+            w1Check(resOnlineZero and resOnlineZero.ok and resOnlineZero.adjusted == 1, "Online zero-stock ReconcileBasisSafe adjusts 1 item")
+            local q0, avg0 = S.Basis(econ, itemHerb)
+            w1Eq(q0, 0, "Online zero-stock empties DB.basis qty to 0")
+            w1Eq(avg0, 0, "Online zero-stock empties DB.basis avg to 0")
+            w1Eq(S.GetBasisResetAt and S.GetBasisResetAt(econ, itemHerb), clock - 1000, "Verified zero-stock stamps DB.basisResetAt")
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 4000, total = -20000, time = clock })
+            S.db.inventory[mainChar].bags = { [itemHerb] = 5 }
+            local q1, avg1 = S.Basis(econ, itemHerb)
+            w1Eq(q1, 5, "Post-online-reset buy holds 5 qty")
+            w1Eq(avg1, 4000, "Post-online-reset buy holds exact 40s 00c avg")
+            S.Rebuild()
+            local q1r, avg1r = S.Basis(econ, itemHerb)
+            w1Eq(q1r, 5, "Store.Rebuild preserves DB.basis qty after online zero-reset + re-buy")
+            w1Eq(avg1r, 4000, "Store.Rebuild preserves DB.basis avg (40s) after online zero-reset + re-buy")
+            w1Eq(S.GetBasisResetAt and S.GetBasisResetAt(econ, itemHerb), clock - 1000, "Store.Rebuild preserves DB.basisResetAt")
+
+            -- 1b. Offline same-day stock-out + re-buy (6 ghost @ 20s + 5 new @ 40s -> 40s 00c)
+            resetWave1(1798010000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 10, unit = 2000, total = -20000, time = clock - 3000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemHerb, qty = 4, unit = 3000, total = 11400, time = clock - 2000, extra = { gross = 12000, fee = 600 } })
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 4000, total = -20000, time = clock - 100 })
+            S.db.inventory[mainChar].bags = { [itemHerb] = 5 }
+            local qBeforeOff, avgBeforeOff = S.Basis(econ, itemHerb)
+            w1Eq(qBeforeOff, 11, "Before offline LIFO reconcile, legacy MWA has 11 qty (6 ghost + 5 new)")
+            w1Check(math.abs(avgBeforeOff - (32000 / 11)) < 0.01, "Before offline LIFO reconcile, legacy MWA blends to 29s 09c")
+            local resOff = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock })
+            w1Check(resOff and resOff.ok and resOff.adjusted == 1, "Offline round-trip ReconcileBasisSafe adjusts item")
+            local qOff, avgOff = S.Basis(econ, itemHerb)
+            w1Eq(qOff, 5, "Offline round-trip sets exact physQty=5")
+            w1Eq(avgOff, 4000, "Offline round-trip recovers exact 40s 00c (4000c) newest batch")
+            S.Rebuild()
+            local qOffR, avgOffR = S.Basis(econ, itemHerb)
+            w1Eq(qOffR, 5, "Store.Rebuild preserves offline LIFO qty=5")
+            w1Eq(avgOffR, 4000, "Store.Rebuild preserves offline LIFO avg=4000c")
+
+            -- 1c. 15-ghost counterfactual (15 ghost @ 20s + 5 new @ 40s -> 25s -> 40s 00c)
+            resetWave1(1798020000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 19, unit = 2000, total = -38000, time = clock - 4000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemHerb, qty = 4, unit = 3000, total = 11400, time = clock - 3000, extra = { gross = 12000, fee = 600 } })
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 4000, total = -20000, time = clock - 100 })
+            S.db.inventory[mainChar].bags = { [itemHerb] = 5 }
+            local qGhost, avgGhost = S.Basis(econ, itemHerb)
+            w1Eq(qGhost, 20, "15-ghost counterfactual starts at qty=20")
+            w1Eq(avgGhost, 2500, "15-ghost counterfactual legacy MWA is 25s 00c (2500c)")
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock })
+            local qGhost2, avgGhost2 = S.Basis(econ, itemHerb)
+            w1Eq(qGhost2, 5, "15-ghost counterfactual reconciles to qty=5")
+            w1Eq(avgGhost2, 4000, "15-ghost counterfactual recovers exact 40s 00c (4000c)")
+
+            -- 2. Disjoint DB.days + DB.basisEvents (NO DB.loot double-count: 2x loot + 3x@40s -> 24s)
+            resetWave1(1798030000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 10, unit = 2000, total = -20000, time = clock - 5000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemHerb, qty = 4, unit = 3000, total = 11400, time = clock - 4000, extra = { gross = 12000, fee = 600 } })
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 3, unit = 4000, total = -12000, time = clock - 200 })
+            S.AddLoot(itemHerb, "Mob", "Winterspring", 2, { char = mainChar, econ = econ, time = clock - 100 })
+            w1Check(S.db.loot and next(S.db.loot) ~= nil, "AddLoot populated DB.loot as well as DB.basisEvents")
+            S.db.inventory[mainChar].bags = { [itemHerb] = 5 }
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock })
+            local qMix, avgMix, srcMix = S.Basis(econ, itemHerb)
+            w1Eq(qMix, 5, "Loot+Buy non-double-count sets qty=5")
+            w1Eq(avgMix, 2400, "Loot+Buy non-double-count gives exact 24s 00c (2400c, NOT 8s 00c)")
+            w1Eq(srcMix, "mixed", "Loot+Buy sets lifoSrc='mixed'")
+
+            -- 2b. DISENCHANT_RECEIVE deOriginPool restoration + Store.Rebuild preservation
+            local itemDust = 10940
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemDust, qty = 4, unit = 500, total = -2000, time = clock - 3000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemDust, qty = 1, unit = 800, total = 760, time = clock - 2000, extra = { gross = 800, fee = 40 } })
+            S.Append({ char = mainChar, econ = econ, type = "DISENCHANT_RECEIVE", itemID = itemDust, qty = 2, unit = 0, total = 0, time = clock - 50, extra = { allocBasis = 1600, srcItemID = 10504, srcName = "Green Lens" } })
+            S.db.inventory[mainChar].bags[itemDust] = 2
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            local qDe, avgDe, srcDe = S.Basis(econ, itemDust)
+            w1Eq(qDe, 2, "DE offline round-trip sets qty=2")
+            w1Eq(avgDe, 800, "DE offline round-trip sets allocBasis avg=800c")
+            w1Eq(srcDe, "de", "DE offline round-trip preserves src='de'")
+            w1Check(S.db.deOriginPool[econ] and S.db.deOriginPool[econ][itemDust] and S.db.deOriginPool[econ][itemDust][1].srcItemID == 10504,
+                "DE offline round-trip restores DB.deOriginPool entry")
+            S.Rebuild()
+            local qDeR, avgDeR, srcDeR = S.Basis(econ, itemDust)
+            w1Eq(qDeR, 2, "Store.Rebuild preserves DE reconciled qty=2")
+            w1Eq(avgDeR, 800, "Store.Rebuild preserves DE reconciled avg=800c")
+            w1Eq(srcDeR, "de", "Store.Rebuild preserves DE reconciled src='de'")
+            w1Check(S.db.deOriginPool[econ] and S.db.deOriginPool[econ][itemDust] and S.db.deOriginPool[econ][itemDust][1].srcItemID == 10504,
+                "Store.Rebuild preserves DB.deOriginPool after ReconcileItemBasis")
+
+            -- 2c. DESTROY outputs, FAVOR_SPEND, and skipping tsm / mat_in
+            local itemPigment, itemFavor, itemOre = 39151, 55001, 10620
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemOre, qty = 5, unit = 1000, total = -5000, time = clock - 2000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemPigment, qty = 6, unit = 200, total = -1200, time = clock - 2000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemPigment, qty = 1, unit = 500, total = 475, time = clock - 1500, extra = { gross = 500, fee = 25 } })
+            S.Append({ char = mainChar, econ = econ, type = "DESTROY", itemID = itemOre, qty = 5, unit = 0, total = 0, time = clock - 100, extra = { outputs = tostring(itemPigment) .. ":2:5000" } })
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemPigment, qty = 2, unit = 10, total = -20, time = clock - 50, extra = { tsm = true } })
+            S.Append({ char = mainChar, econ = econ, type = "TRADE_BUY", itemID = itemPigment, qty = 2, unit = 10, total = -20, time = clock - 40, extra = { serviceGroup = "svc:1", serviceRole = "mat_in" } })
+            S.db.inventory[mainChar].bags[itemPigment] = 2
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemFavor, qty = 4, unit = 100, total = -400, time = clock - 2000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemFavor, qty = 1, unit = 200, total = 190, time = clock - 1500, extra = { gross = 200, fee = 10 } })
+            S.Append({ char = mainChar, econ = econ, type = "FAVOR_SPEND", itemID = itemFavor, qty = 2, unit = 500, total = -1000, time = clock - 60, extra = { favor = 10, favorCopperValue = 3000 } })
+            S.db.inventory[mainChar].bags[itemFavor] = 2
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            local qPig, avgPig, srcPig = S.Basis(econ, itemPigment)
+            w1Eq(qPig, 2, "DESTROY output LIFO sets qty=2")
+            w1Eq(avgPig, 2500, "DESTROY output LIFO sets 2500c/u while skipping tsm & mat_in rows")
+            w1Eq(srcPig, "destroy", "DESTROY output sets src='destroy'")
+            local qFav, avgFav, srcFav = S.Basis(econ, itemFavor)
+            w1Eq(qFav, 2, "FAVOR_SPEND LIFO sets qty=2")
+            w1Eq(avgFav, 2000, "FAVOR_SPEND LIFO uses cash + favorCopperValue (2000c/u)")
+            w1Eq(srcFav, "favor", "FAVOR_SPEND sets src='favor'")
+
+            -- 3. COGS Wave Conservation (10x@20s + 5x@40s -> sell 5x -> lose 1x -> MWA 26s 67c preserved) + >60d seasonal stock
+            resetWave1(1798040000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 10, unit = 2000, total = -20000, time = clock - 3000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 4000, total = -20000, time = clock - 2000 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_SELL", itemID = itemHerb, qty = 5, unit = 5000, total = 23750, time = clock - 1000, extra = { gross = 25000, fee = 1250 } })
+            local qPreShrink, avgPreShrink = S.Basis(econ, itemHerb)
+            w1Eq(qPreShrink, 10, "COGS wave setup: 10 units remain in basis after selling 5 of 15")
+            w1Check(math.abs(avgPreShrink - (40000 / 15)) < 0.01, "COGS wave setup: MWA is 2666.67c")
+            S.db.inventory[mainChar].bags = { [itemHerb] = 9 }
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock })
+            local qPostShrink, avgPostShrink = S.Basis(econ, itemHerb)
+            w1Eq(qPostShrink, 9, "COGS wave conservation drops qty 10 -> 9")
+            w1Check(math.abs(avgPostShrink - avgPreShrink) < 0.01, "COGS wave conservation preserves MWA 26s 67c (no phantom COGS inflation)")
+
+            local itemSeasonal = 22789
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemSeasonal, qty = 10, unit = 5000, total = -50000, time = clock - 90 * 86400 })
+            S.db.inventory[mainChar].bags[itemSeasonal] = 8
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            local qSeas, avgSeas = S.Basis(econ, itemSeasonal)
+            w1Eq(qSeas, 8, "Seasonal >60d stock aligns qty 10 -> 8")
+            w1Eq(avgSeas, 5000, "Seasonal >60d stock preserves original 50s unit avg")
+        end
+
+        local function testAllSixGuardsAndDebounce()
+            -- (a) 0-tab Warbank on 16001 passes; >0 purchased tabs blocks until ScanBank persists DB.warbank
+            resetWave1(1798050000)
+            _G.Enum = { BagIndex = { Bank = -1, AccountBankTab_1 = 13 }, BankType = { Account = 2 } }
+            local purchasedTabs = {}
+            _G.C_Bank = { FetchPurchasedBankTabIDs = function(bt) return bt == 2 and purchasedTabs or {} end }
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 100 })
+            local resWb0 = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock })
+            w1Check(resWb0 and resWb0.adjusted == 1 and S.Basis(econ, itemHerb) == 0,
+                "Guard #3 (Warbank): 0 purchased tabs on 16001 passes immediately and resets basis")
+
+            purchasedTabs = { 13 }
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 3000, total = -15000, time = clock + 10 })
+            local resWbBlocked = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock + 20, force = true })
+            w1Check(resWbBlocked and resWbBlocked.skipped == true and resWbBlocked.code == "warbank" and S.Basis(econ, itemHerb) == 5,
+                "Guard #3 (Warbank): >0 purchased tabs blocks reset when DB.warbank.scannedAt == 0")
+            local wbReason = Inv.GetBasisAutoResetPauseReason(econ, itemHerb)
+            w1Check(type(wbReason) == "string" and wbReason:find("Warbank", 1, true) ~= nil,
+                "GetBasisAutoResetPauseReason reports crisp Warbank pause reason")
+            _G.NUM_BAG_SLOTS = 4
+            _G.NUM_BANKBAGSLOTS = 0
+            _G.C_Container = {
+                GetContainerNumSlots = function(bag) return (bag == -1 or bag == 13) and 4 or 0 end,
+                GetContainerItemInfo = function(bag, slot)
+                    if bag == 13 and slot == 1 then
+                        return { itemID = itemHerb, stackCount = 5, hyperlink = "|Hitem:" .. itemHerb .. "|h[Potion]|h", isBound = false }
+                    end
+                    return nil
+                end,
+            }
+            Inv.ScanBank({ skipBasisReconcile = true })
+            w1Check(S.db.warbank and (S.db.warbank.scannedAt or 0) > 0 and S.db.warbank.items[itemHerb] == 5,
+                "ScanBank persists DB.warbank = { items, scannedAt } when tabs > 0")
+            local resWbCounted = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock + 30, force = true })
+            w1Check(resWbCounted and not resWbCounted.skipped and resWbCounted.adjusted == 0 and S.Basis(econ, itemHerb) == 5,
+                "Guard #3 (Warbank): DB.warbank.items[id] counts in physQty so warbank stock is never wiped")
+            _G.C_Bank = nil
+            _G.C_Container = nil
+
+            -- (b) >90d cold-storage bank alt (MerchantMasterDB.chars[alt].bank) -> basis preserved
+            resetWave1(1798060000)
+            local arcaniteID = 12360
+            local coldBankAlt = "Normal-Horde-Forever-ColdVault"
+            _G.MerchantMasterDB.itemIDs["Arcanite Bar"] = arcaniteID
+            _G.MerchantMasterDB.chars[coldBankAlt] = {
+                name = "ColdVault", economy = econ, faction = "Horde",
+                bank = { ["Arcanite Bar"] = 20 },
+            }
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = arcaniteID, qty = 20, unit = 50000, total = -1000000, time = clock - 120 * 86400 })
+            local resCold = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resCold and resCold.adjusted == 0 and S.Basis(econ, arcaniteID) == 20,
+                "Guard #4 (Cold Storage): >90d bank alt holding 20x Arcanite Bar in hostChars.bank preserves basis")
+
+            -- (c) Unrelated level-12 PvP alt (bankAt==0, mailAt==0) does NOT block main; touched alt DOES block
+            resetWave1(1798070000)
+            local pvpAlt = "Normal-Horde-Forever-PvpTwink"
+            local touchedAlt = "Normal-Horde-Forever-HerbAlt"
+            _G.MerchantMasterDB.chars[pvpAlt] = { name = "PvpTwink", economy = econ, faction = "Horde" }
+            S.db.inventory[pvpAlt] = { econ = econ, updatedAt = clock, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 200 })
+            S.db.guildInventory = { ["Normal-Horde:MainGuild"] = { econ = econ, guild = "MainGuild", updatedAt = clock - 14 * 86400, tabItems = {} } }
+            local resUnrel = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resUnrel and resUnrel.adjusted == 1 and S.Basis(econ, itemHerb) == 0,
+                "Guard #4/#5: Unrelated unscanned PvP alt + 14d-old guild snapshot (0 deposits) do NOT block main's reset")
+
+            _G.MerchantMasterDB.chars[touchedAlt] = { name = "HerbAlt", economy = econ, faction = "Horde" }
+            S.db.inventory[touchedAlt] = { econ = econ, updatedAt = clock, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+            S.Append({ char = touchedAlt, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 4, unit = 2500, total = -10000, time = clock - 100 })
+            local resTouched = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resTouched and resTouched.adjusted == 0 and resTouched.paused == 1 and S.Basis(econ, itemHerb) == 4,
+                "Guard #4: Touched unscanned alt (DB.roll history) blocks itemHerb reset")
+            w1Eq(Inv.GetBasisAutoResetPauseReason(econ, itemHerb), "Auto-reset paused: open Bank/Mail on HerbAlt",
+                "GetBasisAutoResetPauseReason returns exact ASCII alt Bank/Mail pause reason")
+
+            -- (d) Soulbound BoE copy (boundBank) subtracted from tradable physQty
+            resetWave1(1798080000)
+            local boeID = 10504
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = boeID, qty = 1, unit = 100000, total = -100000, time = clock - 500 })
+            S.db.inventory[mainChar].bank = { [boeID] = 1 }
+            S.db.inventory[mainChar].boundBank = { [boeID] = 1 }
+            local resBound = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resBound and resBound.adjusted == 1 and S.Basis(econ, boeID) == 0,
+                "Guard #1 (Soulbound BoE): 1 soulbound banked copy subtracted from tradable physQty so BoE basis resets cleanly")
+
+            -- (e) 32d Mail Safety: DB.lastItemPostAt[char][id] > mailAt within 32*86400s blocks
+            resetWave1(1798090000)
+            S.db.inventory[mainChar].mailAt = clock - 1000
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 500 })
+            S.Append({ char = mainChar, econ = econ, type = "AH_POST", itemID = itemHerb, qty = 5, unit = 3000, total = -100, time = clock - 400 })
+            Inv.OnAuctionPosted(mainChar, itemHerb, 5, nil, clock - 400)
+            w1Check(S.db.lastItemPostAt and S.db.lastItemPostAt[mainChar] and S.db.lastItemPostAt[mainChar][itemHerb] == clock - 400,
+                "AH_POST / OnAuctionPosted records DB.lastItemPostAt")
+            local t10d = clock + 10 * 86400
+            local resPost32 = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = t10d, force = true })
+            w1Check(resPost32 and resPost32.adjusted == 0 and resPost32.paused == 1 and S.Basis(econ, itemHerb) == 5,
+                "Guard #4 (32d Mail Safety): lastPostAt > mailAt within 32d blocks auto-reset after 52h lot TTL")
+            S.db.inventory[mainChar].mailAt = t10d
+            local resPostOpened = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = t10d + 10, force = true })
+            w1Check(resPostOpened and resPostOpened.adjusted == 1 and S.Basis(econ, itemHerb) == 0,
+                "Guard #4 (32d Mail Safety): opening mailbox (mailAt >= lastPostAt) unblocks reset cleanly")
+
+            -- (f) Guard #2 (bagInc, bankUnreadable, mailPaginated) + Guard #5 (Concrete Guild Deposit)
+            resetWave1(1798100000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 400 })
+            local resBagInc = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, bagInc = true, force = true })
+            w1Check(resBagInc and resBagInc.skipped == true and resBagInc.code == "bag_incomplete" and S.Basis(econ, itemHerb) == 5,
+                "Guard #2: bagInc blocks basis reset")
+            local resBankUnr = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, bankUnreadable = true, force = true })
+            w1Check(resBankUnr and resBankUnr.skipped == true and resBankUnr.code == "bank_unreadable" and S.Basis(econ, itemHerb) == 5,
+                "Guard #2: bankUnreadable blocks basis reset")
+            S.db.inventory[mainChar].mailPaginated = true
+            local resPag = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resPag and resPag.skipped == true and resPag.code == "mail_paginated" and S.Basis(econ, itemHerb) == 5,
+                "Guard #2: mailPaginated blocks basis reset")
+            S.db.inventory[mainChar].mailPaginated = nil
+
+            S.db.guildInventory = { ["Normal-Horde:BankGuild"] = { econ = econ, guild = "BankGuild", updatedAt = clock - 500, tabItems = {} } }
+            S.Append({ char = mainChar, econ = econ, type = "GUILD_DEPOSIT", itemID = itemHerb, qty = 5, unit = 0, total = 0, time = clock - 100, extra = { guild = "BankGuild" } })
+            local resGuildBlock = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resGuildBlock and resGuildBlock.adjusted == 0 and resGuildBlock.paused == 1 and S.Basis(econ, itemHerb) == 5,
+                "Guard #5 (Guild): GUILD_DEPOSIT newer than g.updatedAt blocks zero-reset")
+            w1Check((Inv.GetBasisAutoResetPauseReason(econ, itemHerb) or ""):find("Guild Bank", 1, true) ~= nil,
+                "GetBasisAutoResetPauseReason reports Guild Bank pause reason")
+
+            -- (g) Neutral "Normal-Blackwater" / ":neutral" & empty charEntries fail-closed (F3 #4)
+            resetWave1(1798110000)
+            S.AddBasis("Normal-Blackwater", itemHerb, 5, 10000, nil, "buy")
+            local resNeut = Inv.ReconcileBasisSafe({ char = mainChar, econ = "Normal-Blackwater", now = clock, force = true })
+            w1Check(resNeut and resNeut.skipped == true and resNeut.code == "neutral" and S.Basis("Normal-Blackwater", itemHerb) == 5,
+                "Guard #1 (Neutral): Normal-Blackwater fails closed and never wipes basis")
+            S.AddBasis("Normal-Horde:neutral", itemHerb, 5, 10000, nil, "buy")
+            local resNeut2 = Inv.ReconcileBasisSafe({ char = mainChar, econ = "Normal-Horde:neutral", now = clock, force = true })
+            w1Check(resNeut2 and resNeut2.skipped == true and resNeut2.code == "neutral" and S.Basis("Normal-Horde:neutral", itemHerb) == 5,
+                "Guard #1 (Neutral): Normal-Horde:neutral fails closed and never wipes basis")
+            S.AddBasis("Empty-Alliance", itemHerb, 5, 10000, nil, "buy")
+            local resEmpty = Inv.ReconcileBasisSafe({ char = "Empty-Alliance-Nobody", econ = "Empty-Alliance", now = clock, force = true })
+            w1Check(resEmpty and resEmpty.skipped == true and resEmpty.code == "empty_roster" and S.Basis("Empty-Alliance", itemHerb) == 5,
+                "Guard #1 (Empty Roster): #charEntries == 0 fails closed and never wipes basis")
+
+            -- (h) Out-of-combat 2.5s trailing debounce + PLAYER_REGEN_ENABLED flush + memoization
+            resetWave1(1798120000)
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 100 })
+            local queuedTimers = {}
+            _G.C_Timer = { After = function(d, fn) queuedTimers[#queuedTimers + 1] = { delay = d, fn = fn } end }
+            local inCombatFlag = true
+            _G.InCombatLockdown = function() return inCombatFlag end
+            w1Check(Inv.ScheduleBasisReconcile() == false and #queuedTimers == 0,
+                "Combat lockdown defers ScheduleBasisReconcile without scheduling timer")
+            inCombatFlag = false
+            w1Check(Inv.FlushDeferredBasisReconcile() == true and #queuedTimers == 1 and queuedTimers[1].delay == 2.5,
+                "FlushDeferredBasisReconcile schedules 2.5s trailing timer after combat ends")
+            Inv.ScheduleBasisReconcile()
+            w1Eq(#queuedTimers, 2, "Second ScheduleBasisReconcile queues newer trailing timer")
+            queuedTimers[1].fn()
+            w1Eq(S.Basis(econ, itemHerb), 5, "Superseded timer generation does not fire")
+            queuedTimers[2].fn()
+            w1Eq(S.Basis(econ, itemHerb), 0, "Latest trailing timer reconciles verified-zero basis cleanly")
+            _G.C_Timer = nil
+            _G.InCombatLockdown = function() return false end
+
+            -- (i) Memoization skips repeated DB.days LIFO walks when (itemID, b.qty, physQty, accVer, guardSig) unchanged
+            resetWave1(1798125000)
+            local memoAlt = "Normal-Horde-Forever-MemoAlt"
+            _G.MerchantMasterDB.chars[memoAlt] = { name = "MemoAlt", economy = econ, faction = "Horde" }
+            S.db.inventory[memoAlt] = { econ = econ, updatedAt = clock, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+            S.Append({ char = memoAlt, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 6, unit = 2000, total = -12000, time = clock - 500 })
+            S.db.inventory[mainChar].bags = { [itemHerb] = 2 }
+            local iterCount = 0
+            local origIter = S.IterDays
+            S.IterDays = function(...) iterCount = iterCount + 1; return origIter(...) end
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock })
+            Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock + 1 })
+            S.IterDays = origIter
+            w1Eq(iterCount, 0, "Memoized paused/unchanged ReconcileBasisSafe executes 0 DB.days IterDays scans")
+
+            -- (j) N4: Special-mode ReconcileBasisSafe (ignoreUnscannedMailAt / strictAllAltBanks) must NOT read/write pauseReasonCache
+            resetWave1(1798130000)
+            S.db.inventory[mainChar].mailAt = 0
+            S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = itemHerb, qty = 5, unit = 2000, total = -10000, time = clock - 100 })
+            local normalPauseBefore = Inv.GetBasisAutoResetPauseReason(econ, itemHerb)
+            w1Check(type(normalPauseBefore) == "string" and normalPauseBefore:find("Mail", 1, true) ~= nil,
+                "N4: Normal mode reports Mail pause reason when mainChar mailAt==0")
+            local resSpecialMail = Inv.ReconcileBasisSafe({
+                char = mainChar, econ = econ, now = clock,
+                ignoreUnscannedMailAt = true,
+                liveBags = { [itemHerb] = 5 }, liveBagSlots = 1,
+            })
+            w1Check(resSpecialMail and resSpecialMail.ok and resSpecialMail.adjusted == 0,
+                "N4: Special-mode ignoreUnscannedMailAt call with matching liveBags finishes with adjusted==0")
+            local normalPauseAfter = Inv.GetBasisAutoResetPauseReason(econ, itemHerb)
+            w1Eq(normalPauseAfter, normalPauseBefore,
+                "N4: Special-mode ignoreUnscannedMailAt does NOT pollute pauseReasonCache for GetBasisAutoResetPauseReason")
+            local strictAlt = "Normal-Horde-Forever-StrictAlt"
+            _G.MerchantMasterDB.chars[strictAlt] = { name = "StrictAlt", economy = econ, faction = "Horde" }
+            S.db.inventory[strictAlt] = { econ = econ, updatedAt = clock, bags = {}, bank = {}, mail = {}, gear = {}, boundBags = {}, boundBank = {} }
+            local resSpecialStrict = Inv.ReconcileBasisSafe({
+                char = mainChar, econ = econ, now = clock,
+                strictAllAltBanks = true,
+            })
+            w1Check(resSpecialStrict and resSpecialStrict.skipped == true and resSpecialStrict.code == "strict_alt_bank",
+                "N4: Special-mode strictAllAltBanks skips on unscanned alt bank")
+            w1Eq(Inv.GetBasisAutoResetPauseReason(econ, itemHerb), normalPauseBefore,
+                "N4: Special-mode strictAllAltBanks does NOT leak into pauseReasonCache for GetBasisAutoResetPauseReason")
+        end
+
+        local function testCaptureVariantAndG10()
+            if not _G.CreateFrame then
+                _G.CreateFrame = function()
+                    return {
+                        RegisterEvent = function() end,
+                        UnregisterEvent = function() end,
+                        SetScript = function() end,
+                    }
+                end
+            end
+            if not host.ArmoryData then
+                assert(loadfile(root .. "ArmoryData.lua"))("MerchantMaster", host)
+            end
+            if not host.Analytics.Capture then
+                assert(loadfile(root .. "Analytics/Capture.lua"))("MerchantMaster", host)
+            end
+            local Cap = host.Analytics.Capture
+            resetWave1(1798130000)
+            Cap._testReady = true
+            host.ItemName = function(id) return "Item #" .. tostring(id) end
+            local origModelItemName = M.ItemName
+            M.ItemName = function(id) return "Item #" .. tostring(id) end
+            local origADIsLoaded = host.ArmoryData.IsLoaded
+            host.ArmoryData.IsLoaded = function() return false end
+
+            local glID = 10504
+            local glLink = "|cff1eff00|Hitem:10504::::::::::::1:12761|h[Green Lens of Shadow Wrath]|h|r"
+            local rodID = 12985
+            local rodLink = "|cff0070dd|Hitem:12985:::::::::::::|h[Ring of Defense]|h|r"
+            local bagCounts = {}
+            local curGold = 500000
+            _G.GetItemCount = function(id) return bagCounts[id] or 0 end
+            _G.GetMoney = function() return curGold end
+
+            local ahInfoByID = {
+                [91001] = { auctionID = 91001, itemID = glID, itemLink = glLink, itemName = "Green Lens of Shadow Wrath", itemKey = { itemID = glID, itemLevel = 45, itemSuffix = 14340 }, quantity = 1, buyoutAmount = 150000 },
+                [91002] = { auctionID = 91002, itemID = glID, itemKey = { itemID = glID, itemLevel = 45, itemSuffix = 14340 }, quantity = 1, buyoutAmount = 160000 },
+                [91003] = { auctionID = 91003, itemID = rodID, itemLink = rodLink, itemName = "Ring of Defense", itemKey = { itemID = rodID, itemLevel = 22, itemSuffix = 0 }, quantity = 1, buyoutAmount = 50000 },
+                [91004] = { auctionID = 91004, itemID = rodID, itemLink = rodLink, quantity = 1, buyoutAmount = 50000 },
+                [91005] = { auctionID = 91005, itemID = glID, itemLink = glLink, itemName = "Green Lens of Shadow Wrath", itemKey = { itemID = glID, itemLevel = 45, itemSuffix = 14340 }, quantity = 1, buyoutAmount = 300000 },
+            }
+            _G.C_AuctionHouse = {
+                GetAuctionInfoByID = function(aid) return ahInfoByID[aid] end,
+                PlaceBid = function() end,
+                CancelAuction = function() end,
+                GetCancelCost = function() return 0 end,
+                GetNumOwnedAuctions = function() return 0 end,
+            }
+            Cap.InstallHooks()
+
+            _G.C_AuctionHouse.PlaceBid(91001, 150000)
+            Cap.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 91001)
+            _G.C_AuctionHouse.PlaceBid(91002, 160000)
+            Cap.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 91002)
+            _G.C_AuctionHouse.PlaceBid(91003, 50000)
+            Cap.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 91003)
+            _G.C_AuctionHouse.CancelAuction(91004)
+            Cap.OnEvent(nil, "AUCTION_CANCELED", 91004)
+            -- Non-buyout bid -> PLAYER_MONEY records AH_BID + recentAHBids with link/key -> later won-bid mail invoice (L1274)
+            _G.C_AuctionHouse.PlaceBid(91005, 195000)
+            curGold = curGold - 195000
+            Cap.OnEvent(nil, "PLAYER_MONEY")
+
+            local liveBuyNoMeta = S.Append({ char = mainChar, econ = econ, type = "AH_BUY", itemID = glID, qty = 1, unit = 175000, total = -175000, time = clock - 10, where = "Auction House", extra = {} })
+            local inbox = {
+                [1] = { subj = "Auction won: Green Lens of Shadow Wrath", itemName = "Green Lens of Shadow Wrath", id = glID, qty = 1, bid = 175000, seller = "LensSellerA", link = glLink },
+                [2] = { subj = "Auction won: Green Lens of Shadow Wrath", itemName = "Green Lens of Shadow Wrath", id = glID, qty = 1, bid = 185000, seller = "LensSellerB", link = glLink },
+                [3] = { subj = "Auction won: Ring of Defense", itemName = "Ring of Defense", id = rodID, qty = 1, bid = 45000, seller = "RingSeller", link = rodLink },
+                [4] = { subj = "Auction won: Green Lens of Shadow Wrath", itemName = "Green Lens of Shadow Wrath", id = glID, qty = 1, bid = 195000, seller = "BidSeller", link = glLink },
+            }
+            _G.GetInboxNumItems = function() return #inbox, #inbox end
+            _G.GetInboxHeaderInfo = function(idx)
+                local m = inbox[idx]; if not m then return nil end
+                return 134400, 134400, "Auction House", m.subj, 0, 0, 29, 1, false, false, false, false, false
+            end
+            _G.GetInboxInvoiceInfo = function(idx)
+                local m = inbox[idx]; if not m then return nil end
+                return "buyer", m.itemName, m.seller, m.bid, m.bid, 0, 0, 0, 0, 0, m.qty, false
+            end
+            _G.GetInboxItem = function(idx, slot)
+                local m = inbox[idx]; if not m or slot ~= 1 then return nil end
+                return m.itemName, m.id, 134400, m.qty, 2, true
+            end
+            _G.GetInboxItemLink = function(idx, slot)
+                local m = inbox[idx]; if not m or slot ~= 1 then return nil end
+                return m.link
+            end
+            Cap.OnEvent(nil, "MAIL_SHOW")
+            Cap.OnEvent(nil, "MAIL_INBOX_UPDATE")
+            for slotIdx, iid in ipairs({ glID, glID, rodID, glID }) do
+                Cap._preTakeMail(slotIdx, 1)
+                bagCounts[iid] = (bagCounts[iid] or 0) + 1
+                Cap.OnEvent(nil, "BAG_UPDATE_DELAYED")
+            end
+
+            local todayKey = S.DayKey(clock)
+            local buyRowsByAmt = {}
+            local cancelRodRow = nil
+            S.IterDays(todayKey, todayKey, function(_, rows)
+                for _, r in ipairs(rows or {}) do
+                    if r.type == "AH_BUY" then
+                        buyRowsByAmt[math.abs(r.total or 0)] = r
+                    elseif r.type == "AH_CANCEL" and r.itemID == rodID then
+                        cancelRodRow = r
+                    end
+                end
+            end)
+
+            local r91001 = buyRowsByAmt[150000]
+            w1Check(r91001 and r91001.extra.itemLink == glLink and r91001.extra.itemName == "Green Lens of Shadow Wrath"
+                and r91001.extra.variant == "Green Lens of Shadow Wrath",
+                "PlaceBid->AH_BUY preserves itemLink, itemName, and variant on bonus-ID Green Lens of Shadow Wrath")
+            local r91002 = buyRowsByAmt[160000]
+            w1Check(r91002 and r91002.extra.variant == "of Shadow Wrath",
+                "PlaceBid->AH_BUY with uncached itemKey-only resolves canonical suffix variant via ArmoryData.GetSuffixName")
+            local r91003 = buyRowsByAmt[50000]
+            w1Check(r91003 and r91003.extra.itemLink == rodLink and r91003.extra.itemName == "Ring of Defense" and r91003.extra.variant == nil,
+                "PlaceBid->AH_BUY on uncached Ring of Defense keeps itemLink/itemName with variant==nil (no bogus 'of Defense')")
+            w1Check(cancelRodRow and cancelRodRow.extra.variant == nil,
+                "CancelAuction on uncached Ring of Defense keeps variant==nil (rejects ^Item #%d+$ placeholder)")
+            w1Check(liveBuyNoMeta.extra.seller == "LensSellerA" and liveBuyNoMeta.extra.itemLink == glLink
+                and liveBuyNoMeta.extra.itemName == "Green Lens of Shadow Wrath"
+                and liveBuyNoMeta.extra.variant == "Green Lens of Shadow Wrath",
+                "confirmBuyerInvoices enrichment (L1236) populates itemLink, itemName, and variant on existing AH_BUY")
+            local rOffInv = buyRowsByAmt[185000]
+            w1Check(rOffInv and rOffInv.extra.offlineInvoice == true and rOffInv.extra.itemLink == glLink
+                and rOffInv.extra.itemName == "Green Lens of Shadow Wrath"
+                and rOffInv.extra.variant == "Green Lens of Shadow Wrath",
+                "confirmBuyerInvoices offline invoice (L1277) preserves itemLink, itemName, and variant on AH_BUY")
+            local rBidInv = buyRowsByAmt[195000]
+            w1Check(rBidInv and rBidInv.extra.fromBid == true and rBidInv.extra.itemLink == glLink
+                and rBidInv.extra.itemName == "Green Lens of Shadow Wrath"
+                and rBidInv.extra.variant == "Green Lens of Shadow Wrath",
+                "confirmBuyerInvoices won-bid invoice (L1274) preserves itemLink, itemName, and variant on AH_BUY")
+            local rRodInv = buyRowsByAmt[45000]
+            w1Check(rRodInv and rRodInv.extra.itemLink == rodLink and rRodInv.extra.itemName == "Ring of Defense" and rRodInv.extra.variant == nil,
+                "confirmBuyerInvoices on uncached Ring of Defense keeps variant==nil (no bogus 'of Defense')")
+
+            -- Guard #2 _deferredBagScan + FlushDeferredBagScan trigger
+            Cap._deferredBagScan = true
+            S.AddBasis(econ, itemHerb, 5, 10000, nil, "buy")
+            local resDef = Inv.ReconcileBasisSafe({ char = mainChar, econ = econ, now = clock, force = true })
+            w1Check(resDef and resDef.skipped == true and resDef.code == "deferred_bag_scan",
+                "Guard #2: Capture._deferredBagScan blocks ReconcileBasisSafe")
+            local flushTimers = {}
+            _G.C_Timer = { After = function(d, fn) flushTimers[#flushTimers + 1] = { delay = d, fn = fn } end }
+            w1Check(Cap.FlushDeferredBagScan() == true and Cap._deferredBagScan == nil and #flushTimers == 1 and flushTimers[1].delay == 2.5,
+                "Capture.FlushDeferredBagScan triggers 2.5s ReconcileBasisSafe debounce cleanly")
+            _G.C_Timer = nil
+
+            host.ArmoryData.IsLoaded = origADIsLoaded
+            M.ItemName = origModelItemName
+            Cap._testReady = nil
+
+            -- Lua 5.1 Bytecode & Pure ASCII Audit (G10)
+            local function auditLua51File(filePath)
+                local fh = assert(io.open(filePath, "rb"))
+                local src = fh:read("*a")
+                fh:close()
+                local nonAscii = 0
+                for i = 1, #src do
+                    if src:byte(i) > 127 then nonAscii = nonAscii + 1 end
+                end
+                local fn, err = loadfile(filePath)
+                w1Check(fn ~= nil, "Compile " .. filePath .. ": " .. tostring(err))
+                local dump = string.dump(fn)
+                local intSize, sizeT, instSize, numSize = dump:byte(8), dump:byte(9), dump:byte(10), dump:byte(11)
+                local pos = 13
+                local function readU8() local b = dump:byte(pos); pos = pos + 1; return b end
+                local function readInt(sz)
+                    local v = 0
+                    for i = 0, sz - 1 do v = v + dump:byte(pos + i) * (256 ^ i) end
+                    pos = pos + sz
+                    return v
+                end
+                local function skipStr() local sl = readInt(sizeT); pos = pos + sl end
+                local maxLocals, maxUpvalues, setGlobalCount = 0, 0, 0
+                local function readProto()
+                    skipStr(); readInt(intSize); readInt(intSize)
+                    local nups = readU8(); local numparams = readU8(); readU8(); readU8()
+                    if nups > maxUpvalues then maxUpvalues = nups end
+                    local codeN = readInt(intSize)
+                    for _ = 1, codeN do
+                        if dump:byte(pos) % 64 == 7 then setGlobalCount = setGlobalCount + 1 end
+                        pos = pos + instSize
+                    end
+                    local constN = readInt(intSize)
+                    for _ = 1, constN do
+                        local t = readU8()
+                        if t == 1 then pos = pos + 1
+                        elseif t == 3 then pos = pos + numSize
+                        elseif t == 4 then skipStr() end
+                    end
+                    local subN = readInt(intSize)
+                    for _ = 1, subN do readProto() end
+                    local lineN = readInt(intSize)
+                    pos = pos + lineN * intSize
+                    local locN = readInt(intSize)
+                    local evs = {}
+                    for _ = 1, locN do
+                        skipStr()
+                        local spc, epc = readInt(intSize), readInt(intSize)
+                        evs[#evs + 1] = { pc = spc, d = 1 }
+                        evs[#evs + 1] = { pc = epc + 1, d = -1 }
+                    end
+                    table.sort(evs, function(a, b) if a.pc ~= b.pc then return a.pc < b.pc end; return a.d < b.d end)
+                    local cur = numparams
+                    if cur > maxLocals then maxLocals = cur end
+                    for i = 1, #evs do cur = cur + evs[i].d; if cur > maxLocals then maxLocals = cur end end
+                    local upN = readInt(intSize)
+                    for _ = 1, upN do skipStr() end
+                end
+                readProto()
+                return nonAscii, maxLocals, maxUpvalues, setGlobalCount
+            end
+
+            for _, rel in ipairs({ "Analytics/Inventory.lua", "Analytics/Capture.lua" }) do
+                local na, ml, mu, sg = auditLua51File(root .. rel)
+                w1Eq(na, 0, "G10: " .. rel .. " is pure ASCII")
+                w1Eq(sg, 0, "G10: " .. rel .. " has OP_SETGLOBAL == 0")
+                w1Check(ml <= 180 and mu <= 52, string.format("G10: %s Lua 5.1 caps safe (locals=%d/200, upvalues=%d/60)", rel, ml, mu))
+            end
+        end
+
+        testLifoAndCogs()
+        testAllSixGuardsAndDebounce()
+        testCaptureVariantAndG10()
+
+        -- Restore globals cleanly
+        host.ItemName = saved.itemNameFn
+        host.app.charKey = saved.appCharKey
+        _G.MerchantMasterLedgerDB = saved.ledger
+        _G.MerchantMasterDB = saved.hostDB
+        _G.time = saved.time
+        _G.C_Timer = saved.timer
+        _G.InCombatLockdown = saved.combat
+        _G.C_Bank = saved.bank
+        _G.Enum = saved.enum
+        _G.C_Container = saved.container
+        _G.GetItemInfo = saved.getItemInfo
+        _G.C_Item = saved.cItem
+        _G.C_AuctionHouse = saved.cah
+        _G.GetMoney = saved.getMoney
+        _G.GetInboxNumItems = saved.getInboxNum
+        _G.GetInboxHeaderInfo = saved.getInboxHdr
+        _G.GetInboxInvoiceInfo = saved.getInboxInv
+        _G.GetInboxItem = saved.getInboxItem
+        _G.GetInboxItemLink = saved.getInboxLink
+        _G.GetItemCount = saved.itemCount
+        _G.BankFrame = saved.bankFrame
+        _G.NUM_BAG_SLOTS = saved.numBag
+        _G.NUM_BANKBAGSLOTS = saved.numBankBag
+        _G.CreateFrame = saved.createFrame
+        S.Init()
+        M.Invalidate()
+
+        print(string.format("PASS: Wave 1 Inventory safe basis reconciliation & Capture AH_BUY variant suite (%d assertions)", w1Assertions))
+    end
+    runWave1Suite()
+end

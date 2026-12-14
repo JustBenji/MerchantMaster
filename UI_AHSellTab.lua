@@ -1092,6 +1092,7 @@ local function resolveSellCostRef(cur)
 	end
 	local entry = {
 		key = cacheKey,
+		econKey = (econ ~= "" and econ or nil),
 		unitCost = numUnit,
 		kind = kind,
 		breakEven = tonumber(breakEven) or 0,
@@ -1109,8 +1110,13 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 		row._liveChannel = cur and cur.channel or nil
 		row._isBelowCost = false
 		row._costRef = nil
+		row._econKey = nil
+		row._lastCur = nil
 		row._stateKind = "neutral"
 		row:Hide()
+		if AHSellTab._h and AHSellTab._h.anchorSellSuggestRow then
+			AHSellTab._h.anchorSellSuggestRow()
+		end
 		return
 	end
 	local ref = resolveSellCostRef(cur)
@@ -1118,8 +1124,13 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 		row._liveChannel = cur and cur.channel or nil
 		row._isBelowCost = false
 		row._costRef = nil
+		row._econKey = nil
+		row._lastCur = cur
 		row._stateKind = "neutral"
 		row:Hide()
+		if AHSellTab._h and AHSellTab._h.anchorSellSuggestRow then
+			AHSellTab._h.anchorSellSuggestRow()
+		end
 		return
 	end
 	local meta = ref.meta or {}
@@ -1137,6 +1148,7 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 	local stateKind = isBelowCost and "loss" or ((isProfit or isLoot or isZeroCost) and "profit" or "neutral")
 
 	row._costRef = ref
+	row._econKey = ref.econKey
 	row._lastCur = cur
 	row._lastLight = isLight
 	row._isBelowCost = isBelowCost
@@ -1177,6 +1189,9 @@ local function updateSellCostReadout(cur, qty, effUnit, bidUnit, isComm, isLight
 		paintSellCostRowChrome(row, isLight, stateKind)
 	end
 	C.setShown(row, true)
+	if AHSellTab._h and AHSellTab._h.anchorSellSuggestRow then
+		AHSellTab._h.anchorSellSuggestRow()
+	end
 end
 
 local function appendSellCostTooltipLines(tt, row, includeHeader)
@@ -1243,6 +1258,25 @@ local function appendSellCostTooltipLines(tt, row, includeHeader)
 	if meta.isEstimate then
 		tt:AddLine("Estimated from current recipe reagent market prices (no ledger basis found).", 0.62, 0.66, 0.72, true)
 	end
+	local cur = row._lastCur
+	local curItemID = cur and tonumber(cur.itemID) or 0
+	if curItemID > 0 then
+		local inv = (ns.Analytics and ns.Analytics.Inventory)
+			or (_G.MerchantMasterAnalytics and _G.MerchantMasterAnalytics.Inventory)
+		if inv and type(inv.GetBasisAutoResetPauseReason) == "function" then
+			local econKey = row._econKey or (AHSellTab._h and AHSellTab._h.resolveSellEconKey and AHSellTab._h.resolveSellEconKey())
+			local okP, pauseReason = pcall(inv.GetBasisAutoResetPauseReason, econKey, curItemID)
+			if okP and type(pauseReason) == "string" and pauseReason ~= "" then
+				local pauseTxt = (pauseReason:sub(1, 18) == "Auto-reset paused:")
+					and pauseReason
+					or ("Auto-reset paused: " .. pauseReason)
+				tt:AddLine(pauseTxt, 0.72, 0.75, 0.80, true)
+			end
+		end
+		if AHSellTab._h and AHSellTab._h.isMultiSuffixBoE and AHSellTab._h.isMultiSuffixBoE(cur) then
+			tt:AddLine("Cost basis shared across suffixes", 0.68, 0.72, 0.78, true)
+		end
+	end
 end
 
 AHSellTab._h = {
@@ -1266,6 +1300,341 @@ AHSellTab._h = {
 	setTileIconInset = setTileIconInset,
 	bagTilePlayPressPulse = bagTilePlayPressPulse,
 	getQualityRGB = getQualityRGB,
+	_suggestFmtUnsigned = { section = "mm_sell", signed = false, modeOverride = "no_copper" },
+	_suggestFmtSigned = { section = "mm_sell", signed = true, modeOverride = "no_copper" },
+	_suggestOvUnsigned = {},
+	_suggestOvSigned = {},
+	_suggestOvCount = 0,
+	resolveSellEconKey = function()
+		if type(ns.ResolveEconKey) == "function" then
+			local okE, ek = pcall(ns.ResolveEconKey)
+			if okE and type(ek) == "string" and ek ~= "" then return ek end
+		end
+		if type(ns.CurrentEconomyInfo) == "function" then
+			local okE, info = pcall(ns.CurrentEconomyInfo)
+			if okE and type(info) == "table" and type(info.effectiveKey) == "string" and info.effectiveKey ~= "" then
+				return info.effectiveKey
+			end
+		end
+		return nil
+	end,
+	isMultiSuffixBoE = function(cur)
+		if type(cur) ~= "table" then return false end
+		local suf = tonumber(cur.suffixID) or 0
+		if suf ~= 0 then return true end
+		local ad = ns.ArmoryData
+		if type(cur.itemLink) == "string" and cur.itemLink ~= "" then
+			if ad and type(ad.ResolveSuffixFromLink) == "function" then
+				local okS, _, _, linkSuf = pcall(ad.ResolveSuffixFromLink, cur.itemLink)
+				if okS and tonumber(linkSuf) and tonumber(linkSuf) ~= 0 then return true end
+			else
+				local rawSuf = cur.itemLink:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([%-]?%d+)")
+				if rawSuf and tonumber(rawSuf) and tonumber(rawSuf) ~= 0 then return true end
+			end
+		end
+		local itemID = tonumber(cur.itemID) or 0
+		if itemID > 0 and ad then
+			if type(ad.GetSellPriceIfLoaded) == "function" then
+				local okD, _, df = pcall(ad.GetSellPriceIfLoaded, itemID)
+				if okD and tonumber(df) and tonumber(df) > 0 then return true end
+			end
+			if type(ad.GetItem) == "function" and (type(ad.IsLoaded) ~= "function" or ad.IsLoaded() == true) then
+				local okI, rec = pcall(ad.GetItem, itemID)
+				if okI and type(rec) == "table" and (tonumber(rec.dynFlags) or 0) > 0 then return true end
+			end
+			if type(ad.GetItemSuffixPool) == "function" then
+				local okP, pool = pcall(ad.GetItemSuffixPool, itemID)
+				if okP and type(pool) == "table" and next(pool) ~= nil then return true end
+			end
+		end
+		return false
+	end,
+	formatSuggestMoney = function(copper, overrideHex, signed)
+		local num = tonumber(copper)
+		if not num or num ~= num or num == math.huge or num == -math.huge then
+			return palHex("hexMuted", "98989d") .. "-|r"
+		end
+		local v = math.floor(math.abs(num) + 0.5)
+		if v >= 10000 and (v % 100) == 0 and ns.Theme and type(ns.Theme.FormatCurrency) == "function" then
+			local H = AHSellTab._h
+			local hasOv = type(overrideHex) == "string" and overrideHex ~= ""
+			if hasOv then
+				local p = getPal()
+				local st = ns.Theme.GetCurrencySectionState and ns.Theme.GetCurrencySectionState("mm_sell")
+				local isCurCol = (st and st.colorMode == "currency") and true or false
+				local modeKey = (p and p.mode) or ""
+				local skinKey = (p and p.skin) or (ns.Theme.GetSkin and ns.Theme.GetSkin()) or ""
+				if H._suggestOvPalRef ~= p or H._suggestOvMode ~= modeKey or H._suggestOvSkin ~= skinKey or H._suggestOvCurCol ~= isCurCol then
+					for k in pairs(H._suggestOvUnsigned) do H._suggestOvUnsigned[k] = nil end
+					for k in pairs(H._suggestOvSigned) do H._suggestOvSigned[k] = nil end
+					H._suggestOvCount = 0
+					H._suggestOvPalRef = p
+					H._suggestOvMode = modeKey
+					H._suggestOvSkin = skinKey
+					H._suggestOvCurCol = isCurCol
+				end
+				local bucket = signed and H._suggestOvSigned or H._suggestOvUnsigned
+				local fmtOpts = bucket[overrideHex]
+				if not fmtOpts then
+					if H._suggestOvCount >= 64 then
+						for k in pairs(H._suggestOvUnsigned) do H._suggestOvUnsigned[k] = nil end
+						for k in pairs(H._suggestOvSigned) do H._suggestOvSigned[k] = nil end
+						H._suggestOvCount = 0
+					end
+					local cleanHex = overrideHex:gsub("^|[cC]%x%x", "")
+					local ovPal = {
+						hexText = cleanHex,
+						hexPositive = cleanHex,
+						hexRed = cleanHex,
+						hexGold = isCurCol and cleanHex or ((p and p.hexGold) or "ffd60a"),
+						hexSilver = isCurCol and cleanHex or ((p and p.hexSilver) or "c7c7cc"),
+						hexCopper = isCurCol and cleanHex or ((p and p.hexCopper) or "e08a5e"),
+						hexMuted = (p and p.hexMuted) or "98989d",
+					}
+					fmtOpts = { section = "mm_sell", signed = signed and true or false, modeOverride = "no_copper", paletteOverride = ovPal }
+					bucket[overrideHex] = fmtOpts
+					H._suggestOvCount = H._suggestOvCount + 1
+				end
+				return ns.Theme.FormatCurrency(num, fmtOpts)
+			end
+			return ns.Theme.FormatCurrency(num, signed and H._suggestFmtSigned or H._suggestFmtUnsigned)
+		end
+		return formatSellCoinMoney(num, overrideHex, signed)
+	end,
+	paintSellSuggestRowChrome = function(row, isLight, stateKind, hovered)
+		if not (row and row.plate) then return end
+		if stateKind == "warn" then
+			if isLight then
+				row.plate:SetFill(0.99, 0.94, 0.84, 0.96)
+				if hovered then
+					row.plate:SetStroke(0.92, 0.56, 0.10, 1.0)
+				else
+					row.plate:SetStroke(0.82, 0.48, 0.08, 0.85)
+				end
+			else
+				row.plate:SetFill(0.24, 0.14, 0.04, 0.92)
+				if hovered then
+					row.plate:SetStroke(1.00, 0.78, 0.30, 1.0)
+				else
+					row.plate:SetStroke(0.96, 0.64, 0.18, 0.86)
+				end
+			end
+		else
+			if isLight then
+				row.plate:SetFill(0.89, 0.95, 0.99, 0.96)
+				if hovered then
+					row.plate:SetStroke(0.10, 0.56, 0.88, 0.98)
+				else
+					row.plate:SetStroke(0.14, 0.48, 0.72, 0.72)
+				end
+			else
+				row.plate:SetFill(0.05, 0.13, 0.18, 0.90)
+				if hovered then
+					row.plate:SetStroke(0.52, 0.88, 0.98, 0.98)
+				else
+					row.plate:SetStroke(0.34, 0.76, 0.88, 0.70)
+				end
+			end
+		end
+	end,
+	anchorSellSuggestRow = function()
+		local row = AHSellTab.sellSuggestRow
+		local zone1 = AHSellTab.sellZone1
+		if not (row and zone1) then return end
+		local z1Pad = (AHSellTab._isWideTopBar ~= false) and 8 or 6
+		local costShown = (AHSellTab.sellCostRow ~= nil and AHSellTab.sellCostRow:IsShown() == true)
+		local yOff = costShown and 22 or 4
+		local fullZ1W = AHSellTab._lastFullZ1W or math.max(140, ((zone1.GetWidth and zone1:GetWidth()) or 274) - z1Pad * 2)
+		if row._anchorY ~= yOff or row._anchorPad ~= z1Pad or row._anchorW ~= fullZ1W then
+			row._anchorY = yOff
+			row._anchorPad = z1Pad
+			row._anchorW = fullZ1W
+			row:ClearAllPoints()
+			row:SetPoint("BOTTOMLEFT", zone1, "BOTTOMLEFT", z1Pad, yOff)
+			row:SetPoint("BOTTOMRIGHT", zone1, "BOTTOMRIGHT", -z1Pad, yOff)
+			row:SetWidth(fullZ1W)
+		end
+	end,
+	updateSellSuggestReadout = function(of, cur, isLight)
+		local row = AHSellTab.sellSuggestRow
+		local fs = AHSellTab.sellSuggestFs
+		if not (row and fs) then return end
+		local H = AHSellTab._h
+		local C = AHSellTab._c
+		H.anchorSellSuggestRow()
+		if not cur or cur.status == "done" or (tonumber(cur.remaining) or 0) <= 0
+			or cur.channel == "vendor" or cur.isSoulbound == true
+			or not (of and type(of.ResolveSellSuggestRef) == "function") then
+			row._suggestRef = nil
+			row._lastCur = nil
+			row._stateKind = "normal"
+			C.setShown(row, false)
+			return
+		end
+		local costRow = AHSellTab.sellCostRow
+		local costRef = (costRow and costRow._lastCur == cur) and costRow._costRef or resolveSellCostRef(cur)
+		local econKey = (costRef and costRef.econKey) or H.resolveSellEconKey()
+		local okS, sref = pcall(of.ResolveSellSuggestRef, cur, costRef, econKey)
+		if not okS or type(sref) ~= "table" or not (tonumber(sref.suggestCopper) and sref.suggestCopper > 0) then
+			row._suggestRef = nil
+			row._lastCur = nil
+			row._stateKind = "normal"
+			C.setShown(row, false)
+			return
+		end
+		local lightMode = (isLight ~= nil) and (isLight == true) or isLightTheme()
+		local stateKind = (sref.belowFloor == true) and "warn" or "normal"
+		row._suggestRef = sref
+		row._lastCur = cur
+		row._lastLight = lightMode
+		row._stateKind = stateKind
+
+		local wide = (AHSellTab._isWideTopBar ~= false) and (((row.GetWidth and row:GetWidth()) or 0) >= 200)
+		local warnHex = palHex("hexWarning", "ff9230")
+		local posHex = palHex("hexPositive", "30d158")
+		local mutedHex = palHex("hexMuted", "98989d")
+		local infoHex = palHex("hexInfo", "56d4e8")
+		local txt
+		if sref.belowFloor == true then
+			local priceStr = H.formatSuggestMoney(sref.suggestCopper, warnHex, false)
+			if wide then
+				txt = warnHex .. "Sug: |r" .. priceStr .. " " .. warnHex .. "(Mkt < BE)|r"
+			else
+				txt = warnHex .. "Sug: |r" .. priceStr .. " " .. warnHex .. "(!)|r"
+			end
+		else
+			local priceStr = H.formatSuggestMoney(sref.suggestCopper, nil, false)
+			if wide then
+				local tagStr = tostring(sref.tag or "")
+				if sref.hasCost and tonumber(sref.estProfitPerItem) ~= nil then
+					local profHex = (sref.estProfitPerItem >= 0) and posHex or palHex("hexDanger", "ff453a")
+					local netStr = H.formatSuggestMoney(sref.estProfitPerItem, profHex, true)
+					txt = infoHex .. "Sug: |r" .. priceStr .. mutedHex .. " (" .. tagStr .. " | |r" .. netStr .. mutedHex .. ")|r"
+				else
+					txt = infoHex .. "Sug: |r" .. priceStr .. mutedHex .. " (" .. tagStr .. ")|r"
+				end
+			else
+				txt = infoHex .. "Sug: |r" .. priceStr
+			end
+		end
+		C.setText(fs, txt)
+		local cKey = (lightMode and "L:" or "D:") .. stateKind
+		if row._suggestChromeKey ~= cKey then
+			row._suggestChromeKey = cKey
+			H.paintSellSuggestRowChrome(row, lightMode, stateKind, row._hovered == true)
+		end
+		C.setShown(row, true)
+	end,
+	onSellSuggestClick = function(self, button, clearFocusFn)
+		local of = getOrderFlow()
+		local st = of and of.GetState and of.GetState()
+		local sl = st and st.stages and st.stages.sell
+		local cur = sl and sl.items and sl.items[sl.activeIndex]
+		if not (cur and cur.status ~= "done" and (tonumber(cur.remaining) or 0) > 0) then return end
+		if sl.pendingPost ~= nil or not of.SetSellItemPrice then return end
+		local sref = self and self._suggestRef
+		local suggestCopper = sref and tonumber(sref.suggestCopper) or 0
+		local isReset = (button == "RightButton") or ((_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true)
+		if (not isReset) and suggestCopper <= 0 then return end
+		if type(clearFocusFn) == "function" then
+			clearFocusFn()
+		elseif AHSellTab.clearSellInputFocus then
+			AHSellTab.clearSellInputFocus()
+		end
+		local isComm = of.IsSellItemCommodity and of.IsSellItemCommodity(cur)
+		local curBid = tonumber(cur.bidPrice) or 0
+		local prevSerial = AHSellTab._renderSerial or 0
+		AHSellTab._forceSyncPriceBoxes = true
+		local okCall
+		if isReset then
+			okCall = pcall(of.SetSellItemPrice, sl.activeIndex, nil, nil)
+		else
+			local newBid = (not isComm and (cur.bidFromListing or curBid >= suggestCopper)) and 0 or nil
+			okCall = pcall(of.SetSellItemPrice, sl.activeIndex, suggestCopper, newBid)
+		end
+		if okCall and (AHSellTab._renderSerial or 0) == prevSerial then
+			pcall(AHSellTab.Render)
+		end
+		AHSellTab._forceSyncPriceBoxes = false
+		AHSellTab.SyncSpaceBinding()
+	end,
+	onSellSuggestEnter = function(self)
+		self._hovered = true
+		local H = AHSellTab._h
+		H.paintSellSuggestRowChrome(self, isLightTheme(), self._stateKind or "normal", true)
+		local tt = _G.GameTooltip
+		local sref = self._suggestRef
+		if not (tt and type(sref) == "table") then return end
+		local function tipMoney(copper, signed)
+			local tp = ns.TooltipPrefs
+			if tp and type(tp.FormatMoney) == "function" then
+				return tp.FormatMoney(copper, false, signed)
+			end
+			return formatSellCoinMoney(copper, "f2f2f7", signed)
+		end
+		tt:SetOwner(self, "ANCHOR_TOP")
+		tt:AddLine("Suggested Sale Price", 1.0, 0.85, 0.35)
+		local postQty = math.max(1, math.floor(tonumber(sref.postQty) or 1))
+		local unitValStr = tipMoney(sref.suggestCopper)
+		if postQty > 1 then
+			tt:AddDoubleLine(string.format("Unit Price (x%d stack)", postQty),
+				unitValStr .. " (" .. tipMoney((tonumber(sref.suggestCopper) or 0) * postQty) .. " total)",
+				0.90, 0.92, 0.95, 0.96, 0.97, 0.99)
+		else
+			tt:AddDoubleLine("Unit Price", unitValStr, 0.90, 0.92, 0.95, 0.96, 0.97, 0.99)
+		end
+		local srcDesc = tostring(sref.sourceLabel or sref.source or "Market")
+		if sref.tag and sref.tag ~= "" and not srcDesc:find(tostring(sref.tag), 1, true) then
+			srcDesc = srcDesc .. " [" .. tostring(sref.tag) .. "]"
+		end
+		tt:AddDoubleLine("Source & Formula", srcDesc, 0.84, 0.86, 0.90, 1.0, 0.85, 0.35)
+		local estProfit = tonumber(sref.estProfitPerItem) or 0
+		local plPos = estProfit >= 0
+		local plHex = plPos and "47e073" or "ff615c"
+		local plR, plG, plB = plPos and 0.28 or 1.00, plPos and 0.88 or 0.38, plPos and 0.45 or 0.36
+		tt:AddDoubleLine("Est. Profit / Item", formatSellCoinMoney(estProfit, plHex, true), 0.90, 0.92, 0.95, plR, plG, plB)
+		if sref.hasCost and (tonumber(sref.costPerUnit) or 0) > 0 and tonumber(sref.roiPct) ~= nil then
+			tt:AddDoubleLine("ROI (on Cost)", string.format("%+.1f%%", sref.roiPct), 0.90, 0.92, 0.95, plR, plG, plB)
+		end
+		if tonumber(sref.marginPct) ~= nil then
+			tt:AddDoubleLine("Margin (on Sale)", string.format("%+.1f%%", sref.marginPct), 0.90, 0.92, 0.95, plR, plG, plB)
+		end
+		local depLine = "Upfront Deposit (refunded on sale): "
+			.. tipMoney(sref.stackDeposit or 0)
+			.. " | 1-Fail BE: "
+			.. tipMoney(sref.oneFailBE or 0)
+		if sref.depositCaution == true then
+			tt:AddLine(depLine, 1.0, 0.68, 0.18, true)
+			tt:AddLine("Caution: 1 failed relist deposit exceeds 35% of est. profit per item.", 1.0, 0.68, 0.18, true)
+		else
+			tt:AddLine(depLine, 0.76, 0.80, 0.86, true)
+		end
+		local liveMin = tonumber(sref.liveMinCopper)
+		if liveMin and liveMin > 0 then
+			local diffStr = ""
+			if tonumber(sref.netVsLive) ~= nil then
+				local dv = tonumber(sref.netVsLive)
+				if dv == 0 then
+					diffStr = " (match)"
+				else
+					diffStr = " (" .. formatSellCoinMoney(dv, dv > 0 and "ffb340" or "47e073", true) .. ")"
+				end
+			end
+			local lr, lg, lb = (sref.belowFloor == true) and 1.0 or 0.96, (sref.belowFloor == true) and 0.68 or 0.97, (sref.belowFloor == true) and 0.18 or 0.99
+			tt:AddDoubleLine("vs Live Min AH", tipMoney(liveMin) .. diffStr, 0.90, 0.92, 0.95, lr, lg, lb)
+		end
+		if sref.belowFloor == true then
+			tt:AddLine("Warning: Live AH is below Break-Even (" .. tipMoney(sref.floorCopper or 0) .. ").", 1.0, 0.68, 0.18, true)
+		end
+		tt:AddLine("Left-click: Fill Buyout | Right-click: Reset to Live", 0.56, 0.84, 0.96)
+		if ns.Theme and ns.Theme.LiftTooltip then ns.Theme.LiftTooltip(tt) end
+		tt:Show()
+	end,
+	onSellSuggestLeave = function(self)
+		self._hovered = false
+		AHSellTab._h.paintSellSuggestRowChrome(self, isLightTheme(), self._stateKind or "normal", false)
+		if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+	end,
 	onHistorySparkEnter = function(self)
 		local tt = _G.GameTooltip
 		local cnt = tonumber(self._pointCount) or 0
@@ -1424,6 +1793,8 @@ local function buildUI()
 	topDiv2:SetPoint("BOTTOM", topBar, "BOTTOMLEFT", 705, 12)
 	AHSellTab.topDiv2 = topDiv2
 
+	local clearSellInputFocus
+
 	-- Zone 1 (Left): Selected Item header, drag-and-drop icon socket, widened labels
 	do
 		local zone1 = CreateFrame("Frame", nil, topBar)
@@ -1449,8 +1820,8 @@ local function buildUI()
 		AHSellTab.zone1EyebrowFs = zone1EyebrowFs
 
 		local iconDropBtn = CreateFrame("Button", nil, zone1)
-		iconDropBtn:SetSize(56, 56)
-		iconDropBtn:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -26)
+		iconDropBtn:SetSize(52, 52)
+		iconDropBtn:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -22)
 		iconDropBtn._hovered = false
 		iconDropBtn._pressed = false
 		iconDropBtn._pressPending = 0
@@ -1514,8 +1885,8 @@ local function buildUI()
 		AHSellTab.iconDropBtn = iconDropBtn
 
 		local activeFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		activeFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 72, -26)
-		activeFs:SetWidth(202)
+		activeFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 68, -22)
+		activeFs:SetWidth(206)
 		activeFs:SetHeight(40)
 		activeFs:SetJustifyH("LEFT")
 		activeFs:SetJustifyV("TOP")
@@ -1524,9 +1895,9 @@ local function buildUI()
 		AHSellTab.activeFs = activeFs
 
 		local spotSubFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		spotSubFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -92)
+		spotSubFs:SetPoint("TOPLEFT", zone1, "TOPLEFT", 8, -78)
 		spotSubFs:SetWidth(266)
-		spotSubFs:SetHeight(16)
+		spotSubFs:SetHeight(15)
 		spotSubFs:SetJustifyH("LEFT")
 		spotSubFs:SetJustifyV("MIDDLE")
 		spotSubFs:SetWordWrap(false)
@@ -1534,19 +1905,48 @@ local function buildUI()
 		AHSellTab.spotSubFs = spotSubFs
 
 		local spotMetaFs = zone1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		spotMetaFs:SetPoint("TOPLEFT", spotSubFs, "BOTTOMLEFT", 0, -4)
+		spotMetaFs:SetPoint("TOPLEFT", spotSubFs, "BOTTOMLEFT", 0, -2)
 		spotMetaFs:SetWidth(266)
-		spotMetaFs:SetHeight(16)
+		spotMetaFs:SetHeight(15)
 		spotMetaFs:SetJustifyH("LEFT")
 		spotMetaFs:SetJustifyV("MIDDLE")
 		spotMetaFs:SetWordWrap(false)
 		applySafeFont(spotMetaFs, 9.5, "semibold")
 		AHSellTab.spotMetaFs = spotMetaFs
 
+		local suggestRow = CreateFrame("Button", nil, zone1)
+		suggestRow:SetPoint("BOTTOMLEFT", zone1, "BOTTOMLEFT", 8, 22)
+		suggestRow:SetPoint("BOTTOMRIGHT", zone1, "BOTTOMRIGHT", -8, 22)
+		suggestRow:SetHeight(16)
+		if suggestRow.EnableMouse then suggestRow:EnableMouse(true) end
+		if suggestRow.RegisterForClicks then suggestRow:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+		suggestRow.plate = ns.Theme.NineApple(suggestRow, "glass_r8",
+			{ 0.05, 0.13, 0.18, 0.90 },
+			{ 0.34, 0.76, 0.88, 0.70 },
+			{ layer = "BACKGROUND", sub = 0, cornerSize = 5, noSpecular = true })
+		local suggestFs = suggestRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		suggestFs:SetPoint("LEFT", suggestRow, "LEFT", 6, 0)
+		suggestFs:SetPoint("RIGHT", suggestRow, "RIGHT", -6, 0)
+		suggestFs:SetHeight(14)
+		suggestFs:SetJustifyH("LEFT")
+		suggestFs:SetJustifyV("MIDDLE")
+		suggestFs:SetWordWrap(false)
+		applySafeFont(suggestFs, 9.5, "semibold")
+		if suggestRow.SetScript then
+			suggestRow:SetScript("OnClick", function(self, button)
+				H.onSellSuggestClick(self, button, clearSellInputFocus)
+			end)
+			suggestRow:SetScript("OnEnter", H.onSellSuggestEnter)
+			suggestRow:SetScript("OnLeave", H.onSellSuggestLeave)
+		end
+		suggestRow:Hide()
+		AHSellTab.sellSuggestRow = suggestRow
+		AHSellTab.sellSuggestFs = suggestFs
+
 		local costRow = CreateFrame("Frame", nil, zone1)
 		costRow:SetPoint("BOTTOMLEFT", zone1, "BOTTOMLEFT", 8, 4)
 		costRow:SetPoint("BOTTOMRIGHT", zone1, "BOTTOMRIGHT", -8, 4)
-		costRow:SetHeight(18)
+		costRow:SetHeight(16)
 		if costRow.EnableMouse then costRow:EnableMouse(true) end
 		costRow.plate = ns.Theme.NineApple(costRow, "glass_r8",
 			{ 0.045, 0.045, 0.048, 0.90 },
@@ -1555,7 +1955,7 @@ local function buildUI()
 		local costFs = costRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		costFs:SetPoint("LEFT", costRow, "LEFT", 6, 0)
 		costFs:SetPoint("RIGHT", costRow, "RIGHT", -6, 0)
-		costFs:SetHeight(15)
+		costFs:SetHeight(14)
 		costFs:SetJustifyH("LEFT")
 		costFs:SetJustifyV("MIDDLE")
 		costFs:SetWordWrap(false)
@@ -1741,7 +2141,7 @@ local function buildUI()
 		of.SetSellItemBidPrice(sl.activeIndex, copper)
 	end
 
-	local function clearSellInputFocus()
+	clearSellInputFocus = function()
 		suppressSellEditCommit = true
 		for _, bx in ipairs({ qtyBox, priceGBox, priceSBox, priceCBox, bidGBox, bidSBox, bidCBox }) do
 			if bx and bx.ClearFocus then
@@ -2332,7 +2732,7 @@ local function buildUI()
 		-- Complete Cost & Payout Summary Card (4 crisp uniform-font rows + 1px hairline before Net Payout)
 		local summaryCard = CreateFrame("Frame", nil, zone3)
 		summaryCard:SetPoint("TOPLEFT", zone3, "TOPLEFT", 0, -78)
-		summaryCard:SetPoint("BOTTOMRIGHT", zone3, "BOTTOMRIGHT", 0, 0)
+		summaryCard:SetPoint("TOPRIGHT", zone3, "TOPRIGHT", 0, -78)
 		summaryCard:SetHeight(78)
 		if summaryCard.EnableMouse then summaryCard:EnableMouse(true) end
 		summaryCard.plate = ns.Theme.NineApple(summaryCard, "glass_r8",
@@ -3350,25 +3750,26 @@ layoutTopBar = function()
 	AHSellTab.sellZone1:SetPoint("BOTTOMLEFT", AHSellTab.topBar, "BOTTOMLEFT", pad, 10)
 	AHSellTab.sellZone1:SetWidth(z1W)
 
-	local iconSz = wide and 56 or 44
+	local iconSz = wide and 52 or 42
 	local z1Pad = wide and 8 or 6
-	local txtX = z1Pad + iconSz + 8
+	local txtX = wide and 68 or 58
 	local txtW = math.max(96, z1W - txtX - z1Pad)
 	local fullZ1W = math.max(140, z1W - z1Pad * 2)
 	AHSellTab.iconDropBtn:SetSize(iconSz, iconSz)
 	AHSellTab.iconDropBtn:ClearAllPoints()
-	AHSellTab.iconDropBtn:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, -26)
+	AHSellTab.iconDropBtn:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, -22)
 	AHSellTab.zone1EyebrowFs:ClearAllPoints()
 	AHSellTab.zone1EyebrowFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, -6)
 	AHSellTab.zone1EyebrowFs:SetWidth(fullZ1W)
 	AHSellTab.activeFs:ClearAllPoints()
-	AHSellTab.activeFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", txtX, -26)
+	AHSellTab.activeFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", txtX, -22)
 	AHSellTab.activeFs:SetWidth(txtW)
 	AHSellTab.spotSubFs:ClearAllPoints()
-	AHSellTab.spotSubFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, wide and -92 or -78)
+	AHSellTab.spotSubFs:SetPoint("TOPLEFT", AHSellTab.sellZone1, "TOPLEFT", z1Pad, wide and -78 or -68)
 	AHSellTab.spotSubFs:SetWidth(fullZ1W)
 	AHSellTab.spotMetaFs:SetWidth(fullZ1W)
 	AHSellTab._isWideTopBar = wide
+	AHSellTab._lastFullZ1W = fullZ1W
 	if AHSellTab.sellCostRow then
 		AHSellTab.sellCostRow:ClearAllPoints()
 		AHSellTab.sellCostRow:SetPoint("BOTTOMLEFT", AHSellTab.sellZone1, "BOTTOMLEFT", z1Pad, 4)
@@ -3378,6 +3779,13 @@ layoutTopBar = function()
 			updateSellCostReadout(AHSellTab.sellCostRow._lastCur, AHSellTab.sellCostRow._liveQty,
 				AHSellTab.sellCostRow._liveEffUnit, AHSellTab.sellCostRow._liveBid,
 				AHSellTab.sellCostRow._liveIsComm, AHSellTab.sellCostRow._lastLight)
+		end
+	end
+	if AHSellTab.sellSuggestRow then
+		AHSellTab._h.anchorSellSuggestRow()
+		if AHSellTab.sellSuggestRow:IsShown() and AHSellTab.sellSuggestRow._lastCur then
+			AHSellTab._h.updateSellSuggestReadout(getOrderFlow(), AHSellTab.sellSuggestRow._lastCur,
+				AHSellTab.sellSuggestRow._lastLight)
 		end
 	end
 
@@ -3748,6 +4156,10 @@ local function paintStaticChrome(isLight)
 	if AHSellTab.sellCostRow then
 		AHSellTab.sellCostRow._costChromeKey = nil
 		paintSellCostRowChrome(AHSellTab.sellCostRow, isLight, AHSellTab.sellCostRow._stateKind or "neutral")
+	end
+	if AHSellTab.sellSuggestRow then
+		AHSellTab.sellSuggestRow._suggestChromeKey = nil
+		AHSellTab._h.paintSellSuggestRowChrome(AHSellTab.sellSuggestRow, isLight, AHSellTab.sellSuggestRow._stateKind or "normal", AHSellTab.sellSuggestRow._hovered == true)
 	end
 	if AHSellTab.sellVendorRow then AHSellTab.sellVendorRow._vendPlateKey = nil end
 	if AHSellTab.sellDepRow then AHSellTab.sellDepRow._depPlateKey = nil end
@@ -5249,8 +5661,9 @@ function AHSellTab.Render()
 		end
 	end
 
-	-- Per-item Vendor Value alert bar & Complete Cost/Payout Summary Card (Zone 1 Cost/BE + Zone 3)
+	-- Per-item Vendor Value alert bar & Complete Cost/Payout Summary Card (Zone 1 Cost/BE + Suggest + Zone 3)
 	updateSellCostReadout(cur, postQty, effUnit, bidP, isCommItem, isLight)
+	AHSellTab._h.updateSellSuggestReadout(of, cur, isLight)
 	updateVendorValueReadout(of, cur, effUnit, isLight)
 	updateSellSummaryReadouts(of, cur, postQty, effUnit, curDur, isLight)
 

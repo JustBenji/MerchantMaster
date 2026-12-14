@@ -558,22 +558,35 @@ do
 	eq(t1b.avgSellCopper, math.floor(0.40 * 300000 + 0.60 * 200000),
 		"G3: T1 (pSold==1, histDays>=3) computes 0.40*pMed + 0.60*histMed = 240000")
 
-	-- T1 direct liveSecondC * 0.98 wall clamp with NO 0.85 floor!
-	local t1Wall = EFE.ResolveAverageSellPrice({
+	-- T1 deep-snipe guard (F12): pSold >= 2 NEVER wall-clamps to deep snipe < 0.70 * rawSell
+	local t1Snipe = EFE.ResolveAverageSellPrice({
 		itemID = 10504, suffixID = 14340, levelBracket = "40_49", category = "cloth",
 		buyCopper = 50000, liveMinC = 50000, liveSecondC = 100000, liveCount = 5,
 		depPerRelist = 1000, ahCutRate = 0.05,
 		historyDays = {},
 	}, nil, { soldCount = 4, medianGross = 500000 }, nil, 10000)
+	eq(t1Snipe.priceTier, 1, "G3: T1 deep-snipe stays Tier 1")
+	eq(t1Snipe.wallClamped, false, "G3: T1 (pSold>=2) does NOT wall-clamp to deep snipe (< 0.70 * rawSell)")
+	eq(t1Snipe.avgSellCopper, 500000, "G3: T1 deep-snipe preserves avgSellCopper == 500000")
+	eq(t1Snipe.baseTarget, 500000, "G3: T1 preserves unclamped baseTarget == 500000")
+
+	-- T1 genuine overhead wall (>= 0.70 * rawSell for pSold >= 2): clamps directly to floor(liveSecondC * 0.98)
+	local t1Wall = EFE.ResolveAverageSellPrice({
+		itemID = 10504, suffixID = 14340, levelBracket = "40_49", category = "cloth",
+		buyCopper = 50000, liveMinC = 50000, liveSecondC = 400000, liveCount = 5,
+		depPerRelist = 1000, ahCutRate = 0.05,
+		historyDays = {},
+	}, nil, { soldCount = 4, medianGross = 500000 }, nil, 10000)
 	eq(t1Wall.priceTier, 1, "G3: T1 wall clamp stays Tier 1")
-	eq(t1Wall.wallClamped, true, "G3: T1 wallClamped == true when liveCount >= 3 and liveSecondC*0.98 < rawSell")
-	eq(t1Wall.wallCap, 98000, "G3: T1 wallCap == floor(100000 * 0.98) == 98000")
-	eq(t1Wall.avgSellCopper, 98000, "G3: T1 avgSellCopper clamped directly to 98000 (NO 0.85 floor like 425000)")
+	eq(t1Wall.wallClamped, true, "G3: T1 wallClamped == true when liveCount >= 3 and liveSecondC >= 0.70 * rawSell")
+	eq(t1Wall.wallCap, 392000, "G3: T1 wallCap == floor(400000 * 0.98) == 392000")
+	eq(t1Wall.avgSellCopper, 392000, "G3: T1 avgSellCopper clamped directly to 392000")
+	eq(t1Wall.baseTarget, 500000, "G3: T1 wall-clamped preserves unclamped baseTarget == 500000 for Sweep")
 	check(t1Wall.tooltipLines and #t1Wall.tooltipLines >= 3
 		and t1Wall.tooltipLines[3]:find("Live Wall Clamp", 1, true) ~= nil,
 		"G3: T1 tooltipLines includes Live Wall Clamp line")
 
-	-- 3B. Tier 2: Variant Ask History (0.90x haircut + singleSellerAsk flag)
+	-- 3B. Tier 2: Variant Ask History (0.75x single-seller haircut vs 0.90x multi-seller haircut)
 	local t2Single = EFE.ResolveAverageSellPrice({
 		itemID = 10025, suffixID = 0, levelBracket = "40_49", category = "cloth",
 		buyCopper = 100000, liveMinC = 100000, liveCount = 1,
@@ -585,12 +598,12 @@ do
 		},
 	}, nil, nil, nil, 10000)
 	eq(t2Single.priceTier, 2, "G3: T2 resolved with 3 days ask history")
-	eq(t2Single.avgSellCopper, 180000, "G3: T2 applies 0.90x ask-only haircut (200000 * 0.90 = 180000)")
+	eq(t2Single.avgSellCopper, 150000, "G3: T2 applies 0.75x single-seller haircut (200000 * 0.75 = 150000)")
 	eq(t2Single.singleSellerAsk, true, "G3: T2 sets singleSellerAsk == true when maxDailyCount <= 1")
 	check(t2Single.tooltipLines and t2Single.tooltipLines[1]:find("Tier 2:", 1, true) ~= nil
-		and t2Single.tooltipLines[2]:find("0.90 haircut", 1, true) ~= nil
+		and t2Single.tooltipLines[2]:find("0.75 haircut", 1, true) ~= nil
 		and t2Single.tooltipLines[3]:find("Single-Seller Ask", 1, true) ~= nil,
-		"G3: T2 exact tooltipLines include 0.90 haircut and Single-Seller Ask warning")
+		"G3: T2 exact tooltipLines include 0.75 haircut and Single-Seller Ask warning")
 
 	local t2Multi = EFE.ResolveAverageSellPrice({
 		itemID = 10025, suffixID = 0, levelBracket = "40_49", category = "cloth",
@@ -643,10 +656,10 @@ do
 	local peerTables = EFE.ComputeSuffixPeerMultipliers(peerSeed)
 	approx(peerTables.cohort1["of Shadow Wrath|40_49|cloth"].mult, 3.0, 0.001, "G3: Cohort 1 mult == 3.0")
 	eq(peerTables.cohort1["of Shadow Wrath|40_49|cloth"].isColdStart, false, "G3: T2-backed cohort is NOT cold-start")
-	approx(peerTables.cohort1["of Fiery Wrath|40_49|cloth"].mult, 12.0, 0.001, "G3: Peer multiplier clamps upper bound to 12.0")
+	approx(peerTables.cohort1["of Fiery Wrath|40_49|cloth"].mult, 3.5, 0.001, "G3: Peer multiplier clamps upper bound to 3.5 (Spec B D1)")
 	approx(peerTables.cohort1["of the Whale|40_49|cloth"].mult, 0.20, 0.001, "G3: Peer multiplier clamps lower bound to 0.20")
 	eq(peerTables.cohort1["of Frozen Wrath|40_49|cloth"].isColdStart, true, "G3: Multi-listing live bootstrap marks isColdStart == true")
-	approx(peerTables.cohort1["of Frozen Wrath|40_49|cloth"].mult, 2.5, 0.001, "G3: Cold-start peer uses liveMedC when hasDepth=true")
+	approx(peerTables.cohort1["of Frozen Wrath|40_49|cloth"].mult, 2.5, 0.001, "G3: Cold-start peer uses liveMedC capped at 2.5x")
 
 	local t3c1 = EFE.ResolveAverageSellPrice({
 		itemID = 10504, suffixID = 14340, canonicalSuffixName = "of Shadow Wrath",
@@ -661,14 +674,22 @@ do
 		and t3c1.tooltipLines[2]:find("Suffix + Bracket + Category", 1, true) ~= nil,
 		"G3: T3 Cohort 1 tooltipLines exact")
 
-	local t3c2 = EFE.ResolveAverageSellPrice({
+	-- Cohort 2 deterministic role group (F13): 2 leather + 3 mail -> 'agi_armor' (never leaks to cloth/plate!)
+	local t3c2ClothBlocked = EFE.ResolveAverageSellPrice({
 		itemID = 10504, suffixID = 14331, canonicalSuffixName = "of the Eagle",
 		levelBracket = "40_49", category = "cloth", baseAnchorCopper = 100000,
 		buyCopper = 80000, depPerRelist = 1000, ahCutRate = 0.05,
 	}, peerTables, nil, nil, 10000)
-	eq(t3c2.priceTier, 3, "G3: T3 Cohort 2 resolved when Cohort 1 < 5")
+	eq(t3c2ClothBlocked.priceTier, 4, "G3: Cloth (caster_armor) does NOT borrow Cohort 2 agi_armor peers")
+
+	local t3c2 = EFE.ResolveAverageSellPrice({
+		itemID = 10504, suffixID = 14331, canonicalSuffixName = "of the Eagle",
+		levelBracket = "40_49", category = "leather", baseAnchorCopper = 100000,
+		buyCopper = 80000, depPerRelist = 1000, ahCutRate = 0.05,
+	}, peerTables, nil, nil, 10000)
+	eq(t3c2.priceTier, 3, "G3: T3 Cohort 2 resolved for same COHORT2_GROUP (leather+mail -> agi_armor)")
 	eq(t3c2.peerCohort, 2, "G3: T3 fell back to Cohort 2")
-	eq(t3c2.avgSellCopper, math.floor(100000 * 2.0 * 0.75), "G3: T3 Cohort 2 applies 0.75x haircut -> 150000")
+	eq(t3c2.avgSellCopper, math.floor(100000 * 2.0 * 0.70), "G3: T3 Cohort 2 applies 0.70x haircut -> 140000")
 
 	local t3Cold = EFE.ResolveAverageSellPrice({
 		itemID = 10504, suffixID = 14342, canonicalSuffixName = "of Frozen Wrath",
@@ -726,7 +747,7 @@ do
 		Store.Init()
 
 		-- 3 suffixed variants of 10504 (NO suffixID == 0 listing!): asks 100k, 200k, 500k
-		-- For the 500k variant, self-excluded sibling median MUST be median(100k, 200k) = 150k (NOT 200k!)
+		-- Item-wide P25 (F13): n = 3 -> idx = 1 -> ALL siblings receive identical baseAnchorCopper = 100k (zero leave-one-out!)
 		ArmoryDB.BeginScanSession(econ)
 		ArmoryDB.IngestBrowseBatch({
 			{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 500000, totalQuantity = 2 },
@@ -739,9 +760,12 @@ do
 		local ds = EFE.BuildDataset({ econKey = econ })
 		eq(ds.isColdStart, true, "G3: BuildDataset marks isColdStart == true on Day 1 (scanDays=" .. tostring(ds.scanDays) .. " < 3)")
 		local shadowRow = ds.rowsByKey[ArmoryDB.MakeKey(10504, 45, 14340)]
-		check(shadowRow ~= nil, "G3: 10504:14340 row built")
-		eq(shadowRow.baseAnchorCopper, 150000,
-			"G3: Self-excluded baseAnchorCopper for 500k variant is median(100k, 200k) == 150000 (never includes self)")
+		local sibLowRow = ds.rowsByKey[ArmoryDB.MakeKey(10504, 45, 14341)]
+		check(shadowRow ~= nil and sibLowRow ~= nil, "G3: 10504 siblings built")
+		eq(shadowRow.baseAnchorCopper, 100000,
+			"G3: Item-wide P25 baseAnchorCopper for 3-sibling set {100k, 200k, 500k} == 100000 (not collapsed to live mktPrice 50k)")
+		eq(sibLowRow.baseAnchorCopper, 100000,
+			"G3: All siblings of same itemID receive identical item-wide P25 baseAnchorCopper (zero leave-one-out)")
 
 		-- Verify scanDays >= 3 clears isColdStart
 		_G.MerchantMasterDB.armoryVariantHist[econ][shadowRow.variantKey] =
@@ -1002,21 +1026,27 @@ do
 
 		local rSafe = ds.rowsByKey["10025"]
 		local rTrap = ds.rowsByKey["18407"]
-		local rUnk  = ds.rowsByKey["14136"]
+		local rDb2  = ds.rowsByKey["14136"]
 		eq(rSafe.isDepositTrap, false, "G5: Low-deposit item is NOT a trap")
 		eq(rSafe.isReadyFlip, true, "G5: Low-deposit item qualifies as Ready Flip")
 		check(rTrap.dmr > 0.35 and rTrap.isDepositTrap == true and rTrap.isReadyFlip == false,
 			"G5: High-deposit item has DMR > 0.35, isDepositTrap == true, and isReadyFlip == false")
-		check(rUnk.depositUnknown == true and rUnk.isDepositTrap == true and rUnk.isReadyFlip == false,
-			"G5: Uncached vendorSell sets depositUnknown == true and excludes item from Ready Flips")
+		-- F18: 14136 (Robe of Winter Night) now resolves Tier 2 DB2 sellPrice=17025 (depositUnknown=false, needsLiveHydration=true)
+		eq(rDb2.vendorSellSource, "db2", "G5: Uncached live 14136 falls back to Tier 2 DB2 sellPrice")
+		eq(rDb2.vendorSell, 17025, "G5: 14136 DB2 sellPrice == 17025")
+		eq(rDb2.depositUnknown, false, "G5: DB2 sellPrice clears depositUnknown")
+		eq(rDb2.needsLiveHydration, true, "G5: DB2 sellPrice marks needsLiveHydration == true")
 
 		-- Hide Deposit Traps toggle in FilterAndSortOpportunities & UI
+		-- 10025 (live 500c -> safe) and 14136 (DB2 17025c -> 17025c neutral 8h dep, dmr <= 0.35 -> safe); 18407 is trap!
 		local hidden = EFE.FilterAndSortOpportunities(ds, { hideDepositTraps = true, minProfitCopper = 0, minRoiPct = 0 })
-		eq(#hidden, 1, "G5: hideDepositTraps=true hides both DMR trap and depositUnknown items")
-		eq(hidden[1].itemID, 10025, "G5: Only safe flip remains when hideDepositTraps=true")
+		eq(#hidden, 2, "G5: hideDepositTraps=true hides DMR trap (18407) while keeping live-safe (10025) and DB2-safe (14136)")
+		local seen18407 = false
+		for _, hr in ipairs(hidden) do if hr.itemID == 18407 then seen18407 = true end end
+		eq(seen18407, false, "G5: High-deposit trap 18407 excluded when hideDepositTraps=true")
 
 		local shown = EFE.FilterAndSortOpportunities(ds, { hideDepositTraps = false, minProfitCopper = -999999, minRoiPct = -999 })
-		eq(#shown, 3, "G5: hideDepositTraps=false reveals DMR trap and depositUnknown items")
+		eq(#shown, 3, "G5: hideDepositTraps=false reveals DMR trap alongside safe items")
 
 		app.setTab("equip_flipper")
 		EFUI.ResetFilters()
@@ -1024,7 +1054,7 @@ do
 		EFUI.SetFilterOption("minProfitCopper", 0)
 		EFUI.SetFilterOption("minRoiPct", 0)
 		EFUI.SetFilterOption("hideDepositTraps", true)
-		eq(#EFUI.GetDisplayedRows("opportunities"), 1, "G5: UI Hide Traps ON shows only 1 safe row")
+		eq(#EFUI.GetDisplayedRows("opportunities"), 2, "G5: UI Hide Traps ON shows 2 non-trap rows (10025 live + 14136 DB2)")
 		EFUI.SetFilterOption("hideDepositTraps", false)
 		EFUI.SetFilterOption("minProfitCopper", -999999)
 		EFUI.SetFilterOption("minRoiPct", -999)
@@ -1894,10 +1924,10 @@ do
 		},
 	})
 	local t4Frame = oppTblG9.scrollBox._frames and oppTblG9.scrollBox._frames[1]
-	local t4Text = t4Frame and t4Frame.cellsByKey and t4Frame.cellsByKey.avgSellCopper
-		and t4Frame.cellsByKey.avgSellCopper.fs and t4Frame.cellsByKey.avgSellCopper.fs:GetText() or ""
+	local t4Text = t4Frame and t4Frame.cellsByKey and t4Frame.cellsByKey.targetEvalPrice
+		and t4Frame.cellsByKey.targetEvalPrice.fs and t4Frame.cellsByKey.targetEvalPrice.fs:GetText() or ""
 	check(t4Text:find("T4|r ", 1, true) ~= nil and t4Text:sub(-4) ~= "|r|r",
-		"G9-reg: Tier 4 avgSellCopper cell has no redundant outer color wrapper (got: " .. tostring(t4Text) .. ")")
+		"G9-reg: Tier 4 targetEvalPrice cell has no redundant outer color wrapper (got: " .. tostring(t4Text) .. ")")
 
 	-- Restore original skin/mode
 	API.SetSkin(origSkin)
@@ -1980,8 +2010,11 @@ do
 		EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
 		local view = EFUI.GetView()
 		local st = EFUI._test.state
-		check(st.dataset and st.dataset.rowsByKey[kLens] and st.dataset.rowsByKey[kLens].depositUnknown == true,
-			"G9B-M1: Initially uncached vendorSell yields depositUnknown == true")
+		check(st.dataset and st.dataset.rowsByKey[kLens]
+			and st.dataset.rowsByKey[kLens].vendorSellSource == "db2"
+			and st.dataset.rowsByKey[kLens].needsLiveHydration == true
+			and st.dataset.rowsByKey[kLens].depositUnknown == false,
+			"G9B-M1: Initially uncached live 10504 resolves Tier 2 DB2 sellPrice with needsLiveHydration == true")
 
 		-- Hydrate vendorSell WITHOUT changing pricesEpoch/priceDataRev/salesVer/testRev
 		local scheduledFlush = nil
@@ -1994,8 +2027,10 @@ do
 
 		check(st.dataset and st.dataset.rowsByKey[kLens]
 			and st.dataset.rowsByKey[kLens].depositUnknown == false
+			and st.dataset.rowsByKey[kLens].vendorSellSource == "live"
+			and st.dataset.rowsByKey[kLens].needsLiveHydration == false
 			and st.dataset.rowsByKey[kLens].vendorSell == 1000,
-			"G9B-M1: flush() invalidates EFE datasetCache so hydrated vendorSell=1000 clears depositUnknown")
+			"G9B-M1: flush() upgrades DB2 row in-place to live vendorSell=1000 (needsLiveHydration=false)")
 
 		-- Inactive path: hide tab before flush() runs -> must mark dirty=true and invalidate EFE cache
 		scheduledFlush = nil
@@ -2194,6 +2229,8 @@ do
 		"UI_EquipFlipper.lua",
 		"ArmoryDB.lua",
 		"ArmoryData.lua",
+		"Analytics/Capture.lua",
+		"UI_AHSellTab.lua",
 	}
 	for _, fname in ipairs(targetFiles) do
 		local res = auditLua51Bytecode(host.addonDir .. fname)
@@ -2534,6 +2571,9 @@ do
 				return commitActive
 			end
 
+			if app.ui and app.ui.searchBox and app.ui.searchBox.SetText then
+				app.ui.searchBox:SetText("")
+			end
 			EFE.Invalidate()
 			EFUI.Invalidate()
 			app.setTab("equip_flipper")
@@ -2598,10 +2638,18 @@ do
 			scanActive = false
 			EFUI.OnScanStateChanged({ active = false })
 
-			-- 11E. In-place GET_ITEM_INFO_RECEIVED hydration via PatchHydratedVendorSell (0 BuildDataset calls)
+			-- 11E. In-place GET_ITEM_INFO_RECEIVED hydration ("db2" -> "live" with 0 BuildDataset calls) + Tier 3 "est" & depositUnknown
 			local view = EFUI.GetView()
-			check(st.dataset and st.dataset.rowsByKey[k10504] and st.dataset.rowsByKey[k10504].depositUnknown == true,
-				"G11E: Initial row has depositUnknown == true before hydration")
+			check(st.dataset and st.dataset.rowsByKey[k10504]
+				and st.dataset.rowsByKey[k10504].vendorSellSource == "db2"
+				and st.dataset.rowsByKey[k10504].needsLiveHydration == true
+				and st.dataset.rowsByKey[k10504].depositUnknown == false,
+				"G11E: Initial 10504 row uses Tier 2 DB2 sellPrice with needsLiveHydration == true before live hydration")
+			-- Tooltip hover must trigger requestVendorSellHydration on needsLiveHydration == true rows
+			st.requestedItemIDs[10504] = nil
+			EFUI._test.showOpportunityTooltip(view, st.dataset.rowsByKey[k10504])
+			eq(st.requestedItemIDs[10504], true, "G11E: Tooltip hover requests live hydration for DB2 needsLiveHydration row")
+
 			local patchCalls = 0
 			EFE.PatchHydratedVendorSell = function(...)
 				patchCalls = patchCalls + 1
@@ -2620,11 +2668,13 @@ do
 			eq(buildCalls, 0, "G11E: In-place hydration performs 0 BuildDataset/BuildDatasetAsync calls")
 			local hydratedRow = st.dataset.rowsByKey[k10504]
 			eq(hydratedRow.depositUnknown, false, "G11E: Hydrated row depositUnknown == false")
+			eq(hydratedRow.vendorSellSource, "live", "G11E: Hydrated row upgraded vendorSellSource 'db2' -> 'live'")
+			eq(hydratedRow.needsLiveHydration, false, "G11E: Hydrated row cleared needsLiveHydration == false")
 			eq(hydratedRow.vendorSell, 1500, "G11E: Hydrated row vendorSell updated to 1500")
 			check(type(hydratedRow.netProfit) == "number", "G11E: Hydrated row netProfit computed")
-			eq(st.dataset.depositUnknownCount, 0, "G11E: Dataset depositUnknownCount updated to 0")
+			eq(st.dataset.depositUnknownCount, 0, "G11E: Dataset depositUnknownCount == 0")
 
-			-- 11E-ext: Tier 4 PatchHydratedVendorSell recalculates testTargetCopper/maxRelists & OnShow auto-patches hidden rows
+			-- 11E-ext: Tier 4 PatchHydratedVendorSell recalculates testTargetCopper/maxRelists, clears stale isCompCapped (N1) & OnShow auto-patches hidden needsLiveHydration rows
 			local t4Row = {
 				variantKey = "10504:45:14340",
 				itemID = 10504,
@@ -2636,7 +2686,12 @@ do
 				ahCutRate = 0.05,
 				expRelists = 2.0,
 				demandBase = 50,
+				compCeilingCopper = 150000,
+				compCeilingSubName = "Comp Sub",
+				compCeilingAsk = 158000,
+				isCompCapped = true,
 				depositUnknown = true,
+				needsLiveHydration = true,
 				isDepositTrap = true,
 				isLive = true,
 				link = ArmoryData.BuildLink(10504, 45, 14340),
@@ -2650,16 +2705,22 @@ do
 			local patchedT4 = prevPatch(mockDsT4, { [10504] = true })
 			eq(patchedT4, 1, "G11E-T4: PatchHydratedVendorSell patches Tier 4 row")
 			eq(t4Row.depositUnknown, false, "G11E-T4: Tier 4 depositUnknown cleared")
+			eq(t4Row.vendorSellSource, "live", "G11E-T4: Tier 4 upgraded to live")
+			eq(t4Row.needsLiveHydration, false, "G11E-T4: Tier 4 needsLiveHydration cleared")
 			check(t4Row.testTargetCopper > 0 and t4Row.depPerRelist == 5000 and type(t4Row.priceTooltipLines) == "table",
 				"G11E-T4: Tier 4 recomputes testTargetCopper, depPerRelist, and tooltip lines")
+			check(t4Row.testTargetCopper <= t4Row.compCeilingCopper and t4Row.isCompCapped == false,
+				"G11E-T4-N1: PatchHydratedVendorSell clears stale isCompCapped when recomputed Tier 4 target <= compCeilingCopper")
 
-			-- Simulate tab hidden while 10504 hydrates: OnShow auto-patches cached depositUnknown rows
+			-- Simulate tab hidden while 10504 hydrates: OnShow auto-patches cached needsLiveHydration ("db2") rows
 			_G.C_Timer = prevTimer
 			vendor10504 = nil
 			EFE.Invalidate()
 			EFUI.Invalidate()
 			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
-			check(st.dataset.rowsByKey[k10504].depositUnknown == true, "G11E-show: Re-seeded unknown row")
+			check(st.dataset.rowsByKey[k10504].vendorSellSource == "db2"
+				and st.dataset.rowsByKey[k10504].needsLiveHydration == true,
+				"G11E-show: Re-seeded DB2 row with needsLiveHydration == true")
 			app.setTab("dashboard")
 			vendor10504 = 1800
 			buildCalls = 0
@@ -2671,9 +2732,43 @@ do
 			end
 			app.setTab("equip_flipper")
 			ArmoryDB.GetRawPriceCursor = prevCursorFn
-			eq(st.dataset.rowsByKey[k10504].depositUnknown, false, "G11E-show: OnShow auto-patches previously hidden depositUnknown row")
+			eq(st.dataset.rowsByKey[k10504].depositUnknown, false, "G11E-show: OnShow auto-patched row keeps depositUnknown == false")
+			eq(st.dataset.rowsByKey[k10504].vendorSellSource, "live", "G11E-show: OnShow upgraded DB2 row to 'live'")
+			eq(st.dataset.rowsByKey[k10504].needsLiveHydration, false, "G11E-show: OnShow cleared needsLiveHydration == false")
 			eq(st.dataset.rowsByKey[k10504].vendorSell, 1800, "G11E-show: OnShow hydrated vendorSell == 1800")
 			eq(cursorReads, 0, "G11E-show: OnShow hidden-hydration patch needed 0 Pass 1-5 cursor rebuilds")
+
+			-- 11E-tier3: Forever custom BoE 273884 (absent from DB2 ItemSparse -> sellPrice==nil) resolves Tier 3 "est",
+			-- and when SELL_PRICE_MEDIANS is absent for an item, depositUnknown == true!
+			local r273884Rec = ArmoryData.GetItem(273884)
+			check(r273884Rec ~= nil and r273884Rec.sellPrice == nil, "G11E-tier3: 273884 has rec.sellPrice == nil in ArmoryData")
+			local prevGetV = ns.GetLinkVerifiedVendorSell
+			ns.GetLinkVerifiedVendorSell = function() return nil, false, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 273884, itemKey = { itemID = 273884, itemLevel = 60, itemSuffix = 0 }, minPrice = 100000, totalQuantity = 2 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+			EFE.Invalidate()
+			local dsEst = prevBuild({ econKey = econ, forceRebuild = true })
+			local k273884 = ArmoryDB.MakeKey(273884, 60, 0)
+			local rowEst = dsEst.rowsByKey[k273884]
+			check(rowEst ~= nil, "G11E-tier3: 273884 built in dataset")
+			eq(rowEst.vendorSellSource, "est", "G11E-tier3: 273884 resolves Tier 3 'est' from SELL_PRICE_MEDIANS")
+			check((rowEst.vendorSell or 0) > 0 and rowEst.depositUnknown == false and rowEst.needsLiveHydration == true,
+				"G11E-tier3: 273884 Tier 3 est has positive vendorSell, depositUnknown=false, needsLiveHydration=true")
+			-- Without SELL_PRICE_MEDIANS, 273884 degrades cleanly to depositUnknown == true
+			local savedMedians = ArmoryData.SELL_PRICE_MEDIANS
+			ArmoryData.SELL_PRICE_MEDIANS = nil
+			EFE.Invalidate()
+			local dsUnk = prevBuild({ econKey = econ, forceRebuild = true })
+			ArmoryData.SELL_PRICE_MEDIANS = savedMedians
+			local rowUnk = dsUnk.rowsByKey[k273884]
+			check(rowUnk ~= nil and rowUnk.depositUnknown == true and rowUnk.isDepositTrap == true and rowUnk.needsLiveHydration == true,
+				"G11E-tier3: Missing DB2 sellPrice + missing median yields depositUnknown=true & isDepositTrap=true")
+			ns.GetLinkVerifiedVendorSell = prevGetV
+			SniperEngine.GetLinkVerifiedVendorSell = prevGetV
 
 			-- 11F. syncScanControls dirty-guard skips redundant pill/button updates on identical scan ticks & resets on applyTheme
 			local scanPill = EFUI._test.scanAgePill
@@ -2720,6 +2815,1574 @@ do
 		EFE.BuildDatasetAsync = prevBuildAsync
 		EFE.PatchHydratedVendorSell = prevPatch
 		if not ok11UI then error(err11UI, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 12: Spec B F2 (Cache Accessors), F3 (Neutral 3-Mode) & F4 (Store.ahLedgerVersion)
+---------------------------------------------------------------------------------------------------
+do
+	withSyntheticEnv(function()
+		local econ = "EF-G12-Horde"
+		local charKey = "EF-G12-Horde-Forever-Bank"
+		local ts = 1796083200
+		local dayNum = math.floor(ts / 86400)
+		local prevIsNeutralAH = SniperEngine.IsNeutralAH
+		local ok12, err12 = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = { economy = "auto", chars = { [charKey] = { name = "Bank", economy = econ } } }
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetLinkVerifiedVendorSell = function() return 2000, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.0 } end
+			ns.GetItemMarketPrice = function() return 100000, "Mock", 2 end
+			ns.ComputeSmartCraftCost = function() return nil end
+			SniperEngine.IsNeutralAH = function() return false end
+
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+			EFE.Invalidate()
+
+			-- F2: Cold cache returns nil without triggering synchronous build
+			local glLink = "|cff1eff00|Hitem:10504::::::14340:45|h[Green Lens of Shadow Wrath]|h|r"
+			eq(EFE.GetCachedVariantRow(econ, glLink, 45), nil, "G12-F2: Cold GetCachedVariantRow returns nil")
+			eq(EFE.GetCachedPersonalRecord(econ, 10504, 14340), nil, "G12-F2: Cold GetCachedPersonalRecord returns nil")
+
+			-- Seed two scaled ilvl variants for 10504:14340 (base DB2 ilvl=49, so 45 and 52 are both non-base scaled keys)
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_SELL",
+				itemID = 10504, qty = 1, unit = 280000, total = 266000,
+				time = ts - 3600, extra = { name = "Green Lens of Shadow Wrath", gross = 280000, fee = 14000 },
+			})
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 52, itemSuffix = 14340 }, minPrice = 120000, totalQuantity = 2 },
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 80000,  totalQuantity = 2 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			local ds = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+			check(ds and ds.rowsByIdSuffix and ds.rowsByIdSuffix["10504:14340"] ~= nil,
+				"G12-F2: dataset.rowsByIdSuffix populated for scaled 10504:14340")
+			eq(ds.rowsByIdSuffix["10504:14340"].buyCopper, 80000,
+				"G12-F2: rowsByIdSuffix prefers lowest buyCopper across ilvl scalings (80k over 120k)")
+
+			local exact52 = EFE.GetCachedVariantRow(econ, glLink, 52)
+			check(exact52 ~= nil and exact52.buyCopper == 120000,
+				"G12-F2: GetCachedVariantRow exact scaled ilvl=52 returns 120k row")
+			local scaledFallback = EFE.GetCachedVariantRow(econ, glLink, 0)
+			check(scaledFallback ~= nil and scaledFallback.buyCopper == 80000,
+				"G12-F2: GetCachedVariantRow ilvl=0 falls back to rowsByIdSuffix['10504:14340'] (80k)")
+			eq(EFE.GetCachedVariantRow("Other-Econ", glLink, 45), nil,
+				"G12-F2: GetCachedVariantRow returns nil on economy mismatch")
+
+			-- Partial scan guard
+			ds.isPartialScan = true
+			eq(EFE.GetCachedVariantRow(econ, glLink, 45), nil,
+				"G12-F2: GetCachedVariantRow returns nil when ds.isPartialScan == true")
+			ds.isPartialScan = false
+
+			local pRecWarm = EFE.GetCachedPersonalRecord(econ, 10504, 14340)
+			check(pRecWarm ~= nil and pRecWarm.soldCount == 1 and pRecWarm.medianGross == 280000,
+				"G12-F2: GetCachedPersonalRecord reads warm personal cache cleanly")
+
+			-- F4: AH_BUY bumps Store.ahLedgerVersion WITHOUT touching Store.ahSalesVersion, invalidating EFE caches
+			local salesVer0 = Store.ahSalesVersion
+			local ledgerVer0 = Store.ahLedgerVersion
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_BUY",
+				itemID = 10504, qty = 1, unit = 75000, total = -75000,
+				time = ts - 1800, extra = { name = "Green Lens of Shadow Wrath", variant = "Green Lens of Shadow Wrath" },
+			})
+			eq(Store.ahSalesVersion, salesVer0, "G12-F4: AH_BUY leaves Store.ahSalesVersion UNCHANGED")
+			check((Store.ahLedgerVersion or 0) > (ledgerVer0 or 0),
+				"G12-F4: AH_BUY advances Store.ahLedgerVersion")
+			local dsAfterBuy = EFE.BuildDataset({ econKey = econ })
+			check(dsAfterBuy ~= ds and dsAfterBuy.ledgerVersion == Store.ahLedgerVersion,
+				"G12-F4: BuildDataset cacheKey invalidated by Store.ahLedgerVersion bump")
+
+			-- F3: Neutrality across all 3 modes: "Normal-Blackwater", "Normal-Horde:neutral", and "auto" live Neutral AH
+			check(type(ns.IsNeutralEconKey) == "function", "G12-F3: ns.IsNeutralEconKey exported")
+			eq(ns.IsNeutralEconKey("Normal-Blackwater"), true, "G12-F3: Normal-Blackwater is neutral")
+			eq(ns.IsNeutralEconKey("Normal-Horde:neutral"), true, "G12-F3: Normal-Horde:neutral is neutral")
+			eq(ns.IsNeutralEconKey("Normal-Horde"), false, "G12-F3: Normal-Horde is faction")
+
+			for _, nEcon in ipairs({ "Normal-Blackwater", "Normal-Horde:neutral" }) do
+				SniperEngine.IsNeutralAH = function() return false end
+				_G.MerchantMasterDB.economy = nEcon
+				EFE.Invalidate()
+				local dsN = EFE.BuildDataset({ econKey = nEcon, forceRebuild = true })
+				eq(dsN.isNeutral, true, "G12-F3: Explicit " .. nEcon .. " sets ds.isNeutral == true")
+				approx(dsN.ahCutRate, 0.15, 0.0001, "G12-F3: Explicit " .. nEcon .. " sets ahCutRate == 0.15")
+			end
+
+			-- Mode 3: db.economy == "auto" + live Neutral AH at Booty Bay with faction econKey "Normal-Horde"
+			_G.MerchantMasterDB.economy = "auto"
+			SniperEngine.IsNeutralAH = function() return true end
+			EFE.Invalidate()
+			local dsAutoLive = EFE.BuildDataset({ econKey = "Normal-Horde", forceRebuild = true })
+			eq(dsAutoLive.isNeutral, true, "G12-F3: db.economy='auto' + live IsNeutralAH()=true sets ds.isNeutral == true even on 'Normal-Horde'")
+			approx(dsAutoLive.ahCutRate, 0.15, 0.0001, "G12-F3: auto live Neutral AH sets ahCutRate == 0.15")
+
+			-- Explicit faction override ignores live Neutral AH
+			_G.MerchantMasterDB.economy = "Normal-Horde"
+			EFE.Invalidate()
+			local dsExplicitFaction = EFE.BuildDataset({ econKey = "Normal-Horde", forceRebuild = true })
+			eq(dsExplicitFaction.isNeutral, false, "G12-F3: Explicit db.economy='Normal-Horde' stays faction even if IsNeutralAH()==true")
+			approx(dsExplicitFaction.ahCutRate, 0.05, 0.0001, "G12-F3: Explicit faction keeps ahCutRate == 0.05")
+		end)
+		SniperEngine.IsNeutralAH = prevIsNeutralAH
+		if not ok12 then error(err12, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 13: Spec B F12 (Prefix-Optimal Sweep & Wall Clamp) & F17 (sessionLadders & Max Stock)
+---------------------------------------------------------------------------------------------------
+do
+	withSyntheticEnv(function()
+		local econ = "EF-G13-Sweep"
+		local charKey = "EF-G13-Sweep-Forever-Gob"
+		local ts = 1796083200
+		local dayNum = math.floor(ts / 86400)
+		local prevCAH = _G.C_AuctionHouse
+		local prevCF = _G.CreateFrame
+		local prevLadderFn = ArmoryDB.GetVariantLiveLadder
+
+		local ok13, err13 = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = { chars = { [charKey] = { name = "Gob", economy = econ } } }
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.0 } end
+			ns.GetItemMarketPrice = function() return 100000, "Mock", 3 end
+			ns.ComputeSmartCraftCost = function() return nil end
+			-- vendorSell = 5000c -> 8h Faction deposit = 1000c (10s)
+			ns.GetLinkVerifiedVendorSell = function(itemID)
+				if itemID == 18407 then return 50000, true, false end -- 8h Faction dep = 10000c (1g)
+				return 5000, true, false
+			end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+
+			-- F17: Test ArmoryDB sessionLadders partitioning, HasFullItemSearchResults, owner exclusion & +-2% staleness
+			local freshNS = { ArmoryData = ArmoryData, DetectActiveEconomy = function() return econ end }
+			assert(loadfile(host.addonDir .. "ArmoryDB.lua"))("MerchantMaster", freshNS)
+			local adb = freshNS.ArmoryDB
+			local ldb = {}
+			adb.Init(ldb)
+			local lFrame = nil
+			_G.CreateFrame = function(ft, n, p, tpl)
+				local f = prevCF(ft, n, p, tpl)
+				lFrame = f
+				return f
+			end
+			adb.InstallPassiveReplicateListener()
+			_G.CreateFrame = prevCF
+
+			local isFullFlag = true
+			local searchRows = {
+				{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, buyoutAmount = 50000, quantity = 1, containsOwnerItem = false },
+				{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, buyoutAmount = 40000, quantity = 1, containsOwnerItem = true }, -- owner excluded!
+				{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, buyoutAmount = 55000, quantity = 1, containsAccountItem = false },
+				{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, buyoutAmount = 250000, quantity = 1, containsOwnerItem = false },
+				{ itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14341 }, buyoutAmount = 90000, quantity = 1, containsOwnerItem = false },
+			}
+			_G.C_AuctionHouse = {
+				HasFullItemSearchResults = function() return isFullFlag end,
+				GetNumItemSearchResults = function() return #searchRows end,
+				GetItemSearchResultInfo = function(_, i) return searchRows[i] end,
+			}
+			lFrame._scripts.OnEvent(lFrame, "AUCTION_HOUSE_SHOW")
+			-- Base-ID query with multi-suffix results MUST partition per variant and NEVER create bogus suf=0 ladder
+			lFrame._scripts.OnEvent(lFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10504, itemLevel = 0, itemSuffix = 0 })
+
+			local kShad = adb.MakeKey(10504, 45, 14340)
+			local kOther = adb.MakeKey(10504, 45, 14341)
+			eq(adb.GetVariantLiveLadder("10504", econ), nil, "G13-F17: Base-ID multi-suffix item search creates NO bogus suf=0 ladder")
+			local ladShad = adb.GetVariantLiveLadder(kShad, econ, 50000, 4)
+			check(ladShad ~= nil and #ladShad.prices == 3 and ladShad.totalCount == 4
+				and ladShad.prices[1] == 50000 and ladShad.prices[2] == 55000 and ladShad.prices[3] == 250000
+				and ladShad.isComplete == true,
+				"G13-F17: sessionLadders partitioned per variant, excluded containsOwnerItem, sorted ascending [5g, 5.5g, 25g]")
+			local ladOther = adb.GetVariantLiveLadder(kOther, econ, 90000, 1)
+			check(ladOther ~= nil and #ladOther.prices == 1 and ladOther.prices[1] == 90000,
+				"G13-F17: Second suffix variant partitioned cleanly into its own sessionLadder")
+
+			-- Two-sided +-2% staleness check: new 10,000c snipe invalidates 50,000c cached ladder!
+			eq(adb.GetVariantLiveLadder(kShad, econ, 10000, 3), nil,
+				"G13-F17: Two-sided +-2% staleness invalidates cached 5g ladder when Browse sees 1g snipe")
+			-- Browse IngestBrowseBatch invalidates ladder on minPrice/qty change
+			adb.BeginScanSession(econ)
+			adb.IngestBrowseBatch({
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 48000, totalQuantity = 4 },
+			}, econ)
+			adb.FinishBrowseScan(econ, false)
+			eq(adb.GetVariantLiveLadder(kShad, econ), nil,
+				"G13-F17: IngestBrowseBatch invalidates sessionLadder when minPrice/qty changes")
+
+			-- Partial item search (HasFullItemSearchResults == false) must NOT write sessionLadder
+			isFullFlag = false
+			lFrame._scripts.OnEvent(lFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10504, itemLevel = 45, itemSuffix = 14340 })
+			eq(adb.GetVariantLiveLadder(kShad, econ), nil,
+				"G13-F17: HasFullItemSearchResults()==false gates sessionLadder writes")
+			lFrame._scripts.OnEvent(lFrame, "AUCTION_HOUSE_CLOSED")
+
+			-- F12 Worked Example 1: [5g, 5.5g, 25g] prefix-optimal Sweep with +0.25*(m-1) queue burn
+			-- baseTarget = 25g (250,000c), cut = 0.05, dep = 10s (1,000c), expFailed = 2.0 (personal: 1 sold, 2 exp -> relists=3.0 -> expFailed=2.0)
+			-- m=1 skipped (-7s 95c < 1g) WITHOUT breaking; m=2 wins: bestQty=2, bestBuy=105000, bestSell=490000, bestNet=356250!
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_SELL",
+				itemID = 10504, qty = 1, unit = 250000, total = 237500,
+				time = ts - 7200, extra = { name = "Green Lens of Shadow Wrath", gross = 250000, fee = 12500 },
+			})
+			for ei = 1, 2 do
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_EXPIRE",
+					itemID = 10504, qty = 1, unit = 0, total = 0,
+					time = ts - (10000 + ei * 600), extra = { name = "Green Lens of Shadow Wrath", depLost = 1000 },
+				})
+			end
+			-- Marginal-loss rejection item (18407): baseTarget = 10g (100,000c), dep = 1g (10,000c), expFailed = 2.0, ladder = { 4g, 8.4g }
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_SELL",
+				itemID = 18407, qty = 1, unit = 100000, total = 95000,
+				time = ts - 7200, extra = { name = "Felcloth Gloves", gross = 100000, fee = 5000 },
+			})
+			for ei = 1, 2 do
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_EXPIRE",
+					itemID = 18407, qty = 1, unit = 0, total = 0,
+					time = ts - (10000 + ei * 600), extra = { name = "Felcloth Gloves", depLost = 10000 },
+				})
+			end
+
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 50000, totalQuantity = 3 },
+				{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0,  itemSuffix = 0 },     minPrice = 40000, totalQuantity = 2 },
+				-- Browse-only deep snipe (<= 0.35x target) with liveCount=8 > maxStock=5 (MUST be exempt!)
+				{ itemID = 12998, itemKey = { itemID = 12998, itemLevel = 0,  itemSuffix = 0 },     minPrice = 30000, totalQuantity = 8 },
+				-- Browse-only normal ask (0.50x target) with liveCount=8 > maxStock=5 (MUST be oversupplied!)
+				{ itemID = 7553,  itemKey = { itemID = 7553,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 90000, totalQuantity = 8 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			local kLens = ArmoryDB.MakeKey(10504, 45, 14340)
+			-- 12998: 3-day hist 200k -> T2 target 180k; buy=30k <= 0.35*180k (63k) -> deep snipe exempt!
+			_G.MerchantMasterDB.armoryVariantHist[econ]["12998"] =
+				string.format("v1:%d,200000,0,0,8,2;%d,200000,0,0,8,2;%d,200000,0,0,8,2", dayNum - 2, dayNum - 1, dayNum)
+			-- 7553: 3-day hist 200k -> T2 target 180k; buy=90k > 0.35*180k (63k) -> oversupplied at maxStock=5!
+			_G.MerchantMasterDB.armoryVariantHist[econ]["7553"] =
+				string.format("v1:%d,200000,0,0,8,2;%d,200000,0,0,8,2;%d,200000,0,0,8,2", dayNum - 2, dayNum - 1, dayNum)
+
+			ArmoryDB.GetVariantLiveLadder = function(vKey, ek)
+				if ek == econ and vKey == kLens then
+					return {
+						prices = { 50000, 55000, 250000 },
+						minC = 50000, totalCount = 3, isComplete = true, capped = false, maxScannedPrice = 250000, fetchedAt = ts,
+					}
+				elseif ek == econ and vKey == "18407" then
+					return {
+						prices = { 40000, 84000 },
+						minC = 40000, totalCount = 2, isComplete = true, capped = false, maxScannedPrice = 84000, fetchedAt = ts,
+					}
+				end
+				return nil
+			end
+
+			EFE.Invalidate()
+			local ds = EFE.BuildDataset({ econKey = econ, durationHours = 8, minProfitCopper = 10000, minRoiPct = 25, maxStock = 5, forceRebuild = true })
+			local rSweep = ds.rowsByKey[kLens]
+			check(rSweep ~= nil, "G13-F12: Sweep row built")
+			eq(rSweep.sweepExact, true, "G13-F12: Verified ladder sets sweepExact == true")
+			eq(rSweep.sweepQty, 2, "G13-F12: [5g, 5.5g, 25g] skips losing m=1 without breaking and selects m=2")
+			eq(rSweep.totalBuyCopper, 105000, "G13-F12: totalBuyCopper == 10g 50s (105000c)")
+			eq(rSweep.totalSellCopper, 490000, "G13-F12: totalSellCopper == 2 * floor(25g * 0.98) == 49g (490000c)")
+			eq(rSweep.sweepNetProfit, 356250, "G13-F12: sweepNetProfit == 46g 55s - 10g 50s - (20s + 22s 50c queue drag) == +35g 62s 50c")
+			eq(rSweep.maxBuyableRung, 55000, "G13-F12: maxBuyableRung == 55000 (ladder[2])")
+
+			-- Marginal-loss rejection on 18407 ({4g, 8.4g}, baseTarget=10g, dep=1g, expFailed=2.0)
+			local rMarg = ds.rowsByKey["18407"]
+			check(rMarg ~= nil, "G13-F12: Marginal-loss test row built")
+			eq(rMarg.sweepExact, true, "G13-F12: Marginal-loss row has verified ladder")
+			eq(rMarg.sweepQty, 1, "G13-F12: Negative-EV 2nd rung (8g 40s) rejected -> sweepQty == 1")
+			eq(rMarg.sweepNetProfit, 18204, "G13-F12: sweepNetProfit keeps exact m=1 profit (+1g 82s 04c)")
+
+			-- Browse-only deep snipe exemption vs oversupplied normal ask (F17)
+			local rSnipe = ds.rowsByKey["12998"]
+			local rFlood = ds.rowsByKey["7553"]
+			eq(rSnipe.sweepExact, false, "G13-F17: Browse-only row keeps sweepExact == false")
+			eq(rSnipe.sweepQty, 1, "G13-F17: Browse-only row keeps sweepQty == 1")
+			eq(rSnipe.isOversupplied, false, "G13-F17: Browse deep snipe (<= 0.35x Target) exempt from Max Stock=5")
+			eq(rFlood.isOversupplied, true, "G13-F17: Browse normal ask (0.50x Target, qty=8 > 5) flagged isOversupplied == true")
+
+			-- Competitive count on verified ladder with 6 overpriced 99g walls (> 1.10x Target): only 2 competitive!
+			ArmoryDB.GetVariantLiveLadder = function(vKey, ek)
+				if ek == econ and vKey == "7553" then
+					return {
+						prices = { 90000, 100000, 990000, 990000, 990000, 990000, 990000, 990000 },
+						minC = 90000, totalCount = 8, isComplete = true, capped = false, maxScannedPrice = 990000, fetchedAt = ts,
+					}
+				end
+				return nil
+			end
+			EFE.Invalidate()
+			local dsComp = EFE.BuildDataset({ econKey = econ, durationHours = 8, maxStock = 5, forceRebuild = true })
+			local rFloodVer = dsComp.rowsByKey["7553"]
+			eq(rFloodVer.competitiveCount, 2, "G13-F17: Verified ladder counts only 2 competitive rungs (<= 1.10x Target) ignoring 6 99g walls")
+			eq(rFloodVer.isOversupplied, false, "G13-F17: competitiveCount=2 <= maxStock=5 clears isOversupplied")
+
+			-- F12: T3 Browse wall cap (liveCount >= 3 and buyCopper >= baseAnchor * 1.15 -> avgSell <= floor(buyCopper * 1.25))
+			local pSeed = {}
+			for i = 1, 5 do
+				pSeed[i] = { canonicalSuffixName = "of Shadow Wrath", levelBracket = "40_49", category = "cloth", baseAnchorCopper = 100000, priceTier = 2, avgSellCopper = 350000 }
+			end
+			local pTbl = EFE.ComputeSuffixPeerMultipliers(pSeed)
+			local t3Browse = EFE.ResolveAverageSellPrice({
+				itemID = 10504, suffixID = 14340, canonicalSuffixName = "of Shadow Wrath",
+				levelBracket = "40_49", category = "cloth", baseAnchorCopper = 100000,
+				buyCopper = 120000, liveMinC = 120000, liveSecondC = 0, liveCount = 3, hasDepth = false,
+				depPerRelist = 1000, ahCutRate = 0.05,
+			}, pTbl, nil, nil, 10000)
+			eq(t3Browse.priceTier, 3, "G13-F12: T3 Browse wall cap stays Tier 3")
+			eq(t3Browse.avgSellCopper, math.floor(120000 * 1.25), "G13-F12: T3 Browse-only 3+ listings caps avgSell at 1.25x buyCopper")
+		end)
+		_G.C_AuctionHouse = prevCAH
+		_G.CreateFrame = prevCF
+		ArmoryDB.GetVariantLiveLadder = prevLadderFn
+		if not ok13 then error(err13, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 14: Spec B F13 (2-Sibling Symmetry, 4-Sibling P25, Cold-Start Order, Off-Stat) & F14 (pass0/pass2b Slicing)
+---------------------------------------------------------------------------------------------------
+do
+	-- F13: Cold-start clamp order (2.5x cold vs 3.5x warm) & off-stat T3 -> T4 fallthrough
+	local coldPeers = {}
+	for i = 1, 5 do
+		coldPeers[i] = {
+			canonicalSuffixName = "of Arcane Wrath", levelBracket = "40_49", category = "cloth",
+			baseAnchorCopper = 10000, priceTier = 4, liveCount = 2, liveMinC = 60000, hasDepth = false,
+		}
+	end
+	local ptCold = EFE.ComputeSuffixPeerMultipliers(coldPeers)
+	eq(ptCold.cohort1["of Arcane Wrath|40_49|cloth"].isColdStart, true, "G14-F13: t12Count=0 < 5 marked cold-start")
+	approx(ptCold.cohort1["of Arcane Wrath|40_49|cloth"].mult, 2.5, 0.001, "G14-F13: Cold-start mult clamped at 2.5x (not 3.5x)")
+
+	-- Off-stat Tier 3 -> Tier 4 fallthrough (matchedClasses <= 1 and statPts < 15)
+	local offStatT4 = EFE.ResolveAverageSellPrice({
+		itemID = 10504, suffixID = 14340, canonicalSuffixName = "of Arcane Wrath",
+		levelBracket = "40_49", category = "cloth", baseAnchorCopper = 100000,
+		buyCopper = 50000, depPerRelist = 1000, ahCutRate = 0.05,
+		_staticDemand = { matchedClasses = 1, statPts = 8 },
+	}, ptCold, nil, { ["40_49"] = 200000 }, 10000)
+	eq(offStatT4.priceTier, 4, "G14-F13: Off-stat variant (matchedClasses<=1 and statPts<15) skips T3 to T4")
+
+	-- Plate of Agility never borrows Leather/Mail Cohort 2
+	local agiPeers = {}
+	for i = 1, 5 do
+		agiPeers[i] = {
+			canonicalSuffixName = "of Agility", levelBracket = "50_59", category = (i <= 3 and "leather" or "mail"),
+			baseAnchorCopper = 100000, priceTier = 2, avgSellCopper = 300000,
+		}
+	end
+	local ptAgi = EFE.ComputeSuffixPeerMultipliers(agiPeers)
+	local plateAgi = EFE.ResolveAverageSellPrice({
+		itemID = 10389, suffixID = 14330, canonicalSuffixName = "of Agility",
+		levelBracket = "50_59", category = "plate", baseAnchorCopper = 100000,
+		buyCopper = 80000, depPerRelist = 1000, ahCutRate = 0.05,
+	}, ptAgi, nil, { ["50_59"] = 250000 }, 10000)
+	eq(plateAgi.priceTier, 4, "G14-F13: Plate of Agility NEVER borrows Cohort 2 agi_armor from leather/mail")
+
+	-- F13: 2-sibling symmetry & 4-sibling P25 snipe immunity + F14: pass0_ledger + pass2b slicing <= 6ms, evalDepth == 0
+	withSyntheticEnv(function()
+		local econ = "EF-G14-Slice"
+		local charKey = "EF-G14-Slice-Forever-Wiz"
+		local ts = 1796083200
+		local prevTimer = _G.C_Timer
+		local prevProf = _G.debugprofilestop
+		local prevBegin = ns.BeginEval
+		local prevEnd = ns.EndEval
+		local ok14, err14 = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = { chars = { [charKey] = { name = "Wiz", economy = econ } } }
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetLinkVerifiedVendorSell = function() return 1000, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 1.5 } end
+			ns.GetItemMarketPrice = function() return 15000, "Mock", 4 end
+			ns.ComputeSmartCraftCost = function() return nil end
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+
+			-- 2-sibling symmetry on 10504: {30k, 250k} -> BOTH anchor at 30k
+			-- 4-sibling P25 immunity on 14136: {15k snipe, 80k, 90k, 120k} (snapRec == nil) -> idx=2 -> ALL anchor at 80k!
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 250000, totalQuantity = 2 },
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14341 }, minPrice = 30000,  totalQuantity = 2 },
+				{ itemID = 14136, itemKey = { itemID = 14136, itemLevel = 57, itemSuffix = 14340 }, minPrice = 15000,  totalQuantity = 1 },
+				{ itemID = 14136, itemKey = { itemID = 14136, itemLevel = 57, itemSuffix = 14341 }, minPrice = 80000,  totalQuantity = 1 },
+				{ itemID = 14136, itemKey = { itemID = 14136, itemLevel = 57, itemSuffix = 14342 }, minPrice = 90000,  totalQuantity = 1 },
+				{ itemID = 14136, itemKey = { itemID = 14136, itemLevel = 57, itemSuffix = 14331 }, minPrice = 120000, totalQuantity = 1 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			EFE.Invalidate()
+			local dsSym = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+			eq(dsSym.rowsByKey[ArmoryDB.MakeKey(10504, 45, 14340)].baseAnchorCopper, 30000,
+				"G14-F13: 2-sibling symmetry gives expensive sibling 30000 anchor")
+			eq(dsSym.rowsByKey[ArmoryDB.MakeKey(10504, 45, 14341)].baseAnchorCopper, 30000,
+				"G14-F13: 2-sibling symmetry gives cheap sibling identical 30000 anchor (no leave-one-out inversion)")
+			for _, suf in ipairs({ 14340, 14341, 14342, 14331 }) do
+				eq(dsSym.rowsByKey[ArmoryDB.MakeKey(14136, 57, suf)].baseAnchorCopper, 80000,
+					"G14-F13: 4-sibling P25 idx=2 anchors all siblings at 80000 (immune to 15k snipe when snapRec==nil)")
+			end
+
+			-- F14: Seed 30 distinct dirty ledger days so pass0_ledger yields within <= 6.0ms budget with evalDepth == 0
+			for d = 1, 30 do
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_SELL",
+					itemID = 10504, qty = 1, unit = 250000, total = 237500,
+					time = ts - d * 86400, extra = { name = "Green Lens of Shadow Wrath", gross = 250000, fee = 12500 },
+				})
+			end
+			EFE.Invalidate()
+			local simMs = 0
+			local maxSliceMs = 0
+			local evalDepth = 0
+			_G.debugprofilestop = function()
+				simMs = simMs + 1.2
+				return simMs
+			end
+			ns.BeginEval = function(...)
+				evalDepth = evalDepth + 1
+				if type(prevBegin) == "function" then return prevBegin(...) end
+			end
+			ns.EndEval = function(...)
+				local r
+				if type(prevEnd) == "function" then r = prevEnd(...) end
+				evalDepth = evalDepth - 1
+				return r
+			end
+			local q = {}
+			_G.C_Timer = { After = function(_, fn) q[#q + 1] = fn end }
+			local stagesSeen = {}
+			local asyncOut = nil
+			local _, finNow = EFE.BuildDatasetAsync({ econKey = econ, forceRebuild = true }, function(d)
+				asyncOut = d
+			end, function(_, stage)
+				stagesSeen[stage] = true
+			end)
+			eq(finNow, false, "G14-F14: 30-day cold ledger yields in pass0_ledger within <= 6.0ms")
+			eq(evalDepth, 0, "G14-F14: evalDepth == 0 after pass0_ledger yield")
+			local guard = 0
+			while #q > 0 and guard < 200 do
+				guard = guard + 1
+				local t0 = simMs
+				table.remove(q, 1)()
+				local dt = simMs - t0
+				if dt > maxSliceMs then maxSliceMs = dt end
+				eq(evalDepth, 0, "G14-F14: evalDepth == 0 after slice #" .. tostring(guard))
+			end
+			check(stagesSeen["pass0_ledger"] == true, "G14-F14: pass0_ledger reported yielded progress")
+			check(asyncOut ~= nil and #asyncOut.rows == 6, "G14-F14: Yielded pass0_ledger + pass2b completed full dataset")
+			check(maxSliceMs <= 12.0, "G14-F14: Every yielded slice respected budget boundary (sim max=" .. tostring(maxSliceMs) .. ")")
+		end)
+		_G.C_Timer = prevTimer
+		_G.debugprofilestop = prevProf
+		ns.BeginEval = prevBegin
+		ns.EndEval = prevEnd
+		if not ok14 then error(err14, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 15: Spec B F15 (One-Way Comp Ceiling, Browse liveCount=2, Dagger Split) & F16 (1/N Traps)
+---------------------------------------------------------------------------------------------------
+do
+	withSyntheticEnv(function()
+		local econ = "EF-G15-Comp"
+		local ts = 1796083200
+		local dayNum = math.floor(ts / 86400)
+		local prevGetItem = ArmoryData.GetItem
+		local prevCraftPool = ArmoryData.GetCraftSuffixPool
+		local prevRecipes = ns.RECIPES_BY_OUTPUT
+		local prevItemBop = ns.ITEM_BOP
+
+		local ok15, err15 = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = {}
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetLinkVerifiedVendorSell = function() return 1000, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.0 } end
+			ns.GetItemMarketPrice = function() return 50000, "Mock", 3 end
+			ns.ComputeSmartCraftCost = function() return nil end
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+
+			-- Synthetic Lv 50 Cloth Chests & Weapons to verify every F15 rule deterministically
+			local synItems = {
+				-- 99101: +18 All SP Cloth Robe (25g target) -> MUST NOT be capped by +20 Nature (99102) / +20 Arcane (99103)!
+				[99101] = { id = 99101, name = "Robe of All Spellpower", reqLv = 50, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_ROBE", stats = { sp = 18 } },
+				[99102] = { id = 99102, name = "Robe of Nature",         reqLv = 50, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_ROBE", stats = { nature = 20 } },
+				[99103] = { id = 99103, name = "Robe of Arcane",         reqLv = 50, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_ROBE", stats = { arcane = 20 } },
+				-- 99104: +21 Shadow Robe (35g target) -> MUST BE capped by two +19 All SP robes (19 >= 0.90*21=18.9, while 99101 +18 < 18.9 excluded) at floor(11g*0.95) = 10g 45s!
+				[99104] = { id = 99104, name = "Robe of Shadow",         reqLv = 50, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_ROBE", stats = { shadow = 21 } },
+				[99105] = { id = 99105, name = "All SP Sub A",           reqLv = 50, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_CHEST", stats = { sp = 19 } },
+				[99106] = { id = 99106, name = "All SP Sub B",           reqLv = 50, ilvl = 55, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_CHEST", stats = { sp = 19 } },
+				-- Browse liveCount=2 single-snipe immunity (Lv 40 Cloth Head: 99110 target 30g; 99111 Browse 50s qty=2; 99112 Browse 15g qty=1)
+				[99110] = { id = 99110, name = "Shadow Cowl Target",     reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_HEAD", stats = { shadow = 18 } },
+				[99111] = { id = 99111, name = "Shadow Cowl Snipe",      reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_HEAD", stats = { shadow = 19 } },
+				[99112] = { id = 99112, name = "Shadow Cowl Anchor",     reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_HEAD", stats = { shadow = 19 } },
+				-- Dagger (sub=15) vs 1H Sword (sub=7) split at Lv 45: two cheap swords MUST NOT cap a dagger!
+				[99120] = { id = 99120, name = "Assassin Dagger",        reqLv = 45, ilvl = 50, q = 2, cid = 2, sub = 15, equipLoc = "INVTYPE_WEAPON", stats = { agi = 14, ap = 20 } },
+				[99121] = { id = 99121, name = "Cheap Sword A",          reqLv = 45, ilvl = 50, q = 2, cid = 2, sub = 7,  equipLoc = "INVTYPE_WEAPON", stats = { agi = 16, ap = 24 } },
+				[99122] = { id = 99122, name = "Cheap Sword B",          reqLv = 45, ilvl = 50, q = 2, cid = 2, sub = 7,  equipLoc = "INVTYPE_WEAPON", stats = { agi = 16, ap = 24 } },
+				-- Self-exclusion only item in Lv 35 Wrist slot (even with liveCount=3)
+				[99130] = { id = 99130, name = "Solo Shadow Bracers",    reqLv = 35, ilvl = 40, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WRIST", stats = { shadow = 14 } },
+			}
+			ArmoryData.GetItem = function(id)
+				if synItems[id] then return synItems[id] end
+				return prevGetItem(id)
+			end
+
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 99101, itemKey = { itemID = 99101, itemLevel = 55, itemSuffix = 0 }, minPrice = 60000,  totalQuantity = 1 },
+				{ itemID = 99102, itemKey = { itemID = 99102, itemLevel = 55, itemSuffix = 0 }, minPrice = 20000,  totalQuantity = 1 },
+				{ itemID = 99103, itemKey = { itemID = 99103, itemLevel = 55, itemSuffix = 0 }, minPrice = 20000,  totalQuantity = 1 },
+				{ itemID = 99104, itemKey = { itemID = 99104, itemLevel = 55, itemSuffix = 0 }, minPrice = 40000,  totalQuantity = 1 },
+				{ itemID = 99105, itemKey = { itemID = 99105, itemLevel = 55, itemSuffix = 0 }, minPrice = 100000, totalQuantity = 1 },
+				{ itemID = 99106, itemKey = { itemID = 99106, itemLevel = 55, itemSuffix = 0 }, minPrice = 110000, totalQuantity = 1 },
+				{ itemID = 99110, itemKey = { itemID = 99110, itemLevel = 45, itemSuffix = 0 }, minPrice = 40000,  totalQuantity = 1 },
+				{ itemID = 99111, itemKey = { itemID = 99111, itemLevel = 45, itemSuffix = 0 }, minPrice = 5000,   totalQuantity = 2 }, -- Browse liveCount=2 -> ONLY 1 unit!
+				{ itemID = 99112, itemKey = { itemID = 99112, itemLevel = 45, itemSuffix = 0 }, minPrice = 150000, totalQuantity = 1 },
+				{ itemID = 99120, itemKey = { itemID = 99120, itemLevel = 50, itemSuffix = 0 }, minPrice = 50000,  totalQuantity = 1 },
+				{ itemID = 99121, itemKey = { itemID = 99121, itemLevel = 50, itemSuffix = 0 }, minPrice = 15000,  totalQuantity = 1 },
+				{ itemID = 99122, itemKey = { itemID = 99122, itemLevel = 50, itemSuffix = 0 }, minPrice = 16000,  totalQuantity = 1 },
+				{ itemID = 99130, itemKey = { itemID = 99130, itemLevel = 40, itemSuffix = 0 }, minPrice = 20000,  totalQuantity = 3 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			local function seedT2(id, ilv, ask)
+				local k = ArmoryDB.MakeKey(id, ilv, 0)
+				_G.MerchantMasterDB.armoryVariantHist[econ][k] =
+					string.format("v1:%d,%d,0,0,2,2;%d,%d,0,0,2,2;%d,%d,0,0,2,2", dayNum - 2, ask, dayNum - 1, ask, dayNum, ask)
+			end
+			-- Give 99101 raw T2 = 25g (hist 277778 * 0.90 = 250000), 99104 raw T2 = 35g (hist 388889 * 0.90 = 350000)
+			seedT2(99101, 55, 277778)
+			seedT2(99104, 55, 388889)
+			seedT2(99110, 45, 333334) -- raw T2 = 30g
+			seedT2(99120, 50, 222223) -- raw T2 = 20g
+			seedT2(99130, 40, 222223) -- raw T2 = 20g
+
+			EFE.Invalidate()
+			local ds = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+
+			local rAllSP = ds.rowsByKey[ArmoryDB.MakeKey(99101, 55, 0)]
+			local rShad  = ds.rowsByKey[ArmoryDB.MakeKey(99104, 55, 0)]
+			local rCowl  = ds.rowsByKey[ArmoryDB.MakeKey(99110, 45, 0)]
+			local rDag   = ds.rowsByKey[ArmoryDB.MakeKey(99120, 50, 0)]
+			local rSolo  = ds.rowsByKey[ArmoryDB.MakeKey(99130, 40, 0)]
+
+			-- 99101 (+18 All SP) is capped by 99105/99106 (+19 All SP at 10g/11g -> 10g 45s), NEVER by 2g Nature/Arcane!
+			eq(rAllSP.isCompCapped, true, "G15-F15: +18 All SP capped by +19 All SP (NOT by 2g Nature/Arcane)")
+			eq(rAllSP.compCeilingCopper, 104500, "G15-F15: +18 All SP ceiling is 10g 45s from +19 All SP (NOT 1g 90s from 2g Nature/Arcane!)")
+			eq(rShad.isCompCapped, true, "G15-F15: +21 Shadow capped one-way by two +19 All SP robes (19 >= 0.90*21, +18 excluded)")
+			eq(rShad.compCeilingCopper, 104500, "G15-F15: +21 Shadow compCeilingCopper == floor(11g * 0.95) == 104500")
+			eq(rShad.targetEvalPrice, 104500, "G15-F15: Comp cap clamps row.targetEvalPrice == 104500")
+			eq(rShad.avgSellCopper, 104500, "G15-F15: Comp cap clamps T2 row.avgSellCopper == 104500")
+			eq(rShad.rawAvgSellCopper, 350000, "G15-F15: Comp cap preserves pre-cap rawAvgSellCopper == 350000")
+			eq(rShad.compCeilingSubName, "All SP Sub B", "G15-F15: compCeilingSubName identifies 2nd credible unit substitute")
+
+			-- Browse liveCount=2 single-snipe immunity: 50s snipe contributes ONLY 1 unit; 2nd unit is 15g -> ceiling 14g 25s!
+			eq(rCowl.isCompCapped, true, "G15-F15: Browse 50s (qty=2) + 15g (qty=1) anchors on 2nd unit (15g)")
+			eq(rCowl.compCeilingCopper, 142500, "G15-F15: Browse single-snipe 50s liveCount=2 does NOT collapse ceiling to 47s 50c (got 14g 25s)")
+
+			-- Dagger vs Sword split
+			eq(rDag.isCompCapped, false, "G15-F15: Cheap 1H Swords (sub=7) NEVER cap a Dagger (sub=15)")
+
+			-- Self-exclusion
+			eq(rSolo.isCompCapped, false, "G15-F15: Solo item never self-caps")
+
+			-- F16: 40-suffix 10s-mat spam trap + fixed 0.90x below-mat steal + unpriced BoP reagent fail-closed
+			local synCraftItems = {
+				[99201] = { id = 99201, name = "Spam Roll Cloak",   reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_CLOAK", stats = { sta = 5 } },
+				[99202] = { id = 99202, name = "Fixed Craft Belt",  reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WAIST", stats = { int = 12 } },
+				[99203] = { id = 99203, name = "BoP Orb Chest",     reqLv = 55, ilvl = 60, q = 3, cid = 4, sub = 1, equipLoc = "INVTYPE_CHEST", stats = { sp = 25 } },
+			}
+			ArmoryData.GetItem = function(id)
+				if synCraftItems[id] then return synCraftItems[id] end
+				return prevGetItem(id)
+			end
+			ArmoryData.GetCraftSuffixPool = function(id)
+				if id == 99201 then return { count = 40 } end
+				return prevCraftPool(id)
+			end
+			ns.RECIPES_BY_OUTPUT = {
+				[99201] = { { reagents = { { 1111, 1 } }, numMade = 1 } },
+				[99202] = { { reagents = { { 2222, 1 } }, numMade = 1 } },
+				[99203] = { { reagents = { { 3333, 1 } }, numMade = 1 } },
+			}
+			ns.ITEM_BOP = { [3333] = true }
+			ns.ComputeSmartCraftCost = function(reagents)
+				local rid = reagents and reagents[1] and reagents[1][1]
+				if rid == 1111 then return 1000, { { itemID = 1111, unitCost = 1000 } } end  -- 10s mats!
+				if rid == 2222 then return 10000, { { itemID = 2222, unitCost = 10000 } } end -- 1g mats!
+				return 5000, { { itemID = 3333, unitCost = 5000 } }
+			end
+			ns.GetItemMarketPrice = function() return 5000, "Mock", 3 end -- baseAnchor = 50s
+
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				-- 99201: 40-suffix 10s-mat spam at 1g (target 2g, baseAnchor 50s -> 10s <= 50s*0.55) -> isCraftedGlut == true!
+				{ itemID = 99201, itemKey = { itemID = 99201, itemLevel = 45, itemSuffix = 14340 }, minPrice = 10000, totalQuantity = 2 },
+				{ itemID = 99201, itemKey = { itemID = 99201, itemLevel = 45, itemSuffix = 14341 }, minPrice = 5000,  totalQuantity = 2 },
+				-- 99202: fixed pool=1 craft bought at 90s (0.90x of 1g mats, target 2.5g) -> isSteal -> isCraftedGlut == false!
+				{ itemID = 99202, itemKey = { itemID = 99202, itemLevel = 45, itemSuffix = 0 },     minPrice = 9000,  totalQuantity = 2 },
+				-- 99203: BoP reagent 3333 -> baseCraftCost == nil -> fail-closed isCraftedGlut == false!
+				{ itemID = 99203, itemKey = { itemID = 99203, itemLevel = 60, itemSuffix = 0 },     minPrice = 50000, totalQuantity = 2 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+			seedT2(99201, 45, 22223)
+			_G.MerchantMasterDB.armoryVariantHist[econ][ArmoryDB.MakeKey(99201, 45, 14340)] =
+				string.format("v1:%d,22223,0,0,2,2;%d,22223,0,0,2,2;%d,22223,0,0,2,2", dayNum - 2, dayNum - 1, dayNum)
+			seedT2(99202, 45, 27778)
+			seedT2(99203, 60, 222223)
+
+			EFE.Invalidate()
+			local dsCraft = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+			local rSpam = dsCraft.rowsByKey[ArmoryDB.MakeKey(99201, 45, 14340)]
+			local rSteal = dsCraft.rowsByKey[ArmoryDB.MakeKey(99202, 45, 0)]
+			local rBop = dsCraft.rowsByKey[ArmoryDB.MakeKey(99203, 60, 0)]
+			eq(rSpam.isCraftedGlut, true, "G15-F16: 40-suffix 10s-mat spam craft at 1g caught as isCraftedGlut == true")
+			eq(rSteal.isCraftedGlut, false, "G15-F16: Fixed pool=1 craft bought at 0.90x mats kept as genuine steal (isCraftedGlut == false)")
+			eq(rBop.baseCraftCost, nil, "G15-F16: Recipe with BoP reagent fails closed (baseCraftCost == nil)")
+			eq(rBop.isCraftedGlut, false, "G15-F16: BoP-reagent craft is NOT falsely flagged as glut")
+
+			-- hideCraftedGlut default ON hides rSpam; toggling OFF reveals rSpam
+			local fHide = EFE.FilterAndSortOpportunities(dsCraft, { hideCraftedGlut = true, minProfitCopper = 0, minRoiPct = 0 })
+			local fShow = EFE.FilterAndSortOpportunities(dsCraft, { hideCraftedGlut = false, minProfitCopper = 0, minRoiPct = 0 })
+			local sawSpamHide, sawSpamShow = false, false
+			for _, rr in ipairs(fHide) do if rr.variantKey == rSpam.variantKey then sawSpamHide = true end end
+			for _, rr in ipairs(fShow) do if rr.variantKey == rSpam.variantKey then sawSpamShow = true end end
+			eq(sawSpamHide, false, "G15-F16: hideCraftedGlut=true hides 40-suffix spam trap")
+			eq(sawSpamShow, true, "G15-F16: hideCraftedGlut=false reveals crafted trap")
+		end)
+		ArmoryData.GetItem = prevGetItem
+		ArmoryData.GetCraftSuffixPool = prevCraftPool
+		ns.RECIPES_BY_OUTPUT = prevRecipes
+		ns.ITEM_BOP = prevItemBop
+		if not ok15 then error(err15, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 16: Spec B F19 (Refund-Aware Deposits, sold=0 exp=3, dmr=nil, 2h Hint & ReconcileTests lostDep)
+---------------------------------------------------------------------------------------------------
+do
+	-- 16A. Model floor 0.25 vs Personal 0.0 floor + grossMargin <= 0 -> dmr=nil & isDepositTrap=false
+	local mFloor = EFE.ComputeDepositMetrics(10000, 50000, 100000, 8, 1.0, false, "model")
+	approx(mFloor.expFailedRelists, 0.25, 0.001, "G16-F19: Model expRelists=1.0 enforces 0.25 failed-relist floor")
+	local pZero = EFE.ComputeDepositMetrics(10000, 50000, 100000, 8, 1.0, false, "personal")
+	approx(pZero.expFailedRelists, 0.0, 0.001, "G16-F19: Personal expRelists=1.0 allows 0.0 failed relists (100% winning seller)")
+	eq(pZero.expDepositBurn, 0, "G16-F19: Personal 0 failed relists -> 0 expDepositBurn")
+
+	-- Zero 0% green DMR + [TRAP] contradiction: even if depPerRelist > 0.25*grossMargin, expFailedRelists==0 is NOT a trap
+	local pZeroHighDep = EFE.ComputeDepositMetrics(50000, 50000, 60000, 8, 1.0, false, "personal")
+	eq(pZeroHighDep.isDepositTrap, false, "G16-F19: expFailedRelists==0 never triggers isDepositTrap (no 0% green + [TRAP])")
+	approx(pZeroHighDep.dmr, 0.0, 0.001, "G16-F19: dmr == 0.0 when expFailedRelists == 0")
+
+	-- grossMargin <= 0 -> dmr == nil & isDepositTrap == false
+	local negMargin = EFE.ComputeDepositMetrics(10000, 100000, 100000, 8, 3.0, false, "model")
+	eq(negMargin.dmr, nil, "G16-F19: grossMargin <= 0 yields dmr == nil (never >99%)")
+	eq(negMargin.isDepositTrap, false, "G16-F19: grossMargin <= 0 yields isDepositTrap == false")
+
+	-- Honest linear-exposure 2h hint:
+	-- Passive-only 8h trap (dep8h=20% -> 4x dep2h, passive expires scale 4x -> identical burn -> NO false 2h hint!)
+	local passiveTrap = EFE.ComputeDepositMetrics(50000, 50000, 80000, 8, 2.0, false, "model")
+	eq(passiveTrap.isDepositTrap, true, "G16-F19: Passive 8h trap flagged isDepositTrap == true")
+	eq(passiveTrap.suggest2hHint, false, "G16-F19: Linear 2.5%/h passive expiry does NOT falsely recommend 2h")
+
+	-- Active-cancel 8h trap (personal: sold=1, exp=0, nonRepriceCancels=4 -> activeFailed=2.0 -> 2h genuinely saves 75%!)
+	local activeCancelTrap = EFE.ComputeDepositMetrics(40000, 50000, 85000, 8, 3.0, false, "personal", {
+		soldCount60 = 1, expireCount = 0, nonRepriceCancelCount = 4,
+	})
+	eq(activeCancelTrap.isDepositTrap, true, "G16-F19: Active-cancel 8h trap flagged isDepositTrap == true")
+	eq(activeCancelTrap.suggest2hHint, true, "G16-F19: Active-cancel 8h trap surfaces genuine 2h savings hint")
+	check(type(activeCancelTrap.hint2hText) == "string" and activeCancelTrap.hint2hText:find("Switch to 2h duration", 1, true) ~= nil,
+		"G16-F19: hint2hText contains honest 2h duration guidance")
+
+	-- 16B. sold=0, exp=3 -> failedPerSale == 3.0, personalRelistsPerSale == 4.0, expFailedRelists == 3.0 & ReconcileTests lostDep
+	withSyntheticEnv(function()
+		local econ = "EF-G16-Dep"
+		local charKey = "EF-G16-Dep-Forever-Orc"
+		local ts = 1796083200
+		_G.time = function() return ts end
+		_G.MerchantMasterDB = { chars = { [charKey] = { name = "Orc", economy = econ } } }
+		_G.MerchantMasterLedgerDB = {}
+		ns.DetectActiveEconomy = function() return econ end
+		ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+		ArmoryDB.Init(_G.MerchantMasterDB)
+		Store.Init()
+
+		-- 0 sold, 3 expires for 10025
+		for i = 1, 3 do
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_EXPIRE",
+				itemID = 10025, qty = 1, unit = 0, total = 0,
+				time = ts - i * 3600, extra = { name = "Shadoweave Mask", depLost = 1000 },
+			})
+		end
+		EFE.Invalidate()
+		local pIdx = EFE.BuildPersonalHistoryIndex(econ)
+		local pRec = EFE.GetPersonalRecord(pIdx, 10025, 0)
+		check(pRec ~= nil, "G16-F19: Personal record built for 0 sold / 3 expires")
+		approx(pRec.personalRelistsPerSale, 4.0, 0.001,
+			"G16-F19: sold=0 exp=3 -> failedPerSale=3.0 -> personalRelistsPerSale=4.0 (all 3 expires counted!)")
+
+		-- ReconcileTests refunded-deposit fix: test started AFTER AH_POST (buyCopper=10g, depositSpent=0, relistCount=0),
+		-- sold at 20g (fee=1g, depReturned=2g, row.total=21g) -> netRealized == +9g (90000c, NOT +11g!)
+		local tAfter = EFE.StartTest(econ, {
+			itemID = 10025, itemLevel = 0, suffixID = 0, name = "Shadoweave Mask",
+			buyCopper = 100000, targetCopper = 200000, durationHours = 8,
+			depPerRelist = 20000, maxRelists = 2, depositBudget = 40000, startedAt = ts + 100,
+		})
+		Store.Append({
+			char = charKey, econ = econ, type = "AH_SELL",
+			itemID = 10025, qty = 1, unit = 200000, total = 210000,
+			time = ts + 300,
+			extra = { name = "Shadoweave Mask", gross = 200000, fee = 10000, depositReturned = 20000, saleAt = ts + 250 },
+		})
+		local rSum = EFE.ReconcileTests(econ)
+		eq(rSum.soldCount, 1, "G16-F19: ReconcileTests settled post-AH_POST test")
+		eq(tAfter.netRealized, 90000,
+			"G16-F19: ReconcileTests excludes refunded depositReturned when depositSpent=0 -> +9g (90000c, not +11g)")
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 17: Spec B F20-F21 (Capture AH_BUY Variant, FIFO TTS/Net, isRepriceCancel, 7 empScore Checkpoints & 4-State Lists)
+---------------------------------------------------------------------------------------------------
+do
+	-- 17A. All 7 exact EFE.ComputeEmpScore numeric checkpoints (F21)
+	local s1 = EFE.ComputeEmpScore(0, 1, 0, 0, 0, 500, nil)
+	eq(s1, 4, "G17-F21: Checkpoint 1: 0/1 (lostDep>0) -> empScore == 4")
+	local s2 = EFE.ComputeEmpScore(0, 3, 0, 0, 0, 1500, nil)
+	eq(s2, 3, "G17-F21: Checkpoint 2: 0/3 (lostDep>0) -> empScore == 3")
+	local s3, eff3 = EFE.ComputeEmpScore(0, 0, 0, 0, 0, 3000, nil)
+	eq(s3, nil, "G17-F21: Checkpoint 3: 0/0/3 active reprices (nonRep=0 -> effSettled=0) -> empScore == nil ('-')")
+	eq(eff3, 0, "G17-F21: Checkpoint 3: effSettled == 0 for active reprices only")
+	local s4 = EFE.ComputeEmpScore(0, 19, 0, 0, 0, 9500, nil)
+	eq(s4, 1, "G17-F21: Checkpoint 4: 0/19 (lostDep>0) -> empScore == 1 (1 is reachable)")
+	-- Neutral raw01 = 0.50: sold=1, exp=2, nonRep=0, costed=0, tts=10 -> 0.45*(1/3) + 0.25*(0.5) + 0.15*(1.0) + 0.15*(0.5) = 0.50
+	local s5 = EFE.ComputeEmpScore(1, 2, 0, 0, 0, 0, 10)
+	eq(s5, 6, "G17-F21: Checkpoint 5: Neutral shrunk01=0.50 -> empScore == 6")
+	local s6 = EFE.ComputeEmpScore(2, 0, 6, 2, 370000, 0, 6)
+	eq(s6, 7, "G17-F21: Checkpoint 6: 2 costed sales (6h, +37g), 0 exp, 6 non-reprice cancels -> empScore == 7")
+	local s7 = EFE.ComputeEmpScore(2, 0, 0, 2, 100000, 0, 6)
+	eq(s7, 8, "G17-F21: Checkpoint 7: 2 costed sales (6h, +10g), 0 exp, 0 cancels -> empScore == 8")
+
+	-- 17B. Capture.lua AH_BUY variant capture (PlaceBid + mail invoice) & per-pKey 60d FIFO TTS/Net, mob loot exclusion,
+	--      isRepriceCancel, 21d vs 60d split, cohort fallback & 4-state SetListStatus
+	withSyntheticEnv(function()
+		local econ = "EF-G17-Emp"
+		local charKey = "EF-G17-Emp-Forever-Flip"
+		local ts = 1796083200
+		local prevAppChar = app.charKey
+		local prevCAH = _G.C_AuctionHouse
+		local prevInboxNum = _G.GetInboxNumItems
+		local prevInboxHdr = _G.GetInboxHeaderInfo
+		local prevInboxItem = _G.GetInboxItem
+		local prevInboxLink = _G.GetInboxItemLink
+		local prevInvoice = _G.GetInboxInvoiceInfo
+		local prevMoney = _G.GetMoney
+		local prevCombat = _G.InCombatLockdown
+		local prevGetItemCount = _G.GetItemCount
+		local prevCItemGetCount = _G.C_Item and _G.C_Item.GetItemCount or nil
+
+		local ok17, err17 = pcall(function()
+			_G.time = function() return ts end
+			_G.GetMoney = function() return 9000000 end
+			_G.InCombatLockdown = function() return false end
+			_G.MerchantMasterDB = { chars = { [charKey] = { name = "Flip", economy = econ } } }
+			_G.MerchantMasterLedgerDB = {}
+			app.charKey = charKey
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetLinkVerifiedVendorSell = function() return 1000, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.0 } end
+			ns.GetItemMarketPrice = function() return 50000, "Mock", 2 end
+			ns.ComputeSmartCraftCost = function() return nil end
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+			Capture._testReady = true
+
+			-- F20 Capture: PlaceBid -> AUCTION_HOUSE_PURCHASE_COMPLETED preserves itemLink/variant even if itemName uncached
+			local glName = "Green Lens of Shadow Wrath"
+			local glLink = "|cff1eff00|Hitem:10504::::::14340:45|h[" .. glName .. "]|h|r"
+			_G.C_AuctionHouse = {
+				GetAuctionInfoByID = function(aid)
+					if aid == 88001 then
+						return {
+							auctionID = 88001, itemID = 10504,
+							itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 },
+							itemLink = glLink, itemName = glName,
+							buyoutAmount = 150000, quantity = 1,
+						}
+					end
+					return nil
+				end,
+				PlaceBid = function() end,
+				GetNumOwnedAuctions = function() return 0 end,
+			}
+			Capture.InstallHooks()
+			_G.C_AuctionHouse.PlaceBid(88001, 150000)
+			Capture.OnEvent(nil, "AUCTION_HOUSE_PURCHASE_COMPLETED", 88001)
+
+			-- F20 Capture: Offline buyer invoice mail preserves attachedLink -> extra.itemLink & extra.variant
+			local whaleName = "Green Lens of the Whale"
+			local whaleLink = "|cff1eff00|Hitem:10504::::::14341:45|h[" .. whaleName .. "]|h|r"
+			_G.GetInboxNumItems = function() return 1, 1 end
+			_G.GetInboxHeaderInfo = function(idx)
+				if idx ~= 1 then return nil end
+				return 134400, 134400, "Auction House", "Auction won: " .. whaleName, 0, 0, 29, 1, false, false, false, false, false
+			end
+			_G.GetInboxItem = function(idx)
+				if idx ~= 1 then return nil end
+				return whaleName, 10504, 134400, 1, 2, true
+			end
+			_G.GetInboxItemLink = function(idx)
+				return (idx == 1) and whaleLink or nil
+			end
+			_G.GetInboxInvoiceInfo = function(idx)
+				if idx ~= 1 then return nil end
+				return "buyer", whaleName, "SellerBob", 10000, 0, 0, 0, 0, 0, 1, false
+			end
+			local bagLensQty = 0
+			_G.GetItemCount = function(id) return (id == 10504) and bagLensQty or 0 end
+			if _G.C_Item then _G.C_Item.GetItemCount = _G.GetItemCount end
+			local prevTimerAfter = _G.C_Timer and _G.C_Timer.After
+			if _G.C_Timer then _G.C_Timer.After = function() end end
+			Capture.OnEvent(nil, "MAIL_SHOW")
+			Capture.OnEvent(nil, "MAIL_INBOX_UPDATE")
+			Capture._preTakeMail(1, 1)
+			bagLensQty = 1
+			Capture.OnEvent(nil, "BAG_UPDATE_DELAYED")
+			if _G.C_Timer then _G.C_Timer.After = prevTimerAfter end
+
+			local sawBidBuy, sawMailBuy = false, false
+			local todayKey = Store.DayKey(ts)
+			Store.IterDays(todayKey, todayKey, function(_, rows)
+				for _, r in ipairs(rows) do
+					if r.type == "AH_BUY" and r.itemID == 10504 and r.extra then
+						if r.unit == 150000 and r.extra.itemLink == glLink then
+							sawBidBuy = true
+						end
+						if r.unit == 10000 and r.extra.itemLink == whaleLink then
+							sawMailBuy = true
+						end
+					end
+				end
+			end)
+			check(sawBidBuy, "G17-F20: PlaceBid -> AUCTION_HOUSE_PURCHASE_COMPLETED preserves AH_BUY itemLink/variant")
+			check(sawMailBuy, "G17-F20: Offline buyer invoice mail preserves attachedLink on AH_BUY row")
+
+			-- F20-F21 Per-pKey FIFO TTS/Net, mob loot exclusion, isRepriceCancel, 21d vs 60d split, cohort & 4-state lists
+			_G.MerchantMasterLedgerDB = {}
+			Store.Init()
+			EFE.Invalidate()
+
+			local t0 = ts - 10 * 86400
+			-- 1) Buy Whale @ 1g (t0), Buy Shadow Wrath @ 15g (t0+100), cancel/repost 4x over 5 days (120h), sell @ 40g (fee 2g)
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_BUY",
+				itemID = 10504, qty = 1, unit = 10000, total = -10000,
+				time = t0, extra = { name = whaleName, variant = whaleName },
+			})
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_BUY",
+				itemID = 10504, qty = 1, unit = 150000, total = -150000,
+				time = t0 + 100, extra = { name = glName, variant = glName },
+			})
+			for rp = 1, 4 do
+				local cTs = t0 + rp * 86400
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_CANCEL",
+					itemID = 10504, qty = 1, unit = 400000, total = 0,
+					time = cTs, extra = { name = glName, variant = glName, depLost = 0 },
+				})
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_POST",
+					itemID = 10504, qty = 1, unit = 395000, total = -1000,
+					time = cTs + 600, extra = { name = glName, variant = glName }, -- <= 3600s -> isRepriceCancel!
+				})
+			end
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_SELL",
+				itemID = 10504, qty = 1, unit = 400000, total = 380000,
+				time = t0 + 100 + 120 * 3600,
+				extra = { name = glName, variant = glName, gross = 400000, fee = 20000 },
+			})
+			-- 2) Mob-looted "of Stamina" (no AH_BUY) sold @ 8g -> costedSales == 0, realizedNetProfit == 0!
+			local stamName = "Green Lens of Stamina"
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_SELL",
+				itemID = 10504, qty = 1, unit = 80000, total = 76000,
+				time = t0 + 3600,
+				extra = { name = stamName, variant = stamName, gross = 80000, fee = 4000 },
+			})
+			-- 3) 35-day-old sale on 10025: counts in 60d empScore (soldCount60=1) but NOT in 21d T1 (soldCount=0)!
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_BUY",
+				itemID = 10025, qty = 1, unit = 40000, total = -40000,
+				time = ts - 36 * 86400, extra = { name = "Shadoweave Mask", variant = "Shadoweave Mask" },
+			})
+			Store.Append({
+				char = charKey, econ = econ, type = "AH_SELL",
+				itemID = 10025, qty = 1, unit = 120000, total = 114000,
+				time = ts - 35 * 86400, extra = { name = "Shadoweave Mask", variant = "Shadoweave Mask", gross = 120000, fee = 6000 },
+			})
+			-- 4) Active-reprice-only item (18407): 0 sold, 0 exp, 3 undercut reprices -> NOT banned, empScore == nil!
+			for rp = 1, 3 do
+				local cTs = t0 + rp * 7200
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_CANCEL",
+					itemID = 18407, qty = 1, unit = 100000, total = 0,
+					time = cTs, extra = { name = "Felcloth Gloves", variant = "Felcloth Gloves", depLost = 500 },
+				})
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_POST",
+					itemID = 18407, qty = 1, unit = 98000, total = -500,
+					time = cTs + 300, extra = { name = "Felcloth Gloves", variant = "Felcloth Gloves" },
+				})
+			end
+			-- 5) Auto-Bad item (7553): 0 sold, 3 expires -> empScore=3, listStatus=="bad"
+			for ei = 1, 3 do
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_EXPIRE",
+					itemID = 7553, qty = 1, unit = 0, total = 0,
+					time = t0 + ei * 3600, extra = { name = "Band of the Unicorn", variant = "Band of the Unicorn", depLost = 500 },
+				})
+			end
+			-- 6) Auto-Good item + Cohort seed (5 settled sales in 40_49|cloth|of Shadow Wrath for cohort >= 5!)
+			for si = 1, 5 do
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_BUY",
+					itemID = 10025, qty = 1, unit = 40000, total = -40000,
+					time = t0 + si * 7200, extra = { name = "Shadoweave Mask of Shadow Wrath", variant = "Shadoweave Mask of Shadow Wrath" },
+				})
+				Store.Append({
+					char = charKey, econ = econ, type = "AH_SELL",
+					itemID = 10025, qty = 1, unit = 150000, total = 142500,
+					time = t0 + si * 7200 + 3600,
+					extra = { name = "Shadoweave Mask of Shadow Wrath", variant = "Shadoweave Mask of Shadow Wrath", gross = 150000, fee = 7500 },
+				})
+			end
+
+			EFE.Invalidate()
+			local pIdx = EFE.BuildPersonalHistoryIndex(econ)
+			local rShad = EFE.GetPersonalRecord(pIdx, 10504, 14340)
+			check(rShad ~= nil, "G17-F20: Shadow Wrath personal record built")
+			approx(rShad.medianTtsHours, 120.0, 0.1, "G17-F20: True FIFO holding TTS == 120h across 4 relists")
+			eq(rShad.costedSales, 1, "G17-F20: costedSales == 1")
+			eq(rShad.realizedNetProfit, 230000, "G17-F20: Variant-exact realizedNetProfit == 38g - 15g == +23g (uncontaminated by 1g Whale)")
+			eq(rShad.repriceCancelCount, 4, "G17-F21: All 4 <=3600s cancel+repost pairs counted as repriceCancelCount")
+			eq(rShad.nonRepriceCancelCount, 0, "G17-F21: nonRepriceCancelCount == 0 for active reprices")
+
+			local rStam = EFE.GetPersonalRecord(pIdx, 10504, "of Stamina")
+			check(rStam ~= nil, "G17-F20: Mob-looted Stamina personal record exists")
+			eq(rStam.costedSales, 0, "G17-F20: Mob loot without AH_BUY has costedSales == 0")
+			eq(rStam.realizedNetProfit, 0, "G17-F20: Mob loot excluded from realizedNetProfit")
+
+			local rOld35 = EFE.GetPersonalRecord(pIdx, 10025, 0)
+			check(rOld35 ~= nil, "G17-F21: 35d-old sale visible in 60d personal record")
+			eq(rOld35.soldCount60, 1, "G17-F21: 35d-old sale counted in soldCount60")
+			eq(rOld35.soldCount, 0, "G17-F21: 35d-old sale EXCLUDED from 21d T1 soldCount")
+			check(rOld35.empScore ~= nil, "G17-F21: 35d-old sale still computes 60d empScore")
+
+			local rRepriceOnly = EFE.GetPersonalRecord(pIdx, 18407, 0)
+			check(rRepriceOnly ~= nil and rRepriceOnly.empScore == nil and rRepriceOnly.nonRepriceCancelCount == 0,
+				"G17-F21: Active-reprice-only item (0/0/3 reprices) keeps empScore == nil")
+
+			-- Build dataset to verify Auto-Good, Auto-Bad, Cohort fallback non-contamination & 4-state SetListStatus
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0,  itemSuffix = 14340 }, minPrice = 50000, totalQuantity = 2 }, -- Auto-Good!
+				{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0,  itemSuffix = 0 },     minPrice = 50000, totalQuantity = 2 }, -- Reprice-only (NOT Bad!)
+				{ itemID = 7553,  itemKey = { itemID = 7553,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 40000, totalQuantity = 2 }, -- Auto-Bad!
+				{ itemID = 10024, itemKey = { itemID = 10024, itemLevel = 0,  itemSuffix = 14340 }, minPrice = 40000, totalQuantity = 2 }, -- Cohort fallback (no item history, 40_49|cloth|of Shadow Wrath >= 5!)
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			EFE.Invalidate()
+			local dsEmp = EFE.BuildDataset({ econKey = econ, forceRebuild = true })
+			local rowGood = dsEmp.rowsByKey[ArmoryDB.MakeKey(10025, 0, 14340)]
+			local rowRep  = dsEmp.rowsByKey["18407"]
+			local rowBad  = dsEmp.rowsByKey["7553"]
+			local rowCoh  = dsEmp.rowsByKey[ArmoryDB.MakeKey(10024, 0, 14340)]
+
+			eq(rowGood.empScoreSource, "item", "G17-F21: Auto-Good row uses item empScore")
+			eq(rowGood.listStatus, "good", "G17-F21: costedSales>=2, empScore>=7, net>0 -> Auto-Good")
+			eq(rowGood.listReason, "auto_good", "G17-F21: listReason == 'auto_good'")
+			eq(rowRep.listStatus, nil, "G17-F21: 0/0/3 active reprices is NOT Auto-Banned")
+			eq(rowBad.listStatus, "bad", "G17-F21: 0/3 expires -> Auto-Bad")
+			eq(rowBad.listReason, "auto_bad", "G17-F21: listReason == 'auto_bad'")
+			eq(rowBad.isReadyFlip, false, "G17-F21: Bad-List row excluded from Ready Flips")
+
+			check(rowCoh ~= nil and rowCoh.empScoreSource == "cohort" and rowCoh.empScore ~= nil,
+				"G17-F21: Unseen 40_49 cloth Shadow Wrath inherits cohort empScore (~X/10)")
+			eq(rowCoh.listStatus, nil, "G17-F21: Cohort empScore NEVER triggers Auto-Good or Auto-Bad")
+
+			-- 4-state SetListStatus precedence: "unbanned" suppresses Auto-Bad, "good" overrides, "bad" forces ban, nil restores Auto-Bad
+			local pKeyBad = EFE.MakePersonalKey(7553, nil)
+			eq((EFE.SetListStatus(econ, pKeyBad, "unbanned")), true, "G17-F21: SetListStatus('unbanned') succeeds")
+			local dsUnban = EFE.BuildDataset({ econKey = econ })
+			eq(dsUnban.rowsByKey["7553"].listStatus, nil, "G17-F21: Manual 'unbanned' suppresses Auto-Bad")
+			eq(dsUnban.rowsByKey["7553"].listOverride, "unbanned", "G17-F21: listOverride == 'unbanned'")
+
+			eq((EFE.SetListStatus(econ, pKeyBad, "good")), true, "G17-F21: SetListStatus('good') pins item")
+			local dsPin = EFE.BuildDataset({ econKey = econ })
+			eq(dsPin.rowsByKey["7553"].listStatus, "good", "G17-F21: Manual 'good' overrides Auto-Bad")
+
+			eq((EFE.SetListStatus(econ, pKeyBad, nil)), true, "G17-F21: SetListStatus(nil) clears override")
+			local dsRestore = EFE.BuildDataset({ econKey = econ })
+			eq(dsRestore.rowsByKey["7553"].listStatus, "bad", "G17-F21: Clearing override restores Auto-Bad")
+
+			eq((EFE.SetListStatus(econ, EFE.MakePersonalKey(10025, "of Shadow Wrath"), "bad")), true,
+				"G17-F21: Manual 'bad' overrides Auto-Good")
+			local dsManBad = EFE.BuildDataset({ econKey = econ })
+			eq(dsManBad.rowsByKey[ArmoryDB.MakeKey(10025, 0, 14340)].listStatus, "bad",
+				"G17-F21: Manual 'bad' forces listStatus == 'bad' even on Auto-Good item")
+		end)
+
+		app.charKey = prevAppChar
+		_G.C_AuctionHouse = prevCAH
+		_G.GetInboxNumItems = prevInboxNum
+		_G.GetInboxHeaderInfo = prevInboxHdr
+		_G.GetInboxItem = prevInboxItem
+		_G.GetInboxItemLink = prevInboxLink
+		_G.GetInboxInvoiceInfo = prevInvoice
+		_G.GetMoney = prevMoney
+		_G.InCombatLockdown = prevCombat
+		_G.GetItemCount = prevGetItemCount
+		if _G.C_Item then _G.C_Item.GetItemCount = prevCItemGetCount end
+		if not ok17 then error(err17, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 18: Spec B F22 (UI_EquipFlipper colByKey, 936px/800px Fit, Sort Migration, Sweep Sort, Context Menu & [UC] Jump)
+---------------------------------------------------------------------------------------------------
+do
+	withSyntheticEnv(function()
+		local econ = "EF-G18-UI"
+		local ts = 1796083200
+		local dayNum = math.floor(ts / 86400)
+		local prevOpenDD = Theme.OpenDropDown
+		local prevCancelMap = ns.AHCancelEngine and ns.AHCancelEngine.GetVariantUndercutMap
+		local prevCancelTab = ns.AHCancelTab
+		local prevToast = app.ui and app.ui.toast and app.ui.toast.ShowToast
+		local prevOpenDeep = app.openDeepAnalysis
+		local prevLadderFn = ArmoryDB.GetVariantLiveLadder
+		local prevAlt = _G.IsAltKeyDown
+
+		local ok18, err18 = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = {}
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetLinkVerifiedVendorSell = function() return 2000, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 2.5 } end
+			ns.GetItemMarketPrice = function() return 80000, "Mock", 3 end
+			ns.ComputeSmartCraftCost = function() return nil end
+
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				-- Row A: 5x copies netting +2.2g each (+11g total Sweep Net) vs Row B: 1x copy netting +3g!
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 20000, totalQuantity = 5 },
+				{ itemID = 12998, itemKey = { itemID = 12998, itemLevel = 0,  itemSuffix = 0 },     minPrice = 40000, totalQuantity = 1 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			local kSweep5 = ArmoryDB.MakeKey(10504, 45, 14340)
+			-- 10504:14340 hist 55k -> T2 49.5k -> 5 copies @ 20k each -> net ~22k/copy, Sweep Net ~110k (+11g)!
+			_G.MerchantMasterDB.armoryVariantHist[econ][kSweep5] =
+				string.format("v1:%d,55000,0,0,5,2;%d,55000,0,0,5,2;%d,55000,0,0,5,2", dayNum - 2, dayNum - 1, dayNum)
+			-- 12998 (Shoulders, distinct slot from Head 10504) hist 85k -> T2 76.5k -> 1 copy @ 40k -> net ~32k (+3.2g)!
+			_G.MerchantMasterDB.armoryVariantHist[econ]["12998"] =
+				string.format("v1:%d,85000,0,0,2,2;%d,85000,0,0,2,2;%d,85000,0,0,2,2", dayNum - 2, dayNum - 1, dayNum)
+
+			ArmoryDB.GetVariantLiveLadder = function(vKey, ek)
+				if ek == econ and vKey == kSweep5 then
+					return {
+						prices = { 20000, 20000, 20000, 20000, 20000 },
+						minC = 20000, totalCount = 5, isComplete = true, capped = false, maxScannedPrice = 20000, fetchedAt = ts,
+					}
+				end
+				return nil
+			end
+
+			-- 18A. Saved-sort migration for all 4 legacy columns + unknown column fallback
+			eq(EFE.NormalizeOpportunitySortCol("avgSellCopper"), "targetEvalPrice", "G18-F22: avgSellCopper -> targetEvalPrice")
+			eq(EFE.NormalizeOpportunitySortCol("expDepositBurn"), "dmr", "G18-F22: expDepositBurn -> dmr")
+			eq(EFE.NormalizeOpportunitySortCol("baseSalesPerDay"), "demandScore", "G18-F22: baseSalesPerDay -> demandScore")
+			eq(EFE.NormalizeOpportunitySortCol("roiPct"), "netProfit", "G18-F22: roiPct -> netProfit")
+
+			if app.ui and app.ui.searchBox and app.ui.searchBox.SetText then
+				app.ui.searchBox:SetText("")
+			end
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			app.setTab("equip_flipper")
+			for _, pair in ipairs({
+				{ "avgSellCopper",   "targetEvalPrice" },
+				{ "expDepositBurn",  "dmr" },
+				{ "baseSalesPerDay", "demandScore" },
+				{ "roiPct",          "netProfit" },
+				{ "nonexistent_col", "netProfit" },
+			}) do
+				_G.MerchantMasterDB.equipFlipperPrefs = { sort = { opportunities = { col = pair[1], asc = false } } }
+				EFUI.ReloadSavedPrefs(_G.MerchantMasterDB)
+				eq(EFUI._test.state.sortByView.opportunities.col, pair[2],
+					"G18-F22: ReloadSavedPrefs migrated legacy sortCol " .. pair[1] .. " -> " .. pair[2])
+			end
+
+			-- 18B. C.OPP_COLS 11-column colByKey & exact 936px / 800px pixel budgets + oppBar 58px fit
+			local oppTbl = EFUI._test.oppTable
+			eq(#oppTbl.columns, 11, "G18-F22: Flip Opportunities has exact 11 columns")
+			check(type(oppTbl.colByKey) == "table", "G18-F22: oppTable exposes dynamic colByKey map")
+			local expectKeys = {
+				"name", "effLv", "catLabel", "liveCount", "buyCopper",
+				"targetEvalPrice", "demandScore", "empScore", "dmr", "netProfit", "actions",
+			}
+			local wSum, minSum = 0, 0
+			for i, k in ipairs(expectKeys) do
+				local col = oppTbl.colByKey[k]
+				check(col ~= nil and oppTbl.columns[i].key == k, "G18-F22: colByKey[" .. k .. "] matches column #" .. i)
+				wSum = wSum + (oppTbl.baseWidths and oppTbl.baseWidths[i] or col.width)
+				minSum = minSum + (col._baseMinW or col.minWidth)
+			end
+			local gaps = 4 + #expectKeys * 5 -- 59px
+			eq(wSum, 844, "G18-F22: 11-column default width sum == 844px")
+			check(wSum + gaps <= 936, "G18-F22: 844 + 59 = 903px <= 936px at 960px window")
+			eq(minSum, 716, "G18-F22: 11-column minWidth sum == 716px")
+			check(minSum + gaps <= 776, "G18-F22: 716 + 59 = 775px <= 776px at 800px min window")
+
+			-- oppBar height 58 & Row A/B 800px fit
+			local th = EFUI._test
+			eq(th.oppBar:GetHeight(), 58, "G18-F22: oppBar height stays C.FILTER_H_OPP == 58")
+			eq(th.extensionBtn:GetWidth(), 104, "G18-F22: extensionBtn trimmed to 104px")
+			eq(th.listFilterBtn:GetWidth(), 88, "G18-F22: listFilterBtn width == 88px")
+			eq(th.sweepViewBtn:GetWidth(), 86, "G18-F22: sweepViewBtn width == 86px")
+			eq(th.maxStockBox:GetWidth(), 36, "G18-F22: maxStockBox width == 36px")
+			eq(th.maxStockLbl:GetWidth(), 54, "G18-F22: maxStockLbl width == 54px")
+			-- Verify default filter values
+			EFUI.ResetFilters()
+			eq(th.state.filters.hideCraftedGlut, true, "G18-F22: Default hideCraftedGlut == true")
+			eq(th.state.filters.maxStock, 5, "G18-F22: Default maxStock == 5")
+			eq(th.state.filters.listFilter, "all", "G18-F22: Default listFilter == 'all'")
+			eq(th.state.filters.sweepMode, false, "G18-F22: Default sweepMode == false")
+
+			-- Row A worst-case width WITH drilldownPill active <= 776px
+			EFUI.DrilldownFromOverview("extensions", "of Shadow Wrath", "of Shadow Wrath")
+			check(th.drilldownPill:IsShown() and th.drilldownPill:GetWidth() <= 100,
+				"G18-F22: drilldownPill width capped <= 100px (got " .. tostring(th.drilldownPill:GetWidth()) .. ")")
+			local rowAMaxW = 6 + th.bracketBtn:GetWidth() + 4 + th.categoryBtn:GetWidth()
+				+ 4 + th.extensionBtn:GetWidth() + 4 + th.tierBtn:GetWidth()
+				+ 6 + th.drilldownPill:GetWidth() + 6 + th.listFilterBtn:GetWidth()
+				+ 4 + th.sweepViewBtn:GetWidth() + 6 + th.oppResetBtn:GetWidth() + 6
+			check(rowAMaxW <= 776, "G18-F22: oppBar Row A worst-case width <= 776px at 800px window (got " .. tostring(rowAMaxW) .. ")")
+			EFUI.ResetFilters()
+
+			-- 18C. Sweep View toggle: headers switch dynamically, Buy -> Swp, and Sweep Net sort ranks 5x (+11g) above 1x (+3g)!
+			EFUI.SetSubView("opportunities")
+			EFUI.SetFilterOption("hideCraftedGlut", false)
+			EFUI.SetFilterOption("minProfitCopper", 0)
+			EFUI.SetFilterOption("minRoiPct", 0)
+			EFUI.SetFilterOption("sweepMode", false)
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
+			EFUI.Layout(800, 600, true)
+
+			eq(oppTbl.colByKey.buyCopper.label, "Min Ask", "G18-F22: Normal mode header == 'Min Ask'")
+			eq(oppTbl.colByKey.targetEvalPrice.label, "Target", "G18-F22: Normal mode header == 'Target'")
+			eq(oppTbl.colByKey.netProfit.label, "Net", "G18-F22: Normal mode header == 'Net'")
+			local normRows = EFUI.GetDisplayedRows("opportunities")
+			eq(#normRows, 2, "G18-F22: Both rows displayed in Normal mode")
+			eq(normRows[1].itemID, 12998, "G18-F22: Normal Net sort ranks 1x +3.2g (12998) above 1x +2.2g (10504)")
+
+			EFUI.SetFilterOption("sweepMode", true)
+			eq(oppTbl.colByKey.buyCopper.label, "Tot Buy", "G18-F22: Sweep View header switches to 'Tot Buy'")
+			eq(oppTbl.colByKey.targetEvalPrice.label, "Tot Sell", "G18-F22: Sweep View header switches to 'Tot Sell'")
+			eq(oppTbl.colByKey.netProfit.label, "Sweep Net", "G18-F22: Sweep View header switches to 'Sweep Net'")
+			local swRows = EFUI.GetDisplayedRows("opportunities")
+			eq(#swRows, 2, "G18-F22: Both rows displayed in Sweep View")
+			eq(swRows[1].variantKey, kSweep5, "G18-F22: Sweep Net sort ranks 5x (+11g) above 1x (+3.2g)")
+			local topFrame = oppTbl.scrollBox._frames and oppTbl.scrollBox._frames[1]
+			check(topFrame and topFrame.cellsByKey and topFrame.cellsByKey.actions and topFrame.cellsByKey.actions.buyBtn,
+				"G18-F22: Bound row exposes actions.buyBtn")
+			eq(topFrame.cellsByKey.actions.buyBtn.fs:GetText(), "Swp",
+				"G18-F22: Buy button relabels to 'Swp' in Sweep View when sweepQty >= 2")
+
+			-- 18D. [UC] AHCancelEngine listener + clickable [UC] button + AH-closed toast vs AH-open SelectTab()
+			local ucActive = true
+			if ns.AHCancelEngine then
+				ns.AHCancelEngine.GetVariantUndercutMap = function(ek)
+					if not ucActive or (ek and ek ~= econ) then return {} end
+					return {
+						["10504|of Shadow Wrath"] = {
+							itemID = 10504, suffixID = 14340, canonicalSuffixName = "of Shadow Wrath",
+							name = "Green Lens of Shadow Wrath", myBuyout = 48000, marketMin = 20000, undercutBy = 28000,
+						},
+					}
+				end
+			end
+			th.onCancelEngineChanged()
+			eq(th.state.dataset.rowsByKey[kSweep5].isUndercut, true,
+				"G18-F22: AHCancelEngine listener sets row.isUndercut == true via RefreshUndercutFlags")
+			topFrame = oppTbl.scrollBox._frames and oppTbl.scrollBox._frames[1]
+			local ucBtn = topFrame and topFrame.cellsByKey.name and topFrame.cellsByKey.name.ucBtn
+			check(ucBtn ~= nil and ucBtn:IsShown(), "G18-F22: [UC] button shown on undercut opportunity row")
+
+			local toasts = {}
+			if app.ui and app.ui.toast then
+				app.ui.toast.ShowToast = function(_, msg, lvl) toasts[#toasts + 1] = { msg = msg, lvl = lvl } end
+			end
+			_G.AuctionHouseFrame:Hide()
+			if _G.AuctionFrame then _G.AuctionFrame:Hide() end
+			clickBtn(ucBtn)
+			check(#toasts >= 1 and toasts[#toasts].msg == "Open the Auction House to jump to MM Cancel.",
+				"G18-F22: Clicking [UC] with AH closed emits exact toast (got: " .. tostring(toasts[#toasts] and toasts[#toasts].msg) .. ")")
+
+			local cancelTabSelected = 0
+			ns.AHCancelTab = {
+				SelectTab = function()
+					cancelTabSelected = cancelTabSelected + 1
+					return true
+				end,
+			}
+			_G.AuctionHouseFrame:Show()
+			clickBtn(ucBtn)
+			eq(cancelTabSelected, 1, "G18-F22: Clicking [UC] with AuctionHouseFrame open invokes ns.AHCancelTab.SelectTab()")
+
+			-- 18E. Right-click combat-safe context menu (5 items when [UC], 4 otherwise) + Alt+Click preserved
+			local capturedMenuOpts, capturedMenuPick = nil, nil
+			Theme.OpenDropDown = function(_, opts, _, onPick)
+				capturedMenuOpts = opts
+				capturedMenuPick = onPick
+			end
+			clickBtn(topFrame, "RightButton")
+			check(type(capturedMenuOpts) == "table" and #capturedMenuOpts == 5,
+				"G18-F22: RightButtonUp on undercut row opens 5-item context menu")
+			eq(capturedMenuOpts[1].label, "Open Deep Analysis", "G18-F22: Menu item 1 == 'Open Deep Analysis'")
+			eq(capturedMenuOpts[2].label, "+Good List", "G18-F22: Menu item 2 == '+Good List'")
+			eq(capturedMenuOpts[3].label, "Ban (Bad List)", "G18-F22: Menu item 3 == 'Ban (Bad List)'")
+			eq(capturedMenuOpts[4].label, "Clear List Override", "G18-F22: Menu item 4 == 'Clear List Override'")
+			eq(capturedMenuOpts[5].label, "Jump to MM Cancel", "G18-F22: Menu item 5 == 'Jump to MM Cancel' when [UC]")
+
+			-- Trigger Jump to MM Cancel & +Good List from menu
+			capturedMenuPick("cancel")
+			eq(cancelTabSelected, 2, "G18-F22: Menu 'Jump to MM Cancel' invokes ns.AHCancelTab.SelectTab()")
+			capturedMenuPick("good")
+			eq(EFE.GetListOverride(econ, "10504|of Shadow Wrath"), "good",
+				"G18-F22: Menu '+Good List' writes manual 'good' list override")
+			topFrame = oppTbl.scrollBox._frames and oppTbl.scrollBox._frames[1]
+			check(stripWoWColors(topFrame.cellsByKey.name.fs:GetText()):find("[+]", 1, true) ~= nil,
+				"G18-F22: Good List row renders pure-ASCII [+] tag")
+
+			-- Clearing AH undercut clears [UC] badge and shrinks menu to 4 items
+			ucActive = false
+			th.onCancelEngineChanged()
+			eq(th.state.dataset.rowsByKey[kSweep5].isUndercut, false, "G18-F22: Closing AH clears row.isUndercut")
+			topFrame = oppTbl.scrollBox._frames and oppTbl.scrollBox._frames[1]
+			ucBtn = topFrame and topFrame.cellsByKey.name and topFrame.cellsByKey.name.ucBtn
+			eq(ucBtn:IsShown(), false, "G18-F22: [UC] button hidden after AH close clears undercut")
+			capturedMenuOpts = nil
+			clickBtn(topFrame, "RightButton")
+			eq(#capturedMenuOpts, 4, "G18-F22: Non-undercut row context menu has 4 items (no Jump to MM Cancel)")
+
+			-- Alt+Click still opens Deep Analysis directly
+			local deepHits = 0
+			app.openDeepAnalysis = function() deepHits = deepHits + 1 end
+			_G.IsAltKeyDown = function() return true end
+			clickBtn(topFrame, "LeftButton")
+			_G.IsAltKeyDown = prevAlt
+			eq(deepHits, 1, "G18-F22: Alt+Click preserved to open Deep Analysis directly")
+
+			-- 18F. Tooltip verification: ROI %, Base/d, Exp. Deposit Burn, 2h hint, Comp Ceiling, Sweep & Empirical stats
+			local tipLines = {}
+			local origAddLine = _G.GameTooltip.AddLine
+			local origAddDbl = _G.GameTooltip.AddDoubleLine
+			_G.GameTooltip.AddLine = function(self, txt, ...)
+				tipLines[#tipLines + 1] = tostring(txt or "")
+				if origAddLine then return origAddLine(self, txt, ...) end
+			end
+			_G.GameTooltip.AddDoubleLine = function(self, l, r, ...)
+				tipLines[#tipLines + 1] = tostring(l or "") .. " | " .. tostring(r or "")
+				if origAddDbl then return origAddDbl(self, l, r, ...) end
+			end
+			local richRow = {
+				itemID = 10504, name = "Green Lens of Shadow Wrath", quality = 2, effLv = 44,
+				catLabel = "Cloth", bracketLabel = "40-49", extensionLabel = "of Shadow Wrath",
+				priceTier = 2, targetEvalPrice = 104500, rawAvgSellCopper = 200000,
+				isCompCapped = true, compCeilingCopper = 104500, compCeilingSubName = "All SP Sub B", compCeilingAsk = 110000,
+				demandScore = 72, baseSalesPerDay = 3.25, baseListed = 4,
+				hasLadder = true, sweepExact = true, sweepQty = 2, totalBuyCopper = 105000, totalSellCopper = 490000,
+				sweepNetProfit = 356250, maxBuyableRung = 55000, liveCount = 3, competitiveCount = 2,
+				empScore = 8, empScoreSource = "item", empEffSettled = 4,
+				personalSoldCount60 = 4, personalExpireCount = 0, personalCancelCount = 1,
+				personalMedianTtsHours = 12.5, personalRealizedNetProfit = 230000,
+				listStatus = "good", listReason = "auto_good",
+				depositUnknown = false, vendorSell = 5000, vendorSellSource = "db2", durationHours = 8,
+				depPerRelist = 1000, expFailedRelists = 2.0, expDepositBurn = 2000,
+				grossMargin = 45000, dmr = 0.044, netProfit = 43000, roiPct = 86.0,
+				suggest2hHint = true, hint2hText = "Tip: Switch to 2h duration (dep 2s 50c, DMR 12%, Net 40g)",
+				isUndercut = true, undercutInfo = { myBuyout = 90000, marketMin = 50000, undercutBy = 40000 },
+			}
+			th.showOpportunityTooltip(topFrame, richRow)
+			_G.GameTooltip.AddLine = origAddLine
+			_G.GameTooltip.AddDoubleLine = origAddDbl
+			local allTip = table.concat(tipLines, "\n")
+			check(allTip:find("ROI", 1, true) ~= nil, "G18-F22: Tooltip includes ROI %")
+			check(allTip:find("Base/d", 1, true) ~= nil, "G18-F22: Tooltip includes Base/d")
+			check(allTip:find("Exp. Deposit Burn", 1, true) ~= nil, "G18-F22: Tooltip includes Exp. Deposit Burn")
+			check(allTip:find("Switch to 2h duration", 1, true) ~= nil, "G18-F22: Tooltip includes 2h hint")
+			check(allTip:find("Comp Ceiling", 1, true) ~= nil and allTip:find("All SP Sub B", 1, true) ~= nil,
+				"G18-F22: Tooltip includes Comp Ceiling & substitute name")
+			check(allTip:find("Qualifying Sweep Qty", 1, true) ~= nil and allTip:find("Max Buyable Rung", 1, true) ~= nil,
+				"G18-F22: Tooltip includes Sweep qty & maxBuyableRung")
+			check(allTip:find("Empirical Score (60d)", 1, true) ~= nil and allTip:find("60d Sold / Exp / Can", 1, true) ~= nil,
+				"G18-F22: Tooltip includes empirical 60d score & Sold/Exp/Can/TTS/Net")
+			check(allTip:find("[UC] UNDERCUT ON AH", 1, true) ~= nil, "G18-F22: Tooltip includes [UC] undercut alert")
+
+			-- 18G. Verify UI renders '-' (never '?' or '>99%') for dmr==nil when grossMargin <= 0 & depositUnknown == false
+			oppTbl.setRows({
+				{
+					itemID = 10025, name = "Zero Margin Mask", quality = 2, effLv = 44, catLabel = "Cloth",
+					liveCount = 1, buyCopper = 100000, targetEvalPrice = 90000, priceTier = 2,
+					demandScore = 40, empScore = nil, depositUnknown = false, dmr = nil,
+					isDepositTrap = false, netProfit = -15000,
+				},
+			})
+			local negFrame = oppTbl.scrollBox._frames and oppTbl.scrollBox._frames[1]
+			eq(stripWoWColors(negFrame.cellsByKey.dmr.fs:GetText()), "-",
+				"G18-F22: grossMargin<=0 (dmr==nil, depositUnknown==false) renders '-' in DMR cell")
+			eq(stripWoWColors(negFrame.cellsByKey.empScore.fs:GetText()), "-",
+				"G18-F22: nil empScore renders '-' in Score cell")
+
+			EFUI.ResetFilters()
+			_G.AuctionHouseFrame:Hide()
+		end)
+
+		Theme.OpenDropDown = prevOpenDD
+		if ns.AHCancelEngine then ns.AHCancelEngine.GetVariantUndercutMap = prevCancelMap end
+		ns.AHCancelTab = prevCancelTab
+		if app.ui and app.ui.toast and prevToast then app.ui.toast.ShowToast = prevToast end
+		app.openDeepAnalysis = prevOpenDeep
+		ArmoryDB.GetVariantLiveLadder = prevLadderFn
+		_G.IsAltKeyDown = prevAlt
+		if not ok18 then error(err18, 0) end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- GROUP 19: Post-Build Regressions (M1 UI Filter Reactivity + Best Margin Sweep KPI; N2 Qty Sweep Sort)
+---------------------------------------------------------------------------------------------------
+do
+	withSyntheticEnv(function()
+		local econ = "EF-G19-M1"
+		local ts = 1796083200
+		local dayNum = math.floor(ts / 86400)
+		local prevGetItem = ArmoryData.GetItem
+		local prevCraftPool = ArmoryData.GetCraftSuffixPool
+		local prevRecipes = ns.RECIPES_BY_OUTPUT
+		local prevLadderFn = ArmoryDB.GetVariantLiveLadder
+
+		local ok19, err19 = pcall(function()
+			_G.time = function() return ts end
+			_G.MerchantMasterDB = {}
+			_G.MerchantMasterLedgerDB = {}
+			ns.DetectActiveEconomy = function() return econ end
+			ns.CurrentEconomyInfo = function() return makeEconInfo(econ) end
+			ns.GetLinkVerifiedVendorSell = function() return 2000, true, false end
+			SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 3.0 } end
+			ns.GetItemMarketPrice = function() return 5000, "Mock", 3 end
+
+			local synItems = {
+				[99301] = { id = 99301, name = "Glut Cloak",      reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_CLOAK", stats = { sta = 5 } },
+				[99302] = { id = 99302, name = "Stocked Bracers", reqLv = 40, ilvl = 45, q = 2, cid = 4, sub = 1, equipLoc = "INVTYPE_WRIST", stats = { int = 8 } },
+			}
+			ArmoryData.GetItem = function(id)
+				if synItems[id] then return synItems[id] end
+				return prevGetItem(id)
+			end
+			ArmoryData.GetCraftSuffixPool = function(id)
+				if id == 99301 then return { count = 40 } end
+				return prevCraftPool(id)
+			end
+			ns.RECIPES_BY_OUTPUT = {
+				[99301] = { { reagents = { { 1111, 1 } }, numMade = 1 } },
+			}
+			ns.ComputeSmartCraftCost = function(reagents)
+				local rid = reagents and reagents[1] and reagents[1][1]
+				if rid == 1111 then return 1000, { { itemID = 1111, unitCost = 1000 } } end
+				return nil
+			end
+
+			ArmoryDB.Init(_G.MerchantMasterDB)
+			Store.Init()
+			ArmoryDB.BeginScanSession(econ)
+			ArmoryDB.IngestBrowseBatch({
+				-- 10504:45:14340 (Head): ladder {50k, 150k, 300k}, hist 350k -> T2 315k -> 2x sweep (+35g) vs 1x (+8.9g)
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 50000,  totalQuantity = 3 },
+				-- 12998 (Shoulders): buy 120k, hist 260k -> T2 234k -> 1x (+10g), drops out when maxBuyCopper lowered to 100k
+				{ itemID = 12998, itemKey = { itemID = 12998, itemLevel = 0,  itemSuffix = 0 },     minPrice = 120000, totalQuantity = 1 },
+				-- 99301 (Cloak, crafted glut): 40-suffix 10s mats, buy 10k, hist 45k -> T2 40.5k
+				{ itemID = 99301, itemKey = { itemID = 99301, itemLevel = 45, itemSuffix = 14340 }, minPrice = 10000,  totalQuantity = 2 },
+				{ itemID = 99301, itemKey = { itemID = 99301, itemLevel = 45, itemSuffix = 14341 }, minPrice = 5000,   totalQuantity = 2 },
+				-- 99302 (Wrist, oversupplied at maxStock=5): buy 40k, qty 8, hist 100k -> T2 90k (buy/target=0.44 > 0.35)
+				{ itemID = 99302, itemKey = { itemID = 99302, itemLevel = 45, itemSuffix = 0 },     minPrice = 40000,  totalQuantity = 8 },
+			}, econ)
+			ArmoryDB.FinishBrowseScan(econ, false)
+
+			local kSw = ArmoryDB.MakeKey(10504, 45, 14340)
+			local kGlut = ArmoryDB.MakeKey(99301, 45, 14340)
+			local kStock = ArmoryDB.MakeKey(99302, 45, 0)
+			local function seedHist(vKey, med, qty)
+				local q = qty or 2
+				_G.MerchantMasterDB.armoryVariantHist[econ][vKey] =
+					string.format("v1:%d,%d,0,0,%d,2;%d,%d,0,0,%d,2;%d,%d,0,0,%d,2", dayNum - 2, med, q, dayNum - 1, med, q, dayNum, med, q)
+			end
+			seedHist(kSw, 220000, 3)
+			seedHist("12998", 270000, 2)
+			seedHist(kGlut, 45000, 2)
+			seedHist(kStock, 100000, 8)
+
+			ArmoryDB.GetVariantLiveLadder = function(vKey, ek)
+				if ek == econ and vKey == kSw then
+					return {
+						prices = { 50000, 140000, 220000 },
+						minC = 50000, totalCount = 3, isComplete = true, capped = false, maxScannedPrice = 220000, fetchedAt = ts,
+					}
+				end
+				return nil
+			end
+
+			if app.ui and app.ui.searchBox and app.ui.searchBox.SetText then
+				app.ui.searchBox:SetText("")
+			end
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			app.setTab("equip_flipper")
+			EFUI.ResetFilters()
+			EFUI.SetSubView("opportunities")
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
+
+			local th = EFUI._test
+			local ds0 = th.state.dataset
+			check(ds0 ~= nil, "G19-M1: Initial dataset built")
+			local rSw0 = ds0.rowsByKey[kSw]
+			local r12998 = ds0.rowsByKey["12998"]
+			local rGlut0 = ds0.rowsByKey[kGlut]
+			local rStock0 = ds0.rowsByKey[kStock]
+			eq(rSw0.sweepQty, 2, "G19-M1: At maxBuy=50g, kSw sweepQty == 2")
+			eq(rSw0.totalBuyCopper, 190000, "G19-M1: At maxBuy=50g, kSw totalBuyCopper == 190000 (19g)")
+			eq(rSw0.maxBuyableRung, 140000, "G19-M1: At maxBuy=50g, kSw maxBuyableRung == 140000 (14g)")
+			eq(rGlut0.isCraftedGlut, true, "G19-M1: 99301 flagged isCraftedGlut == true")
+			eq(rStock0.isOversupplied, true, "G19-M1: 99302 flagged isOversupplied == true at maxStock=5")
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "2", "G19-M1: Initial KPI Ready Flips == 2 (kSw + 12998)")
+
+			-- (c) Best Margin KPI uses sweepNetProfit & sweepRoiPct when sweepQty >= 2 Ready Flip leads over higher single-unit netProfit (12998)
+			check(r12998.netProfit > rSw0.netProfit and rSw0.sweepNetProfit > r12998.netProfit,
+				"G19-M1: Fixture confirms 12998 single-unit net > kSw single-unit net while kSw sweepNetProfit leads")
+			local bestValText0 = stripWoWColors(th.kpiCards.bestMargin.valueFs:GetText())
+			local bestSubText0 = stripWoWColors(th.kpiCards.bestMargin.subFs:GetText())
+			check(bestValText0:find("18g", 1, true) ~= nil,
+				"G19-M1: Best Margin KPI uses kSw sweepNetProfit (~18g) instead of 12998 single-unit net (got " .. tostring(bestValText0) .. ")")
+			eq(bestSubText0, string.format("Top Ready ROI: %.0f%%", rSw0.sweepRoiPct),
+				"G19-M1: Best Margin subtext uses leading sweepRoiPct")
+
+			-- (a) Lowering maxBuyCopper to 100000 (10g) via SetFilterOption triggers dataset rebuild & shrinks sweepQty / totalBuyCopper / Ready Flips KPI
+			EFUI.SetFilterOption("maxBuyCopper", 100000)
+			local dsLow = th.state.dataset
+			check(dsLow ~= nil and dsLow ~= ds0, "G19-M1: SetFilterOption('maxBuyCopper', 100000) triggers dataset rebuild")
+			check(tostring(th.state._activeBuildSig or ""):find("100000", 1, true) ~= nil,
+				"G19-M1: S._activeBuildSig includes updated maxBuyCopper")
+			local rSwLow = dsLow.rowsByKey[kSw]
+			eq(rSwLow.sweepQty, 1, "G19-M1: Lowering maxBuyCopper to 10g shrinks kSw sweepQty 2 -> 1")
+			eq(rSwLow.totalBuyCopper, 50000, "G19-M1: Lowering maxBuyCopper to 10g shrinks kSw totalBuyCopper 19g -> 5g")
+			eq(rSwLow.maxBuyableRung, 50000, "G19-M1: Lowering maxBuyCopper to 10g shrinks kSw maxBuyableRung 14g -> 5g")
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "1",
+				"G19-M1: Lowering maxBuyCopper to 10g updates KPI Ready Flips 2 -> 1 (12998 excluded)")
+			local bestValTextLow = stripWoWColors(th.kpiCards.bestMargin.valueFs:GetText())
+			local bestSubTextLow = stripWoWColors(th.kpiCards.bestMargin.subFs:GetText())
+			check(bestValTextLow:find("7g", 1, true) ~= nil or bestValTextLow:find("8g", 1, true) ~= nil,
+				"G19-M1: Best Margin KPI updates after sweep shrinks to 1x (got " .. tostring(bestValTextLow) .. ")")
+			eq(bestSubTextLow, string.format("Top Ready ROI: %.0f%%", rSwLow.roiPct),
+				"G19-M1: Best Margin subtext reverts to single-unit roiPct when sweepQty drops to 1")
+
+			-- Restore maxBuyCopper to 500000 and verify (b) hideCraftedGlut & maxStock rebuild & update KPI strip
+			EFUI.SetFilterOption("maxBuyCopper", 500000)
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "2", "G19-M1: Restoring maxBuyCopper=50g restores KPI Ready Flips == 2")
+
+			EFUI.SetFilterOption("hideCraftedGlut", false)
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "3",
+				"G19-M1: SetFilterOption('hideCraftedGlut', false) rebuilds dataset and updates KPI Ready Flips 2 -> 3")
+
+			EFUI.SetFilterOption("maxStock", 10)
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "4",
+				"G19-M1: SetFilterOption('maxStock', 10) rebuilds dataset and updates KPI Ready Flips 3 -> 4")
+
+			EFUI.SetFilterOption("maxStock", 5)
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "3",
+				"G19-M1: Lowering maxStock back to 5 updates KPI Ready Flips 4 -> 3")
+
+			EFUI.SetFilterOption("hideCraftedGlut", true)
+			eq(th.kpiCards.readyFlips.valueFs:GetText(), "2",
+				"G19-M1: Re-enabling hideCraftedGlut updates KPI Ready Flips 3 -> 2")
+
+			-- N2: Sweep View Qty (liveCount) column sorts by sweepQty when sweepMode == true vs liveCount when sweepMode == false
+			local dsSort = th.state.dataset
+			local normQtyRows = EFE.FilterAndSortOpportunities(dsSort, {
+				maxBuyCopper = 500000, minProfitCopper = 0, minRoiPct = 0,
+				hideDepositTraps = false, hideCraftedGlut = false, maxStock = 0, sweepMode = false,
+			}, { col = "liveCount", asc = false })
+			eq(normQtyRows[1].variantKey, kStock,
+				"G19-N2: Normal mode Qty sort ranks liveCount=8 (99302) above liveCount=3 (kSw)")
+			local sweepQtyRows = EFE.FilterAndSortOpportunities(dsSort, {
+				maxBuyCopper = 500000, minProfitCopper = 0, minRoiPct = 0,
+				hideDepositTraps = false, hideCraftedGlut = false, maxStock = 0, sweepMode = true,
+			}, { col = "liveCount", asc = false })
+			eq(sweepQtyRows[1].variantKey, kSw,
+				"G19-N2: Sweep View Qty sort remaps liveCount -> sweepQty and ranks sweepQty=2 (kSw) above sweepQty=1 (99302)")
+
+			EFUI.ResetFilters()
+		end)
+
+		ArmoryData.GetItem = prevGetItem
+		ArmoryData.GetCraftSuffixPool = prevCraftPool
+		ns.RECIPES_BY_OUTPUT = prevRecipes
+		ArmoryDB.GetVariantLiveLadder = prevLadderFn
+		if not ok19 then error(err19, 0) end
 	end)
 end
 

@@ -511,6 +511,25 @@ local function getBankContainerIDs()
 end
 Inventory.GetBagContainerIDs = getBagContainerIDs
 Inventory.GetBankContainerIDs = getBankContainerIDs
+local function getWarbankTabIDs()
+    local cb = _G.C_Bank
+    local bt = _G.Enum and _G.Enum.BankType
+    local acctType = type(bt) == "table" and bt.Account or nil
+    if type(cb) ~= "table" or type(cb.FetchPurchasedBankTabIDs) ~= "function" or acctType == nil or not safe(acctType) then
+        return {}
+    end
+    local ok, ids = pcall(cb.FetchPurchasedBankTabIDs, acctType)
+    if not ok or not safe(ids) or type(ids) ~= "table" then
+        return {}
+    end
+    local out = {}
+    for _, tid in ipairs(ids) do
+        local n = safe(tid) and tonumber(tid) or nil
+        if n then out[#out + 1] = n end
+    end
+    return out
+end
+Inventory.GetWarbankTabIDs = getWarbankTabIDs
 local function scanContainerIndices(indices, wantBound, nameResolver)
     local out, boundOut, totalSlots, incomplete = {}, wantBound and {} or nil, 0, false
     local byName, boundByName = nameResolver and {} or nil, (nameResolver and wantBound) and {} or nil
@@ -676,8 +695,22 @@ function Inventory.ScanBank(opts)
         boundBank = {},
     }
     local priorBank, priorBound = snap.bank, snap.boundBank
-    snap.bank=bank; snap.boundBank=bound; snap.bankAt=now(); snap.updatedAt=now(); snap.econ=econ; inv[char]=snap
-    if not existing or not equal(priorBank, bank) or not equal(priorBound, bound) then Inventory.version=Inventory.version+1; notifyOwnershipChange("ownership") end
+    local stamp = now()
+    snap.bank=bank; snap.boundBank=bound; snap.bankAt=stamp; snap.updatedAt=stamp; snap.econ=econ; inv[char]=snap
+    local bankChanged = (not existing or not equal(priorBank, bank) or not equal(priorBound, bound))
+    local warTabs = getWarbankTabIDs()
+    if #warTabs > 0 then
+        local wbItems, _, wbSlots, wbInc = scanContainerIndices(warTabs, false)
+        if not wbInc and (wbSlots > 0 or (opts and opts.allowEmpty)) then
+            local prevWb = type(root.warbank) == "table" and root.warbank.items or nil
+            root.warbank = { items = wbItems, scannedAt = stamp }
+            if not equal(prevWb, wbItems) then bankChanged = true end
+        end
+    end
+    if bankChanged then Inventory.version=Inventory.version+1; notifyOwnershipChange("ownership") end
+    if not (opts and opts.skipBasisReconcile) and Inventory.ScheduleBasisReconcile then
+        Inventory.ScheduleBasisReconcile()
+    end
     return snap
 end
 function Inventory.AcceptOwnedAuctionsSnapshot(char, econ, activeMap, soldPendingMap, byAuctionID, ts, opts)
@@ -902,6 +935,42 @@ function Inventory.OnAuctionCanceled(char, auctionID)
     notifyOwnershipChange("ownership")
     return true
 end
+local function recordLastItemPost(root, char, iid, postTs)
+    if type(root) ~= "table" or type(char) ~= "string" or char == "" then return end
+    local id = tonumber(iid)
+    local pt = tonumber(postTs) or now()
+    if not id or id <= 0 or not pt or pt <= 0 then return end
+    local byChar = ensure(ensure(root, "lastItemPostAt"), char)
+    if pt > (tonumber(byChar[id]) or 0) then
+        byChar[id] = pt
+    end
+end
+local function clearLastItemPostIfSettled(root, char, iid)
+    if type(root) ~= "table" or type(char) ~= "string" or char == "" then return end
+    local id = tonumber(iid)
+    if not id or id <= 0 then return end
+    local lpRoot = type(root.lastItemPostAt) == "table" and root.lastItemPostAt or nil
+    local byChar = lpRoot and type(lpRoot[char]) == "table" and lpRoot[char] or nil
+    if not byChar or byChar[id] == nil then return end
+    local store = ns.Store
+    local openLots = (store and type(store.Lots) == "function") and store.Lots(char, id) or nil
+    if type(openLots) == "table" and #openLots > 0 then return end
+    local oa = type(root.ownedAuctions) == "table" and root.ownedAuctions[char] or nil
+    if type(oa) == "table" then
+        if type(oa.active) == "table" and (tonumber(oa.active[id]) or 0) > 0 then return end
+        if type(oa.soldPending) == "table" and (tonumber(oa.soldPending[id]) or 0) > 0 then return end
+    end
+    byChar[id] = nil
+    if next(byChar) == nil then lpRoot[char] = nil end
+end
+function Inventory.RecordItemPost(char, itemID, postTs)
+    if not writable() then return end
+    recordLastItemPost(db(), char, itemID, postTs)
+end
+function Inventory.ClearItemPostIfSettled(char, itemID)
+    if not writable() then return end
+    clearLastItemPostIfSettled(db(), char, itemID)
+end
 function Inventory.OnAuctionSettled(char, itemID, qty, kind, settledAt)
     if not writable() or type(char) ~= "string" or char == "" then return false, false end
     if not safe(itemID) or not safe(qty) or not safe(kind) or not safe(settledAt) then return false, false end
@@ -912,9 +981,15 @@ function Inventory.OnAuctionSettled(char, itemID, qty, kind, settledAt)
     if k ~= "AH_SELL" and k ~= "AH_EXPIRE" and k ~= "AH_CANCEL" then return false, false end
     local root = db()
     local oa = type(root.ownedAuctions) == "table" and root.ownedAuctions[char] or nil
-    if type(oa) ~= "table" then return false, false end
+    if type(oa) ~= "table" then
+        clearLastItemPostIfSettled(root, char, iid)
+        return false, false
+    end
     local snapAt = tonumber(oa.updatedAt) or 0
-    if snapAt <= 0 then return false, false end
+    if snapAt <= 0 then
+        clearLastItemPostIfSettled(root, char, iid)
+        return false, false
+    end
     local sat = nil
     if settledAt ~= nil then
         sat = tonumber(settledAt)
@@ -1067,6 +1142,7 @@ function Inventory.OnAuctionSettled(char, itemID, qty, kind, settledAt)
             handled = true
         end
     end
+    clearLastItemPostIfSettled(root, char, iid)
     if changed then
         Inventory.version = Inventory.version + 1
         notifyOwnershipChange("ownership")
@@ -1080,6 +1156,7 @@ function Inventory.OnAuctionPosted(char, itemID, qty, auctionID, ts, opts)
     local q = tonumber(qty)
     if not iid or iid <= 0 or not q or q <= 0 then return false end
     local root = db()
+    recordLastItemPost(root, char, iid, (safe(ts) and tonumber(ts)) or now())
     local oa = type(root.ownedAuctions) == "table" and root.ownedAuctions[char] or nil
     if type(oa) ~= "table" or (tonumber(oa.updatedAt) or 0) <= 0 then return false end
     oa.active = type(oa.active) == "table" and oa.active or {}
@@ -1224,6 +1301,9 @@ function Inventory.AcceptMailboxSnapshot(snapshot)
     snap.closedCancelMailQty = nextClosedCancel
     inv[char]=snap
     if changed then Inventory.version=Inventory.version+1; notifyOwnershipChange("ownership") end
+    if not isPaginated and not (ns.Capture and ns.Capture._deferredBagScan) and Inventory.ScheduleBasisReconcile then
+        Inventory.ScheduleBasisReconcile()
+    end
     return snap,arrived
 end
 function Inventory.ScanMailbox()
@@ -1778,6 +1858,9 @@ function Inventory.ScanCurrentChar(opts)
     if opts.mail then result.mail=counts(opts.mail); result.mailAt=now() end
     inv[char] = result
     if not existing or not equalSnapshotContent(existing,result) then Inventory.version=Inventory.version+1; notifyOwnershipChange("ownership") end
+    if not (opts and opts.skipBasisReconcile) and not (ns.Capture and ns.Capture._deferredBagScan) and Inventory.ScheduleBasisReconcile then
+        Inventory.ScheduleBasisReconcile()
+    end
     return result
 end
 canonicalInventoryChars = function(rawChars, explicitChar)
@@ -2562,7 +2645,32 @@ do
         return mailAt > sentAt
     end
 
-    local function computeBasisDiffs(root, char, econ, ts, liveBags, liveBagSlots, bankOpen, liveBank, liveBoundBags, liveBoundBank, pushFn)
+    local function isNeutralEcon(econ)
+        if host and type(host.IsNeutralEconKey) == "function" then
+            return host.IsNeutralEconKey(econ) == true
+        end
+        if ns and type(ns.IsNeutralEconKey) == "function" then
+            return ns.IsNeutralEconKey(econ) == true
+        end
+        if not safe(econ) or type(econ) ~= "string" or econ == "" then
+            return false
+        end
+        local low = econ:lower()
+        return (low == "neutral") or (low == "blackwater")
+            or (low:find(":neutral", 1, true) ~= nil)
+            or (low:find("-neutral", 1, true) ~= nil)
+            or (low:find(":blackwater", 1, true) ~= nil)
+            or (low:find("-blackwater", 1, true) ~= nil)
+    end
+
+    local function isItemBoP(id)
+        local fn = (_G.C_Item and type(_G.C_Item.GetItemInfo) == "function" and _G.C_Item.GetItemInfo) or _G.GetItemInfo
+        if type(fn) ~= "function" then return false end
+        local okGI, _, _, _, _, _, _, _, _, _, _, _, _, _, bindType = pcall(fn, id)
+        return okGI and safe(bindType) and tonumber(bindType) == 1
+    end
+
+    local function computeBasisDiffs(root, char, econ, ts, liveBags, liveBagSlots, bankOpen, liveBank, liveBoundBags, liveBoundBank, pushFn, prebuiltCtx)
         local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
         local econStats = (type(root.itemStats) == "table" and type(root.itemStats[econ]) == "table") and root.itemStats[econ] or {}
         local basisCheckIDs = {}
@@ -2578,7 +2686,7 @@ do
         for id in pairs(basisCheckIDs) do basisSorted[#basisSorted + 1] = id end
         table.sort(basisSorted)
         local basisDiffs = {}
-        local breakdownCtx = Inventory.PrepareBreakdownContext(econ, ts)
+        local breakdownCtx = prebuiltCtx or Inventory.PrepareBreakdownContext(econ, ts)
         local unseenByChar = {}
         for _, ce in ipairs(breakdownCtx.charEntries or {}) do
             if ce.char then
@@ -2588,11 +2696,13 @@ do
                 end
             end
         end
+        local wbItems = (type(root.warbank) == "table" and type(root.warbank.items) == "table") and root.warbank.items or nil
         for _, id in ipairs(basisSorted) do
             local b = type(econBasis[id]) == "table" and econBasis[id] or nil
             local basisQty = b and (tonumber(b.qty) or 0) or 0
             local basisAvg = b and (tonumber(b.avg) or 0) or 0
             local bd = Inventory.GetItemBreakdown(id, econ, breakdownCtx)
+            local isBoP = isItemBoP(id)
             local phys = 0
             local boundCur = 0
             local seenChar = false
@@ -2602,23 +2712,41 @@ do
                         seenChar = true
                         local bq = liveBagSlots > 0 and (liveBags[id] or 0) or (entry.bags or 0)
                         local bkq = (bankOpen and liveBank) and (liveBank[id] or 0) or (entry.bank or 0)
-                        phys = phys + bq + bkq + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
                         local bb = (liveBagSlots > 0 and liveBoundBags) and (liveBoundBags[id] or 0) or (entry.boundBags or 0)
                         local bbk = (bankOpen and liveBoundBank) and (liveBoundBank[id] or 0) or (entry.boundBank or 0)
+                        local effBags = isBoP and bq or math.max(0, bq - bb)
+                        local effBank = isBoP and bkq or math.max(0, bkq - bbk)
+                        phys = phys + effBags + effBank + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
                         boundCur = boundCur + bb + bbk
                     else
-                        phys = phys + (entry.bags or 0) + (entry.bank or 0) + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
-                        boundCur = boundCur + (entry.boundBags or 0) + (entry.boundBank or 0)
+                        local bq = entry.bags or 0
+                        local bkq = entry.bank or 0
+                        local bb = entry.boundBags or 0
+                        local bbk = entry.boundBank or 0
+                        local effBags = isBoP and bq or math.max(0, bq - bb)
+                        local effBank = isBoP and bkq or math.max(0, bkq - bbk)
+                        phys = phys + effBags + effBank + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
+                        boundCur = boundCur + bb + bbk
                     end
                 end
                 phys = phys + (tonumber(bd.guild) or 0)
+            end
+            if wbItems and (tonumber(wbItems[id]) or 0) > 0 then
+                phys = phys + tonumber(wbItems[id])
             end
             for _, uMap in pairs(unseenByChar) do
                 local uq = tonumber(uMap[id]) or 0
                 if uq > 0 then phys = phys + uq end
             end
             if not seenChar then
-                boundCur = boundCur + (liveBoundBags and liveBoundBags[id] or 0) + (liveBoundBank and liveBoundBank[id] or 0)
+                local bq = liveBagSlots > 0 and (liveBags[id] or 0) or 0
+                local bkq = (bankOpen and liveBank) and (liveBank[id] or 0) or 0
+                local bb = (liveBagSlots > 0 and liveBoundBags) and (liveBoundBags[id] or 0) or 0
+                local bbk = (bankOpen and liveBoundBank) and (liveBoundBank[id] or 0) or 0
+                local effBags = isBoP and bq or math.max(0, bq - bb)
+                local effBank = isBoP and bkq or math.max(0, bkq - bbk)
+                phys = phys + effBags + effBank
+                boundCur = boundCur + bb + bbk
             end
             if basisQty > phys then
                 local excess = basisQty - phys
@@ -2633,7 +2761,7 @@ do
                 end
             elseif pushFn and phys > basisQty and (basisQty > 0 or econStats[id] ~= nil) then
                 local deficit = phys - basisQty
-                if deficit > boundCur then
+                if (isBoP and deficit > boundCur) or (not isBoP and deficit > 0) then
                     pushFn({
                         severity = "info", code = "BASIS_DEFICIT", char = char, itemID = id, name = itemNameOf(id), category = "basis",
                         liveQty = phys, storedQty = basisQty,
@@ -2644,6 +2772,984 @@ do
             end
         end
         return basisDiffs
+    end
+
+    local RECONCILE_DEBOUNCE_SEC = 2.5
+    local LIFO_LOOKBACK_SEC = 60 * 86400
+    local MAIL_POST_SAFETY_SEC = 32 * 86400
+    local BUY_TYPES = { AH_BUY = true, VENDOR_BUY = true, COD_BUY = true, TRADE_BUY = true, VENDOR_BUYBACK = true }
+    local SELL_TYPES = { AH_SELL = true, VENDOR_SELL = true, COD_SELL = true, TRADE_SELL = true }
+    local reconcileTimerGen = 0
+    local reconcilePendingCombat = false
+    local reconcilePendingOpts = nil
+    local reconcileMemo = { root = nil, byEcon = {} }
+    local pauseReasonCache = { root = nil, invVer = -1, accVer = -1, byEcon = {} }
+    local guildHistoryCache = { root = nil, econ = nil, accVer = -1, maxDep = nil, anyHist = nil }
+
+    local function inCombatLockdown()
+        local fn = _G.InCombatLockdown
+        if type(fn) ~= "function" then return false end
+        local ok, res = pcall(fn)
+        return ok and safe(res) and res == true
+    end
+
+    local function dayKeyOf(store, ts)
+        if store and type(store.DayKey) == "function" then
+            return store.DayKey(ts)
+        end
+        local df = _G.date or (os and os.date)
+        return df and df("%Y-%m-%d", ts) or "1970-01-01"
+    end
+
+    local function hasUnresolvedLegacyMap(src, charKey)
+        if type(src) ~= "table" or next(src) == nil then return false end
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
+        local ids = type(hostDB.itemIDs) == "table" and hostDB.itemIDs or {}
+        local catByName = (host and type(host.ITEM_IDS_BY_NAME) == "table") and host.ITEM_IDS_BY_NAME or {}
+        local store = ns.Store
+        for k, v in pairs(src) do
+            local qty = tonumber(type(v) == "table" and (v.count or v.qty) or v)
+            if qty and qty > 0 then
+                local id = tonumber(k) or tonumber(catByName[k]) or tonumber(ids[k])
+                    or (type(k) == "string" and tonumber(k:match("^Item #(%d+)$")))
+                if (not id or id <= 0) and type(k) == "string" and store and type(store.ResolveItemIDByName) == "function" then
+                    local r = store.ResolveItemIDByName(charKey, k)
+                    if r and r > 0 then id = r end
+                end
+                if not id or id <= 0 then return true end
+            end
+        end
+        return false
+    end
+
+    local function getGuildHistoryForEcon(root, store, econ)
+        local accVer = (store and store.accountingVersion) or 0
+        if guildHistoryCache.root == root and guildHistoryCache.econ == econ and guildHistoryCache.accVer == accVer then
+            return guildHistoryCache.maxDep, guildHistoryCache.anyHist
+        end
+        local maxDep = {}
+        local anyHist = {}
+        local function scanRows(rows)
+            for _, row in ipairs(rows or {}) do
+                if type(row) == "table" then
+                    local typ = row.type
+                    if typ == "GUILD_DEPOSIT" or typ == "GUILD_WITHDRAW" then
+                        local rEcon = row.econ or (row.char and charEconomy(row.char)) or ""
+                        if econSame(rEcon, econ) then
+                            local rid = tonumber(row.itemID) or 0
+                            if rid > 0 then
+                                anyHist[rid] = true
+                                if typ == "GUILD_DEPOSIT" then
+                                    local rt = tonumber(row.time) or 0
+                                    local gName = type(row.extra) == "table" and type(row.extra.guild) == "string" and row.extra.guild or ""
+                                    local cur = maxDep[rid]
+                                    if not cur or rt > cur.time then
+                                        maxDep[rid] = { time = rt, guild = gName }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if type(root.days) == "table" then
+            for _, d in pairs(root.days) do
+                if type(d) == "table" then
+                    if type(d.r) == "table" then
+                        scanRows(d.r)
+                    elseif type(d.s) == "string" and (d.s:find("GUILD_DEPOSIT", 1, true) or d.s:find("GUILD_WITHDRAW", 1, true)) then
+                        if store and type(store.UnpackDayString) == "function" then
+                            scanRows(store.UnpackDayString(d.s))
+                        end
+                    end
+                end
+            end
+        end
+        guildHistoryCache.root = root
+        guildHistoryCache.econ = econ
+        guildHistoryCache.accVer = accVer
+        guildHistoryCache.maxDep = maxDep
+        guildHistoryCache.anyHist = anyHist
+        return maxDep, anyHist
+    end
+
+    local function buildBasisGuardContext(root, hostCharsMap, store, char, econ, ts, econCtx, bankOpen, bagInc, bankUnreadable, opts)
+        opts = opts or {}
+        local g = {
+            globalReason = nil,
+            globalCode = nil,
+            paginatedChar = nil,
+            paginatedVis = 0,
+            paginatedTot = 0,
+            missingBankChar = nil,
+            guardSig = "",
+        }
+        g.checkItem = function() return g.globalReason end
+        if isNeutralEcon(econ) then
+            g.globalReason = "Auto-reset paused: Neutral AH economy"
+            g.globalCode = "neutral"
+            g.guardSig = "neutral"
+            return g
+        end
+        local charEntries = (type(econCtx) == "table" and type(econCtx.charEntries) == "table") and econCtx.charEntries or {}
+        if #charEntries == 0 then
+            g.globalReason = "Auto-reset paused: no characters scanned on economy"
+            g.globalCode = "empty_roster"
+            g.guardSig = "empty_roster"
+            return g
+        end
+        local inventories = type(root.inventory) == "table" and root.inventory or {}
+        local aliasMap = (type(econCtx) == "table" and type(econCtx.aliasMap) == "table") and econCtx.aliasMap or nil
+
+        local function checkPaginated(cKey)
+            if g.paginatedChar or type(cKey) ~= "string" or cKey == "" then return end
+            local invC = type(inventories[cKey]) == "table" and inventories[cKey] or nil
+            if invC and invC.mailPaginated == true then
+                g.paginatedChar = cKey
+                g.paginatedVis = tonumber(invC.mailVisible) or 0
+                g.paginatedTot = tonumber(invC.mailTotal) or g.paginatedVis
+            end
+        end
+        checkPaginated(char)
+        for _, ce in ipairs(charEntries) do
+            if ce.char then checkPaginated(ce.char) end
+        end
+        if g.paginatedChar then
+            g.globalReason = string.format("Auto-reset paused: mailbox overflow on %s", shortPlayerName(g.paginatedChar, hostCharsMap))
+            g.globalCode = "mail_paginated"
+            g.guardSig = "mail_paginated:" .. tostring(g.paginatedChar)
+            return g
+        end
+        if bagInc == true then
+            g.globalReason = "Auto-reset paused: bag scan incomplete"
+            g.globalCode = "bag_incomplete"
+            g.guardSig = "bag_incomplete"
+            return g
+        end
+        if bankUnreadable == true then
+            g.globalReason = "Auto-reset paused: bank slots unreadable"
+            g.globalCode = "bank_unreadable"
+            g.guardSig = "bank_unreadable"
+            return g
+        end
+        if ns.Capture and ns.Capture._deferredBagScan == true then
+            g.globalReason = "Auto-reset paused: mail collection in progress"
+            g.globalCode = "deferred_bag_scan"
+            g.guardSig = "deferred_bag_scan"
+            return g
+        end
+
+        local warTabs = getWarbankTabIDs()
+        local wbScannedAt = (type(root.warbank) == "table" and tonumber(root.warbank.scannedAt)) or 0
+        if #warTabs > 0 and wbScannedAt <= 0 then
+            g.globalReason = "Auto-reset paused: open Warbank once"
+            g.globalCode = "warbank"
+            g.guardSig = "warbank_unscanned"
+            return g
+        end
+
+        local function charHasBankKnowledge(cKey)
+            if cKey == char and bankOpen then return true end
+            local invC = type(inventories[cKey]) == "table" and inventories[cKey] or nil
+            if invC and (tonumber(invC.bankAt) or 0) > 0 then return true end
+            local hc = type(hostCharsMap[cKey]) == "table" and hostCharsMap[cKey] or nil
+            if hc and type(hc.bank) == "table" and next(hc.bank) ~= nil then
+                if not hasUnresolvedLegacyMap(hc.bank, cKey) then return true end
+            end
+            return false
+        end
+
+        if not charHasBankKnowledge(char) then
+            g.missingBankChar = char
+            g.globalReason = "Auto-reset paused: open Bank once"
+            g.globalCode = "active_bank"
+            g.guardSig = "active_bank"
+            return g
+        end
+
+        if opts.strictAllAltBanks == true then
+            for _, ce in ipairs(charEntries) do
+                if ce.char and ce.char ~= char and not charHasBankKnowledge(ce.char) then
+                    g.missingBankChar = ce.char
+                    g.globalReason = string.format("Auto-reset paused: open Bank on %s", shortPlayerName(ce.char, hostCharsMap))
+                    g.globalCode = "strict_alt_bank"
+                    g.guardSig = "strict_alt_bank:" .. tostring(ce.char)
+                    return g
+                end
+            end
+        end
+
+        local charStates = {}
+        local needsHistory = {}
+        local anyNeedsHistory = false
+        local sigParts = { tostring(wbScannedAt), tostring(bankOpen and 1 or 0) }
+        local seenCharKey = {}
+        local function addCharState(cKey, ceShort)
+            if type(cKey) ~= "string" or cKey == "" or seenCharKey[cKey] then return end
+            seenCharKey[cKey] = true
+            local invC = type(inventories[cKey]) == "table" and inventories[cKey] or nil
+            local hc = type(hostCharsMap[cKey]) == "table" and hostCharsMap[cKey] or nil
+            local hasBank = charHasBankKnowledge(cKey)
+            local mailAt = (invC and tonumber(invC.mailAt)) or 0
+            local hasMail = (mailAt > 0)
+            if cKey == char and opts.ignoreUnscannedMailAt == true then
+                hasMail = true
+            end
+            local unresolvedBank = (not (invC and (tonumber(invC.bankAt) or 0) > 0)) and hc and hasUnresolvedLegacyMap(hc.bank, cKey) or false
+            local unresolvedMail = (mailAt <= 0) and hc and hasUnresolvedLegacyMap(hc.mail, cKey) or false
+            if unresolvedBank then hasBank = false end
+            if unresolvedMail then hasMail = false end
+            local st = {
+                char = cKey,
+                short = ceShort or shortPlayerName(cKey, hostCharsMap),
+                isCurrent = (cKey == char),
+                hasBank = hasBank,
+                hasMail = hasMail,
+                mailAt = mailAt,
+                unresolvedAll = (unresolvedBank or unresolvedMail),
+            }
+            charStates[#charStates + 1] = st
+            sigParts[#sigParts + 1] = cKey .. ":" .. (hasBank and "1" or "0") .. ":" .. tostring(mailAt)
+            if not hasBank or not hasMail then
+                needsHistory[cKey] = true
+                anyNeedsHistory = true
+            end
+        end
+        addCharState(char, nil)
+        for _, ce in ipairs(charEntries) do
+            if ce.char then addCharState(ce.char, ce.shortName) end
+        end
+
+        local econGuilds = {}
+        for _, gv in pairs(type(root.guildInventory) == "table" and root.guildInventory or {}) do
+            if type(gv) == "table" and econSame(gv.econ, econ) then
+                econGuilds[#econGuilds + 1] = gv
+                sigParts[#sigParts + 1] = "g:" .. tostring(gv.guild or "") .. ":" .. tostring(tonumber(gv.updatedAt) or 0)
+            end
+        end
+        g.guardSig = table.concat(sigParts, "|")
+
+        local touchedByChar = nil
+        local function ensureTouched()
+            if touchedByChar ~= nil then return touchedByChar end
+            touchedByChar = {}
+            if not anyNeedsHistory then return touchedByChar end
+            local function mark(rawC, id)
+                local nid = tonumber(id)
+                if not nid or nid <= 0 then return end
+                local canon = (aliasMap and aliasMap[rawC]) or rawC
+                if not needsHistory[canon] then return end
+                local m = touchedByChar[canon]
+                if not m then m = {}; touchedByChar[canon] = m end
+                m[nid] = true
+            end
+            for _, byChar in pairs(type(root.roll) == "table" and root.roll or {}) do
+                if type(byChar) == "table" then
+                    for rawC, items in pairs(byChar) do
+                        local canon = (aliasMap and aliasMap[rawC]) or rawC
+                        if needsHistory[canon] and type(items) == "table" then
+                            for id in pairs(items) do mark(rawC, id) end
+                        end
+                    end
+                end
+            end
+            for rawC, byItem in pairs(type(root.lots) == "table" and root.lots or {}) do
+                local canon = (aliasMap and aliasMap[rawC]) or rawC
+                if needsHistory[canon] and type(byItem) == "table" then
+                    for id, lotList in pairs(byItem) do
+                        if type(lotList) == "table" and #lotList > 0 then mark(rawC, id) end
+                    end
+                end
+            end
+            for _, byChar in pairs(type(root.loot) == "table" and root.loot or {}) do
+                if type(byChar) == "table" then
+                    for rawC, counters in pairs(byChar) do
+                        local canon = (aliasMap and aliasMap[rawC]) or rawC
+                        if needsHistory[canon] and type(counters) == "table" then
+                            for k, q in pairs(counters) do
+                                if (tonumber(q) or 0) > 0 then
+                                    local id = tonumber(tostring(k):match("^(%d+)|"))
+                                    if id and id > 0 then mark(rawC, id) end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            for _, tr in ipairs(type(root.inTransitMail) == "table" and root.inTransitMail or {}) do
+                if type(tr) == "table" and type(tr.items) == "table" then
+                    for id, q in pairs(tr.items) do
+                        if (tonumber(q) or 0) > 0 then
+                            if tr.toChar then mark(tr.toChar, id) end
+                            if tr.fromChar then mark(tr.fromChar, id) end
+                        end
+                    end
+                end
+            end
+            for _, st in ipairs(charStates) do
+                if needsHistory[st.char] then
+                    local invC = type(inventories[st.char]) == "table" and inventories[st.char] or nil
+                    if invC then
+                        for _, fld in ipairs({ "bags", "bank", "mail", "gear" }) do
+                            if type(invC[fld]) == "table" then
+                                for id, q in pairs(invC[fld]) do
+                                    if (tonumber(q) or 0) > 0 then mark(st.char, id) end
+                                end
+                            end
+                        end
+                    end
+                    local leg = legacySnapshot(st.char, econ)
+                    if leg then
+                        for _, fld in ipairs({ "bags", "bank", "mail", "gear" }) do
+                            if type(leg[fld]) == "table" then
+                                for id, q in pairs(leg[fld]) do
+                                    if (tonumber(q) or 0) > 0 then mark(st.char, id) end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            return touchedByChar
+        end
+
+        local lastPostRoot = type(root.lastItemPostAt) == "table" and root.lastItemPostAt or nil
+        local guildChecked = false
+        local guildMaxDep, guildAnyHist = nil, nil
+
+        function g.checkItem(id)
+            if g.globalReason then return g.globalReason end
+            if lastPostRoot then
+                for rawC, byItem in pairs(lastPostRoot) do
+                    if type(byItem) == "table" then
+                        local lp = tonumber(byItem[id]) or 0
+                        if lp > 0 and (ts - lp) <= MAIL_POST_SAFETY_SEC then
+                            local canon = (aliasMap and aliasMap[rawC]) or rawC
+                            local cEcon = (type(inventories[canon]) == "table" and inventories[canon].econ) or charEconomy(canon)
+                            if econSame(cEcon, econ) then
+                                local invC = type(inventories[canon]) == "table" and inventories[canon] or nil
+                                local mailAt = (invC and tonumber(invC.mailAt)) or 0
+                                if lp > mailAt then
+                                    if canon == char then
+                                        return "Auto-reset paused: open Mail once"
+                                    end
+                                    return string.format("Auto-reset paused: open Mail on %s", shortPlayerName(canon, hostCharsMap))
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if anyNeedsHistory then
+                local touched = ensureTouched()
+                for _, st in ipairs(charStates) do
+                    if not st.hasBank or not st.hasMail then
+                        local cTouched = st.unresolvedAll or (touched[st.char] and touched[st.char][id] == true)
+                        if cTouched then
+                            if st.isCurrent then
+                                if not st.hasBank then return "Auto-reset paused: open Bank once" end
+                                return "Auto-reset paused: open Mail once"
+                            end
+                            if not st.hasBank and not st.hasMail then
+                                return string.format("Auto-reset paused: open Bank/Mail on %s", st.short)
+                            elseif not st.hasBank then
+                                return string.format("Auto-reset paused: open Bank on %s", st.short)
+                            else
+                                return string.format("Auto-reset paused: open Mail on %s", st.short)
+                            end
+                        end
+                    end
+                end
+            end
+            if not guildChecked then
+                guildChecked = true
+                guildMaxDep, guildAnyHist = getGuildHistoryForEcon(root, store, econ)
+            end
+            local depInfo = guildMaxDep and guildMaxDep[id] or nil
+            if depInfo then
+                local matchedUpd = 0
+                local foundGuild = false
+                for _, gv in ipairs(econGuilds) do
+                    if depInfo.guild == "" or gv.guild == depInfo.guild then
+                        foundGuild = true
+                        local upd = tonumber(gv.updatedAt) or 0
+                        if upd > matchedUpd then matchedUpd = upd end
+                    end
+                end
+                if not foundGuild or depInfo.time > matchedUpd then
+                    return "Auto-reset paused: open Guild Bank to refresh snapshot"
+                end
+            end
+            for _, gv in ipairs(econGuilds) do
+                if (tonumber(gv.updatedAt) or 0) <= 0 then
+                    local hasTabItem = type(gv.tabItems) == "table" and (tonumber(gv.tabItems[id]) or 0) > 0
+                    if hasTabItem or (guildAnyHist and guildAnyHist[id]) then
+                        return "Auto-reset paused: open Guild Bank to refresh snapshot"
+                    end
+                end
+            end
+            return nil
+        end
+
+        return g
+    end
+
+    local function collectLifoEventsForItems(root, store, econ, targetIDs, cutoffsByID, ts)
+        local minCutoff = ts
+        for id in pairs(targetIDs) do
+            local c = cutoffsByID[id] or (ts - LIFO_LOOKBACK_SEC)
+            if c < minCutoff then minCutoff = c end
+        end
+        local eventsByID = {}
+        local resetOrderByID = {}
+        for id in pairs(targetIDs) do eventsByID[id] = {} end
+        local seq = 0
+        local function pushEv(id, ev)
+            local list = eventsByID[id]
+            if not list then return end
+            seq = seq + 1
+            ev.seq = seq
+            list[#list + 1] = ev
+        end
+        local function processRow(row)
+            if type(row) ~= "table" then return end
+            local rEcon = row.econ or (row.char and charEconomy(row.char)) or ""
+            if not econSame(rEcon, econ) then return end
+            local rTime = tonumber(row.time) or 0
+            if rTime < minCutoff then return end
+            local e = type(row.extra) == "table" and row.extra or {}
+            if e.tsm ~= nil and e.tsm ~= false then return end
+            if e.serviceRole == "mat_in" then return end
+            local typ = row.type
+            local rid = tonumber(row.itemID) or 0
+            local rqty = tonumber(row.qty) or 0
+            local rOrder = tonumber(e.replayOrder) or 0
+
+            if BUY_TYPES[typ] and targetIDs[rid] and rqty > 0 and rTime >= (cutoffsByID[rid] or minCutoff) then
+                pushEv(rid, { kind = "acq", time = rTime, order = rOrder, qty = rqty, paid = math.abs(tonumber(row.total) or 0), src = "buy" })
+            elseif typ == "CRAFT" then
+                if targetIDs[rid] and rqty > 0 and e.serviceExpensed ~= true and rTime >= (cutoffsByID[rid] or minCutoff) then
+                    if row.cogs ~= nil or e.serviceRole == "craft" then
+                        pushEv(rid, { kind = "acq", time = rTime, order = rOrder, qty = rqty, paid = math.max(0, tonumber(row.cogs) or 0), src = "craft" })
+                    end
+                end
+                if type(e.reagentInputs) == "string" and e.reagentInputs ~= "" then
+                    for inIdStr, inQStr in e.reagentInputs:gmatch("(%d+):([%d%.]+)") do
+                        local inId, inQ = tonumber(inIdStr), tonumber(inQStr)
+                        if inId and targetIDs[inId] and inQ and inQ > 0 and rTime >= (cutoffsByID[inId] or minCutoff) then
+                            pushEv(inId, { kind = "cons", time = rTime, order = rOrder, qty = inQ })
+                        end
+                    end
+                end
+            elseif typ == "DISENCHANT_RECEIVE" and targetIDs[rid] and rqty > 0 and rTime >= (cutoffsByID[rid] or minCutoff) then
+                local srcID = tonumber(e.srcItemID) or 0
+                local deMeta = srcID > 0 and { srcItemID = srcID, srcName = (type(e.srcName) == "string" and e.srcName ~= "") and e.srcName or nil } or nil
+                pushEv(rid, { kind = "acq", time = rTime, order = rOrder, qty = rqty, paid = math.max(0, tonumber(e.allocBasis) or 0), src = "de", deMeta = deMeta })
+            elseif typ == "DESTROY" then
+                if targetIDs[rid] and rqty > 0 and rTime >= (cutoffsByID[rid] or minCutoff) then
+                    pushEv(rid, { kind = "cons", time = rTime, order = rOrder, qty = rqty })
+                end
+                if type(e.outputs) == "string" and e.outputs ~= "" then
+                    for oidStr, oqStr, allocStr in e.outputs:gmatch("(%d+):([%d%.]+):([%d%.]+)") do
+                        local oid, oq, alloc = tonumber(oidStr), tonumber(oqStr), tonumber(allocStr)
+                        if oid and targetIDs[oid] and oq and oq > 0 and rTime >= (cutoffsByID[oid] or minCutoff) then
+                            pushEv(oid, { kind = "acq", time = rTime, order = rOrder, qty = oq, paid = math.max(0, alloc or 0), src = "destroy" })
+                        end
+                    end
+                end
+            elseif typ == "FAVOR_SPEND" and targetIDs[rid] and rqty > 0 and rTime >= (cutoffsByID[rid] or minCutoff) then
+                local favPaid = math.max(0, -(tonumber(row.total) or 0)) + (tonumber(e.favorCopperValue) or 0)
+                pushEv(rid, { kind = "acq", time = rTime, order = rOrder, qty = rqty, paid = math.max(0, favPaid), src = "favor" })
+            elseif SELL_TYPES[typ] and targetIDs[rid] and rqty > 0 and rTime >= (cutoffsByID[rid] or minCutoff) then
+                pushEv(rid, { kind = "cons", time = rTime, order = rOrder, qty = rqty })
+            elseif typ == "DISENCHANT_BROKEN" and targetIDs[rid] and rqty > 0 and rTime >= (cutoffsByID[rid] or minCutoff) then
+                pushEv(rid, { kind = "cons", time = rTime, order = rOrder, qty = rqty })
+            elseif typ == "WRIT_TURNIN" or typ == "CRATE_TURNIN" then
+                if targetIDs[rid] and rTime >= (cutoffsByID[rid] or minCutoff) then
+                    pushEv(rid, { kind = "cons", time = rTime, order = rOrder, qty = math.max(1, rqty) })
+                end
+                local reqID = tonumber(e.reqItemID) or 0
+                if reqID > 0 and targetIDs[reqID] and rTime >= (cutoffsByID[reqID] or minCutoff) then
+                    pushEv(reqID, { kind = "cons", time = rTime, order = rOrder, qty = math.max(1, tonumber(e.reqQty) or 1) })
+                end
+            end
+        end
+
+        local fromDay = dayKeyOf(store, minCutoff)
+        local toDay = dayKeyOf(store, ts + 86400)
+        if store and type(store.IterDays) == "function" then
+            store.IterDays(fromDay, toDay, function(_, rows)
+                for _, row in ipairs(rows or {}) do processRow(row) end
+            end)
+        elseif type(root.days) == "table" then
+            local dKeys = {}
+            for dk in pairs(root.days) do
+                if dk >= fromDay and dk <= toDay then dKeys[#dKeys + 1] = dk end
+            end
+            table.sort(dKeys)
+            for _, dk in ipairs(dKeys) do
+                local d = root.days[dk]
+                if type(d) == "table" and type(d.r) == "table" then
+                    for _, row in ipairs(d.r) do processRow(row) end
+                end
+            end
+        end
+
+        -- Disjoint positive non-sync DB.basisEvents (captures 100% of Store.AddLoot 0c items; NEVER read DB.loot!)
+        for _, ev in ipairs(type(root.basisEvents) == "table" and root.basisEvents or {}) do
+            if type(ev) == "table" and econSame(ev.econ, econ) then
+                local eid = tonumber(ev.itemID)
+                if eid and targetIDs[eid] then
+                    local evTime = tonumber(ev.time) or 0
+                    local evOrder = tonumber(ev.order) or 0
+                    if ev.verifiedZeroStock == true and evTime > 0 then
+                        local prevR = resetOrderByID[eid]
+                        if not prevR or evTime > prevR.time or (evTime == prevR.time and evOrder > prevR.order) then
+                            resetOrderByID[eid] = { time = evTime, order = evOrder }
+                        end
+                    end
+                    local evQty = tonumber(ev.qty) or 0
+                    if evTime >= (cutoffsByID[eid] or minCutoff)
+                        and evQty > 0
+                        and not ev.portfolioSync and not ev.syncBasis
+                        and not ev.tsmRemainder and not ev.cash and not ev.pruneLots then
+                        pushEv(eid, {
+                            kind = "acq",
+                            time = evTime,
+                            order = evOrder,
+                            qty = evQty,
+                            paid = math.max(0, tonumber(ev.paid) or 0),
+                            src = (type(ev.src) == "string" and ev.src ~= "") and ev.src or nil,
+                        })
+                    end
+                end
+            end
+        end
+
+        for id, list in pairs(eventsByID) do
+            local rInfo = resetOrderByID[id]
+            if rInfo and rInfo.order > 0 then
+                for i = #list, 1, -1 do
+                    local ev = list[i]
+                    if ev.time < rInfo.time or (ev.time == rInfo.time and ev.order > 0 and ev.order < rInfo.order) then
+                        table.remove(list, i)
+                    end
+                end
+            end
+            table.sort(list, function(a, b)
+                if a.time ~= b.time then return a.time > b.time end
+                if a.order ~= b.order then return a.order > b.order end
+                return a.seq > b.seq
+            end)
+        end
+        return eventsByID
+    end
+
+    local function consumeBasisFallback(root, econ, id, drop, ts, verifiedZero)
+        local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or nil
+        local b = econBasis and type(econBasis[id]) == "table" and econBasis[id] or nil
+        if not b then return end
+        local curQty = tonumber(b.qty) or 0
+        local savedAvg = tonumber(b.avg) or 0
+        local known = math.min(math.max(0, drop), curQty)
+        local costRemoved = math.floor(known * savedAvg + 0.5)
+        b.qty = curQty - known
+        if b.qty <= 0 then
+            b.qty = 0
+            b.avg = 0
+            b.src = nil
+            local dePool = type(root.deOriginPool) == "table" and type(root.deOriginPool[econ]) == "table" and root.deOriginPool[econ][id] or nil
+            if type(dePool) == "table" then root.deOriginPool[econ][id] = nil end
+            if verifiedZero == true then
+                ensure(ensure(root, "basisResetAt"), econ)[id] = ts
+            end
+        else
+            b.avg = savedAvg
+        end
+        root.basisEvents = type(root.basisEvents) == "table" and root.basisEvents or {}
+        root.stats = type(root.stats) == "table" and root.stats or {}
+        root.stats.nextReplayOrder = (tonumber(root.stats.nextReplayOrder) or 0) + 1
+        root.basisEvents[#root.basisEvents + 1] = {
+            time = ts,
+            econ = econ,
+            itemID = id,
+            qty = -drop,
+            paid = -costRemoved,
+            known = known,
+            order = root.stats.nextReplayOrder,
+            portfolioSync = true,
+            verifiedZeroStock = (verifiedZero == true and b.qty <= 0) or nil,
+        }
+    end
+
+    local function reconcileItemBasisFallback(root, store, econ, id, targetQty, targetPaid, targetSrc, ts, deEntries)
+        local econBasis = ensure(ensure(root, "basis"), econ)
+        local b = ensure(econBasis, id)
+        local curQty = tonumber(b.qty) or 0
+        if curQty > 0 then
+            if store and type(store.ConsumeBasis) == "function" then
+                store.ConsumeBasis(econ, id, curQty, { time = ts, portfolioSync = true, syncClear = true, verifiedZeroStock = (targetQty <= 0), suppressChanged = true })
+            else
+                consumeBasisFallback(root, econ, id, curQty, ts, targetQty <= 0)
+            end
+        end
+        if targetQty > 0 then
+            b.qty = targetQty
+            b.avg = targetPaid / targetQty
+            b.src = targetSrc
+            if (targetSrc == "de" or targetSrc == "mixed") and type(deEntries) == "table" and #deEntries > 0 then
+                ensure(ensure(root, "deOriginPool"), econ)[id] = deEntries
+            elseif type(root.deOriginPool) == "table" and type(root.deOriginPool[econ]) == "table" then
+                root.deOriginPool[econ][id] = nil
+            end
+            root.basisEvents = type(root.basisEvents) == "table" and root.basisEvents or {}
+            root.stats = type(root.stats) == "table" and root.stats or {}
+            root.stats.nextReplayOrder = (tonumber(root.stats.nextReplayOrder) or 0) + 1
+            root.basisEvents[#root.basisEvents + 1] = {
+                time = ts,
+                econ = econ,
+                itemID = id,
+                qty = targetQty,
+                paid = targetPaid,
+                src = targetSrc,
+                deEntries = deEntries,
+                order = root.stats.nextReplayOrder,
+                portfolioSync = true,
+            }
+        end
+    end
+
+    function Inventory.ReconcileBasisSafe(opts)
+        if not writable() then return { ok = false, adjusted = 0, err = "store is read-only" } end
+        opts = opts or {}
+        if not opts.ignoreCombat and inCombatLockdown() then
+            reconcilePendingCombat = true
+            return { ok = false, adjusted = 0, deferred = true, reason = "combat" }
+        end
+        local store = ns.Store
+        local root = db()
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
+        local hostCharsMap = type(hostDB.chars) == "table" and hostDB.chars or {}
+        local curChar, curEcon = "Normal-Horde-Forever-Player", "Normal-Horde"
+        if store and type(store.CurrentCharAndEcon) == "function" then
+            curChar, curEcon = store.CurrentCharAndEcon()
+        end
+        local char = opts.char or curChar
+        local isCurrentChar = (char == curChar)
+        local econ = opts.econ or (isCurrentChar and curEcon) or charEconomy(char) or curEcon
+        local ts = tonumber(opts.now) or now()
+        local bankOpen
+        if opts.bankOpen ~= nil then bankOpen = (opts.bankOpen == true) elseif isCurrentChar then bankOpen = Inventory.IsBankOpen() else bankOpen = false end
+
+        local econCtx = opts.econCtx or Inventory.PrepareBreakdownContext(econ, ts)
+        local guards = buildBasisGuardContext(root, hostCharsMap, store, char, econ, ts, econCtx, bankOpen, opts.bagInc == true, opts.bankUnreadable == true, opts)
+
+        if reconcileMemo.root ~= root then
+            reconcileMemo.root = root
+            reconcileMemo.byEcon = {}
+        end
+        local curAccVer = (store and store.accountingVersion) or 0
+        local isSpecialMode = (opts.ignoreUnscannedMailAt or opts.strictAllAltBanks) and true or false
+        local pauseEcon = { globalReason = guards.globalReason, byItem = {} }
+        if not isSpecialMode then
+            if pauseReasonCache.root ~= root then
+                pauseReasonCache.root = root
+                pauseReasonCache.byEcon = {}
+            end
+            pauseReasonCache.invVer = Inventory.version
+            pauseReasonCache.accVer = curAccVer
+            pauseReasonCache.byEcon[econ] = pauseEcon
+        end
+
+        if guards.globalReason then
+            return {
+                ok = true,
+                adjusted = 0,
+                skipped = true,
+                reason = guards.globalReason,
+                code = guards.globalCode,
+                paginatedChar = guards.paginatedChar,
+                paginatedVis = guards.paginatedVis,
+                paginatedTot = guards.paginatedTot,
+                missingBankChar = guards.missingBankChar,
+            }
+        end
+
+        local liveBags = type(opts.liveBags) == "table" and opts.liveBags or {}
+        local liveBagSlots = tonumber(opts.liveBagSlots) or (type(opts.liveBags) == "table" and 1 or 0)
+        local liveBank = type(opts.liveBank) == "table" and opts.liveBank or nil
+        local liveBoundBags = type(opts.liveBoundBags) == "table" and opts.liveBoundBags or nil
+        local liveBoundBank = type(opts.liveBoundBank) == "table" and opts.liveBoundBank or nil
+
+        local basisDiffs = computeBasisDiffs(root, char, econ, ts, liveBags, liveBagSlots, bankOpen, liveBank, liveBoundBags, liveBoundBank, nil, econCtx)
+        local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
+        local econMemo = ensure(reconcileMemo.byEcon, econ)
+        local forceRun = (opts.force == true)
+
+        local zeroIDs = {}
+        local lifoIDs = {}
+        local cutoffsByID = {}
+        local hasLifoCandidates = false
+        local pausedCount = 0
+
+        local sortedDiffIDs = {}
+        for id in pairs(basisDiffs or {}) do sortedDiffIDs[#sortedDiffIDs + 1] = id end
+        table.sort(sortedDiffIDs)
+
+        for _, id in ipairs(sortedDiffIDs) do
+            local diff = basisDiffs[id]
+            local b = type(econBasis[id]) == "table" and econBasis[id] or nil
+            if b and (tonumber(b.qty) or 0) > diff.physQty then
+                local bQty = tonumber(b.qty) or 0
+                local memo = econMemo[id]
+                local itemPause = guards.checkItem(id)
+                if itemPause then
+                    pauseEcon.byItem[id] = itemPause
+                    pausedCount = pausedCount + 1
+                    econMemo[id] = { bQty = bQty, physQty = diff.physQty, accVer = curAccVer, guardSig = guards.guardSig, paused = true }
+                elseif forceRun or not (memo and not memo.paused and memo.bQty == bQty and memo.physQty == diff.physQty and memo.accVer == curAccVer and memo.guardSig == guards.guardSig) then
+                    if diff.physQty <= 0 then
+                        zeroIDs[#zeroIDs + 1] = id
+                    else
+                        lifoIDs[id] = diff
+                        hasLifoCandidates = true
+                        local resetAt = (store and type(store.GetBasisResetAt) == "function" and tonumber(store.GetBasisResetAt(econ, id)))
+                            or (type(root.basisResetAt) == "table" and type(root.basisResetAt[econ]) == "table" and tonumber(root.basisResetAt[econ][id]))
+                            or 0
+                        cutoffsByID[id] = math.max(ts - LIFO_LOOKBACK_SEC, resetAt)
+                    end
+                end
+            end
+        end
+
+        local adjusted = 0
+        for _, id in ipairs(zeroIDs) do
+            local b = type(econBasis[id]) == "table" and econBasis[id] or nil
+            local drop = b and (tonumber(b.qty) or 0) or 0
+            if drop > 0 then
+                if store and type(store.ConsumeBasis) == "function" then
+                    store.ConsumeBasis(econ, id, drop, { time = ts, portfolioSync = true, verifiedZeroStock = true, suppressChanged = true })
+                else
+                    consumeBasisFallback(root, econ, id, drop, ts, true)
+                end
+                adjusted = adjusted + 1
+                econMemo[id] = { bQty = 0, physQty = 0, accVer = curAccVer + 1, guardSig = guards.guardSig, paused = false }
+            end
+        end
+
+        if hasLifoCandidates then
+            local eventsByID = collectLifoEventsForItems(root, store, econ, lifoIDs, cutoffsByID, ts)
+            local sortedLifo = {}
+            for id in pairs(lifoIDs) do sortedLifo[#sortedLifo + 1] = id end
+            table.sort(sortedLifo)
+            for _, id in ipairs(sortedLifo) do
+                local diff = lifoIDs[id]
+                local b = type(econBasis[id]) == "table" and econBasis[id] or nil
+                if b then
+                    local bQty = tonumber(b.qty) or 0
+                    local physQty = diff.physQty
+                    local excess = bQty - physQty
+                    local oldAvg = tonumber(b.avg) or 0
+                    if excess > 0 and physQty > 0 then
+                        local evList = eventsByID[id] or {}
+                        local postSaleAcqQty = 0
+                        for i = 1, #evList do
+                            local ev = evList[i]
+                            if ev.kind == "cons" then break end
+                            if ev.kind == "acq" then postSaleAcqQty = postSaleAcqQty + ev.qty end
+                        end
+                        if physQty <= postSaleAcqQty and excess >= (bQty - postSaleAcqQty) then
+                            local rem = physQty
+                            local lifoQty = 0
+                            local lifoPaid = 0
+                            local lifoSrc = nil
+                            local deBySrc = nil
+                            for i = 1, #evList do
+                                if rem <= 0 then break end
+                                local ev = evList[i]
+                                if ev.kind == "acq" and ev.qty > 0 then
+                                    local take = math.min(rem, ev.qty)
+                                    local takePaid = (take == ev.qty) and ev.paid or math.floor(ev.paid * take / ev.qty + 0.5)
+                                    lifoQty = lifoQty + take
+                                    lifoPaid = lifoPaid + takePaid
+                                    if ev.src then
+                                        if lifoSrc == nil then lifoSrc = ev.src
+                                        elseif lifoSrc ~= ev.src then lifoSrc = "mixed" end
+                                    end
+                                    if ev.src == "de" and type(ev.deMeta) == "table" and (tonumber(ev.deMeta.srcItemID) or 0) > 0 then
+                                        deBySrc = deBySrc or {}
+                                        local sid = tonumber(ev.deMeta.srcItemID)
+                                        local curDE = deBySrc[sid]
+                                        if not curDE then
+                                            deBySrc[sid] = { srcItemID = sid, srcName = ev.deMeta.srcName, qty = take, cost = takePaid }
+                                        else
+                                            curDE.qty = curDE.qty + take
+                                            curDE.cost = curDE.cost + takePaid
+                                        end
+                                    end
+                                    rem = rem - take
+                                end
+                            end
+                            local targetPaid
+                            local lifoDe = nil
+                            if lifoQty < physQty then
+                                targetPaid = math.floor(physQty * oldAvg + 0.5)
+                                lifoSrc = b.src
+                            else
+                                targetPaid = math.floor(lifoPaid + 0.5)
+                                if deBySrc and (lifoSrc == "de" or lifoSrc == "mixed") then
+                                    lifoDe = {}
+                                    for _, deEnt in pairs(deBySrc) do lifoDe[#lifoDe + 1] = deEnt end
+                                    table.sort(lifoDe, function(a, bb) return a.srcItemID < bb.srcItemID end)
+                                end
+                            end
+                            if store and type(store.ReconcileItemBasis) == "function" then
+                                store.ReconcileItemBasis(econ, id, physQty, targetPaid, lifoSrc, { time = ts, deEntries = lifoDe, suppressChanged = true })
+                            else
+                                reconcileItemBasisFallback(root, store, econ, id, physQty, targetPaid, lifoSrc, ts, lifoDe)
+                            end
+                        else
+                            if store and type(store.ConsumeBasis) == "function" then
+                                store.ConsumeBasis(econ, id, excess, { time = ts, portfolioSync = true, suppressChanged = true })
+                            else
+                                consumeBasisFallback(root, econ, id, excess, ts, false)
+                            end
+                        end
+                        adjusted = adjusted + 1
+                        econMemo[id] = { bQty = physQty, physQty = physQty, accVer = curAccVer + 1, guardSig = guards.guardSig, paused = false }
+                    end
+                end
+            end
+        end
+
+        if adjusted > 0 and not opts.suppressVersionBump then
+            if store then
+                store.version = (store.version or 1) + 1
+                store.accountingVersion = (store.accountingVersion or 1) + 1
+                store._trackedAccountingVersion = store.accountingVersion
+            end
+            if not isSpecialMode then
+                pauseReasonCache.accVer = (store and store.accountingVersion) or (curAccVer + 1)
+            end
+            if ns.Model and type(ns.Model.Invalidate) == "function" then
+                pcall(ns.Model.Invalidate)
+            end
+            notifyOwnershipChange("ownership")
+        end
+
+        return {
+            ok = true,
+            adjusted = adjusted,
+            paused = pausedCount,
+            pauseReasons = pauseEcon.byItem,
+        }
+    end
+
+    function Inventory.ScheduleBasisReconcile(opts)
+        if not writable() then return false end
+        if opts and opts.skipBasisReconcile then return false end
+        if inCombatLockdown() then
+            reconcilePendingCombat = true
+            reconcilePendingOpts = type(opts) == "table" and opts or nil
+            return false
+        end
+        reconcilePendingCombat = false
+        reconcilePendingOpts = nil
+        reconcileTimerGen = reconcileTimerGen + 1
+        local gen = reconcileTimerGen
+        local delay = (type(opts) == "table" and tonumber(opts.delay)) or RECONCILE_DEBOUNCE_SEC
+        if _G.C_Timer and type(_G.C_Timer.After) == "function" then
+            _G.C_Timer.After(delay, function()
+                if reconcileTimerGen ~= gen then return end
+                if inCombatLockdown() then
+                    reconcilePendingCombat = true
+                    return
+                end
+                Inventory.ReconcileBasisSafe()
+            end)
+            return true
+        end
+        return false
+    end
+
+    function Inventory.FlushDeferredBasisReconcile(opts)
+        if not reconcilePendingCombat or inCombatLockdown() then return false end
+        local pending = reconcilePendingOpts
+        reconcilePendingCombat = false
+        reconcilePendingOpts = nil
+        if type(opts) == "table" and opts.immediate == true then
+            Inventory.ReconcileBasisSafe(pending)
+            return true
+        end
+        return Inventory.ScheduleBasisReconcile(pending)
+    end
+
+    function Inventory.GetBasisAutoResetPauseReason(econ, itemID)
+        local id = tonumber(itemID)
+        if not id or id <= 0 then return nil end
+        local store = ns.Store
+        local root = db()
+        local curChar, curEcon = "Normal-Horde-Forever-Player", "Normal-Horde"
+        if store and type(store.CurrentCharAndEcon) == "function" then
+            curChar, curEcon = store.CurrentCharAndEcon()
+        end
+        local effEcon = (type(econ) == "string" and econ ~= "") and econ or curEcon
+        local econBasis = (type(root.basis) == "table" and type(root.basis[effEcon]) == "table") and root.basis[effEcon] or nil
+        local b = econBasis and type(econBasis[id]) == "table" and econBasis[id] or nil
+        local basisQty = b and (tonumber(b.qty) or 0) or 0
+        if basisQty <= 0 then return nil end
+
+        local curAccVer = (store and store.accountingVersion) or 0
+        if pauseReasonCache.root == root and pauseReasonCache.invVer == Inventory.version and pauseReasonCache.accVer == curAccVer then
+            local cachedEcon = pauseReasonCache.byEcon[effEcon]
+            if cachedEcon then
+                if cachedEcon.byItem and cachedEcon.byItem[id] then
+                    return cachedEcon.byItem[id]
+                end
+                if not cachedEcon.globalReason then
+                    return nil
+                end
+            end
+        end
+
+        local ts = now()
+        local econCtx = Inventory.PrepareBreakdownContext(effEcon, ts)
+        local bd = Inventory.GetItemBreakdown(id, effEcon, econCtx)
+        local isBoP = isItemBoP(id)
+        local phys = 0
+        if bd then
+            for _, entry in ipairs(bd.byChar or {}) do
+                local bq = entry.bags or 0
+                local bkq = entry.bank or 0
+                local bb = entry.boundBags or 0
+                local bbk = entry.boundBank or 0
+                local effBags = isBoP and bq or math.max(0, bq - bb)
+                local effBank = isBoP and bkq or math.max(0, bkq - bbk)
+                phys = phys + effBags + effBank + (entry.mail or 0) + (entry.inTransit or 0) + (entry.ah or 0) + (entry.ahSoldPending or 0)
+            end
+            phys = phys + (tonumber(bd.guild) or 0)
+        end
+        local wbItems = (type(root.warbank) == "table" and type(root.warbank.items) == "table") and root.warbank.items or nil
+        if wbItems and (tonumber(wbItems[id]) or 0) > 0 then
+            phys = phys + tonumber(wbItems[id])
+        end
+        for _, ce in ipairs(econCtx.charEntries or {}) do
+            if ce.char then
+                local uMap = Inventory.GetUnseenAHMailLots(ce.char, ts)
+                if type(uMap) == "table" and (tonumber(uMap[id]) or 0) > 0 then
+                    phys = phys + tonumber(uMap[id])
+                end
+            end
+        end
+        if basisQty <= phys then return nil end
+
+        local hostDB = type(_G.MerchantMasterDB) == "table" and _G.MerchantMasterDB or {}
+        local hostCharsMap = type(hostDB.chars) == "table" and hostDB.chars or {}
+        local bankOpen = Inventory.IsBankOpen()
+        local guards = buildBasisGuardContext(root, hostCharsMap, store, curChar, effEcon, ts, econCtx, bankOpen, false, false, nil)
+        if guards.globalReason then return guards.globalReason end
+        return guards.checkItem(id)
     end
 
     function Inventory.AnalyzePortfolio(opts)
@@ -3424,12 +4530,12 @@ do
             end
         end
         if type(opts.liveBags) == "table" then
-            Inventory.ScanCurrentChar({ char = char, econ = econ, bags = effLiveBags, boundBags = effLiveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0) })
+            Inventory.ScanCurrentChar({ char = char, econ = econ, bags = effLiveBags, boundBags = effLiveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0), skipBasisReconcile = true })
             syncHostGear()
             actions[#actions + 1] = liveGearSlots > 0 and "Rescanned live bags and gear into DB.inventory" or "Rescanned live bags into DB.inventory"
         elseif isCurrentChar then
             if effLiveBagSlots > 0 and effLiveBags then
-                Inventory.ScanCurrentChar({ char = char, econ = econ, bags = effLiveBags, boundBags = effLiveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0) })
+                Inventory.ScanCurrentChar({ char = char, econ = econ, bags = effLiveBags, boundBags = effLiveBoundBags or {}, gear = liveGear, skipGear = (liveGearSlots == 0), skipBasisReconcile = true })
                 if type(hostChar) == "table" then
                     hostChar.bags = bagNames
                     hostChar.boundBags = boundBagNames
@@ -3612,91 +4718,41 @@ do
             end
         end
 
-        -- 5. Optional basis qty alignment (preserves avg unit cost, never deletes trade history)
+        -- 5. Optional basis qty alignment via shared ReconcileBasisSafe (never deletes trade history)
         local basisAdjusted = 0
         if opts.reconcileBasis == true then
-            local hostCharsMap = type(hostDB.chars) == "table" and hostDB.chars or {}
-            local function charHasBankKnowledge(cKey)
-                if cKey == char and bankOpen then return true end
-                local invC = (type(root.inventory) == "table" and type(root.inventory[cKey]) == "table") and root.inventory[cKey] or nil
-                if invC and (tonumber(invC.bankAt) or 0) > 0 then return true end
-                local hc = type(hostCharsMap[cKey]) == "table" and hostCharsMap[cKey] or nil
-                if hc and type(hc.bank) == "table" and next(hc.bank) ~= nil then return true end
-                return false
-            end
-            local hasBankKnowledge = charHasBankKnowledge(char)
-            local missingBankChar = not hasBankKnowledge and char or nil
-            local paginatedChar, paginatedVis, paginatedTot = nil, 0, 0
-            local function checkPaginated(cKey)
-                if paginatedChar or type(cKey) ~= "string" or cKey == "" then return end
-                local invC = (type(root.inventory) == "table" and type(root.inventory[cKey]) == "table") and root.inventory[cKey] or nil
-                if invC and invC.mailPaginated == true then
-                    paginatedChar = cKey
-                    paginatedVis = tonumber(invC.mailVisible) or 0
-                    paginatedTot = tonumber(invC.mailTotal) or paginatedVis
-                end
-            end
-            checkPaginated(char)
-            local econCtx = Inventory.PrepareBreakdownContext(econ, ts)
-            for _, ce in ipairs(econCtx.charEntries or {}) do
-                if ce.char then
-                    checkPaginated(ce.char)
-                    if hasBankKnowledge and ce.char ~= char and not charHasBankKnowledge(ce.char) then
-                        hasBankKnowledge = false
-                        missingBankChar = ce.char
-                    end
-                end
-            end
-            if paginatedChar then
-                actions[#actions + 1] = string.format("Skipped basis qty alignment (mailbox overflow %d/%d shown on %s - collect mail first so hidden mail stock is not written off)",
-                    paginatedVis, paginatedTot, tostring(paginatedChar))
-            elseif not hasBankKnowledge then
-                if missingBankChar and missingBankChar ~= char then
-                    actions[#actions + 1] = string.format("Skipped basis qty alignment (open Bank once on %s first so economy bank stock is known)", tostring(missingBankChar))
-                else
+            local recRes = Inventory.ReconcileBasisSafe({
+                char = char,
+                econ = econ,
+                now = ts,
+                bankOpen = bankOpen,
+                bagInc = bagInc,
+                bankUnreadable = bankUnreadable,
+                liveBags = effLiveBags,
+                liveBagSlots = effLiveBagSlots,
+                liveBank = effLiveBank,
+                liveBoundBags = effLiveBoundBags,
+                liveBoundBank = effLiveBoundBank,
+                strictAllAltBanks = true,
+                ignoreUnscannedMailAt = true,
+                ignoreCombat = true,
+                suppressVersionBump = true,
+                force = true,
+            })
+            if recRes and recRes.skipped then
+                if recRes.code == "mail_paginated" and recRes.paginatedChar then
+                    actions[#actions + 1] = string.format("Skipped basis qty alignment (mailbox overflow %d/%d shown on %s - collect mail first so hidden mail stock is not written off)",
+                        recRes.paginatedVis or 0, recRes.paginatedTot or 0, tostring(recRes.paginatedChar))
+                elseif recRes.code == "strict_alt_bank" and recRes.missingBankChar then
+                    actions[#actions + 1] = string.format("Skipped basis qty alignment (open Bank once on %s first so economy bank stock is known)", tostring(recRes.missingBankChar))
+                elseif recRes.code == "active_bank" then
                     actions[#actions + 1] = "Skipped basis qty alignment (open Bank once first so bank stock is known)"
+                else
+                    actions[#actions + 1] = "Skipped basis qty alignment (" .. tostring(recRes.reason or "guard paused") .. ")"
                 end
-            else
-                local econBasis = (type(root.basis) == "table" and type(root.basis[econ]) == "table") and root.basis[econ] or {}
-                local postBasisDiffs = computeBasisDiffs(root, char, econ, ts, effLiveBags or {}, effLiveBagSlots, bankOpen, effLiveBank, effLiveBoundBags, effLiveBoundBank, nil)
-                for id, diff in pairs(postBasisDiffs or {}) do
-                    local b = type(econBasis[id]) == "table" and econBasis[id] or nil
-                    if b and (tonumber(b.qty) or 0) > diff.physQty then
-                        local drop = (tonumber(b.qty) or 0) - diff.physQty
-                        if drop > 0 then
-                            if store and type(store.ConsumeBasis) == "function" then
-                                store.ConsumeBasis(econ, id, drop, { time = ts, portfolioSync = true, suppressChanged = true })
-                            else
-                                local savedAvg = tonumber(b.avg) or 0
-                                local costRemoved = math.floor(drop * savedAvg + 0.5)
-                                b.qty = diff.physQty
-                                b.avg = b.qty > 0 and savedAvg or 0
-                                if b.qty <= 0 then b.src = nil end
-                                local dePool = type(root.deOriginPool) == "table" and type(root.deOriginPool[econ]) == "table" and root.deOriginPool[econ][id] or nil
-                                if type(dePool) == "table" and b.qty <= 0 then
-                                    root.deOriginPool[econ][id] = nil
-                                end
-                                root.basisEvents = type(root.basisEvents) == "table" and root.basisEvents or {}
-                                root.stats = type(root.stats) == "table" and root.stats or {}
-                                root.stats.nextReplayOrder = (tonumber(root.stats.nextReplayOrder) or 0) + 1
-                                root.basisEvents[#root.basisEvents + 1] = {
-                                    time = ts,
-                                    econ = econ,
-                                    itemID = id,
-                                    qty = -drop,
-                                    paid = -costRemoved,
-                                    known = drop,
-                                    order = root.stats.nextReplayOrder,
-                                    portfolioSync = true,
-                                }
-                            end
-                            basisAdjusted = basisAdjusted + 1
-                        end
-                    end
-                end
-                if basisAdjusted > 0 then
-                    actions[#actions + 1] = string.format("Aligned ledger basis qty on %d item(s) (preserved unit avg cost)", basisAdjusted)
-                end
+            elseif recRes and (tonumber(recRes.adjusted) or 0) > 0 then
+                basisAdjusted = tonumber(recRes.adjusted) or 0
+                actions[#actions + 1] = string.format("Aligned ledger basis qty on %d item(s)", basisAdjusted)
             end
         end
 

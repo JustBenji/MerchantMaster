@@ -563,6 +563,27 @@ function M.ResolveGAK(itemID, econKey, trackedEntry, itemStatsCache)
     end
 
     local stats = (type(itemStatsCache) == "table" and not H.isSecret(itemStatsCache)) and itemStatsCache[id] or nil
+    local resetAt = 0
+    if Store and type(Store.GetBasisResetAt) == "function" then
+        local okR, rawR = pcall(Store.GetBasisResetAt, econKey, id)
+        if okR and not H.isSecret(rawR) then
+            resetAt = tonumber(rawR) or 0
+        end
+    end
+    if resetAt > 0 then
+        local lastBuy = (type(stats) == "table" and not H.isSecret(stats) and not H.isSecret(stats.lastBuyTs))
+            and tonumber(stats.lastBuyTs) or nil
+        if not lastBuy and Store and type(Store.GetLastBuyTs) == "function" then
+            local okB, rawB = pcall(Store.GetLastBuyTs, econKey, id)
+            if okB and not H.isSecret(rawB) then
+                lastBuy = tonumber(rawB)
+            end
+        end
+        lastBuy = lastBuy or 0
+        if resetAt >= lastBuy then
+            return nil, "none"
+        end
+    end
     if type(stats) == "table" and not H.isSecret(stats) then
         local sb = H.posInt(stats.smartAvgBuy)
         if sb then return sb, "smart_avg" end

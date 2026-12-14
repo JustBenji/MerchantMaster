@@ -493,6 +493,113 @@ end
 local function isRetrievingText(s)
     return type(s)=="string" and (s==_G.RETRIEVING_DATA or s=="Retrieving data" or s=="Retrieving data...")
 end
+Capture._h = Capture._h or {}
+Capture._h.isPlaceholderName = function(s)
+    if type(s)~="string" then return true end
+    local t=s:match("^%s*(.-)%s*$") or ""
+    if t=="" or isRetrievingText(t) then return true end
+    return t:match("^Item%s+#?%d+$")~=nil
+end
+Capture._h.resolveBaseName = function(id)
+    local nid=tonumber(id)
+    if not nid or nid<=0 then return nil end
+    local h=H()
+    local ad=h and h.ArmoryData
+    if ad and type(ad.IsLoaded)=="function" and ad.IsLoaded()==true and type(ad.GetItem)=="function" then
+        local okA,rec=pcall(ad.GetItem,nid)
+        if okA and type(rec)=="table" and not Capture._h.isPlaceholderName(rec.name) then
+            return rec.name:match("^%s*(.-)%s*$")
+        end
+    end
+    local nm=(Model and type(Model.ItemName)=="function") and Model.ItemName(nid) or nil
+    if not Capture._h.isPlaceholderName(nm) then
+        return nm:match("^%s*(.-)%s*$")
+    end
+    return nil
+end
+Capture._h.resolveVariant = function(id, itemLink, itemName, itemKey)
+    local nid=tonumber(id)
+    local cleanLink=(not hasSecret(itemLink) and type(itemLink)=="string" and itemLink~="") and itemLink or nil
+    local cleanName=(not hasSecret(itemName) and not Capture._h.isPlaceholderName(itemName)) and (itemName:match("^%s*(.-)%s*$")) or nil
+    if not cleanName and cleanLink then
+        local lnm=linkName(cleanLink)
+        if not Capture._h.isPlaceholderName(lnm) then cleanName=lnm:match("^%s*(.-)%s*$") end
+    end
+    local key=safeTable(itemKey) and itemKey or nil
+    if not cleanName and key and not hasSecret(key.itemID,key.itemSuffix) then
+        local ah=_G.C_AuctionHouse
+        if ah and type(ah.GetItemKeyInfo)=="function" then
+            local okK,ki=pcall(ah.GetItemKeyInfo,key)
+            if okK and safeTable(ki) and not hasSecret(ki.itemName) and not Capture._h.isPlaceholderName(ki.itemName) then
+                cleanName=ki.itemName:match("^%s*(.-)%s*$")
+            end
+        end
+    end
+    local h=H()
+    local ad=h and h.ArmoryData
+    local sufID=0
+    if cleanLink and ad and type(ad.ResolveSuffixFromLink)=="function" then
+        local okS,_,_,lsuf=pcall(ad.ResolveSuffixFromLink,cleanLink)
+        if okS and type(lsuf)=="number" and lsuf~=0 then sufID=lsuf end
+    end
+    if sufID==0 and key and not hasSecret(key.itemSuffix) then
+        local ksuf=tonumber(key.itemSuffix) or 0
+        if ksuf~=0 then sufID=ksuf end
+    end
+    local baseName=Capture._h.resolveBaseName(nid)
+    local variant=nil
+    if sufID~=0 then
+        local sufName=nil
+        if ad and type(ad.GetSuffixName)=="function" then
+            local okSN,sn=pcall(ad.GetSuffixName,sufID)
+            if okSN and type(sn)=="string" and sn~="" then sufName=sn end
+        end
+        if cleanName and sufName then
+            local cnLow,snLow=string.lower(cleanName),string.lower(sufName)
+            if cnLow:sub(-#snLow)==snLow and #cleanName>#sufName then
+                variant=cleanName
+            elseif baseName and baseName~="" then
+                cleanName=baseName.." "..sufName
+                variant=cleanName
+            else
+                variant=sufName
+            end
+        elseif cleanName then
+            if baseName and cleanName==baseName then variant=nil else variant=cleanName end
+        elseif sufName then
+            if baseName and baseName~="" then
+                cleanName=baseName.." "..sufName
+                variant=cleanName
+            else
+                variant=sufName
+            end
+        end
+    elseif cleanName and baseName and cleanName~=baseName and cleanName:find("%s+of%s+") then
+        variant=cleanName
+    end
+    return cleanLink, cleanName, variant
+end
+Capture._h.buildPendingBid = function(id, iid, qty, amt, isBuyout, info)
+    local pLink=(safeTable(info) and not hasSecret(info.itemLink) and type(info.itemLink)=="string" and info.itemLink~="") and info.itemLink or nil
+    local rawKey=(safeTable(info) and safeTable(info.itemKey)) and info.itemKey or nil
+    local pKey=nil
+    if rawKey and not hasSecret(rawKey.itemID,rawKey.itemSuffix,rawKey.itemLevel) then
+        pKey={
+            itemID=tonumber(rawKey.itemID),
+            itemLevel=tonumber(rawKey.itemLevel),
+            itemSuffix=tonumber(rawKey.itemSuffix),
+        }
+    end
+    local pName=(safeTable(info) and not hasSecret(info.itemName) and not Capture._h.isPlaceholderName(info.itemName)) and (info.itemName:match("^%s*(.-)%s*$")) or nil
+    if not pName and pLink then
+        local lnm=linkName(pLink)
+        if not Capture._h.isPlaceholderName(lnm) then pName=lnm:match("^%s*(.-)%s*$") end
+    end
+    return {
+        auctionID=id, itemID=iid, qty=qty, amount=amt, isBuyout=isBuyout, at=nowSec(),
+        itemLink=pLink, itemKey=pKey, itemName=pName,
+    }
+end
 local function parseSoldSubject(subject)
     if type(subject)~="string" or subject=="" then return nil,nil end
     local body
@@ -592,7 +699,7 @@ local function readMail(index,subIndex,identityOnly)
             m.invoiceType="seller"; m.itemName=soldName; m.count=soldQty
         end
     end
-    local firstNm,firstID,totalAttQty=nil,nil,0
+    local firstNm,firstID,totalAttQty,firstLink=nil,nil,0,nil
     if _G.GetInboxItem and not (identityOnly and (m.invoiceType=="seller" or m.invoiceType=="seller_temp_invoice")) then
         local maxAtt=tonumber(_G.ATTACHMENTS_MAX_RECEIVE) or tonumber(_G.ATTACHMENTS_MAX) or 16
         if maxAtt<=0 then maxAtt=16 end
@@ -605,6 +712,7 @@ local function readMail(index,subIndex,identityOnly)
             local sid,cnt=decodeInboxItem(nm,a2,a3,a4,a5,a6,lnk)
             if subjectPending and (not sid or sid<=0 or type(nm)~="string" or nm=="") then return end
             firstNm=nm; firstID=(sid and sid>0) and sid or nil; totalAttQty=tonumber(cnt) or 0
+            firstLink=(type(lnk)=="string" and lnk~="") and lnk or nil
         elseif hasItem==true or (tonumber(hasItem) or 0)>0 then
             if tonumber(cod)==nil then return end
             local declared=tonumber(hasItem)
@@ -621,7 +729,8 @@ local function readMail(index,subIndex,identityOnly)
                     local quantity=tonumber(cnt) or 1
                     m.items[sid]=(m.items[sid] or 0)+quantity
                     m.names[nm]=(m.names[nm] or 0)+quantity; m.itemIDs[nm]=sid
-                    if not firstNm then firstNm=nm; firstID=sid end
+                    if not firstNm then firstNm=nm; firstID=sid; firstLink=(type(lnk)=="string" and lnk~="") and lnk or nil end
+                    if not firstLink and sid==firstID and type(lnk)=="string" and lnk~="" then firstLink=lnk end
                     if (firstID and sid==firstID) or (not firstID and nm==firstNm) then
                         totalAttQty=totalAttQty+quantity
                     end
@@ -632,7 +741,7 @@ local function readMail(index,subIndex,identityOnly)
         end
         if not subIndex and hasItem==true and not firstNm and not firstID then return end
         if firstNm or firstID then
-            m.attachedName=firstNm; m.attachedID=firstID; m.attachedCount=totalAttQty>0 and totalAttQty or 1
+            m.attachedName=firstNm; m.attachedID=firstID; m.attachedCount=totalAttQty>0 and totalAttQty or 1; m.attachedLink=firstLink
         end
     end
     if subjectPending then
@@ -795,6 +904,7 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
             cached.itemName=(type(live.itemName)=="string" and live.itemName~="" and not isRetrievingText(live.itemName)) and live.itemName or cached.itemName
             cached.attachedID=(tonumber(live.attachedID) and tonumber(live.attachedID)>0) and live.attachedID or cached.attachedID
             cached.attachedName=(type(live.attachedName)=="string" and live.attachedName~="" and not isRetrievingText(live.attachedName)) and live.attachedName or cached.attachedName
+            cached.attachedLink=(type(live.attachedLink)=="string" and live.attachedLink~="") and live.attachedLink or cached.attachedLink
             cached.attachedCount=(tonumber(live.attachedCount) and tonumber(live.attachedCount)>0) and live.attachedCount or cached.attachedCount
             cached.money=(live.money and live.money>0) and live.money or cached.money
             if live.daysLeft~=nil then cached.daysLeft=live.daysLeft; cached.mailArrivedAt=live.mailArrivedAt
@@ -918,8 +1028,7 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
         if itemName~="" then m.itemName=itemName end
         local saleAt=(itemName~="" and ws3.liveSoldNoticeTime[itemName]) or math.floor(now-math.max(0,30-(tonumber(m.daysLeft) or 30))*86400)
         local buyer=(m.player and m.player~="") and m.player or nil
-        local baseName=(id and id>0 and Model and Model.ItemName) and Model.ItemName(id) or nil
-        local variant=(itemName~="" and id and id>0 and itemName:find("%s+of%s+") and itemName~=baseName) and itemName or nil
+        local _,_,variant=Capture._h.resolveVariant(id,nil,itemName,nil)
         m.pendingCash=true; ws3.mailCache[index]=m
         ws3.pendingSellerMail[#ws3.pendingSellerMail+1]={m=m,index=index,fp=fp,base=baseFp,ord=maxOcc+1,batchCount=inInbox+consumedInCache,cashSlots=inInbox+consumedInCache,at=now,mailArrivedAt=mailArrivedAt,before=money(),
             id=id,qty=qty,unit=unit,cash=cash,extra={gross=gross,fee=fee,depositReturned=dep,saleAt=saleAt,buyer=buyer,name=(itemName~="" and itemName or m.itemName),variant=variant}}
@@ -932,13 +1041,12 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
             if prefix~="" and subj:find(prefix,1,true) then cancel=true end
         end
         local lots=Store.Lots(char,id); local matched=lots and #lots>0
-        local baseName=(id and id>0 and Model and Model.ItemName) and Model.ItemName(id) or nil
-        local variant=(type(m.attachedName)=="string" and m.attachedName~="" and m.attachedName:find("%s+of%s+") and m.attachedName~=baseName) and m.attachedName or nil
+        local attLink,attName,variant=Capture._h.resolveVariant(id,m.attachedLink,m.attachedName,nil)
         local row
         local settled,handled=false,false
         if cancel then
             if matched then
-                row=append("AH_CANCEL",id,qty,0,0,"Auction House",{name=m.attachedName,variant=variant,mailFallback=true})
+                row=append("AH_CANCEL",id,qty,0,0,"Auction House",{name=attName or m.attachedName,variant=variant,itemLink=attLink,mailFallback=true})
                 if row and id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
                     ns.Inventory.OnAuctionSettled(char,id,qty,"AH_CANCEL",m.mailArrivedAt or row.time or now)
                 end
@@ -949,7 +1057,7 @@ function Capture.InspectAndRecordMail(index,subIndex,collectedDelta)
                 if not settled and not handled then return end
             end
         else
-            row=append("AH_EXPIRE",id,qty,0,0,"Auction House",{name=m.attachedName,variant=variant,mailFallback=true})
+            row=append("AH_EXPIRE",id,qty,0,0,"Auction House",{name=attName or m.attachedName,variant=variant,itemLink=attLink,mailFallback=true})
             if row and id and id>0 and ns.Inventory and ns.Inventory.OnAuctionSettled then
                 ns.Inventory.OnAuctionSettled(char,id,qty,"AH_EXPIRE",m.mailArrivedAt or row.time or now)
             end
@@ -1058,10 +1166,13 @@ do
             for _,existing in ipairs(ws3.pendingBuyerInvoices) do
                 if existing.instanceKey==instanceKey and now-(existing.at or 0)<=15 then return end
             end
+            local bLink,bName,bVar=Capture._h.resolveVariant(id,m.attachedLink,m.attachedName or m.itemName,nil)
             ws3.buyerInvoiceSeq=(ws3.buyerInvoiceSeq or 0)+1
             ws3.pendingBuyerInvoices[#ws3.pendingBuyerInvoices+1]={
                 seq=ws3.buyerInvoiceSeq, instanceKey=instanceKey, index=idxNum,
-                id=id, qty=qty, amount=amount, seller=m.player, before=itemCount(id), at=now,
+                id=id, qty=qty, amount=amount, seller=m.player,
+                itemLink=bLink, itemName=bName, variant=bVar,
+                before=itemCount(id), at=now,
             }
             while #ws3.pendingBuyerInvoices>32 do table.remove(ws3.pendingBuyerInvoices,1) end
             return
@@ -1234,6 +1345,10 @@ local function confirmBuyerInvoices()
                 end,{desc=true})
                 if found then
                     found.row.extra=found.row.extra or {}; found.row.extra.seller=p.seller; found.row.extra.counterparty=p.seller
+                    if p.itemLink and not found.row.extra.itemLink then found.row.extra.itemLink=p.itemLink end
+                    if p.itemName and not found.row.extra.itemName then found.row.extra.itemName=p.itemName end
+                    if p.itemName and not found.row.extra.name then found.row.extra.name=p.itemName end
+                    if p.variant and not found.row.extra.variant then found.row.extra.variant=p.variant end
                     if found.packed and daysTbl[found.dayKey] then
                         local day=daysTbl[found.dayKey]
                         day.r=found.rows; day.s=nil
@@ -1271,10 +1386,12 @@ local function confirmBuyerInvoices()
                             touchedDays[matchedBidRow.dayKey]=true
                         end
                         if p.amount>0 then
-                            Store.Append({type="AH_BUY",char=char,itemID=p.id,qty=p.qty,unit=math.floor(p.amount/math.max(1,p.qty)+0.5),total=-p.amount,time=p.at,where="Auction House Mail",extra={seller=p.seller,counterparty=p.seller,fromBid=true,auctionID=bidAid},skipRecon=true})
+                            local invLink,invName,invVar=Capture._h.resolveVariant(p.id,p.itemLink or (matchedBid and matchedBid.itemLink),p.itemName or (matchedBid and matchedBid.itemName),matchedBid and matchedBid.itemKey)
+                            Store.Append({type="AH_BUY",char=char,itemID=p.id,qty=p.qty,unit=math.floor(p.amount/math.max(1,p.qty)+0.5),total=-p.amount,time=p.at,where="Auction House Mail",extra={seller=p.seller,counterparty=p.seller,fromBid=true,auctionID=bidAid,itemLink=invLink,itemName=invName,name=invName,variant=invVar},skipRecon=true})
                         end
                     elseif p.amount>0 then
-                        Store.Append({type="AH_BUY",char=char,itemID=p.id,qty=p.qty,unit=math.floor(p.amount/math.max(1,p.qty)+0.5),total=-p.amount,time=p.at,where="Auction House Mail",extra={seller=p.seller,counterparty=p.seller,nonCash=true,offlineInvoice=true},skipRecon=true})
+                        local invLink,invName,invVar=Capture._h.resolveVariant(p.id,p.itemLink,p.itemName,nil)
+                        Store.Append({type="AH_BUY",char=char,itemID=p.id,qty=p.qty,unit=math.floor(p.amount/math.max(1,p.qty)+0.5),total=-p.amount,time=p.at,where="Auction House Mail",extra={seller=p.seller,counterparty=p.seller,nonCash=true,offlineInvoice=true,itemLink=invLink,itemName=invName,name=invName,variant=invVar},skipRecon=true})
                     end
                 end
             else
@@ -3129,8 +3246,8 @@ local function consumePendingMoney(delta)
     elseif e.kind=="AH_BID" then
         local qty=math.max(1,tonumber(e.qty) or 1)
         local unit=math.floor(spent/qty+0.5)
-        append("AH_BID",e.itemID or 0,qty,unit,-spent,"Auction House",{auctionID=e.auctionID,isBid=true,name=e.name})
-        ws3.recentAHBids[#ws3.recentAHBids+1]={itemID=e.itemID or 0,auctionID=e.auctionID,qty=qty,amount=spent,at=now}
+        append("AH_BID",e.itemID or 0,qty,unit,-spent,"Auction House",{auctionID=e.auctionID,isBid=true,name=e.name,itemLink=e.itemLink})
+        ws3.recentAHBids[#ws3.recentAHBids+1]={itemID=e.itemID or 0,auctionID=e.auctionID,qty=qty,amount=spent,at=now,itemLink=e.itemLink,itemKey=e.itemKey,itemName=e.itemName}
         while #ws3.recentAHBids>128 do table.remove(ws3.recentAHBids,1) end
     end
     return true
@@ -3208,13 +3325,12 @@ function Capture.InstallHooks()
             end
             local buyout=tonumber(info.buyoutAmount)
             if buyout and buyout>0 and buyout==amt then
-                ws3.pendingBid={auctionID=id,itemID=iid,qty=qty,amount=amt,isBuyout=true,at=nowSec()}
+                ws3.pendingBid=Capture._h.buildPendingBid(id,iid,qty,amt,true,info)
             else
-                ws3.pendingBid={auctionID=id,itemID=iid,qty=qty,amount=amt,isBuyout=false,at=nowSec()}
-                local nm=(not hasSecret(info.itemName) and type(info.itemName)=="string" and info.itemName~="" and info.itemName)
-                    or (not hasSecret(info.itemLink) and linkName(info.itemLink))
-                    or (Model and Model.ItemName and Model.ItemName(iid))
-                enqueuePendingMoney({kind="AH_BID",amount=amt,cost=amt,auctionID=id,itemID=iid,qty=qty,name=nm})
+                local pb=Capture._h.buildPendingBid(id,iid,qty,amt,false,info)
+                ws3.pendingBid=pb
+                local nm=pb.itemName or (Model and Model.ItemName and Model.ItemName(iid))
+                enqueuePendingMoney({kind="AH_BID",amount=amt,cost=amt,auctionID=id,itemID=iid,qty=qty,name=nm,itemLink=pb.itemLink,itemKey=pb.itemKey,itemName=pb.itemName})
             end
         end)
         local function hookPost(key,isCommodity)
@@ -3278,8 +3394,8 @@ function Capture.InstallHooks()
             local unit=posNum(info.unitPrice) or math.floor((posNum(info.buyoutAmount,info.bidAmount) or 0)/qty+0.5)
             local now=nowSec()
             local nm=ownedAuctionName(info)
-            local baseName=(iid and Model and Model.ItemName) and Model.ItemName(iid) or nil
-            local variant=(type(nm)=="string" and nm~="" and nm:find("%s+of%s+") and nm~=baseName) and nm or nil
+            local _,cName,variant=Capture._h.resolveVariant(iid,info.itemLink,nm,info.itemKey)
+            nm=cName or nm
             ws3.prunePendingCancels(now,ws3.pendingCancels[id]==nil and 256 or nil)
             ws3.pendingCancels[id]={auctionID=id,itemID=iid,qty=qty,unitPrice=unit,cost=tonumber(cost) or 0,at=now,name=nm,variant=variant}
         end)
@@ -5590,7 +5706,12 @@ handlers.AUCTION_HOUSE_CLOSED=function()
 end
 handlers.AUCTION_HOUSE_PURCHASE_COMPLETED=function(id)
     local p=ws3.pendingBid
-    if p and p.isBuyout~=false and (id==nil or id==p.auctionID) and nowSec()-p.at<=30 then ws3.pendingBid=nil; append("AH_BUY",p.itemID,p.qty,math.floor(p.amount/math.max(1,p.qty)+0.5),-p.amount,"Auction House") end
+    if p and p.isBuyout~=false and (id==nil or id==p.auctionID) and nowSec()-p.at<=30 then
+        ws3.pendingBid=nil
+        local buyLink,buyName,buyVar=Capture._h.resolveVariant(p.itemID,p.itemLink,p.itemName,p.itemKey)
+        local extra=(buyLink or buyName or buyVar) and {itemLink=buyLink,itemName=buyName,name=buyName,variant=buyVar} or nil
+        append("AH_BUY",p.itemID,p.qty,math.floor(p.amount/math.max(1,p.qty)+0.5),-p.amount,"Auction House",extra)
+    end
 end
 handlers.AUCTION_HOUSE_AUCTION_CREATED=function(id) confirmPost(false,not hasSecret(id) and tonumber(id) or nil) end
 local function hasCollectableAHMail()
@@ -6451,8 +6572,11 @@ function Capture.FlushDeferredBagScan()
     if not Capture._deferredBagScan then return false end
     Capture._deferredBagScan=nil
     if ns.Inventory then
-        if isBankOpen() then ns.Inventory.ScanBank() end
-        ns.Inventory.ScanCurrentChar({ skipGear = true })
+        if isBankOpen() then ns.Inventory.ScanBank({ skipBasisReconcile = true }) end
+        ns.Inventory.ScanCurrentChar({ skipGear = true, skipBasisReconcile = true })
+        if ns.Inventory.ScheduleBasisReconcile then
+            ns.Inventory.ScheduleBasisReconcile()
+        end
     end
     dirtySnapshot(true)
     return true
@@ -6508,7 +6632,12 @@ end
 handlers.QUEST_TURNED_IN=questTurnedIn
 handlers.CURRENCY_DISPLAY_UPDATE=currencyUpdate
 handlers.UPDATE_FACTION=function() standing(false) end
-handlers.PLAYER_REGEN_ENABLED=function() resumeWealthBackfillAfterCombat() end
+handlers.PLAYER_REGEN_ENABLED=function()
+    resumeWealthBackfillAfterCombat()
+    if ns.Inventory and ns.Inventory.FlushDeferredBasisReconcile then
+        ns.Inventory.FlushDeferredBasisReconcile()
+    end
+end
 handlers.PLAYER_LOGOUT=function()
     local char,econ=Store.CurrentCharAndEcon(); Store.ReconcileGold(char,money(),"Logout Reconciliation")
     local h=H()

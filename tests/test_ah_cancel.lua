@@ -2946,6 +2946,7 @@ local function inspectLua51Bytecode(path)
 	local maxStack = 0
 	local maxUpvalues = 0
 	local protoCount = 0
+	local setGlobalCount = 0
 
 	local function walkProto()
 		protoCount = protoCount + 1
@@ -2961,7 +2962,12 @@ local function inspectLua51Bytecode(path)
 
 		-- code
 		local nCode = readUInt(intSize)
-		pos = pos + nCode * instrSize
+		for _ = 1, nCode do
+			local ins = readUInt(instrSize)
+			if (ins % 64) == 7 then -- OP_SETGLOBAL
+				setGlobalCount = setGlobalCount + 1
+			end
+		end
 
 		-- constants
 		local nConst = readUInt(intSize)
@@ -3016,7 +3022,7 @@ local function inspectLua51Bytecode(path)
 	end
 
 	walkProto()
-	return maxLocals, maxUpvalues, maxStack, protoCount
+	return maxLocals, maxUpvalues, maxStack, protoCount, setGlobalCount
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3567,15 +3573,190 @@ do
 		"Empty-AH: AUCTION_HOUSE_CLOSED event resets ownedLoaded=false, lastOwnedQueryAt=0 and remains permanently registered")
 end
 
-local engLoc, engUps, engStack, engProtos = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")
-local uiLoc, uiUps, uiStack, uiProtos = inspectLua51Bytecode(addonDir .. "UI_AHCancelTab.lua")
+---------------------------------------------------------------------------------------------------
+-- Test 11: Spec B F22 - Variant-Exact GetVariantUndercutMap() + Bonus-ID Suffix + Listener Lifecycle
+---------------------------------------------------------------------------------------------------
+resetMocks()
+do
+	if not ns.ArmoryData then loadAddonFile("ArmoryData.lua") end
+	local ad = ns.ArmoryData
+	check(type(ad) == "table" and type(ad.ResolveSuffixFromLink) == "function",
+		"F22: ArmoryData loaded for bonus-ID suffix resolution")
+
+	local econ = ns.DetectActiveEconomy and ns.DetectActiveEconomy() or "Normal-Horde"
+
+	-- 1. Closed AH returns {}
+	local closedMap = Engine.GetVariantUndercutMap()
+	check(type(closedMap) == "table" and next(closedMap) == nil,
+		"F22: GetVariantUndercutMap returns {} when AH is closed")
+
+	-- Build real Forever bonus-ID links for Green Lens (10504): 14340=of Shadow Wrath, 14301=of the Whale
+	local shadowLink = "|cff1eff00|H" .. ad.BuildLink(10504, 0, 14340) .. "|h[Green Lens of Shadow Wrath]|h|r"
+	local whaleLink = "|cff1eff00|H" .. ad.BuildLink(10504, 0, 14301) .. "|h[Green Lens of the Whale]|h|r"
+
+	-- Seed cached cheaper base price on 10504 to prove cached_undercut NEVER leaks into GetVariantUndercutMap()
+	_G.MerchantMasterDB.ahPrices[econ] = {
+		[10504] = { price = 100000, qty = 3 },
+	}
+	mockClassIDs[10504] = 4 -- Armor
+	mockClassIDs[873] = 2   -- Weapon
+	mockItemKeyInfo[10504] = { itemName = "Green Lens", isCommodity = false, isEquipment = true, quality = 2 }
+	mockItemKeyInfo[873] = { itemName = "Staff of Jordan", isCommodity = false, isEquipment = true, quality = 4 }
+
+	-- Owned auctions:
+	-- 92001: 10504 of Shadow Wrath (itemSuffix=0 on itemKey, suffix resolved via bonus-ID itemLink!) @ 200000
+	-- 92002: 10504 of the Whale    (itemSuffix=0 on itemKey, suffix resolved via bonus-ID itemLink!) @ 150000
+	-- 92003: 10504 of Shadow Wrath (itemLink=nil, fallback to rawKey.itemSuffix=14340!)              @ 220000
+	-- 92004: 873 Staff of Jordan   (unsuffixed base name containing ' of ')                          @ 500000
+	mockOwned = {
+		{ auctionID = 92001, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = shadowLink, quantity = 1, buyoutAmount = 200000, status = 0 },
+		{ auctionID = 92002, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = whaleLink, quantity = 1, buyoutAmount = 150000, status = 0 },
+		{ auctionID = 92003, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340, battlePetSpeciesID = 0 }, quantity = 1, buyoutAmount = 220000, status = 0 },
+		{ auctionID = 92004, itemKey = { itemID = 873, itemLevel = 40, itemSuffix = 0, battlePetSpeciesID = 0 }, quantity = 1, buyoutAmount = 500000, status = 0 },
+	}
+
+	local base10504 = { itemID = 10504, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockItemResults[makeKeySig(base10504)] = {
+		-- Competitor Shadow Wrath (bonus-ID link, itemKey.itemSuffix=0) undercuts 92001 (200k) and 92003 (220k)!
+		{ auctionID = 99001, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = shadowLink, buyoutAmount = 180000, quantity = 1, containsOwnerItem = false, owners = { "RivalLock" }, totalNumberOfOwners = 1 },
+		{ auctionID = 92001, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = shadowLink, buyoutAmount = 200000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 92003, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340, battlePetSpeciesID = 0 }, buyoutAmount = 220000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+		-- Whale variant: our 92002 (150k) is cheapest; rival Whale is at 190k -> SAFE!
+		{ auctionID = 92002, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = whaleLink, buyoutAmount = 150000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+		{ auctionID = 99002, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = whaleLink, buyoutAmount = 190000, quantity = 1, containsOwnerItem = false, owners = { "RivalDruid" }, totalNumberOfOwners = 1 },
+	}
+	local base873 = { itemID = 873, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+	mockItemResults[makeKeySig(base873)] = {
+		{ auctionID = 99003, itemKey = { itemID = 873, itemLevel = 40, itemSuffix = 0, battlePetSpeciesID = 0 }, buyoutAmount = 450000, quantity = 1, containsOwnerItem = false, owners = { "RivalMage" }, totalNumberOfOwners = 1 },
+		{ auctionID = 92004, itemKey = { itemID = 873, itemLevel = 40, itemSuffix = 0, battlePetSpeciesID = 0 }, buyoutAmount = 500000, quantity = 1, containsOwnerItem = true, owners = { "player" }, totalNumberOfOwners = 1 },
+	}
+
+	Engine.HandleEvent("OWNED_AUCTIONS_UPDATED")
+	local st = Engine.GetState()
+	check(st.rowsByAuctionID[92001].status == "cached_undercut" and st.rowsByAuctionID[92002].status == "cached_undercut",
+		"F22: Pre-scan owned rows start as cached_undercut")
+	check(next(Engine.GetVariantUndercutMap()) == nil,
+		"F22: cached_undercut rows NEVER enter GetVariantUndercutMap before live scan")
+	check(st.rowsByAuctionID[92001].compareKey.itemSuffix == 14340
+		and st.rowsByAuctionID[92002].compareKey.itemSuffix == 14301,
+		"F22: buildRowKeys resolves bonus-ID suffixes onto compareKey (14340 & 14301)")
+
+	-- Subscribe listener under deferred C_Timer.After to verify immediate firing on scan completion & AH close
+	local origAfter = _G.C_Timer.After
+	local deferredTimers = {}
+	_G.C_Timer.After = function(_, cb) deferredTimers[#deferredTimers + 1] = cb end
+
+	local listenerSnapshots = {}
+	local function f22Listener(engState)
+		local m = Engine.GetVariantUndercutMap()
+		listenerSnapshots[#listenerSnapshots + 1] = {
+			scanStatus = engState and engState.scanStatus,
+			ownedLoaded = engState and engState.ownedLoaded,
+			hasShadow = m["10504|of Shadow Wrath"] ~= nil,
+			hasWhale = m["10504|of the Whale"] ~= nil,
+			isEmpty = next(m) == nil,
+		}
+	end
+	check(Engine.RegisterListener(f22Listener) == true, "F22: RegisterListener succeeded")
+
+	-- Run live scan across 10504 and 873
+	Engine.StartScan()
+	local guard = 0
+	while Engine.GetState().scanning and guard < 10 do
+		guard = guard + 1
+		local q = Engine.GetState().activeQuery
+		Engine.HandleEvent("ITEM_SEARCH_RESULTS_UPDATED", q.queryKey)
+	end
+	check(st.scanning == false and st.scanStatus == "complete", "F22: Live scan completed")
+
+	-- Listener fired synchronously on scan completion (without draining deferredTimers)
+	check(#listenerSnapshots >= 1
+		and listenerSnapshots[#listenerSnapshots].scanStatus == "complete"
+		and listenerSnapshots[#listenerSnapshots].hasShadow == true
+		and listenerSnapshots[#listenerSnapshots].hasWhale == false,
+		"F22: RegisterListener fired immediately on scan completion with variant-exact undercut map")
+
+	-- Verify variant-exact GetVariantUndercutMap() with local fallback (EquipFlipperEngine absent)
+	local origEFE = ns.EquipFlipperEngine
+	ns.EquipFlipperEngine = nil
+	local ucMapFallback = Engine.GetVariantUndercutMap()
+	local sw = ucMapFallback["10504|of Shadow Wrath"]
+	check(type(sw) == "table", "F22: '10504|of Shadow Wrath' present in GetVariantUndercutMap (fallback)")
+	check(sw.itemID == 10504 and sw.suffixID == 14340 and sw.canonicalSuffixName == "of Shadow Wrath",
+		"F22: Shadow Wrath entry carries exact itemID=10504, suffixID=14340, canonicalSuffixName")
+	check(sw.myBuyout == 220000 and sw.marketMin == 180000 and sw.undercutBy == 40000 and sw.count == 2,
+		"F22: Shadow Wrath entry aggregates 2 undercut copies (myBuyout=220k, marketMin=180k, undercutBy=40k)")
+	check(sw.econKey == econ and type(sw.itemLink) == "string" and sw.itemLink == shadowLink,
+		"F22: Shadow Wrath entry includes econKey and itemLink metadata")
+	check(ucMapFallback["10504|of the Whale"] == nil,
+		"F22: Shadow Wrath undercut does NOT leak onto '10504|of the Whale'")
+	check(ucMapFallback["10504|"] == nil,
+		"F22: Shadow Wrath undercut does NOT leak onto unsuffixed base key '10504|'")
+	local soj = ucMapFallback["873|"]
+	check(type(soj) == "table" and soj.itemID == 873 and soj.suffixID == 0
+		and soj.myBuyout == 500000 and soj.marketMin == 450000 and soj.undercutBy == 50000,
+		"F22: Staff of Jordan stays unsuffixed key '873|' (not misclassified as 'of Jordan')")
+
+	-- Verify EFE.MakePersonalKey delegation produces identical keys when EquipFlipperEngine is loaded
+	local efeCalls = 0
+	ns.EquipFlipperEngine = {
+		GetCanonicalSuffixName = function(sid) return ad.GetSuffixName(sid) end,
+		MakePersonalKey = function(iid, canonSuf)
+			efeCalls = efeCalls + 1
+			return tostring(math.floor(iid)) .. "|" .. (canonSuf or "")
+		end,
+	}
+	local ucMapEFE = Engine.GetVariantUndercutMap(econ)
+	check(efeCalls >= 2 and ucMapEFE["10504|of Shadow Wrath"] ~= nil
+		and ucMapEFE["10504|of the Whale"] == nil and ucMapEFE["873|"] ~= nil,
+		"F22: GetVariantUndercutMap delegates to EquipFlipperEngine.MakePersonalKey with identical key format")
+
+	-- Economy mismatch returns {}
+	local wrongEconMap = Engine.GetVariantUndercutMap("Normal-Alliance")
+	check(type(wrongEconMap) == "table" and next(wrongEconMap) == nil,
+		"F22: GetVariantUndercutMap returns {} when econKey mismatches active economy")
+
+	-- AUCTION_HOUSE_CLOSED clears ownedRows and notifies listener immediately with {}
+	local snapsBeforeClose = #listenerSnapshots
+	Engine.eventFrame:GetScript("OnEvent")(Engine.eventFrame, "AUCTION_HOUSE_CLOSED")
+	check(#listenerSnapshots == snapsBeforeClose + 1,
+		"F22: RegisterListener fired synchronously on AUCTION_HOUSE_CLOSED")
+	check(listenerSnapshots[#listenerSnapshots].ownedLoaded == false
+		and listenerSnapshots[#listenerSnapshots].isEmpty == true,
+		"F22: Inside AUCTION_HOUSE_CLOSED listener, GetVariantUndercutMap() is already {}")
+	check(next(Engine.GetVariantUndercutMap()) == nil,
+		"F22: GetVariantUndercutMap() remains {} after AUCTION_HOUSE_CLOSED")
+
+	ns.EquipFlipperEngine = origEFE
+	Engine.UnregisterListener(f22Listener)
+	_G.C_Timer.After = origAfter
+end
+
+local engLoc, engUps, engStack, engProtos, engSetGlobals = inspectLua51Bytecode(addonDir .. "AHCancelEngine.lua")
+local uiLoc, uiUps, uiStack, uiProtos, uiSetGlobals = inspectLua51Bytecode(addonDir .. "UI_AHCancelTab.lua")
+
+local engNonAscii = 0
+do
+	local fh = io.open(addonDir .. "AHCancelEngine.lua", "rb")
+	check(fh ~= nil, "AHCancelEngine.lua readable for pure-ASCII check")
+	local src = fh:read("*a") or ""
+	fh:close()
+	for i = 1, #src do
+		if src:byte(i) > 127 then
+			engNonAscii = engNonAscii + 1
+		end
+	end
+end
 
 check(engLoc <= 180, string.format("AHCancelEngine.lua peak locals %d exceeds 180", engLoc))
 check(engUps <= 52, string.format("AHCancelEngine.lua peak upvalues %d exceeds 52", engUps))
+check(engSetGlobals == 0, string.format("AHCancelEngine.lua OP_SETGLOBAL %d exceeds 0", engSetGlobals))
+check(engNonAscii == 0, string.format("AHCancelEngine.lua non-ASCII byte count %d exceeds 0", engNonAscii))
 check(uiLoc <= 180, string.format("UI_AHCancelTab.lua peak locals %d exceeds 180", uiLoc))
 check(uiUps <= 52, string.format("UI_AHCancelTab.lua peak upvalues %d exceeds 52", uiUps))
+check(uiSetGlobals == 0, string.format("UI_AHCancelTab.lua OP_SETGLOBAL %d exceeds 0", uiSetGlobals))
 
 print(string.format(
-	"PASS: test_ah_cancel (%d assertions) | R2-Perf=%.2fms | AHCancelEngine locals=%d/180 upvalues=%d/52 stack=%d protos=%d | UI_AHCancelTab locals=%d/180 upvalues=%d/52 stack=%d protos=%d",
-	hostEnv.assertions(), r2PerfMs, engLoc, engUps, engStack, engProtos, uiLoc, uiUps, uiStack, uiProtos
+	"PASS: test_ah_cancel (%d assertions) | R2-Perf=%.2fms | AHCancelEngine locals=%d/180 upvalues=%d/52 stack=%d protos=%d setglobals=%d nonAscii=%d | UI_AHCancelTab locals=%d/180 upvalues=%d/52 stack=%d protos=%d setglobals=%d",
+	hostEnv.assertions(), r2PerfMs, engLoc, engUps, engStack, engProtos, engSetGlobals, engNonAscii, uiLoc, uiUps, uiStack, uiProtos, uiSetGlobals
 ))

@@ -202,7 +202,9 @@ ns.AHCancelEngine = AHCancelEngine
 		scanDone = 0,
 		scanProgress = 0,
 		ownedLoaded = false,
+		ownedEconKey = nil,
 		ownedRefreshGen = 0,
+		canonicalSuffixMap = nil,
 		ownAltSet = {},
 		counts = makeEmptyCounts(),
 		totals = makeEmptyTotals(),
@@ -674,13 +676,172 @@ ns.AHCancelEngine = AHCancelEngine
 		return name, quality, icon, classID, isCommodity, isEquipment
 	end
 
+	local function resolveActiveEconomy()
+		if type(ns.DetectActiveEconomy) == "function" then
+			local okEc, ec = pcall(ns.DetectActiveEconomy)
+			if okEc and readable(ec) and type(ec) == "string" and ec ~= "" then
+				return ec
+			end
+		end
+		if ns.Store and type(ns.Store.CurrentCharAndEcon) == "function" then
+			local okCh, _, ec = pcall(ns.Store.CurrentCharAndEcon)
+			if okCh and readable(ec) and type(ec) == "string" and ec ~= "" then
+				return ec
+			end
+		end
+		return nil
+	end
+
+	local function resolveSuffixFromLink(itemLink)
+		if not readable(itemLink) or type(itemLink) ~= "string" or itemLink == "" then
+			return 0
+		end
+		local ad = ns.ArmoryData
+		if ad and type(ad.ResolveSuffixFromLink) == "function" then
+			local ok, _, _, suf = pcall(ad.ResolveSuffixFromLink, itemLink)
+			local s = ok and safeInt(suf) or nil
+			if s and s ~= 0 then
+				return s
+			end
+		end
+		return 0
+	end
+
+	local function resolveRowSuffixID(rawKey, itemLink, compareKey)
+		local linkSuf = resolveSuffixFromLink(itemLink)
+		if linkSuf ~= 0 then
+			return linkSuf
+		end
+		local rawSuf = safeInt(rawKey and rawKey.itemSuffix) or 0
+		if rawSuf ~= 0 then
+			return rawSuf
+		end
+		local cmpSuf = safeInt(compareKey and compareKey.itemSuffix) or 0
+		if cmpSuf ~= 0 then
+			return cmpSuf
+		end
+		return 0
+	end
+
+	local function resolveCanonicalSuffixName(itemID, resolvedSuf, itemName)
+		local sid = safeInt(resolvedSuf) or 0
+		if sid ~= 0 then
+			local efe = ns.EquipFlipperEngine
+			if efe and type(efe.GetCanonicalSuffixName) == "function" then
+				local ok, nm = pcall(efe.GetCanonicalSuffixName, sid)
+				if ok and readable(nm) and type(nm) == "string" then
+					local t = nm:match("^%s*(.-)%s*$") or ""
+					if t ~= "" then return t, false end
+				end
+			end
+			local ad = ns.ArmoryData
+			if sid ~= 14454 and ad and type(ad.GetSuffixName) == "function" then
+				local ok, nm = pcall(ad.GetSuffixName, sid)
+				if ok and readable(nm) and type(nm) == "string" then
+					local t = nm:match("^%s*(.-)%s*$") or ""
+					if t ~= "" then return t, false end
+				end
+			end
+		end
+
+		if readable(itemName) and type(itemName) == "string" and itemName ~= "" then
+			local trimmed = itemName:match("^%s*(.-)%s*$") or ""
+			if trimmed ~= "" and not trimmed:match("^Item #%d+$") then
+				local ad = ns.ArmoryData
+				local smap = S.canonicalSuffixMap
+				if not smap and ad and type(ad.GetCanonicalSuffixes) == "function" then
+					local okList, list = pcall(ad.GetCanonicalSuffixes)
+					if okList and type(list) == "table" and not isSecretTbl(list) then
+						local byExact, byLower = {}, {}
+						local hasAny = false
+						for i = 1, #list do
+							local sn = list[i]
+							if readable(sn) and type(sn) == "string" and sn ~= "" then
+								byExact[sn] = sn
+								byLower[sn:lower()] = sn
+								hasAny = true
+							end
+						end
+						if hasAny then
+							smap = { byExact = byExact, byLower = byLower }
+							S.canonicalSuffixMap = smap
+						end
+					end
+				end
+
+				if ad and type(ad.IsLoaded) == "function" and ad.IsLoaded() and type(ad.GetItem) == "function" then
+					local okRec, rec = pcall(ad.GetItem, itemID)
+					if okRec and type(rec) == "table" and not isSecretTbl(rec) and readable(rec.name) and type(rec.name) == "string" then
+						local baseName = rec.name:match("^%s*(.-)%s*$") or ""
+						if baseName ~= "" then
+							if trimmed == baseName then
+								return nil, (sid ~= 0)
+							end
+							local baseLen = #baseName
+							if #trimmed > baseLen + 1 and trimmed:sub(1, baseLen + 1) == (baseName .. " ") then
+								local tail = trimmed:sub(baseLen + 2):match("^%s*(.-)%s*$") or ""
+								if tail ~= "" then
+									local canon = smap and (smap.byExact[tail] or smap.byLower[tail:lower()]) or nil
+									if canon then return canon, false end
+									if tail:lower():find("^of%s+") then return tail, false end
+								end
+							end
+						end
+					end
+				end
+
+				local lower = trimmed:lower()
+				local positions = nil
+				local pos = 1
+				while true do
+					local p = lower:find(" of ", pos, true)
+					if not p then break end
+					if not positions then positions = {} end
+					positions[#positions + 1] = p
+					pos = p + 1
+				end
+				if positions then
+					if smap then
+						for i = #positions, 1, -1 do
+							local tail = trimmed:sub(positions[i] + 1):match("^%s*(.-)%s*$") or ""
+							local canon = smap.byExact[tail] or smap.byLower[tail:lower()]
+							if canon then return canon, false end
+						end
+					elseif sid ~= 0 then
+						local tail = trimmed:sub(positions[#positions] + 1):match("^%s*(.-)%s*$") or ""
+						if tail ~= "" then return tail, false end
+					end
+				end
+			end
+		end
+
+		return nil, (sid ~= 0)
+	end
+
+	local function makeVariantPersonalKey(itemID, resolvedSuf, itemName)
+		local iid = safeInt(itemID)
+		if not iid or iid <= 0 then return nil, nil end
+		local canonSuffix, unresolvedSuffix = resolveCanonicalSuffixName(iid, resolvedSuf, itemName)
+		if unresolvedSuffix then
+			return nil, nil
+		end
+		local efe = ns.EquipFlipperEngine
+		if efe and type(efe.MakePersonalKey) == "function" then
+			local ok, pKey = pcall(efe.MakePersonalKey, iid, canonSuffix)
+			if ok and readable(pKey) and type(pKey) == "string" and pKey ~= "" then
+				return pKey, canonSuffix
+			end
+		end
+		return tostring(iid) .. "|" .. ((type(canonSuffix) == "string" and canonSuffix ~= "") and canonSuffix or ""), canonSuffix
+	end
+
 	local function buildRowKeys(rawKey, itemLink, isCommodity, isEquipment)
 		local iid = safeInt(rawKey and rawKey.itemID) or 0
 		local rawLvl = safeInt(rawKey and rawKey.itemLevel) or 0
-		local rawSuf = safeInt(rawKey and rawKey.itemSuffix) or 0
 		local rawPet = safeInt(rawKey and rawKey.battlePetSpeciesID) or 0
+		local resolvedSuf = isCommodity and 0 or resolveRowSuffixID(rawKey, itemLink)
 
-		local cacheKey = tostring(iid) .. ":" .. tostring(rawLvl) .. ":" .. tostring(rawSuf) .. ":" .. tostring(rawPet)
+		local cacheKey = tostring(iid) .. ":" .. tostring(rawLvl) .. ":" .. tostring(resolvedSuf) .. ":" .. tostring(rawPet)
 			.. "|" .. (isCommodity and "1" or "0") .. (isEquipment and "1" or "0")
 			.. (itemLink and ("|" .. itemLink) or "")
 		local cached = S.sellKeyCache[cacheKey]
@@ -702,14 +863,14 @@ ns.AHCancelEngine = AHCancelEngine
 			compareKey = {
 				itemID = iid,
 				itemLevel = isCommodity and 0 or rawLvl,
-				itemSuffix = isCommodity and 0 or rawSuf,
+				itemSuffix = isCommodity and 0 or resolvedSuf,
 				battlePetSpeciesID = rawPet,
 			}
 		else
 			-- Preserve exact owned variant fields (suffix / pet species / itemLevel) on compareKey
 			if not isCommodity then
 				if rawLvl > 0 then compareKey.itemLevel = rawLvl end
-				if rawSuf ~= 0 then compareKey.itemSuffix = rawSuf end
+				if resolvedSuf ~= 0 then compareKey.itemSuffix = resolvedSuf end
 			end
 			if rawPet > 0 then compareKey.battlePetSpeciesID = rawPet end
 		end
@@ -2054,6 +2215,7 @@ ns.AHCancelEngine = AHCancelEngine
 
 		S.ownedRows = rows
 		S.ownedLoaded = true
+		S.ownedEconKey = resolveActiveEconomy()
 		S.ownedStale = false
 		S.ownedRefreshGen = (S.ownedRefreshGen or 0) + 1
 		syncOptionsFromDBOnce()
@@ -2425,17 +2587,38 @@ ns.AHCancelEngine = AHCancelEngine
 	end
 
 	local function doesItemVariantMatch(row, rung)
+		local oSuf = resolveRowSuffixID(row.compareKey or row.itemKey, row.itemLink)
+		local tSuf = resolveRowSuffixID(rung.itemKey, rung.itemLink)
+		if (oSuf ~= 0 or tSuf ~= 0) and oSuf ~= tSuf then
+			return false
+		end
 		local of = getOrderFlow()
 		if of and type(of.DoesSellItemMatchFromKey) == "function" then
-			return of.DoesSellItemMatchFromKey(row.compareKey, row.itemLink, rung.itemKey, rung.itemLink) == true
+			local oKey = row.compareKey
+			local tKey = rung.itemKey
+			if oSuf ~= 0 and type(oKey) == "table" and (safeInt(oKey.itemSuffix) or 0) ~= oSuf then
+				oKey = {
+					itemID = oKey.itemID,
+					itemLevel = oKey.itemLevel,
+					itemSuffix = oSuf,
+					battlePetSpeciesID = oKey.battlePetSpeciesID,
+				}
+			end
+			if tSuf ~= 0 and type(tKey) == "table" and (safeInt(tKey.itemSuffix) or 0) ~= tSuf then
+				tKey = {
+					itemID = tKey.itemID,
+					itemLevel = tKey.itemLevel,
+					itemSuffix = tSuf,
+					battlePetSpeciesID = tKey.battlePetSpeciesID,
+				}
+			end
+			return of.DoesSellItemMatchFromKey(oKey, row.itemLink, tKey, rung.itemLink) == true
 		end
 		local rk = rung.itemKey
 		local ok = row.compareKey
 		if type(ok) ~= "table" or type(rk) ~= "table" then return true end
 		local oLvl, tLvl = safeInt(ok.itemLevel) or 0, safeInt(rk.itemLevel) or 0
-		local oSuf, tSuf = safeInt(ok.itemSuffix) or 0, safeInt(rk.itemSuffix) or 0
 		if oLvl > 0 and tLvl > 0 and oLvl ~= tLvl then return false end
-		if (oSuf ~= 0 or tSuf ~= 0) and oSuf ~= tSuf then return false end
 		return true
 	end
 	AHCancelEngine.DoesItemVariantMatch = doesItemVariantMatch
@@ -2577,7 +2760,7 @@ ns.AHCancelEngine = AHCancelEngine
 			end
 		end
 		syncEventRegistration()
-		markDirty()
+		markDirty(statusKey == "complete")
 	end
 
 	local function advanceAfterActiveQuery(changedQuerySig)
@@ -2846,6 +3029,15 @@ ns.AHCancelEngine = AHCancelEngine
 						end
 						local rk = (type(r.itemKey) == "table" and not isSecretTbl(r.itemKey)) and r.itemKey or q.queryKey
 						local rLink = (readable(r.itemLink) and type(r.itemLink) == "string") and r.itemLink or nil
+						local rLinkSuf = resolveSuffixFromLink(rLink)
+						if rLinkSuf ~= 0 and (safeInt(rk.itemSuffix) or 0) ~= rLinkSuf then
+							rk = {
+								itemID = safeInt(rk.itemID) or q.itemID,
+								itemLevel = safeInt(rk.itemLevel) or 0,
+								itemSuffix = rLinkSuf,
+								battlePetSpeciesID = safeInt(rk.battlePetSpeciesID) or 0,
+							}
+						end
 						local matched = (#group == 0)
 						if not matched then
 							probe.itemKey = rk
@@ -3247,6 +3439,69 @@ ns.AHCancelEngine = AHCancelEngine
 
 	function AHCancelEngine.GetState()
 		return S
+	end
+
+	function AHCancelEngine.GetVariantUndercutMap(econKey)
+		if (not S.ownedLoaded) or type(S.ownedRows) ~= "table" or #S.ownedRows == 0 then
+			return {}
+		end
+		local activeEcon = resolveActiveEconomy()
+		local ownedEcon = S.ownedEconKey or activeEcon
+		if readable(econKey) and type(econKey) == "string" and econKey ~= "" then
+			if ownedEcon and econKey ~= ownedEcon then
+				return {}
+			end
+		elseif S.ownedEconKey and activeEcon and S.ownedEconKey ~= activeEcon then
+			return {}
+		end
+
+		local out = {}
+		local rows = S.ownedRows
+		for i = 1, #rows do
+			local row = rows[i]
+			if row and (not row.isSold) and (not row.isCanceled) and (not row.hasBid) and (not row.pendingCancel)
+				and row.liveScanned == true and row.status == "undercut" then
+				local resolvedSuf = row.isCommodity and 0 or resolveRowSuffixID(row.itemKey, row.itemLink, row.compareKey)
+				local pKey, canonSuffix = makeVariantPersonalKey(row.itemID, resolvedSuf, row.name)
+				if pKey then
+					local myBuyout = safeNum(row.buyoutAmount) or safeNum(row.unitPrice) or 0
+					local marketMin = safeNum(row.minPrice) or 0
+					local undercutBy = (marketMin > 0 and myBuyout >= marketMin) and (myBuyout - marketMin) or 0
+					local prev = out[pKey]
+					if not prev then
+						out[pKey] = {
+							itemID = row.itemID,
+							suffixID = resolvedSuf,
+							canonicalSuffixName = canonSuffix,
+							name = row.name,
+							itemLink = row.itemLink,
+							auctionID = row.auctionID,
+							myBuyout = myBuyout,
+							marketMin = marketMin,
+							undercutBy = undercutBy,
+							econKey = ownedEcon,
+							count = 1,
+						}
+					else
+						prev.count = (prev.count or 1) + 1
+						if marketMin > 0 and ((prev.marketMin or 0) <= 0 or marketMin < prev.marketMin) then
+							prev.marketMin = marketMin
+						end
+						if undercutBy > (prev.undercutBy or 0)
+							or (undercutBy == (prev.undercutBy or 0) and myBuyout > (prev.myBuyout or 0)) then
+							prev.auctionID = row.auctionID
+							prev.myBuyout = myBuyout
+							prev.undercutBy = undercutBy
+							if row.itemLink then prev.itemLink = row.itemLink end
+							if row.name then prev.name = row.name end
+						elseif (prev.marketMin or 0) > 0 and (prev.myBuyout or 0) >= prev.marketMin then
+							prev.undercutBy = prev.myBuyout - prev.marketMin
+						end
+					end
+				end
+			end
+		end
+		return out
 	end
 
 	function AHCancelEngine.MarkOwnedStale()
@@ -3754,6 +4009,8 @@ ns.AHCancelEngine = AHCancelEngine
 		S.selectedAuctionID = nil
 		S.selectedRow = nil
 		S.ownedLoaded = false
+		S.ownedEconKey = nil
+		S.canonicalSuffixMap = nil
 		S.options.oneClickRowCancel = false
 		S.counts = makeEmptyCounts()
 		S.totals = makeEmptyTotals()
@@ -3762,7 +4019,7 @@ ns.AHCancelEngine = AHCancelEngine
 		releaseChannel()
 		flushUndercutMarketCache()
 		syncEventRegistration()
-		markDirty()
+		markDirty(true)
 	end
 
 	local function armThrottleRetry(q, noticeMsg)

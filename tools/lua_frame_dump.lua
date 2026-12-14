@@ -3533,6 +3533,212 @@ do
 end
 end
 
+-- Equipment Flipper contrast-audit scenes (dark + light, standard & Sweep View with [UC]/Score/DMR/oppBar).
+do
+	local runEF = audit or (onlyScenes and (
+		onlyScenes["audit-equip_flipper-dark"]
+		or onlyScenes["audit-equip_flipper-light"]
+		or onlyScenes["audit-equip_flipper-sweep-dark"]
+		or onlyScenes["audit-equip_flipper-sweep-light"]
+		or onlyScenes["equip_flipper-dark"]
+		or onlyScenes["equip_flipper-light"]
+	))
+	if runEF and ns.EquipFlipperEngine and ns.EquipFlipperUI and ns.ArmoryData and ns.ArmoryDB then
+		local okEF, errEF = pcall(function()
+			local efDB = _G.MerchantMasterDB
+			local efEcon = (ns.CurrentEconomyInfo and ns.CurrentEconomyInfo().effectiveKey) or "Normal-Horde"
+			local efDay = math.floor(simTime / 86400)
+			local priorTab = app.activeTab
+			local priorMode = ns.Theme and ns.Theme.GetMode and ns.Theme.GetMode() or "dark"
+			local priorSkin = ns.Theme and ns.Theme.GetSkin and ns.Theme.GetSkin() or "standard"
+			local priorSearch = app.ui and app.ui.searchBox and app.ui.searchBox:GetText() or ""
+			local priorMinPrices = efDB.armoryMinPrices and _G.CopyTable(efDB.armoryMinPrices) or nil
+			local priorVarHist = efDB.armoryVariantHist and _G.CopyTable(efDB.armoryVariantHist) or nil
+			local priorMeta = efDB.armoryMeta and _G.CopyTable(efDB.armoryMeta) or nil
+			local priorLists = efDB.equipFlipperLists and _G.CopyTable(efDB.equipFlipperLists) or nil
+			local priorPrefs = efDB.equipFlipperPrefs and _G.CopyTable(efDB.equipFlipperPrefs) or nil
+			local priorGetVendor = ns.GetLinkVerifiedVendorSell
+			local priorSEVendor = ns.SniperEngine and ns.SniperEngine.GetLinkVerifiedVendorSell
+			local priorMSD = ns.GetMultiSourceDemand
+			local priorMktPrice = ns.GetItemMarketPrice
+			local priorSmartCraft = ns.ComputeSmartCraftCost
+			local priorCancelMap = ns.AHCancelEngine and ns.AHCancelEngine.GetVariantUndercutMap
+			local priorLadderFn = ns.ArmoryDB.GetVariantLiveLadder
+
+			ns.ArmoryData.EnsureLoaded()
+			ns.ArmoryDB.Init(efDB)
+
+			ns.GetLinkVerifiedVendorSell = function(itemID)
+				if itemID == 18407 then return 22000, true, false end
+				return 2000, true, false
+			end
+			if ns.SniperEngine then ns.SniperEngine.GetLinkVerifiedVendorSell = ns.GetLinkVerifiedVendorSell end
+			ns.GetMultiSourceDemand = function() return { effectiveDailySold = 3.0 } end
+			ns.GetItemMarketPrice = function() return 90000, "Mock", 3 end
+			ns.ComputeSmartCraftCost = function() return nil end
+
+			ns.ArmoryDB.BeginScanSession(efEcon)
+			ns.ArmoryDB.IngestBrowseBatch({
+				{ itemID = 10504, itemKey = { itemID = 10504, itemLevel = 45, itemSuffix = 14340 }, minPrice = 50000, totalQuantity = 3 },
+				{ itemID = 10025, itemKey = { itemID = 10025, itemLevel = 0,  itemSuffix = 0 },     minPrice = 45000, totalQuantity = 2 },
+				{ itemID = 7553,  itemKey = { itemID = 7553,  itemLevel = 0,  itemSuffix = 0 },     minPrice = 38000, totalQuantity = 2 },
+				{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0,  itemSuffix = 0 },     minPrice = 60000, totalQuantity = 2 },
+			}, efEcon)
+			ns.ArmoryDB.FinishBrowseScan(efEcon, false)
+
+			local kLens = ns.ArmoryDB.MakeKey(10504, 45, 14340)
+			efDB.armoryVariantHist[efEcon][kLens] = string.format(
+				"v1:%d,260000,260000,260000,3,3;%d,255000,255000,255000,3,3;%d,250000,250000,250000,3,3",
+				efDay - 2, efDay - 1, efDay
+			)
+			efDB.armoryVariantHist[efEcon]["10025"] = string.format(
+				"v1:%d,160000,0,0,2,2;%d,160000,0,0,2,2;%d,160000,0,0,2,2",
+				efDay - 2, efDay - 1, efDay
+			)
+			efDB.armoryVariantHist[efEcon]["7553"] = string.format(
+				"v1:%d,140000,0,0,2,2;%d,140000,0,0,2,2;%d,140000,0,0,2,2",
+				efDay - 2, efDay - 1, efDay
+			)
+			efDB.armoryVariantHist[efEcon]["18407"] = string.format(
+				"v1:%d,170000,0,0,2,2;%d,170000,0,0,2,2;%d,170000,0,0,2,2",
+				efDay - 2, efDay - 1, efDay
+			)
+
+			ns.ArmoryDB.GetVariantLiveLadder = function(vKey, ek)
+				if vKey == kLens and ek == efEcon then
+					return {
+						prices = { 50000, 55000, 250000 },
+						minC = 50000,
+						totalCount = 3,
+						isComplete = true,
+						capped = false,
+						maxScannedPrice = 250000,
+						fetchedAt = simTime,
+					}
+				end
+				if priorLadderFn then return priorLadderFn(vKey, ek) end
+				return nil
+			end
+
+			if ns.AHCancelEngine then
+				ns.AHCancelEngine.GetVariantUndercutMap = function(ek)
+					if ek and ek ~= efEcon then return {} end
+					return {
+						["10504|of Shadow Wrath"] = {
+							itemID = 10504,
+							suffixID = 14340,
+							canonicalSuffixName = "of Shadow Wrath",
+							name = "Green Lens of Shadow Wrath",
+							myBuyout = 240000,
+							marketMin = 50000,
+							undercutBy = 190000,
+							econKey = efEcon,
+							count = 1,
+						},
+					}
+				end
+			end
+
+			efDB.equipFlipperLists = efDB.equipFlipperLists or {}
+			efDB.equipFlipperLists[efEcon] = {
+				["10504|of Shadow Wrath"] = "good",
+			}
+
+			local efStore = ns.Analytics and ns.Analytics.Store
+			local priorLedgerDB = _G.MerchantMasterLedgerDB
+			if efStore and efStore.Init then
+				_G.MerchantMasterLedgerDB = {}
+				efStore.Init()
+				local efChar = app.charKey or "Preview-Normal-Horde"
+				for si = 1, 2 do
+					efStore.Append({
+						char = efChar, econ = efEcon, type = "AH_BUY",
+						itemID = 10504, qty = 1, unit = 50000, total = -50000,
+						time = simTime - (40 + si) * 3600,
+						extra = { name = "Green Lens of Shadow Wrath", variant = "Green Lens of Shadow Wrath" },
+					})
+					efStore.Append({
+						char = efChar, econ = efEcon, type = "AH_SELL",
+						itemID = 10504, qty = 1, unit = 250000, total = 237500,
+						time = simTime - (30 + si) * 3600,
+						extra = { name = "Green Lens of Shadow Wrath", variant = "Green Lens of Shadow Wrath", gross = 250000, fee = 12500 },
+					})
+				end
+				efStore.Append({
+					char = efChar, econ = efEcon, type = "AH_EXPIRE",
+					itemID = 18407, qty = 1, unit = 0, total = 0,
+					time = simTime - 24 * 3600,
+					extra = { name = "Felcloth Gloves", variant = "Felcloth Gloves", depLost = 4400 },
+				})
+			end
+
+			ns.EquipFlipperEngine.Invalidate()
+			ns.EquipFlipperUI.Invalidate()
+			if app.ui and app.ui.searchBox then app.ui.searchBox:SetText("") end
+			if _G.MerchantMasterAPI and _G.MerchantMasterAPI.SetSkin then
+				_G.MerchantMasterAPI.SetSkin("standard")
+			elseif ns.Theme and ns.Theme.SetSkin then
+				ns.Theme.SetSkin("standard")
+			end
+
+			local function dumpEFMode(sceneName, mode, sweepOn)
+				if onlyScenes and not onlyScenes[sceneName] then return end
+				setThemeMode(mode)
+				switchTab("equip_flipper")
+				ns.EquipFlipperUI.SetSubView("opportunities")
+				ns.EquipFlipperUI.SetFilterOption("hideDepositTraps", false)
+				ns.EquipFlipperUI.SetFilterOption("minProfitCopper", 0)
+				ns.EquipFlipperUI.SetFilterOption("minRoiPct", 0)
+				ns.EquipFlipperUI.SetFilterOption("sweepMode", sweepOn)
+				ns.EquipFlipperUI.Refresh(app.buildEquipFlipperContext())
+				drainTimers(500)
+				flushPendingLayout()
+				if _G.GameTooltip and _G.GameTooltip.Hide then _G.GameTooltip:Hide() end
+				dumpScene(sceneName)
+			end
+
+			dumpEFMode("audit-equip_flipper-dark", "dark", false)
+			dumpEFMode("audit-equip_flipper-light", "light", false)
+			dumpEFMode("audit-equip_flipper-sweep-dark", "dark", true)
+			dumpEFMode("audit-equip_flipper-sweep-light", "light", true)
+			if onlyScenes and onlyScenes["equip_flipper-dark"] then
+				dumpEFMode("equip_flipper-dark", "dark", false)
+			end
+			if onlyScenes and onlyScenes["equip_flipper-light"] then
+				dumpEFMode("equip_flipper-light", "light", false)
+			end
+
+			-- Restore all state cleanly
+			efDB.armoryMinPrices = priorMinPrices
+			efDB.armoryVariantHist = priorVarHist
+			efDB.armoryMeta = priorMeta
+			efDB.equipFlipperLists = priorLists
+			efDB.equipFlipperPrefs = priorPrefs
+			ns.GetLinkVerifiedVendorSell = priorGetVendor
+			if ns.SniperEngine then ns.SniperEngine.GetLinkVerifiedVendorSell = priorSEVendor end
+			ns.GetMultiSourceDemand = priorMSD
+			ns.GetItemMarketPrice = priorMktPrice
+			ns.ComputeSmartCraftCost = priorSmartCraft
+			if ns.AHCancelEngine then ns.AHCancelEngine.GetVariantUndercutMap = priorCancelMap end
+			ns.ArmoryDB.GetVariantLiveLadder = priorLadderFn
+			_G.MerchantMasterLedgerDB = priorLedgerDB
+			if efStore and efStore.Init then efStore.Init() end
+			ns.ArmoryDB.Init(efDB)
+			ns.EquipFlipperEngine.Invalidate()
+			ns.EquipFlipperUI.Invalidate()
+			if app.ui and app.ui.searchBox then app.ui.searchBox:SetText(priorSearch) end
+			if _G.MerchantMasterAPI and _G.MerchantMasterAPI.SetSkin then
+				_G.MerchantMasterAPI.SetSkin(priorSkin)
+			elseif ns.Theme and ns.Theme.SetSkin then
+				ns.Theme.SetSkin(priorSkin)
+			end
+			setThemeMode(priorMode)
+			switchTab(priorTab or "dashboard")
+		end)
+		if not okEF then error(errEF, 0) end
+	end
+end
+
 ---------------------------------------------------------------------------------------------------
 -- Warcraft skin sweep: `lua_frame_dump.lua <outDir> --skins`
 -- overview-standard-dark/light, overview-<skin> x5, options-goblin (UI Theme dropdown open),

@@ -12,6 +12,9 @@ local VARIANT_HIST_PRUNE_DAYS = 21
 local VARIANT_HIST_MAX_KEYS = 10000
 local VARIANT_HIST_SAMPLE_CAP = 32
 local SINGLE_ITEM_DEPTH_CAP = 64
+local SESSION_LADDER_MAX_RUNGS = 16
+local SESSION_LADDER_LRU_CAP = 512
+local SESSION_LADDER_TTL_SEC = 900
 local REPLICATE_FRAME_BUDGET_MS = 1.5
 local COMMIT_CHUNK_SIZE = 250
 local PRUNE_CHUNK_SIZE = 250
@@ -52,6 +55,15 @@ local activeReplicateMap = nil
 local activeReplicateStats = nil
 local lastReplicateSig = nil
 local pendingItemLoadCb = nil
+local ladderState = {
+	byEcon = {},
+	counts = {},
+	lruOrder = {},
+	lruMinSeq = {},
+	seq = 0,
+	activeEcon = nil,
+	repActive = nil,
+}
 
 ---------------------------------------------------------------------------------------------------
 -- Secret-Value & Type Guards (always read globals dynamically for test & runtime safety)
@@ -545,6 +557,259 @@ local function pruneVariantHistoryEntry(raw, cutoffDay)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Ephemeral In-Memory Session Ladders (Max 16 Ascending Unit Buyouts, LRU 512, Zero SavedVariables)
+---------------------------------------------------------------------------------------------------
+local function clearSessionLadders(econKey)
+	if econKey then
+		ladderState.byEcon[econKey] = nil
+		ladderState.counts[econKey] = nil
+		ladderState.lruOrder[econKey] = nil
+		ladderState.lruMinSeq[econKey] = nil
+		if ladderState.activeEcon == econKey then
+			ladderState.activeEcon = nil
+		end
+	else
+		ladderState.byEcon = {}
+		ladderState.counts = {}
+		ladderState.lruOrder = {}
+		ladderState.lruMinSeq = {}
+		ladderState.seq = 0
+		ladderState.activeEcon = nil
+	end
+end
+
+local function ensureLadderEcon(econ)
+	if not econ then return end
+	if ladderState.activeEcon and ladderState.activeEcon ~= econ then
+		clearSessionLadders(nil)
+	end
+	ladderState.activeEcon = econ
+end
+
+local function removeSessionLadder(econ, vKey)
+	local econMap = econ and ladderState.byEcon[econ] or nil
+	if not econMap then return false end
+	local existing = econMap[vKey]
+	if not existing then return false end
+	local orderMap = ladderState.lruOrder[econ]
+	if orderMap and existing._lruSeq then
+		orderMap[existing._lruSeq] = nil
+	end
+	econMap[vKey] = nil
+	local cnt = (ladderState.counts[econ] or 1) - 1
+	ladderState.counts[econ] = cnt > 0 and cnt or 0
+	return true
+end
+
+local function laddersEqual(a, b)
+	if not a or not b then return false end
+	if a.minC ~= b.minC or a.totalCount ~= b.totalCount
+		or a.isComplete ~= b.isComplete or a.capped ~= b.capped
+		or a.maxScannedPrice ~= b.maxScannedPrice then
+		return false
+	end
+	local pa, pb = a.prices, b.prices
+	if not pa or not pb or #pa ~= #pb then return false end
+	for i = 1, #pa do
+		if pa[i] ~= pb[i] then return false end
+	end
+	return true
+end
+
+local function storeSessionLadder(econ, vKey, rawPrices, totalCount, isComplete, capped, maxScannedPrice, fetchedAt)
+	if not econ or not vKey or not rawPrices or #rawPrices == 0 then
+		return false
+	end
+	table.sort(rawPrices)
+	local nOut = math.min(#rawPrices, SESSION_LADDER_MAX_RUNGS)
+	local prices = {}
+	for i = 1, nOut do
+		prices[i] = rawPrices[i]
+	end
+	local minC = prices[1]
+	if not minC or minC <= 0 then
+		return false
+	end
+	local maxP = math.max(prices[nOut], math.floor(safeNumber(maxScannedPrice) or 0))
+	local entry = {
+		prices = prices,
+		minC = minC,
+		totalCount = math.max(nOut, math.floor(safeNumber(totalCount) or nOut)),
+		isComplete = (isComplete == true),
+		capped = (capped == true),
+		maxScannedPrice = maxP,
+		fetchedAt = math.floor(safeNumber(fetchedAt) or nowTimestamp()),
+		_lruSeq = 0,
+	}
+
+	local econMap = ladderState.byEcon[econ]
+	if not econMap then
+		econMap = {}
+		ladderState.byEcon[econ] = econMap
+		ladderState.counts[econ] = 0
+		ladderState.lruOrder[econ] = {}
+		ladderState.lruMinSeq[econ] = ladderState.seq + 1
+	end
+	local orderMap = ladderState.lruOrder[econ]
+	local prev = econMap[vKey]
+
+	ladderState.seq = ladderState.seq + 1
+	local seq = ladderState.seq
+	if prev then
+		if prev._lruSeq then
+			orderMap[prev._lruSeq] = nil
+		end
+		if laddersEqual(prev, entry) then
+			prev.fetchedAt = entry.fetchedAt
+			prev._lruSeq = seq
+			orderMap[seq] = vKey
+			return false
+		end
+		entry._lruSeq = seq
+		econMap[vKey] = entry
+		orderMap[seq] = vKey
+		return true
+	end
+
+	entry._lruSeq = seq
+	econMap[vKey] = entry
+	orderMap[seq] = vKey
+	local cnt = (ladderState.counts[econ] or 0) + 1
+	if cnt > SESSION_LADDER_LRU_CAP then
+		local minSeq = ladderState.lruMinSeq[econ] or 1
+		while minSeq < seq and orderMap[minSeq] == nil do
+			minSeq = minSeq + 1
+		end
+		local oldestKey = orderMap[minSeq]
+		if oldestKey then
+			orderMap[minSeq] = nil
+			if econMap[oldestKey] ~= nil then
+				econMap[oldestKey] = nil
+				cnt = cnt - 1
+			end
+		end
+		ladderState.lruMinSeq[econ] = minSeq + 1
+	end
+	ladderState.counts[econ] = cnt
+	return true
+end
+
+local function recordReplicateLadderPrice(laddersMap, vKey, copper, qty)
+	if not laddersMap or not vKey then return end
+	local c = safeNumber(copper)
+	if not c or c <= 0 then return end
+	c = math.floor(c)
+	local q = safeNumber(qty)
+	q = (q and q >= 1) and math.floor(q) or 1
+	local acc = laddersMap[vKey]
+	if not acc then
+		acc = { rawPrices = {}, totalCount = 0, maxScannedPrice = 0 }
+		laddersMap[vKey] = acc
+	end
+	acc.totalCount = acc.totalCount + q
+	if c > acc.maxScannedPrice then
+		acc.maxScannedPrice = c
+	end
+	local rp = acc.rawPrices
+	local n = #rp
+	local addN = math.min(q, SESSION_LADDER_MAX_RUNGS)
+	for _ = 1, addN do
+		if n < SESSION_LADDER_MAX_RUNGS then
+			n = n + 1
+			rp[n] = c
+		else
+			local maxIdx, maxVal = 1, rp[1]
+			for j = 2, n do
+				if rp[j] > maxVal then
+					maxVal = rp[j]
+					maxIdx = j
+				end
+			end
+			if c < maxVal then
+				rp[maxIdx] = c
+			else
+				break
+			end
+		end
+	end
+end
+
+local function commitReplicateLadders(econ, laddersMap, isComplete, fetchedAt)
+	if not econ or not laddersMap then return end
+	ensureLadderEcon(econ)
+	local ts = fetchedAt or nowTimestamp()
+	for vKey, acc in pairs(laddersMap) do
+		if acc and acc.rawPrices and #acc.rawPrices > 0 then
+			local capped = (not isComplete) or (acc.totalCount > SESSION_LADDER_MAX_RUNGS)
+			storeSessionLadder(econ, vKey, acc.rawPrices, acc.totalCount, isComplete, capped, acc.maxScannedPrice, ts)
+		end
+	end
+end
+
+function ArmoryDB.ClearSessionLadders(econKey)
+	if econKey ~= nil then
+		local econ = resolveEconKey(econKey)
+		if econ then
+			clearSessionLadders(econ)
+		end
+	else
+		clearSessionLadders(nil)
+	end
+end
+
+function ArmoryDB.GetVariantLiveLadder(variantKey, econKey, browseMinC, browseCount)
+	local vKey = safeString(variantKey)
+	local econ = resolveEconKey(econKey)
+	if not vKey or vKey == "" or not econ then return nil end
+	local econMap = ladderState.byEcon[econ]
+	if not econMap then return nil end
+
+	local lookupKey = vKey
+	local entry = econMap[lookupKey]
+	if not entry then
+		local id, ilvl, suf = ArmoryDB.ParseKey(vKey)
+		if id then
+			local canonKey = ArmoryDB.MakeKey(id, ilvl or 0, suf or 0)
+			if canonKey and econMap[canonKey] then
+				lookupKey = canonKey
+				entry = econMap[canonKey]
+			end
+		end
+	end
+	if not entry then return nil end
+
+	local nowTs = nowTimestamp()
+	if (nowTs - (entry.fetchedAt or 0)) > SESSION_LADDER_TTL_SEC then
+		removeSessionLadder(econ, lookupKey)
+		return nil
+	end
+
+	local bMin = safeNumber(browseMinC)
+	if bMin and bMin > 0 then
+		local tol = math.max(1, math.floor(entry.minC * 0.02))
+		if math.abs(bMin - entry.minC) > tol then
+			return nil
+		end
+	end
+
+	local bCnt = safeNumber(browseCount)
+	if bCnt and not entry.capped and math.floor(bCnt) ~= entry.totalCount then
+		return nil
+	end
+
+	local orderMap = ladderState.lruOrder[econ]
+	if orderMap then
+		if entry._lruSeq then
+			orderMap[entry._lruSeq] = nil
+		end
+		ladderState.seq = ladderState.seq + 1
+		entry._lruSeq = ladderState.seq
+		orderMap[entry._lruSeq] = lookupKey
+	end
+	return entry
+end
+
+---------------------------------------------------------------------------------------------------
 -- O(1) Equipment Filter (Zero Tooltips, Zero Full ArmoryData Decode During AH Scans)
 ---------------------------------------------------------------------------------------------------
 local function isTrackableEquipment(itemID, qualityHint)
@@ -751,6 +1016,7 @@ local function cancelAsyncWork()
 	activeReplicateEcon = nil
 	activeReplicateMap = nil
 	activeReplicateStats = nil
+	ladderState.repActive = nil
 	stopPendingItemLoads()
 	commitToken = commitToken + 1
 	rollbackActiveCommit()
@@ -786,6 +1052,7 @@ function ArmoryDB.Init(db)
 	byBaseCounts = {}
 	activeSessions = {}
 	sessionPruned = {}
+	clearSessionLadders(nil)
 	bumpPricesEpoch(nil)
 	return store ~= nil
 end
@@ -887,7 +1154,23 @@ function ArmoryDB.IngestBrowseBatch(batchRows, econKey)
 				local vKey = ArmoryDB.MakeKey(itemID, ilvl, suf)
 				if vKey then
 					local copper = math.floor(minPrice)
-					local qty = safeNumber(row.totalQuantity) or 1
+					local rawQty = safeNumber(row.totalQuantity)
+					local qty = rawQty or 1
+					local econLadders = ladderState.byEcon[econ]
+					local cachedLadder = econLadders and econLadders[vKey] or nil
+					if cachedLadder then
+						local qtyInt = rawQty and math.floor(rawQty) or nil
+						local minChanged = (copper ~= cachedLadder.minC)
+						local countChanged = (qtyInt ~= nil) and (
+							(not cachedLadder.capped and qtyInt ~= cachedLadder.totalCount)
+							or (cachedLadder.capped and cachedLadder._browseCount ~= nil and qtyInt ~= cachedLadder._browseCount)
+						)
+						if minChanged or countChanged then
+							removeSessionLadder(econ, vKey)
+						elseif cachedLadder.capped and qtyInt ~= nil then
+							cachedLadder._browseCount = qtyInt
+						end
+					end
 					if session then
 						local prev = session.minByKey[vKey]
 						if not prev or copper < prev then
@@ -1239,7 +1522,7 @@ local function finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCou
 	fireOnChange(econ)
 end
 
-local function commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByKey)
+local function commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByKey, laddersByKey)
 	commitToken = commitToken + 1
 	rollbackActiveCommit()
 	local prices, meta, hist = ensureEconTables(econ)
@@ -1265,14 +1548,18 @@ local function commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByK
 		end
 	end
 
+	if laddersByKey then
+		local unres = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
+		commitReplicateLadders(econ, laddersByKey, (not partial) and (unres == 0), nowTs)
+	end
 	finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 	return written
 end
 
-local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount, statsByKey)
+local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount, statsByKey, laddersByKey)
 	local timer = tableValue(_G.C_Timer)
 	if not (timer and type(timer.After) == "function") then
-		local w = commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByKey)
+		local w = commitMinMap(econ, minByKey, isPartial, unresolvedCount, statsByKey, laddersByKey)
 		if not isPartial then lastReplicateSig = sig end
 		return w
 	end
@@ -1323,6 +1610,10 @@ local function commitMinMapAsync(econ, minByKey, isPartial, sig, unresolvedCount
 				end
 				if not partial and sig then
 					lastReplicateSig = sig
+				end
+				if laddersByKey then
+					local unres = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
+					commitReplicateLadders(econ, laddersByKey, (not partial) and (unres == 0), nowTs)
 				end
 				finalizeCommit(econ, meta, nowTs, partial, nextSeq, unresolvedCount)
 				return
@@ -1443,6 +1734,9 @@ function ArmoryDB.IngestReplicateRow(link, buyout, _owner, econKey, qualityHint)
 		if activeReplicateStats then
 			recordVariantSample(activeReplicateStats, vKey, copper, 1, true)
 		end
+		if ladderState.repActive then
+			recordReplicateLadderPrice(ladderState.repActive, vKey, copper, 1)
+		end
 		return true
 	end
 
@@ -1470,6 +1764,7 @@ local function cancelReplicateDrain()
 	activeReplicateEcon = nil
 	activeReplicateMap = nil
 	activeReplicateStats = nil
+	ladderState.repActive = nil
 	stopPendingItemLoads()
 end
 
@@ -1494,6 +1789,9 @@ local function recordDirectBasePrice(itemID, copper)
 	end
 	if activeReplicateStats then
 		recordVariantSample(activeReplicateStats, vKey, copper, 1, true)
+	end
+	if ladderState.repActive then
+		recordReplicateLadderPrice(ladderState.repActive, vKey, copper, 1)
 	end
 	return true
 end
@@ -1555,6 +1853,7 @@ local function startReplicateDrain()
 	activeReplicateEcon = econ
 	activeReplicateMap = {}
 	activeReplicateStats = {}
+	ladderState.repActive = {}
 
 	local idx = 0
 	local pendingLinks = {}
@@ -1567,12 +1866,13 @@ local function startReplicateDrain()
 		pendingFinished = true
 		local collected = activeReplicateMap
 		local collectedStats = activeReplicateStats
+		local collectedLadders = ladderState.repActive
 		cancelReplicateDrain()
 		local unres = math.max(0, math.floor(tonumber(unresolvedCount) or 0))
 		if collected and next(collected) ~= nil then
 			-- Replicate drain scanned the full AH (idx >= numItems); advance completeSeq &
 			-- save lastReplicateSig without downgrading to partial-browse merge mode.
-			commitMinMapAsync(econ, collected, false, sig, unres, collectedStats)
+			commitMinMapAsync(econ, collected, false, sig, unres, collectedStats, collectedLadders)
 		elseif unres == 0 and sig then
 			lastReplicateSig = sig
 		end
@@ -1644,18 +1944,20 @@ local function startReplicateDrain()
 		local processedThisTick = 0
 
 		while idx < numItems do
-			local okI, _, _, _, qualityID, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, idx)
+			local okI, _, _, repCount, qualityID, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(getInfo, idx)
 			if okI then
 				local bp = safeNumber(buyout)
 				local iid = safeNumber(itemID)
 				if bp and bp > 0 and iid and iid > 0 and isTrackableEquipment(iid, qualityID) then
 					local cleanID = math.floor(iid)
+					local qty = math.max(1, math.floor(safeNumber(repCount) or 1))
+					local unitBp = (qty > 1) and math.ceil(bp / qty) or bp
 					local okL, rawLink = pcall(getLink, idx)
 					local safeLink = okL and safeString(rawLink) or nil
 					if safeLink and safeLink ~= "" then
-						ArmoryDB.IngestReplicateRow(safeLink, bp, nil, econ, qualityID)
+						ArmoryDB.IngestReplicateRow(safeLink, unitBp, nil, econ, qualityID)
 					elseif hasRandomSuffixPool(cleanID) then
-						pendingLinks[#pendingLinks + 1] = { idx = idx, iid = cleanID, bp = math.floor(bp), q = qualityID }
+						pendingLinks[#pendingLinks + 1] = { idx = idx, iid = cleanID, bp = math.floor(unitBp), q = qualityID }
 						if not requestedIDs[cleanID] then
 							requestedIDs[cleanID] = true
 							local cItem = tableValue(_G.C_Item)
@@ -1665,7 +1967,7 @@ local function startReplicateDrain()
 							end
 						end
 					else
-						recordDirectBasePrice(cleanID, bp)
+						recordDirectBasePrice(cleanID, unitBp)
 					end
 				end
 			end
@@ -1725,52 +2027,126 @@ local function handleItemSearchResultsUpdated(itemKey)
 
 	local econ = resolveEconKey(nil)
 	if not econ then return end
+	ensureLadderEcon(econ)
 
-	local ilvl = safeNumber(key.itemLevel) or 0
-	local suf = safeNumber(key.itemSuffix, true) or 0
-	local vKey = ArmoryDB.MakeKey(itemID, ilvl, suf)
-	if not vKey then return end
+	local hasFullFn = readable(cah.HasFullItemSearchResults) and cah.HasFullItemSearchResults or nil
+	local isFull = (type(hasFullFn) ~= "function") or (select(2, pcall(hasFullFn, key)) == true)
 
 	local cap = math.min(math.floor(numResults), SINGLE_ITEM_DEPTH_CAP)
-	local stats = {}
+	local statsByKey = {}
+	local laddersByKey = isFull and {} or nil
+	local searchMaxScanned = 0
+	local armoryData = ns.ArmoryData
+	local resolveLinkFn = armoryData and type(armoryData.ResolveSuffixFromLink) == "function"
+		and armoryData.ResolveSuffixFromLink or nil
+
 	for i = 1, cap do
 		local okR, rawInfo = pcall(getInfo, key, i)
 		local info = okR and tableValue(rawInfo) or nil
 		if info then
 			local buyout = safeNumber(info.buyoutAmount)
 			if buyout and buyout > 0 then
-				recordVariantSample(stats, vKey, buyout, 1, true)
+				local rk = tableValue(info.itemKey) or key
+				local rItemID = safeNumber(rk.itemID) or itemID
+				rItemID = math.floor(rItemID)
+				if rItemID > 0 and (rItemID == itemID or isTrackableEquipment(rItemID)) then
+					local rIlvl = safeNumber(rk.itemLevel) or 0
+					local rSuf = safeNumber(rk.itemSuffix, true) or 0
+					if rSuf == 0 then
+						local rowLink = safeString(info.itemLink)
+						if rowLink and resolveLinkFn then
+							local _, _, linkSuf = resolveLinkFn(rowLink)
+							if linkSuf and linkSuf ~= 0 then
+								rSuf = linkSuf
+							end
+						end
+					end
+					local rowVKey = ArmoryDB.MakeKey(rItemID, rIlvl, rSuf)
+					if rowVKey then
+						local qty = math.max(1, math.floor(safeNumber(info.quantity) or 1))
+						local unitBuyout = math.ceil(buyout / qty)
+						if unitBuyout > searchMaxScanned then
+							searchMaxScanned = unitBuyout
+						end
+						recordVariantSample(statsByKey, rowVKey, unitBuyout, qty, true)
+						if laddersByKey then
+							local isOwn = (info.containsOwnerItem == true) or (info.containsAccountItem == true)
+							local acc = laddersByKey[rowVKey]
+							if not acc then
+								acc = { rawPrices = {}, totalCount = 0, nonOwnerCount = 0, maxScannedPrice = 0 }
+								laddersByKey[rowVKey] = acc
+							end
+							acc.totalCount = acc.totalCount + qty
+							if unitBuyout > acc.maxScannedPrice then
+								acc.maxScannedPrice = unitBuyout
+							end
+							if not isOwn then
+								acc.nonOwnerCount = acc.nonOwnerCount + qty
+								local addN = math.min(qty, SESSION_LADDER_MAX_RUNGS)
+								local rp = acc.rawPrices
+								local rpLen = #rp
+								for _ = 1, addN do
+									rpLen = rpLen + 1
+									rp[rpLen] = unitBuyout
+								end
+							end
+						end
+					end
+				end
 			end
 		end
 	end
 
-	local st = stats[vKey]
-	if not st then return end
+	if next(statsByKey) == nil then return end
 
 	local prices, meta, hist = ensureEconTables(econ)
 	if not prices or not hist then return end
 
-	local dayNum = currentDayNum()
+	local nowTs = nowTimestamp()
+	local dayNum = currentDayNum(nowTs)
 	local curSeq = safeNumber(meta.completeSeq) or 0
-	local oldHistRaw = hist[vKey]
-	local newHistRaw = mergeStatsIntoHist(hist, vKey, st, st.minC, true, dayNum)
-	local histChanged = (newHistRaw ~= oldHistRaw)
-
-	local oldPriceRaw = prices[vKey]
-	local oldC, oldSeq, oldDay = unpackEntry(oldPriceRaw)
+	local histChanged = false
 	local priceChanged = false
-	if not oldC or oldSeq ~= curSeq or oldDay ~= dayNum or st.minC < oldC then
-		local newPriceRaw = packEntry(st.minC, curSeq, dayNum)
-		if newPriceRaw ~= oldPriceRaw then
-			prices[vKey] = newPriceRaw
-			priceChanged = true
+	local ladderChanged = false
+	local isComplete = isFull and (numResults <= SINGLE_ITEM_DEPTH_CAP)
+
+	for rowVKey, st in pairs(statsByKey) do
+		local oldHistRaw = hist[rowVKey]
+		local newHistRaw = mergeStatsIntoHist(hist, rowVKey, st, st.minC, true, dayNum)
+		if newHistRaw ~= oldHistRaw then
+			histChanged = true
+		end
+
+		local oldPriceRaw = prices[rowVKey]
+		local oldC, oldSeq, oldDay = unpackEntry(oldPriceRaw)
+		if not oldC or oldSeq ~= curSeq or oldDay ~= dayNum or st.minC < oldC then
+			local newPriceRaw = packEntry(st.minC, curSeq, dayNum)
+			if newPriceRaw ~= oldPriceRaw then
+				prices[rowVKey] = newPriceRaw
+				priceChanged = true
+			end
+		end
+
+		if laddersByKey then
+			local acc = laddersByKey[rowVKey]
+			if acc and acc.nonOwnerCount > 0 then
+				local maxP = math.max(acc.maxScannedPrice, searchMaxScanned)
+				local capped = (not isComplete) or (acc.nonOwnerCount > SESSION_LADDER_MAX_RUNGS)
+				if storeSessionLadder(econ, rowVKey, acc.rawPrices, acc.totalCount, isComplete, capped, maxP, nowTs) then
+					ladderChanged = true
+				end
+			elseif acc then
+				if removeSessionLadder(econ, rowVKey) then
+					ladderChanged = true
+				end
+			end
 		end
 	end
 
 	if priceChanged then
 		invalidateEconCache(econ)
 	end
-	if histChanged or priceChanged then
+	if histChanged or priceChanged or ladderChanged then
 		bumpPricesEpoch(econ)
 	end
 end
@@ -1794,6 +2170,7 @@ function ArmoryDB.InstallPassiveReplicateListener()
 			ahOpen = true
 			ahSessionCounter = ahSessionCounter + 1
 			lastReplicateSig = nil
+			ensureLadderEcon(resolveEconKey(nil))
 		elseif event == "AUCTION_HOUSE_CLOSED" then
 			ahOpen = false
 			cancelAsyncWork()

@@ -2789,6 +2789,285 @@ do
     end
 end
 
+-- 20. Wave 1 Spec A & B Contracts: F3 Neutrality, F6 Replay-Safe Basis Reset & Reconcile, F9 ResolveGAK, F10 ahGross, F18 Zero-Decode Vendor Sell
+do
+    local savedLedgerDB = _G.MerchantMasterLedgerDB
+    local savedStoreBasis = Store and Store.Basis
+    local savedSniper = ns.SniperEngine
+    local savedIsNeutralAH = savedSniper and savedSniper.IsNeutralAH
+    local savedGetDynCut = ns.GetDynamicAuctionCut
+    local savedCharKey = ns.app and ns.app.charKey
+    local savedActiveChar = ns.activeChar
+    local savedResolveEcon = ns.ResolveEconKey
+    local savedDetectEcon = ns.DetectActiveEconomy
+    local savedArmoryData = ns.ArmoryData
+    local savedReqLoad = ns.RequestItemDataLoad
+    local savedSyncLive = ns.SyncLiveVendorSell
+    local savedItemVendorSell = ns.ITEM_VENDOR_SELL
+    local savedEvalCache = ns._evalCache
+    local savedTimeFn = _G.time
+
+    if Store and prevBasis then Store.Basis = prevBasis end
+
+    local simNow = 1796000000
+    _G.time = function() return simNow end
+    if ns.app then ns.app.charKey = "Normal-Horde-Forever-WaveOne" end
+    ns.activeChar = { economy = "Normal-Horde" }
+
+    -- 20a (F3): ns.IsNeutralEconKey & Neutral GetItemCostBasis faction fallback + 15% cut & 5x deposit
+    check(type(ns.IsNeutralEconKey) == "function", "F3: ns.IsNeutralEconKey is exported")
+    check(ns.IsNeutralEconKey("Normal-Blackwater") == true, "F3: Normal-Blackwater is neutral")
+    check(ns.IsNeutralEconKey("Normal-Horde:neutral") == true, "F3: Normal-Horde:neutral is neutral")
+    check(ns.IsNeutralEconKey("Normal-Horde-neutral") == true, "F3: Normal-Horde-neutral is neutral")
+    check(ns.IsNeutralEconKey("Normal-Horde:Blackwater") == true, "F3: Normal-Horde:Blackwater is neutral")
+    check(ns.IsNeutralEconKey("neutral") == true and ns.IsNeutralEconKey("Blackwater") == true,
+        "F3: bare neutral and Blackwater keys are neutral")
+    check(ns.IsNeutralEconKey("Normal-Horde") == false and ns.IsNeutralEconKey("auto") == false
+        and ns.IsNeutralEconKey("") == false and ns.IsNeutralEconKey(nil) == false,
+        "F3: faction/auto/empty/nil keys are not neutral")
+    local prevSecF3 = _G.issecretvalue
+    _G.issecretvalue = function(v) return v == "SECRET_ECON" end
+    check(ns.IsNeutralEconKey("SECRET_ECON") == false, "F3: secret econ key returns false safely")
+    _G.issecretvalue = prevSecF3
+
+    _G.MerchantMasterLedgerDB = {}
+    Store.Init()
+    Store.AddBasis("Normal-Horde", 77001, 5, 50000, nil, "buy") -- 10,000c (1g) unit cost on Normal-Horde
+    local mockNeutral = false
+    if savedSniper then
+        savedSniper.IsNeutralAH = function() return mockNeutral end
+    else
+        ns.SniperEngine = { IsNeutralAH = function() return mockNeutral end }
+        ns.GetDynamicAuctionCut = nil
+    end
+    ns.ResolveEconKey = function(raw)
+        if type(raw) == "string" and raw ~= "" and raw ~= "auto" then return raw end
+        return "Normal-Horde"
+    end
+    ns.DetectActiveEconomy = function() return "Normal-Horde" end
+
+    local uBW, kBW, beBW, metaBW = ns.GetItemCostBasis(77001, "Normal-Blackwater")
+    check(uBW == 10000 and kBW == "buy_basis" and beBW == 11765 and metaBW and approx(metaBW.cut, 0.15, 0.001),
+        string.format("F3: Normal-Blackwater falls back to Normal-Horde unitCost=10000 at 15%% cut -> BE=11765 (got u=%s be=%s cut=%s)",
+            tostring(uBW), tostring(beBW), tostring(metaBW and metaBW.cut)))
+
+    local uNeu, _, beNeu, metaNeu = ns.GetItemCostBasis(77001, "Normal-Horde:neutral")
+    check(uNeu == 10000 and beNeu == 11765 and metaNeu and approx(metaNeu.cut, 0.15, 0.001),
+        "F3: Normal-Horde:neutral falls back to Normal-Horde unitCost=10000 at 15% cut -> BE=11765")
+
+    -- "auto" mode at a live Neutral AH
+    mockNeutral = true
+    local uAuto, _, beAuto, metaAuto = ns.GetItemCostBasis(77001, "auto")
+    check(uAuto == 10000 and beAuto == 11765 and metaAuto and approx(metaAuto.cut, 0.15, 0.001),
+        "F3: 'auto' at live Neutral AH uses 15% cut -> BE=11765")
+
+    -- Neutral 24h deposit fallback away from NPC = 300% (30,000c for 10,000c vendorSell)
+    mockNeutral = false
+    ns._evalCache = nil
+    ns.SyncLiveVendorSell = function(id) if id == 77001 then return 10000 end return nil end
+    local depBW = ns.GetAHListingDeposit(77001, 3, 1, nil, "Normal-Blackwater")
+    check(depBW == 30000, "F3: Normal-Blackwater 24h deposit for 10000c vendorSell is 30000c (300%), got " .. tostring(depBW))
+
+    -- 20b (F18): ns.GetVendorSellPrice zero-decode ArmoryData.GetSellPriceIfLoaded + dynFlags RequestItemDataLoad
+    ns.SyncLiveVendorSell = function() return nil end
+    ns.ITEM_VENDOR_SELL = {}
+    local reqCalls = {}
+    ns.RequestItemDataLoad = function(id) reqCalls[id] = (reqCalls[id] or 0) + 1; return true end
+    local armoryLoaded = false
+    ns.ArmoryData = {
+        GetItem = function() error("F18 VIOLATION: GetVendorSellPrice must never call ArmoryData.GetItem synchronously!") end,
+        GetSellPriceIfLoaded = function(id)
+            if not armoryLoaded then return nil, nil end
+            if id == 77010 then return 6961, 0 end
+            if id == 77011 then return 6961, 1 end
+            if id == 77012 then return 0, 0 end
+            return nil, nil
+        end,
+    }
+    check(ns.GetVendorSellPrice(77010) == nil, "F18: unloaded ArmoryData returns nil without decoding")
+    armoryLoaded = true
+    reqCalls = {}
+    check(ns.GetVendorSellPrice(77010) == 6961 and (reqCalls[77010] or 0) == 0,
+        "F18: loaded ArmoryData static item returns DB2 sellPrice=6961 without RequestItemDataLoad")
+    check(ns.GetVendorSellPrice(77011) == 6961 and reqCalls[77011] == 1,
+        "F18: loaded ArmoryData dynamic item (dynFlags>0) returns DB2 sellPrice=6961 AND calls RequestItemDataLoad")
+    check(ns.GetVendorSellPrice(77012) == 0 and (reqCalls[77012] or 0) == 0,
+        "F18: loaded ArmoryData 0c DB2 sellPrice preserved explicitly as 0")
+
+    -- 20c (F6): verifiedZeroStock, basisResetAt 6-site persistence, Store.ReconcileItemBasis & EnsureReplayBase()
+    _G.MerchantMasterLedgerDB = {}
+    Store.Init()
+    local charW = "Normal-Horde-Forever-WaveOne"
+    local econW = "Normal-Horde"
+
+    -- Normal AH_SELL depleting b.qty -> 0 must NOT stamp basisResetAt
+    simNow = 1796001000
+    Store.Append({ char = charW, econ = econW, type = "AH_BUY", itemID = 77020, qty = 2, unit = 1000, total = -2000, time = simNow })
+    simNow = 1796001500
+    Store.Append({ char = charW, econ = econW, type = "AH_SELL", itemID = 77020, qty = 2, unit = 1500, total = 2850, time = simNow, extra = { gross = 3000, fee = 150 } })
+    check(select(1, Store.Basis(econW, 77020)) == 0 and Store.GetBasisResetAt(econW, 77020) == nil,
+        "F6: ordinary AH_SELL emptying basis does NOT stamp DB.basisResetAt")
+
+    -- Worked example 1: Day 1 buy 10@20s -> Day 2 verified zero reset -> Day 3 buy 5@40s -> Day 4 Store.Rebuild()
+    local t1, t2, t3, t4 = 1796001000, 1796087400, 1796173800, 1796260200
+    simNow = t1
+    Store.Append({ char = charW, econ = econW, type = "AH_BUY", itemID = 77021, qty = 10, unit = 2000, total = -20000, time = t1 })
+    simNow = t2
+    Store.ConsumeBasis(econW, 77021, 10, { time = t2, portfolioSync = true, verifiedZeroStock = true })
+    check(select(1, Store.Basis(econW, 77021)) == 0 and Store.GetBasisResetAt(econW, 77021) == t2,
+        "F6: verifiedZeroStock ConsumeBasis zeroes basis and stamps DB.basisResetAt=t2")
+    simNow = t3
+    Store.Append({ char = charW, econ = econW, type = "AH_BUY", itemID = 77021, qty = 5, unit = 4000, total = -20000, time = t3 })
+    simNow = t4
+    check(Store.Rebuild().ok == true, "F6: Store.Rebuild succeeds after verifiedZeroStock + re-buy")
+    local q21, avg21 = Store.Basis(econW, 77021)
+    check(Store.GetBasisResetAt(econW, 77021) == t2 and q21 == 5 and avg21 == 4000,
+        string.format("F6: Store.Rebuild retains basisResetAt=%d (not nil/t4) and basis=(5,4000), got resetAt=%s q=%s avg=%s",
+            t2, tostring(Store.GetBasisResetAt(econW, 77021)), tostring(q21), tostring(avg21)))
+
+    -- Worked example 2: Pre-history 6@20s + Day 3 5@40s -> ReconcileItemBasis(5, 20000, "buy") -> backward EnsureReplayBase()
+    _G.MerchantMasterLedgerDB = {
+        schema = 1,
+        basis = { [econW] = { [77022] = { qty = 6, avg = 2000, src = "buy" } } },
+        days = {},
+    }
+    Store.Init()
+    Store.db.replayBase = nil
+    simNow = t3
+    Store.Append({ char = charW, econ = econW, type = "AH_BUY", itemID = 77022, qty = 5, unit = 4000, total = -20000, time = t3 })
+    check(select(1, Store.Basis(econW, 77022)) == 11, "F6: pre-history 6 + Day 3 buy 5 = 11")
+    check(Store.ReconcileItemBasis(econW, 77022, 5, 20000, "buy", { time = t3 + 60 }) == true,
+        "F6: ReconcileItemBasis succeeds")
+    local q22, avg22, src22 = Store.Basis(econW, 77022)
+    check(q22 == 5 and avg22 == 4000 and src22 == "buy", "F6: ReconcileItemBasis sets exact (5, 4000, 'buy')")
+    -- Clear replayBase and prove two-event backward undo() recovers exact pre-history (6, 2000)
+    Store.db.replayBase = nil
+    Store.EnsureReplayBase()
+    local rb22 = Store.db.replayBase and Store.db.replayBase.basis and Store.db.replayBase.basis[econW] and Store.db.replayBase.basis[econW][77022]
+    check(rb22 and rb22.qty == 6 and approx(rb22.avg, 2000, 0.01),
+        string.format("F6: EnsureReplayBase backward undo recovers exact pre-history (6, 2000), got (%s, %s)",
+            tostring(rb22 and rb22.qty), tostring(rb22 and rb22.avg)))
+    -- Edit Day 3 buy from 5 to 8 and verify syncClear drains all 14 -> post-sync stays exact (5, 4000)
+    local buyRow22 = Store.SelectRows({ itemID = 77022 })[1]
+    check(buyRow22 and Store.Correct(buyRow22.extra.eid, { action = "edit", qty = 8, total = -32000, unit = 4000 }).ok,
+        "F6: editing pre-sync buy replays through syncClear cleanly")
+    local q22After, avg22After = Store.Basis(econW, 77022)
+    check(q22After == 5 and avg22After == 4000,
+        "F6: syncClear drains edited pre-sync qty completely so post-sync basis stays (5, 4000)")
+
+    -- DE origin pool restore + clear across Store.Rebuild()
+    Store.ReconcileItemBasis(econW, 77023, 2, 10000, "de", {
+        time = t3 + 120,
+        deEntries = { { srcItemID = 10504, srcName = "Green Lens", qty = 2, cost = 10000 } },
+    })
+    check(Store.db.deOriginPool[econW] and Store.db.deOriginPool[econW][77023] and #Store.db.deOriginPool[econW][77023] == 1,
+        "F6: ReconcileItemBasis restores deOriginPool when targetSrc=='de'")
+    check(Store.Rebuild().ok and Store.db.deOriginPool[econW] and Store.db.deOriginPool[econW][77023]
+        and Store.db.deOriginPool[econW][77023][1].srcItemID == 10504,
+        "F6: Store.Rebuild preserves reconciled deOriginPool entries")
+    Store.ReconcileItemBasis(econW, 77023, 1, 5000, "buy", { time = t3 + 180 })
+    check(not (Store.db.deOriginPool[econW] and Store.db.deOriginPool[econW][77023]),
+        "F6: ReconcileItemBasis clears deOriginPool when targetSrc=='buy'")
+    check(Store.Rebuild().ok and not (Store.db.deOriginPool[econW] and Store.db.deOriginPool[econW][77023]),
+        "F6: Store.Rebuild keeps cleared deOriginPool nil for non-DE basis")
+
+    -- DB.basisResetAt survives PruneBefore + Rebuild
+    Store.ReconcileItemBasis(econW, 77024, 0, 0, nil, { time = t2 })
+    check(Store.GetBasisResetAt(econW, 77024) == t2, "F6: ReconcileItemBasis(targetQty=0) stamps basisResetAt")
+    local pruneCut = Store.DayKey(t3)
+    check(Store.PruneBefore(pruneCut).ok and Store.Rebuild().ok and Store.GetBasisResetAt(econW, 77024) == t2,
+        "F6: basisResetAt persists across PruneBefore checkpoint and subsequent Rebuild")
+
+    -- DB.lastItemPostAt lifecycle
+    simNow = t4
+    Store.Append({ char = charW, econ = econW, type = "AH_POST", itemID = 77025, qty = 1, unit = 5000, total = -100, time = t4, extra = { auctionID = 881 } })
+    check(Store.db.lastItemPostAt[charW] and Store.db.lastItemPostAt[charW][77025] == t4,
+        "F8/Store: AH_POST records DB.lastItemPostAt[char][itemID]")
+    Store.Append({ char = charW, econ = econW, type = "AH_SELL", itemID = 77025, qty = 1, unit = 5000, total = 4750, time = t4 + 60, extra = { gross = 5000, fee = 250 } })
+    check(not (Store.db.lastItemPostAt[charW] and Store.db.lastItemPostAt[charW][77025]),
+        "F8/Store: closing all lots via AH_SELL clears DB.lastItemPostAt[char][itemID]")
+
+    -- 20d (F9): StockPortfolioModel M.ResolveGAK post-reset nil & nil lastBuyTs safety + manualGAK precedence
+    Store.Append({ char = charW, econ = econW, type = "AH_BUY", itemID = 77030, qty = 4, unit = 2000, total = -8000, time = t1 })
+    Store.ConsumeBasis(econW, 77030, 4, { time = t2, portfolioSync = true, verifiedZeroStock = true })
+    do
+        -- stats.lastBuyTs == nil, Store.GetLastBuyTs == t1 <= t2 -> nil, "none" without error
+        local gR1, sR1 = M.ResolveGAK(77030, econW, {}, { [77030] = { smartAvgBuy = 2000, avgBuy = 2000 } })
+        check(gR1 == nil and sR1 == "none",
+            "F9: ResolveGAK returns nil/'none' after verified zero reset even when stats.lastBuyTs is nil")
+        -- Both stats.lastBuyTs and Store.GetLastBuyTs are nil (resetAt > 0 >= 0) -> nil, "none"
+        local gR2, sR2 = M.ResolveGAK(77024, econW, {}, { [77024] = { smartAvgBuy = 3000, avgBuy = 3000 } })
+        check(gR2 == nil and sR2 == "none",
+            "F9: ResolveGAK handles nil stats.lastBuyTs and nil Store.GetLastBuyTs safely -> nil/'none'")
+        -- manualGAK remains highest priority after reset
+        local gRM, sRM = M.ResolveGAK(77030, econW, { manualGAK = 3500 }, { [77030] = { smartAvgBuy = 2000 } })
+        check(gRM == 3500 and sRM == "manual",
+            "F9: manualGAK remains highest priority even when basisResetAt is set")
+        -- New buy timestamp > resetAt allows smartAvgBuy again
+        local gRN, sRN = M.ResolveGAK(77030, econW, {}, { [77030] = { smartAvgBuy = 4000, lastBuyTs = t3 } })
+        check(gRN == 4000 and sRN == "smart_avg",
+            "F9: purchase newer than resetAt (t3 > t2) resolves smartAvgBuy cleanly")
+    end
+
+    -- 20e (F10): DB.roll r.ahGross excluding VENDOR_SELL & O(days) Store.GetRecentAHSellAvg (zero UnpackDayString)
+    simNow = t4
+    Store.Append({ char = charW, econ = econW, type = "VENDOR_SELL", itemID = 77040, qty = 9, unit = 2000, total = 18000, time = t4 })
+    Store.Append({ char = charW, econ = econW, type = "AH_SELL", itemID = 77040, qty = 1, unit = 20000, total = 19000, time = t4 + 10, extra = { gross = 20000, fee = 1000 } })
+    local r40 = Store.db.roll[Store.DayKey(t4)][charW][77040]
+    check(r40 and r40.sold == 10 and r40.gross == 38000 and r40.ahSold == 1 and r40.ahGross == 20000,
+        "F10: DB.roll tracks pure r.ahGross=20000 alongside r.ahSold=1, excluding VENDOR_SELL")
+    local unpackCalls = 0
+    local origUnpack = Store.UnpackDayString
+    Store.UnpackDayString = function(...) unpackCalls = unpackCalls + 1; return origUnpack(...) end
+    local avg40, qty40, gross40 = Store.GetRecentAHSellAvg(econW, 77040, 30)
+    Store.UnpackDayString = origUnpack
+    check(unpackCalls == 0 and avg40 == 20000 and qty40 == 1 and gross40 == 20000,
+        string.format("F10: GetRecentAHSellAvg returns 20000c (2g, not 38s) with 0 UnpackDayString calls (got avg=%s unpacks=%d)",
+            tostring(avg40), unpackCalls))
+    check(Store.GetRecentAHSellAvg("Normal-Alliance", 77040, 30) == nil,
+        "F10: GetRecentAHSellAvg isolates economies cleanly")
+
+    -- rollupSchema 3 -> 4 migration backfill
+    local dKey4 = Store.DayKey(t4)
+    _G.MerchantMasterLedgerDB = {
+        schema = 1,
+        subSchema = 2,
+        rollupSchema = 3,
+        roll = { [dKey4] = { [charW] = { [77041] = { sold = 10, gross = 38000, ahSold = 1 } } } },
+        days = {
+            [dKey4] = {
+                r = {
+                    { time = t4, char = charW, econ = econW, type = "VENDOR_SELL", itemID = 77041, qty = 9, unit = 2000, total = 18000, where = "Vendor", extra = {} },
+                    { time = t4 + 5, char = charW, econ = econW, type = "AH_SELL", itemID = 77041, qty = 1, unit = 20000, total = 19000, where = "AH", extra = { gross = 20000, fee = 1000 } },
+                },
+            },
+        },
+    }
+    Store.Init()
+    check(Store.db.rollupSchema == 4 and Store.GetRecentAHSellAvg(econW, 77041, 30) == 20000,
+        "F10: Store.Init upgrades rollupSchema 3 -> 4 and backfills r.ahGross cleanly")
+
+    -- Restore Wave 1 test mocks
+    _G.MerchantMasterLedgerDB = savedLedgerDB
+    Store.Init()
+    if Store and savedStoreBasis then Store.Basis = savedStoreBasis end
+    if savedSniper then
+        savedSniper.IsNeutralAH = savedIsNeutralAH
+    end
+    ns.SniperEngine = savedSniper
+    ns.GetDynamicAuctionCut = savedGetDynCut
+    if ns.app then ns.app.charKey = savedCharKey end
+    ns.activeChar = savedActiveChar
+    ns.ResolveEconKey = savedResolveEcon
+    ns.DetectActiveEconomy = savedDetectEcon
+    ns.ArmoryData = savedArmoryData
+    ns.RequestItemDataLoad = savedReqLoad
+    ns.SyncLiveVendorSell = savedSyncLive
+    ns.ITEM_VENDOR_SELL = savedItemVendorSell
+    ns._evalCache = savedEvalCache
+    _G.time = savedTimeFn
+end
+
 -- Restore globals cleanly
 M.Invalidate()
 _G.MerchantMasterDB = prevDB

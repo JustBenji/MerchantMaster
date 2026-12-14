@@ -276,6 +276,12 @@ function ns.SyncLiveVendorSell(itemID)
 					or (_G.MerchantProfessorNS and _G.MerchantProfessorNS.ITEM_INFO
 						and _G.MerchantProfessorNS.ITEM_INFO[itemID]
 						and _G.MerchantProfessorNS.ITEM_INFO[itemID].sell)
+				if staticPrev == nil and type(ns.ArmoryData) == "table" and type(ns.ArmoryData.GetSellPriceIfLoaded) == "function" then
+					local okAd, adSell = pcall(ns.ArmoryData.GetSellPriceIfLoaded, itemID)
+					if okAd and isSafeVendorNumber(adSell) then
+						staticPrev = math.floor(adSell + 0.5)
+					end
+				end
 				if prev ~= nil or (staticPrev ~= nil and staticPrev ~= v) then
 					changed = true
 				end
@@ -334,6 +340,22 @@ function ns.GetVendorSellPrice(itemID)
 		if inf and type(inf.sell) == "number" and inf.sell >= 0 then
 			if ec then ec.vendorSell[itemID] = inf.sell end
 			return inf.sell
+		end
+	end
+	-- 4. Already-loaded ArmoryData DB2 SellPrice (zero-decode: never calls ArmoryData.GetItem synchronously)
+	local ad = ns.ArmoryData
+	if type(ad) == "table" and type(ad.GetSellPriceIfLoaded) == "function" then
+		local okAd, sellPrice, dynFlags = pcall(ad.GetSellPriceIfLoaded, itemID)
+		if okAd and isSafeVendorNumber(sellPrice) then
+			if not (issecretvalue and issecretvalue(dynFlags)) and (tonumber(dynFlags) or 0) > 0 then
+				local AuctionHouseOpen = AuctionHouseFrame and AuctionHouseFrame.IsShown and AuctionHouseFrame:IsShown()
+				if (AuctionHouseOpen or ns.activeChar) and ns.RequestItemDataLoad then
+					ns.RequestItemDataLoad(itemID)
+				end
+			end
+			local v = math.floor(sellPrice + 0.5)
+			if ec then ec.vendorSell[itemID] = v end
+			return v
 		end
 	end
 	local AuctionHouseOpen = AuctionHouseFrame and AuctionHouseFrame.IsShown and AuctionHouseFrame:IsShown()
@@ -422,23 +444,23 @@ function ns.WarmLiveVendorPrices(itemIDs)
 	return added
 end
 
-local function isNeutralEconKey(econOverride)
+function ns.IsNeutralEconKey(econOverride)
 	if (issecretvalue and issecretvalue(econOverride)) or type(econOverride) ~= "string" or econOverride == "" then
 		return false
 	end
 	local low = econOverride:lower()
-	return (low == "neutral")
-		or (low:sub(-8) == ":neutral")
-		or (low:sub(-8) == "-neutral")
+	return (low == "neutral") or (low == "blackwater")
 		or (low:find(":neutral", 1, true) ~= nil)
 		or (low:find("-neutral", 1, true) ~= nil)
+		or (low:find(":blackwater", 1, true) ~= nil)
+		or (low:find("-blackwater", 1, true) ~= nil)
 end
 
 -- Returns active AH cut rate as a fraction (0.05 faction AH, 0.15 Neutral/Blackwater AH).
--- When econOverride denotes a neutral economy (e.g. "Normal-Horde:neutral"), returns 0.15
--- regardless of current live auctioneer; otherwise delegates to live Neutral AH detection.
+-- When econOverride denotes a neutral economy (e.g. "Normal-Horde:neutral" or "Normal-Blackwater"),
+-- returns 0.15 regardless of current live auctioneer; otherwise delegates to live Neutral AH detection.
 function ns.GetDynamicAHCut(econOverride)
-	if isNeutralEconKey(econOverride) then
+	if ns.IsNeutralEconKey(econOverride) then
 		return 0.15
 	end
 	if type(ns.GetDynamicAuctionCut) == "function" then
@@ -475,7 +497,7 @@ local function isLiveNeutralAH()
 end
 
 function ns.IsNeutralAHActive(econOverride)
-	if isNeutralEconKey(econOverride) then
+	if ns.IsNeutralEconKey(econOverride) then
 		return true
 	end
 	if isLiveNeutralAH() then
@@ -511,7 +533,7 @@ function ns.GetAHListingDeposit(itemID, durationIdx, qty, itemLocation, econOver
 	qty = tonumber(qty)
 	if not (qty and qty == qty and qty > 0 and qty < math.huge) then qty = 1 end
 	local dur = ns.POST_DURATIONS[durationIdx] or ns.POST_DURATIONS[1]
-	local econIsNeutral = isNeutralEconKey(econOverride)
+	local econIsNeutral = ns.IsNeutralEconKey(econOverride)
 	local isNeutral = econIsNeutral or ns.IsNeutralAHActive(econOverride)
 
 	-- Live C_AuctionHouse deposit check when at the Auction House (skipped when querying an explicit
@@ -7254,6 +7276,52 @@ function ns.GetItemCostBasis(itemID, econOverride, opts)
 		local q = (ok and not isSecVal(qty)) and tonumber(qty) or 0
 		local a = (ok and not isSecVal(avg)) and tonumber(avg) or 0
 		local safeSrc = (ok and not isSecVal(src) and type(src) == "string") and src or nil
+		if (not (q and q == q and q ~= math.huge and q ~= -math.huge and q > 0))
+			and ns.IsNeutralEconKey(econ) then
+			local factionEcon = nil
+			local activeCharKey = (type(ns.app) == "table" and not isSecTbl(ns.app)
+				and not isSecVal(ns.app.charKey) and type(ns.app.charKey) == "string" and ns.app.charKey ~= "")
+				and ns.app.charKey or nil
+			if not activeCharKey and type(store.CurrentCharAndEcon) == "function" then
+				local okCC, cc = pcall(store.CurrentCharAndEcon)
+				if okCC and not isSecVal(cc) and type(cc) == "string" and cc ~= "" then
+					activeCharKey = cc
+				end
+			end
+			if activeCharKey and type(store.DeriveEcon) == "function" then
+				local okDE, derived = pcall(store.DeriveEcon, activeCharKey)
+				if okDE and not isSecVal(derived) and type(derived) == "string" and derived ~= ""
+					and not ns.IsNeutralEconKey(derived) then
+					factionEcon = derived
+				end
+			end
+			if not factionEcon and type(ns.activeChar) == "table" and not isSecTbl(ns.activeChar) then
+				local acEcon = ns.activeChar.economy
+				if not isSecVal(acEcon) and type(acEcon) == "string" and acEcon ~= ""
+					and not ns.IsNeutralEconKey(acEcon) then
+					factionEcon = acEcon
+				end
+			end
+			if not factionEcon and type(ns.DetectActiveEconomy) == "function" then
+				local okDA, det = pcall(ns.DetectActiveEconomy)
+				if okDA and not isSecVal(det) and type(det) == "string" and det ~= ""
+					and not ns.IsNeutralEconKey(det) then
+					factionEcon = det
+				end
+			end
+			if not factionEcon and activeEcon and not ns.IsNeutralEconKey(activeEcon) then
+				factionEcon = activeEcon
+			end
+			if factionEcon and factionEcon ~= econ then
+				local okF, fQty, fAvg, fSrc = pcall(store.Basis, factionEcon, id)
+				local fq = (okF and not isSecVal(fQty)) and tonumber(fQty) or 0
+				if fq and fq == fq and fq ~= math.huge and fq ~= -math.huge and fq > 0 then
+					q = fq
+					a = (okF and not isSecVal(fAvg)) and tonumber(fAvg) or 0
+					safeSrc = (okF and not isSecVal(fSrc) and type(fSrc) == "string") and fSrc or nil
+				end
+			end
+		end
 		if q and q == q and q ~= math.huge and q ~= -math.huge and q > 0 then
 			if a and a == a and a ~= math.huge and a ~= -math.huge and a > 0 then
 				local unit = math.floor(a + 0.5)

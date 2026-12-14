@@ -264,6 +264,128 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _parse_sell_price(row: Optional[Dict[str, str]]) -> Optional[int]:
+    """Parse DB2 ItemSparse SellPrice: None if absent/blank, 0 if explicitly 0, >0 otherwise."""
+    if not row:
+        return None
+    raw = row.get("SellPrice")
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if s == "":
+        return None
+    val = _safe_int(s, -1)
+    if val < 0:
+        return None
+    return val
+
+
+SELL_PRICE_BRACKETS: Tuple[str, ...] = (
+    "1_19",
+    "20_29",
+    "30_39",
+    "40_49",
+    "50_59",
+    "60",
+)
+
+SELL_PRICE_KINDS: Tuple[str, ...] = (
+    "weapon_2h",
+    "weapon_1h",
+    "armor_heavy",
+    "jewelry",
+    "armor_std",
+)
+
+
+def _sell_price_bracket(req_lv: int, ilvl: int) -> str:
+    eff_lv = req_lv if req_lv > 0 else max(1, ilvl - 5)
+    if eff_lv <= 19:
+        return "1_19"
+    if eff_lv <= 29:
+        return "20_29"
+    if eff_lv <= 39:
+        return "30_39"
+    if eff_lv <= 49:
+        return "40_49"
+    if eff_lv <= 59:
+        return "50_59"
+    return "60"
+
+
+def _sell_price_kind(cid: int, sub: int, inv: int) -> str:
+    if inv == 17:  # INVTYPE_2HWEAPON
+        return "weapon_2h"
+    if cid == 2 or inv in (14, 23):  # other weapons + SHIELD + HOLDABLE
+        return "weapon_1h"
+    if cid == 4 and sub in (3, 4) and inv in (1, 5, 7, 20):  # Mail/Plate Head/Chest/Legs/Robe
+        return "armor_heavy"
+    if inv in (2, 11, 12):  # NECK, FINGER, TRINKET
+        return "jewelry"
+    return "armor_std"
+
+
+def _int_median(values: List[int]) -> int:
+    if not values:
+        return 0
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    if n % 2 == 1:
+        return int(s[mid])
+    return int((s[mid - 1] + s[mid]) // 2)
+
+
+def compute_sell_price_medians(
+    armory_items: Dict[int, Dict[str, Any]],
+) -> Dict[str, Dict[str, int]]:
+    """Compute DB2 ItemSparse median vendor sell prices by [levelBracket][kind]."""
+    boe_buckets: Dict[Tuple[str, str], List[int]] = defaultdict(list)
+    all_buckets: Dict[Tuple[str, str], List[int]] = defaultdict(list)
+
+    for it in armory_items.values():
+        sp = it.get("sellPrice")
+        if sp is None or sp <= 0:
+            continue
+        if it.get("q", 0) < 2:
+            continue
+        brk = _sell_price_bracket(it.get("reqLv", 0), it.get("ilvl", 0))
+        kind = _sell_price_kind(it.get("cid", 0), it.get("sub", 0), it.get("inv", 0))
+        key = (brk, kind)
+        all_buckets[key].append(int(sp))
+        if it.get("bop", 0) == 0:
+            boe_buckets[key].append(int(sp))
+
+    out: Dict[str, Dict[str, int]] = {}
+    for brk in SELL_PRICE_BRACKETS:
+        row: Dict[str, int] = {}
+        for kind in SELL_PRICE_KINDS:
+            vals = boe_buckets.get((brk, kind)) or all_buckets.get((brk, kind)) or []
+            row[kind] = _int_median(vals)
+        out[brk] = row
+
+    # Backfill any empty cell (if DB2 lacks a bracket/kind) from adjacent brackets or armor_std
+    for b_idx, brk in enumerate(SELL_PRICE_BRACKETS):
+        for kind in SELL_PRICE_KINDS:
+            if out[brk][kind] > 0:
+                continue
+            fallback = 0
+            for delta in range(1, len(SELL_PRICE_BRACKETS)):
+                for cand_idx in (b_idx - delta, b_idx + delta):
+                    if 0 <= cand_idx < len(SELL_PRICE_BRACKETS):
+                        v = out[SELL_PRICE_BRACKETS[cand_idx]][kind]
+                        if v > 0:
+                            fallback = v
+                            break
+                if fallback > 0:
+                    break
+            if fallback <= 0:
+                fallback = out[brk].get("armor_std", 0) or 100
+            out[brk][kind] = fallback
+
+    return out
+
+
 def _round_half_up(value: float) -> int:
     if value >= 0:
         return int(value + 0.5)
@@ -1034,6 +1156,7 @@ def build_armory_data(
                             stats["dps"] = round(val, 1)
 
             use_text = extract_item_use_text(iid)
+            sell_price = _parse_sell_price(sp)
 
             armory_items[iid] = {
                 "id": iid,
@@ -1053,6 +1176,7 @@ def build_armory_data(
                 "profReq": prof_req,
                 "dynFlags": dyn_flags,
                 "useText": use_text,
+                "sellPrice": sell_price,
                 "stats": stats,
             }
         elif iid in VERIFIED_SPARSE_OVERRIDES:
@@ -1075,6 +1199,7 @@ def build_armory_data(
                 "profReq": ov["profReq"],
                 "dynFlags": 0,
                 "useText": "",
+                "sellPrice": None,
                 "stats": {},
             }
         elif iid in craft_recipe_by_out:
@@ -1126,6 +1251,7 @@ def build_armory_data(
                 "profReq": cprof_req,
                 "dynFlags": 1,
                 "useText": cuse,
+                "sellPrice": _parse_sell_price(sparse_era_db2.get(iid)) if iid <= CLASSIC_ERA_MAX_ID else None,
                 "stats": cstats,
             }
         elif iid in classic_effect_trinkets:
@@ -1189,6 +1315,7 @@ def build_armory_data(
                     "profReq": 0,
                     "dynFlags": 1,
                     "useText": "; ".join(tuse_parts),
+                    "sellPrice": _parse_sell_price(sparse_era_db2.get(iid)),
                     "stats": tstats,
                 }
         elif iid <= CLASSIC_ERA_MAX_ID and iid in sparse_era_db2:
@@ -1288,6 +1415,7 @@ def build_armory_data(
                 "profReq": prof_req,
                 "dynFlags": 3,
                 "useText": use_text,
+                "sellPrice": _parse_sell_price(esp),
                 "stats": estats,
             }
 
@@ -1587,6 +1715,8 @@ def build_armory_data(
         key=lambda e: (e["enchantID"], 0 if e["recipeSpellID"] > 0 else 1, e["recipeSpellID"], e["itemID"])
     )
 
+    sell_price_medians = compute_sell_price_medians(armory_items)
+
     # Run built-in verification checks before writing!
     check_results = verify_armory_data(
         armory_items=armory_items,
@@ -1597,6 +1727,7 @@ def build_armory_data(
         craft_pools=craft_pools,
         armory_sets=armory_sets,
         armory_enchants=armory_enchants,
+        sell_price_medians=sell_price_medians,
     )
 
     lua_text = render_armory_lua(
@@ -1612,6 +1743,7 @@ def build_armory_data(
         craft_pools=craft_pools,
         armory_sets=armory_sets,
         armory_enchants=armory_enchants,
+        sell_price_medians=sell_price_medians,
     )
 
     if write:
@@ -1659,6 +1791,7 @@ def verify_armory_data(
     craft_pools: Dict[int, List[int]],
     armory_sets: List[Dict[str, Any]],
     armory_enchants: List[Dict[str, Any]],
+    sell_price_medians: Optional[Dict[str, Dict[str, int]]] = None,
 ) -> Dict[str, Any]:
     """Validate anchor items, suffix pools, Cycle 3 clean-ups, sets, and enchants."""
     failures: List[str] = []
@@ -1871,17 +2004,41 @@ def verify_armory_data(
     sod_leaks = [iid for iid, it in armory_items.items() if 200000 <= iid <= 249999 and it.get("dynFlags") == 3]
     expect(not sod_leaks, f"SoD items leaked into Classic Era fallback: {sod_leaks[:10]}")
 
+    # F18: DB2 SellPrice baking & SELL_PRICE_MEDIANS coverage
+    boe_q2 = [it for it in armory_items.values() if it.get("bop", 0) == 0 and it.get("q", 0) >= 2]
+    boe_pos = sum(1 for it in boe_q2 if isinstance(it.get("sellPrice"), int) and it["sellPrice"] > 0)
+    boe_zero = sum(1 for it in boe_q2 if it.get("sellPrice") == 0)
+    boe_none = sum(1 for it in boe_q2 if it.get("sellPrice") is None)
+    expect(boe_pos >= 4000, f"F18: Expected >=4000 BoE q>=2 items with SellPrice>0, got {boe_pos}")
+    expect(boe_zero >= 100, f"F18: Expected >=100 BoE q>=2 items with genuine SellPrice==0, got {boe_zero}")
+    expect(boe_none >= 60, f"F18: Expected >=60 Forever crafted BoEs absent from ItemSparse (sellPrice=None), got {boe_none}")
+    expect(it_10504 is not None and isinstance(it_10504.get("sellPrice"), int) and it_10504["sellPrice"] > 0,
+           f"F18: 10504 Green Lens missing positive DB2 sellPrice: {it_10504.get('sellPrice') if it_10504 else None}")
+    it_273884 = armory_items.get(273884)
+    expect(it_273884 is not None and it_273884.get("sellPrice") is None,
+           f"F18: 273884 Forever custom BoE must have sellPrice=None, got {it_273884.get('sellPrice') if it_273884 else None}")
+    if sell_price_medians is not None:
+        for brk in SELL_PRICE_BRACKETS:
+            row = sell_price_medians.get(brk)
+            expect(isinstance(row, dict), f"F18: Missing SELL_PRICE_MEDIANS bracket {brk}")
+            if isinstance(row, dict):
+                for kind in SELL_PRICE_KINDS:
+                    expect(isinstance(row.get(kind), int) and row[kind] > 0,
+                           f"F18: Invalid SELL_PRICE_MEDIANS[{brk}][{kind}]={row.get(kind)}")
+
     if failures:
         raise RuntimeError("ArmoryData verification FAILED:\n  - " + "\n  - ".join(failures))
 
     return {
         "10025_shadoweave_mask": it_10025["stats"] if it_10025 else {},
-        "10504_green_lens": {"sta": it_10504["stats"].get("sta") if it_10504 else 0, "pool": len(craft_pools.get(10504, [])), "shadow_14340": gl_shadow},
+        "10504_green_lens": {"sta": it_10504["stats"].get("sta") if it_10504 else 0, "pool": len(craft_pools.get(10504, [])), "shadow_14340": gl_shadow, "sellPrice": it_10504.get("sellPrice") if it_10504 else None},
         "8215_wild_leather_cloak": {"pool": len(craft_pools.get(8215, [])), "shadow_14340": wlc_shadow},
         "14136_robe_winter_night": it_14136["stats"] if it_14136 else {},
         "18407_felcloth_gloves": it_18407["stats"] if it_18407 else {},
         "253981_filigreed_shadow_circlet": it_253981["stats"] if it_253981 else {},
         "280310_floppy_goggles": {"pool": len(craft_pools.get(280310, [])), "has_14340": True},
+        "boe_q2_sell_price": {"total": len(boe_q2), "positive": boe_pos, "zero": boe_zero, "absent_nil": boe_none},
+        "sell_price_medians": sell_price_medians or {},
         "passed": True,
     }
 
@@ -1922,6 +2079,7 @@ def render_armory_lua(
     craft_pools: Dict[int, List[int]],
     armory_sets: List[Dict[str, Any]],
     armory_enchants: List[Dict[str, Any]],
+    sell_price_medians: Optional[Dict[str, Dict[str, int]]] = None,
 ) -> str:
     # Build raw line arrays
     rpp_lines: List[str] = []
@@ -1936,11 +2094,13 @@ def render_armory_lua(
     for iid in sorted(armory_items):
         it = armory_items[iid]
         st = format_stats_str(it["stats"])
+        sp_val = it.get("sellPrice")
+        sp_str = "" if sp_val is None else str(int(sp_val))
         item_lines.append(
             f"{it['id']}|{it['name']}|{it['reqLv']}|{it['ilvl']}|{it['q']}|"
             f"{it['cid']}|{it['sub']}|{it['inv']}|{it['bop']}|{it['allowClass']}|"
             f"{it['icon']}|{it['setID']}|{it['profSkill']}|{it['profReq']}|"
-            f"{it.get('dynFlags', 0)}|{st}|{it.get('useText', '')}"
+            f"{it.get('dynFlags', 0)}|{st}|{it.get('useText', '')}|{sp_str}"
         )
 
     suffix_lines: List[str] = []
@@ -2007,6 +2167,16 @@ def render_armory_lua(
     out.extend(_emit_chunked_array("RAW_SETS", set_lines, chunk_size=100))
     out.append("")
     out.extend(_emit_chunked_array("RAW_ENCHANTS", ench_lines, chunk_size=100))
+    out.append("")
+
+    # Auto-generated DB2 ItemSparse median vendor sell prices (copper) by [levelBracket][kind]
+    medians = sell_price_medians or compute_sell_price_medians(armory_items)
+    out.append("ArmoryData.SELL_PRICE_MEDIANS = {")
+    for brk in SELL_PRICE_BRACKETS:
+        row = medians.get(brk, {})
+        parts = ", ".join(f"{kind} = {int(row.get(kind, 0))}" for kind in SELL_PRICE_KINDS)
+        out.append(f'\t["{brk}"] = {{ {parts} }},')
+    out.append("}")
     out.append("")
 
     # Runtime lazy decoder & public API (pure Lua 5.1, ASCII-only)
@@ -2597,7 +2767,16 @@ local function decodeItemChunk(chunk)
 									if profSkill then rec.profSkill = profSkill end
 									if profReq then rec.profReq = profReq end
 									if dynFlags then rec.dynFlags = dynFlags end
-									if p16 < lineEnd then rec.useText = ssub(chunk, p16 + 1, lineEnd) end
+									local p17 = sfind(chunk, "|", p16 + 1, true)
+									if p17 and p17 <= lineEnd then
+										if p17 > p16 + 1 then rec.useText = ssub(chunk, p16 + 1, p17 - 1) end
+										if p17 < lineEnd then
+											local spv = tonumber(ssub(chunk, p17 + 1, lineEnd))
+											if spv then rec.sellPrice = spv end
+										end
+									elseif p16 < lineEnd then
+										rec.useText = ssub(chunk, p16 + 1, lineEnd)
+									end
 									if rawS then
 										if cid == 2 and sub == 19 then
 											local ps = parseStatsRange(chunk, p15 + 1, p16 - 1)
@@ -2846,6 +3025,14 @@ function ArmoryData.GetBaseItemLevel(itemID)
 		end
 	end
 	return nil
+end
+
+function ArmoryData.GetSellPriceIfLoaded(itemID)
+	if not loaded then return nil, nil end
+	if not readable(itemID) or type(itemID) ~= "number" or itemID <= 0 then return nil, nil end
+	local rec = itemsByID[mfloor(itemID)]
+	if not rec then return nil, nil end
+	return rec.sellPrice, rec.dynFlags or 0
 end
 
 function ArmoryData.GetItem(itemID)

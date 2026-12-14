@@ -545,7 +545,7 @@ ns.AHChrome = AHChrome
 		local w = tonumber(panelW) or 784
 		if w < 600 then w = 784 end
 		w = math.floor(w + 0.5)
-		local wide = (w >= 1020)
+		local wide = (w >= 1000)
 		local pad = wide and 12 or 8
 		local gap = wide and 12 or 6
 		local z1W = wide and math.min(282, math.floor(w * 0.27)) or math.min(176, math.floor(w * 0.228))

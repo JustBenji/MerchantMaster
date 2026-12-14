@@ -433,21 +433,38 @@ app.refresh(); drain()
 check(evalCount == 0, "Steady list before ledger test has 0 evaluations")
 local accVer0 = store.accountingVersion
 local salesVer0 = store.ahSalesVersion
+local ledgerVer0 = store.ahLedgerVersion
+check(type(ledgerVer0) == "number" and ledgerVer0 >= 1, "Store.ahLedgerVersion initialized")
 store.AddLoot(2447, "Mob", "Test", 1)
 store.AddBasis(econ, 2447, 1, 10)
-for _, typ in ipairs({ "CRAFT", "VENDOR_SELL", "AH_BUY", "WRIT_TURNIN" }) do
+for _, typ in ipairs({ "CRAFT", "VENDOR_SELL", "WRIT_TURNIN" }) do
 	check(store.Append({ type = typ, itemID = 2447, qty = 1, unit = 10, total = 10, where = "Test" }) ~= nil, typ .. " appended")
 end
+check(store.ahSalesVersion == salesVer0, "AddLoot/AddBasis/CRAFT/VENDOR_SELL/WRIT_TURNIN do not advance ahSalesVersion")
+check(store.ahLedgerVersion == ledgerVer0, "AddLoot/AddBasis/CRAFT/VENDOR_SELL/WRIT_TURNIN do not advance ahLedgerVersion")
+check(store.Append({ type = "AH_BUY", itemID = 2447, qty = 1, unit = 10, total = -10, where = "Test" }) ~= nil, "AH_BUY appended")
 app.refresh(); drain()
 check(store.accountingVersion > accVer0, "Non-AH AddLoot/AddBasis/Append events advance accountingVersion")
 check(store.ahSalesVersion == salesVer0, "AddLoot/AddBasis/CRAFT/VENDOR_SELL/AH_BUY/WRIT_TURNIN do not advance ahSalesVersion")
-check(evalCount == 0, "Non-AH ledger events cause 0 Super List rebuilds")
+check(store.ahLedgerVersion == ledgerVer0 + 1, "AH_BUY advances ahLedgerVersion by 1 without advancing ahSalesVersion")
+check(evalCount == 0, "Non-AH ledger events and AH_BUY cause 0 Super List rebuilds")
+for j, buyTyp in ipairs({ "TRADE_BUY", "COD_BUY" }) do
+	check(store.Append({ type = buyTyp, itemID = 2447, qty = 1, unit = 10, total = -10, where = "Test" }) ~= nil, buyTyp .. " appended")
+	check(store.ahSalesVersion == salesVer0, buyTyp .. " does not advance ahSalesVersion")
+	check(store.ahLedgerVersion == ledgerVer0 + 1 + j, buyTyp .. " advances ahLedgerVersion by 1 without advancing ahSalesVersion")
+end
+app.refresh(); drain()
+check(evalCount == 0, "TRADE_BUY and COD_BUY cause 0 Super List rebuilds")
+local ledgerAfterBuys = store.ahLedgerVersion
 for i, typ in ipairs({ "AH_SELL", "AH_EXPIRE", "AH_POST", "AH_CANCEL" }) do
 	check(store.Append({ type = typ, itemID = 2447, qty = 1, unit = 10, total = 10, where = "Test" }) ~= nil, typ .. " appended")
 	check(store.ahSalesVersion == salesVer0 + i, typ .. " advances ahSalesVersion")
+	check(store.ahLedgerVersion == ledgerAfterBuys + i, typ .. " advances ahLedgerVersion")
 end
 app.refresh(); drain()
 check(evalCount == TOTAL_RECIPES, "AH outcome ledger events refresh Super List once")
+local ledgerBeforeRebuild = store.ahLedgerVersion
+check(store.Rebuild().ok and store.ahLedgerVersion == ledgerBeforeRebuild + 1, "Store.Rebuild advances ahLedgerVersion")
 
 -- 6. Background Warmup & Hide Cancellation
 app.panel:Hide()

@@ -32,6 +32,23 @@ do
 	check(type(ns.ArmoryData) == "table" and type(ns.ArmoryData.IsLoaded) == "function" and ns.ArmoryData.IsLoaded() == false,
 		"Zero login decode: ArmoryData.IsLoaded() == false after UI_Armory.Create + applyTheme while hidden")
 
+	-- F18: Zero-login-decode GetSellPriceIfLoaded & static SELL_PRICE_MEDIANS before EnsureLoaded()
+	check(type(ns.ArmoryData.GetSellPriceIfLoaded) == "function", "F18: ArmoryData.GetSellPriceIfLoaded exported")
+	local preSp, preDyn = ns.ArmoryData.GetSellPriceIfLoaded(10504)
+	check(preSp == nil and preDyn == nil and ns.ArmoryData.IsLoaded() == false,
+		"F18: GetSellPriceIfLoaded returns nil, nil without triggering synchronous EnsureLoaded()")
+	check(type(ns.ArmoryData.SELL_PRICE_MEDIANS) == "table", "F18: ArmoryData.SELL_PRICE_MEDIANS static table exported")
+	local expectedBrackets = { "1_19", "20_29", "30_39", "40_49", "50_59", "60" }
+	local expectedKinds = { "weapon_2h", "weapon_1h", "armor_heavy", "jewelry", "armor_std" }
+	for _, brk in ipairs(expectedBrackets) do
+		local brow = ns.ArmoryData.SELL_PRICE_MEDIANS[brk]
+		check(type(brow) == "table", "F18: SELL_PRICE_MEDIANS has bracket " .. brk)
+		for _, kind in ipairs(expectedKinds) do
+			check(type(brow[kind]) == "number" and brow[kind] > 0,
+				"F18: SELL_PRICE_MEDIANS[" .. brk .. "][" .. kind .. "] > 0, got " .. tostring(brow[kind]))
+		end
+	end
+
 	check(#host.tocFiles == host.COUNTS.tocFiles,
 		"MerchantMaster.toc lists exactly " .. tostring(host.COUNTS.tocFiles) .. " Lua files, got " .. tostring(#host.tocFiles))
 
@@ -142,6 +159,44 @@ do
 		if ArmoryData.GetCraftSuffixPool(id) ~= nil then suffixCount = suffixCount + 1 end
 	end
 	check(suffixCount >= 17, "At least 17 random-suffix crafted items registered, got " .. tostring(suffixCount))
+
+	-- 2A2. F18 DB2 SellPrice baking (>0, explicit 0c, nil absent Forever custom BoEs) & GetSellPriceIfLoaded
+	local glSp, glDyn = ArmoryData.GetSellPriceIfLoaded(10504)
+	check(greenLens and type(greenLens.sellPrice) == "number" and greenLens.sellPrice > 0
+		and glSp == greenLens.sellPrice and glDyn == 0,
+		"F18: 10504 Green Lens has positive DB2 sellPrice=" .. tostring(glSp) .. " dynFlags=" .. tostring(glDyn))
+	local soj = ArmoryData.GetItem(873)
+	local sojSp, sojDyn = ArmoryData.GetSellPriceIfLoaded(873)
+	check(soj and type(soj.sellPrice) == "number" and soj.sellPrice > 0 and sojSp == soj.sellPrice and sojDyn == 3,
+		"F18: 873 Staff of Jordan Classic Era fallback preserves DB2 sellPrice & dynFlags=3")
+	local customEpic = ArmoryData.GetItem(273884)
+	local ceSp, ceDyn = ArmoryData.GetSellPriceIfLoaded(273884)
+	check(customEpic and customEpic.sellPrice == nil and ceSp == nil and ceDyn == 1,
+		"F18: 273884 Forever custom crafted BoE absent from ItemSparse decodes sellPrice=nil (not 0)")
+	local badSp1, badDyn1 = ArmoryData.GetSellPriceIfLoaded(nil)
+	local badSp2, badDyn2 = ArmoryData.GetSellPriceIfLoaded(999999999)
+	check(badSp1 == nil and badDyn1 == nil and badSp2 == nil and badDyn2 == nil,
+		"F18: GetSellPriceIfLoaded returns nil, nil on invalid/unknown IDs")
+
+	local boePos, boeZero, boeNil, sampleZeroID = 0, 0, 0, nil
+	for id, rec in pairs(allItems) do
+		if not rec.bop and (rec.q or 0) >= 2 then
+			if rec.sellPrice == nil then
+				boeNil = boeNil + 1
+			elseif rec.sellPrice == 0 then
+				boeZero = boeZero + 1
+				if not sampleZeroID then sampleZeroID = id end
+			elseif rec.sellPrice > 0 then
+				boePos = boePos + 1
+			end
+		end
+	end
+	check(boePos >= 4000 and boeZero >= 100 and boeNil >= 60,
+		string.format("F18: BoE q>=2 DB2 SellPrice distribution (pos=%d zero=%d nil=%d)", boePos, boeZero, boeNil))
+	check(sampleZeroID ~= nil, "F18: Found genuine 0c DB2 BoE sample")
+	local zSp, zDyn = ArmoryData.GetSellPriceIfLoaded(sampleZeroID)
+	check(zSp == 0 and type(zDyn) == "number",
+		"F18: Genuine 0c DB2 BoE (" .. tostring(sampleZeroID) .. ") decodes sellPrice==0 (not nil)")
 
 	-- 2B. Suffix names & BuildLink / ResolveSuffixFromLink roundtrips
 	local sName = ArmoryData.GetSuffixName(14340)
@@ -6285,6 +6340,19 @@ do
 			and rdDirect.latest.medC == 35000 and rdDirect.latest.count == 3
 			and rdDirect.latest.flags == 3 and rdDirect.latest.hasDepth == true,
 			"EF-P1: Replicate drain via recordDirectBasePrice records min=15000, second=35000, odd med=35000, count=3, flags=3")
+		-- F17: Replicate drain populates ephemeral sessionLadders for both linked & direct items
+		local rdLadLinked = efDBMod.GetVariantLiveLadder("10025", repDepthEcon, 10000, 4)
+		check(rdLadLinked and rdLadLinked.minC == 10000 and rdLadLinked.totalCount == 4
+			and rdLadLinked.isComplete == true and rdLadLinked.capped == false
+			and rdLadLinked.maxScannedPrice == 40000 and #rdLadLinked.prices == 4
+			and rdLadLinked.prices[1] == 10000 and rdLadLinked.prices[2] == 20000
+			and rdLadLinked.prices[3] == 30000 and rdLadLinked.prices[4] == 40000,
+			"F17: Replicate drain populates sorted sessionLadders for linked item 10025")
+		local rdLadDirect = efDBMod.GetVariantLiveLadder("18407", repDepthEcon, 15000, 3)
+		check(rdLadDirect and rdLadDirect.minC == 15000 and rdLadDirect.totalCount == 3
+			and rdLadDirect.isComplete == true and #rdLadDirect.prices == 3
+			and rdLadDirect.prices[1] == 15000 and rdLadDirect.prices[2] == 35000 and rdLadDirect.prices[3] == 50000,
+			"F17: Replicate drain populates sorted sessionLadders for direct base item 18407")
 
 		-- 4E. Multi-day cap at 21 segments, PruneStale 14d vs 21d split + 10k O(N) 22-bucket eviction (chunked & sync)
 		local prEcon = "EF-Prune21"
@@ -6394,6 +6462,179 @@ do
 		for _ in pairs(evHist) do totalAfterSync = totalAfterSync + 1 end
 		check(spP == 0 and spH == 150 and totalAfterSync == 10000 and evHist["sync_old_1"] == nil and evHist["10025"] ~= nil,
 			string.format("EF-P1: Synchronous PruneStale evicts 150 oldest age-21 keys to stay at 10000 (spH=%s total=%d)", tostring(spH), totalAfterSync))
+
+		-- 4F. F17 Ephemeral sessionLadders: per-variant info.itemKey partitioning, ResolveSuffixFromLink,
+		--     owner/account exclusion, HasFullItemSearchResults, 16-rung cap, two-sided +-2% staleness,
+		--     900s TTL, IngestBrowseBatch invalidation, LRU 512, and economy switch clearing.
+		do
+			local ladEcon = "EF-F17-Ladders"
+			local ladDB = {}
+			freshNS.DetectActiveEconomy = function() return ladEcon end
+			_G.MerchantMasterDB = ladDB
+			_G.C_Timer = nil
+			simTime = efNow
+			efDBMod.Init(ladDB)
+
+			local shadowLink = ArmoryData.BuildLink(10504, 0, 14340)
+			local altSuf = nil
+			local glPoolMap = ArmoryData.GetItemSuffixPool(10504) or {}
+			for sID in pairs(glPoolMap) do
+				if sID ~= 14340 then altSuf = sID; break end
+			end
+			check(altSuf ~= nil and altSuf ~= 0, "F17: Found secondary suffix for 10504 Green Lens")
+			local vKeyShadow = efDBMod.MakeKey(10504, 0, 14340)
+			local vKeyAlt = efDBMod.MakeKey(10504, 0, altSuf)
+
+			local searchRows = {
+				{ buyoutAmount = 250000, quantity = 1, itemKey = { itemID = 10504, itemLevel = 0, itemSuffix = 14340 } },
+				{ buyoutAmount = 200000, quantity = 1, itemKey = { itemID = 10504, itemLevel = 0, itemSuffix = 14340 } },
+				{ buyoutAmount = 300000, quantity = 1, itemKey = { itemID = 10504, itemLevel = 0, itemSuffix = 0 }, itemLink = shadowLink },
+				{ buyoutAmount = 150000, quantity = 1, itemKey = { itemID = 10504, itemLevel = 0, itemSuffix = altSuf } },
+			}
+			local fullFlag = true
+			_G.C_AuctionHouse = {
+				HasFullItemSearchResults = function() return fullFlag end,
+				GetNumItemSearchResults = function() return #searchRows end,
+				GetItemSearchResultInfo = function(_, idx) return searchRows[idx] end,
+			}
+
+			-- HasFullItemSearchResults == false must NOT write sessionLadders
+			fullFlag = false
+			listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10504, itemLevel = 0, itemSuffix = 0 })
+			check(efDBMod.GetVariantLiveLadder(vKeyShadow, ladEcon) == nil,
+				"F17: HasFullItemSearchResults==false skips sessionLadders write")
+			check(efDBMod.GetVariantHistory("10504", ladEcon) == nil and ladDB.armoryMinPrices[ladEcon]["10504"] == nil,
+				"F17: Base-ID search partitions per variant without polluting suf==0 base key")
+
+			-- HasFullItemSearchResults == true writes partitioned per-variant sessionLadders & leaves v1:... hist untouched
+			fullFlag = true
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10504, itemLevel = 0, itemSuffix = 0 })
+			check(efDBMod.GetVariantLiveLadder("10504", ladEcon) == nil,
+				"F17: Base suf==0 has no sessionLadder after suffixed item search")
+			check(type(ladDB.armoryVariantHist[ladEcon][vKeyShadow]) == "string"
+				and ladDB.armoryVariantHist[ladEcon][vKeyShadow]:sub(1, 3) == "v1:",
+				"F17: SavedVariables armoryVariantHist stays pure 'v1:...' string")
+			local ladSh = efDBMod.GetVariantLiveLadder(vKeyShadow, ladEcon, 200000, 3)
+			check(ladSh and ladSh.minC == 200000 and ladSh.totalCount == 3
+				and ladSh.isComplete == true and ladSh.capped == false
+				and ladSh.maxScannedPrice == 300000 and #ladSh.prices == 3
+				and ladSh.prices[1] == 200000 and ladSh.prices[2] == 250000 and ladSh.prices[3] == 300000,
+				"F17: Partitioned ladder resolves info.itemKey + ResolveSuffixFromLink bonus-ID suffix cleanly")
+			local ladAlt = efDBMod.GetVariantLiveLadder(vKeyAlt, ladEcon, 150000, 1)
+			check(ladAlt and ladAlt.minC == 150000 and ladAlt.totalCount == 1 and #ladAlt.prices == 1,
+				"F17: Secondary suffix variant partitioned into its own ladder")
+
+			-- Owner & account exclusion + unit buyout ceil(buyout / qty) while keeping market-wide stats intact
+			searchRows = {
+				{ buyoutAmount = 180000, quantity = 1, containsOwnerItem = true, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 } },
+				{ buyoutAmount = 190000, quantity = 1, containsAccountItem = true, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 } },
+				{ buyoutAmount = 400001, quantity = 2, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 } },
+				{ buyoutAmount = 250000, quantity = 1, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 } },
+			}
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+			local mkt10025 = efDBMod.GetVariantHistory("10025", ladEcon)
+			check(mkt10025 and mkt10025.latest.minC == 180000 and mkt10025.latest.count == 5,
+				"F17: Market-wide armoryVariantHist keeps owner/account listings intact (minC=180000, count=5)")
+			local ladOwn = efDBMod.GetVariantLiveLadder("10025", ladEcon, 200001, 5)
+			check(ladOwn and ladOwn.minC == 200001 and ladOwn.totalCount == 5 and #ladOwn.prices == 3
+				and ladOwn.prices[1] == 200001 and ladOwn.prices[2] == 200001 and ladOwn.prices[3] == 250000,
+				"F17: sessionLadders excludes owner & account items and divides ceil(400001/2)=200001 per unit")
+
+			-- All-owner search removes any previous ladder for that variant
+			searchRows = {
+				{ buyoutAmount = 180000, quantity = 1, containsOwnerItem = true, itemKey = { itemID = 10025, itemLevel = 0, itemSuffix = 0 } },
+			}
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10025, itemLevel = 0, itemSuffix = 0 })
+			check(efDBMod.GetVariantLiveLadder("10025", ladEcon) == nil,
+				"F17: All-owner search clears prior sessionLadder for variant")
+
+			-- Two-sided +-2% staleness, browseCount mismatch & 900s TTL
+			searchRows = {
+				{ buyoutAmount = 50000, quantity = 1 },
+				{ buyoutAmount = 60000, quantity = 1 },
+			}
+			simTime = efNow
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18407, itemLevel = 0, itemSuffix = 0 })
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 50000, 2) ~= nil, "F17: Exact browseMinC & browseCount passes")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 49000, 2) ~= nil, "F17: -2% browseMinC boundary (49000) passes")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 51000, 2) ~= nil, "F17: +2% browseMinC boundary (51000) passes")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 48999, 2) == nil, "F17: Below -2% browseMinC (48999) rejected as stale")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 10000, 2) == nil, "F17: New 1g snipe under 5g ladder rejected as stale")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 51001, 2) == nil, "F17: Above +2% browseMinC (51001) rejected as stale")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 50000, 3) == nil, "F17: Uncapped browseCount mismatch (3~=2) rejected as stale")
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 50000, nil) ~= nil, "F17: nil browseCount passes when minC matches")
+			simTime = efNow + 900
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 50000, 2) ~= nil, "F17: Ladder valid at exact 900s TTL boundary")
+			simTime = efNow + 901
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 50000, 2) == nil, "F17: Ladder expired at 901s (>900s TTL)")
+			simTime = efNow
+
+			-- IngestBrowseBatch invalidation on minPrice or totalQuantity change
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18407, itemLevel = 0, itemSuffix = 0 })
+			efDBMod.IngestBrowseBatch({
+				{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0, itemSuffix = 0 }, minPrice = 50000, totalQuantity = 2 },
+			}, ladEcon)
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon, 50000, 2) ~= nil,
+				"F17: Unchanged Browse minPrice & totalQuantity preserves sessionLadder")
+			efDBMod.IngestBrowseBatch({
+				{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0, itemSuffix = 0 }, minPrice = 50000, totalQuantity = 3 },
+			}, ladEcon)
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon) == nil,
+				"F17: Changed Browse totalQuantity invalidates sessionLadder inside IngestBrowseBatch")
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 18407, itemLevel = 0, itemSuffix = 0 })
+			efDBMod.IngestBrowseBatch({
+				{ itemID = 18407, itemKey = { itemID = 18407, itemLevel = 0, itemSuffix = 0 }, minPrice = 49500, totalQuantity = 2 },
+			}, ladEcon)
+			check(efDBMod.GetVariantLiveLadder("18407", ladEcon) == nil,
+				"F17: Changed Browse minPrice invalidates sessionLadder inside IngestBrowseBatch")
+
+			-- Capped search (>64 results) sets isComplete=false, capped=true, #prices==16, allows browseCount > totalCount
+			searchRows = {}
+			for i = 1, 90 do
+				searchRows[i] = { buyoutAmount = i * 1000, quantity = 1 }
+			end
+			listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = 14136, itemLevel = 0, itemSuffix = 0 })
+			local ladCap = efDBMod.GetVariantLiveLadder("14136", ladEcon, 1000, 90)
+			check(ladCap and ladCap.isComplete == false and ladCap.capped == true
+				and #ladCap.prices == 16 and ladCap.prices[1] == 1000 and ladCap.prices[16] == 16000
+				and ladCap.maxScannedPrice == 64000,
+				"F17: >64 result search sets isComplete=false, capped=true, max 16 rungs, maxScannedPrice=64000")
+
+			-- LRU 512 cap & touch promotion + economy switch clear
+			local lruIDs = {}
+			for id, rec in pairs(ArmoryData.GetAllItems()) do
+				if (rec.q or 0) >= 2 and not ArmoryData.GetItemSuffixPool(id) then
+					lruIDs[#lruIDs + 1] = id
+					if #lruIDs >= 520 then break end
+				end
+			end
+			table.sort(lruIDs)
+			check(#lruIDs == 520, "F17: Collected 520 real equipment IDs for LRU 512 test")
+			efDBMod.ClearSessionLadders()
+			searchRows = { { buyoutAmount = 10000, quantity = 1 } }
+			for i = 1, 512 do
+				listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = lruIDs[i], itemLevel = 0, itemSuffix = 0 })
+			end
+			-- Touch item 1 so item 2 becomes oldest
+			check(efDBMod.GetVariantLiveLadder(tostring(lruIDs[1]), ladEcon) ~= nil, "F17: Touching 1st LRU item promotes it")
+			for i = 513, 520 do
+				listenerFrame._scripts.OnEvent(listenerFrame, "ITEM_SEARCH_RESULTS_UPDATED", { itemID = lruIDs[i], itemLevel = 0, itemSuffix = 0 })
+			end
+			check(efDBMod.GetVariantLiveLadder(tostring(lruIDs[1]), ladEcon) ~= nil,
+				"F17: Recently touched 1st item survives LRU 512 eviction")
+			check(efDBMod.GetVariantLiveLadder(tostring(lruIDs[2]), ladEcon) == nil,
+				"F17: Untouched 2nd item evicted by LRU 512 cap")
+			check(efDBMod.GetVariantLiveLadder(tostring(lruIDs[520]), ladEcon) ~= nil,
+				"F17: Newest 520th item present in sessionLadders")
+
+			-- Economy switch clears prior sessionLadders
+			freshNS.DetectActiveEconomy = function() return "EF-F17-OtherEcon" end
+			listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_SHOW")
+			check(efDBMod.GetVariantLiveLadder(tostring(lruIDs[520]), ladEcon) == nil,
+				"F17: Switching economy on AUCTION_HOUSE_SHOW clears prior sessionLadders")
+			listenerFrame._scripts.OnEvent(listenerFrame, "AUCTION_HOUSE_CLOSED")
+		end
 
 		_G.time = prevTimeEF
 		_G.C_AuctionHouse = prevCAHEF

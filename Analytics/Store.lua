@@ -6,7 +6,7 @@ local function H()
     return host
 end
 
-local Store = {}; ns.Store = Store; Store.version = 1; Store.accountingVersion = 1; Store.ahSalesVersion = 1; Store.craftYieldVersion = 1; Store.craftYieldResetVersion = 1; Store.craftYieldLog = {}; Store._trackedAccountingVersion = 1
+local Store = {}; ns.Store = Store; Store.version = 1; Store.accountingVersion = 1; Store.ahSalesVersion = 1; Store.ahLedgerVersion = 1; Store.craftYieldVersion = 1; Store.craftYieldResetVersion = 1; Store.craftYieldLog = {}; Store._trackedAccountingVersion = 1
 local ahOutcomeTypes = { AH_SELL = true, AH_EXPIRE = true, AH_POST = true, AH_CANCEL = true }
 Store.ARCHIVE_DAY="1970-01-01"
 local function secret(v)
@@ -145,6 +145,9 @@ local function changed(row,kind,salesChanged)
         end
         if salesChanged==true or (salesChanged~=false and kind~="loot" and kind~="basis" and (row==nil or ahOutcomeTypes[row.type])) then
             Store.ahSalesVersion=(Store.ahSalesVersion or 1)+1
+        end
+        if row and (ahOutcomeTypes[row.type] or row.type=="AH_BUY" or row.type=="TRADE_BUY" or row.type=="COD_BUY") then
+            Store.ahLedgerVersion=(Store.ahLedgerVersion or 1)+1
         end
     end
     if Store._replaying or Store._suppressNotify then return end
@@ -336,6 +339,7 @@ function Store.Init()
         Store.accountingVersion = (Store.accountingVersion or 1) + 1
         Store._trackedAccountingVersion = Store.accountingVersion
         Store.ahSalesVersion = (Store.ahSalesVersion or 1) + 1
+        Store.ahLedgerVersion = (Store.ahLedgerVersion or 1) + 1
         Store.craftYieldVersion = (Store.craftYieldVersion or 1) + 1
         Store.craftYieldResetVersion = (Store.craftYieldResetVersion or 1) + 1
         Store.craftYieldLog = {}
@@ -344,7 +348,7 @@ function Store.Init()
     if (tonumber(DB.schema) or 0)>1 then Store.readOnly = true; return DB end
     DB.schema = 1
     DB.subSchema=2
-    for _, k in ipairs({ "days", "roll", "loot", "basis", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
+    for _, k in ipairs({ "days", "roll", "loot", "basis", "basisResetAt", "lastItemPostAt", "deOriginPool", "lots", "ownedAuctions", "ret", "pouches", "snaps", "intradaySnaps", "wealth", "wealthBackfill", "seenMail", "stats", "seed", "probe", "dayStats", "itemStats", "craftYieldStats", "archivedRoll", "archivedLoot", "archivedDays", "basisEvents" }) do ensure(DB, k) end
     if type(DB.itemMeta) == "table" and DB.itemMeta ~= DB.itemStats then
         for econKey, items in pairs(DB.itemMeta) do
             if type(items) == "table" then
@@ -413,6 +417,7 @@ function Store.Init()
                                     local dst = ensure(dstChar, id)
                                     for _, key in ipairs(rollFields) do dst[key] = (dst[key] or 0) + (r[key] or 0) end
                                     if (r.ahSold or 0) ~= 0 then dst.ahSold = (dst.ahSold or 0) + r.ahSold end
+                                    if (r.ahGross or 0) ~= 0 then dst.ahGross = (dst.ahGross or 0) + r.ahGross end
                                 end
                             end
                         end
@@ -454,19 +459,23 @@ function Store.Init()
     DB.stats.favorCostSum = DB.stats.favorCostSum or 0; DB.stats.favorGainSum = DB.stats.favorGainSum or 0
     if DB.probe.enabled == nil then DB.probe.enabled = false end
     ensure(DB.probe, "log")
-    if (tonumber(DB.rollupSchema) or 0) < 3 then
+    if (tonumber(DB.rollupSchema) or 0) < 4 then
         -- Backfill only retained days; archived and roll-only history has no raw evidence.
         Store.IterDays(nil,nil,function(day,rows)
-            for _,items in pairs(DB.roll[day] or {}) do for _,r in pairs(items) do r.ahSold=nil end end
+            for _,items in pairs(DB.roll[day] or {}) do for _,r in pairs(items) do r.ahSold=nil; r.ahGross=nil end end
             for _,row in ipairs(rows) do if row.type=="AH_SELL" then
                 local r=ensure(ensure(ensure(DB.roll,day),row.char),row.itemID)
+                local e=type(row.extra)=="table" and row.extra or nil
+                local fee=tonumber(e and e.fee) or 0
+                local gross=tonumber(e and e.gross) or max(0,(tonumber(row.total) or 0)+fee)
                 r.ahSold=(r.ahSold or 0)+(tonumber(row.qty) or 0)
+                r.ahGross=(r.ahGross or 0)+gross
             end end
         end)
-        DB.rollupSchema=3
+        DB.rollupSchema=4
     end
     if not DB.replayBase and next(DB.days)==nil then
-        DB.replayBase={basis=copy(DB.basis),deOriginPool=copy(DB.deOriginPool),lots=copy(DB.lots),ret=copy(DB.ret),pouches=copy(DB.pouches),itemStats=copy(DB.itemStats),favorCostSum=DB.stats.favorCostSum,favorGainSum=DB.stats.favorGainSum}
+        DB.replayBase={basis=copy(DB.basis),basisResetAt=copy(DB.basisResetAt),lastItemPostAt=copy(DB.lastItemPostAt),deOriginPool=copy(DB.deOriginPool),lots=copy(DB.lots),ret=copy(DB.ret),pouches=copy(DB.pouches),itemStats=copy(DB.itemStats),favorCostSum=DB.stats.favorCostSum,favorGainSum=DB.stats.favorGainSum}
     elseif not DB.replayBase and Store.EnsureReplayBase then
         Store.EnsureReplayBase()
     end
@@ -511,6 +520,26 @@ end
 function Store.Basis(econ, itemID)
     local b = DB and DB.basis and DB.basis[econ] and DB.basis[econ][itemID]
     return b and b.qty or 0, b and b.avg or 0, b and b.src or nil
+end
+function Store.GetBasisResetAt(econ, itemID)
+    if not DB or type(DB.basisResetAt) ~= "table" then return nil end
+    if type(econ) ~= "string" or econ == "" then return nil end
+    local id = tonumber(itemID)
+    if not finite(id) or id <= 0 then return nil end
+    local byItem = DB.basisResetAt[econ]
+    if type(byItem) ~= "table" then return nil end
+    local ts = tonumber(byItem[id])
+    return (finite(ts) and ts > 0) and ts or nil
+end
+function Store.GetLastBuyTs(econ, itemID)
+    if not DB or type(DB.itemStats) ~= "table" then return nil end
+    if type(econ) ~= "string" or econ == "" then return nil end
+    local id = tonumber(itemID)
+    if not finite(id) or id <= 0 then return nil end
+    local byItem = DB.itemStats[econ]
+    local meta = type(byItem) == "table" and byItem[id] or nil
+    local ts = type(meta) == "table" and tonumber(meta.lastBuyTs) or nil
+    return (finite(ts) and ts > 0) and ts or nil
 end
 local unescapes={ ["25"]="%", ["2C"]=",", ["2c"]=",", ["0A"]="\n", ["0a"]="\n", ["0D"]="\r", ["0d"]="\r", ["3B"]=";", ["3b"]=";", ["3D"]="=", ["3d"]="=", ["7C"]="|", ["7c"]="|" }
 local function unescape(s)
@@ -607,6 +636,28 @@ local function addOriginPool(econ, itemID, addQty, paid, deMeta)
     end
     list[#list+1]={srcItemID=srcID,srcName=srcName,qty=addQty,cost=cost}
 end
+local function restoreOriginPoolEntries(econ, itemID, deEntries)
+    if not DB or not econ or not itemID or itemID <= 0 then return end
+    if DB.deOriginPool and DB.deOriginPool[econ] then
+        DB.deOriginPool[econ][itemID] = nil
+    end
+    if type(deEntries) ~= "table" or #deEntries == 0 then return end
+    for _, de in ipairs(deEntries) do
+        if type(de) == "table" then
+            local sid = tonumber(de.srcItemID) or 0
+            local eq = tonumber(de.qty) or 0
+            local ec = tonumber(de.cost)
+            if ec == nil then ec = tonumber(de.paid) end
+            if ec == nil then ec = tonumber(de.allocBasis) end
+            if sid > 0 and finite(eq) and eq > 0 then
+                addOriginPool(econ, itemID, eq, max(0, finite(ec) and ec or 0), {
+                    srcItemID = sid,
+                    srcName = de.srcName,
+                })
+            end
+        end
+    end
+end
 local function consumeOriginPool(econ, itemID, takeQty, clearAll, preConsumeBQty)
     if not DB or not DB.deOriginPool or not DB.deOriginPool[econ] then return nil end
     local list=DB.deOriginPool[econ][itemID]
@@ -687,27 +738,100 @@ function Store.AddBasis(econ, itemID, addQty, paid, deMeta, src)
     if not Store._appending and not Store._replaying and not Store._suppressBasisChanged then changed(nil,"basis") end
 end
 function Store.ConsumeBasis(econ, itemID, takeQty, opts)
+    local isTableOpts = type(opts) == "table"
+    local syncClear = isTableOpts and opts.syncClear == true
+    local verifiedZeroStock = isTableOpts and opts.verifiedZeroStock == true
     takeQty = tonumber(takeQty)
-    if not takeQty or takeQty ~= takeQty or takeQty == math.huge or takeQty == -math.huge or takeQty <= 0 then return 0, 0 end
-    if not writable() then return 0, takeQty end
-    local event
-    local evTime = (type(opts) == "table" and tonumber(opts.time)) or Store.Now()
-    local suppressChanged = type(opts) == "table" and opts.suppressChanged == true
-    if not Store._appending and not Store._replaying then
-        event={time=evTime,econ=econ,itemID=itemID,qty=-takeQty,order=replayOrder()}
-        if type(opts) == "table" and opts.portfolioSync == true then event.portfolioSync = true end
-        DB.basisEvents[#DB.basisEvents+1]=event
-    end
+    if not syncClear and (not takeQty or takeQty ~= takeQty or takeQty == math.huge or takeQty == -math.huge or takeQty <= 0) then return 0, 0 end
+    if not writable() then return 0, (takeQty and finite(takeQty) and takeQty > 0) and takeQty or 0 end
     local b = ensure(ensure(DB.basis, econ), itemID)
     local curQty = (type(b.qty) == "number" and b.qty == b.qty and b.qty ~= math.huge and b.qty ~= -math.huge) and b.qty or 0
     local curAvg = (type(b.avg) == "number" and b.avg == b.avg and b.avg ~= math.huge and b.avg ~= -math.huge) and b.avg or 0
-    local known = min(max(0, takeQty), curQty)
+    local effectiveTake = syncClear and max(0, curQty) or max(0, takeQty)
+    local event
+    local evTime = (isTableOpts and finite(tonumber(opts.time)) and tonumber(opts.time)) or Store.Now()
+    local suppressChanged = isTableOpts and opts.suppressChanged == true
+    if not Store._appending and not Store._replaying then
+        event={time=evTime,econ=econ,itemID=itemID,qty=-effectiveTake,order=replayOrder()}
+        if isTableOpts and opts.portfolioSync == true then event.portfolioSync = true end
+        if verifiedZeroStock then event.verifiedZeroStock = true end
+        if syncClear then event.syncClear = true end
+        DB.basisEvents[#DB.basisEvents+1]=event
+    end
+    local known = min(effectiveTake, curQty)
     local cost = floor(known * curAvg + 0.5)
     if event then event.paid=-cost; event.known=known end
-    b.qty = curQty - known; if b.qty <= 0 then b.avg = 0; b.src = nil end
+    b.qty = curQty - known
+    if b.qty <= 0 then
+        b.qty = 0
+        b.avg = 0
+        b.src = nil
+        if verifiedZeroStock then
+            local resetMap = ensure(ensure(DB, "basisResetAt"), econ)
+            local prevReset = tonumber(resetMap[itemID]) or 0
+            if evTime >= prevReset then
+                resetMap[itemID] = evTime
+            end
+        end
+    end
     local deConsumed = consumeOriginPool(econ, itemID, known, b.qty <= 0, curQty)
-    if not Store._appending and not Store._replaying and not suppressChanged and known>0 then changed(nil,"basis") end
-    return cost, max(0, takeQty - known), deConsumed
+    if not Store._appending and not Store._replaying and not suppressChanged and (known > 0 or (verifiedZeroStock and b.qty <= 0)) then changed(nil,"basis") end
+    local requestedQty = (takeQty and finite(takeQty) and takeQty > 0) and takeQty or effectiveTake
+    return cost, max(0, requestedQty - known), deConsumed
+end
+function Store.ReconcileItemBasis(econ, itemID, targetQty, targetTotalPaid, targetSrc, opts)
+    if not writable() then return false end
+    if type(econ) ~= "string" or econ == "" then return false end
+    itemID = tonumber(itemID)
+    targetQty = tonumber(targetQty)
+    targetTotalPaid = tonumber(targetTotalPaid) or 0
+    if not finite(itemID) or itemID <= 0 then return false end
+    if not finite(targetQty) or targetQty < 0 then return false end
+    if not finite(targetTotalPaid) or targetTotalPaid < 0 then targetTotalPaid = 0 end
+    if not DB.replayBase and Store.EnsureReplayBase then Store.EnsureReplayBase() end
+    local isTableOpts = type(opts) == "table"
+    local ts = (isTableOpts and finite(tonumber(opts.time)) and tonumber(opts.time)) or Store.Now()
+    local suppressChanged = isTableOpts and opts.suppressChanged == true
+    local curB = DB.basis and DB.basis[econ] and DB.basis[econ][itemID]
+    local curQty = (type(curB) == "table" and finite(tonumber(curB.qty))) and max(0, tonumber(curB.qty)) or 0
+    Store.ConsumeBasis(econ, itemID, curQty, {
+        time = ts,
+        portfolioSync = true,
+        syncClear = true,
+        verifiedZeroStock = (targetQty <= 0),
+        suppressChanged = true,
+    })
+    if targetQty > 0 then
+        local cleanSrc = (type(targetSrc) == "string" and targetSrc ~= "") and targetSrc or (targetTotalPaid == 0 and "loot" or nil)
+        local keepDE = (cleanSrc == "de" or cleanSrc == "mixed")
+        local savedDeEntries = (keepDE and isTableOpts and type(opts.deEntries) == "table" and #opts.deEntries > 0) and copy(opts.deEntries) or nil
+        if not Store._appending and not Store._replaying then
+            DB.basisEvents[#DB.basisEvents + 1] = {
+                time = ts,
+                econ = econ,
+                itemID = itemID,
+                qty = targetQty,
+                paid = targetTotalPaid,
+                src = cleanSrc,
+                deEntries = savedDeEntries,
+                portfolioSync = true,
+                order = replayOrder(),
+            }
+        end
+        local b = ensure(ensure(DB.basis, econ), itemID)
+        b.qty = targetQty
+        b.avg = targetTotalPaid / targetQty
+        b.src = cleanSrc
+        if savedDeEntries then
+            restoreOriginPoolEntries(econ, itemID, savedDeEntries)
+        elseif DB.deOriginPool and DB.deOriginPool[econ] then
+            DB.deOriginPool[econ][itemID] = nil
+        end
+    end
+    if not Store._appending and not Store._replaying and not suppressChanged then
+        changed(nil, "basis")
+    end
+    return true
 end
 function Store.IntradayPointKey(ts)
     local n = tonumber(ts)
@@ -846,6 +970,12 @@ function Store.PostLot(char, econ, itemID, qty, unitBuyout, deposit, postedAt, n
     local validBase = (type(baseName) == "string" and baseName ~= "") and baseName or nil
     local lot = { qty=qty, unit=unitBuyout or 0, deposit=deposit or 0, postedAt=postedAt, name=name, auctionID=auctionID, baseName=validBase }
     lots[#lots+1] = lot
+    if type(char) == "string" and char ~= "" and tonumber(itemID) and tonumber(itemID) > 0 then
+        local lpChar = ensure(ensure(DB, "lastItemPostAt"), char)
+        if postedAt > (tonumber(lpChar[itemID]) or 0) then
+            lpChar[itemID] = postedAt
+        end
+    end
     if tonumber(itemID) and tonumber(itemID) > 0 then
         if name and name ~= "" then Store.IndexItemName(name, itemID) end
         if validBase then Store.IndexItemName(validBase, itemID) end
@@ -894,6 +1024,11 @@ function Store.CloseUnits(char, itemID, qty, reason, atTime, opts)
         if reason == "sell" then dt = dt + take * max(0, atTime - (lot.postedAt or atTime)) end
         lot.deposit = (lot.deposit or 0) - slice; lot.qty = lot.qty - take
         if lot.qty <= 0 then table.remove(lots, idx) end
+    end
+    if (reason == "sell" or reason == "cancel") and #lots == 0
+        and type(DB.lastItemPostAt) == "table" and type(DB.lastItemPostAt[char]) == "table" then
+        DB.lastItemPostAt[char][itemID] = nil
+        if next(DB.lastItemPostAt[char]) == nil then DB.lastItemPostAt[char] = nil end
     end
     if (reason == "cancel" or reason == "expire") and qty > 0 then
         local pool = ensure(ensure(DB.ret, char), itemID)
@@ -1017,10 +1152,10 @@ function Store.EstimateCraftOrMarketCost(itemID)
         return cost or 0
     end)
 end
-local function consumeCost(econ, id, qty, marketOnly)
+local function consumeCost(econ, id, qty, marketOnly, rowTime)
     id, qty = tonumber(id) or 0, tonumber(qty) or 0
     if id <= 0 or qty <= 0 then return 0, 0 end
-    local cost, missing, deConsumed = Store.ConsumeBasis(econ, id, qty)
+    local cost, missing, deConsumed = Store.ConsumeBasis(econ, id, qty, rowTime and { time = rowTime } or nil)
     if missing>0 then
         local unit
         if marketOnly then unit=evaluate(function(h)
@@ -1224,7 +1359,7 @@ function Store.Append(row)
                 elseif sellTypes[typ] then
                     local fee=tonumber(e.fee) or 0; local gross=tonumber(e.gross) or max(0,total+fee)
                     r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
-                    if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+                    if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty; r.ahGross=(r.ahGross or 0)+gross end
                 elseif typ == "AH_CANCEL" then r.cancelled=r.cancelled+qty
                 elseif typ == "AH_EXPIRE" then r.expired=r.expired+qty end
             end
@@ -1251,7 +1386,7 @@ function Store.Append(row)
                 end
                 local rem=qty-fromCustody
                 if rem > 0 then
-                    excessCost,excessMissing,excessDE=consumeCost(econ,id,rem)
+                    excessCost,excessMissing,excessDE=consumeCost(econ,id,rem,nil,row.time)
                 end
             end
             if sellTypes[typ] then
@@ -1268,7 +1403,7 @@ function Store.Append(row)
                 end
                 if r then
                     r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
-                    if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+                    if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty; r.ahGross=(r.ahGross or 0)+gross end
                 end
             else
                 row.cogs=excessCost
@@ -1292,14 +1427,14 @@ function Store.Append(row)
             local fee=tonumber(e.fee) or 0; local gross=tonumber(e.gross) or max(0,total+fee)
             if typ=="AH_SELL" then local matched, _, dt=Store.CloseUnits(char,id,qty,"sell",tonumber(e.saleAt) or row.time,{unit=row.unit,name=e.name}); if r then r.dtSum=r.dtSum+dt; r.dtUnits=r.dtUnits+matched end end
             if (row.cogs==nil or e.recomputeCost) and id>0 and qty>0 then
-                local cost,missing,deConsumed=consumeCost(econ,id,qty); row.cogs=cost
+                local cost,missing,deConsumed=consumeCost(econ,id,qty,nil,row.time); row.cogs=cost
                 e.autoCost=true; e.recomputeCost=nil
                 if missing>0 then e.est=1; e.estUnits=missing end
                 applyDeOrigin(e, deConsumed, qty, Store._replaying)
             end
             if r then
                 r.sold=r.sold+qty; r.gross=r.gross+gross; r.fee=r.fee+fee; r.cogs=r.cogs+(row.cogs or 0); r.estUnits=r.estUnits+(tonumber(e.estUnits) or 0)
-                if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty end
+                if typ=="AH_SELL" then r.ahSold=(r.ahSold or 0)+qty; r.ahGross=(r.ahGross or 0)+gross end
             end
         elseif typ=="AH_CANCEL" or typ=="AH_EXPIRE" then
             local _,dep=Store.CloseUnits(char,id,qty,typ=="AH_CANCEL" and "cancel" or "expire",row.time,{auctionID=e.auctionID,unit=e.unitPrice or row.unit})
@@ -1325,7 +1460,7 @@ function Store.Append(row)
                             end
                             local rem=rqty-fromCustody
                             if rem > 0 then
-                                cost=cost+consumeCost(econ,rid,rem,true)
+                                cost=cost+consumeCost(econ,rid,rem,true,row.time)
                             end
                         end
                     end
@@ -1353,7 +1488,7 @@ function Store.Append(row)
                     local encoded={}; for _,v in ipairs(e.reagents) do encoded[#encoded+1]=(v.itemID or v[1])..":"..(v.qty or v[2]) end
                     e.reagentInputs=table.concat(encoded,";")
                     cost=0
-                    for _, reagent in ipairs(e.reagents) do cost=cost+consumeCost(econ,reagent.itemID or reagent[1],reagent.qty or reagent[2],true) end
+                    for _, reagent in ipairs(e.reagents) do cost=cost+consumeCost(econ,reagent.itemID or reagent[1],reagent.qty or reagent[2],true,row.time) end
                     e.reagents=nil
                 end
                 e.recomputeCost=nil
@@ -1363,7 +1498,7 @@ function Store.Append(row)
                 end
             end
         elseif typ=="DESTROY" and id>0 and qty>0 then
-            local cost=Store.ConsumeBasis(econ,id,qty); row.cogs=cost
+            local cost=Store.ConsumeBasis(econ,id,qty,{time=row.time}); row.cogs=cost
             local outputs,weight={},0
             e.outputWeights=e.outputWeights or e.outputs
             for oid,oq,alloc in tostring(e.outputWeights or ""):gmatch("(%d+):(%d+):(%d+)") do
@@ -1380,7 +1515,7 @@ function Store.Append(row)
             end
             e.outputs=table.concat(encoded,";"); e.nonCash=true
         elseif typ=="DISENCHANT_BROKEN" and id>0 and qty>0 then
-            local cost=Store.ConsumeBasis(econ,id,qty); row.cogs=cost
+            local cost=Store.ConsumeBasis(econ,id,qty,{time=row.time}); row.cogs=cost
             row.profit=0
             e.nonCash=true
             e.deSrcCost=cost
@@ -1396,7 +1531,7 @@ function Store.Append(row)
             row.profit=0
             e.nonCash=true
         elseif typ=="WRIT_TURNIN" then
-            if row.cogs==nil then e.autoCost=true; row.cogs=consumeCost(econ,id,1,true)+consumeCost(econ,e.reqItemID,e.reqQty) end
+            if row.cogs==nil then e.autoCost=true; row.cogs=consumeCost(econ,id,1,true,row.time)+consumeCost(econ,e.reqItemID,e.reqQty,nil,row.time) end
             if e.pouchTier then local p=ensure(ensure(DB.pouches,char),e.pouchTier); p[#p+1]={writItemID=id,questID=e.questID,at=row.time} end
         elseif typ=="POUCH_MONEY" then
             local tier=e.tier or row.ref
@@ -1404,10 +1539,10 @@ function Store.Append(row)
         elseif typ=="CRATE_TURNIN" then
             if row.cogs==nil then
                 e.autoCost=true
-                row.cogs=consumeCost(econ,id,max(1,qty),true)+(tonumber(e.bundleCost) or tonumber(e.reagentCost) or 0)
+                row.cogs=consumeCost(econ,id,max(1,qty),true,row.time)+(tonumber(e.bundleCost) or tonumber(e.reagentCost) or 0)
                 if type(e.bundles)=="table" then
                     local inputs={}; for _, b in ipairs(e.bundles) do
-                        inputs[#inputs+1]=(b.itemID or b[1])..":"..(b.qty or b[2]); row.cogs=row.cogs+consumeCost(econ,b.itemID or b[1],b.qty or b[2],true)
+                        inputs[#inputs+1]=(b.itemID or b[1])..":"..(b.qty or b[2]); row.cogs=row.cogs+consumeCost(econ,b.itemID or b[1],b.qty or b[2],true,row.time)
                     end
                     e.bundleInputs=table.concat(inputs,";"); e.bundles=nil
                 end
@@ -1894,6 +2029,46 @@ end
 Store.DayKeyToDayNum = dayKeyToDayNum
 Store.DayNumToDayKey = dayNumToDayKey
 
+function Store.GetRecentAHSellAvg(econ, itemID, days)
+    if not DB or type(DB.roll) ~= "table" then return nil, 0, 0 end
+    local id = tonumber(itemID)
+    if not finite(id) or id <= 0 then return nil, 0, 0 end
+    local wantEcon = (type(econ) == "string" and econ ~= "") and econ or nil
+    local winDays = tonumber(days)
+    if not finite(winDays) or winDays <= 0 then winDays = 30 else winDays = max(1, floor(winDays)) end
+    local today = Store.DayKey()
+    local todayNum = dayKeyToDayNum(today)
+    local totGross, totSold = 0, 0
+    if todayNum then
+        local rollTbl = DB.roll
+        local archRoll = DB.archivedRoll
+        local derive = Store.DeriveEcon
+        for offset = 0, winDays - 1 do
+            local dayKey = dayNumToDayKey(todayNum - offset)
+            local byChar = dayKey and rollTbl[dayKey] or nil
+            if type(byChar) == "table" and byChar ~= archRoll then
+                for cKey, items in pairs(byChar) do
+                    if type(items) == "table" and (not wantEcon or derive(cKey) == wantEcon) then
+                        local r = items[id]
+                        if type(r) == "table" then
+                            local s = tonumber(r.ahSold) or 0
+                            local g = tonumber(r.ahGross) or 0
+                            if s > 0 and g > 0 then
+                                totSold = totSold + s
+                                totGross = totGross + g
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if totSold > 0 and totGross > 0 then
+        return floor(totGross / totSold + 0.5), totSold, totGross
+    end
+    return nil, 0, 0
+end
+
 local function pruneIntradaySnaps(intraday, refDayKey)
     if type(intraday) ~= "table" then return end
     local dayKeys = {}
@@ -2274,6 +2449,8 @@ function Store.EstimateBytes()
         end
     end
     countNested(DB.basis, 64)
+    countNested(DB.basisResetAt, 24)
+    countNested(DB.lastItemPostAt, 24)
     countNestedLists(DB.deOriginPool, 72)
     countItemStats(DB.itemStats)
     if type(DB.archivedRoll)=="table" and (type(DB.roll)~="table" or DB.roll[Store.ARCHIVE_DAY]~=DB.archivedRoll) then
@@ -2305,6 +2482,8 @@ function Store.EstimateBytes()
         local rb=DB.replayBase
         n=n+64
         countNested(rb.basis, 64)
+        countNested(rb.basisResetAt, 24)
+        countNested(rb.lastItemPostAt, 24)
         countNestedLists(rb.deOriginPool, 72)
         countNestedLists(rb.lots, 88)
         countNestedLists(rb.ret, 48)
@@ -2504,7 +2683,7 @@ function Store.CoalesceRows(rows,windowSec)
 end
 
 local function stateSnapshot(source)
-    return {basis=copy(source.basis),deOriginPool=copy(source.deOriginPool or {}),lots=copy(source.lots),ret=copy(source.ret),pouches=copy(source.pouches),itemStats=copy(source.itemStats),
+    return {basis=copy(source.basis),basisResetAt=copy(source.basisResetAt or {}),lastItemPostAt=copy(source.lastItemPostAt or {}),deOriginPool=copy(source.deOriginPool or {}),lots=copy(source.lots),ret=copy(source.ret),pouches=copy(source.pouches),itemStats=copy(source.itemStats),
         recon=copy(source.stats.recon),historicalBasis=copy(source.historicalBasis),favorCostSum=source.stats.favorCostSum,favorGainSum=source.stats.favorGainSum}
 end
 local function allRows()
@@ -2563,6 +2742,11 @@ function Store.EnsureReplayBase()
                 local paid=ev.paid or ev.qty*(b and b.avg or 0)
                 local reverseQty=ev.qty<0 and (ev.known or -ev.qty) or -ev.qty
                 undo(ev.econ,ev.itemID,reverseQty,-paid)
+            end
+            if ev.verifiedZeroStock and ev.econ and ev.itemID
+                and type(base.basisResetAt)=="table" and type(base.basisResetAt[ev.econ])=="table"
+                and base.basisResetAt[ev.econ][ev.itemID]==ev.time then
+                base.basisResetAt[ev.econ][ev.itemID]=nil
             end
         else
         local r=entry.row
@@ -2653,12 +2837,19 @@ function Store.EnsureReplayBase()
         end
         end
     end
-    base.itemStats={}; base.pouches={}; base.ret={}; base.recon={}; base.deOriginPool={}
+    base.itemStats={}; base.pouches={}; base.ret={}; base.recon={}; base.deOriginPool={}; base.lastItemPostAt={}
     -- Preserve lots created before raw coverage, while replay owns the recorded posts.
     for c,items in pairs(base.lots) do for id,lots in pairs(items) do
         for i=#lots,1,-1 do for _,r in ipairs(rows) do
             if r.type=="AH_POST" and r.char==c and r.itemID==id and ((r.extra.auctionID and r.extra.auctionID==lots[i].auctionID) or r.time==lots[i].postedAt) then table.remove(lots,i); break end
         end end
+        for _, lot in ipairs(lots) do
+            local pt = type(lot)=="table" and tonumber(lot.postedAt) or 0
+            if pt > 0 then
+                local lpC = ensure(base.lastItemPostAt, c)
+                if pt > (tonumber(lpC[id]) or 0) then lpC[id] = pt end
+            end
+        end
     end end
     DB.replayBase=base
     if next(DB.itemStats)==nil then
@@ -2698,7 +2889,7 @@ local function replay(source,rows,events,base)
     if type(source.dayStats) == "table" and type(source.dayStats[Store.ARCHIVE_DAY]) == "table" then
         work.dayStats[Store.ARCHIVE_DAY] = copy(source.dayStats[Store.ARCHIVE_DAY])
     end
-    work.basis=copy(b.basis or {}); work.deOriginPool=copy(b.deOriginPool or {}); work.lots=copy(b.lots or {}); work.ret=copy(b.ret or {}); work.pouches=copy(b.pouches or {})
+    work.basis=copy(b.basis or {}); work.basisResetAt=copy(b.basisResetAt or {}); work.lastItemPostAt=copy(b.lastItemPostAt or {}); work.deOriginPool=copy(b.deOriginPool or {}); work.lots=copy(b.lots or {}); work.ret=copy(b.ret or {}); work.pouches=copy(b.pouches or {})
     work.itemStats=copy(b.itemStats or {}); work.itemMeta=nil
     work.stats.favorCostSum=b.favorCostSum or 0; work.stats.favorGainSum=b.favorGainSum or 0
     for c,r in pairs(work.stats.recon) do
@@ -2779,7 +2970,7 @@ local function replay(source,rows,events,base)
     DB=work; Store.db=work; Store._replaying=true
     Store._replayCustody=custodyPool; Store._replayServiceGroups=serviceGroups
     local historicalBasis=copy(b.historicalBasis or {}); work.historicalBasis=historicalBasis
-    local version,accountingVersion,ahSalesVersion,craftYieldVersion,craftYieldResetVersion,trackedAccountingVersion=Store.version,Store.accountingVersion,Store.ahSalesVersion,Store.craftYieldVersion,Store.craftYieldResetVersion,Store._trackedAccountingVersion
+    local version,accountingVersion,ahSalesVersion,ahLedgerVersion,craftYieldVersion,craftYieldResetVersion,trackedAccountingVersion=Store.version,Store.accountingVersion,Store.ahSalesVersion,Store.ahLedgerVersion,Store.craftYieldVersion,Store.craftYieldResetVersion,Store._trackedAccountingVersion
     local craftYieldLog=Store.craftYieldLog
     local ok,err=pcall(function()
         for _,entry in ipairs(timeline) do
@@ -2792,7 +2983,23 @@ local function replay(source,rows,events,base)
                 elseif ev.tsmRemainder then
                     local b=historicalBasis[ev.econ] and historicalBasis[ev.econ][ev.itemID]
                     if b and b.qty>0 then Store.AddBasis(ev.econ,ev.itemID,b.qty,b.qty*b.avg,nil,ev.src or b.src) end
-                elseif ev.qty>0 then Store.AddBasis(ev.econ,ev.itemID,ev.qty,ev.paid or 0,nil,ev.src or ((ev.paid or 0)==0 and "loot" or nil)) else Store.ConsumeBasis(ev.econ,ev.itemID,-ev.qty) end
+                elseif ev.qty and ev.qty>0 then
+                    Store.AddBasis(ev.econ,ev.itemID,ev.qty,ev.paid or 0,nil,ev.src or ((ev.paid or 0)==0 and "loot" or nil))
+                    if ev.portfolioSync then
+                        if (ev.src=="de" or ev.src=="mixed") and type(ev.deEntries)=="table" and #ev.deEntries>0 then
+                            restoreOriginPoolEntries(ev.econ,ev.itemID,ev.deEntries)
+                        elseif DB.deOriginPool and DB.deOriginPool[ev.econ] then
+                            DB.deOriginPool[ev.econ][ev.itemID]=nil
+                        end
+                    end
+                elseif ev.syncClear or (ev.qty or 0)<0 then
+                    Store.ConsumeBasis(ev.econ,ev.itemID,-(ev.qty or 0),{
+                        time=ev.time,
+                        portfolioSync=ev.portfolioSync,
+                        verifiedZeroStock=ev.verifiedZeroStock,
+                        syncClear=ev.syncClear,
+                    })
+                end
             else
                 local row=entry.row; local e=row.extra or {}; row.extra=e
                 if e.tsm and row.itemID>0 then
@@ -2870,7 +3077,7 @@ local function replay(source,rows,events,base)
             end end end
         end
     end)
-    DB=original; Store.db=originalStore; Store._replaying=nil; Store._appending=nil; Store._replayCustody=nil; Store._replayServiceGroups=nil; Store.version=version; Store.accountingVersion=accountingVersion; Store.ahSalesVersion=ahSalesVersion; Store.craftYieldVersion=craftYieldVersion; Store.craftYieldResetVersion=craftYieldResetVersion; Store.craftYieldLog=craftYieldLog; Store._trackedAccountingVersion=trackedAccountingVersion
+    DB=original; Store.db=originalStore; Store._replaying=nil; Store._appending=nil; Store._replayCustody=nil; Store._replayServiceGroups=nil; Store.version=version; Store.accountingVersion=accountingVersion; Store.ahSalesVersion=ahSalesVersion; Store.ahLedgerVersion=ahLedgerVersion; Store.craftYieldVersion=craftYieldVersion; Store.craftYieldResetVersion=craftYieldResetVersion; Store.craftYieldLog=craftYieldLog; Store._trackedAccountingVersion=trackedAccountingVersion
     if not ok then return nil,tostring(err) end
     work._liveCustody=custodyPool; work._liveServiceGroups=serviceGroups
     return work
@@ -2879,7 +3086,7 @@ local function publishReplay(work)
     liveCustody=work._liveCustody or {}; liveServiceGroups=work._liveServiceGroups or {}
     work._liveCustody=nil; work._liveServiceGroups=nil
     for day,d in pairs(DB.days) do if d.s and work.days[day] then work.days[day]={s=Store.PackRows(work.days[day].r)} end end
-    for _,k in ipairs({"days","roll","dayStats","basis","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
+    for _,k in ipairs({"days","roll","dayStats","basis","basisResetAt","lastItemPostAt","deOriginPool","lots","ret","pouches","itemStats"}) do DB[k]=work[k] end
     if type(DB.archivedRoll)=="table" and next(DB.archivedRoll)~=nil then DB.roll[Store.ARCHIVE_DAY]=DB.archivedRoll end
     clearUnpackedCache()
     charRowCountCache=nil
@@ -2888,6 +3095,7 @@ local function publishReplay(work)
     for c in pairs(DB.stats.chars) do Store.UpdateTodayListedSnap(c) end
     Store.craftYieldResetVersion=(Store.craftYieldResetVersion or 1)+1
     Store.craftYieldLog={}
+    Store.ahLedgerVersion=(Store.ahLedgerVersion or 1)+1
     changed()
 end
 function Store.Rebuild()
@@ -3318,6 +3526,7 @@ function Store.PruneBefore(beforeDay)
                 local archived=ensure(ensure(DB.archivedRoll,c),id)
                 for _,key in ipairs(rollFields) do archived[key]=(archived[key] or 0)+(r[key] or 0) end
                 if (r.ahSold or 0)~=0 then archived.ahSold=(archived.ahSold or 0)+r.ahSold end
+                if (r.ahGross or 0)~=0 then archived.ahGross=(archived.ahGross or 0)+r.ahGross end
             end end
             DB.archivedDays[day]=true
         end
@@ -3354,6 +3563,7 @@ function Store.PruneBefore(beforeDay)
     clearUnpackedCache()
     charRowCountCache=nil
     DB.replayBase=stateSnapshot(checkpoint); DB.basisEvents=keepEvents; DB.prunedBefore=beforeDay
+    Store.ahLedgerVersion=(Store.ahLedgerVersion or 1)+1
     changed(); preview.ok=true; return preview
 end
 
@@ -3405,6 +3615,7 @@ function Store.InvalidateDayCache(day)
     clearUnpackedCache(day)
     charRowCountCache = nil
     if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
+    Store.ahLedgerVersion = (Store.ahLedgerVersion or 1) + 1
     changed(nil, "accounting", true)
 end
 
@@ -3668,6 +3879,14 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
         if copyLiveStateKey(DB.stats and DB.stats.recon, oldKey, newKey, false) then changedAny = true end
         if copyLiveStateKey(DB.ret, oldKey, newKey, true) then changedAny = true end
         if copyLiveStateKey(DB.pouches, oldKey, newKey, true) then changedAny = true end
+        if type(DB.lastItemPostAt) == "table" and type(DB.lastItemPostAt[oldKey]) == "table" then
+            local dstLP = ensure(DB.lastItemPostAt, newKey)
+            for itemID, ts in pairs(DB.lastItemPostAt[oldKey]) do
+                if (tonumber(ts) or 0) > (tonumber(dstLP[itemID]) or 0) then dstLP[itemID] = tonumber(ts) end
+            end
+            DB.lastItemPostAt[oldKey] = nil
+            changedAny = true
+        end
 
         -- 2. Historical snaps & intradaySnaps: copy missing days/chars and let real snaps overwrite backfilled == true
         local replacedBackfilled = false
@@ -3828,6 +4047,13 @@ local function applyCharKeyMigration(migrationMap, oldKeyList, hostChars, opts)
             copyLiveStateKey(DB.replayBase.ret, oldKey, newKey, true)
             copyLiveStateKey(DB.replayBase.pouches, oldKey, newKey, true)
             copyLiveStateKey(DB.replayBase.recon, oldKey, newKey, false)
+            if type(DB.replayBase.lastItemPostAt) == "table" and type(DB.replayBase.lastItemPostAt[oldKey]) == "table" then
+                local dstLP = ensure(DB.replayBase.lastItemPostAt, newKey)
+                for itemID, ts in pairs(DB.replayBase.lastItemPostAt[oldKey]) do
+                    if (tonumber(ts) or 0) > (tonumber(dstLP[itemID]) or 0) then dstLP[itemID] = tonumber(ts) end
+                end
+                DB.replayBase.lastItemPostAt[oldKey] = nil
+            end
         end
 
         -- 9. Host MerchantMasterDB.chars & auxiliary per-character host tables
@@ -4072,6 +4298,7 @@ local function collectAllCharKeys(hostChars, activeKey)
     addKeysFrom(DB.ownedAuctions)
     addKeysFrom(DB.ret)
     addKeysFrom(DB.pouches)
+    addKeysFrom(DB.lastItemPostAt)
     if type(DB.basis) == "table" then
         for k in pairs(DB.basis) do
             if type(k) == "string" then
@@ -4319,6 +4546,7 @@ function Store.MigrateForeverSurnames(hostChars, activeKey)
             ns.Inventory.version = (ns.Inventory.version or 1) + 1
         end
         if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
+        Store.ahLedgerVersion = (Store.ahLedgerVersion or 1) + 1
         changed(nil, "accounting", true)
         return #oldKeyList, migrationMap
     end
@@ -4762,6 +4990,7 @@ function Store.MergeCharKey(oldRef, newRef, hostChars, opts)
         ns.Inventory.version = (ns.Inventory.version or 1) + 1
     end
     if ns.Model and ns.Model.Invalidate then ns.Model.Invalidate() end
+    Store.ahLedgerVersion = (Store.ahLedgerVersion or 1) + 1
     changed(nil, "accounting", true)
     return true, { oldKey = oldKey, newKey = newKey, createdNew = createdNew }
 end
