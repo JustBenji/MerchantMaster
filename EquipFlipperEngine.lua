@@ -61,7 +61,7 @@ local C = {
 	DEFAULT_FACTION_CUT = 0.05,
 	DEFAULT_NEUTRAL_CUT = 0.15,
 	MIN_DEPOSIT_COPPER = 100,
-	ASYNC_BUDGET_MS = 6.0,
+	ASYNC_BUDGET_MS = 8.0,
 	ASYNC_HEADLESS_CHUNK = 80,
 	MAX_STATIC_DEMAND_CACHE = 12000,
 	SWEEP_MAX_UNITS = 8,
@@ -5316,10 +5316,14 @@ function EFE.ReconcileTests(econKey)
 	return summary
 end
 
-function EFE.Invalidate()
-	S.asyncToken = S.asyncToken + 1
+function EFE.InvalidateCacheOnly()
 	S.datasetCache = nil
 	S.personalCacheByEcon = {}
 	S.canonicalSuffixMap = nil
 	return true
+end
+
+function EFE.Invalidate()
+	S.asyncToken = S.asyncToken + 1
+	return EFE.InvalidateCacheOnly()
 end

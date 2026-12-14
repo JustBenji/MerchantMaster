@@ -284,6 +284,7 @@ S.buildToken = 0
 S.debounceToken = 0
 S.debouncePending = false
 S.isBuilding = false
+S.rebuildAfterBuild = false
 S._lastScanBtnSig = nil
 S._lastScanPillSig = nil
 S._activeBuildSig = nil
@@ -3969,6 +3970,31 @@ function H.applyBuiltDataset(ds)
 	H.updateColdStartBanner()
 	H.syncScanControls()
 	H.renderActiveSubView()
+	if S.rebuildAfterBuild then
+		S.rebuildAfterBuild = false
+		if S.view and H.shown(S.view) and not H.isScanOrCommitBusy() then
+			local afterFn = _G.C_Timer and _G.C_Timer.After
+			if type(afterFn) == "function" then
+				S.debounceToken = S.debounceToken + 1
+				local myDeb = S.debounceToken
+				S.debouncePending = true
+				afterFn(0.50, function()
+					if myDeb ~= S.debounceToken then return end
+					S.debouncePending = false
+					if not S.view or not H.shown(S.view) or H.isScanOrCommitBusy() then
+						S.dirty = true
+						H.syncScanControls()
+						return
+					end
+					H.refreshDataAndRender()
+				end)
+			else
+				S.dirty = true
+			end
+		else
+			S.dirty = true
+		end
+	end
 end
 
 function H.makeBuildSig(econ)
@@ -3989,6 +4015,7 @@ function H.refreshDataAndRender(opts)
 	S.buildToken = S.buildToken + 1
 	local myToken = S.buildToken
 	S.isBuilding = false
+	S.rebuildAfterBuild = false
 
 	local eng = H.getEngine()
 	if eng and type(eng.CancelAsyncBuild) == "function" then
@@ -4040,6 +4067,13 @@ function H.refreshDataAndRender(opts)
 			H.setPendingStatus(msg)
 			H.showToast(msg, "warning")
 		end
+		local function applyDatasetSafe(ds)
+			local okApply, applyErr = pcall(H.applyBuiltDataset, ds)
+			if not okApply then
+				S.dataset = nil
+				handleAsyncError(applyErr)
+			end
+		end
 		local function onDone(ds, err)
 			if myToken ~= S.buildToken then return end
 			if inSyncCall then
@@ -4052,7 +4086,7 @@ function H.refreshDataAndRender(opts)
 				handleAsyncError(err)
 				return
 			end
-			H.applyBuiltDataset(ds)
+			applyDatasetSafe(ds)
 		end
 		local function onProgress(pct)
 			if myToken ~= S.buildToken then return end
@@ -4067,7 +4101,7 @@ function H.refreshDataAndRender(opts)
 				if finalDs == nil and syncErr ~= nil then
 					handleAsyncError(syncErr)
 				else
-					H.applyBuiltDataset(finalDs)
+					applyDatasetSafe(finalDs)
 				end
 			end
 		elseif myToken == S.buildToken then
@@ -4117,15 +4151,29 @@ function EFUI.NeedsRefresh()
 end
 
 function EFUI.Invalidate(reason)
+	local isSoftBg = (reason == "item_prices" or reason == "armory_db")
+	local isBgRefresh = isSoftBg or (reason == "prices" or reason == "snapshot")
+	if S.isBuilding and S.dataset == nil and isBgRefresh and S.view and H.shown(S.view) and not H.isScanOrCommitBusy() then
+		S.dirty = true
+		S.rebuildAfterBuild = true
+		local eng = H.getEngine()
+		if eng and type(eng.InvalidateCacheOnly) == "function" then
+			eng.InvalidateCacheOnly()
+		end
+		return
+	end
 	S.buildToken = S.buildToken + 1
 	S.debounceToken = S.debounceToken + 1
 	S.debouncePending = false
 	S.isBuilding = false
+	S.rebuildAfterBuild = false
 	S._justRefreshedOnShow = false
 	S.dirty = true
-	local isSoftBg = (reason == "item_prices" or reason == "armory_db")
 	if not isSoftBg then
 		S.dataset = nil
+	end
+	if S.dataset == nil then
+		H.restoreTableEmptyTexts()
 	end
 	local eng = H.getEngine()
 	if reason ~= "ui_only" then
@@ -4140,7 +4188,7 @@ end
 function EFUI.OnScanStateChanged(marketState)
 	if S.view and H.shown(S.view) then
 		H.syncScanControls(marketState)
-		if type(marketState) == "table" and marketState.active == false and S.dirty and not H.isScanOrCommitBusy() then
+		if type(marketState) == "table" and marketState.active == false and S.dirty and not S.isBuilding and not H.isScanOrCommitBusy() then
 			H.refreshDataAndRender()
 		end
 	end
@@ -4492,6 +4540,11 @@ function EFUI.Refresh(ctx)
 			H.syncScanControls()
 			return
 		end
+		if S.isBuilding and S.dataset == nil then
+			S.dirty = true
+			S.rebuildAfterBuild = true
+			return
+		end
 		local afterFn = _G.C_Timer and _G.C_Timer.After
 		if (S.dataset ~= nil or S.isBuilding) and type(afterFn) == "function" then
 			S.debounceToken = S.debounceToken + 1
@@ -4662,6 +4715,10 @@ function EFUI.Create(parent, ctx)
 		S.debounceToken = S.debounceToken + 1
 		S.debouncePending = false
 		S.isBuilding = false
+		S.rebuildAfterBuild = false
+		if S.dataset == nil then
+			H.restoreTableEmptyTexts()
+		end
 		local eng = H.getEngine()
 		if eng and type(eng.CancelAsyncBuild) == "function" then
 			eng.CancelAsyncBuild()

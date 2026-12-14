@@ -2695,6 +2695,82 @@ do
 			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
 			eq(st.dirty, false, "G11D-ext5: Subsequent clean rebuild clears S.dirty and restores data")
 
+			-- 11D-ext6 & 11D-ext7: OnScanStateChanged and background Invalidate/Refresh do not restart/cancel an active initial build
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			local capturedDone67 = nil
+			EFE.BuildDatasetAsync = function(_, onDone, onProgress)
+				capturedDone67 = onDone
+				if onProgress then onProgress(0.25) end
+				return nil, false
+			end
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(st.isBuilding, true, "G11D-ext6: Initial build yields with S.isBuilding == true")
+			eq(ovTbl.emptyFs:GetText(), "Indexing Equipment Flipper... 25%", "G11D-ext6: Overview emptyFs displays 25% progress")
+			local tok67 = st.buildToken
+			EFUI.OnScanStateChanged({ active = false })
+			eq(st.buildToken, tok67, "G11D-ext6: OnScanStateChanged({ active = false }) does not restart active S.isBuilding build")
+			eq(st.isBuilding, true, "G11D-ext6: Build remains active after idle scan chrome tick")
+
+			EFUI.Invalidate("armory_db")
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "armory_db" }))
+			eq(st.buildToken, tok67, "G11D-ext7: Soft armory_db Invalidate+Refresh does not cancel active initial build")
+			eq(st.isBuilding, true, "G11D-ext7: Initial build keeps running across armory_db invalidation")
+			eq(st.rebuildAfterBuild, true, "G11D-ext7: Queues follow-up rebuild via S.rebuildAfterBuild")
+
+			local postBuildDelay, postBuildCb = nil, nil
+			_G.C_Timer = {
+				After = function(delay, fn)
+					postBuildDelay = delay
+					postBuildCb = fn
+				end,
+			}
+			local ds67 = prevBuild(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ) }))
+			check(ds67 ~= nil and type(capturedDone67) == "function", "G11D-ext7: Real dataset prepared for async completion")
+			capturedDone67(ds67)
+			_G.C_Timer = prevTimer
+			check(st.dataset ~= nil and st.isBuilding == false and st.rebuildAfterBuild == false,
+				"G11D-ext7: Initial completion applies dataset and clears S.rebuildAfterBuild")
+			approx(postBuildDelay or 0, 0.50, 0.01, "G11D-ext7: Post-build follow-up timer scheduled at 0.50s")
+			check(type(postBuildCb) == "function", "G11D-ext7: Post-build follow-up callback captured")
+			EFE.BuildDatasetAsync = origAsync11D
+			postBuildCb()
+			eq(st.dirty, false, "G11D-ext7: Post-build follow-up refresh finishes cleanly")
+
+			-- 11D-ext8: Explicit EFUI.Invalidate() while dataset is nil restores default emptyFs instead of freezing at Indexing 0%
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			EFE.BuildDatasetAsync = function() return nil, false end
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(st.isBuilding, true, "G11D-ext8: Explicit cancel setup starts async build")
+			eq(ovTbl.emptyFs:GetText(), "Indexing Equipment Flipper... 0%", "G11D-ext8: Empty text shows Indexing 0% before cancel")
+			EFUI.Invalidate()
+			eq(st.isBuilding, false, "G11D-ext8: Explicit EFUI.Invalidate() stops active build")
+			eq(ovTbl.emptyFs:GetText(), ovTbl._defaultEmptyText, "G11D-ext8: Explicit EFUI.Invalidate() restores default empty text")
+
+			-- 11D-ext9: Render error inside H.applyBuiltDataset is caught and surfaced via emptyFs instead of stalling at 100%
+			local capturedDone9 = nil
+			EFE.BuildDatasetAsync = function(_, onDone, _)
+				capturedDone9 = onDone
+				return nil, false
+			end
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			local origOverview9 = EFE.BuildOverviewGroups
+			EFE.BuildOverviewGroups = function() error("render_boom") end
+			capturedDone9({ rows = {}, activeVariants = 0, trapCount = 0, readyFlips = 0, tierCounts = {} })
+			EFE.BuildOverviewGroups = origOverview9
+			eq(st.isBuilding, false, "G11D-ext9: applyDatasetSafe clears S.isBuilding on render error")
+			eq(st.dirty, true, "G11D-ext9: applyDatasetSafe keeps S.dirty == true on render error")
+			local errTxt9 = tostring(ovTbl.emptyFs:GetText() or "")
+			check(errTxt9:find("Equipment Flipper load error:", 1, true) ~= nil and errTxt9:find("render_boom", 1, true) ~= nil,
+				"G11D-ext9: Surface applyBuiltDataset error on emptyFs (got " .. errTxt9 .. ")")
+
+			EFE.BuildDatasetAsync = origAsync11D
+			EFE.Invalidate()
+			EFUI.Invalidate()
+			EFUI.Refresh(app.buildEquipFlipperContext({ econInfo = makeEconInfo(econ), reason = "manual" }))
+			eq(st.dirty, false, "G11D-ext9: Restored clean dataset before G11E")
+
 			-- 11E. In-place GET_ITEM_INFO_RECEIVED hydration ("db2" -> "live" with 0 BuildDataset calls) + Tier 3 "est" & depositUnknown
 			local view = EFUI.GetView()
 			check(st.dataset and st.dataset.rowsByKey[k10504]
