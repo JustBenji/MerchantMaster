@@ -5186,6 +5186,7 @@ function MarketScan.GetState()
 	view.active = marketScan.active
 	view.economy = economy
 	view.armoryEquipmentOnly = (marketScan.armoryEquipmentOnly == true)
+	view.equipmentOnly = (marketScan.equipmentOnly == true)
 	view.completedAt = prices and prices._scannedAt or nil
 	view.partial = marketScan.partial
 	view.generation = marketScan.generation

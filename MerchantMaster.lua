@@ -6395,7 +6395,9 @@ end
 function app.formatScanStatus(state)
 	if not (state and state.active) then return nil end
 	if (state.page or 0) <= 0 then return "Scanning AH…" end
-	return string.format("Scanning page %d · %d items matched", state.page, state.matchedCount or 0)
+	local isEquip = (state.armoryEquipmentOnly == true or state.equipmentOnly == true)
+	local count = isEquip and (state.seen or 0) or (state.matchedCount or 0)
+	return string.format("Scanning page %d · %d items %s", state.page, count, isEquip and "scanned" or "matched")
 end
 
 -- Live scan feedback: MarketScan calls app.onScanProgress on start, every browse page, every
@@ -6446,13 +6448,16 @@ do
 		end
 		if marketState.active then
 			local page = tonumber(marketState.page) or 0
+			local isEquip = (marketState.armoryEquipmentOnly == true or marketState.equipmentOnly == true)
+			local count = isEquip and (marketState.seen or 0) or (marketState.matchedCount or 0)
 			dotCol = blue
-			syncStr = page > 0 and string.format("Scanning p.%d · %d items", page, marketState.matchedCount or 0) or "Scanning AH…"
+			syncStr = page > 0 and string.format("Scanning p.%d · %d items", page, count) or "Scanning AH…"
 			syncCol = pal.text or blue
 			-- Reserve the widest label this scan will plausibly show, once, so the right-anchored
 			-- capsule keeps its left edge still while pages arrive.
+			local maxSample = isEquip and "Scanning p.999 · 99999 items" or "Scanning p.999 · 999 items"
 			ui._scanSyncMinW = ui._scanSyncMinW
-				or math.max(syncLabelWidth("Scanning AH…"), syncLabelWidth("Scanning p.999 · 999 items"))
+				or math.max(syncLabelWidth("Scanning AH…"), syncLabelWidth(maxSample))
 		elseif lots > 0 then
 			dotCol = blue
 			syncStr = string.format("Deep Scan %d/%d", app.lotScanDone or 0, lots)
@@ -29090,7 +29095,7 @@ local function refreshPanelImpl()
 		local marketState = ns.MarketScan.GetState()
 		local scanBanner = nil
 		if marketState.active then
-			scanBanner = string.format("|cffffd200Scanning Live AH (%s)… %d items, page %d|r", ns.DetectActiveEconomy(), marketState.matchedCount, marketState.page)
+			scanBanner = string.format("|cffffd200Scanning Live AH (%s)… %d items, page %d|r", ns.DetectActiveEconomy(), ((marketState.armoryEquipmentOnly == true or marketState.equipmentOnly == true) and (marketState.seen or 0) or (marketState.matchedCount or 0)), marketState.page)
 		elseif app.lotScanTotal > 0 then
 			scanBanner = string.format("|cffffd200Scanning AH Order-Book Lots (%d/%d)…|r", app.lotScanDone, app.lotScanTotal)
 		end
@@ -29320,7 +29325,7 @@ local function refreshPanelImpl()
 
 	local scanBanner = nil
 	if marketState.active then
-		scanBanner = string.format("|cffffd200Scanning Live AH (%s)… %d items, page %d|r", ns.DetectActiveEconomy(), marketState.matchedCount, marketState.page)
+		scanBanner = string.format("|cffffd200Scanning Live AH (%s)… %d items, page %d|r", ns.DetectActiveEconomy(), ((marketState.armoryEquipmentOnly == true or marketState.equipmentOnly == true) and (marketState.seen or 0) or (marketState.matchedCount or 0)), marketState.page)
 	elseif app.lotScanTotal > 0 then
 		scanBanner = string.format("|cffffd200Scanning AH Order-Book Lots (%d/%d)…|r", app.lotScanDone, app.lotScanTotal)
 	end

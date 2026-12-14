@@ -741,10 +741,27 @@ do
 		and sentQuery.itemClassFilters[1].classID == 2 and sentQuery.itemClassFilters[2].classID == 4,
 		"StartArmoryEquipmentScan queries weapons (classID=2) and armor (classID=4)")
 
-	-- Deliver browse batch through the host event frame
+	-- Deliver mid-scan browse batch, verify scanned item count (not 0 matchedCount), then finish
+	local prevMinimized7 = app._minimized
+	app._minimized = false
+	fullReady = false
 	if host.eventFrame and host.eventFrame._scripts and host.eventFrame._scripts.OnEvent then
 		host.eventFrame._scripts.OnEvent(host.eventFrame, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", mockBatch)
 	end
+	local midSt = MarketScan.GetState()
+	check(midSt.active == true and midSt.armoryEquipmentOnly == true
+		and midSt.page == 1 and midSt.seen == 1 and midSt.matchedCount == 0,
+		"Armory mid-scan state tracks page=1, seen=1 even while matchedCount==0")
+	check(app.formatScanStatus(midSt) == "Scanning page 1 · 1 items scanned",
+		"formatScanStatus reports scanned count during equipment scan, got " .. tostring(app.formatScanStatus(midSt)))
+	check(app.ui and app.ui.statusSyncFs and app.ui.statusSyncFs:GetText() == "Scanning p.1 · 1 items",
+		"Header statusSyncFs shows 'Scanning p.1 · 1 items' during equipment scan, got "
+		.. tostring(app.ui and app.ui.statusSyncFs and app.ui.statusSyncFs:GetText()))
+	fullReady = true
+	if host.eventFrame and host.eventFrame._scripts and host.eventFrame._scripts.OnEvent then
+		host.eventFrame._scripts.OnEvent(host.eventFrame, "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", {})
+	end
+	app._minimized = prevMinimized7
 
 	check(keyInfoCalls == 0,
 		"Armory equipment scan skips GetItemKeyInfo for known ArmoryData items, calls=" .. tostring(keyInfoCalls))
